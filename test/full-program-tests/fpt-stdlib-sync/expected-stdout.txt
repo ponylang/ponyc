@@ -24,3 +24,5 @@ value-of-redundant-union-alias: through 4
 value-of-redundant-union-alias: second 3
 value-of-redundant-union-alias: split 7
 value-of-redundant-union-alias: literal 3
+identity-float-bits: 1
+identity-number-captured-from-tuple: 1

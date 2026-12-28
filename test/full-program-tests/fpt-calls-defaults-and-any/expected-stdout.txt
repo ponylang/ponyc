@@ -1,0 +1,239 @@
+bounded-method-type-parameter-interface: ok
+call-intersection-any-member-order: ref 11
+call-intersection-any-member-order: 3 three
+call-intersection-any-member-order: U16 101
+call-intersection-any-member-order: 4
+call-intersection-any-member-order: ref 11
+call-intersection-any-member-order: 3 three
+call-intersection-any-member-order: U16 101
+call-intersection-any-member-order: 4
+call-intersection-any-member-order: val 6
+call-intersection-any-member-order: 2 7
+call-intersection-any-member-order: U16 1300
+call-intersection-any-member-order: 2
+call-intersection-any-member-order: val 6
+call-intersection-any-member-order: 2 7
+call-intersection-any-member-order: U16 1300
+call-intersection-any-member-order: 2
+call-intersection-any-member-order: 10 11
+call-intersection-any-member-order: None
+call-intersection-any-member-order: Both 6
+call-intersection-any-member-order: 20 21
+call-intersection-any-member-order: 10 11
+call-intersection-any-member-order: None
+call-intersection-any-member-order: Both 6
+call-intersection-any-member-order: 20 21
+call-intersection-any-member-order: 61
+call-intersection-any-member-order: match
+call-intersection-any-member-order: no match
+call-intersection-any-member-order: no match
+call-intersection-any-member-order: match
+call-intersection-result-of-every-member: 7 seven
+call-intersection-result-of-every-member: generic
+call-intersection-result-of-every-member: view
+call-intersection-result-of-every-member: 7 seven
+call-intersection-result-of-every-member: generic
+call-intersection-result-of-every-member: view
+call-intersection-result-of-every-member: P11.f(C11, 0): error
+call-intersection-result-of-every-member: P11.f(C11, 4): 4
+call-intersection-result-of-every-member: P11.f(D11, 0): 0
+call-intersection-result-of-every-member: P12.p(C12): 700
+call-intersection-result-of-every-member: P12.q(C12): 700
+call-intersection-result-of-every-member: P13.p(C13): 7
+call-intersection-result-of-every-member: P13.q(C13): 7x
+call-intersection-result-of-every-member: P14.p(C14): 7
+call-intersection-result-of-every-member: P14.q(C14): 7x
+call-intersection-result-of-every-member: P15.p(C15): 4
+call-intersection-result-of-every-member: P16.p(C16): 5
+call-intersection-result-of-every-member: P16.q(C16): 6
+call-intersection-results-with-other-capabilities: 12
+call-intersection-results-with-other-capabilities: 12
+call-intersection-results-with-other-capabilities: 12
+call-intersection-results-with-other-capabilities: 12
+call-intersection-results-with-other-capabilities: 5
+call-intersection-results-with-other-capabilities: 8
+call-intersection-this-view: ref
+call-intersection-this-view: val
+call-intersection-this-view: ok
+call-tuple-parameters-share-forwarding-method: U8 7/a U8 8/none
+call-tuple-parameters-share-forwarding-method: none/none U16 9/none
+call-tuple-parameters-share-forwarding-method: U8 7/a U8 8/none none/b
+call-tuple-parameters-share-forwarding-method: none/none U16 9/none none/c
+call-tuple-parameters-share-forwarding-method: true/U8 7/a false/U8 8/none true/none/b
+call-tuple-parameters-share-forwarding-method: true/none/none false/U16 9/none true/none/c
+call-union-this-capability-of-a-type-parameter: iso_val box box box box
+call-union-this-capability-of-a-type-parameter: trn_val box box box box
+call-union-this-capability-of-a-type-parameter: ref_val box box box box
+call-union-this-capability-of-a-type-parameter: ref_box box box box box
+call-union-this-capability-of-a-type-parameter: val_ref box box box box
+call-union-this-capability-of-a-type-parameter: val_box box box box box
+call-union-this-capability-of-a-type-parameter: box_ref box box box box
+call-union-this-capability-of-a-type-parameter: trn_ref ref ref ref ref
+call-union-this-capability-of-a-type-parameter: ref_trn ref ref ref ref
+call-union-this-capability-of-a-type-parameter: val_val val val val val
+call-union-this-capability-of-a-type-parameter: read_ref box box box box
+call-union-this-capability-of-a-type-parameter: read_val box box box box
+call-union-this-capability-of-a-type-parameter: read_box box box box box
+call-union-with-intersection-member: P1.first(C): a
+call-union-with-intersection-member: P1.first(D): a
+call-union-with-intersection-member: P1.last(C): a
+call-union-with-intersection-member: P1.last(D): a
+call-union-with-intersection-member: P2.first(C): none
+call-union-with-intersection-member: P2.first(D): none
+call-union-with-intersection-member: P2.last(C): none
+call-union-with-intersection-member: P2.last(D): none
+call-union-with-intersection-member: P3.first(C): a
+call-union-with-intersection-member: P3.first(D): a
+call-union-with-intersection-member: P3.last(C): a
+call-union-with-intersection-member: P3.last(D): a
+call-union-with-intersection-member: P4.first(C): a
+call-union-with-intersection-member: P4.first(D): a
+call-union-with-intersection-member: P4.last(C): a
+call-union-with-intersection-member: P4.last(D): a
+call-union-with-intersection-member: P5.first(C): U8 3
+call-union-with-intersection-member: P5.first(D): U8 3
+call-union-with-intersection-member: P6.f(C6): 9
+call-union-with-intersection-member: P6.f(D6): error
+call-union-with-intersection-member: P7.f(C7): 3
+call-union-with-intersection-member: P7.f(D7): none
+call-union-with-intersection-member: P8.f(C8): C8
+call-union-with-intersection-member: P8.f(D8): D8
+default-argument-kind-decides-match: greeter me
+default-argument-kind-decides-match: located CD09Run
+default-argument-kind-decides-match: not a greeter
+default-argument-kind-decides-match: not located
+default-argument-kind-decides-match: yes
+default-argument-kind-decides-match: no
+default-argument-loc-on-union-and-intersection: 1
+default-argument-loc-on-union-and-intersection: 2
+default-argument-loc-on-union-and-intersection: 3
+default-argument-loc-on-union-and-intersection: 103
+default-argument-loc-on-union-and-intersection: 4
+default-argument-loc-on-union-and-intersection: 5
+default-argument-loc-on-union-and-intersection: 105
+default-argument-names-bounded-type-parameter: Source default
+default-argument-names-bounded-type-parameter: Bounded default
+default-argument-names-bounded-type-parameter: none, array in Bounded of 1
+default-argument-names-bounded-type-parameter: val
+default-argument-names-bounded-type-parameter: B any
+default-argument-names-bounded-type-parameter: Narrowed val Narrowed any
+default-argument-names-bounded-type-parameter: U8 other
+default-argument-names-bounded-type-parameter: Narrowed U8 Narrowed other
+default-argument-of-intersection-not-matched-by-ephemeral-form: 1
+default-argument-of-intersection-not-matched-by-ephemeral-form: 7
+default-argument-of-intersection-not-matched-by-ephemeral-form: no match
+default-argument-of-receivers-own-method: union: B B
+default-argument-of-receivers-own-method: alias: B
+default-argument-of-receivers-own-method: parameter: A B B
+default-argument-of-receivers-own-method: intersection: A A
+default-argument-of-receivers-own-method: body: A B S
+default-argument-of-receivers-own-method: field: B
+default-argument-of-receivers-own-method: generic: U8 String
+default-argument-of-receivers-own-method: gap: aBz aBc
+default-argument-of-receivers-own-method: trait: A B C D E F
+default-argument-of-receivers-own-method: given: x y
+default-argument-of-receivers-own-method-values: sum: 112
+default-argument-of-receivers-own-method-values: sum with c: 108
+default-argument-of-receivers-own-method-values: sum with b: None
+default-argument-of-receivers-own-method-values: pair: 2
+default-argument-of-receivers-own-method-values: pair: 7
+default-argument-of-receivers-own-method-values: part: error
+default-argument-of-receivers-own-method-values: sum: 206
+default-argument-of-receivers-own-method-values: sum with c: 208
+default-argument-of-receivers-own-method-values: sum with b: 1000
+default-argument-of-receivers-own-method-values: pair: 2
+default-argument-of-receivers-own-method-values: pair: b
+default-argument-of-receivers-own-method-values: part: 2
+default-argument-of-receivers-own-method-values: both: 42
+default-argument-of-receivers-own-method-values: both: 42
+default-argument-of-receivers-own-method-values: narrow: 42
+default-argument-of-receivers-own-method-values: wide: 42
+default-argument-of-receivers-own-method-values: narrow first: 43
+default-argument-of-receivers-own-method-values: wide first, a String: 43
+default-argument-of-receivers-own-method-values: after: 43
+default-argument-of-receivers-own-method-values: after: 43
+default-argument-of-type-not-matched-because-of-ephemerality: 1
+default-argument-of-type-not-matched-because-of-ephemerality: 7
+default-argument-of-type-not-matched-because-of-ephemerality: no match
+error-through-a-trait-with-another-result-type: 1
+error-through-a-trait-with-another-result-type: 3 4
+error-through-a-trait-with-another-result-type: 7
+error-through-a-trait-with-another-result-type: 13
+error-through-a-trait-with-another-result-type: 16
+error-through-a-trait-with-another-result-type: 2
+error-through-a-trait-with-another-result-type: 5 6
+error-through-a-trait-with-another-result-type: 8
+error-through-a-trait-with-another-result-type: 14
+error-through-a-trait-with-another-result-type: 17
+error-through-a-trait-with-another-result-type: error
+error-through-a-trait-with-another-result-type: error
+error-through-a-trait-with-another-result-type: error
+error-through-a-trait-with-another-result-type: error
+error-through-a-trait-with-another-result-type: error
+error-through-a-trait-with-another-result-type: 9
+error-through-a-trait-with-another-result-type: 10 11
+error-through-a-trait-with-another-result-type: 12
+error-through-a-trait-with-another-result-type: 15
+error-through-a-trait-with-another-result-type: 18
+error-through-a-trait-with-another-result-type: 9
+error-through-a-trait-with-another-result-type: 10 11
+error-through-a-trait-with-another-result-type: 12
+error-through-a-trait-with-another-result-type: 15
+error-through-a-trait-with-another-result-type: 18
+error-through-a-trait-with-another-result-type: 9
+error-through-a-trait-with-another-result-type: 10 11
+error-through-a-trait-with-another-result-type: 12
+error-through-a-trait-with-another-result-type: 15
+error-through-a-trait-with-another-result-type: 18
+extra-default-argument-in-stringable: B
+extra-default-argument-in-stringable: Stringable B
+forwarding-iso-and-ref-parameters-of-two-traits: 2
+forwarding-iso-and-ref-parameters-of-two-traits: 1
+generic-method-passes-its-type-parameter-on: 1
+generic-method-passes-its-type-parameter-on: 2
+generic-method-passes-its-type-parameter-on: None
+generic-method-passes-its-type-parameter-on: hello 4
+generic-method-passes-its-type-parameter-on: First isn't a Keeps
+generic-method-passes-its-type-parameter-on: Same is a Keeps 5
+intersection-method-of-one-member: 1
+intersection-that-starts-with-an-alias-for-an-intersection: local 6
+intersection-that-starts-with-an-alias-for-an-intersection: alias of an alias 6
+intersection-that-starts-with-an-alias-for-an-intersection: tuple 6
+intersection-that-starts-with-an-alias-for-an-intersection: union 6
+intersection-that-starts-with-an-alias-for-an-intersection: match K, not K
+intersection-that-starts-with-an-alias-for-an-intersection: viewpoint 6
+intersection-that-starts-with-an-alias-for-an-intersection: generic viewpoint 6
+intersection-that-starts-with-an-alias-for-an-intersection: field 6
+intersection-that-starts-with-an-alias-for-an-intersection: generic 6
+intersection-that-starts-with-an-alias-for-an-intersection: inherited 6
+intersection-that-starts-with-an-alias-for-an-intersection: inherited, not a K 0
+method-names-tuple-parameters-of-two-traits: A a0 a23
+method-names-tuple-parameters-of-two-traits: B b0 b23
+method-type-parameter-bounded-by-a-tuple: string
+method-type-parameter-bounded-by-a-tuple: tuple1
+method-type-parameter-bounded-by-a-tuple: union2
+method-type-parameter-bounded-by-a-tuple: same
+method-type-parameter-bounded-by-a-tuple: direct4
+method-type-parameter-bounded-by-a-tuple: this
+method-type-parameter-bounded-by-a-tuple: alias
+method-type-parameter-bounded-by-a-tuple: union
+method-type-parameter-bounded-by-a-tuple: give
+method-type-parameter-bounded-by-a-tuple: view
+method-type-parameter-bounded-by-a-tuple: 8
+method-type-parameter-bounded-by-a-tuple: 9
+method-type-parameter-bounded-by-a-tuple: true
+method-type-parameter-bounded-by-a-tuple: true
+method-type-parameter-bounded-by-a-tuple: true
+method-type-parameter-bounded-by-a-tuple: true
+method-type-parameter-bounded-by-a-tuple: true
+method-type-parameter-bounded-by-a-tuple: share
+method-type-parameter-bounded-by-a-tuple: 10
+object-literal-bare-inherited-and-comparable-calls: 1
+partial-application-box-apply: 63
+partial-application-method-literal-default: 42
+partial-application-of-type-not-matched-by-ephemeral-form: 1
+partial-application-of-type-not-matched-by-ephemeral-form: 7
+partial-application-that-is-only-in-part-of-an-intersection: 3 5 6 6
+partial-application-that-is-only-in-part-of-an-intersection: 1 3 4 4
+stateless-literal-eq-ne: 1
+trait-constructor-and-funs-of-one-name: 5

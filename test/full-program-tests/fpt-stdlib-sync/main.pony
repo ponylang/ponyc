@@ -8,4 +8,6 @@ actor Main
     SS05Run(out)
     SS06Run(out)
     SS07Run(out)
+    SS08Run(env, out)
+    SS09Run(env, out)
     out.print_all(env.out)
