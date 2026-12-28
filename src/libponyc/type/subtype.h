@@ -73,8 +73,9 @@ bool is_subtype_exact_dontcare(ast_t* sub, ast_t* super, pass_opt_t* opt);
  * result is false because the recursion-divergence guard (ponylang/ponyc#1216),
  * a non-monotone check boundary, or an indeterminate iftype specialization
  * guard stopped part of the check, because the unions in an intersection give
- * too many choices to check, or because ponyc can't tell whether two guarded
- * methods are ever chosen for the same types, and to false otherwise.
+ * too many choices to check, because a constraint has too many types to combine
+ * their capabilities, or because ponyc can't tell whether two guarded methods
+ * are ever chosen for the same types, and to false otherwise.
  * Restores the caller's stop state on return.
  */
 bool is_subtype_noting_guard(ast_t* sub, ast_t* super, bool* guard_stopped,

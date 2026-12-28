@@ -310,6 +310,34 @@ bool type_has_typeparamref(ast_t* type);
  */
 ast_t* typeparam_upper(ast_t* typeparamref, pass_opt_t* opt);
 
+typedef enum
+{
+  // No member was limited. The members can still have fewer capabilities
+  // together than one of them has alone.
+  COMBINE_CAPS_SAME,
+
+  // At least one member was limited or taken out.
+  COMBINE_CAPS_CHANGED,
+
+  // The members have no capability in common, so no type argument fits.
+  COMBINE_CAPS_IMPOSSIBLE,
+
+  // The constraint is too large to tell.
+  COMBINE_CAPS_TOO_LARGE
+} combine_caps_t;
+
+/**
+ * Combine the capabilities of the members of the intersection `constraint`.
+ * With COMBINE_CAPS_CHANGED, `combined` is the constraint with each member
+ * limited to the capabilities that all of them allow, and the caller frees it.
+ * For `(T #any & Any #share)`, it is `(T #share & Any #share)`. A member can
+ * keep more than that, but the result allows the same type arguments, and is a
+ * subtype of each constraint that `constraint` is a subtype of. Otherwise,
+ * `combined` is NULL.
+ */
+combine_caps_t typeparam_combine_constraint_caps(ast_t* constraint,
+  ast_t** combined);
+
 /**
  * Like typeparam_upper, but a union, intersection or tuple can keep the type
  * aliases that are in the constraint. The bound itself is never an alias.

@@ -1,7 +1,10 @@
 #include <gtest/gtest.h>
 #include <platform.h>
 
+#include <algorithm>
 #include <cstring>
+#include <map>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -9877,4 +9880,941 @@ TEST_F(TypeParamsTest, TypeParameterAsItsOwnTypeArgument)
     SetUp();
     TEST_COMPILE((prelude + program).c_str());
   }
+}
+
+// A type argument must fit each member of the trait's constraint. So an
+// override's constraint only has to allow the capabilities that all the members
+// allow.
+TEST_F(TypeParamsTest, OverrideOfIntersectionConstraintWithCombinedCapability)
+{
+  static const struct { const char* constraint; const char* override; bool ok; }
+    cases[] =
+  {
+    {"(T #any & Any #share)", "T #share", true},
+    {"(Any #share & T #any)", "T #share", true},
+    {"(T #any & Any #share)", "T #send", true},
+    {"(T #any & Any val)", "T val", true},
+    {"(T #share & Any #read)", "T val", true},
+    {"(T #any & (U #any & Any #share))", "U #share", true},
+    {"(T #any & U #any & Any #share)", "(T #share & U #share)", true},
+    {"((T #any | U #any) & Any #share)", "(T #share | U #share)", true},
+    {"((T #any & Any #share) | U val)", "(T #share | U val)", true},
+    {"(Both #any & Any #share)", "U #share", true},
+    {"(G[A] #any & Any #share)", "G[A] #share", true},
+    {"(T #share & Any tag)", "T tag", true},
+    {"(T #alias & Any tag)", "T tag", true},
+    {"((T ref | U val) & Any #share)", "U val", true},
+    {"(T #any* & Any #send*)", "T #send*", true},
+    {"(T #any & #share)", "T #share", true},
+
+    // No capability is exactly what is left.
+    {"(T #any & (Any ref | Any val))", "T #read", true},
+    {"(T #any & (Any iso | Any tag))", "T #send", true},
+    {"(T #any & (U ref | V tag))", "T #alias", true},
+    {"(T #any & (Any ref | Any val))", "(T ref | T val)", true},
+
+    // The override's constraint is a union, and Any #share rules out T ref.
+    {"((T ref | U val) & Any #share)", "(U val | V val)", true},
+    {"((T ref | U val) & Any #share)", "(U val | T val)", true},
+    {"((T ref | U #any) & Any #share)", "(U #share | V val)", true},
+    {"((T ref | U #any) & Any #share)", "(U #share | V #share)", true},
+
+    // C1 isn't a V, so only the choice with T is possible.
+    {"((C1 #any | T #any) & V #any & Any #share)", "T #share", true},
+
+    // The choice with C1 doesn't count, so its capability doesn't either.
+    {"(T #any & (U val | C1 ref))", "T val", true},
+    {"(T #any & (U #read | C1 tag))", "T #read", true},
+
+    // A choice of types without a common capability doesn't count.
+    {"((T ref | U val) & (V #read | W #send))",
+      "((T ref & V ref) | (U val & (V val | W val)))", true},
+    {"((V #read | W #send) & (T ref | U val))",
+      "((T ref & V ref) | (U val & (V val | W val)))", true},
+    {"((T ref | U val) & (V ref | W val))",
+      "((T ref & V ref) | (U val & W val))", true},
+    {"((T ref | T val) & (U ref | U val))",
+      "((T ref & U ref) | (T val & U val))", true},
+    {"((T #any | (Any box & U #share)) & Any #alias)", "T #alias", true},
+    {"((T #any | (Any ref & U val)) & Any #read)", "T #read", true},
+    {"((T #share | (Any box & U tag)) & Any #any)", "T #share", true},
+
+    // No type argument fits the constraint.
+    {"((Any iso | T #alias) & (U trn & #share))",
+      "((U #read | #read) | U #share | (#share & Any #any))", true},
+
+    {"((C1 val | C2 val) & (C3 val | V tag))", "T val", true},
+
+    // TU counts for each union, and not only for the first one.
+    {"((TU | V val) & (TU | W val) & Any #share)", "(T val | W val)", true},
+
+    // Nothing is left of one part of the constraint.
+    {"(((T #any & U ref) | V val) & Any #share)", "V val", true},
+    {"((((T ref | U ref) & V #any) | V val) & Any #share)", "V val", true},
+    {"((Both ref | V val) & Any #share)", "V val", true},
+    {"(Either & Any #share)", "U val", true},
+
+    // The override's constraint is an alias.
+    {"(T #any & Any val)", "TVal", true},
+    {"(T #any & U #any & Any val)", "BothVal", true},
+    {"((T #any & Any val) | U ref)", "Either2", true},
+    {"(T #any & Any #share)", "TVal", false},
+
+    // Each type that fits TU fits the union too.
+    {"(TU & (TU | V val) & Any #share)", "T val", true},
+
+    {"(T #any & Any #read)", "T #share", false},
+    {"(T #any & Any #read)", "T box", false},
+    {"(T #share & Any #read)", "T tag", false},
+    {"(T #any & Any #share)", "U #share", false},
+    {"(T #any & Any #share)", "(T #share & U #share)", false},
+    {"((T #any | U #any) & Any #share)", "T #share", false},
+    {"(T #any* & Any #send*)", "T #send", false},
+    {"(T #any & (Any ref | Any val))", "T val", false},
+    {"(T #any & (U val | C1 ref))", "U ref", false},
+    {"(TU & (TU | V val) & Any #share)", "V val", false},
+    {"((T ref | U val) & (V ref | W val))", "(T ref & V ref)", false},
+    {"((T ref | U val) & Any #share)", "(T val | V val)", false},
+    {"((C1 #any | T #any) & V #any & Any #share)", "C1 #share", false},
+    {"((C1 #any | T #any) & V #any & Any #share)", "T val", false}
+  };
+
+  for(const auto& c : cases)
+  {
+    std::string src =
+      "trait T\n"
+      "trait U\n"
+      "trait G[X: Any #any]\n"
+      "trait V\n"
+      "trait W\n"
+      "class C1\n"
+      "class C2\n"
+      "class C3\n"
+      "type Both is (T & U)\n"
+      "type TU is (T val & U val)\n"
+      "type Either is (T ref | U val)\n"
+      "type Either2 is (T val | U ref)\n"
+      "type TVal is T val\n"
+      "type BothVal is (T val & U val)\n"
+      "trait Base\n"
+      "  fun f[A: " + std::string(c.constraint) + "](): None\n"
+      "class K is Base\n"
+      "  fun f[A: " + std::string(c.override) + "](): None => None\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+
+    if(c.ok)
+    {
+      TEST_COMPILE(src.c_str());
+    } else {
+      TEST_ERRORS_1(src.c_str(), "type does not implement its provides list");
+    }
+  }
+}
+
+// A class can be used as an interface if its method's constraint allows each
+// type argument that the interface's intersection allows. Sometimes only two
+// members together have all the methods of the constraint's type.
+TEST_F(TypeParamsTest, MethodWithCombinedCapabilityFitsAnInterface)
+{
+  static const struct { const char* constraint; bool ok; } cases[] =
+  {
+    {"T #share", true},
+    {"Both #share", true},
+    {"Both val", false},
+    {"Other #share", false}
+  };
+
+  for(const auto& c : cases)
+  {
+    std::string src =
+      "trait T\n"
+      "  fun tag t(): None => None\n"
+      "trait U\n"
+      "  fun tag u(): None => None\n"
+      "trait Other\n"
+      "interface Both\n"
+      "  fun tag t(): None\n"
+      "  fun tag u(): None\n"
+      "interface I\n"
+      "  fun f[A: (T #any & U #any & Any #share)](): None\n"
+      "class K\n"
+      "  fun f[A: " + std::string(c.constraint) + "](): None => None\n"
+      "primitive P\n"
+      "  fun g(k: K): I => k\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+
+    if(c.ok)
+    {
+      TEST_COMPILE(src.c_str());
+    } else {
+      TEST_ERRORS_1(src.c_str(), "function body isn't the result type");
+    }
+  }
+
+  TearDown();
+  SetUp();
+  TEST_COMPILE(
+    "trait T\n"
+    "trait Base[C: T #any]\n"
+    "  fun f[A: (C & Any #share)](): None\n"
+    "class K[C: T #any] is Base[C]\n"
+    "  fun f[A: T #share](): None => None\n");
+
+  // The type argument puts an iso^ in the constraint.
+  TearDown();
+  SetUp();
+  TEST_COMPILE(
+    "trait T\n"
+    "trait V\n"
+    "trait Base[C: Any #any*]\n"
+    "  fun f[A: (T #any* & C)](): None\n"
+    "class K is Base[V iso^]\n"
+    "  fun f[A: T #send*](): None => None\n");
+}
+
+// I1 and I2 accept the same type arguments for `f`, so a case for one after the
+// other can't be reached. The same goes for a specialization whose guard allows
+// the same types as an earlier one.
+TEST_F(TypeParamsTest, CombinedCapabilityDecidesWhatIsReachable)
+{
+  const char* types =
+    "trait T\n"
+    "trait U\n"
+    "interface I1\n"
+    "  fun f[A: (T #any & Any #share)](): U8\n"
+    "interface I2\n"
+    "  fun f[A: T #share](): U8\n";
+
+  std::string match = std::string(types) +
+    "primitive P\n"
+    "  fun g(x: (I1 | I2)): U8 =>\n"
+    "    match x\n"
+    "    | let i: I1 => 1\n"
+    "    | let i: I2 => 2\n"
+    "    end\n";
+  TEST_ERRORS_1(match.c_str(), "match contains unreachable cases");
+
+  TearDown();
+  SetUp();
+  std::string match_else = std::string(types) +
+    "primitive P\n"
+    "  fun g(x: I2): U8 =>\n"
+    "    match x | let i: I1 => 1 else 2 end\n";
+  TEST_ERRORS_1(match_else.c_str(),
+    "match is exhaustive, the else clause is unreachable");
+
+  TearDown();
+  SetUp();
+  std::string as = std::string(types) +
+    "primitive P\n"
+    "  fun g(x: I2): U8 =>\n"
+    "    try (x as I1).f[T val]() else 0 end\n";
+  TEST_ERRORS_1(as.c_str(), "Cannot cast to same type");
+
+  TearDown();
+  SetUp();
+  std::string guard = std::string(types) +
+    "primitive P\n"
+    "  fun h[A: Any #any](): U8 => 0\n"
+    "  fun h[A: Any #any](): U8 iftype A <: (T #share | U ref) => 1\n"
+    "  fun h[A: Any #any](): U8\n"
+    "    iftype A <: ((T #any & Any #share) | U ref) => 2\n";
+  TEST_ERRORS_1(guard.c_str(), "specialization is unreachable because a "
+    "previous guard matches all the same types");
+}
+
+// A lambda gets its parameter types from an intersection of two interfaces if
+// their constraints allow the same type arguments.
+TEST_F(TypeParamsTest, LambdaForInterfacesWithEqualCombinedCapability)
+{
+  for(bool ok : {true, false})
+  {
+    std::string src =
+      "trait T\n"
+      "interface F1\n"
+      "  fun apply[A: (T #any & Any #share)](x: U8): U8\n"
+      "interface F2\n"
+      "  fun apply[A: T " + std::string(ok ? "#share" : "#send") +
+      "](x: U8): U8\n"
+      "primitive P\n"
+      "  fun h(f: (F1 & F2)) => None\n"
+      "  fun g() => h({[A: T " + std::string(ok ? "#share" : "#send") +
+      "](x) => x})\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+
+    if(ok)
+    {
+      TEST_COMPILE(src.c_str());
+    } else {
+      TEST_ERRORS_1(src.c_str(), "a lambda parameter must specify a type or be "
+        "inferable from context");
+    }
+  }
+}
+
+// A type parameter with an intersection as its constraint can be a type
+// argument for a constraint that allows the same types with the capabilities
+// that all the members allow. The intersection can be in a union.
+TEST_F(TypeParamsTest, TypeArgumentWithCombinedCapability)
+{
+  static const struct { const char* from; const char* to; bool ok; } cases[] =
+  {
+    {"((T #any & Any #share) | U ref)", "(T #share | U ref)", true},
+    {"(T #share & Any tag)", "T tag", true},
+    {"((T #any & Any #read) | U ref)", "(T #share | U ref)", false},
+    {"(T #share & Any #send)", "T tag", false},
+
+    // C! can be a val.
+    {"(C! & U #any)", "U #alias", true},
+    {"(C! & U #any)", "U tag", false}
+  };
+
+  for(const auto& c : cases)
+  {
+    std::string src =
+      "trait T\n"
+      "trait U\n"
+      "primitive P\n"
+      "  fun f[A: " + std::string(c.to) + "](): None => None\n"
+      "  fun g[C: T #any, A: " + std::string(c.from) + "](): None => f[A]()\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+
+    if(c.ok)
+    {
+      TEST_COMPILE(src.c_str());
+    } else {
+      TEST_ERRORS_1(src.c_str(), "type argument is outside its constraint");
+    }
+  }
+}
+
+// K is an I. CI isn't one, because X isn't one of the types in I's constraint.
+// ponyc must be able to show both for many members that each allow iso^.
+TEST_F(TypeParamsTest, CombinedCapabilityOfManyMembersHasAnAnswer)
+{
+  std::string traits;
+  std::string members;
+
+  for(int i = 0; i < 10; i++)
+  {
+    traits += "trait T" + std::to_string(i) + "\n";
+    members += "T" + std::to_string(i) + " #any* & ";
+  }
+
+  std::string src = traits +
+    "trait X\n"
+    "interface I\n"
+    "  fun m[A: (" + members + "Any #send*)](): U8\n"
+    "class CI\n"
+    "  fun m[A: X #send*](): U8 => 1\n"
+    "class K\n"
+    "  fun m[A: T0 #send*](): U8 => 1\n"
+    "primitive P\n"
+    "  fun i(k: K): I => k\n"
+    "  fun g[A: Any #any](): U8 => 0\n"
+    "  fun g[A: Any #any](): U8 iftype A <: I ref => 1\n"
+    "  fun g[A: Any #any](): U8 iftype A <: CI ref => 2\n";
+  TEST_COMPILE(src.c_str());
+}
+
+// The first constraint has aliases that name the ones of the level below twice,
+// so they stand for a very large type. ponyc needs each of them only once. The
+// second one has many different types, and there is no answer for that.
+TEST_F(TypeParamsTest, CombinedCapabilityOfVeryLargeConstraint)
+{
+  for(bool aliases : {true, false})
+  {
+    std::string types =
+      "trait T\n"
+      "trait E\n"
+      "trait F\n";
+    std::string constraint;
+
+    if(aliases)
+    {
+      types +=
+        "type A0 is (E val & F val)\n"
+        "type B0 is (F val & E val)\n";
+
+      for(int i = 1; i <= 40; i++)
+      {
+        std::string n = std::to_string(i);
+        std::string below = std::to_string(i - 1);
+        types += "type A" + n + " is (A" + below + " & B" + below + ")\n"
+          "type B" + n + " is (B" + below + " & (A" + below + " | E val))\n";
+      }
+
+      constraint = "A40";
+    } else {
+      constraint = "E val";
+
+      for(int i = 0; i < 1100; i++)
+      {
+        std::string n = std::to_string(i);
+        types += "trait M" + n + "\n";
+        constraint += " & M" + n + " val";
+      }
+    }
+
+    std::string src = types +
+      "interface val Base\n"
+      "  fun f[A: (" + constraint + " & T #any)](): None\n"
+      "class val K\n"
+      "  new val create() => None\n"
+      "  fun f[A: T val](): None => None\n"
+      "primitive P\n"
+      "  fun g[X: Any val](): U8 =>\n"
+      "    iftype X <: Base then 1 else 2 end\n"
+      "actor Main\n"
+      "  new create(env: Env) => P.g[K]()\n";
+    SCOPED_TRACE(aliases);
+    TearDown();
+    SetUp();
+
+    if(aliases)
+    {
+      TEST_COMPILE_IR(src.c_str());
+    } else {
+      TEST_ERRORS_1(src.c_str(), "cannot decide whether K val is a subtype of "
+        "Base val in this iftype condition");
+    }
+  }
+}
+
+// The second method has an alias as its constraint that is also a part of the
+// first one's. No type argument fits C1 and C2, or T and C1. An alias with such
+// a member of a union, and one next to too many choices, get the same answer in
+// both places.
+TEST_F(TypeParamsTest, CombinedCapabilityOfAliasDoesntDependOnTheOrderOfMethods)
+{
+  std::string choices;
+  std::string traits;
+
+  for(int i = 0; i < 11; i++)
+  {
+    std::string n = std::to_string(i);
+    traits += "trait Q" + n + "\n"
+      "trait R" + n + "\n";
+    choices += " & (Q" + n + " val | R" + n + " val)";
+  }
+
+  const std::string constraints[][2] =
+  {
+    {"(One & U val)", "One"},
+    {"(None1" + choices + " & T val)", "None1"}
+  };
+
+  for(const auto& c : constraints)
+  {
+    for(bool alias_first : {true, false})
+    {
+      std::string src = traits +
+        "trait T\n"
+        "trait U\n"
+        "class C1\n"
+        "class C2\n"
+        "class C3 is (T & U)\n"
+        "type One is ((C1 val & C2 val) | C3 val)\n"
+        "type None1 is (C1 val & C2 val)\n"
+        "interface Base\n"
+        "  fun f[A: " + c[alias_first ? 1 : 0] + "](): None\n"
+        "  fun g[A: " + c[alias_first ? 0 : 1] + "](): None\n"
+        "class K\n"
+        "  fun f[A: T val](): None => None\n"
+        "  fun g[A: T val](): None => None\n"
+        "primitive P\n"
+        "  fun h(k: K): Base => k\n";
+      SCOPED_TRACE(c[1] + (alias_first ? " first" : " last"));
+      TearDown();
+      SetUp();
+      TEST_COMPILE(src.c_str());
+    }
+  }
+}
+
+// K[C] is a Base[C], so it has to be one for each type argument too. If not,
+// the method table of K for that Base is empty, and a call through it crashes.
+// For many of these type arguments, nothing fits the constraint of f in Base.
+TEST_F(TypeParamsTest, GenericClassWithCombinedCapabilityFitsForEachTypeArg)
+{
+  static const struct { const char* base; const char* k; } constraints[] =
+  {
+    {"(C & Any val)", "C val"},
+    {"(C & Any val)", "(U ref | C val)"},
+    {"(C tag & C box)", "U trn"},
+    {"((C val | C tag) & (C box | C ref))", "U trn"},
+    {"((C tag | V val) & (C box | V val))", "V val"},
+    {"(T #any & (C tag & C ref))", "U val"},
+    {"(C & T val & Any #share)", "T val"},
+    {"(C & (C1 val | C2 val))", "(C1 val | C2 val)"}
+  };
+
+  const char* typeargs[] = {"T ref", "T val", "T iso", "C1 val", "C2 ref",
+    "(T ref | T val)", "(T iso | None)", "(T val & U val)", "None", "A1",
+    "(T ref, U8)", "(T val, U8)", "(U8, U8, U8)", "((T ref | T val), U8)",
+    "((T iso | U val), U8)", "(((T ref | T val), U8), U8)",
+    "((T val, U8) | None)", "((T ref, U8) | (T val, U8))", "{(U8): U8} ref",
+    "Array[T] val", "Any ref", "TU", "(TU, U8)", "Big10"};
+
+  for(const auto& c : constraints)
+  {
+    std::string src =
+      "trait T\n"
+      "trait U\n"
+      "trait V\n"
+      "class C1\n"
+      "class C2 is T\n"
+      "actor A1 is T\n"
+      "type TU is (T val & U val)\n"
+      "type Big0 is (T ref, T ref)\n";
+
+    for(int n = 1; n <= 10; n++)
+    {
+      std::string below = "Big" + std::to_string(n - 1);
+      src += "type Big" + std::to_string(n) + " is (" + below + ", " + below +
+        ")\n";
+    }
+
+    src +=
+      "interface Base[C: Any #any]\n"
+      "  fun f[A: " + std::string(c.base) + "](): None\n"
+      "class K[C: Any #any]\n"
+      "  fun f[A: " + c.k + "](): None => None\n"
+      "primitive P\n"
+      "  fun g[C: Any #any](k: K[C]): Base[C] => k\n";
+    size_t i = 0;
+
+    for(const char* arg : typeargs)
+    {
+      src += "  fun g" + std::to_string(i++) + "(k: K[" + arg + "]): Base[" +
+        arg + "] => k\n";
+    }
+
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_COMPILE(src.c_str());
+  }
+}
+
+// The first elements of the tuples can be the same type, and the second ones
+// can't. So no type argument fits both.
+TEST_F(TypeParamsTest, CombinedCapabilityOfTuplesThatDifferInOneElement)
+{
+  for(bool ok : {true, false})
+  {
+    std::string src =
+      "trait T\n"
+      "trait U\n"
+      "class C1\n"
+      "class C2\n"
+      "interface Base[C: Any #any, D: Any #any]\n"
+      "  fun f[A: (C & D)](): None\n"
+      "class K\n"
+      "  fun f[A: U val](): None => None\n"
+      "primitive P\n"
+      "  fun g(k: K): Base[(T val, C1 val), (T val, " +
+        std::string(ok ? "C2" : "C1") + " val)] => k\n";
+    SCOPED_TRACE(ok);
+    TearDown();
+    SetUp();
+
+    if(ok)
+    {
+      TEST_COMPILE(src.c_str());
+    } else {
+      TEST_ERRORS_1(src.c_str(), "function body isn't the result type");
+    }
+  }
+}
+
+// The constraints name interfaces that have methods with such constraints too.
+TEST_F(TypeParamsTest, CombinedCapabilityInsideAnotherConstraint)
+{
+  static const struct { const char* type; const char* interface; bool ok; }
+    cases[] =
+  {
+    {"K1", "Out", true},
+    {"K2", "Out", false},
+    {"R1", "R2", true},
+    {"R2", "R1", true},
+    {"R3", "R1", false}
+  };
+
+  for(const auto& c : cases)
+  {
+    std::string src =
+      "trait T\n"
+      "trait U\n"
+      "interface In1\n"
+      "  fun p[X: (T #any & Any #share)](): None\n"
+      "interface In2\n"
+      "  fun p[X: T #share](): None\n"
+      "interface In3\n"
+      "  fun p[X: T #share](): U8\n"
+      "interface Out\n"
+      "  fun f[A: (In1 #any & Any #share)](): None\n"
+      "class K1\n"
+      "  fun f[A: (U ref | In3 #share | In2 #share)](): None => None\n"
+      "class K2\n"
+      "  fun f[A: (U ref | In3 #share)](): None => None\n"
+      "interface R1\n"
+      "  fun f[A: (R1 #any & Any #share)](): None\n"
+      "interface R2\n"
+      "  fun f[A: R2 #share](): None\n"
+      "interface R3\n"
+      "  fun f[A: R3 val](): None\n"
+      "primitive P\n"
+      "  fun g(x: " + std::string(c.type) + "): " + c.interface + " => x\n";
+    SCOPED_TRACE(std::string(c.type) + " as " + c.interface);
+    TearDown();
+    SetUp();
+
+    if(c.ok)
+    {
+      TEST_COMPILE(src.c_str());
+    } else {
+      TEST_ERRORS_1(src.c_str(), "function body isn't the result type");
+    }
+  }
+}
+
+// In the iftype, C and D are only a val. So is the A that has both types.
+TEST_F(TypeParamsTest, TypeArgumentWithNarrowedTypeParametersInItsBound)
+{
+  static const struct { const char* iftype; const char* to; bool ok; } cases[] =
+  {
+    {"A! <: Any val", "T val", true},
+    {"A <: Any ref", "T ref", true},
+    {"A <: Stringable val", "T val", true},
+    {"A <: Any val", "U val", true},
+    {"A <: Any val", "T ref", false},
+    {"A <: Any #share", "T box", false}
+  };
+
+  for(const auto& c : cases)
+  {
+    std::string src =
+      "trait T\n"
+      "trait U\n"
+      "interface Stringable\n"
+      "  fun string(): U8\n"
+      "primitive P\n"
+      "  fun f[A: " + std::string(c.to) + "](): None => None\n"
+      "  fun g[C: T #any, D: U #read, A: (C & D)](): None =>\n"
+      "    iftype " + c.iftype + " then f[A]() end\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+
+    if(c.ok)
+    {
+      TEST_COMPILE(src.c_str());
+    } else {
+      TEST_ERRORS_1(src.c_str(), "type argument is outside its constraint");
+    }
+  }
+
+  TearDown();
+  SetUp();
+  TEST_COMPILE(
+    "trait T\n"
+    "trait U\n"
+    "type Both[X: Any #any, Y: Any #any] is (X & Y)\n"
+    "primitive P\n"
+    "  fun f[A: T val](): None => None\n"
+    "  fun g[C: T #any, D: U #read, A: (Both[C, D] & Any val)](): None =>\n"
+    "    f[A]()\n");
+}
+
+// Two methods with the same constraint, which K compares with two different
+// ones. The order of the methods doesn't change if K is a Base.
+TEST_F(TypeParamsTest, CombinedCapabilityDoesntDependOnTheOrderOfMethods)
+{
+  std::string traits;
+  std::string many = "E val";
+
+  for(int i = 0; i < 1100; i++)
+  {
+    std::string n = std::to_string(i);
+    traits += "trait M" + n + "\n";
+    many += " & M" + n + " val";
+  }
+
+  struct { std::string constraint; const char* one; const char* both;
+    const char* error; } cases[] =
+  {
+    // No type argument fits.
+    {"(C1 val & C2 val)", "I1 val", "(I1 val | I2 val)", NULL},
+    {"(C1 #any & C2 #share)", "I1 val", "(I1 val | I2 val)", NULL},
+    // Too large.
+    {"(" + many + " & T #any)", "T val", "(Z val | T val)",
+      "cannot decide whether K val is a subtype of Base val in this iftype "
+      "condition"}
+  };
+
+  for(const auto& c : cases)
+  {
+    for(bool one_first : {true, false})
+    {
+      std::string src = traits +
+        "trait T\n"
+        "trait Z\n"
+        "trait E\n"
+        "interface val I1\n"
+        "  fun tag m(): U8\n"
+        "interface val I2\n"
+        "  fun tag m(): Bool\n"
+        "class val C1\n"
+        "class val C2\n"
+        "interface val Base\n"
+        "  fun f[A: " + c.constraint + "](): None\n"
+        "  fun g[A: " + c.constraint + "](): None\n"
+        "class val K\n"
+        "  new val create() => None\n"
+        "  fun f[A: " + (one_first ? c.one : c.both) + "](): None => None\n"
+        "  fun g[A: " + (one_first ? c.both : c.one) + "](): None => None\n"
+        "primitive P\n"
+        "  fun g[X: Any val](): U8 =>\n"
+        "    iftype X <: Base then 1 else 2 end\n";
+
+      if(c.error == NULL)
+        src += "  fun h(k: K): Base => k\n";
+
+      src +=
+        "actor Main\n"
+        "  new create(env: Env) => P.g[K]()\n";
+      SCOPED_TRACE(std::string(c.both) + (one_first ? " last" : " first"));
+      TearDown();
+      SetUp();
+
+      if(c.error == NULL)
+      {
+        TEST_COMPILE_IR(src.c_str());
+      } else {
+        TEST_ERRORS_1(src.c_str(), c.error);
+      }
+    }
+  }
+}
+
+// Each alias has two unions with an alias of the level below. No alias repeats
+// where a type argument has to fit both.
+TEST_F(TypeParamsTest, CombinedCapabilityOfNestedUnionsBoundedTime)
+{
+  std::string src =
+    "trait T\n"
+    "trait Z\n"
+    "trait Q0\n"
+    "trait R0\n"
+    "type A0 is (T | Q0)\n"
+    "type B0 is (T | R0)\n";
+
+  for(int i = 1; i <= 40; i++)
+  {
+    std::string n = std::to_string(i);
+    std::string below = std::to_string(i - 1);
+    src += "trait Q" + n + "\n"
+      "trait R" + n + "\n"
+      "type A" + n + " is ((A" + below + " | Q" + n + ") & (B" + below +
+        " | R" + n + "))\n"
+      "type B" + n + " is ((B" + below + " | Q" + n + ") & (A" + below +
+        " | R" + n + "))\n";
+  }
+
+  src +=
+    "trait Base\n"
+    "  fun f[A: (A40 #any & Any #share)](): None\n"
+    "class K is Base\n"
+    "  fun f[A: Z #share](): None => None\n";
+  TEST_ERRORS_1(src.c_str(), "type does not implement its provides list");
+}
+
+// The members have different capabilities, and there are 512 choices from the
+// unions. The override's constraint has 30 types.
+TEST_F(TypeParamsTest, CombinedCapabilityOfManyChoicesBoundedTime)
+{
+  std::string types =
+    "trait T\n"
+    "  fun tag t(): None => None\n";
+  std::string members;
+  std::string override_types;
+
+  for(int i = 0; i < 9; i++)
+  {
+    std::string n = std::to_string(i);
+    types += "trait L" + n + "\n  fun tag l(): None => None\n"
+      "trait R" + n + "\n  fun tag l(): None => None\n";
+    members += "(L" + n + " #any | R" + n + " #any) & ";
+  }
+
+  for(int i = 0; i < 29; i++)
+  {
+    std::string n = std::to_string(i);
+    types += "interface M" + n + "\n  fun tag m" + n + "(): None\n";
+    override_types += "M" + n + " #any | ";
+  }
+
+  std::string src = types +
+    "interface J\n"
+    "  fun tag t(): None\n"
+    "  fun tag l(): None\n"
+    "trait Base\n"
+    "  fun f[A: (" + members + "T #any & Any #share)](): None\n"
+    "class K is Base\n"
+    "  fun f[A: (" + override_types + "J #share)](): None => None\n";
+  TEST_COMPILE(src.c_str());
+}
+
+// Each combination of capabilities for two members and an override. The
+// override is valid exactly if it allows each capability that both members
+// allow. If they have none in common, no type argument fits, and each override
+// is valid.
+TEST_F(TypeParamsTest, OverrideOfIntersectionConstraintWithEachCapability)
+{
+  static const struct
+  {
+    const char* name;
+    std::set<std::string> allows;
+  } caps[] =
+  {
+    {"iso", {"iso"}},
+    {"trn", {"trn"}},
+    {"ref", {"ref"}},
+    {"val", {"val"}},
+    {"box", {"box"}},
+    {"tag", {"tag"}},
+    {"#read", {"ref", "val", "box"}},
+    {"#send", {"iso", "val", "tag"}},
+    {"#share", {"val", "tag"}},
+    {"#alias", {"ref", "val", "box", "tag"}},
+    {"#any", {"iso", "trn", "ref", "val", "box", "tag"}},
+    {"#send*", {"iso^", "iso", "val", "tag"}},
+    {"#any*", {"iso^", "trn^", "iso", "trn", "ref", "val", "box", "tag"}}
+  };
+
+  std::string src = "trait T\n";
+  size_t line = 1;
+  std::map<size_t, std::string> invalid;
+
+  for(const auto& a : caps)
+  {
+    for(const auto& b : caps)
+    {
+      std::set<std::string> both;
+
+      for(const auto& cap : a.allows)
+      {
+        if(b.allows.count(cap) != 0)
+          both.insert(cap);
+      }
+
+      for(const auto& c : caps)
+      {
+        std::string i = std::to_string(line);
+        std::string constraint = std::string("(T ") + a.name + " & Any " +
+          b.name + ")";
+        src += "trait B" + i + "\n  fun f[A: " + constraint + "](): None\n"
+          "class K" + i + " is B" + i + "\n  fun f[A: T " + c.name +
+          "](): None => None\n";
+
+        if(!std::includes(c.allows.begin(), c.allows.end(), both.begin(),
+          both.end()))
+          invalid[line + 3] = constraint + " and T " + c.name;
+
+        line += 4;
+      }
+    }
+  }
+
+  TEST_ERROR(src.c_str());
+
+  for(errormsg_t* e = errors_get_first(opt.check.errors); e != NULL;
+    e = e->next)
+  {
+    ASSERT_STREQ("type does not implement its provides list", e->msg);
+    ASSERT_EQ((size_t)1, invalid.erase(e->line)) << "valid, but an error: line "
+      << e->line;
+  }
+
+  for(const auto& i : invalid)
+    ADD_FAILURE() << "accepted: " << i.second;
+}
+
+// A member of the trait's constraint is the type parameter C of the trait.
+TEST_F(TypeParamsTest, OverrideOfIntersectionWithTypeParameterOfTrait)
+{
+  static const struct
+  {
+    const char* c;
+    const char* constraint;
+    const char* override;
+    bool ok;
+  } cases[] =
+  {
+    {"T #any", "(C & Any val)", "T val", true},
+    {"T #any", "(C & Any val)", "C", true},
+    {"T #any", "(C & Any val)", "C val", true},
+    {"T #any", "(C & Any val)", "C tag", false},
+
+    // No capability is exactly ref and val.
+    {"(Any ref | Any val)", "(T #any & C)", "T #read", true},
+    {"(Any ref | Any val)", "(T #any & C)", "T val", false},
+
+    // If C is an iso or a trn, C! is a tag or a box, and C doesn't allow that.
+    {"T #any", "(C! & Any tag)", "C", false},
+    {"T #any", "(C! & Any #read)", "C", false},
+    {"T #any", "(C! & Any #read)", "C!", true},
+
+    // Here, C! can only be a val or an alias of an iso.
+    {"(T val & U val)", "(C! & Any #share)", "T val", true},
+    {"(T val | T iso)", "(C! & Any #share)", "T #share", true},
+    {"(T val | T iso)", "(C! & Any #share)", "T val", false}
+  };
+
+  for(const auto& c : cases)
+  {
+    std::string src =
+      "trait T\n"
+      "trait U\n"
+      "trait Base[C: " + std::string(c.c) + "]\n"
+      "  fun f[A: " + c.constraint + "](): None\n"
+      "class K[C: " + c.c + "] is Base[C]\n"
+      "  fun f[A: " + c.override + "](): None => None\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+
+    if(c.ok)
+    {
+      TEST_COMPILE(src.c_str());
+    } else {
+      TEST_ERRORS_1(src.c_str(), "type does not implement its provides list");
+    }
+  }
+}
+
+// The error shows the constraints as the program has them.
+TEST_F(TypeParamsTest, OverrideOfIntersectionConstraintErrorShowsBoth)
+{
+  TEST_ERRORS_1(
+    "trait T\n"
+    "trait Base\n"
+    "  fun f[A: (T #any & Any #read)](): None\n"
+    "class K is Base\n"
+    "  fun f[A: T #share](): None => None\n",
+    "type does not implement its provides list");
+
+  ASSERT_TRUE(first_error_has_frame("type parameter constraint T #share is "
+    "not a supertype of (T #any & Any #read)"));
+  ASSERT_TRUE(first_error_has_frame("no element of (T #any & Any #read) is a "
+    "subtype of T #share"));
 }

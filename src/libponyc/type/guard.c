@@ -4404,8 +4404,12 @@ static bool refute_pair(ast_t* l, ast_t* r, refute_cap_t cap_mode,
 
   // An intersection without a union in it subtypes a tuple, concrete nominal,
   // or trait only when at least one intersection member individually subtypes
-  // it. With a union, a constraint can leave only some of the union's members
-  // (see distributed_isect_sub_x in type/subtype.c).
+  // it. This rule doesn't hold for a constraint whose members have different
+  // capabilities, such as `(T #any & Any #share)` (see is_isect_sub_x in
+  // type/subtype.c). `l` is a type and not a constraint, and all members of an
+  // intersection type have the same capability (see type/isect.c). With a
+  // union, a constraint can leave only some of the union's members (see
+  // distributed_isect_sub_x in type/subtype.c).
   if((ast_id(l) == TK_ISECTTYPE) && !isect_has_union_part(l))
   {
     bool per_member_only = (ast_id(r) == TK_TUPLETYPE);
