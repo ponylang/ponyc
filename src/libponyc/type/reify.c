@@ -5698,6 +5698,38 @@ static bool in_viewpoint_origin(ast_t* ast)
   return false;
 }
 
+// Whether `type` is a struct, also if it's an alias of one or seen through a
+// viewpoint. A viewpoint can only change the capability.
+static bool names_struct(ast_t* type, pass_opt_t* opt)
+{
+  switch(ast_id(type))
+  {
+    case TK_NOMINAL:
+    {
+      ast_t* def = (ast_t*)ast_data(type);
+      return (def != NULL) && (ast_id(def) == TK_STRUCT);
+    }
+
+    case TK_ARROW:
+      return names_struct(ast_childidx(type, 1), opt);
+
+    case TK_TYPEALIASREF:
+    {
+      ast_t* unfolded = typealias_unfold(type);
+
+      if(unfolded == NULL)
+        return false;
+
+      bool ok = names_struct(unfolded, opt);
+      ast_free_unattached(unfolded);
+      return ok;
+    }
+
+    default:
+      return false;
+  }
+}
+
 bool check_nominal_constraints(pass_opt_t* opt, ast_t* ast)
 {
   pony_assert(ast_id(ast) == TK_NOMINAL);
@@ -5738,46 +5770,9 @@ bool check_nominal_constraints(pass_opt_t* opt, ast_t* ast)
     pony_assert(ast_childcount(typeargs) == 1);
     ast_t* typeparam = ast_child(typeparams);
     ast_t* typearg = ast_child(typeargs);
-    bool ok = false;
-
-    switch(ast_id(typearg))
-    {
-      case TK_NOMINAL:
-      {
-        ast_t* def = (ast_t*)ast_data(typearg);
-
-        ok = (def != NULL) && (ast_id(def) == TK_STRUCT);
-        break;
-      }
-
-      case TK_TYPEPARAMREF:
-      {
-        ast_t* def = (ast_t*)ast_data(typearg);
-
-        ok = (def != NULL) && (def == typeparam);
-        break;
-      }
-
-      case TK_ARROW:
-      case TK_TYPEALIASREF:
-      {
-        ast_t* unfolded = viewpoint_or_alias_open(typearg, opt);
-
-        if(unfolded != NULL)
-        {
-          if(ast_id(unfolded) == TK_NOMINAL)
-          {
-            ast_t* def = (ast_t*)ast_data(unfolded);
-            ok = (def != NULL) && (ast_id(def) == TK_STRUCT);
-          }
-
-          ast_free_unattached(unfolded);
-        }
-        break;
-      }
-
-      default: {}
-    }
+    bool ok = names_struct(typearg, opt) ||
+      ((ast_id(typearg) == TK_TYPEPARAMREF) &&
+      (ast_data(typearg) == typeparam));
 
     if(!ok)
     {

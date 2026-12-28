@@ -9678,3 +9678,67 @@ TEST_F(TypeArgInferenceTest, DefaultDropped_PartialApplicationIsStricter)
     "  fun f[X: Any val = C val](x: X) => None\n"
     "  fun g() => P~f(C)\n", "type argument is outside its constraint"));
 }
+
+
+TEST_F(TypeArgInferenceTest, TypesOfBuiltinThatTakeAStruct)
+{
+  // These types can have a struct as a type argument, and inferring it gives
+  // the same type as writing it. Other generic types can't have one.
+  std::string prelude =
+    "struct S\n"
+    "  new create() => None\n"
+    "class K\n"
+    "class Box[A]\n"
+    "  new create(a: A) => None\n"
+    "type Alias is S\n"
+    "class P\n"
+    "  ";
+
+  for(const char* method : {
+    "fun f(s: S): NullablePointer[S] => NullablePointer(s)",
+    "fun f(s: S): NullablePointer[S] => NullablePointer.create(s)",
+    "fun f(): NullablePointer[S] => NullablePointer(S)",
+    "fun f(s: S val): NullablePointer[S val] => NullablePointer(s)",
+    "fun f(s: S iso): NullablePointer[S iso] => NullablePointer(consume s)",
+    "fun f(s: S) => let make = NullablePointer~create(s); make()",
+    "let s: S = S\n"
+      "  fun f(): NullablePointer[this->S] => NullablePointer(s)",
+    "let s: Alias = S\n"
+      "  fun f(): NullablePointer[this->Alias] => NullablePointer(s)",
+    // The builtin package of the tests doesn't have this one.
+    "fun f(p: Pointer[S]): Array[S] => Array.from_cpointer(p, 1)",
+    "fun f(p: Pointer[@{()} val]): Array[@{()} val] =>\n"
+      "    Array.from_cpointer(p, 1)"})
+  {
+    SCOPED_TRACE(method);
+    TearDown();
+    SetUp();
+
+    if(strstr(method, "from_cpointer") != NULL)
+      set_builtin(NULL);
+
+    TEST_COMPILE((prelude + method).c_str());
+  }
+
+  const struct
+  {
+    const char* method;
+    const char* error;
+  } errors[] = {
+    {"let k: K = K\n  fun f() => NullablePointer(k)",
+      "the type argument to NullablePointer must be a struct"},
+    {"fun f(k: K) => NullablePointer(k)",
+      "the type argument to NullablePointer must be a struct"},
+    {"fun f(s: S) => Box(s)", "a struct cannot be used as a type argument"},
+    {"fun f(b: @{()} val) => Box(b)",
+      "a bare type cannot be used as a type argument"}
+  };
+
+  for(const auto& e : errors)
+  {
+    SCOPED_TRACE(e.method);
+    TearDown();
+    SetUp();
+    TEST_ERRORS_1((prelude + e.method).c_str(), e.error);
+  }
+}
