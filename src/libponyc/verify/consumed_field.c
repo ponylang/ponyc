@@ -754,11 +754,15 @@ static bool check_param_default(consumed_field_t* f, pass_opt_t* opt,
 // value that's matched.
 #define PATTERN_EQ_BODY ((size_t)-2)
 
-// The number of arguments in the call whose method reference is `method_ref`.
-// SIZE_MAX if it isn't part of a call, such as in an `addressof`.
+// The number of arguments in the call whose method reference is `method_ref`,
+// or that C passes if this is the method of an `addressof`. SIZE_MAX if it's
+// neither.
 static size_t argument_count(ast_t* method_ref)
 {
   ast_t* call = ast_parent(method_ref);
+
+  if((call != NULL) && (ast_id(call) == TK_ADDRESS))
+    return addressof_param_count(call);
 
   if((call == NULL) || (ast_id(call) != TK_CALL) ||
     (ast_child(call) != method_ref))
