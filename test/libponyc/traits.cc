@@ -8257,31 +8257,6 @@ TEST_F(TraitsTest, InheritedIftypeSpecCompatNoPrecedesIndet)
   ASSERT_EQ(ast_childcount(f), (size_t)4);
 }
 
-TEST_F(TraitsTest, InheritedIftypeMixedCapIntersectionConstraintRejected)
-{
-  const char* src =
-    "trait T1\n"
-    "trait T2\n"
-
-    "trait Runner[A: T1 box]\n"
-    "  fun f(): (U64 | String) => \"default\"\n"
-    "  fun f(): U64 iftype A <: T2 ref => 42\n"
-
-    "class Sub[X: T1 box] is Runner[X]\n"
-
-    "primitive P\n"
-    "  fun apply[X: (T1 box & T2 ref)]() =>\n"
-    "    let s: Runner[X] = Sub[X]\n"
-    "    s.f()\n";
-
-  const char* errs[] = {
-    "unsatisfiable or mixed-capability intersection",
-    "unsatisfiable or mixed-capability intersection",
-    NULL
-  };
-  DO(test_expected_errors(src, "expr", errs));
-}
-
 TEST_F(TraitsTest, InheritedIftypeIncomparableCapIntersectionTypeargRejected)
 {
   const char* src =
@@ -8358,7 +8333,7 @@ TEST_F(TraitsTest, InheritedIftypeInhabitedIntersectionTypeargAccepted)
     "class AnySub[X: Any #any] is AnyRunner[X]\n"
 
     "primitive Mixed\n"
-    "  fun apply[X: (T1 ref & T2 box)](): (U64 | String) =>\n"
+    "  fun apply[X: (T1 ref & T2 #read)](): (U64 | String) =>\n"
     "    let s: Runner[X] = Sub[X]\n"
     "    s.f()\n"
 
@@ -8440,15 +8415,13 @@ TEST_F(TraitsTest, InheritedIftypeMethodTypeargIntersectionConstraintRejected)
 TEST_F(TraitsTest, InheritedIftypeAliasIntersectionConstraintRejected)
 {
   const char* alias_src =
-    "trait T1\n"
-    "trait T2\n"
-    "type Bad is (T1 box & T2 ref)\n"
+    "type Bad is (U8 val & String val)\n"
 
-    "trait Runner[A: T1 box]\n"
+    "trait Runner[A: Any val]\n"
     "  fun f(): (U64 | String) => \"default\"\n"
-    "  fun f(): U64 iftype A <: T2 ref => 42\n"
+    "  fun f(): U64 iftype A <: String val => 42\n"
 
-    "type MyRunner[A: T1 box] is Runner[A]\n"
+    "type MyRunner[A: Any val] is Runner[A]\n"
 
     "primitive P\n"
     "  fun check[X: Bad](x: MyRunner[X]) => None\n";
@@ -8458,25 +8431,6 @@ TEST_F(TraitsTest, InheritedIftypeAliasIntersectionConstraintRejected)
     NULL
   };
   DO(test_expected_errors(alias_src, "expr", errs));
-}
-
-TEST_F(TraitsTest, InheritedIftypeTypeparamConstraintIntersectionRejected)
-{
-  const char* src =
-    "trait T1\n"
-    "trait T2\n"
-
-    "trait Runner[A: T1 box]\n"
-    "  fun f(): (U64 | String) => \"default\"\n"
-    "  fun f(): U64 iftype A <: T2 ref => 42\n"
-
-    "class Sub[X: (T1 box & T2 ref)] is Runner[X]\n";
-
-  const char* errs[] = {
-    "unsatisfiable or mixed-capability intersection",
-    NULL
-  };
-  DO(test_expected_errors(src, "expr", errs));
 }
 
 TEST_F(TraitsTest, InheritedIftypeNestedTupleIntersectionConstraintRejected)
@@ -9660,18 +9614,21 @@ TEST_F(TraitsTest, OwnGuardWithTooManyCapabilityCombinationsIsAnError)
   }
 }
 
-// No type argument satisfies Z's constraint, so the second guard never holds. A
-// guard that never holds isn't reported as unreachable.
+// No type argument satisfies Z's constraint in K, so the second guard never
+// holds. A guard that never holds isn't reported as unreachable.
 TEST_F(TraitsTest, GuardOnATypeParamWithNoPossibleCapabilityIsNotCovered)
 {
   const char* src =
     "trait T\n"
     "class C is T\n"
     "class Box[X: Any #any]\n"
-    "primitive P[Z: (T box & C ref), A: Any #any]\n"
-    "  fun f(): U8 => 0\n"
-    "  fun f(): U8 iftype A <: Box[C box] ref => 1\n"
-    "  fun f(): U8 iftype A <: Box[Z] ref => 2\n";
+    "trait Q[X: Any #any]\n"
+    "  fun f[Z: (T box & X), A: Any #any](): U8 => 0\n"
+    "  fun f[Z: (T box & X), A: Any #any](): U8\n"
+    "    iftype A <: Box[C box] ref => 1\n"
+    "  fun f[Z: (T box & X), A: Any #any](): U8\n"
+    "    iftype A <: Box[Z] ref => 2\n"
+    "primitive P is Q[C ref]\n";
 
   DO(test_compile(src, "verify"));
 }
@@ -14827,46 +14784,46 @@ TEST_F(TraitsTest, InheritedAliasCapabilityMismatchClash)
       "  fun f(): Id[A] iso ?\n",
       "class C", "T1[Foo iso]", "T2[Foo iso]"
     },
-    // Unsatisfiable intersection constraints (#8226).
+    // Intersection constraints (#8226).
     {
       "type Id[A: Any #any] is A\n"
       "trait Foo\n"
       "trait Bar\n"
-      "trait T1[A: (Foo iso & Bar tag)]\n"
+      "trait T1[A: (Foo iso & Bar #send)]\n"
       "  fun f(x: box->A) => None\n"
-      "trait T2[A: (Foo iso & Bar tag)]\n"
+      "trait T2[A: (Foo iso & Bar #send)]\n"
       "  fun f(x: box->(Id[A] tag))\n",
-      "class C[A: (Foo iso & Bar tag)]", "T1[A]", "T2[A]"
+      "class C[A: (Foo iso & Bar #send)]", "T1[A]", "T2[A]"
     },
     {
       "type Id[A: Any #any] is A\n"
       "trait Foo\n"
       "trait Bar\n"
-      "trait T1[A: (Foo trn & Bar box)]\n"
+      "trait T1[A: (Foo trn & Bar #any)]\n"
       "  fun f(x: box->A) => None\n"
-      "trait T2[A: (Foo trn & Bar box)]\n"
+      "trait T2[A: (Foo trn & Bar #any)]\n"
       "  fun f(x: box->(Id[A] box))\n",
-      "class C[A: (Foo trn & Bar box)]", "T1[A]", "T2[A]"
+      "class C[A: (Foo trn & Bar #any)]", "T1[A]", "T2[A]"
     },
     {
       "type Id[A: Any #any] is A\n"
       "trait Foo\n"
       "trait Bar\n"
-      "trait T1[A: (Foo val & Bar tag)]\n"
+      "trait T1[A: (Foo #share & Bar tag)]\n"
       "  fun f(x: box->A) => None\n"
-      "trait T2[A: (Foo val & Bar tag)]\n"
+      "trait T2[A: (Foo #share & Bar tag)]\n"
       "  fun f(x: box->(Id[A] val))\n",
-      "class C[A: (Foo val & Bar tag)]", "T1[A]", "T2[A]"
+      "class C[A: (Foo #share & Bar tag)]", "T1[A]", "T2[A]"
     },
     {
       "type Id[A: Any #any] is A\n"
       "trait Foo\n"
       "trait Bar\n"
-      "trait T1[A: (Foo ref & Bar box)]\n"
+      "trait T1[A: (Foo #read & Bar box)]\n"
       "  fun f(x: box->A) => None\n"
-      "trait T2[A: (Foo ref & Bar box)]\n"
+      "trait T2[A: (Foo #read & Bar box)]\n"
       "  fun f(x: box->(Id[A] ref))\n",
-      "class C[A: (Foo ref & Bar box)]", "T1[A]", "T2[A]"
+      "class C[A: (Foo #read & Bar box)]", "T1[A]", "T2[A]"
     },
     {
       "type Id[A: Any #any] is A\n"
@@ -14878,8 +14835,8 @@ TEST_F(TraitsTest, InheritedAliasCapabilityMismatchClash)
       "  fun f[A: (B & Bar val)](x: box->(Id[A] val))\n",
       "class C", "T1[Foo ref]", "T2[Foo ref]"
     },
-    // Unsatisfiable type parameter inside a union constraint (with and without
-    // an alias-applied capability conversion).
+    // Type parameter with an intersection inside a union constraint (with and
+    // without an alias-applied capability conversion).
     {
       "type Id[Z: Any #any] is Z\n"
       "trait Foo\n"
@@ -14889,18 +14846,18 @@ TEST_F(TraitsTest, InheritedAliasCapabilityMismatchClash)
       "  fun f[A: (Y | Baz ref)](x: ref->A): ref->(Id[A] ref)\n"
       "trait T2[Y: Any #any]\n"
       "  fun f[A: (Y | Baz ref)](x: ref->A): ref->A => consume x\n",
-      "class C[X: (Foo ref & Bar box)]", "T1[Id[X] val]", "T2[Id[X] val]"
+      "class C[X: (Foo ref & Bar #read)]", "T1[Id[X] val]", "T2[Id[X] val]"
     },
     {
       "type Id[Z: Any #any] is Z\n"
       "trait Foo\n"
       "trait Bar\n"
       "trait Baz\n"
-      "trait T1[X: (Foo ref & Bar box)]\n"
+      "trait T1[X: (Foo ref & Bar #read)]\n"
       "  fun f[A: (X | Baz val)](x: ref->A): ref->(Id[A] val)\n"
-      "trait T2[X: (Foo ref & Bar box)]\n"
+      "trait T2[X: (Foo ref & Bar #read)]\n"
       "  fun f[A: (X | Baz val)](x: ref->A): ref->A => consume x\n",
-      "class C[X: (Foo ref & Bar box)]", "T1[X]", "T2[X]"
+      "class C[X: (Foo ref & Bar #read)]", "T1[X]", "T2[X]"
     },
     // Constraints with iso/trn, aliased chains, and reified ephemeral chains.
     {

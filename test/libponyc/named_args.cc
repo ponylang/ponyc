@@ -1530,21 +1530,21 @@ TEST_F(NamedArgsTest, UnionMemberHasTheCapabilityOfTheReceiver)
   DO(check_both(val_method, decls,
     "fun apply(x: (($A & $B) | D ref)) => $C", "val"));
 
-  // The union's members are box, but I3 makes the intersection around them val,
-  // because an I3 is an I1. D stops the whole receiver from being val.
+  // The union's members are #read, but I3 makes the intersection around them
+  // val, because an I3 is an I1. D stops the whole receiver from being val.
   const std::string i3 =
     "interface I3\n  fun one()\n  fun val f(a: U8, b: U8)\n";
   const char* box_d = "class D\n  fun box f(a: U8, b: U8) => None\n";
   DO(check_both(val_methods, i3,
-    "fun apply[X: (I3 val & ($A | $B))](x: X) => $C", "box"));
+    "fun apply[X: (I3 val & ($A | $B))](x: X) => $C", "#read"));
   const named_arg_case_t one_val_method = {"fun box f(a: U8, b: U8)",
     "fun val f(b: U8, a: U8)", call, disagree};
   const std::string box_i3 =
     "interface I3\n  fun one()\n  fun box f(a: U8, b: U8)\n";
   DO(check_both(one_val_method, box_i3 + box_d,
-    "fun apply[X: ((I3 val & ($A | $B)) | D box)](x: X) => $C", "box"));
+    "fun apply[X: ((I3 val & ($A | $B)) | D box)](x: X) => $C", "#read"));
   DO(check_both(one_val_method, box_i3 + box_d,
-    "fun apply[X: (I3 val & ($A | $B))](x: (X | D box)) => $C", "box"));
+    "fun apply[X: (I3 val & ($A | $B))](x: (X | D box)) => $C", "#read"));
 }
 
 // D's result is only a Foo ref when `this` is ref, as it is in the constraint

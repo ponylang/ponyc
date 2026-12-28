@@ -2590,7 +2590,7 @@ primitive Show
 
 A member written without a capability gets its type's default, so an intersection can mix capabilities without showing any. `Hashable` defaults to `ref` and `Stringable` defaults to `box`, so `(Hashable & Stringable)` is an error. Write `(Hashable box & Stringable box)`.
 
-An `&` in the constraint of a type parameter or in the condition of an `iftype` combines constraints. It isn't an intersection type, so it can still combine classes, primitives, actors, unions and type parameters, and members with different capabilities. The list of types that a class provides hasn't changed.
+An `&` in the constraint of a type parameter or in the condition of an `iftype` combines constraints. It isn't an intersection type, so it can still combine classes, primitives, actors, unions and type parameters. Its members can have different capabilities if there is one that all of them allow, such as `val` for `(Named val & Sized #read)`. The list of types that a class provides hasn't changed.
 
 To accept a value that must fit both a type parameter and another type, put both in the constraint of a type parameter. Replace this:
 
@@ -8330,28 +8330,7 @@ class C[A: Any val]
   fun f(x: {(): USize} val = {(): USize => 0}): USize => 100
 ```
 
-These programs now compile. The guard's narrowing applies in the guarded method's defaults as it does in its body. So an `iftype` in a default whose capability conflicts with the guard's is now an error, as it is in the body. This program is now rejected with "type parameter constraint has no valid capability":
-
-```pony
-trait val Bar
-trait Qux
-
-class D[A: Any #read]
-  fun g(y: U8 = iftype A <: Qux ref then 1 else 2 end): U8
-    iftype A <: Bar val
-  =>
-    y
-  fun g(y: U8 = 2): U8 => y
-```
-
-Under the guard, `A` is a `val`, so it is never a `Qux ref`, and the `iftype` always gives its `else` value. Use that value as the default:
-
-```pony
-  fun g(y: U8 = 2): U8
-    iftype A <: Bar val
-  =>
-    y
-```
+These programs now compile. The guard's narrowing applies in the guarded method's defaults as it does in its body.
 
 ## Fix crashes on a type parameter default that names its own type
 
@@ -14219,11 +14198,7 @@ primitive P
     end
 ```
 
-`ponyc` now reports an error instead. It's the same error that you get for this `iftype` with any other code in the branch:
-
-```
-type parameter constraint has no valid capability
-```
+This program compiles now.
 
 The same crash happened with `iftype T <: (U8, U8)`, and when the constraint was a type alias for a tuple or for a viewpoint, as in `[T: Pair]` with `type Pair is (U8, U8)`. You now get an error that says what the constraint contains.
 
@@ -17015,7 +16990,7 @@ iftype A <: (C box & T #read) then
 end
 ```
 
-That error is also gone for some other code under a condition like this: `A.create()`, `this` or a field in a class with the type parameter `A`, `let y: A = consume a` in a guarded method, and an `iftype` in the branch with a condition that names `A`, such as `iftype A! <: I[A] box`. With `[A: C #send]`, `a` is now a `val` under `iftype A <: (C box & T val)`, as it already was under `(T val & C box)`.
+That error is also gone for some other code under a condition like this: `A.create()`, `this` or a field in a class with the type parameter `A`, `let y: A = consume a` in a guarded method, and an `iftype` in the branch with a condition that names `A`, such as `iftype A! <: I[A] box`.
 
 Some code in a branch like this compiled before and is an error now, as it is in any other branch. Two kinds were unsafe. You could return `consume a` as an `A^` when `a` was only an `A!`, which gave you a second `trn` to the same object. And a value of another type parameter could be used as a `val` when it was a `trn`, if that type parameter was narrowed to a union with `A`.
 
@@ -22009,26 +21984,6 @@ The error was "type parameter constraint has no valid capability". The program c
 If you also have a condition that compares one of the type parameters with a type, such as `iftype A <: C val`, put it around the other two. Inside of them, it can narrow only the type parameter that it names. In the program above, `iftype A <: C val` in the inner branch narrows `A` and not `B`.
 
 `ponyc` also narrows `A` more exactly for a condition on `A^`. With `A: C #any`, `A` can only be a `C val` or a `C tag` in the branch of `iftype A^ <: C #send`. `ponyc` treated it as if it could be a `C iso` there too, so `let x: A = a` with an `a: A`, and `A` as a type argument for a `[B: C #share]` were errors. Both compile now.
-
-Since no `C iso` gets there, `iftype A <: C iso then` inside of that branch is now the error "type parameter constraint has no valid capability", even if it has an `else`. It was already an error inside of `iftype A <: C #share then`. Some conditions on `A^` that no type argument can meet are this error on their own too, such as `iftype A^ <: C #any` with `A: C trn`. If you have an `iftype` like that, remove it and keep the code from its `else`.
-
-Before:
-
-```pony
-  fun f[A: C #any](): U8 =>
-    iftype A^ <: C #send then
-      iftype A <: C iso then 1 else 2 end
-    else
-      3
-    end
-```
-
-After:
-
-```pony
-  fun f[A: C #any](): U8 =>
-    iftype A^ <: C #send then 2 else 3 end
-```
 
 ## Fix `\noalloc, inline\` methods that allocate
 

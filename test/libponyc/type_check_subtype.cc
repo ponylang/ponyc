@@ -5,6 +5,7 @@
 #include <type/subtype_cache.h>
 #include <type/alias.h>
 #include <type/assemble.h>
+#include <type/cap.h>
 #include <type/type_assume.h>
 #include "ponyassert.h"
 #include "util.h"
@@ -355,7 +356,7 @@ TEST_F(SubTypeTest, IsSubTypeIntersect)
     "  fun g() => None\n"
 
     "interface Test\n"
-    "  fun z[V: (T1 val & T2 box), R: (T1 ref & T2 box)](\n"
+    "  fun z[V: (T1 val & T2 #read), R: (T1 ref & T2 #read)](\n"
     "    c1: C1, c2: C2, c3: C3,\n"
     "    t1: T1, t2: T2, t3: T3,\n"
     "    t1and2: (T1 & T2),\n"
@@ -369,8 +370,8 @@ TEST_F(SubTypeTest, IsSubTypeIntersect)
   TEST_COMPILE(src);
 
   // Only a constraint can combine two capabilities.
-  ast_t* t1valand2box = constraint_of("v");
-  ast_t* t1refand2box = constraint_of("r");
+  ast_t* t1valand2read = constraint_of("v");
+  ast_t* t1refand2read = constraint_of("r");
 
   pass_opt_t opt;
   pass_opt_init(&opt);
@@ -385,33 +386,33 @@ TEST_F(SubTypeTest, IsSubTypeIntersect)
   ASSERT_FALSE(is_subtype(type_of("t1and2"), type_of("c3"), NULL, &opt));
   ASSERT_FALSE(is_subtype(type_of("t1val"), type_of("t1"), NULL, &opt));
   ASSERT_FALSE(is_subtype(type_of("t1"), type_of("t1val"), NULL, &opt));
-  ASSERT_FALSE(is_subtype(type_of("t1"), t1refand2box, NULL, &opt));
+  ASSERT_FALSE(is_subtype(type_of("t1"), t1refand2read, NULL, &opt));
 
-  ASSERT_FALSE(is_subtype(type_of("t3iso"), t1refand2box, NULL, &opt));
-  ASSERT_FALSE(is_subtype(type_of("t3iso"), t1valand2box, NULL, &opt));
-  ASSERT_FALSE(is_subtype(type_of("t3trn"), t1refand2box, NULL, &opt));
-  ASSERT_FALSE(is_subtype(type_of("t3trn"), t1valand2box, NULL, &opt));
+  ASSERT_FALSE(is_subtype(type_of("t3iso"), t1refand2read, NULL, &opt));
+  ASSERT_FALSE(is_subtype(type_of("t3iso"), t1valand2read, NULL, &opt));
+  ASSERT_FALSE(is_subtype(type_of("t3trn"), t1refand2read, NULL, &opt));
+  ASSERT_FALSE(is_subtype(type_of("t3trn"), t1valand2read, NULL, &opt));
 
-  ASSERT_FALSE(is_subtype(type_of("t1val"), t1valand2box, NULL, &opt));
-  ASSERT_TRUE(is_subtype(t1refand2box, type_of("t1"), NULL, &opt));
-  ASSERT_TRUE(is_subtype(t1valand2box, type_of("t1val"), NULL, &opt));
+  ASSERT_FALSE(is_subtype(type_of("t1val"), t1valand2read, NULL, &opt));
+  ASSERT_TRUE(is_subtype(t1refand2read, type_of("t1"), NULL, &opt));
+  ASSERT_TRUE(is_subtype(t1valand2read, type_of("t1val"), NULL, &opt));
 
   // ephemerals
   ast_t* t3isohat = consume_type(type_of("t3iso"), TK_NONE, true, NULL, &opt);
   ast_t* t3trnhat = consume_type(type_of("t3trn"), TK_NONE, true, NULL, &opt);
-  ASSERT_TRUE(is_subtype(t3isohat, t1refand2box, NULL, &opt));
-  ASSERT_TRUE(is_subtype(t3isohat, t1valand2box, NULL, &opt));
-  ASSERT_TRUE(is_subtype(t3trnhat, t1refand2box, NULL, &opt));
-  ASSERT_TRUE(is_subtype(t3trnhat, t1valand2box, NULL, &opt));
+  ASSERT_TRUE(is_subtype(t3isohat, t1refand2read, NULL, &opt));
+  ASSERT_TRUE(is_subtype(t3isohat, t1valand2read, NULL, &opt));
+  ASSERT_TRUE(is_subtype(t3trnhat, t1refand2read, NULL, &opt));
+  ASSERT_TRUE(is_subtype(t3trnhat, t1valand2read, NULL, &opt));
   ast_free_unattached(t3isohat);
   ast_free_unattached(t3trnhat);
 
   ast_t* t1t2iso = consume_type(type_of("t1isoand2iso"), TK_NONE, true, NULL, &opt);
   ast_t* t1t2trn = consume_type(type_of("t1trnand2trn"), TK_NONE, true, NULL, &opt);
-  ASSERT_TRUE(is_subtype(t1t2iso, t1refand2box, NULL, &opt));
-  ASSERT_TRUE(is_subtype(t1t2trn, t1refand2box, NULL, &opt));
-  ASSERT_TRUE(is_subtype(t1t2iso, t1valand2box, NULL, &opt));
-  ASSERT_TRUE(is_subtype(t1t2trn, t1valand2box, NULL, &opt));
+  ASSERT_TRUE(is_subtype(t1t2iso, t1refand2read, NULL, &opt));
+  ASSERT_TRUE(is_subtype(t1t2trn, t1refand2read, NULL, &opt));
+  ASSERT_TRUE(is_subtype(t1t2iso, t1valand2read, NULL, &opt));
+  ASSERT_TRUE(is_subtype(t1t2trn, t1valand2read, NULL, &opt));
   ast_free_unattached(t1t2iso);
   ast_free_unattached(t1t2trn);
 
@@ -1577,14 +1578,20 @@ TEST_F(SubTypeTest, IsSubTypeIntersectUsesLowestCap)
   const char* src =
     ISECT_PROVIDERS
     "type BB is B\n"
-    "type AB is (A ref & B box)\n"
+    "type AB is (A ref & B ref)\n"
 
     "interface Test\n"
-    "  fun z[ABB: (A ref & BB box), BBA: (BB box & A ref),\n"
-    "    ABQ: (AB & Other box)](a_bb: ABB, bb_a: BBA, ab_q: ABQ, i: I ref,\n"
+    "  fun z[ABB: (A ref & BB #read), BBA: (BB #read & A ref),\n"
+    "    ABQ: (AB & Other #read)](a_bb: ABB, bb_a: BBA, ab_q: ABQ, i: I ref,\n"
     "    i_box: I box)";
 
   TEST_COMPILE(src);
+
+  // A constraint can't be written with these capabilities, because no type
+  // argument meets it.
+  type_set_start_cap(ast_childidx(constraint_of("a_bb"), 1), TK_BOX);
+  type_set_start_cap(ast_child(constraint_of("bb_a")), TK_BOX);
+  type_set_start_cap(ast_childidx(constraint_of("ab_q"), 1), TK_BOX);
 
   // In ab_q, AB's members join the other members, so A's ref is the
   // lowest.

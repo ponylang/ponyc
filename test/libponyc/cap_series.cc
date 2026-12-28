@@ -5480,9 +5480,8 @@ TEST_F(CapSeriesTest, UnsatisfiableAliasedIntersectionRejected)
     "primitive P\n"
     "  fun bad[T: (A iso & I box), U: T!](u: U) => None\n";
 
-  TEST_ERRORS_2(src,
-    "type parameter constraint has no valid capability",
-    "type parameter constraint has no valid capability");
+  // The error for T isn't reported again for U.
+  TEST_ERRORS_1(src, "type parameter constraint has no valid capability");
 }
 
 TEST_F(CapSeriesTest, AliasedIntersectionSendValid)
@@ -5580,7 +5579,7 @@ TEST_F(CapSeriesTest, EphemeralTypeParamRefIsectNoDuplication)
     "class A is I\n"
     "primitive P\n"
     "  fun dup[R, T, U](u: U) =>\n"
-    "    iftype (R, T, U) <: (A iso{^}, (R & I #any), T!) then\n"
+    "    iftype (R, T, U) <: (A iso{^}, (R & I #any*), T!) then\n"
     "      let a: U = u\n"
     "      consume a\n"
     "    end\n";
@@ -5628,13 +5627,13 @@ TEST_F(CapSeriesTest, AliasedEphemeralTypeParamRefInUnionNoDuplication)
 
 TEST_F(CapSeriesTest, AliasedEphemeralTypeParamRefInUnsatIsectRejected)
 {
-  // With the `^`, `R!` is iso, and no capability is both iso and ref.
+  // With the `^`, `R!` is iso, and no capability is both iso and tag.
   const char* src =
     "interface I\n"
     "class A is I\n"
     "primitive P\n"
     "  fun bad[R, T](t: T) =>\n"
-    "    iftype (R, T) <: (A iso{^}, (R! & I ref)) then None end\n";
+    "    iftype (R, T) <: (A iso{^}, (R! & I tag)) then None end\n";
 
   TEST_COMPILE(eph_variant(src, false).c_str());
   TEST_ERRORS_1(eph_variant(src, true).c_str(),
@@ -5768,11 +5767,9 @@ TEST_F(CapSeriesTest, EphemeralUnionUnderAliasedChainNotDropped)
     eph_frames, no_eph_frames));
 }
 
-TEST_F(CapSeriesTest, MixedEphemeralIntersectionAliasedLowerBoundRejected)
+TEST_F(CapSeriesTest, EphemeralAndTagIntersectionRejected)
 {
-  // With the `^`, LE1 narrows to an intersection of an ephemeral and a
-  // non-ephemeral member, LE2 starts as iso, and it has no lower bound.
-  // Without it, LE2 is an A tag.
+  // No capability is an iso^ or an iso, and also a tag.
   const char* src =
     "class A\n"
     "primitive P\n"
@@ -5783,19 +5780,13 @@ TEST_F(CapSeriesTest, MixedEphemeralIntersectionAliasedLowerBoundRejected)
     "      None\n"
     "    end\n";
 
-  const char* eph_frames[] = {
-    "function return type:",
-    "function body type:",
-    "which isn't a subtype of (LE2 iso | None val)",
-    "A iso^ is not a subtype of LE2 iso: the type parameter has no lower "
-      "bounds",
-    "A iso^ is not a subtype of None val",
-    "A iso^ is not a subtype of any element of (LE2 iso | None val)",
-    NULL
-  };
-
-  DO(ephemeral_error_frames(src, "function body isn't the result type",
-    eph_frames, NULL));
+  for(bool eph : {true, false})
+  {
+    TearDown();
+    SetUp();
+    TEST_ERRORS_1(eph_variant(src, eph).c_str(),
+      "type parameter constraint has no valid capability");
+  }
 }
 
 TEST_F(CapSeriesTest, AliasedEphemeralStepInIntersectionLowerBoundRejected)
@@ -6124,34 +6115,46 @@ TEST_F(CapSeriesTest, EphemeralNarrowedChainsValid)
     "    end\n",
 
     "  fun ok_mixed[T, U](u: U): (A iso | B tag | None) =>\n"
-    "    iftype (T, U) <: (((A iso{^} | B iso) & I #any), T!) then\n"
+    "    iftype (T, U) <: (((A iso{^} | B iso) & I #any*), T!) then\n"
     "      consume u\n"
     "    else\n"
     "      None\n"
     "    end\n",
 
     "  fun ok_eph_order_1[T, U](u: U): ((J iso & I iso) | None) =>\n"
-    "    iftype (T, U) <: ((J iso{^} & I #any), T!) then\n"
+    "    iftype (T, U) <: ((J iso{^} & I #any*), T!) then\n"
     "      consume u\n"
     "    else\n"
     "      None\n"
     "    end\n",
 
     "  fun ok_eph_order_2[T, U](u: U): ((J iso & I iso) | None) =>\n"
-    "    iftype (T, U) <: ((J #any & I iso{^}), T!) then\n"
+    "    iftype (T, U) <: ((J #any* & I iso{^}), T!) then\n"
     "      consume u\n"
     "    else\n"
     "      None\n"
     "    end\n",
 
     "  fun ok_send_consume_iso[R: A #send, T, U](u: U): (A iso | None) =>\n"
-    "    iftype (T, U) <: ((R{^} & A iso), T!) then consume u else None end\n",
+    "    iftype (T, U) <: ((R{^} & A iso{^}), T!) then\n"
+    "      consume u\n"
+    "    else\n"
+    "      None\n"
+    "    end\n",
 
     "  fun ok_any_consume_iso[R: A #any, T, U](u: U): (A iso | None) =>\n"
-    "    iftype (T, U) <: ((R{^} & A iso), T!) then consume u else None end\n",
+    "    iftype (T, U) <: ((R{^} & A iso{^}), T!) then\n"
+    "      consume u\n"
+    "    else\n"
+    "      None\n"
+    "    end\n",
 
     "  fun ok_any_consume_trn[R: A #any, T, U](u: U): (A trn | None) =>\n"
-    "    iftype (T, U) <: ((R{^} & A trn), T!) then consume u else None end\n",
+    "    iftype (T, U) <: ((R{^} & A trn{^}), T!) then\n"
+    "      consume u\n"
+    "    else\n"
+    "      None\n"
+    "    end\n",
 
     NULL
   };
@@ -6161,7 +6164,7 @@ TEST_F(CapSeriesTest, EphemeralNarrowedChainsValid)
   // This one is valid with and without the `^`.
   std::string lower = std::string(prelude) +
     "  fun ok_eph_isect_lower[T, U](a: A iso): (U | None) =>\n"
-    "    iftype (T, U) <: ((A iso{^} & I #any), T!) then\n"
+    "    iftype (T, U) <: ((A iso{^} & I #any*), T!) then\n"
     "      consume a\n"
     "    else\n"
     "      None\n"
@@ -6705,13 +6708,13 @@ TEST_F(CapSeriesTest, TypeParamLowerExactnessGuards)
     "primitive P\n"
     "  fun f[R: A #read,\n"
     "    L1: A #any, L2: (L1! & I box),\n"
-    "    L3: (A iso & I tag),\n"
+    "    L3: (A iso & I #any),\n"
     "    L4: A #any, L5: (L4 & I val),\n"
     "    L6: (L4 & I tag), L7: (L4 & I #alias),\n"
     "    LA: A #any, LT: A trn, LR: A ref, LIso: A iso,\n"
     "    LI1: (A #any & I #any), LI2: (A ref & I ref),\n"
     "    LM1: ((A iso | B iso) & A #any*), LM2: LM1!,\n"
-    "    LU1: (A iso & A tag), LU2: LU1!, LU3: LU2!,\n"
+    "    LU1: (A iso & A iso), LU2: LU1!, LU3: LU2!,\n"
     "    LV1: ((A iso | A ref) & A #any), LV2: LV1!,\n"
     "    UA: Aliased[LIso], UI: (LIso! & I #any), UR: Aliased[LR],\n"
     "    EM: (A iso | B iso), LEM: (EM & A #any),\n"
@@ -6777,6 +6780,10 @@ TEST_F(CapSeriesTest, TypeParamLowerExactnessGuards)
   ASSERT_NE((void*)NULL, lem_type);
   ASSERT_NE((void*)NULL, v1_type);
   ASSERT_NE((void*)NULL, v2_type);
+
+  // L3: (A iso & I tag), which no type can meet, so it can't be written
+  ast_t* l3_con = ast_childidx((ast_t*)ast_data(l3_type), 1);
+  ast_setid(ast_childidx(ast_childidx(l3_con, 1), 3), TK_TAG);
 
   // LM1: ((A iso^ | B iso) & A #any*)
   ast_t* lm1_con = ast_childidx((ast_t*)ast_data(lm1_type), 1);
@@ -7245,14 +7252,16 @@ TEST_F(CapSeriesTest, EphemeralCapSetNominalIntersectionsAndNarrowing)
   ast_free_unattached(upper_val);
   ast_free_unattached(x_val);
 
-  // #any^ intersections are order-independent for both iso and trn.
-  ast_t* any_eph = ast_dup(a_ref);
-  type_set_start_cap(any_eph, TK_CAP_ANY);
-  type_set_eph(any_eph, TK_EPHEMERAL);
+  // #any* intersections are order-independent for both iso and trn.
+  // Y is X!, a tag for an iso and a box for a trn.
+  ast_t* any_star = ast_dup(a_ref);
+  type_set_start_cap(any_star, TK_CAP_ANY_STAR);
+  ast_t* i_any = ast_dup(i_tag);
+  ast_setid(ast_childidx(i_any, 3), TK_CAP_ANY);
 
   ast_t* isect_iso1 = ast_from(x_def, TK_ISECTTYPE);
-  ast_append(isect_iso1, ast_dup(any_eph));
-  ast_append(isect_iso1, ast_dup(i_tag));
+  ast_append(isect_iso1, ast_dup(any_star));
+  ast_append(isect_iso1, ast_dup(i_any));
   ast_append(isect_iso1, ast_dup(j_iso));
   x_con = ast_childidx(x_def, 1);
   ast_replace(&x_con, isect_iso1);
@@ -7264,13 +7273,13 @@ TEST_F(CapSeriesTest, EphemeralCapSetNominalIntersectionsAndNarrowing)
 
   ast_t* y_iso1 = ast_dup(y_type);
   typeparam_set_cap(y_iso1);
-  ASSERT_EQ(TK_ISO, type_start_cap(y_iso1));
+  ASSERT_EQ(TK_TAG, type_start_cap(y_iso1));
   ast_free_unattached(y_iso1);
 
   ast_t* isect_iso2 = ast_from(x_def, TK_ISECTTYPE);
-  ast_append(isect_iso2, ast_dup(any_eph));
+  ast_append(isect_iso2, ast_dup(any_star));
   ast_append(isect_iso2, ast_dup(j_iso));
-  ast_append(isect_iso2, ast_dup(i_tag));
+  ast_append(isect_iso2, ast_dup(i_any));
   x_con = ast_childidx(x_def, 1);
   ast_replace(&x_con, isect_iso2);
 
@@ -7281,12 +7290,12 @@ TEST_F(CapSeriesTest, EphemeralCapSetNominalIntersectionsAndNarrowing)
 
   ast_t* y_iso2 = ast_dup(y_type);
   typeparam_set_cap(y_iso2);
-  ASSERT_EQ(TK_ISO, type_start_cap(y_iso2));
+  ASSERT_EQ(TK_TAG, type_start_cap(y_iso2));
   ast_free_unattached(y_iso2);
 
   ast_t* isect_trn1 = ast_from(x_def, TK_ISECTTYPE);
-  ast_append(isect_trn1, ast_dup(any_eph));
-  ast_append(isect_trn1, ast_dup(i_tag));
+  ast_append(isect_trn1, ast_dup(any_star));
+  ast_append(isect_trn1, ast_dup(i_any));
   ast_append(isect_trn1, ast_dup(j_trn));
   x_con = ast_childidx(x_def, 1);
   ast_replace(&x_con, isect_trn1);
@@ -7298,13 +7307,13 @@ TEST_F(CapSeriesTest, EphemeralCapSetNominalIntersectionsAndNarrowing)
 
   ast_t* y_trn1 = ast_dup(y_type);
   typeparam_set_cap(y_trn1);
-  ASSERT_EQ(TK_TRN, type_start_cap(y_trn1));
+  ASSERT_EQ(TK_BOX, type_start_cap(y_trn1));
   ast_free_unattached(y_trn1);
 
   ast_t* isect_trn2 = ast_from(x_def, TK_ISECTTYPE);
-  ast_append(isect_trn2, any_eph);
+  ast_append(isect_trn2, any_star);
   ast_append(isect_trn2, ast_dup(j_trn));
-  ast_append(isect_trn2, ast_dup(i_tag));
+  ast_append(isect_trn2, i_any);
   x_con = ast_childidx(x_def, 1);
   ast_replace(&x_con, isect_trn2);
 
@@ -7315,7 +7324,7 @@ TEST_F(CapSeriesTest, EphemeralCapSetNominalIntersectionsAndNarrowing)
 
   ast_t* y_trn2 = ast_dup(y_type);
   typeparam_set_cap(y_trn2);
-  ASSERT_EQ(TK_TRN, type_start_cap(y_trn2));
+  ASSERT_EQ(TK_BOX, type_start_cap(y_trn2));
   ast_free_unattached(y_trn2);
 }
 
@@ -10913,13 +10922,13 @@ TEST_F(CapSeriesTest, ExplicitCapComplexityAndDagBounds)
   //    mutual cycle and an alternating alias DAG) under `recover iso`.
   // 4) Alternating alias DAG under a pending capability set
   //    (`UseCapDag[DU22[DagLeaf]]`), and modified tuple alias DAG (`MT22`).
-  std::string dag_ok = "type DI0 is (Any ref & Any box)\n";
+  std::string dag_ok = "type DI0 is (Any ref & DagRef ref)\n";
   for(int i = 1; i <= 22; i++)
   {
     dag_ok += "type DI" + std::to_string(i) + " is (DI" +
       std::to_string(i - 1) + " & DI" + std::to_string(i - 1) + ")\n";
   }
-  dag_ok += "class IsectDag[T: DI22]\n";
+  dag_ok += "trait DagRef\nclass IsectDag[T: DI22]\n";
 
   dag_ok += "class DagOrigin\n"
     "type DA0[V: DagOrigin #read] is (V->Any ref)\n";

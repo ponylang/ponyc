@@ -876,3 +876,32 @@ class IT38C is IT38T
 primitive IT38Run
   fun apply(out: _SyncOut) =>
     out.exit("trait-default-body-match-no-else-multi-arm", IT38C.check())
+
+trait IT40T
+
+trait IT40U
+
+interface IT40Src[C: (IT40T #any & Any #share)]
+  fun f[A: (IT40U #send & C)](x: Array[A] ref): A ?
+  fun name(): String
+
+// With C an IT40T tag, A can only be a tag in f, so an A! is an A.
+class IT40K[C: (IT40T #any & Any #share)]
+  new create() => None
+  fun f[A: (IT40U #send & C)](x: Array[A] ref): A! ? => x(0)?
+  fun name(): String => "K"
+
+class IT40L[C: (IT40T #any & Any #share)]
+  new create() => None
+  fun f[A: (IT40U #send & C)](x: Array[A] ref): A ? => error
+  fun name(): String => "L"
+
+primitive IT40Conv
+  fun apply[C: (IT40T #any & Any #share)](k: IT40K[C]): IT40Src[C] => k
+
+primitive IT40Run
+  fun apply(out: _SyncOut) =>
+    let l: IT40Src[IT40T tag] = IT40L[IT40T tag]
+    let k = IT40Conv[IT40T tag](IT40K[IT40T tag])
+    out.push("method-with-and-constraint-through-interface",
+      l.name() + " " + k.name())

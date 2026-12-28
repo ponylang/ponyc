@@ -538,10 +538,10 @@ TEST_F(IsectTest, Constraints)
     "  fun f[A: Any val, B: Any val](x: A, y: B) =>\n"
     "    iftype (A, B) <: ((C val & T1 val), (D val & T1 val)) then None end\n"));
   VALID(DEFS "class X[T: (C val & T1 val)]\n" MAIN);
-  VALID(IN_CLASS("  fun f[T: (Any val & T1 box)](x: T) => None\n"));
+  VALID(IN_CLASS("  fun f[T: (Any val & T1 #read)](x: T) => None\n"));
   VALID(IN_CLASS(
     "  fun f[T: Any val](x: T) =>\n"
-    "    iftype T <: (Any val & T1 box) then None end\n"));
+    "    iftype T <: (Any val & T1 #read) then None end\n"));
   VALID(DEFS
     "class X[T: Any val]\n"
     "  fun f(): U8 iftype T <: ((C val & T1 val) | U8) => 1\n"
@@ -554,11 +554,11 @@ TEST_F(IsectTest, Constraints)
 TEST_F(IsectTest, ConstraintsInAnAliasOfATuple)
 {
   const char* decls = DEFS
-    "type W is ((C val & T1 val), (Any val & T1 box))\n"
+    "type W is ((C val & T1 val), (Any val & T1 val))\n"
     "type Pair[A, B] is (A, B)\n"
     "class X[A: Any val, B: Any val]\n";
 
-  for(const char* right : {"W", "Pair[(C val & T1 val), (Any val & T1 box)]"})
+  for(const char* right : {"W", "Pair[(C val & T1 val), (Any val & T1 val)]"})
   {
     SCOPED_TRACE(right);
     std::string cond = std::string("(A, B) <: ") + right;

@@ -969,7 +969,7 @@ TEST_F(IftypeTest, DifferentGuardsThatNameTwoTypeParameters)
   }
 }
 
-// B is a val, so `B!` is B. A is a box or a tag, so `A!` and `(A!)!` are both
+// B is a tag, so `B!` is B. A is a box or a tag, so `A!` and `(A!)!` are both
 // A. The two guards are the same.
 TEST_F(IftypeTest, EqualGuardsThatNameTwoTypeParameters)
 {
@@ -977,9 +977,9 @@ TEST_F(IftypeTest, EqualGuardsThatNameTwoTypeParameters)
     "class C\n"
     "type Id[X: Any #any*] is X\n"
     "primitive P\n"
-    "  fun f[A: (C box | C tag), B: C val]() => None\n"
-    "  fun f[A: (C box | C tag), B: C val]() iftype A! <: B! => None\n"
-    "  fun f[A: (C box | C tag), B: C val]() iftype Id[A!]! <: B => None\n"
+    "  fun f[A: (C box | C tag), B: C tag]() => None\n"
+    "  fun f[A: (C box | C tag), B: C tag]() iftype A! <: B! => None\n"
+    "  fun f[A: (C box | C tag), B: C tag]() iftype Id[A!]! <: B => None\n"
     "actor Main\n"
     "  new create(env: Env) => None\n";
 
@@ -4240,20 +4240,30 @@ TEST_F(IftypeTest, NarrowingInGuardedMethodDefaultParentIsGuardNarrowing)
 
 TEST_F(IftypeTest, GuardCapabilityConflictsWithIftypeInDefault)
 {
-  // Under the guard, A is a val, so the default's narrowing would need a ref
-  // and a val at once, as the same iftype in the body would.
-  const char* src =
-    "trait val Bar\n"
-    "trait Qux\n"
+  // Under the guard, A is a val, so the default never takes the branch.
+  auto program = [](const char* right)
+  {
+    return std::string(
+      "trait val Bar\n"
+      "trait Qux\n"
 
-    "class D[A: Any #read]\n"
-    "  fun g(y: U8 = iftype A <: Qux ref then 1 else 2 end): U8\n"
-    "    iftype A <: Bar val\n"
-    "  =>\n"
-    "    y\n"
-    "  fun g(y: U8 = 2): U8 => y\n";
+      "class D[A: Any #read]\n"
+      "  fun g(y: U8 = iftype A <: ") + right + " then 1 else 2 end): U8\n"
+      "    iftype A <: Bar val\n"
+      "  =>\n"
+      "    y\n"
+      "  fun g(y: U8 = 2): U8 => y\n"
+      "actor Main\n"
+      "  new create(env: Env) => None\n";
+  };
 
-  TEST_ERROR(src, "type parameter constraint has no valid capability");
+  TEST_COMPILE(program("Qux ref").c_str());
+
+  // No type at all meets this one.
+  TearDown();
+  SetUp();
+  TEST_ERROR(program("(Qux ref & Bar val)").c_str(),
+    "type parameter constraint has no valid capability");
 }
 
 TEST_F(IftypeTest, GuardNarrowsLiteralsInDefaults)
@@ -6854,15 +6864,25 @@ TEST_F(IftypeTest, TypeParamInSupertypeUnionKeepsAllMembers)
 
 TEST_F(IftypeTest, TypeParamInSupertypeIntersectionKeepsAllMembers)
 {
-  const char* src =
-    "class A\n"
-    "actor B\n"
-    "  be go() => None\n"
-    "primitive P\n"
-    "  fun f[R: (A ref | B tag), U: R](u: U): B tag =>\n"
-    "    iftype U <: (R & Any tag) then u else B end\n";
+  auto program = [](const char* cap)
+  {
+    return std::string(
+      "class A\n"
+      "actor B\n"
+      "  be go() => None\n"
+      "primitive P\n"
+      "  fun f[R: (A ref | B tag), U: R](u: U): B tag =>\n"
+      "    iftype U <: (R & Any ") + cap + ") then u else B end\n"
+      "actor Main\n"
+      "  new create(env: Env) => None\n";
+  };
 
-  TEST_ERROR(src, "function body isn't the result type");
+  TEST_ERROR(program("#alias").c_str(), "function body isn't the result type");
+
+  // Only a B tag is left.
+  TearDown();
+  SetUp();
+  TEST_COMPILE(program("tag").c_str());
 }
 
 TEST_F(IftypeTest, TypeParamSupertypeKeepsAllMembersThroughNestedIftypes)
@@ -11520,7 +11540,7 @@ TEST_F(IftypeTest, NoCapabilityLeftKeepsNarrowedTypeParamsCapability)
   {
     "(a: A) => iftype A <: (C box & T #read) then a.me() end",
     "(a: A) => iftype A <: (T #read & C box) then a.me() end",
-    "(a: A) => iftype A <: (C tag & (C box & T #read)) then a.me() end",
+    "(a: A) => iftype A <: (C #any & (C box & T #read)) then a.me() end",
     "(a: A) => iftype A <: (C box & Z) then a.me() end",
     "(a: A) => iftype A <: C box then\n"
     "    iftype A <: (C box & T #read) then a.me() end end",
@@ -11578,14 +11598,10 @@ TEST_F(IftypeTest, NoCapabilityLeftKeepsNarrowedTypeParamsCapability)
     "  fun g[B: C box](b: B) =>\n"
     "    iftype B <: (C #send & T #read) then b~me() end",
 
-    "() => None\n"
-    "  fun g[B: C #send](b: B!) =>\n"
-    "    iftype B <: (C box & T val) then b.me() end",
-
     // The type parameter has a set of capabilities.
     "() => None\n"
     "  fun g[B: C #send](b: B) =>\n"
-    "    iftype B <: (C box & T val) then let y: C tag = b end",
+    "    iftype B <: (C box & T #read) then let y: C tag = b end",
 
     // The enclosing narrowing has another capability than the type parameter.
     "() => None\n"
@@ -12010,7 +12026,8 @@ TEST_F(IftypeTest, NarrowingOutsideTheConstraintOfAnotherMethodInAMutationRun)
 
 TEST_F(IftypeTest, LiteralInAMethodWithAConstraintThatNoTypeSatisfies)
 {
-  // Nothing can call `f`.
+  // The error is at the constraint, and not at the type parameter's copy in the
+  // class of the literal too.
   const char* bodies[] =
   {
     "let x = {(b: H[A]) => None}",
@@ -12037,6 +12054,22 @@ TEST_F(IftypeTest, LiteralInAMethodWithAConstraintThatNoTypeSatisfies)
       "primitive P\n"
       "  fun f[A: (T box & T2 ref)]() =>\n"
       "    ") + body;
+    TEST_ERROR(src.c_str(),
+      "type parameter constraint has no valid capability");
+    EXPECT_EQ(7u, errors_get_first(opt.check.errors)->line);
+
+    // The type argument for X leaves none here.
+    TearDown();
+    SetUp();
+    src = std::string("trait T\n"
+      "trait T2\n"
+      "class H[X: Any #any]\n"
+      "actor Main\n"
+      "  new create(env: Env) => None\n"
+      "trait TT[X: Any #any]\n"
+      "  fun f[A: (X & T2 ref)]() =>\n"
+      "    ") + body + "\n"
+      "class K is TT[T box]\n";
     TEST_COMPILE(src.c_str());
   }
 }
@@ -12199,6 +12232,291 @@ TEST_F(IftypeTest, LiteralWithSpecializationInABranchThatNeverRuns)
     SetUp();
     TEST_COMPILE(named.c_str());
   }
+}
+
+TEST_F(IftypeTest, IntersectionConstraintHasTheCommonCapabilities)
+{
+  // The type parameter is only a tag, a val or a box.
+  const char* programs[][2] =
+  {
+    // No error.
+    {"primitive P\n"
+     "  fun f[A: (I1 tag & I2 #send)](x: A) =>\n"
+     "    let a: A = x\n"
+     "    let b: A = x\n", NULL},
+    {"primitive P\n"
+     "  fun f[A: (I2 #send & I1 tag)](x: A) =>\n"
+     "    let a: A = x\n"
+     "    let b: A = x\n", NULL},
+    {"primitive P\n"
+     "  fun f[A: (TagOnly & I2 #send)](x: A) =>\n"
+     "    let a: A = x\n"
+     "    let b: A = x\n", NULL},
+    {"class K[A: (I1 tag & I2 #send)]\n"
+     "  let _a: A\n"
+     "  new create(a: A) => _a = a\n"
+     "  fun get(): A => _a\n", NULL},
+    {"class K[A: ((I1 tag | I1 val) & I2 #read)]\n"
+     "  let _a: A\n"
+     "  new create(a: A) => _a = a\n"
+     "  fun get(): I1 val => _a\n", NULL},
+    {"actor K[A: (I1 tag & I2 #alias)]\n"
+     "  be f(a: A) => None\n", NULL},
+    {"primitive P\n"
+     "  fun f[A: I1 #any](x: A) =>\n"
+     "    iftype A <: (I1 tag & I2 #send) then\n"
+     "      let a: A = x\n"
+     "      let b: A = x\n"
+     "    end\n", NULL},
+    {"primitive P\n"
+     "  fun f[A: I1 #any](x: A) => None\n"
+     "  fun f[A: I1 #any](x: A) iftype A <: (TagOnly & I2 #send) =>\n"
+     "    let a: A = x\n"
+     "    let b: A = x\n", NULL},
+    {"primitive P\n"
+     "  fun f[A: (I1 val | (I1 ref & I2 box))](x: A): I1 val => x\n", NULL},
+    {"primitive P\n"
+     "  fun f[A: I1 #send](x: A!) =>\n"
+     "    iftype A <: (I1 box & I2 #read) then let y: I1 tag = x end\n", NULL},
+
+    // The capabilities that both sides allow are still not one.
+    {"primitive P\n"
+     "  fun f[A: (I1 #share & I2 #send)](x: A): I1 val => x\n",
+     "function body isn't the result type"},
+    {"primitive P\n"
+     "  fun f[A: (I1 #send & I2 #any)](x: A) => let a: A = x\n",
+     "right side must be a subtype of left side"},
+
+    // An `A!` that is a tag doesn't make A one, also in a condition inside.
+    {"primitive P\n"
+     "  fun f[A: I1 #any](x: A) =>\n"
+     "    iftype A! <: I1 tag then let a: A = x end\n",
+     "right side must be a subtype of left side"},
+    {"primitive P\n"
+     "  fun f[A: I1 #any](x: A) =>\n"
+     "    iftype A! <: I1 tag then\n"
+     "      iftype A <: I2 #send then let a: A = x end\n"
+     "    end\n",
+     "right side must be a subtype of left side"},
+    {"primitive P\n"
+     "  fun f[A: I1 #any](x: A) => None\n"
+     "  fun f[A: I1 #any](x: A) iftype A! <: I1 tag and A <: I2 #send =>\n"
+     "    let a: A = x\n",
+     "right side must be a subtype of left side"},
+
+    // The constraint of B names one that nothing meets, or nothing takes the
+    // branch.
+    {"primitive P\n"
+     "  fun f[A: (I1 tag & I2 box), B: A]() => None\n",
+     "type parameter constraint has no valid capability"},
+    {"primitive P\n"
+     "  fun f[A: I1 iso, B: I1 #any]() =>\n"
+     "    iftype (A, B) <: (I1 tag, (A & I2 box)) then None end\n", NULL},
+
+    // Nothing takes the guarded method, and Z has no constraint outside of it.
+    {"primitive P\n"
+     "  fun f[A: I1 iso]() => None\n"
+     "  fun f[A: I1 iso]() iftype A <: I1 tag =>\n"
+     "    object fun g[Z: (A & I2 box)](z: Z) => None end\n", NULL},
+
+    // The capability on one side is that of another type parameter.
+    {"primitive P\n"
+     "  fun f[A: I1 box, B: (A & I2 val)]() => None\n",
+     "type parameter constraint has no valid capability"},
+    {"primitive P\n"
+     "  fun f[A: I1 box, B: I1 #any]() =>\n"
+     "    iftype B <: (A & I2 val) then None end\n",
+     "type parameter constraint has no valid capability"},
+
+    // B has only the capability that the condition around it allows.
+    {"primitive P\n"
+     "  fun f[A: I1 #any, B: I1 #any]() =>\n"
+     "    iftype B <: I1 val then\n"
+     "      iftype A <: (B & I2 tag) then None end\n"
+     "    end\n",
+     "type parameter constraint has no valid capability"},
+    {"primitive P\n"
+     "  fun f[A: I1 #any, B: I1 #any]() => None\n"
+     "  fun f[A: I1 #any, B: I1 #any]() iftype B <: I1 val =>\n"
+     "    iftype A <: (I2 tag & B) then None end\n",
+     "type parameter constraint has no valid capability"},
+
+    // Each place that can have a constraint or a condition.
+    {"type Bad[A: (I1 val & I2 box)] is A\n",
+     "type parameter constraint has no valid capability"},
+    {"primitive P\n"
+     "  fun f(x: {[A: (I1 val & I2 box)](A)}) => None\n",
+     "type parameter constraint has no valid capability"},
+    {"primitive P\n"
+     "  fun f[A: I1 #any]() =>\n"
+     "    iftype A! <: (I1 val & I2 box) then None end\n",
+     "type parameter constraint has no valid capability"},
+    {"primitive P\n"
+     "  fun f[A: I1 #any]() =>\n"
+     "    iftype A <: I1 ref then\n"
+     "      None\n"
+     "    elseif A <: (I1 val & I2 box) then\n"
+     "      None\n"
+     "    end\n",
+     "type parameter constraint has no valid capability"},
+
+    // No capability is on both sides.
+    {"primitive P\n"
+     "  fun f[A: (I1 tag & I2 #read)](x: A) => None\n",
+     "type parameter constraint has no valid capability"},
+    {"primitive P\n"
+     "  fun f[A: (I1 ref & I2 box)](x: A, y: A): A => x\n",
+     "type parameter constraint has no valid capability"},
+    {"primitive P\n"
+     "  fun f[A: (I1 ref & I2 box)]() => None\n",
+     "type parameter constraint has no valid capability"},
+    {"class K[A: (I1 ref & I2 box)]\n",
+     "type parameter constraint has no valid capability"},
+    {"primitive P\n"
+     "  fun f[A: BoxVal](x: A) => None\n",
+     "type parameter constraint has no valid capability"},
+    {"primitive P\n"
+     "  fun f[A: I1 #any](x: A) => iftype A <: BoxVal then None end\n",
+     "type parameter constraint has no valid capability"},
+    {"primitive P\n"
+     "  fun f[A: I1 #any](x: A) => None\n"
+     "  fun f[A: I1 #any](x: A) iftype A <: (I1 box & I2 val) => None\n",
+     "type parameter constraint has no valid capability"},
+    {"primitive P\n"
+     "  fun f[A: I1 #any, B: I1 #any](x: A) =>\n"
+     "    iftype (A, B) <: (I1 box, BoxVal) then None end\n",
+     "type parameter constraint has no valid capability"}
+  };
+
+  for(const auto& program : programs)
+  {
+    SCOPED_TRACE(program[0]);
+    TearDown();
+    SetUp();
+
+    std::string src = std::string("interface I1\n"
+      "interface I2\n"
+      "type TagOnly is I1 tag\n"
+      "type BoxVal is (I1 box & I2 val)\n") + program[0] +
+      "actor Main\n"
+      "  new create(env: Env) => None\n";
+
+    if(program[1] == NULL)
+    {
+      TEST_COMPILE(src.c_str());
+    } else {
+      TEST_ERROR(src.c_str(), program[1]);
+    }
+  }
+}
+
+TEST_F(IftypeTest, ConstraintWithoutACapabilityIsReportedOnce)
+{
+  const char* no_cap = "type parameter constraint has no valid capability";
+  const char* start =
+    "interface I1[X]\n"
+    "interface I2\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n"
+    "primitive P\n";
+  const char* methods[] =
+  {
+    // The constraint names its own type parameter.
+    "  fun f[A: (I1[A] #read & I2 iso)]() => None\n",
+    // Another type parameter names it first.
+    "  fun f[B: A, A: (I1[U8] iso & I2 val)](a: A, b: B) => None\n"
+  };
+
+  for(const char* method : methods)
+  {
+    SCOPED_TRACE(method);
+    TearDown();
+    SetUp();
+    TEST_ERROR((std::string(start) + method).c_str(), no_cap);
+  }
+
+  // Each clause of a guard is a condition.
+  TearDown();
+  SetUp();
+  TEST_ERRORS_2((std::string(start) +
+    "  fun f[A: I2 #any, B: I2 #any]() => None\n"
+    "  fun f[A: I2 #any, B: I2 #any]()\n"
+    "    iftype A <: (I2 ref & I1[U8] box) and B <: (I2 iso & I1[U8] val)\n"
+    "  =>\n"
+    "    None\n").c_str(), no_cap, no_cap);
+}
+
+TEST_F(IftypeTest, BranchThatNoTypeArgumentTakesKeepsCapabilities)
+{
+  const char* methods[] =
+  {
+    // The outer condition leaves an A that is a ref.
+    "[A: Foo #read](a: A): U8 =>\n"
+    "    iftype A <: (J ref | J tag) then\n"
+    "      iftype A <: J val then 1 else 2 end\n"
+    "    else 3 end\n",
+
+    // The branch uses A as the condition says.
+    "[A: Foo box](a: A) =>\n"
+    "    iftype A <: Foo val then let v: Foo val = a end\n",
+    "[A: Foo tag](a: A) =>\n"
+    "    iftype A <: Foo iso then let i: Foo tag = a end\n",
+
+    // A keeps the capability that it has outside.
+    "[A: Foo val](a: A) =>\n"
+    "    iftype A <: J ref then let v: Foo val = a end\n",
+    "[A: Foo val](a: A) =>\n"
+    "    iftype A <: J ref then\n"
+    "      let x = {(b: A): Foo val => b}\n"
+    "      let y = object let h: (Array[A] | None) = None end\n"
+    "    end\n",
+
+    // The condition doesn't name B.
+    "[Z: Foo #read, B: Foo #send](b: B) =>\n"
+    "    iftype Z <: (Foo ref | Foo tag) then\n"
+    "      iftype B <: Z then let t: Foo tag = b end\n"
+    "    end\n",
+
+    // The inner condition changes the capability.
+    "[A: Foo #read](a: A) =>\n"
+    "    iftype A <: Foo tag then\n"
+    "      iftype A^ <: Foo #send then let v: Foo val = a end\n"
+    "    end\n",
+    "[A: Foo #read](a: A) =>\n"
+    "    iftype A <: Foo tag then\n"
+    "      iftype A! <: Foo #send then let v: Foo val = a end\n"
+    "    end\n"
+  };
+
+  for(const char* method : methods)
+  {
+    SCOPED_TRACE(method);
+    TearDown();
+    SetUp();
+
+    std::string src = std::string("trait J\n"
+      "class Foo is J\n"
+      "primitive P\n"
+      "  fun f") + method +
+      "actor Main\n"
+      "  new create(env: Env) => None\n";
+    TEST_COMPILE(src.c_str());
+  }
+}
+
+TEST_F(IftypeTest, TypeParamOutsideTheConditionKeepsItsCapabilities)
+{
+  // Nothing takes the branch, and that doesn't make B a val.
+  const char* src =
+    "class Foo\n"
+    "primitive P\n"
+    "  fun f[Z: Foo #read, B: Foo #send](b: B) =>\n"
+    "    iftype Z <: (Foo ref | Foo tag) then\n"
+    "      iftype B <: Z then let v: Foo val = b end\n"
+    "    end\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+  TEST_ERROR(src, "right side must be a subtype of left side");
 }
 
 TEST_F(IftypeTest, LiteralInAGuardedMethod)
@@ -15212,29 +15530,31 @@ TEST_F(IftypeTest, ConditionThatNothingMeetsInsideOfOneOnAnEphemeralSubject)
     "      let x: (ShareArg[A] | None) = None\n"
     "      iftype A <: C val then 1 else 2 end\n" + tail).c_str());
 
-  // See ponylang/ponyc#8002.
+  // No type argument takes the inner branch.
+  TearDown();
+  SetUp();
+  TEST_COMPILE((head +
+    "      iftype A <: C iso then 1 else 2 end\n" + tail).c_str());
+
+  // No type at all meets this condition, and the error is there.
   TearDown();
   SetUp();
   TEST_ERROR((head +
-    "      iftype A <: C iso then 1 else 2 end\n" + tail).c_str(),
+    "      iftype A <: (C iso & C val) then 1 else 2 end\n" + tail).c_str(),
     "type parameter constraint has no valid capability");
-
-  // The error is at the inner condition.
   EXPECT_EQ(6u, errors_get_first(opt.check.errors)->line);
 
-  // One condition that nothing meets.
+  // One condition that no type argument meets.
   for(const char* condition : {"A^ <: C #any", "A! <: C iso"})
   {
     TearDown();
     SetUp();
-    TEST_ERROR((std::string("class C\n"
+    TEST_COMPILE((std::string("class C\n"
       "class G[A: C trn]\n"
       "  fun g(): U8 =>\n"
       "    iftype ") + condition + " then 1 else 0 end\n"
       "actor Main\n"
-      "  new create(env: Env) => None\n").c_str(),
-      "type parameter constraint has no valid capability");
-    EXPECT_EQ(4u, errors_get_first(opt.check.errors)->line);
+      "  new create(env: Env) => None\n").c_str());
   }
 }
 

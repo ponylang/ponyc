@@ -9872,9 +9872,9 @@ static void case_parts_update_caps(guard_parts_t* parts)
 }
 
 // A reference to the type parameter `def`, with the capability that
-// typeparam_set_cap gives it for the constraints as they are now. If the
-// constraint of `def` allows none, that is the capability of its root. Use
-// typeparam_constraint_cap to find out whether the constraint allows one.
+// typeparam_set_cap gives it for the constraints as they are now. That can be
+// one that the constraint of `def` doesn't allow. Use typeparam_constraint_cap
+// to find out whether the constraint allows one.
 static ast_t* case_ref_make(ast_t* def, pass_opt_t* opt)
 {
   BUILD(ref, def,

@@ -34,6 +34,7 @@ trait-default-body-match-no-else: 0
 trait-default-body-match-no-else-arm-taken: 1
 trait-default-body-match-no-else-multi-arm: 42
 trait-default-body-of-abstract-method-var: hello world
+method-with-and-constraint-through-interface: L K
 inherited-method-typeparam-behaviour: 5
 object-literal-actor-consume-beside-same-named-local: 85
 object-literal-actor-consuming-lambda-capture: 63

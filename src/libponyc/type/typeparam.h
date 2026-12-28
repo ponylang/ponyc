@@ -37,6 +37,14 @@ ast_t* typeparam_nominal_def(ast_t* type);
 // constraint.
 bool typeparam_can_be(ast_t* def, ast_t* member, pass_opt_t* opt);
 
+/**
+ * Whether `constraint`, which can be the right side of an iftype condition,
+ * allows a capability. `(C iso & C val)` doesn't. Also true if it names a type
+ * parameter that no type argument meets: either nothing takes the branch around
+ * it, or the constraint of that type parameter is the one with the error.
+ */
+bool typeparam_constraint_has_cap(ast_t* constraint);
+
 // Resolve a type-parameter definition (TK_TYPEPARAM) to the canonical root of
 // its ast_data chain. Every TK_TYPEPARAM's data points one step toward the
 // original definition set during the scope pass; copies — made via ast_dup or
@@ -332,7 +340,7 @@ ast_t* typeparam_apply_series_bounded(ast_t* type, ast_t* from, pass_opt_t* opt,
 /**
  * The capabilities that a type argument for `typeparam`, a TK_TYPEPARAM, can
  * have. For a narrowing, these include each one for which its condition holds.
- * TODO(#7382): an intersection can give more than it allows.
+ * If there are none, this is the set that typeparam_set_cap gives.
  */
 capset_t typeparam_capset(ast_t* typeparam);
 
@@ -507,12 +515,9 @@ ast_t* typeparam_lower_nested(ast_t* typeparamref, pass_opt_t* opt);
 
 /**
  * The set of all refcaps that the constraint of a typeparamref allows, or
- * TK_NONE if it allows none. The members of an intersection are combined in
- * order, and an intersection nested in the constraint is reduced to its own set
- * first. So the result can change when the constraint is flattened or its
- * members change places: `C trn & (C box & T #read)` gives trn, and
- * `C trn & C box & T #read` gives TK_NONE. `C #send & T val & C box` gives val,
- * and `C #send & C box & T val` gives TK_NONE.
+ * TK_NONE if it allows none. An intersection allows the refcaps that all of its
+ * members allow: `C #send & T #read` gives val, and `C trn & T box` gives
+ * TK_NONE.
  *
  * A type parameter that the constraint names counts with the refcaps that
  * typeparam_set_cap gives it.
@@ -543,11 +548,20 @@ void typeparam_kept_stop();
 
 /**
  * Set the refcap of a typeparamref to be the set of all refcaps that could
- * be bound. If the constraint of a narrowing allows none, this is the set for
- * the type parameter that it narrows. If the constraint of a copy whose data is
- * the original allows none, this is the set for the original. A type parameter
- * whose constraint is one of these gets its set from there. In any other case
- * where the constraint allows none, the refcap is TK_NONE.
+ * be bound. If the constraint of a narrowing or of a copy of one allows none,
+ * no type argument takes the branch, but it still has to compile. The set is
+ * then the first of these that isn't empty:
+ *
+ * - what the constraint gives if a capability in it also fits each one that it
+ *   is a subcap of, such as an iso that fits a tag
+ * - the set for the type parameter that the narrowing narrows
+ * - the set for the constraint that the type parameter was declared with
+ *
+ * If the constraint of a type parameter is itself one of those type parameters,
+ * the set comes from there. If the constraint only contains one, such as
+ * `(A & T box)`, the set is the first in the list that isn't empty, or else
+ * TK_CAP_ANY. In any other case where the constraint allows none, the refcap is
+ * TK_NONE.
  */
 void typeparam_set_cap(ast_t* typeparamref);
 

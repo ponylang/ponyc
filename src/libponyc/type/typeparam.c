@@ -221,9 +221,12 @@ static token_id cap_with_chain(token_id cap, token_id eph, eph_map_t chain_map,
   return eff_cap;
 }
 
-static token_id cap_isect_constraint(token_id a, token_id b)
+// The capability for a type parameter in a branch that no type argument takes:
+// one of the constraints allows `a`, another one allows `b`, and the two have
+// nothing in common. With `A: C iso`, `A <: C tag` gives an iso. For a
+// constraint that a type argument can meet, use cap_set_isect.
+static token_id cap_isect_unmet(token_id a, token_id b)
 {
-  // Decide a capability for a type parameter that is constrained by an isect.
   if(a == b)
     return a;
 
@@ -432,7 +435,7 @@ typedef struct cap_eph_state_t
 
 // Keep non-ephemeral states before CAP_EPH_NON_EPH_COUNT and iso^/trn^ after.
 // Capability sets stay distinct from concrete capability unions because
-// cap_isect_constraint is not pointwise over concrete members.
+// cap_isect_unmet is not pointwise over concrete members.
 enum
 {
   CAP_EPH_IDX_ISO = 0,
@@ -542,10 +545,10 @@ static bool cap_eph_has_non_eph(cap_eph_mask_t mask)
 }
 
 // What `a` and `b` have in common. An iso^ or a trn^ in one is in the other
-// only if that has it too. When `any_eph` is true, it also matches an iso or a
-// trn.
+// only if that has it too. With `unmet`, combine them with cap_isect_unmet, and
+// an iso^ or a trn^ also matches an iso or a trn.
 static cap_eph_mask_t cap_eph_mask_isect(cap_eph_mask_t a, cap_eph_mask_t b,
-  bool any_eph)
+  bool unmet)
 {
   cap_eph_mask_t out = 0;
 
@@ -562,11 +565,12 @@ static cap_eph_mask_t cap_eph_mask_isect(cap_eph_mask_t a, cap_eph_mask_t b,
       bool is_eph = cap_eph_states[i].eph == TK_EPHEMERAL;
       bool other_eph = cap_eph_states[j].eph == TK_EPHEMERAL;
 
-      if(!any_eph && (is_eph != other_eph))
+      if(!unmet && (is_eph != other_eph))
         continue;
 
-      token_id c = cap_isect_constraint(cap_eph_states[i].cap,
-        cap_eph_states[j].cap);
+      token_id c = unmet ?
+        cap_isect_unmet(cap_eph_states[i].cap, cap_eph_states[j].cap) :
+        cap_set_isect(cap_eph_states[i].cap, cap_eph_states[j].cap);
 
       if(c != TK_NONE)
         out |= cap_eph_bit(c, (is_eph || other_eph) ? TK_EPHEMERAL : TK_NONE);
@@ -778,6 +782,14 @@ typedef struct constraint_mask_memo_t
   bool nested;
   token_id nested_cap;
   alias_memo_t* kept[3];
+  // Whether cap_constraint_mask_walk gives an intersection without a common
+  // capability what cap_isect_unmet gives.
+  bool unmet;
+  // Whether the walk reached a type parameter that no type argument meets, but
+  // that still has capabilities.
+  bool met_none;
+  // Whether the walk reached a type parameter without any capability.
+  bool met_invalid;
 } constraint_mask_memo_t;
 
 // The answers of cap_constraint_mask_walk for references to aliases without
@@ -846,10 +858,8 @@ static ast_t* typeparam_wider(ast_t* def)
   return (original != def) ? original : NULL;
 }
 
-// The capabilities that a type argument for `def` can have. If the constraint
-// of a type parameter leaves none, these are the ones of its typeparam_wider,
-// if it has one. No type argument for `A: C trn` meets
-// `A <: (C box & T #read)`, but the branch still has to compile.
+// The capabilities that a type argument for `def` can have. If there are none,
+// the ones that typeparam_set_cap documents for that case.
 static cap_eph_mask_t cap_constraint_mask_for_tp_def(ast_t* def,
   constraint_mask_memo_t* memo, visited_node_t* visited,
   size_t* min_cycle_depth)
@@ -888,10 +898,37 @@ static cap_eph_mask_t cap_constraint_mask_for_tp_def(ast_t* def,
   if(sub_mask == 0)
   {
     ast_t* wider = typeparam_wider(last_def);
+    ast_t* declared = ast_type(typeparam_root(last_def));
 
-    if(wider != NULL)
+    bool names_unmet = memo->met_none;
+
+    if(((wider != NULL) || (declared != NULL) || names_unmet) && !memo->unmet)
+    {
+      constraint_mask_memo_t unmet_memo;
+      constraint_mask_memo_empty(&unmet_memo);
+      unmet_memo.unmet = true;
+      visited_node_t unmet_node;
+      visited_node_init(&unmet_node, def, visited);
+      sub_mask = cap_constraint_mask_walk(r_constraint, &unmet_memo,
+        &unmet_node, &sub_cycle);
+      visited_node_free_answers(&unmet_node);
+      constraint_mask_memo_destroy(&unmet_memo);
+    }
+
+    if((wider != NULL) && (sub_mask == 0))
       sub_mask = cap_constraint_mask_for_tp_def(wider, memo, &node,
         &sub_cycle);
+
+    if((declared != NULL) && (sub_mask == 0))
+      sub_mask = cap_constraint_mask_walk(declared, memo, &node, &sub_cycle);
+
+    if(names_unmet && (sub_mask == 0))
+      sub_mask = cap_eph_bit(TK_CAP_ANY, TK_NONE);
+
+    if(sub_mask != 0)
+      memo->met_none = true;
+    else
+      memo->met_invalid = true;
   }
 
   visited_node_free_answers(&node);
@@ -1010,9 +1047,7 @@ static cap_eph_mask_t cap_constraint_mask_walk(ast_t* type,
       if(ast_checkflag(type, AST_FLAG_MODIFIED_SUBJECT))
         return mask;
 
-      // No type argument for `A: C iso` meets `A <: C iso^`, but the branch
-      // still has to compile (ponylang/ponyc#8002). `A` is a `C iso^` there.
-      cap_eph_mask_t any_mask = mask;
+      cap_eph_mask_t unmet_mask = mask;
 
       child = ast_sibling(child);
 
@@ -1021,11 +1056,14 @@ static cap_eph_mask_t cap_constraint_mask_walk(ast_t* type,
         cap_eph_mask_t c_mask = cap_constraint_mask_walk(child, memo, visited,
           min_cycle_depth);
         mask = cap_eph_mask_isect(mask, c_mask, false);
-        any_mask = cap_eph_mask_isect(any_mask, c_mask, true);
+
+        if(memo->unmet)
+          unmet_mask = cap_eph_mask_isect(unmet_mask, c_mask, true);
+
         child = ast_sibling(child);
       }
 
-      return (mask != 0) ? mask : any_mask;
+      return ((mask == 0) && memo->unmet) ? unmet_mask : mask;
     }
 
     case TK_NOMINAL:
@@ -1094,7 +1132,8 @@ static cap_eph_mask_t cap_constraint_mask_walk(ast_t* type,
     {
       // The body of an alias without type arguments names no type parameter. So
       // the same reference gives the same capabilities in each constraint.
-      alias_memo_t* answers = (ast_id(ast_childidx(type, 1)) == TK_NONE) ?
+      alias_memo_t* answers =
+        ((ast_id(ast_childidx(type, 1)) == TK_NONE) && !memo->unmet) ?
         kept_alias_masks : NULL;
 
       if(answers == NULL)
@@ -1109,9 +1148,8 @@ static cap_eph_mask_t cap_constraint_mask_walk(ast_t* type,
         loop_answer_get(visited, type, min_cycle_depth, &known))
         return (cap_eph_mask_t)(uintptr_t)known;
 
-      // Keep the aliases in an intersection apart. cap_isect_constraint gives
+      // Keep the aliases in an intersection apart. cap_isect_unmet gives
       // another result when their members are in one intersection.
-      // TODO(#7382): use typealias_unfold when the grouping doesn't matter.
       ast_t* unfolded = typealias_unfold_nested(type);
       cap_eph_mask_t result = 0;
       size_t sub_cycle = SIZE_MAX;
@@ -1176,6 +1214,22 @@ static cap_eph_mask_t cap_constraint_mask(ast_t* type)
   return mask;
 }
 
+// As cap_constraint_mask, but what cap_isect_unmet gives if that is empty.
+static cap_eph_mask_t cap_constraint_mask_or_unmet(ast_t* type)
+{
+  cap_eph_mask_t mask = cap_constraint_mask(type);
+
+  if(mask != 0)
+    return mask;
+
+  constraint_mask_memo_t memo;
+  constraint_mask_memo_empty(&memo);
+  memo.unmet = true;
+  mask = cap_constraint_mask_walk(type, &memo, NULL, NULL);
+  constraint_mask_memo_destroy(&memo);
+  return mask;
+}
+
 bool typeparam_can_be(ast_t* def, ast_t* member, pass_opt_t* opt)
 {
   pony_assert(ast_id(def) == TK_TYPEPARAM);
@@ -1184,10 +1238,24 @@ bool typeparam_can_be(ast_t* def, ast_t* member, pass_opt_t* opt)
   if(ast_id(constraint) == TK_NONE)
     return true;
 
+  constraint_mask_memo_t memo;
+  constraint_mask_memo_empty(&memo);
+  cap_eph_mask_t mask = cap_constraint_mask_for_tp_def(def, &memo, NULL, NULL);
+  constraint_mask_memo_destroy(&memo);
+
   // could_overlap ignores the types' own capabilities.
-  return (cap_eph_mask_isect(cap_constraint_mask(constraint),
-    cap_constraint_mask(member), false) != 0) &&
+  return (cap_eph_mask_isect(mask, cap_constraint_mask(member), false) != 0) &&
     (could_overlap(member, constraint, opt) != OVERLAP_NO);
+}
+
+bool typeparam_constraint_has_cap(ast_t* constraint)
+{
+  constraint_mask_memo_t memo;
+  constraint_mask_memo_empty(&memo);
+  cap_eph_mask_t mask = cap_constraint_mask_walk(constraint, &memo, NULL,
+    NULL);
+  constraint_mask_memo_destroy(&memo);
+  return (mask != 0) || memo.met_none || memo.met_invalid;
 }
 
 static bool can_be_ephemeral_walk(ast_t* type, alias_memo_t** seen)
@@ -1589,7 +1657,7 @@ static bool apply_cap_isect(ast_t* type, token_id tcap, eph_map_t chain_map,
   }
 
   cap_eph_mask_t isect_mask = 0;
-  cap_eph_mask_t any_mask = 0;
+  cap_eph_mask_t unmet_mask = 0;
   int eph_count = 0;
   ast_t* only_eph_child = NULL;
   bool first = true;
@@ -1607,13 +1675,13 @@ static bool apply_cap_isect(ast_t* type, token_id tcap, eph_map_t chain_map,
     }
 
     isect_mask = first ? c_mask : cap_eph_mask_isect(isect_mask, c_mask, false);
-    any_mask = first ? c_mask : cap_eph_mask_isect(any_mask, c_mask, true);
+    unmet_mask = first ? c_mask : cap_eph_mask_isect(unmet_mask, c_mask, true);
     first = false;
   }
 
-  // As in cap_constraint_mask_walk.
+  // As in cap_constraint_mask_for_tp_def.
   if(isect_mask == 0)
-    isect_mask = any_mask;
+    isect_mask = unmet_mask;
 
   eph_map_t eph_chain = eph_map_compose(chain_map,
     eph_map_from_token(TK_EPHEMERAL));
@@ -2704,8 +2772,8 @@ ast_t* typeparam_upper_nested(ast_t* typeparamref, pass_opt_t* opt)
 // The capabilities that a type argument for this constraint can have, with `^`
 // ignored. A type with `!` or a type parameter counts as every capability,
 // because its own capability doesn't say what the type argument has: a C iso!
-// is a type argument for C tag too. So cap_constraint_mask, which gives the
-// capability that a value has, can't be used for this.
+// is a type argument for C tag too. So cap_constraint_mask can't be used for
+// this.
 static capset_t constraint_named_caps(ast_t* type, alias_memo_t* memo)
 {
   const capset_t all = capset_of(TK_CAP_ANY, TK_NONE);
@@ -3601,7 +3669,7 @@ void typeparam_finish_narrowing(ast_t* def, ast_t* narrowing, bool use_right)
 
     if(!any)
     {
-      cap_eph_mask_t mask = cap_constraint_mask(current);
+      cap_eph_mask_t mask = cap_constraint_mask_or_unmet(current);
       changed = declared_can_be_ephemeral(def) ? cap_eph_mask_to_capset(mask) :
         cap_eph_mask_to_plain_capset(mask);
       allowed = changed;

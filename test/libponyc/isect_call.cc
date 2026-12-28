@@ -609,7 +609,7 @@ TEST_F(IsectCallTest, UnionMembersWithOneMethodAndTwoCapabilities)
     "class K\n  fun tag a(x: U8, y: U8) => None\n"
     "type T is (C ref | D val | C val | K ref)\n"
     "primitive P\n"
-    "  fun f[X: (I2 tag & T)](x: X) => x.a(where x = 1, y = 2)\n";
+    "  fun f[X: (I2 #any & T)](x: X) => x.a(where x = 1, y = 2)\n";
 
   TEST_ERRORS_1(src, "can't pass 'x' by name, the 'a' methods of X #read don't "
     "agree on which parameter has that name");

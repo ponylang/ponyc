@@ -3234,18 +3234,19 @@ static const char* const undecided_subtypes[][2] =
     "  fun f[A, M: Any val](): (U8 | String) => 0\n",
     "T"
   },
-  // Only an intersection with two capabilities fits, and no type can be one.
+  // No type argument fits the constraint of A in T[I1 val].
   {
     "interface I1\n"
     "  fun box a(): U8\n"
     "interface I2\n"
     "  fun box b(): U8\n"
-    "interface val T\n"
-    "  fun f[A: (I1 #share & I2 box), M: Any val](): (U8 | String)\n"
-    "  fun f[A: (I1 #share & I2 box), M: Any val](): U8 iftype M <: U8\n"
-    "primitive C\n"
-    "  fun f[A: (I1 #share & I2 box), M: Any val](): (U8 | String) => 0\n",
-    "T"
+    "interface val T[X: Any #any]\n"
+    "  fun f[A: (X & I2 box), M: Any val](): (U8 | String)\n"
+    "  fun f[A: (X & I2 box), M: Any val](): U8 iftype M <: U8\n"
+    "trait val B[X: Any #any]\n"
+    "  fun f[A: (X & I2 box), M: Any val](): (U8 | String) => 0\n"
+    "primitive C is B[I1 val]\n",
+    "T[I1 val]"
   },
   // Only a struct fits the constraint of A.
   {

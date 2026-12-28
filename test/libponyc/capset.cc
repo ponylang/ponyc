@@ -915,8 +915,18 @@ TEST_F(CapSetTest, TypeParameterSetHasWhatPonycAccepts)
     {"A: (Foo iso | Foo tag)", NULL, false, 0, "iso tag", "", "", ""},
     {"A: (Foo ref | Foo val)", NULL, false, 0, "ref val", "", "", ""},
     {"A: (Foo #read & T1 #share)", NULL, false, 0, "val", "", "", ""},
-    {"A: (T1 tag & T2 #send)", NULL, false, 0, "iso val tag", "", "iso val",
-      "#7382"},
+    {"A: (T1 tag & T2 #send)", NULL, false, 0, "tag", "", "", ""},
+    {"A: (T2 #send & T1 tag)", NULL, false, 0, "tag", "", "", ""},
+    {"A: (T1 box & T2 #read)", NULL, false, 0, "box", "", "", ""},
+    {"A: ((T1 tag | T1 val) & T2 #read)", NULL, false, 0, "val", "", "", ""},
+    {"A: (T1 #read & (T1 #share & T2 #any))", NULL, false, 0, "val", "", "",
+      ""},
+    {"A: (TagOnly & T2 #send)", NULL, false, 0, "tag", "", "", ""},
+    {"A: (TagVal & T2 #read)", NULL, false, 0, "val", "", "", ""},
+    {"A: T1 #any", "A <: (TagOnly & T2 #send)", false, 0, "tag", "", "", ""},
+    {"A: T1 #any", "A <: (T1 tag & T2 #send)", false, 0, "tag", "", "", ""},
+    {"A: T1 #any", "A <: (TagOnly & T2 #send)", true, 0, "tag", "", "", ""},
+    {"A: T1 #any", "A <: (T1 tag & T2 #send)", true, 0, "tag", "", "", ""},
     {"A: (T1 #send & T2 #read)", NULL, false, 0, "val", "", "", ""},
     {"A: (T1 #any & T2 val)", NULL, false, 0, "val", "", "", ""},
     {"A: Foo #any, B: A", NULL, false, 1, "iso trn ref val box tag",
@@ -997,8 +1007,7 @@ TEST_F(CapSetTest, TypeParameterSetHasWhatPonycAccepts)
       ""},
     {"A: Foo #send*", "A! <: Foo iso", false, 0, "iso^", "", "", ""},
     {"A: Foo #send*", "A! <: Foo val", false, 0, "val", "", "", ""},
-    {"A: Foo #send*", "A! <: Foo tag", false, 0, "iso val tag", "", "val",
-      "#7382"},
+    {"A: Foo #send*", "A! <: Foo tag", false, 0, "iso tag", "", "", ""},
     {"A: Foo #send*", "A^ <: Foo iso^", false, 0, "iso^ iso", "", "", ""},
     {"A: Foo #any*", "Id[A!]^ <: Foo tag", false, 0, "iso tag", "", "", ""},
     {"A: Foo #any*", "Id[A!]^ <: Foo iso^", false, 0, "iso^", "", "", ""},
@@ -1020,10 +1029,9 @@ TEST_F(CapSetTest, TypeParameterSetHasWhatPonycAccepts)
     {"A: Foo #any", "Id[A^]! <: Foo iso", false, 0, "iso", "", "", ""},
     {"A: Foo #any*", "Id[A!]! <: Foo tag", true, 0, "iso^ iso tag", "", "", ""},
     {"A: Foo #any", "Id[A!]! <: Foo tag", false, 0, "iso tag", "", "", ""},
-    {"A: Foo #send*", "Id[A!]^ <: Foo tag", false, 0, "iso val tag", "", "val",
-      "#7382"},
-    {"A: Foo #send*", "Id[A!]! <: Foo tag", false, 0, "iso^ iso val tag", "",
-      "val", "#7382"},
+    {"A: Foo #send*", "Id[A!]^ <: Foo tag", false, 0, "iso tag", "", "", ""},
+    {"A: Foo #send*", "Id[A!]! <: Foo tag", false, 0, "iso^ iso tag", "", "",
+      ""},
     {"A: Foo #any*, B: Foo #any", "(Id[A^]!, B) <: (Foo trn, Foo box)", false,
       0, "trn^ trn", "", "", ""},
     {"A: Foo #any*, B: Foo #any*", "Pair[A!, B^]! <: (Foo tag, Foo iso)", false,
@@ -1052,18 +1060,18 @@ TEST_F(CapSetTest, TypeParameterSetHasWhatPonycAccepts)
     {"A: Foo #any, B: Foo #any", "(A!, B) <: (Foo tag, Foo box)", true, 0,
       "iso tag", "", "", ""},
     {"A: Foo #any", "A <: Foo iso", true, 0, "iso", "", "", ""},
-    {"A: Foo #send", "A! <: Foo tag", false, 0, "iso val tag", "", "val",
-      "#7382"},
+    {"A: Foo #send", "A! <: Foo tag", false, 0, "iso tag", "", "", ""},
     {"A: (Foo trn | Foo val)", "A! <: (Foo box & T1 #read)", false, 0,
       "trn", "", "", ""},
-    {"A: Foo #any, B: A!", "B! <: Foo tag", false, 1, "ref val box tag", "",
-      "ref val box", "#7382"},
+    {"A: Foo #any, B: A!", "B! <: Foo tag", false, 1, "tag", "", "", ""},
     {"A: Foo #any", "A <: Foo #send^", false, 0, "val tag", "", "", ""},
     {"A: Foo #any", "A <: Foo #any^", false, 0, "ref val box tag", "", "",
       ""},
-    {"A: (T1 tag & T2 #read)", NULL, false, 0, "ref val box", "", "ref val box",
-      "#7382"},
-    {"A: Foo iso", "A <: Foo tag", false, 0, "iso", "", "iso", "#7382, #8002"},
+
+    // No type argument meets these conditions, but the branch has to compile.
+    {"A: Foo iso", "A <: Foo tag", false, 0, "iso", "", "iso", "#8002"},
+    {"A: Foo tag", "A <: Foo iso", true, 0, "iso", "", "iso", "#8002"},
+
     {"A: S", NULL, false, 0, "iso val", "", "", ""},
     {"A: Foo #any, B: Foo #any", "(A, B) <: (Foo val, Foo tag)", false, 0,
       "val", "", "", ""},
@@ -1083,6 +1091,8 @@ TEST_F(CapSetTest, TypeParameterSetHasWhatPonycAccepts)
       "class Obj is (Foo & T1 & T2)\n"
       "type S is (Foo iso | Foo val)\n"
       "type S2 is (Foo box | T1 val)\n"
+      "type TagOnly is T1 tag\n"
+      "type TagVal is (T1 tag | T1 val)\n"
       "type Id[X: Any #any*] is X\n"
       "type AliasThenConsume[X: Any #any*] is Id[X!]^\n"
       "type ConsumeThenAlias[X: Any #any*] is Id[X^]!\n"
@@ -1463,48 +1473,55 @@ TEST_F(CapSetTest, PermittedCapsetCoversConstraintForms)
       "  fun f[A: (Foo #read & Bar #send)]() => None\n",
       "P", "f", 0, "val"
     },
-    // Unsatisfiable intersections (#8226).
+    // Unsatisfiable intersections (#8226). A written constraint can't be one, so
+    // these come from the type argument of a trait.
     {
       "trait Foo\n"
       "trait Bar\n"
-      "primitive P\n"
-      "  fun f[A: (Foo iso & Bar tag)]() => None\n",
-      "P", "f", 0, ""
+      "trait T[X: Any #any]\n"
+      "  fun f[A: (X & Bar tag)]() => None\n"
+      "class C is T[Foo iso]\n",
+      "C", "f", 0, ""
     },
     {
       "trait Foo\n"
       "trait Bar\n"
-      "primitive P\n"
-      "  fun f[A: (Foo trn & Bar box)]() => None\n",
-      "P", "f", 0, ""
+      "trait T[X: Any #any]\n"
+      "  fun f[A: (X & Bar box)]() => None\n"
+      "class C is T[Foo trn]\n",
+      "C", "f", 0, ""
     },
     {
       "trait Foo\n"
       "trait Bar\n"
-      "primitive P\n"
-      "  fun f[A: (Foo trn & Bar #read)]() => None\n",
-      "P", "f", 0, ""
+      "trait T[X: Any #any]\n"
+      "  fun f[A: (X & Bar #read)]() => None\n"
+      "class C is T[Foo trn]\n",
+      "C", "f", 0, ""
     },
     {
       "trait Foo\n"
       "trait Bar\n"
-      "primitive P\n"
-      "  fun f[A: (Foo iso & Bar #share)]() => None\n",
-      "P", "f", 0, ""
+      "trait T[X: Any #any]\n"
+      "  fun f[A: (X & Bar #share)]() => None\n"
+      "class C is T[Foo iso]\n",
+      "C", "f", 0, ""
     },
     {
       "trait Foo\n"
       "trait Bar\n"
-      "primitive P\n"
-      "  fun f[A: (Foo val & Bar tag)]() => None\n",
-      "P", "f", 0, ""
+      "trait T[X: Any #any]\n"
+      "  fun f[A: (X & Bar tag)]() => None\n"
+      "class C is T[Foo val]\n",
+      "C", "f", 0, ""
     },
     {
       "trait Foo\n"
       "trait Bar\n"
-      "primitive P\n"
-      "  fun f[A: (Foo ref & Bar box)]() => None\n",
-      "P", "f", 0, ""
+      "trait T[X: Any #any]\n"
+      "  fun f[A: (X & Bar box)]() => None\n"
+      "class C is T[Foo ref]\n",
+      "C", "f", 0, ""
     },
     {
       "trait Foo\n"
@@ -1529,17 +1546,18 @@ TEST_F(CapSetTest, PermittedCapsetCoversConstraintForms)
       "trait Foo\n"
       "trait Bar\n"
       "trait T[X: Any #any]\n"
-      "  fun f[A: X]() => None\n"
-      "class C[B: (Foo ref & Bar box)] is T[Id[B] val]\n",
-      "C", "f", 0, "val"
+      "  fun f[B: (X & Bar box), A: Id[B] val]() => None\n"
+      "class C is T[Foo ref]\n",
+      "C", "f", 1, "val"
     },
     // Unsatisfiable arm inside a union falls back conservatively to #any*.
     {
       "trait Foo\n"
       "trait Bar\n"
-      "primitive P\n"
-      "  fun f[B: (Foo ref & Bar box), A: (B | Bar val)]() => None\n",
-      "P", "f", 1, "iso^ iso trn^ trn ref val box tag"
+      "trait T[X: Any #any]\n"
+      "  fun f[B: (X & Bar box), A: (B | Bar val)]() => None\n"
+      "class C is T[Foo ref]\n",
+      "C", "f", 1, "iso^ iso trn^ trn ref val box tag"
     },
     // Aliasing a tag-constrained parameter stays tag (no false iso/iso^).
     {
@@ -1725,9 +1743,10 @@ TEST_F(CapSetTest, PermittedCapsetCycleMemoAndUnsatView)
   TEST_COMPILE(
     "trait Foo\n"
     "trait Bar\n"
-    "primitive P\n"
-    "  fun f[B: (Foo ref & Bar box), A: B]() => None\n");
-  f = lookup_member("P", "f");
+    "trait T[X: Any #any]\n"
+    "  fun f[B: (X & Bar box), A: B]() => None\n"
+    "class C is T[Foo ref]\n");
+  f = lookup_member("C", "f");
   ASSERT_NE((ast_t*)NULL, f);
   ast_t* tp_a2 = ast_childidx(ast_childidx(f, 2), 1);
   ast_t* ref_b = ast_childidx(tp_a2, 1);
@@ -1982,7 +2001,7 @@ TEST_F(CapSetTest, CapChangesAndParamEqual)
     "class C2[A: Any val]\n"
     "  fun f4(d_plain: A, d_val: ref->(Id[A] val), d_tag: ref->(Id[A] tag))\n"
     "    => None\n"
-    "class C3[A: (Foo ref & Bar box)]\n"
+    "class C3[A: (Foo ref & Bar #read)]\n"
     "  fun f5(u_plain: A) => None\n"
     "primitive P\n"
     "  fun f1[A: Any #send*](a_alias: A!, a_eph: A^) => None\n"
