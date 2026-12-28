@@ -12,6 +12,9 @@ actor Main
   new create(env: Env) => P[C box, C box].f(C)
 ```
 
-If the other type parameter can be any subtype of a trait or an interface, the value can't fit all of those, so that's still an error.
+If the other type parameter can be any subtype of a trait or an interface, the value can't fit all of those, so that's still an error. It isn't one if a class is beside the type parameter in an intersection, as in `B: ((A & C ref) | C box)`.
 
-`ponyc` now also knows that `c` always fits `B` here. So in a `match` on `c`, a case after `let b: B` is an error, because nothing can reach it.
+Because `ponyc` now knows that such a value always fits, some programs stop compiling:
+
+- In a `match` on a `C ref`, a case or an `else` after `let b: B` is an error, because nothing can reach it. An `as B` is an error too, because it can't fail.
+- The elements of `[b; c]`, with a `b: B` and a `c: C ref`, now have the type `B`. If you need an `Array[(B | C ref)]`, write that type.

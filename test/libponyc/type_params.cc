@@ -5229,6 +5229,11 @@ TEST_F(TypeParamsTest, MatchOnAValueThatAlwaysFitsAUnionConstraint)
     {"fun f[A: C ref, B: (A | C box)](c: C ref) =>\n"
       "    match c | let y: B => None | let z: C ref => None end",
       "match contains unreachable cases"},
+    {"fun f[A: C ref, B: (A | C box)](c: C ref) =>\n"
+      "    match c | let y: B => None else None end",
+      "match is exhaustive, the else clause is unreachable"},
+    {"fun f[A: C ref, B: (A | C box)](c: C ref) ? =>\n"
+      "    c as B", "Cannot cast to subtype"},
     {"fun f[A: (C ref | D ref)](c: C ref) =>\n"
       "    match c | let y: A => None else None end", NULL}
   };
