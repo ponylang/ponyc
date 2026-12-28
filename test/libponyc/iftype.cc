@@ -9917,7 +9917,7 @@ TEST_F(IftypeTest, ArgumentWithSafeDeclaredType)
     "class Bar[A: Any tag]\n"
     "  fun ref note(x: A) => None\n"
     "class G[A: Any tag]\n"
-    "  fun g(b: Bar[A] iso, a: A, f: Foo ref) =>\n"
+    "  fun g(b: Bar[A] iso, a: A, f: Foo val) =>\n"
     "    b.note(iftype A <: Foo tag then f else a end)\n"
     "actor Main\n"
     "  new create(env: Env) =>\n"
