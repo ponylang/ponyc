@@ -976,6 +976,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Reject a capability on a type parameter when ponyc can't tell what its constraint allows ([PR #9258](https://github.com/ponylang/ponyc/pull/9258))
 - Apply a capability on a type alias to the elements of the tuples in it ([PR #9260](https://github.com/ponylang/ponyc/pull/9260))
 - Check a `break` value with the type it has outside of the `iftype` it leaves ([PR #9303](https://github.com/ponylang/ponyc/pull/9303))
+- Fix numeric literal types in a tuple depending on the order of its elements ([PR #9340](https://github.com/ponylang/ponyc/pull/9340))
 
 ## [0.78.2] - 2026-11-12
 
