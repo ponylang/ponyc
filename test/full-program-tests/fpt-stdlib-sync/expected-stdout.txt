@@ -1,0 +1,26 @@
+generic-methods-that-return-their-interface: 1
+generic-methods-that-return-their-interface: 1
+generic-methods-that-return-their-interface: 2
+generic-methods-that-return-their-interface: 3
+generic-methods-that-return-their-interface: 4
+generic-methods-that-return-their-interface: 5
+generic-methods-that-return-their-interface: 6
+iftype-return-in-recover: 1
+iftype-return-in-resolved-branch: 1
+match-type-arg-denies-capture-in-dead-case-iter: a
+match-type-arg-denies-capture-in-dead-case-iter: None
+match-type-arg-denies-capture-in-dead-case-iter: c
+match-type-arg-denies-capture-in-dead-case-iter: 7
+recursive-type-alias-json-shape: 6
+regression-1222: could be infinite loop if the for loop is optimized out
+regression-1222: running for loop...
+regression-1222: running for loop...
+regression-1222: finished!
+value-of-redundant-union-alias: sum 9
+value-of-redundant-union-alias: map 6
+value-of-redundant-union-alias: call 3
+value-of-redundant-union-alias: same 4
+value-of-redundant-union-alias: through 4
+value-of-redundant-union-alias: second 3
+value-of-redundant-union-alias: split 7
+value-of-redundant-union-alias: literal 3
