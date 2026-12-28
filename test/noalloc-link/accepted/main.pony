@@ -283,7 +283,10 @@ primitive Lends
 
   fun _job(j: BorrowJob, n: U64): U64 => j.job(n)
 
-  fun \noalloc\ number(n: U32): USize => BorrowHash(n)
+  // On a 32-bit target the number needs a box, and with --thin-lto that one can
+  // stay on the heap.
+  fun \noalloc\ number(n: U32): USize =>
+    ifdef ilp32 then n.hash() else BorrowHash(n) end
 
 actor Main
   var _count: U64 = 0

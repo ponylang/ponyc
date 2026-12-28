@@ -2291,13 +2291,12 @@ protected:
   // Check a program without violations, except that its `\noalloc\` methods
   // put a number of up to 32 bits in an object. A 64-bit target stores such a
   // number in the pointer. A 32-bit target allocates a box for it.
-  void check_small_number_in_object(
-    const char* ilp32_error = "a heap allocation")
+  void check_small_number_in_object()
   {
     bool violations = run_noalloc_check();
 
     if(target_is_ilp32(opt.triple))
-      EXPECT_TRUE(all_errors_report(ilp32_error)) << errors_text();
+      EXPECT_TRUE(all_errors_report("a heap allocation")) << errors_text();
     else
       EXPECT_FALSE(violations) << errors_text();
   }
@@ -2392,6 +2391,30 @@ protected:
     return false;
   }
 };
+
+// Tests that need another result on a 32-bit target, or that need the same one
+// though the program puts a number in an object. The parameter is the target
+// triple. An empty one is the host.
+class NoAllocTargetTest : public NoAllocLTOTest,
+  public ::testing::WithParamInterface<std::string>
+{
+protected:
+  void SetUp() override
+  {
+    NoAllocLTOTest::SetUp();
+
+    if(GetParam().empty())
+      return;
+
+    codegen_pass_cleanup(&opt);
+    std::string triple = GetParam();
+    opt.triple = &triple[0];
+    ASSERT_TRUE(codegen_pass_init(&opt));
+  }
+};
+
+INSTANTIATE_TEST_SUITE_P(HostAndIlp32, NoAllocTargetTest,
+  ::testing::Values("", "i686-unknown-linux-gnu"));
 
 
 TEST_F(NoAllocLTOTest, NoAllocPureArithmeticPasses)
@@ -2714,7 +2737,7 @@ TEST_F(NoAllocLTOTest, NoAllocBareCallTakesArgumentAsItsMethodDoes)
   }
 }
 
-TEST_F(NoAllocLTOTest, NoAllocCallOfUnmarkedMethodWithBareCallOnIntersection)
+TEST_P(NoAllocTargetTest, NoAllocCallOfUnmarkedMethodWithBareCallOnIntersection)
 {
   // g and the members' methods aren't \noalloc\, but f is, and it calls g.
   std::string types =
@@ -2751,7 +2774,7 @@ TEST_F(NoAllocLTOTest, NoAllocCallOfUnmarkedMethodWithBareCallOnIntersection)
 
     opt.release = true;
     TEST_COMPILE(src.c_str());
-    check_small_number_in_object("a virtual call that can allocate");
+    EXPECT_FALSE(run_noalloc_check()) << errors_text();
   }
 }
 
@@ -2836,7 +2859,7 @@ TEST_F(NoAllocLTOTest, NoAllocBareCallBoxesResultInCaller)
   }
 }
 
-TEST_F(NoAllocLTOTest, NoAllocBareCallWithSmallNumberInTupleArgument)
+TEST_P(NoAllocTargetTest, NoAllocBareCallWithSmallNumberInTupleArgument)
 {
   // The call was checked against I's method and passes a U8. An object's own
   // method takes a (U8 | None).
@@ -2876,7 +2899,7 @@ TEST_F(NoAllocLTOTest, NoAllocBareCallWithSmallNumberInTupleArgument)
 
     opt.release = true;
     TEST_COMPILE(src.c_str());
-    check_small_number_in_object("a virtual call that can allocate");
+    check_small_number_in_object();
   }
 }
 
@@ -2978,13 +3001,12 @@ TEST_F(NoAllocLTOTest, NoAllocBareCallAfterCallOnSubtype)
   EXPECT_FALSE(run_noalloc_check()) << errors_text();
 }
 
-TEST_F(NoAllocLTOTest, NoAllocBareCallWithTypeArgumentOfOtherMember)
+TEST_P(NoAllocTargetTest, NoAllocBareCallWithTypeArgumentOfOtherMember)
 {
   // Only B's method can take K2, and only A's is \noalloc\. An object's own
   // method is a subtype of both. On 64-bit targets U8 -> (U8 | None) uses a
-  // tagged pointer, so C's and D's forwarding methods are \noalloc\. On 32-bit
-  // targets that conversion boxes U8, and (A & B) does not mark the method
-  // \noalloc\ because A's constraint rejects K2.
+  // tagged pointer. On 32-bit targets, LTO moves the box in C's and D's
+  // forwarding methods to the stack.
   for(const char* type : {"(A & B)", "(B & A)"})
   {
     SCOPED_TRACE(type);
@@ -3022,16 +3044,11 @@ TEST_F(NoAllocLTOTest, NoAllocBareCallWithTypeArgumentOfOtherMember)
 
     opt.release = true;
     TEST_COMPILE(src.c_str());
-    bool violations = run_noalloc_check();
-
-    if(target_is_ilp32(opt.triple))
-      EXPECT_TRUE(all_errors_are_behind_virtual_calls()) << errors_text();
-    else
-      EXPECT_FALSE(violations) << errors_text();
+    EXPECT_FALSE(run_noalloc_check()) << errors_text();
   }
 }
 
-TEST_F(NoAllocLTOTest, NoAllocBareCallOnUnionWithIntersection)
+TEST_P(NoAllocTargetTest, NoAllocBareCallOnUnionWithIntersection)
 {
   // Every object has a \noalloc\ method, so the union can't use I's, which
   // isn't \noalloc\. Both intersection member orders must behave identically.
@@ -3073,36 +3090,11 @@ TEST_F(NoAllocLTOTest, NoAllocBareCallOnUnionWithIntersection)
 
     opt.release = true;
     TEST_COMPILE(src.c_str());
-    bool violations = run_noalloc_check();
-
-    if(target_is_ilp32(opt.triple))
-    {
-      // On 32-bit targets, K.@m heap-boxes U8 -> (U8 | None) and P.f makes a
-      // virtual call whose C/D forwarding methods are not marked \noalloc\.
-      EXPECT_TRUE(violations);
-      bool saw_alloc = false;
-      bool saw_vcall = false;
-
-      for(const auto& msg : errors)
-      {
-        if(msg.find("performs a heap allocation") != std::string::npos)
-          saw_alloc = true;
-        else if(msg.find("performs a virtual call that can allocate") !=
-          std::string::npos)
-          saw_vcall = true;
-        else
-          ADD_FAILURE() << "Unexpected error: " << msg;
-      }
-
-      EXPECT_TRUE(saw_alloc) << errors_text();
-      EXPECT_TRUE(saw_vcall) << errors_text();
-    } else {
-      EXPECT_FALSE(violations) << errors_text();
-    }
+    check_small_number_in_object();
   }
 }
 
-TEST_F(NoAllocLTOTest, NoAllocBareCallWithNumberForObject)
+TEST_P(NoAllocTargetTest, NoAllocBareCallWithNumberForObject)
 {
   // The call was checked against B's method, which takes a U32. An object's own
   // method takes a (Named | U32).
@@ -3141,11 +3133,12 @@ TEST_F(NoAllocLTOTest, NoAllocBareCallWithNumberForObject)
 
     opt.release = true;
     TEST_COMPILE(src.c_str());
-    check_small_number_in_object("a virtual call that can allocate");
+    EXPECT_FALSE(run_noalloc_check()) << errors_text();
   }
 }
 
-TEST_F(NoAllocLTOTest, NoAllocMethodOfIntersectionMemberThatObjectDoesNotHave)
+TEST_P(NoAllocTargetTest,
+  NoAllocMethodOfIntersectionMemberThatObjectDoesNotHave)
 {
   // The call uses the types of I's method. E satisfies I and can get a method
   // for that call, but it doesn't implement T. So E's method can allocate.
@@ -3179,11 +3172,11 @@ TEST_F(NoAllocLTOTest, NoAllocMethodOfIntersectionMemberThatObjectDoesNotHave)
 
     opt.release = true;
     TEST_COMPILE(src.c_str());
-    check_small_number_in_object();
+    EXPECT_FALSE(run_noalloc_check()) << errors_text();
   }
 }
 
-TEST_F(NoAllocLTOTest, NoAllocMethodOfIntersectionMemberCalledWithOtherTypes)
+TEST_P(NoAllocTargetTest, NoAllocMethodOfIntersectionMemberCalledWithOtherTypes)
 {
   // C's method doesn't allocate, but converting an argument to its parameter
   // type can. No \noalloc\ method makes that conversion.
@@ -3215,7 +3208,7 @@ TEST_F(NoAllocLTOTest, NoAllocMethodOfIntersectionMemberCalledWithOtherTypes)
 
       opt.release = true;
       TEST_COMPILE(src.c_str());
-      check_small_number_in_object();
+      EXPECT_FALSE(run_noalloc_check()) << errors_text();
     }
   }
 }
@@ -4754,14 +4747,15 @@ TEST_F(NoAllocLTOTest, OmittedDefaultThatReachCannotDecide)
   }
 }
 
-TEST_F(NoAllocLTOTest, OmittedDefaultThatNeedsABox)
+TEST_P(NoAllocTargetTest, OmittedDefaultThatNeedsABox)
 {
-  // A box for a U8 isn't on the heap on a 64-bit target.
+  // A box for a U8 isn't on the heap: a 64-bit target needs none, and on a
+  // 32-bit target LTO moves it to the stack.
   opt.release = true;
   std::string src = omitted_default_program("(U8 | Nothing)", "3", "3",
     quiet_caller + more_classes("(U8 | Nothing)", "3"), more_classes_main);
   TEST_COMPILE(src.c_str());
-  DO(check_small_number_in_object(fills_defaults_error));
+  EXPECT_FALSE(run_noalloc_check()) << errors_text();
 }
 
 TEST_F(NoAllocLTOTest, OmittedDefaultBehindAnIndirectCall)
@@ -8051,7 +8045,7 @@ TEST_F(NoAllocLTOTest, NoAllocBareCallOnGenericTraitIsectIgnoresOtherArg)
   }
 }
 
-TEST_F(NoAllocLTOTest, TakesTupleOutOfObjectBehindVirtualCall)
+TEST_P(NoAllocTargetTest, TakesTupleOutOfObjectBehindVirtualCall)
 {
   // The method that the call runs takes a tuple out of an object. If a tuple in
   // the program has a U128 where the result has an Any val, that can need a
@@ -8098,9 +8092,17 @@ TEST_F(NoAllocLTOTest, TakesTupleOutOfObjectBehindVirtualCall)
 
     opt.release = true;
     TEST_COMPILE(src.c_str());
-    EXPECT_EQ(box, run_noalloc_check()) << errors_text();
 
-    if(box)
+    if(!box)
+    {
+      // On a 32-bit target, f makes a box for the argument.
+      check_small_number_in_object();
+      continue;
+    }
+
+    EXPECT_TRUE(run_noalloc_check());
+
+    if(!target_is_ilp32(opt.triple))
       EXPECT_TRUE(all_errors_are_behind_virtual_calls()) << errors_text();
   }
 }
@@ -10343,7 +10345,7 @@ TEST_F(NoAllocLTOTest, NoAllocBareCallThreeMemberMeetOrderIndependent)
   }
 }
 
-TEST_F(NoAllocLTOTest, NoAllocBareCallMeetEdgeCases)
+TEST_P(NoAllocTargetTest, NoAllocBareCallMeetEdgeCases)
 {
   // Expansive recursive generic where is_subtype(Grow[U8], LoopI) stops as
   // false while reach_subtype_never_related(Grow[U8], LoopI) is also false:
@@ -10991,27 +10993,7 @@ TEST_F(NoAllocLTOTest, NoAllocBareCallMeetEdgeCases)
       << type;
     EXPECT_EQ(mod->getFunction("F$m_2Too_v"), nullptr)
       << "Unexpected wider tuple wrapper F$m_2Too_v for " << type;
-    bool violations = run_noalloc_check();
-    if(target_is_ilp32(opt.triple))
-    {
-      EXPECT_TRUE(violations);
-      bool saw_alloc = false;
-      bool saw_vcall = false;
-      for(const auto& msg : errors)
-      {
-        if(msg.find("performs a heap allocation") != std::string::npos)
-          saw_alloc = true;
-        else if(msg.find("performs a virtual call that can allocate") !=
-          std::string::npos)
-          saw_vcall = true;
-        else
-          ADD_FAILURE() << "Unexpected error: " << msg;
-      }
-      EXPECT_TRUE(saw_alloc) << errors_text();
-      EXPECT_TRUE(saw_vcall) << errors_text();
-    } else {
-      EXPECT_FALSE(violations) << errors_text();
-    }
+    check_small_number_in_object();
   }
 
   // Union of intersections checked against `Any val` where each arm narrows to
@@ -12599,7 +12581,7 @@ TEST_F(NoAllocLTOTest, NoAllocBareCallAdditionalNarrowingPaths)
   }
 }
 
-TEST_F(NoAllocLTOTest, NoAllocGeneratedForwardingMethodCases)
+TEST_P(NoAllocTargetTest, NoAllocGeneratedForwardingMethodCases)
 {
   // An `E` isn't a `(T & I)`, because `K2` does not satisfy `E.m`'s `V1`. That
   // must also be known when `E` has an iso type argument.
@@ -12678,7 +12660,7 @@ TEST_F(NoAllocLTOTest, NoAllocGeneratedForwardingMethodCases)
 
     opt.release = true;
     TEST_COMPILE(src.c_str());
-    check_small_number_in_object();
+    EXPECT_FALSE(run_noalloc_check()) << errors_text();
   }
 
   for(const char* pair : {"(I & T)", "(T & I)"})
