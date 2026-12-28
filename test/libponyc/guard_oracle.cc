@@ -27,21 +27,11 @@ struct constraint_t
   bool modifiers_matter;
 };
 
-static void PrintTo(const constraint_t& constraint, std::ostream* out)
-{
-  *out << constraint.cap;
-}
-
 struct form_t
 {
   const char* text;
   std::string (*apply)(const std::string& cap);
 };
-
-static void PrintTo(const form_t& form, std::ostream* out)
-{
-  *out << form.text;
-}
 
 // The two guards of a guard_pair_t. F is its form `first` and S is its form
 // `second`. A call selects the first guard if both hold.
