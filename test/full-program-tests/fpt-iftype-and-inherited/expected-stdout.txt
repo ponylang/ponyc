@@ -1,0 +1,87 @@
+iftype-break-value-from-a-branch: other
+iftype-condition-exact-member-capability: 1
+iftype-condition-that-one-clause-decides: and, second is false: doesn't hold
+iftype-condition-that-one-clause-decides: and, first is false: doesn't hold
+iftype-condition-that-one-clause-decides: or, second is true: holds
+iftype-condition-that-one-clause-decides: or, first is true: holds
+iftype-condition-with-ephemeral-type-arg: iso other iso^
+iftype-condition-with-ephemeral-type-arg: iso^ iso iso^
+iftype-condition-with-ephemeral-type-arg: trn other trn^
+iftype-condition-with-ephemeral-type-arg: trn^ trn trn^
+iftype-condition-with-ephemeral-type-arg: other other other
+iftype-condition-with-ephemeral-type-arg: other other other
+iftype-condition-with-ephemeral-type-arg: other other other
+iftype-default-argument-fits-per-branch: some
+iftype-default-argument-fits-per-branch: none
+iftype-else-literal-has-the-then-branch-type: 3
+iftype-else-literal-has-the-then-branch-type: 4
+iftype-else-literal-has-the-then-branch-type: 3
+iftype-else-literal-has-the-then-branch-type: 300
+iftype-guards-that-only-the-capability-tells-apart: 1
+iftype-guards-that-only-the-capability-tells-apart: 2
+iftype-guards-that-only-the-capability-tells-apart: 3
+iftype-guards-that-only-the-capability-tells-apart: 4
+iftype-guards-that-only-the-capability-tells-apart: 5
+iftype-guards-that-only-the-capability-tells-apart: 6
+iftype-in-types-that-differ-in-ephemerality: iftype: 0 15
+iftype-in-types-that-differ-in-ephemerality: argument: 0 13
+iftype-in-types-that-differ-in-ephemerality: second interface: 0 15
+iftype-in-types-that-differ-in-ephemerality: generic interface: 0 15
+iftype-in-types-that-differ-in-ephemerality: tuple: 0 15
+iftype-in-types-that-differ-in-ephemerality: guard: 0 15
+iftype-in-types-that-differ-in-ephemerality: match: 0 15
+iftype-in-types-that-differ-in-ephemerality: intersection: 0 15
+iftype-in-types-that-differ-in-ephemerality: type argument: 0 15
+iftype-in-types-that-differ-in-ephemerality: tuple in union: 0 15
+iftype-in-types-that-differ-in-ephemerality: result: 0 15
+iftype-in-types-that-differ-in-ephemerality: generic class: 0 15
+iftype-in-types-that-differ-in-ephemerality: last case: 0 15
+iftype-in-types-that-differ-in-ephemerality: others: 103 104
+iftype-inherited-match-exhaustive: both
+iftype-inherited-match-exhaustive: sized
+iftype-inherited-match-type-param-pattern: a
+iftype-inherited-match-type-param-pattern: none
+iftype-inherited-match-with-else: both
+iftype-inherited-match-with-else: sized
+iftype-narrows-dependent-type-parameters: woof woof
+iftype-narrows-dependent-type-parameters: woof woof
+iftype-narrows-dependent-type-parameters: woof woof
+iftype-narrows-dependent-type-parameters: woof woof
+iftype-narrows-dependent-type-parameters: woof woof
+iftype-narrows-dependent-type-parameters: woof woof
+iftype-narrows-dependent-type-parameters: woof
+iftype-narrows-dependent-type-parameters: guarded: none
+iftype-narrows-dependent-type-parameters: branch: none
+iftype-narrows-dependent-type-parameters: method: none
+iftype-result-capability-set-made-concrete: string x
+iftype-result-capability-set-made-concrete: stringable 3
+iftype-result-capability-set-made-concrete: no
+iftype-result-holds-a-condition-type-value: other
+iftype-result-holds-a-condition-type-value: string: x
+iftype-return-fits-declared-type-per-branch: 3
+iftype-return-fits-declared-type-per-branch: 201
+iftype-return-fits-declared-type-per-branch: 700
+iftype-return-fits-declared-type-per-branch: 700
+iftype-return-fits-declared-type-per-branch: 700
+iftype-return-fits-declared-type-per-branch: 3
+iftype-specialization-earlier-overlapping: 0
+iftype-specialization-of-open-type-parameter: ok
+iftype-specialization-undecided-guard: 0
+iftype-specialization-union-receiver: 0
+iftype-type-alias: ok
+iftype-with-reordered-type-arguments: yes
+iftype-with-reordered-type-arguments: no
+inherited-group-of-many-specializations: 0
+inherited-group-of-many-specializations: 8
+inherited-group-of-many-specializations: 16
+inherited-group-of-many-specializations: 100
+inherited-iftype-specialization-after-an-overlapping-one: ok
+inherited-iftype-specialization-related-type-params: ok
+inherited-method-of-one-trait-taken-twice: own first 99
+inherited-method-of-one-trait-taken-twice: own second 23
+inherited-method-of-one-trait-taken-twice: own unguarded 11
+inherited-method-of-one-trait-taken-twice: related first 42
+inherited-method-of-one-trait-taken-twice: related unguarded 51
+inherited-method-of-one-trait-taken-twice: early 32
+specialization-guards-of-inherited-generic-methods: default
+tuple-iftype-per-element: 21

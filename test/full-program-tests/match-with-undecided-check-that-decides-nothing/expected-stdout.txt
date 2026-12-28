@@ -1,3 +1,0 @@
-object: yes
-undecided part first: no
-undecided part second: no
