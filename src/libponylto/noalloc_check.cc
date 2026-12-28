@@ -167,13 +167,22 @@ static bool is_checked_call(const CallBase& call)
 
 // Whether the check can skip a call for which is_checked_call is true. `callee`
 // is what LTO found out that it runs, or nullptr. In a ThinLTO link, that can
-// be the copy that make_local made of a virtual target, which has no check of
-// its own.
+// be the copy that make_local made of a virtual target, or one that
+// replace_target replaced. These have no check of their own.
 static bool can_skip_call(const Function* callee)
 {
   return (callee == nullptr) || callee->isDeclaration() ||
     !callee->hasFnAttribute(PONY_ATTR_GENERATED) ||
     callee->hasFnAttribute(PONY_ATTR_NEEDS_FFI) || has_own_check(*callee);
+}
+
+// Whether this module defines the function, which leaves out an imported copy,
+// and the function has a check only because a recorded call could run it before
+// LTO.
+static bool is_only_virtual_target(const Function* function)
+{
+  return (function != nullptr) && !function->isDeclarationForLinker() &&
+    has_own_check(*function) && !function->hasFnAttribute(PONY_ATTR_NOALLOC);
 }
 
 // Whether noalloc_errors has to look at a call that can_skip_call skips.
@@ -271,16 +280,22 @@ struct CacheEntry
 class Checker
 {
 public:
-  explicit Checker(Module& module) : targets(find_virtual_targets(module)) {}
+  // With `into_targets`, it also follows a recorded call if LTO found out what
+  // the call runs, and is_only_virtual_target is true for that function. Then
+  // recorded_calls has the calls that the function makes instead of that call.
+  explicit Checker(Module& module, bool into_targets = false) :
+    targets(find_virtual_targets(module)), into_targets(into_targets) {}
 
   bool check(Function& F, AllocInfo& found);
 
   // The calls with PONY_ATTR_RECORDED_CALL that F can reach without going
-  // through another such call. Only valid after `check` returned false for F.
+  // through another such call that `check` didn't follow. Only valid after
+  // `check` returned false for F.
   std::vector<NoAllocCall> recorded_calls(Function& F) const;
 
 private:
   virtual_targets_t targets;
+  bool into_targets;
   DenseMap<Function*, CacheEntry> cache;
   SmallVector<Function*, 16> passed;
   DenseMap<const Function*, FunctionCalls> calls;
@@ -381,7 +396,8 @@ bool Checker::check_call(CallBase& call, FunctionCalls& out,
   if(call.hasFnAttr(PONY_ATTR_NEEDS_FFI))
     return false;
 
-  if(is_checked_call(call) && can_skip_call(callee))
+  if(is_checked_call(call) && can_skip_call(callee) &&
+    !(into_targets && is_only_virtual_target(callee)))
   {
     Attribute list = call.getFnAttr(PONY_ATTR_RECORDED_CALL);
 
@@ -458,6 +474,15 @@ bool Checker::check_virtual_call(CallBase& call, StringRef name,
 
 namespace pony {
 
+// Replaces every use of `from` with `to`, except in the direct calls of `from`.
+static void replace_address(Function& from, Function& to)
+{
+  from.replaceUsesWithIf(&to, [](Use& use) {
+    auto* call = dyn_cast<CallBase>(use.getUser());
+    return (call == nullptr) || !call->isCallee(&use);
+  });
+}
+
 // Makes an imported function local to this module, which keeps its body.
 static void make_local(Function& function)
 {
@@ -486,10 +511,7 @@ static void make_local(Function& function)
   original->setAttributes(function.getAttributes());
   original->setUnnamedAddr(function.getUnnamedAddr());
 
-  function.replaceUsesWithIf(original, [](Use& use) {
-    auto* call = dyn_cast<CallBase>(use.getUser());
-    return (call == nullptr) || !call->isCallee(&use);
-  });
+  replace_address(function, *original);
 }
 
 // The \noalloc\ functions that LTO must not inline where nothing checks the
@@ -630,22 +652,56 @@ static CallsToKeep find_calls_to_keep(Module& module)
   return result;
 }
 
+static Function* clone_local(Function* function, const Twine& suffix)
+{
+  ValueToValueMapTy values;
+  Function* clone = CloneFunction(function, values);
+  clone->setName(function->getName() + suffix);
+  clone->setLinkage(GlobalValue::InternalLinkage);
+  clone->removeFnAttr(PONY_ATTR_VIRTUAL_TARGET);
+  return clone;
+}
+
 // Marks the calls that `to_keep` is about noinline, except in \noalloc\
 // functions. They call copies of the other functions on the way. Any other
 // function can run without a check. That includes one with
 // PONY_ATTR_VIRTUAL_TARGET: its check only matters if a recorded call that can
 // run it is left.
+//
+// A function with that attribute can need the inlining to be free of
+// allocations. So it also gets a version where the calls can be inlined, as in
+// a \noalloc\ function. use_noalloc_versions decides which of the two
+// virtual calls run.
 static bool keep_calls(Module& module, const CallsToKeep& to_keep)
 {
   DenseMap<Function*, Function*> copies;
   SmallPtrSet<Function*, 32> checked;
   SmallVector<Function*, 16> work;
+  SmallVector<Function*, 4> targets;
 
   for(Function& function : module)
   {
     if(!function.isDeclaration() && function.hasFnAttribute(PONY_ATTR_NOALLOC))
       work.push_back(&function);
+    else if(is_only_virtual_target(&function) &&
+      to_keep.on_the_way.contains(&function))
+      targets.push_back(&function);
   }
+
+  SmallVector<GlobalValue*, 4> versions;
+
+  for(Function* target : targets)
+  {
+    Function* version = clone_local(target, ".noalloc_version");
+    version->setMetadata(PONY_MD_NOALLOC_VERSION,
+      MDNode::get(module.getContext(), ValueAsMetadata::get(target)));
+    versions.push_back(version);
+    work.push_back(version);
+  }
+
+  // Nothing calls them, so LTO would delete them.
+  if(!versions.empty())
+    appendToCompilerUsed(module, versions);
 
   while(!work.empty())
   {
@@ -664,11 +720,7 @@ static bool keep_calls(Module& module, const CallsToKeep& to_keep)
 
       if(copy == nullptr)
       {
-        ValueToValueMapTy values;
-        copy = CloneFunction(callee, values);
-        copy->setName(callee->getName() + ".noalloc_copy");
-        copy->setLinkage(GlobalValue::InternalLinkage);
-        copy->removeFnAttr(PONY_ATTR_VIRTUAL_TARGET);
+        copy = clone_local(callee, ".noalloc_copy");
         work.push_back(copy);
       }
 
@@ -676,7 +728,7 @@ static bool keep_calls(Module& module, const CallsToKeep& to_keep)
     }
   }
 
-  bool changed = !copies.empty();
+  bool changed = !copies.empty() || !versions.empty();
 
   for(Function& function : module)
   {
@@ -905,8 +957,83 @@ static std::vector<NoAllocTargets> read_targets(const NamedMDNode& lists)
   return result;
 }
 
+// Gives the symbol of `target` to `version`, with every use of its address. The
+// direct calls in this module still run `target`, because LTO may have
+// optimized the callers with something that is only true for that body.
+static void replace_target(Function* target, Function* version)
+{
+  replace_address(*target, *version);
+
+  version->setLinkage(target->getLinkage());
+  version->setVisibility(target->getVisibility());
+  version->setDSOLocal(target->isDSOLocal());
+  version->addFnAttr(target->getFnAttribute(PONY_ATTR_VIRTUAL_TARGET));
+
+  std::string name = target->getName().str();
+  version->takeName(target);
+  target->setName(name + ".direct");
+  target->setLinkage(GlobalValue::InternalLinkage);
+  target->removeFnAttr(PONY_ATTR_VIRTUAL_TARGET);
+}
+
+// Uses each version that keep_calls made if it can't allocate and the original
+// can. The version can have the code of a \noalloc\ function in it, and nothing
+// reports an allocation there if no recorded call that can run the version is
+// left. So nothing that it reaches can allocate, and this check has to be able
+// to look into what each recorded call in it runs.
+static bool use_noalloc_versions(Module& module, ModuleAnalysisManager& MAM)
+{
+  // The original of each version, or nullptr if LTO removed it.
+  MapVector<Function*, Function*> versions;
+
+  for(Function& function : module)
+  {
+    if(MDNode* node = function.getMetadata(PONY_MD_NOALLOC_VERSION))
+    {
+      auto* target = dyn_cast_or_null<ValueAsMetadata>(node->getOperand(0));
+      versions[&function] = (target != nullptr) ?
+        dyn_cast<Function>(target->getValue()) : nullptr;
+    }
+  }
+
+  if(versions.empty())
+    return false;
+
+  // Check every version before replacing a function, because the checker caches
+  // its results.
+  Checker checker(module, /*into_targets=*/true);
+  SmallVector<std::pair<Function*, Function*>, 4> replacements;
+
+  for(auto [version, target] : versions)
+  {
+    AllocInfo found = {};
+    version->setMetadata(PONY_MD_NOALLOC_VERSION, nullptr);
+
+    // LLVM can change the parameters of an internal function if it knows all
+    // calls of it.
+    if(is_only_virtual_target(target) &&
+      (target->getFunctionType() == version->getFunctionType()) &&
+      checker.check(*target, found) && !checker.check(*version, found) &&
+      checker.recorded_calls(*version).empty())
+      replacements.push_back({target, version});
+  }
+
+  removeFromUsedLists(module, [&](Constant* value) {
+    return versions.contains(dyn_cast<Function>(value));
+  });
+
+  for(auto [target, version] : replacements)
+    replace_target(target, version);
+
+  // A version that isn't used must not keep other functions in the program,
+  // because NoAllocCheck would record them.
+  GlobalDCEPass().run(module, MAM);
+  return true;
+}
+
 PreservedAnalyses NoAllocCheck::run(Module &M, ModuleAnalysisManager &MAM)
 {
+  bool changed = use_noalloc_versions(M, MAM);
   Checker checker(M);
   std::unique_ptr<NoAllocRecord> record;
 
@@ -954,14 +1081,15 @@ PreservedAnalyses NoAllocCheck::run(Module &M, ModuleAnalysisManager &MAM)
   }
 
   if(tables.empty())
-    return PreservedAnalyses::all();
+    return changed ? PreservedAnalyses::none() : PreservedAnalyses::all();
 
   removeFromUsedLists(M, [&](Constant* value) {
     return tables.contains(dyn_cast<GlobalVariable>(value));
   });
 
   // This also deletes the tables, and the functions that nothing else uses.
-  return GlobalDCEPass().run(M, MAM);
+  PreservedAnalyses preserved = GlobalDCEPass().run(M, MAM);
+  return changed ? PreservedAnalyses::none() : preserved;
 }
 
 } // namespace pony

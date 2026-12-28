@@ -50,6 +50,12 @@
 // into the vtables of its module.
 #define PONY_MD_CALL_TARGETS "pony.call.targets"
 
+// Function metadata. KeepNoAllocCalls (src/libponylto/noalloc_check.cc) puts it
+// on a version that it makes of a function with PONY_ATTR_VIRTUAL_TARGET. The
+// operand is that function. NoAllocCheck decides which of the two virtual calls
+// run.
+#define PONY_MD_NOALLOC_VERSION "pony.noalloc.version"
+
 // Call metadata. Marks a constructor call whose receiver the call site
 // created.
 #define PONY_MD_NEWCALL "pony.newcall"

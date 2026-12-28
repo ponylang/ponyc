@@ -22,6 +22,7 @@
 #include <llvm/Passes/PassBuilder.h>
 #include <llvm/Transforms/IPO/AlwaysInliner.h>
 #include <llvm/Transforms/IPO/ElimAvailExtern.h>
+#include <llvm/Transforms/IPO/GlobalDCE.h>
 #include <llvm/Transforms/IPO/Inliner.h>
 #include <llvm/Analysis/AliasAnalysis.h>
 #include <llvm/Analysis/CGSCCPassManager.h>
@@ -5734,6 +5735,253 @@ TEST_F(NoAllocIRTest, ChecksACopyOfAHelperThatKeepsItsCalls)
   EXPECT_TRUE(kept("next", "method"));
   EXPECT_TRUE(kept("unchecked", "temporary"));
   EXPECT_TRUE(kept("unchecked", "imported"));
+}
+
+TEST_F(NoAllocIRTest, MakesAVersionOfAVirtualTargetThatKeepsItsCalls)
+{
+  // @target calls @method, directly and through @helper, and it calls itself.
+  // @other doesn't reach @method. The module of @imported checks that one.
+  parse(
+    "define void @method(ptr %fn) #0 {\n"
+    "  call void %fn() \"pony.recorded_call\"=\"m\"\n"
+    "  ret void\n"
+    "}\n"
+    "define void @helper(ptr %fn) #1 {\n"
+    "  call void @method(ptr %fn) \"pony.noalloc\"\n"
+    "  ret void\n"
+    "}\n"
+    "define void @target(ptr %fn) #2 {\n"
+    "  call void @method(ptr %fn) \"pony.noalloc\"\n"
+    "  call void @helper(ptr %fn)\n"
+    "  call void @target(ptr %fn)\n"
+    "  ret void\n"
+    "}\n"
+    "define void @other(ptr %fn) #3 { ret void }\n"
+    "define available_externally void @imported(ptr %fn) unnamed_addr #4 {\n"
+    "  call void @method(ptr %fn) \"pony.noalloc\"\n"
+    "  ret void\n"
+    "}\n"
+    "attributes #0 = { \"pony.noalloc\" \"pony.generated\" }\n"
+    "attributes #1 = { \"pony.generated\" }\n"
+    "attributes #2 = { \"pony.virtual_target\"=\"target\" "
+      "\"pony.generated\" }\n"
+    "attributes #3 = { \"pony.virtual_target\"=\"other\" "
+      "\"pony.generated\" }\n"
+    "attributes #4 = { \"pony.virtual_target\"=\"imported\" "
+      "\"pony.generated\" }\n");
+  run<pony::KeepNoAllocCalls>();
+  EXPECT_FALSE(llvm::verifyModule(*module, &llvm::errs()));
+
+  EXPECT_EQ(nullptr, module->getFunction("other.noalloc_version"));
+  EXPECT_EQ(nullptr, module->getFunction("imported.noalloc_version"));
+
+  auto version = module->getFunction("target.noalloc_version");
+  ASSERT_NE(nullptr, version);
+  EXPECT_TRUE(version->hasInternalLinkage());
+  EXPECT_FALSE(version->hasFnAttribute("pony.virtual_target"));
+  EXPECT_FALSE(kept("target.noalloc_version", "method"));
+  EXPECT_FALSE(kept("target.noalloc_version", "helper.noalloc_copy"));
+  EXPECT_FALSE(kept("target.noalloc_version", "target.noalloc_copy"));
+  EXPECT_FALSE(kept("helper.noalloc_copy", "method"));
+
+  // The original's calls are marked as if it had no version.
+  EXPECT_TRUE(kept("target", "method"));
+  EXPECT_TRUE(kept("helper", "method"));
+  EXPECT_FALSE(kept("target", "target"));
+
+  // LTO doesn't delete the version.
+  run<llvm::GlobalDCEPass>();
+  EXPECT_NE(nullptr, module->getFunction("target.noalloc_version"));
+}
+
+TEST_F(NoAllocIRTest, UsesAVersionOnlyIfItCannotAllocate)
+{
+  // @method makes a call that can run @target.
+  const char* const start =
+    "@vtable = constant [1 x ptr] [ptr @target]\n"
+    "@llvm.compiler.used = appending global [1 x ptr] [ptr @version], "
+      "section \"llvm.metadata\"\n"
+    "declare ptr @pony_alloc_small(ptr, i32)\n"
+    "declare void @elsewhere() #4\n"
+    "define void @clean() #2 { ret void }\n"
+    "define void @allocates() #3 {\n"
+    "  %r = call ptr @pony_alloc_small(ptr null, i32 0)\n"
+    "  ret void\n"
+    "}\n"
+    "define internal void @only_version_calls() #5 {\n"
+    "  %r = call ptr @pony_alloc_small(ptr null, i32 0)\n"
+    "  ret void\n"
+    "}\n"
+    "define void @method(ptr %fn) #0 {\n"
+    "  call void %fn() \"pony.recorded_call\"=\"m\"\n"
+    "  ret void\n"
+    "}\n"
+    "define void @unchecked() #6 {\n"
+    "  call void @target(ptr null)\n"
+    "  ret void\n"
+    "}\n"
+    "attributes #0 = { \"pony.noalloc\" \"pony.generated\" }\n"
+    "attributes #1 = { \"pony.virtual_target\"=\"target\" "
+      "\"pony.generated\" }\n"
+    "attributes #2 = { \"pony.virtual_target\"=\"clean\" "
+      "\"pony.generated\" }\n"
+    "attributes #3 = { \"pony.virtual_target\"=\"allocates\" "
+      "\"pony.generated\" }\n"
+    "attributes #4 = { \"pony.virtual_target\"=\"elsewhere\" "
+      "\"pony.generated\" }\n"
+    "attributes #5 = { \"pony.virtual_target\"=\"only_version_calls\" "
+      "\"pony.generated\" }\n"
+    "attributes #6 = { \"pony.generated\" }\n"
+    "!pony.call.targets = !{!0, !1}\n"
+    "!0 = !{!\"m\", !\"target\", !\"Target\"}\n"
+    "!1 = !{!\"n\", !\"only_version_calls\", !\"Only\"}\n"
+    "!2 = !{ptr @target}\n";
+  const std::string allocates =
+    "  %a = call ptr @pony_alloc_small(ptr null, i32 0)\n";
+
+  struct
+  {
+    std::string target;
+    std::string version;
+    bool used;
+    bool error;
+    const char* visibility;
+  } cases[] = {
+    {allocates, "", true, false, ""},
+    {allocates, "", true, false, "hidden"},
+    {allocates, "  call void @clean() \"pony.recorded_call\"=\"n\"\n", true,
+      false, ""},
+    {allocates, allocates, false, true, ""},
+    // The check can't show that these calls don't allocate, and nothing would
+    // report it if they do.
+    {allocates, "  call void %fn() \"pony.recorded_call\"=\"n\"\n", false,
+      true, ""},
+    {allocates, "  call void @elsewhere() \"pony.recorded_call\"=\"n\"\n",
+      false, true, ""},
+    {allocates, "  call void @allocates() \"pony.recorded_call\"=\"n\"\n",
+      false, true, ""},
+    // The original is good enough. What only the version calls isn't in the
+    // program, so there's no record of it.
+    {"", "", false, false, ""},
+    {"  call void %fn() \"pony.recorded_call\"=\"n\"\n",
+      "  call void @only_version_calls() \"pony.recorded_call\"=\"n\"\n", false,
+      false, ""}};
+
+  for(auto& c : cases)
+  {
+    SCOPED_TRACE("target:\n" + c.target + "version:\n" + c.version);
+    std::string ir = std::string(start) +
+      "define " + c.visibility + " void @target(ptr %fn) #1 {\n" +
+      c.target + "  ret void\n}\n"
+      "define internal void @version(ptr %fn) #6 !pony.noalloc.version !2 {\n" +
+      c.version + "  ret void\n}\n";
+    parse(ir.c_str());
+    run<pony::NoAllocCheck>();
+    EXPECT_FALSE(llvm::verifyModule(*module, &llvm::errs()));
+    EXPECT_TRUE(errors.empty()) << errors[0];
+
+    std::vector<std::string> found = pony::noalloc_errors();
+
+    if(c.error)
+    {
+      ASSERT_EQ(1u, found.size());
+      EXPECT_EQ("function 'method' is marked \\noalloc\\ but performs a heap "
+        "allocation in 'Target', which a virtual call can run", found[0]);
+    } else {
+      EXPECT_TRUE(found.empty()) << found[0];
+    }
+
+    // If the version is used, the vtable has it, and the direct call still runs
+    // the original.
+    auto target = module->getFunction("target");
+    EXPECT_TRUE(target->hasExternalLinkage());
+    bool hidden = c.visibility[0] != '\0';
+    EXPECT_EQ(hidden, target->hasHiddenVisibility());
+    EXPECT_EQ(hidden, target->isDSOLocal());
+    EXPECT_TRUE(target->hasFnAttribute("pony.virtual_target"));
+    EXPECT_EQ(target,
+      module->getNamedGlobal("vtable")->getInitializer()->getOperand(0));
+    EXPECT_EQ(nullptr, module->getFunction("version"));
+    EXPECT_EQ(nullptr, module->getNamedGlobal("llvm.compiler.used"));
+    EXPECT_EQ(c.used, module->getFunction("target.direct") != nullptr);
+    kept("unchecked", c.used ? "target.direct" : "target");
+  }
+}
+
+TEST_F(NoAllocIRTest, DirectCallOfAReplacedVirtualTarget)
+{
+  // LTO found out that the call in @helper runs @target, which allocates. The
+  // vtables get the version of @target. The version of @second calls @helper, so
+  // the check sees @helper before it replaces @target. That version still
+  // reaches the allocation, so it isn't used.
+  const char* const start =
+    "@vtables = constant [2 x ptr] [ptr @target, ptr @second]\n"
+    "@llvm.compiler.used = appending global [2 x ptr] "
+      "[ptr @version, ptr @second_version], section \"llvm.metadata\"\n"
+    "declare ptr @pony_alloc_small(ptr, i32)\n"
+    "define void @helper() #1 {\n"
+    "  call void @target() \"pony.recorded_call\"=\"m\"\n"
+    "  ret void\n"
+    "}\n"
+    "define void @target() #2 {\n"
+    "  %r = call ptr @pony_alloc_small(ptr null, i32 0)\n"
+    "  ret void\n"
+    "}\n"
+    "define void @second() #3 {\n"
+    "  %r = call ptr @pony_alloc_small(ptr null, i32 0)\n"
+    "  ret void\n"
+    "}\n"
+    "define internal void @version() #1 !pony.noalloc.version !1 {\n"
+    "  ret void\n"
+    "}\n"
+    "define internal void @second_version() #1 !pony.noalloc.version !2 {\n"
+    "  call void @helper()\n"
+    "  ret void\n"
+    "}\n"
+    "define void @method() #0 {\n"
+    "  call void @helper()\n"
+    "  ret void\n"
+    "}\n"
+    "attributes #0 = { \"pony.noalloc\" \"pony.generated\" }\n"
+    "attributes #1 = { \"pony.generated\" }\n"
+    "attributes #2 = { \"pony.virtual_target\"=\"target\" "
+      "\"pony.generated\" }\n"
+    "attributes #3 = { \"pony.virtual_target\"=\"second\" "
+      "\"pony.generated\" }\n"
+    "!pony.call.targets = !{!0}\n"
+    "!0 = !{!\"m\", !\"target\", !\"Target\", !\"second\", !\"Second\"}\n"
+    "!1 = !{ptr @target}\n"
+    "!2 = !{ptr @second}\n";
+  parse(start);
+  run<pony::NoAllocCheck>();
+  EXPECT_NE(nullptr, module->getFunction("target.direct"));
+  EXPECT_EQ(nullptr, module->getFunction("second.direct"));
+
+  std::vector<std::string> found = pony::noalloc_errors();
+  ASSERT_EQ(1u, found.size());
+  EXPECT_EQ("function 'method' is marked \\noalloc\\ but performs a heap "
+    "allocation", found[0]);
+}
+
+TEST_F(NoAllocIRTest, VersionOfAFunctionThatLTORemoved)
+{
+  parse(
+    "@llvm.compiler.used = appending global [1 x ptr] [ptr @version], "
+      "section \"llvm.metadata\"\n"
+    "define internal void @target() #0 { ret void }\n"
+    "define internal void @version() #1 !pony.noalloc.version !0 {\n"
+    "  ret void\n"
+    "}\n"
+    "attributes #0 = { \"pony.virtual_target\"=\"target\" "
+      "\"pony.generated\" }\n"
+    "attributes #1 = { \"pony.generated\" }\n"
+    "!0 = !{ptr @target}\n");
+  run<llvm::GlobalDCEPass>();
+  ASSERT_EQ(nullptr, module->getFunction("target"));
+  ASSERT_NE(nullptr, module->getFunction("version"));
+  run<pony::NoAllocCheck>();
+  EXPECT_TRUE(errors.empty());
+  EXPECT_TRUE(module->empty());
 }
 
 TEST_F(NoAllocIRTest, KeepsUncheckedCallsToImportedMethods)

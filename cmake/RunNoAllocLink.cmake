@@ -84,7 +84,9 @@ set(_methods_rejected-virtual-import
     "Caller[$][a-z]+_call_|a heap allocation in lib$Stores.put"
     "Caller[$][a-z]+_run_twice_|a heap allocation in lib$PutTwice.twice"
     "Caller[$][a-z]+_run_new_|a heap allocation|a heap allocation in lib$New.make"
-    "Caller[$][a-z]+_digits_|a heap allocation|a heap allocation in U32.string")
+    "Caller[$][a-z]+_digits_|a heap allocation|a heap allocation in U32.string"
+    "Caller[$][a-z]+_nest_|a heap allocation in lib$Nests5.nest"
+    "Caller[$][a-z]+_go_|a heap allocation in lib$Allocates5.go")
 set(_methods_rejected-virtual-copy
     "Run[$][a-z]+_apply_|a heap allocation")
 set(_methods_rejected-recursive
@@ -182,6 +184,9 @@ string(CONCAT _virtual_calls
     "job 5\njob 6\njob 7\njob 8\njob 9\n"
     "same 6\nnumber true\n"
     "fold 12\nfold 11\nfold 3\nfold 0\nfold 42\n"
+    "nested 5 205\nnested 8 408\nnested 7 102\nnested 16 396\nnested 7 20\n"
+    "nested 16 8\nnested 4 204\nnested 10 210\nnested 23 28\n"
+    "nested 5\nnested 8\nnested 7\nnested 16\nnested 20\nnested 10\n"
     "fixed true\nstep 2 6\n"
     "passed 7 12 11 17 18 8 20\n")
 

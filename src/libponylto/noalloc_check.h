@@ -18,7 +18,9 @@ namespace pony {
 // NoAllocCheck must start at the method. The pass also keeps the bodies of the
 // functions that ThinLTO imported for the check. It keeps LTO from inlining a
 // \noalloc\ function where nothing checks the result, if the function is from
-// another module or can run a call with PONY_ATTR_RECORDED_CALL.
+// another module or can run a call with PONY_ATTR_RECORDED_CALL. If a function
+// with PONY_ATTR_VIRTUAL_TARGET is on the way to such a \noalloc\ function, the
+// pass adds a version of it where LTO can inline that one.
 //
 // With `hold`, it also makes the \noalloc\ functions of this module noinline if
 // they can allocate before LTO optimizes them. ReleaseNoAllocFunctions ends
@@ -47,7 +49,8 @@ public:
 };
 
 // Checks the \noalloc\ functions. In a module with PONY_MD_CALL_TARGETS, it
-// adds a NoAllocRecord instead of reporting errors.
+// adds a NoAllocRecord instead of reporting errors. If KeepNoAllocCalls made
+// a version of a function, it first decides which of the two virtual calls run.
 class NoAllocCheck : public llvm::PassInfoMixin<NoAllocCheck>
 {
 public:

@@ -92,3 +92,60 @@ actor KeepOne
 
 primitive KeepAlways
   fun \noinline\ apply(kept: Kept) => Keep.store(kept, Object(3), true)
+
+trait val Nested
+  fun run(o: Object): U64
+
+primitive Nested1 is Nested
+  fun run(o: Object): U64 => o.n + 1
+primitive Nested2 is Nested
+  fun run(o: Object): U64 => o.n + 2
+primitive Nested3 is Nested
+  fun run(o: Object): U64 => o.n + 3
+primitive Nested4 is Nested
+  fun run(o: Object): U64 => o.n + 4
+primitive Nested5 is Nested
+  fun run(o: Object): U64 => Object(o.n + 5).n
+
+primitive Nest
+  fun \noalloc\ apply(m: Nested, o: Object): U64 => _run(m, o)
+
+  fun _run(m: Nested, o: Object): U64 => m.run(o)
+
+trait val Nests
+  fun nest(n: U64): U64
+
+primitive Nests1 is Nests
+  fun nest(n: U64): U64 => 1
+primitive Nests2 is Nests
+  fun nest(n: U64): U64 => 2
+primitive Nests3 is Nests
+  fun nest(n: U64): U64 => 3
+primitive Nests4 is Nests
+  fun nest(n: U64): U64 => 4
+primitive Nests5 is Nests
+  fun nest(n: U64): U64 =>
+    let m: Nested =
+      match n
+      | 1 => Nested1
+      | 2 => Nested2
+      | 3 => Nested3
+      | 4 => Nested4
+      else Nested5
+      end
+    Nest(m, Object(n))
+
+trait val Allocates
+  fun go(n: U64): U64
+
+primitive Allocates1 is Allocates
+  fun go(n: U64): U64 => 1
+primitive Allocates2 is Allocates
+  fun go(n: U64): U64 => 2
+primitive Allocates3 is Allocates
+  fun go(n: U64): U64 => 3
+primitive Allocates4 is Allocates
+  fun go(n: U64): U64 => 4
+primitive Allocates5 is Allocates
+  fun go(n: U64): U64 =>
+    Nest(Nested1, Object(n)) + Array[U64](n.usize()).size().u64()
