@@ -1659,8 +1659,11 @@ bool value_type_safe(pass_opt_t* opt, ast_t* value, ast_t* type,
   if(control == NULL)
     return check(context, type, opt);
 
+  // If the branches of an argument can't combine into a type, `type` is the
+  // parameter's, which says nothing about the branches.
   if(check(context, type, opt) && (newref_recovered ||
-    branch_types_fit_unrecovered(opt, control, type, NULL)))
+    (!iftype_used_declared_target(control) &&
+    branch_types_fit_unrecovered(opt, control, type, NULL))))
     return true;
 
   return branch_types_pass(opt, control, check, context);

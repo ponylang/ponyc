@@ -9838,6 +9838,9 @@ TEST_F(IftypeTest, ConstructorBranchArgumentPreventsReceiverRecovery)
       "    b.pointer(iftype A <: U8 then p else Pointer[A] end)\n"),
     RECOVER_RECEIVER("iso",
       "    b.>pointer(iftype A <: U8 then p else Pointer[A] end)\n"),
+    // The value goes to a tag, but the constructor call gives a ref.
+    RECOVER_RECEIVER("iso",
+      "    b.pointer_tag(iftype A <: U8 then Pointer[U8] else q end)\n"),
   };
 
   for(const char* src : bodies)
@@ -9905,10 +9908,9 @@ TEST_F(IftypeTest, UnsafeWriteToTupleOfFields)
 
 TEST_F(IftypeTest, ArgumentWithSafeDeclaredType)
 {
-  // The value goes to a tag, and no branch needs constructor recovery.
+  // The value goes to a tag, and each branch is a val.
   TEST_COMPILE(RECOVER_RECEIVER("iso",
-    "    b.pointer_tag(iftype A <: U8 then p else q end)\n"
-    "    b.pointer_tag(iftype A <: U8 then Pointer[U8] else q end)\n"));
+    "    b.pointer_tag(iftype A <: U8 then p else q end)\n"));
 
   TEST_COMPILE(
     "class Foo\n"

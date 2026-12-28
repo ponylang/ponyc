@@ -4899,6 +4899,59 @@ TEST_F(RecoverTest, CantAutoRecover_VaryingOrNonQualifyingTarget)
   TEST_ERRORS_1(src12, "function body isn't the result type");
 }
 
+TEST_F(RecoverTest, IsoReceiverCallChecksEachBranchOfAnIftype)
+{
+  // The branches of the iftype can't combine if B is a struct. Each one still
+  // has to be safe to write into the receiver, the same as for a class.
+  static const struct { const char* call; bool safe; } cases[] =
+  {
+    {"h.one(iftype X <: U8 then g else p end)", true},
+    {"h.one(iftype X <: U8 then recover B[U8] end else p end)", true},
+    {"h.one(iftype X <: U8 then p else return end)", true},
+    {"h.take[U8](1, iftype X <: U8 then g else p end)", true},
+    {"h.of[X](iftype X <: U8 then p else px end)", true},
+    {"h.one(iftype X <: U8 then r else p end)", false},
+    {"h.one(iftype X <: U8 then p else r end)", false},
+    {"h.one(iftype X <: U8 then B[U8] else p end)", false},
+    {"h.one(where y = iftype X <: U8 then r else p end)", false},
+    {"h.one(iftype X <: U8 then\n"
+      "      iftype X <: U16 then r else p end else p end)", false},
+    {"h.one(iftype X <: U8 then (if c then r else r end) else p end)", false},
+    {"h.take[U8](1, iftype X <: U8 then r else p end)", false},
+    {"t.one(iftype X <: U8 then g else p end)", true},
+    {"t.one(iftype X <: U8 then r else p end)", false}
+  };
+
+  for(const char* kind : {"class", "struct"})
+  {
+    for(const auto& c : cases)
+    {
+      std::string src = std::string(kind) + " B[T]\n"
+        "  new create() => None\n"
+        "class H\n"
+        "  fun ref one(y: B[U8] tag) => None\n"
+        "  fun ref of[A](y: B[A] tag) => None\n"
+        "  fun ref take[A](x: A, y: B[A] tag) => None\n"
+        "primitive P[X]\n"
+        "  fun f(h: H iso, t: H trn, r: B[U8] ref, p: B[U8] val, g: B[U8] tag,\n"
+        "    px: B[X] val, c: Bool)\n"
+        "  =>\n"
+        "    " + c.call + "\n";
+      SCOPED_TRACE(src);
+      TearDown();
+      SetUp();
+
+      if(c.safe)
+      {
+        DO(test_compile(src.c_str(), "expr"));
+      } else {
+        TEST_ERRORS_1(src.c_str(),
+          "receiver type is not a subtype of target type");
+      }
+    }
+  }
+}
+
 TEST_F(RecoverTest, CantAutoRecover_IsoReceiverCallWithRecoveredBranch)
 {
   // Narrowed arrow target (`A->Foo iso` with `A: Key #read`) on an iso
