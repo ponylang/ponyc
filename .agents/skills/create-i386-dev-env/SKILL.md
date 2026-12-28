@@ -495,11 +495,11 @@ re-run the build block above. For exact CI parity, the tier-3 `i386-linux` job
 (`.github/workflows/ponyc-tier3.yml`) runs more than this. After the debug build and the
 hello-world check, in order:
 
-- `PONY_DEBUG=1 ctest --preset debug -L 'ci-core|ci-weekly' -LE frontend -E '^(stdlib|inherit-programs)$'`
+- `PONY_DEBUG=1 ctest --preset debug -L 'ci-core|ci-weekly' -LE frontend -E '^stdlib$'`
   and `PONY_DEBUG=1 ctest --preset debug -R "^stdlib-per-package$"` (debug runtime,
   debug codegen)
 - `cmake --preset release` and `cmake --build --preset release`
-- `ctest --preset release -L 'ci-core|ci-weekly' -LE frontend -E '^(stdlib|inherit-programs)$'`
+- `ctest --preset release -L 'ci-core|ci-weekly' -LE frontend -E '^stdlib$'`
   and `ctest --preset release -R "^stdlib-per-package$"` (release runtime, release
   codegen)
 - `ctest --preset debug -R pony-doc-tests`, `ctest --preset debug -R pony-lint-tests`

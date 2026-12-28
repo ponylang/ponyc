@@ -6,7 +6,6 @@ on:
     paths:
       - 'test/full-program-tests/**'
       - 'test/frontend-programs/**'
-      - 'test/inherit-programs/**'
       - '.ci-scripts/check_program_tests.py'
       - '.github/workflows/pr-program-tests.yml'
 

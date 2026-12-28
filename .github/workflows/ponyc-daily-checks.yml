@@ -20,8 +20,9 @@ concurrency:
 permissions:
   packages: write
 
-# Checks that give the same result on every platform, and that are too slow for
-# each PR. Checks that depend on the platform go in Tier 2 or Tier 3.
+# Daily checks that are too slow for each PR (such as --checktree AST
+# verification on full-programs). Platform-specific checks go in Tier 2 or
+# Tier 3.
 jobs:
   check-for-changes:
     runs-on: ubuntu-latest
@@ -56,7 +57,7 @@ jobs:
     name: x86-64 Linux glibc ubuntu26.04
     container:
       image: ghcr.io/ponylang/ponyc-ci-ubuntu26.04-builder:20261016
-      options: --user pony
+      options: --user pony --cap-add=SYS_PTRACE --security-opt seccomp=unconfined
     steps:
       - name: Checkout
         uses: actions/checkout@v6.0.2
@@ -78,9 +79,12 @@ jobs:
         run: |
           cmake --preset x86-64-debug
           cmake --build --preset x86-64-debug
-      - name: Test inherit-programs
+      - name: Test full-programs with --checktree
         if: ${{ hashFiles('.libs-cache-miss') == '' }}
-        run: PONY_DEBUG=1 ctest --preset x86-64-debug -R '^inherit-programs$'
+        run: |
+          PONY_TEST_DEBUGGER="$(.ci-scripts/test-debugger.sh lldb)"
+          export PONY_TEST_DEBUGGER
+          PONY_DEBUG=1 PONY_CHECKTREE=1 ctest --preset x86-64-debug -R '^full-programs$'
       # cancelled() too: a job that hits its time limit ends cancelled, not
       # failed. Only a scheduled run alerts on a cancel, because whoever
       # dispatched a run may have cancelled it on purpose.

@@ -1287,21 +1287,6 @@ else()
             -DCHECKTREE=ON
             -P ${CMAKE_SOURCE_DIR}/cmake/RunFullPrograms.cmake)
 
-    # Programs about inherited default methods; each checks its output or its
-    # compile errors.
-    add_test(NAME inherit-programs
-        COMMAND ${CMAKE_COMMAND}
-            -DRUNNER=${_full_program_runner}
-            -DCOMPILER=$<TARGET_FILE:ponyc>
-            -DOUTPUT=${PONY_OUTPUT_DIR}/inherit-programs
-            -DTEST_LIB=${PONY_OUTPUT_DIR}/test_lib
-            -DTESTS=${CMAKE_SOURCE_DIR}/test/inherit-programs
-            -DWORKDIR=${PONY_OUTPUT_DIR}
-            -DSOURCE_DIR=${CMAKE_SOURCE_DIR}
-            -DDB_NAME=inherit-programs
-            -DCHECKTREE=ON
-            -P ${CMAKE_SOURCE_DIR}/cmake/RunFullPrograms.cmake)
-
     add_test(NAME midbehavior-gc
         COMMAND ${CMAKE_COMMAND}
             -DCOMPILER=$<TARGET_FILE:ponyc>
@@ -1572,7 +1557,7 @@ else()
         test-wrapper-reads-lldb-status asan-options-wrapper
         stdlib stdlib-wrapper-runs-each-package validate-grammar
         PROPERTIES LABELS ci-core)
-    set_tests_properties(inherit-programs
+    set_tests_properties(
         mutation-runtime mutation-monomorphization
         mutation-inherited-default mutation-object-literal-providing-its-trait
         mutation-runner mutation-baseline-fail mutation-reports mutation-string

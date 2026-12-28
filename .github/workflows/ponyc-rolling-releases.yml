@@ -80,7 +80,7 @@ jobs:
         run: |
           PONY_TEST_DEBUGGER="$(.ci-scripts/test-debugger.sh lldb)"
           export PONY_TEST_DEBUGGER
-          ctest --preset ${{ matrix.runtime }} -R "^(stdlib|full-programs|frontend-programs|inherit-programs)$"
+          ctest --preset ${{ matrix.runtime }} -R "^(stdlib|full-programs|frontend-programs)$"
       - name: Build tool tests
         id: tool-tests-build
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
@@ -170,7 +170,7 @@ jobs:
         run: |
           PONY_TEST_DEBUGGER="$(.ci-scripts/test-debugger.sh lldb)"
           export PONY_TEST_DEBUGGER
-          ctest --preset ${{ matrix.runtime }} -R "^(stdlib|full-programs|frontend-programs|inherit-programs)$"
+          ctest --preset ${{ matrix.runtime }} -R "^(stdlib|full-programs|frontend-programs)$"
       - name: Build tool tests
         id: tool-tests-build
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}

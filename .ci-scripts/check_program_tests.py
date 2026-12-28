@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Check new program-test directories in a PR against ponyc test placement rules.
 
-Inspects changes under `test/full-program-tests/`, `test/frontend-programs/`, and
-`test/inherit-programs/` against a base commit and reports:
+Inspects changes under `test/full-program-tests/` and `test/frontend-programs/`
+against a base commit and reports:
   1. Adding more than `--max-new-dirs` (default 3) new test directories unless
      `--allow-many` is set.
   2. Adding or moving a target-independent `expected-compile-errors.txt` test
@@ -26,7 +26,6 @@ from typing import Dict, List, Optional, Sequence, Set, Tuple
 TEST_SUITES = (
     'test/full-program-tests',
     'test/frontend-programs',
-    'test/inherit-programs',
 )
 FULL_PROGRAM_SUITE = 'test/full-program-tests'
 C_SOURCE_EXTS = ('.c', '.cc', '.cpp', '.h', '.hpp')
