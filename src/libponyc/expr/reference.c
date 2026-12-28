@@ -1590,6 +1590,10 @@ typedef struct addressof_check_t
 
   // The number of arguments that C passes, without the receiver.
   size_t param_count;
+
+  // Set if a bare lambda in the receiver's type has other types in its
+  // signature than the function pointer.
+  bool bare_differs;
 } addressof_check_t;
 
 static bool is_abstract_type(ast_t* nominal)
@@ -1637,28 +1641,113 @@ static bool has_methods_of(addressof_check_t* c, ast_t* member, ast_t* type)
   return has;
 }
 
+typedef bool (*signature_type_check_t)(ast_t* a, ast_t* b, pass_opt_t* opt);
+
+static bool same_type(ast_t* a, ast_t* b, pass_opt_t* opt)
+{
+  return is_eqtype(a, b, NULL, opt);
+}
+
+// False only if `a` and `b` are different types for all type arguments. If one
+// of them has a type parameter in it, this doesn't compare them.
+static bool can_be_same_type(ast_t* a, ast_t* b, pass_opt_t* opt)
+{
+  bool stopped = false;
+  return type_mentions_typeparam(a) || type_mentions_typeparam(b) ||
+    (!subtype_never_related(a, b, is_subtype_noting_guard, &stopped, opt) &&
+    !subtype_never_related(b, a, is_subtype_noting_guard, &stopped, opt));
+}
+
+// Whether the result types and the types of each parameter of `def`, a method,
+// and of a signature with the parameters `params` and the result `result` pass
+// `check`. Both have the same number of parameters.
+static bool check_signature_types(deferred_reification_t* def, ast_t* params,
+  ast_t* result, signature_type_check_t check, pass_opt_t* opt)
+{
+  AST_GET_CHILDREN(def->ast, cap, id, typeparams, def_params, def_result);
+  ast_t* type = deferred_reify_for_check(def, def_result, opt);
+  bool ok = check(type, result, opt);
+  ast_free_unattached(type);
+
+  ast_t* param = ast_child(params);
+
+  for(ast_t* p = ast_child(def_params); ok && (p != NULL); p = ast_sibling(p))
+  {
+    type = deferred_reify_for_check(def, ast_childidx(p, 1), opt);
+    ok = check(type, ast_childidx(param, 1), opt);
+    ast_free_unattached(type);
+    param = ast_sibling(param);
+  }
+
+  return ok;
+}
+
+// False only if the bare lambda types `a` and `b` are different types for all
+// type arguments.
+static bool bare_types_can_be_same(addressof_check_t* c, ast_t* a, ast_t* b)
+{
+  if(!lookup_has_method(a, c->name) || !lookup_has_method(b, c->name))
+    return false;
+
+  deferred_reification_t* a_def = lookup_try(c->opt, c->expr, a, c->name, true);
+  deferred_reification_t* b_def = lookup_try(c->opt, c->expr, b, c->name, true);
+  bool can_be = true;
+
+  if((a_def != NULL) && (b_def != NULL))
+  {
+    can_be = method_param_count(a_def->ast) == method_param_count(b_def->ast);
+
+    if(can_be)
+    {
+      ast_t* fun = deferred_reify_method_def(b_def, b_def->ast, c->opt);
+      can_be = check_signature_types(a_def, ast_childidx(fun, 3),
+        ast_childidx(fun, 4), can_be_same_type, c->opt);
+      ast_free_unattached(fun);
+    }
+  }
+
+  if(a_def != NULL)
+    deferred_reify_free(a_def);
+
+  if(b_def != NULL)
+    deferred_reify_free(b_def);
+
+  return can_be;
+}
+
 // False if no object with the type `member` can also have the type `type`.
 // Both are nominal types. This ignores capabilities, so the result is true for
 // types that only their capabilities exclude.
 static bool object_can_have_nominal(addressof_check_t* c, ast_t* member,
   ast_t* type)
 {
+  bool stopped = false;
+  bool open = type_mentions_typeparam(member) || type_mentions_typeparam(type);
+
+  // A bare lambda can have two bare lambda types only if they are equivalent.
+  // It's also a Pointer[None].
+  if(is_bare_nominal(member))
+  {
+    if(open)
+      return !is_bare_nominal(type) || bare_types_can_be_same(c, member, type);
+
+    return !subtype_never_related(member, type,
+      is_subtype_ignore_cap_noting_guard, &stopped, c->opt);
+  }
+
   bool same = ast_data(member) == ast_data(type);
 
   // An object with both types is an instance of the concrete one.
-  // same_arity_in_members checks that one where it finds it.
+  // members_take_call checks that one where it finds it.
   if(is_abstract_type(member))
     return same || is_abstract_type(type);
 
   if(!same && !is_abstract_type(type))
     return false;
 
-  if(!type_mentions_typeparam(member) && !type_mentions_typeparam(type))
-  {
-    bool stopped = false;
+  if(!open)
     return !subtype_never_related(member, type,
       is_subtype_ignore_cap_noting_guard, &stopped, c->opt);
-  }
 
   // A subtype check can fail here and still pass for some type argument. The
   // names of the methods and the number of parameters don't depend on the type
@@ -1767,7 +1856,7 @@ static bool objects_take_count(addressof_check_t* c, ast_t* type)
   }
 }
 
-// Where same_arity_in_members is in the receiver's type.
+// Where members_take_call is in the receiver's type.
 typedef struct arity_pos_t
 {
   // The type parameter in the receiver's type whose constraint this is in, or
@@ -1785,7 +1874,10 @@ typedef struct arity_pos_t
 // that no type argument can have in it doesn't count. A member whose method the
 // receiver can't call doesn't count either, if another member of the
 // intersection shows that each object takes the arguments.
-static bool same_arity_in_members(addressof_check_t* c, ast_t* type,
+//
+// The function pointer for a bare lambda is the lambda itself. Nothing converts
+// the arguments and the result, so the types have to be the same as well.
+static bool members_take_call(addressof_check_t* c, ast_t* type,
   arity_pos_t pos)
 {
   switch(ast_id(type))
@@ -1797,25 +1889,25 @@ static bool same_arity_in_members(addressof_check_t* c, ast_t* type,
     case TK_UNIONTYPE:
       for(ast_t* m = ast_child(type); m != NULL; m = ast_sibling(m))
       {
-        if(!same_arity_in_members(c, m, pos))
+        if(!members_take_call(c, m, pos))
           return false;
       }
       return true;
 
     case TK_ARROW:
-      return same_arity_in_members(c, ast_childidx(type, 1), pos);
+      return members_take_call(c, ast_childidx(type, 1), pos);
 
     case TK_TYPEPARAMREF:
       if(pos.param == NULL)
         pos.param = type;
 
-      return same_arity_in_members(c,
+      return members_take_call(c,
         ast_childidx((ast_t*)ast_data(type), 1), pos);
 
     case TK_TYPEALIASREF:
     {
       ast_t* unfolded = typealias_unfold(type);
-      bool ok = (unfolded == NULL) || same_arity_in_members(c, unfolded, pos);
+      bool ok = (unfolded == NULL) || members_take_call(c, unfolded, pos);
       ast_free_unattached(unfolded);
       return ok;
     }
@@ -1834,11 +1926,21 @@ static bool same_arity_in_members(addressof_check_t* c, ast_t* type,
       if(!ok && pos.count_known && (cap != TK_AT))
         ok = !is_cap_sub_cap(type_cap(type), TK_NONE, cap, TK_NONE);
 
-      if(!ok && (pos.param != NULL))
-        ok = !object_can_have_type(c, type, pos.param);
+      ast_t* signature = ast_type(c->expr);
+      bool bare_differs = ok && is_bare_nominal(type) &&
+        !check_signature_types(def, ast_childidx(signature, 2),
+          ast_childidx(signature, 3), same_type, c->opt);
+
+      if((!ok || bare_differs) && (pos.param != NULL) &&
+        !object_can_have_type(c, type, pos.param))
+      {
+        ok = true;
+        bare_differs = false;
+      }
 
       deferred_reify_free(def);
-      return ok;
+      c->bare_differs = bare_differs;
+      return ok && !bare_differs;
     }
 
     default:
@@ -1846,16 +1948,18 @@ static bool same_arity_in_members(addressof_check_t* c, ast_t* type,
   }
 }
 
-static bool check_addressof_arity(addressof_check_t* c, ast_t* type)
+static bool check_addressof_members(addressof_check_t* c, ast_t* type)
 {
   arity_pos_t pos = {NULL, false};
 
-  if(same_arity_in_members(c, type, pos))
+  if(members_take_call(c, type, pos))
     return true;
 
-  ast_error(c->opt->check.errors, c->expr, "can't take the address of '%s': "
-    "it has more parameters in some members of the receiver's type than in "
-    "others", c->name);
+  ast_error(c->opt->check.errors, c->expr, c->bare_differs ?
+    "can't take the address of '%s': the receiver can be a bare lambda with "
+    "other parameter types or another result type than the function pointer" :
+    "can't take the address of '%s': it has more parameters in some members of "
+    "the receiver's type than in others", c->name);
   return false;
 }
 
@@ -2023,9 +2127,9 @@ bool expr_addressof(pass_opt_t* opt, ast_t* ast)
       }
 
       addressof_check_t check = {opt, expr, ast_name(method),
-        ast_childcount(ast_childidx(ast_type(expr), 2))};
+        ast_childcount(ast_childidx(ast_type(expr), 2)), false};
 
-      if(!check_addressof_arity(&check, ast_type(receiver)))
+      if(!check_addressof_members(&check, ast_type(receiver)))
       {
         deferred_reify_free(def);
         return false;
