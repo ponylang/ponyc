@@ -201,9 +201,10 @@ enum
   // side: it records a `!` on the subject. Without this flag, it records a `^`.
   AST_FLAG_ALIASED_SUBJECT = AST_FLAG_MAY_BREAK_VALUE,
   // On an inherited specialization in a TK_METHODGROUP only (disjoint from loop
-  // parts): no type satisfies its guard, but only guard_never_holds finds that.
-  // It stays, because without it the type could be a subtype of fewer types. It
-  // can lack a body.
+  // parts): no type arguments that meet the constraints satisfy its guard, but
+  // only guard_never_holds finds that. It stays, because without it the type
+  // could be a subtype of fewer types. It can lack a body. The reach pass can
+  // select it for type arguments that don't meet the constraints.
   AST_FLAG_NEVER_HOLDS = AST_FLAG_MAY_BREAK_VALUE,
   // On a narrowed type parameter only: the condition or guard doesn't name it.
   // See typeparam_is_dependent_narrowing.

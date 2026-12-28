@@ -111,12 +111,6 @@ actor Main
       | (let a: U8, None) => o.print(a.string() + ",None")
       end
     end
-    let r = Receiver(env.out)
-    let r': Receives = r
-    r'.take((One, 1))
-    r'.take((Two, 2))
-    r'.two((Two, 3), 4)
-    r'.two((One, 5), 6)
     let p = Partial~f((One, 10))
     o.print(p(5).string())
     match Partial.pair[Two, I1](Two, One)
@@ -126,3 +120,11 @@ actor Main
     | (let i: U8, let n: U8) => o.print("U8 " + i.string())
     | (let i: U16, let n: U8) => o.print("U16")
     end
+
+    // Receiver prints too, so everything that Main prints has to come first.
+    let r = Receiver(env.out)
+    let r': Receives = r
+    r'.take((One, 1))
+    r'.take((Two, 2))
+    r'.two((Two, 3), 4)
+    r'.two((One, 5), 6)

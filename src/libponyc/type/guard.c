@@ -1086,27 +1086,14 @@ static bool add_cap_pair(token_id cap, token_id eph, token_id* caps,
   return true;
 }
 
+// Apply `outer_eph`, the type_eph of a type, to a capability that the type can
+// have before its `!` or `^`. `cap` can't be #send* or #any*.
 static void apply_outer_eph(token_id outer_eph, token_id* cap, token_id* eph)
 {
-  if(outer_eph == TK_EPHEMERAL)
-  {
-    pony_assert(*eph != TK_ALIASED);
-    *eph = TK_EPHEMERAL;
-    cap_aliasing(cap, eph);
-  }
-  else if(outer_eph == TK_ALIASED)
-  {
-    if(*eph == TK_EPHEMERAL)
-    {
-      // (iso^)! -> iso, (trn^)! -> trn
-      *eph = TK_NONE;
-    } else {
-      *eph = TK_ALIASED;
-      cap_aliasing(cap, eph);
-    }
-  } else {
-    cap_aliasing(cap, eph);
-  }
+  if(outer_eph != TK_NONE)
+    *eph = cap_apply_eph(*cap, *eph, cap_eph_op(outer_eph));
+
+  cap_aliasing(cap, eph);
 }
 
 typedef struct exact_capset_ctx_t exact_capset_ctx_t;
@@ -6936,8 +6923,13 @@ static void collect_related_typeparams(ast_vec_t* params)
 }
 
 // Whether `type` is a reference to a type parameter, without a `!` or `^` that
-// can change the capability. If M is a val, M! is the same as M. That goes by
-// the declared constraint.
+// can change the capability. If M is a val, M! is the same as M.
+//
+// This uses the capability in the declared constraint. A narrowing can allow
+// fewer capabilities, but the clause that narrows isn't always one of the
+// clauses that the caller compares. Don't use type_cap(type), the capability
+// after the `!` and `^`. For `(A!)!` with #any*, that's #alias. Another `!`
+// can't change #alias, but the first two can change an iso^ to a tag.
 static bool is_plain_ref(ast_t* type, pass_opt_t* opt)
 {
   if((ast_id(type) != TK_TYPEPARAMREF) || !cap_series_only_modifiers(type))
@@ -8875,14 +8867,11 @@ static void case_typeparams_free(case_typeparam_t* list)
 }
 
 // The type parameter in the list that `type` is a reference to. NULL if `type`
-// is anything else, or if its `!` or `^` can change the capability.
-static case_typeparam_t* case_plain_ref(case_typeparam_t* list, ast_t* type)
+// isn't a plain reference.
+static case_typeparam_t* case_plain_ref(case_typeparam_t* list, ast_t* type,
+  pass_opt_t* opt)
 {
-  // Check the capability from before the `!` and `^`. type_cap is the one after
-  // them. For `(A!)!` with #any*, that's #alias. Another `!` can't change that,
-  // but the first two can change an iso^ to a tag.
-  if((ast_id(type) != TK_TYPEPARAMREF) || !cap_series_only_modifiers(type) ||
-    (type_has_eph_modifier(type) && cap_tracks_eph(type_start_cap(type))))
+  if(!is_plain_ref(type, opt))
     return NULL;
 
   return case_typeparam_find(list, (ast_t*)ast_data(type));
@@ -8947,7 +8936,8 @@ static void case_constraint_members(ast_t* constraint, ast_t* members)
 // Z: C #read, where C is a class, Y: Z gives Y and Z the same type argument,
 // and so does the clause Y <: Z. X: (Z & W) does the same for Z and W when W's
 // declared constraint is constructable too.
-static void case_typeparams_join_all(case_typeparam_t* list, guard_parts_t* l)
+static void case_typeparams_join_all(case_typeparam_t* list, guard_parts_t* l,
+  pass_opt_t* opt)
 {
   bool changed = true;
 
@@ -8958,8 +8948,8 @@ static void case_typeparams_join_all(case_typeparam_t* list, guard_parts_t* l)
     for(size_t i = 0; i < l->subs.count; i++)
     {
       changed = case_typeparams_join(list,
-        case_plain_ref(list, l->subs.items[i]),
-        case_plain_ref(list, l->sups.items[i])) || changed;
+        case_plain_ref(list, l->subs.items[i], opt),
+        case_plain_ref(list, l->sups.items[i], opt)) || changed;
     }
 
     for(case_typeparam_t* t = list; t != NULL; t = t->next)
@@ -8968,8 +8958,10 @@ static void case_typeparams_join_all(case_typeparam_t* list, guard_parts_t* l)
       case_constraint_members(ast_childidx(t->def, 1), members);
 
       for(ast_t* m = ast_child(members); m != NULL; m = ast_sibling(m))
-        changed = case_typeparams_join(list, t, case_plain_ref(list, m)) ||
-          changed;
+      {
+        changed = case_typeparams_join(list, t,
+          case_plain_ref(list, m, opt)) || changed;
+      }
 
       ast_free_unattached(members);
     }
@@ -9046,7 +9038,7 @@ static void case_typeparam_define(case_typeparam_t* list, case_typeparam_t* t,
   while(m != NULL)
   {
     ast_t* next = ast_sibling(m);
-    case_typeparam_t* named = case_plain_ref(list, m);
+    case_typeparam_t* named = case_plain_ref(list, m, opt);
 
     if((named != NULL) && (named->same == t))
     {
@@ -9715,7 +9707,7 @@ static guard_rel_t guard_parts_cover_by_case(guard_parts_t* e,
     t->in_guards = true;
 
   case_typeparams_add_related(&list);
-  case_typeparams_join_all(list, l);
+  case_typeparams_join_all(list, l, opt);
   subtype_temp_typeparam_enter();
   ast_t* defs = ast_from(list->def, TK_TYPEPARAMS);
 
