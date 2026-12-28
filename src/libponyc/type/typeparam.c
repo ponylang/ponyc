@@ -2176,9 +2176,10 @@ static ast_t* constraint_cap(ast_t* typeparamref, bool is_lower, bool nested,
   // pre-series.
   token_id outer_eph = has_series ? TK_NONE : type_eph(typeparamref);
 
-  // A recorded `!` or `^` applies after what the start has. If the start is an
-  // iso^ or a trn^, the type argument is one, whatever changes are recorded
-  // after it.
+  // The bound needs the `!` or `^` that the recorded changes start from. If
+  // there is a change other than `!` or `^`, leave out a `!` of the start:
+  // typeparam_apply_series applies it to the bound, and a second `!` would make
+  // an iso a tag.
   bool eph_only = cap_series_eph_only(typeparamref);
 
   if(eph_only || (type_start_eph(typeparamref) == TK_EPHEMERAL))

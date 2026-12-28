@@ -36,7 +36,6 @@ protected:
       "  var x: T\n"
       "  new create(x': T) => x = consume x'\n"
       "type Id[X: Any #any*] is X\n"
-      "type IsoEph is C iso^\n"
       "class G[X]\n"
       "trait Tr\n"
       "interface Src[X: Any #any*]\n"
@@ -269,7 +268,8 @@ TEST_F(ViewpointInstancesTest, FitsForEachCapability)
     "fun f[V: D #read](d: V): (C ref | C val | None) =>\n"
     "    iftype V <: (D ref | D val) then d.c end",
 
-    // No type argument is a C iso^ or a C trn^, so nothing runs these branches.
+    // A type argument for a C #any can't be a C iso^ or a C trn^, so nothing
+    // runs these branches.
     "fun f[A: C #any](x: ref->A) =>\n"
     "    iftype A <: C iso^ then let q: A = x end",
     "fun f[A: C #any](x: ref->A) =>\n"
@@ -430,11 +430,15 @@ TEST_F(ViewpointInstancesTest, FailsForOneCapability)
       "    end", assign},
     {"fun f[A: C #any*, B: C #any*](x: B!) =>\n"
       "    iftype A <: C iso^ then\n"
+      "      iftype B <: A then let y: val->A = x end\n"
+      "    end", assign},
+    {"fun f[A: C #any*, B: C #any*](x: B!) =>\n"
+      "    iftype A <: C iso^ then\n"
       "      iftype B <: A then match x | let y: val->A => None end end\n"
       "    end", capture},
 
-    // A! is an iso or a trn if A is an iso^ or a trn^, and x can't become a
-    // second one.
+    // If A is an iso^ or a trn^, A! is an iso or a trn. x can be a val, a box,
+    // or an iso or a trn that is still in use, and none of those fits.
     {"fun f[A: C #any*, B: (A | None)](x: ref->B!) =>\n"
       "    let y: (A! | None) = x", assign},
     {"fun f[A: C #any*, B: (A | None)](x: val->B) =>\n"
@@ -448,13 +452,15 @@ TEST_F(ViewpointInstancesTest, FailsForOneCapability)
       "      iftype B <: A then let y: (A! | None) = x end\n"
       "    end", assign},
     {"fun f[A: C #send*, B: A, Z: C #any*](x: ref->Z!) =>\n"
-      "    iftype A <: IsoEph then\n"
-      "      iftype B <: A then\n"
-      "        iftype Z <: (A | B) then let y: ref->A! = x end\n"
-      "      end\n"
+      "    iftype A <: C iso^ then\n"
+      "      iftype Z <: (A | B) then let y: ref->A! = x end\n"
       "    end", assign},
+    {"fun f[A: C #any*, B: ((A & Tr #any*) | None)](x: val->B) =>\n"
+      "    iftype A <: C iso^ then let y: (A! | None) = x end", assign},
+    {"fun f[A: C #any*, B: Id[(A | None)]](x: val->B) =>\n"
+      "    iftype A <: C iso^ then let y: (A! | None) = x end", assign},
 
-    // The same patterns are errors for an A! too.
+    // s is an Id[A]!, so it can be a C iso or a C trn that is still in use.
     {"fun f[A: C #send*](s: Id[A]!) =>\n"
       "    iftype A <: C iso^ then match s | let y: val->A => None end end",
       capture},

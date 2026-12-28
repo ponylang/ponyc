@@ -788,16 +788,16 @@ bool type_apply_eph(ast_t* type, cap_eph_op_t op, ast_t* pos);
 
 /**
  * Give `type`, a type parameter, the capability `cap` with the ephemerality
- * `eph`, one that its type argument can have. This removes its recorded
- * changes. If `eph` is TK_EPHEMERAL, type_is_instance is true for it
- * afterwards.
+ * `eph`. Its type argument must be able to have that capability. This removes
+ * the recorded changes of `type`. If `eph` is TK_EPHEMERAL, type_is_instance is
+ * true for `type` afterwards.
  */
 void type_set_instance(ast_t* type, token_id cap, token_id eph);
 
 /**
  * Whether type_set_instance or type_mark_instances marked `type` as an iso^ or
- * a trn^. It stays marked when a change is recorded on it. type_clear_changes
- * removes the mark.
+ * a trn^. The mark stays when a change is recorded on `type`, except for a
+ * CAPENTRY_ALIAS conversion. type_clear_changes removes it.
  */
 bool type_is_instance(ast_t* type);
 
