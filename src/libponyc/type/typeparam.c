@@ -2501,6 +2501,20 @@ ast_t* typeparam_nominal_def(ast_t* type)
     case TK_NOMINAL:
       return (ast_t*)ast_data(type);
 
+    case TK_ISECTTYPE:
+      // The constraint of a type parameter can have a class. A value of all the
+      // members is an object of that class.
+      for(ast_t* c = ast_child(type); c != NULL; c = ast_sibling(c))
+      {
+        ast_t* def = typeparam_nominal_def(c);
+
+        if((def != NULL) && (ast_id(def) != TK_TRAIT) &&
+          (ast_id(def) != TK_INTERFACE))
+          return def;
+      }
+
+      return NULL;
+
     case TK_ARROW:
       return typeparam_nominal_def(ast_childidx(type, 1));
 

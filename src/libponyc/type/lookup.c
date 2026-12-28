@@ -2795,6 +2795,12 @@ static bool joined_accept_typeargs(deferred_reification_t* method,
   return true;
 }
 
+static bool is_field(ast_t* def)
+{
+  return (ast_id(def) == TK_FVAR) || (ast_id(def) == TK_FLET) ||
+    (ast_id(def) == TK_EMBED);
+}
+
 // The method of an intersection: the one that join_method keeps. Its signature
 // also has the types of the other members' methods. With `check_receiver`, only
 // methods that `receiver` can call count. With `check_typeargs`, only methods
@@ -2833,10 +2839,8 @@ static deferred_reification_t* isect_pick(pass_opt_t* opt, ast_t* from,
       continue;
     }
 
-    token_id id = ast_id(r->ast);
-
-    // Ignore fields, and methods that the receiver can't call.
-    if((id == TK_FVAR) || (id == TK_FLET) || (id == TK_EMBED) ||
+    // Ignore fields (see isect_field), and methods that the receiver can't call.
+    if(is_field(r->ast) ||
       (check_receiver && (receiver != NULL) &&
         !receiver_may_run_joined(receiver, r, from, memo, opt)) ||
       (check_typeargs && !joined_accept_typeargs(r, memo, from, opt)))
@@ -2869,6 +2873,177 @@ static deferred_reification_t* isect_pick_again(pass_opt_t* opt, ast_t* from,
 
   deferred_reify_free(result);
   return picked;
+}
+
+// What `type`, an alias, unfolds to for a lookup. A receiver is a value, as in
+// unfold_receiver. lookup_ref records the result for each reference, so this
+// keeps the aliases in the type. Their groups also decide which method a partial
+// application uses (#4088). The caller frees the result, which can be NULL.
+static ast_t* unfold_for_lookup(ast_t* type, pass_opt_t* opt)
+{
+  ast_t* unfolded = fold_as_value(type, opt);
+  return (unfolded == type) ? typealias_unfold_nested(type) : unfolded;
+}
+
+// A search for a field in the members of an intersection.
+typedef struct field_search_t
+{
+  ast_t* from;
+  const char* name;
+  bool allow_private;
+  lookup_memo_t* memo;
+
+  // The aliases and type parameters that the search went through.
+  alias_memo_t* seen;
+  astlist_t* fields;
+} field_search_t;
+
+// Adds the field of `type`, or of each of its members if it's an intersection
+// or a reference to one. So it doesn't matter how the members are grouped.
+static void find_fields(pass_opt_t* opt, field_search_t* search, ast_t* type)
+{
+  const void* ignored;
+
+  switch(ast_id(type))
+  {
+    case TK_ISECTTYPE:
+      for(ast_t* c = ast_child(type); c != NULL; c = ast_sibling(c))
+        find_fields(opt, search, c);
+
+      return;
+
+    case TK_TYPEPARAMREF:
+      if(alias_memo_get(search->seen, type, &ignored))
+        return;
+
+      alias_memo_add(&search->seen, type, NULL);
+      find_fields(opt, search, ast_childidx((ast_t*)ast_data(type), 1));
+      return;
+
+    case TK_TYPEALIASREF:
+    {
+      if(alias_memo_get(search->seen, type, &ignored))
+        return;
+
+      alias_memo_add(&search->seen, type, NULL);
+      ast_t* unfolded = unfold_for_lookup(type, opt);
+
+      if(unfolded != NULL)
+        find_fields(opt, search, unfolded);
+
+      ast_free_unattached(unfolded);
+      return;
+    }
+
+    case TK_UNIONTYPE:
+      // A lookup never finds a field in a union. isect_pick has looked for a
+      // method in it, and a second lookup at each level of a nested constraint
+      // would double the time.
+      return;
+
+    default:
+    {
+      deferred_reification_t* r = lookup_base(opt, search->from, type, NULL,
+        type, search->name, false, search->allow_private, NULL, search->memo);
+
+      if((r != NULL) && is_field(r->ast))
+        search->fields = astlist_push(search->fields, (ast_t*)r);
+      else
+        deferred_reify_free(r);
+    }
+  }
+}
+
+static ast_t* field_type(pass_opt_t* opt, deferred_reification_t* r)
+{
+  return deferred_reify_for_check(r, ast_childidx(r->ast, 1), opt);
+}
+
+// Whether `a` and `b` are the same field of the same class, and its type in `a`
+// is the same as in `b` or more specific.
+static bool field_stands_for(pass_opt_t* opt, deferred_reification_t* a,
+  deferred_reification_t* b)
+{
+  if(a->ast != b->ast)
+    return false;
+
+  ast_t* a_type = field_type(opt, a);
+  ast_t* b_type = field_type(opt, b);
+  bool ok = guard_type_is_more_specific(a_type, b_type, opt) ||
+    (types_are_equivalent(a_type, b_type, opt) &&
+    guard_equivalent_types_merge(a_type, b_type, opt));
+  ast_free_unattached(a_type);
+  ast_free_unattached(b_type);
+  return ok;
+}
+
+// The field `name` of `type`, an intersection, or NULL if it has none. Only the
+// constraint of a type parameter, as written or as an iftype narrows it, can
+// lead to a class here. If several members have the field, it's the one with
+// the most specific type (see field_stands_for). If there is none, sets
+// `*conflict` to two of them that don't agree. The caller frees those.
+static deferred_reification_t* isect_field(pass_opt_t* opt, ast_t* from,
+  ast_t* type, const char* name, bool allow_private, lookup_memo_t* memo,
+  deferred_reification_t* conflict[2])
+{
+  field_search_t search = {from, name, allow_private, memo, NULL, NULL};
+  find_fields(opt, &search, type);
+  deferred_reification_t* result = NULL;
+
+  for(astlist_t* f = search.fields; (f != NULL) && (result == NULL);
+    f = astlist_next(f))
+  {
+    result = (deferred_reification_t*)astlist_data(f);
+
+    for(astlist_t* o = search.fields; (o != NULL) && (result != NULL);
+      o = astlist_next(o))
+    {
+      deferred_reification_t* other = (deferred_reification_t*)astlist_data(o);
+
+      if((o != f) && !field_stands_for(opt, result, other))
+      {
+        conflict[0] = result;
+        conflict[1] = other;
+        result = NULL;
+      }
+    }
+  }
+
+  if(result != NULL)
+    conflict[0] = conflict[1] = NULL;
+
+  for(astlist_t* f = search.fields; f != NULL; f = astlist_next(f))
+  {
+    deferred_reification_t* r = (deferred_reification_t*)astlist_data(f);
+
+    if((r != result) && (r != conflict[0]) && (r != conflict[1]))
+      deferred_reify_free(r);
+  }
+
+  astlist_free(search.fields);
+  alias_memo_free(search.seen);
+  return result;
+}
+
+static void report_field_conflict(pass_opt_t* opt, ast_t* from, ast_t* type,
+  const char* name, deferred_reification_t* conflict[2])
+{
+  if(conflict[0]->ast != conflict[1]->ast)
+  {
+    ast_error(opt->check.errors, from, "can't use field '%s' of %s: more than "
+      "one class in it has a field with that name", name,
+      ast_print_type(type, opt->strtab));
+    return;
+  }
+
+  ast_t* a = field_type(opt, conflict[0]);
+  ast_t* b = field_type(opt, conflict[1]);
+  ast_error(opt->check.errors, from, "can't use field '%s' of %s: its type is "
+    "%s in one member and %s in another, and neither is more specific", name,
+    ast_print_type(type, opt->strtab), ast_print_type(a, opt->strtab),
+    ast_print_type(b, opt->strtab));
+  ast_free_unattached(a);
+  ast_free_unattached(b);
 }
 
 static deferred_reification_t* lookup_isect(pass_opt_t* opt, ast_t* from,
@@ -2916,13 +3091,25 @@ static deferred_reification_t* lookup_isect(pass_opt_t* opt, ast_t* from,
     result = isect_pick_again(opt, from, type, receiver, true, name,
       allow_private, memo, result);
 
+  deferred_reification_t* conflict[2] = {NULL, NULL};
+
   // Each type was looked up without errors, so only a found method whose
-  // default argument doesn't type-check reported anything, and then that is
-  // the error.
+  // default argument doesn't type-check reported anything. Then that is the
+  // error, and another lookup would report it again.
+  if((result == NULL) && (errors_get_count(opt->check.errors) == error_count))
+    result = isect_field(opt, from, type, name, allow_private, memo, conflict);
+
   if(errors && (result == NULL) &&
     (errors_get_count(opt->check.errors) == error_count))
-    ast_error(opt->check.errors, from, "couldn't find '%s'", name);
+  {
+    if(conflict[0] != NULL)
+      report_field_conflict(opt, from, type, name, conflict);
+    else
+      ast_error(opt->check.errors, from, "couldn't find '%s'", name);
+  }
 
+  deferred_reify_free(conflict[0]);
+  deferred_reify_free(conflict[1]);
   return result;
 }
 
@@ -2966,13 +3153,7 @@ static deferred_reification_t* lookup_target(pass_opt_t* opt, ast_t* from,
     return lookup_typeparam(opt, from, orig, call_type, type, name, errors,
       allow_private, found, memo, NULL);
 
-  // A receiver is a value, as in unfold_receiver. lookup_ref records the result
-  // for each reference, so keep the aliases in the type. Their groups also
-  // decide which method a partial application uses (#4088).
-  ast_t* unfolded = fold_as_value(type, opt);
-
-  if(unfolded == type)
-    unfolded = typealias_unfold_nested(type);
+  ast_t* unfolded = unfold_for_lookup(type, opt);
 
   if(unfolded == NULL)
     return NULL;
@@ -3782,8 +3963,7 @@ static bool find_kinds(ast_t* type, const char* name, int* kinds,
       ast_t* def = (ast_t*)ast_data(type);
       ast_t* member = (def != NULL) ? lookup_member_def(def, name) : NULL;
 
-      if((member == NULL) || (ast_id(member) == TK_FVAR) ||
-        (ast_id(member) == TK_FLET) || (ast_id(member) == TK_EMBED))
+      if((member == NULL) || is_field(member))
         return false;
 
       if(ast_id(member) == TK_NEW)

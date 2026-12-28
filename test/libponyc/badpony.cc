@@ -9523,28 +9523,6 @@ TEST_F(BadPonyTest, BadDefaultArgOnEmptyArrayLiteralValuesIsTheOnlyError)
   TEST_ERRORS_1(src, "default argument is not a subtype of the parameter type");
 }
 
-TEST_F(BadPonyTest, FieldOnReceiverWithIntersectionConstraintIsNotFound)
-{
-  // The receiver's type parameter is constrained by a class with a field and
-  // by an interface. The field isn't found.
-  const char* src =
-    "actor Main\n"
-    "  new create(env: Env) =>\n"
-    "    g[A](A)\n"
-    "\n"
-    "  fun g[X: (A & Named)](ab: X) =>\n"
-    "    ab.f\n"
-    "\n"
-    "interface Named\n"
-    "  fun name(): None\n"
-    "\n"
-    "class A is Named\n"
-    "  let f: U8 = 0\n"
-    "  fun name(): None => None";
-
-  TEST_ERRORS_1(src, "couldn't find 'f'");
-}
-
 TEST_F(BadPonyTest, GenericCallOnIntersectionThatNoMemberTakes)
 {
   // No member's method can take the type argument.
