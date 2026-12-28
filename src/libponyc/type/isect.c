@@ -34,8 +34,9 @@ typedef enum
   // Only what kind of type each member is.
   RULES_KINDS,
 
-  // The same, and RULES_ALL for the type after a viewpoint follows. A union
-  // that can become one type there isn't an error yet.
+  // The same, and RULES_ALL for the type after a viewpoint follows: right after
+  // this, or at each use of the alias if its type parameter is the viewpoint. A
+  // union that can become one type there isn't an error yet.
   RULES_KINDS_BEFORE_VIEW,
 
   RULES_COUNT
@@ -304,7 +305,8 @@ static ast_t* alias_outside_nominal(ast_t* type)
 
 // forbidden_kind for a type as it's written. After a viewpoint, a union can
 // become one type: `(I1 iso | I1 ref)` becomes `I1 val` after `val->`. So a
-// union that is one type apart from the capabilities counts as that type.
+// union counts as its first member if the members are subtypes of each other
+// apart from the capabilities.
 static const char* forbidden_written_kind(ast_t* member, pass_opt_t* opt)
 {
   ast_t* type = member;
