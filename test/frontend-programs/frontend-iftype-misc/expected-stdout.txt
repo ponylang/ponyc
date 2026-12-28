@@ -1,0 +1,79 @@
+iftype-aliased-subject-no-capability-left: 1
+iftype-any-narrowed-to-trn-clone: 1
+iftype-as-operand-in-trait-literal: x: U8
+iftype-as-operand-in-trait-literal: x: other
+iftype-capture-of-a-value-whose-class-provides-a-type: 55
+iftype-capture-of-a-value-whose-class-provides-a-type: no
+iftype-constraint-named-like-parameter: 1
+iftype-declared-type-per-branch-with-a-branch-that-returns: 700
+iftype-declared-type-per-branch-with-a-branch-that-returns: 200
+iftype-declared-type-per-branch-with-a-branch-that-returns: 700
+iftype-declared-type-per-branch-with-a-branch-that-returns: 3
+iftype-in-a-default-argument: 255
+iftype-in-a-default-argument: no
+iftype-in-inherited-default-uses-method-type-parameter-narrowing: 10 30
+iftype-in-inherited-default-uses-method-type-parameter-narrowing: 10 30
+iftype-in-inherited-default-uses-method-type-parameter-narrowing: 10 30
+iftype-in-inherited-default-uses-method-type-parameter-narrowing: 10 30
+iftype-in-inherited-default-uses-method-type-parameter-narrowing: 255 7
+iftype-inherited-shared-parameter: 0
+iftype-lambda-capture-narrowing: 1
+iftype-lambda-viewpoint-over-union: lambda none
+iftype-lambda-viewpoint-over-union: not narrowed
+iftype-literal-text-keeps-ephemeral-type-parameters: ok
+iftype-literal-text-keeps-ephemeral-type-parameters: ok
+iftype-literal-with-constraint-that-names-a-narrowing: ha
+iftype-literal-with-constraint-that-names-a-narrowing: bare ha
+iftype-literal-with-constraint-that-names-a-narrowing: ha
+iftype-literal-with-constraint-that-names-a-narrowing: else
+iftype-literal-with-constraint-that-names-a-narrowing: U8, C box
+iftype-literal-with-constraint-that-names-a-narrowing: not U8, C box
+iftype-literal-with-constraint-that-names-a-narrowing: C trn, C trn
+iftype-literal-with-constraint-that-names-a-narrowing: not C trn, not C trn
+iftype-literal-with-constraint-that-names-a-narrowing: else
+iftype-literal-with-constraint-that-names-a-narrowing: trn c
+iftype-literal-with-constraint-that-names-a-narrowing: trn in a class c
+iftype-literal-with-constraint-that-names-a-narrowing: C trn
+iftype-literal-with-constraint-that-names-a-narrowing: guarded c
+iftype-literal-with-constraint-that-names-a-narrowing: C trn
+iftype-literal-with-constraint-that-names-a-narrowing: partial application c
+iftype-literal-with-constraint-that-names-a-narrowing: moved c
+iftype-literal-with-constraint-that-names-a-narrowing: field c
+iftype-literal-with-constraint-that-names-a-narrowing: created c
+iftype-nested-result-keeps-outer-narrowing: baz
+iftype-nested-result-keeps-outer-narrowing: c2c2
+iftype-nested-result-keeps-outer-narrowing: no
+iftype-object-literal-field-under-capability-set: D
+iftype-object-literal-field-under-capability-set: else
+iftype-object-literal-field-under-capability-set-in-trait: D
+iftype-object-literal-field-under-capability-set-in-trait: else
+iftype-object-literal-result-used-outside-the-branch: 3 0
+iftype-partial-application-in-a-branch: took
+iftype-partial-application-in-a-branch: 1
+iftype-partial-application-in-a-branch: 1
+iftype-partial-application-in-a-branch: no
+iftype-partial-application-in-a-branch: no
+iftype-partial-application-in-a-branch: no
+iftype-partial-application-result-in-a-branch: x
+iftype-partial-application-result-in-a-branch: no
+iftype-send-narrowed-to-val: 1
+iftype-supertype-names-narrowed-parameter-in-trait-literal: w 1
+iftype-supertype-names-narrowed-parameter-in-trait-literal: no
+iftype-tuple-subject-in-trait-literal: both 2 1
+iftype-tuple-subject-in-trait-literal: lboth 2 1
+iftype-tuple-subject-in-trait-literal: no
+iftype-tuple-subject-in-trait-literal: lno
+iftype-tuple-with-nosupertype-element: (N, N): not a subtype of Any
+iftype-tuple-with-nosupertype-element: (U32, U32): subtype of Any
+iftype-unconstrained-type-parameter-in-literal: 1
+iftype-union-of-capabilities: ref yes yes yes yes
+iftype-union-of-capabilities: box yes yes yes yes
+iftype-union-of-capabilities: val no no no no
+iftype-union-of-capabilities: ok ok
+iftype-union-of-capabilities: other other
+iftype-union-of-capabilities: ref box
+iftype-union-of-capabilities: special special 0
+iftype-union-of-capabilities: first first none
+iftype-value-that-stays-inside-the-branch: baz
+iftype-value-that-stays-inside-the-branch: baz77
+iftype-as-operand-in-trait-literal: field: U8

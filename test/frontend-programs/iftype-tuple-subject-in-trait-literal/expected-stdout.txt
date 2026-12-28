@@ -1,4 +1,0 @@
-both 2 1
-lboth 2 1
-no
-lno

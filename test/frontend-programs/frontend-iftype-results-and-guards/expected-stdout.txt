@@ -1,0 +1,57 @@
+iftype-else-float-literal-has-the-then-branch-type: 1.5
+iftype-else-float-literal-has-the-then-branch-type: 2.5
+iftype-else-if-true: 1
+iftype-false: 1
+iftype-guard-clauses-on-related-type-parameters: 1 1
+iftype-guard-clauses-on-related-type-parameters: 1 1
+iftype-guard-clauses-on-related-type-parameters: 1 1
+iftype-guard-clauses-on-related-type-parameters: 1 1
+iftype-guard-clauses-on-related-type-parameters: 1 1
+iftype-guard-clauses-on-related-type-parameters: 1 1
+iftype-guard-clauses-on-related-type-parameters: 0 0
+iftype-guard-clauses-on-related-type-parameters: 1 1
+iftype-guard-clauses-on-related-type-parameters: 1 1
+iftype-guard-clauses-on-related-type-parameters: 1 1
+iftype-guard-clauses-on-related-type-parameters: 0 0
+iftype-guard-clauses-on-related-type-parameters: 2 2
+iftype-guard-in-trait-literal: 2
+iftype-guard-narrows-default-arguments: 1 3 100
+iftype-guard-narrows-default-arguments: 1 100
+iftype-guard-narrows-default-arguments: 1 100
+iftype-guard-narrows-default-arguments: 1 3 100
+iftype-guard-narrows-default-arguments: 1 100
+iftype-guard-narrows-default-arguments: 2 14 100
+iftype-guard-narrows-default-arguments: 6 10 10 100
+iftype-guard-narrows-default-arguments: 2 1 100
+iftype-guard-narrows-default-arguments: 13 1 100
+iftype-guard-narrows-default-arguments: 43 46 100
+iftype-result-alias-written-as-provided-type: 5
+iftype-result-alias-written-as-provided-type: x
+iftype-result-as-inferred-type-argument: s
+iftype-result-class-written-as-provided-type: 5
+iftype-result-class-written-as-provided-type: x
+iftype-result-has-the-condition-type: baz
+iftype-result-has-the-condition-type: c2
+iftype-result-has-the-condition-type: baz
+iftype-result-keeps-an-ephemeral-iso: x
+iftype-result-lambda-capture-on-numeric-narrowing: 2
+iftype-result-lambda-capture-on-numeric-narrowing: f
+iftype-result-lambda-captures-narrowed-value: baz
+iftype-result-lambda-captures-narrowed-value: no
+iftype-result-lambda-captures-narrowed-value: no
+iftype-result-nested-alias: x
+iftype-result-nested-alias: no
+iftype-result-object-literal-captures-narrowed-value: 5
+iftype-result-object-literal-captures-narrowed-value: x
+iftype-result-object-literal-field-of-narrowed-type: baz
+iftype-result-object-literal-field-of-narrowed-type: no
+iftype-result-partial-application-of-narrowed-value: baz
+iftype-result-partial-application-of-narrowed-value: no
+iftype-result-rewrite-positions: s
+iftype-result-rewrite-positions: qux
+iftype-result-rewrite-positions: qux
+iftype-result-rewrite-positions: foo
+iftype-return-generic-container-cap-narrowing: 1
+iftype-return-typeparam: 1
+iftype-true: 1
+iftype-guard-narrows-default-arguments: be 3
