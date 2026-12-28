@@ -646,6 +646,85 @@ TEST_F(FlattenTest, ArrowInAliasTypeArgInIftypeGuard)
   DO(expect_errors_at(src, arrow_error, 1, 4, 27));
 }
 
+TEST_F(FlattenTest, ConstraintNeedsItsOwnCapabilityToUnfold)
+{
+  // The `!` of Al goes on a viewpoint with a type parameter on the left. That
+  // needs the capability of the type parameter, whose constraint is this alias.
+  static const char* const tuple = "constraint contains a tuple; tuple types "
+    "can't be used as type constraints";
+  static const char* const own = "type parameter 'A' can't appear directly in "
+    "its own constraint";
+
+  static const struct
+  {
+    const char* right;
+    const char* errors[3];
+  } conditions[] =
+  {
+    {"Al[A->T]", {arrow_error, NULL}},
+    {"Al[A->A]", {arrow_error, own, NULL}},
+    {"(T | Al[A->T])", {arrow_error, NULL}},
+    {"(T & Al[A->Z])", {arrow_error, NULL}},
+    {"Al[Z->T]", {arrow_error, NULL}},
+    {"OrNone[A->T]", {arrow_error, NULL}},
+    {"Eph[A->T]", {arrow_error, NULL}},
+    {"((U8, T) | Al[A->T])", {tuple, NULL}}
+  };
+
+  const char* decls = "type Al[X] is X!\n"
+    "type OrNone[X] is (X! | None)\n"
+    "type Eph[X] is X^\n"
+    "trait T\n"
+    "class C is T\n";
+
+  for(const auto& c : conditions)
+  {
+    std::string right(c.right);
+    std::string methods[] =
+    {
+      "  fun f() => iftype A <: " + right + " then None end",
+      "  fun f() => None\n"
+      "  fun f() iftype A <: " + right + " => None",
+      "  fun f() => None\n"
+      "  fun f() iftype A <: T or A <: " + right + " => None"
+    };
+
+    for(const std::string& method : methods)
+    {
+      SCOPED_TRACE(method);
+      TearDown();
+      SetUp();
+      std::string src = decls + ("class W[A: C val, Z: A]\n" + method);
+      const char* errors[] = {c.errors[0], c.errors[1], c.errors[2]};
+      DO(test_expected_errors(src.c_str(), "flatten", errors));
+    }
+  }
+
+  // The viewpoint comes from an outer iftype, another clause, a declared
+  // constraint, or another type parameter.
+  for(const char* cls :
+    {
+      "class W[A: Any #read]\n"
+      "  fun f() =>\n"
+      "    iftype A <: Al[A->T] then iftype A! <: T then None end end",
+      "class W[A: Any #read]\n"
+      "  fun f() => None\n"
+      "  fun f() iftype A <: Al[A->T] and A! <: T => None",
+      "class W[A: Al[A->T]]\n"
+      "  fun f() => iftype A! <: T then None end",
+      "class W[A: Any #read]\n"
+      "  fun f[Q: Al[A->T]]() => iftype A <: Q then None end"
+    })
+  {
+    SCOPED_TRACE(cls);
+    TearDown();
+    SetUp();
+    std::string src = std::string(decls) + cls;
+    TEST_ERROR(src.c_str());
+    ASSERT_STREQ(arrow_error, errors_get_first(opt.check.errors)->msg);
+  }
+}
+
 TEST_F(FlattenTest, ReducibleArrowInAliasDeclaredAfterConstraint)
 {
   const char* src =
