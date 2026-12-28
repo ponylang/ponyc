@@ -7,6 +7,36 @@
 
 PONY_EXTERN_C_BEGIN
 
+/// Types that a literal can take if the expected type gives it none, in the
+/// order to try them.
+typedef struct lit_fallback_t
+{
+  ast_t* type;
+  const struct lit_fallback_t* next;
+} lit_fallback_t;
+
+/// The place of an expression in a tuple: element `index` of `count`. `outer`
+/// is the place of that tuple in another tuple, or NULL.
+typedef struct lit_place_t
+{
+  size_t count;
+  size_t index;
+  const struct lit_place_t* outer;
+} lit_place_t;
+
+/// For an expression in a branch of an `iftype`, which can be in a branch of
+/// another one: the types of the other branches, from the innermost `iftype`,
+/// and the place of the expression in the value of its branch. `place` is NULL
+/// if the expression is the whole value. If `whole` is true, a check of the
+/// expression includes the types that its typed parts have and that its
+/// literals get, even if no literal needs a type from here.
+typedef struct lit_siblings_t
+{
+  const lit_fallback_t* fallback;
+  const lit_place_t* place;
+  bool whole;
+} lit_siblings_t;
+
 bool expr_literal(pass_opt_t* opt, ast_t* ast, const char* name);
 
 /// Set the given AST node to have literal type
@@ -41,10 +71,23 @@ bool coerce_literals_to_siblings(ast_t* ast, pass_opt_t* opt);
 /// below `outer_stop`, checks that the resulting expression type still fits
 /// `target_type` after leaving those branches (returning false if
 /// `literal_expr` contains an array literal, because Array is invariant).
-/// Doesn't check literal ranges, reports no errors, and leaves the AST
-/// unchanged.
+/// If `siblings` is non-NULL, a literal that gets no type from `target_type`
+/// can get one from `siblings`. That literal has to be in the range of the
+/// type, and the resulting expression type has to fit `target_type`. This
+/// returns false for a `literal_expr` that contains an array literal if a
+/// literal needs a type from `siblings`, or if `siblings->whole` is true.
+/// Doesn't check the range of a literal that gets its type from `target_type`.
+/// Reports no errors and leaves the AST unchanged.
 bool literal_fits_type_leaving(ast_t* literal_expr, ast_t* target_type,
-  ast_t* outer_stop, pass_opt_t* options);
+  ast_t* outer_stop, const lit_siblings_t* siblings, pass_opt_t* options);
+
+/// Returns `siblings` with the type of the other branches of `control` added
+/// before its types, or unchanged if `control` is inside a tuple or isn't an
+/// `iftype` that has literal branches and others. Uses `fallback` and `added`
+/// for the result, so they have to live as long as it.
+const lit_siblings_t* lit_siblings_add(ast_t* control,
+  const lit_siblings_t* siblings, lit_fallback_t* fallback,
+  lit_siblings_t* added);
 
 /// Report whether literal_unify_control can unify all literal branches in
 /// `ast` with its non-literal sibling types, including range, operator,

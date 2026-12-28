@@ -10,6 +10,7 @@ PONY_EXTERN_C_BEGIN
 
 // How a generic call is written. infer_typeargs uses it to name the callee in
 // its errors, and to show the type arguments in the same form as the call.
+// method_typeargs and strict also change what it infers.
 typedef struct infer_names_t
 {
   // The method whose parameters the arguments are matched against.
@@ -31,6 +32,10 @@ typedef struct infer_names_t
   // Whether the call writes type arguments for a method that has its own type
   // parameters.
   bool method_typeargs;
+
+  // Whether to resolve the type arguments without the loose rule for defaults
+  // (see infer_typeargs).
+  bool strict;
 } infer_names_t;
 
 // Infer type arguments for a generic call from its positional arguments.
@@ -40,9 +45,20 @@ typedef struct infer_names_t
 // positional: the positional arguments after normalisation (TK_POSITIONALARGS).
 // namedargs: the call's named arguments node (TK_ARGORDER after normalisation
 // when arguments are out of parameter order, TK_NONE, or NULL).
-// error_at: the node that anchors error messages (the call or TYPEREF).
+// error_at: where errors are reported. For the type arguments of a method, it
+// must be the call (a TK_CALL with the method reference as its first child),
+// because they are checked as type arguments of that method. For the type
+// arguments of a type, it's the TYPEREF.
 // names: how the call is written. The messages use it, and method_typeargs
 // says whether the call writes the type arguments for other_typeparams.
+// With strict, a default has to fit without recovering a constructor call,
+// without giving a literal its type from another branch, and without checking
+// the branches of a control-flow expression one by one. Only an iftype with a
+// literal in it is still checked by its branches. Without strict, a default
+// can also fit in those ways: that's the loose rule for defaults. The result
+// with such defaults is used if the call is known to accept it. If a part of
+// the call can't be checked yet, it's used only if the call is known not to
+// accept the result without them.
 // visit_args: whether to visit arguments that the caller skipped because
 // infer_needs_antecedent_type is true for them. This happens only if a type
 // parameter without a default is undetermined otherwise. Such an argument can

@@ -187,6 +187,39 @@ bool iftype_fits(pass_opt_t* opt, ast_t* value, ast_t* target,
   control_fit_t fit, errorframe_t* errorf);
 
 /**
+ * `type`, the type of a value at `from`, as it is outside each iftype around
+ * `from`, up to and including `outer` if that is an iftype. `outer` is an
+ * expression around `from`. If it is NULL, the result is `type`. NULL if the
+ * value has no type there. The caller frees the result if it isn't `type`.
+ */
+ast_t* type_at_outer(pass_opt_t* opt, ast_t* type, ast_t* from, ast_t* outer);
+
+/**
+ * Checks a branch of a control-flow expression. `then_branch` is the innermost
+ * iftype then branch, `branch` itself or one around it, whose condition narrows
+ * the type that `branch` must fit, or NULL if there is none. The condition of
+ * an iftype inside another kind of control-flow expression doesn't narrow it.
+ * If `branch` is a value of such an iftype, `enclosed` is the outermost one,
+ * and the type that has to fit is the one outside of it (see type_at_outer).
+ * Otherwise `enclosed` is NULL. A `break` that leaves an iftype gives its value
+ * to the loop, so that isn't a value of the iftype.
+ */
+typedef bool (*branch_check_t)(pass_opt_t* opt, ast_t* branch,
+  ast_t* then_branch, ast_t* enclosed, void* ctx);
+
+/**
+ * Whether `value` is a control-flow expression, possibly in sequences, and
+ * `check` returns true for each branch (and loop break value). If it returns
+ * false for a branch that is a control-flow expression itself, each branch of
+ * that expression has to pass instead. control_retype_to_fit checks the same
+ * branches for CONTROL_FIT_NORMAL and CONTROL_FIT_BARE. This doesn't call
+ * `check` for a branch that jumps away, has an error that is already reported,
+ * or is a literal that such an error left without a type.
+ */
+bool control_check_branches(pass_opt_t* opt, ast_t* value, branch_check_t check,
+  void* ctx);
+
+/**
  * Whether `value` fits `target` through automatic constructor recovery
  * (recovered_newref_type) or control-flow branch retyping
  * (control_retype_to_fit with CONTROL_FIT_NORMAL). On success, discards

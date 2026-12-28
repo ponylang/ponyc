@@ -217,13 +217,6 @@ typedef struct lit_chain_t
 } lit_chain_t;
 
 
-typedef struct lit_fallback_t
-{
-  ast_t* type;
-  const struct lit_fallback_t* next;
-} lit_fallback_t;
-
-
 static int uifset(pass_opt_t* opt, ast_t* type, lit_chain_t* chain);
 
 static bool coerce_literal_to_type(ast_t** literal_expr, ast_t* target_type,
@@ -234,7 +227,7 @@ static bool unify(ast_t* ast, pass_opt_t* options, bool report_errors);
 
 static bool literal_can_coerce(ast_t* literal_expr, ast_t* target_type,
   lit_chain_t* chain, pass_opt_t* opt, bool narrow_iftype, bool check_unify,
-  ast_t* outer_stop, ast_t** out_outside);
+  ast_t* outer_stop, const lit_siblings_t* siblings, ast_t** out_outside);
 
 
 static void chain_init_head(lit_chain_t* head)
@@ -251,12 +244,21 @@ static void chain_init_head(lit_chain_t* head)
 }
 
 
-static void chain_clear_cache(lit_chain_t* chain)
+// The head of the chain that `chain` is a link of.
+static lit_chain_t* chain_base(lit_chain_t* chain)
 {
   pony_assert(chain != NULL);
 
   while(chain->cardinality != CHAIN_CARD_BASE)
     chain = chain->next;
+
+  return chain;
+}
+
+
+static void chain_clear_cache(lit_chain_t* chain)
+{
+  chain = chain_base(chain);
 
   ast_free_unattached(chain->cached_type);
   chain->formal = NULL;
@@ -701,11 +703,8 @@ static bool uif_type_from_chain(pass_opt_t* opt, ast_t* literal,
   bool report_errors, const lit_fallback_t* sibling_fallback)
 {
   pony_assert(literal != NULL);
-  pony_assert(chain != NULL);
 
-  lit_chain_t* chain_head = chain;
-  while(chain_head->cardinality != CHAIN_CARD_BASE)
-    chain_head = chain_head->next;
+  lit_chain_t* chain_head = chain_base(chain);
 
   if(chain_head->cached_type == NULL)
   {
@@ -868,7 +867,8 @@ static bool coerce_control_block(ast_t** astp, ast_t* target_type,
     return false;
 
   // Order fallbacks innermost-first: the narrowed target, inner siblings,
-  // then outer siblings.
+  // then outer siblings. lit_siblings_add does this for a check that doesn't
+  // change the AST.
   lit_fallback_t local_fallback = {orig_siblings, sibling_fallback};
   const lit_fallback_t* block_fallback = sibling_fallback;
 
@@ -1122,7 +1122,7 @@ static bool coerce_literal_to_type(ast_t** astp, ast_t* target_type,
       // the operators in its operands.
       if(!report_errors && !is_literal_operand(literal_expr) &&
         !literal_can_coerce(literal_expr, target_type, chain, opt,
-          narrow_iftype, false, NULL, NULL))
+          narrow_iftype, false, NULL, NULL, NULL))
       {
         report_ambiguous_operator(literal_expr, target_type, chain, opt);
         return false;
@@ -1272,6 +1272,47 @@ static bool write_leaving_ok(pass_opt_t* opt, ast_t* type, ast_t* expr,
   return true;
 }
 
+// Whether a literal can take its type from the result `r` of uifset.
+static bool uifset_gives_type(int r)
+{
+  return (r > UIF_NO_TYPES) &&
+    (((r & UIF_CONSTRAINED) != 0) || ((r & (r - 1)) == 0));
+}
+
+// uifset for a literal at `chain` in the expression at `place` in a value of
+// type `type`.
+static int uifset_at(pass_opt_t* opt, ast_t* type, const lit_place_t* place,
+  lit_chain_t* chain)
+{
+  if(place == NULL)
+    return uifset(opt, type, chain);
+
+  lit_chain_t link;
+  memset(&link, 0, sizeof(lit_chain_t));
+  link.cardinality = place->count;
+  link.index = place->index;
+  link.next = chain;
+  return uifset_at(opt, type, place->outer, &link);
+}
+
+const lit_siblings_t* lit_siblings_add(ast_t* control,
+  const lit_siblings_t* siblings, lit_fallback_t* fallback,
+  lit_siblings_t* added)
+{
+  ast_t* type = ast_type(control);
+
+  if((ast_id(control) != TK_IFTYPE_SET) || !is_type_literal(type) ||
+    (ast_type(type) == NULL) || (siblings->place != NULL))
+    return siblings;
+
+  fallback->type = ast_type(type);
+  fallback->next = siblings->fallback;
+  added->fallback = fallback;
+  added->place = NULL;
+  added->whole = siblings->whole;
+  return added;
+}
+
 // Whether coerce_literal_to_type can give the literals in the expression a type
 // from the target type without changing the AST. When `check_unify` is true
 // (requires `outer_stop == NULL`), also checks integer literal bounds,
@@ -1280,10 +1321,12 @@ static bool write_leaving_ok(pass_opt_t* opt, ast_t* type, ast_t* expr,
 // `out_outside` is non-NULL, builds the expression's type into `*out_outside`
 // (rewritten outside any `iftype` `then` branches below `outer_stop` when
 // `outer_stop` is non-NULL; returning false on array literals, because Array
-// is invariant).
+// is invariant). When `siblings` is non-NULL, a literal that gets no type from
+// the target type can get one from there, as in coerce_control_block, and then
+// it has to be in the range of that type.
 static bool literal_can_coerce(ast_t* literal_expr, ast_t* target_type,
   lit_chain_t* chain, pass_opt_t* opt, bool narrow_iftype, bool check_unify,
-  ast_t* outer_stop, ast_t** out_outside)
+  ast_t* outer_stop, const lit_siblings_t* siblings, ast_t** out_outside)
 {
   pony_assert(!check_unify || (outer_stop == NULL));
   ast_t* lit_type = ast_type(literal_expr);
@@ -1303,7 +1346,7 @@ static bool literal_can_coerce(ast_t* literal_expr, ast_t* target_type,
 
   if(ast_id(literal_expr) == TK_SEQ)
     return literal_can_coerce(ast_childlast(literal_expr), target_type, chain,
-      opt, narrow_iftype, check_unify, outer_stop, out_outside);
+      opt, narrow_iftype, check_unify, outer_stop, siblings, out_outside);
 
   // Control block literal
   if(ast_child(lit_type) != NULL)
@@ -1324,6 +1367,13 @@ static bool literal_can_coerce(ast_t* literal_expr, ast_t* target_type,
         return false;
     }
 
+    lit_fallback_t fallback;
+    lit_siblings_t with_fallback;
+
+    if((siblings != NULL) && (chain->cardinality == CHAIN_CARD_BASE))
+      siblings = lit_siblings_add(literal_expr, siblings, &fallback,
+        &with_fallback);
+
     for(ast_t* p = ast_child(lit_type); p != NULL; p = ast_sibling(p))
     {
       ast_t* branch = (ast_t*)ast_data(p);
@@ -1335,7 +1385,7 @@ static bool literal_can_coerce(ast_t* literal_expr, ast_t* target_type,
       bool need_branch = (out_outside != NULL) || need_branch_leaving;
 
       bool ok = literal_can_coerce(branch, branch_target, chain, opt,
-        narrow_iftype, check_unify, outer_stop,
+        narrow_iftype, check_unify, outer_stop, siblings,
         need_branch ? &branch_outside : NULL);
 
       if(branch_target != target_type)
@@ -1408,7 +1458,7 @@ static bool literal_can_coerce(ast_t* literal_expr, ast_t* target_type,
       {
         ast_t* elem_outside = NULL;
         r = literal_can_coerce(p, target_type, &link, opt, narrow_iftype,
-          check_unify, outer_stop,
+          check_unify, outer_stop, siblings,
           (out_outside != NULL) ? &elem_outside : NULL);
 
         if(r && (out_outside != NULL))
@@ -1442,7 +1492,7 @@ static bool literal_can_coerce(ast_t* literal_expr, ast_t* target_type,
       for(ast_t* p = ast_child(ast_childidx(literal_expr, 1)); r && (p != NULL);
         p = ast_sibling(p))
         r = literal_can_coerce(p, target_type, &link, opt, narrow_iftype,
-          check_unify, outer_stop, NULL);
+          check_unify, outer_stop, siblings, NULL);
 
       chain_remove(chain);
       return r;
@@ -1451,31 +1501,36 @@ static bool literal_can_coerce(ast_t* literal_expr, ast_t* target_type,
     case TK_INT:
     case TK_FLOAT:
     {
-      lit_chain_t* head = chain;
-
-      while(head->cardinality != CHAIN_CARD_BASE)
-        head = head->next;
+      lit_chain_t* head = chain_base(chain);
 
       head->formal = NULL;
       int r = uifset(opt, target_type, head->next);
+      bool check_range = check_unify;
 
-      if(r <= UIF_NO_TYPES)
+      if(siblings != NULL)
+      {
+        // Coercion reports an error for a literal that is out of range for a
+        // sibling's type.
+        check_range = check_range || !uifset_gives_type(r);
+
+        for(const lit_fallback_t* fb = siblings->fallback;
+          !uifset_gives_type(r) && (fb != NULL); fb = fb->next)
+        {
+          head->formal = NULL;
+          r = uifset_at(opt, fb->type, siblings->place, head->next);
+        }
+      }
+
+      if(!uifset_gives_type(r))
         return false;
 
       if((ast_id(literal_expr) == TK_FLOAT) && ((r & UIF_INT_MASK) != 0))
         return false;
 
-      if(((r & UIF_CONSTRAINED) == 0) && ((r & (r - 1)) != 0))
+      if(check_range && (ast_id(literal_expr) == TK_INT) &&
+        ((r & UIF_CONSTRAINED) == 0) &&
+        !int_literal_in_range(literal_expr, uif_single_index(r)))
         return false;
-
-      if(check_unify && (ast_id(literal_expr) == TK_INT) &&
-        ((r & UIF_CONSTRAINED) == 0))
-      {
-        int i = uif_single_index(r);
-
-        if((i >= 0) && !int_literal_in_range(literal_expr, i))
-          return false;
-      }
 
       if(out_outside != NULL)
       {
@@ -1510,11 +1565,12 @@ static bool literal_can_coerce(ast_t* literal_expr, ast_t* target_type,
       ast_t* arg_outside = NULL;
 
       if(!literal_can_coerce(recv, target_type, chain, opt, narrow_iftype,
-        check_unify, outer_stop, (out_outside != NULL) ? &recv_outside : NULL))
+        check_unify, outer_stop, siblings,
+        (out_outside != NULL) ? &recv_outside : NULL))
         return false;
 
       if((arg != NULL) && !literal_can_coerce(arg, target_type, chain, opt,
-        narrow_iftype, check_unify, outer_stop,
+        narrow_iftype, check_unify, outer_stop, siblings,
         (out_outside != NULL) ? &arg_outside : NULL))
       {
         ast_free_unattached(recv_outside);
@@ -1542,12 +1598,15 @@ static bool literal_can_coerce(ast_t* literal_expr, ast_t* target_type,
     case TK_CHAIN:
     case TK_DOT:
     {
-      bool check_op = check_unify && (ast_id(lit_type) == TK_OPERATORLITERAL);
+      // The numeric types that a literal can get from the siblings don't all
+      // have the same operators.
+      bool check_op = (check_unify || (siblings != NULL)) &&
+        (ast_id(lit_type) == TK_OPERATORLITERAL);
       bool need_recv = (out_outside != NULL) || check_op;
       ast_t* recv_outside = NULL;
 
       if(!literal_can_coerce(ast_child(literal_expr), target_type, chain, opt,
-        narrow_iftype, check_unify, outer_stop,
+        narrow_iftype, check_unify, outer_stop, siblings,
         need_recv ? &recv_outside : NULL))
         return false;
 
@@ -1588,7 +1647,7 @@ static bool literal_can_coerce(ast_t* literal_expr, ast_t* target_type,
       bool need_inner = (out_outside != NULL) || check_unify;
 
       if(!literal_can_coerce(inner, target_type, chain, opt, narrow_iftype,
-        check_unify, outer_stop, need_inner ? &inner_outside : NULL))
+        check_unify, outer_stop, siblings, need_inner ? &inner_outside : NULL))
         return false;
 
       if(need_inner)
@@ -1621,14 +1680,15 @@ static bool literal_can_coerce(ast_t* literal_expr, ast_t* target_type,
 
 static bool literal_fits_type_impl(ast_t* literal_expr, ast_t* target_type,
   pass_opt_t* opt, bool narrow_iftype, bool check_unify, ast_t* outer_target,
-  ast_t* outer_stop)
+  ast_t* outer_stop, const lit_siblings_t* siblings)
 {
   pony_assert(!check_unify || (outer_stop == NULL));
   lit_chain_t chain;
   chain_init_head(&chain);
 
-  bool needs_outside = (outer_stop != NULL) &&
-    expr_crosses_iftype(literal_expr, outer_stop);
+  // A type from the siblings might not fit the target type, so check that too.
+  bool needs_outside = (siblings != NULL) || ((outer_stop != NULL) &&
+    expr_crosses_iftype(literal_expr, outer_stop));
   ast_t* outside = NULL;
 
   // check_joined_types reports an error if an operator has methods that don't
@@ -1636,7 +1696,8 @@ static bool literal_fits_type_impl(ast_t* literal_expr, ast_t* target_type,
   errors_t* errors = opt->check.errors;
   opt->check.errors = errors_alloc();
   bool r = literal_can_coerce(literal_expr, target_type, &chain, opt,
-    narrow_iftype, check_unify, outer_stop, needs_outside ? &outside : NULL);
+    narrow_iftype, check_unify, outer_stop, siblings,
+    needs_outside ? &outside : NULL);
 
   if(r && needs_outside)
   {
@@ -1650,13 +1711,16 @@ static bool literal_fits_type_impl(ast_t* literal_expr, ast_t* target_type,
 }
 
 bool literal_fits_type_leaving(ast_t* literal_expr, ast_t* target_type,
-  ast_t* outer_stop, pass_opt_t* opt)
+  ast_t* outer_stop, const lit_siblings_t* siblings, pass_opt_t* opt)
 {
   ast_t* narrowed = (outer_stop != NULL) ?
     narrow_branch_target(target_type, literal_expr, outer_stop, true) :
     target_type;
-  bool r = literal_fits_type_impl(literal_expr, narrowed, opt, true, false,
-    target_type, outer_stop);
+  bool whole = (siblings != NULL) && siblings->whole;
+  bool r = (!whole && literal_fits_type_impl(literal_expr, narrowed, opt, true,
+      false, target_type, outer_stop, NULL)) ||
+    ((siblings != NULL) && literal_fits_type_impl(literal_expr, narrowed, opt,
+      true, false, target_type, outer_stop, siblings));
 
   if(narrowed != target_type)
     ast_free_unattached(narrowed);
@@ -1671,7 +1735,8 @@ static bool literal_fits_siblings(ast_t* ast, pass_opt_t* opt, bool check_unify)
 
   // Sibling types are branch value types, not an outer expected type.
   return (siblings != NULL) &&
-    literal_fits_type_impl(ast, siblings, opt, false, check_unify, NULL, NULL);
+    literal_fits_type_impl(ast, siblings, opt, false, check_unify, NULL, NULL,
+      NULL);
 }
 
 bool literal_can_unify_siblings(ast_t* ast, pass_opt_t* opt)

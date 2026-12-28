@@ -25,7 +25,23 @@
 
 
 class TypeArgInferenceTest : public PassTest
-{};
+{
+protected:
+  // Checks that `src` compiles, or gives the one error `error` if that isn't
+  // NULL.
+  void check_default_row(const std::string& src, const char* error)
+  {
+    TearDown();
+    SetUp();
+
+    if(error == NULL)
+    {
+      TEST_COMPILE(src.c_str());
+    } else {
+      TEST_ERRORS_1(src.c_str(), error);
+    }
+  }
+};
 
 
 // --- Simple inference from a single argument ---
@@ -8026,4 +8042,1620 @@ TEST_F(TypeArgInferenceTest, ViewpointThatDoesntFitTheConstraint)
   SetUp();
   TEST_COMPILE((prelude + "fun f[T: C #any](b: Cell[T] box, t: C tag): C tag =>"
     " Pick(b.x).pick(t)").c_str());
+}
+
+
+// A call `f(a, args)` whose result is assigned to a `result`, so it only
+// compiles if the type argument for X is a subtype of that. `a` is the
+// constraint of A, `x` is the constraint and the default of X, and `params` are
+// the parameters after the one for `a`. `error` is NULL if it compiles. Some
+// rows expect an error because the default can't stay. If it stayed by mistake,
+// there would be another error than the one in the row. Others expect an error
+// because the default stays, and `result` needs a different type.
+struct default_row_t
+{
+  const char* a;
+  const char* x;
+  const char* params;
+  const char* args;
+  const char* result;
+  const char* error;
+};
+
+static std::string default_row_src(const default_row_t& row)
+{
+  return std::string("class C\n"
+    "  new create() => None\n"
+    "class D\n"
+    "  new create(c: C) => None\n"
+    "class W\n"
+    "  new create() => None\n"
+    "  fun dispose() => None\n"
+    "primitive P\n"
+    "  fun f[A: ") + row.a + ", X: " + row.x + "](d: A, " + row.params +
+    "): X^ => consume x\n"
+    "  fun test[A: " + row.a + "](a: A, cv: C val, cr: C, c: Bool) ? =>\n"
+    "    let r: " + row.result + " = f(a, " + row.args + ")\n"
+    "    error\n";
+}
+
+static const char* const not_in_constraint =
+  "type argument is outside its constraint";
+static const char* const wrong_result =
+  "right side must be a subtype of left side";
+
+TEST_F(TypeArgInferenceTest, DefaultKept_EachIftypeBranchFitsIt)
+{
+  const char* us = "(U8 | String)";
+  const char* xa = "Any val = A";
+
+  const default_row_t rows[] =
+  {
+    {us, xa, "x: X", "iftype A <: U8 then U8(1) else a end", "A", NULL},
+    {us, xa, "x: X", "(iftype A <: U8 then U8(1) else a end)", "A", NULL},
+    {us, xa, "x: X",
+      "iftype A <: U8 then U8(1) elseif A <: String then \"s\" else a end",
+      "A", NULL},
+    {us, xa, "x: X",
+      "iftype A <: U8 then iftype A <: U8 then U8(1) else a end else a end",
+      "A", NULL},
+
+    // The iftype's condition also holds in another control structure in its
+    // then branch.
+    {us, xa, "x: X", "iftype A <: U8 then if c then U8(1) else a end "
+      "else a end", "A", NULL},
+    {us, xa, "x: X", "iftype A <: U8 then match c | true => U8(1) else a end "
+      "else a end", "A", NULL},
+    {us, xa, "x: X", "iftype A <: U8 then "
+      "while c do if c then break U8(1) end; a else a end else a end", "A",
+      NULL},
+
+    // One branch needs the condition of the inner iftype, or the inner else
+    // branch needs the condition of the outer one.
+    {"(U8 | U16 | String)", xa, "x: X",
+      "iftype A <: (U8 | U16) then iftype A <: U8 then U8(1) else a end "
+      "else a end", "A", NULL},
+    {"(U8 | U16 | String)", xa, "x: X",
+      "iftype A <: U8 then iftype A <: U16 then U16(0) else U8(1) end "
+      "else a end", "A", NULL},
+
+    {us, xa, "x: X", "iftype A <: U8 then U8(1) else error end", "A", NULL},
+    {us, xa, "y: X, x: X", "a, iftype A <: U8 then U8(1) else a end", "A",
+      NULL},
+    {us, xa, "y: U8, x: X", "1 where x = iftype A <: U8 then U8(1) else a end",
+      "A", NULL},
+
+    // The else branch has no narrowing.
+    {us, xa, "x: X", "iftype A <: U8 then a else U8(1) end", "A", wrong_result},
+    {us, xa, "x: X", "iftype A <: U8 then a else U8(1) end", "(A | U8)",
+      NULL},
+
+    // The condition of an iftype inside another control structure doesn't
+    // narrow the parameter's type, so the U8(1) has to fit A itself.
+    {us, xa, "x: X",
+      "if c then iftype A <: U8 then U8(1) else a end else a end", "A",
+      wrong_result},
+    {us, xa, "x: X",
+      "if c then iftype A <: U8 then U8(1) else a end else a end", "(A | U8)",
+      NULL},
+
+    // An iso^ fits a val default, but its alias doesn't, so the inferred type
+    // is used.
+    {us, "Any #any = C val", "x: X",
+      "iftype A <: U8 then recover iso C end else recover iso C end end",
+      "C iso", NULL}
+  };
+
+  for(const auto& row : rows)
+  {
+    std::string src = default_row_src(row);
+    SCOPED_TRACE(src);
+    DO(check_default_row(src, row.error));
+  }
+}
+
+TEST_F(TypeArgInferenceTest, DefaultKept_ConstructorCallIsRecovered)
+{
+  const char* us = "(U8 | String)";
+  const char* uc = "(U8 | C val)";
+
+  const default_row_t rows[] =
+  {
+    // A C ref isn't a valid type argument.
+    {us, "Any val = C val", "x: X", "C", "C val", NULL},
+    {us, "C #send = C val", "x: X", "C", "C val", NULL},
+    {us, "Any #share = C val", "x: X", "C", "C val", NULL},
+    {us, "Any val = C val", "x: X", "(C)", "C val", NULL},
+    {us, "Any val = C val", "y: X, x: X", "C, C", "C val", NULL},
+    {uc, "Any val = C val", "x: X", "iftype A <: C val then C else cv end",
+      "C val", NULL},
+
+    // An array literal or a lambda has no type yet, but no other type argument
+    // is valid.
+    {us, "Any val = C val", "x: X, y: Array[X]", "C, [cv]", "C val", NULL},
+    {us, "Any val = C val", "x: X, y: {(X): X}", "C, {(x) => x}", "C val",
+      NULL},
+    {us, "Any val = C val", "x: X, y: (X, Array[U8])", "C, (cv, [1])",
+      "C val", NULL},
+
+    // The call also recovers a C in a branch of any other control structure.
+    {us, "Any val = C val", "x: X", "if c then C else C end", "C val", NULL},
+    {us, "Any val = C val", "x: X", "if c then C else cv end", "C val", NULL},
+    {us, "Any val = C val", "x: X", "if c then C else error end", "C val",
+      NULL},
+    {us, "Any val = C val", "x: X",
+      "if c then match c | true => C | false => cv end else C end", "C val",
+      NULL},
+    {us, "Any val = C val", "x: X",
+      "while c do if c then break C end; cv else C end", "C val", NULL},
+    {us, "Any val = C val", "x: X", "try C else cv end", "C val", NULL},
+    {us, "Any val = C val", "x: X",
+      "repeat if c then break C end; cv until c end", "C val", NULL},
+    {us, "Any val = C val", "x: X", "ifdef linux then C else C end", "C val",
+      NULL},
+    {us, "Any val = C val", "x: X", "with w = W do C end", "C val", NULL},
+    {us, "Any val = C val", "x: X", "(let n: U8 = 1; if c then C else cv end)",
+      "C val", NULL},
+    {us, "Any val = Any val", "x: X", "if c then C else \"s\" end", "Any val",
+      NULL},
+    {us, "Any val = C val", "x: X", "if c then C else cr end", "C val",
+      not_in_constraint},
+    {us, "Any val = C val", "x: X", "if c then C else None end", "C val",
+      not_in_constraint},
+
+    // With a literal in another branch.
+    {"(U8 | U16 | C val)", "Any val = Any val", "x: X",
+      "iftype A <: U8 then 1 elseif A <: U16 then U8(0) else C end", "Any val",
+      NULL},
+
+    // A C ref is a valid type argument here, so X is C ref, not the default.
+    {us, "Any #any = C val", "x: X", "if c then C else C end", "C ref", NULL},
+    {us, "Any #any = C val", "x: X", "C", "C ref", NULL},
+    {us, "C #read = C val", "x: X", "C", "C ref", NULL},
+    {"(U8 | U16 | C val)", "Any #any = Any val", "x: X",
+      "iftype A <: U8 then 1 elseif A <: U16 then U8(0) else C end",
+      "(U8 | C ref)", NULL},
+
+    // The call doesn't recover these.
+    {us, "Any val = C val", "x: X", "cr", "C val", not_in_constraint},
+    {us, "Any val = D val", "x: X", "D(cr)", "D val", not_in_constraint},
+    {us, "Any val = (C val, C val)", "x: X", "(C, C)", "(C val, C val)",
+      not_in_constraint},
+    {us, "Any val = (C val | U8)", "x: X", "C", "(C val | U8)",
+      not_in_constraint}
+  };
+
+  for(const auto& row : rows)
+  {
+    std::string src = default_row_src(row);
+    SCOPED_TRACE(src);
+    DO(check_default_row(src, row.error));
+  }
+}
+
+// Inside the if, the iftype's condition doesn't narrow the type that G[A] has
+// to fit, and its type counts as it is outside of the iftype. There it isn't a
+// Src[C val], so the call can't use the default for X.
+TEST_F(TypeArgInferenceTest, DefaultDropped_IftypeInOtherControlStructure)
+{
+  const char* src =
+    "class C\n"
+    "  new create() => None\n"
+    "interface val Src[X: Any #share]\n"
+    "  fun n(): X\n"
+    "class val G[T: Any #share]\n"
+    "  new val create() => None\n"
+    "  fun n(): T => n()\n"
+    "class val D\n"
+    "  new val create() => None\n"
+    "  fun n(): C val => n()\n"
+    "primitive P\n"
+    "  fun f[X: Any #share = C val](x: X, y: Src[X]): Array[X] => Array[X]\n"
+    "  fun t[A: (C val | C tag)](c: Bool) =>\n"
+    "    let r: Array[C tag] =\n"
+    "      f(C, if c then iftype A <: C val then G[A] else D end else D end)\n";
+  DO(check_default_row(src, NULL));
+}
+
+// The condition of an iftype inside another kind of control structure doesn't
+// narrow the parameter's type, so a G[U8] there doesn't fit the default. If the
+// default doesn't stay, X is outside its constraint.
+TEST_F(TypeArgInferenceTest, DefaultKept_IftypeInOtherControlStructure)
+{
+  struct { const char* value; const char* error; } const rows[] =
+  {
+    {"if c then iftype A <: U8 then G[A] else G[A] end else G[A] end", NULL},
+    {"match c | true => iftype A <: U8 then G[A] else G[A] end "
+      "else G[A] end", NULL},
+    {"while c do iftype A <: U8 then G[A] else G[A] end else G[A] end", NULL},
+    {"iftype A <: (U8 | U16) then if c then iftype A <: U8 then G[A] "
+      "else G[A] end else G[A] end else G[A] end", NULL},
+
+    {"if c then iftype A <: U8 then G[U8] else G[A] end else G[A] end",
+      not_in_constraint},
+    {"iftype A <: (U8 | U16) then if c then iftype A <: U8 then G[U8] "
+      "else G[A] end else G[A] end else G[A] end", not_in_constraint},
+
+    // The outer condition is enough here.
+    {"iftype A <: U8 then if c then iftype A <: U8 then G[U8] else G[A] end "
+      "else G[A] end else G[A] end", NULL}
+  };
+
+  for(const auto& row : rows)
+  {
+    std::string src = std::string("class G[T: Any val]\n"
+      "  new create() => None\n"
+      "primitive P\n"
+      "  fun f[A: (U8 | U16 | String), X: Any val = G[A] val](a: A, x: X,\n"
+      "    y: X): X\n"
+      "  =>\n"
+      "    x\n"
+      "  fun t[A: (U8 | U16 | String)](a: A, c: Bool) ? =>\n"
+      "    let r: G[A] val = f(a, ") + row.value +
+      ", iftype A <: U8 then G[U8] else G[A] end)\n"
+      "    error\n";
+    SCOPED_TRACE(src);
+    DO(check_default_row(src, row.error));
+  }
+}
+
+// A G[A] is a HasN only where A is known to be a U8. Inside the if, that G[A]
+// has to fit the parameter outside the iftype. A break that leaves the iftype
+// gives its value to the loop, so there it's checked as in the branch.
+TEST_F(TypeArgInferenceTest, DefaultKept_FitsOnlyWithTheIftypeCondition)
+{
+  struct { const char* value; const char* error; } const rows[] =
+  {
+    {"iftype A <: U8 then G[A] else D end", NULL},
+    {"if c then iftype A <: U8 then G[A] else D end else D end",
+      not_in_constraint},
+    {"while c do iftype A <: U8 then break G[A] end; D else D end", NULL},
+    {"while c do iftype A <: U8 then if c then break G[A] end end; D "
+      "else D end", NULL}
+  };
+
+  for(const auto& row : rows)
+  {
+    std::string src = std::string("interface val HasN\n"
+      "  fun n(): U8\n"
+      "class G[T: Any val]\n"
+      "  new create() => None\n"
+      "  fun n(): T => n()\n"
+      "class D\n"
+      "  new create() => None\n"
+      "  fun n(): U8 => 1\n"
+      "primitive P\n"
+      "  fun f[X: Any val = HasN](x: X) => None\n"
+      "  fun t[A: (U8 | String)](c: Bool) =>\n"
+      "    f(") + row.value + ")\n";
+    SCOPED_TRACE(src);
+    DO(check_default_row(src, row.error));
+  }
+}
+
+// The [ct] needs X to be C tag, but it has no type yet when the type arguments
+// are picked. The G[A] fits with C tag, so the default doesn't stay.
+TEST_F(TypeArgInferenceTest, DefaultDropped_BreakFitsWithTheIftypeCondition)
+{
+  TEST_COMPILE("class C\n"
+    "  new create() => None\n"
+    "interface val Fn[X: Any #share]\n"
+    "  fun apply(x: X): None\n"
+    "interface val Src[X: Any #share]\n"
+    "  fun n(): Fn[X]\n"
+    "class val G[T: Any val]\n"
+    "  new val create() => None\n"
+    "  fun n(): T => n()\n"
+    "class val D\n"
+    "  new val create() => None\n"
+    "  fun n(): Fn[C tag] => n()\n"
+    "primitive P\n"
+    "  fun f[X: Any #share = C val](x: X, y: Src[X], z: Array[X]) => None\n"
+    "  fun t[A: (Fn[C tag] | Fn[C val])](c: Bool, ct: C tag) =>\n"
+    "    f(C, while c do iftype A <: Fn[C tag] then break G[A] end; D\n"
+    "      else D end, [ct])\n");
+}
+
+// The 1 has no type yet when we check the default, because it can't take the
+// type of the other branch. The call still recovers the C in that branch. With
+// #share, C tag is a valid type argument without the default, but the 1 doesn't
+// fit that.
+TEST_F(TypeArgInferenceTest, DefaultKept_ConstructorCallNextToUntypedLiteral)
+{
+  struct { const char* constraint; const char* value; const char* error; }
+  const rows[] =
+  {
+    {"Any val", "C", NULL},
+    {"Any #share", "C", NULL},
+    {"Any val", "cr", "type argument is outside its constraint"},
+    {"Any #share", "cr",
+      "could not infer literal type, no valid types found"}
+  };
+
+  for(const auto& row : rows)
+  {
+    std::string src = std::string("interface val AddsU8\n"
+      "  fun add(y: U8): U8\n"
+      "class C is AddsU8\n"
+      "  new create() => None\n"
+      "  fun add(y: U8): U8 => y\n"
+      "primitive P\n"
+      "  fun g[A: (U8 | U16 | C val), X: ") + row.constraint +
+      " = AddsU8](d: A,\n"
+      "    y: X, x: X): X^\n"
+      "  =>\n"
+      "    consume x\n"
+      "  fun f[A: (U8 | U16 | C val)](a: A, cr: C ref) ? =>\n"
+      "    let r: AddsU8 = g(a, C, iftype A <: U8 then 1 else " + row.value +
+      " end)\n"
+      "    error\n";
+    SCOPED_TRACE(src);
+    DO(check_default_row(src, row.error));
+  }
+}
+
+// Because of the literal, the default for X doesn't stay, although the call
+// recovers the C next to it. X can be Sub, and that accepts both arguments. In
+// the second row, it isn't known yet whether Sub is valid for X, because its
+// constraint names Y.
+TEST_F(TypeArgInferenceTest, DefaultDropped_LiteralNextToConstructorCall)
+{
+  const char* const typeparams[] =
+  {
+    "X: Any val = Sup",
+    "X: (Y | Sup) = Sup, Y: Any val = Sub"
+  };
+
+  for(const char* params : typeparams)
+  {
+    std::string src = std::string("interface val Sub\n"
+      "  fun add(y: U8): U8\n"
+      "  fun mul(y: U8): U8\n"
+      "interface val Sup\n"
+      "  fun add(y: U8): U8\n"
+      "class C is Sub\n"
+      "  new create() => None\n"
+      "  fun add(y: U8): U8 => y\n"
+      "  fun mul(y: U8): U8 => y\n"
+      "primitive P\n"
+      "  fun f[") + params + "](x: X, y: X): Array[X] =>\n"
+      "    Array[X]\n"
+      "  fun t[A: (U8 | U16 | C val)](i: Sub): Array[Sub] =>\n"
+      "    f(i, iftype A <: U8 then 1 else C end)\n";
+    SCOPED_TRACE(src);
+    DO(check_default_row(src, NULL));
+  }
+}
+
+TEST_F(TypeArgInferenceTest, DefaultKept_LiteralTakesTypeOfOtherBranch)
+{
+  const char* us = "(U8 | String)";
+  const char* uus = "(U8 | U16 | String)";
+  const char* pair = "Any val = (A, Any val)";
+
+  const default_row_t rows[] =
+  {
+    // Each branch fits the default, also the ones of the inner iftype. The 300
+    // fits the type of the inner iftype's other branch.
+    {us, pair, "x: X", "iftype A <: U8 then iftype A <: U8 then (1, 2) else "
+      "(a, U16(0)) end else (a, U8(0)) end", "(A, Any val)", NULL},
+    {us, pair, "x: X", "iftype A <: U8 then iftype A <: U8 then (1, 300) else "
+      "(a, U16(0)) end else (a, U8(0)) end", "(A, Any val)", NULL},
+    {us, pair, "x: X", "iftype A <: U8 then iftype A <: U8 then (1, 2) else "
+      "(a, \"q\") end else (a, U8(0)) end", "(A, Any val)", NULL},
+
+    // The 2 takes its type from the same place in another branch's tuple.
+    // Without the default, X would be (A, String) here, and the literals don't
+    // fit that. So these rows compile only if the default stays.
+    {us, pair, "y: X, x: X",
+      "(a, \"hi\"), iftype A <: U8 then (1, 2) else (a, U8(0)) end",
+      "(A, Any val)", NULL},
+    {us, pair, "y: X, x: X",
+      "(a, \"hi\"), iftype A <: U8 then (1, 2 + 3) else (a, U8(0)) end",
+      "(A, Any val)", NULL},
+    {us, pair, "y: X, x: X",
+      "(a, \"hi\"), iftype A <: U8 then (1, recover val 2 + 3 end) "
+      "else (a, U8(0)) end", "(A, Any val)", NULL},
+    {us, pair, "y: X, x: X",
+      "(a, \"hi\"), iftype A <: U8 then (1, if c then 2 else 3 end) "
+      "else (a, U8(0)) end", "(A, Any val)", NULL},
+    {us, pair, "y: X, x: X",
+      "(a, \"hi\"), iftype A <: U8 then (1, iftype A <: U8 then 2 else \"q\" "
+      "end) else (a, U8(0)) end", "(A, Any val)", NULL},
+
+    // The type from the other branch has to fit in its own branch.
+    {uus, "Any val = (A | U16)", "x: X",
+      "iftype A <: U8 then 1 elseif A <: U8 then U8(0) else error end",
+      "(A | U16)", NULL},
+
+    // The whole tuple has to fit, not only each element.
+    {uus, "Any val = (U8 | U16 | (A, U8))", "x: X",
+      "iftype A <: U8 then (U8(0), U8(0)) else (1, 2) end",
+      "(U8 | U16 | (A, U8))", wrong_result},
+
+    // The parameter type can be a tuple with X in it. The type comes from the
+    // same place in the tuple of the other branch.
+    {us, "Any val = Any val", "y: (A, X), x: X",
+      "iftype A <: U8 then (1, 2) else (a, U8(0)) end, a", "Any val", NULL},
+    {us, "Any val = Any val", "y: (A, X), x: X",
+      "iftype A <: U8 then (1, iftype A <: U8 then 2 else \"q\" end) "
+      "else (a, U8(0)) end, a", "Any val", NULL},
+    {us, "Any val = Any val", "y: (String, (A, X)), x: X",
+      "iftype A <: U8 then (\"\", (1, 2)) else (\"\", (a, U8(0))) end, a",
+      "Any val", NULL},
+
+    // With the default, the literal gets U8. The 256 isn't in the range of
+    // that, so the default doesn't stay there. The 255 is, and the default
+    // stays with or without the type of the other branch.
+    {"(U8 | U16)", "Any val = Any val", "x: X",
+      "iftype A <: U16 then 255 elseif A <: U8 then U8(0) else error end",
+      "Any val", NULL},
+    {"(U8 | U16)", "Any val = Any val", "x: X",
+      "iftype A <: U16 then 255 elseif A <: U8 then U8(0) else error end",
+      "U8", wrong_result},
+    {"(U8 | U16)", "Any val = Any val", "y: X, x: X",
+      "a, iftype A <: U16 then 256 elseif A <: U8 then U8(0) else error end",
+      "A", NULL},
+
+    // With the default, the literals get F64, which has no op_and.
+    {"(U64 | F64)", "Any val = Any val", "y: X, x: X",
+      "a, iftype A <: U64 then 1 and 2 elseif A <: F64 then F64(0) "
+      "else error end", "A", NULL},
+    {"(U64 | F64)", "Any val = (A, Any val)", "y: X, x: X",
+      "(a, a), iftype A <: U64 then (1, 1 and 2) elseif A <: F64 then "
+      "(a, F64(0)) else error end", "(A, A)", NULL}
+  };
+
+  for(const auto& row : rows)
+  {
+    std::string src = default_row_src(row);
+    SCOPED_TRACE(src);
+    DO(check_default_row(src, row.error));
+  }
+}
+
+// Each kind of call that infers type arguments can recover a constructor call
+// for the default. The exceptions are in DefaultDropped_ReceiverHasMembers and
+// DefaultDropped_PartialApplicationIsStricter.
+TEST_F(TypeArgInferenceTest, DefaultKept_ConstructorCallInEachKindOfCall)
+{
+  const char* const bodies[] =
+  {
+    "let r: Holder[C val] = Holder(C)",
+    "let r: Holder[C val] = Holder.create(C)",
+    "let r: Act[C val] = Act(C)",
+    "let r: C val = f(C)",
+    "let r: C val = f.apply(C)",
+    "let r: C val = f(where x = C)",
+    "let r: F = f.>apply(C)",
+    "act.b(C)",
+    "let r: Pair[C val] = Pair.make(C, C)",
+
+    // `y` could be a value of the constructor's own type parameter, but the
+    // call doesn't give it one.
+    "let r: Opt[C val] = Opt.make(C)"
+  };
+
+  for(const char* body : bodies)
+  {
+    std::string src = std::string("class C\n"
+      "  new create() => None\n"
+      "class Holder[X: Any val = C val]\n"
+      "  new create(x: X) => None\n"
+      "actor Act[X: Any val = C val]\n"
+      "  new create(x: X) => None\n"
+      "  be b[Y: Any val = C val](y: Y) => None\n"
+      "primitive F\n"
+      "  fun apply[X: Any val = C val](x: X): X => x\n"
+      "class Pair[X: Any val = C val]\n"
+      "  new make[Y: Any val = C val](x: X, y: Y) => None\n"
+      "class Opt[X: Any val = C val]\n"
+      "  new make[Y: Any val = String](x: X, y: (X | Y | None) = None) =>\n"
+      "    None\n"
+      "primitive P\n"
+      "  fun test(f: F, act: Act[C val]) =>\n"
+      "    ") + body + "\n";
+    SCOPED_TRACE(src);
+    DO(check_default_row(src, NULL));
+  }
+}
+
+// Every argument fits the default for X without a recovery, and a later default
+// names it. The argument for `z` or `y` is valid in the call, but the check of
+// the later default rejects it. That's no reason to use the type of the
+// arguments for X.
+// These calls compile without the loose rule for defaults too.
+TEST_F(TypeArgInferenceTest, DefaultKept_LaterDefaultNamesTypeParam)
+{
+  const char* types =
+    "class C\n"
+    "  new create() => None\n"
+    "class K[X: Any val = Any val, Z: Any val = X]\n"
+    "  new create[W: Any val](x: X, z: box->Z, q: (Z | W | None), w: W)\n"
+    "  =>\n"
+    "    None\n"
+    "class D[T: Any val]\n"
+    "  new create() => None\n"
+    "class E\n"
+    "  fun m[A: Any val, X: Any val = (A | None), Y: Any val = D[X] val]\n"
+    "    (a: A, x: X, y: box->Y) => None\n"
+    "primitive P\n"
+    "  fun f[B: (U8 | String)](e: E, b: B, cv: C val) =>\n"
+    "    ";
+
+  const char* bodies[] =
+  {
+    "K(U8(1), C, None, U8(2))",
+    "let k: K[Any val, Any val] = K(cv, C, None, U8(2))",
+    "iftype B <: U8 then e~m(b, None, D[(B | None)]) end"
+  };
+
+  for(const char* body : bodies)
+  {
+    std::string src = std::string(types) + body + "\n    None\n";
+    SCOPED_TRACE(src);
+    DO(check_default_row(src, NULL));
+  }
+}
+
+// Every argument fits the default for X as it is. The default for Y stays only
+// because the call recovers `C`, and Z depends on both. So Y is the one that
+// gets the inferred type if `z` doesn't fit.
+TEST_F(TypeArgInferenceTest, DefaultKept_OnlyRecoveredDefaultIsRejected)
+{
+  const char* src =
+    "class C\n"
+    "  new create() => None\n"
+    "class D[T: Any #share]\n"
+    "  new create() => None\n"
+    "primitive P\n"
+    "  fun k[X: Any val = Any val, Y: Any #share = C val,\n"
+    "    Z: Any #any = D[(X, Y)] val](x: X, y: Y, z: box->Z): (X, Y)\n"
+    "  =>\n"
+    "    (x, y)\n"
+    "  fun f(d1: D[(Any val, C tag)] val, d2: D[(Any val, C val)] val) =>\n"
+    "    let r: (Any val, C tag) = k(U8(1), C, d1)\n"
+    "    let s: (Any val, C val) = k(U8(1), C, d2)\n"
+    "    None\n";
+  TEST_COMPILE(src);
+}
+
+// The type of the parameter is an alias for a tuple with X in it.
+TEST_F(TypeArgInferenceTest, DefaultKept_LiteralInParameterWithAliasType)
+{
+  const char* const calls[][2] =
+  {
+    {"Pair[A, X]", "iftype A <: U8 then (1, 2) else (a, U8(0)) end"},
+    {"(String, Pair[A, X])",
+      "iftype A <: U8 then (\"\", (1, 2)) else (\"\", (a, U8(0))) end"}
+  };
+
+  for(const auto& call : calls)
+  {
+    std::string src = std::string(
+      "type Pair[A: Any val, X: Any val] is (A, X)\n"
+      "primitive P\n"
+      "  fun f[A: (U8 | String), X: Any val = Any val](a: A, y: ") + call[0] +
+      ", x: X) =>\n"
+      "    None\n"
+      "  fun g[A: (U8 | String)](a: A) =>\n"
+      "    f(a, " + call[1] + ", a)\n";
+    SCOPED_TRACE(src);
+    DO(check_default_row(src, NULL));
+  }
+}
+
+// The type of `w` names X and the constructor's Z. An argument that gives Z's
+// type is checked before X gets its type argument, so the default can stay.
+TEST_F(TypeArgInferenceTest, DefaultKept_ConstructorTypeParamIsKnown)
+{
+  const char* src =
+    "class C[T: Any #any]\n"
+    "  new create() => None\n"
+    "class Q[A: (U8 | String), X: Any val = (A | None)]\n"
+    "  new create[Z: Any val](a: A, x: X, w: (C[Z], X)) => None\n"
+    "primitive P\n"
+    "  fun f[A: (U8 | String)](a: A, c: C[String]) =>\n"
+    "    let q: Q[A, (A | None)] =\n"
+    "      Q(a, iftype A <: U8 then U8(1) else a end, (c, a))\n";
+  TEST_COMPILE(src);
+}
+
+// `C` gives C ref for X and `cv` gives C val. That's an error, even though both
+// fit the default.
+TEST_F(TypeArgInferenceTest, ConstructorCallConflictsWithDefault)
+{
+  const char* const calls[] = {"f(C, cv)", "f(cv, C)"};
+
+  for(const char* call : calls)
+  {
+    std::string src = std::string("class C\n"
+      "  new create() => None\n"
+      "primitive P\n"
+      "  fun f[X: Any val = C val](x: X, y: X) => None\n"
+      "  fun g(cv: C val) => ") + call + "\n";
+    SCOPED_TRACE(src);
+    DO(check_default_row(src,
+      "the arguments give conflicting types for type parameter 'X'"));
+  }
+}
+
+// An argument fits the default only once the call recovers it, or only branch
+// by branch. Another argument has an array literal or a lambda in it, so
+// nothing can check that one against the default before X has a type argument.
+// So X gets the type that the first argument gives, C tag or (A | U8), because
+// that's a valid type argument.
+TEST_F(TypeArgInferenceTest, DefaultDropped_ArgWithoutTypeCannotBeChecked)
+{
+  const char* us = "(U8 | String)";
+  const char* xc = "Any #share = C val";
+  const char* xa = "Any val = A";
+  const char* ct = "recover tag C end";
+  const char* branches = "iftype A <: U8 then U8(1) else a end, ";
+
+  const struct
+  {
+    const char* x;
+    const char* params;
+    std::string args;
+    const char* result;
+  } rows[] =
+  {
+    {xc, "x: X, y: Array[X]", std::string("C, [") + ct + "]", "C tag"},
+    {xc, "x: X, y: {(X): X}", "C, {(x): C tag => x}", "C tag"},
+    {xc, "x: X, y: (X, Array[U8])", std::string("C, (") + ct + ", [1])",
+      "C tag"},
+    {xc, "x: X, y: ((X, Array[U8]) | None)",
+      std::string("C, (") + ct + ", [U8(1)])", "C tag"},
+    {xc, "x: X, y: (X, {(U8): U8})", std::string("C, (") + ct +
+      ", {(z) => z})", "C tag"},
+    {xc, "x: X, y: (X | Array[U8])",
+      std::string("C, if c then ") + ct + " else [1] end", "C tag"},
+    {xa, "x: X, y: Array[X]", std::string(branches) + "[U8(1)]", "(A | U8)"},
+    {xa, "x: X, y: ((X, Array[U8]) | None)",
+      std::string(branches) + "(U8(7), [1])", "(A | U8)"}
+  };
+
+  for(const auto& row : rows)
+  {
+    std::string src = default_row_src(
+      {us, row.x, row.params, row.args.c_str(), row.result, NULL});
+    SCOPED_TRACE(src);
+    DO(check_default_row(src, NULL));
+  }
+
+  // The first two calls also accept the default as a written type argument, but
+  // then the result has another type. In the third one, the array literal
+  // doesn't fit the default for X, and Y gets another type argument too.
+  const char* const results[] =
+  {
+    "let r: Array[C tag] = list(C, [cv])",
+    "let r: Array[(A | U8)] =\n"
+    "      branch(a, iftype A <: U8 then U8(1) else a end, [a])",
+    "let r: Array[C tag] = mix(C, [recover tag C end], cv)"
+  };
+
+  for(const char* body : results)
+  {
+    std::string src = std::string("class C\n"
+      "  new create() => None\n"
+      "primitive P\n"
+      "  fun list[X: Any #share = C val](x: X, y: Array[X]): Array[X] => y\n"
+      "  fun branch[A: (U8 | String), X: Any val = A](a: A, x: X,\n"
+      "    y: Array[X]): Array[X]\n"
+      "  =>\n"
+      "    y\n"
+      "  fun mix[X: Any #share = C val, Y: Any #share = X](x: X,\n"
+      "    y: Array[X], z: Y): Array[X]\n"
+      "  =>\n"
+      "    y\n"
+      "  fun f[A: (U8 | String)](a: A, cv: C val) =>\n"
+      "    ") + body + "\n"
+      "    None\n";
+    SCOPED_TRACE(src);
+    DO(check_default_row(src, NULL));
+  }
+
+  // The array literal is for a Y, and Y's default is X.
+  const char* later_default =
+    "class C\n"
+    "  new create() => None\n"
+    "primitive P\n"
+    "  fun f[X: Any #share = C val, Y: Any #share = X](x: X,\n"
+    "    y: (Y, Array[U8])): X\n"
+    "  =>\n"
+    "    x\n"
+    "  fun g(ct: C tag): C tag => f(C, (ct, [1]))\n";
+  TearDown();
+  SetUp();
+  TEST_COMPILE(later_default);
+}
+
+// Nothing can check the array literal before the type arguments are known. But
+// `gv` doesn't fit C tag, which X would be without the default. So the default
+// stays.
+TEST_F(TypeArgInferenceTest, DefaultKept_TypedArgMisfitsInferredType)
+{
+  const char* src =
+    "class C\n"
+    "  new create() => None\n"
+    "class val G[T: Any #any]\n"
+    "  new val create() => None\n"
+    "primitive P\n"
+    "  fun f[X: Any #share = C val](x: X, y: (G[X] | U8), z: Array[X]) =>\n"
+    "    None\n"
+    "  fun g(cv: C val, gv: G[C val]) =>\n"
+    "    f(C, gv, [cv])\n";
+
+  TEST_COMPILE(src);
+}
+
+// The 1 doesn't get a type from the default for Y, which fits C only once the
+// call recovers it. The default for X fits its argument as it is, so that one
+// stays, whichever of the two is declared first.
+TEST_F(TypeArgInferenceTest, DefaultDropped_LiteralMisfitsLooseDefaultFirst)
+{
+  const char* const rows[][2] =
+  {
+    {"X: Any val = (U16 | String), Y: Any #share = Any val", "(X | Y)"},
+    {"Y: Any #share = Any val, X: Any val = (U16 | String)", "(X | Y)"},
+    {"X: Any val = (U16 | String), Y: Any #share = Any val", "((X | Y), X)"}
+  };
+
+  for(const auto& row : rows)
+  {
+    std::string src = std::string("class C\n"
+      "  new create() => None\n"
+      "primitive P\n"
+      "  fun f[") + row[0] + "](x: X, y: Y, z: " + row[1] +
+      "): Array[X]\n"
+      "  =>\n"
+      "    Array[X]\n"
+      "  fun g(): Array[(U16 | String)] =>\n"
+      "    f(\"s\", C, " + ((row[1][1] == '(') ? "(1, 1)" : "1") + ")\n";
+    SCOPED_TRACE(src);
+    DO(check_default_row(src, NULL));
+  }
+}
+
+// The constraint for X names Y, which has no type argument yet when X gets
+// one. So it isn't known if C ref is valid for X, and X doesn't get its
+// default.
+TEST_F(TypeArgInferenceTest, DefaultDropped_ConstraintNamesLaterTypeParam)
+{
+  const char* const typeparams[] =
+  {
+    "X: Y = C val, Y: Any #read = X",
+    "X: (Y | None) = C val, Y: Any #any = (C ref | C val)"
+  };
+
+  for(const char* tp : typeparams)
+  {
+    std::string src = std::string("class C\n"
+      "  new create() => None\n"
+      "primitive P\n"
+      "  fun f[") + tp + "](x: X): X^ => consume x\n"
+      "  fun g(): C ref => f(C)\n";
+    SCOPED_TRACE(src);
+    DO(check_default_row(src, NULL));
+  }
+}
+
+// The literal in the tuple gets its type from the parameter in any case. The
+// typed part of the tuple has to fit the default too, if another argument fits
+// it only once the call recovers that one, or only branch by branch.
+TEST_F(TypeArgInferenceTest, DefaultDropped_TypedPartOfLiteralTupleMisfits)
+{
+  const char* const bodies[] =
+  {
+    "let r: C tag = P.m1(C, (ct, 1))",
+    "let r: C tag = P.m1(C, (C, 1))",
+    "let r: C tag = P.m2(C, (C, 1, C))",
+    "let r: C tag = P.m4(C, (1, (ct, 1)))",
+    "let r: C tag = P.m1(if c then C else C end, if c then (ct, 1) else None "
+    "end)",
+    "let r: (A | U8) =\n"
+    "      P.m3(a, iftype A <: U8 then U8(1) else a end, (U8(7), 1))",
+
+    // The default stays here.
+    "let r: C val = P.m1(C, (cv, 1))",
+    "let r: A = P.m3(a, iftype A <: U8 then U8(1) else a end, (a, 1))"
+  };
+
+  for(const char* body : bodies)
+  {
+    std::string src = std::string("class C\n"
+      "  new create() => None\n"
+      "primitive P\n"
+      "  fun m1[X: Any #share = C val](x: X, y: ((X, U8) | None)): X => x\n"
+      "  fun m2[X: Any #share = C val](x: X, y: (None | (X, U8, X))): X =>\n"
+      "    x\n"
+      "  fun m3[A: (U8 | String), X: Any val = A](a: A, x: X,\n"
+      "    y: (None | (X, U8))): X\n"
+      "  =>\n"
+      "    x\n"
+      "  fun m4[X: Any #share = C val](x: X,\n"
+      "    y: (U8, ((X, U8) | None))): X\n"
+      "  =>\n"
+      "    x\n"
+      "primitive R\n"
+      "  fun f[A: (U8 | String)](c: Bool, a: A, ct: C tag, cv: C val) =>\n"
+      "    ") + body + "\n"
+      "    None\n";
+    SCOPED_TRACE(src);
+    DO(check_default_row(src, NULL));
+  }
+}
+
+// An argument fits the default for X only once the call recovers it, only
+// branch by branch, or only because a literal takes the type of another branch.
+// The default doesn't stay if that makes another type argument invalid. If a
+// constructor's own type parameter depends on X, nothing can check that yet,
+// and the default doesn't stay because the inferred type argument can be valid.
+TEST_F(TypeArgInferenceTest, DefaultDropped_MakesOtherTypeArgInvalid)
+{
+  const char* const bodies[] =
+  {
+    // The constraint of a later type parameter names X.
+    "let r: (C tag, C tag) = P.con(C, C)",
+    "let r: (C tag, C tag) = P.con(if c then C else C end, ct)",
+    "let r: (C tag, C tag) = P.con_array(C, [as C tag: ct])",
+
+    // The later constraint names X through another constraint, or a default.
+    "let r: (C tag, C tag) = P.con_con(C, C, C)",
+    "let r: (C tag, C tag) = P.con_default(C, C)",
+
+    // The default for Y violates its constraint first.
+    "let r: (C tag, C tag) = P.other_default(C, C)",
+
+    // The default for Y is only valid without the default for X.
+    "let r: (C tag, C tag) = P.unused(C)",
+    "let r: (C tag, C tag) = P.unused_same(C)",
+
+    // The default for W doesn't stay either, although it could.
+    "let r: (Array[C tag], C tag) = P.two(C, C, C)",
+
+    // The 2 takes its type from the other branch.
+    "let r: G[(A, U8)] = L[A].lit((a, U8(0)),\n"
+    "      iftype A <: U8 then (1, 2) else (a, U8(0)) end, G[(A, U8)])",
+
+    // The type parameters of a class, and of both.
+    "K(C, C)",
+    "Q(C, C)",
+    "Q.create[C tag](C, ct)",
+    "Q.default(C)",
+    "let q: Q[C tag] = Q.only_default(C)",
+
+    // The default stays here.
+    "let r: (C val, C val) = P.con(C, cv)"
+  };
+
+  for(const char* body : bodies)
+  {
+    std::string src = std::string("class C\n"
+      "  new create() => None\n"
+      "class val G[T: Any #any]\n"
+      "  new val create() => None\n"
+      "class K[X: Any #share = C val, Y: X]\n"
+      "  new create(x: X, y: Y) => None\n"
+      "class Q[X: Any #share = C val]\n"
+      "  new create[Y: X](x: X, y: Y) => None\n"
+      "  new default[Y: X = C tag](x: X) => None\n"
+      "  new only_default[Y: Any tag = X](x: X) => None\n"
+      "primitive P\n"
+      "  fun con[X: Any #share = C val, Y: X](x: X, y: Y): (X, Y) => (x, y)\n"
+      "  fun con_array[X: Any #share = C val, Y: X](x: X, y: Array[Y]):\n"
+      "    (X, Y)\n"
+      "  =>\n"
+      "    con_array[X, Y](x, y)\n"
+      "  fun con_con[X: Any #share = C val, Y: X, Z: Y](x: X, y: Y, z: Z):\n"
+      "    (X, Z)\n"
+      "  =>\n"
+      "    (x, z)\n"
+      "  fun con_default[X: Any #share = C val, Y: Any #share = X, Z: Y](\n"
+      "    x: X, z: Z): (X, Z)\n"
+      "  =>\n"
+      "    (x, z)\n"
+      "  fun other_default[X: Any #share = C val, Y: (X | None) = Any val](\n"
+      "    x: X, y: Y): (X, Y)\n"
+      "  =>\n"
+      "    (x, y)\n"
+      "  fun unused[X: Any #share = C val, Y: X = C tag](x: X): (X, Y) =>\n"
+      "    unused[X, Y](x)\n"
+      "  fun unused_same[X: Any #share = C val, Y: Any tag = X](x: X): (X, Y)\n"
+      "  =>\n"
+      "    unused_same[X, Y](x)\n"
+      "  fun two[W: Any #share = C val, X: Any #share = C val, Y: X](w: W,\n"
+      "    x: X, y: Y): (Array[W], Y)\n"
+      "  =>\n"
+      "    (Array[W], y)\n"
+      "class L[A: (U8 | String)]\n"
+      "  new create() => None\n"
+      "  fun lit[X: Any val = (A, Any val), Y: G[X]](w: X, x: X, y: Y): Y =>\n"
+      "    y\n"
+      "primitive R\n"
+      "  fun f[A: (U8 | String)](c: Bool, a: A, ct: C tag, cv: C val) =>\n"
+      "    ") + body + "\n"
+      "    None\n";
+    SCOPED_TRACE(src);
+    DO(check_default_row(src, NULL));
+  }
+}
+
+// The default for X changes the type argument for Y, which then doesn't fit an
+// argument for Y or can't be checked against one.
+TEST_F(TypeArgInferenceTest, DefaultDropped_ChangesLaterTypeArg)
+{
+  struct { const char* decl; const char* call; } const rows[] =
+  {
+    // The default for Y names X. With C val for X, Y doesn't get its default.
+    {"fun f[X: Any #share = C val, Y: Any #share = (X | U16)]\n"
+      "    (x: X, y: Y, z: Y)", "C, ct, 1"},
+    {"fun f[X: Any #share = C val, Y: Any #share = (X | String)]\n"
+      "    (x: X, y: Y, z: Array[Y])", "C, ct, [\"s\"]"},
+    {"fun f[X: Any #share = C val, Y: Any #share = (X | None)]\n"
+      "    (x: X, y: Y, z: {(U8): Y})", "C, ct, {(q) => None}"},
+    {"fun f[X: Any #share = C val, Y: Any #send = X]\n"
+      "    (x: X, y: Y, z: (Y | None))", "C, recover iso C end, cv"},
+    {"fun f[X: Any #share = C val, Y: Any val = (G[X] | U8)]\n"
+      "    (x: X, y: Y, z: Y)", "C, G[C tag], 1"},
+    {"fun f[B: (U8 | String), X: Any val = B, Y: Any val = (X | U16)]\n"
+      "    (b: B, x: X, y: Y, z: Array[Y])",
+      "a, iftype A <: U8 then U8(1) else a end, U8(2), [U16(3)]"},
+
+    // A constraint names the other type parameter.
+    {"fun f[X: Any #share = C val, Y: (X | None) = C val]\n"
+      "    (x: X, y: Y, z: Array[Y])", "C, C, [ct]"},
+    {"fun f[B: (U8 | String), X: (Y | None) = B, Y: Any val = (B | U8)]\n"
+      "    (b: B, x: X, y: Array[X])",
+      "a, iftype A <: U8 then U8(1) else a end, [U8(1)]"},
+    {"fun f[X: Any #share = C val, Y: (X | None) = C val]\n"
+      "    (x: X, y: Y, z: (Y | None))", "C, cv, C"},
+
+    // The default for Y is X, and the constraint of Z names X.
+    {"fun f[B: (U8 | String), X: Any val = (B, Any val), Y: Any val = X,\n"
+      "    Z: G[X]](b: B, x: X, y: Y, z: Z)",
+      "a, (a, U8(0)), iftype A <: U8 then (1, 2) else (a, U8(0)) end,\n"
+      "      G[(A, U8)]"},
+
+    // The default for V is X, and a constructor's own type parameter names V.
+    {"new q1[Z: Any val](x: X, y: (V | Z), z: Z)", "C, ct, \"a\""},
+    {"new q2[Z: V](x: X, z: Z)", "C, ct"},
+    {"new q3[Z: V = C tag](x: X)", "C"}
+  };
+
+  for(auto& row : rows)
+  {
+    std::string decl = row.decl;
+    bool ctor = decl.compare(0, 3, "new") == 0;
+    std::string call = ctor ? "Q." + decl.substr(4, 2) : "P.f";
+    std::string src = std::string("class C\n"
+      "  new create() => None\n"
+      "class val G[T: Any #any]\n"
+      "  new val create() => None\n") +
+      (ctor ? "class Q[X: Any #share = C val, V: Any #share = X]\n  " :
+      "primitive P\n  ") + decl + " => None\n"
+      "primitive R\n"
+      "  fun f[A: (U8 | String)](a: A, ct: C tag, cv: C val) =>\n"
+      "    " + call + "(" + row.call + ")\n"
+      "    None\n";
+    SCOPED_TRACE(src);
+    DO(check_default_row(src, NULL));
+  }
+}
+
+// A constructor's own type parameters get their types after X, so nothing can
+// check them with the default for X yet. It stays, because the other type
+// argument, C ref, isn't valid.
+TEST_F(TypeArgInferenceTest, DefaultKept_ConstructorTypeParamDependsOnIt)
+{
+  const char* const bodies[] =
+  {
+    "Q(C, \"a\", \"b\")",
+    "Q.create[String](C, \"a\", \"b\")",
+    "Q.constraint(C, cv)",
+    "Q.default(C, [cv])"
+  };
+
+  for(const char* body : bodies)
+  {
+    std::string src = std::string("class C\n"
+      "  new create() => None\n"
+      "class Q[X: Any val = C val]\n"
+      "  new create[Z: Any val](x: X, y: (X | Z), z: Z) => None\n"
+      "  new constraint[Z: X](x: X, z: Z) => None\n"
+      "  new default[Z: Any val = X](x: X, z: Array[Z]) => None\n"
+      "primitive P\n"
+      "  fun f(cv: C val) =>\n"
+      "    let q: Q[C val] = ") + body + "\n"
+      "    None\n";
+    SCOPED_TRACE(src);
+    DO(check_default_row(src, NULL));
+  }
+}
+
+// While the call infers its type arguments, `this` is a K tag, because the code
+// before it has no types yet. As a K tag, it only fits the parameter's type if
+// X is C val. The call accepts it as a K ref, and then X can be C tag. The
+// arrays need that.
+TEST_F(TypeArgInferenceTest, DefaultDropped_ThisMayBeComplete)
+{
+  const char* const values[] = {"this", "(None; this)"};
+
+  for(const char* value : values)
+  {
+    std::string src = std::string("class C\n"
+      "  new create() => None\n"
+      "primitive Mask\n"
+      "  fun op_and(v: U8): U8 => v\n"
+      "interface ref AsRef[T]\n"
+      "  fun ref b(x: T): None\n"
+      "interface tag AsTag[T]\n"
+      "  fun tag m(x: T): None\n"
+      "primitive P\n"
+      "  fun f[X: Any #share = C val](x: X, z: Array[X],\n"
+      "    y: (AsRef[X] ref | AsTag[X] tag)) => None\n"
+      "class K\n"
+      "  var n: U8\n"
+      "  new create(ct: C tag, c: Bool, mask: Mask) =>\n"
+      "    P.f(C,\n"
+      "      while c do\n"
+      "        let v = if c then n = 1; break [ct] else U8(0) end\n"
+      "        mask and (n = 1; v)\n"
+      "        break [ct]\n"
+      "      else\n"
+      "        n = 1\n"
+      "        [ct]\n"
+      "      end, ") + value + ")\n"
+      "  fun ref b(x: C tag): None => None\n"
+      "  fun tag m(x: C val): None => None\n";
+    SCOPED_TRACE(src);
+    DO(check_default_row(src, NULL));
+  }
+}
+
+// The check for a default doesn't recover the C next to the 1, but the call
+// does if Y's type argument is AddsU8. So a misfit there doesn't show that the
+// call needs the default for X, and the array literal needs C tag.
+TEST_F(TypeArgInferenceTest, DefaultDropped_LiteralMisfitIsNotCertain)
+{
+  const char* const args[] =
+  {
+    "if c then 1 else C end, [ct]",
+    "while c do if c then break 1 end; C else C end, [ct]"
+  };
+
+  for(const char* arg : args)
+  {
+    std::string src = std::string("interface val AddsU8\n"
+      "  fun add(y: U8): U8\n"
+      "class C is AddsU8\n"
+      "  new create() => None\n"
+      "  fun add(y: U8): U8 => y\n"
+      "primitive P\n"
+      "  fun f[X: Any #share = C val,\n"
+      "    Y: (Any val | C ref) = (X | AddsU8 | C ref)](\n"
+      "    x: X, y: Y, z: Y, w: Array[X])\n"
+      "  =>\n"
+      "    None\n"
+      "  fun g(c: Bool, ai: AddsU8, ct: C tag) =>\n"
+      "    f(C, ai, ") + arg + ")\n";
+    SCOPED_TRACE(src);
+    DO(check_default_row(src, NULL));
+  }
+}
+
+// A bare function takes any Pointer for a Pointer[None]. So the call accepts
+// None for X, although a Pointer[(C val | None)] isn't a Pointer[None], and the
+// array literal needs C tag for Y.
+TEST_F(TypeArgInferenceTest, DefaultDropped_BareCallTakesAnyPointer)
+{
+  const char* src =
+    "class C\n"
+    "  new create() => None\n"
+    "primitive P\n"
+    "  fun @b[Y: Any #share = C val, X: (C val | None) = (Y | None)](y: Y,\n"
+    "    x: X, p: Pointer[(X | None)] tag, z: Array[Y]): None => None\n"
+    "  fun t(ct: C tag) =>\n"
+    "    P.b(C, None, Pointer[(C val | None)], [ct])\n";
+  DO(check_default_row(src, NULL));
+}
+
+// `n` has no value yet, so `this` stays a K tag. That only fits the parameter's
+// type if X is C val. So the default stays, although the array literal has no
+// type yet.
+TEST_F(TypeArgInferenceTest, DefaultKept_ThisStaysIncomplete)
+{
+  const char* src =
+    "class C\n"
+    "  new create() => None\n"
+    "interface tag AsTag[T]\n"
+    "  fun tag m(x: T): None\n"
+    "primitive P\n"
+    "  fun f[X: Any #share = C val](x: X, z: Array[X], y: AsTag[X] tag) =>\n"
+    "    None\n"
+    "class K\n"
+    "  var n: U8\n"
+    "  new create(cv: C val) =>\n"
+    "    P.f(C, [cv], this)\n"
+    "    n = 1\n"
+    "  fun tag m(x: C val): None => None\n";
+  DO(check_default_row(src, NULL));
+}
+
+// In code that never runs, a type argument can be outside its constraint. So
+// K[A] ref doesn't show that the call needs the default for X, and the array
+// literal needs K[A] ref.
+TEST_F(TypeArgInferenceTest, DefaultDropped_InvalidWhereCodeNeverRuns)
+{
+  const char* const methods[] =
+  {
+    "  fun g[A: U8](a: A, k: K[A] ref) =>\n"
+    "    iftype A <: String then f(K[A](a), [k]) end\n",
+    "  fun g[A: U8](a: A, k: K[A] ref) =>\n"
+    "    iftype A <: String then Q(K[A](a), [k]) end\n",
+    "  fun g[A: (U8 | String)](a: A, k: K[A] ref) => None\n"
+    "  fun g[A: (U8 | String)](a: A, k: K[A] ref) iftype A <: U8 =>\n"
+    "    iftype A <: String then f(K[A](a), [k]) end\n"
+  };
+
+  for(const char* method : methods)
+  {
+    std::string src = std::string("class K[T: Any #any]\n"
+      "  new create(t: T) => None\n"
+      "class Q[X: Any val = Any val]\n"
+      "  new create(x: X, y: Array[X]) => None\n"
+      "primitive P\n"
+      "  fun f[X: Any val = Any val](x: X, y: Array[X]) => None\n") + method;
+    SCOPED_TRACE(src);
+    DO(check_default_row(src, NULL));
+  }
+}
+
+// The argument fits the default for X only branch by branch. With that default,
+// Y would be a union. In code that never runs, a union meets a constraint with
+// a constructor, but the method still needs a concrete type for Y.
+TEST_F(TypeArgInferenceTest, DefaultDropped_NotConcreteWhereCodeNeverRuns)
+{
+  const char* src =
+    "interface val Ctor\n"
+    "  new val create()\n"
+    "primitive U\n"
+    "primitive V\n"
+    "  fun v() => None\n"
+    "class K[T: Any #any]\n"
+    "  new create() => None\n"
+    "class P[A: ((U | V) & Ctor), B: Any val]\n"
+    "  new create() => None\n"
+    "  fun f[X: Any val = (A | K[B] val), Y: Ctor val = X](x: X) => None\n"
+    "  fun g() ? =>\n"
+    "    iftype B <: U then\n"
+    "      iftype B <: V then\n"
+    "        f(iftype A <: U then U else error end)\n"
+    "      end\n"
+    "    end\n";
+
+  TEST_COMPILE(src);
+}
+
+// The argument fits the default for X only branch by branch. But no type
+// satisfies B's constraint, so (A | B) can't be a type argument when the
+// receiver's type names a trait with an iftype method.
+TEST_F(TypeArgInferenceTest, DefaultDropped_UnsatisfiableIntersection)
+{
+  struct { const char* method; const char* call; } const rows[] =
+  {
+    {"new create() => None\n"
+     "  fun f[X: Any val = (A | S)](x: X) => None\n", "r.f("},
+    {"new create[X: Any val = (A | S)](x: X) => None\n",
+     "R[A, B, Tr[U8] ref]("}
+  };
+
+  for(const auto& row : rows)
+  {
+    std::string src = std::string("trait Tr[Q: Any val]\n"
+      "  fun g(): U8 => 0\n"
+      "  fun g(): U8 iftype Q <: U8 => 1\n"
+      "class R[A: (U8 | String), S: Any val, W: Any #any]\n"
+      "  ") + row.method +
+      "primitive P[A: (U8 | String), B: (U8 val & String val)]\n"
+      "  fun t(a: A, r: R[A, B, Tr[U8] ref]) =>\n"
+      "    " + row.call + "iftype A <: U8 then U8(1) else a end)\n";
+    SCOPED_TRACE(src);
+    DO(check_default_row(src, NULL));
+  }
+}
+
+// Nothing can check the array literal or the constructor's own type parameter
+// before the type arguments are known. They don't depend on X, so the default
+// for X still stays.
+TEST_F(TypeArgInferenceTest, DefaultKept_UncheckedPartDoesNotDependOnIt)
+{
+  const char* const bodies[] =
+  {
+    "let r: Array[C val] = f(C, \"s\", [\"t\"])",
+    "let r: Q[C val, String] = Q(C, \"s\", \"t\")"
+  };
+
+  for(const char* body : bodies)
+  {
+    std::string src = std::string("class C\n"
+      "  new create() => None\n"
+      "class Q[X: Any #share = C val, V: Any val = String]\n"
+      "  new create[Z: V](x: X, v: V, z: Z) => None\n"
+      "primitive P\n"
+      "  fun f[X: Any #share = C val, Y: Any val](x: X, y: Y, z: Array[Y]):\n"
+      "    Array[X]\n"
+      "  =>\n"
+      "    Array[X]\n"
+      "  fun g() =>\n"
+      "    ") + body + "\n"
+      "    None\n";
+    SCOPED_TRACE(src);
+    DO(check_default_row(src, NULL));
+  }
+}
+
+// The argument fits the default for X only branch by branch. With the default,
+// the result isn't sendable. An iso receiver or one from outside a recover
+// expression can't return that, so the default doesn't stay.
+TEST_F(TypeArgInferenceTest, DefaultDropped_ReceiverCannotReturnResult)
+{
+  struct { const char* call; const char* error; } const rows[] =
+  {
+    {"let z: (A | U8) = r.f(", NULL},
+    {"let z: (A | U8) = r.b(", NULL},
+    {"let z: (A | U8) = h.r.f(", NULL},
+    {"let z: (A | U8) = recover val q.f(", NULL},
+
+    // The default stays here. For `k`, the call is an error without it.
+    {"let z: (A | U8) = q.f(", "right side must be a subtype of left side"},
+    {"let z: (A | C ref) = q.f(", NULL},
+    {"r.k(", NULL},
+    {"r.>k(", NULL}
+  };
+
+  for(const auto& row : rows)
+  {
+    std::string call = row.call;
+    std::string src = std::string("class C\n"
+      "  new create() => None\n"
+      "class val G[T: Any #any]\n"
+      "  new val create() => None\n"
+      "class R\n"
+      "  new create() => None\n"
+      "  fun ref f[A: Any val, X: Any #any = (A | C ref)](a: A, x: X): X =>\n"
+      "    consume x\n"
+      "  fun b[A: Any val, X: Any #any = (A | C ref)](a: A, x: X): X =>\n"
+      "    consume x\n"
+      "  fun ref k[A: Any val, X: Any #any = (A | C ref),\n"
+      "    Z: G[X] = G[(A | C ref)]](a: A, x: X): X\n"
+      "  =>\n"
+      "    consume x\n"
+      "class H\n"
+      "  var r: R iso = recover iso R end\n"
+      "  new create() => None\n"
+      "primitive P\n"
+      "  fun g[A: (U8 | String)](a: A, h: H, q: R) =>\n"
+      "    let r: R iso = recover iso R end\n"
+      "    ") + call + "a, iftype A <: U8 then U8(1) else a end)" +
+      ((call.find("recover") != std::string::npos) ? " end" : "") + "\n"
+      "    None\n";
+    SCOPED_TRACE(src);
+    DO(check_default_row(src, row.error));
+  }
+
+  // The result isn't sendable without the default either.
+  const char* neither =
+    "class C\n"
+    "  new create() => None\n"
+    "class R\n"
+    "  new create() => None\n"
+    "  fun ref f[X: Any #share = C val](x: X): (X, C ref) => (x, C)\n"
+    "primitive P\n"
+    "  fun g() =>\n"
+    "    let r: R iso = recover iso R end\n"
+    "    let z = r.f(C)\n";
+  TearDown();
+  SetUp();
+  TEST_ERRORS_1(neither, "receiver type is not a subtype of target type");
+}
+
+// Other type arguments can change which members of an intersection count, and
+// whether the members of a union agree. So if the receiver is a union or an
+// intersection, the call gets its type arguments without the loose rule for
+// defaults.
+TEST_F(TypeArgInferenceTest, DefaultDropped_ReceiverHasMembers)
+{
+  struct { const char* receiver; const char* call; const char* error; }
+    const rows[] =
+  {
+    // The members disagree if one of them keeps its default.
+    {"(Val | None2)", "let r: Array[C tag] = o.m(C)", NULL},
+    {"(Val | Tag)", "let r: Array[C tag] = o.m(C)", NULL},
+    {"(T1 & T2)", "o.m(C)", NULL},
+
+    // They agree, but the call can't recover the second C for a union.
+    {"(Val | Val2)", "let r: Array[C tag] = o.n(C, C)", NULL},
+    {"(T1 & T2)", "o.n(C, C)", NULL},
+
+    // The two results only have a common type without the default.
+    {"(T1 & T2)", "let r: C tag = o.r(C)", NULL},
+
+    // T2 only counts with the default, and has another name for y.
+    {"(T1 & T2)", "o.s(C where y = 1)", NULL},
+
+    // Only T1 counts with the default, and it has another type for y.
+    {"(T1 & T2)", "o.v(C, U64(3))", NULL},
+
+    // Each member accepts its own receiver, but can't return a C ref.
+    {"(Box val | Ref iso)", "let z: (A | U8) = o.f(a, "
+      "iftype A <: U8 then U8(1) else a end)", NULL},
+
+    // Other ways to write such a receiver.
+    {"Alias", "let r: Array[C tag] = o.m(C)", NULL},
+    {"T", "let r: Array[C tag] = o.m(C)", NULL},
+    {"box->T", "let r: Array[C tag] = o.m(C)", NULL},
+
+    // An iftype narrows S.
+    {"S", "iftype S <: Val box then let r: Array[C tag] = o.m(C) end", NULL},
+    {"S", "iftype S <: Val box then o.only(C) end",
+      "type argument is outside its constraint"},
+
+    // These calls need the default as a written type argument.
+    {"(Val | Val2)", "let r: Array[C val] = o.m[C val](C)", NULL},
+    {"(Val | Val2)", "let r: Array[C val] = o.m(C)",
+      "right side must be a subtype of left side"},
+    {"(Val | Val2)", "o.only(C)", "type argument is outside its constraint"},
+    {"(T1 & T2)", "o.only(C)", "type argument is outside its constraint"}
+  };
+
+  for(const auto& row : rows)
+  {
+    std::string src = std::string("class C\n"
+      "  new create() => None\n"
+      "class Val\n"
+      "  new create() => None\n"
+      "  fun m[X: Any #share = C val](x: X): Array[X] => Array[X]\n"
+      "  fun n[X: Any #share = C val](x: X, y: X): Array[X] => Array[X]\n"
+      "  fun only[X: Any val = C val](x: X) => None\n"
+      "class Val2\n"
+      "  new create() => None\n"
+      "  fun m[X: Any #share = C val](x: X): Array[X] => Array[X]\n"
+      "  fun n[X: Any #share = C val](x: X, y: (X | None)): Array[X] =>\n"
+      "    Array[X]\n"
+      "  fun only[X: Any val = C val](x: X) => None\n"
+      "class Tag\n"
+      "  new create() => None\n"
+      "  fun m[X: Any #share = C tag](x: X): Array[X] => Array[X]\n"
+      "class None2\n"
+      "  new create() => None\n"
+      "  fun m[X: Any #share](x: X): Array[X] => Array[X]\n"
+      "type Alias is (Val | Tag)\n"
+      "trait T1\n"
+      "  fun m[X: Any #share = C val](x: X)\n"
+      "  fun n[X: Any #share = C val](x: X, y: X)\n"
+      "  fun only[X: Any val = C val](x: X)\n"
+      "  fun r[X: Any #share = C val](x: X): X\n"
+      "  fun s[X: Any #share = C val](x: X, y: U8)\n"
+      "  fun v[X: Any #share = Any val](x: X, y: U8)\n"
+      "trait T2\n"
+      "  fun m[X: Any #share = C tag](x: X)\n"
+      "  fun n[X: Any #share = C val](x: X, y: None)\n"
+      "  fun only[X: Any val = C val](x: X)\n"
+      "  fun r[X: Any #share = C val](x: X): C ref\n"
+      "  fun s[X: Any val = C val](x: X, z: U8)\n"
+      "  fun v[X: C #share](x: Any tag, y: U64)\n"
+      "interface Box\n"
+      "  fun f[A: Any val, X: Any #any = (A | C ref)](a: A, x: X): X\n"
+      "interface Ref\n"
+      "  fun ref f[A: Any val, X: Any #any = (A | C ref)](a: A, x: X): X\n"
+      "primitive P\n"
+      "  fun f[A: (U8 | String), T: (Val | Tag), S: Any #any](a: A,\n"
+      "    o: ") + row.receiver + ")\n"
+      "  =>\n"
+      "    " + row.call + "\n"
+      "    None\n";
+    SCOPED_TRACE(src);
+    DO(check_default_row(src, row.error));
+  }
+}
+
+// T2.f only counts for the call if X is C val, and it can't raise an error. A
+// later pass checks whether the call needs a question mark.
+TEST_F(TypeArgInferenceTest, DefaultDropped_MemberThatIsNotPartial)
+{
+  const char* src =
+    "class C\n"
+    "  new create() => None\n"
+    "trait T1\n"
+    "  fun f[X: Any #share = C val](x: X) ?\n"
+    "trait T2\n"
+    "  fun f[X: Any val = C val](x: X)\n"
+    "class Both is (T1 & T2)\n"
+    "  new create() => None\n"
+    "  fun f[X: Any #share = C val](x: X) => None\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let i: (T1 & T2) = Both\n"
+    "    try i.f(C)? end\n";
+
+  DO(test_compile(src, "verify"));
+}
+
+// With the default for X, Y gets the type of `q`, which is the Z of the method
+// around the call. The default for Z is Y, so it would be that outer Z. The
+// compiler can't tell that from the Z that the call infers, so it can't use the
+// default for Z. Then the default for X doesn't stay.
+TEST_F(TypeArgInferenceTest, DefaultDropped_LaterDefaultUndecided)
+{
+  const char* src =
+    "class C\n"
+    "  new create() => None\n"
+    "primitive P\n"
+    "  fun f[X: Any #share = C val, Y: X = C tag, Z: C tag = Y](x: X, y: Y,\n"
+    "    z: (Z | None)): X\n"
+    "  =>\n"
+    "    match z\n"
+    "    | let q: Z => let t: C tag = f(C, q, None)\n"
+    "    end\n"
+    "    x\n";
+
+  TEST_COMPILE(src);
+}
+
+// The error in a branch is the only one.
+TEST_F(TypeArgInferenceTest, DefaultKept_BranchWithError)
+{
+  const char* src =
+    "class C\n"
+    "  new create() => None\n"
+    "primitive P\n"
+    "  fun f[X: Any val = C val](x: X) => None\n"
+    "  fun g(c: Bool, d: Bool) =>\n"
+    "    f(while c do if d then break U8(\"a\") end; C else C end)\n";
+
+  TEST_ERRORS_1(src, "argument not assignable to parameter");
+}
+
+// The type of `y` also names a type parameter that is decided after X. In a
+// method call, `y` is checked with the default for X once every type argument
+// is known. The constructor's own type parameters in `Q` get their types too
+// late for that. The default for X doesn't stay there, because C tag can be
+// valid.
+TEST_F(TypeArgInferenceTest, DefaultDropped_ArgWithLaterTypeParamMisfits)
+{
+  const char* const bodies[] =
+  {
+    "m1(C, C)",
+    "m1(C, ct)",
+    "m1(if c then C else C end, ct)",
+    "m2(C, (ct, U8(1)))",
+    "m3(a, iftype A <: U8 then U8(1) else a end, U8(2))",
+    "Q(C, ct, \"a\")",
+    "Q.with_default(C, ct)",
+
+    // The default stays here.
+    "let r: C val = m1(C, cv)",
+    "let r: C val = m1(C, \"a\")"
+  };
+
+  for(const char* body : bodies)
+  {
+    std::string src = std::string("class C\n"
+      "  new create() => None\n"
+      "class Q[X: Any #share = C val]\n"
+      "  new create[Z: Any val](x: X, y: (X | Z), z: Z) => None\n"
+      "  new with_default[Z: Any val = String](x: X, y: (X | Z)) => None\n"
+      "primitive P\n"
+      "  fun m1[X: Any #share = C val, Y: Any val = String](x: X, y: (X | Y))\n"
+      "    : X\n"
+      "  =>\n"
+      "    x\n"
+      "  fun m2[X: Any #share = C val, Y: Any val = String](x: X,\n"
+      "    y: ((X | Y), U8)) => None\n"
+      "  fun m3[A: (U8 | U16), X: Any val = A, Y: Any val = String](a: A,\n"
+      "    x: X, y: (X | Y)) => None\n"
+      "  fun test[A: (U8 | U16)](a: A, c: Bool, ct: C tag, cv: C val) =>\n"
+      "    ") + body + "\n"
+      "    None\n";
+    SCOPED_TRACE(src);
+    DO(check_default_row(src, NULL));
+  }
+}
+
+// The examples in "Call-site type-argument inference discards or rejects a
+// default type argument that fails argument, constraint, or numeric-literal
+// checks" (design/language/type-inference.md) in which it depends on a numeric
+// literal whether the default stays.
+TEST_F(TypeArgInferenceTest, DefaultWithNumericLiteral_DesignExamples)
+{
+  const char* decls =
+    "class Holder[A]\n"
+    "  new create() => None\n"
+    "  fun init[B: (A & #alias) = A](from: B, len: USize): B => from\n"
+    "primitive Ops\n"
+    "  fun same[A: Any val = Any val](a: A, b: A): A => a\n"
+    "primitive P\n";
+
+  const char* const valid[] =
+  {
+    "  fun f(): U8 => Holder[U8].init(0, 10)\n",
+    "  fun f(): U8 => Ops.same(U8(1), 2)\n",
+    "  fun f[T: (U8 | U16)](t: T): T ? =>\n"
+    "    Ops.same(t, iftype T <: U16 then 256 elseif T <: U8 then U8(0)\n"
+    "      else error end)\n"
+  };
+
+  for(const char* method : valid)
+  {
+    std::string src = std::string(decls) + method;
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_COMPILE(src.c_str());
+  }
+
+  // The `2` can be a U8, so the iftype has a type of its own: U8.
+  std::string src = std::string(decls) +
+    "  fun f[T: (U8 | U16)](t: T): T ? =>\n"
+    "    Ops.same(t, iftype T <: U16 then 2 elseif T <: U8 then U8(0)\n"
+    "      else error end)\n";
+  TearDown();
+  SetUp();
+  TEST_ERRORS_1(src.c_str(),
+    "the arguments give conflicting types for type parameter 'A'");
+}
+
+// A partial application stores its arguments. It doesn't recover a constructor
+// call or check a typed control structure branch by branch. So the default has
+// to fit without that, and without a literal that takes its type from another
+// branch.
+TEST_F(TypeArgInferenceTest, DefaultDropped_PartialApplicationIsStricter)
+{
+  const char* const bodies[] =
+  {
+    "f~g(b, iftype B <: U8 then U8(1) else b end)",
+    "f~g(where x = iftype B <: U8 then U8(1) else b end, d = b)",
+    "f~h(C)",
+    "f~h(if true then C else C end)",
+    "Holder~create(C)",
+    "Holder2~make(C)",
+    "act~b(C)",
+    "f~i(iftype A <: U8 then 1 elseif A <: U16 then U8(0) else C end)",
+    "f~j(b, iftype B <: U8 then iftype B <: U8 then (1, 2) else (b, U16(0)) "
+      "end else (b, U8(0)) end)"
+  };
+
+  for(const char* body : bodies)
+  {
+    std::string src = std::string("class C\n"
+      "  new create() => None\n"
+      "class Holder[X: Any #send = C val]\n"
+      "  new create(x: X) => None\n"
+      "primitive F\n"
+      "  fun g[A: (U8 | String), X: Any val = A](d: A, x: X) => None\n"
+      "  fun h[X: Any #send = C val](x: X) => None\n"
+      "  fun i[X: Any #share = Any val](x: X) => None\n"
+      "  fun j[A: (U8 | String), X: Any val = (A, Any val)](d: A, x: X) =>\n"
+      "    None\n"
+      "class Holder2\n"
+      "  new make[X: Any #send = C val](x: X) => None\n"
+      "actor Act\n"
+      "  be b[X: Any #send = C val](x: X) => None\n"
+      "primitive P\n"
+      "  fun test[A: (U8 | U16 | C val), B: (U8 | String)](a: A, b: B, f: F,\n"
+      "    act: Act)\n"
+      "  =>\n"
+      "    ") + body + "\n";
+    SCOPED_TRACE(src);
+    DO(check_default_row(src, NULL));
+  }
+
+  // A C ref isn't a valid type argument, but the default still doesn't stay.
+  DO(check_default_row("class C\n"
+    "  new create() => None\n"
+    "primitive P\n"
+    "  fun f[X: Any val = C val](x: X) => None\n"
+    "  fun g() => P~f(C)\n", "type argument is outside its constraint"));
 }
