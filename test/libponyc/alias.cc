@@ -3265,8 +3265,8 @@ TEST_F(AliasTest, RepeatedAliasesInBehaviorParameterWithOneNotSendable)
     "actor X\n"
     "  be f(x: (A40 | T3 ref)) => None\n");
 
-  DO(test_expected_errors(src.c_str(), "flatten",
-    (const char*[]){"this parameter must be sendable", NULL}));
+  const char* errs[] = {"this parameter must be sendable", NULL};
+  DO(test_expected_errors(src.c_str(), "flatten", errs));
 }
 
 
@@ -3281,8 +3281,8 @@ TEST_F(AliasTest, BehaviorParameterWithSendableAndNonSendableAliasCaps)
     "actor X\n"
     "  be f(x: (U val | U ref)) => None\n";
 
-  DO(test_expected_errors(src, "flatten",
-    (const char*[]){"this parameter must be sendable", NULL}));
+  const char* errs[] = {"this parameter must be sendable", NULL};
+  DO(test_expected_errors(src, "flatten", errs));
 }
 
 
@@ -3295,8 +3295,8 @@ TEST_F(AliasTest, BehaviorParameterWithSendableAndNonSendableAliasTypeArgs)
     "actor X\n"
     "  be f(x: (G[T1 val] | G[T1 ref])) => None\n";
 
-  DO(test_expected_errors(src, "flatten",
-    (const char*[]){"this parameter must be sendable", NULL}));
+  const char* errs[] = {"this parameter must be sendable", NULL};
+  DO(test_expected_errors(src, "flatten", errs));
 }
 
 
@@ -3560,8 +3560,8 @@ TEST_F(AliasTest, RecoverTupleWithMutableMemberFromRepeatedAlias)
     "      (consume x, U8(1))\n"
     "    end\n";
 
-  DO(test_expected_errors(src, "expr",
-    (const char*[]){"can't recover to this capability", NULL}));
+  const char* errs[] = {"can't recover to this capability", NULL};
+  DO(test_expected_errors(src, "expr", errs));
 }
 
 
@@ -3593,8 +3593,8 @@ TEST_F(AliasTest, RepeatedAliasesInFieldWriteWithOneNotSafe)
     "  fun f(k: K trn, x: (A40 | T4 ref)) =>\n"
     "    k.f = x\n");
 
-  DO(test_expected_errors(src.c_str(), "expr",
-    (const char*[]){"not safe to write right side to left side", NULL}));
+  const char* errs[] = {"not safe to write right side to left side", NULL};
+  DO(test_expected_errors(src.c_str(), "expr", errs));
 }
 
 
