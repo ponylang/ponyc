@@ -18,7 +18,7 @@
 // exposed. This check compares, for every runtime value that can take that
 // path, what the earlier case exposes with what the later case uses. The rule
 // is "Cross-case fallthrough on ephemeral operands" in
-// design/PONY_LANGUAGE_DESIGN.md.
+// design/language/patterns-matching-and-casting.md.
 
 #define PATH_MAX_DEPTH 16
 #define MAX_ALTERNATIVES 64
@@ -219,7 +219,6 @@ static bool references_node(ast_t* ast, ast_t* def)
   return false;
 }
 
-static bool alternatives(ast_t* type, ast_t** out, size_t* count);
 static bool is_bool_literal(ast_t* pattern, token_id* which);
 
 static void push_access(access_list_t* list, path_t* cap_path,
@@ -242,29 +241,24 @@ static void push_access(access_list_t* list, path_t* cap_path,
 // value's own reachability. The alternatives live in `owned`.
 static void add_access(access_list_t* list, path_t* cap_path,
   path_t* reach_path, ast_t* type, ast_t* node, access_kind_t kind,
-  bool exposed, ast_t* owned)
+  bool exposed, ast_t* owned, pass_opt_t* opt)
 {
-  ast_t* alts[MAX_ALTERNATIVES];
-  size_t count = 0;
+  ast_t* alts = expand_type_alternatives(type, MAX_ALTERNATIVES, opt);
 
-  if(!alternatives(type, alts, &count))
+  if(alts == NULL)
   {
-    for(size_t i = 0; i < count; i++)
-      ast_free_unattached(alts[i]);
-
     push_access(list, cap_path, reach_path, type, node, kind, exposed);
     return;
   }
 
-  for(size_t i = 0; i < count; i++)
-  {
-    ast_append(owned, alts[i]);
-    push_access(list, cap_path, reach_path, alts[i], node, kind, exposed);
-  }
+  ast_append(owned, alts);
+
+  for(ast_t* alt = ast_child(alts); alt != NULL; alt = ast_sibling(alt))
+    push_access(list, cap_path, reach_path, alt, node, kind, exposed);
 }
 
 static void collect_accesses(ast_t* pattern, ast_t* type, path_t* path,
-  access_list_t* list, ast_t* owned)
+  access_list_t* list, ast_t* owned, pass_opt_t* opt)
 {
   pattern = unwrap_pattern(pattern);
 
@@ -277,7 +271,7 @@ static void collect_accesses(ast_t* pattern, ast_t* type, path_t* path,
 
     case TK_MATCH_CAPTURE:
       add_access(list, path, path, ast_type(pattern), pattern, ACCESS_CAPTURE,
-        false, owned);
+        false, owned, opt);
       return;
 
     case TK_TUPLE:
@@ -290,7 +284,7 @@ static void collect_accesses(ast_t* pattern, ast_t* type, path_t* path,
       while((p_child != NULL) && (t_child != NULL))
       {
         path_t child_path = path_child(path, i++);
-        collect_accesses(p_child, t_child, &child_path, list, owned);
+        collect_accesses(p_child, t_child, &child_path, list, owned, opt);
         p_child = ast_sibling(p_child);
         t_child = ast_sibling(t_child);
       }
@@ -304,7 +298,7 @@ static void collect_accesses(ast_t* pattern, ast_t* type, path_t* path,
 
   // A value pattern passes the operand at this position to eq(), and may
   // reference captures from earlier positions.
-  add_access(list, path, path, type, pattern, ACCESS_VALUE, true, owned);
+  add_access(list, path, path, type, pattern, ACCESS_VALUE, true, owned, opt);
 
   size_t count = list->count;
 
@@ -317,7 +311,7 @@ static void collect_accesses(ast_t* pattern, ast_t* type, path_t* path,
     {
       access_t copy = *access;
       add_access(list, &copy.cap_path, path, copy.type, copy.node,
-        ACCESS_VALUE_CAPTURE, true, owned);
+        ACCESS_VALUE_CAPTURE, true, owned, opt);
     }
   }
 }
@@ -405,7 +399,7 @@ static void case_accesses(ast_t* the_case, access_list_t* list, ast_t* owned,
   AST_GET_CHILDREN(the_case, pattern, guard, body);
   path_t root;
   root.len = 0;
-  collect_accesses(pattern, ast_type(the_case), &root, list, owned);
+  collect_accesses(pattern, ast_type(the_case), &root, list, owned, opt);
 
   if(ast_id(guard) == TK_NONE)
   {
@@ -421,108 +415,6 @@ static void case_accesses(ast_t* the_case, access_list_t* list, ast_t* owned,
       references_node(guard, access->node))
       access->exposed = true;
   }
-}
-
-// Distribute unions over tuples, after unfolding aliases, into a list of
-// alternatives. Each alternative is a new tree. Returns false when
-// there are too many; `out` may then hold alternatives the caller must free.
-static bool alternatives(ast_t* type, ast_t** out, size_t* count)
-{
-  switch(ast_id(type))
-  {
-    case TK_TYPEALIASREF:
-    {
-      ast_t* unfolded = typealias_unfold(type);
-
-      if(unfolded == NULL)
-        break;
-
-      bool ok = alternatives(unfolded, out, count);
-      ast_free_unattached(unfolded);
-      return ok;
-    }
-
-    case TK_UNIONTYPE:
-    {
-      for(ast_t* member = ast_child(type); member != NULL;
-        member = ast_sibling(member))
-      {
-        if(!alternatives(member, out, count))
-          return false;
-      }
-
-      return true;
-    }
-
-    case TK_TUPLETYPE:
-    {
-      // Cartesian product of each element's alternatives.
-      ast_t* partial[MAX_ALTERNATIVES];
-      size_t partial_count = 1;
-      partial[0] = ast_from(type, TK_TUPLETYPE);
-
-      for(ast_t* elem = ast_child(type); elem != NULL; elem = ast_sibling(elem))
-      {
-        ast_t* elem_alts[MAX_ALTERNATIVES];
-        size_t elem_count = 0;
-        bool ok = alternatives(elem, elem_alts, &elem_count);
-
-        if(!ok || ((partial_count * elem_count) > MAX_ALTERNATIVES))
-        {
-          for(size_t i = 0; i < partial_count; i++)
-            ast_free_unattached(partial[i]);
-
-          for(size_t i = 0; i < elem_count; i++)
-            ast_free_unattached(elem_alts[i]);
-
-          return false;
-        }
-
-        ast_t* next[MAX_ALTERNATIVES];
-        size_t next_count = 0;
-
-        for(size_t i = 0; i < partial_count; i++)
-        {
-          for(size_t j = 0; j < elem_count; j++)
-          {
-            ast_t* t = ast_dup(partial[i]);
-            ast_append(t, elem_alts[j]);
-            next[next_count++] = t;
-          }
-
-          ast_free_unattached(partial[i]);
-        }
-
-        for(size_t j = 0; j < elem_count; j++)
-          ast_free_unattached(elem_alts[j]);
-
-        memcpy(partial, next, next_count * sizeof(ast_t*));
-        partial_count = next_count;
-      }
-
-      if((*count + partial_count) > MAX_ALTERNATIVES)
-      {
-        for(size_t i = 0; i < partial_count; i++)
-          ast_free_unattached(partial[i]);
-
-        return false;
-      }
-
-      for(size_t i = 0; i < partial_count; i++)
-        out[(*count)++] = partial[i];
-
-      return true;
-    }
-
-    default:
-      break;
-  }
-
-  if(*count >= MAX_ALTERNATIVES)
-    return false;
-
-  out[(*count)++] = ast_dup(type);
-  return true;
 }
 
 // has_ephemeral_iso_or_trn for `type`, which can be a part of a larger type.
@@ -1399,47 +1291,59 @@ static errorframe_t conflict_frame(access_t* exposure, leaf_t* e_leaf,
   return frame;
 }
 
-// Compares what `exposure` exposes with what `use` uses, at each ephemeral
-// operand position that both touch. Returns the error for the first conflict,
-// or NULL. The caller reports or discards it.
-static errorframe_t check_pair(leaf_list_t* positions, access_t* exposure,
-  access_t* use, bool indet, pass_opt_t* opt)
+// Whether `e_type`, which is at `e_path`, and `u_type`, which is at `u_path`,
+// give one object capabilities that can't alias. The object is at `e_pos` in
+// the first and at `u_pos` in the second. If so, sets `*e_leaf` and `*u_leaf`
+// to the first two leaves that conflict. Their types can be in `owned`.
+static bool caps_conflict(ast_t* e_type, path_t* e_path, path_t* e_pos,
+  ast_t* u_type, path_t* u_path, path_t* u_pos, ast_t* owned, leaf_t* e_leaf,
+  leaf_t* u_leaf, pass_opt_t* opt)
 {
-  ast_t* owned = ast_from(exposure->node, TK_TUPLETYPE);
   leaf_list_t e_leaves = {NULL, 0, 0};
   leaf_list_t u_leaves = {NULL, 0, 0};
-  type_leaves(exposure->type, &exposure->cap_path, &e_leaves, owned);
-  type_leaves(use->type, &use->cap_path, &u_leaves, owned);
-  errorframe_t frame = NULL;
+  type_leaves(e_type, e_path, &e_leaves, owned);
+  type_leaves(u_type, u_path, &u_leaves, owned);
+  bool conflict = false;
 
-  for(size_t q = 0; (frame == NULL) && (q < positions->count); q++)
+  for(size_t i = 0; !conflict && (i < e_leaves.count); i++)
   {
-    path_t* position = &positions->items[q].path;
+    if(!leaf_touches(&e_leaves.items[i], e_pos))
+      continue;
 
-    for(size_t i = 0; (frame == NULL) && (i < e_leaves.count); i++)
+    for(size_t j = 0; !conflict && (j < u_leaves.count); j++)
     {
-      if(!leaf_touches(&e_leaves.items[i], position))
+      if(!leaf_touches(&u_leaves.items[j], u_pos) ||
+        is_alias_compat_type(e_leaves.items[i].type, u_leaves.items[j].type,
+          opt))
         continue;
 
-      for(size_t j = 0; (frame == NULL) && (j < u_leaves.count); j++)
-      {
-        if(!leaf_touches(&u_leaves.items[j], position))
-          continue;
-
-        if(!is_alias_compat_type(e_leaves.items[i].type,
-          u_leaves.items[j].type, opt))
-        {
-          frame = conflict_frame(exposure, &e_leaves.items[i], use,
-            &u_leaves.items[j], indet, opt);
-        }
-      }
+      *e_leaf = e_leaves.items[i];
+      *u_leaf = u_leaves.items[j];
+      conflict = true;
     }
   }
 
   leaf_list_free(&e_leaves);
   leaf_list_free(&u_leaves);
-  ast_free_unattached(owned);
-  return frame;
+  return conflict;
+}
+
+// Whether what `exposure` exposes and what `use` uses conflict at an ephemeral
+// operand position that both touch. On a conflict, sets `*e_leaf` and `*u_leaf`
+// as caps_conflict does.
+static bool pair_conflicts(leaf_list_t* positions, access_t* exposure,
+  access_t* use, ast_t* owned, leaf_t* e_leaf, leaf_t* u_leaf, pass_opt_t* opt)
+{
+  for(size_t q = 0; q < positions->count; q++)
+  {
+    path_t* position = &positions->items[q].path;
+
+    if(caps_conflict(exposure->type, &exposure->cap_path, position, use->type,
+      &use->cap_path, position, owned, e_leaf, u_leaf, opt))
+      return true;
+  }
+
+  return false;
 }
 
 // Whether a value of the operand alternative `operand` can have the type that
@@ -1475,13 +1379,510 @@ static overlap_t accesses_overlap(pair_overlap_t* pair, ast_t* c1,
   return pair->overlap;
 }
 
-// Checks every exposure of `c1` against every use of `c2`. Reports a conflict
-// on a pair with no proof that one value can't reach both, and returns false.
-// A conflict on a pair whose reachability check stopped before it decided
-// isn't definite: the first such conflict goes to `*pending` if that is NULL,
-// and the check goes on. `shared` has an entry for each access of `c1` with
-// each access of `c2`, and every call for one pair of cases takes the same
-// array.
+// The three types that split_conflict compares at one position of the operand.
+typedef enum
+{
+  SIDE_OPERAND,
+  SIDE_EXPOSURE,
+  SIDE_USE,
+  SIDE_COUNT
+} side_id_t;
+
+typedef struct side_t
+{
+  // The type at the position, and the position as its path. Inside a type that
+  // isn't a tuple, they are that enclosing type and its path.
+  ast_t* type;
+  path_t path;
+} side_t;
+
+// The types of one side at a position: the type of its side_t first, and then
+// its members if it can be split.
+typedef struct side_types_t
+{
+  path_t path;
+  ast_t** types;
+  size_t count;
+  // The bound of a type parameter is too large to split.
+  bool too_many;
+} side_types_t;
+
+typedef enum
+{
+  NOT_KNOWN,
+  KNOWN_FALSE,
+  KNOWN_TRUE
+} known_t;
+
+// A position of the operand where none of the three types is a tuple, or one at
+// PATH_MAX_DEPTH, where a type can still be a tuple.
+typedef struct position_t
+{
+  path_t path;
+  side_types_t sides[SIDE_COUNT];
+  // overlaps[i] is for each type of side i with each type of the next side.
+  pair_overlap_t* overlaps[SIDE_COUNT];
+  // Whether the capabilities conflict, for each type of the exposure with each
+  // type of the use.
+  known_t* conflicts;
+  // Whether one value can have all three types.
+  overlap_t reach;
+} position_t;
+
+typedef struct position_list_t
+{
+  position_t* items;
+  size_t count;
+  size_t size;
+  // The overlap of the types that aren't tuples with the tuples that they are
+  // compared with.
+  overlap_t reach;
+  // Holds the types that the check makes.
+  ast_t* owned;
+} position_list_t;
+
+static int next_side(int side)
+{
+  return (side + 1) % SIDE_COUNT;
+}
+
+static size_t overlaps_size(position_t* pos, int side)
+{
+  return pos->sides[side].count * pos->sides[next_side(side)].count *
+    sizeof(pair_overlap_t);
+}
+
+static size_t conflicts_size(position_t* pos)
+{
+  return pos->sides[SIDE_EXPOSURE].count * pos->sides[SIDE_USE].count *
+    sizeof(known_t);
+}
+
+static void* alloc_zeroed(size_t size)
+{
+  void* p = ponyint_pool_alloc_size(size);
+  memset(p, 0, size);
+  return p;
+}
+
+static void position_push(position_list_t* list, side_t* sides, path_t* path,
+  pass_opt_t* opt)
+{
+  if(list->count == list->size)
+  {
+    size_t old_size = list->size;
+    list->size = (old_size == 0) ? 8 : old_size * 2;
+    list->items = (position_t*)ponyint_pool_realloc_size(
+      old_size * sizeof(position_t), list->size * sizeof(position_t),
+      list->items);
+  }
+
+  position_t* pos = &list->items[list->count++];
+  pos->path = *path;
+
+  for(int i = 0; i < SIDE_COUNT; i++)
+  {
+    side_types_t* side = &pos->sides[i];
+    ast_t* members = NULL;
+    side->path = sides[i].path;
+    side->too_many = false;
+
+    // The type of an enclosing position stays whole.
+    if(sides[i].path.len == path->len)
+      side->too_many = !split_type_members(sides[i].type, &members, opt);
+
+    side->count = 1 + ((members != NULL) ? ast_childcount(members) : 0);
+    side->types = (ast_t**)ponyint_pool_alloc_size(
+      side->count * sizeof(ast_t*));
+    side->types[0] = sides[i].type;
+
+    if(members != NULL)
+    {
+      size_t t = 1;
+
+      for(ast_t* member = ast_child(members); member != NULL;
+        member = ast_sibling(member))
+        side->types[t++] = member;
+
+      ast_append(list->owned, members);
+    }
+  }
+
+  for(int i = 0; i < SIDE_COUNT; i++)
+    pos->overlaps[i] = (pair_overlap_t*)alloc_zeroed(overlaps_size(pos, i));
+
+  pos->conflicts = (known_t*)alloc_zeroed(conflicts_size(pos));
+}
+
+static void position_list_free(position_list_t* list)
+{
+  for(size_t p = 0; p < list->count; p++)
+  {
+    position_t* pos = &list->items[p];
+    ponyint_pool_free_size(conflicts_size(pos), pos->conflicts);
+
+    for(int i = 0; i < SIDE_COUNT; i++)
+      ponyint_pool_free_size(overlaps_size(pos, i), pos->overlaps[i]);
+
+    for(int i = 0; i < SIDE_COUNT; i++)
+      ponyint_pool_free_size(pos->sides[i].count * sizeof(ast_t*),
+        pos->sides[i].types);
+  }
+
+  if(list->items != NULL)
+    ponyint_pool_free_size(list->size * sizeof(position_t), list->items);
+
+  ast_free_unattached(list->owned);
+}
+
+static bool side_is_tuple(side_t* side, path_t* path)
+{
+  return (side->path.len == path->len) && (ast_id(side->type) == TK_TUPLETYPE);
+}
+
+// The overlap of `type` with each side that is a tuple at `path`.
+static overlap_t overlap_with_tuples(ast_t* type, side_t* sides, path_t* path,
+  pass_opt_t* opt)
+{
+  overlap_t result = OVERLAP_MAYBE;
+
+  for(int i = 0; (i < SIDE_COUNT) && (result != OVERLAP_NO); i++)
+  {
+    if(side_is_tuple(&sides[i], path))
+      result = overlap_all(result, match_types_overlap_sym(type, sides[i].type,
+        opt));
+  }
+
+  return result;
+}
+
+// Compares `side`, which isn't a tuple at `path`, with the sides that are. If
+// its type can be split, the type becomes a union of the members that can hold
+// the tuple.
+static overlap_t narrow_to_tuple(side_t* side, side_t* sides, path_t* path,
+  ast_t* owned, pass_opt_t* opt)
+{
+  ast_t* members;
+
+  if(!split_type_members(side->type, &members, opt))
+    return overlap_all(OVERLAP_INDETERMINATE,
+      overlap_with_tuples(side->type, sides, path, opt));
+
+  if(members == NULL)
+    return overlap_with_tuples(side->type, sides, path, opt);
+
+  ast_t* holders = ast_from(side->type, TK_UNIONTYPE);
+  overlap_t result = OVERLAP_NO;
+
+  for(ast_t* member = ast_child(members); member != NULL;
+    member = ast_sibling(member))
+  {
+    overlap_t r = overlap_with_tuples(member, sides, path, opt);
+    result = overlap_any(result, r);
+
+    if(r != OVERLAP_NO)
+      ast_append(holders, member);
+  }
+
+  ast_free_unattached(members);
+  ast_append(owned, holders);
+  side->type = holders;
+  return result;
+}
+
+// Adds to `list` each position_t at or below `path`. `sides` has the types at
+// `path`. Combines the overlap of tuples with other types into `list->reach`,
+// and stops when that is OVERLAP_NO.
+static void add_positions(position_list_t* list, side_t* sides, path_t* path,
+  pass_opt_t* opt)
+{
+  size_t arity = 0;
+
+  for(int i = 0; (i < SIDE_COUNT) && (path->len < PATH_MAX_DEPTH); i++)
+  {
+    if(side_is_tuple(&sides[i], path))
+    {
+      size_t count = ast_childcount(sides[i].type);
+      pony_assert((arity == 0) || (arity == count));
+      arity = count;
+    }
+  }
+
+  if(arity == 0)
+  {
+    position_push(list, sides, path, opt);
+    return;
+  }
+
+  for(int i = 0; i < SIDE_COUNT; i++)
+  {
+    if((sides[i].path.len == path->len) && !side_is_tuple(&sides[i], path))
+      list->reach = overlap_all(list->reach, narrow_to_tuple(&sides[i], sides,
+        path, list->owned, opt));
+  }
+
+  for(size_t e = 0; (e < arity) && (list->reach != OVERLAP_NO); e++)
+  {
+    path_t child = path_child(path, e);
+    side_t children[SIDE_COUNT];
+
+    for(int i = 0; i < SIDE_COUNT; i++)
+    {
+      children[i] = sides[i];
+
+      if(side_is_tuple(&sides[i], path))
+      {
+        children[i].type = ast_childidx(sides[i].type, e);
+        children[i].path = child;
+      }
+    }
+
+    add_positions(list, children, &child, opt);
+  }
+}
+
+// The overlap of one type of side `a` and one type of the next side. For each
+// side i, `which[i]` is an index into `sides[i].types`.
+static overlap_t sides_overlap(position_t* pos, int a, size_t* which,
+  pass_opt_t* opt)
+{
+  int b = next_side(a);
+  side_types_t* a_side = &pos->sides[a];
+  side_types_t* b_side = &pos->sides[b];
+
+  // add_positions compared the type of an enclosing position with the tuples
+  // there, and check_cases compared the whole types.
+  if((a_side->path.len < pos->path.len) || (b_side->path.len < pos->path.len))
+    return OVERLAP_MAYBE;
+
+  pair_overlap_t* pair =
+    &pos->overlaps[a][(which[a] * b_side->count) + which[b]];
+
+  if(!pair->known)
+  {
+    pair->overlap = match_types_overlap_sym(a_side->types[which[a]],
+      b_side->types[which[b]], opt);
+    pair->known = true;
+  }
+
+  return pair->overlap;
+}
+
+// Whether the type `e` of the exposure at `e_pos` and the type `u` of the use
+// at `u_pos` have capabilities that can't alias one object.
+static bool types_conflict(position_t* e_pos, size_t e, position_t* u_pos,
+  size_t u, pass_opt_t* opt)
+{
+  side_types_t* exposure = &e_pos->sides[SIDE_EXPOSURE];
+  side_types_t* use = &u_pos->sides[SIDE_USE];
+  ast_t* owned = ast_from(exposure->types[e], TK_TUPLETYPE);
+  leaf_t e_leaf;
+  leaf_t u_leaf;
+  bool conflict = caps_conflict(exposure->types[e], &exposure->path,
+    &e_pos->path, use->types[u], &use->path, &u_pos->path, owned, &e_leaf,
+    &u_leaf, opt);
+  ast_free_unattached(owned);
+  return conflict;
+}
+
+// types_conflict for two types at the same position.
+static bool types_conflict_at(position_t* pos, size_t e, size_t u,
+  pass_opt_t* opt)
+{
+  known_t* known = &pos->conflicts[(e * pos->sides[SIDE_USE].count) + u];
+
+  if(*known == NOT_KNOWN)
+    *known = types_conflict(pos, e, pos, u, opt) ? KNOWN_TRUE : KNOWN_FALSE;
+
+  return *known == KNOWN_TRUE;
+}
+
+// Whether one value can have the three types `which` at `pos`, and, with
+// `conflict`, whether the capabilities also conflict for it. A 0 in `which` is
+// the whole type of that side, and the result then covers each of its members.
+static overlap_t split_position(position_t* pos, size_t* which, bool conflict,
+  pass_opt_t* opt)
+{
+  overlap_t whole = OVERLAP_MAYBE;
+
+  for(int i = 0; (i < SIDE_COUNT) && (whole != OVERLAP_NO); i++)
+    whole = overlap_all(whole, sides_overlap(pos, i, which, opt));
+
+  if(whole == OVERLAP_NO)
+    return OVERLAP_NO;
+
+  if(conflict)
+  {
+    if(!types_conflict_at(pos, which[SIDE_EXPOSURE], which[SIDE_USE], opt))
+      return OVERLAP_NO;
+  } else if((ast_id(pos->sides[SIDE_EXPOSURE].types[0]) == TK_DONTCARETYPE) ||
+    (ast_id(pos->sides[SIDE_USE].types[0]) == TK_DONTCARETYPE)) {
+    // `_` overlaps every type. That leaves two types at most, and the whole
+    // ones overlap only if some of their members do.
+    return whole;
+  }
+
+  for(int i = 0; i < SIDE_COUNT; i++)
+  {
+    if((which[i] != 0) || (pos->sides[i].count == 1))
+      continue;
+
+    overlap_t result = OVERLAP_NO;
+
+    for(size_t t = 1; (t < pos->sides[i].count) && (result != OVERLAP_MAYBE);
+      t++)
+    {
+      which[i] = t;
+      result = overlap_any(result, split_position(pos, which, conflict, opt));
+    }
+
+    which[i] = 0;
+    return result;
+  }
+
+  for(int i = 0; i < SIDE_COUNT; i++)
+  {
+    if(pos->sides[i].too_many)
+      return OVERLAP_INDETERMINATE;
+  }
+
+  return whole;
+}
+
+// Whether a value can have the types at both positions with a conflict between
+// the exposure at `e_pos` and the use at `u_pos`, which are in one operand type
+// that isn't a tuple.
+static overlap_t split_two_positions(position_t* e_pos, position_t* u_pos,
+  pass_opt_t* opt)
+{
+  if(!types_conflict(e_pos, 0, u_pos, 0, opt))
+    return OVERLAP_NO;
+
+  side_types_t* exposures = &e_pos->sides[SIDE_EXPOSURE];
+  side_types_t* uses = &u_pos->sides[SIDE_USE];
+  overlap_t result = OVERLAP_NO;
+
+  for(size_t e = (exposures->count > 1) ? 1 : 0;
+    (e < exposures->count) && (result != OVERLAP_MAYBE); e++)
+  {
+    size_t which_e[SIDE_COUNT] = {0, e, 0};
+    overlap_t e_reach = split_position(e_pos, which_e, false, opt);
+
+    for(size_t u = (uses->count > 1) ? 1 : 0;
+      (e_reach != OVERLAP_NO) && (u < uses->count) &&
+      (result != OVERLAP_MAYBE); u++)
+    {
+      if(!types_conflict(e_pos, e, u_pos, u, opt))
+        continue;
+
+      size_t which_u[SIDE_COUNT] = {0, 0, u};
+      result = overlap_any(result, overlap_all(e_reach,
+        split_position(u_pos, which_u, false, opt)));
+    }
+  }
+
+  // split_position doesn't look at this when the other case has a `_` there.
+  if(exposures->too_many || uses->too_many)
+    result = overlap_all(result, OVERLAP_INDETERMINATE);
+
+  return result;
+}
+
+// Whether the positions are in one operand type that isn't a tuple. Such an
+// operand, for example an Any iso, can be a tuple with one object in two
+// elements.
+static bool same_operand_type(position_t* a, position_t* b)
+{
+  path_t* path = &a->sides[SIDE_OPERAND].path;
+  return (path->len < a->path.len) &&
+    (path->len == b->sides[SIDE_OPERAND].path.len) &&
+    path_is_prefix(path, &b->path);
+}
+
+// Whether `exposure` and `use`, which conflict as whole types, still conflict
+// for a value of `operand` when each type is split into its members. A value of
+// a type is a value of at least one member, so there's no conflict if there's
+// none for each member. `whole` is the result for the whole types, for accesses
+// that this can't split.
+//
+// The types are compared at each position by itself. A value has a conflict if
+// the types conflict at one position, or at two positions in one operand type
+// that isn't a tuple, and it can have the types at every other position. Two
+// elements of a tuple operand can be one object too, such as an iso and a tag
+// alias of it, but the operand's type then gives them capabilities that can
+// alias one object.
+//
+// Returns OVERLAP_NO if there's no conflict, and OVERLAP_MAYBE if the conflict
+// stays. Returns OVERLAP_INDETERMINATE if a check stopped before it decided, or
+// if a bound is too large to split.
+static overlap_t split_conflict(ast_t* operand, access_t* exposure,
+  access_t* use, overlap_t whole, pass_opt_t* opt)
+{
+  // Siblings share a path at the cut, and `required` has no type there.
+  if((exposure->cap_path.len >= PATH_MAX_DEPTH) ||
+    (use->cap_path.len >= PATH_MAX_DEPTH))
+    return whole;
+
+  path_t root;
+  root.len = 0;
+  side_t sides[SIDE_COUNT] = {{operand, root}, {exposure->required, root},
+    {use->required, root}};
+  position_list_t list = {NULL, 0, 0, OVERLAP_MAYBE,
+    ast_from(operand, TK_TUPLETYPE)};
+  add_positions(&list, sides, &root, opt);
+  overlap_t reach = list.reach;
+
+  for(size_t p = 0; (p < list.count) && (reach != OVERLAP_NO); p++)
+  {
+    size_t which[SIDE_COUNT] = {0, 0, 0};
+    list.items[p].reach = split_position(&list.items[p], which, false, opt);
+    reach = overlap_all(reach, list.items[p].reach);
+  }
+
+  overlap_t result = OVERLAP_NO;
+
+  for(size_t e = 0; (e < list.count) && (reach != OVERLAP_NO); e++)
+  {
+    position_t* e_pos = &list.items[e];
+
+    if(!path_is_prefix(&exposure->cap_path, &e_pos->path))
+      continue;
+
+    for(size_t u = 0; (u < list.count) && (result != OVERLAP_MAYBE); u++)
+    {
+      position_t* u_pos = &list.items[u];
+
+      if(!path_is_prefix(&use->cap_path, &u_pos->path) ||
+        ((e != u) && !same_operand_type(e_pos, u_pos)))
+        continue;
+
+      size_t which[SIDE_COUNT] = {0, 0, 0};
+      overlap_t r = (e == u) ? split_position(e_pos, which, true, opt) :
+        split_two_positions(e_pos, u_pos, opt);
+      r = overlap_all(r, list.reach);
+
+      for(size_t p = 0; (p < list.count) && (r != OVERLAP_NO); p++)
+      {
+        if((p != e) && (p != u))
+          r = overlap_all(r, list.items[p].reach);
+      }
+
+      result = overlap_any(result, r);
+    }
+  }
+
+  position_list_free(&list);
+  return result;
+}
+
+// Checks every exposure of `c1` against every use of `c2`. Reports the first
+// definite conflict and returns false. There's no conflict if a check proves
+// that one value can't reach both, if the capabilities can alias one object, or
+// if split_conflict returns OVERLAP_NO. A conflict isn't definite if a
+// reachability check stopped before it decided, or if a bound is too large to
+// split. The first such conflict goes to `*pending` if that is NULL, and the
+// check goes on. `shared` has an entry for each access of `c1` with each access
+// of `c2`, and every call for one pair of cases takes the same array.
 static bool check_cases(ast_t* operand, leaf_list_t* positions, ast_t* c1,
   access_list_t* a1, ast_t* c2, access_list_t* a2, pair_overlap_t* shared,
   errorframe_t* pending, pass_opt_t* opt)
@@ -1505,27 +1906,32 @@ static bool check_cases(ast_t* operand, leaf_list_t* positions, ast_t* c1,
       if(reach != OVERLAP_NO)
         reach = overlap_all(reach, access_reach(operand, use, opt));
 
-      if(reach == OVERLAP_NO)
+      if((reach == OVERLAP_NO) ||
+        ((reach == OVERLAP_INDETERMINATE) && (*pending != NULL)))
         continue;
 
-      bool indet = reach == OVERLAP_INDETERMINATE;
+      ast_t* owned = ast_from(exposure->node, TK_TUPLETYPE);
+      leaf_t e_leaf;
+      leaf_t u_leaf;
+      overlap_t conflict = OVERLAP_NO;
 
-      if(indet && (*pending != NULL))
-        continue;
+      if(pair_conflicts(positions, exposure, use, owned, &e_leaf, &u_leaf,
+        opt))
+        conflict = split_conflict(operand, exposure, use, reach, opt);
 
-      errorframe_t frame = check_pair(positions, exposure, use, indet, opt);
-
-      if(frame == NULL)
-        continue;
-
-      if(indet)
+      if(conflict == OVERLAP_MAYBE)
       {
-        *pending = frame;
-        continue;
+        errorframe_t frame = conflict_frame(exposure, &e_leaf, use, &u_leaf,
+          false, opt);
+        errorframe_report(&frame, opt->check.errors);
+      } else if((conflict == OVERLAP_INDETERMINATE) && (*pending == NULL)) {
+        *pending = conflict_frame(exposure, &e_leaf, use, &u_leaf, true, opt);
       }
 
-      errorframe_report(&frame, opt->check.errors);
-      return false;
+      ast_free_unattached(owned);
+
+      if(conflict == OVERLAP_MAYBE)
+        return false;
     }
   }
 
@@ -1602,20 +2008,17 @@ bool check_match_fallthrough(pass_opt_t* opt, ast_t* match)
 
   if(exposed)
   {
-    ast_t* alts[MAX_ALTERNATIVES];
-    size_t alt_count = 0;
+    ast_t* alts = expand_type_alternatives(operand_type, MAX_ALTERNATIVES,
+      opt);
 
-    // Too many alternatives: the operand type as one alternative is
-    // conservative. Its ephemeral positions sit at or above every ephemeral
-    // element, and an access is ruled out only when no value of the whole
-    // operand type can reach it.
-    if(!alternatives(operand_type, alts, &alt_count))
+    if(alts == NULL)
     {
-      for(size_t a = 0; a < alt_count; a++)
-        ast_free_unattached(alts[a]);
-
-      alt_count = 0;
-      alts[alt_count++] = ast_dup(operand_type);
+      // Too many alternatives: the operand type as one alternative is
+      // conservative. Its ephemeral positions sit at or above every ephemeral
+      // element, and an access is ruled out only when no value of the whole
+      // operand type can reach it.
+      alts = ast_from(operand_type, TK_UNIONTYPE);
+      ast_append(alts, operand_type);
     }
 
     path_t root;
@@ -1645,7 +2048,8 @@ bool check_match_fallthrough(pass_opt_t* opt, ast_t* match)
       shared_len * sizeof(pair_overlap_t*));
     memset(shared, 0, shared_len * sizeof(pair_overlap_t*));
 
-    for(size_t a = 0; ok && (a < alt_count); a++)
+    for(ast_t* alt = ast_child(alts); ok && (alt != NULL);
+      alt = ast_sibling(alt))
     {
       for(size_t c = 0; c < case_count; c++)
       {
@@ -1654,7 +2058,7 @@ bool check_match_fallthrough(pass_opt_t* opt, ast_t* match)
       }
 
       leaf_list_t positions = {NULL, 0, 0};
-      ephemeral_positions(alts[a], &root, &positions, opt);
+      ephemeral_positions(alt, &root, &positions, opt);
       size_t i1 = 0;
 
       for(ast_t* c1 = ast_child(cases); ok && (positions.count > 0) &&
@@ -1681,7 +2085,7 @@ bool check_match_fallthrough(pass_opt_t* opt, ast_t* match)
             memset(*pair, 0, size);
           }
 
-          ok = check_cases(alts[a], &positions, c1, &accesses[i1], c2,
+          ok = check_cases(alt, &positions, c1, &accesses[i1], c2,
             &accesses[i2], *pair, &pending, opt);
         }
       }
@@ -1709,8 +2113,7 @@ bool check_match_fallthrough(pass_opt_t* opt, ast_t* match)
       }
     }
 
-    for(size_t a = 0; a < alt_count; a++)
-      ast_free_unattached(alts[a]);
+    ast_free_unattached(alts);
   }
 
   free_accesses(accesses, case_count);

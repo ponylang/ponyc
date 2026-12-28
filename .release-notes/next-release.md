@@ -11274,6 +11274,8 @@ actor Main
 
 Valid matches where an `iso` or `trn` member in a capture union cannot match the operand now compile.
 
+A capture of a type parameter with a union constraint still compiles if the operand isn't a type parameter itself, no constraint member allows any type, as `#read` does, and each member that the operand can match accepts a non-ephemeral operand. With `A: (Foo iso | None)`, `let y: A` can capture a `None` but not a `Foo val`. For a viewpoint such as `iso->A`, apply the viewpoint to each member first. With `A: (Foo ref | None)`, `let y: iso->A` can capture a `None` but not a `Foo val`, because `iso->Foo ref` is `Foo iso`.
+
 When matching a union with an unconsumed `iso` or `trn` member, consume that value. When the capture does not need an ephemeral value, use a capability that does not require an ephemeral operand, such as `box`, `tag`, or an aliased (`!`) capability.
 
 Before:

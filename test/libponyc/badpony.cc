@@ -4536,10 +4536,6 @@ TEST_F(BadPonyTest, MatchTypeparamConsumedNonIsoNominalRejected)
     "    match (if b then consume u else None end)\n"
     "    | let t: T => None\n"
     "    end\n"
-    "  fun bad_constrained_none[T: (Inner iso | None)](t: T, b: Bool) =>\n"
-    "    match (if b then consume t else None end)\n"
-    "    | let y: T => None\n"
-    "    end\n"
     "  new create(env: Env) => None";
 
   const char* errs[] = {
@@ -4549,7 +4545,6 @@ TEST_F(BadPonyTest, MatchTypeparamConsumedNonIsoNominalRejected)
     "this capture violates capabilities",
     "this capture is unsound",
     "this capture is unsound",
-    "this capture violates capabilities",
     "this capture violates capabilities",
     "this capture violates capabilities",
     "this capture violates capabilities",

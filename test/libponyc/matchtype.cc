@@ -15413,3 +15413,245 @@ TEST_F(MatchTypeTest, StructMatchImpossiblePatternPlainClass)
   DO(check_frame_exact(0,
     "S ref cannot match B ref^: B isn't a subtype of S"));
 }
+
+// A value of a type parameter is a value of at least one member of its
+// constraint. A None or an Other val here can match only the None or the Other
+// val member, which needs no ephemeral operand. See ponylang/ponyc#7936.
+TEST_F(MatchTypeTest, CaptureOfTypeParamChecksEachConstraintMember)
+{
+  const char* const src =
+    "trait T\n"
+    "class Inner is T\n"
+    "class Other is T\n"
+
+    "class Holder\n"
+    "  fun box view[A: (Inner iso | None)](x: (A | None)) =>\n"
+    "    match consume x\n"
+    "    | let y: this->A => None\n"
+    "    | None => None\n"
+    "    end\n"
+
+    "primitive P\n"
+    "  fun param[A: (Inner iso | None)](x: (A | None)): (A^ | None) =>\n"
+    "    match consume x\n"
+    "    | let y: A => consume y\n"
+    "    | None => None\n"
+    "    end\n"
+
+    "  fun join[A: (Inner iso | None)](x: A, b: Bool) =>\n"
+    "    match (if b then consume x else None end)\n"
+    "    | let y: A => None\n"
+    "    end\n"
+
+    "  fun arrow[A: (Inner ref | Other val)](x: (Inner iso | Other val)) =>\n"
+    "    match consume x\n"
+    "    | let y: iso->A => None\n"
+    "    end\n"
+
+    "  fun isect[A: ((Inner ref | Other val) & T box)]\n"
+    "    (x: (Inner iso | Other val))\n"
+    "  =>\n"
+    "    match consume x\n"
+    "    | let y: iso->A => None\n"
+    "    end\n"
+
+    "  fun chain[A: (Inner iso | None), B: A](x: (B | None)) =>\n"
+    "    match consume x\n"
+    "    | let y: B => None\n"
+    "    | None => None\n"
+    "    end\n"
+
+    "  fun tuple[A: (Inner iso | None)](x: ((A, U8) | (None, U8))) =>\n"
+    "    match consume x\n"
+    "    | (let y: A, let n: U8) => None\n"
+    "    end\n"
+
+    "  fun cast[A: (Inner iso | None)](x: (A | None)): A^ ? =>\n"
+    "    (consume x) as A^";
+
+  TEST_COMPILE(src);
+}
+
+// The members of a union don't count toward the limit on combinations, also
+// when it's the constraint of a type parameter in another constraint.
+TEST_F(MatchTypeTest, CaptureOfTypeParamWithLargeConstraint)
+{
+  std::string src;
+  std::string constraint;
+
+  for(int i = 0; i < 70; i++)
+  {
+    std::string name = "K" + std::to_string(i);
+    src += "class " + name + "\n";
+    constraint += name + " iso | ";
+  }
+
+  src +=
+    "primitive P\n"
+    "  fun f[A: (" + constraint + "None)](x: (A | None)) =>\n"
+    "    match consume x\n"
+    "    | let y: A => None\n"
+    "    | None => None\n"
+    "    end\n"
+    "  fun g[A: (" + constraint + "U8), B: (A | None)](x: (B | None)) =>\n"
+    "    match consume x\n"
+    "    | let y: B => None\n"
+    "    | None => None\n"
+    "    end";
+
+  TEST_COMPILE(src.c_str());
+}
+
+// Nine classes with nine traits are more combinations than the check compares.
+TEST_F(MatchTypeTest, CaptureOfTypeParamWithTooManyCombinationsMayBeUnsound)
+{
+  std::string src;
+  std::string classes;
+  std::string traits;
+
+  for(int i = 0; i < 9; i++)
+  {
+    std::string n = std::to_string(i);
+    std::string sep = (i > 0) ? " | " : "";
+    src += "trait R" + n + "\nclass K" + n + " is R" + n + "\n";
+    classes += sep + "K" + n + " iso";
+    traits += sep + "R" + n + " iso";
+  }
+
+  src +=
+    "primitive P\n"
+    "  fun f[A: (((" + classes + ") & (" + traits + ")) | None)]\n"
+    "    (x: (A | None))\n"
+    "  =>\n"
+    "    match consume x\n"
+    "    | let y: A => None\n"
+    "    end";
+
+  TEST_ERRORS_1(src.c_str(), "this capture may be unsound");
+}
+
+// For the whole types, the check of whether they can share a value stops before
+// it decides. The only member that can need an ephemeral operand is Inner iso,
+// which shares no value with a GrowBare.
+TEST_F(MatchTypeTest, CaptureOfTypeParamUndecidedAsWholeChecksEachMember)
+{
+  const char* const src =
+    "class Inner\n"
+    "primitive P1\n"
+    "class W[X]\n"
+    "interface LoopI\n"
+    "  fun f(): LoopI\n"
+    "class GrowBare[X]\n"
+    "  fun f(): GrowBare[W[X]] => GrowBare[W[X]]\n"
+    "primitive P\n"
+    "  fun f[A: (Inner iso | LoopI val)](x: (A | GrowBare[P1] val)) =>\n"
+    "    match consume x\n"
+    "    | let y: A => None\n"
+    "    end";
+
+  TEST_COMPILE(src);
+}
+
+// B can be Any iso when A is, and then a value that isn't ephemeral would be
+// captured as an Any iso. The member that isn't safe is the first or the second
+// one of the constraint.
+TEST_F(MatchTypeTest, CaptureOfTypeParamWithUnsafeConstraintMemberRejected)
+{
+  const char* const methods[] =
+  {
+    "[A, B: (A | Inner iso)](x: (A | None)) =>\n"
+    "    match consume x\n"
+    "    | let y: B => None\n"
+    "    end",
+
+    "[A, B: (Inner iso | A)](x: (A | None)) =>\n"
+    "    match consume x\n"
+    "    | let y: B => None\n"
+    "    end",
+
+    "[A, B: (Inner iso | A)](x: ((A, U8) | (None, U8))) =>\n"
+    "    match consume x\n"
+    "    | (let y: B, let n: U8) => None\n"
+    "    end",
+
+    "[A, B: (Inner iso | A)](x: (A | None)): B^ ? =>\n"
+    "    (consume x) as B^"
+  };
+
+  for(auto method : methods)
+  {
+    SCOPED_TRACE(method);
+    TearDown();
+    SetUp();
+    std::string src = std::string("class Inner\nprimitive P\n  fun f") + method;
+    DO(test_expected_error_with_frame(src.c_str(), "expr",
+      "this capture violates capabilities", "capture type: B"));
+  }
+}
+
+// The type argument for B can give the captured value a capability that the
+// operand doesn't have, such as a ref for a val. The Inner iso member can't
+// match, and no other member needs an ephemeral operand.
+TEST_F(MatchTypeTest, CaptureOfTypeParamThatChangesCapabilityRejected)
+{
+  const char* const methods[] =
+  {
+    "[A: (Other val | Other ref), B: (A | Inner iso)](x: (A | None)) =>\n"
+    "    match consume x\n"
+    "    | let y: B => None\n"
+    "    end",
+
+    "[A: Other #read, B: (Inner iso | A)](x: A) =>\n"
+    "    match consume x\n"
+    "    | let y: B => None\n"
+    "    end",
+
+    "[A: (Other val | Other ref), B: (A | Inner trn)](x: iso->A) =>\n"
+    "    match consume x\n"
+    "    | let y: B => None\n"
+    "    end",
+
+    "[A: (Other val | Other ref), B: (A | Inner iso), C: B](x: A) =>\n"
+    "    match consume x\n"
+    "    | let y: C => None\n"
+    "    end",
+
+    "[A: (Other val | Other ref), B: (A | Inner iso)](x: (A, U8)) =>\n"
+    "    match consume x\n"
+    "    | (let y: B, let n: U8) => None\n"
+    "    end",
+
+    "[A: (Other val | Other ref), B: (A | Inner iso)](x: Other val) =>\n"
+    "    match consume x\n"
+    "    | let y: B => None\n"
+    "    end",
+
+    "[B: (#read | Inner iso)](x: Other val) =>\n"
+    "    match x\n"
+    "    | let y: B => None\n"
+    "    end",
+
+    "[B: (Inner iso | #share)](x: (Other box | None)) =>\n"
+    "    match x\n"
+    "    | let y: B => None\n"
+    "    end",
+
+    "[A: #alias, B: (Inner iso | A)](x: Other tag) =>\n"
+    "    match x\n"
+    "    | let y: B => None\n"
+    "    end",
+
+    "[A: (Other val | Other ref), B: (A | Inner iso)](x: (A | None)): B^ ? =>\n"
+    "    (consume x) as B^"
+  };
+
+  for(auto method : methods)
+  {
+    SCOPED_TRACE(method);
+    TearDown();
+    SetUp();
+    std::string src = std::string("class Inner\nclass Other\nprimitive P\n"
+      "  fun f") + method;
+    TEST_ERRORS_1(src.c_str(), "this capture ");
+  }
+}
