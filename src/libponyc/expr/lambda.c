@@ -1045,9 +1045,8 @@ static bool takes_written_types(const lambda_shape_t* shape, ast_t* def)
     if(ast_id(type) != TK_NONE)
     {
       // These are the rules for parameters in type/subtype.c: the one in
-      // is_reified_fun_sub_fun, and for bare types the one in
-      // check_group_defaults. If they differ, this can rule out a type that the
-      // lambda can have.
+      // check_fun_params, and for bare types the one in bare_methods_match. If
+      // they differ, this can rule out a type that the lambda can have.
       ast_t* arg = consume_type(ast_childidx(p, 1), TK_NONE, false, NULL,
         shape->opt);
       ast_t* param = consume_type(type, TK_NONE, false, NULL, shape->opt);

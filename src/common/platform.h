@@ -30,6 +30,18 @@
 #  define PONY_FORCEINLINE inline __attribute__((always_inline))
 #endif
 
+/** Keeps the compiler from inlining a function. One use is in code that calls
+ * itself very deeply: the local variables of an inlined function are part of
+ * the caller's stack frame, also when the caller doesn't get to that code.
+ *
+ * pony.h has the same definition, because it doesn't include this file.
+ */
+#if defined(_MSC_VER)
+#  define PONY_NOINLINE __declspec(noinline)
+#else
+#  define PONY_NOINLINE __attribute__((noinline))
+#endif
+
 /** Determines the operating system.
  *
  */

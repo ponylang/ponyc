@@ -10566,6 +10566,61 @@ TEST_F(TraitsTest, SupertypeGuardWithoutAProofInAComparisonGivesNoAnswer)
   DO(test_expected_errors(src.c_str(), "reach", errs));
 }
 
+// For a Super[U8], the supertype's method is the second f or the last one, and
+// ponyc can't tell which: the second is always chosen if a Step is a Guarded.
+// The subtype's method returns a String, which doesn't match the last one.
+TEST_F(TraitsTest, SupertypeGuardWithoutAProofSaysThatPonycCannotTell)
+{
+  std::string src = std::string(UNSHOWN_TYPES) +
+    "interface Super[X: Any val]\n"
+    "  fun box f[M: Step val](): (U8 | String)\n"
+    "  fun box f[M: Step val](): String iftype M <: Guarded val\n"
+    "  fun box f[M: Step val](): U8 iftype X <: U8\n"
+    "class S\n"
+    "  fun box f[M: Step val](): String => \"\"\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let x: Super[U8] box = S\n";
+
+  DO(test_expected_error_with_frame(src.c_str(), "expr",
+    "right side must be a subtype of left side",
+    "this method 'f' doesn't match the supertype's, and ponyc can't tell "
+    "whether the two are ever chosen for the same types"));
+}
+
+TEST_F(TraitsTest, SubtypeErrorNamesTheRuleThatFails)
+{
+  struct
+  {
+    const char* type;
+    const char* why;
+  } cases[] =
+  {
+    {"class S\n"
+      "  fun ref f() => None\n",
+      "ref method is not a subtype of box method"},
+    {"class \\nosupertype\\ S\n"
+      "  fun f() => None\n",
+      "S iso^ is not a subtype of I ref^: it is marked 'nosupertype'"},
+  };
+
+  for(const auto& c : cases)
+  {
+    std::string src = std::string(c.type) +
+      "interface I\n"
+      "  fun box f()\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    let x: I = S\n";
+
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    DO(test_expected_error_with_frame(src.c_str(), "expr",
+      "right side must be a subtype of left side", c.why));
+  }
+}
+
 // ponyc can't tell whether the first guard covers the first alternative of the
 // second one, but it doesn't cover the other. So the first guard doesn't shadow
 // the second one.

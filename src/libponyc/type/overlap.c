@@ -5001,7 +5001,7 @@ static bool provides_trait(query_t* q, ast_t* def, ast_t* trait)
 // a matching shape for each of the interface's methods.
 //
 // A NO here holds only while subtype.c's is_part_sub_part,
-// is_nominal_sub_interface, is_struct_sub_trait,
+// is_nominal_sub_interface, is_struct_sub_trait, can_provide_methods,
 // is_nominal_sub_structural_members, is_interface_sub_trait and
 // nominal_provides_trait have the same rules, and while pass/syntax.c rejects a
 // provides list on a `\nosupertype` type.
@@ -5930,8 +5930,8 @@ static overlap_t overlap_step(query_t* q, ast_t* a, ast_t* b)
 
     // Two traits or interfaces give MAYBE without comparing their methods,
     // unless one is bare and the other isn't. That NO holds only while
-    // subtype.c's is_nominal_sub_structural_members and
-    // nominal_provides_trait make no type a subtype of two such types.
+    // subtype.c's can_provide_methods and nominal_provides_trait make no type a
+    // subtype of two such types.
     if(is_bare(a, q->opt) != is_bare(b, q->opt))
       return OVERLAP_NO;
 

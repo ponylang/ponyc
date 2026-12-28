@@ -591,9 +591,13 @@ static bool is_refuted(type_assume_op_t op, assume_entry_t* query,
 }
 
 
-int type_assume_enter_tagged(type_assume_op_t op, ast_t* a, ast_t* b,
-  int tag, type_assume_implies_t implies, bool use_refuted, int refute_tag,
-  size_t min_proven_rests_on, int* rests_on)
+// This and the other PONY_NOINLINE functions here have an assume_entry_t or
+// more on the stack. With link-time optimization, the compiler can inline them
+// into is_part_sub_part in subtype.c, which calls itself for each type in a
+// chain.
+PONY_NOINLINE int type_assume_enter_tagged(type_assume_op_t op, ast_t* a,
+  ast_t* b, int tag, type_assume_implies_t implies, bool use_refuted,
+  int refute_tag, size_t min_proven_rests_on, int* rests_on)
 {
   pony_assert(op < TYPE_ASSUME_OP_COUNT);
   assume_entry_t query = make_entry(a, b);
@@ -632,7 +636,7 @@ int type_assume_enter_tagged(type_assume_op_t op, ast_t* a, ast_t* b,
 }
 
 
-bool type_assume_refuted(type_assume_op_t op, ast_t* a, ast_t* b,
+PONY_NOINLINE bool type_assume_refuted(type_assume_op_t op, ast_t* a, ast_t* b,
   int refute_tag)
 {
   pony_assert(op < TYPE_ASSUME_OP_COUNT);
@@ -645,8 +649,8 @@ bool type_assume_refuted(type_assume_op_t op, ast_t* a, ast_t* b,
 }
 
 
-bool type_assume_hits_below_floor(type_assume_op_t op, ast_t* a, ast_t* b,
-  size_t floor, type_assume_implies_t implies)
+PONY_NOINLINE bool type_assume_hits_below_floor(type_assume_op_t op, ast_t* a,
+  ast_t* b, size_t floor, type_assume_implies_t implies)
 {
   pony_assert(op < TYPE_ASSUME_OP_COUNT);
 
@@ -673,7 +677,7 @@ void type_assume_leave_refuted(type_assume_op_t op, int refute_tag)
 }
 
 
-void type_assume_note_refuted(type_assume_op_t op, int refute_tag)
+PONY_NOINLINE void type_assume_note_refuted(type_assume_op_t op, int refute_tag)
 {
   pony_assert(op < TYPE_ASSUME_OP_COUNT);
   assume_stack_t* stack = &assume_stacks[op];
@@ -699,7 +703,7 @@ void type_assume_check_reset(type_assume_op_t op)
 }
 
 
-void type_assume_leave_proven(type_assume_op_t op, int rests_on)
+PONY_NOINLINE void type_assume_leave_proven(type_assume_op_t op, int rests_on)
 {
   pony_assert(op < TYPE_ASSUME_OP_COUNT);
   assume_stack_t* stack = &assume_stacks[op];

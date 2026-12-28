@@ -998,7 +998,7 @@ endif()
 # starts for the last package does. The compiler then has the raised limit
 # again: the check of the second package needs more than the user's.
 include("${CMAKE_CURRENT_LIST_DIR}/DeepTypeChain.cmake")
-write_deep_type_chain("${_fixture}/deep")
+write_deep_type_chain("${_fixture}/deep" 2000)
 execute_process(COMMAND cp "${PONYC}" "${_cside}/bin/ponyc")
 execute_process(
     COMMAND ${CMAKE_COMMAND} -E env "PONYPATH=${_packages}"
