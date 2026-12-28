@@ -804,8 +804,9 @@ const char* cap_print(token_id id)
 //   high bits 16-31: the ephemerality the type had before the change
 // For a view, the operands are the viewing capability and its ephemerality.
 // A CAPENTRY_EPH entry never directly follows a conversion. Without a view
-// before it, it's for a type parameter with #send* or #any*. A recorded change
-// is never modified after it is made.
+// before it, it's for a type parameter: one with #send* or #any*, or one that
+// got a second `!` or `^` before its capability was known. A recorded change is
+// never modified after it is made.
 
 typedef enum cap_entry_field_t
 {
@@ -1633,6 +1634,16 @@ bool cap_series_eph_only(ast_t* type)
   }
 
   return true;
+}
+
+bool cap_series_only_modifiers(ast_t* type)
+{
+  return cap_series_empty(type) || cap_series_eph_only(type);
+}
+
+bool type_has_eph_modifier(ast_t* type)
+{
+  return (type_eph(type) != TK_NONE) || cap_series_eph_only(type);
 }
 
 bool is_ephemeral_star(ast_t* type)
@@ -3091,10 +3102,48 @@ bool type_apply_eph(ast_t* type, cap_eph_op_t op, ast_t* pos)
 
 void type_change_eph(ast_t* type, cap_eph_op_t op, ast_t* pos)
 {
-  if(cap_series_owns_eph(type))
+  if(type_must_record_eph(type))
+    type_record_eph(type, op, pos);
+  else if(cap_series_owns_eph(type))
     type_apply_eph(type, op, pos);
   else
     type_set_eph(type, cap_apply_eph(type_cap(type), type_eph(type), op));
+}
+
+bool type_must_record_eph(ast_t* type)
+{
+  return (ast_id(type) == TK_TYPEPARAMREF) &&
+    (type_start_cap(type) == TK_NONE) && cap_series_only_modifiers(type);
+}
+
+void type_record_eph(ast_t* type, cap_eph_op_t op, ast_t* pos)
+{
+  pony_assert(ast_id(type) == TK_TYPEPARAMREF);
+  pony_assert(type_start_cap(type) == TK_NONE);
+  pony_assert(cap_series_only_modifiers(type));
+
+  // If there are recorded changes, they already include every earlier `!` and
+  // `^`.
+  token_id eph = cap_series_empty(type) ? type_eph(type) : TK_NONE;
+  type_set_eph_raw(type, TK_NONE);
+  cap_ensure_start(type);
+
+  if(eph != TK_NONE)
+    cap_append_eph_raw(type, cap_eph_op(eph), pos);
+
+  cap_append_eph_raw(type, op, pos);
+
+  // cap_series_equal is false for a recorded `!` or `^` and the same one
+  // written, so leave a single one as written.
+  cap_eph_op_t ops[CAP_EPH_OPS_MAX];
+
+  if((cap_series_eph_ops(type, ops) == 1) &&
+    ((ops[0] == CAP_EPH_ALIAS) || (ops[0] == CAP_EPH_CONSUME)))
+  {
+    type_clear_changes(type);
+    type_set_eph_raw(type,
+      (ops[0] == CAP_EPH_ALIAS) ? TK_ALIASED : TK_EPHEMERAL);
+  }
 }
 
 cap_eph_op_t cap_eph_op(token_id eph)
@@ -3149,10 +3198,37 @@ token_id type_start_eph(ast_t* type)
   return type_eph(type);
 }
 
+// Whether a type argument for the type parameter that `typeparamref` refers to
+// can be an iso^ or a trn^. Also returns true if the constraint outside of
+// every condition has no capability.
+static bool type_arg_can_be_ephemeral(ast_t* typeparamref)
+{
+  token_id cap = typeparam_declared_cap(typeparamref);
+  return (cap == TK_NONE) || is_cap_star(cap);
+}
+
 void type_set_start_cap(ast_t* type, token_id cap)
 {
   pony_assert(cap_series_empty(type) || (ast_id(type) == TK_TYPEPARAMREF) ||
     (type_start_cap(type) == TK_NONE));
+
+  // type_record_eph records more than one `!` or `^` while the capability isn't
+  // known. If no type argument can be ephemeral, a single one, or none, does
+  // the same as all of them. `cap` doesn't show that for the subject of an
+  // iftype condition: it's the capability of the narrowing, and the condition
+  // is checked for every type argument of the declared type parameter.
+  if((cap != TK_NONE) && !is_cap_star(cap) &&
+    (type_start_cap(type) == TK_NONE) && cap_series_eph_only(type) &&
+    !type_arg_can_be_ephemeral(type))
+  {
+    token_id on_eph;
+    token_id on_none;
+    token_id on_aliased;
+    cap_series_eph_triple(type, NULL, &on_eph, &on_none, &on_aliased);
+    type_clear_changes(type);
+    type_set_eph_raw(type, on_none);
+  }
+
   ast_t* node = cap_node(type);
   ast_t* start = cap_start_entry(type);
 

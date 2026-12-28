@@ -179,11 +179,14 @@ enum
   // with the type arguments that the copy has.
   // On a TK_ISECTTYPE, the bit is AST_FLAG_MODIFIED_SUBJECT.
   AST_FLAG_ONLY_DEFAULT = 0x2000000,
-  // On the TK_ISECTTYPE of a narrowed type parameter's constraint only
-  // (disjoint from arguments): the subject of the iftype or of a clause of the
-  // method guard has a `!` or a `^`. The flatten pass replaces the type. See
-  // typeparam_modified_narrowing. A type argument can be in a constraint, so
-  // this can't be a bit that a type argument has.
+  // On a TK_ISECTTYPE in a narrowed type parameter's constraint only (disjoint
+  // from arguments): the subject of the iftype or of a clause of the method
+  // guard has a `!` or a `^`, or is a type argument with a converted
+  // capability. It's on the constraint, which has two children, and on each
+  // TK_ISECTTYPE around a copy of a right side in it, which has one.
+  // typeparam_finish_narrowing replaces both. See typeparam_subject_right. A
+  // type argument can be in a constraint, so this can't be a bit that a type
+  // argument has.
   AST_FLAG_MODIFIED_SUBJECT = AST_FLAG_ONLY_DEFAULT,
   // Loop part has a reachable value break.
   // On a specialization in a TK_METHODGROUP, the bit is AST_FLAG_NEVER_HOLDS.
@@ -191,9 +194,8 @@ enum
   // On a TK_TYPEPARAM, it's AST_FLAG_DEPENDENT_NARROWING.
   // On a TK_ARROW, it's AST_FLAG_RECORDED_STEPS.
   AST_FLAG_MAY_BREAK_VALUE = 0x4000000,
-  // On a TK_ISECTTYPE: the subject has a `!`. It's on the TK_ISECTTYPE with
-  // AST_FLAG_MODIFIED_SUBJECT or, for an `or` guard, on one around the right
-  // side of each clause whose subject has a `!`.
+  // On a TK_ISECTTYPE with AST_FLAG_MODIFIED_SUBJECT around the copy of a right
+  // side: it records a `!` on the subject. Without this flag, it records a `^`.
   AST_FLAG_ALIASED_SUBJECT = AST_FLAG_MAY_BREAK_VALUE,
   // On an inherited specialization in a TK_METHODGROUP only (disjoint from loop
   // parts): no type satisfies its guard, but only guard_never_holds finds that.

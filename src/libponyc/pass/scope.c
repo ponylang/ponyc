@@ -557,16 +557,15 @@ static ast_t* subject_typeparam(ast_t* scope, ast_t* sub)
   return ((def != NULL) && (ast_id(def) == TK_TYPEPARAM)) ? def : NULL;
 }
 
-// The `!` or `^` on the subject of a condition, or TK_NONE.
-static token_id subject_eph(ast_t* subtype)
+// A copy of `supertype`, the right side of the condition or clause that has the
+// subject `subtype`, for the constraint of the narrowing. Sets `modified` to
+// true if the subject has a `!` or a `^`. The later passes check `supertype`
+// and the copy, but report an error that is in both only once.
+static ast_t* narrowing_right(ast_t* subtype, ast_t* supertype,
+  bool* modified)
 {
-  return (ast_id(subtype) == TK_NOMINAL) ? ast_id(ast_childidx(subtype, 4)) :
-    TK_NONE;
-}
-
-static uint32_t subject_flags(ast_t* subtype)
-{
-  return typeparam_subject_flags(subject_eph(subtype));
+  ast_set_copy_kind(supertype, COPY_SAME);
+  return typeparam_subject_right(supertype, subtype, modified);
 }
 
 static bool check_subject_no_cap(pass_opt_t* opt, ast_t* subtype,
@@ -591,19 +590,25 @@ static bool check_subject_no_cap(pass_opt_t* opt, ast_t* subtype,
   return true;
 }
 
-// `flags` are from typeparam_subject_flags.
-static ast_t* make_iftype_typeparam(pass_opt_t* opt, ast_t* subtype,
-  ast_t* supertype, ast_t* scope, uint32_t flags, const char* what)
+// `right` is from narrowing_right, or the union of those for an `or` guard.
+// This takes ownership of `right`. `modified` is whether a subject has a `!` or
+// a `^`.
+static ast_t* make_narrowing(pass_opt_t* opt, ast_t* subtype, ast_t* right,
+  ast_t* scope, bool modified, const char* what)
 {
   ast_t* def = subject_typeparam(scope, subtype);
   if(def == NULL)
   {
     not_a_typeparam(opt, subtype, what);
+    ast_free_unattached(right);
     return NULL;
   }
 
   if(!check_subject_no_cap(opt, subtype, what))
+  {
+    ast_free_unattached(right);
     return NULL;
+  }
 
   const char* name = ast_name(ast_childidx(subtype, 1));
 
@@ -611,27 +616,20 @@ static ast_t* make_iftype_typeparam(pass_opt_t* opt, ast_t* subtype,
   {
     ast_error(opt->check.errors, subtype, "the subtype in an iftype %s names "
       "the type parameter '%s' more than once", what, name);
+    ast_free_unattached(right);
     return NULL;
   }
 
-  // The later passes check both the types that are written and the copies in the
-  // new constraint. Report an error in both only once.
   ast_t* current_constraint = ast_childidx(def, 1);
-  ast_set_copy_kind(supertype, COPY_SAME);
   ast_set_copy_kind(current_constraint, COPY_SAME);
 
-  ast_t* new_constraint = ast_dup(supertype);
-  if((flags != 0) || !constraint_is_self(current_constraint, def, name))
+  ast_t* new_constraint = right;
+  if(modified || !constraint_is_self(current_constraint, def, name))
   {
     // We can't use type_isect to build the new constraint because we don't have
     // full type information yet.
-    BUILD(isect, new_constraint,
-      NODE(TK_ISECTTYPE,
-        TREE(ast_dup(current_constraint))
-        TREE(new_constraint)));
-
-    new_constraint = isect;
-    ast_setflag(new_constraint, flags);
+    new_constraint = typeparam_narrowed_constraint(
+      ast_dup(current_constraint), right, modified);
   }
 
   ast_setflag_tree(new_constraint, AST_FLAG_SYNTHESIZED);
@@ -646,6 +644,14 @@ static ast_t* make_iftype_typeparam(pass_opt_t* opt, ast_t* subtype,
   ast_setdata(typeparam, ast_data(def));
 
   return typeparam;
+}
+
+static ast_t* make_iftype_typeparam(pass_opt_t* opt, ast_t* subtype,
+  ast_t* supertype, ast_t* scope, const char* what)
+{
+  bool modified = false;
+  ast_t* right = narrowing_right(subtype, supertype, &modified);
+  return make_narrowing(opt, subtype, right, scope, modified, what);
 }
 
 // Free the narrowed type parameters an iftype condition made before it failed,
@@ -677,7 +683,7 @@ static ast_result_t scope_iftype(pass_opt_t* opt, ast_t* ast)
     case TK_NOMINAL:
     {
       ast_t* typeparam = make_iftype_typeparam(opt, subtype, supertype, ast,
-        subject_flags(subtype), "condition");
+        "condition");
       if(typeparam == NULL)
       {
         ast_free_unattached(typeparams);
@@ -720,7 +726,7 @@ static ast_result_t scope_iftype(pass_opt_t* opt, ast_t* ast)
       while(sub_child != NULL)
       {
         ast_t* typeparam = make_iftype_typeparam(opt, sub_child, super_child,
-          ast, subject_flags(sub_child), "condition");
+          ast, "condition");
         if(typeparam == NULL)
         {
           free_iftype_typeparams(ast, typeparams);
@@ -818,7 +824,7 @@ static ast_result_t scope_iftype_guard(pass_opt_t* opt, ast_t* ast)
     case TK_NOMINAL:
     {
       ast_t* typeparam = make_iftype_typeparam(opt, subtype, supertype,
-        method, subject_flags(subtype), "guard");
+        method, "guard");
       if(typeparam == NULL)
       {
         ast_free_unattached(typeparams);
@@ -859,7 +865,7 @@ static ast_result_t scope_iftype_guard(pass_opt_t* opt, ast_t* ast)
       while(sub_child != NULL)
       {
         ast_t* typeparam = make_iftype_typeparam(opt, sub_child, super_child,
-          method, subject_flags(sub_child), "guard");
+          method, "guard");
         if(typeparam == NULL)
         {
           store_guard_typeparams(typeparam_store, typeparams);
@@ -929,12 +935,9 @@ static ast_result_t scope_iftype_guard_or(pass_opt_t* opt, ast_t* ast)
   const char* name = ast_name(ast_childidx(first_sub, 1));
 
   // Build union of supertypes from all branches. All branches must constrain
-  // the same type parameter. An error in a supertype and in its copy is reported
-  // only once.
-  ast_set_copy_kind(first_super, COPY_SAME);
-  ast_t* union_super = typeparam_or_clause_right(first_super,
-    subject_eph(first_sub));
-  uint32_t flags = typeparam_or_clause_flags(subject_eph(first_sub));
+  // the same type parameter.
+  bool modified = false;
+  ast_t* union_super = narrowing_right(first_sub, first_super, &modified);
 
   ast_t* other = ast_sibling(first);
   while(other != NULL)
@@ -961,21 +964,19 @@ static ast_result_t scope_iftype_guard_or(pass_opt_t* opt, ast_t* ast)
       return AST_ERROR;
     }
 
-    ast_set_copy_kind(o_super, COPY_SAME);
-    flags |= typeparam_or_clause_flags(subject_eph(o_sub));
+    ast_t* o_right = narrowing_right(o_sub, o_super, &modified);
 
     BUILD(u, union_super,
       NODE(TK_UNIONTYPE,
         TREE(union_super)
-        TREE(typeparam_or_clause_right(o_super, subject_eph(o_sub)))));
+        TREE(o_right)));
     union_super = u;
 
     other = ast_sibling(other);
   }
 
-  ast_t* typeparam = make_iftype_typeparam(opt, first_sub, union_super, method,
-    flags, "guard");
-  ast_free_unattached(union_super);
+  ast_t* typeparam = make_narrowing(opt, first_sub, union_super, method,
+    modified, "guard");
 
   if(typeparam == NULL)
     return AST_ERROR;

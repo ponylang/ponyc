@@ -47,6 +47,12 @@ void flatten_restore_deferred_types(pass_opt_t* opt, ast_t* outer);
  */
 void flatten_discard_deferred_types(pass_opt_t* opt);
 
+/**
+ * Whether the type parameter `def` would be in its own constraint if `type` was
+ * a part of that constraint. A type argument of a nominal type doesn't count.
+ */
+bool flatten_leads_to_itself(ast_t* def, ast_t* type);
+
 PONY_EXTERN_C_END
 
 #endif

@@ -1373,6 +1373,198 @@ TEST_F(ViewpointDowngradeTest, AliasedSubjectOfNarrowing)
   COMPILE_AT("verify", any);
 }
 
+TEST_F(ViewpointDowngradeTest, SubjectWithMoreModifiersOrUnionOnTheRight)
+{
+  // Each condition holds for an A that is a trn or a trn^. take() then gives an
+  // iso, so `y`, an alias of it, is a tag and not a val.
+  struct { const char* a; const char* element; const char* condition; } rows[] =
+  {
+    {"K #any*", "A", "A! <: B"},
+    {"K #any*", "A", "Id[A!]! <: B"},
+    {"K #any*", "A", "Id[Id[A^]!]! <: B"},
+    {"K #any*", "A", "AliasedDefault[Id[A]!] <: B"},
+    {"K #any*", "A", "AliasedDefault[Id[A]!] <: B!"},
+    {"K #any*", "A", "(Id[A!]!, C) <: (B, K val)"},
+    {"K #any*", "A", "A! <: C box"},
+    {"K #any*", "A", "A! <: C trn!"},
+    {"K #any*", "A", "Id[A!]! <: C box"},
+    {"K #any*", "A!", "Id[A!]! <: B"},
+    {"Any #any*", "A!", "Id[A!]! <: (S trn | B)"},
+    {"Any #any*", "A", "A! <: (B | S iso)"},
+    {"Any #any*", "A", "Id[A!]! <: (B | S iso)"},
+    {"Any #any*", "A", "A! <: (S iso | B)"},
+    {"Any #any*", "A", "A! <: (B & Any #any)"},
+    {"Any #any*", "A", "A! <: U[B]"},
+    {"Any #any*", "A", "A! <: D"},
+    {"(K #any* | S #any*)", "A", "A! <: (B | S iso)"},
+
+    // Each E is also a B, but an A that is an E is a trn and not a box.
+    {"K #any", "A", "A <: (B | E)"},
+    {"K #any", "A", "A <: (E | B)"},
+    {"K #any", "A", "A <: ((B | E) & Any #any)"},
+    {"K #any", "A", "A^ <: (B | E^)"},
+    {"K #any", "A", "A! <: (B | E)"},
+    {"K #any", "A", "A <: (E! | E)"},
+    {"K #any", "A", "Id[A^]! <: (E! | E)"},
+    {"K #any", "A", "Id[A^]! <: (B | E)"},
+    {"K #any*", "A", "A <: (B | F | E)"},
+    {"(K #any | S #any)", "A", "A <: (B | E | S iso)"}
+  };
+
+  for(const auto& row : rows)
+  {
+    for(const char* copy : {"tag", "val"})
+    {
+      std::string src = std::string(
+        "class K\n"
+        "class S\n"
+        "type Id[X: Any #any*] is X\n"
+        "type AliasedDefault[X: Any #any*, Y: Any #any* = X!] is Y\n"
+        "type U[X: Any #any*] is (X | S iso)\n"
+        "interface Source[T: Origin iso, A: Any #any*]\n"
+        "  fun box take(): T^->") + row.element + "\n"
+        "primitive P\n"
+        "  fun f[T: Origin iso, A: " + row.a + ", B: K box, C: K #any,\n"
+        "    D: (K box | S iso), E: K trn, F: K val](\n"
+        "    s: Source[T, A] box):\n"
+        "    ((K " + copy + " | S tag | None), T^->" + row.element + ")\n"
+        "  =>\n"
+        "    let x = s.take()\n"
+        "    let y = iftype " + row.condition + " then x else None end\n"
+        "    (y, consume x)\n";
+      SCOPED_TRACE(src);
+
+      if(strcmp(copy, "tag") == 0)
+        COMPILE_AT("verify", src.c_str());
+      else
+        REJECT_AT("expr", src.c_str(), 16,
+          "function body isn't the result type");
+    }
+  }
+}
+
+TEST_F(ViewpointDowngradeTest, UnionOnTheRightKeepsAClassThatIsASubtype)
+{
+  // Outside of the branch, `K box` is written as a K trn^, which is a subtype
+  // of B. Seen through a box, the value is a box and not a val.
+  for(const char* condition : {"A! <: (B | K box)", "A! <: (K box | B)"})
+  {
+    for(const char* copy : {"box", "val"})
+    {
+      std::string src = std::string("class K\n"
+        "interface Source[A: Any #any*]\n"
+        "  fun box take(): box->A\n"
+        "primitive P\n"
+        "  fun f[A: K trn, B: K val](s: Source[A] box): (K ") + copy +
+        " | None) =>\n"
+        "    let x = s.take()\n"
+        "    iftype " + condition + " then consume x else None end\n";
+      SCOPED_TRACE(src);
+
+      if(strcmp(copy, "box") == 0)
+        COMPILE_AT("verify", src.c_str());
+      else
+        REJECT_AT("expr", src.c_str(), 7,
+          "function body isn't the result type");
+    }
+  }
+}
+
+TEST_F(ViewpointDowngradeTest, UnionOnTheRightWithTheSameSetOfCapabilities)
+{
+  // The two types on the right side have the same set of capabilities, but one
+  // can be a trn where the other is a box. A copy of the value is a tag then,
+  // so a result type that makes it a val is an error.
+  const char* const values[] =
+  {
+    "iftype A <: (B^ | Al[B]^) then x else None end",
+    "iftype A <: (Al[B]^ | B^) then x else None end",
+    "iftype D <: B^ then iftype A <: (D | Al[B]^) then x else None end "
+      "else None end"
+  };
+
+  for(const char* value : values)
+  {
+    for(const char* copy : {"K tag", "Al2[T^->Al[B]^]"})
+    {
+      std::string src = std::string("class K\n"
+        "type Al[X: Any #any*] is X!\n"
+        "type Al2[X: Any #any*] is Al[Al[X]]\n"
+        "interface Source[T: Origin iso, A: Any #any*]\n"
+        "  fun box take(): T^->A\n"
+        "primitive P\n"
+        "  fun f[T: Origin iso, A: K #any*, B: K #any*, D: K #any*](\n"
+        "    s: Source[T, A] box):\n"
+        "    ((") + copy + " | None), T^->A)\n"
+        "  =>\n"
+        "    let x = s.take()\n"
+        "    let y = " + value + "\n"
+        "    (y, consume x)\n";
+      SCOPED_TRACE(src);
+
+      if(strcmp(copy, "K tag") == 0)
+        COMPILE_AT("verify", src.c_str());
+      else
+        REJECT_AT("expr", src.c_str(), 13,
+          "function body isn't the result type");
+    }
+  }
+}
+
+TEST_F(ViewpointDowngradeTest, UnionOnTheRightWithAnotherCapability)
+{
+  // Only an A that is an S can take the branch with a capability other than
+  // val, so a copy is a K val or an S tag.
+  struct { const char* a; const char* b; const char* condition; } rows[] =
+  {
+    {"(K #any | S #any*)", "K val", "A! <: (B | S trn)"},
+    {"(K #any | S #any*)", "K val", "A! <: (S trn | B)"},
+    {"Any #any", "K val", "A! <: (B | S box)"},
+    {"Any #any*", "K val", "A! <: (B | S trn)"},
+    {"Any #any*", "K val", "A! <: (B! | S trn)"},
+    {"Any #any*", "K val", "Id[A!]! <: (B | S box)"},
+    {"Any #any*", "K val", "A! <: U[B]"},
+    {"Any #any*", "(K val | S trn)", "A! <: B"},
+    {"Any #any*", "K val", "(A!, T) <: ((B | S trn), Origin iso)"},
+    {"K #any", "K val", "A <: (B | C)"}
+  };
+
+  for(const auto& row : rows)
+  {
+    std::string src = std::string(
+      "class K\n"
+      "class S\n"
+      "type Id[X: Any #any*] is X\n"
+      "type U[X: Any #any*] is (X | S trn)\n"
+      "interface Source[T: Origin iso, A: Any #any*]\n"
+      "  fun box take(): T^->A\n"
+      "primitive P\n"
+      "  fun f[T: Origin iso, A: ") + row.a + ", B: " + row.b + ", C: K val](\n"
+      "    s: Source[T, A] box): ((K val | S tag | None), T^->A)\n"
+      "  =>\n"
+      "    let x = s.take()\n"
+      "    let y = iftype " + row.condition + " then x else None end\n"
+      "    (y, consume x)\n";
+    SCOPED_TRACE(src);
+    COMPILE_AT("verify", src.c_str());
+  }
+
+  // The same for a field that is seen through an iso.
+  COMPILE_AT("verify",
+    "class K\n"
+    "class S\n"
+    "class Slot[X]\n"
+    "  let item: X\n"
+    "  new create(x: X) => item = consume x\n"
+    "primitive P\n"
+    "  fun f[A: Any #any, B: K val](w: Slot[A] iso):\n"
+    "    (K val | S tag | None)\n"
+    "  =>\n"
+    "    let x = (consume w).item\n"
+    "    let y = iftype A! <: (B | S box) then x else None end\n"
+    "    y\n");
+}
+
 TEST_F(ViewpointDowngradeTest, ViewpointAndValueNarrowedTogether)
 {
   // Only the value's own type is written as its supertype. T's capability

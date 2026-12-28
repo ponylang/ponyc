@@ -974,9 +974,79 @@ TEST_F(CapSetTest, TypeParameterSetHasWhatPonycAccepts)
     {"A: Foo #any", "A^ <: Foo trn^", false, 0, "trn", "", "", ""},
     {"A: Foo #any", "A^ <: Foo tag", false, 0, "tag", "", "", ""},
     {"A: Foo #any", "A^ <: Foo iso", false, 0, "iso", "", "iso", "#8002"},
-    {"A: Foo #any", "A^ <: Foo #send", false, 0, "iso val tag", "", "iso",
-      "#8002"},
+    {"A: Foo #any", "A^ <: Foo #send", false, 0, "val tag", "", "", ""},
     {"A: Foo #any", "A^ <: Foo val", false, 0, "val", "", "", ""},
+    {"A: Foo #any*", "A! <: Foo iso", false, 0, "iso^", "", "", ""},
+    {"A: Foo #any*", "A! <: Foo trn", false, 0, "trn^", "", "", ""},
+    {"A: Foo #any*", "A! <: Foo ref", false, 0, "ref", "", "", ""},
+    {"A: Foo #any*", "A! <: Foo val", false, 0, "val", "", "", ""},
+    {"A: Foo #any*", "A! <: Foo box", false, 0, "trn box", "", "", ""},
+    {"A: Foo #any*", "A! <: Foo tag", false, 0, "iso tag", "", "", ""},
+    {"A: Foo #any*", "A^ <: Foo iso^", false, 0, "iso^ iso", "", "", ""},
+    {"A: Foo #any*", "A^ <: Foo trn^", false, 0, "trn^ trn", "", "", ""},
+    {"A: Foo #any*", "A^ <: Foo tag", false, 0, "tag", "", "", ""},
+    {"A: Foo #any*, B: Foo val", "A! <: B", false, 0, "val", "", "", ""},
+    {"A: Foo #any", "A! <: S", false, 0, "val", "", "", ""},
+    {"A: Foo #any", "A! <: (Foo iso | Foo val)", false, 0, "val", "", "", ""},
+    {"B: Foo trn, X: B!, A: Foo #any*", "A! <: X", false, 2, "trn box", "", "",
+      ""},
+    {"A: Foo #any*", "A! <: Foo val", true, 0, "val", "", "", ""},
+    {"A: Foo #any*", "A! <: Foo tag", true, 0, "iso tag", "", "", ""},
+    {"A: Foo #any*", "A! <: Foo #share", false, 0, "iso val tag", "", "", ""},
+    {"A: Foo #any*", "A^ <: Foo #send^", false, 0, "iso^ iso val tag", "", "",
+      ""},
+    {"A: Foo #send*", "A! <: Foo iso", false, 0, "iso^", "", "", ""},
+    {"A: Foo #send*", "A! <: Foo val", false, 0, "val", "", "", ""},
+    {"A: Foo #send*", "A! <: Foo tag", false, 0, "iso val tag", "", "val",
+      "#7382"},
+    {"A: Foo #send*", "A^ <: Foo iso^", false, 0, "iso^ iso", "", "", ""},
+    {"A: Foo #any*", "Id[A!]^ <: Foo tag", false, 0, "iso tag", "", "", ""},
+    {"A: Foo #any*", "Id[A!]^ <: Foo iso^", false, 0, "iso^", "", "", ""},
+    {"A: Foo #any*", "Id[A!]! <: Foo tag", false, 0, "iso^ iso tag", "", "",
+      ""},
+    {"A: Foo #any*", "Id[A!]! <: Foo box", false, 0, "trn^ trn box", "", "",
+      ""},
+    {"A: Foo #any*", "Id[A^]! <: Foo iso", false, 0, "iso^ iso", "", "", ""},
+    {"A: Foo #any*", "Id[A^]! <: Foo tag", false, 0, "tag", "", "", ""},
+    {"A: Foo #any*", "AliasThenConsume[A] <: Foo iso^", false, 0, "iso^", "",
+      "", ""},
+    {"A: Foo #any*", "ConsumeThenAlias[A] <: Foo iso", false, 0, "iso^ iso", "",
+      "", ""},
+    {"A: Foo #any*", "AliasTwice[A] <: Foo tag", false, 0, "iso^ iso tag", "",
+      "", ""},
+    {"A: Foo #send*", "Id[A^]! <: Foo iso", false, 0, "iso^ iso", "", "", ""},
+    {"A: Foo #any", "Id[A!]^ <: Foo #send", false, 0, "iso val tag", "", "",
+      ""},
+    {"A: Foo #any", "Id[A^]! <: Foo iso", false, 0, "iso", "", "", ""},
+    {"A: Foo #any*", "Id[A!]! <: Foo tag", true, 0, "iso^ iso tag", "", "", ""},
+    {"A: Foo #any", "Id[A!]! <: Foo tag", false, 0, "iso tag", "", "", ""},
+    {"A: Foo #send*", "Id[A!]^ <: Foo tag", false, 0, "iso val tag", "", "val",
+      "#7382"},
+    {"A: Foo #send*", "Id[A!]! <: Foo tag", false, 0, "iso^ iso val tag", "",
+      "val", "#7382"},
+    {"A: Foo #any*, B: Foo #any", "(Id[A^]!, B) <: (Foo trn, Foo box)", false,
+      0, "trn^ trn", "", "", ""},
+    {"A: Foo #any*, B: Foo #any*", "Pair[A!, B^]! <: (Foo tag, Foo iso)", false,
+      0, "iso^ iso tag", "", "", ""},
+    {"A: Foo #any*, B: Foo #any*", "Pair[A!, B^]! <: (Foo tag, Foo iso)", false,
+      1, "iso^ iso", "", "", ""},
+    {"A: Foo #any*, B: Foo #any*", "(A!, Id[B!]^) <: (Foo tag, Foo tag)", false,
+      0, "iso tag", "", "", ""},
+    {"A: Foo #any*, B: Foo #any*", "(A!, Id[B!]^) <: (Foo tag, Foo tag)", false,
+      1, "iso tag", "", "", ""},
+    {"A: Foo #any*", "Aliased[Id[A]!] <: Foo tag", false, 0, "iso^ iso tag", "",
+      "", ""},
+    {"A: Foo #any*", "Twice[Id[A]] <: Foo tag", false, 0, "iso^ iso tag", "",
+      "", ""},
+    {"A: Foo #any*", "Consumed[Id[A]!] <: Foo iso^", false, 0, "iso^", "", "",
+      ""},
+    {"A: Foo #any*", "Aliased[Id[A]^] <: Foo iso", false, 0, "iso^ iso", "", "",
+      ""},
+    {"A: Foo #any*", "Mixed[Id[A]^] <: Foo iso^", false, 0, "iso^ iso", "", "",
+      ""},
+    {"A: Foo #any*, B: Foo #any*",
+      "Aliased[Id[Pair[A, B]]!] <: (Foo tag, Foo tag)", false, 0,
+      "iso^ iso tag", "", "", ""},
     {"A: Foo #any", "A <: Foo val", true, 0, "val", "", "", ""},
     {"A: Foo #any", "A! <: Foo tag", true, 0, "iso tag", "", "", ""},
     {"A: Foo #any, B: Foo #any", "(A!, B) <: (Foo tag, Foo box)", true, 0,
@@ -985,7 +1055,7 @@ TEST_F(CapSetTest, TypeParameterSetHasWhatPonycAccepts)
     {"A: Foo #send", "A! <: Foo tag", false, 0, "iso val tag", "", "val",
       "#7382"},
     {"A: (Foo trn | Foo val)", "A! <: (Foo box & T1 #read)", false, 0,
-      "trn val", "", "val", "#7382"},
+      "trn", "", "", ""},
     {"A: Foo #any, B: A!", "B! <: Foo tag", false, 1, "ref val box tag", "",
       "ref val box", "#7382"},
     {"A: Foo #any", "A <: Foo #send^", false, 0, "val tag", "", "", ""},
@@ -1013,6 +1083,15 @@ TEST_F(CapSetTest, TypeParameterSetHasWhatPonycAccepts)
       "class Obj is (Foo & T1 & T2)\n"
       "type S is (Foo iso | Foo val)\n"
       "type S2 is (Foo box | T1 val)\n"
+      "type Id[X: Any #any*] is X\n"
+      "type AliasThenConsume[X: Any #any*] is Id[X!]^\n"
+      "type ConsumeThenAlias[X: Any #any*] is Id[X^]!\n"
+      "type AliasTwice[X: Any #any*] is Id[X!]!\n"
+      "type Pair[X: Any #any*, Y: Any #any*] is (X, Y)\n"
+      "type Aliased[X: Any #any*, Y: Any #any* = X!] is Y\n"
+      "type Consumed[X: Any #any*, Y: Any #any* = X^] is Y\n"
+      "type Twice[X: Any #any*, Y: Any #any* = X!, Z: Any #any* = Y!] is Z\n"
+      "type Mixed[X: Any #any*, Y: Any #any* = X!, Z: Any #any* = Y^] is Z\n"
       "class Holder\n"
       "  fun hold(argument: Obj box) => None\n"
       "primitive P\n";
@@ -1077,28 +1156,230 @@ TEST_F(CapSetTest, TypeParameterSetWithoutAClauseOfAnInheritedGuard)
     {"A: Foo #any", "A^ <: Foo iso^ or A <: P", "iso"},
     {"A", "A! <: Foo tag or A <: (P & Foo val)", "iso tag"},
     {"A", "A <: (P & Foo val) or A! <: Foo box", "trn box"},
-    {"A", "A^ <: Foo iso^ or A <: (P & Foo val)", "iso"}
+    {"A", "A^ <: Foo iso^ or A <: (P & Foo val)", "iso"},
+    {"A: Foo #any*", "A! <: Foo tag or A <: P", "iso tag"},
+    {"A: Foo #any*", "A <: P or A! <: Foo tag", "iso tag"},
+    {"A: Foo #any*", "A! <: Foo iso or A <: P", "iso^"},
+    {"A: Foo #any*", "A^ <: Foo iso^ or A <: P", "iso^ iso"},
+    {"A: Foo #any*", "A! <: Foo iso or A <: P or A <: Foo val", "iso^ val"},
+    {"A: Foo #send*", "A! <: Foo iso or A <: P", "iso^"}
   };
 
   for(const auto& row : rows)
   {
-    SCOPED_TRACE(row.guard);
-    TearDown();
-    SetUp();
+    for(const char* set : {"#any", "#any*"})
+    {
+      std::string src = std::string("class Foo\n"
+        "class Bar\n"
+        "trait T[P: Any ") + set + "]\n"
+        "  fun f[" + row.params + "]() => None\n"
+        "  fun f[" + row.params + "]() iftype " + row.guard + " => None\n"
+        "class K is T[Bar val]\n";
+      SCOPED_TRACE(src);
+      TearDown();
+      SetUp();
+      TEST_COMPILE(src.c_str());
+
+      ast_t* cond = find(lookup_type("K"), TK_IFTYPEGUARD);
+      ASSERT_NE((ast_t*)NULL, cond);
+      ast_t* tp = ast_child(typeparam_narrowing_store(cond));
+      ASSERT_NE((ast_t*)NULL, tp);
+      EXPECT_EQ(row.set, text(typeparam_capset(tp)));
+    }
+  }
+}
+
+TEST_F(CapSetTest, TypeParameterSetInAnInheritedNarrowing)
+{
+  // The trait narrows P, and K narrows the A in the type argument for P.
+  struct
+  {
+    const char* constraint;
+    const char* arg;
+    const char* guard;
+    const char* expected;
+  } const rows[] =
+  {
+    {"Foo #any*", "A", "P <: Foo tag", "tag"},
+    {"Foo #any*", "A", "P! <: Foo tag", "iso tag"},
+    {"Foo #any*", "A", "P! <: Foo iso", "iso^"},
+    {"Foo #any*", "A!", "P <: Foo tag", "iso tag"},
+    {"Foo #any*", "A!", "P <: Foo iso", "iso^"},
+    {"Foo #any*", "A!", "P! <: Foo tag", "iso^ iso tag"},
+    {"Foo #any*", "A!", "P! <: Foo box", "trn^ trn box"},
+    {"Foo #any*", "A!", "P^ <: Foo iso^", "iso^"},
+    {"Foo #any*", "A!", "P^ <: Foo tag", "iso tag"},
+    {"Foo #any*", "A^", "P <: Foo iso^", "iso^ iso"},
+    {"Foo #any*", "A^", "P <: Foo tag", "tag"},
+    {"Foo #any*", "A^", "P! <: Foo iso", "iso^ iso"},
+    {"Foo #any*", "A^", "P! <: Foo tag", "tag"},
+    {"Foo #any*", "A^", "P^ <: Foo trn^", "trn^ trn"},
+    {"Foo #any", "A!", "P <: Foo tag", "iso tag"},
+    {"Foo #any", "A!", "P! <: Foo box", "trn box"},
+    {"Foo #any", "A^", "P! <: Foo iso", "iso"},
+
+    // The last clause doesn't hold for K, so K's guard doesn't have it.
+    {"Foo #any*", "A!", "P! <: Foo tag or P! <: Foo box or P <: Bar val",
+      "iso^ iso trn^ trn box tag"},
+    {"Foo #any*", "A^", "P! <: Foo iso or P <: Foo val or P <: Bar val",
+      "iso^ iso val"},
+    {"Foo #any*", "A!", "P^ <: Foo iso^ or P^ <: Foo val or P <: Bar val",
+      "iso^ val"},
+
+    // The subject has more than one modifier.
+    {"Foo #any*", "A", "Id[P!]^ <: Foo tag", "iso tag"},
+    {"Foo #any*", "A!", "Id[P!]^ <: Foo tag", "iso^ iso tag"},
+    {"Foo #any*", "A^", "Id[P!]! <: Foo tag or P <: Bar val", "iso^ iso tag"},
+    {"Foo #any", "A^", "Id[P^]! <: Foo iso or P <: Bar val", "iso"}
+  };
+
+  for(const auto& row : rows)
+  {
     std::string src = std::string("class Foo\n"
       "class Bar\n"
-      "trait T[P: Any #any]\n"
-      "  fun f[") + row.params + "]() => None\n"
-      "  fun f[" + row.params + "]() iftype " + row.guard +
-      " => None\n"
-      "class K is T[Bar val]\n";
+      "type Id[X: Any #any*] is X\n"
+      "trait T[P: Any #any*]\n"
+      "  fun f() => None\n"
+      "  fun f() iftype ") + row.guard + " => None\n"
+      "class K[A: " + row.constraint + "] is T[" + row.arg + "]\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
     TEST_COMPILE(src.c_str());
 
     ast_t* cond = find(lookup_type("K"), TK_IFTYPEGUARD);
     ASSERT_NE((ast_t*)NULL, cond);
     ast_t* tp = ast_child(typeparam_narrowing_store(cond));
     ASSERT_NE((ast_t*)NULL, tp);
-    EXPECT_EQ(row.set, text(typeparam_capset(tp)));
+    EXPECT_EQ(row.expected, text(typeparam_capset(tp)));
+  }
+}
+
+TEST_F(CapSetTest, MethodTypeParameterSetInAnInheritedGuard)
+{
+  // The constraint of X is P, so for K it's what the type argument for P is.
+  // The last clause doesn't hold for K, so K's guard doesn't have it.
+  struct
+  {
+    const char* constraint;
+    const char* arg;
+    const char* guard;
+    const char* expected;
+  } const rows[] =
+  {
+    {"Foo #any*", "A", "X! <: Foo iso or X <: Bar val", "iso^"},
+    {"Foo #any*", "A^", "X! <: Foo iso or X <: Bar val", "iso^"},
+    {"Foo #any*", "A^", "X! <: Foo trn or X <: Bar val", "trn^"},
+    {"Foo #any", "A^", "X! <: Foo iso or X <: Bar val", "iso^"},
+    {"Foo #any", "A^", "X! <: Foo trn or X <: Bar val", "trn^"},
+    {"Foo #any", "A^", "X^ <: Foo iso^ or X <: Bar val", "iso^"},
+    {"Foo #any", "A^", "X! <: Foo iso or X <: Foo val or X <: Bar val",
+      "iso^ val"}
+  };
+
+  for(const auto& row : rows)
+  {
+    std::string src = std::string("class Foo\n"
+      "class Bar\n"
+      "trait T[P: Any #any*]\n"
+      "  fun f[X: P]() => None\n"
+      "  fun f[X: P]() iftype ") + row.guard + " => None\n"
+      "class K[A: " + row.constraint + "] is T[" + row.arg + "]\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_COMPILE(src.c_str());
+
+    ast_t* cond = find(lookup_type("K"), TK_IFTYPEGUARD);
+    ASSERT_NE((ast_t*)NULL, cond);
+    ast_t* tp = ast_child(typeparam_narrowing_store(cond));
+    ASSERT_NE((ast_t*)NULL, tp);
+    EXPECT_EQ(row.expected, text(typeparam_capset(tp)));
+  }
+}
+
+TEST_F(CapSetTest, TypeParameterThatAnInheritedNarrowingIsNotAbout)
+{
+  // A guard on P doesn't narrow A if the type argument for P is `box->A`, has a
+  // capability of its own, or has more than one `!` or `^`. A then also keeps
+  // capabilities that don't meet the guard. That can only reject more code in
+  // the method, never accept more.
+  // With a constraint of Foo, a guard on `A tag` would always hold.
+  struct { const char* arg; const char* constraint; } rows[] =
+  {
+    {"box->A", "Foo"},
+    {"Id[A!]^", "Foo"},
+    {"Id[A^]!", "Foo"},
+    {"A tag", "Any"},
+    {"A tag^", "Any"},
+    {"A iso!", "Any"}
+  };
+
+  for(const auto& row : rows)
+  {
+    for(const char* guard : {"P <: Foo tag",
+      "P! <: Foo tag or P <: Foo val or P <: Bar val"})
+    {
+      std::string src = std::string("class Foo\n"
+        "class Bar\n"
+        "type Id[X: Any #any*] is X\n"
+        "trait T[P: Any #any*]\n"
+        "  fun f() => None\n"
+        "  fun f() iftype ") + guard + " => None\n"
+        "class K[A: " + row.constraint + " #any*] is T[" + row.arg + "]\n";
+      SCOPED_TRACE(src);
+      TearDown();
+      SetUp();
+      TEST_COMPILE(src.c_str());
+
+      ast_t* k = lookup_type("K");
+      ast_t* cond = find(k, TK_IFTYPEGUARD);
+      ASSERT_NE((ast_t*)NULL, cond);
+      EXPECT_EQ((ast_t*)NULL, narrowing_of(typeparam_narrowing_store(cond),
+        ast_child(ast_childidx(k, 1))));
+    }
+  }
+}
+
+TEST_F(CapSetTest, TypeParameterSetWithAnInheritedRightSide)
+{
+  // The type argument for P has a capability that X can't have. `needed` has
+  // each capability of A that meets a clause of the guard.
+  struct
+  {
+    const char* cls;
+    capset_t needed;
+  } const rows[] =
+  {
+    {"K[X: Foo #read] is T[Id[X] tag, Bar val]",
+      (capset_t)(CAPSET_ISO | CAPSET_VAL | CAPSET_TAG)},
+    {"K[X: Foo ref] is T[box->X, Bar val]",
+      (capset_t)(CAPSET_TRN | CAPSET_VAL | CAPSET_BOX)}
+  };
+
+  for(const auto& row : rows)
+  {
+    for(const char* guard : {"A! <: P or A <: Q or A! <: Foo val",
+      "A! <: Foo val or A! <: P or A <: Q"})
+    {
+      std::string src = std::string("class Foo\n"
+        "class Bar\n"
+        "type Id[X: Any #any*] is X\n"
+        "trait T[P: Any #any, Q: Any #any]\n"
+        "  fun f[A: Foo #any]() => None\n"
+        "  fun f[A: Foo #any]() iftype ") + guard + " => None\n"
+        "class " + row.cls + "\n";
+      SCOPED_TRACE(src);
+      TearDown();
+      SetUp();
+      TEST_COMPILE(src.c_str());
+
+      ast_t* cond = find(lookup_type("K"), TK_IFTYPEGUARD);
+      ASSERT_NE((ast_t*)NULL, cond);
+      ast_t* tp = ast_child(typeparam_narrowing_store(cond));
+      ASSERT_NE((ast_t*)NULL, tp);
+      EXPECT_EQ(CAPSET_NONE, row.needed & ~typeparam_capset(tp));
+    }
   }
 }
 

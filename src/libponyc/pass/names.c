@@ -739,58 +739,38 @@ static void subject_error(expansion_t* e)
       "something else");
 }
 
-// The `!` or `^` written on `type`, a type parameter or a type alias. In an
-// object literal or a lambda, `type` can be in an alias that has been through
-// the flatten pass. For #send* and #any*, that pass records the `!` or `^` as a
-// change of the capability.
-static token_id written_eph(ast_t* type)
+// Apply `op`, which stands for one or more `!` and `^`, to `params`, a type
+// parameter or a tuple of them.
+static void apply_op(ast_t* params, cap_eph_op_t op)
 {
-  if(!cap_series_eph_only(type))
-    return type_eph(type);
-
-  cap_eph_op_t ops[CAP_EPH_OPS_MAX];
-  int count = cap_series_eph_ops(type, ops);
-  pony_assert(count == 1);
-  (void)count;
-
-  return (ops[0] == CAP_EPH_CONSUME) ? TK_EPHEMERAL : TK_ALIASED;
-}
-
-// Apply `eph`, a `!`, a `^` or TK_NONE, to `params`, a type parameter or a
-// tuple of them.
-static bool apply_eph(expansion_t* e, ast_t* params, token_id eph)
-{
-  if(eph == TK_NONE)
-    return true;
-
   if(ast_id(params) == TK_TUPLETYPE)
   {
     for(ast_t* p = ast_child(params); p != NULL; p = ast_sibling(p))
-    {
-      if(!apply_eph(e, p, eph))
-        return false;
-    }
+      apply_op(p, op);
 
-    return true;
+    return;
   }
-
-  ast_t* param_eph = ast_childidx(params, 2);
-
-  if(ast_id(param_eph) == TK_NONE)
-  {
-    ast_setid(param_eph, eph);
-    return true;
-  }
-
-  if((eph == TK_EPHEMERAL) && (ast_id(param_eph) == TK_EPHEMERAL))
-    return true;
 
   // `(A!)^`, `(A!)!` and `(A^)!` are each different from `A`, `A!` and `A^` for
-  // an A that can be an iso^.
-  ast_error(e->opt->check.errors, e->written, "ponyc can't check an iftype %s "
-    "whose subtype has more than one '!' or '^' after expanding its type "
-    "aliases", e->what);
-  return false;
+  // an A that can be an iso^, so a second one can't replace the first.
+  type_record_eph(params, op, params);
+}
+
+// Apply each `!` and `^` on `type`, a type parameter or a type alias, to
+// `params`, in order. More than one is always recorded. A single one can be
+// recorded or in type_eph.
+static void apply_modifiers(ast_t* params, ast_t* type)
+{
+  if(cap_series_eph_only(type))
+  {
+    cap_eph_op_t ops[CAP_EPH_OPS_MAX];
+    int count = cap_series_eph_ops(type, ops);
+
+    for(int i = 0; i < count; i++)
+      apply_op(params, ops[i]);
+  } else if(type_eph(type) != TK_NONE) {
+    apply_op(params, cap_eph_op(type_eph(type)));
+  }
 }
 
 // What `def`, a type alias, stands for. The result belongs to `e`. Returns NULL
@@ -834,11 +814,8 @@ static ast_t* expand_argument(expansion_t* e, ast_t* alias, ast_t* param)
 
   ast_t* arg = expand_type(e, ast_childidx(ast_childidx(alias, 1), index));
 
-  if((arg != NULL) && !apply_eph(e, arg, ast_id(ast_childidx(param, 2))))
-  {
-    ast_free_unattached(arg);
-    return NULL;
-  }
+  if(arg != NULL)
+    apply_modifiers(arg, param);
 
   return arg;
 }
@@ -861,25 +838,6 @@ static ast_t* add_element(expansion_t* e, ast_t* tuple, ast_t* element)
   return NULL;
 }
 
-// `params`, a type parameter or a tuple of them, with the `count` steps in
-// `ops`. This frees `params`. Returns NULL after reporting an error.
-static ast_t* expand_steps(expansion_t* e, ast_t* params,
-  const cap_eph_op_t* ops, size_t count)
-{
-  ast_t* type = add_steps(params, ops, count, e->opt);
-  ast_free_unattached(params);
-
-  if(type == NULL)
-  {
-    subject_error(e);
-    return NULL;
-  }
-
-  ast_t* result = expand_type(e, type);
-  ast_free_unattached(type);
-  return result;
-}
-
 // expand_type for a viewpoint. One that the program wrote can't be in a
 // subject.
 static ast_t* expand_viewpoint(expansion_t* e, ast_t* arrow)
@@ -894,8 +852,12 @@ static ast_t* expand_viewpoint(expansion_t* e, ast_t* arrow)
 
   ast_t* params = expand_type(e, recorded);
   cap_eph_op_t ops[2];
-  size_t count = arrow_mods_ops(arrow, ops);
-  return (params != NULL) ? expand_steps(e, params, ops, count) : NULL;
+  size_t count = (params != NULL) ? arrow_mods_ops(arrow, ops) : 0;
+
+  for(size_t i = 0; i < count; i++)
+    apply_op(params, ops[i]);
+
+  return params;
 }
 
 // The type parameter or the tuple of type parameters that `type` stands for,
@@ -950,8 +912,9 @@ static ast_t* expand_type(expansion_t* e, ast_t* type)
       NODE(TK_TYPEPARAMREF,
         ID(ast_name(ast_child(type)))
         NONE
-        NODE(written_eph(type))));
+        NONE));
     ast_setdata(param, ast_data(type));
+    apply_modifiers(param, type);
     return param;
   }
 
@@ -973,19 +936,8 @@ static ast_t* expand_type(expansion_t* e, ast_t* type)
     result = expand_argument(e, type, params);
   }
 
-  if((result != NULL) && ast_checkflag(type, AST_FLAG_DEFERRED_MODIFIER))
-  {
-    // The compiler put this `!` or `^` there, as it does on a type parameter.
-    cap_eph_op_t op = (type_eph(type) == TK_ALIASED) ? CAP_EPH_ALIAS :
-      CAP_EPH_CONSUME;
-    return expand_steps(e, result, &op, 1);
-  }
-
-  if((result != NULL) && !apply_eph(e, result, written_eph(type)))
-  {
-    ast_free_unattached(result);
-    return NULL;
-  }
+  if(result != NULL)
+    apply_modifiers(result, type);
 
   return result;
 }
@@ -1000,8 +952,8 @@ static ast_t* unresolved_param(pass_opt_t* opt, ast_t* written, ast_t* param)
       NONE
       ID(ast_name(id))
       NONE
-      NODE(ast_id(cap))
-      NODE(ast_id(eph))));
+      TREE(cap)
+      TREE(eph)));
   return subject;
 }
 

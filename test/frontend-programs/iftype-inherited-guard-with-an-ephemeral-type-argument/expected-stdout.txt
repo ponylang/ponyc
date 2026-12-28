@@ -1,0 +1,14 @@
+iso: - tag - iso^ - - - | tag tag - - - a tag - | - - iso iso^ - - an iso^
+iso^: - - iso iso^ - - an iso^ | - tag - iso^ - - - | - - iso iso^ - - an iso^
+trn: - - - - or - - | - - - - or - - | - - - - - - -
+trn^: - - - - - - - | - - - - or - - | - - - - - - -
+ref: - - - - or - - | - - - - or - - | - - - - or - -
+val: - - - - - - - | - - - - - - - | - - - - - - -
+box: - - - - or - - | - - - - or - - | - - - - or - -
+tag: tag tag - - - a tag - | tag tag - - - a tag - | tag tag - - - a tag -
+#any, iso: tag tag - - - a tag - | - - iso iso^ - - an iso^
+#any, trn: - - - - or - - | - - - - - - -
+iso, iso: tuple and
+iso, val: - -
+trn, iso: - -
+tag, iso^: tuple and

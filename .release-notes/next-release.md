@@ -8081,7 +8081,7 @@ A value of type `A` can be ephemeral here, so a variable, a field, a parameter o
 
 You can use `A` as a type argument only for a type parameter that allows every capability that `A` can have. `Array[A]` is an error, and `Array[A!]` isn't.
 
-An `iftype` expression can have the new sets on its right side, as in `iftype A <: Any #send* then`. If no capability that the condition leaves can be ephemeral, as in `iftype A <: Any val then` or `iftype A <: Any iso then`, a variable can have the type `A` in that branch. A condition on `A!` or `A^` doesn't change what `A` can be in the branch.
+An `iftype` expression can have the new sets on its right side, as in `iftype A <: Any #send* then`. If no capability that the condition leaves can be ephemeral, as in `iftype A <: Any val then` or `iftype A <: Any iso then`, a variable can have the type `A` in that branch. A condition on `A!` or `A^` limits `A` too. In the branch of `iftype A! <: Any val then`, `A` is a `val`.
 
 There can't be a space before the `*`.
 
@@ -19706,7 +19706,7 @@ primitive P
   fun guarded[A: Any val](a: A): String => ""
 ```
 
-All of these now compile. The aliases in a subject have to stand for a type parameter or a tuple of different type parameters. An alias can also add `!` or `^`. If that gives more than one of them, it's an error unless they're all `^`, so you can't use `Id[A!]^`.
+All of these now compile. The aliases in a subject have to stand for a type parameter or a tuple of different type parameters. An alias can also add `!` or `^`, so a type parameter can have more than one of them. They apply from the inside out: in `Id[A!]^`, first the `!` and then the `^`.
 
 This also fixes a valid `iftype` being rejected inside another one in an object literal or a lambda, when the outer one narrows the constraint of the inner one's type parameter. With `[A: Any #any, B: A]`, that's an `iftype` on `B` inside one on `A`.
 
@@ -20356,7 +20356,7 @@ actor Main
     P.f[C box]()
 ```
 
-The program compiles now. The same goes for a method call or a constructor call with such a type argument, for nested `iftype`s whose conditions can't both hold, and for a method with an `iftype` guard that no type argument satisfies. In a lambda, an object literal or a partial application, `ponyc` still checks these type arguments.
+The program compiles now. The same goes for a method call or a constructor call with such a type argument, for nested `iftype`s whose conditions can't both hold, and for a method with an `iftype` guard that no type argument satisfies. In such a branch or method, `ponyc` still checks these type arguments in a partial application and in the code of a lambda or an object literal.
 
 ## Fix slow type checking of type aliases that nest through tuples
 

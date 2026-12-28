@@ -3,7 +3,6 @@
 #include "cap.h"
 #include "compattype.h"
 #include "guard.h"
-#include "type_assume.h"
 #include "reify.h"
 #include "typealias.h"
 #include "typeparam.h"
@@ -96,6 +95,13 @@ static ast_t* alias_single_core(ast_t* type, bool keep_ephemeral)
   }
 
   cap_eph_op_t op = keep_ephemeral ? CAP_EPH_ALIAS_KEEP_EPH : CAP_EPH_ALIAS;
+
+  if(type_must_record_eph(type))
+  {
+    type = ast_dup(type);
+    type_record_eph(type, op, type);
+    return type;
+  }
 
   if(cap_series_needs_eph_op(type, op))
   {
@@ -433,10 +439,17 @@ static ast_t* consume_single(ast_t* type, token_id ccap, eph_rule_t rule,
 
   if((ccap == TK_NONE) || (ccap == TK_ALIASED))
   {
+    cap_eph_op_t op = (ccap == TK_ALIASED) ?
+      CAP_EPH_UNALIAS : CAP_EPH_CONSUME;
+
+    if(type_must_record_eph(type))
+    {
+      type_record_eph(type, op, (pos != NULL) ? pos : type);
+      return type;
+    }
+
     if(cap_series_can_track_eph(type))
     {
-      cap_eph_op_t op = (ccap == TK_ALIASED) ?
-        CAP_EPH_UNALIAS : CAP_EPH_CONSUME;
       type_apply_eph(type, op, (pos != NULL) ? pos : type);
       return type;
     }
@@ -2538,172 +2551,6 @@ bool sendable(ast_t* type, pass_opt_t* opt)
   return ok;
 }
 
-#define STRIP_MAX_DEPTH 32
-
-// An alias reference that is being unfolded.
-typedef struct strip_link_t
-{
-  ast_t* ref;
-  const struct strip_link_t* parent;
-} strip_link_t;
-
-// Whether strip_ephemeral would remove something from `type`. This reads the
-// bodies of aliases as they are written, each alias once for each distinct
-// reference to it, so it doesn't unfold any.
-static bool has_strippable(ast_t* type, alias_memo_t** seen)
-{
-  switch(ast_id(type))
-  {
-    case TK_NOMINAL:
-    case TK_TYPEPARAMREF:
-    case TK_TYPEALIASREF:
-    {
-      // The iso^ and trn^ of #send* and #any* aren't in the ephemerality.
-      pony_assert(!is_cap_star(type_cap(type)) ||
-        cap_series_owns_eph(type));
-
-      if(((type_eph(type) == TK_EPHEMERAL) && cap_tracks_eph(type_cap(type))) ||
-        (cap_series_owns_eph(type) &&
-        cap_series_needs_eph_op(type, CAP_EPH_STRIP)))
-        return true;
-
-      if(ast_id(type) != TK_TYPEALIASREF)
-        break;
-
-      if(*seen == NULL)
-        *seen = alias_memo_create();
-
-      const void* known;
-
-      if(!alias_memo_get(*seen, type, &known))
-      {
-        alias_memo_put(*seen, type, NULL);
-        ast_t* body = typealias_body((ast_t*)ast_data(type));
-
-        if((body != NULL) && has_strippable(body, seen))
-          return true;
-      }
-      break;
-    }
-
-    default: {}
-  }
-
-  for(ast_t* child = ast_child(type); child != NULL;
-    child = ast_sibling(child))
-  {
-    if(has_strippable(child, seen))
-      return true;
-  }
-
-  return false;
-}
-
-static bool has_strippable_ephemeral(ast_t* type)
-{
-  alias_memo_t* seen = NULL;
-  bool r = has_strippable(type, &seen);
-
-  if(seen != NULL)
-    alias_memo_free(seen);
-
-  return r;
-}
-
-static ast_t* strip_type(ast_t* type, const strip_link_t* links, size_t depth);
-
-// Replaces each child of `parent` with a stripped copy.
-static bool strip_children(ast_t* parent, const strip_link_t* links,
-  size_t depth)
-{
-  for(ast_t* child = ast_child(parent); child != NULL;
-    child = ast_sibling(child))
-  {
-    ast_t* stripped = strip_type(child, links, depth + 1);
-
-    if(stripped == NULL)
-      return false;
-
-    ast_replace(&child, stripped);
-  }
-
-  return true;
-}
-
-static ast_t* strip_type(ast_t* type, const strip_link_t* links, size_t depth)
-{
-  if(!has_strippable_ephemeral(type))
-    return ast_dup(type);
-
-  if(depth >= STRIP_MAX_DEPTH)
-    return NULL;
-
-  if(ast_id(type) == TK_TYPEALIASREF)
-  {
-    for(const strip_link_t* l = links; l != NULL; l = l->parent)
-    {
-      if(type_assume_same(l->ref, type, true))
-        return NULL;
-    }
-
-    // Unfold first, because an alias can use `^`: with
-    // `type Aliased[A] is A!`, Aliased[C iso^] is C iso, not C iso!.
-    ast_t* unfolded = typealias_unfold(type);
-
-    if(unfolded == NULL)
-      return NULL;
-
-    strip_link_t link = {type, links};
-    ast_t* stripped = strip_type(unfolded, &link, depth + 1);
-    ast_free_unattached(unfolded);
-    return stripped;
-  }
-
-  ast_t* copy = ast_dup(type);
-  bool ok = true;
-
-  switch(ast_id(type))
-  {
-    case TK_NOMINAL:
-      ok = strip_children(ast_childidx(copy, 2), links, depth);
-      // fall through
-
-    case TK_TYPEPARAMREF:
-      if(cap_series_owns_eph(copy))
-        ok = ok && (!cap_series_needs_eph_op(copy, CAP_EPH_STRIP) ||
-          type_apply_eph(copy, CAP_EPH_STRIP, copy));
-      else if(type_eph(copy) == TK_EPHEMERAL)
-        type_set_eph(copy, TK_NONE);
-      break;
-
-    case TK_ARROW:
-    {
-      // Only the right side: `iso^->box` is `val`, and `iso->box` is `tag`.
-      ast_t* right = ast_childidx(copy, 1);
-      ast_t* stripped = strip_type(right, links, depth + 1);
-      ok = stripped != NULL;
-
-      if(ok)
-        ast_replace(&right, stripped);
-      break;
-    }
-
-    case TK_UNIONTYPE:
-    case TK_ISECTTYPE:
-    case TK_TUPLETYPE:
-      ok = strip_children(copy, links, depth);
-      break;
-
-    default: {}
-  }
-
-  if(ok)
-    return copy;
-
-  ast_free_unattached(copy);
-  return NULL;
-}
-
 // A copy of `type` after consume_type with `cap`. consume_type gives NULL for
 // an intersection that no value can have, such as `(A iso & A ref)`. This
 // changes the members of one too.
@@ -2778,11 +2625,18 @@ ast_t* apply_eph_changes(ast_t* type, ast_t* from, pass_opt_t* opt)
         break;
 
       case CAP_EPH_STRIP:
-        next = strip_ephemeral(result);
+      {
+        // A `^` and then a `!`. They don't change the type arguments.
+        ast_t* consumed = consume_each(result, TK_NONE, opt);
+        next = alias(consumed, opt);
+
+        if(next != consumed)
+          ast_free_unattached(consumed);
         break;
+      }
     }
 
-    // NULL is for a type alias that can't be unfolded, or that nests too deep.
+    // NULL is for a type alias that can't be unfolded.
     if((next != NULL) && (next != result))
     {
       ast_free_unattached(result);
@@ -2791,9 +2645,4 @@ ast_t* apply_eph_changes(ast_t* type, ast_t* from, pass_opt_t* opt)
   }
 
   return result;
-}
-
-ast_t* strip_ephemeral(ast_t* type)
-{
-  return strip_type(type, NULL, 0);
 }

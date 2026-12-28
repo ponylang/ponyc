@@ -846,6 +846,255 @@ TEST_F(AliasTest, BareEphemeralThroughAliasChainCombines)
   TEST_COMPILE(src);
 }
 
+// A default type argument is filled in when A has no capability yet.
+TEST_F(AliasTest, DefaultTypeArgumentAddsAModifierToTheOneOfItsArgument)
+{
+  const struct
+  {
+    const char* constraint;
+    const char* with_default;
+    const char* same;
+    const char* other;
+  } rows[] =
+  {
+    {"C #any*", "Aliased[A!]", "Id[A!]!", "A!"},
+    {"C #any*", "Aliased[A^]", "Id[A^]!", "A!"},
+    {"C #any*", "Consumed[A!]", "Id[A!]^", "A!"},
+    {"C #any*", "Consumed[A^]", "A^", "A!"},
+    // The first modifier is in an alias, whose own type parameter has none.
+    {"C #any*", "AliasThenDefault[A]", "Id[A!]^", "A"},
+    {"C #any*", "ConsumeThenDefault[A]", "Id[A^]!", "A"},
+    // An alias whose whole body is one of those isn't just another name for its
+    // type argument.
+    {"C #any*", "Renamed[A]", "Id[A!]^", "A"},
+    {"C #any*", "Renamed[A!]", "Id[Id[A!]!]^", "A!"},
+    {"C #any*", "RenamedTwice[A]", "Id[A!]^", "A"},
+
+    // Without an iso^ and a trn^, one modifier can stand for two.
+    {"C #any", "Consumed[A!]", "A!", "A"},
+    {"C #any", "Aliased[A^]", "A", "A!"},
+    {"C #any", "Renamed[A]", "A!", "A"},
+    {"C #send", "Consumed[A!]", "A!", "A^"},
+    {"C #send", "Aliased[A^]", "A", "A^"},
+    {"C trn", "Aliased[A!]", "A!", "A"},
+    {"C trn", "Aliased[A^]", "A", "A!"}
+  };
+
+  for(const auto& row : rows)
+  {
+    for(bool same : {true, false})
+    {
+      std::string src = std::string("class C\n"
+        "class Box[X: Any #any*]\n"
+        "type Id[X: Any #any*] is X\n"
+        "type Aliased[X: Any #any*, Y: Any #any* = X!] is Y\n"
+        "type Consumed[X: Any #any*, Y: Any #any* = X^] is Y\n"
+        "type AliasThenDefault[X: Any #any*] is Consumed[X!]\n"
+        "type ConsumeThenDefault[X: Any #any*] is Aliased[X^]\n"
+        "type Renamed[X: Any #any*] is AliasThenDefault[X]\n"
+        "type RenamedTwice[X: Any #any*] is Renamed[X]\n"
+        "primitive P\n"
+        "  fun f[A: ") + row.constraint + "](a: Box[" + row.with_default +
+        "]): Box[" + (same ? row.same : row.other) + "] => a\n"
+        "actor Main\n"
+        "  new create(env: Env) => None\n";
+      SCOPED_TRACE(src);
+      TearDown();
+      SetUp();
+
+      if(same)
+        TEST_COMPILE(src.c_str());
+      else
+        TEST_ERRORS_1(src.c_str(), "function body isn't the result type");
+    }
+  }
+}
+
+// The type parameter that the default is for can be on any definition.
+TEST_F(AliasTest, DefaultOfATypeParameterAddsAModifierToTheOneOfItsArgument)
+{
+  const char* const definitions[] =
+  {
+    "class K[A: C #any*, B: C #any* = Consumed[A!]]\n"
+    "primitive P\n"
+    "  fun f[A: C #any*](a: K[A]): K[A, %s] => a\n",
+
+    "type K[A: C #any*, B: C #any* = Consumed[A!]] is Box[B]\n"
+    "primitive P\n"
+    "  fun f[A: C #any*](a: K[A]): Box[%s] => a\n",
+
+    "primitive P\n"
+    "  fun g[A: C #any*, B: C #any* = Consumed[A!]](): Box[B] => Box[B]\n"
+    "  fun f[A: C #any*](): Box[%s] => g[A]()\n"
+  };
+
+  for(const char* definition : definitions)
+  {
+    for(bool same : {true, false})
+    {
+      std::string text(definition);
+      text.replace(text.find("%s"), 2, same ? "Id[A!]^" : "A!");
+
+      std::string src = std::string("class C\n"
+        "class Box[X: Any #any*]\n"
+        "type Id[X: Any #any*] is X\n"
+        "type Consumed[X: Any #any*, Y: Any #any* = X^] is Y\n") + text +
+        "actor Main\n"
+        "  new create(env: Env) => None\n";
+      SCOPED_TRACE(src);
+      TearDown();
+      SetUp();
+
+      if(same)
+        TEST_COMPILE(src.c_str());
+      else
+        TEST_ERRORS_1(src.c_str(), "function body isn't the result type");
+    }
+  }
+}
+
+// A default can add a `!` or a `^` to an argument that already has one. No type
+// argument for A can be ephemeral here, so the two do the same as one or none.
+TEST_F(AliasTest, DefaultTypeArgumentInAConstraintOrACondition)
+{
+  const struct
+  {
+    const char* function;
+    const char* error;
+  } rows[] =
+  {
+    {"fun f[A: C val, B: Aliased[A!]](c: C val): B => c", NULL},
+    {"fun f[A: C ref, B: Aliased[A!]](c: C ref): B => c", NULL},
+    {"fun f[A: C #send, B: Aliased[A!]](c: C val): B => c", NULL},
+    {"fun f[A: C #read, B: C #send]() => "
+      "iftype B <: (Consumed[A!] | C tag) then OnlyShare[B] end", NULL},
+    {"fun f[A: C trn, B: Aliased[A!]](c: C ref): B => c", NULL},
+    {"fun f[A: C ref, B: Aliased[A!]](c: C box): B => c",
+      "function body isn't the result type"},
+    {"fun f[A: C ref, B: Consumed[A!]](c: C ref): B => c",
+      "can't use an ephemeral (^) type in a type parameter constraint"},
+    {"fun f[A: C trn, B: Aliased[A!]](c: C tag): B => c",
+      "function body isn't the result type"}
+  };
+
+  for(const auto& row : rows)
+  {
+    std::string src = std::string("class C\n"
+      "type Aliased[X: Any #any*, Y: Any #any* = X!] is Y\n"
+      "type Consumed[X: Any #any*, Y: Any #any* = X^] is Y\n"
+      "primitive OnlyShare[X: C #share]\n"
+      "primitive P\n  ") + row.function + "\n"
+      "actor Main\n"
+      "  new create(env: Env) => None\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+
+    if(row.error == NULL)
+      TEST_COMPILE(src.c_str());
+    else
+      TEST_ERRORS_1(src.c_str(), row.error);
+  }
+}
+
+// `(A^)!` changes an iso^ to an iso, and doesn't change the type arguments of a
+// class.
+TEST_F(AliasTest, DefaultTypeArgumentKeepsTheTypeArgumentsOfAClass)
+{
+  const char* boxed = "Box[AliasedDefault[A^]]";
+  const char* two = "Two[A^]";
+
+  const struct
+  {
+    const char* argument;
+    const char* result;
+    const char* expected;
+    bool ok;
+  } rows[] =
+  {
+    {"G[C iso^] ref", boxed, "Box[G[C iso^] ref]", true},
+    {"G[C iso^] ref", boxed, "Box[G[C iso] ref]", false},
+    {"G[C iso^] ref", "Box[(AliasedDefault[A^] | None)]",
+      "Box[(G[C iso^] ref | None)]", true},
+    {"G[C iso^] ref", two, "Two[G[C iso^] ref, G[C iso^] ref]", true},
+    {"G[C iso^] ref", two, "Two[G[C iso^] ref, G[C iso] ref]", false},
+
+    {"C iso^", boxed, "Box[C iso]", true},
+    {"C iso^", boxed, "Box[C iso^]", false},
+    {"C iso", boxed, "Box[C iso]", true},
+    {"C trn^", boxed, "Box[C trn]", true},
+    {"G[C iso^] iso^", boxed, "Box[G[C iso^] iso]", true},
+    {"G[C iso^] iso^", boxed, "Box[G[C iso] iso]", false},
+
+    {"(G[C iso^] iso, C iso^)", boxed, "Box[(G[C iso^] iso, C iso)]", true},
+    {"(G[C iso^] iso, C iso^)", boxed, "Box[(G[C iso] iso, C iso)]", false},
+    {"(G[C iso^] iso^ | None)", boxed, "Box[(G[C iso^] iso | None)]", true},
+    {"(G[C iso^] iso^ | None)", boxed, "Box[(G[C iso] iso | None)]", false},
+    {"Alias^", boxed, "Box[Alias]", true},
+    {"Alias^", boxed, "Box[G[C iso] iso]", false}
+  };
+
+  for(const auto& row : rows)
+  {
+    std::string src = std::string("class C\n"
+      "class G[X: Any #any*]\n"
+      "class Box[X: Any #any*]\n"
+      "class Two[X: Any #any*, Y: Any #any* = X!]\n"
+      "type Alias is G[C iso^] iso\n"
+      "type AliasedDefault[X: Any #any*, Y: Any #any* = X!] is Y\n"
+      "primitive P\n"
+      "  fun f[A: Any #any*](): ") + row.result + " => " + row.result + "\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    let x: " + row.expected + " = P.f[" + row.argument + "]()\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+
+    if(row.ok)
+      TEST_COMPILE(src.c_str());
+    else
+      TEST_ERRORS_1(src.c_str(), "right side must be a subtype of left side");
+  }
+}
+
+// The same for a value whose type parameter has the class as its constraint.
+TEST_F(AliasTest, AliasOfAnEphemeralKeepsTheTypeArgumentsOfAConstraint)
+{
+  for(const std::string set : {"#any*", "#send*"})
+  {
+    // `let x` adds a `!`. `y` already has one.
+    for(const char* value : {"    let z: %s = y\n",
+      "    let x = g[A]()\n    let z: %s = x\n"})
+    {
+      for(const char* expected : {"G[C iso^] tag", "G[C iso] tag"})
+      {
+        std::string body(value);
+        body.replace(body.find("%s"), 2, expected);
+
+        std::string src = "class C\n"
+          "class G[X: C #any*]\n"
+          "type Id[X: Any #any*] is X\n"
+          "primitive P\n"
+          "  fun g[A: G[C iso^] " + set + "](): A^ => g[A]()\n"
+          "  fun f[A: G[C iso^] " + set + "](y: Id[A^]!) =>\n" +
+          body +
+          "actor Main\n"
+          "  new create(env: Env) => None\n";
+        SCOPED_TRACE(src);
+        TearDown();
+        SetUp();
+
+        if(std::string(expected) == "G[C iso^] tag")
+          TEST_COMPILE(src.c_str());
+        else
+          TEST_ERRORS_1(src.c_str(),
+            "right side must be a subtype of left side");
+      }
+    }
+  }
+}
+
 TEST_F(AliasTest, BareAliasedOnTupleAliasCombinesEachElement)
 {
   // E! is (String iso, U8 val), as Q[String iso^]! is.

@@ -313,7 +313,8 @@ TEST_F(IftypeTest, AliasSubjectOfOneTypeParameter)
     "type TwiceEphemeral[X] is Ephemeral[X]^\n";
 
   for(const char* subject : {"Id[A]", "Aliased[A]", "Id[A]!", "Id[A!]",
-    "Ephemeral[A]", "Id[A]^", "TwiceEphemeral[A]"})
+    "Ephemeral[A]", "Id[A]^", "TwiceEphemeral[A]", "Id[A!]^", "Id[A!]!",
+    "Id[A^]!"})
   {
     SCOPED_TRACE(subject);
     TearDown();
@@ -542,8 +543,6 @@ TEST_F(IftypeTest, AliasSubjectIsNotATypeParameter)
   // Each %s is "condition" or "guard".
   const char* not_param = "the subtype in an iftype %s must be a type "
     "parameter or a tuple of type parameters";
-  const char* modifiers = "ponyc can't check an iftype %s whose subtype has "
-    "more than one '!' or '^' after expanding its type aliases";
   const char* capability = "the subtype in an iftype %s can't have a "
     "capability";
   const char* repeated = "the subtype in an iftype %s names the type parameter "
@@ -562,10 +561,7 @@ TEST_F(IftypeTest, AliasSubjectIsNotATypeParameter)
     {"Id[A] val", "String val", capability},
     {"Val[A]", "String val", capability},
     {"Id[A val]", "String val", capability},
-    {"Nope[A]", "String val", "can't find definition of 'Nope'"},
-    {"Id[A!]^", "String val", modifiers},
-    {"Id[A!]!", "String val", modifiers},
-    {"Id[A^]!", "String val", modifiers}};
+    {"Nope[A]", "String val", "can't find definition of 'Nope'"}};
 
   for(auto& c : cases)
   {
@@ -595,6 +591,399 @@ TEST_F(IftypeTest, AliasSubjectIsNotATypeParameter)
   }
 }
 
+
+// The compiler applies each `!` and `^` to each capability that A can have.
+TEST_F(IftypeTest, SubjectWithMoreThanOneModifier)
+{
+  // A trait that takes each type argument that meets the condition, and one
+  // that doesn't.
+  struct
+  {
+    const char* constraint;
+    const char* subject;
+    const char* right;
+    const char* takes;
+    const char* rejects;
+  } const rows[] =
+  {
+    // `(A!)^` of an iso^ is an iso^ again, so it isn't a C tag.
+    {"C #any*", "Id[A!]^", "C tag", "IsoOrTag[A]", "OnlyTag[A]"},
+    {"C #any*", "Id[A!]^", "C iso^", "Send[A]", "IsoOrTag[A]"},
+    {"C #any*", "Id[A!]^", "C box", "TrnOrBox[A]", "OnlyBox[A]"},
+
+    {"C #any*", "Id[A!]!", "C tag", "Send[A]", "IsoOrTag[A]"},
+    {"C #any*", "Id[A^]!", "C tag", "OnlyTag[A]", "OnlyBox[A]"},
+    {"C #any*", "Id[A^]!", "C iso", "Send[A]", "OnlyIso[A]"},
+
+    // With a `!` or a `^` in the alias.
+    {"C #any*", "AliasTwice[A]", "C tag", "Send[A]", "IsoOrTag[A]"},
+    {"C #any*", "AliasThenConsume[A]", "C tag", "IsoOrTag[A]", "OnlyTag[A]"},
+    {"C #any*", "ConsumeThenAlias[A]", "C tag", "OnlyTag[A]", "OnlyBox[A]"},
+    {"C #any*", "ConsumeThenAlias[A!]", "C box", "TrnOrBox[A]", "OnlyBox[A]"},
+
+    // With a `!` or a `^` in a default type argument.
+    {"C #any*", "AliasedDefault[A!]", "C tag", "Send[A]", "IsoOrTag[A]"},
+    {"C #any*", "AliasedDefault[A^]", "C tag", "OnlyTag[A]", "OnlyBox[A]"},
+    {"C #any*", "ConsumedDefault[A!]", "C tag", "IsoOrTag[A]", "OnlyTag[A]"},
+    {"C #any", "AliasedDefault[A^]", "C tag", "OnlyTag[A]", "OnlyBox[A]"},
+
+    // The argument for the default is an alias with a `!` or a `^` of its own.
+    {"C #any*", "AliasedDefault[Id[A]!]", "C tag", "Send[A]", "IsoOrTag[A]"},
+    {"C #any*", "ConsumedDefault[Id[A]!]", "C tag", "IsoOrTag[A]",
+      "OnlyTag[A]"},
+    {"C #any*", "AliasedDefault[Id[A]^]", "C tag", "OnlyTag[A]", "OnlyBox[A]"},
+
+    {"C #any", "Id[A!]^", "C tag", "IsoOrTag[A]", "OnlyTag[A]"},
+    {"C #any", "ConsumeThenAlias[A]", "C tag", "OnlyTag[A]", "OnlyBox[A]"},
+
+    // With a capability set on the right side.
+    {"C #any*", "Id[A!]!", "C #send", "Send[A]", "IsoOrTag[A]"},
+    {"C #any*", "Id[A!]^", "C #read", "TrnOrRead[A]", "Read[A]"}
+  };
+
+  for(const auto& row : rows)
+  {
+    for(const char* use : {row.takes, row.rejects})
+    {
+      std::string head = std::string("  fun f[A: ") + row.constraint + "]() ";
+      std::string cond = std::string("iftype ") + row.subject + " <: " +
+        row.right;
+      std::string body = std::string("let x: (") + use + " | None) = None";
+      std::string then = " then " + body + " end";
+
+      // A lambda and an object literal report only one error, so each form is a
+      // separate program.
+      const std::string forms[] =
+      {
+        head + "=> " + cond + then + "\n",
+
+        head + "=> None\n" + head + cond + " => " + body + "\n",
+
+        std::string("  fun f[A: ") + row.constraint + ", B: C #any]() =>\n"
+        "    iftype (" + row.subject + ", B) <: (" + row.right + ", C val)" +
+        then + "\n",
+
+        head + "=> {() => " + cond + then + " }\n",
+
+        head + "=> object fun g() => " + cond + then + " end\n",
+
+        std::string("  fun f() => None\n"
+        "trait T[A: ") + row.constraint + "]\n"
+        "  fun f() => None\n"
+        "  fun f() " + cond + " => " + body + "\n"
+        "class K[A: " + row.constraint + "] is T[A]\n"
+      };
+
+      for(const std::string& form : forms)
+      {
+        std::string src = "class C\n"
+          "type Id[X: Any #any*] is X\n"
+          "type AliasTwice[X: Any #any*] is Id[X!]!\n"
+          "type AliasThenConsume[X: Any #any*] is Id[X!]^\n"
+          "type ConsumeThenAlias[X: Any #any*] is Id[X^]!\n"
+          "type AliasedDefault[X: Any #any*, Y: Any #any* = X!] is Y\n"
+          "type ConsumedDefault[X: Any #any*, Y: Any #any* = X^] is Y\n"
+          "trait IsoOrTag[X: (C iso | C tag)]\n"
+          "trait TrnOrBox[X: (C trn | C box)]\n"
+          "trait OnlyIso[X: C iso]\n"
+          "trait OnlyTag[X: C tag]\n"
+          "trait OnlyBox[X: C box]\n"
+          "trait Send[X: C #send*]\n"
+          "trait Read[X: C #read]\n"
+          "trait TrnOrRead[X: (C trn | C #read)]\n"
+          "primitive P\n" + form +
+          "actor Main\n"
+          "  new create(env: Env) => None\n";
+        SCOPED_TRACE(src);
+        TearDown();
+        SetUp();
+
+        if(use == row.takes)
+          TEST_COMPILE(src.c_str());
+        else
+          TEST_ERROR(src.c_str(), "type argument is outside its constraint");
+      }
+    }
+  }
+}
+
+// The right side is a tuple from an alias, so the subject goes through the
+// alias expansion one more time.
+TEST_F(IftypeTest, TupleSubjectWithMoreThanOneModifierAndAnAliasOnTheRight)
+{
+  // `(A!)!` is a tag for an iso^. `A!` is an iso for one.
+  const char* const rows[][3] =
+  {
+    {"(Id[A!]!, B)", "Send[A]", "IsoOrTag[A]"},
+    {"Pair[A!, B]!", "Send[A]", "IsoOrTag[A]"},
+    {"(A!, B)", "IsoOrTag[A]", "OnlyTag[A]"},
+    {"AliasedDefault[Id[Pair[A, B]]!]", "Send[A]", "IsoOrTag[A]"}
+  };
+
+  for(const auto& row : rows)
+  {
+    for(const char* use : {row[1], row[2]})
+    {
+      std::string head = "  fun f[A: C #any*, B: C #any]() ";
+      std::string cond = std::string("iftype ") + row[0] + " <: Right";
+      std::string body = std::string("let x: (") + use + " | None) = None";
+
+      const std::string forms[] =
+      {
+        head + "=> " + cond + " then " + body + " end\n",
+        head + "=> None\n" + head + cond + " => " + body + "\n",
+        head + "=> {() => " + cond + " then " + body + " end }\n"
+      };
+
+      for(const std::string& form : forms)
+      {
+        std::string src = "class C\n"
+          "type Id[X: Any #any*] is X\n"
+          "type Pair[X: Any #any*, Y: Any #any*] is (X, Y)\n"
+          "type AliasedDefault[X: Any #any*, Y: Any #any* = X!] is Y\n"
+          "type Right is (C tag, C tag)\n"
+          "trait IsoOrTag[X: (C iso | C tag)]\n"
+          "trait OnlyTag[X: C tag]\n"
+          "trait Send[X: C #send*]\n"
+          "primitive P\n" + form +
+          "actor Main\n"
+          "  new create(env: Env) => None\n";
+        SCOPED_TRACE(src);
+        TearDown();
+        SetUp();
+
+        if(use == row[1])
+          TEST_COMPILE(src.c_str());
+        else
+          TEST_ERROR(src.c_str(), "type argument is outside its constraint");
+      }
+    }
+  }
+}
+
+// A guard is unreachable after one whose modifiers do the same.
+TEST_F(IftypeTest, GuardsThatDifferInTheirModifiers)
+{
+  struct
+  {
+    const char* constraint;
+    const char* first;
+    const char* second;
+    bool same;
+  } const rows[] =
+  {
+    {"C #any*", "A^", "Id[A^]^", true},
+    {"C #any*", "A!", "Id[Id[A!]^]!", true},
+    {"C #any*", "Id[A!]!", "Id[A!]!", true},
+    {"C #any*", "AliasThenConsume[A]", "Id[A!]^", true},
+    {"C #any*", "A^", "Id[A!]^", false},
+    {"C #any*", "Id[A^]!", "Id[A!]^", false},
+    {"C #any*", "Id[A!]^", "Id[A!]!", false},
+
+    // Without an iso^ and a trn^, `(A!)^` is `A!`.
+    {"C #any", "A!", "Id[A!]^", true},
+    {"C #any", "A^", "Id[A^]^", true},
+    {"C #any", "A^", "Id[A!]^", false}
+  };
+
+  for(const auto& row : rows)
+  {
+    std::string head = std::string("  fun f[A: ") + row.constraint + "]() ";
+    std::string src = "class C\n"
+      "type Id[X: Any #any*] is X\n"
+      "type AliasThenConsume[X: Any #any*] is Id[X!]^\n"
+      "primitive P\n" +
+      head + "=> None\n" +
+      head + "iftype " + row.first + " <: C tag => None\n" +
+      head + "iftype " + row.second + " <: C tag => None\n"
+      "actor Main\n"
+      "  new create(env: Env) => None\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+
+    if(row.same)
+    {
+      TEST_ERROR(src.c_str(), "specialization is unreachable because a "
+        "previous guard matches all the same types");
+    } else {
+      TEST_COMPILE(src.c_str());
+    }
+  }
+}
+
+// A primitive that is both traits has one method for the two guards.
+TEST_F(IftypeTest, SameGuardOfTwoTraitsWithAndWithoutAnAlias)
+{
+  const char* guards[][2] =
+  {
+    {"A!", "Id[A!]"},
+    {"A!", "Id[A]!"},
+    {"A!", "Aliased[A]"},
+    {"A!", "Id[Id[A!]^]!"},
+    {"A^", "Id[A^]"},
+    {"A^", "Id[A]^"},
+    {"A^", "Id[A^]^"},
+    {"Id[A!]^", "AliasThenConsume[A]"},
+    {"Id[A!]!", "Aliased[A]!"}
+  };
+
+  for(const char* set : {"#any", "#send", "#any*", "#send*"})
+  {
+    for(const auto& g : guards)
+    {
+      std::string head = std::string("  fun f[A: C ") + set + "](): None";
+      std::string src = std::string("class C\n"
+        "type Id[X: Any #any*] is X\n"
+        "type Aliased[X: Any #any*] is X!\n"
+        "type AliasThenConsume[X: Any #any*] is Id[X!]^\n"
+        "trait val T\n") + head + "\n" +
+        head + " iftype " + g[0] + " <: C tag\n"
+        "trait val U\n" + head + "\n" +
+        head + " iftype " + g[1] + " <: C tag\n"
+        "trait val V is (T & U)\n"
+        "primitive P is V\n" + head + " => None\n" +
+        head + " iftype " + g[0] + " <: C tag => None\n"
+        "actor Main\n"
+        "  new create(env: Env) => None\n";
+      SCOPED_TRACE(src);
+      TearDown();
+      SetUp();
+      TEST_COMPILE(src.c_str());
+    }
+  }
+}
+
+// Code that never runs is allowed to break a constraint. A `!` or a `^` doesn't
+// change a box, so no A is a val.
+TEST_F(IftypeTest, ConditionThatNeverHoldsForASubjectWithModifiers)
+{
+  for(const char* subject : {"A", "A!", "Id[A!]!", "Id[A!]^", "Id[A^]!"})
+  {
+    std::string cond = std::string("iftype ") + subject + " <: C val";
+    std::string body = "let x: (OnlyTag[A] | None) = None";
+    const std::string forms[] =
+    {
+      "  fun f[A: C box]() => " + cond + " then " + body + " end\n",
+      "  fun f[A: C box]() => None\n"
+      "  fun f[A: C box]() " + cond + " => " + body + "\n",
+      "  fun f[A: C box]() => {() => " + cond + " then " + body + " end }\n"
+    };
+
+    for(const std::string& form : forms)
+    {
+      std::string src = "class C\n"
+        "type Id[X: Any #any*] is X\n"
+        "trait OnlyTag[X: C tag]\n"
+        "primitive P\n" + form +
+        "actor Main\n"
+        "  new create(env: Env) => None\n";
+      SCOPED_TRACE(src);
+      TearDown();
+      SetUp();
+      TEST_COMPILE(src.c_str());
+    }
+  }
+}
+
+TEST_F(IftypeTest, ConditionThatNeverHoldsAfterANarrowingWithModifiers)
+{
+  // With the first clause, A is a box.
+  const char* src =
+    "class C\n"
+    "type Id[X: Any #any*] is X\n"
+    "trait OnlyTag[X: C tag]\n"
+    "primitive P\n"
+    "  fun f[A: C #any*]() => None\n"
+    "  fun f[A: C #any*]() iftype A <: C box and Id[A!]! <: C val =>\n"
+    "    let x: (OnlyTag[A] | None) = None\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  TEST_COMPILE(src);
+}
+
+// The branch runs for a trn, which isn't a C tag.
+TEST_F(IftypeTest, ConditionThatHoldsForASubjectWithModifiers)
+{
+  for(const char* subject : {"A!", "Id[A!]!", "Id[A!]^"})
+  {
+    std::string cond = std::string("iftype ") + subject + " <: C box";
+    std::string body = "let x: (OnlyTag[A] | None) = None";
+    const std::string forms[] =
+    {
+      "  fun f[A: C trn]() => " + cond + " then " + body + " end\n",
+      "  fun f[A: C trn]() => None\n"
+      "  fun f[A: C trn]() " + cond + " => " + body + "\n",
+      "  fun f[A: C trn]() => {() => " + cond + " then " + body + " end }\n"
+    };
+
+    for(const std::string& form : forms)
+    {
+      std::string src = "class C\n"
+        "type Id[X: Any #any*] is X\n"
+        "trait OnlyTag[X: C tag]\n"
+        "primitive P\n" + form +
+        "actor Main\n"
+        "  new create(env: Env) => None\n";
+      SCOPED_TRACE(src);
+      TearDown();
+      SetUp();
+      TEST_ERROR(src.c_str(), "type argument is outside its constraint");
+    }
+  }
+}
+
+// `(A!)!` is a tag for an iso and a box for a trn. So A and B can have
+// different type arguments when `(A!)!` is compared with B or is the constraint
+// of B.
+TEST_F(IftypeTest, DifferentGuardsThatNameTwoTypeParameters)
+{
+  const char* rows[][4] =
+  {
+    // The type parameters, the condition of each guard, and one of the type
+    // argument lists that only the last guard matches.
+    {"A: C #any*, B: C tag", "A <: B", "Id[A!]! <: B", "C iso, C tag"},
+    {"A: C #any*, B: C box", "B <: A", "Id[A!]! <: B", "C trn, C box"},
+    {"A: C #send*, B: C tag", "A <: B", "Id[A!]! <: B", "C iso, C tag"},
+    {"A: C #any*, B: Id[A!]!", "A <: C tag", "B <: C tag", "C iso, C tag"}
+  };
+
+  for(const auto& row : rows)
+  {
+    std::string head = std::string("  fun f[") + row[0] + "]() ";
+    std::string src = "class C\n"
+      "type Id[X: Any #any*] is X\n"
+      "primitive P\n" +
+      head + "=> None\n" +
+      head + "iftype " + row[1] + " => None\n" +
+      head + "iftype " + row[2] + " => None\n"
+      "actor Main\n"
+      "  new create(env: Env) => P.f[" + row[3] + "]()\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_COMPILE(src.c_str());
+  }
+}
+
+// B is a val, so `B!` is B. A is a box or a tag, so `A!` and `(A!)!` are both
+// A. The two guards are the same.
+TEST_F(IftypeTest, EqualGuardsThatNameTwoTypeParameters)
+{
+  const char* src =
+    "class C\n"
+    "type Id[X: Any #any*] is X\n"
+    "primitive P\n"
+    "  fun f[A: (C box | C tag), B: C val]() => None\n"
+    "  fun f[A: (C box | C tag), B: C val]() iftype A! <: B! => None\n"
+    "  fun f[A: (C box | C tag), B: C val]() iftype Id[A!]! <: B => None\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  TEST_ERROR(src, "specialization is unreachable because a previous guard "
+    "matches all the same types");
+}
 
 TEST_F(IftypeTest, AliasSubjectErrorsSayWhatIsWrong)
 {
@@ -3498,6 +3887,57 @@ TEST_F(IftypeTest, NarrowedTypeParamIsSubtypeOfParam)
     "  new create(env: Env) => None";
 
   TEST_COMPILE(src);
+}
+
+TEST_F(IftypeTest, NarrowedTypeParamBehindAViewpointIsSubtypeOfParam)
+{
+  // An `if` with the same branches is the control.
+  for(const char* view : {"this->T", "iso->T", "trn->T", "T->Foo val",
+    "T->Foo ref", "T"})
+  {
+    for(const char* cond : {"if true", "iftype T <: Any box"})
+    {
+      // Only a type parameter that is always one concrete type can be a
+      // viewpoint. The constructor makes T one.
+      std::string src = std::string("class Foo\n"
+        "trait Makes\n"
+        "  new create()\n"
+        "class H[T: Makes #read]\n"
+        "  fun f(x: ") + view + ") =>\n"
+        "    let y: " + view + " = " + cond +
+        " then consume x else consume x end\n"
+        "actor Main\n"
+        "  new create(env: Env) => None\n";
+      SCOPED_TRACE(src);
+      TearDown();
+      SetUp();
+      TEST_COMPILE(src.c_str());
+    }
+  }
+}
+
+// A `box->T` is a T if T is a #share.
+TEST_F(IftypeTest, ViewpointOfANarrowedTypeParamIsTheTypeParam)
+{
+  for(const char* set : {"#share", "#any"})
+  {
+    std::string src = std::string("class H[T: Any #any]\n"
+      "  fun f(x: box->T, fallback: T) =>\n"
+      "    let y: T = iftype T <: Any ") + set +
+      " then x else consume fallback end\n"
+      "actor Main\n"
+      "  new create(env: Env) => None\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+
+    if(strcmp(set, "#share") == 0)
+    {
+      TEST_COMPILE(src.c_str());
+    } else {
+      TEST_ERROR(src.c_str(), "right side must be a subtype of left side");
+    }
+  }
 }
 
 TEST_F(IftypeTest, NarrowedTypeParamAliasKeepsEphemerality)
@@ -6655,6 +7095,17 @@ TEST_F(IftypeTest, TypeArgInUnreachableCodeMeetsAnyConstraint)
     "  fun f[A: C tag, B: C tag](a: A) =>\n"
     "    iftype A <: C box then let x: (TagArg[TagArg[A]] | None) = None end",
 
+    // The iftype is in a lambda or an object literal.
+    "  fun f[A: C tag, B: C tag](a: A) =>\n"
+    "    {() => iftype A <: C box then\n"
+    "      let x: (TagArg[A] | None) = None end }()",
+    "  fun f[A: C tag, B: C tag](a: A) =>\n"
+    "    {() => {() => iftype A <: C box then\n"
+    "      let x: (TagArg[A] | None) = None end }() }()",
+    "  fun f[A: C tag, B: C tag](a: A) =>\n"
+    "    object fun g() => iftype A <: C box then\n"
+    "      let x: (TagArg[A] | None) = None end end",
+
     // The guard is what no type argument meets.
     "  fun f[A: C tag, B: C tag](a: A): None => None\n"
     "  fun f[A: C tag, B: C tag](a: A): None iftype A <: C box =>\n"
@@ -6773,6 +7224,10 @@ TEST_F(IftypeTest, TypeArgInUnreachableCodeMeetsAnyConstraint)
     "  fun f[A: C tag, B: C tag](a: A) =>\n"
     "    iftype A <: C box then\n"
     "      let x: (this->Unused[TagAlias[A]] | None) = None end",
+    "  fun f[A: C tag, B: C tag](a: A) =>\n"
+    "    let y = object\n"
+    "      fun g() => iftype A <: C box then\n"
+    "        let x: (this->Unused[TagArg[A]] | None) = None end end",
 
     // The type is valid outside the branch.
     "  fun f[A: C tag, B: C tag](a: A) =>\n"
@@ -7282,12 +7737,26 @@ TEST_F(IftypeTest, TypeArgInUnreachableCodeIsRejectedIfOtherChecksFail)
      "    iftype A <: C box then\n"
      "      {() => let x: (BoxArg[A] | None) = None }() end", outside},
 
-    // Nor is one in a lambda.
+    // The same goes for an object literal, and for a lambda with another
+    // condition in it.
     {"  fun f[A: C tag, B: C tag](a: A) =>\n"
-     "    {() => iftype A <: C box then\n"
-     "      let x: (TagArg[A] | None) = None end }()", outside},
+     "    iftype A <: C box then\n"
+     "      object fun g() => let x: (BoxArg[A] | None) = None end end",
+     outside},
+    {"  fun f[A: C tag, B: C tag](a: A) =>\n"
+     "    iftype A <: C box then\n"
+     "      {() => iftype B <: C tag then\n"
+     "        let x: (BoxArg[A] | None) = None end }() end", outside},
 
-    // Nor is one in a partial application.
+    // A guard of the method around it only makes A a C box there.
+    {"  fun f[A: C tag, B: C tag](a: A) => None\n"
+     "  fun f[A: C tag, B: C tag](a: A) iftype A <: C box =>\n"
+     "    {() => let x: (ValArg[A] | None) = None }()", outside},
+    {"  fun f[A: C tag, B: C tag](a: A) => None\n"
+     "  fun f[A: C tag, B: C tag](a: A) iftype A <: C box =>\n"
+     "    object fun g() => let x: (ValArg[A] | None) = None end", outside},
+
+    // The condition isn't used in a partial application either.
     {"  fun id[X: C val](x: X): X => x\n"
      "  fun f[A: C box, B: C tag](a: A) =>\n"
      "    iftype A <: C tag then let y = P~id[A]() end", outside},
@@ -7302,10 +7771,6 @@ TEST_F(IftypeTest, TypeArgInUnreachableCodeIsRejectedIfOtherChecksFail)
     {"  fun f[A: C box, B: C tag](a: A) =>\n"
      "    iftype A <: C tag then None end\n"
      "    let x: (this->Unused[TagArg[A]] | None) = None", outside},
-    {"  fun f[A: C box, B: C tag](a: A) =>\n"
-     "    let y = object\n"
-     "      fun g() => iftype A <: C tag then\n"
-     "        let x: (this->Unused[TagArg[A]] | None) = None end end", outside},
     {"  fun f[A: C box, B: C tag](a: A) =>\n"
      "    iftype A <: C tag then\n"
      "      let y = {()(x: (box->Unused[TagArg[A]] | None) = None) => None}\n"
@@ -9922,16 +10387,16 @@ TEST_F(IftypeTest, ModifiedSubjectAllowsEachCapabilityThatTakesTheBranch)
      "  fun f[A: Foo #any, B: Foo #any](a: A)\n"
      "    iftype (A!, B) <: (Foo tag, Foo tag) => let z: A = a", same},
 
-    // Both conditions have a `!` or a `^`, and one names the subject of the
-    // other.
+    // Both conditions have a `!`, and one names the subject of the other. A Foo
+    // iso takes the branch if B is a Foo tag.
     {"[A: Foo #any, B: Foo #any](a: A) => None\n"
      "  fun f[A: Foo #any, B: Foo #any](a: A)\n"
-     "    iftype A^ <: B and B! <: Foo tag => let z: A = a", same},
+     "    iftype A! <: B and B! <: Foo tag => let z: A = a", same},
     {"[A: Foo #any, B: Foo #any](a: A) => None\n"
      "  fun f[A: Foo #any, B: Foo #any](a: A)\n"
-     "    iftype B! <: Foo tag and A^ <: B => let z: A = a", same},
+     "    iftype B! <: Foo tag and A! <: B => let z: A = a", same},
     {"[A: Foo #any, B: Foo #any](a: A) =>\n"
-     "    iftype (A^, B!) <: (B, Foo tag) then let z: A = a end", same},
+     "    iftype (A!, B!) <: (B, Foo tag) then let z: A = a end", same},
 
     // A view of a trn is a box.
     {"[A: Any #any](x: box->A): (A^ | None) =>\n"
@@ -9952,6 +10417,248 @@ TEST_F(IftypeTest, ModifiedSubjectAllowsEachCapabilityThatTakesTheBranch)
     SetUp();
     TEST_ERROR(modified_subject(program[0]).c_str(), program[1]);
   }
+}
+
+// Programs with `body` in a method of a primitive: on its own, in a lambda, and
+// in an object literal.
+static std::vector<std::string> in_each_literal(const char* params,
+  const char* body)
+{
+  std::string head = std::string("trait T\n"
+    "class Foo is T\n"
+    "trait OnlyRef[X: T ref]\n"
+    "trait NotIsoOrTrn[X: T #alias]\n"
+    "trait OnlyVal[X: Foo val]\n"
+    "trait IsoOrTag[X: (Foo iso | Foo tag)]\n"
+    "trait TrnOrBox[X: (Foo trn | Foo box)]\n"
+    "trait OnlyTag[X: Foo tag]\n"
+    "trait OnlyBox[X: Foo box]\n"
+    "trait OnlyIso[X: Foo iso]\n"
+    "primitive P\n"
+    "  fun take[X: T #any*](x: X!) => None\n"
+    "  fun f[") + params + "]() =>\n    ";
+  std::string tail = "\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+  std::string lambda = head + "{() => " + body + " }" + tail;
+  std::string literal = head + "object fun g() => " + body + " end" + tail;
+
+  return {head + body + tail, lambda, literal};
+}
+
+TEST_F(IftypeTest, UnionWithAliasOfAStarTypeParameterKeepsItsCapabilities)
+{
+  // B can be a Foo box or a Foo tag, when A is a Foo trn or a Foo iso.
+  for(const char* set : {"#any*", "#send*", "#any"})
+  {
+    for(const char* sup : {"#alias", "tag"})
+    {
+      std::string params = std::string("A: Foo ") + set + ", B: (A! | Foo ref)";
+      std::string cond = std::string("iftype B <: Foo ") + sup + " then ";
+
+      for(const auto& src : in_each_literal(params.c_str(),
+        (cond + "let x: (OnlyRef[B] | None) = None end").c_str()))
+      {
+        SCOPED_TRACE(src);
+        TearDown();
+        SetUp();
+        TEST_ERROR(src.c_str(), "type argument is outside its constraint");
+      }
+
+      for(const auto& src : in_each_literal(params.c_str(),
+        (cond + "let x: (NotIsoOrTrn[B] | None) = None end").c_str()))
+      {
+        SCOPED_TRACE(src);
+        TearDown();
+        SetUp();
+        TEST_COMPILE(src.c_str());
+      }
+    }
+  }
+
+  // The parameter of `take[B]` is a `B!`, so it takes `b'`.
+  TearDown();
+  SetUp();
+  TEST_COMPILE("trait T\n"
+    "class Foo is T\n"
+    "primitive P\n"
+    "  fun take[X: T #any*](x: X!) => None\n"
+    "  fun f[A: Foo #any*, B: (A! | Foo ref)](b: B!) =>\n"
+    "    {(b': B!) => iftype B <: Foo #alias then P.take[B](b') end }(b)\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n");
+}
+
+TEST_F(IftypeTest, ModifiedSubjectWithAStarConstraintNarrows)
+{
+  struct
+  {
+    const char* condition;
+
+    // A trait that takes each A that meets the condition, and one that doesn't.
+    const char* takes;
+    const char* rejects;
+  } const rows[] =
+  {
+    {"A! <: Foo val", "OnlyVal", "OnlyRef"},
+    {"A! <: Foo tag", "IsoOrTag", "OnlyTag"},
+    {"A! <: Foo tag", "IsoOrTag", "OnlyIso"},
+
+    // An iso^ meets each of the next two, and none of the traits takes one.
+    {"A! <: Foo iso", "None", "OnlyIso"},
+    {"A^ <: Foo iso^", "None", "OnlyIso"},
+    {"A^ <: Foo tag", "OnlyTag", "OnlyIso"}
+  };
+
+  for(const char* params : {"A: Foo #any*", "A: Foo #send*"})
+  {
+    for(const auto& row : rows)
+    {
+      std::string cond = std::string("iftype ") + row.condition + " then ";
+
+      if(strcmp(row.takes, "None") != 0)
+      {
+        for(const auto& src : in_each_literal(params,
+          (cond + "let x: (" + row.takes + "[A] | None) = None end").c_str()))
+        {
+          SCOPED_TRACE(src);
+          TearDown();
+          SetUp();
+          TEST_COMPILE(src.c_str());
+        }
+      }
+
+      for(const auto& src : in_each_literal(params,
+        (cond + "let x: (" + row.rejects + "[A] | None) = None end").c_str()))
+      {
+        SCOPED_TRACE(src);
+        TearDown();
+        SetUp();
+        TEST_ERROR(src.c_str(), "type argument is outside its constraint");
+      }
+    }
+  }
+
+  // #send* has no trn or box.
+  for(const auto& src : in_each_literal("A: Foo #any*",
+    "iftype A! <: Foo box then let x: (TrnOrBox[A] | None) = None end"))
+  {
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_COMPILE(src.c_str());
+  }
+
+  for(const auto& src : in_each_literal("A: Foo #any*",
+    "iftype A! <: Foo box then let x: (OnlyBox[A] | None) = None end"))
+  {
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_ERROR(src.c_str(), "type argument is outside its constraint");
+  }
+}
+
+TEST_F(IftypeTest, ModifiedSubjectWithABoundOnTheAliasOfAStarTypeParameter)
+{
+  // With B = D trn, A is a D box, so X can be a D box. A D box isn't a D trn.
+  const char* head =
+    "class C\n"
+    "class D\n"
+    "trait NoBox[X: (C #any* | D trn)]\n"
+    "trait WithBox[X: (C #any* | D trn | D box)]\n"
+    "primitive P\n";
+  const char* tail =
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  for(const char* set : {"#any*", "#send*"})
+  {
+    for(const char* form : {"iftype", "guard", "lambda"})
+    {
+      for(const char* use : {"NoBox", "WithBox"})
+      {
+        std::string sig = std::string("  fun f[B: (C ") + set +
+          " | D trn), A: B!, X: (C #any | D #any)]()";
+        std::string let = std::string("let x: (") + use +
+          "[X] | None) = None";
+        std::string src = std::string(head) + sig;
+
+        if(form[0] == 'g')
+          src += " => None\n" + sig + " iftype X! <: A => " + let + "\n";
+        else if(form[0] == 'i')
+          src += " => iftype X! <: A then " + let + " end\n";
+        else
+          src += " => {() => iftype X! <: A then " + let + " end }\n";
+
+        src += tail;
+        SCOPED_TRACE(src);
+        TearDown();
+        SetUp();
+
+        if(use[0] == 'N')
+        {
+          TEST_ERROR(src.c_str(), "type argument is outside its constraint");
+        } else {
+          TEST_COMPILE(src.c_str());
+        }
+      }
+    }
+  }
+}
+
+TEST_F(IftypeTest, LiteralInABranchOnAModifiedSubjectWithAStarConstraint)
+{
+  // The condition around the literal doesn't narrow A in it, so A can be
+  // anything there.
+  const char* sig = "A: Foo #any*, B: Foo #any*";
+  const char* outer = "iftype A! <: Foo iso then {() => ";
+
+  for(const auto& src : in_each_literal(sig, (std::string(outer) +
+    "iftype A! <: Foo val then let x: (OnlyVal[A] | None) = None end } "
+    "end").c_str()))
+  {
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_COMPILE(src.c_str());
+  }
+
+  for(const auto& src : in_each_literal(sig, (std::string(outer) +
+    "iftype B! <: Foo tag then let x: (OnlyTag[B] | None) = None end } "
+    "end").c_str()))
+  {
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_ERROR(src.c_str(), "type argument is outside its constraint");
+  }
+}
+
+TEST_F(IftypeTest, ValueInABranchOnAModifiedSubjectWithAStarConstraint)
+{
+  const char* src =
+    "class Foo\n"
+    "primitive P\n"
+    "  fun takes[B: Foo val](x: B) => None\n"
+    "  fun a[A: Foo #any*](x: A!) =>\n"
+    "    iftype A! <: Foo val then\n"
+    "      let y: Foo val = x\n"
+    "      takes[A](x)\n"
+    "    end\n"
+    "  fun b[A: Foo #any*](x: A!) =>\n"
+    "    iftype A! <: Foo iso then let y: Foo iso = consume x end\n"
+    "  fun c[A: Foo #send*](x: A!) => None\n"
+    "  fun c[A: Foo #send*](x: A!) iftype A! <: Foo val => takes[A](x)\n"
+    "  fun d[A: Foo #any*, B: Foo #any*](x: A!, y: B!) =>\n"
+    "    iftype (A!, B!) <: (Foo val, Foo iso) then\n"
+    "      takes[A](x)\n"
+    "      let z: Foo iso = consume y\n"
+    "    end\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  TEST_COMPILE(src);
 }
 
 TEST_F(IftypeTest, ModifiedSubjectInGuardOfEachKindOfMethod)
@@ -10259,6 +10966,27 @@ TEST_F(IftypeTest, ModifiedSubjectWithAliasOfExponentialSize)
   TEST_ERROR((aliases + modified_subject("[A](a: A) =>\n"
     "    iftype A! <: X24 then let z: A = a end")).c_str(),
     "right side must be a subtype of left side");
+}
+
+TEST_F(IftypeTest, ModifiedSubjectWithTypeParametersThatFanOut)
+{
+  // There are twice as many ways from each P to P0 as from the one before it.
+  std::string params = "P0: C #share, Q0: C #share";
+
+  for(int i = 1; i <= 40; i++)
+  {
+    std::string n = std::to_string(i);
+    std::string b = std::to_string(i - 1);
+    std::string both = "(P" + b + " | Q" + b + ")";
+    params += ", P" + n + ": " + both + ", Q" + n + ": " + both;
+  }
+
+  TEST_COMPILE(("class C\n"
+    "primitive P\n"
+    "  fun f[" + params + ", X: C #share]() =>\n"
+    "    iftype X! <: P40 then None end\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n").c_str());
 }
 
 TEST_F(IftypeTest, DefaultTypeArgumentWithIntersectionKeepsItsCapability)
@@ -11153,10 +11881,11 @@ TEST_F(IftypeTest, LiteralWithConstraintThatNamesANarrowing)
 
 TEST_F(IftypeTest, NarrowedClassTypeParamInTheConstraintOfAMethodTypeParam)
 {
-  // The clause is on a type parameter of the type. The constraint that conflicts
-  // with it is on a type parameter of the method, or on one that leads to it.
-  // No type arguments take the branch, so it compiles. Main.g[C iso^] or
-  // Main.g[C trn^] would take it, through Z! or G[Z], and is an error.
+  // The clause is on a type parameter of the type. The constraint that
+  // conflicts with it is on a type parameter of the method, or on one that
+  // leads to it. No type arguments take the branch, so it compiles.
+  // Main.g[C iso^] or Main.g[C trn^] would take it, through Z! or G[Z], and is
+  // an error.
   struct program_t
   {
     const char* members;
@@ -12086,6 +12815,990 @@ TEST_F(IftypeTest, DependentTypeParamInNestedConditions)
   }
 }
 
+
+TEST_F(IftypeTest, InheritedGuardWithAModifiedStarTypeArgument)
+{
+  for(const char* arg : {"A", "A!", "A^", "Id[A!]^", "Id[A^]!"})
+  {
+    for(const char* sub : {"X", "X!", "X^"})
+    {
+      std::string src = std::string("class C\n"
+        "type Id[X: Any #any*] is X\n"
+        "trait T[P: Any #any*]\n"
+        "  fun d[X: P]() => None\n"
+        "  fun d[X: P]() iftype ") + sub + " <: P => None\n"
+        "class K[A: C #any*] is T[" + arg + "]\n"
+        "actor Main\n"
+        "  new create(env: Env) => None\n";
+      SCOPED_TRACE(src);
+      TearDown();
+      SetUp();
+      TEST_COMPILE(src.c_str());
+    }
+  }
+}
+
+// No type argument for A meets the second clause in K, so K's guard has only
+// the first one, about a type argument with a converted capability.
+TEST_F(IftypeTest, InheritedGuardWithAConvertedTypeArgument)
+{
+  for(const char* set : {"#any", "#any*", "#send*"})
+  {
+    for(const char* arg : {"Id[A] iso", "Id[A] trn", "Iso[A]", "Id[A] iso^"})
+    {
+      for(const char* sub : {"P!", "P^", "P"})
+      {
+        std::string src = std::string("class C\n"
+          "class D\n"
+          "type Id[X: Any #any*] is X\n"
+          "type Iso[X: Any #any*] is Id[X] iso\n"
+          "trait T[P: Any #any*]\n"
+          "  fun d() => None\n"
+          "  fun d() iftype ") + sub + " <: C iso or P <: D iso => None\n"
+          "class K[A: C " + set + "] is T[" + arg + "]\n"
+          "actor Main\n"
+          "  new create(env: Env) => None\n";
+        SCOPED_TRACE(src);
+        TearDown();
+        SetUp();
+        TEST_COMPILE(src.c_str());
+      }
+    }
+  }
+}
+
+// An iso^ isn't a B, which can't be ephemeral. So A isn't an iso or a trn in
+// the branch, and an alias of it is still an A.
+TEST_F(IftypeTest, EphemeralSubjectOfAPlainTypeParameterIsNotAnIsoOrATrn)
+{
+  const char* methods[] =
+  {
+    "f[A: C #any, B: C #any](a: A) =>\n"
+    "    iftype A^ <: B then let z: A = a end",
+
+    "f[A: C #any, B: C #any](a: A) =>\n"
+    "    iftype A^ <: B then let z: B = a end",
+
+    "f[A: C #any, B: C #any](a: A) => None\n"
+    "  fun f[A: C #any, B: C #any](a: A) iftype A^ <: B and B! <: C tag =>\n"
+    "    let z: A = a",
+
+    "f[A: C #any, B: C #any](a: A) => None\n"
+    "  fun f[A: C #any, B: C #any](a: A) iftype B! <: C tag and A^ <: B =>\n"
+    "    let z: A = a",
+
+    "f[A: C #any, B: C #any](a: A) =>\n"
+    "    iftype (A^, B!) <: (B, C tag) then let z: A = a end"
+  };
+
+  for(const char* method : methods)
+  {
+    std::string src = std::string("class C\n"
+      "primitive P\n"
+      "  fun ") + method + "\n"
+      "actor Main\n"
+      "  new create(env: Env) => None\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_COMPILE(src.c_str());
+  }
+}
+
+// A type parameter with a capability of its own on the right side has the types
+// of its constraint, each with that capability.
+TEST_F(IftypeTest, ModifiedSubjectWithACapabilityOnATypeParameterOnTheRight)
+{
+  const char* same = "right side must be a subtype of left side";
+  const char* receiver = "receiver type is not a subtype of target type";
+
+  // The method's type parameters and parameter, then the condition, what the
+  // branch does, and the error if there is one.
+  struct
+  {
+    const char* method;
+    const char* condition;
+    const char* body;
+    const char* error;
+  } rows[] =
+  {
+    {"[A: Foo #any, B: Foo #any](a: A)", "A! <: B ref", "a.r()", NULL},
+    {"[A: Foo #any, B: Foo #any](a: A)", "A^ <: B ref", "a.r()", NULL},
+    {"[A, B: Foo #any](a: A)", "A! <: B ref", "a.r()", NULL},
+    {"[A, B: Foo ref](a: A)", "A! <: B ref", "a.r()", NULL},
+    {"[A, B: Foo val](a: A)", "A! <: B ref", "a.r()", NULL},
+    {"[A, B: Foo #any](a: A)", "A! <: (B ref | B val)", "a.b()", NULL},
+    {"[A, B: Foo #any](a: A)", "A! <: Id[B] ref", "a.r()", NULL},
+    {"[A, B: Foo #any](a: A)", "A! <: Id[B ref]!", "a.r()", NULL},
+    {"[A, B: (Foo #any | Bar #any)](a: A)", "A! <: B tag", "a.t()", NULL},
+    {"[A, B: Foo #any, E: B](a: A)", "A! <: E ref", "a.r()", NULL},
+    {"[A, B: Foo #any, E: B ref](a: A)", "A! <: E", "a.r()", NULL},
+    {"[A, B: Foo trn, E: B trn!](a: A)", "A! <: E", "a.b()", NULL},
+    {"[A, B: Foo #any](a: A)", "A! <: B ref", "let z: B ref = a", NULL},
+    {"[A: Foo #any, B: Foo #any](a: A)", "A! <: B box", "a.b()", NULL},
+    {"[A: Foo #any, B: Foo #any](a: A)", "A! <: B trn!", "a.b()", NULL},
+    {"[A, B: Foo val](a: A)", "A! <: B box", "a.b()", NULL},
+    {"[A, B: Foo #any](a: A)", "A! <: B box", "let z: B box = a", NULL},
+    {"[A, B: Foo #any](a: A)", "A^ <: B iso^", "let z: Foo iso = consume a",
+      NULL},
+    {"[A, B: (Foo #any & Any #any)](a: A)", "A! <: B ref",
+      "let z: Foo ref = a", NULL},
+    {"[A, B: FooOrBar #any](a: A)", "A! <: B ref", "a.t()", NULL},
+    {"[A, B: Any #any](a: A)", "(A!, B!) <: (B ref, Foo box)", "a.r()", NULL},
+
+    // The capability on the right side takes the place of the one in E's
+    // constraint.
+    {"[A, B: Foo #any, E: B box](a: A)", "A! <: E ref", "a.r()", NULL},
+    {"[A, B: Foo #any, E: B box](a: A)", "A! <: E ref", "let z: Foo val = a",
+      same},
+    {"[A: Foo #any, B: Foo #any, E: B ref](a: A)", "A! <: E box", "a.r()",
+      receiver},
+
+    // A can be a Foo trn or a Foo box. The capability of B doesn't matter.
+    {"[A: Foo #any, B: Foo val](a: A)", "A! <: B box", "let z: Foo val = a",
+      same},
+    {"[A: Foo #any, B: Foo ref](a: A)", "A! <: B box", "let z: Foo ref = a",
+      same},
+    {"[A: Foo #any, B: Foo ref](a: Foo box)", "A! <: B box", "let z: A = a",
+      same},
+
+    // A can be a Foo iso or a Foo tag.
+    {"[A: Foo #any, B: Foo #any](a: Foo ref)", "A! <: B tag", "let z: A = a",
+      same}
+  };
+
+  for(const auto& row : rows)
+  {
+    for(bool guard : {false, true})
+    {
+      std::string src = std::string("type Id[X: Any #any*] is X\n"
+        "type FooOrBar is (Foo | Bar)\n") +
+        (guard ? modified_subject((std::string(row.method) + " => None\n"
+          "  fun f" + row.method + " iftype " + row.condition + " =>\n"
+          "    " + row.body).c_str()) :
+        modified_subject((std::string(row.method) + " =>\n"
+          "    iftype " + row.condition + " then\n"
+          "      " + row.body + "\n"
+          "    end").c_str()));
+      SCOPED_TRACE(src);
+      TearDown();
+      SetUp();
+
+      if(row.error == NULL)
+        TEST_COMPILE(src.c_str());
+      else
+        TEST_ERROR(src.c_str(), row.error);
+    }
+  }
+
+  // The first one can't be a guard. In the others, another condition narrows
+  // the type parameter on the right side.
+  const char* nested[][2] =
+  {
+    {"[A: Foo #any, B: A](a: A) => iftype A! <: B ref then a.r() end", NULL},
+    {"[A, B: Any #any](a: A) =>\n"
+     "    iftype B! <: Foo box then iftype A! <: B ref then a.r() end end",
+     NULL},
+    {"[A: Foo #any, B: Foo #any, E: Foo #any](a: A) =>\n"
+     "    iftype E! <: B ref then iftype A! <: E box then a.b() end end",
+     NULL},
+    {"[A: Foo #any, B: Foo #any, E: Foo #any](a: A) =>\n"
+     "    iftype E! <: B ref then iftype A! <: E box then a.r() end end",
+     receiver}
+  };
+
+  for(const auto& row : nested)
+  {
+    SCOPED_TRACE(row[0]);
+    TearDown();
+    SetUp();
+
+    if(row[1] == NULL)
+      TEST_COMPILE(modified_subject(row[0]).c_str());
+    else
+      TEST_ERROR(modified_subject(row[0]).c_str(), row[1]);
+  }
+}
+
+// The outer condition leaves an A that is a C val or a C tag.
+TEST_F(IftypeTest, ConditionThatNothingMeetsInsideOfOneOnAnEphemeralSubject)
+{
+  const std::string head = "class C\n"
+    "class ShareArg[X: C #share]\n"
+    "primitive P\n"
+    "  fun f[A: C #any](): U8 =>\n"
+    "    iftype A^ <: C #send then\n";
+  const std::string tail = "    else 3 end\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  TEST_COMPILE((head +
+    "      let x: (ShareArg[A] | None) = None\n"
+    "      iftype A <: C val then 1 else 2 end\n" + tail).c_str());
+
+  // See ponylang/ponyc#8002.
+  TearDown();
+  SetUp();
+  TEST_ERROR((head +
+    "      iftype A <: C iso then 1 else 2 end\n" + tail).c_str(),
+    "type parameter constraint has no valid capability");
+
+  // The error is at the inner condition.
+  EXPECT_EQ(6u, errors_get_first(opt.check.errors)->line);
+
+  // One condition that nothing meets.
+  for(const char* condition : {"A^ <: C #any", "A! <: C iso"})
+  {
+    TearDown();
+    SetUp();
+    TEST_ERROR((std::string("class C\n"
+      "class G[A: C trn]\n"
+      "  fun g(): U8 =>\n"
+      "    iftype ") + condition + " then 1 else 0 end\n"
+      "actor Main\n"
+      "  new create(env: Env) => None\n").c_str(),
+      "type parameter constraint has no valid capability");
+    EXPECT_EQ(4u, errors_get_first(opt.check.errors)->line);
+  }
+}
+
+TEST_F(IftypeTest, ModifiedSubjectWithAnAliasOnTheRightKeepsTheAlias)
+{
+  // The compiler has checked the types in the alias before it gets to P.
+  const char* head =
+    "class C\n"
+    "class Many[X: Any #any]\n"
+    "type OneOrMany[X: Any #any] is (X | Many[X])\n";
+  const char* sig = "[A: C #any, B: Any #any](b: B)";
+  const char* tail =
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  for(const std::string cond :
+    {"B <: OneOrMany[A]", "B^ <: OneOrMany[A]", "B! <: OneOrMany[A]"})
+  {
+    // A C iso can take the branch with a `B!`, and its alias is a C tag.
+    std::string body = (cond[1] == '!') ? "None" :
+      "let y: OneOrMany[A] = consume b";
+    std::string iftype = std::string("primitive P\n"
+      "  fun f") + sig + " => iftype " + cond + " then " + body + " end\n";
+    std::string guard = std::string("primitive P\n"
+      "  fun f") + sig + " => None\n"
+      "  fun f" + sig + " iftype " + cond + " => " + body + "\n";
+    std::string inherited = "trait T[A: C #any, B: Any #any]\n"
+      "  fun f(b: B) => None\n"
+      "  fun f(b: B) iftype " + cond + " => " + body + "\n"
+      "class K[A: C #any, B: Any #any] is T[A, B]\n";
+
+    for(const auto& form : {iftype, guard, inherited})
+    {
+      std::string src = head + form + tail;
+      SCOPED_TRACE(src);
+      TearDown();
+      SetUp();
+      TEST_COMPILE(src.c_str());
+    }
+  }
+}
+
+// A tuple meets a condition if each of its elements does, and they can have
+// different capabilities. A union of types with one capability each leaves out
+// such a tuple.
+TEST_F(IftypeTest, ModifiedSubjectThatCanBeATuple)
+{
+  struct
+  {
+    const char* constraint;
+    const char* condition;
+    const char* takes;
+    const char* rejects;
+  } const rows[] =
+  {
+    // `(C trn, C val)!` is `(C box, C val)`.
+    {"Any #any", "A! <: Any #read", "Any #any",
+      "(Any trn | Any ref | Any val | Any box)"},
+    {"Any #any*", "A! <: Any #read", "Any #any",
+      "(Any trn | Any ref | Any val | Any box)"},
+
+    // `(C iso, C tag)!` is `(C tag, C tag)`.
+    {"Any #any", "A! <: Any tag", "Any #send", "(Any iso | Any tag)"},
+    {"Any #any*", "A! <: Any tag", "Any #send", "(Any iso | Any tag)"},
+    {"Any #send*", "A! <: Any tag", "Any #send", "(Any iso | Any tag)"},
+
+    // A tuple can have an iso^ or a trn^ too.
+    {"Any #any*", "A^ <: Any iso^", "Any #send*", "Any #any"},
+    {"Any #send*", "A^ <: Any iso^", "Any #send*", "Any #any"},
+    {"Any #any*", "A^ <: Any trn^", "Any #any*", "Any #any"},
+
+    // No tuple is a C.
+    {"C #any", "A! <: C #read", "(C trn | C ref | C val | C box)",
+      "(C ref | C val | C box)"},
+    {"C #any*", "A! <: C #read", "(C trn | C ref | C val | C box)",
+      "(C ref | C val | C box)"}
+  };
+
+  for(const auto& row : rows)
+  {
+    for(const char* use : {row.takes, row.rejects})
+    {
+      std::string head = std::string("  fun f[A: ") + row.constraint + "]() ";
+      std::string cond = std::string("iftype ") + row.condition;
+      const char* body = "let x: (Use[A] | None) = None";
+
+      const std::string forms[] =
+      {
+        head + "=> " + cond + " then " + body + " end\n",
+        head + "=> {() => " + cond + " then " + body + " end }\n"
+      };
+
+      for(const std::string& form : forms)
+      {
+        std::string src = std::string("class C\n"
+          "trait Use[X: ") + use + "]\n"
+          "primitive P\n" + form +
+          "actor Main\n"
+          "  new create(env: Env) => None\n";
+        SCOPED_TRACE(src);
+        TearDown();
+        SetUp();
+
+        if(use == row.takes)
+          TEST_COMPILE(src.c_str());
+        else
+          TEST_ERROR(src.c_str(), "type argument is outside its constraint");
+      }
+    }
+  }
+}
+
+
+// `(B!)^` is an iso^ for an iso^ B, so A can be an iso^ in the branch. Without
+// the `^`, it's an iso, and in a condition an `A^` never meets that. `(B^)!`
+// and `((B!)!)^` are never an iso^, so A can't be an iso there.
+TEST_F(IftypeTest, ModifiedSubjectWithTwoModifiersOnTheRight)
+{
+  const std::vector<const char*> can_be_ephemeral = {"Id[B!]^", "Aliased[B]^",
+    "Consumed[B!]", "AliasThenConsume[B]", "(Id[B!]^ | D val)",
+    "ConsumedDefault[B!]", "AliasThenDefault[B]", "RenamedDefault[B]"};
+  const std::vector<const char*> never_ephemeral = {"Id[B^]!", "Aliased[B^]",
+    "Consumed[B]!", "(Id[B^]! | D val)", "Id[Id[B!]!]^",
+    "AliasedDefault[B^]", "ConsumeThenDefault[B]"};
+
+  const struct
+  {
+    const std::vector<const char*>& rights;
+    const char* set;
+    const char* use;
+    bool ok;
+  } rows[] =
+  {
+    {can_be_ephemeral, "#any*", "OrIsoEph[A]", true},
+    {can_be_ephemeral, "#any*", "NoEph[A]", false},
+    {can_be_ephemeral, "#any*", "NoTrnEph[A]", false},
+    {can_be_ephemeral, "#send*", "OrIsoEph[A]", true},
+    {can_be_ephemeral, "#send*", "NoEph[A]", false},
+    {never_ephemeral, "#any*", "OnlyAlias[A]", true},
+    {never_ephemeral, "#any*", "OnlyTag[A]", false},
+    {never_ephemeral, "#send*", "OnlyAlias[A]", true},
+    {never_ephemeral, "#send*", "OnlyTag[A]", false}
+  };
+
+  for(const auto& row : rows)
+  {
+    for(const char* right : row.rights)
+    {
+      std::string sig = std::string("  fun f[A: C ") + row.set + ", B: C " +
+        row.set + "]() ";
+      std::string cond = std::string("iftype A^ <: ") + right;
+      std::string body = std::string("let x: (") + row.use + " | None) = None";
+      const std::string forms[] =
+      {
+        sig + "=> " + cond + " then " + body + " end\n",
+        sig + "=> None\n" + sig + cond + " => " + body + "\n",
+        sig + "=> {() => " + cond + " then " + body + " end }\n"
+      };
+
+      for(const auto& form : forms)
+      {
+        std::string src = "class C\n"
+          "class D\n"
+          "type Id[X: Any #any*] is X\n"
+          "type Aliased[X: Any #any*] is X!\n"
+          "type Consumed[X: Any #any*] is X^\n"
+          "type AliasThenConsume[X: Any #any*] is Id[X!]^\n"
+          "type AliasedDefault[X: Any #any*, Y: Any #any* = X!] is Y\n"
+          "type ConsumedDefault[X: Any #any*, Y: Any #any* = X^] is Y\n"
+          "type AliasThenDefault[X: Any #any*] is ConsumedDefault[X!]\n"
+          "type ConsumeThenDefault[X: Any #any*] is AliasedDefault[X^]\n"
+          "type RenamedDefault[X: Any #any*] is AliasThenDefault[X]\n"
+          "trait OrIsoEph[X: C #any*]\n"
+          "trait NoEph[X: C #any]\n"
+          "trait NoTrnEph[X: (C #send* | C #any)]\n"
+          "trait OnlyAlias[X: C #alias]\n"
+          "trait OnlyTag[X: C tag]\n"
+          "primitive P\n" + form +
+          "actor Main\n"
+          "  new create(env: Env) => None\n";
+        SCOPED_TRACE(src);
+        TearDown();
+        SetUp();
+
+        if(row.ok)
+          TEST_COMPILE(src.c_str());
+        else
+          TEST_ERROR(src.c_str(), "type argument is outside its constraint");
+      }
+    }
+  }
+}
+
+// For an iso^ B, each right side other than the last one is a tag, and `B!` is
+// an iso. The last one is `B!`.
+TEST_F(IftypeTest, AliasOfAnAliasOnTheRightIsNotTheAlias)
+{
+  const struct
+  {
+    const char* right;
+    const char* use;
+    bool ok;
+  } rows[] =
+  {
+    {"Id[B!]!", "B!", false},
+    {"Id[B!]!", "Id[B!]!", true},
+    {"Id[Id[B!]!]!", "B!", false},
+    {"Id[Id[B^]!]!", "B!", false},
+    {"Id[Id[B!]!]^", "B!", false},
+    {"Id[Id[B!]!]^", "Id[B!]!", true},
+    {"Id[Id[B!]^]!", "B!", true}
+  };
+
+  for(const auto& row : rows)
+  {
+    std::string src = std::string("class C\n"
+      "type Id[X: Any #any*] is X\n"
+      "primitive P\n"
+      "  fun f[A: C tag, B: C #send*](a: A) =>\n"
+      "    iftype A! <: ") + row.right + " then let x: " + row.use +
+      " = consume a end\n"
+      "actor Main\n"
+      "  new create(env: Env) => None\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+
+    if(row.ok)
+      TEST_COMPILE(src.c_str());
+    else
+      TEST_ERROR(src.c_str(), "right side must be a subtype of left side");
+  }
+}
+
+// An alias can write the same type with other modifiers, or with more of them.
+TEST_F(IftypeTest, GuardThatRepeatsWithMoreModifiersOnTheRightIsUnreachable)
+{
+  const char* pairs[][2] =
+  {
+    {"B^", "Id[B^]^"},
+    {"B!", "Id[Id[B!]^]!"},
+    {"Id[B!]^", "AliasThenConsume[B]"}
+  };
+
+  for(const std::string set : {"#any*", "#any", "#send"})
+  {
+    for(const auto& pair : pairs)
+    {
+      std::string sig = "  fun f[A: C " + set + ", B: C " + set + "]() ";
+      std::string src = std::string("class C\n"
+        "type Id[X: Any #any*] is X\n"
+        "type AliasThenConsume[X: Any #any*] is Id[X!]^\n"
+        "primitive P\n") +
+        sig + "=> None\n" +
+        sig + "iftype A <: " + pair[0] + " => None\n" +
+        sig + "iftype A <: " + pair[1] + " => None\n"
+        "actor Main\n"
+        "  new create(env: Env) => None\n";
+      SCOPED_TRACE(src);
+      TearDown();
+      SetUp();
+      TEST_ERROR(src.c_str(), "specialization is unreachable");
+    }
+  }
+}
+
+// The outer condition makes a B an A, also after the inner one narrows A, and
+// B with it.
+TEST_F(IftypeTest, NestedConditionKeepsWhatTheOuterOneSaysAboutAModifiedSubject)
+{
+  const char* cases[][3] = {
+    {"B: C #share, E: B", "E", "b"},
+    {"B: C #share, E: Id[B]", "E", "b"},
+    {"B: C #any, E: B", "E", "consume b"},
+    {"B: C #share", "B", "b"}};
+
+  for(const auto& c : cases)
+  {
+    for(const std::string outer : {"B", "B!", "B^"})
+    {
+      // A C iso can take the branch with a `B!`, and then A is a C tag.
+      if((outer == "B!") && (std::string(c[2]) != "b"))
+        continue;
+
+      std::string params = std::string("[A: C #any, ") + c[0] + "](b: B) =>\n";
+      std::string body = std::string("iftype ") + outer +
+        " <: A then iftype A <: " + c[1] + " then let z: A = " + c[2] +
+        " end end\n";
+      std::string src = "class C\n"
+        "type Id[X: Any #any] is X\n"
+        "primitive P\n"
+        "  fun f" + params + "    " + body +
+        "actor Main\n"
+        "  new create(env: Env) => None\n";
+      SCOPED_TRACE(src);
+      TearDown();
+      SetUp();
+      TEST_COMPILE(src.c_str());
+    }
+  }
+}
+
+// Only an iso^ would take the branch through the C iso, and only a trn or a box
+// through the C box. A can't be one of those, and the program still compiles.
+TEST_F(IftypeTest, ModifiedSubjectWithAUnionThatNothingMeets)
+{
+  TEST_COMPILE("class C\n"
+    "primitive P\n"
+    "  fun f[A: C #send, B: A!]() =>\n"
+    "    iftype A! <: (C iso | C box) then None end\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n");
+}
+
+// Nothing meets the first clause, so A is a C tag in the method.
+TEST_F(IftypeTest, OrGuardWithAModifiedSubjectThatNothingMeets)
+{
+  for(const char* clause : {"A! <: C box", "A! <: C ref"})
+  {
+    std::string src = std::string("class C\n"
+      "primitive P\n"
+      "  fun f[A: C #send](a: A) => None\n"
+      "  fun f[A: C #send](a: A) iftype ") + clause + " or A <: C tag =>\n"
+      "    let z: A = a\n"
+      "actor Main\n"
+      "  new create(env: Env) => None\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_COMPILE(src.c_str());
+  }
+}
+
+// The condition holds for each type argument, so A is what it is outside.
+TEST_F(IftypeTest, ConditionOnAStarredSubjectThatAlwaysHolds)
+{
+  for(const char* cond : {"D! <: C #any", "D! <: C #any*", "D^ <: C #any*",
+    "D! <: C #send*", "D <: C #any*"})
+  {
+    std::string src = std::string("class C\n"
+      "trait OnlyVal[X: C val]\n"
+      "primitive P\n"
+      "  fun f[A: (D! & C #read), D: C #send*]() =>\n"
+      "    iftype ") + cond + " then\n"
+      "      let x: (OnlyVal[A] | None) = None end\n"
+      "actor Main\n"
+      "  new create(env: Env) => None\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_COMPILE(src.c_str());
+  }
+}
+
+// The condition makes a B an E in the branch, also when E has B or B! as its
+// constraint.
+TEST_F(IftypeTest, ModifiedSubjectIsASubtypeOfATypeParameterThatItConstrains)
+{
+  const char* cases[][3] = {
+    {"B: C #share, E: B", "B^ <: E", "let z: E = b"},
+    {"B: C #share, E: B", "B! <: E", "let z: E = b"},
+    {"B: C #read, E: B", "B! <: E", "let z: E = b"},
+    {"B: C #share, E: B!", "B^ <: E", "let z: E = b"},
+    {"B: C #any, E: B", "B^ <: E", "let z: E = consume b"},
+    {"B: C #share, E: B", "B^ <: E", "let z: (Sub[E, B] | None) = None"},
+    {"B: C #share, E: B", "B^ <: (E & C val)", "let z: E = b"}};
+
+  for(const auto& c : cases)
+  {
+    std::string params = std::string("[") + c[0] + "]";
+    std::string iftype = std::string("iftype ") + c[1] + " then " + c[2] +
+      " end\n";
+    std::string src = std::string("class C\n"
+      "trait Sub[X: C #any, Y: X]\n"
+      "primitive P\n"
+      "  fun f") + params + "(b: B) => " + iftype +
+      "  fun g" + params + "() => {(b: B) => " + iftype + "  }\n"
+      "class G" + params + "\n"
+      "  fun f(b: B) => None\n"
+      "  fun f(b: B) iftype " + c[1] + " => " + c[2] + "\n"
+      "trait T" + params + "\n"
+      "  fun f(b: B) => None\n"
+      "  fun f(b: B) iftype " + c[1] + " => " + c[2] + "\n"
+      "class K" + params + " is T[B, E]\n"
+      "actor Main\n"
+      "  new create(env: Env) => None\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_COMPILE(src.c_str());
+  }
+}
+
+// A program with each pair of conditions: the outer one, and an iftype with the
+// inner one in its branch. They are in a method, in a lambda and in a trait's
+// method that a type inherits. The outer one is also the guard of a method.
+// `then` is the body of the inner branch.
+struct nested_t
+{
+  std::string outer;
+  std::string inner;
+  std::string then;
+};
+
+static std::string nested_conditions(const std::string& params,
+  const std::vector<nested_t>& conditions)
+{
+  std::string methods;
+  std::string lambdas;
+  std::string inherited;
+  std::string types;
+
+  for(size_t i = 0; i < conditions.size(); i++)
+  {
+    const nested_t& c = conditions[i];
+    std::string n = std::to_string(i);
+    std::string in = "iftype " + c.inner + " then " + c.then + " end\n";
+    std::string method = "[" + params + "]() =>\n"
+      "    iftype " + c.outer + " then " + in + "    end\n";
+    methods += "  fun f" + n + method;
+    lambdas += "  fun g" + n + "[" + params + "]() =>\n"
+      "    {() => iftype " + c.outer + " then " + in + "    end }\n";
+    inherited += "  fun h" + n + method;
+
+    // The type parameters are the type's, because of #9073.
+    types += "primitive G" + n + "[" + params + "]\n"
+      "  fun f() => None\n"
+      "  fun f() iftype " + c.outer + " => " + in;
+  }
+
+  return "class C\n"
+    "trait OnlyVal[X: C val]\n"
+    "trait OnlyTag[X: C tag]\n"
+    "trait IsoOrTag[X: (C iso | C tag)]\n"
+    "trait T\n" + inherited +
+    "primitive P is T\n" + methods + lambdas + types +
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+}
+
+// The right side of each condition names the type parameter that the other one
+// narrows.
+TEST_F(IftypeTest, NestedConditionsThatNameEachOther)
+{
+  const std::string cases[][3] = {
+    {"B: A", "A", "B"},
+    {"B: A", "(A | None)", "(B | None)"},
+    {"B: C ", "A", "B"}};
+
+  for(const auto& c : cases)
+  {
+    for(const std::string set : {"#any", "#any*"})
+    {
+      std::vector<nested_t> conditions;
+
+      for(const std::string outer : {"", "!", "^"})
+      {
+        for(const std::string inner : {"", "!", "^"})
+          conditions.push_back({"B" + outer + " <: " + c[1],
+            "A" + inner + " <: " + c[2], "None"});
+      }
+
+      std::string b = (c[0] == "B: C ") ? (c[0] + set) : c[0];
+      std::string params = "A: C " + set + ", " + b;
+      std::string src = nested_conditions(params, conditions);
+
+      // The same guards, on the type parameters of the method.
+      for(size_t i = 0; i < conditions.size(); i++)
+      {
+        const nested_t& n = conditions[i];
+        src += "primitive M" + std::to_string(i) + "\n"
+          "  fun f[" + params + "]() => None\n"
+          "  fun f[" + params + "]() iftype " + n.outer + " =>\n"
+          "    iftype " + n.inner + " then None end\n";
+      }
+
+      SCOPED_TRACE(src);
+      TearDown();
+      SetUp();
+      TEST_COMPILE(src.c_str());
+    }
+  }
+}
+
+// The outer condition is a tuple or a guard with more than one clause.
+TEST_F(IftypeTest, NestedConditionsInATupleOrAnOrGuardThatNameEachOther)
+{
+  for(const std::string set : {"#any", "#any*"})
+  {
+    std::string params = "[A: C " + set + ", B: C " + set + ", D: C #any]";
+    std::string src = "class C\n";
+    int n = 0;
+
+    for(const char* outer : {"(B, D) <: (A, C val)", "(B!, D) <: (A, C val)"})
+    {
+      for(const char* inner : {"A <: B", "A! <: B"})
+        src += "primitive I" + std::to_string(n++) + "\n"
+          "  fun f" + params + "() =>\n"
+          "    iftype " + outer + " then iftype " + inner +
+          " then None end end\n";
+    }
+
+    for(const char* outer : {"B! <: A or B <: C tag", "B! <: A or B^ <: A"})
+    {
+      for(const char* inner : {"A <: B", "A! <: B"})
+        src += "primitive G" + std::to_string(n++) + "\n"
+          "  fun f" + params + "() => None\n"
+          "  fun f" + params + "() iftype " + outer + " =>\n"
+          "    iftype " + inner + " then None end\n";
+    }
+
+    src += "actor Main\n"
+      "  new create(env: Env) => None\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_COMPILE(src.c_str());
+  }
+}
+
+// Each condition names the other one's type parameter. A constraint that
+// repeats what the one outside of it says would get twice as large with each.
+TEST_F(IftypeTest, DeeplyNestedConditionsThatNameEachOther)
+{
+  std::string src = "class C\n"
+    "primitive P\n"
+    "  fun g[A: C #any*]() => None\n"
+    "  fun f[A: C #any*, B: C #any*]() =>\n";
+  std::string ends;
+
+  for(int i = 0; i < 10; i++)
+  {
+    src += (i % 2) == 0 ? "    iftype A! <: B then\n" :
+      "    iftype B^ <: A then\n";
+    ends += "    end\n";
+  }
+
+  TEST_COMPILE((src + "    g[A]()\n    g[B]()\n" + ends + "actor Main\n"
+    "  new create(env: Env) => None\n").c_str());
+}
+
+// B follows A in each branch. If A had the B of the condition around it in its
+// constraint, each condition would double the paths through that constraint.
+// The check of the call would then take minutes.
+TEST_F(IftypeTest, RepeatedConditionOnATypeParameterThatAnotherOneFollows)
+{
+  std::string src = "trait T\n"
+    "  fun box m(): U8 => 0\n"
+    "primitive P\n"
+    "  fun f[A: T #share, B: A](a: A): U8 =>\n";
+  std::string ends;
+
+  for(int i = 0; i < 8; i++)
+  {
+    src += "    iftype A <: B then\n";
+    ends += "    else 0 end\n";
+  }
+
+  TEST_ERROR((src + "    a.m()\n" + ends + "actor Main\n"
+    "  new create(env: Env) => None\n").c_str(),
+    "receiver type is not a subtype of target type");
+}
+
+// The constraint of E is B, and the outer condition has E on the right side.
+// Narrowing A gives B and E a new constraint too.
+TEST_F(IftypeTest, NestedConditionsOnTypeParametersThatLeadToEachOther)
+{
+  const std::string cases[][2] = {
+    {"A: C #any, B: A, E: B", "A <: C tag"},
+    {"A: C #any*, B: A, E: B", "A <: C tag"},
+    {"A: C #send*, B: A, E: B", "A <: C tag"},
+    {"A: C #send, B: A, E: B", "A <: B^"},
+    {"A: C #send*, B: A!, E: B!", "A! <: C tag"}};
+
+  for(const auto& c : cases)
+  {
+    std::string src = nested_conditions(c[0],
+      {{"B! <: (E | C tag)", c[1], "None"}, {"B! <: (E | A^)", c[1], "None"}});
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_COMPILE(src.c_str());
+  }
+}
+
+// The outer condition has B on the left and A on the right, so what the inner
+// one says about A also restricts B.
+TEST_F(IftypeTest, NestedConditionNarrowsATypeParameterThatTheOuterOneNames)
+{
+  for(const std::string set : {"#any", "#send", "#share"})
+  {
+    std::string src = nested_conditions("A: C #any, B: C " + set,
+      {{"B <: A", "A <: C val", "let x: (OnlyVal[B] | None) = None"},
+        {"B^ <: A", "A <: C val", "let x: (OnlyVal[B] | None) = None"},
+        {"B! <: A", "A <: C val", "let x: (OnlyVal[B] | None) = None"},
+        {"B! <: A!", "A <: C val", "let x: (OnlyVal[B] | None) = None"}});
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_COMPILE(src.c_str());
+
+    // B can be a C iso too, if its constraint allows that.
+    std::string takes = (set == "#share") ? "OnlyTag" : "IsoOrTag";
+    src = nested_conditions("A: C #any, B: C " + set,
+      {{"B! <: A", "A <: C tag", "let x: (" + takes + "[B] | None) = None"}});
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_COMPILE(src.c_str());
+  }
+}
+
+// A type parameter of the method, and one of a lambda in it, have the guard's
+// condition in their constraint.
+TEST_F(IftypeTest, ConditionInAMethodWithAGuardThatNamesTheSameTypeParameters)
+{
+  const char* methods[] =
+  {
+    "f[A: C #share, B: A, D: C #any]() => None\n"
+    "  fun f[A: C #share, B: A, D: C #any]() iftype A^ <: D^ =>\n"
+    "    iftype D <: B then None end",
+
+    "f[A: C #any, B: C #share]() => None\n"
+    "  fun f[A: C #any, B: C #share]() iftype B! <: A^ =>\n"
+    "    {() => iftype A^ <: B then None end }",
+
+    "f[A: C #any, B: C #read]() => None\n"
+    "  fun f[A: C #any, B: C #read]() iftype B! <: A^ =>\n"
+    "    object fun g() => iftype A^ <: B then None end end"
+  };
+
+  for(const char* method : methods)
+  {
+    std::string src = std::string("class C\n"
+      "primitive P\n"
+      "  fun ") + method + "\n"
+      "actor Main\n"
+      "  new create(env: Env) => None\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_COMPILE(src.c_str());
+  }
+}
+
+TEST_F(IftypeTest, NestedConditionsThatNameEachOtherKeepTheirCapabilities)
+{
+  // A trait that takes each type argument that meets the conditions, and one
+  // that doesn't, or NULL.
+  struct
+  {
+    const char* params;
+    const char* outer;
+    const char* inner;
+    const char* takes;
+    const char* rejects;
+  } const rows[] =
+  {
+    // The B on the inner right side is the one from outside of the outer
+    // condition. A isn't limited to a C val in the inner branch.
+    {"A: C #any, B: A", "B <: A", "A <: B", NULL, "OnlyVal[A]"},
+    {"A: C #any, B: C val", "B <: A", "A <: B", "OnlyVal[A]", "OnlyRef[A]"},
+    {"A: C #any*, B: C #any*", "B! <: A", "A! <: B", NULL, "OnlyTag[A]"},
+    {"A: C #any, B: C #any", "B! <: A", "A <: C tag", "IsoOrTag[B]",
+      "OnlyTag[B]"},
+    {"A: C #any, B: C #any", "A! <: OrNone[B]", "B <: C tag", NULL,
+      "OnlyTag[A]"},
+
+    // D leads to B, and B to A.
+    {"A: C #any, B: A, D: B", "A! <: D", "B <: C val", "OnlyVal[A]",
+      "OnlyRef[A]"},
+
+    // A condition with a C val around two that name each other narrows both.
+    {"A: C #any, B: C #any", "A <: C val", "A <: B then iftype B <: A",
+      "OnlyVal[A]", "OnlyRef[A]"},
+    {"A: C #any, B: C #any", "A <: C val", "A <: B then iftype B <: A",
+      "OnlyVal[B]", "OnlyRef[B]"},
+
+    // Inside of those two, it narrows the type parameter that it names.
+    {"A: C #any, B: C #any", "A <: B", "B <: A then iftype A <: C val",
+      "OnlyVal[A]", "OnlyRef[A]"}
+  };
+
+  for(const auto& row : rows)
+  {
+    for(const char* use : {row.takes, row.rejects})
+    {
+      if(use == NULL)
+        continue;
+
+      // Two conditions in `inner` need two ends.
+      std::string end = (strstr(row.inner, " then ") != NULL) ? " end" : "";
+      std::string params = std::string("[") + row.params + "]";
+      std::string outer = std::string("iftype ") + row.outer;
+      std::string inner = std::string("iftype ") + row.inner +
+        " then let x: (" + use + " | None) = None end" + end;
+
+      // Each form gets its narrowing in another way. A lambda reports only one
+      // error, so each form is a program.
+      const std::string forms[] =
+      {
+        "primitive P\n"
+        "  fun f" + params + "() => " + outer + " then " + inner + " end\n",
+
+        // The type parameters are the type's, because of #9073.
+        "primitive P" + params + "\n"
+        "  fun f() => None\n"
+        "  fun f() " + outer + " => " + inner + "\n",
+
+        "primitive P\n"
+        "  fun f" + params + "() =>\n"
+        "    {() => " + outer + " then " + inner + " end }\n",
+
+        "trait T\n"
+        "  fun f" + params + "() => " + outer + " then " + inner + " end\n"
+        "primitive P is T\n"
+      };
+
+      for(const std::string& form : forms)
+      {
+        std::string src = "class C\n"
+          "type OrNone[X: C #any] is (X | None)\n"
+          "trait OnlyVal[X: C val]\n"
+          "trait OnlyTag[X: C tag]\n"
+          "trait OnlyRef[X: C ref]\n"
+          "trait IsoOrTag[X: (C iso | C tag)]\n" + form +
+          "actor Main\n"
+          "  new create(env: Env) => None\n";
+        SCOPED_TRACE(src);
+        TearDown();
+        SetUp();
+
+        if(use == row.takes)
+          TEST_COMPILE(src.c_str());
+        else
+          TEST_ERROR(src.c_str(), "type argument is outside its constraint");
+      }
+    }
+  }
+}
 
 TEST_F(IftypeTest, DependentTypeParamInATypeArgumentOfTheCondition)
 {

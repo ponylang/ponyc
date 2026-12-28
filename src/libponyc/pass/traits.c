@@ -856,7 +856,7 @@ static void preserve_narrowed_types(ast_t* ast, ast_t* donor)
 }
 
 static void reify_narrowed_params(ast_t* ast, ast_t* typeparams,
-  ast_t* typeargs, pass_opt_t* opt)
+  ast_t* typeargs, bool bare_only, pass_opt_t* opt)
 {
   ast_t* store = typeparam_narrowing_store(ast);
 
@@ -871,23 +871,27 @@ static void reify_narrowed_params(ast_t* ast, ast_t* typeparams,
       if(typeparam_root(param) != root || ast_id(arg) != TK_TYPEPARAMREF)
         continue;
 
-      // Never rebind a trait parameter's narrowing onto a target type
-      // parameter when the substituted argument carries a capability or
-      // ephemerality modification (e.g. `Base[T ref, T]`), because narrowing
-      // `T ref` does not narrow plain `T`.
-      if((type_eph(arg) != TK_NONE) || !cap_series_empty(arg))
+      // Rebind a trait parameter's narrowing onto the type parameter in the
+      // type argument only if narrowing the argument narrows that type
+      // parameter. Narrowing `T ref`, as in `Base[T ref, T]`, doesn't narrow
+      // `T`. Narrowing `T!` or `T^` does: see typeparam_narrow_argument. With
+      // `bare_only`, those are skipped too. A reference to the narrowing would
+      // become `T` without the `!` or `^`.
+      if(!cap_series_only_modifiers(arg) ||
+        (bare_only && type_has_eph_modifier(arg)))
         continue;
 
       ast_t* target = typeparam_root((ast_t*)ast_data(arg));
       ast_set_name(ast_child(narrowed), ast_name(ast_child(target)),
         opt->strtab);
       ast_setdata(narrowed, target);
+      typeparam_narrow_argument(narrowed, arg);
       break;
     }
   }
 
   for(ast_t* child = ast_child(ast); child != NULL; child = ast_sibling(child))
-    reify_narrowed_params(child, typeparams, typeargs, opt);
+    reify_narrowed_params(child, typeparams, typeargs, bare_only, opt);
 }
 
 // Whether no two type arguments are the same type parameter.
@@ -982,14 +986,15 @@ static ast_t* reify_provides_type(ast_t* entity, ast_t* method,
     {
       if(provided)
       {
-        // In a provided body, a narrowing of a parameter whose argument is
-        // a type parameter Y becomes Y's narrowing, so its checked types say
-        // "Y narrowed" rather than an intersection with Y. When one Y stands
-        // for several parameters, their narrowings can't all become Y's, and
-        // the intersections stay. deferred_reify replaces them unless
-        // Y's type argument is a trait, an interface or an intersection.
+        // In a provided body, a narrowing of a parameter whose argument is a
+        // type parameter Y, with no capability, `!` or `^` on it, becomes Y's
+        // narrowing, so its checked types say "Y narrowed" rather than an
+        // intersection with Y. When one Y stands for several parameters, their
+        // narrowings can't all become Y's, and the intersections stay.
+        // deferred_reify replaces them unless Y's type argument is a trait, an
+        // interface or an intersection.
         if(distinct_param_args(type_args))
-          reify_narrowed_params(copy, type_params, type_args, opt);
+          reify_narrowed_params(copy, type_params, type_args, true, opt);
 
         preserve_narrowed_types(copy, method);
       }
@@ -997,7 +1002,7 @@ static ast_t* reify_provides_type(ast_t* entity, ast_t* method,
       bool has_narrowings = preserve_narrowed_constraints(copy, method);
       ast_t* reified = reify(copy, type_params, type_args, opt, false);
       if(has_narrowings)
-        reify_narrowed_params(reified, type_params, type_args, opt);
+        reify_narrowed_params(reified, type_params, type_args, false, opt);
 
       // The type arguments that reify put into the signature aren't narrowed.
       if(provided && (reified != NULL))

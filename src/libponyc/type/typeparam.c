@@ -12,6 +12,7 @@
 #include "viewpoint.h"
 #include "../ast/astbuild.h"
 #include "../ast/token.h"
+#include "../pass/flatten.h"
 #include "../pkg/program.h"
 #include "../../libponyrt/mem/pool.h"
 #include "../../libponyrt/ds/hash.h"
@@ -37,8 +38,8 @@ static token_id capset_token(capset_t set)
   return cap;
 }
 
-// The smallest capability that allows everything in `set`, which has no
-// ephemeral member, or TK_NONE when it's empty.
+// The smallest capability that allows everything in `set`, or TK_NONE when it's
+// empty.
 static token_id capset_cover(capset_t set)
 {
   token_id cap;
@@ -46,6 +47,12 @@ static token_id capset_cover(capset_t set)
 
   if(set == CAPSET_NONE)
     return TK_NONE;
+
+  if((set & (CAPSET_ISO_EPH | CAPSET_TRN_EPH)) != 0)
+  {
+    return ((set & ~capset_of(TK_CAP_SEND_STAR, TK_NONE)) == 0) ?
+      TK_CAP_SEND_STAR : TK_CAP_ANY_STAR;
+  }
 
   if(capset_name(set, &cap, &eph))
     return cap;
@@ -617,7 +624,7 @@ static cap_eph_mask_t cap_mask_narrow_by_cap(cap_eph_mask_t mask, token_id cap)
   return out;
 }
 
-static bool root_has_star(ast_t* def);
+static bool declared_can_be_ephemeral(ast_t* def);
 
 // The capabilities in `mask`, without their ephemerality.
 static capset_t cap_eph_mask_to_plain_capset(cap_eph_mask_t mask)
@@ -651,7 +658,7 @@ static capset_t cap_eph_mask_to_capset(cap_eph_mask_t mask)
 // NULL as `def` for one that leaves out iso^ and trn^.
 static token_id cap_from_mask(cap_eph_mask_t mask, ast_t* def)
 {
-  if(cap_eph_has_eph(mask) && (def != NULL) && root_has_star(def))
+  if(cap_eph_has_eph(mask) && (def != NULL) && declared_can_be_ephemeral(def))
     return ((cap_eph_mask_to_capset(mask) & ~CAPSET_SEND_STAR) == 0) ?
       TK_CAP_SEND_STAR : TK_CAP_ANY_STAR;
 
@@ -1027,7 +1034,13 @@ static cap_eph_mask_t cap_constraint_mask_walk(ast_t* type,
       if(is_pending_alias_capset(type))
         return cap_eph_bit(type_start_cap(type), type_eph(type));
 
-      if(!cap_series_empty(type))
+      // A `!` or a `^` can be a recorded change. The reference may not have its
+      // own capability yet, so take the capability from the constraint and
+      // apply the changes to it.
+      bool eph_only = (ast_id(type) == TK_TYPEPARAMREF) &&
+        cap_series_eph_only(type);
+
+      if(!cap_series_empty(type) && !eph_only)
       {
         if(cap_series_ends_in_view(type))
         {
@@ -1074,7 +1087,7 @@ static cap_eph_mask_t cap_constraint_mask_walk(ast_t* type,
 
       return cap_eph_mask_apply_chain(
         cap_mask_narrow_by_cap(chained, type_start_cap(type)),
-        eph_map_from_token(type_eph(type)));
+        eph_map_from_series(type));
     }
 
     case TK_TYPEALIASREF:
@@ -1177,7 +1190,7 @@ bool typeparam_can_be(ast_t* def, ast_t* member, pass_opt_t* opt)
     (could_overlap(member, constraint, opt) != OVERLAP_NO);
 }
 
-static bool constraint_has_star_walk(ast_t* type, alias_memo_t** seen)
+static bool can_be_ephemeral_walk(ast_t* type, alias_memo_t** seen)
 {
   switch(ast_id(type))
   {
@@ -1187,7 +1200,7 @@ static bool constraint_has_star_walk(ast_t* type, alias_memo_t** seen)
       for(ast_t* child = ast_child(type); child != NULL;
         child = ast_sibling(child))
       {
-        if(constraint_has_star_walk(child, seen))
+        if(can_be_ephemeral_walk(child, seen))
           return true;
       }
 
@@ -1205,11 +1218,15 @@ static bool constraint_has_star_walk(ast_t* type, alias_memo_t** seen)
       return false;
   }
 
-  // After a `!`, the set is no longer #send* or #any*.
-  if((type_eph(type) == TK_ALIASED) || cap_series_eph_only(type))
-    return false;
+  // A `!` or a `^` changes what the set has, so use the capabilities after it.
+  // A program can't write a `^` in a constraint, but a type argument for a
+  // trait can put one here, and so can the guard of a method around a lambda or
+  // an object literal.
+  if(type_has_eph_modifier(type))
+    return cap_eph_has_eph(cap_constraint_mask(type));
 
-  // The walk ends when it finds a star, so one that this has been to has none.
+  // The walk ends at the first type that allows an iso^ or a trn^, so a type
+  // that this has been to doesn't.
   const void* known;
 
   if(alias_memo_get(*seen, type, &known))
@@ -1218,7 +1235,7 @@ static bool constraint_has_star_walk(ast_t* type, alias_memo_t** seen)
   alias_memo_add(seen, type, NULL);
 
   if(ast_id(type) == TK_TYPEPARAMREF)
-    return constraint_has_star_walk(
+    return can_be_ephemeral_walk(
       ast_childidx(typeparam_root((ast_t*)ast_data(type)), 1), seen);
 
   if(is_cap_star(type_cap(type)))
@@ -1229,22 +1246,22 @@ static bool constraint_has_star_walk(ast_t* type, alias_memo_t** seen)
   if(unfolded == NULL)
     return false;
 
-  bool star = constraint_has_star_walk(unfolded, seen);
+  bool ephemeral = can_be_ephemeral_walk(unfolded, seen);
   ast_free_unattached(unfolded);
-  return star;
+  return ephemeral;
 }
 
 // Whether the declared constraint of `def`, or of the type parameter that it
-// narrows, has #send* or #any* in it, also through the type parameters and
-// aliases that it names. Without one, an iso^ or a trn^ only comes from the
-// condition of an iftype.
-static bool root_has_star(ast_t* def)
+// narrows, allows an iso^ or a trn^, also through the type parameters and
+// aliases that it names. If not, one of those only comes from the condition of
+// an iftype.
+static bool declared_can_be_ephemeral(ast_t* def)
 {
   alias_memo_t* seen = NULL;
-  bool star = constraint_has_star_walk(ast_childidx(typeparam_root(def), 1),
-    &seen);
+  bool ephemeral = can_be_ephemeral_walk(
+    ast_childidx(typeparam_root(def), 1), &seen);
   alias_memo_free(seen);
-  return star;
+  return ephemeral;
 }
 
 static token_id cap_from_constraint(ast_t* type, eph_map_t chain_map,
@@ -2159,7 +2176,7 @@ static ast_t* constraint_cap(ast_t* typeparamref, bool is_lower, bool nested,
   // pre-series.
   token_id outer_eph = has_series ? TK_NONE : type_eph(typeparamref);
 
-  // A `!` or a `^` of #send* or #any* applies after what the start has.
+  // A recorded `!` or `^` applies after what the start has.
   bool eph_only = cap_series_eph_only(typeparamref);
 
   if(eph_only)
@@ -2858,13 +2875,23 @@ ast_t* typeparam_lower_nested(ast_t* typeparamref, pass_opt_t* opt)
   return lower_bound(typeparamref, true, opt);
 }
 
+static token_id constraint_cap_of(ast_t* def)
+{
+  eph_map_t chain_map = eph_map_identity();
+  ast_t* constraint = typeparam_constraint_with_eph(def, &chain_map, NULL);
+  return cap_from_constraint(constraint, chain_map, def);
+}
+
 token_id typeparam_constraint_cap(ast_t* typeparamref)
 {
   pony_assert(ast_id(typeparamref) == TK_TYPEPARAMREF);
-  eph_map_t chain_map = eph_map_identity();
-  ast_t* def = (ast_t*)ast_data(typeparamref);
-  ast_t* constraint = typeparam_constraint_with_eph(def, &chain_map, NULL);
-  return cap_from_constraint(constraint, chain_map, def);
+  return constraint_cap_of((ast_t*)ast_data(typeparamref));
+}
+
+token_id typeparam_declared_cap(ast_t* typeparamref)
+{
+  pony_assert(ast_id(typeparamref) == TK_TYPEPARAMREF);
+  return constraint_cap_of(typeparam_root((ast_t*)ast_data(typeparamref)));
 }
 
 void typeparam_set_cap(ast_t* typeparamref)
@@ -2990,62 +3017,191 @@ ast_t* typeparam_modified_narrowing(ast_t* def)
   return found;
 }
 
-uint32_t typeparam_subject_flags(token_id eph)
+// Write the `!` and `^` that give the same as the changes of `subject` into
+// `ops`, in order. `subject` has no converted capability. Returns how many
+// there are.
+static int subject_ops(ast_t* subject, token_id ops[CAP_EPH_OPS_MAX])
 {
-  switch(eph)
+  // A nominal type without data is a name that isn't resolved yet. Any other
+  // type that isn't a type parameter is the type argument for a trait's type
+  // parameter.
+  if((ast_id(subject) != TK_TYPEPARAMREF) &&
+    ((ast_id(subject) != TK_NOMINAL) || (ast_data(subject) != NULL)))
+    return 0;
+
+  // Every map that a sequence of `!` and `^` can give.
+  static const struct
   {
-    case TK_NONE: return 0;
-    case TK_ALIASED:
-      return AST_FLAG_MODIFIED_SUBJECT | AST_FLAG_ALIASED_SUBJECT;
-    default: return AST_FLAG_MODIFIED_SUBJECT;
+    int count;
+    token_id ops[CAP_EPH_OPS_MAX];
+  } all[] = {{0, {TK_NONE, TK_NONE}}, {1, {TK_ALIASED, TK_NONE}},
+    {1, {TK_EPHEMERAL, TK_NONE}}, {2, {TK_ALIASED, TK_EPHEMERAL}},
+    {2, {TK_EPHEMERAL, TK_ALIASED}}, {2, {TK_ALIASED, TK_ALIASED}}};
+
+  eph_map_t change = eph_map_from_series(subject);
+
+  for(size_t i = 0; i < (sizeof(all) / sizeof(all[0])); i++)
+  {
+    eph_map_t m = eph_map_identity();
+
+    for(int j = 0; j < all[i].count; j++)
+      m = eph_map_compose(eph_map_from_token(all[i].ops[j]), m);
+
+    if((m.on_eph == change.on_eph) && (m.on_none == change.on_none) &&
+      (m.on_aliased == change.on_aliased))
+    {
+      memcpy(ops, all[i].ops, sizeof(all[i].ops));
+      return all[i].count;
+    }
   }
+
+  pony_assert(false);
+  return 0;
 }
 
-uint32_t typeparam_or_clause_flags(token_id eph)
+ast_t* typeparam_subject_right(ast_t* right, ast_t* subject, bool* modified)
 {
-  return typeparam_subject_flags(eph) & ~(uint32_t)AST_FLAG_ALIASED_SUBJECT;
-}
+  // The type argument for a trait's type parameter can have a converted
+  // capability, as in `T[Id[A] iso]`. unmodified_bound gives no bound for a
+  // TK_DONTCARETYPE.
+  if((ast_id(subject) == TK_TYPEPARAMREF) &&
+    !cap_series_only_modifiers(subject))
+  {
+    *modified = true;
+    return ast_from(right, TK_DONTCARETYPE);
+  }
 
-ast_t* typeparam_or_clause_right(ast_t* right, token_id eph)
-{
-  uint32_t aliased = typeparam_subject_flags(eph) & AST_FLAG_ALIASED_SUBJECT;
+  token_id ops[CAP_EPH_OPS_MAX];
+  int count = subject_ops(subject, ops);
+  ast_t* marked = ast_dup(right);
 
-  if(aliased == 0)
-    return ast_dup(right);
+  for(int i = count - 1; i >= 0; i--)
+  {
+    BUILD(mark, marked, NODE(TK_ISECTTYPE, TREE(marked)));
+    ast_setflag(mark, AST_FLAG_MODIFIED_SUBJECT);
 
-  BUILD(marked, right, NODE(TK_ISECTTYPE, TREE(ast_dup(right))));
-  ast_setflag(marked, aliased);
+    if(ops[i] == TK_ALIASED)
+      ast_setflag(mark, AST_FLAG_ALIASED_SUBJECT);
+
+    marked = mark;
+    *modified = true;
+  }
+
   return marked;
 }
 
-// The capabilities in `added` whose alias is in `caps`.
-static capset_t caps_with_alias_in(capset_t caps, capset_t added)
+// Whether `type` is a TK_ISECTTYPE that typeparam_subject_right puts around a
+// right side. The constraint of a narrowing that isn't finished yet has the
+// same flag, but two children.
+static bool is_marked_right(ast_t* type)
 {
+  return (ast_id(type) == TK_ISECTTYPE) &&
+    ast_checkflag(type, AST_FLAG_MODIFIED_SUBJECT) &&
+    (ast_sibling(ast_child(type)) == NULL);
+}
+
+ast_t* typeparam_narrowed_constraint(ast_t* current, ast_t* right,
+  bool modified)
+{
+  BUILD(both, right, NODE(TK_ISECTTYPE, TREE(current) TREE(right)));
+  ast_setflag_tree(both, AST_FLAG_SYNTHESIZED);
+
+  if(modified)
+    ast_setflag(both, AST_FLAG_MODIFIED_SUBJECT);
+
+  return both;
+}
+
+ast_t* typeparam_written_right(ast_t* right)
+{
+  while(is_marked_right(right))
+    right = ast_child(right);
+
+  return right;
+}
+
+// `set` with an iso for an iso^ and a trn for a trn^.
+static capset_t plain_capset(capset_t set)
+{
+  cap_member_t members[CAP_MEMBERS_MAX];
+  int count = capset_members(set, members);
   capset_t r = CAPSET_NONE;
 
-  if((caps & CAPSET_TAG) != 0)
-    r |= added & CAPSET_ISO;
-
-  if((caps & CAPSET_BOX) != 0)
-    r |= added & CAPSET_TRN;
+  for(int i = 0; i < count; i++)
+    r = (capset_t)(r | capset_of(members[i].cap, TK_NONE));
 
   return r;
 }
 
-static ast_t* with_cap(ast_t* nominal, token_id cap)
+// The capabilities in `from` that are in `to` after `change`. Sets `same` to
+// whether `change` leaves each of them as it is.
+static capset_t caps_before(capset_t to, eph_map_t change, capset_t from,
+  bool* same)
+{
+  cap_member_t members[CAP_MEMBERS_MAX];
+  int count = capset_members(from, members);
+  capset_t r = CAPSET_NONE;
+  *same = true;
+
+  for(int i = 0; i < count; i++)
+  {
+    capset_t before = capset_of(members[i].cap, members[i].eph);
+    capset_t after = capset_of(members[i].cap,
+      eph_map_apply(members[i].cap, members[i].eph, change));
+
+    if((after & ~to) != 0)
+      continue;
+
+    r = (capset_t)(r | before);
+    *same = *same && (before == after);
+  }
+
+  return r;
+}
+
+static ast_t* with_cap(ast_t* nominal, token_id cap, token_id eph)
 {
   ast_t* r = ast_dup(nominal);
   type_replace_cap(r, cap);
-  type_set_eph(r, TK_NONE);
+  type_set_eph(r, eph);
   return r;
 }
 
+// Whether `type` is `types` or, if `types` has the id `id`, one of the types
+// that it joins.
+static bool has_member(token_id id, ast_t* types, ast_t* type)
+{
+  if(type_same_tree(types, type))
+    return true;
+
+  if(ast_id(types) != id)
+    return false;
+
+  for(ast_t* child = ast_child(types); child != NULL;
+    child = ast_sibling(child))
+  {
+    if(has_member(id, child, type))
+      return true;
+  }
+
+  return false;
+}
+
 // Join `type` to `types`, a union or an intersection with the id `id`. Either
-// can be NULL.
+// can be NULL. If `types` has `type` already, this frees `type` and returns
+// `types`.
 static ast_t* join_types(token_id id, ast_t* types, ast_t* type)
 {
   if((types == NULL) || (type == NULL))
     return (types != NULL) ? types : type;
+
+  // In nested conditions that name each other, each one would otherwise repeat
+  // what is in the constraint already.
+  if(has_member(id, types, type))
+  {
+    ast_free_unattached(type);
+    return types;
+  }
 
   BUILD(joined, types, NODE(id, TREE(types) TREE(type)));
   return joined;
@@ -3057,18 +3213,37 @@ static ast_t* join_types(token_id id, ast_t* types, ast_t* type)
 
 typedef struct unmodified_t
 {
-  // The capabilities, out of iso and trn, that the type argument can have.
-  capset_t movable;
+  // The capabilities to try for the type argument: each one that a `!` or a `^`
+  // doesn't change, and each other one that the constraint without the
+  // condition allows.
+  capset_t from;
 
-  // The same, or none where the subject has no `!`.
-  capset_t added;
+  // The capabilities that the constraint without the condition allows, and
+  // whether a type argument with one of them meets a part of the right side.
+  capset_t allowed;
+  bool met;
+
+  // What each `!` and `^` on the subject does, together.
+  eph_map_t subject;
+
+  // Inside the constraint of a type parameter with a capability of its own, as
+  // in `B ref`: what that type parameter can have. The types there get it in
+  // place of their own capabilities. CAPSET_NONE anywhere else.
+  capset_t converted;
 
   // The type parameters replaced with their constraints around this place, and
   // the narrowed one if it has no declared constraint.
   astlist_t* expanded;
 
+  // The type parameter that this is a bound for.
+  ast_t* def;
+
   // How many more types to look at.
   size_t left;
+
+  // The result for a type that no type argument meets, or NULL to use the
+  // capabilities of that type, with an iso for an iso^ and a trn for a trn^.
+  ast_t* unmet;
 
   // Whether the narrowed type parameter's outer constraint allows a tuple.
   bool may_be_tuple;
@@ -3150,9 +3325,56 @@ static bool constraint_may_be_tuple(ast_t* bound)
   return may;
 }
 
-// What a type argument T has to meet if T! or T^ meets `type` after `chain`, or
-// NULL if that can be any type. Also NULL for a type that is too large, which
-// can only allow more type arguments than necessary.
+static ast_t* unmodified_bound(ast_t* type, eph_map_t chain,
+  unmodified_t* search);
+
+// The capabilities that `type` can have after `chain`.
+static capset_t caps_after(ast_t* type, eph_map_t chain)
+{
+  return cap_eph_mask_to_capset(
+    cap_eph_mask_apply_chain(cap_constraint_mask(type), chain));
+}
+
+// unmodified_bound for what `type` stands for: the type of an alias, or the
+// constraint of a type parameter.
+static ast_t* replaced_bound(ast_t* type, eph_map_t chain, unmodified_t* search)
+{
+  if(ast_id(type) == TK_TYPEALIASREF)
+  {
+    ast_t* unfolded = typealias_unfold(type);
+
+    if(unfolded == NULL)
+      return NULL;
+
+    ast_t* r = unmodified_bound(unfolded, chain, search);
+    ast_free_unattached(unfolded);
+    return r;
+  }
+
+  ast_t* def = (ast_t*)ast_data(type);
+  capset_t converted = search->converted;
+  eph_map_t inner = eph_map_identity();
+
+  if(converted == CAPSET_NONE)
+  {
+    if(cap_series_only_modifiers(type))
+      inner = eph_map_compose(chain, eph_map_from_series(type));
+    else
+      search->converted = caps_after(type, chain);
+  }
+
+  search->expanded = astlist_push(search->expanded, typeparam_root(def));
+  ast_t* r = unmodified_bound(ast_childidx(def, 1), inner, search);
+  ast_t* popped;
+  search->expanded = astlist_pop(search->expanded, &popped);
+  search->converted = converted;
+  return r;
+}
+
+// What a type argument T has to meet if T, after each `!` and `^` of the
+// subject, meets `type` after `chain`, or NULL if that can be any type. Also
+// NULL for a type that is too large, which can only allow more type arguments
+// than necessary. `search->unmet` if no type argument meets `type`.
 static ast_t* unmodified_bound(ast_t* type, eph_map_t chain,
   unmodified_t* search)
 {
@@ -3160,6 +3382,23 @@ static ast_t* unmodified_bound(ast_t* type, eph_map_t chain,
     return NULL;
 
   search->left--;
+
+  if(is_marked_right(type))
+  {
+    // A `!` or a `^` from a condition changes the capability of the type
+    // parameter that has `type` in its constraint. `converted` already takes
+    // the place of that capability.
+    if(search->converted != CAPSET_NONE)
+      return unmodified_bound(ast_child(type), chain, search);
+
+    eph_map_t outer = search->subject;
+    search->subject = eph_map_compose(eph_map_from_token(
+      ast_checkflag(type, AST_FLAG_ALIASED_SUBJECT) ? TK_ALIASED :
+        TK_EPHEMERAL), outer);
+    ast_t* r = unmodified_bound(ast_child(type), chain, search);
+    search->subject = outer;
+    return r;
+  }
 
   switch(ast_id(type))
   {
@@ -3179,17 +3418,21 @@ static ast_t* unmodified_bound(ast_t* type, eph_map_t chain,
         child = ast_sibling(child))
       {
         ast_t* c = unmodified_bound(child, chain, search);
+        bool unmet = (c != NULL) && (c == search->unmet);
 
-        if((c == NULL) && (id == TK_UNIONTYPE))
+        if(unmet && (id == TK_UNIONTYPE))
+          continue;
+
+        if(unmet || ((c == NULL) && (id == TK_UNIONTYPE)))
         {
           ast_free_unattached(r);
-          return NULL;
+          return c;
         }
 
         r = join_types(id, r, c);
       }
 
-      return r;
+      return ((r == NULL) && (id == TK_UNIONTYPE)) ? search->unmet : r;
     }
 
     case TK_NOMINAL:
@@ -3198,8 +3441,8 @@ static ast_t* unmodified_bound(ast_t* type, eph_map_t chain,
       break;
 
     default:
-      // Only an inherited guard can have a tuple or an arrow here, from a type
-      // argument for its trait.
+      // A tuple or an arrow is from a type argument for the trait of an
+      // inherited method. A TK_DONTCARETYPE is from typeparam_subject_right.
       return NULL;
   }
 
@@ -3208,107 +3451,81 @@ static ast_t* unmodified_bound(ast_t* type, eph_map_t chain,
     typeparam_root((ast_t*)ast_data(type))) != NULL))
     return NULL;
 
-  capset_t caps = cap_eph_mask_to_capset(
-    cap_eph_mask_apply_chain(cap_constraint_mask(type), chain));
-  capset_t more = caps_with_alias_in(caps, search->added);
-  bool same = ((caps & (CAPSET_ISO_EPH | CAPSET_TRN_EPH)) == 0) &&
-    eph_map_is_identity(chain);
+  bool own_cap = search->converted == CAPSET_NONE;
+  capset_t caps = own_cap ? caps_after(type, chain) : search->converted;
+  bool same;
+  capset_t before = caps_before(caps, search->subject, search->from, &same);
 
-  // A type parameter stands for one of its capabilities. With `iftype A! <: B`
-  // and `B: C #any`, A can be a C iso and B a C tag. So it doesn't matter
-  // whether B can also be a C iso.
+  if((before & search->allowed) != CAPSET_NONE)
+    search->met = true;
+
+  if(before == CAPSET_NONE)
+  {
+    if(search->unmet != NULL)
+      return search->unmet;
+
+    before = plain_capset(caps);
+  }
+
   if(ast_id(type) == TK_NOMINAL)
-    more = (capset_t)(more & ~caps);
-
-  if(same && (more == CAPSET_NONE))
-    return ast_dup(type);
-
-  if(ast_id(type) == TK_TYPEALIASREF)
   {
-    ast_t* unfolded = typealias_unfold(type);
+    if(own_cap && (before == caps) && eph_map_is_identity(chain))
+      return ast_dup(type);
+  } else {
+    // A type parameter stands for one of its capabilities. With
+    // `iftype A! <: B` and `B: C #any`, A can be a C iso and B a C tag. So B,
+    // or an alias with B in it, only says something about A if the subject has
+    // the same capability as A. It can't stay if A would then be in its own
+    // constraint.
+    bool stays = own_cap && same && eph_map_is_identity(chain) &&
+      ((caps & (CAPSET_ISO_EPH | CAPSET_TRN_EPH)) == 0) &&
+      !flatten_leads_to_itself(search->def, type);
 
-    if(unfolded == NULL)
-      return NULL;
+    if(stays && (before == caps))
+      return ast_dup(type);
 
-    ast_t* r = unmodified_bound(unfolded, chain, search);
-    ast_free_unattached(unfolded);
-    return r;
+    // This leaves out the capabilities that B can have and A can't.
+    ast_t* r = replaced_bound(type, chain, search);
+    bool unmet = (r != NULL) && (r == search->unmet);
+    return (stays && !unmet) ? join_types(TK_ISECTTYPE, ast_dup(type), r) : r;
   }
 
-  if(ast_id(type) == TK_TYPEPARAMREF)
-  {
-    ast_t* def = (ast_t*)ast_data(type);
-    eph_map_t inner = eph_map_compose(chain,
-      eph_map_from_token(type_eph(type)));
-    search->expanded = astlist_push(search->expanded, typeparam_root(def));
-    ast_t* r = unmodified_bound(ast_childidx(def, 1), inner, search);
-    ast_t* popped;
-    search->expanded = astlist_pop(search->expanded, &popped);
-    return r;
-  }
-
-  if((caps & CAPSET_ISO_EPH) != 0)
-    caps |= CAPSET_ISO;
-
-  if((caps & CAPSET_TRN_EPH) != 0)
-    caps |= CAPSET_TRN;
-
-  caps = (capset_t)((caps & CAPSET_ANY) | more);
   token_id cap;
   token_id eph;
 
-  if(capset_name(caps, &cap, &eph))
-    return with_cap(type, cap);
+  // `before` has each capability that the constraint without the condition
+  // allows. That constraint stays, so this only has to say what the type is.
+  if((search->allowed & ~before) == 0)
+  {
+    bool ephemeral = (search->allowed & (CAPSET_ISO_EPH | CAPSET_TRN_EPH)) != 0;
+    return with_cap(type, ephemeral ? TK_CAP_ANY_STAR : TK_CAP_ANY, TK_NONE);
+  }
+
+  if(capset_name(before, &cap, &eph))
+    return with_cap(type, cap, eph);
+
+  // A capability that the constraint without the condition doesn't allow makes
+  // no difference. Without those, the set can have a name.
+  if((before & search->allowed) != CAPSET_NONE)
+    before = (capset_t)(before & search->allowed);
+
+  if(capset_name(before, &cap, &eph))
+    return with_cap(type, cap, eph);
 
   // When the outer constraint allows a tuple, a union of single-capability top
   // types excludes mixed-capability tuples whose elements satisfy the original
   // bound.
   if(search->may_be_tuple && is_top_type(type, true, NULL))
-  {
-    token_id cover = capset_cover(caps);
-    return (cover != TK_NONE) ? with_cap(type, cover) : NULL;
-  }
+    return with_cap(type, capset_cover(before), TK_NONE);
 
   cap_member_t members[CAP_MEMBERS_MAX];
-  int count = capset_members(caps, members);
+  int count = capset_members(before, members);
   ast_t* r = NULL;
 
   for(int i = 0; i < count; i++)
-    r = join_types(TK_UNIONTYPE, r, with_cap(type, members[i].cap));
-
-  return r;
-}
-
-// unmodified_bound for R in the constraint of a narrowing. For an `or` guard, R
-// is a union that marks the clauses with a `!` on the subject.
-static ast_t* narrowing_bound(ast_t* type, unmodified_t* search)
-{
-  if((ast_id(type) == TK_ISECTTYPE) &&
-    ast_checkflag(type, AST_FLAG_ALIASED_SUBJECT))
   {
-    search->added = search->movable;
-    ast_t* r = unmodified_bound(ast_child(type), eph_map_identity(), search);
-    search->added = CAPSET_NONE;
-    return r;
-  }
-
-  if((ast_id(type) != TK_UNIONTYPE) || (search->added != CAPSET_NONE))
-    return unmodified_bound(type, eph_map_identity(), search);
-
-  ast_t* r = NULL;
-
-  for(ast_t* child = ast_child(type); child != NULL;
-    child = ast_sibling(child))
-  {
-    ast_t* c = narrowing_bound(child, search);
-
-    if(c == NULL)
-    {
-      ast_free_unattached(r);
-      return NULL;
-    }
-
-    r = join_types(TK_UNIONTYPE, r, c);
+    r = join_types(TK_UNIONTYPE, r,
+      with_cap(type, members[i].cap, members[i].eph));
   }
 
   return r;
@@ -3324,24 +3541,47 @@ void typeparam_finish_narrowing(ast_t* def, ast_t* narrowing, bool use_right)
   bool any = is_own_constraint(current, def);
   ast_t* bound = NULL;
 
-  if(use_right && !root_has_star(def))
+  if(use_right)
   {
-    capset_t movable = CAPSET_ISO | CAPSET_TRN;
+    // `allowed` has what the type argument can be without the condition.
+    // `changed` has the same, but with no constraint only the iso and the trn,
+    // because `from` has the others anyway.
+    capset_t changed = CAPSET_ISO | CAPSET_TRN;
+    capset_t allowed = (capset_t)(CAPSET_ALIAS | changed);
 
     if(!any)
-      movable &= cap_eph_mask_to_plain_capset(cap_constraint_mask(current));
+    {
+      cap_eph_mask_t mask = cap_constraint_mask(current);
+      changed = declared_can_be_ephemeral(def) ? cap_eph_mask_to_capset(mask) :
+        cap_eph_mask_to_plain_capset(mask);
+      allowed = changed;
+    }
 
-    bool may_be_tuple = any || constraint_may_be_tuple(current);
-    unmodified_t search = {movable, CAPSET_NONE, NULL,
-      UNMODIFIED_BOUND_MAX_TYPES, may_be_tuple};
-
-    if(ast_checkflag(narrowing, AST_FLAG_ALIASED_SUBJECT))
-      search.added = movable;
+    unmodified_t search = {(capset_t)(CAPSET_ALIAS | changed), allowed, false,
+      eph_map_identity(), CAPSET_NONE, NULL, def, UNMODIFIED_BOUND_MAX_TYPES,
+      ast_from(right, TK_NONE), any || constraint_may_be_tuple(current)};
 
     if(any)
       search.expanded = astlist_push(NULL, typeparam_root(def));
 
-    bound = narrowing_bound(right, &search);
+    bound = unmodified_bound(right, eph_map_identity(), &search);
+
+    if((bound != NULL) && ((bound == search.unmet) || !search.met))
+    {
+      // No type argument takes the branch. Some programs with such a branch
+      // compile, so use what the right side allows instead of nothing. The
+      // constraint without the condition may still allow none of it
+      // (ponylang/ponyc#8002).
+      if(bound != search.unmet)
+        ast_free_unattached(bound);
+
+      ast_free_unattached(search.unmet);
+      search.unmet = NULL;
+      search.left = UNMODIFIED_BOUND_MAX_TYPES;
+      bound = unmodified_bound(right, eph_map_identity(), &search);
+    }
+
+    ast_free_unattached(search.unmet);
     astlist_free(search.expanded);
   }
 
@@ -3361,14 +3601,33 @@ void typeparam_finish_narrowing(ast_t* def, ast_t* narrowing, bool use_right)
       bound = ast_dup(current);
     }
   } else if(!any) {
+    bound = join_types(TK_ISECTTYPE, ast_dup(current), bound);
+
     // An error in the constraint is reported at the condition.
-    BUILD(both, narrowing, NODE(TK_ISECTTYPE,
-      TREE(ast_dup(current)) TREE(bound)));
-    bound = both;
+    ast_setpos(bound, ast_source(narrowing), ast_line(narrowing),
+      ast_pos(narrowing));
   }
 
   ast_setflag_tree(bound, AST_FLAG_SYNTHESIZED);
   ast_replace(&narrowing, bound);
+}
+
+void typeparam_narrow_argument(ast_t* narrowed, ast_t* arg)
+{
+  bool modified = false;
+  ast_t* constraint = ast_childidx(narrowed, 1);
+  ast_t* right = typeparam_subject_right(constraint, arg, &modified);
+
+  if(!modified)
+  {
+    ast_free_unattached(right);
+    return;
+  }
+
+  ast_t* both = typeparam_narrowed_constraint(
+    ast_dup(ast_childidx(typeparam_root(narrowed), 1)), right, modified);
+  ast_replace(&constraint, both);
+  typeparam_finish_narrowing(narrowed, both, true);
 }
 
 ast_t* typeparam_parent(ast_t* def)
@@ -3484,34 +3743,74 @@ static ast_t* condition_super_for(ast_t* owner, const char* name,
   return NULL;
 }
 
-// Whether the condition that makes the narrowing `def` has a `!` on its
-// subject. An `iftype` compares capabilities exactly, so with `A <: B`, B has
-// the capability of A. With `A! <: B` it has the one of `A!`: A can be a trn
-// where B is a box.
-static bool subject_is_aliased(ast_t* def)
+// The right side of the condition that makes the narrowing `def`. Sets `change`
+// to what the `!` and `^` on the subject do.
+static ast_t* narrowing_condition(ast_t* def, eph_map_t* change)
 {
-  ast_t* sub;
-  condition_super_for(typeparam_origin(def), ast_name(ast_child(def)), &sub);
-  return type_eph(sub) == TK_ALIASED;
+  ast_t* subject;
+  ast_t* super = condition_super_for(typeparam_origin(def),
+    ast_name(ast_child(def)), &subject);
+  *change = eph_map_from_series(subject);
+  return super;
 }
 
-// The capability of a reference to a value of capability `cap`.
-static token_id alias_cap(token_id cap)
+// Whether the condition can hold for a type parameter on its right side that
+// has another capability than the narrowed one. `change` is what the subject
+// does. An `iftype` compares capabilities exactly, so with `A <: B`, B has the
+// capability of A. With `A! <: B` it has the one of `A!`: A can be a trn where
+// B is a box. False if `change` makes an iso an iso^, as in `A^ <: B`:
+// super_is_aliased_for is for that.
+static bool super_has_other_cap(eph_map_t change)
 {
-  token_id eph = TK_ALIASED;
-  cap_aliasing(&cap, &eph);
-  return cap;
+  return !eph_map_is_identity(change) && (change.on_none != TK_EPHEMERAL);
 }
 
-// Lists in `caps`, which has room for CAP_SPLIT_MAX, each capability that a
-// value of `ref`, a type parameter reference, can start from. Returns how many
-// there are.
-static int start_caps(ast_t* ref, token_id* caps, pass_opt_t* opt)
+// The capabilities that the type parameters in `super`, the right side of a
+// condition, can have together.
+static capset_t super_params_capset(ast_t* super)
+{
+  switch(ast_id(super))
+  {
+    case TK_UNIONTYPE:
+    case TK_ISECTTYPE:
+    {
+      capset_t set = CAPSET_NONE;
+
+      for(ast_t* c = ast_child(super); c != NULL; c = ast_sibling(c))
+        set = (capset_t)(set | super_params_capset(c));
+
+      return set;
+    }
+
+    case TK_TYPEALIASREF:
+    {
+      ast_t* body = typealias_unfold(super);
+
+      if(body == NULL)
+        return CAPSET_ANY_STAR;
+
+      capset_t set = super_params_capset(body);
+      ast_free_unattached(body);
+      return set;
+    }
+
+    case TK_TYPEPARAMREF:
+      return cap_eph_mask_to_capset(cap_constraint_mask(super));
+
+    default:
+      return CAPSET_NONE;
+  }
+}
+
+// Lists in `caps` and `ephs`, which have room for CAP_SPLIT_MAX, each
+// capability, with its ephemerality, that a value of `ref`, a type parameter
+// reference, can start from. Returns how many there are.
+static int start_caps(ast_t* ref, token_id* caps, token_id* ephs,
+  pass_opt_t* opt)
 {
   ast_t* plain = ast_dup(ref);
   type_clear_changes(plain);
   type_set_eph(plain, TK_NONE);
-  token_id ephs[CAP_SPLIT_MAX];
   int count = 0;
   bool listed = viewpoint_possible_caps(plain, caps, ephs, &count, opt);
   pony_assert(listed);
@@ -3612,14 +3911,15 @@ static bool constraints_hold(ast_t* type, pass_opt_t* opt)
 }
 
 // `type`, a reference to a type parameter or an arrow with one at its right
-// end, for a type argument that has the capability `cap`. An `Any` takes the
-// place of the type argument, because only the capability matters to the
-// caller. A downgrade still depends on the type parameter.
-static ast_t* with_end_cap(ast_t* type, token_id cap, pass_opt_t* opt)
+// end, for a type argument that has the capability `cap` with `eph`. An `Any`
+// takes the place of the type argument, because only the capability matters to
+// the caller. A downgrade still depends on the type parameter.
+static ast_t* with_end_cap(ast_t* type, token_id cap, token_id eph,
+  pass_opt_t* opt)
 {
   if(ast_id(type) == TK_ARROW)
   {
-    ast_t* bound = with_end_cap(ast_childidx(type, 1), cap, opt);
+    ast_t* bound = with_end_cap(ast_childidx(type, 1), cap, eph, opt);
 
     if(bound == NULL)
       return NULL;
@@ -3630,7 +3930,7 @@ static ast_t* with_end_cap(ast_t* type, token_id cap, pass_opt_t* opt)
   }
 
   ast_t* any = type_builtin(opt, type, "Any");
-  ast_t* arg = set_start_cap_and_ephemeral(any, cap, TK_NONE);
+  ast_t* arg = set_start_cap_and_ephemeral(any, cap, eph);
   ast_free_unattached(any);
   ast_t* result = reify_typeparamref_typearg(type, arg, opt);
 
@@ -3640,22 +3940,34 @@ static ast_t* with_end_cap(ast_t* type, token_id cap, pass_opt_t* opt)
   return result;
 }
 
-// `original` and `settled` have the same narrowing at the right end. The
-// iftype's condition compares it, with a `!`, to another type parameter.
-// Returns whether each value of `original` still fits `settled` when that other
-// type parameter replaces the narrowing in `settled`. A view doesn't keep the
-// order of capabilities: a value seen through an iso^ and then aliased is a tag
-// if it was a trn, and a val if it was a box.
-static bool fits_alias_at_end(ast_t* original, ast_t* settled, pass_opt_t* opt)
+// `original` and `settled` have the same narrowing at the right end. `super`
+// and `change` are from narrowing_condition for it. `super` is a type parameter
+// `B`, or a union or an intersection with a `B` in it. Returns whether each
+// value of `original` that can be a `B` still fits `settled` when `B` replaces
+// the narrowing in `settled`. A view doesn't keep the order of capabilities: a
+// value seen through an iso^ and then aliased is a tag if it was a trn, and a
+// val if it was a box.
+static bool fits_other_cap_at_end(ast_t* original, ast_t* settled,
+  ast_t* super, eph_map_t change, pass_opt_t* opt)
 {
-  token_id starts[CAP_SPLIT_MAX];
-  int n = start_caps(viewpoint_right_end(original), starts, opt);
+  token_id caps[CAP_SPLIT_MAX];
+  token_id ephs[CAP_SPLIT_MAX];
+  int n = start_caps(viewpoint_right_end(original), caps, ephs, opt);
+  capset_t params = super_params_capset(super);
   bool ok = true;
 
   for(int i = 0; ok && (i < n); i++)
   {
-    ast_t* from = with_end_cap(original, starts[i], opt);
-    ast_t* to = with_end_cap(settled, alias_cap(starts[i]), opt);
+    token_id cap = caps[i];
+    token_id eph = eph_map_apply(cap, ephs[i], change);
+    cap_aliasing(&cap, &eph);
+
+    // No `B` can have this capability.
+    if((params & capset_of(cap, eph)) == 0)
+      continue;
+
+    ast_t* from = with_end_cap(original, caps[i], ephs[i], opt);
+    ast_t* to = with_end_cap(settled, cap, eph, opt);
     ok = (from != NULL) && (to != NULL) && is_subtype(from, to, NULL, opt);
     ast_free_unattached(from);
     ast_free_unattached(to);
@@ -3708,8 +4020,11 @@ static ast_t* write_narrowed_leaf(ast_t* type, ast_t* ref, pass_opt_t* opt)
       // members of other capabilities.
       ast_t* arg = ast_dup(type);
 
-      if(!cap_series_empty(ref) && subject_is_aliased((ast_t*)ast_data(ref)) &&
-        !fits_alias_at_end(ref, ref, opt))
+      eph_map_t change;
+      ast_t* super = narrowing_condition((ast_t*)ast_data(ref), &change);
+
+      if(!cap_series_empty(ref) && super_has_other_cap(change) &&
+        !fits_other_cap_at_end(ref, ref, super, change, opt))
       {
         ast_t* fixed = with_fixed_cap(arg, ref, opt);
         ast_free_unattached(arg);
@@ -3756,8 +4071,8 @@ typedef enum
   VALUES_NONE,
 
   // The values of `type`, which is a type, an intersection of types, or a
-  // union of those. A union can have members that other members cover until
-  // merge_members leaves them out.
+  // union of those. Until merge_members runs, a union can have members that
+  // aren't needed.
   VALUES_OF,
 
   // There are more than VALUES_SIZE_MAX combinations.
@@ -3809,9 +4124,32 @@ static ast_t* append_members(ast_t* l, ast_t* r)
   return l;
 }
 
-// `type` without the union members that another member covers. Frees `type`.
-// type_union gives the same members, but adding them to it one at a time
-// compares every pair again for each one.
+// Whether the union member `m` isn't needed next to `other`. `m` can be needed
+// even if it's a subtype of `other`: the union can be at the right end of a
+// viewpoint, and a viewpoint doesn't keep the order of capabilities. A `trn` is
+// a subtype of a `box`, but `(iso^->box)!` is a val and `(iso^->trn)!` is a
+// tag. The same set of capabilities isn't enough: with `B: Any #any*` and a trn
+// for B, `B^` is a trn^ and `(B!)^` is a box. So with more than one state in
+// the set, each has to be a subtype of the other. A named set without iso^ and
+// trn^, such as `#any`, is one state. There, `m` is only a subtype of `other`
+// if a constraint makes them the same type parameter or one with the same
+// capability.
+static bool covers_member(ast_t* other, ast_t* m, pass_opt_t* opt)
+{
+  if(!typeexpr_drops_member(TK_UNIONTYPE, m, other, opt))
+    return false;
+
+  cap_eph_mask_t caps = cap_constraint_mask(m);
+
+  if(caps != cap_constraint_mask(other))
+    return false;
+
+  bool one_state = (caps & (caps - 1)) == 0;
+  return one_state || typeexpr_drops_member(TK_UNIONTYPE, other, m, opt);
+}
+
+// `type` without the union members for which covers_member is true. Frees
+// `type`.
 static ast_t* merge_members(ast_t* type, pass_opt_t* opt)
 {
   if((type == NULL) || (ast_id(type) != TK_UNIONTYPE))
@@ -3828,9 +4166,9 @@ static ast_t* merge_members(ast_t* type, pass_opt_t* opt)
     {
       next = ast_sibling(k);
 
-      if(typeexpr_drops_member(TK_UNIONTYPE, m, k, opt))
+      if(covers_member(k, m, opt))
         covered = true;
-      else if(typeexpr_drops_member(TK_UNIONTYPE, k, m, opt))
+      else if(covers_member(m, k, opt))
         ast_remove(k);
     }
 
@@ -4361,6 +4699,36 @@ static void write_settled(ast_t** astp, write_ctx_t* ctx)
     write_outside(astp, ctx, true);
 }
 
+// Which types are at the right ends of `type`, a type that can be a union or an
+// intersection.
+typedef struct right_ends_t
+{
+  bool has_typeparam;
+  bool has_other;
+} right_ends_t;
+
+static void find_right_ends(ast_t* type, right_ends_t* ends)
+{
+  ast_t* end = viewpoint_right_end(type);
+
+  switch(ast_id(end))
+  {
+    case TK_UNIONTYPE:
+    case TK_ISECTTYPE:
+      for(ast_t* m = ast_child(end); m != NULL; m = ast_sibling(m))
+        find_right_ends(m, ends);
+
+      return;
+
+    case TK_TYPEPARAMREF:
+      ends->has_typeparam = true;
+      return;
+
+    default:
+      ends->has_other = true;
+  }
+}
+
 // Whether each value of `original`, an arrow that names a narrowing, has the
 // type that `settled` is written as outside the branch. `supertype` says
 // whether a supertype replaces the type at the right end.
@@ -4382,13 +4750,28 @@ static bool fits_when_written(ast_t* original, ast_t* settled, bool supertype,
 
   // When there is nothing to write, `written` can be left partly written.
   if(!inside.ok)
+  {
     fits = false;
-  else if(ast_id(viewpoint_right_end(written)) != TK_TYPEPARAMREF)
-    fits = is_subtype(original, written, NULL, ctx->opt);
-  else if(subject_is_aliased((ast_t*)ast_data(viewpoint_right_end(original))))
-    fits = fits_alias_at_end(original, settled, ctx->opt);
-  else
-    fits = is_subtype(original, settled, NULL, ctx->opt);
+  } else {
+    eph_map_t change;
+    ast_t* super = narrowing_condition(
+      (ast_t*)ast_data(viewpoint_right_end(original)), &change);
+    right_ends_t ends = {false, false};
+    find_right_ends(written, &ends);
+
+    // An `iftype` compares capabilities exactly. If `written` has only type
+    // parameters, a value of the narrowing has one of them as its type, and
+    // that one has the capability that `change` gives. Comparing with `settled`
+    // is enough then.
+    bool only_params = ends.has_typeparam && !ends.has_other;
+
+    if(!super_has_other_cap(change) || !ends.has_typeparam)
+      fits = is_subtype(original, only_params ? settled : written, NULL,
+        ctx->opt);
+    else
+      fits = (only_params || is_subtype(original, written, NULL, ctx->opt)) &&
+        fits_other_cap_at_end(original, settled, super, change, ctx->opt);
+  }
 
   ast_free_unattached(written);
   return fits;
@@ -4778,8 +5161,8 @@ bool typeparam_same_place(ast_t* a, ast_t* b)
     (pa.index == pb.index);
 }
 
-// Whether two written constraints are the same if a type parameter counts as the
-// one at the same place in another specialization.
+// Whether two written constraints are the same if a type parameter counts as
+// the one at the same place in another specialization.
 static bool written_alike(ast_t* a, ast_t* b)
 {
   if(ast_id(a) != ast_id(b))
@@ -5174,7 +5557,7 @@ static capset_t permitted_capset_walk(ast_t* type,
       capset_t chained = permitted_capset_for_tp_def(ref_def, memo, visited,
         min_cycle_depth, declared_only);
 
-      if(cap_series_empty(type) || cap_series_eph_only(type))
+      if(cap_series_only_modifiers(type))
         return capset_apply_eph_map(chained, eph_map_from_series(type));
 
       capset_t r_set = chained;
