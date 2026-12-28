@@ -1690,6 +1690,84 @@ static bool check_eq_later_params(pass_opt_t* opt, ast_t* pattern, ast_t* type)
   return false;
 }
 
+// Whether `pattern` can call `found`, one of the `eq` methods of its type. A
+// match doesn't recover the receiver.
+static bool pattern_may_call(pass_opt_t* opt, ast_t* pattern,
+  found_method_t* found)
+{
+  if(!method_checks_receiver(found->method))
+    return true;
+
+  token_id cap = ast_id(ast_child(found->method));
+  bool ok = false;
+
+  for(called_on_t* on = found->called_on; !ok && (on != NULL); on = on->next)
+  {
+    ast_t* type = called_on_type(on, opt);
+    ok = receiver_type_may_call(opt, pattern, pattern, type, cap, false);
+
+    if(type != on->type)
+      ast_free_unattached(type);
+  }
+
+  return ok;
+}
+
+// Checks each eq that `pattern` can call, also those that the lookup left out
+// of the signature it gave. None can have type parameters, and bare ones need
+// the same number of parameters, because a default argument can't make up for a
+// missing parameter there.
+static bool check_eq_counts(pass_opt_t* opt, ast_t* pattern, ast_t* type)
+{
+  const char* eq = stringtab(opt->strtab, "eq");
+
+  // Finding the methods can take long, so only do that when it matters.
+  if(!lookup_counts_differ(type, eq))
+    return true;
+
+  found_method_t* found = lookup_methods(opt, pattern, type, eq, NULL, 0);
+  ast_t* bare = NULL;
+  bool ok = true;
+
+  for(found_method_t* m = found; ok && (m != NULL); m = m->next)
+  {
+    if(!pattern_may_call(opt, pattern, m))
+      continue;
+
+    AST_GET_CHILDREN(m->method, cap, id, typeparams, params);
+
+    if(ast_id(typeparams) != TK_NONE)
+    {
+      ast_error(opt->check.errors, pattern,
+        "polymorphic eq not supported in pattern matching");
+      ast_error_continue(opt->check.errors, m->method,
+        "this eq has type parameters");
+      ok = false;
+    }
+    else if(ast_id(cap) == TK_AT)
+    {
+      if(bare == NULL)
+      {
+        bare = m->method;
+      }
+      else if(ast_childcount(params) !=
+        ast_childcount(ast_childidx(bare, 3)))
+      {
+        ast_error(opt->check.errors, pattern,
+          "can't match on this pattern: the 'eq' methods of %s don't have the "
+          "same number of parameters", ast_print_type(type, opt->strtab));
+        ast_error_continue(opt->check.errors, bare, "one method is here");
+        ast_error_continue(opt->check.errors, m->method,
+          "another method is here");
+        ok = false;
+      }
+    }
+  }
+
+  found_method_free(found);
+  return ok;
+}
+
 static ast_t* make_pattern_type(pass_opt_t* opt, ast_t* pattern)
 {
   if(ast_id(pattern) == TK_NONE)
@@ -1796,6 +1874,12 @@ static ast_t* make_pattern_type(pass_opt_t* opt, ast_t* pattern)
       "eq is not a function on this pattern element");
     ast_error_continue(opt->check.errors, fun->ast,
       "definition of eq is here");
+    deferred_reify_free(fun);
+    return NULL;
+  }
+
+  if(!check_eq_counts(opt, pattern, pattern_type))
+  {
     deferred_reify_free(fun);
     return NULL;
   }
