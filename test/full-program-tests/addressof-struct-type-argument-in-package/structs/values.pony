@@ -1,4 +1,5 @@
-use @memcmp[I32](a: Pointer[None], b: Pointer[None], n: USize)
+// With an empty format, printf prints nothing and returns 0.
+use @printf[I32](fmt: Pointer[U8] tag, ...)
 
 struct S
 
@@ -7,9 +8,8 @@ class Values
 
   // The type of `values` has S as a type argument, and so does the type of
   // `iterator`.
-  fun compare(): I32 =>
+  fun pass_to_c(): I32 =>
     let a: Array[S] = Array[S]
     let iterator = _field.values()
-    @memcmp(addressof a.values, addressof a.values, 0)
-      + @memcmp(addressof _field.values, addressof _field.values, 0)
-      + @memcmp(addressof iterator.has_next, addressof iterator.has_next, 0)
+    @printf("".cstring(), addressof a.values, addressof _field.values,
+      addressof iterator.has_next)

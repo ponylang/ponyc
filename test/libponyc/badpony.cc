@@ -1558,7 +1558,7 @@ TEST_F(BadPonyTest, ObjectInheritsLaterTraitMethodWithParameter)
 TEST_F(BadPonyTest, AddressofMissingTypearg)
 {
   const char* src =
-    "use @foo[None](fn: Pointer[None] tag)\n"
+    "use @foo[None](...)\n"
 
     "actor Main\n"
     "  new create(env: Env) =>\n"
@@ -1767,7 +1767,7 @@ TEST_F(BadPonyTest, CodegenMangledFunptr)
 {
   // Test that we don't crash in codegen when generating the function pointer.
   const char* src =
-    "use @foo[None](fn: Pointer[None] tag)\n"
+    "use @foo[None](...)\n"
 
     "interface I\n"
     "  fun foo(x: U32)\n"
@@ -9861,7 +9861,7 @@ TEST_F(BadPonyTest, AddressOfBehaviourOnThisInBoxMethod)
 {
   // In a box method, `this` has a type that views through `this`.
   const char* src =
-    "use @foo[None](fn: Pointer[None] tag)\n"
+    "use @foo[None](...)\n"
 
     "actor Main\n"
     "  new create(env: Env) =>\n"
@@ -10080,7 +10080,6 @@ TEST_F(BadPonyTest, AddressOfThisViewFits)
     "    let e: D box = d\n"
     "    @fix(addressof e.m)\n"
     "  fun variadic() => @sink(addressof this.m, addressof d.m)\n"
-    "  fun pointer() => @ptr(addressof this.m)\n"
     "  fun ref ref_method() => @fix_ref(addressof d.m)\n",
 
     // In a primitive, `this` is never ref.
@@ -10109,7 +10108,6 @@ TEST_F(BadPonyTest, AddressOfThisViewFits)
       "use @fix_ref[None](f: @{(D ref): None})\n"
       "use @fix_val[None](f: @{(D val): None})\n"
       "use @sink[None](...)\n"
-      "use @ptr[None](f: Pointer[None])\n"
       "class D\n"
       "  fun m() => None\n"
       "  fun tag t() => None\n") + c +
@@ -10460,7 +10458,7 @@ TEST_F(BadPonyTest, AddressOfMethodOnUnionFieldInBoxMethod)
 {
   // Each member of the field's type views through `this`.
   const char* src =
-    "use @foo[None](fn: Pointer[None] tag)\n"
+    "use @foo[None](...)\n"
 
     "class X\n"
     "  fun h() => None\n"
@@ -10483,7 +10481,7 @@ TEST_F(BadPonyTest, AddressOfMethodOnUnionFieldInBoxMethod)
 TEST_F(BadPonyTest, AddressOfMethodOnIntersectionFieldInBoxMethod)
 {
   const char* src =
-    "use @foo[None](fn: Pointer[None] tag)\n"
+    "use @foo[None](...)\n"
 
     "interface I\n"
     "  fun h()\n"
@@ -10510,7 +10508,7 @@ TEST_F(BadPonyTest, AddressOfMethodOnIntersectionFieldInBoxMethod)
 TEST_F(BadPonyTest, AddressOfRefMethodThroughValReceiver)
 {
   const char* src =
-    "use @foo[None](fn: Pointer[None] tag)\n"
+    "use @foo[None](...)\n"
 
     "class C\n"
     "  var y: U8 = 0\n"
@@ -10527,7 +10525,7 @@ TEST_F(BadPonyTest, AddressOfRefMethodThroughValReceiver)
 TEST_F(BadPonyTest, AddressOfPartialMethod)
 {
   const char* src =
-    "use @foo[None](fn: Pointer[None] tag)\n"
+    "use @foo[None](...)\n"
 
     "primitive P\n"
     "  fun f() ? => error\n"
@@ -10543,7 +10541,7 @@ TEST_F(BadPonyTest, AddressOfPartialMethod)
 TEST_F(BadPonyTest, AddressOfPartialMethodWithTypeArgs)
 {
   const char* src =
-    "use @foo[None](fn: Pointer[None] tag)\n"
+    "use @foo[None](...)\n"
 
     "actor Main\n"
     "  new create(env: Env) =>\n"
@@ -10557,7 +10555,7 @@ TEST_F(BadPonyTest, AddressOfPartialMethodWithTypeArgs)
 TEST_F(BadPonyTest, AddressOfMethodOnUnionWithAPartialMember)
 {
   const char* src =
-    "use @foo[None](fn: Pointer[None] tag)\n"
+    "use @foo[None](...)\n"
 
     "class A\n"
     "  fun f() ? => error\n"
@@ -10576,7 +10574,7 @@ TEST_F(BadPonyTest, AddressOfMethodOnUnionWithAPartialMember)
 TEST_F(BadPonyTest, AddressOfPartialInterfaceMethod)
 {
   const char* src =
-    "use @foo[None](fn: Pointer[None] tag)\n"
+    "use @foo[None](...)\n"
 
     "interface I\n"
     "  fun f() ?\n"
@@ -10595,7 +10593,7 @@ TEST_F(BadPonyTest, AddressOfPartialInterfaceMethod)
 TEST_F(BadPonyTest, AddressOfPartialMethodThroughTypeParam)
 {
   const char* src =
-    "use @foo[None](fn: Pointer[None] tag)\n"
+    "use @foo[None](...)\n"
 
     "interface I\n"
     "  fun f() ?\n"
@@ -10614,7 +10612,7 @@ TEST_F(BadPonyTest, AddressOfPartialMethodThroughTypeParam)
 TEST_F(BadPonyTest, AddressOfPartialLambdaApply)
 {
   const char* src =
-    "use @foo[None](fn: Pointer[None] tag)\n"
+    "use @foo[None](...)\n"
 
     "actor Main\n"
     "  new create(env: Env) =>\n"
@@ -10628,7 +10626,7 @@ TEST_F(BadPonyTest, AddressOfMethodOnIntersectionWithANonPartialMember)
 {
   // A type that is both an `I` and a `J` has an `f` that isn't partial.
   const char* src =
-    "use @foo[None](fn: Pointer[None] tag)\n"
+    "use @foo[None](...)\n"
 
     "interface I\n"
     "  fun f() ?\n"
@@ -10652,7 +10650,7 @@ TEST_F(BadPonyTest, AddressOfPartialDefaultWhenAnEnclosingIftypeSelects)
   // Inside the `iftype`, `addressof` uses the default method's signature, the
   // same as a call.
   const char* src =
-    "use @foo[None](fn: Pointer[None] tag)\n"
+    "use @foo[None](...)\n"
 
     "class C[A]\n"
     "  fun f() ? => error\n"
@@ -10672,7 +10670,7 @@ TEST_F(BadPonyTest, AddressOfPartialDefaultWhenMethodTypeArgsSelect)
   // When the guard tests a method type parameter, `addressof` uses the default
   // method's signature, the same as a call.
   const char* src =
-    "use @foo[None](fn: Pointer[None] tag)\n"
+    "use @foo[None](...)\n"
 
     "class M\n"
     "  fun m[B: Any val]() ? => error\n"
@@ -10690,7 +10688,7 @@ TEST_F(BadPonyTest, AddressOfPartialDefaultOfAnIftypeSpecialization)
 {
   // `A` isn't known to be a `U8`, so the address is of the partial default.
   const char* src =
-    "use @foo[None](fn: Pointer[None] tag)\n"
+    "use @foo[None](...)\n"
 
     "class C[A]\n"
     "  fun f() ? => error\n"
@@ -10752,7 +10750,7 @@ TEST_F(BadPonyTest, AddressOfMethodTypeHasNoPartialMarkFromAnIftypeGuard)
 TEST_F(BadPonyTest, AddressOfRefMethodOnThisInBoxMethod)
 {
   const char* src =
-    "use @foo[None](fn: Pointer[None] tag)\n"
+    "use @foo[None](...)\n"
 
     "class C\n"
     "  var y: U8 = 0\n"
@@ -10770,7 +10768,7 @@ TEST_F(BadPonyTest, AddressOfRefMethodOnThisInBoxMethod)
 TEST_F(BadPonyTest, AddressOfRefMethodThroughRefReceiver)
 {
   const char* src =
-    "use @foo[None](fn: Pointer[None] tag)\n"
+    "use @foo[None](...)\n"
 
     "class C\n"
     "  var y: U8 = 0\n"
@@ -10787,7 +10785,7 @@ TEST_F(BadPonyTest, AddressOfRefMethodThroughRefReceiver)
 TEST_F(BadPonyTest, AddressOfBehaviourThroughTagReceiver)
 {
   const char* src =
-    "use @foo[None](fn: Pointer[None] tag)\n"
+    "use @foo[None](...)\n"
 
     "actor A\n"
     "  be f() => None\n"
@@ -10804,7 +10802,7 @@ TEST_F(BadPonyTest, AddressOfRefMethodThroughIsoReceiver)
 {
   // As for a call, an iso receiver is recovered.
   const char* src =
-    "use @foo[None](fn: Pointer[None] tag)\n"
+    "use @foo[None](...)\n"
 
     "class C\n"
     "  var y: U8 = 0\n"
@@ -10821,7 +10819,7 @@ TEST_F(BadPonyTest, AddressOfRefMethodThroughIsoReceiver)
 TEST_F(BadPonyTest, AddressOfRefMethodWithRefParamThroughIsoReceiver)
 {
   const char* src =
-    "use @foo[None](fn: Pointer[None] tag)\n"
+    "use @foo[None](...)\n"
 
     "class C\n"
     "  var s: String ref = String\n"
@@ -10838,7 +10836,7 @@ TEST_F(BadPonyTest, AddressOfRefMethodWithRefParamThroughIsoReceiver)
 TEST_F(BadPonyTest, AddressOfRefMethodThroughBoxTypeParam)
 {
   const char* src =
-    "use @foo[None](fn: Pointer[None] tag)\n"
+    "use @foo[None](...)\n"
 
     "class C\n"
     "  var y: U8 = 0\n"
@@ -10858,13 +10856,13 @@ TEST_F(BadPonyTest, AddressOfRefMethodThroughBoxTypeParam)
 TEST_F(BadPonyTest, AddressOfRefMethodOnThisBeforeFieldsAreSet)
 {
   const char* src =
-    "use @reg[USize](fn: Pointer[None] tag, obj: Any tag)\n"
+    "use @reg[USize](obj: Any tag, ...)\n"
 
     "class C\n"
     "  var y: U8 = 0\n"
     "  let h: USize\n"
     "  new create() =>\n"
-    "    h = @reg(addressof this.cb, this)\n"
+    "    h = @reg(this, addressof this.cb)\n"
     "  fun ref cb() => y = y + 1\n"
 
     "actor Main\n"
@@ -10877,7 +10875,7 @@ TEST_F(BadPonyTest, AddressOfRefMethodOnThisBeforeFieldsAreSet)
 TEST_F(BadPonyTest, AddressOfRefMethodWithRefResultThroughIsoReceiver)
 {
   const char* src =
-    "use @foo[None](fn: Pointer[None] tag)\n"
+    "use @foo[None](...)\n"
 
     "class C\n"
     "  var s: String ref = String\n"
@@ -10894,7 +10892,7 @@ TEST_F(BadPonyTest, AddressOfRefMethodWithRefResultThroughIsoReceiver)
 TEST_F(BadPonyTest, AddressOfRefMethodThroughTrnReceiver)
 {
   const char* src =
-    "use @foo[None](fn: Pointer[None] tag)\n"
+    "use @foo[None](...)\n"
 
     "class C\n"
     "  var y: U8 = 0\n"
@@ -10912,7 +10910,7 @@ TEST_F(BadPonyTest, AddressOfBareMethodThroughValReceiver)
 {
   // A bare method has no receiver to check.
   const char* src =
-    "use @foo[None](fn: Pointer[None] tag)\n"
+    "use @foo[None](...)\n"
 
     "class C\n"
     "  fun @cb() => None\n"
@@ -10949,7 +10947,7 @@ static const char* addressof_generic_eph_note =
 TEST_F(BadPonyTest, AddressOfFunTrnWithEphemeralReceiver)
 {
   const char* src =
-    "use @sink[None](p: Pointer[None] tag)\n"
+    "use @sink[None](...)\n"
     "class C\n"
     "  fun trn take() => None\n"
     "actor Main\n"
@@ -10964,7 +10962,7 @@ TEST_F(BadPonyTest, AddressOfFunTrnWithEphemeralReceiver)
 TEST_F(BadPonyTest, AddressOfFunIsoWithEphemeralReceiver)
 {
   const char* src =
-    "use @sink[None](p: Pointer[None] tag)\n"
+    "use @sink[None](...)\n"
     "class C\n"
     "  fun iso take() => None\n"
     "actor Main\n"
@@ -10980,7 +10978,7 @@ TEST_F(BadPonyTest, AddressOfFunIsoWithEphemeralReceiver)
 TEST_F(BadPonyTest, AddressOfFunIsoWithNonEphemeralReceiver)
 {
   const char* src =
-    "use @sink[None](p: Pointer[None] tag)\n"
+    "use @sink[None](...)\n"
     "class C\n"
     "  fun iso take() => None\n"
     "actor Main\n"
@@ -10996,7 +10994,7 @@ TEST_F(BadPonyTest, AddressOfFunIsoWithNonEphemeralReceiver)
 TEST_F(BadPonyTest, AddressOfFunIsoWithValReceiver)
 {
   const char* src =
-    "use @sink[None](p: Pointer[None] tag)\n"
+    "use @sink[None](...)\n"
     "class C\n"
     "  fun iso take() => None\n"
     "actor Main\n"
@@ -11012,7 +11010,7 @@ TEST_F(BadPonyTest, AddressOfFunIsoWithValReceiver)
 TEST_F(BadPonyTest, AddressOfFunTrnWithNonEphemeralReceiver)
 {
   const char* src =
-    "use @sink[None](p: Pointer[None] tag)\n"
+    "use @sink[None](...)\n"
     "class C\n"
     "  fun trn take() => None\n"
     "actor Main\n"
@@ -11047,7 +11045,7 @@ TEST_F(BadPonyTest, AddressOfFunIsoInsideIftypeEphemeral)
 TEST_F(BadPonyTest, AddressOfFunTrnOnUnionWithBoxMember)
 {
   const char* src =
-    "use @sink[None](p: Pointer[None] tag)\n"
+    "use @sink[None](...)\n"
     "class A\n"
     "  fun trn m() => None\n"
     "class B\n"
@@ -11065,7 +11063,7 @@ TEST_F(BadPonyTest, AddressOfFunTrnOnUnionWithBoxMember)
 TEST_F(BadPonyTest, AddressOfQualifiedGenericFunIso)
 {
   const char* src =
-    "use @sink[None](p: Pointer[None] tag)\n"
+    "use @sink[None](...)\n"
     "class C\n"
     "  fun iso take[T]() => None\n"
     "actor Main\n"
@@ -11098,7 +11096,7 @@ TEST_F(BadPonyTest, AddressOfFunBoxWithConsumedIsoReceiver)
 TEST_F(BadPonyTest, AddressOfFunRefWithConsumedIsoReceiver)
 {
   const char* src =
-    "use @sink[None](p: Pointer[None] tag)\n"
+    "use @sink[None](...)\n"
     "class C\n"
     "  var y: U8 = 0\n"
     "  fun ref mutate() => y = y + 1\n"
@@ -11600,7 +11598,7 @@ TEST_F(BadPonyTest, AddressOfNonEphemeralAndNonUniqueReceiversCompile)
 TEST_F(BadPonyTest, AddressOfIsectWithFunTrnAndFunBoxMemberCompiles)
 {
   const char* src =
-    "use @sink[None](p: Pointer[None] tag)\n"
+    "use @sink[None](...)\n"
     "interface I\n"
     "  fun trn m()\n"
     "interface J\n"

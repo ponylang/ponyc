@@ -1,4 +1,4 @@
-use @memcmp[I32](a: Pointer[None] tag, b: Pointer[None] tag, n: USize)
+use @printf[I32](fmt: Pointer[U8] tag, ...)
 
 trait C01Counted
   fun ref has_next(): Bool => false
@@ -156,5 +156,5 @@ class C06D
     that.n == 6
 
 primitive C06P
-  fun @f(x: I32 = @memcmp(addressof C06P.f, addressof C06P.f, 0)): I32 =>
+  fun @f(x: I32 = @printf("".cstring(), addressof C06P.f)): I32 =>
     x + 1

@@ -105,7 +105,7 @@ TEST_F(DefaultArgsTest, NestedDefaultArgumentsDoNotDoubleInSize)
     method, "D.f0()"));
 
   DO(check_size(
-    "use @foo[U8](p: Pointer[None] tag)\n"
+    "use @foo[U8](...)\n"
     "primitive D\n",
     "  fun f#[A: Any val](x: U8 = @foo(addressof D.f+[A])): U8 => x\n",
     "  fun f#[A: Any val](x: U8 = 0): U8 => x\n", "D.f0[U8]()"));

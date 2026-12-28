@@ -882,7 +882,6 @@ TEST_F(FFITest, FixedParamIftypePointerNone)
     "    @take_ptr(iftype A <: U8 then u else Pointer[I32] end)\n"
     "    @take_alias(iftype A <: U8 then mu else Pointer[I32] end)\n"
     "    @take_alias(iftype A <: U8 then vu else Pointer[I32] end)\n"
-    "    @take_ptr(iftype A <: U8 then @{() => None} else Pointer[U8] end)\n"
     "    @take_ptr((iftype A <: U8 then Pointer[U8] else Pointer[I32] end))\n"
     "    @take_ptr((let t = U8(0); iftype A <: U8 then Pointer[U8]\n"
     "      else Pointer[I32] end))\n"

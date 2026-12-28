@@ -475,7 +475,7 @@ TEST_P(CodegenFFIExtensionTest, BareEqOfAValuePattern)
 TEST_P(CodegenFFIExtensionTest, MethodAddressResults)
 {
   const char* src =
-    "use @call[None](f: Pointer[None])\n"
+    "use @call[None](...)\n"
     "trait T\n"
     "  fun slot(): I8\n"
     "trait TagT\n"
@@ -547,7 +547,7 @@ TEST_P(CodegenFFIExtensionTest, MethodAddressResults)
 TEST_P(CodegenFFIExtensionTest, MethodAddressConvention)
 {
   const char* src =
-    "use @call[None](f: Pointer[None])\n"
+    "use @call[None](...)\n"
     "trait T\n"
     "  fun slot(a: F64, b: I8): I8\n"
     "class A is T\n"
@@ -1887,6 +1887,7 @@ TEST_F(CodegenFFITest, IftypeFixedParamBranches)
 {
   const char* src =
     "use @take_ptr[None](p: Pointer[None] tag)\n"
+    "use @take_cb[None](cb: @{()})\n"
     "use @take_arr[None](a: Array[U8] box)\n"
     "struct S\n"
     "  var x: U8 = 0\n"
@@ -1896,8 +1897,8 @@ TEST_F(CodegenFFITest, IftypeFixedParamBranches)
     "  fun nullable[A]() =>\n"
     "    @take_ptr(iftype A <: U8 then NullablePointer[S].none()\n"
     "      else Pointer[I32] end)\n"
-    "  fun bare_and_ptr[A]() =>\n"
-    "    @take_ptr(iftype A <: U8 then @{() => None} else Pointer[U8] end)\n"
+    "  fun bare[A](cb: @{()}) =>\n"
+    "    @take_cb(iftype A <: U8 then @{() => None} else cb end)\n"
     "  fun arr[A: Any #read](a: Array[A] ref) =>\n"
     "    @take_arr(iftype A <: U8 then a else Array[U8] end)\n"
     "actor Main\n"
@@ -1906,8 +1907,8 @@ TEST_F(CodegenFFITest, IftypeFixedParamBranches)
     "    Helper.ptrs[I32]()\n"
     "    Helper.nullable[U8]()\n"
     "    Helper.nullable[I32]()\n"
-    "    Helper.bare_and_ptr[U8]()\n"
-    "    Helper.bare_and_ptr[I32]()\n"
+    "    Helper.bare[U8](@{() => None})\n"
+    "    Helper.bare[I32](@{() => None})\n"
     "    Helper.arr[U8](Array[U8])\n"
     "    Helper.arr[I32](Array[I32])\n";
 

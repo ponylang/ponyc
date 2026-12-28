@@ -987,6 +987,195 @@ TEST_F(BareTest, NonBareCall_PointerNoneTakesOnlyPointerNone)
 }
 
 
+TEST_F(BareTest, BareTypeIsNoPointer)
+{
+  const char* const caps[] = {"iso", "trn", "ref", "val", "box", "tag"};
+  // Only an FFI call can have an `addressof` argument.
+  const char* const values[] = {"f", "@{() => None}"};
+  const char* const addresses[] = {"addressof P.fn", "addressof P.bare",
+    "addressof M.behave", "addressof G[U8].fn"};
+  const char* const ffi_use = "class C$N\n  fun m(f: F) => @take_$C($V)\n";
+  // $C is a capability, $V is a bare value, and $N is a number.
+  const char* const uses[] =
+  {
+    "class C$N\n  fun m(f: F) =>\n    let x: Pointer[None] $C = $V\n",
+    "class C$N\n  var x: Pointer[None] $C\n  new create(f: F) => x = $V\n",
+    "class C$N\n  fun m(f: F): Pointer[None] $C => $V\n",
+    "class C$N\n  fun take(x: Pointer[None] $C) => None\n"
+      "  fun m(f: F) => take($V)\n",
+    "class C$N\n  fun m(f: F) =>\n"
+      "    let x: (Pointer[None] $C, U8) = ($V, 1)\n",
+    ffi_use
+  };
+
+  // One program holds all the combinations, because each program loads builtin.
+  std::string src;
+
+  for(const char* cap : caps)
+    src += std::string("use @take_") + cap + "[None](p: Pointer[None] " + cap +
+      ")\n";
+
+  src += "type F is @{()}\n"
+    "primitive P\n  fun fn() => None\n  fun @bare() => None\n"
+    "primitive G[A]\n  fun fn() => None\n"
+    "actor M\n  be behave() => None\n";
+  std::vector<std::string> texts;
+
+  auto add = [&](const char* use, const char* cap, const char* value)
+  {
+    std::string text = use;
+    const std::pair<const char*, std::string> parts[] =
+      {{"$C", cap}, {"$V", value}, {"$N", std::to_string(texts.size())}};
+
+    for(const auto& part : parts)
+    {
+      for(size_t p; (p = text.find(part.first)) != std::string::npos; )
+        text.replace(p, 2, part.second);
+    }
+
+    texts.push_back(text);
+    src += text;
+  };
+
+  for(const char* cap : caps)
+  {
+    for(const char* use : uses)
+    {
+      for(const char* value : values)
+        add(use, cap, value);
+    }
+
+    for(const char* address : addresses)
+      add(ffi_use, cap, address);
+  }
+
+  DO(test_error(src.c_str(), "expr"));
+  EXPECT_EQ(texts.size(), errors_get_count(opt.check.errors));
+
+  for(size_t i = 0; i < texts.size(); i++)
+  {
+    SCOPED_TRACE(texts[i]);
+    DO(check_frame_contains(i, "a C function pointer needs a bare lambda type, "
+      "@{(...): R}, and not a Pointer"));
+  }
+}
+
+
+TEST_F(BareTest, PointerIsNoBareLambda)
+{
+  for(const char* use : {
+    "@take(Pointer[None])",
+    "@take(Pointer[U8])",
+    "@take(iftype A <: U8 then Pointer[None] else f end)",
+    "let h: @{(U8): None} = Pointer[None]"})
+  {
+    std::string src = std::string("use @take[None](cb: @{(U8): None})\n"
+      "primitive P\n"
+      "  fun g[A: Any val](f: @{(U8): None}) =>\n    ") + use + "\n"
+      "actor Main\n"
+      "  new create(env: Env) => None\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    DO(test_error(src.c_str(), "expr"));
+    EXPECT_EQ((size_t)1, errors_get_count(opt.check.errors));
+    DO(check_frame_contains(0, "a Pointer isn't a C function pointer, and a "
+      "bare lambda type has no null value"));
+  }
+}
+
+
+TEST_F(BareTest, BareLambdaInIftypeBranchIsNoPointer)
+{
+  for(const char* arg : {
+    "iftype A <: U8 then @{() => None} else q end",
+    "iftype A <: U8 then q else @{() => None} end"})
+  {
+    std::string src = std::string("use @take[None](p: Pointer[None])\n"
+      "primitive P\n"
+      "  fun g[A: Any val](q: Pointer[None]) =>\n    @take(") + arg + ")\n"
+      "actor Main\n"
+      "  new create(env: Env) => None\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    DO(test_error(src.c_str(), "expr"));
+    EXPECT_EQ((size_t)1, errors_get_count(opt.check.errors));
+    DO(check_frame_contains(0, "and not a Pointer"));
+  }
+}
+
+
+TEST_F(BareTest, BareTypeIsOutsideAPointerConstraint)
+{
+  // A type parameter with a bare constraint is the only bare type argument that
+  // a program can write.
+  const char* src =
+    "class C[A: Pointer[None] val]\n"
+    "primitive P\n"
+    "  fun g[F: @{()} val](x: C[F]) => None\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  DO(test_error(src, "expr"));
+  EXPECT_EQ((size_t)1, errors_get_count(opt.check.errors));
+  DO(check_frame_contains(0, "and not a Pointer"));
+}
+
+
+TEST_F(BareTest, AddressOfMethodOnViewedFieldForPointerParameter)
+{
+  // A bare lambda type can't name `this`, so the parameter's type isn't the
+  // only thing to change.
+  for(const char* p : {"Pointer[None]", "Pointer[U8] tag"})
+  {
+    std::string src = std::string("use @take[None](cb: ") + p + ")\n"
+      "class D\n"
+      "  fun cb() => None\n"
+      "class C\n"
+      "  let d: D = D\n"
+      "  fun f() => @take(addressof d.cb)\n"
+      "actor Main\n"
+      "  new create(env: Env) => C.f()\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    DO(test_error(src.c_str(), "expr"));
+    EXPECT_EQ((size_t)1, errors_get_count(opt.check.errors));
+    DO(check_frame_contains(0, "assign it to a local of type D box and take "
+      "the address through the local"));
+  }
+}
+
+
+TEST_F(BareTest, CFunctionPointerTakesMatchingBareTypeAndVariadicTakesAny)
+{
+  const char* src =
+    "use @take[None](cb: @{(U8): None})\n"
+    "use @take_any[None](...)\n"
+
+    "type F is @{(U8): None}\n"
+
+    "primitive P\n"
+    "  fun fn(x: U8): None => None\n"
+    "  fun @bare(x: U8): None => None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let f: F = @{(x: U8): None => None}\n"
+    "    @take(f)\n"
+    "    @take(@{(x: U8): None => None})\n"
+    "    @take(addressof P.bare)\n"
+    "    @take_any(f, @{() => None}, addressof P.fn, addressof P.bare,\n"
+    "      addressof M.behave)\n"
+
+    "actor M\n"
+    "  be behave() => None\n";
+
+  TEST_COMPILE(src);
+}
+
+
 TEST_F(BareTest, FFICall_PointerNoneTakesAnyPointerOrUSize)
 {
   const char* src =
@@ -1208,7 +1397,6 @@ TEST_F(BareTest, FFICall_PointerNoneTakesIftypeBranches)
     "    @take_iso(iftype A <: U8 then p else Pointer[I32] end)\n"
     "    @take(iftype A <: U8 then NullablePointer[S].none() else q end)\n"
     "    @take(iftype A <: U8 then u else q end)\n"
-    "    @take(iftype A <: U8 then @{() => None} else q end)\n"
     "actor Main\n"
     "  new create(env: Env) =>\n"
     "    G[U8].f(Pointer[U8], Pointer[U8], 0)\n"
@@ -1431,7 +1619,7 @@ TEST_F(BareTest, BareCreate_ImplicitUseOnTypeParameter)
 TEST_F(BareTest, BareCreate_WrittenUse)
 {
   TEST_COMPILE(
-    "use @sink[None](p: Pointer[None])\n"
+    "use @sink[None](...)\n"
     "class T\n"
     "  new make() => None\n"
     "  fun @create(x: U32): U32 => x\n"
@@ -1470,7 +1658,7 @@ TEST_F(BareTest, BareCreate_BareMemberNeedsNoCreate)
   "this type parameter's constraint isn't constructable"
 
 static const char* const static_receiver_types =
-  "use @sink[None](p: Pointer[None])\n"
+  "use @sink[None](...)\n"
   "trait val HasBare\n"
   "  fun @f(): None => None\n"
   "  fun @g[X: Any val](): None => None\n"
@@ -1605,7 +1793,7 @@ TEST_F(BareTest, AddressofBareMethod_AbstractTypeReferenceWithOneSubtype)
   // Exactly one reachable type provides HasBare, so `addressof HasBare.f` has
   // only one possible target.
   TEST_ERROR_NOTES(
-    "use @sink[None](p: Pointer[None])\n"
+    "use @sink[None](...)\n"
     "trait val HasBare\n"
     "  fun @f(): None => None\n"
     "primitive P is HasBare\n"
@@ -3276,7 +3464,7 @@ TEST_F(BareTest, IntersectionThatMixesKindsOfMethods_AddressOf)
     TearDown();
     SetUp();
 
-    std::string src = std::string("use @f[None](p: Pointer[None])\n")
+    std::string src = std::string("use @f[None](...)\n")
       + MIXED_KINDS "    1\n"
       "primitive P\n  fun f(x: " + type + ") => @f(addressof x.m)\n";
     const char* errs[] = {"can't use 'm' of",

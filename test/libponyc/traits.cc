@@ -6880,8 +6880,8 @@ TEST_F(TraitsTest, InheritedIftypeRefuteTypeparamCapSeriesAndArrowEphVal)
 TEST_F(TraitsTest, InheritedIftypeRefuteBareLambdaAndPointerAlias)
 {
   // Bare lambda parameter refutation consumes parameter types like subtyping
-  // (reached via Array's invariant bare-lambda type argument) and unfolds
-  // pointer aliases.
+  // (reached via Array's invariant bare-lambda type argument). A bare type is
+  // no pointer, whatever the type argument of the pointer is.
   const char* src =
     "class Foo\n"
     "type OpenPtr[Y: Any #any] is Pointer[Y] tag\n"
@@ -6898,7 +6898,7 @@ TEST_F(TraitsTest, InheritedIftypeRefuteBareLambdaAndPointerAlias)
     "class CDropBareArity[X: Any #any] is"
     "  TBareArr[Array[@{(X, U8): None}] ref]\n"
     "class CDropBareRet[X: Any #any] is TBareArr[Array[@{(X): U8}] ref]\n"
-    "class CKeepPtr[Y: Any #any] is TPtrAlias[Y]\n"
+    "class CDropOpenPtr[Y: Any #any] is TPtrAlias[Y]\n"
     "class CDropClosedPtr is TPtrAlias[U8]\n";
 
   DO(test_compile(src, "verify"));
@@ -6909,8 +6909,8 @@ TEST_F(TraitsTest, InheritedIftypeRefuteBareLambdaAndPointerAlias)
     stringtab(opt.strtab, "f"))), TK_FUN);
   ASSERT_EQ(ast_id(ast_get(lookup_type("CDropBareRet"),
     stringtab(opt.strtab, "f"))), TK_FUN);
-  ASSERT_EQ(ast_id(ast_get(lookup_type("CKeepPtr"),
-    stringtab(opt.strtab, "f"))), TK_METHODGROUP);
+  ASSERT_EQ(ast_id(ast_get(lookup_type("CDropOpenPtr"),
+    stringtab(opt.strtab, "f"))), TK_FUN);
   ASSERT_EQ(ast_id(ast_get(lookup_type("CDropClosedPtr"),
     stringtab(opt.strtab, "f"))), TK_FUN);
 }
@@ -16309,9 +16309,9 @@ TEST_F(TraitsTest, ExplicitCapDeferredClashAndGuardedProvided)
   // A trait method that fails the bare-type capability check reports one error
   // on the trait and does not cascade a duplicate error onto subtypes.
   const char* provided_bare_bad =
-    "trait Parent[A, T: Pointer[(A | None)] #any]\n"
+    "trait Parent[T: #any]\n"
     "  fun box bad(x: T ref) => None\n"
-    "class Sub[U: Pointer[None] #any] is Parent[None, U]\n";
+    "class Sub[U: #any] is Parent[U]\n";
 
   TearDown();
   SetUp();

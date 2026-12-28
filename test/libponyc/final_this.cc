@@ -535,7 +535,7 @@ TEST_F(FinalThisTest, CantConsumeAField)
 TEST_F(FinalThisTest, CallsTagMethodsAndUsesThisAsATag)
 {
   const char* src =
-    "use @take[None](f: Pointer[None] tag)\n"
+    "use @take[None](...)\n"
     "primitive Use\n"
     "  fun apply(c: C tag) => None\n"
     "class C\n"
@@ -571,7 +571,7 @@ TEST_F(FinalThisTest, CantCallABoxMethod)
 TEST_F(FinalThisTest, CantTakeTheAddressOfABoxMethod)
 {
   const char* src =
-    "use @take[None](f: Pointer[None] tag)\n"
+    "use @take[None](...)\n"
     "class C\n"
     "  fun box b() => None\n"
     "  fun _final() =>\n"
@@ -853,7 +853,7 @@ TEST_F(FinalThisTest, CanApplyDigestofToAnExpressionOnAnAllowedField)
 TEST_F(FinalThisTest, CantTakeTheAddressOfADisallowedField)
 {
   const char* src =
-    "use @take[None](p: Pointer[None] tag)\n"
+    "use @take[None](...)\n"
     "class C\n"
     "  var _s: String = \"\"\n"
     "  fun _final() =>\n"
@@ -1572,7 +1572,7 @@ TEST_F(FinalThisTest, CantReadABareLambdaFieldInNestedLambdaCaptureValue)
 TEST_F(FinalThisTest, CantTakeAddressOfACapturedVarBareLambdaField)
 {
   const char* src =
-    "use @take[None](p: Pointer[None] tag)\n"
+    "use @take[None](...)\n"
     "class C\n"
     "  fun m() =>\n"
     "    var f = @{() => None}\n"

@@ -9339,9 +9339,9 @@ TEST_F(CapSeriesTest, ExplicitCapConcreteBareTypesAndBareConstraints)
 
   // Accepted cases alongside the bare-type restriction: `T val` compiles on
   // plain `[T]` and `[T: Fn]`, `[T: Any #any]` accepts `T tag`/`T iso`,
-  // `[T: Pointer[None] val]` canonicalizes `T val` to `T`, `Pointer[A]` with a
-  // user-declared trait excludes `None` (accepting `T ref`), and a
-  // single-capability field `let _x: T tag` canonicalizes to `T`.
+  // `[T: Pointer[None] val]` canonicalizes `T val` to `T`, a pointer constraint
+  // accepts `T ref` whatever the pointer points to, and a single-capability
+  // field `let _x: T tag` canonicalizes to `T`.
   const char* deferred_ok =
     "type Fn is @{(U8): U8}\n"
     "type RecStr is (String val | Array[RecStr])\n"
@@ -9446,13 +9446,6 @@ TEST_F(CapSeriesTest, ExplicitCapConcreteBareTypesAndBareConstraints)
     {"trait TTupBare[X]\n  fun f[T: X](x: T tag) => None\n"
       "class CTupBare[U] is TTupBare[(U, U8)]\n",
       "can't apply capability 'tag' to type parameter 'T'"},
-    {"class B[A: (String val | None), T: Pointer[A] ref]\n"
-      "  fun f(x: T box) => None\n",
-      "can't apply capability 'box' to type parameter 'T'"},
-    {"class B[A, T: Pointer[A] ref]\n  fun f(x: T box) => None\n",
-      "can't apply capability 'box' to type parameter 'T'"},
-    {"class B[A: EmptyIface, T: Pointer[A] ref]\n  fun f(x: T box) => None\n",
-      "can't apply capability 'box' to type parameter 'T'"},
     {"class B[T]\n  fun f(x: T) => let y = consume tag x\n",
       "can't consume to capability 'tag' on type parameter 'T'"},
     {"class B[T: #send]\n  fun f(x: T) => let y = recover tag x end\n",
@@ -9781,19 +9774,14 @@ TEST_F(CapSeriesTest, ExplicitCapWrittenModifiersAndExpressions)
     "    ExprPaths.exercise_exits(recover iso String end,\n"
     "      recover iso String end, recover trn String end,\n"
     "      (recover trn String end, recover trn String end))\n"
-    "class UnsatBareSub[P: (Any val | String box), Q: (Any ref | U8 box), "
-    "X: (P & Q), T: Pointer[X] #read]\n"
-    "  fun unsat_bare_exempt(x: T box) => None\n"
     "primitive UnsatBare\n"
     "  fun use_capset_canon(): U8 =>\n"
     "    CapsetCanon[U8 val].f(1)\n"
-    // `Pointer[None] iso` admits both `iso` and bare `val` types, so
-    // `(#send & X)` with `X: Pointer[None] iso` has `{iso, val}` (multi-cap;
-    // `T val` keeps its conversion), and `((#share & X) | String ref)` has
-    // `{val, ref}` (also keeps `T val`).
+    // `Pointer[None] iso` is only `iso`. So `T` is `iso` in PtrSend and `ref`
+    // in PtrShare, and `T val` keeps its conversion.
     "class PtrSend[X: Pointer[None] iso, T: (#send & X)]\n"
     "  fun f(x: T val) => None\n"
-    "class PtrBareMulti[X: Pointer[None] iso, T: ((#share & X) | String ref)]\n"
+    "class PtrShare[X: Pointer[None] iso, T: ((#share & X) | String ref)]\n"
     "  fun f(x: T val) => None\n";
 
   TearDown();
@@ -9818,7 +9806,7 @@ TEST_F(CapSeriesTest, ExplicitCapWrittenModifiersAndExpressions)
   ASSERT_NE((void*)NULL, ptr_send_f);
   EXPECT_TRUE(cap_series_has_conversion(
     ast_childidx(ast_childidx(ast_childidx(ptr_send_f, 3), 0), 1)));
-  ast_t* pb_multi_f = lookup_member("PtrBareMulti", "f");
+  ast_t* pb_multi_f = lookup_member("PtrShare", "f");
   ASSERT_NE((void*)NULL, pb_multi_f);
   EXPECT_TRUE(cap_series_has_conversion(
     ast_childidx(ast_childidx(ast_childidx(pb_multi_f, 3), 0), 1)));
@@ -9942,8 +9930,8 @@ TEST_F(CapSeriesTest, ExplicitCapWithUnsatisfiableConnectedConstraint)
 
 TEST_F(CapSeriesTest, ExplicitCapBareLeavesAndRecoverChecks)
 {
-  // Bare-allowing constraints, aliases, viewpoints, constructors, `.>` chains,
-  // and lambda types reject non-`val` capabilities on open type parameters.
+  // Bare-allowing constraints, aliases, viewpoints, and lambda types reject
+  // non-`val` capabilities on open type parameters.
   const char* bare_leaves_more_decls =
     "type Fn is @{(U8): U8}\n"
     "type FnHat is Fn^\n"
@@ -9956,28 +9944,9 @@ TEST_F(CapSeriesTest, ExplicitCapBareLeavesAndRecoverChecks)
     "type Unused[X] is U8\n"
     "type MakeRefLam[X] is {(): X ref}\n"
     "type MakeTagLam[X] is {(): X tag}\n"
-    "type DropLeft[X] is X box->U8\n"
-    "type SneakyBox[X] is box->X ref\n"
-    "type SneakyLhs[X] is X ref->String ref\n";
+    "type SneakyBox[X] is box->X ref\n";
 
   const struct { const char* src; const char* err; } bare_leaves_more_bad[] = {
-    {"class B[T: Pointer[None] #read]\n  fun f(x: T box) => None\n",
-      "allows bare types; only 'val' is allowed here"},
-    {"class B[T: Pointer[None] iso]\n  fun f(x: T box) => None\n",
-      "allows bare types; only 'val' is allowed here"},
-    {"class B[T: Pointer[None] iso]\n  fun f(x: T iso) => None\n",
-      "allows bare types; only 'val' is allowed here"},
-    {"class B[T: Pointer[None] iso]\n  fun f(x: T tag) => None\n",
-      "allows bare types; only 'val' is allowed here"},
-    {"class B[T: Pointer[Id[None]] iso]\n  fun f(x: T ref) => None\n",
-      "allows bare types; only 'val' is allowed here"},
-    {"class B[X: Pointer[None] iso, T: ((#share & X) | String ref)]\n"
-      "  fun f(x: T ref) => None\n",
-      "allows bare types; only 'val' is allowed here"},
-    {"class B[A, T: Pointer[(A | None)] #any]\n  fun f(x: T ref) => None\n",
-      "allows bare types; only 'val' is allowed here"},
-    {"class B[A, T: Pointer[(A & None)] #any]\n  fun f(x: T ref) => None\n",
-      "allows bare types; only 'val' is allowed here"},
     {"class B[T: #read]\n  fun f(x: T box) => None\n",
       "allows bare types; only 'val' is allowed here"},
     {"class FieldBad[T]\n"
@@ -9995,14 +9964,8 @@ TEST_F(CapSeriesTest, ExplicitCapBareLeavesAndRecoverChecks)
       "allows bare types; only 'val' is allowed here"},
     {"primitive BadView\n  fun f[T](x: box->T ref) => None\n",
       "allows bare types; only 'val' is allowed here"},
-    {"primitive BadLhs\n"
-      "  fun f[T: Pointer[None] #read](x: T ref->String ref) => None\n",
-      "allows bare types; only 'val' is allowed here"},
     {"primitive BadSneakyBox\n  fun f(x: SneakyBox[Fn]) => None\n",
       "bare types always have 'val' capability"},
-    {"primitive BadSneakyLhs\n"
-      "  fun f[T: Pointer[None] #read](x: SneakyLhs[T]) => None\n",
-      "allows bare types; only 'val' is allowed here"},
     {"primitive BadMakeRefLam\n  fun f(x: MakeRefLam[Fn]) => None\n",
       "bare types always have 'val' capability"},
     {"primitive BadToIsoValFn\n  fun f(x: ToIso[Fn] val) => None\n",
@@ -10027,9 +9990,6 @@ TEST_F(CapSeriesTest, ExplicitCapBareLeavesAndRecoverChecks)
       "  fun f[T](x: box->Unused[ToTag[T]]) => None\n",
       "allows bare types; only 'val' is allowed here"},
     {"primitive BadDeferredLam\n  fun f[T](x: box->MakeTagLam[T]) => None\n",
-      "allows bare types; only 'val' is allowed here"},
-    {"primitive BadDeferredDropLeft\n"
-      "  fun f[T: Pointer[None] #read](x: box->DropLeft[T]) => None\n",
       "allows bare types; only 'val' is allowed here"},
     {"primitive BadLeaveIftypeLam\n"
       "  fun f[T](x: T) =>\n"
@@ -10066,25 +10026,6 @@ TEST_F(CapSeriesTest, ExplicitCapBareLeavesAndRecoverChecks)
       "allows bare types; only 'val' is allowed here"},
     {"type ConRef[X, Y: X ref] is Y\n",
       "allows bare types; only 'val' is allowed here"},
-    {"primitive BadPtrCtor\n  fun f[T: Pointer[None] #any]() => T.create()\n",
-      "allows bare types; only 'val' is allowed here"},
-    {"primitive BadPtrPartialCtor\n"
-      "  fun f[T: Pointer[None] #any]() => T~create()\n",
-      "allows bare types; only 'val' is allowed here"},
-    {"class IsNullIso\n  fun iso is_null(): Bool => false\n"
-      "primitive BadPtrChain\n"
-      "  fun f[X: Pointer[None] iso, T: (X | IsNullIso iso)](x: T) =>\n"
-      "    (consume x) .> is_null()\n",
-      "allows bare types; only 'val' is allowed here"},
-    {"class IsNullIso\n  fun iso is_null(): Bool => false\n"
-      "primitive BadPtrRecoverChain\n"
-      "  fun f[X: Pointer[None] iso, T: (X | IsNullIso iso)](x: T) =>\n"
-      "    recover let y = (consume x) .> is_null() end\n",
-      "allows bare types; only 'val' is allowed here"},
-    {"primitive BadPtrReadRecoverChain\n"
-      "  fun f[T: Pointer[None] #read](x: T) =>\n"
-      "    recover let y = x .> is_null() end\n",
-      "allows bare types; only 'val' is allowed here"},
     {"primitive BadDigestofConsumeTag\n"
       "  fun id[T](x: T): USize => digestof (consume tag x)\n",
       "allows bare types; only 'val' is allowed here"},
@@ -10105,11 +10046,6 @@ TEST_F(CapSeriesTest, ExplicitCapBareLeavesAndRecoverChecks)
       "primitive BadBoxArrFn\n"
       "  fun f(x: BoxArr[Fn]) => None\n",
       "bare types always have 'val' capability"},
-    {"class Box[T]\n"
-      "type BoxArr[X] is Box[X ref->String ref]\n"
-      "primitive BadBoxArrT\n"
-      "  fun f[T: Pointer[None] #read](x: BoxArr[T]) => None\n",
-      "allows bare types; only 'val' is allowed here"},
     {"class Box[T]\n"
       "type BoxValId[X] is Box[val->Id[X] ref]\n"
       "primitive BadBoxValIdFn\n"
@@ -10154,6 +10090,36 @@ TEST_F(CapSeriesTest, ExplicitCapBareLeavesAndRecoverChecks)
     SetUp();
     TEST_ERRORS_1(src.c_str(), c.err);
   }
+
+  // A bare type is no Pointer, so a type parameter with a Pointer constraint
+  // takes each capability that the constraint allows.
+  const char* pointer_constraint_ok =
+    "type Id[X] is X\n"
+    "type DropLeft[X] is X box->U8\n"
+    "type SneakyLhs[X] is X ref->String ref\n"
+    "class Box[T]\n"
+    "type BoxArr[X] is Box[X ref->String ref]\n"
+    "class IsNullIso\n  fun iso is_null(): Bool => false\n"
+    "class P1[T: Pointer[None] iso]\n"
+    "  fun f(x: T box, y: T iso, z: T tag) => None\n"
+    "class P2[T: Pointer[Id[None]] iso]\n  fun f(x: T ref) => None\n"
+    "class P3[A, T: Pointer[(A | None)] #any]\n"
+    "  fun f(x: T ref) => None\n"
+    "class P4[A, T: Pointer[A] ref]\n"
+    "  fun f(x: T box) => None\n"
+    "class P5[T: Pointer[None] #read]\n"
+    "  fun f(x: T ref->String ref, y: SneakyLhs[T], z: box->DropLeft[T],\n"
+    "    w: BoxArr[T]) => None\n"
+    "primitive P6\n"
+    "  fun f[X: Pointer[None] iso, T: (X | IsNullIso iso)](x: T) =>\n"
+    "    (consume x) .> is_null()\n"
+    "primitive P7\n"
+    "  fun f[T: Pointer[None] #read](x: T) =>\n"
+    "    recover let y = x .> is_null(); None end\n";
+
+  TearDown();
+  SetUp();
+  DO(test_compile(pointer_constraint_ok, "verify"));
 
   // `ToVal` replaces the `iso` in `ToVal[ToIso[Fn]]`, but `ToIso[Fn]` is an
   // error on its own.
@@ -10287,18 +10253,15 @@ TEST_F(CapSeriesTest, ExplicitCapBareLeavesAndRecoverChecks)
   TEST_ERRORS_1(widen_send_bad,
     "type argument is outside its constraint");
 
-  // Counterfactual for infer.c widen_cap_to: `[T: Pointer[None] #send]`
-  // matches `Pointer[None] tag` except that `Pointer[None]` admits bare types,
-  // so widening `T` to `T tag` must be rejected by the bare-type guard.
-  const char* widen_ptr_send_bad =
-    "primitive WidenPtrBad\n"
+  // `[T: Pointer[None] #send]` allows no bare type, so `T` widens to `T tag`.
+  const char* widen_ptr_send_ok =
+    "primitive WidenPtrOk\n"
     "  fun id_tag[A: Pointer[None] tag](a: A): A => a\n"
     "  fun f[T: Pointer[None] #send](x: T) => id_tag(consume x)\n";
 
   TearDown();
   SetUp();
-  TEST_ERRORS_1(widen_ptr_send_bad,
-    "type argument is outside its constraint");
+  DO(test_compile(widen_ptr_send_ok, "verify"));
 
   // Direct explicit-capability soundness and constraint-enforcement negatives:
   // 1) constraint `U: T val` violated by wrong cap or unrelated class,
@@ -10425,14 +10388,16 @@ TEST_F(CapSeriesTest, ExplicitCapBareLeavesAndRecoverChecks)
   {
     std::string ok = std::string(left_arrow_decls) +
       "primitive Ok\n"
-      "  fun f(x: LeftArr[String], y: RightArr[String]) => None\n";
+      "  fun f(x: LeftArr[String], y: RightArr[String]) => None\n"
+      "class OkPointer[T: Pointer[None] #read]\n"
+      "  fun f(x: LeftArr[T]) => None\n";
     TearDown();
     SetUp();
     DO(test_compile(ok.c_str(), "verify"));
 
     std::string bad_tp = std::string(left_arrow_decls) +
-      "class BadTP[T: Pointer[None] #read]\n"
-      "  fun f(x: LeftArr[T]) => None\n";
+      "class BadTP[T]\n"
+      "  fun f(x: RightArr[T]) => None\n";
     TearDown();
     SetUp();
     TEST_ERRORS_1(bad_tp.c_str(),
@@ -10590,23 +10555,12 @@ TEST_F(CapSeriesTest, ExplicitCapAliasesAndLambdaChecks)
     TEST_ERRORS_1(bad, "function body isn't the result type");
   }
 
-  // Visiting `Ptr[U32]` before `Ptr[None]` in a union constraint must include
-  // `Ptr[None]`'s bare `val` capability so `T iso` is rejected, while
-  // `((P1 & Any iso) | P2)` keeps `{iso}` and canonicalizes `T iso` to `T`.
-  const char* ptr_alias_bare_bad =
-    "type Ptr[A] is Pointer[A] iso\n"
-    "class C[P1: Ptr[U32], P2: Ptr[None], T: (P1 | P2)]\n"
-    "  fun f(x: T iso) => None\n";
-
-  TearDown();
-  SetUp();
-  TEST_ERRORS_1(ptr_alias_bare_bad,
-    "allows bare types; only 'val' is allowed here");
-
+  // `(P1 | P2)` allows only `iso`, whatever the pointers point to, so `T iso`
+  // canonicalizes to `T`.
   const char* ptr_alias_multi_ok =
     "type Ptr[A] is Pointer[A] iso\n"
     "class C[P1: Ptr[U32], P2: Ptr[None], T: (P1 | P2)]\n"
-    "  fun f(x: T val) => None\n"
+    "  fun f(x: T iso) => None\n"
     "class D[P1: Ptr[None], P2: Ptr[U32], T: ((P1 & Any iso) | P2)]\n"
     "  fun f(x: T iso) => None\n";
 
@@ -10615,7 +10569,7 @@ TEST_F(CapSeriesTest, ExplicitCapAliasesAndLambdaChecks)
   DO(test_compile(ptr_alias_multi_ok, "verify"));
   ast_t* ptr_m_f = lookup_member("C", "f");
   ASSERT_NE((void*)NULL, ptr_m_f);
-  EXPECT_TRUE(cap_series_has_conversion(
+  EXPECT_FALSE(cap_series_has_conversion(
     ast_childidx(ast_childidx(ast_childidx(ptr_m_f, 3), 0), 1)));
   ast_t* ptr_d_f = lookup_member("D", "f");
   ASSERT_NE((void*)NULL, ptr_d_f);
@@ -10699,37 +10653,20 @@ TEST_F(CapSeriesTest, ExplicitCapAliasesAndLambdaChecks)
       "allows bare types; only 'val' is allowed here");
   }
 
-  // Repeated aliases in `Pointer[U]` and `Pointer[(U | None)]` still admit
-  // `None` (rejecting `T ref`), while `Pointer[(None | U32)]` and
-  // `Pointer[(A | U)]` cannot simplify to `Pointer[None]` (`T ref` -> `T`).
-  const char* ptr_alias_isect_bad[] = {
-    "type A is Any\n"
-    "type B is A\n"
-    "class C[U: (A & B), T: Pointer[U] iso]\n"
-    "  fun f(x: T ref) => None\n",
-
-    "class C[U: Any, T: Pointer[(U | None)] iso]\n"
-    "  fun f(x: T ref) => None\n",
-  };
-
-  for(const char* bad : ptr_alias_isect_bad)
-  {
-    SCOPED_TRACE(bad);
-    TearDown();
-    SetUp();
-    TEST_ERRORS_1(bad, "allows bare types; only 'val' is allowed here");
-  }
-
-  const char* ptr_union_non_none_ok =
+  // The type argument of a pointer doesn't change which capabilities the
+  // constraint allows.
+  const char* ptr_union_ok =
     "type A is Any\n"
     "class C1[T: Pointer[(None | U32)] ref]\n"
     "  fun f(x: T ref) => None\n"
     "class C2[U: A, T: Pointer[(A | U)] ref]\n"
+    "  fun f(x: T ref) => None\n"
+    "class C3[U: Any, T: Pointer[(U | None)] iso]\n"
     "  fun f(x: T ref) => None\n";
 
   TearDown();
   SetUp();
-  DO(test_compile(ptr_union_non_none_ok, "verify"));
+  DO(test_compile(ptr_union_ok, "verify"));
   ast_t* c1_f = lookup_member("C1", "f");
   ASSERT_NE((void*)NULL, c1_f);
   EXPECT_FALSE(cap_series_has_conversion(
@@ -10795,7 +10732,7 @@ TEST_F(CapSeriesTest, ExplicitCapAliasesAndLambdaChecks)
   // Generic lambda inference preserves concrete explicit capabilities (`T val`,
   // `T ref`, `T iso^`) on method type parameters, declines view-ending
   // parameters, and `iftype P <: Pointer[None] val` on `P: Pointer[None] iso`
-  // stays reachable.
+  // is never true.
   const char* lambda_infer_and_ptr_iftype_ok =
     "interface GenFn\n"
     "  fun apply[T: Any #any](x: T val): T val\n"
@@ -10815,7 +10752,7 @@ TEST_F(CapSeriesTest, ExplicitCapAliasesAndLambdaChecks)
   TearDown();
   SetUp();
   DO(test_compile(lambda_infer_and_ptr_iftype_ok, "verify"));
-  EXPECT_EQ(TK_METHODGROUP,
+  EXPECT_EQ(TK_FUN,
     ast_id(ast_get(lookup_type("PtrIfSub"), stringtab(opt.strtab, "f"))));
 
   const char* lambda_infer_view_bad =
@@ -11105,12 +11042,11 @@ TEST_F(CapSeriesTest, ExplicitCapComplexityAndDagBounds)
 
 TEST_F(CapSeriesTest, ExplicitCapBareGuardsGraphAndCapsetChecks)
 {
-  // Unconstrained `[T]` with `U: T val`, multi-hop and recursive-arg pointer
-  // aliases (`PtrStep[None]`, `Pointer[A]` with `A: RecNone[None]`), and
-  // `U: Pointer[None] ref` against `Fn` / `#share` / `T val` all keep their
-  // `iftype` specializations reachable, while `U: Pointer[U8] ref <: Fn` is
-  // refuted to a single `TK_FUN` and concrete `Pointer[None] ref <: Fn` is
-  // false.
+  // No bare type is a pointer, so `U: Pointer[None] ref` never has the type
+  // `Fn`, `#share` or `T val`, and `U: T val` never has the type
+  // `Pointer[None] ref`. Each guard is refuted to a single `TK_FUN`, also
+  // through aliases (`PtrStep[None]`) and a type argument that can be `None`
+  // (`Pointer[A]` with `A: RecNone[None]`).
   const char* bare_iftype_ok =
     "type Fn is @{(U8): U8}\n"
     "type WrapPtr[A] is Pointer[A]\n"
@@ -11143,23 +11079,23 @@ TEST_F(CapSeriesTest, ExplicitCapBareGuardsGraphAndCapsetChecks)
     "  fun g[T: Eqable[T] val, P: Pointer[T]](x: P ref) => None\n";
 
   DO(test_compile(bare_iftype_ok, "verify"));
-  EXPECT_EQ(TK_METHODGROUP,
+  EXPECT_EQ(TK_FUN,
     ast_id(ast_get(lookup_type("OpenBareGuard"), stringtab(opt.strtab, "f"))));
-  EXPECT_EQ(TK_METHODGROUP,
+  EXPECT_EQ(TK_FUN,
     ast_id(ast_get(lookup_type("WrapPtrGuard"), stringtab(opt.strtab, "f"))));
-  EXPECT_EQ(TK_METHODGROUP,
+  EXPECT_EQ(TK_FUN,
     ast_id(ast_get(lookup_type("RecNonePtrGuard"),
       stringtab(opt.strtab, "f"))));
-  EXPECT_EQ(TK_METHODGROUP,
+  EXPECT_EQ(TK_FUN,
     ast_id(ast_get(lookup_type("PtrLhsGuard"), stringtab(opt.strtab, "f"))));
-  EXPECT_EQ(TK_METHODGROUP,
+  EXPECT_EQ(TK_FUN,
     ast_id(ast_get(lookup_type("PtrLhsGuard"), stringtab(opt.strtab, "g"))));
-  EXPECT_EQ(TK_METHODGROUP,
+  EXPECT_EQ(TK_FUN,
     ast_id(ast_get(lookup_type("PtrLhsGuard"), stringtab(opt.strtab, "h"))));
   EXPECT_EQ(TK_FUN,
     ast_id(ast_get(lookup_type("PtrU8Guard"), stringtab(opt.strtab, "f"))));
   EXPECT_FALSE(is_subtype(type_of("ptr_ref"), type_of("fn_val"), NULL, &opt));
-  EXPECT_TRUE(is_subtype(type_of("fn_val"), type_of("ptr_ref"), NULL, &opt));
+  EXPECT_FALSE(is_subtype(type_of("fn_val"), type_of("ptr_ref"), NULL, &opt));
 
   // A viewpoint in a type argument of an alias (such as `Id[val->String ref]`)
   // is still a viewpoint when a lambda constraint applies `#read` to it, also
@@ -11177,19 +11113,13 @@ TEST_F(CapSeriesTest, ExplicitCapBareGuardsGraphAndCapsetChecks)
     "constraint contains an arrow type");
 
   // A three-way capset intersection (`{iso, tag} & {tag, val} & {iso, val}`)
-  // has no common capability, so `E ref` canonicalizes to `E`, while the
-  // bare-compatible `(Pointer[None] ref & Pointer[None] iso & #share)` keeps
-  // `val` satisfiable.
+  // has no common capability, so `E ref` canonicalizes to `E`.
   const char* three_way_capset_ok =
     "trait Base3[X, Y, Z]\n"
     "  fun f[D: ((X & Y & Z) | String ref | U8 tag), E: (D! & String #any)]"
     "(x: E ref) => None\n"
     "class Sub3 is Base3[(String iso | String tag),\n"
-    "  (String tag | String val), (String iso | String val)]\n"
-    "trait BaseBare3[X, Y]\n"
-    "  fun f[T: (X & Y & #share)](x: T val) => None\n"
-    "class BareTriple[P: Pointer[None] ref, Q: Pointer[None] iso] is\n"
-    "  BaseBare3[P, Q]\n";
+    "  (String tag | String val), (String iso | String val)]\n";
 
   TearDown();
   SetUp();
@@ -11200,12 +11130,6 @@ TEST_F(CapSeriesTest, ExplicitCapBareGuardsGraphAndCapsetChecks)
   ASSERT_NE((void*)NULL, sub3_e);
   capset_status_t status;
   EXPECT_EQ(CAPSET_REF, guard_constraint_exact_capset(sub3_e, &opt, false,
-    &status));
-  ast_t* bare3_f = lookup_member("BareTriple", "f");
-  ASSERT_NE((void*)NULL, bare3_f);
-  ast_t* bare3_t = ast_childidx(ast_childidx(bare3_f, 2), 0);
-  ASSERT_NE((void*)NULL, bare3_t);
-  EXPECT_EQ(CAPSET_VAL, guard_constraint_exact_capset(bare3_t, &opt, false,
     &status));
 
   // Arrows in generic lambda method type-parameter constraints and defaults
@@ -11458,49 +11382,6 @@ TEST_F(CapSeriesTest, ExplicitCapBareGuardsGraphAndCapsetChecks)
   TearDown();
   SetUp();
   DO(test_compile(non_written_alias_ok, "ir"));
-
-  // Builtin traits provided by `None` (directly, transitively, through `&`, or
-  // through a type alias) allow `Pointer[A]` to instantiate to `Pointer[None]`
-  // and therefore permit bare types; a sibling builtin trait not provided by
-  // `None` excludes bare types.
-  std::string custom_builtin = default_builtin();
-  const std::string none_decl = "primitive None\n";
-  size_t none_pos = custom_builtin.find(none_decl);
-  ASSERT_NE(std::string::npos, none_pos);
-  custom_builtin.replace(none_pos, none_decl.size(),
-    "trait TransNoneTrait\n"
-    "trait DirectNoneTrait is TransNoneTrait\n"
-    "trait AliasTargetTrait\n"
-    "type AliasNoneTrait is AliasTargetTrait\n"
-    "trait OtherBuiltinTrait\n"
-    "primitive None is (DirectNoneTrait & AliasNoneTrait)\n");
-
-  const char* builtin_none_bad[] = {
-    "class BadDirect[A: DirectNoneTrait, T: Pointer[A] ref]\n"
-    "  fun f(x: T box) => None\n",
-    "class BadTrans[A: TransNoneTrait, T: Pointer[A] ref]\n"
-    "  fun f(x: T box) => None\n",
-    "class BadAlias[A: AliasTargetTrait, T: Pointer[A] ref]\n"
-    "  fun f(x: T box) => None\n",
-  };
-
-  for(const char* bad_src : builtin_none_bad)
-  {
-    SCOPED_TRACE(bad_src);
-    TearDown();
-    SetUp();
-    set_builtin(custom_builtin.c_str());
-    TEST_ERRORS_1(bad_src, "allows bare types; only 'val' is allowed here");
-  }
-
-  const char* builtin_none_ok =
-    "class OkOther[A: OtherBuiltinTrait, T: Pointer[A] ref]\n"
-    "  fun f(x: T box) => None\n";
-  TearDown();
-  SetUp();
-  set_builtin(custom_builtin.c_str());
-  DO(test_compile(builtin_none_ok, "verify"));
-  set_builtin(default_builtin());
 
   // Multi-conversion cap series whose intermediate entries are non-'val'
   // (`iso`, `ref`) but whose final conversion result is `val` (`RECOVER(val)`)

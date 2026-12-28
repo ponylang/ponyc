@@ -1,10 +1,10 @@
 // C calls Pony methods whose arguments don't all fit in registers.
 use "lib:c-callback-many-arguments-additional"
 
-use @codegentest_many_ints[I64](self: Any tag, cb: Pointer[None])
-use @codegentest_many_small[I64](self: Any tag, cb: Pointer[None])
-use @codegentest_many_floats[I64](self: Any tag, cb: Pointer[None])
-use @codegentest_many_mixed[I64](self: Any tag, cb: Pointer[None])
+use @codegentest_many_ints[I64](self: Any tag, ...)
+use @codegentest_many_small[I64](self: Any tag, ...)
+use @codegentest_many_floats[I64](self: Any tag, ...)
+use @codegentest_many_mixed[I64](self: Any tag, ...)
 use @pony_exitcode[None](code: I32)
 
 trait val Ints

@@ -1,6 +1,7 @@
 use "lib:c-callback-additional"
 
-use @codegentest_ccallback[I32](self: Callback, cb: Pointer[None], value: I32)
+use @codegentest_ccallback[I32](self: Callback, cb: @{(Callback, I32): I32},
+  value: I32)
 use @pony_exitcode[None](code: I32)
 
 class Callback

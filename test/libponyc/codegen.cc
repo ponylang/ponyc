@@ -6922,7 +6922,7 @@ TEST_F(CodegenTest, IftypeJumpInCallsFfiAndAddressOf)
 
   const char* src =
     "use @exit[None](status: I32)\n"
-    "use @use_cb[None](p: Pointer[None])\n"
+    "use @use_cb[None](...)\n"
     "use @vararg_fn[None](x: I32, ...)\n"
     "class Callee\n"
     "  new ref create() => None\n"
@@ -11795,7 +11795,7 @@ TEST_F(CodegenTest, TraceHolderTraitSendWithReorderedUnionIsInlined)
 TEST_F(CodegenTest, AddressofGenericBehaviourPointsAtItsInstantiation)
 {
   const char* src =
-    "use @sink[None](fn: Pointer[None])\n"
+    "use @sink[None](...)\n"
     "actor Act\n"
     "  be id[A: Any val](a: A) => None\n"
     "primitive Caller\n"

@@ -8,4 +8,6 @@ by the third element: ref kept, tag freed
 by the first element: ref kept, tag freed
 beside a Pointer[U8]: ref kept, tag freed
 a ref beside a Pointer[U8]: ref kept, tag freed
-17 held
+beside a Pointer[None]: ref kept, tag freed
+a ref beside a Pointer[None]: ref kept, tag freed
+21 held

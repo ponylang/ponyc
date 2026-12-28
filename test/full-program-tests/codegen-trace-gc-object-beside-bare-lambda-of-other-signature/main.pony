@@ -42,6 +42,8 @@ type ByEither is
   | (WithParam, C tag, Plain) )
 type BesidePointer is ((Plain, C ref) | (Pointer[U8] tag, C tag))
 type BesideRefPointer is ((Plain, C tag) | (Pointer[U8] tag, C ref))
+type BesideNone is ((Plain, C ref) | (Pointer[None] tag, C tag))
+type BesideRefNone is ((Plain, C tag) | (Pointer[None] tag, C ref))
 
 actor Main
   let _env: Env
@@ -54,6 +56,9 @@ actor Main
   let _beside_pointer: Array[(BesidePointer | None)] = _beside_pointer.create()
   let _beside_ref_pointer: Array[(BesideRefPointer | None)] =
     _beside_ref_pointer.create()
+  let _beside_none: Array[(BesideNone | None)] = _beside_none.create()
+  let _beside_ref_none: Array[(BesideRefNone | None)] =
+    _beside_ref_none.create()
 
   new create(env: Env) =>
     _env = env
@@ -75,6 +80,10 @@ actor Main
     _beside_pointer.push((Pointer[U8], C(16384)))
     _beside_ref_pointer.push((Pointer[U8], C(32768)))
     _beside_ref_pointer.push((@{() => None}, C(65536)))
+    _beside_none.push((@{() => None}, C(0x20000)))
+    _beside_none.push((Pointer[None], C(0x40000)))
+    _beside_ref_none.push((Pointer[None], C(0x80000)))
+    _beside_ref_none.push((@{() => None}, C(0x400000)))
     collect(3)
 
   be collect(n: USize) =>
@@ -95,9 +104,12 @@ actor Main
     print("by the first element", freed, 1024, 4096)
     print("beside a Pointer[U8]", freed, 8192, 16384)
     print("a ref beside a Pointer[U8]", freed, 32768, 65536)
+    print("beside a Pointer[None]", freed, 0x20000, 0x40000)
+    print("a ref beside a Pointer[None]", freed, 0x80000, 0x400000)
     let held = _by_param.size() + _by_result.size() + _by_capability.size() +
       _in_second.size() + _in_nested.size() + _by_either.size() +
-      _beside_pointer.size() + _beside_ref_pointer.size()
+      _beside_pointer.size() + _beside_ref_pointer.size() +
+      _beside_none.size() + _beside_ref_none.size()
     _env.out.print(held.string() + " held")
 
   fun print(name: String, freed: I32, as_ref: I32, as_tag: I32) =>

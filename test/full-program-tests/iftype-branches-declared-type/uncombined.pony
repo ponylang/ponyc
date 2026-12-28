@@ -183,13 +183,6 @@ primitive Uncombined[A: Any val, B: Any val]
       consume s
     end)
 
-  fun bare_lambdas(r: (TakesValPointer | TakesRefPointer)): U8 =>
-    r.take(iftype A <: Named val then
-      @{(x: U8): U8 => x}
-    else
-      @{(x: U16): U16 => x}
-    end)
-
 // The types that the members of these receivers take can't be combined when the
 // compiler types the first argument, but they can when it checks the call. By
 // then it has ruled out a member of the receiver, or the type argument `U16` in
@@ -376,11 +369,6 @@ primitive UncombinedTests
         recover Pointer[U8] end,
         recover Pointer[U16] end,
         recover Pointer[U32] end)
-    ])
-
-    _print(out, "bare lambdas", [
-      Uncombined[Seven, U8].bare_lambdas(IsTakesValPointer)
-      Uncombined[U8, U8].bare_lambdas(IsTakesRefPointer)
     ])
 
     _print(out, "settled", [

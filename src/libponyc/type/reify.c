@@ -2701,8 +2701,8 @@ static ast_t* stored_element(ast_t* members, ast_t* widest, size_t index,
 {
   ast_t* type = ast_childidx(widest, index);
 
-  // A struct, or a bare lambda, which can also be a Pointer[None]. The type in
-  // the widest member stores all of them.
+  // A struct or a bare lambda. The type in the widest member stores all of
+  // them.
   for(ast_t* m = ast_child(members); m != NULL; m = ast_sibling(m))
   {
     if(is_never_in_union(ast_childidx(m, index), opt))

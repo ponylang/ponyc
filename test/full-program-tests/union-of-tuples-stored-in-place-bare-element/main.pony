@@ -1,7 +1,7 @@
-// A bare lambda is a raw function pointer, and it is also a Pointer[None]. It
-// can't be in a union, so the element of the tuple that the union is stored as
-// has one of the types, and tracing and `is` must not read a descriptor from
-// it.
+// A bare lambda is a raw function pointer, and a Pointer[None] is a raw pointer
+// too. Neither can be in a union, so the element of the tuple that the union is
+// stored as has one of the types, and tracing and `is` must not read a
+// descriptor from it.
 
 use @pony_triggergc[None](ctx: Pointer[None])
 use @pony_ctx[Pointer[None]]()
@@ -28,6 +28,9 @@ type B is ((B1, C ref) | (B2, C val))
 
 actor Main
   let ps: Array[P] = ps.create()
+  // The garbage collector doesn't follow a number, so only `ps` keeps the
+  // memory at these addresses.
+  let addresses: Array[USize] = addresses.create()
   let o: OutStream
 
   new create(env: Env) =>
@@ -44,6 +47,7 @@ actor Main
       var v: U64 = 1000 + i
       @memcpy(p, addressof v, 8)
       ps.push((p, recover val C(i.u32()) end))
+      addresses.push(p.usize())
       i = i + 1
     end
     @pony_triggergc(@pony_ctx())
@@ -61,10 +65,9 @@ actor Main
   fun check() =>
     var bad: USize = 0
     var i: U64 = 0
-    for p in ps.values() do
-      (let q: Pointer[None] tag, _) = p
+    for address in addresses.values() do
       var v: U64 = 0
-      @memcpy(addressof v, q, 8)
+      @memcpy(addressof v, address, 8)
       if v != (1000 + i) then bad = bad + 1 end
       i = i + 1
     end

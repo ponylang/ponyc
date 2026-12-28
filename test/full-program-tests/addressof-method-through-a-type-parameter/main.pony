@@ -1,11 +1,14 @@
-use @call_bare_pointer_to_u8[U8](fn: Pointer[None] tag, x: Any val)
-use @call_bare_u8_to_pointer[Any val](fn: Pointer[None] tag, x: U8)
-use @call_u8_to_pointer[Any val](self: Any tag, fn: Pointer[None] tag, x: U8)
-use @call_bare_u8_to_u64[U64](fn: Pointer[None] tag, x: U8)
-use @call_u8_to_u64[U64](self: Any tag, fn: Pointer[None] tag, x: U8)
+use @call_bare_pointer_to_u8[U8](x: Any val, ...)
+use @call_bare_u8_to_pointer[Any val](x: U32, ...)
+use @call_u8_to_pointer[Any val](self: Any tag, x: U32, ...)
+use @call_bare_u8_to_u64[U64](x: U32, ...)
+use @call_u8_to_u64[U64](self: Any tag, x: U32, ...)
 
-// C calls the functions with the types that the generic method declares.
-// The method of the type argument can have other types.
+// The functions in C are variadic, because the function pointers have different
+// types, and some of these name a type parameter.
+//
+// C calls the function pointers with the types that the generic method
+// declares. The method of the type argument can have other types.
 //
 // The method of I takes a U8 and returns an object, and that of J[B] takes a B
 // and returns a U8. The one of an (I & J[B]) takes both and returns a U8. C has
@@ -119,60 +122,60 @@ primitive Pass
     end
 
   fun intersection[B: Any val](b: (I & J[B])): String =>
-    @call_bare_pointer_to_u8(addressof b.bare, U8(1)).string()
+    @call_bare_pointer_to_u8(U8(1), addressof b.bare).string()
 
   fun specials[A: Any val](a: (Special[A] & I2)): String =>
-    show(@call_bare_u8_to_pointer(addressof a.bare, U8(1))) + " " +
-      show(@call_u8_to_pointer(a, addressof a.add, U8(1)))
+    show(@call_bare_u8_to_pointer(1, addressof a.bare)) + " " +
+      show(@call_u8_to_pointer(a, 1, addressof a.add))
 
   // Adds1 and Adds2 have the same signatures.
   fun known_types[A: (Adds1 | Adds2)](a: A): U64 =>
-    @call_bare_u8_to_u64(addressof a.bare, U8(10)) +
-      (@call_u8_to_u64(a, addressof a.add, U8(10)) * 100)
+    @call_bare_u8_to_u64(10, addressof a.bare) +
+      (@call_u8_to_u64(a, 10, addressof a.add) * 100)
 
   fun union[A: (Same[A] & (Plain | Mixed))](a: A): String =>
-    show(@call_bare_u8_to_pointer(addressof a.bare, U8(7))) + " " +
-      show(@call_u8_to_pointer(a, addressof a.add, U8(7)))
+    show(@call_bare_u8_to_pointer(7, addressof a.bare)) + " " +
+      show(@call_u8_to_pointer(a, 7, addressof a.add))
 
   // Square's own methods take an object. The function that C gets for a Shape
   // takes a U8, and so does the one of the partial application.
   fun through_a_trait[A: Shape](a: A): U64 =>
     let shape: Shape = a
-    @call_u8_to_u64(shape, addressof shape.add, U8(2)) +
-      (@call_bare_u8_to_u64(addressof shape.bare, U8(3)) * 100)
+    @call_u8_to_u64(shape, 2, addressof shape.add) +
+      (@call_bare_u8_to_u64(3, addressof shape.bare) * 100)
 
   fun constraint_is_a_trait[A: Shape](a: A): U64 =>
-    @call_u8_to_u64(a, addressof a.add, U8(2)) +
-      (@call_bare_u8_to_u64(addressof a.bare, U8(3)) * 100) +
-      (@call_bare_u8_to_u64(addressof A.bare, U8(4)) * 1000)
+    @call_u8_to_u64(a, 2, addressof a.add) +
+      (@call_bare_u8_to_u64(3, addressof a.bare) * 100) +
+      (@call_bare_u8_to_u64(4, addressof A.bare) * 1000)
 
   fun constraint_is_an_interface[A: ToObject](a: A): String =>
-    show(@call_bare_u8_to_pointer(addressof a.bare, U8(1))) + " " +
-      show(@call_u8_to_pointer(a, addressof a.add, U8(2)))
+    show(@call_bare_u8_to_pointer(1, addressof a.bare)) + " " +
+      show(@call_u8_to_pointer(a, 2, addressof a.add))
 
   fun behavior[A: Receives](a: A): String =>
-    show(@call_u8_to_pointer(a, addressof a.receive, U8(3)))
+    show(@call_u8_to_pointer(a, 3, addressof a.receive))
 
   fun constraint_is_a_union[A: (Plain | Mixed)](a: A): String =>
-    show(@call_bare_u8_to_pointer(addressof a.bare, U8(8))) + " " +
-      show(@call_u8_to_pointer(a, addressof a.add, U8(8)))
+    show(@call_bare_u8_to_pointer(8, addressof a.bare)) + " " +
+      show(@call_u8_to_pointer(a, 8, addressof a.add))
 
   fun member_of_a_union[A: ToObject](a: (A | Plain)): String =>
-    show(@call_bare_u8_to_pointer(addressof a.bare, U8(9))) + " " +
-      show(@call_u8_to_pointer(a, addressof a.add, U8(9)))
+    show(@call_bare_u8_to_pointer(9, addressof a.bare)) + " " +
+      show(@call_u8_to_pointer(a, 9, addressof a.add))
 
   fun specialization[A: Any val](a: Own[A]): String =>
-    show(@call_bare_u8_to_pointer(addressof a.bare, U8(1))) + " " +
-      show(@call_u8_to_pointer(a, addressof a.add, U8(1)))
+    show(@call_bare_u8_to_pointer(1, addressof a.bare)) + " " +
+      show(@call_u8_to_pointer(a, 1, addressof a.add))
 
   fun type_arguments(x: (ToAny & ToU64), y: (ToU64 & ToAny)): String =>
-    show(@call_bare_u8_to_pointer(addressof x.cast[Plain], U8(1))) + " " +
-      @call_bare_u8_to_u64(addressof x.cast[Mixed], U8(2)).string() + " " +
-      show(@call_bare_u8_to_pointer(addressof y.cast[Plain], U8(3))) + " " +
-      @call_bare_u8_to_u64(addressof y.cast[Mixed], U8(4)).string()
+    show(@call_bare_u8_to_pointer(1, addressof x.cast[Plain])) + " " +
+      @call_bare_u8_to_u64(2, addressof x.cast[Mixed]).string() + " " +
+      show(@call_bare_u8_to_pointer(3, addressof y.cast[Plain])) + " " +
+      @call_bare_u8_to_u64(4, addressof y.cast[Mixed]).string()
 
   fun partial_application[A: Shape](): U64 =>
-    @call_bare_u8_to_u64(A~bare(), U8(4))
+    @call_bare_u8_to_u64(4, A~bare())
 
 actor Main
   new create(env: Env) =>

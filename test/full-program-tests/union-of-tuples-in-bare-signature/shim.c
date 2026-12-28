@@ -1,4 +1,5 @@
 #include <stddef.h>
+#include <stdarg.h>
 #include <stdint.h>
 
 typedef struct { uint32_t a; void* b; } pair_t;
@@ -29,7 +30,13 @@ void* getf(void)
   return (void*)first;
 }
 
-uint8_t call_get(object_and_number_t (*f)(void*), void* receiver)
+typedef object_and_number_t (*get_fn)(void*);
+
+uint8_t call_get(void* receiver, ...)
 {
+  va_list args;
+  va_start(args, receiver);
+  get_fn f = va_arg(args, get_fn);
+  va_end(args);
   return NUMBER(f(receiver));
 }

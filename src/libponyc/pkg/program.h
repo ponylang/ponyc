@@ -547,11 +547,6 @@ void program_clear_typeparam_canon(ast_t* tp);
  */
 uint64_t program_cap_canon_gen(ast_t* anchor);
 
-/** Return the cached `builtin` `None` primitive definition for the enclosing
- * program of `anchor`, or NULL if not found.
- */
-ast_t* program_builtin_none(ast_t* anchor);
-
 /** Push, pop, or query declared-constraint canonicalization suppression on the
  * enclosing program of `anchor`. Works when the caller has no `pass_opt_t`
  * (`opt == NULL`).

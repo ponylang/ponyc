@@ -25,8 +25,14 @@ int32_t call_i8(int8_t (*f)(uint32_t), uint32_t x) { return f(x); }
 uint32_t call_u16(uint16_t (*f)(uint32_t), uint32_t x) { return f(x); }
 uint32_t call_bool(bool (*f)(uint32_t), uint32_t x) { return f(x); }
 
-int32_t call_method_i8(void* receiver, int8_t (*f)(void*))
+typedef int8_t (*method_i8_fn)(void*);
+
+int32_t call_method_i8(void* receiver, ...)
 {
+  va_list args;
+  va_start(args, receiver);
+  method_i8_fn f = va_arg(args, method_i8_fn);
+  va_end(args);
   return f(receiver);
 }
 

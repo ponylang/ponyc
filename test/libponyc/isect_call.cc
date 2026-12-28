@@ -1095,6 +1095,30 @@ TEST_F(IsectCallTest, TwoTypeParametersNarrowedToOneType)
   }
 }
 
+TEST_F(IsectCallTest, PointerBranchesAsAnArgumentWithNoCommonParameterType)
+{
+  // Only A.f takes a tag receiver, so the call on an iso uses that one, and an
+  // `if` between two pointers is an argument like any other.
+  for(const char* args : {"if c then k else j end, 1",
+    "where t = if c then k else j end, u = 1"})
+  {
+    std::string src = std::string("interface A\n"
+      "  fun tag f(t: Pointer[None] ref, u: U8): U8\n"
+      "  fun one()\n"
+      "interface B\n"
+      "  fun ref f(t: Pointer[None] ref, w: U8): String\n"
+      "  fun two()\n"
+      "primitive P\n"
+      "  fun g(x: (A iso & B iso), c: Bool, k: Pointer[None],\n"
+      "    j: Pointer[None]): U8 =>\n"
+      "    x.f(") + args + ")\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_COMPILE(src.c_str());
+  }
+}
+
 TEST_F(IsectCallTest, LiteralsAndValuesOfANarrowedTypeParameter)
 {
   // T is one of the numeric types in each branch, so a literal has type T.
@@ -1686,9 +1710,10 @@ TEST_F(IsectCallTest, OtherErrorsInACallOnSeveralMembers)
     // Only A's method can be called inside the recover.
     {"box f(n: C val): (Any val | None)", "ref f(n: C val): (C ref | None)",
       "g(x: $T, n: C val): (Any val | None) => recover x.f(n) end", {}},
-    {"f(t: Pointer[None] ref): (U8 | None)",
-      "f(t: Pointer[None] tag): (U8 | String)",
-      "g(x: $T, c: Bool, k: @{(U8)}, j: @{(U32)}): U8 => "
+    {"f(t: @{(Str val)}): (U8 | None)",
+      "f(t: @{(Str val)}): (U8 | String)",
+      "g(x: $T, c: Bool, k: @{(Str val)}, "
+        "j: @{((Any val & Str val))}): U8 => "
         "x.f(if c then k else j end)", {}}
   };
 
@@ -1702,6 +1727,7 @@ TEST_F(IsectCallTest, OtherErrorsInACallOnSeveralMembers)
         return (p == std::string::npos) ? text : text.replace(p, 2, type);
       };
       std::string src = std::string("class C\n"
+        "interface Str\n  fun string(): String\n"
         "interface A\n  fun ") + c.a + "\n  fun one()\n"
         "interface B\n  fun " + c.b + "\n  fun two()\n"
         "primitive P\n  fun " + with_type(c.use) + "\n";

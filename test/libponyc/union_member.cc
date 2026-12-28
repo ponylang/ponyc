@@ -60,6 +60,16 @@
 #define L2 "@{(y: U32): U32 => y}"
 #define L3 "@{(z: U32): U32 => z}"
 
+// Two bare lambdas that both fit FIT_TYPE. A T1 box and a BX fit each other,
+// but they aren't statically equivalent, so branches with these two lambdas
+// don't combine on their own. A program that uses them starts with FIT_TYPES.
+#define FIT_TYPES \
+  "trait val T1\n" \
+  "type BX is (T1 val | T1 box)\n"
+#define FIT_TYPE "@{(T1 box): U32}"
+#define F1 "@{(x: T1 box): U32 => 0}"
+#define F2 "@{(x: BX): U32 => 0}"
+
 #define MAIN_CALLS_F \
   "actor Main\n" \
   "  new create(env: Env) =>\n" \
@@ -1409,73 +1419,62 @@ TEST_F(UnionMemberTest, BareLambdaTypeBranchesThatWouldNeedConversion)
 }
 
 
-TEST_F(UnionMemberTest, BareLambdaBranchesDontTakeTheTypeAroundACall)
-{
-  // Pointer[None] is the type that the call's result goes to, not the type
-  // that the called value goes to. Each branch fits Pointer[None].
-  const char* src =
-    "primitive P\n"
-    "  fun f(c: Bool) =>\n"
-    "    let g: Pointer[None] = (if c then " L1 " else " LB " end)(5)\n"
-    MAIN;
-
-  TEST_ERRORS_1(src, BARE_LAMBDAS_DIFFER);
-}
-
-
-// Each of these values doesn't go to the Pointer[None] that the enclosing
-// expression's value goes to, so it has no expected type. Each branch fits
-// Pointer[None].
+// Each of these values doesn't go to the FIT_TYPE that the enclosing
+// expression's value goes to. So it has no expected type, although each branch
+// fits FIT_TYPE.
 #define NO_EXPECTED_TYPE_TEST(name, expr) \
   TEST_F(UnionMemberTest, BareLambdaBranchesDontTakeTheTypeAround##name) \
   { \
     const char* src = \
+      FIT_TYPES \
       "primitive P\n" \
-      "  fun f(c: Bool, d: Bool, p: Pointer[None]) =>\n" \
-      "    let g: Pointer[None] = " expr "\n" \
+      "  fun f(c: Bool, d: Bool, p: " FIT_TYPE ", k: T1 val) =>\n" \
+      "    let g: " FIT_TYPE " = " expr "\n" \
       MAIN; \
     TEST_ERRORS_1(src, BARE_LAMBDAS_DIFFER); \
   }
 
+NO_EXPECTED_TYPE_TEST(ACall, "(if c then " F1 " else " F2 " end)(k)")
+
 NO_EXPECTED_TYPE_TEST(ACallOnAnEnclosingExpression,
-  "(if c then (if d then " L1 " else " LB " end) else " L1 " end)(5)")
+  "(if c then (if d then " F1 " else " F2 " end) else " F1 " end)(k)")
 
 TEST_F(UnionMemberTest,
   BareLambdaBranchesDontTakeTheTypeAroundACallOnALoopItBreaksFrom)
 {
-  // The call's result is a Pointer[None], so the call has no error of its
-  // own.
+  // The loop's type is the one of p, so the call has an error of its own.
   const char* src =
+    FIT_TYPES
     "primitive P\n"
-    "  fun f(c: Bool, d: Bool, p: Pointer[None]) =>\n"
-    "    let t = @{(x: U32): Pointer[None] => Pointer[None]}\n"
-    "    let g: Pointer[None] = (while c do break (if d then " L1 " else " LB
-    " end) else t end)(5)\n"
+    "  fun f(c: Bool, d: Bool, p: " FIT_TYPE ", k: T1 val) =>\n"
+    "    let g: " FIT_TYPE " =\n"
+    "      (while c do break (if d then " F1 " else " F2 " end)\n"
+    "        else p end)(k)\n"
     MAIN;
 
-  TEST_ERRORS_1(src, BARE_LAMBDAS_DIFFER);
+  TEST_ERRORS_2(src, BARE_LAMBDAS_DIFFER,
+    "right side must be a subtype of left side");
 }
 
-
 NO_EXPECTED_TYPE_TEST(AMatchItIsTheOperandOf,
-  "match (if c then " L1 " else " LB " end) | let q: Pointer[None] => q "
+  "match (if c then " F1 " else " F2 " end) | let q: " FIT_TYPE " => q "
   "else p end")
 
 NO_EXPECTED_TYPE_TEST(AMatchItIsAPatternOf,
-  "match p | (if c then " L1 " else " LB " end) => p else p end")
+  "match k | (if c then " F1 " else " F2 " end) => p else p end")
 
 NO_EXPECTED_TYPE_TEST(AnIfItIsTheConditionOf,
-  "if (if c then " L1 " else " LB " end) then p else p end")
+  "if (if c then " F1 " else " F2 " end) then p else p end")
 
 NO_EXPECTED_TYPE_TEST(AWhileItIsTheConditionOf,
-  "while (if c then " L1 " else " LB " end) do p else p end")
+  "while (if c then " F1 " else " F2 " end) do p else p end")
 
 NO_EXPECTED_TYPE_TEST(ARepeatItIsTheConditionOf,
-  "repeat p until (if c then " L1 " else " LB " end) end")
+  "repeat p until (if c then " F1 " else " F2 " end) end")
 
 NO_EXPECTED_TYPE_TEST(AMatchItIsAGuardOf,
-  "match p | let q: Pointer[None] if (if c then " L1 " else " LB " end) "
-  "=> q else p end")
+  "match k | let q: T1 val if (if c then " F1 " else " F2 " end) "
+  "=> p else p end")
 
 
 TEST_F(UnionMemberTest, BreakValueThatFailsToCombineIsOneError)
@@ -1564,24 +1563,23 @@ TEST_F(UnionMemberTest, BareLambdaBranchesDifferMessageListsTheTypes)
 }
 
 
-// The context of each of these values expects a Pointer[None]. Each branch fits
-// that type, but the branches don't combine on their own.
-#define FIT_VALUE "(if c then " L1 " else " LB " end)"
+// The context of each of these values expects a FIT_TYPE.
+#define FIT_VALUE "(if c then " F1 " else " F2 " end)"
 
 TEST_F(UnionMemberTest, BareLambdaBranchesThatFitTheExpectedTypeOfEachContext)
 {
   const char* bodies[] = {
-    "var g: Pointer[None] = _g; g = " FIT_VALUE,
+    "var g: " FIT_TYPE " = _g; g = " FIT_VALUE,
     "_g = " FIT_VALUE,
     "take(where h = " FIT_VALUE ")",
-    "let t: (Bool, Pointer[None]) = (c, " FIT_VALUE ")",
-    "let g: Pointer[None] = recover " FIT_VALUE " end",
-    "let g: Pointer[None] = if c then " FIT_VALUE " else _g end",
+    "let t: (Bool, " FIT_TYPE ") = (c, " FIT_VALUE ")",
+    "let g: " FIT_TYPE " = recover " FIT_VALUE " end",
+    "let g: " FIT_TYPE " = if c then " FIT_VALUE " else _g end",
     "result(c)",
     "early(c)",
     "loop(c)",
     "default()",
-    "let k = {(): Pointer[None] => " FIT_VALUE "}",
+    "let k = {(): " FIT_TYPE " => " FIT_VALUE "}",
     NULL
   };
 
@@ -1592,17 +1590,18 @@ TEST_F(UnionMemberTest, BareLambdaBranchesThatFitTheExpectedTypeOfEachContext)
     SCOPED_TRACE(bodies[i]);
     char src[2048];
     snprintf(src, sizeof(src),
+      FIT_TYPES
       "class D\n"
-      "  var _g: Pointer[None] = " L1 "\n"
-      "  fun ref take(h: Pointer[None]) => None\n"
-      "  fun ref result(c: Bool): Pointer[None] => " FIT_VALUE "\n"
-      "  fun ref early(c: Bool): Pointer[None] =>\n"
+      "  var _g: " FIT_TYPE " = " F1 "\n"
+      "  fun ref take(h: " FIT_TYPE ") => None\n"
+      "  fun ref result(c: Bool): " FIT_TYPE " => " FIT_VALUE "\n"
+      "  fun ref early(c: Bool): " FIT_TYPE " =>\n"
       "    if c then return " FIT_VALUE " end\n"
       "    _g\n"
-      "  fun ref loop(c: Bool): Pointer[None] =>\n"
+      "  fun ref loop(c: Bool): " FIT_TYPE " =>\n"
       "    while c do break " FIT_VALUE " else _g end\n"
       "  fun ref default(\n"
-      "    h: Pointer[None] = ifdef linux then " L1 " else " LB " end)\n"
+      "    h: " FIT_TYPE " = ifdef linux then " F1 " else " F2 " end)\n"
       "  =>\n"
       "    None\n"
       "  fun ref f(c: Bool) =>\n"
@@ -1655,16 +1654,66 @@ TEST_F(UnionMemberTest, BareLambdaBranchesWithOneSignatureAssignedToDontCare)
 }
 
 
-TEST_F(UnionMemberTest, BareLambdaBranchesThatFitAnIsoDeclaredType)
+TEST_F(UnionMemberTest, BareLambdaBranchesDontFitPointer)
 {
-  // The value has the ephemeral form of the declared type.
-  const char* src =
-    "primitive P\n"
-    "  fun f(c: Bool) =>\n"
-    "    let p: Pointer[None] iso = if c then " L1 " else " LB " end\n"
-    MAIN_CALLS_F;
+  // A bare lambda is no Pointer[None], whatever the capability is and also if
+  // its method is private.
+  static const struct { const char* type; const char* a; const char* b;
+    const char* error; } cases[] =
+  {
+    {"Pointer[None]", L1, LB, BARE_LAMBDAS_DIFFER},
+    {"Pointer[None] iso", L1, LB, BARE_LAMBDAS_DIFFER},
+    {"Pointer[None] tag", L1, LB, BARE_LAMBDAS_DIFFER},
+    {"Pointer[None]", "@{_m(x: U32): U32 => x}", "@{_m(y: U32): U32 => y}",
+      "bare lambdas with a private method"},
+    {"Pointer[None]", L1, L2, "right side must be a subtype of left side"}
+  };
 
-  TEST_COMPILE(src);
+  for(const auto& c : cases)
+  {
+    std::string value = std::string("if c then ") + c.a + " else " + c.b +
+      " end";
+
+    for(const std::string& src : {
+      "primitive P\n"
+      "  fun f(c: Bool) =>\n"
+      "    let p: " + std::string(c.type) + " = " + value + "\n" MAIN,
+      "use @register[None](cb: " + std::string(c.type) + ")\n"
+      "primitive P\n"
+      "  fun f(c: Bool) =>\n"
+      "    @register(" + value + ")\n" MAIN})
+    {
+      SCOPED_TRACE(src);
+      TearDown();
+      SetUp();
+      bool ffi = src.compare(0, 3, "use") == 0;
+      TEST_ERRORS_1(src.c_str(), (ffi && (c.b == std::string(L2))) ?
+        "argument not a assignable to parameter" : c.error);
+    }
+  }
+}
+
+
+TEST_F(UnionMemberTest, BareLambdaAndPointerBranches)
+{
+  // Many C libraries have a NULL for "no callback", so the error says that a
+  // Pointer isn't one.
+  for(const char* expr : {"if c then " L1 " else Pointer[None] end",
+    "if c then Pointer[U8] else " L1 " end",
+    "ifdef linux then " L1 " else Pointer[None] end",
+    "if c then " L1 " else _p end"})
+  {
+    std::string src = std::string("class P\n"
+      "  let _p: Pointer[None] = Pointer[None]\n"
+      "  fun f(c: Bool) =>\n"
+      "    let g = ") + expr + "\n" MAIN;
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    DO(test_expected_error_with_frame(src.c_str(), "ir",
+      "can't be a member of a union type", "a Pointer isn't a C function "
+      "pointer, and a bare lambda type has no null value"));
+  }
 }
 
 
@@ -1685,25 +1734,10 @@ TEST_F(UnionMemberTest, BareLambdaBranchesWithNoParameters)
 TEST_F(UnionMemberTest, BareLambdaBranchesWithOneSignatureAsFFIArgument)
 {
   const char* src =
-    "use @register[None](cb: Pointer[None] tag)\n"
+    "use @register[None](cb: @{(U32): U32})\n"
     "primitive P\n"
     "  fun f(c: Bool) =>\n"
     "    @register(if c then " L1 " else " L2 " end)\n"
-    MAIN_CALLS_F;
-
-  TEST_COMPILE(src);
-}
-
-
-TEST_F(UnionMemberTest, BareLambdaBranchesThatFitAnFFIParameterType)
-{
-  // The branches have different signatures, and each one fits the declared
-  // type of the FFI parameter.
-  const char* src =
-    "use @register[None](cb: Pointer[None] tag)\n"
-    "primitive P\n"
-    "  fun f(c: Bool) =>\n"
-    "    @register(if c then " L1 " else " LB " end)\n"
     MAIN_CALLS_F;
 
   TEST_COMPILE(src);
@@ -1774,19 +1808,6 @@ TEST_F(UnionMemberTest, IftypeBareLambdaBranchesThatFitDeclaredResultType)
 }
 
 
-TEST_F(UnionMemberTest, BareLambdaBranchesWithDifferentSignaturesAsPointer)
-{
-  // Each branch fits Pointer[None], the declared type.
-  const char* src =
-    "primitive P\n"
-    "  fun f(c: Bool) =>\n"
-    "    let p: Pointer[None] = if c then " L1 " else " LB " end\n"
-    MAIN_CALLS_F;
-
-  TEST_COMPILE(src);
-}
-
-
 TEST_F(UnionMemberTest, IftypeBareLambdaBranchesThatFitDeclaredType)
 {
   // The branches have different signatures. Each one fits the declared type
@@ -1851,19 +1872,6 @@ TEST_F(UnionMemberTest, BareLambdaBranchesWithPrivateMethod)
     MAIN;
 
   TEST_ERRORS_1(src, "bare lambdas with a private method");
-}
-
-
-TEST_F(UnionMemberTest, BareLambdaBranchesWithPrivateMethodAsPointer)
-{
-  const char* src =
-    "primitive P\n"
-    "  fun f(c: Bool) =>\n"
-    "    let p: Pointer[None] = if c then @{_m(x: U32): U32 => x} else "
-    "@{_m(y: U32): U32 => y} end\n"
-    MAIN_CALLS_F;
-
-  TEST_COMPILE(src);
 }
 
 

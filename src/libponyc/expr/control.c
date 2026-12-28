@@ -818,30 +818,15 @@ static bare_branches_t combine_same_signature(pass_opt_t* opt, ast_t* control,
   return result;
 }
 
-typedef enum members_fit_t
+// The type in `types`, a union of types to choose from (see is_one_of_types),
+// that all of the branches `branches` of `control` fit. NULL if they fit none,
+// or if they fit two that aren't equivalent. Sets `*fits` to whether they fit
+// any.
+static ast_t* only_fit(pass_opt_t* opt, ast_t* control, ast_t* branches,
+  ast_t* types, bool* fits)
 {
-  // `control` isn't an argument of a call on a union whose members take types
-  // that can't be combined, or one of those types can't be consumed.
-  MEMBERS_NONE,
-  MEMBERS_FIT,
-  MEMBERS_DONT_FIT
-} members_fit_t;
-
-// Whether each branch of `control`, an iftype, fits each of the types that the
-// members of a union take (`members` from control_declared_target). If not,
-// adds to `errorf` why.
-static members_fit_t iftype_fits_members(pass_opt_t* opt, ast_t* control,
-  errorframe_t* errorf);
-
-// The most specific type in `types`, a union of types to choose from (see
-// is_one_of_types), that all of the branches `branches` of `control` fit. NULL
-// if they fit none, or if they fit several and none of those is a subtype of
-// all the others. Sets `*fits` to whether they fit any.
-static ast_t* most_specific_fit(pass_opt_t* opt, ast_t* control,
-  ast_t* branches, ast_t* types, bool* fits)
-{
-  astlist_t* fitting = NULL;
   ast_t* result = NULL;
+  *fits = false;
 
   for(ast_t* t = ast_child(types); t != NULL; t = ast_sibling(t))
   {
@@ -849,22 +834,14 @@ static ast_t* most_specific_fit(pass_opt_t* opt, ast_t* control,
       !iftype_fits(opt, control, t, CONTROL_FIT_NORMAL, NULL))
       continue;
 
-    fitting = astlist_push(fitting, t);
+    *fits = true;
 
-    if((result == NULL) || is_subtype(t, result, NULL, opt))
+    if(result == NULL)
       result = t;
+    else if(!is_eqtype(result, t, NULL, opt))
+      return NULL;
   }
 
-  *fits = (fitting != NULL);
-
-  for(astlist_t* f = fitting; (f != NULL) && (result != NULL);
-    f = astlist_next(f))
-  {
-    if(!is_subtype(result, astlist_data(f), NULL, opt))
-      result = NULL;
-  }
-
-  astlist_free(fitting);
   return result;
 }
 
@@ -893,11 +870,10 @@ static bool combine_as_expected_type(pass_opt_t* opt, ast_t* control,
     if(is_one_of_types(expected))
     {
       bool fits;
-      chosen = most_specific_fit(opt, control, branches, expected, &fits);
+      chosen = only_fit(opt, control, branches, expected, &fits);
       *why_not = fits ?
         "the branches all fit more than one of the types in %s, the types "
-        "that the expression's value can go to, and none of these is more "
-        "specific than the others" :
+        "that the expression's value can go to, and these aren't equivalent" :
         "the branches don't all fit the same type in %s, the types that the "
         "expression's value can go to";
     }
@@ -906,8 +882,8 @@ static bool combine_as_expected_type(pass_opt_t* opt, ast_t* control,
     {
       // There's no type to combine the branches as.
     } else if(is_subtype(branches, chosen, NULL, opt)) {
-      // A bare value fits each capability of the expected type, so the value
-      // takes the ephemeral form, as the value of one bare lambda does.
+      // The value takes the ephemeral form, as the value of one bare lambda
+      // does.
       ast_t* type = consume_type(chosen, TK_NONE, true, NULL, opt);
 
       if((type == NULL) || (type == chosen))
@@ -956,16 +932,6 @@ bool control_combine_bare_branches(pass_opt_t* opt, ast_t* control)
   const char* expected = NULL;
   const char* why_not = NULL;
 
-  // An iftype whose branches fit each of the types that a union's members take
-  // needs no combined type. control_value_type_ok accepts its type as it is.
-  if(!ok && (result != BARE_BRANCHES_ERROR) &&
-    (ast_id(control) == TK_IFTYPE_SET) &&
-    (iftype_fits_members(opt, control, NULL) == MEMBERS_FIT))
-  {
-    ast_free_unattached(branches);
-    return true;
-  }
-
   if((result == BARE_BRANCHES_DIFFER) || (result == BARE_BRANCHES_PRIVATE))
   {
     ok = combine_as_expected_type(opt, control, branches, &expected,
@@ -1002,7 +968,8 @@ bool control_combine_bare_branches(pass_opt_t* opt, ast_t* control)
 
 // Reports that `type`, the type that `control` forms from its branches, has a
 // member of the kind `kind`, which isn't allowed. Adds `why` to the error
-// unless it is NULL.
+// unless it is NULL. If there's no `why`, a union of a bare type and a Pointer
+// gets POINTER_NOT_BARE_NOTE.
 static void report_forbidden_member(pass_opt_t* opt, ast_t* control,
   ast_t* type, union_member_t kind, errorframe_t* why)
 {
@@ -1012,8 +979,25 @@ static void report_forbidden_member(pass_opt_t* opt, ast_t* control,
     "member of %s", ast_print_type(type, opt->strtab),
     union_member_desc(kind), typeexpr_desc(type));
 
-  if(why != NULL)
+  bool bare = false;
+  bool pointer = false;
+
+  for(ast_t* m = ast_child(type); m != NULL; m = ast_sibling(m))
+  {
+    ast_t* seen = m;
+
+    while(ast_id(seen) == TK_ARROW)
+      seen = ast_childidx(seen, 1);
+
+    bare = bare || is_bare(m, opt);
+    pointer = pointer || is_pointer(seen);
+  }
+
+  // A `why` already says why a bare lambda and a Pointer don't fit each other.
+  if((why != NULL) && (*why != NULL))
     errorframe_append(&frame, why);
+  else if(bare && pointer)
+    ast_error_frame(&frame, control, POINTER_NOT_BARE_NOTE);
 
   errorframe_report(&frame, opt->check.errors);
 }
@@ -2007,6 +1991,18 @@ static control_fit_t fit_for_member(pass_opt_t* opt, ast_t* call)
     CONTROL_FIT_MEMBER;
 }
 
+typedef enum members_fit_t
+{
+  // `control` isn't an argument of a call on a union whose members take types
+  // that can't be combined, or one of those types can't be consumed.
+  MEMBERS_NONE,
+  MEMBERS_FIT,
+  MEMBERS_DONT_FIT
+} members_fit_t;
+
+// Whether each branch of `control`, an iftype, fits each of the types that the
+// members of a union take (`members` from control_declared_target). If not,
+// adds to `errorf` why.
 static members_fit_t iftype_fits_members(pass_opt_t* opt, ast_t* control,
   errorframe_t* errorf)
 {
@@ -3471,30 +3467,6 @@ static bool visit_loop_breaks(pass_opt_t* opt, ast_t* loop, ast_t* ast,
   }
 }
 
-static bool is_pointer_type(ast_t* type)
-{
-  switch(ast_id(type))
-  {
-    case TK_ARROW:
-      return is_pointer_type(ast_childidx(type, 1));
-
-    case TK_TYPEALIASREF:
-    {
-      ast_t* unfolded = typealias_unfold(type);
-
-      if(unfolded == NULL)
-        return false;
-
-      bool r = is_pointer_type(unfolded);
-      ast_free_unattached(unfolded);
-      return r;
-    }
-
-    default:
-      return is_pointer(type);
-  }
-}
-
 bool control_visit_ffi_arg_bare_lambdas(pass_opt_t* opt, ast_t* arg,
   iftype_branches_fn_t pick_branches, ffi_bare_lambda_fn_t on_lambda,
   void* ctx)
@@ -3514,9 +3486,7 @@ bool control_visit_ffi_arg_bare_lambdas(pass_opt_t* opt, ast_t* arg,
     ast_checkflag(inner, AST_FLAG_JUMPS_AWAY))
     return true;
 
-  const char* name = bare_lambda_method(type, opt);
-
-  if((name == NULL) && !is_pointer_type(type))
+  if(!is_bare(type, opt))
     return true;
 
   switch(ast_id(inner))
@@ -3597,6 +3567,9 @@ bool control_visit_ffi_arg_bare_lambdas(pass_opt_t* opt, ast_t* arg,
     }
 
     default:
-      return (name != NULL) ? on_lambda(arg, type, name, ctx) : true;
+    {
+      const char* name = bare_lambda_method(type, opt);
+      return (name == NULL) || on_lambda(arg, type, name, ctx);
+    }
   }
 }

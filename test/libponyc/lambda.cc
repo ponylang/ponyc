@@ -1304,7 +1304,7 @@ TEST_F(LambdaTest, BareBranchesInATupleFromUnionOfTuples)
     // Both types fit, and they are equivalent.
     "((U8, @{(B box): U8}) | (None, @{(BX): U8}))",
     "((None, @{(BX): U8}) | (U8, @{(B box): U8}))",
-    // Both types fit, and the bare lambda type is the more specific one.
+    // Only the bare lambda type fits.
     "((U8, @{(B box): U8}) | (None, Pointer[None]))",
     "((None, Pointer[None]) | (U8, @{(B box): U8}))"})
   {
@@ -1317,23 +1317,6 @@ TEST_F(LambdaTest, BareBranchesInATupleFromUnionOfTuples)
       "    let t: " + std::string(type) + " =\n"
       "      (n, if c then @{(x: B box): U8 => 0} else\n"
       "        @{(x: BX): U8 => 0} end)\n";
-    SCOPED_TRACE(src);
-    TearDown();
-    SetUp();
-    DO(test_compile(src.c_str(), "expr"));
-  }
-
-  // The branches are different bare lambdas.
-  for(const char* type : {
-    "((U8, Pointer[None]) | (None, @{(U8): U8}))",
-    "((None, @{(U8): U8}) | (U8, Pointer[None]))"})
-  {
-    std::string src =
-      "primitive P\n"
-      "  fun f(c: Bool, n: U8) =>\n"
-      "    let t: " + std::string(type) + " =\n"
-      "      (n, if c then @{(x: U8): U8 => 0} else\n"
-      "        @{(x: Bool): U8 => 0} end)\n";
     SCOPED_TRACE(src);
     TearDown();
     SetUp();
@@ -1359,45 +1342,56 @@ TEST_F(LambdaTest, BareBranchesInATupleFromUnionOfTuples)
 }
 
 
-// The branches are different bare lambdas. They fit none of the types, or
-// several of which none is the most specific.
-TEST_F(LambdaTest, BareBranchesThatFitNoneOrSeveralOfTheTypesInTheTuples)
+// The branches are different bare lambdas that fit none of the types.
+TEST_F(LambdaTest, BareBranchesThatFitNoneOfTheTypesInTheTuples)
 {
-  static const struct { const char* a; const char* b; bool fit; } cases[] =
+  for(const char* type : {"((U8, @{(U8): U8}) | (None, @{(U16): U8}))",
+    "((None, @{(U16): U8}) | (U8, @{(U8): U8}))"})
   {
-    {"(U8, @{(U8): U8})", "(None, @{(U16): U8})", false},
-    {"(U8, Pointer[None] val)", "(None, Pointer[None] ref)", true}
-  };
-
-  for(const auto& c : cases)
-  {
-    for(int order = 0; order < 2; order++)
-    {
-      std::string src =
-        "primitive P\n"
-        "  fun f(c: Bool, n: U8) =>\n"
-        "    let t: (" + std::string(order ? c.b : c.a) + " | " +
-        (order ? c.a : c.b) + ") =\n"
-        "      (n, if c then @{(x: U32): U8 => 0} else\n"
-        "        @{(x: Bool): U8 => 0} end)\n";
-      SCOPED_TRACE(src);
-      TearDown();
-      SetUp();
-      TEST_ERRORS_1(src.c_str(),
-        "the branches of this expression have different bare lambda types");
-
-      DO(check_frame_contains(0,
-        c.fit ? "all fit more than one of the types" :
-          "don't all fit the same type"));
-    }
+    std::string src =
+      "primitive P\n"
+      "  fun f(c: Bool, n: U8) =>\n"
+      "    let t: " + std::string(type) + " =\n"
+      "      (n, if c then @{(x: U32): U8 => 0} else\n"
+      "        @{(x: Bool): U8 => 0} end)\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_ERRORS_1(src.c_str(),
+      "the branches of this expression have different bare lambda types");
+    DO(check_frame_contains(0, "don't all fit the same type"));
   }
 }
 
 
-// The bare type is more specific than the two pointer types, which don't fit
-// each other. A B box and a BX fit each other, but they aren't statically
-// equivalent, so the branches don't combine on their own.
-TEST_F(LambdaTest, BareBranchesFitTheMostSpecificOfThreeTypes)
+TEST_F(LambdaTest, BareBranchesThatFitSeveralOfTheTypesInTheTuples)
+{
+  // A is U8 in both branches, so each branch fits both types. Where the value
+  // goes, A can be a U16, and neither type is a subtype of the other.
+  for(const char* type : {"((U8, @{(U8): None}) | (None, @{(A): None}))",
+    "((None, @{(A): None}) | (U8, @{(U8): None}))"})
+  {
+    std::string src =
+      "primitive P\n"
+      "  fun f[A: (U8 | U16), B: (U8 | U16)](n: U8) ? =>\n"
+      "    let t: " + std::string(type) + " =\n"
+      "      (n, iftype (A, B) <: (U8, U8) then @{(x: A): None => None}\n"
+      "        elseif A <: U8 then @{(x: U8): None => None}\n"
+      "        else error end)\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_ERRORS_1(src.c_str(),
+      "the branches of this expression have different bare lambda types");
+    DO(check_frame_contains(0, "all fit more than one of the types"));
+  }
+}
+
+
+// The branches fit the bare type, and not the two pointer types. A B box and a
+// BX fit each other, but they aren't statically equivalent, so the branches
+// don't combine on their own.
+TEST_F(LambdaTest, BareBranchesFitOneOfThreeTypes)
 {
   std::vector<std::string> tuples = {
     "(Bool, Pointer[None] ref)",

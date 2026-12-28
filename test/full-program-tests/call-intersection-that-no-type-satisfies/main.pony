@@ -1,5 +1,5 @@
 use @pony_exitcode[None](code: I32)
-use @strnlen[USize](p: Pointer[None], n: USize)
+use @printf[I32](fmt: Pointer[U8] tag, ...)
 
 interface A1
   fun val m(x: U8): U8
@@ -208,7 +208,8 @@ interface B14
 
 primitive P14
   fun get(): (A14 ref & B14 ref) ? => error
-  fun apply(x: (A14 ref & B14 ref)): USize => @strnlen(addressof x.m, 0)
+  fun apply(x: (A14 ref & B14 ref)): I32 =>
+    @printf("%p\n".cstring(), addressof x.m)
 
 struct S16
   new create() => None

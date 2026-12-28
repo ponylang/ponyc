@@ -1,6 +1,6 @@
 use "lib:bare-function-additional"
 
-use @baretest_callback[None](cb: Pointer[None], size: USize)
+use @baretest_callback[None](cb: @{(USize)}, size: USize)
 use @pony_exitcode[None](code: I32)
 
 actor Main

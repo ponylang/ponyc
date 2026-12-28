@@ -1,10 +1,10 @@
 use "lib:addressof-generic-method-additional"
 
-use @addressof_generic_call_method[I32](self: Any tag, fn: Pointer[None],
-  value: I32)
-use @addressof_generic_call_float_method[F64](self: Any tag,
-  fn: Pointer[None], value: F64)
-use @addressof_generic_call_bare[I32](fn: Pointer[None], value: I32)
+// The function pointers for the first two have different types, so those two
+// are variadic in C.
+use @addressof_generic_call_method[I32](self: Any tag, value: I32, ...)
+use @addressof_generic_call_float_method[F64](self: Any tag, value: F64, ...)
+use @addressof_generic_call_bare[I32](fn: @{(I32): I32}, value: I32)
 
 // The `add` and `add_float` methods below add this number to their result, so a
 // pointer to the wrong instantiation returns the wrong sum.
@@ -38,19 +38,19 @@ primitive Bare
 
 primitive MethodTypeParam
   fun concrete[A: Any val](r: Tens): I32 =>
-    @addressof_generic_call_method(r, addressof r.add[A], 100)
+    @addressof_generic_call_method(r, 100, addressof r.add[A])
 
   fun concrete_float[A: Any val](r: Tens): F64 =>
-    @addressof_generic_call_float_method(r, addressof r.add_float[A], 100)
+    @addressof_generic_call_float_method(r, 100, addressof r.add_float[A])
 
   fun nested[A: Any val](r: Tens): I32 =>
-    @addressof_generic_call_method(r, addressof r.add[Array[A] val], 100)
+    @addressof_generic_call_method(r, 100, addressof r.add[Array[A] val])
 
   fun dispatched[A: Any val](r: Adder): I32 =>
-    @addressof_generic_call_method(r, addressof r.add[A], 100)
+    @addressof_generic_call_method(r, 100, addressof r.add[A])
 
   fun dispatched_float[A: Any val](r: Adder): F64 =>
-    @addressof_generic_call_float_method(r, addressof r.add_float[A], 100)
+    @addressof_generic_call_float_method(r, 100, addressof r.add_float[A])
 
   fun bare_value[A: Any val](r: Bare): I32 =>
     @addressof_generic_call_bare(addressof r.add[A], 100)
@@ -60,13 +60,13 @@ primitive MethodTypeParam
 
 class ClassTypeParam[A: Any val]
   fun concrete(r: Tens): I32 =>
-    @addressof_generic_call_method(r, addressof r.add[A], 100)
+    @addressof_generic_call_method(r, 100, addressof r.add[A])
 
 class DefaultTypeArg[A: Any val]
   fun add[B: Any val = A](value: I32): I32 => value + 40 + Offset[B]()
 
   fun omitted(): I32 =>
-    @addressof_generic_call_method(this, addressof this.add, 100)
+    @addressof_generic_call_method(this, 100, addressof this.add)
 
 trait val Base
   new val create()
@@ -90,8 +90,7 @@ class val Views
 
 class ThisViewTypeArg
   fun box viewed(r: Views): I32 =>
-    @addressof_generic_call_method(r, addressof r.add[this->Array[U8] ref],
-      100)
+    @addressof_generic_call_method(r, 100, addressof r.add[this->Array[U8] ref])
 
 actor Main
   let _env: Env

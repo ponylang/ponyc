@@ -518,8 +518,6 @@ typedef struct program_t
   typeparam_canon_map_t typeparam_canon;
   uint64_t cap_canon_gen;
   size_t cap_canon_suppress_depth;
-  ast_t* builtin_none;
-  bool builtin_none_checked;
   ast_ptr_map_t effective_decls;
 
   // The origins of the anonymous definitions, and the counts that give
@@ -605,8 +603,6 @@ program_t* program_create()
   typeparam_canon_map_init(&p->typeparam_canon, 64);
   p->cap_canon_gen = 0;
   p->cap_canon_suppress_depth = 0;
-  p->builtin_none = NULL;
-  p->builtin_none_checked = false;
   ast_ptr_map_init(&p->effective_decls, 64);
   anon_map_init(&p->anon_keys, 16);
   anon_counts_init(&p->anon_counts, 16);
@@ -2472,48 +2468,6 @@ uint64_t program_cap_canon_gen(ast_t* anchor)
 
   program_t* p = (program_t*)ast_data(program);
   return p->cap_canon_gen;
-}
-
-
-ast_t* program_builtin_none(ast_t* anchor)
-{
-  ast_t* program = typeparam_program(anchor);
-
-  if(program == NULL)
-    return NULL;
-
-  program_t* p = (program_t*)ast_data(program);
-
-  if(p->builtin_none_checked)
-    return p->builtin_none;
-
-  for(ast_t* mod = ast_child(program); mod != NULL; mod = ast_sibling(mod))
-  {
-    if((ast_id(mod) != TK_MODULE) || (module_load_index(mod) != 0))
-      continue;
-
-    p->builtin_none_checked = true;
-
-    for(ast_t* file = ast_child(mod); file != NULL; file = ast_sibling(file))
-    {
-      if(ast_id(file) != TK_FILE)
-        continue;
-
-      for(ast_t* ent = ast_child(file); ent != NULL; ent = ast_sibling(ent))
-      {
-        if((ast_id(ent) == TK_PRIMITIVE) &&
-          (strcmp(ast_name(ast_child(ent)), "None") == 0))
-        {
-          p->builtin_none = ent;
-          return ent;
-        }
-      }
-    }
-
-    break;
-  }
-
-  return NULL;
 }
 
 

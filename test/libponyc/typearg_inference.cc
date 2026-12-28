@@ -6075,9 +6075,9 @@ TEST_F(TypeArgInferenceTest, RepeatThatWaitsKeepsExpectedType)
       "end)",
     "fn(U8(1), repeat match c | true => break g else g end "
       "until if c then break {(x) => x + 1} else true end end)",
-    // The branches have different bare lambda types, so they only combine with
-    // the parameter's type as the expected type.
-    "ptr(None, repeat match c | true => break p | false => break r end "
+    // The branches have different bare lambda types that fit each other. They
+    // only combine with the parameter's type as the expected type.
+    "fit(None, repeat match c | true => break p | false => break r end "
       "until if c then break [U8(3)] else true end end)",
     // The typed array literals are only a val because of the parameter.
     "val_arr(U8(1), if c then "
@@ -6099,7 +6099,8 @@ TEST_F(TypeArgInferenceTest, RepeatThatWaitsKeepsExpectedType)
     TearDown();
     SetUp();
 
-    std::string src = std::string("trait val T1\n"
+    std::string src = std::string("type BX is (T2 val | T2 box)\n"
+      "trait val T1\n"
       "trait val T2 is T1\n"
       "class ArrBox[A: Any val]\n"
       "  new create(x: A, y: Array[A]) => None\n"
@@ -6107,13 +6108,13 @@ TEST_F(TypeArgInferenceTest, RepeatThatWaitsKeepsExpectedType)
       "  fun arr[A: Any val](x: A, y: Array[A]) => None\n"
       "  fun val_arr[A: Any val](x: A, y: Array[A] val) => None\n"
       "  fun fn[A: Any val](x: A, y: {(A): A}) => None\n"
-      "  fun ptr[A: Any val](x: A, y: Pointer[A]) => None\n"
+      "  fun fit[A: Any val](x: A, y: @{(A, T2 box): U32}) => None\n"
       "  fun def[A: Any val = U8](x: Array[A] val) => None\n"
       "  fun three[A: Any val, B: Any val](x: A, y: Array[A] val, z: B) =>\n"
       "    None\n"
       "  fun opt[A: Any val](x: A, y: (Array[A] val | None)) => None\n"
       "  fun f(c: Bool, a: Array[U8], v: Array[U8] val, g: {(U8): U8},\n"
-      "    p: @{(T2): U32}, r: @{(Bool): U32})\n"
+      "    p: @{(None, T2 box): U32}, r: @{(None, BX): U32})\n"
       "  =>\n"
       "    ") + body;
 
@@ -6398,7 +6399,7 @@ TEST_F(TypeArgInferenceTest, LiteralInAConditionDoesNotChangeTheCall)
 
     // With a written type argument, the branches get the parameter's type.
     {"bare[T2](t, if % then p else q end)", NULL},
-    {"ptr[None](None, if % then p else r end)", NULL},
+    {"fit[None](None, if % then r else s end)", NULL},
 
     // The `if` gives A an exact type, so it isn't the type of `t`.
     {"let z: Array[T1] = eat(if % then e else e end, t)", NULL},
@@ -6412,8 +6413,8 @@ TEST_F(TypeArgInferenceTest, LiteralInAConditionDoesNotChangeTheCall)
 
     // The branches only fit with the parameter's type, but they aren't untyped
     // literals, so the argument isn't put off.
-    {"ptr(None, if % then p else r end)", branches},
-    {"ptr(None, repeat if c then p else r end until % end)", branches},
+    {"fit(None, if % then r else s end)", branches},
+    {"fit(None, repeat if c then r else s end until % end)", branches},
     {"arr(U8(1), if % then [as U8: 3] else v end)", not_assignable}
   };
 
@@ -6431,7 +6432,8 @@ TEST_F(TypeArgInferenceTest, LiteralInAConditionDoesNotChangeTheCall)
       TearDown();
       SetUp();
 
-      std::string src = "trait val T1\n"
+      std::string src = "type BX is (T2 val | T2 box)\n"
+        "trait val T1\n"
         "trait val T2 is T1\n"
         "interface val Eat[A: Any val]\n"
         "  fun eat(x: A)\n"
@@ -6443,12 +6445,12 @@ TEST_F(TypeArgInferenceTest, LiteralInAConditionDoesNotChangeTheCall)
         "  fun arr[A: Any val](x: A, y: Array[A] val) => None\n"
         "  fun fn[A: Any val](x: A, y: {(A): A} val) => None\n"
         "  fun bare[A: Any val](x: A, y: @{(A): U32}) => None\n"
-        "  fun ptr[A: Any val](x: A, y: Pointer[A]) => None\n"
+        "  fun fit[A: Any val](x: A, y: @{(A, T2 box): U32}) => None\n"
         "  fun eat[A: Any val](g: Eat[A], x: A): Array[A] => [x]\n"
         "  fun tae[A: Any val](x: A, g: Eat[A]): Array[A] => [x]\n"
         "  fun f(c: Bool, t: T2, p: @{(T2): U32}, q: @{((T1 & T2)): U32},\n"
-        "    r: @{(Bool): U32}, v: Array[U8] val, g: {(U8): U8} val,\n"
-        "    e: Eat[T1])\n"
+        "    r: @{(None, T2 box): U32}, s: @{(None, BX): U32},\n"
+        "    v: Array[U8] val, g: {(U8): U8} val, e: Eat[T1])\n"
         "  =>\n"
         "    " + body;
 

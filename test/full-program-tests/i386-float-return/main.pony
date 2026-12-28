@@ -1,7 +1,8 @@
 use @i386_float_bits32[U32]()
 use @i386_float_bits64[U64]()
-use @i386_call_f32[Bool](receiver: _Float32Callback, fn: Pointer[None])
-use @i386_call_f64[Bool](receiver: _ToF64, fn: Pointer[None],
+use @i386_call_f32[Bool](receiver: _Float32Callback,
+  fn: @{(_Float32Callback): F32})
+use @i386_call_f64[Bool](receiver: _ToF64, fn: @{(_ToF64): F64},
   expected: F64)
 use @i386_call_bare[Bool](fn: @{(): F32})
 
