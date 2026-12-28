@@ -299,6 +299,18 @@ primitive AL09Run
       return false
     end
 
+    let s3 = AL09StructCases.recovered(true, s_existing, 72)
+    let s4 = AL09StructCases.recovered(false, s_existing, 72)
+    if (s3.n != 72) or (s4.n != 70) or
+      (AL09StructCases.recovered_local(true, s_existing, 73) != 73) or
+      (AL09StructCases.recovered_local(false, s_existing, 73) != 70) or
+      (AL09StructCases.recovered_local(true, s_existing, 0) != 70) or
+      (AL09StructCases.recovered_break(true, s_existing, 74) != 74) or
+      (AL09StructCases.recovered_break(false, s_existing, 74) != 70)
+    then
+      return false
+    end
+
     let arr1 = [as AL09ArrayVal val: AL09ArrayVal(51); AL09ArrayVal(52)]
     let arr2: Array[AL09ArrayVal val] = [AL09ArrayVal(53)]
     try
@@ -406,6 +418,34 @@ struct AL09StructVal
 primitive AL09StructCases
   fun pick(flag: Bool, existing: AL09StructVal val, n: U8): AL09StructVal val =>
     if flag then AL09StructVal(n) else existing end
+
+  fun recovered(flag: Bool, existing: AL09StructVal val, n: U8)
+    : AL09StructVal val
+  =>
+    recover val if flag then AL09StructVal(n) else existing end end
+
+  fun recovered_local(flag: Bool, existing: AL09StructVal val, n: U8): U8 =>
+    let s =
+      recover
+        let made: AL09StructVal ref = AL09StructVal(n)
+        match n
+        | 0 => existing
+        else
+          if flag then made else existing end
+        end
+      end
+    s.n
+
+  fun recovered_break(flag: Bool, existing: AL09StructVal val, n: U8): U8 =>
+    let s =
+      recover
+        while true do
+          break if flag then AL09StructVal(n) else existing end
+        else
+          existing
+        end
+      end
+    s.n
 
 class AL09ArrayVal
   let n: U8

@@ -72,6 +72,15 @@ bool type_mentions_typeparams(ast_t* type, ast_t* typeparams);
 // one of its members, or NULL).
 ast_t* antecedent_prune(ast_t* type, ast_t* typeparams);
 
+// The next node up from `ast` that has the value of `ast` as its own value, or
+// as an element of a tuple. For the value of a break, it's the loop. NULL if
+// there is no such node, such as for a condition, for a call argument or for
+// the right side of an assignment. Two results are different: for an element of
+// an array literal, it's the sequence that holds the elements, and for the
+// `TK_DOT` of a call, it's the call. When `through_array` is true, also walks
+// through `TK_ARRAY` and `.values()` on an array literal.
+ast_t* antecedent_parent(ast_t* ast, bool through_array);
+
 // True when an expression in the argument takes its type from the parameter
 // type, lacks explicit types, and can fail if visited before the parameter type
 // is reified. Unlike is_antecedent_dependent (which marks any dependent

@@ -81,22 +81,26 @@ bool control_type_members_ok(pass_opt_t* opt, ast_t* control, ast_t* type,
 
 /**
  * Whether the control-flow expression `control` has a valid type for its value.
- * Returns true if its own type is valid (control_type_members_ok). An iftype
- * whose own type isn't valid, such as one with branches of different struct
- * types, can still go directly to a declared type, such as the type of a local
- * or a fixed parameter of a declared FFI call. A non-iftype control expression
- * whose union contains a struct member and no ordinary (non-struct, non-bare)
- * members can likewise go to a declared type (outside FFI calls and partial
- * applications) when automatic constructor recovery on its branches eliminates
- * the forbidden union and the resulting type fits that declared type. If
- * `control` is an iftype whose type is still TK_LITERAL and that goes directly
- * to a declared type or a call parameter, leaves its type unchanged and returns
- * true so literal coercion rechecks `control` once its literal branches have
- * types. Otherwise, if each branch fits the declared target type (and for a
- * non-iftype control expression, constructor recovery eliminates the forbidden
- * union), sets the type of `control` to that target type and returns true. In
- * every other case, reports an error and returns false, and the caller must
- * replace the type of `control`.
+ * Returns true if its own type is valid (control_type_members_ok). If its type
+ * is a union with a struct member, and the value is the result of a `recover`
+ * that lifts the members to a valid type, sets the type of `control` to that
+ * valid type and returns true. The value can also be an element of a tuple that
+ * is the result, but then only a `recover` to val, box or tag does this. An
+ * iftype whose own type isn't valid, such as one with branches of different
+ * struct types, can still go directly to a declared type, such as the type of a
+ * local or a fixed parameter of a declared FFI call. A non-iftype control
+ * expression whose union contains a struct member and no ordinary (non-struct,
+ * non-bare) members can likewise go to a declared type (outside FFI calls and
+ * partial applications) when automatic constructor recovery on its branches
+ * eliminates the forbidden union and the resulting type fits that declared
+ * type. If `control` is an iftype whose type is still TK_LITERAL and that goes
+ * directly to a declared type or a call parameter, leaves its type unchanged
+ * and returns true so literal coercion rechecks `control` once its literal
+ * branches have types. Otherwise, if each branch fits the declared target type
+ * (and for a non-iftype control expression, constructor recovery eliminates the
+ * forbidden union), sets the type of `control` to that target type and returns
+ * true. In every other case, reports an error and returns false, and the caller
+ * must replace the type of `control`.
  */
 bool control_value_type_ok(pass_opt_t* opt, ast_t* control);
 

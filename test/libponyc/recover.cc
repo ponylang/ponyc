@@ -1,6 +1,8 @@
 #include <gtest/gtest.h>
 #include <platform.h>
 
+#include <cstring>
+
 #include "util.h"
 
 
@@ -4395,4 +4397,383 @@ TEST_F(RecoverTest, CantAutoRecover_TryThenAliasesControlFlowBranches)
     "    let x: Foo iso = Box.f(true)";
 
   TEST_COMPILE_IR(src4);
+}
+
+TEST_F(RecoverTest, CanRecover_StructBranches)
+{
+  const char* src =
+    "struct S\n"
+    "  new create() => None\n"
+    "struct Holder\n"
+    "  let s: S\n"
+    "  new create(s': S) => s = s'\n"
+    "type SVal is S val\n"
+    "class Disposable\n"
+    "  new ref create() => None\n"
+    "  fun dispose() => None\n"
+    "class Taker\n"
+    "  new iso create() => None\n"
+    "  fun ref take_val(s: S val) => None\n"
+    "  fun ref take_box(s: S box) => None\n"
+    "class Init\n"
+    "  let _s: S val\n"
+    "  let _n: U8\n"
+    "  new create(c: Bool, p: S val) =>\n"
+    "    _s = Caps.id(recover if c then S else p end end)\n"
+    "    _n = 1\n"
+    "primitive Caps\n"
+    "  fun id(s: S val): S val => s\n"
+    "  fun to_val(c: Bool, p: S val): S val =>\n"
+    "    recover val if c then S else p end end\n"
+    "  fun to_val_wider(c: Bool, p: S val): S box =>\n"
+    "    recover val if c then S else p end end\n"
+    "  fun to_box(c: Bool, p: S val): S box =>\n"
+    "    recover box if c then S else p end end\n"
+    "  fun to_tag(c: Bool, p: S val): S tag =>\n"
+    "    recover tag if c then S else p end end\n"
+    "  fun trn_s(): S trn => recover S end\n"
+    "  fun to_iso(c: Bool): S iso^ =>\n"
+    "    recover iso\n"
+    "      let s: S ref = S\n"
+    "      if c then s else trn_s() end\n"
+    "    end\n"
+    "  fun to_trn(c: Bool): S trn^ =>\n"
+    "    recover trn if c then S else trn_s() end end\n"
+    "  fun iso_from_while(c: Bool, d: Bool): S iso^ =>\n"
+    "    recover iso\n"
+    "      let s: S ref = S\n"
+    "      while d do S else if c then s else trn_s() end end\n"
+    "    end\n"
+    "  fun iso_from_try(c: Bool, d: Bool): S iso^ =>\n"
+    "    recover iso\n"
+    "      let s: S ref = S\n"
+    "      try\n"
+    "        if d then error end\n"
+    "        if c then s else trn_s() end\n"
+    "      else\n"
+    "        s\n"
+    "      end\n"
+    "    end\n"
+    "  fun iso_from_break(c: Bool): S iso^ =>\n"
+    "    recover iso\n"
+    "      let s: S ref = S\n"
+    "      while true do break if c then s else trn_s() end else s end\n"
+    "    end\n"
+    "  fun three_members(c: Bool, d: Bool, p: S val): S val =>\n"
+    "    recover val match c | true => S | d => trn_s() else p end end\n"
+    "  fun tuple_outside(c: Bool, p: S val): (S val, U8) =>\n"
+    "    (recover if c then S else p end end, U8(1))\n"
+    "  fun by_default(c: Bool, p: S val): S val =>\n"
+    "    recover if c then S else p end end\n"
+    "  fun no_declared_type(c: Bool, p: S val): S val =>\n"
+    "    let x = recover val if c then S else p end end\n"
+    "    let y = recover if c then S else p end end\n"
+    "    if c then x else y end\n"
+    "  fun discarded(c: Bool, p: S val) =>\n"
+    "    recover val if c then S else p end end\n"
+    "    None\n"
+    "  fun local(c: Bool, p: S val): S val =>\n"
+    "    recover val\n"
+    "      let s: S ref = S\n"
+    "      if c then s else p end\n"
+    "    end\n"
+    "  fun non_sendable_arg(c: Bool, p: Holder val): Holder val =>\n"
+    "    recover val\n"
+    "      let s: S ref = S\n"
+    "      if c then Holder(s) else p end\n"
+    "    end\n"
+    "  fun pointer(c: Bool, p: Pointer[U8] val): Pointer[U8] val =>\n"
+    "    recover val if c then Pointer[U8] else p end end\n"
+    "  fun alias_member(c: Bool, p: SVal): SVal =>\n"
+    "    recover val if c then S else p end end\n"
+    "  fun iso_receiver(t: Taker iso, c: Bool, p: S val) =>\n"
+    "    t.take_val(recover val if c then S else p end end)\n"
+    "    t.take_box(recover val if c then S else p end end)\n"
+    "  fun nested_recover(c: Bool, p: S val): S val =>\n"
+    "    recover val recover if c then S else p end end end\n"
+    "  fun tuple(c: Bool, p: S val): (S val, U8, S val) =>\n"
+    "    recover val\n"
+    "      let s: S ref = S\n"
+    "      (if c then s else p end, U8(1), s)\n"
+    "    end\n"
+    "  fun tuple_box(c: Bool, p: S val): (S box, U8 box) =>\n"
+    "    recover box (if c then S else p end, U8(1)) end\n"
+    "  fun tuple_tag(c: Bool, p: S val): (S tag, U8 tag) =>\n"
+    "    recover tag (if c then S else p end, U8(1)) end\n"
+    "primitive Control[A]\n"
+    "  fun nested(c: Bool, d: Bool, p: S val): S val =>\n"
+    "    recover if c then if d then S else p end else p end end\n"
+    "  fun nested_no_inner_union(c: Bool, d: Bool, p: S val): S val =>\n"
+    "    recover if c then if d then S else S end else p end end\n"
+    "  fun from_match(c: Bool, p: S val): S val =>\n"
+    "    recover match c | true => S else p end end\n"
+    "  fun in_match(c: Bool, d: Bool, p: S val): S val =>\n"
+    "    recover\n"
+    "      match c | true => if d then S else p end else p end\n"
+    "    end\n"
+    "  fun from_try(c: Bool, p: S val): S val =>\n"
+    "    recover try if c then error end; S else p end end\n"
+    "  fun from_try_then(c: Bool, p: S val): S val =>\n"
+    "    recover try if c then error end; S else p then None end end\n"
+    "  fun before_then(c: Bool, p: S val): S val =>\n"
+    "    recover\n"
+    "      let s: S ref = S\n"
+    "      try if c then s else p end then None end\n"
+    "    end\n"
+    "  fun from_while(c: Bool, p: S val): S val =>\n"
+    "    recover while c do S else p end end\n"
+    "  fun in_while(c: Bool, p: S val): S val =>\n"
+    "    recover while c do if c then S else p end else p end end\n"
+    "  fun from_break(c: Bool, p: S val): S val =>\n"
+    "    recover while true do break if c then S else p end else p end end\n"
+    "  fun from_repeat(c: Bool, p: S val): S val =>\n"
+    "    recover repeat if c then break p end; S until true end end\n"
+    "  fun from_with(c: Bool, p: S val): S val =>\n"
+    "    recover with d = Disposable do if c then S else p end end end\n"
+    "  fun from_ifdef(p: S val): S val =>\n"
+    "    recover ifdef debug then S else p end end\n"
+    "  fun from_iftype(p: S val): S val =>\n"
+    "    recover iftype A <: U8 then S else p end end\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let p: S val = S\n"
+    "    Init(true, p)\n"
+    "    Caps.to_val(true, p)\n"
+    "    Caps.to_val_wider(true, p)\n"
+    "    Caps.to_box(true, p)\n"
+    "    Caps.to_tag(true, p)\n"
+    "    Caps.to_iso(true)\n"
+    "    Caps.to_trn(true)\n"
+    "    Caps.iso_from_while(true, true)\n"
+    "    Caps.iso_from_try(true, true)\n"
+    "    Caps.iso_from_break(true)\n"
+    "    Caps.three_members(true, true, p)\n"
+    "    Caps.tuple_outside(true, p)\n"
+    "    Caps.by_default(true, p)\n"
+    "    Caps.no_declared_type(true, p)\n"
+    "    Caps.discarded(true, p)\n"
+    "    Caps.local(true, p)\n"
+    "    Caps.non_sendable_arg(true, recover Holder(S) end)\n"
+    "    Caps.pointer(true, Pointer[U8])\n"
+    "    Caps.alias_member(true, p)\n"
+    "    Caps.iso_receiver(Taker, true, p)\n"
+    "    Caps.nested_recover(true, p)\n"
+    "    Caps.tuple(true, p)\n"
+    "    Caps.tuple_box(true, p)\n"
+    "    Caps.tuple_tag(true, p)\n"
+    "    let g = Control[U8]\n"
+    "    g.nested(true, true, p)\n"
+    "    g.nested_no_inner_union(true, true, p)\n"
+    "    g.from_match(true, p)\n"
+    "    g.in_match(true, true, p)\n"
+    "    g.from_try(true, p)\n"
+    "    g.from_try_then(true, p)\n"
+    "    g.before_then(true, p)\n"
+    "    g.from_while(true, p)\n"
+    "    g.in_while(true, p)\n"
+    "    g.from_break(true, p)\n"
+    "    g.from_repeat(true, p)\n"
+    "    g.from_with(true, p)\n"
+    "    g.from_ifdef(p)\n"
+    "    g.from_iftype(p)\n"
+    "    Control[U16].from_iftype(p)";
+
+  TEST_COMPILE_IR(src);
+}
+
+TEST_F(RecoverTest, CantRecover_StructBranches)
+{
+  const char* struct_error = "a struct can't be a member of a union type";
+  const char* bare_error = "a bare type can't be a member of a union type";
+  const char* tuple_note = "the value is in a tuple, so only `recover val`";
+
+  // `note` is NULL if the error must not mention the `recover`.
+  struct { const char* body; const char* error; const char* note; } cases[] =
+  {
+    // A branch can't be lifted.
+    {"recover iso if c then S else p end end", struct_error,
+      "S val can't recover to this capability"},
+    {"recover trn if c then S else p end end", struct_error,
+      "S val can't recover to this capability"},
+    {"recover val if c then i() else p end end", struct_error,
+      "S iso can't recover to this capability"},
+
+    // The lifted types still differ.
+    {"recover if c then i() else p end end", struct_error,
+      "after this `recover`, the type would be (S iso | S val"},
+    {"recover val if c then S else S2 end end", struct_error,
+      "after this `recover`, the type would be (S val^ | S2 val^)"},
+    {"recover val if c then S else None end end", struct_error,
+      "after this `recover`, the type would be (S val^ | None val^)"},
+    {"recover val match c | d => S | true => p else @{() => None} end end",
+      struct_error,
+      "after this `recover`, the type would be (S val | @{()} val"},
+
+    // Without a struct in the union, the `recover` isn't used.
+    {"recover val if c then @{() => None} else None end end", bare_error,
+      NULL},
+    {"recover val iftype A <: U8 then @{() => None} else None end end",
+      bare_error, NULL},
+
+    // In a tuple, only a recover to val, box or tag lifts the branches.
+    {"recover (if c then S else p end, U8(1)) end", struct_error, tuple_note},
+    {"recover ref (if c then S else t() end, S) end", struct_error, tuple_note},
+
+    // Another `recover` can't help these, so the tuple isn't mentioned.
+    {"recover (if c then S else S2 end, U8(1)) end", struct_error,
+      "after this `recover`, the type would be (S iso^ | S2 iso^)"},
+    {"recover (if c then S else None end, U8(1)) end", struct_error,
+      "after this `recover`, the type would be (S iso^ | None val^)"},
+    {"recover iso (if c then S else p end, U8(1)) end", struct_error,
+      "S val can't recover to this capability"},
+
+    // The value isn't the result of the `recover`, or an element of a tuple
+    // that is.
+    {"recover val let y = if c then S else p end; y end", struct_error, NULL},
+    {"recover val use_box(if c then S else p end) end", struct_error, NULL},
+    {"recover val (if c then S else p end).get() end", struct_error, NULL},
+    {"recover val [if c then S else p end] end", struct_error, NULL},
+    {"recover val\n"
+      "      match if c then S else p end | let x: S box => p else p end\n"
+      "    end", struct_error, NULL},
+    {"recover val {(c: Bool, p: S val): S box => if c then S else p end} end",
+      struct_error, NULL},
+    {"while true do\n"
+      "      recover val if d then break if c then S else p end end; None end\n"
+      "      p\n"
+      "    else\n"
+      "      p\n"
+      "    end", struct_error, NULL}
+  };
+
+  for(const auto& test : cases)
+  {
+    SCOPED_TRACE(test.body);
+    std::string src =
+      "struct S\n"
+      "  new create() => None\n"
+      "  fun box get(): U8 => 0\n"
+      "struct S2\n"
+      "  new create() => None\n"
+      "primitive P[A]\n"
+      "  fun i(): S iso => recover S end\n"
+      "  fun t(): S trn => recover S end\n"
+      "  fun use_box(s: S box): U8 => 0\n"
+      "  fun f(c: Bool, d: Bool, p: S val) =>\n"
+      "    let r = " + std::string(test.body);
+
+    if(test.note != NULL)
+    {
+      DO(test_expected_error_with_frame(src.c_str(), "ir", test.error,
+        test.note));
+    } else {
+      TEST_ERRORS_1(src.c_str(), test.error);
+
+      for(errormsg_t* e = errors_get_first(opt.check.errors)->frame; e != NULL;
+        e = e->frame)
+      {
+        EXPECT_TRUE(strstr(e->msg, "recover") == NULL) << e->msg;
+      }
+    }
+
+    TearDown();
+    SetUp();
+  }
+}
+
+TEST_F(RecoverTest, CantRecover_BranchesWithAliasInRecover)
+{
+  const char* tuple_note = "the value is in a tuple, so only `recover val`";
+  const char* alias_note = "S trn! can't recover to this capability";
+
+  struct { const char* body; const char* note; } cases[] =
+  {
+    // Lifting the branches first would leave a second reference that can write
+    // to an iso, or to a val.
+    {"recover iso let s = S; (if c then s else t() end, s) end", tuple_note},
+    {"recover iso let s = S; (s, if c then s else t() end) end", tuple_note},
+    {"recover trn let s = S; (if c then s else t() end, s) end", tuple_note},
+    {"recover let s = S; (if c then s else p end, s) end", tuple_note},
+
+    // Code that runs after the branch could keep an alias of its value.
+    {"recover iso\n"
+      "      let s = S\n"
+      "      try\n"
+      "        if c then error end\n"
+      "        if c then s else t() end\n"
+      "      else\n"
+      "        s\n"
+      "      then\n"
+      "        None\n"
+      "      end\n"
+      "    end", alias_note},
+    {"recover iso\n"
+      "      let s = S\n"
+      "      while c do if c then s else t() end else s end\n"
+      "    end", alias_note},
+    {"recover iso\n"
+      "      let s = S\n"
+      "      repeat if c then s else t() end until c end\n"
+      "    end", alias_note},
+    {"recover iso\n"
+      "      let s = S\n"
+      "      while true do\n"
+      "        with d = D do break if c then s else t() end end\n"
+      "      else\n"
+      "        s\n"
+      "      end\n"
+      "    end", alias_note},
+    {"recover iso\n"
+      "      let s = S\n"
+      "      while true do\n"
+      "        try\n"
+      "          if c then error end\n"
+      "          break if c then s else t() end\n"
+      "        else\n"
+      "          s\n"
+      "        then\n"
+      "          None\n"
+      "        end\n"
+      "      else\n"
+      "        s\n"
+      "      end\n"
+      "    end", alias_note},
+    {"recover iso\n"
+      "      let s = S\n"
+      "      with d = D do if c then s else t() end end\n"
+      "    end", alias_note}
+  };
+
+  for(bool is_struct : {false, true})
+  {
+    const char* kind = is_struct ? "struct" : "class";
+    const char* error = is_struct ?
+      "a struct can't be a member of a union type" :
+      "can't recover to this capability";
+
+    for(const auto& test : cases)
+    {
+      SCOPED_TRACE(std::string(kind) + ": " + test.body);
+      std::string src = std::string(kind) + " S\n"
+        "  new create() => None\n"
+        "class D\n"
+        "  new ref create() => None\n"
+        "  fun dispose() => None\n"
+        "primitive P\n"
+        "  fun t(): S trn => recover S end\n"
+        "  fun f(c: Bool, p: S val) =>\n"
+        "    let r = " + test.body;
+
+      if(is_struct)
+      {
+        DO(test_expected_error_with_frame(src.c_str(), "ir", error,
+          test.note));
+      } else {
+        TEST_ERRORS_1(src.c_str(), error);
+      }
+
+      TearDown();
+      SetUp();
+    }
+  }
 }
