@@ -306,10 +306,7 @@ static ast_t* apply_pending_capset_to_type_rec(ast_t* type,
     case TK_TYPEPARAMREF:
     {
       ast_t* r = ast_dup(type);
-      type_clear_changes(r);
-      type_set_start_cap(r, ctx->cap);
-      type_set_eph(r, ctx->eph);
-      ast_setflag(ast_childidx(r, 1), AST_FLAG_WRITTEN_CAP);
+      type_set_pending_capset(r, ctx->cap, ctx->eph);
       return r;
     }
 
@@ -375,11 +372,9 @@ static ast_t* apply_pending_capset_to_type_rec(ast_t* type,
 
       if(is_bare(r, ctx->opt) && cap_compatible_with_bare(ctx->cap))
       {
-        type_set_start_cap(r, TK_VAL);
-        type_set_eph(r, TK_NONE);
+        type_replace_cap_eph(r, TK_VAL, TK_NONE);
       } else {
-        type_set_start_cap(r, ctx->cap);
-        type_set_eph(r, ctx->eph);
+        type_replace_cap_eph(r, ctx->cap, ctx->eph);
       }
 
       return r;
@@ -432,6 +427,11 @@ static ast_t* apply_pending_capset_to_type_rec(ast_t* type,
       AST_GET_CHILDREN(type, left, right);
       ast_t* r_right = apply_pending_capset_to_type_rec(right, ctx, hit_cycle);
 
+      // As in apply_cap_to_type (typealias.c), the set replaces the changes
+      // that the arrow records, and leaves a written viewpoint.
+      if(viewpoint_recorded_type(type) != NULL)
+        return r_right;
+
       if(arrow_mods_empty(type))
         return ast_from_arrow(type, left, r_right);
 
@@ -449,6 +449,7 @@ static ast_t* apply_pending_capset_to_type_rec(ast_t* type,
 static ast_t* apply_pending_capset_to_type(ast_t* type, token_id cap,
   token_id eph, ast_t* ref, pass_opt_t* opt)
 {
+  pony_assert(is_cap_set(cap));
   unfold_scope_begin();
   pending_capset_ctx_t ctx = { cap, eph, ref, opt, 0, NULL, NULL, NULL };
   bool hit_cycle = false;

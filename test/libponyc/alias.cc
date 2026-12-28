@@ -806,16 +806,17 @@ TEST_F(AliasTest, AliasedTupleWithTypeParameterElementAliasesEachElement)
   TEST_COMPILE(src);
 }
 
-TEST_F(AliasTest, CapAndModifierOnUnionLeaveTupleElementCaps)
+TEST_F(AliasTest, CapAndModifierOnUnionApplyToTupleElements)
 {
-  // M ref! is ((String iso!, U8 val) | Foo ref!): the capability doesn't
-  // reach the tuple's elements, but the ! does.
+  // The `ref!` applies to each element of the tuple, so M ref! is
+  // ((String ref, U8 ref) | Foo ref).
   const char* src =
     "class Foo\n"
     "type M is ((String iso, U8) | Foo)\n"
     "primitive P\n"
-    "  fun f(x: ((String iso, U8) | Foo ref)) =>\n"
-    "    let a: M ref! = x";
+    "  fun f(x: ((String ref, U8 ref) | Foo ref)) =>\n"
+    "    let a: M ref! = x\n"
+    "  fun g(x: M ref!): ((String ref, U8 ref) | Foo ref) => x";
 
   TEST_COMPILE(src);
 }
@@ -1157,22 +1158,21 @@ TEST_F(AliasTest, BareAliasedOnValViewpointAliasIsWholeType)
   TEST_COMPILE(src);
 }
 
-TEST_F(AliasTest, CapAndModifierCombineOnNestedTupleElements)
+TEST_F(AliasTest, CapAndModifierReplaceOnNestedTupleElements)
 {
-  // The capability doesn't reach the tuple, so the ! applies to each element
-  // as alias() does, whether the element is written directly, through an
-  // alias or through a type parameter.
+  // The `val!` applies to each element of the tuple, whether the element is
+  // written directly, through an alias or through a type parameter.
   const char* src =
     "type Inner is String iso^\n"
     "type Direct is ((String iso^, U8) | String ref)\n"
     "type Indirect is ((Inner, U8) | String ref)\n"
     "type Param[X: #any*] is ((X, U8) | String ref)\n"
     "primitive P\n"
-    "  fun f(x: Direct val!): ((String iso, U8) | String val) => consume x\n"
-    "  fun g(x: Indirect val!): ((String iso, U8) | String val) =>\n"
-    "    consume x\n"
-    "  fun h(x: Param[String iso^] val!): ((String iso, U8) | String val) =>\n"
-    "    consume x";
+    "  fun f(x: Direct val!): ((String val, U8) | String val) => x\n"
+    "  fun g(x: Indirect val!): ((String val, U8) | String val) => x\n"
+    "  fun h(x: Param[String iso^] val!): ((String val, U8) | String val) =>\n"
+    "    x\n"
+    "  fun r(x: ((String val, U8) | String val)): Direct val! => x";
 
   TEST_COMPILE(src);
 }
@@ -1215,29 +1215,26 @@ TEST_F(AliasTest, BareEphemeralOnTupleAliasCombinesEachElement)
   TEST_COMPILE(src);
 }
 
-TEST_F(AliasTest, CapAndModifierCombineAfterSubstitutingTupleElements)
+TEST_F(AliasTest, CapAndModifierReplaceOnSubstitutedTupleElements)
 {
-  // The ! applies to each tuple element with the type argument in place:
-  // (String iso^)^ is String iso^, and aliasing that gives String iso.
+  // The `val!` applies to each element of the tuple, and replaces the `^` on X.
   const char* src =
     "type P2[X: #any*] is ((X^, U8) | String ref)\n"
     "primitive P\n"
-    "  fun f(x: P2[String iso^] val!): ((String iso, U8) | String val) =>\n"
-    "    consume x\n"
-    "  fun g(x: ((String iso, U8) | String val)): P2[String iso^] val! =>\n"
-    "    consume x";
+    "  fun f(x: P2[String iso^] val!): ((String val, U8) | String val) => x\n"
+    "  fun g(x: ((String val, U8) | String val)): P2[String iso^] val! => x";
 
   TEST_COMPILE(src);
 }
 
-TEST_F(AliasTest, CapAndEphemeralCombineOnNestedTupleElements)
+TEST_F(AliasTest, CapAndEphemeralReplaceOnNestedTupleElements)
 {
   const char* src =
     "type D is ((String iso!, U8) | String ref)\n"
     "primitive P\n"
-    "  fun f(): D val^ => (recover String end, 1)\n"
-    "  fun g(): ((String iso!, U8 val^) | String val^) => f()\n"
-    "  fun h(x: ((String iso!, U8) | String val)): D val^ => consume x";
+    "  fun f(): D val^ => (\"hi\", 1)\n"
+    "  fun g(): ((String val, U8) | String val) => f()\n"
+    "  fun h(x: ((String val, U8) | String val)): D val^ => x";
 
   TEST_COMPILE(src);
 }
@@ -1290,11 +1287,11 @@ TEST_F(AliasTest, CapOnNestedBareModifiedAliasReplaces)
   TEST_COMPILE(src);
 }
 
-TEST_F(AliasTest, CapOnNestedBareModifiedAliasSubstitutesFirst)
+TEST_F(AliasTest, CapOnNestedBareModifiedGenericAliasReplaces)
 {
   // W[String iso^] iso is (String iso | Array[U8] iso), because the iso
-  // replaces each modifier. V[String val] iso is
-  // (String val | Array[U8] iso), not String iso! viewed through X.
+  // replaces each modifier. It replaces the viewpoint too, so V[String val] iso
+  // is the same type.
   const char* src =
     "type S[Y: #any*] is Y!\n"
     "type W[X: #any*] is (S[X]^ | Array[U8] iso)\n"
@@ -1303,20 +1300,21 @@ TEST_F(AliasTest, CapOnNestedBareModifiedAliasSubstitutesFirst)
     "primitive Q\n"
     "  fun a(x: W[String iso^] iso): (String iso^ | Array[U8] iso^) =>\n"
     "    consume x\n"
-    "  fun b(x: V[String val] iso): (String val | Array[U8] iso!) => x";
+    "  fun b(x: V[String val] iso): (String iso^ | Array[U8] iso^) =>\n"
+    "    consume x";
 
   TEST_COMPILE(src);
 }
 
 TEST_F(AliasTest, CapOnNestedBareModifiedTupleAlias)
 {
-  // The val doesn't reach R's tuple elements, but it replaces the ! on R.
+  // The `val` applies to each element of R, and replaces the `!` on R.
   const char* src =
     "type R is (String iso, U8)\n"
     "type W is (R! | Array[U8] iso)\n"
     "primitive Q\n"
-    "  fun a(x: W val): ((String iso, U8) | Array[U8] val) => consume x\n"
-    "  fun b(x: ((String iso, U8) | Array[U8] val)): W val => consume x";
+    "  fun a(x: W val): ((String val, U8) | Array[U8] val) => x\n"
+    "  fun b(x: ((String val, U8) | Array[U8] val)): W val => x";
 
   TEST_COMPILE(src);
 }
@@ -1362,60 +1360,63 @@ TEST_F(AliasTest, CapOnNestedAliasWithItsOwnCapReplaces)
 
 TEST_F(AliasTest, CapOnNestedBareModifiedAliasOnViewpointRight)
 {
-  // The capability applies under box->, to S, and replaces the !:
-  // box->String iso is String tag.
+  // The `iso` replaces the viewpoint and the `!`, so W iso and W2[S] iso are
+  // both (String iso | Array[U8] iso).
   const char* src =
     "type S is String iso^\n"
     "type W is (box->S! | Array[U8] iso)\n"
     "type W2[T: #any*] is (box->T! | Array[U8] iso)\n"
     "primitive Q\n"
-    "  fun a(x: W iso): W2[S] iso => x\n"
-    "  fun b(x: W2[S] iso): W iso => x";
+    "  fun a(x: W iso): W2[S] iso => consume x\n"
+    "  fun b(x: W2[S] iso): W iso => consume x\n"
+    "  fun c(x: W iso): (String iso^ | Array[U8] iso^) => consume x";
 
   TEST_COMPILE(src);
 }
 
 TEST_F(AliasTest, CapOnNestedBareModifiedAliasUnderTypeParamViewpoint)
 {
-  // The capability applies to R under X->, and replaces the !:
-  // String ref->String iso is String iso.
+  // The `iso` replaces the viewpoint and the `!`, so both types are
+  // (String iso | U8 iso).
   const char* src =
     "type R is String ref\n"
     "type D[X] is (X->R! | U8)\n"
     "type D2[X, T] is (X->T! | U8)\n"
     "primitive Q\n"
-    "  fun a(x: D[String ref] iso): D2[String ref, R] iso => x\n"
-    "  fun b(x: D2[String ref, R] iso): D[String ref] iso => x";
+    "  fun a(x: D[String ref] iso): D2[String ref, R] iso => consume x\n"
+    "  fun b(x: D2[String ref, R] iso): D[String ref] iso => consume x\n"
+    "  fun c(x: D[String box] iso): (String iso^ | U8 iso^) => consume x";
 
   TEST_COMPILE(src);
 }
 
 TEST_F(AliasTest, CapOnNominalOnViewpointRight)
 {
-  // The capability replaces ref under box->: box->String iso is String tag,
-  // and box->String trn is String box.
+  // The capability replaces the viewpoint. B iso and B2[String ref] iso are
+  // (String iso | U8 iso), and with `trn` they are (String trn | U8 trn).
   const char* src =
     "type B is (box->String ref | U8)\n"
     "type B2[T] is (box->T | U8)\n"
     "primitive Q\n"
-    "  fun a(x: B iso): B2[String ref] iso => x\n"
-    "  fun b(x: B2[String ref] iso): B iso => x\n"
-    "  fun c(x: B trn): B2[String ref] trn => x\n"
-    "  fun d(x: B2[String ref] trn): B trn => x";
+    "  fun a(x: B iso): B2[String ref] iso => consume x\n"
+    "  fun b(x: B2[String ref] iso): B iso => consume x\n"
+    "  fun c(x: B trn): B2[String ref] trn => consume x\n"
+    "  fun d(x: B2[String ref] trn): B trn => consume x\n"
+    "  fun e(x: B iso): (String iso^ | U8 iso^) => consume x";
 
   TEST_COMPILE(src);
 }
 
-TEST_F(AliasTest, CapOnNominalOnViewpointRightAppliesUnderViewpoint)
+TEST_F(AliasTest, CapOnNominalOnViewpointRightReplacesViewpoint)
 {
-  // B ref is String box, not String ref: the viewpoint applies after the
-  // capability.
+  // The `ref` replaces the viewpoint, so B ref is (String ref | U8 ref).
   const char* src =
     "type B is (box->String ref | U8)\n"
     "primitive Q\n"
-    "  fun a(x: B ref): (String ref | U8 ref) => x";
+    "  fun a(x: B ref): (String ref | U8 ref) => x\n"
+    "  fun b(x: (String ref | U8 ref)): B ref => x";
 
-  TEST_ERRORS_1(src, "function body isn't the result type");
+  TEST_COMPILE(src);
 }
 
 TEST_F(AliasTest, CapOnUnmodifiedAliasOnViewpointRight)
@@ -1445,14 +1446,15 @@ TEST_F(AliasTest, CapOnViewpointBody)
 
 TEST_F(AliasTest, CapOnViewpointRightLeavesTypeArgumentViewpoint)
 {
-  // The capability replaces Array's capability under box->, and leaves the
+  // The `ref` replaces `box->` and Array's capability, and leaves the
   // viewpoint in Array's type argument as written.
   const char* src =
     "type G is (box->Array[box->String ref] | None)\n"
     "type G2[T] is (box->T | None)\n"
     "primitive Q\n"
     "  fun a(x: G ref): G2[Array[String box]] ref => x\n"
-    "  fun b(x: G2[Array[String box]] ref): G ref => x";
+    "  fun b(x: G2[Array[String box]] ref): G ref => x\n"
+    "  fun c(x: G ref): (Array[String box] ref | None ref) => x";
 
   TEST_COMPILE(src);
 }
@@ -1509,29 +1511,33 @@ TEST_F(AliasTest, CapOnViewpointRightOfViewpoint)
 
 TEST_F(AliasTest, CapOnNestedAliasWithViewpointBody)
 {
-  // The capability reaches V, and through V's body the right side of box->.
+  // The `iso` replaces the viewpoint in V's body, so W iso is
+  // (String iso | U8 iso).
   const char* src =
     "type V is box->String ref\n"
     "type W is (V | U8)\n"
     "type W2[T] is (box->T | U8)\n"
     "primitive Q\n"
-    "  fun a(x: W iso): W2[String ref] iso => x\n"
-    "  fun b(x: W2[String ref] iso): W iso => x";
+    "  fun a(x: W iso): W2[String ref] iso => consume x\n"
+    "  fun b(x: W2[String ref] iso): W iso => consume x\n"
+    "  fun c(x: W iso): (String iso^ | U8 iso^) => consume x";
 
   TEST_COMPILE(src);
 }
 
 TEST_F(AliasTest, CapAndModifierOnViewpointRight)
 {
-  // iso^ applies to String under box->: box->String iso^ is String tag.
+  // The `iso^` replaces the viewpoint, so B iso^ is
+  // (String iso^ | U8 iso^).
   const char* src =
     "type B is (box->String ref | U8)\n"
     "type B2[T] is (box->T | U8)\n"
     "primitive Q\n"
-    "  fun a(x: B iso^): B2[String ref] iso^ => x\n"
-    "  fun b(x: B2[String ref] iso^): B iso^ => x";
+    "  fun a(): B iso^ => recover String end\n"
+    "  fun b(): B2[String ref] iso^ => a()\n"
+    "  fun c(): (String iso^ | U8) => b()";
 
-  TEST_COMPILE(src);
+  DO(test_compile(src, "verify"));
 }
 
 TEST_F(AliasTest, CapSetOnViewpointRightIsArrowInIftype)
@@ -2686,16 +2692,16 @@ TEST_F(AliasTest, ValueOfAUnionAliasDropsOneMemberOfAViewpoint)
   TEST_VERIFY(src);
 }
 
-TEST_F(AliasTest, CapabilityOnAUnionAliasAppliesUnderTheViewpoint)
+TEST_F(AliasTest, CapabilityOnAUnionAliasReplacesTheViewpoint)
 {
-  // `A ref` is `(T1 val | T2 val | T1 ref)`, so the alias has to keep the
-  // `T1 val` that `val->T1 ref` is the same as.
+  // `A ref` is `(T1 ref | T2 ref)`.
   for(const char* type : {"(val->(T1 ref | T2 ref) | T1 val)",
     "(T1 val | val->(T1 ref | T2 ref))",
     "((val->T1 ref | val->T2 ref) | T1 val)"})
   {
     std::string src = std::string("trait T1\ntrait T2\ntype A is ") + type +
-      "\nclass K\n  fun f(x: T1 ref): A ref => x\n";
+      "\nclass K\n  fun f(x: (T1 ref | T2 ref)): A ref => x\n"
+      "  fun g(x: A ref): (T1 ref | T2 ref) => x\n";
     SCOPED_TRACE(src);
     TearDown();
     SetUp();
@@ -7631,31 +7637,29 @@ TEST_F(AliasTest, ViewpointOfAliasesThatRepeatThroughTuplesUnfoldsLittle)
 }
 
 
-// The body of an alias keeps a member that another one makes redundant only as
-// written. `val->T1 val` and `T1 val` are the same type, but `B ref` has a
-// `val->T1 ref` and a `T1 ref`.
+// A single capability on an alias replaces the viewpoint of each member of a
+// union in it.
 TEST_F(AliasTest, CapOnUnionWithViewpointMember)
 {
   struct Body
   {
     const char* first;
     const char* second;
-    // The two members after a capability applies to them, without it.
+    // The two members without the capability that they get.
     const char* first_with_cap;
     const char* second_with_cap;
   };
 
   const Body bodies[] =
   {
-    {"val->T1 val", "T1 val", "val->T1", "T1"},
-    {"val->T1 iso", "T1 val", "val->T1", "T1"},
-    {"val->T1 val", "val->box->T1 val", "val->T1", "val->box->T1"},
-    {"ViewOfT1", "T1 val", "val->T1", "T1"},
-    {"val->T1OrT2", "T1 val", "val->T2", "T1"},
-    {"val->X", "X", "val->T1", "T1"},
-    {"iso->T3 val", "T1 val", "iso->T3", "T1"},
-    // Of the capabilities, only `ref` makes these differ.
-    {"trn->T1 val", "ref->T1 val", "trn->T1", "ref->T1"}
+    {"val->T1 val", "T1 val", "T1", "T1"},
+    {"val->T1 iso", "T1 val", "T1", "T1"},
+    {"val->T1 val", "val->box->T1 val", "T1", "T1"},
+    {"ViewOfT1", "T1 val", "T1", "T1"},
+    {"val->T1OrT2", "T1 val", "T2", "T1"},
+    {"val->X", "X", "T1", "T1"},
+    {"iso->T3 val", "T1 val", "T3", "T1"},
+    {"trn->T1 val", "ref->T1 val", "T1", "T1"}
   };
 
   for(const Body& body : bodies)
@@ -7678,11 +7682,18 @@ TEST_F(AliasTest, CapOnUnionWithViewpointMember)
       for(const char* cap : {"iso", "trn", "ref", "val", "box", "tag"})
       {
         std::string c = cap;
+        std::string expected_back =
+          (strcmp(body.first_with_cap, body.second_with_cap) == 0) ?
+          (std::string(body.first_with_cap) + " " + c) :
+          ("(" + std::string(body.first_with_cap) + " " + c + " | " +
+            body.second_with_cap + " " + c + ")");
         src +=
           "  fun first_" + c + "(x: " + body.first_with_cap + " " + c +
           "): B[T1 val] " + c + " => consume x\n"
           "  fun second_" + c + "(x: " + body.second_with_cap + " " + c +
-          "): B[T1 val] " + c + " => consume x\n";
+          "): B[T1 val] " + c + " => consume x\n"
+          "  fun back_" + c + "(x: B[T1 val] " + c + "): " + expected_back +
+          " => consume x\n";
       }
 
       TearDown();
@@ -7695,7 +7706,7 @@ TEST_F(AliasTest, CapOnUnionWithViewpointMember)
 
 TEST_F(AliasTest, UnionThatACapMakesOneTypeIsThatType)
 {
-  // `B` and `B val` have two members that are both `T1 val`.
+  // The members of `B` are the same type, and so are those of `B val`.
   const char* src =
     "trait T1\n"
     "type B is (val->T1 val | T1 val)\n"
@@ -7710,7 +7721,7 @@ TEST_F(AliasTest, UnionThatACapMakesOneTypeIsThatType)
 }
 
 
-TEST_F(AliasTest, AliasBodyDropsMemberThatEachCapMakesRedundant)
+TEST_F(AliasTest, AliasBodyDropsRedundantMember)
 {
   const char* src =
     "trait T1\n"
@@ -7718,24 +7729,25 @@ TEST_F(AliasTest, AliasBodyDropsMemberThatEachCapMakesRedundant)
     "type Same is (T1 val | T1 val)\n"
     "type Sub is (T2 val | T1 val)\n"
     "type RefView is (ref->T1 val | T1 val)\n"
-    "type ValView is (val->T1 val | T1 val)\n";
+    "type ValView is (val->T1 val | T1 val)\n"
+    "type RefViewRev is (T1 val | ref->T1 val)\n"
+    "type ValViewRev is (T1 val | val->T1 val)\n";
 
   TEST_COMPILE(src);
 
-  for(const char* name : {"Same", "Sub", "RefView"})
+  // In each of these, one member makes the other redundant.
+  for(const char* name : {"Same", "Sub", "RefView", "ValView", "RefViewRev",
+    "ValViewRev"})
   {
     ast_t* body = typealias_body(lookup_type(name));
     EXPECT_NE(TK_UNIONTYPE, ast_id(body)) << name;
   }
-
-  ast_t* body = typealias_body(lookup_type("ValView"));
-  EXPECT_EQ(TK_UNIONTYPE, ast_id(body));
 }
 
 
 TEST_F(AliasTest, ValueOfUnionWithViewpointMemberAndCap)
 {
-  // A `B box` is a `(C val | C box)`, so it's a `C box` as a value.
+  // The `box` replaces the viewpoint, so `B box` is `C box`.
   const char* src =
     "class C\n"
     "  var z: U8 = 0\n"
@@ -7763,7 +7775,8 @@ TEST_F(AliasTest, ValueOfUnionWithViewpointMemberAndCap)
 
 TEST_F(AliasTest, CapOnUnionOfTuplesFromGenericAlias)
 {
-  // `B ref` is the same with the alias `Id` as without it.
+  // The `ref` applies to each element of both tuples and replaces the
+  // viewpoint. So `B ref` is `(T1 ref, U8 ref)`, with `Id` and without it.
   const char* src =
     "trait T1\n"
     "type V is val->T1 ref\n"
@@ -7771,7 +7784,8 @@ TEST_F(AliasTest, CapOnUnionOfTuplesFromGenericAlias)
     "type B is (Id[(V, U8)] | (T1 val, U8))\n"
     "primitive P\n"
     "  fun a(x: (T1 val, U8)): B => x\n"
-    "  fun b(x: (T1 val, U8)): B ref => x\n";
+    "  fun b(x: (T1 ref, U8 ref)): B ref => x\n"
+    "  fun c(x: B ref): (T1 ref, U8 ref) => x\n";
 
   TEST_COMPILE(src);
 }
@@ -7842,4 +7856,580 @@ TEST_F(AliasTest, OneAliasWithSeveralCapabilitiesInConstraints)
     DO(test_compile(src.c_str(), "expr"));
     std::reverse(caps.begin(), caps.end());
   }
+}
+
+TEST_F(AliasTest, CapReachesTuplesAndReplacesViewpoints)
+{
+  // A single capability on an alias applies to the elements of a tuple in a
+  // union in it, and replaces a viewpoint, a `!` or a `^`. A capability set
+  // replaces a `!` or a `^` too. The type argument of a class can have a
+  // viewpoint in a constraint.
+  const char* ok_src =
+    "type Id[X: #any*] is X\n"
+    "type NonTopTup is (None | (String ref, U8))\n"
+    "type Ephem is String iso^\n"
+    "type EphemVal is String val^\n"
+    "type ViewBox is box->String ref\n"
+    "type AliasView[U: #any*, X: #any*] is U->X\n"
+    "type UnionView is (box->(String ref | U8) | None)\n"
+    "type B is (box->String ref | U8)\n"
+    "type MakeRead[X: #any*] is {[A: X #read](A): None}\n"
+    "type MakeSendStar[X: #any*] is {[A: X #send*](): None}\n"
+    "type Inner is String iso\n"
+    "type OuterBang is (Inner! | None)\n"
+    "type OuterSendStar[U: #any*] is MakeSendStar[U!]\n"
+    "type WrapArrArrow[X: #any] is Array[X->String ref]\n"
+    "type Tree is (None | Array[Tree])\n"
+    "type TreeDefHat[T1 = Tree, T2 = T1^] is T2\n"
+    "type OuterTreeHat is TreeDefHat\n"
+    "class Boxed\n"
+    "primitive P\n"
+    "  fun tup1(x: NonTopTup val): (None | (String val, U8)) => x\n"
+    "  fun tup2(x: Id[NonTopTup] val): NonTopTup val => x\n"
+    "  fun eph1(x: Ephem trn): Id[Ephem] trn => consume x\n"
+    "  fun eph2(x: Id[Ephem] trn): String trn^ => consume x\n"
+    "  fun vw1(x: ViewBox ref): String ref => x\n"
+    "  fun vw2(x: Id[ViewBox] ref): ViewBox ref => x\n"
+    "  fun vw3[T: Boxed #read](x: AliasView[T, String ref] ref): String ref\n"
+    "    => x\n"
+    "  fun vw4[T: Boxed #read](x: Id[AliasView[T, String ref]] ref):\n"
+    "    AliasView[T, String ref] ref => x\n"
+    "  fun vw5(x: B ref): (String ref | U8 ref) => x\n"
+    "  fun vw6(x: UnionView ref): (String ref | U8 ref | None ref) => x\n"
+    "  fun mr1(f: MakeRead[EphemVal]) => f[String val](\"a\")\n"
+    "  fun mr2(f: MakeRead[String val^]) => f[String val](\"a\")\n"
+    "  fun mr3(f: MakeRead[OuterTreeHat]) => f[None](None)\n"
+    "  fun ms1(f: MakeSendStar[Inner!]) => f[String iso^]()\n"
+    "  fun ms2[A: OuterBang #send*]() => None\n"
+    "  fun ms3() => ms2[String iso^]()\n"
+    "  fun ms4(f: OuterSendStar[String iso]) => f[String iso^]()\n"
+    "  fun wa(f: MakeRead[WrapArrArrow[Boxed ref]]) => None\n"
+    "  fun rec_hat[A: OuterTreeHat #send*]() => None\n"
+    "  fun rec_hat_call() => rec_hat[Array[Tree] iso^]()\n";
+
+  DO(test_compile(ok_src, "verify"));
+
+  // `UnionView ref` is one union with three members.
+  ast_t* vw6 = lookup_member("P", "vw6");
+  ASSERT_NE((void*)NULL, vw6);
+  ast_t* vw6_param = ast_childidx(ast_child(ast_childidx(vw6, 3)), 1);
+  ASSERT_EQ(TK_TYPEALIASREF, ast_id(vw6_param));
+  ast_t* unfolded_vw6 = typealias_unfold(vw6_param);
+  ASSERT_NE((void*)NULL, unfolded_vw6);
+  EXPECT_EQ(TK_UNIONTYPE, ast_id(unfolded_vw6));
+  EXPECT_EQ((size_t)3, ast_childcount(unfolded_vw6));
+  ast_free_unattached(unfolded_vw6);
+
+  // The left side of a viewpoint that the capability replaces is still checked.
+  struct BadOrigin
+  {
+    const char* src;
+    const char* err;
+  };
+
+  const BadOrigin bad_origins[] = {
+    {
+      "type AliasView[U: #any*, X: #any*] is U->X\n"
+      "primitive P\n"
+      "  fun f(x: AliasView[String tag, String ref] val) => None\n",
+      "can't be a viewpoint, because it can be a tag"
+    },
+    {
+      "type AliasView[U: #any*, X: #any*] is U->X\n"
+      "primitive P\n"
+      "  fun f(x: AliasView[Any #read, String ref] val) => None\n",
+      "a capability set can only appear"
+    },
+    {
+      "type Id[X: #any*] is X\n"
+      "type AliasView[U: #any*, X: #any*] is U->X\n"
+      "primitive P\n"
+      "  fun f(x: Id[AliasView[String tag, String ref]] val) => None\n",
+      "can't be a viewpoint, because it can be a tag"
+    },
+    {
+      "type AliasView[U: #any*, X: #any*] is U->X\n"
+      "type Outer[U: #any*] is AliasView[U, String ref] val\n"
+      "primitive P\n"
+      "  fun f(x: Outer[String tag]) => None\n",
+      "can't be a viewpoint, because it can be a tag"
+    }
+  };
+
+  for(const BadOrigin& c : bad_origins)
+  {
+    SCOPED_TRACE(c.src);
+    TearDown();
+    SetUp();
+    TEST_ERRORS_1(c.src, c.err);
+  }
+}
+
+
+TEST_F(AliasTest, CapOnATupleInAnAlias)
+{
+  // Generic code can apply a capability to a type parameter that stands for a
+  // tuple. A tuple in a union can also get one.
+  const char* ok_src =
+    "type Id[X: #any*] is X\n"
+    "type Tup is (String ref, U8)\n"
+    "type NonTopTup is (None | (String ref, U8))\n"
+    "type Opt[X: #any*] is (X | None)\n"
+    "type ToVal[X: #any*] is X val\n"
+    "type DefTup[X: Any #any, Y = X val] is Y\n"
+    "class G3[A: Any #any, B = ToVal[A]]\n"
+    "class G3b[A: Any #any, B = Id[A] val]\n"
+    "type UseG3[X: Any #any] is G3[X]\n"
+    "primitive GenWrap[X: Any #any]\n"
+    "  fun make(x: ToVal[X]): ToVal[X] => x\n"
+    "primitive P\n"
+    "  fun f(): (String val, U8) => GenWrap[Tup].make((\"hi\", 1))\n"
+    "  fun g(x: NonTopTup val): (None | (String val, U8)) => x\n"
+    "  fun h(x: Opt[(String ref, U8)] val): ((String val, U8) | None) => x\n"
+    "  fun k(x: DefTup[(String ref, U8), U8]): U8 => x\n"
+    "  fun nom_def1(x: G3[Tup]) => None\n"
+    "  fun nom_def2(x: G3b[Tup]) => None\n"
+    "  fun nom_def3(x: UseG3[Tup]) => None\n";
+
+  DO(test_compile(ok_src, "verify"));
+
+  const char* decls =
+    "class A\n"
+    "class Boxed\n"
+    "type Id[X: #any*] is X\n"
+    "type Tup is (String ref, U8)\n"
+    "type RecTup is (String ref, (Array[RecTup] | None))\n"
+    "type ToVal[X: #any*] is X val\n"
+    "type Wrap[X: #any*] is (X | None)\n"
+    "type Drop[X: #any*] is None\n"
+    "type V[X: #any*] is box->X\n"
+    "type WrapOpt[X: #any*] is (X val | None)\n"
+    "type WrapArr[X: #any*] is Array[X val]\n"
+    "type Bad[X: #any*] is Wrap[X val]\n"
+    "type Bad2[X: #any*] is Id[X val]\n"
+    "type Bad3[X: #any*] is Drop[X val]\n"
+    "type Bad4[X: #any*] is Wrap[ToVal[X]]\n"
+    "type BadLam[X: #any*] is {(ToVal[X]): None}\n"
+    "type BadLam2[X: #any*] is {(X val): None}\n"
+    "type BadLamDef[X: #any*] is {[M: Any #any = X val](): None}\n"
+    "type DefTup[X: Any #any, Y = X val] is Y\n"
+    "type Outer[Z: Any #any] is DefTup[Z]\n"
+    "type DefTup2[X: Any #any, Y = ToVal[X]] is Y\n"
+    "type DefIdVal[X: Any #any, Y = Id[X] val] is Y\n"
+    "type ChainDef1[X: Any #any, Y = X val] is Y\n"
+    "type ChainDef2[X: Any #any, Y = ChainDef1[X]] is Y\n"
+    "type NestedView[U1: Boxed #read, U2: Boxed #read, X: #any*] is\n"
+    "  U1->U2->X\n";
+
+  const char* bad_uses[] = {
+    "fun f(x: Tup val) => None\n",
+    "fun f(x: Id[Tup] val) => None\n",
+    "fun f(x: Id[(String ref, U8)] val) => None\n",
+    "fun f(x: ToVal[(String ref, U8)]) => None\n",
+    "fun f(x: ToVal[Tup]) => None\n",
+    "fun f(x: ToVal[RecTup]) => None\n",
+    "fun f(x: ToVal[Id[Id[(String ref, U8)]]]) => None\n",
+    "fun f(x: ToVal[Id[V[Id[(String ref, U8)]]]]) => None\n",
+    "fun f(x: ToVal[V[(String ref, U8)]]) => None\n",
+    "fun f(x: WrapOpt[(String ref, U8)]) => None\n",
+    "fun f(x: WrapArr[(String ref, U8)]) => None\n",
+    "fun f(x: Bad[Tup]) => None\n",
+    "fun f(x: Bad2[Tup]) => None\n",
+    "fun f(x: Bad3[Tup]) => None\n",
+    "fun f(x: Bad4[Tup]) => None\n",
+    "fun f(x: BadLam[(String ref, U8)]) => None\n",
+    "fun f(x: BadLam2[(String ref, U8)]) => None\n",
+    "fun f(x: BadLamDef[(String ref, U8)]) => None\n",
+    "fun f(x: DefTup[(String ref, U8)]) => None\n",
+    "fun f(x: Outer[(String ref, U8)]) => None\n",
+    "fun f(x: DefTup2[(String ref, U8)]) => None\n",
+    "fun f(x: DefIdVal[(String ref, U8)]) => None\n",
+    "fun f(x: ChainDef2[(String ref, U8)]) => None\n",
+    "fun f(x: NestedView[Boxed val, Boxed box, (String ref, A)] val) => None\n",
+    "fun f(x: RecTup val) => None\n",
+    "fun f(x: Array[ToVal[(String ref, U8)]]) => None\n",
+    "fun f(x: {[M: Array[ToVal[(String ref, U8)]]](M): None}) => None\n"
+  };
+
+  for(const char* use : bad_uses)
+  {
+    std::string src = std::string(decls) + "primitive P\n  " + use;
+    SCOPED_TRACE(use);
+    TearDown();
+    SetUp();
+    TEST_ERRORS_1(src.c_str(), "can't apply a capability to a tuple");
+  }
+
+  // A long chain of aliases doesn't overflow the stack or reach a limit.
+  std::string chain_src =
+    "type ToVal[X: #any*] is X val\n"
+    "type Chain0 is (String ref, U8)\n";
+
+  for(int i = 1; i <= 17000; i++)
+  {
+    chain_src += "type Chain" + std::to_string(i) + " is Chain" +
+      std::to_string(i - 1) + "\n";
+  }
+
+  chain_src += "primitive P\n  fun f(x: ToVal[Chain17000]) => None\n";
+  TearDown();
+  SetUp();
+  TEST_ERRORS_1(chain_src.c_str(), "can't apply a capability to a tuple");
+
+  // The type argument of F0 has 2^25 elements.
+  std::string double_src =
+    "type Id[X: #any*] is X\n"
+    "type F0[X: #any*] is Id[U8] val\n";
+
+  for(int i = 1; i <= 25; i++)
+  {
+    double_src += "type F" + std::to_string(i) + "[X: #any*] is F" +
+      std::to_string(i - 1) + "[(X, X)]\n";
+  }
+
+  double_src += "primitive P\n  fun f(x: F25[U8]) => None\n";
+  TearDown();
+  SetUp();
+  DO(test_error(double_src.c_str(), "expr"));
+  errormsg_t* first_err = errors_get_first(opt.check.errors);
+  ASSERT_NE((void*)NULL, first_err);
+  EXPECT_NE((void*)NULL, strstr(first_err->msg,
+    "type alias expansion is too complex to check capabilities"));
+}
+
+
+TEST_F(AliasTest, CapOnABareTypeInAnAlias)
+{
+  struct BadCase
+  {
+    const char* src;
+    const char* err;
+  };
+
+  const BadCase bad_cases[] = {
+    {
+      "type Fn is @{()}\n"
+      "type NonRecNotBare is (None | (Fn, U8))\n"
+      "primitive P\n  fun f(x: NonRecNotBare iso) => None\n",
+      "bare types always have 'val' capability"
+    },
+    {
+      "type Fn is @{()}\n"
+      "type NonRecNotBare is (None | (Fn, U8))\n"
+      "primitive P\n  fun f(x: NonRecNotBare iso!) => None\n",
+      "bare types always have 'val' capability"
+    },
+    {
+      "type Fn is @{()}\n"
+      "type NonRecNotBare is (None | (Fn, U8))\n"
+      "primitive P\n  fun f(x: NonRecNotBare trn!) => None\n",
+      "bare types always have 'val' capability"
+    },
+    {
+      "type Fn is @{()}\n"
+      "type BadNonRec is (None | (Fn ref, U8))\n"
+      "primitive P\n  fun f(x: BadNonRec val) => None\n",
+      "bare types always have 'val' capability"
+    },
+    {
+      "type ToIso[X: #any*] is X iso\n"
+      "type WrapVal[X: #any*] is ToIso[X] val\n"
+      "primitive P\n  fun f[T](x: WrapVal[T]) => None\n",
+      "bare types; only 'val' is allowed here"
+    }
+  };
+
+  for(const BadCase& c : bad_cases)
+  {
+    SCOPED_TRACE(c.src);
+    TearDown();
+    SetUp();
+    const char* errs[] = {c.err, NULL};
+    DO(test_expected_errors(c.src, "verify", errs));
+  }
+
+  const char* ok_src =
+    "type ToIso[X: #any*] is X iso\n"
+    "type WrapVal[X: #any*] is ToIso[X] val\n"
+    "primitive P\n"
+    "  fun f[T: Any #any](x: WrapVal[T]): T val => x\n"
+    "  fun g[T: String iso](x: WrapVal[T]): T val => x\n";
+
+  TearDown();
+  SetUp();
+  DO(test_compile(ok_src, "verify"));
+}
+
+
+TEST_F(AliasTest, CapOnUnionOfDifferentTuples)
+{
+  // The compiler doesn't join the tuples of Apart, or those of Views.
+  // WidthFirst and HeightFirst are subtypes of each other, so it joins the
+  // tuples of Joined. The capability has to reach each element, joined or not.
+  const char* src =
+    "class A\n"
+    "class B\n"
+    "interface WidthFirst\n"
+    "  fun area(width: U32, height: U32): U32\n"
+    "interface HeightFirst\n"
+    "  fun area(height: U32, width: U32): U32\n"
+    "type Id[X: #any*] is X\n"
+    "type Apart is ((A ref, U8) | (B iso, U8) | None)\n"
+    "type Pair is ((WidthFirst ref, U8) | (HeightFirst ref, U8))\n"
+    "type Joined is (Pair | None)\n"
+    "type Views is ((box->A, U8) | (B, val->A) | None)\n"
+    "primitive P\n"
+    "  fun a(x: Apart val): ((A val, U8) | (B val, U8) | None) => x\n"
+    "  fun b(x: ((A val, U8) | (B val, U8) | None)): Apart val => x\n"
+    "  fun c(x: Joined val):\n"
+    "    (((WidthFirst val | HeightFirst val), U8) | None) => x\n"
+    "  fun d(x: Id[Joined] val): Joined val => x\n"
+    "  fun e(x: Views ref): ((A ref, U8 ref) | (B ref, A ref) | None ref) =>\n"
+    "    x\n"
+    "  fun f(x: ((A ref, U8 ref) | (B ref, A ref) | None ref)): Views ref =>\n"
+    "    x\n";
+
+  DO(test_compile(src, "verify"));
+}
+
+
+TEST_F(AliasTest, ModifierWithCapReachesTupleElements)
+{
+  const char* src =
+    "class C\n"
+    "type E is ((C, C) | None)\n"
+    "type D is ((String ref, U8) | None)\n"
+    "primitive P\n"
+    "  fun f(): E iso^ => (recover C end, recover C end)\n"
+    "  fun g(): ((C iso^, C iso^) | None) => f()\n"
+    "  fun h(x: ((String tag, U8 tag) | None tag)): D iso! => x\n"
+    "  fun i(x: ((String box, U8 box) | None box)): D trn! => x\n";
+
+  DO(test_compile(src, "verify"));
+}
+
+
+TEST_F(AliasTest, CapSetOnTypeParamWithTheSameConstraint)
+{
+  // `A[K c] #set`, where `c` is a capability in the set, allows the same
+  // capabilities for `K` as `K #set`, also if the constraint of the alias's
+  // type parameter is `#set` itself.
+  struct
+  {
+    const char* set;
+    std::vector<const char*> caps;
+  } sets[] =
+  {
+    {"#read", {"ref", "val", "box"}},
+    {"#send", {"iso", "val", "tag"}},
+    {"#share", {"val", "tag"}},
+    {"#alias", {"ref", "val", "box", "tag"}},
+    {"#any", {"iso", "trn", "ref", "val", "box", "tag"}},
+    {"#send*", {"iso^", "iso", "val", "tag"}},
+    {"#any*", {"iso^", "iso", "trn^", "trn", "ref", "val", "box", "tag"}}
+  };
+
+  for(const auto& set : sets)
+  {
+    for(const char* constraint : {"#any*", set.set})
+    {
+      for(const char* alias : {"X", "Id[X]", "X!", "X^", "(X | None)"})
+      {
+        std::string c = set.set;
+        std::string arg = std::string("K ") + set.caps.back();
+        std::string decls =
+          "class K\n"
+          "type Id[X: #any*] is X\n"
+          "type A[X: " + std::string(constraint) + "] is " + alias + "\n"
+          "primitive P\n"
+          "  fun f[Y: A[" + arg + "] " + c + "]() => None\n"
+          "  fun g() =>\n";
+        std::string src = decls;
+
+        for(const char* cap : set.caps)
+          src += std::string("    f[K ") + cap + "]()\n";
+
+        SCOPED_TRACE(src);
+        TearDown();
+        SetUp();
+        DO(test_compile(src.c_str(), "verify"));
+
+        for(const char* cap : {"iso^", "iso", "trn^", "trn", "ref", "val",
+          "box", "tag"})
+        {
+          bool allowed = false;
+
+          for(const char* a : set.caps)
+            allowed = allowed || (strcmp(a, cap) == 0);
+
+          if(allowed)
+            continue;
+
+          src = decls + "    f[K " + cap + "]()\n";
+          SCOPED_TRACE(cap);
+          TearDown();
+          SetUp();
+          TEST_ERRORS_1(src.c_str(), "type argument is outside its constraint");
+        }
+      }
+    }
+  }
+
+  // A `!` after the set applies to it: `#send!` doesn't allow an iso.
+  for(const char* type : {"Id[K] #send!", "Id[Id[K]] #send!", "Id[K] #any!"})
+  {
+    SCOPED_TRACE(type);
+    TearDown();
+    SetUp();
+    std::string src = std::string("class K\ntype Id[X: #any*] is X\n"
+      "primitive P\n  fun f[A: ") + type + "]() => None\n"
+      "  fun g() => f[K iso]()\n";
+    TEST_ERRORS_1(src.c_str(), "type argument is outside its constraint");
+  }
+
+  // The set can also be in a lambda type in an alias.
+  TearDown();
+  SetUp();
+  DO(test_compile(
+    "class K\n"
+    "type Id[X: #any*] is X\n"
+    "type L[X: #any*] is {[A: Id[X] #send*](): None}\n"
+    "type M[X: #any*] is {[A: Hat[X] #send*](): None}\n"
+    "type Hat[X: #any*] is X^\n"
+    "type AnyStar[X: Any #any] is {[A: Id[X] #any*](): None}\n"
+    "type Two[X: #send] is {[A: One[X] #send](): None}\n"
+    "type One[X: #send] is X\n"
+    "primitive P\n"
+    "  fun f(l: L[K], m: M[K]) => l[K iso^](); l[K val](); m[K iso^]()\n"
+    "  fun g(a: AnyStar[K], t: Two[K val]) => a[K iso^](); t[K iso]()\n",
+    "verify"));
+
+  TearDown();
+  SetUp();
+  TEST_ERRORS_1(
+    "class K\n"
+    "type Id[X: #any*] is X\n"
+    "type L[X: #any*] is {[A: Id[X] #send*](): None}\n"
+    "primitive P\n"
+    "  fun f(l: L[K]) => l[K ref]()\n",
+    "type argument is outside its constraint");
+}
+
+
+TEST_F(AliasTest, TypeParamWithACapSetFromAnAliasAsATypeArgument)
+{
+  // In the lambda type, A is at most the constraint of X with the set. So it
+  // can be a type argument for a type parameter with a constraint.
+  struct
+  {
+    const char* constraint;
+    const char* set;
+    const char* need;
+    bool good;
+  } cases[] =
+  {
+    {"Any #any", "#any", "Any #any", true},
+    {"Any #any", "#read", "Any #any", true},
+    {"Any #any", "#read", "Any #read", true},
+    {"Any #any", "#send", "Any #send", true},
+    {"Any #any", "#share", "Any #alias", true},
+    {"Any #read", "#read", "Any #read", true},
+    {"T1 #any", "#read", "T1 #read", true},
+    {"Any val", "#read", "Any #read", true},
+
+    {"Any #any", "#any", "Any #read", false},
+    {"Any val", "#read", "Any val", false},
+    {"Any #any", "#read", "T1 #read", false},
+    {"T1 #any", "#read", "T2 #read", false}
+  };
+
+  for(const auto& c : cases)
+  {
+    for(const char* type : {"Id[X]", "Id[Id[X]]", "Id[X!]"})
+    {
+      std::string src = std::string(
+        "trait T1\n"
+        "trait T2\n"
+        "type Id[X: #any*] is X\n"
+        "class Need[A: ") + c.need + "]\n"
+        "type L[X: " + c.constraint + "] is {[A: " + type + " " + c.set +
+        "](Need[A]): None}\n";
+      SCOPED_TRACE(src);
+      TearDown();
+      SetUp();
+
+      if(c.good)
+        DO(test_compile(src.c_str(), "verify"));
+      else
+        TEST_ERRORS_1(src.c_str(), "type argument is outside its constraint");
+    }
+  }
+}
+
+
+TEST_F(AliasTest, TypeParamWithACapSetFromAnAliasThatChangesAgain)
+{
+  // `rest` is what follows `type L`.
+  struct
+  {
+    const char* rest;
+    bool good;
+  } cases[] =
+  {
+    {"[X: Any iso] is {[A: Id[X] #read](Need[A val]): None}", true},
+    {"[X: Any iso] is {[A: Id[X] #read](Need[box->A]): None}", true},
+    {"[X: T1] is {[A: Id[X] #send](Need[A val]): None}", true},
+
+    // The type argument for X can be a T1 that isn't a T2.
+    {"[X: (T1 ref | T2 val)] is {[A: Id[X] #send](Need2[A box]): None}",
+      false},
+
+    // A can be an iso^.
+    {"[X: Any #any] is {[A: Id[X] #send*](Need[A]): None}", false},
+    {"[X: Any #any] is {[A: X #send*](Need[A]): None}", false},
+
+    // X can be a val while A is a ref.
+    {"[X: Cmp[X] #any] is {[A: Id[X] #read](NeedCmp[A]): None}", false},
+    {"[X: Any #any] is {[A: Id[X] #read](Same[X, A]): None}", false}
+  };
+
+  for(const auto& c : cases)
+  {
+    std::string src = std::string(
+      "trait T1\n"
+      "trait T2\n"
+      "interface Cmp[A]\n"
+      "  fun box c(a: box->A): U8\n"
+      "type Id[X: #any*] is X\n"
+      "class Need[A: Any #any]\n"
+      "class Need2[A: T2 #any]\n"
+      "class NeedCmp[A: Cmp[A] #read]\n"
+      "class Same[X: Any #any, A: X]\n"
+      "type L") + c.rest + "\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+
+    if(c.good)
+      DO(test_compile(src.c_str(), "verify"));
+    else
+      TEST_ERRORS_1(src.c_str(), "type argument is outside its constraint");
+  }
+}
+
+
+TEST_F(AliasTest, TuplesThatOnlyTheCapabilityMakesEqual)
+{
+  const char* src =
+    "type Id[X: #any*] is X\n"
+    "type Two is ((String ref, U8) | (String val, U8))\n"
+    "type Q[X, Y] is (X | Y)\n"
+    "type QF is Q[(String ref, U8), (String val, U8)]\n"
+    "primitive P\n"
+    "  fun a(x: Two box): (String box, U8 box) => x\n"
+    "  fun b(x: QF box): (String box, U8 box) => x\n"
+    "  fun c(x: Id[QF] box): QF box => x\n"
+    "  fun d(x: Q[(String ref, U8), (String val, U8)] box): Two box => x\n";
+
+  DO(test_compile(src, "verify"));
 }

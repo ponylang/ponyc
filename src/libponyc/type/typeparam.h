@@ -340,6 +340,13 @@ ast_t* unwrap_narrowed_typeparam(ast_t* def);
 ast_t* typeparam_declared_constraint(ast_t* def);
 
 /**
+ * Whether `def` is a type parameter of an alias, or the copy of one in the
+ * interface of a lambda type in the alias (AST_FLAG_ALIAS_TYPEPARAM). `def` can
+ * be NULL.
+ */
+bool is_alias_typeparam(ast_t* def);
+
+/**
  * Return true if `def` has AST_FLAG_ALIAS_TYPEPARAM set, or if `def` is a type
  * parameter of a TK_TYPE alias whose body (outside its TK_TYPEPARAMS) encloses
  * `ast`.

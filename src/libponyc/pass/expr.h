@@ -112,13 +112,6 @@ ast_t* find_antecedent_type_with_ffi(pass_opt_t* opt, ast_t* ast,
 void fold_unions(ast_t** astp, pass_opt_t* opt);
 
 /**
- * Like fold_unions, for the body of a type alias. A reference to the alias can
- * apply a capability to the members of a union in the body. So this keeps a
- * member that another one makes redundant only until such a capability applies.
- */
-void fold_alias_body(ast_t** astp, pass_opt_t* opt);
-
-/**
  * Fold the unions in the type of a parameter or a method result as the expr
  * pass does, without checking the type.
  */

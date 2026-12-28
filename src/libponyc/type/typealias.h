@@ -113,9 +113,7 @@ ast_t* typealias_defer_modifier(ast_t* typealiasref, token_id modifier);
 
 /**
  * Like typealias_unfold, but a union or intersection keeps the aliases in it
- * however often they repeat, with one exception. If a capability without a `^`
- * or `!` is applied to an alias, each alias in its body that has a `^` or `!`
- * and no capability is replaced by its type, and that type can be flat.
+ * however often they repeat.
  *
  * Use this for a walk that records its answer for each alias. It goes through
  * each alias once, and a flat type would give it the members of the aliases
@@ -123,14 +121,6 @@ ast_t* typealias_defer_modifier(ast_t* typealiasref, token_id modifier);
  * exponential in the number of levels.
  */
 ast_t* typealias_unfold_nested(ast_t* typealiasref);
-
-/**
- * A copy of `type`, a member of an alias's body or a part of one, with `cap`
- * applied as `A cap` applies it to the body of the alias `A`. The viewpoints in
- * the copy aren't reduced. Caller must free the result with
- * ast_free_unattached.
- */
-ast_t* typealias_member_with_cap(ast_t* type, token_id cap);
 
 /**
  * How many alias references this thread has unfolded, with those that an unfold

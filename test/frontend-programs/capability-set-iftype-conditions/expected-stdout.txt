@@ -50,3 +50,9 @@ narrowed tag: opaque
 of two ref: 98
 of two box: not ref
 of two strings: not a U8
+OfRead[val] #read: ref val box
+OfSend[val] #send: iso val tag
+OfSend[val] #send^: iso^ val tag
+OfSendStar[val] #send*: iso^ iso val tag
+Same #send*^: iso^ val tag
+Same #any*: iso^ iso trn^ trn ref val box tag

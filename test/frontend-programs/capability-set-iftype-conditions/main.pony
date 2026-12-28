@@ -127,6 +127,16 @@ primitive Conditions
     else "none"
     end
 
+// The set replaces the capability of the type argument, also if the alias's type
+// parameter already has the same set as its constraint.
+type Same[X: #any*] is X
+type OfRead[X: #read] is X
+type OfSend[X: #send] is X
+type OfSendStar[X: #send*] is X
+
+interface val Condition
+  fun apply[A: Text #any*](): Bool
+
 actor Main
   let _out: OutStream
 
@@ -449,6 +459,7 @@ actor Main
     _out.print("of two box: " + Fields.of_two[U8, Cell[U8] box](Cell[U8](8)))
     _out.print("of two strings: " +
       Fields.of_two[String, Cell[String] ref](Cell[String]("x")))
+    aliases()
 
   // Prints the capabilities for which a condition is true.
   fun show(name: String, results: Array[Bool]) =>
@@ -464,3 +475,29 @@ actor Main
 
   fun line(name: String, result: Bool) =>
     _out.print(name + ": " + result.string())
+
+  fun aliases() =>
+    show_condition("OfRead[val] #read", {[A: Text #any*](): Bool =>
+      iftype A <: OfRead[Text val] #read then true else false end })
+    show_condition("OfSend[val] #send", {[A: Text #any*](): Bool =>
+      iftype A <: OfSend[Text val] #send then true else false end })
+    show_condition("OfSend[val] #send^", {[A: Text #any*](): Bool =>
+      iftype A <: OfSend[Text val] #send^ then true else false end })
+    show_condition("OfSendStar[val] #send*", {[A: Text #any*](): Bool =>
+      iftype A <: OfSendStar[Text val] #send* then true else false end })
+    show_condition("Same #send*^", {[A: Text #any*](): Bool =>
+      iftype A <: Same[Text] #send*^ then true else false end })
+    show_condition("Same #any*", {[A: Text #any*](): Bool =>
+      iftype A <: Same[Text] #any* then true else false end })
+
+  fun show_condition(name: String, condition: Condition) =>
+    show(name, [
+      condition[Text iso^]()
+      condition[Text iso]()
+      condition[Text trn^]()
+      condition[Text trn]()
+      condition[Text ref]()
+      condition[Text val]()
+      condition[Text box]()
+      condition[Text tag]()
+    ])

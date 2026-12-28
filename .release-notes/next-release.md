@@ -4682,35 +4682,29 @@ ponyc used to add `+cx16` to every x86-64 target, even when `--features` turned 
 
 This also applies to C code that ponyc compiles from your C shims. If that code uses 16-byte atomic operations and you build with `--cpu=x86-64`, or with `--triple` and no `--cpu`, pass `--features=+cx16`.
 
-## Apply a type alias's capability under the viewpoint in the alias
+## Make a single capability on a type alias replace the alias's viewpoint in generic code
 
-A capability written on a type alias whose body is a viewpoint, such as `V[Foo val] ref` with `type V[X] is box->X`, used to replace what the viewpoint gave. So `V[Foo val] ref` was `Foo ref`, while generic code saw the viewpoint whenever a type argument was a type parameter. The meaning of the alias changed with its type arguments. With a type parameter on the left of the viewpoint, as in `W[Y, Foo ref] ref` with `type W[A, X] is A->X`, generic code could return a field of a `val` object as a `ref`.
-
-The capability now applies to what the alias names, and the viewpoint applies on top of it, whatever the type argument is. `V[Foo val] ref` is `box->(Foo ref)`, which is `Foo box`, and `V[Foo iso] iso` is `box->(Foo iso)`, which is `Foo tag`. Code that relied on the capability replacing the viewpoint, such as using `V[Foo val] ref` as a `ref` or `V[Foo iso] iso` as an `iso`, no longer compiles. A method call on a value of such a type now requires the capability that the alias gives, viewpoint included.
-
-Before:
+A single capability on a type alias, such as `ref`, replaces what a viewpoint in the alias gives. With `type V[X] is box->X`, `V[Foo val] ref` is a `Foo ref`. In generic code, `ponyc` kept the viewpoint if a type argument was a type parameter, so the meaning of the alias changed with its type arguments. Generic code could then return a field of a `val` object as a `ref`:
 
 ```pony
-type V[X] is box->X
+type W[A, X] is A->X
 
 class Foo
+  fun ref change() => None
+
+class Bar
+  var foo: Foo ref = Foo
 
 primitive P
-  fun f(a: V[Foo val] ref): Foo ref => a
+  fun get[Y: Bar #read](y: Y): W[Y, Foo ref] ref => y.foo
+  fun f(b: Bar val) => get[Bar val](b).change()
 ```
 
-After:
+`W[Y, Foo ref] ref` is now a `Foo ref` in generic code too. The method `get` is an error, because `y.foo` isn't a `Foo ref` for every `Y`. If you want the viewpoint, leave out the capability on the alias:
 
 ```pony
-type V[X] is box->X
-
-class Foo
-
-primitive P
-  fun f(a: V[Foo val] ref): Foo box => a
+  fun get[Y: Bar #read](y: Y): W[Y, Foo ref] => y.foo
 ```
-
-A viewpoint in a type argument still works as before: the alias's capability replaces what it gives. `Id[box->Foo ref] iso` is `Foo iso`.
 
 ## Fix type alias capabilities that let a `box` method mutate its fields
 
@@ -6837,7 +6831,7 @@ When you passed a darwin target triple, such as `--triple arm64-apple-darwin22.0
 
 A capability written where you use a type alias is a capability override, such as `Id[A] tag` with `type Id[X] is X`. Such an override can apply to a type parameter. `ponyc` accepted that. It type-checked generic code with the written capability, but the code ran with the type argument's capability. So code could mutate a `val` object, read fields through a `tag`, or send a `ref` to another actor.
 
-`ponyc` now applies such an override to the type argument, both when it type-checks the generic code and when it compiles it. With `type Id[X] is X` and `A: Any #any`, a parameter `x: Id[A] tag` is a `tag` for every type argument, and a parameter `x: Id[A] ref` is a `ref` for every type argument. The override also applies at call sites. For example, with `class Mutator[A: TMut #any]` and `fun mutate(x: ref->Id[A] ref)`, a call to `Mutator[Foo val].mutate` with a `Foo val` argument compiled and let `mutate` change a `val` object. That call is now rejected, because the parameter is a `ref`. When the alias has a viewpoint, such as `V[T] ref` with `type V[X] is box->X`, the viewpoint applies on top of the override: `V[T] ref` is `box->(T ref)`. When a type parameter's type argument is a tuple, the override applies to each element. For example, if `class G[A: Any #any]` has a parameter of type `Id[A] val`, then in `G[(Foo ref, Foo ref)]` that parameter is a `(Foo val, Foo val)`. The same holds for a tuple type argument written directly, when the alias body isn't itself a tuple: with `type U[X] is (X | None)`, `U[(Foo ref, Foo ref)] val` is `((Foo val, Foo val) | None)`, where it used to leave the elements as `Foo ref`.
+`ponyc` now applies such an override to the type argument, both when it type-checks the generic code and when it compiles it. With `type Id[X] is X` and `A: Any #any`, a parameter `x: Id[A] tag` is a `tag` for every type argument, and a parameter `x: Id[A] ref` is a `ref` for every type argument. The override also applies at call sites. For example, with `class Mutator[A: TMut #any]` and `fun mutate(x: ref->Id[A] ref)`, a call to `Mutator[Foo val].mutate` with a `Foo val` argument compiled and let `mutate` change a `val` object. That call is now rejected, because the parameter is a `ref`. When the alias has a viewpoint, such as `V[T] ref` with `type V[X] is box->X`, the override replaces what the viewpoint gives: `V[T] ref` is `T ref`. When a type parameter's type argument is a tuple, the override applies to each element. For example, if `class G[A: Any #any]` has a parameter of type `Id[A] val`, then in `G[(Foo ref, Foo ref)]` that parameter is a `(Foo val, Foo val)`. The same holds for a tuple type argument written directly, if the alias with that type argument isn't itself a tuple: with `type U[X] is (X | None)`, `U[(Foo ref, Foo ref)] val` is `((Foo val, Foo val) | None)`, where it used to leave the elements as `Foo ref`.
 
 `ponyc` rejects a capability-set override where it applies to a type parameter (such as `fun f[T, U: Id[T] #read]`), and rejects an explicit capability on the left-hand side of an `iftype` condition or guard. Concrete single-capability overrides on type parameters in constraints and `iftype` right-hand sides (such as `U: Id[T] val`) are accepted.
 
@@ -9602,30 +9596,19 @@ actor Main
 
 The error said `function 'Worker_box_notify_o' is marked \noalloc\ but performs an FFI call`. The same failure happened when a trait declared a `be \noalloc\` and the actor's `be` took a parameter that is traced differently, such as `String tag` for the trait's `String val`. These programs now compile. In release builds, a `\noalloc\` method that calls `notify` through the trait still fails at link time.
 
-## Apply a type alias's capability under a viewpoint in its body
+## Keep the viewpoint in a type alias with a capability set on the alias
 
-A capability written on a type alias reference replaces the capability of each type it reaches in the alias body, including a type on the right side of `->`. When that type wasn't a type parameter, the compiler applied the viewpoint first and then replaced the result's capability, so the viewpoint was lost:
-
-```pony
-type B is (box->String ref | U8)
-
-// Before: B iso was (String iso | U8 iso).
-// Now: B iso is (String tag | U8 iso), because box->String iso is String tag.
-```
-
-The same type written through a type parameter, such as `type B2[T] is (box->T | U8)` with `B2[String ref] iso`, already gave `(String tag | U8 iso)`. The two forms now agree. The same applies when the right side of `->` is an alias written with `!` or `^`, such as `box->S!`: the capability applies to `S`, and it replaces the `!`. See "Replace `!` and `^` when a type alias has a capability".
-
-Because the viewpoint now applies, some capabilities are weaker than before, and code that relied on the old result no longer compiles. For example, `B ref` is now `(String box | U8 ref)`, so it is no longer a subtype of `(String ref | U8 ref)`. To keep the old type, write it without the viewpoint:
+A capability set, such as `#read`, on a type alias replaced a viewpoint in the alias. Now the viewpoint stays. A type constraint and an `iftype` condition can't have a viewpoint, so such an alias with a capability set is an error there. Write the type without the viewpoint instead:
 
 ```pony
-// Before: B ref was (String ref | U8 ref).
+// Before
 type B is (box->String ref | U8)
+class K[T: B #read]
 
-// After: write the type you want directly.
+// After
 type B is (String ref | U8)
+class K[T: B #read]
 ```
-
-A capability set such as `#read` on such an alias now leaves a viewpoint in the type, so it can't be used in a type constraint or an `iftype` condition, the same as the type parameter form.
 
 ## Fix calls and matches through an interface that a value reached through another type
 

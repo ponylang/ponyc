@@ -2067,9 +2067,9 @@ TEST_F(CapSeriesTest, GuardOnAliasCapSubjectNotShadowed)
   DO(test_compile(src, "verify"));
 }
 
-// In generic code too, V[T] ref is box->(T ref), so a box method can return
-// its field as one.
-TEST_F(CapSeriesTest, AliasCapUnderViewOnTypeParamKeepsViewpoint)
+// The `ref` replaces the viewpoint in generic code too. So `V[T] ref` is
+// `T ref`, and a box method can't return a field as one.
+TEST_F(CapSeriesTest, AliasCapReplacesViewOnTypeParam)
 {
   const char* src =
     "class A\n"
@@ -2079,12 +2079,11 @@ TEST_F(CapSeriesTest, AliasCapUnderViewOnTypeParamKeepsViewpoint)
     "  new create(f': T) => f = f'\n"
     "  fun box get(): V[T] ref => f\n";
 
-  TEST_COMPILE(src);
+  TEST_ERRORS_1(src, "function body isn't the result type");
 }
 
-// With a type parameter on the viewpoint's left, the viewpoint stays for
-// every type argument, so a val receiver's field can't come back as a ref.
-TEST_F(CapSeriesTest, AliasCapUnderTypeParamViewNotRefForVal)
+// `W[Y, Foo ref] ref` is `Foo ref`, and `y.f` isn't one for every Y.
+TEST_F(CapSeriesTest, AliasCapReplacesTypeParamView)
 {
   const char* src =
     "type W[A, X] is A->X\n"
@@ -2096,10 +2095,10 @@ TEST_F(CapSeriesTest, AliasCapUnderTypeParamViewNotRefForVal)
     "  fun g[Y: Bar #read](y: Y): W[Y, Foo ref] ref => y.f\n"
     "  fun h(b: Bar val) => g[Bar val](b).m()\n";
 
-  TEST_ERRORS_1(src, "receiver type is not a subtype of target type");
+  TEST_ERRORS_1(src, "function body isn't the result type");
 }
 
-TEST_F(CapSeriesTest, AliasCapUnderTypeParamViewReadOnlyAllowed)
+TEST_F(CapSeriesTest, AliasCapReplacesTypeParamViewWithBox)
 {
   const char* src =
     "type W[A, X] is A->X\n"
@@ -2109,7 +2108,7 @@ TEST_F(CapSeriesTest, AliasCapUnderTypeParamViewReadOnlyAllowed)
     "primitive P\n"
     "  fun g[Y: Bar #read](y: Y) =>\n"
     "    let w: W[Y, Foo ref] box = y.f\n"
-    "    let z: Y->Foo box = w\n";
+    "    let z: Foo box = w\n";
 
   TEST_COMPILE(src);
 }
@@ -2158,28 +2157,18 @@ TEST_F(CapSeriesTest, GuardOnAliasSubjectWithoutCapShadowed)
   DO(test_expected_errors(src, "verify", errs));
 }
 
-// A viewpoint written in the alias body applies on top of the alias's
-// capability: V[A val] ref is box->(A ref), which is A box.
-TEST_F(CapSeriesTest, AliasCapUnderConcreteViewKeepsViewpoint)
+// The `ref` replaces the viewpoint and the `val`, so V[A val] ref is A ref.
+TEST_F(CapSeriesTest, AliasCapReplacesConcreteView)
 {
   const char* src =
     "class A\n"
     "type V[X] is box->X\n"
     "primitive P\n"
-    "  fun f(a: V[A val] ref): A box => a\n";
+    "  fun f(a: V[A val] ref): A box => a\n"
+    "  fun g(a: V[A val] ref): A ref => a\n"
+    "  fun h(a: A ref): V[A val] ref => a\n";
 
   TEST_COMPILE(src);
-}
-
-TEST_F(CapSeriesTest, AliasCapUnderConcreteViewIsNotRef)
-{
-  const char* src =
-    "class A\n"
-    "type V[X] is box->X\n"
-    "primitive P\n"
-    "  fun f(a: V[A val] ref): A ref => a\n";
-
-  TEST_ERRORS_1(src, "function body isn't the result type");
 }
 
 // An arrow type argument reaches an alias capability at reification. G's
@@ -2265,9 +2254,8 @@ TEST_F(CapSeriesTest, AliasCapOnConcreteThisViewTypeArgReplacesViewpoint)
   TEST_ERRORS_1(src, "function body isn't the result type");
 }
 
-// A receiver check builds the capability it needs on the alias's unfolded
-// type, so a viewpoint in the alias doesn't weaken it.
-TEST_F(CapSeriesTest, ReceiverCheckThroughAliasNeedsRef)
+// `y.f` is a `Foo val` if Y is a `Bar val`, so it isn't a W[Y, Foo ref] ref.
+TEST_F(CapSeriesTest, AliasCapReplacesViewForAssignment)
 {
   const char* src =
     "type W[A, X] is A->X\n"
@@ -2278,6 +2266,23 @@ TEST_F(CapSeriesTest, ReceiverCheckThroughAliasNeedsRef)
     "primitive P\n"
     "  fun g[Y: Bar #read](y: Y) =>\n"
     "    let w: W[Y, Foo ref] ref = y.f\n"
+    "    w.m()\n";
+
+  TEST_ERRORS_1(src, "right side must be a subtype of left side");
+}
+
+// Without a capability on the alias, the viewpoint stays.
+TEST_F(CapSeriesTest, ReceiverCheckThroughAliasWithViewpoint)
+{
+  const char* src =
+    "type W[A, X] is A->X\n"
+    "class Foo\n"
+    "  fun ref m() => None\n"
+    "class Bar\n"
+    "  var f: Foo ref = Foo\n"
+    "primitive P\n"
+    "  fun g[Y: Bar #read](y: Y) =>\n"
+    "    let w: W[Y, Foo ref] = y.f\n"
     "    w.m()\n";
 
   TEST_ERRORS_1(src, "receiver type is not a subtype of target type");
@@ -2345,8 +2350,8 @@ TEST_F(CapSeriesTest, DeeplyNestedAliasCapInConstraintAllowed)
 }
 
 // A type alias's capability on a tuple type argument applies to each
-// element, as any recorded change does. A tuple written in the alias body
-// keeps its elements' capabilities.
+// element, as any recorded change does. It also applies to each element of a
+// tuple in a union in the alias's body.
 static const char* const tuple_generic =
   "type Id[X] is X\n"
   "class Foo\n"
@@ -2374,7 +2379,7 @@ TEST_F(CapSeriesTest, AliasCapOnTupleElementsRejectsRefArgument)
   TEST_ERRORS_1(src.c_str(), "argument not assignable to parameter");
 }
 
-TEST_F(CapSeriesTest, AliasCapOnTupleInAliasBodyLeavesElements)
+TEST_F(CapSeriesTest, AliasCapOnTupleInAliasBodyChangesElements)
 {
   const char* src =
     "class Foo\n"
@@ -2382,7 +2387,7 @@ TEST_F(CapSeriesTest, AliasCapOnTupleInAliasBodyLeavesElements)
     "primitive Q\n"
     "  fun g(f: Foo ref): P val => (f, f)\n";
 
-  TEST_COMPILE(src);
+  TEST_ERRORS_1(src, "function body isn't the result type");
 }
 
 // The capability applies to an actor element too: with Z = (USize, Actr tag),

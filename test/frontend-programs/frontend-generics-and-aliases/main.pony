@@ -1,6 +1,6 @@
 actor Main
   new create(env: Env) =>
-    let collector = _Collector(env, 1)
+    let collector = _Collector(env, 2)
     let out: _SyncOut ref = _SyncOut
     IG01Run(out)
     IG02Run(out)
@@ -44,4 +44,6 @@ actor Main
     IG40Run(out)
     IG41Run(out)
     IG42Run(out)
+    IG43Run(out, collector)
+    IG44Run(out)
     collector.sync_done(out.into_val())
