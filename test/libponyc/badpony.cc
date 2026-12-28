@@ -13309,3 +13309,50 @@ TEST_F(BadPonyTest, StructAsGenericClassTypeArgumentRejected)
   DO(test_expected_errors(src, "expr", errs));
   DO(check_error_line(0, 12));
 }
+
+// A `Bool box` field is a `this->Bool box` in a `fun box`. It's still a Bool.
+TEST_F(BadPonyTest, BoolFieldAsAConditionInABoxMethod)
+{
+  const char* const bodies[] =
+  {
+    "if b then 1 else 2 end",
+    "while b do 1 else 2 end",
+    "repeat 1 until b end",
+    "match U8(1) | 1 if b => 1 else 2 end",
+    "if if b then b else true end then 1 else 2 end"
+  };
+
+  for(const char* type : {"Bool box", "(Bool | Bool box)", "B"})
+  {
+    for(const char* body : bodies)
+    {
+      std::string src = std::string("type B is (Bool | Bool box)\n"
+        "class K\n"
+        "  let b: ") + type + "\n"
+        "  new create(b': " + type + ") => b = b'\n"
+        "  fun f(): U8 =>\n"
+        "    " + body + "\n"
+        "actor Main\n"
+        "  new create(env: Env) =>\n"
+        "    K(true).f()\n";
+      SCOPED_TRACE(src);
+      TearDown();
+      SetUp();
+      DO(test_compile(src.c_str(), "ir"));
+    }
+  }
+
+  // Not every value of these is a Bool.
+  for(const char* type : {"(Bool box | None)", "(Bool, Bool)", "U8"})
+  {
+    std::string src = std::string("class K\n"
+      "  let b: ") + type + "\n"
+      "  new create(b': " + type + ") => b = b'\n"
+      "  fun f(): U8 =>\n"
+      "    if b then 1 else 2 end\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_ERRORS_1(src.c_str(), "condition must be a Bool");
+  }
+}

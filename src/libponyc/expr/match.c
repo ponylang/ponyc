@@ -1890,7 +1890,7 @@ static ast_t* make_pattern_type(pass_opt_t* opt, ast_t* pattern)
     ok = false;
   }
 
-  if(!is_bool_value(result, opt))
+  if(!is_bool_value(result))
   {
     ast_error(opt->check.errors, pattern,
       "eq must return Bool when pattern matching");
@@ -4322,7 +4322,7 @@ bool expr_case(pass_opt_t* opt, ast_t* ast)
     if(is_typecheck_error(guard_type))
     {
       ok = false;
-    } else if(!is_bool_value(guard_type, opt)) {
+    } else if(!is_bool_value(guard_type)) {
       ast_error(opt->check.errors, guard,
         "guard must be a boolean expression");
       ok = false;
