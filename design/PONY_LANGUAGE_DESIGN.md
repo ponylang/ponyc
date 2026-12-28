@@ -60,7 +60,7 @@ Update `## Topic Files` below whenever you add, rename, move, or remove a topic 
   - Implications: Viewpoint adaptation and recovery.
 - [Construction, Actors, and Program Lifecycle](language/construction-actors-and-lifecycle.md): Program startup and shutdown, `_final` restrictions, whole-program indeterminate checks, `\noalloc\`, actors and behaviours, field initialisation, consumed-field checks, incomplete `this`, and `embed` fields.
   - Principles: Program lifecycle, Whole-program checking, `\noalloc\`, Actors and behaviours, Construction and embedded fields.
-  - Implications: Finalisers, Actors.
+  - Implications: Finalisers, `\noalloc\` verification, Actors.
 - [Foreign Function Interface (FFI), Bare Types, and `\c_api\`](language/ffi-bare-types-and-c-api.md): FFI safety and C representation mapping, bare functions, bare lambda C ABI and capability rules, `addressof`, `Pointer[None]` call-site arguments, and `\c_api\` exports.
   - Principles: Foreign function interface (FFI).
   - Implications: FFI, `addressof`, and `\c_api\`.
