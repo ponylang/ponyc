@@ -941,6 +941,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Require one inferred element type to recover an array literal automatically ([PR #9105](https://github.com/ponylang/ponyc/pull/9105))
 - Give an argument on a union a type that all members take ([PR #9127](https://github.com/ponylang/ponyc/pull/9127))
 - Change which generic code can read through a consumed `iso` or `trn` ([PR #9110](https://github.com/ponylang/ponyc/pull/9110))
+- Join tuples that are subtypes of each other in a union ([PR #9177](https://github.com/ponylang/ponyc/pull/9177))
 
 ## [0.78.2] - 2026-11-12
 
