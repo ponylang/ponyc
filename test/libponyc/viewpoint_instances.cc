@@ -60,6 +60,13 @@ TEST_F(ViewpointInstancesTest, Accepted)
     "fun f[A: (C trn | C ref)](s: (iso->A | None)) =>\n"
     "    match consume s | let y: C iso => None end",
 
+    // V can't be a ref, and iso->B is an iso or a val.
+    "fun f[V: D #read](s: C val): (V->C ref | None) =>\n"
+    "    iftype V <: (D val | D box) then s end",
+    "fun f[B: (D ref | D val)](s: iso->B) => s.view()",
+    "fun f[V: C #read](s: V->D iso) =>\n"
+    "    iftype V <: (C ref | C val) then s.view() end",
+
     // Each capability that A can have fits the pattern.
     "fun f[A: (C iso | None)](s: A) =>\n"
     "    match consume s | let y: A box => None end",
@@ -212,6 +219,14 @@ TEST_F(ViewpointInstancesTest, Rejected)
     {"fun f[A: C #read]() =>\n"
       "    iftype A <: (C ref | C val) then Same[A, C ref] end",
       "type argument is outside its constraint"},
+    // Nothing makes B have the same capability as A.
+    {"fun f[A: C #read, B: C #read](s: Same[A->C ref, B]) => None",
+      "type argument is outside its constraint"},
+    // V can be a ref, and iso->B can be a tag.
+    {"fun f[V: D #read](s: C val): (V->C ref | None) =>\n"
+      "    iftype V <: (D ref | D box) then s end", body},
+    {"fun f[B: (D ref | D box)](s: iso->B) => s.view()",
+      "receiver type is not a subtype of target type"},
     // Outside the iftype, A can be a String val.
     {"fun f[T: D iso, A: Any #alias](s: val->A): (T^->A | None) =>\n"
       "    iftype A <: String tag then None else consume s end", body},
@@ -234,6 +249,10 @@ TEST_F(ViewpointInstancesTest, Rejected)
 TEST_F(ViewpointInstancesTest, LinkedTypeParametersAccepted)
 {
   const char* methods[] = {
+    // A type argument for a constraint that is a viewpoint.
+    "fun f[A: C #read, B: A](s: Same[A->C ref, B]) => None",
+    "fun f[A: C #read, B: A](s: Same[B->C ref, A]) => None",
+
     // An alias in a constraint links the two type parameters too.
     "fun f[A: C #read, B: C #read, E: (Id[A] & Id[B])](s: Src[B->E] box):\n"
     "    A->A => s.take()",
