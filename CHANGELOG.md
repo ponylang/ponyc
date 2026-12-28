@@ -770,6 +770,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix valid nested `iftype` conditions on two type parameters being rejected ([PR #9107](https://github.com/ponylang/ponyc/pull/9107))
 - Fix `\noalloc, inline\` methods that allocate ([PR #9207](https://github.com/ponylang/ponyc/pull/9207))
 - Report one error for a numeric literal that can't take the type of the other branches ([PR #9214](https://github.com/ponylang/ponyc/pull/9214))
+- Fix valid code being rejected in methods with an `iftype` guard ([PR #9241](https://github.com/ponylang/ponyc/pull/9241))
 
 ### Added
 
