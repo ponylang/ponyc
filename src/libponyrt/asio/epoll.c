@@ -5,6 +5,7 @@
 #ifdef ASIO_USE_EPOLL
 
 #include "../actor/messageq.h"
+#include "../lang/process.h"
 #include "../mem/pool.h"
 #include "../sched/annotate.h"
 #include "../sched/cpu.h"
@@ -153,12 +154,12 @@ void ponyint_asio_backend_child_reset_signals(asio_backend_t* b)
     signal_subscribers_t* subs = &b->sighandlers[sig];
     struct sigaction current;
 
-    if(sigaction(sig, NULL, &current) != 0)
+    if(ponyint_child_sigaction(sig, NULL, &current) != 0)
       continue;
 
     if(((current.sa_flags & SA_SIGINFO) == 0) &&
       (current.sa_handler == signal_handler))
-      sigaction(sig, &subs->saved_action, NULL);
+      ponyint_child_sigaction(sig, &subs->saved_action, NULL);
   }
 }
 
