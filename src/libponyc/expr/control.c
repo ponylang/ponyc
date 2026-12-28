@@ -1325,20 +1325,30 @@ static bool branch_check_fit(pass_opt_t* opt, ast_t* branch, ast_t* target,
 
   if((fit == CONTROL_FIT_FFI) && !ffi_type_ok(errorf, value, branch_type,
     "cannot pass tuples as FFI arguments", opt))
+  {
+    // A union can be a tuple too, so the source doesn't always show one.
+    if(errorf != NULL)
+      ast_error_frame(errorf, value, "this branch's value has type %s",
+        ast_print_type(branch_type, opt->strtab));
+
     return false;
+  }
 
   errorframe_t info = NULL;
 
-  // The type of an iftype that has no valid type of its own doesn't count.
-  // Check its branches, which also gives it a type if `retype` is true.
-  bool no_own_type = (outer == NULL) && iftype_used_declared_target(branch);
-
-  if(!no_own_type && branch_value_fits(opt, value, branch_type, target, fit,
-    outer, (errorf != NULL) ? &info : NULL))
-    return true;
-
   ast_t* inner = (fit == CONTROL_FIT_FFI) ?
     iftype_of_value(branch) : control_of_value(branch, opt);
+
+  // The type of an iftype that has no valid type of its own doesn't count.
+  // Check its branches, which also gives it a type if `retype` is true. For an
+  // FFI argument, always check them: a tuple in one of them is an error, also
+  // if the type of the iftype isn't a tuple.
+  bool check_branches = (fit == CONTROL_FIT_FFI) ? (inner != NULL) :
+    ((outer == NULL) && iftype_used_declared_target(branch));
+
+  if(!check_branches && branch_value_fits(opt, value, branch_type, target, fit,
+    outer, (errorf != NULL) ? &info : NULL))
+    return true;
 
   if(inner == NULL)
   {

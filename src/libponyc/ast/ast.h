@@ -167,10 +167,11 @@ enum
   // On a TK_TYPEALIASREF only: the program didn't write the `!` or `^` after
   // it. The names pass put it there (typealias_defer_modifier).
   AST_FLAG_DEFERRED_MODIFIER = AST_FLAG_ARROW_BUILT,
-  // On TK_IFTYPE_SET only (disjoint from types): an argument of an FFI call, or
-  // an iftype at the end of a branch of one. Each branch fits the parameter,
-  // but the type of the branches together doesn't, or isn't valid. The node has
-  // the parameter's type, so only the branch's own type shows a tuple.
+  // On TK_IFTYPE_SET only (disjoint from types): an argument of an FFI call
+  // whose branches each fit the parameter, although the type of the branches
+  // together doesn't, or isn't valid. Also each iftype at the end of a branch
+  // of one, even if its own type fits. The node has the parameter's type, so
+  // only the branch's own type shows a tuple.
   AST_FLAG_FFI_BRANCHES = AST_FLAG_ARROW_BUILT,
   // On a type's ephemerality child only (disjoint from TK_ARROW,
   // TK_TYPEALIASREF, and TK_IFTYPE_SET): the program wrote a `^` here. The

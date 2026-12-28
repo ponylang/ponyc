@@ -173,7 +173,8 @@ ast_t* iftype_of_value(ast_t* value);
  * (value_type_fits). CONTROL_FIT_FFI applies only to direct `iftype`
  * expressions, uses the FFI `Pointer[None]` rule (ffi_void_star_param), rejects
  * a branch that ffi_type_ok rejects, does not recover constructor calls, and on
- * success sets AST_FLAG_FFI_BRANCHES on matched TK_IFTYPE_SET nodes.
+ * success sets AST_FLAG_FFI_BRANCHES on matched TK_IFTYPE_SET nodes. It always
+ * checks the branches of a nested direct `iftype`, also if its type fits.
  */
 bool control_retype_to_fit(pass_opt_t* opt, ast_t* value, ast_t* target,
   control_fit_t fit, errorframe_t* errorf);

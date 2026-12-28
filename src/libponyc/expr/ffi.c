@@ -270,9 +270,12 @@ static bool declared_ffi(pass_opt_t* opt, ast_t* call, ast_t* decl)
       a_type = alias(arg_type, opt);
     }
 
+    // If a branch of an iftype got its type from the parameter, the argument
+    // has no type of its own to check. Check each branch instead.
+    bool no_own_type = iftype_used_declared_target(arg);
     errorframe_t info = NULL;
-    bool fits = ffi_void_star_param(p_type, a_type, opt) ||
-      is_subtype(a_type, target, &info, opt);
+    bool fits = !no_own_type && (ffi_void_star_param(p_type, a_type, opt) ||
+      is_subtype(a_type, target, &info, opt));
 
     bool a_type_is_args = (a_type == arg_type);
 
@@ -300,8 +303,12 @@ static bool declared_ffi(pass_opt_t* opt, ast_t* call, ast_t* decl)
     {
       errorframe_t frame = NULL;
       ast_error_frame(&frame, arg, "argument not a assignable to parameter");
-      ast_error_frame(&frame, arg, "argument type is %s",
-                      ast_print_type(a_type, opt->strtab));
+
+      // At least a part of this type is the parameter's, not the argument's.
+      if(!no_own_type)
+        ast_error_frame(&frame, arg, "argument type is %s",
+                        ast_print_type(a_type, opt->strtab));
+
       ast_error_frame(&frame, param, "parameter type requires %s",
                       ast_print_type(target, opt->strtab));
       final_tag_note(opt, &frame, arg);
