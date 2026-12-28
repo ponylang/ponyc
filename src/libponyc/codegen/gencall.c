@@ -2018,6 +2018,13 @@ static void extend_c_arg(compile_t* c, LLVMValueRef call, unsigned index,
     LLVMAddCallSiteAttribute(call, index + 1, attr);
 }
 
+// Extends the arguments of a call to the bare method m.
+static void extend_bare_args(compile_t* c, LLVMValueRef call, reach_method_t* m)
+{
+  for(size_t i = 0; i < m->param_count; i++)
+    extend_c_arg(c, call, (unsigned)i, m->params[i].type->ast);
+}
+
 // Converts an argument after `...` as C does. A Bool or an integer that's
 // smaller than an int becomes an int, and an F32 becomes a double. LLVM doesn't
 // do this on every platform. type is the Pony type of the argument.
@@ -2464,10 +2471,7 @@ static LLVMValueRef gen_call_maybe_narrow(compile_t* c, ast_t* ast,
         mark_virtual_call(c, t, m, method_name, func, r);
 
         if(bare)
-        {
-          for(size_t p = 0; p < m->param_count; p++)
-            extend_c_arg(c, r, (unsigned)p, m->params[p].type->ast);
-        }
+          extend_bare_args(c, r, m);
 
         if(is_new_call)
         {
@@ -2669,7 +2673,7 @@ LLVMValueRef gen_pattern_eq(compile_t* c, ast_t* pattern, LLVMValueRef r_value,
   mark_virtual_call(c, t, m, c->str_eq, func, result);
 
   if(bare)
-    extend_c_arg(c, result, 0, m->params[0].type->ast);
+    extend_bare_args(c, result, m);
 
   codegen_debugloc(c, NULL);
 
