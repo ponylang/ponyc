@@ -1,4 +1,0 @@
-eph: else ClassEph
-plain: else ClassPlain
-eph: else HasTraitEph
-plain: else HasTraitPlain

@@ -1,0 +1,54 @@
+guard-on-the-bound-of-another-type-parameter: override a
+guard-on-the-bound-of-another-type-parameter: conversion b
+guard-on-the-bound-of-another-type-parameter: other default
+guard-on-the-bound-of-another-type-parameter: number 4
+guard-on-the-bound-of-another-type-parameter: limit 6
+guard-on-the-bound-of-another-type-parameter: chain loop
+guard-on-the-bound-of-another-type-parameter: shown mixed
+guard-on-the-bound-of-another-type-parameter: tested yes
+if-block-ending-with-embed-assign: 0
+iftype-aliased-subject-inherited-method: 1
+iftype-nested-narrowed-local-in-provided-method: 1 2 three 4 5
+iftype-nested-narrowed-local-in-provided-method: captured skipped
+iftype-nested-narrowed-local-in-provided-method: 1 2 three 4 5
+iftype-nested-narrowed-local-in-provided-method: captured skipped
+iftype-nested-narrowed-local-in-provided-method: u8 6 named
+iftype-specialization-guard-without-a-proof: ok
+iftype-specialization-guards-that-both-hold: 0
+iftype-specialization-type-param-capability-set: ok
+iftype-struct-fits-declared-type: 1 1 1 then 1
+iftype-struct-fits-declared-type: 2 2 2 none 2
+iftype-struct-fits-declared-type: 2 2 2 none 2
+inherited-iftype-specialization-same-type-param-twice: 127
+inherited-iftype-type-argument-representation: 1
+inherited-specialization-through-trait-between: body 1
+inherited-specialization-through-trait-between: call 4
+inherited-specialization-through-trait-between: default U8 1
+inherited-specialization-through-trait-between: default U16 2
+inherited-specialization-through-trait-between: two bodies default 5
+inherited-specialization-through-trait-between: two bodies 0
+reach-intersection-subtype-past-divergence-guard: 1
+reach-subtype-past-divergence-guard: 1
+reach-union-subtype-past-divergence-guard: 1
+regression-4178: ok
+regression-4178-loop: ok
+regression-5329: 1
+repeat-without-else-reached: 1
+repeat-without-else-type: 1
+subtype-past-divergence-guard-through-provides: 1
+type-arguments-nested-deeply-or-recursive: 1
+type-arguments-nested-deeply-or-recursive: deep
+type-arguments-nested-deeply-or-recursive: recursive
+type-arguments-nested-deeply-or-recursive: deep trait
+type-arguments-nested-deeply-or-recursive: recursive trait
+type-arguments-nested-deeply-or-recursive: is deep
+type-arguments-nested-deeply-or-recursive: is other deep
+type-arguments-nested-deeply-or-recursive: is recursive
+type-arguments-nested-deeply-or-recursive: is union
+type-arguments-nested-deeply-or-recursive: is something else
+typeparam-cap-conversions-run: 1
+typeparam-cap-conversions-run: 2
+typeparam-cap-conversions-run: 3
+typeparam-cap-conversions-run: 4
+typeparam-cap-conversions-run: 5
+typeparam-cap-conversions-run: 6

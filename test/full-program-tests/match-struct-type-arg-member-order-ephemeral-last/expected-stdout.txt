@@ -1,3 +1,0 @@
-xy
-string s
-0
