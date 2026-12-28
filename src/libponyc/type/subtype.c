@@ -7671,6 +7671,67 @@ static ast_t* arrow_right_end(ast_t* type)
   return type;
 }
 
+// Whether each type in the constraint `type` has one capability, and not a
+// capability set. The type arguments then have the same ones.
+static bool each_cap_is_known(ast_t* type)
+{
+  switch(ast_id(type))
+  {
+    case TK_UNIONTYPE:
+    case TK_ISECTTYPE:
+    case TK_TUPLETYPE:
+      for(ast_t* c = ast_child(type); c != NULL; c = ast_sibling(c))
+      {
+        if(!each_cap_is_known(c))
+          return false;
+      }
+      return true;
+
+    case TK_NOMINAL:
+      switch(type_cap(type))
+      {
+        case TK_ISO:
+        case TK_TRN:
+        case TK_REF:
+        case TK_VAL:
+        case TK_BOX:
+        case TK_TAG:
+          return true;
+
+        default:
+          return false;
+      }
+
+    case TK_TYPEALIASREF:
+    {
+      ast_t* unfolded = counted_unfold(type);
+      bool known = (unfolded != NULL) && each_cap_is_known(unfolded);
+      ast_free_unattached(unfolded);
+      return known;
+    }
+
+    default:
+      return false;
+  }
+}
+
+// Whether a check of kind `check_cap` can compare the viewpoint `arrow` as
+// arrow_of_upper. A constraint check needs the exact capabilities, and an upper
+// bound has them only if each_cap_is_known holds for the constraint.
+static bool can_use_arrow_of_upper(ast_t* arrow, check_cap_t check_cap)
+{
+  if(check_cap != CHECK_CAP_EQ)
+    return true;
+
+  ast_t* right = arrow_right_end(arrow);
+
+  if(ast_id(right) != TK_TYPEPARAMREF)
+    return false;
+
+  ast_t* constraint = typeparam_constraint(right);
+  return (constraint != NULL) && each_cap_is_known(constraint);
+}
+
 // Whether the viewpoint `sub` fits a member of the union `super` that views the
 // same type parameter.
 static bool is_arrow_sub_same_param(ast_t* sub, ast_t* super,
@@ -7704,11 +7765,9 @@ static bool is_arrow_sub_x_impl(ast_t* sub, ast_t* super,
   {
     case TK_UNIONTYPE:
     {
-      // Replacing a type parameter by its upper bound proves no exact
-      // capability, so a constraint check doesn't do it.
       bool use_upper = (check_cap != CHECK_CAP_IGNORE) &&
-        (check_cap != CHECK_CAP_EQ) &&
-        (ast_id(ast_childidx(sub, 1)) != TK_NOMINAL);
+        (ast_id(ast_childidx(sub, 1)) != TK_NOMINAL) &&
+        can_use_arrow_of_upper(sub, check_cap);
 
       // this->T with T: (A ref | None) is a this->A or a None. Which one
       // depends on T, so it can fit the union but no single member. A view that
@@ -7736,7 +7795,9 @@ static bool is_arrow_sub_x_impl(ast_t* sub, ast_t* super,
       if(is_x_sub_union(sub, super, check_cap, NULL, opt))
         return true;
 
-      if(use_upper)
+      // Replacing a type parameter by its upper bound proves no exact
+      // capability, so a constraint check doesn't do it.
+      if(use_upper && (check_cap != CHECK_CAP_EQ))
       {
         // box->T with T: (A box | None) is a T box, which fits (T | B)
         // although the comparisons above fail.
@@ -7764,13 +7825,28 @@ static bool is_arrow_sub_x_impl(ast_t* sub, ast_t* super,
     case TK_TUPLETYPE:
     {
       // A type argument can give a type parameter a tuple as its bound. A
-      // viewpoint doesn't change a type parameter that is always val or tag.
+      // viewpoint changes only capabilities, and nothing at all for a type
+      // parameter that is always val or tag.
       ast_t* right = ast_childidx(sub, 1);
 
-      if((ast_id(right) == TK_TYPEPARAMREF) && ((type_cap(right) == TK_VAL) ||
-        (type_cap(right) == TK_TAG) || (type_cap(right) == TK_CAP_SHARE)))
+      if((check_cap == CHECK_CAP_IGNORE) ||
+        ((ast_id(right) == TK_TYPEPARAMREF) && ((type_cap(right) == TK_VAL) ||
+        (type_cap(right) == TK_TAG) || (type_cap(right) == TK_CAP_SHARE))))
         return is_x_sub_x(right, super, check_cap, errorf, opt);
 
+      // box->T with T: (A ref, B) is a (box->A, box->B).
+      ast_t* view = can_use_arrow_of_upper(sub, check_cap) ?
+        arrow_of_upper(sub, opt) : NULL;
+
+      if((view != NULL) && (ast_id(view) != TK_ARROW) &&
+        (ast_id(view) != TK_NOMINAL) && (ast_id(view) != TK_TYPEPARAMREF))
+      {
+        bool ok = is_x_sub_x(view, super, check_cap, errorf, opt);
+        ast_free_unattached(view);
+        return ok;
+      }
+
+      ast_free_unattached(view);
       return is_single_sub_tuple(sub, super, check_cap, errorf, opt);
     }
 
@@ -7920,8 +7996,7 @@ static bool arrow_parts_fit(ast_t* sub, ast_t* super, check_cap_t check_cap,
     }
 
     // The members of an intersection and the type of an alias are compared on
-    // their own. A viewpoint fits a tuple only if its type parameter is always
-    // val or tag, and the direct comparison covers that.
+    // their own. The direct comparison goes into the elements of a tuple.
     default:
       return false;
   }
