@@ -380,6 +380,95 @@ TEST_F(AddressofTest, ParameterCount)
 }
 
 
+TEST_F(AddressofTest, BareLambdasWithDifferentSignatures)
+{
+  // C gets the lambda itself, so nothing converts the arguments or the result.
+  auto src = [this](const char* first, const char* second, const char* name,
+    const char* constraint = "")
+  {
+    std::string params = std::string("[P") + constraint + ", Q: U8](b: P)";
+
+    return program(std::string("primitive B\n"
+      "  fun @f(x: U8): U8 => x\n"
+      "primitive B2\n"
+      "  fun @f(x: U8): (U8 | None) => x\n"
+      "primitive G\n"
+      "  fun g") + params + " => None\n"
+      "  fun g" + params + " iftype P <: " + first + " or P <: " + second +
+      " => @sink(addressof b." + name + ")\n"
+      "actor Main\n"
+      "  new create(env: Env) => None\n");
+  };
+
+  const char* different[][3] =
+  {
+    {"@{f(U8): U8}", "@{f(U8): Any val}", "f"},
+    {"@{f(U8): Any val}", "@{f(U8): U8}", "f"},
+    {"@{(U8): U8}", "@{(U8): (U8 | None)}", "apply"},
+    {"@{(U8)}", "@{(U8): U8}", "apply"},
+    {"@{(C ref)}", "@{(C box)}", "apply"},
+    {"@{(U8, C ref)}", "@{(U8, C box)}", "apply"},
+    {"B2", "@{f(U8): U8}", "f"},
+    {"@{f(U8): U8}", "B2", "f"},
+  };
+
+  for(auto& t : different)
+  {
+    std::string err = std::string("can't take the address of '") + t[2] +
+      "': the receiver can be a bare lambda with other parameter types or "
+      "another result type than the function pointer";
+    DO(fails(src(t[0], t[1], t[2]), err.c_str()));
+  }
+
+  const char* same[][3] =
+  {
+    {"@{f(U8): U8}", "@{f(U8): U8}", "f"},
+    {"@{(C iso): C iso^}", "@{(C iso): C iso^}", "apply"},
+    {"@{(Q): Q}", "@{(Q): Q}", "apply"},
+
+    // Only U8 satisfies the constraint of Q.
+    {"@{(Q): U8}", "@{(U8): U8}", "apply"},
+    {"@{(U8)}", "@{(U8): None}", "apply"},
+
+    // The function pointer for a bare function can convert.
+    {"B", "@{f(U8): U8}", "f"},
+    {"B", "B2", "f"},
+  };
+
+  for(auto& t : same)
+    DO(compiles(src(t[0], t[1], t[2])));
+
+  // The constraint rules out one of the types.
+  const char* only = ": @{(U8): U8}";
+  DO(compiles(src("@{(U8): U8}", "@{(U8): Any val}", "apply", only)));
+  DO(compiles(src("@{(U8): Any val}", "@{(U8): U8}", "apply", only)));
+  DO(compiles(src("@{(U8, U8): U8}", "@{(U8): U8}", "apply", only)));
+
+  // Each bare lambda satisfies this one.
+  DO(fails(src("@{(U8): U8}", "@{(U8): Any val}", "apply",
+    ": Pointer[None] tag"),
+    "can't take the address of 'apply': the receiver can be a bare lambda "
+    "with other parameter types or another result type than the function "
+    "pointer"));
+
+  // An iftype rules one out, whatever the type argument for Q is.
+  auto nested = [this](const char* other)
+  {
+    return program(std::string("primitive G\n"
+      "  fun g[Q: Any val, P](b: P) => None\n"
+      "  fun g[Q: Any val, P](b: P)\n"
+      "    iftype P <: @{(Q): U8} or P <: ") + other + "\n"
+      "  =>\n"
+      "    iftype P <: @{(Q): U8} then @sink(addressof b.apply) end\n"
+      "actor Main\n"
+      "  new create(env: Env) => None\n");
+  };
+
+  DO(compiles(nested("@{(Q): Any val}")));
+  DO(compiles(nested("@{(Q, Q): U8}")));
+}
+
+
 TEST_F(AddressofTest, UnionOfMethodsThatCDoesNotCallTheSameWay)
 {
   auto src = [this](const char* method, const char* use)
