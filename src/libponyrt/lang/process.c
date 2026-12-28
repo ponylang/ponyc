@@ -75,6 +75,19 @@ PONY_API int32_t ponyint_child_fd_limit()
 // keeps showing descriptors to close can't make it run forever.
 #define CLOSE_LISTED_MAX_PASSES 64
 
+// close() for a child between fork and execve. When asynchronous I/O is
+// running, musl's close() takes locks, signals the I/O thread and waits for it.
+// In a child from a raw clone3, a lock can stay locked for good and the wait
+// never ends. The signal goes to the parent's thread and can end the parent.
+static int child_close(int fd)
+{
+#ifdef PLATFORM_IS_LINUX
+  return (int)syscall(SYS_close, fd);
+#else
+  return close(fd);
+#endif
+}
+
 #ifdef PLATFORM_IS_LINUX
 struct pony_linux_dirent64
 {
@@ -103,7 +116,7 @@ static bool close_listed_fds(int keep)
 
   if((fstatfs(dir_fd, &fs) != 0) || (fs.f_type != PROC_SUPER_MAGIC))
   {
-    close(dir_fd);
+    child_close(dir_fd);
     return false;
   }
 
@@ -115,7 +128,7 @@ static bool close_listed_fds(int keep)
 
     if(lseek(dir_fd, 0, SEEK_SET) != 0)
     {
-      close(dir_fd);
+      child_close(dir_fd);
       return false;
     }
 
@@ -125,7 +138,7 @@ static bool close_listed_fds(int keep)
 
       if(n < 0)
       {
-        close(dir_fd);
+        child_close(dir_fd);
         return false;
       }
 
@@ -157,19 +170,19 @@ static bool close_listed_fds(int keep)
 
         // On Linux close() releases the descriptor unless it fails with
         // EBADF.
-        if((close(fd) == 0) || (errno != EBADF))
+        if((child_close(fd) == 0) || (errno != EBADF))
           closed = true;
       }
     }
 
     if(!closed)
     {
-      close(dir_fd);
+      child_close(dir_fd);
       return true;
     }
   }
 
-  close(dir_fd);
+  child_close(dir_fd);
   return false;
 }
 #endif
@@ -205,7 +218,7 @@ static bool close_listed_fds(int keep)
       if((fd < 3) || (fd == keep))
         continue;
 
-      if((close(fd) == 0) || (errno != EBADF))
+      if((child_close(fd) == 0) || (errno != EBADF))
         closed = true;
     }
 
@@ -224,7 +237,7 @@ static void close_fds_except(int keep, int32_t fd_limit)
   (void)fd_limit;
 
   for(int fd = 3; fd < keep; fd++)
-    close(fd);
+    child_close(fd);
 
   closefrom((keep >= 3) ? (keep + 1) : 3);
 #else
@@ -247,7 +260,7 @@ static void close_fds_except(int keep, int32_t fd_limit)
   for(int fd = 3; fd < fd_limit; fd++)
   {
     if(fd != keep)
-      close(fd);
+      child_close(fd);
   }
 #endif
 }
@@ -261,6 +274,63 @@ static void close_fds_except(int keep, int32_t fd_limit)
 static bool has_handler(const struct sigaction* action)
 {
   return (action->sa_handler != SIG_DFL) && (action->sa_handler != SIG_IGN);
+}
+
+#if defined(PLATFORM_IS_LINUX) && !defined(PONY_TSAN_ENABLED)
+// What the rt_sigaction system call reads and writes. After the flags, the
+// architectures differ in whether there is a restorer before the mask. `rest`
+// has room for both.
+struct pony_kernel_sigaction
+{
+  void (*handler)(int);
+  unsigned long flags;
+  unsigned long rest[3];
+};
+
+pony_static_assert(sizeof(((struct pony_kernel_sigaction*)0)->rest) >=
+  (sizeof(void*) + sizeof(uint64_t)),
+  "rest must have room for a restorer and a 64-bit mask");
+#endif
+
+int ponyint_child_sigaction(int sig, const struct sigaction* action,
+  struct sigaction* old)
+{
+  // ThreadSanitizer installs its own handlers and translates them in its
+  // sigaction, so a build with it calls that. A child in such a build comes
+  // from fork, which resets the C library's lock for SIGABRT.
+#if defined(PLATFORM_IS_LINUX) && !defined(PONY_TSAN_ENABLED)
+  // musl and some versions of glibc take a lock in sigaction, but only for
+  // SIGABRT.
+  if(sig == SIGABRT)
+  {
+    struct pony_kernel_sigaction new_action;
+    struct pony_kernel_sigaction old_action;
+    memset(&new_action, 0, sizeof(new_action));
+    memset(&old_action, 0, sizeof(old_action));
+
+    if(action != NULL)
+    {
+      new_action.handler = action->sa_handler;
+      new_action.flags = (unsigned long)action->sa_flags;
+    }
+
+    // The kernel's signal set has 64 bits on every architecture Pony supports.
+    if(syscall(SYS_rt_sigaction, sig, (action != NULL) ? &new_action : NULL,
+      &old_action, sizeof(uint64_t)) != 0)
+      return -1;
+
+    if(old != NULL)
+    {
+      memset(old, 0, sizeof(*old));
+      old->sa_handler = old_action.handler;
+      old->sa_flags = (int)old_action.flags;
+    }
+
+    return 0;
+  }
+#endif
+
+  return sigaction(sig, action, old);
 }
 
 static void child_reset_signals(const sigset_t* old)
@@ -278,13 +348,14 @@ static void child_reset_signals(const sigset_t* old)
   {
     struct sigaction current;
 
-    if((sigaction(sig, NULL, &current) == 0) && has_handler(&current))
+    if((ponyint_child_sigaction(sig, NULL, &current) == 0) &&
+      has_handler(&current))
     {
       struct sigaction dfl;
       memset(&dfl, 0, sizeof(dfl));
       dfl.sa_handler = SIG_DFL;
       sigemptyset(&dfl.sa_mask);
-      sigaction(sig, &dfl, NULL);
+      ponyint_child_sigaction(sig, &dfl, NULL);
     }
   }
 
@@ -523,12 +594,17 @@ PONY_API bool ponyint_clone3_supported()
  * When clone3 is used, the kernel creates the child and its pidfd atomically,
  * closing the pid-reuse window and ensuring an out-of-fd failure creates no
  * child. Raw clone3 bypasses pthread_atfork handlers, LD_PRELOAD fork
- * interceptors, and glibc's child TID update, so the child must make only
- * async-signal-safe calls and then execve or _exit. If a non-conforming clone3
- * returns pid > 0 with fd < 0, this function checks whether pid is still a
- * child of this process, restores the signal mask, kills and waits on the
- * child if it was still a child (if the kernel reaps it after the check, kill
- * can reach whatever process took the pid), and returns -1 with EBADF.
+ * interceptors, glibc's child TID update, and the C library's reset of its own
+ * locks and threads. So the child must make only async-signal-safe calls and
+ * then execve or _exit. It must also not call a C library function that can
+ * take one of the library's locks or wait for another thread. That rules out
+ * sigaction for SIGABRT (use ponyint_child_sigaction) and close.
+ *
+ * If a non-conforming clone3 returns pid > 0 with fd < 0, this function checks
+ * whether pid is still a child of this process, restores the signal mask, kills
+ * and waits on the child if it was still a child (if the kernel reaps it after
+ * the check, kill can reach whatever process took the pid), and returns -1 with
+ * EBADF.
  *
  * Falls back to fork() + ponyint_child_pidfd_open() when neither SYS_clone3
  * nor __NR_clone3 is defined, when disabled under ThreadSanitizer (raw clone3

@@ -97,9 +97,11 @@ asio_backend_t* ponyint_asio_get_backend();
 #if defined(PLATFORM_IS_POSIX_BASED)
 /**
  * Runs in a child forked from the multithreaded runtime, before execve, so it
- * must stay async-signal-safe. The caller blocks every blockable signal. For
- * each subscribed signal whose disposition is still the runtime's own, puts
- * back the disposition the signal had before the runtime subscribed.
+ * must stay async-signal-safe. On Linux it must also follow the rule about the
+ * C library's locks and threads in ponyint_child_fork_pidfd. The caller blocks
+ * every blockable signal. For each subscribed signal whose disposition is still
+ * the runtime's own, puts back the disposition the signal had before the
+ * runtime subscribed.
  */
 void ponyint_asio_backend_child_reset_signals(asio_backend_t* b);
 #endif

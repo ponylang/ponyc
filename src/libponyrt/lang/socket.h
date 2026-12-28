@@ -178,9 +178,10 @@ bool ponyint_os_sockets_init();
 
 #ifdef PLATFORM_IS_POSIX_BASED
 // Runs in a child forked from the multithreaded runtime, before execve, so it
-// must stay async-signal-safe. The caller blocks every blockable signal. If
-// SIGPIPE is still ignored, puts back its disposition from before
-// ponyint_os_sockets_init ignored it.
+// must stay async-signal-safe. On Linux it must also follow the rule about the
+// C library's locks and threads in ponyint_child_fork_pidfd. The caller blocks
+// every blockable signal. If SIGPIPE is still ignored, puts back its
+// disposition from before ponyint_os_sockets_init ignored it.
 void ponyint_os_sockets_child_reset_sigpipe();
 #endif
 

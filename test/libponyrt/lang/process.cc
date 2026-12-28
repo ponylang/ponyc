@@ -3,6 +3,7 @@
 
 #ifdef PLATFORM_IS_POSIX_BASED
 
+#include <asio/asio.h>
 #include <lang/process.h>
 #include <lang/socket.h>
 
@@ -14,10 +15,16 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+#include <atomic>
 #include <memory>
+#include <string>
+#include <thread>
 #include <vector>
 
 #ifdef PLATFORM_IS_LINUX
+#if !defined(__GLIBC__)
+#include <aio.h>
+#endif
 #include <linux/filter.h>
 #include <linux/seccomp.h>
 #include <stddef.h>
@@ -2639,6 +2646,226 @@ TEST(ProcessChildForkPidfd, ResetsSignalsAndKeepsMask)
       << (WIFEXITED(status) ? WEXITSTATUS(status) : -1);
   }
 }
+
+namespace
+{
+  // Creates children while another thread takes the C library's lock for
+  // SIGABRT again and again. SIGABRT has a handler, so the child reads and sets
+  // its action. Returns "", or what went wrong with a child.
+  std::string fork_while_sigabrt_is_locked()
+  {
+    DispositionGuard guard(SIGABRT);
+
+    if(!guard.saved() || !set_disposition(SIGABRT, handle_signal, 0))
+      return "couldn't set a SIGABRT handler";
+
+    std::atomic<bool> stop{false};
+    std::thread locker([&stop] {
+      while(!stop.load())
+      {
+        struct sigaction current;
+        sigaction(SIGABRT, NULL, &current);
+      }
+    });
+
+    std::string problem;
+
+    for(int i = 0; (i < 500) && problem.empty(); i++)
+    {
+      int32_t pidfd = -1;
+      int32_t pid = ponyint_child_fork_pidfd(&pidfd);
+      int err = errno;
+
+      if(pid == 0)
+        _exit(fork_ok);
+
+      if(pidfd >= 0)
+        close(pidfd);
+
+      int status = 0;
+
+      if(pid < 0)
+        problem = std::string("couldn't create a child: ") + strerror(err);
+      else if(!wait_child_status(pid, &status))
+        problem = "a child didn't end";
+      else if(!WIFEXITED(status) || (WEXITSTATUS(status) != fork_ok))
+        problem = "a child ended with wait status " + std::to_string(status);
+    }
+
+    stop.store(true);
+    locker.join();
+    return problem;
+  }
+}
+
+// musl and some versions of glibc take a lock in sigaction for SIGABRT. The
+// child must not wait for that lock, because the thread that held it doesn't
+// exist in the child.
+TEST(ProcessChildForkPidfd, ChildDoesNotWaitForTheSigabrtLock)
+{
+  if(!ponyint_clone3_supported())
+    GTEST_SKIP() << "without clone3, the C library's fork resets the lock";
+
+  EXPECT_EQ("", fork_while_sigabrt_is_locked());
+}
+
+#if defined(GTEST_HAS_DEATH_TEST) && !defined(USE_SYSTEMATIC_TESTING)
+// With an ASIO backend, the child also reads the action of every signal, to
+// find the ones that the runtime subscribed to.
+TEST(ProcessChildForkPidfd, ChildOfTheRuntimeDoesNotWaitForTheSigabrtLock)
+{
+  if(!ponyint_clone3_supported())
+    GTEST_SKIP() << "without clone3, the C library's fork resets the lock";
+
+  testing::FLAGS_gtest_death_test_style = "threadsafe";
+
+  ASSERT_EXIT(([] {
+    ponyint_asio_init((uint32_t)-1);
+    std::string problem = (ponyint_asio_get_backend() == NULL) ?
+      "couldn't create a backend" : fork_while_sigabrt_is_locked();
+    fprintf(stderr, "%s\n", problem.c_str());
+    fflush(stderr);
+    _exit(problem.empty() ? 0 : 1);
+  }()), testing::ExitedWithCode(0), "");
+}
+#endif
+
+// ponyint_child_sigaction and the C library's sigaction read and set the same
+// action for SIGABRT.
+TEST(ProcessChildSigaction, AgreesWithSigactionForSigabrt)
+{
+  DispositionGuard guard(SIGABRT);
+  ASSERT_TRUE(guard.saved());
+
+  struct sigaction info;
+  memset(&info, 0, sizeof(info));
+  info.sa_sigaction = handle_signal_info;
+  info.sa_flags = SA_SIGINFO;
+  sigemptyset(&info.sa_mask);
+  ASSERT_EQ(0, sigaction(SIGABRT, &info, NULL));
+
+  struct sigaction current;
+  ASSERT_EQ(0, ponyint_child_sigaction(SIGABRT, NULL, &current));
+  EXPECT_TRUE(current.sa_sigaction == handle_signal_info);
+  EXPECT_NE(0, current.sa_flags & SA_SIGINFO);
+
+  void (*handlers[])(int) = {SIG_DFL, SIG_IGN, handle_signal};
+
+  for(void (*handler)(int) : handlers)
+  {
+    ASSERT_TRUE(set_disposition(SIGABRT, handler, 0));
+    ASSERT_EQ(0, ponyint_child_sigaction(SIGABRT, NULL, &current));
+    EXPECT_TRUE(current.sa_handler == handler);
+    EXPECT_EQ(0, current.sa_flags & SA_SIGINFO);
+  }
+
+  for(void (*handler)(int) : {SIG_DFL, SIG_IGN})
+  {
+    ASSERT_TRUE(set_disposition(SIGABRT, handle_signal, 0));
+    struct sigaction action;
+    memset(&action, 0, sizeof(action));
+    action.sa_handler = handler;
+    ASSERT_EQ(0, ponyint_child_sigaction(SIGABRT, &action, &current));
+    EXPECT_TRUE(current.sa_handler == handle_signal);
+    EXPECT_TRUE((handler == SIG_IGN) ? is_ignored(SIGABRT) :
+      is_default(SIGABRT));
+  }
+}
+
+// An ignored SIGABRT stays ignored in the child.
+TEST(ProcessChildForkPidfd, KeepsAnIgnoredSigabrt)
+{
+  DispositionGuard guard(SIGABRT);
+  ASSERT_TRUE(guard.saved());
+  ASSERT_TRUE(set_disposition(SIGABRT, SIG_IGN, 0));
+
+  int32_t pidfd = -1;
+  int32_t pid = ponyint_child_fork_pidfd(&pidfd);
+
+  if(pid == 0)
+  {
+    struct sigaction current;
+    bool right = (ponyint_child_sigaction(SIGABRT, NULL, &current) == 0) &&
+      (current.sa_handler == SIG_IGN);
+    _exit(right ? fork_ok : fork_wrong_state);
+  }
+
+  ASSERT_GT(pid, 0);
+  close(pidfd);
+  EXPECT_EQ(fork_ok, wait_child(pid));
+}
+
+#if !defined(__GLIBC__) && defined(SYS_close_range)
+namespace
+{
+  // Starts an asynchronous read and creates a child that closes its descriptors
+  // one by one. With `list`, the child finds them in /proc/self/fd.
+  int check_close_with_asynchronous_io(bool list)
+  {
+    int fds[2];
+    int err_fds[2];
+
+    if((pipe(fds) != 0) || (pipe(err_fds) != 0))
+      return setup_failed;
+
+    char byte = 0;
+    struct aiocb request;
+    memset(&request, 0, sizeof(request));
+    request.aio_fildes = fds[0];
+    request.aio_buf = &byte;
+    request.aio_nbytes = 1;
+
+    if(aio_read(&request) != 0)
+      return setup_failed;
+
+    int32_t pidfd = -1;
+    int32_t pid = ponyint_child_fork_pidfd(&pidfd);
+
+    if(pid == 0)
+    {
+      bool filtered = list ? reject_syscall(SYS_close_range, ENOSYS) :
+        reject_two_syscalls(SYS_close_range, ENOSYS, SYS_getdents64, ENOSYS);
+
+      if(!filtered)
+        _exit(filter_failed);
+
+      int32_t closed = ponyint_child_close_fds((uint32_t)err_fds[1], 64);
+      _exit((closed == 0) ? ok : close_fds_failed);
+    }
+
+    if(pid < 0)
+      return setup_failed;
+
+    int status = 0;
+
+    if(!wait_child_status(pid, &status))
+      return wrong_status;
+
+    return WIFEXITED(status) ? WEXITSTATUS(status) : wrong_status;
+  }
+}
+
+// In musl, close() signals the thread that does asynchronous I/O on the
+// descriptor and waits for it. That thread doesn't exist in the child, and the
+// signal reaches the parent. So the child must not call it.
+TEST(ProcessChildForkPidfd, ClosesADescriptorWithAsynchronousIo)
+{
+  if(!ponyint_clone3_supported())
+    GTEST_SKIP() << "without clone3, the C library's fork resets its I/O state";
+
+  for(bool list : {true, false})
+  {
+    int code = run_fork_helper([list]() {
+      return check_close_with_asynchronous_io(list);
+    });
+
+    if(code == filter_failed)
+      GTEST_SKIP() << "this host can't install a seccomp filter";
+
+    EXPECT_EQ(ok, code) << (list ? "with a list" : "without a list");
+  }
+}
+#endif
 
 TEST(ProcessChildForkPidfd, PidfdStaysBoundToOriginalChildOnPidReuse)
 {

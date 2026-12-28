@@ -23,6 +23,19 @@ PONY_API int32_t ponyint_win_process_kill(size_t hProcess);
 PONY_API int32_t ponyint_wnohang();
 PONY_API int32_t ponyint_child_fork();
 
+struct sigaction;
+
+/**
+ * sigaction() for a child between fork and execve. On Linux, except under
+ * ThreadSanitizer, a call for SIGABRT doesn't take the C library's lock, which
+ * can stay locked for good in a child from a raw clone3. For SIGABRT, *old has
+ * only the handler and the flags, and the mask in *action is ignored. A handler
+ * set for SIGABRT must not run: replace it with SIG_DFL or SIG_IGN before
+ * SIGABRT is unblocked.
+ */
+int ponyint_child_sigaction(int sig, const struct sigaction* action,
+  struct sigaction* old);
+
 PONY_API int32_t ponyint_child_fd_limit();
 
 PONY_API int32_t ponyint_child_close_fds(uint32_t err_fd, int32_t fd_limit);

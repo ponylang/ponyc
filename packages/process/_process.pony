@@ -212,7 +212,9 @@ class _ProcessPosix is _Process
   =>
     // Prepare the C strings, argp, envp and fd_limit ahead of creating the
     // child: after creating the child, it may only make async-signal-safe
-    // calls, so it can't allocate or call getrlimit.
+    // calls, so it can't allocate or call getrlimit. On Linux it must also
+    // follow the rule about the C library's locks and threads in
+    // ponyint_child_fork_pidfd.
     let path_c = path.cstring()
     let wdir_c: Pointer[U8] tag =
       match \exhaustive\ wdir
