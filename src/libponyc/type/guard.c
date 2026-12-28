@@ -6496,7 +6496,8 @@ typedef struct guard_alias_pair_t
   const struct guard_alias_pair_t* outer;
 } guard_alias_pair_t;
 
-// The most work that one comparison of two types for agreement does.
+// The most work that one comparison of two types for agreement does. For
+// AGREE_MERGE_EQUIVALENT, it's four times this (see guard_types_agree_in).
 // Through a lambda type, the type arguments of a recursive alias can grow at
 // each level, so a comparison might not end.
 #define GUARD_WORK_LIMIT 100000
@@ -6511,6 +6512,13 @@ typedef struct guard_shared_t
   // lambda type around it. Without the ones that agree, the work can double
   // with each level of aliases.
   type_pairs_t known;
+
+  // For AGREE_MERGE_EQUIVALENT, the type that each union becomes when its
+  // equivalent tuples are joined, or NULL if it stays as it is. `joined_types`
+  // has those types. The comparison of two lambda types starts with an empty
+  // one, because the type parameters in these types can be its own.
+  alias_memo_t* joined;
+  astlist_t* joined_types;
 } guard_shared_t;
 
 // How two types are compared. In all but the first two modes, generic lambda
@@ -6530,7 +6538,8 @@ typedef enum
 
   // As AGREE_MERGE, for two types that are subtypes of each other. Viewpoints
   // don't count in two parts that are equivalent, and neither does a `!` or a
-  // `^` that doesn't change a type parameter.
+  // `^` that doesn't change a type parameter. A union of equivalent tuples is
+  // the same as the tuple that they join to (see type_join_equivalent_tuples).
   AGREE_MERGE_EQUIVALENT,
 
   // As AGREE_MERGE, but a type parameter in the first type, or a viewpoint
@@ -6724,6 +6733,8 @@ static bool guard_spend_work(const guard_agree_t* with, size_t work)
   return true;
 }
 
+static void guard_joined_free(guard_shared_t* shared);
+
 // Whether two lambda types have the same method name and signature, wherever
 // each of them is written. Their capabilities are the caller's to compare.
 static guard_rel_t guard_lambda_types_agree(ast_t* a, ast_t* b,
@@ -6773,6 +6784,12 @@ static guard_rel_t guard_lambda_types_agree(ast_t* a, ast_t* b,
       guard_binders_t binders = {tps_a, tps_b, with->binders};
       guard_agree_t inner = *with;
       inner.binders = &binders;
+
+      // The joined types can name the type parameters, which end with `fun_a`.
+      alias_memo_t* outer_joined = with->shared->joined;
+      astlist_t* outer_joined_types = with->shared->joined_types;
+      with->shared->joined = NULL;
+      with->shared->joined_types = NULL;
 
       res = guard_types_agree_rec(result_a, result_b, &inner, opt);
 
@@ -6831,6 +6848,10 @@ static guard_rel_t guard_lambda_types_agree(ast_t* a, ast_t* b,
         tp_a = ast_sibling(tp_a);
         tp_b = ast_sibling(tp_b);
       }
+
+      guard_joined_free(with->shared);
+      with->shared->joined = outer_joined;
+      with->shared->joined_types = outer_joined_types;
     }
 
     ast_free_unattached(fun_a);
@@ -8382,9 +8403,10 @@ static bool guard_names_typeparam(ast_t* type, ast_t* tps)
 // Whether it's known if `a` and `b` agree: they are the same tree, they have
 // been compared before, or a recursive alias got back to a pair of types that
 // is already being compared. If so, or if there isn't enough work left to
-// compare them, sets `res`. If not, sets `pair` to the entry for the two.
+// compare them, sets `res`. If not, sets `pair` to the entry for the two. That
+// uses one unit of work for each `nodes_per_work` nodes of the two types.
 static bool guard_agreement_known(ast_t* a, ast_t* b, const guard_agree_t* with,
-  guard_alias_pair_t* pair, guard_rel_t* res)
+  size_t nodes_per_work, guard_alias_pair_t* pair, guard_rel_t* res)
 {
   *res = GUARD_REL_YES;
 
@@ -8419,7 +8441,7 @@ static bool guard_agreement_known(ast_t* a, ast_t* b, const guard_agree_t* with,
     return true;
   }
 
-  if(!guard_spend_work(with, size))
+  if(!guard_spend_work(with, (size + nodes_per_work - 1) / nodes_per_work))
   {
     *res = GUARD_REL_INDETERMINATE;
     return true;
@@ -8552,6 +8574,30 @@ static guard_rel_t guard_types_agree_swapped(ast_t* a, ast_t* b,
   return guard_types_agree_swapped(a, b, binders->outer, &inner, opt);
 }
 
+static guard_shared_t guard_shared_start()
+{
+  guard_shared_t shared;
+  memset(&shared, 0, sizeof(guard_shared_t));
+  shared.work = GUARD_WORK_LIMIT;
+  return shared;
+}
+
+static void guard_joined_free(guard_shared_t* shared)
+{
+  alias_memo_free(shared->joined);
+
+  for(astlist_t* j = shared->joined_types; j != NULL; j = astlist_next(j))
+    ast_free_unattached(astlist_data(j));
+
+  astlist_free(shared->joined_types);
+}
+
+static void guard_shared_end(guard_shared_t* shared)
+{
+  type_pairs_free(&shared->known);
+  guard_joined_free(shared);
+}
+
 // Whether a member of `members_a` and one of `members_b` don't agree in the
 // other order. One of the lists has a single member, and no pair is known to
 // disagree in this order.
@@ -8580,14 +8626,15 @@ static guard_rel_t guard_one_is_strict(astlist_t* members_a,
   }
 
   with->shared->work = shared.work;
-  type_pairs_free(&shared.known);
+  guard_shared_end(&shared);
   return strict;
 }
 
 // Whether every member of each compound type agrees with one of the other. One
 // of them can be a type that isn't a `kind`, which then is the only member.
-// Then at least one pair must not agree in the other order: where A can only be
-// an F64, an (A | F64) agrees with F64, but an (F64 | F64) doesn't.
+// Then for AGREE_NARROWED, at least one pair must not agree in the other order:
+// where A can only be an F64, an (A | F64) agrees with F64, but an (F64 | F64)
+// doesn't.
 static guard_rel_t guard_compounds_agree(ast_t* a, ast_t* b, token_id kind,
   const guard_agree_t* with, pass_opt_t* opt)
 {
@@ -8613,7 +8660,7 @@ static guard_rel_t guard_compounds_agree(ast_t* a, ast_t* b, token_id kind,
     // The members of a recursive alias can lead back to these two types.
     guard_alias_pair_t pair;
 
-    if(!guard_agreement_known(a, b, with, &pair, &res))
+    if(!guard_agreement_known(a, b, with, 1, &pair, &res))
     {
       guard_agree_t inner = *with;
       inner.binders = pair.binders;
@@ -8623,7 +8670,8 @@ static guard_rel_t guard_compounds_agree(ast_t* a, ast_t* b, token_id kind,
     }
   }
 
-  if((res != GUARD_REL_NO) && ((ast_id(a) != kind) || (ast_id(b) != kind)))
+  if((with->mode == AGREE_NARROWED) && (res != GUARD_REL_NO) &&
+    ((ast_id(a) != kind) || (ast_id(b) != kind)))
     res = guard_rel_and(res, guard_one_is_strict(members_a, members_b, with,
       opt));
 
@@ -8762,7 +8810,7 @@ static guard_rel_t guard_aliases_agree(ast_t* a, ast_t* b,
   guard_alias_pair_t pair;
   guard_rel_t res;
 
-  if(guard_agreement_known(a, b, with, &pair, &res))
+  if(guard_agreement_known(a, b, with, 1, &pair, &res))
     return res;
 
   // In other modes, type arguments that agree are nearly always the same tree.
@@ -8859,6 +8907,182 @@ static bool guard_can_stand_for(ast_t* a, ast_t* b)
   }
 }
 
+// `type`, a union, with the members of the unions and with the tuples that its
+// aliases name. NULL if it doesn't have two tuples with the same number of
+// elements, so that there is nothing to join. The caller frees the result.
+static ast_t* guard_open_tuples(ast_t* type, guard_agree_mode_t mode)
+{
+  // type_join_equivalent_tuples can open the aliases itself, but it would also
+  // open recursive ones, and those are compared as they are written.
+  astlist_t* members = NULL;
+  astlist_t* owned = NULL;
+  astlist_t* seen = NULL;
+  guard_collect_members(type, TK_UNIONTYPE, mode, &members, &owned, &seen);
+  astlist_free(seen);
+  ast_t* open = ast_from(type, TK_UNIONTYPE);
+  bool can_join = false;
+
+  for(astlist_t* m = members; m != NULL; m = astlist_next(m))
+  {
+    // A member can still be an alias, if it names a type that isn't a union.
+    ast_t* member = astlist_data(m);
+    ast_t* unfolded = guard_is_open_alias(member, mode) ?
+      typealias_unfold_nested_keep_recursive(member) : NULL;
+
+    if(unfolded == NULL)
+      unfolded = ast_dup(member);
+
+    for(ast_t* c = ast_child(open); !can_join && (c != NULL);
+      c = ast_sibling(c))
+    {
+      can_join = (ast_id(c) == TK_TUPLETYPE) &&
+        (ast_id(unfolded) == TK_TUPLETYPE) &&
+        (ast_childcount(c) == ast_childcount(unfolded));
+    }
+
+    ast_append(open, unfolded);
+  }
+
+  for(astlist_t* o = owned; o != NULL; o = astlist_next(o))
+    ast_free_unattached(astlist_data(o));
+
+  astlist_free(members);
+  astlist_free(owned);
+
+  if(can_join)
+    return open;
+
+  ast_free_unattached(open);
+  return NULL;
+}
+
+// `type`, or if it's a union with equivalent tuples, the type with one tuple in
+// their place. That can have a member more than once. `with->shared` keeps it.
+static ast_t* guard_join_tuples(ast_t* type, const guard_agree_t* with,
+  pass_opt_t* opt)
+{
+  if(ast_id(type) != TK_UNIONTYPE)
+    return type;
+
+  guard_shared_t* shared = with->shared;
+  const void* found;
+
+  if(alias_memo_get(shared->joined, type, &found))
+    return (found != NULL) ? (ast_t*)found : type;
+
+  ast_t* joined = NULL;
+  ast_t* open = guard_open_tuples(type, with->mode);
+
+  // A joined tuple can be joined with one that its parts couldn't be joined
+  // with. Each time, there are fewer tuples.
+  while(open != NULL)
+  {
+    ast_t* next = type_join_equivalent_tuples(opt, true, true, open);
+    ast_free_unattached(open);
+
+    if(next == NULL)
+      break;
+
+    ast_free_unattached(joined);
+    joined = next;
+    open = guard_open_tuples(joined, with->mode);
+  }
+
+  if((joined != NULL) && (ast_childcount(joined) == 1))
+  {
+    ast_t* only = ast_dup(ast_child(joined));
+    ast_free_unattached(joined);
+    joined = only;
+  }
+
+  alias_memo_add(&shared->joined, type, joined);
+
+  if(joined == NULL)
+    return type;
+
+  shared->joined_types = astlist_push(shared->joined_types, joined);
+  return joined;
+}
+
+// Whether the unions `a` and `b` have the same members, in any order.
+static bool guard_same_members(ast_t* a, ast_t* b, const guard_agree_t* with)
+{
+  if((ast_id(a) != TK_UNIONTYPE) || (ast_id(b) != TK_UNIONTYPE))
+    return false;
+
+  astlist_t* members_a = NULL;
+  astlist_t* members_b = NULL;
+  astlist_t* owned = NULL;
+  astlist_t* seen_a = NULL;
+  astlist_t* seen_b = NULL;
+  guard_collect_members(a, TK_UNIONTYPE, with->mode, &members_a, &owned,
+    &seen_a);
+  guard_collect_members(b, TK_UNIONTYPE, with->mode, &members_b, &owned,
+    &seen_b);
+  bool same = astlist_length(members_a) == astlist_length(members_b);
+
+  // Each member is in its list only once.
+  for(astlist_t* m = members_a; same && (m != NULL); m = astlist_next(m))
+  {
+    same = false;
+
+    for(astlist_t* n = members_b; !same && (n != NULL); n = astlist_next(n))
+      same = guard_same_tree(astlist_data(m), astlist_data(n), with);
+  }
+
+  for(astlist_t* o = owned; o != NULL; o = astlist_next(o))
+    ast_free_unattached(astlist_data(o));
+
+  astlist_free(members_a);
+  astlist_free(members_b);
+  astlist_free(owned);
+  astlist_free(seen_a);
+  astlist_free(seen_b);
+  return same;
+}
+
+// guard_types_agree_rec for AGREE_MERGE_EQUIVALENT, for two types of which at
+// least one is a union. This joins the equivalent tuples in each before it
+// compares them. A tuple keeps the aliases in it as they are written. So an
+// element `(W | H)`, where W and H are aliases for equivalent tuples, can be the
+// same type as the tuple that those join to.
+static guard_rel_t guard_unions_agree(ast_t* a, ast_t* b,
+  const guard_agree_t* with, pass_opt_t* opt)
+{
+  ast_t* joined_a = guard_join_tuples(a, with, opt);
+  ast_t* joined_b = guard_join_tuples(b, with, opt);
+
+  if((joined_a == a) && (joined_b == b))
+    return guard_compounds_agree(a, b, TK_UNIONTYPE, with, opt);
+
+  // This also ends the comparison of aliases that use each other twice at each
+  // level inside a generic lambda type. The results for those aren't kept.
+  if(guard_same_members(a, b, with))
+    return GUARD_REL_YES;
+
+  // Aliases can lead to the same two unions on many paths, and a viewpoint of a
+  // recursive alias can lead from two unions back to them. Two large unions
+  // compare each member of one with each of the other, so a pair of members
+  // only uses a part of the work that it does elsewhere.
+  guard_alias_pair_t pair;
+  guard_rel_t res;
+
+  if(guard_agreement_known(a, b, with, 128, &pair, &res))
+    return res;
+
+  guard_agree_t inner = *with;
+  inner.binders = pair.binders;
+  inner.aliases = &pair;
+
+  if((ast_id(joined_a) == TK_UNIONTYPE) || (ast_id(joined_b) == TK_UNIONTYPE))
+    res = guard_compounds_agree(joined_a, joined_b, TK_UNIONTYPE, &inner, opt);
+  else
+    res = guard_types_agree_rec(joined_a, joined_b, &inner, opt);
+
+  guard_pair_compared(&pair, res, with);
+  return res;
+}
+
 typedef struct agree_env_t
 {
   const guard_agree_t* with;
@@ -8945,6 +9169,10 @@ static guard_rel_t guard_types_agree_rec(ast_t* a, ast_t* b,
   if(alias)
     return guard_aliases_agree(a, b, with, opt);
 
+  if((with->mode == AGREE_MERGE_EQUIVALENT) &&
+    ((ast_id(a) == TK_UNIONTYPE) || (ast_id(b) == TK_UNIONTYPE)))
+    return guard_unions_agree(a, b, with, opt);
+
   if(ast_id(a) != ast_id(b))
     return GUARD_REL_NO;
 
@@ -9030,21 +9258,13 @@ static guard_rel_t guard_types_agree_rec(ast_t* a, ast_t* b,
   }
 }
 
-static guard_shared_t guard_shared_start()
-{
-  guard_shared_t shared;
-  memset(&shared, 0, sizeof(guard_shared_t));
-  shared.work = GUARD_WORK_LIMIT;
-  return shared;
-}
-
 static guard_rel_t guard_types_agree(ast_t* a, ast_t* a_tps, ast_t* b,
   ast_t* b_tps, pass_opt_t* opt)
 {
   guard_shared_t shared = guard_shared_start();
   guard_agree_t with = {a_tps, b_tps, NULL, NULL, &shared, AGREE_SAME};
   guard_rel_t res = guard_types_agree_rec(a, b, &with, opt);
-  type_pairs_free(&shared.known);
+  guard_shared_end(&shared);
   return res;
 }
 
@@ -9052,9 +9272,15 @@ static guard_rel_t guard_types_agree_in(ast_t* a, ast_t* b,
   guard_agree_mode_t mode, pass_opt_t* opt)
 {
   guard_shared_t shared = guard_shared_start();
+
+  // A joined tuple can have unions as its elements, and those take more work to
+  // compare than the aliases in the tuples that it comes from.
+  if(mode == AGREE_MERGE_EQUIVALENT)
+    shared.work *= 4;
+
   guard_agree_t with = {NULL, NULL, NULL, NULL, &shared, mode};
   guard_rel_t res = guard_types_agree_rec(a, b, &with, opt);
-  type_pairs_free(&shared.known);
+  guard_shared_end(&shared);
   return res;
 }
 
