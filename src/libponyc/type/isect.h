@@ -25,8 +25,13 @@ bool check_isect_types(pass_opt_t* opt, ast_t* ast);
  * the tree no longer shows that a class was a member. Outside nominal types,
  * this checks only what kind of type each member is, because the viewpoint
  * changes the capabilities there.
+ *
+ * Inside nominal types, a viewpoint can be a type parameter of an alias. Then
+ * this leaves the capabilities to the uses of the alias, unless `ref` is from
+ * the constraint of an alias's type parameter (`in_alias_constraint`).
  */
-bool check_viewed_alias_isects(pass_opt_t* opt, ast_t* ref);
+bool check_viewed_alias_isects(pass_opt_t* opt, ast_t* ref,
+  bool in_alias_constraint);
 
 /**
  * Checks the intersection types in the signature of `type`, a nominal type in a

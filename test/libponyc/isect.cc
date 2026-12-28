@@ -1633,3 +1633,173 @@ TEST_F(IsectTest, ConstructableTypeArgumentThroughASupertype)
     "    t.f[(K val & J val)]()\n",
     KIND("K val", "a class"));
 }
+
+// A recursive alias keeps a viewpoint in a type argument as it's written. V has
+// an intersection that is valid after `val->` and invalid after `box->`.
+#define KEPT_VIEWS \
+  "interface I1\n" \
+  "  fun i1()\n" \
+  "interface I2\n" \
+  "  fun i2()\n" \
+  "class val K\n" \
+  "type S is I1\n" \
+  "type V is (None | (I1 iso & I2 ref) | Array[val->V])\n" \
+  "type N is (None | Array[val->N])\n"
+
+// A class with the parameter type `type`, in a program with KEPT_VIEWS.
+#define IN_KEPT_VIEWS(type) \
+  KEPT_VIEWS "class X[A: K val, B: K #read]\n" \
+  "  fun box f(x: " type ") => None\n" MAIN
+
+TEST_F(IsectTest, RecursiveAliasIsValidAfterTheViewpoint)
+{
+  VALID(IN_KEPT_VIEWS("val->V"));
+  VALID(IN_KEPT_VIEWS("Array[val->V]"));
+  VALID(IN_KEPT_VIEWS("Array[iso->V]"));
+  VALID(IN_KEPT_VIEWS("Array[val->(V | String)]"));
+  VALID(IN_KEPT_VIEWS("Array[val->(V, String)]"));
+  VALID(IN_KEPT_VIEWS("Array[A->V]"));
+  VALID(IN_KEPT_VIEWS("{(val->V)}"));
+
+  // The `&` is written next to a recursive alias.
+  VALID(IN_KEPT_VIEWS("Array[val->((I1 iso & I2 ref) | N)]"));
+  VALID(IN_KEPT_VIEWS("Array[val->((S iso & I2 ref) | N)]"));
+}
+
+TEST_F(IsectTest, RecursiveAliasIsInvalidAfterTheViewpoint)
+{
+  INVALID(IN_KEPT_VIEWS("box->V"), CAPS("I1 tag", "I2 box"));
+  INVALID(IN_KEPT_VIEWS("Array[box->V]"), CAPS("I1 tag", "I2 box"));
+  INVALID(IN_KEPT_VIEWS("Array[ref->V]"), CAPS("I1 iso", "I2 ref"));
+  INVALID(IN_KEPT_VIEWS("Array[this->V]"),
+    CAPS("this->I1 iso", "this->I2 ref"));
+  INVALID(IN_KEPT_VIEWS("Array[B->V]"),
+    CAPS("B #read->I1 iso", "B #read->I2 ref"));
+  INVALID(IN_KEPT_VIEWS("{(box->V)}"), CAPS("I1 tag", "I2 box"));
+
+  INVALID(IN_KEPT_VIEWS("Array[val->box->V]"), CAPS("I1 tag", "I2 val"));
+
+  // The first alias in the viewpoint is a member of another intersection, or
+  // V isn't the first one.
+  INVALID(IN_KEPT_VIEWS("Array[box->((S & I2) | V)]"),
+    CAPS("I1 tag", "I2 box"));
+  INVALID(IN_KEPT_VIEWS("Array[box->(V | (S & I2))]"),
+    CAPS("I1 tag", "I2 box"));
+  INVALID(IN_KEPT_VIEWS("Array[box->((S & I2), V)]"), CAPS("I1 tag", "I2 box"));
+  INVALID(IN_KEPT_VIEWS("Array[box->((I1 iso & I2 ref) | N)]"),
+    CAPS("I1 tag", "I2 box"));
+
+  // N is a union, and so is what the viewpoint gives.
+  INVALID(IN_KEPT_VIEWS("Array[(I1 val & val->N)]"),
+    KIND("(None val | Array[val->N] val)", "a union type"));
+
+  // The invalid `&` is written inside another type, where the viewpoint doesn't
+  // change it. There's one error.
+  INVALID(IN_KEPT_VIEWS("Array[val->(V | Array[(I1 iso & I2 ref)])]"),
+    CAPS("I1 iso", "I2 ref"));
+}
+
+// The type parameter of the alias is the viewpoint.
+TEST_F(IsectTest, RecursiveAliasWithItsTypeParameterAsTheViewpoint)
+{
+#define PARAM_VIEW(arg) \
+  KEPT_VIEWS \
+  "type P[A: K #read] is (None | (I1 iso & I2 ref) | Array[A->P[A]])\n" \
+  "type Q[A: K #read] is (None | Array[A->((I1 iso & I2 ref) | Q[A])])\n" \
+  "class X\n" \
+  "  fun f(x: " arg ") => None\n" MAIN
+
+  VALID(PARAM_VIEW("val->P[K val]"));
+  VALID(PARAM_VIEW("Q[K val]"));
+  INVALID(PARAM_VIEW("Q[K box]"), CAPS("I1 tag", "I2 box"));
+  INVALID(PARAM_VIEW("Q[K ref]"), CAPS("I1 iso", "I2 ref"));
+#undef PARAM_VIEW
+}
+
+// No use of the alias checks the constraint, so the definition does.
+TEST_F(IsectTest, RecursiveAliasInTheConstraintOfAnAlias)
+{
+#define CONSTRAINT(constraint) \
+  KEPT_VIEWS \
+  "type P[A: K #read, B: " constraint "] is B\n" \
+  "class X\n" \
+  "  fun f(x: P[K val, None]) => None\n" MAIN
+
+  VALID(CONSTRAINT("(None | Array[val->V])"));
+  INVALID(CONSTRAINT("(None | Array[A->V])"),
+    CAPS("A #read->I1 iso", "A #read->I2 ref"));
+  INVALID(CONSTRAINT("(None | Array[A->((I1 iso & I2 ref) | N)])"),
+    CAPS("A #read->I1 iso", "A #read->I2 ref"));
+#undef CONSTRAINT
+}
+
+// The viewpoint is applied to the interface for the lambda type, so the type no
+// longer names the alias L.
+TEST_F(IsectTest, RecursiveAliasInALambdaTypeBehindAViewpoint)
+{
+#define LAMBDA_VIEW(alias, use) \
+  KEPT_VIEWS \
+  "type L[A: K #read] is {(Array[A->((I1 iso & I2 ref) | N)])} val\n" \
+  alias \
+  "class X\n" \
+  "  fun f(x: " use ") => None\n" MAIN
+
+  VALID(LAMBDA_VIEW("type P[A: K #read] is (None | Array[val->L[A]])\n",
+    "P[K val]"));
+  INVALID(LAMBDA_VIEW(
+    "type P[A: K #read, B: (None | Array[val->L[A]])] is B\n",
+    "P[K val, None]"), CAPS("A #read->I1 iso", "A #read->I2 ref"));
+#undef LAMBDA_VIEW
+}
+
+// After the viewpoint, both members of the union are the same interface.
+TEST_F(IsectTest, RecursiveAliasWithAUnionThatTheViewpointFolds)
+{
+#define FOLDED(type) \
+  KEPT_VIEWS \
+  "interface J[A: Any #any]\n" \
+  "  fun j()\n" \
+  "type U[A: Any #any] is (J[A] iso | J[A] ref)\n" \
+  "interface AlsoI1\n" \
+  "  fun i1()\n" \
+  "type E is (I1 iso | AlsoI1 ref)\n" \
+  "type Both[A: Any #any, B: Any #any] is (A & B)\n" \
+  "class X\n" \
+  "  fun f(x: " type ") => None\n" MAIN
+
+  VALID(FOLDED("Array[val->(I1 ref & ref->U[N])]"));
+  VALID(FOLDED("Array[val->((I1 ref & U[U8]) | N)]"));
+
+  // Both members are the same union, and the viewpoint doesn't make it one
+  // type.
+  INVALID(FOLDED("val->Both[E, E]"),
+    KIND("(I1 iso | AlsoI1 ref)", "a union type"));
+  INVALID(FOLDED("this->Both[U[U8], U[U8]]"),
+    KIND("(J[U8 val] iso | J[U8 val] ref)", "a union type"));
+
+  // One error after the viewpoint, and one before it.
+  TearDown();
+  SetUp();
+  const char* errs[] = {KIND("(I1 val | AlsoI1 val)", "a union type"),
+    KIND("(I1 iso | AlsoI1 ref)", "a union type"), NULL};
+  DO(test_expected_errors(FOLDED("Array[val->(Both[E, E] | N)]"), "verify",
+    errs));
+#undef FOLDED
+}
+
+// A class can't be a member of an intersection, whatever the viewpoint is.
+TEST_F(IsectTest, RecursiveAliasWithAClassInTheIntersection)
+{
+  const char* src = KEPT_VIEWS
+    "type R is (None | (K & I1) | Array[val->R])\n"
+    "class X\n"
+    "  fun f(x: Array[val->R]) => None\n" MAIN;
+
+  // One for the definition and two for the use.
+  const char* errs[] = {KIND("K val", "a class"), KIND("K val", "a class"),
+    KIND("K val", "a class"), NULL};
+  DO(test_expected_errors(src, "verify", errs));
+}
+
+#undef IN_KEPT_VIEWS
+#undef KEPT_VIEWS

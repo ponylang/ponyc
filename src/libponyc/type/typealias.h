@@ -169,8 +169,15 @@ ast_t* typealias_reify_keep_isects(ast_t* ast, ast_t* typeparams,
   ast_t* typeargs, pass_opt_t* opt);
 
 /**
- * Whether typealias_unfold_keep_isects or typealias_reify_keep_isects is
- * running on this thread.
+ * viewpoint_reduce for `arrow`, outside a type argument. Keeps intersections as
+ * typealias_unfold_keep_isects does. The caller frees the result. May not be
+ * called during an unfold.
+ */
+ast_t* typealias_view_keep_isects(ast_t* arrow, pass_opt_t* opt);
+
+/**
+ * Whether one of the functions that keep intersections is running on this
+ * thread.
  */
 bool typealias_keeping_isects();
 

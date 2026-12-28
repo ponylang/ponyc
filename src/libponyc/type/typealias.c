@@ -1982,6 +1982,15 @@ ast_t* typealias_reify_keep_isects(ast_t* ast, ast_t* typeparams,
   return reified;
 }
 
+ast_t* typealias_view_keep_isects(ast_t* arrow, pass_opt_t* opt)
+{
+  pony_assert(unfold_depth == unfold_scopes);
+  keeping_isects = true;
+  ast_t* viewed = viewpoint_reduce(arrow, ast_child(arrow), false, opt);
+  keeping_isects = false;
+  return viewed;
+}
+
 bool typealias_keeping_isects()
 {
   return keeping_isects;
