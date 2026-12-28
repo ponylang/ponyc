@@ -18125,3 +18125,93 @@ TEST_F(LambdaTest, UntypedLambdaParameterInTraitUpdateCallRejected)
   DO(check_error_line(0, 6));
   DO(check_info_count(0, 0));
 }
+
+TEST_F(LambdaTest, ArgumentForACapabilitySet)
+{
+  // The lambda decides the type argument, so nothing gives it a capability. It
+  // gets the same one as without an expected type.
+  std::string prelude =
+    "interface I\n"
+    "  fun apply(a: U8): U8\n"
+    "class K\n"
+    "class C\n"
+    "  fun f(a: U8): U8 => a\n"
+    "primitive P\n"
+    "  fun g[X: ";
+
+  for(const char* set : {"#read", "#share", "#send", "#alias", "#any"})
+  {
+    for(const char* body : {
+      "let r: I val = g({(a: U8): U8 => a})",
+      "let r: {(U8): U8} val = g({(a: U8): U8 => a})",
+      "g({(a: U8): U8 => a})(1)"})
+    {
+      std::string src = prelude + "I " + set + "](x: X): X => consume x\n"
+        "  fun f() =>\n"
+        "    " + body;
+      SCOPED_TRACE(src);
+      TearDown();
+      SetUp();
+      TEST_COMPILE(src.c_str());
+    }
+  }
+
+  // A lambda with a captured value is a ref, and so is a partial application
+  // that captures its receiver.
+  for(const char* set : {"#read", "#alias", "#any"})
+  {
+    for(const char* body : {
+      "let r: I ref = g({(a: U8)(k): U8 => a})",
+      "let r: I ref = g(c~f())"})
+    {
+      std::string src = prelude + "I " + set + "](x: X): X => consume x\n"
+        "  fun f(k: K, c: C) =>\n"
+        "    " + body;
+      SCOPED_TRACE(src);
+      TearDown();
+      SetUp();
+      TEST_COMPILE(src.c_str());
+    }
+  }
+
+  const struct
+  {
+    const char* rest;
+    const char* error;
+  } errors[] = {
+    // A ref can be a tag, and nothing else in #send.
+    {"I #send](x: X): X => consume x\n"
+      "  fun f(k: K) =>\n"
+      "    g({(a: U8)(k): U8 => a})(1)",
+      "receiver type is not a subtype of target type"},
+
+    // Here, the type parameter can be any type that fits the constraint.
+    {"I #any](x: X) =>\n"
+      "    let l: X = {(a: U8): U8 => a}",
+      "right side must be a subtype of left side"},
+    {"I #any](x: X) =>\n"
+      "    let l: this->X = {(a: U8): U8 => a}",
+      "right side must be a subtype of left side"}
+  };
+
+  for(const auto& e : errors)
+  {
+    std::string src = prelude + e.rest;
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_ERRORS_1(src.c_str(), e.error);
+  }
+
+  // The other type in the union gives the lambda its capability and types.
+  for(const char* type : {"(X | I2 ref)", "(I2 ref | X)"})
+  {
+    std::string src = "interface I2\n"
+      "  fun apply(a: U8, b: U8): U8\n" + prelude + "I #any](x: X) =>\n"
+      "    let l: " + type + " = {(a, b) => a}";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_COMPILE(src.c_str());
+  }
+}

@@ -1502,7 +1502,9 @@ bool expr_lambda(pass_opt_t* opt, ast_t** astp)
         def_args = typeargs_naming_typeparams(ast_childidx(fun_def, 2));
 
       // Infer the object cap, receiver cap, and return type if unspecified.
-      if(ast_id(obj_cap) == TK_NONE)
+      // The constraint of a type parameter can have a capability set. For a
+      // set, `obj_cap` stays empty, and the lambda gets its default.
+      if((ast_id(obj_cap) == TK_NONE) && !is_cap_set(ast_id(def_obj_cap)))
       {
         ast_replace(&obj_cap, def_obj_cap);
         // This capability is written in the expected type, not in the lambda.
