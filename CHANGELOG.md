@@ -774,6 +774,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix valid code being rejected in methods with an `iftype` guard ([PR #9241](https://github.com/ponylang/ponyc/pull/9241))
 - Fix constructor calls not being recovered in an `iftype` inside other control flow ([PR #9250](https://github.com/ponylang/ponyc/pull/9250))
 - Fix valid programs being rejected when a viewpoint depends on a type parameter ([PR #9254](https://github.com/ponylang/ponyc/pull/9254))
+- Fix rejection of intersection value patterns when only one member's `eq` returns `Bool` ([PR #9274](https://github.com/ponylang/ponyc/pull/9274))
 
 ### Added
 
