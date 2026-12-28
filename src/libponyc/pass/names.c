@@ -1201,7 +1201,7 @@ static bool expand_right_alias(pass_opt_t* opt, ast_t* ast, const char* what,
   bool ok = unfold_right(opt, &right, what);
 
   // A union in an alias can be folded already when the passes reach an object
-  // literal or a lambda. One of equal tuples is then a tuple.
+  // literal or a lambda. One of equivalent tuples can be a tuple then.
   if(!ok || (ast_id(right) != TK_TUPLETYPE) ||
     ast_checkflag(right, AST_FLAG_WRITTEN_AS_UNION))
   {

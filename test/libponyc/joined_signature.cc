@@ -6,6 +6,8 @@
 #include <utility>
 #include <vector>
 
+#include <type/typealias.h>
+
 #include "util.h"
 
 // The types in the signature of a method of a union or an intersection come
@@ -266,9 +268,15 @@ TEST_F(JoinedSignatureTest, LambdaArgumentCantGetTypesThatCantBeCombined)
   // The lambda is for two methods.
   DO(check_members("struct S[X: Any val]\n  new create() => None\n",
     "fun apply(t: (U8, S[$T])): U8",
-    "let l: ({((U8, S[W])): U8} val | {((U8, S[H])): U8} val) = {(t) => 1 }",
+    "let l: ({(S[W]): U8} val | {(S[H]): U8} val) = {(t) => 1 }",
     "a lambda parameter must specify a type or be inferable from context",
     "|"));
+
+  // Its parameter can be either tuple.
+  DO(check_members("struct S[X: Any val]\n  new create() => None\n",
+    "fun apply(t: (U8, S[$T])): U8",
+    "let l: ({((U8, S[W])): U8} val | {((U8, S[H])): U8} val) = {(t) => 1 }",
+    NULL, "|"));
 }
 
 // An argument that takes its type from the parameters of a union's methods
@@ -574,16 +582,30 @@ TEST_F(JoinedSignatureTest, MembersReturnTypesThatCantBeCombined)
   {
     {"fun f(): S[$T]", "x.f()"},
     {"fun f(): Pointer[$T]", "x.f()"},
-    {"fun f(): @{($T): U8}", "x.f()"},
-    {"fun f(): (U8, S[$T])", "x.f()"},
-    {"fun f(): ((U8, S[$T]) | None)", "x.f()"},
-    {"fun f(): TS[$T]", "x.f()"},
-    {"fun f(): (TN[$T] | U8)", "x.f()"}
+    {"fun f(): @{($T): U8}", "x.f()"}
   };
 
   for(const auto& c : in_both)
   {
     DO(check_members(decls, c.method, c.body, no_type, "|"));
+    DO(check_members(decls, c.method, c.body, no_type, "&"));
+  }
+
+  // A union can have two tuples with different structs, pointers or bare
+  // lambdas.
+  static const joined_case_t tuples[] =
+  {
+    {"fun f(): (U8, S[$T])", "x.f()"},
+    {"fun f(): (U8, Pointer[$T])", "x.f()"},
+    {"fun f(): (U8, @{($T): U8})", "x.f()"},
+    {"fun f(): ((U8, S[$T]) | None)", "x.f()"},
+    {"fun f(): TS[$T]", "x.f()"},
+    {"fun f(): (TN[$T] | U8)", "x.f()"}
+  };
+
+  for(const auto& c : tuples)
+  {
+    DO(check_members(decls, c.method, c.body, NULL, "|"));
     DO(check_members(decls, c.method, c.body, no_type, "&"));
   }
 
@@ -1116,14 +1138,15 @@ TEST_F(JoinedSignatureTest, BranchesWithEquivalentTuples)
     DO(check(src + "where w = 1, h = 2)\n", disagree));
     DO(check(src + "x._1, 2)\n", NULL));
 
-    // No tuple joins these, so x has the type of one of them.
-    DO(check(std::string(prelude) +
-      "struct S[X: Any val]\n"
-      "  new create() => None\n"
-      "primitive Q\n"
-      "  fun q(w: (U8, S[W]), h: (U8, S[H]), c: Bool): U8 =>\n"
-      "    let x = if c then " + (order ? "h else w" : "w else h") + " end\n"
-      "    x._1\n", NULL));
+    // No tuple joins these, so x has both types.
+    for(const char* error : {(const char*)NULL, "can't lookup by name"})
+      DO(check(std::string(prelude) +
+        "struct S[X: Any val]\n"
+        "  new create() => None\n"
+        "primitive Q\n"
+        "  fun q(w: (U8, S[W]), h: (U8, S[H]), c: Bool) =>\n"
+        "    let x = if c then " + (order ? "h else w" : "w else h") + " end\n"
+        "    " + (error ? "x._1" : "let y: (U8, S[W]) = x") + "\n", error));
 
     // Unions with tuples, and aliases of those.
     DO(check(std::string(prelude) +
@@ -3004,4 +3027,499 @@ TEST_F(JoinedSignatureTest, ResultsOfAFieldReadThroughThis)
         "  fun q() =>\n    let r: (I1 box & I2 box & I3 box) = x.f()\n", NULL));
     }
   }
+}
+
+// A union doesn't lose one of two equivalent tuples. If their elements can be
+// in a union, it has one tuple with those. If not, it has both.
+TEST_F(JoinedSignatureTest, UnionsWithEquivalentTuples)
+{
+  const std::string decls =
+    "struct S[X: Any val]\n"
+    "  new create() => None\n"
+    "type TW is (W, U8)\n"
+    "type TH is (H, U8)\n"
+    "type OW is (TW | None)\n"
+    "type G[X: Any val] is (X, U8)\n";
+
+  static const struct { const char* a; const char* b; const char* body;
+    const char* error; } cases[] =
+  {
+    {"(W, U8)", "(H, U8)", "x._1.area(1, x._2)", NULL},
+    {"(W, U8)", "(H, U8)", "x._1" BY_NAME, disagree},
+    {"(W, U8)", "(H, U8)", "(let y, let n) = x\n    y" BY_NAME, disagree},
+    {"(W, U8)", "(H, U8)", "let y: ((W | H), U8) = x", NULL},
+    {"((U8, W), U8)", "((U8, H), U8)", "x._1._2" BY_NAME, disagree},
+    {"(Array[W], U8)", "(Array[H], U8)", "x._1", NULL},
+    // Aliases.
+    {"TW", "TH", "x._1" BY_NAME, disagree},
+    {"TW", "(H, U8)", "x._1" BY_NAME, disagree},
+    {"G[W]", "G[H]", "x._1" BY_NAME, disagree},
+    // Other members stay.
+    {"OW", "TH", "match x | (let y: (W | H), _) => y.area(1, 2) end", NULL},
+    {"OW", "TH", "match x | (let y: W, _) => y" BY_NAME " end", NULL},
+    {"(U16, U8)", "((W, U8) | (H, U8))",
+      "match x | (let y: (W | H), let n: U8) => y" BY_NAME " end", disagree},
+    // Not equivalent.
+    {"(W, U8)", "(H, U16)", "x._1", "can't lookup by name"},
+    {"(Array[U8] ref, U8)", "(Array[U8] val, U8)", "x._1",
+      "can't lookup by name"},
+    // No union can have the elements.
+    {"(U8, S[W])", "(U8, S[H])", "let y: (U8, S[H]) = x", NULL},
+    {"(U8, S[W])", "(U8, S[H])", "x._1", "can't lookup by name"},
+    {"(U8, S[W])", "(U8, S[H])", "(let n, let s) = x",
+      "a struct can't be a member of a union type"},
+    {"(U8, @{(W): U8})", "(U8, @{(H): U8})", "x._1", "can't lookup by name"},
+    {"(U8, S[W])", "(U8, S[W])", "x._1", NULL}
+  };
+
+  for(const auto& c : cases)
+  {
+    std::string one = std::string("(") + c.a + " | " + c.b + ")";
+    std::string other = std::string("(") + c.b + " | " + c.a + ")";
+    DO(check_types(decls, {one.c_str(), other.c_str()}, c.body, c.error));
+  }
+}
+
+// The results of calls, also if they are in another order.
+TEST_F(JoinedSignatureTest, ResultsThatAreUnionsOfEquivalentTuples)
+{
+  const std::string decls =
+    "class val Box1[X: Any val]\n"
+    "  new val create() => None\n"
+    "struct S[X: Any val]\n"
+    "  new create() => None\n"
+    "interface val A\n"
+    "  fun f(): ((Array[W] val, U8) | (Array[H] val, U8))\n"
+    "  fun g(): (U8, Box1[W] val)\n"
+    "  fun s(): ((U8, S[W]) | (U8, S[H]))\n"
+    "  fun a()\n"
+    "interface val B\n"
+    "  fun f(): ((Array[H] val, U8) | (Array[W] val, U8))\n"
+    "  fun g(): (U8, Box1[H] val)\n"
+    "  fun s(): ((U8, S[H]) | (U8, S[W]))\n"
+    "  fun b()\n"
+    "interface val C\n"
+    "  fun f(): None\n"
+    "  fun g(): ((U8, Box1[W] val) | (U8, Box1[H] val))\n"
+    "  fun s(): None\n"
+    "  fun c()\n";
+
+  auto isect = {"(A & B)", "(B & A)"};
+  auto covered = {"((A & B) | C)", "((B & A) | C)", "(C | (A & B))",
+    "(C | (B & A))"};
+  DO(check_types(decls, isect,
+    "let r: ((Array[W] val | Array[H] val), U8) = x.f()", NULL));
+  DO(check_types(decls, isect, "x.f()._1", NULL));
+  DO(check_types(decls, isect, "x.g()", no_type));
+  DO(check_types(decls, isect,
+    "let r: ((U8, S[W]) | (U8, S[H])) = x.s()", NULL));
+  DO(check_types(decls, covered, "x.g()._1", NULL));
+  DO(check_types(decls, covered,
+    "let r: (U8, (Box1[W] val | Box1[H] val)) = x.g()", NULL));
+}
+
+// In a type argument, a `C ref` beside a `C box` counts, also if the union has
+// tuples that are joined.
+TEST_F(JoinedSignatureTest, TypeArgumentsWithEquivalentTuples)
+{
+  const std::string decls =
+    "class C\n"
+    "class Cell[A: Any #any]\n"
+    "type T is (C ref | C box | (W, U8) | (H, U8))\n"
+    "type E is ((C box, W) | ((C ref | C box), H))\n"
+    "type F is (((C ref | C box | W), U8) | ((C ref | C box | H), U8))\n";
+
+  static const struct { const char* from; const char* to; bool ok; } cases[] =
+  {
+    {"((W, U8) | (H, U8))", "((H, U8) | (W, U8))", true},
+    {"((W, U8) | (H, U8))", "((W | H), U8)", true},
+    {"((W, U8) | (H, U8))", "(W, U8)", true},
+    {"T", "(C ref | C box | (W, U8) | (H, U8))", true},
+    {"(C ref | C box | (W, U8) | (H, U8))", "T", true},
+    {"(C ref | C box | (W, U8) | (H, U8))", "(C box | (W, U8) | (H, U8))",
+      false},
+    {"(C box | (W, U8) | (H, U8))", "(C ref | C box | (H, U8) | (W, U8))",
+      false},
+    {"E", "((C box, W) | ((C ref | C box), H))", true},
+    {"E", "(C box, (W | H))", false},
+    {"(((C ref | C box), C box) | (C box, (C ref | C box)))",
+      "((C ref | C box), (C ref | C box))", false},
+    {"(((C ref | C box | W), U8) | ((C ref | C box | H), U8))",
+      "((C ref | C box | W), U8)", true},
+    {"(((C box | C ref | W), U8) | ((H | C ref | C box), U8))",
+      "((C ref | C box | W), U8)", true},
+    {"F", "((C ref | C box | W), U8)", true},
+    {"F", "((C box | W), U8)", false},
+    {"((C box, W) | ((C ref | C box), H))", "(C box, (W | H))", false}
+  };
+
+  for(const auto& c : cases)
+  {
+    DO(check(std::string(prelude) + decls + "primitive Q\n"
+      "  fun q(x: Cell[" + c.from + "]): Cell[" + c.to + "] => x\n",
+      c.ok ? NULL : "function body isn't the result type"));
+  }
+}
+
+// The tuple with S[A, A] can be joined with each of the other two tuples, and
+// those can't be joined with each other.
+TEST_F(JoinedSignatureTest, TuplesThatOnlyAThirdOneJoins)
+{
+  std::vector<std::string> tuples = {"(U8, S[A, C val])", "(U8, S[C val, A])",
+    "(U8, S[A, A])"};
+
+  std::sort(tuples.begin(), tuples.end());
+
+  do
+  {
+    DO(check(std::string(prelude) +
+      "class val C\n"
+      "struct S[X: Any #any, Y: Any #any]\n"
+      "  new create() => None\n"
+      "primitive Q\n"
+      "  fun q[A: Any val](x: (U8, S[A, A])) =>\n"
+      "    iftype A <: C val then\n"
+      "      let y: (" + tuples[0] + " | " + tuples[1] + " | " + tuples[2] +
+      ") = x\n"
+      "      y._1\n"
+      "    end\n", NULL));
+  } while(std::next_permutation(tuples.begin(), tuples.end()));
+}
+
+// Three tuples, and tuples in the body of one alias.
+TEST_F(JoinedSignatureTest, SeveralEquivalentTuples)
+{
+  const std::string decls =
+    "interface val V\n"
+    "  fun area(w: U8, h: U8): U8\n"
+    "struct S[X: Any val]\n"
+    "  new create() => None\n"
+    "class iso I\n"
+    "type Two is ((W, U8) | (H, U8))\n"
+    "type Structs is ((U8, S[W]) | (U8, S[H]))\n"
+    "type SW is S[W]\n"
+    "type SH is S[H]\n"
+    "class C\n"
+    "class D\n"
+    "class K\n"
+    "  let f: Two = (P, 1)\n"
+    "  let g: Array[Two] = []\n";
+
+  static const struct { const char* type; const char* body;
+    const char* error; } cases[] =
+  {
+    {"((W, U8) | (H, U8) | (V, U8))", "x._1.area(1, 2)", NULL},
+    {"((H, U8) | (V, U8) | (W, U8))", "x._1" BY_NAME, disagree},
+    {"((W, V) | (V, W) | (H, H))", "x._1.area(1, x._2.area(1, 2))", NULL},
+    {"Two", "x._1.area(1, 2)", NULL},
+    {"Two", "x._1" BY_NAME, disagree},
+    {"(Two | None)", "match x | (let y: (W | H), _) => y.area(1, 2) end",
+      NULL},
+    {"K", "x.f._1.area(1, 2)", NULL},
+    {"K", "x.f._1" BY_NAME, disagree},
+    {"K", "try x.g(0)?._1.area(1, 2) end", NULL},
+    {"K", "try x.g(0)?._1" BY_NAME " end", disagree},
+    {"Structs", "x._1", "can't lookup by name"},
+    {"(Two | (U16, U16))", "x._1", "can't lookup by name"},
+    {"((U8, SW) | (U8, SH))", "x._1", "can't lookup by name"},
+    {"((U8, SW) | (U8, SH))", "let y: ((U8, S[H]) | (U8, S[W])) = x", NULL},
+    {"((C box, W) | ((C ref | C box), H))", "x._2.area(1, 2)", NULL},
+    {"((C box, W) | ((C ref | C box), H))", "x._2" BY_NAME, disagree},
+    {"((W, U8) | (H, U8) | box->(D ref | None))",
+      "let y: ((H, U8) | (W, U8) | D box | None) = x", NULL},
+    {"((W, S[W]) | (H, S[W]))", "x._1.area(1, 2)", NULL},
+    {"((W, S[W]) | (H, S[W]) | (W, S[H]))", "x._1", "can't lookup by name"},
+    {"((W, S[H]) | (W, S[W]) | (H, S[W]))",
+      "let y: ((H, S[H]) | (H, S[W])) = x", NULL},
+    {"((W, I) | (H, I))", "x._1.area(1, 2)", NULL},
+    {"((W, I) | (H, I))", "let y: ((W | H), I) = consume x", NULL},
+    {"((W, I) | (H, I))", "let y: ((W | H), I) = x",
+      "right side must be a subtype of left side"}
+  };
+
+  for(const auto& c : cases)
+    DO(check_types(decls, {c.type}, c.body, c.error));
+}
+
+// The elements of an array literal can be either tuple.
+TEST_F(JoinedSignatureTest, ArrayOfEquivalentTuples)
+{
+  DO(check_types(
+    "struct S[X: Any val]\n"
+    "  new create() => None\n",
+    {"(Array[(U8, S[W])] | Array[(U8, S[H])])",
+      "(Array[(U8, S[H])] | Array[(U8, S[W])])"},
+    "let y: (Array[(U8, S[W])] | Array[(U8, S[H])]) = [(1, S[W])]", NULL));
+}
+
+// A type has one tuple in place of equivalent ones, wherever it's written.
+TEST_F(JoinedSignatureTest, EquivalentTuplesAreOneTuple)
+{
+  std::string src = std::string(prelude) +
+    "type OneW is (W, U8)\n"
+    "type OneH is (H, U8)\n"
+    "type Two is ((W, U8) | (H, U8))\n"
+    "type Three is ((W, U8, U8) | (H, U8, U8))\n"
+    "type OtherW is ((U16, U16) | (W, U8))\n"
+    "type OtherH is ((H, U8) | (U32, U32))\n"
+    "class Cell[X: Any #any]\n"
+    "type Maybe[X: Any val] is ((X, U8) | None)\n"
+    "type Mix[X: Any val, Y: Any val] is (Maybe[X] | (Y, U8))\n"
+    "type Either[X: Any val, Y: Any val] is ((X, U8) | (Y, U8))\n"
+    "class K\n"
+    "  fun f(written: ((W, U8) | (H, U8)), names: (OneW | OneH),\n"
+    "    none: (OneW | OneH | None), body: Two, triple: Three,\n"
+    "    generic: Either[W, H], other: (OtherW | OtherH),\n"
+    "    swapped: (OtherH | OtherW), mix: Mix[W, H],\n"
+    "    nested: Cell[(((W, U8), U8) | ((H, U8), U8))]) =>\n"
+    "    let body' = body\n"
+    "    let triple' = triple\n"
+    "    let generic' = generic\n"
+    "    let mix' = mix\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+  DO(test_compile(src.c_str(), "expr"));
+
+  ASSERT_ID(TK_TUPLETYPE, type_of("written"));
+  ASSERT_ID(TK_TUPLETYPE, type_of("names"));
+  ASSERT_ID(TK_UNIONTYPE, type_of("none"));
+  ASSERT_EQ(2U, ast_childcount(type_of("none")));
+
+  for(const char* name : {"other", "swapped"})
+  {
+    ASSERT_ID(TK_UNIONTYPE, type_of(name));
+    ASSERT_EQ(3U, ast_childcount(type_of(name)));
+  }
+
+  ast_t* typearg = ast_child(ast_childidx(type_of("nested"), 2));
+  ASSERT_ID(TK_TUPLETYPE, typearg);
+  ASSERT_ID(TK_TUPLETYPE, ast_child(typearg));
+
+  ast_t* mix = type_of("mix'");
+
+  if(ast_id(mix) == TK_TYPEALIASREF)
+    mix = typealias_unfold(mix);
+
+  ASSERT_ID(TK_UNIONTYPE, mix);
+  ASSERT_EQ(2U, ast_childcount(mix));
+
+  for(const char* name : {"body'", "triple'", "generic'"})
+  {
+    ast_t* type = type_of(name);
+
+    if(ast_id(type) == TK_TYPEALIASREF)
+      type = typealias_unfold(type);
+
+    ASSERT_ID(TK_TUPLETYPE, type);
+    ASSERT_ID(TK_UNIONTYPE, ast_child(type));
+  }
+}
+
+// Type arguments come from each of several equivalent tuples, and from the one
+// in the body of an alias.
+TEST_F(JoinedSignatureTest, TypeArgumentsFromEquivalentTuples)
+{
+  const std::string decls =
+    "struct S[X: Any val]\n"
+    "  new create() => None\n"
+    "type Two is ((W, U8) | (H, U8))\n"
+    "primitive Infer\n"
+    "  fun size[N: Any val](a: Array[(N, U8)]) => None\n"
+    "  fun first[N: Any val](t: (N, S[W])): N => t._1\n"
+    "  fun second[N: Any val](t: (U8, S[N])) => None\n";
+
+  DO(check_types(decls +
+    "type OneW is (W, U8)\n"
+    "type OneH is (H, U8)\n"
+    "type NestedW is (OneW, U8)\n"
+    "type NestedH is (OneH, U8)\n"
+    "primitive Nested\n"
+    "  fun first[N: Any val](t: ((N, U8), U8)): N => t._1._1\n",
+    {"(NestedW | NestedH)", "(NestedH | NestedW)"},
+    "Nested.first(x)" BY_NAME, disagree));
+  DO(check(std::string(prelude) +
+    "type OneW is (W, U8)\n"
+    "type OneH is (H, U8)\n"
+    "primitive Pair\n"
+    "  fun same[N: Any val](a: (N, U8), b: (N, U8)) => None\n"
+    "primitive Q\n"
+    "  fun q(x: ((OneW, U8) | (OneH, U8)),\n"
+    "    y: (((W, U8), U8) | ((H, U8), U8))) => Pair.same(x, y)\n", NULL));
+  DO(check_types(decls +
+    "type SW is S[W]\n"
+    "primitive Args\n"
+    "  fun one[N: Any val](a: Array[(N, S[W])]) => None\n",
+    {"Array[((W, S[W]) | (H, SW))]"}, "Args.one(x)", NULL));
+  DO(check_types(decls +
+    "type OneW is (W, U8)\n"
+    "type OneH is (H, U8)\n"
+    "type Either[X: Any val, Y: Any val] is ((X, U8) | (Y, U8))\n",
+    {"Array[(OneW | OneH)]", "Array[Either[W, H]]", "Array[Two]",
+      "Array[((W, U8) | (H, U8))]"},
+    "Infer.size(x)", NULL));
+  DO(check_types(decls,
+    {"((U8, S[W]) | (U8, S[H]))", "((U8, S[H]) | (U8, S[W]))"},
+    "Infer.first(x)", NULL));
+  DO(check_types(decls,
+    {"((U8, S[W]) | (U8, S[H]))", "((U8, S[H]) | (U8, S[W]))"},
+    "Infer.second(x)", "the arguments give conflicting types"));
+  DO(check_types(decls,
+    {"((U8, S[W]) | (U16, S[H]))", "((U16, S[H]) | (U8, S[W]))"},
+    "Infer.first(x)",
+    "could not infer the type arguments"));
+}
+
+// A lambda in a tuple gets the parameter type from both tuples of an alias.
+TEST_F(JoinedSignatureTest, LambdaInAnEquivalentTupleOfAnAlias)
+{
+  for(const char* body : {"((U8, {(W): U8} val) | (U8, {(H): U8} val))",
+    "((U8, {(H): U8} val) | (U8, {(W): U8} val))"})
+  {
+    std::string src = std::string(prelude) + "type T is " + body + "\n"
+      "primitive Q\n"
+      "  fun q(): T =>\n"
+      "    (1, {(a) => a";
+    DO(check(src + BY_NAME " })\n", disagree));
+    DO(check(src + ".area(1, 2) })\n", NULL));
+  }
+}
+
+// Inside the iftype, A is a C val, so Array[A] is more specific than Array[C].
+// Only the more specific one stays in the joined tuple. Outside the iftype, the
+// other one isn't a subtype of the result type.
+TEST_F(JoinedSignatureTest, ElementsKeepTheMoreSpecificType)
+{
+  for(const char* branches : {"x else y", "y else x"})
+  {
+    DO(check(std::string(prelude) +
+      "class val C\n"
+      "primitive Q\n"
+      "  fun q[A: Any val](c: Bool, x: ((Array[A] val | W), U8),\n"
+      "    y: ((Array[C val] val | H), U8)):\n"
+      "    ((Array[A] val | W | H), U8) ?\n"
+      "  =>\n"
+      "    let r = iftype A <: C val then\n"
+      "      if c then " + branches + " end\n"
+      "    else\n"
+      "      error\n"
+      "    end\n"
+      "    r\n", NULL));
+  }
+}
+
+// The elements of the outer tuples are aliases for tuples with a lambda type.
+TEST_F(JoinedSignatureTest, LambdaInANestedEquivalentTuple)
+{
+  for(const char* type : {"((TW, U8) | (TH, U8))", "((TH, U8) | (TW, U8))"})
+  {
+    std::string src = std::string(prelude) +
+      "type TW is ({(W): U8} val, U8)\n"
+      "type TH is ({(H): U8} val, U8)\n"
+      "primitive Q\n"
+      "  fun q() =>\n"
+      "    let x: " + type + " = (({(a) => a";
+    DO(check(src + BY_NAME " }, 1), 1)\n", disagree));
+    DO(check(src + ".area(1, 2) }, 1), 1)\n", NULL));
+  }
+}
+
+// Each method of the members of a union or an intersection takes one of two
+// equivalent tuples that can't be joined.
+TEST_F(JoinedSignatureTest, MembersTakeEquivalentTuplesWithStructs)
+{
+  const std::string decls = "struct S[X: Any val]\n  new create() => None\n";
+
+  for(const char* op : {"&", "|"})
+    DO(check_members(decls, "fun f(s: (U8, S[$T])): U8",
+      "x.f((U8(1), S[W])) + x.f((U8(1), S[H]))", NULL, op));
+}
+
+// The elements of a joined tuple keep the aliases for tuples. An element that
+// code reads is one tuple again.
+TEST_F(JoinedSignatureTest, ElementsThatAreAliasesForEquivalentTuples)
+{
+  const std::string decls =
+    "type W1 is (W, U8)\n"
+    "type H1 is (H, U8)\n"
+    "type W2 is (W1, W1)\n"
+    "type H2 is (H1, H1)\n"
+    "type W3 is (W2, W2)\n"
+    "type H3 is (H2, H2)\n";
+
+  static const joined_case_t cases[] =
+  {
+    {"x._1._2._1", ""},
+    {"(let p, _) = x\n    p._2._1", ""},
+    {"match x | (let p: (W2 | H2), _) => p._2._1", " end"},
+    {"let y: (((W1, W1), (W1, W1)) | H3) = x\n    y._1._2._1", ""}
+  };
+
+  for(const auto& c : cases)
+  {
+    std::string value = c.method;
+    DO(check_types(decls, {"(W3 | H3)", "(H3 | W3)"},
+      (value + ".area(1, 2)" + c.body).c_str(), NULL));
+    DO(check_types(decls, {"(W3 | H3)", "(H3 | W3)"},
+      (value + BY_NAME + c.body).c_str(), disagree));
+  }
+}
+
+// The aliases P, Q, R, M, N, S and T name 2^n types, and A has the members of
+// all the aliases below it. Joining or comparing all of them would take very
+// long.
+TEST_F(JoinedSignatureTest, DeepEquivalentTuplesTakeLittleWork)
+{
+  size_t work[2];
+
+  for(size_t i = 0; i < 2; i++)
+  {
+    std::string src = std::string(prelude) +
+      "interface val V\n"
+      "  fun area(a: U8, b: U8): U8\n"
+      "type P0 is W\n"
+      "type Q0 is H\n"
+      "type R0 is V\n"
+      "type M0 is (W, U8)\n"
+      "type N0 is (H, U8)\n"
+      "type S0 is (W, U8)\n"
+      "type T0 is (H, U8)\n"
+      "class Cell[X: Any #any]\n"
+      "type A0 is ((W, U8) | (H, U8))\n";
+    size_t levels = (i + 1) * 8;
+
+    for(size_t j = 1; j <= levels; j++)
+    {
+      std::string now = std::to_string(j) + " is ";
+      std::string below = std::to_string(j - 1);
+
+      for(std::string name : {"P", "Q", "R"})
+        src += "type " + name + now + "(" + name + below + ", " + name + below +
+          ")\n";
+
+      for(std::string name : {"M", "N"})
+        src += "type " + name + now + "((" + name + below + " | None), (" +
+          name + below + " | None))\n";
+
+      std::string cell = "Cell[(S" + below + " | T" + below + ")]";
+      src += "type S" + now + "(W, " + cell + ", " + cell + ")\n";
+      src += "type T" + now + "(H, " + cell + ", " + cell + ")\n";
+      src += "type A" + now + "(A" + below + " | (A" + below + ", U8))\n";
+    }
+
+    std::string top = std::to_string(levels);
+    src += "primitive Deep\n"
+      "  fun two(x: (P" + top + " | Q" + top + ")): (Q" + top + " | P" + top +
+      ") => x\n"
+      "  fun three(x: (P" + top + " | Q" + top + " | R" + top + ")) => None\n"
+      "  fun unions(x: (M" + top + " | N" + top + ")) => None\n"
+      "  fun args(x: (S" + top + " | T" + top + ")) => None\n"
+      "  fun all(x: A" + top + ") => None\n";
+
+    size_t before = typealias_unfold_count();
+    DO(check(src, NULL));
+    work[i] = typealias_unfold_count() - before;
+  }
+
+  // If each level doubles the work, that is a factor of 256.
+  EXPECT_LT(work[1], work[0] * 8) << work[0] << " " << work[1];
 }

@@ -94,9 +94,10 @@ ast_t* find_antecedent_type_with_ffi(pass_opt_t* opt, ast_t* ast,
   ast_t** out_owner, antecedent_call_target_t* call_target);
 
 /**
- * Remove each member of a union in `*astp` that the union doesn't need, without
- * any other check. `*astp` can be a type argument or a constraint, so this
- * keeps the members that the expr pass keeps in those.
+ * Remove each member of a union in `*astp` that the union doesn't need, and
+ * join equivalent tuples (see type_join_equivalent_tuples), without any other
+ * check. `*astp` can be a type argument or a constraint, so this keeps the
+ * members that the expr pass keeps in those.
  */
 void fold_unions(ast_t** astp, pass_opt_t* opt);
 
@@ -115,22 +116,22 @@ void fold_signature_type(ast_t** astp, pass_opt_t* opt);
 
 /**
  * Remove the members of the unions in `*astp` that a value of the type doesn't
- * need (see folds_as_value). An alias that has such a member is replaced by its
- * folded body. Returns whether that changed the type.
+ * need, and join equivalent tuples (see folds_as_value). An alias that this
+ * changes is replaced by its folded body. Returns whether that changed the
+ * type.
  */
 bool fold_value(ast_t** astp, pass_opt_t* opt);
 
 /**
  * Whether `type` has members that a value of the type doesn't need, though a
- * constraint or a type argument does. A value of `(C ref | C box)` is a value
- * of `C box`.
+ * constraint or a type argument does, or equivalent tuples that one tuple can
+ * replace. A value of `(C ref | C box)` is a value of `C box`.
  */
 bool folds_as_value(ast_t* type, pass_opt_t* opt);
 
 /**
- * Return `type` without the members that a value of it doesn't need (see
- * folds_as_value). Returns `type` itself if it has none, and otherwise a new
- * tree that the caller frees.
+ * Return `type` as a value has it (see folds_as_value). Returns `type` itself
+ * if that is the same, and otherwise a new tree that the caller frees.
  */
 ast_t* fold_as_value(ast_t* type, pass_opt_t* opt);
 

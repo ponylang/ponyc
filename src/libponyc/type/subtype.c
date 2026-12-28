@@ -9049,8 +9049,8 @@ static bool declares_constructable(ast_t* typeparam,
 static bool typeargs_constructable(ast_t* ref, astlist_t* params,
   followed_alias_t* in, constructable_search_t* search);
 
-// Whether `type` is written as a union in the source, even a redundant one that
-// has been reduced to one type. Only for a type parameter's written constraint
+// Whether `type` is written as a union in the source, even one that has been
+// reduced to one type or joined into one tuple. Only for a type parameter's written constraint
 // or a part of a type alias's body: elsewhere a type can be a copy of one that
 // was written as a union.
 static bool written_as_union(ast_t* type)

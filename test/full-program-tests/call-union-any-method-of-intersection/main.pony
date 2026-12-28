@@ -3,6 +3,8 @@
 // doesn't agree with the method of the union's other member, and a later
 // member's does.
 use "specialized"
+use @pony_triggergc[None](ctx: Pointer[None])
+use @pony_ctx[Pointer[None]]()
 use @printf[I32](fmt: Pointer[U8] tag, ...)
 
 interface Wide
@@ -566,6 +568,98 @@ primitive DefaultArgument
   =>
     x.f[Make val]()
 
+// The results of get are equivalent tuples that can't be joined, because no
+// union can have their structs. Those of pair can be joined.
+interface val WidthFirst
+  fun area(width: U32, height: U32): U32
+
+interface val HeightFirst
+  fun area(height: U32, width: U32): U32
+
+primitive Area is (WidthFirst & HeightFirst)
+  fun area(x: U32, y: U32): U32 => (x * 10) + y
+
+struct AreaStruct[X: Any val]
+  var text: String
+  new create(text': String) => text = text'
+
+type AreaTuples is
+  ((U8, AreaStruct[WidthFirst]) | (U8, AreaStruct[HeightFirst]))
+
+type AreaPair is ((WidthFirst, U32) | (HeightFirst, U32))
+
+type WidthPair is (WidthFirst, U32)
+
+type HeightPair is (HeightFirst, U32)
+
+interface GivesWidthFirst
+  fun get(): (U8, AreaStruct[WidthFirst])
+  fun pair(): (WidthFirst, U32)
+
+interface GivesHeightFirst
+  fun get(): (U8, AreaStruct[HeightFirst])
+  fun pair(): (HeightFirst, U32)
+  fun second() => None
+
+class FirstGiver is GivesWidthFirst
+  fun get(): (U8, AreaStruct[WidthFirst]) =>
+    (1, AreaStruct[WidthFirst]("first".clone()))
+  fun pair(): (WidthFirst, U32) => (Area, 1)
+
+class SecondGiver is GivesHeightFirst
+  fun get(): (U8, AreaStruct[HeightFirst]) =>
+    (2, AreaStruct[HeightFirst]("second".clone()))
+  fun pair(): (HeightFirst, U32) => (Area, 2)
+
+actor TupleHolder
+  let _env: Env
+  var _one: AreaTuples
+  let _many: Array[AreaTuples] = []
+
+  new create(env: Env) =>
+    _env = env
+    _one = _get(FirstGiver)
+
+    for n in [as U8: 0; 1; 2; 3].values() do
+      _many.push(_get(if (n % 2) == 0 then FirstGiver else SecondGiver end))
+    end
+
+    @pony_triggergc(@pony_ctx())
+    show()
+
+  fun tag _get(x: (GivesWidthFirst | GivesHeightFirst)): AreaTuples => x.get()
+
+  be show() =>
+    _env.out.print(_text(_one))
+
+    for t in _many.values() do
+      _env.out.print(_text(t))
+    end
+
+    let x: (GivesWidthFirst | GivesHeightFirst) = SecondGiver
+    let p = x.pair()
+    _env.out.print(p._1.area(2, 3).string() + " " + p._2.string())
+    let w: ((WidthFirst, U32) | (HeightFirst, U32)) = (Area, 7)
+    _env.out.print(w._1.area(4, 5).string() + " " + w._2.string())
+
+    let pairs: Array[AreaPair] = [(Area, 8)]
+    try _env.out.print(pairs(0)?._1.area(6, 7).string()) end
+
+    let named: Array[(WidthPair | HeightPair)] = [(Area, 9)]
+    let joined: Array[((WidthFirst | HeightFirst), U32)] = named
+    try _env.out.print(joined(0)?._1.area(8, 9).string()) end
+    try _env.out.print(named(0)?._2.string()) end
+
+    let mixed: Array[AreaTuples] = [_get(SecondGiver)]
+    let same: Array[(U8, AreaStruct[WidthFirst])] = mixed
+    try _env.out.print(same(0)?._2.text) end
+
+  fun _text(t: this->AreaTuples): String =>
+    match t
+    | (let n: U8, let s: this->AreaStruct[WidthFirst]) =>
+      n.string() + " " + s.text
+    end
+
 actor Main
   new create(env: Env) =>
     _print(env, "written", Calls.written(C), Calls.written(D))
@@ -623,6 +717,7 @@ actor Main
     _print(env, "default type argument", DefaultTypeArgument(DefaultTypeC),
       DefaultTypeArgument(DefaultTypeD))
     env.out.print("unchanged: " + Unchanged(G1).string())
+    TupleHolder(env)
 
   fun _view(x: (String box | U8)): String => x.string()
 

@@ -7,7 +7,8 @@
 #include "cap.h"
 
 
-// Whether `type` or a part of it is the one member left of a redundant union.
+// Whether `type` or a part of it is the one member left of a redundant union,
+// or the tuple that the members of a union were joined into.
 static bool contains_reduced_union(ast_t* type)
 {
   if(ast_checkflag(type, AST_FLAG_WRITTEN_AS_UNION))

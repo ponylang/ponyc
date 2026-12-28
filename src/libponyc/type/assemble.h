@@ -65,13 +65,39 @@ ast_t* control_type_add_type(pass_opt_t* opt, ast_t* control_type,
  * drop a type that is the same as another member. Two types that are subtypes
  * of each other but aren't the same both stay, because they can have different
  * parameter names and default arguments, and dropping one would make the order
- * of the members matter. Two such tuples don't both stay. If `member` or
- * `other` is itself a `t`, or an alias for one, this is true if each of the
- * members that guard_typeexpr_members gives for `member` is dropped for one of
- * those it gives for `other`.
+ * of the members matter. That is also so for two tuples; in a union,
+ * type_join_equivalent_tuples joins those. If `member` or `other` is itself a
+ * `t`, or an alias for one, this is true if each of the members that
+ * guard_typeexpr_members gives for `member` is dropped for one of those it
+ * gives for `other`.
  */
 bool typeexpr_drops_member(token_id t, ast_t* member, ast_t* other,
   pass_opt_t* opt);
+
+/**
+ * `type`, a union, with one tuple in place of equivalent ones, or NULL if there
+ * is nothing to replace. The tuple has the union of the elements at each
+ * position. Two tuples stay if they have different structs or different bare
+ * types at one position, because those can't be in a union.
+ *
+ * With `exact`, for a constraint, a type argument or the body of an alias, two
+ * tuples are joined only if they also admit the same types as a constraint. The
+ * unions in the new elements then have the members of both, and the caller
+ * folds them.
+ *
+ * With `keep_aliases`, for a part of a tuple or of a type argument, this
+ * doesn't open the aliases in `type`, so a tuple that an alias names isn't
+ * joined. The elements of a new tuple keep their aliases too. The type of a
+ * value that comes from there has them joined.
+ *
+ * The result is a union with the members of the unions in `type`, and without
+ * `keep_aliases`, also of the aliases. It can have a single member, members
+ * that others make redundant, and tuples that can only be joined now, so the
+ * caller folds it again. If the only tuples to join are in one member of
+ * `type`, the result is NULL. The caller frees the result.
+ */
+ast_t* type_join_equivalent_tuples(pass_opt_t* opt, bool exact,
+  bool keep_aliases, ast_t* type);
 
 /**
  * Whether type_union(opt, a, b) is a type that is a subtype of `a` and of `b`
@@ -88,7 +114,8 @@ bool types_are_equivalent(ast_t* a, ast_t* b, pass_opt_t* opt);
 /**
  * The union or the intersection, by `t`, of `a` and `b`, of which one is a
  * subtype of the other. Two equivalent tuples become one, with the union or the
- * intersection of each two elements, also inside a union. NULL if the type
+ * intersection of each two elements, also inside a union. If there is no such
+ * tuple, a union has both, and an intersection isn't valid. NULL if the type
  * isn't valid: a union can't have a struct or a bare type as a member, and an
  * intersection can't have a class either.
  *

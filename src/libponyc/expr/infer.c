@@ -1577,11 +1577,21 @@ static void extract_nested(infer_record_t* records, ast_t* typeparams,
   if(param_type == NULL || arg_type == NULL)
     return;
 
+  ast_t* a_folded = NULL;
   ast_t* a_unfolded = NULL;
   ast_t* p_unfolded = viewpoint_or_alias_open(param_type, opt);
 
   if(p_unfolded != NULL)
     param_type = p_unfolded;
+
+  // A part of a tuple or a type argument can be a union of aliases for
+  // equivalent tuples. In a copy that isn't a part, the fold joins them.
+  if((ast_id(arg_type) == TK_UNIONTYPE) && (ast_parent(arg_type) != NULL))
+  {
+    a_folded = ast_dup(arg_type);
+    fold_unions(&a_folded, opt);
+    arg_type = a_folded;
+  }
 
   // The part of the parameter's type is a type parameter itself.
   if(ast_id(param_type) == TK_TYPEPARAMREF)
@@ -1600,6 +1610,10 @@ static void extract_nested(infer_record_t* records, ast_t* typeparams,
   }
 
   a_unfolded = viewpoint_or_alias_open(arg_type, opt);
+
+  // The type arguments of an alias can make tuples in its body equivalent.
+  if((a_unfolded != NULL) && (ast_id(a_unfolded) == TK_UNIONTYPE))
+    fold_unions(&a_unfolded, opt);
 
   if(a_unfolded != NULL)
     arg_type = a_unfolded;
@@ -1681,6 +1695,24 @@ static void extract_nested(infer_record_t* records, ast_t* typeparams,
     goto cleanup;
   }
 
+  // Equivalent tuples that can't be joined, such as `((U8, S[W]) | (U8, S[H]))`
+  // for a struct S: try each one.
+  if((ast_id(param_type) == TK_TUPLETYPE) && (ast_id(arg_type) == TK_UNIONTYPE))
+  {
+    ast_t* first = ast_child(arg_type);
+    bool equivalent = true;
+
+    for(ast_t* m = first; equivalent && (m != NULL); m = ast_sibling(m))
+      equivalent = (ast_id(m) == TK_TUPLETYPE) &&
+        ((m == first) || types_are_equivalent(first, m, opt));
+
+    for(ast_t* m = first; equivalent && (m != NULL); m = ast_sibling(m))
+      extract_nested(records, typeparams, other_typeparams, param_type, m, arg,
+        opt);
+
+    goto cleanup;
+  }
+
   // Tuples: pairwise.
   if(ast_id(param_type) == TK_TUPLETYPE && ast_id(arg_type) == TK_TUPLETYPE)
   {
@@ -1702,6 +1734,7 @@ cleanup:
     ast_free_unattached(p_unfolded);
   if(a_unfolded != NULL)
     ast_free_unattached(a_unfolded);
+  ast_free_unattached(a_folded);
 }
 
 static void collect_evidence(infer_record_t* records, ast_t* typeparams,
