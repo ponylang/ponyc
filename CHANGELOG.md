@@ -784,6 +784,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix inferred struct type arguments being rejected ([PR #9291](https://github.com/ponylang/ponyc/pull/9291))
 - Fix a compiler crash when a recursive type alias passes itself to another alias ([PR #9333](https://github.com/ponylang/ponyc/pull/9333))
 - Fix the type of a value leaving an `iftype` that narrows its type parameter's constraint ([PR #9313](https://github.com/ponylang/ponyc/pull/9313))
+- Fix timers firing at the wrong time on DragonFly BSD ([PR #9339](https://github.com/ponylang/ponyc/pull/9339))
 
 ### Added
 
