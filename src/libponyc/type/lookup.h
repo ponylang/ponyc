@@ -28,7 +28,9 @@ deferred_reification_t* lookup_try(pass_opt_t* opt, ast_t* from, ast_t* type,
 // difference: a method of a member of an intersection only counts if the
 // receiver can call it and it can take `typeargs`. If no member has such a
 // method, they all count, so the caller still has to check the receiver and the
-// type arguments.
+// type arguments. If `from` is the operand of an `addressof`, whether the
+// receiver can call a method also depends on its parameter and result types
+// (see addressof_may_use_method).
 //
 // With `errors`, reports an error when it gives NULL. It also gives NULL when
 // `type` leads to an intersection for which lookup_mixes_kinds holds. Without

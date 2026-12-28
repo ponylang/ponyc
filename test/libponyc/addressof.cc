@@ -262,6 +262,115 @@ TEST_F(AddressofTest, Viewpoint)
 }
 
 
+TEST_F(AddressofTest, IntersectionMembersThatCanUseAnIsoOrTrnReceiver)
+{
+  // Calling a ref or box method on an iso, or a ref method on a trn, needs
+  // parameters and a result that are safe to move into and out of the object.
+  // A member with other ones gives the function pointer no types.
+  static const struct
+  {
+    const char* typeparams;
+    const char* receiver;
+    const char* error;
+  } cases[] =
+  {
+    // Wide is a Val, but it takes a box.
+    {"[A: (Val iso & Wide iso)]", "A", NULL},
+    {"[A: (Wide iso & Val iso)]", "A", NULL},
+    {"[A: (Val trn & Wide trn)]", "A", NULL},
+    {"[A: (Val ref & Wide ref)]", "A", NULL},
+    {"", "(BoxArg iso & TagVal iso)", NULL},
+    {"", "(RefResult iso & TagVal iso)", NULL},
+    {"", "(RefResult trn & TagVal trn)", NULL},
+    {"", "Wide iso", "receiver type is not a subtype of target type"},
+    {"", "RefResult iso", "receiver type is not a subtype of target type"},
+
+    // Each member that has types in the function pointer needs the same number
+    // of parameters.
+    {"", "(Val iso & TagTwo iso)", OTHER_COUNT("m")},
+    {"", "(BoxVal iso & TagTwo iso)", OTHER_COUNT("m")},
+    {"", "(Val trn & TagTwo trn)", OTHER_COUNT("m")},
+    {"", "(Val ref & TagTwo ref)", OTHER_COUNT("m")},
+    {"", "(Val box & TagTwo box)", NULL},
+    {"", "(Val val & TagTwo val)", NULL},
+    {"", "(BoxArgTwo iso & TagVal iso)", NULL},
+    {"", "(BoxArgTwo ref & TagVal ref)", OTHER_COUNT("m")},
+    {"", "((BoxArgTwo iso & TagVal iso) | TagVal ref)", NULL},
+
+    // A class that gives no types doesn't decide for the traits.
+    {"[A: (Val iso & WideTwo iso)]", "A", NULL},
+    {"[A: (Val iso & RefTwo iso & WideTwo iso)]", "A", OTHER_COUNT("m")},
+
+    // Long is always the one that decides for Val. WideTwo is in another member
+    // of the union, where there is no Val.
+    {"[A: ((Val iso & Long iso) | (RefTwo iso & WideTwo iso))]", "A", NULL},
+    {"[A: ((RefTwo iso & WideTwo iso) | (Val iso & Long iso))]", "A", NULL},
+    {"[A: ((Val trn & Long trn) | WideTwo trn)]", "A", NULL},
+    {"[A: (Val iso & Long iso), B: (A | (RefTwo iso & WideTwo iso))]", "B",
+      NULL},
+    {"[A: (TagTwo iso & ((Val iso & Long iso) | (RefTwo iso & WideTwo iso)))]",
+      "A", NULL},
+    {"[A: ((Val iso & WideTwo iso) | (RefTwo iso & Long iso))]", "A",
+      OTHER_COUNT("m")},
+
+    // The default for X counts if the addressof has no type arguments.
+    {"", "(GenBoxTwo iso & GenTag iso)", NULL},
+
+    // An alias of a union has the union's members.
+    {"", "Either", NULL},
+
+    // A viewpoint can change what the receiver can call.
+    {"[V: C val, A: (BoxVal ref & RefTwo ref)]", "V->A", NULL},
+    {"[V: C ref, A: (BoxVal ref & RefTwo ref)]", "V->A", OTHER_COUNT("m")},
+    {"[V: C iso]", "V->(Val iso & TagTwo iso)", OTHER_COUNT("m")}
+  };
+
+  for(const auto& c : cases)
+  {
+    std::string src = program(std::string(
+      "class S\n"
+      "interface Val\n"
+      "  fun ref m(x: S val): U64\n"
+      "interface BoxVal\n"
+      "  fun box m(x: S val): U64\n"
+      "interface BoxArg\n"
+      "  fun ref m(x: S box): U64\n"
+      "interface BoxArgTwo\n"
+      "  fun ref m(x: S box, y: U8 = 0): U64\n"
+      "interface RefResult\n"
+      "  fun ref m(x: S val): S ref\n"
+      "interface RefTwo\n"
+      "  fun ref m(x: S val, y: U8 = 0): U64\n"
+      "interface TagVal\n"
+      "  fun tag m(x: S val): U64\n"
+      "interface TagTwo\n"
+      "  fun tag m(x: S val, y: U8 = 0): U64\n"
+      "class Wide is Val\n"
+      "  fun ref m(x: S box): U64 => 1\n"
+      "class WideTwo is Val\n"
+      "  fun ref m(x: S box, y: U8 = 0): U64 => 1\n"
+      "class Long is Val\n"
+      "  fun ref m(x: S val, y: U8 = 0): U64 => 1\n"
+      "interface GenBoxTwo\n"
+      "  fun ref m[X: Any #any = S box](x: X, y: U8 = 0): U64\n"
+      "interface GenTag\n"
+      "  fun tag m[X: Any #any = S box](x: S val): U64\n"
+      "type Either is ((BoxArgTwo iso & TagVal iso) | TagVal ref)\n"
+      "primitive G\n"
+      "  fun g") + c.typeparams + "(a: " + c.receiver + ") =>\n"
+      "    @sink(addressof a.m)\n"
+      "actor Main\n"
+      "  new create(env: Env) => None\n");
+
+    if(c.error == NULL)
+    {
+      DO(compiles(src));
+    } else {
+      DO(fails(src, c.error));
+    }
+  }
+}
+
 TEST_F(AddressofTest, ParameterCount)
 {
   // C passes an argument for each parameter of the function pointer.

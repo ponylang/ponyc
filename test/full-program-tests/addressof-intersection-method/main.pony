@@ -13,6 +13,20 @@ interface B
   fun add(x: String): (I32 | None)
   fun two()
 
+interface Count
+  fun ref count(x: String): I32
+
+// C can't call this one on an iso. Its argument could stay in the object.
+interface CountFrom
+  fun ref count(x: String box, from: I32 = 5): I32
+
+class Counter
+  var total: I32 = 0
+
+  fun ref count(x: String box, from: I32 = 5): I32 =>
+    total = total + from + x.size().i32()
+    total
+
 class Tens
   fun add(x: (I32 | String)): I32 =>
     match x
@@ -40,6 +54,10 @@ primitive Take
   fun union(x: ((A box & B box) | Tens box)): I32 =>
     @addressof_intersection_call(x, addressof x.add, I32(100))
 
+  fun isolated(x: (Count iso & CountFrom iso)): I32 =>
+    @addressof_intersection_call(x, addressof x.count, "abc")
+    @addressof_intersection_call(x, addressof x.count, "abcd")
+
   fun called(x: (A box & B box)): I32 =>
     x.add(200)
 
@@ -51,3 +69,4 @@ actor Main
     env.out.print(Take.union(Twenties).string())
     env.out.print(Take.called(Tens).string())
     env.out.print(Take.called(Twenties).string())
+    env.out.print(Take.isolated(recover Counter end).string())
