@@ -1633,3 +1633,98 @@ TEST_F(IsectTest, ConstructableTypeArgumentThroughASupertype)
     "    t.f[(K val & J val)]()\n",
     KIND("K val", "a class"));
 }
+
+// A recursive alias keeps a viewpoint in a type argument as it's written. V has
+// an intersection that is valid after `val->` and invalid after `box->`.
+#define KEPT_VIEWS \
+  "interface I1\n" \
+  "  fun i1()\n" \
+  "interface I2\n" \
+  "  fun i2()\n" \
+  "class val K\n" \
+  "type S is I1\n" \
+  "type V is (None | (I1 iso & I2 ref) | Array[val->V])\n" \
+  "type N is (None | Array[val->N])\n"
+
+// A class with the parameter type `type`, in a program with KEPT_VIEWS.
+#define IN_KEPT_VIEWS(type) \
+  KEPT_VIEWS "class X[A: K val, B: K #read]\n" \
+  "  fun box f(x: " type ") => None\n" MAIN
+
+TEST_F(IsectTest, RecursiveAliasIsValidAfterTheViewpoint)
+{
+  VALID(IN_KEPT_VIEWS("val->V"));
+  VALID(IN_KEPT_VIEWS("Array[val->V]"));
+  VALID(IN_KEPT_VIEWS("Array[iso->V]"));
+  VALID(IN_KEPT_VIEWS("Array[val->(V | String)]"));
+  VALID(IN_KEPT_VIEWS("Array[val->(V, String)]"));
+  VALID(IN_KEPT_VIEWS("Array[A->V]"));
+  VALID(IN_KEPT_VIEWS("{(val->V)}"));
+
+  // The `&` is written next to a recursive alias.
+  VALID(IN_KEPT_VIEWS("Array[val->((I1 iso & I2 ref) | N)]"));
+  VALID(IN_KEPT_VIEWS("Array[val->((S iso & I2 ref) | N)]"));
+}
+
+TEST_F(IsectTest, RecursiveAliasIsInvalidAfterTheViewpoint)
+{
+  INVALID(IN_KEPT_VIEWS("box->V"), CAPS("I1 tag", "I2 box"));
+  INVALID(IN_KEPT_VIEWS("Array[box->V]"), CAPS("I1 tag", "I2 box"));
+  INVALID(IN_KEPT_VIEWS("Array[ref->V]"), CAPS("I1 iso", "I2 ref"));
+  INVALID(IN_KEPT_VIEWS("Array[this->V]"),
+    CAPS("this->I1 iso", "this->I2 ref"));
+  INVALID(IN_KEPT_VIEWS("Array[B->V]"),
+    CAPS("B #read->I1 iso", "B #read->I2 ref"));
+  INVALID(IN_KEPT_VIEWS("{(box->V)}"), CAPS("I1 tag", "I2 box"));
+
+  INVALID(IN_KEPT_VIEWS("Array[val->box->V]"), CAPS("I1 tag", "I2 val"));
+
+  // The first alias in the viewpoint is a member of another intersection, or
+  // V isn't the first one.
+  INVALID(IN_KEPT_VIEWS("Array[box->((S & I2) | V)]"),
+    CAPS("I1 tag", "I2 box"));
+  INVALID(IN_KEPT_VIEWS("Array[box->(V | (S & I2))]"),
+    CAPS("I1 tag", "I2 box"));
+  INVALID(IN_KEPT_VIEWS("Array[box->((S & I2), V)]"), CAPS("I1 tag", "I2 box"));
+  INVALID(IN_KEPT_VIEWS("Array[box->((I1 iso & I2 ref) | N)]"),
+    CAPS("I1 tag", "I2 box"));
+
+  // The invalid `&` is written inside another type, where the viewpoint doesn't
+  // change it. There's one error.
+  INVALID(IN_KEPT_VIEWS("Array[val->(V | Array[(I1 iso & I2 ref)])]"),
+    CAPS("I1 iso", "I2 ref"));
+}
+
+// The type parameter of the alias is the viewpoint.
+TEST_F(IsectTest, RecursiveAliasWithItsTypeParameterAsTheViewpoint)
+{
+#define PARAM_VIEW(arg) \
+  KEPT_VIEWS \
+  "type P[A: K #read] is (None | (I1 iso & I2 ref) | Array[A->P[A]])\n" \
+  "type Q[A: K #read] is (None | Array[A->((I1 iso & I2 ref) | Q[A])])\n" \
+  "class X\n" \
+  "  fun f(x: " arg ") => None\n" MAIN
+
+  VALID(PARAM_VIEW("val->P[K val]"));
+  VALID(PARAM_VIEW("Q[K val]"));
+  INVALID(PARAM_VIEW("Q[K box]"), CAPS("I1 tag", "I2 box"));
+  INVALID(PARAM_VIEW("Q[K ref]"), CAPS("I1 iso", "I2 ref"));
+#undef PARAM_VIEW
+}
+
+// A class can't be a member of an intersection, whatever the viewpoint is.
+TEST_F(IsectTest, RecursiveAliasWithAClassInTheIntersection)
+{
+  const char* src = KEPT_VIEWS
+    "type R is (None | (K & I1) | Array[val->R])\n"
+    "class X\n"
+    "  fun f(x: Array[val->R]) => None\n" MAIN;
+
+  // One for the definition and two for the use.
+  const char* errs[] = {KIND("K val", "a class"), KIND("K val", "a class"),
+    KIND("K val", "a class"), NULL};
+  DO(test_expected_errors(src, "verify", errs));
+}
+
+#undef IN_KEPT_VIEWS
+#undef KEPT_VIEWS

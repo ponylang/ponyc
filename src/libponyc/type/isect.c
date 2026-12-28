@@ -32,14 +32,20 @@ typedef struct isect_check_t
   // Where to report an error, or NULL to report none.
   ast_t* at;
 
-  // The alias references already walked, for each meaning of `&`.
-  alias_memo_t* walked[AMP_MEANINGS];
+  // The alias references and viewpoints already walked, without and with
+  // `kinds_only`, for each meaning of `&`.
+  alias_memo_t* walked[2][AMP_MEANINGS];
 
   // Outside nominal types, check only what kind of type each member is.
   bool kinds_only;
 
   // Don't check the type arguments of nominal types.
   bool skip_typeargs;
+
+  // The walk is in a type as it's written, and not in what an alias stands for.
+  // An `&` or an alias that is written inside a nominal type or on the left
+  // side of a viewpoint is checked on its own.
+  bool written;
 
   // The interfaces for lambda types in aliases that the walk is in.
   astlist_t* lambdas;
@@ -583,6 +589,115 @@ static bool walk_alias_lambda(isect_check_t* check, ast_t* type)
   return ok;
 }
 
+// The first alias in `type` that isn't inside a nominal type or on the left
+// side of a viewpoint, or NULL.
+static ast_t* alias_outside_nominal(ast_t* type)
+{
+  switch(ast_id(type))
+  {
+    case TK_TYPEALIASREF:
+      return type;
+
+    case TK_UNIONTYPE:
+    case TK_ISECTTYPE:
+    case TK_TUPLETYPE:
+      for(ast_t* child = ast_child(type); child != NULL;
+        child = ast_sibling(child))
+      {
+        ast_t* alias = alias_outside_nominal(child);
+
+        if(alias != NULL)
+          return alias;
+      }
+
+      return NULL;
+
+    case TK_ARROW:
+      return alias_outside_nominal(ast_childidx(type, 1));
+
+    default:
+      return NULL;
+  }
+}
+
+// The outermost viewpoint that applies to `ref`, or NULL.
+static ast_t* viewpoint_around(ast_t* ref)
+{
+  ast_t* arrow = NULL;
+  ast_t* child = ref;
+
+  for(ast_t* parent = ast_parent(ref); parent != NULL;
+    child = parent, parent = ast_parent(parent))
+  {
+    switch(ast_id(parent))
+    {
+      case TK_UNIONTYPE:
+      case TK_ISECTTYPE:
+      case TK_TUPLETYPE:
+        break;
+
+      case TK_ARROW:
+        if(child != ast_childidx(parent, 1))
+          return arrow;
+
+        arrow = parent;
+        break;
+
+      default:
+        return arrow;
+    }
+  }
+
+  return arrow;
+}
+
+// Checks a viewpoint whose right side has an alias in it. The flatten pass
+// leaves one in a type argument if the alias is recursive. The members of an
+// intersection type need the same capability after the viewpoint, and not as
+// they are written.
+static bool walk_viewed_alias(isect_check_t* check, ast_t* arrow, amp_t amp)
+{
+  const void* ignored;
+  alias_memo_t* walked = check->walked[check->kinds_only][amp];
+
+  if(alias_memo_get(walked, arrow, &ignored))
+    return true;
+
+  alias_memo_put(walked, arrow, NULL);
+  AST_GET_CHILDREN(arrow, left, right);
+
+  if(!check->written && !walk(check, left, AMP_TYPE))
+    return false;
+
+  // This also checks everything inside nominal types.
+  bool kinds_only = check->kinds_only;
+  check->kinds_only = true;
+  bool ok = walk(check, right, amp);
+  check->kinds_only = kinds_only;
+
+  // The type parameter of an alias gets its type where the alias is used, and
+  // the capabilities are checked there.
+  if(!ok || kinds_only || typealias_param_in(arrow))
+    return ok;
+
+  ast_t* viewed = viewpoint_reduce(arrow, left, false, check->opt);
+
+  if(viewed == NULL)
+    return true;
+
+  // What can't be reduced yet is checked once its type parameters have types.
+  if(ast_id(viewed) != TK_ARROW)
+  {
+    bool skip_typeargs = check->skip_typeargs;
+    check->skip_typeargs = true;
+    ok = walk(check, viewed, amp);
+    check->skip_typeargs = skip_typeargs;
+  }
+
+  ast_free_unattached(viewed);
+  return ok;
+}
+
 // Checks each intersection type in `type`, which comes from expanding an alias.
 static bool walk(isect_check_t* check, ast_t* type, amp_t amp)
 {
@@ -606,7 +721,12 @@ static bool walk(isect_check_t* check, ast_t* type, amp_t amp)
 
     case TK_UNIONTYPE:
     case TK_TUPLETYPE:
+      break;
+
     case TK_ARROW:
+      if((alias_outside_nominal(type) != NULL) &&
+        (viewpoint_can_reduce_arrow(type) || typealias_param_in(type)))
+        return walk_viewed_alias(check, type, amp);
       break;
 
     case TK_TYPEPARAM:
@@ -621,27 +741,37 @@ static bool walk(isect_check_t* check, ast_t* type, amp_t amp)
     {
       const void* ignored;
 
-      if(alias_memo_get(check->walked[amp], type, &ignored))
+      alias_memo_t* walked = check->walked[check->kinds_only][amp];
+
+      if(alias_memo_get(walked, type, &ignored))
         return true;
 
-      alias_memo_put(check->walked[amp], type, NULL);
+      alias_memo_put(walked, type, NULL);
       ast_t* unfolded = typealias_unfold_keep_isects(type);
 
       if(unfolded == NULL)
         return true;
 
+      bool written = check->written;
+      check->written = false;
       bool ok = walk(check, unfolded, amp);
+      check->written = written;
       ast_free_unattached(unfolded);
       return ok;
     }
 
     default:
-      if(check->skip_typeargs)
+      if(check->skip_typeargs || check->written)
         return true;
 
       // A viewpoint doesn't change the capabilities inside a nominal type.
       if(check->kinds_only)
-        return walk_all(check->opt, type, check->at, AMP_TYPE, false);
+      {
+        check->kinds_only = false;
+        bool ok = walk(check, type, AMP_TYPE);
+        check->kinds_only = true;
+        return ok;
+      }
 
       amp = AMP_TYPE;
   }
@@ -662,7 +792,10 @@ static bool walk(isect_check_t* check, ast_t* type, amp_t amp)
 static bool walk_with_memos(isect_check_t* check, ast_t* type, amp_t amp)
 {
   for(int i = 0; i < AMP_MEANINGS; i++)
-    check->walked[i] = alias_memo_create();
+  {
+    check->walked[0][i] = alias_memo_create();
+    check->walked[1][i] = alias_memo_create();
+  }
 
   bool ok = walk(check, type, amp);
 
@@ -679,7 +812,10 @@ static bool walk_with_memos(isect_check_t* check, ast_t* type, amp_t amp)
   }
 
   for(int i = 0; i < AMP_MEANINGS; i++)
-    alias_memo_free(check->walked[i]);
+  {
+    alias_memo_free(check->walked[0][i]);
+    alias_memo_free(check->walked[1][i]);
+  }
 
   while(check->typeparams != NULL)
   {
@@ -745,6 +881,25 @@ bool check_isect_types(pass_opt_t* opt, ast_t* ast)
 
   if(!amp_at(ast, &amp))
     return true;
+
+  // One check of a viewpoint covers all aliases in it, and each written `&`
+  // that isn't inside a nominal type.
+  ast_t* arrow = viewpoint_around(ast);
+
+  if((arrow != NULL) && viewpoint_can_reduce_arrow(arrow))
+  {
+    ast_t* first = alias_outside_nominal(arrow);
+
+    if(first != NULL)
+    {
+      if((ast != first) || !amp_at(arrow, &amp))
+        return true;
+
+      isect_check_t check = new_check(opt, ast);
+      check.written = true;
+      return walk_with_memos(&check, arrow, amp);
+    }
+  }
 
   if(ast_id(ast) == TK_TYPEALIASREF)
     return walk_all(opt, ast, ast, amp, false);
