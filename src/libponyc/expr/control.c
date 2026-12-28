@@ -2273,12 +2273,13 @@ bool control_value_type_ok(pass_opt_t* opt, ast_t* control)
   // Whether `control` is an iftype with only sequences and other iftypes
   // between it and a declared type.
   bool by_branch = (target != NULL);
+  antecedent_call_target_t call_target = ANTECEDENT_TARGET_NONE;
 
   if(!by_branch && (control_of_value(control, opt) == control) &&
     (kind == UNION_MEMBER_STRUCT) && !other)
   {
-    target = control_declared_target(opt, control, false, true, &call, NULL,
-      NULL);
+    target = control_declared_target(opt, control, false, true, &call,
+      &call_target, NULL);
 
     if((target != NULL) && (call != NULL) &&
       ((ast_id(call) == TK_FFICALL) || call_is_partial_app(opt, call)))
@@ -2290,11 +2291,17 @@ bool control_value_type_ok(pass_opt_t* opt, ast_t* control)
 
   if(target == NULL)
   {
+    // Once the call has its type arguments, control_finish_arg checks this
+    // again.
+    if(call_target == ANTECEDENT_TARGET_UNINFERRED)
+      return true;
+
     report_forbidden_member(opt, control, type, kind, &why);
     return false;
   }
 
   control_fit_t fit = fit_for_taker(opt, call);
+  ast_t* post = NULL;
   bool ok = false;
 
   if(by_branch)
@@ -2308,25 +2315,71 @@ bool control_value_type_ok(pass_opt_t* opt, ast_t* control)
     // union can go away when the constructor calls in its branches are
     // recovered for that type.
     bool recovered_any = false;
-    ast_t* post = post_recovery_type(opt, control, target, &recovered_any);
+    post = post_recovery_type(opt, control, target, &recovered_any);
 
-    if(recovered_any && (post != NULL) &&
-      control_type_members_ok(opt, control, post, false) &&
-      value_type_fits(post, target, fit == CONTROL_FIT_BARE, &why, opt))
+    if(recovered_any && (post != NULL))
     {
-      ast_settype(control, post);
-      ok = true;
-    } else {
-      ast_free_unattached(post);
+      if(!control_type_members_ok(opt, control, post, false))
+      {
+        // Report the union that recovery leaves. The type of `control` can be
+        // from before a control expression in it was recovered.
+        type = post;
+      }
+      else if(value_type_fits(post, target, fit == CONTROL_FIT_BARE, &why, opt))
+      {
+        ast_settype(control, post);
+        ok = true;
+      }
     }
   }
 
   ast_free_unattached(target);
 
   if(!ok)
+  {
     report_forbidden_member(opt, control, type, kind, &why);
+    ast_free_unattached(post);
+  }
 
   return ok;
+}
+
+static bool finish_arg_branch_cb(pass_opt_t* opt, ast_t* branch,
+  ast_t* narrowing_store, void* ctx)
+{
+  (void)narrowing_store;
+  (void)ctx;
+
+  return control_finish_arg(opt, branch);
+}
+
+bool control_finish_arg(pass_opt_t* opt, ast_t* arg)
+{
+  ast_t* control = control_of_value(arg, opt);
+
+  if(control == NULL)
+    return true;
+
+  if(!for_each_control_branch(opt, control, finish_arg_branch_cb, NULL))
+    return false;
+
+  ast_t* type = ast_type(control);
+
+  if((type == NULL) || control_type_members_ok(opt, control, type, false))
+    return true;
+
+  if(!control_value_type_ok(opt, control))
+  {
+    ast_settype(control, ast_from(control, TK_ERRORTYPE));
+    return false;
+  }
+
+  pony_assert(control_type_members_ok(opt, control, ast_type(control), false) ||
+    iftype_used_declared_target(control));
+
+  // The sequences around `control` still have the type it had before.
+  retype_path(opt, arg, control, ast_type(control), CONTROL_FIT_NORMAL);
+  return true;
 }
 
 // `type`, the type of `value` in the then branch of the iftype `owner`, written
