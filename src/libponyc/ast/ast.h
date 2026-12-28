@@ -59,9 +59,10 @@ enum
   AST_FLAG_ASSUMED_COMPLETE = AST_FLAG_INCOMPLETE,
   // On a TK_IFTYPE_SET only (disjoint from types and TK_THIS): an iftype (or
   // a nested iftype in a non-jumping branch of one) passed as a direct call
-  // argument to an unconsumable intersection parameter, checked against each
-  // member without retyping. Reach and codegen use the taken branch's type
-  // and value instead of the iftype's overall type.
+  // argument to a parameter whose type is an intersection that isn't valid or
+  // can't be consumed, checked against each member without retyping. Reach and
+  // codegen use the taken branch's type and value instead of the iftype's
+  // overall type.
   AST_FLAG_IFTYPE_TAKEN_BRANCH = AST_FLAG_INCOMPLETE,
   // On TK_USE: import the referenced module.
   // On child 0 of a TK_METHODGROUP, the bit is AST_FLAG_OVERRIDDEN_DEFAULT.
@@ -127,7 +128,8 @@ enum
   // constraint-derived ones.
   AST_FLAG_WRITTEN_CAP = AST_FLAG_IMPORT,
   // On TK_IFTYPE_SET only (disjoint from the nodes above): the iftype's own
-  // type wasn't valid, so it fell back to its declared target. Set through
+  // type wasn't valid, but its branches fit its declared target, or each of the
+  // types that the members of a union take. Set through
   // iftype_mark_declared_target.
   AST_FLAG_IFTYPE_DECLARED_TARGET = AST_FLAG_IMPORT,
 

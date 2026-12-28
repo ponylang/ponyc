@@ -14789,15 +14789,19 @@ TEST_F(IftypeTest, UnionCallIftypeArgChecksAllMembersRejected)
         "  fun take(x: Foo ref)\n"
         "class G[A: Any val]\n"
         "  fun f(r: ") + recv + ", x_val: Foo val) =>\n"
-        "    r.take(iftype A <: U8 then Foo else x_val end)\n";
+        "    r.take(iftype A <: U8 then recover Foo end else x_val end)\n";
       TEST_ERROR_FRAME(src.c_str(),
         "argument not assignable to parameter",
         "this branch's value has type Foo val, which isn't a subtype of "
         "Foo ref^");
     }
 
-    // Constructor call with a non-sendable argument cannot recover to Foo val.
+    // Neither an automatic nor an explicit `recover` helps a constructor call
+    // with a non-sendable argument, so there is no advice to use one.
+    for(const char* arg : {"Foo.hold(b)",
+      "iftype A <: U8 then Foo.hold(b) else consume x_iso end"})
     {
+      SCOPED_TRACE(arg);
       std::string src = std::string(
         "class Bar\n"
         "  new create() => None\n"
@@ -14809,11 +14813,14 @@ TEST_F(IftypeTest, UnionCallIftypeArgChecksAllMembersRejected)
         "  fun take(x: Foo ref)\n"
         "class G[A: Any val]\n"
         "  fun f(r: ") + recv + ", b: Bar ref, x_iso: Foo iso) =>\n"
-        "    r.take(iftype A <: U8 then Foo.hold(b) else consume x_iso end)\n";
+        "    r.take(" + arg + ")\n";
       TEST_ERROR_FRAME(src.c_str(),
         "argument not assignable to parameter",
-        "this branch's value has type Foo ref^, which isn't a subtype of "
-        "Foo val^");
+        "Foo ref^ is not a subtype of Foo val^");
+
+      for(errormsg_t* e = errors_get_first(opt.check.errors)->frame; e != NULL;
+        e = e->frame)
+        EXPECT_EQ(strstr(e->msg, "recovered automatically"), nullptr) << e->msg;
     }
 
     // Partial application reports the failing union member's branch error.
@@ -14827,7 +14834,7 @@ TEST_F(IftypeTest, UnionCallIftypeArgChecksAllMembersRejected)
         "  fun take(x: Foo ref)\n"
         "class G[A: Any val]\n"
         "  fun f(r: ") + recv + ", x_val: Foo val) =>\n"
-        "    r~take(iftype A <: U8 then Foo else x_val end)()\n";
+        "    r~take(iftype A <: U8 then recover Foo end else x_val end)()\n";
       TEST_ERROR_FRAME(src.c_str(),
         "argument not assignable to parameter",
         "this branch's value has type Foo val, which isn't a subtype of "
@@ -14836,21 +14843,24 @@ TEST_F(IftypeTest, UnionCallIftypeArgChecksAllMembersRejected)
 
     // In a partial application whose iftype branches fit every union member,
     // the iftype keeps its own type on the untyped capture and fails in
-    // apply().
+    // apply(). The tuples fit only branch by branch.
     {
+      std::string generic = (strncmp(recv, "(I1", 3) == 0) ?
+        "(I1[A] | I2[A])" : "(I2[A] | I1[A])";
       std::string src = std::string(
         "class Foo\n"
         "  new create() => None\n"
-        "interface val I1\n"
-        "  fun take(x: Foo val)\n"
-        "interface val I2\n"
-        "  fun take(x: Foo ref)\n"
+        "interface val I1[X: Any val]\n"
+        "  fun take(x: (X, Foo val))\n"
+        "interface val I2[X: Any val]\n"
+        "  fun take(x: (X, Foo ref))\n"
         "class G[A: Any val]\n"
-        "  fun f(r: ") + recv + ", x_iso: Foo iso) =>\n"
-        "    r~take(iftype A <: U8 then Foo else consume x_iso end)()\n";
+        "  fun f(r: ") + generic + ", a: A) =>\n"
+        "    r~take(iftype A <: String then (\"hi\", recover iso Foo end)\n"
+        "      else (a, recover iso Foo end) end)()\n";
       TEST_ERROR_FRAME(src.c_str(),
         "argument not assignable to parameter",
-        "Foo ref is not a subtype of Foo val^");
+        "argument type is ((String val, Foo iso) | (A val, Foo iso))");
     }
 
     // Nested iftype on an unconsumable union parameter must check all members.
@@ -14865,8 +14875,8 @@ TEST_F(IftypeTest, UnionCallIftypeArgChecksAllMembersRejected)
         "class G[A: Any val, B: Any val]\n"
         "  fun f(r: ") + recv + ", x_val: Foo val) =>\n"
         "    r.take(iftype A <: U8 then\n"
-        "      iftype B <: U16 then Foo else x_val end\n"
-        "    else Foo end)\n";
+        "      iftype B <: U16 then recover Foo end else x_val end\n"
+        "    else recover Foo end end)\n";
       TEST_ERROR_FRAME(src.c_str(),
         "argument not assignable to parameter",
         "this branch's value has type Foo val, which isn't a subtype of "
@@ -14919,7 +14929,7 @@ TEST_F(IftypeTest, UnionCallIftypeArgChecksAllMembersRejected)
       "  fun take(x: H3 ref)\n"
       "class G[A: Any val]\n"
       "  fun f(r: (I1 | I2 | I3), x_val: Foo val) =>\n"
-      "    r.take(iftype A <: U8 then Foo else x_val end)\n";
+      "    r.take(iftype A <: U8 then recover Foo end else x_val end)\n";
     TEST_ERROR_FRAME(src,
       "argument not assignable to parameter",
       "this branch's value has type Foo val, which isn't a subtype of "
@@ -14948,7 +14958,7 @@ TEST_F(IftypeTest, UnionCallIftypeArgChecksAllMembersRejected)
       "  be take(x: H2 iso) => None\n"
       "class G[A: Any val]\n"
       "  fun f(r: ") + recv + ", x_val: Foo val) =>\n"
-      "    r.take(iftype A <: U8 then Foo else x_val end)\n";
+      "    r.take(iftype A <: U8 then recover Foo end else x_val end)\n";
     TEST_ERROR_FRAME(src.c_str(),
       "argument not assignable to parameter",
       "this branch's value has type Foo val, which isn't a subtype of "
@@ -15055,7 +15065,8 @@ TEST_F(IftypeTest, UnionCallIftypeArgChecksAllMembersRejected)
   }
 
   // Undecided iftype condition in a flagged bare union-of-intersection call
-  // reports an error during reachability.
+  // reports an error during reachability. The iftype is flagged because the
+  // tuples fit only branch by branch.
   {
     const char* const src =
       "interface HasG\n"
@@ -15073,24 +15084,26 @@ TEST_F(IftypeTest, UnionCallIftypeArgChecksAllMembersRejected)
       "  fun box m[M: Any val, G: Any val](): U8 iftype M <: HasG val\n"
       "class Foo\n"
       "  new create() => None\n"
-      "interface val I1\n"
-      "  fun @take(x: Foo val): U8\n"
-      "interface val I2\n"
-      "  fun @take(x: Foo val): U8\n"
-      "interface val I3\n"
-      "  fun @take(x: Foo ref): U8\n"
-      "primitive P1 is (I1 & I2)\n"
-      "  fun @take(x: Foo val): U8 => 1\n"
-      "primitive P3 is I3\n"
-      "  fun @take(x: Foo ref): U8 => 2\n"
-      "class C[B: J2 val, A: Array[B] val]\n"
-      "  fun f(r: ((I1 & I2) | I3), x: Foo iso): U8 =>\n"
-      "    r.take(iftype A <: Array[Target val] val then Foo\n"
-      "      else consume x end)\n"
+      "interface val I1[X: Any val]\n"
+      "  fun @take(x: (X, Foo val)): U8\n"
+      "interface val I2[X: Any val]\n"
+      "  fun @take(x: (X, Foo val)): U8\n"
+      "interface val I3[X: Any val]\n"
+      "  fun @take(x: (X, Foo ref)): U8\n"
+      "primitive P1[X: Any val] is (I1[X] & I2[X])\n"
+      "  fun @take(x: (X, Foo val)): U8 => 1\n"
+      "primitive P3[X: Any val] is I3[X]\n"
+      "  fun @take(x: (X, Foo ref)): U8 => 2\n"
+      "class C[B: J2 val, A: Any val]\n"
+      "  fun f(r: ((I1[A] & I2[A]) | I3[A]), x: Foo iso, a: A): U8 =>\n"
+      "    r.take(iftype A <: Array[Target val] val then\n"
+      "      (recover val Array[Target val] end, recover iso Foo end)\n"
+      "      else (a, consume x) end)\n"
       "actor Main\n"
       "  new create(env: Env) =>\n"
-      "    C[J2 val, Array[J2 val] val].f(P1, recover iso Foo end)\n"
-      "    C[J2 val, Array[J2 val] val].f(P3, recover iso Foo end)\n";
+      "    let a = recover val Array[J2 val] end\n"
+      "    C[J2 val, Array[J2 val] val].f(P1[Array[J2 val] val], Foo, a)\n"
+      "    C[J2 val, Array[J2 val] val].f(P3[Array[J2 val] val], Foo, a)\n";
     TEST_ERROR_FRAME(src,
       "cannot decide whether Array[J2 val] val is a subtype of "
       "Array[Target val] val in this iftype condition",
@@ -15124,19 +15137,22 @@ TEST_F(IftypeTest, UnionCallIftypeArgChecksAllMembersAccepted)
         "class G[A: Any #any, B: Any val]\n"
         "  fun side() => None\n"
         "  fun ctor_and_iso(r: ") + recv + ", x: Foo iso): U8 =>\n"
-        "    r.take(iftype A <: U8 then Foo else consume x end)\n"
+        "    r.take(iftype A <: U8 then recover Foo end\n"
+        "      else consume x end)\n"
         "  fun narrowed_iso(r: " + recv + ", a: A): U8 =>\n"
-        "    r.take(iftype A <: Foo iso then consume a else Foo end)\n"
+        "    r.take(iftype A <: Foo iso then consume a\n"
+        "      else recover Foo end end)\n"
         "  fun nested_and_seq(r: " + recv + ", x: Foo iso): U8 =>\n"
         "    r.take((side(); iftype A <: U8 then\n"
-        "      iftype B <: U16 then Foo else consume x end\n"
-        "    else Foo end))\n"
+        "      iftype B <: U16 then recover Foo end else consume x end\n"
+        "    else recover Foo end end))\n"
         "  fun chain_ctor(r: " + recv + ", x: Foo iso) =>\n"
-        "    r .> take(iftype A <: U8 then Foo else consume x end)\n"
+        "    r .> take(iftype A <: U8 then recover Foo end\n"
+        "      else consume x end)\n"
         "  fun jump_left(r: " + recv + "): U8 ? =>\n"
-        "    r.take(iftype A <: U8 then error else Foo end)\n"
+        "    r.take(iftype A <: U8 then error else recover Foo end end)\n"
         "  fun jump_right(r: " + recv + "): U8 ? =>\n"
-        "    r.take(iftype A <: U8 then Foo else error end)\n"
+        "    r.take(iftype A <: U8 then recover Foo end else error end)\n"
         "actor Main\n"
         "  new create(env: Env) =>\n"
         "    G[U8, U16].ctor_and_iso(P1, recover iso Foo end)\n"
@@ -15183,7 +15199,8 @@ TEST_F(IftypeTest, UnionCallIftypeArgChecksAllMembersAccepted)
         "  fun take(x: H2 ref): U8 => x.pong()\n"
         "class G[A: Any val]\n"
         "  fun f(r: ") + recv + ", x: Foo iso): U8 =>\n"
-        "    r.take(iftype A <: U8 then Foo else consume x end)\n"
+        "    r.take(iftype A <: U8 then recover Foo end\n"
+        "      else consume x end)\n"
         "actor Main\n"
         "  new create(env: Env) =>\n"
         "    G[U8].f(P1, recover iso Foo end)\n"
@@ -15194,10 +15211,8 @@ TEST_F(IftypeTest, UnionCallIftypeArgChecksAllMembersAccepted)
       SetUp();
       TEST_COMPILE(src.c_str());
     }
-    // Bare union call with uncombinable Pointer[None] parameters requires
-    // CONTROL_FIT_BARE per branch: whole type is Pointer[U8] ref^, which fails
-    // Pointer[None] val until branch-wise recovery and bare Pointer[None]
-    // coercion run.
+    // In a bare call on a union whose members take uncombinable Pointer[None]
+    // types, a branch can have another pointer type.
     {
       std::string src = std::string(
         "interface val I1\n"
@@ -15210,7 +15225,8 @@ TEST_F(IftypeTest, UnionCallIftypeArgChecksAllMembersAccepted)
         "  fun @take(x: Pointer[None] ref): U8 => 2\n"
         "class G[A: Any val]\n"
         "  fun f(r: ") + recv + ", p: Pointer[U8] iso): U8 =>\n"
-        "    r.take(iftype A <: U8 then Pointer[U8] else consume p end)\n"
+        "    r.take(iftype A <: U8 then recover Pointer[U8] end\n"
+        "      else consume p end)\n"
         "actor Main\n"
         "  new create(env: Env) =>\n"
         "    G[U8].f(P1, recover iso Pointer[U8] end)\n"
@@ -15453,34 +15469,45 @@ TEST_F(IftypeTest, UnionCallIftypeArgChecksAllMembersAccepted)
   }
 
   // Non-inlined actor union send with distinct uncombinable sendable
-  // parameters (H1 val vs H2 iso).
+  // parameters (H1 val vs H2 iso). BoxNamed[A] is valid only in its branch, so
+  // the branches have no type together.
   const char* const actor_orders[] = { "(A1 | A2)", "(A2 | A1)" };
 
   for(const char* recv : actor_orders)
   {
     SCOPED_TRACE(recv);
     std::string src = std::string(
+      "trait val Named\n"
+      "  fun num(): U8\n"
+      "primitive N is Named\n"
+      "  fun num(): U8 => 7\n"
       "interface val H1\n"
       "  fun ping(): U8\n"
       "interface iso H2\n"
       "  fun ref pong(): U8\n"
+      "class BoxNamed[X: Named val]\n"
+      "  let _x: X\n"
+      "  new create(x: X) => _x = x\n"
+      "  fun ping(): U8 => _x.num()\n"
+      "  fun ref pong(): U8 => _x.num()\n"
       "class Foo\n"
       "  new create() => None\n"
       "  fun ping(): U8 => 1\n"
       "  fun ref pong(): U8 => 2\n"
       "actor A1\n"
-      "  be take(x: H1 val) => None\n"
+      "  be take(x: H1 val) => x.ping()\n"
       "actor A2\n"
-      "  be take(x: H2 iso) => None\n"
+      "  be take(x: H2 iso) => x.pong()\n"
       "class G[A: Any val]\n"
-      "  fun f(r: ") + recv + ", x: Foo iso) =>\n"
-      "    r.take(iftype A <: U8 then Foo else consume x end)\n"
+      "  fun f(r: ") + recv + ", a: A) =>\n"
+      "    r.take(iftype A <: Named val then recover BoxNamed[A](a) end\n"
+      "      else recover Foo end end)\n"
       "actor Main\n"
       "  new create(env: Env) =>\n"
-      "    G[U8].f(A1, recover iso Foo end)\n"
-      "    G[U8].f(A2, recover iso Foo end)\n"
-      "    G[U16].f(A1, recover iso Foo end)\n"
-      "    G[U16].f(A2, recover iso Foo end)\n";
+      "    G[N].f(A1, N)\n"
+      "    G[N].f(A2, N)\n"
+      "    G[U8].f(A1, 1)\n"
+      "    G[U8].f(A2, 1)\n";
     TearDown();
     SetUp();
     TEST_COMPILE(src.c_str());
@@ -15610,7 +15637,7 @@ TEST_F(IftypeTest, UnionCallIftypeArgChecksAllMembersAccepted)
       "      else (a, consume x) end\n"
       "    else (a, consume x) end)\n"
       "  fun j(r: " + recv + "): U8 ? =>\n"
-      "    r.jump(iftype A <: U8 then error else Foo end)\n"
+      "    r.jump(iftype A <: U8 then error else recover Foo end end)\n"
       "actor Main\n"
       "  new create(env: Env) =>\n"
       "    G[String, U16].f(P1[String], \"ok\", recover iso Foo end)\n"
@@ -15666,6 +15693,649 @@ TEST_F(IftypeTest, UnionCallIftypeArgChecksAllMembersAccepted)
     EXPECT_EQ(boxed_union_params, 0u);
   }
 }
+
+TEST_F(IftypeTest, UnionCallUncombinableParamsConstructorBranchNotRecovered)
+{
+  // There is no one type to recover the constructor call to for both members,
+  // so it isn't recovered, in a plain argument or in a branch.
+  const char* const orders[] = { "(I1 | I2)", "(I2 | I1)" };
+  const char* const args[] =
+  {
+    "Foo",
+    "if c then Foo else Foo end",
+    "iftype A <: U8 then Foo else Foo end",
+    "iftype A <: U8 then Foo else recover Foo end end",
+    "iftype A <: U8 then\n"
+    "      iftype A <: U16 then recover Foo end else Foo end\n"
+    "    else recover Foo end end"
+  };
+
+  for(const char* recv : orders)
+  {
+    for(const char* arg : args)
+    {
+      SCOPED_TRACE(std::string(recv) + " " + arg);
+      std::string src = std::string(
+        "class Foo\n"
+        "  new create() => None\n"
+        "interface val I1\n"
+        "  fun take(x: Foo val)\n"
+        "interface val I2\n"
+        "  fun take(x: Foo ref)\n"
+        "class G[A: Any val]\n"
+        "  fun f(r: ") + recv + ", c: Bool) =>\n"
+        "    r.take(" + arg + ")\n";
+      TEST_ERROR_FRAME(src.c_str(),
+        "argument not assignable to parameter",
+        "Foo ref^ is not a subtype of Foo val^: ref^ is not a subcap of val^");
+
+      // Only a constructor call that is the whole argument gets the advice.
+      if(strcmp(arg, "Foo") != 0)
+        continue;
+
+      TEST_ERROR_FRAME(src.c_str(),
+        "argument not assignable to parameter",
+        "the union's members take types that can't be combined into one type, "
+        "so this value isn't recovered automatically. Perhaps you meant to "
+        "put it in a 'recover' expression");
+    }
+
+    SCOPED_TRACE(recv);
+    std::string src = std::string(
+      "class Foo\n"
+      "  new create() => None\n"
+      "interface val I1\n"
+      "  fun take(x: Foo val)\n"
+      "interface val I2\n"
+      "  fun take(x: Foo ref)\n"
+      "primitive P1 is I1\n"
+      "  fun take(x: Foo val) => None\n"
+      "primitive P2 is I2\n"
+      "  fun take(x: Foo ref) => None\n"
+      "class G[A: Any val]\n"
+      "  fun f(r: ") + recv + ", c: Bool) =>\n"
+      "    r.take(recover Foo end)\n"
+      "    r.take(if c then recover Foo end else recover Foo end end)\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    G[U8].f(P1, true)\n"
+      "    G[U8].f(P2, true)\n";
+    TearDown();
+    SetUp();
+    TEST_COMPILE(src.c_str());
+  }
+
+  // There is no advice if an explicit `recover` doesn't help: the value fits
+  // only one member, or a partial application stores it.
+  for(const char* use : {"fun f(r: (I1 | I3)) => r.take(Foo)",
+    "fun f(r: (I3 | I1)) => r.take(Foo)",
+    "fun f(r: (I1 | I2)) => r~take(Foo)()"})
+  {
+    SCOPED_TRACE(use);
+    std::string src = std::string(
+      "class Foo\n"
+      "  new create() => None\n"
+      "class Bar\n"
+      "  new create() => None\n"
+      "interface val I1\n"
+      "  fun take(x: Foo val)\n"
+      "interface val I2\n"
+      "  fun take(x: Foo ref)\n"
+      "interface val I3\n"
+      "  fun take(x: Bar ref)\n"
+      "primitive P\n"
+      "  ") + use + "\n";
+    TEST_ERROR_FRAME(src.c_str(),
+      "argument not assignable to parameter",
+      "argument type is Foo ref^");
+
+    for(errormsg_t* e = errors_get_first(opt.check.errors)->frame; e != NULL;
+      e = e->frame)
+      EXPECT_EQ(strstr(e->msg, "recovered automatically"), nullptr) << e->msg;
+  }
+
+  // The members' types have the same capability here, but one that is a union
+  // can't be in an intersection.
+  {
+    const char* src =
+      "interface val H1\n"
+      "  fun ping(): U8\n"
+      "interface val H2\n"
+      "  fun pong(): U8\n"
+      "class Foo\n"
+      "  new create() => None\n"
+      "  fun ping(): U8 => 1\n"
+      "  fun pong(): U8 => 2\n"
+      "interface val I1\n"
+      "  fun take(x: H1 val)\n"
+      "interface val I2[T: Any val]\n"
+      "  fun take(x: (T | H2 val))\n"
+      "primitive P[T: Any val]\n"
+      "  fun f(r: (I1 | I2[T])) => r.take(Foo)\n";
+    TEST_ERROR_FRAME(src,
+      "argument not assignable to parameter",
+      "Perhaps you meant to put it in a 'recover' expression");
+  }
+
+  // Bare calls follow the same rule.
+  {
+    const char* src =
+      "interface val I1\n"
+      "  fun @take(x: Pointer[None] val)\n"
+      "interface val I2\n"
+      "  fun @take(x: Pointer[None] ref)\n"
+      "primitive P\n"
+      "  fun f(r: (I1 | I2)) => r.take(Pointer[U8])\n";
+    TEST_ERROR_FRAME(src,
+      "argument not assignable to parameter",
+      "Perhaps you meant to put it in a 'recover' expression");
+  }
+}
+
+
+TEST_F(IftypeTest, UnionCallUncombinableParamsBranchesWithoutCombinedType)
+{
+  const char* const orders[] = { "(I1 | I2)", "(I2 | I1)" };
+
+  for(const char* recv : orders)
+  {
+    SCOPED_TRACE(recv);
+
+    // The branches are pointers of different types, which can't be in a union.
+    std::string decls = std::string(
+      "interface val I1\n"
+      "  fun @take(x: Pointer[None] val): U8\n"
+      "interface val I2\n"
+      "  fun @take(x: Pointer[None] ref): U8\n"
+      "primitive P1 is I1\n"
+      "  fun @take(x: Pointer[None] val): U8 => 1\n"
+      "primitive P2 is I2\n"
+      "  fun @take(x: Pointer[None] ref): U8 => 2\n"
+      "class G[A: Any val, B: Any val]\n"
+      "  fun f(r: ") + recv + ", p1: Pointer[U8] iso, p2: Pointer[U16] iso,\n"
+      "    p3: Pointer[U32] iso, v: Pointer[U32] val): U8\n"
+      "  =>\n";
+    std::string main =
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    G[U8, U8].f(P1, recover Pointer[U8] end, recover Pointer[U16] end,\n"
+      "      recover Pointer[U32] end, recover Pointer[U32] end)\n"
+      "    G[U16, U8].f(P2, recover Pointer[U8] end,\n"
+      "      recover Pointer[U16] end, recover Pointer[U32] end,\n"
+      "      recover Pointer[U32] end)\n"
+      "    G[U16, U16].f(P2, recover Pointer[U8] end,\n"
+      "      recover Pointer[U16] end, recover Pointer[U32] end,\n"
+      "      recover Pointer[U32] end)\n";
+
+    TearDown();
+    SetUp();
+    TEST_COMPILE((decls +
+      "    r.take(iftype A <: U8 then consume p1 else consume p2 end)\n" +
+      main).c_str());
+
+    // The iftype keeps a union of the two, but no value ever has that type.
+    size_t ti = HASHMAP_BEGIN;
+    reach_type_t* rt;
+
+    while((rt = reach_types_next(&compile->reach->types, &ti)) != NULL)
+    {
+      EXPECT_FALSE((ast_id(rt->ast) == TK_UNIONTYPE) &&
+        (strstr(rt->name, "Pointer") != NULL)) << rt->name;
+    }
+
+    TearDown();
+    SetUp();
+    TEST_COMPILE((decls +
+      "    r.take(iftype A <: U8 then consume p1\n"
+      "      elseif B <: U8 then consume p2 else consume p3 end)\n" +
+      main).c_str());
+
+    TearDown();
+    SetUp();
+    TEST_COMPILE((decls +
+      "    r.take(iftype A <: U8 then\n"
+      "      iftype B <: U8 then consume p1 else consume p2 end\n"
+      "    else consume p3 end)\n" +
+      main).c_str());
+
+    // Each branch is checked against each member.
+    TEST_ERROR_FRAME((decls +
+      "    r.take(iftype A <: U8 then consume p1 else v end)\n").c_str(),
+      "a struct can't be a member of a union type",
+      "this branch's value has type Pointer[U32 val] val, which isn't a "
+      "subtype of Pointer[None val] ref^");
+
+    TEST_ERROR_FRAME((decls +
+      "    r.take(iftype A <: U8 then Pointer[U8] else consume p2 end)\n")
+        .c_str(),
+      "a struct can't be a member of a union type",
+      "this branch's value has type Pointer[U8 val] ref^, which isn't a "
+      "subtype of Pointer[None val] val^");
+  }
+
+  // An `if` whose branches are different bare lambdas has no type either, but
+  // only an iftype is checked branch by branch against each member.
+  {
+    const char* src =
+      "interface val I1\n"
+      "  fun @take(x: Pointer[None] val)\n"
+      "interface val I2\n"
+      "  fun @take(x: Pointer[None] ref)\n"
+      "class G[A: Any val]\n"
+      "  fun ok(r: (I1 | I2)) =>\n"
+      "    r.take(iftype A <: U8 then @{(x: U8): U8 => x}\n"
+      "      else @{(x: U16): U16 => x} end)\n"
+      "  fun err(r: (I1 | I2), c: Bool) =>\n"
+      "    r.take(if c then @{(x: U8): U8 => x}\n"
+      "      else @{(x: U16): U16 => x} end)\n";
+    TEST_ERROR_FRAME(src,
+      "the branches of this expression have different bare lambda types",
+      "the branches don't all fit");
+    EXPECT_EQ(errors_get_count(opt.check.errors), (size_t)1);
+  }
+
+  // The type of the `then` branch is valid only where the condition holds.
+  const char* const generic_orders[] = { "(I1[T] | I2[T])", "(I2[T] | I1[T])" };
+
+  for(const char* recv : generic_orders)
+  {
+    SCOPED_TRACE(recv);
+    std::string decls = std::string(
+      "trait val Named\n"
+      "primitive N is Named\n"
+      "interface val H1\n"
+      "  fun ping(): U8\n"
+      "interface val H2\n"
+      "  fun pong(): U8\n"
+      "class BoxNamed[X: Named val]\n"
+      "  new val create() => None\n"
+      "  fun ping(): U8 => 1\n"
+      "  fun pong(): U8 => 2\n"
+      "class val Foo\n"
+      "  new val create() => None\n"
+      "  fun ping(): U8 => 3\n"
+      "  fun pong(): U8 => 4\n"
+      "class val OnlyPing[X: Named val]\n"
+      "  new val create() => None\n"
+      "  fun ping(): U8 => 5\n"
+      "interface val I1[T: Any val]\n"
+      "  fun take(x: (T | H1 val)): U8\n"
+      "interface val I2[T: Any val]\n"
+      "  fun take(x: (T | H2 val)): U8\n"
+      "primitive P1[T: Any val] is I1[T]\n"
+      "  fun take(x: (T | H1 val)): U8 =>\n"
+      "    match x | let h: H1 => h.ping() else 0 end\n"
+      "primitive P2[T: Any val] is I2[T]\n"
+      "  fun take(x: (T | H2 val)): U8 =>\n"
+      "    match x | let h: H2 => h.pong() else 0 end\n"
+      "class G[A: Any val, T: Any val]\n"
+      "  fun f(r: ") + recv + "): U8 =>\n";
+    const char* main =
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    G[N, U8].f(P1[U8])\n"
+      "    G[U8, U8].f(P2[U8])\n";
+
+    TearDown();
+    SetUp();
+    TEST_COMPILE((decls +
+      "    r.take(iftype A <: Named val then BoxNamed[A] else Foo end)\n" +
+      main).c_str());
+
+    TEST_ERROR_FRAME((decls +
+      "    r.take(iftype A <: Named val then OnlyPing[A] else Foo end)\n")
+        .c_str(),
+      "this value is used outside the iftype",
+      "has no method 'pong'");
+  }
+
+  // These members take a val and a ref. No type is both.
+  const char* const cap_orders[] = { "(I1 | I2)", "(I2 | I1)" };
+
+  for(const char* recv : cap_orders)
+  {
+    SCOPED_TRACE(recv);
+    std::string decls = std::string(
+      "trait val Named\n"
+      "primitive N is Named\n"
+      "interface val H1\n"
+      "  fun ping(): U8\n"
+      "interface ref H2\n"
+      "  fun ref pong(): U8\n"
+      "class BoxNamed[X: Named val]\n"
+      "  new create() => None\n"
+      "  fun ping(): U8 => 1\n"
+      "  fun ref pong(): U8 => 2\n"
+      "class Foo\n"
+      "  new create() => None\n"
+      "  fun ping(): U8 => 3\n"
+      "  fun ref pong(): U8 => 4\n"
+      "interface val I1\n"
+      "  fun take(x: H1 val): U8\n"
+      "interface val I2\n"
+      "  fun take(x: H2 ref): U8\n"
+      "primitive P1 is I1\n"
+      "  fun take(x: H1 val): U8 => x.ping()\n"
+      "primitive P2 is I2\n"
+      "  fun take(x: H2 ref): U8 => x.pong()\n"
+      "class G[A: Any val, B: Any val]\n"
+      "  fun f(r: ") + recv + "): U8 =>\n";
+    const char* main =
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    G[N, N].f(P1)\n"
+      "    G[N, U8].f(P2)\n"
+      "    G[U8, N].f(P2)\n"
+      "    G[U8, U8].f(P1)\n";
+
+    TearDown();
+    SetUp();
+    TEST_COMPILE((decls +
+      "    r.take(iftype A <: Named val then recover BoxNamed[A] end\n"
+      "      else recover Foo end end)\n" +
+      main).c_str());
+
+    TearDown();
+    SetUp();
+    TEST_COMPILE((decls +
+      "    r.take(iftype A <: Named val then\n"
+      "      iftype B <: Named val then recover BoxNamed[B] end\n"
+      "      else recover BoxNamed[A] end end\n"
+      "    else recover Foo end end)\n" +
+      main).c_str());
+
+    TEST_ERROR_FRAME((decls +
+      "    r.take(iftype A <: Named val then BoxNamed[A]\n"
+      "      else recover Foo end end)\n").c_str(),
+      "this value is used outside the iftype",
+      "BoxNamed[A val] ref^ is not a subtype of H1 val^: ref^ is not a "
+      "subcap of val^");
+  }
+
+  // The branch that isn't taken isn't compiled for a type argument that the
+  // condition rejects, although the whole value fits every member. The types
+  // that the members take differ in their capability, or one is a union
+  // with a type parameter.
+  const char* const h2_caps[] = { "ref", "val" };
+
+  for(const char* cap : h2_caps)
+  {
+    SCOPED_TRACE(cap);
+    bool is_ref = strcmp(cap, "ref") == 0;
+    std::string ref = is_ref ? "ref " : "";
+    std::string param = is_ref ? "H2 ref" : "(T | H2 val)";
+    std::string body = is_ref ? "x.pong()" :
+      "match x | let h: H2 => h.pong() else 0 end";
+    std::string src = std::string(
+      "trait val Named\n"
+      "  fun num(): U8\n"
+      "primitive N is Named\n"
+      "  fun num(): U8 => 7\n"
+      "interface val H1\n"
+      "  fun ping(): U8\n"
+      "interface ") + cap + " H2\n"
+      "  fun " + ref + "pong(): U8\n"
+      "class BoxNamed[X: Named val]\n"
+      "  let _x: X\n"
+      "  new create(x: X) => _x = x\n"
+      "  fun ping(): U8 => _x.num() + 1\n"
+      "  fun " + ref + "pong(): U8 => _x.num() + 2\n"
+      "class Foo\n"
+      "  fun ping(): U8 => 3\n"
+      "  fun " + ref + "pong(): U8 => 4\n"
+      "interface val I1\n"
+      "  fun take(x: H1 val): U8\n"
+      "interface val I2[T: Any val]\n"
+      "  fun take(x: " + param + "): U8\n"
+      "primitive P1 is I1\n"
+      "  fun take(x: H1 val): U8 => x.ping()\n"
+      "primitive P2[T: Any val] is I2[T]\n"
+      "  fun take(x: " + param + "): U8 => " + body + "\n"
+      "class G[A: Any val, T: Any val]\n"
+      "  fun f(r: (I1 | I2[T]), a: A): U8 =>\n"
+      "    r.take(iftype A <: Named val then recover BoxNamed[A](a) end\n"
+      "      else recover Foo end end)\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    G[N, U8].f(P1, N)\n"
+      "    G[U8, U8].f(P2[U8], 1)\n";
+    TearDown();
+    SetUp();
+    TEST_COMPILE(src.c_str());
+  }
+
+  // The value `N` fits the type `A` only where the condition holds.
+  {
+    const char* src =
+      "trait val Named\n"
+      "primitive N is Named\n"
+      "interface val H1\n"
+      "  fun ping(): U8\n"
+      "interface ref H2\n"
+      "  fun ref pong(): U8\n"
+      "class BoxNamed[X: Named val]\n"
+      "  new iso create() => None\n"
+      "  fun ping(): U8 => 1\n"
+      "  fun ref pong(): U8 => 2\n"
+      "class Foo\n"
+      "  new iso create() => None\n"
+      "  fun ping(): U8 => 3\n"
+      "  fun ref pong(): U8 => 4\n"
+      "interface val I1[T: Any val]\n"
+      "  fun take(x: (H1 val, T)): U8\n"
+      "interface val I2[T: Any val]\n"
+      "  fun take(x: (H2 ref, T)): U8\n"
+      "primitive P1[T: Any val] is I1[T]\n"
+      "  fun take(x: (H1 val, T)): U8 => x._1.ping()\n"
+      "primitive P2[T: Any val] is I2[T]\n"
+      "  fun take(x: (H2 ref, T)): U8 => x._1.pong()\n"
+      "class G[A: Any val, B: Any val]\n"
+      "  fun f(r: (I1[A] | I2[A]), a: A): U8 =>\n"
+      "    r.take(iftype A <: N then (BoxNamed[A], N) else (Foo, a) end)\n"
+      "  fun g(r: (I1[A] | I2[A]), a: A): U8 =>\n"
+      "    r.take(iftype A <: N then\n"
+      "      iftype B <: Named val then (BoxNamed[B], N)\n"
+      "      else (Foo, a) end\n"
+      "    else (Foo, a) end)\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    G[N, N].f(P1[N], N)\n"
+      "    G[U16, N].f(P2[U16], 1)\n"
+      "    G[N, N].g(P2[N], N)\n"
+      "    G[N, U8].g(P1[N], N)\n";
+    TearDown();
+    SetUp();
+    TEST_COMPILE(src);
+  }
+
+  // The iftype in `f` has no valid type of its own. In `g`, only the inner
+  // iftype has a branch whose type isn't valid outside it. The types that the
+  // members take combine into one tuple type with `val`. With `ref` they don't,
+  // because no value has both capabilities.
+  const char* const caps[] = { "val", "ref" };
+  const char* const nested_orders[] = { "(I1[A] | I2[A])", "(I2[A] | I1[A])" };
+
+  for(const char* cap : caps)
+  {
+    for(const char* recv : nested_orders)
+    {
+      SCOPED_TRACE(std::string(recv) + " " + cap);
+      std::string ref = (strcmp(cap, "ref") == 0) ? "ref " : "";
+      std::string src = std::string(
+        "trait val Named\n"
+        "primitive N is Named\n"
+        "interface val H1\n"
+        "  fun ping(): U8\n"
+        "interface ") + cap + " H2\n"
+        "  fun " + ref + "pong(): U8\n"
+        "class Cell[X: Any val]\n"
+        "class BoxNamed[X: Named val]\n"
+        "  new iso create() => None\n"
+        "  fun ping(): U8 => 1\n"
+        "  fun " + ref + "pong(): U8 => 2\n"
+        "class Foo\n"
+        "  new iso create() => None\n"
+        "  fun ping(): U8 => 3\n"
+        "  fun " + ref + "pong(): U8 => 4\n"
+        "interface val I1[T: Any val]\n"
+        "  fun take(x: (H1 val, Cell[T] val)): U8\n"
+        "interface val I2[T: Any val]\n"
+        "  fun take(x: (H2 " + cap + ", Cell[T] val)): U8\n"
+        "primitive P1[T: Any val] is I1[T]\n"
+        "  fun take(x: (H1 val, Cell[T] val)): U8 => x._1.ping()\n"
+        "primitive P2[T: Any val] is I2[T]\n"
+        "  fun take(x: (H2 " + cap + ", Cell[T] val)): U8 => x._1.pong()\n"
+        "class G[A: Any val, B: Any val]\n"
+        "  fun f(r: " + recv + ", c: Cell[A] val): U8 =>\n"
+        "    r.take(iftype A <: Named val then\n"
+        "      (BoxNamed[A], recover Cell[A] end)\n"
+        "    else (Foo, c) end)\n"
+        "  fun g(r: " + recv + ", c: Cell[A] val): U8 =>\n"
+        "    r.take(iftype A <: Named val then\n"
+        "      iftype B <: Named val then (BoxNamed[B], recover Cell[A] end)\n"
+        "      else (Foo, c) end\n"
+        "    else (Foo, c) end)\n"
+        "actor Main\n"
+        "  new create(env: Env) =>\n"
+        "    let c = recover val Cell[N] end\n"
+        "    let d = recover val Cell[U8] end\n"
+        "    G[N, N].f(P1[N], c)\n"
+        "    G[U8, N].f(P2[U8], d)\n"
+        "    G[N, N].g(P2[N], c)\n"
+        "    G[N, U8].g(P1[N], c)\n";
+      TearDown();
+      SetUp();
+      TEST_COMPILE(src.c_str());
+    }
+  }
+}
+
+
+TEST_F(IftypeTest, InvalidIntersectionTakesBranchesWithoutCombinedType)
+{
+  // The compiler reports an intersection that isn't valid, wherever the value
+  // of an iftype goes. The iftype has no valid type of its own.
+  const char* const branches[] =
+  {
+    "iftype A <: Named val then recover BoxNamed[A] end\n"
+    "      else recover Foo end end",
+    "iftype A <: Named val then recover Pointer[U8] end\n"
+    "      else recover Pointer[U16] end end"
+  };
+  const char* const uses[] =
+  {
+    "  fun f() => let x: (H1 val & H2 ref) = @@",
+    "  var x: (H1 val & H2 ref)\n"
+    "  new create(y: (H1 val & H2 ref)) => x = y\n"
+    "  fun ref f() => x = @@",
+    "  fun f() => [as (H1 val & H2 ref): @@]",
+    "  fun f(x: (H1 val & H2 ref) = @@) => None",
+    "  fun f() => {()(x: (H1 val & H2 ref) = @@) => None }",
+    "  fun f() => @foo(@@)",
+    "  fun f(): (H1 val & H2 ref) => @@",
+    "  fun take(x: (H1 val & H2 ref)) => None\n"
+    "  fun f() => take(@@)",
+    "  fun take(x: (H1 val & H2 ref)) => None\n"
+    "  fun f() => this~take(@@)()"
+  };
+
+  for(const char* use : uses)
+  {
+    for(const char* branch : branches)
+    {
+      SCOPED_TRACE(std::string(use) + " " + branch);
+      std::string body = use;
+      body.replace(body.find("@@"), 2, branch);
+      std::string src = std::string(
+        "use @foo[None](x: (H1 val & H2 ref))\n"
+        "trait val Named\n"
+        "interface val H1\n"
+        "  fun ping(): U8\n"
+        "interface ref H2\n"
+        "  fun ref pong(): U8\n"
+        "class BoxNamed[X: Named val]\n"
+        "  new create() => None\n"
+        "  fun ping(): U8 => 1\n"
+        "  fun ref pong(): U8 => 2\n"
+        "class Foo\n"
+        "  new create() => None\n"
+        "  fun ping(): U8 => 3\n"
+        "  fun ref pong(): U8 => 4\n"
+        "class G[A: Any val]\n") + body + "\n";
+      TearDown();
+      SetUp();
+      DO(test_error(src.c_str(), "ir"));
+      errormsg_t* e = errors_get_first(opt.check.errors);
+      ASSERT_NE((errormsg_t*)NULL, e);
+      EXPECT_TRUE(strstr(e->msg,
+        "can't be members of the same intersection type") != NULL) << e->msg;
+    }
+  }
+}
+
+
+TEST_F(IftypeTest, UnionPartialApplicationCantStoreUncombinableParam)
+{
+  // The value needs a field with the type of the parameter, and the types that
+  // the members take can't be combined into a valid one.
+  const char* const error =
+    "the partial application can't store this argument with its own type, and "
+    "the types that the union's members take for this parameter can't be "
+    "combined into one type to store it as";
+  const char* const orders[] = { "(I1 | I2[T])", "(I2[T] | I1)" };
+
+  for(const char* recv : orders)
+  {
+    SCOPED_TRACE(recv);
+    std::string decls = std::string(
+      "trait val Named\n"
+      "interface val H1\n"
+      "  fun ping(): U8\n"
+      "interface val H2\n"
+      "  fun pong(): U8\n"
+      "class BoxNamed[X: Named val]\n"
+      "  new val create() => None\n"
+      "  fun ping(): U8 => 1\n"
+      "  fun pong(): U8 => 2\n"
+      "class Foo\n"
+      "  new val create() => None\n"
+      "  fun ping(): U8 => 3\n"
+      "  fun pong(): U8 => 4\n"
+      "interface val I1\n"
+      "  fun take(x: H1 val)\n"
+      "interface val I2[T: Any val]\n"
+      "  fun take(x: (T | H2 val))\n"
+      "class G[A: Any val, T: Any val]\n"
+      "  fun f(r: ") + recv + ", p: Foo val) =>\n";
+
+    // The type of the iftype isn't valid outside its branches.
+    TEST_ERROR_FRAME((decls +
+      "    r~take(iftype A <: Named val then BoxNamed[A] else p end)()\n")
+        .c_str(), error, "this takes H1 val");
+    EXPECT_EQ(errors_get_count(opt.check.errors), (size_t)1);
+    TEST_ERROR_FRAME((decls +
+      "    r~take(iftype A <: Named val then BoxNamed[A] else p end)()\n")
+        .c_str(), error, "this takes (T val | H2 val)");
+
+    // The lambda's class is outside the iftype, where the value has no type of
+    // its own.
+    TEST_ERROR_FRAME((decls +
+      "    iftype T <: Named val then r~take(BoxNamed[T])() end\n").c_str(),
+      error, "this takes H1 val");
+    EXPECT_EQ(errors_get_count(opt.check.errors), (size_t)1);
+
+    // A value with a type of its own needs no field with the type of the
+    // parameter.
+    TearDown();
+    SetUp();
+    TEST_COMPILE((decls +
+      "    r~take(p)()\n"
+      "    iftype T <: Named val then r~take(p)() end\n"
+      "actor Main\n"
+      "  new create(env: Env) => None\n").c_str());
+  }
+}
+
 
 TEST_F(IftypeTest, MethodGuardCapabilitySetsWithBaseType)
 {

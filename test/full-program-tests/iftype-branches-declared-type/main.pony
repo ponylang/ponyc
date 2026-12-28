@@ -101,6 +101,8 @@ actor Main
       UnionCaller[U8].bare_call(
         UnionBareP3[U8], 5, recover iso UnionBox(7) end).string())
 
+    UncombinedTests(env.out)
+
     let sink_u8 = UnionActor[U8](env.out, None)
     let sink = UnionActor[String](env.out, sink_u8)
     UnionCaller[String].inline_send(sink, "hi")

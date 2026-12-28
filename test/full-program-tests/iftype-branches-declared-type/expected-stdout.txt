@@ -9,5 +9,21 @@ union box str 7 9
 union box u8 7 9
 union digest true true
 union bare 7 9
+uncombined flat 8 9 30 40
+uncombined named 8 40
+uncombined update 108 140
+uncombined sequence true true
+uncombined jump 9 0 30
+uncombined nested 19 27 25
+uncombined nested member 0 8 60
+uncombined pointers 1 3 3
+uncombined bare lambdas 2 4
+uncombined settled 8 30 14 60
+uncombined settled partial 8 30 14 60
+uncombined settled type arguments 14 30
+uncombined settled nested 8 10 30
+uncombined settled nested then 10 8 30
+uncombined settled nested partial 8 10 30
+uncombined settled nested type arguments 8 10 30
 union send str hi 7
 union send u8 5 7

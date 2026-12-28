@@ -15,6 +15,7 @@
 #include "../type/alias.h"
 #include "../type/cap.h"
 #include "../type/assemble.h"
+#include "../type/isect.h"
 #include "../type/guard.h"
 #include "../type/lookup.h"
 #include "../type/reify.h"
@@ -957,28 +958,30 @@ typedef enum arg_fit_t
   ARG_FIT_IFTYPE_UNRETYPED,
 } arg_fit_t;
 
-// Whether `arg` fits `p_type`. For a consumable `p_type` with `retype_control`
-// true, a control-flow `arg` that fits only branch by branch is retyped to
-// `*required` and returns ARG_FIT_OK. For an unconsumable intersection (or
-// when `retype_control` is false), only an iftype is checked branch by branch;
-// when it matches that way, `arg` is left un-retyped and this returns
-// ARG_FIT_IFTYPE_UNRETYPED.
+// Whether `arg` fits `p_type`. With `retype_control` true, a control-flow `arg`
+// that fits only branch by branch is retyped to `*required`, and this returns
+// ARG_FIT_OK. With it false, only an iftype is checked branch by branch. The
+// iftype isn't retyped, and this returns ARG_FIT_IFTYPE_UNRETYPED. An iftype
+// without a valid type of its own is always checked branch by branch.
+//
+// If param_types_dont_combine holds for `p_type`, `arg` has to fit each member
+// of it, and is never retyped. `*required` is then that of the last member
+// checked, and `*recovered` is NULL, because a constructor call isn't
+// recovered for a member. `member` is whether `p_type` is such a member.
 static arg_fit_t arg_fits_param_impl(pass_opt_t* opt, ast_t* arg,
-  ast_t* p_type, bool is_bare, bool retype_control, ast_t** required,
-  ast_t** recovered, errorframe_t* errorf)
+  ast_t* p_type, bool is_bare, bool retype_control, bool member,
+  ast_t** required, ast_t** recovered, errorframe_t* errorf)
 {
   *required = consume_type(p_type, TK_NONE, false, NULL, opt);
   *recovered = NULL;
 
-  if(*required == NULL)
+  if(param_types_dont_combine(opt, p_type, *required))
   {
-    if(ast_id(p_type) != TK_ISECTTYPE)
-      return ARG_FIT_NONE;
-
-    // The members of a union can take types that no value has together, such
-    // as a ref and a val. An iso^ still fits both. Check an iftype against
-    // every member without retyping so receiver-cap, chain, and recover checks
-    // still inspect the branch types.
+    // The types that a union's members take don't always have a valid
+    // intersection: a ref and a val don't, and neither do a trait and a union.
+    // A value can still fit each of them, as an iso^ fits a ref and a val.
+    // Check an iftype against every member without retyping so receiver-cap,
+    // chain, and recover checks still inspect the branch types.
     arg_fit_t result = ARG_FIT_OK;
 
     for(ast_t* child = ast_child(p_type);
@@ -987,23 +990,34 @@ static arg_fit_t arg_fits_param_impl(pass_opt_t* opt, ast_t* arg,
     {
       ast_free_unattached(*required);
       ast_free_unattached(*recovered);
-      arg_fit_t member = arg_fits_param_impl(opt, arg, child, is_bare, false,
-        required, recovered, errorf);
+      arg_fit_t child_fit = arg_fits_param_impl(opt, arg, child, is_bare,
+        false, true, required, recovered, errorf);
 
-      if(member != ARG_FIT_OK)
-        result = member;
+      if(child_fit != ARG_FIT_OK)
+        result = child_fit;
     }
 
     return result;
   }
 
-  *recovered = recovered_newref_type(*required, arg, opt);
+  if(*required == NULL)
+    return ARG_FIT_NONE;
 
-  if(value_type_fits((*recovered != NULL) ? *recovered : ast_type(arg),
-    *required, is_bare, errorf, opt))
+  // If this is true, `arg` can have a type that isn't valid. It can also have a
+  // type that the parameter no longer has, if the call ruled out part of the
+  // parameter's type after `arg` got its type. Check only the branches then.
+  bool no_own_type = iftype_used_declared_target(arg);
+
+  *recovered = member ? NULL : recovered_newref_type(*required, arg, opt);
+
+  if(!no_own_type &&
+    value_type_fits((*recovered != NULL) ? *recovered : ast_type(arg),
+      *required, is_bare, errorf, opt))
     return ARG_FIT_OK;
 
-  control_fit_t fit = is_bare ? CONTROL_FIT_BARE : CONTROL_FIT_NORMAL;
+  control_fit_t fit = member ?
+    (is_bare ? CONTROL_FIT_BARE_MEMBER : CONTROL_FIT_MEMBER) :
+    (is_bare ? CONTROL_FIT_BARE : CONTROL_FIT_NORMAL);
 
   if(retype_control)
     return control_retype_to_fit(opt, arg, *required, fit, errorf) ?
@@ -1011,6 +1025,48 @@ static arg_fit_t arg_fits_param_impl(pass_opt_t* opt, ast_t* arg,
 
   return iftype_fits(opt, arg, *required, fit, errorf) ?
     ARG_FIT_IFTYPE_UNRETYPED : ARG_FIT_NONE;
+}
+
+// Adds to `errorf` that an explicit `recover` helps, if `arg` is a constructor
+// call that would fit each member of `p_type` as an iso^, and the members can't
+// be combined into one type that the call is recovered to automatically.
+static void note_explicit_recover_fits(pass_opt_t* opt, ast_t* arg,
+  ast_t* p_type, bool is_bare, errorframe_t* errorf)
+{
+  if((errorf == NULL) || (ast_id(p_type) != TK_ISECTTYPE) ||
+    (ast_id(ast_type(arg)) != TK_NOMINAL))
+    return;
+
+  ast_t* iso = ast_dup(ast_type(arg));
+  ast_setid(ast_childidx(iso, 3), TK_ISO);
+  ast_setid(ast_childidx(iso, 4), TK_EPHEMERAL);
+  ast_t* recovered = recovered_newref_type(iso, arg, opt);
+  ast_free_unattached(iso);
+
+  if(recovered == NULL)
+    return;
+
+  bool fits = true;
+
+  for(ast_t* m = ast_child(p_type); fits && (m != NULL); m = ast_sibling(m))
+  {
+    ast_t* required = consume_type(m, TK_NONE, false, NULL, opt);
+    fits = (required != NULL) &&
+      value_type_fits(recovered, required, is_bare, NULL, opt);
+
+    if(required != m)
+      ast_free_unattached(required);
+  }
+
+  if(fits)
+  {
+    ast_error_frame(errorf, arg,
+      "the union's members take types that can't be combined into one type, so "
+      "this value isn't recovered automatically. Perhaps you meant to put it "
+      "in a 'recover' expression");
+  }
+
+  ast_free_unattached(recovered);
 }
 
 // Whether `arg` fits a parameter of type `p_type`. Sets `*required` to the
@@ -1026,10 +1082,13 @@ static bool arg_fits_param(pass_opt_t* opt, ast_t* arg, ast_t* p_type,
   errorframe_t* errorf)
 {
   arg_fit_t fit = arg_fits_param_impl(opt, arg, p_type, is_bare, !partial,
-    required, recovered, errorf);
+    false, required, recovered, errorf);
 
   if(!partial && (fit == ARG_FIT_IFTYPE_UNRETYPED))
     iftype_mark_taken_branch(arg);
+
+  if(!partial && (fit == ARG_FIT_NONE))
+    note_explicit_recover_fits(opt, arg, p_type, is_bare, errorf);
 
   return fit != ARG_FIT_NONE;
 }
@@ -3986,17 +4045,21 @@ static ast_t* box_call_signature(pass_opt_t* opt, ast_t* ast, ast_t* r_field,
 // type `need`, which is NULL if apply can't be box.
 //
 // The field has the argument's own type, with two exceptions:
-// - `arg` is an iftype whose own type wasn't valid and fell back to its
-//   declared target; or
+// - `arg` is an iftype whose own type wasn't valid, but whose branches fit its
+//   declared target or each of the types that a union's members take; or
 // - `inside` names a type parameter that an enclosing iftype narrows, and the
 //   lambda's class can't name the argument's type or a read of that field
 //   wouldn't fit in the parameter outside the iftype.
 // In either case the field has the type `written`, and `field_type` is set to
 // a copy of it. It is set to TK_NONE otherwise, and the capture gets its type
 // from the argument.
+//
+// Reports an error and sets `failed` if the field needs the type `written`, and
+// `written` isn't valid because the types that a union's members take can't be
+// combined.
 static bool plan_partial_capture(pass_opt_t* opt, ast_t* ast, ast_t* arg,
   ast_t* inside, ast_t* written, ast_t* need, partial_this_t* receivers,
-  ast_t** field_type)
+  ast_t** field_type, bool* failed)
 {
   ast_t* own = partial_field_type(opt, ast_type(arg), ast, receivers);
   bool narrowed = typeparam_names_enclosing_narrowing(inside, ast);
@@ -4011,6 +4074,23 @@ static bool plan_partial_capture(pass_opt_t* opt, ast_t* ast, ast_t* arg,
   if(!narrowed || takes_param_type)
     coerce_tuple_to_target_for_partial(opt, arg, inside, fits_box);
 
+  if(takes_param_type && (ast_id(written) == TK_ISECTTYPE) &&
+    !isect_types_valid(written, opt))
+  {
+    errorframe_t frame = NULL;
+    ast_error_frame(&frame, arg,
+      "the partial application can't store this argument with its own type, "
+      "and the types that the union's members take for this parameter can't be "
+      "combined into one type to store it as");
+
+    for(ast_t* t = ast_child(written); t != NULL; t = ast_sibling(t))
+      ast_error_frame(&frame, t, "this takes %s",
+        ast_print_type(t, opt->strtab));
+
+    errorframe_report(&frame, opt->check.errors);
+    *failed = true;
+  }
+
   *field_type = takes_param_type ? ast_dup(written) : ast_from(arg, TK_NONE);
   ast_free_unattached(own);
   return fits_box;
@@ -4022,10 +4102,11 @@ static bool plan_partial_capture(pass_opt_t* opt, ast_t* ast, ast_t* arg,
 // application, and `sig` is apply's signature. `box_sig` is the signature of
 // the method that a box apply calls, or NULL if apply can't be box.
 // `field_types` gets a child for each parameter, from plan_partial_capture, or
-// TK_NONE if apply takes the argument.
+// TK_NONE if apply takes the argument. `failed` is set if an argument has an
+// error.
 static token_id plan_partial_captures(pass_opt_t* opt, ast_t* ast,
   ast_t* inside, ast_t* sig, ast_t* box_sig, ast_t* positional,
-  partial_this_t* receivers, ast_t* field_types)
+  partial_this_t* receivers, ast_t* field_types, bool* failed)
 {
   ast_t* in_param = ast_child(inside);
   ast_t* param = ast_child(ast_childidx(sig, 2));
@@ -4046,7 +4127,7 @@ static token_id plan_partial_captures(pass_opt_t* opt, ast_t* ast,
       fits_box = (need != NULL) && is_subtype(written, need, NULL, opt);
     } else {
       fits_box = plan_partial_capture(opt, ast, arg, ast_childidx(in_param, 1),
-        written, need, receivers, &field_type);
+        written, need, receivers, &field_type, failed);
     }
 
     ast_append(field_types, field_type);
@@ -4592,7 +4673,7 @@ static bool build_partial_application(pass_opt_t* opt, ast_t** astp,
   ast_clearflag(receivers.apply, AST_FLAG_THIS_NEVER_REF);
   subtype_temp_typeparam_enter();
 
-  bool bare_error = false;
+  bool failed = false;
 
   if(bare)
   {
@@ -4622,7 +4703,7 @@ static bool build_partial_application(pass_opt_t* opt, ast_t** astp,
       sig = write_for_partial(opt, type, ast, &receivers);
     } else {
       ast_t* made = is_new ? typeparam_constructor_result(opt, r_field,
-        ast_id(ast_child(sig)), ast, &bare_error) : NULL;
+        ast_id(ast_child(sig)), ast, &failed) : NULL;
 
       if(made != NULL)
       {
@@ -4630,7 +4711,7 @@ static bool build_partial_application(pass_opt_t* opt, ast_t** astp,
         ast_replace(&sig_result, made);
       }
 
-      if(!bare_error)
+      if(!failed)
       {
         // A constructor doesn't use the capability of the receiver.
         box_sig = is_new ? ast_dup(sig) : box_call_signature(opt, ast, r_field,
@@ -4639,7 +4720,7 @@ static bool build_partial_application(pass_opt_t* opt, ast_t** astp,
       }
     }
 
-    if(!bare_error)
+    if(!failed)
     {
       // A constructor call on an intersection can't raise an error if any
       // member's constructor has no `?`.
@@ -4649,7 +4730,7 @@ static bool build_partial_application(pass_opt_t* opt, ast_t** astp,
           TK_NONE : TK_QUESTION;
 
       apply_cap = plan_partial_captures(opt, ast, target_params, sig, box_sig,
-        positional, &receivers, field_types);
+        positional, &receivers, field_types, &failed);
     }
 
     ast_free_unattached(box_sig);
@@ -4658,7 +4739,7 @@ static bool build_partial_application(pass_opt_t* opt, ast_t** astp,
 
   subtype_temp_typeparam_leave();
 
-  if(bare_error)
+  if(failed)
   {
     ast_free_unattached(receivers.outer);
     ast_free_unattached(receivers.apply);
