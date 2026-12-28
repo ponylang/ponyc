@@ -92,6 +92,12 @@ bool guard_type_has_unsatisfiable_isect(ast_t* type, ast_t* constraint,
 bool guard_owner_involves_iftype_spec(ast_t* owner, ast_t* orig);
 
 /**
+ * Whether the definition `entity_def` is `target_def`, or lists it after `is`,
+ * directly or through another listed type.
+ */
+bool entity_provides_def(ast_t* entity_def, ast_t* target_def);
+
+/**
  * Rebind TK_TYPEPARAMREF nodes inside `ast` whose root matches `src_tps[i]`
  * to `dst_tps[i]`, updating their capabilities to match `dst_tps[i]`.
  */

@@ -344,7 +344,7 @@ static trace_t trace_type_isect(ast_t* type, compile_t* c)
 
   // Distributing an intersection over a union part can give union members
   // with different capabilities, so no one capability describes the type.
-  if(trace_isect_has_union_part(type))
+  if(isect_has_union_part(type))
     return TRACE_DYNAMIC;
 
   switch(trace_member_cap(type))

@@ -2853,10 +2853,10 @@ TEST_F(LiteralTest, OperatorBesideMoreThanOneTypeIsAnError)
   }
 }
 
-// The `add` methods of B return types that don't combine, so `1 + 2` can't be a
-// B. That is no error in the call of `ge`, where the literals get U8 from
-// `Extra`. In the call of `gg` it is the only error.
-TEST_F(LiteralTest, OperatorThatOtherBranchCannotTake)
+// Only U8 is a number with the `add` of Extra, so B is a U8. So the result of
+// the `add` of Extra isn't a second type that `1 + 2` could have in B. In the
+// call of `ge`, the literals could also get U8 from `Extra`.
+TEST_F(LiteralTest, OperatorThatOtherBranchCanTakeOnlyAsOneNumber)
 {
   const char* decls =
     "interface val Extra\n"
@@ -2876,9 +2876,8 @@ TEST_F(LiteralTest, OperatorThatOtherBranchCannotTake)
   TearDown();
   SetUp();
   set_builtin(NULL);
-  TEST_ERRORS_1((std::string(decls) +
-    "gg(x, iftype A <: U8 then (1 + 2) else x end)").c_str(),
-    "can't use 'add' of B val");
+  TEST_COMPILE((std::string(decls) +
+    "gg(x, iftype A <: U8 then (1 + 2) else x end)").c_str());
 }
 
 // A literal beside an element with an error is valid once that error is fixed.

@@ -128,46 +128,6 @@ token_id trace_nullable_target_cap(token_id outer, token_id target)
   return cap;
 }
 
-bool trace_isect_has_union_part(ast_t* type)
-{
-  pony_assert(ast_id(type) == TK_ISECTTYPE);
-
-  for(ast_t* child = ast_child(type); child != NULL;
-    child = ast_sibling(child))
-  {
-    switch(ast_id(child))
-    {
-      case TK_UNIONTYPE:
-        return true;
-
-      case TK_ISECTTYPE:
-        if(trace_isect_has_union_part(child))
-          return true;
-        break;
-
-      case TK_TYPEALIASREF:
-      {
-        ast_t* unfolded = typealias_unfold(child);
-
-        if(unfolded == NULL)
-          break;
-
-        bool r = (ast_id(unfolded) == TK_UNIONTYPE) ||
-          ((ast_id(unfolded) == TK_ISECTTYPE) &&
-            trace_isect_has_union_part(unfolded));
-        ast_free_unattached(unfolded);
-
-        if(r)
-          return true;
-        break;
-      }
-
-      default: {}
-    }
-  }
-
-  return false;
-}
 
 token_id trace_isect_cap(const trace_caps_t* parts)
 {

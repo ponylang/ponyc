@@ -1571,6 +1571,16 @@ ast_t* typealias_unfold_keep_isects(ast_t* typealiasref)
   return unfolded;
 }
 
+ast_t* typealias_reify_keep_isects(ast_t* ast, ast_t* typeparams,
+  ast_t* typeargs, pass_opt_t* opt)
+{
+  pony_assert(unfold_depth == unfold_scopes);
+  keeping_isects = true;
+  ast_t* reified = reify(ast, typeparams, typeargs, opt, true);
+  keeping_isects = false;
+  return reified;
+}
+
 bool typealias_keeping_isects()
 {
   return keeping_isects;

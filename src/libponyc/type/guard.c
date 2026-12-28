@@ -2008,10 +2008,18 @@ static bool caps_value_intersection_empty(ast_t* a, ast_t* b, pass_opt_t* opt)
   return true;
 }
 
-static bool entity_provides_def(ast_t* entity_def, ast_t* target_def)
+// `seen` has the definitions that the search has been in. Two traits can list
+// the same ones, so there can be exponentially many ways to a definition.
+static bool provides_def_rec(ast_t* entity_def, ast_t* target_def,
+  astlist_t** seen)
 {
   if(entity_def == target_def)
     return true;
+
+  if(astlist_find(*seen, entity_def) != NULL)
+    return false;
+
+  *seen = astlist_push(*seen, entity_def);
 
   switch(ast_id(entity_def))
   {
@@ -2034,12 +2042,20 @@ static bool entity_provides_def(ast_t* entity_def, ast_t* target_def)
     {
       ast_t* p_def = (ast_t*)ast_data(p);
 
-      if((p_def != NULL) && entity_provides_def(p_def, target_def))
+      if((p_def != NULL) && provides_def_rec(p_def, target_def, seen))
         return true;
     }
   }
 
   return false;
+}
+
+bool entity_provides_def(ast_t* entity_def, ast_t* target_def)
+{
+  astlist_t* seen = NULL;
+  bool provides = provides_def_rec(entity_def, target_def, &seen);
+  astlist_free(seen);
+  return provides;
 }
 
 static bool is_concrete_nominal_def(ast_t* def)
@@ -4660,9 +4676,11 @@ static bool refute_pair(ast_t* l, ast_t* r, refute_cap_t cap_mode,
     return refute_by_conjunction(l, r, cap_mode, indet, cycles, opt);
   }
 
-  // An intersection subtypes a tuple, concrete nominal, or trait only when
-  // at least one intersection member individually subtypes it.
-  if(ast_id(l) == TK_ISECTTYPE)
+  // An intersection without a union in it subtypes a tuple, concrete nominal,
+  // or trait only when at least one intersection member individually subtypes
+  // it. With a union, a constraint can leave only some of the union's members
+  // (see distributed_isect_sub_x in type/subtype.c).
+  if((ast_id(l) == TK_ISECTTYPE) && !isect_has_union_part(l))
   {
     bool per_member_only = (ast_id(r) == TK_TUPLETYPE);
 

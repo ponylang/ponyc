@@ -166,7 +166,17 @@ ast_t* typealias_flatten(ast_t* type);
 ast_t* typealias_unfold_keep_isects(ast_t* typealiasref);
 
 /**
- * Whether typealias_unfold_keep_isects is running on this thread.
+ * reify, for a type, a parameter list or a type parameter list in the interface
+ * for a lambda type that an alias's body has. Keeps intersections as
+ * typealias_unfold_keep_isects does. The caller frees the result. May not be
+ * called during an unfold.
+ */
+ast_t* typealias_reify_keep_isects(ast_t* ast, ast_t* typeparams,
+  ast_t* typeargs, pass_opt_t* opt);
+
+/**
+ * Whether typealias_unfold_keep_isects or typealias_reify_keep_isects is
+ * running on this thread.
  */
 bool typealias_keeping_isects();
 
