@@ -2501,6 +2501,29 @@ TEST_F(BareTest, BareLambdaTypes_OtherSignatures)
 #define OTHER_SIGNATURE \
   "two bare lambda types must have the same parameter types and result type"
 
+// ponyc can't tell whether a Grow is a GrowMore of the same type argument in
+// one direction, but in the other one, method g is missing.
+TEST_F(BareTest, BareLambdaTypes_OneDirectionWithoutAnswer)
+{
+  const char* src =
+    "class W[A]\n"
+    "interface Grow[A]\n"
+    "  fun f(): Grow[W[A]]\n"
+    "interface GrowMore[A]\n"
+    "  fun f(): GrowMore[W[A]]\n"
+    "  fun g()\n"
+    "type First is @{(Grow[U8]): None}\n"
+    "type Second is @{(GrowMore[U8]): None}\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n"
+    "  fun z(first: First): Second => first\n";
+
+  DO(test_expected_error_with_frame(src, "expr",
+    "function body isn't the result type",
+    "@{(Grow[U8]): None} val is not a subtype of @{(GrowMore[U8]): None} val: "
+    OTHER_SIGNATURE));
+}
+
 TEST_F(BareTest, BareLambda_OtherSignatureIsAnError)
 {
   struct

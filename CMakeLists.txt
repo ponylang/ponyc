@@ -1377,6 +1377,27 @@ else()
             -P ${CMAKE_SOURCE_DIR}/cmake/RunCompilerStack.cmake)
     set_tests_properties(compiler-stack PROPERTIES LABELS ci-core)
 
+    # _subtype_stack_kb leaves room for other C compilers and CPUs. On a 64-bit
+    # CPU, it's too low if the recursive functions of the subtype check hold
+    # large local variables and rarely used code. A coverage build isn't
+    # optimized in any configuration. A sanitizer makes the frames several times
+    # as large.
+    if(NOT WIN32 AND NOT PONY_SANITIZERS_VALUE)
+        set(_subtype_stack_kb "$<IF:$<CONFIG:Debug>,11264,6144>")
+
+        if(PONY_USE_COVERAGE)
+            set(_subtype_stack_kb 11264)
+        endif()
+
+        add_test(NAME subtype-stack
+            COMMAND ${CMAKE_COMMAND}
+                -DPONYC_COMPILER=$<TARGET_FILE:ponyc-compiler>
+                -DSTACK_KB=${_subtype_stack_kb}
+                -DWORKDIR=${PONY_OUTPUT_DIR}
+                -P ${CMAKE_SOURCE_DIR}/cmake/RunSubtypeStack.cmake)
+        set_tests_properties(subtype-stack PROPERTIES LABELS ci-core)
+    endif()
+
     if(WIN32)
         add_test(NAME ponyc-driver
             COMMAND ${CMAKE_COMMAND}

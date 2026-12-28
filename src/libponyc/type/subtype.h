@@ -34,7 +34,7 @@ PONY_EXTERN_C_BEGIN
 //
 // A check without an answer starts again, and then the guard stops at
 // SUBTYPE_GROWTH_LIMIT others whether the types grow or not (see
-// check_x_sub_x).
+// run_whole_check).
 #define SUBTYPE_EXTRA_CHECKS 1000
 #define SUBTYPE_OTHER_CHECKS 10000
 #define SUBTYPE_CHAIN_LIMIT 300

@@ -10,7 +10,7 @@ include("${CMAKE_CURRENT_LIST_DIR}/DeepTypeChain.cmake")
 
 set(_fixture "${WORKDIR}/compiler-stack")
 file(REMOVE_RECURSE "${_fixture}")
-write_deep_type_chain("${_fixture}")
+write_deep_type_chain("${_fixture}" 4000)
 
 set(_command "${PONYC}" --pass=expr .)
 
