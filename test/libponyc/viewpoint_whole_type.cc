@@ -5,6 +5,7 @@
 #include "util.h"
 
 #include <cstring>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -88,6 +89,419 @@ TEST_F(ViewpointWholeTypeTest, AliasOfIsoViewIsTagRejected)
 
   DO(expect_errors_at(src, {
     {13, "receiver type is not a subtype of target type"}}));
+}
+
+static const char* const read_view_decls =
+  "class C\n"
+  "class Cell[X: Any #any]\n"
+  "  let v: X!\n"
+  "  new create(v': X!) => v = v'\n"
+  "  fun ref get(): X! => v\n"
+  "class Hold[X: Any #any]\n"
+  "interface G[X: Any #any]\n"
+  "  fun ref get(): X\n"
+  "type I[X: Any #any] is X\n";
+
+TEST_F(ViewpointWholeTypeTest, TagIsNotAliasOfViewThatCanBeVal)
+{
+  // W->C iso is a val if W is a val, and the alias of a val is a val. With the
+  // `!` on the right side, W->(C iso!), it's a tag for each W (#9080).
+  const char* methods[][2] =
+  {
+    {"fun f[W: C #read](x: C tag): Cell[W->C iso] => Cell[W->C iso](x)",
+      "argument not assignable to parameter"},
+    {"fun f[W: C #read, T: C iso](s: G[C tag] ref): I[W->T]! => s.get()",
+      "function body isn't the result type"},
+    {"fun f[W: C #read, T: C #send](s: G[W->(T!)] ref): I[W->T]! => s.get()",
+      "function body isn't the result type"},
+    {"fun f[W: C #read, X: C #read](s: G[C tag] ref): I[W->X->C iso]! =>"
+      " s.get()", "function body isn't the result type"},
+    {"fun f(s: G[C tag] ref): I[this->C iso]! => s.get()",
+      "function body isn't the result type"},
+    {"fun f[W: C #read](s: Hold[C tag]): Hold[I[W->C iso]!] box => s",
+      "function body isn't the result type"}
+  };
+
+  for(const auto& m : methods)
+  {
+    SCOPED_TRACE(m[0]);
+    TearDown();
+    SetUp();
+    std::string src = std::string(read_view_decls) + "class P\n  " + m[0];
+    DO(expect_errors_at(src.c_str(), {{11, m[1]}}));
+  }
+}
+
+TEST_F(ViewpointWholeTypeTest, TagWithAliasOfViewThatCanBeValRejected)
+{
+  // The members of an intersection must have the same capability for each W.
+  const char* src =
+    "class C\n"
+    "class A is TA\n"
+    "trait TA\n"
+    "trait TB\n"
+    "type I[X: Any #any] is X\n"
+    "primitive P\n"
+    "  fun d[W: C #read](x: (I[W->TA iso]! & TB tag)) => None";
+
+  DO(expect_errors_at(src, {{7, "(W #read->TA iso)! and TB tag can't be "
+    "members of the same intersection type: every member must have the same "
+    "capability and ephemerality"}}));
+}
+
+TEST_F(ViewpointWholeTypeTest, ValueForAliasOfViewOfIso)
+{
+  // The alias of W->C iso is a val or a tag. A val fits it for each W. A tag
+  // fits it if W can only be ref. The alias itself fits where the `!` is on
+  // the right side, because a val is a subtype of a tag.
+  const char* methods[] =
+  {
+    "fun f[W: C #read](s: G[C val] ref): I[W->C iso]! => s.get()",
+    "fun f[W: C ref](s: G[C tag] ref): I[W->C iso]! => s.get()",
+    "fun f[W: C #read](s: G[I[W->C iso]!] ref): C tag => s.get()",
+    "fun f[W: C #read, T: C iso](s: G[I[W->T]!] ref): W->(T!) => s.get()"
+  };
+
+  for(const char* m : methods)
+  {
+    SCOPED_TRACE(m);
+    TearDown();
+    SetUp();
+    std::string src = std::string(read_view_decls) + "class P\n  " + m +
+      "\nactor Main\n"
+      "  new create(env: Env) => None\n";
+    TEST_COMPILE(src.c_str());
+  }
+}
+
+static const char* const inferred_view_decls =
+  "class Cell[X]\n"
+  "  var v: X\n"
+  "  new create(x: X) => v = consume x\n"
+  "class Q[A]\n"
+  "  let _a: A\n"
+  "  new create(a: A) => _a = consume a\n";
+
+TEST_F(ViewpointWholeTypeTest, InferredTypeIsAliasOfWholeView)
+{
+  // The alias of this->A is a val if A is an iso and `this` is a val, and
+  // this->A! is a tag.
+  const char* methods[][2] =
+  {
+    {"fun g(): Cell[this->A!] => Cell(_a)",
+      "function body isn't the result type"},
+    {"fun g(): Array[this->A!] => let r = [_a]; r",
+      "function body isn't the result type"},
+    {"fun g(y: this->A!) => var x = _a; x = y",
+      "right side must be a subtype of left side"},
+    {"fun g(c: Cell[this->A!]) => var x = Cell(_a); x = c",
+      "right side must be a subtype of left side"}
+  };
+
+  for(const auto& m : methods)
+  {
+    SCOPED_TRACE(m[0]);
+    TearDown();
+    SetUp();
+    std::string src = std::string(inferred_view_decls) + "  " + m[0];
+    DO(expect_errors_at(src.c_str(), {{7, m[1]}}));
+    EXPECT_TRUE(first_error_frame_has(
+      "(this->A #any)! is an alias of a value of type this->A #any"));
+    EXPECT_TRUE(first_error_frame_has("if the compiler inferred "
+      "(this->A #any)! for a type argument or a local, write this->A ! there "
+      "instead"));
+  }
+}
+
+TEST_F(ViewpointWholeTypeTest, AliasTargetNoteSuggestsATypeWithoutCapSet)
+{
+  const char* src =
+    "class C\n"
+    "class Hold[X: Any #any]\n"
+    "primitive Mk\n"
+    "  fun apply[X: Any #any](x: X): Hold[X] => Hold[X]\n"
+    "primitive P\n"
+    "  fun f[W: C #read](w: W->C iso): Hold[W->C tag] => Mk(w)";
+
+  DO(expect_errors_at(src, {{6, "function body isn't the result type"}}));
+  EXPECT_TRUE(first_error_frame_has("if the compiler inferred "
+    "(W #read->C iso)! for a type argument or a local, write W->C iso! there "
+    "instead"));
+}
+
+TEST_F(ViewpointWholeTypeTest, AliasTargetNoteSuggestsOnlyWhatFits)
+{
+  const char* methods[] =
+  {
+    // A String fits neither type.
+    "fun f[W: C #read, T: C iso](x: W->T, y: String) => var z = x; z = y",
+    // The value doesn't fit W->iso->(T!).
+    "fun f[W: C #read, T: C #any](x: W->iso->T, y: W->iso->(T!)) =>"
+      " var z = x; z = y"
+  };
+
+  for(const char* m : methods)
+  {
+    SCOPED_TRACE(m);
+    TearDown();
+    SetUp();
+    std::string src = std::string("class C\nprimitive P\n  ") + m;
+    DO(expect_errors_at(src.c_str(),
+      {{3, "right side must be a subtype of left side"}}));
+    EXPECT_TRUE(first_error_frame_has("is an alias of a value of type"));
+    EXPECT_FALSE(first_error_frame_has("if the compiler inferred"));
+  }
+}
+
+TEST_F(ViewpointWholeTypeTest, AliasOfViewOfTypeParamThatCantBeIso)
+{
+  // The constraint rules out iso for T, though the capability set that holds
+  // the ones it names is #any. The alias of the whole viewpoint is then the
+  // same as the viewpoint with the `!` on the right side.
+  const char* src =
+    "class C\n"
+    "type I[X: Any #any] is X\n"
+    "interface G[X: Any #any]\n"
+    "  fun ref get(): X\n"
+    "class Cell[X]\n"
+    "  var v: X\n"
+    "  new create(x: X) => v = consume x\n"
+    "class Q[T: (C trn | C ref | C val)]\n"
+    "  let _a: T\n"
+    "  new create(a: T) => _a = consume a\n"
+    "  fun cell(): Cell[this->T!] => Cell(_a)\n"
+    "  fun local(y: this->T!) => var x = _a; x = y\n"
+    "primitive P\n"
+    "  fun b[W: C #read, T: (C trn | C val)](q: G[W->(T!)] ref): I[W->T]! =>\n"
+    "    q.get()\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(ViewpointWholeTypeTest, AliasOfViewIsTheSameInAnIftype)
+{
+  // In the first iftype, T can't be iso. The alias of a view still has to be
+  // the type that it is outside.
+  const char* src =
+    "class C\n"
+    "type I[X: Any #any] is X\n"
+    "interface G[X: Any #any]\n"
+    "  fun ref get(): X\n"
+    "class Cell[X]\n"
+    "  var v: X\n"
+    "  new create(x: X) => v = consume x\n"
+    "class Q[T: C #any]\n"
+    "  let _a: T\n"
+    "  let _b: T\n"
+    "  new create(a: T, b: T) => _a = consume a; _b = consume b\n"
+    "  fun f() =>\n"
+    "    var x = _a\n"
+    "    iftype T <: (C trn | C ref | C val) then\n"
+    "      let y = _b\n"
+    "      x = y\n"
+    "    end\n"
+    "  fun g(): Cell[I[this->T]!] =>\n"
+    "    let q = iftype T <: C trn then Cell(_a) else Cell(_a) end\n"
+    "    q\n"
+    "  fun h(s: G[I[this->T]!] ref) =>\n"
+    "    var x = _a\n"
+    "    iftype T <: (C trn | C ref | C val) then x = s.get() end\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(ViewpointWholeTypeTest, AliasThatChangesNothingInAnIftypeIsKept)
+{
+  // For an iso T, the alias of W->T! changes nothing. The type in the first
+  // branch still has to be the one in the second.
+  for(const char* cap : {"#any*", "#send*"})
+  {
+    SCOPED_TRACE(cap);
+    TearDown();
+    SetUp();
+    std::string src =
+      "class C\n"
+      "type I[X: Any #any] is X\n"
+      "interface G[X: Any #any]\n"
+      "  fun ref get(): X\n"
+      "class Cell[X]\n"
+      "  var v: X\n"
+      "  new create(x: X) => v = consume x\n"
+      "primitive P\n"
+      "  fun f[W: C #read, T: C CAP](s: G[W->T!] ref): Cell[I[W->T!]!] =>\n"
+      "    let z = s.get()\n"
+      "    let q = iftype T <: C iso then let y = s.get(); Cell(y)\n"
+      "      else Cell(z) end\n"
+      "    q\n"
+      "actor Main\n"
+      "  new create(env: Env) => None\n";
+    src.replace(src.find("CAP"), 3, cap);
+    DO(test_compile(src.c_str(), "expr"));
+  }
+}
+
+TEST_F(ViewpointWholeTypeTest, ConsumedStarTypeParamInAnIftype)
+{
+  // `consume tag x` starts from a T^ and converts it. Outside the iftype, that
+  // T is a #any* or a #send*, which have no `^` of their own.
+  for(const char* cap : {"#any*", "#send*"})
+  {
+    for(const char* body : {
+      "iftype T <: C val then let y = P.r(w, consume tag x).get() end",
+      "iftype T <: C iso then\n"
+      "      let k = Cell(consume val x)\n"
+      "      let l = {box()(k) => let y = k.v}\n"
+      "    end"})
+    {
+      SCOPED_TRACE(std::string(cap) + ": " + body);
+      TearDown();
+      SetUp();
+      std::string src = std::string(
+        "class C\n"
+        "interface G[X: Any #any]\n"
+        "  fun ref get(): X\n"
+        "class Cell[X]\n"
+        "  var v: X\n"
+        "  new create(x: X) => v = consume x\n"
+        "primitive P\n"
+        "  fun r[W: C #read, X: Any #any](w: W, x: X): G[W->X] =>\n"
+        "    r[W, X](w, consume x)\n"
+        "  fun m[W: C #read, T: C ") + cap + "](w: W, x: T) =>\n"
+        "    " + body + "\n"
+        "actor Main\n"
+        "  new create(env: Env) => None\n";
+      DO(test_compile(src.c_str(), "expr"));
+    }
+  }
+}
+
+// A default type argument has to be the type that the same `!` or `^` gives
+// when the type is written out, though names in it can be unresolved when the
+// compiler applies the step.
+TEST_F(ViewpointWholeTypeTest, StepInDefaultTypeArgument)
+{
+  struct { const char* params; const char* view; } cases[] = {
+    {"[W: C #read]", "W->C iso"},
+    {"[W: C #read]", "W->Id[C iso]"},
+    {"[W: C #read, T: C #any]", "W->T"},
+    {"[W: C #read, T: C #any]", "W->Id[T]"},
+    {"[W: C iso]", "W->C iso"},
+    {"[W: C iso, T: C #any]", "W->T"},
+    {"[W: C val, T: C #any]", "W->T"},
+    {"[T: C #any]", "iso->T"},
+    {"[T: C #any]", "trn->T"},
+    {"[T: C #any]", "val->T"},
+    {"[T: C #any]", "ref->T"},
+    {"[W: C #read, T: C #any]", "W->iso->T"},
+    {"[W: C #read, T: C #any]", "W->(C val | T)"},
+    {"[W: C #read, T: C iso]", "W->(C val | T)"},
+    {"[W: C #read, T: C iso]", "W->(C box | T)"},
+    {"[T: C #any]", "iso->(C val | T)"},
+    {"[T: C ref]", "trn->(C val | T)"}};
+
+  for(const char* step : {"!", "^"})
+  {
+    for(auto& c : cases)
+    {
+      std::string cell = std::string("Cell[X") + step + "]";
+      std::string sig = std::string(c.params) + "(d: Default[" + c.view +
+        "] ref, r: Reified[" + c.view + "] ref) ? =>\n";
+      std::string src =
+        "class C\n"
+        "class Cell[X: Any #any*]\n"
+        "class Default[X: Any #any, Z = " + cell + "]\n"
+        "  fun ref get(): Z ? => error\n"
+        "class Reified[X: Any #any]\n"
+        "  fun ref get(): " + cell + " ? => error\n"
+        "primitive P\n"
+        "  fun a" + sig +
+        "    var x = d.get()?\n"
+        "    x = r.get()?\n"
+        "  fun b" + sig +
+        "    var x = r.get()?\n"
+        "    x = d.get()?\n"
+        "type Id[X: Any #any] is X\n"
+        "actor Main\n"
+        "  new create(env: Env) => None\n";
+
+      SCOPED_TRACE(src);
+      TearDown();
+      SetUp();
+      TEST_COMPILE(src.c_str());
+    }
+  }
+}
+
+TEST_F(ViewpointWholeTypeTest, WrittenTypeInsteadOfAliasOfWholeView)
+{
+  const char* methods[] =
+  {
+    "fun g(): Cell[this->A!] => Cell[this->A!](_a)",
+    "fun g(): Array[this->A!] => let r = [as this->A!: _a]; r",
+    "fun g(): Array[this->A!] => [_a]",
+    "fun g(y: this->A!) => var x: this->A! = _a; x = y",
+    "fun g(): Cell[Id[this->A]!] => Cell(_a)"
+  };
+
+  for(const char* m : methods)
+  {
+    SCOPED_TRACE(m);
+    TearDown();
+    SetUp();
+    std::string src = std::string(inferred_view_decls) + "  " + m +
+      "\ntype Id[X] is X\n"
+      "actor Main\n"
+      "  new create(env: Env) => None\n";
+    TEST_COMPILE(src.c_str());
+  }
+}
+
+TEST_F(ViewpointWholeTypeTest, ChainOnViewThatCanBeVal)
+{
+  // The chain gives the alias of the whole receiver, a val if W is a val.
+  const char* src =
+    "class C\n"
+    "  fun tag ping() => None\n"
+    "type I[X: Any #any] is X\n"
+    "primitive P\n"
+    "  fun f[W: C #read](x: W->C iso): I[W->C iso]! => x.>ping()\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(ViewpointWholeTypeTest, TagIsNotChainOnViewThatCanBeVal)
+{
+  const char* src =
+    "class C\n"
+    "  fun tag ping() => None\n"
+    "interface G[X: Any #any]\n"
+    "  fun ref get(): X\n"
+    "primitive P\n"
+    "  fun f[W: C #read, T: C iso](x: W->T, s: G[W->(T!)] ref) =>\n"
+    "    var y = x.>ping()\n"
+    "    y = s.get()";
+
+  DO(expect_errors_at(src, {{8, "right side must be a subtype of left side"}}));
+}
+
+TEST_F(ViewpointWholeTypeTest, CaptureOfViewOfAliasRejected)
+{
+  // If W is a val, x is a tag and y is a val.
+  const char* src =
+    "class C\n"
+    "primitive P\n"
+    "  fun f[W: C #read, T: C iso](x: (W->(T!) | None)) =>\n"
+    "    match x\n"
+    "    | let y: W->T => None\n"
+    "    end";
+
+  DO(expect_errors_at(src, {{5, "this capture violates capabilities"}}));
 }
 
 TEST_F(ViewpointWholeTypeTest, AliasOfTrnViewIsBoxRejected)
@@ -1996,6 +2410,93 @@ TEST_F(ViewpointWholeTypeTest, LocalOfViewpointThatIsValStaysVal)
     "    val->B => let x = s.get(); x";
 
   TEST_COMPILE(src);
+}
+
+TEST_F(ViewpointWholeTypeTest, LocalOfEphemeralViewpointThatIsNeverMutable)
+{
+  // X can only be box or tag, so neither the pair's element nor T^->X can be an
+  // iso^. The set that X's constraint gives, #alias, has ref in it.
+  const char* types =
+    "class C\n"
+    "class Two[A: Any #any, B: Any #any]\n"
+    "  let pair: (A, B)\n"
+    "  new create(a: A, b: B) => pair = (consume a, consume b)\n"
+    "primitive P\n";
+  std::string src = types;
+  src +=
+    "  fun first[X: (C box | C tag)](h: Two[X, C iso] iso): X =>\n"
+    "    let p = (consume h).pair\n"
+    "    let y: C tag = p._1\n"
+    "    p._1\n"
+    "  fun written[X: (C box | C tag), T: C iso](x: C val) =>\n"
+    "    let y: T^->X = x\n"
+    "  fun nested[X: (C box | C tag), W: C #read, T: C iso](x: C val) =>\n"
+    "    let y: T^->W->X = x\n";
+
+  TEST_COMPILE(src.c_str());
+
+  TearDown();
+  SetUp();
+
+  // With ref, two copies of the element would be two C iso.
+  src = types;
+  src +=
+    "  fun first[X: (C ref | C tag)](h: Two[X, C iso] iso) =>\n"
+    "    let p = (consume h).pair\n"
+    "    let y: X = p._1\n"
+    "    let z: X = p._1\n"
+    "  fun written[X: (C ref | C tag), T: C iso](x: C iso) =>\n"
+    "    let y: T^->X = consume x\n";
+
+  DO(expect_errors_at(src.c_str(), {
+    {8, "right side must be a subtype of left side"},
+    {9, "right side must be a subtype of left side"},
+    {11, "Invalid type for field of assignment"}}));
+}
+
+TEST_F(ViewpointWholeTypeTest, LocalOfViewpointInIftypeOnEphemeral)
+{
+  // In each branch, A can only be an iso^ or a trn^, but it is written without
+  // the `^`. ref->A is a C iso or a C trn there, which a local can have.
+  std::string types =
+    "class C\n"
+    "type V[T: Any #any] is ref->T\n"
+    "primitive P\n";
+  std::string src = types +
+    "  fun param[A: C #any](x: A) =>\n"
+    "    iftype A <: C iso^ then let q: ref->A = x end\n"
+    "  fun view[W: C #read, A: C iso](x: W->A) =>\n"
+    "    iftype A <: (C iso^ | C ref) then let q: W->A = x end\n"
+    "  fun inferred[A: (C trn | C ref)](x: ref->A) =>\n"
+    "    iftype A <: (C trn^ | C val) then\n"
+    "      let y = consume x\n"
+    "      let q: C box = y\n"
+    "    end\n"
+    "  fun pattern[A: C #any](x: A) =>\n"
+    "    iftype A <: C trn^ then\n"
+    "      match consume x | let q: ref->A => None end\n"
+    "    end\n"
+    "  fun whole[A: C #any](x: A) =>\n"
+    "    iftype A <: C iso^ then let q: V[A] = consume x end\n";
+
+  TEST_COMPILE(src.c_str());
+
+  TearDown();
+  SetUp();
+
+  // With a `^` in the type itself, a local can't have it.
+  src = types +
+    "  fun param[A: C #any](x: A) =>\n"
+    "    iftype A <: C iso^ then let q: ref->A^ = consume x end\n"
+    "  fun written[A: C #any](x: A) =>\n"
+    "    iftype A <: C iso^ then let q: A^ = consume x end\n"
+    "  fun whole[A: C #any](x: A) =>\n"
+    "    iftype A <: C iso^ then let q: V[A]^ = consume x end\n";
+
+  DO(expect_errors_at(src.c_str(), {
+    {5, "Invalid type for field of assignment"},
+    {7, "Invalid type for field of assignment"},
+    {9, "Invalid type for field of assignment"}}));
 }
 
 TEST_F(ViewpointWholeTypeTest, AliasOfViewpointThatIsValRejectsTag)

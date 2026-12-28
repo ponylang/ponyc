@@ -149,6 +149,32 @@ TEST_F(AliasTest, ArrowIsoOrTrnViewpointAliasesWholeType)
 }
 
 
+// A left side that can be val takes the alias as a whole if the right side can
+// be iso: (val->iso)! is a val, and val->(iso!) is a tag. For another right
+// side, the two are the same and the right side takes the alias.
+TEST_F(AliasTest, ArrowReadViewpointAliasesWholeTypeOnlyForIso)
+{
+  TEST_COMPILE(
+    "class C\n"
+    "interface Test[W: C #read]\n"
+    "  fun z(w_iso: W->C iso, w_trn: W->C trn)");
+
+  ast_t* whole = alias(type_of("w_iso"), &opt);
+  ASSERT_EQ(TK_ARROW, ast_id(whole));
+  ASSERT_EQ(TK_NONE, type_eph(ast_childidx(whole, 1)));
+  cap_eph_op_t ops[2];
+  ASSERT_EQ((size_t)1, arrow_mods_ops(whole, ops));
+  ASSERT_EQ(CAP_EPH_ALIAS, ops[0]);
+  ast_free_unattached(whole);
+
+  ast_t* right = alias(type_of("w_trn"), &opt);
+  ASSERT_EQ(TK_ARROW, ast_id(right));
+  ASSERT_TRUE(arrow_mods_empty(right));
+  ASSERT_EQ(TK_ALIASED, type_eph(ast_childidx(right, 1)));
+  ast_free_unattached(right);
+}
+
+
 TEST_F(AliasTest, CompatArrowTypeParamAllowEphemeral)
 {
   const char* src =

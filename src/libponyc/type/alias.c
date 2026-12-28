@@ -1019,12 +1019,12 @@ static ast_t* alias_impl(ast_t* type, bool keep_ephemeral,
     case TK_ARROW:
     {
       AST_GET_CHILDREN(type, left, right);
+      cap_eph_op_t op = keep_ephemeral ? CAP_EPH_ALIAS_KEEP_EPH : CAP_EPH_ALIAS;
 
       // As for an alias. The flatten pass applies the step to what the
       // viewpoint reduces to.
       if(viewpoint_waits_for_aliases(type))
-        return add_waiting_step(type,
-          keep_ephemeral ? CAP_EPH_ALIAS_KEEP_EPH : CAP_EPH_ALIAS);
+        return add_waiting_step(type, op);
 
       // A left side that can only be val, box or tag gives only val, box and
       // tag for every right side, and each of those is its own alias. Aliasing
@@ -1036,11 +1036,10 @@ static ast_t* alias_impl(ast_t* type, bool keep_ephemeral,
 
       // Aliasing applies to the whole viewpoint: (iso->A)! is the alias of an
       // iso, a tag, where iso->(A!) would still be an iso for a ref A.
-      if(viewpoint_arrow_takes_whole_eph(type, opt))
+      if(viewpoint_arrow_takes_whole_eph(type, op, opt))
       {
         ast_t* whole = ast_dup(type);
-        viewpoint_arrow_apply_eph(whole, keep_ephemeral ?
-          CAP_EPH_ALIAS_KEEP_EPH : CAP_EPH_ALIAS, type, opt);
+        viewpoint_arrow_apply_eph(whole, op, type, opt);
 
         if(arrow_mods_equal(whole, type))
         {
@@ -1051,10 +1050,7 @@ static ast_t* alias_impl(ast_t* type, bool keep_ephemeral,
         return whole;
       }
 
-      // The left side can be ref, and can't be iso or trn. Aliasing the right
-      // side instead is exact when the left side is a ref. When the left side
-      // can also be val, that gives tag for an iso right side, where the whole
-      // viewpoint's alias would be val.
+      // Aliasing the right side gives the same result here.
       ast_t* aliased_right = alias_impl(right, keep_ephemeral, elements, opt);
 
       if(aliased_right == NULL)
@@ -1231,14 +1227,14 @@ static bool type_can_be_mutable(ast_t* type, pass_opt_t* opt)
 
     case TK_NOMINAL:
     case TK_TYPEPARAMREF:
-      if(cap_series_ends_in_view(type))
+      if((ast_id(type) == TK_TYPEPARAMREF) || cap_series_ends_in_view(type))
       {
         token_id caps[CAP_SPLIT_MAX];
         token_id ephs[CAP_SPLIT_MAX];
         int count = 0;
 
-        if(!viewpoint_possible_caps(type, caps, ephs,
-          &count, opt) || (count == 0))
+        if(!viewpoint_narrowed_caps(type, caps, ephs, &count, opt) ||
+          (count == 0))
           return true;
 
         for(int i = 0; i < count; i++)
@@ -1280,7 +1276,7 @@ static bool type_can_be_mutable(ast_t* type, pass_opt_t* opt)
       token_id ephs[CAP_SPLIT_MAX];
       int count = 0;
 
-      if(viewpoint_possible_caps(type, caps, ephs, &count, opt) && (count > 0))
+      if(viewpoint_narrowed_caps(type, caps, ephs, &count, opt) && (count > 0))
       {
         for(int i = 0; i < count; i++)
         {
@@ -1314,8 +1310,8 @@ static bool arrow_maybe_unique_ephemeral(ast_t* type,
   token_id caps[CAP_SPLIT_MAX];
   token_id ephs[CAP_SPLIT_MAX];
   int count = 0;
-  *listed = viewpoint_possible_caps(type, caps, ephs,
-    &count, opt) && (count > 0);
+  *listed = viewpoint_narrowed_caps(type, caps, ephs, &count, opt) &&
+    (count > 0);
 
   if(!*listed)
     return false;
@@ -1489,15 +1485,15 @@ static ast_t* consume_unmodified_arrow(ast_t* type, token_id cap,
   if(r_right == NULL)
     return NULL;
 
-  if(viewpoint_arrow_takes_whole_eph(type, opt))
+  cap_eph_op_t op = (cap == TK_ALIASED) ? CAP_EPH_UNALIAS : CAP_EPH_CONSUME;
+
+  if(viewpoint_arrow_takes_whole_eph(type, op, opt))
   {
     if(r_right != right)
       ast_free_unattached(r_right);
 
     ast_t* whole = ast_dup(type);
-    viewpoint_arrow_apply_eph(whole,
-      (cap == TK_ALIASED) ? CAP_EPH_UNALIAS : CAP_EPH_CONSUME,
-      (pos != NULL) ? pos : type, opt);
+    viewpoint_arrow_apply_eph(whole, op, (pos != NULL) ? pos : type, opt);
     return whole;
   }
 

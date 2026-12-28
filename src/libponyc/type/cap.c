@@ -3171,11 +3171,14 @@ void type_set_start_cap(ast_t* type, token_id cap)
     return;
   }
 
-  pony_assert(!is_cap_star(cap) || (type_start_eph(type) == TK_NONE));
-
   // A recorded entry is never modified, so the start entry is replaced,
-  // preserving its recorded starting ephemerality.
+  // preserving its recorded starting ephemerality. A set that holds iso^ has no
+  // ephemerality of its own, so with a `!` or a `^` it's the set without iso^.
   token_id start_eph = cap_entry_token(start, CAP_ENTRY_RESULT_EPH);
+
+  if(is_cap_star(cap) && (start_eph != TK_NONE))
+    cap_aliasing(&cap, &start_eph);
+
   ast_t* r_start = cap_entry_new(node, CAPENTRY_START, cap, start_eph, TK_NONE,
     TK_NONE, TK_NONE);
   ast_replace(&start, r_start);
