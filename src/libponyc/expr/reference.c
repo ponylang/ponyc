@@ -2214,8 +2214,8 @@ bool expr_digestof(pass_opt_t* opt, ast_t* ast)
 
   if(is_type_literal(ast_type(expr)))
   {
-    ast_error(opt->check.errors, expr,
-      "can't infer the type of a literal in the operand of digestof");
+    literal_report_no_type(expr,
+      "can't infer the type of a literal in the operand of digestof", opt);
     return false;
   }
 

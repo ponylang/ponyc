@@ -353,8 +353,8 @@ static bool declared_ffi(pass_opt_t* opt, ast_t* call, ast_t* decl)
 
     if((a_type != NULL) && is_type_literal(a_type))
     {
-      ast_error(opt->check.errors, arg,
-        "Cannot pass number literals as unchecked FFI arguments");
+      literal_report_no_type(arg,
+        "Cannot pass number literals as unchecked FFI arguments", opt);
       return false;
     }
 

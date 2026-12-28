@@ -1842,7 +1842,7 @@ bool expr_as(pass_opt_t* opt, ast_t** astp)
 
   if(ast_id(expr_type) == TK_LITERAL || ast_id(expr_type) == TK_OPERATORLITERAL)
   {
-    ast_error(opt->check.errors, expr, "Cannot cast uninferred literal");
+    literal_report_no_type(expr, "Cannot cast uninferred literal", opt);
     return false;
   }
 

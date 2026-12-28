@@ -72,8 +72,10 @@ ast_t* infer_typeargs(pass_opt_t* opt, ast_t* typeparams,
   ast_t* namedargs, ast_t* error_at, const infer_names_t* names,
   bool visit_args);
 
-// True when a parameter at this position is bindable: the type mentions at
-// least one type parameter from the given list in a direct or nested position.
+// True when an argument for a parameter of this type can give one of
+// `typeparams` a type argument: the type is one of them, a named type with one
+// anywhere in its type arguments, or a tuple with such an element. A union, an
+// intersection or an arrow outside of type arguments doesn't count.
 bool infer_bindable_position(ast_t* type, ast_t* typeparams);
 
 // Whether an argument for a parameter of this type can change what

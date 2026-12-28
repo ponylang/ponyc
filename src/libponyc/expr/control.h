@@ -144,6 +144,12 @@ typedef enum
 } control_fit_t;
 
 /**
+ * Whether `type` is the type of a control expression with a branch that has no
+ * value, or of an assignment that has none.
+ */
+bool may_have_no_value(ast_t* type);
+
+/**
  * The iftype that is `value` itself, through any sequences that end in it, such
  * as parentheses. NULL if `value` isn't an iftype.
  */
@@ -407,6 +413,39 @@ bool iftype_condition_holds(pass_opt_t* opt, ast_t* sub, ast_t* super,
  * other condition, and if the check stops before it has an answer.
  */
 ast_t* iftype_decided_branch(pass_opt_t* opt, ast_t* iftype_set);
+
+/**
+ * Whether `type`, the type of an assignment's target, is a declared type or a
+ * tuple with one in it.
+ */
+bool has_declared_part(ast_t* type);
+
+/**
+ * Whether `ast` is an `elseif` of an iftype, with what follows it. That's a
+ * TK_IFTYPE_SET of its own. An iftype in an `else` is in a TK_SEQ.
+ */
+bool iftype_is_elseif(ast_t* ast);
+
+/**
+ * Whether the value of `ast`, an iftype, is an operand of `is` or `isnt` or a
+ * value pattern in a match, also in a tuple, a `recover` or another control
+ * expression. The other operand can give its literals a type that not all of
+ * its branches have.
+ */
+bool iftype_has_peer(ast_t* ast);
+
+/**
+ * The types that the branches of `iftype` give to a literal in another branch:
+ * a union of the type of each branch outside the iftype, as
+ * literal_drop_number_supertypes returns it. A type that isn't valid outside is
+ * left out, or is a `_` if it's the type of a tuple element. A declared type
+ * for the value of `iftype` makes no difference. A branch that still has a
+ * literal without a type is left out, and so is a nested iftype that may have
+ * no value. The members of the union can be equivalent, or not valid together,
+ * so it's only good for a check of each member. NULL if there are none. The
+ * caller frees the result with ast_free_unattached.
+ */
+ast_t* iftype_sibling_types(pass_opt_t* opt, ast_t* iftype);
 
 /**
  * Selects which branches of `iftype_set` to inspect (`*first` and `*second`,

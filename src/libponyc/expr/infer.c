@@ -2710,6 +2710,11 @@ static bool value_fits_trial(infer_call_t* call, ast_t* typeparam, ast_t* trial,
       param_type, expr, outer, narrow_from, narrow_stop, opt));
 }
 
+static bool parts_fit_trial(infer_call_t* call, ast_t* typeparam, ast_t* trial,
+  ast_t* param_type, ast_t* expr, ast_t* narrow_from, ast_t* narrow_stop,
+  bool allow_direct_iftype, fits_as_t as, const lit_siblings_t* siblings,
+  pass_opt_t* opt);
+
 // Whether `expr`, an argument or a part of one, fits `param_type` with the type
 // arguments in `trial`. Its type can be a literal type, even when only a part
 // of it is a literal. The same parts count as in arg_fits_trial, except that a
@@ -2732,22 +2737,34 @@ static bool expr_fits_trial(infer_call_t* call, ast_t* typeparam, ast_t* trial,
   pass_opt_t* opt)
 {
   ast_t* type = ast_type(expr);
+  ast_t* value = unwrap_seq(expr);
 
-  if((type == NULL) || is_typecheck_error(type) ||
+  if((type == NULL) || (value == NULL) || is_typecheck_error(type) ||
     !type_mentions_one_typeparam(param_type, typeparam))
     return true;
 
-  ast_t* value = unwrap_seq(expr);
-  ast_t* outer = (narrow_from != NULL) ? narrow_from : narrow_stop;
   lit_fallback_t fallback;
   lit_siblings_t with_fallback;
+  siblings = lit_siblings_add(value, siblings, NULL, &fallback, &with_fallback,
+    opt);
+  bool fits = parts_fit_trial(call, typeparam, trial, param_type, expr,
+    narrow_from, narrow_stop, allow_direct_iftype, as, siblings, opt);
+  ast_free_unattached(fallback.type);
+  return fits;
+}
 
-  if((siblings != NULL) && (value != NULL))
-    siblings = lit_siblings_add(value, siblings, NULL, &fallback,
-      &with_fallback, opt);
+// expr_fits_trial for a `param_type` that names `typeparam`, after a control
+// expression at `expr` added the types of its other branches to `siblings`.
+static bool parts_fit_trial(infer_call_t* call, ast_t* typeparam, ast_t* trial,
+  ast_t* param_type, ast_t* expr, ast_t* narrow_from, ast_t* narrow_stop,
+  bool allow_direct_iftype, fits_as_t as, const lit_siblings_t* siblings,
+  pass_opt_t* opt)
+{
+  ast_t* type = ast_type(expr);
+  ast_t* value = unwrap_seq(expr);
+  ast_t* outer = (narrow_from != NULL) ? narrow_from : narrow_stop;
 
-  if(allow_direct_iftype && (value != NULL) &&
-    (ast_id(value) == TK_IFTYPE_SET))
+  if(allow_direct_iftype && (ast_id(value) == TK_IFTYPE_SET))
   {
     AST_GET_CHILDREN(value, left_control, right);
     ast_t* left = ast_childidx(left_control, 2);
@@ -2776,8 +2793,9 @@ static bool expr_fits_trial(infer_call_t* call, ast_t* typeparam, ast_t* trial,
     if(unfolded == NULL)
       return true;
 
-    bool fits = expr_fits_trial(call, typeparam, trial, unfolded, expr,
-      narrow_from, narrow_stop, false, FITS_AS_IS, siblings, opt);
+    bool fits = !type_mentions_one_typeparam(unfolded, typeparam) ||
+      parts_fit_trial(call, typeparam, trial, unfolded, expr, narrow_from,
+        narrow_stop, false, FITS_AS_IS, siblings, opt);
     ast_free_unattached(unfolded);
     return fits;
   }

@@ -20,11 +20,13 @@ typedef struct lit_place_t
 /// than one, in the order to try them.
 ///
 /// `type` is the type of the other branches of `control`, a control expression,
-/// and `is_iftype` is whether that's an `iftype`. If `too_large` is true, one
-/// of those types is too large to work out (control_value_too_large), and a
-/// literal that gets this far has no type. `at` is the link of `control` in the
-/// chain of tuples and arrays, or NULL for the head of the chain. `place` is
-/// the place of the value that the chain is for, as in lit_siblings_t.
+/// and `is_iftype` is whether that's an `iftype`. Then it's the union from
+/// iftype_sibling_types. Whoever fills this in frees `type`. If `too_large` is
+/// true, one of those types is too large to work out (control_value_too_large),
+/// `type` is NULL, and a literal that gets this far has no type. `at` is the
+/// link of `control` in the chain of tuples and arrays, or NULL for the head of
+/// the chain. `place` is the place of the value that the chain is for, as in
+/// lit_siblings_t.
 typedef struct lit_fallback_t
 {
   ast_t* type;
@@ -78,6 +80,22 @@ bool coerce_literals(ast_t** astp, ast_t* target_type, pass_opt_t* options);
  */
 bool coerce_literals_no_target(ast_t** astp, pass_opt_t* opt);
 
+/** Reports that the literals in `ast` got no type and that nothing around it
+ * can give them one. If other branches of a control expression have types that
+ * the literals were checked against, it's the error of that check, and
+ * otherwise `message`.
+ */
+void literal_report_no_type(ast_t* ast, const char* message, pass_opt_t* opt);
+
+/** Returns `type`, the type of a branch, without the parts that aren't a number
+ * type but that a number fits, like an `Any val`. They give a literal in
+ * another branch no type. In a tuple, such a part becomes a `_`. An `Array` of
+ * only such parts is left out too. NULL if nothing is left. Takes ownership of
+ * `type`, which can be the result. The caller frees the result with
+ * ast_free_unattached.
+ */
+ast_t* literal_drop_number_supertypes(pass_opt_t* opt, ast_t* type);
+
 /// Report whether coerce_literals could give `literal_expr`, which has a
 /// literal type, a type from `target_type` (the expected type at `outer_stop`).
 /// Narrows `target_type` for `iftype` `then` branches inside `literal_expr`.
@@ -97,20 +115,23 @@ bool coerce_literals_no_target(ast_t** astp, pass_opt_t* opt);
 bool literal_fits_type_leaving(ast_t* literal_expr, ast_t* target_type,
   ast_t* outer_stop, const lit_siblings_t* siblings, pass_opt_t* options);
 
-/// Returns `siblings` with the type of the other branches of `control` added
-/// before its types, or unchanged if `control` has no literal branches or no
-/// others, or is an `iftype` inside a tuple or an array. `at` is as in
-/// lit_fallback_t. Uses `fallback` and `added` for the result, so they have to
-/// live as long as it.
+/// Returns `siblings` with the types of the other branches of `control` added
+/// before its types. Returns `siblings` unchanged if it's NULL, if `control`
+/// has no literal branches or no others, or if `control` is an `elseif` or an
+/// `iftype` inside a tuple or an array. Uses `fallback` and `added` for the
+/// result, so they have to live as long as it. The caller frees
+/// `fallback->type` after that with ast_free_unattached. This always sets it,
+/// also to NULL.
 const lit_siblings_t* lit_siblings_add(ast_t* control,
   const lit_siblings_t* siblings, struct lit_chain_t* at,
   lit_fallback_t* fallback, lit_siblings_t* added, pass_opt_t* opt);
 
-/// Report whether literal_unify_control can unify all literal branches in
-/// `ast` with its non-literal sibling types, including range, operator,
-/// control-type member, recover, and iftype-leaving checks (returning false on
-/// array literals), without modifying the AST or reporting errors.
-bool literal_can_unify_siblings(ast_t* ast, pass_opt_t* opt);
+/// Give all literals in `ast`, an `iftype`, types from the other branches, if
+/// every one can get one and the `iftype` then has a valid type. Otherwise, or
+/// if there is an array literal, leaves the AST as it is. A literal in an
+/// `iftype` inside `ast` tries the other branches of that one first. Returns
+/// false only after an error.
+bool literal_unify_iftype(ast_t* ast, pass_opt_t* opt);
 
 /// Handle a member access, possibly involving literals.
 /// On exit all literals will have been removed from the expression or the type

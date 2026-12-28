@@ -83,23 +83,28 @@ bool is_one_of_types(ast_t* type);
 ast_t* find_antecedent_type(pass_opt_t* opt, ast_t* ast, bool* is_recovered,
   ast_t* context_of, ast_t** out_owner);
 
-// Enclosing call parameter state for find_antecedent_type_with_ffi.
+// Enclosing call parameter state for find_antecedent_type_with_ffi. The order
+// counts: from ANTECEDENT_TARGET_UNINFERRED on, the type of the parameter isn't
+// known yet, and the highest state of the type parameters is the one that
+// applies.
 typedef enum antecedent_call_target_t
 {
   ANTECEDENT_TARGET_NONE,
   ANTECEDENT_TARGET_DECLARED,
-  ANTECEDENT_TARGET_UNINFERRED
+  ANTECEDENT_TARGET_UNINFERRED,
+  ANTECEDENT_TARGET_INFERS
 } antecedent_call_target_t;
 
 // Like find_antecedent_type, but for an argument of an FFI call, the type is
 // the declared type of the parameter. If `call_target` is non-NULL, sets
-// `*call_target` to ANTECEDENT_TARGET_UNINFERRED when `ast` matches a call
-// parameter whose unpruned type mentions an uninferred type parameter of that
-// call, ANTECEDENT_TARGET_DECLARED when it matches a call parameter (including
-// a fixed declared FFI parameter) that does not, and ANTECEDENT_TARGET_NONE
-// otherwise (including variadic or undeclared FFI arguments). Both non-NONE
-// values can be set even when the function returns NULL (for example when
-// pruning drops the parameter type).
+// `*call_target` to ANTECEDENT_TARGET_INFERS when `ast` matches a call
+// parameter that can give an uninferred type parameter of that call a type
+// argument, ANTECEDENT_TARGET_UNINFERRED when the unpruned type of the
+// parameter only mentions one, ANTECEDENT_TARGET_DECLARED when it matches
+// another call parameter (including a fixed declared FFI parameter), and
+// ANTECEDENT_TARGET_NONE otherwise (including variadic or undeclared FFI
+// arguments). Each value but ANTECEDENT_TARGET_NONE can be set even when the
+// function returns NULL (for example when pruning drops the parameter type).
 ast_t* find_antecedent_type_with_ffi(pass_opt_t* opt, ast_t* ast,
   ast_t** out_owner, antecedent_call_target_t* call_target);
 

@@ -497,6 +497,21 @@ static bool call_antecedent_signature(pass_opt_t* opt, ast_t* receiver,
   return true;
 }
 
+// The kind of target that a parameter with the type `ptype` is while its call
+// has no type arguments for `typeparams` yet.
+static antecedent_call_target_t param_call_target(ast_t* ptype,
+  ast_t* typeparams)
+{
+  if((typeparams == NULL) || (ast_id(typeparams) == TK_NONE))
+    return ANTECEDENT_TARGET_DECLARED;
+
+  if(infer_bindable_position(ptype, typeparams))
+    return ANTECEDENT_TARGET_INFERS;
+
+  return type_mentions_typeparams(ptype, typeparams) ?
+    ANTECEDENT_TARGET_UNINFERRED : ANTECEDENT_TARGET_DECLARED;
+}
+
 // The type of the argument for `param`. If `context_of` isn't NULL, it is the
 // expression that needs the type, a part of the argument, and `receiver` is
 // what the call is on.
@@ -532,15 +547,11 @@ static ast_t* call_antecedent_param_type(pass_opt_t* opt, ast_t* param,
 
   if(call_target != NULL)
   {
-    bool mentions_uninferred =
-      (tparams1_uninferred && (t_params1 != NULL) &&
-        (ast_id(t_params1) != TK_NONE) &&
-        type_mentions_typeparams(ptype, t_params1)) ||
-      (tparams2_uninferred && (t_params2 != NULL) &&
-        (ast_id(t_params2) != TK_NONE) &&
-        type_mentions_typeparams(ptype, t_params2));
-    *call_target = mentions_uninferred ?
-      ANTECEDENT_TARGET_UNINFERRED : ANTECEDENT_TARGET_DECLARED;
+    antecedent_call_target_t target1 = tparams1_uninferred ?
+      param_call_target(ptype, t_params1) : ANTECEDENT_TARGET_DECLARED;
+    antecedent_call_target_t target2 = tparams2_uninferred ?
+      param_call_target(ptype, t_params2) : ANTECEDENT_TARGET_DECLARED;
+    *call_target = (target1 > target2) ? target1 : target2;
   }
 
   if(raw_member && raw_type_contains_thistype(ptype))
