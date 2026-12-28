@@ -1,0 +1,162 @@
+alias-in-type-argument-keeps-types-apart: other
+alias-in-type-argument-keeps-types-apart: U32
+alias-in-type-argument-keeps-types-apart: other
+alias-in-type-argument-keeps-types-apart: U32
+alias-in-type-argument-keeps-types-apart: iso
+alias-in-type-argument-keeps-types-apart: iso!
+alias-in-type-argument-keeps-types-apart: iso
+alias-in-type-argument-keeps-types-apart: iso!
+alias-in-type-argument-keeps-types-apart: array of 1
+assignment-result-tuple-as-interface: trn: 1 2
+assignment-result-tuple-as-interface: new value: 8 9
+assignment-result-tuple-as-interface: two fields: 8 9 3 4
+assignment-result-tuple-as-interface: nested: 5 true false
+assignment-result-tuple-as-interface: returned: 1 2
+assignment-result-tuple-as-interface: unused: 19 20
+assignment-result-tuple-as-interface: iso: tuple
+deeply-nested-generic-as-interface: 1
+equivalent-types-provide-the-traits-of-each: matched 7
+equivalent-types-provide-the-traits-of-each: 7
+equivalent-types-provide-the-traits-of-each: matched 8
+equivalent-types-provide-the-traits-of-each: 8
+field-union-with-redundant-member: ok
+nested-tuple-result-through-trait-of-element-type: tuple 1 7
+parameter-tuple-in-recover-as-interface: true 2
+parameter-tuple-in-recover-as-interface: true true true 4
+parameter-tuple-in-recover-as-interface: tuple
+recursive-alias-with-a-viewpoint-on-itself: depth 3
+recursive-alias-with-a-viewpoint-on-itself: array of 2
+recursive-alias-with-a-viewpoint-on-itself: same type
+recursive-alias-with-a-viewpoint-on-itself: other type
+recursive-alias-with-a-viewpoint-on-itself: body 3
+recursive-interface-conversion-in-a-match: one case: impl
+recursive-interface-conversion-in-a-match: union: impl other
+recursive-interface-conversion-in-a-match: tuple: impl1
+recursive-interface-conversion-in-a-match: tuple in a union: impl2
+recursive-interface-conversion-in-a-match: as: impl
+recursive-interface-conversion-in-a-match: call: impl impl
+recursive-interface-conversion-in-a-match: eq: equal not equal
+recursive-interface-conversion-in-a-match: tuple value: equal not equal
+recursive-interface-conversion-in-a-match: intersection: impl
+recursive-interface-conversion-in-a-match: special: 7impl 8impl
+recursive-interface-conversion-in-a-match: bound: none 3
+recursive-interface-conversion-in-a-match: plain: turn other
+recursive-interface-conversion-in-a-match: convert: turn
+recursive-interface-conversion-with-a-large-union: changed
+recursive-interface-conversion-with-a-large-union: changed
+recursive-interface-conversion-with-a-large-union: match changed
+recursive-interface-conversion-with-a-specialization: on type: data
+recursive-interface-conversion-with-a-specialization: on method: data
+recursive-interface-conversion-with-a-specialization: in a body: fits
+recursive-interface-conversion-with-a-specialization: match: data
+recursive-interface-conversion-with-type-parameters: bounded
+recursive-interface-conversion-with-type-parameters: replace
+recursive-interface-conversion-with-type-parameters: chain
+recursive-interface-conversion-with-type-parameters: own
+recursive-interface-conversion-with-type-parameters: hold
+recursive-interface-conversion-with-type-parameters: hold
+recursive-interface-conversion-with-type-parameters: matched hold
+recursive-interface-conversion-with-type-parameters: wide
+recursive-interface-conversion-with-type-parameters: wide
+recursive-interface-conversion-with-type-parameters: matched wide
+recursive-interface-conversion-with-type-parameters: turn
+redundant-union-in-intersection: version 1.0
+redundant-union-in-intersection: alias 3
+redundant-union-in-intersection: generic alias 3
+redundant-union-in-intersection: element 3
+redundant-union-in-intersection: alias element 3
+redundant-union-picks-specialization-and-case: both other
+redundant-union-picks-specialization-and-case: fits fits
+redundant-union-picks-specialization-and-case: both box
+redundant-union-picks-specialization-and-case: box box
+redundant-union-picks-specialization-and-case: false true
+reordered-type-arguments-as-interface: 1
+tuple-assignment-eval-once: 1
+tuple-parameter-behind-an-any-parameter: 5
+tuple-result-through-trait-of-element-type: tuple 7
+tuple-results-of-two-traits: 1
+tuple-results-of-two-traits: 3
+tuple-results-of-two-traits: 4
+tuple-results-of-two-traits: 13
+tuple-results-of-two-traits: 11
+tuple-results-of-two-traits: 14
+tuple-results-of-two-traits: true 5
+tuple-results-of-two-traits: true 7 8
+tuple-results-of-two-traits: true 5
+tuple-results-of-two-traits: true 15
+tuple-results-of-two-traits: F32 2.5
+tuple-results-of-two-traits: F32 3.5
+tuple-results-of-two-traits: 777 6
+tuple-results-of-two-traits: 777 9 10
+tuple-results-of-two-traits: 777 6
+tuple-results-of-two-traits: error
+tuple-results-of-two-traits: U8 12
+tuple-results-of-two-traits: F64 4.5
+types-differing-in-ephemerality-behind-a-trait: blank
+types-differing-in-ephemerality-behind-a-trait: 9
+types-differing-in-ephemerality-behind-a-trait: class
+types-differing-in-ephemerality-behind-a-trait: trait
+types-differing-in-ephemerality-behind-a-trait: parameter
+types-differing-in-ephemerality-behind-a-trait: provided
+types-differing-in-ephemerality-behind-a-trait: union
+types-differing-in-ephemerality-behind-a-trait: right
+types-differing-in-ephemerality-behind-a-trait: 1
+types-differing-in-ephemerality-behind-a-trait: 2
+types-differing-in-ephemerality-behind-a-trait: 7
+types-differing-in-ephemerality-in-a-boxed-tuple: 9
+types-differing-in-ephemerality-in-a-boxed-tuple: 8
+types-differing-in-ephemerality-in-a-boxed-tuple: 1
+types-differing-in-ephemerality-in-a-boxed-tuple: 2
+types-differing-in-ephemerality-in-a-boxed-tuple: s
+union-of-one-machine-word-in-match: 1
+union-of-one-machine-word-through-a-viewpoint: 1
+union-of-tuples-stored-in-place: two 105,6
+union-of-tuples-stored-in-place: two 103,4
+union-of-tuples-stored-in-place: 5,6
+union-of-tuples-stored-in-place: 3,4
+union-of-tuples-stored-in-place: two 101,1 1 1
+union-of-tuples-stored-in-place: 2
+union-of-tuples-stored-in-place: 2,3
+union-of-tuples-stored-in-place: one 4,5 two 104,5
+union-of-tuples-stored-in-place: I2 101,2 I1 1,2 I2 101,2
+union-of-tuples-stored-in-place: 2 error
+union-of-tuples-stored-in-place: 1,2,3
+union-of-tuples-stored-in-place: 4,5,6
+union-of-tuples-stored-in-place: 1,2,3
+union-of-tuples-stored-in-place: 4,5,6
+union-of-tuples-stored-in-place: U8 1,2
+union-of-tuples-stored-in-place: s,3
+union-of-tuples-stored-in-place: U8 4,5
+union-of-tuples-stored-in-place: else
+union-of-tuples-stored-in-place: 1,2
+union-of-tuples-stored-in-place: 3,None
+union-of-tuples-stored-in-place: None,4
+union-of-tuples-stored-in-place: None,None
+union-of-tuples-stored-in-place: 5,6
+union-of-tuples-stored-in-place: One 2 Two 4
+union-of-tuples-stored-in-place: None one 2 two 4
+union-of-tuples-stored-in-place: 10 11
+union-of-tuples-stored-in-place: 4
+union-of-tuples-stored-in-place: one 8,9
+union-of-tuples-stored-in-place: true true false true
+union-of-tuples-stored-in-place-nested: 2,3,4
+union-of-tuples-stored-in-place-nested: 1,5,6
+union-of-tuples-stored-in-place-nested: I2 3,3,4
+union-of-tuples-stored-in-place-nested: I1 5,6
+union-of-tuples-stored-in-place-nested: 7,8,9
+union-of-tuples-stored-in-place-nested: I2 10
+union-of-tuples-stored-in-place-nested: None 11
+union-of-tuples-stored-in-place-nested: U8 12,13
+union-of-tuples-stored-in-place-viewpoint: 77
+union-of-tuples-stored-in-place-viewpoint: 5
+union-of-tuples-stored-in-place-viewpoint: 12
+union-of-tuples-stored-in-place-viewpoint: 6
+union-of-tuples-stored-in-place-viewpoint: 11
+union-of-tuples-stored-in-place-viewpoint: 5
+union-of-tuples-types-kept-apart-in-a-match: Members .
+union-of-tuples-types-kept-apart-in-a-match: Elements Narrow .
+union-of-tuples-types-kept-apart-in-a-match: Wide Any .
+union-of-tuples-types-kept-apart-in-a-match: Elements Narrow .
+union-of-tuples-types-kept-apart-in-a-match: Wide Any .
+union-of-tuples-types-kept-apart-in-a-match: One .
+union-of-tuples-types-kept-apart-in-a-match: Size .

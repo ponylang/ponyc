@@ -1,8 +1,0 @@
-Source default
-Bounded default
-none, array in Bounded of 1
-val
-B any
-Narrowed val Narrowed any
-U8 other
-Narrowed U8 Narrowed other
