@@ -1927,7 +1927,21 @@ TEST_F(CodegenFFITest, ConflictingFFIInDefaultMethodOtherDeclaration)
     NULL
   };
   DO(test_expected_errors(src, "ir", errs));
-  DO(check_error_source(0, 7, "@llabs(-7)"));
+
+  // The error is at the call that the compiler generates second, and its frame
+  // shows the declaration for the first one. The order comes from a hash table,
+  // so either call can be the second.
+  if(errors_get_first(opt.check.errors)->line == 7)
+  {
+    DO(check_error_source(0, 7, "@llabs(-7)"));
+    DO(check_frame_at_line(0, 1, "first declaration is here", "@llabs[I64]"));
+  }
+  else
+  {
+    DO(check_error_source(0, 3, "@llabs(-5)"));
+    DO(check_frame_at_line(0, 2, "first declaration is here", "@llabs[U8]"));
+  }
+
   DO(check_no_frame_contains(0, "inherited by"));
 }
 
@@ -1958,6 +1972,20 @@ TEST_F(CodegenFFITest, ConflictingFFIInObjectLiteralOtherDeclaration)
     NULL
   };
   DO(test_expected_errors(src, "ir", errs));
-  DO(check_error_source(0, 8, "@llabs(-5)"));
+
+  // The error is at the call that the compiler generates second, and its frame
+  // shows the declaration for the first one. The order comes from a hash table,
+  // so either call can be the second.
+  if(errors_get_first(opt.check.errors)->line == 7)
+  {
+    DO(check_error_source(0, 7, "@llabs(-7)"));
+    DO(check_frame_at_line(0, 1, "first declaration is here", "@llabs[I64]"));
+  }
+  else
+  {
+    DO(check_error_source(0, 8, "@llabs(-5)"));
+    DO(check_frame_at_line(0, 2, "first declaration is here", "@llabs[U8]"));
+  }
+
   DO(check_no_frame_contains(0, "inherited by"));
 }
