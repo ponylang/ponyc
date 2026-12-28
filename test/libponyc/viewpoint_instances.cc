@@ -480,6 +480,14 @@ TEST_F(ViewpointInstancesTest, FailsForOneCapability)
     {"fun f[A: C #any*, B: (A | D val)](x: ref->(B val | D val)) =>\n"
       "    iftype A <: C iso^ then let y: (A! | D val) = x end", assign},
 
+    // The written capability is in a constraint.
+    {"fun f[A: C #any*, B: (A | None), Z: (B val | None)](x: ref->Z) =>\n"
+      "    iftype A <: C iso^ then let y: (A! | None) = x end", assign},
+    {"fun f[A: C #any*, B: (A | None), Z: ((B iso & C #any*) | None)]\n"
+      "    (x: val->Z)\n"
+      "  =>\n"
+      "    iftype A <: C iso^ then let y: (A! | None) = x end", assign},
+
     // If A is an iso^, box->A is a tag and val->A! is a val.
     {"fun f[A: C #send*, B: (A | C val)](x: box->B) => let y: val->A! = x",
       assign},
