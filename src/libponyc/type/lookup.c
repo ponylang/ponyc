@@ -4463,6 +4463,8 @@ static omitted_result_t omitted_default_of_union(omitted_query_t* q,
   ast_t* type)
 {
   omitted_result_t all = {OMITTED_NONE, NULL};
+  omitted_result_t none = {OMITTED_NONE, NULL};
+  bool has_none = false;
   q->arrow = NULL;
 
   for(ast_t* child = ast_child(type); child != NULL; child = ast_sibling(child))
@@ -4475,12 +4477,14 @@ static omitted_result_t omitted_default_of_union(omitted_query_t* q,
     omitted_result_t member = omitted_default_of(q, child);
     q->receiver = receiver;
 
-    // A member that needs the argument rules out a call without it, whatever
-    // the others have. In an intersection, this hides that another member of
-    // the union has another kind of default argument than the rest of the
-    // intersection. No object can be both of those.
     if(member.kind == OMITTED_NONE)
-      return member;
+    {
+      if(!has_none)
+        none = member;
+
+      has_none = true;
+      continue;
+    }
 
     // A method without the parameter goes with ones that evaluate their default
     // argument.
@@ -4492,7 +4496,12 @@ static omitted_result_t omitted_default_of_union(omitted_query_t* q,
       all.kind = OMITTED_MIXED_UNION;
   }
 
-  return all;
+  // A member that needs the argument rules out a call without it. In an
+  // intersection, this hides that another member of the union has another kind
+  // of default argument than the rest of the intersection. No object can be
+  // both of those. A partial application doesn't need the argument, but it
+  // can't be on a union with a member that is OMITTED_MIXED itself.
+  return (has_none && (all.kind != OMITTED_MIXED)) ? none : all;
 }
 
 static omitted_result_t omitted_default_of_isect(omitted_query_t* q,

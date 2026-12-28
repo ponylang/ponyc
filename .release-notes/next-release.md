@@ -466,7 +466,7 @@ primitive P
     f("foo")
 ```
 
-On an intersection, a default argument in one member is enough. But if one member has `= __loc` and another member has a different default argument, the partial application is now an error, unless it binds that argument:
+On an intersection, a default argument in one member is enough. But if one member has `= __loc` and another member has a different default argument, the partial application is now an error, unless it binds that argument. The same goes for a union with such an intersection in it:
 
 ```pony
 primitive Where
