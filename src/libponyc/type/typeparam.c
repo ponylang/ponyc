@@ -1904,12 +1904,23 @@ static bool apply_eph_to_arrow_bound(ast_t** arrowp, eph_map_t m,
   return true;
 }
 
+// Whether a value of `type`, a member of a union or an element of a tuple in a
+// constraint, can have one of the capabilities in `tcap`. A value can't have an
+// intersection as its type if the members have no capability in common.
+static bool can_have_cap(ast_t* type, token_id tcap, eph_map_t chain_map,
+  visited_node_t* visited, constraint_mask_memo_t* memo)
+{
+  cap_eph_mask_t mask = cap_eph_mask_apply_chain(
+    cap_constraint_mask_walk(type, memo, visited, NULL), chain_map);
+  return cap_mask_narrow_by_cap(mask, tcap) != 0;
+}
+
 // Whether apply_cap changes nothing in `type`, apart from replacing aliases by
 // their types, when no type parameter on the way changes the ephemerality. It's
 // also false for a type parameter or a viewpoint, even if apply_cap changes
 // nothing there. It has to agree with apply_cap and apply_cap_to_single.
 static bool apply_cap_keeps(ast_t* type, token_id tcap, token_id outer_eph,
-  bool is_lower, constraint_mask_memo_t* memo)
+  bool is_lower, visited_node_t* visited, constraint_mask_memo_t* memo)
 {
   switch(ast_id(type))
   {
@@ -1918,7 +1929,12 @@ static bool apply_cap_keeps(ast_t* type, token_id tcap, token_id outer_eph,
       for(ast_t* child = ast_child(type); child != NULL;
         child = ast_sibling(child))
       {
-        if(!apply_cap_keeps(child, tcap, outer_eph, is_lower, memo))
+        // apply_cap takes such a member out of a union.
+        if((ast_id(type) == TK_UNIONTYPE) && !is_lower &&
+          !can_have_cap(child, tcap, eph_map_identity(), visited, memo))
+          return false;
+
+        if(!apply_cap_keeps(child, tcap, outer_eph, is_lower, visited, memo))
           return false;
       }
 
@@ -1942,7 +1958,8 @@ static bool apply_cap_keeps(ast_t* type, token_id tcap, token_id outer_eph,
       for(ast_t* child = ast_child(type); child != NULL;
         child = ast_sibling(child))
       {
-        if(!apply_cap_keeps(child, TK_CAP_ANY, outer_eph, false, memo))
+        if(!can_have_cap(child, tcap, eph_map_identity(), visited, memo) ||
+          !apply_cap_keeps(child, TK_CAP_ANY, outer_eph, false, visited, memo))
           return false;
       }
 
@@ -1959,7 +1976,7 @@ static bool apply_cap_keeps(ast_t* type, token_id tcap, token_id outer_eph,
 
       ast_t* unfolded = typealias_unfold_nested(type);
       bool keeps = (unfolded != NULL) &&
-        apply_cap_keeps(unfolded, tcap, outer_eph, is_lower, memo);
+        apply_cap_keeps(unfolded, tcap, outer_eph, is_lower, visited, memo);
       ast_free_unattached(unfolded);
       alias_memo_add(kept, type, (const void*)(uintptr_t)keeps);
       return keeps;
@@ -2007,8 +2024,9 @@ static bool apply_cap(ast_t** typep, token_id tcap, eph_map_t chain_map,
           } else {
             ast_free_unattached(orig);
           }
-        } else if(!apply_cap(&child, tcap, chain_map, outer_eph, false,
-          visited, memo, opt)) {
+        } else if(!can_have_cap(child, tcap, chain_map, visited, memo) ||
+          !apply_cap(&child, tcap, chain_map, outer_eph, false, visited, memo,
+            opt)) {
           ast_remove(child);
         }
 
@@ -2036,7 +2054,7 @@ static bool apply_cap(ast_t** typep, token_id tcap, eph_map_t chain_map,
       // exponentially larger than they are, so keep the alias if it can stay.
       if(memo->nested && eph_map_is_identity(chain_map) &&
         ((tcap == memo->nested_cap) || (tcap == TK_CAP_ANY)) &&
-        apply_cap_keeps(type, tcap, outer_eph, is_lower, memo))
+        apply_cap_keeps(type, tcap, outer_eph, is_lower, visited, memo))
         return true;
 
       ast_t* unfolded = typealias_unfold(type);
@@ -2065,8 +2083,9 @@ static bool apply_cap(ast_t** typep, token_id tcap, eph_map_t chain_map,
       for(ast_t* child = ast_child(type); child != NULL;
         child = ast_sibling(child))
       {
-        if(!apply_cap(&child, TK_CAP_ANY, chain_map, outer_eph, false, visited,
-          memo, opt))
+        if(!can_have_cap(child, tcap, chain_map, visited, memo) ||
+          !apply_cap(&child, TK_CAP_ANY, chain_map, outer_eph, false, visited,
+            memo, opt))
           return false;
       }
 

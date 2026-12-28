@@ -4488,9 +4488,11 @@ static bool method_shape_ok(ast_t* sub, ast_t* super)
     return false;
 
   // A NO here holds only while subtype.c's is_reified_fun_sub_fun has the
-  // same rule for partiality.
+  // same rule for partiality. If nothing can call `super`, that rule doesn't
+  // count.
   return (ast_id(ast_childidx(sub, 6)) != TK_QUESTION) ||
-    (ast_id(ast_childidx(super, 6)) == TK_QUESTION);
+    (ast_id(ast_childidx(super, 6)) == TK_QUESTION) ||
+    !method_always_fits(super);
 }
 
 // One method of the sub type, reified with its type's type arguments, against
@@ -4563,6 +4565,12 @@ static overlap_t method_check(query_t* q, ast_t* r_sub, ast_t* r_super)
 
   overlap_t r = all_pairs(q, &p);
   q->opaque_len = opaque_mark;
+
+  // If nothing can call `super`, its types make no difference (see
+  // check_simplified_methodgroup_sub in type/subtype.c).
+  if((r == OVERLAP_NO) && !method_always_fits(r_super))
+    return OVERLAP_MAYBE;
+
   return r;
 }
 

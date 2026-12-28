@@ -3191,10 +3191,25 @@ static const char* const undecided_subtypes[][2] =
     "  fun f[M: Dog val, N: Any val](): (U8 | String) => \"s\"\n",
     "T[Dog val]"
   },
-  // No type is a K and a Tr[X], so nobody can call f.
+  // Whether nothing can call f depends on whether a Text is a Compared. That
+  // depends on itself.
   {
-    "class val K\n"
+    "interface Compared\n"
+    "  fun max[A: (Text ref & Compared ref)](): None\n"
+    "interface Named\n"
+    "  fun name(): U8\n"
+    "class Text\n"
+    "  fun max[A: Named ref](): None => None\n"
+    "interface val T\n"
+    "  fun f[A: (Text ref & Compared ref)](): None\n"
+    "primitive C\n"
+    "  fun f[A: (Text ref & Compared ref)](): U8 => 0\n",
+    "T"
+  },
+  // No type is a K and a Tr[X] if X is a K.
+  {
     "trait val Tr[X]\n"
+    "class val K is Tr[U8]\n"
     "interface val T\n"
     "  fun f[X: (K & Tr[X] val), M: Any val](): (U8 | String)\n"
     "  fun f[X: (K & Tr[X] val), M: Any val](): U8 iftype M <: U8\n"
@@ -3233,20 +3248,6 @@ static const char* const undecided_subtypes[][2] =
     "primitive C\n"
     "  fun f[A, M: Any val](): (U8 | String) => 0\n",
     "T"
-  },
-  // No type argument fits the constraint of A in T[I1 val].
-  {
-    "interface I1\n"
-    "  fun box a(): U8\n"
-    "interface I2\n"
-    "  fun box b(): U8\n"
-    "interface val T[X: Any #any]\n"
-    "  fun f[A: (X & I2 box), M: Any val](): (U8 | String)\n"
-    "  fun f[A: (X & I2 box), M: Any val](): U8 iftype M <: U8\n"
-    "trait val B[X: Any #any]\n"
-    "  fun f[A: (X & I2 box), M: Any val](): (U8 | String) => 0\n"
-    "primitive C is B[I1 val]\n",
-    "T[I1 val]"
   },
   // Only a struct fits the constraint of A.
   {
@@ -3527,15 +3528,36 @@ TEST_F(ReachTest, SearchGoesIntoAliasesWithoutAnEnd)
   DO(test_compile(subtype_question(doubling, "K", "E").c_str(), "reach"));
 }
 
+// The methods don't fit only where nothing can call them. So each C is a T.
+TEST_F(ReachTest, SubtypeWithAMethodThatNothingCanCall)
+{
+  for(const char* program : {
+    // No type is a K and a Tr[X].
+    "class val K\n"
+    "trait val Tr[X]\n"
+    "interface val T\n"
+    "  fun f[X: (K & Tr[X] val), M: Any val](): (U8 | String)\n"
+    "  fun f[X: (K & Tr[X] val), M: Any val](): U8 iftype M <: U8\n"
+    "primitive C\n"
+    "  fun f[X: (K & Tr[X] val), M: Any val](): (U8 | String) => 0\n"})
+  {
+    SCOPED_TRACE(program);
+    TearDown();
+    SetUp();
+    TEST_COMPILE(subtype_question(program, "C", "T").c_str(), "reach");
+  }
+}
+
 TEST_F(ReachTest, SearchInAProvidesCheckHasALimit)
 {
-  // Each P has six capabilities, and no type fits X.
+  // Each P has six capabilities, and no type fits X if N is a U8.
   std::string tps;
 
   for(int n = 0; n < 9; n++)
     tps += "P" + std::to_string(n) + ": Any #any, ";
 
-  std::string m = "  fun f[N: Any val, " + tps + "X: (K1 & Str val)](): ";
+  std::string m = "  fun f[N: Any val, " + tps + "X: (Array[N] val & "
+    "Array[K1] val)](): ";
   std::string src =
     "interface val Str\n"
     "  fun str(): U8\n"

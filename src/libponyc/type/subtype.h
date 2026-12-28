@@ -618,6 +618,14 @@ const char* union_member_desc(union_member_t kind);
 const char* typeexpr_desc(ast_t* type);
 
 /**
+ * Whether some type arguments fit the type parameters of `method`, whatever the
+ * type arguments of its type are. False if that depends on more than this looks
+ * at: a constraint that isn't a single type. If nothing fits, nothing can call
+ * the method, and each method with its shape can take its place.
+ */
+bool method_always_fits(ast_t* method);
+
+/**
  * Whether `type` is a top type (an empty interface, or a union/intersection of
  * top types). `opt` may be NULL when `ignore_cap` is true.
  */

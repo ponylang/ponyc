@@ -22,6 +22,11 @@
 // constraints of f and g are only related if X and Y are the same type. In
 // KeepsLimited, C limits what B can be, also if C is a tuple. Expects "named 1
 // 2 3 3 4 5 6 7 8 9 10 11 12".
+//
+// For a value of the type parameter A, a part of the constraint that no value
+// can have doesn't count, and neither does a tuple with such an element.
+// Nothing can call put of TakesUncallable. Expects "keeps also", "keeps also"
+// and "keeps also".
 interface val Make
   new val create()
 
@@ -111,7 +116,7 @@ class KeepsAny[C: Named #read]
 
 interface TakesOnlyVal[C: Any #any]
   fun f[A: (C & Any val)](): U8
-  fun g[A: (C tag & C box)](): U8
+  fun g[A: (C & Any tag)](): U8
   fun number(): U8
 
 class KeepsOnlyVal[C: Any #any]
@@ -125,7 +130,7 @@ class AlsoOnlyVal[C: Any #any]
   let _name: String = "also"
   new create() => None
   fun f[A: (C & Any val)](): U8 => 0
-  fun g[A: (C tag & C box)](): U8 => 0
+  fun g[A: (C & Any tag)](): U8 => 0
   fun number(): U8 => _name.size().u8() - 1
 
 interface HasI
@@ -280,6 +285,65 @@ primitive CheckBoth
       "other"
     end
 
+class val Lone
+  new val create() => None
+
+interface TakesPart[C: Any #any]
+  fun put[A: ((C iso & Named val) | C)](x: A): String
+
+class KeepsPart[C: Any #any]
+  new create() => None
+  fun put[A: C](x: C): String => "keeps"
+
+class AlsoPart[C: Any #any]
+  new create() => None
+  fun put[A: ((C iso & Named val) | C)](x: A): String => "also"
+
+interface TakesNoTuple[C: Any #any]
+  fun put[A: (Any val & (Named #any | C ref))](x: A): String
+
+class KeepsNoTuple[C: Any #any]
+  new create() => None
+  fun put[A: Named val](x: Named val): String => "keeps"
+
+class AlsoNoTuple[C: Any #any]
+  new create() => None
+  fun put[A: (Any val & (Named #any | C ref))](x: A): String => "also"
+
+interface TakesUncallable[C: Any #any]
+  fun put[A: (C & Any #share)](x: A): String
+  fun name(): String
+
+class KeepsUncallable[C: Any #any]
+  new create() => None
+  fun put[A: (C & Any #share)](x: Any tag): String => "put"
+  fun name(): String => "keeps"
+
+class AlsoUncallable[C: Any #any]
+  new create() => None
+  fun put[A: (C & Any #share)](x: A): String => "put"
+  fun name(): String => "also"
+
+primitive CheckValues
+  fun part[C: Any #any](x: KeepsPart[C]): TakesPart[C] => x
+  fun no_tuple[C: Any #any](x: KeepsNoTuple[C]): TakesNoTuple[C] => x
+  fun uncallable[C: Any #any](x: KeepsUncallable[C]): TakesUncallable[C] => x
+
+  fun parts(): String =>
+    let also: TakesPart[Lone val] = AlsoPart[Lone val]
+    part[Lone val](KeepsPart[Lone val]).put[Lone val](Lone) + " " +
+      also.put[Lone val](Lone)
+
+  fun tuples(): String =>
+    let also: TakesNoTuple[(U8, U8)] = AlsoNoTuple[(U8, U8)]
+    no_tuple[(U8, U8)](KeepsNoTuple[(U8, U8)]).put[Someone val](Someone) +
+      " " + also.put[Someone val](Someone)
+
+  fun names(): String =>
+    let also: TakesUncallable[Named ref] = AlsoUncallable[Named ref]
+    uncallable[Named ref](KeepsUncallable[Named ref]).name() + " " +
+      also.name()
+
 actor Main
   new create(env: Env) =>
     env.out.print(Check.by_match(NeedsConcrete))
@@ -297,3 +361,6 @@ actor Main
           CheckBox(CheckBox.same(Box1[Both]))
           CheckBox(Box1[BothVal]) ].values()))
     env.out.print(CheckInstances())
+    env.out.print(CheckValues.parts())
+    env.out.print(CheckValues.tuples())
+    env.out.print(CheckValues.names())

@@ -9940,9 +9940,6 @@ TEST_F(TypeParamsTest, OverrideOfIntersectionConstraintWithCombinedCapability)
     {"((T #share | (Any box & U tag)) & Any #any)", "T #share", true},
 
     // No type argument fits the constraint.
-    {"((Any iso | T #alias) & (U trn & #share))",
-      "((U #read | #read) | U #share | (#share & Any #any))", true},
-
     {"((C1 val | C2 val) & (C3 val | V tag))", "T val", true},
 
     // TU counts for each union, and not only for the first one.
@@ -10349,10 +10346,7 @@ TEST_F(TypeParamsTest, GenericClassWithCombinedCapabilityFitsForEachTypeArg)
   {
     {"(C & Any val)", "C val"},
     {"(C & Any val)", "(U ref | C val)"},
-    {"(C tag & C box)", "U trn"},
-    {"((C val | C tag) & (C box | C ref))", "U trn"},
     {"((C tag | V val) & (C box | V val))", "V val"},
-    {"(T #any & (C tag & C ref))", "U val"},
     {"(C & T val & Any #share)", "T val"},
     {"(C & (C1 val | C2 val))", "(C1 val | C2 val)"}
   };
@@ -10402,6 +10396,243 @@ TEST_F(TypeParamsTest, GenericClassWithCombinedCapabilityFitsForEachTypeArg)
     TearDown();
     SetUp();
     TEST_COMPILE(src.c_str());
+  }
+}
+
+// With some type arguments of the class, nothing can call f. Then its types
+// can't go wrong, and each K[C] is still a Base[C].
+TEST_F(TypeParamsTest, GenericClassWithAMethodThatNothingCanCall)
+{
+  static const struct { const char* c; const char* base; const char* k; }
+    methods[] =
+  {
+    // Another type parameter names the one that nothing fits.
+    {"Any #any", "[Z: (C & Any #share), A: Z](): None",
+      "[Z: (C & Any #share), A: Any #share](): None"},
+    {"Any #any", "[Z: (C & T #any & Any #share), A: Z](): None",
+      "[Z: T #share, A: T #share](): None"},
+    // The parameter and the result.
+    {"Any #any", "[A: (C & Any #share)](x: A): None",
+      "[A: (C & Any #share)](x: Any tag): None"},
+    {"Any #any", "[A: (C & T #any & Any #share)](x: A): None",
+      "[A: T #share](x: Any tag): None"},
+    // A tuple in the constraint of another type parameter.
+    {"Any #any", "[Z: C, A: (Z & Any #share)](x: A): None",
+      "[Z: C, A: (Z & Any #share)](x: C): None"},
+    {"Any #any", "[Y: C, Z: Y, A: (Z & Any #send)](x: A): None",
+      "[Y: C, Z: Y, A: (Z & Any #send)](x: C): None"},
+    // Part of a constraint that no value can have, behind an alias.
+    {"Any #any", "[A: ((Any #send & OrBoth[C]) | C)](x: A): None",
+      "[A: ((Any #send & OrBoth[C]) | C)](x: C): None"},
+    {"Any #any", "[A: (C1 val & C2 val)](x: U8): U8",
+      "[A: Any #any](x: String): None"},
+    // C has no constraint that rules out an iso^.
+    {"Any #any*", "[A: (C & Any #any)](): None", "[A](): None"}
+  };
+
+  const char* typeargs[] = {"T ref", "T val", "T tag", "C1 iso", "None",
+    "(T ref, U8)", "(T val, U8)", "(T ref | T val)"};
+
+  for(const auto& m : methods)
+  {
+    std::string src =
+      "trait T\n"
+      "class C1\n"
+      "class C2\n"
+      "type OrBoth[X: Any #any] is ((T ref & C1 val) | X)\n"
+      "interface Base[C: " + std::string(m.c) + "]\n"
+      "  fun f" + m.base + "\n"
+      "class K[C: " + m.c + "]\n"
+      "  fun f" + m.k + " => None\n"
+      "primitive P\n"
+      "  fun g[C: " + m.c + "](k: K[C]): Base[C] => k\n";
+    size_t i = 0;
+
+    for(const char* arg : typeargs)
+    {
+      src += "  fun g" + std::to_string(i++) + "(k: K[" + arg + "]): Base[" +
+        arg + "] => k\n";
+    }
+
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_COMPILE(src.c_str());
+  }
+}
+
+// Nothing can call f of Base. `?` and specializations make no difference then
+// either. What doesn't depend on types does.
+TEST_F(TypeParamsTest, OnlyTheShapeOfAnUncallableMethodCounts)
+{
+  static const struct { const char* base; const char* k; bool ok; } methods[] =
+  {
+    {"fun f[A: (C1 val & C2 val)](): None",
+      "fun f[A: (C1 val & C2 val)](): None ? => error", true},
+    {"fun f[A: (C1 val & C2 val)](x: A): None iftype A <: C1 val\n"
+      "  fun f[A: (C1 val & C2 val)](x: A): None",
+      "fun f[A: (C1 val & C2 val)](x: U8): U8 => 0", true},
+
+    // The compiler can't decide the guard.
+    {"fun f[A: (C1 val & C2 val)](): None iftype C <: Compared ref\n"
+      "  fun f[A: (C1 val & C2 val)](): None",
+      "fun f[A: U8](): None => None", true},
+
+    {"fun f[A: (C1 val & C2 val)](): None",
+      "fun ref f[A: (C1 val & C2 val)](): None => None", false},
+    {"fun f[A: (C1 val & C2 val)](): None",
+      "fun f[A: (C1 val & C2 val)](x: U8): None => None", false},
+    {"fun f[A: (C1 val & C2 val)](): None",
+      "fun f[A: (C1 val & C2 val), B](): None => None", false},
+    {"fun f[A: (C1 val & C2 val)](x: U8 = 0): None",
+      "fun f[A: (C1 val & C2 val)](x: U8): None => None", false}
+  };
+
+  for(const auto& m : methods)
+  {
+    std::string src =
+      "class val C1\n"
+      "class val C2\n"
+      "interface Compared\n"
+      "  fun max[A: (Text ref & Compared ref)](): None\n"
+      "interface Named\n"
+      "  fun name(): U8\n"
+      "class Text\n"
+      "  fun max[A: Named ref](): None => None\n"
+      "interface Base[C: Any #any]\n"
+      "  " + std::string(m.base) + "\n"
+      "class K\n"
+      "  " + m.k + "\n"
+      "primitive P\n"
+      "  fun g(k: K): Base[Text ref] => k\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+
+    if(m.ok)
+      TEST_COMPILE(src.c_str());
+    else
+      TEST_ERRORS_1(src.c_str(), "function body isn't the result type");
+  }
+}
+
+// For the value of a type parameter, a part of the constraint that no value can
+// have doesn't count. The type argument puts that part there.
+TEST_F(TypeParamsTest, ValueCantHaveEachPartOfItsConstraint)
+{
+  // `view` is the viewpoint of the parameter in both methods.
+  static const struct { const char* constraint; const char* param;
+    const char* arg; const char* view; } methods[] =
+  {
+    // One element of the tuple can be a val, and the other can't.
+    {"(Any val & (T #any | C))", "T val", "(T ref, U8)", ""},
+    {"(Any val & OrT[C])", "T val", "(T ref, U8)", ""},
+    {"((Any #send & OrBoth[C]) | C)", "C", "(T val | C1 ref)", ""},
+    {"((Any #send & OrBoth[C]) | C)", "C", "(T ref, U8)", ""},
+    {"((T ref & U val) | C)", "C", "C1 ref", "box->"},
+    {"((T ref & U val) | C)", "C", "C1 val", "this->"},
+    {"((T ref & U val) | C)", "C", "U8", "ref->"},
+    {"OrBoth[C]", "C", "C1 iso", "box->"},
+    {"(Any val & (T ref | C))", "C", "U8", "this->"}
+  };
+
+  for(const auto& m : methods)
+  {
+    std::string src =
+      "trait T\n"
+      "trait U\n"
+      "class C1\n"
+      "type OrT[X: Any #any] is (T val | X)\n"
+      "type OrBoth[X: Any #any] is ((T ref & U val) | X)\n"
+      "interface Base[C: Any #any]\n"
+      "  fun f[A: " + std::string(m.constraint) + "](x: " + m.view + "A): U8\n"
+      "class K[C: Any #any]\n"
+      "  fun f[A: " + m.constraint + "](x: " + m.view + m.param +
+        "): U8 => 0\n"
+      "primitive P\n"
+      "  fun g(k: K[" + m.arg + "]): Base[" + m.arg + "] => k\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_COMPILE(src.c_str());
+  }
+}
+
+// A pattern can match an interface if nothing can call the method that doesn't
+// fit. The compiler doesn't know that for D.
+TEST_F(TypeParamsTest, MatchOnInterfaceWithAMethodThatMayBeUncallable)
+{
+  for(const char* method : {"(): None ? => error", "(): U8 => 0"})
+  {
+    std::string src =
+      "trait T\n"
+      "interface Base[C: Any #any]\n"
+      "  fun f[A: (C & T val)](): None\n"
+      "class K[C: Any #any]\n"
+      "  fun f[A: (C & T val)]" + std::string(method) + "\n"
+      "primitive P\n"
+      "  fun g[C: Any #any, D: Any #any](x: K[C]): U8 =>\n"
+      "    match x\n"
+      "    | let b: Base[D] => 1\n"
+      "    else 2 end\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_COMPILE(src.c_str());
+  }
+}
+
+TEST_F(TypeParamsTest, UncallableMethodWithNoallocInATrait)
+{
+  const char* src =
+    "class val C1\n"
+    "class val C2\n"
+    "trait Base\n"
+    "  fun \\noalloc\\ f[A: (C1 val & C2 val)](): None\n"
+    "class K is Base\n"
+    "  fun f[A: (C1 val & C2 val)](): None => None\n";
+  TEST_COMPILE(src);
+
+  TearDown();
+  SetUp();
+  src =
+    "trait T\n"
+    "trait Base\n"
+    "  fun \\noalloc\\ f[A: T ref](): None\n"
+    "class K is Base\n"
+    "  fun f[A: T ref](): None => None\n";
+  TEST_ERRORS_1(src, "type does not implement its provides list");
+}
+
+// Something can call f. So its types still count.
+TEST_F(TypeParamsTest, MethodThatSomethingCanCallHasToFit)
+{
+  static const struct { const char* base; const char* k; } methods[] =
+  {
+    {"[A: (T #any & Any #share)](x: A): None",
+      "[A: T #share](x: U tag): None"},
+    {"[A: (T #any & Any #share)](): U8", "[A: T #share](): String"},
+    {"[A: (T #any & Any #share)](): None", "[A: T #share](): None ?"},
+    {"[A: T val](x: A): None", "[A: T val](x: U val): None"}
+  };
+
+  for(const auto& m : methods)
+  {
+    std::string src =
+      "trait T\n"
+      "trait U\n"
+      "interface Base\n"
+      "  fun f" + std::string(m.base) + "\n"
+      "class K\n"
+      "  fun f" + m.k + " => " +
+        (strchr(m.k, '?') ? "error" : strstr(m.k, "String") ? "\"\"" : "None") +
+      "\n"
+      "primitive P\n"
+      "  fun g(k: K): Base => k\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_ERRORS_1(src.c_str(), "function body isn't the result type");
   }
 }
 
@@ -10744,8 +10975,7 @@ TEST_F(TypeParamsTest, CombinedCapabilityOfManyChoicesBoundedTime)
 
 // Each combination of capabilities for two members and an override. The
 // override is valid exactly if it allows each capability that both members
-// allow. If they have none in common, no type argument fits, and each override
-// is valid.
+// allow.
 TEST_F(TypeParamsTest, OverrideOfIntersectionConstraintWithEachCapability)
 {
   static const struct
@@ -10784,6 +11014,10 @@ TEST_F(TypeParamsTest, OverrideOfIntersectionConstraintWithEachCapability)
         if(b.allows.count(cap) != 0)
           both.insert(cap);
       }
+
+      // A constraint can't be written like that.
+      if(both.empty())
+        continue;
 
       for(const auto& c : caps)
       {

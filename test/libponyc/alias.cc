@@ -5343,9 +5343,9 @@ TEST_F(AliasTest, BoundKeepsOnlyAliasesThatTheCapabilityDoesntChange)
       "type Y0 is ((C val, D val) | D val)\n"
       "type Y1 is (Y0 | E val)\n"
       "interface I[T1]\n"
-      "  fun g[B: (T1 & C val)](): B\n"
+      "  fun g[B: (T1 & Any val)](): B\n"
       "class K[T1]\n"
-      "  fun g[B: (T1 & C val)](): C val => recover val C end\n"
+      "  fun g[B: (T1 & Any val)](): D val => recover val D end\n"
       "primitive P\n"
       "  fun h(i: I[Y1]) => None\n"
       "  fun f(k: K[Y1] ref) => h(k)\n",

@@ -46,7 +46,7 @@ primitive Show
 
 `ponyc` reports an error for only some of the programs that this changes. It's an error if the earlier cases of a `match` cover every type that the value can have, and there is still a case or an `else` after them. It's also an error if an earlier specialization matches all the types that a later one matches, and if you use `as` for a type that the value always has. Remove the code that can't run, or the `as`. Other cases, and the branches of an `iftype`, change without an error.
 
-If no type argument fits a constraint, such as `(T val & Any ref)`, nothing can call the method. An override of it can now have almost any constraint. The exception is one that names a single class or primitive, such as `U8`.
+If no type argument fits a constraint, such as `(Foo ref & Bar ref)` with two classes, nothing can call the method. An override of it can now have any constraint, parameter types and result type, and it can be partial.
 
 Sometimes that depends on itself. In this program, a `Text` only is a `Compared` if no type argument fits `(Text ref & Compared ref)`, and that depends on whether a `Text` is a `Compared`:
 
