@@ -1,0 +1,22 @@
+custom-type-implements-seq: alpha
+custom-type-implements-seq: beta
+default-method-literal-names-from-another-package: lib's Helper, lib's _Secret, other's Thing, lib's Box
+default-method-literal-names-from-another-package: lib's Helper, lib's _Secret, other's Thing, lib's Box
+default-method-literal-names-from-another-package: lib's Helper, lib's _Secret
+default-method-literal-names-from-another-package: lib's Helper, lib's _Secret
+default-method-literal-names-from-another-package: lib's _Pair 2
+generic-call-keeps-union-of-one-type-as-argument: H
+generic-call-keeps-union-of-one-type-as-argument: V
+generic-call-keeps-union-of-one-type-as-argument: V
+generic-call-keeps-union-of-one-type-as-argument: V
+generic-call-keeps-union-of-one-type-as-argument: H
+generic-call-keeps-union-of-one-type-as-argument: Cons
+iftype-capture-of-a-generic-value-in-a-branch: 11
+iftype-capture-of-a-generic-value-in-a-branch: no
+iftype-specialization-trait-singleton: 0
+regression-2820: ok
+trait-default-body-aliased-use: world!
+trait-default-body-aliased-use-chained: world!
+trait-default-body-of-abstract-method: world!
+trait-default-body-unaliased-use: world!
+iftype-specialization-collection-clone-iso: 1
