@@ -13,6 +13,8 @@ bare-lambda-control-flow-value: 30
 bare-lambda-control-flow-value: 20
 bare-lambda-control-flow-value: 11
 bare-lambda-control-flow-value: 21
+bare-lambda-control-flow-value: 15 15 105 5
+bare-lambda-control-flow-value: 10 27 110 10
 bare-lambda-control-flow-value-generic: 72:20
 bare-lambda-control-flow-value-generic: 1s:100
 bare-lambda-control-flow-value-generic: 42

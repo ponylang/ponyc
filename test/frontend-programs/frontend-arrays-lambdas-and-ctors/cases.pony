@@ -122,6 +122,53 @@ primitive AL06P
       @{(x: U32): U32 => x + 20}
     end)(1)
 
+trait val AL06A
+  fun a(): U32
+
+trait val AL06B is AL06A
+  fun b(): U32
+
+class val AL06C is AL06B
+  fun a(): U32 => 5
+  fun b(): U32 => 10
+
+class val AL06D is AL06B
+  new val create() => None
+  fun a(): U32 => 7
+  fun b(): U32 => 20
+
+// Each AL06B is an AL06A, so AL06B and (AL06A & AL06B) are equivalent.
+primitive AL06Equivalent
+  fun param(c: Bool, x: AL06B): U32 =>
+    (if c then
+      @{(y: (AL06A & AL06B)): U32 => y.a() + y.b()}
+    else
+      @{(y: AL06B): U32 => y.b()}
+    end)(x)
+
+  fun result(c: Bool, x: AL06B): U32 =>
+    let r =
+      (if c then
+        @{(y: AL06B): (AL06A & AL06B) => y}
+      else
+        @{(y: AL06B): AL06B => AL06D}
+      end)(x)
+    r.a() + r.b()
+
+  fun element(c: Bool, x: AL06B): U32 =>
+    (if c then
+      @{(y: (U32, (AL06A & AL06B))): U32 => y._1 + y._2.a()}
+    else
+      @{(y: (U32, AL06B)): U32 => y._1 + y._2.b()}
+    end)((100, x))
+
+  fun type_argument(c: Bool, x: AL06B): U32 =>
+    (if c then
+      @{(y: Array[AL06B]): U32 => try y(0)?.a() else 0 end}
+    else
+      @{(y: Array[(AL06A & AL06B)]): U32 => try y(0)?.b() else 0 end}
+    end)([x])
+
 primitive AL06Run
   fun apply(env: Env, out: _SyncOut) =>
     let two = env.args.size() + 1
@@ -147,6 +194,15 @@ primitive AL06Run
     out.push("bare-lambda-control-flow-value", AL06P.looped(2).string())
     out.push("bare-lambda-control-flow-value", AL06P.tried(false).string())
     out.push("bare-lambda-control-flow-value", AL06P.tried(true).string())
+
+    for c in [true; false].values() do
+      let x: AL06B = AL06C
+      out.push("bare-lambda-control-flow-value",
+        AL06Equivalent.param(c, x).string() + " " +
+        AL06Equivalent.result(c, x).string() + " " +
+        AL06Equivalent.element(c, x).string() + " " +
+        AL06Equivalent.type_argument(c, x).string())
+    end
 
 class AL07C[B: Stringable val]
   fun f[A: Any val](c: Bool, a: Array[A] val, b: B): String =>
