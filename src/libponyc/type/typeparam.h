@@ -166,16 +166,23 @@ ast_t* typeparam_parent(ast_t* def);
 // written in types that hold outside it. At the top level of the type (the
 // type itself, a union or intersection member, a tuple element, or an arrow's
 // right side), one of the iftype's narrowings becomes its condition's
-// supertype: an iftype on `A <: Bar` gives `Bar` for `A`. A nominal type in
-// that supertype gets the narrowing's capability (a capability set is made
-// concrete: `#read` gives `box`, other sets give `tag`); a type parameter in
-// it keeps its own start capability and gets the narrowing's recorded
-// capability changes and `!` or `^`, as reification writes it. An iftype on
-// `A^ <: B` limits an `A` that isn't consumed only to a `B!`, so `B` gets a `!`
-// before those changes, except where a `val` views it. A type alias in that
-// supertype is written as what it stands for. If that supertype breaks a
+// supertype: an iftype on `A <: Bar` gives `Bar` for `A`. For a `B: A` it gives
+// `Bar` too: a type parameter whose constraint is a narrowed one, or has one as
+// a member of a union or an intersection, also through an alias, becomes that
+// constraint with the supertype in place of the narrowed one. `B` stays if the
+// condition has a `!` or a `^` on its left and a type parameter as its right
+// side or as a member of that, if the result is a `B` or a union with one, or
+// if the result is too large. A nominal type in the supertype gets the
+// narrowing's capability (a capability set is made concrete: `#read` gives
+// `box`, other sets give `tag`); a type parameter in it keeps its own start
+// capability and gets the narrowing's recorded capability changes and `!` or
+// `^`, as reification writes it. An iftype on `A^ <: B` limits an `A` that
+// isn't consumed only to a `B!`, so `B` gets a `!` before those changes, except
+// where a `val` views it. A type alias in that supertype is written as what it
+// stands for. If that supertype breaks a
 // constraint, or doesn't limit the values, as in an iftype on `A <: #share`,
-// the narrowing becomes typeparam_parent of it. Inside a type argument, a
+// the narrowing becomes typeparam_parent of it. So does each narrowing in a
+// union that would get a struct or a bare type in it. Inside a type argument, a
 // narrowing becomes typeparam_parent of it, because the type argument is part
 // of the runtime type. On the left of an arrow it does too, unless nothing can
 // be read through that type outside the branch. Then an `Any` with the

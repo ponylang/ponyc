@@ -12512,19 +12512,12 @@ TEST_F(IftypeTest, DependentTypeParamInADroppedOrClause)
 }
 
 
-TEST_F(IftypeTest, DependentTypeParamLeavesTheBranchAsItself)
+TEST_F(IftypeTest, DependentTypeParamWithTypeArgLeavesAsItself)
 {
   const char* methods[] =
   {
-    "  fun f[A: Any #any, B: Bag[A] ref](b: B): Bag[A] ref =>\n"
-    "    let v: B = iftype A <: C box then b else b end\n"
-    "    v",
-
-    "  fun f[A: Any #any, B: A](b: B): B^ =>\n"
-    "    iftype A <: C box then consume b else consume b end",
-
-    "  fun f[A: Any #share, B: A](b: B): (B | None) =>\n"
-    "    let v = iftype A <: C val then b else None end\n"
+    "  fun f[A: Any #any, B: Bag[A] ref](b: B): B =>\n"
+    "    let v = iftype A <: C box then b else b end\n"
     "    v",
 
     "  fun f[A: Any #any, B: Bag[A] ref](b: B): Array[B] =>\n"
@@ -12546,6 +12539,691 @@ TEST_F(IftypeTest, DependentTypeParamLeavesTheBranchAsItself)
     TEST_COMPILE(
       with_dependent_types((std::string("primitive P\n") + method).c_str())
       .c_str());
+  }
+}
+
+
+// Types for values of a type parameter `B` whose constraint names `A`, which an
+// `iftype` narrows.
+static const char* const leaving_types =
+  "interface Foo\n"
+  "  fun mark() => None\n"
+  "interface Bar\n"
+  "  fun bar() => None\n"
+  "class C is (Foo & Bar)\n"
+  "  new create() => None\n"
+  "  fun mark() => None\n"
+  "  fun bar() => None\n"
+  "  fun m() => None\n"
+  "class K\n"
+  "  new create() => None\n"
+  "class Bag[T: Any #any]\n"
+  "  new create() => None\n"
+  "struct S1\n"
+  "  new create() => None\n"
+  "type Al[X: Any #any] is (X | K val)\n"
+  "type Opt[X: Any #any] is (X | None)\n"
+  "interface J[X: Any #any]\n"
+  "  fun box i(): iso->X\n"
+  "  fun box b(): box->X\n"
+  "interface H[T: Foo #any]\n"
+  "  fun h(): T^\n"
+  "primitive Tk\n"
+  "  fun s[X: Any #any](x: X) => None\n"
+  "actor Main\n"
+  "  new create(env: Env) => None\n"
+  "primitive P\n";
+
+
+TEST_F(IftypeTest, DependentTypeParamLeavesTheBranchWithConditionType)
+{
+  // `outside` is the type of a value of `type` after it leaves the branch.
+  struct
+  {
+    const char* typeparams;
+    const char* condition;
+    const char* type;
+    const char* outside;
+  } const rows[] =
+  {
+    {"A: Any #any, B: A", "A <: C box", "B", "C box"},
+    {"A: Any #any, B: A!", "A <: C iso", "B", "C tag"},
+    {"A: Any #share, B: A", "A! <: C val", "B", "C val"},
+    {"A: Any #any, B: A", "A! <: C box", "B", "C tag"},
+    {"A: Any #any, E: Any #any, B: A!", "A <: E", "B", "E!"},
+    {"A: Any #any, E: Any #any, B: A", "A <: E", "B", "E!"},
+    {"A: Any #share, E: Any #share, B: A", "A <: E", "B", "E"},
+    {"A: Any #any, B: (A | String val)",
+      "A <: C val", "B", "(C val | String val)"},
+    {"A: Any #any, E: Any #share, F: Any #share, B: (A! | F)",
+      "A <: E", "B", "(E | F)"},
+    {"A: Any #any, B: (A & Foo #any)", "A <: C box", "B", "C box"},
+    {"A: Any #any, B: A, D: B", "A <: C box", "D", "C box"},
+    {"A: Any #any, D: A!, B: D!", "A <: C iso", "B", "C tag"},
+    {"A: Any #any, B: A, D: B", "B <: C box", "D", "C box"},
+    {"A: Any #any, B: A",
+      "A <: (C box | String box)", "B", "(C box | String box)"},
+    {"A: Any #any, B: Al[A]", "A <: C val", "B", "(C val | K val)"},
+    {"A: Any #any, B: Al[A]!", "A <: C val", "B", "(C val | K val)"},
+    {"A: Any ref, B: A box", "A <: C ref", "B", "C box"},
+    {"A: Any ref, E: Any ref, B: A box", "A <: E", "B", "E box"},
+    {"A: Any #any, B: A", "(A, B) <: (C box, K box)", "B", "K box"},
+    {"A: Any #any, B: A", "A <: (Foo #any & #read)", "B", "Foo box"},
+    {"A: Any #any, B: A",
+      "A <: ((C #any | K #any) & #read)", "B", "(C box | K box)"},
+    {"A: Any val, B: A, G: B", "A <: (G | None)", "B", "(G | None)"},
+    {"A: Any val, B: A", "A <: (B & C val)", "B", "C val"},
+    {"A: Any val, B: A", "A <: ((B & C val) | None)", "B", "(C val | None)"},
+    {"A: Any #share, D: Bag[A] val, B: (A | D)",
+      "A <: C val", "B", "(C val | D)"},
+    {"A: Any #share, F: Any #share, E: Any #share, B: (A & F)",
+      "(A!, F) <: (E, C val)", "B", "C val"},
+    {"A: Any #share, D: A, F: Any #share, E: Any #share, B: (D & F)",
+      "(A!, F) <: (E, C val)", "B", "C val"},
+    {"A: Any ref, B: A", "A <: S1 ref", "B", "S1 ref"},
+    {"A: Any #share, B: (A & Foo val)", "A <: #share", "B", "Foo val"},
+
+    // In the branch, the `A` in the constraint of `B` or `D` adds nothing to
+    // the other type there.
+    {"A: Any val, B: (A | Foo val)", "A <: Foo val", "B", "Foo val"},
+    {"A: Any val, B: (A | Foo val)", "A <: C val", "B", "Foo val"},
+    {"A: Any val, E: Any val, B: (A | E)", "A <: E", "B", "E"},
+    {"A: Any val, E: Any val, D: (A | E), B: D", "A <: E", "B", "E"},
+
+    // A struct or a bare type can't be in a union.
+    {"A: Any ref, B: A", "A <: S1 ref", "(B | None)", "(B | None)"},
+    {"A: Any ref", "A <: S1 ref", "(A | None)", "(A | None)"},
+    {"A: Any val, B: A", "A <: @{()} val", "(B | None)", "(B | None)"},
+    {"A: Any val", "A <: @{()} val", "(A | None)", "(A | None)"},
+    {"A: Any ref, B: A",
+      "A <: S1 ref", "((B | None), B)", "((B | None), S1 ref)"},
+    {"A: Any ref, B: A",
+      "A <: S1 ref", "((B, U8) | None)", "((S1 ref, U8) | None)"},
+
+    // The value keeps its type parameter if its constraint doesn't name the one
+    // in the condition, if the condition doesn't limit the values, if the type
+    // outside would be that type parameter or a union with it, if the supertype
+    // can't be written, or if a constraint names `A` only in a type argument.
+    // That's also so for `A! <: E` and `A^ <: E`, where E can have another
+    // capability than A.
+    {"A: Any #share, B: A", "B <: C val", "A", "A"},
+    {"A: Any #share, B: A", "A <: (#share | Foo)", "B", "B"},
+    {"A: Any #share, B: A", "A <: #share", "B", "B"},
+    {"A: Any val, B: A", "A <: Opt[B]", "B", "B"},
+    {"A: Any val, B: A", "A <: (B & #share)", "B", "B"},
+    {"A: Any val, B: A", "A <: ((B & Any val) | None)", "B", "B"},
+    {"A: Any val, B: A", "A <: B", "B", "B"},
+    {"A: Any val, B: A", "A <: (B | None)", "B", "B"},
+    {"A: Any val, B: A", "A <: (None | B)", "B", "B"},
+    {"A: Any #any, B: A", "A <: B!", "B", "B!"},
+    {"A: Any #any, E: Any #any, B: A",
+      "(A, E) <: (H[E] box, Foo #any)", "B", "B!"},
+    {"A: Any val, B: A!", "A <: B", "B", "B"},
+    {"A: Any val, B: A!", "A <: (B | None)", "B", "B"},
+    {"A: Any #share, B: Bag[A] #share", "A <: C val", "B", "B"},
+    {"A: Any #share, E: Any #share, B: A", "A! <: E", "B", "B"},
+    {"A: Any #any, E: Any #any, B: A", "A! <: (E | None)", "B", "B!"},
+    {"A: Any #any, E: Any #any, B: A", "A! <: (E & Foo #any)", "B", "B!"},
+    {"A: Any #any, E: Any #any, B: A", "A! <: Opt[E]", "B", "B!"},
+    {"A: Any #any, E: Any #any, B: A", "A^ <: E", "B", "B!"},
+    {"A: Any #any, E: S1 ref, F: S1 ref", "A <: ((E & F) | C ref)", "A", "A!"},
+    {"A: Any #any, E: S1 ref, F: S1 ref, B: A",
+      "A <: ((E & F) | C ref)", "B", "B!"}
+  };
+
+  for(const auto& row : rows)
+  {
+    // The element type of an array is invariant, so only the exact type fits.
+    std::string src = std::string(leaving_types) +
+      "  fun f[" + row.typeparams + "](v: " + row.type + ") ? =>\n"
+      "    let s = iftype " + row.condition + " then v else error end\n"
+      "    let a = [s]\n"
+      "    let r: Array[" + row.outside + "] = a";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_COMPILE(src.c_str());
+  }
+}
+
+
+TEST_F(IftypeTest, DependentTypeParamLeavesTheBranchInOtherWays)
+{
+  const char* methods[] =
+  {
+    // The expected type is checked in the branch, where `b` is still a `B`.
+    "  fun f[A: Any #any, B: A](b: B): B^ =>\n"
+    "    iftype A <: C box then consume b else consume b end",
+
+    "  fun f[A: Any #any, B: A](b: B) ? =>\n"
+    "    let s = iftype A <: C box then b else error end\n"
+    "    s.m()",
+
+    "  fun f[A: Any #any, E: Any #any, B: A](b: B): E^ ? =>\n"
+    "    let s = iftype A <: E then consume b else error end\n"
+    "    consume s",
+
+    // The inner condition is on `B` itself, then on `A`, then both are on `A`.
+    "  fun f[A: Any #any, B: A](b: B) ? =>\n"
+    "    iftype A <: Foo box then\n"
+    "      let s = iftype B <: C box then b else error end\n"
+    "      s.m()\n"
+    "    end",
+
+    "  fun f[A: Any #any, B: A](b: B) ? =>\n"
+    "    iftype B <: Foo box then\n"
+    "      let s = iftype A <: C box then b else error end\n"
+    "      s.m()\n"
+    "    end",
+
+    "  fun f[A: Any #any, B: A](b: B) ? =>\n"
+    "    let s =\n"
+    "      iftype A <: Foo box then\n"
+    "        iftype A <: C box then b else error end\n"
+    "      else\n"
+    "        error\n"
+    "      end\n"
+    "    s.m()\n"
+    "    s.mark()",
+
+    // The outer condition makes `B` depend on `A`.
+    "  fun f[A: Any val, B: Any val](b: B) ? =>\n"
+    "    iftype B <: A then\n"
+    "      let s = iftype A <: C val then b else error end\n"
+    "      s.m()\n"
+    "    end",
+
+    "  fun f[A: Any #any, B: A](b: B) ? =>\n"
+    "    let s = iftype A <: C box then (b, U8(1)) else error end\n"
+    "    s._1.m()",
+
+    "  fun f[A: Any #any, B: A](b: B, c: Bool) ? =>\n"
+    "    let s =\n"
+    "      iftype A <: C box then\n"
+    "        while c do break b else b end\n"
+    "      else\n"
+    "        error\n"
+    "      end\n"
+    "    s.m()",
+
+    "  fun f[A: Any #any, B: A](j: J[B] box) ? =>\n"
+    "    let s = iftype A <: C ref then j.i() else error end\n"
+    "    let z: C tag = s",
+
+    "  fun f[A: Any #any, B: A](j: J[B] box) ? =>\n"
+    "    let s = iftype A <: C ref then j.b() else error end\n"
+    "    s.m()",
+
+    // A union can't get a struct in it.
+    "  fun f[A: Any ref, B: A](j: J[(B | None)] box) ? =>\n"
+    "    let s = iftype A <: S1 ref then j.i() else error end",
+
+    "  fun f[A: Any ref, E: Any ref, B: (A | E)](b: B) ? =>\n"
+    "    let s =\n"
+    "      iftype E <: S1 ref then\n"
+    "        iftype A <: C ref then b else error end\n"
+    "      else\n"
+    "        error\n"
+    "      end",
+
+    // A capture without a type leaves the branch too.
+    "  fun f[A: Any #share, B: A](b: B) =>\n"
+    "    iftype A <: C val then\n"
+    "      let g = {()(b) => b.m()}\n"
+    "    end",
+
+    "  fun f[A: Any #share, B: A](b: B) =>\n"
+    "    iftype A <: C val then\n"
+    "      let g = object fun apply() => b.m() end\n"
+    "    end",
+
+    // The outer condition makes `A` lead back to `B`.
+    "  fun f[A: Any val, E: Any val, B: A](b: B) ? =>\n"
+    "    iftype A <: (B | E) then\n"
+    "      let s = iftype E <: C val then b else error end\n"
+    "      let z: B = s\n"
+    "    end",
+
+    // The outer conditions make `E` and `F` lead to each other, and `F` to `A`.
+    "  fun f[A: Any val, E: A, F: A](e: E) =>\n"
+    "    iftype E <: F then\n"
+    "      iftype F <: (E & A) then\n"
+    "        let s = iftype A <: C val then e else None end\n"
+    "        let z: (C val | None) = s\n"
+    "      end\n"
+    "    end"
+  };
+
+  for(const char* method : methods)
+  {
+    SCOPED_TRACE(method);
+    TearDown();
+    SetUp();
+    TEST_COMPILE((std::string(leaving_types) + method).c_str());
+  }
+}
+
+
+// The calls generate code for a value that has another type outside the branch.
+// A number becomes a union there.
+TEST_F(IftypeTest, DependentTypeParamLeavesTheBranchInACall)
+{
+  const char* src =
+    "class C\n"
+    "  fun box m() => None\n"
+    "primitive P\n"
+    "  fun f[A: C #any, B: A](a: A, b: B) =>\n"
+    "    let s = iftype A <: C box then b else C end\n"
+    "    let x: C box = s\n"
+    "    x.m()\n"
+    "  fun number[A: Any val, B: A](b: B): U16 =>\n"
+    "    let s = iftype A <: (U8 | U16) then b else U16(3) end\n"
+    "    match s\n"
+    "    | let x: U8 => 1\n"
+    "    | let x: U16 => x\n"
+    "    end\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    P.f[C box, C box](C, C)\n"
+    "    P.f[C ref, C ref](C, C)\n"
+    "    P.number[U8, U8](5)\n"
+    "    P.number[U16, U16](500)\n"
+    "    P.number[(U8 | U16), U8](5)\n"
+    "    P.number[String, String](\"\")";
+
+  TEST_COMPILE(src);
+}
+
+
+// Each constraint doubles the work to find the supertype of the next one. Past
+// a limit, the value keeps its type parameter.
+TEST_F(IftypeTest, DependentTypeParamWithTooMuchWorkLeavesAsItself)
+{
+  for(int levels : {4, 24})
+  {
+    std::string typeparams = "A: Any iso, B0: A";
+
+    for(int i = 1; i <= levels; i++)
+    {
+      std::string b = "B" + std::to_string(i - 1);
+      typeparams += ", B" + std::to_string(i) + ": (" + b + " | " + b + "!)";
+    }
+
+    std::string type = "B" + std::to_string(levels);
+    std::string src = std::string(leaving_types) +
+      "  fun f[" + typeparams + "](v: " + type + ") ? =>\n"
+      "    let s = iftype A <: C iso then v else error end\n"
+      "    let a = [s]\n"
+      "    let r: Array[" + ((levels == 4) ? "C tag" : (type + "!")) + "] = a";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_COMPILE(src.c_str());
+  }
+}
+
+
+// Outside the branch, the value has one of the types in the constraint and one
+// in the condition. A union of all those pairs takes too long to compile if
+// there are many, so then the value keeps its type parameter. This has 64
+// pairs, because another limit refuses more than 128 for any value.
+TEST_F(IftypeTest, DependentTypeParamWithTooLargeASupertypeLeavesAsItself)
+{
+  // With `params`, the unions are in the constraints of `E` and `F`.
+  struct { int count; bool alias; bool params; } const rows[] =
+  {
+    {2, false, false},
+    {2, true, false},
+    {8, false, false},
+    {8, true, false},
+    {8, false, true}
+  };
+
+  for(const auto& row : rows)
+  {
+    int count = row.count;
+    std::string types;
+    std::string constraint;
+    std::string condition;
+
+    for(int i = 0; i < count; i++)
+    {
+      std::string n = std::to_string(i);
+      types += "interface X" + n + "\n  fun x" + n + "() => None\n"
+        "interface Y" + n + "\n  fun y" + n + "() => None\n";
+      constraint += ((i > 0) ? " | X" : "X") + n + " val";
+      condition += ((i > 0) ? " | Y" : "Y") + n + " val";
+    }
+
+    std::string xs = "(" + constraint + ")";
+    std::string ys = "(" + condition + ")";
+    types += "type Xs is " + xs + "\n";
+    std::string typeparams = row.params ?
+      ("E: " + xs + ", F: " + ys + ", A: Any val, B: (A & E)") :
+      ("A: Any val, B: (A & " + (row.alias ? "Xs" : xs) + ")");
+    std::string src = types + leaving_types +
+      "  fun f[" + typeparams + "](b: B) ? =>\n"
+      "    let s = iftype A <: " + (row.params ? "F" : ys) +
+      " then b else error end\n"
+      "    let z: " + ((count == 2) ? ys : "B") + " = s";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_COMPILE(src.c_str());
+  }
+}
+
+
+TEST_F(IftypeTest, DependentTypeParamDoesNotLeaveTheBranchAsItself)
+{
+  // An `iftype` without an expected type gives a value of `B` the type from the
+  // condition. `accepted` has ways to write the program that compile.
+  struct
+  {
+    const char* rejected;
+    const char* errors[3];
+    const char* accepted[2];
+  } rows[] =
+  {
+    // Something needs the value as a `B` later.
+    {
+      "  fun f[A: Any #share, B: A](b: B) =>\n"
+      "    let s = iftype A <: C val then b else b end\n"
+      "    let z: B = s",
+      {"right side must be a subtype of left side", NULL},
+      {
+        "  fun f[A: Any #share, B: A](b: B) =>\n"
+        "    let s: B = iftype A <: C val then b else b end\n"
+        "    let z: B = s",
+        NULL
+      }
+    },
+
+    {
+      "  fun f[A: Any #share, B: A](b: B): (B | None) =>\n"
+      "    let v = iftype A <: C val then b else None end\n"
+      "    v",
+      {"function body isn't the result type", NULL},
+      {
+        "  fun f[A: Any #share, B: A](b: B): (B | None) =>\n"
+        "    let v: (B | None) = iftype A <: C val then b else None end\n"
+        "    v",
+
+        "  fun f[A: Any #share, B: A](b: B): (B | None) =>\n"
+        "    iftype A <: C val then b else None end"
+      }
+    },
+
+    // A capture without a type.
+    {
+      "  fun f[A: Any #share, B: A](b: B) =>\n"
+      "    iftype A <: C val then\n"
+      "      let g = {()(b) => Tk.s[B](b)}\n"
+      "    end",
+      {"argument not assignable to parameter", NULL},
+      {
+        "  fun f[A: Any #share, B: A](b: B) =>\n"
+        "    iftype A <: C val then\n"
+        "      let g = {()(x: B = b) => Tk.s[B](x)}\n"
+        "    end",
+
+        "  fun f[A: Any #share, B: A](b: B) =>\n"
+        "    iftype A <: C val then\n"
+        "      let g = object let q: B = b fun apply() => Tk.s[B](q) end\n"
+        "    end"
+      }
+    },
+
+    // A struct can't be in a union.
+    {
+      "  fun f[A: Any #any, B: A](b: B) =>\n"
+      "    let s = iftype A <: S1 ref then b else None end",
+      {"this expression's value would have the type (S1 ref | None val^), and "
+        "a struct can't be a member of a union type", NULL},
+      {
+        "  fun f[A: Any #any, B: A](b: B) =>\n"
+        "    let s: (B! | None) = iftype A <: S1 ref then b else None end",
+        NULL
+      }
+    },
+
+    {
+      "  fun f[A: Any #share, E: Any #share, B: A!](b: B) ? =>\n"
+      "    let s = iftype A <: E then b else error end\n"
+      "    let z: B = s",
+      {"right side must be a subtype of left side", NULL},
+      {
+        "  fun f[A: Any #share, E: Any #share, B: A!](b: B) ? =>\n"
+        "    let s: B = iftype A <: E then b else error end\n"
+        "    let z: B = s",
+        NULL
+      }
+    },
+
+    // The tuples have different types.
+    {
+      "  fun f[A: Any #share, B: A](b: B) =>\n"
+      "    let r = iftype A <: C val then (b, U8(1)) else (b, U8(1)) end\n"
+      "    let z: (B, U8) = r",
+      {"right side must be a subtype of left side", NULL},
+      {
+        "  fun f[A: Any #share, B: A](b: B) =>\n"
+        "    let r: (B, U8) =\n"
+        "      iftype A <: C val then (b, U8(1)) else (b, U8(1)) end\n"
+        "    let z: (B, U8) = r",
+        NULL
+      }
+    },
+
+    // The value already has the type that these look for.
+    {
+      "  fun f[A: Any #share, B: A](b: B) ? =>\n"
+      "    let s = iftype A <: C val then b else error end\n"
+      "    let x = s as C val",
+      {"Cannot cast to same type", NULL},
+      {
+        "  fun f[A: Any #share, B: A](b: B) ? =>\n"
+        "    let s = iftype A <: C val then b else error end\n"
+        "    let x: C val = s",
+        NULL
+      }
+    },
+
+    {
+      "  fun f[A: Any #share, B: A](b: B): U8 =>\n"
+      "    match iftype A <: C val then b else None end\n"
+      "    | let c: C val => 1\n"
+      "    | None => 2\n"
+      "    else 3\n"
+      "    end",
+      {"match is exhaustive, the else clause is unreachable", NULL},
+      {
+        "  fun f[A: Any #share, B: A](b: B): U8 =>\n"
+        "    match iftype A <: C val then b else None end\n"
+        "    | let c: C val => 1\n"
+        "    | None => 2\n"
+        "    end",
+        NULL
+      }
+    },
+
+    // The type from the inner condition is only valid where the outer one
+    // holds.
+    {
+      "  fun f[A: Any val, B: A](b: B): (B | None) =>\n"
+      "    iftype A <: Foo val then\n"
+      "      iftype A <: H[A] val then b else None end\n"
+      "    else\n"
+      "      None\n"
+      "    end",
+      {"this value is used outside the iftype, but its type is valid only "
+        "where the iftype's condition holds", NULL},
+      {
+        "  fun f[A: Any val, B: A](b: B): (B | None) =>\n"
+        "    iftype A <: Foo val then\n"
+        "      let s: (B | None) = iftype A <: H[A] val then b else None end\n"
+        "      s\n"
+        "    else\n"
+        "      None\n"
+        "    end",
+        NULL
+      }
+    },
+
+    // The value of an `A!` is only an `E!`.
+    {
+      "  fun f[A: Any #any, E: Any #any, B: A!](b: B): E^ ? =>\n"
+      "    let s = iftype A <: E then consume b else error end\n"
+      "    consume s",
+      {"function body isn't the result type", NULL},
+      {NULL, NULL}
+    },
+
+    // The value loses what only the constraint, or an outer condition, says
+    // about it (ponylang/ponyc#7330).
+    {
+      "  fun f[A: Foo #read, B: A](b: B) =>\n"
+      "    let s = iftype A <: Bar box then b else b end\n"
+      "    s.mark()",
+      {"couldn't find 'mark' in 'Bar'",
+        "couldn't find mark in Bar box", NULL},
+      {
+        "  fun f[A: Foo #read, B: A](b: B) =>\n"
+        "    let s: B = iftype A <: Bar box then b else b end\n"
+        "    s.mark()",
+        NULL
+      }
+    },
+
+    {
+      "  fun f[A: Any #read, B: A](b: B) =>\n"
+      "    iftype A <: Foo box then\n"
+      "      let s = iftype A <: Bar box then b else b end\n"
+      "      s.mark()\n"
+      "    end",
+      {"couldn't find 'mark' in 'Bar'",
+        "couldn't find mark in Bar box", NULL},
+      {
+        "  fun f[A: Any #read, B: A](b: B) =>\n"
+        "    iftype A <: Foo box then\n"
+        "      let s: B = iftype A <: Bar box then b else b end\n"
+        "      s.mark()\n"
+        "    end",
+        NULL
+      }
+    },
+
+    {
+      "  fun f[A: Any #read, B: A](b: B) iftype A <: Foo box =>\n"
+      "    let s = iftype A <: Bar box then b else b end\n"
+      "    s.mark()\n"
+      "  fun f[A: Any #read, B: A](b: B) => None",
+      {"couldn't find 'mark' in 'Bar'",
+        "couldn't find mark in Bar box", NULL},
+      {
+        "  fun f[A: Any #read, B: A](b: B) iftype A <: Foo box =>\n"
+        "    let s: B = iftype A <: Bar box then b else b end\n"
+        "    s.mark()\n"
+        "  fun f[A: Any #read, B: A](b: B) => None",
+        NULL
+      }
+    },
+
+    {
+      "  fun f[A: Foo #read, B: A](b: B) =>\n"
+      "    iftype A <: Bar box then\n"
+      "      let g = b~mark()\n"
+      "      g()\n"
+      "    end",
+      {"couldn't find 'mark' in 'Bar'", NULL},
+      {
+        "  fun f[A: Foo #read, B: A](b: B) =>\n"
+        "    iftype A <: Bar box then\n"
+        "      let g = {()(q: B = b) => q.mark()}\n"
+        "    end",
+
+        "  fun f[A: Foo #read, B: A](b: B) =>\n"
+        "    let g = b~mark()\n"
+        "    iftype A <: Bar box then g() end"
+      }
+    },
+
+    // The expected type only counts for an `iftype` that is the whole value.
+    {
+      "  fun f[A: Any #share, B: A](b: B, c: Bool): B =>\n"
+      "    if c then iftype A <: C val then b else b end else b end",
+      {"function body isn't the result type", NULL},
+      {
+        "  fun f[A: Any #share, B: A](b: B, c: Bool): B =>\n"
+        "    if c then\n"
+        "      let x: B = iftype A <: C val then b else b end\n"
+        "      x\n"
+        "    else\n"
+        "      b\n"
+        "    end",
+        NULL
+      }
+    },
+
+    {
+      "  fun f[A: Any #share, B: A](b: B): B =>\n"
+      "    recover iftype A <: C val then b else b end end",
+      {"function body isn't the result type", NULL},
+      {NULL, NULL}
+    },
+
+    {
+      "  fun f[A: Any #share, B: A](b: B, c: Bool): B =>\n"
+      "    while c do break iftype A <: C val then b else b end else b end",
+      {"function body isn't the result type", NULL},
+      {NULL, NULL}
+    },
+
+    {
+      "  fun f[A: Any #share, B: A](b: B): (B, U8) =>\n"
+      "    (iftype A <: C val then b else b end, 1)",
+      {"function body isn't the result type", NULL},
+      {NULL, NULL}
+    },
+
+    // Each member of the union gets one capability that covers them all.
+    {
+      "  fun f[A: Foo trn, B: (A | K val)](b: B)\n"
+      "    : (Foo tag | K val | None)\n"
+      "  =>\n"
+      "    let s = iftype A <: C trn then consume b else None end\n"
+      "    s",
+      {"function body isn't the result type", NULL},
+      {
+        "  fun f[A: Foo trn, B: (A | K val)](b: B)\n"
+        "    : (Foo tag | K val | None)\n"
+        "  =>\n"
+        "    let s: (B | None) =\n"
+        "      iftype A <: C trn then consume b else None end\n"
+        "    consume s",
+        NULL
+      }
+    }
+  };
+
+  for(auto& row : rows)
+  {
+    SCOPED_TRACE(row.rejected);
+    TearDown();
+    SetUp();
+    DO(test_expected_errors(
+      (std::string(leaving_types) + row.rejected).c_str(), "ir", row.errors));
+
+    for(const char* accepted : row.accepted)
+    {
+      if(accepted == NULL)
+        continue;
+
+      SCOPED_TRACE(accepted);
+      TearDown();
+      SetUp();
+      TEST_COMPILE((std::string(leaving_types) + accepted).c_str());
+    }
   }
 }
 
