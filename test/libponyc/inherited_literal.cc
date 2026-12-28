@@ -3,8 +3,13 @@
 
 #include <ast/ast.h>
 #include <ast/id.h>
+#include <pkg/package.h>
 
+#include <filesystem>
+#include <fstream>
+#include <optional>
 #include <string>
+#include <vector>
 
 #include "util.h"
 
@@ -488,4 +493,230 @@ TEST_F(InheritedLiteralTest, TypedLambdaTupleShared)
 
   TEST_COMPILE(src);
   ASSERT_EQ(1U, anonymous_classes());
+}
+
+namespace
+{
+
+struct SourceLocEntry
+{
+  std::string type_name;
+  std::string method_name;
+  uint64_t line;
+};
+
+std::vector<SourceLocEntry> collect_source_locs(ast_t* pkg)
+{
+  std::vector<SourceLocEntry> locs;
+
+  for(ast_t* f = ast_child(pkg); f != NULL; f = ast_sibling(f))
+  {
+    for(ast_t* e = ast_child(f); e != NULL; e = ast_sibling(e))
+    {
+      if(ast_id(e) != TK_PRIMITIVE)
+        continue;
+
+      AST_GET_CHILDREN(e, id, typeparams, cap, provides, members);
+      (void)typeparams;
+      (void)cap;
+      (void)provides;
+
+      if((id == NULL) || (ast_name(id)[0] != '$') || (members == NULL) ||
+        (ast_id(members) != TK_MEMBERS))
+        continue;
+
+      const char* tname = NULL;
+      const char* mname = NULL;
+      bool has_line = false;
+      uint64_t line_num = 0;
+
+      for(ast_t* m = ast_child(members); m != NULL; m = ast_sibling(m))
+      {
+        if(ast_id(m) != TK_FUN)
+          continue;
+
+        AST_GET_CHILDREN(m, mcap, fn_id, mtypeparams, params, result, guard,
+          can_error, body);
+        (void)mcap;
+        (void)mtypeparams;
+        (void)params;
+        (void)result;
+        (void)guard;
+        (void)can_error;
+
+        if((body == NULL) || (ast_id(body) != TK_SEQ))
+          continue;
+
+        ast_t* val = ast_child(body);
+        if(val == NULL)
+          continue;
+
+        const char* fn = ast_name(fn_id);
+
+        if((strcmp(fn, "type_name") == 0) && (ast_id(val) == TK_STRING))
+          tname = ast_name(val);
+        else if((strcmp(fn, "method_name") == 0) && (ast_id(val) == TK_STRING))
+          mname = ast_name(val);
+        else if((strcmp(fn, "line") == 0) && (ast_id(val) == TK_INT))
+        {
+          has_line = true;
+          line_num = ast_int(val)->low;
+        }
+      }
+
+      if((tname != NULL) && (mname != NULL) && has_line)
+        locs.push_back({tname, mname, line_num});
+    }
+  }
+
+  return locs;
+}
+
+bool has_source_loc(const std::vector<SourceLocEntry>& locs,
+  const char* type_name, const char* method_name,
+  std::optional<uint64_t> line = std::nullopt)
+{
+  for(const auto& loc : locs)
+  {
+    if((loc.type_name == type_name) && (loc.method_name == method_name) &&
+      (!line.has_value() || (loc.line == *line)))
+      return true;
+  }
+
+  return false;
+}
+
+} // namespace
+
+TEST_F(InheritedLiteralTest,
+  SourceLocationTypeNameBesideInheritedCapturingLiteral)
+{
+  // C inherits T.mk from t.pony, whose object literal captures a local ($1$1).
+  // The literal in Entry must report its __loc type_name as $1$2.
+  std::string dir = make_test_dir(
+    testing::TempDir() + "ponyc_source_loc_two_files");
+
+  struct DirGuard
+  {
+    std::string path;
+    ~DirGuard()
+    {
+      std::error_code ec;
+      std::filesystem::remove_all(path, ec);
+      EXPECT_FALSE(ec) << ec.message();
+    }
+  } guard{dir};
+
+  auto write_file = [&](const char* name, const char* content)
+  {
+    std::ofstream fh(dir + "/" + name, std::ios::binary);
+    fh << content;
+    fh.close();
+    ASSERT_TRUE(fh.good()) << name;
+  };
+
+  DO(write_file("main.pony",
+    "class C is T\n"
+    "class Entry\n"
+    "  fun run() =>\n"
+    "    C.mk()\n"
+    "    let o = object val fun n(): String => __loc.type_name() end\n"
+    "    o.n()\n"));
+
+  DO(write_file("t.pony",
+    "trait T\n"
+    "  fun mk(): Any val =>\n"
+    "    let v: U8 = 1\n"
+    "    object val fun k(): U8 => v end\n"));
+
+  std::string builtin_src = std::string(default_builtin()) +
+    "interface val SourceLoc\n"
+    "  fun file(): String\n"
+    "  fun type_name(): String\n"
+    "  fun method_name(): String\n"
+    "  fun line(): USize\n"
+    "  fun pos(): USize\n";
+  add_module("builtin", builtin_src.c_str());
+  add_module_path("prog", dir.c_str());
+
+  ASSERT_TRUE(limit_passes(&opt, "expr"));
+  program = program_load(stringtab(opt.strtab, "prog"), &opt);
+  errors_print(opt.check.errors);
+  ASSERT_NE((ast_t*)NULL, program);
+
+  ast_t* pkg = ast_child(program);
+  ASSERT_NE((ast_t*)NULL, pkg);
+  auto locs = collect_source_locs(pkg);
+  EXPECT_EQ(1U, locs.size());
+  EXPECT_TRUE(has_source_loc(locs, "$1$2", "n"));
+}
+
+TEST_F(InheritedLiteralTest, SourceLocationTypeNameOfLibraryTraitLiteralShared)
+{
+  // lib's trait T returns an object literal whose name() uses __loc.
+  // The shared literal class lives in lib ($2$0), and the consumer package
+  // creates neither an anonymous class nor a __loc primitive of its own.
+  const char* lib_src =
+    "interface val Named\n"
+    "  fun name(): String\n"
+    "trait T\n"
+    "  fun mk(): Named val =>\n"
+    "    object val is Named\n"
+    "      fun name(): String => __loc.type_name()\n"
+    "    end\n";
+
+  const char* src =
+    "use l = \"lib\"\n"
+    "class val C is l.T\n"
+    "  new val create() => None\n"
+    "class val D is l.T\n"
+    "  new val create() => None\n"
+    "class Entry\n"
+    "  fun run() =>\n"
+    "    let t: l.T val = C\n"
+    "    C.mk().name()\n"
+    "    D.mk().name()\n"
+    "    t.mk().name()\n";
+
+  add_source_loc_to_builtin();
+  add_module("lib", lib_src);
+  TEST_COMPILE(src);
+
+  EXPECT_EQ(0U, anonymous_classes());
+  EXPECT_TRUE(collect_source_locs(module).empty());
+
+  ast_t* lib_pkg = ast_get(program, stringtab(opt.strtab, "lib"));
+  ASSERT_NE((ast_t*)NULL, lib_pkg);
+  auto locs = collect_source_locs(lib_pkg);
+  EXPECT_EQ(1U, locs.size());
+  EXPECT_TRUE(has_source_loc(locs, "$2$0", "name"));
+}
+
+TEST_F(InheritedLiteralTest,
+  SourceLocationTypeNamesCountLiteralsNotInheritedMethods)
+{
+  // Do not add or remove lines in src: assertions below check __loc at
+  // lines 7 and 9. Two object literals provide T, whose here() calls Where
+  // with a __loc default. o.own's __loc reports $1$1 at line 7, and o2.own's
+  // __loc reports $1$3 at line 9 (after o at $1$1 and o.own's __loc primitive
+  // at $1$2); o's inherited here() adds no anonymous type.
+  const char* src =
+    "primitive Where\n"
+    "  fun apply(l: SourceLoc = __loc): SourceLoc => l\n"
+    "trait T\n"
+    "  fun here(): SourceLoc => Where()\n"
+    "class Entry\n"
+    "  fun run() =>\n"
+    "    let o = object val is T fun own(): SourceLoc => Where() end\n"
+    "    o.own()\n"
+    "    let o2 = object val is T fun own(): String => __loc.type_name() end\n"
+    "    o2.own()\n";
+
+  add_source_loc_to_builtin();
+  TEST_COMPILE(src);
+
+  auto locs = collect_source_locs(module);
+  EXPECT_EQ(3U, locs.size());
+  EXPECT_TRUE(has_source_loc(locs, "$1$1", "own", 7));
+  EXPECT_TRUE(has_source_loc(locs, "$1$3", "own", 9));
 }

@@ -1,0 +1,199 @@
+trait-literal-annotated-capture-at-each-level: in C|in in C
+trait-literal-array-capture-element-type-at-each-level: 1 1
+trait-literal-calls-later-method-reassigning-var: ab
+trait-literal-calls-later-method-with-inferred-local: a
+trait-literal-calls-later-method-with-parameter: a
+trait-literal-capture-typed-by-trait-growing: other/other
+trait-literal-capture-typed-by-trait-in-literal-of-subtrait: 1 1 1
+trait-literal-capture-typed-by-trait-in-literal-of-trait: 1 1 1
+trait-literal-capture-typed-by-trait-not-providing-class: other
+trait-literal-capture-typed-by-trait-same-argument: other/other
+trait-literal-capture-typed-by-trait-with-class-override: other
+trait-literal-captured-array-of-this-in-subtrait-literal: as as as
+trait-literal-captured-this-typed-by-trait: other|other
+trait-literal-captured-value-typed-by-trait-in-each-inheritor: other|other
+trait-literal-captures-array-of-overridden-method-result: 1 1
+trait-literal-captures-inferred-lambda-capturing-this-object-literal: inner of inner of inner of O
+trait-literal-captures-inferred-this-from-literal-typed-as-trait: inner of lit
+trait-literal-captures-inferred-this-from-literal-typed-as-trait: inner of inner of lit
+trait-literal-captures-inferred-this-from-literal-typed-as-trait: inner of inner of inner of lit
+trait-literal-captures-inferred-this-from-object-literal: inner of O
+trait-literal-captures-inferred-this-from-object-literal: inner of inner of O
+trait-literal-captures-inferred-tuple-holding-this-object-literal: inner of inner of O
+trait-literal-captures-lambda-at-each-growing-level: 1
+trait-literal-captures-method-parameter-chained: 123
+trait-literal-captures-name-a-nested-lambda-also-declares: 42
+trait-literal-captures-this-in-annotated-local: inner of C
+trait-literal-captures-this-in-annotated-local: inner of inner of C
+trait-literal-captures-this-in-array-two-levels: aat0
+trait-literal-captures-this-in-array-via-sub-trait: as
+trait-literal-captures-this-one-deep-from-primitive: inner of C
+trait-literal-captures-this-three-deep-from-class: inner of inner of inner of C
+trait-literal-captures-this-two-deep-from-primitive: inner of C
+trait-literal-captures-this-two-deep-from-primitive: inner of inner of C
+trait-literal-captures-this-typed-as-trait-from-object-literal: inner of lit
+trait-literal-captures-this-typed-as-trait-from-object-literal: inner of inner of lit
+trait-literal-captures-this-typed-as-trait-from-object-literal: inner of inner of inner of lit
+trait-literal-captures-this-typed-as-trait-in-class-three-levels: inner of inner of inner of C
+trait-literal-captures-this-typed-as-trait-in-primitive: inner of C
+trait-literal-captures-typed-lambda-capturing-this-in-primitive: inner of C
+trait-literal-captures-typed-lambda-capturing-this-in-primitive: inner of inner of C
+trait-literal-captures-typed-lambda-capturing-this-in-primitive: inner of inner of inner of C
+trait-literal-captures-typed-tuple-holding-this-in-primitive: inner of C
+trait-literal-captures-typed-tuple-holding-this-in-primitive: inner of inner of C
+trait-literal-captures-value-and-grows-tuple-type-argument: 7s
+trait-literal-capturing-lambda-in-array-literal: 8
+trait-literal-chain-replacing-each-type-argument: t
+trait-literal-chained-literals-capturing-this: c0(c1(c0(p)))
+trait-literal-chained-literals-capturing-this-generic-trait: c0(c1(c0(p)))
+trait-literal-eight-type-arguments-rewritten: t
+trait-literal-five-type-arguments-rewritten: t
+trait-literal-four-type-arguments-rewritten: t
+trait-literal-generic-class-overrides-growing-method: Gn
+trait-literal-generic-literal-captures-string: x x
+trait-literal-generic-traits-build-each-other-from-class: U
+trait-literal-growing-default-overridden-by-lambda: G
+trait-literal-growing-default-overridden-through-sub-trait: G
+trait-literal-growing-interface-literal-ref-class: C
+trait-literal-growing-literal-captures-annotated-lambda: 1 1
+trait-literal-growing-literal-captures-lambda: 1 1
+trait-literal-growing-literal-captures-object-literal: w0 w0
+trait-literal-growing-literal-from-class-called-twice: T
+trait-literal-growing-literal-from-generic-class-called: n
+trait-literal-growing-literal-from-generic-class-called-twice: n
+trait-literal-growing-literal-in-generic-class-not-called: n
+trait-literal-growing-literal-in-generic-ref-class-uncalled: n
+trait-literal-growing-literal-three-deep: n
+trait-literal-growing-literal-three-deep-class-with-constructor: n
+trait-literal-growing-literal-via-subtrait-class-after-traits: n
+trait-literal-growing-literal-via-subtrait-class-before-traits: n
+trait-literal-growing-type-arg-from-generic-method-literal: n
+trait-literal-growing-type-arg-from-main-literal: n
+trait-literal-growing-type-arg-from-primitive-literal: n
+trait-literal-growing-type-arg-trait-declared-last: n
+trait-literal-growing-type-arg-trait-in-other-package: n
+trait-literal-growing-type-in-iftype-branch-class-providers: n other
+trait-literal-growing-type-in-iftype-generic-class-provider: n
+trait-literal-growing-type-in-iftype-generic-class-provider: other
+trait-literal-growth-12-trait-chain-two-literals-each: bat0
+trait-literal-growth-16-trait-chain-two-literals-each: bat0
+trait-literal-growth-4-trait-chain-two-literals-each: bat0
+trait-literal-growth-8-trait-chain-two-literals-each: bat0
+trait-literal-growth-control-18-parameter-rotation-named-class: t
+trait-literal-iftype-on-type-parameter-replaced-at-next-level: bool other
+trait-literal-in-other-trait-inherited-label-keeps-trait-type: other
+trait-literal-inherited-body-reassigns-wider-value: none|3|3
+trait-literal-inner-literal-inherits-default-building-outer: outer inner outer
+trait-literal-interface-literal-captures-lambda-using-type-param: 1
+trait-literal-intersection-iftype-on-this-classes-last: notM
+trait-literal-intersection-literal-inherits-trait-body-class-first: notM
+trait-literal-lambda-capture-name-this-alias-in-box-default: 7
+trait-literal-lambda-capture-typed-by-trait: Lother
+trait-literal-lambda-capture-value-this-in-box-default: 7
+trait-literal-lambda-captures-this-in-literal-chain: inner of C
+trait-literal-lambda-captures-this-in-literal-chain: inner of inner of C
+trait-literal-lambda-captures-this-in-literal-chain: inner of inner of inner of C
+trait-literal-lambda-in-default-inherited-by-130-classes: 130
+trait-literal-lambda-param-inferred-from-named-argument: otherother otherother
+trait-literal-lambda-param-inferred-from-trait-class-first: otherother otherother
+trait-literal-lambda-param-inferred-from-trait-method: otherother otherother
+trait-literal-lambda-typed-from-local-inferred-from-trait: u64 u64
+trait-literal-lambda-typed-from-override-returning-any: 1000
+trait-literal-lambda-typed-from-override-returning-any: 0
+trait-literal-lambda-typed-from-override-with-explicit-caps: C:3
+trait-literal-lambda-typed-from-override-with-explicit-caps: D:4
+trait-literal-lambda-typed-from-override-with-wider-result: C:3
+trait-literal-lambda-typed-from-override-with-wider-result: D:4
+trait-literal-literal-inside-another-trait-literal: v
+trait-literal-literal-of-own-trait-called-from-object-literal: n
+trait-literal-literal-of-subtrait-keeps-trait-default: hello T
+trait-literal-literal-of-subtrait-keeps-trait-default: hello T
+trait-literal-literal-override-kept-through-repeated-calls: lit
+trait-literal-literal-provides-its-own-trait: n
+trait-literal-map-chain-captures-inferred-this-inferred-source: 21
+trait-literal-map-chain-captures-inferred-this-typed-source: 21
+trait-literal-map-chain-captures-this-typed-as-trait: 21
+trait-literal-map-combinator-annotated-self-capture: 21
+trait-literal-map-combinator-inferred-self-capture: 21
+trait-literal-map-combinator-renamed-trait-type-parameter: 21
+trait-literal-match-on-type-parameter-providing-local-interface: match no
+trait-literal-match-on-type-parameter-providing-stringable: match no
+trait-literal-method-type-parameter-in-growing-literal: 7s
+trait-literal-mutual-trait-literals-with-value-captures: u1t2u3
+trait-literal-mutual-traits-growing-t-before-u: T
+trait-literal-mutual-traits-growing-u-before-t: T
+trait-literal-mutually-recursive-traits-guarded-by-iftype: 1
+trait-literal-narrowing-with-repeated-type-arguments: 6 10
+trait-literal-nested-inherited-body-keeps-trait-types: t2
+trait-literal-nested-literal-assigns-local-then-captures-it: 1
+trait-literal-nested-type-arg-inherited-by-object-literal: u
+trait-literal-non-generic-literal-captures-lambda: 1 1
+trait-literal-non-generic-self-literal-after-overriding-literal: n
+trait-literal-object-with-field-in-array-literal: 7
+trait-literal-other-instantiation-of-own-trait-in-trait-method: 3
+trait-literal-overrides-get-inherited-label-keeps-trait-type: other|other
+trait-literal-overrides-trait-methods-that-build-literals: nn
+trait-literal-own-trait-literal-calls-earlier-method: a
+trait-literal-parameter-capture-at-each-level: 13
+trait-literal-polymorphic-recursion-called-on-object-literal: n
+trait-literal-polymorphic-recursion-iftype-on-each-level: u8 other other
+trait-literal-polymorphic-recursion-iftype-reports-depth: 0123+
+trait-literal-polymorphic-recursion-literal-made-by-primitive: n
+trait-literal-polymorphic-recursion-literal-override-to-class: G
+trait-literal-polymorphic-recursion-method-never-called: n
+trait-literal-polymorphic-recursion-named-class-control: n
+trait-literal-polymorphic-recursion-overridden-by-named-class: G
+trait-literal-polymorphic-recursion-primitive-literal-three-levels: n
+trait-literal-polymorphic-recursion-started-from-other-trait: n
+trait-literal-provides-forty-two-level-diamond: 0
+trait-literal-provides-interface-on-method-type-param: 21
+trait-literal-provides-intersection-of-traits: <6>
+trait-literal-provides-other-trait-with-growing-argument: u
+trait-literal-reads-enclosing-type-parameter-at-each-level: u8 other other
+trait-literal-recursion-from-class-override-iftype-per-level: u8 other other
+trait-literal-recursive-growth-stopped-by-iftype: 1
+trait-literal-rotates-six-type-arguments: t
+trait-literal-same-type-literal-captures-annotated-lambda: 1 1
+trait-literal-same-type-literal-captures-inferred-lambda: 1 1
+trait-literal-same-type-literal-chained-from-class-and-generic: T
+trait-literal-same-type-literal-chained-from-class-and-generic: T
+trait-literal-same-type-literal-from-class-and-generic-class: n
+trait-literal-same-type-literal-from-class-and-generic-class: n
+trait-literal-six-literals-chained-through-one-trait: f
+trait-literal-structural-literal-capturing-this-at-each-level: w of C
+trait-literal-structural-literal-capturing-this-at-each-level: w of anon
+trait-literal-subtrait-captures-base-trait-type: other|other
+trait-literal-subtrait-literal-overrides-method-with-named-class: other|leaf
+trait-literal-swaps-two-type-arguments: t
+trait-literal-three-type-arguments-rewritten: t
+trait-literal-three-type-arguments-rewritten-interface: t
+trait-literal-three-wrapping-literals-from-object-literal: nnn
+trait-literal-traits-build-each-other-from-class: U
+trait-literal-traits-build-each-other-returned-as-any: u
+trait-literal-traits-build-each-other-returned-as-any: t
+trait-literal-tuple-capture-of-this-at-each-level: inner of C
+trait-literal-tuple-capture-of-this-at-each-level: inner of inner of C
+trait-literal-tuple-growing-chain-eight-traits: t2
+trait-literal-tuple-growing-chain-four-traits: t2
+trait-literal-tuple-growing-chain-sixteen-traits: t2
+trait-literal-tuple-growing-chain-twelve-traits: t2
+trait-literal-two-literals-in-one-method-class-before-trait: TT
+trait-literal-two-literals-in-one-method-trait-before-class: TT
+trait-literal-two-literals-one-method-annotated-capture: nknk
+trait-literal-two-literals-one-method-inferred-capture: nnnn
+trait-literal-type-argument-is-recursive-alias: 1
+trait-literal-type-argument-reordering-of-order-63: t
+trait-literal-type-argument-reordering-of-order-64: t
+trait-literal-type-argument-reordering-of-order-65: t
+trait-literal-type-argument-reordering-of-order-70: t
+trait-literal-type-parameter-capture-from-other-package: 3 4
+trait-literal-unbounded-growth-in-uncalled-method-compiles: n
+trait-literal-union-repeating-member-does-not-grow: n
+trait-literal-union-with-none-on-none-does-not-grow: n
+trait-literal-unused-lambda-in-inherited-generic-method: h1
+trait-literal-uses-method-type-parameter-as-value: x
+trait-literal-uses-method-type-parameter-as-value: x
+trait-literal-uses-method-type-parameter-as-value: x
+trait-literal-uses-trait-method-not-class-override: n
+trait-literal-uses-trait-method-not-generic-class-override: n
+trait-literal-wrap-same-type-argument-annotated-self: 21
