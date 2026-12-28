@@ -34,7 +34,8 @@ static size_t reach_ct_add_types_to_trait_calls = 0;
 static size_t reach_ct_add_traits_to_type_calls = 0;
 static size_t reach_ct_scan_candidates = 0;
 static size_t reach_ct_scan_batches = 0;
-// is_subtype + is_eqtype from the scan sites
+// Pairs that the scan sites check, also when the definitions alone give the
+// answer.
 static size_t reach_ct_subtype_check_calls = 0;
 // Cap-variant fan-out entries (each queues 2-3 rmethods).
 static size_t reach_ct_cap_variant_batches_box = 0;
@@ -3492,29 +3493,6 @@ static void reach_index_type(reach_t* r, reach_type_t* t)
   }
 }
 
-static bool has_all_method_names(ast_t* sub_def, ast_t* super_def)
-{
-  ast_t* super_members = ast_childidx(super_def, 4);
-  ast_t* member = ast_child(super_members);
-
-  while(member != NULL)
-  {
-    ast_t* m = member;
-
-    if(ast_id(m) == TK_METHODGROUP)
-      m = ast_child(m);
-
-    ast_t* id = ast_childidx(m, 1);
-
-    if(ast_get(sub_def, ast_name(id)) == NULL)
-      return false;
-
-    member = ast_sibling(member);
-  }
-
-  return true;
-}
-
 typedef struct reach_pending_pair_t
 {
   reach_type_t* concrete;
@@ -3569,6 +3547,9 @@ static bool is_subtype_as_used(reach_type_t* sub, reach_type_t* super,
   {
     for(reach_spelling_t* b = &super_first; b != NULL; b = b->next)
     {
+      if(defs_rule_out_subtype(a->ast, b->ast))
+        continue;
+
       bool this_undecided = false;
 
       if(is_subtype_noting_guard(a->ast, b->ast, &this_undecided, opt))
@@ -3610,7 +3591,8 @@ static void check_subtype_edge(reach_t* r, reach_type_t* abstract,
   bool expansive = false;
   bool other = false;
 
-  if(is_subtype_noting_stops(concrete->ast, abstract->ast, &expansive, &other,
+  if(!defs_rule_out_subtype(concrete->ast, abstract->ast) &&
+    is_subtype_noting_stops(concrete->ast, abstract->ast, &expansive, &other,
     opt))
   {
     add_subtype_edge(r, abstract, concrete, opt);
@@ -3622,7 +3604,9 @@ static void check_subtype_edge(reach_t* r, reach_type_t* abstract,
 
   bool used_undecided = false;
 
-  if(is_subtype_as_used(concrete, abstract, &used_undecided, opt))
+  // Without another spelling, this would repeat the check above.
+  if(((concrete->spellings != NULL) || (abstract->spellings != NULL)) &&
+    is_subtype_as_used(concrete, abstract, &used_undecided, opt))
   {
     add_subtype_edge(r, abstract, concrete, opt);
     return;
@@ -3641,18 +3625,12 @@ static void add_types_to_trait(reach_t* r, reach_type_t* t,
   size_t i;
   reach_type_t* t2;
 
-  bool nominal_interface = false;
-  ast_t* t_def = NULL;
   bool interface = false;
   switch(ast_id(t->ast))
   {
     case TK_NOMINAL:
-    {
-      t_def = (ast_t*)ast_data(t->ast);
-      nominal_interface = ast_id(t_def) == TK_INTERFACE;
-      interface = nominal_interface;
+      interface = ast_id((ast_t*)ast_data(t->ast)) == TK_INTERFACE;
       break;
-    }
 
     case TK_UNIONTYPE:
     case TK_ISECTTYPE:
@@ -3679,21 +3657,6 @@ static void add_types_to_trait(reach_t* r, reach_type_t* t,
     switch(ast_id(t2->ast))
     {
       case TK_NOMINAL:
-      {
-        if(nominal_interface)
-        {
-          ast_t* t2_def = (ast_t*)ast_data(t2->ast);
-          if(!has_all_method_names(t2_def, t_def))
-            break;
-        }
-
-#ifdef USE_REACH_INSTRUMENT
-        reach_ct_subtype_check_calls++;
-#endif
-        check_subtype_edge(r, t, t2, opt);
-        break;
-      }
-
       case TK_TUPLETYPE:
 #ifdef USE_REACH_INSTRUMENT
         reach_ct_subtype_check_calls++;
@@ -3753,9 +3716,6 @@ static void add_types_to_trait(reach_t* r, reach_type_t* t,
 static void add_traits_to_type(reach_t* r, reach_type_t* t,
   pass_opt_t* opt)
 {
-  bool t_is_nominal = ast_id(t->ast) == TK_NOMINAL;
-  ast_t* t_def = t_is_nominal ? (ast_t*)ast_data(t->ast) : NULL;
-
 #ifdef USE_REACH_INSTRUMENT
   reach_ct_add_traits_to_type_calls++;
   reach_ct_scan_batches++;
@@ -3770,16 +3730,6 @@ static void add_traits_to_type(reach_t* r, reach_type_t* t,
   for(size_t i = 0; i < count; i++)
   {
     reach_type_t* t2 = traits[i];
-
-    if(t_is_nominal && (ast_id(t2->ast) == TK_NOMINAL))
-    {
-      ast_t* t2_def = (ast_t*)ast_data(t2->ast);
-      if(ast_id(t2_def) == TK_INTERFACE)
-      {
-        if(!has_all_method_names(t_def, t2_def))
-          continue;
-      }
-    }
 
 #ifdef USE_REACH_INSTRUMENT
     reach_ct_subtype_check_calls++;
