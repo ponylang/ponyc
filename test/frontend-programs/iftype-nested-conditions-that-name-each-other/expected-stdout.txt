@@ -1,0 +1,15 @@
+same
+narrower
+other
+other
+both
+first
+first
+none
+tag
+not tag
+not tag
+other
+tag
+not tag
+other

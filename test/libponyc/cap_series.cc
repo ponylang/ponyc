@@ -2726,6 +2726,162 @@ TEST_F(CapSeriesTest, ConstraintUnionWithAliasedTypeParamUnderViewRejected)
   TEST_ERRORS_1(bad_src, "function body isn't the result type");
 }
 
+// When the start capability becomes known, the recorded `!` and `^` stay only
+// if a type argument can be ephemeral.
+TEST_F(CapSeriesTest, ModifiersAfterTheStartCapabilityIsKnown)
+{
+  const char* base =
+    "primitive P\n"
+    "  fun f[T: Any #send, S: Any #send*, A: Any #any*](a: T, b: S, c: A) =>\n"
+    "    None\n";
+
+  TEST_COMPILE(base);
+
+  const struct
+  {
+    const char* param;
+    cap_eph_op_t first;
+    cap_eph_op_t second;
+    token_id cap;
+    bool recorded;
+    token_id eph;
+  } rows[] =
+  {
+    // `!` and then `!`.
+    {"a", CAP_EPH_ALIAS, CAP_EPH_ALIAS, TK_ISO, false, TK_ALIASED},
+    {"a", CAP_EPH_ALIAS, CAP_EPH_ALIAS, TK_CAP_ANY, false, TK_ALIASED},
+    {"a", CAP_EPH_ALIAS, CAP_EPH_ALIAS, TK_CAP_ANY_STAR, true, TK_NONE},
+    {"a", CAP_EPH_ALIAS, CAP_EPH_ALIAS, TK_CAP_SEND_STAR, true, TK_NONE},
+    // `!` and then `^`. A trn! is a box, and a `^` doesn't change that.
+    {"a", CAP_EPH_ALIAS, CAP_EPH_CONSUME, TK_TRN, false, TK_ALIASED},
+    {"a", CAP_EPH_ALIAS, CAP_EPH_CONSUME, TK_CAP_ANY_STAR, true, TK_NONE},
+    // `^` and then `!`.
+    {"a", CAP_EPH_CONSUME, CAP_EPH_ALIAS, TK_CAP_SEND, false, TK_NONE},
+    {"a", CAP_EPH_CONSUME, CAP_EPH_ALIAS, TK_CAP_SEND_STAR, true, TK_NONE},
+    // The declared type parameter can be an iso^, so `cap` can be the
+    // capability of a condition that a type argument doesn't meet.
+    {"b", CAP_EPH_ALIAS, CAP_EPH_ALIAS, TK_ISO, true, TK_NONE},
+    {"b", CAP_EPH_CONSUME, CAP_EPH_ALIAS, TK_ISO, true, TK_NONE},
+    {"c", CAP_EPH_ALIAS, CAP_EPH_ALIAS, TK_TRN, true, TK_NONE},
+    {"c", CAP_EPH_ALIAS, CAP_EPH_CONSUME, TK_ISO, true, TK_NONE}
+  };
+
+  for(const auto& row : rows)
+  {
+    SCOPED_TRACE(&row - rows);
+    ast_t* t = ast_dup(type_of(row.param));
+    ast_setid(ast_childidx(t, 1), TK_NONE);
+    type_set_eph(t, TK_NONE);
+    type_record_eph(t, row.first, t);
+    type_record_eph(t, row.second, t);
+    ASSERT_TRUE(cap_series_eph_only(t));
+
+    type_set_start_cap(t, row.cap);
+    ASSERT_EQ(row.cap, type_start_cap(t));
+    ASSERT_EQ(row.recorded, cap_series_eph_only(t));
+
+    if(!row.recorded)
+    {
+      ASSERT_TRUE(cap_series_empty(t));
+      ASSERT_EQ(row.eph, type_eph(t));
+    }
+
+    ast_free_unattached(t);
+  }
+}
+
+// Every sequence of up to three steps. Two of the four kinds of step stand for
+// both a `!` and a `^`, as a step in a type alias can.
+TEST_F(CapSeriesTest, ModifiersOfATypeParameterThatHasNoCapabilityYet)
+{
+  const char* base =
+    "primitive P\n"
+    "  fun f[T: Any #send](a: T) => None\n";
+
+  TEST_COMPILE(base);
+
+  const struct
+  {
+    cap_eph_op_t op;
+    const char* text;
+  } steps[] =
+  {
+    {CAP_EPH_ALIAS, "!"},
+    {CAP_EPH_CONSUME, "^"},
+    {CAP_EPH_ALIAS_KEEP_EPH, "(!^)"},
+    {CAP_EPH_STRIP, "(^!)"}
+  };
+
+  const token_id inputs[] = {TK_EPHEMERAL, TK_NONE, TK_ALIASED};
+  int total = 4;
+
+  for(int len = 1; len <= 3; len++, total *= 4)
+  {
+    for(int index = 0; index < total; index++)
+    {
+      // Start with nothing on the type parameter, and with the first step
+      // written on it if it is a single `!` or `^`.
+      for(bool written_first : {false, true})
+      {
+        ast_t* t = ast_dup(type_of("a"));
+        ast_setid(ast_childidx(t, 1), TK_NONE);
+        type_set_eph(t, TK_NONE);
+
+        token_id expected[] = {TK_EPHEMERAL, TK_NONE, TK_ALIASED};
+        std::string text;
+        int rest = index;
+
+        for(int i = 0; i < len; i++, rest /= 4)
+        {
+          cap_eph_op_t op = steps[rest % 4].op;
+          text += steps[rest % 4].text;
+          ASSERT_TRUE(type_must_record_eph(t));
+
+          if(written_first && (i == 0) && (op == CAP_EPH_ALIAS))
+            type_set_eph(t, TK_ALIASED);
+          else if(written_first && (i == 0) && (op == CAP_EPH_CONSUME))
+            type_set_eph(t, TK_EPHEMERAL);
+          else
+            type_record_eph(t, op, t);
+
+          for(token_id& eph : expected)
+            eph = cap_apply_eph(TK_ISO, eph, op);
+        }
+
+        SCOPED_TRACE(text);
+        token_id written = TK_NONE;
+
+        for(token_id eph : {TK_ALIASED, TK_EPHEMERAL})
+        {
+          bool same = true;
+
+          for(size_t i = 0; i < 3; i++)
+            same = same && (expected[i] ==
+              cap_apply_eph(TK_ISO, inputs[i], cap_eph_op(eph)));
+
+          if(same)
+            written = eph;
+        }
+
+        if(written != TK_NONE)
+        {
+          ASSERT_TRUE(cap_series_empty(t));
+          ASSERT_EQ(written, type_eph(t));
+        } else {
+          token_id result[] = {TK_NONE, TK_NONE, TK_NONE};
+          ASSERT_TRUE(cap_series_eph_only(t));
+          cap_series_eph_triple(t, NULL, &result[0], &result[1], &result[2]);
+
+          for(size_t i = 0; i < 3; i++)
+            ASSERT_EQ(expected[i], result[i]);
+        }
+
+        ast_free_unattached(t);
+      }
+    }
+  }
+}
+
 // Split replay applies intermediate ephemerality between capability-set views.
 TEST_F(CapSeriesTest, ReplaySplitHonorsIntermediateEphemerality)
 {

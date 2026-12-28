@@ -16361,6 +16361,51 @@ TEST_F(TraitsTest, ExplicitCapDeferredClashAndGuardedProvided)
   DO(test_expected_errors(modified_arg_narrow_bad, "verify",
     modified_arg_narrow_errs));
 
+  // The capability of `T!` and `T^` depends only on the one of T, so a guard on
+  // them does narrow T. With a type argument that has a capability of its own,
+  // as in `T ref!`, a guard says nothing about the capability of T.
+  const struct
+  {
+    const char* guard;
+    const char* arg;
+    const char* result;
+    bool ok;
+  } modified_arg_rows[] =
+  {
+    {"C ref", "T!", "C ref", true},
+    {"C ref", "T^", "C ref", true},
+    {"C box", "T!", "C box", true},
+    {"C box", "T!", "C ref", false},
+    {"C ref", "T ref!", "C ref", false},
+    {"C ref", "T ref^", "C ref", false},
+    {"C box", "T trn!", "C box", false},
+    {"C tag", "T iso!", "C ref", false},
+    {"C iso^", "T iso^", "C ref", false}
+  };
+
+  for(const auto& row : modified_arg_rows)
+  {
+    std::string src = std::string("class C\n"
+      "trait Base[A: Any #any*, B: Any #any]\n"
+      "  fun ref _b(): B\n"
+      "  fun ref get(): Any tag => None\n"
+      "  fun ref get(): B iftype A <: ") + row.guard + " => _b()\n"
+      "class Sub[T: Any #read] is Base[" + row.arg + ", T]\n"
+      "  let _v: T\n"
+      "  new create(v: T) => _v = v\n"
+      "  fun ref _b(): T => _v\n"
+      "  fun ref get(): " + row.result + " => C\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+
+    if(row.ok)
+      DO(test_compile(src.c_str(), "verify"));
+    else
+      DO(test_expected_errors(src.c_str(), "verify",
+        modified_arg_narrow_errs));
+  }
+
   // Single-declaration generic provided methods whose method type parameter
   // constraint narrows to a single capability still match an equivalent
   // interface signature on a generic receiver (`Sub[C] <: SubI[C]`).

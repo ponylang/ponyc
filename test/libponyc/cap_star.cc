@@ -201,23 +201,43 @@ INSTANTIATE_TEST_SUITE_P(Rejected, CapStarTest, testing::Values(
   star_program_t{"IftypeOnAnAlias",
     "primitive P\n"
     "  fun f[A: Foo #send*](p: Producer[A]) ? =>\n"
-    "    iftype A! <: Foo #share then let x: A = p.next()? end\n",
+    "    iftype A! <: Foo #send then let x: A = p.next()? end\n",
     "Invalid type for field of assignment: A #send*"},
+  // A can be an iso in the branch. The call then gives an iso, and a variable
+  // of type A needs an iso^.
+  star_program_t{"IftypeOnAnAliasThatAnIsoMeets",
+    "primitive P\n"
+    "  fun f[A: Foo #send*](p: Producer[A]) ? =>\n"
+    "    iftype A! <: Foo #share then let x: A = p.next()? end\n",
+    "right side must be a subtype of left side"},
+  star_program_t{"IftypeOnAnAliasOfAConstrainedTypeParamThatAnIsoMeets",
+    "type Al[Z: Any #any*] is Z\n"
+    "primitive P\n"
+    "  fun f[A: Foo #send*, B: Al[A]](p: Producer[B]) ? =>\n"
+    "    iftype B! <: Foo #share then let x: B = p.next()? end\n",
+    "right side must be a subtype of left side"},
+  star_program_t{"IftypeOnATupleWithAnAliasThatAnIsoMeets",
+    "primitive P\n"
+    "  fun f[A: Foo #send*, B: Foo #any](p: Producer[A]) ? =>\n"
+    "    iftype (A!, B) <: (Foo #share, Foo val) then\n"
+    "      let x: A = p.next()?\n"
+    "    end\n",
+    "right side must be a subtype of left side"},
   star_program_t{"IftypeOnAnEphemeral",
     "primitive P\n"
     "  fun f[A: Foo #send*](p: Producer[A]) ? =>\n"
-    "    iftype A^ <: Foo #share then let x: A = p.next()? end\n",
+    "    iftype A^ <: Foo #send^ then let x: A = p.next()? end\n",
     "Invalid type for field of assignment: A #send*"},
   star_program_t{"IftypeOnAnAliasOfAConstrainedTypeParam",
     "type Al[Z: Any #any*] is Z\n"
     "primitive P\n"
     "  fun f[A: Foo #send*, B: Al[A]](p: Producer[B]) ? =>\n"
-    "    iftype B! <: Foo #share then let x: B = p.next()? end\n",
+    "    iftype B! <: Foo #send then let x: B = p.next()? end\n",
     "Invalid type for field of assignment: B #send*"},
   star_program_t{"IftypeOnATupleWithAnAlias",
     "primitive P\n"
     "  fun f[A: Foo #send*, B: Foo #any](p: Producer[A]) ? =>\n"
-    "    iftype (A!, B) <: (Foo #share, Foo val) then\n"
+    "    iftype (A!, B) <: (Foo #send, Foo val) then\n"
     "      let x: A = p.next()?\n"
     "    end\n",
     "Invalid type for field of assignment: A #send*"},
@@ -253,28 +273,28 @@ INSTANTIATE_TEST_SUITE_P(Rejected, CapStarTest, testing::Values(
   star_program_t{"GuardOnAnAlias",
     "primitive P\n"
     "  fun f[A: Foo #send*](p: Producer[A]) ? => p.next()?\n"
-    "  fun f[A: Foo #send*](p: Producer[A]) iftype A! <: Foo val ? =>\n"
+    "  fun f[A: Foo #send*](p: Producer[A]) iftype A! <: Foo iso ? =>\n"
     "    let x: A = p.next()?\n",
     "Invalid type for field of assignment: A #send*"},
   star_program_t{"GuardOnATupleWithAnAlias",
     "primitive P\n"
     "  fun f[A: Foo #send*, B: Foo #any](p: Producer[A]) ? => p.next()?\n"
     "  fun f[A: Foo #send*, B: Foo #any](p: Producer[A])\n"
-    "    iftype (A!, B) <: (Foo val, Foo val) ? =>\n"
+    "    iftype (A!, B) <: (Foo iso, Foo val) ? =>\n"
     "    let x: A = p.next()?\n",
     "Invalid type for field of assignment: A #send*"},
   star_program_t{"OrGuardWithAnAliasLast",
     "primitive P\n"
     "  fun f[A: Foo #any*](p: Producer[A]) ? => p.next()?\n"
     "  fun f[A: Foo #any*](p: Producer[A])\n"
-    "    iftype A <: Foo val or A! <: Foo ref ? =>\n"
+    "    iftype A <: Foo val or A! <: Foo iso ? =>\n"
     "    let x: A = p.next()?\n",
-    "Invalid type for field of assignment: A #any*"},
+    "Invalid type for field of assignment: A #send*"},
   star_program_t{"OrGuardWithAnAliasFirst",
     "primitive P\n"
     "  fun f[A: Foo #any*](p: Producer[A]) ? => p.next()?\n"
     "  fun f[A: Foo #any*](p: Producer[A])\n"
-    "    iftype A! <: Foo val or A <: Foo ref ? =>\n"
+    "    iftype A! <: Foo iso or A <: Foo ref ? =>\n"
     "    let x: A = p.next()?\n",
     "Invalid type for field of assignment: A #any*"},
   star_program_t{"AliasOfAConstrainedAlias",
@@ -505,6 +525,61 @@ INSTANTIATE_TEST_SUITE_P(Rejected, CapStarTest, testing::Values(
   program_name);
 
 INSTANTIATE_TEST_SUITE_P(Accepted, CapStarTest, testing::Values(
+  star_program_t{"IftypeOnAnAlias",
+    "primitive P\n"
+    "  fun f[A: Foo #send*](p: Producer[A]) ? =>\n"
+    "    iftype A! <: Foo val then let x: A = p.next()? end\n",
+    NULL},
+  star_program_t{"IftypeOnAnAliasThatAnIsoMeets",
+    "primitive P\n"
+    "  fun f[A: Foo #send*](p: {(): A^ ?} ref) ? =>\n"
+    "    iftype A! <: Foo #share then let x: A = p()? end\n",
+    NULL},
+  star_program_t{"IftypeOnAnEphemeral",
+    "primitive P\n"
+    "  fun f[A: Foo #send*](p: Producer[A]) ? =>\n"
+    "    iftype A^ <: Foo #share then let x: A = p.next()? end\n",
+    NULL},
+  star_program_t{"IftypeOnAnAliasOfAConstrainedTypeParam",
+    "type Al[Z: Any #any*] is Z\n"
+    "primitive P\n"
+    "  fun f[A: Foo #send*, B: Al[A]](p: Producer[B]) ? =>\n"
+    "    iftype B! <: Foo val then let x: B = p.next()? end\n",
+    NULL},
+  star_program_t{"IftypeOnATupleWithAnAlias",
+    "primitive P\n"
+    "  fun f[A: Foo #send*, B: Foo #any](p: Producer[A]) ? =>\n"
+    "    iftype (A!, B) <: (Foo val, Foo val) then\n"
+    "      let x: A = p.next()?\n"
+    "    end\n",
+    NULL},
+  star_program_t{"GuardOnAnAlias",
+    "primitive P\n"
+    "  fun f[A: Foo #send*](p: Producer[A]) ? => p.next()?\n"
+    "  fun f[A: Foo #send*](p: Producer[A]) iftype A! <: Foo val ? =>\n"
+    "    let x: A = p.next()?\n",
+    NULL},
+  star_program_t{"GuardOnATupleWithAnAlias",
+    "primitive P\n"
+    "  fun f[A: Foo #send*, B: Foo #any](p: Producer[A]) ? => p.next()?\n"
+    "  fun f[A: Foo #send*, B: Foo #any](p: Producer[A])\n"
+    "    iftype (A!, B) <: (Foo val, Foo val) ? =>\n"
+    "    let x: A = p.next()?\n",
+    NULL},
+  star_program_t{"OrGuardWithAnAliasLast",
+    "primitive P\n"
+    "  fun f[A: Foo #any*](p: Producer[A]) ? => p.next()?\n"
+    "  fun f[A: Foo #any*](p: Producer[A])\n"
+    "    iftype A <: Foo val or A! <: Foo ref ? =>\n"
+    "    let x: A = p.next()?\n",
+    NULL},
+  star_program_t{"OrGuardWithAnAliasFirst",
+    "primitive P\n"
+    "  fun f[A: Foo #any*](p: Producer[A]) ? => p.next()?\n"
+    "  fun f[A: Foo #any*](p: Producer[A])\n"
+    "    iftype A! <: Foo val or A <: Foo ref ? =>\n"
+    "    let x: A = p.next()?\n",
+    NULL},
   star_program_t{"ReturnType",
     "primitive P\n"
     "  fun f[A: Any #any*](p: Producer[A]): A ? => p.next()?\n",

@@ -1045,7 +1045,7 @@ static bool scope_hash(ast_t* typeparamref, size_t* hash, void* env)
   // A `^`, a `!` or a recorded change makes another type of the argument.
   ast_t* eph = ast_childidx(typeparamref, 2);
 
-  if((ast_id(eph) != TK_NONE) || (ast_sibling(eph) != NULL))
+  if((ast_id(eph) != TK_NONE) || !cap_series_empty(typeparamref))
   {
     for(ast_t* c = ast_childidx(typeparamref, 1); c != NULL; c = ast_sibling(c))
       *hash = (*hash * 31) + type_tree_hash(c);
@@ -1604,7 +1604,7 @@ ast_t* typealias_nominal_def(ast_t* type)
   return def;
 }
 
-// Whether `type` is written with no capability and no `^`/`!`.
+// Whether `type` has no capability and no `^`/`!`, written or recorded.
 static bool unmodified(ast_t* type)
 {
   switch(ast_id(type))
@@ -1693,8 +1693,8 @@ static ast_t* renaming_next(ast_t* def)
 
 // The type parameter `def` renames, or SIZE_MAX: its body, once the
 // unmodified references to renaming aliases in it are replaced by the type
-// they rename, must be one of its type parameters, written without a
-// capability or `^`/`!`. The alias the body refers to must already be
+// they rename, must be one of its type parameters, with no capability and no
+// `^`/`!`, written or recorded. The alias the body refers to must already be
 // recorded.
 static size_t renames_from_body(ast_t* def)
 {

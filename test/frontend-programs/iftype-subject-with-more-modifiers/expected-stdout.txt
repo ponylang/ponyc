@@ -1,0 +1,17 @@
+iso^: iso^ tag iso iso^ iso iso none
+iso: tag tag iso tag iso tag none
+trn^: trn^ box trn trn^ trn trn none
+trn: box box trn box trn box none
+ref: same same same same same same none
+val: same same same same same same none
+box: box box box box box box none
+tag: tag tag tag tag tag tag none
+iso^: (A!)! tag; (P!)^ iso^; (P!)! tag; overridden
+iso: (A!)^ tag; (P!)! tag; (P!)! tag; (P!)! tag
+trn^: none; none; none; none
+trn: none; none; none; none
+tag: (A^)! tag; (P!)! tag; (P!)! tag; (P!)! tag
+both; first; no; both
+inherited; inherited; local; none; inherited; inherited; local; none
+second; second; first; none; second; first; none
+iso^; iso; trn^; iso^; iso; inherited; local

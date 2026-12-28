@@ -92,21 +92,35 @@ bool typeparam_narrowed_by(ast_t* def, ast_t* owner);
 // a `B: Foo[A]` has the constraint `Foo[A]`, where A is the narrowed one.
 bool typeparam_is_dependent_narrowing(ast_t* narrowing);
 
-// The flags for the TK_ISECTTYPE that is the constraint of a narrowing: its
-// first child is the constraint without the condition, and its second child is
-// the right side of the condition. `eph` is the `!` or `^` on the subject, or
-// TK_NONE. The result is 0 only for TK_NONE. With any other result, the
-// constraint isn't right before typeparam_finish_narrowing changes it.
-uint32_t typeparam_subject_flags(token_id eph);
+// A copy of `right`, the right side of an iftype condition or of a clause of a
+// guard that has the subject `subject`, for typeparam_narrowed_constraint. The
+// `!` and `^` on the subject are first reduced to the fewest with the same
+// effect. For each that is left, the copy is in a TK_ISECTTYPE that records
+// which, and `modified` is set to true. If the subject's capability is
+// converted, as in the type argument `Id[A] iso` for a trait, the result stands
+// for any type, and `modified` is set to true too. This never sets `modified`
+// to false.
+ast_t* typeparam_subject_right(ast_t* right, ast_t* subject, bool* modified);
 
-// A copy of `right`, the right side of a clause of an `or` guard, for the union
-// of the right sides of all clauses. With a `!` on the clause's subject, the
-// copy is in a TK_ISECTTYPE that marks it with AST_FLAG_ALIASED_SUBJECT.
-ast_t* typeparam_or_clause_right(ast_t* right, token_id eph);
+// The constraint of a narrowing: `current`, the constraint without the
+// condition, together with `right`, which is from typeparam_subject_right, or
+// for an `or` guard the union of those for all clauses. Takes ownership of
+// both. If `modified` is true, the constraint isn't right before
+// typeparam_finish_narrowing changes it.
+ast_t* typeparam_narrowed_constraint(ast_t* current, ast_t* right,
+  bool modified);
 
-// The flags that a clause of an `or` guard adds to the constraint with that
-// union.
-uint32_t typeparam_or_clause_flags(token_id eph);
+// The right side that typeparam_subject_right made `right` from. For an `or`
+// guard, this returns the union of the copies for its clauses unchanged. A
+// TK_DONTCARETYPE is returned unchanged too.
+ast_t* typeparam_written_right(ast_t* right);
+
+// `narrowed` was the narrowing of a trait's type parameter, and is now the
+// narrowing of the type parameter that the type argument `arg` names. Change
+// its constraint from what the argument has to meet to what that type parameter
+// has to meet. They differ if the argument has a `!` or a `^`. With
+// `P <: C tag` and the type argument `A!`, A can be a C iso.
+void typeparam_narrow_argument(ast_t* narrowed, ast_t* arg);
 
 // The innermost TK_ISECTTYPE in the constraint of `def`, a type parameter, that
 // typeparam_finish_narrowing has to change, or NULL. In `iftype A! <: R`, R
@@ -116,13 +130,16 @@ uint32_t typeparam_or_clause_flags(token_id eph);
 ast_t* typeparam_modified_narrowing(ast_t* def);
 
 // Replace R in `narrowing`, from typeparam_modified_narrowing, with what a type
-// argument T for `def` meets when T! or T^ meets R. For `A! <: C tag`, T can be
-// a C tag or a C iso, and for `A! <: C box`, a C box or a C trn. This adds the
-// iso or the trn only if the constraint without the condition allows it. The
-// result can allow more than such a T, and never less: it leaves out R if the
-// declared constraint of `def` has #send* or #any*, and it leaves out tuples,
-// arrows and parts of a very large R. If `use_right` is false, it also leaves
-// out R. Call this only when every name in the program is resolved.
+// argument T for `def` meets when T, after each `!` and `^` of the subject,
+// meets R. For `A! <: C tag`, T can be a C tag or a C iso, and for
+// `A! <: C box`, a C box or a C trn. For `A! <: C iso`, T can only be a C iso^.
+// This adds such a capability only if the constraint without the condition
+// allows it. The result can allow more than such a T, and never less: it leaves
+// out tuples, arrows and parts of a very large R. If no T meets R, the result
+// only has capabilities from R, and the constraint without the condition may
+// allow none of them (ponylang/ponyc#8002). If
+// `use_right` is false, it also leaves out R. Call this only when every name in
+// the program is resolved.
 void typeparam_finish_narrowing(ast_t* def, ast_t* narrowing, bool use_right);
 
 // The iftype or guard clause whose store holds `def`, or NULL if `def` is not
@@ -445,6 +462,12 @@ ast_t* typeparam_lower_nested(ast_t* typeparamref, pass_opt_t* opt);
  * typeparam_set_cap gives it.
  */
 token_id typeparam_constraint_cap(ast_t* typeparamref);
+
+/**
+ * What typeparam_constraint_cap gives for the constraint outside of every
+ * condition. It's the same if `typeparamref` doesn't refer to a narrowing.
+ */
+token_id typeparam_declared_cap(ast_t* typeparamref);
 
 /**
  * Keep the refcaps that references to type aliases without type arguments, such

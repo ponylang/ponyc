@@ -478,8 +478,9 @@ bool guard_with_clauses_unsatisfiable(ast_t* guard, ast_t** subs,
  * method.
  *
  * False doesn't show that the code can run. Always false if `at` isn't in a
- * method, or if it's in a method of an object literal, a lambda or a partial
- * application.
+ * method. For code in an object literal, a lambda or a partial application, an
+ * iftype around it doesn't count. The guard of the method around the literal
+ * counts only as a part of the constraints of the literal's type parameters.
  */
 bool guard_never_runs(ast_t* at, ast_t* a, ast_t* b, pass_opt_t* opt);
 

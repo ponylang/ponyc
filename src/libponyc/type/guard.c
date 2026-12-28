@@ -4398,6 +4398,11 @@ static ast_t* extract_constraint_upper(ast_t* type,
         (CAPSET_ISO_EPH | CAPSET_TRN_EPH)) != 0))
     {
       ast_t* unaliased = ast_dup(type);
+
+      // The `!` can be a recorded change.
+      if(cap_series_eph_only(unaliased))
+        type_clear_changes(unaliased);
+
       type_set_eph(unaliased, TK_NONE);
       ast_t* upper_unaliased = typeparam_upper_nested(unaliased, opt);
       ast_free_unattached(unaliased);
@@ -5806,16 +5811,12 @@ iftype_eval_t guard_simplify_on_method(ast_t* method, pass_opt_t* opt)
         if(store0 != NULL)
         {
           ast_t* union_super = NULL;
-          uint32_t flags = 0;
+          bool modified = false;
 
           for(ast_t* c = ast_child(guard); c != NULL; c = ast_sibling(c))
           {
-            // The type argument for a trait's type parameter can be any type.
-            ast_t* sub = ast_child(c);
-            token_id eph = (ast_id(sub) == TK_TYPEPARAMREF) ?
-              type_eph(sub) : TK_NONE;
-            ast_t* sup = typeparam_or_clause_right(ast_childidx(c, 1), eph);
-            flags |= typeparam_or_clause_flags(eph);
+            ast_t* sup = typeparam_subject_right(ast_childidx(c, 1),
+              ast_child(c), &modified);
 
             if(union_super == NULL)
             {
@@ -5843,13 +5844,10 @@ iftype_eval_t guard_simplify_on_method(ast_t* method, pass_opt_t* opt)
               {
                 ast_t* parent_c = ast_childidx(parent_tp, 1);
 
-                if(!is_own_constraint(parent_c, parent_tp) || (flags != 0))
+                if(!is_own_constraint(parent_c, parent_tp) || modified)
                 {
-                  ast_t* isect = ast_from(new_constraint, TK_ISECTTYPE);
-                  ast_append(isect, ast_dup(parent_c));
-                  ast_append(isect, new_constraint);
-                  ast_setflag(isect, flags);
-                  new_constraint = isect;
+                  new_constraint = typeparam_narrowed_constraint(
+                    ast_dup(parent_c), new_constraint, modified);
                 }
               }
 
@@ -6942,10 +6940,10 @@ static void collect_related_typeparams(ast_vec_t* params)
 // the declared constraint.
 static bool is_plain_ref(ast_t* type, pass_opt_t* opt)
 {
-  if((ast_id(type) != TK_TYPEPARAMREF) || !cap_series_empty(type))
+  if((ast_id(type) != TK_TYPEPARAMREF) || !cap_series_only_modifiers(type))
     return false;
 
-  if(type_eph(type) == TK_NONE)
+  if(!type_has_eph_modifier(type))
     return true;
 
   ast_t* ref = case_ref_make(declared_typeparam(type), opt);
@@ -7795,11 +7793,6 @@ bool guard_never_runs(ast_t* at, ast_t* a, ast_t* b, pass_opt_t* opt)
   }
 
   if(method == NULL)
-    return false;
-
-  // The type parameters of an object literal or a lambda can have a narrowing
-  // as their declared constraint.
-  if(ast_checkflag(ast_parent(ast_parent(method)), AST_FLAG_OBJECT_LITERAL))
     return false;
 
   // The guard is evaluated to select the method, so a type in it is used even
@@ -8885,8 +8878,11 @@ static void case_typeparams_free(case_typeparam_t* list)
 // is anything else, or if its `!` or `^` can change the capability.
 static case_typeparam_t* case_plain_ref(case_typeparam_t* list, ast_t* type)
 {
-  if((ast_id(type) != TK_TYPEPARAMREF) || !cap_series_empty(type) ||
-    ((type_eph(type) != TK_NONE) && cap_tracks_eph(type_cap(type))))
+  // Check the capability from before the `!` and `^`. type_cap is the one after
+  // them. For `(A!)!` with #any*, that's #alias. Another `!` can't change that,
+  // but the first two can change an iso^ to a tag.
+  if((ast_id(type) != TK_TYPEPARAMREF) || !cap_series_only_modifiers(type) ||
+    (type_has_eph_modifier(type) && cap_tracks_eph(type_start_cap(type))))
     return NULL;
 
   return case_typeparam_find(list, (ast_t*)ast_data(type));

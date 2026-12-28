@@ -385,6 +385,18 @@ bool cap_series_owns_eph(ast_t* type);
 bool cap_series_eph_only(ast_t* type);
 
 /**
+ * Whether a type has no recorded changes other than `!` and `^`. Also true if
+ * it has no recorded changes.
+ */
+bool cap_series_only_modifiers(ast_t* type);
+
+/**
+ * Whether `type`, which isn't an arrow, has a `!` or a `^`, in type_eph or as a
+ * recorded change that no conversion or view comes with.
+ */
+bool type_has_eph_modifier(ast_t* type);
+
+/**
  * Whether `type` is a type parameter with #send* or #any*, or its `^`, so that
  * it can be an iso^ or a trn^. False for its `!`.
  */
@@ -550,10 +562,10 @@ size_t arrow_mods_ops(ast_t* arrow, cap_eph_op_t out[2]);
  * The text of the modifier at `index`, in the order that they apply: `!`, `^`,
  * or `unaliased` for an unalias, which has no symbol. NULL if `index` is past
  * the last one. For an arrow, these are the modifiers of the arrow as a whole.
- * For a type parameter with #send* or #any*, they are its recorded `!` and `^`.
- * type_eph can have the `^` too, so print one or the other. Any other type has
- * none here. One recorded change can give two modifiers, such as `!` and then
- * `^`.
+ * For a type parameter whose only recorded changes are modifiers, they are
+ * those modifiers. type_eph can have the `^` too, so print one or the other.
+ * Any other type has none here. One recorded change can give two modifiers,
+ * such as `!` and then `^`.
  */
 const char* type_modifier_text(ast_t* type, size_t index);
 
@@ -758,10 +770,26 @@ void type_convert(ast_t* type, capentry_kind_t kind, token_id result,
 bool type_apply_eph(ast_t* type, cap_eph_op_t op, ast_t* pos);
 
 /**
- * Do what `op` does to the ephemerality of `type`: with type_apply_eph if
- * cap_series_owns_eph(type) is true, and with type_set_eph if it isn't.
+ * Do what `op` does to the ephemerality of `type`: with type_record_eph if
+ * type_must_record_eph(type) is true, with type_apply_eph if
+ * cap_series_owns_eph(type) is true, and with type_set_eph otherwise.
  */
 void type_change_eph(ast_t* type, cap_eph_op_t op, ast_t* pos);
+
+/**
+ * Whether `type` is a type parameter whose capability isn't known yet, with
+ * nothing on it but `!` and `^`, if anything. type_eph has room for only one of
+ * them. Use type_record_eph to add another.
+ */
+bool type_must_record_eph(ast_t* type);
+
+/**
+ * Do `op` to `type`, a type parameter whose capability isn't known yet, after
+ * the `!` and `^` that it has. If the result is a single `!` or `^`, `type` is
+ * the same as if that was written on it. Otherwise, the changes are recorded,
+ * with the position `pos`.
+ */
+void type_record_eph(ast_t* type, cap_eph_op_t op, ast_t* pos);
 
 /**
  * The operation of a written `eph`, TK_ALIASED or TK_EPHEMERAL.
@@ -795,10 +823,14 @@ token_id type_start_eph(ast_t* type);
 
 /**
  * Set the start capability of a type that the caller owns. Its recorded
- * changes and start ephemerality stay. Call this only on a type with no
- * recorded changes, on one whose start is TK_NONE, or on a type parameter
- * reference. The changes are replayed on the new start (updating ephemerality
- * too for trailing views).
+ * changes and start ephemerality stay, except in the case below. Call this
+ * only on a type with no recorded changes, on one whose start is TK_NONE, or
+ * on a type parameter reference. The changes are replayed on the new start
+ * (updating ephemerality too for trailing views).
+ * The exception is a type whose start is TK_NONE and whose recorded changes are
+ * only `!` and `^`, when neither `cap` nor what typeparam_declared_cap gives is
+ * TK_NONE, #send* or #any*. A single `!` or `^`, or nothing, replaces the
+ * changes then, whichever has the same effect.
  * If `cap` is #send* or #any* and the type has a `!` or a `^` that isn't
  * recorded, this does to it what type_set_eph does. If the recorded start has
  * one, the start becomes the set without iso^, and the `^` stays.
