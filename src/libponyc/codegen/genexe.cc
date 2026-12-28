@@ -1748,27 +1748,21 @@ static int write_lines(const std::string& path,
 }
 
 // Run ponylink with stack_limit as its soft stack limit, or with this process's
-// limit if stack_limit is 0, and wait for it. A new process gets the limit of
-// the one that starts it.
+// limit if stack_limit is 0, and wait for it.
 static pony_command_result_t run_ponylink(const char* const argv[],
   uint64_t stack_limit)
 {
-  struct rlimit own;
-  bool changed = false;
+  if(stack_limit == 0)
+    return pony_run_command(argv);
 
-  if((stack_limit != 0) && (getrlimit(RLIMIT_STACK, &own) == 0))
-  {
-    struct rlimit limit = own;
-    limit.rlim_cur = (rlim_t)stack_limit;
-    changed = setrlimit(RLIMIT_STACK, &limit) == 0;
-  }
+  pid_t pid;
+  int spawn_error = pony_spawn_with_stack_limit(&pid, argv[0], argv,
+    (rlim_t)stack_limit);
 
-  pony_command_result_t result = pony_run_command(argv);
+  if(spawn_error != 0)
+    return pony_command_result(pony_command_result_t::NOT_STARTED, spawn_error);
 
-  if(changed)
-    setrlimit(RLIMIT_STACK, &own);
-
-  return result;
+  return pony_wait_command(pid);
 }
 
 // Run ponylink for the link and wait for it or, when opt->defer_link is set,

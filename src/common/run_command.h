@@ -10,12 +10,14 @@
 #ifdef PLATFORM_IS_POSIX_BASED
 
 #include <errno.h>
+#include <fcntl.h>
 #include <signal.h>
 #include <spawn.h>
 #include <unistd.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 
@@ -178,16 +180,8 @@ static inline pony_command_result_t pony_wait_result(int status)
     WEXITSTATUS(status));
 }
 
-// Run argv[0] with argv as its arguments, without a shell, and wait for it.
-// argv[0] is looked up on PATH when it contains no slash.
-static inline pony_command_result_t pony_run_command(const char* const argv[])
+static inline pony_command_result_t pony_wait_command(pid_t pid)
 {
-  pid_t pid;
-  int spawn_error = pony_spawn_command(&pid, argv[0], argv, NULL);
-
-  if(spawn_error != 0)
-    return pony_command_result(pony_command_result_t::NOT_STARTED, spawn_error);
-
   // Retry on EINTR so a signal delivered while waiting isn't taken for a
   // failure of the command.
   int status;
@@ -201,6 +195,90 @@ static inline pony_command_result_t pony_run_command(const char* const argv[])
     return pony_command_result(pony_command_result_t::NOT_WAITED, errno);
 
   return pony_wait_result(status);
+}
+
+// Start path, which contains a slash, with argv as its arguments and with
+// stack_limit as its soft stack limit, or with this process's limit if that one
+// can't be set. Returns 0 and sets *pid, or returns the error number.
+//
+// Only the child changes its limit. If this process lowered its own limit and
+// raised it again, its stack could no longer grow past the lower limit on
+// FreeBSD, although getrlimit would return the raised one. Lowering the limit
+// in a vfork child has the same effect, because the child shares this process's
+// memory map. posix_spawn has no attribute for a limit.
+static inline int pony_spawn_with_stack_limit(pid_t* pid, const char* path,
+  const char* const argv[], rlim_t stack_limit)
+{
+  // The child writes execv's error number here. A successful execv closes the
+  // pipe, so the read below finds its end.
+  int fds[2];
+  if(pipe(fds) != 0)
+    return errno;
+
+  if((fcntl(fds[0], F_SETFD, FD_CLOEXEC) == -1) ||
+    (fcntl(fds[1], F_SETFD, FD_CLOEXEC) == -1))
+  {
+    int error = errno;
+    close(fds[0]);
+    close(fds[1]);
+    return error;
+  }
+
+  *pid = fork();
+
+  if(*pid == 0)
+  {
+    struct rlimit limit;
+
+    if(getrlimit(RLIMIT_STACK, &limit) == 0)
+    {
+      limit.rlim_cur = stack_limit;
+      setrlimit(RLIMIT_STACK, &limit);
+    }
+
+    execv(path, (char* const*)argv);
+
+    int error = errno;
+    ssize_t written = write(fds[1], &error, sizeof(error));
+    (void)written;
+    _exit(127);
+  }
+
+  int error = (*pid == -1) ? errno : 0;
+  close(fds[1]);
+
+  if(error == 0)
+  {
+    ssize_t count;
+    int child_error;
+
+    do
+    {
+      count = read(fds[0], &child_error, sizeof(child_error));
+    } while((count == -1) && (errno == EINTR));
+
+    if(count == sizeof(child_error))
+    {
+      error = child_error;
+      pony_wait_command(*pid);
+    }
+  }
+
+  close(fds[0]);
+  return error;
+}
+
+// Run argv[0] with argv as its arguments, without a shell, and wait for it.
+// argv[0] is looked up on PATH when it contains no slash.
+static inline pony_command_result_t pony_run_command(const char* const argv[])
+{
+  pid_t pid;
+  int spawn_error = pony_spawn_command(&pid, argv[0], argv, NULL);
+
+  if(spawn_error != 0)
+    return pony_command_result(pony_command_result_t::NOT_STARTED, spawn_error);
+
+  return pony_wait_command(pid);
 }
 
 // Describe how running a program that didn't succeed ended. `name` names the
