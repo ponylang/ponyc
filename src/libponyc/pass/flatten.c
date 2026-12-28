@@ -1,4 +1,5 @@
 #include "flatten.h"
+#include "refer.h"
 #include "sugar.h"
 #include "../ast/printbuf.h"
 #include "../ast/stringtab.h"
@@ -13,6 +14,7 @@
 #include "../type/typealias.h"
 #include "../type/typeparam.h"
 #include "../type/viewpoint.h"
+#include "../type/written_type.h"
 #include "../../libponyrt/mem/pool.h"
 #include "ponyassert.h"
 #include <stdlib.h>
@@ -136,17 +138,15 @@ static ast_result_t flatten_isect(pass_opt_t* opt, ast_t* ast)
   return r;
 }
 
-// What a written type parameter constraint can't hold after its type aliases
-// are expanded: a tuple, an arrow, or an ephemeral (`^`) type. The syntax pass
-// rejects one written directly in a constraint (a `^` only on a nominal type),
-// but it runs before aliases are expanded and doesn't check a lambda type's
-// `^`.
+// What a condition, or a constraint that the compiler built, can't hold after
+// its type aliases are expanded. For a constraint that the program wrote,
+// check_constraint in written_type.c has these rules, and report_written_error
+// reports the error.
 typedef enum
 {
   FORBIDDEN_NONE,
   FORBIDDEN_TUPLE,
-  FORBIDDEN_ARROW,
-  FORBIDDEN_EPHEMERAL
+  FORBIDDEN_ARROW
 } forbidden_t;
 
 // The memo stores a pointer, so each recorded kind points into this table.
@@ -154,18 +154,15 @@ static const forbidden_t forbidden_kinds[] =
 {
   FORBIDDEN_NONE,
   FORBIDDEN_TUPLE,
-  FORBIDDEN_ARROW,
-  FORBIDDEN_EPHEMERAL
+  FORBIDDEN_ARROW
 };
 
 // The kind of the first forbidden type in `type`: the type itself, a union or
 // intersection member, or a type behind an alias reference or with recorded
 // steps. Type arguments, lambda type signatures and tuple elements are not part
-// of the constraint, so the walk doesn't enter them. If `with_ephemeral` is
-// false, an ephemeral type doesn't count. A memo's results hold only for the
-// `with_ephemeral` value that recorded them.
-static forbidden_t forbidden_walk(ast_t* type, bool with_ephemeral,
-  alias_memo_t* memo, pass_opt_t* opt)
+// of the constraint, so the walk doesn't enter them.
+static forbidden_t forbidden_walk(ast_t* type, alias_memo_t* memo,
+  pass_opt_t* opt)
 {
   switch(ast_id(type))
   {
@@ -182,21 +179,9 @@ static forbidden_t forbidden_walk(ast_t* type, bool with_ephemeral,
       if(recorded == NULL)
         return FORBIDDEN_NONE;
 
-      forbidden_t found = forbidden_walk(recorded, with_ephemeral, memo, opt);
+      forbidden_t found = forbidden_walk(recorded, memo, opt);
       ast_free_unattached(recorded);
       return found;
-    }
-
-    case TK_NOMINAL:
-    case TK_TYPEPARAMREF:
-    {
-      ast_t* eph_node = type_eph_node(type);
-
-      if(with_ephemeral && ((type_eph(type) == TK_EPHEMERAL) ||
-        ast_checkflag(eph_node, AST_FLAG_WRITTEN_EPHEMERAL)))
-        return FORBIDDEN_EPHEMERAL;
-
-      return FORBIDDEN_NONE;
     }
 
     case TK_UNIONTYPE:
@@ -206,7 +191,7 @@ static forbidden_t forbidden_walk(ast_t* type, bool with_ephemeral,
       for(ast_t* child = ast_child(type); child != NULL;
         child = ast_sibling(child))
       {
-        forbidden_t found = forbidden_walk(child, with_ephemeral, memo, opt);
+        forbidden_t found = forbidden_walk(child, memo, opt);
 
         if(found != FORBIDDEN_NONE)
           return found;
@@ -227,7 +212,7 @@ static forbidden_t forbidden_walk(ast_t* type, bool with_ephemeral,
 
       if(unfolded != NULL)
       {
-        found = forbidden_walk(unfolded, with_ephemeral, memo, opt);
+        found = forbidden_walk(unfolded, memo, opt);
         ast_free_unattached(unfolded);
       }
 
@@ -332,89 +317,10 @@ static bool* used_typeargs(ast_t* ref, size_t* count)
   return used;
 }
 
-static bool viewpoint_walk(ast_t* type, astlist_t** searched);
-
-// viewpoint_walk for part of an alias's declaration, its body or a type
-// parameter's default. Each part is searched once, because the result doesn't
-// depend on the type arguments, and a viewpoint ends the whole search.
-static bool viewpoint_in_declaration(ast_t* type, astlist_t** searched)
+static void tuple_error(pass_opt_t* opt, ast_t* constraint)
 {
-  if(astlist_find(*searched, type) != NULL)
-    return false;
-
-  *searched = astlist_push(*searched, type);
-  return viewpoint_walk(type, searched);
-}
-
-// Whether `type` is a written viewpoint (`->`) or has one as a member of a
-// union, an intersection or a tuple, also behind an alias reference or in a
-// type argument that the alias uses there. This looks at the types as they are
-// written, because unfolding an alias can reduce a viewpoint: with
-// `type W is box->String ref`, typealias_unfold gives `String box` for `W`.
-// `searched` has the parts of alias declarations that this has entered already.
-static bool viewpoint_walk(ast_t* type, astlist_t** searched)
-{
-  switch(ast_id(type))
-  {
-    case TK_ARROW:
-    {
-      ast_t* recorded = viewpoint_recorded_type(type);
-      return (recorded == NULL) || viewpoint_walk(recorded, searched);
-    }
-
-    case TK_UNIONTYPE:
-    case TK_ISECTTYPE:
-    case TK_TUPLETYPE:
-      for(ast_t* child = ast_child(type); child != NULL;
-        child = ast_sibling(child))
-      {
-        if(viewpoint_walk(child, searched))
-          return true;
-      }
-
-      return false;
-
-    case TK_TYPEALIASREF:
-    {
-      ast_t* def = (ast_t*)ast_data(type);
-      ast_t* body = typealias_body(def);
-      bool found = (body != NULL) && viewpoint_in_declaration(body, searched);
-
-      size_t count;
-      bool* used = used_typeargs(type, &count);
-      ast_t* arg = ast_child(ast_childidx(type, 1));
-      ast_t* typeparam = ast_child(ast_childidx(def, 1));
-
-      for(size_t i = 0; (i < count) && !found; i++)
-      {
-        // The argument made from a default can have its viewpoints reduced
-        // already, so look at the default in the alias's declaration.
-        if(used[i])
-          found = ast_checkflag(arg, AST_FLAG_DEFAULT_TYPEARG) ?
-            viewpoint_in_declaration(ast_childidx(typeparam, 2), searched) :
-            viewpoint_walk(arg, searched);
-
-        arg = ast_sibling(arg);
-        typeparam = ast_sibling(typeparam);
-      }
-
-      if(used != NULL)
-        ponyint_pool_free_size(count * sizeof(bool), used);
-
-      return found;
-    }
-
-    default:
-      return false;
-  }
-}
-
-static bool has_viewpoint(ast_t* type)
-{
-  astlist_t* searched = NULL;
-  bool found = viewpoint_walk(type, &searched);
-  astlist_free(searched);
-  return found;
+  ast_error(opt->check.errors, constraint, "constraint contains a tuple; "
+    "tuple types can't be used as type constraints");
 }
 
 static void viewpoint_error(pass_opt_t* opt, ast_t* constraint)
@@ -425,53 +331,22 @@ static void viewpoint_error(pass_opt_t* opt, ast_t* constraint)
 
 // The kind of a forbidden type in `type`. A viewpoint that unfolding an alias
 // reduces counts only if there is no other forbidden type.
-static forbidden_t forbidden_kind(ast_t* type, bool with_ephemeral,
-  alias_memo_t* memo, pass_opt_t* opt)
+static forbidden_t forbidden_kind(ast_t* type, alias_memo_t* memo,
+  pass_opt_t* opt)
 {
-  forbidden_t found = forbidden_walk(type, with_ephemeral, memo, opt);
+  forbidden_t found = forbidden_walk(type, memo, opt);
 
   if(found != FORBIDDEN_NONE)
     return found;
 
-  return has_viewpoint(type) ? FORBIDDEN_ARROW : FORBIDDEN_NONE;
+  return written_type_has_arrow(type) ? FORBIDDEN_ARROW : FORBIDDEN_NONE;
 }
 
-// The member of `constraint` that holds the first forbidden type, through
-// union and intersection members. NULL if there is none.
-static ast_t* forbidden_member(ast_t* constraint, bool with_ephemeral,
-  alias_memo_t* memo, forbidden_t* kind, pass_opt_t* opt)
-{
-  switch(ast_id(constraint))
-  {
-    case TK_UNIONTYPE:
-    case TK_ISECTTYPE:
-      for(ast_t* child = ast_child(constraint); child != NULL;
-        child = ast_sibling(child))
-      {
-        ast_t* found = forbidden_member(child, with_ephemeral, memo, kind,
-          opt);
-
-        if(found != NULL)
-          return found;
-      }
-
-      return NULL;
-
-    default:
-      *kind = forbidden_kind(constraint, with_ephemeral, memo, opt);
-      return (*kind != FORBIDDEN_NONE) ? constraint : NULL;
-  }
-}
-
-// Reports a tuple or an arrow in `constraint` at `constraint`, and (if
-// `with_ephemeral`) an ephemeral type at the member that holds it.
-static bool check_forbidden_constraint(pass_opt_t* opt, ast_t* constraint,
-  bool with_ephemeral)
+// Report a tuple or an arrow in `constraint`.
+static bool check_forbidden_constraint(pass_opt_t* opt, ast_t* constraint)
 {
   alias_memo_t* memo = alias_memo_create();
-  forbidden_t kind = FORBIDDEN_NONE;
-  ast_t* member = forbidden_member(constraint, with_ephemeral, memo, &kind,
-    opt);
+  forbidden_t kind = forbidden_kind(constraint, memo, opt);
   alias_memo_free(memo);
 
   switch(kind)
@@ -480,24 +355,11 @@ static bool check_forbidden_constraint(pass_opt_t* opt, ast_t* constraint,
       return true;
 
     case FORBIDDEN_TUPLE:
-      ast_error(opt->check.errors, constraint,
-        "constraint contains a tuple; tuple types can't be used as type "
-        "constraints");
+      tuple_error(opt, constraint);
       return false;
 
     case FORBIDDEN_ARROW:
       viewpoint_error(opt, constraint);
-      return false;
-
-    case FORBIDDEN_EPHEMERAL:
-      if(ast_id(member) == TK_TYPEALIASREF)
-        ast_error(opt->check.errors, member,
-          "can't use an ephemeral (^) type in a type parameter constraint, "
-          "including through a type alias");
-      else
-        ast_error(opt->check.errors, member,
-          "can't specify ephemeral (^) in a type parameter constraint");
-
       return false;
   }
 
@@ -1086,359 +948,278 @@ bool check_alias_viewpoints(pass_opt_t* opt, ast_t* ref)
   return check_alias_viewpoints_in(opt, ref, false);
 }
 
-static bool check_capset_viewpoint_arg(ast_t* arg, ast_t* err_pos,
-  pass_opt_t* opt, alias_memo_t** seen_aliases)
+// Report a capability set that reaches a type parameter. `at` is the place of
+// the error.
+static void report_set_on_param(pass_opt_t* opt, written_error_t* e, ast_t* at)
 {
-  if(arg == NULL)
-    return true;
+  errors_t* errors = opt->check.errors;
+  ast_t* param = (e->param != NULL) ? e->param : e->node;
+  const char* name = ast_name(ast_child(param));
+  const char* cap = cap_print(e->cap);
+  bool direct = e->at == e->node;
+  bool alias = ast_id(e->node) == TK_TYPEALIASREF;
 
-  switch(ast_id(arg))
+  // The type parameter can also be in another alias in the type argument.
+  for(ast_t* p = e->param; !direct && (p != NULL) && (p != e->at);
+    p = ast_parent(p))
+    alias = alias || (ast_id(p) == TK_TYPEALIASREF);
+
+  if(alias)
+    ast_error(errors, at,
+      "can't apply a capability set to an alias to a type parameter");
+  else
+    ast_error(errors, at,
+      "can't apply a capability set to type parameter '%s'", name);
+
+  if((alias || !direct) && (ast_id(param) == TK_TYPEPARAMREF))
+    ast_error_continue(errors, param, "the capability set would apply to type "
+      "parameter '%s', and a capability set can't change a type parameter's "
+      "capability", name);
+
+  // The advice below is about how to write the capability set. If the set is in
+  // an alias, it isn't written at this use, so the advice doesn't apply.
+  if(!direct)
+    return;
+
+  if((opt->check.frame->iftype_constraint != NULL) ||
+    in_typeparam_constraint(e->node))
+    ast_error_continue(errors, param,
+      "write '%s', or '(%s & %s)' to intersect it with '%s'",
+      name, name, cap, cap);
+}
+
+static void report_written_error(pass_opt_t* opt, written_error_t* e)
+{
+  bool direct = e->at == e->node;
+  ast_t* at = e->at;
+  errors_t* errors = opt->check.errors;
+
+  // Report a capability that the program wrote here at the capability, but an
+  // error for a bare type at the type.
+  if(direct && (e->cap != TK_NONE) && (e->kind != WRITTEN_ERROR_BARE_CAP))
+    at = (ast_id(at) == TK_TYPEALIASREF) ? ast_childidx(at, 2) :
+      type_cap_pos(at);
+
+  // Checks of different types can find the same error in the definition of an
+  // alias, as if each had a copy of it. Then only the first one is shown.
+  if(ast_copy_kind(at) == COPY_NONE)
+    ast_set_copy_kind(at, COPY_SAME);
+
+  switch(e->kind)
   {
+    case WRITTEN_ERROR_TUPLE:
+      tuple_error(opt, at);
+      break;
+
+    case WRITTEN_ERROR_ARROW:
+      viewpoint_error(opt, at);
+      break;
+
+    case WRITTEN_ERROR_EPHEMERAL:
+      if(!direct || (ast_id(e->node) == TK_TYPEALIASREF))
+        ast_error(errors, at,
+          "can't use an ephemeral (^) type in a type parameter constraint, "
+          "including through a type alias");
+      else
+        ast_error(errors, at,
+          "can't specify ephemeral (^) in a type parameter constraint");
+      break;
+
+    case WRITTEN_ERROR_TUPLE_CAP:
+      ast_error(errors, at, "can't apply a capability to a tuple%s",
+        direct ? " type alias" : "");
+      ast_error_continue(errors, e->at, "a tuple has no capability of its "
+        "own; put capabilities on its elements");
+      break;
+
+    case WRITTEN_ERROR_BARE_CAP:
+      ast_error(errors, at, "can't apply capability '%s' to a bare type; bare "
+        "types always have 'val' capability", cap_print(e->cap));
+      break;
+
+    case WRITTEN_ERROR_SET_ON_PARAM:
+      report_set_on_param(opt, e, at);
+      break;
+
+    case WRITTEN_ERROR_LIMIT:
+      ast_error(errors, at, "type alias expansion is too complex to check");
+      return;
+  }
+
+  if(!direct)
+    ast_error_continue(errors, e->node, (e->cap != TK_NONE) ?
+      "the capability is applied here" : "the constraint is here");
+}
+
+static bool is_type_node(ast_t* ast)
+{
+  switch(ast_id(ast))
+  {
+    case TK_NOMINAL:
+    case TK_TYPEPARAMREF:
+    case TK_TYPEALIASREF:
     case TK_UNIONTYPE:
     case TK_ISECTTYPE:
     case TK_TUPLETYPE:
-    {
-      for(ast_t* child = ast_child(arg); child != NULL;
-        child = ast_sibling(child))
-      {
-        if(!check_capset_viewpoint_arg(child, err_pos, opt, seen_aliases))
-          return false;
-      }
-
-      return true;
-    }
-
-    case TK_TYPEALIASREF:
-    {
-      const void* ignored;
-
-      if(alias_memo_get(*seen_aliases, arg, &ignored))
-        return true;
-
-      ast_t* unfolded = typealias_unfold_nested(arg);
-
-      if(unfolded == NULL)
-        return true;
-
-      alias_memo_add(seen_aliases, arg, NULL);
-      bool ok = check_capset_viewpoint_arg(unfolded, err_pos, opt,
-        seen_aliases);
-      ast_free_unattached(unfolded);
-      return ok;
-    }
-
     case TK_ARROW:
-    {
-      if(viewpoint_can_reduce_arrow(arg))
-      {
-        AST_GET_CHILDREN(arg, left, right);
-        ast_t* reduced = viewpoint_rebuild_arrow(arg, left, right, opt);
-
-        if((reduced != NULL) && (ast_id(reduced) != TK_ARROW))
-        {
-          bool ok = check_capset_viewpoint_arg(reduced, err_pos, opt,
-            seen_aliases);
-          ast_free_unattached(reduced);
-          return ok;
-        }
-
-        ast_free_unattached(reduced);
-      }
-
-      ast_error(opt->check.errors, err_pos,
-        "can't apply a capability set to a viewpoint type");
-      return false;
-    }
+      return true;
 
     default:
-      return true;
-  }
-}
-
-static ast_t* lookup_typearg_for_param(ast_t* ref, ast_t* def_tps,
-  ast_t* typeargs)
-{
-  ast_t* ref_root = typeparam_root((ast_t*)ast_data(ref));
-  ast_t* tp = ast_child(def_tps);
-  ast_t* arg = ast_child(typeargs);
-
-  while((tp != NULL) && (arg != NULL))
-  {
-    if(typeparam_root(tp) == ref_root)
-      return arg;
-
-    tp = ast_sibling(tp);
-    arg = ast_sibling(arg);
-  }
-
-  return NULL;
-}
-
-static bool check_alias_capset_viewpoints(ast_t* node, ast_t* def_tps,
-  ast_t* typeargs, ast_t* outer_alias_ref, pass_opt_t* opt,
-  alias_memo_t** seen_aliases)
-{
-  ast_t* inner_def = (ast_t*)ast_data(node);
-  const int blocking = ALIAS_PATH_NOMINAL | ALIAS_PATH_ARROW_LEFT;
-  size_t idx = 0;
-
-  for(ast_t* arg = ast_child(ast_childidx(node, 1)); arg != NULL;
-    arg = ast_sibling(arg), idx++)
-  {
-    if(alias_paths_without(typealias_param_paths(inner_def, idx),
-      blocking) == 0)
-      continue;
-
-    if(def_tps != NULL)
-    {
-      ast_t* r_arg = reify_defer_arrows(arg, def_tps, typeargs, opt, true);
-
-      if(r_arg != NULL)
-      {
-        bool ok = check_capset_viewpoint_arg(r_arg, outer_alias_ref, opt,
-          seen_aliases);
-        ast_free_unattached(r_arg);
-
-        if(!ok)
-          return false;
-      }
-    } else if(!check_capset_viewpoint_arg(arg, outer_alias_ref, opt,
-      seen_aliases)) {
       return false;
-    }
   }
-
-  return true;
 }
 
-static bool check_unreified_constraint_viewpoints(ast_t* node, ast_t* def_tps,
-  ast_t* typeargs, ast_t* outer_alias_ref, pass_opt_t* opt,
-  alias_memo_t** seen_aliases)
+// Whether the names pass still has to resolve a name in `type`, as for a type
+// in the body of a lambda. The passes visit such a type again later.
+static bool has_unresolved_name(ast_t* type)
 {
-  if(node == NULL)
+  if((ast_id(type) == TK_NOMINAL) && (ast_data(type) == NULL))
     return true;
 
-  switch(ast_id(node))
+  for(ast_t* child = ast_child(type); child != NULL;
+    child = ast_sibling(child))
   {
-    case TK_TYPEPARAMREF:
-    {
-      if(is_pending_alias_capset(node))
-      {
-        ast_t* arg = lookup_typearg_for_param(node, def_tps, typeargs);
-
-        if((arg != NULL) &&
-          !check_capset_viewpoint_arg(arg, outer_alias_ref, opt, seen_aliases))
-          return false;
-      }
-
+    if((is_type_node(child) || (ast_id(child) == TK_TYPEARGS)) &&
+      has_unresolved_name(child))
       return true;
-    }
-
-    case TK_TYPEALIASREF:
-    {
-      ast_t* inner_cap = ast_childidx(node, 2);
-
-      if(is_cap_set(ast_id(inner_cap)) &&
-        !check_alias_capset_viewpoints(node, def_tps, typeargs,
-          outer_alias_ref, opt, seen_aliases))
-        return false;
-
-      ast_t* inner_def = (ast_t*)ast_data(node);
-      size_t idx = 0;
-
-      for(ast_t* arg = ast_child(ast_childidx(node, 1)); arg != NULL;
-        arg = ast_sibling(arg), idx++)
-      {
-        if((inner_def != NULL) && (ast_id(inner_def) == TK_TYPE) &&
-          (alias_paths_without(typealias_param_paths(inner_def, idx),
-            ALIAS_PATH_ARROW_LEFT) == 0))
-          continue;
-
-        if(!check_unreified_constraint_viewpoints(arg, def_tps, typeargs,
-          outer_alias_ref, opt, seen_aliases))
-          return false;
-      }
-
-      return true;
-    }
-
-    default:
-    {
-      for(ast_t* child = ast_child(node); child != NULL;
-        child = ast_sibling(child))
-      {
-        if(!check_unreified_constraint_viewpoints(child, def_tps, typeargs,
-          outer_alias_ref, opt, seen_aliases))
-          return false;
-      }
-
-      return true;
-    }
   }
+
+  return false;
 }
 
-static bool check_unreified_lambda_viewpoint(ast_t* method, ast_t* def_tps,
-  ast_t* typeargs, ast_t* outer_alias_ref, pass_opt_t* opt, void* ctx)
+// Whether `type` is in a type that the compiler built, or is one.
+static bool in_built_type(ast_t* type)
 {
-  (void)ctx;
-  ast_t* m_tps = ast_childidx(method, 2);
+  for(ast_t* p = type; (p != NULL) &&
+    (is_type_node(p) || (ast_id(p) == TK_TYPEARGS)); p = ast_parent(p))
+  {
+    if(ast_checkflag(p, AST_FLAG_SYNTHESIZED | AST_FLAG_BUILT_TYPE))
+      return true;
+  }
 
-  if(ast_id(m_tps) != TK_TYPEPARAMS)
+  return false;
+}
+
+// Whether the program wrote `constraint` as the constraint of the type
+// parameter `typeparam`. The constraint of a narrowed type parameter is a copy
+// of the condition. A type parameter without a constraint has itself as its
+// constraint.
+static bool is_written_constraint(ast_t* constraint, ast_t* typeparam)
+{
+  return (typeparam_origin(typeparam) == NULL) &&
+    !is_own_constraint(constraint, typeparam) && !in_built_type(constraint);
+}
+
+// Check `ast` against the rules for written types if it's a whole type that the
+// program wrote. The walk visits a type before the types in it, so nothing in
+// `ast` is flattened yet.
+static bool check_if_written_type(pass_opt_t* opt, ast_t* ast)
+{
+  if(!is_type_node(ast) || in_built_type(ast) ||
+    is_addressof_type(opt->check.frame->type, opt))
     return true;
 
-  alias_memo_t* seen_aliases = NULL;
-  bool ok = true;
+  ast_t* parent = ast_parent(ast);
+  bool constraint = false;
 
-  for(ast_t* tp = ast_child(m_tps); ok && (tp != NULL); tp = ast_sibling(tp))
-    ok = check_unreified_constraint_viewpoints(ast_childidx(tp, 1), def_tps,
-      typeargs, outer_alias_ref, opt, &seen_aliases);
-
-  alias_memo_free(seen_aliases);
-  return ok;
-}
-
-static void error_capset_on_typeparam(pass_opt_t* opt, ast_t* err_pos,
-  ast_t* note_pos, const char* name, token_id written, bool in_constraint)
-{
-  ast_error(opt->check.errors, err_pos,
-    "can't apply a capability set to type parameter '%s'", name);
-
-  if(in_constraint)
+  if(parent != NULL)
   {
-    ast_error_continue(opt->check.errors, note_pos,
-      "write '%s', or '(%s & %s)' to intersect it with '%s'",
-      name, name, cap_print(written), cap_print(written));
-  } else {
-    ast_error_continue(opt->check.errors, note_pos,
-      "a capability set can't change a type parameter's capability; "
-      "constrain '%s' (for example, '%s: Any %s') or apply a concrete "
-      "capability instead",
-      name, name, cap_print(written));
-  }
-}
-
-static void error_capset_on_typeparam_alias(pass_opt_t* opt, ast_t* err_pos,
-  ast_t* note_pos, const char* name, token_id written, bool in_constraint)
-{
-  ast_error(opt->check.errors, err_pos,
-    "can't apply a capability set to an alias to a type parameter");
-  ast_error_continue(opt->check.errors, note_pos,
-    "the capability set would apply to type parameter '%s', and a "
-    "capability set can't change a type parameter's capability", name);
-
-  if(in_constraint)
-  {
-    ast_error_continue(opt->check.errors, note_pos,
-      "write '%s', or '(%s & %s)' to intersect it with '%s'",
-      name, name, cap_print(written), cap_print(written));
-  } else {
-    ast_error_continue(opt->check.errors, note_pos,
-      "constrain '%s' (for example, '%s: Any %s') or apply a concrete "
-      "capability instead", name, name, cap_print(written));
-  }
-}
-
-static bool flatten_alias_descendant_cb(ast_t* node, bool in_lambda_constraint,
-  ast_t* outer_alias_ref, pass_opt_t* opt, void* ctx)
-{
-  (void)ctx;
-
-  switch(ast_id(node))
-  {
-    case TK_TYPEPARAM:
-      return check_forbidden_constraint(opt, ast_childidx(node, 1), true);
-
-    case TK_TYPEPARAMREF:
-    {
-      if(is_pending_alias_capset(node))
-      {
-        ast_t* def = (ast_t*)ast_data(node);
-
-        if(in_lambda_constraint && (def != NULL) &&
-          is_alias_body_typeparam(outer_alias_ref, def))
-          return true;
-
-        error_capset_on_typeparam(opt, outer_alias_ref, node,
-          ast_name(ast_child(node)), type_start_cap(node),
-          in_lambda_constraint || (opt->check.frame->constraint != NULL) ||
-            (opt->check.frame->iftype_constraint != NULL));
-        return false;
-      }
-
+    if(is_type_node(parent))
       return true;
-    }
 
-    case TK_TYPEALIASREF:
+    if((ast_id(parent) == TK_TYPEARGS) && (ast_parent(parent) != NULL) &&
+      is_type_node(ast_parent(parent)))
+      return true;
+
+    // The names pass put these here in place of what the program wrote, to give
+    // each element of the subject its own right side. The written ones are
+    // later children.
+    if((iftype_written_right(parent) != NULL) &&
+      ((ast_child(parent) == ast) || (ast_childidx(parent, 1) == ast)))
+      return true;
+
+    if((ast_id(parent) == TK_TYPEPARAM) && (ast_childidx(parent, 1) == ast))
     {
-      if(node == outer_alias_ref)
+      if(!is_written_constraint(ast, parent))
         return true;
 
-      ast_t* inner_cap = ast_childidx(node, 2);
-
-      if(is_cap_set(ast_id(inner_cap)))
-      {
-        if(in_lambda_constraint)
-        {
-          alias_memo_t* seen_aliases = NULL;
-          bool ok = check_alias_capset_viewpoints(node, NULL, NULL,
-            outer_alias_ref, opt, &seen_aliases);
-          alias_memo_free(seen_aliases);
-
-          if(!ok)
-            return false;
-        }
-
-        ast_t* inner_unfolded = typealias_unfold(node);
-
-        if(inner_unfolded != NULL)
-        {
-          const char* tp = typealias_cap_typeparam_name(inner_unfolded,
-            in_lambda_constraint, outer_alias_ref);
-          ast_free_unattached(inner_unfolded);
-
-          if(tp != NULL)
-          {
-            error_capset_on_typeparam_alias(opt, outer_alias_ref, node, tp,
-              ast_id(inner_cap),
-              in_lambda_constraint || (opt->check.frame->constraint != NULL) ||
-                (opt->check.frame->iftype_constraint != NULL));
-            return false;
-          }
-        }
-      }
-
-      return true;
+      constraint = true;
     }
-
-    case TK_NOMINAL:
-    {
-      if(is_bare_nominal(node))
-      {
-        token_id fcap = cap_series_incompatible_bare_cap(node);
-
-        if(fcap == TK_NONE)
-          fcap = type_cap(node);
-
-        if((fcap != TK_NONE) && !cap_compatible_with_bare(fcap))
-        {
-          ast_error(opt->check.errors, outer_alias_ref,
-            "can't apply capability '%s' to a bare type; bare types always "
-            "have 'val' capability", cap_print(fcap));
-          return false;
-        }
-      }
-
-      return true;
-    }
-
-    default:
-      return true;
   }
+
+  if(has_unresolved_name(ast))
+    return true;
+
+  written_error_t error;
+
+  if(written_type_check(ast, constraint, &error))
+    return true;
+
+  report_written_error(opt, &error);
+  return false;
 }
 
-// Report a capability that isn't allowed on the type alias reference `ast`, or
-// in the alias's definition. `in_constraint` is whether `ast` is in a
-// constraint or a condition.
+// Check a use of an alias in an expression, such as `Alias[box->A].create()`.
+// `ref` names it, and `typeargs` is NULL if the program wrote no type
+// arguments. The refer pass resolves the name after the flatten pass has
+// changed the type arguments.
+static bool check_alias_in_expr(pass_opt_t* opt, ast_t* ref, ast_t* typeargs)
+{
+  ast_t* def = refer_find_alias(ref);
+
+  if((def == NULL) || ((typeargs != NULL) && has_unresolved_name(typeargs)))
+    return true;
+
+  // The expr pass reports a wrong number of type arguments.
+  size_t given = (typeargs != NULL) ? ast_childcount(typeargs) : 0;
+  size_t index = 0;
+
+  for(ast_t* tp = ast_child(ast_childidx(def, 1)); tp != NULL;
+    tp = ast_sibling(tp), index++)
+  {
+    if((index >= given) && (ast_id(ast_childidx(tp, 2)) == TK_NONE))
+      return true;
+  }
+
+  if((index == 0) || (given > index))
+    return true;
+
+  written_error_t error;
+
+  if(written_alias_check(def, typeargs, (typeargs != NULL) ? typeargs : ref,
+    &error))
+    return true;
+
+  report_written_error(opt, &error);
+  return false;
+}
+
+// Report a capability on a reference to an alias that expands to a tuple only
+// because equal type arguments became one member of a union or an intersection.
+// The check of written types doesn't compare members. It also runs before the
+// flatten pass reduces viewpoints, and some members become equal only then.
+static bool check_cap_on_merged_tuple(pass_opt_t* opt, ast_t* ref)
+{
+  ast_t* cap = ast_childidx(ref, 2);
+
+  if((ast_id(cap) == TK_NONE) || in_built_type(ref))
+    return true;
+
+  ast_t* unfolded = typealias_unfold(ref);
+  bool tuple = (unfolded != NULL) && (ast_id(unfolded) == TK_TUPLETYPE);
+  ast_free_unattached(unfolded);
+
+  if(!tuple || written_cap_on_tuple(ref))
+    return true;
+
+  written_error_t error = {WRITTEN_ERROR_TUPLE_CAP, ref, ref, ast_id(cap),
+    NULL};
+  report_written_error(opt, &error);
+  return false;
+}
+
+// Check what the type alias reference `ast` gives when it is expanded.
+// `in_constraint` is whether it is in a constraint or a condition.
 static ast_result_t check_typealiasref(pass_opt_t* opt, ast_t* ast,
   bool in_constraint)
 {
@@ -1446,87 +1227,7 @@ static ast_result_t check_typealiasref(pass_opt_t* opt, ast_t* ast,
     !check_alias_viewpoints_in(opt, ast, in_constraint))
     return AST_ERROR;
 
-  ast_t* cap = ast_childidx(ast, 2);
-  ast_t* def = (ast_t*)ast_data(ast);
-  bool has_body_cap = typealias_has_body_cap(def);
-
-  if((ast_id(cap) == TK_NONE) && !has_body_cap)
-    return AST_OK;
-
-  unfold_scope_begin();
-  ast_result_t r = AST_OK;
-  bool allow_alias_tp = (opt->check.frame->constraint != NULL);
-
-  if(ast_id(cap) != TK_NONE)
-  {
-    ast_t* unfolded = typealias_unfold(ast);
-
-    if(unfolded != NULL)
-    {
-      if(ast_id(unfolded) == TK_TUPLETYPE)
-      {
-        ast_error(opt->check.errors, cap,
-          "can't apply a capability to a tuple type alias");
-        ast_error_continue(opt->check.errors, ast,
-          "a tuple has no capability of its own; put capabilities on its "
-          "elements");
-        ast_free_unattached(unfolded);
-        unfold_scope_end();
-        return AST_ERROR;
-      }
-
-      const char* typeparam = typealias_cap_typeparam_name(unfolded,
-        allow_alias_tp, NULL);
-      ast_free_unattached(unfolded);
-
-      // A capability on an alias to a type parameter changes the value's
-      // capability, and the change is recorded. A capability set is not
-      // a change to one capability, so it has no meaning there.
-      if((typeparam != NULL) && is_cap_set(ast_id(cap)))
-      {
-        error_capset_on_typeparam_alias(opt, cap, ast, typeparam, ast_id(cap),
-          in_constraint);
-        unfold_scope_end();
-        return AST_ERROR;
-      }
-    }
-  }
-
-  if(!walk_alias_descendants(ast, allow_alias_tp, ast, opt,
-    flatten_alias_descendant_cb, check_unreified_lambda_viewpoint, NULL))
-    r = AST_ERROR;
-
-  if((r == AST_OK) && has_body_cap && (def != NULL) && (ast_id(def) == TK_TYPE))
-  {
-    ast_t* def_tps = ast_childidx(def, 1);
-
-    if(ast_id(def_tps) == TK_TYPEPARAMS)
-    {
-      ast_t* typeargs = ast_childidx(ast, 1);
-      ast_t* r_tps = reify(def_tps, def_tps, typeargs, opt, true);
-
-      if(r_tps != NULL)
-      {
-        bool ok = true;
-
-        for(ast_t* rtp = ast_child(r_tps); ok && (rtp != NULL);
-          rtp = ast_sibling(rtp))
-        {
-          ok = walk_alias_descendants(ast_childidx(rtp, 1), allow_alias_tp,
-            ast, opt, flatten_alias_descendant_cb,
-            check_unreified_lambda_viewpoint, NULL);
-        }
-
-        ast_free_unattached(r_tps);
-
-        if(!ok)
-          r = AST_ERROR;
-      }
-    }
-  }
-
-  unfold_scope_end();
-  return r;
+  return check_cap_on_merged_tuple(opt, ast) ? AST_OK : AST_ERROR;
 }
 
 // Report a viewpoint in the written right side of `clause`, an iftype or a
@@ -1547,11 +1248,11 @@ static bool check_written_viewpoints(pass_opt_t* opt, ast_t* clause)
 
   for(ast_t* p = ast_child(ast_childidx(clause, 1));
     (p != NULL) && !tuple_has_error; p = ast_sibling(p))
-    tuple_has_error = forbidden_kind(p, false, memo, opt) != FORBIDDEN_NONE;
+    tuple_has_error = forbidden_kind(p, memo, opt) != FORBIDDEN_NONE;
 
   alias_memo_free(memo);
 
-  if(tuple_has_error || !has_viewpoint(written))
+  if(tuple_has_error || !written_type_has_arrow(written))
     return true;
 
   viewpoint_error(opt, written);
@@ -1741,14 +1442,12 @@ static bool check_own_constraint(pass_opt_t* opt, ast_t* def,
 
 static ast_result_t flatten_typeparam(pass_opt_t* opt, ast_t* ast)
 {
-  // A constraint the compiler builds, such as an iftype's narrowing, can hold
-  // an ephemeral type. flatten_typeparamref checks such a constraint for
-  // tuples and arrows at each use.
+  // The check of written types has reported a constraint that isn't allowed.
   ast_t* declared = ast_childidx(ast, 1);
 
-  if(!ast_checkflag(declared, AST_FLAG_SYNTHESIZED) &&
-    !check_forbidden_constraint(opt, declared, true))
-    return AST_ERROR;
+  if(is_written_constraint(declared, ast) &&
+    !written_type_can_be_constraint(declared))
+    return AST_OK;
 
   return check_own_constraint(opt, ast, effective_constraint(ast)) ?
     AST_OK : AST_ERROR;
@@ -1862,7 +1561,7 @@ static bool finish_narrowing(pass_opt_t* opt, ast_t* def, bool use_right)
     // Leave out a right side that has an error, so no later check reports the
     // error again.
     ast_t* right = ast_childidx(narrowing, 1);
-    bool right_ok = use_right && check_forbidden_constraint(opt, right, false);
+    bool right_ok = use_right && check_forbidden_constraint(opt, right);
     typeparam_finish_narrowing(def, narrowing, right_ok);
     // The new constraint can have a copy of what an alias stands for. That copy
     // can be marked as finished for this pass when the type arguments in it
@@ -2146,30 +1845,30 @@ ast_result_t flatten_typeparamref(pass_opt_t* opt, ast_t* ast)
     if(is_alias_lambda_constraint_param(ast, opt))
       return AST_OK;
 
-    error_capset_on_typeparam(opt, type_cap_pos(ast), ast,
-      ast_name(ast_child(ast)), type_start_cap(ast),
-      (opt->check.frame->constraint != NULL) ||
-        (opt->check.frame->iftype_constraint != NULL));
+    // The check of the written type has reported it, unless the compiler made
+    // this reference.
+    if(errors_get_count(opt->check.errors) == 0)
+    {
+      written_error_t error = {WRITTEN_ERROR_SET_ON_PARAM, ast, ast,
+        type_start_cap(ast), ast};
+      report_written_error(opt, &error);
+    }
+
     return AST_ERROR;
   }
 
-  // flatten_typeparam reports a tuple or an arrow in a written constraint at
-  // the type parameter, so this reports one only in a compiler-built
-  // constraint. For a written one it returns AST_ERROR with no message:
-  // ast_visit still visits the type parameter after this node fails.
+  // The check of written types reports a constraint that the program wrote and
+  // that isn't allowed, where the type parameter is declared. So this reports
+  // one only in a constraint that the compiler built.
   ast_t* constraint = typeparam_constraint(ast);
 
   if(constraint != NULL)
   {
     if(!ast_checkflag(constraint, AST_FLAG_SYNTHESIZED))
     {
-      alias_memo_t* memo = alias_memo_create();
-      forbidden_t kind = forbidden_kind(constraint, false, memo, opt);
-      alias_memo_free(memo);
-
-      if(kind != FORBIDDEN_NONE)
+      if(!written_type_can_be_constraint(constraint))
         return AST_ERROR;
-    } else if(!check_forbidden_constraint(opt, constraint, false)) {
+    } else if(!check_forbidden_constraint(opt, constraint)) {
       return AST_ERROR;
     }
   }
@@ -2518,21 +2217,6 @@ void flatten_discard_deferred_types(pass_opt_t* opt)
   opt->deferred_viewpoint_types = NULL;
 }
 
-// Whether this arrow sits inside the right side of an enclosing TK_ARROW
-// (without crossing a TK_NOMINAL or another arrow's left side), inside a
-// TK_TYPE alias body (including inside nominal type arguments), inside an
-// alias-parameterized lambda interface, or inside the default of an alias's
-// type parameter. Keeping it unreduced preserves four invariants:
-// 1. It covers every position typealias.c's apply_cap_to_type descends into,
-//    so a capability on an alias reference applies under the viewpoint
-//    before the viewpoint reduces.
-// 2. An enclosing viewpoint adapts inner viewpoints top-down before an inner
-//    non-ephemeral `iso->` compacts non-sendable tuple elements into `iso`.
-// 3. viewpoint_walk finds the arrow, whether the alias is declared before or
-//    after a constraint that refers to it.
-// 4. An alias body's arrows are reduced only after type arguments are
-//    substituted, so bare-type checks apply to the instantiated arguments
-//    rather than the alias's own unconstrained type parameters.
 static bool arrow_has_written_cap(ast_t* node)
 {
   if(node == NULL)
@@ -2574,6 +2258,19 @@ static bool defer_after_nominal_args(ast_t* arrow)
   return arrow_has_written_cap(arrow);
 }
 
+// Whether this arrow sits inside the right side of an enclosing TK_ARROW
+// (without crossing a TK_NOMINAL or another arrow's left side), inside a
+// TK_TYPE alias body (including inside nominal type arguments), inside an
+// alias-parameterized lambda interface, or inside the default of an alias's
+// type parameter. Keeping it unreduced preserves three invariants:
+// 1. It covers every position typealias.c's apply_cap_to_type descends into,
+//    so a capability on an alias reference applies under the viewpoint
+//    before the viewpoint reduces.
+// 2. An enclosing viewpoint adapts inner viewpoints top-down before an inner
+//    non-ephemeral `iso->` compacts non-sendable tuple elements into `iso`.
+// 3. An alias body's arrows are reduced only after type arguments are
+//    substituted, so bare-type checks apply to the instantiated arguments
+//    rather than the alias's own unconstrained type parameters.
 static bool in_enclosing_arrow_or_alias(ast_t* arrow)
 {
   ast_t* child = arrow;
@@ -2661,11 +2358,11 @@ static bool in_enclosing_arrow_or_alias(ast_t* arrow)
   return false;
 }
 
-// Whether this arrow is a viewpoint that viewpoint_walk finds in a type
-// parameter's constraint. It is an error there, which
-// check_forbidden_constraint can report only while the arrow is unreduced. This
-// includes the supertype of an iftype: the constraint of the type parameter
-// that the iftype narrows has a copy of it.
+// Whether this arrow is a viewpoint that written_type_has_arrow finds in a type
+// parameter's constraint. It is an error there, and later checks of the
+// constraint find it only while it is unreduced. This includes the supertype of
+// an iftype: the constraint of the type parameter that the iftype narrows has a
+// copy of it.
 static bool in_constraint_viewpoint(ast_t* arrow)
 {
   if(viewpoint_recorded_type(arrow) != NULL)
@@ -2793,7 +2490,7 @@ static ast_result_t flatten_arrow(pass_opt_t* opt, ast_t** astp)
 
   // Keep arrows inside an enclosing arrow's RHS or a type alias until the
   // outermost arrow adapts them top-down or alias unfolding reduces them. Keep
-  // an arrow in a constraint for check_forbidden_constraint to report.
+  // an arrow in a constraint, so that later checks of the constraint find it.
   if(in_enclosing_arrow_or_alias(*astp) || in_constraint)
     return AST_OK;
 
@@ -3151,7 +2848,7 @@ static bool check_cyclic_cap_constraints(pass_opt_t* opt, ast_t* typeparams)
 ast_result_t pre_pass_flatten(ast_t** astp, pass_opt_t* options)
 {
   ast_t* ast = *astp;
-  bool ok = true;
+  bool ok = check_if_written_type(options, ast);
 
   // An iftype's narrowings come after its then branch in the tree, and a
   // guard's come after the method's parameters and result. Those can name the
@@ -3161,7 +2858,17 @@ ast_result_t pre_pass_flatten(ast_t** astp, pass_opt_t* options)
     case TK_ARROW:
       // Reducing a viewpoint in the left side can leave a type parameter there,
       // so check what the program wrote.
-      ok = check_left_side(options, ast);
+      ok = check_left_side(options, ast) && ok;
+      break;
+
+    case TK_QUALIFY:
+      ok = check_alias_in_expr(options, ast_child(ast), ast_childidx(ast, 1));
+      break;
+
+    case TK_REFERENCE:
+    case TK_DOT:
+      if(ast_id(ast_parent(ast)) != TK_QUALIFY)
+        ok = check_alias_in_expr(options, ast, NULL);
       break;
 
     case TK_TYPEPARAMS:

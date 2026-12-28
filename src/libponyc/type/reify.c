@@ -552,8 +552,6 @@ static void scan_reified_typearg_needs(ast_t* type, bool* need_canon,
 ast_t* reify_typeparamref_typearg(ast_t* ref, ast_t* typearg, pass_opt_t* opt)
 {
   ast_t* orig_typearg = typearg;
-  bool had_written_eph = (type_eph(ref) == TK_EPHEMERAL) ||
-    ast_checkflag(type_eph_node(ref), AST_FLAG_WRITTEN_EPHEMERAL);
   ast_t* result = NULL;
 
   if(is_pending_alias_capset(ref))
@@ -599,15 +597,11 @@ ast_t* reify_typeparamref_typearg(ast_t* ref, ast_t* typearg, pass_opt_t* opt)
     bool need_strip = false;
     scan_reified_typearg_needs(result, &need_canon, &need_strip);
 
-    if((had_written_eph || need_canon || need_strip) &&
-      (result == orig_typearg))
+    if((need_canon || need_strip) && (result == orig_typearg))
       result = ast_dup(result);
 
     if(need_strip)
       strip_non_tracking_eph(result);
-
-    if(had_written_eph)
-      type_mark_written_ephemeral(result);
 
     if(need_canon)
       typeparam_canonicalize_leaves(result, ref);

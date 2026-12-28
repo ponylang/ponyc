@@ -5950,23 +5950,6 @@ static bool find_effective_source_ref(ast_t* entity, ast_t* method,
   return found;
 }
 
-static void clear_written_ephemeral_rec(ast_t* ast)
-{
-  if((ast == NULL) || ast_checkflag(ast, AST_FLAG_PRESERVE))
-    return;
-
-  if((ast_id(ast) == TK_NOMINAL) || (ast_id(ast) == TK_TYPEPARAMREF))
-    ast_clearflag(type_eph_node(ast), AST_FLAG_WRITTEN_EPHEMERAL);
-
-  ast_t* type = ast_type(ast);
-
-  if((type != NULL) && (type != ast) && (ast_parent(type) == NULL))
-    clear_written_ephemeral_rec(type);
-
-  for(ast_t* child = ast_child(ast); child != NULL; child = ast_sibling(child))
-    clear_written_ephemeral_rec(child);
-}
-
 static void cache_typeparams_if_needed(ast_t* tps, pass_opt_t* opt)
 {
   if((tps == NULL) || (ast_id(tps) != TK_TYPEPARAMS))
@@ -6050,7 +6033,7 @@ static void install_guard_method_narrowings(ast_t* method, ast_t* guard,
 }
 
 static bool canonicalize_and_check_bare_types_ex(ast_t* ast,
-  bool do_canonicalize, bool clear_written_eph, bool* changed, pass_opt_t* opt)
+  bool do_canonicalize, bool* changed, pass_opt_t* opt)
 {
   if((ast == NULL) || ast_checkflag(ast, AST_FLAG_PRESERVE))
     return true;
@@ -6063,14 +6046,10 @@ static bool canonicalize_and_check_bare_types_ex(ast_t* ast,
   if(do_canonicalize && (ast_id(ast) == TK_TYPEPARAMS))
     cache_typeparams_if_needed(ast, opt);
 
-  if(clear_written_eph &&
-    ((ast_id(ast) == TK_NOMINAL) || (ast_id(ast) == TK_TYPEPARAMREF)))
-    ast_clearflag(type_eph_node(ast), AST_FLAG_WRITTEN_EPHEMERAL);
-
   for(ast_t* child = ast_child(ast); child != NULL; child = ast_sibling(child))
   {
-    if(!canonicalize_and_check_bare_types_ex(child, do_canonicalize,
-      clear_written_eph, changed, opt))
+    if(!canonicalize_and_check_bare_types_ex(child, do_canonicalize, changed,
+      opt))
       ok = false;
   }
 
@@ -6078,8 +6057,8 @@ static bool canonicalize_and_check_bare_types_ex(ast_t* ast,
 
   if((type != NULL) && (type != ast) && (ast_parent(type) == NULL))
   {
-    if(!canonicalize_and_check_bare_types_ex(type, do_canonicalize,
-      clear_written_eph, changed, opt))
+    if(!canonicalize_and_check_bare_types_ex(type, do_canonicalize, changed,
+      opt))
       ok = false;
   }
 
@@ -6116,7 +6095,7 @@ static bool canonicalize_and_check_bare_types_ex(ast_t* ast,
 static bool canonicalize_and_check_bare_types(ast_t* ast, bool* changed,
   pass_opt_t* opt)
 {
-  return canonicalize_and_check_bare_types_ex(ast, true, true, changed, opt);
+  return canonicalize_and_check_bare_types_ex(ast, true, changed, opt);
 }
 
 static bool ast_has_explicit_cap_typeparamref(ast_t* ast)
@@ -6446,7 +6425,7 @@ static bool update_provided_method_in_place(ast_t* entity, ast_t* method,
   for(size_t ci = 2; ci <= 5; ci++)
   {
     if(!canonicalize_and_check_bare_types_ex(ast_childidx(method, ci),
-      !single_decl_gen, true, method_changed, opt))
+      !single_decl_gen, method_changed, opt))
       ok = false;
   }
 
@@ -6467,10 +6446,6 @@ static bool canonicalize_entity_declared_caps(ast_t* entity,
   {
     ast_t* alias_tps = ast_childidx(entity, 1);
 
-    // Keep AST_FLAG_WRITTEN_EPHEMERAL on TK_TYPE alias definitions and their
-    // type-parameter defaults so anonymous classes lowered from object
-    // literals and lambdas during PASS_EXPR still reject forbidden ephemeral
-    // types in constraints.
     if(ast_id(alias_tps) == TK_TYPEPARAMS)
     {
       cache_typeparams_if_needed(alias_tps, opt);
@@ -6478,7 +6453,7 @@ static bool canonicalize_entity_declared_caps(ast_t* entity,
       for(ast_t* tp = ast_child(alias_tps); tp != NULL; tp = ast_sibling(tp))
       {
         if(!canonicalize_and_check_bare_types_ex(ast_childidx(tp, 1), true,
-          false, NULL, opt))
+          NULL, opt))
           ok = false;
       }
     }
@@ -6601,8 +6576,6 @@ static bool canonicalize_entity_declared_caps(ast_t* entity,
 
           if(updated_from_parent)
             unbind_unchecked_defaults(ast_childidx(m, 3));
-        } else if(is_trait_or_iface) {
-          clear_written_ephemeral_rec(program_template(entity, m));
         }
       } else {
         bool method_changed = false;
@@ -6621,8 +6594,6 @@ static bool canonicalize_entity_declared_caps(ast_t* entity,
         {
           make_member_templates(entity, m, opt);
           canon_source_set_add(changed_sources, m);
-        } else if(is_trait_or_iface) {
-          clear_written_ephemeral_rec(program_template(entity, m));
         }
       }
     }

@@ -1,0 +1,1820 @@
+#include <gtest/gtest.h>
+#include <platform.h>
+
+#include <algorithm>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include <ast/ast.h>
+#include <ast/error.h>
+#include <pkg/program.h>
+#include <type/typealias.h>
+#include <type/typeparam.h>
+
+#include "util.h"
+
+#define TEST_COMPILE(src, pass) DO(test_compile(src, pass))
+
+static const char* const tuple_in_constraint = "constraint contains a tuple";
+static const char* const arrow_in_constraint =
+  "constraint contains an arrow type";
+static const char* const hat_in_constraint =
+  "can't specify ephemeral (^) in a type parameter constraint";
+static const char* const hat_alias_in_constraint =
+  "can't use an ephemeral (^) type in a type parameter constraint";
+static const char* const cap_on_tuple = "can't apply a capability to a tuple";
+static const char* const cap_on_bare =
+  "bare types always have 'val' capability";
+
+// A use of the aliases in `aliases`, and the one error it has. A NULL error
+// means that it compiles.
+typedef struct use_t
+{
+  const char* type;
+  const char* error;
+} use_t;
+
+static const char* const aliases =
+  "type Id[X] is X\n"
+  "type Fn is @{(U8): U8}\n"
+  "type Tup is (String, U8)\n"
+  "type FnInTuple is ((Fn, U8) | None)\n"
+  "type Opt[X] is (X | None)\n"
+  "type Drop[X, Y] is Y\n"
+  "type View[X] is box->X\n"
+  "type ToVal[X] is X val\n"
+  "type ToRef[X] is X ref\n"
+  "type ToValDefault[X, Y = X val] is Y\n"
+  "type ToValDeep[X] is ToVal[Id[X]]\n"
+  "type ToValInArray[X] is Array[ToVal[X]]\n"
+  "type Hat[X] is X^\n"
+  "type Bang[X] is X!\n"
+  "type Lam[Z] is {[A: Z](A): None}\n"
+  "type LamRead[Z] is {[A: Z #read](A): None}\n"
+  "type LamDeep[Z] is Lam[Id[Z]]\n"
+  "type LamInLam[Z] is {({[A: Z](A): None}): None}\n"
+  "type LamParam[Z] is {(Z val): None}\n"
+  "type LamResult[Z] is {(): Z val}\n"
+  "type LamParamDefault[Z] is {[A = Z val](A): None}\n"
+  "type Far0[X] is Id[X]\n"
+  "type Far1[X] is Far0[X]\n"
+  "type Far2[X] is Far1[X]\n"
+  "type LamDefault[Z, L = Lam[Z]] is L\n"
+  "type Rec[Z] is (None | {[A: Z](A): Array[Rec[Z]]})\n"
+  "type Swap[X, Y] is (None | {[A: X](A): Array[Swap[Y, X]]})\n";
+
+
+class WrittenTypeTest : public PassTest
+{
+protected:
+  // The interface of the lambda type that is the body of the alias `name`.
+  ast_t* lambda_interface(const char* name)
+  {
+    ast_t* body = typealias_body(program_written_def(lookup_type(name)));
+    return (ast_id(body) == TK_NOMINAL) ? (ast_t*)ast_data(body) : NULL;
+  }
+
+  // Check that the errors are at these places, in this order.
+  void check_places(const std::vector<std::pair<size_t, size_t>>& places)
+  {
+    size_t i = 0;
+
+    for(errormsg_t* e = errors_get_first(opt.check.errors); e != NULL;
+      e = e->next, i++)
+    {
+      ASSERT_LT(i, places.size()) << e->msg;
+      EXPECT_EQ(places[i].first, e->line) << e->msg;
+      EXPECT_EQ(places[i].second, e->pos) << e->msg;
+    }
+
+    ASSERT_EQ(places.size(), i);
+  }
+
+  // Check that the first error has a note at this place with this text.
+  void check_note(size_t line, size_t pos, const char* text)
+  {
+    errormsg_t* e = errors_get_first(opt.check.errors);
+    ASSERT_NE((void*)NULL, e);
+    std::string notes;
+
+    for(errormsg_t* note = e->frame; note != NULL; note = note->frame)
+    {
+      if((note->line == line) && (note->pos == pos) &&
+        (strstr(note->msg, text) != NULL))
+        return;
+
+      notes += std::to_string(note->line) + ":" + std::to_string(note->pos) +
+        ": " + note->msg + "\n";
+    }
+
+    ADD_FAILURE() << line << ":" << pos << ": " << text << " isn't in:\n"
+      << notes;
+  }
+
+  // Compile `before`, the type of each of `uses`, and `after`. An error has to
+  // be at a place in that type.
+  void check_uses(const char* before, const use_t* uses, size_t count,
+    const char* after)
+  {
+    for(size_t i = 0; i < count; i++)
+    {
+      SCOPED_TRACE(uses[i].type);
+      TearDown();
+      SetUp();
+      std::string src = std::string(aliases) + before + uses[i].type + after;
+
+      if(uses[i].error == NULL)
+      {
+        EXPECT_NO_FATAL_FAILURE(test_compile(src.c_str(), "expr"));
+
+        for(errormsg_t* e = errors_get_first(opt.check.errors); e != NULL;
+          e = e->next)
+          ADD_FAILURE() << e->line << ":" << e->pos << ": " << e->msg;
+      } else {
+        const char* errors[] = {uses[i].error, NULL};
+        EXPECT_NO_FATAL_FAILURE(
+          test_expected_errors(src.c_str(), "expr", errors));
+
+        std::string start = std::string(aliases) + before;
+        size_t line = 1 + std::count(start.begin(), start.end(), '\n');
+        size_t pos = start.size() - start.rfind('\n');
+        errormsg_t* e = errors_get_first(opt.check.errors);
+        ASSERT_NE((void*)NULL, e);
+        EXPECT_EQ(line, e->line);
+        EXPECT_GE(e->pos, pos);
+        EXPECT_LT(e->pos, pos + strlen(uses[i].type));
+      }
+    }
+  }
+};
+
+#define CHECK_USES(before, uses, after) \
+  DO(check_uses(before, uses, sizeof(uses) / sizeof(uses[0]), after))
+
+
+TEST_F(WrittenTypeTest, KeepsViewpointThatFlattenReduces)
+{
+  const char* src =
+    "type Id[X] is X\n"
+    "type View is Array[box->String ref]\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    None\n"
+    "  fun f(a: Id[View]) => None";
+
+  TEST_COMPILE(src, "expr");
+
+  ast_t* def = lookup_type("View");
+  ast_t* written = program_written_def(def);
+  ASSERT_NE((void*)NULL, written);
+
+  ast_t* arg = ast_child(ast_childidx(typealias_body(def), 2));
+  ast_t* written_arg = ast_child(ast_childidx(typealias_body(written), 2));
+
+  // Without the first check, the test would pass if flatten changed nothing.
+  ASSERT_ID(TK_NOMINAL, arg);
+  ASSERT_ID(TK_ARROW, written_arg);
+}
+
+
+TEST_F(WrittenTypeTest, KeepsMembersThatFoldingRemoves)
+{
+  const char* src =
+    "type Two is (Any val | String val)\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    None";
+
+  TEST_COMPILE(src, "expr");
+
+  ast_t* def = lookup_type("Two");
+  ASSERT_NE(TK_UNIONTYPE, ast_id(typealias_body(def)));
+  ast_t* body = typealias_body(program_written_def(def));
+  ASSERT_ID(TK_UNIONTYPE, body);
+  ASSERT_EQ((size_t)2, ast_childcount(body));
+}
+
+
+TEST_F(WrittenTypeTest, AliasParameterMatchesByRoot)
+{
+  const char* src =
+    "type Pair[X, Y = X] is (X | Array[Y])\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    None\n"
+    "  fun f(a: Pair[String]) => None";
+
+  TEST_COMPILE(src, "expr");
+
+  ast_t* def = lookup_type("Pair");
+  ast_t* written = program_written_def(def);
+  ast_t* x = ast_child(ast_childidx(def, 1));
+  ast_t* ref = ast_child(typealias_body(written));
+  ASSERT_ID(TK_TYPEPARAMREF, ref);
+  ASSERT_EQ(typeparam_root(x), typeparam_root((ast_t*)ast_data(ref)));
+
+  ast_t* deflt = ast_childidx(ast_childidx(ast_childidx(written, 1), 1), 2);
+  ASSERT_ID(TK_TYPEPARAMREF, deflt);
+  ASSERT_EQ(typeparam_root(x), typeparam_root((ast_t*)ast_data(deflt)));
+}
+
+
+TEST_F(WrittenTypeTest, LambdaInterfaceParameterMatchesByRoot)
+{
+  // The sugar pass gives the interface of the lambda type its own copy of Z.
+  // The method's constraint must lead to that copy, and the body's type
+  // argument to the alias's Z.
+  const char* src =
+    "type Lam[Z] is {[A: Array[box->Z]](A): None}\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    None\n"
+    "  fun f(a: Lam[String]) => None";
+
+  TEST_COMPILE(src, "final");
+
+  ast_t* alias = lookup_type("Lam");
+  ast_t* body = typealias_body(program_written_def(alias));
+  ast_t* arg = ast_child(ast_childidx(body, 2));
+  ASSERT_ID(TK_TYPEPARAMREF, arg);
+  ast_t* z = ast_child(ast_childidx(alias, 1));
+  ASSERT_EQ(typeparam_root(z), typeparam_root((ast_t*)ast_data(arg)));
+
+  ast_t* iface = lambda_interface("Lam");
+  ASSERT_NE((void*)NULL, iface);
+  ast_t* written = program_written_def(iface);
+  ASSERT_NE((void*)NULL, written);
+
+  ast_t* method = ast_child(ast_childidx(written, 4));
+  ast_t* a = ast_child(ast_childidx(method, 2));
+  ast_t* arrow = ast_child(ast_childidx(ast_childidx(a, 1), 2));
+  ASSERT_ID(TK_ARROW, arrow);
+  ast_t* ref = ast_childidx(arrow, 1);
+  ASSERT_ID(TK_TYPEPARAMREF, ref);
+
+  ast_t* root = typeparam_root((ast_t*)ast_data(ref));
+  ASSERT_EQ(ast_child(ast_childidx(iface, 1)), root);
+  ASSERT_NE(typeparam_root(z), root);
+}
+
+
+TEST_F(WrittenTypeTest, NestedLambdaInterfaceParameterMatchesByRoot)
+{
+  const char* src =
+    "type Lam[Z] is {({[A: Z](A): None}): None}\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    None\n"
+    "  fun f(a: Lam[String]) => None";
+
+  TEST_COMPILE(src, "final");
+
+  ast_t* outer = lambda_interface("Lam");
+  ast_t* written = program_written_def(outer);
+  ASSERT_NE((void*)NULL, written);
+
+  ast_t* method = ast_child(ast_childidx(written, 4));
+  ast_t* param = ast_childidx(ast_child(ast_childidx(method, 3)), 1);
+  ASSERT_ID(TK_NOMINAL, param);
+
+  ast_t* arg = ast_child(ast_childidx(param, 2));
+  ASSERT_ID(TK_TYPEPARAMREF, arg);
+  ASSERT_EQ(ast_child(ast_childidx(outer, 1)),
+    typeparam_root((ast_t*)ast_data(arg)));
+
+  ast_t* inner = (ast_t*)ast_data(param);
+  ast_t* written_inner = program_written_def(inner);
+  ASSERT_NE((void*)NULL, written_inner);
+  method = ast_child(ast_childidx(written_inner, 4));
+  ast_t* ref = ast_childidx(ast_child(ast_childidx(method, 2)), 1);
+  ASSERT_ID(TK_TYPEPARAMREF, ref);
+  ASSERT_EQ(ast_child(ast_childidx(inner, 1)),
+    typeparam_root((ast_t*)ast_data(ref)));
+}
+
+
+TEST_F(WrittenTypeTest, NoCopyOfLambdaInterfaceOutsideAnAlias)
+{
+  const char* src =
+    "class C[Z: Any val]\n"
+    "  fun f(a: {(Z): None} val) => None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    None";
+
+  TEST_COMPILE(src, "expr");
+
+  ast_t* members = ast_childidx(lookup_type("C"), 4);
+  ast_t* f = NULL;
+
+  for(ast_t* m = ast_child(members); m != NULL; m = ast_sibling(m))
+  {
+    if((ast_id(m) == TK_FUN) && !strcmp(ast_name(ast_childidx(m, 1)), "f"))
+      f = m;
+  }
+
+  ASSERT_NE((void*)NULL, f);
+  ast_t* type = ast_childidx(ast_child(ast_childidx(f, 3)), 1);
+  ASSERT_ID(TK_NOMINAL, type);
+  ASSERT_ID(TK_INTERFACE, (ast_t*)ast_data(type));
+  ASSERT_EQ((void*)NULL, program_written_def((ast_t*)ast_data(type)));
+}
+
+
+TEST_F(WrittenTypeTest, Constraint)
+{
+  use_t uses[] =
+  {
+    {"String val", NULL},
+    {"Id[String val]", NULL},
+    {"Array[Id[box->String ref]]", NULL},
+    {"Array[Tup]", NULL},
+    {"{(): Hat[String iso]} val", NULL},
+    {"Drop[Id[String val^], String val]", NULL},
+    {"Drop[Id[box->String ref], String val]", NULL},
+    {"Drop[Tup, String val]", NULL},
+
+    {"Id[box->String ref]", arrow_in_constraint},
+    {"Id[box->String ref] val", arrow_in_constraint},
+    {"Id[Id[val->String ref]]", arrow_in_constraint},
+    {"(Id[box->String ref] val | None)", arrow_in_constraint},
+    {"View[String ref] val", arrow_in_constraint},
+    {"ToValDefault[box->String ref]", arrow_in_constraint},
+
+    {"Tup", tuple_in_constraint},
+    {"Id[Tup]", tuple_in_constraint},
+    {"Opt[Tup]", tuple_in_constraint},
+    {"Drop[None, Tup]", tuple_in_constraint},
+    {"Far2[Tup]", tuple_in_constraint},
+
+    {"Id[String val^]", hat_alias_in_constraint},
+    {"Id[String iso^]", hat_alias_in_constraint},
+    {"Id[String val]^", hat_in_constraint},
+    {"Id[String iso!]^", hat_in_constraint},
+    {"Hat[String val]", hat_alias_in_constraint},
+    {"Hat[Bang[String iso]]", hat_alias_in_constraint},
+    {"(Id[String val^] | None)", hat_alias_in_constraint},
+    {"Id[String val^] val^", hat_in_constraint},
+    {"Id[String] #any*^", hat_in_constraint},
+    {"(Id[box->String ref] | Id[String val^])", hat_alias_in_constraint},
+
+    {"Id[String val^] val", NULL},
+    {"Id[String val^] #any", NULL},
+    {"Id[String val^]!", NULL},
+    {"Id[Id[String val^] val]", NULL},
+    {"Bang[Hat[String val]]", NULL},
+    {"ToVal[String iso]", NULL}
+  };
+
+  CHECK_USES("primitive P\n  fun f[A: ", uses, "]() => None");
+}
+
+
+TEST_F(WrittenTypeTest, ConstraintOfALambdaTypeInAnAlias)
+{
+  use_t uses[] =
+  {
+    {"Lam[String val]", NULL},
+    {"Lam[Id[String val^] val]", NULL},
+    {"Lam[Array[(String, U8)]]", NULL},
+    {"Rec[String val]", NULL},
+    {"Swap[String val, U8]", NULL},
+    {"LamRead[String]", NULL},
+
+    {"Lam[String val^]", hat_alias_in_constraint},
+    {"Lam[Id[String val^]]", hat_alias_in_constraint},
+    {"Lam[String val^] val", hat_alias_in_constraint},
+    {"Lam[(String, U8)]", tuple_in_constraint},
+    {"Lam[(String, U8)] val", tuple_in_constraint},
+    {"Lam[(Tup | None)]", tuple_in_constraint},
+    {"Lam[box->String ref]", arrow_in_constraint},
+    {"Lam[Id[box->String ref] val]", arrow_in_constraint},
+    {"LamDeep[Tup]", tuple_in_constraint},
+    {"LamInLam[Tup]", tuple_in_constraint},
+    {"LamDefault[Tup]", tuple_in_constraint},
+    {"Array[Lam[Tup]]", tuple_in_constraint},
+    {"(Lam[Tup] | None)", tuple_in_constraint},
+    {"Rec[Tup]", tuple_in_constraint},
+    {"Swap[String val, Tup]", tuple_in_constraint},
+    {"LamRead[box->String ref]", arrow_in_constraint}
+  };
+
+  CHECK_USES("primitive P\n  fun f(a: ", uses, ") => None");
+}
+
+
+TEST_F(WrittenTypeTest, CapabilityOnATuple)
+{
+  use_t uses[] =
+  {
+    {"ToVal[String]", NULL},
+    {"ToVal[Opt[(String ref, U8)]]", NULL},
+    {"ToVal[(Tup | None)]", NULL},
+    {"Drop[ToVal[String], Tup]", NULL},
+    {"ToVal[Array[Tup]]", NULL},
+    {"LamParam[Opt[Tup]]", NULL},
+
+    {"Tup val", cap_on_tuple},
+    {"Id[Tup] val", cap_on_tuple},
+    {"Id[(String ref, U8)] val", cap_on_tuple},
+    {"View[Tup] val", cap_on_tuple},
+    {"ToVal[(String ref, U8)]", cap_on_tuple},
+    {"ToVal[Tup]", cap_on_tuple},
+    {"ToVal[box->Tup]", cap_on_tuple},
+    {"ToValDeep[Tup]", cap_on_tuple},
+    {"ToValDefault[Tup]", cap_on_tuple},
+    {"ToValDefault[Tup, String]", NULL},
+    {"ToValInArray[Tup]", cap_on_tuple},
+    {"Drop[ToVal[Tup], String]", cap_on_tuple},
+    {"Array[ToVal[Tup]]", cap_on_tuple},
+    {"(ToVal[Tup] | None)", cap_on_tuple},
+    {"LamParam[Tup]", cap_on_tuple},
+    {"LamResult[Tup]", cap_on_tuple},
+    {"LamParamDefault[String]", NULL},
+    {"LamParamDefault[Tup]", cap_on_tuple}
+  };
+
+  CHECK_USES("primitive P\n  fun f(a: ", uses, ") => None");
+}
+
+
+TEST_F(WrittenTypeTest, CapabilityOnABareType)
+{
+  use_t uses[] =
+  {
+    {"Fn", NULL},
+    {"Fn val", NULL},
+    {"Fn box", NULL},
+
+    {"Fn iso", cap_on_bare},
+    {"Id[Fn] ref", cap_on_bare},
+    {"ToRef[Fn]", cap_on_bare},
+    {"Id[ToRef[Fn]] val", cap_on_bare},
+    {"Drop[ToRef[Fn], String]", cap_on_bare},
+    {"ToRef[Opt[(Fn, U8)]]", cap_on_bare},
+    {"ToRef[box->Fn]", cap_on_bare},
+    // A capability on an alias doesn't reach the elements of its tuple.
+    {"FnInTuple iso", NULL}
+  };
+
+  CHECK_USES("primitive P\n  fun f(a: ", uses, ") => None");
+}
+
+
+TEST_F(WrittenTypeTest, TypeOfALambdaInABody)
+{
+  // The names in a lambda are resolved after the aliases are folded.
+  use_t uses[] =
+  {
+    {"ToVal[String]", NULL},
+    {"ToVal[Tup]", cap_on_tuple},
+    {"Lam[Id[box->String ref] val]", arrow_in_constraint},
+    {"Lam[(Any val | Id[String val^])]", hat_alias_in_constraint}
+  };
+
+  CHECK_USES("primitive P\n  fun f() => {(a: ", uses, ") => None}");
+}
+
+
+TEST_F(WrittenTypeTest, TypeOfAFieldInAnObjectLiteral)
+{
+  use_t uses[] =
+  {
+    {"(None | ToVal[String])", NULL},
+    {"(None | ToVal[Tup])", cap_on_tuple},
+    {"(None | Lam[Id[box->String ref] val])", arrow_in_constraint}
+  };
+
+  CHECK_USES("primitive P\n  fun f() => object var a: ", uses,
+    " = None end");
+}
+
+
+TEST_F(WrittenTypeTest, FoldedMemberOfAnAliasInALambda)
+{
+  // Folding removes the ephemeral member of the alias's union.
+  use_t uses[] =
+  {
+    {"Lam[Folded]", hat_alias_in_constraint},
+    {"Lam[Kept]", NULL}
+  };
+
+  CHECK_USES("type Folded is (Any val | String val^)\n"
+    "type Kept is (Any val | String val)\n"
+    "primitive P\n  fun f() => {(a: ", uses, ") => None}");
+}
+
+
+TEST_F(WrittenTypeTest, TypeArgumentsOfAnAliasInAnExpression)
+{
+  const char* before =
+    "class G[X: Any #any]\n  new create() => None\n"
+    "primitive Q\n  fun apply[X: Any #any](): None => None\n"
+    "type Mk[Z] is G[Lam[Z]]\n"
+    "type _Mk[Z] is G[Lam[Z]]\n"
+    "type MkVal[Z: Any #any] is G[ToVal[Z]]\n"
+    "type NoParams is Q\n"
+    "type MkTuple[Z = (U8, U8)] is G[Lam[Z]]\n"
+    "type MkHat[Z = String val^] is G[Lam[Z]]\n"
+    "type MkArrow[Z = box->String ref] is G[Lam[Z]]\n"
+    "type MkGood[Z = String val] is G[Lam[Z]]\n"
+    "type MkTwo[X, Y: Any #any, Z: Any #any = ToVal[X]] is G[Y]\n"
+    "type MkDefault[X: Any #any, Y: Any #any = ToVal[X]] is G[Y]\n"
+    "type MkUnused[X: Any #any, Y: Any #any = ToVal[X]] is G[U8]\n"
+    "primitive P\n  fun f() => ";
+
+  use_t uses[] =
+  {
+    {"Mk[String val].create()", NULL},
+    {"Mk[box->String ref].create()", arrow_in_constraint},
+    {"Mk[String val^].create()", hat_alias_in_constraint},
+    {"Mk[(String, U8)].create()", tuple_in_constraint},
+    {"_Mk[(String, U8)].create()", tuple_in_constraint},
+    {"MkVal[(String, U8)].create()", cap_on_tuple},
+    {"G[ToVal[Tup]].create()", cap_on_tuple},
+    // The type arguments are for a method, not for the alias.
+    {"NoParams[String]()", NULL},
+    {"NoParams[box->String ref]()", NULL},
+    // The defaults of an alias without type arguments.
+    {"MkTuple.create()", tuple_in_constraint},
+    {"MkTuple~create()", tuple_in_constraint},
+    {"MkHat.create()", hat_alias_in_constraint},
+    {"MkArrow.create()", arrow_in_constraint},
+    {"MkGood.create()", NULL},
+    // A default that the program left out after a type argument.
+    {"MkDefault[Tup].create()", cap_on_tuple},
+    {"MkUnused[Tup].create()", cap_on_tuple},
+    {"MkDefault[String].create()", NULL},
+    // A wrong number of type arguments is the only error.
+    {"MkVal[Tup, Tup].create()", "too many type arguments"},
+    {"MkTwo[Tup].create()", "not enough type arguments"}
+  };
+
+  CHECK_USES(before, uses, "; None");
+}
+
+
+TEST_F(WrittenTypeTest, TypeArgumentsOfAnAliasFromAnotherPackage)
+{
+  const char* pk = "class G[X: Any #any]\n  new create() => None\n"
+    "type Lam[Z] is {[A: Z](A): None}\n"
+    "type Mk[Z] is G[Lam[Z]]\n"
+    "type _Mk[Z] is G[Lam[Z]]\n"
+    "type MkTuple[Z = (U8, U8)] is G[Lam[Z]]\n";
+  add_module("pk", pk);
+
+  const char* src =
+    "use pk = \"pk\"\n"
+    "primitive P\n"
+    "  fun f() => pk.Mk[box->String ref].create(); None\n"
+    "  fun g() => pk.MkTuple.create(); None";
+
+  const char* errors[] = {arrow_in_constraint, tuple_in_constraint, NULL};
+  DO(test_expected_errors(src, "expr", errors));
+  DO(check_places({{3, 19}, {4, 16}}));
+
+  // An alias that is private to the package has only that error.
+  TearDown();
+  SetUp();
+  add_module("pk", pk);
+  const char* private_errors[] = {
+    "can't access a private type from another module", NULL};
+  DO(test_expected_errors("use pk = \"pk\"\n"
+    "primitive P\n"
+    "  fun f() => pk._Mk[(U8, U8)].create(); None", "expr", private_errors));
+}
+
+
+TEST_F(WrittenTypeTest, DefaultOfAClassIsNotWrittenAtItsUse)
+{
+  use_t uses[] =
+  {
+    {"DefVal[(String ref, U8)]", NULL},
+    {"DefArr[(String ref, U8)]", NULL},
+    {"DefLam[String val^]", NULL},
+    {"DefLam[(String, U8)]", NULL},
+    // Here the program wrote the type itself.
+    {"DefVal[(String ref, U8), ToVal[(String ref, U8)]]", cap_on_tuple}
+  };
+
+  use_t in_expr[] =
+  {
+    {"DefVal[(String ref, U8)].create()", NULL},
+    {"DefVal[(String ref, U8), ToVal[(String ref, U8)]].create()", cap_on_tuple}
+  };
+
+  CHECK_USES("class DefVal[X: Any #any, Y: Any #any = ToVal[X]]\n"
+    "  new create() => None\n"
+    "primitive P\n  fun f() => ", in_expr, "; None");
+
+  CHECK_USES("class DefVal[X: Any #any, Y: Any #any = ToVal[X]]\n"
+    "class DefArr[X: Any #any, Y: Any #any = Array[Id[X] val]]\n"
+    "class DefLam[X: Any #any, Y: Any #any = Lam[X] val]\n"
+    "primitive P\n  fun f(a: ", uses, ") => None");
+}
+
+
+TEST_F(WrittenTypeTest, DefaultThatIsWrongInItself)
+{
+  // A use of the class or the method doesn't check the default, so the error is
+  // only at the default.
+  struct
+  {
+    const char* decl;
+    const char* error;
+    size_t pos;
+  } cases[] =
+  {
+    {"class C[X: Any #any, Y: Any #any = ToVal[Tup]]", cap_on_tuple, 36},
+    {"class C[X: Any #any, Y: Any #any = Lam[String val^]]",
+      hat_alias_in_constraint, 36},
+    {"class C[X: Any #any]\n  fun f[Y: Any #any = ToVal[Tup]]() => None",
+      cap_on_tuple, 23}
+  };
+
+  for(const auto& c : cases)
+  {
+    SCOPED_TRACE(c.decl);
+    TearDown();
+    SetUp();
+    std::string start = std::string(aliases) + c.decl;
+    const char* errors[] = {c.error, NULL};
+    DO(test_expected_errors((start +
+      "\nprimitive P\n  fun f(a: C[U8], b: C[Tup]) => None").c_str(),
+      "flatten", errors));
+    size_t line = 1 + std::count(start.begin(), start.end(), '\n');
+    DO(check_places({{line, c.pos}}));
+  }
+}
+
+
+TEST_F(WrittenTypeTest, TypeThatTheCompilerCopiesIsNotWrittenThere)
+{
+  // Each body makes an anonymous class with the type of `v` or of a method, in
+  // which a tuple has replaced the type parameter under a capability.
+  use_t uses[] =
+  {
+    {"let l = {()(v) => None }", NULL},
+    {"let l = {() => v; None }", NULL},
+    {"let o = object fun g(): Any tag => v end; None", NULL},
+    {"let p = G[(String ref, U8)]~f()", NULL},
+    {"let p = G[(String ref, U8)]~d[(String ref, U8)]()", NULL},
+    {"G[(String ref, U8)].each({(x) => None })", NULL}
+  };
+
+  CHECK_USES("class G[X: Any #any]\n"
+    "  new create() => None\n"
+    "  fun m(): (Array[Id[X] val] | None) => None\n"
+    "  fun f(x: ToVal[X]): None => None\n"
+    "  fun d[Y: Any #any, Z: Any #any = Id[Y] val](x: X): None => None\n"
+    "  fun each(g: {(ToVal[X]): None}): None => None\n"
+    "primitive P\n"
+    "  fun f() =>\n"
+    "    let v = G[(String ref, U8)].m()\n"
+    "    ", uses, "");
+}
+
+
+TEST_F(WrittenTypeTest, ResultDoesNotDependOnTheOrderOfTheUses)
+{
+  // A class default that a tuple reaches is fine, and the same alias written
+  // with a tuple isn't.
+  const char* decls =
+    "type ToVal[X] is X val\n"
+    "class G[X: Any #any, Y: Any #any = ToVal[X]]\n";
+  const char* good = "class C1\n  fun f(a: G[(String ref, U8)]) => None\n";
+  const char* bad = "class C2\n  fun f(a: ToVal[(String ref, U8)]) => None\n";
+  const char* errors[] = {cap_on_tuple, NULL};
+
+  DO(test_expected_errors((std::string(decls) + good + bad).c_str(), "expr",
+    errors));
+  TearDown();
+  SetUp();
+  DO(test_expected_errors((std::string(decls) + bad + good).c_str(), "expr",
+    errors));
+}
+
+
+TEST_F(WrittenTypeTest, DefaultAndWrittenArgumentWithTheSameFacts)
+{
+  const char* decl = "type D[X, Y = Id[X] val] is (Array[X] | Y)\n"
+    "type Id[X] is X\n";
+  const char* bad = "class C1\n  fun f(a: D[(String ref, U8)]) => None\n";
+  const char* good =
+    "class C2\n  fun f(a: D[(String ref, U8), (U8, U8)]) => None\n";
+  const char* errors[] = {cap_on_tuple, NULL};
+
+  DO(test_expected_errors((std::string(decl) + bad + good).c_str(), "expr",
+    errors));
+  TearDown();
+  SetUp();
+  DO(test_expected_errors((std::string(decl) + good + bad).c_str(), "expr",
+    errors));
+}
+
+
+TEST_F(WrittenTypeTest, AliasesThatNameEachOtherKeepTheirError)
+{
+  // A and B lead to each other, and only B has the error. A check that starts
+  // at A reaches B first, and one that starts at B comes back through A.
+  const char* decls =
+    "type ToVal[X] is X val\n"
+    "type A[X] is (None | Array[B[X]])\n"
+    "type B[X] is (None | Array[A[X]] | Array[ToVal[X]])\n";
+  const char* first = "class C1\n  fun f(a: A[(U8, U8)]) => None\n";
+  const char* second = "class C2\n  fun f(a: B[(U8, U8)]) => None\n";
+  const char* errors[] = {cap_on_tuple, cap_on_tuple, NULL};
+
+  DO(test_expected_errors((std::string(decls) + first + second).c_str(),
+    "expr", errors));
+  TearDown();
+  SetUp();
+  DO(test_expected_errors((std::string(decls) + second + first).c_str(),
+    "expr", errors));
+}
+
+
+TEST_F(WrittenTypeTest, RecursiveAliasesThatAreFine)
+{
+  // The facts of each of these lead back to themselves, or its type arguments
+  // change at each level.
+  use_t uses[] =
+  {
+    {"J", NULL},
+    {"DropSelf", NULL},
+    {"Even", NULL},
+    {"SelfVal", NULL},
+    {"R1[String]", NULL},
+    {"R2[String]", NULL},
+    {"R3[String, U8]", NULL},
+    {"R4[String, U8]", NULL},
+    {"R5[String]", NULL}
+  };
+
+  CHECK_USES("type W[X] is Array[X]\n"
+    "type J is (None | W[J])\n"
+    "type Unused[X] is None\n"
+    "type DropSelf is Unused[DropSelf]\n"
+    "type Even is (None | W[Odd])\n"
+    "type Odd is (U8 | W[Even])\n"
+    "type SelfVal is (None | Array[SelfVal val])\n"
+    "type R1[X] is (None | X | Array[R1[String]])\n"
+    "type R2[X] is (None | X | Array[R2[Id[X]]])\n"
+    "type R3[X, Y] is (None | Y | Array[R3[X, Array[X]]])\n"
+    "type R4[X, Z] is (None | {[Y](Y): Array[R4[Y, Z]]})\n"
+    "type R5[Z] is (None | {(Z): R5[Array[Z]]})\n"
+    "primitive P\n  fun f(a: ", uses, ") => None");
+}
+
+
+TEST_F(WrittenTypeTest, EqualTuplesInAUnion)
+{
+  // Equal members of a union become one, so this is a tuple. Different ones
+  // stay a union, and the capability applies to the elements of each.
+  use_t uses[] =
+  {
+    {"Either[(String ref, U8), (String ref, U8)] val", cap_on_tuple},
+    {"Either[(String ref, U8), (U8, U8)] val", NULL},
+    {"Either[(String ref, U8), (String ref, U8)]", NULL},
+    {"Array[Either[(U8, U8), (U8, U8)] val]", cap_on_tuple}
+  };
+
+  CHECK_USES("type Either[X, Y] is (X | Y)\nprimitive P\n  fun f(a: ", uses,
+    ") => None");
+}
+
+
+TEST_F(WrittenTypeTest, EqualTuplesWithATypeParameter)
+{
+  struct
+  {
+    const char* constraint;
+    const char* type;
+  } cases[] =
+  {
+    {"Any #read", "Either[(box->A, U8), (A box, U8)] val"},
+    {"Any #read", "Either[(box->A, U8), (A, U8)] val"},
+    {"Any #read", "Either[(A!, U8), (A, U8)] val"},
+    {"Any val", "Either[(this->A, U8), (A, U8)] val"},
+    {"Any val", "Either[(A^, U8), (A, U8)] val"},
+    {"Any val", "Either[(A val, U8), (A, U8)] val"}
+  };
+
+  for(const auto& c : cases)
+  {
+    SCOPED_TRACE(c.type);
+    TearDown();
+    SetUp();
+    std::string src = std::string("type Either[X, Y] is (X | Y)\n") +
+      "class C[A: " + c.constraint + "]\n  fun f(a: " + c.type + ") => None";
+    const char* errors[] = {cap_on_tuple, NULL};
+    DO(test_expected_errors(src.c_str(), "expr", errors));
+  }
+}
+
+
+TEST_F(WrittenTypeTest, ErrorNamesTheTypeParameterOfItsOwnUse)
+{
+  const char* src =
+    "type LamRead[Z] is {[A: Z #read](A): None}\n"
+    "class C[T: Any #any]\n"
+    "  fun f(a: LamRead[T]) => None\n"
+    "class D[S: Any #any]\n"
+    "  fun f(a: LamRead[S]) => None\n";
+
+  const char* errors[] = {
+    "can't apply a capability set to type parameter 'T'",
+    "can't apply a capability set to type parameter 'S'",
+    NULL
+  };
+  DO(test_expected_errors(src, "expr", errors));
+}
+
+
+TEST_F(WrittenTypeTest, AliasesThatRepeatInBoundedTime)
+{
+  // Each alias names the one below it twice, so expanding them would take
+  // 2^40 steps.
+  std::string decls = "type T0[X] is X val\n";
+
+  for(int i = 1; i <= 40; i++)
+  {
+    std::string below = "T" + std::to_string(i - 1);
+    decls += "type T" + std::to_string(i) + "[X] is (" + below +
+      "[X] | Array[" + below + "[X]])\n";
+  }
+
+  std::string good = decls + "primitive P\n  fun f(a: T40[String]) => None";
+  std::string bad = decls + "primitive P\n  fun f(a: T40[(U8, U8)]) => None";
+  const char* errors[] = {cap_on_tuple, NULL};
+
+  DO(test_compile(good.c_str(), "flatten"));
+  TearDown();
+  SetUp();
+  DO(test_expected_errors(bad.c_str(), "flatten", errors));
+}
+
+
+TEST_F(WrittenTypeTest, LeftSideOfAViewpoint)
+{
+  use_t uses[] =
+  {
+    {"Drop[ToVal[String], A]->String ref", NULL},
+    {"Drop[ToVal[Tup], A]->String ref", cap_on_tuple},
+    {"Drop[Lam[Tup], A]->String ref", tuple_in_constraint}
+  };
+
+  CHECK_USES("class Origin\nclass C[A: Origin #read]\n  fun f(a: ", uses,
+    ") => None");
+}
+
+
+TEST_F(WrittenTypeTest, HatAfterABangInADefault)
+{
+  // A `!` takes away a `^` that comes before it, but not one that comes after
+  // it.
+  use_t uses[] =
+  {
+    {"Mixed[String iso]", hat_alias_in_constraint},
+    {"Swapped[String iso]", NULL}
+  };
+
+  CHECK_USES("type Mixed[X: Any #any*, Y: Any #any* = X!, Z: Any #any* = Y^] "
+    "is Z\n"
+    "type Swapped[X: Any #any*, Y: Any #any* = X^, Z: Any #any* = Y!] is Z\n"
+    "primitive P\n  fun f[A: ", uses, "]() => None");
+}
+
+
+TEST_F(WrittenTypeTest, ConstraintOfAnAlias)
+{
+  // Where the alias is declared, its type parameters are open in a constraint,
+  // so a capability set can't apply to one.
+  const char* errors_set[] = {
+    "can't apply a capability set to an alias to a type parameter", NULL};
+  DO(test_expected_errors(
+    "type Id[X] is X\n"
+    "type C[X: Any #any, Y: Id[X] #read] is Y", "expr", errors_set));
+
+  // At a use, the rules don't apply to it again.
+  use_t uses[] =
+  {
+    {"Dep[String, None]", NULL},
+    {"Dep[Tup, None]", NULL},
+    {"DepLam[String val^, None]", NULL},
+    {"DepLam[(String, U8), None]", NULL},
+    // The type argument itself is wrong here.
+    {"DepRef[Fn, None]", "a bare type cannot be used as a type argument"}
+  };
+
+  CHECK_USES("type Dep[X, Y: (ToVal[X] | None)] is Array[X]\n"
+    "type DepLam[X, Y: (Lam[X] | None)] is Array[X]\n"
+    "type DepRef[X: Any #any, Y: (ToRef[X] | None)] is Array[X]\n"
+    "primitive P\n  fun f(a: ", uses, ") => None");
+}
+
+
+TEST_F(WrittenTypeTest, Condition)
+{
+  // The narrowing reports a condition that is a tuple or a viewpoint itself.
+  use_t uses[] =
+  {
+    {"Lam[String val]", NULL},
+    {"Lam[Tup]", tuple_in_constraint},
+    {"(None | Array[ToVal[Tup]])", cap_on_tuple},
+    {"LamRead[box->String ref]", arrow_in_constraint},
+    {"Array[LamRead[box->String ref]]", arrow_in_constraint},
+    {"LamRead[box->B]", arrow_in_constraint},
+    {"Id[box->String ref] #read", arrow_in_constraint}
+  };
+
+  CHECK_USES("primitive P\n  fun f[A: Any #any, B: Any #any]() =>\n"
+    "    iftype A <: ", uses, " then None end");
+  CHECK_USES("class C[A: Any #any, B: Any #any]\n  fun f() => None\n"
+    "  fun f() iftype A <: ", uses, " => None");
+}
+
+
+TEST_F(WrittenTypeTest, ConditionOnATuple)
+{
+  use_t uses[] =
+  {
+    {"(String val, U8)", NULL},
+    {"(String val, Lam[Tup])", tuple_in_constraint},
+    {"(String val, LamRead[box->String ref])", arrow_in_constraint},
+    {"ToVal[Tup]", cap_on_tuple}
+  };
+
+  CHECK_USES("primitive P\n  fun f[A: Any #any, B: Any #any]() =>\n"
+    "    iftype (A, B) <: ", uses, " then None end");
+}
+
+
+TEST_F(WrittenTypeTest, PlaceAndNoteOfAnErrorInAnAlias)
+{
+  struct
+  {
+    const char* alias;
+    const char* use;
+    const char* error;
+    size_t note_line;
+    size_t note_pos;
+    const char* note;
+  } cases[] =
+  {
+    {"type T[Z] is {[A: Z](A): None}", "T[(U8, U8)]", tuple_in_constraint,
+      1, 19, "the constraint is here"},
+    {"type T[Z] is {[A: Z](A): None}", "T[String val^]",
+      hat_alias_in_constraint, 1, 19, "the constraint is here"},
+    {"type T[Z] is {[A: Z](A): None}", "T[box->String ref]",
+      arrow_in_constraint, 1, 19, "the constraint is here"},
+    {"type T[Z] is Z val", "T[(U8, U8)]", cap_on_tuple, 3, 12,
+      "put capabilities on its elements"},
+    {"type T[Z] is Z val", "T[(U8, U8)]", cap_on_tuple, 1, 14,
+      "the capability is applied here"},
+    {"type T[Z] is Z ref", "T[@{()}]", cap_on_bare, 1, 14,
+      "the capability is applied here"},
+    {"type T[Z] is {[A: Z #read](A): None}", "T[box->String ref]",
+      arrow_in_constraint, 1, 19, "the constraint is here"}
+  };
+
+  for(const auto& c : cases)
+  {
+    SCOPED_TRACE(c.use);
+    TearDown();
+    SetUp();
+    std::string src = std::string(c.alias) + "\nprimitive P\n  fun f(a: " +
+      c.use + ") => None";
+    const char* errors[] = {c.error, NULL};
+    DO(test_expected_errors(src.c_str(), "flatten", errors));
+    DO(check_places({{3, 12}}));
+    DO(check_note(c.note_line, c.note_pos, c.note));
+  }
+}
+
+
+TEST_F(WrittenTypeTest, PlaceOfACapabilityThatIsWrittenHere)
+{
+  const char* set[] = {"can't apply a capability set to type parameter 'B'",
+    NULL};
+  DO(test_expected_errors("primitive P\n"
+    "  fun f[B: Any val, A: B #read]() => None", "flatten", set));
+  DO(check_places({{2, 26}}));
+
+  TearDown();
+  SetUp();
+  const char* tuple[] = {cap_on_tuple, NULL};
+  DO(test_expected_errors("type Tup is (U8, U8)\nprimitive P\n"
+    "  fun f(a: Tup val) => None", "flatten", tuple));
+  DO(check_places({{3, 16}}));
+  DO(check_note(3, 12, "put capabilities on its elements"));
+
+  // The error for a bare type is at the type.
+  TearDown();
+  SetUp();
+  const char* bare[] = {cap_on_bare, NULL};
+  DO(test_expected_errors("type Fn is @{(U8): U8}\nprimitive P\n"
+    "  fun f(a: Fn iso) => None", "flatten", bare));
+  DO(check_places({{3, 12}}));
+}
+
+
+TEST_F(WrittenTypeTest, EachUseHasItsOwnPlace)
+{
+  // The second use gets the error that the first one found.
+  const char* src =
+    "type ToVal[X] is X val\n"
+    "primitive P\n"
+    "  fun f(a: Array[ToVal[(U8, U8)]]) => None\n"
+    "  fun gg(b: ToVal[(U8, U8)]) => None";
+
+  const char* errors[] = {cap_on_tuple, cap_on_tuple, NULL};
+  DO(test_expected_errors(src, "flatten", errors));
+  DO(check_places({{3, 18}, {4, 13}}));
+}
+
+
+TEST_F(WrittenTypeTest, ErrorInADefinitionIsReportedOnce)
+{
+  // Each of these is wrong whatever uses it, and Middle only names Bad.
+  const char* decls =
+    "type Tup is (U8, U8)\n"
+    "type ToVal[X] is X val\n"
+    "type Bad[X] is (Array[ToVal[Tup]] | X)\n"
+    "type BadLam[X] is {[A: Tup](A, X): None}\n"
+    "type BadDefault[X, Y = ToVal[Tup]] is (X | Array[Y])\n"
+    "type Middle is (None | Bad[U8])\n";
+  const char* uses =
+    "class C[T: Any #any]\n"
+    "  fun a(a: Bad[U8], b: Bad[Tup], c: Bad[T], d: Bad[String val^],\n"
+    "    e: Bad[box->String ref], f: Middle) => None\n"
+    "  fun b(a: BadLam[U8], b: BadLam[Tup], c: BadLam[T]) => None\n"
+    "  fun c(a: BadDefault[U8], b: BadDefault[Tup]) => None\n";
+
+  // The interface of a lambda type is at the end of the file, so its own check
+  // comes after the ones of the aliases.
+  const char* errors[] = {cap_on_tuple, cap_on_tuple, tuple_in_constraint,
+    NULL};
+  DO(test_expected_errors((std::string(decls) + uses).c_str(), "flatten",
+    errors));
+  DO(check_places({{3, 23}, {5, 24}, {4, 24}}));
+
+  TearDown();
+  SetUp();
+  const char* errors_at_use[] = {cap_on_tuple, tuple_in_constraint,
+    cap_on_tuple, NULL};
+  DO(test_expected_errors((std::string(uses) + decls).c_str(), "flatten",
+    errors_at_use));
+  DO(check_places({{8, 23}, {9, 24}, {10, 24}}));
+}
+
+
+TEST_F(WrittenTypeTest, ErrorInARecursiveDefinitionIsNotLost)
+{
+  // In each program, the member that leads back to the alias comes before the
+  // wrong one.
+  struct
+  {
+    const char* decls;
+    const char* error;
+    size_t pos;
+  } cases[] =
+  {
+    {"type J is (None | String | Array[J] | Tup val)\n", cap_on_tuple, 43},
+    {"type J is Array[(J | Tup val)]\n", cap_on_tuple, 26},
+    {"type J is (Array[J] | Array[ToVal[Tup]])\n", cap_on_tuple, 29},
+    {"type J is (Array[J] | {[A: Tup](A)})\n", tuple_in_constraint, 28},
+    {"type J is (Array[K] | Tup val)\ntype K is (Array[J] | None)\n",
+      cap_on_tuple, 27},
+    {"type J is (Array[K] | Tup val)\ntype K is (None | J)\n",
+      cap_on_tuple, 27}
+  };
+
+  const char* use = "class C\n  let j: (None | J) = None\n";
+  const char* other = "type Tup is (String, U8)\ntype ToVal[X] is X val\n";
+
+  for(const auto& c : cases)
+  {
+    SCOPED_TRACE(c.decls);
+    const char* errors[] = {c.error, NULL};
+
+    TearDown();
+    SetUp();
+    DO(test_expected_errors((std::string(other) + use + c.decls).c_str(),
+      "flatten", errors));
+    DO(check_places({{5, c.pos}}));
+
+    TearDown();
+    SetUp();
+    DO(test_expected_errors((std::string(other) + c.decls + use).c_str(),
+      "flatten", errors));
+    DO(check_places({{3, c.pos}}));
+  }
+}
+
+
+TEST_F(WrittenTypeTest, ErrorAfterAnotherOneOnTheWay)
+{
+  // Both `C` and `S` are wrong whatever uses them. A check of `S` returns its
+  // own error, also if an earlier check found the one in `C`.
+  const char* c = "type C[T] is Array[(T, Tup val)]\n";
+  const char* s = "type S[T] is (C[T] | Array[Tup ref])\n";
+  const char* rest =
+    "type Tup is (U8, U8)\n"
+    "type Z is C[U8]\n"
+    "class X\n"
+    "  let a: (None | S[Tup]) = None\n"
+    "  let b: (None | S[Tup]) = None\n";
+  const char* errors[] = {cap_on_tuple, cap_on_tuple, NULL};
+
+  DO(test_expected_errors((std::string(c) + s + rest).c_str(), "flatten",
+    errors));
+  DO(check_places({{1, 28}, {2, 32}}));
+
+  TearDown();
+  SetUp();
+  DO(test_expected_errors((std::string(s) + rest + c).c_str(), "flatten",
+    errors));
+  DO(check_places({{1, 32}, {7, 28}}));
+}
+
+
+TEST_F(WrittenTypeTest, ErrorOfADefinitionAndErrorOfItsUse)
+{
+  // ToVal[X] is wrong only for some uses of Two, and ToVal[Tup] always is.
+  // Both lead to the same capability.
+  const char* two = "type Two[X] is (Array[ToVal[X]] | Array[ToVal[Tup]])\n";
+  const char* use = "primitive P\n  fun f(a: Two[(U8, U8)]) => None\n";
+  const char* rest = "type ToVal[X] is X val\ntype Tup is (U8, U8)\n";
+  const char* errors[] = {cap_on_tuple, cap_on_tuple, NULL};
+
+  DO(test_expected_errors((std::string(rest) + two + use).c_str(), "flatten",
+    errors));
+  DO(check_places({{3, 41}, {5, 12}}));
+
+  TearDown();
+  SetUp();
+  DO(test_expected_errors((std::string(rest) + use + two).c_str(), "flatten",
+    errors));
+  DO(check_places({{4, 12}, {5, 41}}));
+}
+
+
+TEST_F(WrittenTypeTest, DifferentErrorsOfADefinitionAndItsUse)
+{
+  // The constraint in L always has a viewpoint. A tuple is there only for the
+  // use in P.
+  const char* errors[] = {tuple_in_constraint, arrow_in_constraint, NULL};
+  DO(test_expected_errors(
+    "type V is box->String ref\n"
+    "type L[X] is {[A: (V | X)](A, X): None}\n"
+    "primitive P\n  fun f(a: L[(U8, U8)]) => None", "flatten", errors));
+  DO(check_places({{4, 12}, {2, 22}}));
+}
+
+
+TEST_F(WrittenTypeTest, PlaceOfAnEphemeralMemberOfANestedUnion)
+{
+  const char* errors[] = {hat_alias_in_constraint, NULL};
+  DO(test_expected_errors("type Id[X] is X\n"
+    "primitive P\n"
+    "  fun f[A: (None | Id[String val^] | U8)]() => None", "flatten", errors));
+  DO(check_places({{3, 20}}));
+}
+
+
+TEST_F(WrittenTypeTest, FirstOfTwoErrorsDoesNotDependOnOtherChecks)
+{
+  // In each type, the first alias has an error and so has the second one. The
+  // class Before makes one of the two known.
+  const char* decls =
+    "type P is (U8, U8)\n"
+    "type E1[X] is (Array[Id[X] val] | None)\n"
+    "type E2[X] is {[A: X](A)}\n"
+    "type Id[X] is X\n";
+  struct
+  {
+    const char* type;
+    const char* error;
+    size_t pos;
+  } cases[] =
+  {
+    {"(E1[P] | E2[P])", cap_on_tuple, 13},
+    {"(E2[P] | E1[P])", tuple_in_constraint, 13},
+    {"Array[(E2[P], E1[P])]", tuple_in_constraint, 19}
+  };
+
+  for(const auto& c : cases)
+  {
+    for(const char* before : {"U8", "E1[P]", "E2[P]", "(Id[P] | E1[P])"})
+    {
+      SCOPED_TRACE(std::string(c.type) + " after " + before);
+      TearDown();
+      SetUp();
+      std::string src = std::string(decls) + "class Before\n  fun f(x: " +
+        before + ") => None\nclass C\n  fun f(x: " + c.type + ") => None\n";
+      bool good = strcmp(before, "U8") == 0;
+      const char* before_error = (strcmp(before, "E2[P]") == 0) ?
+        tuple_in_constraint : cap_on_tuple;
+      const char* errors[] = {good ? c.error : before_error,
+        good ? NULL : c.error, NULL};
+      DO(test_expected_errors(src.c_str(), "flatten", errors));
+
+      errormsg_t* e = errors_get_first(opt.check.errors);
+      e = good ? e : e->next;
+      EXPECT_EQ((size_t)8, e->line);
+      EXPECT_EQ(c.pos, e->pos);
+    }
+  }
+}
+
+
+TEST_F(WrittenTypeTest, ErrorBesideAViewpointInACondition)
+{
+  // The viewpoint is an error in a condition with any capability set on it. It
+  // doesn't hide the other error, and has no second message.
+  const char* decls = "type Id[X] is X\ntype Same[X] is (X | X)\n"
+    "type Lam[Z] is {[A: Z](A): None}\n"
+    "class B\n  fun f[Z: Any #any, W: Any #any]() =>\n    iftype ";
+  struct
+  {
+    const char* condition;
+    const char* first;
+    const char* second;
+  } cases[] =
+  {
+    {"Z <: (Id[box->String ref] & Lam[(U8, U8)])", arrow_in_constraint,
+      tuple_in_constraint},
+    {"Z <: (Id[box->String ref] #read & Lam[(U8, U8)])", arrow_in_constraint,
+      tuple_in_constraint},
+    {"(Z, W) <: Same[(box->String ref, U8)] #read", arrow_in_constraint,
+      cap_on_tuple}
+  };
+
+  for(const auto& c : cases)
+  {
+    SCOPED_TRACE(c.condition);
+    TearDown();
+    SetUp();
+    const char* errors[] = {c.first, c.second, NULL};
+    DO(test_expected_errors((std::string(decls) + c.condition +
+      " then None end").c_str(), "flatten", errors));
+  }
+}
+
+
+TEST_F(WrittenTypeTest, ErrorInADefinitionThatAConditionNames)
+{
+  // The condition is wrong because of V. The error in W is another one.
+  const char* w = "type W[T] is {[B: V #read](B, T)}\n";
+  const char* rest =
+    "type V is box->String ref\n"
+    "class X[A]\n"
+    "  fun f() => iftype A <: (V & W[U8]) then None end\n";
+  const char* errors[] = {arrow_in_constraint, arrow_in_constraint, NULL};
+
+  DO(test_expected_errors((std::string(rest) + w).c_str(), "flatten", errors));
+  DO(check_places({{3, 29}, {4, 19}}));
+
+  TearDown();
+  SetUp();
+  DO(test_expected_errors((std::string(w) + rest).c_str(), "flatten", errors));
+  DO(check_places({{4, 29}, {1, 19}}));
+}
+
+
+TEST_F(WrittenTypeTest, ConstraintHasTheSameErrorWithAndWithoutAUse)
+{
+  const char* decls =
+    "type Id[X] is X\n"
+    "type L[Z] is {[A: Id[box->String ref] #read](A, Z): None}\n";
+  const char* errors[] = {arrow_in_constraint, NULL};
+  DO(test_expected_errors(decls, "flatten", errors));
+  DO(check_places({{2, 19}}));
+
+  TearDown();
+  SetUp();
+  DO(test_expected_errors((std::string("class C\n  fun f(x: L[U8]) => None\n")
+    + decls).c_str(), "flatten", errors));
+  DO(check_places({{4, 19}}));
+}
+
+
+TEST_F(WrittenTypeTest, ParameterOfALambdaWithSeveralCandidateTypes)
+{
+  // To choose the type of the lambda, the compiler checks the types of its
+  // parameters first and throws the errors of that check away.
+  struct
+  {
+    const char* lambda;
+    const char* error;
+  } cases[] =
+  {
+    {"{(x: Tup val) => None}", cap_on_tuple},
+    {"{(x: Array[Tup val]) => None}", cap_on_tuple},
+    {"{(x: (U8 | Tup val)) => None}", cap_on_tuple},
+    {"{(x: ToVal[(U8, U8)]) => None}", cap_on_tuple},
+    {"{(x: Fn ref) => None}", cap_on_bare},
+    {"{(x: Lam[Tup]) => None}", tuple_in_constraint}
+  };
+
+  const char* uses[][2] =
+  {
+    {"  fun f() => g(", ")"},
+    {"  fun f() => let x: ({(Tup)} | {(U8)}) = ", "; None"},
+    {"  fun f(x: ({(Tup)} | {(U8)}) = ", ") => None"}
+  };
+
+  for(const auto& use : uses)
+  {
+    for(const auto& c : cases)
+    {
+      TearDown();
+      SetUp();
+      std::string src = std::string(aliases) +
+        "primitive P\n  fun g(x: ({(Tup)} | {(U8)})) => None\n" + use[0] +
+        c.lambda + use[1];
+      SCOPED_TRACE(src.substr(src.find("primitive P")));
+      const char* errors[] = {c.error, NULL};
+      DO(test_expected_errors(src.c_str(), "expr", errors));
+    }
+  }
+}
+
+
+TEST_F(WrittenTypeTest, ErrorsInAliasesThatNameEachOther)
+{
+  // Both are wrong, and each one leads to the other first.
+  const char* src =
+    "class C\n  let j: (None | J) = None\n"
+    "type Tup is (String, U8)\n"
+    "type J is (Array[K] | Tup val)\n"
+    "type K is (Array[J] | {[A: Tup](A)})\n";
+  const char* errors[] = {cap_on_tuple, tuple_in_constraint, NULL};
+  DO(test_expected_errors(src, "flatten", errors));
+}
+
+
+TEST_F(WrittenTypeTest, ErrorInADefinitionInAnotherPackage)
+{
+  add_module("pk", "type Tup is (String, U8)\n"
+    "type J is (None | Array[J] | Tup val)\n");
+
+  const char* errors[] = {cap_on_tuple, NULL};
+  DO(test_expected_errors("use pk = \"pk\"\n"
+    "class C\n  let j: (None | pk.J) = None\n", "flatten", errors));
+  DO(check_places({{2, 34}}));
+}
+
+
+TEST_F(WrittenTypeTest, FactsAreCompleteForEachMember)
+{
+  // The first member of each union is an alias that nothing has used yet, and
+  // the second one has been used before.
+  struct
+  {
+    const char* decl;
+    const char* member;
+    const char* error;
+  } cases[] =
+  {
+    {"type New is String iso^", "New", hat_alias_in_constraint},
+    {"type New[X] is X", "New[String val^]", hat_alias_in_constraint},
+    {"type New is (U8, U8)", "New", tuple_in_constraint},
+    {"type New is box->String ref", "New", arrow_in_constraint}
+  };
+
+  for(const auto& c : cases)
+  {
+    SCOPED_TRACE(c.member);
+    std::string decls = std::string("type Id[X] is X\n") +
+      "class Before\n  let x: Id[String] = \"\"\n" + c.decl + "\n";
+    std::string type = std::string("(") + c.member + " | Id[String])";
+    const char* errors[] = {c.error, NULL};
+
+    TearDown();
+    SetUp();
+    DO(test_expected_errors((decls + "class D[A: " + type + "]").c_str(),
+      "flatten", errors));
+
+    TearDown();
+    SetUp();
+    DO(test_expected_errors(
+      (decls + "type L is {[A: " + type + "](A): None}").c_str(), "flatten",
+      errors));
+  }
+
+  // The same for a condition.
+  TearDown();
+  SetUp();
+  const char* arrow[] = {arrow_in_constraint, NULL};
+  DO(test_expected_errors(
+    "type Id[X] is X\n"
+    "class Before\n  let x: Id[String] = \"\"\n"
+    "class C[A: Any #any, B: Any #any]\n"
+    "  fun f() => iftype A <: (New | Id[String]) then None end\n"
+    "type New is box->String ref", "flatten", arrow));
+}
+
+
+TEST_F(WrittenTypeTest, ErrorNamesTheTypeParameterThatTheSetReaches)
+{
+  struct
+  {
+    const char* type;
+    const char* error;
+  } cases[] =
+  {
+    {"LamRead[S]", "can't apply a capability set to type parameter 'S'"},
+    {"LamRead[(Array[T] | S)]",
+      "can't apply a capability set to type parameter 'S'"},
+    {"LamRead[({(T): None} | S)]",
+      "can't apply a capability set to type parameter 'S'"},
+    {"Second[Array[T], S]",
+      "can't apply a capability set to type parameter 'S'"},
+    {"IdOfSecond[T, S]",
+      "can't apply a capability set to an alias to a type parameter"},
+    {"LamRead[Drop[T, S]]",
+      "can't apply a capability set to an alias to a type parameter"}
+  };
+
+  for(const auto& c : cases)
+  {
+    SCOPED_TRACE(c.type);
+    TearDown();
+    SetUp();
+    std::string src = std::string(aliases) +
+      "type Second[X, Y] is {[A: Y #read](A, X): None}\n"
+      "type IdOfSecond[X, Y] is {[A: Id[Y] #read, B: Id[X] #read](A, B)}\n"
+      "class C[T: Any #any, S: Any #read]\n  fun f(a: " + c.type +
+      ") => None";
+    size_t line = 1 + std::count(src.begin(), src.end(), '\n');
+    const char* errors[] = {c.error, NULL};
+    DO(test_expected_errors(src.c_str(), "flatten", errors));
+
+    errormsg_t* note = errors_get_first(opt.check.errors)->frame;
+    std::string text;
+
+    for(; note != NULL; note = note->frame)
+      text += note->msg;
+
+    // The capability set is in the alias, so the advice on how to write it
+    // doesn't apply at this use, and the note leaves it out.
+    EXPECT_NE(std::string::npos,
+      text.find("the capability set would apply to type parameter 'S'"))
+      << text;
+    EXPECT_EQ(std::string::npos, text.find("write 'S'")) << text;
+    EXPECT_EQ(line, errors_get_first(opt.check.errors)->frame->line);
+  }
+}
+
+
+TEST_F(WrittenTypeTest, NoteIsAtTheReferenceThatTheSetReaches)
+{
+  // T is in the type twice, and the capability set reaches the second one.
+  struct
+  {
+    const char* type;
+    const char* error;
+    size_t pos;
+  } cases[] =
+  {
+    {"Second[Array[T], T]",
+      "can't apply a capability set to type parameter 'T'", 29},
+    {"Second[Array[Id[T]], T]",
+      "can't apply a capability set to type parameter 'T'", 33},
+    {"Second[Array[T], Opt[(U8 | T)]]",
+      "can't apply a capability set to an alias to a type parameter", 39}
+  };
+
+  for(const auto& c : cases)
+  {
+    SCOPED_TRACE(c.type);
+    TearDown();
+    SetUp();
+    std::string src = std::string(aliases) +
+      "type Second[X, Y] is {[A: Y #read](A, X): None}\n"
+      "class C[T: Any #any]\n  fun f(a: " + c.type + ") => None";
+    size_t line = 1 + std::count(src.begin(), src.end(), '\n');
+    const char* errors[] = {c.error, NULL};
+    DO(test_expected_errors(src.c_str(), "flatten", errors));
+    DO(check_note(line, c.pos, "type parameter 'T'"));
+    DO(check_note(line - 2, 27, "the capability is applied here"));
+  }
+}
+
+
+TEST_F(WrittenTypeTest, TuplesThatAreEqualAfterFlattening)
+{
+  // `box->String ref` and `String box` are the same type only after the
+  // viewpoint is reduced.
+  use_t uses[] =
+  {
+    {"Either[(Array[box->String ref], U8), (Array[String box], U8)] val",
+      cap_on_tuple},
+    {"Array[Either[(Array[box->String ref], U8), (Array[String box], U8)] val]",
+      cap_on_tuple}
+  };
+
+  CHECK_USES("type Either[X, Y] is (X | Y)\nprimitive P\n  fun f(a: ", uses,
+    ") => None");
+
+  use_t constraints[] = {uses[1]};
+  CHECK_USES("type Either[X, Y] is (X | Y)\nclass C[A: ", constraints, "]");
+}
+
+
+TEST_F(WrittenTypeTest, CopiedConstraintIsReportedOnce)
+{
+  // The interface of the lambda type gets a copy of each constraint.
+  const char* tuple[] = {tuple_in_constraint, NULL};
+  DO(test_expected_errors("type Id[X] is X\n"
+    "class C[A: Id[(U8, U8)]]\n  fun f(a: {(A): None}) => None", "flatten",
+    tuple));
+
+  TearDown();
+  SetUp();
+  const char* set[] = {"can't apply a capability set to type parameter 'A'",
+    NULL};
+  DO(test_expected_errors(
+    "class C[A: Any val, B: A #read]\n  fun f(a: {(B): None}) => None",
+    "flatten", set));
+}
+
+
+TEST_F(WrittenTypeTest, DefaultOfAClassInAnAlias)
+{
+  use_t uses[] =
+  {
+    {"InAlias[(String ref, U8)]", NULL},
+    {"InAlias[String]", NULL}
+  };
+
+  CHECK_USES("class DefVal[X: Any #any, Y: Any #any = ToVal[X]]\n"
+    "type InAlias[Z: Any #any] is DefVal[Z]\n"
+    "primitive P\n  fun f(a: ", uses, ") => None");
+}
+
+
+TEST_F(WrittenTypeTest, LimitIsForOneType)
+{
+  // Each use needs 2^13 kinds of uses of `Last`, and there are three. That is
+  // over the limit together, but not for one type.
+  const int count = 13;
+  std::string params;
+
+  for(int i = 0; i < count; i++)
+    params += "X" + std::to_string(i) + ", ";
+
+  std::string src = "class Wrap[X]\ntype Last[" + params +
+    "Y] is Wrap[Wrap[X0]]\n";
+
+  for(int i = count - 1; i >= 0; i--)
+  {
+    std::string plain, tuple;
+
+    for(int j = 0; j < count; j++)
+    {
+      std::string x = "X" + std::to_string(j);
+      plain += x + ", ";
+      tuple += ((i == j) ? "(U8, U8)" : x) + ", ";
+    }
+
+    std::string next = (i == count - 1) ? "Last" : "C" + std::to_string(i + 1);
+    src += "type C" + std::to_string(i) + "[" + params + "Y] is (" + next +
+      "[" + plain + "Y] | Wrap[" + next + "[" + tuple + "Y]])\n";
+  }
+
+  src += "primitive P\n";
+  const char* last[] = {"U8", "(U8, U8)", "String val^"};
+
+  for(int use = 0; use < 3; use++)
+  {
+    src += "  fun f" + std::to_string(use) + "(a: C0[";
+
+    for(int i = 0; i < count; i++)
+      src += "U8, ";
+
+    src += std::string(last[use]) + "]) => None\n";
+  }
+
+  DO(test_compile(src.c_str(), "flatten"));
+}
+
+
+TEST_F(WrittenTypeTest, LimitInACheckWhoseErrorsAreThrownAway)
+{
+  // The compiler checks the parameter of the lambda first to choose the type of
+  // the lambda, and throws the errors of that check away.
+  const int count = 15;
+  std::string params, args, body;
+
+  for(int i = 0; i < count; i++)
+  {
+    params += "X" + std::to_string(i) + ", ";
+    args += "U8, ";
+    std::string use;
+
+    for(int j = 0; j < count; j++)
+      use += (i == j) ? "T, " : ("X" + std::to_string(j) + ", ");
+
+    body += " | Array[Drop[Big[" + use + "T]]]";
+  }
+
+  std::string src =
+    "type Drop[X] is None\n"
+    "type Big[" + params + "T] is (None | " + body.substr(3) + ")\n"
+    "class C\n"
+    "  fun f() =>\n"
+    "    let h: ({((None | Array[None]))} ref | {(String)} ref) =\n"
+    "      {(x: Big[" + args + "(U8, U8)]) => None}\n";
+
+  const char* errors[] = {"type alias expansion is too complex to check", NULL};
+  DO(test_expected_errors(src.c_str(), "expr", errors));
+}
+
+
+TEST_F(WrittenTypeTest, NoLimitErrorAfterAConstraintOverTheLimit)
+{
+  // The compiler looks at the constraint again after the error. It comes first,
+  // because the checks of the aliases would leave fewer new entries for it.
+  const int count = 15;
+  std::string params, args;
+
+  for(int i = 0; i < count; i++)
+  {
+    params += (i == 0 ? "X" : ", X") + std::to_string(i);
+    args += (i == 0) ? "U8" : ", U8";
+  }
+
+  // Drop leaves out its type argument, so the expanded type stays small.
+  std::string aliases = "class Wrap[X]\ntype Drop[X] is None\ntype C" +
+    std::to_string(count) + "[" + params + "] is Wrap[X1]\n";
+
+  for(int i = count - 1; i >= 0; i--)
+  {
+    std::string tuple;
+
+    for(int j = 0; j < count; j++)
+      tuple += (j == 0 ? "" : ", ") +
+        ((i == j) ? std::string("(U8, U8)") : ("X" + std::to_string(j)));
+
+    std::string next = "C" + std::to_string(i + 1);
+    aliases += "type C" + std::to_string(i) + "[" + params + "] is (" + next +
+      "[" + params + "] | Drop[" + next + "[" + tuple + "]])\n";
+  }
+
+  const char* errors[] = {"type alias expansion is too complex to check",
+    NULL};
+  std::string use = "C0[" + args + "]";
+  DO(test_expected_errors(("class D[A: " + use + "]\n  let b: U8 = 0\n" +
+    aliases).c_str(), "flatten", errors));
+}
+
+
+TEST_F(WrittenTypeTest, NoLimitErrorAfterAnotherError)
+{
+  // The error is in the first part of R. The other parts lead to more kinds of
+  // uses of R than one check can look at.
+  const int count = 17;
+  std::string params, plain, body, args;
+
+  for(int i = 0; i < count; i++)
+  {
+    std::string x = "A" + std::to_string(i);
+    params += ", " + x;
+    args += ", U8";
+    std::string uses;
+
+    for(int j = 0; j < count; j++)
+      uses += (i == j) ? ", (U8, U8)" : (", A" + std::to_string(j));
+
+    body += " | Array[R[B" + uses + "]]";
+  }
+
+  std::string src = "class C\n  let a: (None | R[(U8, U8)" + args +
+    "]) = None\n  let b: U8 = 0\n";
+  src += "type R[B" + params + "] is (Array[B val]" + body + ")\n";
+
+  const char* errors[] = {cap_on_tuple,
+    "type alias expansion is too complex to check", NULL};
+  DO(test_expected_errors(src.c_str(), "flatten", errors));
+
+  // The second error is for the definition of R, and not for the type of b.
+  EXPECT_EQ((size_t)4, errors_get_first(opt.check.errors)->next->line);
+}
+
+
+TEST_F(WrittenTypeTest, ManyDefaultsThatUseTheOneBefore)
+{
+  std::string params = "X0";
+
+  for(int i = 1; i <= 300; i++)
+    params += ", X" + std::to_string(i) + " = X" + std::to_string(i - 1);
+
+  std::string src = "type D[" + params + "] is Array[X300]\n"
+    "primitive P\n  fun f(a: D[(U8, U8)]) => None";
+  DO(test_compile(src.c_str(), "flatten"));
+}
+
+
+TEST_F(WrittenTypeTest, ErrorNamesTheTypeParameterOfAnAlias)
+{
+  // In U: K[S, T] #read, the set reaches only T. In Lam, the type parameter is
+  // the lambda type's own.
+  const char* own[] = {
+    "can't apply a capability set to an alias to a type parameter", NULL};
+  DO(test_expected_errors(
+    "type K[X, Y] is Y\n"
+    "type D[S: Any val, T: Any val, U: K[S, T] #read] is U", "flatten", own));
+  errormsg_t* note = errors_get_first(opt.check.errors)->frame;
+  ASSERT_NE((void*)NULL, note);
+  EXPECT_NE((void*)NULL, strstr(note->msg, "type parameter 'T'")) << note->msg;
+
+  // The same for a member of the constraint.
+  TearDown();
+  SetUp();
+  DO(test_expected_errors(
+    "type K[X, Y] is Y\n"
+    "type D[S: Any val, T: Any val, U: (K[S, T] #read | None)] is U", "flatten",
+    own));
+  DO(check_note(2, 41, "type parameter 'T'"));
+
+  TearDown();
+  SetUp();
+  DO(test_expected_errors(
+    "type Id[X] is X\n"
+    "class C[T: Any #any]\n"
+    "  fun f(a: Lam[T], b: Lam[(U8, U8)]) => None\n"
+    "type Lam[X] is {[B: Any #any, D: Id[B] #read](B, D, X): None}", "flatten",
+    own));
+  DO(check_places({{4, 40}}));
+  note = errors_get_first(opt.check.errors)->frame;
+  ASSERT_NE((void*)NULL, note);
+  EXPECT_NE((void*)NULL, strstr(note->msg, "type parameter 'B'")) << note->msg;
+}
+
+
+TEST_F(WrittenTypeTest, CapabilitySetOnAnArgumentOfAnAliasInAnExpression)
+{
+  const char* errors[] = {"can't apply a capability set to type parameter 'T'",
+    NULL};
+  DO(test_expected_errors(
+    "class G[X: Any #any]\n  new create() => None\n"
+    "type Mk[Z] is G[{[A: Z #read](A): None}]\n"
+    "class C[S: Any #any, T: Any #any]\n"
+    "  fun f() => Mk[T].create(); None", "flatten", errors));
+}
+
+
+TEST_F(WrittenTypeTest, AliasInAnExpressionInOtherPlaces)
+{
+  use_t uses[] =
+  {
+    {"Mk[(U8, U8)].create()", tuple_in_constraint},
+    {"MkTuple.create()", tuple_in_constraint},
+    {"Mk[String val].create()", NULL}
+  };
+
+  std::string decls = "class G[X: Any #any]\n  new create() => None\n"
+    "type Mk[Z] is G[Lam[Z]]\n"
+    "type MkTuple[Z = (U8, U8)] is G[Lam[Z]]\n";
+
+  CHECK_USES((decls + "primitive P\n  fun f() => {() => ").c_str(), uses,
+    "; None }");
+  CHECK_USES((decls + "class C\n  let x: Any tag = ").c_str(), uses, "");
+  CHECK_USES((decls + "primitive P\n  fun f(x: Any tag = ").c_str(), uses,
+    ") => None");
+}
+
+
+TEST_F(WrittenTypeTest, MergedTupleInATypeThatTheProgramDidNotWriteThere)
+{
+  use_t uses[] =
+  {
+    {"D[(String ref, U8)]", NULL},
+    {"D[(String ref, U8), Either[(U8, U8), (U8, U8)] val]", cap_on_tuple}
+  };
+
+  CHECK_USES("type Either[X, Y] is (X | Y)\n"
+    "class D[X: Any #any, Y: Any #any = Either[X, X] val]\n"
+    "primitive P\n  fun f(a: ", uses, ") => None");
+}
+
+
+TEST_F(WrittenTypeTest, DefaultWithARecordedStep)
+{
+  // The compiler records the `!` on W, and resolves it again later.
+  use_t uses[] = {{"InAlias[(String ref, U8)]", NULL}};
+
+  CHECK_USES("class D[X: Any #any, W: Any #any = ToVal[X], Y: Any #any = W!]\n"
+    "type InAlias[Z: Any #any] is D[Z]\n"
+    "primitive P\n  fun f(a: ", uses, ") => None");
+}

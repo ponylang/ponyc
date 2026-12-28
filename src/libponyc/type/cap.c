@@ -1653,34 +1653,6 @@ bool is_ephemeral_star(ast_t* type)
     (cap_series_eph_only(type) && (type_eph(type) == TK_EPHEMERAL)));
 }
 
-void type_mark_written_ephemeral(ast_t* type)
-{
-  if(type == NULL)
-    return;
-
-  switch(ast_id(type))
-  {
-    case TK_NOMINAL:
-    case TK_TYPEPARAMREF:
-      ast_setflag(type_eph_node(type), AST_FLAG_WRITTEN_EPHEMERAL);
-      break;
-
-    case TK_UNIONTYPE:
-    case TK_ISECTTYPE:
-    case TK_TUPLETYPE:
-      for(ast_t* child = ast_child(type); child != NULL;
-        child = ast_sibling(child))
-        type_mark_written_ephemeral(child);
-      break;
-
-    case TK_ARROW:
-      type_mark_written_ephemeral(ast_childidx(type, 1));
-      break;
-
-    default: {}
-  }
-}
-
 bool type_is_non_tracking_eph_leaf(ast_t* type)
 {
   if(type == NULL)
@@ -2355,7 +2327,6 @@ static void cap_replace_changes(ast_t* type)
 {
   type_clear_changes(type);
   type_set_eph_raw(type, TK_NONE);
-  ast_clearflag(type_eph_node(type), AST_FLAG_WRITTEN_EPHEMERAL);
 }
 
 bool cap_series_append(ast_t* dst, ast_t* src)
@@ -3000,7 +2971,6 @@ bool type_normalize_bare_cap(ast_t* type, token_id cap)
   {
     type_replace_cap(type, TK_VAL);
     type_set_eph_raw(type, TK_NONE);
-    ast_clearflag(type_eph_node(type), AST_FLAG_WRITTEN_EPHEMERAL);
   }
 
   // Otherwise preserve the existing incompatible capability on the bare
@@ -3012,9 +2982,6 @@ void type_set_canonical_eph(ast_t* type, int alias_count, bool consume_eph,
   bool c0_is_eph, ast_t* pos)
 {
   pony_assert(ast_id(type) == TK_TYPEPARAMREF);
-  ast_t* eph_child = type_eph_node(type);
-  bool written_eph = ast_checkflag(eph_child, AST_FLAG_WRITTEN_EPHEMERAL);
-
   type_clear_changes(type);
   type_set_eph_raw(type, TK_NONE);
 
@@ -3037,9 +3004,6 @@ void type_set_canonical_eph(ast_t* type, int alias_count, bool consume_eph,
       cap_recompute(type);
     }
   }
-
-  if(written_eph)
-    ast_setflag(eph_child, AST_FLAG_WRITTEN_EPHEMERAL);
 }
 
 void type_convert(ast_t* type, capentry_kind_t kind, token_id result,

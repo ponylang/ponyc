@@ -6,6 +6,7 @@ All notable changes to the Pony compiler and standard library will be documented
 
 ### Fixed
 
+- Fix valid programs rejected because of a capability on a type parameter that stands for a tuple ([PR #9242](https://github.com/ponylang/ponyc/pull/9242))
 - Fix a compiler crash for an array literal in a tuple whose type is an alias ([PR #9205](https://github.com/ponylang/ponyc/pull/9205))
 - Fix numeric-literal type inference in `iftype` branches ([PR #9084](https://github.com/ponylang/ponyc/pull/9084))
 - Fix `match` and `as` mixing up types that differ only in a `^` ([PR #9065](https://github.com/ponylang/ponyc/pull/9065))
@@ -797,6 +798,8 @@ All notable changes to the Pony compiler and standard library will be documented
 
 ### Changed
 
+- Reject tuples, viewpoints and ephemeral types as constraints in a type alias's lambda type ([PR #9242](https://github.com/ponylang/ponyc/pull/9242))
+- Reject a capability on a tuple through a type alias ([PR #9242](https://github.com/ponylang/ponyc/pull/9242))
 - Change how a lambda or an array literal in a tuple gets its type from a union of tuples ([PR #9205](https://github.com/ponylang/ponyc/pull/9205))
 - Use the parameter types that you write to choose a lambda's type from a union ([PR #9205](https://github.com/ponylang/ponyc/pull/9205))
 - Reject non-`val` capabilities on type parameters whose constraints allow bare types ([PR #9140](https://github.com/ponylang/ponyc/pull/9140))

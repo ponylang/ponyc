@@ -135,6 +135,21 @@ void program_add_alias_viewpoint(ast_t* def, ast_t* arrow, bool in_params,
 /** The recorded viewpoints of every alias in the program that has `anchor`. */
 alias_viewpoint_t* program_alias_viewpoints(ast_t* anchor);
 
+/** Keep a copy of `def` as the program wrote it. `def` is a type alias, or the
+ * interface of a lambda type that has an alias's type parameters. Does nothing
+ * if there is a copy already.
+ */
+void program_keep_written_def(ast_t* def);
+
+/** The copy that program_keep_written_def made of `def`, or NULL. No pass
+ * changes it. Its type parameter references have the type parameters of `def`
+ * as their definitions, so compare them by typeparam_root.
+ */
+ast_t* program_written_def(ast_t* def);
+
+/** The results of written_type.c's checks in the program that has `anchor`. */
+struct written_types_t* program_written_types(ast_t* anchor);
+
 /** Whether attach_provided_bodies has run on the program, and whether it
  * succeeded.
  */

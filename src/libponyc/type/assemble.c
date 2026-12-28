@@ -939,7 +939,7 @@ static ast_t* join_unfolded(pass_opt_t* opt, token_id t, bool is_param,
     (typeexpr_forbidden_member(joined, opt, &kind, NULL) != NULL))
     join.conflict = true;
 
-  // isect_types_valid leaves bare types to the check of written types.
+  // isect_types_valid leaves bare types to check_forbidden_members (flatten.c).
   if(join.conflict || (!is_union && (!isect_types_valid(joined, opt) ||
     ((ast_id(joined) == TK_ISECTTYPE) && is_bare(joined, opt)))))
   {

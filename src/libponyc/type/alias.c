@@ -34,7 +34,7 @@ static bool tuple_elem_add(recovery_t* state, recovery_t elem)
   return true;
 }
 
-static ast_t* alias_single_core(ast_t* type, bool keep_ephemeral)
+static ast_t* alias_single(ast_t* type, bool keep_ephemeral)
 {
   if((ast_id(type) == TK_TYPEPARAMREF) && !cap_series_empty(type) &&
     !cap_series_ends_in_view(type) && cap_series_has_conversion(type))
@@ -140,22 +140,6 @@ static ast_t* alias_single_core(ast_t* type, bool keep_ephemeral)
 
   pony_assert(0);
   return NULL;
-}
-
-static ast_t* alias_single(ast_t* type, bool keep_ephemeral)
-{
-  ast_t* res = alias_single_core(type, keep_ephemeral);
-
-  if((res != NULL) && !keep_ephemeral &&
-    ast_checkflag(type_eph_node(res), AST_FLAG_WRITTEN_EPHEMERAL))
-  {
-    if(res == type)
-      res = ast_dup(type);
-
-    ast_clearflag(type_eph_node(res), AST_FLAG_WRITTEN_EPHEMERAL);
-  }
-
-  return res;
 }
 
 static void bare_deferred_clear(bare_deferred_info_t* info)

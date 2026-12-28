@@ -268,6 +268,7 @@ static bool names_typealias(pass_opt_t* opt, ast_t** astp, ast_t* def,
 
   // Change to a typealiasref.
   bool synthesized = ast_checkflag(ast, AST_FLAG_SYNTHESIZED);
+  bool built = ast_checkflag(ast, AST_FLAG_BUILT_TYPE);
 
   REPLACE(astp,
     NODE(TK_TYPEALIASREF,
@@ -278,6 +279,9 @@ static bool names_typealias(pass_opt_t* opt, ast_t** astp, ast_t* def,
 
   if(synthesized)
     ast_setflag(*astp, AST_FLAG_SYNTHESIZED);
+
+  if(built)
+    ast_setflag(*astp, AST_FLAG_BUILT_TYPE);
 
   // As in names_type, this applies a written `!` or `^` to #send* or #any*.
   type_set_start_cap(*astp, type_start_cap(*astp));
@@ -335,6 +339,7 @@ static bool names_typeparam(pass_opt_t* opt, ast_t** astp, ast_t* def)
 
   // Change to a typeparamref.
   bool synthesized = ast_checkflag(ast, AST_FLAG_SYNTHESIZED);
+  bool built = ast_checkflag(ast, AST_FLAG_BUILT_TYPE);
 
   REPLACE(astp,
     NODE(TK_TYPEPARAMREF,
@@ -346,6 +351,9 @@ static bool names_typeparam(pass_opt_t* opt, ast_t** astp, ast_t* def)
 
   if(synthesized)
     ast_setflag(ast, AST_FLAG_SYNTHESIZED);
+
+  if(built)
+    ast_setflag(ast, AST_FLAG_BUILT_TYPE);
 
   if(opt->check.frame->iftype_body != NULL)
     def = ast_get(ast, name);
@@ -461,6 +469,10 @@ static bool names_type(pass_opt_t* opt, ast_t** astp, ast_t* def, bool expr)
 
   if(!names_typeargs(opt, typeargs))
     return false;
+
+  for(ast_t* arg = ast_childidx(typeargs, written); arg != NULL;
+    arg = ast_sibling(arg))
+    ast_setflag(arg, AST_FLAG_BUILT_TYPE);
 
   if(!expr)
     reset_added_defaults(typeargs, written);

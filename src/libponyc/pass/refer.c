@@ -729,6 +729,46 @@ bool refer_ended_local_info(pass_opt_t* opt, ast_t* inits, ast_t* from,
   return true;
 }
 
+// The definition of the name in `ref`, a reference or a module reference.
+static ast_t* find_reference_def(ast_t* ref)
+{
+  ast_t* def = (ast_t*)ast_data(ref);
+  return (def != NULL) ? def : ast_get(ref, ast_name(ast_child(ref)));
+}
+
+ast_t* refer_find_alias(ast_t* ast)
+{
+  ast_t* def = NULL;
+
+  switch(ast_id(ast))
+  {
+    case TK_REFERENCE:
+      if((ast_data(ast) == NULL) && is_name_type(ast_name(ast_child(ast))))
+        def = find_reference_def(ast);
+      break;
+
+    case TK_DOT:
+    {
+      AST_GET_CHILDREN(ast, left, right);
+
+      if((ast_id(left) != TK_REFERENCE) || (ast_id(right) != TK_ID) ||
+        !is_name_type(ast_name(right)) || is_name_private(ast_name(right)))
+        return NULL;
+
+      ast_t* module = find_reference_def(left);
+
+      if((module != NULL) && (ast_id(module) == TK_MODULE))
+        def = ast_get(module, ast_name(right));
+
+      break;
+    }
+
+    default: {}
+  }
+
+  return ((def != NULL) && (ast_id(def) == TK_TYPE)) ? def : NULL;
+}
+
 bool refer_reference(pass_opt_t* opt, ast_t** astp)
 {
   ast_t* ast = *astp;
@@ -745,9 +785,7 @@ bool refer_reference(pass_opt_t* opt, ast_t** astp)
 
   // A name the compiler wrote, as in a partial application, can be bound
   // already. Its definition may not be in scope here under that name.
-  ast_t* def = (ast_t*)ast_data(ast);
-  if(def == NULL)
-    def = ast_get(ast, name);
+  ast_t* def = find_reference_def(ast);
 
   // If nothing was found, we fail, but also try to suggest an alternate name.
   if(def == NULL)
@@ -909,9 +947,7 @@ static bool refer_moduleref_dot(pass_opt_t* opt, ast_t* ast)
 
   // Must be a type in a module.
   const char* module_name = ast_name(ast_child(left));
-  ast_t* module = (ast_t*)ast_data(left);
-  if(module == NULL)
-    module = ast_get(left, module_name);
+  ast_t* module = find_reference_def(left);
 
   if(module == NULL)
   {

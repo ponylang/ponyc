@@ -1,3 +1,70 @@
+## Reject tuples, viewpoints and ephemeral types as constraints in a type alias's lambda type
+
+The constraint of a type parameter can't be a tuple, a viewpoint (`->`) or an ephemeral type (`^`). A type alias can use its type parameter as a constraint in a lambda type. `ponyc` accepted a use of such an alias when the type argument was one of these types. Such a use is now an error.
+
+```pony
+type Handler[Z] is {[A: Z](A): None}
+
+// Rejected
+primitive Bad
+  fun tuple(h: Handler[(String, U8)]) => None
+  fun ephemeral(h: Handler[String val^]) => None
+  fun viewpoint(h: Handler[box->String ref]) => None
+
+// Write instead
+class Pair
+primitive Good
+  fun tuple(h: Handler[Pair]) => None
+  fun ephemeral(h: Handler[String val]) => None
+  fun viewpoint(h: Handler[String box]) => None
+```
+
+## Reject a capability on a tuple through a type alias
+
+A tuple has no capability of its own, so a capability on a type alias of a tuple is an error. `ponyc` accepted this when a type alias applied the capability to its own type parameter and the type argument was a tuple. Put the capabilities on the elements of the tuple.
+
+```pony
+type Id[X] is X
+type ToVal[X] is Id[X] val
+
+// Rejected
+primitive Bad
+  fun f(x: ToVal[(String ref, U8)]) => None
+
+// Write instead
+primitive Good
+  fun f(x: (String val, U8)) => None
+```
+
+A class or a method can still use such an alias with its own type parameter. If that type parameter stands for a tuple, the capability applies to each element.
+
+## Fix valid programs rejected because of a capability on a type parameter that stands for a tuple
+
+A class or a method can apply a capability to its own type parameter through a type alias, such as `Id[X] val`. If the type parameter stands for a tuple, the capability applies to each element of the tuple. `ponyc` rejected such a program in two places, with an error that a capability can't apply to a tuple. It now accepts both.
+
+The first place is the default type argument of a class or an interface, if you leave out that type argument:
+
+```pony
+type Id[X] is X
+
+class Box[X: Any #any, Y: Any #any = Array[Id[X] val]]
+
+primitive P
+  fun f(x: Box[(String ref, U8)]) => None
+```
+
+The second place is a lambda if you leave out the type of its parameter:
+
+```pony
+type Id[X] is X
+
+class Items[X: Any #any]
+  fun each(f: {(Id[X] val)} val) => None
+
+primitive P
+  fun f(items: Items[(U8, U8)]) => items.each({(x) => None})
+```
+
 ## Change how a lambda or an array literal in a tuple gets its type from a union of tuples
 
 If you leave out types in a lambda, or the element type of an array literal, `ponyc` takes them from the type that the lambda or the array is assigned to. In a tuple that is assigned to a union with several tuples, `ponyc` took them from the first tuple with the right number of elements. So the order in which you wrote the union decided what the types were, and sometimes whether the program compiled.

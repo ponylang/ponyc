@@ -8972,7 +8972,7 @@ TEST_F(CapSeriesTest, ExplicitCapCanonicalizationPreAndPostSubstitution)
     "  fun fc[W: V, V: U, U: X](): U tag ? => error\n"
     "  fun fd[W: V, V: U, U: X](): W iso^ ? => error\n"
     "  fun fe[W: V, V: U, U: X](): Id[(U | None)] iso^ ? => error\n"
-    "  fun fg[W: V, V: U, U: X](): ToIsoHat[(U, U8)] ? => error\n"
+    "  fun fg[W: V, V: U, U: X](): ToIsoHat[((U, U8) | None)] ? => error\n"
     "  fun ft_hat[U: X](): U trn^ ? => error\n"
     "  fun ft_plain[U: X](): U trn ? => error\n"
     "  fun ft_box[U: X](): U box ? => error\n"
@@ -9004,8 +9004,10 @@ TEST_F(CapSeriesTest, ExplicitCapCanonicalizationPreAndPostSubstitution)
   ast_t* m_iso_fg = ast_childidx(lookup_member("SubIso", "fg"), 4);
   ast_t* m_iso_fg_u = typealias_unfold(m_iso_fg);
   ASSERT_NE((void*)NULL, m_iso_fg_u);
-  ASSERT_EQ(TK_TUPLETYPE, ast_id(m_iso_fg_u));
-  ast_t* m_iso_fg_elem = ast_child(m_iso_fg_u);
+  ASSERT_EQ(TK_UNIONTYPE, ast_id(m_iso_fg_u));
+  ast_t* m_iso_fg_tup = ast_child(m_iso_fg_u);
+  ASSERT_EQ(TK_TUPLETYPE, ast_id(m_iso_fg_tup));
+  ast_t* m_iso_fg_elem = ast_child(m_iso_fg_tup);
   EXPECT_EQ(TK_TYPEPARAMREF, ast_id(m_iso_fg_elem));
   EXPECT_FALSE(cap_series_has_conversion(m_iso_fg_elem));
   EXPECT_EQ(TK_EPHEMERAL, type_eph(m_iso_fg_elem));
@@ -9053,8 +9055,10 @@ TEST_F(CapSeriesTest, ExplicitCapCanonicalizationPreAndPostSubstitution)
   ast_t* m_hat_fg = ast_childidx(lookup_member("SubIsoHat", "fg"), 4);
   ast_t* m_hat_fg_u = typealias_unfold(m_hat_fg);
   ASSERT_NE((void*)NULL, m_hat_fg_u);
-  ASSERT_EQ(TK_TUPLETYPE, ast_id(m_hat_fg_u));
-  ast_t* m_hat_fg_elem = ast_child(m_hat_fg_u);
+  ASSERT_EQ(TK_UNIONTYPE, ast_id(m_hat_fg_u));
+  ast_t* m_hat_fg_tup = ast_child(m_hat_fg_u);
+  ASSERT_EQ(TK_TUPLETYPE, ast_id(m_hat_fg_tup));
+  ast_t* m_hat_fg_elem = ast_child(m_hat_fg_tup);
   EXPECT_EQ(TK_TYPEPARAMREF, ast_id(m_hat_fg_elem));
   EXPECT_FALSE(cap_series_has_conversion(m_hat_fg_elem));
   EXPECT_TRUE(cap_series_empty(m_hat_fg_elem));
@@ -10088,8 +10092,8 @@ TEST_F(CapSeriesTest, ExplicitCapBareLeavesAndRecoverChecks)
     TEST_ERRORS_1(src.c_str(), c.err);
   }
 
-  // Nested written alias `ToVal[ToIso[Fn]]` rejects the inner `ToIso[Fn]` as
-  // well as the outer `ToVal[...]` without wiping the incompatible `iso`.
+  // `ToVal` replaces the `iso` in `ToVal[ToIso[Fn]]`, but `ToIso[Fn]` is an
+  // error on its own.
   const char* nested_bare_bad =
     "type Fn is @{(U8): U8}\n"
     "type ToIso[X] is X iso\n"
@@ -10099,12 +10103,7 @@ TEST_F(CapSeriesTest, ExplicitCapBareLeavesAndRecoverChecks)
 
   TearDown();
   SetUp();
-  const char* nested_bare_errs[] = {
-    "bare types always have 'val' capability",
-    "bare types always have 'val' capability",
-    NULL
-  };
-  DO(test_expected_errors(nested_bare_bad, "expr", nested_bare_errs));
+  TEST_ERRORS_1(nested_bare_bad, "bare types always have 'val' capability");
 
   // Assigning to an outer `var x: T` inside `recover` reports the non-sendable
   // local error rather than a bare-type capability error.
@@ -10771,27 +10770,77 @@ TEST_F(CapSeriesTest, ExplicitCapAliasesAndLambdaChecks)
 
 TEST_F(CapSeriesTest, ExplicitCapComplexityAndDagBounds)
 {
-  // Exceeding the alias capability-check work limit reports a complexity error
-  // instead of silently skipping validation.
+  // Too many different uses of one alias in one type are a complexity error.
+  // Each of the 17 type parameters of `Last` can be a tuple or not, so there
+  // are 2^17 kinds of uses of it. Two of the aliases and both uses of C0 have
+  // too many, each at its own place. The last parameter has another error.
+  std::string params;
+
+  for(int i = 0; i < 17; i++)
+    params += (i == 0 ? "X" : ", X") + std::to_string(i);
+
   std::string over_limit_src =
-    "class Wrap[X]\n"
-    "type C0[X] is (X val | Wrap[X])\n";
-  for(int i = 1; i <= 15; i++)
+    "type ToVal[X] is X val\nclass Wrap[X]\ntype Last[" + params +
+    "] is Wrap[X1]\n";
+
+  for(int i = 16; i >= 0; i--)
   {
-    over_limit_src += "type C" + std::to_string(i) + "[X] is (C" +
-      std::to_string(i - 1) + "[(X, U8)] | C" + std::to_string(i - 1) +
-      "[(X, U16)])\n";
+    std::string plain, tuple;
+
+    for(int j = 0; j < 17; j++)
+    {
+      std::string x = "X" + std::to_string(j);
+      plain += (j == 0 ? "" : ", ") + x;
+      tuple += (j == 0 ? "" : ", ") + ((i == j) ? "(U8, U8)" : x);
+    }
+
+    std::string next = (i == 16) ? "Last" : "C" + std::to_string(i + 1);
+    over_limit_src += "type C" + std::to_string(i) + "[" + params + "] is (" +
+      next + "[" + plain + "] | Wrap[" + next + "[" + tuple + "]])\n";
   }
-  over_limit_src += "primitive P\n  fun f(x: C15[U8]) => None\n";
+
+  over_limit_src += "primitive P\n  fun f(x: C0[U8";
+
+  for(int i = 1; i < 17; i++)
+    over_limit_src += ", U8";
+
+  over_limit_src += "], y: C0[None";
+
+  for(int i = 1; i < 17; i++)
+    over_limit_src += ", U8";
+
+  over_limit_src += "], z: ToVal[(U8, U8)]) => None\n";
 
   TearDown();
   SetUp();
-  DO(test_error(over_limit_src.c_str(), "flatten"));
-  errormsg_t* ol_err = errors_get_first(opt.check.errors);
-  ASSERT_NE((void*)NULL, ol_err);
-  ASSERT_NE((void*)NULL, strstr(ol_err->msg,
-    "type alias expansion is too complex to check capabilities"))
-    << ol_err->msg;
+  const char* too_complex = "type alias expansion is too complex to check";
+  const char* over_limit_errs[] = {too_complex, too_complex, too_complex,
+    too_complex, "can't apply a capability to a tuple", NULL};
+  DO(test_expected_errors(over_limit_src.c_str(), "flatten", over_limit_errs));
+  ASSERT_EQ((void*)NULL,
+    strstr(errors_get_first(opt.check.errors)->msg, "capabilities"));
+
+  // The search for a type parameter that allows bare types has its own limit.
+  std::string over_walk_src =
+    "class Wrap[X]\n"
+    "class Wrap1[X]\n"
+    "class Wrap2[X]\n"
+    "type C0[X] is (X val | Wrap[X])\n";
+
+  for(int i = 1; i <= 15; i++)
+  {
+    std::string below = "C" + std::to_string(i - 1);
+    over_walk_src += "type C" + std::to_string(i) + "[X] is (" + below +
+      "[Wrap1[X]] | " + below + "[Wrap2[X]])\n";
+  }
+
+  over_walk_src += "primitive P\n  fun f(x: C15[U8]) => None\n";
+
+  TearDown();
+  SetUp();
+  DO(test_error(over_walk_src.c_str(), "expr"));
+  ASSERT_NE((void*)NULL, strstr(errors_get_first(opt.check.errors)->msg,
+    "type alias expansion is too complex to check capabilities"));
 
   // Bounded-time complexity regressions:
   // 1) Depth-22 intersection alias DAG and arrow alias DAG.
@@ -10799,8 +10848,8 @@ TEST_F(CapSeriesTest, ExplicitCapComplexityAndDagBounds)
   //    mutual type-parameter cycle (`C22: C21, C21: C22`).
   // 3) Depth-22 diamond of unconstrained type-parameter intersections (plus a
   //    mutual cycle and an alternating alias DAG) under `recover iso`.
-  // 4) Alternating alias DAG with a cap-reachable arrow under a pending
-  //    capability set (`Use[U22[U8]]`), and modified tuple alias DAG (`T22`).
+  // 4) Alternating alias DAG under a pending capability set
+  //    (`UseCapDag[DU22[DagLeaf]]`), and modified tuple alias DAG (`MT22`).
   std::string dag_ok = "type DI0 is (Any ref & Any box)\n";
   for(int i = 1; i <= 22; i++)
   {
@@ -10835,9 +10884,9 @@ TEST_F(CapSeriesTest, ExplicitCapComplexityAndDagBounds)
   }
   dag_ok += ", Q: Pointer[C0] #any]\n  fun f(x: Q val) => None\n";
 
-  dag_ok += "class DagLeaf\n"
-    "type LeafArr[X] is (X->DagLeaf)\n"
-    "type DU0[X] is (LeafArr[X] | DagLeaf)\n";
+  dag_ok += "trait DagLeaf\n"
+    "type LeafWrap[X] is (X | DagLeaf)\n"
+    "type DU0[X] is (LeafWrap[X] | DagLeaf)\n";
   for(int i = 1; i <= 22; i++)
   {
     if((i % 2) == 1)
@@ -10863,6 +10912,31 @@ TEST_F(CapSeriesTest, ExplicitCapComplexityAndDagBounds)
   TearDown();
   SetUp();
   DO(test_compile(dag_ok.c_str(), "verify"));
+
+  // An alternating alias DAG with an arrow under a capability set is rejected
+  // in bounded time.
+  std::string arrow_cap_dag =
+    "class DagOrigin\n"
+    "trait DagLeaf\n"
+    "type LeafArr[X] is (X->DagLeaf)\n"
+    "type DA0[X] is (LeafArr[X] | DagLeaf)\n";
+  for(int i = 1; i <= 22; i++)
+  {
+    if((i % 2) == 1)
+      arrow_cap_dag += "type DA" + std::to_string(i) + "[X] is (DA" +
+        std::to_string(i - 1) + "[X] & DA" + std::to_string(i - 1) + "[X])\n";
+    else
+      arrow_cap_dag += "type DA" + std::to_string(i) + "[X] is (DA" +
+        std::to_string(i - 1) + "[X] | DA" + std::to_string(i - 1) + "[X])\n";
+  }
+  arrow_cap_dag += "type UseCapDag[T] is {[M: T #read]()}\n"
+    "class PendingArrowDag\n"
+    "  fun f(x: UseCapDag[DA22[DagOrigin]]) => None\n";
+
+  TearDown();
+  SetUp();
+  TEST_ERRORS_1(arrow_cap_dag.c_str(),
+    "constraint contains an arrow type");
 
   std::string tup_dag_bad = "primitive TupDag\n  fun f[T0: Any ref";
   for(int i = 1; i <= 22; i++)
@@ -10912,21 +10986,34 @@ TEST_F(CapSeriesTest, ExplicitCapComplexityAndDagBounds)
   DO(test_compile(tup_alias_dag_ok.c_str(), "verify"));
 
   // Applying a capability set to a deep tuple-alias DAG with a leaf arrow is
-  // rejected in bounded time without exponential blowup.
-  std::string tup_capset_dag =
+  // rejected in bounded time without exponential blowup, both at top level and
+  // inside a union.
+  std::string tup_dag_decls =
     "type TLeaf[A] is (val->A)\n"
     "type TD0[A] is (TLeaf[A], TLeaf[A])\n";
   for(int i = 1; i <= 24; i++)
   {
-    tup_capset_dag += "type TD" + std::to_string(i) + "[A] is (TD" +
+    tup_dag_decls += "type TD" + std::to_string(i) + "[A] is (TD" +
       std::to_string(i - 1) + "[A], TD" + std::to_string(i - 1) + "[A])\n";
   }
-  tup_capset_dag += "type WrapTupDag[X] is {[M: X #read]()}\n"
+  tup_dag_decls += "type WrapTupDag[X] is {[M: X #read]()}\n";
+
+  std::string tup_capset_dag = tup_dag_decls +
     "class TupCapDag\n  fun f(x: WrapTupDag[TD24[String ref]]) => None\n";
 
   TearDown();
   SetUp();
   TEST_ERRORS_1(tup_capset_dag.c_str(),
+    "constraint contains a tuple; tuple types can't be used as type "
+    "constraints");
+
+  std::string tup_union_capset_dag = tup_dag_decls +
+    "class TupCapDag\n"
+    "  fun f(x: WrapTupDag[(TD24[String ref] | None)]) => None\n";
+
+  TearDown();
+  SetUp();
+  TEST_ERRORS_1(tup_union_capset_dag.c_str(),
     "constraint contains a tuple; tuple types can't be used as type "
     "constraints");
 
@@ -11011,21 +11098,20 @@ TEST_F(CapSeriesTest, ExplicitCapBareGuardsGraphAndCapsetChecks)
   EXPECT_FALSE(is_subtype(type_of("ptr_ref"), type_of("fn_val"), NULL, &opt));
   EXPECT_TRUE(is_subtype(type_of("fn_val"), type_of("ptr_ref"), NULL, &opt));
 
-  // A concrete viewpoint inside an alias type argument (such as
-  // `Id[val->String ref]`) reduces before a lambda constraint applies `#read`.
-  const char* id_arrow_capset_ok =
+  // A viewpoint in a type argument of an alias (such as `Id[val->String ref]`)
+  // is still a viewpoint when a lambda constraint applies `#read` to it, also
+  // if it reduces to a type without one.
+  const char* id_arrow_capset_bad =
     "type Id[X] is X\n"
     "type ValStr is Id[val->String ref]\n"
     "type Lam[X] is {[Y: X #read]()}\n"
     "primitive UseValStr\n"
-    "  fun call_it(l: Lam[ValStr]) =>\n"
-    "    l.apply[String ref]()\n"
-    "    l.apply[String val]()\n"
-    "    l.apply[String box]()\n";
+    "  fun call_it(l: Lam[ValStr]) => None\n";
 
   TearDown();
   SetUp();
-  DO(test_compile(id_arrow_capset_ok, "verify"));
+  TEST_ERRORS_1(id_arrow_capset_bad,
+    "constraint contains an arrow type");
 
   // A three-way capset intersection (`{iso, tag} & {tag, val} & {iso, val}`)
   // has no common capability, so `E ref` canonicalizes to `E`, while the

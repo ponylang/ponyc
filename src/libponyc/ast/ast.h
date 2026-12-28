@@ -172,12 +172,11 @@ enum
   // the parameter's type, so only the branch's own type shows a tuple.
   AST_FLAG_FFI_BRANCHES = AST_FLAG_ARROW_BUILT,
   // On a type's ephemerality child only (disjoint from TK_ARROW,
-  // TK_TYPEALIASREF, and TK_IFTYPE_SET): records a written `^` modifier before the names pass or
-  // alias expansion drops it on non-ephemeral capabilities (such as `val^` or
-  // `tag^`) or bare types, so the flatten pass still rejects it in
-  // constraints. Cleared on aliasing or capability replacement and, except on
-  // TK_TYPE alias definitions and their type-parameter defaults, in
-  // canonicalize_declared_caps after PASS_TRAITS.
+  // TK_TYPEALIASREF, and TK_IFTYPE_SET): the program wrote a `^` here. The
+  // names pass drops a `^` that has no effect, as in `val^`, but it's still an
+  // error in a constraint. A later pass can copy or change the type without
+  // updating this, so read it only in the check of written types
+  // (written_type.c).
   AST_FLAG_WRITTEN_EPHEMERAL = AST_FLAG_ARROW_BUILT,
   // On an argument's TK_SEQ only, a default argument copied into a call: every
   // method that the call can run is the one that the default was copied from,
@@ -216,13 +215,19 @@ enum
   AST_FLAG_RECORDED_STEPS = AST_FLAG_MAY_BREAK_VALUE,
   // Loop part has a reachable continue.
   // On what a local reference refers to, and on a method, the bit is
-  // AST_FLAG_CONSUMED.
+  // AST_FLAG_CONSUMED. On a type or a TK_TYPEARGS, it's AST_FLAG_BUILT_TYPE.
   AST_FLAG_MAY_CONTINUE = 0x8000000,
   // On what a local reference refers to (TK_VAR, TK_LET, TK_PARAM,
   // TK_MATCH_CAPTURE, TK_LAMBDACAPTURE, or a field of an object literal; all
   // disjoint from loop parts): something consumes it or a field of it. On a
   // method: something in it consumes `this` or a field of `this`.
   AST_FLAG_CONSUMED = AST_FLAG_MAY_CONTINUE,
+  // On a type or a TK_TYPEARGS only (disjoint from loop parts, methods and what
+  // a local reference refers to): the program didn't write it here. The
+  // compiler put it here, as a copy of a type from another place or as the
+  // default of a type parameter that isn't an alias's. The rules for written
+  // types don't apply to it or to anything in it.
+  AST_FLAG_BUILT_TYPE = AST_FLAG_MAY_CONTINUE,
   // On a desugared array literal's TK_SEQ: eligible for constant array codegen.
   // On a specialization in a TK_METHODGROUP, the bit is
   // AST_FLAG_COVERED_SHARED.
