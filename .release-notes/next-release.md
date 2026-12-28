@@ -2251,11 +2251,9 @@ In `addressof T.f`, where `f` is a bare method, `T` now needs to be a class, act
 - another type parameter that meets this rule
 - an intersection with one of these
 
-For `addressof`, a type parameter also has to meet the rule in "Fix `addressof` passing C a function with the wrong signature", so an interface or trait with a constructor isn't enough by itself.
-
 A union doesn't meet the rule, even a union of one type with itself, such as `(Make val | Make val)`. Narrowing the type parameter with an `iftype` expression, or with the guard of an `iftype` method specialization, doesn't count.
 
-This rule doesn't apply to `addressof a.f`, where `a` is a value. If the type of `a` is a type parameter, see "Fix `addressof` passing C a function with the wrong signature".
+This rule doesn't apply to `addressof a.f`, where `a` is a value.
 
 A trait, an interface, or a type alias for an abstract type was accepted when the program used exactly one type that implements it. Name that type instead.
 
@@ -15504,24 +15502,11 @@ actor Main
     Register[Fixed](Fixed)
 ```
 
-That's a compile error now. When `addressof` takes a method from a type parameter, the constraint has to name every type that the type argument can be, and the method must have the same parameter types and the same result type in each. A trait, an interface or `Any` isn't enough by itself. A class, a primitive or an actor is enough, and so is an intersection with one of them. For `addressof a.label`, where `a` is a value, a union of them is enough too, if their methods have the same signature. An `iftype` around the `addressof` can also narrow the type parameter to such a type. Some programs that worked are now errors, because the method happened to have the same signature in every type argument that they used.
+C now gets a function that takes a `U8`, makes an object for `Fixed.label` out of it, and calls the method. It's the same if the result types differ. This also works if the constraint is an interface or a union. If the constraint has a constructor, it works for a bare method on the type parameter itself too, such as `addressof A.label`.
 
-To fix the error, assign the receiver to a variable whose type isn't a type parameter. C then gets a function with that type's signature:
+If the constraint is a union or an intersection, and the method has more parameters in some of its members than in others, that's a compile error. It already was one for a value with such a union as its type. Members of the constraint that the rest of it or an `iftype` rules out don't count. Partial methods are still errors too.
 
-```pony
-// Before
-fun apply[A: Named](a: A) =>
-  @register(addressof a.label)
-
-// After
-fun apply[A: Named](a: A) =>
-  let named: Named = a
-  @register(addressof named.label)
-```
-
-If the constraint is a trait or an interface with a constructor, `addressof A.label` is an error too. Use a partial application instead: `A~label()`.
-
-`addressof` of a method that has an `iftype` specialization is also an error now, if the type arguments can select a specialization with another result type. Give each specialization the same result type, or take the address of a function that calls the method. An intersection with another type that has the method, such as `(Special[A] & I2)`, still works.
+`addressof` of a method that has an `iftype` specialization with another result type had the same problem. C now gets a function with the result type that a call of the method has in the same place.
 
 `addressof` of a bare method on an intersection, such as `(I & J[B])`, could also give C a function with the wrong signature, and the program could crash. It happened when a type argument changed which member's method was used. C now gets a function with the signature that the compiler checked.
 

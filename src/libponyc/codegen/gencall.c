@@ -1612,9 +1612,10 @@ LLVMValueRef gen_funptr(compile_t* c, ast_t* address)
 
   reach_method_t* m = reach_method(t, ref.this_cap, ref.name, ref.typeargs,
     c->opt);
-  m = reach_funptr_method(c->reach, t, m, c->frame->reify, address, c->opt);
+  bool returns_none;
+  m = reach_funptr_method(c->reach, t, m, c->frame->reify, address,
+    &returns_none, c->opt);
   LLVMValueRef funptr;
-  bool returns_none = is_none(m->result->ast);
   uint32_t callback_index = returns_none ?
     m->void_callback_index : m->c_callback_index;
 

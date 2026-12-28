@@ -5,6 +5,7 @@ use @call_bare_u8_to_u64[U64](fn: Pointer[None] tag, x: U8)
 use @call_u8_to_u64[U64](self: Any tag, fn: Pointer[None] tag, x: U8)
 
 // C calls the functions with the types that the generic method declares.
+// The method of the type argument can have other types.
 //
 // The method of I takes a U8 and returns an object, and that of J[B] takes a B
 // and returns a U8. The one of an (I & J[B]) takes both and returns a U8. C has
@@ -78,6 +79,37 @@ class val Casts
   fun @cast[T: Any val](x: Any val): U64 =>
     match x | let n: U8 => n.u64() else 0 end
 
+interface val ToObject
+  fun @bare(x: U8): Any val
+  fun box add(x: U8): Any val
+
+class val AnyToU64 is ToObject
+  fun @bare(x: Any val): U64 => match x | let n: U8 => n.u64() + 50 else 0 end
+  fun \noalloc\ box add(x: U8): U64 => x.u64() + 0x8000000000000000
+
+class val Extra is ToObject
+  fun @bare(x: U8): Any val => x
+  fun box add(x: U8, y: U8 = 60): Any val => x + y
+
+// None and an object are both pointers, but C gets no value for a None result.
+class val Nothing is ToObject
+  fun @bare(x: U8): None => None
+  fun box add(x: U8): None => None
+
+interface tag Receives
+  fun tag receive(x: U8): Any val
+
+actor Receiver
+  let _out: OutStream
+  new create(out: OutStream) => _out = out
+  be receive(x: Any val) => _out.print("received " + Pass.show(x))
+
+class val Own[A: Any val]
+  fun @bare(x: U8): U64 iftype A <: U8 => x.u64() + 70
+  fun @bare(x: U8): (U64 | None) => None
+  fun box add(x: U8): U64 iftype A <: U8 => x.u64() + 80
+  fun box add(x: U8): (U64 | None) => None
+
 primitive Pass
   fun show(x: Any val): String =>
     match x
@@ -109,6 +141,30 @@ primitive Pass
     @call_u8_to_u64(shape, addressof shape.add, U8(2)) +
       (@call_bare_u8_to_u64(addressof shape.bare, U8(3)) * 100)
 
+  fun constraint_is_a_trait[A: Shape](a: A): U64 =>
+    @call_u8_to_u64(a, addressof a.add, U8(2)) +
+      (@call_bare_u8_to_u64(addressof a.bare, U8(3)) * 100) +
+      (@call_bare_u8_to_u64(addressof A.bare, U8(4)) * 1000)
+
+  fun constraint_is_an_interface[A: ToObject](a: A): String =>
+    show(@call_bare_u8_to_pointer(addressof a.bare, U8(1))) + " " +
+      show(@call_u8_to_pointer(a, addressof a.add, U8(2)))
+
+  fun behavior[A: Receives](a: A): String =>
+    show(@call_u8_to_pointer(a, addressof a.receive, U8(3)))
+
+  fun constraint_is_a_union[A: (Plain | Mixed)](a: A): String =>
+    show(@call_bare_u8_to_pointer(addressof a.bare, U8(8))) + " " +
+      show(@call_u8_to_pointer(a, addressof a.add, U8(8)))
+
+  fun member_of_a_union[A: ToObject](a: (A | Plain)): String =>
+    show(@call_bare_u8_to_pointer(addressof a.bare, U8(9))) + " " +
+      show(@call_u8_to_pointer(a, addressof a.add, U8(9)))
+
+  fun specialization[A: Any val](a: Own[A]): String =>
+    show(@call_bare_u8_to_pointer(addressof a.bare, U8(1))) + " " +
+      show(@call_u8_to_pointer(a, addressof a.add, U8(1)))
+
   fun type_arguments(x: (ToAny & ToU64), y: (ToU64 & ToAny)): String =>
     show(@call_bare_u8_to_pointer(addressof x.cast[Plain], U8(1))) + " " +
       @call_bare_u8_to_u64(addressof x.cast[Mixed], U8(2)).string() + " " +
@@ -132,3 +188,20 @@ actor Main
     env.out.print(Pass.through_a_trait[Square](Square).string())
     env.out.print(Pass.partial_application[Square]().string())
     env.out.print(Pass.type_arguments(Casts, Casts))
+    env.out.print(Pass.constraint_is_a_trait[Square](Square).string())
+    env.out.print(Pass.constraint_is_an_interface[AnyToU64](AnyToU64))
+    env.out.print(Pass.constraint_is_an_interface[Extra](Extra))
+    env.out.print(Pass.constraint_is_an_interface[ToObject](AnyToU64))
+    env.out.print(Pass.constraint_is_an_interface[Nothing](Nothing))
+    env.out.print(Pass.constraint_is_a_union[Plain](Plain))
+    env.out.print(Pass.constraint_is_a_union[Mixed](Mixed))
+    env.out.print(Pass.constraint_is_a_union[(Plain | Mixed)](Mixed))
+    env.out.print(Pass.member_of_a_union[AnyToU64](AnyToU64))
+    env.out.print(Pass.member_of_a_union[AnyToU64](Plain))
+    env.out.print(Pass.specialization[U8](Own[U8]))
+    env.out.print(Pass.specialization[U16](Own[U16]))
+
+    // Receiver prints after everything above.
+    if Pass.behavior[Receiver](Receiver(env.out)) != "None" then
+      env.out.print("the behavior didn't return None")
+    end
