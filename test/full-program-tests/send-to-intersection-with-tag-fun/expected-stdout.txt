@@ -1,3 +1,0 @@
-before
-got
-other
