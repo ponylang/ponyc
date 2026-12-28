@@ -43,3 +43,10 @@ first of tag: share
 after U64: true
 after tuple: true
 after ref: true
+both ref: page73title
+both val: val73title
+narrowed ref: read page
+narrowed tag: opaque
+of two ref: 98
+of two box: not ref
+of two strings: not a U8

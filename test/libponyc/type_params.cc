@@ -9339,3 +9339,367 @@ TEST_F(TypeParamsTest, GenericMethodWithMismatchPassesTypeParameterOn)
     "String val is not a subtype of Y val: the type parameter has no lower "
     "bounds"));
 }
+
+// The field of the class in an intersection, or in one that an iftype makes
+// from the constraint and the condition.
+TEST_F(TypeParamsTest, FieldOfTypeParameterWithAnIntersectionConstraint)
+{
+  static const struct { const char* constraint; const char* condition;
+    const char* body; const char* error; } cases[] =
+  {
+    {"(C #read & Any #read)", NULL, "let y: U8 = x.n", NULL},
+    {"(Any #read & C #read)", NULL, "let y: U8 = x.n", NULL},
+    {"((C box & T box) & Any box)", NULL, "let y: U8 = x.n", NULL},
+    {"C #any", "C #read", "let y: U8 = x.n", NULL},
+    {"C #any", "C ref", "let y: D ref = x.d", NULL},
+    {"C #read", "T #read", "let y: U8 = x.n", NULL},
+    // The field is read through the capability of the type parameter.
+    {"(C box & T box)", NULL, "let y: D box = x.d", NULL},
+    {"(C box & T box)", NULL, "let y: D ref = x.d",
+      "right side must be a subtype of left side"},
+    {"C #any", "C box", "let y: D ref = x.d",
+      "right side must be a subtype of left side"},
+    {"(C tag & T tag)", NULL, "x.n", "can't read a field through A tag"},
+    {"Any #any", "C #read", "x.n",
+      "can't read a field through type parameter 'A', because it isn't always "
+      "one concrete type"},
+    {"(C ref & T ref)", NULL, "x._hidden", "couldn't find '_hidden'"},
+    {"(C ref & T ref)", NULL, "x.other", "couldn't find 'other'"},
+    {"(T ref & Any ref)", NULL, "x.n", "couldn't find 'n'"},
+    {"(C ref & T ref)", NULL, "x.n = 2", "left side is immutable"}
+  };
+
+  for(const auto& c : cases)
+  {
+    std::string src =
+      "trait T\n"
+      "class D\n"
+      "class C is T\n"
+      "  var n: U8 = 1\n"
+      "  let d: D ref = D\n"
+      "  let _hidden: U8 = 1\n"
+      "primitive P\n"
+      "  fun f[A: " + std::string(c.constraint) + "](x: A) =>\n";
+
+    if(c.condition != NULL)
+      src += std::string("    iftype A <: ") + c.condition + " then\n      " +
+        c.body + "\n    end\n";
+    else
+      src += std::string("    ") + c.body + "\n";
+
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+
+    if(c.error == NULL)
+    {
+      TEST_COMPILE(src.c_str());
+    } else {
+      TEST_ERRORS_1(src.c_str(), c.error);
+    }
+  }
+}
+
+// Several members of the constraint name the class. The field has the most
+// specific of their types, whatever their order. It's an error if there is
+// none.
+TEST_F(TypeParamsTest, FieldOfTypeParameterWithSeveralClassesInTheConstraint)
+{
+  const char* conflict = "can't use field 'v' of ";
+
+  static const struct { const char* a; const char* b; bool ok; } cases[] =
+  {
+    {"K[X, U8] ref", "K[X, U8] ref", true},
+    {"K[X, U8] ref", "K[U8, U8] ref", true},
+    {"K[X, X] ref", "K[U8, U8] ref", true},
+    {"(K[X, U8] ref & K[U8, X] ref)", "K[X, X] ref", true},
+    // One type, written in two ways.
+    {"K[(U8 | U16), U8] ref", "K[(U16 | U8), U8] ref", true},
+    {"K[X, U8] ref", "K[U8, X] ref", false},
+    {"(K[X, U8] ref & K[U8, X] ref)", "K[U8, U8] ref", false},
+    {"K[X, U8] ref", "K[Y, U8] ref", false},
+    {"K[W, U8] ref", "K[H, U8] ref", false}
+  };
+
+  for(const auto& c : cases)
+  {
+    for(int order = 0; order < 2; order++)
+    {
+      std::string first = order ? c.b : c.a;
+      std::string second = order ? c.a : c.b;
+      std::string src =
+        "interface val W\n"
+        "  fun area(w: U8, h: U8): U8\n"
+        "interface val H\n"
+        "  fun area(h: U8, w: U8): U8\n"
+        "class K[S: Any val, T: Any val]\n"
+        "  let v: (S, T)\n"
+        "  new create(s: S, t: T) => v = (s, t)\n"
+        "primitive P\n"
+        "  fun f[X: Any val, Y: Any val, A: " + first + "](x: A) =>\n"
+        "    iftype X <: U8 then\n"
+        "      iftype Y <: U8 then\n"
+        "        iftype A <: " + second + " then\n"
+        "          x.v\n"
+        "        end\n"
+        "      end\n"
+        "    end\n";
+      SCOPED_TRACE(src);
+      TearDown();
+      SetUp();
+
+      if(c.ok)
+      {
+        TEST_COMPILE(src.c_str());
+      } else {
+        DO(test_error(src.c_str(), "expr"));
+        ASSERT_NE((const char*)NULL,
+          strstr(errors_get_first(opt.check.errors)->msg, conflict));
+      }
+    }
+  }
+
+  // The types of the field differ only in a modifier, a viewpoint or a
+  // capability.
+  for(const char* other : {"K[X!] ref", "K[box->X] ref", "K[X tag] ref"})
+  {
+    for(int order = 0; order < 2; order++)
+    {
+      std::string a = order ? other : "K[X] ref";
+      std::string b = order ? "K[X] ref" : other;
+      std::string src =
+        "class K[S: Any #any]\n"
+        "  let v: (S | None) = None\n"
+        "primitive P\n"
+        "  fun f[X: Any #any, A: (" + a + " & " + b + ")](x: A) =>\n"
+        "    x.v\n";
+      SCOPED_TRACE(src);
+      TearDown();
+      SetUp();
+      DO(test_error(src.c_str(), "expr"));
+      ASSERT_NE((const char*)NULL,
+        strstr(errors_get_first(opt.check.errors)->msg,
+          "and neither is more specific"));
+    }
+  }
+
+  // The outer iftype gives X another capability than A's constraint names.
+  for(const char* branches : {"X <: Any val|A <: K[X] ref",
+    "A <: K[X] ref|X <: Any val"})
+  {
+    std::string both = branches;
+    size_t bar = both.find('|');
+    std::string src =
+      "class K[S: Any #any]\n"
+      "  let v: (S | None) = None\n"
+      "primitive P\n"
+      "  fun f[X: Any #any, A: K[X] #any](x: A) =>\n"
+      "    iftype " + both.substr(0, bar) + " then\n"
+      "      iftype " + both.substr(bar + 1) + " then x.v end\n"
+      "    end\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_COMPILE(src.c_str());
+  }
+
+  // Two classes have a field with the name.
+  TearDown();
+  SetUp();
+  TEST_ERRORS_1(
+    "class C\n"
+    "  let v: U8 = 1\n"
+    "class D\n"
+    "  let v: U8 = 2\n"
+    "primitive P\n"
+    "  fun f[A: (C ref & D ref)](x: A) => x.v\n",
+    "more than one class in it has a field with that name");
+
+  // Where X is a U8, the field is an X, and not only a U8. The iftypes can be
+  // in either order.
+  static const struct { const char* constraint; const char* outer;
+    const char* inner; } narrowings[] =
+  {
+    {"K[X] #any", "X <: U8", "A <: K[U8] ref"},
+    {"K[U8] #any", "X <: U8", "A <: K[X] ref"},
+    {"K[X] #any", "A <: K[U8] ref", "X <: U8"},
+    {"K[U8] #any", "A <: K[X] ref", "X <: U8"},
+    {"(K[X] ref & K[U8] ref)", "X <: U8", "X <: U8"},
+    {"(K[U8] ref & K[X] ref)", "X <: U8", "X <: U8"}
+  };
+
+  for(const auto& n : narrowings)
+  {
+    std::string src =
+      "class K[S: Any val]\n"
+      "  let v: S\n"
+      "  new create(s: S) => v = s\n"
+      "primitive P\n"
+      "  fun f[X: Any val, A: " + std::string(n.constraint) +
+      "](x: A): (X | None) =>\n"
+      "    iftype " + n.outer + " then\n"
+      "      iftype " + n.inner + " then\n"
+      "        let y: U8 = x.v\n"
+      "        x.v\n"
+      "      end\n"
+      "    end\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_COMPILE(src.c_str());
+  }
+}
+
+// There are 2^40 paths from the last alias to the first one.
+TEST_F(TypeParamsTest, FieldOfTypeParameterWithRepeatedAliasesBoundedTime)
+{
+  std::string src =
+    "trait T\n"
+    "class C is T\n"
+    "  var n: U8 = 1\n"
+    "type X0 is (C ref & T ref)\n";
+
+  for(int i = 1; i <= 40; i++)
+  {
+    std::string below = std::to_string(i - 1);
+    src += "type X" + std::to_string(i) + " is (X" + below + " & (T ref & X" +
+      below + "))\n";
+  }
+
+  src += "primitive P\n"
+    "  fun f[A: X40](x: A) => ";
+
+  TEST_COMPILE((src + "x.n\n").c_str());
+  TearDown();
+  SetUp();
+  TEST_ERRORS_1((src + "x.other\n").c_str(), "couldn't find 'other'");
+}
+
+// Only the first member has the method, so the lookup goes through all levels
+// of unions and intersections.
+TEST_F(TypeParamsTest, MethodOfTypeParameterWithNestedConstraintBoundedTime)
+{
+  // Each level has traits of its own, so no member is redundant.
+  std::string traits = "trait T\n";
+  std::string constraint = "T ref";
+
+  for(int i = 0; i < 25; i++)
+  {
+    std::string n = std::to_string(i);
+    traits += "trait Or" + n + "\ntrait And" + n + "\n";
+    constraint = "(And" + n + " ref & (Or" + n + " ref | " + constraint + "))";
+  }
+
+  std::string src = traits +
+    "class C\n"
+    "  fun m(): U8 => 1\n"
+    "primitive P\n"
+    "  fun f[A: (C ref & " + constraint + ")](x: A): U8 => x.m()\n";
+  TEST_COMPILE(src.c_str());
+}
+
+// The alias is a C box as the type of a value, but the type argument can be a
+// C ref or a C box, as with the alias alone.
+TEST_F(TypeParamsTest, FieldOfTypeParameterWithAUnionInAnAlias)
+{
+  for(const char* constraint : {"ReadC", "(ReadC & T box)", "(T box & ReadC)"})
+  {
+    std::string src =
+      "trait T\n"
+      "class C is T\n"
+      "  var n: U8 = 1\n"
+      "type ReadC is (C ref | C box)\n"
+      "primitive P\n"
+      "  fun f[A: " + std::string(constraint) + "](x: A): U8 => x.n\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_ERRORS_1(src.c_str(), "because it isn't always one concrete type");
+  }
+}
+
+// K.v is consumed when f reads the v of another class.
+TEST_F(TypeParamsTest, FieldOfTypeParameterIsNotAConsumedFieldOfAnotherClass)
+{
+  for(const char* constraint : {"D ref", "(D ref & T ref)", "(T ref & D ref)"})
+  {
+    std::string src =
+      "trait T\n"
+      "class D is T\n"
+      "  var v: U8 = 0\n"
+      "class I\n"
+      "primitive P\n"
+      "  fun f[A: " + std::string(constraint) + "](x: A, i: I iso): I iso^ =>\n"
+      "    x.v\n"
+      "    consume i\n"
+      "class K\n"
+      "  var v: I iso = recover I end\n"
+      "  fun ref go(d: D) => v = P.f[D](d, consume v)\n"
+      "actor Main\n"
+      "  new create(env: Env) => K.go(D)\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    DO(test_compile(src.c_str(), "ir"));
+  }
+}
+
+// It doesn't matter if some members of the constraint are in an alias or in the
+// constraint of another type parameter.
+TEST_F(TypeParamsTest, FieldOfTypeParameterWithGroupedConstraint)
+{
+  static const struct { const char* other; bool ok; } cases[] =
+  {
+    {"K[X, X] ref", true},
+    {"K[U8, U8] ref", false},
+    {"Any ref", false}
+  };
+
+  for(const auto& c : cases)
+  {
+    for(const char* group : {"(K[X, U8] ref & K[U8, X] ref)", "Both[X]", "B",
+      "(K[X, U8] ref & Last[X])"})
+    {
+      std::string src =
+        "class K[S: Any val, T: Any val]\n"
+        "  let v: (S, T)\n"
+        "  new create(s: S, t: T) => v = (s, t)\n"
+        "type Last[X: Any val] is K[U8, X] ref\n"
+        "type Both[X: Any val] is (K[X, U8] ref & K[U8, X] ref)\n"
+        "primitive P\n"
+        "  fun f[X: Any val, B: (K[X, U8] ref & K[U8, X] ref),\n"
+        "    A: (" + std::string(group) + " & " + c.other + ")](x: A) =>\n"
+        "    iftype X <: U8 then x.v end\n";
+      SCOPED_TRACE(src);
+      TearDown();
+      SetUp();
+
+      if(c.ok)
+      {
+        TEST_COMPILE(src.c_str());
+      } else {
+        DO(test_error(src.c_str(), "expr"));
+        ASSERT_NE((const char*)NULL,
+          strstr(errors_get_first(opt.check.errors)->msg,
+            "can't use field 'v' of "));
+      }
+    }
+  }
+}
+
+// An error in a default argument of a method is reported once.
+TEST_F(TypeParamsTest, DefaultArgumentOnAnIntersectionHasOneError)
+{
+  TEST_ERRORS_1(
+    "interface N\n"
+    "  fun n()\n"
+    "trait val T\n"
+    "  fun f(x: U8 = P.s().f()): U8\n"
+    "class val C is (T & N)\n"
+    "  fun f(x: U8 = 1): U8 => x\n"
+    "  fun n() => None\n"
+    "primitive P\n"
+    "  fun s(): (T & N val) => C\n"
+    "  fun g(): U8 => s().f()\n",
+    "uses itself through default arguments");
+}

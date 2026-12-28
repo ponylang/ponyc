@@ -9,6 +9,42 @@ trait Named
 
 class Name is Named
 
+trait Titled
+  fun title(): String => "title"
+
+class Page is Titled
+  let text: String ref
+  let number: U32 = 7
+  embed bytes: Array[U8] = [1; 2; 3]
+  new create(text': String ref) => text = text'
+
+class Cell[X: Any val]
+  let value: X
+  new create(value': X) => value = value'
+
+// Fields of type parameters that an iftype narrows, or that have an
+// intersection as their constraint.
+primitive Fields
+  fun both[A: (Page #read & Titled #read)](x: A): String =>
+    x.text.clone() + x.number.string() + x.bytes.size().string() + x.title()
+
+  fun narrowed[A: Page #any](x: A): String =>
+    iftype A <: Page #read then "read " + x.text.clone() else "opaque" end
+
+  // In the inner branch, X is a U8, and the constraint names Cell[X] and
+  // Cell[U8]. The field is an X.
+  fun of_two[X: Stringable val, A: Cell[X] #any](x: A): String =>
+    iftype X <: U8 then
+      iftype A <: Cell[U8] ref then
+        let value: X = x.value
+        (x.value + 1).string() + value.string()
+      else
+        "not ref"
+      end
+    else
+      "not a U8"
+    end
+
 primitive Conditions
   fun read[A: #any*](): Bool =>
     iftype A <: #read then true else false end
@@ -402,6 +438,17 @@ actor Main
       | None => false
       end)
     line("after ref", Conditions.after[Text ref](Text) is None)
+
+    let page = Page("page".clone())
+    _out.print("both ref: " + Fields.both[Page ref](page))
+    _out.print("both val: " + Fields.both[Page val](
+      recover Page("val".clone()) end))
+    _out.print("narrowed ref: " + Fields.narrowed[Page ref](page))
+    _out.print("narrowed tag: " + Fields.narrowed[Page tag](page))
+    _out.print("of two ref: " + Fields.of_two[U8, Cell[U8] ref](Cell[U8](8)))
+    _out.print("of two box: " + Fields.of_two[U8, Cell[U8] box](Cell[U8](8)))
+    _out.print("of two strings: " +
+      Fields.of_two[String, Cell[String] ref](Cell[String]("x")))
 
   // Prints the capabilities for which a condition is true.
   fun show(name: String, results: Array[Bool]) =>

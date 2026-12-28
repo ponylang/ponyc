@@ -24,10 +24,11 @@ ast_t* typeparam_constraint(ast_t* typeparamref);
 bool typeparam_bound_allows_any_type(ast_t* bound);
 
 // The definition of the nominal type that `type` stands for, or NULL if it is a
-// union, an intersection or another type that isn't one nominal type. Looks
-// through aliases and viewpoints, and at the constraint of a type parameter. A
-// type parameter constrained by a trait or an interface can stand for any type
-// that is a subtype of it, so the result is NULL for that too.
+// union or another type that isn't one nominal type. For an intersection, it's
+// the class among its members, or NULL if there is none. Looks through aliases
+// and viewpoints, and at the constraint of a type parameter. A type parameter
+// constrained by a trait or an interface can stand for any type that is a
+// subtype of it, so the result is NULL for that too.
 ast_t* typeparam_nominal_def(ast_t* type);
 
 // Whether a type argument for the type parameter `def` could be a `member`,
