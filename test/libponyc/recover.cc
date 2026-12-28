@@ -2,6 +2,7 @@
 #include <platform.h>
 
 #include <cstring>
+#include <vector>
 
 #include "util.h"
 
@@ -3752,12 +3753,15 @@ TEST_F(RecoverTest, CantAutoRecover_IftypeInOtherControlFlow)
       "    if c then iftype A <: U8 then S2 else s end else s end",
       struct_error},
 
-    // The receiver is recovered before the constructor calls.
+    // For an iso receiver, each branch has to be sendable, or fit a sendable
+    // type of the whole argument, without constructor recovery. Foo ref^ does
+    // neither.
     {"fun f[A](t: Taker iso, c: Bool, v: Foo val) =>\n"
       "    t.take(if c then iftype A <: U8 then Foo else v end else v end)",
       "receiver type is not a subtype of target type"},
 
-    // A partial application and an FFI call recover nothing.
+    // In a partial application or an FFI call, constructor calls aren't
+    // recovered in an `if`.
     {"fun f[A](c: Bool, s: S val) =>\n"
       "    P~g(if c then iftype A <: U8 then S else s end else s end)",
       struct_error},
@@ -3812,6 +3816,300 @@ TEST_F(RecoverTest, CantAutoRecover_IftypeInOtherControlFlowErrorType)
   DO(test_expected_error_with_frame(src, "ir",
     "function body isn't the result type",
     "this branch's value has type V val"));
+}
+
+// Whether an expression in `ast` has a union with a struct as its type. Skips
+// the type of a TK_CASES, which isn't an expression and can keep the union.
+static bool has_struct_union(ast_t* ast)
+{
+  ast_t* type = ast_type(ast);
+
+  if((ast_id(ast) != TK_CASES) && (type != NULL) &&
+    (ast_id(type) == TK_UNIONTYPE))
+  {
+    for(ast_t* m = ast_child(type); m != NULL; m = ast_sibling(m))
+    {
+      if((ast_id(m) == TK_NOMINAL) &&
+        (ast_id((ast_t*)ast_data(m)) == TK_STRUCT))
+        return true;
+    }
+  }
+
+  for(ast_t* child = ast_child(ast); child != NULL; child = ast_sibling(child))
+  {
+    if(has_struct_union(child))
+      return true;
+  }
+
+  return false;
+}
+
+TEST_F(RecoverTest, CanAutoRecover_BranchesInInferredArgument)
+{
+  const char* bodies[] =
+  {
+    // The type of the parameter names a type parameter that isn't inferred
+    // when the argument gets its type.
+    "P.take(U8(1), if c then B[U8] else p end)",
+    "P.ptr(U8(1), if c then Pointer[U8] else q end)",
+    "P.last(if c then B[U8] else p end, U8(1))",
+    "P.take(where y = if c then B[U8] else p end, x = U8(1))",
+    "P.take(U8(1), match c | true => B[U8] else p end)",
+    "P.take(U8(1), try if c then error end; B[U8] else p end)",
+    "P.take(U8(1), while c do B[U8] else p end)",
+    "P.take(U8(1), while c do break (if d then B[U8] else p end) else p end)",
+    "P.take(U8(1), repeat if d then continue end; B[U8] until c else p end)",
+    "P.take(U8(1), ifdef debug then B[U8] else p end)",
+    "P.take(U8(1), with x = D do if c then B[U8] else p end end)",
+    "P.take(U8(1), if c then p elseif d then if c then B[U8] else p end\n"
+    "      else p end)",
+    "P.take(U8(1), match c | true => if d then B[U8] else p end else p end)",
+    "P.>take(U8(1), if c then B[U8] else p end)",
+    "P(U8(1)) = if c then B[U8] else p end",
+
+    // The inner `if` that returns has no type.
+    "P.take(U8(1), if c then if d then return else return end else\n"
+    "      if d then B[U8] else p end end)",
+    "P.take(U8(1), (None; if c then B[U8] else p end))",
+    "P.take(U8(1), if c then if d then B[U8] else p end else p end)",
+    "P.take(U8(1), if c then if d then B[U8] else p end else B[U8] end)",
+    "P.take(U8(1), iftype X <: U8 then B[U8] else p end)",
+    "P.take(U8(1), if c then iftype X <: U8 then B[U8] else p end else p end)",
+    "P.dflt(if c then B[U8] else p end)",
+
+    // A generic constructor, and a call in an argument of an inferred call.
+    "G(U8(1), if c then B[U8] else p end)",
+    "G.other(if c then B[U8] else p end, U8(1))",
+    "P.take(P.take(U8(1), if c then B[U8] else p end), p)",
+
+    // The capability of the parameter depends on the type argument.
+    "P.view(v, if c then B[U8] else p end)",
+
+    // The receiver is a union, and the type of the parameter names a type
+    // parameter in both members.
+    "z.take(U8(1), if c then B[U8] else p end)",
+
+    // Only one member does, so the other one gives a declared type before the
+    // inference.
+    "u.take(U8(1), if c then B[U8] else p end)",
+
+    // The branches combine without a union.
+    "P.boxed(U8(1), if c then recover iso B[U8] end else p end)",
+
+    // Each branch of an iftype that goes directly to the parameter has to fit,
+    // not the union of them.
+    "P.boxed(U8(1), iftype X <: U8 then B[U8] else p end)",
+    "P.boxed(U8(1), iftype X <: U8 then r else p end)",
+    "P.boxed(U8(1), (None; iftype X <: U8 then B[U8] else p end))",
+    "G.boxed(U8(1), iftype X <: U8 then B[U8] else p end)"
+  };
+
+  // The members of the receiver's union take types that don't combine, so no
+  // type is valid for the iftype. Its type stays the union of its branches'
+  // types.
+  const char* keeps_union =
+    "w.take(a, iftype X <: U8 then recover B[U8] end else\n"
+    "      recover B[X] end end)";
+
+  // A class is an error here, also with written type arguments, because the
+  // union is the type of the iftype.
+  const char* struct_only =
+    "P~take(U8(1), iftype X <: U8 then B[U8] else p end)";
+
+  for(const char* kind : {"class", "struct"})
+  {
+    std::vector<const char*> all(std::begin(bodies), std::end(bodies));
+    all.push_back(keeps_union);
+
+    if(strcmp(kind, "struct") == 0)
+      all.push_back(struct_only);
+
+    for(const char* body : all)
+    {
+      SCOPED_TRACE(std::string(kind) + ": " + body);
+      std::string src =
+        "class K\n"
+        "class D\n"
+        "  new create() => None\n"
+        "  fun dispose() => None\n" +
+        std::string(kind) + " B[T]\n"
+        "  new create() => None\n"
+        "primitive P\n"
+        "  fun take[A](x: A, y: B[A] val): A => x\n"
+        "  fun last[A](y: B[A] val, x: A) => None\n"
+        "  fun dflt[A = U8](y: B[A] val) => None\n"
+        "  fun view[A: K #read](x: A, y: A->B[U8] ref) => None\n"
+        "  fun boxed[A](x: A, y: B[A] box) => None\n"
+        "  fun ptr[A](x: A, y: Pointer[A] val) => None\n"
+        "  fun update[A](x: A, value: B[A] val) => None\n"
+        "class G[A]\n"
+        "  new create(x: A, y: B[A] val) => None\n"
+        "  new other(y: B[A] val, x: A) => None\n"
+        "  new boxed(x: A, y: B[A] box) => None\n"
+        "primitive M3\n"
+        "  fun take[A](x: A, y: B[A] ref) => None\n"
+        "primitive M1\n"
+        "  fun take[A](x: A, y: B[U8] val) => None\n"
+        "primitive M2\n"
+        "  fun take[A](x: A, y: B[A] val) => None\n"
+        "primitive M4\n"
+        "  fun take[A](x: A, y: B[A] val) => None\n"
+        "primitive R[X: Any val]\n"
+        "  fun f(c: Bool, d: Bool, p: B[U8] val, r: B[U8] ref, v: K val,\n"
+        "    q: Pointer[U8] val, a: X, u: (M1 | M2), w: (M2 | M3),\n"
+        "    z: (M2 | M4))\n"
+        "  =>\n"
+        "    " + std::string(body) + "\n"
+        "actor Main\n"
+        "  new create(env: Env) =>\n"
+        "    R[U8].f(true, true, B[U8], B[U8], K, Pointer[U8], 1,\n"
+        "      M1, M2, M2)\n"
+        "    R[U16].f(true, true, B[U8], B[U8], K, Pointer[U8], 1,\n"
+        "      M2, M3, M4)";
+
+      TEST_COMPILE_IR(src.c_str());
+
+      EXPECT_EQ((body == keeps_union) && (strcmp(kind, "struct") == 0),
+        has_struct_union(program));
+
+      TearDown();
+      SetUp();
+    }
+
+    // In a constructor, an argument can set a field, so when an argument gets
+    // its type matters.
+    SCOPED_TRACE(std::string(kind) + " in a constructor");
+    std::string src =
+      std::string(kind) + " B[T]\n"
+      "  new create() => None\n"
+      "class C\n"
+      "  var _x: U8\n"
+      "  new create(c: Bool, p: B[U8] val) =>\n"
+      "    this.g(match c | true => _x = 1; U8(1) else _x = 2; U8(2) end,\n"
+      "      if c then B[U8] else p end)\n"
+      "  fun tag g[A](x: A, y: B[A] val) => None\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    C(true, B[U8])";
+
+    TEST_COMPILE_IR(src.c_str());
+    EXPECT_FALSE(has_struct_union(program));
+    TearDown();
+    SetUp();
+  }
+}
+
+TEST_F(RecoverTest, CantAutoRecover_BranchesInInferredArgument)
+{
+  const char* struct_error = "a struct can't be a member of a union type";
+  const char* arg_error = "argument not assignable to parameter";
+
+  struct { const char* body; const char* error; } cases[] =
+  {
+    // Constructor calls aren't recovered for a `box`, so the union stays.
+    {"P.boxed(U8(1), if c then B[U8] else p end)", struct_error},
+
+    // Nothing else gives the type argument, and the union doesn't.
+    {"P.only(if c then B[U8] else p end)",
+      "could not infer the type arguments of 'only'"},
+
+    // The type of the parameter is the type parameter.
+    {"P.top(if c then B[U8] else p end)",
+      "a struct cannot be used as a type argument"},
+    {"NullablePointer(if c then B[U8] else p end)",
+      "a struct cannot be used as a type argument"},
+
+    // A branch can't be recovered, or has another type.
+    {"P.take(U8(1), if c then r else p end)", struct_error},
+    {"P.take(U8(1), if c then B[U8].from(s) else p end)", struct_error},
+
+    // The message has the type after the inner `if` is recovered.
+    {"P.take(U8(1), if c then if c then B[U8] else p end else r end)",
+      "would have the type (B[U8 val] val | B[U8 val] ref)"},
+
+    // The types of the branches have no common type, or none that fits.
+    {"P.take(U16(1), if c then B[U8] else p end)", struct_error},
+    {"P.take(U8(1), if c then B[U8] else S end)", struct_error},
+    {"P.take(U8(1), if c then B[U8] else None end)", struct_error},
+
+    // Another argument has the error.
+    {"P.take(U8(\"\"), if c then B[U8] else p end)", arg_error},
+    {"P.take(U8(1), if c then B[U8] else p end, 1)", "too many arguments"},
+
+    // For an element of a tuple or an array, the error comes before the
+    // inference.
+    {"P.tbox(U8(1), (if c then B[U8] else p end, 1))", struct_error},
+    {"P.abox(U8(1), [if c then B[U8] else p end])", struct_error},
+
+    // In a partial application, constructor calls are only recovered in an
+    // iftype that is itself the argument.
+    {"P~take(U8(1), if c then B[U8] else p end)", struct_error},
+
+    // For an iso receiver, each branch has to be sendable, or fit a sendable
+    // type of the whole argument, without constructor recovery. B[U8] ref^ does
+    // neither.
+    {"t.take(U8(1), if c then B[U8] else p end)",
+      "receiver type is not a subtype of target type"}
+  };
+
+  for(const auto& test : cases)
+  {
+    SCOPED_TRACE(test.body);
+    std::string src =
+      "struct B[T]\n"
+      "  new create() => None\n"
+      "  new from(s: String ref) => None\n"
+      "struct S\n"
+      "  new create() => None\n"
+      "class Rcv\n"
+      "  fun ref take[A](x: A, y: B[A] val) => None\n"
+      "primitive P\n"
+      "  fun take[A](x: A, y: B[A] val) => None\n"
+      "  fun boxed[A](x: A, y: B[A] box) => None\n"
+      "  fun tbox[A](x: A, y: (B[A] box, U8)) => None\n"
+      "  fun abox[A](x: A, y: Array[B[A] box]) => None\n"
+      "  fun only[A](y: B[A] val) => None\n"
+      "  fun top[A](x: A) => None\n"
+      "primitive R\n"
+      "  fun f(c: Bool, p: B[U8] val, r: B[U8] ref, s: String ref,\n"
+      "    t: Rcv iso)\n"
+      "  =>\n"
+      "    " + std::string(test.body);
+
+    TEST_ERRORS_1(src.c_str(), test.error);
+    TearDown();
+    SetUp();
+  }
+
+  // Each branch of the iftype fits the parameter, whose type is a `box` in the
+  // then branch. The inner `if` still has a struct union as its type.
+  const char* src1 =
+    "class K\n"
+    "struct B[T]\n"
+    "  new create() => None\n"
+    "primitive P\n"
+    "  fun view[A: K #read](x: A, y: A->B[U8] ref) => None\n"
+    "primitive R\n"
+    "  fun f[X: K #read](c: Bool, p: B[U8] val, v: X, y: X->B[U8] ref) =>\n"
+    "    P.view(v,\n"
+    "      iftype X <: K box then if c then B[U8] else p end else y end)";
+
+  TEST_ERRORS_1(src1, struct_error);
+
+  TearDown();
+  SetUp();
+
+  // The error is reported once, for the inner `if`.
+  const char* src2 =
+    "struct B[T]\n"
+    "  new create() => None\n"
+    "primitive P\n"
+    "  fun boxed[A](x: A, y: B[A] box) => None\n"
+    "  fun f(c: Bool, p: B[U8] val) =>\n"
+    "    boxed(U8(1), if c then if c then B[U8] else p end else B[U8] end)";
+
+  TEST_ERRORS_1(src2, struct_error);
+  check_error_at(0, 6, 28);
 }
 
 TEST_F(RecoverTest, CantAutoRecover_ControlFlowInvalidBranches)

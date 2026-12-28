@@ -2119,11 +2119,10 @@ static bool check_arg_types(pass_opt_t* opt, ast_t* lhs, ast_t* params,
     if(jumps_away_no_value(opt, arg, "an argument"))
       return false;
 
-    ast_t* arg_type = ast_type(arg);
-
-    if(is_typecheck_error(arg_type))
+    if(is_typecheck_error(ast_type(arg)) || !control_finish_arg(opt, arg))
       return false;
 
+    ast_t* arg_type = ast_type(arg);
     errorframe_t info = NULL;
     ast_t* wp_type;
     ast_t* recovered_arg_type;

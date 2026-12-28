@@ -97,19 +97,36 @@ bool control_type_members_ok(pass_opt_t* opt, ast_t* control, ast_t* type,
  * struct member and no ordinary (non-struct, non-bare) members, automatic
  * constructor recovery on its branches eliminates the forbidden union, and the
  * resulting type fits that declared type. Then the resulting type is the type
- * of `control`. If `control` is an iftype whose type is still TK_LITERAL and
- * that goes directly to a declared type or a call parameter, leaves its type
- * unchanged and returns true so literal coercion rechecks `control` once its
- * literal branches have types. Otherwise, if `control` is an iftype that goes
- * directly to a declared type and each branch fits that type, sets the type of
- * `control` to it and returns true. If `control` is an iftype that is an
- * argument of a call on a union, there might not be one declared type, because
- * the types that the union's members take can't always be combined. If each
- * branch then fits each of those types, returns true and leaves the type of
- * `control` as it is, although it isn't valid. In every other case, reports an
- * error and returns false, and the caller must replace the type of `control`.
+ * of `control`. The type of a parameter can name a type parameter that still
+ * has to be inferred. If no part of that type can be used before then, or the
+ * call is a partial application, returns true for any union that has a struct
+ * member and no ordinary members, and leaves the type of `control` unchanged.
+ * control_finish_arg checks it later. If `control` is an iftype whose type is
+ * still TK_LITERAL and that goes directly to a declared type or a call
+ * parameter, leaves its type unchanged and returns true so literal coercion
+ * rechecks `control` once its literal branches have types. Otherwise, if
+ * `control` is an iftype that goes directly to a declared type and each branch
+ * fits that type, sets the type of `control` to it and returns true. If
+ * `control` is an iftype that is an argument of a call on a union, there might
+ * not be one declared type, because the types that the union's members take
+ * can't always be combined. If each branch then fits each of those types,
+ * returns true and leaves the type of `control` as it is, although it isn't
+ * valid. In every other case, reports an error and returns false, and the
+ * caller must replace the type of `control`.
  */
 bool control_value_type_ok(pass_opt_t* opt, ast_t* control);
+
+/**
+ * Runs control_value_type_ok again for each control-flow expression that can
+ * give `arg`, an argument of a call, its value. Before the type arguments of
+ * the call are inferred, control_value_type_ok can accept a union of structs
+ * that isn't a valid type, because the type of the parameter isn't known yet.
+ * Call this once the call has its type arguments, and before the type of `arg`
+ * is checked against the type of the parameter. This can replace the type of
+ * `arg` and free the old type, so read ast_type(arg) again afterwards. Returns
+ * false if an error is reported.
+ */
+bool control_finish_arg(pass_opt_t* opt, ast_t* arg);
 
 /**
  * How each branch of a control-flow expression is checked against its target

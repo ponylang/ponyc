@@ -322,6 +322,13 @@ primitive AL09Run
       return false
     end
 
+    let g_existing: AL09GenericStruct[U8] val = AL09GenericStruct[U8](80)
+    if (AL09InferredCases.pick(true, g_existing, 81) != 81) or
+      (AL09InferredCases.pick(false, g_existing, 81) != 80)
+    then
+      return false
+    end
+
     let arr1 = [as AL09ArrayVal val: AL09ArrayVal(51); AL09ArrayVal(52)]
     let arr2: Array[AL09ArrayVal val] = [AL09ArrayVal(53)]
     try
@@ -474,6 +481,19 @@ primitive AL09IftypeCases[A]
     else
       AL09ResultVal(0)
     end
+
+struct AL09GenericStruct[A]
+  let n: U8
+
+  new create(n': U8) =>
+    n = n'
+
+primitive AL09InferredCases
+  fun pick(flag: Bool, existing: AL09GenericStruct[U8] val, n: U8): U8 =>
+    second(U8(0), if flag then AL09GenericStruct[U8](n) else existing end).n
+
+  fun second[A](x: A, y: AL09GenericStruct[A] val): AL09GenericStruct[A] val =>
+    y
 
 class AL09ArrayVal
   let n: U8
