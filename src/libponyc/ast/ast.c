@@ -1673,6 +1673,24 @@ size_t ast_nodecount(ast_t* ast)
   return count;
 }
 
+size_t ast_nodecount_bounded(ast_t* ast, size_t limit)
+{
+  if(ast == NULL)
+    return 0;
+
+  size_t count = 1;
+
+  for(ast_t* child = ast->child; child != NULL; child = child->sibling)
+  {
+    if(count > limit)
+      return count;
+
+    count += ast_nodecount_bounded(child, limit - count);
+  }
+
+  return count;
+}
+
 ast_t* ast_sibling(ast_t* ast)
 {
   return ast->sibling;

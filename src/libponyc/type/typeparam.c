@@ -3772,9 +3772,18 @@ static ast_t* condition_super_for(ast_t* owner, const char* name,
 }
 
 // The right side of the condition that makes the narrowing `def`. Sets `change`
-// to what the `!` and `^` on the subject do.
+// to what the `!` and `^` on the subject do. The condition doesn't name the
+// type parameter of a dependent narrowing. For one of those, this returns NULL
+// and sets `change` to the identity, which is right because member_super gives
+// no supertype if a type parameter in it could have another capability.
 static ast_t* narrowing_condition(ast_t* def, eph_map_t* change)
 {
+  if(typeparam_is_dependent_narrowing(def))
+  {
+    *change = eph_map_identity();
+    return NULL;
+  }
+
   ast_t* subject;
   ast_t* super = condition_super_for(typeparam_origin(def),
     ast_name(ast_child(def)), &subject);
@@ -4215,8 +4224,9 @@ static ast_t* merge_members(ast_t* type, pass_opt_t* opt)
 }
 
 // The most members that one `&` of unions can give, or that a union can have
-// once constraints have taken the place of type parameters. A union written in
-// the condition has no limit of its own.
+// once constraints have taken the place of type parameters. This doesn't limit
+// a union written in the condition, but DEPENDENT_SIZE_MAX does for a dependent
+// narrowing.
 #define VALUES_SIZE_MAX 128
 
 // Frees `v`.
@@ -4501,25 +4511,326 @@ static ast_t* write_narrowed_value(ast_t* super, ast_t* ref, bool aliased,
   return result.type;
 }
 
+// The most work for the supertype of one dependent narrowing: type nodes that
+// are copied or unfolded, plus type parameters that are visited. With
+// `B1: (B0 | B0!)`, `B2: (B1 | B1!)` and so on, each level doubles the work.
+#define DEPENDENT_WORK_MAX 4096
+
+// The most types in the type that a value of a dependent narrowing has outside,
+// counted as a union of intersections: `(A | B) & (C | D)` has eight. The type
+// of the iftype is a union with this one in it, and each member of that is
+// compared with the others. The time for that grows faster than the square of
+// this number. A union written in the condition counts too.
+#define DEPENDENT_SIZE_MAX 32
+
+typedef struct dependent_ctx_t
+{
+  ast_t* owner;
+
+  // The dependent narrowings whose supertypes are being worked out. A nested
+  // iftype can make a constraint lead back to one of them.
+  astlist_t* active;
+
+  size_t work_left;
+
+  // `work_left` wasn't enough. No result is valid then.
+  bool gave_up;
+
+  pass_opt_t* opt;
+} dependent_ctx_t;
+
+// Takes `work` from what is left. Returns false if that isn't enough.
+static bool dependent_work(dependent_ctx_t* ctx, size_t work)
+{
+  if(ctx->gave_up || (work > ctx->work_left))
+  {
+    ctx->gave_up = true;
+    return false;
+  }
+
+  ctx->work_left -= work;
+  return true;
+}
+
+// Takes one unit of work for each node of `type`.
+static bool dependent_work_for(dependent_ctx_t* ctx, ast_t* type)
+{
+  return dependent_work(ctx, ast_nodecount_bounded(type, ctx->work_left));
+}
+
+// A copy of `type`, or NULL if there isn't enough work left for one.
+static ast_t* dependent_copy(ast_t* type, dependent_ctx_t* ctx)
+{
+  return dependent_work_for(ctx, type) ? ast_dup(type) : NULL;
+}
+
+// The type that the alias `ref` names, or NULL if it has none or if there isn't
+// enough work left for it.
+static ast_t* dependent_unfold(ast_t* ref, dependent_ctx_t* ctx)
+{
+  ast_t* body = typealias_unfold(ref);
+
+  if((body == NULL) || dependent_work_for(ctx, body))
+    return body;
+
+  ast_free_unattached(body);
+  return NULL;
+}
+
+typedef struct union_size_t
+{
+  size_t members;
+
+  // The number of types in all members together.
+  size_t types;
+} union_size_t;
+
+// The size of `type` as a union of intersections (see DEPENDENT_SIZE_MAX).
+// Neither number gets larger than DEPENDENT_SIZE_MAX + 1.
+static union_size_t size_as_union(ast_t* type, dependent_ctx_t* ctx)
+{
+  union_size_t size = {1, 1};
+
+  switch(ast_id(type))
+  {
+    case TK_UNIONTYPE:
+    case TK_ISECTTYPE:
+    {
+      bool isect = ast_id(type) == TK_ISECTTYPE;
+      size.members = isect ? 1 : 0;
+      size.types = 0;
+
+      for(ast_t* c = ast_child(type); c != NULL; c = ast_sibling(c))
+      {
+        union_size_t next = size_as_union(c, ctx);
+
+        if(isect)
+        {
+          size.types = (size.types * next.members) +
+            (next.types * size.members);
+          size.members *= next.members;
+        } else {
+          size.types += next.types;
+          size.members += next.members;
+        }
+
+        if(size.types > DEPENDENT_SIZE_MAX)
+          size.types = DEPENDENT_SIZE_MAX + 1;
+
+        if(size.members > DEPENDENT_SIZE_MAX)
+          size.members = DEPENDENT_SIZE_MAX + 1;
+      }
+
+      return size;
+    }
+
+    case TK_TYPEALIASREF:
+    {
+      ast_t* body = dependent_unfold(type, ctx);
+
+      if(body != NULL)
+        size = size_as_union(body, ctx);
+
+      ast_free_unattached(body);
+      return size;
+    }
+
+    default: {}
+  }
+
+  return size;
+}
+
+// Whether `type` is over DEPENDENT_SIZE_MAX, or takes too much work to measure.
+static bool is_too_large(ast_t* type, dependent_ctx_t* ctx)
+{
+  return (size_as_union(type, ctx).types > DEPENDENT_SIZE_MAX) || ctx->gave_up;
+}
+
+static ast_t* dependent_super(ast_t* def, dependent_ctx_t* ctx);
+
+// The supertype that the condition of `ctx->owner` gives its narrowing `def`.
+// NULL if it gives none, if the subject has a `!` or a `^` and the supertype is
+// a type parameter or has one as a member, or if there isn't enough work left.
+// The caller frees it.
+static ast_t* member_super(ast_t* def, dependent_ctx_t* ctx)
+{
+  if(typeparam_is_dependent_narrowing(def))
+    return dependent_super(def, ctx);
+
+  eph_map_t change;
+  ast_t* super = narrowing_condition(def, &change);
+
+  // With `A! <: E`, E can have another capability than A: A can be a trn where
+  // E is a box. With `A^ <: E`, E can be an iso^ where A is an iso. So E can't
+  // simply take the place of A in a constraint, and narrowing_condition
+  // couldn't say how the capability of a value changes.
+  if(!eph_map_is_identity(change) &&
+    (super_params_capset(super) != CAPSET_NONE))
+    return NULL;
+
+  return dependent_copy(super, ctx);
+}
+
+// Replaces each type parameter that `ctx->owner` narrows and that is a member
+// of the type at `astp`, a part of a constraint, with the supertype that the
+// condition gives it. One without a supertype stays. A member is the type
+// itself, or one in a union or an intersection, also through aliases. Returns
+// whether it replaced any.
+static bool members_to_supers(ast_t** astp, dependent_ctx_t* ctx)
+{
+  ast_t* ast = *astp;
+
+  switch(ast_id(ast))
+  {
+    case TK_UNIONTYPE:
+    case TK_ISECTTYPE:
+    {
+      bool replaced = false;
+
+      for(ast_t* child = ast_child(ast); child != NULL;
+        child = ast_sibling(child))
+      {
+        ast_t* c = child;
+        replaced = members_to_supers(&c, ctx) || replaced;
+        child = c;
+      }
+
+      return replaced;
+    }
+
+    case TK_TYPEALIASREF:
+    {
+      ast_t* body = dependent_unfold(ast, ctx);
+
+      if(body == NULL)
+        return false;
+
+      if(!members_to_supers(&body, ctx))
+      {
+        ast_free_unattached(body);
+        return false;
+      }
+
+      ast_replace(astp, body);
+      return true;
+    }
+
+    case TK_TYPEPARAMREF:
+    {
+      ast_t* narrowed = narrowing_of(ctx->owner,
+        typeparam_root((ast_t*)ast_data(ast)));
+
+      if((narrowed == NULL) || !dependent_work(ctx, 1))
+        return false;
+
+      ast_t* super = member_super(narrowed, ctx);
+
+      if(super == NULL)
+        return false;
+
+      ast_t* changed = reify_typeparamref_typearg(ast, super, ctx->opt);
+
+      if(changed != super)
+        ast_free_unattached(super);
+
+      if(changed == NULL)
+        return false;
+
+      ast_replace(astp, changed);
+      return true;
+    }
+
+    default: {}
+  }
+
+  return false;
+}
+
+// The supertype that the condition of `ctx->owner` gives the dependent
+// narrowing `def`: the constraint of its parent, after members_to_supers. The
+// constraint of `def` can lack a member that the condition makes redundant:
+// with `A <: C`, an `(A | Foo)` is a Foo if C is a Foo. NULL if
+// members_to_supers replaces nothing, if `def` is already being worked out, or
+// if there isn't enough work left. The caller frees it.
+static ast_t* dependent_super(ast_t* def, dependent_ctx_t* ctx)
+{
+  if(astlist_find(ctx->active, def) != NULL)
+    return NULL;
+
+  ast_t* super = dependent_copy(ast_childidx(typeparam_parent(def), 1), ctx);
+
+  if(super == NULL)
+    return NULL;
+
+  ctx->active = astlist_push(ctx->active, def);
+  bool replaced = members_to_supers(&super, ctx);
+  ast_t* ignored;
+  ctx->active = astlist_pop(ctx->active, &ignored);
+
+  if(replaced && !ctx->gave_up)
+    return super;
+
+  ast_free_unattached(super);
+  return NULL;
+}
+
+// Whether `type` is a reference to the type parameter `def`, or a union with
+// one in it.
+static bool is_or_has_member_of(ast_t* type, ast_t* def)
+{
+  for(ast_t* m = first_member(type); m != NULL; m = next_member(type, m))
+  {
+    if(is_own_constraint(m, def))
+      return true;
+  }
+
+  return false;
+}
+
+// Whether `type` is a union with a struct or a bare type in it.
+static bool is_refused_union(ast_t* type, pass_opt_t* opt)
+{
+  union_member_t kind;
+  return (ast_id(type) == TK_UNIONTYPE) &&
+    (typeexpr_forbidden_member(type, opt, &kind, NULL) != NULL);
+}
+
 // The type, outside the then branch of the iftype `owner`, of a value of
-// `ref`, a reference to a narrowed type parameter: the condition's supertype
-// for the narrowing, with the iftype's own narrowings replaced by their
-// parents, written by write_narrowed_value. NULL if the condition doesn't name
-// the type parameter, if the supertype breaks a constraint once the narrowings
-// are replaced, or if it has no valid type to write. `in_val_view` is as for
-// super_is_aliased_for.
+// `ref`, a reference to a type parameter that `owner` narrows: the supertype
+// that the condition gives it (dependent_super for a dependent narrowing), with
+// the iftype's own narrowings replaced by their parents, written by
+// write_narrowed_value. `in_val_view` is as for super_is_aliased_for. NULL if:
+// - the condition gives no supertype;
+// - `ref` is a dependent narrowing, and its supertype is over
+//   DEPENDENT_WORK_MAX, or the type to write is over DEPENDENT_SIZE_MAX;
+// - the supertype breaks a constraint once the narrowings are replaced;
+// - the supertype has no valid type to write;
+// - a dependent narrowing would leave as its own type parameter, or as a union
+//   with that in it, which is wider than the type parameter.
 static ast_t* narrowing_written_type(ast_t* ref, ast_t* owner,
   bool in_val_view, pass_opt_t* opt)
 {
   ast_t* def = (ast_t*)ast_data(ref);
+  bool dependent = typeparam_is_dependent_narrowing(def);
+  bool aliased = false;
+  dependent_ctx_t ctx = {owner, NULL, DEPENDENT_WORK_MAX, false, opt};
+  ast_t* super;
 
-  if(typeparam_is_dependent_narrowing(def))
-    return NULL;
+  if(dependent)
+  {
+    super = dependent_super(def, &ctx);
 
-  ast_t* subject;
-  ast_t* t = condition_super_for(owner, ast_name(ast_child(def)), &subject);
-  pony_assert(t != NULL);
-  ast_t* super = ast_dup(t);
+    if(super == NULL)
+      return NULL;
+  } else {
+    ast_t* subject;
+    ast_t* t = condition_super_for(owner, ast_name(ast_child(def)), &subject);
+    pony_assert(t != NULL);
+    super = ast_dup(t);
+    aliased = super_is_aliased_for(subject, ref, in_val_view);
+  }
+
   narrowings_to_parents(&super, owner);
 
   if(!constraints_hold(super, opt))
@@ -4529,9 +4840,19 @@ static ast_t* narrowing_written_type(ast_t* ref, ast_t* owner,
   }
 
   pony_assert(ast_id(ast_childidx(ref, 1)) != TK_NONE);
-  ast_t* typed = write_narrowed_value(super, ref,
-    super_is_aliased_for(subject, ref, in_val_view), opt);
+  ast_t* typed = write_narrowed_value(super, ref, aliased, opt);
   ast_free_unattached(super);
+
+  if(typed == NULL)
+    return NULL;
+
+  if(is_refused_union(typed, opt) || (dependent &&
+    (is_or_has_member_of(typed, def) || is_too_large(typed, &ctx))))
+  {
+    ast_free_unattached(typed);
+    return NULL;
+  }
+
   return typed;
 }
 
@@ -4604,6 +4925,10 @@ typedef struct write_ctx_t
 
   // The type is what a `val` views (see super_is_aliased_for).
   bool in_val_view;
+
+  // Replace each narrowing with its parent, also where the condition gives it a
+  // supertype.
+  bool only_parents;
 } write_ctx_t;
 
 static void write_outside(ast_t** astp, write_ctx_t* ctx, bool top);
@@ -4717,7 +5042,8 @@ static bool end_gets_supertype(ast_t* arrow, write_ctx_t* ctx)
     !typeparam_narrowed_by((ast_t*)ast_data(end), ctx->owner))
     return false;
 
-  ast_t* written = narrowing_written_type(end, ctx->owner, false, ctx->opt);
+  ast_t* written = ctx->only_parents ? NULL :
+    narrowing_written_type(end, ctx->owner, false, ctx->opt);
   bool super = written != NULL;
   ast_free_unattached(written);
   return super;
@@ -4978,11 +5304,9 @@ static void write_leaving_arrow(ast_t** astp, write_ctx_t* ctx)
   ast_replace(astp, type);
 }
 
-// Writes the type at `astp` for use outside the then branch of the iftype
-// `ctx->owner`. `top` says whether the type is at the top level of a value's
-// type. Sets `ctx->ok` to false if a type the rewrite produces breaks a
-// constraint and can't be replaced.
-static void write_outside(ast_t** astp, write_ctx_t* ctx, bool top)
+// write_outside, except that the result can be a union with a struct or a bare
+// type in it.
+static void write_parts_outside(ast_t** astp, write_ctx_t* ctx, bool top)
 {
   ast_t* ast = *astp;
 
@@ -4993,7 +5317,7 @@ static void write_outside(ast_t** astp, write_ctx_t* ctx, bool top)
       if(!typeparam_narrowed_by((ast_t*)ast_data(ast), ctx->owner))
         return;
 
-      ast_t* written = top ?
+      ast_t* written = (top && !ctx->only_parents) ?
         narrowing_written_type(ast, ctx->owner, ctx->in_val_view, ctx->opt) :
         NULL;
 
@@ -5092,6 +5416,36 @@ static void write_outside(ast_t** astp, write_ctx_t* ctx, bool top)
   }
 }
 
+// Writes the type at `astp` for use outside the then branch of the iftype
+// `ctx->owner`. `top` says whether the type is at the top level of a value's
+// type. Sets `ctx->ok` to false if a type the rewrite produces breaks a
+// constraint and can't be replaced.
+static void write_outside(ast_t** astp, write_ctx_t* ctx, bool top)
+{
+  if(!top || ctx->only_parents || !names_narrowing_of(*astp, ctx->owner))
+  {
+    write_parts_outside(astp, ctx, top);
+    return;
+  }
+
+  ast_t* original = ast_dup(*astp);
+  write_ctx_t parents = *ctx;
+  parents.only_parents = true;
+  write_parts_outside(astp, ctx, true);
+
+  // A struct or a bare type can be the whole type, but not in a union. The
+  // type parameters stay if they would put one there.
+  if(is_refused_union(*astp, ctx->opt))
+  {
+    ast_replace(astp, original);
+    write_parts_outside(astp, &parents, true);
+    ctx->ok = parents.ok;
+    return;
+  }
+
+  ast_free_unattached(original);
+}
+
 static bool names_narrowing_of(ast_t* type, ast_t* owner)
 {
   if((ast_id(type) == TK_TYPEPARAMREF) &&
@@ -5118,7 +5472,7 @@ ast_t* typeparam_write_parents(ast_t* type, ast_t* owner)
 static ast_t* write_outside_from(ast_t* type, ast_t* owner, bool provide,
   pass_opt_t* opt)
 {
-  write_ctx_t ctx = {owner, provide, opt, true, false, false};
+  write_ctx_t ctx = {owner, provide, opt, true, false, false, false};
   ast_t* r = ast_dup(type);
   write_outside(&r, &ctx, true);
 

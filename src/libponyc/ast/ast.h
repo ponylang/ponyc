@@ -464,6 +464,10 @@ size_t ast_childcount(ast_t* ast);
 
 /** The number of nodes in the tree `ast`, `ast` itself included. */
 size_t ast_nodecount(ast_t* ast);
+
+/// The number of nodes in the tree, or a number larger than `limit` if there
+/// are more than that. Stops counting then.
+size_t ast_nodecount_bounded(ast_t* ast, size_t limit);
 ast_t* ast_sibling(ast_t* ast);
 ast_t* ast_previous(ast_t* ast);
 size_t ast_index(ast_t* ast);

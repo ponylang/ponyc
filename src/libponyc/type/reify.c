@@ -210,24 +210,6 @@ typedef struct pending_capset_ctx_t
   astlist_t* active;
 } pending_capset_ctx_t;
 
-static size_t ast_node_count_bounded(ast_t* ast, size_t limit)
-{
-  if(ast == NULL)
-    return 0;
-
-  size_t count = 1;
-
-  for(ast_t* child = ast_child(ast); child != NULL; child = ast_sibling(child))
-  {
-    if(count > limit)
-      return count;
-
-    count += ast_node_count_bounded(child, limit - count);
-  }
-
-  return count;
-}
-
 static bool pending_capset_is_active(astlist_t* active, ast_t* type)
 {
   for(astlist_t* p = active; p != NULL; p = astlist_next(p))
@@ -350,7 +332,7 @@ static ast_t* apply_pending_capset_to_type_rec(ast_t* type,
             *hit_cycle = true;
           else if(ctx->steps <= PENDING_CAPSET_WORK_LIMIT)
           {
-            size_t nodes = ast_node_count_bounded(r, PENDING_CAPSET_WORK_LIMIT);
+            size_t nodes = ast_nodecount_bounded(r, PENDING_CAPSET_WORK_LIMIT);
 
             if(nodes <= PENDING_CAPSET_WORK_LIMIT)
             {
