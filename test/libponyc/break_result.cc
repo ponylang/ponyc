@@ -316,23 +316,21 @@ TEST_F(BreakResultTest, BareLambdaUnionBreakInWhileCondition)
   // The break's value is the loop's, so its branches can have different types
   // that both fit the type of f.
   const char* src =
-    "trait val T1\n"
-    "trait val T2 is T1\n"
     "actor Main\n"
     "  new create(env: Env) =>\n"
     "    var c: Bool = true\n"
-    "    let f: @{(T2): U32} =\n"
+    "    let f: Pointer[None] =\n"
     "      while\n"
     "        if c then\n"
-    "          break if c then @{(x: T2): U32 => 0}\n"
-    "          else @{(x: (T1 & T2)): U32 => 0} end\n"
+    "          break if c then @{(x: U32): U32 => 0}\n"
+    "          else @{(x: Bool): U32 => 0} end\n"
     "        else\n"
     "          false\n"
     "        end\n"
     "      do\n"
-    "        @{(x: T2): U32 => 0}\n"
+    "        @{(x: U32): U32 => 0}\n"
     "      else\n"
-    "        @{(x: T2): U32 => 0}\n"
+    "        @{(x: U32): U32 => 0}\n"
     "      end\n"
     "    None\n";
 
@@ -343,18 +341,16 @@ TEST_F(BreakResultTest, BareLambdaUnionBreakInRepeatCondition)
 {
   // As in the condition of a while loop.
   const char* src =
-    "trait val T1\n"
-    "trait val T2 is T1\n"
     "actor Main\n"
     "  new create(env: Env) =>\n"
     "    var c: Bool = true\n"
-    "    let f: @{(T2): U32} =\n"
+    "    let f: Pointer[None] =\n"
     "      repeat\n"
-    "        @{(x: T2): U32 => 0}\n"
+    "        @{(x: U32): U32 => 0}\n"
     "      until\n"
     "        if c then\n"
-    "          break if c then @{(x: T2): U32 => 0}\n"
-    "          else @{(x: (T1 & T2)): U32 => 0} end\n"
+    "          break if c then @{(x: U32): U32 => 0}\n"
+    "          else @{(x: Bool): U32 => 0} end\n"
     "        else\n"
     "          true\n"
     "        end\n"
@@ -368,22 +364,20 @@ TEST_F(BreakResultTest, BareLambdaUnionBreakInElseOfInnerLoop)
 {
   // A break in a loop's else clause gives the value of the loop around it.
   const char* src =
-    "trait val T1\n"
-    "trait val T2 is T1\n"
     "actor Main\n"
     "  new create(env: Env) =>\n"
     "    var c: Bool = true\n"
-    "    let f: @{(T2): U32} =\n"
+    "    let f: Pointer[None] =\n"
     "      while c do\n"
     "        while c do\n"
     "          c = false\n"
     "        else\n"
-    "          break if c then @{(x: T2): U32 => 0}\n"
-    "          else @{(x: (T1 & T2)): U32 => 0} end\n"
+    "          break if c then @{(x: U32): U32 => 0}\n"
+    "          else @{(x: Bool): U32 => 0} end\n"
     "        end\n"
-    "        @{(x: T2): U32 => 0}\n"
+    "        @{(x: U32): U32 => 0}\n"
     "      else\n"
-    "        @{(x: T2): U32 => 0}\n"
+    "        @{(x: U32): U32 => 0}\n"
     "      end\n"
     "    None\n";
 

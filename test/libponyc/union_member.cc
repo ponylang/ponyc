@@ -836,6 +836,170 @@ TEST_F(UnionMemberTest, BareLambdaBranchesWithEquivalentSignatures)
 }
 
 
+TEST_F(UnionMemberTest, BareLambdaBranchesWithEquivalentIntersection)
+{
+  // T2 provides T1, so T2 val and (T1 val & T2 val) are equivalent. A value of
+  // each of them is a pointer to an object. The value has the type of the first
+  // branch, so both orders count.
+  const char* exprs[] =
+  {
+    "if c then @{(x: T2 val): (T1 val & T2 val) => x} else "
+      "@{(x: T2 val): T2 val => x} end",
+    "if c then @{(x: T2 val): T2 val => x} else "
+      "@{(x: T2 val): (T1 val & T2 val) => x} end",
+    "if c then @{(x: (T1 val & T2 val)): U32 => 0} else "
+      "@{(x: T2 val): U32 => 0} end",
+    "if c then @{(x: T2 val): U32 => 0} else "
+      "@{(x: (T1 val & T2 val)): U32 => 0} end",
+    "if c then @{(x: (U32, (T1 val & T2 val))): U32 => 0} else "
+      "@{(x: (U32, T2 val)): U32 => 0} end",
+    "if c then @{(x: Array[T2 val]): U32 => 0} else "
+      "@{(x: Array[(T1 val & T2 val)]): U32 => 0} end",
+
+    // The branches are variables.
+    "if c then p else q end",
+
+    // The value is an argument of a call without type arguments.
+    "take(t2, if c then p else q end)"
+  };
+
+  for(const char* expr : exprs)
+  {
+    SCOPED_TRACE(expr);
+    std::string src = std::string(
+      "trait T1\n"
+      "trait T2 is T1\n"
+      "primitive K is T2\n"
+      "primitive P\n"
+      "  fun take[A: Any val](x: A, y: @{(A): U32}): U32 => 0\n"
+      "  fun f(c: Bool, t2: T2 val, p: @{(T2 val): U32},\n"
+      "    q: @{((T1 val & T2 val)): U32})\n"
+      "  =>\n"
+      "    let g = ") + expr + "\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    P.f(true, K, @{(x: T2 val): U32 => 0},\n"
+      "      @{(x: (T1 val & T2 val)): U32 => 0})\n";
+
+    DO(test_compile(src.c_str(), "ir"));
+    TearDown();
+    SetUp();
+  }
+}
+
+
+TEST_F(UnionMemberTest, BareLambdaBranchesWithStaticallyEquivalentTypes)
+{
+  // A parameter of each of the two types, in both orders.
+  struct { const char* a; const char* b; } const types[] =
+  {
+    // An interface and a union of two interfaces with the same method.
+    {"I1 val", "(I1 val | I2 val)"},
+    {"I1 val", "I2 val"},
+    // No method of IG has its type parameter in its signature.
+    {"IG[U32] val", "IG[(U32 | None)] val"}
+  };
+
+  for(const auto& t : types)
+  {
+    for(int order = 0; order < 2; order++)
+    {
+      std::string a = order ? t.b : t.a;
+      std::string b = order ? t.a : t.b;
+      SCOPED_TRACE(a + " and " + b);
+      std::string src =
+        "interface I1\n"
+        "  fun n(): U32\n"
+        "interface I2\n"
+        "  fun n(): U32\n"
+        "interface IG[A]\n"
+        "  fun n(): U32\n"
+        "primitive P\n"
+        "  fun f(c: Bool) =>\n"
+        "    let g = if c then @{(x: " + a + "): U32 => 0} else "
+        "@{(x: " + b + "): U32 => 0} end\n"
+        MAIN_CALLS_F;
+
+      DO(test_compile(src.c_str(), "ir"));
+      TearDown();
+      SetUp();
+    }
+  }
+}
+
+
+TEST_F(UnionMemberTest, BareLambdaBranchesWithTypeParameterThatIsAMachineWord)
+{
+  // A is a U32 in each of these places, so both types are machine words.
+  for(const char* branches : {
+    "if c then @{(x: A): U32 => 1} else @{(x: U32): U32 => 2} end",
+    "if c then @{(x: U32): U32 => 1} else @{(x: A): U32 => 2} end"})
+  {
+    for(const char* method : {
+      "  fun f[A: U32](c: Bool): U32 => let g = $; g(1)\n",
+      "  fun f[A: Any val](c: Bool): U32 =>\n"
+      "    iftype A <: U32 then let g = $; g(1) else 0 end\n"})
+    {
+      std::string src = std::string("primitive P\n") + method +
+        "actor Main\n"
+        "  new create(env: Env) =>\n"
+        "    P.f[U32](true)\n";
+      src.replace(src.find('$'), 1, branches);
+      SCOPED_TRACE(src);
+      DO(test_compile(src.c_str(), "ir"));
+      TearDown();
+      SetUp();
+    }
+  }
+}
+
+
+TEST_F(UnionMemberTest, BareLambdaBranchesTakeTheTypeOfTheFirstBranch)
+{
+  // I1 and I2 have the same method, so the signatures are equivalent.
+  struct { const char* first; const char* second; } const orders[] =
+    {{"I1", "I2"}, {"I2", "I1"}};
+
+  for(const auto& o : orders)
+  {
+    std::string first = o.first;
+    std::string src = "interface val I1\n"
+      "  fun n(): U32\n"
+      "interface val I2\n"
+      "  fun n(): U32\n"
+      "primitive P\n"
+      "  fun f(c: Bool) =>\n"
+      "    let g = if c then @{(x: " + first + "): U32 => 0} else @{(x: " +
+      o.second + "): U32 => 0} end\n"
+      "    let n: U8 = g\n"
+      MAIN;
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_ERRORS_1(src.c_str(), "right side must be a subtype of left side");
+    DO(check_frame_contains(0, ("@{(" + first + " val): U32 val}").c_str()));
+  }
+}
+
+
+TEST_F(UnionMemberTest, BareLambdaBranchesWithIllegalParameterType)
+{
+  // The branches have one signature, and the verify pass reports its type: once
+  // for each branch and once for the combined type.
+  const char* src =
+    "class C\n"
+    "primitive P\n"
+    "  fun f(c: Bool) =>\n"
+    "    let g = if c then @{(x: C iso^): U32 => 0} else "
+    "@{(x: C iso^): U32 => 0} end\n"
+    MAIN_CALLS_F;
+
+  const char* error = "illegal type for parameter";
+  const char* errs[] = {error, error, error, NULL};
+  DO(test_expected_errors(src, "ir", errs));
+}
+
+
 TEST_F(UnionMemberTest, BareLambdaBranchesWithTypeParametersInSignature)
 {
   // The combined type takes the type parameters of the class and the method
@@ -1009,7 +1173,9 @@ TEST_F(UnionMemberTest, BareLambdaBranchesWithNamedMethod)
   { \
     const char* src = \
       "trait T1\n" \
-      "trait T2 is T1\n" \
+      "type BX is (T1 val | T1 box)\n" \
+      "type RX is (T1 ref | T1 box)\n" \
+      "type HX[A] is (A | T1 box | None)\n" \
       "primitive P\n" \
       "  fun f(c: Bool, d: Bool, t: @{(U32): U32}, u: @{(Bool): U32}) =>\n" \
       "    let g = " expr "\n" \
@@ -1067,23 +1233,29 @@ BARE_LAMBDAS_DIFFER_TEST(NarrowerResultType,
 BARE_LAMBDAS_DIFFER_TEST(NarrowerResultTypeFirst,
   "if c then " L1 " else @{(x: U32): (U32 | None) => x} end")
 
-// T2 provides T1, so T2 val and (T1 val & T2 val) are subtypes of each other.
-// The two aren't the same kind of type: only the second is an intersection.
-BARE_LAMBDAS_DIFFER_TEST(ResultTypeOfAnotherKind,
-  "if c then @{(x: T2 val): (T1 val & T2 val) => x} else "
-  "@{(x: T2 val): T2 val => x} end")
+// The types of the next pairs fit each other, but they don't admit the same
+// capabilities, so they aren't statically equivalent.
+BARE_LAMBDAS_DIFFER_TEST(ExtraCapabilityInAUnion,
+  "if c then @{(x: BX): U32 => 0} else @{(x: T1 box): U32 => 0} end")
 
-BARE_LAMBDAS_DIFFER_TEST(ParameterTypeOfAnotherKind,
-  "if c then @{(x: (T1 val & T2 val)): U32 => 0} else "
-  "@{(x: T2 val): U32 => 0} end")
+BARE_LAMBDAS_DIFFER_TEST(UnionsWithDifferentCapabilities,
+  "if c then @{(x: BX): U32 => 0} else @{(x: RX): U32 => 0} end")
 
-BARE_LAMBDAS_DIFFER_TEST(TupleElementOfAnotherKind,
-  "if c then @{(x: (U32, (T1 val & T2 val))): U32 => 0} else "
-  "@{(x: (U32, T2 val)): U32 => 0} end")
+BARE_LAMBDAS_DIFFER_TEST(ExtraCapabilityInAGenericAlias,
+  "if c then @{(x: HX[T1 val]): U32 => 0} else "
+  "@{(x: (T1 box | None)): U32 => 0} end")
 
-BARE_LAMBDAS_DIFFER_TEST(TypeArgumentOfAnotherKind,
-  "if c then @{(x: Array[T2 val]): U32 => 0} else "
-  "@{(x: Array[(T1 val & T2 val)]): U32 => 0} end")
+BARE_LAMBDAS_DIFFER_TEST(ExtraCapabilityInATupleElement,
+  "if c then @{(x: (BX, U8)): U32 => 0} else "
+  "@{(x: (T1 box, U8)): U32 => 0} end")
+
+BARE_LAMBDAS_DIFFER_TEST(ExtraCapabilityInTheResult,
+  "if c then @{(x: T1 val): BX => x} else @{(x: T1 val): T1 box => x} end")
+
+// A union of tuples is a pointer to an object, and a tuple is stored in place.
+BARE_LAMBDAS_DIFFER_TEST(UnionOfTuplesAndTupleWithAUnion,
+  "if c then @{(x: ((U32, T1 val) | (U32, Env val))): U32 => 0} else "
+  "@{(x: (U32, (T1 val | Env val))): U32 => 0} end")
 
 BARE_LAMBDAS_DIFFER_TEST(DifferentParameterCapability,
   "if c then @{(x: P ref): U32 => 0} else @{(x: P box): U32 => 0} end")
@@ -1129,18 +1301,18 @@ TEST_F(UnionMemberTest, BareLambdaBranchesWithDifferentSignaturesOfEachForm)
 
 TEST_F(UnionMemberTest, BareLambdaBranchesThatFitDeclaredType)
 {
-  // Each signature is equivalent to the one of the declared type, but the
-  // parameter types aren't the same kind of type, so the branches don't combine
-  // on their own.
+  // A T2 box and a BX fit each other, but they aren't statically equivalent. So
+  // the branches don't combine on their own.
   const char* src =
     "trait val T1\n"
     "trait val T2 is T1\n"
+    "type BX is (T2 val | T2 box)\n"
     "class val C is T2\n"
     "primitive P\n"
     "  fun f(c: Bool): U32 =>\n"
-    "    let g: @{(T2 val): U32} =\n"
-    "      if c then @{(x: T2 val): U32 => 0} "
-    "else @{(x: (T1 val & T2 val)): U32 => 0} end\n"
+    "    let g: @{(T2 box): U32} =\n"
+    "      if c then @{(x: T2 box): U32 => 0} "
+    "else @{(x: BX): U32 => 0} end\n"
     "    g(C)\n"
     MAIN_CALLS_F;
 
@@ -1153,10 +1325,11 @@ TEST_F(UnionMemberTest, BareLambdaBranchesThatFitDeclaredResultType)
   const char* src =
     "trait val T1\n"
     "trait val T2 is T1\n"
+    "type BX is (T2 val | T2 box)\n"
     "primitive P\n"
-    "  fun f(c: Bool): @{(T2 val): U32} =>\n"
-    "    if c then @{(x: T2 val): U32 => 0} "
-    "else @{(x: (T1 val & T2 val)): U32 => 0} end\n"
+    "  fun f(c: Bool): @{(T2 box): U32} =>\n"
+    "    if c then @{(x: T2 box): U32 => 0} "
+    "else @{(x: BX): U32 => 0} end\n"
     MAIN_CALLS_F;
 
   TEST_COMPILE(src);
@@ -1168,11 +1341,12 @@ TEST_F(UnionMemberTest, BareLambdaBranchesThatFitParameterType)
   const char* src =
     "trait val T1\n"
     "trait val T2 is T1\n"
+    "type BX is (T2 val | T2 box)\n"
     "primitive P\n"
-    "  fun g(h: @{(T2 val): U32}) => None\n"
+    "  fun g(h: @{(T2 box): U32}) => None\n"
     "  fun f(c: Bool) =>\n"
-    "    g(if c then @{(x: T2 val): U32 => 0} "
-    "else @{(x: (T1 val & T2 val)): U32 => 0} end)\n"
+    "    g(if c then @{(x: T2 box): U32 => 0} "
+    "else @{(x: BX): U32 => 0} end)\n"
     MAIN_CALLS_F;
 
   TEST_COMPILE(src);
@@ -1359,9 +1533,9 @@ TEST_F(UnionMemberTest, BareLambdaBranchesWithStructuralTypesInSignature)
 
 
 TEST_F(UnionMemberTest,
-  BareLambdaBranchesWithViewpointTypeOfAnotherKind)
+  BareLambdaBranchesWithEquivalentViewpoint)
 {
-  // A->T2 ref and A->(T1 ref & T2 ref) are subtypes of each other.
+  // T2 provides T1, so A->T2 ref and A->(T1 ref & T2 ref) are equivalent.
   const char* src =
     "trait T1\n"
     "trait T2 is T1\n"
@@ -1371,7 +1545,7 @@ TEST_F(UnionMemberTest,
     "@{(y: A->(T1 ref & T2 ref)): U32 => 0} end\n"
     MAIN;
 
-  TEST_ERRORS_1(src, BARE_LAMBDAS_DIFFER);
+  TEST_COMPILE(src);
 }
 
 
@@ -1390,26 +1564,24 @@ TEST_F(UnionMemberTest, BareLambdaBranchesDifferMessageListsTheTypes)
 }
 
 
-// The context of each of these values expects the type @{(T2 val): U32}. Each
-// branch fits that type, but the branches don't combine on their own.
-#define FIT_VALUE \
-  "(if c then @{(x: T2 val): U32 => 0} " \
-  "else @{(x: (T1 val & T2 val)): U32 => 0} end)"
+// The context of each of these values expects a Pointer[None]. Each branch fits
+// that type, but the branches don't combine on their own.
+#define FIT_VALUE "(if c then " L1 " else " LB " end)"
 
 TEST_F(UnionMemberTest, BareLambdaBranchesThatFitTheExpectedTypeOfEachContext)
 {
   const char* bodies[] = {
-    "var g: @{(T2 val): U32} = _g; g = " FIT_VALUE,
+    "var g: Pointer[None] = _g; g = " FIT_VALUE,
     "_g = " FIT_VALUE,
     "take(where h = " FIT_VALUE ")",
-    "let t: (Bool, @{(T2 val): U32}) = (c, " FIT_VALUE ")",
-    "let g: @{(T2 val): U32} = recover " FIT_VALUE " end",
-    "let g: @{(T2 val): U32} = if c then " FIT_VALUE " else _g end",
+    "let t: (Bool, Pointer[None]) = (c, " FIT_VALUE ")",
+    "let g: Pointer[None] = recover " FIT_VALUE " end",
+    "let g: Pointer[None] = if c then " FIT_VALUE " else _g end",
     "result(c)",
     "early(c)",
     "loop(c)",
     "default()",
-    "let k = {(): @{(T2 val): U32} => " FIT_VALUE "}",
+    "let k = {(): Pointer[None] => " FIT_VALUE "}",
     NULL
   };
 
@@ -1420,20 +1592,17 @@ TEST_F(UnionMemberTest, BareLambdaBranchesThatFitTheExpectedTypeOfEachContext)
     SCOPED_TRACE(bodies[i]);
     char src[2048];
     snprintf(src, sizeof(src),
-      "trait val T1\n"
-      "trait val T2 is T1\n"
       "class D\n"
-      "  var _g: @{(T2 val): U32} = @{(x: T2 val): U32 => 0}\n"
-      "  fun ref take(h: @{(T2 val): U32}) => None\n"
-      "  fun ref result(c: Bool): @{(T2 val): U32} => " FIT_VALUE "\n"
-      "  fun ref early(c: Bool): @{(T2 val): U32} =>\n"
+      "  var _g: Pointer[None] = " L1 "\n"
+      "  fun ref take(h: Pointer[None]) => None\n"
+      "  fun ref result(c: Bool): Pointer[None] => " FIT_VALUE "\n"
+      "  fun ref early(c: Bool): Pointer[None] =>\n"
       "    if c then return " FIT_VALUE " end\n"
       "    _g\n"
-      "  fun ref loop(c: Bool): @{(T2 val): U32} =>\n"
+      "  fun ref loop(c: Bool): Pointer[None] =>\n"
       "    while c do break " FIT_VALUE " else _g end\n"
       "  fun ref default(\n"
-      "    h: @{(T2 val): U32} = ifdef linux then @{(x: T2 val): U32 => 0} "
-      "else @{(x: (T1 val & T2 val)): U32 => 0} end)\n"
+      "    h: Pointer[None] = ifdef linux then " L1 " else " LB " end)\n"
       "  =>\n"
       "    None\n"
       "  fun ref f(c: Bool) =>\n"

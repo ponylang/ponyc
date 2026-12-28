@@ -20,8 +20,9 @@ bool expr_iftype(pass_opt_t* opt, ast_t* ast);
 /**
  * Gives the control-flow expression `control` one type in place of a union of
  * bare types alone, when the program uses the expression's value:
- * - If the branches have one bare signature, the type is the bare lambda type
- *   of that signature. A signature whose method name is private has no bare
+ * - If the branches have the same method name, and statically equivalent
+ *   parameter and result types, the type is the bare lambda type of the first
+ *   branch's signature. A signature whose method name is private has no bare
  *   lambda type, and the next rules apply to it.
  * - Otherwise, if `control` is an iftype that is an argument of a call on a
  *   union whose members take types that can't be combined, and every branch

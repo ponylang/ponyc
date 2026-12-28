@@ -684,93 +684,12 @@ static ast_t* bare_method(pass_opt_t* opt, ast_t* from, ast_t* type)
   return NULL;
 }
 
-// Whether `a` and `b`, two types that are subtypes of each other, also have
-// one representation in generated code, such as a machine word or a pointer to
-// an object. The two types have to be the same kind of type, which also refuses
-// some pairs with one representation, such as a type parameter and the one type
-// that fits its constraint.
-static bool same_representation(ast_t* a, ast_t* b)
-{
-  ast_t* opened = viewpoint_or_alias_open(a, NULL);
-  ast_t* other = b;
-
-  if(opened == NULL)
-  {
-    opened = viewpoint_or_alias_open(b, NULL);
-    other = a;
-  }
-
-  if(opened != NULL)
-  {
-    bool same = same_representation(opened, other);
-    ast_free_unattached(opened);
-    return same;
-  }
-
-  switch(ast_id(a))
-  {
-    case TK_UNIONTYPE:
-    case TK_ISECTTYPE:
-      return (ast_id(b) == TK_UNIONTYPE) || (ast_id(b) == TK_ISECTTYPE);
-
-    case TK_TUPLETYPE:
-    {
-      if((ast_id(b) != TK_TUPLETYPE) ||
-        (ast_childcount(a) != ast_childcount(b)))
-        return false;
-
-      for(ast_t* ac = ast_child(a), *bc = ast_child(b); ac != NULL;
-        ac = ast_sibling(ac), bc = ast_sibling(bc))
-      {
-        if(!same_representation(ac, bc))
-          return false;
-      }
-
-      return true;
-    }
-
-    case TK_ARROW:
-      return (ast_id(b) == TK_ARROW) &&
-        same_representation(ast_childidx(a, 1), ast_childidx(b, 1));
-
-    case TK_NOMINAL:
-    {
-      if(ast_id(b) != TK_NOMINAL)
-        return false;
-
-      // Two interfaces with the same methods are subtypes of each other, and
-      // each is a pointer to an object.
-      if(ast_data(a) != ast_data(b))
-        return true;
-
-      // The type arguments decide what the object holds: an `Array[U32]` holds
-      // machine words.
-      for(ast_t* ac = ast_child(ast_childidx(a, 2)),
-        *bc = ast_child(ast_childidx(b, 2)); (ac != NULL) && (bc != NULL);
-        ac = ast_sibling(ac), bc = ast_sibling(bc))
-      {
-        if(!same_representation(ac, bc))
-          return false;
-      }
-
-      return true;
-    }
-
-    default:
-      return ast_id(a) == ast_id(b);
-  }
-}
-
-// Whether a bare function with a parameter or result of type `a` has the same
-// C signature as one with type `b` in that place.
-static bool same_signature_type(pass_opt_t* opt, ast_t* a, ast_t* b)
-{
-  return is_eqtype(a, b, NULL, opt) && same_representation(a, b);
-}
-
-// Whether two bare methods have the same signature: the same name, the same
-// parameter types and result type. A bare lambda is called through a C
-// function pointer, so a bare lambda type stands for exactly one signature.
+// Whether two bare methods have the same signature: the same name, and
+// statically equivalent parameter types and result types. A bare lambda is
+// called through a C function pointer, so its type stands for exactly one
+// signature. Statically equivalent types have one representation. That isn't
+// guaranteed for two types that only fit each other, such as `C box` and an
+// alias of `(C val | C box)`.
 static bool same_bare_signature(pass_opt_t* opt, ast_t* a, ast_t* b)
 {
   AST_GET_CHILDREN(a, a_cap, a_id, a_typeparams, a_params, a_result);
@@ -778,13 +697,13 @@ static bool same_bare_signature(pass_opt_t* opt, ast_t* a, ast_t* b)
 
   if((ast_name(a_id) != ast_name(b_id)) ||
     (ast_childcount(a_params) != ast_childcount(b_params)) ||
-    !same_signature_type(opt, a_result, b_result))
+    !is_eqtype_exact(a_result, b_result, NULL, opt))
     return false;
 
   for(ast_t* ap = ast_child(a_params), *bp = ast_child(b_params);
     ap != NULL; ap = ast_sibling(ap), bp = ast_sibling(bp))
   {
-    if(!same_signature_type(opt, ast_childidx(ap, 1), ast_childidx(bp, 1)))
+    if(!is_eqtype_exact(ast_childidx(ap, 1), ast_childidx(bp, 1), NULL, opt))
       return false;
   }
 
@@ -879,10 +798,6 @@ static bare_branches_t combine_same_signature(pass_opt_t* opt, ast_t* control,
   } else if(same) {
     result = set_bare_lambda_type(opt, control, first) ?
       BARE_BRANCHES_COMBINED : BARE_BRANCHES_ERROR;
-
-    // Every branch has the signature that the new type was built from.
-    pony_assert((result != BARE_BRANCHES_COMBINED) ||
-      is_subtype(branches, ast_type(control), NULL, opt));
   }
 
   ast_free_unattached(first);
