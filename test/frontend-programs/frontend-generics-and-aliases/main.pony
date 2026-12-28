@@ -47,4 +47,5 @@ actor Main
     IG43Run(out, collector)
     IG44Run(out)
     IG45Run(out)
+    IG46Run(out)
     collector.sync_done(out.into_val())
