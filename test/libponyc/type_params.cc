@@ -5075,7 +5075,9 @@ TEST_F(TypeParamsTest, UnionConstraintPermitsOnlyItsCapabilities)
     // C trn! is a C box.
     {"fun f[A: (C trn! | C trn)](x: A) => (consume x).r()",
       "receiver type is not a subtype of target type"},
-    {"fun f[A: (C iso | C box)](x: A) => x.b()",
+    // The iso is recovered for the call.
+    {"fun f[A: (C iso | C box)](x: A) => x.b()", NULL},
+    {"fun f[A: (C iso | C tag)](x: A) => x.b()",
       "receiver type is not a subtype of target type"},
     {"fun f[A: (C trn | C box)](x: A) => x.r()",
       "receiver type is not a subtype of target type"}
@@ -5105,6 +5107,28 @@ TEST_F(TypeParamsTest, UnionConstraintReceiverErrorNamesAPermittedCapability)
 
   DO(test_error(src.c_str(), "expr"));
   ASSERT_TRUE(first_error_has_frame("when the type argument is tag"));
+
+  // A trn can be recovered as a ref, and a val can't.
+  TearDown();
+  SetUp();
+  src = std::string(union_constraint_types) +
+    "  fun f[A: (C trn | C val)](x: A) => x.r()\n";
+
+  DO(test_error(src.c_str(), "expr"));
+  ASSERT_TRUE(first_error_has_frame("when the type argument is val, val is not "
+    "a subcap of ref^"));
+
+  // An alias for the type parameter.
+  TearDown();
+  SetUp();
+  src = std::string(union_constraint_types) +
+    "  fun f[A: (C trn | C val)](x: Or[A]) => x.r()\n";
+  src.replace(src.find("type Or["), 0, "type Id[X: Any #any] is X\n");
+  src.replace(src.find("x: Or[A]"), 8, "x: Id[A]");
+
+  DO(test_error(src.c_str(), "expr"));
+  ASSERT_TRUE(first_error_has_frame("when the type argument is val, val is not "
+    "a subcap of ref^"));
 }
 
 TEST_F(TypeParamsTest, UnionConstraintWithAnEphemeralTypeArgument)

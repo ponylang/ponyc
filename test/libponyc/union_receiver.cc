@@ -522,3 +522,147 @@ TEST_F(UnionReceiverTest, AddressofGivesTheSignatureWithOneCapability)
     EXPECT_LT((size_t)0, count);
   }
 }
+
+// A call can treat an iso or trn receiver as a ref if the arguments and the
+// result are safe. If the receiver's type is a type parameter, the call has to
+// be valid for each capability that the constraint allows.
+TEST_F(UnionReceiverTest, TypeParameterThatCanBeIsolated)
+{
+  const char* unsafe = "this would be possible if the arguments and return "
+    "value were all sendable";
+
+  // `error` is NULL if the call is valid.
+  const struct { const char* constraint; const char* call;
+    const char* error; } calls[] =
+  {
+    {"(C trn | C ref)", "x.inc()", NULL},
+    {"(C ref | C trn)", "x.inc()", NULL},
+    {"(C iso | C ref)", "x.inc()", NULL},
+    {"(C iso | C trn)", "x.inc()", NULL},
+    {"(C iso | C trn | C ref)", "x.inc()", NULL},
+    {"(C trn | C ref)", "x.take(recover C2 end)", NULL},
+    {"(C trn | C ref)", "x.get()", NULL},
+    {"(C trn | C ref)", "x.>inc().>inc()", NULL},
+    {"C #any", "iftype A <: (C trn | C ref) then x.inc() end", NULL},
+
+    // An iso or trn can be a ref for the call, and each of the others is a
+    // subtype of box.
+    {"(C iso | C val)", "x.size()", NULL},
+    {"(C iso | C box)", "x.size()", NULL},
+    {"(C iso | C box)", "x.look(recover C2 end)", NULL},
+    {"(C iso | C trn | C box)", "x.look(recover C2 end)", NULL},
+    {"(C iso | C box)", "v.look(recover C2 end)", NULL},
+
+    // A box can come out of a trn, but not out of an iso.
+    {"(C trn | C ref)", "let y: C2 box = x.getb()", NULL},
+    {"(C iso | C trn)", "let y: C2 box = x.getb()", unsafe},
+
+    // The constraint's set is #any*, and x is an A #any. The result of g() is
+    // an A #any*.
+    {"C #any*", "iftype A <: (C trn | C ref) then x.inc() end", NULL},
+    {"C #any*", "iftype A <: (C trn | C ref) then x.keep(r) end", unsafe},
+    {"C #any*", "iftype A <: (C iso | C iso^ | C box) then g().size() end",
+      NULL},
+
+    // A capability that can't call the method.
+    {"(C trn | C val)", "x.inc()", "when the type argument is val"},
+    {"(C trn | C box)", "x.inc()", "when the type argument is box"},
+    {"(C iso | C tag)", "x.inc()", "when the type argument is tag"},
+    {"C #send", "x.inc()", "when the type argument is val"},
+    {"C #any", "x.inc()", "when the type argument is val"},
+    {"(C iso | C tag)", "x.size()", "when the type argument is tag"},
+    {"C #send", "x.size()", "when the type argument is tag"},
+
+    // A ref can't go into an iso or trn or come out of one, and a box can't
+    // come out of an iso.
+    {"(C trn | C ref)", "x.keep(r)", unsafe},
+    {"(C iso | C ref)", "x.keep(r)", unsafe},
+    {"(C trn | C ref)", "let y: C2 ref = x.get()", unsafe},
+    {"(C iso | C ref)", "let y: C2 ref = x.get()", unsafe},
+    {"(C iso | C box)", "x.look(r)", unsafe},
+    {"(C iso | C box)", "v.look(r)", unsafe},
+    {"(C iso | C val)", "let y: C2 box = x.see()", unsafe}
+  };
+
+  for(const auto& c : calls)
+  {
+    std::string src =
+      "class C2\n"
+      "class C\n"
+      "  var n: U32 = 0\n"
+      "  var o: C2 ref = C2\n"
+      "  fun ref inc() => n = 1\n"
+      "  fun ref take(x: C2 val) => None\n"
+      "  fun ref keep(x: C2 ref) => o = x\n"
+      "  fun ref get(): C2 ref => o\n"
+      "  fun ref getb(): C2 box => o\n"
+      "  fun box see(): C2 box => o\n"
+      "  fun box look(x: C2 box): U32 => n\n"
+      "  fun box size(): U32 => n\n"
+      "primitive P[A: " + std::string(c.constraint) + "]\n"
+      "  fun g(): A => g()\n"
+      "  fun f(x: A, v: ref->A, r: C2 ref) =>\n"
+      "    " + c.call + "\n"
+      "    None\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+
+    if(c.error == NULL)
+    {
+      TEST_COMPILE(src.c_str());
+    } else {
+      DO(test_expected_error_with_frame(src.c_str(), "expr",
+        "receiver type is not a subtype of target type", c.error));
+    }
+  }
+}
+
+// An argument or a result with a type parameter as its type has to be safe for
+// each capability that the constraint allows, and for no others.
+TEST_F(UnionReceiverTest, TypeParameterMovesIntoOrOutOfIsolated)
+{
+  const char* call = "receiver type is not a subtype of target type";
+  const char* write = "not safe to write right side to left side";
+
+  // `error` is NULL if the move is valid.
+  const struct { const char* constraint; const char* receiver;
+    const char* body; const char* error; } moves[] =
+  {
+    {"(C2 trn | C2 val)", "trn", "g.take(consume a)", NULL},
+    {"(C2 iso | C2 trn)", "trn", "g.take(consume a)", NULL},
+    {"(C2 trn | C2 val)", "trn", "g.n = consume a", NULL},
+    {"(C2 val | C2 box)", "trn", "let y: B = g.get()", NULL},
+    {"(C2 iso | C2 box)", "trn", "let y: B = g.get()", NULL},
+
+    {"(C2 trn | C2 ref)", "trn", "g.take(consume a)", call},
+    {"(C2 val | C2 box)", "trn", "g.take(consume a)", call},
+    {"(C2 trn | C2 val)", "iso", "g.take(consume a)", call},
+    {"(C2 trn | C2 ref)", "trn", "g.n = consume a", write},
+    {"(C2 trn | C2 val)", "trn", "let y: B = g.get()", call},
+    {"(C2 val | C2 box)", "iso", "let y: B = g.get()", call}
+  };
+
+  for(const auto& m : moves)
+  {
+    std::string src =
+      "class C2\n"
+      "class G[X]\n"
+      "  var n: X\n"
+      "  new create(n': X) => n = consume n'\n"
+      "  fun ref take(x: X) => n = consume x\n"
+      "  fun ref get(): X^ => get()\n"
+      "primitive P[B: " + std::string(m.constraint) + "]\n"
+      "  fun f(g: G[B] " + m.receiver + ", a: B) =>\n"
+      "    " + m.body + "\n"
+      "    None\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+
+    if(m.error == NULL)
+      TEST_COMPILE(src.c_str());
+    else
+      TEST_ERRORS_1(src.c_str(), m.error);
+  }
+}

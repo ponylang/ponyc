@@ -944,10 +944,12 @@ bool cap_mutable(token_id cap);
 
 /**
  * The type with iso and trn changed to ref, as when a method is called on an
- * isolated receiver. An arrow that can be iso or trn becomes its target, with
- * the least upper bound of every capability it can have after the change, so
- * this->A iso becomes A tag. `pos` is the call, and the recorded change keeps
- * its position.
+ * isolated receiver. An arrow that can be iso or trn becomes its target. That
+ * target, or a type parameter with a capability set that can be iso or trn,
+ * gets the least upper bound of every capability it can have after the change.
+ * So this->A iso becomes A tag, and A #any becomes A ref for
+ * `A: (X trn | X ref)`. `pos` is the call, and the recorded change keeps its
+ * position.
  */
 ast_t* unisolated(ast_t* type, ast_t* pos, pass_opt_t* opt);
 

@@ -2727,7 +2727,8 @@ static bool receiver_can_recover(pass_opt_t* opt, ast_t* lhs, ast_t* r_type,
 
 // Whether sendable arguments and a sendable result would let a receiver of type
 // `r_type` recover. They don't for every type: nothing can be moved into or out
-// of a box, so a union with a box member never recovers.
+// of a box, so a written union with a box member never recovers. For a type
+// parameter, only an iso or trn that it can be has to recover.
 static bool sendable_values_recover(pass_opt_t* opt, ast_t* ast, ast_t* r_type)
 {
   ast_t* sendable = type_builtin(opt, ast, "None");
@@ -2812,6 +2813,42 @@ static void receiver_change_note(pass_opt_t* opt, errorframe_t* frame,
   ast_free_unattached(ref_r_type);
 }
 
+// Adds the first capability of the type parameter `r_type` that can't be a
+// `t_type`, even if an iso or trn becomes a ref. The subtype check can't name
+// it, because it compares the least upper bound of all of them. Returns false
+// if there is none, or if `r_type` isn't a type parameter.
+static bool recovered_receiver_frame(errorframe_t* frame, ast_t* pos,
+  ast_t* r_type, ast_t* t_type, pass_opt_t* opt)
+{
+  token_id caps[CAP_SPLIT_MAX];
+  token_id ephs[CAP_SPLIT_MAX];
+  int count = 0;
+
+  if((ast_id(r_type) != TK_TYPEPARAMREF) ||
+    !viewpoint_possible_caps(r_type, caps, ephs, &count, opt))
+    return false;
+
+  for(int i = 0; i < count; i++)
+  {
+    token_id cap = caps[i];
+    token_id eph = ephs[i];
+    viewpoint_isolated_to_ref(&cap, &eph);
+
+    if(is_cap_sub_cap(cap, eph, type_cap(t_type), type_eph(t_type)))
+      continue;
+
+    ast_error_frame(frame, pos,
+      "%s is not a subtype of %s: when the type argument is %s, %s%s is not a "
+      "subcap of %s%s",
+      ast_print_type(r_type, opt->strtab), ast_print_type(t_type, opt->strtab),
+      cap_print(caps[i]), cap_print(cap), cap_print(eph),
+      cap_print(type_cap(t_type)), cap_print(type_eph(t_type)));
+    return true;
+  }
+
+  return false;
+}
+
 // Checks that `r_type` (borrowed by this function) can call a method with
 // capability `cap` on `lhs`. `ast` is where errors point. `positional` holds
 // the arguments, or is NULL when there is no call. When `unaliased_r_type` is
@@ -2866,13 +2903,18 @@ static bool check_receiver_subtype(pass_opt_t* opt, ast_t* ast, ast_t* lhs,
         "receiver type: %s", ast_print_type(r_type, opt->strtab));
     }
 
-    if(arrow != r_type)
-      ast_free_unattached(arrow);
-
     ast_error_frame(&frame, cap,
       "target type: %s", ast_print_type(t_type, opt->strtab));
     add_maybe_consumed_notes(opt, &frame, &info, method_receiver(lhs));
-    errorframe_append(&frame, &info);
+
+    if((a_type != r_type) && (arrow != NULL) &&
+      recovered_receiver_frame(&frame, ast_child(lhs), arrow, t_type, opt))
+      errorframe_discard(&info);
+    else
+      errorframe_append(&frame, &info);
+
+    if(arrow != r_type)
+      ast_free_unattached(arrow);
 
     if(ast_checkflag(ast_type(method_receiver(lhs)), AST_FLAG_INCOMPLETE))
       ast_error_frame(&frame, method_receiver(lhs),
