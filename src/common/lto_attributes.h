@@ -45,11 +45,15 @@
 // Marks a call from a collecting copy to itself, to another copy in the same
 // recursive cycle, or to a dispatch that can call one. In that dispatch, it
 // marks the calls to recursive copies. The call has to become a loop or a jump,
-// so that the recursion doesn't overflow the stack. On x86, HeapToStack leaves
-// objects on the heap in a function with a marked call to another function: an
-// object on the stack can need more alignment than the stack has, and LLVM
-// makes no jump out of a function that aligns its stack.
+// so that the recursion doesn't overflow the stack. HeapToStack leaves an object
+// on the heap if a marked call gets its address, and AlignStackObjects keeps
+// the others from stopping the jump.
 #define PONY_ATTR_GC_JUMP "pony.gc.jump"
+
+// Marks a \noalloc\ function that KeepNoAllocCalls made noinline until LTO has
+// optimized it. The value is the name of the attribute that the function had
+// instead, or empty.
+#define PONY_ATTR_HELD_INLINE "pony.held_inline"
 
 // Marks a call through a vtable that codegen didn't give PONY_ATTR_NOALLOC.
 // The value is the name of the method that it calls. The tables with that name

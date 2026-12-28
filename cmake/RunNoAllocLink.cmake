@@ -2,7 +2,7 @@ cmake_minimum_required(VERSION 3.25)
 
 # ctest wrapper: link programs that use \noalloc\ in each mode that runs the
 # link-time check, and link the accepted program in debug mode, which doesn't
-# run it.
+# run it. Run the programs that link.
 #
 # Args (passed with -D): COMPILER (ponyc), OUTPUT (a scratch directory for the
 # builds), TEST_SRC (test/noalloc-link).
@@ -183,6 +183,46 @@ string(CONCAT _virtual_calls
     "same 6\nnumber true\n"
     "fold 12\nfold 11\nfold 3\nfold 0\nfold 42\n"
     "fixed true\nstep 2 6\n")
+
+# A debug build doesn't put objects on the stack.
+foreach(mode full thin)
+    compile(unchecked-caller ${mode})
+    if(NOT rc EQUAL 0)
+        message(FATAL_ERROR "unchecked-caller (${mode}): ponyc failed\n${output}")
+    endif()
+    execute_process(
+        COMMAND "${dir}/unchecked-caller${_exe}"
+        OUTPUT_VARIABLE stdout
+        RESULT_VARIABLE run_rc)
+    string(REPLACE "\r\n" "\n" stdout "${stdout}")
+    if(NOT run_rc EQUAL 0)
+        message(FATAL_ERROR "unchecked-caller (${mode}): exited ${run_rc}")
+    endif()
+    if(NOT stdout STREQUAL "true\nno heap\nuses the heap\n")
+        message(FATAL_ERROR
+            "unchecked-caller (${mode}): unexpected output:\n${stdout}")
+    endif()
+endforeach()
+
+# A debug build keeps a stack frame for every call.
+foreach(mode full thin)
+    compile(turns ${mode})
+    if(NOT rc EQUAL 0)
+        message(FATAL_ERROR "turns (${mode}): ponyc failed\n${output}")
+    endif()
+    execute_process(
+        COMMAND "${dir}/turns${_exe}"
+        OUTPUT_VARIABLE stdout
+        RESULT_VARIABLE run_rc)
+    string(REPLACE "\r\n" "\n" stdout "${stdout}")
+    if(NOT run_rc EQUAL 0)
+        message(FATAL_ERROR "turns (${mode}): exited ${run_rc}")
+    endif()
+    if(NOT stdout STREQUAL "true\n")
+        message(FATAL_ERROR
+            "turns (${mode}): unexpected output:\n${stdout}")
+    endif()
+endforeach()
 
 foreach(mode full thin debug)
     compile(accepted ${mode})

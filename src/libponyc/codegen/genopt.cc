@@ -651,11 +651,12 @@ static void prepare_noalloc_check(Module &module)
 // On a call that hold_noalloc_calls changed.
 static const char* const held_call = "pony.held_call";
 
-// KeepNoAllocCalls (libponylto) decides at link time where ThinLTO can inline a
+// KeepNoAllocCalls (libponylto) decides at link time where LTO can inline a
 // \noalloc\ function. If a function that nothing checks had the code of the
-// \noalloc\ function already, there would be no call to decide about. So mark
-// such calls noinline until ponyc's own passes have run. An indirect call can
-// become one of them on the way.
+// \noalloc\ function already, there would be no call to decide about. That code
+// could also keep an allocation that LTO removes from the \noalloc\ function
+// itself. So mark such calls noinline until ponyc's own passes have run. An
+// indirect call can become one of them on the way.
 static void hold_noalloc_calls(Module &module)
 {
   for(Function &function : module)
@@ -723,7 +724,7 @@ static bool pony_opt_module(compile_t* c, LLVMModuleRef module,
     PB.crossRegisterProxies(LAM, FAM, CGAM, MAM);
 
     ModulePassManager MPM;
-    bool hold_calls = c->opt->release && c->has_noalloc && !c->opt->fat_lto;
+    bool hold_calls = c->opt->release && c->has_noalloc;
 
     if(hold_calls)
       hold_noalloc_calls(*unwrap(module));

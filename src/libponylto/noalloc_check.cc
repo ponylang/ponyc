@@ -700,6 +700,78 @@ static bool keep_calls(Module& module, const CallsToKeep& to_keep)
   return changed;
 }
 
+// Keeps LTO from inlining a \noalloc\ function of this module before it has
+// optimized it, if the function can still allocate. NoAllocCheck looks at the
+// optimized function. In a copy from before, the inliner can decide something
+// else about the functions that it calls, and an allocation can stay.
+//
+// The inliner itself works from callees to callers, so it copies a function that
+// already has its own callees inlined. LLVM's ThinLTO pipeline inlines each
+// function with the alwaysinline attribute before that, and the full-LTO
+// pipeline doesn't. The full-LTO pipeline runs HeapToStack only after it has
+// inlined everything, so there the copy still has the allocation, and
+// HeapToStack has to remove it from the caller too.
+static bool hold_functions(Module& module)
+{
+  Checker checker(module);
+  bool changed = false;
+
+  for(Function& function : module)
+  {
+    AllocInfo found = {};
+
+    if(function.isDeclarationForLinker() ||
+      !function.hasFnAttribute(PONY_ATTR_NOALLOC) ||
+      function.hasFnAttribute(Attribute::NoInline) ||
+      !checker.check(function, found))
+      continue;
+
+    bool always = function.hasFnAttribute(Attribute::AlwaysInline);
+    function.addFnAttr(PONY_ATTR_HELD_INLINE, always ? "alwaysinline" : "");
+    function.removeFnAttr(Attribute::AlwaysInline);
+    function.addFnAttr(Attribute::NoInline);
+    changed = true;
+
+    // The attribute of a call has priority over the one of the function. LLVM
+    // copies the attributes of a function to the call when it merges two equal
+    // functions into one that calls the other.
+    for(User* user : function.users())
+    {
+      auto* call = dyn_cast<CallBase>(user);
+
+      if((call != nullptr) && (called_function(*call) == &function))
+        call->removeFnAttr(Attribute::AlwaysInline);
+    }
+  }
+
+  return changed;
+}
+
+PreservedAnalyses ReleaseNoAllocFunctions::run(LazyCallGraph::SCC &C,
+  CGSCCAnalysisManager &, LazyCallGraph &, CGSCCUpdateResult &)
+{
+  bool changed = false;
+
+  for(LazyCallGraph::Node &node : C)
+  {
+    Function& function = node.getFunction();
+    Attribute held = function.getFnAttribute(PONY_ATTR_HELD_INLINE);
+
+    if(!held.isValid())
+      continue;
+
+    function.removeFnAttr(Attribute::NoInline);
+
+    if(!held.getValueAsString().empty())
+      function.addFnAttr(Attribute::AlwaysInline);
+
+    function.removeFnAttr(PONY_ATTR_HELD_INLINE);
+    changed = true;
+  }
+
+  return changed ? PreservedAnalyses::none() : PreservedAnalyses::all();
+}
+
 PreservedAnalyses KeepNoAllocCalls::run(Module &M, ModuleAnalysisManager &)
 {
   SmallPtrSet<Function*, 32> seen;
@@ -805,6 +877,9 @@ PreservedAnalyses KeepNoAllocCalls::run(Module &M, ModuleAnalysisManager &)
 
   if(!to_keep.functions.empty())
     changed |= keep_calls(M, to_keep);
+
+  if(hold)
+    changed |= hold_functions(M);
 
   return changed ? PreservedAnalyses::none() : PreservedAnalyses::all();
 }
