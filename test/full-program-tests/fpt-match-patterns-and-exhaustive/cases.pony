@@ -1059,6 +1059,70 @@ primitive MP25EachAlternative
       2
     end
 
+primitive MP25GenericOperand
+  fun apply[T: Any val](v: (MP25C ref | T)): String =>
+    match v
+    | let x: (MP25T1 box | MP25T2 val) => "yes"
+    else
+      "no"
+    end
+
+class MP25Foo
+class MP25Bar
+class \nosupertype\ MP25NoSup
+type MP25FooVal is (MP25Foo val | MP25NoSup)
+type MP25FooRef is (MP25Foo ref | MP25NoSup)
+
+primitive MP25TypeParameterMember
+  fun apply[T: (MP25Foo ref | MP25NoSup)](v: Any val): String =>
+    match v
+    | let x: (T | MP25FooVal) => (x is v).string()
+    else
+      "no"
+    end
+
+trait MP25T3[A]
+class MP25G[A] is (MP25T1 & MP25T3[A])
+
+primitive MP25TypeArgument
+  fun apply[A](v: MP25T1 ref): String =>
+    match v
+    | let x: (MP25G[A] val | MP25T3[A] ref) => (x is v).string()
+    else
+      "no"
+    end
+
+primitive MP25EphemeralMember
+  fun apply(v: (MP25C ref | U8)): String =>
+    match v
+    | let x: (MP25T1 box | MP25T2 iso) => (x is v).string()
+    else
+      "no"
+    end
+
+class MP25OnlyT1 is MP25T1
+class MP25OnlyT2 is MP25T2
+type MP25Alias1 is (MP25OnlyT1 val | MP25T2 ref)
+type MP25Alias2 is (MP25OnlyT2 val | MP25T1 ref)
+
+// Each alias holds the type that covers a type of the other.
+primitive MP25AliasesCoverEachOther
+  fun written(v: Any ref): String =>
+    try
+      let x = v as (MP25Alias1 | MP25Alias2)
+      (x is v).string()
+    else
+      "no"
+    end
+
+  fun generic[A, B](v: Any ref): String =>
+    try
+      let x = v as (A | B)
+      "yes"
+    else
+      "no"
+    end
+
 primitive MP25Run
   fun apply(out: _SyncOut) =>
     var code: I32 = 0
@@ -1073,6 +1137,33 @@ primitive MP25Run
     end
 
     out.exit("match-union-member-coverage", code)
+
+    let foo: Any val = recover val MP25Foo end
+    let bar: Any val = recover val MP25Bar end
+    out.push("match-union-member-coverage", "generic operand: " +
+      MP25GenericOperand[U8](MP25C) + " " +
+      MP25GenericOperand[U8](U8(3)) + " " +
+      MP25GenericOperand[(MP25C val | U8)](recover val MP25C end) + " " +
+      MP25GenericOperand[(U8, U8)]((3, 4)))
+    out.push("match-union-member-coverage", "type parameter member: " +
+      MP25TypeParameterMember[MP25Foo ref](foo) + " " +
+      MP25TypeParameterMember[MP25FooRef](foo) + " " +
+      MP25TypeParameterMember[MP25Foo ref](bar) + " " +
+      MP25TypeParameterMember[MP25FooRef](bar))
+    out.push("match-union-member-coverage", "type argument: " +
+      MP25TypeArgument[U8](MP25G[U8]) + " " +
+      MP25TypeArgument[U8](MP25G[U16]) + " " +
+      MP25TypeArgument[U8](MP25C))
+    out.push("match-union-member-coverage", "ephemeral member: " +
+      MP25EphemeralMember(MP25C) + " " +
+      MP25EphemeralMember(U8(3)))
+    out.push("match-union-member-coverage", "aliases cover each other: " +
+      MP25AliasesCoverEachOther.written(MP25OnlyT1) + " " +
+      MP25AliasesCoverEachOther.written(MP25OnlyT2) + " " +
+      MP25AliasesCoverEachOther.written(MP25Foo) + " " +
+      MP25AliasesCoverEachOther.generic[MP25Alias1, MP25Alias2](MP25OnlyT1) +
+      " " +
+      MP25AliasesCoverEachOther.generic[MP25Alias1, MP25Alias2](MP25Foo))
 
 type MP26Member is ((U64, Bool) | (String, Bool))
 

@@ -117,6 +117,11 @@ match-type-parameter-with-only-a-capability-set: A
 match-type-parameter-with-only-a-capability-set: else
 match-type-parameter-with-only-a-capability-set: else
 match-union-member-coverage: 31
+match-union-member-coverage: generic operand: yes no yes no
+match-union-member-coverage: type parameter member: true true no no
+match-union-member-coverage: type argument: true no no
+match-union-member-coverage: ephemeral member: true no
+match-union-member-coverage: aliases cover each other: true true no yes no
 match-union-of-tuples-captured-in-another-layout: 7 true
 match-union-of-tuples-captured-in-another-layout: seven false
 match-union-of-tuples-captured-in-another-layout: 7 true

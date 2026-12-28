@@ -3763,7 +3763,9 @@ primitive Example
     end
 ```
 
-This also works when the matched value's type is a union, or a tuple with union elements, and doesn't involve a type parameter: with `v: (C ref | U8)`, `v as (T1 box | T2 val)` compiles, because every `C` is a `T1`, so `T1 box` matches every `C ref` value that `T2 val` could match, and a `U8` matches neither. The same applies to unions inside tuple patterns. Code that matches on such a binding later is still checked against every member of the union, so it can't get a capability that the original value didn't allow.
+This also works when the matched value's type is a union, or a tuple with union elements: with `v: (C ref | U8)`, `v as (T1 box | T2 val)` compiles, because every `C` is a `T1`, so `T1 box` matches every `C ref` value that `T2 val` could match, and a `U8` matches neither. The same applies to unions inside tuple patterns, to a member such as `T2 iso` that can only capture a value that nothing else refers to, and to generic code. For example, a method with the type parameter `[T: Any val]` can match a `(C ref | T)` against `(T1 box | T2 val)`, and one with `[T: Foo ref]` can match an `Any val` against `(T | Foo val)`. Code that matches on such a binding later is still checked against every member of the union, so it can't get a capability that the original value didn't allow.
+
+Some valid matches in generic code are still rejected with the same error. One kind is a match on a value that can itself be a `T`, where `T` can be any type, as in `[T]`, `[T: #share]` or `[S, T: S]`. For example, matching a `(C ref | T)` against `(T1 box | T2 val | T)` compiles for `[T: Any val]` and is rejected for `[T]`. A match on a `T` against a pattern with a member such as `T2 iso` can also be rejected. This can happen when the constraint of `T` is a union, as in `[T: (C ref | U8)]` against `(T1 box | T2 iso)`. It can also happen when that member is itself a type parameter, as in `[T: T1 ref, U: C iso]` against `(C box | U)`. A `T` that is only a type argument, as in `(K[T] ref | U8)`, doesn't cause this.
 
 ## Fix compiler crash when a matched class's type argument is a recursive type alias
 

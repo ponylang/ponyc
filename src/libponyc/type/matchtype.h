@@ -180,6 +180,52 @@ matchtype_t is_matchtype_some_value(ast_t* operand, ast_t* pattern,
 matchtype_t is_matchtype_some_value_direct(ast_t* operand, ast_t* pattern,
   match_indet_t* indet, pass_opt_t* opt);
 
+// The result of a check of one member of a union pattern.
+typedef enum
+{
+  MEMBER_PASS,
+  MEMBER_FAIL,
+  MEMBER_INDET // The check stopped before it decided.
+} member_check_t;
+
+/**
+ * Checks `operand` against `member`, a member of a union pattern or a type in
+ * the bound of such a member. `arg` is the argument given to
+ * matchtype_check_members().
+ */
+typedef member_check_t (*member_check_fn)(ast_t* operand, ast_t* member,
+  void* arg, pass_opt_t* opt);
+
+/**
+ * Checks `operand`, which isn't a union or an alias of one, against each member
+ * of the union `pattern` with `check`. A member that doesn't pass doesn't count
+ * if another member covers it. Member A covers member B when A passes,
+ * `operand` matches A, and the compiler can show that A matches every value of
+ * `operand` that B can match. The compiler can't always show that when A is an
+ * intersection or a tuple, or has a type parameter. A type parameter, or a
+ * viewpoint on one, also passes if each type in its bound passes or is covered.
+ * is_matchtype() applies the same rule to a member that denies, except that it
+ * also lets a member cover another when `operand` has a part that can be any
+ * type.
+ *
+ * A tuple is checked as it is. If one with unions in its elements doesn't pass,
+ * the caller can check each combination of the element types by itself (see
+ * expand_type_alternatives()).
+ *
+ * If `failed` isn't NULL and the result is MEMBER_FAIL, sets `failed` to a
+ * member of the pattern that doesn't pass and isn't covered.
+ *
+ * The caller writes out the aliases of unions in the pattern (see
+ * typealias_flatten()), so that their members can cover others and be covered.
+ *
+ * No member covers another when operand is or holds a type parameter that can
+ * be any type, and the bound of a type parameter in the pattern isn't used when
+ * operand is or holds any type parameter. One in the type arguments of a class
+ * or a trait doesn't count.
+ */
+member_check_t matchtype_check_members(ast_t* operand, ast_t* pattern,
+  member_check_fn check, void* arg, ast_t** failed, pass_opt_t* opt);
+
 // What a check that stopped before it decided was for. The advice in its error
 // depends on this.
 typedef enum
