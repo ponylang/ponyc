@@ -1,0 +1,76 @@
+array-infer-from-values-local-interface-type-alias-element: ok
+array-infer-most-specific-from-union-of-array-types: 3
+array-literal-duplicate-type-union-infer: 1
+array-literal-triple-union-infer: 1
+bare-lambda-control-flow-value: 6
+bare-lambda-control-flow-value: 105
+bare-lambda-control-flow-value: 205
+bare-lambda-control-flow-value: 6
+bare-lambda-control-flow-value: 7
+bare-lambda-control-flow-value: 8
+bare-lambda-control-flow-value: 10
+bare-lambda-control-flow-value: 30
+bare-lambda-control-flow-value: 20
+bare-lambda-control-flow-value: 11
+bare-lambda-control-flow-value: 21
+bare-lambda-control-flow-value-generic: 72:20
+bare-lambda-control-flow-value-generic: 1s:100
+bare-lambda-control-flow-value-generic: 42
+bare-lambda-control-flow-value-generic: 0
+capture-viewpoint-through-class-type: object
+capture-viewpoint-through-class-type: lambda
+capture-viewpoint-through-class-type: value capture
+capture-viewpoint-through-class-type: partial application
+capture-viewpoint-through-class-type: method result
+ctor-autorecover: ok
+ctor-autorecover-this: ok
+final-calls-generic-method-with-dead-sending-branch: ok
+infer-widened-typeparam-keeps-capability: 0
+lambda-field-capture-before-consume-this: 6
+lambda-with-return-in-constructor: ok
+string-concat-literal-folding: operators
+string-concat-literal-folding: add(a, 0)
+string-concat-literal-folding: add(b, 0)
+string-concat-literal-folding: explicit call
+string-concat-literal-folding: add(a, 0)
+string-concat-literal-folding: add(b, 0)
+string-concat-literal-folding: named argument
+string-concat-literal-folding: add(a, 42)
+string-concat-literal-folding: add(b, 0)
+string-concat-literal-folding: partial first
+string-concat-literal-folding: add_partial(a)
+string-concat-literal-folding: add(b, 0)
+string-concat-literal-folding: partial second
+string-concat-literal-folding: add(a, 0)
+string-concat-literal-folding: add_partial(b)
+string-concat-literal-folding: error in the first call
+string-concat-literal-folding: add_partial(error)
+string-concat-literal-folding: error
+string-concat-literal-folding: xab
+string-concat-literal-folding: abxcd
+string-concat-literal-folding: x
+string-concat-literal-folding: 4
+string-concat-literal-folding: yab
+string-concat-literal-folding: xab
+tuple-assign-evaluation-order: -- rhs then lhs order --
+tuple-assign-evaluation-order: rhs1
+tuple-assign-evaluation-order: rhs2
+tuple-assign-evaluation-order: rhs3
+tuple-assign-evaluation-order: lhs1
+tuple-assign-evaluation-order: lhs2
+tuple-assign-evaluation-order: lhs3
+tuple-assign-evaluation-order: -- earlier target defines local --
+tuple-assign-evaluation-order: x=10
+tuple-assign-evaluation-order: w=30
+tuple-assign-evaluation-order: -- earlier target consumes and later reassigns --
+tuple-assign-evaluation-order: steal: old
+tuple-assign-evaluation-order: after reassign: new
+tuple-assign-evaluation-order: -- earlier target restores consumed local --
+tuple-assign-evaluation-order: taken: first
+tuple-assign-evaluation-order: peek: restored
+tuple-assign-evaluation-order: after restore: restored
+tuple-assign-evaluation-order: -- earlier target initializes constructor field --
+tuple-assign-evaluation-order: ctor f=10
+array-infer-from-values-interface-type-alias-element: foobarfoobarbaz
+lambda-type-this-viewpoint: 1
+partial-application-constructor-cap: 42

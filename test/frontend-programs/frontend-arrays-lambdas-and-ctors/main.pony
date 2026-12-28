@@ -1,0 +1,23 @@
+actor Main
+  new create(env: Env) =>
+    let collector = _Collector(env, 3)
+    let out: _SyncOut ref = _SyncOut
+    AL01Run(collector)
+    AL02Run(out)
+    AL03Run(out)
+    AL04Run(out)
+    AL05Run(out)
+    AL06Run(env, out)
+    AL07Run(out)
+    AL08Run(out)
+    AL09Run(out)
+    AL10Run(out)
+    AL11Run(out)
+    AL12Run(out)
+    AL13Run(out)
+    AL14Run(collector)
+    AL15Run(out)
+    AL16Run(collector)
+    AL17Run(out)
+    AL18Run(out)
+    collector.sync_done(out.into_val())
