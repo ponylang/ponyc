@@ -374,17 +374,22 @@ static ast_t* view_as(ast_t* arrow, ast_t* type, pass_opt_t* opt)
 }
 
 // The upper bound of the type parameter that `type` is, or that the viewpoint
-// `type` has at its right end, with both values in place of each Bool. NULL if
-// there's no type parameter or it has no bound.
-static ast_t* bound_with_bool_values(ast_t* type, pass_opt_t* opt)
+// `type` has at its right end. NULL if there's no type parameter or it has no
+// bound.
+static ast_t* bound_of_param(ast_t* type, pass_opt_t* opt)
 {
-  while(ast_id(type) == TK_ARROW)
-    type = ast_childidx(type, 1);
+  type = viewpoint_right_end(type);
 
   if(ast_id(type) != TK_TYPEPARAMREF)
     return NULL;
 
-  ast_t* upper = typeparam_upper(type, opt);
+  return typeparam_upper(type, opt);
+}
+
+// bound_of_param, with both values in place of each Bool.
+static ast_t* bound_with_bool_values(ast_t* type, pass_opt_t* opt)
+{
+  ast_t* upper = bound_of_param(type, opt);
 
   if(upper == NULL)
     return NULL;
@@ -428,21 +433,59 @@ static ast_t* narrow_to_alternative(ast_t* type, ast_t* alt, bool keep_type,
   return result;
 }
 
+// The intersection `isect` without each member that another member is a subtype
+// of. In (None val & Any #send), the Any #send allows an iso, but None val
+// already rules it out. Returns the member itself if only one is left.
+static ast_t* without_implied_members(ast_t* isect, pass_opt_t* opt)
+{
+  ast_t* result = ast_from(isect, TK_ISECTTYPE);
+
+  for(ast_t* member = ast_child(isect); member != NULL;
+    member = ast_sibling(member))
+  {
+    bool implied = false;
+
+    for(ast_t* kept = ast_child(result); !implied && (kept != NULL);
+      kept = ast_sibling(kept))
+      implied = is_subtype_constraint(kept, member, NULL, opt);
+
+    for(ast_t* later = ast_sibling(member); !implied && (later != NULL);
+      later = ast_sibling(later))
+      implied = is_subtype_constraint(later, member, NULL, opt);
+
+    if(!implied)
+      ast_append(result, ast_dup(member));
+  }
+
+  if(ast_childcount(result) > 1)
+    return result;
+
+  ast_t* only = ast_dup(ast_child(result));
+  ast_free_unattached(result);
+  return only;
+}
+
+// `alt`, an alternative of the bound of the type parameter that `type` is or
+// has at its right end, seen through the viewpoint of `type`.
+static ast_t* view_bound_member(ast_t* type, ast_t* alt, pass_opt_t* opt)
+{
+  if(ast_id(alt) != TK_ISECTTYPE)
+    return view_as(type, alt, opt);
+
+  ast_t* member = without_implied_members(alt, opt);
+  ast_t* result = (ast_id(member) == TK_ISECTTYPE) ?
+    narrow_to_alternative(type, member, false, opt) :
+    view_as(type, member, opt);
+  ast_free_unattached(member);
+  return result;
+}
+
 static ast_t* single_alternative(ast_t* type)
 {
   ast_t* result = ast_from(type, TK_UNIONTYPE);
   ast_append(result, ast_dup(type));
   return result;
 }
-
-// What expand_type_alternatives does with a type parameter, or with a viewpoint
-// of one.
-typedef enum
-{
-  PARAMS_WHOLE, // Leaves it whole.
-  PARAMS_SPLIT, // Replaces it by the alternatives of its upper bound.
-  PARAMS_NARROW // The same, and each alternative has the type itself in it too.
-} params_t;
 
 static __pony_thread_local size_t combined_count;
 
@@ -451,17 +494,35 @@ size_t match_combined_count(void)
   return combined_count;
 }
 
-// Expand a type by distributing tuples over unions into a union of tuples.
-// Returns a TK_UNIONTYPE containing all expanded alternatives, or NULL if
-// the expansion would exceed max_alternatives.
-//
-// For TK_UNIONTYPE: collects alternatives from all members.
-// For TK_TUPLETYPE: computes the cross-product of each element's alternatives.
-// For TK_ISECTTYPE in the bound of a type parameter: does the same.
-// For TK_TYPEPARAMREF, and TK_ARROW with one at its right end: see params_t.
-// For TK_TYPEALIASREF: unfolds the alias and recurses.
-// For anything else: returns a 1-element union containing a copy of the type.
-static ast_t* expand_type_alternatives(ast_t* type, size_t max_alternatives,
+// What expand_alternatives does with a type parameter, or with a viewpoint of
+// one. One without an upper bound always stays whole.
+typedef enum
+{
+  // Leaves it whole.
+  PARAMS_WHOLE,
+  // Replaces it by the alternatives of its upper bound. For a viewpoint, each
+  // alternative is seen through that viewpoint. A tuple stays whole.
+  // `max_alternatives` limits only the combinations that an intersection gives,
+  // and BOUND_MAX_MEMBERS limits the members of a union.
+  PARAMS_BOUND,
+  // Replaces it as PARAMS_BOUND does, but the two values of Bool are separate
+  // alternatives, and each alternative is an intersection.
+  PARAMS_SPLIT,
+  // The same as PARAMS_SPLIT, and each alternative has the type itself in it
+  // too.
+  PARAMS_NARROW
+} params_t;
+
+// The limit on the combinations that one intersection in a bound gives.
+#define BOUND_MAX_COMBINATIONS 64
+
+// The limit on the members that a bound gives. Bounds that name each other can
+// double the number at each step.
+#define BOUND_MAX_MEMBERS 1024
+
+// expand_type_alternatives, but `params` says what a type parameter gives. An
+// intersection in the bound of a type parameter gives combinations too.
+static ast_t* expand_alternatives(ast_t* type, size_t max_alternatives,
   params_t params, pass_opt_t* opt)
 {
   switch(ast_id(type))
@@ -474,7 +535,7 @@ static ast_t* expand_type_alternatives(ast_t* type, size_t max_alternatives,
         child != NULL;
         child = ast_sibling(child))
       {
-        ast_t* child_alts = expand_type_alternatives(child, max_alternatives,
+        ast_t* child_alts = expand_alternatives(child, max_alternatives,
           params, opt);
 
         if(child_alts == NULL)
@@ -492,7 +553,8 @@ static ast_t* expand_type_alternatives(ast_t* type, size_t max_alternatives,
 
         ast_free_unattached(child_alts);
 
-        if(ast_childcount(result) > max_alternatives)
+        if(ast_childcount(result) >
+          ((params == PARAMS_BOUND) ? BOUND_MAX_MEMBERS : max_alternatives))
         {
           ast_free_unattached(result);
           return NULL;
@@ -506,7 +568,8 @@ static ast_t* expand_type_alternatives(ast_t* type, size_t max_alternatives,
     case TK_TUPLETYPE:
     {
       // Only the bound of a type parameter can have a union in an intersection.
-      if((ast_id(type) == TK_ISECTTYPE) && (params == PARAMS_WHOLE))
+      if(params == ((ast_id(type) == TK_ISECTTYPE) ? PARAMS_WHOLE :
+        PARAMS_BOUND))
         return single_alternative(type);
 
       // Start with a single empty tuple or intersection.
@@ -517,7 +580,7 @@ static ast_t* expand_type_alternatives(ast_t* type, size_t max_alternatives,
         child != NULL;
         child = ast_sibling(child))
       {
-        ast_t* child_alts = expand_type_alternatives(child, max_alternatives,
+        ast_t* child_alts = expand_alternatives(child, max_alternatives,
           params, opt);
 
         if(child_alts == NULL)
@@ -574,13 +637,17 @@ static ast_t* expand_type_alternatives(ast_t* type, size_t max_alternatives,
     case TK_TYPEPARAMREF:
     case TK_ARROW:
     {
-      ast_t* bound = (params != PARAMS_WHOLE) ?
-        bound_with_bool_values(type, opt) : NULL;
+      ast_t* bound = NULL;
+
+      if(params == PARAMS_BOUND)
+        bound = bound_of_param(type, opt);
+      else if(params != PARAMS_WHOLE)
+        bound = bound_with_bool_values(type, opt);
 
       if(bound == NULL)
         return single_alternative(type);
 
-      ast_t* alts = expand_type_alternatives(bound, max_alternatives,
+      ast_t* alts = expand_alternatives(bound, max_alternatives,
         params, opt);
       ast_free_unattached(bound);
 
@@ -590,8 +657,9 @@ static ast_t* expand_type_alternatives(ast_t* type, size_t max_alternatives,
       ast_t* result = ast_from(type, TK_UNIONTYPE);
 
       for(ast_t* alt = ast_child(alts); alt != NULL; alt = ast_sibling(alt))
-        ast_append(result, narrow_to_alternative(type, alt,
-          params == PARAMS_NARROW, opt));
+        ast_append(result, (params == PARAMS_BOUND) ?
+          view_bound_member(type, alt, opt) :
+          narrow_to_alternative(type, alt, params == PARAMS_NARROW, opt));
 
       ast_free_unattached(alts);
       return result;
@@ -604,7 +672,7 @@ static ast_t* expand_type_alternatives(ast_t* type, size_t max_alternatives,
       if(unfolded == NULL)
         return single_alternative(type);
 
-      ast_t* result = expand_type_alternatives(unfolded, max_alternatives,
+      ast_t* result = expand_alternatives(unfolded, max_alternatives,
         params, opt);
       ast_free_unattached(unfolded);
       return result;
@@ -613,6 +681,29 @@ static ast_t* expand_type_alternatives(ast_t* type, size_t max_alternatives,
     default:
       return single_alternative(type);
   }
+}
+
+ast_t* expand_type_alternatives(ast_t* type, size_t max_alternatives,
+  pass_opt_t* opt)
+{
+  return expand_alternatives(type, max_alternatives, PARAMS_WHOLE, opt);
+}
+
+bool split_type_members(ast_t* type, ast_t** members, pass_opt_t* opt)
+{
+  *members = NULL;
+  ast_t* alts = expand_alternatives(type, BOUND_MAX_COMBINATIONS,
+    PARAMS_BOUND, opt);
+
+  if(alts == NULL)
+    return false;
+
+  if(ast_childcount(alts) > 1)
+    *members = alts;
+  else
+    ast_free_unattached(alts);
+
+  return true;
 }
 
 static bool cases_cover(ast_t* type, ast_t* cases_type, pass_opt_t* opt);
@@ -657,7 +748,7 @@ static bool cases_cover_bound(ast_t* type, ast_t* bound, ast_t* cases_type,
     default: {}
   }
 
-  ast_t* alts = expand_type_alternatives(bound, 256,
+  ast_t* alts = expand_alternatives(bound, 256,
     params_for_cases(cases_type), opt);
 
   if(alts == NULL)
@@ -681,7 +772,7 @@ static bool cases_cover_bound(ast_t* type, ast_t* bound, ast_t* cases_type,
 static bool cases_cover_alternatives(ast_t* type, ast_t* cases_type,
   params_t params, pass_opt_t* opt)
 {
-  ast_t* alternatives = expand_type_alternatives(type, 256, params, opt);
+  ast_t* alternatives = expand_alternatives(type, 256, params, opt);
 
   if(alternatives == NULL)
     return false;
@@ -2972,6 +3063,56 @@ static capcheck_t operand_ephemeral_cap_overlapping(pass_opt_t* opt,
   return CAPCHECK_FAIL;
 }
 
+// Checks an operand against each member of the bound of a type parameter that
+// is captured. `whole` is the result for the whole types, which didn't pass. A
+// value captured as a type parameter is a value of at least one member of its
+// bound, so the pair passes if the operand passes with each member. The whole
+// types can fail when no member does: one member can share a value with the
+// operand while only another one needs an ephemeral operand.
+//
+// This doesn't compare the capabilities of a member that needs no ephemeral
+// operand. The check before this one compares them, except in two cases, which
+// keep `whole`:
+// - It compares an operand that is a type parameter as a whole. With
+//   [A: (Y val | Y ref), B: (A | X iso)] and an A captured as B, it doesn't see
+//   that a Y val could be captured as a Y ref.
+// - It leaves a bound that allows any type to the type arguments. With
+//   [B: (#read | X iso)] and a Y val captured as B, B can be Y ref.
+static capcheck_t split_ephemeral_cap(pass_opt_t* opt, ast_t* match_type,
+  ast_t* capture_type, capcheck_t whole, bool is_as)
+{
+  ast_t* param = viewpoint_right_end(capture_type);
+
+  // The members of a type parameter can't be split again, so this ends.
+  if((ast_id(match_type) != TK_NOMINAL) ||
+    (ast_id(param) != TK_TYPEPARAMREF) ||
+    typeparam_bound_allows_any_type(param))
+    return whole;
+
+  ast_t* captures;
+
+  if(!split_type_members(capture_type, &captures, opt))
+    return CAPCHECK_INDET;
+
+  if(captures == NULL)
+    return whole;
+
+  capcheck_t acc = CAPCHECK_PASS;
+
+  for(ast_t* capture = ast_child(captures);
+    (capture != NULL) && (acc != CAPCHECK_FAIL);
+    capture = ast_sibling(capture))
+  {
+    acc = capcheck_all(acc, capture_ephemeral_cap(opt, match_type, capture,
+      is_as));
+  }
+
+  ast_free_unattached(captures);
+  return acc;
+}
+
+// `root_match_type` is the type that capture_ephemeral_cap got. `match_type` is
+// that type, or a union member of it after unfolding aliases.
 static capcheck_t operand_ephemeral_cap(pass_opt_t* opt, ast_t* match_type,
   ast_t* capture_type, ast_t* root_match_type, bool is_as)
 {
@@ -3010,9 +3151,14 @@ static capcheck_t operand_ephemeral_cap(pass_opt_t* opt, ast_t* match_type,
   if(overlap == OVERLAP_NO)
     return CAPCHECK_PASS;
 
-  return capcheck_under(operand_ephemeral_cap_overlapping(opt, match_type,
-    capture_type, root_match_type, is_as),
+  capcheck_t result = capcheck_under(operand_ephemeral_cap_overlapping(opt,
+    match_type, capture_type, root_match_type, is_as),
     overlap == OVERLAP_INDETERMINATE);
+
+  if(result == CAPCHECK_PASS)
+    return result;
+
+  return split_ephemeral_cap(opt, match_type, capture_type, result, is_as);
 }
 
 static capcheck_t capture_ephemeral_cap(pass_opt_t* opt,

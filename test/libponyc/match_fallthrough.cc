@@ -2603,3 +2603,528 @@ TEST_F(MatchFallthroughTest, EphemeralTypeArgInDefinition)
     DO(check_error_info(i, err_line, 7, guard_note, err_line - 1, 7));
   }
 }
+
+// X is only a T, Y is only an S, and Z is both. A value of a type parameter is
+// a value of at least one member of its constraint. See ponylang/ponyc#9030.
+static const char* const members_prelude =
+  "trait T\n"
+  "trait S\n"
+  "class X is T\n"
+  "  new iso create() => None\n"
+  "class Y is S\n"
+  "  new iso create() => None\n"
+  "class Z is (T & S)\n"
+  "  new iso create() => None\n"
+  "class V\n"
+  "  fun eq(that: T box): Bool => false\n"
+  "type XY is (X iso | Y iso)\n"
+  "type XYVal is (X val | Y val)\n"
+  "type Same[A: XYVal] is A\n"
+  "type TA is (T val, Any val)\n"
+  "type TR is (T val, Any ref)\n"
+  "type TV is (T val, T val)\n"
+  "type TS is (T val, S ref)\n"
+  "type Numbers is ((Number, Number) | None)\n";
+
+static std::string members_src(const std::string& method)
+{
+  return with_prelude(
+    (members_prelude + ("primitive P\n" + method)).c_str());
+}
+
+static std::string members_match(const std::string& signature,
+  const std::string& first, const std::string& second)
+{
+  return members_src("  fun g" + signature + " =>\n"
+    "    match consume x\n"
+    "    | " + first + " if Steal(a) => None\n"
+    "    | " + second + " => None\n"
+    "    end");
+}
+
+// Returns a union of 70 classes, and adds the classes to `src`.
+static std::string many_classes(std::string& src, const std::string& cap)
+{
+  std::string members;
+
+  for(int i = 0; i < 70; i++)
+  {
+    std::string name = "K" + std::to_string(i);
+    src += "class " + name + "\n";
+    members += (i > 0 ? " | " : "") + name + " " + cap;
+  }
+
+  return members;
+}
+
+// Returns a constraint that combines nine classes with nine traits, and adds
+// them to `src`. That's more combinations than the check compares. K8 is an S,
+// and the other classes are a T. `extra` is in both unions of the constraint.
+static std::string too_many_combinations(std::string& src,
+  const std::string& cap, const std::string& extra = "")
+{
+  std::string classes;
+  std::string traits;
+
+  for(int i = 0; i < 9; i++)
+  {
+    std::string n = std::to_string(i);
+    std::string sep = (i > 0) ? " | " : "";
+    src += "trait R" + n + "\nclass K" + n + " is (" + ((i < 8) ? "T" : "S") +
+      " & R" + n + ")\n";
+    classes += sep + "K" + n + " " + cap;
+    traits += sep + "R" + n + " " + cap;
+  }
+
+  return "((" + classes + extra + ") & (" + traits + extra + "))";
+}
+
+TEST_F(MatchFallthroughTest, TypeParamConstraintMembersAreCheckedSeparately)
+{
+  const char* const t = "let a: T val";
+  const char* const s = "let b: S ref";
+
+  const char* const srcs[][3] =
+  {
+    {"[A: (X iso | Y iso)](x: A)", t, s},
+    {"[A: XY](x: A)", t, s},
+    {"[A: (X iso | Y iso), B: A](x: B)", t, s},
+    {"[A: (X iso | Y iso)](x: iso->A)", t, s},
+    {"[A: (X iso | Y iso)](x: (A | None))", t, s},
+    {"[A: (X iso | Y iso)](x: (A, U8))", "(let a: T val, let n: U8)",
+      "(let b: S ref, let n: U8)"},
+    {"[A: ((X iso | Y iso) & Any iso)](x: A)", t, s},
+    // The capability of a member rules out others that the Any allows.
+    {"[A: ((X val | Y ref) & Any #any)](x: (X iso | Y iso))", "let a: A",
+      "let b: (X val | Y ref)"},
+    {"[A: (Any #read & (X val | Y ref))](x: (X iso | Y iso))", "let a: A",
+      "let b: (X val | Y ref)"},
+    {"[A: (X val | Y ref)](x: (X iso | Y iso))", "let a: A",
+      "let b: (X val | Y ref)"},
+    {"[A: (X val | Y ref)](x: (X iso | Y iso))", "let a: (X val | Y ref)",
+      "let b: A"},
+    {"[A: (X val | Y ref)](x: Any iso)", "(let a: A, _)",
+      "(let b: (X val | Y ref), _)"},
+    // No member of Q is both a T and an S.
+    {"[Q: (X val | Y val)](x: (Q, C iso))", "(let m: T val, let a: C ref)",
+      "(let n: S val, let b: C val)"},
+    {"[Q: (X val | Y val)](x: (C iso, Q))", "(let a: C ref, let m: T val)",
+      "(let b: C val, let n: S val)"},
+    // The same for a Q behind an alias or in a union, and for a union that has
+    // no type parameter.
+    {"[Q: XYVal](x: (T val, C iso))", "(let m: Same[Q], let a: C ref)",
+      "(let n: S val, let b: C val)"},
+    {"[Q: XYVal](x: (T val, C iso))", "(let m: (Q | None), let a: C ref)",
+      "(let n: S val, let b: C val)"},
+    {"(x: (T val, C iso))", "(let m: (X val | Y val), let a: C ref)",
+      "(let n: S val, let b: C val)"},
+    {"(x: (T val, C iso))", "(let m: XYVal, let a: C ref)",
+      "(let n: S val, let b: C val)"},
+    {"(x: (T val, C iso))", "(let n: S val, let a: C ref)",
+      "(let m: XYVal, let b: C val)"},
+    {"[A: (X iso | Y iso)](x: ((A, U8), U8))", "((let a: T val, _), _)",
+      "((let b: S ref, _), _)"},
+    {"[A: (X iso | Y iso), B: (X val | D ref)](x: (A, U8))", "let a: Any val",
+      "(let b: B, _)"},
+    // Only the Any tag member can hold a tuple.
+    {"[A: (Any tag | X iso)](x: (X iso, X iso))", "let a: A",
+      "(let b: X iso, _)"},
+    // An Any iso can be a tuple with one object in both elements. The member of
+    // A that conflicts shares no value with element 0 of the other case.
+    {"[A: (Z ref | T val)](x: Any iso)", "(let n: X val, let a: X val)",
+      "(let c: A, _)"},
+    {"[A: (X ref | Y tag)](x: Any iso)", "(let a: A, _)",
+      "(let k: Y tag, let b: X iso)"},
+    {"[A: (X ref | Y tag)](x: (Any iso, U8))", "((let a: A, _), _)",
+      "((let k: Y tag, let b: X iso), _)"},
+    // The X iso and the Any iso are separate elements of the operand, so they
+    // can't be one object.
+    {"[B: (X val | Y ref)](x: (X iso, Any iso))", "let a: TA",
+      "(let b: B, (_, _))"},
+    {"[B: (X val | Y ref)](x: (X iso, Any iso))", "let a: TR",
+      "(let b: B, (_, _))"},
+    // M, K, L and N have too many combinations of members to check each one.
+    {"[M: Number, K: Number, L: Number, N: Number, A: (X iso | Y iso)]"
+      "(x: (M, K, L, N, A))",
+      "(let m: Any val, let k: Any val, let l: Any val, let n: Any val, "
+      "let a: T val)",
+      "(let m: Any val, let k: Any val, let l: Any val, let n: Any val, "
+      "let b: S ref)"}
+  };
+
+  for(auto& src : srcs)
+  {
+    SCOPED_TRACE(src[0]);
+    std::vector<std::string> errors;
+    EXPECT_TRUE(compiles(members_match(src[0], src[1], src[2]), &errors))
+      << (errors.empty() ? "" : errors[0]);
+  }
+}
+
+TEST_F(MatchFallthroughTest, TypeParamConstraintMemberThatReachesBothCases)
+{
+  const char* const t = "let a: T val";
+  const char* const s = "let b: S ref";
+
+  const char* const srcs[][3] =
+  {
+    {"[A: (Z iso | Y iso)](x: A)", t, s},
+    {"[A: (X iso | Z iso)](x: (A | None))", t, s},
+    {"[A: (X iso | Z iso)](x: iso->A)", t, s},
+    {"[A: (X iso | Z iso)](x: (A, U8))", "(let a: T val, let n: U8)",
+      "(let b: S ref, let n: U8)"},
+    {"[A: (X val | Y ref)](x: (X iso | Y iso))", "let a: A",
+      "let b: (X ref | Y ref)"},
+    {"[A: (X val | Y ref)](x: (X iso | Y iso))", "let a: (X ref | Y ref)",
+      "let b: A"},
+    {"[A: ((X iso | Z iso) & Any iso)](x: A)", t, s},
+    {"[Q: (X val | Z val)](x: (Q, C iso))", "(let m: T val, let a: C ref)",
+      "(let n: S val, let b: C val)"},
+    {"[Q: (X val | Z val)](x: (T val, C iso))",
+      "(let m: (Q | None), let a: C ref)", "(let n: S val, let b: C val)"},
+    {"(x: (T val, C iso))", "(let m: (X val | Z val), let a: C ref)",
+      "(let n: S val, let b: C val)"},
+    // The combinations in the tuple don't count toward a limit.
+    {"(x: (Any val, C iso))", "(let m: Numbers, let a: C ref)",
+      "(let n: Any val, let b: C val)"},
+    // An Any iso can be a tuple with one object in both elements.
+    {"[A: (X ref | Y ref)](x: Any iso)", "(let a: A, _)", "(_, let b: X iso)"},
+    {"[A: (X ref | Y tag)](x: Any iso)", "(let a: A, _)",
+      "(let k: X tag, let b: X iso)"},
+    {"[A: (Y tag | X ref)](x: Any iso)", "(let a: A, _)",
+      "(let k: X tag, let b: X iso)"},
+    {"[B: (X iso | Y tag)](x: Any iso)", "(_, let a: X ref)",
+      "(let b: B, _)"},
+    {"[B: (Y tag | X iso)](x: Any iso)", "(_, let a: X ref)",
+      "(let b: B, _)"},
+    {"[A: (X iso | Z iso)](x: ((A, U8), U8))", "((let a: T val, _), _)",
+      "((let b: S ref, _), _)"},
+    {"[A: (X iso | D iso), B: (X val | D ref)](x: (A, U8))", "let a: Any val",
+      "(let b: B, _)"},
+    {"[A: (Any val | X iso)](x: (X iso, X iso))", "let a: A",
+      "(let b: X iso, _)"},
+    {"[B: (X val | T ref)](x: (X iso, Any iso))", "let a: TA",
+      "(let b: B, (_, _))"}
+  };
+
+  for(auto& src : srcs)
+  {
+    SCOPED_TRACE(src[0]);
+    std::vector<std::string> errors;
+    EXPECT_FALSE(compiles(members_match(src[0], src[1], src[2]), &errors));
+    ASSERT_FALSE(errors.empty());
+    EXPECT_NE(std::string::npos, errors[0].find("this case can ")) << errors[0];
+    EXPECT_NE(std::string::npos, errors[0].find(conflict)) << errors[0];
+  }
+}
+
+// Both captures are whole tuples, and only their second elements conflict.
+TEST_F(MatchFallthroughTest, OnlyLaterElementOfWholeTuplesConflicts)
+{
+  TEST_ERRORS_1(members_match("(x: (Z iso, Z iso))", "let a: TV",
+    "let b: TS").c_str(), conflict);
+}
+
+// Both uses of A have the same type argument. The comparison of the whole types
+// finds no conflict, and that must decide it: the Z val member conflicts with
+// the T ref member.
+TEST_F(MatchFallthroughTest, TypeParamInBothCasesIsComparedWhole)
+{
+  TEST_COMPILE(members_match("[A: (Z val | T ref)](x: Z iso)", "let a: A",
+    "let b: A").c_str());
+}
+
+// The members of A's constraint don't count toward the limit on the members of
+// the operand's own union.
+TEST_F(MatchFallthroughTest, LargeConstraintDoesntStopSplittingTheOperand)
+{
+  std::string src;
+  std::string constraint = many_classes(src, "val");
+  src += members_match("[A: (" + constraint + ")](x: (X iso | Y iso | A))",
+    "let a: T val", "let b: S ref");
+  TEST_COMPILE(src.c_str());
+}
+
+// The members of a union don't count toward the limit on combinations, also
+// when it's the constraint of a type parameter in another constraint.
+TEST_F(MatchFallthroughTest, LargeConstraintInsideConstraintIsSplit)
+{
+  std::string src;
+  std::string constraint = many_classes(src, "iso");
+  src += members_match("[A: (X iso | Y iso | " + constraint +
+    "), B: (A | None)](x: B)", "let a: T val", "let b: S ref");
+  TEST_COMPILE(src.c_str());
+}
+
+TEST_F(MatchFallthroughTest, TooManyCombinationsInConstraintMayConflict)
+{
+  struct Case
+  {
+    const char* cap;
+    const char* extra;
+    const char* operand;
+    const char* first;
+    const char* second;
+    const char* err;
+  } const cases[] =
+  {
+    // Valid: no class is both a T and an S.
+    {"iso", "", "A", "let a: T val", "let b: S ref",
+      "this case may bind the match operand as S ref while an earlier case "
+      "exposes it as T val and falls through"},
+    {"val", "", "(K0 iso | K1 iso)", "let a: A", "let b: K0 ref",
+      "this case may bind the match operand as K0 ref while an earlier case "
+      "exposes it as A val and falls through"},
+    {"val", "", "(K0 iso | K1 iso)", "let a: K0 ref", "let b: A",
+      "this case may bind the match operand as A val while an earlier case "
+      "exposes it as K0 ref and falls through"},
+    // The conflict is between two elements that can hold one object.
+    {"val", "", "Any iso", "(let a: A, _)", "(_, let b: X iso)",
+      "this case may bind an element of the match operand as X iso while an "
+      "earlier case exposes it as A val and falls through"},
+    {"val", "", "Any iso", "(_, let a: X iso)", "(let b: A, _)",
+      "this case may bind an element of the match operand as A val while an "
+      "earlier case exposes it as X iso and falls through"},
+    // The tuple patterns capture elements of an operand that isn't a tuple.
+    {"val", " | Any iso", "A", "(let a: C ref, _)", "(let b: C val, _)",
+      "this case may bind an element of the match operand as C val while an "
+      "earlier case exposes it as C ref and falls through"}
+  };
+
+  for(auto& c : cases)
+  {
+    SCOPED_TRACE(c.err);
+    TearDown();
+    SetUp();
+    std::string src;
+    std::string constraint = too_many_combinations(src, c.cap, c.extra);
+    src += members_match("[A: " + constraint + "](x: " + c.operand + ")",
+      c.first, c.second);
+    DO(test_expected_error_with_frame(src.c_str(), "expr", c.err,
+      reach_stopped));
+  }
+}
+
+// Each constraint in the chain has all the members of the two before it. The
+// program is valid: no class is both a T and an S.
+TEST_F(MatchFallthroughTest, TooManyMembersInConstraintChainMayConflict)
+{
+  std::string params = "A0: X iso, A1: Y iso";
+
+  for(size_t i = 2; i <= 20; i++)
+    params += ", A" + std::to_string(i) + ": (A" + std::to_string(i - 1) +
+      " | A" + std::to_string(i - 2) + ")";
+
+  std::string src = members_match("[" + params + "](x: A20)", "let a: T val",
+    "let b: S ref");
+
+  DO(test_expected_error_with_frame(src.c_str(), "expr",
+    "this case may bind the match operand as S ref while an earlier case "
+    "exposes it as T val and falls through", reach_stopped));
+}
+
+// A value pattern exposes the operand to its eq(), here as a T box.
+TEST_F(MatchFallthroughTest, TypeParamOperandExposedByValuePattern)
+{
+  const std::string body = " iso | Y iso)](x: A, v: V) =>\n"
+    "    match consume x\n"
+    "    | v => None\n"
+    "    | let b: S iso => None\n"
+    "    end";
+
+  TEST_COMPILE(members_src("  fun g[A: (X" + body).c_str());
+
+  TearDown();
+  SetUp();
+  TEST_ERRORS_1(members_src("  fun g[A: (Z" + body).c_str(), conflict);
+}
+
+// For the whole types, a value can reach both cases. For the GrowBare member,
+// the check stops before it decides, and no other member conflicts.
+TEST_F(MatchFallthroughTest, StoppedReachabilityOfConstraintMemberMayConflict)
+{
+  std::string src = std::string(stop_prelude) +
+    "trait T\n"
+    "trait S\n"
+    "class OnlyT is T\n"
+    "class OnlyS is S\n"
+    "primitive P\n"
+    "  fun f[A: (OnlyT iso | OnlyS iso | GrowBare[P1] iso),\n"
+    "    B: (T val | LoopI val), C: (S ref | GrowBare[P1] ref)](x: A)\n"
+    "  =>\n"
+    "    match consume x\n"
+    "    | let a: B if Steal(a) => None\n"
+    "    | let b: C => None\n"
+    "    end";
+
+  DO(test_expected_error_with_frame(src.c_str(), "expr",
+    "this case may bind the match operand as C ref while an earlier case "
+    "exposes it as B val and falls through", reach_stopped));
+}
+
+// As above, but the conflict is in the element after the one that decides
+// whether a value reaches both cases.
+TEST_F(MatchFallthroughTest, StoppedReachabilityOfOtherElementMayConflict)
+{
+  std::string src = std::string(stop_prelude) +
+    "trait T\n"
+    "trait S\n"
+    "class OnlyT is T\n"
+    "class OnlyS is S\n"
+    "class D\n"
+    "primitive P\n"
+    "  fun f[A: (OnlyT val | OnlyS val | GrowBare[P1] val),\n"
+    "    B: (T val | LoopI val), C: (S val | GrowBare[P1] val)]\n"
+    "    (x: (A, D iso))\n"
+    "  =>\n"
+    "    match consume x\n"
+    "    | (let a: B, let d: D ref) if Steal(d) => None\n"
+    "    | (let b: C, let d: D val) => None\n"
+    "    end";
+
+  DO(test_expected_error_with_frame(src.c_str(), "expr",
+    "this case may bind an element of the match operand as D val while an "
+    "earlier case exposes it as D ref and falls through", reach_stopped));
+}
+
+// For the whole types, the check stops before it decides. For each member of A
+// it either decides that no value reaches both cases or finds no conflict.
+TEST_F(MatchFallthroughTest, StoppedReachabilityIsDecidedByConstraintMembers)
+{
+  std::string src = std::string(stop_prelude) +
+    "class D\n"
+    "primitive P\n"
+    "  fun f[A: (D iso | LoopI val)](x: (D iso | GrowBare[P1] iso)) =>\n"
+    "    match consume x\n"
+    "    | let a: A if Steal(a) => None\n"
+    "    | let b: GrowBare[P1] val => None\n"
+    "    end";
+
+  TEST_COMPILE(src.c_str());
+}
+
+// An Any iso can be a tuple with one object in both elements. The check of the
+// element with the exposure, or of the one with the use, stops before it
+// decides.
+TEST_F(MatchFallthroughTest, StoppedReachabilityAcrossElementsMayConflict)
+{
+  const char* const cases[][3] =
+  {
+    {"(let a: LoopI ref, _)", "(let c: GrowBare[P1] tag, let b: E iso)",
+      "this case may bind an element of the match operand as E iso while an "
+      "earlier case exposes it as LoopI ref and falls through"},
+    {"(let a: E ref, let c: LoopI tag)", "(_, let b: GrowBare[P1] iso)",
+      "this case may bind an element of the match operand as GrowBare[P1 val] "
+      "iso while an earlier case exposes it as E ref and falls through"}
+  };
+
+  for(auto& c : cases)
+  {
+    SCOPED_TRACE(c[0]);
+    TearDown();
+    SetUp();
+    std::string src = std::string(stop_prelude) +
+      "primitive P\n"
+      "  fun f(x: Any iso) =>\n"
+      "    match consume x\n"
+      "    | " + c[0] + " if Steal(a) => None\n"
+      "    | " + c[1] + " => None\n"
+      "    end";
+    DO(test_expected_error_with_frame(src.c_str(), "expr", c[2],
+      reach_stopped));
+  }
+}
+
+// With 16 links, the comparison of the Any iso with the first tuple pattern
+// stops at the depth limit before it decides.
+TEST_F(MatchFallthroughTest, StoppedReachabilityOfAnyWithTupleMayConflict)
+{
+  for(const char* operand : {"Any iso", "A"})
+  {
+    for(size_t links = 15; links <= 16; links++)
+    {
+      SCOPED_TRACE(operand + std::to_string(links));
+      TearDown();
+      SetUp();
+      std::string params;
+
+      for(size_t i = 1; i <= links; i++)
+        params += "A" + std::to_string(i) + ": (A" + std::to_string(i + 1) +
+          " & Any #send), ";
+
+      std::string src = members_match("[" + params + "A" +
+        std::to_string(links + 1) + ": D val, A: (Any iso | X val)](x: " +
+        operand + ")", "(let a: C val, let k: A1)", "(let b: C ref, _)");
+
+      if(links == 15)
+      {
+        TEST_ERRORS_1(src.c_str(), conflict);
+      } else {
+        DO(test_expected_error_with_frame(src.c_str(), "expr",
+          "this case may bind an element of the match operand as C ref while "
+          "an earlier case exposes it as C val and falls through",
+          reach_stopped));
+      }
+    }
+  }
+}
+
+// Neither case tests element 0, so its type doesn't make the conflict
+// undecided, even though its constraint has too many combinations to split.
+TEST_F(MatchFallthroughTest, ConstraintOfIgnoredElementDoesntMatter)
+{
+  std::string src;
+  std::string constraint = too_many_combinations(src, "val");
+  src += members_match("[B: " + constraint + "](x: (B, C iso))",
+    "(_, let a: C ref)", "(_, let b: C val)");
+
+  DO(test_expected_error_with_frame(src.c_str(), "expr",
+    "this case can bind an element of the match operand as C val, but an "
+    "earlier case can expose it as C ref and fall through",
+    "the earlier case binds it here"));
+}
+
+// The captures are tuples that go on below the longest path that the check
+// follows.
+TEST_F(MatchFallthroughTest, ConflictBelowTheLongestPathInWholeTuples)
+{
+  std::string operand = "C iso";
+  std::string a = "C val";
+  std::string b = "C ref";
+
+  for(int i = 0; i < 17; i++)
+  {
+    operand = "(" + operand + ", U8)";
+    a = "(" + a + ", U8)";
+    b = "(" + b + ", U8)";
+  }
+
+  std::string src = with_prelude(("type DA is " + a + "\ntype DB is " + b +
+    "\nprimitive P\n"
+    "  fun f(x: " + operand + ") =>\n"
+    "    match consume x\n"
+    "    | let a: DA if Steal(a) => None\n"
+    "    | let b: DB => None\n"
+    "    end").c_str());
+
+  TEST_ERRORS_1(src.c_str(), conflict);
+}
+
+// The operand has too many alternatives to compare one at a time, so its whole
+// type is compared with each tuple pattern. That check stops before it decides.
+TEST_F(MatchFallthroughTest, StoppedReachabilityOfWholeOperandMayConflict)
+{
+  std::string src = stop_prelude;
+  std::string classes = many_classes(src, "iso");
+  src +=
+    "primitive P\n"
+    "  fun f(x: ((GrowBare[P1] iso, E iso) | " + classes + ")) =>\n"
+    "    match consume x\n"
+    "    | (let l: LoopI ref, let a: E val) if Steal(a) => None\n"
+    "    | (_, let b: E ref) => None\n"
+    "    end";
+
+  DO(test_expected_error_with_frame(src.c_str(), "expr",
+    "this case may bind an element of the match operand as E ref while an "
+    "earlier case exposes it as E val and falls through", reach_stopped));
+}

@@ -20,6 +20,35 @@ bool expr_match_capture(pass_opt_t* opt, ast_t* ast);
 size_t match_combined_count(void);
 
 /**
+ * Splits `type` into alternatives. Each value of `type` is a value of at least
+ * one of them. Returns a new TK_UNIONTYPE that contains them, or NULL if there
+ * are more than `max_alternatives`.
+ *
+ * A union gives the alternatives of its members, and a tuple gives each
+ * combination of those of its elements. A type alias gives those of its type.
+ * Any other type, such as a type parameter, is its own only alternative.
+ */
+ast_t* expand_type_alternatives(ast_t* type, size_t max_alternatives,
+  pass_opt_t* opt);
+
+/**
+ * Splits `type` into members. Each value of `type` is a value of at least one
+ * of them. A union gives those of each of its members, and a type alias gives
+ * those of its type. A type parameter, or a viewpoint of one, gives those of
+ * its upper bound, each seen through the viewpoint. No other type is split,
+ * and neither is a type parameter without an upper bound.
+ *
+ * Sets `*members` to a new TK_UNIONTYPE that contains them, or to NULL if
+ * there's only one. Returns false, and sets NULL, if a bound is too large to
+ * split.
+ *
+ * Two uses of one type parameter have the same type argument, but the members
+ * don't show that. A check that compares two types must compare them whole
+ * first, or it rejects valid programs.
+ */
+bool split_type_members(ast_t* type, ast_t** members, pass_opt_t* opt);
+
+/**
  * Returns the pattern that a pattern node stands for. A sequence with one
  * element stands for that element. A sequence with more than one element is a
  * value expression and stands for itself.
