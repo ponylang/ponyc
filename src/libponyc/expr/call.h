@@ -56,6 +56,11 @@ ast_t* method_ref_unqualified(ast_t* ref);
 // none.
 ast_t* method_ref_typeargs(ast_t* ref);
 
+// The number of arguments that C passes to the method of `address`, an
+// addressof on a method, without the receiver. The method that runs can have
+// more parameters, and then the call runs the default arguments of the others.
+size_t addressof_param_count(ast_t* address);
+
 // Remove the default arguments from the type of `method_ref`, a reference to a
 // method. Don't use this for a call that doesn't have all its arguments yet: it
 // gets the missing ones from there. A default argument can use a method with

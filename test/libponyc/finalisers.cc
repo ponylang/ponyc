@@ -1927,6 +1927,68 @@ TEST_F(FinalisersTest, AddressOfMethodThatCantSendInFinal)
   }
 }
 
+TEST_F(FinalisersTest, AddressOfMethodWithExtraDefaultArgumentInFinal)
+{
+  // C passes one argument to `f`. The function that C gets runs the default
+  // argument of any other parameter.
+  std::string src =
+    "use @cb[None](...)\n"
+    "actor A\n"
+    "interface I\n"
+    "  fun f(a: U8)\n"
+    "trait T\n"
+    "  fun f(a: U8)\n"
+    "  fun inherited() => @cb(addressof this.f, this)\n"
+    "class Sends is T\n"
+    "  fun f(a: U8, b: (A | None) = A) => None\n"
+    "class SendsInThird is T\n"
+    "  fun f(a: U8, b: U8 = 1, c: (A | None) = A) => None\n"
+    "class SendsInFirst is T\n"
+    "  fun f(a: (U8 | A) = A, b: U8 = 1) => None\n"
+    "class Fine is T\n"
+    "  fun f(a: U8, b: (A | None) = None) => None\n"
+    "interface WithTypeParam\n"
+    "  fun g[Y](a: U8)\n"
+    "class SendsForU8\n"
+    "  fun g[Y](a: U8, b: U8 = iftype Y <: U8 then A; 1 else 1 end) => None\n"
+    "primitive P\n"
+    "  fun generic[X: I #read](x: X) => @cb(addressof x.f, x)\n"
+    "  fun with_typearg[X: WithTypeParam #read, Y](x: X) =>\n"
+    "    @cb(addressof x.g[Y], x)\n"
+    "class C\n"
+    "  fun _final() => ";
+
+  for(const char* use : {
+    "Sends.inherited()",
+    "SendsInThird.inherited()",
+    "P.generic[Sends](Sends)",
+    "P.generic[SendsInThird](SendsInThird)",
+    "P.with_typearg[SendsForU8, U8](SendsForU8)"})
+  {
+    SCOPED_TRACE(use);
+    DO(test_expected_error_with_frame((src + use).c_str(), "final",
+      "_final cannot create actors or send messages",
+      "a message can be sent here"));
+    TearDown();
+    SetUp();
+  }
+
+  for(const char* use : {
+    "Fine.inherited()",
+    "P.generic[Fine](Fine)",
+    "P.with_typearg[SendsForU8, U16](SendsForU8)",
+    // C passes this argument.
+    "SendsInFirst.inherited()",
+    // The type of the pointer has both parameters.
+    "let s = Sends; @cb(addressof s.f, s)"})
+  {
+    SCOPED_TRACE(use);
+    DO(test_compile((src + use).c_str(), "final"));
+    TearDown();
+    SetUp();
+  }
+}
+
 TEST_F(FinalisersTest, ReceiverOfAddressOfMethodThatDoesntSendCreatesActor)
 {
   // The first check finds out that quiet doesn't send. The second one still has

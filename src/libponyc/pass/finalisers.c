@@ -494,7 +494,8 @@ static ast_t* omitting_body(ast_t* fun, size_t index, final_check_t* check)
 // needs. `args` is the arguments of the call, a TK_NONE if it has none. A call
 // can have fewer arguments than `fun` has parameters. For a match that calls
 // eq, `args` is the pattern, and the only argument is the value that's matched.
-// `args` is NULL if there is no call. The rest is as for check_code_send.
+// For the address of a method, `args` is the TK_ADDRESS. `args` is NULL if
+// nothing is omitted. The rest is as for check_code_send.
 static int check_omitted_send(pass_opt_t* opt, ast_t* fun, ast_t* args,
   ast_t* type, ast_t* typeargs, final_check_t* check)
 {
@@ -507,8 +508,14 @@ static int check_omitted_send(pass_opt_t* opt, ast_t* fun, ast_t* args,
   ast_t* arg = of_call ? ast_child(args) : NULL;
   ast_t* param = ast_child(ast_childidx(fun, 3));
 
-  if(!of_call && (param != NULL))
-    param = ast_sibling(param);
+  if(!of_call)
+  {
+    size_t given = (ast_id(args) == TK_ADDRESS) ?
+      addressof_param_count(args) : 1;
+
+    for(; (given > 0) && (param != NULL); given--)
+      param = ast_sibling(param);
+  }
 
   for(; param != NULL; param = ast_sibling(param))
   {
@@ -1092,9 +1099,9 @@ static int check_call_send(pass_opt_t* opt, ast_t* ast, final_check_t* check)
 
   ast_t* type = ast_type(receiver);
   ast_t* effective_type = method_ref_effective_receiver_type(lhs, type, opt);
-  ast_t* positional = (ast_id(ast) == TK_CALL) ? ast_childidx(ast, 1) : NULL;
+  ast_t* args = (ast_id(ast) == TK_CALL) ? ast_childidx(ast, 1) : ast;
   int r = check_receiver_send(opt, effective_type, ast_name(method), typeargs,
-    positional, check);
+    args, check);
 
   if(effective_type != type)
     ast_free_unattached(effective_type);

@@ -2316,6 +2316,13 @@ ast_t* method_ref_typeargs(ast_t* ref)
   return (method_ref_unqualified(ref) != ref) ? ast_childidx(ref, 1) : NULL;
 }
 
+size_t addressof_param_count(ast_t* address)
+{
+  ast_t* type = ast_type(ast_child(address));
+  pony_assert(ast_id(type) == TK_FUNTYPE);
+  return ast_childcount(ast_childidx(type, 2));
+}
+
 ast_t* chain_receiver(ast_t* call)
 {
   pony_assert(ast_id(call) == TK_CALL);

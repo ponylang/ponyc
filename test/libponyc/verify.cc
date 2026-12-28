@@ -43561,6 +43561,60 @@ TEST_F(VerifyTest, DefaultArgOfEveryMethodThatCallCanRunRejected)
   DO(check_nth_info(10, 1, "'a' is consumed here", 44, 15));
 }
 
+TEST_F(VerifyTest, DefaultArgOfAddressOfMethodRejected)
+{
+  // C passes one argument to `f`. The function that C gets runs the default
+  // argument of any other parameter, also if `f` is a behaviour.
+  const char* src =
+    "use @cb[None](...)\n"
+    "class iso K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "trait val W\n"
+    "  fun w(): U8\n"
+    "class val One is W\n"
+    "  fun w(): U8 => 1\n"
+    "primitive G\n"
+    "  fun g(): W => One\n"
+    "interface tag I\n"
+    "  fun tag f(x: U8)\n"
+    "class D1\n"
+    "  fun tag f(x: U8, y: U8 = G.g().w()) => None\n"
+    "actor D2\n"
+    "  be f(x: U8, y: U8 = G.g().w()) => None\n"
+    "class First\n"
+    "  fun tag f(x: U8 = G.g().w(), y: U8 = 1) => None\n"
+    "trait T\n"
+    "  fun tag f(x: U8)\n"
+    "  fun tag inherited() => @cb(addressof this.f, this)\n"
+    "class D3 is T\n"
+    "  fun tag f(x: U8, y: U8 = G.g().w()) => None\n"
+    "class C\n"
+    "  var a: K iso = K\n"
+    "  fun address[X: I tag](x: X) => @cb(addressof x.f, x)\n"
+    "  fun ref of_class(d: D1) =>\n"
+    "    a = (Sink(consume a); address[D1 tag](d); K)\n"
+    "  fun ref of_actor(d: D2) =>\n"
+    "    a = (Sink(consume a); address[D2](d); K)\n"
+    "  fun ref passed_by_c(d: First) =>\n"
+    "    a = (Sink(consume a); address[First tag](d); K)\n"
+    "  fun ref both_passed_by_c(d: D1) =>\n"
+    "    a = (Sink(consume a); @cb(addressof d.f, d); K)\n"
+    "  fun ref in_trait(d: D3) =>\n"
+    "    a = (Sink(consume a); d.inherited(); K)";
+
+  DO(check_all_errors(src, {
+    {28, 34, CANT_CALL("address", "a"),
+      {{14, 33, INFO_UNKNOWN_METHOD("w")},
+        {28, 15, "'a' is consumed here"}}},
+    {30, 34, CANT_CALL("address", "a"),
+      {{16, 28, INFO_UNKNOWN_METHOD("w")},
+        {30, 15, "'a' is consumed here"}}},
+    {36, 28, CANT_CALL("inherited", "a"),
+      {{23, 33, INFO_UNKNOWN_METHOD("w")},
+        {36, 15, "'a' is consumed here"}}}}));
+}
+
 TEST_F(VerifyTest, DefaultArgThatNoCallRunsCompiles)
 {
   // The partner of DefaultArgOfEveryMethodThatCallCanRunRejected. Each call has
