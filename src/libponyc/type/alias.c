@@ -2010,102 +2010,53 @@ static ast_t* recover_type_inner(ast_t* type, token_id cap, ast_t* pos,
 
     case TK_ARROW:
     {
-      AST_GET_CHILDREN(type, left, right);
+      // The value has the capability of the whole arrow, not that of the right
+      // side: val->(A iso) is a val, but an iso can't recover to a val. So the
+      // arrow is recovered as its target with the least upper bound of the
+      // capabilities it can have. The tuple recover rule treats this element
+      // as that capability.
+      ast_t* bound = viewpoint_arrow_lub_target(type, CAPENTRY_NEED,
+        (pos != NULL) ? pos : type, opt);
 
-      // An arrow with whole-type steps can't be recovered by recovering its
-      // right side, which the steps don't apply to. It is recovered as its
-      // target with the least upper bound of the capabilities it can have, so
-      // the tuple recover rule treats this element as that capability.
-      if(!arrow_mods_empty(type))
+      if(bound == NULL)
+        return NULL;
+
+      // A bare recover and a recover iso don't change a sendable value. Its
+      // bound can be a tag, if it is an iso or a val. A bare recover doesn't
+      // change any other arrow with a tag as its bound either, unless it has
+      // whole-type steps.
+      bool is_sendable = sendable(type, opt);
+      bool keep = ((cap == TK_NONE) || (cap == TK_ISO)) && is_sendable;
+
+      if((cap == TK_NONE) && !is_sendable && arrow_mods_empty(type) &&
+        (type_cap(bound) == TK_TAG))
       {
-        ast_t* bound = viewpoint_arrow_lub_target(type, CAPENTRY_NEED,
-          (pos != NULL) ? pos : type, opt);
+        ast_free_unattached(bound);
 
-        if(bound == NULL)
+        // It can be a ref or a box, so it can alias an object that a lifted
+        // element holds.
+        if((tuple_elem_recover != NULL) &&
+          !tuple_elem_add(tuple_elem_recover, RECOVERY_KEPT_MUTABLE))
           return NULL;
 
-        bool keep_sendable = ((cap == TK_NONE) || (cap == TK_ISO)) &&
-          sendable(type, opt);
-        ast_t* r_bound = recover_type_inner(bound, cap, pos, opt,
-          tuple_elem_recover, !keep_sendable && check_refused,
-          keep_sendable ? NULL : refused);
-
-        if(r_bound != bound)
-          ast_free_unattached(bound);
-
-        // When the bound recovers, a sendable arrow under a bare or iso
-        // recover stays as it is: a tag can't become an iso.
-        if((r_bound != NULL) && keep_sendable)
-        {
-          ast_free_unattached(r_bound);
-          return ast_dup(type);
-        }
-
-        return r_bound;
-      }
-
-      // The value's capability is what the viewpoint gives, not the right
-      // side's, so the value can only be recovered if the viewpoint's upper
-      // bound can be.
-      ast_t* upper = viewpoint_upper(type, opt);
-
-      if(upper == NULL)
-        return NULL;
-
-      // Only the bound's capability matters here.
-      type_normalize_caps(upper);
-      recovery_t state = (tuple_elem_recover != NULL) ?
-        *tuple_elem_recover : RECOVERY_NONE;
-      ast_t* r_upper = recover_type_inner(upper, cap, pos, opt,
-        (tuple_elem_recover != NULL) ? &state : NULL, false, NULL);
-
-      if(r_upper == NULL)
-      {
-        ast_free_unattached(upper);
-        return NULL;
-      }
-
-      token_id right_cap = cap;
-
-      // Bare `recover` on `box->(A: String ref)` recovers the upper bound to
-      // `val`; recursing with `TK_NONE` would recover the right side to `iso^`
-      // (`box->iso^` = `tag`).
-      if((cap == TK_NONE) &&
-        ((ast_id(r_upper) == TK_NOMINAL) ||
-          (ast_id(r_upper) == TK_TYPEPARAMREF)) &&
-        (type_cap(r_upper) == TK_VAL))
-      {
-        right_cap = TK_VAL;
-      }
-
-      if(r_upper != upper)
-        ast_free_unattached(r_upper);
-
-      ast_free_unattached(upper);
-
-      // A sendable arrow (`iso`, `iso^`, `val`, `tag`) is unchanged under bare
-      // `recover` or `recover iso` (for `recover iso`, `val` and `tag` fail
-      // the `r_upper` check above). Recursing into `right` would recover the
-      // unadapted right side (turning `iso->(box->A #read)` into `val` or
-      // `iso->A ref` into `iso^`).
-      if(((cap == TK_NONE) || (cap == TK_ISO)) && sendable(type, opt))
         return ast_dup(type);
+      }
 
-      // A sendable viewpoint, such as val->T, is safe beside a lifted element,
-      // whatever its right side is.
-      recovery_t scratch = RECOVERY_NONE;
-      recovery_t* right_recover = tuple_elem_recover;
+      // A kept sendable element is safe beside a lifted one.
+      ast_t* r_bound = recover_type_inner(bound, cap, pos, opt,
+        keep ? NULL : tuple_elem_recover, !keep && check_refused,
+        keep ? NULL : refused);
 
-      if((right_recover != NULL) && sendable(type, opt))
-        right_recover = &scratch;
+      if(r_bound != bound)
+        ast_free_unattached(bound);
 
-      ast_t* r_right = recover_type_inner(right, right_cap, pos, opt,
-        right_recover, check_refused, refused);
+      if((r_bound != NULL) && keep)
+      {
+        ast_free_unattached(r_bound);
+        return ast_dup(type);
+      }
 
-      if(r_right == NULL)
-        return NULL;
-
-      return ast_from_arrow(type, left, r_right);
+      return r_bound;
     }
 
     case TK_FUNTYPE:

@@ -227,11 +227,11 @@ bool viewpoint_receiver_covered(ast_t* receiver, ast_t* to, bool kept,
   pass_opt_t* opt);
 
 /**
- * The innermost target of an arrow with whole-type steps, with the least upper
- * bound of the capabilities the arrow can have, recorded as a `kind` change
- * at `pos`. NULL when those capabilities can't be listed or the target isn't
- * a nominal type or a type parameter. The result loses the link between the
- * arrow's sides and the target's type arguments.
+ * The innermost target of an arrow, with the least upper bound of the
+ * capabilities the arrow can have, recorded as a `kind` change at `pos`. NULL
+ * when those capabilities can't be listed or the target isn't a nominal type
+ * or a type parameter. The result loses the link between the arrow's sides and
+ * the target's type arguments.
  */
 ast_t* viewpoint_arrow_lub_target(ast_t* arrow, capentry_kind_t kind,
   ast_t* pos, pass_opt_t* opt);
