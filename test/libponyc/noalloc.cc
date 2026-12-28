@@ -1079,6 +1079,197 @@ TEST_F(NoAllocVirtualCallTest, NoAllocCallsIsectWithMoreSpecificBehaviourError)
     "a 'noalloc' method cannot make a virtual call to a non-'noalloc' method");
 }
 
+// A constraint that names an actor with a behaviour. `actor` and `other` are
+// what Act and Safe list after `is`. Main passes `value` as an A, with the type
+// arguments `typeargs`.
+struct TypesTogether
+{
+  const char* typeparams;
+  const char* actor;
+  const char* actor_members;
+  const char* other;
+  const char* other_members;
+  const char* typeargs;
+};
+
+static std::string call_with_types_together(const TypesTogether& c,
+  const char* value)
+{
+  return std::string(
+    "class Thing\n"
+    "trait tag Named\n"
+    "  fun \\noalloc\\ tag name()\n"
+    "trait tag Quick[T: Any #any] is Named\n"
+    "trait tag Other[T: Any #any]\n"
+    "interface tag Takes[T: Any #any]\n"
+    "  fun tag take(x: T)\n"
+    "interface tag Gives[T: Any #any]\n"
+    "  fun tag give(): T\n"
+    "interface val Phantom[T: Any #any]\n"
+    "class val Box[T: Any #any]\n"
+    "actor Act is ") + c.actor + "\n"
+    "  be \\noalloc\\ name() => None\n" + c.actor_members +
+    "class Safe is " + c.other + "\n"
+    "  new tag create() => None\n"
+    "  fun \\noalloc\\ tag name() => None\n" + c.other_members +
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    run[" + c.typeargs + "](" + value + ")\n"
+    "  fun \\noalloc\\ run[" + c.typeparams + " & (Act tag | Safe tag))](\n"
+    "    a: A) =>\n"
+    "    a.name()\n";
+}
+
+TEST_F(NoAllocVirtualCallTest, ConstraintsThatAnActorCannotSatisfyTogether)
+{
+  const TypesTogether cases[] = {
+    // A can only be a Safe.
+    {"A: (Quick[A]", "Quick[Safe tag]", "", "Quick[Safe tag]", "", "Safe tag"},
+    // Act's method doesn't take a String.
+    {"X: String, A: (Named & Takes[X]",
+      "Named", "  fun tag take(x: U8) => None\n",
+      "Named", "  fun tag take(x: String) => None\n", "String, Safe tag"},
+    {"X: String, A: (Named & Takes[Array[X] val]",
+      "Named", "  fun tag take(x: Array[U8] val) => None\n",
+      "Named", "  fun tag take(x: Array[String] val) => None\n",
+      "String, Safe tag"},
+    // Act's method doesn't return a String.
+    {"X: String, A: (Named & Gives[X]",
+      "Named", "  fun tag give(): U8 => 0\n",
+      "Named", "  fun tag give(): String => \"\"\n", "String, Safe tag"},
+    // For Act, X would have to be two types.
+    {"X: Any val, A: (Quick[X] & Other[X]",
+      "(Quick[U8] & Other[String])", "", "(Quick[U8] & Other[U8])", "",
+      "U8, Safe tag"},
+    {"X: Any val, A: (Quick[X] & Takes[X]",
+      "Quick[U8]", "  fun tag take(x: String) => None\n",
+      "Quick[U8]", "  fun tag take(x: U8) => None\n", "U8, Safe tag"},
+    {"X: Any val, Y: Any val, A: (Quick[(X, Y)] & Other[(Y, X)]",
+      "(Quick[(U8, U8)] & Other[(U8, String)])", "",
+      "(Quick[(U8, U16)] & Other[(U16, U8)])", "", "U8, U16, Safe tag"},
+    {"X: Any val, A: (Quick[Array[X] val] & Other[X]",
+      "(Quick[Array[U8] val] & Other[String])", "",
+      "(Quick[Array[U8] val] & Other[U8])", "", "U8, Safe tag"},
+    // B->X is never a ref.
+    {"B: Thing #read, X: Thing iso, A: (Quick[B->X]",
+      "Quick[Thing ref]", "", "Quick[Thing val]", "",
+      "Thing val, Thing iso, Safe tag"},
+    // X! is always a tag.
+    {"X: Thing iso, A: (Quick[X!]", "Quick[Thing iso]", "",
+      "Quick[Thing tag]", "", "Thing iso, Safe tag"}};
+
+  for(const TypesTogether& c : cases)
+  {
+    SCOPED_TRACE(std::string(c.typeparams) + " with " + c.actor +
+      c.actor_members);
+    TearDown();
+    SetUp();
+
+    std::string src = call_with_types_together(c, "Safe");
+    DO(test_compile(src.c_str(), "verify"));
+  }
+}
+
+TEST_F(NoAllocVirtualCallTest, ConstraintsThatAnActorSatisfiesTogetherError)
+{
+  // Main passes an Act, and the call sends a message.
+  const TypesTogether cases[] = {
+    // A is the union, so it isn't a subtype of Act.
+    {"A: (Quick[A]", "Quick[(Act tag | Safe tag)]", "",
+      "Quick[(Act tag | Safe tag)]", "", "(Act tag | Safe tag)"},
+    {"X: String, A: (Named & Takes[X]",
+      "Named", "  fun tag take(x: (U8 | String)) => None\n",
+      "Named", "", "String, Act tag"},
+    // The capabilities don't have to be the same.
+    {"X: String, A: (Named & Takes[X]",
+      "Named", "  fun tag take(x: String tag) => None\n",
+      "Named", "", "String, Act tag"},
+    {"X: Thing box, A: (Named & Gives[X]",
+      "Named", "  fun tag give(): Thing val => recover Thing end\n",
+      "Named", "", "Thing box, Act tag"},
+    {"X: (U8 | String), A: (Named & Gives[X]",
+      "Named", "  fun tag give(): U8 => 0\n", "Named", "", "U8, Act tag"},
+    {"X: Any val, A: (Quick[X] & Other[X]",
+      "(Quick[U8] & Other[U8])", "", "Named", "", "U8, Act tag"},
+    // Act has two Quick traits, and one of them fits.
+    {"X: Any val, A: (Quick[X] & Other[X]",
+      "(Quick[U8] & Quick[String] & Other[String])", "", "Named", "",
+      "String, Act tag"},
+    {"X: Any val, Y: Any val, A: (Quick[(X, Array[Y] val)] & Other[(Y, X)]",
+      "(Quick[(U8, Array[U16] val)] & Other[(U16, U8)])", "", "Named", "",
+      "U8, U16, Act tag"},
+    {"B: Thing #read, X: Thing ref, A: (Quick[B->X]", "Quick[Thing box]", "",
+      "Named", "", "Thing box, Thing ref, Act tag"},
+    {"X: Thing iso, A: (Quick[X!]", "Quick[Thing tag]", "", "Named", "",
+      "Thing iso, Act tag"},
+    // Phantom has no methods, so all Phantom types are the same type.
+    {"X: U8, A: (Quick[Phantom[X]]", "Quick[Phantom[String]]", "", "Named", "",
+      "U8, Act tag"},
+    {"X: U8, A: (Quick[Box[Phantom[X]]]", "Quick[Box[Phantom[String]]]", "",
+      "Named", "", "U8, Act tag"},
+    {"X: U8, A: (Quick[(U8, Phantom[X])]", "Quick[(U8, Phantom[String])]", "",
+      "Named", "", "U8, Act tag"},
+    {"X: Any val, A: (Quick[Phantom[X]] & Other[X]",
+      "(Quick[Phantom[String]] & Other[U8])", "", "Named", "",
+      "U8, Act tag"}};
+
+  for(const TypesTogether& c : cases)
+  {
+    SCOPED_TRACE(std::string(c.typeparams) + " with " + c.actor +
+      c.actor_members);
+    TearDown();
+    SetUp();
+
+    std::string src = call_with_types_together(c, "Act");
+    TEST_ERRORS_1(src.c_str(),
+      "a 'noalloc' method cannot call a behaviour, because calling one sends a "
+      "message");
+  }
+}
+
+TEST_F(NoAllocVirtualCallTest, ConstraintWithAGenericActor)
+{
+  const std::string prelude =
+    "class K\n"
+    "interface val Phantom[T: Any #any]\n"
+    "trait tag Quick[T: Any #any]\n"
+    "  fun \\noalloc\\ tag name()\n"
+    "class Safe[T: Any #any] is Quick[T]\n"
+    "  new tag create() => None\n"
+    "  fun \\noalloc\\ tag name() => None\n"
+    "actor Act[T: Any #any] is Quick[T]\n"
+    "  new create() => None\n"
+    "  be \\noalloc\\ name() => None\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n";
+  const std::string call = "](a: A) =>\n    a.name()\n";
+
+  // X! is always a tag.
+  std::string valid = prelude +
+    "    run[K iso, Safe[K tag] tag](Safe[K tag])\n"
+    "  fun \\noalloc\\ run[X: K iso,\n"
+    "    A: (Quick[X!] & (Act[K iso] tag | Safe[K tag] tag))" + call;
+  DO(test_compile(valid.c_str(), "verify"));
+
+  // Main passes an Act in each of these.
+  for(const char* rest : {
+    "    run[U8, Act[U8] tag](Act[U8])\n"
+      "  fun \\noalloc\\ run[X: Any val,\n"
+      "    A: (Act[X] tag & (Act[U8] tag | Safe[U8] tag))",
+    "    run[U8, Act[Phantom[String]] tag](Act[Phantom[String]])\n"
+      "  fun \\noalloc\\ run[X: U8, A: (Act[Phantom[X]] tag &\n"
+      "    (Act[Phantom[String]] tag | Safe[U8] tag))"})
+  {
+    SCOPED_TRACE(rest);
+    TearDown();
+    SetUp();
+    std::string src = prelude + rest + call;
+    TEST_ERRORS_1(src.c_str(),
+      "a 'noalloc' method cannot call a behaviour, because calling one sends a "
+      "message");
+  }
+}
+
 TEST_F(NoAllocVirtualCallTest, NoAllocCallsIsectWithMoreSpecificFunction)
 {
   for(const char* constraint : {"(Beh & NoAllocF)", "(NoAllocF & Beh)",

@@ -18135,6 +18135,45 @@ TEST_F(VerifyTest, ConsumedFieldReadInSpecializationForOwnTypeParameter)
   TEST_ERRORS_1(src, CANT_CALL("read_it", "m.c"));
 }
 
+TEST_F(VerifyTest, ConsumedFieldAndTypesThatDoNotFitTheConstraintTogether)
+{
+  // Bad.name uses the consumed field. `bad` is what Bad provides.
+  auto program = [](const char* bad, const char* constraint)
+  {
+    return std::string(
+      "class iso K\n"
+      "primitive Sink\n"
+      "  fun apply(k: K iso) => None\n"
+      "interface val Phantom[T: Any #any]\n"
+      "trait Quick[T: Any #any]\n"
+      "  fun ref name(c: C)\n"
+      "trait Other[T: Any #any]\n"
+      "class Safe\n"
+      "  fun ref name(c: C) => None\n"
+      "class Bad is ") + bad + "\n"
+      "  fun ref name(c: C) => c.f = K\n"
+      "class C\n"
+      "  var f: K iso = K\n"
+      "  fun ref go[X: Any val, A: (" + constraint + " & (Bad ref | Safe ref))]"
+      "(a: A) =>\n"
+      "    f = (Sink(consume f); a.name(this); K)\n"
+      "actor Main\n"
+      "  new create(env: Env) => None\n";
+  };
+
+  // For Bad, X would have to be two types.
+  std::string valid = program("(Quick[U8] & Other[String])",
+    "Quick[X] & Other[X]");
+  DO(test_compile(valid.c_str(), "verify"));
+
+  // Phantom has no methods, so all Phantom types are the same type.
+  TearDown();
+  SetUp();
+  std::string same = program("(Quick[Phantom[String]] & Other[U8])",
+    "Quick[Phantom[X]] & Other[X]");
+  TEST_ERRORS_1(same.c_str(), CANT_CALL("name", "f"));
+}
+
 // A program in which `C.run` consumes `a` and calls something. `types` are the
 // types that the call uses, and `run` is what follows the name `run`.
 static std::string call_while_consumed(const char* types, const char* run)

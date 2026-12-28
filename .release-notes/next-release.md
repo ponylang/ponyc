@@ -21743,7 +21743,7 @@ primitive Caller
     a.name()
 ```
 
-The call is also an error now if `ponyc` can't tell whether the constraint allows the actor, or if there are too many combinations of types to check them all. For example, `ponyc` can't tell if `A` is in the type arguments of a trait in its own constraint, as in `A: (Sortable[A] & (Fast tag | FastActor))`.
+The call is also an error now if `ponyc` can't tell whether the constraint allows the actor, or if there are too many combinations of types to check them all.
 
 ## Fix `TCPConnection` aborting the program or connecting twice before it has started
 

@@ -463,10 +463,12 @@ typedef struct guard_possible_check_t
  * A type that satisfies an intersection satisfies at least one member of each
  * union in it. So this goes through each way to take one member of each. It
  * leaves out a way if the compiler can tell that no type satisfies two of its
- * types together. This compares capabilities as a constraint does. `type`
- * can be the type of a value too, because the members of an intersection that
- * isn't a constraint are traits and interfaces with the same capability, and
- * those don't rule each other out.
+ * types together. Before it gives GUARD_PROPERTY_FAILS, it also leaves out a
+ * way with a concrete type if no type arguments fit all of its types. This
+ * compares capabilities as a constraint does. `type` can be the type of a value
+ * too, because the members of an intersection that isn't a constraint are
+ * traits and interfaces with the same capability, and those don't rule each
+ * other out.
  *
  * The property also holds for a way if `check` gave GUARD_PROPERTY_PRESUMED for
  * one of its types, and GUARD_PROPERTY_NEVER for none.
