@@ -3300,7 +3300,9 @@ static member_check_t check_ephemeral_member(ast_t* operand, ast_t* member,
 //
 // A tuple is checked as a whole first. If it doesn't pass, each combination of
 // the types in its elements is checked by itself, because different members of
-// `captures` can cover the failing member for different combinations.
+// `captures` can cover the failing member for different combinations. If a
+// viewpoint doesn't pass as a whole and the constraint of its type parameter is
+// a union, each member of that union is checked by itself.
 //
 // The caller writes out the aliases of unions in `captures`. `root_match_type`
 // is as operand_ephemeral_cap takes it. If `failed` isn't NULL, a failure sets
@@ -3343,6 +3345,32 @@ static capcheck_t union_ephemeral_cap(pass_opt_t* opt, ast_t* match_type,
     return CAPCHECK_PASS;
 
   capcheck_t result = (whole == MEMBER_INDET) ? CAPCHECK_INDET : CAPCHECK_FAIL;
+
+  // box->A with A: (C iso | None) is a C tag or a None. In (A | C tag), the
+  // C tag takes the C tag, and A takes the None.
+  if(ast_id(match_type) == TK_ARROW)
+  {
+    ast_t* upper = viewpoint_upper(match_type, opt);
+
+    if((upper != NULL) && (ast_id(upper) == TK_TYPEPARAMREF))
+    {
+      ast_t* bound = typeparam_upper(upper, opt);
+      ast_free_unattached(upper);
+      upper = bound;
+    }
+
+    if((upper != NULL) && (ast_id(upper) == TK_UNIONTYPE))
+    {
+      capcheck_t parts = union_ephemeral_cap(opt, upper, captures,
+        root_match_type, is_as, NULL);
+
+      if(parts != CAPCHECK_FAIL)
+        result = parts;
+    }
+
+    ast_free_unattached(upper);
+    return result;
+  }
 
   if(ast_id(match_type) != TK_TUPLETYPE)
     return result;

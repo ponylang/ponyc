@@ -314,6 +314,45 @@ static bool isect_error(isect_check_t* check, ast_t* isect, const char* fmt,
   return false;
 }
 
+// Whether the type arguments of `ref`, a nominal type or an alias reference,
+// fit their constraints. With `this_can_be_ref`, `this` can be a ref even in a
+// primitive.
+static bool typeargs_fit(ast_t* ref, bool this_can_be_ref, pass_opt_t* opt)
+{
+  ast_t* typeparams = ast_childidx((ast_t*)ast_data(ref), 1);
+  ast_t* typeargs = ast_childidx(ref, (ast_id(ref) == TK_NOMINAL) ? 2 : 1);
+  bool saved = opt->check.comparing_methods;
+  opt->check.comparing_methods = saved || this_can_be_ref;
+  bool ok = check_constraints(NULL, typeparams, typeargs, false, opt);
+  opt->check.comparing_methods = saved;
+  return ok;
+}
+
+// Finds a type in `type`, a member of an intersection type in a primitive, that
+// has a type argument outside its constraint only if `this` is a ref. Returns
+// NULL if there is none. An intersection type inside `type` is checked on its
+// own.
+static ast_t* fails_for_ref_this(ast_t* type, pass_opt_t* opt)
+{
+  if(ast_id(type) == TK_ISECTTYPE)
+    return NULL;
+
+  if(((ast_id(type) == TK_NOMINAL) || (ast_id(type) == TK_TYPEALIASREF)) &&
+    typeargs_fit(type, false, opt) && !typeargs_fit(type, true, opt))
+    return type;
+
+  for(ast_t* child = ast_child(type); child != NULL;
+    child = ast_sibling(child))
+  {
+    ast_t* found = fails_for_ref_this(child, opt);
+
+    if(found != NULL)
+      return found;
+  }
+
+  return NULL;
+}
+
 static bool check_isect(isect_check_t* check, ast_t* isect)
 {
   pass_opt_t* opt = check->opt;
@@ -336,6 +375,23 @@ static bool check_isect(isect_check_t* check, ast_t* isect)
         (ast_id(m) == TK_TYPEPARAMREF) ? "combine the types in the "
           "constraint of a type parameter instead" : NULL);
       break;
+    }
+
+    // An intersection type is normalized for each capability of `this`, ref in
+    // a primitive too. So its members have to be valid with a ref.
+    if(!check->skip_typeargs && !viewpoint_this_can_be_ref(opt) &&
+      type_contains_thistype(m))
+    {
+      ast_t* fails = fails_for_ref_this(m, opt);
+
+      if((fails != NULL) && !guard_never_runs(check->at, fails, NULL, opt))
+      {
+        ok = isect_error(check, isect, "%s can't be in an intersection type: "
+          "its type argument is outside its constraint if %s is a ref", fails,
+          "this", "in an intersection type, this can be a ref in a primitive "
+          "too");
+        break;
+      }
     }
 
     if(check->kinds_only)

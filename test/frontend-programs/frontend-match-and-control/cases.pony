@@ -433,8 +433,6 @@ primitive MC16P
     iftype V <: (MC16Foo ref | MC16Foo val) then
       match w
       | let y: (MC16T ref | MC16T val) => "iftype_union"
-      else
-        "no match"
       end
     else
       "skipped"
