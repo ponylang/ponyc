@@ -9750,3 +9750,322 @@ TEST_F(TypeArgInferenceTest, TypesOfBuiltinThatTakeAStruct)
     TEST_ERRORS_1((prelude + e.method).c_str(), e.error);
   }
 }
+
+// Two arguments can write one type in different ways: as a union of tuples, as
+// a tuple with a union in it, or with aliases for any part. If the types are
+// equal, they don't conflict.
+TEST_F(TypeArgInferenceTest, EqualNestedTuplesWithAliasesDontConflict)
+{
+  static const struct { const char* a; const char* b; bool equal; } pairs[] =
+  {
+    {"(((W, U8), U8) | ((H, U8), U8))",
+      "((((WF, U8), U8), U8) | (((HF, U8), U8), U8))", true},
+    {"((W, U8) | (H, U8))", "(((WF | HF), U8), U8)", true},
+    {"((W | H), U8)", "(((WF | HF), U8), U8)", true},
+    {"(U8, (Pair[W] | Pair[H]))", "(U8, (((HF | WF), U8), U8))", true},
+    {"((W, H) | (H, W))", "((W | H), ((WF | HF), U8))", true},
+
+    // The result is still a union.
+    {"((W | None | H), U8)", "((None | ((WF | HF), U8)), U8)", true},
+
+    // A member that the join gives twice, an alias for one type, and two ways
+    // to write one element.
+    {"((W | H | ((WF | HF), U8)), U8)", "(((WF | HF), U8), U8)", true},
+    {"(((N8, WF) | (U8, HF)), U8)", "((U8, (WF | HF)), U8)", true},
+    {"((NW | NH), U8)", "((U8, (WF | HF)), U8)", true},
+    {"((AW | AH), U8)", "((Array[(U8 | None)] val, (WF | HF)), U8)", true},
+
+    // Two of the tuples can only be joined after another two.
+    {"((Pair[Pair[W]] | ((Pair[H] | (H, N8)), U8) | "
+      "(((W, N8) | Pair[H]), N8)), U8)",
+      "((((((HF | WF), U8), U8), U8) | Pair[Pair[H]]), U8)", true},
+
+    // A struct can't be in a union, so these stay two tuples.
+    {"((SW | SH), U8)", "(((S[WF], U8) | (S[HF], U8)), U8)", true},
+    {"((SW | SH), U8)", "((S[WF], U8), U8)", false},
+
+    // One of the types is missing in the other argument.
+    {"((W | H), U8)", "((WF, U8), U8)", false},
+    {"((W, U8) | (H, U8))", "((H, U8) | (H, U8))", false},
+
+    // Another element, and another number of tuples around it.
+    {"((W | H), U8)", "(((WF | HF), U16), U8)", false},
+    {"((W | H), U8)", "((((WF | HF), U8), U8), U8)", false},
+
+    // A viewpoint of a recursive alias beside them.
+    {"((V | W | H), U8)", "((V | ((WF | HF), U8)), U8)", true},
+
+    // A recursive alias only agrees with itself.
+    {"((R1 | R2), U8)", "((S1 | S2), U8)", false},
+    {"(R1, (W | H))", "(R1, ((WF | HF), U8))", true}
+  };
+
+  for(const auto& p : pairs)
+  {
+    for(bool swap : {false, true})
+    {
+      std::string src =
+        "interface val WF\n"
+        "  fun area(width: U32, height: U32): U32\n"
+        "interface val HF\n"
+        "  fun area(height: U32, width: U32): U32\n"
+        "type W is (WF, U8)\n"
+        "type H is (HF, U8)\n"
+        "type Pair[X] is (X, U8)\n"
+        "struct S[X: Any val]\n"
+        "type SW is (S[WF], U8)\n"
+        "type SH is (S[HF], U8)\n"
+        "type N8 is U8\n"
+        "type NW is (N8, WF)\n"
+        "type NH is (U8, HF)\n"
+        "type AW is (Array[(U8 | None)] val, WF)\n"
+        "type AH is (Array[(None | U8)] val, HF)\n"
+        "type R is (Array[R] | None)\n"
+        "type V is box->R\n"
+        "type R1 is (WF, (Array[(R1 | R2)] val | None))\n"
+        "type R2 is (HF, (Array[(R1 | R2)] val | None))\n"
+        "type S1 is (WF, (Array[(S1 | S2)] val | None))\n"
+        "type S2 is (HF, (Array[(S1 | S2)] val | None))\n"
+        "primitive P\n"
+        "  fun same[N](a: N, b: N) => None\n"
+        "  fun inside[N](a: (N, U8), b: Array[N]) => None\n"
+        "  fun f(x: " + std::string(swap ? p.b : p.a) + ", y: " +
+          (swap ? p.a : p.b) + ") =>\n"
+        "    same(x, y)\n"
+        "  fun g(x: (" + (swap ? p.b : p.a) + ", U8), y: Array[" +
+          (swap ? p.a : p.b) + "]) =>\n"
+        "    inside(x, y)\n";
+      SCOPED_TRACE(src);
+      TearDown();
+      SetUp();
+
+      if(p.equal)
+      {
+        DO(test_compile(src.c_str(), "expr"));
+      } else {
+        const char* errs[] = {
+          "the arguments give conflicting types for type parameter 'N'",
+          "the arguments give conflicting types for type parameter 'N'", NULL};
+        DO(test_expected_errors(src.c_str(), "expr", errs));
+      }
+    }
+  }
+}
+
+// Each alias has the one below it twice. Written out, A30 has about two billion
+// tuples.
+TEST_F(TypeArgInferenceTest, EqualNestedTuplesInBoundedTime)
+{
+  std::string src =
+    "interface val WF\n"
+    "  fun area(width: U32, height: U32): U32\n"
+    "interface val HF\n"
+    "  fun area(height: U32, width: U32): U32\n"
+    "type A0 is (WF, U8)\n"
+    "type B0 is (HF, U8)\n"
+    "type C0 is ((WF | HF), U8)\n"
+    "type D0 is ((WF | HF), WF)\n"
+    "type E0 is (HF, HF)\n"
+    "type F0 is (WF, HF)\n"
+    "type G0 is (HF, WF)\n";
+
+  for(int i = 1; i <= 30; i++)
+  {
+    for(const char* name : {"A", "B", "C", "D", "E", "F", "G"})
+    {
+      std::string below = name + std::to_string(i - 1);
+      src += "type " + (name + std::to_string(i)) + " is (" + below + ", " +
+        below + ")\n";
+    }
+  }
+
+  src +=
+    "primitive P\n"
+    "  fun same[N](a: N, b: N) => None\n"
+    "  fun f(x: (A30 | B30), y: C30) => same(x, y)\n"
+    "  fun g(x: (D30 | E30), y: (F30 | G30)) => same(x, y)\n"
+    "  fun h(x: (A30 | B30), y: (C30 | A30)) => same(x, y)\n";
+
+  DO(test_compile(src.c_str(), "expr"));
+}
+
+// The members of the second union are in the other order, so nearly every pair
+// that is compared differs. In the second function, each member also has tuples
+// that could be joined with others.
+TEST_F(TypeArgInferenceTest, LargeUnionsInAnotherOrder)
+{
+  std::string src =
+    "interface val WF\n"
+    "  fun area(width: U32, height: U32): U32\n"
+    "interface val HF\n"
+    "  fun area(height: U32, width: U32): U32\n"
+    "type W is (WF, U8)\n"
+    "type H is (HF, U8)\n";
+  std::string arrays[2];
+  std::string tuples[2];
+
+  for(int i = 0; i < 80; i++)
+  {
+    std::string p = "P" + std::to_string(i);
+    std::string sep = (i > 0) ? " | " : "";
+    src += "primitive " + p + "\n";
+    arrays[0] += sep + "Array[(" + p + " | None)] val";
+    arrays[1] = "Array[(None | " + p + ")] val" + sep + arrays[1];
+    tuples[0] += sep + "((W | H | (" + p + ", U8)), U16)";
+    tuples[1] = "((((WF | HF), U8) | (" + p + ", U8)), U16)" + sep + tuples[1];
+  }
+
+  src +=
+    "primitive P\n"
+    "  fun same[N](a: Array[N] val, b: Array[N] val) => None\n"
+    "  fun f(x: Array[(" + arrays[0] + ")] val, y: Array[(" + arrays[1] +
+      ")] val) => same(x, y)\n"
+    "  fun g(x: Array[(" + tuples[0] + ")] val, y: Array[(" + tuples[1] +
+      ")] val) => same(x, y)\n";
+
+  DO(test_compile(src.c_str(), "expr"));
+}
+
+// The viewpoint of a recursive alias leads from the union back to itself.
+TEST_F(TypeArgInferenceTest, EqualTuplesBesideAViewpointOfTheirRecursiveAlias)
+{
+  const char* prelude =
+    "interface val WF\n"
+    "  fun area(width: U32, height: U32): U32\n"
+    "interface val HF\n"
+    "  fun area(height: U32, width: U32): U32\n"
+    "type W is (WF, U8)\n"
+    "type H is (HF, U8)\n"
+    "type R is Array[(box->R | W | H)]\n"
+    "type S is Array[(box->S | W | H)]\n"
+    "type Q is (Array[(box->Q | W | H)] | None)\n"
+    "primitive P\n"
+    "  fun same[N](a: N, b: N) => None\n";
+
+  const char* methods[] =
+  {
+    "  fun f(x: ((box->R | W | H), U8), y: ((box->S | W | H), U8)) =>\n"
+    "    same(x, y)\n",
+    "  fun f(x: ((box->Q | W | H), U8), y: ((box->Q | H | W), U8)) =>\n"
+    "    same(x, y)\n",
+    "  fun f(x: ((box->Q | W | H), (U8 | None)),\n"
+    "    y: ((box->Q | W | H), (None | U8)))\n"
+    "  =>\n"
+    "    same(x, y)\n",
+    "  fun f(x: ((box->R | W | H), U8),\n"
+    "    y: ((box->S | ((WF | HF), U8)), U8))\n"
+    "  =>\n"
+    "    same(x, y)\n"
+  };
+
+  for(const char* m : methods)
+  {
+    std::string src = std::string(prelude) + m;
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    DO(test_compile(src.c_str(), "expr"));
+  }
+}
+
+TEST_F(TypeArgInferenceTest, EqualTuplesInAGenericLambdaType)
+{
+  // Each alias has the one below it twice, and all of them name T.
+  std::string src =
+    "interface val WF\n"
+    "  fun area(width: U32, height: U32): U32\n"
+    "interface val HF\n"
+    "  fun area(height: U32, width: U32): U32\n"
+    "type A0[T] is (WF, T)\n"
+    "type B0[T] is (HF, T)\n";
+
+  for(int i = 1; i <= 25; i++)
+  {
+    for(const char* name : {"A", "B"})
+    {
+      std::string below = name + std::to_string(i - 1) + "[T]";
+      src += "type " + (name + std::to_string(i)) + "[T] is (" + below + ", " +
+        below + ")\n";
+    }
+  }
+
+  src +=
+    "primitive P\n"
+    "  fun same[N](a: N, b: N) => None\n";
+  std::string equal = src +
+    "  fun f(x: {[T: Any val]((A25[T] | B25[T]))} val,\n"
+    "    y: {[T: Any val]((B25[T] | A25[T]))} val)\n"
+    "  =>\n"
+    "    same(x, y)\n"
+    "  fun g(x: {[T: Any val](((A0[T] | B0[T]), T))} val,\n"
+    "    y: {[T: Any val]((((WF | HF), T), T))} val)\n"
+    "  =>\n"
+    "    same(x, y)\n";
+  DO(test_compile(equal.c_str(), "expr"));
+
+  // T and V are in other places.
+  TearDown();
+  SetUp();
+  std::string different = src +
+    "  fun f(x: {[T: Any val, V: Any val](((A0[T] | B0[T]), V))} val,\n"
+    "    y: {[T: Any val, V: Any val]((((WF | HF), V), T))} val)\n"
+    "  =>\n"
+    "    same(x, y)\n";
+  TEST_ERRORS_1(different.c_str(),
+    "the arguments give conflicting types for type parameter 'N'");
+}
+
+// The two tuples join only if T is an I1. The same aliases with the T of another
+// lambda type have to be joined on their own.
+TEST_F(TypeArgInferenceTest, EqualTuplesInLambdaTypesWithOtherConstraints)
+{
+  std::string src =
+    "interface val WF\n"
+    "  fun area(width: U32, height: U32): U32\n"
+    "interface val HF\n"
+    "  fun area(height: U32, width: U32): U32\n"
+    "interface val I1\n"
+    "  fun one(): U8\n"
+    "type X[T: Any val] is (T | I1)\n"
+    "type M1[T: Any val] is (WF, X[T], I1, (U8 | None))\n"
+    "type K1[T: Any val] is (HF, I1, X[T], (U8 | None))\n"
+    "type M2[T: Any val] is (WF, X[T], I1, (None | U8))\n"
+    "type K2[T: Any val] is (HF, I1, X[T], (None | U8))\n"
+    "primitive P\n"
+    "  fun same[N](a: N, b: N) => None\n";
+
+  // Where the compiler puts a type parameter in memory depends on how many
+  // there are, so try some numbers.
+  for(int n = 0; n < 60; n++)
+  {
+    std::string params[2];
+
+    for(int i = 0; i < 6; i++)
+    {
+      std::string lambda = "{[";
+
+      for(int z = 0; z < ((n + (i * 3)) % 5); z++)
+        lambda += "Z" + std::to_string(z) + ": Any val, ";
+
+      lambda += std::string("T: ") + ((((n >> (i % 6)) & 1) != 0) ? "I1" :
+        "Any val") + "](";
+      std::string rest;
+
+      for(int u = 0; u < ((n * (i + 1)) % 7); u++)
+        rest += ", U8";
+
+      for(int side = 0; side < 2; side++)
+      {
+        std::string type = (side == 0) ? "((K2[T] | M2[T]), U8)" :
+          "((M1[T] | K1[T]), U8)";
+        params[side] += ((i > 0) ? ", " : "") + lambda + type + rest + "): " +
+          type + "} val";
+      }
+    }
+
+    src += "  fun f" + std::to_string(n) + "(x: (" + params[0] + "), y: (" +
+      params[1] + ")) => same(x, y)\n";
+  }
+
+  DO(test_compile(src.c_str(), "expr"));
+}

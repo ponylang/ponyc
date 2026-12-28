@@ -220,6 +220,10 @@ bool guard_equivalent_types_merge(ast_t* a, ast_t* b, pass_opt_t* opt);
  * guard_equivalent_types_merge. Unlike there, a recursive alias merges only
  * with itself, and the capability of a type parameter counts. So does a `!` or
  * a `^` that changes it.
+ *
+ * Equivalent tuples in a union count as the one tuple that they join to (see
+ * type_join_equivalent_tuples). A type can have them joined in one place and
+ * written with aliases in another.
  */
 bool guard_equivalent_types_merge_as_written(ast_t* a, ast_t* b,
   pass_opt_t* opt);
