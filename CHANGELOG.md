@@ -983,6 +983,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Check a `break` value with the type it has outside of the `iftype` it leaves ([PR #9303](https://github.com/ponylang/ponyc/pull/9303))
 - Fix numeric literal types in a tuple depending on the order of its elements ([PR #9340](https://github.com/ponylang/ponyc/pull/9340))
 - Reject tuples in more `iftype` branches of FFI arguments ([PR #9307](https://github.com/ponylang/ponyc/pull/9307))
+- Reject a bare lambda where a `Pointer[None]` is expected ([PR #9371](https://github.com/ponylang/ponyc/pull/9371))
 
 ## [0.78.2] - 2026-11-12
 
