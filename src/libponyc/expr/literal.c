@@ -20,6 +20,7 @@
 #include <string.h>
 
 
+#define UIF_UNDECIDED       -4  // ponyc can't tell which number types fit
 #define UIF_MANY_FORMALS    -3  // More than one type parameter allows numbers
 #define UIF_AMBIGUOUS_UNION -2  // A union of a type parameter and a number type
 #define UIF_ERROR       -1
@@ -222,10 +223,17 @@ typedef struct lit_chain_t
   const char* name;
   int cached_uif_index;
   bool valid_for_float;
+  bool undecided; // ponyc can't tell which number types fit a literal
+  bool skip_undecided; // literal_can_coerce lets such a literal fit
+  bool only_undecided; // report_ambiguous_literal reports only such a literal
+  bool maybe_int; // ponyc can't tell if `formal` can be an integer type
   lit_group_t group;
   struct lit_chain_t* next; // Next node
 } lit_chain_t;
 
+
+static int uifset_parts(pass_opt_t* opt, ast_t* type, lit_chain_t* chain,
+  int* undecided);
 
 static int uifset(pass_opt_t* opt, ast_t* type, lit_chain_t* chain);
 
@@ -250,6 +258,10 @@ static void chain_init_head(lit_chain_t* head)
   head->name = NULL;
   head->cached_uif_index = -1;
   head->valid_for_float = false;
+  head->undecided = false;
+  head->skip_undecided = false;
+  head->only_undecided = false;
+  head->maybe_int = false;
   head->group = LIT_GROUP_NONE;
   head->next = head;
 }
@@ -315,7 +327,7 @@ static void chain_remove(lit_chain_t* old_tail)
 // Determine the UIF types that satisfy the given "simple" type.
 // Here a simple type is defined as a non-tuple type that does not depend on
 // any formal parameters.
-static int uifset_simple_type(pass_opt_t* opt, ast_t* type)
+static int uifset_simple_type(pass_opt_t* opt, ast_t* type, int* undecided)
 {
   pony_assert(type != NULL);
 
@@ -329,8 +341,12 @@ static int uifset_simple_type(pass_opt_t* opt, ast_t* type)
     type_set_start_cap(uif, TK_VAL);
     type_set_eph(uif, TK_EPHEMERAL);
 
-    if(is_subtype(uif, type, NULL, opt))
+    bool stopped = false;
+
+    if(is_subtype_noting_guard(uif, type, &stopped, opt))
       set |= (1 << i);
+    else if(stopped)
+      *undecided |= (1 << i);
 
     ast_free(uif);
   }
@@ -414,8 +430,13 @@ ast_t* literal_drop_number_supertypes(pass_opt_t* opt, ast_t* type)
   ast_t* scope = (opt->check.frame->file != NULL) ?
     opt->check.frame->file : type;
   ast_t* number = type_builtin(opt, scope, "Number");
+  int undecided = 0;
+
+  // A type that isn't a number type gives a literal nothing, whether or not a
+  // number fits it. So a type that ponyc can't decide on goes too.
   bool keep = is_subtype_ignore_cap(type, number, NULL, opt) ||
-    (uifset_simple_type(opt, type) == UIF_NO_TYPES);
+    ((uifset_simple_type(opt, type, &undecided) == UIF_NO_TYPES) &&
+      (undecided == 0));
   ast_free_unattached(number);
 
   if(keep)
@@ -428,7 +449,7 @@ ast_t* literal_drop_number_supertypes(pass_opt_t* opt, ast_t* type)
 
 // Determine the UIF types that the given formal parameter may be
 static int uifset_formal_param(pass_opt_t* opt, ast_t* type_param_ref,
-  lit_chain_t* chain)
+  lit_chain_t* chain, int* undecided)
 {
   pony_assert(type_param_ref != NULL);
   pony_assert(ast_id(type_param_ref) == TK_TYPEPARAMREF);
@@ -458,16 +479,21 @@ static int uifset_formal_param(pass_opt_t* opt, ast_t* type_param_ref,
   ast_t* real = type_builtin_args(opt, type_param, "Real", typeargs);
   type_set_start_cap(real, TK_BOX);
 
-  bool is_real = is_subtype(constraint, real, NULL, opt);
-  bool is_number = is_subtype(constraint, number, NULL, opt);
+  bool real_stopped = false;
+  bool number_stopped = false;
+  bool is_real = is_subtype_noting_guard(constraint, real, &real_stopped, opt);
+  bool is_number = is_subtype_noting_guard(constraint, number, &number_stopped,
+    opt);
   ast_free(number);
   ast_free(real);
 
-  if(!is_real || !is_number)
+  if((!is_real && !real_stopped) || (!is_number && !number_stopped))
     // The formal param is not a subset of (Real[A] & Number)
     return UIF_NO_TYPES;
 
+  // The types that fit, and the ones that ponyc can't decide on.
   int uif_set = 0;
+  int open = 0;
 
   for(int i = 0; i < UIF_COUNT; i++)
   {
@@ -476,11 +502,25 @@ static int uifset_formal_param(pass_opt_t* opt, ast_t* type_param_ref,
     BUILD(params, type_param, NODE(TK_TYPEPARAMS, TREE(ast_dup(type_param))));
     BUILD(args, type_param, NODE(TK_TYPEARGS, TREE(uif)));
 
-    if(check_constraints(NULL, params, args, false, opt))
-      uif_set |= (1 << i);
+    ast_t* r_constraint = reify(constraint, params, args, opt, true);
+    bool stopped = false;
 
+    if(is_subtype_constraint_noting_guard(uif, r_constraint, &stopped, opt))
+      uif_set |= (1 << i);
+    else if(stopped)
+      open |= (1 << i);
+
+    ast_free_unattached(r_constraint);
     ast_free(args);
     ast_free(params);
+  }
+
+  // A literal can have this type if the constraint only allows numbers and at
+  // least one number type fits.
+  if(!is_real || !is_number || ((uif_set == 0) && (open != 0)))
+  {
+    *undecided |= UIF_CONSTRAINED;
+    return UIF_NO_TYPES;
   }
 
   if(uif_set == 0)  // No legal types
@@ -492,12 +532,15 @@ static int uifset_formal_param(pass_opt_t* opt, ast_t* type_param_ref,
 
   chain->formal = type_param;
   chain->name = ast_name(ast_child(type_param));
+  chain->maybe_int = ((uif_set & UIF_INT_MASK) == 0) &&
+    ((open & UIF_INT_MASK) != 0);
   return uif_set | UIF_CONSTRAINED;
 }
 
 
 // Determine the UIF types that the given non-tuple union type may be
-static int uifset_union(pass_opt_t* opt, ast_t* type, lit_chain_t* chain)
+static int uifset_union(pass_opt_t* opt, ast_t* type, lit_chain_t* chain,
+  int* undecided)
 {
   pony_assert(type != NULL);
   pony_assert(ast_id(type) == TK_UNIONTYPE);
@@ -507,7 +550,7 @@ static int uifset_union(pass_opt_t* opt, ast_t* type, lit_chain_t* chain)
   // Process all elements of the union
   for(ast_t* p = ast_child(type); p != NULL; p = ast_sibling(p))
   {
-    int r = uifset(opt, p, chain);
+    int r = uifset_parts(opt, p, chain, undecided);
 
     if(r < UIF_NO_TYPES)  // Propagate errors
       return r;
@@ -523,22 +566,31 @@ static int uifset_union(pass_opt_t* opt, ast_t* type, lit_chain_t* chain)
     uif_set |= r;
   }
 
+  // A number type that fits one member fits the union, so it makes no
+  // difference if ponyc can't decide on it for another member. If the union has
+  // a type parameter it does, because the union can be ambiguous.
+  if((uif_set & UIF_CONSTRAINED) == 0)
+    *undecided &= ~uif_set;
+
   return uif_set;
 }
 
 
 // Determine the UIF types that the given non-tuple intersection type may be
-static int uifset_intersect(pass_opt_t* opt, ast_t* type, lit_chain_t* chain)
+static int uifset_intersect(pass_opt_t* opt, ast_t* type, lit_chain_t* chain,
+  int* undecided)
 {
   pony_assert(type != NULL);
   pony_assert(ast_id(type) == TK_ISECTTYPE);
 
   int uif_set = UIF_ALL_TYPES;
+  int possible = UIF_ALL_TYPES;
   int constraint = 0;
 
   for(ast_t* p = ast_child(type); p != NULL; p = ast_sibling(p))
   {
-    int r = uifset(opt, p, chain);
+    int stopped = 0;
+    int r = uifset_parts(opt, p, chain, &stopped);
 
     if(r < UIF_NO_TYPES)  // Propagate errors
       return r;
@@ -552,6 +604,7 @@ static int uifset_intersect(pass_opt_t* opt, ast_t* type, lit_chain_t* chain)
     {
       // A literal of an intersection is a type every member allows.
       uif_set &= r;
+      possible &= r | stopped;
     }
   }
 
@@ -567,12 +620,18 @@ static int uifset_intersect(pass_opt_t* opt, ast_t* type, lit_chain_t* chain)
     return constraint;
   }
 
+  *undecided |= possible & ~uif_set;
   return uif_set;
 }
 
 
-// Determine the UIF types that the given type may be
-static int uifset(pass_opt_t* opt, ast_t* type, lit_chain_t* chain)
+// Determine the UIF types that the given type may be. Adds the ones that ponyc
+// can't decide on, because a subtype check stopped, to `undecided`. For a type
+// parameter that at least one number type fits, they are in the result instead.
+// Adds UIF_CONSTRAINED to `undecided` if ponyc can't tell whether a literal can
+// have the type of a type parameter.
+static int uifset_parts(pass_opt_t* opt, ast_t* type, lit_chain_t* chain,
+  int* undecided)
 {
   pony_assert(chain != NULL);
 
@@ -582,10 +641,10 @@ static int uifset(pass_opt_t* opt, ast_t* type, lit_chain_t* chain)
   switch(ast_id(type))
   {
     case TK_UNIONTYPE:
-      return uifset_union(opt, type, chain);
+      return uifset_union(opt, type, chain, undecided);
 
     case TK_ISECTTYPE:
-      return uifset_intersect(opt, type, chain);
+      return uifset_intersect(opt, type, chain, undecided);
 
     case TK_ARROW:
     {
@@ -596,9 +655,9 @@ static int uifset(pass_opt_t* opt, ast_t* type, lit_chain_t* chain)
       ast_t* lower = viewpoint_lower(type, opt);
 
       if(lower == NULL)
-        return uifset(opt, ast_childidx(type, 1), chain);
+        return uifset_parts(opt, ast_childidx(type, 1), chain, undecided);
 
-      int r = uifset(opt, lower, chain);
+      int r = uifset_parts(opt, lower, chain, undecided);
       ast_free_unattached(lower);
       return r;
     }
@@ -607,13 +666,14 @@ static int uifset(pass_opt_t* opt, ast_t* type, lit_chain_t* chain)
       if(chain->cardinality != CHAIN_CARD_BASE) // Incorrect cardinality
         return UIF_NO_TYPES;
 
-      return uifset_formal_param(opt, type, chain);
+      return uifset_formal_param(opt, type, chain, undecided);
 
     case TK_TUPLETYPE:
       if(chain->cardinality != ast_childcount(type)) // Incorrect cardinality
         return UIF_NO_TYPES;
 
-      return uifset(opt, ast_childidx(type, chain->index), chain->next);
+      return uifset_parts(opt, ast_childidx(type, chain->index), chain->next,
+        undecided);
 
     case TK_NOMINAL:
       if(strcmp(ast_name(ast_childidx(type, 1)), "Array") == 0)
@@ -623,13 +683,13 @@ static int uifset(pass_opt_t* opt, ast_t* type, lit_chain_t* chain)
 
         ast_t* type_args = ast_childidx(type, 2);
         pony_assert(ast_childcount(type_args) == 1);
-        return uifset(opt, ast_child(type_args), chain->next);
+        return uifset_parts(opt, ast_child(type_args), chain->next, undecided);
       }
 
       if(chain->cardinality != CHAIN_CARD_BASE) // Incorrect cardinality
         return UIF_NO_TYPES;
 
-      return uifset_simple_type(opt, type);
+      return uifset_simple_type(opt, type, undecided);
 
     case TK_TYPEALIASREF:
     {
@@ -639,7 +699,7 @@ static int uifset(pass_opt_t* opt, ast_t* type, lit_chain_t* chain)
       if(unfolded == NULL)
         return UIF_ERROR;
 
-      int r = uifset(opt, unfolded, chain);
+      int r = uifset_parts(opt, unfolded, chain, undecided);
       ast_free_unattached(unfolded);
       return r;
     }
@@ -653,6 +713,24 @@ static int uifset(pass_opt_t* opt, ast_t* type, lit_chain_t* chain)
       pony_assert(0);
       return UIF_ERROR;
   }
+}
+
+
+// Like uifset_parts, but the result is UIF_UNDECIDED if a number type that
+// ponyc can't decide on makes a difference for the type that a literal gets.
+static int uifset(pass_opt_t* opt, ast_t* type, lit_chain_t* chain)
+{
+  int undecided = 0;
+  int r = uifset_parts(opt, type, chain, &undecided);
+
+  if((undecided == 0) || (r < UIF_NO_TYPES))
+    return r;
+
+  // More than one number type fits in any case.
+  if(((r & UIF_CONSTRAINED) == 0) && ((r & (r - 1)) != 0))
+    return r;
+
+  return UIF_UNDECIDED;
 }
 
 
@@ -844,17 +922,51 @@ static bool takes_fallback(const lit_fallback_t* fallback, lit_group_t group,
 }
 
 
+// Whether a float literal can have the type that `r`, a result of uifset,
+// gives.
+static bool uifset_valid_for_float(int r, const lit_chain_t* head)
+{
+  return ((r & UIF_INT_MASK) == 0) &&
+    (((r & UIF_CONSTRAINED) == 0) || !head->maybe_int);
+}
+
+
+// `r`, the result of uifset for the type that `literal` could get. A float
+// literal can't have a type that might be an integer type. So this is
+// UIF_UNDECIDED if ponyc can't tell whether the type parameter can be one.
+static int uifset_for_literal(int r, ast_t* literal, const lit_chain_t* head)
+{
+  if((ast_id(literal) == TK_FLOAT) && uifset_gives_type(r) &&
+    ((r & UIF_INT_MASK) == 0) && !uifset_valid_for_float(r, head))
+    return UIF_UNDECIDED;
+
+  return r;
+}
+
+
 // Fill the given UIF type cache. Reports an error if `type` allows more than
-// one type for the literal. If it allows none, reports an error only with
-// `report_errors`. `type` is the type of the value at `at` in the chain.
+// one type for the literal, or if ponyc can't tell which ones fit. If it allows
+// none, reports an error only with `report_errors`. `type` is the type of the
+// value at `at` in the chain. If `undecided` isn't NULL, sets it to whether the
+// error is that ponyc can't tell which types fit. No other type may be tried
+// then.
 static bool uif_type(pass_opt_t* opt, ast_t* literal, ast_t* type,
-  lit_chain_t* chain_head, const lit_chain_t* at, bool report_errors)
+  lit_chain_t* chain_head, const lit_chain_t* at, bool report_errors,
+  bool* undecided)
 {
   pony_assert(chain_head != NULL);
   pony_assert(chain_head->cardinality == CHAIN_CARD_BASE);
 
   chain_head->formal = NULL;
-  int r = uifset(opt, type, at->next);
+  int r = uifset_for_literal(uifset(opt, type, at->next), literal, chain_head);
+
+  if(undecided != NULL)
+    *undecided = r == UIF_UNDECIDED;
+
+  if(r == UIF_UNDECIDED)
+    ast_error(opt->check.errors, literal,
+      "could not infer literal type, because ponyc can't tell which number "
+      "types are subtypes of %s", ast_print_type(type, opt->strtab));
 
   if(r == UIF_AMBIGUOUS_UNION)
     ast_error(opt->check.errors, literal,
@@ -885,7 +997,7 @@ static bool uif_type(pass_opt_t* opt, ast_t* literal, ast_t* type,
   {
     chain_head->cached_type = uif;
     chain_head->cached_uif_index = uif_index;
-    chain_head->valid_for_float = ((r & UIF_INT_MASK) == 0);
+    chain_head->valid_for_float = uifset_valid_for_float(r, chain_head);
 
     if(uif_index >= 0)
       chain_head->name = _str_uif_types[uif_index].name;
@@ -900,8 +1012,9 @@ static bool uif_type(pass_opt_t* opt, ast_t* literal, ast_t* type,
 
 // Assign a UIF type from the given target type to the given AST. When
 // `sibling_fallback` is non-NULL and `target_type` gives no type for the
-// literal, checks each fallback in order before reporting an error on
-// `target_type`.
+// literal, checks each fallback in order. Stops at the first type that ponyc
+// can't decide on, which can be `target_type`. The error is about that type, or
+// about `target_type` if there is none.
 static bool uif_type_from_chain(pass_opt_t* opt, ast_t* literal,
   ast_t* target_type, lit_chain_t* chain, bool require_float,
   bool report_errors, const lit_fallback_t* sibling_fallback)
@@ -917,13 +1030,17 @@ static bool uif_type_from_chain(pass_opt_t* opt, ast_t* literal,
       errors_t* saved_errors = opt->check.errors;
       opt->check.errors = errors_alloc();
 
+      // The type that the error is about, and its place in the chain.
+      ast_t* error_type = target_type;
+      const lit_chain_t* error_at = chain_head;
+      bool undecided;
       bool ok = uif_type(opt, literal, target_type, chain_head, chain_head,
-        false);
+        false, &undecided);
 
       ast_t* too_large = NULL;
 
-      for(const lit_fallback_t* fb = sibling_fallback; !ok && (fb != NULL);
-        fb = fb->next)
+      for(const lit_fallback_t* fb = sibling_fallback;
+        !ok && !undecided && (fb != NULL); fb = fb->next)
       {
         chain_clear_cache(chain_head);
 
@@ -933,9 +1050,15 @@ static bool uif_type_from_chain(pass_opt_t* opt, ast_t* literal,
           break;
         }
 
-        ok = uif_type(opt, literal, fb->type, chain_head, fb->at, false) &&
-          takes_fallback(fb, chain->group, require_float,
+        ok = uif_type(opt, literal, fb->type, chain_head, fb->at, false,
+          &undecided) && takes_fallback(fb, chain->group, require_float,
             chain_head->valid_for_float);
+
+        if(undecided)
+        {
+          error_type = fb->type;
+          error_at = fb->at;
+        }
       }
 
       errors_free(opt->check.errors);
@@ -947,7 +1070,7 @@ static bool uif_type_from_chain(pass_opt_t* opt, ast_t* literal,
 
         if(report_errors && ((too_large == NULL) ||
           !control_value_too_large(opt, too_large, true)))
-          uif_type(opt, literal, target_type, chain_head, chain_head, true);
+          uif_type(opt, literal, error_type, chain_head, error_at, true, NULL);
 
         return false;
       }
@@ -956,7 +1079,7 @@ static bool uif_type_from_chain(pass_opt_t* opt, ast_t* literal,
     {
       // This is the first time we've needed this type, find it
       if(!uif_type(opt, literal, target_type, chain_head, chain_head,
-        report_errors))
+        report_errors, NULL))
         return false;
     }
   }
@@ -1630,32 +1753,34 @@ const lit_siblings_t* lit_siblings_add(ast_t* control,
 
 // The result of uifset for `literal`, whose value is at `chain`. `target_type`
 // is NULL if there is no expected type. If it gives no type, tries the
-// fallbacks in `siblings`. A result from a fallback that the literal doesn't
-// take is left out (takes_fallback).
+// fallbacks in `siblings`, but none after a type that ponyc can't decide on. A
+// result from a fallback that the literal doesn't take is left out
+// (takes_fallback).
 static int uifset_with_fallbacks(pass_opt_t* opt, ast_t* literal,
   ast_t* target_type, lit_chain_t* chain, const lit_siblings_t* siblings)
 {
   lit_chain_t* head = chain_base(chain);
   head->formal = NULL;
-  int r = (target_type != NULL) ?
-    uifset(opt, target_type, head->next) : UIF_NO_TYPES;
+  int r = (target_type != NULL) ? uifset_for_literal(
+    uifset(opt, target_type, head->next), literal, head) : UIF_NO_TYPES;
 
   if(siblings == NULL)
     return r;
 
   for(const lit_fallback_t* fb = siblings->fallback;
-    !uifset_gives_type(r) && (fb != NULL); fb = fb->next)
+    !uifset_gives_type(r) && (r != UIF_UNDECIDED) && (fb != NULL);
+    fb = fb->next)
   {
     head->formal = NULL;
 
     if(fb->too_large)
       return UIF_NO_TYPES;
 
-    r = uifset_at(opt, fb->type, fb->place, siblings->place,
-      (fb->at != NULL) ? fb->at->next : head->next);
+    r = uifset_for_literal(uifset_at(opt, fb->type, fb->place, siblings->place,
+      (fb->at != NULL) ? fb->at->next : head->next), literal, head);
 
     if(uifset_gives_type(r) && !takes_fallback(fb, chain->group,
-      ast_id(literal) == TK_FLOAT, (r & UIF_INT_MASK) == 0))
+      ast_id(literal) == TK_FLOAT, uifset_valid_for_float(r, head)))
       r = UIF_NO_TYPES;
   }
 
@@ -1882,6 +2007,15 @@ static bool literal_can_coerce(ast_t* literal_expr, ast_t* target_type,
           siblings);
       }
 
+      if(r == UIF_UNDECIDED)
+      {
+        lit_chain_t* head = chain_base(chain);
+        head->undecided = true;
+
+        if(head->skip_undecided)
+          return true;
+      }
+
       if(!uifset_gives_type(r))
         return false;
 
@@ -2081,12 +2215,28 @@ static bool literal_fits_type_impl(ast_t* literal_expr, ast_t* target_type,
     narrow_iftype, false, outer_stop, siblings,
     needs_outside ? &outside : NULL);
 
+  // If ponyc can't decide on a literal or on the type of the expression, that
+  // doesn't mean that it doesn't fit. The coercion, or the subtype check after
+  // it, reports the error. If another literal doesn't fit, the expression
+  // doesn't either.
+  bool undecided = chain.undecided;
+
+  if(undecided)
+  {
+    chain_init_head(&chain);
+    chain.skip_undecided = true;
+    undecided = literal_can_coerce(literal_expr, target_type, &chain, opt,
+      narrow_iftype, false, outer_stop, siblings, NULL);
+  }
+
   if(r && needs_outside)
   {
-    r = (outside != NULL) && is_subtype(outside, outer_target, NULL, opt);
+    r = (outside != NULL) &&
+      is_subtype_noting_guard(outside, outer_target, &undecided, opt);
     ast_free_unattached(outside);
   }
 
+  r = r || undecided;
   errors_free(opt->check.errors);
   opt->check.errors = errors;
   return r;
@@ -2419,9 +2569,11 @@ bool literal_is(ast_t* ast, pass_opt_t* opt)
 
 
 // Reports the error that uif_type reports for a single literal, for the first
-// literal that `target_type` allows more than one type for. Leaves out a
-// literal that `siblings` gives a type, and an iftype whose literals can still
-// get one from a peer operand. Returns false if there is no error.
+// literal that `target_type` allows more than one type for, or that ponyc can't
+// decide on a type for. Leaves out a literal that `siblings` gives a type. A
+// literal in an iftype with a peer operand can still get its type from there,
+// so that's an error only if ponyc can't decide. Returns false if there is no
+// error.
 static bool report_ambiguous_literal(ast_t* literal_expr, ast_t* target_type,
   lit_chain_t* chain, pass_opt_t* opt, const lit_siblings_t* siblings)
 {
@@ -2431,8 +2583,17 @@ static bool report_ambiguous_literal(ast_t* literal_expr, ast_t* target_type,
     (ast_id(type) != TK_OPERATORLITERAL)))
     return false;
 
-  if((ast_id(literal_expr) == TK_IFTYPE_SET) && iftype_has_peer(literal_expr))
-    return false;
+  lit_chain_t* head = chain_base(chain);
+
+  if((ast_id(literal_expr) == TK_IFTYPE_SET) && !head->only_undecided &&
+    iftype_has_peer(literal_expr))
+  {
+    head->only_undecided = true;
+    bool reported = report_ambiguous_literal(literal_expr, target_type, chain,
+      opt, siblings);
+    head->only_undecided = false;
+    return reported;
+  }
 
   // Control block literal
   if((ast_id(literal_expr) != TK_SEQ) && (ast_child(type) != NULL))
@@ -2469,12 +2630,12 @@ static bool report_ambiguous_literal(ast_t* literal_expr, ast_t* target_type,
         NULL);
 
       if((r == UIF_NO_TYPES) || uifset_gives_type(r) ||
+        (head->only_undecided && (r != UIF_UNDECIDED)) ||
         uifset_gives_type(uifset_with_fallbacks(opt, literal_expr, target_type,
           chain, siblings)))
         return false;
 
-      lit_chain_t* head = chain_base(chain);
-      uif_type(opt, literal_expr, target_type, head, head, false);
+      uif_type(opt, literal_expr, target_type, head, head, false, NULL);
       return true;
     }
 
@@ -2547,6 +2708,7 @@ bool literal_unify_control(ast_t* ast, pass_opt_t* opt)
       return true;
 
     // If the other branches allow more than one type, so does an expected type.
+    // If ponyc can't decide on their types, no other type may be tried.
     lit_chain_t chain;
     chain_init_head(&chain);
 

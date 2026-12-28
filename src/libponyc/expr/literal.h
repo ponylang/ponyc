@@ -88,11 +88,11 @@ bool coerce_literals_no_target(ast_t** astp, pass_opt_t* opt);
 void literal_report_no_type(ast_t* ast, const char* message, pass_opt_t* opt);
 
 /** Returns `type`, the type of a branch, without the parts that aren't a number
- * type but that a number fits, like an `Any val`. They give a literal in
- * another branch no type. In a tuple, such a part becomes a `_`. An `Array` of
- * only such parts is left out too. NULL if nothing is left. Takes ownership of
- * `type`, which can be the result. The caller frees the result with
- * ast_free_unattached.
+ * type but that a number fits, like an `Any val`, or that ponyc can't decide
+ * on. They give a literal in another branch no type. In a tuple, such a part
+ * becomes a `_`. An `Array` of only such parts is left out too. NULL if nothing
+ * is left. Takes ownership of `type`, which can be the result. The caller frees
+ * the result with ast_free_unattached.
  */
 ast_t* literal_drop_number_supertypes(pass_opt_t* opt, ast_t* type);
 
@@ -111,6 +111,8 @@ ast_t* literal_drop_number_supertypes(pass_opt_t* opt, ast_t* type);
 /// returns false for a `literal_expr` that contains an array literal if a
 /// literal needs a type from `siblings`, or if `siblings->whole` is true.
 /// Doesn't check the range of a literal that gets its type from `target_type`.
+/// Also returns true if ponyc can't tell whether a literal or the resulting
+/// expression type fits, so that the check that follows reports the error.
 /// Reports no errors and leaves the AST unchanged.
 bool literal_fits_type_leaving(ast_t* literal_expr, ast_t* target_type,
   ast_t* outer_stop, const lit_siblings_t* siblings, pass_opt_t* options);

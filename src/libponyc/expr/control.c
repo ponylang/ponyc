@@ -2849,8 +2849,15 @@ static void add_branch_types(pass_opt_t* opt, ast_t* iftype, ast_t* set,
       continue;
 
     // The type of an iftype can have the declared type of what takes its value
-    // in place of a branch's own type.
-    ast_t* inner = iftype_of_value(branches[i]);
+    // in place of a branch's own type. A `recover` around the iftype has that
+    // type too, and the capability of the `recover` makes no difference for a
+    // number.
+    ast_t* value = branch_value(branches[i]);
+
+    while((ast_id(value) == TK_RECOVER) && !is_type_literal(ast_type(value)))
+      value = branch_value(ast_childidx(value, 1));
+
+    ast_t* inner = iftype_of_value(value);
 
     if(inner != NULL)
     {
