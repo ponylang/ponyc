@@ -813,6 +813,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Allow a capability set without a type in a type parameter's constraint ([PR #8774](https://github.com/ponylang/ponyc/pull/8774))
 - Allow a capability set without a type in an iftype condition ([PR #8805](https://github.com/ponylang/ponyc/pull/8805))
 - Allow FFI calls in the default methods of traits and interfaces ([PR #8982](https://github.com/ponylang/ponyc/pull/8982))
+- Add `AST.explicit_capability` to `pony_compiler` ([PR #9374](https://github.com/ponylang/ponyc/pull/9374))
 
 ### Changed
 
