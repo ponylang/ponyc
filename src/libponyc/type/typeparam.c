@@ -1151,7 +1151,7 @@ static cap_eph_mask_t cap_constraint_mask_walk(ast_t* type,
       int count = 0;
       cap_eph_mask_t mask = 0;
 
-      if(viewpoint_possible_caps(type, caps, ephs, &count, NULL))
+      if(viewpoint_written_caps(type, caps, ephs, &count, NULL))
       {
         for(int i = 0; i < count; i++)
           mask |= cap_eph_bit(caps[i], ephs[i]);
@@ -3836,7 +3836,7 @@ static int start_caps(ast_t* ref, token_id* caps, token_id* ephs,
   type_clear_changes(plain);
   type_set_eph(plain, TK_NONE);
   int count = 0;
-  bool listed = viewpoint_possible_caps(plain, caps, ephs, &count, opt);
+  bool listed = viewpoint_written_caps(plain, caps, ephs, &count, opt);
   pony_assert(listed);
   (void)listed;
   ast_free_unattached(plain);
@@ -4010,7 +4010,7 @@ static ast_t* with_fixed_cap(ast_t* type, ast_t* ref, pass_opt_t* opt)
   token_id cap = TK_TAG;
   token_id eph = TK_NONE;
 
-  if(viewpoint_possible_caps(ref, caps, ephs, &count, opt) && (count > 0))
+  if(viewpoint_written_caps(ref, caps, ephs, &count, opt) && (count > 0))
   {
     cap = caps[0];
     eph = ephs[0];

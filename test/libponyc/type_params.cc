@@ -2774,12 +2774,10 @@ TEST_F(TypeParamsTest, CapSetTypeParamConstraint_NoLowerBoundMessage)
   DO(test_expected_error_frames(src, "ir", errs, frames));
 }
 
-TEST_F(TypeParamsTest, CapSetTypeParamConstraint_NarrowedSetTooWide)
+TEST_F(TypeParamsTest, CapSetTypeParamConstraint_NarrowedByAUnion)
 {
-  // Inside the iftype, Z's type argument can only be A ref, so this program
-  // is valid. But the narrowed Z keeps the capability set #read, and A ref
-  // isn't in constraint Z for val. The compiler rejects the program until
-  // the narrowed set is exact. See ponylang/ponyc#7983.
+  // Z's constraint allows ref, val and box, and the iftype allows ref and tag.
+  // So Z's type argument is A ref inside the iftype.
   const char* src =
     "class A\n"
     "class C[X, Y: X]\n"
@@ -2790,7 +2788,7 @@ TEST_F(TypeParamsTest, CapSetTypeParamConstraint_NarrowedSetTooWide)
     "actor Main\n"
     "  new create(env: Env) => None\n";
 
-  TEST_ERRORS_1(src, "type argument is outside its constraint");
+  TEST_COMPILE(src);
 }
 
 TEST_F(TypeParamsTest, CapSetTypeParamConstraint_ValidUses)
@@ -4949,8 +4947,8 @@ TEST_F(TypeParamsTest, ValueThatDoesntFitEveryElementOfAUnionConstraint)
       "    iftype A <: C iso^ then let y: A! = c end", assign},
     {"fun f[A: (C #any* & (C #any* | C box))](c: C trn) => let y: A! = c",
       assign},
-    // For C ref, iso->A is a tag.
-    {"fun f[A: (C trn | C ref)](s: iso->A) =>\n"
+    // For C box, iso->A is a tag.
+    {"fun f[A: (C trn | C box)](s: iso->A) =>\n"
       "    match consume s | let y: A => None end",
       "this capture violates capabilities"},
     // A constraint check compares exactly, and A! can be a C tag.
@@ -5039,14 +5037,13 @@ TEST_F(TypeParamsTest, UnionConstraintErrorWithOneElementLeft)
 
 TEST_F(TypeParamsTest, MethodCallOnAFieldWithAUnionConstraint)
 {
-  // In a fun box method, a is this->A, and the check of that counts tag.
+  // In a fun box method, a is this->A. A is never a tag.
   std::string prefix = std::string(union_constraint_types) +
     "class V[A: (C trn | D box)]\n"
     "  let a: A\n"
     "  new create(a': A) => a = consume a'\n";
   std::string in_box = prefix + "  fun box m() => a.b()\n";
-  TEST_ERRORS_1(in_box.c_str(),
-    "receiver type is not a subtype of target type");
+  TEST_COMPILE(in_box.c_str());
 
   TearDown();
   SetUp();

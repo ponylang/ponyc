@@ -13033,6 +13033,8 @@ TEST_F(TraitsTest, InheritedGuardThatDiffersWithTwoSetsOfTypeArguments)
 
   // The guard always holds in T[String, String, U8] and T[String, String, U16],
   // which C gets through the traits in between. It's undecided in those traits.
+  // With N, the two sets of type arguments meet where the guard is undecided.
+  // With M1 and M2, they meet in C, where only C's own body is left.
   const char* twice_t =
     "trait T[P: Any #any, Q: Any #any, A: Any val]\n"
     "  fun f[X: P, Y: X](): U8 => 0\n"
@@ -13070,9 +13072,7 @@ TEST_F(TraitsTest, InheritedGuardThatDiffersWithTwoSetsOfTypeArguments)
     {std::string(cap_t) + cap_n + cap_same_sets, in_n},
     {std::string(cap_same_sets) + cap_n + cap_t, in_n},
     {std::string(twice_t) + twice_n, in_n},
-    {std::string(twice_n) + twice_t, in_n},
-    {std::string(twice_t) + twice_m, in_c},
-    {std::string(twice_m) + twice_t, in_c}
+    {std::string(twice_n) + twice_t, in_n}
   };
 
   for(size_t i = 0; i < (sizeof(programs) / sizeof(programs[0])); i++)
@@ -13082,6 +13082,19 @@ TEST_F(TraitsTest, InheritedGuardThatDiffersWithTwoSetsOfTypeArguments)
     SetUp();
     const char* errs[] = {programs[i].error, NULL};
     DO(test_expected_errors(programs[i].src.c_str(), "verify", errs));
+  }
+
+  const std::string decided[] = {
+    std::string(twice_t) + twice_m,
+    std::string(twice_m) + twice_t
+  };
+
+  for(const std::string& src : decided)
+  {
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    DO(test_compile(src.c_str(), "verify"));
   }
 
   // N has the specialization with a body twice, once with a guard for U8 and
@@ -13292,11 +13305,11 @@ TEST_F(TraitsTest, InheritedGuardInTraitThatPassesATypeParameterTwice)
     "primitive D\n"
     "  fun apply(): U8 => 1\n"
 
-    "trait T[P: Any #any, Q: P]\n"
+    "trait T[P: Any #any, Q: P, R: Any #any]\n"
     "  fun f[X: P](n: U8 = D()): U8 => 0\n"
-    "  fun f[X: P](n: U8 = D()): U8 iftype Q <: X => 1\n"
+    "  fun f[X: P](n: U8 = D()): U8 iftype Q <: X and R <: U8 => 1\n"
 
-    "trait N[P: Any #any] is T[U8, U8]\n"
+    "trait N[P: Any #any] is T[U8, U8, P]\n"
 
     "class C is N[U8]\n"
   };

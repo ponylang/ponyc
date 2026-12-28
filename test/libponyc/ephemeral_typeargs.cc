@@ -289,10 +289,8 @@ TEST_F(EphemeralTypeargsTest, ParameterCantBeEphemeral)
   TEST_ERRORS(src, bad, bad, bad, bad, bad, bad, bad);
 }
 
-// TODO(#7382): the condition only holds for a C tag, so a T^ is never an iso^
-// after it. This and the program of ConditionOnTagKeepsIsoInParameter should
-// compile.
-TEST_F(EphemeralTypeargsTest, ConditionOnTagKeepsIsoInTypeArgument)
+// The condition only holds for a C tag, so a T^ is never an iso^ after it.
+TEST_F(EphemeralTypeargsTest, ConditionOnTagRulesOutIsoInTypeArgument)
 {
   const char* src =
     "class C\n"
@@ -303,9 +301,11 @@ TEST_F(EphemeralTypeargsTest, ConditionOnTagKeepsIsoInTypeArgument)
     "actor Main\n"
     "  new create(env: Env) => None\n";
 
-  TEST_ERRORS(src, outside);
+  TEST_COMPILE(src);
 }
 
+// TODO(#7382): this should compile, because T can only be a C tag in the
+// branch.
 TEST_F(EphemeralTypeargsTest, ConditionOnTagKeepsIsoInParameter)
 {
   const char* src =

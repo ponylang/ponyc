@@ -58,7 +58,16 @@ enum
 
   // Set while is_extractable or is_extractable_subtype_only runs. See
   // is_extractable for what it changes.
-  MODE_EXTRACTABLE = 1 << 3
+  MODE_EXTRACTABLE = 1 << 3,
+
+  // The operand or the pattern of an enclosing match is a viewpoint.
+  MODE_VIEWPOINT = 1 << 4,
+
+  // The pattern is in the constraint of a type parameter. Not set if the
+  // operand is a type parameter seen through a viewpoint, and each capability
+  // that it can have fits each one that the pattern's type parameter can have.
+  // See can_be_other_part.
+  MODE_PARAM_PART = 1 << 5
 };
 
 static __pony_thread_local int match_mode = 0;
@@ -1502,7 +1511,7 @@ static bool find_open_arrow_walk(ast_t* type, ast_t* a, ast_t* b,
   {
     case TK_ARROW:
     {
-      if(viewpoint_reifyarrow_left_narrowed_pair(type, a, b, r_a, r_b, opt))
+      if(viewpoint_reifyarrow_left_pair(type, a, b, r_a, r_b, opt))
         return true;
 
       const void* known;
@@ -2575,7 +2584,8 @@ static bool pair_alias_compat(ast_t* pair, pass_opt_t* opt)
   ast_t* split = NULL;
 
   if(typeparam != NULL)
-    split = viewpoint_reifytypeparam_narrowed(pair, typeparam, opt);
+    viewpoint_reifytypeparam_pair(pair, NULL, typeparam, NULL, &split, NULL,
+      opt);
   else if(type_contains_thistype(pair))
     split = viewpoint_reifythis(pair, opt);
 
@@ -2930,6 +2940,80 @@ static matchtype_t is_nominal_match_tuple(ast_t* operand, ast_t* pattern,
   return MATCHTYPE_ACCEPT;
 }
 
+// Whether each capability that `operand` can have fits each one that `pattern`
+// can have.
+static bool every_cap_fits(ast_t* operand, ast_t* pattern, pass_opt_t* opt)
+{
+  token_id o_caps[CAP_SPLIT_MAX];
+  token_id o_ephs[CAP_SPLIT_MAX];
+  token_id p_caps[CAP_SPLIT_MAX];
+  token_id p_ephs[CAP_SPLIT_MAX];
+  int o_count = 0;
+  int p_count = 0;
+
+  if(!viewpoint_possible_caps(operand, o_caps, o_ephs, &o_count, opt) ||
+    !viewpoint_possible_caps(pattern, p_caps, p_ephs, &p_count, opt))
+    return false;
+
+  for(int i = 0; i < o_count; i++)
+  {
+    for(int j = 0; j < p_count; j++)
+    {
+      if(!is_cap_sub_cap_bound(o_caps[i], o_ephs[i], p_caps[j], p_ephs[j]))
+        return false;
+    }
+  }
+
+  return true;
+}
+
+// Whether `operand` is a type parameter that is seen as another capability than
+// its type argument has, as in an iso->X.
+static bool view_changes_cap(ast_t* operand)
+{
+  // The upper bound of a viewpoint can start from fewer capabilities than X can
+  // have.
+  cap_member_t starts[CAP_MEMBERS_MAX];
+  int start_count = cap_members(type_start_cap(operand), TK_NONE, starts);
+  cap_member_t caps[CAP_MEMBERS_MAX];
+  int count = cap_members(TK_CAP_ANY, TK_NONE, caps);
+  count = typeparam_keep_permitted_caps(operand, caps, count);
+
+  for(int i = 0; i < count; i++)
+  {
+    bool same = false;
+
+    for(int j = 0; !same && (j < start_count); j++)
+    {
+      token_id cap;
+      same = (starts[j].cap == caps[i].cap) && cap_series_replay(operand,
+        starts[j].cap, starts[j].eph, &cap, NULL) && (cap == caps[i].cap);
+    }
+
+    if(!same)
+      return true;
+  }
+
+  return false;
+}
+
+// Whether `operand`, a type parameter, or the pattern is seen through a
+// viewpoint.
+static bool match_has_viewpoint(ast_t* operand)
+{
+  return in_mode(MODE_VIEWPOINT) || view_changes_cap(operand);
+}
+
+// Whether two references to the type parameter `def`, one in the operand and
+// one in the pattern, can stand for different parts of the type argument. That
+// is so in the constraint of another type parameter: with Y: (X | None), Y's
+// type argument can be the C val of an X that is a (C iso | C val). An X that
+// is always one concrete type has no such parts.
+static bool can_be_other_part(ast_t* def)
+{
+  return in_mode(MODE_PARAM_PART) && !is_constructable(def);
+}
+
 static matchtype_t is_typeparam_match_typeparam(ast_t* operand, ast_t* pattern,
   errorframe_t* errorf, bool report_reject, pass_opt_t* opt)
 {
@@ -2950,17 +3034,34 @@ static matchtype_t is_typeparam_match_typeparam(ast_t* operand, ast_t* pattern,
 
   if(operand_def == pattern_def)
   {
+    // Without a viewpoint, the match compares the two as one type argument even
+    // if they can be different parts of it, and code generation rejects type
+    // arguments that make it unsafe (ponylang/ponyc#3956).
+    if(match_has_viewpoint(operand) && can_be_other_part(pattern_def))
+    {
+      // The caller compares with each type in X's constraint instead.
+      return MATCHTYPE_REJECT;
+    }
+
     if(cap_series_empty(operand) && cap_series_empty(pattern) &&
       !is_cap_star(o_cap) && !is_cap_star(p_cap))
     {
-      r = is_cap_sub_cap_bound(o_cap, o_eph, p_cap, p_eph) ?
-        MATCHTYPE_ACCEPT : MATCHTYPE_DENY_CAP;
+      // With two different capabilities, the operand can have one that the
+      // pattern doesn't, so only two that are the same are compared for each
+      // capability that the type argument can have.
+      cap_series_failure_t ignore;
+      bool ok = is_cap_sub_cap_bound(o_cap, o_eph, p_cap, p_eph) ||
+        ((o_cap == p_cap) && cap_series_compare_permitted(operand, pattern,
+          is_cap_sub_cap_bound, &ignore));
+      r = ok ? MATCHTYPE_ACCEPT : MATCHTYPE_DENY_CAP;
     } else {
       // Both stand for the same type argument. For each capability it can
       // have, replay both sides' recorded changes and compare the results.
       cap_series_failure_t fail;
 
-      if(cap_series_compare(operand, pattern, is_cap_sub_cap_bound, &fail))
+      if(cap_series_compare(operand, pattern, is_cap_sub_cap_bound, &fail) ||
+        cap_series_compare_permitted(operand, pattern, is_cap_sub_cap_bound,
+          &fail))
       {
         r = MATCHTYPE_ACCEPT;
       } else {
@@ -2992,7 +3093,8 @@ static matchtype_t is_typeparam_match_typeparam(ast_t* operand, ast_t* pattern,
               cap_series_failure_t ignore;
 
               if(cap_series_compare(consumed, pattern, is_cap_sub_cap_bound,
-                &ignore))
+                &ignore) || cap_series_compare_permitted(consumed, pattern,
+                is_cap_sub_cap_bound, &ignore))
                 ast_error_frame(errorf, type_cap_pos(operand),
                   EPHEMERAL_CAP_HINT);
 
@@ -3140,18 +3242,6 @@ static matchtype_t eval_reified_pair(ast_t* r_operand, ast_t* r_pattern,
   return ok;
 }
 
-// Whether `type` is an arrow that can adapt through an iso^ or trn^, or has one
-// in its left or right side.
-static bool arrow_views_ephemeral(ast_t* type, pass_opt_t* opt)
-{
-  if(ast_id(type) != TK_ARROW)
-    return false;
-
-  AST_GET_CHILDREN(type, left, right);
-  return viewpoint_left_is_ephemeral_isolated(left, NULL, opt) ||
-    arrow_views_ephemeral(left, opt) || arrow_views_ephemeral(right, opt);
-}
-
 static bool match_reify_arrow(ast_t* operand, ast_t* pattern,
   bool arrow_is_operand, matchtype_t* result, errorframe_t* errorf,
   bool report_reject, pass_opt_t* opt)
@@ -3161,7 +3251,7 @@ static bool match_reify_arrow(ast_t* operand, ast_t* pattern,
   ast_t* r_arrow = NULL;
   ast_t* r_other = NULL;
 
-  if(viewpoint_reifyarrow_left_narrowed_pair(arrow, arrow, other, &r_arrow,
+  if(viewpoint_reifyarrow_left_pair(arrow, arrow, other, &r_arrow,
     &r_other, opt))
   {
     ast_t* r_operand = arrow_is_operand ? r_arrow : r_other;
@@ -3380,13 +3470,42 @@ static matchtype_t arrow_null_bound_result(ast_t* operand, ast_t* pattern,
   return MATCHTYPE_DENY_CAP;
 }
 
+// Whether `operand` always matches `pattern`, one of which is an arrow whose
+// left side has no open viewpoint variable. This is for an arrow whose bound
+// isn't accepted. The bound is one type for all the capabilities that a type
+// argument can have: with A: (C trn | C ref), iso->A is always a C iso, but its
+// upper bound is a C tag. So compare the two as types, and then match them for
+// each capability of the type parameter at the right end.
+//
+// Try the bound first. Y: (X & T box) says how Y relates to X, and the split of
+// X loses that.
+static bool accepts_each_instance(ast_t* operand, ast_t* pattern,
+  bool arrow_is_operand, pass_opt_t* opt)
+{
+  if(is_subtype(operand, pattern, NULL, opt))
+    return true;
+
+  ast_t* r_operand = NULL;
+  ast_t* r_pattern = NULL;
+  bool split = arrow_is_operand ?
+    viewpoint_reifyarrow_with(operand, pattern, NULL, &r_operand, &r_pattern,
+      opt) :
+    viewpoint_reifyarrow_with(pattern, operand, NULL, &r_pattern, &r_operand,
+      opt);
+
+  if(!split)
+    return false;
+
+  bool ok = eval_reified_pair(r_operand, r_pattern, NULL, false, opt) ==
+    MATCHTYPE_ACCEPT;
+  ast_free_unattached(r_operand);
+  ast_free_unattached(r_pattern);
+  return ok;
+}
+
 static matchtype_t is_arrow_match_x(ast_t* operand, ast_t* pattern,
   errorframe_t* errorf, bool report_reject, pass_opt_t* opt)
 {
-  // (T1->T2) <: T3   (T1->T2 views through an iso^ or trn^)
-  // ---
-  // (T1->T2) match T3
-  //
   // forall K' in S . (T1->T2){S |-> K'} match T3{S |-> K'}
   // ---
   // (T1->T2) match T3
@@ -3395,26 +3514,35 @@ static matchtype_t is_arrow_match_x(ast_t* operand, ast_t* pattern,
   // ---
   // (T1->T2) match T3
   //
-  // The upper bound can be a type that the pattern doesn't accept, although the
-  // operand fits the pattern for each type argument. With `A: Any #any`, the
-  // bound of `iso^->A` is a tag, and `iso^->A` always fits `val->A`.
-  if(arrow_views_ephemeral(operand, opt) &&
-    is_subtype(operand, pattern, NULL, opt))
-    return MATCHTYPE_ACCEPT;
-
+  // (T1->T2) <: T3
+  // ---
+  // (T1->T2) match T3
+  //
+  // forall K' in S . (T1->T2){X |-> K'} match T3{X |-> K'}   (X in T2)
+  // ---
+  // (T1->T2) match T3
   matchtype_t ok;
 
   if(match_reify_arrow(operand, pattern, true, &ok, errorf, report_reject, opt))
     return ok;
 
+  int saved = mode_enter(MODE_VIEWPOINT);
   ast_t* operand_upper = viewpoint_upper(operand, opt);
 
-  if(operand_upper == NULL)
-    return arrow_null_bound_result(operand, pattern, true, errorf,
-      report_reject, opt);
+  ok = (operand_upper == NULL) ? MATCHTYPE_DENY_CAP :
+    is_x_match_x(operand_upper, pattern, NULL, false, opt);
 
-  ok = is_x_match_x(operand_upper, pattern, errorf, report_reject, opt);
+  if((ok == MATCHTYPE_DENY_CAP) &&
+    accepts_each_instance(operand, pattern, true, opt))
+    ok = MATCHTYPE_ACCEPT;
+  else if(operand_upper == NULL)
+    ok = arrow_null_bound_result(operand, pattern, true, errorf,
+      report_reject, opt);
+  else if((ok != MATCHTYPE_ACCEPT) && (errorf != NULL))
+    is_x_match_x(operand_upper, pattern, errorf, report_reject, opt);
+
   ast_free_unattached(operand_upper);
+  match_mode = saved;
   return ok;
 }
 
@@ -3884,7 +4012,14 @@ static matchtype_t is_x_match_typeparam(ast_t* operand, ast_t* pattern,
   }
 
   // Otherwise, match the constraint.
+  int saved = mode_enter(MODE_PARAM_PART);
+
+  if((ast_id(operand) == TK_TYPEPARAMREF) && match_has_viewpoint(operand) &&
+    every_cap_fits(operand, pattern, opt))
+    match_mode &= ~MODE_PARAM_PART;
+
   ok = is_x_match_bound(operand, pattern_upper, errorf, report_reject, opt);
+  match_mode = saved;
   ast_free_unattached(pattern_upper);
   return ok;
 }
@@ -3899,20 +4034,37 @@ static matchtype_t is_x_match_arrow(ast_t* operand, ast_t* pattern,
   // T1 match lowerbound(T2->T3)   (when no open viewpoint variable remains)
   // ---
   // T1 match T2->T3
+  //
+  // T1 <: (T2->T3)
+  // ---
+  // T1 match T2->T3
+  //
+  // forall K' in S . T1{X |-> K'} match (T2->T3){X |-> K'}   (X in T3)
+  // ---
+  // T1 match T2->T3
   matchtype_t ok;
 
   if(match_reify_arrow(operand, pattern, false, &ok, errorf, report_reject,
     opt))
     return ok;
 
+  int saved = mode_enter(MODE_VIEWPOINT);
   ast_t* pattern_lower = viewpoint_lower(pattern, opt);
 
-  if(pattern_lower == NULL)
-    return arrow_null_bound_result(operand, pattern, false, errorf,
-      report_reject, opt);
+  ok = (pattern_lower == NULL) ? MATCHTYPE_DENY_CAP :
+    is_x_match_bound(operand, pattern_lower, NULL, false, opt);
 
-  ok = is_x_match_bound(operand, pattern_lower, errorf, report_reject, opt);
+  if((ok == MATCHTYPE_DENY_CAP) &&
+    accepts_each_instance(operand, pattern, false, opt))
+    ok = MATCHTYPE_ACCEPT;
+  else if(pattern_lower == NULL)
+    ok = arrow_null_bound_result(operand, pattern, false, errorf,
+      report_reject, opt);
+  else if((ok != MATCHTYPE_ACCEPT) && (errorf != NULL))
+    is_x_match_bound(operand, pattern_lower, errorf, report_reject, opt);
+
   ast_free_unattached(pattern_lower);
+  match_mode = saved;
   return ok;
 }
 

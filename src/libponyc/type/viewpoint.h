@@ -202,9 +202,10 @@ typedef bool viewpoint_cap_map_t(token_id* cap, token_id* eph);
 bool viewpoint_isolated_to_ref(token_id* cap, token_id* eph);
 
 /**
- * The innermost target of an arrow, with the least upper bound (`upper`) or
- * the greatest lower bound of the capabilities the arrow can have, recorded
- * as a `kind` change at `pos`. When `map` isn't NULL, each capability is
+ * The innermost target of `arrow`. If `arrow` is a type parameter reference,
+ * that's `arrow` itself. It has the least upper bound (`upper`) or the greatest
+ * lower bound of the capabilities that `arrow` can have, recorded as a `kind`
+ * change at `pos`. When `map` isn't NULL, each capability is
  * changed by it first, and `changed`, if not NULL, says whether any was.
  * NULL when the capabilities can't be listed, have no greatest lower bound,
  * or the target isn't a nominal type or a type parameter. The result loses
@@ -543,7 +544,7 @@ bool viewpoint_possible_caps(ast_t* type, token_id* caps, token_id* ephs,
 /**
  * Whether two arrows are the same type apart from their whole-type `!` and `^`
  * steps (arrow_mods), and can be read. If so, adds the capabilities that they
- * can have without those steps, as viewpoint_possible_caps does. At each
+ * can have without those steps, as viewpoint_written_caps does. At each
  * instantiation, both arrows have the same capability before their steps.
  */
 bool viewpoint_caps_without_steps(ast_t* a, ast_t* b, token_id* caps,
@@ -558,10 +559,10 @@ bool viewpoint_readable_caps(ast_t* type, token_id* caps, token_id* ephs,
   int* count, pass_opt_t* opt);
 
 /**
- * As viewpoint_possible_caps, but a type parameter in `type` has only the
- * capabilities that typeparamref_possible_caps gives.
+ * As viewpoint_possible_caps, but a type parameter in `type` has each
+ * capability in the set that is written on it.
  */
-bool viewpoint_narrowed_caps(ast_t* type, token_id* caps, token_id* ephs,
+bool viewpoint_written_caps(ast_t* type, token_id* caps, token_id* ephs,
   int* count, pass_opt_t* opt);
 
 /**
@@ -599,22 +600,41 @@ bool viewpoint_this_can_be_ref(pass_opt_t* opt);
 void mark_enclosing_this(ast_t* type);
 
 /**
- * Returns a tuple of type reified with every possible instantiation of
- * typeparamref. If there is only one possible instantiation, this returns
- * NULL.
+ * Returns a tuple of `type` reified with each capability that `typeparamref`
+ * can have, given its constraint and each enclosing iftype. If those rule out
+ * every capability, uses each one in the set. The tuple can have one element.
+ * Returns NULL if `typeparamref` doesn't start from a capability
+ * set.
  */
 ast_t* viewpoint_reifytypeparam(ast_t* type, ast_t* typeparamref,
   pass_opt_t* opt);
 
 /**
- * Like viewpoint_reifytypeparam, but keeps only the capabilities allowed by
- * typeparamref's constraint and enclosing `iftype` narrowings, falling back to
- * the full capability set if none remain. Returns NULL only when
- * typeparamref's start capability is not a capability set; when narrowing
- * leaves a single capability, returns a one-element tuple.
+ * Splits `a` and `b` together into a tuple of each, with an element for each
+ * capability that the type argument for `typeparamref` can have. This can limit
+ * what another type parameter in `a` or `b` is: with `X: C #any` and `Y: X`, an
+ * X that is a ref means that Y is a ref. Such a type parameter is set too, with
+ * an element for each possible combination.
+ *
+ * `sub` is the one of `a` and `b` that has to be a subtype of the other one, or
+ * NULL if neither has to be. With `X: Any #any` and `Y: X`, the type argument
+ * for X can be a union, and the one for Y only a part of it. The capability of
+ * a value of type X then says nothing about Y. So the two are set together only
+ * if `sub` ends in Y and the other type ends in X.
+ *
+ * `b` and `r_b` can be NULL. Returns false if there is nothing to split. The
+ * caller is responsible for freeing *r_a and *r_b.
  */
-ast_t* viewpoint_reifytypeparam_narrowed(ast_t* type, ast_t* typeparamref,
-  pass_opt_t* opt);
+bool viewpoint_reifytypeparam_pair(ast_t* a, ast_t* b, ast_t* typeparamref,
+  ast_t* sub, ast_t** r_a, ast_t** r_b, pass_opt_t* opt);
+
+/**
+ * Whether the type parameter that `bound` refers to is the one that `ref`
+ * refers to, or a constraint makes it an upper bound of that one: X bounds Y
+ * for Y: X! and for Y: (X & T). Any capability on the two references has no
+ * effect.
+ */
+bool viewpoint_typeparam_bounds(ast_t* bound, ast_t* ref);
 
 /**
  * Reifies the first `this` or generic type parameter in an arrow type into a
@@ -627,32 +647,30 @@ ast_t* viewpoint_reifyarrow(ast_t* type, pass_opt_t* opt);
  * Like viewpoint_reifyarrow on `arrow`, and reifies `other`, which can be any
  * type, with the same split, so that each element of `r_other` goes with the
  * element of `r_arrow` at the same position. Returns false if `arrow` has
- * nothing to reify. The caller is responsible for freeing *r_arrow and
- * *r_other.
+ * nothing to reify. `sub` is as for viewpoint_reifytypeparam_pair. The caller
+ * is responsible for freeing *r_arrow and *r_other.
  */
-bool viewpoint_reifyarrow_with(ast_t* arrow, ast_t* other, ast_t** r_arrow,
-  ast_t** r_other, pass_opt_t* opt);
+bool viewpoint_reifyarrow_with(ast_t* arrow, ast_t* other, ast_t* sub,
+  ast_t** r_arrow, ast_t** r_other, pass_opt_t* opt);
 
 /**
  * Reifies `a` and `b` in lockstep using the first `this` or capability-set
  * type parameter on a left side of `arrow` (leaving a final right-side type
- * parameter intact). Splits type parameters with the same narrowing, fallback,
- * and one-element-tuple rules as `viewpoint_reifytypeparam_narrowed`. Returns
- * false if `arrow` has nothing to reify. The caller is responsible for freeing
- * *r_a and *r_b.
+ * parameter intact). Returns false if `arrow` has nothing to reify. The caller
+ * is responsible for freeing *r_a and *r_b.
  */
-bool viewpoint_reifyarrow_left_narrowed_pair(ast_t* arrow, ast_t* a, ast_t* b,
+bool viewpoint_reifyarrow_left_pair(ast_t* arrow, ast_t* a, ast_t* b,
   ast_t** r_a, ast_t** r_b, pass_opt_t* opt);
 
 /**
  * Reifies a pair of arrow types into tuples by scanning `a` for the first
  * `this` or generic type parameter and applying that expansion to both `a` and
  * `b`. Returns true if r_a and r_b are set to new reified tuples, or false if
- * `a` has no reifiable elements. The caller is responsible for freeing *r_a
- * and *r_b.
+ * `a` has no reifiable elements. `sub` is as for viewpoint_reifytypeparam_pair.
+ * The caller is responsible for freeing *r_a and *r_b.
  */
-bool viewpoint_reifypair(ast_t* a, ast_t* b, ast_t** r_a, ast_t** r_b,
-  pass_opt_t* opt);
+bool viewpoint_reifypair(ast_t* a, ast_t* b, ast_t* sub, ast_t** r_a,
+  ast_t** r_b, pass_opt_t* opt);
 
 // Check whether a type AST contains any TK_THISTYPE node.
 bool type_contains_thistype(ast_t* ast);

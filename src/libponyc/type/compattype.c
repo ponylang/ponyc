@@ -160,7 +160,7 @@ static bool is_arrow_compat_arrow(ast_t* a, ast_t* b, bool allow_ephemeral,
   ast_t* r_a;
   ast_t* r_b;
 
-  if(viewpoint_reifypair(a, b, &r_a, &r_b, opt))
+  if(viewpoint_reifypair(a, b, NULL, &r_a, &r_b, opt))
   {
     bool ok = is_compat_type(r_a, r_b, allow_ephemeral, opt);
     ast_free_unattached(r_a);
@@ -169,7 +169,7 @@ static bool is_arrow_compat_arrow(ast_t* a, ast_t* b, bool allow_ephemeral,
   }
 
   // viewpoint_reifypair scans only its first type.
-  if(viewpoint_reifypair(b, a, &r_b, &r_a, opt))
+  if(viewpoint_reifypair(b, a, NULL, &r_b, &r_a, opt))
   {
     bool ok = is_compat_type(r_a, r_b, allow_ephemeral, opt);
     ast_free_unattached(r_a);

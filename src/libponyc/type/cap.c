@@ -1489,6 +1489,13 @@ bool cap_series_replay_split(ast_t* type, cap_member_t start,
 // ephemeral member of #send* or #any* is a capability of its own.
 static int cap_series_shared_starts(ast_t* a, ast_t* b, cap_member_t* out)
 {
+  // A reference that is split into the members of #send* or #any* starts from
+  // one of them. An iso^ can be the iso^ member, or the iso one with a later
+  // `^`.
+  bool a_eph = !is_cap_star(type_start_cap(a)) &&
+    (type_start_eph(a) == TK_EPHEMERAL);
+  bool b_eph = !is_cap_star(type_start_cap(b)) &&
+    (type_start_eph(b) == TK_EPHEMERAL);
   cap_member_t a_caps[CAP_MEMBERS_MAX];
   cap_member_t b_caps[CAP_MEMBERS_MAX];
   int a_count = cap_members(type_start_cap(a), TK_NONE, a_caps);
@@ -1499,11 +1506,15 @@ static int cap_series_shared_starts(ast_t* a, ast_t* b, cap_member_t* out)
   {
     for(int j = 0; j < b_count; j++)
     {
-      if((a_caps[i].cap == b_caps[j].cap) && (a_caps[i].eph == b_caps[j].eph))
-      {
+      if(a_caps[i].cap != b_caps[j].cap)
+        continue;
+
+      if(a_caps[i].eph == b_caps[j].eph)
         out[count++] = a_caps[i];
-        break;
-      }
+      else if(a_eph && (b_caps[j].eph == TK_EPHEMERAL))
+        out[count++] = b_caps[j];
+      else if(b_eph && (a_caps[i].eph == TK_EPHEMERAL))
+        out[count++] = a_caps[i];
     }
   }
 
@@ -1755,8 +1766,11 @@ static token_id cap_series_effective_start_eph(ast_t* type)
     ((start_cap != TK_ISO) && (start_cap != TK_TRN)))
     return eph;
 
+  // Not the capabilities that an enclosing iftype allows: a reference that
+  // starts from one member of #send* or #any* has that member's ephemerality,
+  // and an iso can be the alias of an iso^.
   capset_t cs = typeparam_canon_or_permitted_capset((ast_t*)ast_data(type),
-    false);
+    true);
   bool singleton_eph =
     ((start_cap == TK_ISO) && (cs == CAPSET_ISO_EPH)) ||
     ((start_cap == TK_TRN) && (cs == CAPSET_TRN_EPH));

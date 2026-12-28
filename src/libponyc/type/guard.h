@@ -263,10 +263,8 @@ guard_rel_t guard_matches_3val(ast_t* a, ast_t* a_owner, ast_t* a_tps,
  * class, and Y: Z, it finds that Y <: C val and Z <: C val hold for the same
  * types, and that C val <: Z holds only when Z's type argument is a C val.
  *
- * GUARD_TYPEARGS_SHARED can be wrong for a type argument that isn't concrete
- * for a constructable constraint, which the compiler accepts
- * (ponylang/ponyc#8126). So when a value can convert because of the result, use
- * GUARD_TYPEARGS_SEPARATE.
+ * When a value can convert because of the result, use GUARD_TYPEARGS_SEPARATE.
+ * That rejects some valid programs (ponylang/ponyc#7983).
  */
 typedef enum guard_typeargs_t
 {

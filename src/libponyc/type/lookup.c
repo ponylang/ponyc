@@ -679,11 +679,21 @@ static ast_t* downcast_iso_trn_receiver_to_ref(ast_t* receiver, ast_t* from,
       if(!can_be_isolated(receiver, &unique, opt))
         return receiver;
 
-      if(side_is_arrow(ast_child(receiver), opt) ||
-        side_is_arrow(ast_childidx(receiver, 1), opt))
-        return downcast_nested_arrow(receiver, unique, from, opt);
+      if(!side_is_arrow(ast_child(receiver), opt) &&
+        !side_is_arrow(ast_childidx(receiver, 1), opt))
+      {
+        ast_t* changed = downcast_receiver(receiver, TK_VAL, from, opt);
 
-      break;
+        // Not covered if the left side has a capability set, for example.
+        if(viewpoint_receiver_covered(receiver, changed, keeps_receiver(from),
+          opt))
+          return changed;
+
+        if(changed != receiver)
+          ast_free_unattached(changed);
+      }
+
+      return downcast_nested_arrow(receiver, unique, from, opt);
 
     default: {}
   }
@@ -709,9 +719,26 @@ static ast_t* downcast_receiver(ast_t* receiver, token_id val_cap, ast_t* from,
             cap_box_this(cap_single(receiver), keeps_receiver(from)), TK_NONE,
             CAPENTRY_LOOKUP_RECEIVER, (from != NULL) ? from : receiver);
 
-        default:
-          return receiver;
+        default: {}
       }
+
+      if(ast_id(receiver) == TK_TYPEPARAMREF)
+      {
+        // It can be an iso for some type arguments and a val for others. Change
+        // each capability before the join, as for an arrow.
+        bool changed;
+        ast_t* joined = viewpoint_arrow_join_target(receiver, true,
+          keeps_receiver(from) ? isolated_to_kept_this :
+          viewpoint_isolated_to_ref, CAPENTRY_LOOKUP_RECEIVER,
+          (from != NULL) ? from : receiver, &changed, opt);
+
+        if(changed && (joined != NULL))
+          return joined;
+
+        ast_free_unattached(joined);
+      }
+
+      return receiver;
 
     case TK_TYPEALIASREF:
     {
@@ -732,11 +759,19 @@ static ast_t* downcast_receiver(ast_t* receiver, token_id val_cap, ast_t* from,
     {
       // A receiver with whole-type steps is judged as its least upper bound.
       // One that varies can be iso for some type arguments and val for others.
-      // Those join to tag, so change each capability before the join.
+      // Those join to tag, so change each capability before the join. For a
+      // `.>`, a trn^ and a val would join to val. The caller keeps the trn, so
+      // `this` can't be a val.
       if(!arrow_mods_empty(receiver))
       {
-        ast_t* bound = viewpoint_arrow_join_target(receiver, true,
-          viewpoint_varies(receiver, opt) ? viewpoint_isolated_to_ref : NULL,
+        viewpoint_cap_map_t* map = NULL;
+
+        if(keeps_receiver(from))
+          map = isolated_to_kept_this;
+        else if(viewpoint_varies(receiver, opt))
+          map = viewpoint_isolated_to_ref;
+
+        ast_t* bound = viewpoint_arrow_join_target(receiver, true, map,
           CAPENTRY_LOOKUP_RECEIVER, (from != NULL) ? from : receiver, NULL,
           opt);
 

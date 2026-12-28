@@ -448,7 +448,7 @@ static bool origin_is_readable(ast_t* type, pass_opt_t* opt)
     default: {}
   }
 
-  if(!viewpoint_narrowed_caps(type, caps, ephs, &count, opt))
+  if(!viewpoint_possible_caps(type, caps, ephs, &count, opt))
     return false;
 
   for(int i = 0; i < count; i++)
@@ -654,7 +654,7 @@ static void add_caps_key(printbuf_t* key, ast_t* type, pass_opt_t* opt)
   token_id ephs[CAP_SPLIT_MAX];
   int count = 0;
 
-  if(!viewpoint_narrowed_caps(type, caps, ephs, &count, opt))
+  if(!viewpoint_possible_caps(type, caps, ephs, &count, opt))
   {
     printbuf(key, "?");
     return;

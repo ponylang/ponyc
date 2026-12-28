@@ -6200,9 +6200,7 @@ static bool is_x_sub_typeparam(ast_t* sub, ast_t* super,
   // whole is enough. A sub that fails the lower bound as a whole is rejected
   // with that failure, without naming a capability.
   //
-  // This rejects some valid programs. Z's set can hold capabilities that no
-  // type argument can have: with Z: A #read, iftype Z <: (A ref | A tag)
-  // still gives Z #read. It also rejects Z in constraint Y with Y: Z, where Y's
+  // This rejects some valid programs: Z in constraint Y with Y: Z, where Y's
   // type argument can only be Z's (see is_typeparam_sub_typeparam).
   if((check_cap == CHECK_CAP_EQ) && is_cap_set(type_start_cap(super)) &&
     !cap_series_has_conversion(super) &&
@@ -6232,7 +6230,8 @@ static bool is_x_sub_each_arrow_instance(ast_t* sub, ast_t* super,
 {
   ast_t* r_super = NULL;
   ast_t* r_sub = NULL;
-  *split = viewpoint_reifyarrow_with(super, sub, &r_super, &r_sub, opt);
+  *split = viewpoint_reifyarrow_with(super, sub, sub, &r_super, &r_sub,
+    opt);
 
   if(!*split)
     return false;
@@ -6242,6 +6241,54 @@ static bool is_x_sub_each_arrow_instance(ast_t* sub, ast_t* super,
   ast_free_unattached(r_super);
   ast_free_unattached(r_sub);
   return ok;
+}
+
+// Whether `sub` is a subtype of the arrow `super` for each capability that a
+// type parameter or `this` in `super` can have. A lower bound of `super` for
+// all of them can be missing or too low: this->A trn is a trn, a val or a box,
+// and an A iso^ is a subtype of each. False if there is nothing to split, and
+// in a constraint check, which makes the same split itself to report its
+// errors.
+static bool fits_each_arrow_instance(ast_t* sub, ast_t* super,
+  check_cap_t check_cap, pass_opt_t* opt)
+{
+  if(check_cap == CHECK_CAP_EQ)
+    return false;
+
+  bool split;
+  return is_x_sub_each_arrow_instance(sub, super, check_cap, NULL, opt,
+    &split);
+}
+
+typedef bool (*arrow_bounds_fn)(ast_t* sub, ast_t* super,
+  check_cap_t check_cap, errorframe_t* errorf, pass_opt_t* opt);
+
+// Whether `by_bounds` or fits_each_arrow_instance holds for `sub` and `super`.
+// The bounds come first, because they take fewer checks. The other way takes
+// one for each capability. That is exponential in the number of type parameters if
+// the compared types have methods with viewpoints of the same kind.
+static bool bounds_or_instances_fit(ast_t* sub, ast_t* super,
+  check_cap_t check_cap, arrow_bounds_fn by_bounds, errorframe_t* errorf,
+  pass_opt_t* opt)
+{
+  stops_t before = stops_now();
+
+  if(by_bounds(sub, super, check_cap, NULL, opt))
+    return true;
+
+  stops_t after = stops_now();
+  stops_restore(before);
+
+  if(fits_each_arrow_instance(sub, super, check_cap, opt))
+    return true;
+
+  if(!stopped_since(before))
+    stops_restore(after);
+
+  if(errorf != NULL)
+    by_bounds(sub, super, check_cap, errorf, opt);
+
+  return false;
 }
 
 static void arrow_eph_val_error_note(errorframe_t* errorf, ast_t* pos,
@@ -6347,6 +6394,36 @@ static void varying_constraint_error(errorframe_t* errorf, ast_t* sub,
   }
 }
 
+// Whether `sub` is a subtype of `super`, when at least one of them is a bound
+// of a viewpoint. The check of two type parameters takes the capability on each
+// one as what the type argument has. That isn't so for a bound: T^->D!! has the
+// upper bound D tag for D an iso^. So when `super` bounds `sub`, this compares
+// the capabilities on their own.
+static bool is_x_sub_bound(ast_t* sub, ast_t* super, check_cap_t check_cap,
+  errorframe_t* errorf, pass_opt_t* opt)
+{
+  if((check_cap != CHECK_CAP_SUB) || (ast_id(sub) != TK_TYPEPARAMREF) ||
+    (ast_id(super) != TK_TYPEPARAMREF) ||
+    !viewpoint_typeparam_bounds(super, sub))
+    return is_x_sub_x(sub, super, check_cap, errorf, opt);
+
+  if(is_cap_sub_cap(type_cap(sub), type_eph(sub), type_cap(super),
+    type_eph(super)))
+    return true;
+
+  // The other check can name the type argument that makes this fail.
+  if((errorf != NULL) && is_x_sub_x(sub, super, check_cap, errorf, opt))
+  {
+    ast_error_frame(errorf, sub,
+      "%s is not a subtype of %s: %s%s is not a subcap of %s%s",
+      ast_print_type(sub, opt->strtab), ast_print_type(super, opt->strtab),
+      cap_print(type_cap(sub)), cap_print(type_eph(sub)),
+      cap_print(type_cap(super)), cap_print(type_eph(super)));
+  }
+
+  return false;
+}
+
 // Whether `sub`, which isn't an arrow, is a subtype of the lower bound of the
 // arrow `super`. In a constraint check, an arrow that varies has no such `sub`:
 // the arrow is a val for some type arguments and not for others.
@@ -6370,7 +6447,7 @@ static bool is_x_sub_arrow_lower(ast_t* sub, ast_t* super,
     return false;
   }
 
-  bool ok = is_x_sub_x(sub, super_lower, check_cap, errorf, opt);
+  bool ok = is_x_sub_bound(sub, super_lower, check_cap, errorf, opt);
   ast_free_unattached(super_lower);
 
   if(ok && (check_cap == CHECK_CAP_EQ) && viewpoint_varies(super, opt))
@@ -6414,7 +6491,12 @@ static bool is_x_sub_arrow(ast_t* sub, ast_t* super,
   // N k <: lowerbound(T1->T2)
   // ---
   // N k <: T1->T2
-  return is_x_sub_arrow_lower(sub, super, check_cap, errorf, opt);
+  //
+  // forall k' in A . N k <: (T1->T2){A |-> A k'}   (A or `this` in T1->T2)
+  // ---
+  // N k <: T1->T2
+  return bounds_or_instances_fit(sub, super, check_cap, is_x_sub_arrow_lower,
+    errorf, opt);
 }
 
 static bool isect_has_bare_cap_set(ast_t* isect)
@@ -6800,10 +6882,9 @@ static bool is_typeparam_sub_typeparam(ast_t* sub, ast_t* super,
   // Y's type argument can only be Z's: D[Y, Z] for class D[X, W: X]
   // (ponylang/ponyc#7983), and a conversion of Get[Z] to Get[Y] for an
   // interface Get with a method that returns its type parameter. Accepting them
-  // isn't safe while a viewpoint lets a type argument that isn't concrete, such
-  // as (C ref | C val), satisfy Z's constraint (ponylang/ponyc#8126). A
-  // comparison of iftype guards can treat the two as one (guard_typeargs_t in
-  // guard.h).
+  // for every Z isn't safe: if Z's type argument can be a union, such as
+  // (C ref | C val), Y's can be a part of it. A comparison of iftype guards can
+  // treat the two as one (guard_typeargs_t in guard.h).
   if(errorf != NULL)
   {
     ast_error_frame(errorf, sub,
@@ -6828,10 +6909,11 @@ static bool is_typeparam_sub_arrow(ast_t* sub, ast_t* super,
   // forall k' in k . A k' <: lowerbound(T1->T2 {A k |-> A k'})
   // ---
   // A k <: T1->T2
-  ast_t* r_sub = viewpoint_reifytypeparam(sub, sub, opt);
-  ast_t* r_super = viewpoint_reifytypeparam(super, sub, opt);
+  ast_t* r_sub;
+  ast_t* r_super;
 
-  if((r_sub != NULL) && (r_super != NULL))
+  if(viewpoint_reifytypeparam_pair(sub, super, sub, sub, &r_sub, &r_super,
+    opt))
   {
     bool ok = is_x_sub_x(r_sub, r_super, check_cap, errorf, opt);
     ast_free_unattached(r_sub);
@@ -6842,9 +6924,6 @@ static bool is_typeparam_sub_arrow(ast_t* sub, ast_t* super,
 
     return ok;
   }
-
-  ast_free_unattached(r_sub);
-  ast_free_unattached(r_super);
 
   if(check_cap == CHECK_CAP_EQ)
   {
@@ -6866,7 +6945,8 @@ static bool is_typeparam_sub_arrow(ast_t* sub, ast_t* super,
   // A k <: lowerbound(T1->T2)
   // ---
   // A k <: T1->T2
-  return is_x_sub_arrow_lower(sub, super, check_cap, errorf, opt);
+  return bounds_or_instances_fit(sub, super, check_cap, is_x_sub_arrow_lower,
+    errorf, opt);
 }
 
 static bool is_typeparam_base_sub_x(ast_t* sub, ast_t* super,
@@ -7002,9 +7082,32 @@ static bool upper_holds(ast_t* sub, ast_t* none,
   bounds_env_t* e = (bounds_env_t*)env;
   ast_t* upper = viewpoint_upper_in(sub, vcase, e->opt);
   bool ok = (upper != NULL) &&
-    is_x_sub_x(upper, e->super, e->check_cap, NULL, e->opt);
+    is_x_sub_bound(upper, e->super, e->check_cap, NULL, e->opt);
   ast_free_unattached(upper);
   return ok;
+}
+
+// Whether the arrow `sub` is a subtype of `super` for each capability that a
+// type parameter or `this` in `sub` can have. False if there is nothing to
+// split.
+static bool each_arrow_instance_fits(ast_t* sub, ast_t* super,
+  check_cap_t check_cap, pass_opt_t* opt)
+{
+  ast_t* r_sub = viewpoint_reifyarrow(sub, opt);
+
+  if(r_sub == NULL)
+    return false;
+
+  parts_check_t check = parts_check_start();
+
+  for(ast_t* one = ast_child(r_sub); one != NULL; one = ast_sibling(one))
+  {
+    if(!parts_check_add(&check, is_x_sub_x(one, super, check_cap, NULL, opt)))
+      break;
+  }
+
+  ast_free_unattached(r_sub);
+  return check.ok;
 }
 
 static bool is_arrow_sub_nominal(ast_t* sub, ast_t* super,
@@ -7044,6 +7147,9 @@ static bool is_arrow_sub_nominal(ast_t* sub, ast_t* super,
       arrow_caps_meet_constraint(sub, type_cap(super), type_eph(super), opt))
       return true;
 
+    if(each_arrow_instance_fits(sub, super, check_cap, opt))
+      return true;
+
     if(errorf != NULL)
     {
       ast_error_frame(errorf, sub,
@@ -7055,8 +7161,8 @@ static bool is_arrow_sub_nominal(ast_t* sub, ast_t* super,
   }
 
   parts_check_t check = parts_check_start();
-  bool go_on = parts_check_add(&check, is_x_sub_x(sub_upper, super, check_cap,
-    errorf, opt));
+  bool go_on = parts_check_add(&check, is_x_sub_bound(sub_upper, super,
+    check_cap, errorf, opt));
 
   if(owned)
     ast_free_unattached(sub_upper);
@@ -7096,10 +7202,11 @@ static bool is_arrow_sub_typeparam(ast_t* sub, ast_t* super,
   // forall k' in k . T1->T2 {A k |-> A k'} <: A k'
   // ---
   // T1->T2 <: A k
-  ast_t* r_sub = viewpoint_reifytypeparam(sub, super, opt);
-  ast_t* r_super = viewpoint_reifytypeparam(super, super, opt);
+  ast_t* r_sub;
+  ast_t* r_super;
 
-  if((r_sub != NULL) && (r_super != NULL))
+  if(viewpoint_reifytypeparam_pair(sub, super, super, sub, &r_sub, &r_super,
+    opt))
   {
     bool ok = is_x_sub_x(r_sub, r_super, check_cap, errorf, opt);
     ast_free_unattached(r_sub);
@@ -7110,9 +7217,6 @@ static bool is_arrow_sub_typeparam(ast_t* sub, ast_t* super,
 
     return ok;
   }
-
-  ast_free_unattached(r_sub);
-  ast_free_unattached(r_super);
 
   // If there is only a single instantiation, treat as a nominal type.
   return is_arrow_sub_nominal(sub, super, check_cap, errorf, opt);
@@ -7138,7 +7242,7 @@ static bool bounds_hold(ast_t* sub, ast_t* super,
   ast_t* upper = viewpoint_upper_in(sub, vcase, e->opt);
   ast_t* lower = viewpoint_lower_in(super, vcase, e->opt);
   bool ok = (upper != NULL) && (lower != NULL) &&
-    is_x_sub_x(upper, lower, e->check_cap, NULL, e->opt);
+    is_x_sub_bound(upper, lower, e->check_cap, NULL, e->opt);
   ast_free_unattached(upper);
   ast_free_unattached(lower);
   return ok;
@@ -7182,63 +7286,11 @@ static bool is_same_arrow_sub_arrow(ast_t* sub, ast_t* super,
   return true;
 }
 
-static bool is_arrow_sub_arrow(ast_t* sub, ast_t* super, check_cap_t check_cap,
+// Whether the upper bound of the arrow `sub` is a subtype of the lower bound of
+// the arrow `super`, in each case or for all cases together.
+static bool arrow_bounds_fit(ast_t* sub, ast_t* super, check_cap_t check_cap,
   errorframe_t* errorf, pass_opt_t* opt)
 {
-  // If we want to ignore the cap, we can ignore the left side of both arrows.
-  if(check_cap == CHECK_CAP_IGNORE)
-    return is_x_sub_x(ast_childidx(sub, 1), ast_childidx(super, 1),
-      CHECK_CAP_IGNORE, errorf, opt);
-
-  // The rules below can miss this. viewpoint_every_case leaves out some of the
-  // arrows that vary when there are many, and a bound of such an arrow covers
-  // both of its answers. The rules are also slow for a nested viewpoint: they
-  // split it for each capability at each level.
-  if(is_same_arrow_sub_arrow(sub, super, check_cap, opt))
-    return true;
-
-  if(fails_without_caps(ast_childidx(sub, 1), ast_childidx(super, 1), errorf,
-    opt))
-    return false;
-
-  // S = this | A {#read, #send, #share, #any}
-  // K = N k | A {iso, trn, ref, val, box, tag} | K->K | (empty)
-  // L = S | K
-  // T = N k | A k | L->T
-  //
-  // forall K' in S . K->S->T1 {S |-> K'} <: T2 {S |-> K'}
-  // ---
-  // K->S->T1 <: T2
-  ast_t* r_sub;
-  ast_t* r_super;
-
-  if(viewpoint_reifypair(sub, super, &r_sub, &r_super, opt))
-  {
-    bool ok = is_x_sub_x(r_sub, r_super, check_cap, errorf, opt);
-    ast_free_unattached(r_sub);
-    ast_free_unattached(r_super);
-
-    if(!ok)
-      arrow_pair_eph_val_error_note(errorf, sub, super, opt);
-
-    return ok;
-  }
-
-  if(check_cap == CHECK_CAP_EQ)
-  {
-    bool split;
-    bool ok = is_x_sub_each_arrow_instance(sub, super, check_cap, errorf, opt,
-      &split);
-
-    if(split)
-    {
-      if(!ok)
-        arrow_pair_eph_val_error_note(errorf, sub, super, opt);
-
-      return ok;
-    }
-  }
-
   // Compare the bounds in each case: Cell[A] iso^->A is a T^->A for
   // T: String iso, because both are val at the same instantiations and iso^ at
   // the others. The bounds over all cases, below, are val for the first and
@@ -7295,7 +7347,7 @@ static bool is_arrow_sub_arrow(ast_t* sub, ast_t* super, check_cap_t check_cap,
   }
 
   if(ok)
-    ok = is_x_sub_x(sub_upper, super_lower, check_cap, errorf, opt);
+    ok = is_x_sub_bound(sub_upper, super_lower, check_cap, errorf, opt);
 
   if(ok && varies && (check_cap == CHECK_CAP_EQ))
   {
@@ -7310,6 +7362,70 @@ static bool is_arrow_sub_arrow(ast_t* sub, ast_t* super, check_cap_t check_cap,
   ast_free_unattached(sub_upper);
   ast_free_unattached(super_lower);
   return ok;
+}
+
+static bool is_arrow_sub_arrow(ast_t* sub, ast_t* super, check_cap_t check_cap,
+  errorframe_t* errorf, pass_opt_t* opt)
+{
+  // If we want to ignore the cap, we can ignore the left side of both arrows.
+  if(check_cap == CHECK_CAP_IGNORE)
+    return is_x_sub_x(ast_childidx(sub, 1), ast_childidx(super, 1),
+      CHECK_CAP_IGNORE, errorf, opt);
+
+  // The rules below can miss this. viewpoint_every_case leaves out some of the
+  // arrows that vary when there are many, and a bound of such an arrow covers
+  // both of its answers. The rules are also slow for a nested viewpoint: they
+  // split it for each capability at each level.
+  if(is_same_arrow_sub_arrow(sub, super, check_cap, opt))
+    return true;
+
+  if(fails_without_caps(ast_childidx(sub, 1), ast_childidx(super, 1), errorf,
+    opt))
+    return false;
+
+  // S = this | A {#read, #send, #share, #any}
+  // K = N k | A {iso, trn, ref, val, box, tag} | K->K | (empty)
+  // L = S | K
+  // T = N k | A k | L->T
+  //
+  // forall K' in S . K->S->T1 {S |-> K'} <: T2 {S |-> K'}
+  // ---
+  // K->S->T1 <: T2
+  ast_t* r_sub;
+  ast_t* r_super;
+
+  if(viewpoint_reifypair(sub, super, sub, &r_sub, &r_super, opt))
+  {
+    bool ok = is_x_sub_x(r_sub, r_super, check_cap, errorf, opt);
+    ast_free_unattached(r_sub);
+    ast_free_unattached(r_super);
+
+    if(!ok)
+      arrow_pair_eph_val_error_note(errorf, sub, super, opt);
+
+    return ok;
+  }
+
+  if(check_cap == CHECK_CAP_EQ)
+  {
+    bool split;
+    bool ok = is_x_sub_each_arrow_instance(sub, super, check_cap, errorf, opt,
+      &split);
+
+    if(split)
+    {
+      if(!ok)
+        arrow_pair_eph_val_error_note(errorf, sub, super, opt);
+
+      return ok;
+    }
+  }
+
+  // forall k in A . (T1->T2 <: T3->T4){A |-> A k}   (A or `this` in either)
+  // ---
+  // T1->T2 <: T3->T4
+  return bounds_or_instances_fit(sub, super, check_cap, arrow_bounds_fit,
+    errorf, opt);
 }
 
 // The viewpoint `arrow` with the upper bound of the type parameter at its right

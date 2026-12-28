@@ -12714,13 +12714,14 @@ TEST_F(MatchTypeTest, TypeParamOperandPreservesIdentityInPatternIntersection)
 
   check_isect(ir_xa, {ir_xa, ir_t1t, ir_t2t}, MATCHTYPE_ACCEPT);
   check_isect(ir_xa, {ir_tza, ir_t2t}, MATCHTYPE_ACCEPT);
-  check_isect(ir_xa, {ir_tzb, ir_t1t, ir_t2t}, MATCHTYPE_ACCEPT);
   check_isect(ir_xa, {ir_tw1, ir_t2t}, MATCHTYPE_ACCEPT);
   check_isect(ir_x, {ir_ra, ir_t2}, MATCHTYPE_ACCEPT);
   check_isect(ir_x, {ir_xu, ir_t1, ir_t2}, MATCHTYPE_ACCEPT);
   check_isect(ir_x, {ir_z, ir_t1, ir_t2}, MATCHTYPE_ACCEPT);
   check_isect(ir_x, {ir_x, ir_t1a, ir_u23}, MATCHTYPE_ACCEPT);
   check_isect(ir_x, {ir_x, ir_t1a, ir_u}, MATCHTYPE_ACCEPT);
+  // Xa can be a (C val | C tag), and Zb only the C val.
+  check_isect(ir_xa, {ir_tzb, ir_t1t, ir_t2t}, MATCHTYPE_DENY_CAP);
   // With this = ref, X = C ref, and W = T2 val, X vs this->W is C ref vs
   // T2 val, which violates capabilities.
   check_isect(ir_x, {ir_x, ir_t1a, ir_tw}, MATCHTYPE_DENY_CAP);
@@ -14072,8 +14073,8 @@ TEST_F(MatchTypeTest, GenericViewpointOperandMatchAndAs)
     "    match u | let y: (V->T4 ref | T4 val) => \"yes\" else \"no\" end\n"
     "  fun match_union_pattern_narrowed_pat[V: Foo #read](w: C1 box): String =>\n"
     "    iftype V <: (Foo ref | Foo box) then\n"
-    "      match w | let y: (V->C1 box | C1 val) => \"yes\" else \"no\" end\n"
-    "      match w | let y: (Id[V->C1 box] | C1 val) => \"yes\" else \"no\" end\n"
+    "      match w | let y: (V->C1 box | C1 val) => \"yes\" end\n"
+    "      match w | let y: (Id[V->C1 box] | C1 val) => \"yes\" end\n"
     "    else\n"
     "      \"skip\"\n"
     "    end\n"
@@ -14330,7 +14331,6 @@ TEST_F(MatchTypeTest, ViewpointPatternMatchAndAs)
     "  fun box val_vs_prim_this_ref(w: C1 val): String =>\n"
     "    match w\n"
     "    | let y: this->T4 ref => \"yes\"\n"
-    "    else \"no\"\n"
     "    end\n";
 
   TEST_COMPILE(ok_src);
@@ -14785,7 +14785,7 @@ TEST_F(MatchTypeTest, ViewpointNarrowedUnionAndNullTypeparamUpper)
   ast_t* u_arrow = make_arrow(u_type, c1_iso);
   ast_t* r_arrow = NULL;
   ast_t* r_other = NULL;
-  ASSERT_TRUE(viewpoint_reifyarrow_left_narrowed_pair(u_arrow, u_arrow, t4_box,
+  ASSERT_TRUE(viewpoint_reifyarrow_left_pair(u_arrow, u_arrow, t4_box,
     &r_arrow, &r_other, &opt));
   ASSERT_EQ((size_t)2, ast_childcount(r_arrow));
   EXPECT_EQ((size_t)2, ast_childcount(r_other));
@@ -14799,7 +14799,7 @@ TEST_F(MatchTypeTest, ViewpointNarrowedUnionAndNullTypeparamUpper)
 
   // #send* left viewpoint preserves ephemeral splits (iso, val, tag, iso^).
   ast_t* ss_arrow = make_arrow(ss_type, c1_box);
-  ASSERT_TRUE(viewpoint_reifyarrow_left_narrowed_pair(ss_arrow, ss_arrow,
+  ASSERT_TRUE(viewpoint_reifyarrow_left_pair(ss_arrow, ss_arrow,
     t4_box, &r_arrow, &r_other, &opt));
   ASSERT_EQ((size_t)4, ast_childcount(r_arrow));
   EXPECT_EQ((size_t)4, ast_childcount(r_other));
@@ -14819,7 +14819,7 @@ TEST_F(MatchTypeTest, ViewpointNarrowedUnionAndNullTypeparamUpper)
   type_clear_changes(s_iso_plain);
   type_set_eph(s_iso_plain, TK_NONE);
   ast_t* s_iso_star_arrow = make_arrow(s_iso_plain, c1_iso);
-  ASSERT_TRUE(viewpoint_reifyarrow_left_narrowed_pair(s_iso_star_arrow,
+  ASSERT_TRUE(viewpoint_reifyarrow_left_pair(s_iso_star_arrow,
     s_iso_star_arrow, t4_box, &r_arrow, &r_other, &opt));
   ASSERT_EQ((size_t)1, ast_childcount(r_arrow));
   EXPECT_EQ((size_t)1, ast_childcount(r_other));
@@ -14834,7 +14834,7 @@ TEST_F(MatchTypeTest, ViewpointNarrowedUnionAndNullTypeparamUpper)
   type_clear_changes(s_trn_plain);
   type_set_eph(s_trn_plain, TK_NONE);
   ast_t* s_trn_star_arrow = make_arrow(s_trn_plain, c1_trn);
-  ASSERT_TRUE(viewpoint_reifyarrow_left_narrowed_pair(s_trn_star_arrow,
+  ASSERT_TRUE(viewpoint_reifyarrow_left_pair(s_trn_star_arrow,
     s_trn_star_arrow, t4_box, &r_arrow, &r_other, &opt));
   ASSERT_EQ((size_t)1, ast_childcount(r_arrow));
   EXPECT_EQ((size_t)1, ast_childcount(r_other));
@@ -14848,7 +14848,7 @@ TEST_F(MatchTypeTest, ViewpointNarrowedUnionAndNullTypeparamUpper)
   ast_t* s_iso_nonstar = ast_dup(s_iso_plain);
   type_set_start_cap(s_iso_nonstar, TK_CAP_SEND);
   ast_t* s_iso_arrow = make_arrow(s_iso_nonstar, c1_iso);
-  ASSERT_TRUE(viewpoint_reifyarrow_left_narrowed_pair(s_iso_arrow, s_iso_arrow,
+  ASSERT_TRUE(viewpoint_reifyarrow_left_pair(s_iso_arrow, s_iso_arrow,
     t4_box, &r_arrow, &r_other, &opt));
   ASSERT_EQ((size_t)1, ast_childcount(r_arrow));
   EXPECT_EQ((size_t)1, ast_childcount(r_other));
@@ -14864,7 +14864,7 @@ TEST_F(MatchTypeTest, ViewpointNarrowedUnionAndNullTypeparamUpper)
   ast_t* s_trn_any = ast_dup(s_trn_plain);
   type_set_start_cap(s_trn_any, TK_CAP_ANY);
   ast_t* s_trn_arrow = make_arrow(s_trn_any, c1_trn);
-  ASSERT_TRUE(viewpoint_reifyarrow_left_narrowed_pair(s_trn_arrow, s_trn_arrow,
+  ASSERT_TRUE(viewpoint_reifyarrow_left_pair(s_trn_arrow, s_trn_arrow,
     t4_box, &r_arrow, &r_other, &opt));
   ASSERT_EQ((size_t)1, ast_childcount(r_arrow));
   EXPECT_EQ((size_t)1, ast_childcount(r_other));
@@ -14880,7 +14880,7 @@ TEST_F(MatchTypeTest, ViewpointNarrowedUnionAndNullTypeparamUpper)
   ast_t* s_trn_send = ast_dup(s_trn_plain);
   type_set_start_cap(s_trn_send, TK_CAP_SEND);
   ast_t* s_empty_arrow = make_arrow(s_trn_send, c1_box);
-  ASSERT_TRUE(viewpoint_reifyarrow_left_narrowed_pair(s_empty_arrow,
+  ASSERT_TRUE(viewpoint_reifyarrow_left_pair(s_empty_arrow,
     s_empty_arrow, t4_box, &r_arrow, &r_other, &opt));
   ASSERT_EQ((size_t)3, ast_childcount(r_arrow));
   EXPECT_EQ((size_t)3, ast_childcount(r_other));

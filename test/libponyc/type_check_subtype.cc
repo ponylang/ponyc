@@ -5717,10 +5717,10 @@ TEST_F(SubTypeTest, ProvidedMethodGuardsWithSwappedTypeArguments)
   TEST_ERRORS_1(src, "type does not implement its provides list");
 }
 
-// This program is valid, because Y's type argument has to be Z's. But if K
-// provides T, every K converts to T. That includes a K made where a viewpoint
-// lets Z's type argument be (C ref | C val) (ponylang/ponyc#8126).
-// There Y's can be C ref, and accepting K would let a program write to a val.
+// This program is valid, because Y's type argument has to be Z's. If K provides
+// T, every K converts to T, and a comparison of guards that lets a value
+// convert doesn't use that yet (guard_typeargs_t in guard.h).
+// ponylang/ponyc#7983 tracks such programs.
 TEST_F(SubTypeTest, ProvidedMethodGuardOnTypeParamAndItsBoundIsRejected)
 {
   const char* src =
@@ -5796,9 +5796,8 @@ TEST_F(SubTypeTest, InterfaceMethodGuardsRelatedThroughATypeParam)
   TEST_ERRORS_1(src, "function body isn't the result type");
 }
 
-// Y's type argument can be something other than Z's only because a viewpoint
-// lets Z's be (C ref | C val) (ponylang/ponyc#8126).
-// ponylang/ponyc#7983 tracks accepting this program.
+// This program is valid, because Y's type argument has to be Z's.
+// ponylang/ponyc#7983 tracks accepting it.
 TEST_F(SubTypeTest, TypeArgumentThatBoundsItsConstraintIsRejected)
 {
   const char* src =
