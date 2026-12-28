@@ -55,6 +55,13 @@ bool is_typecheck_error(ast_t* type);
 // sequence) where jumping away is legal — those skip a jump-away child instead.
 bool jumps_away_no_value(pass_opt_t* opt, ast_t* ast, const char* what);
 
+// Whether `type`, from find_antecedent_type or find_antecedent_type_with_ffi,
+// is a union of the types that an element of a tuple expression has in several
+// tuples. The value must fit one of them, but the union isn't the type of the
+// value. It can have members that no other union can, such as two structs, and
+// a member can be a subtype of another one.
+bool is_one_of_types(ast_t* type);
+
 // The type that the context of `ast` expects for the value of `ast`. NULL if
 // the context expects none, or if the value of `ast` doesn't go to that
 // context: the value that a call is made on, a condition, a match operand, a
@@ -66,6 +73,9 @@ bool jumps_away_no_value(pass_opt_t* opt, ast_t* ast, const char* what);
 // doesn't have all types of its own. NULL if nothing does. A part of an
 // argument of a call on a union needs a type that every member's method takes.
 // This reports an error and returns NULL if there is none.
+//
+// For an element of a tuple expression, the result can be a union of types to
+// choose from. See is_one_of_types.
 //
 // The returned pointer may belong to a freshly allocated tree. Pass a
 // non-NULL out_owner; if *out_owner is non-NULL on return, the caller must
