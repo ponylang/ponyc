@@ -1560,7 +1560,7 @@ bool expr_assign(pass_opt_t* opt, ast_t* ast)
   ast_t* wl_type = consume_binding_type(fl_type, opt);
 
   ast_t* recovered_left_type = (wl_type != NULL) ?
-    recovered_newref_type(fl_type, right, opt) : NULL;
+    recovered_newref_type(wl_type, right, opt) : NULL;
 
   if(recovered_left_type != NULL)
     r_type = recovered_left_type;
@@ -1603,7 +1603,7 @@ bool expr_assign(pass_opt_t* opt, ast_t* ast)
   }
 
   if(!fits &&
-    !(retyped = iftype_retype_to_fit(opt, right, wl_type, IFTYPE_FIT_NORMAL,
+    !(retyped = control_retype_to_fit(opt, right, wl_type, CONTROL_FIT_NORMAL,
       &info)))
   {
     ast_error_frame(&frame, ast, "right side must be a subtype of left side");
@@ -1622,7 +1622,6 @@ bool expr_assign(pass_opt_t* opt, ast_t* ast)
     return false;
   }
 
-  // An iftype whose branches each fit has the left side's type now.
   if(retyped)
     r_type = ast_type(right);
 

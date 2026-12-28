@@ -84,25 +84,32 @@ bool control_type_members_ok(pass_opt_t* opt, ast_t* control, ast_t* type,
  * Returns true if its own type is valid (control_type_members_ok). An iftype
  * whose own type isn't valid, such as one with branches of different struct
  * types, can still go directly to a declared type, such as the type of a local
- * or a fixed parameter of a declared FFI call. For such an iftype, or one that
- * is a direct argument to a call parameter, if its type is still TK_LITERAL,
- * leaves its type unchanged and returns true so literal coercion rechecks
- * `control` once its literal branches have types. Otherwise, if each branch
- * fits that declared type, sets the type of `control` to that declared type
- * and returns true. In every other case, reports an error and returns false,
- * and the caller must replace the type of `control`.
+ * or a fixed parameter of a declared FFI call. A non-iftype control expression
+ * whose union contains a struct member and no ordinary (non-struct, non-bare)
+ * members can likewise go to a declared type (outside FFI calls and partial
+ * applications) when automatic constructor recovery on its branches eliminates
+ * the forbidden union and the resulting type fits that declared type. If
+ * `control` is an iftype whose type is still TK_LITERAL and that goes directly
+ * to a declared type or a call parameter, leaves its type unchanged and returns
+ * true so literal coercion rechecks `control` once its literal branches have
+ * types. Otherwise, if each branch fits the declared target type (and for a
+ * non-iftype control expression, constructor recovery eliminates the forbidden
+ * union), sets the type of `control` to that target type and returns true. In
+ * every other case, reports an error and returns false, and the caller must
+ * replace the type of `control`.
  */
 bool control_value_type_ok(pass_opt_t* opt, ast_t* control);
 
 /**
- * How each branch of an `iftype` is checked against its target type.
+ * How each branch of a control-flow expression is checked against its target
+ * type.
  */
 typedef enum
 {
-  IFTYPE_FIT_NORMAL,
-  IFTYPE_FIT_BARE,
-  IFTYPE_FIT_FFI
-} iftype_fit_t;
+  CONTROL_FIT_NORMAL,
+  CONTROL_FIT_BARE,
+  CONTROL_FIT_FFI
+} control_fit_t;
 
 /**
  * The iftype that is `value` itself, through any sequences that end in it, such
@@ -111,33 +118,44 @@ typedef enum
 ast_t* iftype_of_value(ast_t* value);
 
 /**
- * Whether `value` is an iftype, possibly in parentheses, whose branches each
- * fit `target`, a declared type, when the then branch is checked with the
- * condition's narrowings in `target` and the else branch without them. The
- * iftype's own type is written without its narrowings, so it can fail to fit
- * where each branch fits: `iftype A <: U8 then a else b end`
- * fits `A`, but its type `(U8 | A)` doesn't. On success, sets the type of the
- * iftype and of each sequence around it to `target`, so the taken branch's
- * value is converted to `target`, and discards `errorf`. If `value` is an
- * iftype that doesn't fit, replaces `errorf` with why its first failing
- * branch doesn't, and a nested iftype in a branch checked before that one
- * keeps `target` as its type. `errorf` can be NULL. For IFTYPE_FIT_NORMAL and
- * IFTYPE_FIT_BARE, a branch that is a constructor call can fit once it is
- * recovered (recovered_newref_type). IFTYPE_FIT_BARE also uses the bare-call
- * `Pointer[None]` rule (value_type_fits). IFTYPE_FIT_FFI uses the FFI
- * `Pointer[None]` rule (ffi_void_star_param), rejects a branch that ffi_type_ok
- * rejects, does not recover constructor calls, and on success sets
- * AST_FLAG_FFI_BRANCHES on the iftype.
+ * Whether `value` is a control-flow expression (iftype, if, ifdef, match, try,
+ * with/disposing block, while, or repeat), possibly in sequences, whose
+ * non-jumping value-producing branches (and loop break values) each fit
+ * `target`, a declared type. For direct iftype chains (not enclosed in a
+ * non-iftype control expression), the then branch is checked with the
+ * condition's narrowings in `target` and the else branch without them. On
+ * success, sets the type of the control expression, any nested control
+ * expressions checked along the way, and each sequence around them to `target`,
+ * and discards `errorf`. When `value` fails to fit, replaces `*errorf` with
+ * the first failing branch's error only if `value` is a top-level iftype or
+ * `*errorf` is NULL; otherwise leaves `*errorf` unchanged. `errorf` can be
+ * NULL. For CONTROL_FIT_NORMAL and CONTROL_FIT_BARE, a branch that is a
+ * constructor call can fit once it is recovered (recovered_newref_type).
+ * CONTROL_FIT_BARE also uses the bare-call `Pointer[None]` rule
+ * (value_type_fits). CONTROL_FIT_FFI applies only to direct `iftype`
+ * expressions, uses the FFI `Pointer[None]` rule (ffi_void_star_param),
+ * rejects a branch that ffi_type_ok rejects, does not recover constructor
+ * calls, and on success sets AST_FLAG_FFI_BRANCHES on matched TK_IFTYPE_SET
+ * nodes.
  */
-bool iftype_retype_to_fit(pass_opt_t* opt, ast_t* value, ast_t* target,
-  iftype_fit_t fit, errorframe_t* errorf);
+bool control_retype_to_fit(pass_opt_t* opt, ast_t* value, ast_t* target,
+  control_fit_t fit, errorframe_t* errorf);
 
 /**
- * Like `iftype_retype_to_fit`, but does not change the type or flags of
- * `value` or any nested iftype.
+ * Like `control_retype_to_fit` for a top-level `iftype` expression, but does
+ * not change the type or flags of `value` or any nested control expression.
  */
 bool iftype_fits(pass_opt_t* opt, ast_t* value, ast_t* target,
-  iftype_fit_t fit, errorframe_t* errorf);
+  control_fit_t fit, errorframe_t* errorf);
+
+/**
+ * Whether `value` fits `target` through automatic constructor recovery
+ * (recovered_newref_type) or control-flow branch retyping
+ * (control_retype_to_fit with CONTROL_FIT_NORMAL). On success, discards
+ * `errorf` (if non-NULL) and returns true.
+ */
+bool control_or_newref_fits(pass_opt_t* opt, ast_t* value, ast_t* target,
+  errorframe_t* errorf);
 
 /**
  * Whether `value` is an iftype (possibly in sequences) that fell back to its
@@ -181,16 +199,16 @@ typedef bool (*value_type_check_t)(ast_t* context, ast_t* type,
   pass_opt_t* opt);
 
 /**
- * Whether `value`, of type `type`, passes `check`. An iftype also passes when
- * the type of each branch does. A branch's type can be more precise than the
- * declared type that the iftype was given.
+ * Whether `value`, of type `type`, passes `check`. A control-flow expression
+ * passes when `type` passes (provided `newref_recovered` is true or no branch
+ * relied on constructor recovery), or when every non-jumping value-producing
+ * branch (and loop break value) passes. A branch's type can be more precise
+ * than the declared type that the control expression was given.
  *
  * `newref_recovered` is whether constructor calls in the branches count as
  * recovered to the capability of the declared type. Pass false for an argument
  * written in a call: by the language's rules, the receiver is recovered first,
- * so the argument still has the capability that its constructor gives. With
- * false, `type` isn't enough for an iftype with a branch that fits the declared
- * type only because its constructor call is recovered.
+ * so the argument still has the capability that its constructor gives.
  */
 bool value_type_safe(pass_opt_t* opt, ast_t* value, ast_t* type,
   bool newref_recovered, value_type_check_t check, ast_t* context);

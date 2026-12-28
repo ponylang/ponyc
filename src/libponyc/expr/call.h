@@ -67,10 +67,21 @@ void drop_default_args(ast_t* method_ref);
 ast_t* chain_receiver(ast_t* call);
 
 /**
- * The type of `value`, a constructor call that goes directly to `dest_type`,
- * recovered to the capability of `dest_type`. NULL if `value` isn't such a
- * call or can't be recovered. The caller frees the result with
+ * Returns `dest_type` normalized to a single TK_NOMINAL with a single concrete
+ * capability for constructor recovery, or NULL if `dest_type` does not qualify.
+ * Unfolds type aliases and resolves viewpoint-adapted types when every
+ * instantiation has readable viewpoint origins and yields the same single
+ * concrete capability and ephemerality. The caller frees the result with
  * ast_free_unattached.
+ */
+ast_t* newref_target_type(ast_t* dest_type, pass_opt_t* opt);
+
+/**
+ * The type of `value`, a constructor call (directly or at the end of a TK_SEQ
+ * chain) whose capability (`ref`, `trn`, or `box`) can lift to the capability
+ * of `dest_type` (normalized with `newref_target_type`), recovered to that
+ * target capability. NULL if `value` isn't such a call or can't be recovered.
+ * The caller frees the result with ast_free_unattached.
  */
 ast_t* recovered_newref_type(ast_t* dest_type, ast_t* value, pass_opt_t* opt);
 

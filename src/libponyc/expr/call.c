@@ -924,8 +924,8 @@ static bool gives_value_of_if(ast_t* expr)
   }
 }
 
-// Whether `arg` has a type, and that is certain not to depend on the parameter
-// that `arg` is for.
+// Whether `arg` has a type that args_type_safe can rely on without depending on
+// which parameter `arg` is checked against.
 static bool arg_has_own_type(pass_opt_t* opt, ast_t* arg)
 {
   ast_t* type = ast_type(arg);
@@ -939,7 +939,10 @@ static bool arg_has_own_type(pass_opt_t* opt, ast_t* arg)
 
   // An `if` whose branches are bare lambdas can take the type of the parameter
   // (control_combine_bare_branches). That's a Pointer or a bare type, and
-  // nothing shows whether an `if` with such a type got it that way.
+  // nothing shows whether an `if` with such a type got it that way. A user
+  // struct-union `if` retyped by control_value_type_ok stays true here because
+  // args_type_safe calls value_type_safe with newref_recovered = false, which
+  // still inspects the unrecovered branch types.
   while(ast_id(type) == TK_ARROW)
     type = ast_childidx(type, 1);
 
@@ -953,13 +956,14 @@ typedef enum arg_fit_t
   ARG_FIT_IFTYPE_UNRETYPED,
 } arg_fit_t;
 
-// Whether `arg` fits `p_type`. For a consumable `p_type` with `retype_iftype`
-// true, an iftype `arg` that fits only branch by branch is retyped to
+// Whether `arg` fits `p_type`. For a consumable `p_type` with `retype_control`
+// true, a control-flow `arg` that fits only branch by branch is retyped to
 // `*required` and returns ARG_FIT_OK. For an unconsumable intersection (or
-// when `retype_iftype` is false), branch-wise matches leave `arg` un-retyped
-// and return ARG_FIT_IFTYPE_UNRETYPED.
+// when `retype_control` is false), only an iftype is checked branch by branch;
+// when it matches that way, `arg` is left un-retyped and this returns
+// ARG_FIT_IFTYPE_UNRETYPED.
 static arg_fit_t arg_fits_param_impl(pass_opt_t* opt, ast_t* arg,
-  ast_t* p_type, bool is_bare, bool retype_iftype, ast_t** required,
+  ast_t* p_type, bool is_bare, bool retype_control, ast_t** required,
   ast_t** recovered, errorframe_t* errorf)
 {
   *required = consume_type(p_type, TK_NONE, false, NULL, opt);
@@ -998,10 +1002,10 @@ static arg_fit_t arg_fits_param_impl(pass_opt_t* opt, ast_t* arg,
     *required, is_bare, errorf, opt))
     return ARG_FIT_OK;
 
-  iftype_fit_t fit = is_bare ? IFTYPE_FIT_BARE : IFTYPE_FIT_NORMAL;
+  control_fit_t fit = is_bare ? CONTROL_FIT_BARE : CONTROL_FIT_NORMAL;
 
-  if(retype_iftype)
-    return iftype_retype_to_fit(opt, arg, *required, fit, errorf) ?
+  if(retype_control)
+    return control_retype_to_fit(opt, arg, *required, fit, errorf) ?
       ARG_FIT_OK : ARG_FIT_NONE;
 
   return iftype_fits(opt, arg, *required, fit, errorf) ?
@@ -1012,9 +1016,10 @@ static arg_fit_t arg_fits_param_impl(pass_opt_t* opt, ast_t* arg,
 // type that the parameter requires, or to NULL if that isn't legal. Sets
 // `*recovered` to the type that `arg` can be recovered to for it, or to NULL.
 // When `partial` is true, leaves an iftype's type and flags unchanged
-// (plan_partial_capture gives the parameter's written type where needed);
-// otherwise may retype it or set AST_FLAG_IFTYPE_TAKEN_BRANCH. The caller
-// frees `*required` and `*recovered` with ast_free_unattached.
+// (plan_partial_capture gives it the parameter's written type where needed);
+// otherwise may retype a control expression or set
+// AST_FLAG_IFTYPE_TAKEN_BRANCH on an iftype. The caller frees `*required` and
+// `*recovered` with ast_free_unattached.
 static bool arg_fits_param(pass_opt_t* opt, ast_t* arg, ast_t* p_type,
   bool is_bare, bool partial, ast_t** required, ast_t** recovered,
   errorframe_t* errorf)
@@ -1600,78 +1605,239 @@ static bool arg_safe_to_autorecover(ast_t* dest_type, ast_t* arg,
     safe_to_write_receiver, dest_type);
 }
 
-static bool check_auto_recover_newref(ast_t* dest_type, ast_t* ast,
-  pass_opt_t* opt)
+static bool is_concrete_single_cap(token_id cap)
 {
-  // we're not going to try auto-recovering to a complex type
-  token_id dest_id = ast_id(dest_type);
-
-  if(dest_id == TK_TYPEALIASREF)
+  switch(cap)
   {
-    ast_t* unfolded = typealias_unfold(dest_type);
+    case TK_ISO:
+    case TK_TRN:
+    case TK_REF:
+    case TK_VAL:
+    case TK_BOX:
+    case TK_TAG:
+      return true;
 
-    if(unfolded != NULL)
-    {
-      dest_id = ast_id(unfolded);
-      ast_free_unattached(unfolded);
-    }
+    default:
+      return false;
   }
+}
 
-  if(dest_id != TK_NOMINAL)
+// Whether every instantiation of `type` (under narrowed type-parameter
+// constraints) has readable viewpoint origins and yields the same single
+// concrete capability and ephemerality after aliasing. Returns false if the
+// narrowed set is empty. On true, sets `*out_cap` and `*out_eph`.
+static bool uniform_viewpoint_cap(ast_t* type, token_id* out_cap,
+  token_id* out_eph, pass_opt_t* opt)
+{
+  token_id caps[CAP_SPLIT_MAX];
+  token_id ephs[CAP_SPLIT_MAX];
+  int count = 0;
+
+  if(!viewpoint_narrowed_caps(type, caps, ephs, &count, opt) || (count <= 0))
     return false;
 
-  while((ast != NULL) && (ast_id(ast) == TK_SEQ))
+  token_id c0 = TK_NONE;
+  token_id e0 = TK_NONE;
+
+  for(int i = 0; i < count; i++)
   {
-    if(ast_has_annotation(ast, LITERAL_FIELDS_ANNOTATION, opt->strtab))
-      ast = ast_childlast(ast);
-    else
-    {
-      ast_t* child = ast_child(ast);
+    token_id c = caps[i];
+    token_id e = ephs[i];
+    cap_aliasing(&c, &e);
 
-      if((child == NULL) || (ast_sibling(child) != NULL))
-        return false;
-
-      ast = child;
-    }
-  }
-
-  if((ast == NULL) || (ast_id(ast) != TK_CALL))
-    return false;
-
-  AST_GET_CHILDREN(ast, newref, positional);
-  if(ast_id(newref) != TK_NEWREF)
-    return false;
-
-  ast_t* arg = ast_child(positional);
-  while (arg != NULL)
-  {
-    if(!arg_is_omitted(arg, opt->strtab) &&
-      !arg_safe_to_autorecover(dest_type, arg, opt))
+    if(!is_concrete_single_cap(c))
       return false;
 
-    arg = ast_sibling(arg);
+    if(i == 0)
+    {
+      c0 = c;
+      e0 = e;
+    } else if((c != c0) || (e != e0)) {
+      return false;
+    }
   }
 
+  *out_cap = c0;
+  *out_eph = e0;
   return true;
+}
+
+// The TK_NOMINAL leaf of `arrow` through nested arrows and type aliases, or
+// NULL. Sets `*owned` to any unfolded tree (or NULL); the caller frees
+// `*owned` with ast_free_unattached.
+static ast_t* arrow_nominal_leaf(ast_t* arrow, ast_t** owned)
+{
+  *owned = NULL;
+  ast_t* cur = arrow;
+
+  while(true)
+  {
+    if(ast_id(cur) == TK_ARROW)
+    {
+      cur = ast_childidx(cur, 1);
+      continue;
+    }
+
+    if(ast_id(cur) == TK_TYPEALIASREF)
+    {
+      ast_t* unfolded = typealias_unfold(cur);
+      ast_free_unattached(*owned);
+      *owned = unfolded;
+
+      if(unfolded == NULL)
+        return NULL;
+
+      cur = unfolded;
+      continue;
+    }
+
+    return (ast_id(cur) == TK_NOMINAL) ? cur : NULL;
+  }
+}
+
+ast_t* newref_target_type(ast_t* dest_type, pass_opt_t* opt)
+{
+  if(dest_type == NULL)
+    return NULL;
+
+  switch(ast_id(dest_type))
+  {
+    case TK_TYPEALIASREF:
+    {
+      ast_t* unfolded = typealias_unfold(dest_type);
+
+      if(unfolded == NULL)
+        return NULL;
+
+      ast_t* result = newref_target_type(unfolded, opt);
+      ast_free_unattached(unfolded);
+      return result;
+    }
+
+    case TK_NOMINAL:
+    {
+      token_id cap = TK_NONE;
+      token_id eph = TK_NONE;
+
+      if(cap_series_ends_in_view(dest_type))
+      {
+        if(!uniform_viewpoint_cap(dest_type, &cap, &eph, opt))
+          return NULL;
+
+        return replace_cap_and_ephemeral(dest_type, cap, eph);
+      }
+
+      cap = type_cap(dest_type);
+      eph = type_eph(dest_type);
+      cap_aliasing(&cap, &eph);
+
+      if(!is_concrete_single_cap(cap))
+        return NULL;
+
+      return ((cap == type_cap(dest_type)) && (eph == type_eph(dest_type))) ?
+        ast_dup(dest_type) : replace_cap_and_ephemeral(dest_type, cap, eph);
+    }
+
+    case TK_ARROW:
+    {
+      token_id cap = TK_NONE;
+      token_id eph = TK_NONE;
+
+      if(!uniform_viewpoint_cap(dest_type, &cap, &eph, opt))
+        return NULL;
+
+      ast_t* owned_leaf = NULL;
+      ast_t* leaf = arrow_nominal_leaf(dest_type, &owned_leaf);
+      ast_t* result = (leaf != NULL) ?
+        replace_cap_and_ephemeral(leaf, cap, eph) : NULL;
+      ast_free_unattached(owned_leaf);
+      return result;
+    }
+
+    default:
+      return NULL;
+  }
+}
+
+static ast_t* unwrap_newref_call(ast_t* ast)
+{
+  while((ast != NULL) && (ast_id(ast) == TK_SEQ))
+    ast = ast_childlast(ast);
+
+  if((ast == NULL) || (ast_id(ast) != TK_CALL))
+    return NULL;
+
+  ast_t* newref = ast_child(ast);
+  return (ast_id(newref) == TK_NEWREF) ? ast : NULL;
 }
 
 ast_t* recovered_newref_type(ast_t* dest_type, ast_t* value, pass_opt_t* opt)
 {
-  if(!check_auto_recover_newref(dest_type, value, opt))
+  if((value == NULL) || is_typecheck_error(ast_type(value)))
     return NULL;
 
-  // An alias can be written without a capability of its own.
-  ast_t* unfolded = (ast_id(dest_type) == TK_TYPEALIASREF) ?
-    typealias_unfold(dest_type) : dest_type;
+  ast_t* call = unwrap_newref_call(value);
 
-  if(unfolded == NULL)
+  if(call == NULL)
     return NULL;
 
-  ast_t* type = ast_type(value);
-  ast_t* recovered = recover_type(type, type_cap(unfolded), value, opt);
+  ast_t* type = ast_type(call);
 
-  if(unfolded != dest_type)
-    ast_free_unattached(unfolded);
+  if(is_typecheck_error(type) || (ast_id(type) != TK_NOMINAL))
+    return NULL;
+
+  token_id src_cap = type_cap(type);
+
+  if((src_cap != TK_REF) && (src_cap != TK_TRN) && (src_cap != TK_BOX))
+    return NULL;
+
+  ast_t* resolved = newref_target_type(dest_type, opt);
+
+  if(resolved == NULL)
+    return NULL;
+
+  token_id dest_cap = type_cap(resolved);
+  bool can_lift = false;
+
+  switch(src_cap)
+  {
+    case TK_REF:
+      can_lift = (dest_cap == TK_ISO) || (dest_cap == TK_TRN) ||
+        (dest_cap == TK_VAL);
+      break;
+
+    case TK_TRN:
+      can_lift = (dest_cap == TK_ISO) || (dest_cap == TK_VAL);
+      break;
+
+    case TK_BOX:
+      can_lift = (dest_cap == TK_VAL);
+      break;
+
+    default:
+      break;
+  }
+
+  if(!can_lift)
+  {
+    ast_free_unattached(resolved);
+    return NULL;
+  }
+
+  ast_t* positional = ast_childidx(call, 1);
+
+  for(ast_t* arg = ast_child(positional); arg != NULL; arg = ast_sibling(arg))
+  {
+    if(!arg_is_omitted(arg, opt->strtab) &&
+      !arg_safe_to_autorecover(resolved, arg, opt))
+    {
+      ast_free_unattached(resolved);
+      return NULL;
+    }
+  }
+
+  ast_t* recovered = recover_type(type, dest_cap, value, opt);
+  ast_free_unattached(resolved);
 
   // recover_type returns some types unchanged.
   return (recovered != type) ? recovered : NULL;
@@ -5407,12 +5573,14 @@ static ast_result_t constructor_path_infer(pass_opt_t* opt, ast_t* ast,
   return AST_OK;
 }
 
-// Whether `expr`, an expression without a type yet, gets a type that doesn't
-// depend on the type that its context expects. False when that isn't certain.
-// An expression that uses antecedent_type (pass/expr.c), or that
-// iftype_retype_to_fit can change, can't be here, except an `if`:
-// arg_has_own_type checks its type later. With any other, a named argument can
-// go to the wrong parameter without an error.
+// Whether `expr`, an expression without a type yet, gets a type that
+// args_type_safe can rely on without depending on the parameter that its
+// context expects. False when that isn't certain. An expression that uses
+// antecedent_type (pass/expr.c), or that control_retype_to_fit can change,
+// can't be here, except an `if`: arg_has_own_type checks its type later, and
+// a struct-union `if` retyped by control_value_type_ok is still checked via
+// its unrecovered branches (newref_recovered = false). With any other, a named
+// argument can go to the wrong parameter without an error.
 static bool has_own_type(ast_t* expr)
 {
   switch(ast_id(expr))
@@ -5442,7 +5610,7 @@ static bool has_own_type(ast_t* expr)
     case TK_SEQ:
       return (ast_childcount(expr) == 1) && has_own_type(ast_child(expr));
 
-    // See arg_has_own_type for branches that are bare lambdas.
+    // See arg_has_own_type for branches that are bare lambdas or structs.
     case TK_IF:
       return has_own_type(ast_childidx(expr, 1)) &&
         has_own_type(ast_childidx(expr, 2));

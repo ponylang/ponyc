@@ -10526,7 +10526,7 @@ To fix affected code, declare the variable inside the branch that uses it, initi
 
 ## Fix automatic constructor recovery accepting non-constructor expressions
 
-Automatic constructor recovery now applies only to direct constructor calls, parenthesized constructor calls, and object or lambda literals.
+Automatic constructor recovery now applies only to constructor calls (including parenthesized calls, sequences whose final expression is a constructor call, object or lambda literals, and constructor-call branches of control-flow expressions whose branches each fit the declared type).
 
 Previously, when a multi-statement sequence or compound expression started with a constructor call whose arguments were safe to auto-recover (such as the first statement of a sequence, the condition of an `if`, the matched value of a `match`, or the receiver of a field access), the compiler lifted the capability of the entire enclosing expression to `iso`, `trn`, or `val`. Because the compiler lifted that capability, a program could alias an existing `ref` value as `iso`, `trn`, or `val` and mutate the value through the original reference:
 
@@ -10538,7 +10538,7 @@ actor Main
     a.push(2) // previously mutated `v`
 ```
 
-Multi-statement sequences, `try`, `if`, `match`, `while`, `repeat`, `as`, tuple element reads, and field accesses on constructors are no longer automatically recovered. Wrap compound expressions that produce isolated values in an explicit `recover ... end` block instead.
+Non-constructor expressions such as sequences ending in an existing value, control-flow expressions with a non-constructor branch that does not fit the target type, `as`, tuple element reads, and field accesses on constructors are no longer automatically recovered. Wrap compound expressions that produce isolated values in an explicit `recover ... end` block instead.
 
 ## Restrict capabilities of destructive reads of `ref` and `trn` fields through `iso` and `trn` receivers
 

@@ -294,7 +294,7 @@ static bool declared_ffi(pass_opt_t* opt, ast_t* call, ast_t* decl)
 
     if(!fits && consumed_target)
     {
-      fits = iftype_retype_to_fit(opt, arg, target, IFTYPE_FIT_FFI, &info);
+      fits = control_retype_to_fit(opt, arg, target, CONTROL_FIT_FFI, &info);
 
       if(fits)
         a_type = ast_type(arg);

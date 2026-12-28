@@ -12673,7 +12673,7 @@ TEST_F(IftypeTest, UnionCallIftypeArgChecksAllMembersAccepted)
       TEST_COMPILE(src.c_str());
     }
     // Bare union call with uncombinable Pointer[None] parameters requires
-    // IFTYPE_FIT_BARE per branch: whole type is Pointer[U8] ref^, which fails
+    // CONTROL_FIT_BARE per branch: whole type is Pointer[U8] ref^, which fails
     // Pointer[None] val until branch-wise recovery and bare Pointer[None]
     // coercion run.
     {

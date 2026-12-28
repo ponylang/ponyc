@@ -626,8 +626,9 @@ static bool visit_to_needed(pass_opt_t* opt, ast_t** node, ast_t* argument,
     AST_FATAL;
 }
 
-// Whether `node` is an expression whose branches with different bare types
-// combine as the type that its context expects (check_control_value).
+// Whether `node` is a control-flow expression that can take the expected type
+// from its context when combining bare-type or struct branches
+// (check_control_value).
 static bool combines_branches(ast_t* node)
 {
   switch(ast_id(node))
@@ -774,9 +775,10 @@ static bool any_child_may_take_type(pass_opt_t* opt, ast_t* node,
   return false;
 }
 
-// Whether a part of `node` that may give `argument` its value has a bare type.
-// The children of `node` have types.
-static bool has_bare_branch(ast_t* node, ast_t* argument, pass_opt_t* opt)
+// Whether a part of `node` that may give `argument` its value has a bare or
+// struct type. The children of `node` have types.
+static bool has_bare_or_struct_branch(ast_t* node, ast_t* argument,
+  pass_opt_t* opt)
 {
   for(ast_t* child = ast_child(node); child != NULL;
     child = ast_sibling(child))
@@ -795,7 +797,8 @@ static bool has_bare_branch(ast_t* node, ast_t* argument, pass_opt_t* opt)
         case TK_ARROW:
         case TK_TYPEPARAMREF:
         case TK_TYPEALIASREF:
-          if(is_bare(type, opt))
+          if(is_bare(type, opt) ||
+            (type_union_member(type, opt) == UNION_MEMBER_STRUCT))
             return true;
           break;
 
@@ -804,7 +807,7 @@ static bool has_bare_branch(ast_t* node, ast_t* argument, pass_opt_t* opt)
       }
     }
 
-    if(has_bare_branch(child, argument, opt))
+    if(has_bare_or_struct_branch(child, argument, opt))
       return true;
   }
 
@@ -1131,10 +1134,12 @@ static bool visit_before_type(pass_opt_t* opt, ast_t** node, ast_t* argument,
 
     // An iftype can retype its branches to fit the expected type
     // (control_value_type_ok), and control branches with different bare types
-    // combine only as the expected type (control_combine_bare_branches).
+    // or struct branches that rely on constructor recovery combine only as the
+    // expected type (control_combine_bare_branches, control_value_type_ok).
     if(ok && !*stopped && may_give_value &&
       ((ast_id(*node) == TK_IFTYPE_SET) ||
-        (combines_branches(*node) && has_bare_branch(*node, argument, opt))))
+        (combines_branches(*node) &&
+          has_bare_or_struct_branch(*node, argument, opt))))
       *stopped = true;
 
     if(!ok || *stopped)
