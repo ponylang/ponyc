@@ -1,6 +1,0 @@
-struct
-pointer
-nullable pointer
-struct
-pointer
-nullable pointer

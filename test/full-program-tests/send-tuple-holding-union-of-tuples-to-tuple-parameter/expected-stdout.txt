@@ -1,2 +1,0 @@
-nested 9 1
-nested alias 8 2
