@@ -2355,6 +2355,22 @@ ast_t* typeparam_apply_series_bounded(ast_t* type, ast_t* from, pass_opt_t* opt,
 
     case TK_TYPEALIASREF:
     {
+      // While `type T is (None | E[T])` unfolds through `type E[X] is
+      // Array[X val]`, another unfold of `T` would never end. The names pass
+      // can't unfold `T` either when it fills in the default type argument of
+      // `type E[X, Y = X val] is Array[Y]`. `T val` stands for the same type.
+      token_id cap;
+      token_id eph;
+
+      if(viewpoint_waits_for_aliases(type) &&
+        cap_series_written_result(from, &cap, &eph))
+      {
+        ast_t* r_type = ast_dup(type);
+        type_replace_cap_eph(r_type, cap, eph);
+        ast_clearflag(r_type, AST_FLAG_DEFERRED_MODIFIER);
+        return r_type;
+      }
+
       ast_t* unfolded = typealias_unfold(type);
 
       if(unfolded == NULL)

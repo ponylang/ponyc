@@ -218,6 +218,10 @@ static bool has_closed_alias(ast_t* type, bool any)
   {
     case TK_TYPEALIASREF:
     {
+      // Unfolding it again, while its unfold is in progress, would never end.
+      if(typealias_unfolding(type))
+        return true;
+
       ast_t* def = (ast_t*)ast_data(type);
 
       if(program_aliases_checked(def))

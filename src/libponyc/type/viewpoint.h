@@ -391,15 +391,16 @@ bool viewpoint_typeparams_have_caps(ast_t* ast);
  * alias can be opened before the names in all aliases of the program are
  * resolved. One that leads to a recursive alias also has to wait until
  * PASS_TYPEALIAS_RECURSION has accepted the aliases, because it can expand
- * without end.
+ * without end. An alias also has to wait while its own unfold is in progress.
  */
 bool viewpoint_waits_for_aliases(ast_t* type);
 
 /**
  * Returns whether `viewpoint_rebuild_arrow` can reduce `arrow`: every type
  * parameter reference in it has a capability, every type in it is resolved
- * (names_resolved), and it has no alias before PASS_TYPEALIAS_RECURSION has
- * accepted the aliases of the program. Check this in a copy of a method, which
+ * (names_resolved), it has no alias before PASS_TYPEALIAS_RECURSION has
+ * accepted the aliases of the program, and it has no alias whose own unfold is
+ * in progress. Check this in a copy of a method, which
  * can hold the text of an object literal or a lambda whose class isn't made
  * yet, and in a default type argument, which the names pass fills in. The
  * flatten pass reduces a viewpoint that stays.
