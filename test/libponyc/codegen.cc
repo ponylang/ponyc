@@ -12229,3 +12229,70 @@ TEST_F(CodegenTest, BareLambdaStoredInClassField)
   TEST_COMPILE(src);
   ASSERT_TRUE(pony_specific_opt(compile));
 }
+
+// Each alias contains an array of every alias. Comparing two aliases without
+// memoizing visited pairs does not finish in reasonable time.
+TEST_F(CodegenTest, RecursiveAliasesAllLinked)
+{
+  const char* src =
+    "class C0\n"
+    "class C1\n"
+    "class C2\n"
+    "class C3\n"
+    "type E0 is (Array[E0] | Array[E1] | Array[E2] | Array[E3] | C0)\n"
+    "type E1 is (Array[E0] | Array[E1] | Array[E2] | Array[E3] | C1)\n"
+    "type E2 is (Array[E0] | Array[E1] | Array[E2] | Array[E3] | C2)\n"
+    "type E3 is (Array[E0] | Array[E1] | Array[E2] | Array[E3] | C3)\n"
+    "class H\n"
+    "  var h: ((Array[E0] ref, U8) | (Array[E1] val, U8) | None) = None\n"
+    "  new create() => None\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    take(recover iso H end)\n"
+    "  be take(h: H iso) => None\n";
+
+  TEST_COMPILE(src);
+  auto* module = llvm::unwrap(compile->module);
+  ASSERT_NE(find_defined_function_with_prefix(*module, "H$Trace"), nullptr);
+  ASSERT_TRUE(pony_specific_opt(compile));
+}
+
+// Each alias contains an array of itself and an array of the next alias in the
+// cycle. The recursion guard in type_identity stops with SAME_UNKNOWN when
+// comparing two uses of one alias, but the two uses are the same type, so
+// tracing does not depend on that unknown result.
+TEST_F(CodegenTest, RecursiveAliasesSyntaxTree)
+{
+  const char* src =
+    "class N0\n"
+    "class N1\n"
+    "class N2\n"
+    "class N3\n"
+    "class N4\n"
+    "class N5\n"
+    "class N6\n"
+    "class N7\n"
+    "class N8\n"
+    "class N9\n"
+    "class N10\n"
+    "class N11\n"
+    "type E0 is (N0 | N1 | Array[E0] | Array[E1])\n"
+    "type E1 is (N2 | N3 | Array[E1] | Array[E2])\n"
+    "type E2 is (N4 | N5 | Array[E2] | Array[E3])\n"
+    "type E3 is (N6 | N7 | Array[E3] | Array[E4])\n"
+    "type E4 is (N8 | N9 | Array[E4] | Array[E5])\n"
+    "type E5 is (N10 | N11 | Array[E5] | Array[E0])\n"
+    "class H\n"
+    "  var h: ((Array[E0] ref, U8) | (Array[(E0 | None)] val, U8) | None) =\n"
+    "    None\n"
+    "  new create() => None\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    take(recover iso H end)\n"
+    "  be take(h: H iso) => None\n";
+
+  TEST_COMPILE(src);
+  auto* module = llvm::unwrap(compile->module);
+  ASSERT_NE(find_defined_function_with_prefix(*module, "H$Trace"), nullptr);
+  ASSERT_TRUE(pony_specific_opt(compile));
+}
