@@ -119,6 +119,7 @@ add_executable(libponyc.tests
     verify.cc
     viewpoint_context.cc
     viewpoint_downgrade.cc
+    viewpoint_instances.cc
     viewpoint_origin.cc
     viewpoint_whole_type.cc
     with.cc

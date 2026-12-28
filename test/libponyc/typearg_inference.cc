@@ -7973,3 +7973,57 @@ TEST_F(TypeArgInferenceTest, DefaultTypeArgWithIftypeNumericLiteral)
   TEST_ERRORS_1(unify_op_array_receiver_no_branch_mutation,
     "couldn't find 'neg' in 'Array'");
 }
+
+
+// The argument's type can be a `val` or a `box` too, and the constraint doesn't
+// allow all of its capabilities. The type argument can't be that type then,
+// and a tag doesn't fit the other parameter or the result.
+TEST_F(TypeArgInferenceTest, ViewpointThatDoesntFitTheConstraint)
+{
+  const std::string prelude =
+    "class C\n"
+    "class Cell[T: C #any]\n"
+    "  var x: T\n"
+    "  new create(x': T) => x = consume x'\n"
+    "class Pick[U: C tag]\n"
+    "  new create(u: U) => None\n"
+    "  fun pick(u: U): U => u\n"
+    "primitive G\n"
+    "  fun as_tag[B: C tag](x: B, f: {(B)} val) => None\n"
+    "  fun as_share[B: C #share](x: B, f: {(B)} val) => None\n"
+    "class P\n"
+    "  ";
+
+  const struct
+  {
+    const char* method;
+    const char* error;
+  } programs[] = {
+    {"fun f[A: C #any](x: box->A!, g: {(box->A!)} val) => G.as_share(x, g)",
+      "argument not assignable to parameter"},
+    {"fun f[A: C #any](x: box->A, g: {(box->A)} val) => G.as_tag(x, g)",
+      "argument not assignable to parameter"},
+    {"fun f[A: C #read](x: iso->A, g: {(iso->A)} val) => G.as_share(x, g)",
+      "argument not assignable to parameter"},
+    {"fun f[A: C #read](x: iso->A, g: {(iso->A)} val) => G.as_tag(x, g)",
+      "argument not assignable to parameter"},
+    {"fun f[T: C #any](b: Cell[T] box, t: C tag): box->T =>\n"
+      "    Pick(b.x).pick(t)",
+      "function body isn't the result type"},
+  };
+
+  for(const auto& p : programs)
+  {
+    SCOPED_TRACE(p.method);
+    TearDown();
+    SetUp();
+    const char* errs[] = {p.error, NULL};
+    DO(test_expected_errors((prelude + p.method).c_str(), "expr", errs));
+  }
+
+  // With a tag, the same call is valid.
+  TearDown();
+  SetUp();
+  TEST_COMPILE((prelude + "fun f[T: C #any](b: Cell[T] box, t: C tag): C tag =>"
+    " Pick(b.x).pick(t)").c_str());
+}

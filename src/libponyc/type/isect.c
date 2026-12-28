@@ -183,9 +183,9 @@ static bool same_cap_eph(ast_t* a, ast_t* b, pass_opt_t* opt)
   bool split = false;
 
   if(ast_id(a) == TK_ARROW)
-    split = viewpoint_reifyarrow_with(a, b, &r_a, &r_b, opt);
+    split = viewpoint_reifyarrow_with(a, b, NULL, &r_a, &r_b, opt);
   else if(ast_id(b) == TK_ARROW)
-    split = viewpoint_reifyarrow_with(b, a, &r_b, &r_a, opt);
+    split = viewpoint_reifyarrow_with(b, a, NULL, &r_b, &r_a, opt);
 
   if(split)
   {

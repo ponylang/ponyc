@@ -4185,17 +4185,19 @@ ast_t* viewpoint_extract(ast_t* l_type, ast_t* r_type, pass_opt_t* opt)
 
 typedef enum
 {
-  POSSIBLE_CAPS_ALL,
-
-  // A left side that can't be read through, such as a tag, adds nothing. In the
-  // other modes, the capabilities can't be listed then.
-  POSSIBLE_CAPS_SKIP_UNREADABLE,
+  // A type parameter has each capability in the set that is written on it.
+  POSSIBLE_CAPS_WRITTEN,
 
   // A type parameter has only the capabilities that its constraint and each
   // enclosing iftype leave it. The capability written on it can be a wider set.
-  POSSIBLE_CAPS_NARROWED,
+  POSSIBLE_CAPS_EXACT,
 
-  // As POSSIBLE_CAPS_NARROWED, but without the iftypes and guards that narrow a
+  // As POSSIBLE_CAPS_EXACT, but a left side that can't be read through, such as
+  // a tag, adds nothing. In the other modes, the capabilities can't be listed
+  // then.
+  POSSIBLE_CAPS_SKIP_UNREADABLE,
+
+  // As POSSIBLE_CAPS_EXACT, but without the iftypes and guards that narrow a
   // type parameter: the capabilities that its declared constraint allows.
   POSSIBLE_CAPS_DECLARED
 } possible_caps_mode_t;
@@ -4435,7 +4437,7 @@ static ast_t* settle_arrows(ast_t* arrow, bool open, bool* rebuilt,
   // A `!` on a value that is always a val or a tag here has no effect. The type
   // arguments are the same outside, but the constraint that says so isn't.
   if(!arrow_mods_empty(result) &&
-    arrow_mods_are_identity(result, POSSIBLE_CAPS_ALL, opt))
+    arrow_mods_are_identity(result, POSSIBLE_CAPS_WRITTEN, opt))
     ast_remove(arrow_mods(result));
 
   ast_t* ctx = ast_arrow_view_ctx(result);
@@ -4569,7 +4571,7 @@ static ast_t* listed_join(ast_t* arrow, bool upper,
   token_id ephs[CAP_SPLIT_MAX];
   int count = 0;
 
-  if(!arrow_possible_caps(arrow, TK_CAP_READ, NULL, true, POSSIBLE_CAPS_ALL,
+  if(!arrow_possible_caps(arrow, TK_CAP_READ, NULL, true, POSSIBLE_CAPS_EXACT,
     vcase, caps, ephs, &count, opt))
     return NULL;
 
@@ -4599,8 +4601,8 @@ static bool bounds_from_start(ast_t* arrow, ast_t* bound, bool upper,
   token_id ephs[CAP_SPLIT_MAX];
   int count = 0;
 
-  if(!possible_caps_impl(arrow, TK_CAP_READ, &start, true, POSSIBLE_CAPS_ALL,
-    vcase, caps, ephs, &count, opt))
+  if(!possible_caps_impl(arrow, TK_CAP_READ, &start, true,
+    POSSIBLE_CAPS_EXACT, vcase, caps, ephs, &count, opt))
     return false;
 
   token_id b_caps[CAP_SPLIT_MAX];
@@ -4674,6 +4676,50 @@ static ast_t* nested_view_bound(ast_t* arrow, ast_t* bound, bool upper,
 
   ast_free_unattached(bound);
   return listed_join(arrow, upper, vcase, opt);
+}
+
+// Remove from `members`, the capabilities in the set that `typeparamref` starts
+// from, those that its constraint and each enclosing iftype rule out, and
+// return how many are left. If none are, keep them all: nothing can have such a
+// type, and an error about it is clearer with every capability in it.
+static int keep_allowed_caps(ast_t* typeparamref, cap_member_t* members,
+  int count)
+{
+  ast_t* def = (ast_t*)ast_data(typeparamref);
+  pony_assert(count <= CAP_MEMBERS_MAX);
+
+  if(def == NULL)
+    return count;
+
+  capset_t allowed = typeparam_capset(def);
+
+  // Only #send* and #any* have a member that is ephemeral. In the other sets,
+  // the member without the `^` stands for both.
+  if(!is_cap_star(type_start_cap(typeparamref)))
+  {
+    if((allowed & CAPSET_ISO_EPH) != 0)
+      allowed |= CAPSET_ISO;
+
+    if((allowed & CAPSET_TRN_EPH) != 0)
+      allowed |= CAPSET_TRN;
+  }
+
+  cap_member_t kept[CAP_MEMBERS_MAX];
+  int kept_count = 0;
+
+  for(int i = 0; i < count; i++)
+  {
+    if((allowed & capset_of(members[i].cap, members[i].eph)) != 0)
+      kept[kept_count++] = members[i];
+  }
+
+  kept_count = typeparam_keep_permitted_caps(typeparamref, kept, kept_count);
+
+  if(kept_count == 0)
+    return count;
+
+  memcpy(members, kept, (size_t)kept_count * sizeof(cap_member_t));
+  return kept_count;
 }
 
 // Whether the bounds of `arrow` in `vcase` must come from the capabilities of
@@ -4794,10 +4840,29 @@ static ast_t* upper_from_sides(ast_t* type, const viewpoint_case_t* vcase,
       break;
 
     case TK_NOMINAL:
-    case TK_TYPEPARAMREF:
       l_cap = type_cap(left);
       l_eph = type_eph(left);
       break;
+
+    case TK_TYPEPARAMREF:
+    {
+      l_cap = type_cap(left);
+      l_eph = type_eph(left);
+
+      // Its constraint or an iftype can leave only one of the capabilities in
+      // the set.
+      token_id caps[CAP_SPLIT_MAX];
+      token_id ephs[CAP_SPLIT_MAX];
+      int count = 0;
+
+      if(is_cap_set(l_cap) &&
+        viewpoint_possible_caps(left, caps, ephs, &count, opt) && (count == 1))
+      {
+        l_cap = caps[0];
+        l_eph = ephs[0];
+      }
+      break;
+    }
 
     case TK_TYPEALIASREF:
     {
@@ -4884,7 +4949,14 @@ ast_t* viewpoint_upper_in(ast_t* type, const viewpoint_case_t* vcase,
     return bound;
 
   bound = upper_from_sides(type, vcase, opt);
-  return nested_view_bound(type, bound, true, vcase, opt);
+  bound = nested_view_bound(type, bound, true, vcase, opt);
+
+  // The capability set that is written on the left side can have a tag that its
+  // constraint or an iftype rules out.
+  if(bound == NULL)
+    bound = listed_join(type, true, vcase, opt);
+
+  return bound;
 }
 
 ast_t* viewpoint_upper(ast_t* type, pass_opt_t* opt)
@@ -5071,8 +5143,8 @@ static ast_t* lower_from_sides(ast_t* type, const viewpoint_case_t* vcase,
       token_id l_ephs[CAP_SPLIT_MAX];
       int l_count = 0;
 
-      if(!possible_caps_impl(left, TK_CAP_READ, NULL, true, POSSIBLE_CAPS_ALL,
-        vcase, l_caps, l_ephs, &l_count, opt) ||
+      if(!possible_caps_impl(left, TK_CAP_READ, NULL, true,
+        POSSIBLE_CAPS_EXACT, vcase, l_caps, l_ephs, &l_count, opt) ||
         (l_count == 0))
       {
         if(r_right != right)
@@ -5373,7 +5445,7 @@ ast_t* viewpoint_replacethis(ast_t* ast, ast_t* with, bool duplicate, pass_opt_t
   return r_ast;
 }
 
-static void replace_typeparam(ast_t* tuple, ast_t* type, ast_t* typeparamref,
+static ast_t* replace_typeparam(ast_t* type, ast_t* typeparamref,
   pass_opt_t* opt, cap_member_t member)
 {
   // The split states only what the type argument is. Each occurrence keeps
@@ -5386,7 +5458,7 @@ static void replace_typeparam(ast_t* tuple, ast_t* type, ast_t* typeparamref,
   type_set_eph(r_tp, member.eph);
   ast_t* r_type = viewpoint_replace(type, typeparamref, r_tp, true, opt);
   ast_free_unattached(r_tp);
-  ast_append(tuple, r_type);
+  return r_type;
 }
 
 ast_t* viewpoint_this_as_receiver(ast_t* type, pass_opt_t* opt)
@@ -5406,52 +5478,8 @@ static bool is_this_never_ref(ast_t* ref)
     ast_checkflag(def, AST_FLAG_THIS_NEVER_REF);
 }
 
-// Remove from `members`, the capabilities in the set that `typeparamref` starts
-// from, those that its constraint and each enclosing iftype rule out, and
-// return how many are left. If none are, keep them all: nothing can have such a
-// type, and an error about it is clearer with every capability in it.
-static int keep_allowed_caps(ast_t* typeparamref, cap_member_t* members,
-  int count)
-{
-  ast_t* def = (ast_t*)ast_data(typeparamref);
-  pony_assert(count <= CAP_MEMBERS_MAX);
-
-  if(def == NULL)
-    return count;
-
-  capset_t allowed = typeparam_capset(def);
-
-  // Only #send* and #any* have a member that is ephemeral. In the other sets,
-  // the member without the `^` stands for both.
-  if(!is_cap_star(type_start_cap(typeparamref)))
-  {
-    if((allowed & CAPSET_ISO_EPH) != 0)
-      allowed |= CAPSET_ISO;
-
-    if((allowed & CAPSET_TRN_EPH) != 0)
-      allowed |= CAPSET_TRN;
-  }
-
-  cap_member_t kept[CAP_MEMBERS_MAX];
-  int kept_count = 0;
-
-  for(int i = 0; i < count; i++)
-  {
-    if((allowed & capset_of(members[i].cap, members[i].eph)) != 0)
-      kept[kept_count++] = members[i];
-  }
-
-  kept_count = typeparam_keep_permitted_caps(typeparamref, kept, kept_count);
-
-  if(kept_count == 0)
-    return count;
-
-  memcpy(members, kept, (size_t)kept_count * sizeof(cap_member_t));
-  return kept_count;
-}
-
-static ast_t* reify_typeparam_impl(ast_t* type, ast_t* typeparamref,
-  bool narrowed, pass_opt_t* opt)
+ast_t* viewpoint_reifytypeparam(ast_t* type, ast_t* typeparamref,
+  pass_opt_t* opt)
 {
   pony_assert(ast_id(typeparamref) == TK_TYPEPARAMREF);
   // A case split enumerates what the type argument's capability can be,
@@ -5463,10 +5491,7 @@ static ast_t* reify_typeparam_impl(ast_t* type, ast_t* typeparamref,
 
   cap_member_t members[CAP_MEMBERS_MAX];
   int count = cap_members(cap, TK_NONE, members);
-
-  if(narrowed)
-    count = keep_allowed_caps(typeparamref, members, count);
-
+  count = keep_allowed_caps(typeparamref, members, count);
   ast_t* tuple = ast_from(type, TK_TUPLETYPE);
 
   for(int i = 0; i < count; i++)
@@ -5475,22 +5500,491 @@ static ast_t* reify_typeparam_impl(ast_t* type, ast_t* typeparamref,
       is_this_never_ref(typeparamref))
       continue;
 
-    replace_typeparam(tuple, type, typeparamref, opt, members[i]);
+    ast_append(tuple, replace_typeparam(type, typeparamref, opt, members[i]));
   }
 
   return tuple;
 }
 
-ast_t* viewpoint_reifytypeparam(ast_t* type, ast_t* typeparamref,
-  pass_opt_t* opt)
+// The capabilities that a type argument with the constraint `type` can have
+// when the one for the type parameter with the root `root` has a capability in
+// `given`. CAPSET_NONE if `type` doesn't bound the type argument by that type
+// parameter. `seen` holds the definitions already visited.
+static capset_t caps_given(ast_t* type, ast_t* root, capset_t given,
+  astlist_t** seen);
+
+static capset_t def_caps_given(ast_t* def, ast_t* root, capset_t given,
+  astlist_t** seen)
 {
-  return reify_typeparam_impl(type, typeparamref, false, opt);
+  if(typeparam_root(def) == root)
+    return given;
+
+  if(astlist_find(*seen, def))
+    return CAPSET_NONE;
+
+  *seen = astlist_push(*seen, def);
+  return caps_given(ast_childidx(def, 1), root, given, seen);
 }
 
-ast_t* viewpoint_reifytypeparam_narrowed(ast_t* type, ast_t* typeparamref,
-  pass_opt_t* opt)
+static capset_t caps_given(ast_t* type, ast_t* root, capset_t given,
+  astlist_t** seen)
 {
-  return reify_typeparam_impl(type, typeparamref, true, opt);
+  switch(ast_id(type))
+  {
+    case TK_ISECTTYPE:
+      for(ast_t* child = ast_child(type); child != NULL;
+        child = ast_sibling(child))
+      {
+        capset_t caps = caps_given(child, root, given, seen);
+
+        // With AST_FLAG_MODIFIED_SUBJECT, only the first child says what the
+        // type parameter is.
+        if((caps != CAPSET_NONE) ||
+          ast_checkflag(type, AST_FLAG_MODIFIED_SUBJECT))
+          return caps;
+      }
+
+      return CAPSET_NONE;
+
+    case TK_TYPEPARAMREF:
+    {
+      cap_member_t starts[CAP_MEMBERS_MAX];
+      int count = capset_members(
+        def_caps_given((ast_t*)ast_data(type), root, given, seen), starts);
+      token_id start_eph = type_start_eph(type);
+      capset_t caps = CAPSET_NONE;
+
+      for(int i = 0; i < count; i++)
+      {
+        token_id r_caps[CAP_SPLIT_MAX];
+        token_id r_ephs[CAP_SPLIT_MAX];
+        int r_count = 0;
+
+        // A `!` or `^` that isn't a recorded change is part of the start.
+        if(start_eph == TK_ALIASED)
+          starts[i].eph = cap_apply_eph(starts[i].cap, starts[i].eph,
+            CAP_EPH_ALIAS);
+        else if(start_eph == TK_EPHEMERAL)
+          starts[i].eph = cap_apply_eph(starts[i].cap, starts[i].eph,
+            CAP_EPH_CONSUME);
+
+        if(!cap_series_replay_split(type, starts[i], r_caps, r_ephs, &r_count))
+          return CAPSET_NONE;
+
+        for(int j = 0; j < r_count; j++)
+        {
+          cap_aliasing(&r_caps[j], &r_ephs[j]);
+          caps |= capset_of(r_caps[j], r_ephs[j]);
+        }
+      }
+
+      return caps;
+    }
+
+    case TK_TYPEALIASREF:
+    {
+      ast_t* unfolded = typealias_unfold(type);
+
+      if(unfolded == NULL)
+        return CAPSET_NONE;
+
+      capset_t caps = caps_given(unfolded, root, given, seen);
+      ast_free_unattached(unfolded);
+      return caps;
+    }
+
+    default:
+      return CAPSET_NONE;
+  }
+}
+
+// The capabilities that the type argument for `ref` can have when the one for
+// `def` has one in `given`, or CAPSET_NONE if `def` doesn't bound it.
+static capset_t def_ref_caps_given(ast_t* ref, ast_t* def, capset_t given)
+{
+  astlist_t* seen = NULL;
+  capset_t caps = def_caps_given((ast_t*)ast_data(ref), typeparam_root(def),
+    given, &seen);
+  astlist_free(seen);
+  return caps;
+}
+
+static capset_t ref_caps_given(ast_t* ref, ast_t* other, capset_t given)
+{
+  return def_ref_caps_given(ref, (ast_t*)ast_data(other), given);
+}
+
+bool viewpoint_typeparam_bounds(ast_t* bound, ast_t* ref)
+{
+  return ref_caps_given(ref, bound, CAPSET_ANY_STAR) != CAPSET_NONE;
+}
+
+// The capabilities of a type argument that `member` stands for. Without a `*`,
+// an iso or a trn in the set that is written on `ref` stands for the ephemeral
+// one too.
+static capset_t member_caps(ast_t* ref, cap_member_t member)
+{
+  capset_t caps = capset_of(member.cap, member.eph);
+
+  if(!is_cap_star(type_start_cap(ref)) && (member.eph == TK_NONE))
+    caps |= capset_of(member.cap, TK_EPHEMERAL);
+
+  capset_t allowed = caps & typeparam_capset((ast_t*)ast_data(ref));
+  return (allowed != CAPSET_NONE) ? allowed : caps;
+}
+
+// Puts the capabilities that `ref` can start from in `members` and returns how
+// many there are, or 0 if they aren't known. A single capability on `ref` is
+// only known if it's the only one that the type argument can have. A bound or
+// an earlier split can give `ref` another one.
+static int ref_starts(ast_t* ref, cap_member_t* members)
+{
+  token_id cap = type_start_cap(ref);
+
+  if(is_cap_set(cap))
+    return keep_allowed_caps(ref, members, cap_members(cap, TK_NONE, members));
+
+  cap_member_t allowed[CAP_MEMBERS_MAX];
+
+  if((capset_members(typeparam_capset((ast_t*)ast_data(ref)), allowed) != 1) ||
+    (allowed[0].cap != cap))
+    return 0;
+
+  members[0].cap = cap;
+  members[0].eph = type_start_eph(ref);
+  return 1;
+}
+
+typedef struct pair_split_t
+{
+  // The type parameters that are split. The first one is what the caller asked
+  // for, and each other one is linked to one before it.
+  astlist_t* refs;
+
+  // The type parameters that the subtype and the supertype end in, or NULL.
+  ast_t* sub_end;
+  ast_t* super_end;
+
+  pass_opt_t* opt;
+  ast_t* r_a;
+  ast_t* r_b;
+} pair_split_t;
+
+// What split_pair has chosen for a type parameter.
+typedef struct split_choice_t
+{
+  ast_t* ref;
+  capset_t caps;
+  struct split_choice_t* prev;
+} split_choice_t;
+
+// Adds to `defs` the definition of each type parameter that `type` refers to,
+// and of each one that bounds it.
+static void add_bounds(ast_t* type, astlist_t** defs)
+{
+  switch(ast_id(type))
+  {
+    case TK_ISECTTYPE:
+      for(ast_t* child = ast_child(type); child != NULL;
+        child = ast_sibling(child))
+      {
+        add_bounds(child, defs);
+
+        if(ast_checkflag(type, AST_FLAG_MODIFIED_SUBJECT))
+          return;
+      }
+      return;
+
+    case TK_TYPEPARAMREF:
+    {
+      ast_t* def = (ast_t*)ast_data(type);
+
+      if(astlist_find(*defs, def))
+        return;
+
+      *defs = astlist_push(*defs, def);
+      add_bounds(ast_childidx(def, 1), defs);
+      return;
+    }
+
+    case TK_TYPEALIASREF:
+    {
+      ast_t* unfolded = typealias_unfold(type);
+
+      if(unfolded != NULL)
+        add_bounds(unfolded, defs);
+
+      ast_free_unattached(unfolded);
+      return;
+    }
+
+    default:
+      return;
+  }
+}
+
+static bool same_root(ast_t* a, ast_t* b)
+{
+  return (a != NULL) && (b != NULL) &&
+    (typeparam_root((ast_t*)ast_data(a)) ==
+    typeparam_root((ast_t*)ast_data(b)));
+}
+
+// Whether the type argument for `a` can have a capability in `a_caps` when the
+// one for `b` has one in `b_caps`. Sets *linked to whether the two depend on
+// each other.
+//
+// With `Y: X`, X's type argument can be a union, and Y's a part of it. Each
+// type in Y's has the same capability as the type in X's that it's a part of,
+// but X's can have other types too. So the two depend on each other only where
+// a Y has to be an X. If X's type argument is always one concrete type, it sets
+// the capability of each type parameter that X bounds.
+static bool caps_fit(pair_split_t* s, ast_t* a, capset_t a_caps, ast_t* b,
+  capset_t b_caps, bool* linked)
+{
+  *linked = false;
+  bool ok = true;
+  astlist_t* defs = NULL;
+  add_bounds(a, &defs);
+
+  for(astlist_t* p = defs; p != NULL; p = astlist_next(p))
+  {
+    ast_t* def = astlist_data(p);
+
+    if(!is_constructable(def) ||
+      (def_ref_caps_given(b, def, CAPSET_ANY_STAR) == CAPSET_NONE))
+      continue;
+
+    *linked = true;
+    cap_member_t members[CAP_MEMBERS_MAX];
+    int count = capset_members(CAPSET_ANY_STAR, members);
+    bool found = false;
+
+    for(int i = 0; !found && (i < count); i++)
+    {
+      capset_t given = capset_of(members[i].cap, members[i].eph);
+      found = ((def_ref_caps_given(a, def, given) & a_caps) != CAPSET_NONE) &&
+        ((def_ref_caps_given(b, def, given) & b_caps) != CAPSET_NONE);
+    }
+
+    ok = ok && found;
+  }
+
+  astlist_free(defs);
+
+  if(*linked)
+    return ok;
+
+  if(same_root(a, s->super_end) && same_root(b, s->sub_end))
+  {
+    ast_t* ref = a;
+    a = b;
+    b = ref;
+    capset_t caps = a_caps;
+    a_caps = b_caps;
+    b_caps = caps;
+  } else if(!same_root(a, s->sub_end) || !same_root(b, s->super_end)) {
+    return true;
+  }
+
+  *linked = ref_caps_given(a, b, CAPSET_ANY_STAR) != CAPSET_NONE;
+  return !*linked || ((ref_caps_given(a, b, b_caps) & a_caps) != CAPSET_NONE);
+}
+
+static void find_refs(ast_t* type, astlist_t** refs);
+
+static void find_refs_in_ctx(ast_t** typep, void* env)
+{
+  find_refs(*typep, (astlist_t**)env);
+}
+
+// Adds to `*refs` a reference to each type parameter in `type` whose
+// capabilities are known.
+static void find_refs(ast_t* type, astlist_t** refs)
+{
+  if(ast_id(type) == TK_TYPEPARAMREF)
+  {
+    cap_member_t members[CAP_MEMBERS_MAX];
+
+    if(ref_starts(type, members) == 0)
+      return;
+
+    for(astlist_t* p = *refs; p != NULL; p = astlist_next(p))
+    {
+      if(same_root(astlist_data(p), type) &&
+        (type_start_cap(astlist_data(p)) == type_start_cap(type)))
+        return;
+    }
+
+    *refs = astlist_push(*refs, type);
+    return;
+  }
+
+  for(ast_t* child = ast_child(type); child != NULL; child = ast_sibling(child))
+    find_refs(child, refs);
+
+  if(ast_id(type) == TK_ARROW)
+    viewpoint_ctx_each_type(type, find_refs_in_ctx, refs);
+}
+
+// Adds to s->refs each type parameter in `refs` that is linked to one that is
+// already in s->refs.
+static void add_linked(pair_split_t* s, astlist_t* refs)
+{
+  bool again = true;
+
+  while(again)
+  {
+    again = false;
+
+    for(astlist_t* p = refs; p != NULL; p = astlist_next(p))
+    {
+      ast_t* ref = astlist_data(p);
+      bool known = false;
+      bool linked = false;
+
+      for(astlist_t* q = s->refs; !known && (q != NULL); q = astlist_next(q))
+        known = same_root(ref, astlist_data(q));
+
+      for(astlist_t* q = s->refs; !known && !linked && (q != NULL);
+        q = astlist_next(q))
+        caps_fit(s, ref, CAPSET_ANY_STAR, astlist_data(q), CAPSET_ANY_STAR,
+          &linked);
+
+      if(linked)
+      {
+        s->refs = astlist_append(s->refs, ref);
+        again = true;
+      }
+    }
+  }
+}
+
+// Appends (a, b) to the result for each combination of capabilities that the
+// type parameters in `refs` can have together with the ones in `prev`.
+static void split_pair(pair_split_t* s, astlist_t* refs, split_choice_t* prev,
+  ast_t* a, ast_t* b)
+{
+  if(refs == NULL)
+  {
+    ast_append(s->r_a, ast_dup(a));
+
+    if(b != NULL)
+      ast_append(s->r_b, ast_dup(b));
+
+    return;
+  }
+
+  ast_t* ref = astlist_data(refs);
+  cap_member_t members[CAP_MEMBERS_MAX];
+  int count = ref_starts(ref, members);
+
+  for(int i = 0; i < count; i++)
+  {
+    if((type_start_cap(ref) == TK_CAP_READ) && (members[i].cap == TK_REF) &&
+      is_this_never_ref(ref))
+      continue;
+
+    split_choice_t choice = {ref, member_caps(ref, members[i]), prev};
+    bool fits = true;
+
+    for(split_choice_t* p = prev; fits && (p != NULL); p = p->prev)
+    {
+      bool linked;
+      fits = caps_fit(s, ref, choice.caps, p->ref, p->caps, &linked);
+    }
+
+    if(!fits)
+      continue;
+
+    ast_t* r_a = replace_typeparam(a, ref, s->opt, members[i]);
+    ast_t* r_b = (b != NULL) ? replace_typeparam(b, ref, s->opt, members[i]) :
+      NULL;
+    split_pair(s, astlist_next(refs), &choice, r_a, r_b);
+    ast_free_unattached(r_a);
+    ast_free_unattached(r_b);
+  }
+}
+
+// The type parameter that `type` ends in, or NULL.
+static ast_t* end_typeparam(ast_t* type)
+{
+  while(ast_id(type) == TK_ARROW)
+    type = ast_childidx(type, 1);
+
+  return (ast_id(type) == TK_TYPEPARAMREF) ? type : NULL;
+}
+
+bool viewpoint_reifytypeparam_pair(ast_t* a, ast_t* b, ast_t* typeparamref,
+  ast_t* sub, ast_t** r_a, ast_t** r_b, pass_opt_t* opt)
+{
+  pony_assert(ast_id(typeparamref) == TK_TYPEPARAMREF);
+  pony_assert((b == NULL) == (r_b == NULL));
+  pony_assert((sub == NULL) || (b != NULL));
+  cap_member_t members[CAP_MEMBERS_MAX];
+
+  if(ref_starts(typeparamref, members) == 0)
+    return false;
+
+  pair_split_t s = {NULL, NULL, NULL, opt, NULL, NULL};
+  s.refs = astlist_push(NULL, typeparamref);
+
+  if(sub != NULL)
+  {
+    s.sub_end = end_typeparam(sub);
+    s.super_end = end_typeparam((sub == a) ? b : a);
+  }
+
+  // An X isn't a subtype of Y with `Y: X`, even if both always have the same
+  // type argument. Without the links, an A->X isn't a subtype of Y either. A
+  // union of the two would keep both if each was a subtype of the other.
+  if((s.sub_end == NULL) || (s.super_end == NULL) ||
+    viewpoint_typeparam_bounds(s.super_end, s.sub_end))
+  {
+    astlist_t* found = NULL;
+    find_refs(a, &found);
+
+    if(b != NULL)
+      find_refs(b, &found);
+
+    add_linked(&s, found);
+    astlist_free(found);
+  }
+
+  bool can_split = false;
+
+  for(astlist_t* p = s.refs; !can_split && (p != NULL); p = astlist_next(p))
+    can_split = is_cap_set(type_start_cap(astlist_data(p)));
+
+  if(can_split)
+  {
+    s.r_a = ast_from(a, TK_TUPLETYPE);
+    s.r_b = (b != NULL) ? ast_from(b, TK_TUPLETYPE) : NULL;
+    split_pair(&s, s.refs, NULL, a, b);
+
+    if(ast_child(s.r_a) == NULL)
+    {
+      // No type argument meets all the constraints.
+      ast_free_unattached(s.r_a);
+      ast_free_unattached(s.r_b);
+      s.r_a = viewpoint_reifytypeparam(a, typeparamref, opt);
+      s.r_b = (b != NULL) ? viewpoint_reifytypeparam(b, typeparamref, opt) :
+        NULL;
+      can_split = s.r_a != NULL;
+    }
+  }
+
+  astlist_free(s.refs);
+
+  if(!can_split)
+    return false;
+
+  *r_a = s.r_a;
+
+  if(b != NULL)
+    *r_b = s.r_b;
+
+  return true;
 }
 
 bool viewpoint_this_can_be_ref(pass_opt_t* opt)
@@ -5535,19 +6029,9 @@ ast_t* viewpoint_reifythis(ast_t* type, pass_opt_t* opt)
   return tuple;
 }
 
-typedef enum
+static bool reify_arrow_find(ast_t* test, ast_t* a, ast_t* b, ast_t* sub,
+  ast_t** r_a, ast_t** r_b, bool left_only, pass_opt_t* opt)
 {
-  REIFY_ARROW_DEFAULT = 0,
-  REIFY_ARROW_NARROWED = 1 << 0,
-  REIFY_ARROW_LEFT_ONLY = 1 << 1
-} reify_arrow_flags_t;
-
-static bool reify_arrow_find(ast_t* test, ast_t* a, ast_t* b, ast_t** r_a,
-  ast_t** r_b, unsigned int flags, pass_opt_t* opt)
-{
-  bool narrowed = (flags & REIFY_ARROW_NARROWED) != 0;
-  bool left_only = (flags & REIFY_ARROW_LEFT_ONLY) != 0;
-
   while(ast_id(test) == TK_ARROW)
   {
     AST_GET_CHILDREN(test, left, right);
@@ -5564,20 +6048,14 @@ static bool reify_arrow_find(ast_t* test, ast_t* a, ast_t* b, ast_t** r_a,
 
       case TK_TYPEPARAMREF:
       {
-        ast_t* r = reify_typeparam_impl(a, left, narrowed, opt);
+        if(viewpoint_reifytypeparam_pair(a, b, left, sub, r_a, r_b, opt))
+          return true;
 
-        if(r == NULL)
-          break;
-
-        *r_a = r;
-        if(r_b != NULL)
-          *r_b = reify_typeparam_impl(b, left, narrowed, opt);
-        return true;
+        break;
       }
 
       case TK_ARROW:
-        if(reify_arrow_find(left, a, b, r_a, r_b,
-          flags & ~(unsigned int)REIFY_ARROW_LEFT_ONLY, opt))
+        if(reify_arrow_find(left, a, b, sub, r_a, r_b, false, opt))
           return true;
         break;
 
@@ -5589,59 +6067,49 @@ static bool reify_arrow_find(ast_t* test, ast_t* a, ast_t* b, ast_t** r_a,
 
   if(!left_only && (ast_id(test) == TK_TYPEPARAMREF))
   {
-    ast_t* r = reify_typeparam_impl(a, test, narrowed, opt);
-
-    if(r == NULL)
-      return false;
-
-    *r_a = r;
-    if(r_b != NULL)
-      *r_b = reify_typeparam_impl(b, test, narrowed, opt);
-    return true;
+    return viewpoint_reifytypeparam_pair(a, b, test, sub, r_a, r_b, opt);
   }
 
   return false;
 }
 
-static bool reify_arrow_impl(ast_t* a, ast_t* b, ast_t** r_a, ast_t** r_b,
-  unsigned int flags, pass_opt_t* opt)
+static bool reify_arrow_impl(ast_t* a, ast_t* b, ast_t* sub, ast_t** r_a,
+  ast_t** r_b, bool left_only, pass_opt_t* opt)
 {
   pony_assert(ast_id(a) == TK_ARROW);
   pony_assert((b == NULL) == (r_b == NULL));
-  return reify_arrow_find(a, a, b, r_a, r_b, flags, opt);
+  return reify_arrow_find(a, a, b, sub, r_a, r_b, left_only, opt);
 }
 
 ast_t* viewpoint_reifyarrow(ast_t* type, pass_opt_t* opt)
 {
   ast_t* r_a = NULL;
 
-  if(!reify_arrow_impl(type, NULL, &r_a, NULL, REIFY_ARROW_DEFAULT, opt))
+  if(!reify_arrow_impl(type, NULL, NULL, &r_a, NULL, false, opt))
     return NULL;
 
   return r_a;
 }
 
-bool viewpoint_reifyarrow_with(ast_t* arrow, ast_t* other, ast_t** r_arrow,
-  ast_t** r_other, pass_opt_t* opt)
+bool viewpoint_reifyarrow_with(ast_t* arrow, ast_t* other, ast_t* sub,
+  ast_t** r_arrow, ast_t** r_other, pass_opt_t* opt)
 {
-  return reify_arrow_impl(arrow, other, r_arrow, r_other, REIFY_ARROW_DEFAULT,
-    opt);
+  return reify_arrow_impl(arrow, other, sub, r_arrow, r_other, false, opt);
 }
 
-bool viewpoint_reifyarrow_left_narrowed_pair(ast_t* arrow, ast_t* a, ast_t* b,
+bool viewpoint_reifyarrow_left_pair(ast_t* arrow, ast_t* a, ast_t* b,
   ast_t** r_a, ast_t** r_b, pass_opt_t* opt)
 {
   pony_assert(ast_id(arrow) == TK_ARROW);
   pony_assert((b == NULL) == (r_b == NULL));
-  return reify_arrow_find(arrow, a, b, r_a, r_b,
-    REIFY_ARROW_NARROWED | REIFY_ARROW_LEFT_ONLY, opt);
+  return reify_arrow_find(arrow, a, b, NULL, r_a, r_b, true, opt);
 }
 
-bool viewpoint_reifypair(ast_t* a, ast_t* b, ast_t** r_a, ast_t** r_b,
-  pass_opt_t* opt)
+bool viewpoint_reifypair(ast_t* a, ast_t* b, ast_t* sub, ast_t** r_a,
+  ast_t** r_b, pass_opt_t* opt)
 {
   pony_assert(ast_id(b) == TK_ARROW);
-  return reify_arrow_impl(a, b, r_a, r_b, REIFY_ARROW_DEFAULT, opt);
+  return reify_arrow_impl(a, b, sub, r_a, r_b, false, opt);
 }
 
 bool type_contains_any_this(ast_t* ast)
@@ -5699,15 +6167,22 @@ static bool add_cap_pair(token_id cap, token_id eph, token_id* caps,
 bool viewpoint_possible_caps_this(ast_t* type, token_id this_cap,
   token_id* caps, token_id* ephs, int* count, pass_opt_t* opt)
 {
-  return possible_caps_impl(type, this_cap, NULL, true, POSSIBLE_CAPS_ALL, NULL,
-    caps, ephs, count, opt);
+  return possible_caps_impl(type, this_cap, NULL, true, POSSIBLE_CAPS_EXACT,
+    NULL, caps, ephs, count, opt);
 }
 
 bool viewpoint_possible_caps(ast_t* type, token_id* caps, token_id* ephs,
   int* count, pass_opt_t* opt)
 {
-  return possible_caps_impl(type, TK_CAP_READ, NULL, true, POSSIBLE_CAPS_ALL,
-    NULL, caps, ephs, count, opt);
+  return possible_caps_impl(type, TK_CAP_READ, NULL, true,
+    POSSIBLE_CAPS_EXACT, NULL, caps, ephs, count, opt);
+}
+
+bool viewpoint_written_caps(ast_t* type, token_id* caps, token_id* ephs,
+  int* count, pass_opt_t* opt)
+{
+  return possible_caps_impl(type, TK_CAP_READ, NULL, true,
+    POSSIBLE_CAPS_WRITTEN, NULL, caps, ephs, count, opt);
 }
 
 bool viewpoint_readable_caps(ast_t* type, token_id* caps, token_id* ephs,
@@ -5729,7 +6204,7 @@ bool viewpoint_caps_without_steps(ast_t* a, ast_t* b, token_id* caps,
       NULL) &&
     type_assume_same(a_left, b_left, true) &&
     type_assume_same(a_right, b_right, true) &&
-    possible_caps_impl(a, TK_CAP_READ, NULL, false, POSSIBLE_CAPS_ALL, NULL,
+    possible_caps_impl(a, TK_CAP_READ, NULL, false, POSSIBLE_CAPS_WRITTEN, NULL,
       caps, ephs, count, opt);
 }
 
@@ -5755,10 +6230,11 @@ static bool arrow_possible_caps(ast_t* arrow, token_id this_cap,
   if(caps_have_pair_ephemeral_isolated(l_caps, l_ephs, l_count))
   {
     // The downgrade needs every capability of the right side, also when
-    // this_cap, `start`, the case or an unreadable left side give fewer here.
+    // this_cap, `start`, the case or an unreadable left side give fewer here,
+    // or when the written sets give more.
     cap_list_t listed;
     bool all = (this_cap == TK_CAP_READ) && (start == NULL) &&
-      (vcase == NULL) && (mode == POSSIBLE_CAPS_ALL);
+      (vcase == NULL) && (mode == POSSIBLE_CAPS_EXACT);
 
     if(all)
     {
@@ -5814,13 +6290,6 @@ static bool arrow_possible_caps(ast_t* arrow, token_id this_cap,
   }
 
   return true;
-}
-
-bool viewpoint_narrowed_caps(ast_t* type, token_id* caps, token_id* ephs,
-  int* count, pass_opt_t* opt)
-{
-  return possible_caps_impl(type, TK_CAP_READ, NULL, true,
-    POSSIBLE_CAPS_NARROWED, NULL, caps, ephs, count, opt);
 }
 
 // `ref`, a type parameter reference, or a copy of it that refers to the type
@@ -5900,8 +6369,7 @@ static bool possible_caps_impl(ast_t* type, token_id this_cap,
         return true;
       }
 
-      if(((mode == POSSIBLE_CAPS_NARROWED) ||
-        (mode == POSSIBLE_CAPS_DECLARED)) && (ast_id(type) == TK_TYPEPARAMREF))
+      if((mode != POSSIBLE_CAPS_WRITTEN) && (ast_id(type) == TK_TYPEPARAMREF))
       {
         // Each `!` and `^` on the reference applies to a capability that it can
         // start from.
@@ -6318,7 +6786,7 @@ bool viewpoint_one_cap_in(ast_t* type, const viewpoint_case_t* vcase,
   token_id ephs[CAP_SPLIT_MAX];
   int count = 0;
 
-  if(!possible_caps_impl(type, TK_CAP_READ, NULL, true, POSSIBLE_CAPS_ALL,
+  if(!possible_caps_impl(type, TK_CAP_READ, NULL, true, POSSIBLE_CAPS_EXACT,
     vcase, caps, ephs, &count, opt) || (count == 0))
     return false;
 
@@ -6484,7 +6952,7 @@ static bool receiver_covered(ast_t* from, ast_t* to, size_t checks,
   ast_t* r_to = NULL;
 
   if((ast_id(from) != TK_ARROW) ||
-    !viewpoint_reifyarrow_with(from, to, &r_from, &r_to, opt))
+    !viewpoint_reifyarrow_with(from, to, NULL, &r_from, &r_to, opt))
     return viewpoint_every_case(from, to, receiver_covered_in, env, opt);
 
   size_t count = ast_childcount(r_from);

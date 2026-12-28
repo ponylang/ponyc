@@ -2069,6 +2069,37 @@ static bool cap_is_ephemeral_tracking(token_id cap, token_id eph)
   return (eph == TK_EPHEMERAL) && cap_tracks_eph(cap);
 }
 
+// Whether a value of `type`, a viewpoint or a type parameter, can have a
+// capability that tracks ephemerality. For `as`, only an iso^ or a trn^ counts.
+// True if the capabilities can't be listed.
+static bool can_track_eph(ast_t* type, bool is_as, pass_opt_t* opt)
+{
+  token_id caps[CAP_SPLIT_MAX];
+  token_id ephs[CAP_SPLIT_MAX];
+  int count = 0;
+
+  if(!readable_possible_caps(type, caps, ephs, &count, opt) || (count == 0))
+    return true;
+
+  for(int i = 0; i < count; i++)
+  {
+    if(is_as)
+    {
+      if(cap_is_ephemeral_tracking(caps[i], ephs[i]))
+        return true;
+    } else {
+      token_id cap = caps[i];
+      token_id eph = ephs[i];
+      cap_aliasing(&cap, &eph);
+
+      if(cap_tracks_eph(cap))
+        return true;
+    }
+  }
+
+  return false;
+}
+
 // Whether a capture or `as` target type requires an ephemeral operand. For
 // `match` captures (`!is_as`), any unaliased capability that tracks
 // ephemerality requires an ephemeral operand; for `as` casts (`is_as`), only a
@@ -2080,6 +2111,11 @@ static bool capture_needs_ephemeral(ast_t* type, bool is_as, pass_opt_t* opt)
     case TK_NOMINAL:
     case TK_TYPEPARAMREF:
     {
+      // The constraint or an enclosing iftype can rule out an iso and a trn.
+      if((ast_id(type) == TK_TYPEPARAMREF) &&
+        !can_track_eph(type, is_as, opt))
+        return false;
+
       if(is_as)
       {
         if(cap_series_owns_eph(type))
@@ -2131,32 +2167,7 @@ static bool capture_needs_ephemeral(ast_t* type, bool is_as, pass_opt_t* opt)
     }
 
     case TK_ARROW:
-    {
-      token_id caps[CAP_SPLIT_MAX];
-      token_id ephs[CAP_SPLIT_MAX];
-      int count = 0;
-
-      if(!readable_possible_caps(type, caps, ephs, &count, opt) || (count == 0))
-        return true;
-
-      for(int i = 0; i < count; i++)
-      {
-        if(is_as)
-        {
-          if(cap_is_ephemeral_tracking(caps[i], ephs[i]))
-            return true;
-        } else {
-          token_id cap = caps[i];
-          token_id eph = ephs[i];
-          cap_aliasing(&cap, &eph);
-
-          if(cap_tracks_eph(cap))
-            return true;
-        }
-      }
-
-      return false;
-    }
+      return can_track_eph(type, is_as, opt);
 
     case TK_UNIONTYPE:
     case TK_ISECTTYPE:

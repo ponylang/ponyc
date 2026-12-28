@@ -1694,7 +1694,7 @@ static bool uniform_viewpoint_cap(ast_t* type, token_id* out_cap,
   token_id ephs[CAP_SPLIT_MAX];
   int count = 0;
 
-  if(!viewpoint_narrowed_caps(type, caps, ephs, &count, opt) || (count <= 0))
+  if(!viewpoint_possible_caps(type, caps, ephs, &count, opt) || (count <= 0))
     return false;
 
   token_id c0 = TK_NONE;
