@@ -765,6 +765,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Recover constructor calls in more positions with a declared type ([PR #9190](https://github.com/ponylang/ponyc/pull/9190))
 - Fix a `tag` being accepted as a `val` through the alias of a viewpoint ([PR #9175](https://github.com/ponylang/ponyc/pull/9175))
 - Fix reading a field through a type parameter that has an intersection as its constraint or that an `iftype` narrows ([PR #9188](https://github.com/ponylang/ponyc/pull/9188))
+- Fix type names for lambda types that use `this->` ([PR #9204](https://github.com/ponylang/ponyc/pull/9204))
 
 ### Added
 
