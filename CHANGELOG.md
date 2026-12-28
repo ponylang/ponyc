@@ -773,6 +773,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Report one error for a numeric literal that can't take the type of the other branches ([PR #9214](https://github.com/ponylang/ponyc/pull/9214))
 - Fix valid code being rejected in methods with an `iftype` guard ([PR #9241](https://github.com/ponylang/ponyc/pull/9241))
 - Fix constructor calls not being recovered in an `iftype` inside other control flow ([PR #9250](https://github.com/ponylang/ponyc/pull/9250))
+- Fix valid programs being rejected when a viewpoint depends on a type parameter ([PR #9254](https://github.com/ponylang/ponyc/pull/9254))
 
 ### Added
 
