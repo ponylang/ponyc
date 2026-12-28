@@ -264,8 +264,10 @@ static void fingerprint_node(ast_t* node)
     case TK_TYPEPARAMREF:
     {
       // Subtype results for a type parameter depend on where it starts and on
-      // each recorded change, because a type argument replaces the start.
+      // each recorded change, because a type argument replaces the start. A
+      // `!` on an instance is recorded.
       scratch_append_ptr(ast_data(node));
+      scratch_append_u32((uint32_t)type_is_instance(node));
       scratch_append_u32((uint32_t)type_start_cap(node));
       scratch_append_u32((uint32_t)type_eph(node));
       cap_series_fingerprint(node, scratch_append_u32);

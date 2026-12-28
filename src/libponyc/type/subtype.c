@@ -7841,12 +7841,48 @@ static bool arrow_bound_fits(ast_t* sub, ast_t* super, check_cap_t check_cap,
   return ok;
 }
 
+// Whether a type at the right end of `type`, a viewpoint, is a type parameter
+// with a written capability, such as `V->B val`.
+static bool has_written_cap(ast_t* type)
+{
+  switch(ast_id(type))
+  {
+    case TK_ARROW:
+      return has_written_cap(ast_childidx(type, 1));
+
+    case TK_UNIONTYPE:
+    case TK_ISECTTYPE:
+    case TK_TUPLETYPE:
+      for(ast_t* child = ast_child(type); child != NULL;
+        child = ast_sibling(child))
+      {
+        if(has_written_cap(child))
+          return true;
+      }
+
+      return false;
+
+    case TK_TYPEPARAMREF:
+      return cap_series_has_conversion(type);
+
+    default:
+      return false;
+  }
+}
+
 // Whether the viewpoint `sub` fits `super` by its bound or for each capability.
 // For use after the direct comparison fails.
 static bool arrow_parts_fit(ast_t* sub, ast_t* super, check_cap_t check_cap,
   pass_opt_t* opt)
 {
   if(check_cap == CHECK_CAP_IGNORE)
+    return false;
+
+  // A written capability replaces the one that the type parameter has, so
+  // after it a type doesn't show whether it comes from an iso^ or an iso. With
+  // `B: (A | None)`, a V->B val is an A val, and that's an A! if A is an iso,
+  // but not if A is an iso^.
+  if(has_written_cap(sub))
     return false;
 
   switch(ast_id(super))

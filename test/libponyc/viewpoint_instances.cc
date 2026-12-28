@@ -460,6 +460,26 @@ TEST_F(ViewpointInstancesTest, FailsForOneCapability)
     {"fun f[A: C #any*, B: Id[(A | None)]](x: val->B) =>\n"
       "    iftype A <: C iso^ then let y: (A! | None) = x end", assign},
 
+    // The same with a written capability. A C val isn't a C iso.
+    {"fun f[A: C #any*, B: (A | None)](x: ref->B val) =>\n"
+      "    iftype A <: C iso^ then let y: (A! | None) = x end", assign},
+    {"fun f[A: C #any*, B: (A | None)](x: box->B val) =>\n"
+      "    iftype A <: C trn^ then let y: (A! | None) = x end", assign},
+    {"fun f[A: C #any*, B: (A | None)](x: val->B box) =>\n"
+      "    iftype A <: C iso^ then let y: (A! | None) = x end", assign},
+    {"fun f[A: C #any*, B: (A | None)](x: val->B trn) =>\n"
+      "    iftype A <: C trn^ then let y: (A! | None) = x end", assign},
+    {"fun f[A: C #any*, B: (A | None)](x: ref->Id[B] val) =>\n"
+      "    iftype A <: C iso^ then let y: (A! | None) = x end", assign},
+    {"fun f[A: C #any*, B: (A | None)](x: ref->B val): (Id[A]! | None) =>\n"
+      "    iftype A <: C iso^ then x else None end", body},
+    {"fun f[A: Any #any*, B: Any #any*](x: ref->box->B trn) =>\n"
+      "    iftype A <: C iso^ then\n"
+      "      iftype B <: A then let y: (A! | None) = x end\n"
+      "    end", assign},
+    {"fun f[A: C #any*, B: (A | D val)](x: ref->(B val | D val)) =>\n"
+      "    iftype A <: C iso^ then let y: (A! | D val) = x end", assign},
+
     // If A is an iso^, box->A is a tag and val->A! is a val.
     {"fun f[A: C #send*, B: (A | C val)](x: box->B) => let y: val->A! = x",
       assign},
