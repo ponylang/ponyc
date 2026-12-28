@@ -62,6 +62,22 @@ class LiteralTest : public PassTest
       }
     }
 
+    // Checks that `src` compiles, or gives the one error `error` if that isn't
+    // NULL.
+    void check_row(const std::string& src, const char* error)
+    {
+      SCOPED_TRACE(src);
+      TearDown();
+      SetUp();
+
+      if(error == NULL)
+      {
+        TEST_COMPILE(src.c_str());
+      } else {
+        TEST_ERRORS_1(src.c_str(), error);
+      }
+    }
+
     void check_trivial(const char* type_name, const char* value) {
       const char* src =
         "class Foo\n"
@@ -3163,7 +3179,8 @@ TEST_F(LiteralTest, IfBranchNumericLiteralErrors)
 
 
 // A literal that can't take the type of the other branches gives one error, and
-// using the value of the control structure doesn't add another one.
+// using the value of the control structure doesn't add another one. Only the
+// other operand of an `is` can still give it a type.
 TEST_F(LiteralTest, BranchLiteralGivesOneError)
 {
   struct
@@ -3226,10 +3243,17 @@ TEST_F(LiteralTest, BranchLiteralGivesOneError)
           "  fun f[A: (U8 | String)](c: Bool, e: Bool): Any val =>\n"
           "    ") + use[0] + control[0] + value.literal + control[1] +
           value.other + control[2] + use[1] + "\n";
-        SCOPED_TRACE(src);
-        TearDown();
-        SetUp();
-        TEST_ERRORS_1(src.c_str(), value.error);
+        const char* error = value.error;
+
+        // An iftype whose branches don't decide takes the type of the other
+        // operand. The builtin package of the tests has no U8.neg.
+        if((strncmp(control[0], "iftype", 6) == 0) &&
+          (strcmp(use[1], ") is U8(1)") == 0) &&
+          (strcmp(value.other, "U8(0)") != 0))
+          error = (value.literal[0] == '-') ?
+            "couldn't find 'neg' in 'U8'" : NULL;
+
+        check_row(src, error);
       }
     }
   }
@@ -4608,3 +4632,464 @@ TEST_F(LiteralTest, OperatorReceiverRecoverWithASupertypeOfTheNumber)
   SetUp();
   TEST_ERRORS_1(src, "function body isn't the result type");
 }
+
+
+// The signature and body of a method for sibling_program. `error` is NULL if
+// the program is valid.
+struct sibling_row_t
+{
+  const char* signature;
+  const char* body;
+  const char* error;
+};
+
+
+// A program with that method and the types that the tests of `iftype` branches
+// use.
+static std::string sibling_program(const char* signature,
+  const std::string& body)
+{
+  return std::string("interface val IM\n"
+    "type Pair is (IM, IM)\n"
+    "type AnyOrU16 is (Any val | U16)\n"
+    "interface val Tiny\n"
+    "  fun tiny(): U8\n"
+    "primitive Ti is Tiny\n"
+    "  fun tiny(): U8 => 0\n"
+    "class val Only[T: Tiny]\n"
+    "  new val create() => None\n"
+    "type PA[T: Tiny] is (Only[T], U16)\n"
+    "class D\n"
+    "  var x: Any val = None\n"
+    "  new create() => None\n"
+    "primitive P\n"
+    "  fun par(x: (U8 | U16)) => None\n"
+    "  fun any[X: Any val](x: X) => None\n"
+    "  fun both(x: Any val) => None\n"
+    "  fun mk[T: Tiny](): Only[T] => Only[T]\n"
+    "  fun pa[T: Tiny](): PA[T] => (Only[T], U16(3))\n"
+    "  fun mt[T: Tiny](): (Only[T], U8) => (Only[T], U8(3))\n"
+    "  fun f") + signature + " =>\n    " + body + "\n";
+}
+
+
+#define NO_VALID_TYPES "could not infer literal type, no valid types found"
+#define MULTIPLE_TYPES "Multiple possible types for literal"
+#define AMBIGUOUS_UNION "could not infer literal type, ambiguous union"
+#define RANGE_ERROR(type) "Literal value is out of range for type (" type ")"
+#define ANY_VAL "[A: Any val](c: Bool): Any val"
+#define ANY_BOX "[A: Any val](c: Bool, b: U8 box): Any box"
+#define NO_RESULT "[A: Any val](c: Bool)"
+
+
+// A literal in one branch of an iftype takes its type from all other branches,
+// in each order and wherever the value goes.
+TEST_F(LiteralTest, IftypeLiteralSeesAllOtherBranches)
+{
+  // Four orders of a U8, a literal and a U16 in the branches.
+  const char* const orders[] =
+  {
+    "iftype A <: U8 then U8(0) elseif A <: U16 then 1 else U16(0) end",
+    "iftype A <: U8 then U16(0) elseif A <: U16 then 1 else U8(0) end",
+    "iftype A <: U8 then 1 elseif A <: U16 then U8(0) else U16(0) end",
+    "iftype A <: U8 then U8(0) elseif A <: U16 then U16(0) else 1 end"
+  };
+
+  struct
+  {
+    const char* signature;
+    const char* body;
+  } const positions[] =
+  {
+    {ANY_VAL, "#"},
+    {ANY_VAL, "if c then return # end\n    None"},
+    {ANY_VAL, "recover val # end"},
+    {ANY_VAL, "if c then # else U8(0) end"},
+    {ANY_VAL, "match c | true => # else U8(0) end"},
+    {ANY_VAL, "match # | let x: Any val => x end"},
+    {ANY_VAL, "while c do # else U8(0) end"},
+    {ANY_VAL, "(\"s\", #)"},
+    {"[A: Any val](n: Any val): Bool", "n is #"},
+    {"[A: Any val](): Array[(U8 | U16)]", "[#]"},
+    {NO_RESULT, "let a = #"},
+    {NO_RESULT, "let a: (U8 | U16) = #"},
+    {NO_RESULT, "_ = #"},
+    {NO_RESULT, "#\n    None"},
+    {NO_RESULT, "par(#)"},
+    {NO_RESULT, "let a = [as Any val: #]"},
+    {NO_RESULT, "let d = D\n    d.x = #"},
+    {NO_RESULT, "let l = {()(x = #) => None}"}
+  };
+
+  for(const auto& position : positions)
+  {
+    for(const char* order : orders)
+    {
+      std::string body = replace_all(position.body, "#", order);
+      check_row(sibling_program(position.signature, body), MULTIPLE_TYPES);
+    }
+  }
+}
+
+
+TEST_F(LiteralTest, IftypeLiteralWithOtherBranches)
+{
+  const sibling_row_t rows[] =
+  {
+    // Issue #9198: nothing but the branches decides, so a type parameter and
+    // the type that it stands for are two types.
+    {"[A: Any val, N: U8](n: N)",
+      "let q = iftype A <: U8 then (1, U8(1)) elseif A <: U16 then (n, U8(2)) "
+      "else (U8(5), U8(6)) end", AMBIGUOUS_UNION},
+    {"[A: Any val, N: U8](n: N)",
+      "both(iftype A <: U8 then (1, U8(1)) elseif A <: U16 then (n, U8(2)) "
+      "else (U8(5), U8(6)) end)", NO_VALID_TYPES},
+    {"[A: Any val, N: U8](n: N)",
+      "let q = iftype A <: U8 then 1 elseif A <: U16 then n else U8(5) end",
+      AMBIGUOUS_UNION},
+
+    // One type in all branches.
+    {ANY_VAL, "iftype A <: U8 then U8(0) elseif A <: U16 then 1 else U8(2) end",
+      NULL},
+    {ANY_VAL, "iftype A <: U8 then 1 elseif A <: U16 then \"a\" else U8(2) end",
+      NULL},
+    {ANY_VAL, "iftype A <: U8 then 300 else iftype A <: U16 then 400 "
+      "else U16(0) end end", NULL},
+    {ANY_VAL, "iftype A <: U8 then U8(0) else iftype A <: U16 then 300 "
+      "else U16(0) end end", NULL},
+
+    // The type of `t` is written outside of both iftypes.
+    {"[T: Any val, S: Any val](t: T)", "let q = iftype T <: U8 then "
+      "iftype S <: U16 then t else \"x\" end elseif T <: String then 300 "
+      "else \"y\" end", RANGE_ERROR("U8")},
+
+    // An array literal doesn't choose its type by an iftype without a type.
+    {"[A: Any val, N: U8](n: N): (Array[String] | Array[U8])",
+      "[iftype A <: U8 then n elseif A <: U16 then 1 else U8(2) end]",
+      AMBIGUOUS_UNION},
+    {"[A: Any val, N: U8](n: N): Array[U8]",
+      "[iftype A <: U8 then n elseif A <: U16 then 1 else U8(2) end]", NULL},
+
+    // The other operand gives no type either.
+    {"[A: Any val](): Bool", "None is iftype A <: U8 then U8(0) "
+      "elseif A <: U16 then 1 else U16(0) end", NO_VALID_TYPES},
+
+    // A declared type decides if it allows only one.
+    {NO_RESULT, "let a: (U8 | String) = iftype A <: U8 then U8(0) "
+      "elseif A <: U16 then 1 else \"s\" end", NULL},
+
+    // The expected type gives the first literal its type, and the other branch
+    // the second one.
+    {"[A: Any val](): ((U16 | String), Any val)",
+      "recover val iftype A <: U8 then (2, 1) else (\"s\", U8(0)) end end",
+      NULL},
+    {"[A: Any val](a: ((U16 | String), Any val)): Bool",
+      "a is iftype A <: U8 then (2, 1) else (\"s\", U8(0)) end", NULL},
+    {"[A: Any val](c: Bool): ((U16 | String), Any val)",
+      "if c then iftype A <: U8 then (2, 1) else (\"s\", U8(0)) end "
+      "else (\"x\", \"x\") end", NULL},
+
+    // Each place in a tuple has its own types. A tuple with a literal in it
+    // gives the other branches nothing.
+    {NO_RESULT, "let q = iftype A <: U8 then (1, 2) "
+      "elseif A <: U16 then (U16(0), 3) else (U8(0), U8(0)) end", NULL},
+    {NO_RESULT, "let q = iftype A <: U8 then (1, 2) "
+      "elseif A <: U16 then (U8(0), U8(0)) else (U16(0), 3) end", NULL},
+
+    // Issue #9199: a target without a declared type.
+    {NO_RESULT, "(let x, let y) = iftype A <: U8 then (U8(0), U8(0)) "
+      "elseif A <: U16 then (1, 2) else (U16(0), U16(0)) end", MULTIPLE_TYPES},
+    {NO_RESULT, "let x = iftype A <: U8 then (U8(0), U8(0)) "
+      "elseif A <: U16 then (1, 2) else (U16(0), U16(0)) end", MULTIPLE_TYPES},
+    {NO_RESULT, "(let x, let y) = iftype A <: U8 then (1, 2) "
+      "else (U8(0), U16(0)) end", NULL},
+    {NO_RESULT, "(let x: U8, let y) = iftype A <: U8 then (1, 2) "
+      "else (U8(0), U16(0)) end", NULL},
+    {NO_RESULT, "(_, _) = iftype A <: U8 then (U8(0), U8(0)) "
+      "elseif A <: U16 then (1, 2) else (U16(0), U16(0)) end", MULTIPLE_TYPES},
+    {NO_RESULT, "((let x, let y), let z) = iftype A <: U8 then "
+      "((U8(0), U8(0)), U8(0)) elseif A <: U16 then ((1, 2), 3) "
+      "else ((U16(0), U16(0)), U16(0)) end", MULTIPLE_TYPES},
+    {NO_RESULT, "(let q, let r) = iftype A <: U8 then (2, U8(0)) "
+      "elseif A <: U16 then (U8(3), \"s\") else (2, 1) end", NO_VALID_TYPES},
+
+    // An inner iftype gives all of its literals a type or none.
+    {NO_RESULT, "let q = iftype A <: U8 then iftype A <: String then "
+      "(\"s\", U8(1)) elseif A <: U16 then (U8(0), 2) else (3, 4) end "
+      "else \"x\" end", NO_VALID_TYPES},
+    {NO_RESULT, "let q = iftype A <: U8 then iftype A <: String then "
+      "(\"s\", U8(1)) elseif A <: U16 then (3, 4) else (U8(0), 2) end "
+      "else \"x\" end", NO_VALID_TYPES},
+    {NO_RESULT, "let q = iftype A <: U8 then iftype A <: String then "
+      "(\"s\", U8(1)) elseif A <: U16 then (U8(0), 2) else (3, 4) end "
+      "else (U16(7), U8(8)) end", NULL},
+
+    // An inner iftype that may have no value gives the others no type.
+    {NO_RESULT, "iftype A <: U8 then 1 elseif A <: U32 then U8(3) "
+      "else iftype A <: U16 then U16(3) else (let x: U8 = U8(2)) end end\n"
+      "    None", NULL},
+    {NO_RESULT, "iftype A <: U8 then 1 else iftype A <: U16 then U16(3) "
+      "else (let x: U8 = U8(2)) end end\n    None",
+      "Cannot infer type of unused literal"}
+  };
+
+  for(const sibling_row_t& row : rows)
+    check_row(sibling_program(row.signature, row.body), row.error);
+}
+
+
+// Only a number type gives a literal in another branch a type, whatever its
+// capability is.
+TEST_F(LiteralTest, IftypeLiteralNextToABranchThatIsNotANumber)
+{
+  const sibling_row_t rows[] =
+  {
+    {"[A: Any val](x: Any val): Any val",
+      "iftype A <: U8 then 1 elseif A <: U16 then U16(0) else x end", NULL},
+    {"[A: Any val](x: Any val): Any val",
+      "iftype A <: U8 then x elseif A <: U16 then 1 else U16(0) end", NULL},
+    {"[A: Any val](x: IM): (U8 | U16 | IM)",
+      "iftype A <: U8 then 1 elseif A <: U16 then U16(0) else x end", NULL},
+    {"[A: Any val](x: Any val)",
+      "any(iftype A <: U8 then 1 elseif A <: U16 then x else U16(0) end)",
+      NULL},
+    {"[A: Any val](x: (Real[U8] val | U16)): Any val",
+      "iftype A <: U8 then 1 elseif A <: U16 then x else x end", NULL},
+    {"[A: Any val](x: Real[U8] val): Any val",
+      "iftype A <: U8 then 1 elseif A <: U16 then x else x end",
+      MULTIPLE_TYPES},
+    {"[A: Any val](x: Pair): Any val",
+      "iftype A <: U8 then (1, 2) elseif A <: U16 then x "
+      "else (U8(1), U16(2)) end", NULL},
+    {"[A: Any val](x: ((IM, String) | (U16, U8))): Any val",
+      "iftype A <: U8 then (1, 2) elseif A <: U16 then x else x end", NULL},
+    {"[A: Any val](x: (U8, Any val))",
+      "let q = iftype A <: U8 then (1, 2) elseif A <: U16 then x "
+      "else (\"s\", U8(1)) end", NULL},
+    {ANY_BOX, "iftype A <: U8 then b elseif A <: U16 then 1 else U16(0) end",
+      MULTIPLE_TYPES},
+    {ANY_BOX, "iftype A <: U8 then U16(0) elseif A <: U16 then 1 else b end",
+      MULTIPLE_TYPES},
+
+    // A trait gives no type, so that comes from further out.
+    {"[A: Any val](x: Real[U8] val): Any val", "iftype A <: U8 then U16(0) "
+      "else iftype A <: U32 then x else 70000 end end", RANGE_ERROR("U16")},
+    {"[A: Any val](x: Real[U8] val, n: U16): Bool",
+      "n is iftype A <: U8 then x else 70000 end", RANGE_ERROR("U16")},
+
+    // An alias counts like the type that it stands for.
+    {"[A: Any val](x: AnyOrU16)", "let q = iftype A <: U8 then x "
+      "elseif A <: U16 then 1 else U16(0) end", NULL},
+
+    // An array of them gives nothing either.
+    {"[A: Any val](x: Array[Any val])",
+      "let q = iftype A <: U16 then x elseif A <: U8 then [70000] "
+      "else [U16(2)] end", RANGE_ERROR("U16")},
+    {"[A: Any val](x: Array[Any val])",
+      "let q = iftype A <: U16 then [U16(2)] elseif A <: U8 then [70000] "
+      "else x end", RANGE_ERROR("U16")},
+    {"[A: Any val](x: Array[(Any val, U8)])",
+      "let q = iftype A <: U16 then x elseif A <: U8 then [(1, 300)] "
+      "else [(U16(2), U8(3))] end", RANGE_ERROR("U8")},
+
+    // One member without a type outside, so the union has none.
+    {"[T: Any val](c: Bool): (U8 | U16 | IM)", "iftype T <: String then 1 "
+      "elseif T <: Tiny then if c then Only[T] else U16(3) end "
+      "else None end", MULTIPLE_TYPES},
+
+    // The same if it's seen through a viewpoint.
+    {"[A: Any val, V: D #read](x: V->Array[Any val])",
+      "let q = iftype A <: U16 then x elseif A <: U8 then [70000] "
+      "else [U16(2)] end", RANGE_ERROR("U16")},
+    {"[A: Any val, V: D #read](x: V->Array[Any val])",
+      "let q = iftype A <: U16 then [70000] elseif A <: U8 then x "
+      "else [U16(2)] end", RANGE_ERROR("U16")},
+    {"[A: Any val, V: D #read](x: V->(Array[Any val] | Array[U16]))",
+      "let q = iftype A <: U16 then x elseif A <: U8 then [70000] "
+      "else x end", RANGE_ERROR("U16")},
+
+    // Issue #9200: `Only[T]` has no type outside of its branch.
+    {"[T: (U8 | U16 | Ti | String)](): (U8 | U16 | IM)",
+      "iftype T <: String then 1 elseif T <: Tiny then Only[T] "
+      "else U16(0) end", NULL},
+    {"[T: (U8 | U16 | Ti | String)](): ((U8 | U16 | IM), (U8 | U16))",
+      "iftype T <: String then (1, 2) elseif T <: Tiny then "
+      "(Only[T], U16(0)) else (U16(0), U16(1)) end", NULL},
+
+    // Only the second element of that branch has a type outside.
+    {"[T: (U8 | U16 | Ti | String)](): ((U8 | U16 | IM), "
+      "(U8 | U16 | String))", "iftype T <: String then (1, 70000) "
+      "elseif T <: Tiny then (Only[T], U16(0)) else (U16(0), \"s\") end",
+      RANGE_ERROR("U16")},
+    {"[T: (U8 | U16 | Ti | String)](): ((U8 | U16 | IM), "
+      "(U8 | U16 | String))", "iftype T <: String then (1, 70000) "
+      "elseif T <: Tiny then pa[T]() else (U16(0), \"s\") end",
+      RANGE_ERROR("U16")},
+
+    {"[T: Any val](): (U16 | IM)",
+      "iftype T <: String then 1 elseif T <: Tiny then mk[T]() "
+      "else U16(0) end", NULL},
+    {"[T: Any val](): ((U16 | IM), U8)",
+      "iftype T <: String then (1, 2) elseif T <: Tiny then mt[T]() "
+      "else (U16(0), U8(0)) end", NULL}
+  };
+
+  for(const sibling_row_t& row : rows)
+    check_row(sibling_program(row.signature, row.body), row.error);
+}
+
+
+// The error of a literal that is out of range names its type.
+TEST_F(LiteralTest, IftypeLiteralTypeFromAnotherBranchOrOperand)
+{
+  const sibling_row_t rows[] =
+  {
+    // A tuple with a literal in it gives the literals in other branches of its
+    // iftype no type, so this one is a U32 in both orders.
+    {ANY_VAL, "if c then iftype A <: U8 then (5000000000, U8(0)) "
+      "elseif A <: U16 then (U16(9), 2) else (\"s\", U8(7)) end "
+      "else (U32(5), U8(6)) end", RANGE_ERROR("U32")},
+    {ANY_VAL, "if c then iftype A <: U8 then (5000000000, U8(0)) "
+      "elseif A <: U16 then (\"s\", U8(7)) else (U16(9), 2) end "
+      "else (U32(5), U8(6)) end", RANGE_ERROR("U32")},
+    {ANY_VAL, "if c then iftype A <: U8 then (70000, U8(0)) "
+      "elseif A <: U16 then (U16(9), 2) else (\"s\", U8(7)) end "
+      "else (U32(5), U8(6)) end", NULL},
+    {NO_RESULT, "let q = iftype A <: U8 then (1, U8(0)) "
+      "elseif A <: U16 then (U16(9), 2) else (\"s\", U8(7)) end",
+      NO_VALID_TYPES},
+
+    // The same in another control expression, but not in its condition.
+    {"[A: Any val](n: U8, c: Bool): Bool", "n is if c then "
+      "iftype A <: U8 then U8(0) elseif A <: U16 then 300 else U16(0) end "
+      "else return false end", RANGE_ERROR("U8")},
+    {"[A: Any val](n: U8, c: Bool): Bool", "n is match c | true => "
+      "iftype A <: U8 then U8(0) elseif A <: U16 then 300 else U16(0) end "
+      "else \"s\" end", RANGE_ERROR("U8")},
+    {"[A: Any val](n: U8, c: Bool): Bool", "n is try if c then error end; "
+      "iftype A <: U8 then U8(0) elseif A <: U16 then 300 else U16(0) end "
+      "else \"s\" end", RANGE_ERROR("U8")},
+    {"[A: Any val](n: U8, c: Bool): Bool", "n is while c do "
+      "break iftype A <: U8 then U8(0) elseif A <: U16 then 300 "
+      "else U16(0) end else \"s\" end", RANGE_ERROR("U8")},
+    {"[A: Any val](n: U8, c: Bool): Bool", "n is repeat "
+      "iftype A <: U8 then U8(0) elseif A <: U16 then 300 else U16(0) end "
+      "until c end", RANGE_ERROR("U8")},
+    {"[A: Any val](n: U8, x: Any val): Bool", "n is if x is "
+      "iftype A <: U8 then U8(0) elseif A <: U16 then 1 else U16(0) end "
+      "then U8(1) else U8(2) end", MULTIPLE_TYPES},
+    {"[A: Any val](n: U8): Bool", "n is if "
+      "(iftype A <: U8 then U8(0) elseif A <: U16 then 1 else U16(0) end; "
+      "true) then U8(1) else U8(2) end", MULTIPLE_TYPES},
+
+    // A literal as the other operand decides nothing.
+    {"[A: Any val](): Bool", "(iftype A <: U8 then U8(0) elseif A <: U16 "
+      "then 1 else U16(0) end) is 1", MULTIPLE_TYPES},
+
+    // The other operand decides if the branches don't. That goes for an iftype
+    // in a tuple, in a branch of another iftype and in a pattern as well.
+    {"[A: Any val](n: (U8, U8)): Bool", "n is (iftype A <: U8 then U8(0) "
+      "elseif A <: U16 then 300 else U16(0) end, U8(1))", RANGE_ERROR("U8")},
+    {"[A: Any val](n: U8): Bool", "n is iftype A <: String then U8(5) else "
+      "(iftype A <: U8 then U8(0) elseif A <: U16 then 300 "
+      "else U16(0) end) end", RANGE_ERROR("U8")},
+    {"[A: Any val](n: U8): Bool", "n is iftype A <: String then "
+      "iftype A <: U8 then U8(0) elseif A <: U16 then 300 else U16(0) end "
+      "else U8(5) end", RANGE_ERROR("U8")},
+    {"[A: Any val, N: U8](n: U8, m: N): Bool",
+      "match n | (iftype A <: U8 then U8(0) elseif A <: U16 then 300 "
+      "else m end) => true else false end", RANGE_ERROR("U8")},
+    {"[A: Any val](n: U8): Bool", "n is iftype A <: U8 then U8(0) "
+      "elseif A <: U16 then 300 else U16(0) end", RANGE_ERROR("U8")},
+    {"[A: Any val](n: U8): Bool", "n is iftype A <: U8 then 1 "
+      "elseif A <: U16 then U8(0) else U16(0) end", NULL},
+    {"[A: Any val](n: U8): Bool", "iftype A <: U8 then U8(0) "
+      "elseif A <: U16 then 300 else U16(0) end isnt n", RANGE_ERROR("U8")},
+    {"[A: Any val](n: F64): Bool", "n is iftype A <: U8 then U8(0) "
+      "elseif A <: U16 then 1.5 else U16(0) end", NULL},
+    {"[A: Any val](n: (U8, U8)): Bool", "n is iftype A <: U8 then "
+      "(U8(0), U8(0)) elseif A <: U16 then (300, U8(1)) "
+      "else (U16(0), U8(1)) end", RANGE_ERROR("U8")},
+    {"[A: Any val](n: U8): Bool", "n is recover val iftype A <: U8 then U8(0) "
+      "elseif A <: U16 then 300 else U16(0) end end", RANGE_ERROR("U8")},
+
+    // The branches agree, so the other operand doesn't matter.
+    {"[A: Any val](n: U8): Bool", "n is iftype A <: U8 then U16(0) "
+      "elseif A <: U16 then 70000 else U16(0) end", RANGE_ERROR("U16")}
+  };
+
+  for(const sibling_row_t& row : rows)
+    check_row(sibling_program(row.signature, row.body), row.error);
+}
+
+
+TEST_F(LiteralTest, IftypeLiteralsInsideAnotherControlExpression)
+{
+  // One literal could get a type from the other branches and the other two
+  // can't. The order of the branches makes no difference.
+  const char* const chains[] =
+  {
+    "iftype A <: String then (n, 11) elseif A <: U16 then (12, 13) "
+      "else (\"s\", n) end",
+    "iftype A <: String then (12, 13) elseif A <: U16 then (n, 11) "
+      "else (\"s\", n) end"
+  };
+
+  const char* const uses[][2] =
+  {
+    {"", ""},
+    {"if c then ", " else (\"s\", \"s\") end"},
+    {"let q = if c then ", " else (\"s\", \"s\") end"},
+    {"match c | true => ", " else (\"s\", \"s\") end"},
+    {"while c do ", " else (\"s\", \"s\") end"}
+  };
+
+  for(const char* chain : chains)
+  {
+    for(const auto& use : uses)
+    {
+      std::string body = std::string(use[0]) + chain + use[1];
+      check_row(sibling_program("[A: Any val](c: Bool, n: U8): Any val",
+        body.c_str()), NO_VALID_TYPES);
+    }
+  }
+}
+
+
+// The error is the one from the check against the types of the other branches.
+TEST_F(LiteralTest, UnusedLiteralNextToAnotherBranch)
+{
+  const char* const bodies[] =
+  {
+    "if c then 1 else \"s\" end\n    None",
+    "if c then 1 + 2 else \"s\" end\n    None",
+    "while c do 1 else \"s\" end\n    None",
+    "iftype A <: U8 then 1 else \"s\" end\n    None",
+    "match (if c then 1 else \"s\" end) | let x: Any val => None end",
+    "try None then if c then 1 else \"s\" end end",
+    "let q = if c then 1 else \"s\" end",
+    "@take(if c then 1 else \"s\" end)",
+    "(if c then 1 else \"s\" end) is 1",
+    "1 isnt (if c then 1 else \"s\" end)",
+    "digestof (if c then 1 else \"s\" end)",
+    "try (if c then 1 else \"s\" end) as String end"
+  };
+
+  for(const char* body : bodies)
+  {
+    SCOPED_TRACE(body);
+    std::string src = "use @take[None](...)\n" + sibling_program(NO_RESULT,
+      body);
+    TEST_ERRORS_1(src.c_str(), NO_VALID_TYPES);
+    TearDown();
+    SetUp();
+  }
+}
+
+#undef NO_VALID_TYPES
+#undef MULTIPLE_TYPES
+#undef AMBIGUOUS_UNION
+#undef RANGE_ERROR
+#undef ANY_VAL
+#undef ANY_BOX
+#undef NO_RESULT

@@ -1470,8 +1470,8 @@ bool expr_match(pass_opt_t* opt, ast_t* ast)
 
   if(is_type_literal(expr_type))
   {
-    ast_error(opt->check.errors, expr,
-      "cannot infer type for literal match expression");
+    literal_report_no_type(expr,
+      "cannot infer type for literal match expression", opt);
     return false;
   }
 

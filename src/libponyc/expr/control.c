@@ -21,6 +21,7 @@
 #include "../type/typealias.h"
 #include "../type/alias.h"
 #include "../type/cap.h"
+#include "../type/type_assume.h"
 #include "../type/typeparam.h"
 #include "../type/viewpoint.h"
 #include "../../libponyrt/mem/pool.h"
@@ -239,9 +240,7 @@ void control_flag_jumps_away(ast_t* ast)
     ast_setflag(ast, AST_FLAG_JUMPS_AWAY);
 }
 
-// Whether `type` is the type of a control expression with a branch that has no
-// value, or of an assignment that has none.
-static bool may_have_no_value(ast_t* type)
+bool may_have_no_value(ast_t* type)
 {
   if(type == NULL)
     return false;
@@ -574,9 +573,7 @@ bool expr_seq(pass_opt_t* opt, ast_t* ast)
     } else if(!coerce_literals_no_target(&p, opt)) {
       ok = false;
     } else if(is_type_literal(ast_type(p))) {
-      if(!control_value_too_large(opt, p, true))
-        ast_error(opt->check.errors, p, "Cannot infer type of unused literal");
-
+      literal_report_no_type(p, "Cannot infer type of unused literal", opt);
       ok = false;
     }
   }
@@ -1709,6 +1706,23 @@ static bool has_undeclared_part(ast_t* type)
   return false;
 }
 
+bool has_declared_part(ast_t* type)
+{
+  if((ast_id(type) == TK_INFERTYPE) || (ast_id(type) == TK_DONTCARETYPE))
+    return false;
+
+  if(ast_id(type) != TK_TUPLETYPE)
+    return true;
+
+  for(ast_t* child = ast_child(type); child != NULL; child = ast_sibling(child))
+  {
+    if(has_declared_part(child))
+      return true;
+  }
+
+  return false;
+}
+
 // `declared`, the type of an assignment's target, as a value for it must have
 // it. Each part without a declared type becomes a `_`. The caller frees it.
 // NULL if a part can't be consumed.
@@ -1944,8 +1958,7 @@ static ast_t* control_declared_target(pass_opt_t* opt, ast_t* control,
     find_antecedent_type_with_ffi(opt, control, &owner, call_target);
 
   if((declared == NULL) || is_typecheck_error(declared) ||
-    ((ast_id(declared) != TK_TUPLETYPE || !partial) &&
-      has_undeclared_part(declared)))
+    (partial ? !has_declared_part(declared) : has_undeclared_part(declared)))
   {
     ast_free_unattached(owner);
     return NULL;
@@ -2273,7 +2286,7 @@ bool control_value_type_ok(pass_opt_t* opt, ast_t* control)
   {
     // Once the call has its type arguments, control_finish_arg checks this
     // again.
-    if(call_target == ANTECEDENT_TARGET_UNINFERRED)
+    if(call_target >= ANTECEDENT_TARGET_UNINFERRED)
       return true;
 
     report_forbidden_member(opt, control, type, kind, &why);
@@ -2514,7 +2527,7 @@ static ast_t* iftype_write_branch_type_impl(pass_opt_t* opt, ast_t* type,
   //   narrows, so that every value fits.
   // - One of a partial application, because the bound value keeps its own type.
   if((too_large != NULL) && (call != NULL) &&
-    ((call_target == ANTECEDENT_TARGET_UNINFERRED) ||
+    ((call_target >= ANTECEDENT_TARGET_UNINFERRED) ||
       call_is_partial_app(opt, call)))
   {
     ast_free_unattached(target);
@@ -2744,24 +2757,213 @@ bool control_value_too_large(pass_opt_t* opt, ast_t* value, bool report)
   return !for_each_control_branch(opt, control, branch_not_too_large_cb, &ctx);
 }
 
-// Whether `ast` is the value of an enclosing `iftype`'s `elseif` or `else`
-// branch (possibly wrapped in sequences). Excludes `then` branches, where a
-// nested `iftype` is an independent expression that can unify with its own
-// siblings before the outer `iftype` is checked.
-static bool is_else_of_iftype(ast_t* ast)
+// Whether `ast` is the value of a branch of another iftype, through any
+// sequences that end in it.
+static bool is_iftype_branch_value(ast_t* ast)
 {
-  ast_t* cur = ast;
-  ast_t* parent = ast_parent(cur);
+  ast_t* parent = ast_parent(ast);
 
   while((parent != NULL) && (ast_id(parent) == TK_SEQ) &&
-    (ast_childlast(parent) == cur))
+    (ast_childlast(parent) == ast))
   {
-    cur = parent;
-    parent = ast_parent(cur);
+    ast = parent;
+    parent = ast_parent(ast);
   }
 
-  return (parent != NULL) && (ast_id(parent) == TK_IFTYPE_SET) &&
-    (ast_childidx(parent, 1) == cur);
+  return (parent != NULL) && ((ast_id(parent) == TK_IFTYPE_SET) ||
+    ((ast_id(parent) == TK_IFTYPE) && (ast_childidx(parent, 2) == ast)));
+}
+
+bool iftype_is_elseif(ast_t* ast)
+{
+  ast_t* parent = ast_parent(ast);
+  return (ast_id(ast) == TK_IFTYPE_SET) && (parent != NULL) &&
+    (ast_id(parent) == TK_IFTYPE_SET);
+}
+
+// `type`, the type of a value in the then branch of the iftype `owner`, written
+// for use outside the branch as far as possible. A tuple element that has no
+// type outside becomes a `_`. NULL if nothing of the type is left. The caller
+// frees the result.
+static ast_t* write_parts_outside(pass_opt_t* opt, ast_t* type, ast_t* owner)
+{
+  ast_t* written = typeparam_write_outside(type, owner, NULL, opt);
+
+  if(written != NULL)
+    return written;
+
+  if(ast_id(type) == TK_TYPEALIASREF)
+  {
+    ast_t* unfolded = typealias_unfold(type);
+
+    if((unfolded != NULL) && (ast_id(unfolded) == TK_TUPLETYPE))
+      written = write_parts_outside(opt, unfolded, owner);
+
+    ast_free_unattached(unfolded);
+    return written;
+  }
+
+  if(ast_id(type) != TK_TUPLETYPE)
+    return NULL;
+
+  written = ast_from(type, TK_TUPLETYPE);
+
+  for(ast_t* elem = ast_child(type); elem != NULL; elem = ast_sibling(elem))
+  {
+    ast_t* part = (ast_id(elem) == TK_DONTCARETYPE) ? NULL :
+      write_parts_outside(opt, elem, owner);
+    ast_append(written,
+      (part != NULL) ? part : ast_from(elem, TK_DONTCARETYPE));
+  }
+
+  return written;
+}
+
+// Appends `type` to the union `types`, or frees it if the union has the same
+// type already. Each literal is checked against each member, so duplicates cost
+// time in an iftype with many branches.
+static void add_type_once(ast_t* types, ast_t* type)
+{
+  for(ast_t* p = ast_child(types); p != NULL; p = ast_sibling(p))
+  {
+    if(type_assume_same(type, p, true))
+    {
+      ast_free(type);
+      return;
+    }
+  }
+
+  ast_append(types, type);
+}
+
+// Adds to the union `types` the type that each branch of the iftype `set` has
+// outside `iftype`, which is `set` or an iftype that `set` is a branch of.
+// Leaves out a branch with a literal that has no type yet, also when another
+// part of the branch has a type.
+static void add_branch_types(pass_opt_t* opt, ast_t* iftype, ast_t* set,
+  ast_t* types)
+{
+  AST_GET_CHILDREN(set, left_control, right);
+  ast_t* branches[] = {ast_childidx(left_control, 2), right};
+
+  for(size_t i = 0; i < 2; i++)
+  {
+    if(ast_checkflag(branches[i], AST_FLAG_JUMPS_AWAY) ||
+      is_typecheck_error(ast_type(branches[i])))
+      continue;
+
+    // The type of an iftype can have the declared type of what takes its value
+    // in place of a branch's own type.
+    ast_t* inner = iftype_of_value(branches[i]);
+
+    if(inner != NULL)
+    {
+      // A nested control expression that may have no value gives no type to the
+      // literals in the other branches. An elseif is part of this iftype.
+      ast_t* inner_type = ast_type(inner);
+
+      if(is_type_literal(inner_type))
+        inner_type = ast_type(inner_type);
+
+      if((inner != branches[i]) && may_have_no_value(inner_type))
+        continue;
+
+      add_branch_types(opt, iftype, inner, types);
+      continue;
+    }
+
+    ast_t* type = ast_type(branches[i]);
+
+    if((type == NULL) || is_type_literal(type))
+      continue;
+
+    ast_t* written = ast_dup(type);
+
+    for(ast_t* p = typeparam_then_iftype(branches[i], iftype);
+      (p != NULL) && (written != NULL); p = typeparam_then_iftype(p, iftype))
+    {
+      ast_t* outer = write_parts_outside(opt, written, p);
+      ast_free_unattached(written);
+      written = outer;
+    }
+
+    if(written != NULL)
+      written = literal_drop_number_supertypes(opt, written);
+
+    if(written != NULL)
+      add_type_once(types, written);
+  }
+}
+
+ast_t* iftype_sibling_types(pass_opt_t* opt, ast_t* iftype)
+{
+  ast_t* types = ast_from(iftype, TK_UNIONTYPE);
+  add_branch_types(opt, iftype, iftype, types);
+
+  if(ast_child(types) != NULL)
+    return types;
+
+  ast_free_unattached(types);
+  return NULL;
+}
+
+bool iftype_has_peer(ast_t* ast)
+{
+  while(true)
+  {
+    ast_t* parent = ast_parent(ast);
+
+    switch(ast_id(parent))
+    {
+      case TK_IS:
+      case TK_ISNT:
+        return true;
+
+      case TK_CASE:
+        if(ast_child(parent) == ast)
+          return true;
+
+        if(!gets_expected_type(parent, ast))
+          return false;
+        break;
+
+      case TK_SEQ:
+        if(ast_childlast(parent) != ast)
+          return false;
+        break;
+
+      case TK_BREAK:
+        parent = break_value_loop(parent);
+
+        if(parent == NULL)
+          return false;
+        break;
+
+      case TK_IF:
+      case TK_IFDEF:
+      case TK_WHILE:
+      case TK_REPEAT:
+      case TK_MATCH:
+      case TK_TRY:
+      case TK_TRY_NO_CHECK:
+      case TK_DISPOSING_BLOCK:
+        if(!gets_expected_type(parent, ast))
+          return false;
+        break;
+
+      case TK_IFTYPE:
+      case TK_IFTYPE_SET:
+      case TK_CASES:
+      case TK_TUPLE:
+      case TK_RECOVER:
+        break;
+
+      default:
+        return false;
+    }
+
+    ast = parent;
+  }
 }
 
 bool expr_iftype(pass_opt_t* opt, ast_t* ast)
@@ -2827,11 +3029,13 @@ bool expr_iftype(pass_opt_t* opt, ast_t* ast)
 
   ast_settype(ast, type);
 
+  // All branches of the iftype that an elseif belongs to unify together.
+  if(iftype_is_elseif(ast))
+    return true;
+
   // Sibling unification does not apply per-branch iftype narrowings. Defer it
   // so enclosing coercion uses the narrowed target first and falls back to
   // siblings when that target gives no type for a literal.
-  bool unify_now = true;
-
   if(is_type_literal(type) && (ast_type(type) != NULL))
   {
     antecedent_call_target_t call_target = ANTECEDENT_TARGET_NONE;
@@ -2841,16 +3045,14 @@ bool expr_iftype(pass_opt_t* opt, ast_t* ast)
     if((target != NULL) || (call_target != ANTECEDENT_TARGET_NONE))
     {
       ast_free_unattached(target);
-      // Unify eagerly only at the outermost iftype of a chain feeding an
-      // uninferred call parameter, and only when every branch can unify
-      // cleanly without partial mutation.
-      unify_now = (call_target == ANTECEDENT_TARGET_UNINFERRED) &&
-        !is_else_of_iftype(ast) &&
-        literal_can_unify_siblings(ast, opt);
+      // An argument that can give a type for a type parameter gets its own type
+      // first, if all of its literals can get one from the other branches.
+      return (call_target != ANTECEDENT_TARGET_INFERS) ||
+        is_iftype_branch_value(ast) || literal_unify_iftype(ast, opt);
     }
   }
 
-  return !unify_now || literal_unify_control(ast, opt);
+  return literal_unify_control(ast, opt);
 }
 
 // Returns `ok`, the result of the check of `loop`, unless an error leaves a
@@ -3065,10 +3267,8 @@ bool expr_try(pass_opt_t* opt, ast_t* ast)
 
   if(is_type_literal(ast_type(then_clause)))
   {
-    if(!control_value_too_large(opt, then_clause, true))
-      ast_error(opt->check.errors, then_clause,
-        "Cannot infer type of unused literal");
-
+    literal_report_no_type(then_clause,
+      "Cannot infer type of unused literal", opt);
     ast_free_unattached(type);
     return false;
   }
@@ -3103,8 +3303,8 @@ bool expr_disposing_block(pass_opt_t* opt, ast_t* ast)
 
   if(is_type_literal(ast_type(dispose_clause)))
   {
-    ast_error(opt->check.errors, dispose_clause,
-      "Cannot infer type of unused literal");
+    literal_report_no_type(dispose_clause,
+      "Cannot infer type of unused literal", opt);
     ast_free_unattached(type);
     return false;
   }

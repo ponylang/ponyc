@@ -10069,3 +10069,75 @@ TEST_F(TypeArgInferenceTest, EqualTuplesInLambdaTypesWithOtherConstraints)
 
   DO(test_compile(src.c_str(), "expr"));
 }
+
+// If the parameter can give a type argument, the literals in an iftype argument
+// take their types from the other branches, if all of them can. Otherwise each
+// one takes the type that the parameter allows in its branch, and then one from
+// the other branches.
+TEST_F(TypeArgInferenceTest, IftypeArgumentLiteralsAndDefaults)
+{
+  const struct
+  {
+    const char* src;
+    const char* error;
+  } rows[] =
+  {
+    // Issue #9195: outside of its branch `a` is an `A`, so the default fits.
+    {"class C[A: (U8 | String)]\n"
+      "  fun f[X: Any val = U64](x: (X | A)) => None\n"
+      "  fun g(a: A) =>\n"
+      "    f(iftype A <: U8 then a else 250 + 10 end)", NULL},
+
+    // Issue #9196: the literals of an inner iftype.
+    {"class C[A: (U8 | String)]\n"
+      "  fun f[X: Any val = (U64 | A)](x: X) => None\n"
+      "  fun g(a: A) =>\n"
+      "    f(iftype A <: (U8 | String) then\n"
+      "      iftype A <: U8 then a else 250 + 10 end else 256 end)", NULL},
+    {"class C[A: Any val]\n"
+      "  fun f[X: Any val](x: X) => None\n"
+      "  fun g() =>\n"
+      "    f(iftype A <: U8 then U8(0) else\n"
+      "      iftype A <: String then 300 else U16(1) end end)", NULL},
+
+    // A type parameter of a class, of a constructor, and a partial application.
+    {"class val W[X: Any val = String]\n"
+      "  new val create(x: X) => None\n"
+      "class C[A: Any val]\n"
+      "  fun g() =>\n"
+      "    W(iftype A <: U8 then U8(0) else\n"
+      "      iftype A <: String then 300 else U16(1) end end)", NULL},
+    {"class val Z\n"
+      "  new val create[X: Any val](x: X) => None\n"
+      "class C[A: Any val]\n"
+      "  fun g() =>\n"
+      "    Z.create(iftype A <: U8 then U8(0) else\n"
+      "      iftype A <: String then 300 else U16(1) end end)", NULL},
+    {"class C[A: Any val]\n"
+      "  fun f[X: Any val](x: X) => None\n"
+      "  fun g() =>\n"
+      "    this~f(iftype A <: U8 then U8(0) else\n"
+      "      iftype A <: String then 300 else U16(1) end end)", NULL},
+
+    // The other branches decide, because the default allows both types.
+    {"class C[A: (U8 | U16)]\n"
+      "  fun f[X: Any val = (U8 | U16)](x: X) => None\n"
+      "  fun g() =>\n"
+      "    f(iftype A <: (U8 | U16) then\n"
+      "      iftype A <: U16 then 250 + 10 else U8(0) end else 256 end)",
+      "Literal value is out of range for type (U8)"},
+
+    // A tuple isn't checked branch by branch.
+    {"class C[A: (U8 | String)]\n"
+      "  fun f[X: Any val, Y: Any val = U16](x: (X, (Y | A))) => None\n"
+      "  fun g(a: A) =>\n"
+      "    f(iftype A <: U8 then (\"s\", a) else (\"s\", 1) end)",
+      "argument not assignable to parameter"}
+  };
+
+  for(const auto& row : rows)
+  {
+    SCOPED_TRACE(row.src);
+    check_default_row(row.src, row.error);
+  }
+}
