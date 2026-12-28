@@ -4075,12 +4075,33 @@ static ast_t* modified_cap_single(ast_t* type, cap_mutation* mutation,
   return type;
 }
 
+// modified_cap for an arrow, or for a type parameter with a capability set.
+static ast_t* modified_cap_each(ast_t* type, cap_mutation* mutation,
+  ast_t* pos, pass_opt_t* opt)
+{
+  bool changed = false;
+  ast_t* r_type = viewpoint_arrow_join_target(type, true, mutation,
+    CAPENTRY_UNISOLATED, pos, &changed, opt);
+
+  if(r_type == NULL)
+    return type;
+
+  if(!changed)
+  {
+    ast_free_unattached(r_type);
+    return type;
+  }
+
+  return r_type;
+}
+
 /**
  * Returns a type whose outermost capabilities `mutation` changed, recording
- * each change as unisolated. An arrow becomes its target, with the least upper
- * bound of every capability it can have after the change, including those that
- * `mutation` left alone. It stays as it is when no capability changes, or when
- * its capabilities can't be listed.
+ * each change as unisolated. An arrow becomes its target. That target, or a
+ * type parameter with a capability set, gets the least upper bound of every
+ * capability it can have after the change, including those that `mutation` left
+ * alone. The arrow or the type parameter stays as it is when no capability
+ * changes, or when its capabilities can't be listed.
  */
 static ast_t* modified_cap(ast_t* type, cap_mutation* mutation,
   ast_t* pos, pass_opt_t* opt)
@@ -4105,8 +4126,13 @@ static ast_t* modified_cap(ast_t* type, cap_mutation* mutation,
     }
 
     case TK_NOMINAL:
-    case TK_TYPEPARAMREF:
       return modified_cap_single(type, mutation, pos);
+
+    case TK_TYPEPARAMREF:
+      if(!is_cap_set(type_cap(type)))
+        return modified_cap_single(type, mutation, pos);
+
+      return modified_cap_each(type, mutation, pos, opt);
 
     case TK_TYPEALIASREF:
     {
@@ -4124,24 +4150,9 @@ static ast_t* modified_cap(ast_t* type, cap_mutation* mutation,
     }
 
     case TK_ARROW:
-    {
       // The sides can't be changed on their own: box->iso and iso->box are
       // both tag, but box->ref and ref->box are both box.
-      bool changed = false;
-      ast_t* r_type = viewpoint_arrow_join_target(type, true, mutation,
-        CAPENTRY_UNISOLATED, pos, &changed, opt);
-
-      if(r_type == NULL)
-        return type;
-
-      if(!changed)
-      {
-        ast_free_unattached(r_type);
-        return type;
-      }
-
-      return r_type;
-    }
+      return modified_cap_each(type, mutation, pos, opt);
 
     case TK_LAMBDATYPE:
     case TK_BARELAMBDATYPE:

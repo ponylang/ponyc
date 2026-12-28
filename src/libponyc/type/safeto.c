@@ -18,6 +18,16 @@ static token_id alias_cap(token_id cap, token_id eph)
   return cap;
 }
 
+// Whether the capability on `type`, a nominal type or a type parameter, is the
+// only one that it can have. If not, viewpoint_possible_caps lists them. The
+// capability set of a type parameter can have more than its constraint allows:
+// it's #any for `A: (X trn | X ref)`.
+static bool has_one_cap(ast_t* type)
+{
+  return !cap_series_ends_in_view(type) &&
+    ((ast_id(type) != TK_TYPEPARAMREF) || !is_cap_set(type_cap(type)));
+}
+
 // `safe` has the aliases found safe to move so far.
 static bool all_safe_to_move(token_id cap, ast_t* type, direction direction,
   bool alias_type, alias_memo_t** safe, pass_opt_t* opt)
@@ -45,7 +55,7 @@ static bool all_safe_to_move(token_id cap, ast_t* type, direction direction,
     case TK_NOMINAL:
     case TK_TYPEPARAMREF:
     {
-      if(!cap_series_ends_in_view(type))
+      if(has_one_cap(type))
       {
         token_id c = alias_type ? alias_cap(type_cap(type), type_eph(type)) :
           cap_single(type);
@@ -56,9 +66,9 @@ static bool all_safe_to_move(token_id cap, ast_t* type, direction direction,
 
     case TK_ARROW:
     {
-      // Safe to move only if every capability the viewpoint can give is safe
-      // to move. A single bound isn't enough: box->(A #any) lower-bounds to
-      // A val, but is A box when A is ref.
+      // Safe to move only if every capability the type can have is safe to
+      // move. A single bound isn't enough: box->(A #any) lower-bounds to A val,
+      // but is A box when A is ref.
       token_id caps[CAP_SPLIT_MAX];
       token_id ephs[CAP_SPLIT_MAX];
       int count = 0;
@@ -211,6 +221,16 @@ bool safe_to_move(ast_t* ast, ast_t* type, direction direction, pass_opt_t* opt)
   return false;
 }
 
+// receiver_allows_move for `cap`, one of several capabilities that the receiver
+// can have. Only an iso or trn is recovered. A receiver with any other
+// capability is used as it is, so it doesn't matter what moves.
+static bool recovery_allows_move(token_id cap, ast_t* type,
+  direction direction, bool alias_type, pass_opt_t* opt)
+{
+  return ((cap != TK_ISO) && (cap != TK_TRN)) ||
+    safe_field_move(cap, type, direction, alias_type, opt);
+}
+
 static bool receiver_allows_move(ast_t* receiver_type, ast_t* type,
   direction direction, bool alias_type, pass_opt_t* opt)
 {
@@ -261,14 +281,15 @@ static bool receiver_allows_move(ast_t* receiver_type, ast_t* type,
 
         for(int i = 0; i < count; i++)
         {
-          if(!safe_field_move(members[i].cap, type, direction, alias_type, opt))
+          if(!recovery_allows_move(members[i].cap, type, direction, alias_type,
+            opt))
             return false;
         }
 
         return count > 0;
       }
 
-      if(!cap_series_ends_in_view(receiver_type))
+      if(has_one_cap(receiver_type))
         return safe_field_move(cap_single(receiver_type), type, direction,
           alias_type, opt);
       /* fall through */
@@ -289,7 +310,7 @@ static bool receiver_allows_move(ast_t* receiver_type, ast_t* type,
         token_id e = ephs[i];
         cap_aliasing(&c, &e);
 
-        if(!safe_field_move(c, type, direction, alias_type, opt))
+        if(!recovery_allows_move(c, type, direction, alias_type, opt))
           return false;
       }
 
