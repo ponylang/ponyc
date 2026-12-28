@@ -1,0 +1,55 @@
+array-literal-recovered-after-inference: 7
+const-array-literal-values: ok
+identity-abstract-type-no-subtyping: 1
+identity-boxed-tuple-against-boxed-number: 1
+identity-nested-tuple: 1
+identity-numeric-is-numeric: 1
+identity-same-width-integers: 0
+identity-tuple-cardinality: 1
+identity-tuple-type-alias: 1
+infer-concrete-type-argument: ok
+literal-branch-union-coerce: 1
+method-names-ending-in-a-number: send a 1
+method-names-ending-in-a-number: send_2 b 2
+method-names-ending-in-a-number: f
+method-names-ending-in-a-number: 2
+method-names-ending-in-a-number: D
+method-names-ending-in-a-number: D
+method-names-ending-in-a-number: D
+method-names-ending-in-a-number: 0
+method-names-generic-and-plain: generic 1
+method-names-generic-and-plain: plain 2
+method-names-generic-and-plain: D
+method-names-generic-and-plain: D
+numeric-alias-operators: div -3
+numeric-alias-operators: rem -1
+numeric-alias-operators: lt true
+numeric-alias-operators: shr -4
+numeric-alias-operators: unsigned div 83
+numeric-alias-operators: unsigned shr 125
+numeric-alias-operators: gt true
+numeric-alias-operators: mul 3
+numeric-alias-operators: left first 2
+operators-of-a-type-parameter-that-is-one-number: 3
+operators-of-a-type-parameter-that-is-one-number: 8
+operators-of-a-type-parameter-that-is-one-number: 4
+operators-of-a-type-parameter-that-is-one-number: 3 1
+operators-of-a-type-parameter-that-is-one-number: -2
+operators-of-a-type-parameter-that-is-one-number: 1
+primitive-inherited-method-keeps-this-viewpoint: 255
+primitive-with-mutable-receiver: 52
+recover-values-from-inside: 63
+regression-2858: 1
+regression-2976: 0
+regression-3770: ok
+regression-4174: 11
+regression-4412: 42
+regression-6281: 1
+regression-6422: 0
+regression-6423-div: 1
+tagged-ptr-identity-int: 1
+tagged-ptr-interface-dispatch: 1
+tagged-ptr-multi-type-match: 1
+tagged-ptr-nontaggable-identity: 1
+tagged-ptr-roundtrip-fidelity: 1
+tagged-ptr-tuple-element: 1

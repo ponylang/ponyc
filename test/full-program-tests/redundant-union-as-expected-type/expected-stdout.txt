@@ -1,5 +1,0 @@
-lambda 5
-array 2
-element 5
-elements 9
-as 1

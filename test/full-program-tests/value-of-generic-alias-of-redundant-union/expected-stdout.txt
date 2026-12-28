@@ -1,4 +1,0 @@
-sum 3
-either 2
-pair 3
-add 5
