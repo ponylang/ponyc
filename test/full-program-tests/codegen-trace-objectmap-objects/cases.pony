@@ -576,3 +576,49 @@ actor CO15Main
       _idx, b_before and not a_before and b_after and not a_after,
       "b_before=" + b_before.string() + " a_before=" + a_before.string() +
       " b_after=" + b_after.string() + " a_after=" + a_after.string())
+
+class CO16S
+
+trait CO16T
+trait CO16U
+
+class CO16B is CO16U
+  let s: CO16S = CO16S
+
+class CO16C is (CO16T & CO16U)
+  let s: CO16S = CO16S
+
+actor CO16Main
+  var _map_before: Pointer[None] = Pointer[None]
+  let _runner: _Runner
+  let _idx: USize
+
+  new create(runner: _Runner, idx: USize) =>
+    _runner = runner
+    _idx = idx
+    let b: CO16U val = recover val CO16B end
+    let c: CO16U val = recover val CO16C end
+    take(b, c)
+    _map_before = @gc_local_snapshot(digestof this)
+
+  be take(b: (CO16T tag | CO16U val), c: (CO16T tag | CO16U val)) =>
+    let b_ok =
+      match b
+      | let b': CO16B val =>
+        let bb = @raw_cast[CO16B ref](digestof b')
+        @objectmap_has_object_rc(_map_before, digestof bb.s, USize(1))
+      else
+        false
+      end
+    let c_ok =
+      match c
+      | let c': CO16C tag =>
+        let cc = @raw_cast[CO16C ref](digestof c')
+        not @objectmap_has_object(_map_before, digestof cc.s)
+      else
+        false
+      end
+    @gc_local_snapshot_destroy(_map_before)
+    _runner.done(
+      _idx, b_ok and c_ok,
+      "b_ok=" + b_ok.string() + " c_ok=" + c_ok.string())
