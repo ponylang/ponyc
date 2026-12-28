@@ -519,9 +519,11 @@ typedef enum unfold_mode_t
 // it keeps intersections (typealias_unfold_keep_isects), whether it keeps
 // aliases in tuples as references (alias_keeping_elements), and the current
 // declared-constraint canonicalization suppression/generation state. An
-// unfold's result depends only on those: a reification inside it compares a
-// union member whose unfold is in progress as written, and that gives the same
-// answer as comparing its unfold (same_member in reify.c).
+// unfold's result stands for a type that depends only on those. A reification
+// inside it compares a union member whose unfold is in progress as written, and
+// that gives the same answer as comparing its unfold (same_member in reify.c).
+// It also keeps such an alias as a reference with a capability or a modifier,
+// and that is the same type as its unfold with them.
 typedef struct unfold_memo_entry_t
 {
   ast_t* ref;
@@ -755,6 +757,19 @@ static bool modify_ref(ast_t* typealiasref, token_id modifier)
 ast_t* typealias_defer_modifier(ast_t* typealiasref, token_id modifier)
 {
   pony_assert(ast_id(typealiasref) == TK_TYPEALIASREF);
+
+  if(typealias_unfolding(typealiasref))
+  {
+    // The modifier can be there already, from the type parameter's capability.
+    token_id eph = type_eph(typealiasref);
+
+    if((eph != TK_NONE) && (eph != modifier))
+      return NULL;
+
+    ast_t* modified = ast_dup(typealiasref);
+    type_set_eph(modified, modifier);
+    return modified;
+  }
 
   if(program_aliases_checked((ast_t*)ast_data(typealiasref)))
     return NULL;

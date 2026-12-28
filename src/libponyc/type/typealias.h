@@ -105,9 +105,10 @@ ast_t* typealias_unfold(ast_t* typealiasref);
  * Returns a new reference that is `typealiasref` with `modifier`, TK_ALIASED or
  * TK_EPHEMERAL, written after it. A later pass can then unfold it.
  *
- * Returns NULL if the names in the aliases of the program are resolved, because
- * the reference can be unfolded now, or if it already has a capability or a
- * modifier.
+ * If the names in the aliases of the program are resolved, the reference can be
+ * unfolded now, unless its own unfold is in progress. Returns NULL if it can be
+ * unfolded now or can't be written with `modifier` because of the capability or
+ * the modifier that it has.
  */
 ast_t* typealias_defer_modifier(ast_t* typealiasref, token_id modifier);
 

@@ -2982,3 +2982,103 @@ TEST_F(RecursiveTypeAliasTest, WrittenUnionIsNotAViewpointInDefaultTypeArgument)
     {"only 'this', refcaps, and type parameters can be viewpoints", NULL};
   DO(test_expected_errors(src, "expr", errs));
 }
+
+// An alias passes itself to an alias that puts a capability, a `^` or a `!` on
+// its type parameter. Each `T` is the same type as `written`.
+TEST_F(RecursiveTypeAliasTest, PassesItselfToATypeParameterWithACapability)
+{
+  struct
+  {
+    const char* aliases;
+    const char* written;
+  } forms[] =
+  {
+    {"type E[X] is Array[X val]\n"
+     "type T is (None | E[T])\n", "(None | Array[T val])"},
+    {"type E[X] is Array[X tag]\n"
+     "type T is (None | E[T])\n", "(None | Array[T tag])"},
+    {"type E[X] is Array[X val]\n"
+     "type T is (None | E[T ref])\n", "(None | Array[T val])"},
+    {"type E[X] is Array[X!]\n"
+     "type T is (None | E[T])\n", "(None | Array[T!])"},
+    {"type E[X] is Array[X val!]\n"
+     "type T is (None | E[T])\n", "(None | Array[T val!])"},
+    {"type E[X] is Array[X iso]\n"
+     "type T is (None | E[T])\n", "(None | Array[T iso])"},
+    {"type E[X] is Array[X iso!]\n"
+     "type T is (None | E[T])\n", "(None | Array[T iso!])"},
+    {"type E[X: Any val] is Array[X^]\n"
+     "type T is (None | E[T val])\n", "(None | Array[T val^])"},
+    {"type E[X: Any val] is Array[X val]\n"
+     "type T is (None | E[T val])\n", "(None | Array[T val])"},
+    {"type V[X] is box->X\n"
+     "type E[X] is Array[V[X!]]\n"
+     "type T is (None | E[T])\n", "(None | Array[box->(T!)])"},
+
+    // The names pass fills in a default type argument before it has resolved T.
+    {"type E[X: Any val, Y: Any val = X val] is Array[Y]\n"
+     "type T is (None | E[T val])\n", "(None | Array[T val])"},
+    {"type E[X, Y = X val] is Array[Y]\n"
+     "type T is (None | E[T])\n", "(None | Array[T val])"},
+    {"type E[X, Y = X tag] is Array[X]\n"
+     "type T is (None | E[T])\n", "(None | Array[T])"},
+    {"type E[X] is Array[X val]\n"
+     "type T is (None | E[(T | String)])\n",
+     "(None | Array[(T val | String val)])"},
+    {"type E[X] is Array[X val]\n"
+     "type F[X] is E[X ref]\n"
+     "type T is (None | F[T])\n", "(None | Array[T val])"},
+    {"type E[X] is Array[X val]\n"
+     "type T is (None | E[U])\n"
+     "type U is (String | E[T])\n", "(None | Array[U val])"},
+    {"class val K\n"
+     "type D[X] is K val\n"
+     "type E[X] is D[X val]\n"
+     "type T is E[T]\n", "K val"}
+  };
+
+  for(auto& form : forms)
+  {
+    std::string src = std::string(form.aliases) +
+      "class C\n"
+      "  fun f(t: T): " + form.written + " => t\n"
+      "  fun g(t: " + form.written + "): T => t\n"
+      "actor Main\n"
+      "  new create(env: Env) => None\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    DO(test_compile(src.c_str(), "verify"));
+  }
+}
+
+// `T` isn't a `val`, so it can't be the type argument.
+TEST_F(RecursiveTypeAliasTest, PassesItselfOutsideTheConstraint)
+{
+  const char* src =
+    "type E[X: Any val] is Array[X val]\n"
+    "type T is (None | E[T])\n"
+    "class C\n"
+    "  fun f(t: T) => None\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  const char* errs[] = {"type argument is outside its constraint", NULL};
+  DO(test_expected_errors(src, "verify", errs));
+}
+
+// The error has no viewpoint, because the program has none.
+TEST_F(RecursiveTypeAliasTest, PassesItselfAndTheErrorShowsTheModifier)
+{
+  const char* src =
+    "type E[X] is Array[X!]\n"
+    "type T is (None | E[T])\n"
+    "class C\n"
+    "  fun f(t: T): String => t\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  const char* errs[] = {"function body isn't the result type", NULL};
+  DO(test_expected_errors(src, "verify", errs));
+  DO(check_no_frame_contains(0, "ref->"));
+}

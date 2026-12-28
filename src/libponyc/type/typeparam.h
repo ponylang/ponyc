@@ -297,7 +297,9 @@ ast_t* typeparam_upper_nested(ast_t* typeparamref, pass_opt_t* opt);
 /**
  * Return a copy of `type` with the recorded capability changes of `from`
  * appended to each of its nominal types and type parameter references.
- * Type aliases are unfolded. An arrow gives its right side when `from` has
+ * Type aliases are unfolded, except one that can't be opened yet
+ * (viewpoint_waits_for_aliases). If `from` has a written capability, that
+ * reference gets it. An arrow gives its right side when `from` has
  * a conversion, and otherwise stays an arrow whose right side gets the
  * changes.
  */
