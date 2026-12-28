@@ -1754,6 +1754,41 @@ static ast_t* consume_members(ast_t* type, pass_opt_t* opt)
   return members;
 }
 
+// The one type that takes what each member of `type` takes, the type of a
+// parameter. NULL if `type` isn't an intersection, or if there is no such type.
+// The methods of a union can take types that only become the same type, or a
+// `val` and a `box` of one, with the type arguments of the call. Nothing has
+// combined those when the arguments are checked, and a struct doesn't fit an
+// intersection. The caller frees the result.
+static ast_t* combine_param_type(pass_opt_t* opt, ast_t* type)
+{
+  if(ast_id(type) != TK_ISECTTYPE)
+    return NULL;
+
+  size_t count = ast_childcount(type);
+  size_t size = count * sizeof(ast_t*);
+  ast_t** members = (ast_t**)ponyint_pool_alloc_size(size);
+  size_t i = 0;
+
+  for(ast_t* c = ast_child(type); c != NULL; c = ast_sibling(c))
+    members[i++] = c;
+
+  ast_t* combined = type_intersect_all(opt, ISECT_OF_PARAMS, members, count);
+  ponyint_pool_free_size(size, members);
+
+  if((combined != NULL) && (ast_id(combined) != TK_NOMINAL))
+  {
+    ast_free_unattached(combined);
+    return NULL;
+  }
+
+  // The scope of the result can be `type`.
+  if(combined != NULL)
+    ast_set_scope(combined, NULL);
+
+  return combined;
+}
+
 // The type that the taker of the value of `control` checks it against, when the
 // value goes to a declared type. Without `through_control`, only sequences that
 // end in `control` and branches of other iftypes can be between `control` and
@@ -1933,6 +1968,18 @@ static ast_t* control_declared_target(pass_opt_t* opt, ast_t* control,
   {
     ast_free_unattached(owner);
     return NULL;
+  }
+
+  if((taker_call != NULL) && (ast_id(taker_call) == TK_CALL))
+  {
+    ast_t* combined = combine_param_type(opt, declared);
+
+    if(combined != NULL)
+    {
+      ast_free_unattached(owner);
+      owner = combined;
+      declared = combined;
+    }
   }
 
   ast_t* target;
@@ -2311,13 +2358,23 @@ bool control_value_type_ok(pass_opt_t* opt, ast_t* control)
 
   ast_free_unattached(target);
 
-  if(!ok)
+  if(ok)
+    return true;
+
+  // Until the call has its type arguments, `target` leaves out the methods that
+  // name a type parameter in this parameter. The constructor calls can still be
+  // recovered for the types that those take. control_finish_arg checks this
+  // again.
+  if(call_target == ANTECEDENT_TARGET_UNINFERRED)
   {
-    report_forbidden_member(opt, control, type, kind, &why);
+    errorframe_discard(&why);
     ast_free_unattached(post);
+    return true;
   }
 
-  return ok;
+  report_forbidden_member(opt, control, type, kind, &why);
+  ast_free_unattached(post);
+  return false;
 }
 
 static bool finish_arg_branch_cb(pass_opt_t* opt, ast_t* branch,
