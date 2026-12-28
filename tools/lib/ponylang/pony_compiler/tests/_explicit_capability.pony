@@ -32,19 +32,25 @@ class \nodoc\ iso _ExplicitCapability is UnitTest
         ("of_changed", None)
       ]
     let dir = Path.join(Path.dir(__loc.file()), "explicit_capability")
+
+    // The first pass that the method works after.
+    match \exhaustive\ Compiler.compile(
+      FilePath(FileAuth(h.env.root), dir),
+      PonyPath(h.env) as String where limit = PassTraits)
+    | let program: Program =>
+      let package = (program.module() as Module).ast
+      _check_methods(h, package.find_in_scope("Holder") as AST, expected)?
+    | let errors: Array[Error] val =>
+      h.fail("The fixture didn't compile to PassTraits: " + errors(0)?.msg)
+    end
+
     match \exhaustive\ Compiler.compile(
       FilePath(FileAuth(h.env.root), dir),
       PonyPath(h.env) as String where limit = PassFinaliser)
     | let program: Program =>
       let package = (program.module() as Module).ast
       let entity = package.find_in_scope("Holder") as AST
-      for (method, capability) in expected.values() do
-        let return_type = (entity.find_in_scope(method) as AST)(4)?
-        h.assert_eq[String](
-          capability.string(),
-          return_type.explicit_capability().string(),
-          method)
-      end
+      _check_methods(h, entity, expected)?
 
       for (name', capability) in
         [ as (String, (String | None)):
@@ -79,4 +85,17 @@ class \nodoc\ iso _ExplicitCapability is UnitTest
       end
     | let errors: Array[Error] val =>
       h.fail("The fixture didn't compile: " + errors(0)?.msg)
+    end
+
+  fun _check_methods(
+    h: TestHelper,
+    entity: AST,
+    expected: Array[(String, (String | None))] box) ?
+  =>
+    for (method, capability) in expected.values() do
+      let return_type = (entity.find_in_scope(method) as AST)(4)?
+      h.assert_eq[String](
+        capability.string(),
+        return_type.explicit_capability().string(),
+        method)
     end

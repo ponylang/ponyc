@@ -28,4 +28,4 @@ primitive CapabilitySuffix
     end
 ```
 
-It returns `None` for any other node. A `^` or `!` isn't included.
+It returns `None` for any other node. A `^` or `!` isn't included. The program must be compiled to at least `PassTraits`.

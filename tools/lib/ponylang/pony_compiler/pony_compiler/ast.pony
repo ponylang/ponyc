@@ -391,6 +391,8 @@ class val AST is (Stringable & Hashable & Equatable[AST box])
     `T tag` and gives `"tag"`. With `[T: Any iso]`, a `T tag` is the same type
     as `T!`, so it gives `None`.
 
+    The program must be compiled to at least `PassTraits`.
+
     Returns `None` for any other node.
     """
     if id() != TokenIds.tk_typeparamref() then return None end
