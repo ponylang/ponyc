@@ -1,7 +1,0 @@
-constraint 3
-viewpoint 12
-method 3
-narrowed 3
-chain 9
-result 9
-ref or val 3

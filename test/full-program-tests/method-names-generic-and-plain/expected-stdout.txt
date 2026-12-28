@@ -1,4 +1,0 @@
-generic 1
-plain 2
-D
-D

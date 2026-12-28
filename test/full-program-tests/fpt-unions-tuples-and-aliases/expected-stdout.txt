@@ -1,0 +1,121 @@
+alias-in-its-own-type-argument-ends: 5
+alias-in-its-own-type-argument-ends: 6
+capability-on-type-alias-replaces-ephemerality: iso^, iso, iso, iso^, tag
+capability-on-type-alias-replaces-ephemerality: iso, iso, iso, iso^, tag
+capability-on-type-alias-replaces-ephemerality: tag, iso, iso, iso^, tag
+capability-on-type-alias-replaces-ephemerality: iso
+capability-on-type-alias-replaces-ephemerality: iso
+destructure-union-through-alias: 1
+equivalent-recursive-aliases-in-match: 1
+equivalent-types-provide-the-traits-with-ephemeral-type-args: matched C
+equivalent-types-provide-the-traits-with-ephemeral-type-args: matched C
+equivalent-types-provide-the-traits-with-ephemeral-type-args: matched D
+equivalent-types-provide-the-traits-with-ephemeral-type-args: matched D
+equivalent-types-provide-the-traits-with-ephemeral-type-args: made C
+equivalent-types-provide-the-traits-with-ephemeral-type-args: made C
+equivalent-types-provide-the-traits-with-ephemeral-type-args: give
+equivalent-types-provide-the-traits-with-ephemeral-type-args: hold
+equivalent-types-provide-the-traits-with-ephemeral-type-args: E
+equivalent-types-provide-the-traits-with-ephemeral-type-args: E
+equivalent-types-provide-the-traits-with-ephemeral-type-args: F
+equivalent-types-provide-the-traits-with-ephemeral-type-args: F
+field-of-value-with-redundant-union-type-argument: constraint 3
+field-of-value-with-redundant-union-type-argument: viewpoint 12
+field-of-value-with-redundant-union-type-argument: method 3
+field-of-value-with-redundant-union-type-argument: narrowed 3
+field-of-value-with-redundant-union-type-argument: chain 9
+field-of-value-with-redundant-union-type-argument: result 9
+field-of-value-with-redundant-union-type-argument: ref or val 3
+member-of-value-with-redundant-union-constraint: direct 14
+member-of-value-with-redundant-union-constraint: through 7
+member-of-value-with-redundant-union-constraint: view 14
+member-of-value-with-redundant-union-constraint: narrowed val 7
+member-of-value-with-redundant-union-constraint: narrowed box 7
+member-of-value-with-redundant-union-constraint: narrowed ref 0
+recursive-interface-that-reorders-its-type-arguments: G3
+recursive-interface-that-reorders-its-type-arguments: G3
+recursive-type-alias-mutual-construction: 15
+redundant-union-alias-in-declared-types: 5 6
+redundant-union-alias-in-declared-types: 5 6
+redundant-union-alias-in-declared-types: 15 6
+redundant-union-alias-in-declared-types: 5 6
+redundant-union-alias-in-declared-types: 1 2
+redundant-union-alias-in-declared-types: 3 4
+redundant-union-alias-in-declared-types: 7 8
+redundant-union-alias-in-declared-types: 9 10
+redundant-union-alias-in-declared-types: 5 6
+redundant-union-alias-in-declared-types: 9 10
+redundant-union-alias-in-declared-types: 5 6
+redundant-union-alias-in-declared-types: 5 6
+redundant-union-alias-in-declared-types: 5 6
+redundant-union-alias-in-declared-types: 11 12
+redundant-union-alias-in-declared-types: 5 6
+redundant-union-alias-in-declared-types: 5 6
+redundant-union-alias-in-declared-types: 9 10
+redundant-union-as-expected-type: lambda 5
+redundant-union-as-expected-type: array 2
+redundant-union-as-expected-type: element 5
+redundant-union-as-expected-type: elements 9
+redundant-union-as-expected-type: as 1
+redundant-union-in-default-type-argument: class union
+redundant-union-in-default-type-argument: class with alias union
+redundant-union-in-default-type-argument: method union
+redundant-union-in-default-type-argument: written out union
+redundant-union-in-default-type-argument: only a box box
+redundant-union-in-provided-method: 79
+redundant-union-in-provided-method: 16 16
+redundant-union-in-provided-method: 10 11
+redundant-union-in-provided-method: 79
+redundant-union-in-provided-method: 16 16
+redundant-union-in-provided-method: 16
+redundant-union-in-tuple-of-value: 3
+redundant-union-in-type-argument: words 5
+redundant-union-in-type-argument: numbers 3
+redundant-union-in-type-argument: pairs 4
+redundant-union-in-type-argument: literal 7
+redundant-union-in-type-argument: box 4
+redundant-union-in-type-argument: alias 5
+redundant-union-in-type-argument: either 8
+repeated-tuple-in-object-literal-signature: later 11
+repeated-tuple-in-object-literal-signature: provided 3
+repeated-tuple-in-object-literal-signature: calls provided 3
+repeated-tuple-in-object-literal-signature: in provided method 7
+repeated-tuple-in-object-literal-signature: in default argument 15
+repeated-tuple-in-object-literal-signature: around it in default argument 16
+repeated-tuple-in-provided-default-type-argument: 2
+repeated-tuple-in-provided-default-type-argument: 3
+repeated-tuple-in-type-argument-declared-later: 4
+repeated-tuple-in-type-argument-declared-later: 6
+repeated-tuple-in-type-argument-declared-later: 8
+repeated-tuple-in-type-argument-declared-later: 9
+repeated-tuple-in-type-argument-declared-later: 19
+return-ephemeral-as-aliased-type-param: true
+return-ephemeral-as-aliased-type-param: 2
+return-ephemeral-as-aliased-type-param: 3
+return-ephemeral-as-aliased-type-param: true
+tuple-parameter-through-trait-of-element-type: tuple 5
+type-alias-chained-array-element: 1
+type-alias-chained-element-tuple-is-box: 1
+type-alias-chained-tuple-destructure: 1
+type-alias-chained-tuple-elem-access: 1
+type-alias-chained-tuple-is: 1
+type-alias-nested-tuple-antecedent: 1
+type-alias-tuple-antecedent: 1
+type-alias-union-infer: 1
+union-method-for-one-receiver-capability: 100
+union-of-one-machine-word-in-iftype: 1
+union-of-one-number-type: 1
+union-of-tuples-destructure: 1
+union-of-tuples-stored-in-place-inherited: 6 7
+union-of-tuples-stored-in-place-nested-interfaces: 77
+union-of-tuples-stored-in-place-nested-interfaces: 77
+union-of-tuples-stored-in-place-nested-interfaces: 1
+union-of-tuples-types-that-differ-in-ephemerality-in-signature: 22
+union-of-tuples-types-that-differ-in-ephemerality-in-signature: 2
+union-value-for-tuple-return-type: 0
+union-written-with-alias-in-match-capture: E2
+value-of-generic-alias-of-redundant-union: sum 3
+value-of-generic-alias-of-redundant-union: either 2
+value-of-generic-alias-of-redundant-union: pair 3
+value-of-generic-alias-of-redundant-union: add 5
+value-through-interface-constraint-as-interface: 2

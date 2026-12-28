@@ -1,0 +1,75 @@
+bool-alias-short-circuit: and false
+bool-alias-short-circuit: or true
+bool-alias-short-circuit: chained alias and false
+bool-alias-short-circuit: right side ran
+bool-alias-short-circuit: deciding right and true
+bool-alias-short-circuit: right side ran
+bool-alias-short-circuit: deciding right or true
+bool-alias-short-circuit: right side ran
+bool-alias-short-circuit: chained alias or true
+bool-alias-short-circuit: type argument and false
+bool-alias-short-circuit: left first true
+break-value-before-then: 1
+dontcare-capture-runs-its-value: 1
+dontcare-capture-runs-its-value: 2
+dontcare-capture-runs-its-value: 3
+dontcare-capture-runs-its-value: 4
+dontcare-capture-runs-its-value: the lambda is made
+dontcare-capture-runs-its-value: 13
+dontcare-capture-runs-its-value: 13
+dontcare-capture-runs-its-value: only
+dontcare-capture-runs-its-value: fails
+dontcare-capture-runs-its-value: caught
+dontcare-capture-runs-its-value: fails again
+dontcare-capture-runs-its-value: the lambda isn't made
+if-block-ending-with-dont-care-assign: 0
+jump-from-loop-else-runs-cleanup: 255
+loop-break-value-with-jumps-away-else: 42
+loop-condition-break-continue: 15
+repeat-break-union-accumulator: 1
+sub-expression-scopes: 1
+then-clause-jump-targets-its-own-loop: 97
+try-then-and-dispose-run-once: 0
+try-then-clause-break: 42
+try-then-clause-break-nested: 42
+try-then-clause-continue: 42
+try-then-clause-continue-nested: 42
+try-then-clause-return: 42
+try-then-clause-return-nested: 42
+try-then-defines-on-break-path: 42
+try-then-local-name-in-body: ok
+try-then-without-else-as-value: then
+try-then-without-else-as-value: C
+unreached-implicit-else: 1
+while-break-union-accumulator: 1
+while-else-trigger-else-clause: 20
+while-else-trigger-while-body: 10
+while-else-trigger-while-body: 10
+while-else-trigger-while-body: 10
+while-else-trigger-while-body: 10
+while-else-trigger-while-body: 10
+with-as-expression: 10
+with-error-from-function: 10
+with-error-in-block: 10
+with-in-loop-with-break: 1
+with-in-loop-with-break: 2
+with-in-loop-with-break: 3
+with-in-loop-with-break: 4
+with-in-loop-with-break: 5
+with-in-loop-with-break: 6
+with-in-loop-with-break: 7
+with-in-loop-with-break: 8
+with-in-loop-with-break: 9
+with-in-loop-with-break: 10
+with-in-loop-with-continue: 1
+with-in-loop-with-continue: 2
+with-in-loop-with-continue: 3
+with-in-loop-with-continue: 4
+with-in-loop-with-continue: 5
+with-in-loop-with-continue: 6
+with-in-loop-with-continue: 7
+with-in-loop-with-continue: 8
+with-in-loop-with-continue: 9
+with-in-loop-with-continue: 10
+with-return-at-block-end: 53
+with-standard: 10
