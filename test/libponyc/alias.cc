@@ -8509,3 +8509,58 @@ TEST_F(AliasTest, TuplesThatOnlyTheCapabilityMakesEqual)
 
   DO(test_compile(src, "verify"));
 }
+
+// To know how many choices an intersection has, the compiler measures what each
+// alias stands for, and its type arguments. Here, that leads back to the alias.
+TEST_F(AliasTest, IntersectionWithARecursiveAliasAsItsOwnTypeArgument)
+{
+  const char* aliases[] =
+  {
+    "type E[X] is GI[X]\n"
+    "type T is (IA | E[T])\n",
+
+    // An alias around the type argument.
+    "type E[X] is GI[X]\n"
+    "type F[X] is X\n"
+    "type T is (IA | E[F[T]])\n",
+
+    // Two aliases that name each other.
+    "type E[X] is GI[X]\n"
+    "type G is (IA | E[T])\n"
+    "type T is (IA | E[G])\n",
+
+    // An alias for a union.
+    "type E[X] is (GI[X] | IA)\n"
+    "type T is (IA | E[T])\n",
+
+    // An alias that isn't recursive without the type argument.
+    "type E[X] is GI[X]\n"
+    "type T is (IA | E[(T | U8)])\n"
+  };
+
+  for(const char* a : aliases)
+  {
+    std::string src = std::string(a) +
+      "interface GI[X]\n"
+      "  fun gi(x: X)\n"
+      "interface IA\n"
+      "  fun ia()\n"
+      "interface Foo\n"
+      "  fun foo()\n"
+      "trait Base\n"
+      "  fun g[A: (T & Foo ref)](a: A)\n"
+      "class K is Base\n"
+      "  fun g[A: ((IA ref & Foo ref) | (GI[" +
+        (strstr(a, "F[T]") ? "F[T]" : strstr(a, "E[G]") ? "G" :
+          strstr(a, "| U8") ? "(T | U8)" : "T") + "] ref & Foo ref))](a: A)\n"
+      "  =>\n"
+      "    None\n"
+      "primitive P\n"
+      "  fun f[A: (T & Foo ref)](a: A): (IA ref | GI[Any] ref | Foo ref) =>\n"
+      "    a\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    DO(test_compile(src.c_str(), "verify"));
+  }
+}

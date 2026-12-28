@@ -3259,9 +3259,12 @@ static operand_size_t operand_size(ast_t* type, bool repeats,
 
     // If no type argument has a union or an intersection in it, the alias's
     // body is at least as large as the unfolded type, and there's no copy to
-    // make. A constraint has no viewpoint, so no union is hidden in one.
+    // make. A constraint has no viewpoint, so no union is hidden in one. The
+    // body of a recursive alias can have `type` in it again, so measuring a
+    // type argument that names one might never end. Unfolding ends, because the
+    // alias can only name itself inside another type.
     AST_GET_CHILDREN(type, id_node, typeargs);
-    bool one_each = true;
+    bool one_each = !typealias_names_recursive(typeargs);
 
     for(ast_t* arg = ast_child(typeargs); one_each && (arg != NULL);
       arg = ast_sibling(arg))

@@ -8239,22 +8239,6 @@ static guard_rel_t guard_members_agree(astlist_t* members_a,
   return res;
 }
 
-// Whether `type` names a recursive alias.
-static bool guard_names_recursive(ast_t* type)
-{
-  if((ast_id(type) == TK_TYPEALIASREF) &&
-    typealias_is_recursive((ast_t*)ast_data(type)))
-    return true;
-
-  for(ast_t* child = ast_child(type); child != NULL; child = ast_sibling(child))
-  {
-    if(guard_names_recursive(child))
-      return true;
-  }
-
-  return false;
-}
-
 // Whether one of `opened`, the aliases and viewpoints that were opened, can
 // lead to a recursive alias. A viewpoint counts as one that does: in a type
 // argument, only a viewpoint of a recursive alias stays as written. An alias
@@ -8266,7 +8250,7 @@ static bool guard_opens_recursive(astlist_t* opened, guard_agree_mode_t mode)
     ast_t* type = astlist_data(opened);
 
     if((ast_id(type) == TK_ARROW) ||
-      (!guard_keeps_recursive(mode) && guard_names_recursive(type)))
+      (!guard_keeps_recursive(mode) && typealias_names_recursive(type)))
       return true;
   }
 
