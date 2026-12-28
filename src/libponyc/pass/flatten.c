@@ -2108,8 +2108,8 @@ static bool check_whole(pass_opt_t* opt, ast_t* type, bool isects)
       ok = check_alias_ref_constraints(opt, type) &&
         (!isects || check_isect_types(opt, type));
 
-      if(ok && typealias_ref_needs_deferred_bare_unfold(type) &&
-        type_report_deferred_bare_leaves(opt, type, type))
+      if(ok && typealias_ref_needs_cap_unfold(type) &&
+        type_report_refused_cap(opt, type, type))
         return false;
       break;
 
@@ -2117,13 +2117,13 @@ static bool check_whole(pass_opt_t* opt, ast_t* type, bool isects)
       ok = check_nominal_constraints(opt, type);
 
       if(ok && typealias_has_alias_typeparam((ast_t*)ast_data(type)) &&
-        type_report_deferred_bare_leaves(opt, type, type))
+        type_report_refused_cap(opt, type, type))
         return false;
       break;
 
     case TK_TYPEPARAMREF:
       typeparam_canonicalize_explicit_cap(type, type);
-      ok = !type_report_deferred_bare_leaves(opt, type, type);
+      ok = !type_report_refused_cap(opt, type, type);
       break;
 
     default: {}
@@ -2168,8 +2168,8 @@ bool flatten_check_deferred_types(pass_opt_t* opt)
       entry_ok = check_alias_ref_constraints(opt, ref) &&
         ((ast_id(entry) == TK_TYPE) || check_viewed_alias_isects(opt, ref));
 
-      if(entry_ok && typealias_ref_needs_deferred_bare_unfold(ref))
-        entry_ok = !type_report_deferred_bare_leaves(opt, ref, ref);
+      if(entry_ok && typealias_ref_needs_cap_unfold(ref))
+        entry_ok = !type_report_refused_cap(opt, ref, ref);
     } else if(ast_id(entry) == TK_TYPEARGS) {
       // An alias and its expansion mean the same, so an `&` in a type argument
       // that the expansion doesn't contain isn't an intersection type. And the

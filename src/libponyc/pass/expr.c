@@ -1735,6 +1735,14 @@ static ast_result_t expr_node(ast_t** astp, pass_opt_t* options)
 
   ast_t* type = ast_type(*astp);
 
+  // A type argument can put a type parameter in the place of one that has an
+  // explicit capability in the type of a field or a method.
+  if(type_report_undecided_cap(options, *astp, type))
+  {
+    ast_settype(*astp, ast_from(*astp, TK_ERRORTYPE));
+    return AST_ERROR;
+  }
+
   if(type != NULL)
   {
     switch(ast_id(*astp))

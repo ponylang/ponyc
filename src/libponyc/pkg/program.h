@@ -4,6 +4,7 @@
 #include <platform.h>
 #include "../ast/ast.h"
 #include "../pass/pass.h"
+#include "../type/cap.h"
 
 PONY_EXTERN_C_BEGIN
 
@@ -489,10 +490,17 @@ size_t program_method_positions(ast_t* def, method_position_fn fn,
  */
 bool program_get_typeparam_canon(ast_t* tp, uint8_t* out_capset);
 
-/** Cache the satisfiable capset_t bitmask for `tp` on its enclosing program
- * (0 = unsatisfiable, 1 bit = single capability, >1 bits = multiple).
+/** Return what the compiler could decide about the cached bitmask for `tp`.
+ * CAPSET_DECIDED if `tp` isn't cached.
  */
-void program_set_typeparam_canon(ast_t* tp, uint8_t capset);
+capset_status_t program_typeparam_canon_status(ast_t* tp);
+
+/** Cache the satisfiable capset_t bitmask for `tp` on its enclosing program
+ * (0 = unsatisfiable, 1 bit = single capability, >1 bits = multiple). `status`
+ * is what the compiler could decide about it.
+ */
+void program_set_typeparam_canon(ast_t* tp, uint8_t capset,
+  capset_status_t status);
 
 /** Remove any cached capset_t entry for `tp` on its enclosing program. */
 void program_clear_typeparam_canon(ast_t* tp);

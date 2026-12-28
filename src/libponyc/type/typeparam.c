@@ -4993,7 +4993,7 @@ static void write_outside(ast_t** astp, write_ctx_t* ctx, bool top)
         narrowing_written_type(ast, ctx->owner, ctx->in_val_view, ctx->opt) :
         NULL;
 
-      if((written != NULL) && type_has_deferred_bare_leaves(written, ctx->opt))
+      if((written != NULL) && type_has_refused_cap(written, ctx->opt))
       {
         ast_free_unattached(written);
         written = NULL;
@@ -5010,7 +5010,7 @@ static void write_outside(ast_t** astp, write_ctx_t* ctx, bool top)
       {
         written = parent_ref(ast);
 
-        if(type_has_deferred_bare_leaves(written, ctx->opt))
+        if(type_has_refused_cap(written, ctx->opt))
           ctx->ok = false;
       }
 
@@ -5118,7 +5118,7 @@ static ast_t* write_outside_from(ast_t* type, ast_t* owner, bool provide,
   ast_t* r = ast_dup(type);
   write_outside(&r, &ctx, true);
 
-  if(!ctx.ok || type_has_deferred_bare_leaves(r, opt))
+  if(!ctx.ok || type_has_refused_cap(r, opt))
   {
     ast_free_unattached(r);
     return NULL;
@@ -5722,8 +5722,9 @@ void typeparam_cache_canon(ast_t* tp, pass_opt_t* opt)
   if((root == NULL) || program_get_typeparam_canon(root, NULL))
     return;
 
-  capset_t exact = guard_constraint_exact_capset(root, opt, true);
-  program_set_typeparam_canon(root, exact);
+  capset_status_t status;
+  capset_t exact = guard_constraint_exact_capset(root, opt, true, &status);
+  program_set_typeparam_canon(root, exact, status);
 }
 
 capset_t typeparam_canon_or_permitted_capset(ast_t* def, bool declared_only)
@@ -5874,15 +5875,17 @@ static bool typeparam_canonicalize_explicit_cap_with_capset(ast_t* typeparamref,
   return true;
 }
 
-static bool typeparam_cached_canon_capset(ast_t* typeparamref, capset_t* out_cs)
+// The type parameter whose declared constraint can canonicalize the explicit
+// capability of `typeparamref`, or NULL.
+static ast_t* typeparam_canon_root(ast_t* typeparamref)
 {
   if((typeparamref == NULL) || (ast_id(typeparamref) != TK_TYPEPARAMREF))
-    return false;
+    return NULL;
 
   if(cap_series_empty(typeparamref) || cap_series_ends_in_view(typeparamref) ||
     cap_series_ends_in_chain(typeparamref) ||
     !cap_series_has_conversion(typeparamref))
-    return false;
+    return NULL;
 
   ast_t* def = (ast_t*)ast_data(typeparamref);
   ast_t* origin = (def != NULL) ? typeparam_origin(def) : NULL;
@@ -5892,15 +5895,21 @@ static bool typeparam_cached_canon_capset(ast_t* typeparamref, capset_t* out_cs)
   // type parameter (`write_narrowed_leaf`), where the source's declared
   // constraint does not hold.
   if((origin != NULL) && (ast_id(origin) == TK_IFTYPE))
-    return false;
+    return NULL;
 
   ast_t* root = (def != NULL) ?
     typeparam_root(unwrap_narrowed_typeparam(def)) : NULL;
 
   if((root == NULL) || program_is_cap_canon_suppressed(root))
-    return false;
+    return NULL;
 
-  return program_get_typeparam_canon(root, out_cs);
+  return root;
+}
+
+static bool typeparam_cached_canon_capset(ast_t* typeparamref, capset_t* out_cs)
+{
+  ast_t* root = typeparam_canon_root(typeparamref);
+  return (root != NULL) && program_get_typeparam_canon(root, out_cs);
 }
 
 bool typeparam_can_canonicalize_explicit_cap(ast_t* typeparamref)
@@ -6238,47 +6247,36 @@ static bool typeparam_allows_bare_leaves(ast_t* typeparamref, pass_opt_t* opt)
   return allows;
 }
 
-static bool typeparam_deferred_bare_cap(ast_t* ref, token_id* out_cap,
-  token_id* out_eph)
-{
-  if((ref == NULL) || (ast_id(ref) != TK_TYPEPARAMREF))
-    return false;
-
-  if(cap_series_empty(ref) || !cap_series_has_conversion(ref))
-    return false;
-
-  token_id c_cap = TK_NONE;
-  token_id c_eph = TK_NONE;
-
-  if(!cap_series_last_conversion_resolved(ref, &c_cap, &c_eph))
-    return false;
-
-  if((c_cap == TK_VAL) && (c_eph == TK_NONE))
-    return false;
-
-  if(out_cap != NULL)
-    *out_cap = c_cap;
-
-  if(out_eph != NULL)
-    *out_eph = c_eph;
-
-  return true;
-}
-
-void typeparam_error_deferred_bare(pass_opt_t* opt, errorframe_t* frame,
+void typeparam_error_refused_cap(pass_opt_t* opt, errorframe_t* frame,
   ast_t* pos, ast_t* note_pos, const char* op, const char* prep,
-  const char* name, token_id c_cap, token_id c_eph, ast_t* expr_type)
+  const refused_cap_t* refused, ast_t* expr_type)
 {
   errorframe_t local = NULL;
   errorframe_t* target = (frame != NULL) ? frame : &local;
+  const char* name = refused->name;
 
-  ast_error_frame(target, pos,
-    "can't %s '%s%s' %s type parameter '%s' because its constraint allows "
-    "bare types; only 'val' is allowed here",
-    op, cap_print(c_cap), cap_print(c_eph), prep, name);
-
-  if(expr_type != NULL)
+  if(refused->undecided)
   {
+    ast_error_frame(target, pos,
+      "can't %s '%s%s' %s type parameter '%s' because ponyc can't tell which "
+      "capabilities its constraint allows",
+      op, cap_print(refused->cap), cap_print(refused->eph), prep, name);
+  } else {
+    ast_error_frame(target, pos,
+      "can't %s '%s%s' %s type parameter '%s' because its constraint allows "
+      "bare types; only 'val' is allowed here",
+      op, cap_print(refused->cap), cap_print(refused->eph), prep, name);
+  }
+
+  if(refused->undecided)
+  {
+    if(expr_type != NULL)
+      ast_error_frame(target, note_pos, "expression type is %s",
+        ast_print_type(expr_type, opt->strtab));
+
+    if(refused->constraint != NULL)
+      ast_error_frame(target, refused->constraint, "constraint is here");
+  } else if(expr_type != NULL) {
     ast_error_frame(target, note_pos,
       "expression type is %s; if '%s' does not need to accept bare types, "
       "constrain it to 'Any' (for example, '%s: Any #any')",
@@ -6294,34 +6292,19 @@ void typeparam_error_deferred_bare(pass_opt_t* opt, errorframe_t* frame,
     errorframe_report(&local, opt->check.errors);
 }
 
-static void typeparam_error_deferred_bare_leaves(pass_opt_t* opt, ast_t* pos,
-  ast_t* ref, token_id c_cap, token_id c_eph)
+bool typeparam_cap_refused(ast_t* ref, refused_cap_t* refused, pass_opt_t* opt)
 {
-  pony_assert((ref != NULL) && (ast_id(ref) == TK_TYPEPARAMREF));
-  const char* name = ast_name(ast_child(ref));
-  typeparam_error_deferred_bare(opt, NULL, pos, ref, "apply capability", "to",
-    name, c_cap, c_eph, NULL);
-}
+  refused->name = NULL;
 
-typedef struct deferred_bare_ctx_t
-{
-  ast_t* pos;
-  bool found;
-} deferred_bare_ctx_t;
-
-static bool check_deferred_bare_typeparamref(ast_t* ref, ast_t* pos,
-  pass_opt_t* opt)
-{
-  token_id c_cap = TK_NONE;
-  token_id c_eph = TK_NONE;
-
-  if(!typeparam_deferred_bare_cap(ref, &c_cap, &c_eph))
+  if((ref == NULL) || (ast_id(ref) != TK_TYPEPARAMREF) ||
+    cap_series_empty(ref) || !cap_series_has_conversion(ref) ||
+    !cap_series_last_conversion_resolved(ref, &refused->cap, &refused->eph))
     return false;
 
   // Unfolded aliases, deferred viewpoint entries, and freshly reified lambda
   // method type parameters may carry explicit capabilities that have not yet
-  // been canonicalized against their declared capset. Skip the deferred-bare
-  // check when the declared capset is unsatisfiable or canonicalizes `ref`.
+  // been canonicalized against their declared capset. Skip the check for bare
+  // types when the declared capset is unsatisfiable or canonicalizes `ref`.
   ast_t* def = (ast_t*)ast_data(ref);
   ast_t* root = (def != NULL) ?
     typeparam_root(unwrap_narrowed_typeparam(def)) : NULL;
@@ -6329,30 +6312,68 @@ static bool check_deferred_bare_typeparamref(ast_t* ref, ast_t* pos,
   if((root != NULL) && !cap_series_ends_in_view(ref))
   {
     capset_t cs = CAPSET_ANY_STAR;
+    capset_status_t status = CAPSET_DECIDED;
 
-    if(!program_get_typeparam_canon(root, &cs) && (opt != NULL))
-      cs = guard_constraint_exact_capset(root, opt, false);
+    if(program_get_typeparam_canon(root, &cs))
+      status = program_typeparam_canon_status(root);
+    else if(opt != NULL)
+      cs = guard_constraint_exact_capset(root, opt, false, &status);
+
+    if(((status & CAPSET_CAP_UNDECIDED) != 0) &&
+      (typeparam_canon_root(ref) != NULL))
+    {
+      refused->name = ast_name(ast_child(ref));
+      refused->undecided = true;
+      refused->constraint = typeparam_declared_constraint(root);
+      return true;
+    }
 
     if((cs == CAPSET_NONE) ||
       typeparam_explicit_cap_canon_plan(ref, cs, NULL, NULL, NULL))
       return false;
   }
 
-  bool bad = typeparam_allows_bare_leaves(ref, opt);
+  if(((refused->cap == TK_VAL) && (refused->eph == TK_NONE)) ||
+    !typeparam_allows_bare_leaves(ref, opt))
+    return false;
 
-  if(bad && (opt != NULL) && (pos != NULL))
-    typeparam_error_deferred_bare_leaves(opt, pos, ref, c_cap, c_eph);
-
-  return bad;
+  refused->name = ast_name(ast_child(ref));
+  refused->undecided = false;
+  refused->constraint = NULL;
+  return true;
 }
 
-static bool deferred_bare_leaves_cb(ast_t* node, pass_opt_t* opt,
+// What to look for in a type, and where to report it.
+typedef struct refused_cap_ctx_t
+{
+  ast_t* pos;
+  bool undecided_only;
+  bool found;
+} refused_cap_ctx_t;
+
+static bool check_refused_cap(ast_t* ref, refused_cap_ctx_t* ctx,
+  pass_opt_t* opt)
+{
+  refused_cap_t refused;
+
+  if(!typeparam_cap_refused(ref, &refused, opt) ||
+    (ctx->undecided_only && !refused.undecided))
+    return false;
+
+  if((opt != NULL) && (ctx->pos != NULL))
+    typeparam_error_refused_cap(opt, NULL, ctx->pos, ref,
+      "apply capability", "to", &refused, NULL);
+
+  return true;
+}
+
+static bool refused_cap_cb(ast_t* node, pass_opt_t* opt,
   void* ctx_ptr)
 {
-  deferred_bare_ctx_t* ctx = (deferred_bare_ctx_t*)ctx_ptr;
+  refused_cap_ctx_t* ctx = (refused_cap_ctx_t*)ctx_ptr;
 
   if((ast_id(node) == TK_TYPEPARAMREF) &&
-    check_deferred_bare_typeparamref(node, ctx->pos, opt))
+    check_refused_cap(node, ctx, opt))
   {
     ctx->found = true;
     return false;
@@ -6361,7 +6382,8 @@ static bool deferred_bare_leaves_cb(ast_t* node, pass_opt_t* opt,
   return true;
 }
 
-bool type_report_deferred_bare_leaves(pass_opt_t* opt, ast_t* pos, ast_t* type)
+static bool find_refused_cap(ast_t* type, refused_cap_ctx_t* ctx,
+  pass_opt_t* opt)
 {
   if(type == NULL)
     return false;
@@ -6369,19 +6391,17 @@ bool type_report_deferred_bare_leaves(pass_opt_t* opt, ast_t* pos, ast_t* type)
   switch(ast_id(type))
   {
     case TK_TYPEPARAMREF:
-      return check_deferred_bare_typeparamref(type, pos, opt);
+      return check_refused_cap(type, ctx, opt);
 
     case TK_NOMINAL:
     {
       if(typealias_has_alias_typeparam((ast_t*)ast_data(type)))
       {
-        deferred_bare_ctx_t ctx = { pos, false };
-
-        if(!walk_alias_descendants(type, pos, opt, deferred_bare_leaves_cb,
-          &ctx))
+                if(!walk_alias_descendants(type, ctx->pos, opt, refused_cap_cb,
+          ctx))
           return true;
 
-        return ctx.found;
+        return ctx->found;
       }
 
       ast_t* typeargs = ast_childidx(type, 2);
@@ -6389,7 +6409,7 @@ bool type_report_deferred_bare_leaves(pass_opt_t* opt, ast_t* pos, ast_t* type)
       for(ast_t* arg = ast_child(typeargs); arg != NULL;
         arg = ast_sibling(arg))
       {
-        if(type_report_deferred_bare_leaves(opt, pos, arg))
+        if(find_refused_cap(arg, ctx, opt))
           return true;
       }
 
@@ -6403,34 +6423,32 @@ bool type_report_deferred_bare_leaves(pass_opt_t* opt, ast_t* pos, ast_t* type)
       for(ast_t* child = ast_child(type); child != NULL;
         child = ast_sibling(child))
       {
-        if(type_report_deferred_bare_leaves(opt, pos, child))
+        if(find_refused_cap(child, ctx, opt))
           return true;
       }
       return false;
 
     case TK_TYPEALIASREF:
     {
-      if(!typealias_ref_needs_deferred_bare_unfold(type))
+      if(!typealias_ref_needs_cap_unfold(type))
       {
         ast_t* typeargs = ast_childidx(type, 1);
 
         for(ast_t* arg = ast_child(typeargs); arg != NULL;
           arg = ast_sibling(arg))
         {
-          if(type_report_deferred_bare_leaves(opt, pos, arg))
+          if(find_refused_cap(arg, ctx, opt))
             return true;
         }
 
         return false;
       }
 
-      deferred_bare_ctx_t ctx = { pos, false };
-
-      if(!walk_alias_descendants(type, pos, opt, deferred_bare_leaves_cb,
-        &ctx))
+            if(!walk_alias_descendants(type, ctx->pos, opt, refused_cap_cb,
+        ctx))
         return true;
 
-      return ctx.found;
+      return ctx->found;
     }
 
     default:
@@ -6438,9 +6456,40 @@ bool type_report_deferred_bare_leaves(pass_opt_t* opt, ast_t* pos, ast_t* type)
   }
 }
 
-bool type_has_deferred_bare_leaves(ast_t* type, pass_opt_t* opt)
+bool type_report_refused_cap(pass_opt_t* opt, ast_t* pos, ast_t* type)
 {
-  return type_report_deferred_bare_leaves(opt, NULL, type);
+  refused_cap_ctx_t ctx = { pos, false, false };
+  return find_refused_cap(type, &ctx, opt);
+}
+
+bool type_has_refused_cap(ast_t* type, pass_opt_t* opt)
+{
+  return type_report_refused_cap(opt, NULL, type);
+}
+
+bool type_report_undecided_cap(pass_opt_t* opt, ast_t* pos, ast_t* type)
+{
+  if(!opt->check.undecided_caps || (type == NULL))
+    return false;
+
+  refused_cap_ctx_t ctx = { pos, true, false };
+
+  if(ast_id(type) != TK_FUNTYPE)
+    return find_refused_cap(type, &ctx, opt);
+
+  AST_GET_CHILDREN(type, cap, typeparams, params, result);
+
+  for(ast_t* param = ast_child(params); param != NULL;
+    param = ast_sibling(param))
+  {
+    ast_t* p_type = (ast_id(param) == TK_PARAM) ? ast_childidx(param, 1) :
+      param;
+
+    if(find_refused_cap(p_type, &ctx, opt))
+      return true;
+  }
+
+  return find_refused_cap(result, &ctx, opt);
 }
 
 // The position of `def` in its method's type parameter list, or -1 if `def`

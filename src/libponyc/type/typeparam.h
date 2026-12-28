@@ -353,6 +353,23 @@ bool is_alias_body_typeparam(ast_t* ast, ast_t* def);
 void typeparam_cache_canon(ast_t* tp, pass_opt_t* opt);
 
 /**
+ * A concrete capability that a type parameter can't take, because its
+ * constraint allows bare types and the capability isn't `val`, or because the
+ * compiler can't decide which capabilities the constraint allows. `name` is
+ * the type parameter, or NULL if no capability was refused.
+ */
+typedef struct refused_cap_t
+{
+  const char* name;
+  token_id cap;
+  token_id eph;
+  /// True if the compiler can't decide.
+  bool undecided;
+  /// The constraint to point to when `undecided`, or NULL.
+  ast_t* constraint;
+} refused_cap_t;
+
+/**
  * Look up `def`'s capset_t from its program's canonicalization cache, falling
  * back to `typeparam_permitted_capset`. When `declared_only` is true, unwrap
  * any `iftype` narrowing to the declared root; otherwise intersect with the
@@ -381,35 +398,46 @@ bool typeparam_can_canonicalize_explicit_cap(ast_t* typeparamref);
 void typeparam_canonicalize_leaves(ast_t* type, ast_t* pos);
 
 /**
- * Return true if `type` contains a TK_TYPEPARAMREF with a non-`val` concrete
- * capability conversion (directly, through a type alias, or inside an
- * alias-parameterized lambda interface) whose active constraints allow bare
- * types. Fails closed (returns true without reporting an error) if alias
- * expansion exceeds the walk work limit.
+ * Return true if `type` contains a TK_TYPEPARAMREF (directly, through a type
+ * alias, or inside an alias-parameterized lambda interface) for which
+ * typeparam_cap_refused is true. Fails closed (returns true without reporting
+ * an error) if alias expansion exceeds the walk work limit.
  */
-bool type_has_deferred_bare_leaves(ast_t* type, pass_opt_t* opt);
+bool type_has_refused_cap(ast_t* type, pass_opt_t* opt);
 
 /**
- * Check `type` for a TK_TYPEPARAMREF with a non-`val` concrete capability
- * conversion (directly, through a type alias, or inside an alias-parameterized
- * lambda interface) whose active constraints allow bare types. Report the
- * diagnostic at `pos` when `opt != NULL` and `pos != NULL`, and return true if
- * an invalid leaf is found or alias expansion exceeds the work limit.
+ * Like type_has_refused_cap, and reports the diagnostic at `pos` when
+ * `opt != NULL` and `pos != NULL`.
  */
-bool type_report_deferred_bare_leaves(pass_opt_t* opt, ast_t* pos,
+bool type_report_refused_cap(pass_opt_t* opt, ast_t* pos,
   ast_t* type);
 
 /**
- * Report a bare-type capability rejection for an open type parameter `name`
- * whose constraint allows bare types. `op` names the operation (for example,
- * `"apply capability"`, `"consume to capability"`, `"recover to capability"`),
- * and `prep` is `"to"` or `"on"`. When `expr_type != NULL`, the continuation
- * includes `"expression type is <expr_type>; "`. Reports into `frame` when
- * non-NULL, or directly to `opt->check.errors` otherwise.
+ * Like type_report_refused_cap, but only for a capability that the compiler
+ * can't decide about. `type` can also be the TK_FUNTYPE of a method, for its
+ * parameters and its result.
  */
-void typeparam_error_deferred_bare(pass_opt_t* opt, errorframe_t* frame,
+bool type_report_undecided_cap(pass_opt_t* opt, ast_t* pos, ast_t* type);
+
+/**
+ * Check the concrete capability that the last conversion of the
+ * TK_TYPEPARAMREF `ref` gives. Returns true and fills in `refused` if the type
+ * parameter can't take it. Otherwise `refused->name` is NULL.
+ */
+bool typeparam_cap_refused(ast_t* ref, refused_cap_t* refused,
+  pass_opt_t* opt);
+
+/**
+ * Report a capability that a type parameter can't take. `op` names the
+ * operation (for example, `"apply capability"`, `"consume to capability"`,
+ * `"recover to capability"`), and `prep` is `"to"` or `"on"`. When
+ * `expr_type != NULL`, the continuation includes
+ * `"expression type is <expr_type>"`. Reports into `frame` when non-NULL, or
+ * directly to `opt->check.errors` otherwise.
+ */
+void typeparam_error_refused_cap(pass_opt_t* opt, errorframe_t* frame,
   ast_t* pos, ast_t* note_pos, const char* op, const char* prep,
-  const char* name, token_id c_cap, token_id c_eph, ast_t* expr_type);
+  const refused_cap_t* refused, ast_t* expr_type);
 
 /**
  * Keep only the capabilities in `caps` that a type argument for this

@@ -2069,7 +2069,7 @@ static ast_t* widen_cap_to(ast_t* type, token_id cap, ast_t* pos,
       type_set_eph(result, TK_NONE);
       typeparam_canonicalize_explicit_cap(result, pos);
 
-      if(type_has_deferred_bare_leaves(result, opt))
+      if(type_has_refused_cap(result, opt))
       {
         ast_free_unattached(result);
         return NULL;
