@@ -1815,6 +1815,83 @@ TEST_F(IsectCallTest, PatternWhoseEqReturnsBoolInOneMember)
   }
 }
 
+TEST_F(IsectCallTest, PatternWhoseEqMethodsHaveDifferentCounts)
+{
+  std::string prelude = "interface Bare0\n  fun @eq(): Bool\n"
+    "interface Bare1\n  fun @eq(x: U8): Bool\n"
+    "interface Bare2\n  fun @eq(x: U8, y: U8 = 1): Bool\n"
+    "interface BareBig2\n  fun @eq(x: U16, y: U8 = 1): Bool\n"
+    "interface BarePoly\n  fun @eq[T](x: U8): Bool\n"
+    "interface Eq1\n  fun eq(x: U8): Bool\n"
+    "interface Eq2\n  fun eq(x: U8, y: U8 = 1): Bool\n"
+    "interface EqPoly\n  fun eq[T](x: U8): Bool\n"
+    "interface EqRefPoly\n  fun ref eq[T](x: U8): Bool\n"
+    "interface Other\n  fun other()\n";
+  const char* counts = "don't have the same number of parameters";
+  const char* poly = "polymorphic eq not supported in pattern matching";
+
+  struct { std::vector<std::string> members; const char* error; } cases[] =
+  {
+    {{"Bare1", "Bare2"}, counts},
+    {{"Bare0", "Bare1"}, counts},
+    {{"Bare1", "Bare2", "Other"}, counts},
+    {{"Bare1", "BarePoly"}, poly},
+    {{"Eq1", "EqPoly"}, poly},
+    {{"Eq1 iso^", "EqRefPoly iso^"}, poly},
+
+    {{"Bare2", "BareBig2"}, NULL},
+    {{"Bare2", "Other"}, NULL},
+    // A default argument can make up for a missing parameter here.
+    {{"Eq1", "Eq2"}, NULL},
+    // The pattern can't call the eq that has a type parameter.
+    {{"Eq1 val", "EqRefPoly val"}, NULL}
+  };
+
+  for(auto& c : cases)
+  {
+    for(std::string type : in_each_order(c.members, " & "))
+    {
+      bool ephemeral = type.find('^') != std::string::npos;
+
+      if(ephemeral)
+      {
+        for(size_t i; (i = type.find('^')) != std::string::npos; )
+          type.erase(i, 1);
+      }
+
+      for(bool typeparam : {false, true})
+      {
+        std::string src = prelude + "primitive P\n  fun f" +
+          (typeparam ? "[A: (" + type + ")](x: A" : "(x: (" + type + ")") +
+          "): Bool =>\n    match U8(1) | " + (ephemeral ? "(consume x)" : "x") +
+          " => true else false end\n";
+        SCOPED_TRACE(src);
+        TearDown();
+        SetUp();
+
+        if(c.error == NULL)
+        {
+          TEST_COMPILE(src.c_str());
+        } else {
+          TEST_ERRORS_1(src.c_str(), c.error);
+        }
+      }
+    }
+  }
+
+  // Each member of a union is called with its own capability.
+  for(const std::string& type : in_each_order(
+    {"(Eq1 val & EqRefPoly val)", "Eq2 val"}, " | "))
+  {
+    std::string src = prelude + "primitive P\n  fun f(x: (" + type +
+      ")): Bool =>\n    match U8(1) | x => true else false end\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_COMPILE(src.c_str());
+  }
+}
+
 TEST_F(IsectCallTest, PatternThatAUnionMemberCompares)
 {
   for(const std::string& type : in_each_order({"A box", "B box"}, " | "))
