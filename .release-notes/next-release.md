@@ -1,3 +1,112 @@
+## Change how a lambda or an array literal in a tuple gets its type from a union of tuples
+
+If you leave out types in a lambda, or the element type of an array literal, `ponyc` takes them from the type that the lambda or the array is assigned to. In a tuple that is assigned to a union with several tuples, `ponyc` took them from the first tuple with the right number of elements. So the order in which you wrote the union decided what the types were, and sometimes whether the program compiled.
+
+`ponyc` now looks at all the tuples with the right number of elements, in any order. The other elements of the tuple don't rule any of them out. If only one of the tuples has a type that the lambda or the array literal can have, that's the type in both orders. A tuple that is a subtype of another one in the union doesn't count.
+
+If the lambda or the array could have different types, `ponyc` doesn't choose one. In most programs, that's an error in both orders. Write the types in which the tuples differ.
+
+Before:
+
+```pony
+actor Main
+  new create(env: Env) =>
+    let n: U8 = 1
+    let t: ((U8, {(U8): String} val) | (String, {(String): String} val)) =
+      (n, {(x) => x.string()})
+```
+
+After:
+
+```pony
+actor Main
+  new create(env: Env) =>
+    let n: U8 = 1
+    let t: ((U8, {(U8): String} val) | (String, {(String): String} val)) =
+      (n, {(x: U8) => x.string()})
+```
+
+- If the parameter types are the same and the result types are different, write the result type, as in `{(x): U8 => x + n}`.
+- If the capabilities are different, write the capability, as in `{(x) => x + n} val`. For a partial application, assign it to a `let` with the lambda type first, and use that in the tuple.
+- For an array literal, write the element type, as in `[as U8: 1; 2]`.
+- If one tuple has a type that needs an immutable array, such as `Array[U8] val` or `Any val`, and another one has an array type that a mutable array fits, such as `Array[U8] ref` or `ReadSeq[U8]`, the array is a `ref` now. The same goes for `Any val` in one tuple and `Any ref` in another. Write `recover val [as U8: 1; 2] end` for the `val` one.
+- For an `if` or another control expression whose branches are different bare lambdas, `ponyc` uses the most specific type that they all fit. If there's none, as with `Pointer[None] val` in one tuple and `Pointer[None] ref` in another, assign the value to a `let` with the type that you want first, and use that in the tuple.
+
+If parameter types differ only in the names of their methods' parameters, the lambda's parameter gets the union of them. A named argument that they don't agree on is an error. Pass the argument by position, or write the parameter's type.
+
+A lambda or an array literal can't get its types from a type such as `Any`. So if one tuple has `Any` and another one has a lambda type or an array type, `ponyc` now uses the types from the other one, even if the value is meant for the tuple with `Any`.
+
+Before:
+
+```pony
+actor Main
+  new create(env: Env) =>
+    let n: U8 = 1
+    let t: ((None, Any val) | (U8, {(U8): U8} val)) = (None, {(x: U8) => None})
+    let a: ((None, Any ref) | (U8, Array[U16] ref)) = (None, [n])
+```
+
+After:
+
+```pony
+actor Main
+  new create(env: Env) =>
+    let n: U8 = 1
+    let t: ((None, Any val) | (U8, {(U8): U8} val)) =
+      (None, {(x: U8): None => None})
+    let a: ((None, Any ref) | (U8, Array[U16] ref)) = (None, [as U8: n])
+```
+
+If the other tuple has an immutable array type, such as `Array[Foo] val`, `ponyc` now puts the array literal in a `recover`. If the elements can't be in one, for example because they aren't sendable, assign the array to a `let` first, and use that in the tuple.
+
+## Use the parameter types that you write to choose a lambda's type from a union
+
+If you write the type of a lambda's parameter, `ponyc` now uses it to choose between the lambda types in a union. It doesn't do that for a lambda with type parameters, or for a parameter whose type has a lambda type in it. This program gave an error, and it compiles now:
+
+```pony
+actor Main
+  new create(env: Env) =>
+    let f: ({(U8): String} val | {(String): U8} val) = {(x: U8) => x.string()}
+```
+
+If you leave something out, such as the result type or the capability, the lambda gets it from the chosen type. In a union with `Any`, those can be different from before, and the program can stop compiling. Write the result type or the capability that you want.
+
+Before:
+
+```pony
+actor Main
+  new create(env: Env) =>
+    let f: (Any val | {(U8): U8} box | {(U16): U16} box) = {(x: U8) => None} val
+    let g: (Any val | {(U8): U8} ref | {(U16): U16} box) =
+      {(x: U8): None => None}
+```
+
+After:
+
+```pony
+actor Main
+  new create(env: Env) =>
+    let f: (Any val | {(U8): U8} box | {(U16): U16} box) =
+      {(x: U8): None => None} val
+    let g: (Any val | {(U8): U8} ref | {(U16): U16} box) =
+      {(x: U8): None => None} val
+```
+
+## Fix a compiler crash for an array literal in a tuple whose type is an alias
+
+If an alias named a tuple type with an interface such as `ReadSeq` in it, an array literal at that place crashed the compiler:
+
+```pony
+type Numbers is (U8, ReadSeq[U8] val)
+
+actor Main
+  new create(env: Env) =>
+    let n: U8 = 1
+    let numbers: Numbers = (n, [n])
+```
+
+This program now compiles.
+
 ## Allow explicit concrete capabilities on type parameters and `val`/`box`/`tag` capabilities on bare types through aliases and type parameters
 
 You can now apply a concrete reference capability (`iso`, `trn`, `ref`, `val`, `box`, or `tag`) directly to a type parameter. You can add an optional `!` or `^` modifier in type expressions and `iftype` right-hand sides, or an optional `!` modifier in type parameter constraints.

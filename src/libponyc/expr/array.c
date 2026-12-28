@@ -417,9 +417,12 @@ typedef enum
   ARRAY_RECOVER_INDETERMINATE
 } array_recover_t;
 
-static array_recover_t array_needs_recover(pass_opt_t* opt, ast_t* ast,
-  ast_t* elem_type, ast_t* antecedent_type)
+// Whether an array of `elem_type` needs a `recover` to be an `antecedent_type`.
+// Sets `*fits` to false if it can't be one with a `recover` either.
+static array_recover_t array_fits(pass_opt_t* opt, ast_t* ast, ast_t* elem_type,
+  ast_t* antecedent_type, bool* fits)
 {
+  *fits = true;
   ast_t* array_type = build_array_type(opt, ast, elem_type, TK_REF, TK_NONE);
   bool sub_stopped = false;
   bool is_sub = is_subtype_noting_guard(array_type, antecedent_type,
@@ -439,12 +442,71 @@ static array_recover_t array_needs_recover(pass_opt_t* opt, ast_t* ast,
   // If the capability-ignored check fails without stopping, recovery cannot
   // satisfy the antecedent even when is_sub stopped.
   if(!is_sub_ignore && !ignore_stopped)
+  {
+    *fits = false;
     return ARRAY_RECOVER_NO;
+  }
 
   if(sub_stopped || ignore_stopped)
     return ARRAY_RECOVER_INDETERMINATE;
 
   return ARRAY_RECOVER_YES;
+}
+
+// `types`, a union of types to choose from (see is_one_of_types), without the
+// ones that give no element type, such as Any. NULL if nothing remains.
+static ast_t* only_array_types(pass_opt_t* opt, ast_t* types)
+{
+  ast_t* result = ast_dup(types);
+  ast_t* type = ast_child(types);
+  ast_t* next;
+
+  for(ast_t* c = ast_child(result); c != NULL; c = next)
+  {
+    next = ast_sibling(c);
+    astlist_t* elem_types = NULL;
+    astlist_t* uncertain = NULL;
+    find_possible_element_types(opt, type, &elem_types, &uncertain);
+
+    if(elem_types == NULL)
+      ast_remove(c);
+
+    astlist_free(elem_types);
+    astlist_free(uncertain);
+    type = ast_sibling(type);
+  }
+
+  if(ast_child(result) != NULL)
+    return result;
+
+  ast_free_unattached(result);
+  return NULL;
+}
+
+// Whether an array of `elem_type` needs a `recover` to be an `antecedent_type`.
+// If that's a union of types to choose from, and the array can be one of the
+// array types in it, the others don't count: a type such as Any also takes the
+// array without the `recover`.
+static array_recover_t array_needs_recover(pass_opt_t* opt, ast_t* ast,
+  ast_t* elem_type, ast_t* antecedent_type)
+{
+  bool fits;
+
+  if(is_one_of_types(antecedent_type))
+  {
+    ast_t* arrays = only_array_types(opt, antecedent_type);
+
+    if(arrays != NULL)
+    {
+      array_recover_t recover = array_fits(opt, ast, elem_type, arrays, &fits);
+      ast_free_unattached(arrays);
+
+      if(fits)
+        return recover;
+    }
+  }
+
+  return array_fits(opt, ast, elem_type, antecedent_type, &fits);
 }
 
 static ast_result_t wrap_array_in_recover(pass_opt_t* opt, ast_t** astp)

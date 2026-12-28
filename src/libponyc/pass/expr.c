@@ -315,75 +315,65 @@ bool jumps_away_no_value(pass_opt_t* opt, ast_t* ast, const char* what)
   return true;
 }
 
-static ast_t* find_tuple_type(pass_opt_t* opt, ast_t* ast,
-  size_t child_count, ast_t** out_owner)
+static ast_t* fold_antecedent(ast_t* type, pass_opt_t* opt);
+
+// The data of a TK_UNIONTYPE that has the types from several tuples. See
+// is_one_of_types.
+static char one_of_types;
+
+bool is_one_of_types(ast_t* type)
 {
-  if((ast_id(ast) == TK_TUPLETYPE) && (ast_childcount(ast) == child_count))
-    return ast;
+  return (ast_id(type) == TK_UNIONTYPE) && (ast_data(type) == &one_of_types);
+}
 
-  switch(ast_id(ast))
+// Adds the element at `index` of each tuple with `count` elements in `type` to
+// `elems`, a union, unless it's there already.
+static void add_tuple_elems(ast_t* type, size_t count, size_t index,
+  ast_t* elems)
+{
+  switch(ast_id(type))
   {
-    // For a union or intersection type, go for the first member in the
-    // type that is a tupletype with the right number of elements.
-    // We won't handle cases where there are multiple options with the
-    // right number of elements and one of the later options is correct.
-    // TODO: handle this using astlist_t.
-    case TK_UNIONTYPE:
-    case TK_ISECTTYPE:
+    case TK_TUPLETYPE:
     {
-      ast_t* member_type = ast_child(ast);
-      while(member_type != NULL)
+      if(ast_childcount(type) != count)
+        return;
+
+      ast_t* elem = ast_childidx(type, index);
+
+      for(ast_t* e = ast_child(elems); e != NULL; e = ast_sibling(e))
       {
-        ast_t* member_tuple_type =
-          find_tuple_type(opt, member_type, child_count, out_owner);
-
-        if(member_tuple_type != NULL)
-          return member_tuple_type;
-
-        member_type = ast_sibling(member_type);
+        if(type_same_tree(e, elem))
+          return;
       }
-      break;
+
+      ast_append(elems, ast_dup(elem));
+      return;
     }
 
-    // For an arrow type, just dig into the RHS.
-    case TK_ARROW:
-      return find_tuple_type(opt, ast_childidx(ast, 1), child_count,
-        out_owner);
+    case TK_UNIONTYPE:
+    case TK_ISECTTYPE:
+      for(ast_t* c = ast_child(type); c != NULL; c = ast_sibling(c))
+        add_tuple_elems(c, count, index, elems);
 
-    case TK_TYPEPARAMREF: break; // TODO
+      return;
+
+    case TK_ARROW:
+      add_tuple_elems(ast_childidx(type, 1), count, index, elems);
+      return;
 
     case TK_TYPEALIASREF:
     {
-      ast_t* unfolded = typealias_unfold(ast);
+      ast_t* unfolded = typealias_unfold(type);
 
-      if(unfolded == NULL)
-        return NULL;
-
-      ast_t* inner_owner = NULL;
-      ast_t* r = find_tuple_type(opt, unfolded, child_count, &inner_owner);
-
-      if(r != NULL)
-      {
-        r = ast_dup(r);
-        ast_set_scope(r, NULL);
-      }
-
-      if(inner_owner != NULL)
-        ast_free_unattached(inner_owner);
+      if(unfolded != NULL)
+        add_tuple_elems(unfolded, count, index, elems);
 
       ast_free_unattached(unfolded);
-
-      if(out_owner != NULL)
-        *out_owner = r;
-
-      return r;
+      return;
     }
 
-    default:
-      break;
+    default: {}
   }
-
-  return NULL;
 }
 
 // Return the function type for a call's receiver. A function reference already
@@ -809,7 +799,10 @@ static ast_t* antecedent_type(pass_opt_t* opt, ast_t* ast, bool* is_recovered,
       return NULL;
     }
 
-    // For a tuple expression, take the nth element of the upper LHS type.
+    // For a tuple expression, take the nth element of each tuple in the upper
+    // LHS type that has as many elements. If they differ, the caller chooses
+    // one of them (see is_one_of_types), so the order of the tuples doesn't
+    // matter.
     case TK_TUPLE:
     {
       ast_t* antecedent_owner = NULL;
@@ -820,82 +813,41 @@ static ast_t* antecedent_type(pass_opt_t* opt, ast_t* ast, bool* is_recovered,
       if(antecedent == NULL)
         return NULL;
 
-      ast_t* tuple_owner = NULL;
-      // A union of equivalent tuples can be one tuple as the type of a value.
-      ast_t* folded = fold_as_value(antecedent, opt);
+      // As the type of a value, a union can have fewer tuples.
+      ast_t* folded = fold_antecedent(antecedent, opt);
+      ast_t* elems = ast_from(antecedent, TK_UNIONTYPE);
+      add_tuple_elems(folded, ast_childcount(parent), ast_index(ast), elems);
 
       if(folded != antecedent)
+        ast_free_unattached(folded);
+
+      if(antecedent_owner != NULL)
+        ast_free_unattached(antecedent_owner);
+
+      size_t count = ast_childcount(elems);
+
+      if(count < 2)
       {
-        // The scope can be in the tree that is freed here.
-        ast_set_scope(folded, NULL);
-
-        if(antecedent_owner != NULL)
-          ast_free_unattached(antecedent_owner);
-
-        antecedent = folded;
-        antecedent_owner = folded;
+        ast_t* only = (count == 1) ? ast_pop(elems) : NULL;
+        ast_free_unattached(elems);
+        elems = only;
+      } else {
+        ast_setdata(elems, &one_of_types);
       }
 
-      antecedent = find_tuple_type(opt, antecedent, ast_childcount(parent),
-        &tuple_owner);
-
-      if(antecedent == NULL)
-      {
-        if(antecedent_owner != NULL)
-          ast_free_unattached(antecedent_owner);
+      if(elems == NULL)
         return NULL;
-      }
 
-      pony_assert(ast_id(antecedent) == TK_TUPLETYPE);
+      // The caller can look up a name from the type, such as Array.
+      ast_set_scope(elems, parent);
 
-      // The returned child lives inside whichever tree owns the tuple:
-      // tuple_owner if find_tuple_type duped (type alias unfolding),
-      // antecedent_owner if the recursive call allocated, otherwise the
-      // live AST. When tuple_owner is set, antecedent_owner is
-      // independent and can be freed.
-      ast_t* owner = NULL;
-      if(tuple_owner != NULL)
-      {
-        if(antecedent_owner != NULL)
-          ast_free_unattached(antecedent_owner);
-        owner = tuple_owner;
-      }
-      else
-      {
-        owner = antecedent_owner;
-      }
+      if(call_target != NULL)
+        *call_target = inner_target;
 
-      // Find the element of the LHS type that corresponds to our element.
-      ast_t* elem = ast_child(parent);
-      ast_t* type_elem = ast_child(antecedent);
-      while((elem != NULL) && (type_elem != NULL))
-      {
-        if(elem == ast)
-        {
-          if(call_target != NULL)
-            *call_target = inner_target;
+      if(out_owner != NULL)
+        *out_owner = elems;
 
-          if(out_owner != NULL)
-          {
-            *out_owner = owner;
-          }
-          else if(owner != NULL)
-          {
-            type_elem = ast_dup(type_elem);
-            ast_set_scope(type_elem, NULL);
-            ast_free_unattached(owner);
-          }
-          return type_elem;
-        }
-
-        elem = ast_sibling(elem);
-        type_elem = ast_sibling(type_elem);
-      }
-
-      if(owner != NULL)
-        ast_free_unattached(owner);
-
-      break;
+      return elems;
     }
 
     // For a return statement, recurse to the method body that contains it.
@@ -1436,6 +1388,32 @@ bool folds_as_value(ast_t* type, pass_opt_t* opt)
   return true;
 }
 
+// `type`, an expected type, as the type of a value, as fold_as_value gives it.
+// If it's a union of types to choose from (see is_one_of_types), folds each of
+// them on its own, because a type from one tuple doesn't make one from another
+// tuple redundant.
+static ast_t* fold_antecedent(ast_t* type, pass_opt_t* opt)
+{
+  if(!is_one_of_types(type))
+    return fold_as_value(type, opt);
+
+  ast_t* result = ast_dup(type);
+  ast_t* next;
+  bool changed = false;
+
+  for(ast_t* c = ast_child(result); c != NULL; c = next)
+  {
+    next = ast_sibling(c);
+    changed = fold_value(&c, opt) || changed;
+  }
+
+  if(changed)
+    return result;
+
+  ast_free_unattached(result);
+  return type;
+}
+
 // `type`, from antecedent_type, as the type of a value. It can come from a type
 // argument, which keeps members that a value doesn't need.
 static ast_t* antecedent_of_value(ast_t* type, ast_t** out_owner,
@@ -1444,7 +1422,7 @@ static ast_t* antecedent_of_value(ast_t* type, ast_t** out_owner,
   if(type == NULL)
     return NULL;
 
-  ast_t* folded = fold_as_value(type, opt);
+  ast_t* folded = fold_antecedent(type, opt);
 
   if(folded == type)
     return type;

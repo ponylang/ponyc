@@ -710,8 +710,9 @@ TEST_F(LambdaTest, InferFromUnionOfGenericLambdaInterfaces)
   // The compiler makes a method for each generic interface. The first three
   // functions each rule one out: by the number of parameters, the receiver
   // capability and the object capability. In `combined`, the lambda writes
-  // every type that differs between the two, so they become one. In `both`,
-  // their capabilities differ, so both remain.
+  // every type that differs between the two, so they become one, and the lambda
+  // gets its capability from that. In `both`, their capabilities differ, so
+  // both remain.
   const char* src =
     "interface val One[A]\n"
     "  fun apply(a: A): None\n"
@@ -730,8 +731,8 @@ TEST_F(LambdaTest, InferFromUnionOfGenericLambdaInterfaces)
     "    let f: (One[U8] | Iso[U8]) = {(a) => None} val\n"
     "  fun both() =>\n"
     "    let f: (One[U8] | RefFun[U8]) = {(a: U8): None => None}\n"
-    "  fun combined() =>\n"
-    "    let f: (One[U8] | One[U16]) = {(a: U8): None => None}\n";
+    "  fun combined(k: U8) =>\n"
+    "    let f: (One[U8] | One[U16]) = {(a: (U8 | U16)): None => k; None}\n";
 
   TEST_COMPILE(src);
 }
@@ -809,7 +810,7 @@ TEST_F(LambdaTest, InferFromUnionWithATypeThatTheLambdaCantBe)
       "{(x, y: U8 = 1) => x + y} val"},
     {"{box(U16, U8): U16} ref", "{ref(U8): U8} ref",
       "{ref(x, y: U8 = 1) => x + y}"},
-    {"{[X: Any val](U16, U16): U16} val", "{(U8): U8} val",
+    {"{[X: Any val](U16, U8): U16} val", "{(U8): U8} val",
       "{(x, y: U8 = 1) => x + y}"},
     // The lambda can be both, but only one has as many parameters.
     {"{(U16): U16} val", "{(U8, U8): U8} val", "{(x, y: U8 = 1) => x + y}"}
@@ -986,6 +987,447 @@ TEST_F(LambdaTest, InferFromTypesThatOnlyAThirdOneJoins)
     SetUp();
     DO(test_compile(src.c_str(), "expr"));
   } while(std::next_permutation(order.begin(), order.end()));
+}
+
+
+// An element of a tuple can have a type from each tuple in the union that has
+// as many elements as the tuple expression. The other elements don't rule a
+// tuple out, and the order of the tuples doesn't matter.
+TEST_F(LambdaTest, InferInATupleFromUnionOfTuples)
+{
+  const char* no_type =
+    "a lambda parameter must specify a type or be inferable from context";
+
+  static const struct { const char* a; const char* b; const char* value;
+    const char* error; } cases[] =
+  {
+    // Different tuples that give the same type.
+    {"(U8, {(U8): U8} val)", "(U16, {(U8): U8} val)", "(n, {(x) => x + n})",
+      NULL},
+    // The lambda can only have the type in one of them.
+    {"(U8, {(U8): U8} val)", "(U8, {(U8, U8): U8} val)",
+      "(n, {(x, y) => x + y})", NULL},
+    {"(U8, {(U8): U8} val)", "(U8, {(U16): U8 ?} val)",
+      "(n, {(x) ? => let y: U16 = x; error})", NULL},
+    {"(U8, U16)", "(U8, {(U8): U8} val)", "(n, {(x) => x + n})", NULL},
+    {"(U8, {(U8): U8} val)", "(U8, {(U16): U8} val, U8)", "(n, {(x) => x + n})",
+      NULL},
+    // The other tuple has no lambda type.
+    {"(U8, {(U8): U8} val)", "(None, Any val)", "(n, {(x) => x + n})", NULL},
+    {"((U8, {(U8): U8} val), U8)", "((None, Any val), U8)",
+      "((n, {(x) => x + n}), n)", NULL},
+    {"((U8, {(U8): U8} val), U8)", "((U8, Any val), None)",
+      "((n, {(x) => x + n}), n)", NULL},
+    // The result type in the other tuple is a supertype.
+    {"(U8, {(U8): U8} val)", "(None, {(U8): (U8 | None)} val)",
+      "(n, {(x): U8 => x + n})", NULL},
+    // The result type is that of the lambda type, and not one that fits Any.
+    {"(U8, {(U8): U8} val)", "(None, Any val)", "(None, {(x: U8) => None})",
+      "function body isn't the result type"},
+    {"(U8, {(U8): U8} val)", "(None, Any val)",
+      "(None, {(x: U8): None => None})", NULL},
+    // The result types differ, or the capabilities.
+    {"(U8, {(U8): U8} val)", "(None, {(U8): U16} val)", "(n, {(x: U8) => x})",
+      "right side must be a subtype of left side"},
+    {"(U8, {(U8): U8} val)", "(None, {(U8): U16} val)",
+      "(n, {(x: U8): U8 => x + n})", NULL},
+    {"(U8, {(U8): U8} val)", "(None, {(U8): U8} ref)",
+      "(n, {(x) => x + n} val)", NULL},
+    // Equivalent types, beside structs that can't be joined.
+    {"(S[W], {(W): U8} val)", "(S[H], {(H): U8} val)",
+      "(S[W], {(x) => x.area(1, 2)})", NULL},
+    {"(S[W], {(W): U8} val)", "(S[H], {(H): U8} val)",
+      "(S[W], {(x) => x.area(where w = 1, h = 2)})", "can't pass 'w' by name"},
+    // The parameter could have either type.
+    {"(U8, {(U8): U8} val)", "(U8, {(U16): U8} val)", "(n, {(x) => n})",
+      no_type},
+    {"(U8, {(U8): U8} val)", "(None, {(U16): U8} val)", "(n, {(x) => n})",
+      no_type},
+    {"(U8, {(U8): U8} val)", "(None, {(U16): U8} val)", "(n, {(x: U8) => x})",
+      NULL},
+    // The parameter with a lambda type doesn't rule out a type, but `x` does.
+    {"(U8, {({(U8)} val, U8): U8} val)", "(None, {({(U8)} val, U16): U16} val)",
+      "(n, {(f: {(U8)} val, x: U8) => x})", NULL},
+    // The parameter takes more than the argument.
+    {"(U8, {(U8): U8} val)", "(None, {(None): U16} val)",
+      "(n, {(x: (U8 | U16)) => n})", NULL},
+    // The parameter of a bare lambda has to have the type of the argument.
+    {"(U8, @{(U8): U16})", "(U8, @{((U8 | U16)): U8})",
+      "(n, @{(x: (U8 | U16)) => U8(1)})", NULL},
+    {"(U8, @{(U8): U8})", "(U8, @{((U8 | U16)): U16})",
+      "(n, @{(x: U8) => U8(1)})", NULL},
+    // A type counts for a parameter without a name too.
+    {"(U8, {(U8): U8} val)", "(None, {(U16): U8} val)",
+      "(n, {(_: U8): U8 => n})", NULL},
+    // Only one type takes the written parameter, and it gives the result type.
+    {"(U8, {(U8): U8} val)", "(None, {(U16): U16} val)",
+      "(n, {(x: U8) => x})", NULL},
+    {"(U8, {(W, U8): U8} val)", "(None, {(U8, U8): U16} val)",
+      "(n, {(w: H, x) => x + n})", NULL},
+    // The lambda is in an inner tuple.
+    {"((U8, {(U8): U8} val), U8)", "((None, {(U16): U8} val), U8)",
+      "((n, {(x) => n}), n)", no_type},
+    {"((U8, {(U8): U8} val), U8)", "((None, {(U8): U8} val), None)",
+      "((n, {(x) => x + n}), n)", NULL},
+    // A partial application gets its capability from the type.
+    {"(U8, {(U8): U8} val)", "(None, {(U8): U8} val)", "(n, P~add(n))", NULL},
+    // The types of its parameters don't rule out a type.
+    {"(U8, {(U8): U8} ref)", "(None, {(U16): U8} val)", "(n, P~add(n))", NULL},
+    {"(U8, {(U8): U8} val)", "(None, {(U16): U8} ref)", "(n, P~add(n))",
+      "right side must be a subtype of left side"}
+  };
+
+  for(const auto& c : cases)
+  {
+    for(int order = 0; order < 2; order++)
+    {
+      std::string first = order ? c.b : c.a;
+      std::string second = order ? c.a : c.b;
+
+      for(const char* alias : {"", "type T is "})
+      {
+        std::string type = "(" + first + " | " + second + ")";
+        std::string src =
+          "interface val W\n"
+          "  fun area(w: U8, h: U8): U8\n"
+          "interface val H\n"
+          "  fun area(h: U8, w: U8): U8\n"
+          "struct S[X: Any val]\n"
+          "  new create() => None\n" +
+          ((*alias != '\0') ? (alias + type + "\n") : std::string()) +
+          "primitive P\n"
+          "  fun add(a: U8, b: U8): U8 => a\n"
+          "  fun f(n: U8) =>\n"
+          "    let t: " + ((*alias != '\0') ? "T" : type) + " = " + c.value +
+          "\n";
+        SCOPED_TRACE(src);
+        TearDown();
+        SetUp();
+
+        if(c.error == NULL)
+        {
+          DO(test_compile(src.c_str(), "expr"));
+        } else {
+          TEST_ERRORS_1(src.c_str(), c.error);
+        }
+      }
+    }
+  }
+}
+
+
+// As InferInATupleFromUnionOfTuples, for an array literal.
+TEST_F(LambdaTest, InferArrayInATupleFromUnionOfTuples)
+{
+  static const struct { const char* a; const char* b; const char* value;
+    const char* error; } cases[] =
+  {
+    {"(U8, Array[U8])", "(None, Array[U8])", "(n, [])", NULL},
+    {"(U8, Array[U8])", "(U8, U8)", "(n, [])", NULL},
+    {"(U8, Array[U8])", "(U8, Array[U16])", "(n, [n])", NULL},
+    {"(U8, Array[U8])", "(None, Array[U16])", "(n, [])",
+      "an empty array literal must specify the element type or it must be "
+      "inferable from context"},
+    {"(U8, Array[U8])", "(None, Array[U16])", "(n, [as U8:])", NULL},
+    {"(U8, Array[U8] val)", "(None, Any val)", "(n, [n])", NULL},
+    // Any takes the array without a recover, but it isn't an array type.
+    {"(U8, Array[U8] val)", "(None, Any ref)", "(n, [n])", NULL},
+    {"(U8, Array[U8] val)", "(None, Any)", "(n, [as U8: n])", NULL},
+    // This array type also takes the array without a recover.
+    {"(U8, Array[U8] val)", "(None, Reader[U8])", "(n, [n])",
+      "right side must be a subtype of left side"},
+    // The element type is that of the array type.
+    {"(None, Any ref)", "(U8, Array[U16] ref)", "(None, [n])",
+      "array element not a subtype of specified array type"},
+    {"(None, Any ref)", "(U8, Array[U16] ref)", "(None, [as U8: n])", NULL},
+    // The array can't be the array type, so the recover is for Any.
+    {"(None, Any val)", "(U8, Array[U16] val)", "(None, [as U8: n])", NULL},
+    // None of the types is an array type.
+    {"(U8, Any val)", "(None, Bool)", "(n, [as U8: n])", NULL},
+    // The element type comes from an iterator type.
+    {"(U8, Iterator[U8])", "(None, Iterator[U8] ref)", "(n, [].values())",
+      NULL},
+    {"(U8, Iterator[U8])", "(U8, Bool)", "(n, [].values())", NULL},
+    {"(U8, Array[U8] val)", "(None, Array[U8] ref)", "(n, [as U8: n])",
+      "right side must be a subtype of left side"},
+    {"(U8, Array[U8] val)", "(None, Array[U8] ref)",
+      "(n, recover val [as U8: n] end)", NULL},
+    // The array type is looked up from the interface.
+    {"(U8, Reader[U8] val)", "(None, Reader[U16] val)", "(n, [n])", NULL},
+    {"(U8, Reader[U8] val)", "(None, Reader[U8] val)", "(n, [n])", NULL}
+  };
+
+  for(const auto& c : cases)
+  {
+    for(int order = 0; order < 2; order++)
+    {
+      std::string src =
+        "interface Reader[A]\n"
+        "  fun apply(i: USize): this->A ?\n"
+        "primitive P\n"
+        "  fun f(n: U8) =>\n"
+        "    let t: (" + std::string(order ? c.b : c.a) + " | " +
+        (order ? c.a : c.b) + ") = " + c.value + "\n";
+      SCOPED_TRACE(src);
+      TearDown();
+      SetUp();
+
+      if(c.error == NULL)
+      {
+        DO(test_compile(src.c_str(), "expr"));
+      } else {
+        TEST_ERRORS_1(src.c_str(), c.error);
+      }
+    }
+  }
+
+  // Without a union, and through an alias.
+  for(const char* type : {"(U8, Reader[U8] val)", "T"})
+  {
+    std::string src =
+      "interface Reader[A]\n"
+      "  fun apply(i: USize): this->A ?\n"
+      "type T is (U8, Reader[U8] val)\n"
+      "primitive P\n"
+      "  fun f(n: U8) =>\n"
+      "    let t: " + std::string(type) + " = (n, [n])\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    DO(test_compile(src.c_str(), "expr"));
+  }
+}
+
+
+// A lambda has one of the types whose arguments its written parameters take.
+TEST_F(LambdaTest, WrittenParameterTypeChoosesTheLambdaType)
+{
+  static const struct { const char* a; const char* b; const char* lambda;
+    bool in_iftype; const char* error; } cases[] =
+  {
+    {"{(U8): U8} val", "{(U16): U16} val", "{(x: U8) => x}", false, NULL},
+    {"{(U8): U8} val", "{(U16, U8): U16} val", "{(x: U8, y: U8 = 1) => x}",
+      false, NULL},
+    // The argument is consumed, so an iso one fits a val parameter.
+    {"{(K iso): U8} val", "{(U16): U16} val", "{(x: K val) => U8(1)}", false,
+      NULL},
+    // A parameter with a lambda type doesn't choose, so the result type is
+    // None.
+    {"{({(U8)} val): U8} val", "{({(U16)} val): U16} val",
+      "{(f: {(U8)} val) => U8(1)}", false,
+      "right side must be a subtype of left side"},
+    // The iftype narrows A, and both branches name it.
+    {"{(A): U8} val", "{(U16): U16} val", "{(x: A) => U8(1)}", true, NULL},
+    // The lambda gets the types it leaves out from the type it has, and not
+    // from Any.
+    {"(Any val | {(U8): U8} box)", "{(U16): U16} box", "{(x: U8) => None} val",
+      false, "function body isn't the result type"},
+    {"(Any val | {(U8): U8} box)", "{(U16): U16} box",
+      "{(x: U8): None => None} val", false, NULL}
+  };
+
+  for(const auto& c : cases)
+  {
+    for(int order = 0; order < 2; order++)
+    {
+      std::string value = c.lambda;
+
+      if(c.in_iftype)
+        value = "iftype A <: U8 then " + value + " else " + value + " end";
+
+      std::string src =
+        "class K\n"
+        "primitive P\n"
+        "  fun f[A: Any val]() =>\n"
+        "    let l: (" + std::string(order ? c.b : c.a) + " | " +
+        (order ? c.a : c.b) + ") =\n"
+        "      " + value + "\n";
+      SCOPED_TRACE(src);
+      TearDown();
+      SetUp();
+
+      if(c.error == NULL)
+      {
+        DO(test_compile(src.c_str(), "expr"));
+      } else {
+        TEST_ERRORS_1(src.c_str(), c.error);
+      }
+    }
+  }
+
+  // The error in a written type is reported once.
+  TearDown();
+  SetUp();
+  TEST_ERRORS_1(
+    "primitive P\n"
+    "  fun f() =>\n"
+    "    let l: ({(U8, U8): U8} val | {(U16, U8): U8} val) =\n"
+    "      {(x: Nope, y) => y}\n",
+    "can't find definition of 'Nope'");
+}
+
+
+// A lambda gets the capability for a viewpoint-adapted type from the tuple with
+// that type. A type in another tuple that fits more capabilities doesn't change
+// it.
+TEST_F(LambdaTest, InferViewedCapabilityInATupleFromUnionOfTuples)
+{
+  for(const char* other : {"Any val", "Any tag", "Bool"})
+  {
+    for(int order = 0; order < 2; order++)
+    {
+      std::string first = "(U8, this->({(U8): U8} ref))";
+      std::string second = "(None, " + std::string(other) + ")";
+      std::string src =
+        "class C\n"
+        "  fun f(n: U8) =>\n"
+        "    let t: (" + (order ? second : first) + " | " +
+        (order ? first : second) + ") =\n"
+        "      (n, {(x) => x + n})\n";
+      SCOPED_TRACE(src);
+      TearDown();
+      SetUp();
+      DO(test_compile(src.c_str(), "expr"));
+    }
+  }
+}
+
+
+// The branches are different bare lambdas, which all fit one of the types.
+TEST_F(LambdaTest, BareBranchesInATupleFromUnionOfTuples)
+{
+  for(const char* type : {
+    "((U8, @{(B val): U8}) | (None, @{(U8): U8}))",
+    "((None, @{(U8): U8}) | (U8, @{(B val): U8}))",
+    // Both types fit, and they are equivalent.
+    "((U8, @{(B val): U8}) | (None, @{((A val & B val)): U8}))",
+    "((None, @{((A val & B val)): U8}) | (U8, @{(B val): U8}))",
+    // Both types fit, and the bare lambda type is the more specific one.
+    "((U8, @{(B val): U8}) | (None, Pointer[None]))",
+    "((None, Pointer[None]) | (U8, @{(B val): U8}))"})
+  {
+    std::string src =
+      "trait val A\n"
+      "trait val B is A\n"
+      "primitive P\n"
+      "  fun f(c: Bool, n: U8) =>\n"
+      "    let t: " + std::string(type) + " =\n"
+      "      (n, if c then @{(x: B val): U8 => 0} else\n"
+      "        @{(x: (A val & B val)): U8 => 0} end)\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    DO(test_compile(src.c_str(), "expr"));
+  }
+
+  // The then branch only fits where T is a U32.
+  for(const char* type : {
+    "((U8, @{(T): U32}) | (None, @{(Bool): U32}))",
+    "((None, @{(Bool): U32}) | (U8, @{(T): U32}))"})
+  {
+    std::string src =
+      "primitive P\n"
+      "  fun f[T: Any val](n: U8) =>\n"
+      "    let t: " + std::string(type) + " =\n"
+      "      (n, iftype T <: U32 then @{(x: U32): U32 => x} else\n"
+      "        @{(x: T): U32 => 7} end)\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    DO(test_compile(src.c_str(), "expr"));
+  }
+}
+
+
+// The branches are different bare lambdas. They fit none of the types, or
+// several of which none is the most specific.
+TEST_F(LambdaTest, BareBranchesThatFitNoneOrSeveralOfTheTypesInTheTuples)
+{
+  static const struct { const char* a; const char* b; bool fit; } cases[] =
+  {
+    {"(U8, @{(U8): U8})", "(None, @{(U16): U8})", false},
+    {"(U8, Pointer[None] val)", "(None, Pointer[None] ref)", true}
+  };
+
+  for(const auto& c : cases)
+  {
+    for(int order = 0; order < 2; order++)
+    {
+      std::string src =
+        "trait val A\n"
+        "trait val B is A\n"
+        "primitive P\n"
+        "  fun f(c: Bool, n: U8) =>\n"
+        "    let t: (" + std::string(order ? c.b : c.a) + " | " +
+        (order ? c.a : c.b) + ") =\n"
+        "      (n, if c then @{(x: B val): U8 => 0} else\n"
+        "        @{(x: (A val & B val)): U8 => 0} end)\n";
+      SCOPED_TRACE(src);
+      TearDown();
+      SetUp();
+      TEST_ERRORS_1(src.c_str(),
+        "the branches of this expression have different bare lambda types");
+
+      DO(check_frame_contains(0,
+        c.fit ? "all fit more than one of the types" :
+          "don't all fit the same type"));
+    }
+  }
+}
+
+
+// The bare type is more specific than the two pointer types, which don't fit
+// each other.
+TEST_F(LambdaTest, BareBranchesFitTheMostSpecificOfThreeTypes)
+{
+  std::vector<std::string> tuples = {
+    "(Bool, Pointer[None] ref)",
+    "(None, Pointer[None] val)",
+    "(U8, @{(B val): U8})"};
+
+  do
+  {
+    std::string src =
+      "trait val A\n"
+      "trait val B is A\n"
+      "primitive P\n"
+      "  fun f(c: Bool, n: U8) =>\n"
+      "    let t: (" + tuples[0] + " | " + tuples[1] + " | " + tuples[2] +
+      ") =\n"
+      "      (n, if c then @{(x: B val): U8 => 0} else\n"
+      "        @{(x: (A val & B val)): U8 => 0} end)\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    DO(test_compile(src.c_str(), "expr"));
+  } while(std::next_permutation(tuples.begin(), tuples.end()));
+}
+
+
+// A tuple that is a subtype of another one doesn't count. An alias keeps both,
+// because it can also be a constraint.
+TEST_F(LambdaTest, InferInATupleFromAnAliasWithARedundantTuple)
+{
+  for(const char* fun : {
+    "  fun f(n: U8): T => (n, {(x) => x + n})\n",
+    "  fun g(t: T) => None\n"
+    "  fun f(n: U8) => g((n, {(x) => x + n}))\n",
+    "  fun f(n: U8) => [as T: (n, {(x) => x + n})]\n",
+    "  fun f(n: U8) =>\n"
+    "    let t: T = (n, {(x) => x + n})\n"})
+  {
+    for(const char* type : {
+      "((U8, {(U8): U8} val) | (U8, {(U8): U8} box))",
+      "((U8, {(U8): U8} box) | (U8, {(U8): U8} val))"})
+    {
+      std::string src = "type T is " + std::string(type) +
+        "\nprimitive P\n" + fun;
+      SCOPED_TRACE(src);
+      TearDown();
+      SetUp();
+      DO(test_compile(src.c_str(), "expr"));
+    }
+  }
 }
 
 
@@ -17066,6 +17508,9 @@ TEST_F(LambdaTest, InferFromEquivalentInterfaces)
     "(R1 | R2) => {(_: P1): U8 => 1}",
     "(R2 | R1) => {(_: P1): U8 => 1}",
     "(R1 | R2) => {(x: P1) => x(where a = 1, b = 2)}",
+    // Only H1 takes a U8.
+    "(H1 | H2) => {(_: U8): U8 => 1}",
+    "(H2 | H1) => {(_: U8): U8 => 1}",
     "(S1 | S2) => {(p) => p}",
     "(S2 | S1) => {(p) => p}",
     "(S1 | S2) => {(p): P1 => p}",
@@ -17102,7 +17547,11 @@ TEST_F(LambdaTest, InferFromEquivalentInterfaces)
     {"(R2 | R1) => {(x) => x(where a = 1, b = 2)}", disagree},
     {"(N1 | N2) => {() => {(x) => x(where a = 1, b = 2)}}", disagree},
     {"(N2 | N1) => {() => {(x) => x(where a = 1, b = 2)}}", disagree},
-    {"(H1 | H2) => {(_: U8): U8 => 1}", "parameter name cannot be \"_\""},
+    // Both take the written type, so `_` gets no single type.
+    {"(H2 | H1) => {(_: (U8 | U16)): U8 => 1}",
+      "parameter name cannot be \"_\""},
+    {"(H1 | H2) => {(_: (U8 | U16)): U8 => 1}",
+      "parameter name cannot be \"_\""},
     // Different structs and bare types can't be combined, and neither can
     // capabilities.
     {"(T1 | T2) => {(x) => x.v}", no_type},

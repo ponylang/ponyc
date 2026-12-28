@@ -6,6 +6,7 @@ All notable changes to the Pony compiler and standard library will be documented
 
 ### Fixed
 
+- Fix a compiler crash for an array literal in a tuple whose type is an alias ([PR #9205](https://github.com/ponylang/ponyc/pull/9205))
 - Fix numeric-literal type inference in `iftype` branches ([PR #9084](https://github.com/ponylang/ponyc/pull/9084))
 - Fix `match` and `as` mixing up types that differ only in a `^` ([PR #9065](https://github.com/ponylang/ponyc/pull/9065))
 - Fix lost messages and failed matches with `iso!` and `trn!` type arguments ([PR #9065](https://github.com/ponylang/ponyc/pull/9065))
@@ -794,6 +795,8 @@ All notable changes to the Pony compiler and standard library will be documented
 
 ### Changed
 
+- Change how a lambda or an array literal in a tuple gets its type from a union of tuples ([PR #9205](https://github.com/ponylang/ponyc/pull/9205))
+- Use the parameter types that you write to choose a lambda's type from a union ([PR #9205](https://github.com/ponylang/ponyc/pull/9205))
 - Reject non-`val` capabilities on type parameters whose constraints allow bare types ([PR #9140](https://github.com/ponylang/ponyc/pull/9140))
 - Reject cyclic capability or modifier constraints on type parameters, capability sets on type parameters, and explicit capabilities on the left-hand side of an `iftype` condition or guard ([PR #9140](https://github.com/ponylang/ponyc/pull/9140))
 - Report ambiguous numeric literals in `iftype` branches when an expected union combines a concrete numeric type with a narrowed type parameter ([PR #9084](https://github.com/ponylang/ponyc/pull/9084))

@@ -848,8 +848,16 @@ static void find_possible_fun_defs(pass_opt_t* opt, ast_t* ast,
     case TK_UNIONTYPE:
     case TK_ISECTTYPE:
     {
+      // In a union of types to choose from, each is a type for the lambda on
+      // its own.
+      bool one_of = (expected != NULL) && is_one_of_types(ast);
+
       for(ast_t* c = ast_child(ast); c != NULL; c = ast_sibling(c))
-        find_possible_fun_defs(opt, c, expected, viewed, fun_defs, obj_caps);
+      {
+        find_possible_fun_defs(opt, c, one_of ? c : expected, viewed, fun_defs,
+          obj_caps);
+      }
+
       break;
     }
 
@@ -922,44 +930,150 @@ static bool can_have_def(ast_t* lambda, ast_t* def, ast_t* def_cap)
     ((ast_id(lambda) != TK_BARELAMBDA) && can_omit_params(params, def_params));
 }
 
-static bool has_method_name(ast_t* lambda, ast_t* def)
+// What a lambda has in the source, to compare with the methods that it could
+// implement.
+typedef struct lambda_shape_t
 {
-  ast_t* name = ast_childidx(lambda, 1);
+  pass_opt_t* opt;
+  ast_t* lambda;
+
+  // As written_param_types gives them. NULL if they can't be compared.
+  ast_t* written;
+} lambda_shape_t;
+
+static bool has_method_name(const lambda_shape_t* shape, ast_t* def)
+{
+  ast_t* name = ast_childidx(shape->lambda, 1);
   return strcmp((ast_id(name) == TK_NONE) ? "apply" : ast_name(name),
     ast_name(ast_childidx(def, 1))) == 0;
 }
 
 // Whether `def` is partial if the lambda is.
-static bool is_as_partial(ast_t* lambda, ast_t* def)
+static bool is_as_partial(const lambda_shape_t* shape, ast_t* def)
 {
-  AST_GET_CHILDREN(lambda, receiver_cap, name, t_params, params, captures,
-    ret_type, raises);
+  AST_GET_CHILDREN(shape->lambda, receiver_cap, name, t_params, params,
+    captures, ret_type, raises);
   AST_GET_CHILDREN(def, def_receiver_cap, def_name, def_t_params, def_params,
     def_ret_type, def_guard, def_raises);
   return (ast_id(raises) != TK_QUESTION) || (ast_id(def_raises) == TK_QUESTION);
 }
 
-static bool has_typeparam_count(ast_t* lambda, ast_t* def)
+static bool has_typeparam_count(const lambda_shape_t* shape, ast_t* def)
 {
-  return ast_childcount(ast_childidx(lambda, 2)) ==
+  return ast_childcount(ast_childidx(shape->lambda, 2)) ==
     ast_childcount(ast_childidx(def, 2));
 }
 
-static bool has_param_count(ast_t* lambda, ast_t* def)
+static bool has_param_count(const lambda_shape_t* shape, ast_t* def)
 {
-  return ast_childcount(ast_childidx(lambda, 3)) ==
+  return ast_childcount(ast_childidx(shape->lambda, 3)) ==
     ast_childcount(ast_childidx(def, 3));
+}
+
+static bool has_lambda_type(ast_t* type)
+{
+  if((ast_id(type) == TK_LAMBDATYPE) || (ast_id(type) == TK_BARELAMBDATYPE))
+    return true;
+
+  for(ast_t* c = ast_child(type); c != NULL; c = ast_sibling(c))
+  {
+    if(has_lambda_type(c))
+      return true;
+  }
+
+  return false;
+}
+
+// Copies of the types that the parameters of `lambda` have in the source, as a
+// TK_TUPLETYPE. It has a TK_NONE for each one that is left out, and for one
+// with a lambda type, because the compiler would make another interface for the
+// copy. The caller frees it. NULL if a type isn't valid. The error is reported
+// when the lambda's own signature is checked.
+static ast_t* written_param_types(pass_opt_t* opt, ast_t* lambda)
+{
+  AST_GET_CHILDREN(lambda, receiver_cap, name, t_params, params);
+  ast_t* types = ast_from(params, TK_TUPLETYPE);
+  errors_t* errors = opt->check.errors;
+  opt->check.errors = errors_alloc();
+  bool ok = true;
+
+  for(ast_t* p = ast_child(params); ok && (p != NULL); p = ast_sibling(p))
+  {
+    ast_t* written = ast_childidx(p, 1);
+
+    if((ast_id(written) == TK_NONE) || has_lambda_type(written))
+    {
+      ast_append(types, ast_from(p, TK_NONE));
+      continue;
+    }
+
+    // Name resolution looks at what is around a type, such as an iftype. So the
+    // copy takes the place of the written type for that time.
+    ast_t* type = ast_dup(written);
+    ast_swap(written, type);
+    ok = ast_passes_subtree(&type, opt, PASS_EXPR);
+    ast_swap(type, written);
+    ast_append(types, type);
+  }
+
+  errors_free(opt->check.errors);
+  opt->check.errors = errors;
+
+  if(ok)
+    return types;
+
+  ast_free_unattached(types);
+  return NULL;
+}
+
+// Whether each parameter with a written type takes the arguments of `def`. A
+// bare lambda has to have the same types. Also true if that can't be decided.
+static bool takes_written_types(const lambda_shape_t* shape, ast_t* def)
+{
+  if(shape->written == NULL)
+    return true;
+
+  ast_t* type = ast_child(shape->written);
+  bool bare = (ast_id(shape->lambda) == TK_BARELAMBDA);
+  bool ok = true;
+
+  for(ast_t* p = ast_child(ast_childidx(def, 3)); ok && (p != NULL);
+    p = ast_sibling(p))
+  {
+    if(ast_id(type) != TK_NONE)
+    {
+      // These are the rules for parameters in type/subtype.c: the one in
+      // is_reified_fun_sub_fun, and for bare types the one in
+      // check_group_defaults. If they differ, this can rule out a type that the
+      // lambda can have.
+      ast_t* arg = consume_type(ast_childidx(p, 1), TK_NONE, false, NULL,
+        shape->opt);
+      ast_t* param = consume_type(type, TK_NONE, false, NULL, shape->opt);
+      bool stopped = false;
+      ok = (arg == NULL) || (param == NULL) ||
+        ((is_subtype_noting_guard(arg, param, &stopped, shape->opt) ||
+          stopped) && (!bare ||
+          is_subtype_noting_guard(param, arg, &stopped, shape->opt) ||
+          stopped));
+      ast_free_unattached(arg);
+      ast_free_unattached(param);
+    }
+
+    type = ast_sibling(type);
+  }
+
+  return ok;
 }
 
 // Drops the methods in `defs` that don't fit the lambda, and their capabilities
 // in `caps`. If none fits, all stay, so that an error can name them.
-static void prefer_defs(ast_t* lambda, astlist_t** defs, astlist_t** caps,
-  bool (*fits)(ast_t* lambda, ast_t* def))
+static void prefer_defs(const lambda_shape_t* shape, astlist_t** defs,
+  astlist_t** caps, bool (*fits)(const lambda_shape_t* shape, ast_t* def))
 {
   bool any = false;
 
   for(astlist_t* d = *defs; d != NULL; d = astlist_next(d))
-    any = any || fits(lambda, astlist_data(d));
+    any = any || fits(shape, astlist_data(d));
 
   if(!any)
     return;
@@ -970,7 +1084,7 @@ static void prefer_defs(ast_t* lambda, astlist_t** defs, astlist_t** caps,
 
   for(astlist_t* d = *defs; d != NULL; d = astlist_next(d))
   {
-    if(fits(lambda, astlist_data(d)))
+    if(fits(shape, astlist_data(d)))
     {
       new_defs = astlist_append(new_defs, astlist_data(d));
       new_caps = astlist_append(new_caps, astlist_data(cap));
@@ -1274,10 +1388,20 @@ bool expr_lambda(pass_opt_t* opt, ast_t** astp)
     astlist_free(possible_fun_defs);
     astlist_free(possible_obj_caps);
 
-    prefer_defs(ast, &fitting_fun_defs, &fitting_obj_caps, has_method_name);
-    prefer_defs(ast, &fitting_fun_defs, &fitting_obj_caps, is_as_partial);
-    prefer_defs(ast, &fitting_fun_defs, &fitting_obj_caps, has_typeparam_count);
-    prefer_defs(ast, &fitting_fun_defs, &fitting_obj_caps, has_param_count);
+    // The types of a generic lambda can name its type parameters, which don't
+    // have a definition yet. Those of a partial application are the ones of the
+    // method that it applies, and aren't written in the source.
+    lambda_shape_t shape = {opt, ast, ((t_param_count == 0) &&
+      !is_partial_app && (astlist_length(fitting_fun_defs) > 1)) ?
+      written_param_types(opt, ast) : NULL};
+    prefer_defs(&shape, &fitting_fun_defs, &fitting_obj_caps, has_method_name);
+    prefer_defs(&shape, &fitting_fun_defs, &fitting_obj_caps, is_as_partial);
+    prefer_defs(&shape, &fitting_fun_defs, &fitting_obj_caps,
+      takes_written_types);
+    prefer_defs(&shape, &fitting_fun_defs, &fitting_obj_caps,
+      has_typeparam_count);
+    prefer_defs(&shape, &fitting_fun_defs, &fitting_obj_caps, has_param_count);
+    ast_free_unattached(shape.written);
 
     astlist_t* new_fun_defs = NULL;
     astlist_t* new_obj_caps = NULL;
@@ -1291,7 +1415,8 @@ bool expr_lambda(pass_opt_t* opt, ast_t** astp)
 
       // Make these fun defs use the type parameters of the first one, so that
       // their types can be compared.
-      if((t_param_count > 0) && has_typeparam_count(ast, fun_def))
+      if((t_param_count > 0) && (ast_childcount(ast_childidx(fun_def, 2)) ==
+        t_param_count))
       {
         ast_t* def_t_params = ast_childidx(fun_def, 2);
 
@@ -1305,10 +1430,6 @@ bool expr_lambda(pass_opt_t* opt, ast_t** astp)
           fun_def = reified;
         }
       }
-
-      // TODO: This logic could potentially be expanded to do deeper
-      // compatibility checks, but checks involving subtyping here would be
-      // difficult, because the lambda's AST is not caught up yet in the passes.
 
       // A joined def can be joined with one that its parts couldn't be joined
       // with, so go through the others again after a join.

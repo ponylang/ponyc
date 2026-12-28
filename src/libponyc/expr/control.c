@@ -887,14 +887,52 @@ static bare_branches_t combine_same_signature(pass_opt_t* opt, ast_t* control,
   return result;
 }
 
+// The most specific type in `types`, a union of types to choose from (see
+// is_one_of_types), that all of the branches `branches` of `control` fit. NULL
+// if they fit none, or if they fit several and none of those is a subtype of
+// all the others. Sets `*fits` to whether they fit any.
+static ast_t* most_specific_fit(pass_opt_t* opt, ast_t* control,
+  ast_t* branches, ast_t* types, bool* fits)
+{
+  astlist_t* fitting = NULL;
+  ast_t* result = NULL;
+
+  for(ast_t* t = ast_child(types); t != NULL; t = ast_sibling(t))
+  {
+    if(!is_subtype(branches, t, NULL, opt) &&
+      !iftype_fits(opt, control, t, CONTROL_FIT_NORMAL, NULL))
+      continue;
+
+    fitting = astlist_push(fitting, t);
+
+    if((result == NULL) || is_subtype(t, result, NULL, opt))
+      result = t;
+  }
+
+  *fits = (fitting != NULL);
+
+  for(astlist_t* f = fitting; (f != NULL) && (result != NULL);
+    f = astlist_next(f))
+  {
+    if(!is_subtype(result, astlist_data(f), NULL, opt))
+      result = NULL;
+  }
+
+  astlist_free(fitting);
+  return result;
+}
+
 // Whether the branches of `control`, whose types are the members of
 // `branches`, all fit the type that the context of `control` expects. If they
 // do, sets the type of `control` to that type. If the context expects a type
-// and a branch doesn't fit it, `expected_name` is that type's printed form.
+// and the result is false, `expected_name` is that type's printed form, and
+// `why_not` is a format for it that says why the branches don't get that type.
 static bool combine_as_expected_type(pass_opt_t* opt, ast_t* control,
-  ast_t* branches, const char** expected_name)
+  ast_t* branches, const char** expected_name, const char** why_not)
 {
   *expected_name = NULL;
+  *why_not = "the branches don't all fit %s, the type that the expression's "
+    "value goes to";
 
   ast_t* owner = NULL;
   ast_t* expected = find_antecedent_type_with_ffi(opt, control, &owner, NULL);
@@ -904,21 +942,37 @@ static bool combine_as_expected_type(pass_opt_t* opt, ast_t* control,
   if((expected != NULL) && !is_typecheck_error(expected) &&
     (ast_id(expected) != TK_DONTCARETYPE))
   {
-    if(is_subtype(branches, expected, NULL, opt))
+    ast_t* chosen = expected;
+
+    if(is_one_of_types(expected))
     {
+      bool fits;
+      chosen = most_specific_fit(opt, control, branches, expected, &fits);
+      *why_not = fits ?
+        "the branches all fit more than one of the types in %s, the types "
+        "that the expression's value can go to, and none of these is more "
+        "specific than the others" :
+        "the branches don't all fit the same type in %s, the types that the "
+        "expression's value can go to";
+    }
+
+    if(chosen == NULL)
+    {
+      // There's no type to combine the branches as.
+    } else if(is_subtype(branches, chosen, NULL, opt)) {
       // A bare value fits each capability of the expected type, so the value
       // takes the ephemeral form, as the value of one bare lambda does.
-      ast_t* type = consume_type(expected, TK_NONE, true, NULL, opt);
+      ast_t* type = consume_type(chosen, TK_NONE, true, NULL, opt);
 
-      if((type == NULL) || (type == expected))
-        type = ast_dup(expected);
+      if((type == NULL) || (type == chosen))
+        type = ast_dup(chosen);
 
       ast_settype(control, type);
       ok = true;
     } else if(ast_id(control) == TK_IFTYPE_SET) {
       // The then branch of an iftype can fit only with the narrowings of the
       // iftype's condition.
-      ok = control_retype_to_fit(opt, control, expected, CONTROL_FIT_NORMAL,
+      ok = control_retype_to_fit(opt, control, chosen, CONTROL_FIT_NORMAL,
         NULL);
     }
 
@@ -954,9 +1008,13 @@ bool control_combine_bare_branches(pass_opt_t* opt, ast_t* control)
   bool ok = (result == BARE_BRANCHES_COMBINED);
 
   const char* expected = NULL;
+  const char* why_not = NULL;
 
   if((result == BARE_BRANCHES_DIFFER) || (result == BARE_BRANCHES_PRIVATE))
-    ok = combine_as_expected_type(opt, control, branches, &expected);
+  {
+    ok = combine_as_expected_type(opt, control, branches, &expected,
+      &why_not);
+  }
 
   if(!ok && (result == BARE_BRANCHES_PRIVATE))
   {
@@ -980,11 +1038,7 @@ bool control_combine_bare_branches(pass_opt_t* opt, ast_t* control)
   }
 
   if(!ok && (expected != NULL))
-  {
-    ast_error_continue(opt->check.errors, control,
-      "the branches don't all fit %s, the type that the expression's value "
-      "goes to", expected);
-  }
+    ast_error_continue(opt->check.errors, control, why_not, expected);
 
   ast_free_unattached(branches);
   return ok;

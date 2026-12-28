@@ -793,7 +793,9 @@ static bool is_reified_fun_sub_fun(ast_t* sub, ast_t* super,
     super_typeparam = ast_sibling(super_typeparam);
   }
 
-  // Contravariant parameters.
+  // Contravariant parameters. takes_written_types in expr/lambda.c uses the
+  // same rule for the types that a lambda can have. A change here needs the
+  // same change there, or the inference of a lambda can wrongly rule out a type.
   ast_t* sub_param = ast_child(sub_params);
   ast_t* super_param = ast_child(super_params);
 
@@ -4207,7 +4209,10 @@ static void check_group_defaults(ast_t* sub, ast_t* super,
     // A value of a bare type is a C function pointer. Nothing can convert the
     // arguments or the result of a call to it, so each signature has to be a
     // subtype of the other. The supertype can leave out default arguments: a
-    // call through it has all the arguments then.
+    // call through it has all the arguments then. takes_written_types in
+    // expr/lambda.c has the same rule for parameters. A change here needs the
+    // same change there, or the inference of a bare lambda can wrongly rule out
+    // a type.
     bool bare_differs = false;
 
     if((sig_ok || sig_exp || sig_nm) && is_bare(super, opt))
