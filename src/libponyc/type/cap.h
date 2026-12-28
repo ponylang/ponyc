@@ -598,10 +598,20 @@ bool cap_compatible_with_bare(token_id cap);
 
 /**
  * Whether `type` is a TK_TYPEPARAMREF carrying an unapplied written capability
- * set (only valid on an alias type parameter in a generic lambda constraint
- * until substituted at a use site).
+ * set. That's valid only on an alias's type parameter, until a type argument
+ * replaces it: if the set is written on it in a constraint of a lambda type in
+ * the alias, or if a reference to the alias has #send* or #any*. Another set on
+ * a reference is a recorded change, and this is false for it.
  */
 bool is_pending_alias_capset(ast_t* type);
+
+/**
+ * Give `type`, a TK_TYPEPARAMREF that the caller owns, the capability set `cap`
+ * and the `!` or `^` in `eph` in place of everything that was on it, so that
+ * is_pending_alias_capset is true for it. A `^` with #send* or #any* is a
+ * recorded change, and is_pending_alias_capset is false then.
+ */
+void type_set_pending_capset(ast_t* type, token_id cap, token_id eph);
 
 /**
  * Resolve trailing `!` or `^` against a concrete capability (`iso!` -> tag,
@@ -744,9 +754,9 @@ void type_set_eph(ast_t* type, token_id eph);
  * element; for CAPENTRY_CHAIN, TK_NONE for both, because the result can come
  * from several methods; for the other kinds, the capability the rule names.
  * `in_eph` is the type's ephemerality before the change. `pos` is the
- * expression that makes the change. Nothing is recorded when the change
- * gives a concrete type without a trailing view the capability it already has,
- * or when `result` is a capability set equal to the type's capability.
+ * expression that makes the change. Nothing is recorded when the type already
+ * has the capability `result`, has no trailing view and isn't a type parameter
+ * of an alias, if the type is concrete or `result` is a capability set.
  * CAPENTRY_ALIAS also removes the earlier changes and the ephemerality, because
  * a capability written on an alias or type parameter replaces them.
  */
@@ -829,6 +839,14 @@ token_id type_start_eph(ast_t* type);
  * one, the start becomes the set without iso^, and the `^` stays.
  */
 void type_set_start_cap(ast_t* type, token_id cap);
+
+/**
+ * Set the capability of a type that the caller owns, and that has no recorded
+ * changes, to `cap`. Then set its ephemerality to `eph` as type_set_eph does.
+ * TK_NONE is no `!` or `^`. A `!` or a `^` that the type had is dropped first,
+ * so unlike with type_set_start_cap, it doesn't change what `cap` means.
+ */
+void type_replace_cap_eph(ast_t* type, token_id cap, token_id eph);
 
 /**
  * Discard the recorded changes of a nominal type or type parameter reference

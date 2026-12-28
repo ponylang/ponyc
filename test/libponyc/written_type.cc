@@ -460,8 +460,8 @@ TEST_F(WrittenTypeTest, CapabilityOnABareType)
     {"Drop[ToRef[Fn], String]", cap_on_bare},
     {"ToRef[Opt[(Fn, U8)]]", cap_on_bare},
     {"ToRef[box->Fn]", cap_on_bare},
-    // A capability on an alias doesn't reach the elements of its tuple.
-    {"FnInTuple iso", NULL}
+    {"FnInTuple iso", cap_on_bare},
+    {"FnInTuple box", NULL}
   };
 
   CHECK_USES("primitive P\n  fun f(a: ", uses, ") => None");
@@ -774,24 +774,43 @@ TEST_F(WrittenTypeTest, RecursiveAliasesThatAreFine)
 }
 
 
-TEST_F(WrittenTypeTest, EqualTuplesInAUnion)
+TEST_F(WrittenTypeTest, EqualTuplesInAUnionOrIntersection)
 {
-  // Equal members of a union become one, so this is a tuple. Different ones
-  // stay a union, and the capability applies to the elements of each.
-  use_t uses[] =
+  // A union isn't a tuple, even if all its members are the same tuple. The
+  // capability applies to the elements of each member.
+  use_t unions[] =
   {
-    {"Either[(String ref, U8), (String ref, U8)] val", cap_on_tuple},
+    {"Either[(String ref, U8), (String ref, U8)] val", NULL},
     {"Either[(String ref, U8), (U8, U8)] val", NULL},
     {"Either[(String ref, U8), (String ref, U8)]", NULL},
-    {"Array[Either[(U8, U8), (U8, U8)] val]", cap_on_tuple}
+    {"Array[Either[(U8, U8), (U8, U8)] val]", NULL},
+    {"Either[(Array[box->String ref], U8), (Array[String box], U8)] val", NULL},
+    {"Array[Either[(Array[box->String ref], U8), (Array[String box], U8)] val]",
+      NULL},
+    {"D[(String ref, U8)]", NULL}
   };
 
-  CHECK_USES("type Either[X, Y] is (X | Y)\nprimitive P\n  fun f(a: ", uses,
+  CHECK_USES("type Either[X, Y] is (X | Y)\n"
+    "class D[X: Any #any, Y: Any #any = Either[X, X] val]\n"
+    "primitive P\n  fun f(a: ", unions, ") => None");
+
+  use_t constraint[] = {unions[5]};
+  CHECK_USES("type Either[X, Y] is (X | Y)\nclass C[A: ", constraint, "]");
+
+  // A tuple can't be in an intersection, with or without a capability.
+  use_t isects[] =
+  {
+    {"Both[(U8, U8), (U8, U8)]", "is a tuple type"},
+    {"Both[(U8, U8), (U8, U8)] val", "is a tuple type"},
+    {"Id[Both[(U8, U8), (U8, U8)]] val", "is a tuple type"}
+  };
+
+  CHECK_USES("type Both[X, Y] is (X & Y)\nprimitive P\n  fun f(a: ", isects,
     ") => None");
 }
 
 
-TEST_F(WrittenTypeTest, EqualTuplesWithATypeParameter)
+TEST_F(WrittenTypeTest, EqualTuplesInAUnionWithATypeParameter)
 {
   struct
   {
@@ -813,9 +832,10 @@ TEST_F(WrittenTypeTest, EqualTuplesWithATypeParameter)
     TearDown();
     SetUp();
     std::string src = std::string("type Either[X, Y] is (X | Y)\n") +
-      "class C[A: " + c.constraint + "]\n  fun f(a: " + c.type + ") => None";
-    const char* errors[] = {cap_on_tuple, NULL};
-    DO(test_expected_errors(src.c_str(), "expr", errors));
+      "class C[A: " + c.constraint + "]\n"
+      "  fun f(a: " + c.type + "): (A val, U8) => a\n"
+      "  fun g(a: (A val, U8)): " + c.type + " => a";
+    DO(test_compile(src.c_str(), "expr"));
   }
 }
 
@@ -1238,8 +1258,8 @@ TEST_F(WrittenTypeTest, FirstOfTwoErrorsDoesNotDependOnOtherChecks)
 
 TEST_F(WrittenTypeTest, ErrorBesideAViewpointInACondition)
 {
-  // The viewpoint is an error in a condition with any capability set on it. It
-  // doesn't hide the other error, and has no second message.
+  // The viewpoint is an error in a condition, with or without a capability set
+  // on it. It has one message, and doesn't hide another error if there is one.
   const char* decls = "type Id[X] is X\ntype Same[X] is (X | X)\n"
     "type Lam[Z] is {[A: Z](A): None}\n"
     "class B\n  fun f[Z: Any #any, W: Any #any]() =>\n    iftype ";
@@ -1254,8 +1274,7 @@ TEST_F(WrittenTypeTest, ErrorBesideAViewpointInACondition)
       tuple_in_constraint},
     {"Z <: (Id[box->String ref] #read & Lam[(U8, U8)])", arrow_in_constraint,
       tuple_in_constraint},
-    {"(Z, W) <: Same[(box->String ref, U8)] #read", arrow_in_constraint,
-      cap_on_tuple}
+    {"(Z, W) <: Same[(box->String ref, U8)] #read", arrow_in_constraint, NULL}
   };
 
   for(const auto& c : cases)
@@ -1508,26 +1527,6 @@ TEST_F(WrittenTypeTest, NoteIsAtTheReferenceThatTheSetReaches)
     DO(check_note(line, c.pos, "type parameter 'T'"));
     DO(check_note(line - 2, 27, "the capability is applied here"));
   }
-}
-
-
-TEST_F(WrittenTypeTest, TuplesThatAreEqualAfterFlattening)
-{
-  // `box->String ref` and `String box` are the same type only after the
-  // viewpoint is reduced.
-  use_t uses[] =
-  {
-    {"Either[(Array[box->String ref], U8), (Array[String box], U8)] val",
-      cap_on_tuple},
-    {"Array[Either[(Array[box->String ref], U8), (Array[String box], U8)] val]",
-      cap_on_tuple}
-  };
-
-  CHECK_USES("type Either[X, Y] is (X | Y)\nprimitive P\n  fun f(a: ", uses,
-    ") => None");
-
-  use_t constraints[] = {uses[1]};
-  CHECK_USES("type Either[X, Y] is (X | Y)\nclass C[A: ", constraints, "]");
 }
 
 
@@ -1795,20 +1794,6 @@ TEST_F(WrittenTypeTest, AliasInAnExpressionInOtherPlaces)
 }
 
 
-TEST_F(WrittenTypeTest, MergedTupleInATypeThatTheProgramDidNotWriteThere)
-{
-  use_t uses[] =
-  {
-    {"D[(String ref, U8)]", NULL},
-    {"D[(String ref, U8), Either[(U8, U8), (U8, U8)] val]", cap_on_tuple}
-  };
-
-  CHECK_USES("type Either[X, Y] is (X | Y)\n"
-    "class D[X: Any #any, Y: Any #any = Either[X, X] val]\n"
-    "primitive P\n  fun f(a: ", uses, ") => None");
-}
-
-
 TEST_F(WrittenTypeTest, DefaultWithARecordedStep)
 {
   // The compiler records the `!` on W, and resolves it again later.
@@ -1817,4 +1802,321 @@ TEST_F(WrittenTypeTest, DefaultWithARecordedStep)
   CHECK_USES("class D[X: Any #any, W: Any #any = ToVal[X], Y: Any #any = W!]\n"
     "type InAlias[Z: Any #any] is D[Z]\n"
     "primitive P\n  fun f(a: ", uses, ") => None");
+}
+
+
+TEST_F(WrittenTypeTest, ConstraintsThroughManyAliases)
+{
+  // A capability or a `!` takes away a `^` that comes before it. A type
+  // argument of a class or a method can have a `^` or a viewpoint, also if the
+  // class or the method uses its type parameter as a constraint.
+  const char* ok_src =
+    "type Id[X: #any*] is X\n"
+    "type Drop[X: #any*] is None\n"
+    "type Wrap[X: #any*] is (X | None)\n"
+    "type Ephem is String iso^\n"
+    "type EphemVal is String val^\n"
+    "type WrapTree is (EphemVal | None)\n"
+    "type U2 is (String val | String val^)\n"
+    "type ArrStr is Array[String val]\n"
+    "type UArr[X: #any*] is (ArrStr | X)\n"
+    "type NonRecLam[Z: #any*] is {[C: Z](): None}\n"
+    "type RecDep[X: #any*, Y: X] is (None | Array[RecDep[X, Y]])\n"
+    "type DepNonRecLam[A: #any*, B: NonRecLam[A]] is A val\n"
+    "type DepWrapLam[A: #any*, B: (NonRecLam[A] | None)] is A val\n"
+    "type ConView[A: #any*, B: Array[val->NonRecLam[A]]] is A val\n"
+    "type Rep0 is (EphemVal | None)\n"
+    "type Rep1 is (Rep0 | Rep0)\n"
+    "type Rep2 is (Rep1 | Rep1)\n"
+    "type Rep3 is (Rep2 | Rep2)\n"
+    "class G[T: #any*]\n"
+    "class G4[A: Any #any, B = NonRecLam[A]]\n"
+    "type UseG4[X: Any #any] is G4[X]\n"
+    "primitive GRec[P: #any*]\n"
+    "  fun ok(f: {(): P} val): P => f()\n"
+    "trait TmplTrait\n"
+    "  fun box tmpl_m(x: Id[val->String ref] val): String val => x\n"
+    "class TmplImpl is TmplTrait\n"
+    "trait GBase[P: #any]\n"
+    "  fun box g_lam(): Any => {[A: P](a: A) => None}\n"
+    "class GSubArrow is GBase[Id[val->String ref] val]\n"
+    "class GSubEph is GBase[EphemVal]\n"
+    "class Host\n"
+    "  fun f1[A: Ephem val](a: A) => None\n"
+    "  fun f2[A: Ephem #read](a: A) => None\n"
+    "  fun f3[A: Ephem!](a: A) => None\n"
+    "  fun f4[A: EphemVal!](a: A) => None\n"
+    "  fun f5[A: WrapTree val](a: A) => None\n"
+    "  fun f6[A: WrapTree!](a: A) => None\n"
+    "  fun f7(x: Array[Id[this->String ref] val]) => None\n"
+    "  fun f8[A: Rep3!](a: A) => None\n"
+    "  fun f9[A: UArr[Array[Id[this->String ref] val]]](a: A) => None\n"
+    "  fun f10[A]() =>\n"
+    "    iftype A <: UArr[Array[val->String ref]] then None end\n"
+    "  fun box strip_view(s: Id[this->String ref] val): String val => s\n"
+    "  fun g_eq(x: G[U2]): G[String val] => x\n"
+    "  fun g_rec1(x: Id[this->String ref] val): String val =>\n"
+    "    GRec[Id[this->String ref] val].ok({(): String val => x})\n"
+    "  fun g_rec2(): String iso^ =>\n"
+    "    GRec[Ephem].ok({(): String iso^ => recover String end})\n"
+    "  fun g4_1(x: G4[Id[this->String ref] val]) => None\n"
+    "  fun g4_2(x: G4[EphemVal]) => None\n"
+    "  fun g4_3(x: UseG4[Id[this->String ref] val]) => None\n"
+    "  fun g4_4(x: UseG4[EphemVal]) => None\n"
+    "  fun dep1(x: RecDep[String iso^, String iso^]) => None\n"
+    "  fun dep2(x: RecDep[(U8, U8), (U8, U8)]) => None\n"
+    "  fun dep3(x: RecDep[Id[this->String ref] val, String val]) => None\n"
+    "  fun dep4(\n"
+    "    x: DepNonRecLam[Id[this->String ref] val,\n"
+    "      {[C: String val](): None}]) => None\n"
+    "  fun dep5(\n"
+    "    x: DepNonRecLam[EphemVal, {[C: String val](): None}]) => None\n"
+    "  fun dep6(\n"
+    "    x: DepWrapLam[Id[this->String ref] val,\n"
+    "      {[C: String val](): None}]) => None\n"
+    "  fun con_view1(\n"
+    "    x: ConView[Id[this->String ref] val,\n"
+    "      Array[NonRecLam[String val] val]]) => None\n"
+    "  fun con_view2(\n"
+    "    x: ConView[EphemVal, Array[NonRecLam[String val] val]]) => None\n"
+    "  fun drop_ok[A: Drop[Id[this->String ref] val]](a: A) => None\n";
+
+  DO(test_compile(ok_src, "verify"));
+
+  // The alias with the `^` comes after its use.
+  const char* decl_order_src =
+    "class ClassBefore\n"
+    "  fun f[A: PairBefore[EphemValAfter]](a: A) => None\n"
+    "type PairBefore[X: #any*] is (String val | X)\n"
+    "type EphemValAfter is String val^\n";
+
+  TearDown();
+  SetUp();
+  const char* decl_order_errs[] = {hat_alias_in_constraint, NULL};
+  DO(test_expected_errors(decl_order_src, "flatten", decl_order_errs));
+
+  const char* common_decls =
+    "class Boxed\n"
+    "struct MyStruct\n"
+    "trait T1\n"
+    "type Fn is @{()}\n"
+    "type Id[X: #any*] is X\n"
+    "type Drop[X: #any*] is None\n"
+    "type KeepFirst[X: #any*, Y: #any*] is X\n"
+    "type Ephem is String iso^\n"
+    "type EphemVal is String val^\n"
+    "type ViewBox is box->String ref\n"
+    "type ViewRef is ref->String ref\n"
+    "type ViewVal is val->String ref\n"
+    "type ViewDef[X: #any* = val->String ref] is X\n"
+    "type MidView is ViewDef\n"
+    "type OuterMid is (String val | MidView)\n"
+    "type AliasView[V: #any*, X: #any*] is V->X\n"
+    "type W[V: #any*, X: #any*] is V->X\n"
+    "type U[X: #any*] is (String val | X)\n"
+    "type UId[X: #any*] is (Id[String val] | X)\n"
+    "type UBase is (String val | None)\n"
+    "type UAlias[X: #any*] is (UBase | X)\n"
+    "type UOrder[X: #any*] is ((String val | None) | X)\n"
+    "type IsectOrder[X: #any*] is ((String val | None) & X)\n"
+    "type MergeTup[X: #any*] is ((String val, U8) | X)\n"
+    "type MergeTp[A: #any*, X: #any*] is (A val | X)\n"
+    "type MergeArr[X: #any*] is (box->String ref | X)\n"
+    "type NonRecLam[Z: #any*] is {[A: Z](): None}\n"
+    "type DropLam[Z: #any*] is KeepFirst[U8, NonRecLam[Z]]\n"
+    "type DefaultLam[Z: #any*, DW = NonRecLam[Z]] is U8\n"
+    "type WrapDefLam[Z: #any*] is DefaultLam[Z]\n"
+    "type WrapArrDropLam[Z: #any*] is Array[KeepFirst[U8, NonRecLam[Z]]]\n"
+    "type AliasPair[X: #any*, Y: #any*] is (X | Y)\n"
+    "type ULam[Z: #any*] is AliasPair[NonRecLam[String val], NonRecLam[Z]]\n"
+    "type InnerFlat[X: #any*] is\n"
+    "  (U8 | NonRecLam[String val] | NonRecLam[X])\n"
+    "type OuterFlat[X: #any*] is (U16 | InnerFlat[X])\n"
+    "type RecLam[Z: #any*] is (None | {[A: Z](): Array[RecLam[Z]]})\n"
+    "type RecBoth[Z: #any] is (Z | {[A: Z](): Array[RecBoth[Z]]})\n"
+    "type RecBare is @{(): Array[RecBare]}\n"
+    "type ValHat[X: #any*] is X val^\n"
+    "type MakeRead[X: #any*] is {[A: X #read](): None}\n"
+    "type MakeSendStar[X: #any*] is {[A: X #send*](): None}\n"
+    "type OuterSendStar[V: #any*] is MakeSendStar[V!]\n"
+    "type B is (box->String ref | U8)\n"
+    "type ValView is (T1 val | val->T1 val)\n"
+    "type RefView is (T1 val | ref->T1 val)\n"
+    "type ViewOfT1 is val->T1 ref\n"
+    "type BView is (T1 val | ViewOfT1)\n"
+    "type TupView2 is ((T1 val | Id[val->T1 ref] val), U8)\n"
+    "type WrapArg is Id[(T1 val | Id[val->T1 ref] val)]\n"
+    "type WrapArg2 is Id[(String val | EphemVal)]\n"
+    "type WrapArg3 is Id[(String val | String val^)]\n"
+    "type WrapArg4 is Id[(T1 val | val->T1 val)]\n"
+    "type WrapRevisit is (String val |\n"
+    "  AliasPair[Id[String val], Id[String val^]])\n"
+    "type U2 is (String val | String val^)\n"
+    "type U3 is (String val | EphemVal)\n"
+    "type U4 is (String val | Id[String val^])\n"
+    "type DefHat[A: #any* = (String val | String val^)] is A\n"
+    "type DefView[A: #any* = (String val | val->String ref)] is A\n"
+    "type DefArrDirect[A: #any* = (String val | Id[val->String ref] val)]\n"
+    "  is A\n"
+    "type DefV1[A: #any*, DV = val->A] is DV\n"
+    "type DefV2[A: #any*, DV = DefV1[A]] is DV\n"
+    "type Foo[X: #any*, Y = ref->NonRecLam[X]] is Y\n"
+    "type ToRef[X: #any*] is X ref\n"
+    "class G5[A: Any #any, GB = (A | None)]\n"
+    "class GBare[A: Any #any, GB = ToRef[A]]\n";
+
+  TearDown();
+  SetUp();
+  DO(test_compile(common_decls, "verify"));
+
+  struct BadCase
+  {
+    const char* snippet;
+    const char* err;
+  };
+
+  const char* eph_spec_err =
+    "can't specify ephemeral (^) in a type parameter constraint";
+  const char* eph_use_err =
+    "can't use an ephemeral (^) type in a type parameter constraint";
+  const char* arr_err = "constraint contains an arrow type";
+
+  const BadCase bad_cases[] = {
+    {"class C\n  fun f[A: Ephem](a: A) => None\n", eph_use_err},
+    {"class C\n  fun f[A: Ephem val^](a: A) => None\n", eph_spec_err},
+    {"class C\n  fun f[A: EphemVal](a: A) => None\n", eph_use_err},
+    {"class C\n  fun f[A: U[String val^]](a: A) => None\n", eph_use_err},
+    {"class C\n  fun f[A: U[EphemVal]](a: A) => None\n", eph_use_err},
+    {"class C\n  fun f[A: U[Id[String val^]]](a: A) => None\n",
+      eph_use_err},
+    {"class C\n  fun f[A: UId[Id[String val^]]](a: A) => None\n",
+      eph_use_err},
+    {"class C\n  fun f[A: UAlias[(String val^ | None)]](a: A) => None\n",
+      eph_use_err},
+    {"class C\n  fun f[A: UOrder[(None | String val^)]](a: A) => None\n",
+      eph_use_err},
+    {"class C\n  fun f[A: IsectOrder[(None | String val^)]](a: A) => None\n",
+      eph_use_err},
+    {"class C\n  fun f[A: Id[String] #send*^](a: A) => None\n",
+      eph_spec_err},
+    {"class C\n  fun f[A: Id[String] #any*^](a: A) => None\n",
+      eph_spec_err},
+    {"class C\n  fun f[A: ValHat[RecBare]](a: A) => None\n", eph_use_err},
+    {"class C\n  fun f(x: NonRecLam[String val^]) => None\n",
+      eph_use_err},
+    {"class C\n  fun f(x: NonRecLam[(String val | String val^)]) => None\n",
+      eph_use_err},
+    {"class C\n  fun f(x: DropLam[String val^]) => None\n", eph_use_err},
+    {"class C\n  fun f(x: DropLam[String val^] val) => None\n",
+      eph_use_err},
+    {"class C\n  fun f(x: WrapDefLam[String val^]) => None\n",
+      eph_use_err},
+    {"class C\n  fun f(x: WrapDefLam[String val^] val) => None\n",
+      eph_use_err},
+    {"class C\n  fun f(x: WrapArrDropLam[String val^]) => None\n",
+      eph_use_err},
+    {"class C\n  fun f(x: ULam[String val^]) => None\n", eph_use_err},
+    {"class C\n  fun f(): (OuterFlat[String val^]^ | None) => None\n",
+      eph_use_err},
+    {"class C\n  fun f(x: RecLam[String val^]) => None\n", eph_use_err},
+    {"class C\n  fun f[A: RecBoth[EphemVal] val](a: A) => None\n",
+      eph_use_err},
+    {"class C\n  fun f[A: Id[this->String ref] val](a: A) => None\n",
+      arr_err},
+    {"class C\n  fun f[A: ViewRef!](a: A) => None\n", arr_err},
+    {"class C\n  fun f[A: AliasView[String val, String ref]](a: A) => None\n",
+      arr_err},
+    {"class C\n  fun f[A: U[Id[this->String ref] val]](a: A) => None\n",
+      arr_err},
+    {"class C\n  fun f[A: U[ViewVal]](a: A) => None\n", arr_err},
+    {"class C\n  fun f[A: UId[Id[Id[this->String ref] val]]](a: A) => None\n",
+      arr_err},
+    {"class C\n"
+      "  fun f[A: UAlias[(Id[this->String ref] val | None)]](a: A) => None\n",
+      arr_err},
+    {"class C\n  fun f[A: MergeTp[T1, Id[this->T1] val]](a: A) => None\n",
+      arr_err},
+    {"class C\n  fun f[A: MergeArr[box->Id[this->String ref] ref]](a: A)\n"
+      "    => None\n", arr_err},
+    {"class C\n"
+      "  fun f(x: MakeRead[MergeTup[(Id[this->String ref] val, U8)]])\n"
+      "    => None\n",
+      "constraint contains a tuple"},
+    {"class C\n  fun f[A: DefV2[String ref]](a: A) => None\n", arr_err},
+    {"class C\n  fun f(x: NonRecLam[Id[this->String ref] val]) => None\n",
+      arr_err},
+    {"class C\n  fun f(x: NonRecLam[W[Boxed ref, String ref] val]) => None\n",
+      arr_err},
+    {"class C\n  fun f(): (OuterFlat[val->String ref]^ | None) => None\n",
+      arr_err},
+    {"class C\n  fun f(x: RecLam[Id[this->String ref] val]) => None\n",
+      arr_err},
+    {"class C\n  fun f(x: MakeRead[ViewBox]) => None\n", arr_err},
+    {"class C\n  fun f(x: MakeRead[ViewRef!]) => None\n",
+      arr_err},
+    {"class C\n  fun f(x: MakeRead[(String val | box->String val)]) => None\n",
+      arr_err},
+    {"class C\n  fun f[V: Any #any](x: OuterSendStar[V]) => None\n",
+      "can't apply a capability set to type parameter 'V'"},
+    {"class C\n  fun f[T: String ref]() =>\n"
+      "    iftype T <: AliasView[Boxed ref, String ref] then None end\n",
+      arr_err},
+    {"class K[T: B #read]\n", arr_err},
+    {"class C\n  fun f[A]() => iftype A <: B #read then None end\n",
+      arr_err},
+    {"class C\n  fun f(x: Foo[Id[this->String ref] val]) => None\n",
+      arr_err},
+    // The compiler checks a lambda in a body after it has simplified the
+    // aliases.
+    {"class C\n  fun f() => {ref[A: ValView](a: A) => None}\n", arr_err},
+    {"class C\n  fun f() => {ref[A: RefView](a: A) => None}\n", arr_err},
+    {"class C\n  fun f() => {ref[A: BView](a: A) => None}\n", arr_err},
+    {"class C\n  fun f() => {ref[A: OuterMid](a: A) => None}\n", arr_err},
+    {"class C\n  fun f() =>\n"
+      "    {ref[P, Q]() => iftype (P, Q) <: TupView2 then None end}\n",
+      arr_err},
+    {"class C\n  fun f() => {ref[A: WrapArg](a: A) => None}\n", arr_err},
+    {"class C\n  fun f() => {ref[A: WrapArg2](a: A) => None}\n",
+      eph_use_err},
+    {"class C\n  fun f() => {ref[A: WrapArg3](a: A) => None}\n",
+      eph_use_err},
+    {"class C\n  fun f() => {ref[A: WrapArg4](a: A) => None}\n", arr_err},
+    {"class C\n  fun f() => {ref[A: WrapRevisit](a: A) => None}\n",
+      eph_use_err},
+    {"class C\n  fun f() => {ref[A: U2](a: A) => None}\n", eph_use_err},
+    {"class C\n  fun f() => {ref[A: U3](a: A) => None}\n", eph_use_err},
+    {"class C\n  fun f() => {ref[A: U4](a: A) => None}\n", eph_use_err},
+    {"class C\n  fun f() => {ref[A: DefHat](a: A) => None}\n",
+      eph_use_err},
+    {"class C\n  fun f() => {ref[A: DefView](a: A) => None}\n", arr_err},
+    {"class C\n  fun f() => {ref[A: DefArrDirect](a: A) => None}\n",
+      arr_err},
+    // The default of a class.
+    {"class C\n  fun f(x: G5[MyStruct]) => None\n",
+      "is a struct, so it can't be a member of"},
+    // A type argument that the alias drops is still checked.
+    {"class C\n"
+      "  fun f[A: Drop[AliasView[String tag, String ref]]](a: A) => None\n",
+      "can't be a viewpoint, because it can be a tag"},
+    {"class C\n  fun f[A]() =>\n"
+      "    iftype A <: KeepFirst[U8, AliasView[String tag, String ref]] then\n"
+      "      None\n"
+      "    end\n",
+      "can't be a viewpoint, because it can be a tag"},
+    {"class C\n  fun f[A: Drop[Fn ref]](a: A) => None\n",
+      "bare types always have 'val' capability"},
+    {"class C\n  fun f[A]() => iftype KeepFirst[A, Fn ref] <: U8 then\n"
+      "    None\n  end\n",
+      "bare types always have 'val' capability"}
+  };
+
+  for(const BadCase& c : bad_cases)
+  {
+    std::string src = std::string(common_decls) + c.snippet;
+    SCOPED_TRACE(c.snippet);
+    TearDown();
+    SetUp();
+    const char* errs[] = {c.err, NULL};
+    DO(test_expected_errors(src.c_str(), "verify", errs));
+  }
 }

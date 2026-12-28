@@ -92,4 +92,9 @@ viewpoint-of-union-constraint: 3
 viewpoint-of-union-constraint: 4
 default-type-argument-with-tuple: a1
 default-type-argument-with-tuple: b2
+capability-on-alias-with-tuple: 4
+capability-on-alias-with-tuple: none
+capability-on-alias-with-tuple: same type
+capability-set-from-alias-as-type-argument: 7
 generic-call-on-intersection-with-member-that-cannot-take-type-argument: any argument
+capability-on-alias-in-message: 5

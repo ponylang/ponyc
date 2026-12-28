@@ -1194,40 +1194,13 @@ static bool check_alias_in_expr(pass_opt_t* opt, ast_t* ref, ast_t* typeargs)
   return false;
 }
 
-// Report a capability on a reference to an alias that expands to a tuple only
-// because equal type arguments became one member of a union or an intersection.
-// The check of written types doesn't compare members. It also runs before the
-// flatten pass reduces viewpoints, and some members become equal only then.
-static bool check_cap_on_merged_tuple(pass_opt_t* opt, ast_t* ref)
-{
-  ast_t* cap = ast_childidx(ref, 2);
-
-  if((ast_id(cap) == TK_NONE) || in_built_type(ref))
-    return true;
-
-  ast_t* unfolded = typealias_unfold(ref);
-  bool tuple = (unfolded != NULL) && (ast_id(unfolded) == TK_TUPLETYPE);
-  ast_free_unattached(unfolded);
-
-  if(!tuple || written_cap_on_tuple(ref))
-    return true;
-
-  written_error_t error = {WRITTEN_ERROR_TUPLE_CAP, ref, ref, ast_id(cap),
-    NULL};
-  report_written_error(opt, &error);
-  return false;
-}
-
 // Check what the type alias reference `ast` gives when it is expanded.
 // `in_constraint` is whether it is in a constraint or a condition.
 static ast_result_t check_typealiasref(pass_opt_t* opt, ast_t* ast,
   bool in_constraint)
 {
-  if(!ast_checkflag(ast, AST_FLAG_SYNTHESIZED) &&
-    !check_alias_viewpoints_in(opt, ast, in_constraint))
-    return AST_ERROR;
-
-  return check_cap_on_merged_tuple(opt, ast) ? AST_OK : AST_ERROR;
+  return (ast_checkflag(ast, AST_FLAG_SYNTHESIZED) ||
+    check_alias_viewpoints_in(opt, ast, in_constraint)) ? AST_OK : AST_ERROR;
 }
 
 // Report a viewpoint in the written right side of `clause`, an iftype or a
@@ -2263,9 +2236,9 @@ static bool defer_after_nominal_args(ast_t* arrow)
 // TK_TYPE alias body (including inside nominal type arguments), inside an
 // alias-parameterized lambda interface, or inside the default of an alias's
 // type parameter. Keeping it unreduced preserves three invariants:
-// 1. It covers every position typealias.c's apply_cap_to_type descends into,
-//    so a capability on an alias reference applies under the viewpoint
-//    before the viewpoint reduces.
+// 1. It covers every position typealias.c's apply_cap_to_type descends into. A
+//    capability set on an alias reference applies under the viewpoint, so the
+//    viewpoint must still be there.
 // 2. An enclosing viewpoint adapts inner viewpoints top-down before an inner
 //    non-ephemeral `iso->` compacts non-sendable tuple elements into `iso`.
 // 3. An alias body's arrows are reduced only after type arguments are

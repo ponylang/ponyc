@@ -33,12 +33,8 @@ enum
   // A type parameter that isn't an alias's, or one of an alias's in the
   // constraint of another one.
   FACT_OPEN = 1 << 4,
-  // A bare type that a capability on the type reaches.
-  FACT_BARE = 1 << 5,
-  // A bare type in a tuple. A capability on an alias doesn't reach the elements
-  // of a tuple that the alias has. A capability on a type parameter does reach
-  // the elements of a tuple in its argument.
-  FACT_BARE_ELEMENT = 1 << 6
+  // A bare type.
+  FACT_BARE = 1 << 5
 };
 
 // What the constraint of a type parameter can't have.
@@ -482,8 +478,7 @@ static facts_t param_facts(ast_t* ref, const env_t* env)
     if(i >= env->count)
       return 0;
 
-    facts_t facts = env->args[i];
-    return ((facts & FACT_BARE_ELEMENT) != 0) ? (facts | FACT_BARE) : facts;
+    return env->args[i];
   }
 
   if(ast_checkflag(root, AST_FLAG_ALIAS_TYPEPARAM))
@@ -545,9 +540,6 @@ static facts_t facts_of(written_types_t* types, ast_t* type, const env_t* env,
       for(ast_t* child = ast_child(type); child != NULL;
         child = ast_sibling(child))
         facts |= facts_of(types, child, env, reader);
-
-      if((facts & FACT_BARE) != 0)
-        facts = (facts & (facts_t)~FACT_BARE) | FACT_BARE_ELEMENT;
 
       return facts | FACT_TUPLE | FACT_HEAD_TUPLE;
     }
@@ -1217,14 +1209,4 @@ bool written_type_has_arrow(ast_t* type)
 bool written_type_can_be_constraint(ast_t* type)
 {
   return (whole_type_facts(type) & NOT_IN_CONSTRAINT) == 0;
-}
-
-bool written_cap_on_tuple(ast_t* ref)
-{
-  written_types_t* types = program_written_types(ref);
-  types->walks++;
-  env_t env = declared_env(ref);
-  facts_t facts = operand_facts(types, ref, &env, NULL);
-  start_over(types);
-  return (facts & FACT_HEAD_TUPLE) != 0;
 }

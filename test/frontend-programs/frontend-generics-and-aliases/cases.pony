@@ -1078,3 +1078,64 @@ class IG42Holder[X: Any #any, Y: Any #any = Array[IG42Id[X] val]]
   new create(items': Y) => _items = consume items'
 
   fun items(): this->Y => _items
+
+// A capability on an alias applies to the elements of a tuple in it, and
+// replaces a viewpoint. So a capture can have the capability that is written.
+primitive IG43Run
+  fun apply(out: _SyncOut, collector: _Collector) =>
+    let item: IG43Item val = recover IG43Item(3) end
+    let holder = IG43Holder[IG43Item ref]
+    out.push("capability-on-alias-with-tuple", holder.show((item, 1)))
+    out.push("capability-on-alias-with-tuple", holder.show(None))
+
+    // The type is the same one at run time if it's written out.
+    let entries: Any ref = Array[IG43Entry[IG43Item ref] val]
+    match entries
+    | let _: Array[((IG43Item val, U8) | None)] =>
+      out.push("capability-on-alias-with-tuple", "same type")
+    else
+      out.push("capability-on-alias-with-tuple", "another type")
+    end
+
+    IG43Receiver.take((item, 2), collector)
+
+// Each part of the parameter is a val, so it can be sent.
+actor IG43Receiver
+  be take(x: IG43Entry[IG43Item ref] val, collector: _Collector) =>
+    collector.record(1, "capability-on-alias-in-message",
+      IG43Holder[IG43Item ref].show(x))
+
+type IG43Entry[A: Any #any] is (None | (box->A, U8))
+
+class val IG43Item
+  let n: U8
+
+  new ref create(n': U8) => n = n'
+
+class IG43Holder[A: IG43Item ref]
+  fun show(x: IG43Entry[A] val): String =>
+    match x
+    | (let a: A val, let n: U8) => (a.n + n).string()
+    | None => "none"
+    end
+
+// The lambda type gives the capability set to its type parameter through an
+// alias. The type parameter can still be a type argument of a class.
+primitive IG44Run
+  fun apply(out: _SyncOut) =>
+    let visit: IG44Visit[IG44Shape val] = IG44Count
+    out.push("capability-set-from-alias-as-type-argument",
+      visit[IG44Shape ref](IG44Box[IG44Shape ref]).string())
+
+type IG44Id[X: Any #any] is X
+
+type IG44Visit[X: Any #any] is {[A: IG44Id[X] #read](IG44Box[A]): U8}
+
+class IG44Box[A: Any #any]
+  new create() => None
+
+interface IG44Shape
+  fun box sides(): U8
+
+class IG44Count
+  fun apply[A: IG44Shape #read](a: IG44Box[A]): U8 => 7

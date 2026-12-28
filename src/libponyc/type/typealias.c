@@ -17,14 +17,20 @@
 #include <stdio.h>
 #include <string.h>
 
-// facts_of in written_type.c must count every part of a type that this writes a
-// capability to. If it misses one, the compiler accepts a capability that can't
-// be there, such as a capability set on a type parameter. flatten.c's
-// in_enclosing_arrow_or_alias must also cover the positions this descends into:
-// the flatten pass keeps a viewpoint there unreduced, so that the capability
-// applies under it.
+// Give every part of `*astp`, the body of an alias, the capability `tcap` and
+// the `!` or `^` in `teph`. Other functions have to agree with this one:
+// - apply_pending_capset_to_type_rec in reify.c, for a capability set that a
+//   type parameter starts with, and typeparam_apply_series in typeparam.c, for
+//   a capability that a type parameter records. If one of them reaches other
+//   parts of a type, `A cap` and `Id[A] cap` are different types.
+// - facts_of in written_type.c. If it misses a part, the compiler accepts a
+//   capability that can't be there.
+// - in_enclosing_arrow_or_alias in flatten.c. If it misses a part, the flatten
+//   pass reduces a viewpoint before a capability set applies under it.
+// - fold_aliases in pass.c, which relies on a single capability replacing a
+//   viewpoint. If it doesn't, the fold removes a member that is still needed.
 static void apply_cap_to_type(ast_t** astp, token_id tcap, token_id teph,
-  ast_t* pos, ast_t* typeparams, ast_t* typeargs, bool flat)
+  ast_t* pos)
 {
   pony_assert(tcap != TK_NONE);
   ast_t* type = *astp;
@@ -33,68 +39,35 @@ static void apply_cap_to_type(ast_t** astp, token_id tcap, token_id teph,
   {
     case TK_UNIONTYPE:
     case TK_ISECTTYPE:
+    case TK_TUPLETYPE:
     {
-      ast_t* r_type = ast_from(type, ast_id(type));
-      ast_t* last = NULL;
-      alias_memo_t* added = NULL;
       ast_t* child = ast_child(type);
 
       while(child != NULL)
       {
         ast_t* next = ast_sibling(child);
-        bool is_ref = ast_id(child) == TK_TYPEALIASREF;
-        apply_cap_to_type(&child, tcap, teph, pos, typeparams, typeargs, flat);
-
-        // Nested expansions would double the size of the type with each level
-        // of aliases that use the level below twice.
-        if(flat && is_ref && (ast_id(child) == ast_id(r_type)))
-        {
-          for(ast_t* m = ast_child(child); m != NULL; m = ast_sibling(m))
-          {
-            if(add_member_copy(&added, m, ast_id(r_type), last))
-              ast_list_append(r_type, &last, m);
-          }
-        } else {
-          ast_list_append(r_type, &last, child);
-        }
-
+        apply_cap_to_type(&child, tcap, teph, pos);
         child = next;
       }
 
-      alias_memo_free(added);
-      ast_replace(astp, r_type);
       return;
     }
 
-    case TK_TUPLETYPE:
-      // A capability doesn't reach the elements of a tuple written in the
-      // alias body, so a ! or ^ applies to each element as it does without a
-      // capability: to the element with the type arguments in place. A tuple
-      // type argument gets the capability on each element, when reification
-      // replays it on the type parameter.
-      if(teph != TK_NONE)
+    case TK_TYPEPARAMREF:
+      // On a type parameter, a recorded change to #send* or #any* would lose
+      // which capability the type argument has. So the type parameter starts
+      // with one of those, as if it was written on it. The other sets are
+      // changes, because a type parameter that starts with a set has no upper
+      // bound, and can't be a type argument where one is needed.
+      if(is_cap_star(tcap))
       {
-        ast_t* child = ast_child(type);
-
-        while(child != NULL)
-        {
-          ast_t* next = ast_sibling(child);
-          // Reduce arrows before apply_modifier so `!`/`^` applies to the
-          // adapted capability rather than leaving the arrow left side intact.
-          ast_t* r_child = reify(child, typeparams, typeargs, NULL, true);
-          ast_t* m_child = apply_modifier(r_child, teph, NULL);
-
-          if(m_child != r_child)
-            ast_free_unattached(r_child);
-
-          ast_replace(&child, m_child);
-          child = next;
-        }
+        type_set_pending_capset(type, tcap, teph);
+        return;
       }
-      return;
+
+      // fallthrough
 
     case TK_NOMINAL:
-    case TK_TYPEPARAMREF:
       // The alias's capability is a change to the type it names. It replaces a
       // `!` or a `^` in the body too.
       type_convert(type, CAPENTRY_ALIAS, tcap, tcap, TK_NONE, type_eph(type),
@@ -108,32 +81,30 @@ static void apply_cap_to_type(ast_t** astp, token_id tcap, token_id teph,
     case TK_TYPEALIASREF:
       // An alias reference never holds recorded changes: it is unfolded
       // before any change is made to it. Its capability is where it starts.
-      type_set_start_cap(type, tcap);
-      type_set_eph(type, teph);
+      type_replace_cap_eph(type, tcap, teph);
       return;
 
     case TK_ARROW:
-      // A viewpoint written in the alias body applies on top of the
-      // capability, as it does on a type parameter with a written
-      // capability, so the result doesn't depend on what a type argument
-      // makes the viewpoint's left side. A viewpoint in a type argument is
-      // reduced first, and the capability replaces what it gives
-      // (typeparam_apply_series).
     {
-      ast_t* right = ast_childidx(type, 1);
-      apply_cap_to_type(&right, tcap, teph, pos, typeparams, typeargs, flat);
+      // A single capability replaces what the viewpoint gives, and so does any
+      // capability if the arrow only records earlier changes. A capability set
+      // on a viewpoint is an error, so keep it for the check that reports it.
+      if(is_cap_set(tcap) && (viewpoint_recorded_type(type) == NULL))
+      {
+        ast_t* right = ast_childidx(type, 1);
+        apply_cap_to_type(&right, tcap, teph, pos);
+        return;
+      }
+
+      ast_free_unattached(ast_pop(type));
+      ast_t* right = ast_pop(type);
+      apply_cap_to_type(&right, tcap, teph, pos);
+      ast_replace(astp, right);
       return;
     }
 
     default: {}
   }
-}
-
-ast_t* typealias_member_with_cap(ast_t* type, token_id cap)
-{
-  ast_t* copy = ast_dup(type);
-  apply_cap_to_type(&copy, cap, TK_NONE, type, NULL, NULL, false);
-  return copy;
 }
 
 // Whether a union or intersection in `type` is directly in another one of the
@@ -181,18 +152,14 @@ static void merge_nested_members(ast_t* type)
   }
 }
 
-// One step of an unfold. A capability, and a `^` or `!` written with it,
-// apply to the alias body before reification. A type parameter in the body
-// records the capability as a change, and reification replays the change on
-// the type argument, applying it to each element when the type argument is a
-// tuple, as it does for any other change. A `^` or `!` written without a
-// capability applies to the whole expansion (apply_modifier), so this leaves
-// it for typealias_unfold, which applies it once the chain reaches a type
-// that isn't an alias.
-// If the flatten pass hasn't visited the body, (A & B & C) is still
-// ((A & B) & C). The result has one list of members, because a member that is
-// an intersection itself counts as one member, such as an unfolded alias.
-static ast_t* unfold_one(ast_t* typealiasref, bool defer_arrows, bool flat)
+// One step of an unfold. A capability, and a `^` or `!` written with it, apply
+// to every part of the alias body, and to every element if a type argument is a
+// tuple. A `^` or `!` written without a capability applies to the whole
+// expansion, so typealias_unfold applies it at the end of the chain.
+// The result has one list of members, also if the flatten pass hasn't visited
+// the body and (A & B & C) is still ((A & B) & C). A nested intersection would
+// count as one member.
+static ast_t* unfold_one(ast_t* typealiasref, bool defer_arrows)
 {
   ast_t* def = (ast_t*)ast_data(typealiasref);
   pony_assert(def != NULL);
@@ -204,17 +171,17 @@ static ast_t* unfold_one(ast_t* typealiasref, bool defer_arrows, bool flat)
   ast_t* alias_body = ast_child(provides);
   pony_assert(alias_body != NULL);
 
-  ast_t* merged = NULL;
-
-  if(has_nested_members(alias_body))
-  {
-    merged = ast_dup(alias_body);
-    merge_nested_members(merged);
-    alias_body = merged;
-  }
-
   if(ast_id(cap) == TK_NONE)
   {
+    ast_t* merged = NULL;
+
+    if(has_nested_members(alias_body))
+    {
+      merged = ast_dup(alias_body);
+      merge_nested_members(merged);
+      alias_body = merged;
+    }
+
     ast_t* r_alias = defer_arrows ?
       reify_defer_arrows(alias_body, typeparams, typeargs, NULL, true) :
       reify(alias_body, typeparams, typeargs, NULL, true);
@@ -222,9 +189,14 @@ static ast_t* unfold_one(ast_t* typealiasref, bool defer_arrows, bool flat)
     return r_alias;
   }
 
-  ast_t* body = (merged != NULL) ? merged : ast_dup(alias_body);
-  apply_cap_to_type(&body, ast_id(cap), ast_id(eph), cap, typeparams,
-    typeargs, flat);
+  ast_t* body = ast_dup(alias_body);
+  apply_cap_to_type(&body, ast_id(cap), ast_id(eph), cap);
+
+  // This comes after the capability, because a viewpoint that it removed can
+  // leave a union or an intersection directly in another one.
+  if(has_nested_members(body))
+    merge_nested_members(body);
+
   ast_t* r_alias = defer_arrows ?
     reify_defer_arrows(body, typeparams, typeargs, NULL, true) :
     reify(body, typeparams, typeargs, NULL, true);
@@ -1371,7 +1343,7 @@ static ast_t* typealias_unfold_impl(ast_t* typealiasref, unfold_mode_t mode,
     mod_cap * sizeof(token_id));
   mods[mod_count++] = bare_modifier(typealiasref);
 
-  ast_t* r_alias = unfold_one(typealiasref, defer_arrows, flat);
+  ast_t* r_alias = unfold_one(typealiasref, defer_arrows);
 
   // If the head is itself a TK_TYPEALIASREF (chained alias like
   // `type A is B; type B is (U64, U64)`), unfold transitively until
@@ -1426,7 +1398,7 @@ static ast_t* typealias_unfold_impl(ast_t* typealiasref, unfold_mode_t mode,
 
     mods[mod_count++] = bare_modifier(r_alias);
 
-    ast_t* next = unfold_one(r_alias, defer_arrows, flat);
+    ast_t* next = unfold_one(r_alias, defer_arrows);
     ast_free_unattached(r_alias);
     r_alias = next;
   }

@@ -57,14 +57,8 @@ static ast_t* alias_single(ast_t* type, bool keep_ephemeral)
         // Defer folding `iso!`/`trn!` on a type alias's own type parameters
         // so forwarding aliases (`type Wrap[Z] is DefaultIsoBang[Z]`) keep the
         // pre-alias capability for bare-type rejection at use sites.
-        ast_t* def = (ast_t*)ast_data(type);
-        bool is_alias_tp = (def != NULL) && (ast_id(def) == TK_TYPEPARAM) &&
-          (ast_checkflag(def, AST_FLAG_ALIAS_TYPEPARAM) ||
-            ((ast_parent(def) != NULL) &&
-              (ast_parent(ast_parent(def)) != NULL) &&
-              (ast_id(ast_parent(ast_parent(def))) == TK_TYPE)));
-
-        if(is_alias_tp && cap_series_written_result(type, NULL, NULL))
+        if(is_alias_typeparam((ast_t*)ast_data(type)) &&
+          cap_series_written_result(type, NULL, NULL))
         {
           if(orig_eph == TK_ALIASED)
             return type;

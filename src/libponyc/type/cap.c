@@ -2758,6 +2758,23 @@ static void star_set_replace(ast_t* type, token_id eph)
   type_set_eph_raw(type, eph);
 }
 
+void type_replace_cap_eph(ast_t* type, token_id cap, token_id eph)
+{
+  pony_assert(cap_series_empty(type));
+  type_set_eph_raw(type, TK_NONE);
+  type_set_start_cap(type, cap);
+  type_set_eph(type, eph);
+}
+
+void type_set_pending_capset(ast_t* type, token_id cap, token_id eph)
+{
+  pony_assert(ast_id(type) == TK_TYPEPARAMREF);
+  pony_assert(is_cap_set(cap));
+  type_clear_changes(type);
+  type_replace_cap_eph(type, cap, eph);
+  ast_setflag(ast_childidx(type, 1), AST_FLAG_WRITTEN_CAP);
+}
+
 ast_t* type_eph_node(ast_t* type)
 {
   switch(ast_id(type))
@@ -3023,8 +3040,13 @@ void type_convert(ast_t* type, capentry_kind_t kind, token_id result,
   // A change to the capability a type already has changes nothing when there
   // is no trailing view and either the type is concrete or the result is a
   // capability set. With a trailing view, still record the conversion so it
-  // terminates the view run before the caller updates ephemerality.
-  if(!cap_series_ends_in_view(type) &&
+  // terminates the view run before the caller updates ephemerality. The set on
+  // a type parameter of an alias can come from its constraint. The type
+  // argument can have another capability, so the change is still needed.
+  bool of_alias = (ast_id(type) == TK_TYPEPARAMREF) &&
+    is_alias_typeparam((ast_t*)ast_data(type));
+
+  if(!cap_series_ends_in_view(type) && !of_alias &&
     ((ast_id(type) == TK_NOMINAL) || is_cap_set(result)) &&
     (result == type_cap(type)))
     return;

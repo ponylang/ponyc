@@ -391,16 +391,18 @@ static void mark_value_folds(alias_t* aliases, pass_opt_t* options)
 
 
 // Fold the unions in the bodies of the aliases. This only removes a member if
-// another one admits every type that it does, with any capability that a
-// reference to the alias applies. It only joins two tuples if they admit the
-// same types. So it doesn't change what an alias admits, and the order of the
-// aliases doesn't matter.
+// another one admits every type that it does. That also holds after a reference
+// to the alias applies a capability, because both members get the same one, and
+// a single capability replaces a viewpoint (apply_cap_to_type in typealias.c).
+// A capability set keeps the viewpoint, but that's an error. This only joins
+// two tuples if they admit the same types. So it doesn't change what an alias
+// admits, and the order of the aliases doesn't matter.
 static void fold_aliases(alias_t* aliases, pass_opt_t* options)
 {
   for(alias_t* a = aliases; a != NULL; a = a->next)
   {
     ast_t* body = typealias_body(a->def);
-    fold_alias_body(&body, options);
+    fold_unions(&body, options);
 
     if(!type_same_tree(typealias_body(a->def), typealias_body(a->written)))
       program_alias_body_changed(a->def);

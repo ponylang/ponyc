@@ -2369,7 +2369,11 @@ ast_t* typeparam_apply_series_bounded(ast_t* type, ast_t* from, pass_opt_t* opt,
     case TK_ARROW:
     {
       // A conversion gives a fixed capability, so after one the viewpoint no
-      // longer matters. Views alone apply on top of the viewpoint.
+      // longer matters. Views alone apply on top of the viewpoint. A
+      // conversion has to reach the same parts of a type as in
+      // apply_cap_to_type (typealias.c), or `A cap` and `Id[A] cap` are
+      // different types. A capability set on a viewpoint is an error that the
+      // check of the written type reports.
       AST_GET_CHILDREN(type, left, right);
 
       if(cap_series_has_conversion(from))
@@ -5674,6 +5678,19 @@ static capset_t typeparam_permitted_capset_ex(ast_t* typeparam,
 capset_t typeparam_permitted_capset(ast_t* typeparam)
 {
   return typeparam_permitted_capset_ex(typeparam, true);
+}
+
+bool is_alias_typeparam(ast_t* def)
+{
+  if((def == NULL) || (ast_id(def) != TK_TYPEPARAM))
+    return false;
+
+  if(ast_checkflag(def, AST_FLAG_ALIAS_TYPEPARAM))
+    return true;
+
+  ast_t* params = ast_parent(def);
+  return (params != NULL) && (ast_parent(params) != NULL) &&
+    (ast_id(ast_parent(params)) == TK_TYPE);
 }
 
 bool is_alias_body_typeparam(ast_t* ast, ast_t* def)

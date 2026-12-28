@@ -78,13 +78,6 @@ bool written_type_has_arrow(ast_t* type);
  */
 bool written_type_can_be_constraint(ast_t* type);
 
-/** Whether `ref`, a type alias reference with a capability, has it on a tuple
- * as the program wrote it. This doesn't compare the members of a union or an
- * intersection, so it returns false if `ref` is a tuple only because equal
- * members become one.
- */
-bool written_cap_on_tuple(ast_t* ref);
-
 typedef struct written_types_t written_types_t;
 
 /** The results of the checks in one program. */
