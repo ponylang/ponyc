@@ -149,3 +149,8 @@ typeparam-consume-tag-unconstrained-match: 0
 undecided-match-of-unboxed-tuple: yes
 undecided-match-of-unboxed-tuple-against-value: yes
 value-pattern-with-private-types: yes no yes no
+typeparam-that-can-be-tuple-out-of-any-iso: unconstrained, class: matched
+typeparam-that-can-be-tuple-out-of-any-iso: unconstrained, tuple: no match
+typeparam-that-can-be-tuple-out-of-any-iso: send, tuple: no match
+typeparam-that-can-be-tuple-out-of-any-iso: union operand, tuple: matched
+typeparam-that-can-be-tuple-out-of-any-iso: union operand, class: no match

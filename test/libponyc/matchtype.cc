@@ -4224,8 +4224,8 @@ TEST_F(MatchTypeTest, CantSplitAnyIsoIntoIsoAndVal)
     "the match type allows for more than one possibility",
     "pattern type: (C iso, C val)",
     "Any iso^ can't be matched against (C iso^, C val^): two elements of a "
-    "tuple held as Any iso^ can be the same object, and C iso^ and C val^ "
-    "can't refer to the same object",
+    "tuple held as Any iso^ can be the same object, so every C iso^ must be "
+    "able to refer to the same object as every C val^",
     "the match expression with the inadequate capability is here",
     NULL};
   const char** frames[] = {frame0, NULL};
@@ -4361,8 +4361,8 @@ TEST_F(MatchTypeTest, CantSplitAnyIsoIntoRefAndVal)
     "the match type allows for more than one possibility",
     "pattern type: (C ref, C val)",
     "Any iso^ can't be matched against (C ref^, C val^): two elements of a "
-    "tuple held as Any iso^ can be the same object, and C ref^ and C val^ "
-    "can't refer to the same object",
+    "tuple held as Any iso^ can be the same object, so every C ref^ must be "
+    "able to refer to the same object as every C val^",
     "the match expression with the inadequate capability is here",
     NULL};
   const char** frames[] = {frame0, NULL};
@@ -4474,6 +4474,561 @@ TEST_F(MatchTypeTest, CanTakeUnionOfTupleAndAnyValNextToValOutOfAnyIso)
     "    end";
 
   TEST_COMPILE(src);
+}
+
+// A type parameter that can be bound to a tuple follows the same rule for each
+// tuple that its constraint allows (#7657).
+
+struct typeparam_tuple_case_t
+{
+  const char* sig;
+  const char* operand;
+  const char* pattern;
+};
+
+static std::string typeparam_tuple_program(const typeparam_tuple_case_t& c,
+  bool is_as)
+{
+  std::string src =
+    "class C\n"
+    "class D\n"
+    "class \\nosupertype\\ NoSup\n"
+    "class Eq[X]\n"
+    "  fun eq(x: X): Bool => true\n"
+    "interface Empty\n"
+    "interface Named\n"
+    "  fun name(): U8\n"
+    "interface Constructed\n"
+    "  new create()\n"
+    "trait Item\n"
+    "type OrU8[X] is (X | U8)\n"
+    "type RefOrVal is (Any ref | Any val)\n"
+    "type IsoOrD is (Any iso | D ref)\n"
+    "type OrD[X] is (X | D iso)\n"
+    "class P\n"
+    "  fun box f";
+  src += c.sig;
+  src += "(x: ";
+  src += c.operand;
+
+  if(is_as)
+    return src + ") ? =>\n    (consume x) as " + c.pattern;
+
+  return src + ") =>\n    match consume x\n    | let y: " + c.pattern +
+    " => None\n    end";
+}
+
+TEST_F(MatchTypeTest, CantTakeTypeParameterThatCanBeUnsafeTupleOutOfAnyIso)
+{
+  static const typeparam_tuple_case_t cases[] =
+  {
+    // Each constraint allows two elements that can't refer to one object.
+    {"[T: Any iso]", "Any iso", "T"},
+    {"[T: Any trn]", "Any iso", "T"},
+    {"[T: Any #read]", "Any iso", "T"},
+    {"[T: Any #send]", "Any iso", "T"},
+    {"[T: Any #alias]", "Any iso", "T"},
+    {"[T: Any #any]", "Any iso", "T"},
+    {"[T: Any trn]", "Any trn", "T"},
+    {"[T: Any #read]", "Any trn", "T"},
+    {"[T: Any #alias]", "Any trn", "T"},
+
+    // Other forms of the pattern.
+    {"[T: Any #read]", "Any iso", "(T | U8)"},
+    {"[T: Any #read]", "Any iso", "OrU8[T]"},
+    {"[T: Any iso]", "Any iso", "ref->T"},
+    {"[T: Any iso]", "Any iso", "this->T"},
+    {"[T: Any #read]", "Any iso", "ref->T"},
+    {"[T: Any #read]", "Any trn", "this->T"},
+    {"[T: Any #alias]", "Any iso", "(ref->T | U8)"},
+    {"[T: Any iso]", "Any iso", "(this->T | U8)"},
+    {"[T: Any ref]", "Any iso", "iso->T"},
+    {"[T: Any #read]", "Any iso", "ref->ref->T"},
+    {"[T: Any #read]", "Any iso", "T!"},
+
+    // Other forms of the constraint.
+    {"[T: Empty #read]", "Empty iso", "T"},
+    {"[T: (Any iso | D ref)]", "Any iso", "T"},
+    {"[T: IsoOrD]", "Any iso", "T"},
+    {"[T: (Any #read & Empty #read)]", "Any iso", "T"},
+    {"[S: Any #read, T: S]", "Any iso", "T"},
+    {"[S: Any #read, T: (S | None)]", "Any iso", "T"},
+    {"[S: ((Any #read | C #read) & Empty #read), T: (S | None)]", "Any iso",
+      "T"},
+    {"[S: ((Any #read | C #read) & Empty #read), T: (S | None)]", "Any iso",
+      "ref->T"},
+    {"[S: ((Any #read | C #read) & Empty #read), T: (S | None)]", "Any iso",
+      "(ref->T | U8)"},
+
+    // Other forms of the operand.
+    {"[T: Any #read]", "(Any iso | D iso)", "T"},
+    {"[T: Any #read]", "(Any iso | D iso)", "(T | U8)"},
+    {"[T: Any #read]", "(Any iso | NoSup iso)", "(T | U8)"},
+    {"[T: Any #read]", "(Any iso & Empty iso)", "T"},
+    {"[T: Any #read]", "(Any iso & Empty iso)", "(T | U8)"},
+    {"[S: Any iso, T: Any #read]", "S", "T"},
+    {"[S: Any iso, T: Any #read]", "S", "(T | U8)"},
+    {"[S: Any trn, T: Any #read]", "S", "T"},
+    {"[S: Any iso, T: Any #read]", "(S | U8)", "(T | U8)"},
+    {"[S: Any iso, T: Any #read]", "iso->S", "T"},
+    {"[S: Any iso, T: S]", "S", "T"},
+    {"[S: Any iso, T: (S | None)]", "S", "T"},
+    {"[R: Any iso, S: R, T: Any #read]", "S", "T"},
+
+    // Each type argument for T fits S, but not the other way round.
+    {"[S: Any iso, T: S]", "(S | D iso)", "T"},
+
+    // S excludes no tuple that fits the other member.
+    {"[S, T: (S & Any iso)]", "Any iso", "T"},
+    {"[S: #send, T: (S & Any #send)]", "Any iso", "T"},
+    {"[S, T: ((S | U8) & Any iso)]", "Any iso", "T"},
+
+    // An element of a tuple can hold a tuple.
+    {"[T: Any iso]", "(Any iso, D iso)", "T"},
+    {"[T: Any iso]", "(T, D iso)", "T"},
+
+    // U doesn't limit what an S can be.
+    {"[U, T: Any iso, S: (Any iso & U)]", "S", "T"},
+    {"[U: #send, T: Any iso, S: (Any iso & U)]", "S", "T"},
+    {"[U, T: Any iso, S: (Any iso & (U | D iso))]", "S", "T"},
+    {"[U, V: (U | D iso), T: Any iso, S: (Any iso & V)]", "S", "T"},
+    {"[U, T: Any #read, S: (Any iso & U)]", "iso->S", "T"},
+    {"[U, V, T: Any iso, S: (Any iso & ((U & V) | D iso))]", "S", "T"},
+    {"[U, V, T: Any #read, S: (Any iso & ((U & V) | D iso))]", "iso->S", "T"},
+
+    // The part of S that isn't T can hold a tuple.
+    {"[T: Any iso, S: (T | Any iso)]", "S", "T"},
+    {"[R: Any iso, T: Any iso, S: (R | D iso)]", "S", "T"}
+  };
+
+  for(auto& c : cases)
+  {
+    for(bool is_as : {false, true})
+    {
+      std::string src = typeparam_tuple_program(c, is_as);
+      SCOPED_TRACE(src);
+      TearDown();
+      SetUp();
+      TEST_ERRORS_1(src.c_str(), "this capture violates capabilities");
+    }
+  }
+}
+
+TEST_F(MatchTypeTest, CanTakeTypeParameterThatCanOnlyBeSafeTupleOutOfAnyIso)
+{
+  static const typeparam_tuple_case_t cases[] =
+  {
+    // Two elements can both have each of these capabilities.
+    {"[T: Any ref]", "Any iso", "T"},
+    {"[T: Any val]", "Any iso", "T"},
+    {"[T: Any box]", "Any iso", "T"},
+    {"[T: Any tag]", "Any iso", "T"},
+    {"[T: Any #share]", "Any iso", "T"},
+    {"[T: Any ref]", "Any trn", "T"},
+    {"[T: Any val]", "Any trn", "T"},
+    {"[T: Any box]", "Any trn", "T"},
+    {"[T: Any #share]", "Any trn", "T"},
+    {"[T: Any val]", "Any iso", "(T | U8)"},
+    {"[T: Any iso]", "Any iso", "box->T"},
+    {"[T: Any iso]", "Any iso", "ref->box->T"},
+    {"[T: Any iso]", "Any iso", "T!"},
+    {"[T: Any #read]", "Any iso", "ref->box->T"},
+    {"[T: Any iso]", "Any iso", "this->box->T"},
+    {"[S: Any iso, T: Any val]", "S", "T"},
+    {"[T: Any val]", "(Any iso & Empty iso)", "T"},
+
+    // The members of a union are for different type arguments.
+    {"[T: (Any ref | Any val)]", "Any iso", "T"},
+    {"[T: RefOrVal]", "Any iso", "T"},
+
+    // A tuple doesn't fit these.
+    {"[T: (C ref | C val)]", "Any iso", "T"},
+    {"[T: Named #read]", "Any iso", "T"},
+    {"[T: (Any #read & Named #read)]", "Any iso", "T"},
+    {"[T: (Named #read & Any #read)]", "Any iso", "T"},
+    {"[T: Constructed #read]", "Any iso", "T"},
+    {"[T: Item #send]", "Any iso", "T"},
+    {"[T: (Any #read & Item #read)]", "Any iso", "T"},
+
+    // An element of a tuple has to be a val to fit both.
+    {"[T: (Any #read & Empty #send)]", "Any iso", "T"},
+
+    // S limits each element of a tuple to a val or a tag.
+    {"[S: #share, T: (S & Any #any)]", "Any iso", "T"},
+
+    // The operand can't hold a tuple.
+    {"[T: Any #read]", "Named iso", "T"},
+    {"[T: Any #read]", "C iso", "T"},
+
+    // The match is checked for each type argument instead.
+    {"[T]", "Any iso", "T"},
+    {"[T]", "Any iso", "ref->T"},
+    {"[T: #send]", "Any iso", "T"},
+    {"[T: #send]", "Any iso", "ref->T"},
+
+    // Each part of the operand is a T or can't hold a tuple.
+    {"[T: Any iso, S: T]", "OrD[S]", "T"},
+
+    // `box->T` is safe for each tuple and covers T.
+    {"[T: Any #read]", "Any iso", "(T | box->T)"}
+  };
+
+  for(auto& c : cases)
+  {
+    for(bool is_as : {false, true})
+    {
+      std::string src = typeparam_tuple_program(c, is_as);
+      SCOPED_TRACE(src);
+      TearDown();
+      SetUp();
+      TEST_COMPILE(src.c_str());
+    }
+  }
+}
+
+TEST_F(MatchTypeTest, TypeParameterThatCanBeUnsafeTupleInOtherPatterns)
+{
+  struct
+  {
+    const char* method;
+    bool ok;
+  } static const cases[] =
+  {
+    // An element of a tuple pattern.
+    {"[T: Any #read](x: Any iso) =>\n"
+      "    match consume x\n"
+      "    | (let a: T, _) => None\n"
+      "    end", false},
+    {"[T: Any val](x: Any iso) =>\n"
+      "    match consume x\n"
+      "    | (let a: T, let b: U8) => None\n"
+      "    end", true},
+    {"[T: Any #read](x: (U8, Any iso)) =>\n"
+      "    match consume x\n"
+      "    | (let a: U8, let b: T) => None\n"
+      "    end", false},
+
+    // `let _` checks the type as any other capture does.
+    {"[T: Any #read](x: Any iso) =>\n"
+      "    match consume x\n"
+      "    | let _: T => None\n"
+      "    end", false},
+
+    // The parameter of the `eq` of a value pattern.
+    {"[T: Any #read](x: Any iso, v: Eq[T]) =>\n"
+      "    match consume x\n"
+      "    | v => None\n"
+      "    end", false},
+    {"[T: Any val](x: Any iso, v: Eq[T]) =>\n"
+      "    match consume x\n"
+      "    | v => None\n"
+      "    end", true},
+
+    // Another member of the pattern takes each tuple as one reference.
+    {"[T: Any #read](x: Any iso) =>\n"
+      "    match consume x\n"
+      "    | let a: (T | Any tag) => None\n"
+      "    end", true},
+
+    // A tuple of tags can't be taken out of a tag. Code generation leaves the
+    // case out for such a type argument.
+    {"[T: Any tag](x: Any tag) =>\n"
+      "    match x\n"
+      "    | let a: T => None\n"
+      "    end", true},
+
+    // The two sides are the same type argument, so a tuple isn't held as an
+    // empty interface.
+    {"[T: Any iso](x: T) =>\n"
+      "    match consume x\n"
+      "    | let a: T => None\n"
+      "    end", true},
+    {"[T: Any #send](x: T) =>\n"
+      "    match consume x\n"
+      "    | let a: box->T => None\n"
+      "    end", true},
+
+    // Each value of the operand has the type of the pattern.
+    {"[T: Any iso, S: T](x: S) =>\n"
+      "    match consume x\n"
+      "    | let a: T => None\n"
+      "    end", true},
+    {"[T: Any iso, S: T](x: (S | D iso)) =>\n"
+      "    match consume x\n"
+      "    | let a: T => None\n"
+      "    end", true},
+    {"[T: Any iso, S: (T | D iso)](x: S) =>\n"
+      "    match consume x\n"
+      "    | let a: (T | D iso) => None\n"
+      "    end", true},
+    {"[T: Any iso, S: (T | D iso)](x: S) =>\n"
+      "    match consume x\n"
+      "    | let a: T => None\n"
+      "    end", true},
+    {"[T: Any iso, S: (T | D iso)](x: S) =>\n"
+      "    iftype S <: Any iso then\n"
+      "      match consume x\n"
+      "      | let a: T => None\n"
+      "      end\n"
+      "    end", true},
+    {"[S: Any iso, T: Any iso](x: S) =>\n"
+      "    iftype S <: (T | D iso) then\n"
+      "      match consume x\n"
+      "      | let a: (T | D iso) => None\n"
+      "      end\n"
+      "    end", true},
+    {"[S: Any iso, T: Any iso](x: S) =>\n"
+      "    iftype S <: (T | Any iso) then\n"
+      "      match consume x\n"
+      "      | let a: T => None\n"
+      "      end\n"
+      "    end", false},
+    {"[U, S: Any iso, T: Any #read](x: S) =>\n"
+      "    iftype S <: U then\n"
+      "      match consume x\n"
+      "      | let a: T => None\n"
+      "      end\n"
+      "    end", false},
+    {"[U, V, S: Any iso, T: Any #read](x: S) =>\n"
+      "    iftype S <: (U & V) then\n"
+      "      match consume x\n"
+      "      | let a: T => None\n"
+      "      end\n"
+      "    end", false},
+    {"[U, V, S: (U & V), T: Any #read](x: S) =>\n"
+      "    iftype S <: Any iso then\n"
+      "      match consume x\n"
+      "      | let a: T => None\n"
+      "      end\n"
+      "    end", false},
+    {"[T: Any iso, R: (T | D iso), S: (R | C iso)](x: S) =>\n"
+      "    match consume x\n"
+      "    | let a: (T | D iso) => None\n"
+      "    end", true},
+    {"[T: Any #any, S: Any iso](x: S) =>\n"
+      "    iftype S <: T then\n"
+      "      match consume x\n"
+      "      | let a: T => None\n"
+      "      end\n"
+      "    end", true},
+
+    // The iftype gives T a constraint that allows an unsafe tuple. S alone
+    // allows any type.
+    {"[S, T: S](x: Any iso) =>\n"
+      "    iftype T <: Any #read then\n"
+      "      match consume x\n"
+      "      | let a: T => None\n"
+      "      end\n"
+      "    end", false},
+    {"[S, T: S](x: Any iso) =>\n"
+      "    iftype T <: Any #read then\n"
+      "      match consume x\n"
+      "      | let a: ref->T => None\n"
+      "      end\n"
+      "    end", false},
+    {"[S, T: S](x: Any iso) =>\n"
+      "    iftype T <: Any #read then\n"
+      "      match consume x\n"
+      "      | let a: (T | U8) => None\n"
+      "      end\n"
+      "    end", false},
+    {"[S: #send, T: S](x: Any iso) =>\n"
+      "    iftype T <: Any #send then\n"
+      "      match consume x\n"
+      "      | let a: T => None\n"
+      "      end\n"
+      "    end", false},
+    {"[S, T: (S | None)](x: Any iso) =>\n"
+      "    iftype T <: Any #read then\n"
+      "      match consume x\n"
+      "      | let a: T => None\n"
+      "      end\n"
+      "    end", false},
+
+    // Two val elements can refer to one object.
+    {"[S, T: S](x: Any iso) =>\n"
+      "    iftype T <: Any val then\n"
+      "      match consume x\n"
+      "      | let a: T => None\n"
+      "      end\n"
+      "    end", true},
+
+    // The capability of S limits the elements of a tuple.
+    {"[S: #share, T: S](x: Any iso) =>\n"
+      "    iftype T <: Any #read then\n"
+      "      match consume x\n"
+      "      | let a: T => None\n"
+      "      end\n"
+      "    end", true},
+
+    // A tuple fits the constraint of T, but not what the iftype tests.
+    {"[S: Any #read, T: S](x: Any iso) =>\n"
+      "    iftype T <: Named #read then\n"
+      "      match consume x\n"
+      "      | let a: T => None\n"
+      "      end\n"
+      "    end", true},
+    {"[S: Any #read, T: S](x: Any iso) =>\n"
+      "    iftype T <: Named #read then\n"
+      "      match consume x\n"
+      "      | let a: ref->T => None\n"
+      "      end\n"
+      "    end", true},
+    {"[S: Any #read, T: S](x: Any iso) =>\n"
+      "    iftype T <: Named #read then\n"
+      "      match consume x\n"
+      "      | let a: (T | U8) => None\n"
+      "      end\n"
+      "    end", true},
+
+    // A D trn doesn't fit the constraint of T. The operand is a type parameter,
+    // so it isn't split into a T and a D trn.
+    {"[T: Any iso, S: (T | D trn)](x: S) =>\n"
+      "    match consume x\n"
+      "    | let a: (T | D trn) => None\n"
+      "    end", false},
+
+    // A type parameter that iftype narrows.
+    {"[T: Any #any](x: Any iso) =>\n"
+      "    iftype T <: Any #read then\n"
+      "      match consume x\n"
+      "      | let a: T => None\n"
+      "      end\n"
+      "    end", false},
+    {"[T: Any #any](x: Any iso) =>\n"
+      "    iftype T <: Any val then\n"
+      "      match consume x\n"
+      "      | let a: T => None\n"
+      "      end\n"
+      "    end", true},
+    {"[S: Any #any, T: Any #read](x: S) =>\n"
+      "    iftype S <: Any iso then\n"
+      "      match consume x\n"
+      "      | let a: T => None\n"
+      "      end\n"
+      "    end", false}
+  };
+
+  for(auto& c : cases)
+  {
+    SCOPED_TRACE(c.method);
+    TearDown();
+    SetUp();
+    std::string src = std::string("class C\n"
+      "class D\n"
+      "class Eq[X]\n"
+      "  fun eq(x: X): Bool => true\n"
+      "interface Named\n"
+      "  fun name(): U8\n"
+      "primitive P\n"
+      "  fun f") + c.method;
+
+    if(c.ok)
+    {
+      TEST_COMPILE(src.c_str());
+    } else {
+      TEST_ERRORS_1(src.c_str(), "this capture violates capabilities");
+    }
+  }
+}
+
+TEST_F(MatchTypeTest, ErrorFrameNamesTupleThatTypeParameterCanBe)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun f[T: Any #read](x: Any iso) =>\n"
+    "    match consume x\n"
+    "    | let y: T => None\n"
+    "    end";
+
+  const char* errs[] = {"this capture violates capabilities", NULL};
+  const char* frame0[] = {
+    "the match type allows for more than one possibility",
+    "pattern type: T #read",
+    "T #read ^ can be a tuple of two elements that each fit Any #read",
+    "Any iso^ can't be matched against (Any #read, Any #read): two elements "
+    "of a tuple held as Any iso^ can be the same object",
+    "the match expression with the inadequate capability is here",
+    NULL};
+  const char** frames[] = {frame0, NULL};
+
+  DO(test_expected_error_frames(src, "expr", errs, frames));
+}
+
+TEST_F(MatchTypeTest, ErrorFrameNamesOperandTypeParameterThatHoldsTuple)
+{
+  const char* src =
+    "class P[A: Any iso, B: Any iso]\n"
+    "  fun f(x: (A | B)) =>\n"
+    "    match consume x\n"
+    "    | let a: A => None\n"
+    "    end";
+
+  const char* errs[] = {"this capture violates capabilities", NULL};
+  const char* frame0[] = {
+    "the match type allows for more than one possibility",
+    "pattern type: A iso",
+    "A iso ^ can be a tuple of two elements that each fit Any iso^",
+    "Any iso^ can't be matched against (Any iso^, Any iso^): two elements of a "
+    "tuple held as Any iso^ can be the same object",
+    "B iso ^ can be Any iso^",
+    "matching (A iso ^ | B iso ^) with A iso ^ could violate capabilities",
+    "the match expression with the inadequate capability is here",
+    NULL};
+  const char** frames[] = {frame0, NULL};
+
+  DO(test_expected_error_frames(src, "expr", errs, frames));
+}
+
+TEST_F(MatchTypeTest, CanCoverTypeParameterWithAnotherViewOfIt)
+{
+  // Each type argument has the same runtime types however it is seen.
+  static const typeparam_tuple_case_t cases[] =
+  {
+    {"[T: (C ref | D ref)]", "Any ref", "(this->T | T)"},
+    {"[T: (C ref | D ref)]", "Any ref", "(T | this->T)"},
+    {"[T: Any iso]", "Any iso", "(T | box->T)"},
+    {"[T: Any iso]", "Any iso", "((T | U8) | box->T)"}
+  };
+
+  for(auto& c : cases)
+  {
+    for(bool is_as : {false, true})
+    {
+      std::string src = typeparam_tuple_program(c, is_as);
+      SCOPED_TRACE(src);
+      TearDown();
+      SetUp();
+      TEST_COMPILE(src.c_str());
+    }
+  }
+}
+
+TEST_F(MatchTypeTest, CantCoverTypeParameterThatCanBeOtherTuples)
+{
+  static const typeparam_tuple_case_t cases[] =
+  {
+    // T can be a tuple of three.
+    {"[T: Any iso]", "Any iso", "(T | (Any tag, Any tag))"},
+
+    // Two type parameters can have different type arguments.
+    {"[S: Any iso, T: Any iso]", "Any iso", "(T | box->S)"},
+
+    // The other view of T is unsafe too.
+    {"[T: Any iso]", "Any iso", "(T | ref->T)"}
+  };
+
+  for(auto& c : cases)
+  {
+    for(bool is_as : {false, true})
+    {
+      std::string src = typeparam_tuple_program(c, is_as);
+      SCOPED_TRACE(src);
+      TearDown();
+      SetUp();
+      TEST_ERRORS_1(src.c_str(), "this capture violates capabilities");
+    }
+  }
 }
 
 TEST_F(MatchTypeTest, CanMatchUnionOfOneClassWithDifferentCaps)

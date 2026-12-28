@@ -1022,6 +1022,27 @@ TEST_F(CodegenMatchErrorsTest, TypeArgDeniesCaptureReportedForEachTypeArgument)
   DO(check_error_at(5, 20, 48));
 }
 
+TEST_F(CodegenMatchErrorsTest, TypeArgThatIsTupleDeniesCaptureOutOfAnyIso)
+{
+  const char* src =
+    "class C\n"
+    "primitive P\n"
+    "  fun f[T: #send](x: Any iso): String =>\n"
+    "    match consume x\n"
+    "    | let y: (T | U8) => \"matched\"\n"
+    "    else\n"
+    "      \"no match\"\n"
+    "    end\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    P.f[(C iso, C iso)](recover C end)\n";
+
+  const char* errs[] = {unsafe_pattern_err, NULL};
+  DO(test_expected_errors(src, "ir", errs));
+  DO(check_unsafe_case(0, 5, "match type: Any iso^",
+    "pattern type: ((C iso, C iso) | U8 val)", "in P.f[(C iso, C iso)]"));
+}
+
 TEST_F(CodegenMatchErrorsTest, TypeArgDeniesCaptureWithElse)
 {
   const char* src =

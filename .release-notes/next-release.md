@@ -4404,8 +4404,6 @@ actor Main
 
 This printed `imm=immutable-MUTATED`. It's now a compile error, because `String val` isn't an `Any ref`. Splitting a tuple held as `Any iso` into two `iso` references with a `match` is also a compile error now. So is a tuple type argument whose viewpoint element, such as `K->String trn`, can give a capability that the constraint doesn't allow.
 
-Issue #7657 tracks remaining cases where a match pattern uses a type parameter or an intersection.
-
 ## Check each tuple element against an empty interface's capability
 
 A tuple has no capability of its own. `ponyc` used to give it one when it compared the tuple with an empty interface such as `Any`, derived from the tuple's elements. So `(USize, Worker tag)` was an `Any val` and satisfied `Any #read`, and `(String ref, String val)` was an `Any ref`. Now a tuple is a subtype of an empty interface only when every element is, with the interface's capability and ephemerality. It satisfies an empty-interface constraint such as `Any #read` only when every element does. Both rules apply to nested tuples.
@@ -4456,7 +4454,35 @@ primitive P
     end
 ```
 
-The same check runs when a generic `match` is compiled for each type argument. A case whose pattern is a type parameter bound to such a tuple, for example `(String iso, U8)`, now doesn't match, with no compile error, and the `match` takes its `else` branch.
+A type parameter can be such a tuple too. So taking a type parameter out of an `iso` or `trn` empty interface is now a compile error when its constraint allows a tuple with two elements that can't refer to the same object. That applies to `match` and `as`. It also applies when the type of the value is a type parameter, such as `S: Any iso`. Here `T` can be `(String iso, String iso)`:
+
+```pony
+class iso Job
+
+primitive P
+  fun f[T: Any #send](x: Any iso) =>
+    match consume x
+    | let t: T => None
+    end
+```
+
+This is an error even if the program only uses type arguments that aren't tuples. If `T` never has to be a tuple, use a trait in the constraint. The trait can be empty, because a tuple is never a subtype of a trait:
+
+```pony
+trait Item
+
+class iso Job is Item
+
+primitive P
+  fun f[T: Item #send](x: Any iso) =>
+    match consume x
+    | let t: T => None
+    end
+```
+
+An interface with at least one method, such as `Stringable #send`, works too, because a tuple has no methods. If `T` can be a tuple, use a constraint such as `Any val`, `Any ref`, `Any box`, or `Any #share`.
+
+If `T` has no constraint, or one that is only a capability such as `#send`, the method still compiles. If you then use a tuple such as `(String iso, String iso)` for `T`, a case on `let t: T` never matches such a tuple. With that type argument, a case on a union that has `T` in it, such as `(T | U8)`, can be a compile error. The compiler reports it at the case.
 
 ## Restrict what a class's `_final` can do with `this`
 
