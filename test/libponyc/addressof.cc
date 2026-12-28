@@ -444,12 +444,16 @@ TEST_F(AddressofTest, BareLambdasWithDifferentSignatures)
   DO(compiles(src("@{(U8): Any val}", "@{(U8): U8}", "apply", only)));
   DO(compiles(src("@{(U8, U8): U8}", "@{(U8): U8}", "apply", only)));
 
-  // Each bare lambda satisfies this one.
-  DO(fails(src("@{(U8): U8}", "@{(U8): Any val}", "apply",
-    ": Pointer[None] tag"),
-    "can't take the address of 'apply': the receiver can be a bare lambda "
-    "with other parameter types or another result type than the function "
-    "pointer"));
+  // Each bare lambda satisfies this one, also if its type names Q.
+  for(const char* param : {"U8", "Q"})
+  {
+    std::string first = std::string("@{(") + param + "): U8}";
+    std::string second = std::string("@{(") + param + "): Any val}";
+    DO(fails(src(first.c_str(), second.c_str(), "apply", ": #share"),
+      "can't take the address of 'apply': the receiver can be a bare lambda "
+      "with other parameter types or another result type than the function "
+      "pointer"));
+  }
 
   // An iftype rules one out, whatever the type argument for Q is.
   auto nested = [this](const char* other)
@@ -466,6 +470,21 @@ TEST_F(AddressofTest, BareLambdasWithDifferentSignatures)
 
   DO(compiles(nested("@{(Q): Any val}")));
   DO(compiles(nested("@{(Q, Q): U8}")));
+}
+
+
+TEST_F(AddressofTest, BareLambdaIsNoOtherTypeForAnyTypeArgument)
+{
+  // An X is a bare lambda, so it isn't a Has[U], and A can only be a Has[U].
+  DO(compiles(program("interface val Has[U: Any val]\n"
+    "  fun apply(x: U): U8\n"
+    "primitive P\n"
+    "  fun f[U: Any val, X: @{(U): U16} val, A: ((X | Has[U]) & Has[U])](\n"
+    "    a: A)\n"
+    "  =>\n"
+    "    @sink(addressof a.apply)\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n")));
 }
 
 

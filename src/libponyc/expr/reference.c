@@ -1725,11 +1725,12 @@ static bool object_can_have_nominal(addressof_check_t* c, ast_t* member,
   bool open = type_mentions_typeparam(member) || type_mentions_typeparam(type);
 
   // A bare lambda can have two bare lambda types only if they are equivalent.
-  // It's also a Pointer[None].
+  // It also has a capability set without a type, such as `#share`.
   if(is_bare_nominal(member))
   {
     if(open)
-      return !is_bare_nominal(type) || bare_types_can_be_same(c, member, type);
+      return is_bare_cap_set(type) ||
+        (is_bare_nominal(type) && bare_types_can_be_same(c, member, type));
 
     return !subtype_never_related(member, type,
       is_subtype_ignore_cap_noting_guard, &stopped, c->opt);

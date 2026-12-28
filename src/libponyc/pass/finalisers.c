@@ -654,9 +654,10 @@ static bool check_final_ffi_lambda(ast_t* expr, ast_t* type,
   return true;
 }
 
-// C can call a bare lambda that is an argument of `ast`, an FFI call. An
-// argument whose type is only a bare lambda type is allowed: an actor's _final
-// can pass a stored callback to a C function that unregisters it.
+// C can call a bare lambda that is an argument of `ast`, an FFI call, or that
+// is in a branch of one. A value whose type is only a bare lambda type is
+// allowed: an actor's _final can pass a stored callback to a C function that
+// unregisters it.
 static int check_ffi_call_send(pass_opt_t* opt, ast_t* ast,
   final_check_t* check)
 {

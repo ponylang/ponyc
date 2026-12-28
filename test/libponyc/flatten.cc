@@ -4692,51 +4692,51 @@ TEST_F(FlattenTest, AliasNominalTypeArgViewpointsAndGuardCapsetHint)
     "can't apply capability 'ref' to a bare type; bare types always have "
     "'val' capability");
 
-  const char* bare_lhs_cases[] = {
+  const char* bare_typeparam_err =
     "class Foo\n"
-    "class C[A: Any #any, B: #any*]\n"
-    "type ViewLhs[A: Any #any, T: Pointer[None] #any*] is C[A, T iso^->A]\n"
+    "class C[A: #any, B: #any*]\n"
+    "type ViewRhs[A: #any, T: #any*] is C[A, T->A ref]\n"
     "primitive P\n"
-    "  fun f[B: Pointer[None] #any](x: ViewLhs[Foo, B]) => None\n",
+    "  fun f[B: #any](x: ViewRhs[B, Foo iso^]) => None\n";
 
+  TearDown();
+  SetUp();
+  TEST_ERRORS_1(bare_typeparam_err,
+    "can't apply capability 'ref' to type parameter 'B' because its "
+    "constraint allows bare types; only 'val' is allowed here");
+
+  // No bare type is a pointer, so a type parameter with a pointer constraint
+  // takes the written capability.
+  const char* pointer_lhs =
     "class Foo\n"
     "class C[A: Any #any, B: #any*]\n"
-    "type ViewDefLhs[A: Any ref, T: Pointer[None] #any*,\n"
+    "type ViewLhs[A: Any #any, T: Pointer[None] #any] is C[A, T iso^->A]\n"
+    "type ViewDefLhs[A: Any ref, T: Pointer[None] #any,\n"
     "  U = C[A, T iso^->A]] is U\n"
-    "primitive P\n"
-    "  fun f[B: Pointer[None] #any](x: ViewDefLhs[Foo, B]) => None\n",
-
-    "class Foo\n"
-    "class C[A: Any #any, B: #any*]\n"
-    "type LamViewLhs[A: Any #any, T: Pointer[None] #any*] is\n"
+    "type LamViewLhs[A: Any #any, T: Pointer[None] #any] is\n"
     "  {(C[A, T iso^->A])}\n"
     "primitive P\n"
-    "  fun f[B: Pointer[None] #any](x: LamViewLhs[Foo, B]) => None\n",
-  };
+    "  fun f[B: Pointer[None] #any](\n"
+    "    x: ViewLhs[Foo, B], y: ViewDefLhs[Foo, B],\n"
+    "    z: LamViewLhs[Foo, B]) => None\n";
 
-  for(size_t i = 0; i < sizeof(bare_lhs_cases) / sizeof(bare_lhs_cases[0]); i++)
-  {
-    SCOPED_TRACE(bare_lhs_cases[i]);
-    TearDown();
-    SetUp();
-    TEST_ERRORS_1(bare_lhs_cases[i],
-      "can't apply capability 'iso^' to type parameter 'B' because its "
-      "constraint allows bare types; only 'val' is allowed here");
-  }
+  TearDown();
+  SetUp();
+  DO(test_compile(pointer_lhs, "verify"));
 
   const char* lam_bare_fn_err =
     "class Foo\n"
-    "class C[A: Any #any, B: #any*]\n"
-    "type LamViewLhs[A: Any #any, T: Pointer[None] #any*] is\n"
-    "  {(C[A, T iso^->A])}\n"
+    "class C[A: #any, B: #any*]\n"
+    "type LamViewRhs[A: #any, T: Foo iso] is\n"
+    "  {(C[T->A ref, T])}\n"
     "type Fn is @{()}\n"
     "primitive P\n"
-    "  fun f(x: LamViewLhs[Foo, Fn]) => None\n";
+    "  fun f(x: LamViewRhs[Fn, Foo iso]) => None\n";
 
   TearDown();
   SetUp();
   TEST_ERRORS_1(lam_bare_fn_err,
-    "can't apply capability 'iso' to a bare type; bare types always have "
+    "can't apply capability 'ref' to a bare type; bare types always have "
     "'val' capability");
 
   // A capability set on a type-parameter alias in a modified-subject iftype

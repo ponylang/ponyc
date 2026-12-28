@@ -26,7 +26,7 @@ static const char* const no_call = "with this argument: the 'f' methods take "
   "types for parameter 1 that can't be combined into one type";
 
 static const char* const prelude =
-  "use @g[None](x: Pointer[None] tag)\n"
+  "use @g[None](...)\n"
   "interface val W\n"
   "  fun area(w: U8, h: U8): U8\n"
   "interface val H\n"

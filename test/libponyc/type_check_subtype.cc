@@ -2058,25 +2058,34 @@ TEST_F(SubTypeTest, RecursiveInterfaceDropsPairsProvenInFailedCheck)
 }
 
 
-TEST_F(SubTypeTest, BareTypeIsSubtypeOfNonePointerInRecursiveCheck)
+TEST_F(SubTypeTest, BareTypeIsNoSubtypeOfPointer)
 {
-  // A bare type is a subtype of Pointer[None] whatever the capabilities, so
-  // both of C's methods match I's, whichever is checked first.
   const char* src =
     "type F is @{()}\n"
     "interface I\n"
     "  fun f(): Pointer[None] tag\n"
-    "  fun g(): Pointer[None] ref\n"
     "class C\n"
     "  fun f(): F => @{() => None}\n"
-    "  fun g(): F => @{() => None}\n"
 
     "interface Test\n"
-    "  fun z(c: C, i: I)";
+    "  fun z[A](f: F, c: C, i: I, p_iso: Pointer[None] iso,\n"
+    "    p_trn: Pointer[None] trn, p_ref: Pointer[None] ref,\n"
+    "    p_val: Pointer[None] val, p_box: Pointer[None] box,\n"
+    "    p_tag: Pointer[None] tag, p_u8: Pointer[U8] tag,\n"
+    "    p_a: Pointer[A] tag)";
 
   TEST_COMPILE(src);
 
-  ASSERT_TRUE(is_subtype(type_of("c"), type_of("i"), NULL, &opt));
+  for(const char* p : {"p_iso", "p_trn", "p_ref", "p_val", "p_box", "p_tag",
+    "p_u8", "p_a"})
+  {
+    SCOPED_TRACE(p);
+    ASSERT_FALSE(is_subtype(type_of("f"), type_of(p), NULL, &opt));
+    ASSERT_FALSE(is_subtype_ignore_cap(type_of("f"), type_of(p), NULL, &opt));
+    ASSERT_FALSE(is_subtype(type_of(p), type_of("f"), NULL, &opt));
+  }
+
+  ASSERT_FALSE(is_subtype(type_of("c"), type_of("i"), NULL, &opt));
 }
 
 
@@ -8148,7 +8157,7 @@ TEST_F(SubTypeTest, DefinitionsThatRuleOutASubtype)
     "interface Test\n"
     "  fun z(c1: C1, c1tag: C1 tag, c2: C2, c3: C3, a1: A1, p1: P1, s1: S1,\n"
     "    gc1: G[C1], gc2: G[C2], b: @{(): None} val, t1: T1, t2: T2,\n"
-    "    vif: IF, ig: IG, pn: Pointer[None] val, p8: Pointer[U8] val,\n"
+    "    vif: IF, ig: IG, pn: Pointer[None] val,\n"
     "    union1: (T1 | C1), union2: (T1 | C2), union3: (C1 | IG),\n"
     "    union4: (C1 | (C1, C1)), isect1: (T1 & IF), isect2: (T1 & IG),\n"
     "    nested: (C1 | (T1 & IG)), tuple: (C1, C1), alias: AC2)\n";
@@ -8167,11 +8176,9 @@ TEST_F(SubTypeTest, DefinitionsThatRuleOutASubtype)
     {"c2", "ig", false},
     // Another concrete type is never a supertype.
     {"c1", "c2", true}, {"c1", "a1", true}, {"c1", "p1", true},
-    {"c1", "s1", true}, {"c1", "tuple", true},
+    {"c1", "s1", true}, {"c1", "tuple", true}, {"c1", "pn", true},
     // Capabilities and type arguments don't count.
     {"c1tag", "c1", false}, {"c1tag", "t1", false}, {"gc1", "gc2", false},
-    // A bare type is a subtype of Pointer[None].
-    {"b", "pn", false}, {"b", "p8", false},
     // All members of a union, or one of an intersection, have to be ruled out.
     {"c1", "union1", false}, {"c2", "union1", true}, {"c2", "union2", false},
     {"c2", "union3", false}, {"a1", "union3", true}, {"c2", "union4", true},
@@ -8179,7 +8186,8 @@ TEST_F(SubTypeTest, DefinitionsThatRuleOutASubtype)
     {"c1", "nested", false}, {"c2", "nested", true},
     // The function decides nothing for these.
     {"c1", "alias", false}, {"s1", "t1", false}, {"t1", "c1", false},
-    {"vif", "t1", false}, {"tuple", "t1", false}, {"union1", "c2", false}};
+    {"vif", "t1", false}, {"tuple", "t1", false}, {"union1", "c2", false},
+    {"b", "pn", false}};
 
   pass_opt_t* opt = &this->opt;
 
@@ -8196,7 +8204,7 @@ TEST_F(SubTypeTest, DefinitionsThatRuleOutASubtype)
       ASSERT_FALSE(is_subtype(sub, super, NULL, opt));
   }
 
-  ASSERT_TRUE(is_subtype(type_of("b"), type_of("pn"), NULL, opt));
+  ASSERT_FALSE(is_subtype(type_of("b"), type_of("pn"), NULL, opt));
 }
 
 TEST_F(SubTypeTest, DefinitionsWithATraitInManyProvidesLists)

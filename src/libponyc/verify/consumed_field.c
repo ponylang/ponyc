@@ -460,10 +460,8 @@ static bool never_fits(ast_t* sub, ast_t* super)
     return false;
   }
 
-  // A bare type can fit Pointer[None].
   return (ast_id(sub) == TK_NOMINAL) && (ast_id(super) == TK_NOMINAL) &&
-    (ast_data(sub) != ast_data(super)) &&
-    is_known(super) && !is_pointer(super);
+    (ast_data(sub) != ast_data(super)) && is_known(super);
 }
 
 // never_fits for the two sides of a condition as they're written, with the type
@@ -1208,10 +1206,9 @@ static bool check_consumed_ffi_lambda(ast_t* expr, ast_t* type,
 }
 
 // Checks the body of each bare lambda that `arg`, an argument of an FFI call,
-// passes to C, when `arg` has a concrete bare-lambda type or is a
-// `Pointer[None]` expression containing bare lambdas. An error is at the
-// lambda expression itself only if the second run stops at a limit. Then
-// has_error returns the first run's error instead.
+// passes to C, when `arg` or a branch of it has a concrete bare-lambda type. An
+// error is at the lambda expression itself only if the second run stops at a
+// limit. Then has_error returns the first run's error instead.
 static bool check_ffi_arg(consumed_field_t* f, pass_opt_t* opt, instance_t* in,
   ast_t* arg)
 {

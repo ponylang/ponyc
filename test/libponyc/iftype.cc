@@ -17275,20 +17275,19 @@ TEST_F(IftypeTest, UnionCallUncombinableParamsBranchesWithoutCombinedType)
       "subtype of Pointer[None val] val^");
   }
 
-  // An `if` whose branches are different bare lambdas has no type either, but
-  // only an iftype is checked branch by branch against each member.
+  // Bare lambdas with different signatures don't fit the parameter of any
+  // member.
   {
     const char* src =
+      "interface Str\n"
+      "  fun string(): String\n"
       "interface val I1\n"
-      "  fun @take(x: Pointer[None] val)\n"
+      "  fun @take(x: @{(Str val)})\n"
       "interface val I2\n"
-      "  fun @take(x: Pointer[None] ref)\n"
+      "  fun @take(x: @{((Any val & Str val))})\n"
       "class G[A: Any val]\n"
-      "  fun ok(r: (I1 | I2)) =>\n"
+      "  fun f(r: (I1 | I2)) =>\n"
       "    r.take(iftype A <: U8 then @{(x: U8): U8 => x}\n"
-      "      else @{(x: U16): U16 => x} end)\n"
-      "  fun err(r: (I1 | I2), c: Bool) =>\n"
-      "    r.take(if c then @{(x: U8): U8 => x}\n"
       "      else @{(x: U16): U16 => x} end)\n";
     TEST_ERROR_FRAME(src,
       "the branches of this expression have different bare lambda types",

@@ -3618,7 +3618,7 @@ TEST_F(SugarExprTest, ParenthesesAroundAReceiverChangeNothing)
   };
 
   const char* prefix =
-    "use @ffi[None](f: Pointer[None] tag)\n"
+    "use @ffi[None](...)\n"
     "type Alias is C\n"
 
     "class C\n"

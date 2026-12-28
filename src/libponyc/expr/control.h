@@ -24,9 +24,6 @@ bool expr_iftype(pass_opt_t* opt, ast_t* ast);
  *   parameter and result types, the type is the bare lambda type of the first
  *   branch's signature. A signature whose method name is private has no bare
  *   lambda type, and the next rules apply to it.
- * - Otherwise, if `control` is an iftype that is an argument of a call on a
- *   union whose members take types that can't be combined, and every branch
- *   fits each of those types, returns true and leaves the type as it is.
  * - Otherwise, if every branch fits the type that the expression's context
  *   expects, such as the declared type of the local that takes the value, the
  *   type is that type.
@@ -427,12 +424,11 @@ typedef bool (*ffi_bare_lambda_fn_t)(ast_t* expr, ast_t* type,
 
 /**
  * Visits concrete bare lambdas produced by `arg`, an argument of an FFI call.
- * When `arg` has a concrete bare-lambda type or is typed as a `Pointer`,
- * descends through sequences, `iftype`, `recover`, `with`, `if`, `ifdef`,
- * `try`, `match`, `while`, `repeat`, and loop `break` values (selecting
- * `iftype` branches with `pick_branches`). Calls `on_lambda` on any other
- * expression with a concrete bare-lambda type. Returns false if `on_lambda`
- * returns false.
+ * When `arg` has a bare type, descends through sequences, `iftype`, `recover`,
+ * `with`, `if`, `ifdef`, `try`, `match`, `while`, `repeat`, and loop `break`
+ * values (selecting `iftype` branches with `pick_branches`). Calls `on_lambda`
+ * on any other expression with a concrete bare-lambda type. Returns false if
+ * `on_lambda` returns false.
  */
 bool control_visit_ffi_arg_bare_lambdas(pass_opt_t* opt, ast_t* arg,
   iftype_branches_fn_t pick_branches, ffi_bare_lambda_fn_t on_lambda,

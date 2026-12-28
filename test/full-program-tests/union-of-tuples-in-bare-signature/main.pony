@@ -5,7 +5,7 @@
 
 use @callit[U32](f: @{((U32, (U8 | None))): U32}) if not windows
 use @getf[@{((U32, (U8 | None))): U32}]() if not windows
-use @call_get[U8](f: Pointer[None] tag, receiver: Any tag) if not windows
+use @call_get[U8](receiver: Any tag, ...) if not windows
 
 type Q[A] is (A | (U32, None))
 type V is (U32, (U8 | None))
@@ -34,7 +34,7 @@ primitive Viewpoint
     ifdef windows then
       11
     else
-      @call_get(addressof a.get, a)
+      @call_get(a, addressof a.get)
     end
 
 actor Main

@@ -1,3 +1,4 @@
+#include <stdarg.h>
 #include <stdint.h>
 
 #ifdef _MSC_VER
@@ -8,13 +9,21 @@
 
 // Each function calls `fn` with the signature in the type of the function
 // pointer.
-EXPORT_SYMBOL uint64_t addressof_signature_number(void* self, void* fn)
+EXPORT_SYMBOL uint64_t addressof_signature_number(void* self, ...)
 {
+  va_list args;
+  va_start(args, self);
+  void* fn = va_arg(args, void*);
+  va_end(args);
   return ((uint64_t (*)(void*))fn)(self);
 }
 
-EXPORT_SYMBOL void* addressof_signature_object(void* self, void* fn)
+EXPORT_SYMBOL void* addressof_signature_object(void* self, ...)
 {
+  va_list args;
+  va_start(args, self);
+  void* fn = va_arg(args, void*);
+  va_end(args);
   return ((void* (*)(void*))fn)(self);
 }
 

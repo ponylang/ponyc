@@ -1,10 +1,9 @@
 each C: kept
 types that differ in a ^: freed
-recorded as a Pointer[None]: freed
 boxed as a bare type: freed
-beside a pointer: freed
-beside a pointer, stored in place: freed
+in a union with a pointer, beside a lambda: freed
+in a union with a pointer, beside the pointer: kept
 recorded as another bare type than the lambda's own: freed
 moved to an equivalent union: freed
 the same in a nested tuple: freed
-10 held
+9 held

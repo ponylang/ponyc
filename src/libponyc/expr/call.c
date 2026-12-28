@@ -1026,17 +1026,14 @@ static bool arg_has_own_type(pass_opt_t* opt, ast_t* arg)
     return true;
 
   // An `if` whose branches are bare lambdas can take the type of the parameter
-  // (control_combine_bare_branches). That's a Pointer or a bare type, and
-  // nothing shows whether an `if` with such a type got it that way. The type
-  // of an `if` with branches of any other struct can depend on the parameter
-  // too: the constructor calls in its branches are recovered for the type of
-  // the parameter (control_value_type_ok). This function returns true for that
-  // `if`, because args_type_safe checks its branches without constructor
-  // recovery (newref_recovered = false).
-  while(ast_id(type) == TK_ARROW)
-    type = ast_childidx(type, 1);
-
-  return !is_pointer(type) && !is_bare(type, opt);
+  // (control_combine_bare_branches). That's a bare type, and nothing shows
+  // whether an `if` with such a type got it that way. The type of an `if` with
+  // struct branches can depend on the parameter too: the constructor calls in
+  // its branches are recovered for the type of the parameter
+  // (control_value_type_ok). This function returns true for that `if`, because
+  // args_type_safe checks its branches without constructor recovery
+  // (newref_recovered = false).
+  return !is_bare(type, opt);
 }
 
 typedef enum arg_fit_t

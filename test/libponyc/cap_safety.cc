@@ -1674,7 +1674,7 @@ TEST_F(CapSafetyTest, ReceiverErrorHintInFinalDoesNotSuggestRef)
 TEST_F(CapSafetyTest, ReceiverErrorHintForAddressof)
 {
   const char* src =
-    "use @foo[None](p: Pointer[None])\n"
+    "use @foo[None](...)\n"
     "class R\n"
     "class Box\n"
     "  fun ref put(r: R ref) => None\n"
@@ -3136,7 +3136,7 @@ TEST_F(CapSafetyTest, AutoRecoverNewRefConsumedTrnArrowToTrn)
 TEST_F(CapSafetyTest, NoAutoRecoverMethodRefTrnArrowOnIso)
 {
   const char* src =
-    "use @foo[None](fn: Pointer[None] tag)\n"
+    "use @foo[None](...)\n"
     "class Boxed[A: Con trn, B: String trn]\n"
     "  var f: String ref = recover ref String end\n"
     "  fun ref store(s: A->B) => f = consume s\n"
@@ -3153,7 +3153,7 @@ TEST_F(CapSafetyTest, NoAutoRecoverMethodRefTrnArrowOnIso)
 TEST_F(CapSafetyTest, AutoRecoverMethodRefTrnArrowOnTrn)
 {
   const char* src =
-    "use @foo[None](fn: Pointer[None] tag)\n"
+    "use @foo[None](...)\n"
     "class Boxed[A: Con trn, B: String trn]\n"
     "  var f: String box = \"\"\n"
     "  fun ref store(s: A->B) => f = consume s\n"
@@ -3167,7 +3167,7 @@ TEST_F(CapSafetyTest, AutoRecoverMethodRefTrnArrowOnTrn)
 TEST_F(CapSafetyTest, AutoRecoverMethodRefTrnRefArrowOnTrn)
 {
   const char* src =
-    "use @foo[None](fn: Pointer[None] tag)\n"
+    "use @foo[None](...)\n"
     "class Boxed[A: Con trn, B: String ref]\n"
     "  var f: String box = \"\"\n"
     "  fun ref store(s: A->B) => f = s\n"
@@ -3181,7 +3181,7 @@ TEST_F(CapSafetyTest, AutoRecoverMethodRefTrnRefArrowOnTrn)
 TEST_F(CapSafetyTest, AutoRecoverMethodRefTrnParamOnTrn)
 {
   const char* src =
-    "use @foo[None](fn: Pointer[None] tag)\n"
+    "use @foo[None](...)\n"
     "class Boxed\n"
     "  var f: (String trn | None) = None\n"
     "  fun ref store(s: String trn) => f = consume s\n"
@@ -3195,7 +3195,7 @@ TEST_F(CapSafetyTest, AutoRecoverMethodRefTrnParamOnTrn)
 TEST_F(CapSafetyTest, NoAutoRecoverMethodRefExtractTrnFromTrn)
 {
   const char* src =
-    "use @foo[None](fn: Pointer[None] tag)\n"
+    "use @foo[None](...)\n"
     "class Boxed\n"
     "  var f: String trn\n"
     "  new create(f': String trn) => f = consume f'\n"
@@ -3213,7 +3213,7 @@ TEST_F(CapSafetyTest, NoAutoRecoverMethodRefExtractTrnFromTrn)
 TEST_F(CapSafetyTest, NoAutoRecoverMethodRefExtractTrnRefArrowFromTrn)
 {
   const char* src =
-    "use @foo[None](fn: Pointer[None] tag)\n"
+    "use @foo[None](...)\n"
     "class Boxed[A: Con trn, B: String ref]\n"
     "  var f: A->B\n"
     "  new create(f': A->B) => f = consume f'\n"

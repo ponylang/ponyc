@@ -4,10 +4,9 @@ use @gc_local[Pointer[None]](target: Main)
 use @objectmap_has_object[Bool](map: Pointer[None], address: USize)
 
 // Main sends (f, foo), where f is a bare lambda, as a
-// ((Pointer[U8] tag, Foo tag) | (@{(U8): U8} val, Foo val)). A bare lambda is
-// a Pointer[None] but not a Pointer[U8], so only the second member holds the
-// value, and foo is traced as immutable: the send leaves foo's field in
-// Main's object map.
+// ((Pointer[U8] tag, Foo tag) | (@{(U8): U8} val, Foo val)). A bare lambda
+// isn't a Pointer, so only the second member holds the value, and foo is traced
+// as immutable: the send leaves foo's field in Main's object map.
 
 class D
 

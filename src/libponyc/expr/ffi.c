@@ -114,9 +114,10 @@ static bool names_private_type(pass_opt_t* opt, ast_t* type)
   return false;
 }
 
-// Adds a note if `addressof r.m` doesn't fit `p_type` only because the type of
-// r views through `this`, and r can be assigned to a local that has the type
-// the method sees.
+// Adds a note if the type of r in `addressof r.m` views through `this`, a local
+// can have the type that the method sees, and the function pointer from that
+// local fits `p_type`. Also adds it if `p_type` is a Pointer. The parameter
+// then needs a bare lambda type, and one in a `use` can't name `this`.
 static void addressof_this_note(pass_opt_t* opt, errorframe_t* frame,
   ast_t* arg, ast_t* a_type, ast_t* p_type)
 {
@@ -142,7 +143,7 @@ static void addressof_this_note(pass_opt_t* opt, errorframe_t* frame,
   ast_t* r_seen = viewpoint_this_as_receiver(receiver_type, opt);
   ast_t* r_alias = alias(receiver_type, opt);
 
-  if(is_subtype(a_seen, p_type, NULL, opt) &&
+  if((is_pointer(p_type) || is_subtype(a_seen, p_type, NULL, opt)) &&
     is_subtype(r_alias, r_seen, NULL, opt))
   {
     if(!type_contains_any_this(r_seen) && !names_private_type(opt, r_seen))

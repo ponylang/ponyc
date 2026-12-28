@@ -2292,35 +2292,12 @@ static LLVMValueRef iface_match(compile_t* c, LLVMValueRef desc, ast_t* type)
   return gendesc_istrait(c, desc, type);
 }
 
-// How a tuple element's type matches a bare element, which holds a function
-// address.
-typedef enum
+// Whether `type`, the type of a tuple element and not an alias, is a bare type.
+// Such an element holds a function address. A bare type can't be in a union or
+// an intersection.
+static bool is_bare_element(compile_t* c, ast_t* type)
 {
-  BARE_NEVER,
-
-  // It's a bare type, so the bare element's type decides.
-  BARE_BY_TYPE,
-
-  // It's a Pointer[None], which every bare type is a subtype of. Keep in
-  // sync with is_nominal_sub_entity in subtype.c, which states that rule.
-  BARE_ALWAYS
-} bare_element_t;
-
-// How `type`, the type of a tuple element and not an alias, matches a bare
-// element. Neither a bare type nor a pointer can be in a union or an
-// intersection.
-static bare_element_t bare_element(compile_t* c, ast_t* type)
-{
-  if(ast_id(type) != TK_NOMINAL)
-    return BARE_NEVER;
-
-  if(is_bare(type, c->opt))
-    return BARE_BY_TYPE;
-
-  if(is_pointer(type) && is_none(ast_child(ast_childidx(type, 2))))
-    return BARE_ALWAYS;
-
-  return BARE_NEVER;
+  return (ast_id(type) == TK_NOMINAL) && is_bare(type, c->opt);
 }
 
 typedef enum
@@ -2343,9 +2320,8 @@ typedef struct undecided_bare_t
   struct undecided_bare_t* next;
 } undecided_bare_t;
 
-// Whether two types, each a bare type or a pointer, are the same type. The
-// capability of the type itself doesn't count, because the type in a value has
-// none.
+// Whether two bare types are the same type. The capability of the type itself
+// doesn't count, because the type in a value has none.
 static bool same_bare_type(ast_t* a, ast_t* b)
 {
   return (ast_data(a) == ast_data(b)) &&
@@ -2373,9 +2349,9 @@ static bare_relation_t compare_bare_types(compile_t* c, ast_t* value,
   return stopped ? BARE_UNDECIDED : BARE_UNRELATED;
 }
 
-// Whether the type of a bare element or a pointer in a value, and the type that
-// a member of the holder has for this element, are related: one of the two is a
-// subtype of the other. At least one of them is a bare type.
+// Whether the type of a bare element in a value, and the bare type that a
+// member of the holder has for this element, are related: one of the two is a
+// subtype of the other.
 static bare_relation_t bare_types_related(compile_t* c, ast_t* value,
   ast_t* member)
 {
@@ -2417,14 +2393,6 @@ static bare_relation_t bare_types_related(compile_t* c, ast_t* value,
 // the widest one. So `type` is also compared with the other tuple types of the
 // union.
 //
-// An element with the type Pointer[None] in `tuple` can be a pointer or a bare
-// value. In ((Pointer[None] tag, C ref) | (@{(): None}, C tag)), the C in both
-// tuples is traced as a tag, so the objects in its fields can be freed while
-// the C is held. No code can read them. A match rejects an operand with a bare
-// type, and it can't capture the C on its own as a C ref, because the C can be
-// a C tag. If the first of these changes (#7715), a match must still not take
-// the C out of such a union as ref.
-//
 // If the result is BARE_UNDECIDED and `stopped` isn't NULL, `stopped` gets a
 // copy of each type for which the comparison with `type` is undecided. The bare
 // type `type` can hold the element if any one of them is related to it.
@@ -2433,7 +2401,7 @@ static bare_relation_t may_be_held_as_bare(compile_t* c, reach_type_t* tuple,
 {
   reach_type_t* t = tuple->fields[index].type;
 
-  if((t->bare_method == NULL) && !is_pointer(t->ast))
+  if(t->bare_method == NULL)
     return BARE_UNRELATED;
 
   bare_relation_t result = bare_types_related(c, t->ast, type);
@@ -2454,7 +2422,7 @@ static bare_relation_t may_be_held_as_bare(compile_t* c, reach_type_t* tuple,
     {
       ast_t* unfolded;
       ast_t* elem = unfold_alias(ast_childidx(m, index), &unfolded);
-      bare_relation_t related = (bare_element(c, elem) == BARE_BY_TYPE) ?
+      bare_relation_t related = is_bare_element(c, elem) ?
         bare_types_related(c, elem, type) : BARE_UNRELATED;
 
       if(related == BARE_UNDECIDED)
@@ -2576,8 +2544,7 @@ static void tuple_matcher_body(compile_t* c, tuple_matcher_t* m)
     LLVMBasicBlockRef next = codegen_block(c, "element");
     ast_t* unfolded;
     ast_t* elem_type = unfold_alias(elem, &unfolded);
-    bare_element_t elem_bare = bare_element(c, elem_type);
-    LLVMValueRef match = (elem_bare == BARE_BY_TYPE) ?
+    LLVMValueRef match = is_bare_element(c, elem_type) ?
       bare_match(c, desc, n, j, elem_type) : NULL;
 
     if(unfolded != NULL)
@@ -2598,8 +2565,7 @@ static void tuple_matcher_body(compile_t* c, tuple_matcher_t* m)
     {
       // Never load a bare field as a pointer.
       LLVMBasicBlockRef not_bare = codegen_block(c, "not_bare");
-      LLVMBuildCondBr(c->builder, bare,
-        (elem_bare == BARE_ALWAYS) ? next : no, not_bare);
+      LLVMBuildCondBr(c->builder, bare, no, not_bare);
       box_continue(c, not_bare);
     }
 
@@ -4402,7 +4368,7 @@ typedef struct check_slot_t
   reach_type_t* tuple;
   size_t index;
 
-  // NULL for a bare value or a pointer, which line_up_bare compares.
+  // NULL for a bare value, which line_up_bare compares.
   check_types_t* types;
   check_cell_t* cells;
   check_seen_t* seen;
@@ -4793,8 +4759,7 @@ static bool has_bare_element(compile_t* c, ast_t* type)
     {
       ast_t* unfolded;
       ast_t* elem = unfold_alias(e, &unfolded);
-      found = (bare_element(c, elem) == BARE_BY_TYPE) ||
-        has_bare_element(c, elem);
+      found = is_bare_element(c, elem) || has_bare_element(c, elem);
 
       if(unfolded != NULL)
         ast_free_unattached(unfolded);
@@ -4804,24 +4769,6 @@ static bool has_bare_element(compile_t* c, ast_t* type)
   ast_free_unattached(tuples);
   ast_free_unattached(ifaces);
   return found;
-}
-
-// Whether the element type `type` can hold element `index` of a tuple that has
-// the descriptor of `tuple`. The element is a concrete value and not a tuple.
-// This is what tuple_matcher_body does for such an element, at compile time.
-// See may_be_held_as_bare for `stopped`.
-static bare_relation_t element_held(compile_t* c, reach_type_t* tuple,
-  size_t index, ast_t* type, ast_t* stopped)
-{
-  reach_type_t* t = tuple->fields[index].type;
-  bare_element_t bare = bare_element(c, type);
-
-  if(bare == BARE_BY_TYPE)
-    return may_be_held_as_bare(c, tuple, index, type, stopped);
-
-  bool holds = (t->bare_method != NULL) ? (bare == BARE_ALWAYS) :
-    type_holds(c, type, t, NULL);
-  return holds ? BARE_RELATED : BARE_UNRELATED;
 }
 
 static int compare_type_names(const void* a, const void* b)
@@ -4998,7 +4945,8 @@ static bool seen_rows(check_slot_t* slot, check_row_t* rows)
   return false;
 }
 
-// The rows that can hold the value of `slot`, a bare value or a pointer.
+// The rows that can hold the value of `slot`, a bare value. This is what
+// tuple_matcher_body does for such an element, at compile time.
 static check_row_t* line_up_bare(check_t* k, check_block_t** blocks,
   check_slot_t* slot, check_row_t* rows)
 {
@@ -5007,7 +4955,7 @@ static check_row_t* line_up_bare(check_t* k, check_block_t** blocks,
 
   for(check_row_t* row = rows; row != NULL; row = row->next)
   {
-    // An empty interface can't hold a tuple with a bare element or a pointer.
+    // An empty interface can't hold a tuple with a bare element.
     if(row->cells->type == NULL)
       continue;
 
@@ -5016,8 +4964,11 @@ static check_row_t* line_up_bare(check_t* k, check_block_t** blocks,
     check_row_t next = *row;
     next.cells = row->cells->next;
     ast_t* stopped = ast_from(type, TK_UNIONTYPE);
-    bare_relation_t related = element_held(c, slot->tuple, slot->index, type,
-      stopped);
+    bare_relation_t related = BARE_UNRELATED;
+
+    if(is_bare_element(c, type))
+      related = may_be_held_as_bare(c, slot->tuple, slot->index, type,
+        stopped);
 
     if(related == BARE_RELATED)
       merge_check_row(blocks, &result, &next);
@@ -5095,7 +5046,7 @@ static bool can_conflict(check_slot_t* slots, check_row_t* rows,
 // separately.
 static int slot_order(reach_type_t* t)
 {
-  if((t->bare_method != NULL) || is_pointer(t->ast))
+  if(t->bare_method != NULL)
     return 0;
 
   if(t->is_trait)

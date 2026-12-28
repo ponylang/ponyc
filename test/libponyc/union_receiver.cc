@@ -481,7 +481,7 @@ TEST_F(UnionReceiverTest, AddressofGivesTheSignatureWithOneCapability)
   for(const char* second : {"val", "box"})
   {
     std::string src =
-      "use @sink[None](self: Any tag, fn: Pointer[None] tag)\n"
+      "use @sink[None](self: Any tag, ...)\n"
       "class C\n"
       "  new create() => None\n"
       "class C1\n"

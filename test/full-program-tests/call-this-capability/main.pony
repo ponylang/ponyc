@@ -4,8 +4,7 @@
 // exception is the one that uses the address of a method, where only the output
 // shows the version.
 
-use @bsearch[Pointer[None]](key: C tag, base: Any tag, n: USize, size: USize,
-  compare: Pointer[None] tag)
+use @call_compare[I32](self: C tag, h: Any val, ...)
 
 class val Holder[A]
   new val create() => None
@@ -135,14 +134,13 @@ primitive Calls
   =>
     log.push(match h | c() => "same" else "another version" end)
 
-  // The C library's `bsearch` calls the method on `c`, with `h`. If the method
-  // returns 0, it gives back a pointer to `h`, and else a null pointer.
+  // C calls the method on `c`, with `h`, and gives back what it returns.
   fun address_box[T: K trn, A: C ref](log: Array[String] ref,
     c: {(): T->A} val, h: Holder[String box])
   =>
     let c' = c()
-    let found = @bsearch(c', h, 1, 1, addressof c'.compare)
-    log.push(if found.is_null() then "another version" else "same" end)
+    let result = @call_compare(c', h, addressof c'.compare)
+    log.push(if result == 0 then "same" else "another version" end)
 
 // A type that provides this gets a copy of each method, in which B is always
 // sendable. The capability of `this` stays the one that was checked here.

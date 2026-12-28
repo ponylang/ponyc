@@ -3086,8 +3086,6 @@ static bool concrete_rules_out(ast_t* a, ast_t* b, bool* stopped,
   if((b == NULL) || (ast_id(a) != TK_NOMINAL) || !is_known(a))
     return false;
 
-  // A bare lambda can also be a Pointer[None], but a bare type can't be in an
-  // intersection, or in a constraint with an `&`.
   if(is_distinct_concrete_nominal(a, b))
     return true;
 
@@ -3967,6 +3965,13 @@ static bool is_tuple_sub_x(ast_t* sub, ast_t* super, check_cap_t check_cap,
   return false;
 }
 
+// No type is a subtype of a concrete type with another definition. These rely
+// on that: defs_rule_out_subtype, is_distinct_concrete_nominal and
+// is_part_sub_part in this file, nominal_sub_no in type/overlap.c, refute_pair
+// and atom_pair_unsatisfiable in type/guard.c, object_can_have_nominal in
+// expr/reference.c, and never_fits in verify/consumed_field.c. A change to the
+// rule needs the same change in each, or they can say that two types are
+// unrelated when one is a subtype of the other.
 static bool is_nominal_sub_entity(ast_t* sub, ast_t* super,
   check_cap_t check_cap, errorframe_t* errorf, pass_opt_t* opt)
 {
@@ -3977,33 +3982,19 @@ static bool is_nominal_sub_entity(ast_t* sub, ast_t* super,
   ast_t* sub_def = (ast_t*)ast_data(sub);
   ast_t* super_def = (ast_t*)ast_data(super);
 
-  if(is_bare(sub, opt) && is_pointer(super))
-  {
-    ast_t* super_typeargs = ast_childidx(super, 2);
-    ast_t* super_typearg = ast_child(super_typeargs);
-
-    // A bare type is a subtype of Pointer[None]. Keep in sync with
-    // guard.c (is_bare_pointer_exception): removing this rule from only one
-    // side causes false or missed guard refutation. Also keep in sync with
-    // bare_element and may_be_held_as_bare in gentrace.c, which match a bare
-    // tuple element: a mismatch there traces a sibling element with the wrong
-    // mode.
-    //
-    // This is the only rule that makes a type a subtype of a concrete type
-    // with another definition. type/overlap.c's bare_under_pointer mirrors
-    // it, and so does defs_rule_out_subtype in this file; a new rule of this
-    // kind needs a case in both, or could_overlap can say that two types never
-    // overlap when they do, and reach.c can miss a subtype.
-    if(is_none(super_typearg))
-      return true;
-  }
-
   if(sub_def != super_def)
   {
     if(errorf != NULL)
     {
       ast_error_frame(errorf, sub, "%s is not a subtype of %s",
         ast_print_type(sub, opt->strtab), ast_print_type(super, opt->strtab));
+
+      if(is_pointer(super) && is_bare(sub, opt))
+      {
+        ast_error_frame(errorf, sub,
+          "a C function pointer needs a bare lambda type, @{(...): R}, and not "
+          "a Pointer");
+      }
     }
 
     return false;
@@ -5582,6 +5573,9 @@ static PONY_NOINLINE bool can_provide_methods(ast_t* sub, ast_t* super,
       ast_error_frame(errorf, sub,
         "%s is not a subtype of %s: their bareness differ",
         ast_print_type(sub, opt->strtab), ast_print_type(super, opt->strtab));
+
+      if(is_pointer(sub))
+        ast_error_frame(errorf, sub, POINTER_NOT_BARE_NOTE);
     }
 
     return false;
@@ -8204,52 +8198,49 @@ static bool pre_boundary_local_refutes(ast_t* sub, ast_t* super,
 {
   if((ast_id(sub) == TK_NOMINAL) && (ast_id(super) == TK_NOMINAL))
   {
-    if(!(is_bare(sub, opt) && is_pointer(super)))
-    {
-      if(!is_sub_cap_and_eph(sub, super, check_cap, errorf, opt))
-        return true;
+    if(!is_sub_cap_and_eph(sub, super, check_cap, errorf, opt))
+      return true;
 
-      if(is_bare(sub, opt) != is_bare(super, opt))
+    if(is_bare(sub, opt) != is_bare(super, opt))
+    {
+      if(errorf != NULL)
+      {
+        ast_error_frame(errorf, sub,
+          "%s is not a subtype of %s: their bareness differ",
+          ast_print_type(sub, opt->strtab),
+          ast_print_type(super, opt->strtab));
+      }
+
+      return true;
+    }
+
+    ast_t* sub_def = (ast_t*)ast_data(sub);
+    ast_t* super_def = (ast_t*)ast_data(super);
+
+    if(sub_def != super_def)
+    {
+      if(ast_id(sub_def) == TK_STRUCT)
+      {
+        struct_cant_be_x(sub, super, errorf,
+          (ast_id(super_def) == TK_INTERFACE) ? "an interface" :
+            ((ast_id(super_def) == TK_TRAIT) ? "a trait" : "another type"),
+          opt);
+        return true;
+      }
+
+      if(ast_has_annotation(sub_def, "nosupertype", opt->strtab))
       {
         if(errorf != NULL)
         {
           ast_error_frame(errorf, sub,
-            "%s is not a subtype of %s: their bareness differ",
+            "%s is not a subtype of %s: %s has the \\nosupertype\\ "
+            "annotation",
             ast_print_type(sub, opt->strtab),
-            ast_print_type(super, opt->strtab));
+            ast_print_type(super, opt->strtab),
+            ast_print_type(sub, opt->strtab));
         }
 
         return true;
-      }
-
-      ast_t* sub_def = (ast_t*)ast_data(sub);
-      ast_t* super_def = (ast_t*)ast_data(super);
-
-      if(sub_def != super_def)
-      {
-        if(ast_id(sub_def) == TK_STRUCT)
-        {
-          struct_cant_be_x(sub, super, errorf,
-            (ast_id(super_def) == TK_INTERFACE) ? "an interface" :
-              ((ast_id(super_def) == TK_TRAIT) ? "a trait" : "another type"),
-            opt);
-          return true;
-        }
-
-        if(ast_has_annotation(sub_def, "nosupertype", opt->strtab))
-        {
-          if(errorf != NULL)
-          {
-            ast_error_frame(errorf, sub,
-              "%s is not a subtype of %s: %s has the \\nosupertype\\ "
-              "annotation",
-              ast_print_type(sub, opt->strtab),
-              ast_print_type(super, opt->strtab),
-              ast_print_type(sub, opt->strtab));
-          }
-
-          return true;
-        }
       }
     }
   }
@@ -8341,13 +8332,9 @@ static uint8_t get_cache_mode(check_cap_t check_cap, pass_opt_t* opt)
 // the check kind: against an interface (is_nominal_sub_interface) or an
 // entity (is_nominal_sub_entity). A trait is checked by what the subtype
 // provides at the trait's capability, so it isn't.
-static bool is_capless_assumption(ast_t* sub, ast_t* super, pass_opt_t* opt)
+static bool is_capless_assumption(ast_t* sub, ast_t* super)
 {
   if((ast_id(sub) != TK_NOMINAL) || (ast_id(super) != TK_NOMINAL))
-    return false;
-
-  // A bare type is a subtype of Pointer[None] whatever the capabilities.
-  if(is_bare(sub, opt) && is_pointer(super))
     return false;
 
   switch(ast_id((ast_t*)ast_data(super)))
@@ -9592,9 +9579,9 @@ static bool is_part_sub_part(ast_t* sub, ast_t* super, check_cap_t check_cap,
   // Two types that are made only of classes, structs, primitives and actors,
   // and that differ in more than capabilities, are never related. A check level
   // by level takes time that grows with the depth of the types, and reach
-  // compares many deep ones. A bare type is a subtype of Pointer[None].
+  // compares many deep ones.
   if((errorf == NULL) && has_only_entities(super) && has_only_entities(sub) &&
-    !is_pointer(super) && !type_assume_same(sub, super, false))
+    !type_assume_same(sub, super, false))
     return false;
 
   // Fast syntactic interface reflexivity (design/PONY_LANGUAGE_DESIGN.md):
@@ -9653,7 +9640,7 @@ static bool is_part_sub_part(ast_t* sub, ast_t* super, check_cap_t check_cap,
     // cycle on it still compares the query's capabilities. Assuming the
     // structure once, not once for each capability and check kind, keeps a
     // recursive interface's check from trying every order of them.
-    structural = is_capless_assumption(sub, super, opt);
+    structural = is_capless_assumption(sub, super);
     tag = structural ?
       (ASSUME_TAG_CAPLESS | (cache_mode &
         (CACHE_MODE_THIS_CAN_BE_REF | CACHE_MODE_DONTCARE_EXACT |
@@ -11973,11 +11960,8 @@ bool defs_rule_out_subtype(ast_t* sub, ast_t* super)
         case TK_PRIMITIVE:
         case TK_CLASS:
         case TK_ACTOR:
-          return true;
-
         case TK_STRUCT:
-          // A bare type is a subtype of Pointer[None].
-          return !is_pointer(super);
+          return true;
 
         case TK_TRAIT:
           return !class_provides_trait(sub_def, super_def);
@@ -12300,470 +12284,4 @@ class_antecedent_caps_t classify_class_antecedent_caps(pass_opt_t* opt,
     class_any, type);
   ast_free_unattached(class_any);
   return res;
-}
-
-#define NONE_MEMO_FALSE ((const void*)(uintptr_t)1)
-#define NONE_MEMO_TRUE  ((const void*)(uintptr_t)2)
-
-typedef struct none_memo_t
-{
-  alias_memo_t* arg_aliases;
-  alias_memo_t* con_aliases;
-  astlist_t* active_arg_aliases;
-  astlist_t* active_con_aliases;
-  astlist_t* active_tps;
-  size_t tp_depth;
-  astlist_t* con_tp_true;
-  astlist_t* con_tp_false;
-} none_memo_t;
-
-static bool none_active_aliases_has(astlist_t* active, ast_t* alias_ref)
-{
-  for(astlist_t* p = active; p != NULL; p = astlist_next(p))
-  {
-    if(type_same_tree((ast_t*)astlist_data(p), alias_ref))
-      return true;
-  }
-
-  return false;
-}
-
-static size_t none_active_tp_depth(astlist_t* active, size_t depth, ast_t* def)
-{
-  size_t d = depth;
-
-  for(astlist_t* p = active; p != NULL; p = astlist_next(p))
-  {
-    d--;
-
-    if(astlist_data(p) == def)
-      return d;
-  }
-
-  return SIZE_MAX;
-}
-
-static bool entity_provides_trait_rec(ast_t* entity, ast_t* target,
-  astlist_t** seen_entities, alias_memo_t** seen_aliases);
-
-static bool provides_item_has_trait(ast_t* item, ast_t* target,
-  astlist_t** seen_entities, alias_memo_t** seen_aliases)
-{
-  if(item == NULL)
-    return false;
-
-  switch(ast_id(item))
-  {
-    case TK_ISECTTYPE:
-      for(ast_t* c = ast_child(item); c != NULL; c = ast_sibling(c))
-      {
-        if(provides_item_has_trait(c, target, seen_entities, seen_aliases))
-          return true;
-      }
-      return false;
-
-    case TK_TYPEALIASREF:
-    {
-      const void* ignored;
-
-      if(alias_memo_get(*seen_aliases, item, &ignored))
-        return false;
-
-      alias_memo_add(seen_aliases, item, NULL);
-      ast_t* unfolded = typealias_unfold_nested(item);
-
-      if(unfolded == NULL)
-        return false;
-
-      bool r = provides_item_has_trait(unfolded, target, seen_entities,
-        seen_aliases);
-      ast_free_unattached(unfolded);
-      return r;
-    }
-
-    case TK_NOMINAL:
-    {
-      ast_t* pdef = (ast_t*)ast_data(item);
-
-      if(pdef == target)
-        return true;
-
-      return (pdef != NULL) && (ast_id(pdef) == TK_TRAIT) &&
-        entity_provides_trait_rec(pdef, target, seen_entities, seen_aliases);
-    }
-
-    default:
-      return false;
-  }
-}
-
-static bool entity_provides_trait_rec(ast_t* entity, ast_t* target,
-  astlist_t** seen_entities, alias_memo_t** seen_aliases)
-{
-  if((entity == NULL) || (astlist_find(*seen_entities, entity) != NULL))
-    return false;
-
-  *seen_entities = astlist_push(*seen_entities, entity);
-  ast_t* provides = ast_childidx(entity, 3);
-
-  if((provides == NULL) || (ast_id(provides) != TK_PROVIDES))
-    return false;
-
-  for(ast_t* p = ast_child(provides); p != NULL; p = ast_sibling(p))
-  {
-    if(provides_item_has_trait(p, target, seen_entities, seen_aliases))
-      return true;
-  }
-
-  return false;
-}
-
-static bool builtin_none_provides_trait(ast_t* trait_def)
-{
-  if(!ast_in_builtin(trait_def))
-    return false;
-
-  ast_t* none_def = program_builtin_none(trait_def);
-
-  if(none_def == NULL)
-    return false;
-
-  astlist_t* seen_entities = NULL;
-  alias_memo_t* seen_aliases = NULL;
-  bool provides = entity_provides_trait_rec(none_def, trait_def,
-    &seen_entities, &seen_aliases);
-  alias_memo_free(seen_aliases);
-  astlist_free(seen_entities);
-  return provides;
-}
-
-static bool constraint_allows_none_rec(ast_t* con, none_memo_t* memo,
-  size_t* min_tp_cycle, bool* hit_alias_cycle)
-{
-  if((con == NULL) || (ast_id(con) == TK_NONE))
-    return true;
-
-  switch(ast_id(con))
-  {
-    case TK_NOMINAL:
-    {
-      if(is_none(con) || is_bare_cap_set(con))
-        return true;
-
-      ast_t* def = (ast_t*)ast_data(con);
-
-      if(def == NULL)
-        return true;
-
-      switch(ast_id(def))
-      {
-        case TK_INTERFACE:
-          return true;
-
-        case TK_TRAIT:
-          return builtin_none_provides_trait(def);
-
-        default:
-          return false;
-      }
-    }
-
-    case TK_TYPEPARAMREF:
-    {
-      ast_t* def = (ast_t*)ast_data(con);
-
-      if(def == NULL)
-        return true;
-
-      size_t active_d = none_active_tp_depth(memo->active_tps, memo->tp_depth,
-        def);
-
-      if(active_d != SIZE_MAX)
-      {
-        if(active_d < *min_tp_cycle)
-          *min_tp_cycle = active_d;
-
-        return true;
-      }
-
-      if(astlist_find(memo->con_tp_true, def) != NULL)
-        return true;
-
-      if(astlist_find(memo->con_tp_false, def) != NULL)
-        return false;
-
-      ast_t* next = ast_childidx(def, 1);
-
-      if((next == NULL) || (ast_id(next) == TK_NONE) ||
-        is_own_constraint(next, def))
-        return true;
-
-      size_t my_depth = memo->tp_depth;
-      memo->active_tps = astlist_push(memo->active_tps, def);
-      memo->tp_depth++;
-      size_t sub_min = SIZE_MAX;
-      bool sub_alias = false;
-      bool ok = constraint_allows_none_rec(next, memo, &sub_min, &sub_alias);
-      ast_t* popped = NULL;
-      memo->active_tps = astlist_pop(memo->active_tps, &popped);
-      memo->tp_depth--;
-
-      if(!sub_alias && (sub_min >= my_depth))
-      {
-        if(ok)
-          memo->con_tp_true = astlist_push(memo->con_tp_true, def);
-        else
-          memo->con_tp_false = astlist_push(memo->con_tp_false, def);
-      } else {
-        if(sub_alias)
-          *hit_alias_cycle = true;
-
-        if(sub_min < *min_tp_cycle)
-          *min_tp_cycle = sub_min;
-      }
-
-      return ok;
-    }
-
-    case TK_ARROW:
-      return constraint_allows_none_rec(ast_childidx(con, 1), memo,
-        min_tp_cycle, hit_alias_cycle);
-
-    case TK_UNIONTYPE:
-      for(ast_t* child = ast_child(con); child != NULL;
-        child = ast_sibling(child))
-      {
-        if(constraint_allows_none_rec(child, memo, min_tp_cycle,
-          hit_alias_cycle))
-          return true;
-      }
-      return false;
-
-    case TK_ISECTTYPE:
-    {
-      ast_t* child = ast_child(con);
-
-      if(child == NULL)
-        return false;
-
-      for(; child != NULL; child = ast_sibling(child))
-      {
-        if(!constraint_allows_none_rec(child, memo, min_tp_cycle,
-          hit_alias_cycle))
-          return false;
-      }
-
-      return true;
-    }
-
-    case TK_TYPEALIASREF:
-    {
-      if(none_active_aliases_has(memo->active_con_aliases, con))
-      {
-        *hit_alias_cycle = true;
-        return true;
-      }
-
-      const void* cached = NULL;
-
-      if(alias_memo_get(memo->con_aliases, con, &cached))
-        return cached == NONE_MEMO_TRUE;
-
-      ast_t* unfolded = typealias_unfold_nested(con);
-
-      if(unfolded == NULL)
-        return true;
-
-      memo->active_con_aliases = astlist_push(memo->active_con_aliases, con);
-      size_t sub_min = SIZE_MAX;
-      bool sub_alias = false;
-      bool ok = constraint_allows_none_rec(unfolded, memo, &sub_min,
-        &sub_alias);
-      ast_t* popped = NULL;
-      memo->active_con_aliases = astlist_pop(memo->active_con_aliases, &popped);
-      ast_free_unattached(unfolded);
-
-      if(!sub_alias && (sub_min == SIZE_MAX))
-      {
-        alias_memo_add(&memo->con_aliases, con,
-          ok ? NONE_MEMO_TRUE : NONE_MEMO_FALSE);
-      } else {
-        if(sub_alias)
-          *hit_alias_cycle = true;
-
-        if(sub_min < *min_tp_cycle)
-          *min_tp_cycle = sub_min;
-      }
-
-      return ok;
-    }
-
-    default:
-      return false;
-  }
-}
-
-static bool arg_may_be_none_rec(ast_t* arg, none_memo_t* memo,
-  size_t* min_tp_cycle, bool* hit_alias_cycle)
-{
-  if(arg == NULL)
-    return false;
-
-  switch(ast_id(arg))
-  {
-    case TK_NOMINAL:
-      return is_none(arg);
-
-    case TK_TYPEPARAMREF:
-      return constraint_allows_none_rec(arg, memo, min_tp_cycle,
-        hit_alias_cycle);
-
-    case TK_ARROW:
-      return arg_may_be_none_rec(ast_childidx(arg, 1), memo, min_tp_cycle,
-        hit_alias_cycle);
-
-    case TK_UNIONTYPE:
-    case TK_ISECTTYPE:
-    {
-      ast_t* child = ast_child(arg);
-
-      if(child == NULL)
-        return false;
-
-      for(; child != NULL; child = ast_sibling(child))
-      {
-        if(!arg_may_be_none_rec(child, memo, min_tp_cycle, hit_alias_cycle))
-          return false;
-      }
-
-      return true;
-    }
-
-    case TK_TYPEALIASREF:
-    {
-      if(none_active_aliases_has(memo->active_arg_aliases, arg))
-      {
-        *hit_alias_cycle = true;
-        return false;
-      }
-
-      const void* cached = NULL;
-
-      if(alias_memo_get(memo->arg_aliases, arg, &cached))
-        return cached == NONE_MEMO_TRUE;
-
-      ast_t* unfolded = typealias_unfold_nested(arg);
-
-      if(unfolded == NULL)
-        return true;
-
-      memo->active_arg_aliases = astlist_push(memo->active_arg_aliases, arg);
-      size_t sub_min = SIZE_MAX;
-      bool sub_alias = false;
-      bool r = arg_may_be_none_rec(unfolded, memo, &sub_min, &sub_alias);
-      ast_t* popped = NULL;
-      memo->active_arg_aliases = astlist_pop(memo->active_arg_aliases, &popped);
-      ast_free_unattached(unfolded);
-
-      if(!sub_alias && (sub_min == SIZE_MAX))
-      {
-        alias_memo_add(&memo->arg_aliases, arg,
-          r ? NONE_MEMO_TRUE : NONE_MEMO_FALSE);
-      } else {
-        if(sub_alias)
-          *hit_alias_cycle = true;
-
-        if(sub_min < *min_tp_cycle)
-          *min_tp_cycle = sub_min;
-      }
-
-      return r;
-    }
-
-    default:
-      return false;
-  }
-}
-
-static bool type_is_pointer_none_or_open_rec(ast_t* type, alias_memo_t** seen)
-{
-  while((type != NULL) && (ast_id(type) == TK_ARROW))
-    type = ast_childidx(type, 1);
-
-  if(type == NULL)
-    return false;
-
-  if(ast_id(type) == TK_TYPEALIASREF)
-  {
-    const void* ignored;
-
-    if(alias_memo_get(*seen, type, &ignored))
-      return false;
-
-    alias_memo_add(seen, type, NULL);
-    ast_t* unfolded = typealias_unfold_nested(type);
-
-    if(unfolded == NULL)
-      return false;
-
-    bool r = type_is_pointer_none_or_open_rec(unfolded, seen);
-    ast_free_unattached(unfolded);
-    return r;
-  }
-
-  if(!is_pointer(type))
-    return false;
-
-  ast_t* arg = ast_child(ast_childidx(type, 2));
-
-  if(arg == NULL)
-    return false;
-
-  none_memo_t memo = { NULL, NULL, NULL, NULL, NULL, 0, NULL, NULL };
-  size_t min_tp_cycle = SIZE_MAX;
-  bool hit_alias_cycle = false;
-  bool r = arg_may_be_none_rec(arg, &memo, &min_tp_cycle, &hit_alias_cycle);
-  pony_assert(memo.active_arg_aliases == NULL);
-  pony_assert(memo.active_con_aliases == NULL);
-  pony_assert(memo.active_tps == NULL);
-  pony_assert(memo.tp_depth == 0);
-  alias_memo_free(memo.arg_aliases);
-  alias_memo_free(memo.con_aliases);
-  astlist_free(memo.con_tp_true);
-  astlist_free(memo.con_tp_false);
-  return r;
-}
-
-bool type_is_pointer_none_or_open(ast_t* type)
-{
-  while((type != NULL) && (ast_id(type) == TK_ARROW))
-    type = ast_childidx(type, 1);
-
-  if((type == NULL) ||
-    ((ast_id(type) != TK_TYPEALIASREF) && !is_pointer(type)))
-    return false;
-
-  unfold_scope_begin();
-  alias_memo_t* seen = NULL;
-  bool r = type_is_pointer_none_or_open_rec(type, &seen);
-  alias_memo_free(seen);
-  unfold_scope_end();
-  return r;
-}
-
-bool nominal_admits_bare_val(ast_t* type, bool allow_pointer)
-{
-  if((type == NULL) || (ast_id(type) != TK_NOMINAL))
-    return false;
-
-  if(is_bare_nominal(type))
-    return true;
-
-  if(allow_pointer && type_is_pointer_none_or_open(type))
-    return true;
-
-  if(is_bare_cap_set(type))
-    return (capset_of(type_cap(type), type_eph(type)) & CAPSET_VAL) != 0;
-
-  return false;
 }

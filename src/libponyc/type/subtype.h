@@ -9,6 +9,11 @@
 
 PONY_EXTERN_C_BEGIN
 
+/// The error note for a `Pointer` where a C function pointer is needed.
+#define POINTER_NOT_BARE_NOTE \
+  "a Pointer isn't a C function pointer, and a bare lambda type has no null " \
+  "value"
+
 // The recursion-divergence guard stops a check once its types have grown this
 // many times (type_assume_growth), or as many times as one of its generic types
 // has type parameters, if that's more. The first stop in a check can be one
@@ -602,19 +607,6 @@ typedef struct
  */
 class_antecedent_caps_t classify_class_antecedent_caps(pass_opt_t* opt,
   ast_t* class_def, ast_t* type);
-
-/**
- * Return true if `type` is `Pointer[A]` (directly or through arrows or type
- * aliases) where `A` is `None` or can instantiate to `None`.
- */
-bool type_is_pointer_none_or_open(ast_t* type);
-
-/**
- * Return true if the nominal `type` admits a bare `val` inhabitant: a bare
- * nominal, a `Pointer[None]`/open pointer (when `allow_pointer` is true), or a
- * bare capability set that includes `val`.
- */
-bool nominal_admits_bare_val(ast_t* type, bool allow_pointer);
 
 PONY_EXTERN_C_END
 

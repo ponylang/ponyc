@@ -1029,9 +1029,8 @@ TEST_F(OverlapTest, StructNosupertypeAndBareness)
   OVERLAP_BOTH(NO, "c_bare", "i_any");
 }
 
-// A bare type is a subtype of `Pointer[None]`, although `Pointer` is a
-// concrete type with another definition. `Pointer[B]` can be `Pointer[None]`.
-TEST_F(OverlapTest, BareTypeUnderPointerNone)
+// A bare type and a `Pointer` never overlap, whatever the type argument is.
+TEST_F(OverlapTest, BareTypeAndPointer)
 {
   const char* src =
     "class CB[A]\n"
@@ -1046,11 +1045,11 @@ TEST_F(OverlapTest, BareTypeUnderPointerNone)
 
   TEST_COMPILE(src);
 
-  OVERLAP_BOTH(MAYBE, "cb_a", "ip_b");
-  OVERLAP_BOTH(MAYBE, "cb_a", "ip_none");
+  OVERLAP_BOTH(NO, "cb_a", "ip_b");
+  OVERLAP_BOTH(NO, "cb_a", "ip_none");
   OVERLAP_BOTH(NO, "cb_a", "ip_u8");
-  OVERLAP_BOTH(MAYBE, "bare", "ptr_none");
-  OVERLAP_BOTH(MAYBE, "bare_a", "ptr_b");
+  OVERLAP_BOTH(NO, "bare", "ptr_none");
+  OVERLAP_BOTH(NO, "bare_a", "ptr_b");
   OVERLAP_BOTH(NO, "bare_a", "ptr_u8");
 }
 
@@ -4921,11 +4920,11 @@ static bool names_typeparam(ast_t* type, ast_t* typeparam)
 // recursive alias R that is the same type as TWrap[R], a recursive alias
 // through a union, structurally equal interfaces, an F-bounded class,
 // `Any tag` and a tuple that a union with `Any tag` absorbs, type arguments
-// with capabilities, a bare lambda type, `Pointer[None]`, which every bare
-// type is a subtype of, a class that provides a trait and an interface, an
-// alias whose body holds `^`, and an interface with no methods. Each pair
-// marked to give NO reaches a rule that gives NO, and each pair has at least
-// one substitution that meets the constraints.
+// with capabilities, a bare lambda type, `Pointer[None]`, a class that
+// provides a trait and an interface, an alias whose body holds `^`, and an
+// interface with no methods. Each pair marked to give NO reaches a rule that
+// gives NO, and each pair has at least one substitution that meets the
+// constraints.
 TEST_F(OverlapTest, NoIsSoundForWitnessSubstitutions)
 {
   const char* src =
@@ -5132,7 +5131,7 @@ TEST_F(OverlapTest, NoIsSoundForWitnessSubstitutions)
     {"wrap_iso_alias", "wrap_tag", false},
     {"wrap_trn_alias", "wrap_box", false},
     {"wrap_sa_eph", "wrap_iso", false},
-    {"c_bare_a", "i_ptr_b", false},
+    {"c_bare_a", "i_ptr_b", true},
     {"tg_a", "ig_b", false},
     {"pair_a_wrap_se", "pair_a_wrap_eph", false},
     {"box_a_u8", "box_u8_string", false},
@@ -5492,7 +5491,7 @@ TEST_F(OverlapTest, AnonymousTypesInEveryOrder)
     "use o = \"other\"\n"
     "use @take_fn[None](fn: {(U8): U8})\n"
     "use @plain[U8]()\n"
-    "use @sink[None](fn: Pointer[None] tag)\n"
+    "use @sink[None](...)\n"
     "use @get_fn[{(U32): U32}]()\n"
     "use @get_other_fn[{(U64): U64}]()\n"
     "interface Iu8\n"
@@ -5792,7 +5791,7 @@ TEST_F(OverlapTest, AnonymousDefaultArgumentsInEveryOrder)
   DO(check_every_order(src, {{"c", "u"}}, 24));
 
   const char* bare =
-    "use @sink[None](fn: Pointer[None] tag)\n"
+    "use @sink[None](...)\n"
     "class Caller1\n"
     "  fun go() => Callee.k(None)\n"
     "class Caller2\n"

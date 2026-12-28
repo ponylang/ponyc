@@ -6484,6 +6484,14 @@ static bool bare_alias_stack_has(const bare_alias_stack_t* stack, ast_t* type)
   return false;
 }
 
+// Whether a bare lambda, which is always a `val`, can have the nominal type
+// `type`.
+static bool nominal_admits_bare_val(ast_t* type)
+{
+  return is_bare_nominal(type) || (is_bare_cap_set(type) &&
+    ((capset_of(type_cap(type), type_eph(type)) & CAPSET_VAL) != 0));
+}
+
 static bool bare_fp_eval(ast_t* type, bare_fp_t* fp,
   const bare_alias_stack_t* active_aliases, alias_memo_t** done_aliases,
   bool* hit_alias_cycle)
@@ -6553,7 +6561,7 @@ static bool bare_fp_eval(ast_t* type, bare_fp_t* fp,
         done_aliases, hit_alias_cycle);
 
     case TK_NOMINAL:
-      return nominal_admits_bare_val(type, true);
+      return nominal_admits_bare_val(type);
 
     case TK_TYPEPARAMREF:
     {

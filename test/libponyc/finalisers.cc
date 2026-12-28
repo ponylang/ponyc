@@ -2067,6 +2067,8 @@ TEST_F(FinalisersTest, BareLambdaThatCanSendAsFFIArgumentInFinal)
     {"let f = @{() => A}; @cb(f)", sends},
     {"let f = @{() => A}; @cb(f~apply())", sends},
     {"let f = @{() => A}; @cb(if n == 0 then f else f end)", sends},
+    {"@cb(if n == 0 then @{() => A} else @{() => A} end)", sends},
+    {"@cb(if n == 0 then stored else @{() => A} end)", sends},
     {"@cb(recover @{() => A} end)", sends},
     {"Maker.register_make()", sends},
     {"OnlyFor[A].register()", sends},
@@ -2111,7 +2113,7 @@ TEST_F(FinalisersTest, BareLambdaAsFFIArgumentInFinal)
     // callback to a C function that unregisters it.
     "@cb(stored)",
     "Maker.register(@{() => A})",
-    "@cb(if n == 0 then @{() => A} else @{() => A} end)"
+    "@cb(if n == 0 then stored else stored end)"
   };
 
   for(const char* use : uses)
@@ -2165,15 +2167,13 @@ TEST_F(FinalisersTest, FinalCannotCreateActorInASpecialization)
   TEST_ERRORS_1(src, "_final cannot create actors or send messages");
 }
 
-TEST_F(FinalisersTest, BareLambdaInIftypePointerNoneInFinal)
+TEST_F(FinalisersTest, BareLambdaInIftypeForFFIInFinal)
 {
   const char* prefix =
-    "use @cb_ptr[None](p: Pointer[None] tag)\n"
-    "use @cb_alias[None](p: VoidPtr)\n"
-    "use @cb_ptr_h[None](p: Pointer[None] tag, h: Helper box)\n"
-    "type VoidPtr is Pointer[None] tag\n"
-    "struct S\n"
-    "  var x: U8 = 0\n"
+    "use @cb_ptr[None](p: @{()})\n"
+    "use @cb_alias[None](p: Callback)\n"
+    "use @cb_ptr_h[None](p: @{(Helper box)}, h: Helper box)\n"
+    "type Callback is @{()}\n"
     "actor A\n"
     "  be go() => None\n"
     "class Helper\n"
@@ -2181,39 +2181,32 @@ TEST_F(FinalisersTest, BareLambdaInIftypePointerNoneInFinal)
     "  fun box send() => a.go()\n"
     "primitive Pick[X: Any #any]\n"
     "  fun direct() =>\n"
-    "    @cb_ptr(iftype X <: A then @{() => A} else Pointer[U8] end)\n"
+    "    @cb_ptr(iftype X <: A then @{() => A} else @{() => None} end)\n"
     "  fun else_bad() =>\n"
-    "    @cb_ptr(iftype X <: A then Pointer[U8] else @{() => A} end)\n"
-    "  fun nullable() =>\n"
-    "    @cb_ptr(iftype X <: A then @{() => A}\n"
-    "      else NullablePointer[S].none() end)\n"
-    "  fun usize_else() =>\n"
-    "    @cb_ptr(iftype X <: A then @{() => A} else USize(0) end)\n"
+    "    @cb_ptr(iftype X <: A then @{() => None} else @{() => A} end)\n"
     "  fun alias_param() =>\n"
-    "    @cb_alias(iftype X <: A then @{() => A} else Pointer[U8] end)\n"
+    "    @cb_alias(iftype X <: A then @{() => A} else @{() => None} end)\n"
     "  fun in_seq() =>\n"
     "    @cb_ptr((let t = U8(0); iftype X <: A then @{() => A}\n"
-    "      else Pointer[U8] end))\n"
+    "      else @{() => None} end))\n"
     "  fun nested() =>\n"
     "    @cb_ptr(iftype X <: A then\n"
-    "      iftype X <: A then @{() => A} else Pointer[I32] end\n"
-    "      else Pointer[U8] end)\n"
+    "      iftype X <: A then @{() => A} else @{() => None} end\n"
+    "      else @{() => None} end)\n"
     "  fun sends(h: Helper box) =>\n"
     "    @cb_ptr_h(iftype X <: A then @{(x: Helper box) => x.send()}\n"
-    "      else Pointer[U8] end, h)\n"
-    "  fun diff_sig() =>\n"
-    "    @cb_ptr(iftype X <: A then @{() => A} else @{(n: U8) => None} end)\n"
+    "      else @{(x: Helper box) => None} end, h)\n"
     "  fun if_in_branch(cond: Bool) =>\n"
     "    @cb_ptr(iftype X <: A then\n"
-    "      if cond then @{(n: U8) => A} else @{() => None} end\n"
-    "      else Pointer[U8] end)\n"
+    "      if cond then @{() => A} else @{() => None} end\n"
+    "      else @{() => None} end)\n"
     "  fun safe_then_bad_else(cond: Bool) =>\n"
     "    @cb_ptr(iftype X <: A then\n"
-    "      if cond then @{() => None} else @{(n: U8) => A} end\n"
-    "      else Pointer[U8] end)\n"
+    "      if cond then @{() => None} else @{() => A} end\n"
+    "      else @{() => None} end)\n"
     "  fun recover_wrap() =>\n"
     "    @cb_ptr(recover tag\n"
-    "      iftype X <: A then @{() => A} else @{(n: U8) => None} end end)\n"
+    "      iftype X <: A then @{() => A} else @{() => None} end end)\n"
     "  fun recover_jumps_else() =>\n"
     "    try\n"
     "      @cb_ptr(recover val\n"
@@ -2222,47 +2215,47 @@ TEST_F(FinalisersTest, BareLambdaInIftypePointerNoneInFinal)
     "  fun while_break(cond: Bool) =>\n"
     "    @cb_ptr(iftype X <: A then\n"
     "      while cond do\n"
-    "        if cond then break @{(n: U8) => A} end\n"
+    "        if cond then break @{() => A} end\n"
     "        @{() => None}\n"
     "      else\n"
-    "        @{(n: U16) => None}\n"
+    "        @{() => None}\n"
     "      end\n"
-    "      else Pointer[I32] end)\n"
+    "      else @{() => None} end)\n"
     "  fun nested_break_seq(cond: Bool) =>\n"
     "    @cb_ptr(iftype X <: A then\n"
     "      while cond do\n"
-    "        break (if cond then break @{(n: U8) => A} end; @{() => None})\n"
+    "        break (if cond then break @{() => A} end; @{() => None})\n"
     "      else\n"
-    "        @{(n: U16) => None}\n"
+    "        @{() => None}\n"
     "      end\n"
-    "      else Pointer[I32] end)\n"
+    "      else @{() => None} end)\n"
     "  fun nested_break_if(cond: Bool) =>\n"
     "    @cb_ptr(iftype X <: A then\n"
     "      while cond do\n"
-    "        break (if cond then break @{(n: U8) => A}\n"
+    "        break (if cond then break @{() => A}\n"
     "          else @{() => None} end)\n"
     "      else\n"
-    "        @{(n: U16) => None}\n"
+    "        @{() => None}\n"
     "      end\n"
-    "      else Pointer[I32] end)\n"
+    "      else @{() => None} end)\n"
     "  fun iftype_break(cond: Bool) =>\n"
     "    @cb_ptr(while cond do\n"
-    "      iftype X <: A then break @{(n: U8) => A}\n"
+    "      iftype X <: A then break @{() => A}\n"
     "      else break @{() => None} end\n"
     "    else\n"
-    "      @{(n: U16) => None}\n"
+    "      @{() => None}\n"
     "    end)\n"
     "  fun jumps_then() =>\n"
     "    try\n"
     "      @cb_ptr(iftype X <: A then error\n"
-    "        elseif X <: U8 then @{() => A} else Pointer[U8] end)\n"
+    "        elseif X <: U8 then @{() => A} else @{() => None} end)\n"
     "    end\n"
     "  fun jumps_else() =>\n"
     "    try\n"
     "      @cb_ptr(iftype X <: A then @{() => A} else error end)\n"
     "    end\n"
     "  fun safe_lambda() =>\n"
-    "    @cb_ptr(iftype X <: A then @{() => None} else Pointer[U8] end)\n"
+    "    @cb_ptr(iftype X <: A then @{() => None} else @{() => None} end)\n"
     "actor Main\n"
     "  let h: Helper = Helper\n"
     "  new create(env: Env) => None\n"
@@ -2272,13 +2265,10 @@ TEST_F(FinalisersTest, BareLambdaInIftypePointerNoneInFinal)
   {
     "Pick[A].direct()",
     "Pick[U8].else_bad()",
-    "Pick[A].nullable()",
-    "Pick[A].usize_else()",
     "Pick[A].alias_param()",
     "Pick[A].in_seq()",
     "Pick[A].nested()",
     "Pick[A].sends(h)",
-    "Pick[A].diff_sig()",
     "Pick[A].if_in_branch(true)",
     "Pick[A].safe_then_bad_else(true)",
     "Pick[A].recover_wrap()",
@@ -2305,47 +2295,47 @@ TEST_F(FinalisersTest, BareLambdaInIftypePointerNoneInFinal)
   // Undecided conditions in a generic actor's _final.
   const char* generic_actors[] =
   {
-    "use @cb_ptr[None](p: Pointer[None] tag)\n"
+    "use @cb_ptr[None](p: @{()})\n"
     "actor A\n"
     "actor G[X: Any #any]\n"
     "  new create() => None\n"
     "  fun _final() =>\n"
-    "    @cb_ptr(iftype X <: U8 then @{() => A} else Pointer[U8] end)\n",
-    "use @cb_ptr[None](p: Pointer[None] tag)\n"
+    "    @cb_ptr(iftype X <: U8 then @{() => A} else @{() => None} end)\n",
+    "use @cb_ptr[None](p: @{()})\n"
     "actor A\n"
     "actor G[X: Any #any]\n"
     "  new create() => None\n"
     "  fun _final() =>\n"
-    "    @cb_ptr(iftype X <: U8 then Pointer[U8] else @{() => A} end)\n",
-    "use @cb_ptr[None](p: Pointer[None] tag)\n"
+    "    @cb_ptr(iftype X <: U8 then @{() => None} else @{() => A} end)\n",
+    "use @cb_ptr[None](p: @{()})\n"
     "actor A\n"
     "actor G[X: Any #any]\n"
     "  new create() => None\n"
     "  fun _final() =>\n"
     "    try\n"
     "      @cb_ptr(iftype X <: U8 then error\n"
-    "        elseif X <: I32 then @{() => A} else Pointer[U8] end)\n"
+    "        elseif X <: I32 then @{() => A} else @{() => None} end)\n"
     "    end\n",
-    "use @cb_ptr[None](p: Pointer[None] tag)\n"
+    "use @cb_ptr[None](p: @{()})\n"
     "actor A\n"
     "actor G[X: Any #any]\n"
-    "  var p: Pointer[None] ref = Pointer[None]\n"
+    "  var p: @{()} = @{() => None}\n"
     "  let cond: Bool = false\n"
     "  new create() => None\n"
     "  fun _final() =>\n"
     "    @cb_ptr(iftype X <: U8 then\n"
     "      (if cond then p else @{() => A} end)\n"
-    "      else Pointer[I32] end)\n",
-    "use @cb_ptr[None](p: Pointer[None] tag)\n"
-    "type ViewVoidPtr[T: Any #read] is T->Pointer[None] ref\n"
+    "      else @{() => None} end)\n",
+    "use @cb_ptr[None](p: @{()})\n"
+    "type ViewCallback[T: Any #read] is T->@{()}\n"
     "actor A\n"
     "actor G[X: Con #read]\n"
-    "  let vp: ViewVoidPtr[X] = recover Pointer[None] end\n"
+    "  let vp: ViewCallback[X] = @{() => None}\n"
     "  let cond: Bool = false\n"
     "  new create() => None\n"
     "  fun _final() =>\n"
     "    @cb_ptr(iftype X <: U8 then\n"
-    "      Pointer[I32]\n"
+    "      @{() => None}\n"
     "      else (if cond then vp else @{() => A} end) end)\n"
   };
 
@@ -2626,7 +2616,7 @@ TEST_F(FinalisersTest, SingleConcreteTypeUnionAccepted)
     "    let y = x + x\n",
 
     // Method addressof on capability union.
-    "use @take[None](p: Pointer[None] tag)\n"
+    "use @take[None](...)\n"
     "class C\n"
     "  fun box m() => None\n"
     "actor A\n"
@@ -2705,7 +2695,7 @@ TEST_F(FinalisersTest, SingleConcreteTypeUnionSendingRejected)
     "    self.send()\n",
 
     // Method addressof on capability union when method creates actor.
-    "use @take[None](p: Pointer[None] tag)\n"
+    "use @take[None](...)\n"
     "actor Ping\n"
     "  new create() => None\n"
     "class C\n"
@@ -2804,7 +2794,7 @@ TEST_F(FinalisersTest, NonSingleConcreteTypeUnionAndConflictRejected)
     "    x.m()\n",
 
     // Method addressof on union of distinct concrete classes.
-    "use @take[None](p: Pointer[None] tag)\n"
+    "use @take[None](...)\n"
     "class C1\n"
     "  fun box m() => None\n"
     "class C2\n"

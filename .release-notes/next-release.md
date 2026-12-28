@@ -97,7 +97,7 @@ actor Main
 - If the capabilities are different, write the capability, as in `{(x) => x + n} val`. For a partial application, assign it to a `let` with the lambda type first, and use that in the tuple.
 - For an array literal, write the element type, as in `[as U8: 1; 2]`. A number doesn't rule out a type, so `[2.5]` is an error if one tuple has an `Array[F64]` and another one has an `Array[U16]`.
 - If one tuple has a type that needs an immutable array, such as `Array[U8] val` or `Any val`, and another one has an array type that a mutable array fits, such as `Array[U8] ref` or `ReadSeq[U8]`, the array is a `ref` now. The same goes for `Any val` in one tuple and `Any ref` in another. Write `recover val [as U8: 1; 2] end` for the `val` one.
-- For an `if` or another control expression whose branches are different bare lambdas, `ponyc` uses the most specific type that they all fit. If there's none, as with `Pointer[None] val` in one tuple and `Pointer[None] ref` in another, assign the value to a `let` with the type that you want first, and use that in the tuple.
+- For an `if` or another control expression whose branches are different bare lambdas, `ponyc` uses the type that they all fit. If they fit several different ones, assign the value to a `let` with the type that you want first, and use that in the tuple. If there's no type that they all fit, it's an error.
 
 If parameter types differ only in the names of their methods' parameters, the lambda's parameter gets the union of them. A named argument that they don't agree on is an error. Pass the argument by position, or write the parameter's type.
 
@@ -207,7 +207,7 @@ primitive Caller
 
 ## Reject non-`val` capabilities on type parameters whose constraints allow bare types
 
-Applying a non-`val` concrete capability (`iso`, `trn`, `ref`, `box`, or `tag`) to a type parameter whose constraint allows bare types (such as an unconstrained `[T]`, `[T: #any]`, `[T: #read]`, or `[T: Pointer[None]]`) is now a compile error. `ponyc` reports this error whether you write the capability directly, apply it through a type alias, or produce it with `consume`, `recover`, or another capability conversion. Constrain the type parameter to `Any` (for example, `[T: Any #any]`) to exclude bare types.
+Applying a non-`val` concrete capability (`iso`, `trn`, `ref`, `box`, or `tag`) to a type parameter whose constraint allows bare types (such as an unconstrained `[T]`, `[T: #any]`, or `[T: #read]`) is now a compile error. `ponyc` reports this error whether you write the capability directly, apply it through a type alias, or produce it with `consume`, `recover`, or another capability conversion. Constrain the type parameter to `Any` (for example, `[T: Any #any]`) to exclude bare types.
 
 ```pony
 // Before
@@ -2295,7 +2295,7 @@ actor Main
 The compiler could crash when a program took the address of a bare method through a trait or an interface instead of through a value:
 
 ```pony
-use @register[None](callback: Pointer[None])
+use @register[None](callback: @{(): None})
 
 trait val Callback
   fun @call(): None => None
@@ -2327,7 +2327,7 @@ A trait, an interface, or a type alias for an abstract type was accepted when th
 Before:
 
 ```pony
-use @register[None](callback: Pointer[None])
+use @register[None](callback: @{(): None})
 
 trait val Callback
   fun @call(): None => None
@@ -2343,7 +2343,7 @@ actor Main
 After:
 
 ```pony
-use @register[None](callback: Pointer[None])
+use @register[None](callback: @{(): None})
 
 trait val Callback
   fun @call(): None => None
@@ -2361,7 +2361,7 @@ A type parameter was accepted when its type argument was a concrete type. If its
 Before:
 
 ```pony
-use @register[None](callback: Pointer[None])
+use @register[None](callback: @{(): None})
 
 trait val Callback
   fun @call(): None => None
@@ -2380,7 +2380,7 @@ actor Main
 After:
 
 ```pony
-use @register[None](callback: Pointer[None])
+use @register[None](callback: @{(): None})
 
 trait val Callback
   fun @call(): None => None
@@ -2401,7 +2401,7 @@ If you narrowed the type parameter to a concrete type, name that type instead. I
 Before:
 
 ```pony
-use @register[None](callback: Pointer[None])
+use @register[None](callback: @{(): None})
 
 primitive OnEvent
   fun @call(): None => None
@@ -2420,7 +2420,7 @@ actor Main
 After:
 
 ```pony
-use @register[None](callback: Pointer[None])
+use @register[None](callback: @{(): None})
 
 primitive OnEvent
   fun @call(): None => None
@@ -7794,7 +7794,7 @@ A release build of ponyc with GCC failed on Alpine Linux with a `-Werror=nonnull
 Taking the address of a method on `this`, or on a field read through `this`, inside a `box` method crashed the compiler:
 
 ```pony
-use @register[None](self: C box, cb: Pointer[None])
+use @register[None](self: C box, ...)
 
 class C
   fun apply(value: I32): I32 => value * 2
@@ -7875,7 +7875,7 @@ primitive P
 `addressof` on a method didn't check that the receiver could call that method. A `ref` method's address could be taken through a `val` or `box` receiver and passed to C, which could then call it and change an object that Pony treats as immutable:
 
 ```pony
-use @foo[None](p: Pointer[None])
+use @foo[None](p: @{(C val): None})
 
 class C
   var y: I32 = 0
@@ -7890,6 +7890,7 @@ actor Main
 This now fails to compile with "receiver type is not a subtype of target type". `addressof` now checks the receiver as a call `c.bump()` does. Because C can pass any argument values and keeps the result, an `iso` or `trn` receiver is accepted only when the method's parameter and result types allow it. Take the address through a receiver that could make the call:
 
 ```pony
+    // With use @foo[None](p: @{(C ref): None})
     let c: C ref = C
     @foo(addressof c.bump)
 ```
@@ -12115,14 +12116,14 @@ Taking the address of a non-bare method (`addressof r.m`) produces a bare lambda
 Previously, `ponyc` did not reject ephemeral receivers in `addressof`:
 
 ```pony
-use @sink[None](p: Pointer[None] tag)
+use @sink[None](count: U32, ...)
 
 class C
   fun trn take() => None
 
 actor Main
   new create(env: Env) =>
-    @sink(addressof (recover trn C end).take)
+    @sink(1, addressof (recover trn C end).take)
 ```
 
 For always-ephemeral receivers (`C iso^`, `C trn^`, or `A^` for `A: C iso`), `ponyc` failed with `illegal type for parameter` pointing at the class, local, or parameter declaration instead of the `addressof` expression. For generic receivers that are `iso^` or `trn^` for some instantiations (such as `(consume x)` where `x: A` and `A: C #send` or `A: C #any`), `ponyc` compiled the program without reporting an error. For `fun iso` and `fun trn` methods on non-ephemeral `iso` or `trn` receivers, `ponyc` printed `Perhaps you meant to consume this variable` even though consuming the receiver produces an illegal ephemeral parameter.
@@ -12137,11 +12138,11 @@ Generic code that took the address of a non-bare method on a consumed receiver w
 ```pony
 // Before
 fun register[A: C #send](x: A) =>
-  @sink(addressof (consume x).noop)
+  @sink(1, addressof (consume x).noop)
 
 // After
 fun register[A: C #send](x: A) =>
-  @sink(addressof x.noop)
+  @sink(1, addressof x.noop)
 ```
 
 ## Reject `^` in a type parameter constraint that comes through a type alias or is written on a lambda type
@@ -12714,14 +12715,14 @@ On FreeBSD, `Directory.rename` failed when the target path resolved through the 
 The compiler crashed when a program took the address of a generic method and a type argument of that method used a type parameter of the enclosing method or type:
 
 ```pony
-use @register[None](callback: Pointer[None])
+use @register[None](count: U32, ...)
 
 class val Box
   fun id[A: Any val](a: A): A => a
 
 primitive Caller
   fun register[A: Any val](b: Box) =>
-    @register(addressof b.id[A])
+    @register(1, addressof b.id[A])
 
 actor Main
   new create(env: Env) =>
@@ -13205,20 +13206,20 @@ actor Main
 The address of some methods of an `Array` of structs was rejected with "a struct cannot be used as a type argument":
 
 ```pony
-use @register[None](callback: Pointer[None])
+use @register[None](count: U32, ...)
 
 struct Point
 
 actor Main
   new create(env: Env) =>
     let points: Array[Point] = Array[Point]
-    @register(addressof points.values)
+    @register(1, addressof points.values)
 ```
 
 In a generic class, the address of a method that returns a type like `this->A` was rejected with "only 'this', refcaps, and type parameters can be viewpoints" when you took it through some local variables and fields:
 
 ```pony
-use @register[None](callback: Pointer[None])
+use @register[None](count: U32, ...)
 
 class Holder[A: Any #read]
   let _value: A
@@ -13230,7 +13231,7 @@ class Holder[A: Any #read]
 
   fun setup() =>
     let self: Holder[A] box = this
-    @register(addressof self.value)
+    @register(1, addressof self.value)
 
 actor Main
   new create(env: Env) =>
@@ -14671,7 +14672,8 @@ Paths that already start with the sysroot, as in Debian's cross-compilers, work 
 When C code called a Pony method through a pointer from `addressof`, the method could get wrong values on 64-bit RISC-V. It happened when the method took more than eight integers and pointers, counting the receiver, or more than eight floating-point numbers. A `U128` or an `I128` counts as two integers. If you compile for a processor with floating-point registers but with an ABI that doesn't use them, such as `--abi=lp64`, a single floating-point argument was enough.
 
 ```pony
-use @call_sub[U64](receiver: Sub, f: Pointer[None])
+use @call_sub[U64](receiver: Sub,
+  f: @{(Sub, U64, U64, U64, U64, U64, U64, U64, U64, U64): U64})
 
 class val Sub
   // With the receiver, h is argument 9 and i is argument 10.
@@ -15572,7 +15574,7 @@ Calls like this now compile, and the argument is the location of the call. If yo
 `addressof` in a generic method could give C a function whose parameter types or result type differ from the ones in the type parameter's constraint. In this program, `Named` declares that `label` takes a `U8`, so C passes a `U8`. But `Fixed` takes an `Any val`, so its function reads that number as the address of an object:
 
 ```pony
-use @register[None](callback: Pointer[None] tag)
+use @register[None](callback: @{(U8): U64})
 
 trait val Named
   fun @label(x: U8): U64
@@ -17833,7 +17835,7 @@ If C calls the lambda while `_final` runs, it creates an actor. Now each of thes
 
 `ponyc` checks the body like the body of a method that you call. So you also get this error if the lambda calls a method on a value whose type is, for example, a trait or a union.
 
-You can still pass a value whose type is a bare lambda type, such as a field `let callback: @{(): None}` of an actor. The type doesn't say which lambda it is, so `ponyc` doesn't check it. That way, the `_final` of an actor can pass a stored callback to a C function that unregisters it.
+You can still pass a value whose type is a bare lambda type, such as a field `let callback: @{(): None}` of an actor. The type doesn't say which lambda it is, so `ponyc` doesn't check it. That way, the `_final` of an actor can pass a stored callback to a C function that unregisters it. If the argument is an `if` or another control expression, `ponyc` checks the lambda in each branch that can run.
 
 ## Fix matches that could give two `iso` references to one object
 
@@ -18647,7 +18649,7 @@ If C calls the lambda, the lambda uses the object that the `consume` gave away. 
 
 `ponyc` checks the lambda like a method that you call, so you get the error even if C only stores the lambda. You also get it if the lambda uses the same field of another object, or calls a method on a value whose type is an interface or a trait, such as `env.out.print("")`. To fix it, pass the lambda to C after the assignment. You can also pass it before the assignment, if C doesn't call it until the assignment is done.
 
-You can still pass a value whose type is a bare lambda type, such as a field `let callback: @{(C ref): None}`, or an `if` that chooses between two lambdas. The type doesn't say which lambda it is, so `ponyc` doesn't check it.
+You can still pass a value whose type is a bare lambda type, such as a field `let callback: @{(C ref): None}`. The type doesn't say which lambda it is, so `ponyc` doesn't check it. If the argument is an `if` or another control expression, `ponyc` checks the lambda in each branch that can run.
 
 ## Fix StartProcess racing on reused process ids on Linux
 
@@ -18950,9 +18952,9 @@ A set says nothing about the type. So if a value of any type can meet the condit
 
 ## Fix `ponyc` rejecting valid `iftype` arguments to fixed FFI parameters
 
-Previously, `ponyc` rejected a direct `iftype` argument to a fixed parameter of a declared FFI call when the branches did not combine into a valid type that fits the parameter. Passing branches such as `Pointer[U8]` and `Pointer[I32]`, `NullablePointer[A]` and `Pointer[A]`, `USize` and `Pointer[A]`, or a bare lambda and `Pointer[A]` to a `Pointer[None]` parameter failed because structs and bare types cannot belong to a union. Passing a branch that fits the parameter only under the `iftype` condition (such as `Array[A] ref` under `iftype A <: U8` to `Array[U8] box`) failed with a parameter mismatch.
+Previously, `ponyc` rejected a direct `iftype` argument to a fixed parameter of a declared FFI call when the branches did not combine into a valid type that fits the parameter. Passing branches such as `Pointer[U8]` and `Pointer[I32]`, `NullablePointer[A]` and `Pointer[A]`, or `USize` and `Pointer[A]` to a `Pointer[None]` parameter failed because structs cannot belong to a union. Passing a branch that fits the parameter only under the `iftype` condition (such as `Array[A] ref` under `iftype A <: U8` to `Array[U8] box`) failed with a parameter mismatch.
 
-Now `ponyc` checks each value-producing branch of a direct `iftype` argument against the declared FFI parameter type. For a `Pointer[None]` parameter, branches can be `Pointer[A]`, `NullablePointer[A]`, `USize` (passed as a raw pointer address), or a bare lambda. Variadic (`...`) arguments and arguments to parameters declared with an ephemeral `iso^` or `trn^` capability (such as `Pointer[None] iso^` or `(T iso^ | None)`) remain unchanged, and `ponyc` does not recover constructor calls in FFI `iftype` branches.
+Now `ponyc` checks each value-producing branch of a direct `iftype` argument against the declared FFI parameter type. For a `Pointer[None]` parameter, branches can be `Pointer[A]`, `NullablePointer[A]`, or `USize` (passed as a raw pointer address). Variadic (`...`) arguments and arguments to parameters declared with an ephemeral `iso^` or `trn^` capability (such as `Pointer[None] iso^` or `(T iso^ | None)`) remain unchanged, and `ponyc` does not recover constructor calls in FFI `iftype` branches.
 
 ## Fix release builds rejecting classes that implement a `\noalloc\` trait behaviour
 
@@ -19359,7 +19361,7 @@ In `((@{(): None}, C tag) | (Pointer[None] tag, C ref))`, it could follow the fi
 
 In `((@{(): None}, C ref) | (@{(U8): None}, C tag))`, it treated every `C` as a `C tag`. It freed the objects in the fields of a `C ref` while the program still held the `C`, so their `_final` ran too early.
 
-Both are fixed. A bare lambda can be held as a `Pointer[None]`, so in the first union the garbage collector can't tell a tuple with a real `Pointer[None]` from one with a bare lambda. It now treats the `C` in both as a `C tag`. So `_final` of an object in a field of a `C ref` in that union can now run while the program still holds the `C`. Before, it ran later. The program can't read that object, because a `match` can't take a `C ref` out of such a union.
+Both are fixed. The garbage collector now uses the type of the bare lambda or the pointer to find the tuple that the object is in. So it keeps the fields of a `C ref`, and it doesn't follow those of a `C tag`.
 
 ## Fix a crash when actors use the same program with `pony_compiler`
 

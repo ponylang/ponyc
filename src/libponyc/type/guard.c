@@ -1369,12 +1369,6 @@ static bool guard_possible_caps_rec(ast_t* type, token_id* caps,
         }
       }
 
-      if(declared_only && type_is_pointer_none_or_open(type))
-      {
-        if(!add_cap_pair(TK_VAL, TK_NONE, caps, ephs, count))
-          return false;
-      }
-
       return true;
     }
 
@@ -1666,258 +1660,9 @@ static bool guard_possible_caps(ast_t* type, token_id* caps, token_id* ephs,
     opt);
 }
 
-enum { BARE_VAL_WORK_LIMIT = 4096 };
-
-#define BARE_VAL_MEMO_TRUE ((const void*)(uintptr_t)1)
-#define BARE_VAL_MEMO_FALSE ((const void*)(uintptr_t)2)
-
-typedef struct bare_val_memo_t
-{
-  astlist_t* active_tps;
-  size_t tp_depth;
-  astlist_t* done_true_tps;
-  astlist_t* done_false_tps;
-  astlist_t* active_aliases;
-  alias_memo_t* done_aliases_top;
-  alias_memo_t* done_aliases_con;
-  size_t steps;
-} bare_val_memo_t;
-
-static size_t bare_val_active_tp_depth(astlist_t* active, size_t depth,
-  ast_t* root)
-{
-  size_t d = depth;
-
-  for(astlist_t* p = active; p != NULL; p = astlist_next(p))
-  {
-    d--;
-
-    if(astlist_data(p) == root)
-      return d;
-  }
-
-  return SIZE_MAX;
-}
-
-static bool bare_val_active_aliases_has(astlist_t* active, ast_t* type)
-{
-  for(astlist_t* p = active; p != NULL; p = astlist_next(p))
-  {
-    if(type_same_tree(astlist_data(p), type))
-      return true;
-  }
-
-  return false;
-}
-
-static bool type_bare_val_rec(ast_t* type, bool allow_pointer,
-  bare_val_memo_t* memo, size_t* min_tp_cycle, bool* hit_alias_cycle,
-  pass_opt_t* opt)
-{
-  if(type == NULL)
-    return false;
-
-  if(++memo->steps > BARE_VAL_WORK_LIMIT)
-  {
-    *min_tp_cycle = 0;
-    return true;
-  }
-
-  switch(ast_id(type))
-  {
-    case TK_NOMINAL:
-      return nominal_admits_bare_val(type, allow_pointer);
-
-    case TK_TYPEPARAMREF:
-    {
-      ast_t* def = (ast_t*)ast_data(type);
-
-      if((def == NULL) || (ast_id(def) != TK_TYPEPARAM))
-        return false;
-
-      ast_t* constraint = ast_childidx(def, 1);
-
-      if((constraint == NULL) || (ast_id(constraint) == TK_NONE) ||
-        is_own_constraint(constraint, def))
-        return true;
-
-      ast_t* root = typeparam_root(def);
-      size_t active_d = bare_val_active_tp_depth(memo->active_tps,
-        memo->tp_depth, root);
-
-      if(active_d != SIZE_MAX)
-      {
-        if(active_d < *min_tp_cycle)
-          *min_tp_cycle = active_d;
-
-        return true;
-      }
-
-      if(astlist_find(memo->done_true_tps, def) != NULL)
-        return true;
-
-      if(astlist_find(memo->done_false_tps, def) != NULL)
-        return false;
-
-      size_t my_depth = memo->tp_depth;
-      memo->active_tps = astlist_push(memo->active_tps, root);
-      memo->tp_depth++;
-      size_t sub_min = SIZE_MAX;
-      bool sub_alias = false;
-      bool ok = type_bare_val_rec(constraint, true, memo, &sub_min, &sub_alias,
-        opt);
-      ast_t* popped = NULL;
-      memo->active_tps = astlist_pop(memo->active_tps, &popped);
-      memo->tp_depth--;
-
-      if(!sub_alias && (sub_min >= my_depth) &&
-        (memo->steps <= BARE_VAL_WORK_LIMIT))
-      {
-        if(ok)
-          memo->done_true_tps = astlist_push(memo->done_true_tps, def);
-        else
-          memo->done_false_tps = astlist_push(memo->done_false_tps, def);
-      } else {
-        if(sub_alias)
-          *hit_alias_cycle = true;
-
-        if(sub_min < *min_tp_cycle)
-          *min_tp_cycle = sub_min;
-      }
-
-      return ok;
-    }
-
-    case TK_ARROW:
-      return type_bare_val_rec(ast_childidx(type, 1), allow_pointer, memo,
-        min_tp_cycle, hit_alias_cycle, opt);
-
-    case TK_UNIONTYPE:
-      for(ast_t* child = ast_child(type); child != NULL;
-        child = ast_sibling(child))
-      {
-        if(type_bare_val_rec(child, allow_pointer, memo, min_tp_cycle,
-          hit_alias_cycle, opt))
-          return true;
-      }
-      return false;
-
-    case TK_ISECTTYPE:
-    {
-      ast_t* child = ast_child(type);
-
-      if(child == NULL)
-        return false;
-
-      for(; child != NULL; child = ast_sibling(child))
-      {
-        if(!type_bare_val_rec(child, allow_pointer, memo, min_tp_cycle,
-          hit_alias_cycle, opt))
-          return false;
-      }
-
-      return true;
-    }
-
-    case TK_TYPEALIASREF:
-    {
-      if(bare_val_active_aliases_has(memo->active_aliases, type))
-      {
-        *hit_alias_cycle = true;
-        return false;
-      }
-
-      alias_memo_t** cache = allow_pointer ?
-        &memo->done_aliases_con : &memo->done_aliases_top;
-      const void* cached = NULL;
-
-      if((*cache != NULL) && alias_memo_get(*cache, type, &cached))
-        return cached == BARE_VAL_MEMO_TRUE;
-
-      ast_t* unfolded = typealias_unfold_nested(type);
-
-      if(unfolded == NULL)
-        return true;
-
-      memo->active_aliases = astlist_push(memo->active_aliases, type);
-      size_t sub_min = SIZE_MAX;
-      bool sub_alias = false;
-      bool ok = type_bare_val_rec(unfolded, allow_pointer, memo, &sub_min,
-        &sub_alias, opt);
-      ast_t* popped = NULL;
-      memo->active_aliases = astlist_pop(memo->active_aliases, &popped);
-      ast_free_unattached(unfolded);
-
-      if(!sub_alias && (sub_min == SIZE_MAX) &&
-        (memo->steps <= BARE_VAL_WORK_LIMIT))
-      {
-        alias_memo_add(cache, type,
-          ok ? BARE_VAL_MEMO_TRUE : BARE_VAL_MEMO_FALSE);
-      } else {
-        if(sub_alias)
-          *hit_alias_cycle = true;
-
-        if(sub_min < *min_tp_cycle)
-          *min_tp_cycle = sub_min;
-      }
-
-      return ok;
-    }
-
-    default:
-      return false;
-  }
-}
-
-static bool type_bare_val_walk(ast_t* type, bool allow_pointer, pass_opt_t* opt)
-{
-  if(type == NULL)
-    return false;
-
-  if(ast_id(type) == TK_NOMINAL)
-    return nominal_admits_bare_val(type, allow_pointer);
-
-  unfold_scope_begin();
-  bare_val_memo_t memo = { NULL, 0, NULL, NULL, NULL, NULL, NULL, 0 };
-  size_t min_tp_cycle = SIZE_MAX;
-  bool hit_alias_cycle = false;
-  bool ok = type_bare_val_rec(type, allow_pointer, &memo, &min_tp_cycle,
-    &hit_alias_cycle, opt);
-  unfold_scope_end();
-  pony_assert(memo.active_tps == NULL);
-  pony_assert(memo.active_aliases == NULL);
-  astlist_free(memo.done_true_tps);
-  astlist_free(memo.done_false_tps);
-  alias_memo_free(memo.done_aliases_top);
-  alias_memo_free(memo.done_aliases_con);
-  return ok;
-}
-
-static bool type_admits_bare_val(ast_t* type, pass_opt_t* opt)
-{
-  return type_bare_val_walk(type, true, opt);
-}
-
-static bool type_may_be_bare(ast_t* type, pass_opt_t* opt)
-{
-  return type_bare_val_walk(type, false, opt);
-}
-
-// Keep in sync with subtype.c (is_nominal_sub_entity and
-// pre_boundary_local_refutes): removing the bare <: Pointer[None] exception
-// from only one side causes false or missed guard refutation.
-static bool is_bare_pointer_exception(ast_t* a, ast_t* b, pass_opt_t* opt)
-{
-  return (type_is_pointer_none_or_open(b) && type_admits_bare_val(a, opt)) ||
-    (type_is_pointer_none_or_open(a) && type_admits_bare_val(b, opt));
-}
-
 static bool guard_caps_incompatible(ast_t* l, ast_t* r, refute_cap_t cap_mode,
   pass_opt_t* opt)
 {
-  if(type_may_be_bare(l, opt) && type_admits_bare_val(r, opt))
-    return false;
-
   token_id l_caps[CAP_SPLIT_MAX];
   token_id l_ephs[CAP_SPLIT_MAX];
   token_id r_caps[CAP_SPLIT_MAX];
@@ -1960,9 +1705,6 @@ static capset_t capset_of_all(const token_id* caps, const token_id* ephs,
 // common concrete capability instantiation under constraint matching.
 static bool caps_intersection_empty(ast_t* a, ast_t* b, pass_opt_t* opt)
 {
-  if(is_bare_pointer_exception(a, b, opt))
-    return false;
-
   token_id a_caps[CAP_SPLIT_MAX];
   token_id a_ephs[CAP_SPLIT_MAX];
   token_id b_caps[CAP_SPLIT_MAX];
@@ -1983,9 +1725,6 @@ static bool caps_intersection_empty(ast_t* a, ast_t* b, pass_opt_t* opt)
 // are considered only when at least one atom carries TK_EPHEMERAL.
 static bool caps_value_intersection_empty(ast_t* a, ast_t* b, pass_opt_t* opt)
 {
-  if(is_bare_pointer_exception(a, b, opt))
-    return false;
-
   token_id a_caps[CAP_SPLIT_MAX];
   token_id a_ephs[CAP_SPLIT_MAX];
   token_id b_caps[CAP_SPLIT_MAX];
@@ -2700,36 +2439,7 @@ typedef struct atom_cap_info_t
   bool is_bare;
   bool open_or_bare_set;
   bool is_top_nominal;
-  bool is_pointer_none_or_open;
-  uint8_t admits_bare_val; // 0 = unknown, 1 = false, 2 = true
 } atom_cap_info_t;
-
-static bool atom_info_admits_bare_val(ast_t* atom, atom_cap_info_t* info,
-  pass_opt_t* opt)
-{
-  if(info->admits_bare_val == 0)
-  {
-    bool admits = info->is_bare || info->is_pointer_none_or_open ||
-      type_admits_bare_val(atom, opt);
-    info->admits_bare_val = admits ? 2 : 1;
-  }
-
-  return info->admits_bare_val == 2;
-}
-
-static bool atom_info_bare_pointer_exception(ast_t* a, atom_cap_info_t* a_info,
-  ast_t* b, atom_cap_info_t* b_info, pass_opt_t* opt)
-{
-  if(b_info->is_pointer_none_or_open &&
-    atom_info_admits_bare_val(a, a_info, opt))
-    return true;
-
-  if(a_info->is_pointer_none_or_open &&
-    atom_info_admits_bare_val(b, b_info, opt))
-    return true;
-
-  return false;
-}
 
 static void prepare_atom_cap_info(const conj_atom_vec_t* atoms,
   atom_cap_info_t* info, const conj_search_t* search, pass_opt_t* opt)
@@ -2742,8 +2452,6 @@ static void prepare_atom_cap_info(const conj_atom_vec_t* atoms,
     info[i].is_bare = false;
     info[i].open_or_bare_set = false;
     info[i].is_top_nominal = false;
-    info[i].is_pointer_none_or_open = false;
-    info[i].admits_bare_val = 0;
 
     if((ast_id(atom) == TK_UNIONTYPE) || (ast_id(atom) == TK_TUPLETYPE))
       continue;
@@ -2760,11 +2468,6 @@ static void prepare_atom_cap_info(const conj_atom_vec_t* atoms,
 
     if(!info[i].open_or_bare_set)
       info[i].is_bare = is_bare(atom, opt);
-
-    info[i].is_pointer_none_or_open = type_is_pointer_none_or_open(atom);
-
-    if(info[i].is_bare || info[i].is_pointer_none_or_open)
-      info[i].admits_bare_val = 2;
 
     if(info[i].is_bare)
     {
@@ -2887,9 +2590,6 @@ static bool atom_pair_unsatisfiable(ast_t* a, bool a_from_r_tp,
   {
     if(a_info->is_bare != b_info->is_bare)
     {
-      if(atom_info_bare_pointer_exception(a, a_info, b, b_info, opt))
-        return false;
-
       ast_t* non_bare = a_info->is_bare ? b : a;
 
       while(ast_id(non_bare) == TK_ARROW)
@@ -2902,8 +2602,7 @@ static bool atom_pair_unsatisfiable(ast_t* a, bool a_from_r_tp,
 
   if((search->cap_mode == REFUTE_CAP_CONSTRAINT) &&
     a_info->has_capset && b_info->has_capset &&
-    ((a_info->capset & b_info->capset) == CAPSET_NONE) &&
-    !atom_info_bare_pointer_exception(a, a_info, b, b_info, opt))
+    ((a_info->capset & b_info->capset) == CAPSET_NONE))
     return true;
 
   if((search->cap_mode == REFUTE_CAP_VALUE_INHABITED) &&
@@ -2939,12 +2638,7 @@ static bool atom_pair_unsatisfiable(ast_t* a, bool a_from_r_tp,
   if(a_conc && b_conc)
   {
     if(a_def != b_def)
-    {
-      if(atom_info_bare_pointer_exception(a, a_info, b, b_info, opt))
-        return false;
-
       return true;
-    }
 
     return typeargs_never_same(a, b, indet, search->cycles, opt);
   }
@@ -3259,26 +2953,7 @@ static bool atoms_pair_unsatisfiable(const conj_atom_vec_t* atoms,
     }
 
     if(has_any_capset && (joint == CAPSET_NONE))
-    {
-      bool all_admit_bare = true;
-
-      for(size_t i = 0; i < atoms->count; i++)
-      {
-        ast_t* atom = atoms->items[i].type;
-
-        if((ast_id(atom) == TK_UNIONTYPE) || (ast_id(atom) == TK_TUPLETYPE))
-          continue;
-
-        if(!atom_info_admits_bare_val(atom, &cap_info[i], opt))
-        {
-          all_admit_bare = false;
-          break;
-        }
-      }
-
-      if(!all_admit_bare)
-        unsat = true;
-    }
+      unsat = true;
   }
 
   bool pair_indet = false;
@@ -4675,9 +4350,10 @@ static bool refute_pair(ast_t* l, ast_t* r, refute_cap_t cap_mode,
   while(ast_id(r_base) == TK_ARROW)
     r_base = ast_childidx(r_base, 1);
 
-  // Union on R runs before capability and bare checks so each branch keeps its
-  // own exceptions (such as bare <: Pointer[open]). Skip when L can
-  // instantiate to a union or intersection.
+  // Union on R runs before the capability and bare checks, because a branch can
+  // be an exception to them: a bare type matches a capability set without a
+  // type, such as `#share`. Skip when L can instantiate to a union or
+  // intersection.
   if(ast_id(r) == TK_UNIONTYPE)
   {
     if((ast_id(l_base) != TK_TYPEPARAMREF) && (ast_id(l_base) != TK_ISECTTYPE))
@@ -4823,13 +4499,7 @@ static bool refute_pair(ast_t* l, ast_t* r, refute_cap_t cap_mode,
     bool r_bare = is_bare(r_base, opt);
 
     if(l_bare != r_bare)
-    {
-      if(l_bare && (type_is_pointer_none_or_open(r_base) ||
-        is_bare_cap_set(r_base)))
-        return false;
-
-      return true;
-    }
+      return !l_bare || !is_bare_cap_set(r_base);
 
     ast_t* l_def = (ast_t*)ast_data(l_base);
     ast_t* r_def = (ast_t*)ast_data(r_base);
@@ -4853,12 +4523,7 @@ static bool refute_pair(ast_t* l, ast_t* r, refute_cap_t cap_mode,
     if(l_conc && r_conc)
     {
       if(l_def != r_def)
-      {
-        if(l_bare && type_is_pointer_none_or_open(r_base))
-          return false;
-
         return true;
-      }
 
       // Same concrete definition: type arguments are invariant
       // (REFUTE_CAP_SUB in both directions).
@@ -5071,8 +4736,7 @@ static bool exact_bound_fails(ast_t* upper, ast_t* r, bool* indet,
     return fails;
   }
 
-  if((ast_id(upper) != TK_NOMINAL) || !has_no_equivalent(upper, NULL) ||
-    type_is_pointer_none_or_open(upper))
+  if((ast_id(upper) != TK_NOMINAL) || !has_no_equivalent(upper, NULL))
     return false;
 
   bool stopped = false;
@@ -13643,9 +13307,6 @@ static capset_t guard_constraint_exact_capset_ctx(ast_t* tp,
     {
       for(int i = 0; i < n; i++)
         exact |= capset_of(members[i].cap, members[i].eph);
-
-      if(type_is_pointer_none_or_open(constraint))
-        exact |= CAPSET_VAL;
 
       sat_undecided = nominal_graph_indet;
       goto done;

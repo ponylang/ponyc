@@ -1,6 +1,6 @@
 use @printf[I32](fmt: Pointer[U8] tag, ...)
-use @call_void[None](receiver: Any tag, f: Pointer[None] tag)
-use @call_pointer[Any val](receiver: Any tag, f: Pointer[None] tag)
+use @call_void[None](receiver: Any tag, ...)
+use @call_pointer[Any val](receiver: Any tag, ...)
 
 // C calls methods that return None. C gets a function that returns nothing if
 // the static type of the result is None, and one that returns an object if it

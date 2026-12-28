@@ -11,11 +11,10 @@ use @pony_ctx[Pointer[None]]()
 // collector must not follow its fields. Main prints which objects lost their
 // fields to the garbage collector while Main held them.
 //
-// Three objects are different. The tuple of the one "boxed as a bare type" is
-// boxed before it's in the union, so its own type is recorded. The two "beside
-// a pointer" are held as a C ref. An element that is recorded as a
-// Pointer[None] can be a bare lambda, so the garbage collector takes the C as a
-// C tag. A match can't take the C out of the union, so no code can read it.
+// Two cases are different. The tuple "boxed as a bare type" is boxed before
+// it's in the union, so its own type is recorded. The union of a tuple with a
+// pointer and one with a bare lambda is always boxed. So the garbage collector
+// keeps the fields of the C ref beside the pointer.
 
 class Mark
   let _bit: I32
@@ -55,8 +54,8 @@ type Plain is @{(): None}
 // stored.
 type ByEphemeral is ((Ephemeral, C ref) | (Aliased, C tag))
 
-// A bare type is a subtype of Pointer[None].
-type AsPointer is ((Pointer[None] tag, C ref) | (Plain, C tag))
+// Neither tuple includes the other, so this one isn't stored in place.
+type BesidePointer is ((Pointer[None] tag, C ref) | (Plain, C tag))
 
 // MakesEphemeral and AlsoMakesEphemeral have the same method. So
 // OfMakesEphemeral and OfAlsoMakesEphemeral are the same type, and OfMakesIso
@@ -82,7 +81,7 @@ actor Main
   let _stored_in_place: Array[(StoredInPlace | None)] =
     _stored_in_place.create()
   let _by_ephemeral: Array[(ByEphemeral | None)] = _by_ephemeral.create()
-  let _as_pointer: Array[(AsPointer | None)] = _as_pointer.create()
+  let _beside_pointer: Array[(BesidePointer | None)] = _beside_pointer.create()
   let _of_literal: Array[Holder] = _of_literal.create()
   let _moved_on: Array[(MovedOn | None)] = _moved_on.create()
   let _nested: Array[(NestedMovedOn | None)] = _nested.create()
@@ -94,13 +93,10 @@ actor Main
     let by_ephemeral: ByEphemeral =
       (@{(): X iso => recover X end}, C(1))
     _by_ephemeral.push(by_ephemeral)
-    let as_pointer: AsPointer = (@{() => None}, C(2))
-    _as_pointer.push(as_pointer)
-    let boxed: (Plain, C tag) = (@{() => None}, C(4))
-    _as_pointer.push(boxed)
-    _as_pointer.push((Pointer[None], C(32)))
-    let pointer_in_place: AsPointer = (Pointer[None], C(64))
-    _as_pointer.push(pointer_in_place)
+    let boxed: (Aliased, C tag) = (@{(): X iso => recover X end}, C(4))
+    _by_ephemeral.push(boxed)
+    _beside_pointer.push((@{() => None}, C(2)))
+    _beside_pointer.push((Pointer[None], C(32)))
 
     let stored_in_place: StoredInPlace =
       (@{(a: MakesIso) => None}, C(512))
@@ -141,14 +137,14 @@ actor Main
     _env.out.print("each C: " +
       if (freed and 0x200000) == 0 then "kept" else "freed" end)
     print("types that differ in a ^", freed, 1)
-    print("recorded as a Pointer[None]", freed, 2)
     print("boxed as a bare type", freed, 4)
-    print("beside a pointer", freed, 32)
-    print("beside a pointer, stored in place", freed, 64)
+    print("in a union with a pointer, beside a lambda", freed, 2)
+    print("in a union with a pointer, beside the pointer", freed, 32)
     print("recorded as another bare type than the lambda's own", freed, 16)
     print("moved to an equivalent union", freed, 128)
     print("the same in a nested tuple", freed, 256)
-    let held = _by_ephemeral.size() + _as_pointer.size() + _of_literal.size() +
+    let held = _by_ephemeral.size() + _beside_pointer.size() +
+      _of_literal.size() +
       _moved_on.size() + _nested.size() + _unused.size() +
       _stored_in_place.size()
     _env.out.print(held.string() + " held")

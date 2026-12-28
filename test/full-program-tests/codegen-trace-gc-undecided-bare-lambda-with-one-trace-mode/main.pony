@@ -66,7 +66,6 @@ class D3
 class C8
 class C9
 class C10
-class C11
 class C12
 class C13
 class C14
@@ -133,12 +132,14 @@ class OnlyI is I
 // and a J.
 class Both is (I & J)
 
+type OpaqueC14 is
+  ((Two, C14 ref) | (Three, C14 tag) | (Two, C14 tag) | None)
+
 actor User
   new create(
-    x: (Two, Pointer[None] tag, C9 val),
+    x: (Two, Any val, C9 val),
     y: (Any val, U8),
-    z: (Two, Pointer[None] tag, C10 val),
-    w: (Two, Three, Pointer[None] tag, C11 val))
+    z: (Two, Any val, C10 val))
   =>
     None
 
@@ -169,31 +170,26 @@ actor Main
   let _recursive:
     ((Two, Any ref) | (Three, Any ref) | (Two, (Any val, U8)) | None)
 
-  // Each tuple matches the last one too, so the C is always opaque.
+  // A lambda that fits Two matches the first and the last tuple, and the last
+  // one has a C tag. The tuple with Three has one too. So the C is always
+  // opaque.
   let _always_tag:
     ( (Two, C8 ref)
     | (Three, C8 tag)
-    | (Pointer[None] tag, C8 tag)
+    | (Two, C8 tag)
     | None ) = None
 
-  // The tuple of User matches both of these or neither. A Pointer[None] can be
-  // each second element, and the first elements need the same answer.
+  // With a K2, the tuple of User matches both of these or neither. The first
+  // elements need the same answer.
   let _same_answer:
-    ( (Three, @{(String ref): None}, C9 ref)
-    | (Three, @{(String val): None}, C9 tag)
+    ( (Three, K2 val, C9 ref)
+    | (Three, (K2 val | K3 tag), C9 tag)
     | None ) = None
 
   // The same, with the type of the first elements written out twice.
   let _written_out:
-    ( (@{(GrowThree[U8]): None}, @{(String ref): None}, C10 ref)
-    | (@{(GrowThree[U8]): None}, @{(String val): None}, C10 tag)
-    | None ) = None
-
-  // The first tuple needs Two to be related to Three, and the second one needs
-  // Three to be related to Two.
-  let _swapped:
-    ( (Three, Three, @{(String ref): None}, C11 ref)
-    | (Two, Two, @{(String val): None}, C11 tag)
+    ( (@{(GrowThree[U8]): None}, K2 val, C10 ref)
+    | (@{(GrowThree[U8]): None}, (K2 val | K3 tag), C10 tag)
     | None ) = None
 
   // The program never makes a value of this union.
@@ -212,12 +208,9 @@ actor Main
     | (Three, NullablePointer[Pointer[U8]] tag)
     | None ) = None
 
-  // This union is stored in place. Each value in it matches all three tuples,
-  // so the C is always opaque.
-  let _in_place:
-    ( (Pointer[None] tag, C14 ref)
-    | (Two, C14 ref)
-    | (Three, C14 tag) )
+  // The C is always opaque in this one too. The first tuple includes the second
+  // one, so the union is stored in place.
+  let _in_place: ((Any tag, OpaqueC14) | (String tag, OpaqueC14))
   let _two: ((U8, (Two, C14 ref)) | None) = None
 
   // The time to compile must not grow with the number of combinations of types
@@ -267,7 +260,8 @@ actor Main
     _union_element = (f, C5(32))
     _unique_interface = (f, (recover C6(64) end, C7(128)))
     _recursive = (f, C1(256))
-    _in_place = (Pointer[None], C14(512))
+    let opaque: (Two, C14 tag) = (f, C14(512))
+    _in_place = ("", opaque)
     let n0: Numbers0 = ("", U8(1))
     let n1: Numbers1 = (n0, (U8(1), U8(1)))
     let n2: Numbers2 = (n1, n1)
@@ -285,11 +279,11 @@ actor Main
     Not6
     Not7
     Not8
+    let k2: Any val = recover val K2 end
     User(
-      (f, Pointer[None], recover C9 end),
+      (f, k2, recover C9 end),
       (U8(0), 0),
-      (f, Pointer[None], recover C10 end),
-      (f, @codegentest_get_grow_fn[Three](), Pointer[None], recover C11 end))
+      (f, k2, recover C10 end))
     Pointer[Both]
     @pony_exitcode(0x100000)
     collect(3)

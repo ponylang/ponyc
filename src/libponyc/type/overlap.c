@@ -4896,23 +4896,6 @@ static overlap_t interface_super(query_t* q, ast_t* a, ast_t* b)
   return r;
 }
 
-// Whether the bare type `a` can be a subtype of `b` by subtype.c's rule that a
-// bare type is a subtype of `Pointer[None]`. That rule is subtype.c's only
-// one that makes a type a subtype of a concrete type with another
-// definition; every other rule for a concrete supertype needs the same
-// definition. A new rule of that kind needs a matching case here, or the
-// engine's NO for a different concrete definition is false. A type argument
-// other than a nominal type can become None when the type parameters are
-// instantiated.
-static bool bare_under_pointer(query_t* q, ast_t* a, ast_t* b)
-{
-  if(!is_bare(a, q->opt) || !is_pointer(b))
-    return false;
-
-  ast_t* arg = ast_child(ast_childidx(b, 2));
-  return (arg == NULL) || (ast_id(arg) != TK_NOMINAL) || is_none(arg);
-}
-
 // The traits that `def` provides through its provides list and the provides
 // lists of those traits. An interface in a provides list doesn't make its
 // implementers subtypes of the traits it lists (ponylang/ponyc#7832), so the
@@ -4993,18 +4976,18 @@ static bool provides_trait(query_t* q, ast_t* def, ast_t* trait)
 // Whether a nominal type `a` can't be a subtype of a nominal type `b` with
 // another definition, by rules that compare no types. A struct or a
 // `\nosupertype` type is a subtype of no other definition, except a capability
-// set without a type. A type is a subtype of a concrete definition only through
-// a bare type's rule (see bare_under_pointer). An interface is a subtype of no
-// trait, even one that its provides list names, and another type is a subtype
-// of a trait only through its provides list. A type is a subtype of an
-// interface only when both are bare or neither is, and when it has a method of
-// a matching shape for each of the interface's methods.
+// set without a type. No type is a subtype of a concrete type with another
+// definition. An interface is a subtype of no trait, even one that its provides
+// list names, and another type is a subtype of a trait only through its
+// provides list. A type is a subtype of an interface only when both are bare or
+// neither is, and when it has a method of a matching shape for each of the
+// interface's methods.
 //
 // A NO here holds only while subtype.c's is_part_sub_part,
-// is_nominal_sub_interface, is_struct_sub_trait, can_provide_methods,
-// is_nominal_sub_structural_members, is_interface_sub_trait and
-// nominal_provides_trait have the same rules, and while pass/syntax.c rejects a
-// provides list on a `\nosupertype` type.
+// is_nominal_sub_entity, is_nominal_sub_interface, is_struct_sub_trait,
+// can_provide_methods, is_nominal_sub_structural_members,
+// is_interface_sub_trait and nominal_provides_trait have the same rules, and
+// while pass/syntax.c rejects a provides list on a `\nosupertype` type.
 static bool nominal_sub_no(query_t* q, ast_t* a, ast_t* b)
 {
   ast_t* da = nominal_def(a);
@@ -5018,9 +5001,6 @@ static bool nominal_sub_no(query_t* q, ast_t* a, ast_t* b)
 
   if((ka == TK_STRUCT) || ast_has_annotation(da, "nosupertype", q->opt->strtab))
     return true;
-
-  if(bare_under_pointer(q, a, b))
-    return false;
 
   if(is_concrete_def(db))
     return true;
@@ -5911,14 +5891,6 @@ static overlap_t overlap_step(query_t* q, ast_t* a, ast_t* b)
 
     if((da == NULL) || (db == NULL))
       return OVERLAP_MAYBE;
-
-    // A value of a bare type can also have the type `Pointer[None]`, so the
-    // bare side is the sub even when `Pointer` is the concrete one.
-    if(is_bare(a, q->opt) && is_pointer(b))
-      return relate(q, REL_SUB, a, b);
-
-    if(is_bare(b, q->opt) && is_pointer(a))
-      return relate(q, REL_SUB, b, a);
 
     // A value of a concrete type is an instance of exactly that type, so it
     // has the other type only if that type is a supertype.

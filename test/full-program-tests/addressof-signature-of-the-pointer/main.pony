@@ -1,9 +1,11 @@
 use "lib:addressof-signature-of-the-pointer-additional"
 
-use @addressof_signature_number[U64](self: Any tag, fn: Pointer[None] tag)
+// The types of the function pointers for the first two name type parameters, so
+// those two are variadic in C.
+use @addressof_signature_number[U64](self: Any tag, ...)
 use @addressof_signature_object[(U64 | (C box, U64) | None)](self: Any tag,
-  fn: Pointer[None] tag)
-use @addressof_signature_bare[(U64 | None)](fn: Pointer[None] tag)
+  ...)
+use @addressof_signature_bare[(U64 | None)](fn: @{(): (U64 | None)})
 
 // C calls each function pointer with the signature in its type. The method that
 // runs has another one: it returns a number or a tuple where the pointer returns

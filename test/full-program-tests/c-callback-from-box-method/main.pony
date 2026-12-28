@@ -1,7 +1,6 @@
 use "lib:c-callback-from-box-method-additional"
 
-use @codegentest_ccallback[I32](self: Callback box, cb: Pointer[None],
-  value: I32)
+use @codegentest_ccallback[I32](self: Callback box, value: I32, ...)
 use @codegentest_ccallback_fixed[I32](self: Callback box,
   cb: @{(Callback box, I32): I32}, value: I32)
 use @pony_exitcode[None](code: I32)
@@ -13,7 +12,7 @@ class Callback
   // In a box method, `this` and its fields have types that view through
   // `this`.
   fun call(value: I32): I32 =>
-    @codegentest_ccallback(this, addressof this.apply, value)
+    @codegentest_ccallback(this, value, addressof this.apply)
 
   // A parameter that names the receiver's type needs a local of that type.
   fun call_fixed(value: I32): I32 =>

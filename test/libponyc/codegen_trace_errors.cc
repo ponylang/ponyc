@@ -220,10 +220,8 @@ TEST_F(CodegenTraceErrorsTest, UndecidedBareLambda)
     "class C4\n"
     "class C5\n"
     "class C6\n"
-    "class C7\n"
     "class C8\n"
     "class C9\n"
-    "class C10\n"
     "class C11\n"
     "class C13\n"
     "class C14\n"
@@ -235,8 +233,6 @@ TEST_F(CodegenTraceErrorsTest, UndecidedBareLambda)
     "class C20\n"
     "class C21\n"
     "class C22\n"
-    "class C23\n"
-    "class C24\n"
     "struct S1\n"
     "struct S2\n"
     "struct S3\n"
@@ -289,19 +285,11 @@ TEST_F(CodegenTraceErrorsTest, UndecidedBareLambda)
     "      = None\n"
     "  var _union_in_tuple:\n"
     "    ((U8, ((Two, C6 ref) | (Three, C6 tag) | None)) | None) = None\n"
-    "  var _beside_pointer:\n"
-    "    ((Pointer[None] tag, C7 ref) | (Three, C7 tag) | None) = None\n"
-    "  var _two: ((U8, (Two, C7 ref)) | None) = None\n"
+    // This one gives no error, because a pointer isn't a bare lambda.
     "  var _pointer_beside_bare:\n"
     "    ( (Pointer[None] tag, Two, C9 ref)\n"
     "    | (@{(): None}, Three, C9 tag)\n"
     "    | None ) = None\n"
-    "  var _two_answers:\n"
-    "    ( (Three, @{(String ref): None}, C10 ref)\n"
-    "    | (Four, @{(String val): None}, C10 tag)\n"
-    "    | None ) = None\n"
-    "  var _needs_answers:\n"
-    "    ((U8, (Two, Pointer[None] tag, C10 ref)) | None) = None\n"
     "  var _third_tuple:\n"
     "    ((Three, C11 ref) | (Two, C11 tag) | (Four, C11 ref) | None)\n"
     "      = None\n"
@@ -321,45 +309,37 @@ TEST_F(CodegenTraceErrorsTest, UndecidedBareLambda)
     "  var _own_type2:\n"
     "    ((@{(Gives2): None}, C19 ref) | (@{(GivesOther): None}, C19 tag)\n"
     "      | None) = None\n"
+    // The first tuple includes the second one, so the union is stored in place.
     "  let _in_place:\n"
-    "    ( (Pointer[None] tag, C20 ref,\n"
-    "        ((Two, C21 ref) | (Three, C21 tag) | None))\n"
-    "    | (Two, C20 tag, ((Two, C21 ref) | (Three, C21 tag) | None)) ) =\n"
-    "      (Pointer[None], C20, None)\n"
+    "    ( (Any tag, C20 ref, ((Two, C21 ref) | (Three, C21 tag) | None))\n"
+    "    | (String tag, C20 tag, ((Two, C21 ref) | (Three, C21 tag) | None))\n"
+    "    ) =\n"
+    "      (\"\", C20, None)\n"
     "  let _array: Array[((Two, C22 ref) | (Three, C22 tag) | None)] =\n"
     "    Array[((Two, C22 ref) | (Three, C22 tag) | None)]\n"
-    "  var _two_values:\n"
-    "    ( ( (C23 ref | String),\n"
-    "        ( (Pointer[None] tag, (C24 | I64))\n"
-    "        | (Pointer[None] tag, (String | I32))\n"
-    "        | None ) )\n"
-    "    | ( (C23 tag | String),\n"
-    "        ((Two, (C24 | I64)) | (Three, C24) | (Three, String) | None) )\n"
-    "    | ((C23 ref | I16), ((Three, C24) | (Three, String) | None))\n"
-    "    | None ) = None\n"
     "  var _with_string:\n"
     "    ((Two, (String | I32)) | (Three, String) | None) = None\n"
     "  new create(env: Env) =>\n"
     "    _array.push(None)\n"
     "    OnlyI1; OnlyI2; OnlyJ1; OnlyJ2\n"
     "    Both1; Both2; Both3; Both4; Both5; Both6; Both7; Both8; Both9\n"
-    "    C5; C15; C16; C17; C23; C24\n"
+    "    C5; C15; C16; C17\n"
     "    receive(\"\")\n"
     "  be receive(x: ((Two, C8 val) | (Three, C8 tag) | String)) =>\n"
     "    None\n";
 
-  const char* errs[24];
-  for(size_t i = 0; i < 23; i++)
+  const char* errs[20];
+  for(size_t i = 0; i < 19; i++)
     errs[i] = undecided_bare_lambda_err;
-  errs[23] = NULL;
+  errs[19] = NULL;
 
   DO(test_expected_errors(src, "ir", errs));
 
-  const size_t expected_lines[23] = {
-    61, 62, 63, 65, 67, 68, 71, 73, 75, 78, 81,
-    83, 86, 90, 96, 99, 104, 109, 112, 118, 120, 122, 139
+  const size_t expected_lines[19] = {
+    57, 58, 59, 61, 63, 64, 67, 69, 71, 74,
+    77, 83, 86, 91, 96, 99, 104, 107, 117
   };
-  for(size_t i = 0; i < 23; i++)
+  for(size_t i = 0; i < 19; i++)
     DO(check_error_line(i, expected_lines[i]));
 
   DO(check_frame_exact(0,
@@ -375,21 +355,63 @@ TEST_F(CodegenTraceErrorsTest, UndecidedBareLambda)
     "the tuples of the union give different capabilities to the value of this "
     "type in that tuple: Both1"));
 
-  // _two_answers and _third_tuple must name GrowTwo against GrowFour.
-  DO(check_frame_exact(13,
+  // _third_tuple must name GrowTwo against GrowFour.
+  DO(check_frame_exact(11,
     "the compiler compared this type: @{(GrowFour[U8]): None}"));
-  DO(check_frame_exact(13, "with this type: @{(GrowTwo[U8]): None}"));
-  DO(check_frame_exact(13,
-    "the program uses this tuple type, which a value here can have: "
-    "(@{(GrowTwo[U8]): None}, Pointer[None val], C10)"));
-  DO(check_frame_exact(14,
-    "the compiler compared this type: @{(GrowFour[U8]): None}"));
-  DO(check_frame_exact(14, "with this type: @{(GrowTwo[U8]): None}"));
+  DO(check_frame_exact(11, "with this type: @{(GrowTwo[U8]): None}"));
 
-  DO(check_frame_exact(17,
+  DO(check_frame_exact(14,
     "the compiler compared this type: @{(Gives1): None}"));
-  DO(check_frame_exact(18,
+  DO(check_frame_exact(15,
     "the compiler compared this type: @{(Gives2): None}"));
+}
+
+// With a K2, the value of User can match each tuple of the union. The tuples
+// need two different answers, about Two and Three and about Two and Four, so
+// the value can match only one of them. With Three in both tuples there is only
+// one answer, and it doesn't matter.
+TEST_F(CodegenTraceErrorsTest, UndecidedBareLambdaWithTwoAnswers)
+{
+  auto program = [](const char* second)
+  {
+    return std::string(
+      "use @get_grow_fn[Two]()\n"
+      "class W[A]\n"
+      "interface GrowTwo[A]\n"
+      "  fun f(): GrowTwo[W[A]]\n"
+      "interface GrowThree[A]\n"
+      "  fun f(): GrowThree[W[A]]\n"
+      "interface GrowFour[A]\n"
+      "  fun f(): GrowFour[W[A]]\n"
+      "type Two is @{(GrowTwo[U8]): None}\n"
+      "type Three is @{(GrowThree[U8]): None}\n"
+      "type Four is @{(GrowFour[U8]): None}\n"
+      "class C\n"
+      "class K2\n"
+      "class K3\n"
+      "actor User\n"
+      "  new create(x: (Two, Any val, C val)) => None\n"
+      "actor Main\n"
+      "  let _held:\n"
+      "    ( (Three, K2 val, C ref)\n"
+      "    | (") + second + ", (K2 val | K3 tag), C tag)\n"
+      "    | None ) = None\n"
+      "  new create(env: Env) =>\n"
+      "    let k2: Any val = recover val K2 end\n"
+      "    K3\n"
+      "    User((@get_grow_fn(), k2, recover C end))\n";
+  };
+
+  const char* errs[] = {undecided_bare_lambda_err, NULL};
+  DO(test_expected_errors(program("Four").c_str(), "ir", errs));
+  DO(check_error_line(0, 18));
+  DO(check_frame_exact(0,
+    "the tuples of the union give different capabilities to the value of this "
+    "type in that tuple: C"));
+
+  TearDown();
+  SetUp();
+  DO(test_compile(program("Three").c_str(), "ir"));
 }
 
 // If (Two, (C, D)) also matches a trn interface or trn intersection of empty
