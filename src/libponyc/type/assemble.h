@@ -100,13 +100,6 @@ ast_t* type_join_equivalent_tuples(pass_opt_t* opt, bool exact,
   bool keep_aliases, ast_t* type);
 
 /**
- * Whether type_union(opt, a, b) is a type that is a subtype of `a` and of `b`
- * and that each of them is a subtype of. It isn't if they are different structs
- * or different bare types, because those can't be in a union.
- */
-bool types_can_combine(ast_t* a, ast_t* b, pass_opt_t* opt);
-
-/**
  * Whether `a` and `b` are subtypes of each other.
  */
 bool types_are_equivalent(ast_t* a, ast_t* b, pass_opt_t* opt);

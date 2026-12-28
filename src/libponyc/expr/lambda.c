@@ -859,11 +859,12 @@ static void find_possible_fun_defs(pass_opt_t* opt, ast_t* ast,
 }
 
 
-// Replaces `type` with its union with `other`. Returns false if they aren't
-// equivalent, or if there is no such union.
+// Replaces `type` with its union with `other`, or with the more specific one
+// (see type_join). Returns false if they aren't equivalent, or if there is no
+// such type.
 static bool join_type(pass_opt_t* opt, ast_t* type, ast_t* other)
 {
-  ast_t* joined = types_can_combine(type, other, opt) ?
+  ast_t* joined = is_eqtype(type, other, NULL, opt) ?
     type_join(opt, TK_UNIONTYPE, false, type, other) : NULL;
 
   if(joined == NULL)
@@ -897,14 +898,143 @@ static bool can_omit_params(ast_t* params, ast_t* def_params)
   return true;
 }
 
+// Whether `lambda` can be a type with the method `def` and the capability
+// `def_cap`, by the capabilities that the lambda has and the number of its
+// parameters.
+static bool can_have_def(ast_t* lambda, ast_t* def, ast_t* def_cap)
+{
+  AST_GET_CHILDREN(lambda, receiver_cap, name, t_params, params, captures,
+    ret_type, raises, body, obj_cap);
+  AST_GET_CHILDREN(def, def_receiver_cap, def_name, def_t_params, def_params);
+
+  // If the lambda has a receiver cap, it must be a supercap of the def's.
+  if((ast_id(receiver_cap) != TK_NONE) && (ast_id(receiver_cap) != TK_AT) &&
+    !is_cap_sub_cap(ast_id(def_receiver_cap), TK_NONE, ast_id(receiver_cap),
+      TK_NONE))
+    return false;
+
+  // If the lambda has an object cap, it must be a subcap of the def's.
+  if((ast_id(obj_cap) != TK_NONE) &&
+    !is_cap_sub_cap(ast_id(obj_cap), TK_NONE, ast_id(def_cap), TK_NONE))
+    return false;
+
+  return (ast_childcount(params) == ast_childcount(def_params)) ||
+    ((ast_id(lambda) != TK_BARELAMBDA) && can_omit_params(params, def_params));
+}
+
+static bool has_method_name(ast_t* lambda, ast_t* def)
+{
+  ast_t* name = ast_childidx(lambda, 1);
+  return strcmp((ast_id(name) == TK_NONE) ? "apply" : ast_name(name),
+    ast_name(ast_childidx(def, 1))) == 0;
+}
+
+// Whether `def` is partial if the lambda is.
+static bool is_as_partial(ast_t* lambda, ast_t* def)
+{
+  AST_GET_CHILDREN(lambda, receiver_cap, name, t_params, params, captures,
+    ret_type, raises);
+  AST_GET_CHILDREN(def, def_receiver_cap, def_name, def_t_params, def_params,
+    def_ret_type, def_guard, def_raises);
+  return (ast_id(raises) != TK_QUESTION) || (ast_id(def_raises) == TK_QUESTION);
+}
+
+static bool has_typeparam_count(ast_t* lambda, ast_t* def)
+{
+  return ast_childcount(ast_childidx(lambda, 2)) ==
+    ast_childcount(ast_childidx(def, 2));
+}
+
+static bool has_param_count(ast_t* lambda, ast_t* def)
+{
+  return ast_childcount(ast_childidx(lambda, 3)) ==
+    ast_childcount(ast_childidx(def, 3));
+}
+
+// Drops the methods in `defs` that don't fit the lambda, and their capabilities
+// in `caps`. If none fits, all stay, so that an error can name them.
+static void prefer_defs(ast_t* lambda, astlist_t** defs, astlist_t** caps,
+  bool (*fits)(ast_t* lambda, ast_t* def))
+{
+  bool any = false;
+
+  for(astlist_t* d = *defs; d != NULL; d = astlist_next(d))
+    any = any || fits(lambda, astlist_data(d));
+
+  if(!any)
+    return;
+
+  astlist_t* new_defs = NULL;
+  astlist_t* new_caps = NULL;
+  astlist_t* cap = *caps;
+
+  for(astlist_t* d = *defs; d != NULL; d = astlist_next(d))
+  {
+    if(fits(lambda, astlist_data(d)))
+    {
+      new_defs = astlist_append(new_defs, astlist_data(d));
+      new_caps = astlist_append(new_caps, astlist_data(cap));
+    } else {
+      ast_free_unattached(astlist_data(d));
+      ast_free_unattached(astlist_data(cap));
+    }
+
+    cap = astlist_next(cap);
+  }
+
+  astlist_free(*defs);
+  astlist_free(*caps);
+  *defs = new_defs;
+  *caps = new_caps;
+}
+
+// Whether the type parameters of two methods admit the same types, and code can
+// construct the same ones. The constraints of both name the type parameters in
+// `def_args`.
+static bool typeparams_agree(pass_opt_t* opt, ast_t* def_args, ast_t* a,
+  ast_t* b)
+{
+  a = ast_child(a);
+  b = ast_child(b);
+
+  for(ast_t* arg = ast_child(def_args); arg != NULL; arg = ast_sibling(arg))
+  {
+    ast_t* a_constraint = ast_childidx(a, 1);
+    ast_t* b_constraint = ast_childidx(b, 1);
+
+    // A type parameter without a constraint has itself as the constraint. The
+    // subtype check would use the constraint of the one in `def_args` for it.
+    ast_t* def = (ast_t*)ast_data(arg);
+    bool a_any = is_own_constraint(a_constraint, def);
+    bool b_any = is_own_constraint(b_constraint, def);
+
+    if((a_any != b_any) || (is_constructable(a) != is_constructable(b)))
+      return false;
+
+    if(!a_any && !type_same_tree(a_constraint, b_constraint) &&
+      (!is_subtype_constraint(a_constraint, b_constraint, NULL, opt) ||
+      !is_subtype_constraint(b_constraint, a_constraint, NULL, opt)))
+      return false;
+
+    a = ast_sibling(a);
+    b = ast_sibling(b);
+  }
+
+  return true;
+}
+
 // Combines `a` and `b`, two methods that a lambda could get its types from. For
-// each type that the lambda leaves out, the result has the union of the two, so
-// their order doesn't matter. Returns NULL if two of those types can't be
+// each type that the lambda leaves out, the result has the union of the two, or
+// the more specific one (see type_join), so their order doesn't matter. Returns
+// NULL if two of those types can't be
 // joined, or if the lambda would get a different capability from each method.
-// `a_cap` and `b_cap` are the capabilities of the methods' interfaces. The
-// caller frees the result.
-static ast_t* join_fun_defs(pass_opt_t* opt, ast_t* lambda, ast_t* a,
-  ast_t* a_cap, ast_t* b, ast_t* b_cap)
+// Also returns NULL if the lambda leaves out a type and the methods' type
+// parameters don't agree (see typeparams_agree). `a_cap` and `b_cap` are the
+// capabilities of the methods' interfaces. `def_args` names the type parameters
+// that both methods use. It's NULL if the lambda has none, or if the methods
+// have another number of them. The caller frees the result.
+static ast_t* join_fun_defs(pass_opt_t* opt, ast_t* lambda, ast_t* def_args,
+  ast_t* a, ast_t* a_cap, ast_t* b, ast_t* b_cap)
 {
   AST_GET_CHILDREN(lambda, receiver_cap, name, t_params, params, captures,
     ret_type, raises, body, obj_cap);
@@ -914,6 +1044,15 @@ static ast_t* join_fun_defs(pass_opt_t* opt, ast_t* lambda, ast_t* a,
 
   if((ast_id(receiver_cap) == TK_NONE) &&
     (ast_id(ast_child(a)) != ast_id(ast_child(b))))
+    return NULL;
+
+  bool omits_type = ast_id(ret_type) == TK_NONE;
+
+  for(ast_t* p = ast_child(params); p != NULL; p = ast_sibling(p))
+    omits_type = omits_type || infers_param_type(p);
+
+  if(omits_type && (def_args != NULL) &&
+    !typeparams_agree(opt, def_args, ast_childidx(a, 2), ast_childidx(b, 2)))
     return NULL;
 
   ast_t* joined = ast_dup(a);
@@ -1109,97 +1248,53 @@ bool expr_lambda(pass_opt_t* opt, ast_t** astp)
   // remaining possibilities.
   if(astlist_length(possible_fun_defs) > 1)
   {
-    astlist_t* new_fun_defs = NULL;
-    astlist_t* new_obj_caps = NULL;
-    bool found_same_t_param_count = false;
-    bool found_same_param_count = ast_id(ast) == TK_BARELAMBDA;
-
-    for(astlist_t* p = possible_fun_defs; p != NULL; p = astlist_next(p))
-    {
-      ast_t* fun_def = astlist_data(p);
-
-      if(!is_typecheck_error(fun_def) && (ast_childcount(params) ==
-        ast_childcount(ast_childidx(fun_def, 3))))
-        found_same_param_count = true;
-    }
-
-    astlist_t* fun_def_cursor = possible_fun_defs;
+    astlist_t* fitting_fun_defs = NULL;
+    astlist_t* fitting_obj_caps = NULL;
     astlist_t* obj_cap_cursor = possible_obj_caps;
-    for(; (fun_def_cursor != NULL) && (obj_cap_cursor != NULL);
-      fun_def_cursor = astlist_next(fun_def_cursor),
-      obj_cap_cursor = astlist_next(obj_cap_cursor))
+
+    for(astlist_t* d = possible_fun_defs; d != NULL; d = astlist_next(d))
     {
-      ast_t* fun_def = astlist_data(fun_def_cursor);
+      ast_t* fun_def = astlist_data(d);
       ast_t* def_obj_cap = astlist_data(obj_cap_cursor);
 
       if(is_typecheck_error(fun_def))
       {
         ast_free_unattached(def_obj_cap);
-        continue;
-      }
-
-      AST_GET_CHILDREN(fun_def, def_receiver_cap, def_name, def_t_params,
-        def_params, def_ret_type, def_guard, def_raises);
-
-      (void)def_guard;
-
-      // Must have the same number of parameters. If no def has it, the lambda
-      // can be a type whose method doesn't have its last parameters.
-      if((ast_childcount(params) != ast_childcount(def_params)) &&
-        (found_same_param_count || !can_omit_params(params, def_params)))
-      {
+      } else if(!can_have_def(ast, fun_def, def_obj_cap)) {
         ast_free_unattached(fun_def);
         ast_free_unattached(def_obj_cap);
-        continue;
+      } else {
+        fitting_fun_defs = astlist_append(fitting_fun_defs, fun_def);
+        fitting_obj_caps = astlist_append(fitting_obj_caps, def_obj_cap);
       }
 
-      // Must have a supercap of the def's receiver cap (if present).
-      if((ast_id(receiver_cap) != TK_NONE) && (ast_id(receiver_cap) != TK_AT) &&
-        !is_cap_sub_cap(ast_id(def_receiver_cap), TK_NONE,
-        ast_id(receiver_cap), TK_NONE)
-        )
-      {
-        ast_free_unattached(fun_def);
-        ast_free_unattached(def_obj_cap);
-        continue;
-      }
+      obj_cap_cursor = astlist_next(obj_cap_cursor);
+    }
 
-      // Must have a supercap of the def's object cap (if present).
-      if((ast_id(obj_cap) != TK_NONE) &&
-        !is_cap_sub_cap(ast_id(obj_cap), TK_NONE, ast_id(def_obj_cap), TK_NONE))
-      {
-        ast_free_unattached(fun_def);
-        ast_free_unattached(def_obj_cap);
-        continue;
-      }
+    astlist_free(possible_fun_defs);
+    astlist_free(possible_obj_caps);
 
-      // Once a def has the same number of type parameters, all must have it.
-      bool same_t_param_count = ast_childcount(def_t_params) == t_param_count;
+    prefer_defs(ast, &fitting_fun_defs, &fitting_obj_caps, has_method_name);
+    prefer_defs(ast, &fitting_fun_defs, &fitting_obj_caps, is_as_partial);
+    prefer_defs(ast, &fitting_fun_defs, &fitting_obj_caps, has_typeparam_count);
+    prefer_defs(ast, &fitting_fun_defs, &fitting_obj_caps, has_param_count);
 
-      if(!same_t_param_count && found_same_t_param_count)
-      {
-        ast_free_unattached(fun_def);
-        ast_free_unattached(def_obj_cap);
-        continue;
-      }
+    astlist_t* new_fun_defs = NULL;
+    astlist_t* new_obj_caps = NULL;
+    obj_cap_cursor = fitting_obj_caps;
 
-      if(same_t_param_count && !found_same_t_param_count)
-      {
-        free_fun_defs(new_fun_defs);
-        new_fun_defs = NULL;
-
-        for(astlist_t* oc = new_obj_caps; oc != NULL; oc = astlist_next(oc))
-          ast_free_unattached(astlist_data(oc));
-
-        astlist_free(new_obj_caps);
-        new_obj_caps = NULL;
-        found_same_t_param_count = true;
-      }
+    for(astlist_t* d = fitting_fun_defs; d != NULL; d = astlist_next(d))
+    {
+      ast_t* fun_def = astlist_data(d);
+      ast_t* def_obj_cap = astlist_data(obj_cap_cursor);
+      obj_cap_cursor = astlist_next(obj_cap_cursor);
 
       // Make these fun defs use the type parameters of the first one, so that
       // their types can be compared.
-      if(same_t_param_count && (t_param_count > 0))
+      if((t_param_count > 0) && has_typeparam_count(ast, fun_def))
       {
+        ast_t* def_t_params = ast_childidx(fun_def, 2);
+
         if(def_args == NULL)
         {
           def_args = typeargs_naming_typeparams(def_t_params);
@@ -1215,41 +1310,50 @@ bool expr_lambda(pass_opt_t* opt, ast_t** astp)
       // compatibility checks, but checks involving subtyping here would be
       // difficult, because the lambda's AST is not caught up yet in the passes.
 
-      astlist_t* other_fun_defs = NULL;
-      astlist_t* other_obj_caps = NULL;
-      astlist_t* def = new_fun_defs;
-      astlist_t* cap = new_obj_caps;
+      // A joined def can be joined with one that its parts couldn't be joined
+      // with, so go through the others again after a join.
+      bool again = true;
 
-      for(; def != NULL; def = astlist_next(def), cap = astlist_next(cap))
+      while(again)
       {
-        ast_t* other_def = astlist_data(def);
-        ast_t* other_cap = astlist_data(cap);
-        ast_t* joined = join_fun_defs(opt, ast, other_def, other_cap, fun_def,
-          def_obj_cap);
+        astlist_t* other_fun_defs = NULL;
+        astlist_t* other_obj_caps = NULL;
+        astlist_t* def = new_fun_defs;
+        astlist_t* cap = new_obj_caps;
+        again = false;
 
-        if(joined != NULL)
+        for(; def != NULL; def = astlist_next(def), cap = astlist_next(cap))
         {
-          ast_free_unattached(other_def);
-          ast_free_unattached(other_cap);
-          ast_free_unattached(fun_def);
-          fun_def = joined;
-        } else {
-          other_fun_defs = astlist_push(other_fun_defs, other_def);
-          other_obj_caps = astlist_push(other_obj_caps, other_cap);
-        }
-      }
+          ast_t* other_def = astlist_data(def);
+          ast_t* other_cap = astlist_data(cap);
+          ast_t* joined = join_fun_defs(opt, ast, def_args, other_def,
+            other_cap, fun_def, def_obj_cap);
 
-      astlist_free(new_fun_defs);
-      astlist_free(new_obj_caps);
-      new_fun_defs = other_fun_defs;
-      new_obj_caps = other_obj_caps;
+          if(joined != NULL)
+          {
+            ast_free_unattached(other_def);
+            ast_free_unattached(other_cap);
+            ast_free_unattached(fun_def);
+            fun_def = joined;
+            again = true;
+          } else {
+            other_fun_defs = astlist_push(other_fun_defs, other_def);
+            other_obj_caps = astlist_push(other_obj_caps, other_cap);
+          }
+        }
+
+        astlist_free(new_fun_defs);
+        astlist_free(new_obj_caps);
+        new_fun_defs = other_fun_defs;
+        new_obj_caps = other_obj_caps;
+      }
 
       new_fun_defs = astlist_push(new_fun_defs, fun_def);
       new_obj_caps = astlist_push(new_obj_caps, def_obj_cap);
     }
 
-    astlist_free(possible_fun_defs);
-    astlist_free(possible_obj_caps);
+    astlist_free(fitting_fun_defs);
+    astlist_free(fitting_obj_caps);
     possible_fun_defs = new_fun_defs;
     possible_obj_caps = new_obj_caps;
   }

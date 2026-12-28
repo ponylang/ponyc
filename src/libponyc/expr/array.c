@@ -326,11 +326,12 @@ static void find_possible_iterator_element_types(pass_opt_t* opt, ast_t* ast,
 // Combines the candidates that are equivalent, so that their order doesn't
 // matter. Those that are one type are replaced by one of them. Others, such as
 // two interfaces that name a parameter differently, are replaced by their
-// union, which is a subtype of each. Equivalent structs or bare types can't be
-// combined, so they stay as they are. Frees `candidates`, and adds each union
-// to `unions`, which the caller frees. A combined type stays in `uncertain`
-// only if each of its parts is there. Sets `*stopped` if a comparison stopped
-// before it decided.
+// union, which is a subtype of each, or by the more specific one (see
+// type_join). Other equivalent structs or bare types can't be combined, so they
+// stay as they are. Frees `candidates`, and adds each new type to `unions`,
+// which the caller frees. A combined type stays in `uncertain` only if each of
+// its parts is there. Sets `*stopped` if a comparison stopped before it
+// decided.
 static astlist_t* combine_equivalent_types(pass_opt_t* opt,
   astlist_t* candidates, astlist_t** unions, astlist_t** uncertain,
   bool* stopped)
@@ -358,7 +359,7 @@ static astlist_t* combine_equivalent_types(pass_opt_t* opt,
 
         same = true;
       } else if(is_eqtype_exact_noting_guard(candidate, other, &eq_stopped,
-        opt) && types_can_combine(candidate, other, opt)) {
+        opt)) {
         ast_t* joined = type_join(opt, TK_UNIONTYPE, false, other,
           candidate);
 

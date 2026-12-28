@@ -835,10 +835,12 @@ static bool is_reified_fun_sub_fun(ast_t* sub, ast_t* super,
     super_param = ast_sibling(super_param);
   }
 
-  // Covariant throws. type/overlap.c's method_shape_ok gives NO by this rule
-  // and class_method_matches_iface_header checks the same rule (plus receiver
-  // capability). A change here needs the same change there, or could_overlap
-  // and classify_class_antecedent_caps can wrongly rule out a valid subtype.
+  // Covariant throws. type/overlap.c's method_shape_ok gives NO by this rule,
+  // class_method_matches_iface_header checks the same rule (plus receiver
+  // capability), and is_as_partial in expr/lambda.c uses it for the types that
+  // a lambda can have. A change here needs the same change there, or
+  // could_overlap, classify_class_antecedent_caps and the inference of a lambda
+  // can wrongly rule out a valid subtype.
   if((ast_id(sub_throws) == TK_QUESTION) &&
     (ast_id(super_throws) != TK_QUESTION))
   {
