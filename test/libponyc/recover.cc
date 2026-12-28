@@ -5,6 +5,7 @@
 
 
 #define TEST_COMPILE(src) DO(test_compile(src, "expr"))
+#define TEST_COMPILE_IR(src) DO(test_compile(src, "ir"))
 
 #define TEST_ERRORS_1(src, err1) \
   { const char* errs[] = {err1, NULL}; \
@@ -2670,7 +2671,7 @@ TEST_F(RecoverTest, CantAutoRecover_NonCtor_TryArg)
   TEST_ERRORS_1(src, "argument not assignable to parameter");
 }
 
-TEST_F(RecoverTest, CantAutoRecover_NonCtor_TryBothBranchesCtor)
+TEST_F(RecoverTest, CanAutoRecover_TryBothBranchesCtor)
 {
   const char* src =
     "class Foo\n"
@@ -2680,7 +2681,7 @@ TEST_F(RecoverTest, CantAutoRecover_NonCtor_TryBothBranchesCtor)
     "  new create(env: Env) =>\n"
     "    let v: Foo val = try Foo.partial_create()? else Foo.create() end";
 
-  TEST_ERRORS_1(src, "right side must be a subtype of left side");
+  TEST_COMPILE_IR(src);
 }
 
 TEST_F(RecoverTest, CantAutoRecover_NonCtor_IfAssign)
@@ -2826,7 +2827,7 @@ TEST_F(RecoverTest, CantAutoRecover_NonCtor_SequenceStartingWithObjectLiteral)
   TEST_ERRORS_1(src, "right side must be a subtype of left side");
 }
 
-TEST_F(RecoverTest, CantAutoRecover_NonCtor_SequenceEndingWithCtor)
+TEST_F(RecoverTest, CanAutoRecover_SequenceEndingWithCtor)
 {
   const char* src =
     "actor Main\n"
@@ -2834,7 +2835,7 @@ TEST_F(RecoverTest, CantAutoRecover_NonCtor_SequenceEndingWithCtor)
     "    let a: Array[U8] ref = [1]\n"
     "    let v: Array[U8] val = (a; Array[U8].create())";
 
-  TEST_ERRORS_1(src, "right side must be a subtype of left side");
+  TEST_COMPILE_IR(src);
 }
 
 TEST_F(RecoverTest, CantAutoRecover_DirectCtor_ObjectLiteralNonSendableCapture)
@@ -2935,4 +2936,1463 @@ TEST_F(RecoverTest, CanAutoRecover_DirectCtor_ObjectLiteralAndLambda)
     "  fun take_fn(f: {(): U8} iso) => None";
 
   TEST_COMPILE(src);
+}
+
+TEST_F(RecoverTest, CanAutoRecover_MethodResultAndReturn)
+{
+  const char* src =
+    "class Foo\n"
+    "  new create() => None\n"
+    "  new from_u8(x: U8) => None\n"
+    "primitive Maker\n"
+    "  fun make_val(): Foo val => Foo\n"
+    "  fun make_iso(): Foo iso^ => Foo\n"
+    "  fun make_iso_non_eph(): Foo iso => Foo\n"
+    "  fun make_trn(): Foo trn^ => Foo\n"
+    "  fun make_seq(): Foo iso^ =>\n"
+    "    let x: U8 = 1\n"
+    "    Foo.from_u8(x)\n"
+    "  fun early_return(c: Bool): Foo val =>\n"
+    "    if c then return Foo end\n"
+    "    let f: Foo val = Foo\n"
+    "    f\n"
+    "  fun early_return_branch(c: Bool, d: Bool): Foo iso^ =>\n"
+    "    if c then return (if d then Foo else Foo.from_u8(1) end) end\n"
+    "    Foo\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let a: Foo val = Maker.make_val()\n"
+    "    let b: Foo iso = Maker.make_iso()\n"
+    "    let b2: Foo tag = Maker.make_iso_non_eph()\n"
+    "    let c: Foo trn = Maker.make_trn()\n"
+    "    let d: Foo iso = Maker.make_seq()\n"
+    "    let e: Foo val = Maker.early_return(true)\n"
+    "    let f: Foo iso = Maker.early_return_branch(true, false)";
+
+  TEST_COMPILE_IR(src);
+}
+
+TEST_F(RecoverTest, CantAutoRecover_MethodResultNonSendableOrNonRecoverable)
+{
+  const char* src1 =
+    "class Foo\n"
+    "  new from_ref(a: Array[U8] ref) => None\n"
+    "primitive Maker\n"
+    "  fun make(a: Array[U8] ref): Foo val => Foo.from_ref(a)";
+
+  TEST_ERRORS_1(src1, "function body isn't the result type");
+
+  TearDown();
+  SetUp();
+
+  const char* src2 =
+    "class Foo\n"
+    "  new from_ref(a: Array[U8] ref) => None\n"
+    "primitive Maker\n"
+    "  fun make(c: Bool, a: Array[U8] ref): Foo val =>\n"
+    "    if c then return Foo.from_ref(a) end\n"
+    "    recover val Foo.from_ref([1]) end";
+
+  TEST_ERRORS_1(src2, "returned value isn't the return type");
+
+  TearDown();
+  SetUp();
+
+  const char* src3 =
+    "class Foo\n"
+    "  new val create() => None\n"
+    "primitive Maker\n"
+    "  fun make(): Foo iso => Foo";
+
+  TEST_ERRORS_1(src3, "function body isn't the result type");
+
+  TearDown();
+  SetUp();
+
+  const char* src4 =
+    "class Foo\n"
+    "  new tag create() => None\n"
+    "primitive Maker\n"
+    "  fun make(): Foo val => Foo";
+
+  TEST_ERRORS_1(src4, "function body isn't the result type");
+}
+
+TEST_F(RecoverTest, CanAutoRecover_DefaultArguments)
+{
+  const char* src =
+    "class Foo\n"
+    "  new create() => None\n"
+    "  new from_u8(x: U8) => None\n"
+    "trait T\n"
+    "  fun take(x: Foo val = Foo,\n"
+    "    y: Foo iso = if true then Foo else Foo end)\n"
+    "class C is T\n"
+    "  fun take(x: Foo val = Foo,\n"
+    "    y: Foo iso = if true then Foo else Foo.from_u8(1) end)\n"
+    "  =>\n"
+    "    None\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let c: C = C\n"
+    "    c.take()\n"
+    "    let t: T = c\n"
+    "    t.take()";
+
+  TEST_COMPILE_IR(src);
+}
+
+TEST_F(RecoverTest, CantAutoRecover_DefaultArgumentNonSendable)
+{
+  const char* src =
+    "class Foo\n"
+    "  new from_ref(a: Array[U8] ref) => None\n"
+    "class C\n"
+    "  fun take(x: Foo val = Foo.from_ref(Array[U8])) => None";
+
+  TEST_ERRORS_1(src,
+    "default argument is not a subtype of the parameter type");
+}
+
+TEST_F(RecoverTest, CantAutoRecover_PartialApplicationArgument)
+{
+  // Constructor recovery does not apply to partial-application arguments,
+  // directly or in control-flow branches (#9013, #9021, #8191).
+  const char* src1 =
+    "class Foo\n"
+    "  new create() => None\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    this~take(Foo)()\n"
+    "  fun take(x: Foo val) => None";
+
+  TEST_ERRORS_1(src1, "argument not assignable to parameter");
+
+  TearDown();
+  SetUp();
+
+  const char* src2 =
+    "class Foo\n"
+    "  new create() => None\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    this~take(if true then Foo else Foo end)()\n"
+    "  fun take(x: Foo val) => None";
+
+  TEST_ERRORS_1(src2, "argument not assignable to parameter");
+
+  TearDown();
+  SetUp();
+
+  const char* src3 =
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let p: Pointer[U8] val = Pointer[U8]\n"
+    "    this~take(if true then Pointer[U8] else p end)()\n"
+    "  fun take(x: Pointer[U8] val) => None";
+
+  TEST_ERRORS_1(src3, "can't be a member of a union");
+}
+
+TEST_F(RecoverTest, CantAutoRecover_FfiArgument)
+{
+  // Constructor recovery does not apply to FFI call arguments, directly or
+  // in control-flow branches (#8816, #8191).
+  const char* src1 =
+    "use @take_foo[None](x: Foo val)\n"
+    "class Foo\n"
+    "  new create() => None\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    @take_foo(Foo)";
+
+  TEST_ERRORS_1(src1, "argument not a assignable to parameter");
+
+  TearDown();
+  SetUp();
+
+  const char* src2 =
+    "use @take_foo[None](x: Foo val)\n"
+    "class Foo\n"
+    "  new create() => None\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    @take_foo(if true then Foo else Foo end)";
+
+  TEST_ERRORS_1(src2, "argument not a assignable to parameter");
+
+  TearDown();
+  SetUp();
+
+  const char* src3 =
+    "use @take_ptr[None](p: Pointer[U8] val)\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let p: Pointer[U8] val = Pointer[U8]\n"
+    "    @take_ptr(if true then Pointer[U8] else p end)";
+
+  TEST_ERRORS_1(src3, "can't be a member of a union");
+
+  TearDown();
+  SetUp();
+
+  const char* src4 =
+    "use @take_void[None](p: Pointer[None] val)\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    @take_void(if true then Pointer[U8] else Pointer[I32] end)";
+
+  TEST_ERRORS_1(src4, "can't be a member of a union");
+}
+
+TEST_F(RecoverTest, CanAutoRecover_ControlFlowBranches)
+{
+  const char* src =
+    "class Foo\n"
+    "  new create() => None\n"
+    "  new from_u8(x: U8) => None\n"
+    "  new partial_create() ? => error\n"
+    "class Disposable\n"
+    "  new ref create() => None\n"
+    "  fun dispose() => None\n"
+    "class Holder\n"
+    "  var f: Foo val = Foo\n"
+    "  new ref create() => None\n"
+    "  fun ref update(i: USize, value: Foo val) => f = value\n"
+    "primitive Branches\n"
+    "  fun if_elseif(c1: Bool, c2: Bool, existing: Foo val): Foo val =>\n"
+    "    if c1 then Foo\n"
+    "    elseif c2 then existing\n"
+    "    else Foo.from_u8(1)\n"
+    "    end\n"
+    "  fun if_jump(c: Bool): Foo iso^ ? =>\n"
+    "    if c then Foo else error end\n"
+    "  fun ifdef_branch(): Foo val =>\n"
+    "    ifdef debug then Foo else Foo.from_u8(1) end\n"
+    "  fun match_exhaustive(c: Bool): Foo iso^ =>\n"
+    "    match c\n"
+    "    | true => Foo\n"
+    "    | false => Foo.from_u8(1)\n"
+    "    end\n"
+    "  fun match_else(n: U8, existing: Foo val): Foo val =>\n"
+    "    match n\n"
+    "    | 0 => Foo\n"
+    "    | 1 => existing\n"
+    "    else Foo.from_u8(n)\n"
+    "    end\n"
+    "  fun try_branch(): Foo val =>\n"
+    "    try Foo.partial_create()? else Foo end\n"
+    "  fun try_no_check_branch(): Foo iso^ =>\n"
+    "    try Foo then None end\n"
+    "  fun with_branch(): Foo val =>\n"
+    "    with d = Disposable do Foo end\n"
+    "  fun while_break(c: Bool): Foo iso^ =>\n"
+    "    while c do break Foo else Foo end\n"
+    "  fun while_fallthrough(c: Bool): Foo val =>\n"
+    "    while c do Foo else Foo end\n"
+    "  fun while_cond_break(c: Bool): Foo val =>\n"
+    "    while if c then break Foo else false end do Foo else Foo end\n"
+    "  fun while_jumping_body(c: Bool, d: Bool): Foo val ? =>\n"
+    "    while c do\n"
+    "      if d then break Foo else error end\n"
+    "    else\n"
+    "      Foo\n"
+    "    end\n"
+    "  fun while_nested(c: Bool, r: Foo ref): Foo val =>\n"
+    "    while c do\n"
+    "      while c do break r else break Foo end\n"
+    "      break Foo\n"
+    "    else\n"
+    "      Foo\n"
+    "    end\n"
+    "  fun repeat_break(c: Bool): Foo iso^ =>\n"
+    "    repeat if c then continue else break Foo end until c else Foo end\n"
+    "  fun repeat_fallthrough(c: Bool): Foo val =>\n"
+    "    repeat Foo until c end\n"
+    "  fun repeat_cond_break(c: Bool): Foo val =>\n"
+    "    repeat Foo until if c then break Foo else true end end\n"
+    "  fun repeat_jumping_body(c: Bool, d: Bool): Foo val ? =>\n"
+    "    repeat\n"
+    "      if d then break Foo else error end\n"
+    "    until c\n"
+    "    end\n"
+    "  fun repeat_unreached_cond_break(c: Bool, r: Foo ref): Foo val =>\n"
+    "    repeat break Foo until (if c then break r else true end) end\n"
+    "  fun take_iso(x: Foo iso) => None\n"
+    "  fun write_field(h: Holder iso, c: Bool, existing: Foo val) =>\n"
+    "    h.f = if c then Foo else existing end\n"
+    "  fun call_arg(c: Bool) =>\n"
+    "    take_iso(if c then Foo else Foo end)\n"
+    "  fun captures_and_update(c: Bool) =>\n"
+    "    let f1 = {()(x: Foo val = Foo): Foo val => x}\n"
+    "    let f2 = {()(x: Foo val = if c then Foo else Foo end): Foo val => x}\n"
+    "    let o = object\n"
+    "      let a: Foo val = Foo\n"
+    "      let b: Foo iso = if c then Foo else Foo end\n"
+    "    end\n"
+    "    let h = Holder\n"
+    "    h(0) = Foo\n"
+    "    h(0) = if c then Foo else Foo end\n"
+    "    f1()\n"
+    "    f2()\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let ex: Foo val = Foo\n"
+    "    let r: Foo ref = Foo\n"
+    "    let a: Foo val = if true then Foo else Foo end\n"
+    "    let b: Foo iso = while false do break Foo else Foo end\n"
+    "    Branches.if_elseif(true, false, ex)\n"
+    "    try Branches.if_jump(true)? end\n"
+    "    Branches.ifdef_branch()\n"
+    "    Branches.match_exhaustive(true)\n"
+    "    Branches.match_else(0, ex)\n"
+    "    Branches.try_branch()\n"
+    "    Branches.try_no_check_branch()\n"
+    "    Branches.with_branch()\n"
+    "    Branches.while_break(true)\n"
+    "    Branches.while_fallthrough(false)\n"
+    "    Branches.while_cond_break(true)\n"
+    "    try Branches.while_jumping_body(true, true)? end\n"
+    "    Branches.while_nested(false, r)\n"
+    "    Branches.repeat_break(false)\n"
+    "    Branches.repeat_fallthrough(true)\n"
+    "    Branches.repeat_cond_break(true)\n"
+    "    try Branches.repeat_jumping_body(true, true)? end\n"
+    "    Branches.repeat_unreached_cond_break(true, r)\n"
+    "    Branches.write_field(recover iso Holder end, true, ex)\n"
+    "    Branches.call_arg(true)\n"
+    "    Branches.captures_and_update(true)";
+
+  TEST_COMPILE_IR(src);
+}
+
+TEST_F(RecoverTest, CanAutoRecover_StructBranchesUnderDeclaredTarget)
+{
+  const char* src =
+    "class Key\n"
+    "struct S\n"
+    "  var v: U8\n"
+    "  new create(v': U8 = 0) => v = v'\n"
+    "class Disposable\n"
+    "  new ref create() => None\n"
+    "  fun dispose() => None\n"
+    "class U1\n"
+    "  fun take(p: Pointer[U8] val) => None\n"
+    "class U2\n"
+    "  fun take(p: Pointer[U8] val) => None\n"
+    "class U3\n"
+    "  fun take(s: S val) => None\n"
+    "class U4\n"
+    "  fun take(s: S val) => None\n"
+    "interface I1\n"
+    "  fun ref take(x: S box, a: U32)\n"
+    "interface I2\n"
+    "  fun box take(x: S box, b: U32)\n"
+    "class BothBox\n"
+    "  fun box take(x: S box, b: U32) => None\n"
+    "interface I3\n"
+    "  fun ref take(x: S val, a: U32)\n"
+    "interface I4\n"
+    "  fun box take(x: S val, b: U32)\n"
+    "class BothVal\n"
+    "  fun box take(x: S val, b: U32) => None\n"
+    "class PtrHolder\n"
+    "  var _p: Pointer[U8] val\n"
+    "  var _x: U8\n"
+    "  new ref create(c: Bool, existing: Pointer[U8] val) =>\n"
+    "    _x = 0\n"
+    "    _p = if c then _x = 1; Pointer[U8] else existing end\n"
+    "  fun ref update(i: USize, value: Pointer[U8] val) => _p = value\n"
+    "primitive MA\n"
+    "primitive MB\n"
+    "class StructInitHolder\n"
+    "  var _x: U8\n"
+    "  new ref create(z: (MA | MB), c: Bool, existing: S val) =>\n"
+    "    this.take(match z | MA => _x = 1; U8(1) | MB => _x = 2; U8(2) end,\n"
+    "      if c then S else existing end)\n"
+    "  fun ref take(n: U8, v: S val) => None\n"
+    "class StructInitGeneric\n"
+    "  var _x: U8\n"
+    "  new ref create(z: (MA | MB), c: Bool, existing: S val) =>\n"
+    "    this.generic_take(\n"
+    "      match z | MA => _x = 1; U8(1) | MB => _x = 2; U8(2) end,\n"
+    "      if c then S else existing end)\n"
+    "  fun ref generic_take[A](n: A, v: S val) => None\n"
+    "class GStruct[A: Key #read]\n"
+    "  fun if_in_iftype(c: Bool, y: A->S ref, s: S val): A->S ref =>\n"
+    "    iftype A <: Key val then\n"
+    "      if c then S(1) else s end\n"
+    "    else\n"
+    "      y\n"
+    "    end\n"
+    "primitive Use\n"
+    "  fun ptr_if(c: Bool, p: Pointer[U8] val): Pointer[U8] val =>\n"
+    "    if c then Pointer[U8] else p end\n"
+    "  fun ptr_elseif(c1: Bool, c2: Bool,\n"
+    "    p: Pointer[U8] val): Pointer[U8] val\n"
+    "  =>\n"
+    "    if c1 then Pointer[U8]\n"
+    "    elseif c2 then p\n"
+    "    else Pointer[U8]\n"
+    "    end\n"
+    "  fun ptr_match(c: Bool, p: Pointer[U8] val): Pointer[U8] val =>\n"
+    "    match c\n"
+    "    | true => Pointer[U8]\n"
+    "    | false => p\n"
+    "    end\n"
+    "  fun struct_if(c: Bool, s: S val): S val =>\n"
+    "    if c then S(1) else s end\n"
+    "  fun struct_nested_non_union(c1: Bool, c2: Bool, s: S val): S val =>\n"
+    "    if c1 then (if c2 then S(1) else S(2) end) else s end\n"
+    "  fun struct_positions(c: Bool, s: S val): S val =>\n"
+    "    if c then return (if c then S(1) else s end) end\n"
+    "    let a: S val =\n"
+    "      while c do break (if c then S(2) else s end) else s end\n"
+    "    let b: S val =\n"
+    "      repeat break (if c then S(3) else s end) until true end\n"
+    "    let d: S val = try (if c then S(4) else s end) then None end\n"
+    "    let e: S val = with x = Disposable do if c then S(5) else s end end\n"
+    "    let f: S val = ifdef debug then S(6) else s end\n"
+    "    let g: S val =\n"
+    "      match c | true => if c then S(7) else s end else s end\n"
+    "    let w_else: S val =\n"
+    "      while c do s else if c then S(10) else s end end\n"
+    "    let r_body: S val =\n"
+    "      repeat if c then S(11) else s end until true end\n"
+    "    let d_if: S val =\n"
+    "      ifdef debug then if c then S(12) else s end else s end\n"
+    "    take_named(where s = if c then S(8) else s end)\n"
+    "    generic_take(U8(1), if c then S(9) else s end)\n"
+    "    g\n"
+    "  fun take_named(s: S val) => None\n"
+    "  fun generic_take[A](x: A, s: S val) => None\n"
+    "  fun bare_same_struct(b: @{(Pointer[None] val)}, c: Bool,\n"
+    "    p: Pointer[U8] val)\n"
+    "  =>\n"
+    "    b(if c then Pointer[U8] else p end)\n"
+    "    b(if c then Pointer[U8] else Pointer[U8] end)\n"
+    "  fun union_receiver(u: (U1 | U2), c: Bool, p: Pointer[U8] val) =>\n"
+    "    u.take(if c then Pointer[U8] else p end)\n"
+    "  fun struct_union_receiver(u: (U3 | U4), c: Bool, s: S val) =>\n"
+    "    u.take(if c then S else s end)\n"
+    "  fun isect_named_box(u: (I1 trn & I2 trn), c: Bool, sr1: S ref,\n"
+    "    sr2: S ref)\n"
+    "  =>\n"
+    "    u.take(if c then sr1 else sr2 end where b = 1)\n"
+    "  fun isect_named_val(u: (I3 trn & I4 trn), c: Bool, s: S val) =>\n"
+    "    u.take(if c then S else s end where b = 1)\n"
+    "  fun take(p: Pointer[U8] val =\n"
+    "    if true then Pointer[U8] else recover val Pointer[U8] end end)\n"
+    "  =>\n"
+    "    None\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let p: Pointer[U8] val = Pointer[U8]\n"
+    "    let s: S val = S(2)\n"
+    "    let a: Pointer[U8] val = if true then Pointer[U8] else p end\n"
+    "    let b: Array[Pointer[U8] val] =\n"
+    "      [as Pointer[U8] val: if true then Pointer[U8] else p end]\n"
+    "    let b2: Array[Pointer[U8] val] =\n"
+    "      [if true then Pointer[U8] else p end]\n"
+    "    let cap =\n"
+    "      {()(q: Pointer[U8] val = if true then Pointer[U8] else p end)\n"
+    "        : Pointer[U8] val => q}\n"
+    "    let ph = PtrHolder(true, p)\n"
+    "    ph(0) = if true then Pointer[U8] else p end\n"
+    "    StructInitHolder(MA, true, s)\n"
+    "    StructInitGeneric(MA, true, s)\n"
+    "    Use.ptr_if(true, p)\n"
+    "    Use.ptr_elseif(false, true, p)\n"
+    "    Use.ptr_match(true, p)\n"
+    "    Use.struct_if(true, s)\n"
+    "    Use.struct_nested_non_union(true, false, s)\n"
+    "    Use.struct_positions(true, s)\n"
+    "    GStruct[Key val].if_in_iftype(true, s, s)\n"
+    "    Use.bare_same_struct(@{(q: Pointer[None] val) => None}, true, p)\n"
+    "    Use.union_receiver(U1, true, p)\n"
+    "    Use.struct_union_receiver(U3, true, s)\n"
+    "    let sr = S(3)\n"
+    "    Use.isect_named_box(BothBox, true, sr, sr)\n"
+    "    Use.isect_named_val(BothVal, true, s)\n"
+    "    Use.take()\n"
+    "    Use.take(if true then Pointer[U8] else p end)\n"
+    "    cap()";
+
+  TEST_COMPILE_IR(src);
+}
+
+TEST_F(RecoverTest, CantAutoRecover_ControlFlowInvalidBranches)
+{
+  const char* src1 =
+    "class Foo\n"
+    "  new create() => None\n"
+    "class Holder\n"
+    "  var g: Foo box = Foo\n"
+    "primitive P\n"
+    "  fun f(h: Holder iso, c: Bool, existing: Foo box) =>\n"
+    "    h.g = if c then Foo else existing end";
+
+  TEST_ERRORS_1(src1, "not safe to write right side to left side");
+
+  TearDown();
+  SetUp();
+
+  const char* src2 =
+    "class Foo\n"
+    "  new create() => None\n"
+    "primitive P\n"
+    "  fun f(c: Bool, r: Foo ref): Foo val =>\n"
+    "    while c do break r else Foo end";
+
+  TEST_ERRORS_1(src2, "function body isn't the result type");
+
+  TearDown();
+  SetUp();
+
+  // `break` inside an `iftype` does not carry the `iftype`'s narrowing outside.
+  const char* src3 =
+    "class Key\n"
+    "class Foo\n"
+    "  new create() => None\n"
+    "class G[A: Key #read]\n"
+    "  fun f(c: Bool, y: A->Foo ref): A->Foo ref =>\n"
+    "    while c do\n"
+    "      iftype A <: Key val then\n"
+    "        break Foo\n"
+    "      else\n"
+    "        break y\n"
+    "      end\n"
+    "    else\n"
+    "      y\n"
+    "    end";
+
+  TEST_ERRORS_1(src3, "function body isn't the result type");
+
+  TearDown();
+  SetUp();
+
+  // `iftype` inside `if` is not checked branch by branch against an outer
+  // target.
+  const char* src4 =
+    "class Key\n"
+    "class Foo\n"
+    "  new create() => None\n"
+    "class G[A: Key #read]\n"
+    "  fun f(c: Bool, y: A->Foo ref): A->Foo ref =>\n"
+    "    if c then (iftype A <: Key val then Foo else y end) else y end";
+
+  TEST_ERRORS_1(src4, "function body isn't the result type");
+
+  TearDown();
+  SetUp();
+
+  // `try Foo.partial_create()? then None end` has an implicit `else None`.
+  const char* src5 =
+    "class Foo\n"
+    "  new partial_create() ? => error\n"
+    "primitive P\n"
+    "  fun f(): Foo val =>\n"
+    "    try Foo.partial_create()? then None end";
+
+  TEST_ERRORS_1(src5, "function body isn't the result type");
+
+  TearDown();
+  SetUp();
+
+  const char* src6 =
+    "struct S\n"
+    "  new create() => None\n"
+    "primitive P\n"
+    "  fun f(c: Bool, r: S ref, v: S val): S box =>\n"
+    "    if c then r else v end";
+
+  TEST_ERRORS_1(src6, "can't be a member of a union");
+
+  TearDown();
+  SetUp();
+
+  // `S box` does not trigger constructor recovery, so `S` and `S val` remain a
+  // union.
+  const char* src7 =
+    "struct S\n"
+    "  new create() => None\n"
+    "primitive P\n"
+    "  fun f(c: Bool, v: S val): S box =>\n"
+    "    if c then S else v end";
+
+  TEST_ERRORS_1(src7, "can't be a member of a union");
+
+  TearDown();
+  SetUp();
+
+  // Distinct struct types in a non-iftype `if` cannot pass to bare
+  // `Pointer[None]`, whether non-constructors or constructors.
+  const char* src8 =
+    "primitive P\n"
+    "  fun f(b: @{(Pointer[None] val)}, c: Bool,\n"
+    "    p1: Pointer[U8] val, p2: Pointer[U16] val)\n"
+    "  =>\n"
+    "    b(if c then p1 else p2 end)";
+
+  TEST_ERRORS_1(src8, "can't be a member of a union");
+
+  TearDown();
+  SetUp();
+
+  const char* src9 =
+    "primitive P\n"
+    "  fun f(b: @{(Pointer[None] val)}, c: Bool) =>\n"
+    "    b(if c then Pointer[U8] else Pointer[U16] end)";
+
+  TEST_ERRORS_1(src9, "can't be a member of a union");
+
+  TearDown();
+  SetUp();
+
+  // A `break` inside an `iftype` does not carry that `iftype`'s narrowing to
+  // the loop's target.
+  const char* src10 =
+    "class Key\n"
+    "struct S\n"
+    "  new create() => None\n"
+    "class G[A: Key #read]\n"
+    "  fun f(c: Bool, d: Bool, y: A->S ref): A->S ref =>\n"
+    "    while c do\n"
+    "      iftype A <: Key val then\n"
+    "        break (if d then S else y end)\n"
+    "      else\n"
+    "        break y\n"
+    "      end\n"
+    "    else\n"
+    "      y\n"
+    "    end";
+
+  TEST_ERRORS_1(src10, "can't be a member of a union");
+
+  TearDown();
+  SetUp();
+
+  const char* src11 =
+    "primitive P\n"
+    "  fun f(c: Bool, p: Pointer[U16] val): Pointer[U8] val =>\n"
+    "    if c then Pointer[U8] else p end";
+
+  TEST_ERRORS_1(src11, "can't be a member of a union");
+
+  TearDown();
+  SetUp();
+
+  const char* src12 =
+    "struct S\n"
+    "  new create() => None\n"
+    "primitive P\n"
+    "  fun f(c: Bool): Any val =>\n"
+    "    if c then S else None end";
+
+  TEST_ERRORS_1(src12, "can't be a member of a union");
+
+  TearDown();
+  SetUp();
+
+  // An inner struct-union `if` inside an `iftype` has no declared target from
+  // an outer `if`.
+  const char* src13 =
+    "class Key\n"
+    "struct S\n"
+    "  new create() => None\n"
+    "class G[A: Key #read]\n"
+    "  fun f(c: Bool, d: Bool, s: S val): S val =>\n"
+    "    if c then\n"
+    "      iftype A <: Key val then (if d then S else s end) else s end\n"
+    "    else\n"
+    "      s\n"
+    "    end";
+
+  TEST_ERRORS_1(src13, "can't be a member of a union");
+
+  TearDown();
+  SetUp();
+
+  // Non-iftype control expression cannot recover member-by-member against an
+  // uncollapsed union-receiver intersection parameter (`Foo ref & Foo val`).
+  const char* src14 =
+    "class Foo\n"
+    "  new create() => None\n"
+    "class A\n"
+    "  fun take(x: Foo val) => None\n"
+    "class B\n"
+    "  fun take(x: Foo ref) => None\n"
+    "primitive P\n"
+    "  fun f(u: (A | B), c: Bool, i: Foo iso) =>\n"
+    "    u.take(if c then Foo else consume i end)";
+
+  TEST_ERRORS_1(src14, "argument not assignable to parameter");
+
+  TearDown();
+  SetUp();
+
+  const char* src15 =
+    "struct S\n"
+    "  new create() => None\n"
+    "primitive P\n"
+    "  fun f(c: Bool, s: S val) =>\n"
+    "    let x = if c then S else s end";
+
+  TEST_ERRORS_1(src15, "can't be a member of a union");
+
+  TearDown();
+  SetUp();
+
+  const char* src16 =
+    "struct S\n"
+    "  new create() => None\n"
+    "primitive P\n"
+    "  fun f(c: Bool, s: S val) =>\n"
+    "    _ = if c then S else s end";
+
+  TEST_ERRORS_1(src16, "can't be a member of a union");
+
+  TearDown();
+  SetUp();
+
+  // An `as` branch alongside a constructor branch does not recover to `val`.
+  const char* src17 =
+    "class Foo\n"
+    "  new create() => None\n"
+    "primitive P\n"
+    "  fun f(c: Bool, x: Any ref): Foo val ? =>\n"
+    "    if c then (x as Foo ref) else Foo end";
+
+  TEST_ERRORS_1(src17, "function body isn't the result type");
+
+  const char* const branch_bodies[] =
+  {
+    "while c do break (if d then break r else Foo end) else Foo end",
+    "while c do (while d do break Foo else break r end); break Foo\n"
+    "    else Foo end",
+    "while if c then break r else false end do Foo else Foo end",
+    "while c do r else Foo end",
+    "while c do break Foo else r end",
+    "repeat Foo until if c then break r else true end end",
+    "repeat if c then break Foo else r end until d end",
+    "repeat if c then break r else Foo end until d end",
+    "repeat if c then continue else break Foo end until d else r end",
+    "ifdef debug then Foo else r end",
+    "match c | true => Foo else r end",
+  };
+
+  for(const char* body : branch_bodies)
+  {
+    TearDown();
+    SetUp();
+    std::string src = std::string(
+      "class Foo\n"
+      "  new create() => None\n"
+      "primitive P\n"
+      "  fun f(c: Bool, d: Bool, r: Foo ref): Foo val =>\n"
+      "    ") + body;
+    SCOPED_TRACE(body);
+    TEST_ERRORS_1(src.c_str(), "function body isn't the result type");
+  }
+}
+
+TEST_F(RecoverTest, CanAutoRecover_ArrayElements)
+{
+  const char* src =
+    "class Foo\n"
+    "  new create() => None\n"
+    "  new from_u8(x: U8) => None\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let a = [as Foo val: Foo; Foo.from_u8(1)]\n"
+    "    let b: Array[Foo val] = [Foo; Foo.from_u8(2)]\n"
+    "    let c: Array[Foo val] val = [Foo; Foo.from_u8(3)]\n"
+    "    let d = [as Foo iso: if true then Foo else Foo.from_u8(4) end]\n"
+    "    let e: Array[Foo val] = [if true then Foo else Foo.from_u8(5) end]";
+
+  TEST_COMPILE_IR(src);
+}
+
+TEST_F(RecoverTest, CantAutoRecover_ArrayElementNonSendable)
+{
+  const char* src1 =
+    "class Foo\n"
+    "  new from_ref(a: Array[U8] ref) => None\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let r: Array[U8] ref = [1]\n"
+    "    let a = [as Foo val: Foo.from_ref(r)]";
+
+  TEST_ERRORS_1(src1, "array element not a subtype of specified array type");
+
+  TearDown();
+  SetUp();
+
+  const char* src2 =
+    "class Foo\n"
+    "  new create() => None\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let r: Foo ref = Foo\n"
+    "    let a = [as Foo val: if true then Foo else r end]";
+
+  TEST_ERRORS_1(src2, "array element not a subtype of specified array type");
+
+  TearDown();
+  SetUp();
+
+  // Multi-candidate array element inference omits automatic constructor
+  // recovery per design/language/type-inference.md.
+  const char* src3 =
+    "class Foo\n"
+    "  new create() => None\n"
+    "class Bar\n"
+    "  new create() => None\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let xs: (Array[Foo val] | Array[Bar val]) = [Foo]";
+
+  TEST_ERRORS_1(src3, "right side must be a subtype of left side");
+}
+
+TEST_F(RecoverTest, CanAutoRecover_NonLiftingCtorPreservesType)
+{
+  // `new iso` must keep `Foo iso^` instead of downgrading to `Foo trn^`,
+  // `new trn` lifts to `Foo iso^` or `Foo val` while staying `Foo trn^` for
+  // `Foo trn`, and `new box` lifts to `Foo val`.
+  const char* src =
+    "class Foo\n"
+    "  new iso create() => None\n"
+    "  new trn make_trn() => None\n"
+    "  new box make_box() => None\n"
+    "  new val make_val() => None\n"
+    "class Holder\n"
+    "  var f: Foo trn = Foo\n"
+    "  var v: Foo val = Foo\n"
+    "primitive P\n"
+    "  fun noop() => None\n"
+    "  fun trn_to_iso(): Foo iso^ => Foo.make_trn()\n"
+    "  fun box_to_val(): Foo val => Foo.make_box()\n"
+    "  fun write_iso(h: Holder iso) =>\n"
+    "    h.f = Foo\n"
+    "    h.f = (noop(); Foo)\n"
+    "    h.v = Foo.make_trn()\n"
+    "    let x: Foo val = Foo.make_val()\n"
+    "    let y: Foo trn = Foo.make_trn()\n"
+    "    let i: Foo iso = trn_to_iso()\n"
+    "    let bv: Foo val = box_to_val()\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    P.write_iso(Holder)";
+
+  TEST_COMPILE_IR(src);
+
+  TearDown();
+  SetUp();
+
+  const char* bad_trn_write =
+    "class Foo\n"
+    "  new iso create() => None\n"
+    "  new trn make_trn() => None\n"
+    "class Holder\n"
+    "  var f: Foo trn = Foo\n"
+    "primitive P\n"
+    "  fun f(h: Holder iso) =>\n"
+    "    h.f = Foo.make_trn()";
+
+  TEST_ERRORS_1(bad_trn_write, "not safe to write right side to left side");
+
+  TearDown();
+  SetUp();
+
+  const char* bad_box_to_iso =
+    "class Foo\n"
+    "  new box make_box() => None\n"
+    "primitive P\n"
+    "  fun f(): Foo iso^ => Foo.make_box()";
+
+  TEST_ERRORS_1(bad_box_to_iso, "function body isn't the result type");
+
+  TearDown();
+  SetUp();
+
+  const char* bad_box_to_trn =
+    "class Foo\n"
+    "  new box make_box() => None\n"
+    "primitive P\n"
+    "  fun f(): Foo trn^ => Foo.make_box()";
+
+  TEST_ERRORS_1(bad_box_to_trn, "function body isn't the result type");
+}
+
+TEST_F(RecoverTest, CanAutoRecover_ViewpointTargets)
+{
+  const char* src =
+    "class Key\n"
+    "  fun box take(x: this->Foo ref) => None\n"
+    "class Other\n"
+    "  fun box take(x: this->Foo ref) => None\n"
+    "class Foo\n"
+    "  new create() => None\n"
+    "  new from_u8(x: U8) => None\n"
+    "  new from_trn(x: Array[U8] trn) => None\n"
+    "type VP[A: Key #read] is A->Foo ref\n"
+    "type VP2[B: Other #read] is B->Foo ref\n"
+    "type TrnEph is Foo trn^\n"
+    "class G[A: Key #read, B: Other #read]\n"
+    "  new ref create() => None\n"
+    "  fun branch(y: A->Foo ref): A->Foo ref =>\n"
+    "    iftype A <: Key val then Foo else y end\n"
+    "  fun branch_args(t: Array[U8] trn, y: A->Foo ref): A->Foo ref =>\n"
+    "    iftype A <: Key val then\n"
+    "      let a: A->Foo ref = Foo.from_u8(1)\n"
+    "      Foo.from_trn(consume t)\n"
+    "    else\n"
+    "      y\n"
+    "    end\n"
+    "  fun if_in_iftype(c: Bool, y: A->Foo ref): A->Foo ref =>\n"
+    "    iftype A <: Key val then\n"
+    "      if c then Foo else Foo end\n"
+    "    else\n"
+    "      y\n"
+    "    end\n"
+    "  fun early_return(y: A->Foo ref): A->Foo ref =>\n"
+    "    iftype A <: Key val then return Foo end\n"
+    "    y\n"
+    "  fun nested_arrow(y: A->B->Foo ref): A->B->Foo ref =>\n"
+    "    iftype A <: Key val then\n"
+    "      iftype B <: Other val then Foo else y end\n"
+    "    else\n"
+    "      y\n"
+    "    end\n"
+    "  fun outer_val_arrow(): val->(B->Foo ref) =>\n"
+    "    Foo\n"
+    "  fun union_receiver_arrow(u: (Key val | Other val)) =>\n"
+    "    u.take(Foo)\n"
+    "  fun generic_union_receiver_arrow(u: (A | B)) =>\n"
+    "    iftype A <: Key val then\n"
+    "      iftype B <: Other val then u.take(Foo) end\n"
+    "    end\n"
+    "  fun alias_target(y: VP[A]): VP[A] =>\n"
+    "    iftype A <: Key val then Foo else y end\n"
+    "  fun nested_alias_arrow(y: A->VP2[B]): A->VP2[B] =>\n"
+    "    iftype A <: Key val then\n"
+    "      iftype B <: Other val then Foo else y end\n"
+    "    else\n"
+    "      y\n"
+    "    end\n"
+    "  fun assign_default_array(x: val->Foo ref = Foo)\n"
+    "    : Array[val->Foo ref]\n"
+    "  =>\n"
+    "    let v: val->Foo ref = Foo\n"
+    "    [as val->Foo ref: Foo; v; x]\n"
+    "  fun to_iso(y: A->Foo iso): A->Foo iso =>\n"
+    "    iftype A <: Key ref then Foo else consume y end\n"
+    "  fun to_trn(y: A->Foo trn): A->Foo trn =>\n"
+    "    iftype A <: Key ref then Foo else consume y end\n"
+    "  fun alias_trn_eph(): TrnEph! => Foo\n"
+    "class GIso[A: Key iso]\n"
+    "  new ref create() => None\n"
+    "  fun to_iso(): A->Foo ref => Foo\n"
+    "  fun to_iso_arg(): A->Foo ref => Foo.from_u8(1)\n"
+    "  fun aliased_trn_eph(): A->TrnEph! => Foo\n"
+    "class GTrn[A: Key trn]\n"
+    "  new ref create() => None\n"
+    "  fun to_trn(): A->Foo ref => Foo\n"
+    "  fun to_trn_arg(t: Array[U8] trn): A->Foo ref =>\n"
+    "    let a: A->Foo ref = Foo.from_u8(1)\n"
+    "    Foo.from_trn(consume t)\n"
+    "class InvariantThis\n"
+    "  new ref create() => None\n"
+    "  fun box make_val(): this->Foo val => Foo\n"
+    "class GValLeaf[A: Key #read]\n"
+    "  new ref create() => None\n"
+    "  fun make_val(): A->Foo val => Foo\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let g = G[Key val, Other val]\n"
+    "    let f: Foo val = Foo\n"
+    "    g.branch(f)\n"
+    "    g.branch_args(recover Array[U8] end, f)\n"
+    "    g.if_in_iftype(true, f)\n"
+    "    g.early_return(f)\n"
+    "    g.nested_arrow(f)\n"
+    "    g.outer_val_arrow()\n"
+    "    g.union_receiver_arrow(Key)\n"
+    "    g.generic_union_receiver_arrow(Key)\n"
+    "    g.alias_target(f)\n"
+    "    g.nested_alias_arrow(f)\n"
+    "    g.assign_default_array()\n"
+    "    let t0: Foo box = g.alias_trn_eph()\n"
+    "    let gr = G[Key ref, Other val]\n"
+    "    let i: Foo tag = gr.to_iso(Foo)\n"
+    "    let t: Foo box = gr.to_trn(Foo)\n"
+    "    let gi = GIso[Key iso]\n"
+    "    let i2: Foo tag = gi.to_iso()\n"
+    "    let i3: Foo tag = gi.to_iso_arg()\n"
+    "    let v: Foo tag = gi.aliased_trn_eph()\n"
+    "    let gt = GTrn[Key trn]\n"
+    "    let t2: Foo box = gt.to_trn()\n"
+    "    let t3: Foo box = gt.to_trn_arg(recover Array[U8] end)\n"
+    "    let it = InvariantThis\n"
+    "    let v2: Foo val = it.make_val()\n"
+    "    let gv = GValLeaf[Key ref]\n"
+    "    let v4: Foo val = gv.make_val()";
+
+  TEST_COMPILE_IR(src);
+}
+
+TEST_F(RecoverTest, CantAutoRecover_VaryingOrNonQualifyingTarget)
+{
+  const char* src1 =
+    "class Foo\n"
+    "  new create() => None\n"
+    "class Boxed\n"
+    "  fun box make(): this->Foo ref => Foo";
+
+  TEST_ERRORS_1(src1, "function body isn't the result type");
+
+  TearDown();
+  SetUp();
+
+  const char* src2 =
+    "class Key\n"
+    "class Foo\n"
+    "  new create() => None\n"
+    "class G[A: Key #read]\n"
+    "  fun make(): A->Foo ref => Foo";
+
+  TEST_ERRORS_1(src2, "function body isn't the result type");
+
+  TearDown();
+  SetUp();
+
+  const char* src3 =
+    "class Foo\n"
+    "  new create() => None\n"
+    "primitive P\n"
+    "  fun make(): (Foo val | None) => Foo";
+
+  TEST_ERRORS_1(src3, "function body isn't the result type");
+
+  TearDown();
+  SetUp();
+
+  const char* src4 =
+    "class Foo\n"
+    "  new create() => None\n"
+    "class G[T: Any #read]\n"
+    "  fun make(y: T): T =>\n"
+    "    iftype T <: Foo val then Foo else y end";
+
+  TEST_ERRORS_1(src4, "function body isn't the result type");
+
+  TearDown();
+  SetUp();
+
+  const char* src5 =
+    "trait T1\n"
+    "trait T2\n"
+    "class Foo is (T1 & T2)\n"
+    "  new create() => None\n"
+    "primitive P\n"
+    "  fun make(): (T1 val & T2 val) => Foo";
+
+  TEST_ERRORS_1(src5, "function body isn't the result type");
+
+  TearDown();
+  SetUp();
+
+  const char* src6 =
+    "class Foo\n"
+    "  new create() => None\n"
+    "primitive P\n"
+    "  fun make(): (Foo val, Foo val) => (Foo, Foo)";
+
+  TEST_ERRORS_1(src6, "function body isn't the result type");
+
+  TearDown();
+  SetUp();
+
+  // Dependent narrowing with an empty narrowed capability set reaches
+  // PASS_EXPR and does not recover.
+  const char* src7 =
+    "class Key\n"
+    "class Foo\n"
+    "  new create() => None\n"
+    "class G[A: Key #any, B: (A & Key #read)]\n"
+    "  fun make(y: B->Foo ref): B->Foo ref =>\n"
+    "    iftype A <: Key iso then Foo else y end";
+
+  TEST_ERRORS_1(src7, "function body isn't the result type");
+
+  TearDown();
+  SetUp();
+
+  const char* src8 =
+    "class Key\n"
+    "class Foo\n"
+    "  new from_trn(x: Array[U8] trn) => None\n"
+    "class GIso[A: Key iso]\n"
+    "  fun make(t: Array[U8] trn): A->Foo ref =>\n"
+    "    Foo.from_trn(consume t)";
+
+  TEST_ERRORS_1(src8, "function body isn't the result type");
+
+  TearDown();
+  SetUp();
+
+  const char* src9 =
+    "class Key\n"
+    "class Foo\n"
+    "  new from_ref(x: Array[U8] ref) => None\n"
+    "class G[A: Key #read]\n"
+    "  fun make(r: Array[U8] ref, y: A->Foo ref): A->Foo ref =>\n"
+    "    iftype A <: Key val then Foo.from_ref(r) else y end";
+
+  TEST_ERRORS_1(src9, "function body isn't the result type");
+
+  TearDown();
+  SetUp();
+
+  const char* src10 =
+    "class Key\n"
+    "class Foo\n"
+    "  new from_ref(x: Array[U8] ref) => None\n"
+    "class GTrn[A: Key trn]\n"
+    "  fun make(r: Array[U8] ref): A->Foo ref =>\n"
+    "    Foo.from_ref(r)";
+
+  TEST_ERRORS_1(src10, "function body isn't the result type");
+
+  TearDown();
+  SetUp();
+
+  const char* src11 =
+    "class Key\n"
+    "class Foo\n"
+    "  new from_ref(x: Array[U8] ref) => None\n"
+    "class GIso[A: Key iso]\n"
+    "  fun make(r: Array[U8] ref): A->Foo ref =>\n"
+    "    Foo.from_ref(r)";
+
+  TEST_ERRORS_1(src11, "function body isn't the result type");
+
+  TearDown();
+  SetUp();
+
+  // Uniform-capability viewpoint whose leaf is a type parameter, not a nominal.
+  const char* src12 =
+    "class Key\n"
+    "class Foo\n"
+    "  new create() => None\n"
+    "class GArrowLeaf[A: Key val, T: Foo val]\n"
+    "  fun make(): A->T => Foo";
+
+  TEST_ERRORS_1(src12, "function body isn't the result type");
+}
+
+TEST_F(RecoverTest, CantAutoRecover_IsoReceiverCallWithRecoveredBranch)
+{
+  // Narrowed arrow target (`A->Foo iso` with `A: Key #read`) on an iso
+  // receiver: receiver recovery runs before constructor recovery, so `Foo` is
+  // still `Foo ref` in the then branch and receiver recovery fails.
+  const char* src1 =
+    "class Key\n"
+    "class Foo\n"
+    "  new create() => None\n"
+    "class H[A: Key #read]\n"
+    "  fun ref take(x: A->Foo iso) => None\n"
+    "class G[A: Key #read]\n"
+    "  fun f(h: H[A] iso, y: Foo iso) =>\n"
+    "    h.take(iftype A <: Key val then Foo else consume y end)\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    G[Key val]";
+
+  TEST_ERRORS_1(src1, "receiver type is not a subtype of target type");
+
+  TearDown();
+  SetUp();
+
+  const char* src2 =
+    "class Key\n"
+    "class Foo\n"
+    "  new create() => None\n"
+    "  new trn make_trn() => None\n"
+    "class H[A: Key #read]\n"
+    "  fun ref take(x: A->Foo iso) => None\n"
+    "class G[A: Key #read]\n"
+    "  fun f(h: H[A] iso, y: Foo iso) =>\n"
+    "    h.take(iftype A <: Key ref then Foo.make_trn() else consume y end)\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    G[Key ref]";
+
+  TEST_ERRORS_1(src2, "receiver type is not a subtype of target type");
+
+  TearDown();
+  SetUp();
+
+  const char* src3 =
+    "class Foo\n"
+    "  new create() => None\n"
+    "class H\n"
+    "  fun ref take(x: Foo val) => None\n"
+    "primitive P\n"
+    "  fun f(h: H iso, c: Bool, v: Foo val) =>\n"
+    "    h.take(if c then Foo else v end)";
+
+  TEST_ERRORS_1(src3, "receiver type is not a subtype of target type");
+
+  TearDown();
+  SetUp();
+
+  const char* src4 =
+    "class H\n"
+    "  fun ref take(x: Pointer[U8] val) => None\n"
+    "primitive P\n"
+    "  fun f(h: H iso, c: Bool, p: Pointer[U8] val) =>\n"
+    "    h.take(if c then Pointer[U8] else p end)";
+
+  TEST_ERRORS_1(src4, "receiver type is not a subtype of target type");
+
+  TearDown();
+  SetUp();
+
+  const char* src5 =
+    "class H\n"
+    "  fun ref take(x: Pointer[U8] val) => None\n"
+    "primitive P\n"
+    "  fun f(h: H iso, c: Bool, d: Bool, p: Pointer[U8] val) =>\n"
+    "    h.take(\n"
+    "      while c do break (if d then Pointer[U8] else p end) else p end)";
+
+  TEST_ERRORS_1(src5, "receiver type is not a subtype of target type");
+
+  TearDown();
+  SetUp();
+
+  const char* src6 =
+    "class Key\n"
+    "class Foo\n"
+    "  new create() => None\n"
+    "class H[A: Key #read]\n"
+    "  fun ref take(x: A->Foo iso) => None\n"
+    "class G[A: Key #read]\n"
+    "  fun f(h: H[A] iso, c: Bool, y: Foo iso) =>\n"
+    "    iftype A <: Key val then\n"
+    "      h.take(if c then Foo else consume y end)\n"
+    "    end\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    G[Key val]";
+
+  TEST_ERRORS_1(src6, "receiver type is not a subtype of target type");
+
+  TearDown();
+  SetUp();
+
+  const char* src7 =
+    "class Foo\n"
+    "  new create() => None\n"
+    "class H\n"
+    "  fun ref take(x: Foo val) => None\n"
+    "primitive P\n"
+    "  fun f(h: H trn, c: Bool, v: Foo val) =>\n"
+    "    h.take(if c then Foo else v end)";
+
+  TEST_ERRORS_1(src7, "receiver type is not a subtype of target type");
+
+  TearDown();
+  SetUp();
+
+  const char* src8 =
+    "class Foo\n"
+    "  new create() => None\n"
+    "class Outer\n"
+    "  new create(x: Foo val) => None\n"
+    "primitive P\n"
+    "  fun f(c: Bool, v: Foo val): Outer iso^ =>\n"
+    "    Outer(if c then Foo else v end)";
+
+  TEST_ERRORS_1(src8, "function body isn't the result type");
+
+  TearDown();
+  SetUp();
+
+  // Positive control: all branches already val without constructor recovery.
+  const char* src9 =
+    "class Foo\n"
+    "  new create() => None\n"
+    "class H\n"
+    "  fun ref take(x: Foo val) => None\n"
+    "primitive P\n"
+    "  fun f(h: H iso, c: Bool, v: Foo val) =>\n"
+    "    h.take(if c then v else v end)\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    P.f(H, true, Foo)";
+
+  TEST_COMPILE_IR(src9);
+
+  TearDown();
+  SetUp();
+
+  const char* src10 =
+    "struct S\n"
+    "  new create() => None\n"
+    "class H1\n"
+    "  fun ref take(x: S val) => None\n"
+    "class H2\n"
+    "  fun ref take(x: S val) => None\n"
+    "primitive P\n"
+    "  fun f(h: (H1 iso | H2 iso), c: Bool, s: S val) =>\n"
+    "    h.take(if c then S else s end)";
+
+  TEST_ERRORS_1(src10, "receiver type is not a subtype of target type");
+
+  TearDown();
+  SetUp();
+
+  // A `.>` chain on a temporary `H iso^` weakens when an `if` argument relies
+  // on constructor recovery.
+  const char* src11 =
+    "class Foo\n"
+    "  new create() => None\n"
+    "class H\n"
+    "  fun ref take(x: Foo val) => None\n"
+    "primitive P\n"
+    "  fun make_h(): H iso^ => H\n"
+    "  fun f(c: Bool, v: Foo val): H iso^ =>\n"
+    "    make_h().>take(if c then Foo else v end)";
+
+  TEST_ERRORS_1(src11, "function body isn't the result type");
+
+  TearDown();
+  SetUp();
+
+  const char* src12 =
+    "class Foo\n"
+    "  new create() => None\n"
+    "class H\n"
+    "  fun ref take(x: Foo val) => None\n"
+    "primitive P\n"
+    "  fun f(h: H ref, c: Bool, v: Foo val) =>\n"
+    "    recover val h.take(if c then Foo else v end); None end";
+
+  TEST_ERRORS_1(src12,
+    "can't call method on non-sendable object inside of a recover expression");
+
+  TearDown();
+  SetUp();
+
+  // Positive controls for `.>` chaining and outer receiver inside `recover`
+  // when all branches are already `Foo val`.
+  const char* src13 =
+    "class Foo\n"
+    "  new create() => None\n"
+    "class H\n"
+    "  fun ref take(x: Foo val) => None\n"
+    "primitive P\n"
+    "  fun make_h(): H iso^ => H\n"
+    "  fun chain_ok(c: Bool, v: Foo val): H iso^ =>\n"
+    "    make_h().>take(if c then v else v end)\n"
+    "  fun recover_ok(h: H ref, c: Bool, v: Foo val): None =>\n"
+    "    recover val h.take(if c then v else v end); None end\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let h: H iso = P.chain_ok(true, Foo)\n"
+    "    let hr: H ref = H\n"
+    "    P.recover_ok(hr, true, Foo)";
+
+  TEST_COMPILE_IR(src13);
+
+  TearDown();
+  SetUp();
+
+  // Positive control for `value_type_safe` `branch_types_pass` fallback: a
+  // struct-union `if` retypes to `S iso`, so `branch_types_fit_unrecovered` is
+  // false for `S.make_trn()`, but `S trn^` is still safe for a `trn` receiver.
+  const char* src14 =
+    "struct S\n"
+    "  new trn make_trn() => None\n"
+    "  new iso make_iso() => None\n"
+    "class H\n"
+    "  fun ref take(x: S iso) => None\n"
+    "primitive P\n"
+    "  fun f(h: H trn, c: Bool, i: S iso) =>\n"
+    "    h.take(if c then S.make_trn() else consume i end)\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let h: H trn = H\n"
+    "    P.f(consume h, true, S.make_iso())";
+
+  TEST_COMPILE_IR(src14);
+}
+
+TEST_F(RecoverTest, CantAutoRecover_TryThenAliasesControlFlowBranches)
+{
+  // `try ... then side() end` and `with` must alias branches inside `if` and
+  // `while` so a non-ephemeral iso from a branch cannot survive past cleanup.
+  const char* src1 =
+    "class Foo\n"
+    "  new create() => None\n"
+    "class Box\n"
+    "  var _f: Foo iso = Foo\n"
+    "  fun ref get_iso(): Foo iso => _f = Foo\n"
+    "  fun ref side() => None\n"
+    "  fun ref f(c: Bool): Foo iso =>\n"
+    "    try (if c then get_iso() else Foo end) then side() end";
+
+  TEST_ERRORS_1(src1, "function body isn't the result type");
+
+  TearDown();
+  SetUp();
+
+  const char* src2 =
+    "class Foo\n"
+    "  new create() => None\n"
+    "class Box\n"
+    "  var _f: Foo iso = Foo\n"
+    "  fun ref get_iso(): Foo iso => _f = Foo\n"
+    "  fun ref side() => None\n"
+    "  fun ref f(c: Bool): Foo iso =>\n"
+    "    try (while c do break get_iso() else Foo end) then side() end";
+
+  TEST_ERRORS_1(src2, "function body isn't the result type");
+
+  TearDown();
+  SetUp();
+
+  const char* src3 =
+    "class Foo\n"
+    "  new create() => None\n"
+    "class Disposable\n"
+    "  new ref create() => None\n"
+    "  fun dispose() => None\n"
+    "class Box\n"
+    "  var _f: Foo iso = Foo\n"
+    "  fun ref get_iso(): Foo iso => _f = Foo\n"
+    "  fun ref f(c: Bool): Foo iso =>\n"
+    "    with d = Disposable do if c then get_iso() else Foo end end";
+
+  TEST_ERRORS_1(src3, "function body isn't the result type");
+
+  TearDown();
+  SetUp();
+
+  // Positive control: ephemeral constructor calls survive `try ... then`.
+  const char* src4 =
+    "class Foo\n"
+    "  new create() => None\n"
+    "class Box\n"
+    "  fun ref side() => None\n"
+    "  fun ref f(c: Bool): Foo iso^ =>\n"
+    "    try (if c then Foo else Foo end) then side() end\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let x: Foo iso = Box.f(true)";
+
+  TEST_COMPILE_IR(src4);
 }

@@ -1173,9 +1173,7 @@ bool expr_array(pass_opt_t* opt, ast_t** astp)
         fits = is_subtype(c_type, w_type, &info, opt);
       }
 
-      // The branches of an iftype can each fit where its own type doesn't.
-      if(!fits &&
-        !iftype_retype_to_fit(opt, ele, w_type, IFTYPE_FIT_NORMAL, &info))
+      if(!fits && !control_or_newref_fits(opt, ele, w_type, &info))
       {
         ast_error_frame(&frame, ele,
           "array element not a subtype of specified array type");

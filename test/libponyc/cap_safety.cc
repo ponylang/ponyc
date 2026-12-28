@@ -2591,7 +2591,7 @@ TEST_F(CapSafetyTest, NoWriteAutoRecoveredNewRefToTrnBoxField)
 
   const char* errs[] = { "not safe to write right side to left side", NULL };
   const char* frame0[] = {
-    "right side type: Item box^",
+    "right side type: Item ref^",
     "left side type: Boxed trn",
     NULL
   };
@@ -2602,7 +2602,36 @@ TEST_F(CapSafetyTest, NoWriteAutoRecoveredNewRefToTrnBoxField)
   errormsg_t* err = errors_get_first(opt.check.errors);
   ASSERT_NE(err, nullptr);
   ASSERT_NE(err->frame, nullptr);
-  ASSERT_STREQ("right side type: Item box^", err->frame->msg);
+  ASSERT_STREQ("right side type: Item ref^", err->frame->msg);
+  EXPECT_EQ(8u, err->frame->line);
+}
+
+TEST_F(CapSafetyTest, NoWriteAutoRecoveredNewRefToIsoTrnField)
+{
+  const char* src =
+    "trait Base\n"
+    "class Item is Base\n"
+    "  new ref create() => None\n"
+    "class Boxed\n"
+    "  var f: Base trn = Item\n"
+    "class C\n"
+    "  fun bad(i: Boxed iso) =>\n"
+    "    i.f = Item\n";
+
+  const char* errs[] = { "not safe to write right side to left side", NULL };
+  const char* frame0[] = {
+    "right side type: Item trn^",
+    "left side type: Boxed iso",
+    NULL
+  };
+  const char** frames[] = { frame0, NULL };
+
+  DO(test_expected_error_frames(src, "expr", errs, frames));
+
+  errormsg_t* err = errors_get_first(opt.check.errors);
+  ASSERT_NE(err, nullptr);
+  ASSERT_NE(err->frame, nullptr);
+  ASSERT_STREQ("right side type: Item trn^", err->frame->msg);
   EXPECT_EQ(8u, err->frame->line);
 }
 
@@ -4884,7 +4913,7 @@ TEST_F(CapSafetyTest, NoWriteAutoRecoveredNewRefToIsoOrTrnFieldInParens)
     NULL
   };
   const char* frame0[] = {
-    "right side type: Item box^",
+    "right side type: Item ref^",
     "left side type: Boxed iso",
     NULL
   };
