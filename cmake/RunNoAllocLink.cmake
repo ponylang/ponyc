@@ -182,7 +182,8 @@ string(CONCAT _virtual_calls
     "job 5\njob 6\njob 7\njob 8\njob 9\n"
     "same 6\nnumber true\n"
     "fold 12\nfold 11\nfold 3\nfold 0\nfold 42\n"
-    "fixed true\nstep 2 6\n")
+    "fixed true\nstep 2 6\n"
+    "passed 7 12 11 17 18 8 20\n")
 
 # A debug build doesn't put objects on the stack.
 foreach(mode full thin)
