@@ -964,6 +964,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Accept more programs with a union inside an `&` in a constraint ([PR #9221](https://github.com/ponylang/ponyc/pull/9221))
 - Don't merge generic lambda types that need different type arguments ([PR #9255](https://github.com/ponylang/ponyc/pull/9255))
 - Reject a capability on a type parameter when ponyc can't tell what its constraint allows ([PR #9258](https://github.com/ponylang/ponyc/pull/9258))
+- Apply a capability on a type alias to the elements of the tuples in it ([PR #9260](https://github.com/ponylang/ponyc/pull/9260))
 
 ## [0.78.2] - 2026-11-12
 
