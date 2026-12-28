@@ -899,12 +899,20 @@ PONY_API void pony_asio_event_setnsec(asio_event_t* ev, uint64_t nsec)
   if(b == NULL)
     return;
 
-  struct kevent event[1];
+  struct kevent event[2];
   int i = 0;
 
   if(ev_flags & ASIO_TIMER)
   {
     ponyint_asio_event_set_nsec(ev, nsec);
+
+#ifdef PLATFORM_IS_DRAGONFLY
+    // DragonFly accepts a new time for a timer that is running, but the timer
+    // keeps its old time. So delete the timer first.
+    EV_SET(&event[i], (uintptr_t)ev, EVFILT_TIMER,
+      EV_DELETE | EV_RECEIPT, 0, 0, ev);
+    i++;
+#endif
 
 #ifdef PLATFORM_IS_BSD
     EV_SET(&event[i], (uintptr_t)ev, EVFILT_TIMER,
@@ -916,9 +924,16 @@ PONY_API void pony_asio_event_setnsec(asio_event_t* ev, uint64_t nsec)
     i++;
   }
 
-  struct kevent results[1];
+  struct kevent results[2];
   PONY_HAPPENS_BEFORE_SYSCALL(ev);
   int rc = kevent(b->kq, event, i, results, i, NULL);
+
+#ifdef PLATFORM_IS_DRAGONFLY
+  // The kernel deletes a timer that has fired once the ASIO thread reads its
+  // event. Then there's nothing to delete.
+  if((rc > 0) && (results[0].data == ENOENT))
+    results[0].data = 0;
+#endif
 
   if((rc == -1) || kevent_receipt_has_error(results, i))
     ponyint_asio_event_send(ev, ASIO_ERROR, 0);

@@ -336,6 +336,54 @@ namespace
   };
 }
 
+// A timer that is running gets a new time, sooner or later than the old one.
+// One that has fired gets a new time too.
+TEST_F(AsioOwnershipTest, ChangesTheTimeOfATimer)
+{
+  ASSERT_EXIT(([] {
+    const uint64_t ms = 1000000;
+    init_runtime();
+    pony_actor_t* owner = new_actor();
+    ponyint_become(pony_ctx(), owner);
+    require(ponyint_asio_start(), "could not start ASIO");
+
+    asio_event_t* timer = new_timer();
+    require(timer != nullptr, "could not create a timer event");
+
+    pony_asio_event_setnsec(timer, 100 * ms);
+    await_notification(owner, timer, ASIO_TIMER);
+
+    pony_asio_event_setnsec(timer, 100 * ms);
+    await_notification(owner, timer, ASIO_TIMER);
+
+    // On a slow machine, the timer can fire before it gets the later time. Then
+    // this can't tell whether the change works.
+    auto start = std::chrono::steady_clock::now();
+    pony_asio_event_setnsec(timer, 500 * ms);
+    pony_asio_event_setnsec(timer, ONE_DAY);
+
+    if((std::chrono::steady_clock::now() - start) <
+      std::chrono::milliseconds(400))
+    {
+      // The next notification must be the one of the second timer.
+      asio_event_t* after = pony_asio_event_create(-1, ASIO_TIMER, 1000 * ms,
+        false);
+      require(after != nullptr, "could not create a timer event");
+      await_notification(owner, after, ASIO_TIMER);
+      pony_asio_event_unsubscribe(after);
+      await_disposable(owner, after);
+      pony_asio_event_destroy(after);
+
+      pony_asio_event_unsubscribe(timer);
+      await_disposable(owner, timer);
+      pony_asio_event_destroy(timer);
+      require(ponyint_asio_stop(), "could not stop ASIO");
+    }
+
+    exit_child(0);
+  }()), testing::ExitedWithCode(0), "");
+}
+
 // A forged event has the same bytes as a live one, and its magic field points
 // to itself. Only its absence from the owner's set marks it as not an event.
 TEST_F(AsioOwnershipTest, AWellFormedForgedEventIsNoEvent)
