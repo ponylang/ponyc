@@ -247,7 +247,8 @@ bool type_assume_same(ast_t* query, ast_t* stored, bool caps)
         return false;
 
       if(caps && ((type_start_cap(query) != type_start_cap(stored)) ||
-        (type_eph(query) != type_eph(stored))))
+        (type_eph(query) != type_eph(stored)) ||
+        (type_is_instance(query) != type_is_instance(stored))))
         return false;
 
       return cap_series_equal(query, stored);

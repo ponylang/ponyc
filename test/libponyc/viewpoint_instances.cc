@@ -961,6 +961,30 @@ TEST_F(ViewpointInstancesTest, NewErrors)
   }
 }
 
+// TODO(#7575): these should compile, because K->B fits for each capability of K.
+// ponyc doesn't compare those if B has a written capability.
+TEST_F(ViewpointInstancesTest, WrittenCapabilityRejected)
+{
+  const char* const programs[][2] =
+  {
+    {"fun f[K: C #read, B: C #any](s: K->B ref): (C ref | C val | None) =>\n"
+      "    iftype K <: (C ref | C val) then s end",
+      "function body isn't the result type"},
+    {"fun f[K: C #read, B: C #any](s: K->B iso) =>\n"
+      "    iftype K <: (C ref | C val) then let y: C val = consume s end",
+      "right side must be a subtype of left side"}
+  };
+
+  for(const auto& row : programs)
+  {
+    SCOPED_TRACE(row[0]);
+    TearDown();
+    SetUp();
+    const char* errs[] = {row[1], NULL};
+    DO(test_expected_errors(program(row[0]).c_str(), "expr", errs));
+  }
+}
+
 // trn->A and C trn are both a C trn if A can only be a ref. But a union keeps
 // types that are equal and written differently.
 TEST_F(ViewpointInstancesTest, EqualTypesStayApartInUnion)

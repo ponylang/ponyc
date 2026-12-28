@@ -170,7 +170,8 @@ static void scratch_append_u8(uint8_t v)
 // Encoding:
 //   - Every node: ast_id as uint32_t.
 //   - Type-ref nodes (TK_NOMINAL, TK_TYPEALIASREF, TK_TYPEPARAMREF):
-//     additionally append def-pointer + cap id + eph id. Cap and eph
+//     additionally append def-pointer + cap id + eph id, and for a
+//     TK_TYPEPARAMREF whether type_is_instance is true. Cap and eph
 //     are required because is_x_sub_x's answer depends on them — two
 //     queries that differ only by cap can have different answers
 //     (is_typeparam_sub_typeparam routes through is_sub_cap_and_eph;
@@ -264,8 +265,9 @@ static void fingerprint_node(ast_t* node)
     case TK_TYPEPARAMREF:
     {
       // Subtype results for a type parameter depend on where it starts and on
-      // each recorded change, because a type argument replaces the start. A
-      // `!` on an instance is recorded.
+      // each recorded change, because a type argument replaces the start. If
+      // type_is_instance is true, a `!` adds a change, and otherwise it
+      // doesn't. So the two can have different bounds.
       scratch_append_ptr(ast_data(node));
       scratch_append_u32((uint32_t)type_is_instance(node));
       scratch_append_u32((uint32_t)type_start_cap(node));

@@ -7880,8 +7880,8 @@ static bool arrow_parts_fit(ast_t* sub, ast_t* super, check_cap_t check_cap,
 
   // A written capability replaces the one that the type parameter has, so
   // after it a type doesn't show whether it comes from an iso^ or an iso. With
-  // `B: (A | None)`, a V->B val is an A val, and that's an A! if A is an iso,
-  // but not if A is an iso^.
+  // `B: (A | None)`, a V->B val is an A val or a None. An A val is an A! if A
+  // is an iso, but not if A is an iso^.
   if(has_written_cap(sub))
     return false;
 
