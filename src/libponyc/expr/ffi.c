@@ -89,7 +89,13 @@ bool ffi_void_star_param(ast_t* param_type, ast_t* arg_type, pass_opt_t* opt)
   if((ast_childcount(type_args) != 1) || !is_none(ast_child(type_args)))
     return false;
 
-  return ffi_void_star_arg(arg_type, opt);
+  ast_t* value = fold_as_value(arg_type, opt);
+  bool result = ffi_void_star_arg(value, opt);
+
+  if(value != arg_type)
+    ast_free_unattached(value);
+
+  return result;
 }
 
 // Whether `type` names a private type of another package, which a program can't

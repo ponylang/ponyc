@@ -508,6 +508,13 @@ ast_t* viewpoint_extract(ast_t* l_type, ast_t* r_type, pass_opt_t* opt);
 ast_t* viewpoint_upper(ast_t* type, pass_opt_t* opt);
 
 /**
+ * Whether code can read a value of `type`, the type of a field with a viewpoint.
+ * It can't if a member or an element of `type` is an arrow without an upper
+ * bound, such as `tag->U64`.
+ */
+bool viewpoint_can_be_read(ast_t* type, pass_opt_t* opt);
+
+/**
  * Returns the upper bound of an arrow type, as viewpoint_upper does, but never
  * another arrow type: an alias on either side can make viewpoint_upper return
  * one. Returns NULL if there is no upper bound. The caller must free the result

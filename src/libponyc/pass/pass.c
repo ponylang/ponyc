@@ -477,14 +477,14 @@ static void fold_provided_signature(ast_t* method, pass_opt_t* options)
     param = ast_sibling(param))
   {
     ast_t* type = ast_childidx(param, 1);
-    fold_signature_type(&type, options);
+    fold_unions(&type, options);
     ast_settype(param, type);
   }
 
   ast_t* result = ast_childidx(method, 4);
 
   if(ast_id(result) != TK_NONE)
-    fold_signature_type(&result, options);
+    fold_unions(&result, options);
 }
 
 // Check the types in the signatures and fields under `ast`. This folds the
@@ -591,8 +591,10 @@ static void fold_declared_type(ast_t* type, ast_t* typed, pass_opt_t* options)
 }
 
 // Fold the declared types of the fields, the parameters and the results under
-// `ast` as types of values, so that code generation uses the same types for
-// them as for expressions.
+// `ast` as types of values. A union with a redundant member can be stored
+// differently from the type that it is equal to. A call of one method can run
+// another one whose types are equal, so both have to store their values the
+// same way.
 static void fold_declared_types(ast_t* ast, pass_opt_t* options)
 {
   switch(ast_id(ast))

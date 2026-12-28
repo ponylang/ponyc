@@ -4983,6 +4983,37 @@ ast_t* viewpoint_upper(ast_t* type, pass_opt_t* opt)
   return viewpoint_upper_in(type, NULL, opt);
 }
 
+bool viewpoint_can_be_read(ast_t* type, pass_opt_t* opt)
+{
+  switch(ast_id(type))
+  {
+    case TK_UNIONTYPE:
+    case TK_ISECTTYPE:
+    case TK_TUPLETYPE:
+      for(ast_t* c = ast_child(type); c != NULL; c = ast_sibling(c))
+      {
+        if(!viewpoint_can_be_read(c, opt))
+          return false;
+      }
+
+      return true;
+
+    case TK_ARROW:
+    {
+      ast_t* upper = viewpoint_upper(type, opt);
+
+      if(upper == NULL)
+        return false;
+
+      ast_free_unattached(upper);
+      return true;
+    }
+
+    default:
+      return true;
+  }
+}
+
 ast_t* viewpoint_full_upper(ast_t* type, pass_opt_t* opt)
 {
   ast_t* upper = viewpoint_upper(type, opt);

@@ -1218,5 +1218,5 @@ TEST_F(CodegenMatchErrorsTest, ValuePatternWithWiderEqTypeArgDeniesCapture)
   const char* errs[] = {unsafe_pattern_err, NULL};
   DO(test_expected_errors(src, "ir", errs));
   DO(check_unsafe_case(0, 8, "match type: ((D tag | U8 val), Bool val)",
-    "pattern type: (Any box, Bool val)", "in P.f[D tag]"));
+    "pattern type: ((Any box | U8 val), Bool val)", "in P.f[D tag]"));
 }

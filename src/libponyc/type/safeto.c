@@ -153,11 +153,24 @@ bool safe_to_move_field(ast_t* receiver_type, ast_t* field_type, ast_t* type,
 {
   token_id cap = field_receiver_cap(receiver_type);
 
+  if(cap == TK_NONE)
+    return false;
+
+  ast_t* value = fold_as_value(type, opt);
+  ast_t* field_value = fold_as_value(field_type, opt);
+
   // If the field type (without adaptation) is safe, then it's ok as well. So
   // iso.tag = ref should be allowed.
-  return (cap != TK_NONE) &&
-    (safe_field_move(cap, type, direction, direction == WRITE, opt) ||
-      safe_field_move(cap, field_type, direction, false, opt));
+  bool ok = safe_field_move(cap, value, direction, direction == WRITE, opt) ||
+    safe_field_move(cap, field_value, direction, false, opt);
+
+  if(value != type)
+    ast_free_unattached(value);
+
+  if(field_value != field_type)
+    ast_free_unattached(field_value);
+
+  return ok;
 }
 
 bool safe_to_move(ast_t* ast, ast_t* type, direction direction, pass_opt_t* opt)

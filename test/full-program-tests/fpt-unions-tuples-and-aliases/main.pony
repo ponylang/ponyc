@@ -40,4 +40,5 @@ actor Main
     UT37Run(out)
     UT38Run(out)
     UT39Run(out)
+    UT40Run(out)
     out.print_all(env.out)

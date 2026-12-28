@@ -1751,6 +1751,7 @@ TEST_F(IsectCallTest, PatternWhoseEqReturnsBoolInOneMember)
 {
   // Any object of an intersection follows EqBool's `eq`, so it returns a Bool.
   std::string prelude = "interface val EqBool\n  fun eq(x: U8): Bool\n"
+    "interface val EqBoth\n  fun eq(x: U8): (Bool | Bool box)\n"
     "interface val EqT[T: Any val]\n  fun eq(x: U8): T\n"
     "interface val EqString\n  fun eq(x: U8): String\n"
     "interface val EqBig\n  fun eq(x: U16): Bool\n"
@@ -1763,6 +1764,10 @@ TEST_F(IsectCallTest, PatternWhoseEqReturnsBoolInOneMember)
     "    match U8(1) | x => true else false end\n";
 
   std::vector<std::string> ok = in_each_order({"EqBool", "EqT[T]"}, " & ");
+
+  // A value of `(Bool | Bool box)` is a Bool too.
+  for(const std::string& type : in_each_order({"EqBoth", "EqT[T]"}, " & "))
+    ok.push_back(type);
 
   for(const std::string& type : in_each_order({"Good", "(EqBool & EqT[T])"},
     " | "))
@@ -1778,7 +1783,13 @@ TEST_F(IsectCallTest, PatternWhoseEqReturnsBoolInOneMember)
   }
 
   // No object has these types, but a member still returns a Bool.
-  for(const std::string& type : in_each_order({"EqBool", "EqString"}, " & "))
+  std::vector<std::string> no_object = in_each_order({"EqBool", "EqString"},
+    " & ");
+
+  for(const std::string& type : in_each_order({"EqBoth", "EqString"}, " & "))
+    no_object.push_back(type);
+
+  for(const std::string& type : no_object)
   {
     std::string src = prelude + "Good, y: (" + type + ")): Bool =>\n"
       "    match U8(1) | y => true else false end\n";

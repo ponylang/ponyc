@@ -147,7 +147,7 @@ void expr_assign_literal_field_type(pass_opt_t* opt, ast_t* assign_ast)
     return;
 
   ast_t* exact = ast_dup(tmp_type);
-  set_local_type(opt, left, exact);
+  set_local_type(left, exact);
   // The local stands for a literal field, and the source gives a type for
   // every field, so the local doesn't get AST_FLAG_INFERRED_TYPE.
   ast_t* speced_type = ast_childidx(left, 1);
@@ -255,7 +255,11 @@ static ast_t* captured_through_this(pass_opt_t* opt, ast_t* type)
 static ast_t* captured_alias(pass_opt_t* opt, ast_t* type)
 {
   ast_t* seen = captured_through_this(opt, type);
-  ast_t* a_type = alias(seen, opt);
+  ast_t* held = fold_as_held(seen, opt);
+  ast_t* a_type = alias(held, opt);
+
+  if((held != seen) && (held != a_type))
+    ast_free_unattached(held);
 
   if(a_type != seen)
     ast_free_unattached(seen);
@@ -307,8 +311,14 @@ static ast_t* capture_type(pass_opt_t* opt, ast_t* capture, ast_t* def,
           return capture_type_unwritable(opt, capture, ast_type(def),
             too_large);
 
-        // As in expr_fieldref, before the viewpoint changes the members.
-        fold_value(&f_type, opt);
+        // As in a read of the field, before the viewpoint changes the members.
+        ast_t* held = fold_as_held(f_type, opt);
+
+        if(held != f_type)
+        {
+          ast_free_unattached(f_type);
+          f_type = held;
+        }
 
         // In a box method, a field is read through `this->` (expr_this).
         BUILD(cap_ast, f_type, NODE((cap == TK_BOX) ? TK_THISTYPE : cap));
@@ -319,22 +329,15 @@ static ast_t* capture_type(pass_opt_t* opt, ast_t* capture, ast_t* def,
         if(adapted == NULL)
           return NULL;
 
-        if(ast_id(adapted) == TK_ARROW)
+        if(!viewpoint_can_be_read(adapted, opt))
         {
-          ast_t* upper = viewpoint_upper(adapted, opt);
-
-          if(upper == NULL)
-          {
-            ast_t* this_type = type_for_this(opt, capture, cap, TK_NONE);
-            ast_error(opt->check.errors, capture,
-              "can't read a field through %s",
-              ast_print_type(this_type, opt->strtab));
-            ast_free_unattached(this_type);
-            ast_free_unattached(adapted);
-            return NULL;
-          }
-
-          ast_free_unattached(upper);
+          ast_t* this_type = type_for_this(opt, capture, cap, TK_NONE);
+          ast_error(opt->check.errors, capture,
+            "can't read a field through %s",
+            ast_print_type(this_type, opt->strtab));
+          ast_free_unattached(this_type);
+          ast_free_unattached(adapted);
+          return NULL;
         }
 
         // In a class's `_final`, a captured field gets the type, and the
@@ -353,12 +356,8 @@ static ast_t* capture_type(pass_opt_t* opt, ast_t* capture, ast_t* def,
             return NULL;
           }
 
-          ast_t* own_type = fold_as_value(ast_type(def), opt);
-          adapted = final_field_read_type(opt, capture, name, own_type,
+          adapted = final_field_read_type(opt, capture, name, ast_type(def),
             adapted);
-
-          if(own_type != ast_type(def))
-            ast_free_unattached(own_type);
 
           if(adapted == NULL)
             return NULL;
@@ -393,8 +392,6 @@ static ast_t* capture_type(pass_opt_t* opt, ast_t* capture, ast_t* def,
       if(written == NULL)
         return capture_type_unwritable(opt, capture, type, too_large);
 
-      // The type of a parameter can still name an alias.
-      fold_value(&written, opt);
       ast_t* result = captured_alias(opt, written);
       ast_free_unattached(written);
 

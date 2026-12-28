@@ -106,7 +106,7 @@ static void append_one_to_typeexpr(pass_opt_t* opt, ast_t* ast, ast_t* append,
 // Adds the members of `type`, one of two types in an element of a joined tuple,
 // to the union `to`. Doesn't open an alias: aliases for tuples of aliases can
 // stand for a number of types that doubles at each level. fold_as_value opens
-// it when the element becomes the type of a value. With `exact`, also adds the
+// it when code uses the element as a value. With `exact`, also adds the
 // members that a value doesn't need.
 static void append_element(pass_opt_t* opt, bool exact, ast_t* to, ast_t* type,
   join_t* join)
@@ -752,7 +752,7 @@ ast_t* control_type_add_branch(pass_opt_t* opt, ast_t* control_type,
     {
       // The branch's literal type has a non-literal component
       ast_t* non_literal_type = ast_type(control_type);
-      ast_settype(control_type, type_union(opt, non_literal_type,
+      ast_settype(control_type, type_union_unstated(opt, non_literal_type,
         branch_non_lit));
     }
 
@@ -770,14 +770,46 @@ ast_t* control_type_add_type(pass_opt_t* opt, ast_t* control_type,
     // New branch is not literal, but the control structure is
     // Add new branch type to the control structure's non-literal aspect
     ast_t* non_literal_type = ast_type(control_type);
-    non_literal_type = type_union(opt, non_literal_type, type);
+    non_literal_type = type_union_unstated(opt, non_literal_type, type);
     ast_settype(control_type, non_literal_type);
     ast_free_unattached(type);
     return control_type;
   }
 
-  // No literals here, just union the types
-  return type_union_owned(opt, control_type, type);
+  ast_t* joined = type_union_unstated(opt, control_type, type);
+
+  if(joined != control_type)
+    ast_free_unattached(control_type);
+
+  if(joined != type)
+    ast_free_unattached(type);
+
+  return joined;
+}
+
+ast_t* type_union_unstated(pass_opt_t* opt, ast_t* l_type, ast_t* r_type)
+{
+  ast_t* joined = type_union(opt, l_type, r_type);
+
+  if((l_type == NULL) || (r_type == NULL))
+    return joined;
+
+  ast_t* folded = fold_as_value(joined, opt);
+
+  if(folded == joined)
+    return joined;
+
+  if(type_same_tree(l_type, r_type) ||
+    is_eqtype_exact(l_type, r_type, NULL, opt))
+  {
+    ast_free_unattached(folded);
+    return joined;
+  }
+
+  if((joined != l_type) && (joined != r_type))
+    ast_free_unattached(joined);
+
+  return folded;
 }
 
 ast_t* type_union(pass_opt_t* opt, ast_t* l_type, ast_t* r_type)

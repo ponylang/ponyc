@@ -80,10 +80,10 @@ bool typeexpr_drops_member(token_id t, ast_t* member, ast_t* other,
  * position. Two tuples stay if they have different structs or different bare
  * types at one position, because those can't be in a union.
  *
- * With `exact`, for a constraint, a type argument or the body of an alias, two
- * tuples are joined only if they also admit the same types as a constraint. The
- * unions in the new elements then have the members of both, and the caller
- * folds them.
+ * With `exact`, for a type that is or can become a constraint or a type
+ * argument, two tuples are joined only if they also admit the same types as a
+ * constraint. The unions in the new elements then have the members of both, and
+ * the caller folds them.
  *
  * With `keep_aliases`, for a part of a tuple or of a type argument, this
  * doesn't open the aliases in `type`, so a tuple that an alias names isn't
@@ -162,6 +162,14 @@ ast_t* type_union(pass_opt_t* opt, ast_t* l_type, ast_t* r_type);
  * isn't the result, unless it has a parent.
  */
 ast_t* type_union_owned(pass_opt_t* opt, ast_t* l_type, ast_t* r_type);
+
+/**
+ * The type of an expression whose value has either of these two types, as with
+ * the branches of an `if`. Like type_union, but nobody stated that union. So it
+ * has no member that only a type argument needs, unless `l_type` and `r_type`
+ * are equal as type arguments. Then each of them states the type.
+ */
+ast_t* type_union_unstated(pass_opt_t* opt, ast_t* l_type, ast_t* r_type);
 
 /**
  * Build a type that is the intersection of these two types.

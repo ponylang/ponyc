@@ -76,7 +76,8 @@ ast_t* chain_receiver(ast_t* call);
  * capability for constructor recovery, or NULL if `dest_type` does not qualify.
  * Unfolds type aliases and resolves viewpoint-adapted types when every
  * instantiation has readable viewpoint origins and yields the same single
- * concrete capability and ephemerality. The caller frees the result with
+ * concrete capability and ephemerality. A union counts as the type that a value
+ * of it has: `C val` for `(C iso^ | C val)`. The caller frees the result with
  * ast_free_unattached.
  */
 ast_t* newref_target_type(ast_t* dest_type, pass_opt_t* opt);

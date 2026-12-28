@@ -71,6 +71,18 @@ static ast_t* find_infer_type_rec(pass_opt_t* opt, ast_t* type,
 
     case TK_UNIONTYPE:
     {
+      if(path == NULL)
+      {
+        // The members that only a type argument needs stay.
+        ast_t* flat = typealias_flatten(type);
+
+        if(flat == NULL)
+          return type;
+
+        fold_unions(&flat, opt);
+        return flat;
+      }
+
       // Infer all children
       ast_t* u_type = NULL;
 
@@ -86,10 +98,10 @@ static ast_t* find_infer_type_rec(pass_opt_t* opt, ast_t* type,
         }
 
         ast_t* prev_u = u_type;
-        u_type = type_union(opt, prev_u, t);
+        u_type = type_union_unstated(opt, prev_u, t);
 
-        // type_union may return prev_u, t, or a freshly-built tree. Free
-        // any input it did not return as-is: ast_free_unattached is a
+        // type_union_unstated may return prev_u, t, or a freshly-built tree.
+        // Free any input it did not return as-is: ast_free_unattached is a
         // no-op on aliases (still parented) and on NULL, so no ownership
         // tracking is needed. This is safe because type_typeexpr is
         // non-mutating — inputs are neither reparented nor freed by the
@@ -171,9 +183,9 @@ static ast_t* find_infer_type_rec(pass_opt_t* opt, ast_t* type,
 }
 
 // Returns the type of the element that `path` leads to in `type`, or the whole
-// type without a path. A union or intersection is rebuilt without its redundant
-// members, because a union with a redundant member can be stored differently
-// from the type that it is equal to.
+// type without a path. A union that is stated for that value keeps the members
+// that only a type argument needs, and has no alias or union as a member. Any
+// other union or intersection is rebuilt without its redundant members.
 static ast_t* find_infer_type(pass_opt_t* opt, ast_t* type, infer_path_t* path)
 {
   size_t count = 1;
@@ -299,8 +311,9 @@ static infer_ret_t infer_local_inner(pass_opt_t* opt, ast_t* left,
       }
 
       // Variable type is the alias of the inferred type
-      ast_t* a_type = alias(infer_type, opt);
-      set_local_type(opt, left, a_type);
+      ast_t* held = fold_as_held(infer_type, opt);
+      ast_t* a_type = alias(held, opt);
+      set_local_type(left, a_type);
 
       // Store the inferred type in the type child, and flag the local so that
       // later checks can tell that the source gives no type for it.
@@ -308,6 +321,9 @@ static infer_ret_t infer_local_inner(pass_opt_t* opt, ast_t* left,
       pony_assert(ast_id(speced_type) == TK_NONE);
       ast_replace(&speced_type, a_type);
       ast_setflag(left, AST_FLAG_INFERRED_TYPE);
+
+      if(held != infer_type)
+        ast_free_unattached(held);
 
       ast_free_unattached(infer_type);
       return INFER_OK;
@@ -1831,8 +1847,6 @@ bool expr_as(pass_opt_t* opt, ast_t** astp)
 
   if(jumps_away_no_value(opt, expr, "a cast operand"))
     return false;
-
-  fold_value(&type, opt);
 
   if(is_typecheck_error(ast_type(expr)) ||
     !coerce_literals_no_target(&expr, opt))

@@ -9651,7 +9651,9 @@ TEST_F(CapSafetyTest, EphemeralDowngradedArrowToTypeParamNoteNamesSubtype)
 // When both sides adapt an ephemeral origin as val->, the error has no note
 // that one side does and the other doesn't. The subtype check between the
 // two viewpoints is where that note would come from.
-TEST_F(CapSafetyTest, EphemeralViewpointPairWithSameAdaptationHasNoNote)
+// `T` can be a tag, so code can't read a field with a tuple type through it. The
+// error is about that, and not about an element of the tuple.
+TEST_F(CapSafetyTest, TupleFieldThroughAnyCapabilityCantBeRead)
 {
   const char* src =
     "class Pair[X: Any #any]\n"
@@ -9661,23 +9663,8 @@ TEST_F(CapSafetyTest, EphemeralViewpointPairWithSameAdaptationHasNoNote)
     "  fun ok[T: Pair[String ref] #any](p: T^) =>\n"
     "    let e = ((consume p).f)._1";
 
-  const char* errs[] = {"right side must be a subtype of left side", NULL};
+  const char* errs[] = {"can't read a field through T #any ^", NULL};
   DO(test_expected_errors(src, "expr", errs));
-  errormsg_t* e = errors_get_first(opt.check.errors);
-  ASSERT_EQ((size_t)6, e->line);
-
-  bool reached_viewpoints = false;
-
-  for(errormsg_t* f = e->frame; f != NULL; f = f->frame)
-  {
-    ASSERT_TRUE(strstr(f->msg, "adapts ephemeral iso^/trn^") == NULL)
-      << f->msg;
-
-    if(strstr(f->msg, "T tag ^->String ref is not a subtype of") != NULL)
-      reached_viewpoints = true;
-  }
-
-  ASSERT_TRUE(reached_viewpoints);
 }
 
 TEST_F(CapSafetyTest, TupleNonLastIsoBeforeConsumeCantMutate)

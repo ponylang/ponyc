@@ -34,3 +34,12 @@ class _TypeDefUser
   fun inferred_demo() =>
     let x = _TypeDefTarget.create()
     x
+
+  // `both` navigates to `_TypeDefTarget`. `other` returns no results, because
+  // its union has two classes.
+  fun with_union(
+    both: (_TypeDefTarget ref | _TypeDefTarget box),
+    other: (_TypeDefTarget | _TypeDefUser))
+  =>
+    both
+    other

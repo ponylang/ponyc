@@ -1051,7 +1051,7 @@ bool expr_if(pass_opt_t* opt, ast_t* ast)
     if(is_typecheck_error(cond_type))
       return false;
 
-    if(!is_bool(cond_type))
+    if(!is_bool_value(cond_type, opt))
     {
       ast_error(opt->check.errors, cond, "condition must be a Bool");
       return false;
@@ -2883,7 +2883,7 @@ static bool type_while(pass_opt_t* opt, ast_t* ast)
   if(is_typecheck_error(cond_type))
     return false;
 
-  if(!is_bool(cond_type))
+  if(!is_bool_value(cond_type, opt))
   {
     ast_error(opt->check.errors, cond, "condition must be a Bool");
     return false;
@@ -2973,7 +2973,7 @@ static bool type_repeat(pass_opt_t* opt, ast_t* ast)
   if(is_typecheck_error(cond_type))
     return false;
 
-  if(!is_bool(cond_type))
+  if(!is_bool_value(cond_type, opt))
   {
     ast_error(opt->check.errors, cond, "condition must be a Bool");
     return false;

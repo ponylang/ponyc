@@ -1874,6 +1874,20 @@ ast_t* newref_target_type(ast_t* dest_type, pass_opt_t* opt)
       return result;
     }
 
+    case TK_UNIONTYPE:
+    {
+      // A value of `(C iso^ | C val)` is a `C val`.
+      ast_t* folded = fold_as_value(dest_type, opt);
+
+      if(folded == dest_type)
+        return NULL;
+
+      ast_t* result = (ast_id(folded) != TK_UNIONTYPE) ?
+        newref_target_type(folded, opt) : NULL;
+      ast_free_unattached(folded);
+      return result;
+    }
+
     case TK_NOMINAL:
     {
       token_id cap = TK_NONE;

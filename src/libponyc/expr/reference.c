@@ -455,10 +455,28 @@ static ast_t* final_underlying_type(ast_t* type)
   return NULL;
 }
 
+// The type of a read, at `ast`, of a field, a parameter or a local that has the
+// type `type`.
+static ast_t* held_type(pass_opt_t* opt, ast_t* type, ast_t* ast)
+{
+  ast_t* current = typeparam_current(opt, type, ast);
+  ast_t* held = fold_as_held(current, opt);
+
+  if((held != current) && (current != type))
+    ast_free_unattached(current);
+
+  return held;
+}
+
 ast_t* final_field_read_type(pass_opt_t* opt, ast_t* pos, const char* name,
   ast_t* f_type, ast_t* adapted)
 {
-  ast_t* underlying = final_underlying_type(f_type);
+  ast_t* folded = fold_as_value(f_type, opt);
+  ast_t* underlying = final_underlying_type(folded);
+
+  if(folded != f_type)
+    ast_free_unattached(folded);
+
   bool primitive = false;
   bool pointer = false;
 
@@ -729,32 +747,21 @@ bool expr_fieldref(pass_opt_t* opt, ast_t* ast, ast_t* find, token_id tid)
 
   AST_GET_CHILDREN(find, id, f_type, init);
 
-  f_type = typeparam_current(opt, f_type, ast);
-  ast_t* folded = fold_as_value(f_type, opt);
-
-  if(folded != f_type)
-  {
-    ast_free_unattached(f_type);
-    f_type = folded;
-  }
+  f_type = held_type(opt, f_type, ast);
 
   // Viewpoint adapted type of the field.
   ast_t* type = viewpoint_type(l_type, f_type, opt);
 
-  if(ast_id(type) == TK_ARROW)
+  // For a write, the assignment checks have a better error if the type isn't a
+  // single viewpoint.
+  if(!viewpoint_can_be_read(type, opt) &&
+    ((ast_id(type) == TK_ARROW) || !assigned_to(ast)))
   {
-    ast_t* upper = viewpoint_upper(type, opt);
-
-    if(upper == NULL)
-    {
-      ast_error(opt->check.errors, ast, "can't read a field through %s",
-        ast_print_type(l_type, opt->strtab));
-      ast_free_unattached(type);
-      ast_free_unattached(f_type);
-      return false;
-    }
-
-    ast_free_unattached(upper);
+    ast_error(opt->check.errors, ast, "can't read a field through %s",
+      ast_print_type(l_type, opt->strtab));
+    ast_free_unattached(type);
+    ast_free_unattached(f_type);
+    return false;
   }
 
   // Writes are left to the assignment checks.
@@ -1102,14 +1109,10 @@ bool expr_dontcare(pass_opt_t* opt, ast_t* ast)
   return true;
 }
 
-void set_local_type(pass_opt_t* opt, ast_t* local, ast_t* type)
+void set_local_type(ast_t* local, ast_t* type)
 {
-  ast_t* folded = fold_as_value(type, opt);
-  ast_settype(ast_child(local), folded);
-  ast_settype(local, folded);
-
-  if(folded != type)
-    ast_free_unattached(folded);
+  ast_settype(ast_child(local), type);
+  ast_settype(local, type);
 }
 
 bool expr_local(pass_opt_t* opt, ast_t* ast)
@@ -1128,7 +1131,7 @@ bool expr_local(pass_opt_t* opt, ast_t* ast)
   ast_t* type = ast_childidx(ast, 1);
 
   if(ast_id(type) != TK_NONE)
-    set_local_type(opt, ast, type);
+    set_local_type(ast, type);
 
   return true;
 }
@@ -1450,7 +1453,7 @@ bool expr_localref(pass_opt_t* opt, ast_t* ast)
     return false;
   }
 
-  type = typeparam_current(opt, type, ast);
+  type = held_type(opt, type, ast);
 
   if(opt->check.frame->recover != NULL)
   {
@@ -1520,7 +1523,7 @@ bool expr_paramref(pass_opt_t* opt, ast_t* ast)
   if(is_typecheck_error(type))
     return false;
 
-  type = typeparam_current(opt, type, ast);
+  type = held_type(opt, type, ast);
 
   if(reads_outer_non_sendable(opt, def, type) &&
     !is_recover_receiver(ast))
