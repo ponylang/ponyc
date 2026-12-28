@@ -95,31 +95,9 @@ PreservedAnalyses HeapToStack::run(LazyCallGraph::SCC &C,
   return changed ? PreservedAnalyses::none() : PreservedAnalyses::all();
 }
 
-// True if f has a marked call to another function, and an object on the stack
-// would stop LLVM from making a jump of it. LLVM turns a call that f makes to
-// itself into a loop, which can use objects on the stack.
-static bool has_jump(Function &f)
-{
-  if(!f.getParent()->getTargetTriple().isX86())
-    return false;
-
-  for(Instruction &inst : instructions(f))
-  {
-    auto *call = dyn_cast<CallInst>(&inst);
-    if((call != nullptr) && call->isTailCall() &&
-      (call->getCalledFunction() != &f) &&
-      call->getAttributes().hasFnAttr(PONY_ATTR_GC_JUMP))
-      return true;
-  }
-  return false;
-}
-
 bool HeapToStack::runOnFunction(Function &f, FunctionAnalysisManager &FAM,
   LazyCallGraph &CG, CGSCCAnalysisManager &AM, CGSCCUpdateResult &UR)
 {
-  if(has_jump(f))
-    return false;
-
   bool changed = false;
   bool restart;
 
@@ -427,6 +405,15 @@ bool HeapToStack::canStackAlloc(Instruction *alloc, DominatorTree &dt,
         auto ci = dyn_cast<CallInst>(inst);
         if(ci && ci->isTailCall())
         {
+          // A call that gets the address of an object on the stack can't be a
+          // loop or a jump.
+          if(ci->getAttributes().hasFnAttr(PONY_ATTR_GC_JUMP))
+          {
+            printTransform(alloc, "captured allocation");
+            printTransform(inst, "captured here (call that has to be a jump)");
+            return false;
+          }
+
           tail.push_back(ci);
         }
 

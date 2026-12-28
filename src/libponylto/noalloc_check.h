@@ -1,6 +1,8 @@
 #ifndef LIBPONYLTO_NOALLOC_CHECK_H
 #define LIBPONYLTO_NOALLOC_CHECK_H
 
+#include <llvm/Analysis/CGSCCPassManager.h>
+#include <llvm/Analysis/LazyCallGraph.h>
 #include <llvm/IR/PassManager.h>
 
 namespace pony {
@@ -17,10 +19,31 @@ namespace pony {
 // functions that ThinLTO imported for the check. It keeps LTO from inlining a
 // \noalloc\ function where nothing checks the result, if the function is from
 // another module or can run a call with PONY_ATTR_RECORDED_CALL.
+//
+// With `hold`, it also makes the \noalloc\ functions of this module noinline if
+// they can allocate before LTO optimizes them. ReleaseNoAllocFunctions ends
+// that.
 class KeepNoAllocCalls : public llvm::PassInfoMixin<KeepNoAllocCalls>
 {
 public:
+  explicit KeepNoAllocCalls(bool hold = false) : hold(hold) {}
+
   llvm::PreservedAnalyses run(llvm::Module &M, llvm::ModuleAnalysisManager &);
+
+private:
+  bool hold;
+};
+
+// Lets LTO inline the functions that KeepNoAllocCalls held. It runs after
+// HeapToStack, in the same CGSCC extension point, so the inliner copies what
+// NoAllocCheck looks at.
+class ReleaseNoAllocFunctions :
+  public llvm::PassInfoMixin<ReleaseNoAllocFunctions>
+{
+public:
+  llvm::PreservedAnalyses run(llvm::LazyCallGraph::SCC &C,
+    llvm::CGSCCAnalysisManager &, llvm::LazyCallGraph &,
+    llvm::CGSCCUpdateResult &);
 };
 
 // Checks the \noalloc\ functions. In a module with PONY_MD_CALL_TARGETS, it

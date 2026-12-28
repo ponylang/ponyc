@@ -11,6 +11,7 @@
 
 #include "llvm_config_begin.h"
 
+#include <llvm/IR/InstIterator.h>
 #include <llvm/IR/Verifier.h>
 #include <llvm/IR/Module.h>
 #include <llvm/AsmParser/Parser.h>
@@ -19,7 +20,9 @@
 #include <llvm/IR/DiagnosticPrinter.h>
 #include <llvm/Support/raw_ostream.h>
 #include <llvm/Passes/PassBuilder.h>
+#include <llvm/Transforms/IPO/AlwaysInliner.h>
 #include <llvm/Transforms/IPO/ElimAvailExtern.h>
+#include <llvm/Transforms/IPO/Inliner.h>
 #include <llvm/Analysis/AliasAnalysis.h>
 #include <llvm/Analysis/CGSCCPassManager.h>
 
@@ -2005,6 +2008,9 @@ protected:
     PB.crossRegisterProxies(LAM, FAM, CGAM, MAM);
 
     llvm::CGSCCPassManager CGPM;
+    // LTO inlines the calls that ponyc leaves to it. This is the order of
+    // ThinLTO: full LTO inlines in the whole module before HeapToStack.
+    CGPM.addPass(llvm::InlinerPass());
     CGPM.addPass(pony::HeapToStack());
 
     llvm::ModulePassManager MPM;
@@ -2228,9 +2234,10 @@ TEST_F(NoAllocLTOTest, NoAllocWithAllocationFails)
   ASSERT_TRUE(all_errors_report("a heap allocation")) << errors_text();
 }
 
-TEST_F(NoAllocLTOTest, KeepsCallsInUncheckedMethodsForThinLTO)
+TEST_F(NoAllocLTOTest, KeepsCallsInUncheckedMethodsForLTO)
 {
-  // KeepNoAllocCalls needs to see these calls when LTO imports `calls`.
+  // LTO decides about these calls. It has the optimized body of the function
+  // then, and KeepNoAllocCalls needs to see them when ThinLTO imports `calls`.
   const char* src =
     "primitive P\n"
     "  fun \\noalloc\\ marked(n: U64): U64 => n * 3\n"
@@ -2250,7 +2257,7 @@ TEST_F(NoAllocLTOTest, KeepsCallsInUncheckedMethodsForThinLTO)
     opt.release = true;
     opt.fat_lto = fat_lto;
     TEST_COMPILE(src);
-    ASSERT_FALSE(run_noalloc_check()) << errors_text();
+    ASSERT_TRUE(pony_specific_opt(compile));
 
     std::set<std::string> called;
 
@@ -2278,8 +2285,7 @@ TEST_F(NoAllocLTOTest, KeepsCallsInUncheckedMethodsForThinLTO)
       }
     }
 
-    EXPECT_EQ(fat_lto ? std::set<std::string>{} :
-      (std::set<std::string>{"always", "marked"}), called);
+    EXPECT_EQ((std::set<std::string>{"always", "marked"}), called);
   }
 }
 
@@ -4087,10 +4093,11 @@ TEST_F(NoAllocLTOTest, NoAllocMatchingUnannotatedBodyFails)
 TEST_F(NoAllocLTOTest, NoAllocCallingAllocatingNoAllocReportsCalleeOnly)
 {
   // A \noalloc\ caller trusts a \noalloc\ callee, so the callee's allocation
-  // is reported once, against the callee.
+  // is reported once, against the callee. If LTO inlines the callee, the caller
+  // has the allocation too.
   const char* src =
     "class C\n"
-    "  fun \\noalloc\\ make(): String =>\n"
+    "  fun \\noalloc, noinline\\ make(): String =>\n"
     "    String\n"
     "\n"
     "  fun \\noalloc\\ wrap(): String =>\n"
@@ -4905,7 +4912,7 @@ protected:
     ASSERT_NE(nullptr, module) << error.getMessage().str();
   }
 
-  template <typename Pass> void run()
+  template <typename Pass> void run(Pass pass = Pass())
   {
     errors.clear();
     ctx.setDiagnosticHandlerCallBack(noalloc_diag_handler, &errors);
@@ -4919,7 +4926,7 @@ protected:
     PB.registerFunctionAnalyses(FAM);
     PB.registerLoopAnalyses(LAM);
     PB.crossRegisterProxies(LAM, FAM, CGAM, MAM);
-    Pass().run(*module, MAM);
+    pass.run(*module, MAM);
     ctx.setDiagnosticHandlerCallBack(nullptr, nullptr);
   }
 
@@ -5830,6 +5837,87 @@ TEST_F(NoAllocIRTest, KeepsUncheckedCallsToImportedMethods)
   }
 
   EXPECT_FALSE(llvm::verifyModule(*module, &llvm::errs()));
+}
+
+TEST_F(NoAllocIRTest, HoldsMethodsThatCanAllocateUntilLTOHasOptimizedThem)
+{
+  // LLVM merged two equal functions into @marked and @merged. The call between
+  // them got the attributes of the function.
+  const char* ir =
+    "declare ptr @pony_alloc_small(ptr, i32)\n"
+    "define ptr @marked(ptr %ctx) #0 {\n"
+    "  %p = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+    "  ret ptr %p\n"
+    "}\n"
+    "define ptr @merged(ptr %ctx) #0 {\n"
+    "  %p = tail call ptr @marked(ptr %ctx) #0\n"
+    "  ret ptr %p\n"
+    "}\n"
+    "define ptr @plain(ptr %ctx) #1 {\n"
+    "  %p = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+    "  ret ptr %p\n"
+    "}\n"
+    "define ptr @never(ptr %ctx) #2 {\n"
+    "  %p = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+    "  ret ptr %p\n"
+    "}\n"
+    "define ptr @quiet(ptr %ctx) #0 {\n"
+    "  ret ptr %ctx\n"
+    "}\n"
+    "define void @unchecked(ptr %ctx) #3 {\n"
+    "  %a = call ptr @marked(ptr %ctx)\n"
+    "  %b = call ptr @merged(ptr %ctx)\n"
+    "  %c = call ptr @plain(ptr %ctx)\n"
+    "  %d = call ptr @never(ptr %ctx)\n"
+    "  %e = call ptr @quiet(ptr %ctx)\n"
+    "  ret void\n"
+    "}\n"
+    "attributes #0 = { alwaysinline \"pony.noalloc\" \"pony.generated\" }\n"
+    "attributes #1 = { \"pony.noalloc\" \"pony.generated\" }\n"
+    "attributes #2 = { noinline \"pony.noalloc\" \"pony.generated\" }\n"
+    "attributes #3 = { \"pony.generated\" }\n";
+
+  auto called = [&]()
+  {
+    std::set<std::string> names;
+
+    for(auto& inst : llvm::instructions(module->getFunction("unchecked")))
+    {
+      if(auto* call = llvm::dyn_cast<llvm::CallBase>(&inst))
+        names.insert(call->getCalledFunction()->getName().str());
+    }
+
+    return names;
+  };
+
+  auto has = [&](const char* name, llvm::Attribute::AttrKind kind)
+    { return module->getFunction(name)->hasFnAttribute(kind); };
+
+  // Without the hold, the methods stay as they are.
+  parse(ir);
+  run(pony::KeepNoAllocCalls());
+  EXPECT_TRUE(has("marked", llvm::Attribute::AlwaysInline));
+  EXPECT_FALSE(has("plain", llvm::Attribute::NoInline));
+
+  parse(ir);
+  run(pony::KeepNoAllocCalls(true));
+  EXPECT_TRUE(has("plain", llvm::Attribute::NoInline));
+  run(llvm::AlwaysInlinerPass());
+  EXPECT_EQ((std::set<std::string>{"marked", "plain", "never"}), called());
+
+  run(llvm::createModuleToPostOrderCGSCCPassAdaptor(
+    pony::ReleaseNoAllocFunctions()));
+  EXPECT_FALSE(llvm::verifyModule(*module, &llvm::errs()));
+  EXPECT_FALSE(has("plain", llvm::Attribute::NoInline));
+  EXPECT_FALSE(has("plain", llvm::Attribute::AlwaysInline));
+  EXPECT_TRUE(has("never", llvm::Attribute::NoInline));
+
+  for(auto& function : *module)
+    EXPECT_FALSE(function.hasFnAttribute(PONY_ATTR_HELD_INLINE));
+
+  run(llvm::AlwaysInlinerPass());
+  EXPECT_EQ((std::set<std::string>{"pony_alloc_small", "plain", "never"}),
+    called());
 }
 
 TEST_F(NoAllocIRTest, CallToNoAllocFunctionInAnotherModulePasses)

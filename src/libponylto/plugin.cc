@@ -1,3 +1,4 @@
+#include "align_stack_objects.h"
 #include "copy_stack_roots.h"
 #include "gc_calls.h"
 #include "heap_to_stack.h"
@@ -35,6 +36,7 @@ static void add_late_passes(ModulePassManager &PM, bool lower_gc_maps)
   PM.addPass(InlineRemainingAllocPass());
   if(lower_gc_maps)
     PM.addPass(LowerGcMaps());
+  PM.addPass(createModuleToFunctionPassAdaptor(AlignStackObjects()));
 }
 
 } // namespace pony
@@ -91,7 +93,7 @@ static void add_late_passes(ModulePassManager &PM, bool lower_gc_maps)
           if(Level != OptimizationLevel::O0 &&
             phase == ThinOrFullLTOPhase::ThinLTOPostLink)
           {
-            PM.addPass(pony::KeepNoAllocCalls());
+            PM.addPass(pony::KeepNoAllocCalls(true));
             if(Level != OptimizationLevel::O1)
               PM.addPass(pony::KeepNativeStoreChecks());
             PM.addPass(pony::OptimizeGcCalls(true));
@@ -107,6 +109,7 @@ static void add_late_passes(ModulePassManager &PM, bool lower_gc_maps)
               pony::RemoveNativeStoreChecksOfNewObjects()));
             PM.addPass(pony::HeapToStack());
             PM.addPass(pony::CopyStackRoots());
+            PM.addPass(pony::ReleaseNoAllocFunctions());
           }
         });
 

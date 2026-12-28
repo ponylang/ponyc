@@ -5,6 +5,7 @@ project(libponyc.tests VERSION ${PONYC_PROJECT_VERSION} LANGUAGES C CXX)
 add_executable(libponyc.tests
     addressof.cc
     alias.cc
+    align_stack_objects.cc
     annotations.cc
     array.cc
     badpony.cc

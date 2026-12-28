@@ -4975,25 +4975,39 @@ TEST_F(CodegenOptimisationTest, CopyOfAMethodThatReturnsNoneReturnsNothing)
   EXPECT_EQ(args_on_stack ? 4u : 3u, polls_in("Walker$ref_walk_", ".gc"));
 }
 
-// On x86, an object on the stack can stop LLVM from making a jump of the call.
-TEST_F(CodegenOptimisationTest, ObjectStaysOnTheHeapInAMethodWithAJump)
+// A call that has to be a jump can't be one if it gets the address of an object
+// on the stack.
+TEST_F(CodegenOptimisationTest, ObjectThatAJumpGetsStaysOnTheHeap)
 {
-  for(const char* next : {"other", "walk"})
+  const struct
   {
-    SCOPED_TRACE(next);
+    const char* next;
+    bool calls_itself;
+    bool gets_the_object;
+  } cases[] =
+  {
+    {"other(n - 1, q)", false, false},
+    {"other(n - 1, p)", false, true},
+    {"walk(n - 1, q)", true, false},
+    {"walk(n - 1, p)", true, true},
+  };
+
+  for(const auto& c : cases)
+  {
+    SCOPED_TRACE(c.next);
     opt.release = true;
     std::string src = std::string("actor Main\n"
       "  new create(env: Env) => run(3)\n"
-      "  be run(n: U64) => Walker.walk(n)\n"
+      "  be run(n: U64) => Walker.walk(n, Pair(n))\n"
       "class Pair\n"
       "  var a: U64\n"
       "  new create(a': U64) => a = a'\n"
       "class Walker\n"
-      "  fun \\noinline\\ ref walk(n: U64): U64 =>\n"
+      "  fun \\noinline\\ ref walk(n: U64, q: Pair box): U64 =>\n"
       "    let p = Pair(n)\n"
       "    use_it(p)\n"
-      "    if n == 0 then 7 else ") + next + "(n - 1) end\n"
-      "  fun \\noinline\\ ref other(n: U64): U64 => walk(n)\n"
+      "    if n == 0 then q.a else ") + c.next + " end\n"
+      "  fun \\noinline\\ ref other(n: U64, q: Pair box): U64 => walk(n, q)\n"
       "  fun \\noinline\\ use_it(p: Pair box) => None";
     TEST_COMPILE(src.c_str());
     DO(optimise());
@@ -5003,8 +5017,12 @@ TEST_F(CodegenOptimisationTest, ObjectStaysOnTheHeapInAMethodWithAJump)
     ASSERT_EQ(1u, copies.size());
     size_t on_heap = 0;
     size_t on_stack = 0;
+    bool jumps = false;
     for(auto& inst : llvm::instructions(*copies[0]))
     {
+      if(auto* call = llvm::dyn_cast<llvm::CallInst>(&inst))
+        jumps |= call->isTailCall() &&
+          call->getAttributes().hasFnAttr(PONY_ATTR_GC_JUMP);
       auto* store = llvm::dyn_cast<llvm::StoreInst>(&inst);
       if(store == nullptr || store->getValueOperand()->getName() != "Pair$Desc")
         continue;
@@ -5013,11 +5031,11 @@ TEST_F(CodegenOptimisationTest, ObjectStaysOnTheHeapInAMethodWithAJump)
       else
         on_heap++;
     }
-    // A call that a method makes to itself becomes a loop.
-    bool jumps = (std::string(next) == "other") &&
-      llvm::Triple(opt.triple).getArch() == llvm::Triple::x86_64;
-    EXPECT_EQ(jumps ? 1u : 0u, on_heap);
-    EXPECT_EQ(jumps ? 0u : 1u, on_stack);
+    // On i386, the arguments aren't in registers, so there is no jump to
+    // another method. A call that a method makes to itself becomes a loop.
+    EXPECT_EQ(c.calls_itself || !is_i386(opt.triple), jumps);
+    EXPECT_EQ((jumps && c.gets_the_object) ? 1u : 0u, on_heap);
+    EXPECT_EQ((jumps && c.gets_the_object) ? 0u : 1u, on_stack);
   }
 }
 
