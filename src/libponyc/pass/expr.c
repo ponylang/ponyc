@@ -1604,7 +1604,12 @@ static ast_result_t expr_node(ast_t** astp, pass_opt_t* options)
       r = expr_param(options, ast);
       break;
 
-    case TK_NOMINAL:    r = expr_nominal(options, astp); break;
+    case TK_NOMINAL:
+      r = expr_nominal(options, astp);
+
+      if(r && (ast_id(ast_parent(*astp)) == TK_PROVIDES))
+        r = check_provided_lambda_isects(options, *astp);
+      break;
     case TK_TYPEALIASREF:
       r = check_alias_ref_constraints(options, ast) &&
         check_isect_types(options, ast);

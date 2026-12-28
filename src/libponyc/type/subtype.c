@@ -35,8 +35,9 @@ typedef enum
 // Counts of stops that cut short a subtype check: expansive_guard_stops tracks
 // pure recursion-divergence stops (#1216); non_monotone_guard_stops tracks
 // non-monotone check boundaries, cross-floor growth stops, indeterminate iftype
-// specialization guards, and pairs of guarded methods that ponyc can't show to
-// be, or never to be, chosen for the same types.
+// specialization guards, intersections whose unions give too many choices (see
+// DISTRIBUTE_MAX), and pairs of guarded methods that ponyc can't show to be, or
+// never to be, chosen for the same types.
 static __pony_thread_local size_t expansive_guard_stops = 0;
 static __pony_thread_local size_t non_monotone_guard_stops = 0;
 
@@ -2734,8 +2735,8 @@ static void isect_no_element_error(ast_t* sub, ast_t* super,
   }
 }
 
-static bool is_isect_sub_x(ast_t* sub, ast_t* super, check_cap_t check_cap,
-  errorframe_t* errorf, pass_opt_t* opt)
+static bool isect_members_sub_x(ast_t* sub, ast_t* super,
+  check_cap_t check_cap, errorframe_t* errorf, pass_opt_t* opt)
 {
   // Why the members together aren't a subtype of an interface. One of them can
   // still be a subtype on its own.
@@ -2812,6 +2813,746 @@ static bool is_isect_sub_x(ast_t* sub, ast_t* super, check_cap_t check_cap,
   }
 
   isect_no_element_error(sub, super, &reasons, errorf, opt);
+  return false;
+}
+
+// Limits for distributed_isect_sub_x. They don't depend on the order of the
+// types.
+
+// The most choices to check for one intersection.
+#define DISTRIBUTE_MAX 1024
+
+// If there are more choices than that, some can be impossible. This is the most
+// types that an intersection can have for a search for those, which compares
+// each type with all the others.
+#define DISTRIBUTE_TYPES_MAX 256
+
+bool isect_has_union_part(ast_t* type)
+{
+  pony_assert(ast_id(type) == TK_ISECTTYPE);
+
+  for(ast_t* child = ast_child(type); child != NULL;
+    child = ast_sibling(child))
+  {
+    switch(ast_id(child))
+    {
+      case TK_UNIONTYPE:
+        return true;
+
+      case TK_ISECTTYPE:
+        if(isect_has_union_part(child))
+          return true;
+        break;
+
+      case TK_TYPEALIASREF:
+      {
+        ast_t* unfolded = typealias_unfold(child);
+
+        if(unfolded == NULL)
+          break;
+
+        bool r = (ast_id(unfolded) == TK_UNIONTYPE) ||
+          ((ast_id(unfolded) == TK_ISECTTYPE) &&
+            isect_has_union_part(unfolded));
+        ast_free_unattached(unfolded);
+
+        if(r)
+          return true;
+        break;
+      }
+
+      default: {}
+    }
+  }
+
+  return false;
+}
+
+// Whether no value can have both the type `a` and the type `b`, because `a` is
+// a class, a primitive, an actor or a struct, and `b` is a type that it isn't a
+// subtype of. A type parameter `b` stands for its constraint. False if it can't
+// tell, and `stopped` is true if that is because a check stopped. This ignores
+// the capabilities of `a` and `b`, but not those in their type arguments.
+static bool concrete_rules_out(ast_t* a, ast_t* b, bool* stopped,
+  pass_opt_t* opt)
+{
+  if(ast_id(b) == TK_TYPEPARAMREF)
+    b = typeparam_constraint(b);
+
+  if((b == NULL) || (ast_id(a) != TK_NOMINAL) || !is_known(a))
+    return false;
+
+  // A bare lambda can also be a Pointer[None], but a bare type can't be in an
+  // intersection, or in a constraint with an `&`.
+  if(is_distinct_concrete_nominal(a, b))
+    return true;
+
+  if((ast_id(b) == TK_NOMINAL) && is_entity(b, TK_TRAIT) &&
+    !entity_provides_def((ast_t*)ast_data(a), (ast_t*)ast_data(b)))
+    return true;
+
+  // Some type arguments can make `a` a subtype of `b`.
+  if(type_mentions_typeparam(a) || type_mentions_typeparam(b) ||
+    type_contains_thistype(a) || type_contains_thistype(b))
+    return false;
+
+  bool check_stopped = false;
+  subtype_non_monotone_state_t saved = subtype_non_monotone_begin();
+  bool never = subtype_never_related(a, b, is_subtype_ignore_cap_noting_guard,
+    &check_stopped, opt);
+  subtype_non_monotone_end(saved);
+  *stopped = *stopped || check_stopped;
+  return never;
+}
+
+// Adds the operands of the `&`, or of the `|`, in `type` to `list`, and those
+// of the same operator nested in it. Without `repeats`, leaves out one that is
+// written the same as an earlier one.
+static astlist_t* written_operands(ast_t* type, bool repeats, astlist_t* list)
+{
+  for(ast_t* c = ast_child(type); c != NULL; c = ast_sibling(c))
+  {
+    if(ast_id(c) == ast_id(type))
+    {
+      list = written_operands(c, repeats, list);
+      continue;
+    }
+
+    bool repeated = false;
+
+    for(astlist_t* l = repeats ? NULL : list; !repeated && (l != NULL);
+      l = astlist_next(l))
+      repeated = type_written_same(astlist_data(l), c);
+
+    if(!repeated)
+      list = astlist_push(list, c);
+  }
+
+  return list;
+}
+
+// The size of a type once each alias in it is unfolded. A type that is there
+// again through an alias counts again.
+typedef struct
+{
+  // How many ways there are to choose one member from every union, or
+  // DISTRIBUTE_MAX + 1 if there are more than DISTRIBUTE_MAX.
+  uint32_t choices;
+
+  // How many types that aren't a union or an intersection there are, or
+  // DISTRIBUTE_TYPES_MAX + 1 if there are more than DISTRIBUTE_TYPES_MAX.
+  uint32_t types;
+} operand_size_t;
+
+static uint32_t at_most(uint64_t value, uint32_t max)
+{
+  return (value > max) ? (max + 1) : (uint32_t)value;
+}
+
+// `sizes` has the result for each alias. With `repeats`, an operand that is
+// written twice in one place counts twice, which is faster for a wide union.
+static operand_size_t operand_size(ast_t* type, bool repeats,
+  alias_memo_t** sizes)
+{
+  // One memo entry holds both numbers.
+  const uint32_t bits = 16;
+  pony_assert(DISTRIBUTE_MAX < ((1 << bits) - 1));
+  pony_assert(DISTRIBUTE_TYPES_MAX < ((1 << (31 - bits)) - 1));
+
+  token_id id = ast_id(type);
+
+  if(id == TK_TYPEALIASREF)
+  {
+    const void* known;
+
+    if(alias_memo_get(*sizes, type, &known))
+    {
+      uint32_t packed = (uint32_t)(uintptr_t)known;
+      return (operand_size_t){packed & (uint32_t)((1 << bits) - 1),
+        packed >> bits};
+    }
+
+    // If no type argument has a union or an intersection in it, the alias's
+    // body is at least as large as the unfolded type, and there's no copy to
+    // make. A constraint has no viewpoint, so no union is hidden in one.
+    AST_GET_CHILDREN(type, id_node, typeargs);
+    bool one_each = true;
+
+    for(ast_t* arg = ast_child(typeargs); one_each && (arg != NULL);
+      arg = ast_sibling(arg))
+      one_each = operand_size(arg, repeats, sizes).types == 1;
+
+    ast_t* unfolded = one_each ? NULL : counted_unfold(type);
+    ast_t* body = one_each ? typealias_body((ast_t*)ast_data(type)) : unfolded;
+    operand_size_t size = (body != NULL) ?
+      operand_size(body, repeats, sizes) : (operand_size_t){1, 1};
+    ast_free_unattached(unfolded);
+    alias_memo_add(sizes, type,
+      (const void*)(uintptr_t)((size.types << bits) | size.choices));
+    return size;
+  }
+
+  if((id != TK_UNIONTYPE) && (id != TK_ISECTTYPE))
+    return (operand_size_t){1, 1};
+
+  operand_size_t size = {(id == TK_UNIONTYPE) ? 0u : 1u, 0};
+  astlist_t* operands = written_operands(type, repeats, NULL);
+
+  for(astlist_t* l = operands; l != NULL; l = astlist_next(l))
+  {
+    operand_size_t part = operand_size(astlist_data(l), repeats, sizes);
+    uint64_t choices = (id == TK_UNIONTYPE) ?
+      ((uint64_t)size.choices + part.choices) :
+      ((uint64_t)size.choices * part.choices);
+    size.choices = at_most(choices, DISTRIBUTE_MAX);
+    size.types = at_most((uint64_t)size.types + part.types,
+      DISTRIBUTE_TYPES_MAX);
+  }
+
+  astlist_free(operands);
+  return size;
+}
+
+// Whether each operand of `a` is one of `b`. A type that isn't a union or an
+// intersection is its only operand.
+static bool operands_in(ast_t* a, ast_t* b)
+{
+  bool a_list = (ast_id(a) == TK_UNIONTYPE) || (ast_id(a) == TK_ISECTTYPE);
+  bool b_list = (ast_id(b) == TK_UNIONTYPE) || (ast_id(b) == TK_ISECTTYPE);
+
+  for(ast_t* c = a_list ? ast_child(a) : a; c != NULL;
+    c = a_list ? ast_sibling(c) : NULL)
+  {
+    bool found = false;
+
+    for(ast_t* d = b_list ? ast_child(b) : b; !found && (d != NULL);
+      d = b_list ? ast_sibling(d) : NULL)
+      found = type_same_tree(c, d);
+
+    if(!found)
+      return false;
+  }
+
+  return true;
+}
+
+// Whether `list` means the same without its operand `operand`. In
+// `A & (A | B)`, and in `A | (A & B)`, only `A` matters. `A` can be a list of
+// the same kind, and then its operands are in `list`.
+static bool is_redundant_operand(ast_t* list, ast_t* operand)
+{
+  for(ast_t* c = ast_child(list); c != NULL; c = ast_sibling(c))
+  {
+    if((c != operand) && operands_in(c, operand))
+      return true;
+  }
+
+  if((ast_id(operand) != TK_UNIONTYPE) && (ast_id(operand) != TK_ISECTTYPE))
+    return false;
+
+  for(ast_t* part = ast_child(operand); part != NULL; part = ast_sibling(part))
+  {
+    if((ast_id(part) == ast_id(list)) && operands_in(part, list))
+      return true;
+  }
+
+  return false;
+}
+
+// Appends `operand` to `list`, and removes redundant operands. Takes over
+// `operand`.
+static void add_operand(ast_t* list, ast_t* operand)
+{
+  ast_append(list, operand);
+
+  if(is_redundant_operand(list, operand))
+  {
+    ast_remove(operand);
+    return;
+  }
+
+  ast_t* next;
+
+  for(ast_t* c = ast_child(list); c != operand; c = next)
+  {
+    next = ast_sibling(c);
+
+    // One that isn't a list can only be the same as `operand`, and then
+    // `operand` was redundant.
+    if(((ast_id(c) == TK_UNIONTYPE) || (ast_id(c) == TK_ISECTTYPE)) &&
+      is_redundant_operand(list, c))
+      ast_remove(c);
+  }
+}
+
+// The simplified form of each alias that simplify has unfolded.
+typedef struct
+{
+  alias_memo_t* memo;
+  astlist_t* trees;
+} alias_forms_t;
+
+// `type` with its aliases outside nominal types unfolded. Its unions and
+// intersections have no redundant operands. Each has at least two operands, and
+// none of its own kind. The caller frees the result.
+static ast_t* simplify(ast_t* type, alias_forms_t* forms)
+{
+  token_id id = ast_id(type);
+
+  if(id == TK_TYPEALIASREF)
+  {
+    const void* known;
+
+    if(alias_memo_get(forms->memo, type, &known))
+      return ast_dup((ast_t*)known);
+
+    ast_t* unfolded = counted_unfold(type);
+
+    if(unfolded == NULL)
+      return ast_dup(type);
+
+    ast_t* form = simplify(unfolded, forms);
+    ast_free_unattached(unfolded);
+    alias_memo_add(&forms->memo, type, form);
+    forms->trees = astlist_push(forms->trees, form);
+    return ast_dup(form);
+  }
+
+  if((id != TK_UNIONTYPE) && (id != TK_ISECTTYPE))
+    return ast_dup(type);
+
+  ast_t* list = ast_from(type, id);
+
+  for(ast_t* c = ast_child(type); c != NULL; c = ast_sibling(c))
+  {
+    ast_t* operand = simplify(c, forms);
+
+    if(ast_id(operand) != id)
+    {
+      add_operand(list, operand);
+      continue;
+    }
+
+    for(ast_t* o = ast_pop(operand); o != NULL; o = ast_pop(operand))
+      add_operand(list, o);
+
+    ast_free_unattached(operand);
+  }
+
+  if(ast_childcount(list) != 1)
+    return list;
+
+  ast_t* only = ast_pop(list);
+  ast_free_unattached(list);
+  return only;
+}
+
+// Whether no value can have both the types `a` and `b`, which simplify made.
+// False if it can't tell.
+static bool operands_rule_out(ast_t* a, ast_t* b, pass_opt_t* opt)
+{
+  if(ast_id(a) == TK_ISECTTYPE)
+  {
+    for(ast_t* c = ast_child(a); c != NULL; c = ast_sibling(c))
+    {
+      if(operands_rule_out(c, b, opt))
+        return true;
+    }
+
+    return false;
+  }
+
+  if(ast_id(a) == TK_UNIONTYPE)
+  {
+    for(ast_t* c = ast_child(a); c != NULL; c = ast_sibling(c))
+    {
+      if(!operands_rule_out(c, b, opt))
+        return false;
+    }
+
+    return true;
+  }
+
+  if((ast_id(b) == TK_ISECTTYPE) || (ast_id(b) == TK_UNIONTYPE))
+    return operands_rule_out(b, a, opt);
+
+  bool ignored = false;
+  return concrete_rules_out(a, b, &ignored, opt) ||
+    concrete_rules_out(b, a, &ignored, opt);
+}
+
+// Removes each member of a union in `isect`, which simplify made, that another
+// operand of `isect` rules out.
+static void drop_impossible_members(ast_t* isect, pass_opt_t* opt)
+{
+  // The members that others are compared with are the same ones for every
+  // order, because nothing is removed before the end.
+  astlist_t* impossible = NULL;
+
+  for(ast_t* u = ast_child(isect); u != NULL; u = ast_sibling(u))
+  {
+    if(ast_id(u) != TK_UNIONTYPE)
+      continue;
+
+    for(ast_t* m = ast_child(u); m != NULL; m = ast_sibling(m))
+    {
+      bool possible = true;
+
+      for(ast_t* other = ast_child(isect); possible && (other != NULL);
+        other = ast_sibling(other))
+        possible = (other == u) || !operands_rule_out(m, other, opt);
+
+      if(!possible)
+        impossible = astlist_push(impossible, m);
+    }
+  }
+
+  for(astlist_t* l = impossible; l != NULL; l = astlist_next(l))
+    ast_remove(astlist_data(l));
+
+  astlist_free(impossible);
+}
+
+typedef struct
+{
+  ast_t* super;
+  check_cap_t check_cap;
+  pass_opt_t* opt;
+
+  // The result for the choices that a value can have.
+  parts_check_t check;
+
+  // Whether a value can have any of the choices.
+  bool possible;
+
+  // Whether a check of two types in the intersection so far stopped without an
+  // answer. A value that has both might not exist then.
+  bool stopped;
+} distribute_t;
+
+// Whether a member of the intersection `sub` is a subtype of `super` by itself.
+static bool any_member_sub_x(ast_t* sub, ast_t* super, check_cap_t check_cap,
+  pass_opt_t* opt)
+{
+  stops_t stops = stops_now();
+
+  for(ast_t* child = ast_child(sub); child != NULL; child = ast_sibling(child))
+  {
+    if(is_x_sub_x(child, super, check_cap, NULL, opt))
+    {
+      stops_restore(stops);
+      return true;
+    }
+  }
+
+  return false;
+}
+
+// Checks, for each choice of one operand from every union in `types`, that
+// `isect` with the chosen types added is a subtype of `d->super`. A choice that
+// no value can have doesn't count. Returns false if the check ends here.
+static bool check_choices(distribute_t* d, ast_t* isect, astlist_t* types)
+{
+  if(types == NULL)
+  {
+    d->possible = true;
+    stops_t before = stops_now();
+
+    // For a union, isect_members_sub_x first compares the whole intersection
+    // with each of its members, which can be many.
+    bool ok = ((ast_id(d->super) == TK_UNIONTYPE) &&
+      any_member_sub_x(isect, d->super, d->check_cap, d->opt)) ||
+      isect_members_sub_x(isect, d->super, d->check_cap, NULL, d->opt);
+
+    if(ok)
+      stops_restore(before);
+    else if(d->stopped)
+      subtype_record_no_answer(false);
+
+    return parts_check_add(&d->check, ok);
+  }
+
+  ast_t* type = astlist_data(types);
+  astlist_t* rest = astlist_next(types);
+  bool go_on = true;
+
+  if(ast_id(type) == TK_UNIONTYPE)
+  {
+    for(ast_t* c = ast_child(type); go_on && (c != NULL); c = ast_sibling(c))
+    {
+      ast_t* ignored;
+      astlist_t* with = astlist_push(rest, c);
+      go_on = check_choices(d, isect, with);
+      astlist_pop(with, &ignored);
+    }
+
+    return go_on;
+  }
+
+  if(ast_id(type) == TK_ISECTTYPE)
+  {
+    astlist_t* with = rest;
+
+    for(ast_t* c = ast_child(type); c != NULL; c = ast_sibling(c))
+      with = astlist_push(with, c);
+
+    go_on = check_choices(d, isect, with);
+
+    while(with != rest)
+    {
+      ast_t* ignored;
+      with = astlist_pop(with, &ignored);
+    }
+
+    return go_on;
+  }
+
+  bool stopped = d->stopped;
+  bool possible = true;
+
+  for(ast_t* m = ast_child(isect); possible && (m != NULL);
+    m = ast_sibling(m))
+  {
+    possible = !concrete_rules_out(m, type, &d->stopped, d->opt) &&
+      !concrete_rules_out(type, m, &d->stopped, d->opt);
+  }
+
+  if(possible)
+  {
+    ast_t* added = ast_append(isect, ast_dup(type));
+    go_on = check_choices(d, isect, rest);
+    ast_remove(added);
+  }
+
+  d->stopped = stopped;
+  return go_on;
+}
+
+// Adds types in `type` to `isect`. Without `unions`, those that are outside its
+// unions. With `unions`, those of the first member of each union that a value
+// with the types in `isect` can have. False if one of the types can't be
+// added, or if it can't tell.
+static bool add_possible_choice(ast_t* type, ast_t* isect, bool unions,
+  pass_opt_t* opt)
+{
+  switch(ast_id(type))
+  {
+    case TK_UNIONTYPE:
+      if(!unions)
+        return true;
+
+      for(ast_t* c = ast_child(type); c != NULL; c = ast_sibling(c))
+      {
+        size_t count = ast_childcount(isect);
+
+        if(add_possible_choice(c, isect, false, opt) &&
+          add_possible_choice(c, isect, true, opt))
+          return true;
+
+        while(ast_childcount(isect) > count)
+          ast_remove(ast_childidx(isect, count));
+      }
+
+      return false;
+
+    case TK_ISECTTYPE:
+      for(ast_t* c = ast_child(type); c != NULL; c = ast_sibling(c))
+      {
+        if(!add_possible_choice(c, isect, unions, opt))
+          return false;
+      }
+
+      return true;
+
+    case TK_TYPEALIASREF:
+    {
+      ast_t* unfolded = counted_unfold(type);
+      bool ok = (unfolded != NULL) &&
+        add_possible_choice(unfolded, isect, unions, opt);
+      ast_free_unattached(unfolded);
+      return ok;
+    }
+
+    default: {}
+  }
+
+  if(unions)
+    return true;
+
+  for(ast_t* m = ast_child(isect); m != NULL; m = ast_sibling(m))
+  {
+    bool stopped = false;
+
+    if(concrete_rules_out(m, type, &stopped, opt) ||
+      concrete_rules_out(type, m, &stopped, opt) || stopped)
+      return false;
+  }
+
+  ast_append(isect, ast_dup(type));
+  return true;
+}
+
+// Whether `sub` isn't a subtype of `super` because of one choice, the first one
+// that add_possible_choice finds. False if that doesn't show it.
+static bool one_choice_fails(ast_t* sub, ast_t* super, check_cap_t check_cap,
+  pass_opt_t* opt)
+{
+  stops_t stops = stops_now();
+  ast_t* isect = ast_from(sub, TK_ISECTTYPE);
+  bool fails = add_possible_choice(sub, isect, false, opt) &&
+    add_possible_choice(sub, isect, true, opt) &&
+    !isect_members_sub_x(isect, super, check_cap, NULL, opt) &&
+    !stopped_since(stops);
+  stops_restore(stops);
+  ast_free_unattached(isect);
+  return fails;
+}
+
+// Whether `sub`, an intersection with unions in it, is a subtype of `super` for
+// each choice of one member from every union. False if no value can have the
+// type `sub`. False without an answer over one of the limits above. Sets
+// `*checked` to whether it went through the choices.
+//
+// values_of in type/typeparam.c does this for the type of a value that goes out
+// of an iftype. A choice that only one of the two leaves out makes a value fit
+// a type on one side of the iftype and not on the other.
+static bool distributed_isect_sub_x(ast_t* sub, ast_t* super,
+  check_cap_t check_cap, bool* checked, pass_opt_t* opt)
+{
+  *checked = false;
+  alias_memo_t* sizes = NULL;
+  operand_size_t size = operand_size(sub, true, &sizes);
+  alias_memo_free(sizes);
+
+  if(size.choices < 2)
+    return false;
+
+  // A type parameter is compared with each member of a union, so most checks of
+  // a wide union fail, and most of them for any choice. If there can be too many
+  // choices, the answer must not depend on which one is first.
+  if((size.choices <= DISTRIBUTE_MAX) &&
+    one_choice_fails(sub, super, check_cap, opt))
+  {
+    *checked = true;
+    return false;
+  }
+
+  sizes = NULL;
+  size = operand_size(sub, false, &sizes);
+  alias_memo_free(sizes);
+
+  // Whether to look for impossible members first.
+  bool drop = size.choices > DISTRIBUTE_MAX;
+
+  if(drop && (size.types > DISTRIBUTE_TYPES_MAX))
+  {
+    subtype_record_no_answer(false);
+    return false;
+  }
+
+  alias_forms_t forms = {alias_memo_create(), NULL};
+  ast_t* types = simplify(sub, &forms);
+  alias_memo_free(forms.memo);
+
+  while(forms.trees != NULL)
+  {
+    ast_t* form;
+    forms.trees = astlist_pop(forms.trees, &form);
+    ast_free_unattached(form);
+  }
+
+  if(drop)
+  {
+    if(ast_id(types) == TK_ISECTTYPE)
+      drop_impossible_members(types, opt);
+
+    alias_memo_t* no_aliases = NULL;
+    size = operand_size(types, true, &no_aliases);
+    alias_memo_free(no_aliases);
+
+    if(size.choices > DISTRIBUTE_MAX)
+    {
+      ast_free_unattached(types);
+      subtype_record_no_answer(false);
+      return false;
+    }
+  }
+
+  *checked = true;
+  distribute_t d = {super, check_cap, opt, parts_check_start(), false, false};
+  ast_t* isect = ast_from(sub, TK_ISECTTYPE);
+  astlist_t* list = astlist_push(NULL, types);
+  check_choices(&d, isect, list);
+  astlist_free(list);
+  ast_free_unattached(isect);
+  ast_free_unattached(types);
+  return d.check.ok && d.possible;
+}
+
+static bool is_isect_sub_x(ast_t* sub, ast_t* super, check_cap_t check_cap,
+  errorframe_t* errorf, pass_opt_t* opt)
+{
+  // These check the parts of `super`, or what it stands for, one by one.
+  if((ast_id(super) == TK_ISECTTYPE) || (ast_id(super) == TK_TYPEALIASREF))
+    return isect_members_sub_x(sub, super, check_cap, errorf, opt);
+
+  stops_t stops = stops_now();
+  bool checked = false;
+  bool no_answer = false;
+
+  // isect_members_sub_x would go through all choices for each member of the
+  // union in `super`. Each choice against the whole union gives the same answer.
+  if((ast_id(super) == TK_UNIONTYPE) && isect_has_union_part(sub))
+  {
+    if(any_member_sub_x(sub, super, check_cap, opt))
+      return true;
+
+    if(!stopped_since(stops) &&
+      distributed_isect_sub_x(sub, super, check_cap, &checked, opt))
+    {
+      stops_restore(stops);
+      return true;
+    }
+
+    no_answer = stopped_since(stops);
+
+    if(checked && !no_answer)
+    {
+      errorframe_t no_reasons = NULL;
+      isect_no_element_error(sub, super, &no_reasons, errorf, opt);
+      return false;
+    }
+
+    stops_restore(stops);
+  }
+
+  errorframe_t why = NULL;
+
+  if(isect_members_sub_x(sub, super, check_cap,
+    (errorf != NULL) ? &why : NULL, opt))
+    return errorframe_discard_if(true, &why);
+
+  // A no for the members doesn't make it a no for the choices.
+  if(no_answer && !stopped_since(stops))
+    subtype_record_no_answer(false);
+
+  // (T1 & T3) <: T4
+  // (T2 & T3) <: T4
+  // ---
+  // ((T1 | T2) & T3) <: T4
+  //
+  // If the members gave no answer, one of them can be a type that takes as much
+  // work again for each choice. Then this gives no answer either.
+  if(!checked && !stopped_since(stops) &&
+    distributed_isect_sub_x(sub, super, check_cap, &checked, opt))
+  {
+    stops_restore(stops);
+    return errorframe_discard_if(true, &why);
+  }
+
+  if(errorf != NULL)
+    errorframe_append(errorf, &why);
+
   return false;
 }
 
@@ -8124,8 +8865,10 @@ static bool is_part_sub_part(ast_t* sub, ast_t* super, check_cap_t check_cap,
   //     interface's methods with its members' (is_isect_sub_interface),
   //     so a method's types can need the same check again.
   // Other compound shapes (union/tuple/arrow, and an intersection against
-  // anything else) decompose to per-child is_x_sub_x calls in the impl, so
-  // any cycle they could form must pass through one of the shapes above;
+  // anything else) decompose to per-child is_x_sub_x calls in the impl. An
+  // intersection with unions in it also does that for each choice of their
+  // members (distributed_isect_sub_x), and for pairs of its members. So any
+  // cycle they could form must pass through one of the shapes above;
   // gating only on those catches the cycles without paying the wrapper cost
   // on every structural decomposition. Pushing on every pair would
   // incorrectly treat ordinary structural subtype recursion that happens to
@@ -9775,6 +10518,12 @@ ast_t* concrete_type(ast_t* type)
     default:
       return ast_dup(type);
   }
+}
+
+bool is_alias_lambda_type(ast_t* def, pass_opt_t* opt)
+{
+  return (def != NULL) &&
+    ast_has_annotation(def, ALIAS_LAMBDA_ANNOTATION, opt->strtab);
 }
 
 bool is_addressof_type(ast_t* def, pass_opt_t* opt)

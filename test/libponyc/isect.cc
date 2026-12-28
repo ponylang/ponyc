@@ -1,6 +1,8 @@
 #include <gtest/gtest.h>
 #include <platform.h>
 
+#include <type/guard.h>
+
 #include "util.h"
 
 
@@ -689,6 +691,614 @@ TEST_F(IsectTest, IftypeCapture)
     "    else\n"
     "      {(): U64 => 0} val\n"
     "    end\n"));
+}
+
+
+// D doesn't provide T2, so T can only be a C. The capture, the field and the
+// receiver of the partial application each have to fit C.
+TEST_F(IsectTest, IftypeCaptureWithAUnionInTheCondition)
+{
+  for(const char* value : {
+    "{(): U64 => x.b()} val",
+    "object val\n"
+    "        let y: T = x\n"
+    "        fun apply(): U64 => x.b()\n"
+    "      end",
+    "x~b()"})
+  {
+    SCOPED_TRACE(value);
+    std::string src = DEFS
+      "class X\n"
+      "  fun f[T: Any val](x: T): {(): U64} val =>\n"
+      "    iftype T <: ((C val | D val) & T2 val) then\n"
+      "      " + std::string(value) + "\n"
+      "    else\n"
+      "      {(): U64 => 0} val\n"
+      "    end\n" MAIN;
+    VALID(src.c_str());
+  }
+}
+
+
+// A type that meets ((A | B) & C) meets ((A & C) | (B & C)), without the ones
+// that no type can meet.
+TEST_F(IsectTest, UnionInAConstraint)
+{
+  static const struct { const char* constraint; const char* type; bool ok; }
+    cases[] =
+  {
+    // D doesn't provide T2.
+    {"((C val | D val) & T2 val)", "C val", true},
+    {"(T2 val & (C val | D val))", "C val", true},
+    {"((C val | D val) & T2 val)", "D val", false},
+    {"((C val | D val) & T2 val)", "C box", true},
+    {"(((C val | D val) & T1 val) & (T2 val | T3 val))", "C val", true},
+    {"(Both & T2 val)", "C val", true},
+    // Two different classes.
+    {"((C val | D val) & (E val | C val))", "C val", true},
+    // Both remain.
+    {"((C val | E val) & T2 val)", "C val", false},
+    {"((C val | D val | E val) & T2 val)", "(C val | E val)", true},
+    {"((T1 val | T3 val) & T2 val)",
+      "((T1 val & T2 val) | (T3 val & T2 val))", true},
+    // Another type can provide T1 and T2.
+    {"((C val | T1 val) & T2 val)", "C val", false},
+    // Only one of them is sendable. The type parameter's own capability decides
+    // that, before the choices.
+    {"((C ref | D val) & Any #send)", "D val", true},
+    {"((C ref | D val) & Any #read)", "D val", false},
+    {"((C ref | D val | E val) & T1 #read)", "(C ref | D val)", true},
+    // The type arguments differ.
+    {"((P[U8] val | P[U16] val) & GT[U8] val)", "P[U8] val", true},
+    {"((P[U8] val | P[U16] val) & GT[U8] val)", "P[U16] val", false},
+    // A can be a U8.
+    {"((P[A] val | P[U8] val) & GT[U8] val)", "P[U8] val", false},
+    {"((P[A] val | Q val) & GT[A] val)", "P[A] val", false},
+    // P doesn't provide T2, whatever its type argument is.
+    {"((P[A] val | C val) & T2 val)", "C val", true},
+    // An alias with a union as its type argument.
+    {"(Id[(C val | D val)] & T2 val)", "C val", true},
+    // No type argument makes a P a C.
+    {"((P[A] val | D val) & (D val | C val))", "D val", true},
+    // Some receivers make them the same type.
+    {"((PA[this->C ref] val | PA[C ref] val) & GA[C ref] val)",
+      "PA[C ref] val", false},
+    // The constraint of B leaves out D, and the one of A leaves out nothing.
+    {"((C val | D val) & B)", "C val", true},
+    {"((C val | D val) & A)", "C val", false},
+    // Nothing meets the constraint.
+    {"((D val | F val) & E val)", "C val", false}
+  };
+
+  for(const auto& c : cases)
+  {
+    SCOPED_TRACE(std::string(c.constraint) + " " + c.type);
+    std::string src = std::string(DEFS) +
+      "class E is T2\n"
+      "class F is T1\n"
+      "trait GT[Z: Any val]\n"
+      "  fun g(): Z\n"
+      "trait GA[Z: Any #any]\n"
+      "class PA[Z: Any #any] is GA[Z]\n"
+      "class Q is GT[U8]\n"
+      "  fun g(): U8 => 0\n"
+      "class P[Z: Any val] is GT[Z]\n"
+      "  let z: Z\n"
+      "  new create(z': Z) => z = z'\n"
+      "  fun g(): Z => z\n"
+      "type Both is (C val | D val)\n"
+      "type Id[Z] is Z\n"
+      "class X\n"
+      "  fun f[A: Any val, B: T2 val, T: Any #any](x: T) =>\n"
+      "    iftype T <: " + c.constraint + " then\n"
+      "      let y: " + c.type + " = consume x\n"
+      "    end\n" MAIN;
+
+    if(c.ok)
+      VALID(src.c_str())
+    else
+      INVALID(src.c_str(), "right side must be a subtype of left side")
+  }
+}
+
+
+// T can only be a C, so some checks can't fail, or never happen.
+TEST_F(IsectTest, UnionInAConstraintMakesChecksUnnecessary)
+{
+#define T_IS_C "[T: ((C val | D val) & T2 val)](x: T): U64 =>\n"
+
+  VALID(IN_CLASS("  fun f" T_IS_C
+    "    match x\n    | let c: C val => c.b()\n    end\n"));
+  INVALID(IN_CLASS("  fun f" T_IS_C
+    "    match x\n    | let c: C val => c.b()\n    else 0 end\n"),
+    "match is exhaustive, the else clause is unreachable");
+  INVALID(IN_CLASS("  fun f" T_IS_C
+    "    try (x as C val).b() else 0 end\n"), "Cannot cast to subtype");
+
+#undef T_IS_C
+
+  INVALID(DEFS
+    "class X[A: Any val]\n"
+    "  fun f(): U8 iftype A <: C val => 1\n"
+    "  fun f(): U8 iftype A <: ((C val | D val) & T2 val) => 2\n"
+    "  fun f(): U8 => 0\n" MAIN,
+    "specialization is unreachable because a previous guard matches all the "
+    "same types");
+}
+
+
+// With U8 for B, only P[U8] is left of the union. So the clause can hold, though
+// no member of the `&` is a P[U8] for any B.
+TEST_F(IsectTest, UnionInTheSubjectOfAGuard)
+{
+  const char* src =
+    "trait GT[Z: Any val]\n"
+    "class P[Z: Any val] is GT[Z]\n"
+    "class D\n"
+    "type Alias[Z: Any val] is (P[Z] val | D val)\n"
+    "class C\n"
+    "  fun f[B: Any val,\n"
+    "    A1: ((P[B] val | D val) & GT[U8] val),\n"
+    "    A2: (Alias[B] & GT[U8] val),\n"
+    "    A3: ((GT[U8] val & (P[B] val | D val)) & Any val)]\n"
+    "    (a1: A1, a2: A2, a3: A3, p: P[U8] val, d: D val) => None\n";
+
+  DO(test_compile(src, "expr"));
+
+  for(const char* subject : {"a1", "a2", "a3"})
+  {
+    SCOPED_TRACE(subject);
+    ast_t* constraint = ast_childidx((ast_t*)ast_data(type_of(subject)), 1);
+    ast_t* clause = ast_from(constraint, TK_IFTYPEGUARD);
+    ast_append(clause, ast_dup(constraint));
+    ast_append(clause, ast_dup(type_of("p")));
+    iftype_eval_t result = guard_eval(clause, NULL, &opt);
+    ast_free_unattached(clause);
+    ASSERT_NE(IFTYPE_FALSE, result);
+  }
+}
+
+
+// An alias can repeat an intersection or a union 2^40 times. Each check here
+// fails for a part of the type first.
+TEST_F(IsectTest, RepeatedAliasesInAConstraintInBoundedTime)
+{
+  static const struct { const char* first; const char* op;
+    const char* constraint; const char* type; bool ok; } cases[] =
+  {
+    {"(T1 val & T2 val)", "&", "A40", "(U8 | T1 val)", true},
+    {"(T1 val & T2 val)", "&", "A40", "T3 val", false},
+    {"(C val | D val)", "&", "(A40 & T2 val)", "C val", true},
+    {"(C val | D val)", "|", "(A40 & T2 val)", "C val", true},
+    {"(C val | D val)", "|", "(A40 & T2 val)", "D val", false}
+  };
+
+  for(const auto& c : cases)
+  {
+    std::string src = std::string(DEFS) + "type A0 is " + c.first + "\n";
+
+    for(int i = 1; i <= 40; i++)
+    {
+      std::string prev = "A" + std::to_string(i - 1);
+      src += "type A" + std::to_string(i) + " is (" + prev + " " + c.op + " " +
+        prev + ")\n";
+    }
+
+    src += "class X\n"
+      "  fun f[T: " + std::string(c.constraint) + "](x: T) =>\n"
+      "    let y: " + c.type + " = x\n" MAIN;
+    SCOPED_TRACE(src);
+
+    if(c.ok)
+      VALID(src.c_str())
+    else
+      INVALID(src.c_str(), "right side must be a subtype of left side")
+  }
+}
+
+
+// Three unions of 12 classes are 1728 choices. Only N0, N1 and N2 are in all of
+// them, and the compiler leaves out the others before it counts.
+TEST_F(IsectTest, LargeUnionsWithFewCommonMembers)
+{
+  std::string src;
+  std::string unions[3];
+
+  for(int i = 0; i < 30; i++)
+  {
+    std::string n = "N" + std::to_string(i);
+    src += "primitive " + n + "\n";
+
+    for(int u = 0; u < 3; u++)
+    {
+      if((i < 3) || ((i - 3) / 9 == u))
+        unions[u] += (unions[u].empty() ? "" : " | ") + n;
+    }
+  }
+
+  src += "class X\n"
+    "  fun f[A: ((" + unions[0] + ") & (" + unions[1] + ") & (" + unions[2] +
+    "))](x: A) =>\n"
+    "    let y: ";
+  VALID((src + "(N0 | N1 | N2) = x\n" MAIN).c_str());
+  INVALID((src + "(N0 | N1) = x\n" MAIN).c_str(),
+    "right side must be a subtype of left side");
+}
+
+
+// A1 has more choices than the limit, and each of the others has 1024. Each is
+// in the constraint of the next one. A check of each choice for each of them
+// would take 1024^3 checks.
+TEST_F(IsectTest, UnionsInConstraintsThatNeedEachOtherInBoundedTime)
+{
+  std::string src = DEFS;
+  std::string ten;
+
+  for(int i = 0; i < 11; i++)
+  {
+    std::string n = std::to_string(i);
+    src += "trait val L" + n + "\ntrait val R" + n + "\n";
+
+    if(i < 10)
+      ten += ((i > 0) ? " & (L" : "(L") + n + " | R" + n + ")";
+  }
+
+  src += "class val N\n"
+    "class X\n"
+    "  fun f[A1: (" + ten + " & (L10 | R10)), A2: (A1 & " + ten + "),\n"
+    "    A3: (A2 & " + ten + "), A4: (A3 & " + ten + ")](x: A4): (N | A4) =>\n"
+    "    x\n" MAIN;
+  VALID(src.c_str());
+}
+
+
+// Ten unions of two types give 1024 intersections. Eleven give more than the
+// limit.
+TEST_F(IsectTest, UnionInAConstraintLimit)
+{
+  for(int unions : {10, 11})
+  {
+    std::string src = DEFS;
+    std::string constraint;
+
+    for(int i = 0; i < unions; i++)
+    {
+      std::string n = std::to_string(i);
+      src += "trait L" + n + "\ntrait R" + n + "\n";
+      constraint += ((i > 0) ? " & (L" : "(L") + n + " val | R" + n + " val)";
+    }
+
+    src += "class X\n"
+      "  fun f[T: (" + constraint + ")](x: T) =>\n"
+      "    let y: ((L0 val & L1 val) | (L0 val & R1 val) | (R0 val & L1 val)"
+      " | (R0 val & R1 val)) = x\n" MAIN;
+
+    if(unions == 10)
+      VALID(src.c_str())
+    else
+      INVALID(src.c_str(), "right side must be a subtype of left side")
+  }
+}
+
+
+// The compiler makes an interface for a lambda type. In an alias, each `&` in
+// it is checked where the alias is used, with the type arguments.
+TEST_F(IsectTest, AliasOfALambdaType)
+{
+  static const struct { const char* body; const char* class_error; } cases[] =
+  {
+    {"{((A & B)): U64} val", KIND("C val", "a class")},
+    {"{(): (A & B)} val", KIND("C val", "a class")},
+    {"@{((A & B)): U64}", KIND("C val", "a class")},
+    {"{({((A & B)): U64} val): U64} val", KIND("C val", "a class")},
+    {"{(G[(A & B)] val): U64} val", KIND("C val", "a class")},
+    {"{(Both[A, B]): U64} val", KIND("C val", "a class")},
+    {"{((A & T2 val), (F[A, B] | None)): U64} val", KIND("C val", "a class")},
+    {"{(G[O[A, B]] val): U64} val", KIND("C val", "a class")},
+    {"{(G[box->Both[A, B]] val): U64} val", KIND("C val", "a class")},
+    {"{(G[(box->Both[A, B] | None)] val): U64} val", KIND("C val", "a class")},
+    {"{[Z: Any val = (A & B)](Z): U64} val", KIND("C val", "a class")},
+    {"{[Z: G[(A & B)] val](Z): U64} val", KIND("C val", "a class")},
+    // This `&` combines constraints.
+    {"{[Z: (A & B)](Z): U64} val", NULL}
+  };
+
+  for(const auto& c : cases)
+  {
+    SCOPED_TRACE(c.body);
+    std::string src = std::string(DEFS) +
+      "type Both[A: T1 val, B: T2 val] is (A & B)\n"
+      "type O[A: T1 val, B: T2 val] is (Both[A, B] | None)\n"
+      "type F[A: T1 val, B: T2 val] is " + c.body + "\n"
+      "type F2[A: T1 val] is F[A, T2 val]\n"
+      "class X\n";
+
+    VALID((src + MAIN).c_str());
+    VALID((src + "  fun f(x: F[T1 val, T2 val]) => None\n" MAIN).c_str());
+    VALID((src + "  fun f(x: F2[T1 val]) => None\n" MAIN).c_str());
+
+    // The two members are the same class in the last one.
+    for(const char* use : {"F[C val, T2 val]", "F2[C val]",
+      "G[F[C val, T2 val]]", "F[C val, C val]"})
+    {
+      // A bare type can't be the type argument of G.
+      if((c.body[0] == '@') && (use[0] == 'G'))
+        continue;
+
+      SCOPED_TRACE(use);
+      std::string bad = src + "  fun f(x: " + use + ") => None\n" MAIN;
+
+      if(c.class_error == NULL)
+        VALID(bad.c_str())
+      else
+        INVALID(bad.c_str(), c.class_error)
+    }
+  }
+
+  // The lambda fits the type that the alias gives.
+  VALID(DEFS
+    "type F[A: T1 val, B: T2 val] is {((A & B)): U64} val\n"
+    "class X\n"
+    "  fun f() =>\n"
+    "    let g: F[T1 val, T2 val] = {(x) => x.a() + x.b()}\n" MAIN);
+
+  INVALID(DEFS
+    "type F[A: T1 #read, B: T2 #read] is {((A & B)): U64} val\n"
+    "class X\n"
+    "  fun f(x: F[T1 val, T2 ref]) => None\n" MAIN, CAPS("T1 val", "T2 ref"));
+  INVALID(DEFS
+    "type F[A: T1 val, B: T2 val] is {((A & B)): U64} val\n"
+    "class X[A: T1 val]\n"
+    "  fun f(x: F[A, T2 val]) => None\n" MAIN,
+    KIND("A val", "a type parameter"));
+
+  // The type parameter of the lambda type gets its capability from A.
+  VALID(DEFS
+    "type F[A: C #read] is {[Z: A](): (Z->T1 ref & T2 val)} val\n"
+    "class X\n"
+    "  fun f(x: F[C val]) => None\n" MAIN);
+  INVALID(DEFS
+    "type F[A: C #read] is {[Z: A](): (Z->T1 ref & T2 val)} val\n"
+    "class X\n"
+    "  fun f(x: F[C ref]) => None\n" MAIN,
+    "can't be members of the same intersection type");
+
+  // The flatten pass takes the alias on the left side out of the signature.
+  VALID(DEFS
+    "type V[Y: Any #any, Z: Any #any] is Y\n"
+    "type F[A: T1 val, B: T2 val, O: C val] is\n"
+    "  {(G[V[O, G[(A & B)] val]->T3 box] val): U64} val\n" MAIN);
+
+  // It also leaves only C for the parameter here, which hides the `&`.
+  INVALID(DEFS
+    "type Both[A, B] is (A & B)\n"
+    "type F is {(val->Both[C, C])} val\n"
+    "class X\n"
+    "  fun f(x: F) => None\n" MAIN, KIND("C ref", "a class"));
+
+  // A lambda type as the default of a type parameter.
+  VALID(DEFS
+    "type F[A: Any val = {((C val & T1 val)): U64} val] is A\n" MAIN);
+  INVALID(DEFS
+    "type F[A: Any val = {((C val & T1 val)): U64} val] is A\n"
+    "class X\n"
+    "  fun f(x: F) => None\n" MAIN, KIND("C val", "a class"));
+
+  // An `&` without a type parameter of the alias is checked for each use too.
+  for(const char* alias : {
+    "type F is {((C val & T1 val)): U64} val\n",
+    "type F is {({((C val & T1 val)): U64} val): U64} val\n"})
+  {
+    SCOPED_TRACE(alias);
+    VALID((std::string(DEFS) + alias + MAIN).c_str());
+    INVALID((std::string(DEFS) + alias +
+      "class X\n"
+      "  fun f(x: F) => None\n" MAIN).c_str(), KIND("C val", "a class"));
+  }
+}
+
+
+// An alias in a provides list isn't in the tree after the flatten pass.
+TEST_F(IsectTest, AliasInAProvidesList)
+{
+  static const struct { const char* provider; } cases[] =
+  {
+    {"class Y is F[C val, T2 val]\n  fun apply(x: T2 val): U64 => 0\n"},
+    {"class Y is (T3 & F[C val, T2 val])\n  fun apply(x: T2 val): U64 => 0\n"},
+    {"trait Y is F[C val, T2 val]\n"},
+    {"class Y\n  fun f() =>\n    object is F[C val, T2 val]\n"
+      "      fun apply(x: T2 val): U64 => 0\n    end\n"},
+    // This one isn't in a lambda type.
+    {"trait Tr[A: Any #any]\ntype P is Tr[(C val & T1 val)]\nclass Y is P\n"}
+  };
+
+  for(const auto& c : cases)
+  {
+    SCOPED_TRACE(c.provider);
+    INVALID((std::string(DEFS) +
+      "type F[A: T1 val, B: T2 val] is {((A & B)): U64} val\n" + c.provider +
+      MAIN).c_str(), KIND("C val", "a class"));
+  }
+
+  // The `&` in this alias isn't an intersection type.
+  VALID(DEFS
+    "type P is (T1 val & T2 ref)\n"
+    "type F[A: T1 val, B: T2 val] is {((A & B)): U64} val\n"
+    "class Y is (P & F[T1 val, T2 val])\n"
+    "  fun apply(x: (T1 val & T2 val)): U64 => 0\n" MAIN);
+}
+
+
+// `simplify` in type/subtype.c compares the members of a union with each other.
+TEST_F(IsectTest, WideUnionInAConstraintInBoundedTime)
+{
+  std::string src = DEFS;
+  std::string wide;
+
+  for(int i = 0; i < 1000; i++)
+  {
+    std::string n = "N" + std::to_string(i);
+    src += "primitive " + n + "\n";
+    wide += ((i > 0) ? " | " : "") + n;
+  }
+
+  // The last one compares A with each member of the wide union.
+  VALID((src + "class X\n"
+    "  fun f[A: ((" + wide + " | C val) & T1 val)](x: A) =>\n"
+    "    let y: C val = x\n" MAIN).c_str());
+  VALID((src + "class X\n"
+    "  fun f[A: ((" + wide + " | C val) & T1 val)](x: A): (" + wide +
+    " | C val) =>\n"
+    "    x\n" MAIN).c_str());
+}
+
+
+// The first constraint has more choices than the limit, so a check of it has no
+// answer. Each of the others needs the check of the one before.
+TEST_F(IsectTest, ConstraintsOnOneWithoutAnAnswerInBoundedTime)
+{
+  std::string src = DEFS "class val N\n";
+  std::string params;
+
+  for(int i = 0; i < 11; i++)
+  {
+    std::string n = std::to_string(i);
+    src += "trait val L" + n + "\ntrait val R" + n + "\n";
+    params += ((i > 0) ? " & (L" : "A0: ((L") + n + " | R" + n + ")";
+  }
+
+  params += ")";
+
+  for(int i = 1; i <= 40; i++)
+    params += ", A" + std::to_string(i) + ": (A" + std::to_string(i - 1) +
+      " & (L0 | R0))";
+
+  VALID((src + "class X\n  fun f[" + params + "](x: A40): (N | A40) => x\n"
+    MAIN).c_str());
+}
+
+
+// Two traits of each level list both of the level before.
+TEST_F(IsectTest, TraitsWithManyWaysToEachOtherInBoundedTime)
+{
+  std::string src = DEFS "trait A0\ntrait B0\n";
+
+  for(int i = 1; i <= 40; i++)
+  {
+    std::string n = std::to_string(i);
+    std::string p = std::to_string(i - 1);
+    src += "trait A" + n + " is (A" + p + " & B" + p + ")\n"
+      "trait B" + n + " is (A" + p + " & B" + p + ")\n";
+  }
+
+  VALID((src + "class Many[Z: Any val] is (A40 & B40)\n"
+    "class X\n"
+    "  fun f[Z: Any val, T: ((Many[Z] val | C val) & T1 val)](x: T): C val =>\n"
+    "    x\n" MAIN).c_str());
+}
+
+
+// Uses of an alias in its own type arguments. The innermost one is invalid.
+TEST_F(IsectTest, AliasOfALambdaTypeInItsOwnTypeArguments)
+{
+  std::string type = "C val";
+
+  for(int level = 1; level <= 5; level++)
+  {
+    type = "F[" + type + "]";
+    SCOPED_TRACE(type);
+    INVALID((std::string(DEFS) +
+      "type F[A: Any val] is {(A, (A & T2 val)): U64} val\n"
+      "class X\n"
+      "  fun f(x: " + type + ") => None\n" MAIN).c_str(),
+      KIND("C val", "a class"));
+  }
+}
+
+
+// Each alias uses the one before with two different type arguments.
+TEST_F(IsectTest, AliasesOfLambdaTypesInBoundedTime)
+{
+  for(const char* isect : {"", ", (T1 val & T2 val)"})
+  {
+    std::string src = DEFS
+      "class val K1[A: Any val]\n"
+      "class val K2[A: Any val]\n"
+      "type L0[A: Any val] is {(A" + std::string(isect) + ")} val\n";
+
+    for(int i = 1; i <= 40; i++)
+    {
+      std::string prev = "L" + std::to_string(i - 1);
+      src += "type L" + std::to_string(i) + "[A: Any val] is {(" + prev +
+        "[K1[A] val], " + prev + "[K2[A] val])} val\n";
+    }
+
+    src += "class X\n  fun f(x: L40[U8]) => None\n" MAIN;
+    SCOPED_TRACE(isect);
+
+    // Without an `&`, there's nothing to check, also if a type argument has one.
+    if(*isect == '\0')
+    {
+      VALID(src.c_str());
+      size_t use = src.find("L40[U8]");
+      src.replace(use, 7, "L40[(T1 val & T2 val)]");
+      VALID(src.c_str());
+    }
+    else
+      INVALID(src.c_str(),
+        "type alias expansion is too complex to check its intersection types");
+  }
+}
+
+
+// The type argument of R grows each time that R is in itself.
+TEST_F(IsectTest, GrowingAliasOfALambdaType)
+{
+  static const struct { const char* signature; const char* error; } cases[] =
+  {
+    {"(Z)", NULL},
+    {"(Z, (T1 val & T2 val))", NULL},
+    // Z is a class.
+    {"((Z & T1 val))", KIND("C val", "a class")},
+    {"(G[(Z & T1 val)] val)", KIND("C val", "a class")}
+  };
+
+  for(const auto& c : cases)
+  {
+    std::string src = std::string(DEFS) +
+      "class val K[Z: Any val]\n"
+      "type R[Z: Any val] is {" + c.signature + ": K[R[K[Z] val]]} val\n"
+      "type R2[Z: Any val] is\n"
+      "  {" + c.signature + ": (K[R2[K[Z] val]] | K[R2[G[Z] val]])} val\n"
+      "class X\n";
+
+    for(const char* use : {"R", "R2"})
+    {
+      std::string valid = src + "  fun f(x: " + use + "[C val]) => None\n" MAIN;
+      SCOPED_TRACE(valid);
+
+      if(c.error == NULL)
+        VALID(valid.c_str())
+      else
+        INVALID(valid.c_str(), c.error)
+    }
+  }
+
+  // T2 can be a member, and K[T2 val] can't. With two type parameters, that
+  // gets to B one use later.
+  INVALID(DEFS
+    "class val K[Z: Any val]\n"
+    "class val K2[Z: Any val]\n"
+    "type R[A: Any val, B: Any val] is\n"
+    "  {((B & T1 val)): K2[R[K[A] val, A]]} val\n"
+    "class X\n"
+    "  fun f(x: R[T2 val, T2 val]) => None\n" MAIN,
+    KIND("K[T2 val] val", "a class"));
+  INVALID(DEFS
+    "class val K[Z: Any val]\n"
+    "type R[Z: Any val] is {((Z & T1 val)): K[R[K[Z] val]]} val\n"
+    "class X\n"
+    "  fun f(x: R[T2 val]) => None\n" MAIN, KIND("K[T2 val] val", "a class"));
 }
 
 

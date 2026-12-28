@@ -5422,6 +5422,9 @@ static overlap_t sub_step(query_t* q, ast_t* a, ast_t* b)
   if((ia == TK_ISECTTYPE) && is_interface(b))
     return isect_sub_interface(q, a, b);
 
+  // The rule for an intersection on the left holds only while it has no union in
+  // it. With one, distributed_isect_sub_x in type/subtype.c can make it a
+  // subtype. A constraint can have one, but isn't on the left here.
   if((ia == TK_ISECTTYPE) || (ib == TK_UNIONTYPE))
   {
     if(ia == TK_ISECTTYPE)

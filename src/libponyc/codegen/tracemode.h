@@ -74,12 +74,6 @@ token_id trace_nullable_target_cap(token_id outer, token_id target);
 void trace_holder_split(ast_t* holder, ast_t** tuples, ast_t** ifaces,
   pass_opt_t* opt);
 
-/** Whether a part of the intersection type, after unfolding aliases and
- * flattening nested intersections, is a union. `trace_member_cap` doesn't
- * accept such an intersection.
- */
-bool trace_isect_has_union_part(ast_t* type);
-
 /** Adds the capability of one member that can hold the object. `cap` must be
  * a capability that `trace_member_cap` returns, never TK_NONE. Any other
  * value fails an assertion in debug builds and counts as `tag` in release

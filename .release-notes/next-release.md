@@ -28,7 +28,7 @@ actor Main
 
 - If the parameter types are the same and the result types are different, write the result type, as in `{(x): U8 => x + n}`.
 - If the capabilities are different, write the capability, as in `{(x) => x + n} val`. For a partial application, assign it to a `let` with the lambda type first, and use that in the tuple.
-- For an array literal, write the element type, as in `[as U8: 1; 2]`.
+- For an array literal, write the element type, as in `[as U8: 1; 2]`. A number doesn't rule out a type, so `[2.5]` is an error if one tuple has an `Array[F64]` and another one has an `Array[U16]`.
 - If one tuple has a type that needs an immutable array, such as `Array[U8] val` or `Any val`, and another one has an array type that a mutable array fits, such as `Array[U8] ref` or `ReadSeq[U8]`, the array is a `ref` now. The same goes for `Any val` in one tuple and `Any ref` in another. Write `recover val [as U8: 1; 2] end` for the `val` one.
 - For an `if` or another control expression whose branches are different bare lambdas, `ponyc` uses the most specific type that they all fit. If there's none, as with `Pointer[None] val` in one tuple and `Pointer[None] ref` in another, assign the value to a `let` with the type that you want first, and use that in the tuple.
 
@@ -2543,7 +2543,7 @@ class Box[A: Any val]
 
 `Box` still accepts a type argument that isn't `Stringable`, and `x` can still be used as an `A`.
 
-Some valid programs that combine a union with `&` in the condition of an `iftype`, or that use a generic type alias for a lambda type with an intersection of the alias's type parameters, no longer compile. Issue #8227 has examples and tracks accepting them again.
+Some valid programs no longer compile if they use the value of an `iftype` whose condition combines unions with `&` in more than 128 ways. Issue #9222 has an example and tracks accepting them again.
 
 In the `http_client` package, the `Version` type alias is now `(HTTP10 | HTTP11)`. It holds the same two values as before.
 

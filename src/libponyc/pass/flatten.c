@@ -2297,8 +2297,11 @@ static ast_t* place_of(ast_t* type)
 // Each entry in the deferred list holds a copy of a type. A TK_SEQ holds a type
 // removed with everything in it, a TK_NONE holds an alias reference removed
 // without its type arguments, and a TK_TYPEARGS holds a type argument that the
-// alias's expansion doesn't contain. Entries are in the order flatten removed
-// them. The data of an entry is the place of the type (place_of).
+// alias's expansion doesn't contain. If the type is in the interface for a
+// lambda type in an alias, and names a type parameter, its intersection types
+// are checked for each use of the alias. Then a TK_TYPE holds what a TK_NONE
+// does, and a TK_TYPEARGS what a TK_SEQ does. Entries are in the order flatten
+// removed them. The data of an entry is the place of the type (place_of).
 static void defer_entry(pass_opt_t* opt, ast_t* entry)
 {
   if(opt->deferred_viewpoint_types == NULL)
@@ -2315,9 +2318,18 @@ static void defer_type(pass_opt_t* opt, token_id kind, ast_t* type)
   defer_entry(opt, entry);
 }
 
+// Whether the intersection types in `type` are checked for each use of the
+// alias that it's in. Without a type parameter, they are the same for each use,
+// and what flatten puts in place of `type` can hide that one is invalid.
+static bool checked_at_uses(pass_opt_t* opt, ast_t* type)
+{
+  return is_alias_lambda_type(opt->check.frame->type, opt) &&
+    type_mentions_typeparam(type);
+}
+
 static void defer_whole(pass_opt_t* opt, ast_t* type)
 {
-  defer_type(opt, TK_SEQ, type);
+  defer_type(opt, checked_at_uses(opt, type) ? TK_TYPEARGS : TK_SEQ, type);
 }
 
 static void defer_unused_typearg(pass_opt_t* opt, ast_t* arg)
@@ -2327,7 +2339,7 @@ static void defer_unused_typearg(pass_opt_t* opt, ast_t* arg)
 
 static void defer_ref_only(pass_opt_t* opt, ast_t* ref)
 {
-  defer_type(opt, TK_NONE, ref);
+  defer_type(opt, checked_at_uses(opt, ref) ? TK_TYPE : TK_NONE, ref);
 }
 
 // Record what viewpoint_type removes from the tree when it adapts `type`.
@@ -2453,17 +2465,18 @@ bool flatten_check_deferred_types(pass_opt_t* opt)
       ast_set_unlisted_parent(entry,
         ast_childidx(place, (ast_id(place) == TK_IFTYPE) ? 2 : 7));
 
-    if(ast_id(entry) == TK_NONE)
+    if((ast_id(entry) == TK_NONE) || (ast_id(entry) == TK_TYPE))
     {
       ast_t* ref = ast_child(entry);
       entry_ok = check_alias_ref_constraints(opt, ref) &&
-        check_viewed_alias_isects(opt, ref);
+        ((ast_id(entry) == TK_TYPE) || check_viewed_alias_isects(opt, ref));
 
       if(entry_ok && typealias_ref_needs_deferred_bare_unfold(ref))
         entry_ok = !type_report_deferred_bare_leaves(opt, ref, ref);
     } else if(ast_id(entry) == TK_TYPEARGS) {
       // An alias and its expansion mean the same, so an `&` in a type argument
-      // that the expansion doesn't contain isn't an intersection type.
+      // that the expansion doesn't contain isn't an intersection type. And the
+      // ones in an alias for a lambda type are checked for each use of it.
       entry_ok = check_whole(opt, ast_child(entry), false);
     } else {
       entry_ok = check_whole(opt, ast_child(entry), true);

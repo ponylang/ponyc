@@ -1,12 +1,14 @@
 #include "isect.h"
 #include "../pass/expr.h"
 #include "cap.h"
+#include "guard.h"
 #include "reify.h"
 #include "subtype.h"
 #include "typealias.h"
 #include "typeparam.h"
 #include "viewpoint.h"
 #include "ponyassert.h"
+#include <string.h>
 
 typedef enum
 {
@@ -38,7 +40,36 @@ typedef struct isect_check_t
 
   // Don't check the type arguments of nominal types.
   bool skip_typeargs;
+
+  // The interfaces for lambda types in aliases that the walk is in.
+  astlist_t* lambdas;
+
+  // The interfaces for lambda types that finds_isect is true for, and the ones
+  // that it's false for.
+  astlist_t* with_isect;
+  astlist_t* without_isect;
+
+  // Copies of method type parameters, to free after the walk.
+  astlist_t* typeparams;
+
+  // How many nodes of types the walk has been in inside those interfaces, and
+  // whether that's too many.
+  size_t steps;
+  bool too_complex;
 } isect_check_t;
+
+// If the signature of a lambda type in an alias has an `&`, there can be
+// exponentially more types to check than the program has aliases.
+#define ISECT_WALK_MAX 16384
+
+static isect_check_t new_check(pass_opt_t* opt, ast_t* at)
+{
+  isect_check_t check;
+  memset(&check, 0, sizeof(check));
+  check.opt = opt;
+  check.at = at;
+  return check;
+}
 
 // Finds what an `&` at the position of `ast` means. Returns false if types at
 // that position are checked elsewhere: a type alias's definition, and its type
@@ -273,7 +304,7 @@ static bool isect_error(isect_check_t* check, ast_t* isect, const char* fmt,
   ast_error_frame(&frame, check->at, fmt,
     ast_print_type(a, check->opt->strtab), text);
 
-  if(ast_id(check->at) == TK_TYPEALIASREF)
+  if(check->at != isect)
     ast_error_frame(&frame, isect, "the intersection type is here");
 
   if(advice != NULL)
@@ -338,9 +369,173 @@ static bool check_isect(isect_check_t* check, ast_t* isect)
 static bool walk_all(pass_opt_t* opt, ast_t* type, ast_t* at, amp_t amp,
   bool kinds_only);
 
+static bool walk(isect_check_t* check, ast_t* type, amp_t amp);
+
+static size_t count_in(astlist_t* list, ast_t* ast)
+{
+  size_t count = 0;
+
+  for(astlist_t* l = list; l != NULL; l = astlist_next(l))
+  {
+    if(astlist_data(l) == ast)
+      count++;
+  }
+
+  return count;
+}
+
+// Whether `type`, or a definition of an alias or of a lambda type in an alias
+// that it names, has an `&` in it. `seen` has the definitions that the search
+// has been in.
+static bool finds_isect(ast_t* type, astlist_t** seen, pass_opt_t* opt)
+{
+  ast_t* def = NULL;
+
+  switch(ast_id(type))
+  {
+    case TK_ISECTTYPE:
+      return true;
+
+    case TK_TYPEALIASREF:
+      def = (ast_t*)ast_data(type);
+      break;
+
+    case TK_NOMINAL:
+      def = (ast_t*)ast_data(type);
+
+      if(!is_alias_lambda_type(def, opt))
+        def = NULL;
+
+      break;
+
+    default: {}
+  }
+
+  if((def != NULL) && (count_in(*seen, def) == 0))
+  {
+    *seen = astlist_push(*seen, def);
+
+    // The body of the alias, or the method of the interface.
+    ast_t* in = (ast_id(def) == TK_TYPE) ? typealias_body(def) :
+      ast_childidx(def, 4);
+
+    if((in != NULL) && finds_isect(in, seen, opt))
+      return true;
+  }
+
+  for(ast_t* c = ast_child(type); c != NULL; c = ast_sibling(c))
+  {
+    if(finds_isect(c, seen, opt))
+      return true;
+  }
+
+  return false;
+}
+
+// Checks the intersection types in the signature of `type`, if that is the
+// interface for a lambda type in an alias's body.
+static bool walk_alias_lambda(isect_check_t* check, ast_t* type)
+{
+  ast_t* def = (ast_t*)ast_data(type);
+
+  if(!is_alias_lambda_type(def, check->opt))
+    return true;
+
+  if(count_in(check->without_isect, def) > 0)
+    return true;
+
+  // Without an `&` in the signature, there's nothing to check in it, however
+  // many different type arguments the alias gets. The type arguments themselves
+  // have been checked.
+  if(count_in(check->with_isect, def) == 0)
+  {
+    astlist_t* seen = astlist_push(NULL, def);
+    bool found = finds_isect(ast_childidx(def, 4), &seen, check->opt);
+    astlist_free(seen);
+
+    if(!found)
+    {
+      check->without_isect = astlist_push(check->without_isect, def);
+      return true;
+    }
+
+    check->with_isect = astlist_push(check->with_isect, def);
+  }
+
+  AST_GET_CHILDREN(def, def_id, typeparams);
+  ast_t* typeargs = ast_childidx(type, 2);
+
+  // A recursive alias can have type arguments that grow each time that the
+  // lambda type is used in its own signature. After as many uses as it has type
+  // parameters, each type argument has had the chance to get to every type
+  // parameter. What only comes up later isn't checked, such as a union that
+  // has only one member left with the first type arguments.
+  size_t uses = (ast_id(typeparams) == TK_TYPEPARAMS) ?
+    ast_childcount(typeparams) : 0;
+
+  if(count_in(check->lambdas, def) > uses)
+    return true;
+
+  check->lambdas = astlist_push(check->lambdas, def);
+  bool ok = true;
+
+  for(ast_t* m = ast_child(ast_childidx(def, 4)); ok && (m != NULL);
+    m = ast_sibling(m))
+  {
+    AST_GET_CHILDREN(m, cap, id, m_typeparams, params, result);
+    ast_t* r_typeparams = NULL;
+
+    if(ast_id(m_typeparams) == TK_TYPEPARAMS)
+    {
+      r_typeparams = typealias_reify_keep_isects(m_typeparams, typeparams,
+        typeargs, check->opt);
+
+      if(r_typeparams != NULL)
+      {
+        // The memos can name these type parameters, so they have to stay.
+        check->typeparams = astlist_push(check->typeparams, r_typeparams);
+
+        for(ast_t* p = ast_child(r_typeparams); p != NULL; p = ast_sibling(p))
+          ast_setdata(p, p);
+
+        guard_rebind_method_typeparams(r_typeparams, m_typeparams,
+          r_typeparams);
+        ok = walk(check, r_typeparams, AMP_TYPE);
+      }
+    }
+
+    ast_t* types[] = {params, result};
+
+    for(size_t i = 0; ok && (i < 2); i++)
+    {
+      ast_t* reified = typealias_reify_keep_isects(types[i], typeparams,
+        typeargs, check->opt);
+
+      if(reified == NULL)
+        continue;
+
+      if(r_typeparams != NULL)
+        guard_rebind_method_typeparams(reified, m_typeparams, r_typeparams);
+
+      ok = walk(check, reified, AMP_TYPE);
+      ast_free_unattached(reified);
+    }
+  }
+
+  ast_t* ignored;
+  check->lambdas = astlist_pop(check->lambdas, &ignored);
+  return ok;
+}
+
 // Checks each intersection type in `type`, which comes from expanding an alias.
 static bool walk(isect_check_t* check, ast_t* type, amp_t amp)
 {
+  if((check->lambdas != NULL) && (++check->steps > ISECT_WALK_MAX))
+  {
+    check->too_complex = true;
+    return false;
+  }
+
   switch(ast_id(type))
   {
     case TK_ISECTTYPE:
@@ -357,6 +552,14 @@ static bool walk(isect_check_t* check, ast_t* type, amp_t amp)
     case TK_TUPLETYPE:
     case TK_ARROW:
       break;
+
+    case TK_TYPEPARAM:
+    {
+      // Only the signature of a lambda type has one of these.
+      AST_GET_CHILDREN(type, id, constraint, default_typearg);
+      return walk(check, constraint, AMP_CONSTRAINT) &&
+        walk(check, default_typearg, AMP_TYPE);
+    }
 
     case TK_TYPEALIASREF:
     {
@@ -394,7 +597,10 @@ static bool walk(isect_check_t* check, ast_t* type, amp_t amp)
       return false;
   }
 
-  return true;
+  // The type arguments go first. walk_alias_lambda skips a lambda type that is
+  // nested in itself too many times, and `walked` would then also skip the same
+  // type as a type argument.
+  return (ast_id(type) != TK_NOMINAL) || walk_alias_lambda(check, type);
 }
 
 static bool walk_with_memos(isect_check_t* check, ast_t* type, amp_t amp)
@@ -404,16 +610,38 @@ static bool walk_with_memos(isect_check_t* check, ast_t* type, amp_t amp)
 
   bool ok = walk(check, type, amp);
 
+  if(check->too_complex)
+  {
+    if(check->at != NULL)
+    {
+      ast_error(check->opt->check.errors, check->at,
+        "type alias expansion is too complex to check its intersection types");
+    } else {
+      // It isn't known to be invalid.
+      ok = true;
+    }
+  }
+
   for(int i = 0; i < AMP_MEANINGS; i++)
     alias_memo_free(check->walked[i]);
 
+  while(check->typeparams != NULL)
+  {
+    ast_t* typeparams;
+    check->typeparams = astlist_pop(check->typeparams, &typeparams);
+    ast_free_unattached(typeparams);
+  }
+
+  astlist_free(check->with_isect);
+  astlist_free(check->without_isect);
   return ok;
 }
 
 static bool walk_all(pass_opt_t* opt, ast_t* type, ast_t* at, amp_t amp,
   bool kinds_only)
 {
-  isect_check_t check = {opt, at, {NULL}, kinds_only, false};
+  isect_check_t check = new_check(opt, at);
+  check.kinds_only = kinds_only;
   return walk_with_memos(&check, type, amp);
 }
 
@@ -424,7 +652,8 @@ bool isect_types_valid(ast_t* type, pass_opt_t* opt)
 
 bool isect_types_valid_outside_typeargs(ast_t* type, pass_opt_t* opt)
 {
-  isect_check_t check = {opt, NULL, {NULL}, false, true};
+  isect_check_t check = new_check(opt, NULL);
+  check.skip_typeargs = true;
   return walk_with_memos(&check, type, AMP_TYPE);
 }
 
@@ -434,9 +663,24 @@ bool check_viewed_alias_isects(pass_opt_t* opt, ast_t* ref)
   return walk_all(opt, ref, ref, AMP_TYPE, true);
 }
 
+bool check_provided_lambda_isects(pass_opt_t* opt, ast_t* type)
+{
+  pony_assert(ast_id(ast_parent(type)) == TK_PROVIDES);
+  ast_t* provider = ast_parent(ast_parent(type));
+
+  // The body of an alias is in a TK_PROVIDES too.
+  if((ast_id(provider) == TK_TYPE) ||
+    !is_alias_lambda_type((ast_t*)ast_data(type), opt))
+    return true;
+
+  isect_check_t check = new_check(opt, provider);
+  return walk_with_memos(&check, type, AMP_CONSTRAINT);
+}
+
 bool check_isect_types(pass_opt_t* opt, ast_t* ast)
 {
-  if(is_addressof_type(opt->check.frame->type, opt))
+  if(is_addressof_type(opt->check.frame->type, opt) ||
+    is_alias_lambda_type(opt->check.frame->type, opt))
     return true;
 
   pony_assert((ast_id(ast) == TK_ISECTTYPE) ||
@@ -451,6 +695,6 @@ bool check_isect_types(pass_opt_t* opt, ast_t* ast)
 
   // The types inside a written intersection are in the tree, so they are
   // checked on their own.
-  isect_check_t check = {opt, ast, {NULL}, false, false};
+  isect_check_t check = new_check(opt, ast);
   return (amp != AMP_TYPE) || check_isect(&check, ast);
 }

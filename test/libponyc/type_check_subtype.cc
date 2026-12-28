@@ -709,9 +709,9 @@ TEST_F(SubTypeTest, IsSubTypeIntersectOfUnion)
   ast_t* iofu = constraint_of("x");
   ASSERT_TRUE(is_subtype(type_of("c1"), iofu, NULL, &opt));
 
-  // TODO: Fix this, intersect of non-independent and combinable types
-  // ((C1 | C2) & (C1 | C3)) <: C1
-  //ASSERT_TRUE(is_subtype(iofu, type_of("c1"), NULL, &opt));
+  // ((C1 | C2) & (C1 | C3)) <: C1, because no type can be two of the classes.
+  ASSERT_TRUE(is_subtype(iofu, type_of("c1"), NULL, &opt));
+  ASSERT_FALSE(is_subtype(iofu, type_of("c2"), NULL, &opt));
 
   pass_opt_init(&opt);
 }
@@ -1298,8 +1298,12 @@ TEST_F(SubTypeTest, IsSubTypeIntersectUnionMember)
     ASSERT_TRUE(is_subtype_ignore_cap(type_of(sub), i, NULL, &opt));
   }
 
-  // Intersections still don't distribute over unions.
-  ASSERT_FALSE(is_subtype(type_of("written"), type_of("split"), NULL, &opt));
+  // An intersection distributes over a union.
+  ast_t* written = type_of("written");
+  ast_t* split = type_of("split");
+  ASSERT_TRUE(is_subtype(written, split, NULL, &opt));
+  ASSERT_TRUE(is_subtype_constraint(written, split, NULL, &opt));
+  ASSERT_TRUE(is_subtype_ignore_cap(written, split, NULL, &opt));
 
   ASSERT_FALSE(is_subtype(type_of("ao_b"), i, NULL, &opt));
   ASSERT_FALSE(is_subtype_constraint(type_of("ao_b"), i, NULL, &opt));
@@ -4832,6 +4836,141 @@ TEST_F(SubTypeTest, ArrowConstraintMetByArrowTypeArgWithNothingToSplit)
 
   TEST_COMPILE(src);
 }
+
+// K is an I only if T is an E, and that is only so if K isn't an I. So there is
+// no answer.
+TEST_F(SubTypeTest, NotingGuardReportsStopInAnImpossibleMember)
+{
+#define SAME "[T: ((K | E) & I)]"
+  const char* src =
+    "interface val I\n"
+    "  fun f" SAME "(x: T)\n"
+    "class val K\n"
+    "  fun f" SAME "(x: E) => None\n"
+    "class val E\n"
+    "  fun f" SAME "(x: T) => None\n"
+    "interface Test\n"
+    "  fun z(k: K, i: I)";
+#undef SAME
+
+  TEST_COMPILE(src);
+
+  pass_opt_t opt;
+  pass_opt_init(&opt);
+  bool stopped = false;
+  ASSERT_FALSE(is_subtype_noting_guard(type_of("k"), type_of("i"), &stopped,
+    &opt));
+  ASSERT_TRUE(stopped);
+  pass_opt_done(&opt);
+}
+
+
+// Some members of the union in each constraint are types that ponyc can't tell
+// whether they are an I. The answer is unknown only if no other member shows
+// that it's no, in every order.
+TEST_F(SubTypeTest, NotingGuardReportsStopInAChoice)
+{
+  const char* src =
+    "primitive P1\n"
+    "class W[X]\n"
+
+    "interface I\n"
+    "  fun f(): I\n"
+    "  fun o(): U32\n"
+
+    "class Q[X]\n"
+    "  let _n: U32 = 0\n"
+    "  fun f(): Q[W[X]] => Q[W[X]]\n"
+    "  fun o(): U32 => _n\n"
+
+    "class K\n"
+    "  fun o(): U32 => 0\n"
+
+    "class E\n"
+    "  fun f(): I => E\n"
+    "  fun o(): U32 => 0\n"
+
+    "class E2\n"
+    "  fun f(): I => E2\n"
+    "  fun o(): U32 => 0\n"
+
+    "interface Test\n"
+    "  fun z[A: ((Q[P1] | K) & I), B: ((Q[P1] | E) & I),\n"
+    "    C: ((E | Q[P1]) & I), D: ((Q[P1] | E | E2) & I)]\n"
+    "    (a: A, b: B, c: C, d: D, p: P1, u: (P1 | W[U8]), e: (E | E2))";
+
+  TEST_COMPILE(src);
+
+  pass_opt_t opt;
+  pass_opt_init(&opt);
+
+  for(const char* super : {"p", "u"})
+  {
+    SCOPED_TRACE(super);
+    ast_t* type = type_of(super);
+    bool stopped = false;
+
+    // K isn't an I, and Q might not be one.
+    ASSERT_FALSE(is_subtype_noting_guard(constraint_of("a"), type, &stopped,
+      &opt));
+    ASSERT_TRUE(stopped);
+
+    for(const char* e : {"b", "c"})
+    {
+      SCOPED_TRACE(e);
+      ASSERT_FALSE(is_subtype_noting_guard(constraint_of(e), type, &stopped,
+        &opt));
+      ASSERT_FALSE(stopped);
+    }
+  }
+
+  // E and E2 fit, so it depends on Q. For E alone, and for E2 alone, the answer
+  // is no.
+  bool stopped = false;
+  ASSERT_FALSE(is_subtype_noting_guard(constraint_of("d"), type_of("e"),
+    &stopped, &opt));
+  ASSERT_TRUE(stopped);
+
+  pass_opt_done(&opt);
+}
+
+
+// Ten unions of two types in one intersection are 1024 choices, which is the
+// limit. The check has no answer above it.
+TEST_F(SubTypeTest, NotingGuardReportsTooManyChoicesInAnIntersection)
+{
+  std::string src;
+  std::string ten;
+
+  for(int i = 0; i < 11; i++)
+  {
+    std::string n = std::to_string(i);
+    src += "trait val L" + n + "\ntrait val R" + n + "\n";
+
+    if(i < 10)
+      ten += ((i > 0) ? " & (L" : "(L") + n + " | R" + n + ")";
+  }
+
+  src += "class val N\n"
+    "interface Test\n"
+    "  fun z[A: (" + ten + "), B: (" + ten + " & (L10 | R10))](a: A, b: B,\n"
+    "    n: N)";
+  TEST_COMPILE(src.c_str());
+
+  pass_opt_t opt;
+  pass_opt_init(&opt);
+
+  bool stopped = true;
+  ASSERT_FALSE(is_subtype_noting_guard(type_of("a"), type_of("n"), &stopped,
+    &opt));
+  ASSERT_FALSE(stopped);
+  ASSERT_FALSE(is_subtype_noting_guard(type_of("b"), type_of("n"), &stopped,
+    &opt));
+  ASSERT_TRUE(stopped);
+
+  pass_opt_done(&opt);
+}
+
 
 TEST_F(SubTypeTest, NotingGuardReportsStopInUnionMember)
 {

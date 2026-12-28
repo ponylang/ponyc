@@ -1829,6 +1829,13 @@ static void declare_lambdatype(pass_opt_t* opt, lambdatype_t* lt)
   if(lt->is_addressof)
     ast_add_internal_annotation(def, ADDRESSOF_TYPE_ANNOTATION, opt->strtab);
 
+  // `ast` can already be in the interface for the lambda type around it.
+  bool in_alias = (enclosing_alias != NULL) &&
+    is_inside_alias_body(ast, enclosing_alias);
+
+  if(in_alias || is_alias_lambda_type(ast_nearest(ast, TK_INTERFACE), opt))
+    ast_add_internal_annotation(def, ALIAS_LAMBDA_ANNOTATION, opt->strtab);
+
   ast_t* file = ast_nearest(ast, TK_FILE);
   ast_append(file, def);
   program_record_anon(def, ast);

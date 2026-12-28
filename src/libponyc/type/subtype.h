@@ -67,8 +67,9 @@ bool is_subtype_exact_dontcare(ast_t* sub, ast_t* super, pass_opt_t* opt);
  * Whether sub is a subtype of super. Sets *guard_stopped to true when the
  * result is false because the recursion-divergence guard (ponylang/ponyc#1216),
  * a non-monotone check boundary, or an indeterminate iftype specialization
- * guard stopped part of the check, or because ponyc can't tell whether two
- * guarded methods are ever chosen for the same types, and to false otherwise.
+ * guard stopped part of the check, because the unions in an intersection give
+ * too many choices to check, or because ponyc can't tell whether two guarded
+ * methods are ever chosen for the same types, and to false otherwise.
  * Restores the caller's stop state on return.
  */
 bool is_subtype_noting_guard(ast_t* sub, ast_t* super, bool* guard_stopped,
@@ -457,6 +458,12 @@ bool typeparam_constructable_agrees(ast_t* needs, ast_t* gives,
  */
 bool is_distinct_concrete_nominal(ast_t* a, ast_t* b);
 
+/**
+ * Whether a part of the intersection `type` is a union, or an alias for one. A
+ * constraint can have one, and an intersection type can't.
+ */
+bool isect_has_union_part(ast_t* type);
+
 bool is_known(ast_t* type);
 
 /**
@@ -475,6 +482,14 @@ bool is_bare(ast_t* type, pass_opt_t* opt);
 // which lambda it is. The method can have another name than `apply`, such as in
 // `@{foo() => None}`.
 const char* bare_lambda_method(ast_t* type, pass_opt_t* opt);
+
+// On the interface that the sugar pass makes for a lambda type in the body of a
+// type alias, or in a default type argument of one. The intersection types in
+// it are checked where the alias is used (see check_isect_types).
+#define ALIAS_LAMBDA_ANNOTATION "ponyint_alias_lambda"
+
+// Whether `def`, which can be NULL, has ALIAS_LAMBDA_ANNOTATION.
+bool is_alias_lambda_type(ast_t* def, pass_opt_t* opt);
 
 // On the interface that the sugar pass makes for the type of `addressof r.m`.
 #define ADDRESSOF_TYPE_ANNOTATION "ponyint_addressof_type"
