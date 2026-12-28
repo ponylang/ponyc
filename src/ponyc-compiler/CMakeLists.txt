@@ -25,6 +25,9 @@ if (MSVC)
         PRIVATE ntdll
     )
 
+    # On other platforms, src/ponyc/main.cc raises the stack limit instead.
+    target_link_options(ponyc-compiler PRIVATE "/STACK:${PONY_COMPILER_STACK_SIZE}")
+
     set_source_files_properties(main.c PROPERTIES LANGUAGE CXX)
 else()
     target_link_libraries(ponyc-compiler PRIVATE

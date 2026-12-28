@@ -331,8 +331,8 @@ static __pony_thread_local bool short_checks = false;
 // How deep the check in progress is: 1 for each call of is_part_sub_part, and
 // METHODS_DEPTH more for each two types whose methods it compares, because the
 // two together take about three times as much of the C stack as the call. In a
-// debug build, a depth of 500 takes up to about 650 KB, and ponyc's main thread
-// has 1 MB on Windows (see SUBTYPE_DEPTH_LIMIT). An isolated check goes on
+// debug build, a depth of 500 takes up to about 650 KB, and pony-lsp's threads
+// have 1 MB on Windows (see SUBTYPE_DEPTH_LIMIT). An isolated check goes on
 // counting, because it's on the same stack. The guard adds how deep the types
 // nest, because copying a type takes a call for each level.
 #define METHODS_DEPTH 2

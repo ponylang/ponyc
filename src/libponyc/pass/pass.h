@@ -439,6 +439,11 @@ typedef struct pass_opt_t
   // link while one is pending is an internal error.
   bool defer_link;
   link_job_t* pending_link;
+
+  // The soft stack limit in bytes that genexe starts ponylink with, or 0 for
+  // the limit of this process (POSIX only).
+  uint64_t link_stack_limit;
+
   // Set while verify only records whether each expression can raise an error or
   // send a message, and reports nothing (see pass_pre_verify): on the body and
   // the default arguments of a provided method, and on a default argument

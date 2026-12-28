@@ -155,7 +155,7 @@ run_case(valid ENV STUB_COMPILER_JOB=valid
 check_end(valid "exited 0")
 check_log(valid "compiler argv\\[0\\]=${_dir_re}/ponyc\n"
     "the compiler's argv[0] isn't the driver's")
-check_log(valid "compiler argv\\[1\\]=--link-handoff=[0-9]+\n"
+check_log(valid "compiler argv\\[1\\]=--link-handoff=[0-9]+(,[0-9]+)?\n"
     "the compiler's first argument isn't the handoff option")
 check_log(valid "compiler argv\\[2\\]=pkg\ncompiler argv\\[3\\]=--flag=two words\n"
     "the compiler's other arguments changed")
@@ -169,6 +169,57 @@ foreach(_role compiler ponylink)
     check_log(valid "${_role} extra-fds=\n"
         "${_role} started with fds open besides 0 to 2 and the handoff pipe")
 endforeach()
+
+# The compiler gets a stack limit of 256 MB, or the hard limit if that is
+# lower, or the user's limit if that is higher. ponylink gets the user's limit.
+# A case whose hard limit is above the system's can't run, so it is skipped.
+execute_process(COMMAND sh -c "ulimit -H -s" OUTPUT_VARIABLE _system_hard
+    OUTPUT_STRIP_TRAILING_WHITESPACE COMMAND_ERROR_IS_FATAL ANY)
+
+function(check_stack_limit _name _soft _hard _compiler)
+    if(NOT _system_hard STREQUAL "unlimited" AND _system_hard LESS _hard)
+        message(STATUS "${_name}: skipped, the hard limit is ${_system_hard}")
+        return()
+    endif()
+
+    run_case(${_name} ENV STUB_COMPILER_JOB=valid
+        LAUNCH --stack-soft ${_soft} --stack-hard ${_hard})
+    check_end(${_name} "exited 0")
+    check_log(${_name} "compiler stack-limit=${_compiler}\n"
+        "the compiler's stack limit isn't ${_compiler} KB")
+    check_log(${_name} "ponylink stack-limit=${_soft}\n"
+        "ponylink's stack limit isn't ${_soft} KB")
+
+    # If ponyc raised the limit, the handoff option has the user's limit, for
+    # the links that the compiler runs, and the message about a killed compiler
+    # has the raised one.
+    set(_option "")
+    set(_advice "")
+    if(NOT _compiler EQUAL _soft)
+        math(EXPR _bytes "${_soft} * 1024")
+        set(_option ",${_bytes}")
+        set(_advice " after `ulimit -S -s ${_compiler}`")
+    endif()
+    check_log(${_name} "compiler argv\\[1\\]=--link-handoff=[0-9]+${_option}\n"
+        "the handoff option doesn't end with '${_option}'")
+
+    run_case(${_name}killed ENV STUB_COMPILER_KILL=USR1
+        LAUNCH --stack-soft ${_soft} --stack-hard ${_hard})
+    check_end(${_name}killed "signaled USR1")
+    check_out(${_name}killed "with the same arguments${_advice}\n"
+        "the advice doesn't end with '${_advice}'")
+endfunction()
+
+check_stack_limit(stackraised 4096 393216 262144)
+check_stack_limit(stackhard 4096 16384 16384)
+check_stack_limit(stackhigher 327680 393216 327680)
+check_stack_limit(stackequal 4096 4096 4096)
+
+# The raise to the hard limit that the system has.
+if(NOT _system_hard STREQUAL "unlimited" AND _system_hard GREATER 4096 AND
+    _system_hard LESS 262144)
+    check_stack_limit(stacksystem 4096 ${_system_hard} ${_system_hard})
+endif()
 
 # ponylink starts only after the compiler has exited, even when the compiler
 # goes on after closing the pipe.
@@ -213,7 +264,7 @@ check_out(killafterjob
     "ponyc: ${PONYC_COMPILER_NAME} \\(pid [0-9]+\\) was killed by signal [0-9]+"
     "no message naming the compiler")
 check_out(killafterjob
-    "; to debug the compiler, run ${_dir_re}/${PONYC_COMPILER_NAME} with the same arguments\n"
+    "; to debug the compiler, run ${_dir_re}/${PONYC_COMPILER_NAME} with the same arguments( after `ulimit -S -s [0-9]+`)?\n"
     "no message naming the compiler to debug")
 
 # The compiler killed by SIGKILL: the message says the system may be out of

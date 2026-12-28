@@ -5663,7 +5663,7 @@ On Linux, macOS, and the BSDs, ponyc's memory is now freed before the final link
 
 To do this, `ponyc` is now a small program that runs the compiler, a new binary named `ponyc-compiler`, and then runs the linker, `ponylink`, after the compiler has exited. If you package ponyc, `ponyc`, `ponyc-compiler`, and `ponylink` must be installed together. Installing with `cmake --install` or ponyup already does this.
 
-To run the compiler under a debugger, valgrind, or a profiler, run `ponyc-compiler` instead of `ponyc`. It is in the same directory as `ponyc`: `<prefix>/lib/pony/<version>/bin/`. Running `ponyc` under one of those tools shows only the small program that starts the compiler.
+To run the compiler under a debugger, valgrind, or a profiler, run `ponyc-compiler` instead of `ponyc`. It is in the same directory as `ponyc`: `<prefix>/lib/pony/<version>/bin/`. Running `ponyc` under one of those tools shows only the small program that starts the compiler. On Linux, macOS, and the BSDs, `ponyc` raises a stack limit below 256 MB for the compiler. For the same behavior, if your limit is lower than that, run `ulimit -S -s 262144` first, or use your hard limit if it's lower. valgrind has its own limit, so also pass it `--main-stacksize=268435456`.
 
 Some output now comes in a different order for the final link, which is the only link in a single-package build. `--stats` output prints before the linker's output, a plugin's final hook runs before the link, and the file written by `--pass-timings-json` doesn't include the link's status or time.
 

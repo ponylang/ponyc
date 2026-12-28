@@ -48,6 +48,7 @@
 #include <errno.h>
 
 #ifdef PLATFORM_IS_POSIX_BASED
+#  include <sys/resource.h>
 #  include <unistd.h>
 #  include <fcntl.h>
 #  include <sys/stat.h>
@@ -1746,6 +1747,30 @@ static int write_lines(const std::string& path,
   return write_text(path, text.c_str());
 }
 
+// Run ponylink with stack_limit as its soft stack limit, or with this process's
+// limit if stack_limit is 0, and wait for it. A new process gets the limit of
+// the one that starts it.
+static pony_command_result_t run_ponylink(const char* const argv[],
+  uint64_t stack_limit)
+{
+  struct rlimit own;
+  bool changed = false;
+
+  if((stack_limit != 0) && (getrlimit(RLIMIT_STACK, &own) == 0))
+  {
+    struct rlimit limit = own;
+    limit.rlim_cur = (rlim_t)stack_limit;
+    changed = setrlimit(RLIMIT_STACK, &limit) == 0;
+  }
+
+  pony_command_result_t result = pony_run_command(argv);
+
+  if(changed)
+    setrlimit(RLIMIT_STACK, &own);
+
+  return result;
+}
+
 // Run ponylink for the link and wait for it or, when opt->defer_link is set,
 // store the job in opt->pending_link for the caller to run. lto_objects is
 // the directory lld writes LTO objects to (macOS with debug info kept), or
@@ -1855,7 +1880,8 @@ static bool run_link(compile_t* c, const char* file_exe,
 
   std::vector<const char*> spawn_argv =
     pony_link_job_argv(job->ponylink, job->options);
-  pony_command_result_t result = pony_run_command(spawn_argv.data());
+  pony_command_result_t result =
+    run_ponylink(spawn_argv.data(), c->opt->link_stack_limit);
 
   if(result.succeeded())
   {

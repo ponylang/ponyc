@@ -7,20 +7,24 @@
 // The compiler runs `ponylink --ponyc-job <options>` itself for every link it
 // doesn't hand off. When ponyc (the driver) starts the compiler, it passes
 // `--link-handoff=<fd>` as the first argument, naming the write end of a pipe.
-// The compiler then hands the link of the last package to the driver instead of
-// running it: once compilation is done, it writes to the pipe a sequence of
-// NUL-terminated strings, ponylink's absolute path followed by ponylink's
-// arguments, starting with PONYLINK_JOB_FLAG, and then PONYC_JOB_END. Nothing
-// written means there is no link to run. Only the compiler may hold the pipe's
-// write end: the driver reads until every holder has closed it. The driver
-// rejects a job that doesn't end with PONYC_JOB_END, so a job cut off partway
-// is never run; the files it names stay. Once the compiler has exited
-// successfully, the driver runs ponylink with the job's arguments (without
-// PONYC_JOB_END). If the compiler failed or a terminating signal arrived first,
-// the driver runs ponylink with PONYLINK_OPT_ABANDON instead, and if the link
-// fails for any reason but PONYLINK_EXIT_USAGE it runs ponylink again with it.
-// PONYLINK_OPT_ABANDON goes right after PONYLINK_JOB_FLAG, where it can't be
-// read as another option's value.
+// If the driver raised its soft stack limit for the compiler, it passes
+// `--link-handoff=<fd>,<bytes>` with the limit it had before that, and the
+// compiler starts the ponylinks that it runs itself with that limit.
+//
+// With either form, the compiler hands the link of the last package to the
+// driver instead of running it: once compilation is done, it writes to the pipe
+// a sequence of NUL-terminated strings, ponylink's absolute path followed by
+// ponylink's arguments, starting with PONYLINK_JOB_FLAG, and then
+// PONYC_JOB_END. Nothing written means there is no link to run. Only the
+// compiler may hold the pipe's write end: the driver reads until every holder
+// has closed it. The driver rejects a job that doesn't end with PONYC_JOB_END,
+// so a job cut off partway is never run; the files it names stay. Once the
+// compiler has exited successfully, the driver runs ponylink with the job's
+// arguments (without PONYC_JOB_END). If the compiler failed or a terminating
+// signal arrived first, the driver runs ponylink with PONYLINK_OPT_ABANDON
+// instead, and if the link fails for any reason but PONYLINK_EXIT_USAGE it runs
+// ponylink again with it. PONYLINK_OPT_ABANDON goes right after
+// PONYLINK_JOB_FLAG, where it can't be read as another option's value.
 //
 // ponylink's options:
 //

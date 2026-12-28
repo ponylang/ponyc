@@ -12,6 +12,7 @@ target_include_directories(ponyc
 
 target_compile_definitions(ponyc PRIVATE
     "PONY_COMPILER_NAME=\"$<TARGET_FILE_NAME:ponyc-compiler>\""
+    "PONY_COMPILER_STACK_SIZE=${PONY_COMPILER_STACK_SIZE}"
 )
 
 if(MSVC)
