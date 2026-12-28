@@ -1,6 +1,7 @@
 #include "call.h"
 #include "control.h"
 #include "ffi.h"
+#include "infer.h"
 #include "literal.h"
 #include "operator.h"
 #include "../ast/astbuild.h"
@@ -268,8 +269,9 @@ static bool has_then_clause(pass_opt_t* opt, ast_t* try_expr)
 
 // Whether other code runs after `value` is evaluated and before it is used: the
 // then clause of a try, the dispose calls of a with block, or the condition of
-// a loop. `value` is a branch of a control structure, or the value of a break
-// or a return.
+// a loop. This only checks the parent of `value`, which must be a control
+// structure, a break or a return. False for any other parent, even if `value`
+// is the last expression of a branch that has such code after it.
 static bool code_runs_after(pass_opt_t* opt, ast_t* value)
 {
   ast_t* parent = ast_parent(value);
@@ -1945,6 +1947,86 @@ static ast_t* non_iftype_post_recovery_type(pass_opt_t* opt, ast_t* control,
   return ctx.result;
 }
 
+// The type that `control` has after a `recover` lifts each member of `type`,
+// the union that is the type of `control`. The value of `control` has to be the
+// result of that `recover`, or an element of a tuple that is. The lift is safe
+// here because no code can use the value with the lifted type before the
+// `recover` ends. NULL if there is no such `recover`, if it can't lift a
+// member, if the lifted type isn't valid for `control`, or if the value is in a
+// tuple and the `recover` isn't to val, box or tag. If there is such a
+// `recover` and the result is NULL, adds the reason to `why`. The caller owns
+// the result.
+static ast_t* type_after_recover(pass_opt_t* opt, ast_t* control, ast_t* type,
+  errorframe_t* why)
+{
+  bool in_tuple = false;
+  bool aliased = false;
+  ast_t* recover = control;
+
+  while(ast_id(recover) != TK_RECOVER)
+  {
+    if(code_runs_after(opt, recover))
+      aliased = true;
+
+    recover = antecedent_parent(recover, false);
+
+    if(recover == NULL)
+      return NULL;
+
+    if(ast_id(recover) == TK_TUPLE)
+      in_tuple = true;
+  }
+
+  token_id cap = ast_id(ast_child(recover));
+  ast_t* result = NULL;
+
+  for(ast_t* member = ast_child(type); member != NULL;
+    member = ast_sibling(member))
+  {
+    // Code that runs before the `recover` ends can keep an alias of the value.
+    ast_t* from = aliased ? alias_keep_ephemeral(member, opt) : member;
+    ast_t* lifted = (from != NULL) ?
+      recover_type(from, cap, control, opt) : NULL;
+
+    if(lifted == NULL)
+    {
+      ast_error_frame(why, recover, "%s can't recover to this capability",
+        ast_print_type((from != NULL) ? from : member, opt->strtab));
+      ast_free_unattached(from);
+      ast_free_unattached(result);
+      return NULL;
+    }
+
+    if(lifted != from)
+      ast_free_unattached(from);
+
+    result = type_union_owned(opt, result, lifted);
+  }
+
+  if(!control_type_members_ok(opt, control, result, false))
+  {
+    ast_error_frame(why, recover, "after this `recover`, the type would be %s",
+      ast_print_type(result, opt->strtab));
+    ast_free_unattached(result);
+    return NULL;
+  }
+
+  // If expr_recover lifts one element of a tuple to iso or trn, it can't lift
+  // another. Nothing records that an element was lifted here, so expr_recover
+  // would also lift an alias of that element. Then two references would have
+  // capabilities that can't exist together.
+  if(in_tuple && (cap != TK_VAL) && (cap != TK_BOX) && (cap != TK_TAG))
+  {
+    ast_error_frame(why, recover, "the value is in a tuple, so only "
+      "`recover val`, `recover box` or `recover tag` can give its struct "
+      "branches the same capability");
+    ast_free_unattached(result);
+    return NULL;
+  }
+
+  return result;
+}
+
 bool control_value_type_ok(pass_opt_t* opt, ast_t* control)
 {
   ast_t* type = ast_type(control);
@@ -1978,17 +2060,32 @@ bool control_value_type_ok(pass_opt_t* opt, ast_t* control)
   if(control_type_members_ok(opt, control, type, false))
     return true;
 
+  union_member_t kind;
+  bool other;
+  errorframe_t why = NULL;
+  typeexpr_forbidden_member(type, opt, &kind, &other);
+
+  if((ast_id(type) == TK_UNIONTYPE) && (kind == UNION_MEMBER_STRUCT))
+  {
+    ast_t* recovered = type_after_recover(opt, control, type, &why);
+
+    if(recovered != NULL)
+    {
+      ast_settype(control, recovered);
+      return true;
+    }
+  }
+
   bool is_iftype = (ast_id(control) == TK_IFTYPE_SET);
 
   if(!is_iftype)
   {
-    union_member_t kind;
-    bool other;
-
     if((control_of_value(control, opt) != control) ||
-      (typeexpr_forbidden_member(type, opt, &kind, &other) == NULL) ||
       (kind != UNION_MEMBER_STRUCT) || other)
-      return control_type_members_ok(opt, control, type, true);
+    {
+      report_forbidden_member(opt, control, type, kind, &why);
+      return false;
+    }
   }
 
   ast_t* call;
@@ -2003,9 +2100,11 @@ bool control_value_type_ok(pass_opt_t* opt, ast_t* control)
   }
 
   if(target == NULL)
-    return control_type_members_ok(opt, control, type, true);
+  {
+    report_forbidden_member(opt, control, type, kind, &why);
+    return false;
+  }
 
-  errorframe_t why = NULL;
   control_fit_t fit = fit_for_taker(opt, call);
   bool ok = false;
 
@@ -2013,9 +2112,9 @@ bool control_value_type_ok(pass_opt_t* opt, ast_t* control)
   {
     ok = control_retype_to_fit(opt, control, target, fit, &why);
   } else {
-    // Non-iftype control expressions still cannot form a struct union: allow
-    // retyping only when constructor recovery eliminates the forbidden union
-    // and the resulting type fits `target`.
+    // A declared type doesn't let a non-iftype control expression form a struct
+    // union: allow retyping only when constructor recovery eliminates the
+    // forbidden union and the resulting type fits `target`.
     bool recovered_any = false;
     ast_t* post = non_iftype_post_recovery_type(opt, control, target,
       &recovered_any);
@@ -2034,8 +2133,6 @@ bool control_value_type_ok(pass_opt_t* opt, ast_t* control)
   {
     iftype_mark_declared_target(control);
   } else {
-    union_member_t kind;
-    typeexpr_forbidden_member(type, opt, &kind, NULL);
     report_forbidden_member(opt, control, type, kind, &why);
   }
 

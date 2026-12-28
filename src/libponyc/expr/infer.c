@@ -342,14 +342,12 @@ ast_t* antecedent_prune(ast_t* type, ast_t* typeparams)
   }
 }
 
-// The next node up from `ast` on the way to the argument that it's a part of,
-// or NULL if the search stops. `ast` doesn't always get its expected type from
-// that node, see gets_expected_type. For the value of a break, it's the loop.
-// When `through_array` is true, also walks through `TK_ARRAY` and `.values()`
-// on an array literal.
-static ast_t* antecedent_parent(ast_t* ast, bool through_array)
+ast_t* antecedent_parent(ast_t* ast, bool through_array)
 {
   ast_t* parent = ast_parent(ast);
+
+  if(!gets_expected_type(parent, ast))
+    return NULL;
 
   switch(ast_id(parent))
   {
@@ -420,12 +418,7 @@ static bool antecedent_is_argument(ast_t* node, ast_t* argument,
   }
 
   while((node != NULL) && (node != argument))
-  {
-    if(!gets_expected_type(ast_parent(node), node))
-      return false;
-
     node = antecedent_parent(node, through_array);
-  }
 
   return node != NULL;
 }

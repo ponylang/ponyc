@@ -939,10 +939,11 @@ static bool arg_has_own_type(pass_opt_t* opt, ast_t* arg)
 
   // An `if` whose branches are bare lambdas can take the type of the parameter
   // (control_combine_bare_branches). That's a Pointer or a bare type, and
-  // nothing shows whether an `if` with such a type got it that way. A user
-  // struct-union `if` retyped by control_value_type_ok stays true here because
-  // args_type_safe calls value_type_safe with newref_recovered = false, which
-  // still inspects the unrecovered branch types.
+  // nothing shows whether an `if` with such a type got it that way. An `if`
+  // with branches of any other struct can take the type of the parameter too
+  // (control_value_type_ok). This function returns true for that `if`, because
+  // args_type_safe checks its branches without constructor recovery
+  // (newref_recovered = false).
   while(ast_id(type) == TK_ARROW)
     type = ast_childidx(type, 1);
 
@@ -5577,10 +5578,12 @@ static ast_result_t constructor_path_infer(pass_opt_t* opt, ast_t* ast,
 // args_type_safe can rely on without depending on the parameter that its
 // context expects. False when that isn't certain. An expression that uses
 // antecedent_type (pass/expr.c), or that control_retype_to_fit can change,
-// can't be here, except an `if`: arg_has_own_type checks its type later, and
-// a struct-union `if` retyped by control_value_type_ok is still checked via
-// its unrecovered branches (newref_recovered = false). With any other, a named
-// argument can go to the wrong parameter without an error.
+// can't be here, except an `if`: arg_has_own_type checks its type later. If the
+// `if` has struct branches and takes the type of the parameter
+// (control_value_type_ok), args_type_safe checks its branches without
+// constructor recovery (newref_recovered = false). With any other expression
+// that does this, a named argument can go to the wrong parameter without an
+// error.
 static bool has_own_type(ast_t* expr)
 {
   switch(ast_id(expr))
