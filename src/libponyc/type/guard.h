@@ -364,12 +364,24 @@ typedef enum guard_property_t
 {
   /// The property holds for every value of the type.
   GUARD_PROPERTY_HOLDS,
+  /// The property holds for a value of the type, unless another of its types
+  /// gives GUARD_PROPERTY_NEVER. Only a check gives this, not
+  /// guard_check_possible_types.
+  GUARD_PROPERTY_PRESUMED,
+  /// The property doesn't hold for any value of the type. Only a check gives
+  /// this, not guard_check_possible_types.
+  GUARD_PROPERTY_NEVER,
   /// A value of the type doesn't have the property, unless another of its types
   /// says that it does.
   GUARD_PROPERTY_FAILS,
   /// The type says nothing about the property.
   GUARD_PROPERTY_UNKNOWN
 } guard_property_t;
+
+/**
+ * Whether `type` is a class, an actor, a primitive or a struct by name.
+ */
+bool is_concrete_nominal(ast_t* type);
 
 /**
  * A type that a value can have, for guard_check_possible_types. The types are
@@ -394,10 +406,14 @@ typedef struct guard_possible_check_t
   guard_property_t (*check)(const guard_possible_type_t* type, void* arg,
     pass_opt_t* opt);
   /// Called once before the result is GUARD_PROPERTY_FAILS. `type` is a type
-  /// for which `check` gave that, and that a value can have as far as the
-  /// compiler can tell.
+  /// for which `check` gave that or GUARD_PROPERTY_NEVER, and that a value can
+  /// have as far as the compiler can tell.
   void (*failed)(const guard_possible_type_t* type, void* arg,
     pass_opt_t* opt);
+  /// Whether `check` can give something other than GUARD_PROPERTY_UNKNOWN for
+  /// `type`, which is a named type. If it's wrong, the result is still right,
+  /// but the check can reach its limit sooner.
+  bool (*relevant)(ast_t* type, void* arg);
   void* arg;
   /// How many steps the check has taken. A step is a type to check, or a
   /// comparison of two types. Their number can grow exponentially with the
@@ -420,10 +436,14 @@ typedef struct guard_possible_check_t
  * isn't a constraint are traits and interfaces with the same capability, and
  * those don't rule each other out.
  *
+ * The property also holds for a way if `check` gave GUARD_PROPERTY_PRESUMED for
+ * one of its types, and GUARD_PROPERTY_NEVER for none.
+ *
  * The result is for the first way for which the property doesn't hold. It's
- * GUARD_PROPERTY_FAILS if `check` gave that for one of its types, and
- * GUARD_PROPERTY_UNKNOWN if not. It's also GUARD_PROPERTY_UNKNOWN if the check
- * reaches its limit.
+ * GUARD_PROPERTY_FAILS if `check` gave that or GUARD_PROPERTY_NEVER for one of
+ * its types, and GUARD_PROPERTY_UNKNOWN if not. If the check reaches its limit,
+ * the result is GUARD_PROPERTY_UNKNOWN too, and it can then depend on the order
+ * of the members.
  */
 guard_property_t guard_check_possible_types(
   const guard_possible_check_t* check, ast_t* type, pass_opt_t* opt);

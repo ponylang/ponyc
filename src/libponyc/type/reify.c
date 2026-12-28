@@ -3222,15 +3222,6 @@ static void bind_typeparams(ast_t* open, ast_t* type, ast_t* typeparams,
   }
 }
 
-static bool is_concrete_nominal(ast_t* type)
-{
-  if(ast_id(type) != TK_NOMINAL)
-    return false;
-
-  token_id id = ast_id((ast_t*)ast_data(type));
-  return (id != TK_TRAIT) && (id != TK_INTERFACE);
-}
-
 // Whether a value can have both a trait with the type arguments `open` and the
 // same trait with `args`, and then whether `type` is a subtype of the result
 // `open_type`.

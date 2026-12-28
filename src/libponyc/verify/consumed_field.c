@@ -1030,9 +1030,18 @@ static guard_property_t check_possible_type(const guard_possible_type_t* type,
   if(!lookup_has_method(type->type, call->name))
     return GUARD_PROPERTY_UNKNOWN;
 
-  return check_call_on_type(call->f, opt, call->in, call->method_ref,
-    call->receiver, type->type, call->name, call->typeargs, call->param) ?
-    GUARD_PROPERTY_HOLDS : GUARD_PROPERTY_FAILS;
+  if(check_call_on_type(call->f, opt, call->in, call->method_ref,
+    call->receiver, type->type, call->name, call->typeargs, call->param))
+    return GUARD_PROPERTY_HOLDS;
+
+  // A concrete type's own method runs, so the error is about that one.
+  return is_concrete_nominal(type->type) ? GUARD_PROPERTY_NEVER :
+    GUARD_PROPERTY_FAILS;
+}
+
+static bool possible_type_relevant(ast_t* type, void* arg)
+{
+  return lookup_has_method(type, ((possible_call_t*)arg)->name);
 }
 
 // Sets the error for a type that the call isn't safe on. This checks the call
@@ -1056,7 +1065,7 @@ static bool check_possible_types(consumed_field_t* f, pass_opt_t* opt,
   size_t steps = 0;
   possible_call_t call = {f, in, method_ref, receiver, name, typeargs, param};
   guard_possible_check_t check = {check_possible_type, possible_type_failed,
-    &call, (in == NULL) ? &steps : &f->instance_steps};
+    possible_type_relevant, &call, (in == NULL) ? &steps : &f->instance_steps};
 
   switch(guard_check_possible_types(&check, type, opt))
   {

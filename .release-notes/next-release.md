@@ -18901,7 +18901,7 @@ actor Main
 
 `Bad.name` uses `data`. But in the `iftype`, `A` has to be a `Named #share`, and a `Bad ref` isn't one. So `A` is a `Safe val`, and `Safe.name` doesn't use `data`. Now the program compiles.
 
-`ponyc` still rejects some valid calls. If there are too many combinations of types, it stops before it has checked them all. If the constraint has a `B!` in it, or the `iftype` condition has a `B!` or a `B^` in it, where `B` is another type parameter, `ponyc` doesn't use the types in `B`'s constraint to rule out other types. For example, it rejects `a.name(this)` with `[B: (Bad val | Safe val), A: ((Bad ref | Safe val) & B!)]`.
+`ponyc` still rejects some valid calls. If there are too many combinations of types, it stops before it has checked them all. If the `iftype` condition has a `B^` in it, where `B` is another type parameter, `ponyc` doesn't use the capabilities in `B`'s constraint to rule out other types.
 
 ## Alias non-last tuple elements so earlier elements cannot mutate a `val`
 
@@ -18991,11 +18991,7 @@ actor Main
 
 No type is both a `Slow` and a `Slower`, so `A` can only be a `Fast`, and `Fast.name` is a `\noalloc\` function. Now the program compiles. It also compiles if `Slow` and `Slower` are actors and `name` is a behaviour in them.
 
-`ponyc` still rejects some valid calls where it has to rule out types. For example:
-
-- It only counts `\noalloc\` functions of concrete types. A call with the constraint `((FastTrait | Slow) & (FastTrait | Slower))`, where `FastTrait` is a trait, is still an error, even if no actor in the program implements `FastTrait`.
-- In a constraint such as `(B! & (Fast | Slow))`, where `B` is another type parameter, it doesn't combine the types in `B`'s constraint with the other types.
-- If there are too many combinations of types, it stops before it has checked them all.
+`ponyc` still rejects some valid calls where it has to rule out types. If there are too many combinations of types, it stops before it has checked them all.
 
 ## Fix match and as capability checks on non-ephemeral iso and trn operands
 

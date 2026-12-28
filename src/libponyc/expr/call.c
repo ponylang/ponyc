@@ -3256,15 +3256,11 @@ typedef struct noalloc_call_t
   ast_t* typeargs;
 } noalloc_call_t;
 
-static bool is_concrete_nominal(ast_t* type)
-{
-  return (ast_id(type) == TK_NOMINAL) && is_known(type);
-}
-
-// Whether a call on a value of `type` runs a 'noalloc' function. If `type`
-// isn't a concrete type and its function is 'noalloc', the result is unknown:
-// an actor can implement a trait's 'noalloc' function with a 'noalloc'
-// behaviour, and calling that sends a message.
+// Whether a call on a value of `type` runs a 'noalloc' function. A concrete
+// type's own method runs. A trait's 'noalloc' function is enough if the
+// concrete type isn't known, although an actor can implement it with a
+// 'noalloc' behaviour. In a release build, the check of the generated code
+// reports a call that sends a message.
 static guard_property_t check_noalloc_type(const guard_possible_type_t* type,
   void* arg, pass_opt_t* opt)
 {
@@ -3273,12 +3269,18 @@ static guard_property_t check_noalloc_type(const guard_possible_type_t* type,
   if(!lookup_has_method(type->type, call->name))
     return GUARD_PROPERTY_UNKNOWN;
 
+  bool concrete = is_concrete_nominal(type->type);
+
   if(!calls_only_noalloc(opt, call->ast, call->lhs, type->type, type->self,
     true, call->this_cap, call->name, call->typeargs))
-    return GUARD_PROPERTY_FAILS;
+    return concrete ? GUARD_PROPERTY_NEVER : GUARD_PROPERTY_FAILS;
 
-  return is_concrete_nominal(type->type) ? GUARD_PROPERTY_HOLDS :
-    GUARD_PROPERTY_UNKNOWN;
+  return concrete ? GUARD_PROPERTY_HOLDS : GUARD_PROPERTY_PRESUMED;
+}
+
+static bool noalloc_type_relevant(ast_t* type, void* arg)
+{
+  return lookup_has_method(type, ((noalloc_call_t*)arg)->name);
 }
 
 static void noalloc_type_failed(const guard_possible_type_t* type, void* arg,
@@ -3311,6 +3313,12 @@ static guard_property_t check_only_type(const guard_possible_type_t* type,
   return same ? GUARD_PROPERTY_HOLDS : GUARD_PROPERTY_FAILS;
 }
 
+static bool only_type_relevant(ast_t* type, void* arg)
+{
+  (void)arg;
+  return is_known(type);
+}
+
 static void only_type_failed(const guard_possible_type_t* type, void* arg,
   pass_opt_t* opt)
 {
@@ -3330,8 +3338,8 @@ static ast_t* only_concrete_type(ast_t* type, pass_opt_t* opt)
   // finds out if there are others.
   ast_t* only = NULL;
   size_t steps = 0;
-  guard_possible_check_t check = {check_only_type, only_type_failed, &only,
-    &steps};
+  guard_possible_check_t check = {check_only_type, only_type_failed,
+    only_type_relevant, &only, &steps};
 
   if(guard_check_possible_types(&check, type, opt) == GUARD_PROPERTY_HOLDS)
     return NULL;
@@ -3416,18 +3424,9 @@ static bool check_noalloc_method(pass_opt_t* opt, ast_t* ast, ast_t* lhs,
     return !behaviour || noalloc_behaviour_call_error(opt, ast);
   }
 
-  // A trait's 'noalloc' function is enough here, but not in the check of the
-  // possible types, which can fail because of another type in the constraint.
-  // So this comes first. If lookup gives a behaviour, a trait's function isn't
-  // enough, because that behaviour can implement it.
-  if(!behaviour && calls_only_noalloc(opt, ast, lhs, r_type, r_type, false,
-    call.this_cap, call.name, call.typeargs))
-    return true;
-
-  // lookup can give the behaviour of a type that the object can't have.
   size_t steps = 0;
   guard_possible_check_t check = {check_noalloc_type, noalloc_type_failed,
-    &call, &steps};
+    noalloc_type_relevant, &call, &steps};
 
   switch(guard_check_possible_types(&check, r_type, opt))
   {
@@ -3438,9 +3437,22 @@ static bool check_noalloc_method(pass_opt_t* opt, ast_t* ast, ast_t* lhs,
       return false;
 
     default:
-      return behaviour ? noalloc_behaviour_call_error(opt, ast) :
-        check_noalloc_receiver(opt, ast, lhs, r_type, r_type, false,
-          call.this_cap, call.name, call.typeargs);
+      // The compiler can't tell. lookup can give a function although the object
+      // can be an actor with a behaviour, so this is always an error.
+      if(behaviour)
+        return noalloc_behaviour_call_error(opt, ast);
+
+      if(check_noalloc_receiver(opt, ast, lhs, r_type, r_type, false,
+        call.this_cap, call.name, call.typeargs))
+      {
+        ast_error(opt->check.errors, ast,
+          "a 'noalloc' method cannot make a virtual call to a non-'noalloc' "
+          "method");
+        ast_error_continue(opt->check.errors, ast,
+          "the receiver's type has too many combinations of types to check");
+      }
+
+      return false;
   }
 }
 
