@@ -8123,3 +8123,105 @@ TEST_F(SubTypeTest, TraitProvidedWithTypeArgumentsThatDifferInAUnionMember)
     "K can't take T's method 'f' under two sets of type arguments", NULL};
   DO(test_expected_errors(src, "verify", errs));
 }
+
+TEST_F(SubTypeTest, DefinitionsThatRuleOutASubtype)
+{
+  const char* src =
+    "trait T1\n"
+    "  fun f(): None => None\n"
+    "trait T2 is T1\n"
+    "interface IF\n"
+    "  fun f(): None\n"
+    "interface IG\n"
+    "  fun g(): None\n"
+    "interface IT is T1\n"
+    "class C1 is T2\n"
+    "class C2\n"
+    "  fun g(x: U8): None => None\n"
+    "class C3 is IT\n"
+    "class G[A]\n"
+    "actor A1 is T1\n"
+    "primitive P1 is T1\n"
+    "struct S1\n"
+    "type AC2 is (T1 | C2)\n"
+
+    "interface Test\n"
+    "  fun z(c1: C1, c1tag: C1 tag, c2: C2, c3: C3, a1: A1, p1: P1, s1: S1,\n"
+    "    gc1: G[C1], gc2: G[C2], b: @{(): None} val, t1: T1, t2: T2,\n"
+    "    vif: IF, ig: IG, pn: Pointer[None] val, p8: Pointer[U8] val,\n"
+    "    union1: (T1 | C1), union2: (T1 | C2), union3: (C1 | IG),\n"
+    "    union4: (C1 | (C1, C1)), isect1: (T1 & IF), isect2: (T1 & IG),\n"
+    "    nested: (C1 | (T1 & IG)), tuple: (C1, C1), alias: AC2)\n";
+
+  TEST_COMPILE(src);
+
+  struct { const char* sub; const char* super; bool ruled_out; } cases[] = {
+    // A trait has to be in the provides list, or in the one of a trait there.
+    {"c1", "t1", false}, {"c1", "t2", false}, {"c2", "t1", true},
+    {"a1", "t1", false}, {"a1", "t2", true}, {"p1", "t1", false},
+    {"p1", "t2", true},
+    // An interface in the list doesn't count.
+    {"c3", "t1", true},
+    // For an interface, only the names of the methods count.
+    {"c1", "vif", false}, {"c1", "ig", true}, {"c2", "vif", true},
+    {"c2", "ig", false},
+    // Another concrete type is never a supertype.
+    {"c1", "c2", true}, {"c1", "a1", true}, {"c1", "p1", true},
+    {"c1", "s1", true}, {"c1", "tuple", true},
+    // Capabilities and type arguments don't count.
+    {"c1tag", "c1", false}, {"c1tag", "t1", false}, {"gc1", "gc2", false},
+    // A bare type is a subtype of Pointer[None].
+    {"b", "pn", false}, {"b", "p8", false},
+    // All members of a union, or one of an intersection, have to be ruled out.
+    {"c1", "union1", false}, {"c2", "union1", true}, {"c2", "union2", false},
+    {"c2", "union3", false}, {"a1", "union3", true}, {"c2", "union4", true},
+    {"c1", "isect1", false}, {"c1", "isect2", true}, {"c2", "isect1", true},
+    {"c1", "nested", false}, {"c2", "nested", true},
+    // The function decides nothing for these.
+    {"c1", "alias", false}, {"s1", "t1", false}, {"t1", "c1", false},
+    {"vif", "t1", false}, {"tuple", "t1", false}, {"union1", "c2", false}};
+
+  pass_opt_t* opt = &this->opt;
+
+  for(auto& c : cases)
+  {
+    SCOPED_TRACE(std::string(c.sub) + " <: " + c.super);
+    ast_t* sub = type_of(c.sub);
+    ast_t* super = type_of(c.super);
+    ASSERT_NE((void*)NULL, sub);
+    ASSERT_NE((void*)NULL, super);
+    ASSERT_EQ(c.ruled_out, defs_rule_out_subtype(sub, super));
+
+    if(c.ruled_out)
+      ASSERT_FALSE(is_subtype(sub, super, NULL, opt));
+  }
+
+  ASSERT_TRUE(is_subtype(type_of("b"), type_of("pn"), NULL, opt));
+}
+
+TEST_F(SubTypeTest, DefinitionsWithATraitInManyProvidesLists)
+{
+  // There are 2^60 ways from C to T0, so this ends only if each trait is
+  // followed once.
+  std::string src =
+    "trait Other\n"
+    "trait T0\n";
+
+  for(int i = 1; i <= 60; i++)
+  {
+    std::string n = std::to_string(i);
+    std::string prev = "T" + std::to_string(i - 1);
+    src += "trait A" + n + " is " + prev + "\n"
+      "trait B" + n + " is " + prev + "\n"
+      "trait T" + n + " is (A" + n + " & B" + n + ")\n";
+  }
+
+  src +=
+    "class C is T60\n"
+    "interface Test\n"
+    "  fun z(c: C, t0: T0, other: Other)\n";
+
+  TEST_COMPILE(src.c_str());
+  ASSERT_FALSE(defs_rule_out_subtype(type_of("c"), type_of("t0")));
+  ASSERT_TRUE(defs_rule_out_subtype(type_of("c"), type_of("other")));
+}

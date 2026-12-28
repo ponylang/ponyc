@@ -76,6 +76,14 @@ bool is_subtype_noting_guard(ast_t* sub, ast_t* super, bool* guard_stopped,
   pass_opt_t* opt);
 
 /**
+ * Whether the definitions that `sub` and `super` name are enough to show that
+ * `sub` isn't a subtype of `super`. This compares no type arguments,
+ * capabilities or signatures, so it is much faster than is_subtype. False means
+ * that is_subtype has to decide.
+ */
+bool defs_rule_out_subtype(ast_t* sub, ast_t* super);
+
+/**
  * Like is_subtype_noting_guard, but tells the reasons apart. When the result is
  * false, `*expansive` is set to whether the recursion-divergence guard stopped
  * part of the check, and `*other` to whether anything else that

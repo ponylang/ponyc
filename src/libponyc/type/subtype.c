@@ -3626,8 +3626,9 @@ static bool is_tuple_sub_tuple(ast_t* sub, ast_t* super, check_cap_t check_cap,
 }
 
 // type/overlap.c's sub_step gives NO for a nominal type under a tuple by
-// this rule, so a change to it needs the same change there, or could_overlap
-// can say that two types never overlap when they do.
+// this rule, and defs_rule_out_subtype in this file has it too. A change to it
+// needs the same change in both, or could_overlap can say that two types never
+// overlap when they do, and reach.c can miss a subtype.
 static bool is_single_sub_tuple(ast_t* sub, ast_t* super, check_cap_t check_cap,
   errorframe_t* errorf, pass_opt_t* opt)
 {
@@ -3791,8 +3792,9 @@ static bool is_nominal_sub_entity(ast_t* sub, ast_t* super,
     //
     // This is the only rule that makes a type a subtype of a concrete type
     // with another definition. type/overlap.c's bare_under_pointer mirrors
-    // it; a new rule of this kind needs a case there too, or could_overlap
-    // can say that two types never overlap when they do.
+    // it, and so does defs_rule_out_subtype in this file; a new rule of this
+    // kind needs a case in both, or could_overlap can say that two types never
+    // overlap when they do, and reach.c can miss a subtype.
     if(is_none(super_typearg))
       return true;
   }
@@ -5326,9 +5328,11 @@ static bool is_nominal_sub_structural_members(ast_t* sub, ast_t* super,
     // method of an interface member that has a method with no guard (see its
     // compared_member): its run_method after comparing the methods' types,
     // and its all_available, which nominal_sub_no and structural call, when
-    // no method of the sub type has a matching shape. A change that lets a
-    // subtype leave such a member unsatisfied needs the same change there, or
-    // could_overlap can say that two types never overlap when they do.
+    // no method of the sub type has a matching shape. defs_rule_out_subtype in
+    // this file gives the same answer when no method has the member's name. A
+    // change that lets a subtype leave such a member unsatisfied needs the same
+    // change in both, or could_overlap can say that two types never overlap
+    // when they do, and reach.c can miss a subtype.
     simplified_methodgroup_t super_g;
     simplify_reified_methodgroup(super_member, super_typeparams,
       super_typeargs, NULL, sub, &super_g, opt);
@@ -11476,27 +11480,167 @@ static bool class_has_interface_methods_cap(pass_opt_t* opt,
   return ok;
 }
 
+// Whether `target_trait` is in the provides list of `def`, or in the one of a
+// trait found this way.
 static bool class_provides_trait(ast_t* def, ast_t* target_trait)
 {
-  ast_t* provides = ast_childidx(def, 3);
+  // The traits found so far. Several lists can name one trait, and following it
+  // each time takes exponentially long for some programs.
+  ast_t* on_stack[16];
+  ast_t** traits = on_stack;
+  size_t size = sizeof(on_stack);
+  size_t count = 0;
+  bool found = false;
 
-  for(ast_t* child = ast_child(provides); child != NULL;
-    child = ast_sibling(child))
+  for(size_t i = 0; !found && (i <= count); i++)
   {
-    if(ast_id(child) != TK_NOMINAL)
-      continue;
+    ast_t* provides = ast_childidx((i == 0) ? def : traits[i - 1], 3);
 
-    ast_t* provided_def = (ast_t*)ast_data(child);
+    for(ast_t* child = ast_child(provides); child != NULL;
+      child = ast_sibling(child))
+    {
+      if(ast_id(child) != TK_NOMINAL)
+        continue;
 
-    if((provided_def == NULL) || (ast_id(provided_def) != TK_TRAIT))
-      continue;
+      ast_t* provided_def = (ast_t*)ast_data(child);
 
-    if((provided_def == target_trait) ||
-      class_provides_trait(provided_def, target_trait))
-      return true;
+      if((provided_def == NULL) || (ast_id(provided_def) != TK_TRAIT))
+        continue;
+
+      if(provided_def == target_trait)
+      {
+        found = true;
+        break;
+      }
+
+      size_t seen = 0;
+
+      while((seen < count) && (traits[seen] != provided_def))
+        seen++;
+
+      if(seen < count)
+        continue;
+
+      if((count * sizeof(ast_t*)) == size)
+      {
+        ast_t** bigger = (ast_t**)ponyint_pool_alloc_size(size * 2);
+        memcpy(bigger, traits, size);
+
+        if(traits != on_stack)
+          ponyint_pool_free_size(size, traits);
+
+        traits = bigger;
+        size *= 2;
+      }
+
+      traits[count++] = provided_def;
+    }
   }
 
-  return false;
+  if(traits != on_stack)
+    ponyint_pool_free_size(size, traits);
+
+  return found;
+}
+
+// Whether the definition `def` has a method with the name of each method of the
+// interface definition `interface`.
+static bool has_all_method_names(ast_t* def, ast_t* interface)
+{
+  for(ast_t* member = ast_child(ast_childidx(interface, 4)); member != NULL;
+    member = ast_sibling(member))
+  {
+    ast_t* m = member;
+
+    if(ast_id(m) == TK_METHODGROUP)
+      m = ast_child(m);
+
+    if(ast_get(def, ast_name(ast_childidx(m, 1))) == NULL)
+      return false;
+  }
+
+  return true;
+}
+
+bool defs_rule_out_subtype(ast_t* sub, ast_t* super)
+{
+  if(ast_id(sub) != TK_NOMINAL)
+    return false;
+
+  ast_t* sub_def = (ast_t*)ast_data(sub);
+
+  if(sub_def == NULL)
+    return false;
+
+  switch(ast_id(sub_def))
+  {
+    case TK_PRIMITIVE:
+    case TK_CLASS:
+    case TK_ACTOR:
+      break;
+
+    default:
+      return false;
+  }
+
+  switch(ast_id(super))
+  {
+    case TK_UNIONTYPE:
+      for(ast_t* child = ast_child(super); child != NULL;
+        child = ast_sibling(child))
+      {
+        if(!defs_rule_out_subtype(sub, child))
+          return false;
+      }
+
+      return true;
+
+    case TK_ISECTTYPE:
+      for(ast_t* child = ast_child(super); child != NULL;
+        child = ast_sibling(child))
+      {
+        if(defs_rule_out_subtype(sub, child))
+          return true;
+      }
+
+      return false;
+
+    case TK_TUPLETYPE:
+      return true;
+
+    case TK_NOMINAL:
+    {
+      ast_t* super_def = (ast_t*)ast_data(super);
+
+      if((super_def == NULL) || (super_def == sub_def) ||
+        is_bare_cap_set(super))
+        return false;
+
+      switch(ast_id(super_def))
+      {
+        case TK_PRIMITIVE:
+        case TK_CLASS:
+        case TK_ACTOR:
+          return true;
+
+        case TK_STRUCT:
+          // A bare type is a subtype of Pointer[None].
+          return !is_pointer(super);
+
+        case TK_TRAIT:
+          return !class_provides_trait(sub_def, super_def);
+
+        case TK_INTERFACE:
+          return !has_all_method_names(sub_def, super_def);
+
+        default:
+          return false;
+      }
+    }
+
+    default:
+      return false;
+  }
 }
 
 static bool nominal_typeargs_compatible(ast_t* a, ast_t* b, pass_opt_t* opt)
