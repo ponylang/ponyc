@@ -29,6 +29,15 @@ bool check_match_fallthrough(pass_opt_t* opt, ast_t* match);
 overlap_t match_types_overlap(ast_t* operand, ast_t* pattern,
   pass_opt_t* opt);
 
+/**
+ * The same as match_types_overlap, but for two same-arity tuples, one pair of
+ * elements that can't share a runtime type is a proof. This is only right for
+ * an element of a tuple that a match checks completely before the element that
+ * the proof exempts.
+ */
+overlap_t match_earlier_element_overlap(ast_t* operand, ast_t* pattern,
+  pass_opt_t* opt);
+
 PONY_EXTERN_C_END
 
 #endif
