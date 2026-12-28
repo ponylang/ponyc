@@ -3407,6 +3407,457 @@ TEST_F(JoinedSignatureTest, ElementsKeepTheMoreSpecificType)
   }
 }
 
+// Where A can only be a V, a result type that names A can replace one that
+// names V. It can't if the two differ in another way, or if each names A where
+// the other names V. Then the call has both.
+TEST_F(JoinedSignatureTest, WhichResultTypeIsMoreSpecificInAnIftype)
+{
+  const std::string decls =
+    "interface Make\n"
+    "  new box create()\n"
+    "interface val MakeVal\n"
+    "  new val create()\n"
+    "class C\n"
+    "  new ref create() => None\n"
+    "class val V\n"
+    "  new val create() => None\n"
+    "class val Boxed\n"
+    "  new val create() => None\n"
+    "trait val T1\n"
+    "trait val T2\n"
+    "class val Box[X: Any #any]\n"
+    "  new val create() => None\n"
+    "class val Two[X: Any #any, Y: Any #any]\n"
+    "  new val create() => None\n"
+    "type Same[X] is X\n"
+    "type Duplicate is (MakeVal val | MakeVal val)\n"
+    // The type argument for X makes the type parameter of the lambda type
+    // constructable or not in Rec, WithT1 and WithSame, and through Outer. In
+    // the other recursive aliases it doesn't.
+    "type Rec[X: Any val] is (None | {[Z: X](Z)} val | Box[Rec[X]])\n"
+    "type Outer[X: Any val] is (None | Box[Rec[X]] | Box[Outer[X]])\n"
+    "type Plain[X: Any val] is (None | {(X)} val | Box[Plain[X]])\n"
+    "type WithT1[X: Any val] is\n"
+    "  (None | {[Z: (X & T1)](Z)} val | Box[WithT1[X]])\n"
+    "type WithSame[X: Any val] is\n"
+    "  (None | {[Z: Same[X]](Z)} val | Box[WithSame[X]])\n"
+    "type WithMake[X: Any val] is\n"
+    "  (None | {[Z: (X & MakeVal val)](Z)} val | Box[WithMake[X]])\n"
+    "type InUnion[X: Any val] is\n"
+    "  (None | {[Z: (X | None)](Z)} val | Box[InUnion[X]])\n"
+    "type OrNone[X: Any val] is (X | None)\n"
+    "type InAliasUnion[X: Any val] is\n"
+    "  (None | {[Z: OrNone[X]](Z)} val | Box[InAliasUnion[X]])\n"
+    "type InDuplicate[X: Any val] is\n"
+    "  (None | {[Z: (X | X)](Z)} val | Box[InDuplicate[X]])\n"
+    "type InBox[X: Any val] is\n"
+    "  (None | {[Z: Box[X] val](Z)} val | Box[InBox[X]])\n"
+    // These two aren't recursive, and Tree is.
+    "type Lambda[X: Any val] is {[Z: X](Z)} val\n"
+    "type Lambda2[X: Any val, Y: Any val] is {[Z: (X & Y)](Z)} val\n"
+    "type Tree is Box[(Tree | None)]\n";
+
+  struct specific_case_t
+  {
+    // The type parameters, and the condition of the iftype.
+    const char* params;
+    const char* condition;
+    const char* type;
+    const char* other;
+    bool more_specific;
+  };
+
+  const char* const a = "A: Any val";
+  const char* const make = "A: MakeVal val";
+  const char* const view = "U: Make #read, A: Any #read";
+
+  const specific_case_t cases[] =
+  {
+    {a, "A <: V", "Box[A]", "Box[V]", true},
+    {a, "A <: V", "Two[A, A]", "Two[A, V]", true},
+    {a, "A <: V", "Two[A, V]", "Two[V, A]", false},
+
+    // A viewpoint that names a type parameter, and a type that names none.
+    {"A: Any #read", "A <: C ref", "Box[box->A]", "Box[C box]", true},
+    {view, "A <: C ref", "Box[U->A]", "Box[U->C ref]", true},
+
+    // Tree is recursive, so it is compared as one type.
+    {a, "A <: Tree", "Box[A]", "Box[Tree]", true},
+    {a, "A <: Tree", "Box[(A | T1)]", "Box[(Tree | T1)]", true},
+    {a, "A <: Tree", "Box[(A | Tree)]", "Box[Tree]", true},
+
+    // Two unions, and a union and one type.
+    {a, "A <: V", "Box[(A | T1)]", "Box[(V | T1)]", true},
+    {a, "A <: V", "Box[A]", "Box[(A | V)]", true},
+    {a, "A <: V", "Box[(A | V)]", "Box[V]", true},
+    {a, "A <: V", "Box[Box[(A | V)]]", "Box[Box[V]]", true},
+
+    // Only the order of the members differs in the second type argument.
+    {a, "A <: V", "Two[A, (T1 | T2)]", "Two[V, (T2 | T1)]", true},
+
+    // An intersection and one type.
+    {a, "A <: V", "Box[{(A): A} val]",
+      "Box[({(A): A} val & {(V): V} val)]", true},
+    {a, "A <: V", "Box[({(A): A} val & {(V): V} val)]",
+      "Box[{(V): V} val]", true},
+    {a, "A <: V", "Two[A, (T1 & T1)]", "Two[V, T1]", false},
+    {a, "A <: V", "Two[A, T1]", "Two[V, (T1 & T1)]", false},
+
+    // The same in a lambda type, with its own type parameter in the members.
+    {a, "A <: V",
+      "Box[{[Z: Any val](Z, A): ({(Z): V} val & {(Z): V} val)} val]",
+      "Box[{[Z: Any val](Z, V): {(Z): V} val} val]", false},
+
+    // A union and an intersection. The intersection counts as one type.
+    {a, "A <: V", "Box[({(A): A} val | ({(A): V} val & {(V): A} val))]",
+      "Box[({(A): V} val & {(V): A} val)]", true},
+
+    // V makes a type parameter constructable. A only does if its declared
+    // constraint does, as in `make`.
+    {a, "A <: V", "Box[{[Z: A](Z)} val]", "Box[{[Z: V](Z)} val]", false},
+    {make, "A <: V", "Box[{[Z: A](Z)} val]", "Box[{[Z: V](Z)} val]", true},
+    {a, "A <: V", "Box[Rec[A]]", "Box[Rec[V]]", false},
+    {make, "A <: V", "Box[Rec[A]]", "Box[Rec[V]]", true},
+    {a, "A <: V", "Box[Outer[A]]", "Box[Outer[V]]", false},
+    {make, "A <: V", "Box[Outer[A]]", "Box[Outer[V]]", true},
+    {a, "A <: V", "Box[Plain[A]]", "Box[Plain[V]]", true},
+
+    {a, "A <: V", "Box[{[Z: (A & T1)](Z)} val]",
+      "Box[{[Z: (V & T1)](Z)} val]", false},
+    {a, "A <: V", "Box[WithT1[A]]", "Box[WithT1[V]]", false},
+    {a, "A <: V", "Box[WithSame[A]]", "Box[WithSame[V]]", false},
+    {a, "A <: V", "Box[WithMake[A]]", "Box[WithMake[V]]", true},
+    {a, "A <: V", "Box[InUnion[A]]", "Box[InUnion[V]]", true},
+    {a, "A <: V", "Box[InAliasUnion[A]]", "Box[InAliasUnion[V]]", true},
+    {a, "A <: V", "Box[InDuplicate[A]]", "Box[InDuplicate[V]]", true},
+    {a, "A <: V", "Box[InBox[A]]", "Box[InBox[V]]", true},
+    {a, "A <: V", "Box[Lambda[A]]", "Box[Lambda[V]]", false},
+    {make, "A <: V", "Box[Lambda[A]]", "Box[Lambda[V]]", true},
+    {a, "A <: V", "Box[Lambda[A]]", "Box[{[Z: V](Z)} val]", false},
+    {a, "A <: V", "Two[A, Lambda[V]]", "Two[V, {[Z: V](Z)} val]", true},
+    {a, "A <: V", "Two[A, {[Z: V](Z)} val]", "Two[V, Lambda[V]]", true},
+    {a, "A <: V", "Box[Lambda2[A, MakeVal val]]",
+      "Box[Lambda2[V, MakeVal val]]", true},
+    {a, "A <: V", "Box[Lambda2[A, T1]]", "Box[Lambda2[V, T1]]", false},
+
+    // The type parameters of two lambda types count as the same.
+    {a, "A <: V", "Two[A, {[Z: Any val, Y: Box[Z]](): Y} val]",
+      "Two[V, {[Z: Any val, Y: Box[Z]](): Box[Z]} val]", true},
+    {a, "A <: V", "Two[A, {[Z: V](): Z} val]", "Two[V, {[Z: V](): V} val]",
+      true},
+
+    // The compiler reduces Duplicate to a MakeVal, but a type parameter with
+    // that constraint isn't constructable.
+    {a, "A <: V", "Two[A, {[Z: Duplicate](Z)} val]",
+      "Two[V, {[Z: MakeVal val](Z)} val]", false},
+    {a, "A <: V", "Two[A, Rec[Duplicate]]", "Two[V, Rec[MakeVal val]]", false},
+    {a, "A <: V", "Two[A, Plain[Duplicate]]", "Two[V, Plain[MakeVal val]]",
+      true},
+    {a, "A <: V", "Two[A, Duplicate]", "Two[V, MakeVal val]", true},
+
+    // Only one of the two has a default, or lets a call infer the type
+    // argument.
+    {a, "A <: V", "Two[A, {[Z: Any val = V](Z)} val]",
+      "Two[V, {[Z: Any val](Z)} val]", false},
+    {a, "A <: V", "Two[A, {[Z: Any val](Same[Z])} val]",
+      "Two[V, {[Z: Any val](Z)} val]", false},
+
+  };
+
+  for(const auto& c : cases)
+  {
+    for(const char* receiver : {"(I1[$A] | I2[$A])", "(I2[$A] | I1[$A])",
+      "(I1[$A] & I2[$A])", "(I2[$A] & I1[$A])"})
+    {
+      std::string params = c.params;
+      std::string args = (params[0] == 'U') ? "U, A" : "A";
+      std::string recv = receiver;
+
+      for(size_t i; (i = recv.find("$A")) != std::string::npos; )
+        recv.replace(i, 2, args);
+
+      std::string type = c.type;
+      std::string both = type + " | " + c.other;
+      std::string src = decls +
+        "interface val I1[" + params + "]\n"
+        "  fun f(): " + type + "\n"
+        "interface val I2[" + params + "]\n"
+        "  fun f(): " + c.other + "\n"
+        "primitive Q\n"
+        "  fun q[" + params + "](x: " + recv + "): ($R | None) =>\n"
+        "    let out = iftype " + c.condition + " then x.f() else None end\n"
+        "    out\n";
+      SCOPED_TRACE(both + " of " + recv);
+
+      // Two classes can't be in an intersection.
+      if(!c.more_specific && (recv.find(" & I") != std::string::npos))
+      {
+        src.replace(src.find("$R"), 2, both);
+        DO(check(src, no_type));
+        continue;
+      }
+
+      std::string one = src;
+      one.replace(one.find("$R"), 2, type);
+      DO(check(one, c.more_specific ? NULL :
+        "function body isn't the result type"));
+      one = src;
+      one.replace(one.find("$R"), 2, c.other);
+      DO(check(one, "function body isn't the result type"));
+      src.replace(src.find("$R"), 2, both);
+      DO(check(src, NULL));
+    }
+  }
+}
+
+// The type argument of an interface doesn't make a type parameter of a lambda
+// type in it constructable, and the one of an alias does. So it doesn't matter
+// if the members are one interface or two with the same text.
+TEST_F(JoinedSignatureTest, LambdaResultTypesOfGenericInterfacesInAnIftype)
+{
+  const std::string decls =
+    "interface val MakeVal\n"
+    "  new val create()\n"
+    "class val V\n"
+    "  new val create() => None\n"
+    "class val Box[X: Any #any]\n"
+    "interface val I[X: Any val]\n"
+    "  fun f(): Box[{[Z: X](Z)} val]\n"
+    "interface val J[X: Any val]\n"
+    "  fun f(): Box[{[Z: X](Z)} val]\n"
+    "primitive Q\n";
+
+  for(const char* receiver : {"(I[A] | I[V])", "(I[V] | I[A])",
+    "(I[A] | J[V])", "(J[V] | I[A])", "(I[A] | J[V] | I[V])",
+    "(J[V] | I[V] | I[A])", "(I[V] | I[A] | J[V])", "(I[A] & I[V])",
+    "(J[V] & I[A])"})
+  {
+    for(const char* constraint : {"Any val", "MakeVal val"})
+    {
+      DO(check(decls +
+        "  fun q[A: " + constraint + "](x: " + receiver + ") =>\n"
+        "    iftype A <: V then\n"
+        "      let y: Box[{[Z: A](Z)} val] = x.f()\n"
+        "    end\n", NULL));
+    }
+  }
+}
+
+// L and M have the same text. If a type is more specific than one of two types
+// that are the same, it is more specific than the other one, too.
+TEST_F(JoinedSignatureTest, ResultTypesFromTwoAliasesInAnyOrder)
+{
+  const std::string decls =
+    "class val V\n"
+    "  new val create() => None\n"
+    "class val Box[X: Any #any]\n"
+    "  new val create() => None\n"
+    "type L[X: Any val] is {[Z: X](Z)} val\n"
+    "type M[X: Any val] is {[Z: X](Z)} val\n"
+    "interface val I1[A: Any val]\n"
+    "  fun f(): Box[L[A]]\n"
+    "interface val I2\n"
+    "  fun f(): Box[M[V]]\n"
+    "interface val I3\n"
+    "  fun f(): Box[L[V]]\n"
+    "interface val I4\n"
+    "  fun f(): Box[{[Z: V](Z)} val]\n"
+    "primitive Q\n"
+    "  fun q[A: Any val](x: ";
+  std::vector<std::string> members = {"I1[A]", "I2", "I3", "I4"};
+  std::sort(members.begin(), members.end());
+
+  do
+  {
+    std::string receiver = "(" + members[0] + " | " + members[1] + " | " +
+      members[2] + " | " + members[3] + ")";
+    std::string src = decls + receiver + "): $R =>\n"
+      "    let out = iftype A <: V then x.f() else None end\n"
+      "    out\n";
+    std::string one = src;
+    one.replace(one.find("$R"), 2, "(Box[L[A]] | None)");
+    DO(check(one, "function body isn't the result type"));
+    src.replace(src.find("$R"), 2, "(Box[L[A]] | Box[M[V]] | None)");
+    DO(check(src, NULL));
+  } while(std::next_permutation(members.begin(), members.end()));
+}
+
+// Z can only be a V, also without an iftype. The two types are the same, but
+// their type arguments aren't written the same. No type is an intersection of
+// two classes, so the call needs to find that one is more specific.
+TEST_F(JoinedSignatureTest, LambdaTypeWithItsOwnTypeParameterOfOneType)
+{
+  static const char* const cases[][2] =
+  {
+    {"{[Z: V](): Z} val", "{[Z: V](): V} val"},
+    {"{[Z: (V | V)](): Z} val", "{[Z: (V | V)](): V} val"},
+    {"{[Z: V, Y: Z](): Y} val", "{[Z: V, Y: Z](): V} val"},
+    {"GivesZ", "GivesV"},
+    {"Alias[U8]", "GivesV"},
+    {"{(): GivesZ} val", "{(): GivesV} val"},
+    {"{(GivesZ)} val", "{(GivesV)} val"},
+    {"GivesOf[V]", "GivesV"}
+  };
+
+  for(const auto& c : cases)
+  {
+    for(const char* receiver : {"(I1 & I2)", "(I2 & I1)"})
+    {
+      DO(check(std::string(
+        "class val V\n"
+        "class val Box[X: Any #any]\n"
+        "type GivesZ is {[Z: V](): Z} val\n"
+        "type GivesV is {[Z: V](): V} val\n"
+        "type Alias[X: Any val] is GivesZ\n"
+        "type GivesOf[X: Any val] is {[Z: X](): Z} val\n"
+        "interface val I1\n"
+        "  fun f(): Box[") + c[0] + "]\n"
+        "interface val I2\n"
+        "  fun f(): Box[" + c[1] + "]\n"
+        "primitive Q\n"
+        "  fun q(x: " + receiver + ") => x.f()\n", NULL));
+    }
+  }
+}
+
+// The two result types have the same values, whatever X is in Phantom. The
+// lambda types in them have different rules for the type argument of a call. So
+// neither type can replace the other, in either order of the members, and `y`
+// isn't a field of one type.
+TEST_F(JoinedSignatureTest, EquivalentResultTypesWithDifferentLambdaTypes)
+{
+  const std::string decls =
+    "interface val MakeVal\n"
+    "  new val create()\n"
+    "class val V\n"
+    "class val Box[X: Any #any]\n"
+    "class val Two[X: Any val, Y: Any val]\n"
+    "  let y: Y\n"
+    "  new val create(y': Y) => y = y'\n"
+    "type Same[X] is X\n"
+    "type Duplicate is (MakeVal val | MakeVal val)\n"
+    "type Rec[X: Any val] is (None | {[Z: X](Z)} val | Box[Rec[X]])\n"
+    "type Phantom[X: Any val] is (None | Box[Phantom[X]])\n";
+
+  const char* const cases[][2] =
+  {
+    {"{[Z: Any val = V](Z)} val", "{[Z: Any val](Z)} val"},
+    {"{[Z: Any val](Same[Z])} val", "{[Z: Any val](Z)} val"},
+    {"{[Z: Duplicate](Z)} val", "{[Z: MakeVal val](Z)} val"},
+    {"Rec[Duplicate]", "Rec[MakeVal val]"}
+  };
+
+  for(const auto& c : cases)
+  {
+    for(const char* receiver : {"(I1[A] | I2)", "(I2 | I1[A])"})
+    {
+      SCOPED_TRACE(std::string(c[0]) + " of " + receiver);
+      std::string src = decls +
+        "interface val I1[A: Any val]\n"
+        "  fun f(): Two[Phantom[A], " + c[0] + "]\n"
+        "interface val I2\n"
+        "  fun f(): Two[Phantom[V], $Y]\n"
+        "primitive Q\n"
+        "  fun q[A: Any val](x: " + receiver + ") =>\n"
+        "    iftype A <: V then x.f().y end\n";
+      std::string same = src;
+      same.replace(same.find("$Y"), 2, c[0]);
+      DO(check(same, NULL));
+      src.replace(src.find("$Y"), 2, c[1]);
+      DO(check(src, "can't lookup field y"));
+    }
+  }
+}
+
+// The branches have equivalent types, and only one of the lambda types has a
+// default type argument. The `if` has both types, in either order.
+TEST_F(JoinedSignatureTest, BranchesWithDifferentGenericLambdaTypes)
+{
+  const std::string decls =
+    "type WithDefault is {[Z: Any val = U8](): None} val\n"
+    "type NoDefault is {[Z: Any val](): None} val\n"
+    "class val Holder[T: Any val]\n"
+    "  let handler: T\n"
+    "  new val create(handler': T) => handler = handler'\n"
+    "struct S[T: Any val]\n"
+    "  new create() => None\n"
+    "primitive Q\n"
+    "  fun q(c: Bool, a: Holder[WithDefault], b: Holder[NoDefault]) =>\n"
+    "    let x = ";
+
+  for(const char* value : {"if c then a else b end",
+    "if c then b else a end"})
+  {
+    DO(check(decls + value + "\n    x.handler\n",
+      "can't lookup field handler"));
+    std::string typed = decls + value + "\n    x.handler[U8]()\n";
+    typed.replace(typed.find("let x"), 5, "let x: Holder[NoDefault]");
+    DO(check(typed, NULL));
+  }
+
+  for(const char* value : {
+    "if c then S[WithDefault] else S[NoDefault] end",
+    "if c then S[NoDefault] else S[WithDefault] end"})
+    DO(check(decls + value + "\n", "a struct can't be a member of a union"));
+}
+
+// If the comparison of two types is too large to finish, the call is an error.
+// Each member of one union is compared with the members of the other up to the
+// same one. If they're in reverse order, that's about count * count / 2
+// comparisons, and GUARD_WORK_LIMIT is 100,000.
+TEST_F(JoinedSignatureTest, TooLargeToDecideWhichResultTypeIsMoreSpecific)
+{
+  const size_t count = 460;
+  std::string decls = "class val V\nclass val Box[X: Any val]\n";
+  std::string forward;
+  std::string backward;
+
+  for(size_t i = 0; i < count; i++)
+  {
+    std::string name = "N" + std::to_string(i);
+    decls += "primitive " + name + "\n";
+    forward += " | " + name;
+    backward = " | " + name + backward;
+  }
+
+  std::string first = "Box[(A" + forward + ")]";
+  std::string second = "Box[(V" + backward + ")]";
+
+  auto call = [&](const std::string& a, const std::string& b,
+    const std::string& receiver, const char* body)
+  {
+    return std::string(prelude) + decls +
+      "interface val I1[A: Any val]\n"
+      "  fun f(): " + a + "\n"
+      "interface val I2\n"
+      "  fun f(): " + b + "\n"
+      "primitive Q\n"
+      "  fun q[A: Any val](x: " + receiver + ") =>\n"
+      "    " + body + "\n";
+  };
+
+  for(const char* receiver : {"(I1[A] | I2)", "(I2 | I1[A])"})
+  {
+    DO(check(call(first, second, receiver, "iftype A <: V then x.f() end"),
+      no_type));
+
+    // W and H are equivalent, but neither is more specific. If two elements
+    // can't be joined, the call gives a union of two tuples, and code can't
+    // read an element of that.
+    DO(check(call("((" + first + " | W), U8)", "((" + second + " | H), U8)",
+      receiver, "iftype A <: V then x.f()._1 end"),
+      "can't lookup by name on a tuple"));
+  }
+
+  // The same size in the same order.
+  DO(check(call(first, "Box[(V" + forward + ")]", "(I1[A] | I2)",
+    "iftype A <: V then x.f() end"), NULL));
+
+  // Without the iftype, A isn't equivalent to another type. So neither type is
+  // more specific, and they don't have to be compared for that.
+  DO(check(call(first, second, "(I1[A] | I2)", "x.f()"), NULL));
+}
+
 // The elements of the outer tuples are aliases for tuples with a lambda type.
 TEST_F(JoinedSignatureTest, LambdaInANestedEquivalentTuple)
 {

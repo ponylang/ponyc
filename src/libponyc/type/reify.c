@@ -3685,7 +3685,7 @@ static bool covers_type(ast_t* type, ast_t* other, size_t i,
   token_id kind = join_kind(members_of, i);
   ast_t* joined = type_join(opt, kind, i != 0, type, other);
   bool covers = (joined != NULL) && (type_same_tree(joined, type) ||
-    guard_type_is_more_specific(joined, type, opt) ||
+    guard_type_is_more_specific(joined, type, NULL, opt) ||
     (types_are_equivalent(joined, type, opt) &&
     guard_equivalent_types_merge(joined, type, opt)));
   ast_free_unattached(joined);

@@ -1359,7 +1359,7 @@ The types of a parameter are combined the other way around: the intersection on 
 
 If the methods return one class with type arguments that are equivalent but not the same, such as `C[WidthFirst]` and `C[HeightFirst]`, a call on a union now gives `(C[WidthFirst] | C[HeightFirst])`. You can't read a field of a union, so give the result one of the types first: `let c: C[WidthFirst] = x.f()`. The same goes for an element of the tuple that an `if`, a `match` or an array literal gives for two equivalent tuples.
 
-There's one exception to both. If two types only differ where one has a type parameter and the other has a type that is equivalent to it, the result has the type parameter, whatever the order is. In an `iftype A <: F64`, `Array[A]` and `Array[F64]` give an `Array[A]`.
+There's one exception to both. If two types only differ where one has a type parameter and the other has a type that is equivalent to it, the result has the type parameter, whatever the order is. In an `iftype A <: F64`, `Array[A]` and `Array[F64]` give an `Array[A]`. If the types have generic lambda types in them, those also have to take the same type arguments, have defaults for the same ones, and let a call infer the same ones. If `A` is declared as `A: Any val`, `{[Z: A](Z)} val` and `{[Z: F64](Z)} val` both stay in that `iftype`, because only the second one needs a concrete type argument.
 
 `ponyc` can't infer `A` for a parameter such as `Iterator[A]` from a union of two equivalent types. So `Iter(shapes.values())` needs its type argument now, if `shapes` is an `(Array[WidthFirst] | Array[HeightFirst])`: `Iter[WidthFirst](shapes.values())`.
 

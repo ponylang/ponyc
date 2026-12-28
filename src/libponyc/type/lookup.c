@@ -2969,7 +2969,7 @@ static bool field_stands_for(pass_opt_t* opt, deferred_reification_t* a,
 
   ast_t* a_type = field_type(opt, a);
   ast_t* b_type = field_type(opt, b);
-  bool ok = guard_type_is_more_specific(a_type, b_type, opt) ||
+  bool ok = guard_type_is_more_specific(a_type, b_type, NULL, opt) ||
     (types_are_equivalent(a_type, b_type, opt) &&
     guard_equivalent_types_merge(a_type, b_type, opt));
   ast_free_unattached(a_type);

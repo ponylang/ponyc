@@ -110,7 +110,8 @@ bool types_are_equivalent(ast_t* a, ast_t* b, pass_opt_t* opt);
  * intersection of each two elements, also inside a union. If there is no such
  * tuple, a union has both, and an intersection isn't valid. NULL if the type
  * isn't valid: a union can't have a struct or a bare type as a member, and an
- * intersection can't have a class either.
+ * intersection can't have a class either. Also NULL if two members are too
+ * large to find out whether one is more specific.
  *
  * If one is more specific (see guard_type_is_more_specific), such as Array[A]
  * and not Array[F64] in an `iftype A <: F64`, it's that one. The caller frees
