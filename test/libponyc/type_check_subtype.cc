@@ -7041,6 +7041,137 @@ TEST_F(SubTypeTest, PairInBothOrdersCountsOnceForTheGuard)
   }
 }
 
+static size_t full_comparisons;
+
+static bool count_full_comparison(ast_t*, ast_t*, ast_t*, ast_t*, int)
+{
+  full_comparisons++;
+  return false;
+}
+
+TEST_F(SubTypeTest, AssumptionsWithOtherCapabilitiesInsideAreNotCompared)
+{
+  // Types in the same row differ at most in capabilities, in the order of
+  // members, and in which type parameter they name.
+  const std::vector<std::vector<const char*>> rows =
+  {
+    {"G[G[C ref]]", "G[G[C val]]", "G[G[C ref]] val"},
+    {"G[C iso]", "G[C iso^]"},
+    {"G[(C ref | D val)]", "G[(D val | C ref)]", "G[(C val | D ref)]",
+      "G[(C val | D val)]"},
+    {"G[(E ref & F ref)]", "G[(F ref & E ref)]", "G[(E val & F val)]"},
+    {"G[(C ref, D val)]", "G[(C val, D ref)]"},
+    {"G[L[C ref] ref]", "G[L[C val] ref]", "G[L[C ref] val]"},
+    {"G[X]", "G[Y]", "G[W]"},
+    {"G[(X | C ref)]", "G[(Y | C ref)]", "G[(W | C ref)]"},
+    {"G[P->C ref]", "G[P->C box]", "G[Q->C ref]"},
+    {"G[P->G[C ref]]", "G[P->G[C val]]"}
+  };
+
+  std::string src =
+    "class C\n"
+    "class D\n"
+    "interface E\n"
+    "  fun e(): None\n"
+    "interface F\n"
+    "  fun f(): None\n"
+    "class G[A: Any #any*]\n"
+    "type L[A: Any #any*] is (A | G[L[A]])\n"
+    "interface Test\n"
+    "  fun z[X: D val, Y: D val, W: D ref, P: D #read, Q: D #read](\n";
+
+  for(size_t row = 0; row < rows.size(); row++)
+  {
+    for(size_t i = 0; i < rows[row].size(); i++)
+    {
+      src += "    t" + std::to_string(row) + "_" + std::to_string(i) + ": " +
+        rows[row][i] + ",\n";
+    }
+  }
+
+  src += "    last: None)\n";
+  TEST_COMPILE(src.c_str());
+
+  // Enters (a, b) after the assumption (stored_a, stored_b). Returns whether
+  // the assumption answers it.
+  auto answers = [](ast_t* a, ast_t* b, ast_t* stored_a, ast_t* stored_b)
+  {
+    full_comparisons = 0;
+    EXPECT_EQ(-1, type_assume_enter_tagged(TYPE_ASSUME_SUBTYPE, stored_a,
+      stored_b, 0, count_full_comparison, false, 0, 0, NULL));
+    int found = type_assume_enter_tagged(TYPE_ASSUME_SUBTYPE, a, b, 0,
+      count_full_comparison, false, 0, 0, NULL);
+
+    if(found == -1)
+      type_assume_leave(TYPE_ASSUME_SUBTYPE);
+
+    type_assume_leave(TYPE_ASSUME_SUBTYPE);
+    return found == 0;
+  };
+
+  typedef std::vector<std::pair<std::string, std::string>> pairs_t;
+  auto has = [](const pairs_t& pairs, const char* a, const char* b)
+  {
+    for(auto& pair : pairs)
+    {
+      if(((pair.first == a) && (pair.second == b)) ||
+        ((pair.first == b) && (pair.second == a)))
+        return true;
+    }
+
+    return false;
+  };
+
+  const pairs_t same =
+  {
+    {"G[(C ref | D val)]", "G[(D val | C ref)]"},
+    {"G[(E ref & F ref)]", "G[(F ref & E ref)]"}
+  };
+
+  // These differ only in the capability of the type itself, or in which type
+  // parameter they name. An assumption about one can answer for the other.
+  const pairs_t compared =
+  {
+    {"G[G[C ref]]", "G[G[C ref]] val"},
+    {"G[X]", "G[Y]"},
+    {"G[(X | C ref)]", "G[(Y | C ref)]"},
+    {"G[P->C ref]", "G[Q->C ref]"}
+  };
+
+  for(size_t row = 0; row < rows.size(); row++)
+  {
+    for(size_t i = 0; i < rows[row].size(); i++)
+    {
+      for(size_t j = 0; j < rows[row].size(); j++)
+      {
+        const char* a_type = rows[row][i];
+        const char* b_type = rows[row][j];
+        SCOPED_TRACE(std::string(a_type) + ", " + b_type);
+        std::string prefix = "t" + std::to_string(row) + "_";
+        ast_t* a = type_of((prefix + std::to_string(i)).c_str());
+        ast_t* b = type_of((prefix + std::to_string(j)).c_str());
+        bool expected = (i == j) || has(same, a_type, b_type);
+        size_t count = has(compared, a_type, b_type) ? 1 : 0;
+
+        ASSERT_EQ(expected, type_assume_same(a, b, true));
+        ASSERT_EQ(expected, answers(a, a, b, a));
+        ASSERT_EQ(count, full_comparisons);
+        ASSERT_EQ(expected, answers(a, a, a, b));
+        ASSERT_EQ(count, full_comparisons);
+      }
+    }
+  }
+
+  // A repeated member doesn't make another type.
+  ast_t* once = type_of("t2_0");
+  ast_t* twice = ast_dup(once);
+  ast_t* members = ast_child(ast_childidx(twice, 2));
+  ast_append(members, ast_child(members));
+  ASSERT_TRUE(type_assume_same(once, twice, true));
+  ASSERT_TRUE(answers(once, once, twice, twice));
+  ast_free_unattached(twice);
+}
+
 TEST_F(SubTypeTest, CheckThatTakesTooLongKeepsItsOtherAnswers)
 {
   // The five methods of K and R reorder six type arguments, which makes the

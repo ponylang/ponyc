@@ -22,6 +22,7 @@ typedef struct
   ast_t* b;  // NULL for single-argument operations
   uint64_t a_key; // See type_key.
   uint64_t b_key;
+  uint64_t caps_key; // See caps_key, or 0 before that computes it.
   int tag;   // The caller's context for the assumption; see type_assume.h.
   int rests_on; // For a proven pair; see type_assume_leave_proven.
   size_t growth; // See type_assume_growth.
@@ -183,10 +184,13 @@ static bool members_same(ast_t* a, ast_t* b, bool caps)
 
 // The capability comparison follows the subtype cache's fingerprint
 // (subtype_cache.c, fingerprint_node): if the two differ, a cycle can close on
-// an assumption whose answer differs from the query's. Without `caps`, a type
-// parameter's recorded changes still count, so the types that match one
-// query that way are finitely many, up to repeated union and intersection
-// members: type_assume_growth relies on that.
+// an assumption whose answer differs from the query's. If this finds two types
+// the same, type_key has to be equal for them. With `caps`, add_caps has to
+// return the same for them too. Otherwise a lookup misses a pair that answers
+// it.
+// Without `caps`, a type parameter's recorded changes still count, so the types
+// that match one query that way are finitely many, up to repeated union and
+// intersection members: type_assume_growth relies on that.
 // Structural comparison never re-enters the subtype machinery, as semantic
 // equivalence (is_eqtype) would on every type argument.
 bool type_assume_same(ast_t* query, ast_t* stored, bool caps)
@@ -426,20 +430,103 @@ static uint64_t hash_ref_by_method(ast_t* ref, void* arg)
 // A number that is equal for two types that are the same for type_assume_same,
 // with or without capabilities. It's also equal if they name other type
 // parameters of the same methods, because an assumption can answer such a query
-// (is_assumption_instance in subtype.c). Comparing the keys first saves most of
-// the comparisons with the pairs in the stacks.
+// (is_assumption_instance in subtype.c).
 static uint64_t type_key(ast_t* type)
 {
   return type_key_with(type, hash_ref_by_method, NULL);
 }
 
 
-// Append '(a, b)' to `stack`, growing the buffer if needed.
-static void push_entry(assume_stack_t* stack, ast_t* a, ast_t* b,
-  uint64_t a_key, uint64_t b_key, int tag, int rests_on)
+// Adds the capabilities of the types inside `type` to `key`, but not the
+// capabilities of `type` itself. An assumption about the structure of two types
+// ignores their own capabilities (assumption_implies in subtype.c), so a key
+// that had them could differ for a query that the assumption answers.
+static uint64_t add_caps(uint64_t key, ast_t* type)
+{
+  if(type == NULL)
+    return key;
+
+  // As in type_key_with, neither the order of the members of a union or an
+  // intersection nor a repeated member counts.
+  bool any_order = (ast_id(type) == TK_UNIONTYPE) ||
+    (ast_id(type) == TK_ISECTTYPE);
+  uint64_t least = UINT64_MAX;
+  uint64_t greatest = 0;
+
+  for(ast_t* part = next_part(type, NULL); part != NULL;
+    part = next_part(type, part))
+  {
+    token_id id = ast_id(part);
+    uint64_t part_key = any_order ? 1 : key;
+
+    if((id == TK_NOMINAL) || (id == TK_TYPEALIASREF) ||
+      (id == TK_TYPEPARAMREF))
+    {
+      token_id cap = (id == TK_NOMINAL) ? type_cap(part) :
+        type_start_cap(part);
+      part_key = add_key(add_key(part_key, cap), type_eph(part));
+
+      // Tell apart (A ref | B val) and (A val | B ref). An assumption can
+      // answer a query that names another type parameter, so leave out which
+      // one this is.
+      if(any_order && (id != TK_TYPEPARAMREF))
+        part_key = add_key(part_key, (uintptr_t)ast_data(part));
+    }
+
+    part_key = add_caps(part_key, part);
+
+    if(!any_order)
+      key = part_key;
+
+    if(part_key < least)
+      least = part_key;
+
+    if(part_key > greatest)
+      greatest = part_key;
+  }
+
+  return any_order ? add_key(add_key(key, least), greatest) : key;
+}
+
+
+// A number that is equal for two pairs if one can answer the other. type_key
+// ignores capabilities, so thousands of the pairs that one check compares can
+// have the same type keys.
+static uint64_t caps_key(assume_entry_t* entry)
+{
+  if(entry->caps_key == 0)
+  {
+    uint64_t key = add_caps(add_key(add_caps(1, entry->a), 1), entry->b);
+    entry->caps_key = (key != 0) ? key : 1;
+  }
+
+  return entry->caps_key;
+}
+
+
+static assume_entry_t make_entry(ast_t* a, ast_t* b)
 {
   pony_assert(a != NULL);
 
+  assume_entry_t entry;
+  entry.a = a;
+  entry.b = b;
+  entry.a_key = type_key(a);
+  entry.b_key = type_key(b);
+  entry.caps_key = 0;
+  entry.tag = 0;
+  entry.rests_on = 0;
+  entry.growth = 0;
+  entry.size = 0;
+  entry.alias_size = SIZE_MAX;
+  entry.repeat = false;
+  return entry;
+}
+
+
+// Append `entry` to `stack`, growing the buffer if needed.
+static void push_entry(assume_stack_t* stack, assume_entry_t entry)
+{
   if((stack == &assume_stacks[TYPE_ASSUME_SUBTYPE]) && (stack->len == 0))
     forget_in_scope();
 
@@ -453,47 +540,50 @@ static void push_entry(assume_stack_t* stack, ast_t* a, ast_t* b,
     stack->cap = new_cap;
   }
 
-  stack->entries[stack->len].a = a;
-  stack->entries[stack->len].b = b;
-  stack->entries[stack->len].a_key = a_key;
-  stack->entries[stack->len].b_key = b_key;
-  stack->entries[stack->len].tag = tag;
-  stack->entries[stack->len].rests_on = rests_on;
-  stack->entries[stack->len].growth = 0;
-  stack->entries[stack->len].size = 0;
-  stack->entries[stack->len].alias_size = SIZE_MAX;
-  stack->entries[stack->len].repeat = false;
+  stack->entries[stack->len] = entry;
   stack->len++;
 }
 
 
-// Whether `entry` answers the query '(a, b)' made under `tag`. An assumption
-// that `implies` accepts has the same types as the query, apart from their
-// capabilities and from which type parameters of a method they name, so its
-// keys are equal too.
-static bool entry_answers(assume_entry_t* entry, ast_t* a, ast_t* b,
-  uint64_t a_key, uint64_t b_key, int tag, type_assume_implies_t implies)
+// Append a copy of `entry` to `stack`, a proven or a refuted stack. Those own
+// their ASTs, so this copies the ASTs too.
+static void push_copy(assume_stack_t* stack, assume_entry_t entry, int tag,
+  int rests_on)
 {
-  if((entry->tag != tag) || (entry->a_key != a_key) ||
-    (entry->b_key != b_key))
-    return false;
-
-  return (type_assume_same(a, entry->a, true) &&
-    type_assume_same(b, entry->b, true)) ||
-    ((implies != NULL) && (b != NULL) && (entry->b != NULL) &&
-      implies(a, b, entry->a, entry->b, tag));
+  entry.a = ast_dup(entry.a);
+  entry.b = (entry.b != NULL) ? ast_dup(entry.b) : NULL;
+  entry.tag = tag;
+  entry.rests_on = rests_on;
+  push_entry(stack, entry);
 }
 
 
-static bool is_refuted(type_assume_op_t op, ast_t* a, ast_t* b,
-  uint64_t a_key, uint64_t b_key, int refute_tag)
+// Whether `entry` answers `query` under `tag`. An assumption that `implies`
+// accepts has the same types as the query, apart from the capabilities of the
+// two types themselves and from which type parameters of the same method they
+// name. The keys leave out both, so the keys of the two pairs are equal.
+static bool entry_answers(assume_entry_t* entry, assume_entry_t* query,
+  int tag, type_assume_implies_t implies)
+{
+  if((entry->tag != tag) || (entry->a_key != query->a_key) ||
+    (entry->b_key != query->b_key) || (caps_key(entry) != caps_key(query)))
+    return false;
+
+  return (type_assume_same(query->a, entry->a, true) &&
+    type_assume_same(query->b, entry->b, true)) ||
+    ((implies != NULL) && (query->b != NULL) && (entry->b != NULL) &&
+      implies(query->a, query->b, entry->a, entry->b, tag));
+}
+
+
+static bool is_refuted(type_assume_op_t op, assume_entry_t* query,
+  int refute_tag)
 {
   assume_stack_t* refuted = &refuted_stacks[op];
 
   for(size_t i = 0; i < refuted->len; i++)
   {
-    if(entry_answers(&refuted->entries[i], a, b, a_key, b_key, refute_tag,
-      NULL))
+    if(entry_answers(&refuted->entries[i], query, refute_tag, NULL))
       return true;
   }
 
@@ -506,9 +596,7 @@ int type_assume_enter_tagged(type_assume_op_t op, ast_t* a, ast_t* b,
   size_t min_proven_rests_on, int* rests_on)
 {
   pony_assert(op < TYPE_ASSUME_OP_COUNT);
-  pony_assert(a != NULL);
-  uint64_t a_key = type_key(a);
-  uint64_t b_key = type_key(b);
+  assume_entry_t query = make_entry(a, b);
 
   // Walk existing entries first; if any implies the query, the caller is on
   // a cycle and we return its index without pushing. Matching never
@@ -516,7 +604,7 @@ int type_assume_enter_tagged(type_assume_op_t op, ast_t* a, ast_t* b,
   assume_stack_t* stack = &assume_stacks[op];
   for(size_t i = 0; i < stack->len; i++)
   {
-    if(entry_answers(&stack->entries[i], a, b, a_key, b_key, tag, implies))
+    if(entry_answers(&stack->entries[i], &query, tag, implies))
       return (int)i;
   }
 
@@ -526,7 +614,7 @@ int type_assume_enter_tagged(type_assume_op_t op, ast_t* a, ast_t* b,
     if((proven->entries[i].rests_on < (int)min_proven_rests_on))
       continue;
 
-    if(entry_answers(&proven->entries[i], a, b, a_key, b_key, tag, implies))
+    if(entry_answers(&proven->entries[i], &query, tag, implies))
     {
       if(rests_on != NULL)
         *rests_on = proven->entries[i].rests_on;
@@ -535,10 +623,11 @@ int type_assume_enter_tagged(type_assume_op_t op, ast_t* a, ast_t* b,
     }
   }
 
-  if(use_refuted && is_refuted(op, a, b, a_key, b_key, refute_tag))
+  if(use_refuted && is_refuted(op, &query, refute_tag))
     return TYPE_ASSUME_REFUTED;
 
-  push_entry(stack, a, b, a_key, b_key, tag, 0);
+  query.tag = tag;
+  push_entry(stack, query);
   return -1;
 }
 
@@ -551,7 +640,8 @@ bool type_assume_refuted(type_assume_op_t op, ast_t* a, ast_t* b,
   if(refuted_stacks[op].len == 0)
     return false;
 
-  return is_refuted(op, a, b, type_key(a), type_key(b), refute_tag);
+  assume_entry_t query = make_entry(a, b);
+  return is_refuted(op, &query, refute_tag);
 }
 
 
@@ -559,18 +649,16 @@ bool type_assume_hits_below_floor(type_assume_op_t op, ast_t* a, ast_t* b,
   size_t floor, type_assume_implies_t implies)
 {
   pony_assert(op < TYPE_ASSUME_OP_COUNT);
-  pony_assert(a != NULL);
 
   assume_stack_t* stack = &assume_stacks[op];
   size_t limit = (floor < stack->len) ? floor : stack->len;
-  uint64_t a_key = type_key(a);
-  uint64_t b_key = type_key(b);
+  assume_entry_t query = make_entry(a, b);
 
   for(size_t i = 0; i < limit; i++)
   {
     assume_entry_t* entry = &stack->entries[i];
 
-    if(entry_answers(entry, a, b, a_key, b_key, entry->tag, implies))
+    if(entry_answers(entry, &query, entry->tag, implies))
       return true;
   }
 
@@ -591,10 +679,7 @@ void type_assume_note_refuted(type_assume_op_t op, int refute_tag)
   assume_stack_t* stack = &assume_stacks[op];
   pony_assert(stack->len > 0);
 
-  assume_entry_t* entry = &stack->entries[stack->len - 1];
-  push_entry(&refuted_stacks[op], ast_dup(entry->a),
-    (entry->b != NULL) ? ast_dup(entry->b) : NULL, entry->a_key, entry->b_key,
-    refute_tag, 0);
+  push_copy(&refuted_stacks[op], stack->entries[stack->len - 1], refute_tag, 0);
 }
 
 
@@ -621,10 +706,8 @@ void type_assume_leave_proven(type_assume_op_t op, int rests_on)
   pony_assert(stack->len > 0);
 
   stack->len--;
-  assume_entry_t* entry = &stack->entries[stack->len];
-  push_entry(&proven_stacks[op], ast_dup(entry->a),
-    (entry->b != NULL) ? ast_dup(entry->b) : NULL, entry->a_key, entry->b_key,
-    entry->tag, rests_on);
+  assume_entry_t entry = stack->entries[stack->len];
+  push_copy(&proven_stacks[op], entry, entry.tag, rests_on);
 }
 
 
@@ -1077,6 +1160,11 @@ size_t type_assume_growth(type_assume_op_t op, size_t* different,
     assume_entry_t* entry = &stack->entries[i];
 
     if(entry->b == NULL)
+      continue;
+
+    // If this pair and the newest one are both repeats already, comparing them
+    // can't change the result.
+    if(entry->repeat && top->repeat)
       continue;
 
     // A pair that differs from the newest one only in capabilities or order is

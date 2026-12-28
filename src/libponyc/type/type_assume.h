@@ -150,10 +150,8 @@ typedef enum
  * 'a' is any type AST node. 'b' is either another type AST node
  * (pairwise operations) or NULL (single-argument operations). The
  * stack stores both as raw pointers; the caller MUST keep both AST
- * trees alive until the matching type_assume_leave returns. Every
- * existing consumer satisfies this automatically because the inputs
- * are caller's own arguments or local references that stay scoped
- * through the recursive call.
+ * trees alive and unchanged until the matching type_assume_leave returns. An
+ * entry keeps hashes of both, so a change to a tree can make a lookup miss it.
  *
  * Two assumptions match when type_assume_same with capabilities holds for
  * both sides, with aligned NULL slots. Semantic equivalence (is_eqtype) is
@@ -174,7 +172,11 @@ bool type_assume_enter(type_assume_op_t op, ast_t* a, ast_t* b);
  * tag, also answers the query '(query_a, query_b)' though the two differ.
  * The caller that owns the operation's rule supplies it. It's called only
  * for pairwise queries, and only when the query and the entry aren't the
- * same types.
+ * same types. It can rely only on the tag being the same, so it has to compare
+ * everything else that its answer depends on. It can accept an entry only if
+ * the query differs from it in nothing but the capabilities of the two types
+ * themselves and which type parameters of the same method they name. A lookup
+ * can skip an entry that differs in another way.
  */
 typedef bool (*type_assume_implies_t)(ast_t* query_a, ast_t* query_b,
   ast_t* stored_a, ast_t* stored_b, int tag);
