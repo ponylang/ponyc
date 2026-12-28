@@ -1,0 +1,91 @@
+consumed-field-constructor-shorthand: ok
+for-multi-iterator: ok
+match-exhaustive-all-cases-of-union: 3
+match-exhaustive-all-cases-primitive-values: 3
+match-generic-class-against-trait-operand: matched
+match-generic-class-against-trait-operand: matched
+match-same-class-constraints: matched
+match-same-class-constraints: as matched
+match-struct-type-args-differing-in-ephemerality: ok
+match-structural-interface-with-type-params: matched 1
+match-structural-interface-with-type-params: no match
+match-tuple-type-argument-with-type-parameter: true
+match-tuple-type-argument-with-type-parameter: true
+match-type-arg-holding-type-param: tree
+match-type-arg-holding-type-param: tree2
+match-type-arg-holding-type-param: iface
+match-type-arg-holding-type-param: origin
+match-type-argument-holds-type-parameter-against-interface: matched
+match-type-argument-holds-type-parameter-against-trait: matched
+match-type-argument-unconstrained-intersection-arm: matched
+match-type-arguments-cyclic-binding: no match
+match-union-member-structural-interface-box-capture: matched 2
+match-union-member-structural-interface-box-capture: matched 3
+match-viewpoint-type-arg: matched
+match-viewpoint-type-arg: trn_box
+match-viewpoint-type-arg: trn_box
+match-viewpoint-type-arg: trn_box
+match-viewpoint-type-arg: iftype_val
+match-viewpoint-type-arg: skipped
+match-viewpoint-type-arg: iftype_union
+match-viewpoint-type-arg: iftype_union
+match-whole-tuple-recursive-alias-element: matched
+match-whole-tuple-recursive-alias-element: else
+parenthesized-type-receiver: create
+parenthesized-type-receiver: other
+parenthesized-type-receiver: create
+parenthesized-type-receiver: create
+parenthesized-type-receiver: apply
+parenthesized-type-receiver: partial application
+parenthesized-type-receiver: create
+parenthesized-type-receiver: P.get
+parenthesized-type-receiver: P.apply
+parenthesized-type-receiver: sequence
+parenthesized-type-receiver: other
+parenthesized-type-receiver: create
+redundant-union-constraint-omits-remaining-members-argument: 1
+repeated-aliases-in-inherited-guard: 21
+try-else-can-initialize-fields: ok
+try-then-can-initialize-fields: ok
+while-else-can-initialize-fields: ok
+with-evaluation-order: -- sequential --
+with-evaluation-order: make 1
+with-evaluation-order: make 2
+with-evaluation-order: make 3
+with-evaluation-order: body 123
+with-evaluation-order: dispose 3
+with-evaluation-order: dispose 2
+with-evaluation-order: dispose 1
+with-evaluation-order: result body 123
+with-evaluation-order: -- nested tuple --
+with-evaluation-order: make 1
+with-evaluation-order: make 2
+with-evaluation-order: make 3
+with-evaluation-order: make 4
+with-evaluation-order: make 5
+with-evaluation-order: body 12345
+with-evaluation-order: dispose 5
+with-evaluation-order: dispose 4
+with-evaluation-order: dispose 3
+with-evaluation-order: dispose 2
+with-evaluation-order: dispose 1
+with-evaluation-order: -- error in init --
+with-evaluation-order: make 1
+with-evaluation-order: fail
+with-evaluation-order: caught
+with-evaluation-order: -- break in init --
+with-evaluation-order: make 1
+with-evaluation-order: after break
+with-evaluation-order: -- continue in init --
+with-evaluation-order: make 1
+with-evaluation-order: make 1
+with-evaluation-order: make 2
+with-evaluation-order: make 3
+with-evaluation-order: body
+with-evaluation-order: dispose 3
+with-evaluation-order: dispose 2
+with-evaluation-order: dispose 1
+with-evaluation-order: after continue
+with-evaluation-order: -- return in init --
+with-evaluation-order: make 1
+with-evaluation-order: after return

@@ -1,0 +1,93 @@
+alias-cap-in-alias-definition: 2
+alias-cap-on-type-param-case-split: 7
+alias-cap-on-type-param-case-split: 7
+alias-cap-on-type-param-case-split: 7
+alias-cap-on-type-param-redundant: hello
+generic-call-in-inherited-iftype-reaches-receivers: R1
+generic-call-in-inherited-iftype-reaches-receivers: R2
+generic-call-on-intersection-dispatches-to-receiver: 7
+generic-call-on-intersection-dispatches-to-receiver: 7
+generic-call-on-intersection-dispatches-to-receiver: 7
+generic-call-on-intersection-dispatches-to-receiver: 7
+generic-call-on-intersection-dispatches-to-receiver: 7
+generic-call-on-intersection-dispatches-to-receiver: 7
+generic-call-on-intersection-dispatches-to-receiver: 7
+generic-call-on-intersection-dispatches-to-receiver: 7
+generic-call-on-intersection-dispatches-to-receiver: 7
+generic-call-on-intersection-dispatches-to-receiver: 7
+generic-call-on-intersection-dispatches-to-receiver: 7
+generic-call-on-intersection-dispatches-to-receiver: 7
+generic-call-on-intersection-dispatches-to-receiver: 8
+generic-call-on-intersection-dispatches-to-receiver: ref
+generic-call-on-intersection-dispatches-to-receiver: val
+generic-call-on-intersection-dispatches-to-receiver: box
+generic-call-on-intersection-dispatches-to-receiver: iso
+generic-call-on-intersection-keeps-first-of-equal-methods: 3
+generic-call-on-intersection-keeps-first-of-equal-methods: 3
+generic-call-on-intersection-keeps-first-of-equal-methods: P1
+generic-call-on-intersection-with-member-that-cannot-take-type-argument: any argument
+generic-call-on-intersection-with-member-that-cannot-take-type-argument: any argument
+generic-call-with-union-of-one-concrete-type: C
+generic-call-with-union-of-one-concrete-type: C
+generic-call-with-union-of-one-concrete-type: D
+generic-call-with-union-of-one-concrete-type: C
+generic-call-with-union-of-one-concrete-type: D
+generic-call-with-union-of-one-concrete-type: OnlyN
+generic-call-with-union-of-one-concrete-type: Both
+generic-intersection-of-repeated-type-argument: isect
+generic-lambda-captures-value-narrowed-to-type-argument: u8 first 3
+generic-lambda-captures-value-narrowed-to-type-argument: first t
+generic-specialization-structural-subtype: ok
+generic-type-inference-constructor: ok
+generic-type-inference-deep-trait-chain: deep
+generic-type-inference-default-kept: ok
+generic-type-inference-generic-intermediate-trait: generic
+generic-type-inference-intermediate-trait: inferred
+generic-type-inference-lambda: ok
+generic-type-inference-method: ok
+generic-union-of-one-machine-word: 1
+generic-union-of-repeated-type-argument: B
+generic-union-of-repeated-type-argument: 121
+generic-union-through-viewpoint: field
+generic-union-type-argument-does-not-grow: other other
+generic-union-with-written-member: written
+generic-union-with-written-member: written
+interface-subtype-after-failed-constraint: ok
+intersection-subtype-of-union-member: bar
+intersection-subtype-of-union-member: q
+narrow-pair-after-consuming-read: one is mutable
+narrow-pair-after-consuming-read: a pair of refs gives nothing
+narrow-pair-after-consuming-read: three is mutable
+narrow-pair-after-consuming-read: four and four are the same: true
+recursive-alias-rotating-type-arguments: ok
+recursive-alias-swapping-type-arguments: ok
+type-alias-chained-class-cap: 1
+type-alias-chained-self-construction: 1
+type-alias-declared-after-use: 7
+type-alias-declared-after-use: special
+type-alias-declared-after-use: special
+type-alias-declared-after-use: 8
+type-alias-declared-after-use: special
+type-alias-declared-after-use: special
+type-alias-declared-after-use: no yes yes
+type-alias-declared-after-use: 1
+type-alias-lambda-infer: 1
+type-alias-lambda-infer-explicit-cap: 1
+type-alias-lambda-infer-union-filter: 1
+type-alias-nested-isect-infer: 1
+type-alias-nested-union-infer: 1
+type-alias-nominal-infer: 1
+type-alias-triple-isect-infer: 1
+type-alias-triple-union-infer: 1
+typeparam-union-constraint: 1
+typeparam-union-constraint: 5
+typeparam-union-constraint: 1
+typeparam-union-constraint: 2
+typeparam-union-constraint: 2
+typeparam-union-constraint: 100
+viewpoint-of-union-constraint: 1
+viewpoint-of-union-constraint: none
+viewpoint-of-union-constraint: 2
+viewpoint-of-union-constraint: 3
+viewpoint-of-union-constraint: 4
+generic-call-on-intersection-with-member-that-cannot-take-type-argument: any argument
