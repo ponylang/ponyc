@@ -4239,11 +4239,18 @@ static ast_t* merge_members(ast_t* type, pass_opt_t* opt)
   return only;
 }
 
+// The value of the macro `limit` as a string literal.
+#define LIMIT_TEXT(limit) LIMIT_TEXT_OF(limit)
+#define LIMIT_TEXT_OF(value) #value
+
 // The most members that one `&` of unions can give, or that a union can have
 // once constraints have taken the place of type parameters. This doesn't limit
 // a union written in the condition, but DEPENDENT_SIZE_MAX does for a dependent
 // narrowing.
 #define VALUES_SIZE_MAX 128
+#define VALUES_TOO_LARGE \
+  "the condition and the constraints of the type parameters have more than " \
+  LIMIT_TEXT(VALUES_SIZE_MAX) " combinations of types"
 
 // Frees `v`.
 static values_t values_too_many(values_t v)
@@ -4474,14 +4481,17 @@ static values_t values_of(ast_t* super, ast_t* ref, bool unfold, bool aliased,
 // type can, so it is applied to each member of a union in it, a union member
 // that no value can have is left out, and a type parameter is replaced by its
 // constraint where it can't be a member. `aliased` is as for values_of. NULL if
-// no value can have the type, if the condition doesn't limit the values, if
-// there are more than VALUES_SIZE_MAX combinations, or if the result isn't a
-// valid type.
+// no value can have the type, if the condition doesn't limit the values, if the
+// result isn't a valid type, or if there are more than VALUES_SIZE_MAX
+// combinations. Sets `*too_large` in the last case.
 static ast_t* write_narrowed_value(ast_t* super, ast_t* ref, bool aliased,
-  pass_opt_t* opt)
+  const char** too_large, pass_opt_t* opt)
 {
   values_t written = values_of(super, ref, false, aliased, NULL, opt);
   written.type = merge_members(written.type, opt);
+
+  if(written.kind == VALUES_TOO_MANY)
+    *too_large = VALUES_TOO_LARGE;
 
   if((written.kind != VALUES_OF) || isect_types_valid(written.type, opt))
     return written.type;
@@ -4510,8 +4520,10 @@ static ast_t* write_narrowed_value(ast_t* super, ast_t* ref, bool aliased,
   ast_free_unattached(written.type);
 
   // The limit is for what all the members give together too.
-  if(joined && grew && (result.size > VALUES_SIZE_MAX))
+  if((result.kind == VALUES_TOO_MANY) ||
+    (joined && grew && (result.size > VALUES_SIZE_MAX)))
   {
+    *too_large = VALUES_TOO_LARGE;
     ast_free_unattached(result.type);
     return NULL;
   }
@@ -4531,6 +4543,9 @@ static ast_t* write_narrowed_value(ast_t* super, ast_t* ref, bool aliased,
 // are copied or unfolded, plus type parameters that are visited. With
 // `B1: (B0 | B0!)`, `B2: (B1 | B1!)` and so on, each level doubles the work.
 #define DEPENDENT_WORK_MAX 4096
+#define DEPENDENT_TOO_MUCH_WORK \
+  "the constraints that link the value's type parameter to the one in the " \
+  "condition are too large"
 
 // The most types in the type that a value of a dependent narrowing has outside,
 // counted as a union of intersections: `(A | B) & (C | D)` has eight. The type
@@ -4538,6 +4553,8 @@ static ast_t* write_narrowed_value(ast_t* super, ast_t* ref, bool aliased,
 // compared with the others. The time for that grows faster than the square of
 // this number. A union written in the condition counts too.
 #define DEPENDENT_SIZE_MAX 32
+#define DEPENDENT_TOO_LARGE \
+  "it would have more than " LIMIT_TEXT(DEPENDENT_SIZE_MAX) " types in it"
 
 typedef struct dependent_ctx_t
 {
@@ -4817,15 +4834,16 @@ static bool is_refused_union(ast_t* type, pass_opt_t* opt)
 // that the condition gives it (dependent_super for a dependent narrowing), with
 // the iftype's own narrowings replaced by their parents, written by
 // write_narrowed_value. `in_val_view` is as for super_is_aliased_for. NULL if:
+// - the type is over a limit (VALUES_SIZE_MAX, or for a dependent narrowing
+//   DEPENDENT_WORK_MAX and DEPENDENT_SIZE_MAX). Sets `*too_large` then, to a
+//   text that says which;
 // - the condition gives no supertype;
-// - `ref` is a dependent narrowing, and its supertype is over
-//   DEPENDENT_WORK_MAX, or the type to write is over DEPENDENT_SIZE_MAX;
 // - the supertype breaks a constraint once the narrowings are replaced;
 // - the supertype has no valid type to write;
 // - a dependent narrowing would leave as its own type parameter, or as a union
 //   with that in it, which is wider than the type parameter.
 static ast_t* narrowing_written_type(ast_t* ref, ast_t* owner,
-  bool in_val_view, pass_opt_t* opt)
+  bool in_val_view, const char** too_large, pass_opt_t* opt)
 {
   ast_t* def = (ast_t*)ast_data(ref);
   bool dependent = typeparam_is_dependent_narrowing(def);
@@ -4838,7 +4856,12 @@ static ast_t* narrowing_written_type(ast_t* ref, ast_t* owner,
     super = dependent_super(def, &ctx);
 
     if(super == NULL)
+    {
+      if(ctx.gave_up)
+        *too_large = DEPENDENT_TOO_MUCH_WORK;
+
       return NULL;
+    }
   } else {
     ast_t* subject;
     ast_t* t = condition_super_for(owner, ast_name(ast_child(def)), &subject);
@@ -4856,14 +4879,22 @@ static ast_t* narrowing_written_type(ast_t* ref, ast_t* owner,
   }
 
   pony_assert(ast_id(ast_childidx(ref, 1)) != TK_NONE);
-  ast_t* typed = write_narrowed_value(super, ref, aliased, opt);
+  ast_t* typed = write_narrowed_value(super, ref, aliased, too_large, opt);
   ast_free_unattached(super);
 
   if(typed == NULL)
     return NULL;
 
-  if(is_refused_union(typed, opt) || (dependent &&
-    (is_or_has_member_of(typed, def) || is_too_large(typed, &ctx))))
+  bool usable = !is_refused_union(typed, opt) &&
+    (!dependent || !is_or_has_member_of(typed, def));
+
+  if(usable && dependent && is_too_large(typed, &ctx))
+  {
+    *too_large = DEPENDENT_TOO_LARGE;
+    usable = false;
+  }
+
+  if(!usable)
   {
     ast_free_unattached(typed);
     return NULL;
@@ -4945,6 +4976,9 @@ typedef struct write_ctx_t
   // Replace each narrowing with its parent, also where the condition gives it a
   // supertype.
   bool only_parents;
+
+  // If `ok` is false because the type is over a limit, the text that says so.
+  const char* too_large;
 } write_ctx_t;
 
 static void write_outside(ast_t** astp, write_ctx_t* ctx, bool top);
@@ -5058,8 +5092,9 @@ static bool end_gets_supertype(ast_t* arrow, write_ctx_t* ctx)
     !typeparam_narrowed_by((ast_t*)ast_data(end), ctx->owner))
     return false;
 
+  const char* too_large = NULL;
   ast_t* written = ctx->only_parents ? NULL :
-    narrowing_written_type(end, ctx->owner, false, ctx->opt);
+    narrowing_written_type(end, ctx->owner, false, &too_large, ctx->opt);
   bool super = written != NULL;
   ast_free_unattached(written);
   return super;
@@ -5290,6 +5325,7 @@ static void write_leaving_arrow(ast_t** astp, write_ctx_t* ctx)
   {
     ast_free_unattached(type);
     attempt.ok = true;
+    attempt.too_large = NULL;
     ast_t* fixed = ast_dup(original);
     fix_views(fixed, false, &attempt);
 
@@ -5314,6 +5350,10 @@ static void write_leaving_arrow(ast_t** astp, write_ctx_t* ctx)
   {
     ast_free_unattached(type);
     ctx->ok = false;
+
+    if(ctx->too_large == NULL)
+      ctx->too_large = attempt.too_large;
+
     return;
   }
 
@@ -5333,9 +5373,20 @@ static void write_parts_outside(ast_t** astp, write_ctx_t* ctx, bool top)
       if(!typeparam_narrowed_by((ast_t*)ast_data(ast), ctx->owner))
         return;
 
+      const char* too_large = NULL;
       ast_t* written = (top && !ctx->only_parents) ?
-        narrowing_written_type(ast, ctx->owner, ctx->in_val_view, ctx->opt) :
-        NULL;
+        narrowing_written_type(ast, ctx->owner, ctx->in_val_view, &too_large,
+          ctx->opt) : NULL;
+
+      if(too_large != NULL)
+      {
+        ctx->ok = false;
+
+        if(ctx->too_large == NULL)
+          ctx->too_large = too_large;
+
+        return;
+      }
 
       if((written != NULL) && type_has_refused_cap(written, ctx->opt))
       {
@@ -5447,6 +5498,7 @@ static void write_outside(ast_t** astp, write_ctx_t* ctx, bool top)
   ast_t* original = ast_dup(*astp);
   write_ctx_t parents = *ctx;
   parents.only_parents = true;
+  const char* too_large = ctx->too_large;
   write_parts_outside(astp, ctx, true);
 
   // A struct or a bare type can be the whole type, but not in a union. The
@@ -5456,6 +5508,7 @@ static void write_outside(ast_t** astp, write_ctx_t* ctx, bool top)
     ast_replace(astp, original);
     write_parts_outside(astp, &parents, true);
     ctx->ok = parents.ok;
+    ctx->too_large = too_large;
     return;
   }
 
@@ -5486,14 +5539,17 @@ ast_t* typeparam_write_parents(ast_t* type, ast_t* owner)
 }
 
 static ast_t* write_outside_from(ast_t* type, ast_t* owner, bool provide,
-  pass_opt_t* opt)
+  const char** too_large, pass_opt_t* opt)
 {
-  write_ctx_t ctx = {owner, provide, opt, true, false, false, false};
+  write_ctx_t ctx = {owner, provide, opt, true, false, false, false, NULL};
   ast_t* r = ast_dup(type);
   write_outside(&r, &ctx, true);
 
   if(!ctx.ok || type_has_refused_cap(r, opt))
   {
+    if(too_large != NULL)
+      *too_large = ctx.too_large;
+
     ast_free_unattached(r);
     return NULL;
   }
@@ -5501,9 +5557,10 @@ static ast_t* write_outside_from(ast_t* type, ast_t* owner, bool provide,
   return r;
 }
 
-ast_t* typeparam_write_outside(ast_t* type, ast_t* owner, pass_opt_t* opt)
+ast_t* typeparam_write_outside(ast_t* type, ast_t* owner,
+  const char** too_large, pass_opt_t* opt)
 {
-  return write_outside_from(type, owner, true, opt);
+  return write_outside_from(type, owner, true, too_large, opt);
 }
 
 int typeparam_root_index(ast_t* typeparams, ast_t* root)
@@ -7177,13 +7234,13 @@ ast_t* typeparam_write_parents_leaving(ast_t* type, ast_t* at)
 }
 
 static ast_t* write_for_literal(pass_opt_t* opt, ast_t* type, ast_t* scope,
-  bool provide);
+  bool provide, const char** too_large);
 
 ast_t* typeparam_write_for_literal(pass_opt_t* opt, ast_t* type,
-  ast_t* scope)
+  ast_t* scope, const char** too_large)
 {
   ast_t* current = typeparam_current(opt, type, scope);
-  ast_t* r = write_for_literal(opt, current, scope, true);
+  ast_t* r = write_for_literal(opt, current, scope, true, too_large);
 
   if(current != type)
     ast_free_unattached(current);
@@ -7191,20 +7248,21 @@ ast_t* typeparam_write_for_literal(pass_opt_t* opt, ast_t* type,
   return r;
 }
 
-ast_t* typeparam_write_receiver(pass_opt_t* opt, ast_t* type, ast_t* scope)
+ast_t* typeparam_write_receiver(pass_opt_t* opt, ast_t* type, ast_t* scope,
+  const char** too_large)
 {
-  return write_for_literal(opt, type, scope, false);
+  return write_for_literal(opt, type, scope, false, too_large);
 }
 
 static ast_t* write_for_literal(pass_opt_t* opt, ast_t* type, ast_t* scope,
-  bool provide)
+  bool provide, const char** too_large)
 {
   ast_t* r = ast_dup(type);
 
   for(ast_t* p = typeparam_then_iftype(scope, NULL); p != NULL;
     p = typeparam_then_iftype(p, NULL))
   {
-    ast_t* outer = write_outside_from(r, p, provide, opt);
+    ast_t* outer = write_outside_from(r, p, provide, too_large, opt);
     ast_free_unattached(r);
 
     if(outer == NULL)

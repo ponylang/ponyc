@@ -842,10 +842,19 @@ static bool uif_type_from_chain(pass_opt_t* opt, ast_t* literal,
       bool ok = uif_type(opt, literal, target_type, chain_head, chain_head,
         false);
 
+      ast_t* too_large = NULL;
+
       for(const lit_fallback_t* fb = sibling_fallback; !ok && (fb != NULL);
         fb = fb->next)
       {
         chain_clear_cache(chain_head);
+
+        if(fb->too_large)
+        {
+          too_large = fb->control;
+          break;
+        }
+
         ok = uif_type(opt, literal, fb->type, chain_head, fb->at, false) &&
           takes_fallback(fb, chain->group, require_float,
             chain_head->valid_for_float);
@@ -858,7 +867,8 @@ static bool uif_type_from_chain(pass_opt_t* opt, ast_t* literal,
       {
         chain_clear_cache(chain_head);
 
-        if(report_errors)
+        if(report_errors && ((too_large == NULL) ||
+          !control_value_too_large(opt, too_large, true)))
           uif_type(opt, literal, target_type, chain_head, chain_head, true);
 
         return false;
@@ -999,15 +1009,21 @@ static bool coerce_control_block(ast_t** astp, ast_t* target_type,
   // Order fallbacks innermost-first: the narrowed target, inner siblings,
   // then outer siblings. lit_siblings_add does this for a check that doesn't
   // change the AST.
-  lit_fallback_t local_fallback = {orig_siblings,
-    ast_id(literal_expr) == TK_IFTYPE_SET, chain, NULL, sibling_fallback};
+  lit_fallback_t local_fallback = {orig_siblings, literal_expr,
+    ast_id(literal_expr) == TK_IFTYPE_SET, false, chain, NULL,
+    sibling_fallback};
   const lit_fallback_t* block_fallback = sibling_fallback;
 
   // Without report_errors, an expected type comes later, and that goes first.
   if(report_errors && (orig_siblings != NULL) &&
     control_has_fallback(literal_expr,
       chain->cardinality == CHAIN_CARD_BASE))
+  {
+    // A branch whose literals get their types below isn't in `orig_siblings`.
+    local_fallback.too_large = control_value_too_large(opt, literal_expr,
+      false);
     block_fallback = &local_fallback;
+  }
 
   bool used_declared = false;
 
@@ -1398,7 +1414,7 @@ static int uifset_at(pass_opt_t* opt, ast_t* type,
 
 const lit_siblings_t* lit_siblings_add(ast_t* control,
   const lit_siblings_t* siblings, struct lit_chain_t* at,
-  lit_fallback_t* fallback, lit_siblings_t* added)
+  lit_fallback_t* fallback, lit_siblings_t* added, pass_opt_t* opt)
 {
   ast_t* type = ast_type(control);
 
@@ -1410,7 +1426,9 @@ const lit_siblings_t* lit_siblings_add(ast_t* control,
     return siblings;
 
   fallback->type = ast_type(type);
+  fallback->control = control;
   fallback->is_iftype = ast_id(control) == TK_IFTYPE_SET;
+  fallback->too_large = control_value_too_large(opt, control, false);
   fallback->at = at;
   fallback->place = siblings->place;
   fallback->next = siblings->fallback;
@@ -1440,6 +1458,10 @@ static int uifset_with_fallbacks(pass_opt_t* opt, ast_t* literal,
     !uifset_gives_type(r) && (fb != NULL); fb = fb->next)
   {
     head->formal = NULL;
+
+    if(fb->too_large)
+      return UIF_NO_TYPES;
+
     r = uifset_at(opt, fb->type, fb->place, siblings->place,
       (fb->at != NULL) ? fb->at->next : head->next);
 
@@ -1511,7 +1533,7 @@ static bool literal_can_coerce(ast_t* literal_expr, ast_t* target_type,
 
     if(siblings != NULL)
       siblings = lit_siblings_add(literal_expr, siblings, chain, &fallback,
-        &with_fallback);
+        &with_fallback, opt);
 
     for(ast_t* p = ast_child(lit_type); p != NULL; p = ast_sibling(p))
     {
@@ -1937,6 +1959,9 @@ static bool unify(ast_t* ast, pass_opt_t* opt, bool report_errors)
 
   if(non_literal != NULL)
   {
+    if(control_value_too_large(opt, ast, report_errors))
+      return false;
+
     // Type has a non-literal element, coerce literals to that
     lit_chain_t chain;
     chain_init_head(&chain);
@@ -2147,7 +2172,7 @@ static bool report_ambiguous_literal(ast_t* literal_expr, ast_t* target_type,
     // The outermost control expression's own types are the target already.
     if(ast_type(type) != target_type)
       siblings = lit_siblings_add(literal_expr, siblings, chain, &fallback,
-        &with_fallback);
+        &with_fallback, opt);
 
     for(ast_t* p = ast_child(type); p != NULL; p = ast_sibling(p))
     {
@@ -2248,8 +2273,9 @@ bool literal_unify_control(ast_t* ast, pass_opt_t* opt)
   {
     ast_t* type = ast_type(ast);
 
-    // An error in one of the values has been reported already.
-    if(is_typecheck_error(type))
+    // An error in one of the values has been reported already, or the check
+    // that finds no type for the literals reports the limit.
+    if(is_typecheck_error(type) || control_value_too_large(opt, ast, false))
       return true;
 
     // If the other branches allow more than one type, so does an expected type.

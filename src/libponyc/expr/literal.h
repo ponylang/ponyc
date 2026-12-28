@@ -19,14 +19,18 @@ typedef struct lit_place_t
 /// Types that a literal can take if the expected type gives it none, or more
 /// than one, in the order to try them.
 ///
-/// `type` is the type of the other branches of a control expression, and
-/// `is_iftype` is whether that's an `iftype`. `at` is that expression's link in
-/// the chain of tuples and arrays, or NULL for the head of the chain. `place`
-/// is the place of the value that the chain is for, as in lit_siblings_t.
+/// `type` is the type of the other branches of `control`, a control expression,
+/// and `is_iftype` is whether that's an `iftype`. If `too_large` is true, one
+/// of those types is too large to work out (control_value_too_large), and a
+/// literal that gets this far has no type. `at` is the link of `control` in the
+/// chain of tuples and arrays, or NULL for the head of the chain. `place` is
+/// the place of the value that the chain is for, as in lit_siblings_t.
 typedef struct lit_fallback_t
 {
   ast_t* type;
+  ast_t* control;
   bool is_iftype;
+  bool too_large;
   struct lit_chain_t* at;
   const lit_place_t* place;
   const struct lit_fallback_t* next;
@@ -100,7 +104,7 @@ bool literal_fits_type_leaving(ast_t* literal_expr, ast_t* target_type,
 /// live as long as it.
 const lit_siblings_t* lit_siblings_add(ast_t* control,
   const lit_siblings_t* siblings, struct lit_chain_t* at,
-  lit_fallback_t* fallback, lit_siblings_t* added);
+  lit_fallback_t* fallback, lit_siblings_t* added, pass_opt_t* opt);
 
 /// Report whether literal_unify_control can unify all literal branches in
 /// `ast` with its non-literal sibling types, including range, operator,

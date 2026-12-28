@@ -1142,7 +1142,7 @@ TEST_F(ViewpointContextTest, WriteOutsideWritesContext)
   ast_arrow_set_view_ctx(arrow,
     build_ctx(n_type, n_type, {{gate, {n_type}, false}}));
 
-  ast_t* r = typeparam_write_outside(arrow, iftype, &opt);
+  ast_t* r = typeparam_write_outside(arrow, iftype, NULL, &opt);
   ASSERT_NE((void*)NULL, r);
   ASSERT_ID(TK_ARROW, r);
 
@@ -1169,7 +1169,7 @@ TEST_F(ViewpointContextTest, WriteOutsideWritesContext)
   ast_t* arg = ast_child(ast_childidx(holder, 2));
   ast_replace(&arg, nested_arrow);
 
-  ast_t* r_holder = typeparam_write_outside(holder, iftype, &opt);
+  ast_t* r_holder = typeparam_write_outside(holder, iftype, NULL, &opt);
   ASSERT_NE((void*)NULL, r_holder);
   ASSERT_ID(TK_NOMINAL, r_holder);
 

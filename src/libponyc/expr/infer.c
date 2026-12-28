@@ -2744,7 +2744,7 @@ static bool expr_fits_trial(infer_call_t* call, ast_t* typeparam, ast_t* trial,
 
   if((siblings != NULL) && (value != NULL))
     siblings = lit_siblings_add(value, siblings, NULL, &fallback,
-      &with_fallback);
+      &with_fallback, opt);
 
   if(allow_direct_iftype && (value != NULL) &&
     (ast_id(value) == TK_IFTYPE_SET))

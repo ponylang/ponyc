@@ -1410,6 +1410,13 @@ TEST_F(IsectTest, IftypeExitKeepsTheAliasOfATypeParameter)
 }
 
 
+// The error for a value that leaves an iftype with a type over the limit.
+#define TOO_LARGE \
+  "the type of this value outside the iftype is too large to work out: the " \
+  "condition and the constraints of the type parameters have more than 128 " \
+  "combinations of types"
+
+
 // The `&` of two unions with `count` members each, in a condition. The value
 // that leaves the branch has `l()` and `r()` called on it.
 static std::string two_unions(int count, bool swap)
@@ -1445,9 +1452,7 @@ TEST_F(IsectTest, IftypeExitUnionOrder)
 
     TearDown();
     SetUp();
-    const char* errs[] = {"couldn't find 'l' in 'Any'",
-      "couldn't find 'r' in 'Any'", NULL};
-    DO(test_expected_errors(two_unions(12, swap).c_str(), "expr", errs));
+    INVALID(two_unions(12, swap).c_str(), TOO_LARGE);
   }
 }
 
@@ -1509,7 +1514,7 @@ TEST_F(IsectTest, IftypeExitLimitInConstraints)
       {
         VALID(full.c_str());
       } else {
-        INVALID(full.c_str(), "couldn't find 'l' in 'Any'");
+        INVALID(full.c_str(), TOO_LARGE);
       }
     }
   }
@@ -1544,7 +1549,8 @@ TEST_F(IsectTest, IftypeExitLimitWithSharedTypeParameter)
 
 
 // Each constraint names the two before it, so writing them all out would double
-// the number of members with each type parameter or two.
+// the number of members with each type parameter or two. That's more than the
+// limit, although the condition itself has no union.
 TEST_F(IsectTest, IftypeExitConstraintChain)
 {
   std::string src = DEFS "trait Q0\ntrait Q1\n";
@@ -1561,7 +1567,7 @@ TEST_F(IsectTest, IftypeExitConstraintChain)
   src += "class X\n  fun f[" + params + ", T: Any val](x: T): T ? =>\n"
     "    let r = iftype T <: (A39 & T1 val) then x else error end\n"
     "    r\n" MAIN;
-  DO(test_compile(src.c_str(), "expr"));
+  INVALID(src.c_str(), TOO_LARGE);
 }
 
 
@@ -1569,15 +1575,14 @@ TEST_F(IsectTest, IftypeExitLimit)
 {
   // 128 combinations, and then 136.
   VALID(class_unions(16, 8).c_str());
-  INVALID(class_unions(17, 8).c_str(), "couldn't find 'a' in 'Any'");
+  INVALID(class_unions(17, 8).c_str(), TOO_LARGE);
 
   // An `&` that doesn't multiply the members of a union has no limit.
   VALID(class_unions(140, 0).c_str());
 }
 
 
-// Each union doubles the members. The type that leaves the branch is a wider
-// one, not one with 2^10 members.
+// Each union doubles the members. A type with 2^10 members is over the limit.
 TEST_F(IsectTest, IftypeExitWithManyUnions)
 {
   std::string src = DEFS;
@@ -1593,7 +1598,7 @@ TEST_F(IsectTest, IftypeExitWithManyUnions)
   src += "class X\n  fun f[T: Any val](x: T): T ? =>\n"
     "    let r = iftype T <: (" + cond + ") then x else error end\n"
     "    r\n" MAIN;
-  DO(test_compile(src.c_str(), "expr"));
+  INVALID(src.c_str(), TOO_LARGE);
 }
 
 

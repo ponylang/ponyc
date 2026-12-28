@@ -574,7 +574,9 @@ bool expr_seq(pass_opt_t* opt, ast_t* ast)
     } else if(!coerce_literals_no_target(&p, opt)) {
       ok = false;
     } else if(is_type_literal(ast_type(p))) {
-      ast_error(opt->check.errors, p, "Cannot infer type of unused literal");
+      if(!control_value_too_large(opt, p, true))
+        ast_error(opt->check.errors, p, "Cannot infer type of unused literal");
+
       ok = false;
     }
   }
@@ -2361,11 +2363,15 @@ bool control_finish_arg(pass_opt_t* opt, ast_t* arg)
 // for use outside the branch. A part that has no type outside becomes the
 // matching part of `target`, if it fits that in the branch. `value` is NULL for
 // a part of the branch's value. The caller frees the result. NULL if a part has
-// no type and doesn't fit, and then `errorf` says why.
+// no type and doesn't fit. If `errorf` isn't NULL, it says why then, unless the
+// matching part of `target` has no declared type. `*too_large` is then as for
+// typeparam_write_outside of the part of `type` that has no type.
 static ast_t* write_as_declared(pass_opt_t* opt, ast_t* type, ast_t* owner,
-  ast_t* value, ast_t* target, control_fit_t fit, errorframe_t* errorf)
+  ast_t* value, ast_t* target, control_fit_t fit, errorframe_t* errorf,
+  const char** too_large)
 {
-  ast_t* written = typeparam_write_outside(type, owner, opt);
+  *too_large = NULL;
+  ast_t* written = typeparam_write_outside(type, owner, too_large, opt);
 
   if((written != NULL) || (ast_id(target) == TK_DONTCARETYPE))
     return written;
@@ -2377,7 +2383,8 @@ static ast_t* write_as_declared(pass_opt_t* opt, ast_t* type, ast_t* owner,
     if(unfolded == NULL)
       return NULL;
 
-    written = write_as_declared(opt, type, owner, value, unfolded, fit, errorf);
+    written = write_as_declared(opt, type, owner, value, unfolded, fit, errorf,
+      too_large);
     ast_free_unattached(unfolded);
     return written;
   }
@@ -2391,7 +2398,7 @@ static ast_t* write_as_declared(pass_opt_t* opt, ast_t* type, ast_t* owner,
       return NULL;
 
     written = write_as_declared(opt, unfolded, owner, value, target, fit,
-      errorf);
+      errorf, too_large);
     ast_free_unattached(unfolded);
     return written;
   }
@@ -2402,7 +2409,7 @@ static ast_t* write_as_declared(pass_opt_t* opt, ast_t* type, ast_t* owner,
       child = ast_sibling(child))
     {
       ast_t* part = write_as_declared(opt, child, owner, NULL, target, fit,
-        errorf);
+        errorf, too_large);
 
       if(part == NULL)
       {
@@ -2418,10 +2425,14 @@ static ast_t* write_as_declared(pass_opt_t* opt, ast_t* type, ast_t* owner,
 
   if((ast_id(type) == TK_TUPLETYPE) && (ast_id(target) == TK_UNIONTYPE))
   {
+    // Why the tuple doesn't fit one member isn't why it has no type.
+    const char* member_too_large = NULL;
+
     for(ast_t* child = ast_child(target); child != NULL;
       child = ast_sibling(child))
     {
-      written = write_as_declared(opt, type, owner, value, child, fit, NULL);
+      written = write_as_declared(opt, type, owner, value, child, fit, NULL,
+        &member_too_large);
 
       if(written != NULL)
         return written;
@@ -2437,7 +2448,7 @@ static ast_t* write_as_declared(pass_opt_t* opt, ast_t* type, ast_t* owner,
     for(ast_t* elem = ast_child(type); elem != NULL; elem = ast_sibling(elem))
     {
       ast_t* part = write_as_declared(opt, elem, owner, NULL, elem_target, fit,
-        errorf);
+        errorf, too_large);
 
       if(part == NULL)
       {
@@ -2468,11 +2479,15 @@ static ast_t* write_as_declared(pass_opt_t* opt, ast_t* type, ast_t* owner,
   return written;
 }
 
+#define TOO_LARGE_VALUE \
+  "the type of this value outside the iftype is too large to work out: %s"
+
 static ast_t* iftype_write_branch_type_impl(pass_opt_t* opt, ast_t* type,
   ast_t* owner, ast_t* value, ast_t* result, bool allow_declared, bool report,
   bool* used_declared)
 {
-  ast_t* written = typeparam_write_outside(type, owner, opt);
+  const char* too_large = NULL;
+  ast_t* written = typeparam_write_outside(type, owner, &too_large, opt);
 
   if(written != NULL)
     return written;
@@ -2482,11 +2497,28 @@ static ast_t* iftype_write_branch_type_impl(pass_opt_t* opt, ast_t* type,
 
   // A `break` value goes to a loop, not to where the iftype's value goes.
   errorframe_t why = NULL;
+  bool compare_stopped = false;
   ast_t* call = NULL;
   ast_t* members = NULL;
+  antecedent_call_target_t call_target = ANTECEDENT_TARGET_NONE;
   ast_t* target = (allow_declared && (ast_id(result) == TK_IFTYPE_SET)) ?
-    control_declared_target(opt, ast_parent(owner), true, false, &call, NULL,
-      &members) : NULL;
+    control_declared_target(opt, ast_parent(owner), true, false, &call,
+      &call_target, &members) : NULL;
+
+  // Two kinds of parameters don't replace a type over the limit:
+  // - One whose type argument the call still has to infer. In a call of the
+  //   current method, that type parameter can even be the one that the iftype
+  //   narrows, so that every value fits.
+  // - One of a partial application, because the bound value keeps its own type.
+  if((too_large != NULL) && (call != NULL) &&
+    ((call_target == ANTECEDENT_TARGET_UNINFERRED) ||
+      call_is_partial_app(opt, call)))
+  {
+    ast_free_unattached(target);
+    ast_free_unattached(members);
+    target = NULL;
+    members = NULL;
+  }
 
   if(members != NULL)
   {
@@ -2524,7 +2556,20 @@ static ast_t* iftype_write_branch_type_impl(pass_opt_t* opt, ast_t* type,
   if(target != NULL)
   {
     written = write_as_declared(opt, type, owner, branch_value(value), target,
-      fit_for_taker(opt, call), report ? &why : NULL);
+      fit_for_taker(opt, call), report ? &why : NULL, &too_large);
+
+    if((written == NULL) && (too_large != NULL) && (why != NULL))
+    {
+      // The condition holds in the branch, so the target has its narrowings
+      // there.
+      ast_t* narrowed = branch_target(target, typeparam_narrowing_store(owner),
+        NULL);
+      is_subtype_noting_guard(type, narrowed, &compare_stopped, opt);
+
+      if(narrowed != target)
+        ast_free_unattached(narrowed);
+    }
+
     ast_free_unattached(target);
 
     if(written != NULL)
@@ -2538,6 +2583,39 @@ static ast_t* iftype_write_branch_type_impl(pass_opt_t* opt, ast_t* type,
 
   if(!report)
     return NULL;
+
+  if(too_large != NULL)
+  {
+    errorframe_t frame = NULL;
+
+    // The value was compared with the declared type, so the limit on its type
+    // outside isn't what to report. The comparison has a limit too.
+    if(why != NULL)
+    {
+      ast_error_frame(&frame, value, compare_stopped ? "the type of this "
+        "value is too large to compare with the declared type" :
+        "this value doesn't fit the declared type");
+      errorframe_append(&frame, &why);
+      errorframe_report(&frame, opt->check.errors);
+      return NULL;
+    }
+
+    ast_error_frame(&frame, value, TOO_LARGE_VALUE, too_large);
+    ast_error_frame(&frame, owner, "the type comes from this condition");
+
+    if(ast_id(result) == TK_IFTYPE_SET)
+    {
+      ast_error_frame(&frame, value,
+        "give the iftype itself a declared type, as in `let x: T = "
+        "iftype ...`. The type of an expression around the iftype, such as an "
+        "`if` or a tuple, doesn't count");
+    } else {
+      ast_error_frame(&frame, value, TOO_LARGE_TYPE_HELP);
+    }
+
+    errorframe_report(&frame, opt->check.errors);
+    return NULL;
+  }
 
   written = typeparam_write_parents(type, owner);
 
@@ -2596,6 +2674,71 @@ ast_t* iftype_write_leaving(pass_opt_t* opt, ast_t* type, ast_t* from,
   }
 
   return written;
+}
+
+typedef struct too_large_ctx_t
+{
+  ast_t* control;
+  bool report;
+} too_large_ctx_t;
+
+// Returns false for a branch that has a value as in control_value_too_large.
+static bool branch_not_too_large_cb(pass_opt_t* opt, ast_t* branch,
+  ast_t* narrowing_store, void* ctx)
+{
+  (void)narrowing_store;
+  too_large_ctx_t* c = (too_large_ctx_t*)ctx;
+  ast_t* type = ast_type(branch);
+
+  if(ast_checkflag(branch, AST_FLAG_JUMPS_AWAY) || is_typecheck_error(type))
+    return true;
+
+  // The other part of a literal's type is the type of its other values.
+  if(is_type_literal(type))
+    type = ast_type(type);
+
+  const char* too_large = NULL;
+  ast_t* written = (type != NULL) ? ast_dup(type) : NULL;
+
+  for(ast_t* p = typeparam_then_iftype(branch, c->control);
+    (written != NULL) && (p != NULL);
+    p = typeparam_then_iftype(p, c->control))
+  {
+    ast_t* outer = typeparam_write_outside(written, p, &too_large, opt);
+    ast_free_unattached(written);
+    written = outer;
+
+    if(too_large == NULL)
+      continue;
+
+    if(c->report)
+    {
+      ast_t* value = branch_value(branch);
+      errorframe_t frame = NULL;
+      ast_error_frame(&frame, value, TOO_LARGE_VALUE, too_large);
+      ast_error_frame(&frame, p, "the type comes from this condition");
+      ast_error_frame(&frame, c->control, "a number literal in this expression "
+        "gets its type from the other values. You can give the literal a type, "
+        "as in `U8(1)`");
+      errorframe_report(&frame, opt->check.errors);
+    }
+
+    return false;
+  }
+
+  ast_free_unattached(written);
+  return !control_value_too_large(opt, branch, c->report);
+}
+
+bool control_value_too_large(pass_opt_t* opt, ast_t* value, bool report)
+{
+  ast_t* control = control_of_value(value, opt);
+
+  if(control == NULL)
+    return false;
+
+  too_large_ctx_t ctx = {control, report};
+  return !for_each_control_branch(opt, control, branch_not_too_large_cb, &ctx);
 }
 
 // Whether `ast` is the value of an enclosing `iftype`'s `elseif` or `else`
@@ -2919,8 +3062,10 @@ bool expr_try(pass_opt_t* opt, ast_t* ast)
 
   if(is_type_literal(ast_type(then_clause)))
   {
-    ast_error(opt->check.errors, then_clause,
-      "Cannot infer type of unused literal");
+    if(!control_value_too_large(opt, then_clause, true))
+      ast_error(opt->check.errors, then_clause,
+        "Cannot infer type of unused literal");
+
     ast_free_unattached(type);
     return false;
   }
@@ -3038,8 +3183,10 @@ static bool type_break(pass_opt_t* opt, ast_t* ast)
 
       if(is_type_literal(ast_type(body)))
       {
-        ast_error(opt->check.errors, body,
-          "could not infer literal type, no valid types found");
+        if(!control_value_too_large(opt, body, true))
+          ast_error(opt->check.errors, body,
+            "could not infer literal type, no valid types found");
+
         return false;
       }
 
