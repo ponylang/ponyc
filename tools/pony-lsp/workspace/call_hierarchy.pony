@@ -202,7 +202,7 @@ primitive CallHierarchy
     """
     try
       let entity = Members.entity_of(method) as AST
-      _TypeFormatter._with_this(entity(0)?.nice_name())
+      entity(0)?.nice_name()
     else
       ""
     end

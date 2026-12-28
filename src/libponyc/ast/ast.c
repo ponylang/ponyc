@@ -17,6 +17,7 @@
 #include <stdbool.h>
 #include <stdlib.h>
 #include <stdio.h>
+#include <ctype.h>
 #include <string.h>
 
 
@@ -1212,14 +1213,23 @@ const char* ast_name(ast_t* ast)
 }
 
 
-bool ast_is_enclosing_this(ast_t* ast)
+static bool is_enclosing_this_name(ast_t* id)
 {
   // Nothing that the program declares can have either name.
-  if(ast_id(ast) != TK_TYPEPARAMREF)
-    return false;
-
-  const char* name = ast_nice_name(ast_child(ast));
+  const char* name = ast_nice_name(id);
   return (strcmp(name, "this") == 0) || (strcmp(name, "outer this") == 0);
+}
+
+bool ast_is_enclosing_this(ast_t* ast)
+{
+  return (ast_id(ast) == TK_TYPEPARAMREF) &&
+    is_enclosing_this_name(ast_child(ast));
+}
+
+bool ast_is_enclosing_this_param(ast_t* ast)
+{
+  return (ast_id(ast) == TK_TYPEPARAM) &&
+    is_enclosing_this_name(ast_child(ast));
 }
 
 const char* ast_nice_name(ast_t* ast)
@@ -2348,12 +2358,9 @@ void ast_fprintverbose(FILE* fp, ast_t* ast)
 static void print_type(printbuf_t* buffer, ast_t* type, bool print_cap);
 
 static void print_typeexpr(printbuf_t* buffer, ast_t* type, const char* sep,
-  bool square, bool print_cap)
+  bool print_cap)
 {
-  if(square)
-    printbuf(buffer, "[");
-  else
-    printbuf(buffer, "(");
+  printbuf(buffer, "(");
 
   ast_t* child = ast_child(type);
 
@@ -2368,10 +2375,130 @@ static void print_typeexpr(printbuf_t* buffer, ast_t* type, const char* sep,
     child = next;
   }
 
-  if(square)
+  printbuf(buffer, ")");
+}
+
+// Print the type arguments for `def`, which can be NULL, without the one for an
+// enclosing `this`. The compiler added that one, and the source doesn't have it.
+static void print_typeargs(printbuf_t* buffer, ast_t* def, ast_t* typeargs)
+{
+  ast_t* typeparam = NULL;
+
+  if((def != NULL) && (ast_id(ast_childidx(def, 1)) == TK_TYPEPARAMS))
+    typeparam = ast_child(ast_childidx(def, 1));
+
+  const char* sep = "[";
+
+  for(ast_t* arg = ast_child(typeargs); arg != NULL; arg = ast_sibling(arg))
+  {
+    if((typeparam == NULL) || !ast_is_enclosing_this_param(typeparam))
+    {
+      printbuf(buffer, "%s", sep);
+      print_type(buffer, arg, true);
+      sep = ", ";
+    }
+
+    if(typeparam != NULL)
+      typeparam = ast_sibling(typeparam);
+  }
+
+  if(*sep == ',')
     printbuf(buffer, "]");
-  else
-    printbuf(buffer, ")");
+}
+
+// The argument in `typeargs` for the type parameter of `def` that has the
+// display name `name`, or NULL.
+static ast_t* enclosing_this_arg(ast_t* def, ast_t* typeargs, const char* name)
+{
+  ast_t* typeparam = ast_child(ast_childidx(def, 1));
+  ast_t* arg = ast_child(typeargs);
+
+  while((typeparam != NULL) && (arg != NULL))
+  {
+    if(ast_is_enclosing_this_param(typeparam) &&
+      (strcmp(ast_nice_name(ast_child(typeparam)), name) == 0))
+      return arg;
+
+    typeparam = ast_sibling(typeparam);
+    arg = ast_sibling(arg);
+  }
+
+  return NULL;
+}
+
+// Print what an enclosing `this` is, with the `->` after it. `arg` is the type
+// argument for it, a String seen through that `this`. Returns false without
+// printing if `arg` is something else.
+static bool print_enclosing_this(printbuf_t* buffer, ast_t* arg)
+{
+  if(ast_id(arg) == TK_NOMINAL)
+  {
+    printbuf(buffer, "%s->", cap_print(type_cap(arg)));
+    return true;
+  }
+
+  if(ast_id(arg) != TK_ARROW)
+    return false;
+
+  for(ast_t* view = arg; ast_id(view) == TK_ARROW; view = ast_childidx(view, 1))
+  {
+    ast_t* part = ast_child(view);
+    bool group = ast_id(part) == TK_ARROW;
+    printbuf(buffer, group ? "(" : "");
+    print_type(buffer, part, true);
+    printbuf(buffer, group ? ")->" : "->");
+  }
+
+  return true;
+}
+
+// Print the name of a type. The name of a lambda type or a literal's type is
+// its source text, which can view types through an enclosing `this`. Where the
+// receiver is known, print its capability instead of that `this`. Otherwise two
+// types could have the same text.
+static void print_type_name(printbuf_t* buffer, ast_t* def, ast_t* id,
+  ast_t* typeargs)
+{
+  static const char* const names[] = {"outer this", "this"};
+  const char* text = ast_nice_name(id);
+
+  if((def == NULL) || (ast_id(ast_childidx(def, 1)) != TK_TYPEPARAMS))
+  {
+    printbuf(buffer, "%s", text);
+    return;
+  }
+
+  const char* start = text;
+
+  while(*text != '\0')
+  {
+    bool in_word = (text != start) &&
+      (isalnum((unsigned char)text[-1]) || (text[-1] == '_'));
+    size_t skip = 0;
+
+    for(size_t i = 0; !in_word && (skip == 0) && (i < 2); i++)
+    {
+      size_t len = strlen(names[i]);
+
+      if((strncmp(text, names[i], len) != 0) ||
+        (strncmp(text + len, "->", 2) != 0))
+        continue;
+
+      ast_t* arg = enclosing_this_arg(def, typeargs, names[i]);
+      skip = len + 2;
+
+      if((arg == NULL) || !print_enclosing_this(buffer, arg))
+        printbuf(buffer, "%s->", names[i]);
+    }
+
+    if(skip == 0)
+    {
+      printbuf(buffer, "%c", *text);
+      skip = 1;
+    }
+
+    text += skip;
+  }
 }
 
 static void print_typeparams(printbuf_t* buffer, ast_t* typeparams)
@@ -2503,10 +2630,10 @@ static void print_type(printbuf_t* buffer, ast_t* type, bool print_cap)
       if(def != NULL)
         id = ast_child(def);
 
-      printbuf(buffer, "%s", ast_nice_name(id));
+      print_type_name(buffer, def, id, typeargs);
 
       if(ast_id(typeargs) != TK_NONE)
-        print_typeexpr(buffer, typeargs, ", ", true, true);
+        print_typeargs(buffer, def, typeargs);
 
       if(print_cap)
       {
@@ -2521,15 +2648,15 @@ static void print_type(printbuf_t* buffer, ast_t* type, bool print_cap)
     }
 
     case TK_UNIONTYPE:
-      print_typeexpr(buffer, type, " | ", false, print_cap);
+      print_typeexpr(buffer, type, " | ", print_cap);
       break;
 
     case TK_ISECTTYPE:
-      print_typeexpr(buffer, type, " & ", false, print_cap);
+      print_typeexpr(buffer, type, " & ", print_cap);
       break;
 
     case TK_TUPLETYPE:
-      print_typeexpr(buffer, type, ", ", false, print_cap);
+      print_typeexpr(buffer, type, ", ", print_cap);
       break;
 
     case TK_TYPEPARAMREF:
@@ -2581,7 +2708,7 @@ static void print_type(printbuf_t* buffer, ast_t* type, bool print_cap)
       printbuf(buffer, "%s", ast_nice_name(id));
 
       if(ast_id(typeargs) != TK_NONE)
-        print_typeexpr(buffer, typeargs, ", ", true, true);
+        print_typeargs(buffer, def, typeargs);
 
       if(print_cap)
       {

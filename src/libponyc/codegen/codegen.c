@@ -1499,19 +1499,23 @@ void codegen_cleanup(compile_t* c)
   pony_assert(c->held_report_alloc == 0);
 }
 
-// Appends the load index of the package of each type in `type`. The printed
-// form of a type doesn't have its package.
-static void append_packages(printbuf_t* buf, ast_t* type)
+// Appends the load index of the package and the capability of each type in
+// `type`. The printed form of a type doesn't have its package, or the type
+// argument for an enclosing `this`, which can differ only in its capability.
+static void append_unprinted(printbuf_t* buf, ast_t* type)
 {
   if((ast_id(type) == TK_NOMINAL) || (ast_id(type) == TK_TYPEALIASREF))
   {
     ast_t* module = ast_nearest((ast_t*)ast_data(type), TK_MODULE);
     printbuf(buf, " " __zu, module_load_index(module));
+
+    if(ast_id(type) == TK_NOMINAL)
+      printbuf(buf, "%s", cap_print(type_cap(type)));
   }
 
   for(ast_t* child = ast_child(type); child != NULL;
     child = ast_sibling(child))
-    append_packages(buf, child);
+    append_unprinted(buf, child);
 }
 
 // A name that only one type has, which starts with the type's printed form.
@@ -1522,7 +1526,7 @@ static const char* unique_type_name(compile_t* c, ast_t* type)
 
   printbuf_t* buf = printbuf_new();
   printbuf(buf, "%s", ast_print_type(type, c->opt->strtab));
-  append_packages(buf, type);
+  append_unprinted(buf, type);
   const char* name = stringtab(c->opt->strtab, buf->m);
   printbuf_free(buf);
   return name;

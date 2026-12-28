@@ -1313,7 +1313,7 @@ static void replace_thistype(ast_t* ast, pass_opt_t* opt)
       REPLACE(&child,
         NODE(TK_NOMINAL,
           NONE
-          ID("$This")
+          NICE_ID("$This", "this")
           NONE
           NONE
           NONE));
@@ -1757,7 +1757,7 @@ static void declare_lambdatype(pass_opt_t* opt, lambdatype_t* lt)
     // #read matches the receiver capability range of fun box methods.
     BUILD(this_param, ast,
       NODE(TK_TYPEPARAM,
-        ID("$This")
+        NICE_ID("$This", "this")
         NODE(TK_NOMINAL,
           NONE
           ID("String")

@@ -9956,6 +9956,30 @@ TEST_F(BadPonyTest, AddressOfThisViewInTheResultToo)
     "assign it to a local of type C box"));
 }
 
+TEST_F(BadPonyTest, AddressOfThisViewNoteOnALambdaTypeWithThis)
+{
+  auto program = [](const std::string& body)
+  {
+    return "use @fix[None](f: @{({box(): C box} box): C box})\n"
+      "class C\n"
+      "class K\n"
+      "  fun go(f: this->{box(): this->C ref} ref) =>\n" + body +
+      "actor Main\n"
+      "  new create(env: Env) => None";
+  };
+
+  DO(test_expected_error_with_frame(
+    program("    @fix(addressof f.apply)\n").c_str(), "ir",
+    "argument not a assignable to parameter",
+    "assign it to a local of type {box(): box->C ref} box and take"));
+
+  // The type that the note gives.
+  TearDown();
+  SetUp();
+  TEST_COMPILE(program("    let e: {box(): box->C ref} box = f\n"
+    "    @fix(addressof e.apply)\n").c_str());
+}
+
 TEST_F(BadPonyTest, AddressOfThisViewNoteOnlyWhenALocalHelps)
 {
   const char* cases[] =
@@ -10018,13 +10042,6 @@ TEST_F(BadPonyTest, AddressOfThisViewNoteOnlyWhenALocalHelps)
     "class C\n"
     "  var d: D = D\n"
     "  fun go() => @fix(addressof d)\n",
-
-    // The local's type can't be written.
-    "use @fix[None](f: @{({box(): C box} box): C box})\n"
-    "class C\n"
-    "class K\n"
-    "  fun go(f: this->{box(): this->C ref} ref) =>\n"
-    "    @fix(addressof f.apply)\n",
 
     // In a primitive, the method sees `this->C ref` as `C val`.
     "use @fix[None](f: @{(C box): None})\n"
