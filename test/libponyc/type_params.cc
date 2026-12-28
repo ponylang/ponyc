@@ -4886,6 +4886,27 @@ TEST_F(TypeParamsTest, ValueThatFitsEveryElementOfAUnionConstraint)
     "    s: {ref(): C trn} ref): B => s()",
     "fun f[A: C trn, B: (A & (C trn | C box))](s: {ref(): C trn} ref): B =>\n"
     "    s()",
+    // The value fits each type that the type parameter in the union allows.
+    "fun f[A: C ref, B: (A | C box)](s: C ref): B => s",
+    "fun f[A: C ref, B: (C box | A)](s: C ref): B => s",
+    "fun f[A: C ref, B: ((A & C ref) | C box)](s: C ref): B => s",
+    "fun f[A: C ref, B: ((A | C box) & C #read)](s: C ref): B => s",
+    "fun f[A: C ref, B: Or[A]](s: C ref): B => s",
+    "fun f[A: (C ref | C box), B: (A | C tag)](s: C ref): B => s",
+    "fun f[A: ((D ref | C iso) & (D #read | C trn)), B: (A | D ref)](\n"
+    "    s: D ref): B => s",
+    "fun f[A: ((C box & T box) | C box), B: (A | C box)](s: C ref): B => s",
+    "fun f[A: (C box | C tag), B: ((A & C box) | C box)](s: C ref): B => s",
+    "fun f[A: C iso, B: ((A & C iso) | C tag)](s: {ref(): C iso} ref): B =>\n"
+    "    s()",
+    "fun f[A: C iso, B: (A | C tag)](): B => C",
+    // Only a C ref is in (A & C ref), whatever A is.
+    "fun f[A: T ref, B: ((A & C ref) | C box)](s: C ref): B => s",
+    "fun f[A: Any #any, B: ((C ref & A) | C box)](s: C ref): B => s",
+    // Through more than one type parameter, and through a shared one.
+    "fun f[A: C ref, B: (A | C box), X: (B | C tag)](s: C ref): X => s",
+    "fun f[A: C ref, X: (A | C box), Y: (C box | A), Z: (X | Y)](\n"
+    "    s: C ref): Z => s",
     "fun f[A: C iso](): None =>\n"
     "    iftype A <: (D box | C #send) then\n"
     "      let h: (H[A, C iso] | None) = None\n"
@@ -4929,14 +4950,18 @@ TEST_F(TypeParamsTest, ValueThatDoesntFitEveryElementOfAUnionConstraint)
     {"fun f[A: (C #send* | C tag)](s: {ref(): C iso} ref): A => s()", body},
     {"fun f[A: Any #any, B: (C #any* & (A | D box))](\n"
       "    s: {ref(): C trn} ref): B => s()", body},
-    // A value can't be checked against a type parameter in a union, also when a
-    // class is beside it.
-    {"fun f[A: C ref, B: (A | C box)](s: C ref): B => s", body},
-    {"fun f[A: C ref, B: ((A & C ref) | C box)](s: C ref): B => s", body},
-    {"fun f[A: C ref, B: ((A | C box) & C #read)](s: C ref): B => s", body},
-    {"fun f[A: C ref, B: Or[A]](s: C ref): B => s", body},
-    {"fun f[A: C iso, B: ((A & C iso) | C tag)](s: {ref(): C iso} ref): B =>\n"
-      "    s()", body},
+    // The value has to fit each type that a type parameter in the union allows.
+    {"fun f[A: C ref, B: (A | D ref)](s: C ref): B => s", body},
+    {"fun f[A: C val, B: (A | C box)](s: C ref): B => s", body},
+    {"fun f[A: (C ref | C val), B: (A | C box)](s: C ref): B => s", body},
+    {"fun f[A: C ref, B: Or[A], X: (B | D ref)](s: C ref): X => s", body},
+    // A trait has subtypes that the constraint doesn't name, also if another
+    // type parameter names it.
+    {"fun f[A: T ref, B: (A | C box)](s: C ref): B => s", body},
+    {"fun f[A: Any #any, B: (A | C box)](s: C ref): B => s", body},
+    {"fun f[A: T ref, B: ((A & T ref) | C box)](s: C ref): B => s", body},
+    // A can be (C ref | C val), and then B can be only one of those.
+    {"fun f[A: (C ref | C val), B: (A | C box)](s: A): B => s", body},
     // A! can be C iso or C trn, and c still has another alias.
     {"fun f[A: C #send*](c: C iso) => let y: A! = c", assign},
     {"fun f[A: C #any*](c: C trn) => let y: A! = c", assign},
@@ -5003,6 +5028,9 @@ TEST_F(TypeParamsTest, UnionConstraintErrorNamesTheElement)
       "it isn't a subtype of D ref, an element of"},
     {"fun f[A: ((E ref | T ref) & D ref)](s: E ref): A => s",
       "E ref^ is not a subtype of A ref: it isn't a subtype of D ref"},
+    // The element is in the constraint of a type parameter in the union.
+    {"fun f[A: (C ref | D ref), B: (A | C box)](s: C ref): B => s",
+      "it isn't a subtype of D ref"},
     // Neither member of the intersection fits. The one with the union says
     // more.
     {"fun f[A: C #any](s: C box): None =>\n"
@@ -5198,6 +5226,9 @@ TEST_F(TypeParamsTest, MatchOnAValueThatAlwaysFitsAUnionConstraint)
       "match contains unreachable cases"},
     {"fun f[A: (C ref | C box)](c: C ref) ? =>\n"
       "    c as A", "Cannot cast to subtype"},
+    {"fun f[A: C ref, B: (A | C box)](c: C ref) =>\n"
+      "    match c | let y: B => None | let z: C ref => None end",
+      "match contains unreachable cases"},
     {"fun f[A: (C ref | D ref)](c: C ref) =>\n"
       "    match c | let y: A => None else None end", NULL}
   };
@@ -5266,6 +5297,36 @@ TEST_F(TypeParamsTest, UnionConstraintOfTypeParametersBoundedTime)
   std::string src = std::string(union_constraint_types) + "  fun f[" + params +
     "](): None => None\n";
   TEST_COMPILE(src.c_str());
+}
+
+TEST_F(TypeParamsTest, ValueForAUnionConstraintOfTypeParametersBoundedTime)
+{
+  // There are 2^25 paths to the two type parameters at the bottom, and in the
+  // second method, only one of those takes the value.
+  for(const char* bottom : {"C ref", "D ref"})
+  {
+    TearDown();
+    SetUp();
+
+    std::string params = std::string("A0: C ref, B0: ") + bottom;
+
+    for(int i = 1; i <= 25; i++)
+    {
+      std::string n = std::to_string(i);
+      std::string p = std::to_string(i - 1);
+      params += ", A" + n + ": (A" + p + " | B" + p + "), B" + n + ": (B" + p +
+        " | A" + p + ")";
+    }
+
+    std::string src = std::string(union_constraint_types) + "  fun f[" +
+      params + "](s: C ref): A25 => s\n";
+    SCOPED_TRACE(bottom);
+
+    if(!strcmp(bottom, "C ref"))
+      TEST_COMPILE(src.c_str());
+    else
+      TEST_ERRORS_1(src.c_str(), "function body isn't the result type");
+  }
 }
 
 TEST_F(TypeParamsTest, TypeParametersBesideAUnionConstraintBoundedTime)
