@@ -1,4 +1,5 @@
 #include "lambda.h"
+#include "infer.h"
 #include "literal.h"
 #include "reference.h"
 #include "../ast/astbuild.h"
@@ -1307,14 +1308,23 @@ bool expr_lambda(pass_opt_t* opt, ast_t** astp)
   AST_GET_CHILDREN(ast, receiver_cap, name, t_params, params, captures,
     ret_type, raises, body, obj_cap);
 
-  // Whether every parameter type and the result type are written, before
-  // inference fills any in from the lambda's context.
-  bool written_types = (ast_id(ret_type) != TK_NONE);
-  for(ast_t* p = ast_child(params); written_types && (p != NULL);
+  // Whether every parameter type is written, before inference fills any in from
+  // the lambda's context.
+  bool written_params = true;
+  for(ast_t* p = ast_child(params); written_params && (p != NULL);
     p = ast_sibling(p))
   {
     if(ast_id(ast_childidx(p, 1)) == TK_NONE)
-      written_types = false;
+      written_params = false;
+  }
+  bool written_types = written_params && (ast_id(ret_type) != TK_NONE);
+
+  // The lambda is in a call argument, and an error in another argument leaves
+  // its parameters without a type. That error is reported already.
+  if(!written_params && infer_stopped_by_other_arg(ast))
+  {
+    ast_settype(ast, ast_from(ast, TK_ERRORTYPE));
+    return true;
   }
 
   bool is_partial_app =

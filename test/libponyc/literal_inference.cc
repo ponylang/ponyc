@@ -1,6 +1,7 @@
 #include <gtest/gtest.h>
 #include "util.h"
 
+#include <algorithm>
 #include <string>
 
 // Literal type inference and limit checks.
@@ -2614,9 +2615,8 @@ TEST_F(LiteralTest, IftypeBranchNumericLiteralErrors)
     "primitive P\n"
     "  fun f[A: (U8 | String)]() =>\n"
     "    let r = iftype A <: U8 then 256 else U8(0) end";
-  TEST_ERRORS_2(untyped_let_iftype_out_of_range_diag,
-    "Literal value is out of range for type (U8)",
-    "could not infer literal type, no valid types found");
+  TEST_ERRORS_1(untyped_let_iftype_out_of_range_diag,
+    "Literal value is out of range for type (U8)");
 
   TearDown();
   SetUp();
@@ -2624,9 +2624,8 @@ TEST_F(LiteralTest, IftypeBranchNumericLiteralErrors)
     "primitive P\n"
     "  fun f[A: (U8 | String)]() =>\n"
     "    _ = iftype A <: U8 then 256 else U8(0) end";
-  TEST_ERRORS_2(dontcare_iftype_out_of_range_diag,
-    "Literal value is out of range for type (U8)",
-    "could not infer literal type, no valid types found");
+  TEST_ERRORS_1(dontcare_iftype_out_of_range_diag,
+    "Literal value is out of range for type (U8)");
 
   TearDown();
   SetUp();
@@ -2656,9 +2655,8 @@ TEST_F(LiteralTest, IfBranchNumericLiteralErrors)
     "primitive P\n"
     "  fun f(cond: Bool) =>\n"
     "    let x = if cond then 256 else U8(0) end";
-  TEST_ERRORS_2(if_out_of_range_diag,
-    "Literal value is out of range for type (U8)",
-    "could not infer literal type, no valid types found");
+  TEST_ERRORS_1(if_out_of_range_diag,
+    "Literal value is out of range for type (U8)");
 
   TearDown();
   SetUp();
@@ -2666,9 +2664,723 @@ TEST_F(LiteralTest, IfBranchNumericLiteralErrors)
     "primitive P\n"
     "  fun f(cond: Bool) =>\n"
     "    let x = if cond then 1 elseif cond then U8(0) else U16(0) end";
-  TEST_ERRORS_2(if_multi_type_diag,
-    "Multiple possible types for literal",
-    "could not infer literal type, no valid types found");
+  TEST_ERRORS_1(if_multi_type_diag,
+    "Multiple possible types for literal");
+}
+
+
+// A literal that can't take the type of the other branches gives one error, and
+// using the value of the control structure doesn't add another one.
+TEST_F(LiteralTest, BranchLiteralGivesOneError)
+{
+  struct
+  {
+    const char* literal;
+    const char* other;
+    const char* error;
+  } const values[] =
+  {
+    {"256", "U8(0)", "Literal value is out of range for type (U8)"},
+    {"1", "(if e then U8(0) else U16(0) end)",
+      "Multiple possible types for literal"},
+    {"-1", "(if e then U8(0) else U16(0) end)",
+      "Multiple possible types for literal"},
+    {"((1 + 2) * 3)", "(if e then U8(0) else U16(0) end)",
+      "Multiple possible types for literal"},
+    {"256 + 2", "U8(0)", "Literal value is out of range for type (U8)"}
+  };
+
+  const char* const controls[][3] =
+  {
+    {"if c then ", " else ", " end"},
+    {"if c then 1 elseif e then ", " else ", " end"},
+    {"if c then (if e then ", " else ", " end) else U8(1) end"},
+    {"ifdef \"x\" then ", " else ", " end"},
+    {"iftype A <: U8 then ", " else ", " end"},
+    {"try if c then error end; ", " else ", " end"},
+    {"while c do ", " else ", " end"},
+    {"repeat if c then continue end; ", " until e else ", " end"},
+    {"for i in [U8(1)].values() do ", " else ", " end"},
+    {"match e | true => ", " else ", " end"},
+    {"with d = D do (if c then ", " else ", " end) end"}
+  };
+
+  const char* const uses[][2] =
+  {
+    {"let r = ", ""},
+    {"let r: (U8 | U16) = ", ""},
+    {"let r: Any val = ", ""},
+    {"g(", ")"},
+    {"(", ") + U8(1)"},
+    {"(", ") is U8(1)"},
+    {"(", ").string()"},
+    {"", ""},
+    {"", "; None"},
+    {"if e then return ", " end; None"}
+  };
+
+  for(const auto& value : values)
+  {
+    for(const auto& control : controls)
+    {
+      for(const auto& use : uses)
+      {
+        std::string src = std::string("class D\n"
+          "  new create() => None\n"
+          "  fun dispose() => None\n"
+          "primitive P\n"
+          "  fun g(x: (U8 | U16)) => None\n"
+          "  fun f[A: (U8 | String)](c: Bool, e: Bool): Any val =>\n"
+          "    ") + use[0] + control[0] + value.literal + control[1] +
+          value.other + control[2] + use[1] + "\n";
+        SCOPED_TRACE(src);
+        TearDown();
+        SetUp();
+        TEST_ERRORS_1(src.c_str(), value.error);
+      }
+    }
+  }
+}
+
+
+// The literals get a type from the other branches or from the expected type.
+// Both operands of an operator get the same type.
+TEST_F(LiteralTest, OperatorTakesOneTypeForBothOperands)
+{
+  const char* const values[] =
+  {
+    "if c then 1 + 1.5 elseif d then U8(0) else None end",
+    "if c then 1 - (2 * 1.5) elseif d then U8(0) else None end",
+    "if c then (if d then 1 else 1.5 end) + 1 elseif d then U8(0) else None "
+      "end",
+    "try if c then error end; 1 + 1.5 else if d then U8(0) else None end end",
+    "match c | true => 1 + 1.5 | false => if d then U8(0) else None end end"
+  };
+
+  for(const char* value : values)
+  {
+    std::string src = "primitive P\n"
+      "  fun f(c: Bool, d: Bool, y: (F64 | None)): Bool =>\n"
+      "    y is (" + std::string(value) + ")\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    P.f(true, false, None)\n";
+    SCOPED_TRACE(value);
+    TearDown();
+    SetUp();
+    DO(test_compile(src.c_str(), "ir"));
+  }
+
+  // Each number is an F64, whichever operand is the float.
+  const char* const operators[] =
+  {
+    "79 + 1.5",
+    "1.5 + 79",
+    "79 + (256 + 1.5)",
+    "(if d then 79 else 1.5 end) + 1",
+    "(if d then 1.5 else 79 end) + 1",
+    "1 + (if d then 79 else 1.5 end)"
+  };
+
+  for(const char* op : operators)
+  {
+    std::string src = "primitive P\n"
+      "  fun f(c: Bool, d: Bool, y: (F64 | None)): Bool =>\n"
+      "    y is (if c then " + std::string(op) + " elseif d then U8(0) else "
+      "None end)\n";
+    SCOPED_TRACE(op);
+    TearDown();
+    SetUp();
+    TEST_COMPILE(src.c_str());
+    DO(check_type("F64", TK_NOMINAL, numeric_literal(79)));
+  }
+
+  TearDown();
+  SetUp();
+  DO(test_compile(
+    "primitive P\n"
+    "  fun f(c: Bool, d: Bool, y: ((F64 | None), F64)): Bool =>\n"
+    "    y is (if c then (1 + 1.5, 1) elseif d then (U8(0), F64(1))\n"
+    "      else (None, F64(1)) end)\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    P.f(true, false, (None, 1))\n",
+    "ir"));
+}
+
+// More than one type among the other branches is an error for an operator as it
+// is for a single literal, even if the expected type is one that the literals
+// can have. The error is at the first literal.
+TEST_F(LiteralTest, OperatorBesideMoreThanOneTypeIsAnError)
+{
+  struct
+  {
+    const char* others;
+    const char* error;
+  } const rows[] =
+  {
+    {"elseif d then U8(0) else U16(0) end",
+      "Multiple possible types for literal"},
+    {"elseif d then a else U8(0) end",
+      "could not infer literal type, ambiguous union"},
+    {"elseif d then a else b end",
+      "Cannot infer a literal type with multiple formal parameters"}
+  };
+
+  for(const auto& row : rows)
+  {
+    struct { const char* text; size_t column; } const literals[] =
+    {
+      {"79", 21},
+      {"-79", 22},
+      {"79 + 2", 21},
+      {"recover 79 + 2 end", 29},
+      {"(if d then 79 else 1 end) + 2", 32}
+    };
+
+    for(const auto& literal : literals)
+    {
+      std::string src = std::string("primitive P\n"
+        "  fun f[A: (Real[A] val & Number), B: (Real[B] val & Number)](\n"
+        "    c: Bool, d: Bool, a: A, b: B, y: U32): Bool =>\n"
+        "    y is (if c then ") + literal.text + " " + row.others + ")\n";
+      SCOPED_TRACE(src);
+      TearDown();
+      SetUp();
+      TEST_ERRORS_1(src.c_str(), row.error);
+      DO(check_error_at(0, 4, literal.column));
+    }
+  }
+}
+
+// The `add` methods of B return types that don't combine, so `1 + 2` can't be a
+// B. That is no error in the call of `ge`, where the literals get U8 from
+// `Extra`. In the call of `gg` it is the only error.
+TEST_F(LiteralTest, OperatorThatOtherBranchCannotTake)
+{
+  const char* decls =
+    "interface val Extra\n"
+    "  fun add(y: U8): (U8 | (U8, U8))\n"
+    "primitive P\n"
+    "  fun ge[T: Any val](x: T, y: (T | Extra)): T => x\n"
+    "  fun gg[T: Any val](x: T, y: (T | U8)): T => x\n"
+    "  fun f[A: (U8 | String), B: (Real[B] val & Number & Extra)](x: B) =>\n"
+    "    ";
+
+  // Use the real builtin. In the reduced one, no numeric type has an `add` that
+  // conflicts with the one of Extra.
+  set_builtin(NULL);
+  TEST_COMPILE((std::string(decls) +
+    "ge(\"s\", iftype A <: U8 then (1 + 2) else x end)").c_str());
+
+  TearDown();
+  SetUp();
+  set_builtin(NULL);
+  TEST_ERRORS_1((std::string(decls) +
+    "gg(x, iftype A <: U8 then (1 + 2) else x end)").c_str(),
+    "can't use 'add' of B val");
+}
+
+// A literal beside an element with an error is valid once that error is fixed.
+TEST_F(LiteralTest, ArrayElementErrorBesideLiteralGivesOneError)
+{
+  struct
+  {
+    const char* element;
+    const char* bad;
+    const char* good;
+    const char* error;
+  } const rows[] =
+  {
+    {"if e then return % else U8(1) end", "U8(\"a\")", "U8(4)",
+      "argument not assignable to parameter"},
+    {"if e then return (if c then % else U8(0) end) else U8(1) end", "256", "3",
+      "Literal value is out of range for type (U8)"},
+    {"match U8(1) | let q: U8 if (if c then % else U8(0) end) == q => U8(1) "
+      "else U8(2) end", "256", "3",
+      "Literal value is out of range for type (U8)"}
+  };
+
+  for(const auto& row : rows)
+  {
+    for(const char* array : {"[$; 2]", "[2; $]", "[$; U8(2)]"})
+    {
+      for(const char* cap : {"ref", "val"})
+      {
+        for(const char* value : {row.bad, row.good})
+        {
+          std::string element = row.element;
+          element.replace(element.find('%'), 1, value);
+          std::string literal = array;
+          literal.replace(literal.find('$'), 1, element);
+          std::string src = "primitive P\n"
+            "  fun f(c: Bool, e: Bool): U8 =>\n"
+            "    let q: (Array[U8] " + std::string(cap) + " | Array[U16] " +
+              cap + ") = " + literal + "\n"
+            "    0\n";
+          SCOPED_TRACE(src);
+          TearDown();
+          SetUp();
+
+          if(value == row.good)
+            TEST_COMPILE(src.c_str());
+          else
+            TEST_ERRORS_1(src.c_str(), row.error);
+        }
+      }
+    }
+  }
+
+  // Each element's own error is reported.
+  TearDown();
+  SetUp();
+  TEST_ERRORS_2(
+    "primitive P\n"
+    "  fun f(e: Bool): U8 =>\n"
+    "    let q: (Array[U8] | Array[U16]) =\n"
+    "      [if e then return U8(\"a\") else U8(1) end; U8(true); 2]\n"
+    "    0\n",
+    "argument not assignable to parameter",
+    "argument not assignable to parameter");
+}
+
+// An error in a value of a control structure, an array literal or a tuple is
+// the only error, even when another value is a literal.
+TEST_F(LiteralTest, ErrorBesideLiteralGivesOneError)
+{
+  const char* const uses[] =
+  {
+    // The body or the else of a loop that has a type from a break.
+    "let r = while c do if e then break 5 end; % else 1 end",
+    "let r = repeat if e then break 5 end; % until c end",
+    "let r = while c do if e then break 5 end; 1 else % end",
+    "let r = repeat if e then break 5 end; if c then continue end; 1 until c "
+      "else % end",
+
+    // The value of a break.
+    "let r = while c do if e then break (%) end; 1 else 2 end",
+    "let r = while c do if e then break (%) end; if c then break 5 end; 1 "
+      "else 2 end",
+    "let r = repeat if e then break (%) end; 1 until c end",
+
+    // Another case of a match.
+    "let r = match c | true => % | false => 5 end",
+    "let r = match c | true => 5 | false => % end",
+
+    // Another element of an array literal or a tuple.
+    "let r = [1; %]",
+    "let r = [%; 1]",
+    "let r = (1, %)",
+    "let r = (%, 1)"
+  };
+
+  struct
+  {
+    const char* value;
+    const char* error;
+  } const values[] =
+  {
+    {"if c then 256 else U8(0) end",
+      "Literal value is out of range for type (U8)"},
+    {"U8(\"a\")", "argument not assignable to parameter"}
+  };
+
+  for(const auto& value : values)
+  {
+    for(const char* use : uses)
+    {
+      std::string body = use;
+      body.replace(body.find('%'), 1, value.value);
+      std::string src = "primitive P\n"
+        "  fun f(c: Bool, e: Bool) =>\n"
+        "    " + body + "\n";
+      SCOPED_TRACE(src);
+      TearDown();
+      SetUp();
+      TEST_ERRORS_1(src.c_str(), value.error);
+    }
+  }
+}
+
+
+// An error in a case body doesn't hide an error in what the match covers.
+TEST_F(LiteralTest, MatchCaseErrorKeepsCoverageErrors)
+{
+  struct
+  {
+    const char* match;
+    const char* error;
+  } const cases[] =
+  {
+    {"match \\exhaustive\\ x | let y: U8 => U8(\"a\") | let z: String => 1 end",
+      "match marked \\exhaustive\\ is not exhaustive"},
+    {"match c | true => U8(\"a\") | false => 1 else 2 end",
+      "match is exhaustive, the else clause is unreachable"},
+    {"match c | true => 1 | false => U8(\"a\") | true => 2 end",
+      "match contains unreachable cases"}
+  };
+
+  for(const auto& c : cases)
+  {
+    std::string src = std::string("primitive P\n"
+      "  fun f(c: Bool, x: (U8 | String | None)) =>\n"
+      "    let r = ") + c.match + "\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_ERRORS_2(src.c_str(), "argument not assignable to parameter", c.error);
+  }
+}
+
+
+// The other values still give the match or loop its type, so nothing that uses
+// the type is a second error.
+TEST_F(LiteralTest, ValueWithErrorLeavesTheTypeOfTheOtherValues)
+{
+  const char* const values[] =
+  {
+    "match c | true => K(U8(\"a\")) | false => K end",
+    "match c | true => K | false => K(U8(\"a\")) end",
+    "while c do if e then break K(U8(\"a\")) end; K else K end",
+    "repeat if e then break K(U8(\"a\")) end; K until c end"
+  };
+
+  const char* const uses[] =
+  {
+    "(%).k([])",
+    "(%).l({(x) => x})",
+    "(%).a = []",
+    "(%).>k([]).>k([])",
+    "let r = %; r.k([])",
+    "var r = %; r.l({(x) => x})",
+    "let r = %; r.a = [as U8: 1]; r.a = []",
+    "(let r, let s) = (%, U8(1)); r.k([])",
+    "P.q(%).k([])",
+    "P.h(%, [])",
+    "P.h(%, recover [] end)"
+  };
+
+  for(const char* value : values)
+  {
+    for(const char* use : uses)
+    {
+      std::string body = use;
+      body.replace(body.find('%'), 1, value);
+      std::string src = "class K\n"
+        "  var a: Array[U8] = Array[U8]\n"
+        "  new create(x: U8 = 0) => None\n"
+        "  fun ref k(x: Array[U8]) => None\n"
+        "  fun ref l(x: {(U8): U8}) => None\n"
+        "primitive P\n"
+        "  fun q[T: Any #any](x: T): T^ => consume x\n"
+        "  fun h[T: Any #any](y: T, x: Array[T]) => None\n"
+        "  fun f(c: Bool, e: Bool) =>\n"
+        "    " + body + "\n    None\n";
+      SCOPED_TRACE(src);
+      TearDown();
+      SetUp();
+      TEST_ERRORS_1(src.c_str(), "argument not assignable to parameter");
+    }
+  }
+}
+
+// After an error outside of a `break`, the `break` values give the loop its
+// type.
+TEST_F(LiteralTest, LoopWithErrorHasTheTypeOfItsBreakValues)
+{
+  const char* argument = "argument not assignable to parameter";
+  const char* condition = "condition must be a Bool";
+
+  const struct
+  {
+    const char* loop;
+    const char* error;
+  } rows[] =
+  {
+    {"while c do if e then break K end; K(U8(\"a\")) else K end", argument},
+    {"while c do if e then break K end; K else K(U8(\"a\")) end", argument},
+    {"while \"x\" do if e then break K end; K else K end", condition},
+    {"repeat if e then break K end; K(U8(\"a\")) until c end", argument},
+    {"repeat if e then break K end; K until \"x\" end", condition},
+    {"repeat if e then break K end; K until c else K end", "unreachable code"}
+  };
+
+  for(const auto& row : rows)
+  {
+    std::string src = std::string("class K\n"
+      "  new create(x: U8 = 0) => None\n"
+      "  fun ref k(x: Array[U8]) => None\n"
+      "primitive P\n"
+      "  fun f(c: Bool, e: Bool) =>\n"
+      "    (") + row.loop + ").k([])\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_ERRORS_1(src.c_str(), row.error);
+  }
+}
+
+// A value that jumps away has no type, but it isn't an error.
+TEST_F(LiteralTest, ValueThatJumpsAwayBesideLiteral)
+{
+  for(const char* body : {
+    "let r: (Array[U8] | Array[U16]) = [iftype A <: U8 then U8(1) else return "
+      "end]",
+    "let r: (Array[U8] | Array[U16]) = [iftype A <: U8 then return else U8(1) "
+      "end]",
+    "let r: U8 = match c | true => return | false => 1 end",
+    "let r: U8 = match c | true => 1 else return end",
+    "let r: U8 = while c do if c then break 1 end; return else 2 end"})
+  {
+    SCOPED_TRACE(body);
+    TearDown();
+    SetUp();
+    TEST_COMPILE((std::string("primitive P\n"
+      "  fun f[A: (U8 | U16)](c: Bool) =>\n"
+      "    ") + body + "\n").c_str());
+  }
+}
+
+// A tuple element that jumps away is reported even if another element has an
+// error.
+TEST_F(LiteralTest, TupleWithAnErrorAndAJumpGivesBothErrors)
+{
+  for(const char* tuple : {"(1, U8(\"a\"), return)", "(1, return, U8(\"a\"))",
+    "(U8(\"a\"), 1, return)", "(return, 1, U8(\"a\"))"})
+  {
+    std::string src = std::string("primitive P\n"
+      "  fun f() =>\n"
+      "    let r = ") + tuple + "\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_ERRORS_2(src.c_str(), "argument not assignable to parameter",
+      "a tuple can't contain an expression that jumps away with no value");
+  }
+}
+
+// An error in a loop's condition, a `break` value that jumps away, or an
+// unreachable `else` is the only error, even if another `break` value is a
+// literal.
+TEST_F(LiteralTest, LoopErrorBesideLiteralBreakGivesOneError)
+{
+  struct
+  {
+    const char* loop;
+    const char* error;
+  } const cases[] =
+  {
+    {"while \"x\" do if e then break 5 end; 1 else 2 end",
+      "condition must be a Bool"},
+    {"while c do if e then break 5 end; if c then break (return) end; 1 "
+      "else 2 end",
+      "break value cannot be an expression that jumps away with no value"},
+    {"repeat if e then break 5 end; 1 until c else 2 end",
+      "unreachable code"},
+    {"repeat if e then break 5 end; 1 until \"x\" end",
+      "condition must be a Bool"}
+  };
+
+  for(const auto& c : cases)
+  {
+    std::string src = std::string("primitive P\n"
+      "  fun f(c: Bool, e: Bool) =>\n"
+      "    let r = ") + c.loop + "\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_ERRORS_1(src.c_str(), c.error);
+  }
+}
+
+
+// An iftype can be an element of an array literal with more than one possible
+// element type. If one of its literals can't take the type of the other
+// branches, that's an error, even if another one can.
+TEST_F(LiteralTest, IftypeInArrayWithMoreThanOnePossibleType)
+{
+  const char* no_operator =
+    "primitive P\n"
+    "  fun f[A: (U16 | F64 | String)](x: A) =>\n"
+    "    let r: (Array[U8] | Array[F64]) =\n"
+    "      [iftype A <: F64 then x else (1 and 2) end]";
+  TEST_ERRORS_1(no_operator, "couldn't find 'op_and' in 'F64'");
+  DO(check_error_at(0, 4, 39));
+
+  TearDown();
+  SetUp();
+  const char* no_operator_after_number =
+    "primitive P\n"
+    "  fun f[A: (U16 | F64 | U8)](x: A) =>\n"
+    "    let r: (Array[A] | Array[(F64 | U8 | A)]) =\n"
+    "      [iftype A <: U16 then 1 elseif A <: F64 then F64(0)\n"
+    "        else (1 and 2) end]";
+  TEST_ERRORS_1(no_operator_after_number, "couldn't find 'op_and' in 'F64'");
+
+  // The literal can be a U8 here, so the array's type is Array[U8].
+  TearDown();
+  SetUp();
+  const char* number =
+    "primitive P\n"
+    "  fun f[A: (U8 | String)]() =>\n"
+    "    let r: (Array[U8] | Array[U16]) =\n"
+    "      [iftype A <: U8 then 1 else U8(0) end]";
+  TEST_COMPILE(number);
+}
+
+
+// In a constructor, an argument is visited early if it can complete the object.
+// That reports the error in the branch before the array literal gets its type.
+TEST_F(LiteralTest, IftypeInArrayWithAnEarlierErrorInABranch)
+{
+  const char* argument = "argument not assignable to parameter";
+
+  const struct
+  {
+    const char* branch;
+    const char* error;
+  } rows[] =
+  {
+    {"if c then 256 else U8(1) end",
+      "Literal value is out of range for type (U8)"},
+    {"U8(\"a\")", argument},
+    {"(1, U8(\"a\"))", argument},
+    {"(1, return)",
+      "a tuple can't contain an expression that jumps away with no value"},
+    {"match c | true => 1 | false => U8(\"a\") end", argument}
+  };
+
+  for(const auto& row : rows)
+  {
+    for(bool in_then : {true, false})
+    {
+      std::string src = std::string("class C[A: (U8 | U16)]\n"
+        "  var code: U8\n"
+        "  new create(x: (U8 | None), c: Bool) =>\n"
+        "    foo([(match x | None => code = 1 | let u: U8 => code = 2 end\n"
+        "      iftype A <: U8 then ") + (in_then ? row.branch : "U8(1)") +
+        " else " + (in_then ? "U8(1)" : row.branch) + " end)])\n"
+        "  fun ref foo(xs: (Array[U8] | Array[U16])) => None\n";
+      SCOPED_TRACE(src);
+      TearDown();
+      SetUp();
+      const char* errors[] = {row.error, NULL};
+      DO(test_expected_errors(src.c_str(), "ir", errors));
+    }
+  }
+}
+
+// An iftype with a literal in a nested array literal can be an element.
+TEST_F(LiteralTest, IftypeInArrayWithNestedArrayLiteral)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun f[A: (U8 | String)]() =>\n"
+    "    let a = [iftype A <: U8 then [1] else [U8(0)] end]\n"
+    "    let b = [iftype A <: U8 then [U8(0)] else [1; 2] end]\n"
+    "    let c: (Array[Array[U8]] | Array[Array[F64]]) =\n"
+    "      [iftype A <: U8 then [1] else [U8(0)] end]\n"
+    "    let d: Array[Array[U8]] = a\n"
+    "    let e: Array[Array[U8]] = b";
+  TEST_COMPILE(src);
+}
+
+
+// An array literal doesn't hide or replace the error for a literal in an iftype
+// element, with or without an expected element type.
+TEST_F(LiteralTest, IftypeInArrayGivesExactError)
+{
+  const char* const uses[][2] =
+  {
+    {"let r = [", "]"},
+    {"let r: (Array[U8] | Array[U16]) = [", "]"},
+    {"let r: Array[U8] = [", "]"},
+    {"[", "].size()"},
+    {"[", "]; None"},
+    {"let r = [", "; U8(1)]"},
+    {"let r = [[", "]]"}
+  };
+
+  for(const auto& use : uses)
+  {
+    std::string src = std::string("primitive P\n"
+      "  fun f[A: (U8 | String)](c: Bool) =>\n"
+      "    ") + use[0] + "iftype A <: U8 then 256 else U8(0) end" + use[1] +
+      "\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_ERRORS_1(src.c_str(), "Literal value is out of range for type (U8)");
+  }
+
+  TearDown();
+  SetUp();
+  const char* many_types =
+    "primitive P\n"
+    "  fun f[A: (U8 | String)](c: Bool) =>\n"
+    "    let r =\n"
+    "      [iftype A <: U8 then 1 else if c then U8(0) else U16(0) end end]";
+  TEST_ERRORS_1(many_types, "Multiple possible types for literal");
+}
+
+
+// The other branches have a number type and a type parameter, or two type
+// parameters, so the literal's type is ambiguous. The error is at the literal
+// and not at one of those types, which can be in another file.
+TEST_F(LiteralTest, AmbiguousOtherBranchesErrorIsAtTheLiteral)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun f[A: (Real[A] val & Number)](x: A, c: Bool, e: Bool) =>\n"
+    "    let r = if c then 1 elseif e then U8(0) else x end";
+  TEST_ERRORS_1(src, "could not infer literal type, ambiguous union");
+
+  DO(check_error_at(0, 3, 23));
+
+  TearDown();
+  SetUp();
+  const char* two_typeparams =
+    "primitive P\n"
+    "  fun f[A: (Real[A] val & Number), B: (Real[B] val & Number)](x: A,\n"
+    "    y: B, c: Bool, e: Bool)\n"
+    "  =>\n"
+    "    let r = if c then 1 elseif e then x else y end";
+  TEST_ERRORS_1(two_typeparams,
+    "Cannot infer a literal type with multiple formal parameters");
+  DO(check_error_at(0, 5, 23));
+}
+
+
+// If the type of the other branches is ambiguous, the call's inference error is
+// the only one.
+TEST_F(LiteralTest, AmbiguousOtherBranchesInArgumentGivesOneError)
+{
+  for(const char* other : {"U8(0)", "b"})
+  {
+    std::string src = std::string("primitive P\n"
+      "  fun h[X: Any #any](x: X) => None\n"
+      "  fun f[A: (Real[A] val & Number), B: (Real[B] val & Number)](a: A,\n"
+      "    b: B, c: Bool)\n"
+      "  =>\n"
+      "    h(iftype A <: U8 then 1 else if c then ") + other +
+      " else a end end)\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_ERRORS_1(src.c_str(), "could not infer the type arguments of 'h'");
+  }
+}
+
+
+// The literal gets the expected type if the other branches have no type for it.
+TEST_F(LiteralTest, BranchLiteralTakesExpectedTypeWithoutOtherNumericBranch)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun f(c: Bool, e: Bool): (U16 | String) =>\n"
+    "    if c then 79 elseif e then \"a\" else \"b\" end";
+  TEST_COMPILE(src);
+  DO(check_type("U16", TK_NOMINAL, numeric_literal(79)));
 }
 
 
@@ -2786,5 +3498,344 @@ TEST_F(LiteralTest, DefaultArgumentLiteralTypedByTypeParameterRejected)
     DO(test_expected_errors(src, "expr", errs));
     DO(check_error_at(0, 4, 16));
     DO(check_error_at(1, 4, 31));
+  }
+}
+
+TEST_F(LiteralTest, MatchOnLiteralGivesOneError)
+{
+  for(const char* cases : {"| 2 => 3", "| 2 => 3 | 4 => 5",
+    "| let x: U8 => 3 | let y: U16 => 5"})
+  {
+    std::string src = std::string("primitive P\n"
+      "  fun f() =>\n"
+      "    match 1 ") + cases + " end\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_ERRORS_1(src.c_str(),
+      "cannot infer type for literal match expression");
+  }
+}
+
+
+// A lambda or an empty array that needs its type from the same call isn't a
+// second error.
+TEST_F(LiteralTest, ErrorInArgumentOfInferredCallGivesOneError)
+{
+  const char* argument = "argument not assignable to parameter";
+  const char* element = "array element not a subtype of specified array type";
+
+  struct
+  {
+    const char* value;
+    const char* error;
+  } const values[] =
+  {
+    {"U8(\"a\")", argument},
+    {"if c then U8(\"a\") else U8(1) end", argument},
+    {"match c | true => U8(\"a\") | false => U8(1) end", argument},
+    {"match c | true => U8(\"a\") | false => 1 end", argument},
+    {"while c do if c then break U8(\"a\") end; U8(1) else U8(2) end",
+      argument},
+    // The `1` has no type, and it can't be checked without one.
+    {"while c do if c then break U8(0) end; 1 else U8(\"a\") end", argument},
+    // The inner match has no type, so neither does the `1`.
+    {"match c | true => match c | true => 1 | false => U8(\"a\") end "
+      "| false => U8(0) end", argument},
+    // An array literal with an error stays in the tree as an array literal.
+    {"match c | true => [as U8: \"a\"] | false => U8(1) end", element},
+    {"while c do if c then break [as U8: \"a\"] end; U8(1) else U8(2) end",
+      element},
+    {"if c then 256 else U8(0) end",
+      "Literal value is out of range for type (U8)"}
+  };
+
+  const char* const calls[] =
+  {
+    "P.g({(x) => x}, %)",
+    "P~g({(x) => x}, %)",
+    "P.g(if c then {(x) => x} else {(x) => x} end, %)",
+    "P.g(match c | true => {(x) => x} | false => {(x) => x} end, %)",
+    "P.g(try {(x) => x} else {(x) => x} end, %)",
+    "P.g(recover {(x) => x} end, %)",
+    "P.g(where y = %, x = if c then {(x) => x} else {(x) => x} end)",
+    "P.t(({(x) => x}, 1), %)",
+    "P.a([{(x) => x}], %)",
+    "P.g({(x) => x} where y = %)",
+    "P.g(where y = %, x = {(x) => x})",
+    "P.h(%, [])",
+    "P.h(where x = [], y = %)",
+    "P.h(%, if c then [] else [] end)",
+    "P.h(%, match c | true => [] | false => [] end)",
+    "P.h(%, try [] else [] end)",
+    "P.h(%, recover [] end)",
+    "P.h(where x = if c then [] else [] end, y = %)",
+    "P.aa(%, [[]])",
+    "K({(x) => x}, %)",
+    "K.create({(x) => x}, %)",
+    // The array has a written element type, so it isn't what needs a type.
+    "P.v([as U8: %])",
+    "P.v([as U8: 1; %])",
+    "P.v([as (U8 | None): %])",
+    "P.v(where x = [as U8: %])",
+    "P.v(recover [as U8: %] end)",
+    "P.j([as U8: %], 1)",
+    "P.h(U8(1), [as U8: %])",
+    // An iso receiver is only recovered if the arguments are safe for that.
+    "P.u(%)",
+    "r.u(%)",
+    "r.v(%)"
+  };
+
+  const char* decls =
+    "class R\n"
+    "  fun ref u(y: U8) => None\n"
+    "  fun ref v(y: (U8 | None)) => None\n"
+    "class K[T: Any #any]\n"
+    "  new create(x: {(T): T}, y: T) => None\n"
+    "primitive P\n"
+    "  fun g[T: Any #any](x: {(T): T}, y: T) => None\n"
+    "  fun h[T: Any #any](y: T, x: Array[T]) => None\n"
+    "  fun t[T: Any #any](x: ({(T): T}, U8), y: T) => None\n"
+    "  fun a[T: Any #any](x: Array[{(T): T}], y: T) => None\n"
+    "  fun aa[T: Any #any](y: T, x: Array[Array[T]]) => None\n"
+    "  fun d[T: Any #any = U8, S: Any #any](x: {(T): S}, y: T) => None\n"
+    "  fun e[S: Any #any, T: Any #any = U8](x: {(T): S}, y: T) => None\n"
+    "  fun i[T: Any #any](x: {(T): T}, y: U8) => None\n"
+    "  fun j[T: Any #any](x: Array[T], y: U8) => None\n"
+    "  fun n(y: U8, x: {(U8): U8}) => None\n"
+    "  fun v[T: Any #any](x: T) => None\n"
+    "  fun o[T: Any #any](z: U8 = 1, x: {(T): T}) => None\n"
+    "  fun u(y: U8) => None\n"
+    "  fun f(c: Bool, r: R iso) =>\n"
+    "    ";
+
+  for(const auto& value : values)
+  {
+    for(const char* call : calls)
+    {
+      std::string body = call;
+      body.replace(body.find('%'), 1, value.value);
+      std::string src = decls + body + "\n    None\n"
+        "  fun later() => U8(true)\n";
+      SCOPED_TRACE(src);
+      TearDown();
+      SetUp();
+
+      // The compiler goes on to the next method.
+      TEST_ERRORS_2(src.c_str(), value.error, argument);
+    }
+  }
+
+  // The type parameter that the bad argument would determine has a default.
+  for(const char* call : {"P.d({(x) => x}, U8(\"a\"))",
+    "P.e({(x) => x}, U8(\"a\"))"})
+  {
+    SCOPED_TRACE(call);
+    TearDown();
+    SetUp();
+    TEST_ERRORS_1((std::string(decls) + call + "\n").c_str(), argument);
+  }
+
+  // The value with the error gives no second error when the control structure
+  // doesn't fit the expected type, and neither does a literal that the error
+  // leaves without a type. `own` is whether another value has a type that
+  // doesn't fit. The constructor has to be a `ref` one, because a `C iso^`
+  // always fits.
+  struct
+  {
+    const char* value;
+    const char* error;
+    bool own;
+  } const controls[] =
+  {
+    {"repeat if c then break C end; 1 until c else 1 end", "unreachable code",
+      false},
+    {"repeat if c then break C end; 1 until c else C end", "unreachable code",
+      false},
+    {"repeat if c then break C end; C until c else 1 end", "unreachable code",
+      false},
+    {"match c | true => U8(\"a\"); C | false => C end", argument, false},
+    {"while c do if c then break (U8(\"a\"); C) end; C else C end", argument,
+      false},
+    {"while c do if c then break C end; U8(\"a\") else C end", argument, false},
+    {"match c | true => C | false => U8(\"a\") end", argument, false},
+    {"if c then match c | true => C | false => U8(\"a\") end else C end",
+      argument, false},
+    {"match c | true => None | false => U8(\"a\") end", argument, true},
+    {"while c do if c then break None end; U8(\"a\") else C end", argument,
+      true}
+  };
+
+  struct
+  {
+    const char* method;
+    const char* own_error;
+  } const uses[] =
+  {
+    {"  fun f(c: Bool) => P.w(%)\n", argument},
+    {"  fun f(c: Bool) => let z: C val = %\n",
+      "right side must be a subtype of left side"},
+    {"  fun f(c: Bool): C val =>\n    if c then return % end\n    C\n",
+      "returned value isn't the return type"},
+    {"  fun f(c: Bool): C val => %\n",
+      "function body isn't the result type"},
+    {"  fun f(c: Bool) => [as C val: %]\n",
+      "array element not a subtype of specified array type"}
+  };
+
+  for(const auto& control : controls)
+  {
+    for(const auto& use : uses)
+    {
+      std::string method = use.method;
+      method.replace(method.find('%'), 1, control.value);
+      std::string src = "class C\n"
+        "  new create() => None\n"
+        "primitive P\n"
+        "  fun w(x: C val) => None\n" + method;
+      SCOPED_TRACE(src);
+      TearDown();
+      SetUp();
+
+      if(control.own)
+      {
+        TEST_ERRORS_2(src.c_str(), control.error, use.own_error);
+      } else {
+        TEST_ERRORS_1(src.c_str(), control.error);
+      }
+
+      // The first error is in the control structure.
+      size_t pos = src.find((control.error == argument) ? "\"a\"" :
+        "until c else ") + ((control.error == argument) ? 0 : 13);
+      size_t line_start = src.rfind('\n', pos) + 1;
+      size_t line = 1 + std::count(src.begin(), src.begin() + line_start, '\n');
+      check_error_at(0, line, pos - line_start + 1);
+    }
+  }
+
+  // The type is a union with a struct until the constructor calls are
+  // recovered.
+  for(const char* value : {
+    "if c then S elseif d then S.v() else "
+      "(match d | true => S | false => U8(\"a\") end) end",
+    "match c | true => S | false => if d then S.v() else U8(\"a\") end end",
+    "while c do if d then break U8(\"a\") end; S else S.v() end",
+    "if c then S elseif d then S.v() else "
+      "while c do if d then break S end; 1 else U8(\"a\") end end"})
+  {
+    for(const char* use : {"P.w(%)", "let z: S val = %"})
+    {
+      std::string body = use;
+      body.replace(body.find('%'), 1, value);
+      std::string src = "struct S\n"
+        "  new create() => None\n"
+        "  new val v() => None\n"
+        "primitive P\n"
+        "  fun w(x: S val) => None\n"
+        "  fun f(c: Bool, d: Bool) =>\n"
+        "    " + body + "\n";
+      SCOPED_TRACE(src);
+      TearDown();
+      SetUp();
+      TEST_ERRORS_1(src.c_str(), argument);
+    }
+  }
+
+  // Each value fits the parameter without being recovered, so the receiver can
+  // be recovered. That is known only from the branches: a `D ref` isn't safe by
+  // itself.
+  for(const char* value : {
+    "if c then D.t() else match d | true => D | false => U8(\"a\") end end",
+    "if c then D.t() else while c do if d then break D end; U8(\"a\") else "
+      "D.t() end end"})
+  {
+    for(const char* call : {"r.x(%)", "r.y(%)", "r.z({(x) => x}, %)"})
+    {
+      std::string body = call;
+      body.replace(body.find('%'), 1, value);
+      std::string src = "class D\n"
+        "  new create() => None\n"
+        "  new tag t() => None\n"
+        "class R\n"
+        "  fun ref x(v: Any tag) => None\n"
+        "  fun ref y(v: (None | D tag)) => None\n"
+        "  fun ref z[T: Any #any](g: {(T): T} val, v: T) => None\n"
+        "primitive P\n"
+        "  fun f(r: R iso, c: Bool, d: Bool) =>\n"
+        "    " + body + "\n";
+      SCOPED_TRACE(src);
+      TearDown();
+      SetUp();
+      TEST_ERRORS_1(src.c_str(), argument);
+    }
+  }
+
+  // The `1` would be a U8 without the error, and that fits.
+  for(const char* value : {
+    "while c do if c then break C end; 1 else U8(\"a\") end",
+    "match c | true => while c do if c then break C end; 1 else U8(\"a\") end "
+      "| false => C end"})
+  {
+    std::string src = std::string("class C\n"
+      "primitive P\n"
+      "  fun f(c: Bool) =>\n"
+      "    let z: Any val = ") + value + "\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_ERRORS_1(src.c_str(), argument);
+  }
+
+  // Without an error in another argument, it is an error of its own.
+  for(const char* call : {"P.i({(x) => x}, 1)",
+    "P.i(where y = 1, x = {(x) => x})", "P~i(where y = 1, x = {(x) => x})"})
+  {
+    SCOPED_TRACE(call);
+    TearDown();
+    SetUp();
+    TEST_ERRORS_2((std::string(decls) + call + "\n").c_str(),
+      "from this call's arguments",
+      "a lambda parameter must specify a type or be inferable from context");
+  }
+
+  for(const char* call : {"P.j([], 1)", "P.j(where y = 1, x = [])",
+    "P.j(where x = [], y = 1)"})
+  {
+    SCOPED_TRACE(call);
+    TearDown();
+    SetUp();
+    TEST_ERRORS_2((std::string(decls) + call + "\n").c_str(),
+      "could not infer the type arguments of 'j' from this call's arguments",
+      "an empty array literal must specify the element type");
+  }
+
+  // These errors don't come from the call.
+  struct
+  {
+    const char* call;
+    const char* first;
+    const char* second;
+  } const own[] =
+  {
+    {"P.h(U8(\"a\"), if [] then [] else [] end)", argument,
+      "an empty array literal must specify the element type"},
+    {"P.g(if {(x) => x} then {(x) => x} else {(x) => x} end, U8(\"a\"))",
+      argument,
+      "a lambda parameter must specify a type or be inferable from context"},
+    {"P.n(U8(\"a\"), {(x) => U8(true)})", argument, argument},
+    {"P.h(where x = [])", "could not infer the type arguments of 'h'",
+      "an empty array literal must specify the element type"},
+    {"P.o(where x = {(x) => x})", "from this call's arguments",
+      "a lambda parameter must specify a type or be inferable from context"}
+  };
+
+  for(const auto& row : own)
+  {
+    SCOPED_TRACE(row.call);
+    TearDown();
+    SetUp();
+    TEST_ERRORS_2((std::string(decls) + row.call + "\n").c_str(), row.first,
+      row.second);
   }
 }

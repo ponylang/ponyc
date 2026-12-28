@@ -69,7 +69,10 @@ bool literal_is(ast_t* ast, pass_opt_t* options);
 
 /// Combine the literal branches in the given control block, if possible.
 /// Should only be called once all branches have been type checked.
-void literal_unify_control(ast_t* ast, pass_opt_t* options);
+/// @return False after an error. The control block then has the error type.
+///   True otherwise, even if the literals still have no type. A later check
+///   then gives them one or reports an error.
+bool literal_unify_control(ast_t* ast, pass_opt_t* options);
 
 PONY_EXTERN_C_END
 

@@ -881,8 +881,7 @@ TEST_F(ArrayTest, MatchOperandLiteralCannotUseTypeOfMatch)
 
   std::string elements = std::string(prelude) +
     "match [1; 2] | let y: Array[U8] => y end";
-  TEST_ERRORS_2(elements.c_str(),
-    "cannot infer type for literal match expression",
+  TEST_ERRORS_1(elements.c_str(),
     "cannot infer type for literal match expression");
 
   TearDown();
@@ -1927,6 +1926,16 @@ TEST_F(ArrayTest, InferElementTypeContinuesPastLiteralsAndDeferredElements)
     "    let a: (Array[U8] | Array[U16]) = [U16(1); (error)]";
 
   TEST_ERRORS_1(jumps_away,
+    "an array can't contain an expression that jumps away with no value");
+
+  TearDown();
+  SetUp();
+  const char* jumps_away_after_literal =
+    "primitive P\n"
+    "  fun apply(c: Bool) ? =>\n"
+    "    let a = if c then [1; (error)] else [as U8: 1] end";
+
+  TEST_ERRORS_1(jumps_away_after_literal,
     "an array can't contain an expression that jumps away with no value");
 
   TearDown();
