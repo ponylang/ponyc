@@ -5182,6 +5182,7 @@ static std::string viewpoint_recover_program(const char* method)
     "class Box[X]\n"
     "  var f: (X | None) = None\n"
     "type View[X: C #any] is val->X\n"
+    "type TrnView[X: C #any] is trn->X\n"
     "primitive P\n"
     "  ") + method;
 }
@@ -5240,7 +5241,12 @@ TEST_F(RecoverTest, CanRecover_ViewpointToCapabilityThatFitsTheValue)
 
     // Only the first element changes.
     "fun f[A: C ref](s: {(): (trn->A, C iso^)} val): (A trn^, C trn^) =>\n"
-    "    recover trn s() end"
+    "    recover trn s() end",
+
+    // A viewpoint with a ! as a whole becomes a tag, which is safe beside the
+    // iso.
+    "fun f[A: C #any](s: {(): (TrnView[A]!, C ref)} val): (A tag, C iso^) =>\n"
+    "    recover s() end",
   };
 
   for(const char* method : methods)
@@ -5294,7 +5300,7 @@ TEST_F(RecoverTest, CantRecover_ViewpointToCapabilityThatDoesntFitTheValue)
       body},
 
     // The elements can be the same object, so only one of them can become a
-    // trn, and the box->A can be a ref beside an iso.
+    // trn, and the box->A can be a box that aliases the iso.
     {"fun f[A: C ref](s: {(): (trn->A, C ref)} val): (A trn^, C trn^) =>\n"
       "    recover trn s() end", recover},
     {"fun f[A: C #any](s: {(): (box->A, C ref)} val): (box->A, C iso^) =>\n"

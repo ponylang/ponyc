@@ -2029,16 +2029,18 @@ static ast_t* recover_type_inner(ast_t* type, token_id cap, ast_t* pos,
 
       // A bare recover and a recover iso don't change a sendable value. Its
       // bound can be a tag, if it is an iso or a val. A bare recover doesn't
-      // change any other value with a tag as its bound either.
+      // change any other arrow with a tag as its bound either, unless it has
+      // whole-type steps.
       bool is_sendable = sendable(type, opt);
       bool keep = ((cap == TK_NONE) || (cap == TK_ISO)) && is_sendable;
 
-      if((cap == TK_NONE) && !is_sendable && (type_cap(bound) == TK_TAG))
+      if((cap == TK_NONE) && !is_sendable && arrow_mods_empty(type) &&
+        (type_cap(bound) == TK_TAG))
       {
         ast_free_unattached(bound);
 
-        // It can be a ref, so it can alias an object that a lifted element
-        // holds.
+        // It can be a ref or a box, so it can alias an object that a lifted
+        // element holds.
         if((tuple_elem_recover != NULL) &&
           !tuple_elem_add(tuple_elem_recover, RECOVERY_KEPT_MUTABLE))
           return NULL;

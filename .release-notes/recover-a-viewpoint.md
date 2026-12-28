@@ -14,7 +14,7 @@ primitive P
     recover val b.f end
 ```
 
-If you read a `String iso` field through a `val`, you get a `String val`, so `recover val` is valid. Both methods compile now. `recover box` had the same problem. A `recover` without a capability and `recover iso` rejected some viewpoints too, such as a `trn->A` with `A: (Dog trn | Cat ref)`.
+If you read a `String iso` field through a `val`, you get a `String val`, so `recover val` is valid. Both methods compile now. `recover box` had the same problem. `recover iso` rejected some viewpoints too, such as a `trn->A` with `A: (Dog trn | Cat ref)`, and a `recover` without a capability didn't change that one to an `iso`.
 
 For some viewpoints, the result also had a different capability from the one that you wrote. For example, `recover ref` for a `trn->A` with `A: String ref` gave you a `trn`. Now the result has the capability that you write.
 
