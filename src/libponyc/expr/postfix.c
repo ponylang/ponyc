@@ -60,7 +60,7 @@ ast_t* typeparam_constructor_result(pass_opt_t* opt, ast_t* type, token_id cap,
       type_set_eph(result, eph);
       typeparam_canonicalize_explicit_cap(result, ast);
 
-      if(type_report_deferred_bare_leaves(opt, ast, result))
+      if(type_report_refused_cap(opt, ast, result))
       {
         ast_free_unattached(result);
 

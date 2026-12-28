@@ -1149,7 +1149,8 @@ typedef struct exact_capset_ctx_t exact_capset_ctx_t;
 static size_t* exact_capset_ctx_steps(exact_capset_ctx_t* ctx);
 
 static capset_t resolve_declared_exact_capset(ast_t* root,
-  size_t* min_cycle_depth, exact_capset_ctx_t* ctx, pass_opt_t* opt);
+  size_t* min_cycle_depth, exact_capset_ctx_t* ctx, capset_status_t* status,
+  pass_opt_t* opt);
 
 static bool guard_possible_caps(ast_t* type, token_id* caps, token_id* ephs,
   int* count, pass_opt_t* opt);
@@ -1408,8 +1409,11 @@ static bool guard_possible_caps_rec(ast_t* type, token_id* caps,
         if(root == NULL)
           return false;
 
+        // An undecided set has every capability that is possible, as this
+        // function's result must.
+        capset_status_t status;
         capset_t cached = resolve_declared_exact_capset(root, min_cycle_depth,
-          ctx, opt);
+          ctx, &status, opt);
 
         if(!cap_series_empty(type) && cap_series_has_view(type) &&
           ((cached & (CAPSET_ISO | CAPSET_ISO_EPH | CAPSET_TRN |
@@ -2343,6 +2347,7 @@ typedef struct exact_capset_memo_t
 {
   ast_t* tp;
   capset_t capset;
+  capset_status_t status;
   size_t min_cycle_depth;
   // Minimum tp_stack length required for this entry to remain valid. 0 means
   // valid across all unwinds (no ancestor dependency).
@@ -2396,7 +2401,7 @@ static void exact_capset_ctx_free(exact_capset_ctx_t* ctx)
 }
 
 static bool exact_capset_ctx_get(const exact_capset_ctx_t* ctx, ast_t* tp,
-  capset_t* out, size_t* out_min_depth)
+  capset_t* out, capset_status_t* status, size_t* out_min_depth)
 {
   if(ctx == NULL)
     return false;
@@ -2406,6 +2411,7 @@ static bool exact_capset_ctx_get(const exact_capset_ctx_t* ctx, ast_t* tp,
     if(ctx->local_memo[i].tp == tp)
     {
       *out = ctx->local_memo[i].capset;
+      *status = ctx->local_memo[i].status;
 
       if(out_min_depth != NULL)
         *out_min_depth = ctx->local_memo[i].min_cycle_depth;
@@ -2418,7 +2424,8 @@ static bool exact_capset_ctx_get(const exact_capset_ctx_t* ctx, ast_t* tp,
 }
 
 static void exact_capset_ctx_put(exact_capset_ctx_t* ctx, ast_t* tp,
-  capset_t capset, size_t min_cycle_depth, size_t valid_depth)
+  capset_t capset, capset_status_t status, size_t min_cycle_depth,
+  size_t valid_depth)
 {
   if(ctx == NULL)
     return;
@@ -2428,6 +2435,7 @@ static void exact_capset_ctx_put(exact_capset_ctx_t* ctx, ast_t* tp,
     if(ctx->local_memo[i].tp == tp)
     {
       ctx->local_memo[i].capset = capset;
+      ctx->local_memo[i].status = status;
       ctx->local_memo[i].min_cycle_depth = min_cycle_depth;
       ctx->local_memo[i].valid_depth = valid_depth;
       return;
@@ -2452,6 +2460,7 @@ static void exact_capset_ctx_put(exact_capset_ctx_t* ctx, ast_t* tp,
 
   ctx->local_memo[ctx->memo_count].tp = tp;
   ctx->local_memo[ctx->memo_count].capset = capset;
+  ctx->local_memo[ctx->memo_count].status = status;
   ctx->local_memo[ctx->memo_count].min_cycle_depth = min_cycle_depth;
   ctx->local_memo[ctx->memo_count].valid_depth = valid_depth;
   ctx->memo_count++;
@@ -12883,15 +12892,21 @@ static void collect_forward_tps_in_type(ast_t* type, ast_vec_t* worklist,
 }
 
 static capset_t guard_constraint_exact_capset_ctx(ast_t* tp,
-  size_t* min_cycle_depth, exact_capset_ctx_t* ctx, pass_opt_t* opt);
+  size_t* min_cycle_depth, exact_capset_ctx_t* ctx, capset_status_t* status,
+  pass_opt_t* opt);
 
 static capset_t resolve_declared_exact_capset(ast_t* root,
-  size_t* min_cycle_depth, exact_capset_ctx_t* ctx, pass_opt_t* opt)
+  size_t* min_cycle_depth, exact_capset_ctx_t* ctx, capset_status_t* status,
+  pass_opt_t* opt)
 {
   capset_t cached = CAPSET_NONE;
+  *status = CAPSET_DECIDED;
 
   if(program_get_typeparam_canon(root, &cached))
+  {
+    *status = program_typeparam_canon_status(root);
     return cached;
+  }
 
   size_t stack_d = exact_capset_ctx_stack_depth(ctx, root);
 
@@ -12905,7 +12920,7 @@ static capset_t resolve_declared_exact_capset(ast_t* root,
 
   size_t memo_min = SIZE_MAX;
 
-  if(exact_capset_ctx_get(ctx, root, &cached, &memo_min))
+  if(exact_capset_ctx_get(ctx, root, &cached, status, &memo_min))
   {
     if((min_cycle_depth != NULL) && (memo_min < *min_cycle_depth))
       *min_cycle_depth = memo_min;
@@ -12918,29 +12933,31 @@ static capset_t resolve_declared_exact_capset(ast_t* root,
     if(min_cycle_depth != NULL)
       *min_cycle_depth = 0;
 
+    *status = CAPSET_SAT_UNDECIDED | CAPSET_CAP_UNDECIDED;
     return CAPSET_ANY_STAR;
   }
 
   size_t my_depth = (ctx != NULL) ? ctx->tp_stack.count : 0;
   size_t sub_min = SIZE_MAX;
-  cached = guard_constraint_exact_capset_ctx(root, &sub_min, ctx, opt);
+  cached = guard_constraint_exact_capset_ctx(root, &sub_min, ctx, status,
+    opt);
 
   if(!exact_capset_ctx_over_limit(ctx))
   {
     if(sub_min == SIZE_MAX)
     {
       if((ctx != NULL) && ctx->cache_deps)
-        program_set_typeparam_canon(root, cached);
+        program_set_typeparam_canon(root, cached, *status);
       else
-        exact_capset_ctx_put(ctx, root, cached, SIZE_MAX, 0);
+        exact_capset_ctx_put(ctx, root, cached, *status, SIZE_MAX, 0);
     } else if(sub_min >= my_depth) {
       // Any cycle closed at or below `root`, so `cached` does not depend on
       // ancestors above `root`.
-      exact_capset_ctx_put(ctx, root, cached, SIZE_MAX, 0);
+      exact_capset_ctx_put(ctx, root, cached, *status, SIZE_MAX, 0);
     } else {
       // Depends on an ancestor above `root` (depth < `my_depth`); valid only
       // while the current ancestor prefix stays on `ctx->tp_stack`.
-      exact_capset_ctx_put(ctx, root, cached, sub_min, my_depth);
+      exact_capset_ctx_put(ctx, root, cached, *status, sub_min, my_depth);
     }
   } else {
     sub_min = 0;
@@ -12953,6 +12970,8 @@ static capset_t resolve_declared_exact_capset(ast_t* root,
   return cached;
 }
 
+// Whether no type argument can satisfy the constraint of `start_tp`, or of a
+// type parameter that it depends on. Sets `out_indet` if it can't tell.
 static bool forward_graph_has_unsat(ast_t* start_tp, size_t* min_cycle_depth,
   exact_capset_ctx_t* ctx, conj_search_t* shared_unfiltered, bool* out_indet,
   pass_opt_t* opt)
@@ -12981,19 +13000,26 @@ static bool forward_graph_has_unsat(ast_t* start_tp, size_t* min_cycle_depth,
         break;
       }
 
+      if((program_typeparam_canon_status(cur) & CAPSET_SAT_UNDECIDED) != 0)
+        *out_indet = true;
+
       continue;
     }
 
     if(cur != start_tp)
     {
+      capset_status_t status;
       capset_t sub_cs = resolve_declared_exact_capset(cur, min_cycle_depth,
-        ctx, opt);
+        ctx, &status, opt);
 
       if(sub_cs == CAPSET_NONE)
       {
         found_unsat = true;
         break;
       }
+
+      if((status & CAPSET_SAT_UNDECIDED) != 0)
+        *out_indet = true;
 
       continue;
     }
@@ -13016,7 +13042,7 @@ static bool forward_graph_has_unsat(ast_t* start_tp, size_t* min_cycle_depth,
         &indet, opt);
     }
 
-    if(indet && (out_indet != NULL))
+    if(indet)
       *out_indet = true;
 
     if(unsat)
@@ -13137,8 +13163,11 @@ static bool is_pure_unmodified_cycle(ast_t* tp, ast_t* constraint)
 }
 
 static capset_t guard_constraint_exact_capset_ctx(ast_t* tp,
-  size_t* min_cycle_depth, exact_capset_ctx_t* ctx, pass_opt_t* opt)
+  size_t* min_cycle_depth, exact_capset_ctx_t* ctx, capset_status_t* status,
+  pass_opt_t* opt)
 {
+  *status = CAPSET_DECIDED;
+
   if(tp == NULL)
     return CAPSET_ANY;
 
@@ -13152,6 +13181,7 @@ static capset_t guard_constraint_exact_capset_ctx(ast_t* tp,
     if(min_cycle_depth != NULL)
       *min_cycle_depth = 0;
 
+    *status = CAPSET_SAT_UNDECIDED | CAPSET_CAP_UNDECIDED;
     return CAPSET_ANY_STAR;
   }
 
@@ -13166,6 +13196,8 @@ static capset_t guard_constraint_exact_capset_ctx(ast_t* tp,
   bool pushed_stack = false;
   bool init_unfiltered = false;
   bool graph_indet = false;
+  bool sat_undecided = false;
+  capset_t undecided = CAPSET_NONE;
   unrefuted_vec_t unrefuted;
   conj_search_t unfiltered;
   refute_cycle_t outside;
@@ -13203,11 +13235,12 @@ static capset_t guard_constraint_exact_capset_ctx(ast_t* tp,
       goto done;
     }
 
-    if(nominal_graph_indet || exact_capset_ctx_over_limit(ctx))
+    if(exact_capset_ctx_over_limit(ctx))
     {
       if(min_cycle_depth != NULL)
         *min_cycle_depth = 0;
 
+      *status = CAPSET_SAT_UNDECIDED | CAPSET_CAP_UNDECIDED;
       exact = CAPSET_ANY_STAR;
       goto done;
     }
@@ -13223,6 +13256,7 @@ static capset_t guard_constraint_exact_capset_ctx(ast_t* tp,
       if(type_is_pointer_none_or_open(constraint))
         exact |= CAPSET_VAL;
 
+      sat_undecided = nominal_graph_indet;
       goto done;
     }
   }
@@ -13249,11 +13283,12 @@ static capset_t guard_constraint_exact_capset_ctx(ast_t* tp,
     goto done;
   }
 
-  if(graph_indet || exact_capset_ctx_over_limit(ctx))
+  if(exact_capset_ctx_over_limit(ctx))
   {
     if(min_cycle_depth != NULL)
       *min_cycle_depth = 0;
 
+    *status = CAPSET_SAT_UNDECIDED | CAPSET_CAP_UNDECIDED;
     exact = CAPSET_ANY_STAR;
     goto done;
   }
@@ -13264,19 +13299,32 @@ static capset_t guard_constraint_exact_capset_ctx(ast_t* tp,
     ast_t* target_root = (target_def != NULL) ? typeparam_root(target_def) :
       NULL;
     capset_t cached = CAPSET_NONE;
+    capset_status_t target_status = CAPSET_DECIDED;
     size_t memo_min = SIZE_MAX;
+    bool known = false;
 
     if((target_root != NULL) &&
-      (program_get_typeparam_canon(target_root, &cached) ||
-        exact_capset_ctx_get(ctx, target_root, &cached, &memo_min)))
+      program_get_typeparam_canon(target_root, &cached))
+    {
+      target_status = program_typeparam_canon_status(target_root);
+      known = true;
+    } else if(target_root != NULL) {
+      known = exact_capset_ctx_get(ctx, target_root, &cached, &target_status,
+        &memo_min);
+    }
+
+    if(known)
     {
       if((min_cycle_depth != NULL) && (memo_min < *min_cycle_depth))
         *min_cycle_depth = memo_min;
 
+      *status = target_status;
       exact = cached;
       goto done;
     }
   }
+
+  sat_undecided = graph_indet;
 
   {
     token_id caps[CAP_SPLIT_MAX];
@@ -13290,6 +13338,12 @@ static capset_t guard_constraint_exact_capset_ctx(ast_t* tp,
       if(min_cycle_depth != NULL)
         *min_cycle_depth = 0;
 
+      *status = CAPSET_CAP_UNDECIDED;
+
+      if(sat_undecided)
+        *status |= CAPSET_SAT_UNDECIDED;
+
+      sat_undecided = false;
       exact = CAPSET_ANY_STAR;
     } else if(complete && (count == 0)) {
       exact = CAPSET_NONE;
@@ -13299,7 +13353,6 @@ static capset_t guard_constraint_exact_capset_ctx(ast_t* tp,
       cap_member_t all_members[CAP_MEMBERS_MAX];
       int all_count = complete ? count :
         capset_members(CAPSET_ANY_STAR, all_members);
-      bool any_indet = false;
 
       for(int i = 0; i < all_count; i++)
       {
@@ -13307,7 +13360,7 @@ static capset_t guard_constraint_exact_capset_ctx(ast_t* tp,
         token_id ce = complete ? ephs[i] : all_members[i].eph;
         capset_t bit = capset_of(cc, ce);
 
-        if((bit == CAPSET_NONE) || ((exact & bit) != 0))
+        if((bit == CAPSET_NONE) || (((exact | undecided) & bit) != 0))
           continue;
 
         conj_search_t search;
@@ -13324,29 +13377,36 @@ static capset_t guard_constraint_exact_capset_ctx(ast_t* tp,
         if(!conjunction_unsatisfiable(constraint, false, NULL, false, &search,
           &indet, opt))
         {
-          exact |= bit;
-
           if(indet)
-            any_indet = true;
+            undecided |= bit;
+          else
+            exact |= bit;
         }
 
         conj_search_free(&search);
-
-        if(any_indet)
-          break;
-      }
-
-      if(any_indet)
-      {
-        if(min_cycle_depth != NULL)
-          *min_cycle_depth = 0;
-
-        exact = CAPSET_ANY_STAR;
       }
     }
   }
 
 done:
+  // Without a capability that is possible, no type argument is, whatever the
+  // rest of the graph allows.
+  if((undecided != CAPSET_NONE) || (sat_undecided && (exact != CAPSET_NONE)))
+  {
+    if(min_cycle_depth != NULL)
+      *min_cycle_depth = 0;
+
+    if(sat_undecided)
+      *status |= CAPSET_SAT_UNDECIDED;
+
+    // With two capabilities that a type argument can have, there is no single
+    // one, whatever the undecided ones are.
+    if((exact & (capset_t)(exact - 1)) == 0)
+      *status |= CAPSET_CAP_UNDECIDED;
+
+    exact = CAPSET_ANY_STAR;
+  }
+
   if(init_unfiltered)
   {
     conj_search_free(&unfiltered);
@@ -13363,14 +13423,18 @@ done:
 }
 
 capset_t guard_constraint_exact_capset(ast_t* tp, pass_opt_t* opt,
-  bool cache_deps)
+  bool cache_deps, capset_status_t* status)
 {
   unfold_scope_begin();
   exact_capset_ctx_t ctx;
   exact_capset_ctx_init(&ctx, cache_deps);
   size_t min_cycle_depth = SIZE_MAX;
   capset_t exact = guard_constraint_exact_capset_ctx(tp, &min_cycle_depth,
-    &ctx, opt);
+    &ctx, status, opt);
+
+  if((opt != NULL) && ((*status & CAPSET_CAP_UNDECIDED) != 0))
+    opt->check.undecided_caps = true;
+
   exact_capset_ctx_free(&ctx);
   unfold_scope_end();
   return exact;

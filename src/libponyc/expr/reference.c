@@ -1195,7 +1195,7 @@ ast_t* recover_outer_tag(pass_opt_t* opt, ast_t* type, ast_t* pos)
   typeparam_canonicalize_leaves(tag_type, pos);
   ast_free_unattached(type);
 
-  if(type_report_deferred_bare_leaves(opt, pos, tag_type))
+  if(type_report_refused_cap(opt, pos, tag_type))
   {
     ast_free_unattached(tag_type);
     return NULL;

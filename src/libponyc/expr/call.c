@@ -5169,7 +5169,7 @@ static ast_t* chain_receiver_type(pass_opt_t* opt, ast_t* ast, ast_t* type,
   keep.unique = args_safe_to_recover(opt, positional, type, true);
   ast_t* c_type = chain_type(type, caps, count, keep, ast, opt);
 
-  if((c_type != NULL) && type_report_deferred_bare_leaves(opt, ast, c_type))
+  if((c_type != NULL) && type_report_refused_cap(opt, ast, c_type))
   {
     ast_free_unattached(c_type);
     return NULL;

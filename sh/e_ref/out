@@ -1,0 +1,16 @@
+Error:
+/home/sean/code/ponylang/ponyc3/sh/e_ref/main.pony:14:12: can't apply capability 'ref' to type parameter 'A' because ponyc can't tell which capabilities its constraint allows
+  fun f(x: A ref): A ref => x
+           ^
+    Info:
+    /home/sean/code/ponylang/ponyc3/sh/e_ref/main.pony:13:12: constraint is here
+    class C[A: Un]
+               ^
+Error:
+/home/sean/code/ponylang/ponyc3/sh/e_ref/main.pony:14:20: can't apply capability 'ref' to type parameter 'A' because ponyc can't tell which capabilities its constraint allows
+  fun f(x: A ref): A ref => x
+                   ^
+    Info:
+    /home/sean/code/ponylang/ponyc3/sh/e_ref/main.pony:13:12: constraint is here
+    class C[A: Un]
+               ^

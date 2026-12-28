@@ -316,6 +316,7 @@ typedef struct typeparam_canon_entry_t
 {
   ast_t* tp;
   uint8_t capset;
+  capset_status_t status;
 } typeparam_canon_entry_t;
 
 static size_t typeparam_canon_hash(typeparam_canon_entry_t* e)
@@ -2334,7 +2335,26 @@ bool program_get_typeparam_canon(ast_t* tp, uint8_t* out_capset)
 }
 
 
-void program_set_typeparam_canon(ast_t* tp, uint8_t capset)
+capset_status_t program_typeparam_canon_status(ast_t* tp)
+{
+  ast_t* program = typeparam_program(tp);
+
+  if(program == NULL)
+    return CAPSET_DECIDED;
+
+  program_t* p = (program_t*)ast_data(program);
+  typeparam_canon_entry_t key;
+  key.tp = tp;
+  size_t i = HASHMAP_UNKNOWN;
+  typeparam_canon_entry_t* e = typeparam_canon_map_get(&p->typeparam_canon,
+    &key, &i);
+
+  return (e != NULL) ? e->status : CAPSET_DECIDED;
+}
+
+
+void program_set_typeparam_canon(ast_t* tp, uint8_t capset,
+  capset_status_t status)
 {
   ast_t* program = typeparam_program(tp);
 
@@ -2351,9 +2371,10 @@ void program_set_typeparam_canon(ast_t* tp, uint8_t capset)
 
   if(e != NULL)
   {
-    if(e->capset != capset)
+    if((e->capset != capset) || (e->status != status))
     {
       e->capset = capset;
+      e->status = status;
       p->cap_canon_gen++;
     }
 
@@ -2363,6 +2384,7 @@ void program_set_typeparam_canon(ast_t* tp, uint8_t capset)
   e = POOL_ALLOC(typeparam_canon_entry_t);
   e->tp = tp;
   e->capset = capset;
+  e->status = status;
   typeparam_canon_map_putindex(&p->typeparam_canon, e, i);
   p->cap_canon_gen++;
 }

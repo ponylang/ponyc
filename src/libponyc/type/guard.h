@@ -627,9 +627,13 @@ bool guard_constraint_unsatisfiable(ast_t* constraint, pass_opt_t* opt);
  * over its forward declared-constraint graph (0 = unsatisfiable, 1 bit =
  * single capability, >1 bits = multiple). When `cache_deps` is true, also
  * caches cycle-free transitive dependencies in `program_set_typeparam_canon`.
+ *
+ * `*status` says what the compiler could decide. When it is not
+ * CAPSET_DECIDED, the result has every capability that a type argument could
+ * have, and maybe others.
  */
 capset_t guard_constraint_exact_capset(ast_t* tp, pass_opt_t* opt,
-  bool cache_deps);
+  bool cache_deps, capset_status_t* status);
 
 PONY_EXTERN_C_END
 

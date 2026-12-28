@@ -1941,7 +1941,7 @@ bool expr_consume(pass_opt_t* opt, ast_t* ast)
   ast_t* extracted = NULL;
   ast_t* c_type = NULL;
 
-  bare_deferred_info_t bare = { NULL, TK_NONE, TK_NONE };
+  refused_cap_t refused = { NULL, TK_NONE, TK_NONE, false, NULL };
 
   if(ast_id(term) == TK_FVARREF)
   {
@@ -1953,22 +1953,23 @@ bool expr_consume(pass_opt_t* opt, ast_t* ast)
       if(tcap == TK_NONE)
         c_type = extracted;
       else
-        c_type = consume_type_checked(extracted, tcap, true, ast, opt, &bare);
+        c_type = consume_type_checked(extracted, tcap, true, ast, opt,
+          &refused);
     }
   }
   else
   {
-    c_type = consume_type_checked(type, tcap, false, ast, opt, &bare);
+    c_type = consume_type_checked(type, tcap, false, ast, opt, &refused);
   }
 
   if(c_type == NULL)
   {
     ast_t* err_type = (extracted != NULL) ? extracted : type;
     errorframe_t frame = NULL;
-    if(bare.name != NULL)
+    if(refused.name != NULL)
     {
-      typeparam_error_deferred_bare(opt, &frame, ast, term,
-        "consume to capability", "on", bare.name, bare.cap, bare.eph, err_type);
+      typeparam_error_refused_cap(opt, &frame, ast, term,
+        "consume to capability", "on", &refused, err_type);
     } else {
       ast_error_frame(&frame, ast, "can't consume to this capability");
       ast_error_frame(&frame, term, "expression type is %s",

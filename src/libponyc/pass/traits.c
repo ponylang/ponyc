@@ -6032,7 +6032,7 @@ static void install_guard_method_narrowings(ast_t* method, ast_t* guard,
   }
 }
 
-static bool canonicalize_and_check_bare_types_ex(ast_t* ast,
+static bool canonicalize_and_check_caps_ex(ast_t* ast,
   bool do_canonicalize, bool* changed, pass_opt_t* opt)
 {
   if((ast == NULL) || ast_checkflag(ast, AST_FLAG_PRESERVE))
@@ -6048,7 +6048,7 @@ static bool canonicalize_and_check_bare_types_ex(ast_t* ast,
 
   for(ast_t* child = ast_child(ast); child != NULL; child = ast_sibling(child))
   {
-    if(!canonicalize_and_check_bare_types_ex(child, do_canonicalize, changed,
+    if(!canonicalize_and_check_caps_ex(child, do_canonicalize, changed,
       opt))
       ok = false;
   }
@@ -6057,7 +6057,7 @@ static bool canonicalize_and_check_bare_types_ex(ast_t* ast,
 
   if((type != NULL) && (type != ast) && (ast_parent(type) == NULL))
   {
-    if(!canonicalize_and_check_bare_types_ex(type, do_canonicalize, changed,
+    if(!canonicalize_and_check_caps_ex(type, do_canonicalize, changed,
       opt))
       ok = false;
   }
@@ -6072,30 +6072,30 @@ static bool canonicalize_and_check_bare_types_ex(ast_t* ast,
         typeparam_canonicalize_explicit_cap(ast, ast) && (changed != NULL))
         *changed = true;
 
-      if(type_report_deferred_bare_leaves(opt, ast, ast))
+      if(type_report_refused_cap(opt, ast, ast))
         ok = false;
     }
   }
   else if(ok && (ast_id(ast) == TK_TYPEALIASREF))
   {
-    if(typealias_ref_needs_deferred_bare_unfold(ast) &&
-      type_report_deferred_bare_leaves(opt, ast, ast))
+    if(typealias_ref_needs_cap_unfold(ast) &&
+      type_report_refused_cap(opt, ast, ast))
       ok = false;
   }
   else if(ok && (ast_id(ast) == TK_NOMINAL) &&
     typealias_has_alias_typeparam((ast_t*)ast_data(ast)))
   {
-    if(type_report_deferred_bare_leaves(opt, ast, ast))
+    if(type_report_refused_cap(opt, ast, ast))
       ok = false;
   }
 
   return ok;
 }
 
-static bool canonicalize_and_check_bare_types(ast_t* ast, bool* changed,
+static bool canonicalize_and_check_caps(ast_t* ast, bool* changed,
   pass_opt_t* opt)
 {
-  return canonicalize_and_check_bare_types_ex(ast, true, changed, opt);
+  return canonicalize_and_check_caps_ex(ast, true, changed, opt);
 }
 
 static bool ast_has_explicit_cap_typeparamref(ast_t* ast)
@@ -6424,7 +6424,7 @@ static bool update_provided_method_in_place(ast_t* entity, ast_t* method,
   // interfaces, which is checked on the donor trait and re-attached later).
   for(size_t ci = 2; ci <= 5; ci++)
   {
-    if(!canonicalize_and_check_bare_types_ex(ast_childidx(method, ci),
+    if(!canonicalize_and_check_caps_ex(ast_childidx(method, ci),
       !single_decl_gen, method_changed, opt))
       ok = false;
   }
@@ -6452,7 +6452,7 @@ static bool canonicalize_entity_declared_caps(ast_t* entity,
 
       for(ast_t* tp = ast_child(alias_tps); tp != NULL; tp = ast_sibling(tp))
       {
-        if(!canonicalize_and_check_bare_types_ex(ast_childidx(tp, 1), true,
+        if(!canonicalize_and_check_caps_ex(ast_childidx(tp, 1), true,
           NULL, opt))
           ok = false;
       }
@@ -6466,10 +6466,10 @@ static bool canonicalize_entity_declared_caps(ast_t* entity,
   ast_t* entity_tps = ast_childidx(entity, 1);
   cache_typeparams_if_needed(entity_tps, opt);
 
-  if(!canonicalize_and_check_bare_types(entity_tps, &entity_changed, opt))
+  if(!canonicalize_and_check_caps(entity_tps, &entity_changed, opt))
     ok = false;
 
-  if(!canonicalize_and_check_bare_types(ast_childidx(entity, 3),
+  if(!canonicalize_and_check_caps(ast_childidx(entity, 3),
     &entity_changed, opt))
     ok = false;
 
@@ -6507,7 +6507,7 @@ static bool canonicalize_entity_declared_caps(ast_t* entity,
 
     if(!is_method(p) && (ast_id(p) != TK_METHODGROUP))
     {
-      if(!canonicalize_and_check_bare_types(p, NULL, opt))
+      if(!canonicalize_and_check_caps(p, NULL, opt))
         ok = false;
 
       continue;
@@ -6580,7 +6580,7 @@ static bool canonicalize_entity_declared_caps(ast_t* entity,
       } else {
         bool method_changed = false;
 
-        if(!canonicalize_and_check_bare_types(m, &method_changed, opt))
+        if(!canonicalize_and_check_caps(m, &method_changed, opt))
         {
           if(is_trait_or_iface)
             canon_source_set_add(failed_sources, m);

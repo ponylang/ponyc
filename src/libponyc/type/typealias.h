@@ -422,12 +422,12 @@ bool typealias_has_alias_typeparam(ast_t* def);
 
 /**
  * Return true if `ref` is a TK_TYPEALIASREF that must be unfolded when
- * checking for non-`val` explicit capabilities on bare-allowing open type
- * parameters (its target alias has body/constraint capabilities or arrows, or
- * `ref` itself carries an explicit capability over type arguments containing a
- * type parameter).
+ * checking for explicit capabilities that an open type parameter can't take
+ * (its target alias has body/constraint capabilities or arrows, or `ref` itself
+ * carries an explicit capability over type arguments containing a type
+ * parameter).
  */
-bool typealias_ref_needs_deferred_bare_unfold(ast_t* ref);
+bool typealias_ref_needs_cap_unfold(ast_t* ref);
 
 /**
  * Return true if a capability appears on a type parameter or type alias

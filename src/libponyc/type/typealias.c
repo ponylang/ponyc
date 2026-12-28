@@ -2289,7 +2289,7 @@ bool typealias_has_alias_typeparam(ast_t* def)
   return false;
 }
 
-bool typealias_ref_needs_deferred_bare_unfold(ast_t* ref)
+bool typealias_ref_needs_cap_unfold(ast_t* ref)
 {
   if((ref == NULL) || (ast_id(ref) != TK_TYPEALIASREF))
     return false;

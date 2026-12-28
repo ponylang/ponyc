@@ -61,6 +61,10 @@ typedef struct typecheck_t
   bool expr_fatal;
   // True while subtyping compares the members of two types.
   bool comparing_methods;
+
+  /// True once the compiler couldn't decide which capabilities a type
+  /// parameter's constraint allows (see CAPSET_CAP_UNDECIDED).
+  bool undecided_caps;
 } typecheck_t;
 
 bool frame_push(typecheck_t* t, ast_t* ast);

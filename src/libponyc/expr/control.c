@@ -2513,7 +2513,7 @@ static ast_t* iftype_write_branch_type_impl(pass_opt_t* opt, ast_t* type,
 
   written = typeparam_write_parents(type, owner);
 
-  if(type_report_deferred_bare_leaves(opt, value, written))
+  if(type_report_refused_cap(opt, value, written))
   {
     errorframe_discard(&why);
     ast_free_unattached(written);
@@ -2959,15 +2959,15 @@ bool expr_recover(pass_opt_t* opt, ast_t* ast)
     return true;
   }
 
-  bare_deferred_info_t bare = { NULL, TK_NONE, TK_NONE };
-  ast_t* r_type = recover_type_checked(type, ast_id(cap), ast, opt, &bare);
+  refused_cap_t refused = { NULL, TK_NONE, TK_NONE, false, NULL };
+  ast_t* r_type = recover_type_checked(type, ast_id(cap), ast, opt, &refused);
 
   if(r_type == NULL)
   {
-    if(bare.name != NULL)
+    if(refused.name != NULL)
     {
-      typeparam_error_deferred_bare(opt, NULL, ast, expr,
-        "recover to capability", "on", bare.name, bare.cap, bare.eph, type);
+      typeparam_error_refused_cap(opt, NULL, ast, expr,
+        "recover to capability", "on", &refused, type);
     } else {
       ast_error(opt->check.errors, ast, "can't recover to this capability");
       ast_error_continue(opt->check.errors, expr, "expression type is %s",

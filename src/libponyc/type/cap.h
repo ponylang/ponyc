@@ -27,6 +27,20 @@ typedef struct cap_member_t
  */
 typedef uint8_t capset_t;
 
+/// What the compiler couldn't decide about the capabilities that a type
+/// parameter's declared constraint allows, because a check stopped before it
+/// had an answer.
+typedef uint8_t capset_status_t;
+
+enum
+{
+  CAPSET_DECIDED = 0,
+  /// Whether any type argument is possible.
+  CAPSET_SAT_UNDECIDED = 1 << 0,
+  /// Whether every possible type argument has the same capability.
+  CAPSET_CAP_UNDECIDED = 1 << 1
+};
+
 enum
 {
   CAPSET_NONE = 0,

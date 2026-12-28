@@ -11135,12 +11135,15 @@ TEST_F(CapSeriesTest, ExplicitCapBareGuardsGraphAndCapsetChecks)
   ASSERT_NE((void*)NULL, sub3_f);
   ast_t* sub3_e = ast_childidx(ast_childidx(sub3_f, 2), 1);
   ASSERT_NE((void*)NULL, sub3_e);
-  EXPECT_EQ(CAPSET_REF, guard_constraint_exact_capset(sub3_e, &opt, false));
+  capset_status_t status;
+  EXPECT_EQ(CAPSET_REF, guard_constraint_exact_capset(sub3_e, &opt, false,
+    &status));
   ast_t* bare3_f = lookup_member("BareTriple", "f");
   ASSERT_NE((void*)NULL, bare3_f);
   ast_t* bare3_t = ast_childidx(ast_childidx(bare3_f, 2), 0);
   ASSERT_NE((void*)NULL, bare3_t);
-  EXPECT_EQ(CAPSET_VAL, guard_constraint_exact_capset(bare3_t, &opt, false));
+  EXPECT_EQ(CAPSET_VAL, guard_constraint_exact_capset(bare3_t, &opt, false,
+    &status));
 
   // Arrows in generic lambda method type-parameter constraints and defaults
   // inside a `type` alias are validated at instantiation sites.
@@ -11509,4 +11512,193 @@ TEST_F(CapSeriesTest, ExplicitCapBareGuardsGraphAndCapsetChecks)
   set_builtin(array_builtin.c_str());
   DO(test_compile(multi_conv_bare_ir_ok, "ir"));
   set_builtin(default_builtin());
+}
+
+
+// The compiler can't tell whether Impl is a GrowTwo, because the return types
+// of the two methods never repeat.
+static const char* const undecided_decls =
+  "class W[A]\n"
+  "interface GrowTwo[A]\n"
+  "  fun f(): GrowTwo[W[A]]\n"
+  "interface GrowThree[A]\n"
+  "  fun f(): GrowThree[W[A]]\n"
+  "class Impl\n"
+  "  fun f(): GrowThree[W[U8]] => f()\n"
+  "class K\n"
+  "trait T\n"
+  "class Foo[A]\n"
+  "type Undecided is (Impl val & GrowTwo[U8] val)\n"
+  "type RefOrUndecided is (K ref | Undecided)\n";
+
+
+TEST_F(CapSeriesTest, ExplicitCapWithUndecidedConstraint)
+{
+  static const struct
+  {
+    const char* src;
+    const char* cap;
+    const char* name;
+  } cases[] =
+  {
+    // Whether `A` is always a `ref`, or can also be a `val`, is undecided.
+    {"class C[A: RefOrUndecided]\n"
+     "  fun f(x: A ref) => None", "ref", "A"},
+    {"class C[A: RefOrUndecided]\n"
+     "  fun f(x: A tag) => None", "tag", "A"},
+    // Whether anything can be an `A` is undecided.
+    {"class C[A: Undecided]\n"
+     "  fun f(x: A val) => None", "val", "A"},
+    // `B` depends on `A`.
+    {"class C[A: RefOrUndecided, B: A]\n"
+     "  fun f(x: B ref) => None", "ref", "B"},
+    {"class C[B: A, A: RefOrUndecided]\n"
+     "  fun f(x: B ref) => None", "ref", "B"},
+    {"class C[A: RefOrUndecided, B: (A & Any #read)]\n"
+     "  fun f(x: B ref) => None", "ref", "B"},
+    {"class C[A: Undecided, B: Foo[A] val]\n"
+     "  fun f(x: B val) => None", "val", "B"},
+    {"class C[A: Undecided, B: (T val | Foo[A] val)]\n"
+     "  fun f(x: B val) => None", "val", "B"},
+    // The type parameters of a method, a lambda type and an inherited method.
+    {"class C\n"
+     "  fun f[A: RefOrUndecided](x: A box) => None", "box", "A"},
+    {"type L is {[A: RefOrUndecided](A val)}\n"
+     "class C\n"
+     "  fun f(x: L) => None", "val", "A"},
+    {"trait Tr[A: Any #any]\n"
+     "  fun f(x: A val) => None\n"
+     "class C[B: RefOrUndecided] is Tr[B]", "val", "B"},
+    // An alias gives the capability.
+    {"type V[X] is X val\n"
+     "class C[A: RefOrUndecided]\n"
+     "  fun f(x: V[A]) => None", "val", "A"},
+    // The capability is in a method body.
+    {"class C[A: RefOrUndecided]\n"
+     "  fun f() => let x: (A val | None) = None", "val", "A"},
+    {"class C[A: RefOrUndecided]\n"
+     "  fun f(x: A): Any tag => recover tag x end", "tag", "A"},
+    // The lambda captures `x` as a `tag`.
+    {"class C[A: RefOrUndecided]\n"
+     "  fun f(x: A) =>\n"
+     "    let l = recover {(): None => x; None } end", "tag", "A"},
+    // The receiver of `f` stays on the type.
+    {"class C[A: RefOrUndecided]\n"
+     "  fun f(x: this->A val) => None", "val", "A"},
+    // The type argument puts `A` in the place of `X`.
+    {"class Gen[X: Any #any]\n"
+     "  let y: X ref\n"
+     "  new create(y': X ref) => y = y'\n"
+     "class C[A: RefOrUndecided]\n"
+     "  fun f(x: Gen[A] box): Any tag => x.y", "ref", "A"},
+    {"class Gen[X: Any #any]\n"
+     "  fun f(): (X ref | None) => None\n"
+     "class C[A: RefOrUndecided]\n"
+     "  fun f(x: Gen[A] box) =>\n"
+     "    let y = x.f()\n"
+     "    let z = (y, y)", "ref", "A"},
+    {"primitive P\n"
+     "  fun f[X: Any #any](x: (X val | None)) => None\n"
+     "class C[A: RefOrUndecided]\n"
+     "  fun f() => P.f[A](None)", "val", "A"},
+  };
+
+  for(size_t i = 0; i < (sizeof(cases) / sizeof(cases[0])); i++)
+  {
+    SCOPED_TRACE(cases[i].src);
+    std::string src = std::string(undecided_decls) + cases[i].src;
+    std::string err = std::string("can't apply capability '") + cases[i].cap +
+      "' to type parameter '" + cases[i].name + "' because ponyc can't tell "
+      "which capabilities its constraint allows";
+    TEST_ERRORS_1(src.c_str(), err.c_str());
+    TearDown();
+    SetUp();
+  }
+
+  std::string consume = std::string(undecided_decls) +
+    "class C[A: RefOrUndecided]\n"
+    "  fun f(x: A): Any tag => consume tag x";
+  TEST_ERRORS_1(consume.c_str(),
+    "can't consume to capability 'tag' on type parameter 'A' because ponyc "
+    "can't tell which capabilities its constraint allows");
+  TearDown();
+  SetUp();
+
+  std::string recover = std::string(undecided_decls) +
+    "primitive P\n"
+    "  fun make[X: Any #any](): X^ ? => error\n"
+    "class C[A: RefOrUndecided]\n"
+    "  fun f() ? => recover box P.make[A]()? end";
+  const char* errs[] = {"can't recover to capability 'box' on type parameter "
+    "'A' because ponyc can't tell which capabilities its constraint allows",
+    NULL};
+  const char* frame1[] = {"expression type is A #read ^",
+    "constraint is here", NULL};
+  const char** frames[] = {frame1, NULL};
+  DO(test_expected_error_frames(recover.c_str(), "expr", errs, frames));
+}
+
+
+TEST_F(CapSeriesTest, UndecidedConstraintThatDoesNotMatter)
+{
+  static const char* const cases[] =
+  {
+    // There is no explicit capability.
+    "class C[A: RefOrUndecided]\n"
+    "  fun f(x: A): A => consume x",
+    // `A` can be a `ref` and a `val`, so no capability stands for `A`.
+    "class C[A: (RefOrUndecided | K val)]\n"
+    "  fun f(x: A val): A val => x",
+    // Every `B` is a `val`, whatever `A` is.
+    "class C[A: RefOrUndecided, B: Foo[A] val]\n"
+    "  fun f(x: B val): B => x",
+    // Whether anything can be an `A` is undecided, but `B` has more than one
+    // capability if something can.
+    "class C[A: Undecided, B: (T #any | Foo[A] tag)]\n"
+    "  fun f(x: B tag): B tag => x",
+    "class C[A: Undecided, B: Foo[A] #read]\n"
+    "  fun f(x: B val): B val => x",
+    // The type argument puts `A` in the place of `X`, which has no capability.
+    "class Gen[X: Any #any]\n"
+    "  let y: X\n"
+    "  new create(y': X) => y = consume y'\n"
+    "class C[A: RefOrUndecided]\n"
+    "  fun f(x: Gen[A] ref): A! => x.y",
+    // A narrowing isn't a declared constraint.
+    "class C[A: Any #any]\n"
+    "  fun f() =>\n"
+    "    iftype A <: RefOrUndecided then\n"
+    "      let x: (A val | None) = None\n"
+    "    end",
+  };
+
+  for(size_t i = 0; i < (sizeof(cases) / sizeof(cases[0])); i++)
+  {
+    SCOPED_TRACE(cases[i]);
+    std::string src = std::string(undecided_decls) + cases[i];
+    TEST_COMPILE(src.c_str());
+    TearDown();
+    SetUp();
+  }
+}
+
+
+TEST_F(CapSeriesTest, ExplicitCapWithConstraintOverWorkLimit)
+{
+  std::string traits;
+  std::string constraint;
+
+  for(int i = 0; i < 250; i++)
+  {
+    std::string name = "Tr" + std::to_string(i);
+    traits += "trait " + name + "\n";
+    constraint += ((i > 0) ? " & " : "") + name + " val";
+  }
+
+  std::string src = traits + "class C[A: (" + constraint + ")]\n"
+    "  fun f(x: A val) => None";
+
+  TEST_ERRORS_1(src.c_str(),
+    "can't apply capability 'val' to type parameter 'A' because ponyc can't "
+    "tell which capabilities its constraint allows");
 }
