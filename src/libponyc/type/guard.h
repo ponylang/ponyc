@@ -196,11 +196,15 @@ ast_t* guard_simplify_copy(ast_t* guard, ast_t* narrowing_owner,
 bool guard_types_merge(ast_t* a, ast_t* b, pass_opt_t* opt);
 
 /**
- * Whether two types that are subtypes of each other merge into one.
- * guard_types_merge is stricter. Here, a recursive alias is the same as what it
- * names. Viewpoints, and the capabilities and modifiers of type parameters,
- * don't count: where `A` is val, `this->A`, `A^` and `A` are the same. So are
- * `A` and what an iftype narrows it to.
+ * Whether two types that are subtypes of each other merge into one. Here,
+ * unlike in guard_types_merge, a recursive alias is the same as what it names.
+ * Viewpoints, and the capabilities and modifiers of type parameters, don't
+ * count: where `A` is val, `this->A`, `A^` and `A` are the same. So are `A` and
+ * what an iftype narrows it to.
+ *
+ * Two generic lambda types only merge if they take the same type arguments,
+ * have defaults for the same ones, and let a call infer the same ones.
+ * guard_types_merge doesn't compare that.
  *
  * An interface can have a type parameter that its subtyping doesn't depend on.
  * Two of its types also merge if they have the same type parameter as that type
@@ -211,27 +215,30 @@ bool guard_equivalent_types_merge(ast_t* a, ast_t* b, pass_opt_t* opt);
 /**
  * Whether two types that are subtypes of each other merge into one, as in
  * guard_types_merge, except that viewpoints don't count in two parts that are
- * equivalent: where `A` is val, `this->A` and `A` are the same. Two
- * generic lambda types only merge if a call can leave out the type arguments of
- * both. Unlike in guard_equivalent_types_merge, a recursive alias merges
- * only with itself, and the capability of a type parameter counts. So does a
- * `!` or a `^` that changes it.
+ * equivalent: where `A` is val, `this->A` and `A` are the same. Two generic
+ * lambda types only merge under the same conditions as in
+ * guard_equivalent_types_merge. Unlike there, a recursive alias merges only
+ * with itself, and the capability of a type parameter counts. So does a `!` or
+ * a `^` that changes it.
  */
 bool guard_equivalent_types_merge_as_written(ast_t* a, ast_t* b,
   pass_opt_t* opt);
 
 /**
- * Whether `a` and `b` would merge if a type parameter in `a`, or a viewpoint of
- * one, merged with a type in `b` that is equivalent to it, as A is to F64 in an
- * `iftype A <: F64`. False if `b` also has that relation to `a`, as two types
+ * Whether `a` and `b` would merge if a type parameter in `a`, or a viewpoint
+ * that names one, merged with a type in `b` that is equivalent to it, as A is
+ * to F64 in an `iftype A <: F64`. Two generic lambda types also have to take
+ * the same type arguments, have defaults for the same ones, and let a call
+ * infer the same ones. False if `b` also has that relation to `a`, as two types
  * that merge do. So Two[A, A] is more specific than Two[A, F64], and that isn't
  * more specific than Two[F64, A].
  *
  * This is a strict partial order. The two types have the same values in the
  * iftype, but outside of it, only `a` still names the type parameter. False if
- * the comparison can't decide.
+ * the comparison can't decide, and then `undecided` is set unless it is NULL.
  */
-bool guard_type_is_more_specific(ast_t* a, ast_t* b, pass_opt_t* opt);
+bool guard_type_is_more_specific(ast_t* a, ast_t* b, bool* undecided,
+  pass_opt_t* opt);
 
 /**
  * Add each member of `type` to `members`, once. `t` is TK_UNIONTYPE or

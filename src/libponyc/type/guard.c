@@ -6446,6 +6446,14 @@ guard_rel_t guard_rel_and(guard_rel_t a, guard_rel_t b)
   return GUARD_REL_YES;
 }
 
+static guard_rel_t guard_rel_not(guard_rel_t a)
+{
+  if(a == GUARD_REL_INDETERMINATE)
+    return a;
+
+  return (a == GUARD_REL_YES) ? GUARD_REL_NO : GUARD_REL_YES;
+}
+
 guard_rel_t guard_rel_or(guard_rel_t a, guard_rel_t b)
 {
   if((a == GUARD_REL_YES) || (b == GUARD_REL_YES))
@@ -6496,6 +6504,8 @@ typedef struct guard_shared_t
   type_pairs_t known;
 } guard_shared_t;
 
+// How two types are compared. In all but the first two modes, generic lambda
+// types also have to be the same for a call (guard_counts_lambda_calls).
 typedef enum
 {
   // Two types agree if they are the same type.
@@ -6511,14 +6521,24 @@ typedef enum
 
   // As AGREE_MERGE, for two types that are subtypes of each other. Viewpoints
   // don't count in two parts that are equivalent, and neither does a `!` or a
-  // `^` that doesn't change a type parameter. Two generic lambda types also
-  // have to be the same for a call that leaves out the type arguments.
+  // `^` that doesn't change a type parameter.
   AGREE_MERGE_EQUIVALENT,
 
-  // As AGREE_MERGE, but a type parameter in the first type, or a viewpoint of
-  // one, also agrees with a type that is equivalent to it.
+  // As AGREE_MERGE, but a type parameter in the first type, or a viewpoint
+  // that names one, also agrees with a type that is equivalent to it. That type
+  // can't be a type parameter or a viewpoint that names one, and two viewpoints
+  // only agree part by part.
   AGREE_NARROWED
 } guard_agree_mode_t;
+
+// Whether two generic lambda types are only the same in `mode` if they take the
+// same type arguments, have defaults for the same ones, and let a call infer the
+// same ones. That's so if one of the two types is used for both.
+static bool guard_counts_lambda_calls(guard_agree_mode_t mode)
+{
+  return (mode == AGREE_EQUIVALENT) || (mode == AGREE_MERGE_EQUIVALENT) ||
+    (mode == AGREE_NARROWED);
+}
 
 // What two types are compared under.
 typedef struct guard_agree_t
@@ -6734,7 +6754,8 @@ static guard_rel_t guard_lambda_types_agree(ast_t* a, ast_t* b,
     {
       // Name the type parameters of `b` as those of `a`, because is_eqtype
       // compares them by definition.
-      if(with->mode == AGREE_MERGE_EQUIVALENT)
+      if((with->mode == AGREE_MERGE_EQUIVALENT) ||
+        (with->mode == AGREE_NARROWED))
       {
         guard_rebind_method_typeparams(fun_b, tps_b, tps_a);
         tps_b = tps_a;
@@ -6758,7 +6779,7 @@ static guard_rel_t guard_lambda_types_agree(ast_t* a, ast_t* b,
 
         // A call of the lambda can infer X from a parameter of type X, but not
         // from one whose type is an alias for X.
-        if((with->mode == AGREE_MERGE_EQUIVALENT) &&
+        if(guard_counts_lambda_calls(with->mode) &&
           (infer_bindable_position(type_a, tps_a) !=
           infer_bindable_position(type_b, tps_b)))
           res = GUARD_REL_NO;
@@ -6775,14 +6796,23 @@ static guard_rel_t guard_lambda_types_agree(ast_t* a, ast_t* b,
         res = guard_rel_and(res, guard_types_agree_rec(ast_childidx(tp_a, 1),
           ast_childidx(tp_b, 1), &inner, opt));
 
-        // Default type arguments count if both have one. A call can only leave
-        // out a type argument that has a default, so one that only one type has
-        // counts too if one of the two types is used for both.
+        // Default type arguments count if both have one. If a call can't infer
+        // a type argument, it can only leave it out if there is a default. So a
+        // default that only one type has counts too if one of the two types is
+        // used for both.
         ast_t* default_a = ast_childidx(tp_a, 2);
         ast_t* default_b = ast_childidx(tp_b, 2);
 
-        if((with->mode == AGREE_MERGE_EQUIVALENT) &&
+        if(guard_counts_lambda_calls(with->mode) &&
           ((ast_id(default_a) == TK_NONE) != (ast_id(default_b) == TK_NONE)))
+          res = GUARD_REL_NO;
+
+        // Constructability comes from the declared constraint. In an
+        // `iftype A <: C` with an A: Any val, [X: A] and [X: C] have equivalent
+        // constraints, but only the second one is constructable.
+        if(guard_counts_lambda_calls(with->mode) &&
+          (is_constructable_in(tp_a, a, opt) !=
+          is_constructable_in(tp_b, b, opt)))
           res = GUARD_REL_NO;
 
         if((ast_id(default_a) != TK_NONE) && (ast_id(default_b) != TK_NONE))
@@ -8252,8 +8282,57 @@ static bool guard_opens_recursive(astlist_t* opened, guard_agree_mode_t mode)
   return false;
 }
 
+// Compares `b` with `a`. `swapped` is the context for that order, but without
+// `binders`. Those are for `a` and `b`, so this adds them the other way around.
+static guard_rel_t guard_types_agree_swapped(ast_t* a, ast_t* b,
+  const guard_binders_t* binders, const guard_agree_t* swapped,
+  pass_opt_t* opt)
+{
+  if(binders == NULL)
+    return guard_types_agree_rec(b, a, swapped, opt);
+
+  guard_binders_t b_and_a = {binders->b_tps, binders->a_tps, swapped->binders};
+  guard_agree_t inner = *swapped;
+  inner.binders = &b_and_a;
+  return guard_types_agree_swapped(a, b, binders->outer, &inner, opt);
+}
+
+// Whether a member of `members_a` and one of `members_b` don't agree in the
+// other order. One of the lists has a single member, and no pair is known to
+// disagree in this order.
+static guard_rel_t guard_one_is_strict(astlist_t* members_a,
+  astlist_t* members_b, const guard_agree_t* with, pass_opt_t* opt)
+{
+  // While a pair is compared, it counts as one that agrees. That can't be used
+  // to find that two types don't agree, so start without such pairs.
+  guard_shared_t shared;
+  memset(&shared, 0, sizeof(guard_shared_t));
+  shared.work = with->shared->work;
+  guard_agree_t swapped = {with->b_tps, with->a_tps, NULL, NULL, &shared,
+    with->mode};
+  guard_rel_t strict = GUARD_REL_NO;
+
+  for(astlist_t* m = members_a; (m != NULL) && (strict != GUARD_REL_YES);
+    m = astlist_next(m))
+  {
+    for(astlist_t* n = members_b; (n != NULL) && (strict != GUARD_REL_YES);
+      n = astlist_next(n))
+    {
+      guard_rel_t back = guard_types_agree_swapped(astlist_data(m),
+        astlist_data(n), with->binders, &swapped, opt);
+      strict = guard_rel_or(strict, guard_rel_not(back));
+    }
+  }
+
+  with->shared->work = shared.work;
+  type_pairs_free(&shared.known);
+  return strict;
+}
+
 // Whether every member of each compound type agrees with one of the other. One
 // of them can be a type that isn't a `kind`, which then is the only member.
+// Then at least one pair must not agree in the other order: where A can only be
+// an F64, an (A | F64) agrees with F64, but an (F64 | F64) doesn't.
 static guard_rel_t guard_compounds_agree(ast_t* a, ast_t* b, token_id kind,
   const guard_agree_t* with, pass_opt_t* opt)
 {
@@ -8289,6 +8368,10 @@ static guard_rel_t guard_compounds_agree(ast_t* a, ast_t* b, token_id kind,
     }
   }
 
+  if((res != GUARD_REL_NO) && ((ast_id(a) != kind) || (ast_id(b) != kind)))
+    res = guard_rel_and(res, guard_one_is_strict(members_a, members_b, with,
+      opt));
+
   for(astlist_t* o = owned; o != NULL; o = astlist_next(o))
     ast_free_unattached(astlist_data(o));
 
@@ -8298,6 +8381,106 @@ static guard_rel_t guard_compounds_agree(ast_t* a, ast_t* b, token_id kind,
   return res;
 }
 
+static bool guard_has_typeparamref(ast_t* type)
+{
+  if(ast_id(type) == TK_TYPEPARAMREF)
+    return true;
+
+  for(ast_t* child = ast_child(type); child != NULL; child = ast_sibling(child))
+  {
+    if(guard_has_typeparamref(child))
+      return true;
+  }
+
+  return false;
+}
+
+// Whether `type`, a part of the body of a type alias or of a lambda type's
+// method, has a generic lambda type with a type parameter that is constructable
+// or not depending on the type argument for `tp`. `seen` are the type
+// parameters that have been looked for.
+static bool guard_flows_to_constraint(ast_t* type, ast_t* tp, astlist_t** seen)
+{
+  ast_t* def = NULL;
+  ast_t* args = NULL;
+
+  if(ast_id(type) == TK_TYPEALIASREF)
+  {
+    def = (ast_t*)ast_data(type);
+    args = ast_childidx(type, 1);
+  } else if((ast_id(type) == TK_NOMINAL) &&
+    is_lambda_type_def((ast_t*)ast_data(type))) {
+    def = (ast_t*)ast_data(type);
+    args = ast_childidx(type, 2);
+  } else if(ast_id(type) == TK_TYPEPARAM) {
+    if(constructable_depends_on(ast_childidx(type, 1), tp))
+      return true;
+  }
+
+  if(def != NULL)
+  {
+    ast_t* param = ast_child(ast_childidx(def, 1));
+
+    for(ast_t* arg = ast_child(args); (arg != NULL) && (param != NULL);
+      arg = ast_sibling(arg), param = ast_sibling(param))
+    {
+      ast_t* root = typeparam_root(param);
+
+      if(!constructable_depends_on(arg, tp) ||
+        (astlist_find(*seen, root) != NULL))
+        continue;
+
+      *seen = astlist_push(*seen, root);
+
+      // The body of an alias, or the method of a lambda type.
+      if(guard_flows_to_constraint(ast_childidx(def,
+        (ast_id(def) == TK_TYPE) ? 3 : 4), root, seen))
+        return true;
+    }
+  }
+
+  for(ast_t* c = ast_child(type); c != NULL; c = ast_sibling(c))
+  {
+    if(guard_flows_to_constraint(c, tp, seen))
+      return true;
+  }
+
+  return false;
+}
+
+// Whether the generic lambda types in a recursive alias have the same
+// constructable type parameters in `a` and `b`, two references to it. A type
+// argument can be the constraint of one. In an `iftype A <: C` with an
+// A: Any val, the type argument C makes it constructable, and A doesn't.
+static bool guard_same_constructable(ast_t* a, ast_t* b)
+{
+  ast_t* def = (ast_t*)ast_data(a);
+  ast_t* arg_a = ast_child(ast_childidx(a, 1));
+  ast_t* arg_b = ast_child(ast_childidx(b, 1));
+  ast_t* param = ast_child(ast_childidx(def, 1));
+
+  while((arg_a != NULL) && (arg_b != NULL) && (param != NULL))
+  {
+    if(is_constructable_constraint(arg_a) !=
+      is_constructable_constraint(arg_b))
+    {
+      ast_t* root = typeparam_root(param);
+      astlist_t* seen = astlist_push(NULL, root);
+      bool flows = guard_flows_to_constraint(ast_childidx(def, 3), root, &seen);
+      astlist_free(seen);
+
+      if(flows)
+        return false;
+    }
+
+    arg_a = ast_sibling(arg_a);
+    arg_b = ast_sibling(arg_b);
+    param = ast_sibling(param);
+  }
+
+  return true;
+}
+
 // Whether `a` and `b` are the same type alias, with type arguments that agree.
 static guard_rel_t guard_same_alias_agrees(ast_t* a, ast_t* b,
   const guard_agree_t* with, pass_opt_t* opt)
@@ -8305,6 +8488,11 @@ static guard_rel_t guard_same_alias_agrees(ast_t* a, ast_t* b,
   if((ast_id(a) != ast_id(b)) || (ast_data(a) != ast_data(b)) ||
     (type_cap(a) != type_cap(b)) || (type_eph(a) != type_eph(b)) ||
     !cap_series_equal(a, b))
+    return GUARD_REL_NO;
+
+  // An alias that opens is compared by the lambda types in it instead.
+  if(guard_counts_lambda_calls(with->mode) &&
+    !guard_alias_opens(a, with->mode) && !guard_same_constructable(a, b))
     return GUARD_REL_NO;
 
   return guard_children_agree(ast_childidx(a, 1), ast_childidx(b, 1), with,
@@ -8323,8 +8511,11 @@ static guard_rel_t guard_aliases_agree(ast_t* a, ast_t* b,
     return res;
 
   // In other modes, type arguments that agree are nearly always the same tree.
+  // If they differ in what they make constructable, the lambda types in the
+  // alias decide.
   if((with->mode == AGREE_NARROWED) &&
-    (guard_same_alias_agrees(a, b, with, opt) == GUARD_REL_YES))
+    (guard_same_alias_agrees(a, b, with, opt) == GUARD_REL_YES) &&
+    guard_same_constructable(a, b))
     return GUARD_REL_YES;
 
   // An alias that doesn't open agrees only with the same alias.
@@ -8368,18 +8559,49 @@ static guard_rel_t guard_aliases_agree(ast_t* a, ast_t* b,
 static guard_rel_t guard_types_agree_rec(ast_t* a, ast_t* b,
   const guard_agree_t* with, pass_opt_t* opt);
 
-static bool guard_is_compound(ast_t* type)
+// Whether `type` is a viewpoint of a type parameter, or one through a type that
+// names a type parameter.
+static bool guard_view_names_typeparam(ast_t* type)
 {
-  return (ast_id(type) == TK_UNIONTYPE) || (ast_id(type) == TK_ISECTTYPE);
-}
+  if(ast_id(type) != TK_ARROW)
+    return false;
 
-// Whether `type` is a type parameter or a viewpoint of one.
-static bool guard_views_typeparam(ast_t* type)
-{
-  while(ast_id(type) == TK_ARROW)
-    type = ast_childidx(type, 1);
+  for(; ast_id(type) == TK_ARROW; type = ast_childidx(type, 1))
+  {
+    if(guard_has_typeparamref(ast_child(type)))
+      return true;
+  }
 
   return ast_id(type) == TK_TYPEPARAMREF;
+}
+
+static bool guard_is_open_alias(ast_t* type, guard_agree_mode_t mode)
+{
+  return (ast_id(type) == TK_TYPEALIASREF) && guard_alias_opens(type, mode);
+}
+
+// Whether `a` is a type parameter, or a viewpoint that names one, and is more
+// specific than `b` if the two are equivalent. Not if `b` is one of those too.
+// Two viewpoints are compared part by part instead, and a union or an
+// intersection member by member.
+static bool guard_can_stand_for(ast_t* a, ast_t* b)
+{
+  switch(ast_id(b))
+  {
+    case TK_TYPEPARAMREF:
+    case TK_UNIONTYPE:
+    case TK_ISECTTYPE:
+      return false;
+
+    case TK_ARROW:
+      return (ast_id(a) == TK_TYPEPARAMREF) && !guard_view_names_typeparam(b);
+
+    default:
+      // The left side of a viewpoint can be `this` or a capability. That isn't
+      // a type.
+      return !is_subj_arrow_left_token(ast_id(b)) &&
+        ((ast_id(a) == TK_TYPEPARAMREF) || guard_view_names_typeparam(a));
+  }
 }
 
 typedef struct agree_env_t
@@ -8436,23 +8658,37 @@ static guard_rel_t guard_types_agree_rec(ast_t* a, ast_t* b,
       b = ast_childidx(b, 1);
   }
 
-  if((ast_id(a) == TK_TYPEALIASREF) || (ast_id(b) == TK_TYPEALIASREF))
+  bool alias = (ast_id(a) == TK_TYPEALIASREF) ||
+    (ast_id(b) == TK_TYPEALIASREF);
+
+  if(alias && (guard_is_open_alias(a, with->mode) ||
+    guard_is_open_alias(b, with->mode)))
     return guard_aliases_agree(a, b, with, opt);
 
+  // An alias that doesn't open is compared as one type.
   if(with->mode == AGREE_NARROWED)
   {
-    // The left side of a viewpoint can be `this` or a capability. That isn't a
-    // type, so is_eqtype_exact can't take it.
-    if(guard_views_typeparam(a) && !guard_views_typeparam(b) &&
-      !guard_is_compound(b) && !is_subj_arrow_left_token(ast_id(b)) &&
-      is_eqtype_exact(a, b, NULL, opt))
-      return GUARD_REL_YES;
+    if(guard_can_stand_for(a, b))
+    {
+      bool stopped = false;
+
+      if(is_eqtype_exact_noting_guard(a, b, &stopped, opt))
+        return GUARD_REL_YES;
+
+      if(stopped)
+        return GUARD_REL_INDETERMINATE;
+    }
 
     // Where A can only be F64, an (A | F64) is one too.
-    if(guard_is_compound(a) != guard_is_compound(b))
-      return guard_compounds_agree(a, b,
-        ast_id(guard_is_compound(a) ? a : b), with, opt);
+    if((ast_id(a) == TK_UNIONTYPE) || (ast_id(b) == TK_UNIONTYPE))
+      return guard_compounds_agree(a, b, TK_UNIONTYPE, with, opt);
+
+    if((ast_id(a) == TK_ISECTTYPE) || (ast_id(b) == TK_ISECTTYPE))
+      return guard_compounds_agree(a, b, TK_ISECTTYPE, with, opt);
   }
+
+  if(alias)
+    return guard_aliases_agree(a, b, with, opt);
 
   if(ast_id(a) != ast_id(b))
     return GUARD_REL_NO;
@@ -8489,7 +8725,10 @@ static guard_rel_t guard_types_agree_rec(ast_t* a, ast_t* b,
           ast_childidx(b, 2), with, opt);
 
         // Not every type argument of a lambda type has to be in its signature.
-        if((args == GUARD_REL_YES) || !is_lambda_type_def(def_a))
+        // Type arguments that agree can still make another type parameter of the
+        // lambda type constructable.
+        if(!is_lambda_type_def(def_a) || ((args == GUARD_REL_YES) &&
+          (!guard_counts_lambda_calls(with->mode) || type_same_tree(a, b))))
           return args;
       }
 
@@ -8554,53 +8793,120 @@ static guard_rel_t guard_types_agree(ast_t* a, ast_t* a_tps, ast_t* b,
   return res;
 }
 
-static bool guard_types_agree_in(ast_t* a, ast_t* b, guard_agree_mode_t mode,
-  pass_opt_t* opt)
+static guard_rel_t guard_types_agree_in(ast_t* a, ast_t* b,
+  guard_agree_mode_t mode, pass_opt_t* opt)
 {
   guard_shared_t shared = guard_shared_start();
   guard_agree_t with = {NULL, NULL, NULL, NULL, &shared, mode};
   guard_rel_t res = guard_types_agree_rec(a, b, &with, opt);
   type_pairs_free(&shared.known);
-  return res == GUARD_REL_YES;
+  return res;
 }
 
 bool guard_types_merge(ast_t* a, ast_t* b, pass_opt_t* opt)
 {
-  return guard_types_agree_in(a, b, AGREE_MERGE, opt);
+  return guard_types_agree_in(a, b, AGREE_MERGE, opt) == GUARD_REL_YES;
 }
 
 bool guard_equivalent_types_merge(ast_t* a, ast_t* b, pass_opt_t* opt)
 {
-  return guard_types_agree_in(a, b, AGREE_EQUIVALENT, opt);
+  return guard_types_agree_in(a, b, AGREE_EQUIVALENT, opt) == GUARD_REL_YES;
 }
 
 bool guard_equivalent_types_merge_as_written(ast_t* a, ast_t* b,
   pass_opt_t* opt)
 {
   // The comparison gives up on a very large type, even with itself.
-  return type_same_tree(a, b) ||
-    guard_types_agree_in(a, b, AGREE_MERGE_EQUIVALENT, opt);
+  return type_same_tree(a, b) || (guard_types_agree_in(a, b,
+    AGREE_MERGE_EQUIVALENT, opt) == GUARD_REL_YES);
 }
 
-static bool guard_has_typeparamref(ast_t* type)
+// Whether `type` names a type parameter with a lower bound, such as an A in an
+// `iftype A <: F64`, or has a generic lambda type with one of its own, also
+// through aliases. `seen` are the definitions of the aliases and lambda types
+// that have been looked at.
+static bool guard_names_fixed_typeparam(ast_t* type, astlist_t** seen,
+  pass_opt_t* opt)
 {
-  if(ast_id(type) == TK_TYPEPARAMREF)
-    return true;
+  ast_t* body = NULL;
+
+  switch(ast_id(type))
+  {
+    case TK_TYPEPARAMREF:
+    {
+      ast_t* lower = typeparam_lower(type, opt);
+      bool fixed = lower != NULL;
+      ast_free_unattached(lower);
+      return fixed;
+    }
+
+    case TK_TYPEPARAM:
+      // The type argument for a type parameter in the constraint isn't known
+      // here.
+      if(guard_has_typeparamref(ast_childidx(type, 1)))
+        return true;
+      break;
+
+    case TK_TYPEALIASREF:
+      body = ast_childidx((ast_t*)ast_data(type), 3);
+      break;
+
+    case TK_NOMINAL:
+      if(is_lambda_type_def((ast_t*)ast_data(type)))
+        body = ast_childidx(ast_child(ast_childidx((ast_t*)ast_data(type), 4)),
+          2);
+      break;
+
+    default: {}
+  }
+
+  ast_t* def = (ast_t*)ast_data(type);
+
+  if((body != NULL) && (astlist_find(*seen, def) == NULL))
+  {
+    *seen = astlist_push(*seen, def);
+
+    // For a lambda type, the type parameters, the parameters and the result.
+    size_t parts = (ast_id(type) == TK_NOMINAL) ? 3 : 1;
+
+    for(size_t i = 0; i < parts; i++, body = ast_sibling(body))
+    {
+      if(guard_names_fixed_typeparam(body, seen, opt))
+        return true;
+    }
+  }
 
   for(ast_t* child = ast_child(type); child != NULL; child = ast_sibling(child))
   {
-    if(guard_has_typeparamref(child))
+    if(guard_names_fixed_typeparam(child, seen, opt))
       return true;
   }
 
   return false;
 }
 
-bool guard_type_is_more_specific(ast_t* a, ast_t* b, pass_opt_t* opt)
+bool guard_type_is_more_specific(ast_t* a, ast_t* b, bool* undecided,
+  pass_opt_t* opt)
 {
-  return guard_has_typeparamref(a) &&
-    guard_types_agree_in(a, b, AGREE_NARROWED, opt) &&
-    !guard_types_agree_in(b, a, AGREE_NARROWED, opt);
+  // Skip the comparison if no type parameter in `a` can be equivalent to
+  // another type.
+  astlist_t* seen = NULL;
+  bool fixed = guard_names_fixed_typeparam(a, &seen, opt);
+  astlist_free(seen);
+
+  if(!fixed)
+    return false;
+
+  guard_rel_t res = guard_types_agree_in(a, b, AGREE_NARROWED, opt);
+
+  if(res != GUARD_REL_NO)
+    res = guard_rel_and(res, guard_rel_not(guard_types_agree_in(b, a,
+      AGREE_NARROWED, opt)));
+
+  if((res == GUARD_REL_INDETERMINATE) && (undecided != NULL))
+    *undecided = true;
+
+  return res == GUARD_REL_YES;
 }
 
 // The parts of one alternative of a guard: the clauses of an `and` guard, or

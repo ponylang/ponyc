@@ -9995,6 +9995,14 @@ typedef struct constructable_search_t
 {
   astlist_t* typeparams;
   followed_alias_t* aliases;
+
+  // If this isn't NULL, a type parameter for which the answer is `assumption`.
+  ast_t* assumed;
+  bool assumption;
+
+  // If this isn't NULL, a lambda type written in a type alias. Its type
+  // arguments count in place of the alias's type parameters.
+  ast_t* lambda_type;
 } constructable_search_t;
 
 static bool declares_constructable(ast_t* typeparam,
@@ -10004,21 +10012,22 @@ static bool typeargs_constructable(ast_t* ref, astlist_t* params,
   followed_alias_t* in, constructable_search_t* search);
 
 // Whether `type` is written as a union in the source, even one that has been
-// reduced to one type or joined into one tuple. Only for a type parameter's written constraint
-// or a part of a type alias's body: elsewhere a type can be a copy of one that
-// was written as a union.
+// reduced to one type or joined into one tuple. Only for a type parameter's
+// written constraint, a part of a type alias's body, or a type argument of an
+// alias or a lambda type. Elsewhere, a type can be a copy of one that was
+// written as a union.
 static bool written_as_union(ast_t* type)
 {
   return (ast_id(type) == TK_UNIONTYPE) ||
     ast_checkflag(type, AST_FLAG_WRITTEN_AS_UNION);
 }
 
-// Whether `type`, written in a type parameter's constraint or in the
-// declaration of the alias `in`, makes the type parameter constructable. A type
-// parameter of the alias itself gives false here and is added to `in->params`.
-// The caller has to check the type argument for it. The walk reads both where
-// they are written: expanding an alias loses which types were written as a
-// union.
+// Whether `type` makes a type parameter constructable. It is written in the
+// type parameter's constraint or in the declaration of the alias `in`, or it is
+// a type argument that the constraint gets. A type parameter of the alias
+// itself gives false here and is added to `in->params`. The caller has to check
+// the type argument for it. The walk doesn't expand an alias, because that
+// loses which types were written as a union.
 static bool constructable(ast_t* type, followed_alias_t* in,
   constructable_search_t* search)
 {
@@ -10110,6 +10119,26 @@ static bool constructable(ast_t* type, followed_alias_t* in,
         }
       }
 
+      if((search->assumed != NULL) && (typeparam_root(def) == search->assumed))
+        return search->assumption;
+
+      if(search->lambda_type != NULL)
+      {
+        ast_t* lambda_type = search->lambda_type;
+        int index = typeparam_root_index(ast_childidx(
+          (ast_t*)ast_data(lambda_type), 1), typeparam_root(def));
+
+        if(index >= 0)
+        {
+          // The type argument is written outside of the alias.
+          search->lambda_type = NULL;
+          bool ok = constructable(ast_childidx(ast_childidx(lambda_type, 2),
+            index), NULL, search);
+          search->lambda_type = lambda_type;
+          return ok;
+        }
+      }
+
       return declares_constructable(def, search);
     }
 
@@ -10191,21 +10220,55 @@ static bool declares_constructable(ast_t* typeparam,
   return constructable(typeparam_written_constraint(root), NULL, search);
 }
 
+static void constructable_search_free(constructable_search_t* search)
+{
+  astlist_free(search->typeparams);
+
+  while(search->aliases != NULL)
+  {
+    followed_alias_t* next = search->aliases->next;
+    astlist_free(search->aliases->params);
+    POOL_FREE(followed_alias_t, search->aliases);
+    search->aliases = next;
+  }
+}
+
 bool is_constructable(ast_t* typeparam)
 {
-  constructable_search_t search = {NULL, NULL};
+  constructable_search_t search = {NULL, NULL, NULL, false, NULL};
   bool ok = declares_constructable(typeparam, &search);
-  astlist_free(search.typeparams);
-
-  while(search.aliases != NULL)
-  {
-    followed_alias_t* next = search.aliases->next;
-    astlist_free(search.aliases->params);
-    POOL_FREE(followed_alias_t, search.aliases);
-    search.aliases = next;
-  }
-
+  constructable_search_free(&search);
   return ok;
+}
+
+bool is_constructable_in(ast_t* typeparam, ast_t* lambda_type, pass_opt_t* opt)
+{
+  bool in_alias = is_alias_lambda_type((ast_t*)ast_data(lambda_type), opt);
+  constructable_search_t search = {NULL, NULL, NULL, false,
+    in_alias ? lambda_type : NULL};
+  bool ok = declares_constructable(typeparam, &search);
+  constructable_search_free(&search);
+  return ok;
+}
+
+static bool constructable_if(ast_t* type, ast_t* assumed, bool assumption)
+{
+  constructable_search_t search = {NULL, NULL, assumed, assumption, NULL};
+  bool ok = constructable(type, NULL, &search);
+  constructable_search_free(&search);
+  return ok;
+}
+
+bool is_constructable_constraint(ast_t* type)
+{
+  return constructable_if(type, NULL, false);
+}
+
+bool constructable_depends_on(ast_t* type, ast_t* typeparam)
+{
+  ast_t* root = typeparam_root(typeparam);
+  return constructable_if(type, root, true) &&
+    !constructable_if(type, root, false);
 }
 
 void explain_not_constructable(ast_t* typeparam, pass_opt_t* opt)

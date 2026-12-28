@@ -95,7 +95,8 @@ typedef struct join_t
   // The types are those of parameters.
   bool is_param;
 
-  // No type joins two parts of the types.
+  // No type joins two parts of the types, or they are too large to find out
+  // whether one is more specific.
   bool conflict;
 } join_t;
 
@@ -107,17 +108,17 @@ static void append_one_to_typeexpr(pass_opt_t* opt, ast_t* ast, ast_t* append,
 // stand for a number of types that doubles at each level. fold_as_value opens
 // it when the element becomes the type of a value. With `exact`, also adds the
 // members that a value doesn't need.
-static void append_element(pass_opt_t* opt, bool exact, ast_t* to, ast_t* type)
+static void append_element(pass_opt_t* opt, bool exact, ast_t* to, ast_t* type,
+  join_t* join)
 {
   if(ast_id(type) == TK_UNIONTYPE)
   {
     for(ast_t* c = ast_child(type); c != NULL; c = ast_sibling(c))
-      append_element(opt, exact, to, c);
+      append_element(opt, exact, to, c, join);
   } else if(exact) {
     ast_append(to, ast_dup(type));
   } else {
-    join_t join = {false, false};
-    append_one_to_typeexpr(opt, to, type, true, &join);
+    append_one_to_typeexpr(opt, to, type, true, join);
   }
 }
 
@@ -126,8 +127,15 @@ static void append_element(pass_opt_t* opt, bool exact, ast_t* to, ast_t* type)
 static ast_t* union_of_elements(pass_opt_t* opt, bool exact, ast_t* a, ast_t* b)
 {
   ast_t* both = ast_from(a, TK_UNIONTYPE);
-  append_element(opt, exact, both, a);
-  append_element(opt, exact, both, b);
+  join_t join = {false, false};
+  append_element(opt, exact, both, a, &join);
+  append_element(opt, exact, both, b, &join);
+
+  if(join.conflict)
+  {
+    ast_free_unattached(both);
+    return NULL;
+  }
 
   if(ast_childcount(both) == 1)
   {
@@ -152,9 +160,12 @@ static ast_t* union_of_elements(pass_opt_t* opt, bool exact, ast_t* a, ast_t* b)
 static ast_t* join_elements(pass_opt_t* opt, token_id t, bool is_param,
   bool exact, ast_t* a, ast_t* b)
 {
+  // If the elements are too large to compare, type_join compares their members.
+  bool undecided = false;
+
   if((t != TK_UNIONTYPE) || type_same_tree(a, b) ||
-    guard_type_is_more_specific(a, b, opt) ||
-    guard_type_is_more_specific(b, a, opt))
+    guard_type_is_more_specific(a, b, &undecided, opt) ||
+    guard_type_is_more_specific(b, a, &undecided, opt) || undecided)
     return type_join(opt, t, is_param, a, b);
 
   ast_t* joined = union_of_elements(opt, exact, a, b);
@@ -372,28 +383,34 @@ static void append_one_to_isect(pass_opt_t* opt, ast_t* ast, ast_t* append,
 
 // Adds `append` to `ast`, a union or an intersection. If `join` isn't NULL,
 // this is for type_join: a member goes if another one is more specific (see
-// guard_type_is_more_specific). For an intersection, join->conflict is set when
-// `append` has a tuple that is equivalent to one in `ast` and can't be joined
-// with it. The one in `ast` stays then.
+// guard_type_is_more_specific). join->conflict is set when that can't be
+// decided for a member, unless another member is more specific than `append`.
+// For an intersection, it is also set when `append` has a tuple that is
+// equivalent to one in `ast` and can't be joined with it. The one in `ast`
+// stays then.
 static void append_one_to_typeexpr(pass_opt_t* opt, ast_t* ast, ast_t* append,
   bool is_union, join_t* join)
 {
   if(join != NULL)
   {
     ast_t* child = ast_child(ast);
+    bool undecided = false;
 
     while(child != NULL)
     {
-      if(guard_type_is_more_specific(child, append, opt))
+      if(guard_type_is_more_specific(child, append, &undecided, opt))
         return;
 
       ast_t* next = ast_sibling(child);
 
-      if(guard_type_is_more_specific(append, child, opt))
+      if(guard_type_is_more_specific(append, child, &undecided, opt))
         ast_remove(child);
 
       child = next;
     }
+
+    if(undecided)
+      join->conflict = true;
   }
 
   if(is_union)
@@ -954,10 +971,12 @@ ast_t* type_join(pass_opt_t* opt, token_id t, bool is_param, ast_t* a, ast_t* b)
 {
   pony_assert((t == TK_UNIONTYPE) || (t == TK_ISECTTYPE));
 
-  if(type_same_tree(a, b) || guard_type_is_more_specific(a, b, opt))
+  // If this can't be decided for the whole types, it's decided for their
+  // members (append_one_to_typeexpr).
+  if(type_same_tree(a, b) || guard_type_is_more_specific(a, b, NULL, opt))
     return ast_dup(a);
 
-  if(guard_type_is_more_specific(b, a, opt))
+  if(guard_type_is_more_specific(b, a, NULL, opt))
     return ast_dup(b);
 
   ast_t* a_type = (ast_id(a) == TK_TYPEALIASREF) ? typealias_unfold(a) : a;
@@ -996,7 +1015,7 @@ bool takes_fewer(ast_t* sub, ast_t* super, pass_opt_t* opt)
 // count as one.
 static bool stands_for(ast_t* a, ast_t* b, isect_use_t use, pass_opt_t* opt)
 {
-  if(type_same_tree(a, b) || guard_type_is_more_specific(a, b, opt))
+  if(type_same_tree(a, b) || guard_type_is_more_specific(a, b, NULL, opt))
     return true;
 
   if(use != ISECT_OF_RESULTS)

@@ -424,6 +424,22 @@ uint32_t integer_min_width(ast_t* type, int data_models);
 // type's arguments change the answer.
 bool is_constructable(ast_t* typeparam);
 
+// Whether `typeparam`, a type parameter of the method of `lambda_type`, is
+// constructable there. If the lambda type is written in a type alias, the type
+// arguments of the alias count: with `type L[X: Any val] is {[Z: X](Z)}`, Z is
+// constructable in L[C] for a class C. The type arguments of a type or a method
+// around the lambda type don't, as in is_constructable.
+bool is_constructable_in(ast_t* typeparam, ast_t* lambda_type, pass_opt_t* opt);
+
+// Whether a type parameter with the constraint `type` would be constructable.
+// `type` needs its AST_FLAG_WRITTEN_AS_UNION, if it has one: a union that was
+// reduced to one type isn't constructable.
+bool is_constructable_constraint(ast_t* type);
+
+// Whether is_constructable_constraint(type) is true if `typeparam`, a type
+// parameter that `type` can name, is constructable, and false if it isn't.
+bool constructable_depends_on(ast_t* type, ast_t* typeparam);
+
 // Add to the last error what the constraint of `typeparam`, a TK_TYPEPARAM that
 // isn't constructable, would have to be.
 void explain_not_constructable(ast_t* typeparam, pass_opt_t* opt);

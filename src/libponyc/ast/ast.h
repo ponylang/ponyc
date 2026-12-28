@@ -99,8 +99,9 @@ enum
   // union whose other members were redundant, or the tuple that its members
   // were joined into. It says how that place in the source is written. A copy of
   // the type can be used for something else, so read it only in a type
-  // parameter's written constraint and in type alias bodies, as is_constructable
-  // does.
+  // parameter's written constraint, in type alias bodies and in the type
+  // arguments of an alias or a lambda type, as is_constructable and
+  // is_constructable_constraint do.
   AST_FLAG_WRITTEN_AS_UNION = AST_FLAG_IMPORT,
   // The sequence around a field initialiser of a class, actor or struct that
   // the sugar pass copied into a constructor. The initialiser isn't nested in
