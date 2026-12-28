@@ -12838,11 +12838,19 @@ TEST_F(IftypeTest, DependentTypeParamLeavesTheBranchInACall)
 
 
 // Each constraint doubles the work to find the supertype of the next one. Past
-// a limit, the value keeps its type parameter.
-TEST_F(IftypeTest, DependentTypeParamWithTooMuchWorkLeavesAsItself)
+// a limit, the value needs a declared type.
+TEST_F(IftypeTest, DependentTypeParamWithTooMuchWorkNeedsADeclaredType)
 {
-  for(int levels : {4, 24})
+  struct { int levels; bool declared; } const rows[] =
   {
+    {4, false},
+    {24, false},
+    {24, true}
+  };
+
+  for(const auto& row : rows)
+  {
+    int levels = row.levels;
     std::string typeparams = "A: Any iso, B0: A";
 
     for(int i = 1; i <= levels; i++)
@@ -12854,46 +12862,64 @@ TEST_F(IftypeTest, DependentTypeParamWithTooMuchWorkLeavesAsItself)
     std::string type = "B" + std::to_string(levels);
     std::string src = std::string(leaving_types) +
       "  fun f[" + typeparams + "](v: " + type + ") ? =>\n"
-      "    let s = iftype A <: C iso then v else error end\n"
+      "    let s" + (row.declared ? (": " + type + "!") : "") +
+      " = iftype A <: C iso then v else error end\n"
       "    let a = [s]\n"
       "    let r: Array[" + ((levels == 4) ? "C tag" : (type + "!")) + "] = a";
     SCOPED_TRACE(src);
     TearDown();
     SetUp();
-    TEST_COMPILE(src.c_str());
+
+    if((levels == 4) || row.declared)
+    {
+      TEST_COMPILE(src.c_str());
+    } else {
+      TEST_ERROR(src.c_str(), "the type of this value outside the iftype is "
+        "too large to work out: the constraints that link the value's type "
+        "parameter to the one in the condition are too large");
+    }
   }
 }
 
 
 // Outside the branch, the value has one of the types in the constraint and one
 // in the condition. A union of all those pairs takes too long to compile if
-// there are many, so then the value keeps its type parameter. This has 64
-// pairs, because another limit refuses more than 128 for any value.
-TEST_F(IftypeTest, DependentTypeParamWithTooLargeASupertypeLeavesAsItself)
+// there are many, so then the value needs a declared type. Each pair counts as
+// two types, and the limit is 32 types. No row has more than 128 pairs, because
+// another limit refuses those for any value.
+TEST_F(IftypeTest, DependentTypeParamWithTooLargeASupertypeNeedsADeclaredType)
 {
   // With `params`, the unions are in the constraints of `E` and `F`.
-  struct { int count; bool alias; bool params; } const rows[] =
+  struct { int xs; int ys; bool alias; bool params; } const rows[] =
   {
-    {2, false, false},
-    {2, true, false},
-    {8, false, false},
-    {8, true, false},
-    {8, false, true}
+    {2, 2, false, false},
+    {2, 2, true, false},
+    {4, 4, false, false},
+    {3, 6, false, false},
+    {6, 3, false, false},
+    {8, 8, false, false},
+    {8, 8, true, false},
+    {8, 8, false, true}
   };
 
   for(const auto& row : rows)
   {
-    int count = row.count;
+    bool fits = (2 * row.xs * row.ys) <= 32;
     std::string types;
     std::string constraint;
     std::string condition;
 
-    for(int i = 0; i < count; i++)
+    for(int i = 0; i < row.xs; i++)
     {
       std::string n = std::to_string(i);
-      types += "interface X" + n + "\n  fun x" + n + "() => None\n"
-        "interface Y" + n + "\n  fun y" + n + "() => None\n";
+      types += "interface X" + n + "\n  fun x" + n + "() => None\n";
       constraint += ((i > 0) ? " | X" : "X") + n + " val";
+    }
+
+    for(int i = 0; i < row.ys; i++)
+    {
+      std::string n = std::to_string(i);
+      types += "interface Y" + n + "\n  fun y" + n + "() => None\n";
       condition += ((i > 0) ? " | Y" : "Y") + n + " val";
     }
 
@@ -12903,16 +12929,670 @@ TEST_F(IftypeTest, DependentTypeParamWithTooLargeASupertypeLeavesAsItself)
     std::string typeparams = row.params ?
       ("E: " + xs + ", F: " + ys + ", A: Any val, B: (A & E)") :
       ("A: Any val, B: (A & " + (row.alias ? "Xs" : xs) + ")");
-    std::string src = types + leaving_types +
-      "  fun f[" + typeparams + "](b: B) ? =>\n"
-      "    let s = iftype A <: " + (row.params ? "F" : ys) +
-      " then b else error end\n"
-      "    let z: " + ((count == 2) ? ys : "B") + " = s";
-    SCOPED_TRACE(src);
+
+    for(bool declared : {false, true})
+    {
+      std::string src = types + leaving_types +
+        "  fun f[" + typeparams + "](b: B) ? =>\n"
+        "    let s" + (declared ? ": B" : "") + " = iftype A <: " +
+        (row.params ? "F" : ys) + " then b else error end\n"
+        "    let z: " + (fits && !declared ? ys : "B") + " = s";
+      SCOPED_TRACE(src);
+      TearDown();
+      SetUp();
+
+      if(fits || declared)
+      {
+        TEST_COMPILE(src.c_str());
+      } else {
+        TEST_ERROR(src.c_str(), "the type of this value outside the iftype is "
+          "too large to work out: it would have more than 32 types in it");
+      }
+    }
+  }
+}
+
+
+#define OVER_THE_LIMIT \
+  "the condition and the constraints of the type parameters have more than " \
+  "128 combinations of types"
+
+#define VALUE_OVER_THE_LIMIT \
+  "the type of this value outside the iftype is too large to work out: " \
+  OVER_THE_LIMIT
+
+#define CAPTURE_OVER_THE_LIMIT \
+  "is defined outside the enclosing iftype, and the type that the value has " \
+  "there is too large to work out: " OVER_THE_LIMIT
+
+// The program with the method `method`, in which each `#` is the `&` of `count`
+// unions `(L0 | R0)`, `(L1 | R1)` and so on. Eight of them have 256
+// combinations.
+static std::string with_unions(const char* method, int count)
+{
+  std::string src = "actor Main\n"
+    "  new create(env: Env) => None\n"
+    "interface val Foo\n"
+    "  fun m(x: U8) => None\n";
+  std::string condition = "(";
+
+  for(int i = 0; i < count; i++)
+  {
+    std::string n = std::to_string(i);
+    src += "trait val L" + n + "\ntrait val R" + n + "\n";
+    condition += ((i > 0) ? " & (L" : "(L") + n + " | R" + n + ")";
+  }
+
+  condition += ")";
+  src += "class Box[X: Any val]\n"
+    "  new create(x: X) => None\n"
+    "interface val Bare\n"
+    "  new val create()\n"
+    "  fun @g(x: U8): None\n"
+    "primitive P\n"
+    "  fun any(y: Any val) => None\n"
+    "  fun same[X: Any val](y: X) => None\n"
+    "  fun or_foo[X: Any val](y: (X | Foo)) => None\n";
+  src += method;
+
+  for(size_t at = src.find('#'); at != std::string::npos;
+    at = src.find('#', at))
+  {
+    // This one is in a capability set.
+    if(src.compare(at, 5, "#read") == 0)
+      at++;
+    else
+      src.replace(at, 1, condition);
+  }
+
+  return src;
+}
+
+
+// The type of a value outside of an iftype can be too large to work out. Then
+// it's an error to use the value there, unless the iftype has a declared type.
+TEST_F(IftypeTest, ValueOverTheLimitNeedsADeclaredType)
+{
+  const char* const errors[] =
+  {
+    // The iftype has no declared type.
+    "  fun f[T: Any val](x: T, y: T): None =>\n"
+    "    let r = iftype T <: # then x else y end",
+
+    "  fun f[T: Any val](x: T, y: T): None =>\n"
+    "    same(iftype T <: # then x else y end)",
+
+    "  fun f[T: Any val](x: T, y: T): None =>\n"
+    "    [iftype T <: # then x else y end]",
+
+    "  fun f[T: Any val](x: T, y: T): None =>\n"
+    "    _ = iftype T <: # then x else y end",
+
+    "  fun f[T: Foo](x: T): None ? =>\n"
+    "    (iftype T <: (# & Foo) then x else error end).m(1)",
+
+    // The type of the value is `box->T`.
+    "  fun h() => None\n"
+    "class G[T: Any #read]\n"
+    "  let v: T\n"
+    "  new create(v': T) => v = v'\n"
+    "  fun f(): None =>\n"
+    "    let r = iftype T <: # then v else None end",
+
+    // Each member of the receiver's union has a method to infer X for.
+    "  fun f[T: Any val](x: T, y: T, u: (U1 | U2)): None =>\n"
+    "    u.z(iftype T <: # then x else y end)\n"
+    "class U1\n"
+    "  fun z[X: Any val](y: X) => None\n"
+    "class U2\n"
+    "  fun z[X: Any val](y: X) => None",
+
+    // The combinations are in the constraint of a type parameter.
+    "  fun f[A: Any val, E: #](x: A): None =>\n"
+    "    let r = iftype A <: (E & Foo) then x else None end",
+
+    // Also if the call infers a type argument of a class, or if the type
+    // parameter to infer is the one that the iftype narrows.
+    "  fun f[T: Any val](x: T, y: T): None =>\n"
+    "    let r = Box(iftype T <: # then x else y end)",
+
+    "  fun f[T: Any val](x: T, y: T): None =>\n"
+    "    let r = Box.create(iftype T <: # then x else y end)",
+
+    "  fun f[T: Any val](x: T, y: T): None =>\n"
+    "    let r = f(iftype T <: # then x else y end, y)",
+
+    // The value that a partial application binds keeps its own type.
+    "  fun f[T: Any val](x: T, y: T): None =>\n"
+    "    let l = P~any(iftype T <: # then x else y end); l()",
+
+    // Each part of a destructuring needs a type.
+    "  fun f[T: Any val](x: T, y: T): None =>\n"
+    "    (let a, let b) = iftype T <: # then (x, x) else (y, y) end",
+
+    "  fun f[T: Any val](x: T, y: T): None =>\n"
+    "    (let a: T, let b) = iftype T <: # then (x, x) else (y, y) end",
+
+    "  fun f[T: Any val](x: T, y: T): None =>\n"
+    "    (_, let a: T) = iftype T <: # then (x, x) else (y, y) end",
+
+    // A value of B gets its type outside from the condition on A too.
+    "  fun f[A: Any val, B: A](x: B, y: B): None =>\n"
+    "    let r = iftype A <: # then x else y end",
+
+    // The type of `if c then x else s end` is a union with a class in it.
+    "  fun f[T: Any val, S: Any ref](x: T, s: S, c: Bool): None =>\n"
+    "    let r = iftype (T, S) <: (#, C1 ref) then if c then x else s end\n"
+    "      else None end\n"
+    "class C1"
+  };
+
+  for(const char* method : errors)
+  {
+    SCOPED_TRACE(method);
     TearDown();
     SetUp();
-    TEST_COMPILE(src.c_str());
+    TEST_ERROR(with_unions(method, 8).c_str(), VALUE_OVER_THE_LIMIT);
+
+    // With fewer unions, it's all valid.
+    TearDown();
+    SetUp();
+    TEST_COMPILE(with_unions(method, 2).c_str());
   }
+
+  // The declared type of an expression around the iftype isn't the iftype's
+  // own, so the limit applies.
+  const char* const around[] =
+  {
+    "  fun f[T: Any val](x: T, y: T): T =>\n"
+    "    if true then iftype T <: # then x else y end else y end",
+
+    "  fun f[T: Any val](x: T, y: T): None =>\n"
+    "    let r: (T, U8) = (iftype T <: # then x else y end, 1)",
+
+    "  fun f[T: Any val](x: T, y: T): None =>\n"
+    "    let r: T = recover val iftype T <: # then x else y end end",
+
+    // A `break` gives its value to the loop.
+    "  fun f[T: Any val](x: T, y: T): T =>\n"
+    "    while true do iftype T <: # then break x end; y else y end",
+
+    // The limit is reached in the outer one of two iftypes.
+    "  fun f[T: Any val, S: Any val](x: T, y: T, s: S): None =>\n"
+    "    let r = while true do\n"
+    "      iftype T <: # then iftype S <: Foo then break x end end; y\n"
+    "    else y end"
+  };
+
+  for(const char* method : around)
+  {
+    SCOPED_TRACE(method);
+    TearDown();
+    SetUp();
+    TEST_ERROR(with_unions(method, 8).c_str(), VALUE_OVER_THE_LIMIT);
+  }
+
+  const char* const valid[] =
+  {
+    "  fun f[T: Any val](x: T, y: T): None =>\n"
+    "    let r: T = iftype T <: # then x else y end",
+
+    "  fun f[T: Any val](x: T): None ? =>\n"
+    "    let r: (L7 | R7) = iftype T <: # then x else error end",
+
+    "  fun f[T: Any val](x: T, y: T): T =>\n"
+    "    iftype T <: # then x else y end",
+
+    "  fun f[T: Any val](x: T, y: T): None =>\n"
+    "    any(iftype T <: # then x else y end)",
+
+    "  fun f[T: Any val](x: T, y: T): None =>\n"
+    "    let r: (T, U8) = iftype T <: # then (x, 1) else (y, 2) end",
+
+    "  fun f[T: Any val](x: T, y: T): None =>\n"
+    "    (let a: T, let b: T) = iftype T <: # then (x, x) else (y, y) end",
+
+    "  fun f[T: Any val](x: T, y: T): None =>\n"
+    "    let r = Box[T](iftype T <: # then x else y end)",
+
+    "  fun f[A: Any val, B: A](x: B, y: B): None =>\n"
+    "    let r: B = iftype A <: # then x else y end",
+
+    "  fun h() => None\n"
+    "class G[T: Any #read]\n"
+    "  let v: T\n"
+    "  new create(v': T) => v = v'\n"
+    "  fun f(): None =>\n"
+    "    let r: (this->T | None) = iftype T <: # then v else None end",
+
+    // The value has to fit the parameter of each member's method.
+    "  fun f[T: Any val](x: T, u: (U1 | U2)): None ? =>\n"
+    "    u.z(iftype T <: # then x else error end)\n"
+    "class U1\n"
+    "  fun z(y: (L7 box | R7 box)) => None\n"
+    "class U2\n"
+    "  fun z(y: (L6 | R6)) => None",
+
+    // A union with a struct in it keeps its type parameters, whatever the
+    // limits are.
+    "  fun f[T: Any val, S: Any ref](x: T, s: S, c: Bool): None =>\n"
+    "    let r = iftype (T, S) <: (#, S1 ref) then if c then x else s end\n"
+    "      else None end\n"
+    "struct S1",
+
+    // Nothing uses the value.
+    "  fun f[T: Any val](x: T, y: T): None =>\n"
+    "    iftype T <: # then x else y end\n"
+    "    None",
+
+    // What the errors say to do for a value that leaves the branch in another
+    // way than as the value of the iftype.
+    "  fun f[T: Any val](x: T, y: T): T =>\n"
+    "    var r: T = y\n"
+    "    while true do iftype T <: # then r = x; break end end\n"
+    "    r",
+
+    "  fun f[T: Any val](x: T): None =>\n"
+    "    let r = while true do\n"
+    "      iftype T <: # then let z: (L7 | R7) = x; break z end\n"
+    "    else None end"
+  };
+
+  for(const char* method : valid)
+  {
+    SCOPED_TRACE(method);
+    TearDown();
+    SetUp();
+    TEST_COMPILE(with_unions(method, 8).c_str());
+  }
+}
+
+
+// The value of an iftype and the value of a `break` in it need a declared type
+// in different places.
+TEST_F(IftypeTest, ValueOverTheLimitSaysWhereToDeclareAType)
+{
+  TEST_ERROR_FRAME(with_unions(
+    "  fun f[T: Any val](x: T, y: T): None =>\n"
+    "    let r = iftype T <: # then x else y end", 8).c_str(),
+    VALUE_OVER_THE_LIMIT, "give the iftype itself a declared type");
+
+  // The error is at the value.
+  std::string src = with_unions(
+    "  fun f[T: Any val](x: T, y: T): None =>\n"
+    "    let r = iftype T <: # then\n"
+    "      x\n"
+    "    else y end", 8);
+  size_t line = 3 + std::count(src.begin(), src.begin() + src.find("  fun f"),
+    '\n');
+  TearDown();
+  SetUp();
+  TEST_ERROR(src.c_str(), VALUE_OVER_THE_LIMIT);
+  DO(check_error_at(0, line, 7));
+
+  TEST_ERROR_FRAME(with_unions(
+    "  fun f[T: Any val](x: T, y: T): None =>\n"
+    "    let r = while true do iftype T <: # then break x end; y else y end",
+    8).c_str(),
+    VALUE_OVER_THE_LIMIT,
+    "assign the value to a variable that is declared outside the iftype");
+}
+
+
+// A number literal can get its type from the other values of an expression, but
+// not if one of them has a type over the limit. It doesn't matter whether
+// anything uses that value.
+TEST_F(IftypeTest, LiteralNextToValueOverTheLimit)
+{
+  const char* const errors[] =
+  {
+    // The expected type allows more than one type for the literal.
+    "  fun f[T: Any val](x: T, c: Bool): None =>\n"
+    "    let r: Any val =\n"
+    "      iftype T <: # then if c then x else 1 end else U8(2) end",
+
+    // Nothing uses the values.
+    "  fun f[T: Any val](x: T, c: Bool): None =>\n"
+    "    if c then iftype T <: # then x else U16(0) end else 1 end\n"
+    "    None",
+
+    "  fun f[T: Any val](x: T, c: Bool): None =>\n"
+    "    iftype T <: # then if c then x else 1 end else U16(0) end\n"
+    "    None",
+
+    "  fun f[T: Any val](x: T, c: Bool): None =>\n"
+    "    while c do iftype T <: # then break x end; U16(0) else 1 end\n"
+    "    None",
+
+    // The type of `x` in the branch isn't the one that it has here.
+    "  fun f[T: U8](x: T, c: Bool): None =>\n"
+    "    if c then iftype T <: # then x else U8(0) end else 1 end\n"
+    "    None",
+
+    // The inner `if` can't give the literal a type, so the outer one doesn't
+    // either.
+    "  fun f[T: Any val](x: T, c: Bool): None =>\n"
+    "    if c then\n"
+    "      if c then iftype T <: # then x else U8(0) end else 1 end\n"
+    "    else\n"
+    "      U16(0)\n"
+    "    end\n"
+    "    None"
+  };
+
+  for(const char* method : errors)
+  {
+    SCOPED_TRACE(method);
+    TEST_ERROR_FRAME(with_unions(method, 8).c_str(), VALUE_OVER_THE_LIMIT,
+      "a number literal in this expression gets its type from the other "
+      "values");
+    TearDown();
+    SetUp();
+    TEST_COMPILE(with_unions(method, 2).c_str());
+  }
+
+  // The other values give the literal no type here, but that isn't known.
+  const char* const unknown[] =
+  {
+    "  fun f[T: Any val](x: T): None =>\n"
+    "    iftype T <: # then x else 1 end\n"
+    "    None",
+
+    "  fun f[T: Any val](x: T, c: Bool): None =>\n"
+    "    repeat return until\n"
+    "      if c then break iftype T <: # then x else 1 end end\n"
+    "      true\n"
+    "    end"
+  };
+
+  for(const char* method : unknown)
+  {
+    SCOPED_TRACE(method);
+    TEST_ERROR_FRAME(with_unions(method, 8).c_str(), VALUE_OVER_THE_LIMIT,
+      "a number literal in this expression gets its type from the other "
+      "values");
+    TearDown();
+    SetUp();
+  }
+
+  const char* const valid[] =
+  {
+    "  fun f[T: Any val](x: T): None =>\n"
+    "    let r: (T | U8) = iftype T <: # then x else 1 end",
+
+    "  fun f[T: Any val](x: T, c: Bool): None =>\n"
+    "    if c then iftype T <: # then x else U16(0) end else U8(1) end\n"
+    "    None",
+
+    // The literal in `(x, 1)` has no type yet, so that value gives the other
+    // literals none. The order of the branches doesn't matter.
+    "  fun f[T: Any val, S: Any val](x: T): None ? =>\n"
+    "    let r: (Any val, Any val) =\n"
+    "      iftype S <: Foo then\n"
+    "        iftype T <: # then (x, 1) elseif T <: Foo then (1, 1)\n"
+    "        else error end\n"
+    "      else (U8(1), U8(2)) end",
+
+    "  fun f[T: Any val, S: Any val](x: T): None ? =>\n"
+    "    let r: (Any val, Any val) =\n"
+    "      iftype S <: Foo then\n"
+    "        iftype T <: Foo then (1, 1) elseif T <: # then (x, 1)\n"
+    "        else error end\n"
+    "      else (U8(1), U8(2)) end"
+  };
+
+  for(const char* method : valid)
+  {
+    SCOPED_TRACE(method);
+    TearDown();
+    SetUp();
+    TEST_COMPILE(with_unions(method, 8).c_str());
+  }
+}
+
+
+// The limit isn't the problem if the value doesn't fit the declared type.
+TEST_F(IftypeTest, ValueOverTheLimitThatDoesNotFitTheDeclaredType)
+{
+  const char* const methods[] =
+  {
+    "  fun f[T: Any val](x: T): None ? =>\n"
+    "    let r: Foo = iftype T <: # then x else error end",
+
+    "  fun f[T: Any val](x: T): Foo ? =>\n"
+    "    iftype T <: # then x else error end",
+
+    "  fun f[T: Any val](x: T, y: T): None =>\n"
+    "    (let a: Foo, let b) = iftype T <: # then (x, x) else (y, y) end",
+
+    "  fun f[T: Any val](x: T, u: (U1 | U2)): None ? =>\n"
+    "    u.z(iftype T <: # then x else error end)\n"
+    "class U1\n"
+    "  fun z(y: (L7 box | R7 box)) => None\n"
+    "class U2\n"
+    "  fun z(y: Foo) => None"
+  };
+
+  for(const char* method : methods)
+  {
+    SCOPED_TRACE(method);
+    TEST_ERROR_FRAME(with_unions(method, 8).c_str(),
+      "this value doesn't fit the declared type",
+      "is a subtype of Foo val");
+  }
+
+  // The order of the types in the union doesn't matter.
+  for(const char* type : {"((Foo, T) | (T, None))", "((T, None) | (Foo, T))"})
+  {
+    SCOPED_TRACE(type);
+    std::string method = std::string(
+      "  fun f[T: Any val](x: T): None ? =>\n"
+      "    let r: ") + type + " =\n"
+      "      iftype T <: (# & L7) then (x, W[T]) else error end\n"
+      "class val W[Z: L7]\n"
+      "  new val create() => None";
+    TearDown();
+    SetUp();
+    TEST_ERROR(with_unions(method.c_str(), 8).c_str(),
+      "this value doesn't fit the declared type");
+  }
+}
+
+
+// A value can also have too many combinations to compare it with the declared
+// type. That limit is higher.
+TEST_F(IftypeTest, ValueTooLargeToCompareWithTheDeclaredType)
+{
+  for(int count : {8, 11})
+  {
+    // The type has the first and the last union in it.
+    std::string last = std::to_string(count - 1);
+    std::string method = "  fun f[T: Any val](x: T): None ? =>\n"
+      "    let r: ((L0 & L" + last + ") | (L0 & R" + last + ") | R0) =\n"
+      "      iftype T <: # then x else error end";
+    std::string src = with_unions(method.c_str(), count);
+    SCOPED_TRACE(count);
+    TearDown();
+    SetUp();
+
+    if(count == 8)
+    {
+      TEST_COMPILE(src.c_str());
+    } else {
+      TEST_ERROR(src.c_str(), "the type of this value is too large to compare "
+        "with the declared type");
+    }
+  }
+}
+
+
+// The error is about the limit of 128 combinations, not about the one of 32
+// types, although only two types are left after equal ones are merged.
+TEST_F(IftypeTest, DependentTypeParamOverTheLimitOfCombinations)
+{
+  std::string condition = "(L0 | R0)";
+
+  for(int i = 0; i < 7; i++)
+    condition += (i % 2 == 0) ? " & (R0 | L0)" : " & (L0 | R0)";
+
+  std::string method = "  fun f[A: Any val, B: A](x: B): None =>\n"
+    "    let r = iftype A <: (" + condition + ") then x else None end";
+  TEST_ERROR(with_unions(method.c_str(), 1).c_str(), VALUE_OVER_THE_LIMIT);
+}
+
+
+// The class of a lambda, an object literal or a partial application is outside
+// of the iftype, so the type of what it captures is written for the outside.
+TEST_F(IftypeTest, CaptureOverTheLimitNeedsADeclaredType)
+{
+  struct { const char* method; size_t errors; } const rows[] =
+  {
+    {"  fun f[T: Any val](x: T): None =>\n"
+      "    iftype T <: # then let l = {() => x; None}; l() end", 1},
+
+    {"  fun f[T: Any val, S: Any val](x: T, s: S): None =>\n"
+      "    iftype T <: # then\n"
+      "      iftype S <: Foo then let l = {() => x; None}; l() end\n"
+      "    end", 1},
+
+    {"  fun f[T: Any val](x: T): None =>\n"
+      "    iftype T <: # then\n"
+      "      let l = object tag let q: Any val = consume x be a() => None end\n"
+      "    end", 1},
+
+    {"  fun h() => None\n"
+      "class G[T: Any val]\n"
+      "  let v: T\n"
+      "  new create(v': T) => v = v'\n"
+      "  fun f(): None =>\n"
+      "    iftype T <: # then let l = {()(v) => v; None}; l() end", 1},
+
+    {"  fun f[T: Any val](x: T, y: T): None =>\n"
+      "    iftype T <: # then\n"
+      "      let l = object tag let q: Any val = consume x let r: Any val = y\n"
+      "        be a() => None end\n"
+      "    end", 2},
+
+    {"  fun f[T: Any val](x: T): None =>\n"
+      "    iftype T <: # then let l = P~any(x); l() end", 1},
+
+    {"  fun f[T: Any val](x: T): None =>\n"
+      "    iftype T <: # then let l = P~or_foo[T](x); l() end", 1},
+
+    {"  fun f[T: Foo](x: T): None =>\n"
+      "    iftype T <: (# & Foo) then let l = x~m(1); l() end", 1}
+  };
+
+  for(const auto& row : rows)
+  {
+    SCOPED_TRACE(row.method);
+    TearDown();
+    SetUp();
+
+    if(row.errors == 1)
+    {
+      TEST_ERROR(with_unions(row.method, 8).c_str(), CAPTURE_OVER_THE_LIMIT);
+    } else {
+      TEST_ERRORS_2(with_unions(row.method, 8).c_str(), CAPTURE_OVER_THE_LIMIT,
+        CAPTURE_OVER_THE_LIMIT);
+    }
+
+    // With fewer unions, it's all valid.
+    TearDown();
+    SetUp();
+    TEST_COMPILE(with_unions(row.method, 2).c_str());
+  }
+
+  TEST_ERROR_FRAME(with_unions(rows[0].method, 8).c_str(),
+    CAPTURE_OVER_THE_LIMIT, "you can write the type of a lambda's capture");
+
+  const char* const valid[] =
+  {
+    "  fun f[T: Any val](x: T): None =>\n"
+    "    iftype T <: # then let l = {()(x: T = x) => x; None}; l() end",
+
+    "  fun f[T: Any val](x: T): None =>\n"
+    "    iftype T <: # then\n"
+    "      let l = object let q: T = x fun a() => None end\n"
+    "    end",
+
+    "  fun f[T: Any val](x: T): None =>\n"
+    "    iftype T <: # then\n"
+    "      let z: (L7 | R7) = x; let l = P~any(z); l()\n"
+    "    end",
+
+    "  fun f[T: Any val](x: T, y: T): None =>\n"
+    "    var r: T = y\n"
+    "    iftype T <: # then r = x end\n"
+    "    let l = P~or_foo[T](r); l()",
+
+    "  fun f[T: Foo](x: T): None =>\n"
+    "    iftype T <: # then let z: Foo = x; let l = z~m(1); l() end"
+  };
+
+  for(const char* method : valid)
+  {
+    SCOPED_TRACE(method);
+    TearDown();
+    SetUp();
+    TEST_COMPILE(with_unions(method, 8).c_str());
+  }
+}
+
+
+// A bare function takes no receiver, but the type of `x` decides which one it
+// is.
+TEST_F(IftypeTest, BarePartialApplicationOverTheLimit)
+{
+  TEST_ERROR(with_unions(
+    "  fun f[T: Bare](x: T): None =>\n"
+    "    iftype T <: (# & Bare) then let l = x~g(); None end", 8).c_str(),
+    "can't partially apply 'g', because the type of its receiver outside the "
+    "iftype is too large to work out: " OVER_THE_LIMIT);
+
+  TearDown();
+  SetUp();
+  TEST_COMPILE(with_unions(
+    "  fun f[T: Bare](x: T, y: T): None =>\n"
+    "    var z: T = y\n"
+    "    iftype T <: (# & Bare) then z = x end\n"
+    "    let l = z~g(); None", 8).c_str());
+}
+
+
+TEST_F(IftypeTest, ConsumedCaptureWithATypeArgumentOutsideItsConstraint)
+{
+  // There's one error, not another one for the missing parameter.
+  TEST_ERROR(with_unions(
+    "  fun f[T: Any val](x: T, y: T): None =>\n"
+    "    iftype T <: L0 then\n"
+    "      let w = W[T]\n"
+    "      let l = object tag\n"
+    "        let q: Any tag = consume w\n"
+    "        let r: T = y\n"
+    "        be a() => None\n"
+    "      end\n"
+    "    end\n"
+    "class val W[Z: L0]\n"
+    "  new val create() => None", 1).c_str(),
+    "this value can't be captured");
+}
+
+
+// The error for a type argument that breaks its constraint outside of the
+// iftype doesn't mention a limit. The parameter here names no type parameter
+// that the iftype narrows, so the argument can't take its type.
+TEST_F(IftypeTest, BoundArgumentWithATypeArgumentOutsideItsConstraint)
+{
+  const char* src =
+    "trait val L0\n"
+    "class val W[Z: L0]\n"
+    "  new val create() => None\n"
+    "primitive P\n"
+    "  fun any(y: Any val) => None\n"
+    "  fun f[T: Any val](x: T): None =>\n"
+    "    iftype T <: L0 then let w = W[T]; let l = P~any(w); l() end";
+  TEST_ERROR(src, "this value can't be captured");
 }
 
 

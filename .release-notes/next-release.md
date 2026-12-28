@@ -2608,7 +2608,21 @@ class Box[A: Any val]
 
 `Box` still accepts a type argument that isn't `Stringable`, and `x` can still be used as an `A`.
 
-Some valid programs no longer compile if they use the value of an `iftype` whose condition combines unions with `&` in more than 128 ways. Issue #9222 has an example and tracks accepting them again.
+An `&` in the condition of an `iftype` combines each type in one union with each type in the others, so eight unions with two types each give 256 combinations. After the `iftype`, the type of a narrowed value is a union of those combinations, and `ponyc` accepts at most 128. With more, it's an error to use the value unless the `iftype` has a declared type. Unions in the constraint of a type parameter on the right side of the `<:` count too. If `Many` is an `&` of those eight unions, replace this:
+
+```pony
+let r = iftype A <: Many then x else y end
+```
+
+with this:
+
+```pony
+let r: A = iftype A <: Many then x else y end
+```
+
+If you need one of the types in the condition after the `iftype`, declare that type instead of `A`. A `break` value that leaves the `iftype` has the same limit. Assign it to a variable that you declare before the loop, and use a `break` without a value. A number literal can't get its type from another branch either if a value there is over the limit. Give the literal a type, as in `U8(1)`.
+
+The same limit applies to a value that a lambda, an object literal or a partial application in the branch captures. In a lambda, write the type of the capture, as in `{()(x: A = x) => ...}`. In an object literal that isn't an actor, use a field with a type, as in `let x: A = x`. Otherwise, assign the value to a variable that you declare before the `iftype`, and put the literal after the `iftype`.
 
 In the `http_client` package, the `Version` type alias is now `(HTTP10 | HTTP11)`. It holds the same two values as before.
 
@@ -22751,6 +22765,8 @@ primitive Q
 ```
 
 A type is also the way to keep the capabilities of the types in a union. With `A: C trn` and `B: (A | K val)`, the result of `iftype A <: C trn then consume b else None end` is a `(C tag | K tag | None)` once it's assigned, so even the `K val` is only a `K tag`. With `let s: (B | None) = iftype ...`, you still have the `B`.
+
+You also need a type if the value of a `B: A` would have more than 32 types in it after the `iftype`, counting each type in each `&`, or if there are more than 128 combinations of the unions in the constraints and the condition. The same goes for a long chain of constraints, like `B1: (B0 | B0!)`, `B2: (B1 | B1!)` and so on.
 
 The type has to be on the `iftype` itself. If the `iftype` is in an `if`, a `recover` or a tuple, put it in a `let` with a type first. That's also what to do with a tuple that has the value in it, like `iftype A <: Bar box then (b, U8(1)) else (b, U8(2)) end`. If a lambda in the branch uses `b` and needs a `B`, write the type of the capture, like `{()(x: B = b) => x.mark()}`. In an object literal, use a field with a type, like `let x: B = b`. `b~mark()` in the branch is an error now too, and a lambda like that one takes its place.
 

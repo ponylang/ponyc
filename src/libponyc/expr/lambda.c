@@ -185,15 +185,33 @@ static void strip_internal_annotation(ast_t** annotationp, const char* name,
 
 
 // Reports that `capture`, whose type is `type`, can't be a field of the
-// literal's class, and returns NULL.
+// literal's class, and returns NULL. `too_large` is as for
+// typeparam_write_outside. If it isn't NULL, the error is about that limit.
 static ast_t* capture_type_unwritable(pass_opt_t* opt, ast_t* capture,
-  ast_t* type)
+  ast_t* type, const char* too_large)
 {
+  const char* type_text = ast_print_type(type, opt->strtab);
+
+  if(too_large != NULL)
+  {
+    ast_error(opt->check.errors, capture,
+      "this value of type %s can't be captured: the class built for the "
+      "lambda, object literal, or partial application is defined outside the "
+      "enclosing iftype, and the type that the value has there is too large to "
+      "work out: %s", type_text, too_large);
+    ast_error_continue(opt->check.errors, capture,
+      "you can write the type of a lambda's capture, as in "
+      "`{()(x: T = x) => ...}`, or the type of a field in an object literal "
+      "that isn't an actor, as in `let x: T = x`");
+    ast_error_continue(opt->check.errors, capture, TOO_LARGE_TYPE_HELP);
+    return NULL;
+  }
+
   ast_error(opt->check.errors, capture,
     "this value can't be captured: the class built for the lambda, object "
     "literal, or partial application is defined outside the enclosing "
     "iftype, and there the value's type, %s, has a type argument outside "
-    "its constraint", ast_print_type(type, opt->strtab));
+    "its constraint", type_text);
   return NULL;
 }
 
@@ -248,7 +266,8 @@ static ast_t* captured_alias(pass_opt_t* opt, ast_t* type)
   return a_type;
 }
 
-ast_t* captured_value_type(pass_opt_t* opt, ast_t* type, ast_t* scope)
+ast_t* captured_value_type(pass_opt_t* opt, ast_t* type, ast_t* scope,
+  const char** too_large)
 {
   ast_t* a_type = captured_alias(opt, type);
 
@@ -256,7 +275,7 @@ ast_t* captured_value_type(pass_opt_t* opt, ast_t* type, ast_t* scope)
     return a_type;
 
   // The field is in the literal's class, outside every iftype.
-  ast_t* written = typeparam_write_for_literal(opt, a_type, scope);
+  ast_t* written = typeparam_write_for_literal(opt, a_type, scope, too_large);
   ast_free_unattached(a_type);
   return written;
 }
@@ -280,11 +299,13 @@ static ast_t* capture_type(pass_opt_t* opt, ast_t* capture, ast_t* def,
       if(!is_literal_field_def(def))
       {
         token_id cap = cap_for_this(&opt->check);
+        const char* too_large = NULL;
         ast_t* f_type = typeparam_write_for_literal(opt, ast_type(def),
-          scope);
+          scope, &too_large);
 
         if(f_type == NULL)
-          return capture_type_unwritable(opt, capture, ast_type(def));
+          return capture_type_unwritable(opt, capture, ast_type(def),
+            too_large);
 
         // As in expr_fieldref, before the viewpoint changes the members.
         fold_value(&f_type, opt);
@@ -365,10 +386,12 @@ static ast_t* capture_type(pass_opt_t* opt, ast_t* capture, ast_t* def,
       if(is_typecheck_error(type))
         return NULL;
 
-      ast_t* written = typeparam_write_for_literal(opt, type, scope);
+      const char* too_large = NULL;
+      ast_t* written = typeparam_write_for_literal(opt, type, scope,
+        &too_large);
 
       if(written == NULL)
-        return capture_type_unwritable(opt, capture, type);
+        return capture_type_unwritable(opt, capture, type, too_large);
 
       // The type of a parameter can still name an alias.
       fold_value(&written, opt);
@@ -543,11 +566,13 @@ bool expr_lambdacapture(pass_opt_t* opt, ast_t* ast)
     }
     else
     {
-      computed_type = captured_value_type(opt, ast_type(value), ast);
+      const char* too_large = NULL;
+      computed_type = captured_value_type(opt, ast_type(value), ast,
+        &too_large);
 
       if(computed_type == NULL)
       {
-        capture_type_unwritable(opt, ast, ast_type(value));
+        capture_type_unwritable(opt, ast, ast_type(value), too_large);
         ok = false;
       }
       else if(is_typecheck_error(computed_type))
@@ -2790,13 +2815,32 @@ static bool add_consuming_capture(pass_opt_t* opt, ast_t* literal,
   if((type == NULL) || is_typecheck_error(type))
     return false;
 
+  // The parameter is at the first name of the operand, which is where the
+  // program names what it holds.
+  ast_t* at = term;
+
+  while((ast_child(at) != NULL) && (ast_id(ast_child(at)) != TK_ID))
+    at = ast_child(at);
+
   // The type is written for the literal's class, as a captured field's is
   // (capture_type).
-  ast_t* written = typeparam_write_for_literal(opt, type, literal);
+  const char* too_large = NULL;
+  ast_t* written = typeparam_write_for_literal(opt, type, literal, &too_large);
 
   if(written == NULL)
   {
-    capture_type_unwritable(opt, term, type);
+    capture_type_unwritable(opt, term, type, too_large);
+
+    // Without a parameter, the name would be captured as if the literal didn't
+    // consume it, and get a second error.
+    BUILD(failed, at,
+      NODE(TK_PARAM,
+        NICE_ID(ast_name(id), ast_nice_name(id))
+        NODE(TK_ERRORTYPE)
+        NONE));
+    ast_add_internal_annotation(failed, CONSUMING_CAPTURE_ANNOTATION,
+      opt->strtab);
+    ast_append(create_params, failed);
     return false;
   }
 
@@ -2817,13 +2861,6 @@ static bool add_consuming_capture(pass_opt_t* opt, ast_t* literal,
   written = aliased;
   ast_t* p_type = sanitise_type(written, opt);
   ast_free_unattached(written);
-
-  // The parameter is at the first name of the operand, which is where the
-  // program names what it holds.
-  ast_t* at = term;
-
-  while((ast_child(at) != NULL) && (ast_id(ast_child(at)) != TK_ID))
-    at = ast_child(at);
 
   BUILD(param, at,
     NODE(TK_PARAM,
@@ -3590,6 +3627,7 @@ bool expr_object(pass_opt_t* opt, ast_t** astp)
 {
   ast_t* ast = *astp;
   bool ok = true;
+  bool consumes_ok = true;
 
   // A literal written in a trait's methods makes a class marked with
   // ANON_TRAIT_ANNOTATION.
@@ -3831,7 +3869,7 @@ bool expr_object(pass_opt_t* opt, ast_t** astp)
         {
           if(!add_consuming_capture(opt, ast, member, create_params,
             call_args))
-            ok = false;
+            consumes_ok = false;
 
           break;
         }
@@ -3989,6 +4027,7 @@ bool expr_object(pass_opt_t* opt, ast_t** astp)
   ast_t* result;
   bool defer;
   bool may_synthesize_comparable;
+  bool captured;
 
   may_synthesize_comparable = !not_user_written &&
     literal_becomes_primitive(has_fields, is_actor, ast_id(cap));
@@ -4009,8 +4048,10 @@ bool expr_object(pass_opt_t* opt, ast_t** astp)
     }
   }
 
-  if(!capture_from_type(opt, *astp, inits_root, &def, create_params,
-    may_synthesize_comparable, captures, &last_capture))
+  captured = capture_from_type(opt, *astp, inits_root, &def, create_params,
+    may_synthesize_comparable, captures, &last_capture);
+
+  if(!captured || !consumes_ok)
   {
     ast_free_unattached(captures);
     ast_free_unattached(replacement);

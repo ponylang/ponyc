@@ -181,6 +181,16 @@ bool control_retype_to_fit(pass_opt_t* opt, ast_t* value, ast_t* target,
   control_fit_t fit, errorframe_t* errorf);
 
 /**
+ * Whether `value` is a control-flow expression, possibly in sequences, that has
+ * a value whose type outside an iftype is too large to work out
+ * (typeparam_write_outside). It can be a value of a nested control-flow
+ * expression. A number literal can't take its type from the other values then,
+ * because the type that they have here isn't the one that they should have.
+ * With `report`, reports an error for the first one.
+ */
+bool control_value_too_large(pass_opt_t* opt, ast_t* value, bool report);
+
+/**
  * Like `control_retype_to_fit` for a top-level `iftype` expression, but does
  * not change the type or flags of `value` or any nested control expression.
  */
@@ -300,8 +310,11 @@ bool value_type_safe(pass_opt_t* opt, ast_t* value, ast_t* type,
  * written for use outside the branch (typeparam_write_outside). `result` is
  * the expression outside the branch that takes the value, such as the iftype,
  * a loop, or another control structure. If `result` is an iftype, a part of the
- * value that no type outside the branch describes gets the declared type that
- * it goes directly to, if it fits that in the branch.
+ * value that no type outside the branch describes, or whose type there is over
+ * a limit, gets the declared type that it goes directly to, if it fits that in
+ * the branch. For a part over a limit, the parameter of a call isn't a
+ * declared type if the call still has to infer its type argument, or if the
+ * call is a partial application.
  *
  * If the value is an argument of a call on a union whose members take types
  * that can't be combined, there is no such type. If the value fits each of

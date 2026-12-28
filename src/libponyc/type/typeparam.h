@@ -171,16 +171,15 @@ ast_t* typeparam_parent(ast_t* def);
 // a member of a union or an intersection, also through an alias, becomes that
 // constraint with the supertype in place of the narrowed one. `B` stays if the
 // condition has a `!` or a `^` on its left and a type parameter as its right
-// side or as a member of that, if the result is a `B` or a union with one, or
-// if the result is too large. A nominal type in the supertype gets the
-// narrowing's capability (a capability set is made concrete: `#read` gives
-// `box`, other sets give `tag`); a type parameter in it keeps its own start
-// capability and gets the narrowing's recorded capability changes and `!` or
-// `^`, as reification writes it. An iftype on `A^ <: B` limits an `A` that
-// isn't consumed only to a `B!`, so `B` gets a `!` before those changes, except
-// where a `val` views it. A type alias in that supertype is written as what it
-// stands for. If that supertype breaks a
-// constraint, or doesn't limit the values, as in an iftype on `A <: #share`,
+// side or as a member of that, or if the result is a `B` or a union with one. A
+// nominal type in the supertype gets the narrowing's capability (a capability
+// set is made concrete: `#read` gives `box`, other sets give `tag`); a type
+// parameter in it keeps its own start capability and gets the narrowing's
+// recorded capability changes and `!` or `^`, as reification writes it. An
+// iftype on `A^ <: B` limits an `A` that isn't consumed only to a `B!`, so `B`
+// gets a `!` before those changes, except where a `val` views it. A type alias
+// in that supertype is written as what it stands for. If that supertype breaks
+// a constraint, or doesn't limit the values, as in an iftype on `A <: #share`,
 // the narrowing becomes typeparam_parent of it. So does each narrowing in a
 // union that would get a struct or a bare type in it. Inside a type argument, a
 // narrowing becomes typeparam_parent of it, because the type argument is part
@@ -198,8 +197,19 @@ ast_t* typeparam_parent(ast_t* def);
 // every value of the arrow, the arrow becomes `box->T` for the type T at its
 // right end, or else its upper bound in the branch. NULL if that leaves nothing
 // valid, or if a type inside a type argument breaks its constraint, because
-// then no type outside the branch describes the value.
-ast_t* typeparam_write_outside(ast_t* type, ast_t* owner, pass_opt_t* opt);
+// then no type outside the branch describes the value. NULL also if the type is
+// over a limit, and then `*too_large` is a text that says which limit.
+// `too_large` can be NULL.
+ast_t* typeparam_write_outside(ast_t* type, ast_t* owner,
+  const char** too_large, pass_opt_t* opt);
+
+// What to do about a type that is over a limit, if the value isn't the value of
+// an iftype. A variable declared as a `T` in the branch doesn't help, because
+// `T` is the narrowed type there.
+#define TOO_LARGE_TYPE_HELP \
+  "assign the value to a variable that is declared outside the iftype, and " \
+  "use that variable after the iftype. Or assign it to a variable whose " \
+  "declared type names no type parameter that the iftype narrows"
 
 // The innermost iftype whose then branch holds `ast`, inside the method that
 // holds `ast` and below `stop`, or NULL. `stop` can be NULL.
@@ -568,9 +578,10 @@ ast_t* typeparam_current(pass_opt_t* opt, ast_t* typeparamref, ast_t* scope);
 // at `scope`. Then the narrowings that the iftypes enclosing `scope` in its
 // method make are written as typeparam_write_outside writes them, innermost
 // first. A method guard's narrowings stay, because the guard holds for the
-// whole method. NULL if a narrowing can't be written that way.
+// whole method. NULL if a narrowing can't be written that way, with
+// `*too_large` as for typeparam_write_outside.
 ast_t* typeparam_write_for_literal(pass_opt_t* opt, ast_t* type,
-  ast_t* scope);
+  ast_t* scope, const char** too_large);
 
 // Whether `type` names a narrowing that an iftype makes whose then branch
 // holds `at`, inside the method that holds `at`.
@@ -584,8 +595,10 @@ ast_t* typeparam_write_parents_leaving(ast_t* type, ast_t* at);
 // `scope`, as typeparam_write_for_literal writes it, except that a nominal type
 // that breaks its constraint is never replaced by what it provides. Each
 // reference in `type` must already name the narrowing it means. NULL if the
-// written type isn't valid.
-ast_t* typeparam_write_receiver(pass_opt_t* opt, ast_t* type, ast_t* scope);
+// written type isn't valid or is too large, with `*too_large` as for
+// typeparam_write_outside.
+ast_t* typeparam_write_receiver(pass_opt_t* opt, ast_t* type, ast_t* scope,
+  const char** too_large);
 
 /**
  * Whether a type refers to a type parameter anywhere in it. NULL refers to
