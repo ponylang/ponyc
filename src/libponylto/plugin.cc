@@ -7,6 +7,7 @@
 #include "noalloc_check.h"
 #include "ponylto_plugin.h"
 #include "remove_covered_polls.h"
+#include "simplify_allocating_functions.h"
 #include "unswitch_polled_loops.h"
 #include "../common/new_object_checks.h"
 
@@ -105,6 +106,8 @@ static void add_late_passes(ModulePassManager &PM, bool lower_gc_maps)
         {
           if(Level != OptimizationLevel::O0)
           {
+            PM.addPass(createCGSCCToFunctionPassAdaptor(
+              pony::SimplifyAllocatingFunctions()));
             PM.addPass(createCGSCCToFunctionPassAdaptor(
               pony::RemoveNativeStoreChecksOfNewObjects()));
             PM.addPass(pony::HeapToStack());

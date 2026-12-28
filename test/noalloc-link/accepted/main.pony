@@ -1,4 +1,5 @@
 use "other"
+use "passed"
 
 struct Slot
   var p: Pointer[U8] tag = Pointer[U8]
@@ -368,6 +369,13 @@ actor Main
       env.out.print("fold " + Each.fold(n, step).string())
     end
     NeedsFFI(env.out)
+    env.out.print("passed " + PassedCalls.take(n).string() + " " +
+      PassedCalls.take_nested(n).string() + " " +
+      PassedCalls.give(n).string() + " " +
+      PassedCalls.give_one(n).string() + " " +
+      PassedCalls.give_one(n + 2).string() + " " +
+      PassedCalls.keep(Keeper, n).string() + " " +
+      PassedCalls.next(Keeper, n).string())
 
   be \noalloc\ bump(n: U64) =>
     _count = n

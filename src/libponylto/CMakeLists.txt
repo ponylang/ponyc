@@ -14,6 +14,7 @@ add_library(libponylto STATIC
     noalloc_records.cc
     plugin.cc
     remove_covered_polls.cc
+    simplify_allocating_functions.cc
     unswitch_polled_loops.cc
 )
 
