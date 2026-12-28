@@ -1697,6 +1697,69 @@ TEST_F(LambdaTest, CantInferFromAmbiguousLambdaChoices)
 }
 
 
+TEST_F(LambdaTest, WrittenCapabilityChoosesTheLambdaTypes)
+{
+  // A lambda is a new object, so an iso or a trn can be each capability that
+  // an iso^ or a trn^ can be.
+  static const struct
+  {
+    const char* written;
+    const char* fits[7];
+    const char* others[6];
+  } caps[] =
+  {
+    {"iso", {"iso", "trn", "ref", "val", "box", "tag", NULL}, {NULL}},
+    {"trn", {"trn", "ref", "val", "box", "tag", NULL}, {"iso", NULL}},
+    {"ref", {"ref", "box", "tag", NULL}, {"iso", "trn", "val", NULL}},
+    {"val", {"val", "box", "tag", NULL}, {"iso", "trn", "ref", NULL}},
+    {"box", {"box", "tag", NULL}, {"iso", "trn", "ref", "val", NULL}}
+  };
+
+  const char* error =
+    "a lambda parameter must specify a type or be inferable from context";
+
+  for(const auto& c : caps)
+  {
+    auto program = [&](const std::string& a, const std::string& b)
+    {
+      return "primitive P\n"
+        "  fun f() =>\n"
+        "    let l: ({(U8): U8} " + a + " | " + b + ") = {(x) => x} " +
+        c.written + "\n";
+    };
+
+    for(const char* const* fits = c.fits; *fits != NULL; fits++)
+    {
+      std::string cap = *fits;
+
+      // The lambda has too few parameters for the second type.
+      std::string src = program(cap, "{(U8, U8): U8} " + cap);
+      SCOPED_TRACE(src);
+      TearDown();
+      SetUp();
+      DO(test_compile(src.c_str(), "expr"));
+
+      // The lambda can be either type.
+      src = program(cap, "{(U16): U16} " + std::string(c.written));
+      SCOPED_TRACE(src);
+      TearDown();
+      SetUp();
+      TEST_ERRORS_1(src.c_str(), error);
+
+      // The lambda can't be the second type.
+      for(const char* const* other = c.others; *other != NULL; other++)
+      {
+        src = program(cap, "{(U16): U16} " + std::string(*other));
+        SCOPED_TRACE(src);
+        TearDown();
+        SetUp();
+        DO(test_compile(src.c_str(), "expr"));
+      }
+    }
+  }
+}
+
+
 TEST_F(LambdaTest, PrintedTypeHasTheMethodNameUnlessItIsApply)
 {
   // Assigns `lambda` to a variable of type `type`, which it doesn't fit. The
