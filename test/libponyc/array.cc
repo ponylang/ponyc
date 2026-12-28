@@ -2598,3 +2598,127 @@ TEST_F(ArrayTest, UnionInReadSeqStripsThisArrow)
   set_builtin(nullptr);
   DO(test_compile(src, "verify"));
 }
+
+
+TEST_F(ArrayTest, LiteralForUnionWhoseMembersTakeTypesThatDontCombine)
+{
+  // An Array[U8] val and an Array[U8] ref don't combine into one type, so the
+  // array isn't recovered automatically. A constructor call follows the same
+  // rule.
+  const char* const reason = "is not a subtype of Array[U8 val] val^";
+  const char* const advice = "the union's members take types that can't be "
+    "combined into one type, so this value isn't recovered automatically. "
+    "Perhaps you meant to put it in a 'recover' expression";
+
+  struct literal_case_t
+  {
+    const char* argument;
+    // A frame of the error, or NULL if the argument fits both members.
+    const char* frame;
+  };
+
+  const literal_case_t cases[] =
+  {
+    {"[as U8: 1]", reason},
+    {"[as U8: 1]", advice},
+    {"[as U8: ]", reason},
+    {"[as U8: ]", advice},
+    {"recover [as U8: 1] end", NULL},
+    {"iftype A <: U8 then [as U8: 1] else recover [as U8: 2] end end", reason},
+    {"iftype A <: U8 then recover [as U8: 1] end\n"
+      "      else recover [as U8: 2] end end", NULL},
+    {"if c then [as U8: 1] else [as U8: 2] end", reason},
+    {"(let d = c; [as U8: 1])", reason}
+  };
+
+  for(const char* receiver : {"(I1 | I2)", "(I2 | I1)"})
+  {
+    for(const auto& c : cases)
+    {
+      SCOPED_TRACE(std::string(receiver) + " " + c.argument);
+      std::string src = std::string(
+        "interface val I1\n"
+        "  fun take(x: Array[U8] val)\n"
+        "interface val I2\n"
+        "  fun take(x: Array[U8] ref)\n"
+        "primitive P\n"
+        "  fun f[A: Any val](r: ") + receiver + ", c: Bool) =>\n"
+        "    r.take(" + c.argument + ")\n";
+      TearDown();
+      SetUp();
+
+      if(c.frame == NULL)
+      {
+        TEST_COMPILE(src.c_str());
+      } else {
+        DO(test_expected_error_with_frame(src.c_str(), "expr",
+          "argument not assignable to parameter", c.frame));
+      }
+    }
+  }
+
+  // An explicit `recover` doesn't help if an element isn't sendable.
+  TearDown();
+  SetUp();
+  TEST_ERRORS_1(
+    "class C\n"
+    "interface val I1\n"
+    "  fun take(x: Array[C] val)\n"
+    "interface val I2\n"
+    "  fun take(x: Array[C] ref)\n"
+    "primitive P\n"
+    "  fun f(r: (I1 | I2), c: C) => r.take([as C: c])\n",
+    "argument not assignable to parameter");
+
+  for(errormsg_t* e = errors_get_first(opt.check.errors)->frame; e != NULL;
+    e = e->frame)
+    EXPECT_NE(0, strcmp(e->msg, advice));
+}
+
+
+TEST_F(ArrayTest, LiteralIsRecoveredForAnIntersection)
+{
+  const char* const decls =
+    "interface CanRead\n"
+    "  fun apply(index: USize): U8 ?\n"
+    "interface CanPush\n"
+    "  fun ref push(value: U8)\n"
+    "interface val I1\n"
+    "  fun take(x: Array[U8] val)\n"
+    "interface val I2\n"
+    "  fun take(x: Array[U8] box)\n"
+    "interface val I3\n"
+    "  fun take(x: CanRead val)\n"
+    "interface val I4\n"
+    "  fun take(x: CanPush val)\n"
+    "primitive P\n";
+
+  const char* const methods[] =
+  {
+    // The types that the members take combine into one type, or into an
+    // intersection.
+    "fun f(r: (I1 | I2)) => r.take([as U8: 1])",
+    "fun f(r: (I2 | I1)) => r.take([1; 2])",
+    "fun f(r: (I3 | I4)) => r.take([as U8: 1])",
+
+    // The same without a call.
+    "fun f(): (CanRead val & CanPush val) => [as U8: 1]",
+    "fun f(): (CanRead iso & CanPush iso) => [as U8: 1]",
+    "fun f(): (CanRead iso^ & CanPush iso^) => [as U8: 1]",
+    "fun f(): (CanRead iso^ & CanPush iso^) => [as U8: ]",
+    "fun f(): (CanRead trn^ & CanPush trn^) => [as U8: 1]",
+    "fun f(): ((CanRead iso^ & CanPush iso^), U8) => ([as U8: 1], 1)",
+    "fun f(c: Bool): (CanRead iso^ & CanPush iso^) =>\n"
+    "    if c then return [as U8: 1] end\n"
+    "    [as U8: 2]",
+    "fun f() => let x: (CanRead iso & CanPush iso) = [as U8: 1]"
+  };
+
+  for(const char* method : methods)
+  {
+    SCOPED_TRACE(method);
+    TearDown();
+    SetUp();
+    TEST_COMPILE((std::string(decls) + "  " + method + "\n").c_str());
+  }
+}
