@@ -25,6 +25,15 @@ typedef enum
   AMP_MEANINGS
 } amp_t;
 
+// The number of nodes in the type arguments of the outermost use of `def` that
+// the walk is in.
+typedef struct lambda_size_t
+{
+  ast_t* def;
+  size_t nodes;
+  struct lambda_size_t* next;
+} lambda_size_t;
+
 // What to check of the members of an intersection outside nominal types. Inside
 // them it's always everything.
 typedef enum
@@ -68,8 +77,15 @@ typedef struct isect_check_t
   // the type argument. A constraint isn't part of a use.
   bool defer_alias_params;
 
-  // The interfaces for lambda types in aliases that the walk is in.
+  // The interfaces for lambda types in aliases that the walk is in, and how
+  // large the type arguments of the first of them for each interface are.
   astlist_t* lambdas;
+  lambda_size_t* sizes;
+
+  // Whether to go on after the usual number of uses of a lambda type in its own
+  // signature, and whether a walk has stopped there where it could go on.
+  bool all_uses;
+  bool stopped;
 
   // The interfaces for lambda types that finds_isect is true for, and the ones
   // that it's false for.
@@ -580,6 +596,37 @@ static bool finds_isect(ast_t* type, astlist_t** seen, pass_opt_t* opt)
   return false;
 }
 
+static size_t count_nodes(ast_t* ast)
+{
+  size_t count = 1;
+
+  for(ast_t* child = ast_child(ast); child != NULL; child = ast_sibling(child))
+    count += count_nodes(child);
+
+  return count;
+}
+
+// Whether `type` names a type parameter of a method in a lambda type that the
+// walk is in.
+static bool names_lambda_typeparam(isect_check_t* check, ast_t* type)
+{
+  if(ast_id(type) == TK_TYPEPARAMREF)
+  {
+    ast_t* typeparams = ast_parent((ast_t*)ast_data(type));
+    return (typeparams != NULL) &&
+      (count_in(check->typeparams, typeparams) > 0);
+  }
+
+  for(ast_t* child = ast_child(type); child != NULL;
+    child = ast_sibling(child))
+  {
+    if(names_lambda_typeparam(check, child))
+      return true;
+  }
+
+  return false;
+}
+
 // Checks the intersection types in the signature of `type`, if that is the
 // interface for a lambda type in an alias's body.
 static bool walk_alias_lambda(isect_check_t* check, ast_t* type)
@@ -613,16 +660,47 @@ static bool walk_alias_lambda(isect_check_t* check, ast_t* type)
   AST_GET_CHILDREN(def, def_id, typeparams);
   ast_t* typeargs = ast_childidx(type, 2);
 
-  // A recursive alias can have type arguments that grow each time that the
-  // lambda type is used in its own signature. After as many uses as it has type
-  // parameters, each type argument has had the chance to get to every type
-  // parameter. What only comes up later isn't checked, such as a union that
-  // has only one member left with the first type arguments.
-  size_t uses = (ast_id(typeparams) == TK_TYPEPARAMS) ?
-    ast_childcount(typeparams) : 0;
+  // A recursive alias can use the lambda type in its own signature. After as
+  // many uses as the lambda type has type parameters, each type argument has
+  // had the chance to get to every type parameter.
+  //
+  // With `all_uses`, the walk goes on. Type arguments that aren't larger than
+  // the first ones, and don't name a type parameter that the walk made, are
+  // finite in number.
+  //
+  // TODO(#9363): other type arguments can be new ones each time. What only
+  // comes up later isn't checked.
+  size_t nodes = count_nodes(typeargs);
+  size_t outer = count_in(check->lambdas, def);
 
-  if(count_in(check->lambdas, def) > uses)
-    return true;
+  if(outer > 0)
+  {
+    lambda_size_t* first = check->sizes;
+
+    while((first != NULL) && (first->def != def))
+      first = first->next;
+
+    pony_assert(first != NULL);
+    size_t uses = (ast_id(typeparams) == TK_TYPEPARAMS) ?
+      ast_childcount(typeparams) : 0;
+
+    if(outer > uses)
+    {
+      if((nodes > first->nodes) || names_lambda_typeparam(check, typeargs))
+        return true;
+
+      if(!check->all_uses)
+      {
+        check->stopped = true;
+        return true;
+      }
+    }
+  }
+
+  lambda_size_t size = {def, nodes, check->sizes};
+
+  if(outer == 0)
+    check->sizes = &size;
 
   check->lambdas = astlist_push(check->lambdas, def);
   bool ok = true;
@@ -672,6 +750,10 @@ static bool walk_alias_lambda(isect_check_t* check, ast_t* type)
 
   ast_t* ignored;
   check->lambdas = astlist_pop(check->lambdas, &ignored);
+
+  if(outer == 0)
+    check->sizes = size.next;
+
   return ok;
 }
 
@@ -848,7 +930,7 @@ static bool walk(isect_check_t* check, ast_t* type, amp_t amp)
   return (ast_id(type) != TK_NOMINAL) || walk_alias_lambda(check, type);
 }
 
-static bool walk_with_memos(isect_check_t* check, ast_t* type, amp_t amp)
+static bool walk_once(isect_check_t* check, ast_t* type, amp_t amp)
 {
   for(int i = 0; i < AMP_MEANINGS; i++)
   {
@@ -857,6 +939,19 @@ static bool walk_with_memos(isect_check_t* check, ast_t* type, amp_t amp)
   }
 
   bool ok = walk(check, type, amp);
+
+  for(int i = 0; i < AMP_MEANINGS; i++)
+  {
+    for(int j = 0; j < RULES_COUNT; j++)
+      alias_memo_free(check->walked[j][i]);
+  }
+
+  return ok;
+}
+
+static bool walk_with_memos(isect_check_t* check, ast_t* type, amp_t amp)
+{
+  bool ok = walk_once(check, type, amp);
 
   if(check->too_complex)
   {
@@ -868,12 +963,13 @@ static bool walk_with_memos(isect_check_t* check, ast_t* type, amp_t amp)
       // It isn't known to be invalid.
       ok = true;
     }
-  }
-
-  for(int i = 0; i < AMP_MEANINGS; i++)
-  {
-    for(int j = 0; j < RULES_COUNT; j++)
-      alias_memo_free(check->walked[j][i]);
+  } else if(ok && check->stopped) {
+    // This can be too much to check for a valid type, so that isn't an error
+    // here. A walk that goes further can also miss a type that the first one
+    // checks, because it reaches a type sooner on a path that stops after it.
+    check->all_uses = true;
+    check->steps = 0;
+    ok = walk_once(check, type, amp) || check->too_complex;
   }
 
   while(check->typeparams != NULL)
