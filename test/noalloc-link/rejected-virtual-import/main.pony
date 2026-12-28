@@ -22,6 +22,18 @@ primitive Caller
   // it that unboxes the number first.
   fun \noalloc\ digits(n: U64): USize => Digits(U32(70000), n)
 
+  // LTO inlines Nest into Nests5.nest, but the virtual call in Nest
+  // can still run each Nested.
+  fun \noalloc\ nest(j: Nests, n: U64): U64 => _nest(j, n)
+
+  fun _nest(j: Nests, n: U64): U64 => j.nest(n)
+
+  // The object that Allocates5.go passes to Nest is on the stack, but its array
+  // isn't.
+  fun \noalloc\ go(g: Allocates, n: U64): U64 => _go(g, n)
+
+  fun _go(g: Allocates, n: U64): U64 => g.go(n)
+
 actor Main
   new create(env: Env) =>
     KeepOne(env.out).run()
@@ -47,4 +59,13 @@ actor Main
       env.out.print(Digits(s, n).string())
     end
     env.out.print(Caller.digits(n).string())
+    for j in [as Nests: Nests1; Nests2; Nests3; Nests4; Nests5].values() do
+      env.out.print(Caller.nest(j, n).string())
+    end
+    for g in
+      [as Allocates:
+        Allocates1; Allocates2; Allocates3; Allocates4; Allocates5].values()
+    do
+      env.out.print(Caller.go(g, n).string())
+    end
     env.out.print((Before.other(o, n).n + After.other(o, n).n).string())

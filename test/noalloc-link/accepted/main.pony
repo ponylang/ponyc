@@ -1,3 +1,5 @@
+use "nested"
+use "nested_import"
 use "other"
 use "passed"
 
@@ -47,6 +49,11 @@ trait tag Sink
 actor Receiver is Sink
   be \noalloc\ put(s: String tag) =>
     None
+
+primitive NestedStart
+  fun \noalloc\ apply(j: NestedJob, n: U64): U64 => _start(j, n)
+
+  fun _start(j: NestedJob, n: U64): U64 => j.job(n)
 
 // With this many implementers, a call through the trait goes through the
 // vtable.
@@ -367,6 +374,23 @@ actor Main
     env.out.print("number " + (Lends.number(9) == U32(9).hash()).string())
     for step in Folds.allocating().values() do
       env.out.print("fold " + Each.fold(n, step).string())
+    end
+    let nested =
+      [as NestedJob:
+        NestedJob1; NestedJob2; NestedJob3; NestedJob4; NestedJob5
+        NestedJob6; NestedJob7; ImportJob]
+    for job in nested.values() do
+      env.out.print("nested " + NestedStart(job, n).string() + " " +
+        job.job(n + 200).string())
+    end
+    env.out.print("nested " + NestedDirect(n).string() + " " +
+      NestedDirect.checked(n + 2).string())
+    for op in
+      [as NestedOp:
+        NestedOp1; NestedOp2; NestedOp3; NestedOp4; NestedOp5
+        ImportOp].values()
+    do
+      env.out.print("nested " + NestedRun(op, NestedBox(n)).string())
     end
     NeedsFFI(env.out)
     env.out.print("passed " + PassedCalls.take(n).string() + " " +
