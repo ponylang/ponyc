@@ -1,4 +1,0 @@
-s
-qux
-qux
-foo

@@ -1,0 +1,602 @@
+trait val IS01Displayable
+  fun display(): String
+
+class IS01Container[A: Any val]
+  var _data: A
+
+  new create(data: A) =>
+    _data = data
+
+  fun get(): I32 =>
+    0
+
+  fun get(): I32 iftype A <: Stringable val and A <: IS01Displayable =>
+    1
+
+primitive IS01Run
+  fun apply(out: _SyncOut) =>
+    let c = IS01Container[U32](42)
+    out.exit("iftype-specialization-and-same-param", c.get())
+
+actor IS02Worker[A: Any val]
+  var _result: I32 = 0
+
+  new create() =>
+    None
+
+  be run(data: A, cb: {(I32)} val) =>
+    _result = 0
+    cb(_result)
+
+  be run(data: A, cb: {(I32)} val) iftype A <: Stringable val =>
+    _result = 1
+    cb(_result)
+
+primitive IS02Run
+  fun apply(collector: _Collector) =>
+    let w = IS02Worker[U32]
+    w.run(42, {(code: I32) =>
+      collector.record(0, "iftype-specialization-behavior", code.string())
+    })
+
+actor IS03Receiver
+  be accept(data: Array[U32] iso, collector: _Collector) =>
+    collector.record(1, "iftype-specialization-clone-iso-return", "1")
+
+primitive IS03Run
+  fun apply(collector: _Collector) =>
+    let arr: Array[U32] val = [1; 2; 3]
+    let cloned: Array[U32] iso = arr.clone()
+    let receiver = IS03Receiver
+    receiver.accept(consume cloned, collector)
+
+class IS04Mutable
+  var x: U32
+
+  new create(x': U32) =>
+    x = x'
+
+primitive IS04Run
+  fun apply(out: _SyncOut) =>
+    let arr = Array[IS04Mutable]
+    arr.push(IS04Mutable(1))
+    let cloned = arr.clone()
+    cloned.push(IS04Mutable(2))
+    out.exit("iftype-specialization-clone-ref-default", cloned.size().i32())
+
+class val IS05Opaque
+
+class IS05Container[A: Any val, B: Any val]
+  var _a: A
+  var _b: B
+
+  new create(a: A, b: B) =>
+    _a = a
+    _b = b
+
+  fun describe(): I32 =>
+    0
+
+  fun describe(): I32 iftype A <: Stringable val and B <: Stringable val =>
+    1
+
+primitive IS05Run
+  fun apply(out: _SyncOut) =>
+    let c = IS05Container[U32, IS05Opaque](42, IS05Opaque)
+    out.exit("iftype-specialization-conjunction-fallback", c.describe())
+
+class IS06Container[A: Any val, B: Any val]
+  var _a: A
+  var _b: B
+
+  new create(a: A, b: B) =>
+    _a = a
+    _b = b
+
+  fun describe(): I32 =>
+    0
+
+  fun describe(): I32 iftype A <: Stringable val and B <: Stringable val =>
+    1
+
+primitive IS06Run
+  fun apply(out: _SyncOut) =>
+    let c = IS06Container[U32, U64](42, 99)
+    out.exit("iftype-specialization-conjunction-guard", c.describe())
+
+class IS07Container[A: Any val]
+  var _data: A
+  var _code: I32
+
+  new create(data: A) =>
+    _data = data
+    _code = 0
+
+  new create(data: A) iftype A <: Stringable val =>
+    _data = data
+    _code = 1
+
+  fun code(): I32 => _code
+
+primitive IS07Run
+  fun apply(out: _SyncOut) =>
+    let c = IS07Container[U32](42)
+    out.exit("iftype-specialization-constructor", c.code())
+
+class IS08C[A: Any val]
+  fun f(): U8 iftype A <: U8 => 1
+  fun f(): U8 iftype A <: U16 => 2
+  fun f(): U8 iftype A <: U32 => 3
+  fun f(): U8 => 4
+
+primitive IS08Run
+  fun apply(out: _SyncOut) =>
+    var r: I32 = 0
+    if IS08C[U8].f() == 1 then r = r + 1 end
+    if IS08C[U16].f() == 2 then r = r + 2 end
+    if IS08C[U32].f() == 3 then r = r + 4 end
+    if IS08C[U64].f() == 4 then r = r + 8 end
+    out.exit("iftype-specialization-default-declared-last", r)
+
+trait IS09Hashable
+  fun hash(): USize
+
+primitive IS09MyHash is IS09Hashable
+  fun hash(): USize => 42
+
+class IS09Container[A: Any val]
+  var _a: A
+
+  new create(a: A) =>
+    _a = a
+
+  fun describe(): I32 =>
+    0
+
+  fun describe(): I32 iftype A <: Stringable val or A <: IS09Hashable val =>
+    1
+
+primitive IS09Run
+  fun apply(out: _SyncOut) =>
+    let c = IS09Container[IS09MyHash](IS09MyHash)
+    out.exit("iftype-specialization-disjunction-guard", c.describe())
+
+primitive IS10Checker
+  fun check[A: Any val](a: A): U8 =>
+    0
+
+  fun check[A: Any val](a: A): U8 iftype A <: U32 val or A <: U8 val =>
+    a.string().size().u8()
+
+primitive IS10Run
+  fun apply(out: _SyncOut) =>
+    let r1 = IS10Checker.check[U32](42)
+    let r2 = IS10Checker.check[U8](7)
+    let r3 = IS10Checker.check[None](None)
+    if (r1 == 2) and (r2 == 1) and (r3 == 0) then
+      out.exit("iftype-specialization-disjunction-method-typeparam", 1)
+    else
+      out.exit("iftype-specialization-disjunction-method-typeparam", 2)
+    end
+
+trait val IS11Marker
+
+primitive IS11Tagged is (Stringable & IS11Marker)
+  fun string(): String =>
+    "tagged"
+
+class IS11Container[A: Any val]
+  var _data: A
+
+  new create(data: A) =>
+    _data = data
+
+  fun get(): I32 =>
+    0
+
+  fun get(): I32 iftype A <: Stringable val =>
+    1
+
+  fun get(): I32 iftype A <: IS11Marker val =>
+    2
+
+primitive IS11Run
+  fun apply(out: _SyncOut) =>
+    let c = IS11Container[IS11Tagged](IS11Tagged)
+    out.exit("iftype-specialization-first-match-wins", c.get())
+
+interface val IS12Named
+  fun name_is12(): String
+
+primitive IS12A is IS12Named
+  fun name_is12(): String => "A"
+
+trait IS12Constraint
+  fun f[X: Any val, Y: X](x: X, y: Y): String => "other"
+  fun f[X: Any val, Y: X](x: X, y: Y): String iftype X <: IS12Named =>
+    let z: X = y
+    x.name_is12() + z.name_is12() + y.name_is12()
+
+trait IS12Nested
+  fun f[X: Any val, Y: Array[X] val](y: Y): USize => 0
+  fun f[X: Any val, Y: Array[X] val](y: Y): USize iftype X <: U8 => y.size()
+
+trait IS12Default
+  fun f[X: Any val, Y: Any val = Array[X] val](): U8 => 0
+  fun f[X: Any val, Y: Any val = Array[X] val](): U8 iftype X <: U8 => 1
+
+trait IS12TwoClauses[T: Any val]
+  fun f[X: Any val, Y: X](): U8 => 0
+  fun f[X: Any val, Y: X](): U8 iftype T <: U8 and X <: U8 => 1
+
+trait IS12Either
+  fun f[X: Any val, Y: X](): U8 => 0
+  fun f[X: Any val, Y: X](): U8 iftype X <: U8 or X <: U16 => 1
+
+trait IS12OtherConstraint
+  fun f[X: Any val, Z: Any val, Y: Array[Z] val](): U8 => 0
+  fun f[X: Any val, Z: Any val, Y: Array[Z] val](): U8 iftype X <: U8 => 1
+
+trait IS12Subtrait is IS12Constraint
+
+primitive IS12InheritsConstraint is IS12Subtrait
+primitive IS12InheritsNested is IS12Nested
+primitive IS12InheritsDefault is IS12Default
+primitive IS12InheritsTrueClause is IS12TwoClauses[U8]
+primitive IS12InheritsFalseClause is IS12TwoClauses[U16]
+primitive IS12InheritsBothClauses[T: Any val] is IS12TwoClauses[T]
+primitive IS12InheritsEither is IS12Either
+primitive IS12InheritsOtherConstraint is IS12OtherConstraint
+
+primitive IS12OwnUnguarded is IS12Either
+  fun f[X: Any val, Y: X](): U8 => 5
+
+primitive IS12Run
+  fun apply(out: _SyncOut) =>
+    let literal = object is IS12Constraint end
+
+    if
+      (IS12InheritsConstraint.f[IS12A, IS12A](IS12A, IS12A) == "AAA") and
+      (IS12InheritsConstraint.f[U8, U8](1, 2) == "other") and
+      (literal.f[IS12A, IS12A](IS12A, IS12A) == "AAA") and
+      (IS12InheritsNested.f[U8, Array[U8] val]([1; 2]) == 2) and
+      (IS12InheritsNested.f[U16, Array[U16] val]([1; 2]) == 0) and
+      (IS12InheritsDefault.f[U8]() == 1) and
+      (IS12InheritsDefault.f[U16]() == 0) and
+      (IS12InheritsTrueClause.f[U8, U8]() == 1) and
+      (IS12InheritsTrueClause.f[U16, U16]() == 0) and
+      (IS12InheritsFalseClause.f[U8, U8]() == 0) and
+      (IS12InheritsBothClauses[U8].f[U8, U8]() == 1) and
+      (IS12InheritsBothClauses[U16].f[U8, U8]() == 0) and
+      (IS12InheritsEither.f[U8, U8]() == 1) and
+      (IS12InheritsEither.f[U16, U16]() == 1) and
+      (IS12InheritsEither.f[U32, U32]() == 0) and
+      (IS12InheritsOtherConstraint.f[U8, U8, Array[U8] val]() == 1) and
+      (IS12InheritsOtherConstraint.f[U16, U8, Array[U8] val]() == 0) and
+      (IS12OwnUnguarded.f[U8, U8]() == 1) and
+      (IS12OwnUnguarded.f[U32, U32]() == 5)
+    then
+      out.exit("iftype-specialization-inherited-typeparam-constraint", 42)
+    end
+
+interface IS13Describable[A: Any val]
+  fun describe_is13(): I32
+
+  fun describe_is13(): I32 iftype A <: Stringable val
+
+class IS13Container[A: Any val] is IS13Describable[A]
+  var _a: A
+
+  new create(a: A) =>
+    _a = a
+
+  fun describe_is13(): I32 =>
+    0
+
+  fun describe_is13(): I32 iftype A <: Stringable val =>
+    1
+
+primitive IS13Run
+  fun apply(out: _SyncOut) =>
+    let c: IS13Describable[U32] = IS13Container[U32](42)
+    out.exit("iftype-specialization-interface-structural", c.describe_is13())
+
+trait IS14T
+  fun f(): U8 => 4
+
+class IS14C[A: Any val] is IS14T
+  fun f(): U8 iftype A <: U8 => 1
+
+trait IS14G
+  fun g[B: Any val](b: B): U8 => 4
+
+class IS14D is IS14G
+  fun g[B: Any val](b: B): U8 iftype B <: U8 => 1
+
+trait IS14P[A: Any val]
+  fun h(): U8 => 4
+
+trait IS14Q[A: Any val] is IS14P[A]
+  fun h(): U8 iftype A <: U8 => 1
+
+class IS14E[A: Any val] is IS14Q[A]
+
+primitive IS14Run
+  fun apply(out: _SyncOut) =>
+    var r: I32 = 0
+    if IS14C[U8].f() == 1 then r = r + 1 end
+    if IS14C[U32].f() == 4 then r = r + 2 end
+    if IS14D.g[U8](0) == 1 then r = r + 4 end
+    if IS14D.g[U32](0) == 4 then r = r + 8 end
+    if IS14E[U8].h() == 1 then r = r + 16 end
+    if IS14E[U32].h() == 4 then r = r + 32 end
+    out.exit("iftype-specialization-joins-inherited-default", r)
+
+class IS15Container
+  new create() => None
+
+  fun apply[A: Any val](a: A): I32 =>
+    0
+
+  fun apply[A: Any val](a: A): I32 iftype A <: Stringable val =>
+    1
+
+primitive IS15Run
+  fun apply(out: _SyncOut) =>
+    let c = IS15Container
+    out.exit("iftype-specialization-method-typeparam", c[U32](U32(99)))
+
+class IS16Container[A: Any val]
+  var _data: A
+
+  new create(data: A) =>
+    _data = data
+
+  fun apply[B: Any val](b: B): I32 =>
+    0
+
+  fun apply[B: Any val](b: B): I32 iftype A <: Stringable val =>
+    1
+
+primitive IS16Run
+  fun apply(out: _SyncOut) =>
+    let c = IS16Container[U32](U32(42))
+    out.exit("iftype-specialization-method-typeparam-class-guard", c[U32](U32(99)))
+
+class val IS17NotStringable
+
+class IS17Container
+  new create() => None
+
+  fun apply[A: Any val](a: A): I32 =>
+    0
+
+  fun apply[A: Any val](a: A): I32 iftype A <: Stringable val =>
+    1
+
+primitive IS17Run
+  fun apply(out: _SyncOut) =>
+    let c = IS17Container
+    out.exit("iftype-specialization-method-typeparam-default", c[IS17NotStringable](IS17NotStringable))
+
+primitive IS18Example
+  fun check[A: Any val](): I32 => 10
+  fun check[B: Any val](): I32 iftype B <: U8 => 30
+
+primitive IS18Run
+  fun apply(out: _SyncOut) =>
+    out.exit("iftype-specialization-method-typeparam-renamed", IS18Example.check[U8]() + IS18Example.check[U16]())
+
+interface val IS19HasMin
+  new val min_value()
+
+primitive IS19Example
+  fun check[A: IS19HasMin](): I32 => 10
+  fun check[B: IS19HasMin](): I32 iftype B <: U8 =>
+    B.min_value().i32() + 42
+
+primitive IS19Run
+  fun apply(out: _SyncOut) =>
+    out.exit("iftype-specialization-method-typeparam-renamed-body", IS19Example.check[U8]() + IS19Example.check[U16]())
+
+class IS20Pair[A: Any val, B: Any val]
+  var _first: A
+  var _second: B
+
+  new create(first: A, second: B) =>
+    _first = first
+    _second = second
+
+  fun code(): I32 =>
+    0
+
+  fun code(): I32 iftype (A, B) <: (Stringable val, Stringable val) =>
+    3
+
+  fun code(): I32 iftype A <: Stringable val =>
+    1
+
+  fun code(): I32 iftype B <: Stringable val =>
+    2
+
+primitive IS20Run
+  fun apply(out: _SyncOut) =>
+    let p = IS20Pair[U32, U32](1, 2)
+    out.exit("iftype-specialization-multiple-typeparams", p.code())
+
+class IS21Container[A: Any val]
+  var _data: A
+
+  new create(data: A) =>
+    _data = data
+
+  fun get(): I32 ? =>
+    error
+
+  fun get(): I32 iftype A <: Stringable val ? =>
+    if _data.string().size() > 100 then error end
+    42
+
+primitive IS21Run
+  fun apply(out: _SyncOut) =>
+    let c = IS21Container[U32](42)
+    let r =
+      try
+        c.get()?
+      else
+        99
+      end
+    out.exit("iftype-specialization-partial", r)
+
+primitive IS22P
+  fun count[T: Any val](fail: Bool): I32 ? => count[U8](fail)? + 1
+  fun count[T: Any val](fail: Bool): I32 iftype T <: U8 ? =>
+    if fail then error end
+    41
+
+  fun pick[T: Any val](fail: Bool): I32 ? =>
+    if fail then error end
+    41
+  fun pick[T: Any val](fail: Bool): I32 iftype T <: U8 ? =>
+    pick[U16](fail)? + 1
+
+primitive IS22Run
+  fun apply(out: _SyncOut) =>
+    var code: I32 = 0
+    try
+      if IS22P.count[U16](false)? == 42 then code = code + 1 end
+      if IS22P.pick[U8](false)? == 42 then code = code + 1 end
+    end
+    let count_failed = try IS22P.count[U16](true)?; false else true end
+    let pick_failed = try IS22P.pick[U8](true)?; false else true end
+    if count_failed and pick_failed then code = code + 1 end
+    out.exit("iftype-specialization-partial-calls-across-group", code)
+
+class val IS23NoStringable
+
+class IS23Container[A: Any val]
+  var _data: A
+
+  new create(data: A) =>
+    _data = data
+
+  fun get(): I32 =>
+    1
+
+  fun get(): I32 iftype A <: Stringable val =>
+    0
+
+primitive IS23Run
+  fun apply(out: _SyncOut) =>
+    let c = IS23Container[IS23NoStringable](IS23NoStringable)
+    out.exit("iftype-specialization-selects-default", c.get())
+
+class IS24Container[A: Any val]
+  var _data: A
+
+  new create(data: A) =>
+    _data = data
+
+  fun get(): I32 =>
+    0
+
+  fun get(): I32 iftype A <: Stringable val =>
+    1
+
+primitive IS24Run
+  fun apply(out: _SyncOut) =>
+    let c = IS24Container[U32](42)
+    out.exit("iftype-specialization-selects-match", c.get())
+
+trait IS25Base[A: Any val]
+  fun describe(): I32 => 0
+  fun describe(): I32 iftype A <: Stringable val => 1
+
+trait IS25Middle[A: Any val] is IS25Base[A]
+
+class IS25Impl[A: Any val] is IS25Middle[A]
+  var _a: A
+  new create(a: A) => _a = a
+
+primitive IS25Run
+  fun apply(out: _SyncOut) =>
+    let x = IS25Impl[U32](42)
+    out.exit("iftype-specialization-trait-chain", x.describe())
+
+trait IS26Describable[A: Any val]
+  fun describe(): I32 =>
+    0
+
+  fun describe(): I32 iftype A <: Stringable val =>
+    1
+
+class IS26Container[A: Any val] is IS26Describable[A]
+  var _a: A
+
+  new create(a: A) =>
+    _a = a
+
+  fun describe(): I32 =>
+    10
+
+  fun describe(): I32 iftype A <: Stringable val =>
+    11
+
+primitive IS26Run
+  fun apply(out: _SyncOut) =>
+    let c = IS26Container[U32](42)
+    out.exit("iftype-specialization-trait-override", c.describe())
+
+trait IS27Describable[A: Any val]
+  fun describe(): I32 =>
+    0
+
+  fun describe(): I32 iftype A <: Stringable val =>
+    1
+
+class IS27Container[A: Any val] is IS27Describable[A]
+  var _a: A
+
+  new create(a: A) =>
+    _a = a
+
+primitive IS27Run
+  fun apply(out: _SyncOut) =>
+    let c = IS27Container[U32](42)
+    out.exit("iftype-specialization-trait-provides", c.describe())
+
+class IS28Pair[A: Any val, B: Any val]
+  var _first: A
+  var _second: B
+
+  new create(first: A, second: B) =>
+    _first = first
+    _second = second
+
+  fun code(): I32 =>
+    0
+
+  fun code(): I32 iftype (A, B) <: (Stringable val, Stringable val) =>
+    1
+
+primitive IS28Run
+  fun apply(out: _SyncOut) =>
+    let p = IS28Pair[U32, U32](1, 2)
+    out.exit("iftype-specialization-tuple-guard", p.code())
+
+class IS29Container[A: Any val]
+  var _data: A
+
+  new create(data: A) =>
+    _data = data
+
+  fun get(): I32 =>
+    0
+
+  fun get(): I32 iftype A <: Stringable val =>
+    if _data.string().size() > 0 then 1 else 0 end
+
+primitive IS29Run
+  fun apply(out: _SyncOut) =>
+    let c = IS29Container[U32](99)
+    out.exit("iftype-specialization-type-narrowing", c.get())
