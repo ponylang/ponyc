@@ -5172,3 +5172,140 @@ TEST_F(RecoverTest, CantRecover_BranchesWithAliasInRecover)
     }
   }
 }
+
+static std::string viewpoint_recover_program(const char* method)
+{
+  return std::string(
+    "class C\n"
+    "class D\n"
+    "class E\n"
+    "class Box[X]\n"
+    "  var f: (X | None) = None\n"
+    "type View[X: C #any] is val->X\n"
+    "primitive P\n"
+    "  ") + method;
+}
+
+// Whether a viewpoint recovers depends on the capability of the whole
+// viewpoint, not on that of its right side.
+TEST_F(RecoverTest, CanRecover_ViewpointToCapabilityThatFitsTheValue)
+{
+  const char* methods[] = {
+    // A val, or for #send a val or a tag.
+    "fun f[A: C iso](s: {(): val->A} val): A val => recover val s() end",
+    "fun f[A: C iso](s: {(): val->A} val): A box => recover box s() end",
+    "fun f[A: C iso](s: {(): val->A} val): A tag => recover tag s() end",
+    "fun f[A: C val](s: {(): iso->A} val): A box => recover box s() end",
+    "fun f[A: C #send](s: {(): val->A} val): A tag => recover tag s() end",
+    "fun f[A: (C iso | None)](s: {(): val->A} val): A val =>\n"
+    "    recover val s() end",
+    "fun f[A: C iso](b: Box[A] val): (A val | None) => recover val b.f end",
+    "fun f[A: C iso](s: {(): val->(A | D ref)} val): (A val | D val) =>\n"
+    "    recover val s() end",
+    "fun f[A: C iso](s: {(): val->(A, D ref)} val): (A val, D val) =>\n"
+    "    recover val s() end",
+    "fun f[A: C iso](s: {(): View[A]} val): A val => recover val s() end",
+    "fun f[V: D val, A: C iso](s: {(): V->A} val): A val =>\n"
+    "    recover val s() end",
+
+    // A trn.
+    "fun f[A: C ref](s: {(): trn->A} val): A trn^ => recover trn s() end",
+    "fun f[A: C ref](s: {(): trn->A} val): A ref => recover ref s() end",
+    "fun f[A: C trn](s: {(): trn->A} val): A trn^ => recover trn s() end",
+    "fun f[A: C trn](s: {(): trn->A} val): A ref => recover ref s() end",
+    "fun f[A: (C trn | E ref)](s: {(): trn->A} val): A trn^ =>\n"
+    "    recover trn s() end",
+    "fun f[A: (C trn | E ref)](s: {(): trn->A} val): A iso^ =>\n"
+    "    recover iso s() end",
+    "fun f[A: (C trn | E ref)](s: {(): trn->A} val): A iso^ =>\n"
+    "    recover s() end",
+
+    // A trn, a val or a box for this->A, and a box for box->A.
+    "fun box f[A: C trn](s: {(): this->A} val): A val => recover val s() end",
+    "fun f[A: (C trn | C ref)](s: {(): box->A} val): A val =>\n"
+    "    recover val s() end",
+    "fun f[A: (C trn | None)](s: {(): box->A} val): A val =>\n"
+    "    recover s() end",
+
+    // It can be any capability, so a bare recover doesn't change it.
+    "fun f[A: C #any](s: {(): box->A} val): box->A => recover s() end",
+    "fun f[A: (C iso | C ref)](s: {(): box->A} val): box->A =>\n"
+    "    recover s() end",
+
+    // Both elements can be a val, and a val fits beside an iso.
+    "fun f[A: C iso](s: {(): val->A} val): (A val, C val) =>\n"
+    "    recover val (s(), C) end",
+    "fun f[A: C iso](s: {(): val->A} val): (val->A, C iso^) =>\n"
+    "    recover (s(), C) end",
+
+    // Only the first element changes.
+    "fun f[A: C ref](s: {(): (trn->A, C iso^)} val): (A trn^, C trn^) =>\n"
+    "    recover trn s() end"
+  };
+
+  for(const char* method : methods)
+  {
+    SCOPED_TRACE(method);
+    TearDown();
+    SetUp();
+    TEST_COMPILE(viewpoint_recover_program(method).c_str());
+  }
+}
+
+TEST_F(RecoverTest, CantRecover_ViewpointToCapabilityThatDoesntFitTheValue)
+{
+  const char* recover = "can't recover to this capability";
+  const char* body = "function body isn't the result type";
+
+  const struct
+  {
+    const char* method;
+    const char* error;
+  } programs[] = {
+    // An iso that isn't ephemeral: code outside of the block can hold it.
+    {"fun f[A: C ref](s: {(): iso->A} val): A val => recover val s() end",
+      recover},
+    {"fun f[A: C trn](s: {(): iso->A} val): A ref => recover ref s() end",
+      recover},
+
+    // A val.
+    {"fun f[A: C iso](s: {(): val->A} val): A ref => recover ref s() end",
+      recover},
+    {"fun f[A: C iso](s: {(): val->A} val): A trn^ => recover trn s() end",
+      recover},
+
+    // A tag, or a tag for some type arguments or receivers.
+    {"fun f[A: C iso](s: {(): box->A} val): A val => recover val s() end",
+      recover},
+    {"fun f[A: C #send](s: {(): val->A} val): A val => recover val s() end",
+      recover},
+    {"fun box f[A: C iso](s: {(): this->A} val): A val =>\n"
+      "    recover val s() end", recover},
+
+    {"fun f[A: C iso](s: {(): val->box->A} val): A val =>\n"
+      "    recover val s() end", recover},
+
+    // The result has exactly the written capability.
+    {"fun f[A: C ref](s: {(): val->A} val): A val => recover box s() end",
+      body},
+    {"fun box f(s: {(): this->C ref} val): this->C box =>\n"
+      "    recover box s() end", body},
+    {"fun f[A: C ref](s: {(): trn->A} val): A trn => recover ref s() end",
+      body},
+
+    // The elements can be the same object, so only one of them can become a
+    // trn, and the box->A can be a ref beside an iso.
+    {"fun f[A: C ref](s: {(): (trn->A, C ref)} val): (A trn^, C trn^) =>\n"
+      "    recover trn s() end", recover},
+    {"fun f[A: C #any](s: {(): (box->A, C ref)} val): (box->A, C iso^) =>\n"
+      "    recover s() end", recover},
+  };
+
+  for(const auto& p : programs)
+  {
+    SCOPED_TRACE(p.method);
+    TearDown();
+    SetUp();
+    TEST_ERRORS_1(viewpoint_recover_program(p.method).c_str(), p.error);
+  }
+}
