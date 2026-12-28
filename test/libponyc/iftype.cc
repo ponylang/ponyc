@@ -5884,10 +5884,11 @@ TEST_F(IftypeTest, AliasInTheResultIsWrittenAsWhatItStandsFor)
   TEST_COMPILE(src.c_str());
 }
 
-TEST_F(IftypeTest, IftypeInAnIfArmIsNotCheckedBranchByBranch)
+TEST_F(IftypeTest, IftypeInAnIfArmDoesNotNarrowTheDeclaredType)
 {
-  // Only an iftype that is directly the value of a declared type is checked
-  // a branch at a time. In an if arm, its type (Bar | A) isn't an A.
+  // Only an iftype that is directly the value of a declared type narrows that
+  // type in its branches. In an if arm, `a` counts with the type that it has
+  // outside the iftype. That's Bar, which isn't an A.
   std::string src = std::string(bar_baz_src) +
     "primitive P\n"
     "  fun f[A: Any val](a: A, b: A, c: Bool): A =>\n"
@@ -9034,8 +9035,8 @@ TEST_F(IftypeTest, StructBranchesWithoutDeclaredType)
 
 TEST_F(IftypeTest, StructBranchesInsideAnotherExpression)
 {
-  // TODO(#7330): this program is valid. The compiler doesn't check the branches
-  // of an iftype in an `if` arm against the declared type.
+  // TODO(#7330): this program is valid. The compiler doesn't narrow the
+  // declared type in the branches of an iftype in an `if` arm.
   TEST_ERROR(STRUCT_BRANCHES(
     "  fun f(c: Bool, p: Pointer[U8] val, q: Pointer[A] val) =>\n"
     "    let x: Pointer[A] val =\n"
@@ -15707,7 +15708,8 @@ TEST_F(IftypeTest, UnionCallUncombinableParamsConstructorBranchNotRecovered)
     "iftype A <: U8 then Foo else recover Foo end end",
     "iftype A <: U8 then\n"
     "      iftype A <: U16 then recover Foo end else Foo end\n"
-    "    else recover Foo end end"
+    "    else recover Foo end end",
+    "if c then iftype A <: U8 then Foo else Foo end else Foo end"
   };
 
   for(const char* recv : orders)

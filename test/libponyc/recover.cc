@@ -3423,6 +3423,397 @@ TEST_F(RecoverTest, CanAutoRecover_StructBranchesUnderDeclaredTarget)
   TEST_COMPILE_IR(src);
 }
 
+TEST_F(RecoverTest, CanAutoRecover_IftypeInOtherControlFlow)
+{
+  const char* bodies[] =
+  {
+    // In each kind of control flow.
+    "if c then iftype A <: U8 then S else S end else S end",
+    "if c then iftype A <: U8 then S else p end else p end",
+    "if c then iftype A <: U8 then S else S end else p end",
+    "if c then iftype A <: U8 then p else S end else S end",
+    "ifdef debug then iftype A <: U8 then S else p end else p end",
+    "match c | true => iftype A <: U8 then S else p end else p end",
+    "try if d then error end; iftype A <: U8 then S else p end else p end",
+    "with x = D do iftype A <: U8 then S else p end end",
+    "while c do iftype A <: U8 then S else p end else p end",
+    "repeat iftype A <: U8 then S else p end until c end",
+    "while c do break iftype A <: U8 then S else p end else p end",
+    "if c then\n"
+    "      iftype A <: U8 then S elseif A <: U16 then p else S end\n"
+    "    else\n"
+    "      p\n"
+    "    end",
+
+    // In an else position.
+    "if c then p else iftype A <: U8 then S else p end end",
+    "try if d then error end; p else iftype A <: U8 then S else p end end",
+    "match c | true => p else iftype A <: U8 then S else p end end",
+
+    // A `break` out of an iftype isn't a value of the iftype.
+    "while c do iftype A <: U8 then break S else break p end else S end",
+
+    // Nested.
+    "if c then\n"
+    "      iftype A <: U8 then iftype A <: U16 then S else p end else S end\n"
+    "    else\n"
+    "      p\n"
+    "    end",
+    "if c then\n"
+    "      iftype A <: U8 then if d then S else p end else S end\n"
+    "    else\n"
+    "      p\n"
+    "    end",
+    "iftype A <: U8 then\n"
+    "      if c then iftype A <: U16 then S else p end else p end\n"
+    "    else\n"
+    "      S\n"
+    "    end",
+    "if c then None; iftype A <: U8 then None; S else p end else p end",
+    "if c then\n"
+    "      iftype A <: U8 then\n"
+    "        while d do iftype A <: U16 then break S else break p end else p end\n"
+    "      else\n"
+    "        p\n"
+    "      end\n"
+    "    else\n"
+    "      p\n"
+    "    end",
+
+    // The constructor's argument fits only with the narrowing of the condition.
+    "if c then iftype A <: U8 then S.from(a) else p end else p end"
+  };
+
+  for(const char* kind : {"class", "struct"})
+  {
+    for(const char* body : bodies)
+    {
+      SCOPED_TRACE(std::string(kind) + ": " + body);
+      std::string src = std::string(kind) + " S\n"
+        "  new create() => None\n"
+        "  new from(x: U8) => None\n"
+        "class D\n"
+        "  new ref create() => None\n"
+        "  fun dispose() => None\n"
+        "primitive P[A: Any val]\n"
+        "  fun f(c: Bool, d: Bool, p: S val, a: A): S val =>\n"
+        "    " + std::string(body) + "\n"
+        "actor Main\n"
+        "  new create(env: Env) =>\n"
+        "    P[U8].f(true, true, S, 1)\n"
+        "    P[U16].f(true, true, S, 1)\n"
+        "    P[String].f(true, true, S, \"\")";
+
+      TEST_COMPILE_IR(src.c_str());
+      TearDown();
+      SetUp();
+    }
+  }
+}
+
+TEST_F(RecoverTest, CanAutoRecover_IftypeInOtherControlFlowDeclaredTypes)
+{
+  const char* src =
+    "class Key\n"
+    "class Foo\n"
+    "  new create() => None\n"
+    "class Box[T]\n"
+    "  new create() => None\n"
+    "class Holder[A]\n"
+    "  var f: Foo val = Foo\n"
+    "  fun ref set(c: Bool) =>\n"
+    "    f = if c then iftype A <: U8 then Foo else Foo end else Foo end\n"
+    "class val V\n"
+    "  new ref create() => None\n"
+    "struct SBox[T]\n"
+    "  new create() => None\n"
+    "primitive Structs[A: Any val]\n"
+    // A sibling value names the narrowed A.
+    "  fun f(p: SBox[A] val, c: Bool, d: Bool, e: Bool): SBox[A] val =>\n"
+    "    if c then\n"
+    "      iftype A <: (U8 | U16) then\n"
+    "        if e then (if d then SBox[A] else p end) else p end\n"
+    "      else\n"
+    "        p\n"
+    "      end\n"
+    "    else\n"
+    "      p\n"
+    "    end\n"
+    "class Direct[A: Key #read]\n"
+    // An iftype around the `if` still narrows the declared type.
+    "  fun f(c: Bool, y: A->Foo ref): A->Foo ref =>\n"
+    "    iftype A <: Key val then\n"
+    "      if c then\n"
+    "        iftype A <: Key val then Foo else Foo end\n"
+    "      else\n"
+    "        Foo\n"
+    "      end\n"
+    "    else\n"
+    "      y\n"
+    "    end\n"
+    "struct DS\n"
+    "  new create() => None\n"
+    "class DirectStruct[A: Key #read]\n"
+    "  fun f(c: Bool, y: A->DS ref, s: DS val): A->DS ref =>\n"
+    "    iftype A <: Key val then\n"
+    "      if c then iftype A <: Key val then DS else s end else s end\n"
+    "    else\n"
+    "      y\n"
+    "    end\n"
+    "primitive P[A]\n"
+    "  fun bare(g: @{(Foo val)}, c: Bool) =>\n"
+    "    g(if c then iftype A <: U8 then Foo else Foo end else Foo end)\n"
+    "  fun to_iso(c: Bool): Foo iso^ =>\n"
+    "    if c then iftype A <: U8 then Foo else Foo end else Foo end\n"
+    "  fun to_trn(c: Bool): Foo trn^ =>\n"
+    "    if c then iftype A <: U8 then Foo else Foo end else Foo end\n"
+    "  fun returned(c: Bool): Foo val =>\n"
+    "    if c then\n"
+    "      return if c then iftype A <: U8 then Foo else Foo end else Foo end\n"
+    "    end\n"
+    "    Foo\n"
+    "  fun local(c: Bool) =>\n"
+    "    let x: Foo val =\n"
+    "      if c then iftype A <: U8 then Foo else Foo end else Foo end\n"
+    "  fun take(x: Foo val =\n"
+    "    if true then iftype A <: U8 then Foo else Foo end else Foo end)\n"
+    "  =>\n"
+    "    None\n"
+    "  fun argument(c: Bool) =>\n"
+    "    take(if c then iftype A <: U8 then Foo else Foo end else Foo end)\n"
+    "    take(where x =\n"
+    "      if c then iftype A <: U8 then Foo else Foo end else Foo end)\n"
+    "  fun element(c: Bool): Array[Foo val] =>\n"
+    "    [if c then iftype A <: U8 then Foo else Foo end else Foo end]\n"
+    "  fun type_argument(c: Bool): Box[A] val =>\n"
+    "    if c then iftype A <: U8 then Box[A] else Box[A] end else Box[A] end\n"
+    "  fun struct_type_argument(c: Bool, p: SBox[A] val): SBox[A] val =>\n"
+    "    if c then iftype A <: U8 then SBox[A] else SBox[A] end else p end\n"
+    // A `break` value isn't a value of the iftype, so the type that it has in
+    // the branch counts.
+    "class Breaks[A: Any val]\n"
+    "  fun narrowed(a: A, b: A, c: Bool): A =>\n"
+    "    while c do iftype A <: V then break a else break b end else b end\n"
+    "  fun in_if(a: A, b: A, c: Bool): A =>\n"
+    "    if c then\n"
+    "      while c do iftype A <: V then break a else break b end else b end\n"
+    "    else\n"
+    "      b\n"
+    "    end\n"
+    "class BreakViews[A: Key #read]\n"
+    "  fun f(c: Bool, d: Bool, y: A->Foo ref): Foo val =>\n"
+    "    while c do\n"
+    "      iftype A <: Key val then\n"
+    "        break if d then y else Foo end\n"
+    "      else\n"
+    "        break Foo\n"
+    "      end\n"
+    "    else\n"
+    "      Foo\n"
+    "    end\n"
+    "primitive Q[A: Any val]\n"
+    "  fun narrowed_value(c: Bool, a: A): V val =>\n"
+    "    if c then iftype A <: V val then a else V end else V end\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let y: Foo val = Foo\n"
+    "    Holder[U8].set(true)\n"
+    "    Direct[Key val].f(true, y)\n"
+    "    let ds: DS val = DS\n"
+    "    DirectStruct[Key val].f(true, ds, ds)\n"
+    "    P[U8].bare(@{(f: Foo val) => None}, true)\n"
+    "    P[U8].to_iso(true)\n"
+    "    P[U8].to_trn(true)\n"
+    "    P[U8].returned(true)\n"
+    "    P[U8].local(true)\n"
+    "    P[U8].argument(true)\n"
+    "    P[U8].take()\n"
+    "    P[U8].element(true)\n"
+    "    P[U8].type_argument(true)\n"
+    "    P[String].type_argument(true)\n"
+    "    P[U8].struct_type_argument(true, SBox[U8])\n"
+    "    let v: V val = V\n"
+    "    let b: SBox[U8] val = SBox[U8]\n"
+    "    Structs[U8].f(b, true, true, true)\n"
+    "    Q[V val].narrowed_value(true, v)\n"
+    "    Breaks[V val].narrowed(v, v, true)\n"
+    "    Breaks[U8].narrowed(1, 2, true)\n"
+    "    Breaks[V val].in_if(v, v, true)\n"
+    "    BreakViews[Key val].f(true, false, y)";
+
+  TEST_COMPILE_IR(src);
+}
+
+TEST_F(RecoverTest, CanAutoRecover_IftypeInOtherControlFlowUnionCall)
+{
+  // The types that the members of the union take combine into a `val`.
+  const char* args[] =
+  {
+    "if c then iftype A <: U8 then S else s end else s end",
+    "iftype A <: (U8 | U16) then\n"
+    "      if c then iftype A <: U8 then S else s end else s end\n"
+    "    else\n"
+    "      s\n"
+    "    end"
+  };
+
+  for(const char* kind : {"class", "struct"})
+  {
+    for(const char* recv : {"(I1 | I2)", "(I2 | I1)"})
+    {
+      for(const char* arg : args)
+      {
+        SCOPED_TRACE(std::string(kind) + " " + recv + ": " + arg);
+        std::string src = std::string(kind) + " S\n"
+          "  new create() => None\n"
+          "interface val I1\n"
+          "  fun take(x: S val)\n"
+          "interface val I2\n"
+          "  fun take(x: S box)\n"
+          "primitive T\n"
+          "  fun take(x: S box) => None\n"
+          "primitive P[A: Any val]\n"
+          "  fun f(r: " + recv + ", s: S val, c: Bool) =>\n"
+          "    r.take(" + arg + ")\n"
+          "actor Main\n"
+          "  new create(env: Env) =>\n"
+          "    P[U8].f(T, S, true)\n"
+          "    P[U32].f(T, S, true)";
+
+        TEST_COMPILE_IR(src.c_str());
+        TearDown();
+        SetUp();
+      }
+    }
+  }
+}
+
+TEST_F(RecoverTest, CantAutoRecover_IftypeInOtherControlFlow)
+{
+  const char* body_error = "function body isn't the result type";
+  const char* struct_error = "a struct can't be a member of a union type";
+
+  struct { const char* method; const char* error; } cases[] =
+  {
+    // Fits only with the narrowing of the iftype.
+    {"fun f[A: Key #read](c: Bool, y: A->Foo ref): A->Foo ref =>\n"
+      "    if c then iftype A <: Key val then Foo else y end else y end",
+      body_error},
+    {"fun f[A: Key #read](c: Bool, y: A->S ref): A->S ref =>\n"
+      "    if c then iftype A <: Key val then S else y end else y end",
+      struct_error},
+    {"fun f[A](c: Bool): Box[U8] val =>\n"
+      "    if c then iftype A <: U8 then Box[A] else Box[U8] end\n"
+      "    else Box[U8] end",
+      body_error},
+    {"fun f[A](c: Bool): Box[A] val =>\n"
+      "    if c then iftype A <: U8 then Box[U8] else Box[A] end\n"
+      "    else Box[A] end",
+      body_error},
+
+    // The type outside the outermost enclosed iftype counts, also through
+    // another control-flow expression.
+    {"fun f[A: Any val](c: Bool, d: Bool, a: A, b: A): A =>\n"
+      "    if c then\n"
+      "      iftype A <: Key val then if d then a else b end else b end\n"
+      "    else\n"
+      "      b\n"
+      "    end", body_error},
+    {"fun f[A: Any val](c: Bool, d: Bool, a: A, b: A): A =>\n"
+      "    if c then\n"
+      "      iftype A <: Key val then\n"
+      "        while d do break a else b end\n"
+      "      else\n"
+      "        b\n"
+      "      end\n"
+      "    else\n"
+      "      b\n"
+      "    end", body_error},
+
+    {"fun f[A: Any val, B: Any val](c: Bool, d: Bool, a: A, b: A): A =>\n"
+      "    if c then\n"
+      "      iftype A <: Key val then\n"
+      "        if d then iftype B <: U8 then a else a end else return b end\n"
+      "      else\n"
+      "        b\n"
+      "      end\n"
+      "    else\n"
+      "      b\n"
+      "    end", body_error},
+
+    // Not a constructor call, or one that can't be recovered.
+    {"fun f[A](c: Bool, r: Foo ref): Foo val =>\n"
+      "    if c then iftype A <: U8 then r else Foo end else Foo end",
+      body_error},
+    {"fun f[A](c: Bool, r: Foo ref): Holder val =>\n"
+      "    if c then iftype A <: U8 then Holder(r) else Holder(r) end\n"
+      "    else Holder(r) end", body_error},
+    {"fun f[A](c: Bool, s: S val): S val =>\n"
+      "    if c then iftype A <: U8 then S2 else s end else s end",
+      struct_error},
+
+    // The receiver is recovered before the constructor calls.
+    {"fun f[A](t: Taker iso, c: Bool, v: Foo val) =>\n"
+      "    t.take(if c then iftype A <: U8 then Foo else v end else v end)",
+      "receiver type is not a subtype of target type"},
+
+    // A partial application and an FFI call recover nothing.
+    {"fun f[A](c: Bool, s: S val) =>\n"
+      "    P~g(if c then iftype A <: U8 then S else s end else s end)",
+      struct_error},
+    {"fun f[A](c: Bool, s: S val) =>\n"
+      "    @ffi(if c then iftype A <: U8 then S else s end else s end)",
+      struct_error}
+  };
+
+  for(const auto& test : cases)
+  {
+    SCOPED_TRACE(test.method);
+    std::string src =
+      "use @ffi[None](s: S val)\n"
+      "class Key\n"
+      "class Foo\n"
+      "  new create() => None\n"
+      "class Holder\n"
+      "  new create(f: Foo ref) => None\n"
+      "class Box[T]\n"
+      "  new create() => None\n"
+      "struct S\n"
+      "  new create() => None\n"
+      "struct S2\n"
+      "  new create() => None\n"
+      "class Taker\n"
+      "  fun ref take(f: Foo val) => None\n"
+      "primitive P\n"
+      "  fun g(s: S val) => None\n"
+      "  " + std::string(test.method);
+
+    TEST_ERRORS_1(src.c_str(), test.error);
+    TearDown();
+    SetUp();
+  }
+}
+
+TEST_F(RecoverTest, CantAutoRecover_IftypeInOtherControlFlowErrorType)
+{
+  // The error has the type that the value has outside the iftype. Only an error
+  // for an iftype around the `if` shows the type of a branch.
+  const char* src =
+    "class val V\n"
+    "  new val create() => None\n"
+    "primitive P[A: Any val, B: Any val]\n"
+    "  fun f(c: Bool, a: A, b: A): A =>\n"
+    "    iftype B <: U8 then\n"
+    "      if c then iftype A <: V then a else b end else b end\n"
+    "    else\n"
+    "      b\n"
+    "    end";
+
+  DO(test_expected_error_with_frame(src, "ir",
+    "function body isn't the result type",
+    "this branch's value has type V val"));
+}
+
 TEST_F(RecoverTest, CantAutoRecover_ControlFlowInvalidBranches)
 {
   const char* src1 =
@@ -3473,8 +3864,7 @@ TEST_F(RecoverTest, CantAutoRecover_ControlFlowInvalidBranches)
   TearDown();
   SetUp();
 
-  // `iftype` inside `if` is not checked branch by branch against an outer
-  // target.
+  // An `iftype` inside an `if` doesn't narrow the declared type.
   const char* src4 =
     "class Key\n"
     "class Foo\n"
@@ -3596,18 +3986,23 @@ TEST_F(RecoverTest, CantAutoRecover_ControlFlowInvalidBranches)
   TearDown();
   SetUp();
 
-  // An inner struct-union `if` inside an `iftype` has no declared target from
-  // an outer `if`.
+  // The declared type is an `S val` only with the narrowing of an `iftype` that
+  // is inside an `if`. The other branches jump away, so only the inner `if` can
+  // form the union.
   const char* src13 =
     "class Key\n"
     "struct S\n"
     "  new create() => None\n"
     "class G[A: Key #read]\n"
-    "  fun f(c: Bool, d: Bool, s: S val): S val =>\n"
+    "  fun f(c: Bool, d: Bool, s: S val, y: A->S ref): A->S ref =>\n"
     "    if c then\n"
-    "      iftype A <: Key val then (if d then S else s end) else s end\n"
+    "      iftype A <: Key val then\n"
+    "        (if d then S else s end)\n"
+    "      else\n"
+    "        return y\n"
+    "      end\n"
     "    else\n"
-    "      s\n"
+    "      return y\n"
     "    end";
 
   TEST_ERRORS_1(src13, "can't be a member of a union");
