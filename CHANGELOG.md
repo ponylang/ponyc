@@ -776,6 +776,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix valid programs being rejected when a viewpoint depends on a type parameter ([PR #9254](https://github.com/ponylang/ponyc/pull/9254))
 - Fix rejection of intersection value patterns when only one member's `eq` returns `Bool` ([PR #9274](https://github.com/ponylang/ponyc/pull/9274))
 - Fix `recover` rejecting valid programs when the type is a viewpoint ([PR #9273](https://github.com/ponylang/ponyc/pull/9273))
+- Fix struct constructor calls not being recovered in the branches of an argument of a generic call ([PR #9278](https://github.com/ponylang/ponyc/pull/9278))
 
 ### Added
 
