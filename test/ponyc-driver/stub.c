@@ -7,12 +7,14 @@
 // "<role> argv[<i>]=<arg>" line each, then "<role> <SIG>=default|ignore|
 // handler" for SIGINT, SIGQUIT, SIGTERM, SIGHUP and SIGPIPE as they found them
 // at startup, then "<role> blocked=<SIG>,..." for those of the five and
-// SIGUSR1 that were blocked, then "<role> fd<N>=open|closed" for fds 0 to 2,
-// then "<role> extra-fds=<fd>,..." for the open fds from 3 to 255, other than
-// the compiler's handoff fd.
+// SIGUSR1 that were blocked, then "<role> stack-limit=<KB>" for the soft stack
+// limit, then "<role> fd<N>=open|closed" for fds 0 to 2, then
+// "<role> extra-fds=<fd>,..." for the open fds from 3 to 255, other than the
+// compiler's handoff fd.
 //
-// The compiler then checks that its first argument is --link-handoff=<fd>
-// naming a pipe on fd 3 or above (exit 99 otherwise), and does, in order:
+// The compiler then checks that its first argument is --link-handoff=<fd> or
+// --link-handoff=<fd>,<bytes>, with the fd a pipe on fd 3 or above (exit 99
+// otherwise), and does, in order:
 //   STUB_COMPILER_JOB=valid|unterminated|truncated|wrong-second|
 //                     empty-first|relative-first|short|long
 //       write that kind of job to the pipe. A valid one names STUB_PONYLINK
@@ -193,6 +195,11 @@ static void log_startup(const char* role, int argc, char* argv[])
   }
 
   log_line("%s blocked=%s", role, blocked);
+
+  struct rlimit stack;
+  getrlimit(RLIMIT_STACK, &stack);
+  log_line("%s stack-limit=%llu", role,
+    (unsigned long long)stack.rlim_cur / 1024);
 }
 
 static void write_all(int fd, const char* data, size_t len)

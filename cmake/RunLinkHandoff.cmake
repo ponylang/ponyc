@@ -684,9 +684,11 @@ endif()
 
 # Bad handoff options given to the compiler: an error, before anything else
 # (--version would otherwise succeed).
-# Values that aren't a number above 2 that fits an int are rejected as
-# invalid; a number naming a closed fd is rejected as not an open pipe.
-foreach(_value abc "" 0 1 2 99 3x 99999999999 +5)
+# The fd has to be a number above 2 that fits an int, and a stack limit after a
+# comma has to be a number above 0 that fits 64 bits. Other values are rejected
+# as invalid; a number naming a closed fd is rejected as not an open pipe.
+foreach(_value abc "" 0 1 2 99 3x 99999999999 +5 "3," 3,x 3,0 3,8x 3,-8
+    3,99999999999999999999)
     run_compiler(badhandoff "${_fixture}" "--link-handoff=${_value}" --version)
     if(_value STREQUAL "99")
         set(_expected "--link-handoff=99 is not an open pipe")
@@ -988,6 +990,34 @@ string(REPLACE "," ";" _fds "${CMAKE_MATCH_1}")
 list(FIND _fds "${_handoff_fd}" _found)
 if(NOT _found EQUAL -1)
     fail("cside-cloexec: ponylink has the handoff fd ${_handoff_fd} open"
+        "${_text}\nStub log:\n${_log}")
+endif()
+
+# ponyc raises the stack limit for the compiler. The ponylink that the compiler
+# starts for the first package has the user's limit, as the one that ponyc
+# starts for the last package does. The compiler then has the raised limit
+# again: the check of the second package needs more than the user's.
+include("${CMAKE_CURRENT_LIST_DIR}/DeepTypeChain.cmake")
+write_deep_type_chain("${_fixture}/deep")
+execute_process(COMMAND cp "${PONYC}" "${_cside}/bin/ponyc")
+execute_process(
+    COMMAND ${CMAKE_COMMAND} -E env "PONYPATH=${_packages}"
+        "STUB_LOG=${_fixture}/cside-stack.log"
+        "${LAUNCHER}" --stack-soft 1024
+        -- "${_cside}/bin/ponyc" -o out-cside-stack b deep
+    WORKING_DIRECTORY "${_fixture}"
+    OUTPUT_VARIABLE _stdout ERROR_VARIABLE _stderr)
+set(_text "${_stdout}${_stderr}")
+set(_log "")
+if(EXISTS "${_fixture}/cside-stack.log")
+    file(READ "${_fixture}/cside-stack.log" _log)
+endif()
+if(NOT _text MATCHES "(^|\n)exited 0\n")
+    fail("cside-stack: ponyc failed" "${_text}\nStub log:\n${_log}")
+endif()
+string(REGEX MATCHALL "ponylink stack-limit=[0-9]+" _limits "${_log}")
+if(NOT _limits STREQUAL "ponylink stack-limit=1024;ponylink stack-limit=1024")
+    fail("cside-stack: the ponylinks' stack limits are '${_limits}', not 1024"
         "${_text}\nStub log:\n${_log}")
 endif()
 

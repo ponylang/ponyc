@@ -14,6 +14,8 @@
 //   --ignore SIG          start the command with SIG ignored
 //   --block SIG           start the command with SIG blocked
 //   --close FD            start the command with FD closed
+//   --stack-soft KB       start the command with this soft stack limit
+//   --stack-hard KB       start the command with this hard stack limit
 //   --handoff-closed      insert --link-handoff=<fd> as the command's first
 //                         argument, naming the write end of a pipe whose read
 //                         end is closed
@@ -140,6 +142,8 @@ int main(int argc, char* argv[])
   const char* handoff_file = NULL;
   bool stderr_no_reader = false;
   bool fill_handoff = false;
+  long stack_soft = 0;
+  long stack_hard = 0;
   int command = -1;
 
   for(int i = 1; i < argc; i++)
@@ -192,6 +196,10 @@ int main(int argc, char* argv[])
       close_fd[close_count++] = atoi(argv[i + 1]);
     else if(strcmp(argv[i], "--handoff-file") == 0)
       handoff_file = argv[i + 1];
+    else if(strcmp(argv[i], "--stack-soft") == 0)
+      stack_soft = atol(argv[i + 1]);
+    else if(strcmp(argv[i], "--stack-hard") == 0)
+      stack_hard = atol(argv[i + 1]);
     else if((strcmp(argv[i], "--wait-file") == 0) ||
       (strcmp(argv[i], "--fifo-open") == 0) ||
       (strcmp(argv[i], "--signal") == 0) ||
@@ -253,6 +261,24 @@ int main(int argc, char* argv[])
 
     struct rlimit no_core = {0, 0};
     setrlimit(RLIMIT_CORE, &no_core);
+
+    if((stack_soft != 0) || (stack_hard != 0))
+    {
+      struct rlimit stack;
+      getrlimit(RLIMIT_STACK, &stack);
+
+      if(stack_soft != 0)
+        stack.rlim_cur = (rlim_t)stack_soft * 1024;
+
+      if(stack_hard != 0)
+        stack.rlim_max = (rlim_t)stack_hard * 1024;
+
+      if(setrlimit(RLIMIT_STACK, &stack) != 0)
+      {
+        perror("launcher: setrlimit");
+        _exit(127);
+      }
+    }
 
     // The pipe is made here so that no other process holds its read end.
     int stderr_pipe[2];

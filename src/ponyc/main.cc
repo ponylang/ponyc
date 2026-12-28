@@ -29,6 +29,7 @@ static const int exit_failed = PONYC_EXIT_FAILED;
 #include <fcntl.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/resource.h>
 #include <unistd.h>
 
 #include <string>
@@ -176,6 +177,30 @@ static void abandon_job(const std::vector<std::string>& job)
     pony_forward_wait(started);
 }
 
+// The stack limit that the compiler starts with, unless the user's is higher or
+// the hard limit is lower. The check of a type runs inside the check of the
+// type that led to it, so a long chain of types can need more than the usual
+// 8 MB.
+static const rlim_t compiler_stack_limit = PONY_COMPILER_STACK_SIZE;
+
+// Raise this process's soft stack limit from old to compiler_stack_limit, or to
+// the hard limit if that is lower. A program that this process starts then has
+// that limit. Returns the new limit, or 0 if the limit hasn't changed.
+static rlim_t raise_stack_limit(const struct rlimit& old)
+{
+  struct rlimit raised = old;
+  raised.rlim_cur = compiler_stack_limit;
+
+  if(raised.rlim_cur > raised.rlim_max)
+    raised.rlim_cur = raised.rlim_max;
+
+  if((raised.rlim_cur <= old.rlim_cur) ||
+    (setrlimit(RLIMIT_STACK, &raised) != 0))
+    return 0;
+
+  return raised.rlim_cur;
+}
+
 int main(int argc, char* argv[])
 {
   if(!open_standard_fds())
@@ -206,6 +231,14 @@ int main(int argc, char* argv[])
   }
 
   std::string handoff = PONYC_LINK_HANDOFF_OPT + std::to_string(fds[1]);
+  struct rlimit stack_limit;
+  rlim_t raised = 0;
+
+  if(getrlimit(RLIMIT_STACK, &stack_limit) == 0)
+    raised = raise_stack_limit(stack_limit);
+
+  if(raised != 0)
+    handoff += "," + std::to_string(stack_limit.rlim_cur);
 
   // argv[0] stays as the user gave it, for the compiler's messages and for
   // finding its own path where that depends on argv[0].
@@ -224,6 +257,12 @@ int main(int argc, char* argv[])
     compiler_argv.data(), PONY_FORWARD_UNLESS_SIGNALED,
     PONY_FORWARD_INHERITED_MASK);
   close(fds[1]);
+
+  // ponylink doesn't get the raised limit: glibc also uses it as the size of
+  // each thread's stack, and ponylink's many threads could then need more
+  // address space than a `ulimit -v` allows.
+  if(raised != 0)
+    setrlimit(RLIMIT_STACK, &stack_limit);
 
   if(started.kind == pony_forward_spawn_t::CANCELLED)
   {
@@ -303,9 +342,15 @@ int main(int argc, char* argv[])
       {
         std::string name = std::string(PONY_COMPILER_NAME) + " (pid " +
           std::to_string((int)pid) + ")";
+        std::string limit;
+
+        if(raised != 0)
+          limit = " after `ulimit -S -s " + std::to_string(raised / 1024) + "`";
+
         fprintf(stderr, "Error:\nponyc: %s; to debug the compiler, run %s with"
-          " the same arguments\n", pony_describe_command_status(compiled,
-          name.c_str(), compiler_path.c_str()).c_str(), compiler_path.c_str());
+          " the same arguments%s\n", pony_describe_command_status(compiled,
+          name.c_str(), compiler_path.c_str()).c_str(), compiler_path.c_str(),
+          limit.c_str());
       }
 
       finish(signaled(compiled.value));

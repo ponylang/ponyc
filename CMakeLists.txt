@@ -957,6 +957,9 @@ else()
     add_subdirectory(src/libponyc)
     add_subdirectory(src/libponylto)
     add_subdirectory(src/libponyrt)
+    # The compiler's stack size in bytes. On POSIX, src/ponyc/main.cc adjusts it
+    # to the user's limits.
+    set(PONY_COMPILER_STACK_SIZE 268435456)
     add_subdirectory(src/ponyc-compiler)
     add_subdirectory(src/ponylink)
 
@@ -1366,6 +1369,13 @@ else()
             -DPONYC=$<TARGET_FILE:ponyc>
             -DPONY_SSL_FLAG=${PONY_SSL_FLAG}
             -P ${CMAKE_SOURCE_DIR}/cmake/RunLldbExitStatus.cmake)
+
+    add_test(NAME compiler-stack
+        COMMAND ${CMAKE_COMMAND}
+            -DPONYC=$<TARGET_FILE:ponyc>
+            -DWORKDIR=${PONY_OUTPUT_DIR}
+            -P ${CMAKE_SOURCE_DIR}/cmake/RunCompilerStack.cmake)
+    set_tests_properties(compiler-stack PROPERTIES LABELS ci-core)
 
     if(WIN32)
         add_test(NAME ponyc-driver

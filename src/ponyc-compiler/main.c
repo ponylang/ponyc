@@ -127,8 +127,10 @@ static void die_with_parent(pid_t parent, int fd)
 
 // Take the handoff option ponyc (the driver) passes as the first argument, if
 // it is there, and remove it from argv so that nothing after this sees it.
-// Sets *fd to the pipe's fd when the result is LINK_HANDOFF_TAKEN.
-static link_handoff_t take_link_handoff(int* argc, char* argv[], int* fd)
+// When the result is LINK_HANDOFF_TAKEN, sets *fd to the pipe's fd, and
+// *stack_limit to the option's stack limit or to 0 if it has none.
+static link_handoff_t take_link_handoff(int* argc, char* argv[], int* fd,
+  uint64_t* stack_limit)
 {
   size_t prefix_len = strlen(PONYC_LINK_HANDOFF_OPT);
 
@@ -139,11 +141,20 @@ static link_handoff_t take_link_handoff(int* argc, char* argv[], int* fd)
   char* end;
   errno = 0;
   long n = strtol(value, &end, 10);
+  unsigned long long limit = 0;
+  bool limit_ok = true;
+
+  if(*end == ',')
+  {
+    const char* digits = end + 1;
+    limit = strtoull(digits, &end, 10);
+    limit_ok = (*digits >= '0') && (*digits <= '9') && (limit != 0);
+  }
 
   // The driver opens fds 0 to 2 before it creates the pipe, so a handoff on
   // one of them is a mistake that would send the job to the terminal.
   if((*value < '0') || (*value > '9') || (*end != '\0') || (errno != 0) ||
-    (n <= 2) || (n > INT32_MAX))
+    (n <= 2) || (n > INT32_MAX) || !limit_ok)
   {
     fprintf(stderr, "Error:\nponyc-compiler: invalid %s%s\n",
       PONYC_LINK_HANDOFF_OPT, value);
@@ -168,6 +179,7 @@ static link_handoff_t take_link_handoff(int* argc, char* argv[], int* fd)
   (*argc)--;
   argv[*argc] = NULL;
   *fd = (int)n;
+  *stack_limit = (uint64_t)limit;
   return LINK_HANDOFF_TAKEN;
 }
 #endif
@@ -175,12 +187,13 @@ static link_handoff_t take_link_handoff(int* argc, char* argv[], int* fd)
 int main(int argc, char* argv[])
 {
   int handoff_fd = -1;
+  uint64_t link_stack_limit = 0;
 
 #ifdef PLATFORM_IS_POSIX_BASED
   // Read before die_with_parent, which checks that the parent hasn't changed.
   pid_t parent = getppid();
 
-  switch(take_link_handoff(&argc, argv, &handoff_fd))
+  switch(take_link_handoff(&argc, argv, &handoff_fd, &link_stack_limit))
   {
     case LINK_HANDOFF_NONE:
       break;
@@ -197,6 +210,7 @@ int main(int argc, char* argv[])
   pass_opt_t opt;
   pass_opt_init(&opt);
 
+  opt.link_stack_limit = link_stack_limit;
   opt.release = true;
   opt.output = ".";
   opt.ast_print_width = get_width();
