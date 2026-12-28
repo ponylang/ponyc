@@ -287,6 +287,33 @@ static ast_t* alias_outside_nominal(ast_t* type)
   }
 }
 
+// forbidden_kind for a type as it's written. After a viewpoint, a union can
+// become one type: `(I1 iso | I1 ref)` becomes `I1 val` after `val->`. So a
+// union that is one type apart from the capabilities counts as that type.
+static const char* forbidden_written_kind(ast_t* member, pass_opt_t* opt)
+{
+  ast_t* type = member;
+
+  while(ast_id(type) == TK_ARROW)
+    type = ast_childidx(type, 1);
+
+  if(ast_id(type) != TK_UNIONTYPE)
+    return forbidden_kind(type);
+
+  ast_t* members = type_union_members(type);
+  ast_t* first = ast_child(members);
+  bool one_type = true;
+
+  for(ast_t* m = ast_sibling(first); one_type && (m != NULL);
+    m = ast_sibling(m))
+    one_type = is_subtype_ignore_cap(m, first, NULL, opt) &&
+      is_subtype_ignore_cap(first, m, NULL, opt);
+
+  const char* kind = forbidden_kind(one_type ? first : type);
+  ast_free_unattached(members);
+  return kind;
+}
+
 // Appends the members of `isect` to `members`, with the members of nested
 // intersections and of aliases to intersections in place of them.
 static void collect_members(ast_t* isect, ast_t* members, alias_memo_t* seen,
@@ -416,7 +443,8 @@ static bool check_isect(isect_check_t* check, ast_t* isect)
 
   for(ast_t* m = first; ok && (m != NULL); m = ast_sibling(m))
   {
-    const char* kind = forbidden_kind(m);
+    const char* kind = check->kinds_only ? forbidden_written_kind(m, opt) :
+      forbidden_kind(m);
 
     if(kind != NULL)
     {
@@ -857,12 +885,13 @@ bool isect_types_valid_outside_typeargs(ast_t* type, pass_opt_t* opt)
   return walk_with_memos(&check, type, AMP_TYPE);
 }
 
-bool check_viewed_alias_isects(pass_opt_t* opt, ast_t* ref)
+bool check_viewed_alias_isects(pass_opt_t* opt, ast_t* ref,
+  bool in_alias_constraint)
 {
   pony_assert(ast_id(ref) == TK_TYPEALIASREF);
   isect_check_t check = new_check(opt, ref);
   check.kinds_only = true;
-  check.defer_alias_params = true;
+  check.defer_alias_params = !in_alias_constraint;
   return walk_with_memos(&check, ref, AMP_TYPE);
 }
 

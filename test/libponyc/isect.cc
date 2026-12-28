@@ -1733,6 +1733,41 @@ TEST_F(IsectTest, RecursiveAliasInTheConstraintOfAnAlias)
 #undef CONSTRAINT
 }
 
+// The viewpoint is applied to the interface for the lambda type, so the type no
+// longer names the alias L.
+TEST_F(IsectTest, RecursiveAliasInALambdaTypeBehindAViewpoint)
+{
+#define LAMBDA_VIEW(alias, use) \
+  KEPT_VIEWS \
+  "type L[A: K #read] is {(Array[A->((I1 iso & I2 ref) | N)])} val\n" \
+  alias \
+  "class X\n" \
+  "  fun f(x: " use ") => None\n" MAIN
+
+  VALID(LAMBDA_VIEW("type P[A: K #read] is (None | Array[val->L[A]])\n",
+    "P[K val]"));
+  INVALID(LAMBDA_VIEW(
+    "type P[A: K #read, B: (None | Array[val->L[A]])] is B\n",
+    "P[K val, None]"), CAPS("A #read->I1 iso", "A #read->I2 ref"));
+#undef LAMBDA_VIEW
+}
+
+// After the viewpoint, both members of the union are the same interface.
+TEST_F(IsectTest, RecursiveAliasWithAUnionThatTheViewpointFolds)
+{
+#define FOLDED(type) \
+  KEPT_VIEWS \
+  "interface J[A: Any #any]\n" \
+  "  fun j()\n" \
+  "type U[A: Any #any] is (J[A] iso | J[A] ref)\n" \
+  "class X\n" \
+  "  fun f(x: " type ") => None\n" MAIN
+
+  VALID(FOLDED("Array[val->(I1 ref & ref->U[N])]"));
+  VALID(FOLDED("Array[val->((I1 ref & U[U8]) | N)]"));
+#undef FOLDED
+}
+
 // A class can't be a member of an intersection, whatever the viewpoint is.
 TEST_F(IsectTest, RecursiveAliasWithAClassInTheIntersection)
 {

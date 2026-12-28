@@ -1970,8 +1970,10 @@ static ast_t* place_of(ast_t* type)
 // alias's expansion doesn't contain. If the type is in the interface for a
 // lambda type in an alias, and names a type parameter, its intersection types
 // are checked for each use of the alias. Then a TK_TYPE holds what a TK_NONE
-// does, and a TK_TYPEARGS what a TK_SEQ does. Entries are in the order flatten
-// removed them. The data of an entry is the place of the type (place_of).
+// does, and a TK_TYPEARGS what a TK_SEQ does. A TK_TYPEPARAM holds what a
+// TK_NONE does, from the constraint of an alias's type parameter. No use of the
+// alias checks that. Entries are in the order flatten removed them. The data of
+// an entry is the place of the type (place_of).
 static void defer_entry(pass_opt_t* opt, ast_t* entry)
 {
   if(opt->deferred_viewpoint_types == NULL)
@@ -2007,9 +2009,26 @@ static void defer_unused_typearg(pass_opt_t* opt, ast_t* arg)
   defer_type(opt, TK_TYPEARGS, arg);
 }
 
+// Whether `type` is in the constraint of an alias's type parameter.
+static bool in_alias_constraint(ast_t* type)
+{
+  ast_t* child = type;
+
+  for(ast_t* p = ast_parent(type); p != NULL; child = p, p = ast_parent(p))
+  {
+    if(ast_id(p) == TK_TYPEPARAM)
+      return (child == ast_childidx(p, 1)) &&
+        (ast_id(ast_parent(ast_parent(p))) == TK_TYPE);
+  }
+
+  return false;
+}
+
 static void defer_ref_only(pass_opt_t* opt, ast_t* ref)
 {
-  defer_type(opt, checked_at_uses(opt, ref) ? TK_TYPE : TK_NONE, ref);
+  token_id kind = checked_at_uses(opt, ref) ? TK_TYPE :
+    (in_alias_constraint(ref) ? TK_TYPEPARAM : TK_NONE);
+  defer_type(opt, kind, ref);
 }
 
 // Record what viewpoint_type removes from the tree when it adapts `type`.
@@ -2135,11 +2154,13 @@ bool flatten_check_deferred_types(pass_opt_t* opt)
       ast_set_unlisted_parent(entry,
         ast_childidx(place, (ast_id(place) == TK_IFTYPE) ? 2 : 7));
 
-    if((ast_id(entry) == TK_NONE) || (ast_id(entry) == TK_TYPE))
+    if((ast_id(entry) == TK_NONE) || (ast_id(entry) == TK_TYPE) ||
+      (ast_id(entry) == TK_TYPEPARAM))
     {
       ast_t* ref = ast_child(entry);
       entry_ok = check_alias_ref_constraints(opt, ref) &&
-        ((ast_id(entry) == TK_TYPE) || check_viewed_alias_isects(opt, ref));
+        ((ast_id(entry) == TK_TYPE) ||
+          check_viewed_alias_isects(opt, ref, ast_id(entry) == TK_TYPEPARAM));
 
       if(entry_ok && typealias_ref_needs_cap_unfold(ref))
         entry_ok = !type_report_refused_cap(opt, ref, ref);
