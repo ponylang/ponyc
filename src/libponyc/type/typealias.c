@@ -523,7 +523,9 @@ typedef enum unfold_mode_t
 // inside it compares a union member whose unfold is in progress as written, and
 // that gives the same answer as comparing its unfold (same_member in reify.c).
 // It also keeps such an alias as a reference with a capability or a modifier,
-// and that is the same type as its unfold with them.
+// and that is the same type as its unfold with them. The exception is an unfold
+// that needs itself (is_being_unfolded). Only an invalid constraint can cause
+// one.
 typedef struct unfold_memo_entry_t
 {
   ast_t* ref;
@@ -1291,6 +1293,26 @@ void unfold_scope_end()
   unfold_scopes--;
 }
 
+// A call of typealias_unfold_impl that hasn't returned yet.
+typedef struct unfold_call_t
+{
+  unfold_memo_entry_t* key;
+  struct unfold_call_t* outer;
+} unfold_call_t;
+
+static __pony_thread_local unfold_call_t* unfold_calls;
+
+static bool is_being_unfolded(unfold_memo_entry_t* key)
+{
+  for(unfold_call_t* c = unfold_calls; c != NULL; c = c->outer)
+  {
+    if((c->key->hash == key->hash) && unfold_memo_cmp(c->key, key))
+      return true;
+  }
+
+  return false;
+}
+
 static ast_t* typealias_unfold_impl(ast_t* typealiasref, unfold_mode_t mode,
   bool flat)
 {
@@ -1338,6 +1360,18 @@ static ast_t* typealias_unfold_impl(ast_t* typealiasref, unfold_mode_t mode,
 
     return r;
   }
+
+  // With `type Al[X] is X!`, a `!` goes on a viewpoint in `A: Al[A->B]`. That
+  // needs the capability of A, so it needs this constraint of A again. There's
+  // no result then. A constraint that comes down to a viewpoint is an error.
+  if(is_being_unfolded(&key))
+  {
+    unfold_leave();
+    return NULL;
+  }
+
+  unfold_call_t call = {&key, unfold_calls};
+  unfold_calls = &call;
 
   size_t chain = unfold_depth;
 
@@ -1484,6 +1518,8 @@ static ast_t* typealias_unfold_impl(ast_t* typealiasref, unfold_mode_t mode,
   }
 
   ponyint_pool_free_size(cap * sizeof(unfold_def_t*), pushed);
+
+  unfold_calls = call.outer;
 
   // Recorded before the position stamps, which belong to this reference. With
   // no scope open, the memo ends with the outermost unfold, so that one isn't
