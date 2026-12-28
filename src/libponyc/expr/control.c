@@ -1165,7 +1165,7 @@ bool expr_if(pass_opt_t* opt, ast_t* ast)
 }
 
 static bool control_branches_check_fit(pass_opt_t* opt, ast_t* control,
-  ast_t* target, control_fit_t fit, bool retype, ast_t* enclosed,
+  ast_t* target, control_fit_t fit, bool retype, ast_t* outer,
   errorframe_t* errorf);
 
 ast_t* iftype_of_value(ast_t* value)
@@ -1228,27 +1228,26 @@ ast_t* type_at_outer(pass_opt_t* opt, ast_t* type, ast_t* from,
     NULL);
 }
 
-// The enclosed iftype for the branches of `inner`, a control-flow expression
-// that is the value of a branch of `control`. An iftype is enclosed if its
-// value goes through a control-flow expression of another kind. Then its
-// condition doesn't narrow the type that the value must fit, and the types of
-// its values count as they are outside of it. A `break` that leaves an iftype
-// gives its value to the loop, so it isn't a value of that iftype. `enclosed`
-// is the result for the branches of `control`: the outermost enclosed iftype,
-// or NULL if there is none.
-static ast_t* enclosed_iftype(ast_t* control, ast_t* inner, ast_t* enclosed)
+// `control` is a control-flow expression in a value that goes to a declared
+// type. The result is the outermost control-flow expression in that value that
+// is around the branches of `control` and isn't an iftype, or NULL if there is
+// none. It can be `control` itself, but not an expression around the whole
+// value, such as an `if` around a `let`. The type of a branch's value or a
+// `break` value counts as it is at the result, outside of each iftype in
+// between, and the condition of such an iftype doesn't narrow the type that the
+// value must fit. `outer` is the result for the control-flow expression that
+// has `control` as the value of a branch or a `break`. It is NULL if `control`
+// is the whole value.
+static ast_t* value_outer(ast_t* control, ast_t* outer)
 {
-  if(enclosed != NULL)
-    return enclosed;
-
-  return ((ast_id(control) != TK_IFTYPE_SET) &&
-    (ast_id(inner) == TK_IFTYPE_SET)) ? inner : NULL;
+  return ((outer != NULL) || (ast_id(control) == TK_IFTYPE_SET)) ?
+    outer : control;
 }
 
 // Whether `value`, a branch's value of type `type`, fits `target`. `value` is
-// NULL for a part of a branch's value. `enclosed` is as for enclosed_iftype.
+// NULL for a part of a branch's value. `outer` is from value_outer.
 static bool branch_value_fits(pass_opt_t* opt, ast_t* value, ast_t* type,
-  ast_t* target, control_fit_t fit, ast_t* enclosed, errorframe_t* errorf)
+  ast_t* target, control_fit_t fit, ast_t* outer, errorframe_t* errorf)
 {
   if(fit == CONTROL_FIT_FFI)
     return ffi_void_star_param(target, type, opt) ||
@@ -1259,7 +1258,7 @@ static bool branch_value_fits(pass_opt_t* opt, ast_t* value, ast_t* type,
   ast_t* recovered = (recover && (value != NULL)) ?
     recovered_newref_type(target, value, opt) : NULL;
   ast_t* inside = (recovered != NULL) ? recovered : type;
-  ast_t* outside = type_at_outer(opt, inside, value, enclosed);
+  ast_t* outside = type_at_outer(opt, inside, value, outer);
   bool fits = (outside != NULL) &&
     value_type_fits(outside, target, bare, errorf, opt);
 
@@ -1298,11 +1297,9 @@ static bool branch_is_ignored(pass_opt_t* opt, ast_t* branch)
 // Whether a branch (or loop break value) fits `target`, or has an error that is
 // already reported. If not, adds to `errorf` why, at the value that doesn't
 // fit. When `retype` is true, a nested control expression at the end of the
-// branch that fits is given `target` as its type. `branch` is a branch of
-// `control`, and `enclosed` is as for enclosed_iftype.
+// branch that fits is given `target` as its type. `outer` is from value_outer.
 static bool branch_check_fit(pass_opt_t* opt, ast_t* branch, ast_t* target,
-  control_fit_t fit, bool retype, ast_t* control, ast_t* enclosed,
-  errorframe_t* errorf)
+  control_fit_t fit, bool retype, ast_t* outer, errorframe_t* errorf)
 {
   if(branch_is_ignored(opt, branch))
     return true;
@@ -1322,11 +1319,10 @@ static bool branch_check_fit(pass_opt_t* opt, ast_t* branch, ast_t* target,
 
   // The type of an iftype that has no valid type of its own doesn't count.
   // Check its branches, which also gives it a type if `retype` is true.
-  bool no_own_type = (enclosed == NULL) &&
-    (ast_id(control) == TK_IFTYPE_SET) && iftype_used_declared_target(branch);
+  bool no_own_type = (outer == NULL) && iftype_used_declared_target(branch);
 
   if(!no_own_type && branch_value_fits(opt, value, branch_type, target, fit,
-    enclosed, (errorf != NULL) ? &info : NULL))
+    outer, (errorf != NULL) ? &info : NULL))
     return true;
 
   ast_t* inner = (fit == CONTROL_FIT_FFI) ?
@@ -1336,7 +1332,7 @@ static bool branch_check_fit(pass_opt_t* opt, ast_t* branch, ast_t* target,
   {
     if(errorf != NULL)
     {
-      ast_t* outside = type_at_outer(opt, branch_type, value, enclosed);
+      ast_t* outside = type_at_outer(opt, branch_type, value, outer);
       ast_error_frame(errorf, value,
         "this branch's value has type %s, which isn't a subtype of %s",
         ast_print_type((outside != NULL) ? outside : branch_type,
@@ -1353,8 +1349,8 @@ static bool branch_check_fit(pass_opt_t* opt, ast_t* branch, ast_t* target,
 
   errorframe_discard(&info);
 
-  if(!control_branches_check_fit(opt, inner, target, fit, retype,
-    enclosed_iftype(control, inner, enclosed), errorf))
+  if(!control_branches_check_fit(opt, inner, target, fit, retype, outer,
+    errorf))
     return false;
 
   if(retype)
@@ -1368,18 +1364,17 @@ typedef struct branch_fit_ctx_t
   ast_t* target;
   control_fit_t fit;
   bool retype;
-  ast_t* control;
-  ast_t* enclosed;
+  ast_t* outer;
   errorframe_t* errorf;
 } branch_fit_ctx_t;
 
 // The type that a branch must fit, when the control-flow expression that it's a
 // branch of must fit `target`. `store` has the narrowings of the branch, or is
-// NULL or a TK_NONE if it has none. `enclosed` is as for enclosed_iftype. The
-// caller frees the result if it isn't `target`.
-static ast_t* branch_target(ast_t* target, ast_t* store, ast_t* enclosed)
+// NULL or a TK_NONE if it has none. `outer` is from value_outer. The caller
+// frees the result if it isn't `target`.
+static ast_t* branch_target(ast_t* target, ast_t* store, ast_t* outer)
 {
-  if((store == NULL) || (ast_id(store) == TK_NONE) || (enclosed != NULL))
+  if((store == NULL) || (ast_id(store) == TK_NONE) || (outer != NULL))
     return target;
 
   ast_t* narrowed = ast_dup(target);
@@ -1392,9 +1387,9 @@ static bool fit_branch_cb(pass_opt_t* opt, ast_t* branch,
 {
   branch_fit_ctx_t* ctx = (branch_fit_ctx_t*)raw_ctx;
 
-  ast_t* target = branch_target(ctx->target, narrowing_store, ctx->enclosed);
+  ast_t* target = branch_target(ctx->target, narrowing_store, ctx->outer);
   bool ok = branch_check_fit(opt, branch, target, ctx->fit, ctx->retype,
-    ctx->control, ctx->enclosed, ctx->errorf);
+    ctx->outer, ctx->errorf);
 
   if(target != ctx->target)
     ast_free_unattached(target);
@@ -1403,14 +1398,15 @@ static bool fit_branch_cb(pass_opt_t* opt, ast_t* branch,
 }
 
 // Whether each non-jumping value-producing branch (and loop break value) of
-// `control` fits `target`, a declared type. The then branch of an iftype that
-// isn't enclosed is checked against `target` with the condition's narrowings.
-// `enclosed` is as for enclosed_iftype.
+// `control` fits `target`, a declared type. If value_outer gives NULL for an
+// iftype, its then branch is checked against `target` with the condition's
+// narrowings. `outer` is the parameter of value_outer for `control`.
 static bool control_branches_check_fit(pass_opt_t* opt, ast_t* control,
-  ast_t* target, control_fit_t fit, bool retype, ast_t* enclosed,
+  ast_t* target, control_fit_t fit, bool retype, ast_t* outer,
   errorframe_t* errorf)
 {
-  branch_fit_ctx_t ctx = { target, fit, retype, control, enclosed, errorf };
+  branch_fit_ctx_t ctx = { target, fit, retype, value_outer(control, outer),
+    errorf };
   return for_each_control_branch(opt, control, fit_branch_cb, &ctx);
 }
 
@@ -1471,8 +1467,7 @@ bool iftype_fits(pass_opt_t* opt, ast_t* value, ast_t* target,
 typedef struct check_branches_ctx_t
 {
   branch_check_t check;
-  ast_t* control;
-  ast_t* enclosed;
+  ast_t* outer;
   ast_t* then_branch;
   void* ctx;
 } check_branches_ctx_t;
@@ -1482,11 +1477,11 @@ static bool check_branches_cb(pass_opt_t* opt, ast_t* branch,
 {
   check_branches_ctx_t inner = *(check_branches_ctx_t*)raw_ctx;
 
-  if((narrowing_store != NULL) && (inner.enclosed == NULL))
+  if((narrowing_store != NULL) && (inner.outer == NULL))
     inner.then_branch = branch;
 
   if(branch_is_ignored(opt, branch) ||
-    inner.check(opt, branch, inner.then_branch, inner.enclosed, inner.ctx))
+    inner.check(opt, branch, inner.then_branch, inner.outer, inner.ctx))
     return true;
 
   ast_t* control = control_of_value(branch, opt);
@@ -1494,8 +1489,7 @@ static bool check_branches_cb(pass_opt_t* opt, ast_t* branch,
   if(control == NULL)
     return false;
 
-  inner.enclosed = enclosed_iftype(inner.control, control, inner.enclosed);
-  inner.control = control;
+  inner.outer = value_outer(control, inner.outer);
   return for_each_control_branch(opt, control, check_branches_cb, &inner);
 }
 
@@ -1503,9 +1497,13 @@ bool control_check_branches(pass_opt_t* opt, ast_t* value, branch_check_t check,
   void* ctx)
 {
   ast_t* control = control_of_value(value, opt);
-  check_branches_ctx_t check_ctx = {check, control, NULL, NULL, ctx};
-  return (control != NULL) &&
-    for_each_control_branch(opt, control, check_branches_cb, &check_ctx);
+
+  if(control == NULL)
+    return false;
+
+  check_branches_ctx_t check_ctx = {check, value_outer(control, NULL), NULL,
+    ctx};
+  return for_each_control_branch(opt, control, check_branches_cb, &check_ctx);
 }
 
 bool control_or_newref_fits(pass_opt_t* opt, ast_t* value, ast_t* target,
@@ -1654,12 +1652,11 @@ static bool branch_types_pass(pass_opt_t* opt, ast_t* control,
 typedef struct branch_unrecovered_ctx_t
 {
   ast_t* target;
-  ast_t* control;
-  ast_t* enclosed;
+  ast_t* outer;
 } branch_unrecovered_ctx_t;
 
 static bool branch_types_fit_unrecovered(pass_opt_t* opt, ast_t* control,
-  ast_t* target, ast_t* enclosed);
+  ast_t* target, ast_t* outer);
 
 // Whether `type`, the type of a leaf branch, fits `target` without
 // constructor recovery. Constructor recovery applies only when `type` is a
@@ -1687,14 +1684,13 @@ static bool fit_unrecovered_branch_cb(pass_opt_t* opt, ast_t* branch,
     return true;
 
   branch_unrecovered_ctx_t* ctx = (branch_unrecovered_ctx_t*)raw_ctx;
-  ast_t* target = branch_target(ctx->target, narrowing_store, ctx->enclosed);
+  ast_t* target = branch_target(ctx->target, narrowing_store, ctx->outer);
   bool ok;
   ast_t* inner = control_of_value(branch, opt);
 
   if(inner != NULL)
   {
-    ok = branch_types_fit_unrecovered(opt, inner, target,
-      enclosed_iftype(ctx->control, inner, ctx->enclosed));
+    ok = branch_types_fit_unrecovered(opt, inner, target, ctx->outer);
   } else {
     ast_t* value = branch_value(branch);
     ast_t* type = (value != NULL) ? ast_type(value) : NULL;
@@ -1708,11 +1704,12 @@ static bool fit_unrecovered_branch_cb(pass_opt_t* opt, ast_t* branch,
 }
 
 // Whether each non-jumping value-producing branch (and loop break value) of
-// `control` fits `target` without constructor recovery.
+// `control` fits `target` without constructor recovery. `outer` is the
+// parameter of value_outer for `control`.
 static bool branch_types_fit_unrecovered(pass_opt_t* opt, ast_t* control,
-  ast_t* target, ast_t* enclosed)
+  ast_t* target, ast_t* outer)
 {
-  branch_unrecovered_ctx_t ctx = { target, control, enclosed };
+  branch_unrecovered_ctx_t ctx = { target, value_outer(control, outer) };
   return for_each_control_branch(opt, control, fit_unrecovered_branch_cb,
     &ctx);
 }
