@@ -12068,6 +12068,170 @@ TEST_F(ProvidedSpecializationsTest, LocalGuardWrittenDifferentlyReplacesAll)
   }
 }
 
+// An alias with a `!` or a `^` is the same type as what it names with that `!`
+// or `^`, whatever the capability of a type parameter in it is.
+TEST_F(ProvidedSpecializationsTest, GuardWithAModifierOnAnAlias)
+{
+  const struct
+  {
+    const char* cap;
+    const char* x;
+    const char* y;
+    bool same;
+  } rows[] =
+  {
+    {"#any", "N <: Id[M]!", "N <: M!", true},
+    {"#any", "N <: Id[M]^", "N <: M^", true},
+    {"#any", "N <: Id[Id[M]]!", "N <: M!", true},
+    {"#any", "N <: Aliased[M]", "N <: M!", true},
+    {"#any", "N <: (Id[M]! | D box)", "N <: (M! | D box)", true},
+    {"#any", "N <: And[M]!", "N <: (M! & J tag)", true},
+    {"#any", "N <: Arg[M]", "N <: G[M!] ref", true},
+    {"#any", "N <: IdArg[M]", "N <: G[M!] ref", true},
+    {"#any", "N <: Rec[M]!", "N <: (M! | G[Rec[M]] ref)", true},
+    {"#any", "N <: Id[M]! and M <: C tag", "M <: C tag and N <: M!", true},
+    {"iso", "N <: Id[M]!", "N <: M!", true},
+    {"iso", "N <: Id[M]!", "N <: M", false},
+    {"trn", "N <: Id[M]!", "N <: M", false},
+    {"#send", "N <: Id[M]!", "N <: M", false},
+    {"#any", "N <: Id[M]!", "N <: M^", false},
+    {"#any", "N <: Id[M]^", "N <: M!", false},
+    {"#any", "N <: Id[M]!", "N <: M", false},
+
+    // The order of the modifiers makes a difference if `M` can be ephemeral.
+    {"#any", "N <: StarAl[M]^", "N <: M!", true},
+    {"#any*", "N <: StarAl[M]^", "N <: M!", false},
+    {"#any*", "N <: StarAl[M]^", "N <: StarId[M!]^", true},
+
+    // A `!` or a `^` makes no difference for these.
+    {"ref", "N <: Id[M]!", "N <: M!", true},
+    {"ref", "N <: Id[M]^", "N <: M^", true},
+    {"ref", "N <: Aliased[M]", "N <: M!", true},
+    {"ref", "N <: M!", "N <: M", true},
+    {"val", "N <: Id[M]!", "N <: M!", true},
+    {"#read", "N <: Id[M]!", "N <: M!", true},
+    {"box", "N <: M!", "N <: M", true},
+    {"tag", "N <: M!", "N <: M^", true},
+    {"#share", "N <: Id[M!]^", "N <: M", true},
+    {"#alias", "N <: M!", "N <: M", true},
+    {"#read", "N <: (Id[M] | D box)", "N <: (M! | D box!)", true}
+  };
+
+  for(const auto& row : rows)
+  {
+    SCOPED_TRACE(std::string(row.cap) + ": " + row.x + " and " + row.y);
+    TearDown();
+    SetUp();
+    std::string method = std::string("  fun k[M: C ") + row.cap +
+      ", N: Any #any](): U8";
+    std::string src = std::string("interface J\n"
+      "class C\n"
+      "class D\n"
+      "class G[X: Any #any]\n"
+      "type Id[X: Any #any] is X\n"
+      "type Aliased[X: Any #any] is Id[X]!\n"
+      "type StarId[X: Any #any*] is X\n"
+      "type StarAl[X: Any #any*] is X!\n"
+      "type And[X: Any #any] is (X & J tag)\n"
+      "type Arg[X: Any #any] is G[X!] ref\n"
+      "type IdArg[X: Any #any] is G[Id[X]!] ref\n"
+      "type Rec[X: Any #any] is (X | G[Rec[X]] ref)\n"
+      "trait L\n") + method + "\n" + method + " iftype " + row.x + "\n"
+      "trait R\n" + method + "\n" + method + " iftype " + row.y + "\n"
+      "trait F is (L & R)\n"
+      "trait S is (R & L)\n";
+
+    if(row.same)
+    {
+      DO(test_compile(src.c_str(), "verify"));
+    } else {
+      const char* error =
+        "provided types have different iftype specializations of method 'k', "
+        "local unguarded method and specialization required";
+      const char* errs[] = {error, error, NULL};
+      DO(test_expected_errors(src.c_str(), "traits", errs));
+    }
+  }
+}
+
+// The two references to a type parameter can have different capabilities
+// recorded, and one can belong to a class or to a lambda type.
+TEST_F(ProvidedSpecializationsTest, GuardWithAModifierOnATypeParameter)
+{
+  const struct
+  {
+    const char* l;
+    const char* l_guard;
+    const char* r;
+    const char* r_guard;
+    const char* provides;
+    bool same;
+  } rows[] =
+  {
+    // `M` is a `ref` in both, but the reference in `L` still has `#any`.
+    {"L[X: C #any]|X", "N <: M!", "R|C ref", "N <: M!", "L[C ref] & R", true},
+    {"L[X: C #any]|X", "N <: M^", "R|C ref", "N <: M^", "L[C ref] & R", true},
+    {"L[X: C #any]|X", "N <: M!", "R|C ref", "N <: M!", "R & L[C ref]", true},
+    {"L[X: C #any]|X", "N <: M!", "R|C val", "N <: M!", "L[C val] & R", true},
+    {"L[X: C #any]|X", "N <: M!", "R|C iso", "N <: M!", "L[C iso] & R", true},
+    {"L[X: C #any]|X", "N <: M!", "R|C iso", "N <: M", "L[C iso] & R", false},
+    {"L[X: C #any]|X", "N <: G[M!] ref", "R|C ref", "N <: G[M!] ref",
+      "L[C ref] & R", true},
+    {"L[X: C #any]|X", "N <: M!", "R[X: C #read]|X", "N <: M!",
+      "L[C ref] & R[C ref]", true},
+    {"L[X: C #any]|X", "N <: Id[M]!", "R|C ref", "N <: M!", "L[C ref] & R",
+      true},
+
+    // A type parameter of the type.
+    {"L[K: C ref]|C ref", "N <: Id[K]!", "R[K: C ref]|C ref", "N <: K",
+      "L[K] & R[K]", true},
+    {"L[K: C iso]|C ref", "N <: Id[K]!", "R[K: C iso]|C ref", "N <: K",
+      "L[K] & R[K]", false},
+
+    // A type parameter of a lambda type.
+    {"L|C ref", "N <: {[Q: C ref](Q!)} box", "R|C ref",
+      "N <: {[Q: C ref](Q)} box", "L & R", true},
+    {"L|C ref", "N <: {[Q: C iso](Q!)} box", "R|C ref",
+      "N <: {[Q: C iso](Q)} box", "L & R", false}
+  };
+
+  auto trait = [](const char* header, const char* guard)
+  {
+    std::string h(header);
+    size_t bar = h.find('|');
+    std::string method = "  fun k[M: " + h.substr(bar + 1) +
+      ", N: Any #any](): U8";
+    return "trait " + h.substr(0, bar) + "\n" + method + "\n" + method +
+      " iftype " + guard + "\n";
+  };
+
+  for(const auto& row : rows)
+  {
+    SCOPED_TRACE(std::string(row.l) + ": " + row.l_guard + " and " + row.r +
+      ": " + row.r_guard + " in " + row.provides);
+    TearDown();
+    SetUp();
+    std::string l(row.l);
+    size_t k = l.find("[K: ");
+    std::string params = (k != std::string::npos) ?
+      l.substr(k, l.find('|') - k) : "";
+    std::string src = "class C\n"
+      "class G[X: Any #any]\n"
+      "type Id[X: Any #any] is X\n" +
+      trait(row.l, row.l_guard) + trait(row.r, row.r_guard) +
+      "trait F" + params + " is (" + row.provides + ")\n";
+
+    if(row.same)
+    {
+      DO(test_compile(src.c_str(), "verify"));
+    } else {
+      TEST_ERRORS_1(src.c_str(),
+        "provided types have different iftype specializations of method 'k', "
+        "local unguarded method and specialization required");
+    }
+  }
+}
+
 TEST_F(ProvidedSpecializationsTest, LocalSpecializationReplacesTheSecondOfTwo)
 {
   DO(accepted(
