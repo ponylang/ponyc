@@ -19,9 +19,51 @@ primitive Stores
 primitive Forward
   fun apply(p: Put, n: U64): U64 => p.put(n)
 
+trait val Twice
+  fun twice(n: U64): U64
+
+primitive Twice1 is Twice
+  fun twice(n: U64): U64 => 1
+primitive Twice2 is Twice
+  fun twice(n: U64): U64 => 2
+primitive Twice3 is Twice
+  fun twice(n: U64): U64 => 3
+primitive Twice4 is Twice
+  fun twice(n: U64): U64 => 4
+
+class val PutTwice is Twice
+  let _put: Put
+  new val create(put: Put) => _put = put
+  fun twice(n: U64): U64 => _put.put(n) + _put.put(n + 1)
+
+primitive Digits
+  fun apply(s: Stringable val, n: U64): USize => s.string().size()
+
+// LLVM can make one function of New.make and the two methods that are equal to
+// it. The names of those two don't show that a virtual call can run them.
+trait val Make
+  fun make(old: Object, n: U64): Object
+
+primitive Before
+  fun \noinline\ other(old: Object, n: U64): Object => Object(n + 1)
+primitive New is Make
+  fun \noinline\ make(old: Object, n: U64): Object => Object(n + 1)
+primitive After
+  fun \noinline\ other(old: Object, n: U64): Object => Object(n + 1)
+
+primitive Make1 is Make
+  fun make(old: Object, n: U64): Object => old
+primitive Make2 is Make
+  fun make(old: Object, n: U64): Object => old .> add(n)
+primitive Make3 is Make
+  fun make(old: Object, n: U64): Object => old .> add(n + 3)
+primitive Make4 is Make
+  fun make(old: Object, n: U64): Object => old .> add(n + 4)
+
 class Object
   var n: U64
   new create(n': U64) => n = n'
+  fun ref add(x: U64) => n = n + x
 
 class Kept
   var object': (Object | None) = None

@@ -10,6 +10,7 @@ add_library(libponylto STATIC
     inline_remaining_alloc.cc
     native_store_checks.cc
     noalloc_check.cc
+    noalloc_records.cc
     plugin.cc
     remove_covered_polls.cc
     unswitch_polled_loops.cc

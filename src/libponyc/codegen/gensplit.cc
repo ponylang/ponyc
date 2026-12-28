@@ -7,6 +7,7 @@
 #include "llvm_config_begin.h"
 
 #include <llvm/ADT/MapVector.h>
+#include <llvm/ADT/SetVector.h>
 #include <llvm/ADT/SmallPtrSet.h>
 #include <llvm/ADT/SmallVector.h>
 #include <llvm/ADT/StringMap.h>
@@ -53,18 +54,21 @@ typedef StringMap<GlobalVariable*> target_tables_t;
 struct NoAllocModule
 {
   target_tables_t tables;
+  // The table that keep_target_names in genopt.cc made.
+  GlobalVariable* target_names = nullptr;
   function_set_t seen;
-  SmallPtrSet<FunctionType*, 8> types;
+  // The functions that make an indirect call with PONY_ATTR_NOALLOC, by the
+  // type of the call.
+  DenseMap<FunctionType*, SmallSetVector<Function*, 4>> noalloc_callers;
 
-  // The functions left to look at, each with a \noalloc\ method that can reach
-  // it.
-  SmallVector<std::pair<Function*, Function*>, 16> work;
+  // The functions left to look at.
+  SmallVector<Function*, 16> work;
 
-  void add(Function* f, Function* root)
+  void add(Function* f)
   {
     if(f->hasFnAttribute(PONY_ATTR_GENERATED) &&
       !f->hasFnAttribute(PONY_ATTR_NEEDS_FFI) && seen.insert(f).second)
-      work.push_back({f, root});
+      work.push_back(f);
   }
 };
 
@@ -74,12 +78,18 @@ struct NoAllocModule
 // direct calls. A function that it can run through a vtable gets
 // PONY_ATTR_VIRTUAL_TARGET, and its own module checks it.
 //
-// This looks at the calls before the link. If the link can remove a virtual
-// call, or find out which of the functions it runs, all of them are still
-// checked (#8988).
+// If nothing that such a call can run has anything to find even now, the call
+// gets PONY_ATTR_NOALLOC. Otherwise LTO can still remove the call or the
+// allocation, or find out which function the call runs. So the call gets
+// PONY_ATTR_RECORDED_CALL, and the result of the check of such a function only
+// matters if noalloc_errors in src/libponylto/noalloc_records.h finds that a
+// call that is left after LTO can run it.
 static function_set_t prepare_noalloc_modules(compile_t* c)
 {
   StringMap<Function*> definitions;
+  // The functions that the vtables have now, by the name that the tables of
+  // virtual targets have for the original.
+  StringMap<SmallVector<Function*, 2>> in_vtables;
   SmallVector<Function*, 16> noalloc_functions;
   MapVector<Module*, NoAllocModule> modules;
 
@@ -93,6 +103,15 @@ static function_set_t prepare_noalloc_modules(compile_t* c)
       if(MDNode* node = global.getMetadata(PONY_MD_VIRTUAL_TARGETS))
         state.tables[cast<MDString>(node->getOperand(0))->getString()] =
           &global;
+
+      if(MDNode* node = global.getMetadata(PONY_MD_TARGET_NAMES))
+      {
+        state.target_names = &global;
+
+        for(Use& use : global.getInitializer()->operands())
+          in_vtables[cast<MDString>(node->getOperand(use.getOperandNo()))
+            ->getString()].push_back(cast<Function>(use.get()));
+      }
     }
 
     for(Function& f : mod)
@@ -103,7 +122,7 @@ static function_set_t prepare_noalloc_modules(compile_t* c)
       if(f.hasFnAttribute(PONY_ATTR_NOALLOC))
       {
         noalloc_functions.push_back(&f);
-        state.add(&f, &f);
+        state.add(&f);
       }
 
       if(!f.hasLocalLinkage())
@@ -113,9 +132,38 @@ static function_set_t prepare_noalloc_modules(compile_t* c)
 
   function_set_t imports;
   SmallPtrSet<CallBase*, 16> virtual_calls;
+  // The functions that can have something to find, themselves or in what they
+  // call, and the callers of each function.
+  SmallSetVector<Function*, 16> suspects;
+  DenseMap<Function*, SmallSetVector<Function*, 4>> callers;
+  // The indirect calls that can run each \noalloc\ function, as keys of
+  // noalloc_callers.
+  DenseMap<Function*, SmallVector<std::pair<Module*, FunctionType*>, 4>>
+    noalloc_calls;
 
-  auto look_at = [&](Module* mod, NoAllocModule& state, Function* f,
-    Function* root)
+  // The functions that name number `i` in a table stands for: the one that
+  // codegen gave the name, and what the vtables of its module have for it. That
+  // can be an equal function that LLVM put there, or one that unboxes the
+  // receiver and calls the first one.
+  auto targets_for = [&](GlobalVariable* table, unsigned i)
+  {
+    MDNode* node = table->getMetadata(PONY_MD_VIRTUAL_TARGETS);
+    StringRef name = cast<MDString>(node->getOperand(i + 1))->getString();
+    SmallSetVector<Function*, 2> targets;
+
+    if(Function* target = definitions.lookup(name))
+      targets.insert(target);
+
+    auto it = in_vtables.find(name);
+
+    if(it != in_vtables.end())
+      targets.insert(it->second.begin(), it->second.end());
+
+    pony_assert(!targets.empty());
+    return targets;
+  };
+
+  auto look_at = [&](Module* mod, NoAllocModule& state, Function* f)
   {
     for(Instruction& inst : instructions(*f))
     {
@@ -127,7 +175,10 @@ static function_set_t prepare_noalloc_modules(compile_t* c)
       auto* callee = dyn_cast<Function>(call->getCalledOperand());
 
       if((callee != nullptr) && callee->isDeclaration())
-        callee = definitions.lookup(callee->getName());
+      {
+        if(Function* definition = definitions.lookup(callee->getName()))
+          callee = definition;
+      }
 
       if(callee != nullptr)
       {
@@ -138,23 +189,47 @@ static function_set_t prepare_noalloc_modules(compile_t* c)
           !callee->hasFnAttribute(PONY_ATTR_NOALLOC))
           imports.insert(callee);
 
-        state.add(callee, root);
+        if(!callee->hasFnAttribute(PONY_ATTR_NEEDS_FFI) &&
+          !call->hasFnAttr(PONY_ATTR_NEEDS_FFI))
+        {
+          if(callee->hasFnAttribute(PONY_ATTR_GENERATED) &&
+            !callee->isDeclaration())
+            callers[callee].insert(f);
+          else if(!callee->isIntrinsic())
+            suspects.insert(f);
+        }
+
+        state.add(callee);
         continue;
       }
+
+      if(!call->hasFnAttr(PONY_ATTR_NOALLOC) &&
+        !call->hasFnAttr(PONY_ATTR_VIRTUAL_CALL))
+        suspects.insert(f);
 
       // LTO can find out what this call runs, and inline it here. Each
       // function that it can run has the attribute too, has
       // PONY_ATTR_NEEDS_FFI, only traps, or is one that codegen made for
       // `is` or `digestof`, none of which needs an import.
-      if(call->isIndirectCall() && call->hasFnAttr(PONY_ATTR_NOALLOC) &&
-        state.types.insert(call->getFunctionType()).second)
+      if(call->isIndirectCall() && call->hasFnAttr(PONY_ATTR_NOALLOC))
       {
-        for(Function* target : noalloc_functions)
+        FunctionType* type = call->getFunctionType();
+        auto& same_type = state.noalloc_callers[type];
+
+        if(same_type.empty())
         {
-          if(pony::can_be_target(call->getFunctionType(),
-            target->getFunctionType(), mod->getDataLayout()))
-            state.add(target, root);
+          for(Function* target : noalloc_functions)
+          {
+            if(pony::can_be_target(type, target->getFunctionType(),
+              mod->getDataLayout()))
+            {
+              noalloc_calls[target].push_back({mod, type});
+              state.add(target);
+            }
+          }
         }
+
+        same_type.insert(f);
       }
 
       if(!call->hasFnAttr(PONY_ATTR_VIRTUAL_CALL))
@@ -165,29 +240,17 @@ static function_set_t prepare_noalloc_modules(compile_t* c)
       pony_assert(table != nullptr);
       virtual_calls.insert(call);
 
-      MDNode* names = table->getMetadata(PONY_MD_VIRTUAL_TARGETS);
-
       for(Use& use : table->getInitializer()->operands())
       {
-        auto* target = cast<Function>(use.get());
-
-        if(target->isDeclaration())
-          target = definitions.lookup(target->getName());
-
-        pony_assert(target != nullptr);
-
-        if(!target->hasFnAttribute(PONY_ATTR_VIRTUAL_TARGET))
+        for(Function* target : targets_for(table, use.getOperandNo()))
         {
-          auto* name = cast<MDString>(
-            names->getOperand(use.getOperandNo() + 1));
-          target->addFnAttr(PONY_ATTR_VIRTUAL_TARGET,
-            (root->getName() + " " + name->getString()).str());
+          target->addFnAttr(PONY_ATTR_VIRTUAL_TARGET, target->getName());
+          modules[target->getParent()].add(target);
+          callers[target].insert(f);
+
+          // LTO can inline this one here too.
+          state.add(target);
         }
-
-        modules[target->getParent()].add(target, root);
-
-        // LTO can inline this one here too.
-        state.add(target, root);
       }
     }
   };
@@ -201,33 +264,82 @@ static function_set_t prepare_noalloc_modules(compile_t* c)
     {
       while(!entry.second.work.empty())
       {
-        auto item = entry.second.work.pop_back_val();
-        look_at(entry.first, entry.second, item.first, item.second);
+        look_at(entry.first, entry.second,
+          entry.second.work.pop_back_val());
         changed = true;
       }
     }
   }
 
+  for(size_t i = 0; i < suspects.size(); i++)
+  {
+    auto it = callers.find(suspects[i]);
+
+    if(it != callers.end())
+      suspects.insert(it->second.begin(), it->second.end());
+
+    for(auto& [mod, type] : noalloc_calls.lookup(suspects[i]))
+    {
+      auto& same_type = modules[mod].noalloc_callers[type];
+      suspects.insert(same_type.begin(), same_type.end());
+      same_type.clear();
+    }
+  }
+
+  auto has_suspect = [&](GlobalVariable* table)
+  {
+    return any_of(table->getInitializer()->operands(), [&](Use& use) {
+      return any_of(targets_for(table, use.getOperandNo()),
+        [&](Function* target) { return suspects.contains(target); }); });
+  };
+
   // Every function that one of these calls can run has a check of its own now.
   for(CallBase* call : virtual_calls)
   {
+    StringRef name = call->getFnAttr(PONY_ATTR_VIRTUAL_CALL).getValueAsString();
+    bool recorded = has_suspect(modules[call->getModule()].tables.lookup(name));
+    call->addFnAttr(recorded ? Attribute::get(call->getContext(),
+      PONY_ATTR_RECORDED_CALL, name) :
+      Attribute::get(call->getContext(), PONY_ATTR_NOALLOC));
     call->removeFnAttr(PONY_ATTR_VIRTUAL_CALL);
-    call->addFnAttr(Attribute::get(call->getContext(), PONY_ATTR_NOALLOC));
   }
 
   for(auto& entry : modules)
   {
     SmallPtrSet<Constant*, 8> tables;
+    LLVMContext& context = entry.first->getContext();
+    NamedMDNode* lists =
+      entry.first->getOrInsertNamedMetadata(PONY_MD_CALL_TARGETS);
+
+    if(entry.second.target_names != nullptr)
+      tables.insert(entry.second.target_names);
 
     for(auto& table : entry.second.tables)
+    {
       tables.insert(table.second);
+      MDNode* node = table.second->getMetadata(PONY_MD_VIRTUAL_TARGETS);
+      SmallVector<Metadata*, 16> list = {node->getOperand(0)};
+
+      for(Use& use : table.second->getInitializer()->operands())
+      {
+        unsigned i = use.getOperandNo();
+
+        for(Function* target : targets_for(table.second, i))
+        {
+          list.push_back(MDString::get(context, target->getName()));
+          list.push_back(node->getOperand(i + 1));
+        }
+      }
+
+      lists->addOperand(MDNode::get(context, list));
+    }
 
     removeFromUsedLists(*entry.first, [&](Constant* value) {
       return tables.contains(value);
     });
 
-    for(auto& table : entry.second.tables)
-      table.second->eraseFromParent();
+    for(Constant* table : tables)
+      cast<GlobalVariable>(table)->eraseFromParent();
   }
 
   return imports;

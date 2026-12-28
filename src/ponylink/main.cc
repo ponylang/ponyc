@@ -2,7 +2,8 @@
 //
 // `ponylink <args-file>` reads lld arguments from a file (one per line) and
 // calls lld::lldMain(). Running lld in its own process gives it a clean
-// address space, so the compiler's allocations don't add to lld's memory.
+// address space, so the compiler's allocations don't add to lld's memory. After
+// a ThinLTO link, it reports the \noalloc\ functions that can allocate.
 //
 // `ponylink --ponyc-job <options>` (POSIX) runs a link the compiler prepared,
 // then does the post-link work: report a failure, remove the bitcode and other
@@ -18,6 +19,7 @@
 #include "forward_signals.h"
 #include "link_options.h"
 #include "run_command.h"
+#include "../libponylto/noalloc_records.h"
 
 #include <cerrno>
 #include <cstdio>
@@ -269,6 +271,23 @@ static int run_job(int argc, char* argv[])
 }
 #endif
 
+// The file that lld writes, from the arguments that ponyc passes.
+static std::string output_file(const std::vector<std::string>& args)
+{
+  const std::string coff_out = "/OUT:";
+
+  for(size_t i = 0; i < args.size(); i++)
+  {
+    if((args[i] == "-o") && ((i + 1) < args.size()))
+      return args[i + 1];
+
+    if(args[i].compare(0, coff_out.size(), coff_out) == 0)
+      return args[i].substr(coff_out.size());
+  }
+
+  return {};
+}
+
 int main(int argc, char* argv[])
 {
 #ifdef PLATFORM_IS_POSIX_BASED
@@ -324,5 +343,22 @@ int main(int argc, char* argv[])
   if(!lld_stderr_str.empty())
     fprintf(stderr, "%s", lld_stderr_str.c_str());
 
-  return result.retCode;
+  if(result.retCode != 0)
+    return result.retCode;
+
+  std::vector<std::string> errors = pony::noalloc_errors();
+
+  if(errors.empty())
+    return 0;
+
+  for(const std::string& error : errors)
+    fprintf(stderr, "ponylink: error: %s\n", error.c_str());
+
+  std::string output = output_file(arg_strings);
+
+  if(!output.empty() && (remove(output.c_str()) != 0) && (errno != ENOENT))
+    fprintf(stderr, "ponylink: cannot remove %s: %s\n", output.c_str(),
+      strerror(errno));
+
+  return 1;
 }

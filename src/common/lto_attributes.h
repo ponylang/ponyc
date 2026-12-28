@@ -19,7 +19,7 @@
 // one that the Pony source annotates with \noalloc\, or a method of
 // DoNotOptimise. On a call, it says that NoAllocCheck can skip the call: each
 // function that the call can run can't allocate, only traps, has
-// PONY_ATTR_NEEDS_FFI or PONY_ATTR_VIRTUAL_TARGET, or has this attribute too.
+// PONY_ATTR_NEEDS_FFI, or has this attribute too.
 #define PONY_ATTR_NOALLOC "pony.noalloc"
 
 // Marks a method that evaluates default arguments and calls the method that
@@ -58,11 +58,22 @@
 // traps, has PONY_ATTR_NEEDS_FFI, or has PONY_ATTR_NOALLOC.
 #define PONY_ATTR_VIRTUAL_CALL "pony.virtual_call"
 
-// Marks a function that a \noalloc\ method can run through a vtable, for a
-// ThinLTO link. The value is the name of such a \noalloc\ method, a space, and
-// the name from PONY_MD_VIRTUAL_TARGETS. NoAllocCheck checks the function in the
-// module that defines it, because every other module only has a copy, which can
-// lose an allocation that the function keeps.
+// Marks a call through a vtable that can run a function with PONY_ATTR_NOALLOC.
+// The tables of PONY_ATTR_VIRTUAL_CALL don't list those.
+#define PONY_ATTR_CAN_RUN_NOALLOC "pony.can_run_noalloc"
+
+// In a ThinLTO link, a call that a \noalloc\ function could reach before LTO
+// has this attribute or PONY_ATTR_NOALLOC in place of PONY_ATTR_VIRTUAL_CALL.
+// The value is the same name, and PONY_MD_CALL_TARGETS lists the functions. LTO
+// checks each module by itself, so NoAllocCheck can't look into them. It
+// records the call, and noalloc_errors in src/libponylto/noalloc_records.h
+// looks at the records after the link.
+#define PONY_ATTR_RECORDED_CALL "pony.recorded_call"
+
+// Marks a function that a call with PONY_ATTR_RECORDED_CALL could run before
+// LTO. The value is the function's symbol in PONY_MD_CALL_TARGETS. NoAllocCheck
+// checks the function in the module that defines it, because every other module
+// only has a copy, which can lose an allocation that the function keeps.
 #define PONY_ATTR_VIRTUAL_TARGET "pony.virtual_target"
 
 // Marks a function that ponyc generated. LTO can also see the definitions of C

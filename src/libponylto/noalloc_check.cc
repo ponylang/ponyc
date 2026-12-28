@@ -1,25 +1,29 @@
 #include "noalloc_check.h"
 #include "gc_calls.h"
+#include "noalloc_records.h"
 #include "../common/call_targets.h"
 #include "../common/lto_attributes.h"
 #include "../common/lto_metadata.h"
 #include "../common/runtime_names.h"
 
 #include <llvm/ADT/DenseMap.h>
+#include <llvm/ADT/MapVector.h>
 #include <llvm/ADT/STLExtras.h>
+#include <llvm/ADT/SetVector.h>
 #include <llvm/ADT/SmallPtrSet.h>
 #include <llvm/ADT/StringMap.h>
+#include <llvm/ADT/StringSet.h>
 #include <llvm/IR/Constants.h>
 #include <llvm/IR/DiagnosticInfo.h>
 #include <llvm/IR/InstIterator.h>
 #include <llvm/IR/Instructions.h>
 #include <llvm/IR/Module.h>
 #include <llvm/Transforms/IPO/GlobalDCE.h>
+#include <llvm/Transforms/Utils/Cloning.h>
 #include <llvm/Transforms/Utils/ModuleUtils.h>
 
-#include <tuple>
-
 using namespace llvm;
+using pony::NoAllocCall;
 
 namespace {
 
@@ -153,14 +157,42 @@ static bool has_own_check(const Function& function)
     function.hasFnAttribute(PONY_ATTR_VIRTUAL_TARGET));
 }
 
-// Whether the check can skip a call that has PONY_ATTR_NOALLOC. LTO can find
-// out what such a call runs. In a ThinLTO link, that can be the copy that
-// make_local made of a virtual target, which has no check of its own.
+// Whether each function that the call can run has a check of its own, or needs
+// none.
+static bool is_checked_call(const CallBase& call)
+{
+  return call.hasFnAttr(PONY_ATTR_NOALLOC) ||
+    call.hasFnAttr(PONY_ATTR_RECORDED_CALL);
+}
+
+// Whether the check can skip a call for which is_checked_call is true. `callee`
+// is what LTO found out that it runs, or nullptr. In a ThinLTO link, that can
+// be the copy that make_local made of a virtual target, which has no check of
+// its own.
 static bool can_skip_call(const Function* callee)
 {
   return (callee == nullptr) || callee->isDeclaration() ||
     !callee->hasFnAttribute(PONY_ATTR_GENERATED) ||
     callee->hasFnAttribute(PONY_ATTR_NEEDS_FFI) || has_own_check(*callee);
+}
+
+// Whether noalloc_errors has to look at a call that can_skip_call skips.
+static bool needs_record(const Function* callee)
+{
+  return (callee == nullptr) || !(callee->hasFnAttribute(PONY_ATTR_NOALLOC) ||
+    callee->hasFnAttribute(PONY_ATTR_NEEDS_FFI));
+}
+
+// The name that a function had before the link.
+static std::string symbol_of(const Function& function)
+{
+  Attribute symbol = function.getFnAttribute(PONY_ATTR_VIRTUAL_TARGET);
+
+  if(symbol.isValid())
+    return symbol.getValueAsString().str();
+
+  // ThinLTO adds a suffix to a local function that another module uses.
+  return function.getName().rsplit(".llvm.").first.str();
 }
 
 static const char* user_facing_name(StringRef name)
@@ -219,6 +251,14 @@ struct AllocInfo
   bool in_default;
 };
 
+// The calls in a function that passed the check.
+struct FunctionCalls
+{
+  SmallVector<NoAllocCall, 2> recorded;
+  // The functions that the check looked into.
+  SmallVector<Function*, 4> functions;
+};
+
 struct CacheEntry
 {
   enum Status { NoAlloc, Allocates, Checking };
@@ -235,13 +275,18 @@ public:
 
   bool check(Function& F, AllocInfo& found);
 
+  // The calls with PONY_ATTR_RECORDED_CALL that F can reach without going
+  // through another such call. Only valid after `check` returned false for F.
+  std::vector<NoAllocCall> recorded_calls(Function& F) const;
+
 private:
   virtual_targets_t targets;
   DenseMap<Function*, CacheEntry> cache;
   SmallVector<Function*, 16> passed;
+  DenseMap<const Function*, FunctionCalls> calls;
 
   bool check_function(Function& F, AllocInfo& found);
-  bool check_call(CallBase& call, AllocInfo& found);
+  bool check_call(CallBase& call, FunctionCalls& out, AllocInfo& found);
   bool check_virtual_call(CallBase& call, StringRef name, AllocInfo& found);
 };
 
@@ -260,6 +305,38 @@ bool Checker::check(Function& F, AllocInfo& found)
   return true;
 }
 
+std::vector<NoAllocCall> Checker::recorded_calls(Function& F) const
+{
+  std::vector<NoAllocCall> result;
+  SmallVector<std::pair<const Function*, bool>, 16> work = {{&F, false}};
+  SmallPtrSet<const Function*, 16> seen = {&F};
+  StringSet<> seen_calls;
+
+  while(!work.empty())
+  {
+    auto [function, in_default] = work.pop_back_val();
+    in_default |= function->hasFnAttribute(PONY_ATTR_FILLS_DEFAULTS);
+    auto it = calls.find(function);
+
+    if(it == calls.end())
+      continue;
+
+    for(const NoAllocCall& call : it->second.recorded)
+    {
+      if(seen_calls.insert(call.list + " " + call.callee).second)
+        result.push_back({call.list, call.callee, in_default});
+    }
+
+    for(Function* callee : it->second.functions)
+    {
+      if(seen.insert(callee).second)
+        work.push_back({callee, in_default});
+    }
+  }
+
+  return result;
+}
+
 bool Checker::check_function(Function& F, AllocInfo& found)
 {
   auto it = cache.find(&F);
@@ -274,12 +351,13 @@ bool Checker::check_function(Function& F, AllocInfo& found)
   }
 
   cache[&F] = {CacheEntry::Checking, {}};
+  FunctionCalls out;
 
   for(Instruction& inst : instructions(F))
   {
     auto* call = dyn_cast<CallBase>(&inst);
 
-    if((call == nullptr) || !check_call(*call, found))
+    if((call == nullptr) || !check_call(*call, out, found))
       continue;
 
     if(F.hasFnAttribute(PONY_ATTR_FILLS_DEFAULTS))
@@ -290,17 +368,29 @@ bool Checker::check_function(Function& F, AllocInfo& found)
   }
 
   cache[&F] = {CacheEntry::NoAlloc, {}};
+  calls[&F] = std::move(out);
   passed.push_back(&F);
   return false;
 }
 
-bool Checker::check_call(CallBase& call, AllocInfo& found)
+bool Checker::check_call(CallBase& call, FunctionCalls& out,
+  AllocInfo& found)
 {
   Function* callee = called_function(call);
 
-  if(call.hasFnAttr(PONY_ATTR_NEEDS_FFI) ||
-    (call.hasFnAttr(PONY_ATTR_NOALLOC) && can_skip_call(callee)))
+  if(call.hasFnAttr(PONY_ATTR_NEEDS_FFI))
     return false;
+
+  if(is_checked_call(call) && can_skip_call(callee))
+  {
+    Attribute list = call.getFnAttr(PONY_ATTR_RECORDED_CALL);
+
+    if(list.isValid() && needs_record(callee))
+      out.recorded.push_back({list.getValueAsString().str(),
+        (callee != nullptr) ? symbol_of(*callee) : std::string(), false});
+
+    return false;
+  }
 
   if(callee == nullptr)
   {
@@ -330,6 +420,7 @@ bool Checker::check_call(CallBase& call, AllocInfo& found)
     return true;
   }
 
+  out.functions.push_back(callee);
   return check_function(*callee, found);
 }
 
@@ -401,6 +492,214 @@ static void make_local(Function& function)
   });
 }
 
+// The \noalloc\ functions that LTO must not inline where nothing checks the
+// result, and the other functions on the way to a call that can run one.
+struct CallsToKeep
+{
+  SmallPtrSet<Function*, 8> functions;
+  SmallPtrSet<Function*, 16> on_the_way;
+
+  bool can_run_any(const CallBase& call) const;
+};
+
+// Whether an indirect call can run a \noalloc\ function. Codegen says so for a
+// call through a vtable. It marks a call to a bare function with none of these.
+static bool can_run_noalloc(const CallBase& call)
+{
+  return call.isIndirectCall() &&
+    (call.hasFnAttr(PONY_ATTR_CAN_RUN_NOALLOC) ||
+    !(call.hasFnAttr(PONY_ATTR_VIRTUAL_CALL) || is_checked_call(call)));
+}
+
+// Whether LTO can find out in this module that a call of this type runs
+// `target`.
+static bool can_find_target(FunctionType* type, Function* target)
+{
+  return target->hasAddressTaken() && pony::can_be_target(type,
+    target->getFunctionType(), target->getParent()->getDataLayout());
+}
+
+bool CallsToKeep::can_run_any(const CallBase& call) const
+{
+  if(Function* callee = called_function(call))
+    return functions.contains(callee);
+
+  return can_run_noalloc(call) && any_of(functions, [&](Function* target) {
+    return can_find_target(call.getFunctionType(), target); });
+}
+
+// The module of a \noalloc\ function checks it, with what LTO finds out about
+// the functions that it calls there. Inlined into another module, it can call
+// other versions of them, and need an allocation that the check didn't see.
+//
+// The same goes for a \noalloc\ function of this module that makes a recorded
+// call. LTO can find out that the call runs a local copy, and the check looks
+// at that. If the call is inlined into another function before that, it runs
+// the original.
+//
+// Keep each \noalloc\ function that can run one of these too, because it can
+// have its code inlined.
+static CallsToKeep find_calls_to_keep(Module& module)
+{
+  DenseMap<Function*, SmallSetVector<Function*, 4>> callers;
+  MapVector<FunctionType*, SmallSetVector<Function*, 4>> indirect_callers;
+  SmallSetVector<Function*, 16> work;
+
+  for(Function& function : module)
+  {
+    if(!function.hasFnAttribute(PONY_ATTR_GENERATED))
+      continue;
+
+    for(Instruction& inst : instructions(function))
+    {
+      auto* call = dyn_cast<CallBase>(&inst);
+
+      if(call == nullptr)
+        continue;
+
+      if(call->hasFnAttr(PONY_ATTR_RECORDED_CALL))
+        work.insert(&function);
+
+      if(Function* callee = called_function(*call))
+        callers[callee].insert(&function);
+      else if(can_run_noalloc(*call))
+        indirect_callers[call->getFunctionType()].insert(&function);
+    }
+  }
+
+  CallsToKeep result;
+  SmallPtrSet<Function*, 16> seen(work.begin(), work.end());
+
+  while(!work.empty())
+  {
+    Function* function = work.pop_back_val();
+
+    if(function->hasFnAttribute(PONY_ATTR_NOALLOC))
+    {
+      result.functions.insert(function);
+      continue;
+    }
+
+    for(Function* caller : callers.lookup(function))
+    {
+      if(seen.insert(caller).second)
+        work.insert(caller);
+    }
+  }
+
+  Checker checker(module);
+
+  for(Function& function : module)
+  {
+    AllocInfo found = {};
+
+    if(function.hasAvailableExternallyLinkage() &&
+      function.hasFnAttribute(PONY_ATTR_NOALLOC) &&
+      checker.check(function, found))
+      result.functions.insert(&function);
+  }
+
+  work.insert(result.functions.begin(), result.functions.end());
+
+  auto add = [&](Function* caller)
+  {
+    bool is_noalloc = caller->hasFnAttribute(PONY_ATTR_NOALLOC);
+
+    if((is_noalloc ? result.functions.insert(caller).second :
+      result.on_the_way.insert(caller).second))
+      work.insert(caller);
+  };
+
+  while(!work.empty())
+  {
+    Function* function = work.pop_back_val();
+
+    for(Function* caller : callers.lookup(function))
+      add(caller);
+
+    if(!function->hasFnAttribute(PONY_ATTR_NOALLOC))
+      continue;
+
+    for(auto& [type, functions] : indirect_callers)
+    {
+      if(can_find_target(type, function))
+        for_each(functions, add);
+    }
+  }
+
+  return result;
+}
+
+// Marks the calls that `to_keep` is about noinline, except in \noalloc\
+// functions. They call copies of the other functions on the way. Any other
+// function can run without a check. That includes one with
+// PONY_ATTR_VIRTUAL_TARGET: its check only matters if a recorded call that can
+// run it is left.
+static bool keep_calls(Module& module, const CallsToKeep& to_keep)
+{
+  DenseMap<Function*, Function*> copies;
+  SmallPtrSet<Function*, 32> checked;
+  SmallVector<Function*, 16> work;
+
+  for(Function& function : module)
+  {
+    if(!function.isDeclaration() && function.hasFnAttribute(PONY_ATTR_NOALLOC))
+      work.push_back(&function);
+  }
+
+  while(!work.empty())
+  {
+    Function* function = work.pop_back_val();
+    checked.insert(function);
+
+    for(Instruction& inst : instructions(*function))
+    {
+      auto* call = dyn_cast<CallBase>(&inst);
+      Function* callee = (call != nullptr) ? called_function(*call) : nullptr;
+
+      if((callee == nullptr) || !to_keep.on_the_way.contains(callee))
+        continue;
+
+      Function*& copy = copies[callee];
+
+      if(copy == nullptr)
+      {
+        ValueToValueMapTy values;
+        copy = CloneFunction(callee, values);
+        copy->setName(callee->getName() + ".noalloc_copy");
+        copy->setLinkage(GlobalValue::InternalLinkage);
+        copy->removeFnAttr(PONY_ATTR_VIRTUAL_TARGET);
+        work.push_back(copy);
+      }
+
+      call->setCalledOperand(copy);
+    }
+  }
+
+  bool changed = !copies.empty();
+
+  for(Function& function : module)
+  {
+    if(checked.contains(&function))
+      continue;
+
+    for(Instruction& inst : instructions(function))
+    {
+      auto* call = dyn_cast<CallBase>(&inst);
+
+      if((call != nullptr) && !call->isNoInline() &&
+        to_keep.can_run_any(*call))
+      {
+        call->removeFnAttr(Attribute::AlwaysInline);
+        call->setIsNoInline();
+        changed = true;
+      }
+    }
+  }
+
+  return changed;
+}
+
 PreservedAnalyses KeepNoAllocCalls::run(Module &M, ModuleAnalysisManager &)
 {
   SmallPtrSet<Function*, 32> seen;
@@ -432,7 +731,7 @@ PreservedAnalyses KeepNoAllocCalls::run(Module &M, ModuleAnalysisManager &)
 
       Function *callee = called_function(*CB);
 
-      if((callee != nullptr) && CB->hasFnAttr(PONY_ATTR_NOALLOC))
+      if((callee != nullptr) && is_checked_call(*CB))
       {
         // If LTO inlines an imported \noalloc\ function, what it calls is
         // checked in this module too.
@@ -445,11 +744,11 @@ PreservedAnalyses KeepNoAllocCalls::run(Module &M, ModuleAnalysisManager &)
       if(callee == nullptr)
       {
         // LTO can still find the target. Then it can inline the target, and the
-        // C functions that it calls, in one step. If the call has
-        // PONY_ATTR_NOALLOC, each function that it can run has its own check,
-        // has PONY_ATTR_NEEDS_FFI (which carries noinline), only traps, or
-        // can't allocate, so only the functions with their own check matter.
-        bool noalloc = CB->hasFnAttr(PONY_ATTR_NOALLOC);
+        // C functions that it calls, in one step. If is_checked_call is true,
+        // each function that the call can run has its own check, has
+        // PONY_ATTR_NEEDS_FFI (which carries noinline), only traps, or can't
+        // allocate, so only the functions with their own check matter.
+        bool noalloc = is_checked_call(*CB);
 
         if(!CB->isInlineAsm() && (noalloc ? noalloc_types : types).insert(
           CB->getFunctionType()).second)
@@ -502,104 +801,72 @@ PreservedAnalyses KeepNoAllocCalls::run(Module &M, ModuleAnalysisManager &)
     }
   }
 
-  // The module of a \noalloc\ function checks it, with what LTO finds out about
-  // the functions that it calls there. Inlined into this module, it can call
-  // other versions of them, and need an allocation that the check didn't see.
-  // That's fine in a function that this module checks. Everywhere else, keep
-  // the call, unless there's nothing to find.
-  Checker checker(M);
-  SmallPtrSet<Function*, 8> to_keep;
+  CallsToKeep to_keep = find_calls_to_keep(M);
 
-  for(auto &F : M)
-  {
-    AllocInfo found = {};
-
-    if(F.hasAvailableExternallyLinkage() &&
-      F.hasFnAttribute(PONY_ATTR_NOALLOC) && checker.check(F, found))
-      to_keep.insert(&F);
-  }
-
-  if(to_keep.empty())
-    return changed ? PreservedAnalyses::none() : PreservedAnalyses::all();
-
-  for(auto &F : M)
-  {
-    if(F.isDeclaration() || (!F.isDeclarationForLinker() && has_own_check(F)))
-      continue;
-
-    for(auto &I : instructions(F))
-    {
-      auto *CB = dyn_cast<CallBase>(&I);
-
-      if((CB == nullptr) || CB->isNoInline())
-        continue;
-
-      Function *callee = called_function(*CB);
-      bool keep = (callee != nullptr) && to_keep.contains(callee);
-
-      // LTO can still find the function that an indirect call runs.
-      if((callee == nullptr) && CB->isIndirectCall())
-        keep = any_of(to_keep, [&](Function* target) {
-          return can_be_target(CB->getFunctionType(),
-            target->getFunctionType(), M.getDataLayout()); });
-
-      if(keep)
-      {
-        CB->removeFnAttr(Attribute::AlwaysInline);
-        CB->setIsNoInline();
-        changed = true;
-      }
-    }
-  }
+  if(!to_keep.functions.empty())
+    changed |= keep_calls(M, to_keep);
 
   return changed ? PreservedAnalyses::none() : PreservedAnalyses::all();
+}
+
+// The lists in PONY_MD_CALL_TARGETS.
+static std::vector<NoAllocTargets> read_targets(const NamedMDNode& lists)
+{
+  std::vector<NoAllocTargets> result;
+
+  for(const MDNode* node : lists.operands())
+  {
+    auto text = [&](unsigned i)
+      { return cast<MDString>(node->getOperand(i))->getString().str(); };
+
+    NoAllocTargets targets = {text(0), {}};
+
+    for(unsigned i = 1; i < node->getNumOperands(); i += 2)
+      targets.functions.push_back({text(i), text(i + 1)});
+
+    result.push_back(std::move(targets));
+  }
+
+  return result;
 }
 
 PreservedAnalyses NoAllocCheck::run(Module &M, ModuleAnalysisManager &MAM)
 {
   Checker checker(M);
+  std::unique_ptr<NoAllocRecord> record;
+
+  if(NamedMDNode* lists = M.getNamedMetadata(PONY_MD_CALL_TARGETS))
+  {
+    record = std::make_unique<NoAllocRecord>();
+    record->targets = read_targets(*lists);
+    lists->eraseFromParent();
+  }
 
   for(auto &F : M)
   {
-    if(F.isDeclaration())
-      continue;
-
-    if(!has_own_check(F))
+    if(F.isDeclaration() || !has_own_check(F))
       continue;
 
     AllocInfo found = {};
+    bool allocates = checker.check(F, found);
 
-    if(checker.check(F, found))
+    if(record != nullptr)
     {
-      StringRef name = F.getName();
-
-      if(!F.hasFnAttribute(PONY_ATTR_NOALLOC))
-        std::tie(name, found.target) = F.getFnAttribute(
-          PONY_ATTR_VIRTUAL_TARGET).getValueAsString().split(' ');
-
-      std::string msg = "function '";
-      msg += name;
-      msg += "' is marked \\noalloc\\ but performs ";
-      msg += found.description;
-
-      if(!found.target.empty())
-      {
-        msg += " in '";
-        msg += found.target;
-        msg += "', which a virtual call can run";
-      }
-
-      if(found.in_default)
-        msg += ". A call that omits arguments runs the default arguments, and "
-          "converts the other arguments and the result. None of that is "
-          "allowed to allocate here. If a default argument allocates, write "
-          "the argument in the call";
-
+      record->functions.push_back({symbol_of(F),
+        F.hasFnAttribute(PONY_ATTR_NOALLOC),
+        allocates ? found.description : nullptr, found.in_default,
+        allocates ? std::vector<NoAllocCall>() : checker.recorded_calls(F)});
+    } else if(allocates) {
+      std::string msg = noalloc_error(F.getName().str(), found.description,
+        found.target.str(), found.in_default);
       Twine twine(msg);
       DiagnosticInfoGeneric diag(found.call, twine, DS_Error);
       F.getContext().diagnose(diag);
     }
   }
+
+  if(record != nullptr)
+    add_noalloc_record(std::move(record));
 
   // Codegen kept these functions only for this check.
   SmallPtrSet<GlobalVariable*, 4> tables;
