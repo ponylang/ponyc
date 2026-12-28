@@ -778,6 +778,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix `recover` rejecting valid programs when the type is a viewpoint ([PR #9273](https://github.com/ponylang/ponyc/pull/9273))
 - Fix struct constructor calls not being recovered in the branches of an argument of a generic call ([PR #9278](https://github.com/ponylang/ponyc/pull/9278))
 - Fix default type arguments being dropped for arguments that fit them ([PR #9293](https://github.com/ponylang/ponyc/pull/9293))
+- Fix a type parameter being accepted outside its constraint ([PR #9295](https://github.com/ponylang/ponyc/pull/9295))
 
 ### Added
 
