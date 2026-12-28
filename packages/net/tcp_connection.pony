@@ -577,8 +577,12 @@ class TCPConnection[TCP: TCPBackend ref = RuntimeBackend,
     `mute` is delivered before anything read off the socket afterward.
     """
     _muted = false
-    _set_readable()
-    _queue_read()
+
+    // A `none()` placeholder has nothing to read.
+    if _enclosing isnt None then
+      _set_readable()
+      _queue_read()
+    end
 
   fun _user_buffer_until(): USize =>
     """
@@ -608,13 +612,7 @@ class TCPConnection[TCP: TCPBackend ref = RuntimeBackend,
       end
     end
 
-    match \exhaustive\ _lifecycle_event_receiver
-    | let _: EitherLifecycleEventReceiver[TCP, Asio] =>
-      _buffer_until = qty
-    | None =>
-      _Unreachable()
-    end
-
+    _buffer_until = qty
     BufferUntilSet
 
   fun ref close() =>
@@ -627,8 +625,14 @@ class TCPConnection[TCP: TCPBackend ref = RuntimeBackend,
     and drops undelivered data — both held reads and queued writes (the writes
     fail with `_on_send_failed`).
 
-    Closing before the connection is established abandons the attempt and
-    delivers `_on_connection_failure`.
+    Closing a client connection while it is connecting abandons the attempt and
+    delivers `_on_connection_failure`. A new connection starts when a message
+    that it sends to its actor arrives. A connection that is closed before that
+    never starts, and its actor gets no callback for it. Closing a `none()`
+    placeholder only marks it as closed.
+
+    Close a server connection before you replace it with a placeholder.
+    Otherwise its socket stays open.
 
     If the actor opens another connection before `_on_closed()` arrives for this
     one, the old socket is closed as soon as something happens on it. Data that
@@ -2176,13 +2180,13 @@ class TCPConnection[TCP: TCPBackend ref = RuntimeBackend,
     end
 
   fun ref _finish_initialization() =>
-    // _finish_initialization is a self→self message queued during the
-    // constructor. dispose() comes from an external actor. Different senders
-    // have no ordering guarantee, so dispose() can race ahead and transition
-    // to _Closed via _ConnectionNone.hard_close(). When that happens, the fd
-    // and TLS session are already cleaned up — skip initialization.
+    // Each new connection sends this message to its actor, so the message can
+    // come from a connection that this one replaced. This one can also have
+    // closed.
     match _state
-    | let _: _Closed[TCP, Asio] => return
+    | let _: _ConnectionNone[TCP, Asio] => None
+    else
+      return
     end
 
     match \exhaustive\ _lifecycle_event_receiver
@@ -2191,7 +2195,8 @@ class TCPConnection[TCP: TCPBackend ref = RuntimeBackend,
     | let c: ClientLifecycleEventReceiver[TCP, Asio] ref =>
       _complete_client_initialization(c)
     | None =>
-      _Unreachable()
+      // The actor replaced its connection with a placeholder.
+      None
     end
 
   fun ref _complete_client_initialization(

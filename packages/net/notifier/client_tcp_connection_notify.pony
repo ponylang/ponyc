@@ -34,7 +34,8 @@ trait ClientTCPConnectionNotify
     """
     Called when the connection cannot be established. `reason` identifies the
     failure stage: DNS resolution, TCP connect, SSL handshake, timeout, or
-    timer error.
+    timer error. Not called for a connection that is closed before it has
+    started.
     """
 
   fun ref on_received(conn: ClientTCPConnection ref, data: Array[U8] iso):
@@ -90,7 +91,8 @@ trait ClientTCPConnectionNotify
 
   fun ref on_closed(conn: ClientTCPConnection ref) =>
     """
-    Called when the connection is closed.
+    Called when the connection is closed. Not called for a connection that is
+    closed before it was ready for application data.
     """
     None
 
