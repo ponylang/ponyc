@@ -102,6 +102,52 @@ class \nodoc\ _TestEphemeralSetTypeParamRefs is UnitTest
       end
     end
 
+class \nodoc\ _TestExplicitCapabilityTypeParamRefs is UnitTest
+  """
+  A capability on a type parameter is in the documentation, unless the
+  constraint of the type parameter already gives it that one.
+  """
+  fun name(): String => "Extractor/explicit-capability-type-param-refs"
+
+  fun apply(h: TestHelper) =>
+    let source =
+      """
+      class C[A: Any #any, B: Any val]
+        fun plain(x: A): B ? => error
+        fun written(x: A val): A iso^ ? => error
+        fun argument(x: Array[A tag]): (A box | None) ? => error
+        fun view(x: this->A ref): B tag ? => error
+        fun same(x: B val): A! ? => error
+      """
+    try
+      let program = _DefaultValueTestHelper._compile(h, source)?
+      let docs = doc.Extractor(program, false)
+      let entity = _FindDocs.entity(docs, "C")?
+      for (method, param, result) in
+        [ as (String, String, String):
+          ("plain", "A", "B")
+          ("written", "A val", "A iso^")
+          ("argument", "Array[A tag] ref", "(A box | None val)")
+          ("view", "this->A ref", "B tag")
+          ("same", "B", "A!")
+        ].values()
+      do
+        let function = _FindDocs.function(entity, method)?
+        h.assert_eq[String](
+          param,
+          doc.TypeRenderer.render(
+            function.params(0)?.param_type, None, false, false),
+          method)
+        h.assert_eq[String](
+          result,
+          doc.TypeRenderer.render(
+            function.return_type as doc.DocType, None, false, false),
+          method)
+      end
+    else
+      h.fail("extraction failed")
+    end
+
 class \nodoc\ _TestLambdaTypeWithThis is UnitTest
   """
   A lambda type with `this->` is in the documentation as it is in the source,

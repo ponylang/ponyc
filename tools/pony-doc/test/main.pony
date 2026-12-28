@@ -55,6 +55,7 @@ actor \nodoc\ Main is TestList
     // Capability set tests
     test(_TestCapabilitySets)
     test(_TestEphemeralSetTypeParamRefs)
+    test(_TestExplicitCapabilityTypeParamRefs)
     test(_TestLambdaTypeWithThis)
     test(_TestCapabilitySetInMarkdown)
 
@@ -91,6 +92,7 @@ actor \nodoc\ Main is TestList
     test(_TestRenderCapability)
     test(_TestRenderTypeParamRef)
     test(_TestRenderTypeParamRefEphemeral)
+    test(_TestRenderTypeParamRefCapability)
     test(_TestRenderTypeParams)
     test(_TestRenderTypeParamsOptional)
     test(_TestRenderTypeParamsNoConstraint)

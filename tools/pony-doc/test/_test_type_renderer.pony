@@ -274,7 +274,7 @@ class \nodoc\ _TestRenderArrow is UnitTest
 
   fun apply(h: TestHelper) =>
     let this_t = doc.DocThis
-    let param_ref = doc.DocTypeParamRef("T", None)
+    let param_ref = doc.DocTypeParamRef("T", None, None)
     let a = doc.DocArrow(this_t, param_ref, [])
 
     h.assert_eq[String](
@@ -314,9 +314,9 @@ class \nodoc\ _TestRenderArrowLeftNested is UnitTest
   fun name(): String => "TypeRenderer/arrow-left-nested"
 
   fun apply(h: TestHelper) =>
-    let a = doc.DocTypeParamRef("A", None)
-    let b = doc.DocTypeParamRef("B", None)
-    let c = doc.DocTypeParamRef("C", None)
+    let a = doc.DocTypeParamRef("A", None, None)
+    let b = doc.DocTypeParamRef("B", None, None)
+    let c = doc.DocTypeParamRef("C", None, None)
     let arrow = doc.DocArrow(doc.DocArrow(a, b, []), c, [])
 
     h.assert_eq[String](
@@ -327,9 +327,9 @@ class \nodoc\ _TestRenderArrowRightNested is UnitTest
   fun name(): String => "TypeRenderer/arrow-right-nested"
 
   fun apply(h: TestHelper) =>
-    let a = doc.DocTypeParamRef("A", None)
-    let b = doc.DocTypeParamRef("B", None)
-    let c = doc.DocTypeParamRef("C", None)
+    let a = doc.DocTypeParamRef("A", None, None)
+    let b = doc.DocTypeParamRef("B", None, None)
+    let c = doc.DocTypeParamRef("C", None, None)
     let arrow = doc.DocArrow(a, doc.DocArrow(b, c, []), [])
 
     h.assert_eq[String](
@@ -340,9 +340,9 @@ class \nodoc\ _TestRenderArrowModifiers is UnitTest
   fun name(): String => "TypeRenderer/arrow-modifiers"
 
   fun apply(h: TestHelper) =>
-    let a = doc.DocTypeParamRef("A", None)
-    let b = doc.DocTypeParamRef("B", None)
-    let c = doc.DocTypeParamRef("C", None)
+    let a = doc.DocTypeParamRef("A", None, None)
+    let b = doc.DocTypeParamRef("B", None, None)
+    let c = doc.DocTypeParamRef("C", None, None)
     let cases =
       [ as (String, doc.DocType):
         ("(A->B)!", doc.DocArrow(a, b, ["!"]))
@@ -393,7 +393,7 @@ class \nodoc\ _TestRenderTypeParamRef is UnitTest
   fun name(): String => "TypeRenderer/type-param-ref"
 
   fun apply(h: TestHelper) =>
-    let t = doc.DocTypeParamRef("A", None)
+    let t = doc.DocTypeParamRef("A", None, None)
     h.assert_eq[String](
       doc.TypeRenderer.render(t, None, false, false),
       "A")
@@ -402,10 +402,26 @@ class \nodoc\ _TestRenderTypeParamRefEphemeral is UnitTest
   fun name(): String => "TypeRenderer/type-param-ref-ephemeral"
 
   fun apply(h: TestHelper) =>
-    let t = doc.DocTypeParamRef("T", "^")
+    let t = doc.DocTypeParamRef("T", None, "^")
     h.assert_eq[String](
       doc.TypeRenderer.render(t, None, false, false),
       "T^")
+
+class \nodoc\ _TestRenderTypeParamRefCapability is UnitTest
+  fun name(): String => "TypeRenderer/type-param-ref-capability"
+
+  fun apply(h: TestHelper) =>
+    let plain = doc.DocTypeParamRef("T", "val", None)
+    let ephemeral = doc.DocTypeParamRef("T", "iso", "^")
+    h.assert_eq[String](
+      doc.TypeRenderer.render(plain, None, false, false),
+      "T val")
+    h.assert_eq[String](
+      doc.TypeRenderer.render(ephemeral, None, false, false),
+      "T iso^")
+    h.assert_eq[String](
+      doc.TypeRenderer.render(plain, doc.MkDocsLinkFormat, false, false),
+      "T val")
 
 class \nodoc\ _TestRenderTypeParams is UnitTest
   fun name(): String => "TypeRenderer/type-params"

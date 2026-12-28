@@ -102,3 +102,8 @@ primitive _NarrowedBySet
 
   fun plain[A: #any*]() =>
     iftype A <: #share then _AnyStar[A] end
+
+class _ExplicitCapability[A: Any #any, B: Any val]
+  fun written(x: A val, y: B): B tag ? => error
+
+  fun ephemeral(x: B val, y: Array[A tag]): A iso^ ? => error

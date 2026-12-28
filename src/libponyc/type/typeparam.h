@@ -526,6 +526,15 @@ token_id typeparam_constraint_cap(ast_t* typeparamref);
 token_id typeparam_declared_cap(ast_t* typeparamref);
 
 /**
+ * The capability of a typeparamref that was changed to one that its constraint
+ * doesn't give, such as val for `A val` with `A: Any #any`. TK_NONE if the
+ * reference is the same type as an `A` with or without modifiers. That's so for
+ * an `A val` with `A: Any val`, and for an `A tag` with `A: Any iso`, which is
+ * an `A!`.
+ */
+token_id typeparam_explicit_cap(ast_t* typeparamref);
+
+/**
  * Keep the refcaps that references to type aliases without type arguments, such
  * as Number or Number val, allow as a constraint. This saves expanding an alias
  * again for each constraint that names it.

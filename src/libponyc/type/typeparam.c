@@ -2944,6 +2944,21 @@ token_id typeparam_declared_cap(ast_t* typeparamref)
   return constraint_cap_of(typeparam_root((ast_t*)ast_data(typeparamref)));
 }
 
+token_id typeparam_explicit_cap(ast_t* typeparamref)
+{
+  pony_assert(ast_id(typeparamref) == TK_TYPEPARAMREF);
+
+  if(!cap_series_has_conversion(typeparamref))
+    return TK_NONE;
+
+  token_id cap = type_cap(typeparamref);
+
+  if(cap == TK_NONE)
+    cap_series_written_result(typeparamref, &cap, NULL);
+
+  return (cap == typeparam_constraint_cap(typeparamref)) ? TK_NONE : cap;
+}
+
 void typeparam_set_cap(ast_t* typeparamref)
 {
   token_id tcap = typeparam_constraint_cap(typeparamref);

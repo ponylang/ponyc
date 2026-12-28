@@ -231,9 +231,9 @@ primitive _TypeExtractor
           None
         end
 
-      DocTypeParamRef(name, ephemeral)
+      DocTypeParamRef(name, type_ast.explicit_capability(), ephemeral)
     else
-      DocTypeParamRef("unknown", None)
+      DocTypeParamRef("unknown", None, None)
     end
 
   fun _type_param_modifiers(type_ast: ast.AST box): String =>

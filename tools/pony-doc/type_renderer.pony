@@ -27,7 +27,7 @@ primitive TypeRenderer
         format,
         break_lines,
         include_private)
-    | let t: DocTypeParamRef => _type_param_ref(t)
+    | let t: DocTypeParamRef => _type_param_ref(t, format)
     | let u: DocUnion =>
       _type_list(
         u.types,
@@ -224,16 +224,29 @@ primitive TypeRenderer
 
     consume result
 
-  fun _type_param_ref(t: DocTypeParamRef): String =>
+  fun _type_param_ref(
+    t: DocTypeParamRef,
+    format: (LinkFormat val | None))
+    : String
+  =>
     """
     Render a type parameter reference with optional
-    ephemeral modifier.
+    capability and ephemeral modifier.
     """
-    match t.ephemeral
-    | let e: String => t.name + e
-    else
-      t.name
-    end
+    let cap =
+      match (t.cap, format)
+      | (let c: String, let f: LinkFormat val) => " " + f.capability(c)
+      | (let c: String, None) => " " + c
+      else
+        ""
+      end
+    let ephemeral =
+      match t.ephemeral
+      | let e: String => e
+      else
+        ""
+      end
+    t.name + cap + ephemeral
 
   fun _arrow(
     a: DocArrow,

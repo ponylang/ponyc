@@ -44,13 +44,20 @@ class val DocNominal
 class val DocTypeParamRef
   """
   A reference to a type parameter (e.g., `A` in `fun foo(x: A)`).
-  May have an ephemeral modifier (`^` or `!`).
+  May have a capability that doesn't come from the type parameter's constraint
+  (e.g., `A val`) and an ephemeral modifier (`^` or `!`).
   """
   let name: String
+  let cap: (String | None)
   let ephemeral: (String | None)
 
-  new val create(name': String, ephemeral': (String | None)) =>
+  new val create(
+    name': String,
+    cap': (String | None),
+    ephemeral': (String | None))
+  =>
     name = name'
+    cap = cap'
     ephemeral = ephemeral'
 
 class val DocUnion
