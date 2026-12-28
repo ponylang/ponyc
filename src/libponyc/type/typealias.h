@@ -72,6 +72,9 @@ alias_paths_t alias_paths_with(alias_paths_t paths, int need);
  * a concrete type node (TK_NOMINAL, TK_UNIONTYPE, TK_TUPLETYPE, etc.)
  * — never another TK_TYPEALIASREF.
  *
+ * A type argument that no alias uses, and that would get larger with each
+ * unfold, is replaced by another type.
+ *
  * A union or intersection keeps the aliases in it, unless a walk through them
  * comes to the same references again very often (MAX_VISITS_EACH and
  * MAX_REPEATS in typealias.c), and there are at most MAX_REFERENCES different

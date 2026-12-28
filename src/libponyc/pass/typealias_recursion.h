@@ -91,7 +91,8 @@ PONY_EXTERN_C_BEGIN
  * module, so a group can span modules.
  *
  * The pass also records which aliases are renamings
- * (typealias_record_renames).
+ * (typealias_record_renames), and which type parameters would get larger
+ * type arguments each time an alias is unfolded (program_set_alias_growth).
  *
  * For sub-AST catch-up calls where '*astp' is not TK_PROGRAM, returns
  * AST_OK without analysis: aliases live at the module level and are

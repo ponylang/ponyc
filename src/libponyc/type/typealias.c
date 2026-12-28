@@ -6,6 +6,7 @@
 #include "reify.h"
 #include "subtype.h"
 #include "typeparam.h"
+#include "../ast/astbuild.h"
 #include "../ast/id.h"
 #include "../ast/source.h"
 #include "../ast/token.h"
@@ -152,6 +153,397 @@ static void merge_nested_members(ast_t* type)
   }
 }
 
+static ast_t* unfold_one(ast_t* typealiasref, bool defer_arrows);
+static token_id bare_modifier(ast_t* typealiasref);
+static bool modify_ref(ast_t* typealiasref, token_id mod);
+
+// Whether `type` has type parameter number `param` of the alias of `growth` in
+// it.
+static bool has_param(const alias_growth_t* growth, ast_t* type, size_t param)
+{
+  // Reification replaces a renaming reference, so its other type arguments go
+  // away.
+  type = typealias_follow_renamings(type);
+
+  if(ast_id(type) == TK_TYPEPARAMREF)
+    return typealias_typeparam_index(ast_childidx(growth->def, 1), type) ==
+      param;
+
+  for(ast_t* child = ast_child(type); child != NULL; child = ast_sibling(child))
+  {
+    if(has_param(growth, child, param))
+      return true;
+  }
+
+  return false;
+}
+
+// The cycle of the type parameter that gets the type argument `arg` of `ref`.
+static size_t cycle_of_arg(ast_t* ref, ast_t* arg)
+{
+  const alias_growth_t* target = program_alias_growth((ast_t*)ast_data(ref));
+  return (target == NULL) ? 0 : target->params[ast_index(arg)].cycle;
+}
+
+// Whether the type argument `arg` for type parameter number `i` of the alias of
+// `target` is that type parameter itself, in the body of the same alias. It
+// doesn't get larger.
+static bool is_own_param(const alias_growth_t* growth,
+  const alias_growth_t* target, ast_t* arg, size_t i)
+{
+  arg = typealias_follow_renamings(arg);
+  return (target == growth) && (ast_id(arg) == TK_TYPEPARAMREF) &&
+    (typealias_typeparam_index(ast_childidx(growth->def, 1), arg) == i);
+}
+
+// Whether `type` has a reference in it that passes type parameter number
+// `param` of the alias of `growth` on along its cycle.
+static bool passes_on(const alias_growth_t* growth, ast_t* type, size_t param)
+{
+  type = typealias_follow_renamings(type);
+
+  if(ast_id(type) == TK_TYPEALIASREF)
+  {
+    const alias_growth_t* target =
+      program_alias_growth((ast_t*)ast_data(type));
+    size_t i = 0;
+
+    for(ast_t* arg = ast_child(ast_childidx(type, 1)); arg != NULL;
+      arg = ast_sibling(arg), i++)
+    {
+      if((cycle_of_arg(type, arg) == growth->params[param].cycle) &&
+        has_param(growth, arg, param) &&
+        !is_own_param(growth, target, arg, i))
+        return true;
+    }
+  }
+
+  for(ast_t* child = ast_child(type); child != NULL; child = ast_sibling(child))
+  {
+    if(passes_on(growth, child, param))
+      return true;
+  }
+
+  return false;
+}
+
+// Whether the type argument `arg` of `ref`, a reference in the body of the
+// alias of `growth`, is part of what gets larger each time the alias is
+// unfolded. No alias uses it. That's so if it has a type parameter in it that
+// grows, and
+// - the type parameter that gets `arg` is on the same cycle
+// - `ref` is in a type argument that goes to one on that cycle
+// - or `arg` has a reference in it that goes on with that cycle.
+//
+// Each cycle that grows has such a type argument. Without one, an alias uses
+// the larger type, and check_regular_recursion makes it an error.
+static bool arg_grows(const alias_growth_t* growth, ast_t* ref, ast_t* arg)
+{
+  for(size_t i = 0; i < growth->count; i++)
+  {
+    size_t cycle = growth->params[i].cycle;
+
+    if((cycle == 0) || !has_param(growth, arg, i))
+      continue;
+
+    if((cycle_of_arg(ref, arg) == cycle) || passes_on(growth, arg, i))
+      return true;
+
+    for(ast_t* p = ref; ast_parent(p) != NULL; p = ast_parent(p))
+    {
+      ast_t* args = ast_parent(p);
+
+      if((ast_id(args) == TK_TYPEARGS) && (ast_parent(args) != NULL) &&
+        (ast_id(ast_parent(args)) == TK_TYPEALIASREF) &&
+        (cycle_of_arg(ast_parent(args), p) == cycle))
+        return true;
+    }
+  }
+
+  return false;
+}
+
+// Whether the constraint of one of the type parameters `a` and `b` names the
+// other one. Then their type arguments have to fit each other.
+static bool are_linked(ast_t* a, ast_t* b)
+{
+  return (a != b) && (type_mentions_one_typeparam(ast_childidx(a, 1), b) ||
+    type_mentions_one_typeparam(ast_childidx(b, 1), a));
+}
+
+static bool constraint_is_linked(ast_t* typeparam)
+{
+  for(ast_t* p = ast_child(ast_parent(typeparam)); p != NULL;
+    p = ast_sibling(p))
+  {
+    if(are_linked(typeparam, p))
+      return true;
+  }
+
+  return false;
+}
+
+typedef struct param_pair_t
+{
+  ast_t* a;
+  ast_t* b;
+} param_pair_t;
+
+static bool same_param_of_pair(ast_t* a, ast_t* b, bool* result, void* env)
+{
+  param_pair_t* pair = (param_pair_t*)env;
+
+  if((typeparam_root((ast_t*)ast_data(a)) != typeparam_root(pair->a)) ||
+    (typeparam_root((ast_t*)ast_data(b)) != typeparam_root(pair->b)))
+    return false;
+
+  *result = (type_cap(a) == type_cap(b)) && (type_eph(a) == type_eph(b));
+  return true;
+}
+
+// Whether each type argument for the type parameter `a` fits the constraint of
+// `b`, because the two constraints are the same.
+static bool same_constraint(ast_t* a, ast_t* b)
+{
+  param_pair_t pair = {a, b};
+  type_tree_hook_t hook = {same_param_of_pair, NULL, &pair};
+  return !constraint_is_linked(a) && type_same_tree_hooked(ast_childidx(a, 1),
+    ast_childidx(b, 1), &hook);
+}
+
+// A reference to type parameter number `i` of the alias `def`.
+static ast_t* typeparam_ref(ast_t* def, size_t i, ast_t* from)
+{
+  ast_t* typeparam = ast_childidx(ast_childidx(def, 1), i);
+  ast_t* id = ast_child(typeparam);
+  BUILD(ref, from, NODE(TK_TYPEPARAMREF, TREE(id) NONE NONE));
+  ast_setdata(ref, typeparam);
+  return ref;
+}
+
+// The index of a type parameter of the alias of `growth` in `arg` whose own
+// type argument fits the constraint of `typeparam`, or SIZE_MAX. No alias uses
+// it, so its own type argument doesn't grow.
+static size_t fitting_param(const alias_growth_t* growth, ast_t* arg,
+  ast_t* typeparam)
+{
+  ast_t* p = ast_child(ast_childidx(growth->def, 1));
+
+  for(size_t i = 0; i < growth->count; i++, p = ast_sibling(p))
+  {
+    if((growth->params[i].cycle != 0) &&
+      (typealias_param_paths(growth->def, i) == 0) &&
+      has_param(growth, arg, i) && same_constraint(p, typeparam))
+      return i;
+  }
+
+  return SIZE_MAX;
+}
+
+// For `ref`, a reference to the alias of `growth` in its own body, keep the
+// alias's own type argument for type parameter number `param`, and for each one
+// that is linked to it. Those fit each other. Returns false, and changes
+// nothing, if an alias uses one of them.
+static bool keep_own_args(const alias_growth_t* growth, ast_t* ref,
+  size_t param)
+{
+  ast_t* params = ast_childidx(growth->def, 1);
+  size_t size = growth->count * sizeof(bool);
+  bool* keep = (bool*)ponyint_pool_alloc_size(size);
+  memset(keep, 0, size);
+  keep[param] = true;
+  bool ok = true;
+  bool again = true;
+
+  while(again)
+  {
+    again = false;
+
+    for(size_t i = 0; i < growth->count; i++)
+    {
+      for(size_t j = 0; keep[i] && (j < growth->count); j++)
+      {
+        if(!keep[j] && are_linked(ast_childidx(params, i),
+          ast_childidx(params, j)))
+        {
+          keep[j] = true;
+          again = true;
+        }
+      }
+    }
+  }
+
+  for(size_t i = 0; i < growth->count; i++)
+    ok = ok && (!keep[i] || (growth->params[i].unused_type != NULL));
+
+  size_t i = 0;
+
+  for(ast_t* arg = ast_child(ast_childidx(ref, 1)); ok && (arg != NULL);
+    arg = ast_sibling(arg), i++)
+  {
+    if(keep[i])
+      ast_replace(&arg, typeparam_ref(growth->def, i, arg));
+  }
+
+  ponyint_pool_free_size(size, keep);
+  return ok;
+}
+
+// Whether `type` has a reference to a recursive alias in it.
+static bool has_recursive_ref(ast_t* type)
+{
+  if((ast_id(type) == TK_TYPEALIASREF) &&
+    typealias_is_recursive((ast_t*)ast_data(type)))
+    return true;
+
+  for(ast_t* child = ast_child(type); child != NULL; child = ast_sibling(child))
+  {
+    if(has_recursive_ref(child))
+      return true;
+  }
+
+  return false;
+}
+
+// What `ref`, a reference to an alias that isn't recursive, stands for. NULL if
+// it has a `!` or `^` that can't be put on that.
+//
+// Also NULL if it uses a type argument that has a recursive alias in it.
+// Putting a capability, `!` or `^` on such an alias, or comparing it with the
+// other members of a union, unfolds it. That can be the alias that is being
+// unfolded now, and then this would never stop.
+static ast_t* unfold_once(ast_t* ref)
+{
+  ast_t* def = (ast_t*)ast_data(ref);
+  size_t i = 0;
+
+  for(ast_t* arg = ast_child(ast_childidx(ref, 1)); arg != NULL;
+    arg = ast_sibling(arg), i++)
+  {
+    if((typealias_param_paths(def, i) != 0) && has_recursive_ref(arg))
+      return NULL;
+  }
+
+  token_id mod = bare_modifier(ref);
+  ast_t* unfolded = unfold_one(ref, true);
+
+  if(mod == TK_NONE)
+    return unfolded;
+
+  if(ast_id(unfolded) == TK_TYPEALIASREF)
+  {
+    if(modify_ref(unfolded, mod))
+      return unfolded;
+
+    ast_free_unattached(unfolded);
+    return NULL;
+  }
+
+  ast_t* modified = apply_modifier(unfolded, mod, NULL);
+
+  if(modified != unfolded)
+    ast_free_unattached(unfolded);
+
+  return modified;
+}
+
+// Replace the type arguments in `*astp`, a part of the body of the alias of
+// `growth`, that no alias uses and that would get larger each time the alias is
+// unfolded. Reification keeps the type arguments of a recursive alias, used or
+// not. So without this, a walk that stops at a type it has seen would never
+// stop.
+//
+// The compiler can check the new type argument again, for example in the type
+// of a capture. So it should fit the constraint, and be a type that can be a
+// viewpoint.
+//
+// This has to look at the same type arguments as record_growth in
+// pass/typealias_recursion.c. If it leaves one out, that one still grows.
+static void replace_growing_args(const alias_growth_t* growth, ast_t** astp)
+{
+  ast_t* type = typealias_follow_renamings(*astp);
+
+  if(ast_id(type) != TK_TYPEALIASREF)
+  {
+    for(ast_t* child = ast_child(type); child != NULL;
+      child = ast_sibling(child))
+      replace_growing_args(growth, &child);
+
+    return;
+  }
+
+  ast_t* def = (ast_t*)ast_data(type);
+  const alias_growth_t* target = program_alias_growth(def);
+
+  if(target == NULL)
+    return;
+
+  ast_t* params = ast_childidx(def, 1);
+
+  for(size_t i = 0; i < target->count; i++)
+  {
+    const alias_param_growth_t* param = &target->params[i];
+    ast_t* typeparam = ast_childidx(params, i);
+    ast_t* arg = ast_childidx(ast_childidx(type, 1), i);
+
+    if((param->unused_type == NULL) || is_own_param(growth, target, arg, i) ||
+      !arg_grows(growth, type, arg))
+    {
+      replace_growing_args(growth, &arg);
+      continue;
+    }
+
+    if(!constraint_is_linked(typeparam))
+    {
+      size_t from;
+      ast_t* unused = NULL;
+
+      if(target == growth)
+        unused = typeparam_ref(def, i, arg);
+      else if(param->none_fits)
+        unused = ast_dup(param->unused_type);
+      else if((from = fitting_param(growth, arg, typeparam)) != SIZE_MAX)
+        unused = typeparam_ref(growth->def, from, arg);
+
+      if(unused != NULL)
+      {
+        ast_replace(&arg, unused);
+        continue;
+      }
+    }
+
+    // It can be enough to replace parts of the type argument.
+    replace_growing_args(growth, &arg);
+
+    if(!arg_grows(growth, type, arg) ||
+      ((target == growth) && keep_own_args(growth, type, i)))
+      continue;
+
+    // The type argument isn't in what the alias stands for.
+    ast_t* unfolded = typealias_is_recursive(def) ? NULL : unfold_once(type);
+
+    if(unfolded != NULL)
+    {
+      // That can be another reference that is replaced again. So the caller's
+      // pointer has to follow, unless the caller has a renaming reference
+      // around this one.
+      ast_t** place = (type == *astp) ? astp : &type;
+      ast_replace(place, unfolded);
+      replace_growing_args(growth, place);
+      return;
+    }
+
+    ast_replace(&arg, ast_dup(param->unused_type));
+  }
+}
+
+// Whether program_alias_growth has a type parameter of `def` that grows.
+static bool alias_grows(ast_t* def)
+{
+  const alias_growth_t* growth = program_alias_growth(def);
+  return (growth != NULL) && growth->grows;
+}
+
 // One step of an unfold. A capability, and a `^` or `!` written with it, apply
 // to every part of the alias body, and to every element if a type argument is a
 // tuple. A `^` or `!` written without a capability applies to the whole
@@ -170,37 +562,32 @@ static ast_t* unfold_one(ast_t* typealiasref, bool defer_arrows)
 
   ast_t* alias_body = ast_child(provides);
   pony_assert(alias_body != NULL);
+  bool grows = alias_grows(def);
+  ast_t* body = alias_body;
 
-  if(ast_id(cap) == TK_NONE)
+  if((ast_id(cap) != TK_NONE) || grows || has_nested_members(alias_body))
   {
-    ast_t* merged = NULL;
+    body = ast_dup(alias_body);
 
-    if(has_nested_members(alias_body))
-    {
-      merged = ast_dup(alias_body);
-      merge_nested_members(merged);
-      alias_body = merged;
-    }
+    if(ast_id(cap) != TK_NONE)
+      apply_cap_to_type(&body, ast_id(cap), ast_id(eph), cap);
 
-    ast_t* r_alias = defer_arrows ?
-      reify_defer_arrows(alias_body, typeparams, typeargs, NULL, true) :
-      reify(alias_body, typeparams, typeargs, NULL, true);
-    ast_free_unattached(merged);
-    return r_alias;
+    if(grows)
+      replace_growing_args(program_alias_growth(def), &body);
+
+    // This comes last, because removing a viewpoint or replacing a type
+    // argument can leave a union or an intersection directly in another one.
+    if(has_nested_members(body))
+      merge_nested_members(body);
   }
-
-  ast_t* body = ast_dup(alias_body);
-  apply_cap_to_type(&body, ast_id(cap), ast_id(eph), cap);
-
-  // This comes after the capability, because a viewpoint that it removed can
-  // leave a union or an intersection directly in another one.
-  if(has_nested_members(body))
-    merge_nested_members(body);
 
   ast_t* r_alias = defer_arrows ?
     reify_defer_arrows(body, typeparams, typeargs, NULL, true) :
     reify(body, typeparams, typeargs, NULL, true);
-  ast_free_unattached(body);
+
+  if(body != alias_body)
+    ast_free_unattached(body);
+
   return r_alias;
 }
 
@@ -2890,6 +3277,57 @@ static bool walk_body_arrows(ast_t* body, ast_t* def_tps, ast_t* typeargs,
   }
 }
 
+// Walk the type arguments in `type`, a part of the body of the alias of
+// `growth`, that replace_growing_args takes out. No unfold shows them.
+// `seen_defs` has a NULL in it while the walk is in one of them. An alias in
+// there doesn't get this walk, because its type arguments can be larger each
+// time.
+static bool walk_growing_args(const alias_growth_t* growth, ast_t* type,
+  ast_t* def_tps, ast_t* typeargs, pass_opt_t* opt, alias_descendant_fn fn,
+  void* ctx, astlist_t* seen_defs, alias_memo_t** seen_alias_refs,
+  size_t* steps, bool* over_limit)
+{
+  if(ast_id(type) == TK_TYPEALIASREF)
+  {
+    for(ast_t* arg = ast_child(ast_childidx(type, 1)); arg != NULL;
+      arg = ast_sibling(arg))
+    {
+      if(!arg_grows(growth, type, arg))
+      {
+        if(!walk_growing_args(growth, arg, def_tps, typeargs, opt, fn, ctx,
+          seen_defs, seen_alias_refs, steps, over_limit))
+          return false;
+
+        continue;
+      }
+
+      ast_t* r_arg = reify(arg, def_tps, typeargs, opt, true);
+
+      if(r_arg == NULL)
+        continue;
+
+      bool ok = walk_alias_descendants_rec(r_arg, opt, fn, ctx, seen_defs,
+        seen_alias_refs, steps, over_limit);
+      ast_free_unattached(r_arg);
+
+      if(!ok)
+        return false;
+    }
+
+    return true;
+  }
+
+  for(ast_t* child = ast_child(type); child != NULL;
+    child = ast_sibling(child))
+  {
+    if(!walk_growing_args(growth, child, def_tps, typeargs, opt, fn, ctx,
+      seen_defs, seen_alias_refs, steps, over_limit))
+      return false;
+  }
+
+  return true;
+}
+
 static bool walk_alias_descendants_rec(ast_t* type, pass_opt_t* opt,
   alias_descendant_fn fn, void* ctx, astlist_t* seen_defs,
   alias_memo_t** seen_alias_refs, size_t* steps, bool* over_limit)
@@ -3124,10 +3562,28 @@ static bool walk_alias_descendants_rec(ast_t* type, pass_opt_t* opt,
       {
         astlist_t* next_defs = astlist_push(seen_defs, def);
         ast_t* body = typealias_body(def);
+        bool grows = (body != NULL) && alias_grows(def);
+
+        if(grows)
+        {
+          const alias_growth_t* growth = program_alias_growth(def);
+
+          if(seen_defs_count(seen_defs, NULL) == 0)
+          {
+            astlist_t* growing_defs = astlist_push(next_defs, NULL);
+            ok = walk_growing_args(growth, body, def_tps, typeargs, opt, fn,
+              ctx, growing_defs, seen_alias_refs, steps, over_limit);
+            ast_t* popped = NULL;
+            astlist_pop(growing_defs, &popped);
+          }
+
+          body = ast_dup(body);
+          replace_growing_args(growth, &body);
+        }
 
         // Walk the unannotated body first so inner capability rules are
         // checked before the outer capability overwrites them.
-        if(body_has_cap && has_outer_cap)
+        if(ok && body_has_cap && has_outer_cap)
         {
           ast_t* stripped = ast_dup(type);
           ast_setid(ast_childidx(stripped, 2), TK_NONE);
@@ -3165,7 +3621,7 @@ static bool walk_alias_descendants_rec(ast_t* type, pass_opt_t* opt,
           }
 
           ast_free_unattached(stripped);
-        } else if(body_has_cap && !has_outer_cap) {
+        } else if(ok && body_has_cap && !has_outer_cap) {
           // Single-step reify an alias whose body contains capabilities and a
           // direct inner type alias reference (such as `type WrapVal[X] is
           // ToIso[X] val`) so nested annotated aliases are checked before
@@ -3217,6 +3673,9 @@ static bool walk_alias_descendants_rec(ast_t* type, pass_opt_t* opt,
             }
           }
         }
+
+        if(grows)
+          ast_free_unattached(body);
 
         ast_t* popped = NULL;
         astlist_pop(next_defs, &popped);

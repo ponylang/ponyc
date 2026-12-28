@@ -1139,3 +1139,47 @@ interface IG44Shape
 
 class IG44Count
   fun apply[A: IG44Shape #read](a: IG44Box[A]): U8 => 7
+
+// A recursive alias passes itself a type argument that no alias uses. The type
+// argument gets larger at each level as it's written, but the type is the same.
+primitive IG45Run
+  fun apply(out: _SyncOut) =>
+    out.push("unused-type-argument-that-grows",
+      IG45Same[IG45List[U8], IG45List[String]]())
+    out.push("unused-type-argument-that-grows",
+      IG45Same[IG45List[U8], IG45Tree]())
+    out.push("unused-type-argument-that-grows",
+      IG45Same[IG45Nested[U8], IG45Tree]())
+    out.push("unused-type-argument-that-grows",
+      IG45Same[IG45Second[U8, String], IG45Second[U8, U8]]())
+    let tree: IG45Tree = [as IG45Tree: [as IG45Tree: None]]
+    out.push("unused-type-argument-that-grows", IG45Depth[U8](tree).string())
+
+type IG45Second[X, Y] is (Y | None)
+type IG45List[X] is (None | Array[IG45List[IG45Second[X, U8]]])
+type IG45Tree is (None | Array[IG45Tree])
+type IG45Passes[X] is (None | Array[IG45Passes[X]])
+type IG45Nested[X] is (None | Array[IG45Nested[IG45Passes[X]]])
+
+class IG45Box[A: Any #any]
+
+primitive IG45Same[A: Any #any, B: Any #any]
+  fun apply(): String =>
+    let box': Any ref = IG45Box[A]
+    match box'
+    | let _: IG45Box[B] => "same type"
+    else
+      "another type"
+    end
+
+primitive IG45Depth[X]
+  fun apply(list: IG45List[X]): USize =>
+    match list
+    | None => 0
+    | let items: Array[IG45List[IG45Second[X, U8]]] =>
+      try
+        IG45Depth[IG45Second[X, U8]](items(0)?) + 1
+      else
+        1
+      end
+    end

@@ -640,11 +640,15 @@ typedef struct origin_check_t
   alias_memo_t* constraints;
 
   // What origin_key gives for the references that are found already in a
-  // constraint or a default type argument.
+  // constraint, a default type argument or a type argument that a renaming
+  // alias drops, or to an alias whose type arguments grow.
   strlist_t* keys;
 
-  // The references that are found but not looked at.
+  // The references that are found but not looked at, oldest first. That way, a
+  // key goes into `keys` with a reference that few steps lead to. The type
+  // arguments can get larger with each step.
   origin_work_t* work;
+  origin_work_t* last_work;
 } origin_check_t;
 
 // Add the capabilities that `type` can have, or `?` if it can have none.
@@ -781,7 +785,8 @@ static const char* origin_key(ast_t* ref, bool in_constraint, pass_opt_t* opt)
 
 // Look at `ref` later, unless none of its type arguments can be the left side
 // of a viewpoint or the check has found it before. `can_grow` is whether it's
-// in a constraint or a default type argument. Takes `ref`.
+// in a constraint, a default type argument or a type argument that a renaming
+// alias drops. Takes `ref`.
 static void add_alias_origins(pass_opt_t* opt, ast_t* ref, bool in_constraint,
   bool can_grow, origin_check_t* check)
 {
@@ -797,10 +802,13 @@ static void add_alias_origins(pass_opt_t* opt, ast_t* ref, bool in_constraint,
     return;
   }
 
-  // An alias body can't give larger type arguments each time, because that's an
-  // error before this pass. A constraint can, and then `found` never has the
-  // next reference.
-  if(can_grow)
+  // The type arguments in a constraint can get larger each time, and so can the
+  // ones in an alias body that no alias uses. Then `found` never has the next
+  // reference. This check has to look at those type arguments too, because a
+  // viewpoint in one can be an error.
+  const alias_growth_t* growth = program_alias_growth((ast_t*)ast_data(ref));
+
+  if(can_grow || ((growth != NULL) && growth->grows))
   {
     const char* key = origin_key(ref, in_constraint, opt);
 
@@ -817,8 +825,14 @@ static void add_alias_origins(pass_opt_t* opt, ast_t* ref, bool in_constraint,
   origin_work_t* work = POOL_ALLOC(origin_work_t);
   work->ref = ref;
   work->in_constraint = in_constraint;
-  work->next = check->work;
-  check->work = work;
+  work->next = NULL;
+
+  if(check->work == NULL)
+    check->work = work;
+  else
+    check->last_work->next = work;
+
+  check->last_work = work;
 }
 
 // Check the viewpoints in `type`, a part of the definition of the alias that
@@ -864,10 +878,21 @@ static bool check_origins_in(pass_opt_t* opt, ast_t* type, origin_work_t* work,
   if(ast_id(type) == TK_TYPEARGS)
     in_constraint = false;
 
+  // Reification replaces a renaming reference by one of its type arguments. The
+  // others can get larger each time too, and program_alias_growth doesn't show
+  // that.
+  size_t kept = ((ast_id(type) == TK_TYPEARGS) &&
+    (ast_id(ast_parent(type)) == TK_TYPEALIASREF)) ?
+    typealias_ref_renames(ast_parent(type)) : SIZE_MAX;
+  size_t i = 0;
+
   for(ast_t* child = ast_child(type); child != NULL;
-    child = ast_sibling(child))
+    child = ast_sibling(child), i++)
   {
-    if(!check_origins_in(opt, child, work, in_constraint, can_grow, check))
+    bool dropped = (kept != SIZE_MAX) && (kept != i);
+
+    if(!check_origins_in(opt, child, work, in_constraint, can_grow || dropped,
+      check))
       return false;
   }
 
