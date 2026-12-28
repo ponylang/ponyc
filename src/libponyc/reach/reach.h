@@ -161,9 +161,9 @@ struct reach_method_t
   compile_opaque_t* c_method;
 
   // The vtable slots of the functions that codegen_c_callback gives to C, or
-  // UINT32_MAX: one for a method whose type at the `addressof` returns None, and
-  // one for any other type. A method that returns None and one that returns an
-  // Any have the same mangled name, so one slot isn't enough.
+  // UINT32_MAX: one for a function pointer whose type returns None, and one for
+  // any other function pointer. A method that returns None and one that returns
+  // an Any have the same mangled name, so one slot isn't enough.
   uint32_t c_callback_index;
   uint32_t void_callback_index;
   bool needs_c_callback;
@@ -492,12 +492,16 @@ reach_method_t* reach_method(reach_type_t* t, token_id cap,
  * type arguments and dispatched capability select another method, or `m`
  * combines the signatures of intersection members), or `m->bare_isect_anchor`
  * can be true (an anchor in `r_methods` with no signature of its own). In both
- * cases, returns a method in `r_mangled` with the pointer's signature, which
- * reach adds the first time.
+ * cases, returns a method in `r_mangled` whose mangled name has the pointer's
+ * signature, which reach adds the first time.
+ *
+ * A None result and an object result have the same mangled name, but C gets no
+ * value for None. Use `returns_none`, which is whether the pointer's result is
+ * None, and not the result type of the returned method.
  */
 reach_method_t* reach_funptr_method(reach_t* r, reach_type_t* t,
   reach_method_t* m, deferred_reification_t* reify, ast_t* address,
-  pass_opt_t* opt);
+  bool* returns_none, pass_opt_t* opt);
 
 /**
  * The method that `call`, a TK_CALL node, uses, where `m` is the method that

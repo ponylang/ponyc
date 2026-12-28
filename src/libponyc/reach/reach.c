@@ -5004,8 +5004,10 @@ static reach_type_t* reachable_fun(reach_t* r, deferred_reification_t* reify,
   if(((address != NULL) || (callee != NULL)) && !r->limit_exceeded)
     m = reach_method(t, ref.this_cap, ref.name, ref.typeargs, opt);
 
+  bool returns_none = false;
+
   if((address != NULL) && (m != NULL))
-    m = reach_funptr_method(r, t, m, reify, address, opt);
+    m = reach_funptr_method(r, t, m, reify, address, &returns_none, opt);
   else if((callee != NULL) && (m != NULL))
     m = reach_bare_call_method(r, t, m, reify, ast_parent(ast), opt);
 
@@ -5020,7 +5022,7 @@ static reach_type_t* reachable_fun(reach_t* r, deferred_reification_t* reify,
 
     if(m->cap != TK_AT)
     {
-      if(is_none(m->result->ast))
+      if(returns_none)
         m->needs_void_callback = true;
       else if((ilp32 && target_is_x86(opt->triple) &&
         is_float(m->result->ast)) || (!ilp32 && target_is_riscv(opt->triple)))
@@ -7369,11 +7371,14 @@ static reach_method_t* method_with_types(reach_t* r, reach_type_t* t,
 
 reach_method_t* reach_funptr_method(reach_t* r, reach_type_t* t,
   reach_method_t* m, deferred_reification_t* reify, ast_t* address,
-  pass_opt_t* opt)
+  bool* returns_none, pass_opt_t* opt)
 {
   // A bare lambda is the function itself.
   if(m == t->bare_method)
+  {
+    *returns_none = is_none(m->result->ast);
     return m;
+  }
 
   // `m` can be bare when the method that the type checker used isn't, or the
   // other way around, if the members of an intersection differ in that. Then no
@@ -7390,6 +7395,7 @@ reach_method_t* reach_funptr_method(reach_t* r, reach_type_t* t,
   if(bare != (m->cap == TK_AT))
   {
     pony_assert(!m->bare_isect_anchor);
+    *returns_none = is_none(m->result->ast);
     return m;
   }
 
@@ -7401,6 +7407,10 @@ reach_method_t* reach_funptr_method(reach_t* r, reach_type_t* t,
   pony_assert(fun != NULL);
 
   AST_GET_CHILDREN(fun->ast, cap, id, typeparams, params, result);
+  ast_t* c_result = deferred_reify_for_check(fun, result, opt);
+  *returns_none = is_none(c_result);
+  ast_free_unattached(c_result);
+
   size_t receivers = bare ? 0 : 1;
   reach_method_t* f = method_with_types(r, t, m, fun, NULL,
     ast_childidx(params, receivers), ast_childcount(params) - receivers, result,
