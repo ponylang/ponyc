@@ -1,7 +1,0 @@
-C
-C
-D
-C
-D
-OnlyN
-Both

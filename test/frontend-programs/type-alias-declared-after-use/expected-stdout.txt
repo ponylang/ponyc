@@ -1,8 +1,0 @@
-7
-special
-special
-8
-special
-special
-no yes yes
-1
