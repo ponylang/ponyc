@@ -5785,12 +5785,8 @@ static ast_result_t constructor_path_infer(pass_opt_t* opt, ast_t* ast,
   if(inferred == NULL)
     return constructor_path_failed(opt, ast, typeref, class_typeparams);
 
-  if(!check_constraints(typeref, class_typeparams, inferred, true, opt))
-  {
-    ast_free_unattached(inferred);
-    return constructor_path_failed(opt, ast, typeref, class_typeparams);
-  }
-
+  // expr_typeref checks the constraints, as for type arguments that a program
+  // writes.
   ast_replace(&typeargs, inferred);
   ast_setdata(inferred, (void*)class_typeparams);
 

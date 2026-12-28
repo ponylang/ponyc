@@ -4016,8 +4016,7 @@ TEST_F(RecoverTest, CantAutoRecover_BranchesInInferredArgument)
     // The type of the parameter is the type parameter.
     {"P.top(if c then B[U8] else p end)",
       "a struct cannot be used as a type argument"},
-    {"NullablePointer(if c then B[U8] else p end)",
-      "a struct cannot be used as a type argument"},
+    {"NullablePointer(if c then B[U8] else p end)", struct_error},
 
     // A branch can't be recovered, or has another type.
     {"P.take(U8(1), if c then r else p end)", struct_error},
