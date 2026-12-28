@@ -22987,3 +22987,16 @@ A `recover` to `box` on the left side now works like it does with `F64(2.5)`: th
 
 The left side can also be a `recover` with a number literal and a value of another type that has the same operator. The compiler now checks that like any other call on a union. With a `NumLike` whose `add` takes and returns an `F64`, `(recover val if some then 2.5 else NumLike end end) + 1.5` is an `F64`. Before, that was an error too.
 
+## Fix a compiler crash on a viewpoint in an alias with a `!` or `^` in an `iftype` condition
+
+The compiler crashed on an `iftype` condition that uses a type alias with a `!` or a `^` in it, if the type argument is a viewpoint of the type parameter that the condition is about:
+
+```pony
+type Al[X] is X!
+
+class W[A: Any #read]
+  fun f() => iftype A <: Al[A->A] then None end
+```
+
+The type on the right side of a condition can't be a viewpoint, so this isn't a valid program. You now get the error for that. The same goes for a condition on a method, and for such an alias in the constraint of a type parameter.
+
