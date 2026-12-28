@@ -995,8 +995,8 @@ endif()
 
 # ponyc raises the stack limit for the compiler. The ponylink that the compiler
 # starts for the first package has the user's limit, as the one that ponyc
-# starts for the last package does. The compiler then has the raised limit
-# again: the check of the second package needs more than the user's.
+# starts for the last package does. The compiler keeps the raised limit: the
+# check of the second package needs more than the user's.
 include("${CMAKE_CURRENT_LIST_DIR}/DeepTypeChain.cmake")
 write_deep_type_chain("${_fixture}/deep" 2000)
 execute_process(COMMAND cp "${PONYC}" "${_cside}/bin/ponyc")
@@ -1020,6 +1020,10 @@ if(NOT _limits STREQUAL "ponylink stack-limit=1024;ponylink stack-limit=1024")
     fail("cside-stack: the ponylinks' stack limits are '${_limits}', not 1024"
         "${_text}\nStub log:\n${_log}")
 endif()
+if(_log MATCHES "ponylink extra-fds=[0-9]")
+    fail("cside-stack: a ponylink has an fd open that isn't for it"
+        "${_text}\nStub log:\n${_log}")
+endif()
 
 # The compiler run directly with no ponylink next to it: it says so and
 # removes the link's temporary files.
@@ -1036,6 +1040,30 @@ if(NOT _rc EQUAL 255 OR NOT _text MATCHES "ponylink not found at")
     fail("cside-nolink: the compiler exited ${_rc}" "${_text}")
 endif()
 check_no_temporaries("cside-nolink" "${_fixture}/out-cside-nolink" "${_text}")
+
+# ponylink is a text file, which exec rejects: the compiler reports that it
+# can't start ponylink, fails, and removes the link's temporary files. With a
+# soft stack limit this low, ponyc passes the compiler a limit for ponylink.
+# With two packages, the compiler links the first one itself. ponyc would report
+# the failure of a link that the compiler hands over with "ponyc: " before it.
+file(MAKE_DIRECTORY "${_cside}/noexec")
+file(COPY ${_runtime} DESTINATION "${_cside}/noexec")
+execute_process(COMMAND cp "${PONYC}" "${PONYC_COMPILER}" "${_cside}/noexec/")
+file(WRITE "${_cside}/noexec/ponylink" "not a program\n")
+execute_process(COMMAND chmod +x "${_cside}/noexec/ponylink")
+execute_process(
+    COMMAND ${CMAKE_COMMAND} -E env "PONYPATH=${_packages}"
+        "${LAUNCHER}" --stack-soft 1024
+        -- "${_cside}/noexec/ponyc" -o out-cside-noexec b b
+    WORKING_DIRECTORY "${_fixture}"
+    OUTPUT_VARIABLE _stdout ERROR_VARIABLE _stderr)
+set(_text "${_stdout}${_stderr}")
+if(NOT _text MATCHES "(^|\n)exited 255\n" OR
+    NOT _text MATCHES "/noexec/ponylink: Exec format error" OR
+    _text MATCHES "ponyc: unable to start ponylink")
+    fail("cside-noexec: ponyc didn't report the ponylink" "${_text}")
+endif()
+check_no_temporaries("cside-noexec" "${_fixture}/out-cside-noexec" "${_text}")
 
 # Linux and FreeBSD: ponyc killed by SIGKILL while the compiler runs takes the
 # compiler with it. ponyc's stderr is a full FIFO that the script holds open
