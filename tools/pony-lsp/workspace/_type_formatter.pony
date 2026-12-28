@@ -35,7 +35,7 @@ primitive _TypeFormatter
               let def = type_node.definitions()(0)?
               let def_name = def.apply(0)?
               if def_name.id() == TokenIds.tk_id() then
-                _with_this(def_name.nice_name())
+                def_name.nice_name()
               else
                 error
               end
@@ -151,7 +151,7 @@ primitive _TypeFormatter
         let child = type_node(0)?
         let name =
           if child.id() == TokenIds.tk_id() then
-            _with_this(child.nice_name())
+            child.nice_name()
           else
             type_node.token_value() as String
           end
@@ -216,13 +216,6 @@ primitive _TypeFormatter
       result = "(" + result + ")" + space + modifier
     end
     result
-
-  fun _with_this(name: String): String =>
-    """
-    Return `name` with the source text for `$This`. That's the type parameter
-    that the compiler puts in a lambda type for each `this`.
-    """
-    name.clone() .> replace("$This", "this")
 
   fun _type_param_modifiers(type_node: AST box): String =>
     """

@@ -1,5 +1,6 @@
 use "collections"
 use ast = "pony_compiler"
+use @ast_is_enclosing_this_param[Bool](typeparam: Pointer[None] tag)
 use @is_bare_cap_set[Bool](type_ast: Pointer[None] tag)
 
 primitive _TypeExtractor
@@ -85,13 +86,18 @@ primitive _TypeExtractor
       let display_name = id_node.nice_name()
       let raw_name = (id_node.token_value() as String)
 
-      // Type args
+      // Type args. The compiler adds one for the `this` of the method around a
+      // lambda type, which isn't in the source.
       let targs_node = type_ast(2)?
       let args: Array[DocType] iso = recover iso Array[DocType] end
+      var index: USize = 0
       for child in targs_node.children() do
-        if child.id() != ast.TokenIds.tk_none() then
+        if (child.id() != ast.TokenIds.tk_none()) and
+          (not _is_enclosing_this(type_ast, index))
+        then
           args.push(apply(child, module_map))
         end
+        index = index + 1
       end
       let type_args: Array[DocType] val = consume args
 
@@ -128,6 +134,18 @@ primitive _TypeExtractor
         None,
         false,
         false)
+    end
+
+  fun _is_enclosing_this(nominal: ast.AST box, index: USize): Bool =>
+    """
+    Whether the type argument at `index` is the one that the compiler adds to a
+    lambda type for the `this` of the method around it.
+    """
+    try
+      let type_params = nominal.definitions()(0)?(1)?
+      @ast_is_enclosing_this_param(type_params(index)?.raw)
+    else
+      false
     end
 
   fun _type_alias_ref(

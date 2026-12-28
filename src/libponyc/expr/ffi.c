@@ -145,14 +145,10 @@ static void addressof_this_note(pass_opt_t* opt, errorframe_t* frame,
   if(is_subtype(a_seen, p_type, NULL, opt) &&
     is_subtype(r_alias, r_seen, NULL, opt))
   {
-    const char* name = ast_print_type(r_seen, opt->strtab);
-
-    // The name of a lambda type shows the type parameter that stands for its
-    // `this`, which a program can't write.
-    if((strstr(name, "$This") == NULL) && !names_private_type(opt, r_seen))
+    if(!type_contains_any_this(r_seen) && !names_private_type(opt, r_seen))
       ast_error_frame(frame, arg, "the receiver is viewed through 'this': "
         "assign it to a local of type %s and take the address through the "
-        "local", name);
+        "local", ast_print_type(r_seen, opt->strtab));
   }
 
   ast_free_unattached(r_alias);

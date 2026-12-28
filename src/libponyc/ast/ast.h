@@ -403,10 +403,14 @@ const char* ast_get_print_to(ast_t* ast, char* buffer);
 const char* ast_name(ast_t* ast);
 const char* ast_nice_name(ast_t* ast);
 
-/** Whether `ast` refers to the type parameter that a literal's type has for the
- * `this` of the method around it. See bind_enclosing_this in expr/lambda.c.
+/** Whether `ast` refers to the type parameter that a lambda type or a literal's
+ * type has for the `this` of the method around it. See replace_thistype in
+ * pass/sugar.c and bind_enclosing_this in expr/lambda.c.
  */
 bool ast_is_enclosing_this(ast_t* ast);
+
+/// Whether `ast` is that type parameter.
+bool ast_is_enclosing_this_param(ast_t* ast);
 void ast_set_nice_name(ast_t* ast, const char* nice, strtable_t* strtab);
 size_t ast_name_len(ast_t* ast);
 void ast_set_name(ast_t* ast, const char* name, strtable_t* strtab);

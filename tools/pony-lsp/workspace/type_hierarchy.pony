@@ -98,7 +98,7 @@ primitive TypeHierarchy
       if id_node.id() != TokenIds.tk_id() then
         return None
       end
-      let name = _TypeFormatter._with_this(id_node.nice_name())
+      let name = id_node.nice_name()
       let kind = _symbol_kind(entity.id())
       let file = entity.source_file() as String val
       let uri = paths.to_uri(file)

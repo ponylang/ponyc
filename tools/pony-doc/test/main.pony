@@ -55,6 +55,7 @@ actor \nodoc\ Main is TestList
     // Capability set tests
     test(_TestCapabilitySets)
     test(_TestEphemeralSetTypeParamRefs)
+    test(_TestLambdaTypeWithThis)
     test(_TestCapabilitySetInMarkdown)
 
     // Inherited method tests

@@ -556,3 +556,116 @@ TEST_F(EnclosingThisTest, WrittenThisInLambdaIsntTheOneInItsType)
     "    l(a)\n";
   TEST_COMPILE(src.c_str());
 }
+
+TEST_F(EnclosingThisTest, LambdaTypeInMessageIsTheSourceText)
+{
+  // The type arguments that stay are for type parameters in the source.
+  const char* cases[][2] = {
+    {"{(this->S ref)}", "{(this->S ref)} ref^"},
+    {"{(this->S ref): this->S ref ?} val",
+      "{(this->S ref): this->S ref ?} val^"},
+    {"@{(this->S ref)}", "@{(this->S ref)} val"},
+    {"{({(this->S ref)}, S)}", "{({(this->S ref)}, S)} ref^"},
+    {"{(this->A, A)}", "{(this->A, A)}[A #any] ref^"},
+    {"{[B: Array[this->A] ref](B)}",
+      "{[B: Array[this->A] ref](B)}[A #any] ref^"},
+    {"{(A)}", "{(A)}[A #any] ref^"}
+  };
+
+  for(auto& c : cases)
+  {
+    restart();
+    std::string src = std::string(
+      "class S\n"
+      "class C[A]\n"
+      "  fun box f(x: ") + c[0] + ") => None\n"
+      "  fun box g() => f(S)\n";
+    SCOPED_TRACE(src);
+    DO(test_error(src.c_str(), "verify"));
+    std::string text = first_error_text();
+    EXPECT_NE(text.find(std::string("parameter type requires ") + c[1] + "\n"),
+      std::string::npos) << text;
+    EXPECT_EQ(text.find("$This"), std::string::npos) << text;
+    EXPECT_EQ(text.find("String"), std::string::npos) << text;
+  }
+}
+
+TEST_F(EnclosingThisTest, LiteralInMessageHasNoArgumentForTheEnclosingThis)
+{
+  for(auto& c : {
+    std::pair<const char*, const char*>{"{(b: B) => None}", "{(B)}"},
+    {"object fun apply(b: B) => None end", "object literal"}})
+  {
+    restart();
+    std::string src = std::string(
+      "class S\n"
+      "class C\n"
+      "  fun box f[B: Array[this->S] #read](x: B) =>\n"
+      "    let l = ") + c.first + "\n"
+      "    let y: U8 = l\n";
+    SCOPED_TRACE(src);
+    DO(test_error(src.c_str(), "verify"));
+    std::string text = first_error_text();
+    EXPECT_NE(text.find(std::string("\n") + c.second + "[B #read] "),
+      std::string::npos) << text;
+  }
+}
+
+TEST_F(EnclosingThisTest, LambdaTypeInMessageHasTheKnownReceiver)
+{
+  // Outside of the method, the receiver is known, or it's a type parameter.
+  const char* cases[][2] = {
+    {"fun f(c: C ref) => c.f(S)", "{(ref->S, {(ref->S)})} ref^"},
+    {"fun f(c: C val) => c.f(S)", "{(val->S, {(val->S)})} ref^"},
+    {"fun f[X: C #read](c: X) => c.f(S)",
+      "{(X #read->S, {(X #read->S)})} ref^"},
+  };
+
+  for(auto& c : cases)
+  {
+    restart();
+    std::string src = std::string(
+      "class S\n"
+      "class C\n"
+      "  fun box f(x: {(this->S, {(this->S)})}) => None\n"
+      "primitive P\n"
+      "  ") + c[0] + "\n";
+    SCOPED_TRACE(src);
+    DO(test_error(src.c_str(), "verify"));
+    std::string text = first_error_text();
+    EXPECT_NE(text.find(std::string("parameter type requires ") + c[1] + "\n"),
+      std::string::npos) << text;
+  }
+}
+
+TEST_F(EnclosingThisTest, TypesThatDifferInTheReceiverHaveDifferentText)
+{
+  const char* src =
+    "class S\n"
+    "class C\n"
+    "  fun box get(): Array[{(this->S)} val] => Array[{(this->S)} val]\n"
+    "primitive P\n"
+    "  fun pair[A](a: Array[A], b: Array[A]) => None\n"
+    "  fun f(a: C ref, b: C val) => pair(a.get(), b.get())\n";
+
+  DO(test_error(src, "verify"));
+  std::string text = first_error_text();
+  EXPECT_NE(text.find("{(ref->S)} val"), std::string::npos) << text;
+  EXPECT_NE(text.find("{(val->S)} val"), std::string::npos) << text;
+}
+
+TEST_F(EnclosingThisTest, CapturedLambdaTypeHasDifferentTextThanOwnOne)
+{
+  // `this` in the type of `own` is the lambda, and in the type of `cb` it's the
+  // method's receiver.
+  const char* src =
+    "class S\n"
+    "class C\n"
+    "  fun box f(cb: {(this->S)} val) =>\n"
+    "    let g = {()(cb) => let own: {(this->S)} val = cb }\n";
+
+  DO(test_error(src, "verify"));
+  std::string text = first_error_text();
+  EXPECT_NE(text.find("{(outer this->S)} val is not a subtype of "
+    "{(this->S)} val^"), std::string::npos) << text;
+}

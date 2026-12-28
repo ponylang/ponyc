@@ -102,6 +102,45 @@ class \nodoc\ _TestEphemeralSetTypeParamRefs is UnitTest
       end
     end
 
+class \nodoc\ _TestLambdaTypeWithThis is UnitTest
+  """
+  A lambda type with `this->` is in the documentation as it is in the source,
+  without what the compiler adds for the `this`. The type arguments that stay
+  are for type parameters in the source.
+  """
+  fun name(): String => "Extractor/lambda-type-with-this"
+
+  fun apply(h: TestHelper) =>
+    let source =
+      """
+      class C[A]
+        fun only(x: {(this->C[A])} val) => None
+        fun both(x: {(this->A, A): this->A}) => None
+        fun nested(x: {({(this->A)})}) => None
+        fun without(x: {(A)}) => None
+      """
+    try
+      let program = _DefaultValueTestHelper._compile(h, source)?
+      let docs = doc.Extractor(program, false)
+      let entity = _FindDocs.entity(docs, "C")?
+      for (method, expected) in
+        [ as (String, String):
+          ("only", "{(this->C[A])}[A] val")
+          ("both", "{(this->A, A): this->A}[A] ref")
+          ("nested", "{({(this->A)})}[A] ref")
+          ("without", "{(A)}[A] ref")
+        ].values()
+      do
+        let param = _FindDocs.function(entity, method)?.params(0)?
+        h.assert_eq[String](
+          expected,
+          doc.TypeRenderer.render(param.param_type, None, false, false),
+          method)
+      end
+    else
+      h.fail("extraction failed")
+    end
+
 class \nodoc\ _TestCapabilitySetInMarkdown is UnitTest
   """
   Two asterisks in one heading don't make the text between them italic.
