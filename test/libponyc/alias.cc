@@ -937,6 +937,58 @@ TEST_F(AliasTest, DefaultTypeArgumentAddsAModifierToTheOneOfItsArgument)
   }
 }
 
+// A `!` or a `^` in a default applies to the whole viewpoint. If B is a C ref,
+// (iso->B)! is a C tag, but iso->(B!) is a C iso.
+TEST_F(AliasTest, DefaultTypeArgumentAddsAModifierToAViewpoint)
+{
+  const struct
+  {
+    const char* params;
+    const char* with_default;
+    const char* args;
+    const char* same;
+    const char* other;
+  } rows[] =
+  {
+    {"B: C iso", "Aliased[(iso->B)]", "C iso", "C tag", "C iso"},
+    {"B: C ref", "Aliased[(iso->B)]", "C ref", "C tag", "C iso"},
+    {"B: C trn", "Aliased[(trn->B)]", "C trn", "C box", "C trn"},
+    {"B: C iso", "Consumed[(iso->B)]", "C iso", "C iso^", "C iso"},
+    {"A: C iso, B: C ref", "Aliased[(A->B)]", "C iso, C ref", "C tag",
+      "C iso"},
+    {"A: C iso, B: C ref", "Consumed[(A->B)]", "C iso, C ref", "C iso^",
+      "C iso"},
+    {"A: C #read, B: C iso", "Aliased[(A->B)]", "C val, C iso", "C val",
+      "C tag"}
+  };
+
+  for(const auto& row : rows)
+  {
+    for(bool same : {true, false})
+    {
+      std::string box = std::string("Box[") + row.with_default + "]";
+      std::string src = std::string("class C\n"
+        "class Box[X: Any #any*]\n"
+        "type Aliased[X: Any #any*, Y: Any #any* = X!] is Y\n"
+        "type Consumed[X: Any #any*, Y: Any #any* = X^] is Y\n"
+        "primitive P\n"
+        "  fun f[") + row.params + "](): " + box + " => " + box + "\n"
+        "  fun g(): Box[" + (same ? row.same : row.other) + "] => f[" +
+        row.args + "]()\n"
+        "actor Main\n"
+        "  new create(env: Env) => None\n";
+      SCOPED_TRACE(src);
+      TearDown();
+      SetUp();
+
+      if(same)
+        TEST_COMPILE(src.c_str());
+      else
+        TEST_ERRORS_1(src.c_str(), "function body isn't the result type");
+    }
+  }
+}
+
 // The type parameter that the default is for can be on any definition.
 TEST_F(AliasTest, DefaultOfATypeParameterAddsAModifierToTheOneOfItsArgument)
 {

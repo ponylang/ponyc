@@ -599,8 +599,9 @@ ast_t* viewpoint_this_as_receiver(ast_t* type, pass_opt_t* opt);
 /**
  * Returns whether `this` can be ref at this point in the type check. It can't
  * in a primitive's method, except while subtyping compares the members of two
- * types. The answer changes within one subtype check, so a cache of
- * results that depend on it must include it in its key.
+ * types and while the type arguments inside an intersection type are checked
+ * (see comparing_methods). The answer changes within one subtype check, so a
+ * cache of results that depend on it must include it in its key.
  */
 bool viewpoint_this_can_be_ref(pass_opt_t* opt);
 

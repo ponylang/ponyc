@@ -5471,10 +5471,7 @@ static ast_t* replace_typeparam(ast_t* type, ast_t* typeparamref,
   // its own recorded changes and ^/! modifier, which replace_type applies on
   // top.
   ast_t* r_tp = ast_dup(typeparamref);
-  type_clear_changes(r_tp);
-  type_set_eph(r_tp, TK_NONE);
-  type_set_start_cap(r_tp, member.cap);
-  type_set_eph(r_tp, member.eph);
+  type_set_instance(r_tp, member.cap, member.eph);
   ast_t* r_type = viewpoint_replace(type, typeparamref, r_tp, true, opt);
   ast_free_unattached(r_tp);
   return r_type;

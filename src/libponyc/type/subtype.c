@@ -7805,15 +7805,148 @@ static bool is_arrow_sub_x_impl(ast_t* sub, ast_t* super,
   return false;
 }
 
+// Whether the viewpoint `sub` fits `super` for each capability that a type
+// parameter or `this` in `sub` can have. If `super` is a union, different
+// capabilities can fit different members: K->A ref with K: (B ref | B val) is
+// an A ref or an A val.
+static bool arrow_instances_fit(ast_t* sub, ast_t* super,
+  check_cap_t check_cap, pass_opt_t* opt)
+{
+  ast_t* r_sub = NULL;
+  ast_t* r_super = NULL;
+
+  if(!viewpoint_reifyarrow_with(sub, super, sub, &r_sub, &r_super, opt))
+    return false;
+
+  bool ok = is_x_sub_each_instance(sub, super, r_sub, r_super, check_cap,
+    false, NULL, opt);
+  ast_free_unattached(r_sub);
+  ast_free_unattached(r_super);
+  return ok;
+}
+
+// Whether the viewpoint `sub` fits `super` with the upper bound of the type
+// parameter at its right end in place of the type parameter: V->T with
+// T: G[V] ref fits V->G[V].
+static bool arrow_bound_fits(ast_t* sub, ast_t* super, check_cap_t check_cap,
+  pass_opt_t* opt)
+{
+  // The bound proves no exact capability.
+  if(check_cap == CHECK_CAP_EQ)
+    return false;
+
+  ast_t* view = arrow_of_upper(sub, opt);
+  bool ok = (view != NULL) && is_x_sub_x(view, super, check_cap, NULL, opt);
+  ast_free_unattached(view);
+  return ok;
+}
+
+// Whether a type at the right end of `type`, a viewpoint, is a type parameter
+// with a written capability, such as `V->B val`.
+static bool has_written_cap(ast_t* type)
+{
+  switch(ast_id(type))
+  {
+    case TK_ARROW:
+      return has_written_cap(ast_childidx(type, 1));
+
+    case TK_UNIONTYPE:
+    case TK_ISECTTYPE:
+    case TK_TUPLETYPE:
+      for(ast_t* child = ast_child(type); child != NULL;
+        child = ast_sibling(child))
+      {
+        if(has_written_cap(child))
+          return true;
+      }
+
+      return false;
+
+    case TK_TYPEPARAMREF:
+      return cap_series_has_conversion(type);
+
+    default:
+      return false;
+  }
+}
+
+// Whether the viewpoint `sub` fits `super` by its bound or for each capability.
+// For use after the direct comparison fails.
+static bool arrow_parts_fit(ast_t* sub, ast_t* super, check_cap_t check_cap,
+  pass_opt_t* opt)
+{
+  if(check_cap == CHECK_CAP_IGNORE)
+    return false;
+
+  // A written capability replaces the one that the type parameter has, so
+  // after it a type doesn't show whether it comes from an iso^ or an iso. With
+  // `B: (A | None)`, a V->B val is an A val or a None. An A val is an A! if A
+  // is an iso, but not if A is an iso^.
+  if(has_written_cap(sub))
+    return false;
+
+  switch(ast_id(super))
+  {
+    case TK_UNIONTYPE:
+      return arrow_instances_fit(sub, super, check_cap, opt);
+
+    case TK_NOMINAL:
+    case TK_TYPEPARAMREF:
+    case TK_ARROW:
+    {
+      stops_t before = stops_now();
+
+      if(arrow_bound_fits(sub, super, check_cap, opt))
+        return true;
+
+      stops_t after = stops_now();
+      stops_restore(before);
+
+      // If the types don't fit with the capabilities ignored, they don't fit
+      // for any capability.
+      if(!is_x_sub_x(sub, super, CHECK_CAP_IGNORE, NULL, opt) &&
+        !stopped_since(before))
+        return false;
+
+      stops_restore(before);
+
+      if(arrow_instances_fit(sub, super, check_cap, opt))
+        return true;
+
+      if(!stopped_since(before))
+        stops_restore(after);
+
+      return false;
+    }
+
+    // The members of an intersection and the type of an alias are compared on
+    // their own. A viewpoint fits a tuple only if its type parameter is always
+    // val or tag, and the direct comparison covers that.
+    default:
+      return false;
+  }
+}
+
 static bool is_arrow_sub_x(ast_t* sub, ast_t* super, check_cap_t check_cap,
   errorframe_t* errorf, pass_opt_t* opt)
 {
-  bool ok = is_arrow_sub_x_impl(sub, super, check_cap, errorf, opt);
+  stops_t before = stops_now();
 
-  if(!ok)
+  if(is_arrow_sub_x_impl(sub, super, check_cap, NULL, opt))
+    return true;
+
+  // If the check stopped without an answer, its parts can stop too, after the
+  // same work for each of them.
+  if(!stopped_since(before) && arrow_parts_fit(sub, super, check_cap, opt))
+    return true;
+
+  if(errorf != NULL)
+  {
+    is_arrow_sub_x_impl(sub, super, check_cap, errorf, opt);
     viewpoint_alias_note(errorf, sub, super, opt);
+  }
 
-  return ok;
+  return false;
 }
 
 static bool is_x_sub_x_impl(ast_t* sub, ast_t* super, check_cap_t check_cap,

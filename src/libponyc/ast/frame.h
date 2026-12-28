@@ -59,7 +59,9 @@ typedef struct typecheck_t
   // nested check then turned that result into AST_ERROR or false. The expr
   // pass stops on every later node of the same program.
   bool expr_fatal;
-  // True while subtyping compares the members of two types.
+  // True while subtyping compares the members of two types, and while the
+  // compiler checks the type arguments inside an intersection type. `this` can
+  // be a ref in a primitive then.
   bool comparing_methods;
 
   /// True once the compiler couldn't decide which capabilities a type

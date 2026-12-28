@@ -6530,6 +6530,41 @@ TEST_F(CapSafetyTest, EphemeralConsumeThisTrnTupleRejected)
   DO(test_expected_errors(src, "expr", errs));
 }
 
+// U is written without a `^`, but the iftype narrows it to an iso^ or a trn^.
+// Then both refs in the tuple are val.
+TEST_F(CapSafetyTest, EphemeralTupleThroughNarrowedTypeParameter)
+{
+  for(const char* cap : {"iso^", "trn^"})
+  {
+    for(const char* element : {"val", "iso", "trn"})
+    {
+      std::string pair = std::string("(String ") + element + ", String " +
+        element + ")";
+      std::string src = std::string("class Outer\n"
+        "primitive P\n"
+        "  fun f[U: Outer #any*](s: {(): (String val, String val)} val) =>\n"
+        "    iftype U <: Outer ") + cap + " then\n"
+        "      let x: U->(String ref, String ref) = s()\n"
+        "      let y: " + pair + " = consume x\n"
+        "    end\n"
+        "actor Main\n"
+        "  new create(env: Env) => None\n";
+      SCOPED_TRACE(src);
+      TearDown();
+      SetUp();
+
+      if(!strcmp(element, "val"))
+      {
+        TEST_COMPILE(src.c_str());
+      } else {
+        const char* errs[] = {"right side must be a subtype of left side",
+          NULL};
+        DO(test_expected_errors(src.c_str(), "expr", errs));
+      }
+    }
+  }
+}
+
 TEST_F(CapSafetyTest, EphemeralTupleTwoRefsAdaptToVal)
 {
   const char* src =

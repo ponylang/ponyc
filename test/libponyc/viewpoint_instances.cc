@@ -27,6 +27,11 @@ protected:
       "  let d: D ref = D\n"
       "class H[X: Any #any]\n"
       "class Same[X, Y: X]\n"
+      "class Shared[X: C #share]\n"
+      "interface VB[X: (C val | C box)]\n"
+      "  fun box give(): X\n"
+      "type AndAny[X: Any #any] is (X & Any val)\n"
+      "type VBAndAny[X: (C val | C box)] is (VB[X] val & Any val)\n"
       "class Cell[T: C #any]\n"
       "  var x: T\n"
       "  new create(x': T) => x = consume x'\n"
@@ -230,6 +235,278 @@ TEST_F(ViewpointInstancesTest, Rejected)
     // Outside the iftype, A can be a String val.
     {"fun f[T: D iso, A: Any #alias](s: val->A): (T^->A | None) =>\n"
       "    iftype A <: String tag then None else consume s end", body},
+  };
+
+  for(const auto& p : programs)
+  {
+    SCOPED_TRACE(p.method);
+    TearDown();
+    SetUp();
+    const char* errs[] = {p.error, NULL};
+    DO(test_expected_errors(program(p.method).c_str(), "expr", errs));
+  }
+}
+
+// Each capability that a viewpoint can have can fit a different member of a
+// union. If the type parameter at the end of a viewpoint has a constraint, the
+// viewpoint can fit as a view of that constraint.
+TEST_F(ViewpointInstancesTest, FitsForEachCapability)
+{
+  const char* methods[] = {
+    // V->C ref is a ref or a val.
+    "fun f[V: D #read](s: V->C ref): (C ref | C val | None) =>\n"
+    "    iftype V <: (D ref | D val) then s end",
+    "fun f[V: D #read](s: V->C ref): U8 =>\n"
+    "    iftype V <: (D ref | D val) then\n"
+    "      match s | let y: (C ref | C val) => 1 end\n"
+    "    else\n"
+    "      0\n"
+    "    end",
+    "fun f[V: D #read, A: C ref](s: V->A) =>\n"
+    "    iftype V <: (D ref | D val) then let y: (C ref | Tr val) = s end",
+
+    "fun f[V: D #read](d: V): (C ref | C val | None) =>\n"
+    "    iftype V <: (D ref | D val) then d.c end",
+
+    // A type argument for a C #any can't be a C iso^ or a C trn^, so nothing
+    // runs these branches.
+    "fun f[A: C #any](x: ref->A) =>\n"
+    "    iftype A <: C iso^ then let q: A = x end",
+    "fun f[A: C #any](x: ref->A) =>\n"
+    "    iftype A <: C trn^ then let q: A = x end",
+
+    // A consumed B! is an iso^, and a C iso fits a C tag.
+    "fun f[A: C #any*, B: C #any*](x: ref->B!) =>\n"
+    "    iftype A <: C iso^ then\n"
+    "      iftype B <: A then let y: C val = consume x end\n"
+    "    end",
+    "fun f[A: C #any*, B: (A | None)](x: ref->B!) =>\n"
+    "    iftype A <: C iso^ then let y: (C tag | None) = x end",
+    "fun f[A: C #send*](s: Id[A]!) =>\n"
+    "    iftype A <: C iso^ then\n"
+    "      match consume s | let y: val->A => None end\n"
+    "    end",
+
+    // A consumed V->C iso is an iso^ or a val, and each fits a val.
+    "fun f[V: D #read](s: V->C iso) =>\n"
+    "    iftype V <: (D ref | D val) then let y: C val = consume s end",
+    "fun f[V: D #read](s: V->C iso) =>\n"
+    "    iftype V <: (D ref | D val) then\n"
+    "      let y: (C val | None) = consume s\n"
+    "    end",
+    "fun f[V: D #read, A: C iso](s: V->A) =>\n"
+    "    iftype V <: (D ref | D val) then let y: Tr box = consume s end",
+
+    // V->C trn is a trn, a val or a box.
+    "fun f[V: D #read, A: (C trn | C val | C box)]() => None\n"
+    "  fun g[V: D #read]() => f[V, V->C trn]()",
+
+    // `this` in a primitive is a val or a box.
+    "primitive Q\n"
+    "  fun f(x: VB[this->C ref] val) => None",
+    "primitive Q\n"
+    "  fun f(x: Shared[this->C iso]) => None",
+    "primitive Q\n"
+    "  fun f[A: (VB[this->C ref] val & Any val)]() => None",
+    "primitive Q\n"
+    "  fun f[A: Any #any]() =>\n"
+    "    iftype A <: (VB[this->C ref] val & Any val) then None end",
+
+    // The constraint of A takes the place of A in the viewpoint.
+    "fun f[V: D #read, A: G[V] ref](s: V->A): V->G[V] => s",
+    "fun f[A: ((C iso | D ref) & Any ref)](s: val->A): D val => s",
+    "fun f[A: (C iso | D ref)](s: val->A) =>\n"
+    "    iftype A <: Any ref then let y: D val = s end",
+
+    // box->A is a C tag or a None.
+    "fun f[A: (C iso | None)](s: box->A): (A | C tag) => s",
+    "fun f[A: (C iso | None)](s: box->A) =>\n"
+    "    match s | let y: (A | C tag) => None end",
+
+    // If A is a D box, this->A is a D box or a D val, and both fit A. A None
+    // stays a None.
+    "fun f[A: (D box | None)](s: this->A): A => s",
+  };
+
+  for(const char* method : methods)
+  {
+    SCOPED_TRACE(method);
+    TearDown();
+    SetUp();
+    DO(test_compile(program(method).c_str(), "expr"));
+  }
+}
+
+TEST_F(ViewpointInstancesTest, FailsForOneCapability)
+{
+  const char* body = "function body isn't the result type";
+  const char* assign = "right side must be a subtype of left side";
+  const char* capture = "this capture violates capabilities";
+  const char* constraint = "type argument is outside its constraint";
+  const char* in_isect = "its type argument is outside its constraint if this";
+
+  const struct
+  {
+    const char* method;
+    const char* error;
+  } programs[] = {
+    // V can be a box.
+    {"fun f[V: D #read](s: V->C ref): (C ref | C val | None) => s", body},
+    {"fun f[V: D #read](s: V->C ref) =>\n"
+      "    iftype V <: (D ref | D box) then\n"
+      "      let y: (C ref | C val) = s\n"
+      "    end", assign},
+    {"fun f[V: D #read](s: V->C iso) =>\n"
+      "    iftype V <: (D ref | D box) then let y: C val = consume s end",
+      assign},
+    {"fun f[A: (C ref | C val)]() => None\n"
+      "  fun g[V: D #read]() => f[V->C ref]()", constraint},
+
+    // `this` in a class can be a ref. In an intersection type, it can be a ref
+    // in a primitive too.
+    {"fun f(x: VB[this->C ref] val) => None", constraint},
+    {"fun f(x: Shared[this->C iso]) => None", constraint},
+    {"primitive Q\n"
+      "  fun f(x: (VB[this->C ref] val & Any val)) => None", in_isect},
+    {"primitive Q\n"
+      "  fun f(x: (Id[VB[this->C ref] val] & Any val)) => None", in_isect},
+    {"primitive Q\n"
+      "  fun f(x: (Src[VB[this->C ref] val] val & Any val)) => None", in_isect},
+    {"primitive Q\n"
+      "  fun f(x: AndAny[VB[this->C ref] val]) => None", in_isect},
+    {"primitive Q\n"
+      "  fun f(x: (None | VBAndAny[this->C ref])) => None", in_isect},
+    {"primitive Q\n"
+      "  fun f[A: Src[(VB[this->C ref] val & Any val)] val]() => None",
+      in_isect},
+    {"primitive Q\n"
+      "  fun f() =>\n"
+      "    let x: (None | (VB[this->C ref] val & Any val)) = None", in_isect},
+
+    // s is still in use, so it isn't an iso^.
+    {"fun f[V: D #read](s: V->C iso) =>\n"
+      "    iftype V <: (D ref | D val) then let y: C val = s end", assign},
+
+    // W isn't V.
+    {"fun f[V: D #read, W: D #read, A: G[V] ref](s: W->A): V->G[V] => s",
+      body},
+    {"fun f[V: D #read, W: D #read, A: G[W] ref](s: V->A): V->G[V] => s",
+      body},
+
+    // A can be a C iso, and val->A is a C val then.
+    {"fun f[A: (C iso | D ref)](s: val->A): D val => s", body},
+
+    // x is the alias of an iso^ or a trn^, and y is a val.
+    {"fun f[A: C #send*](x: Id[ref->A]!) =>\n"
+      "    iftype A <: C iso^ then\n"
+      "      match x | let y: (val->A | None) => None end\n"
+      "    end", capture},
+    {"fun f[A: C #any*](x: Id[ref->A]!) =>\n"
+      "    iftype A <: C trn^ then\n"
+      "      match x | let y: (val->A | None) => None end\n"
+      "    end", capture},
+
+    // x can be a C iso or a C trn that is still in use. Only the constraint of
+    // A has the `^`, and the constraint of the type parameter in x leads to A.
+    {"fun f[A: C #any*, B: C #any*](x: ref->B!) =>\n"
+      "    iftype A <: C iso^ then\n"
+      "      iftype B <: A then let y: C val = x end\n"
+      "    end", assign},
+    {"fun f[A: C #any*, B: C #any*](x: ref->B!) =>\n"
+      "    iftype A <: C trn^ then\n"
+      "      iftype B <: A then let y: C ref = x end\n"
+      "    end", assign},
+    {"fun f[A: C #any*, B: C #any*](x: iso->B!) =>\n"
+      "    iftype A <: C iso^ then\n"
+      "      iftype B <: A then match x | let y: C val => None end end\n"
+      "    end", capture},
+    {"fun f[A: C #any*, B: (A | None)](x: ref->B!) =>\n"
+      "    iftype A <: C iso^ then let y: (C val | None) = x end", assign},
+    {"fun f[A: C #any*, B: C #any*, Z: C #any*](x: ref->Z!) =>\n"
+      "    iftype A <: C iso^ then\n"
+      "      iftype B <: A then\n"
+      "        iftype Z <: B then let y: C val = x end\n"
+      "      end\n"
+      "    end", assign},
+    {"fun f[A: C #any*, B: C #any*](x: B!) =>\n"
+      "    iftype A <: C iso^ then\n"
+      "      iftype B <: A then let y: val->A = x end\n"
+      "    end", assign},
+    {"fun f[A: C #any*, B: C #any*](x: B!) =>\n"
+      "    iftype A <: C iso^ then\n"
+      "      iftype B <: A then match x | let y: val->A => None end end\n"
+      "    end", capture},
+
+    // If A is an iso^ or a trn^, A! is an iso or a trn. x can be a val, a box,
+    // or an iso or a trn that is still in use, and none of those fits.
+    {"fun f[A: C #any*, B: (A | None)](x: ref->B!) =>\n"
+      "    let y: (A! | None) = x", assign},
+    {"fun f[A: C #any*, B: (A | None)](x: val->B) =>\n"
+      "    iftype A <: C iso^ then let y: (A! | None) = x end", assign},
+    {"fun f[A: C #any*, B: (A | None)](x: box->B!) =>\n"
+      "    iftype A <: C trn^ then let y: (A! | None) = x end", assign},
+    {"fun f[A: C #any*, B: (A | None), Z: B](x: val->Z) =>\n"
+      "    iftype A <: C iso^ then let y: (A! | None) = x end", assign},
+    {"fun f[A: Any #any*, B: Any #any*](x: ref->B!) =>\n"
+      "    iftype A <: C iso^ then\n"
+      "      iftype B <: A then let y: (A! | None) = x end\n"
+      "    end", assign},
+    {"fun f[A: C #send*, B: A, Z: C #any*](x: ref->Z!) =>\n"
+      "    iftype A <: C iso^ then\n"
+      "      iftype Z <: (A | B) then let y: ref->A! = x end\n"
+      "    end", assign},
+    {"fun f[A: C #any*, B: ((A & Tr #any*) | None)](x: val->B) =>\n"
+      "    iftype A <: C iso^ then let y: (A! | None) = x end", assign},
+    {"fun f[A: C #any*, B: Id[(A | None)]](x: val->B) =>\n"
+      "    iftype A <: C iso^ then let y: (A! | None) = x end", assign},
+
+    // The same with a written capability. A C val isn't a C iso.
+    {"fun f[A: C #any*, B: (A | None)](x: ref->B val) =>\n"
+      "    iftype A <: C iso^ then let y: (A! | None) = x end", assign},
+    {"fun f[A: C #any*, B: (A | None)](x: box->B val) =>\n"
+      "    iftype A <: C trn^ then let y: (A! | None) = x end", assign},
+    {"fun f[A: C #any*, B: (A | None)](x: val->B box) =>\n"
+      "    iftype A <: C iso^ then let y: (A! | None) = x end", assign},
+    {"fun f[A: C #any*, B: (A | None)](x: val->B trn) =>\n"
+      "    iftype A <: C trn^ then let y: (A! | None) = x end", assign},
+    {"fun f[A: C #any*, B: (A | None)](x: ref->Id[B] val) =>\n"
+      "    iftype A <: C iso^ then let y: (A! | None) = x end", assign},
+    {"fun f[A: C #any*, B: (A | None)](x: ref->B val): (Id[A]! | None) =>\n"
+      "    iftype A <: C iso^ then x else None end", body},
+    {"fun f[A: Any #any*, B: Any #any*](x: ref->box->B trn) =>\n"
+      "    iftype A <: C iso^ then\n"
+      "      iftype B <: A then let y: (A! | None) = x end\n"
+      "    end", assign},
+    {"fun f[A: C #any*, B: (A | D val)](x: ref->(B val | D val)) =>\n"
+      "    iftype A <: C iso^ then let y: (A! | D val) = x end", assign},
+
+    // The written capability is in a constraint.
+    {"fun f[A: C #any*, B: (A | None), Z: (B val | None)](x: ref->Z) =>\n"
+      "    iftype A <: C iso^ then let y: (A! | None) = x end", assign},
+    {"fun f[A: C #any*, B: (A | None), Z: ((B iso & C #any*) | None)]\n"
+      "    (x: val->Z)\n"
+      "  =>\n"
+      "    iftype A <: C iso^ then let y: (A! | None) = x end", assign},
+
+    // If A is an iso^, box->A is a tag and val->A! is a val.
+    {"fun f[A: C #send*, B: (A | C val)](x: box->B) => let y: val->A! = x",
+      assign},
+    {"fun f[A: C #send*, B: (A | C val)](x: ref->box->B^) =>\n"
+      "    let y: val->A! = x", assign},
+
+    // s is an Id[A]!, so it can be a C iso or a C trn that is still in use.
+    {"fun f[A: C #send*](s: Id[A]!) =>\n"
+      "    iftype A <: C iso^ then match s | let y: val->A => None end end",
+      capture},
+    {"fun f[A: C #send*](s: Id[A]!) =>\n"
+      "    iftype A <: C iso^ then try s as val->A end end", capture},
+    {"fun f[A: C #any*](s: Id[A]!) =>\n"
+      "    iftype A <: C trn^ then match s | let y: val->A => None end end",
+      capture},
+
+    // box->A can be a C tag.
+    {"fun f[A: (C iso | None)](s: box->A) =>\n"
+      "    match s | let y: (A | C box) => None end", capture},
   };
 
   for(const auto& p : programs)
@@ -652,6 +929,26 @@ TEST_F(ViewpointInstancesTest, NewErrors)
      "    try c as this->C ref end",
      "Cannot cast to subtype"},
 
+    // s is a C ref or a C val, and the pattern takes both.
+    {"fun f[V: D #read](s: V->C ref) =>\n"
+     "    iftype V <: (D ref | D val) then\n"
+     "      match s | let y: (C ref | C val) => None else None end\n"
+     "    end",
+     "match is exhaustive, the else clause is unreachable"},
+    {"fun f[V: D #read](s: V->C ref) =>\n"
+     "    iftype V <: (D ref | D val) then\n"
+     "      match s\n"
+     "      | let y: (C ref | C val) => None\n"
+     "      | let z: Any tag => None\n"
+     "      end\n"
+     "    end",
+     "match contains unreachable cases"},
+    {"fun f[V: D #read](s: V->C ref): (C ref | C val | None) =>\n"
+     "    iftype V <: (D ref | D val) then\n"
+     "      try s as (C ref | C val) else None end\n"
+     "    end",
+     "Cannot cast to subtype"},
+
     // Some type arguments for A are an iso.
     {"fun f[A: C #send](s: (A | None)): (A | None) =>\n"
      "    iftype A <: (C iso | C tag) then\n"
@@ -660,12 +957,6 @@ TEST_F(ViewpointInstancesTest, NewErrors)
      "      None\n"
      "    end",
      "this capture violates capabilities"},
-
-    // No type argument is a C iso^, so nothing runs this branch. The types in
-    // it are still the ones that the condition gives.
-    {"fun f[A: C #any](x: ref->A) =>\n"
-     "    iftype A <: C iso^ then let q: A = x end",
-     "right side must be a subtype of left side"},
   };
 
   for(size_t i = 0; i < (sizeof(programs) / sizeof(programs[0])); i++)
@@ -675,6 +966,30 @@ TEST_F(ViewpointInstancesTest, NewErrors)
     SetUp();
     const char* errs[] = {programs[i][1], NULL};
     DO(test_expected_errors(program(programs[i][0]).c_str(), "expr", errs));
+  }
+}
+
+// TODO(#7575): these should compile, because K->B fits for each capability of K.
+// ponyc doesn't compare those if B has a written capability.
+TEST_F(ViewpointInstancesTest, WrittenCapabilityRejected)
+{
+  const char* const programs[][2] =
+  {
+    {"fun f[K: C #read, B: C #any](s: K->B ref): (C ref | C val | None) =>\n"
+      "    iftype K <: (C ref | C val) then s end",
+      "function body isn't the result type"},
+    {"fun f[K: C #read, B: C #any](s: K->B iso) =>\n"
+      "    iftype K <: (C ref | C val) then let y: C val = consume s end",
+      "right side must be a subtype of left side"}
+  };
+
+  for(const auto& row : programs)
+  {
+    SCOPED_TRACE(row[0]);
+    TearDown();
+    SetUp();
+    const char* errs[] = {row[1], NULL};
+    DO(test_expected_errors(program(row[0]).c_str(), "expr", errs));
   }
 }
 

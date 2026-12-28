@@ -787,6 +787,38 @@ void type_convert(ast_t* type, capentry_kind_t kind, token_id result,
 bool type_apply_eph(ast_t* type, cap_eph_op_t op, ast_t* pos);
 
 /**
+ * Give `type`, a type parameter, the capability `cap` with the ephemerality
+ * `eph`. Its type argument must be able to have that capability. This removes
+ * the recorded changes of `type`. If `eph` is TK_EPHEMERAL, type_is_instance is
+ * true for `type` afterwards.
+ */
+void type_set_instance(ast_t* type, token_id cap, token_id eph);
+
+/**
+ * Whether type_set_instance or type_mark_instances marked `type` as an iso^ or
+ * a trn^. The mark stays when a change is recorded on `type`, except for a
+ * CAPENTRY_ALIAS conversion. type_clear_changes removes it.
+ */
+bool type_is_instance(ast_t* type);
+
+/**
+ * Mark each type parameter in `type` that has a `^` and no recorded changes, so
+ * that type_is_instance is true for it. Looks into unions and intersections,
+ * but not into tuples, viewpoints or type aliases. `type` is the bound of a
+ * marked type parameter: if B is an iso^ and its constraint is A, A is an iso^
+ * too.
+ */
+void type_mark_instances(ast_t* type);
+
+/**
+ * If type_is_instance(type) is true and `type` has a `^` and no recorded
+ * changes, record a `!` on it and return true. Otherwise do nothing and return
+ * false. Without the record, the `!` is lost: the upper bound of an `A iso` is
+ * a C iso^ if the constraint of A is a C iso^.
+ */
+bool type_alias_instance(ast_t* type);
+
+/**
  * Do what `op` does to the ephemerality of `type`: with type_record_eph if
  * type_must_record_eph(type) is true, with type_apply_eph if
  * cap_series_owns_eph(type) is true, and with type_set_eph otherwise.
@@ -865,7 +897,7 @@ void type_replace_cap_eph(ast_t* type, token_id cap, token_id eph);
 /**
  * Discard the recorded changes of a nominal type or type parameter reference
  * that the caller owns, so the type keeps only its start capability; its
- * ephemerality is unchanged.
+ * ephemerality is unchanged. type_is_instance is false for it afterwards.
  */
 void type_clear_changes(ast_t* type);
 
