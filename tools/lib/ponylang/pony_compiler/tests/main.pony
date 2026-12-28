@@ -29,6 +29,7 @@ actor \nodoc\ Main is TestList
     test(_ReceiverCap)
     test(_IsSendableScope)
     test(_TypeFieldInit)
+    test(_ExplicitCapability)
     test(_ViewpointModifiers)
     test(_DefinitionTest)
     test(_EqHashTest)

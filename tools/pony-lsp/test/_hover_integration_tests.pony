@@ -1005,7 +1005,12 @@ class \nodoc\ iso _HoverIntegrationTypeFormsTest is UnitTest
         _HoverChecker(93, 27, [])
         _HoverChecker(100, 17, [])
         _HoverChecker(100, 37, ["A: (#any* & #send^)\n"])
-        _HoverChecker(103, 37, ["A: (#any* & #share)\n"])])
+        _HoverChecker(103, 37, ["A: (#any* & #share)\n"])
+        _HoverChecker(106, 6, ["fun box written(x: A val, y: B): B tag ?\n"])
+        _HoverChecker(
+          108,
+          6,
+          ["fun box ephemeral(x: B, y: Array[A tag] ref): A iso^ ?\n"])])
 
 class \nodoc\ iso _HoverIntegrationLocalInitialiserTest is UnitTest
   """

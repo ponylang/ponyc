@@ -155,8 +155,14 @@ primitive _TypeFormatter
           else
             type_node.token_value() as String
           end
+        let capability =
+          match type_node.explicit_capability()
+          | let cap: String => " " + cap
+          else
+            ""
+          end
         let modifiers = _type_param_modifiers(type_node)
-        name +
+        name + capability +
           if modifiers == "" then
             _extract_ephemeral(type_node, 2)
           else

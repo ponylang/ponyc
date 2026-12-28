@@ -48,6 +48,8 @@ use @ast_get_print_to[Pointer[U8] val](
   buffer: Pointer[U8] tag)
 use @ast_is_type_field_init[Bool](ast: Pointer[_AST] box)
 use @type_modifier_text[Pointer[U8] val](type': Pointer[_AST] box, index: USize)
+use @typeparam_explicit_cap[TokenId](typeparamref: Pointer[_AST] box)
+use @lexer_print[Pointer[U8] val](id: TokenId)
 
 
 primitive _AST
@@ -375,6 +377,26 @@ class val AST is (Stringable & Hashable & Equatable[AST box])
     let result = recover val String.copy_cpointer(text, size) end
     @printbuf_free(buffer)
     result
+
+  fun box explicit_capability(): (String | None) =>
+    """
+    Returns the capability of a reference to a type parameter
+    (`TK_TYPEPARAMREF`) if the type parameter's constraint doesn't already give
+    it that one. With `[T: Any #any]`, it returns `"val"` for `T val` and `None`
+    for `T`. With `[T: Any val]`, it returns `None` for both, because they're
+    the same type.
+
+    A `^` or `!` isn't included. Outside of the body of a type alias, the
+    compiler has already applied a `!` after a capability, so `T iso!` is a
+    `T tag` and gives `"tag"`. With `[T: Any iso]`, a `T tag` is the same type
+    as `T!`, so it gives `None`.
+
+    Returns `None` for any other node.
+    """
+    if id() != TokenIds.tk_typeparamref() then return None end
+    let cap = @typeparam_explicit_cap(raw)
+    if cap == TokenIds.tk_none() then return None end
+    recover val String.copy_cstring(@lexer_print(cap)) end
 
   fun box viewpoint_modifiers(): Array[String] val =>
     """
