@@ -583,6 +583,20 @@ static ast_t* array_antecedent_type(pass_opt_t* opt, ast_t* ast,
   return narrowed;
 }
 
+// False if `type`, the type that an array literal goes to, is an intersection
+// that a value can't have (see param_types_dont_combine). It can be the result
+// type of a method, so it can have an iso^ or a trn^ in it.
+static bool types_combine(pass_opt_t* opt, ast_t* type)
+{
+  ast_t* consumed = consume_type(type, TK_NONE, true, NULL, opt);
+  bool combine = !param_types_dont_combine(opt, type, consumed);
+
+  if(consumed != type)
+    ast_free_unattached(consumed);
+
+  return combine;
+}
+
 static guard_rel_t check_subtype(ast_t* sub, ast_t* super, pass_opt_t* opt)
 {
   bool stopped = false;
@@ -862,11 +876,12 @@ static void restore_untyped(pass_opt_t* opt, ast_t** astp, untyped_t* untyped,
 
 // Infers the element type of `ast` from `antecedent_type`, and sets
 // `*type_spec_p` to it if there is one. That can type the elements outside a
-// `recover`. If the array can need a `recover` after that, saves `*untyped`
-// first. Sets `*wrap`, and infers nothing, if there are several candidates and
-// each array type in `antecedent_type` needs a `recover`.
+// `recover`. `add_recover` is whether the compiler adds a `recover` if the
+// array needs one. If it's true and the array can need one after that, saves
+// `*untyped` first. If it's true, there are several candidates, and each array
+// type in `antecedent_type` needs a `recover`, sets `*wrap` and infers nothing.
 static ast_result_t infer_element_type(pass_opt_t* opt, ast_t* ast,
-  ast_t** type_spec_p, ast_t* antecedent_type, bool is_recovered, bool* wrap,
+  ast_t** type_spec_p, ast_t* antecedent_type, bool add_recover, bool* wrap,
   untyped_t* untyped)
 {
   *wrap = false;
@@ -938,7 +953,7 @@ static ast_result_t infer_element_type(pass_opt_t* opt, ast_t* ast,
     // only some do, that depends on the element type.
     bool may_recover = false;
 
-    if((antecedent_type != NULL) && !is_recovered)
+    if(add_recover)
     {
       ast_t* array_def = ast_get(ast, stringtab(opt->strtab, "Array"));
 
@@ -1091,6 +1106,12 @@ ast_result_t expr_pre_array(pass_opt_t* opt, ast_t** astp)
   ast_t* antecedent_type =
     array_antecedent_type(opt, ast, &is_recovered, &antecedent_owner);
 
+  // The members of a union can take types that don't combine into one, such as
+  // Array[U8] val and Array[U8] ref. Then there is no one type to recover the
+  // array to.
+  bool add_recover = !is_recovered && (antecedent_type != NULL) &&
+    types_combine(opt, antecedent_type);
+
   // If we don't have an explicit element type, try to infer it.
   untyped_t untyped = {NULL, NULL, false};
 
@@ -1098,7 +1119,7 @@ ast_result_t expr_pre_array(pass_opt_t* opt, ast_t** astp)
   {
     bool wrap;
     ast_result_t infer_res = infer_element_type(opt, ast, &type_spec,
-      antecedent_type, is_recovered, &wrap, &untyped);
+      antecedent_type, add_recover, &wrap, &untyped);
     if(infer_res != AST_OK)
     {
       free_untyped(&untyped);
@@ -1136,7 +1157,7 @@ ast_result_t expr_pre_array(pass_opt_t* opt, ast_t** astp)
     return AST_OK;
   }
 
-  array_recover_t rec = ((antecedent_type != NULL) && !is_recovered) ?
+  array_recover_t rec = add_recover ?
     array_needs_recover(opt, ast, type_spec, antecedent_type) :
     ARRAY_RECOVER_NO;
 

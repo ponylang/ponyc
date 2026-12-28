@@ -1,4 +1,5 @@
 #include "call.h"
+#include "array.h"
 #include "lambda.h"
 #include "../pass/traits.h"
 #include "infer.h"
@@ -1029,8 +1030,9 @@ static arg_fit_t arg_fits_param_impl(pass_opt_t* opt, ast_t* arg,
 }
 
 // Adds to `errorf` that an explicit `recover` helps, if `arg` is a constructor
-// call that would fit each member of `p_type` as an iso^, and the members can't
-// be combined into one type that the call is recovered to automatically.
+// call or an array literal that would fit each member of `p_type` as an iso^,
+// and the members can't be combined into one type that `arg` is recovered to
+// automatically.
 static void note_explicit_recover_fits(pass_opt_t* opt, ast_t* arg,
   ast_t* p_type, bool is_bare, errorframe_t* errorf)
 {
@@ -1041,7 +1043,18 @@ static void note_explicit_recover_fits(pass_opt_t* opt, ast_t* arg,
   ast_t* iso = ast_dup(ast_type(arg));
   ast_setid(ast_childidx(iso, 3), TK_ISO);
   ast_setid(ast_childidx(iso, 4), TK_EPHEMERAL);
-  ast_t* recovered = recovered_newref_type(iso, arg, opt);
+  ast_t* recovered = NULL;
+  ast_t* value = arg;
+
+  while((ast_id(value) == TK_SEQ) &&
+    (array_literal_constructor(value) == NULL))
+    value = ast_childlast(value);
+
+  if(ast_id(value) != TK_SEQ)
+    recovered = recovered_newref_type(iso, arg, opt);
+  else if(sendable(ast_child(ast_childidx(iso, 2)), opt))
+    recovered = ast_dup(iso);
+
   ast_free_unattached(iso);
 
   if(recovered == NULL)

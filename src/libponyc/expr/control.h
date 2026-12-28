@@ -185,11 +185,11 @@ bool control_or_newref_fits(pass_opt_t* opt, ast_t* value, ast_t* target,
 bool iftype_used_declared_target(ast_t* value);
 
 /**
- * Whether `type`, the type of a parameter, is an intersection that a value
- * can't have: it isn't valid, or it can't be consumed. The parameter of a call
- * on a union has such a type if the types that the union's members take can't
- * be combined. An argument then has to fit each member of the intersection.
- * `consumed` is what consume_type gives for `type`, or NULL.
+ * Whether `type`, the type that a value goes to, is an intersection that a
+ * value can't have: it isn't valid, or it can't be consumed. The parameter of a
+ * call on a union has such a type if the types that the union's members take
+ * can't be combined. An argument then has to fit each member of the
+ * intersection. `consumed` is what consume_type gives for `type`, or NULL.
  */
 bool param_types_dont_combine(pass_opt_t* opt, ast_t* type, ast_t* consumed);
 
