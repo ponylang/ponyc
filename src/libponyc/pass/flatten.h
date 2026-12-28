@@ -53,6 +53,14 @@ void flatten_discard_deferred_types(pass_opt_t* opt);
  */
 bool flatten_leads_to_itself(ast_t* def, ast_t* type);
 
+/**
+ * Whether `typeparam` would lead back to itself if its constraint was `type`.
+ * With `B: A` and `C: B`, that's so for A if `type` is C. Unlike
+ * flatten_leads_to_itself, this also finds a loop that has only plain type
+ * parameters in it. A type argument of a nominal type doesn't count.
+ */
+bool flatten_leads_to_typeparam(ast_t* typeparam, ast_t* type);
+
 PONY_EXTERN_C_END
 
 #endif

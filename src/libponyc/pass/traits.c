@@ -3250,34 +3250,6 @@ static void canonicalize_ast_and_types(ast_t* ast, bool* changed);
 static void collect_entities_topo(ast_t* ast, ast_t*** out_entities,
   size_t* out_count, size_t* out_cap);
 
-// Give each of `method`'s type parameters the constraint and default argument
-// that it has in `reified`.
-static void take_typeparam_types(ast_t* method, ast_t* reified,
-  bool canonicalize, pass_opt_t* opt)
-{
-  ast_t* m_tps = ast_childidx(method, 2);
-  ast_t* r_tps = ast_childidx(reified, 2);
-  ast_t* r_tp = ast_child(r_tps);
-
-  for(ast_t* m_tp = ast_child(m_tps); m_tp != NULL; m_tp = ast_sibling(m_tp))
-  {
-    for(size_t i = 1; i <= 2; i++)
-    {
-      ast_t* from = ast_childidx(r_tp, i);
-      ast_t* to = ast_childidx(m_tp, i);
-      graft_body_typeparams(from, r_tps, m_tps, opt);
-
-      if(canonicalize)
-        canonicalize_ast_and_types(from, NULL);
-
-      ast_swap(from, ast_from(from, TK_NONE));
-      ast_replace(&to, from);
-    }
-
-    r_tp = ast_sibling(r_tp);
-  }
-}
-
 static void free_written_source(written_source_t* source)
 {
   free_types(source->types);
@@ -3479,8 +3451,7 @@ static bool attach_body(ast_t* entity, ast_t* method, astlist_t** reported,
   // guard and body into the method node the type's own code already refers
   // to. Code checked against the signature also refers to the method's own
   // type parameters, so those stay, and the checked parts are pointed at
-  // them in place of the checked method's. With a guard, they take the
-  // checked constraints and default arguments.
+  // them in place of the checked method's.
   static const size_t taken[] = {3, 4, 5, 7};
   signature_only = signature_only || two_sets;
   size_t take_count = signature_only ? 3 :
@@ -3502,13 +3473,6 @@ static bool attach_body(ast_t* entity, ast_t* method, astlist_t** reported,
 
     ast_swap(from, ast_from(from, TK_NONE));
     ast_replace(&to, from);
-
-    // A type parameter's constraint and default argument can refer to a type
-    // parameter that the guard narrows. The narrowed type parameter belongs to
-    // the guard, so take the constraints and default arguments that refer to
-    // the new guard's.
-    if((taken[i] == 5) && (ast_id(from) != TK_NONE))
-      take_typeparam_types(method, reified, !single_decl_gen, opt);
   }
 
   if(signature_only)
@@ -6445,8 +6409,7 @@ static bool update_provided_method_in_place(ast_t* entity, ast_t* method,
     ast_free_unattached(reified);
 
     // Refresh start capabilities only on un-narrowed method type parameter
-    // refs so kept guard-narrowed refs in m_tps and default arguments stay
-    // intact.
+    // refs so kept guard-narrowed refs in default arguments stay intact.
     if(ast_id(m_tps) == TK_TYPEPARAMS)
     {
       guard_refresh_method_typeparam_caps(m_tps, m_tps);

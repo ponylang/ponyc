@@ -6,6 +6,7 @@
 #include "../ast/id.h"
 #include "../ast/printbuf.h"
 #include "../pass/expr.h"
+#include "../pass/flatten.h"
 #include "../pass/names.h"
 #include "../pass/pass.h"
 #include "../pass/refer.h"
@@ -3542,6 +3543,47 @@ bool has_generated_names(ast_t* type, pass_opt_t* opt)
     ast_has_annotation(type, LOCATION_ANNOTATION, opt->strtab));
 }
 
+// Append to `isect` a copy of each bound in `type` that isn't there yet and
+// that doesn't lead to `typeparam`.
+static void add_bounds_outside_cycle(ast_t* typeparam, ast_t* type,
+  ast_t* isect)
+{
+  if(ast_id(type) == TK_ISECTTYPE)
+  {
+    for(ast_t* child = ast_child(type); child != NULL;
+      child = ast_sibling(child))
+      add_bounds_outside_cycle(typeparam, child, isect);
+
+    return;
+  }
+
+  if(flatten_leads_to_typeparam(typeparam, type))
+  {
+    // An alias can be an intersection with other bounds in it.
+    if(ast_id(type) == TK_TYPEALIASREF)
+    {
+      ast_t* unfolded = typealias_unfold(type);
+
+      if(unfolded != NULL)
+      {
+        add_bounds_outside_cycle(typeparam, unfolded, isect);
+        ast_free_unattached(unfolded);
+      }
+    }
+
+    return;
+  }
+
+  for(ast_t* child = ast_child(isect); child != NULL;
+    child = ast_sibling(child))
+  {
+    if(type_same_tree(child, type))
+      return;
+  }
+
+  ast_append(isect, ast_dup(type));
+}
+
 bool expr_object(pass_opt_t* opt, ast_t** astp)
 {
   ast_t* ast = *astp;
@@ -3623,11 +3665,35 @@ bool expr_object(pass_opt_t* opt, ast_t** astp)
         ((ast_t*)ast_data(current_def) != current_def))
       {
         ast_t* narrowed = sanitise_type(ast_childidx(current_def, 1), opt);
-        ast_t* old_constraint = ast_childidx(tp, 1);
+        remap_collected_typeparams(narrowed, t_params);
+        ast_t* declared = ast_childidx(tp, 1);
+
+        if(flatten_leads_to_typeparam(tp, narrowed))
+        {
+          // With B: A, the guard A <: B bounds each by the other. A class with
+          // [A: (Any val & B), B: A] is an error, so leave out that bound.
+          ast_t* isect = ast_from(declared, TK_ISECTTYPE);
+          add_bounds_outside_cycle(tp, declared, isect);
+          add_bounds_outside_cycle(tp, narrowed, isect);
+
+          if(ast_childcount(isect) > 1)
+          {
+            ast_setflag(isect, AST_FLAG_SYNTHESIZED);
+            ast_replace(&declared, isect);
+          } else {
+            if(ast_child(isect) != NULL)
+              ast_replace(&declared, ast_pop(isect));
+
+            ast_free(isect);
+          }
+
+          ast_free(narrowed);
+        } else {
+          ast_replace(&declared, narrowed);
+        }
+
         typeparam_record_written(tp,
           typeparam_written_constraint(current_def));
-        ast_swap(old_constraint, narrowed);
-        ast_free(old_constraint);
       }
     }
   }

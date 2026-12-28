@@ -591,6 +591,98 @@ TEST_P(RelatedGuardOracleTest, CallsSelectWhatTheTruthTableGives)
 INSTANTIATE_TEST_SUITE_P(Guards, RelatedGuardOracleTest,
   testing::ValuesIn(to_run(related_guards())), case_name());
 
+// The guard `form` <: B, or B <: `form` if `on_b`, where `bound`, a form of A,
+// is the constraint of B. If `inherited`, a trait has the methods.
+struct bound_guard_t
+{
+  bool inherited;
+  bool on_b;
+  const form_t* bound;
+  const constraint_t* a;
+  const form_t* form;
+};
+
+static void PrintTo(const bound_guard_t& p, std::ostream* out)
+{
+  *out << (p.inherited ? "inherited" : "same type") << ", A: " << p.a->cap <<
+    ", B: " << p.bound->text << ", ";
+
+  if(p.on_b)
+    *out << "B then " << p.form->text;
+  else
+    *out << p.form->text << " then B";
+}
+
+static std::vector<bound_guard_t> bound_guards()
+{
+  std::vector<bound_guard_t> guards;
+
+  // The constraints of B: A and A!. With an alias there, `A <: B` is an error.
+  // See ponylang/ponyc#9106.
+  for(const form_t* bound : {&forms[0], &forms[1]})
+  {
+    for(const constraint_t& a : constraints)
+    {
+      for(const form_t& form : forms)
+      {
+        if(!is_useful(a, form))
+          continue;
+
+        for(bool inherited : {false, true})
+        {
+          for(bool on_b : {false, true})
+            guards.push_back({inherited, on_b, bound, &a, &form});
+        }
+      }
+    }
+  }
+
+  return guards;
+}
+
+class BoundGuardOracleTest : public GuardOracleBase,
+  public testing::WithParamInterface<bound_guard_t>
+{};
+
+TEST_P(BoundGuardOracleTest, CallsSelectWhatTheTruthTableGives)
+{
+  const bound_guard_t& p = GetParam();
+  auto expect = [&p](const std::string& a, const std::string& b) -> uint64_t
+  {
+    return (p.form->apply(a) == b) ? FIRST : DEFAULT;
+  };
+
+  std::string head = std::string("  fun f[A: C ") + p.a->cap +
+    ", B: " + p.bound->text + "](): U64 ";
+  std::string guard = p.on_b ? (std::string("B <: ") + p.form->text) :
+    (p.form->text + std::string(" <: B"));
+  std::string src = std::string("class C\ntype Id[X: Any #any*] is X\n") +
+    (p.inherited ? "trait val T\n" : "primitive P\n") + head + "=> 0\n" +
+    head + "iftype " + guard + " => 1\n" +
+    (p.inherited ? "primitive P is T\n" : "") +
+    "actor Main\n  new create(env: Env) =>\n";
+  bool holds = false;
+
+  // The type argument of B is the one that its constraint gives.
+  for(const std::string& a : p.a->members)
+  {
+    std::string b = p.bound->apply(a);
+    src += "    P.f[C " + a + ", C " + b + "]()\n";
+    holds |= expect(a, b) == FIRST;
+  }
+
+  SCOPED_TRACE(src);
+  DO(test_compile_or_error(src.c_str(), "reach"));
+
+  if(program != NULL)
+    DO(check_calls(p.a->members.size(), expect));
+  else
+    DO(check_errors(src, {{" => 1\n", holds, false}}));
+}
+
+INSTANTIATE_TEST_SUITE_P(Bounds, BoundGuardOracleTest,
+  testing::ValuesIn(to_run(bound_guards())), case_name());
+
 // The guards F <: Z and S <: Z, and then `F <: Z or G <: Z`, in one primitive,
 // where F, S and G are forms of A.
 struct or_guard_t

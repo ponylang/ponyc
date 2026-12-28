@@ -11,6 +11,7 @@
 #include "../type/typeparam.h"
 #include "../type/typealias.h"
 #include "../pkg/package.h"
+#include "../pkg/program.h"
 #include "../../libponyrt/ds/hash.h"
 #include "../../libponyrt/mem/pool.h"
 #include "ponyassert.h"
@@ -288,6 +289,35 @@ static bool names_typealias(pass_opt_t* opt, ast_t** astp, ast_t* def,
   return true;
 }
 
+// A guard narrows type parameters in the method's parameters, result and body,
+// but not in the constraints and defaults of the method's own type parameters.
+// With `[A, B: A]` and a guard `A <: B`, the narrowed A would be in its own
+// constraint. The guard's narrowings are in the method's symbol table, so a
+// name in the type parameter list finds them.
+//
+// `ref` names the type parameter `def`. If `ref` is in such a list, returns
+// `def` without the narrowings of that method's guard.
+static ast_t* outside_own_guard(ast_t* ref, ast_t* def)
+{
+  for(ast_t* p = ref; p != NULL; p = ast_parent(p))
+  {
+    if(ast_id(p) != TK_TYPEPARAMS)
+      continue;
+
+    ast_t* method = ast_parent(p);
+
+    if((method == NULL) || !program_is_method(method))
+      continue;
+
+    ast_t* guard = ast_childidx(method, 5);
+
+    while(typeparam_narrowed_by(def, guard))
+      def = typeparam_parent(def);
+  }
+
+  return def;
+}
+
 static bool names_typeparam(pass_opt_t* opt, ast_t** astp, ast_t* def)
 {
   ast_t* ast = *astp;
@@ -320,16 +350,7 @@ static bool names_typeparam(pass_opt_t* opt, ast_t** astp, ast_t* def)
   if(opt->check.frame->iftype_body != NULL)
     def = ast_get(ast, name);
 
-  // The constraint of a type parameter with no written one is the type
-  // parameter itself. In a method with an iftype guard, the name finds the
-  // narrowed type parameter, which would make the guard hold for every type
-  // argument.
-  ast_t* parent = ast_parent(ast);
-
-  if((ast_id(parent) == TK_TYPEPARAM) && (typeparam_root(parent) == parent) &&
-    (typeparam_root(def) == parent))
-    def = parent;
-
+  def = outside_own_guard(ast, def);
   ast_setdata(*astp, def);
 
   ast_t* cap_node = ast_childidx(*astp, 1);

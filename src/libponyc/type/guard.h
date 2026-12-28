@@ -318,13 +318,39 @@ guard_rel_t guard_same_types_3val(ast_t* a, ast_t* a_owner, ast_t* a_tps,
 typedef struct guard_bounds_t guard_bounds_t;
 
 /**
- * Make the bounds for `count` clauses, `subs[i] <: sups[i]`. The types aren't
- * changed, and must stay alive while the bounds are in use. The narrowed type
+ * Make the bounds for `count` clauses, `subs[i] <: sups[i]`. The bounds have
+ * copies of the types, so the caller can free those. The narrowed type
  * parameters are not attached to the program, so every subtype check on a type
  * that names them has to be inside subtype_temp_typeparam_enter and
  * subtype_temp_typeparam_leave. Free the result with guard_bounds_free.
  */
 guard_bounds_t* guard_bounds_make(ast_t** subs, ast_t** sups, size_t count,
+  pass_opt_t* opt);
+
+/**
+ * Make the bounds for one clause of an `or` guard, together with the conditions
+ * of `iftypes`, a list of TK_IFTYPE nodes. Unlike in guard_bounds_make, a left
+ * side can have a `!` or a `^`, and that of an iftype can be a tuple. As there,
+ * a check of a type that names the bounds has to be between
+ * subtype_temp_typeparam_enter and subtype_temp_typeparam_leave.
+ *
+ * The bounds replace every narrowing of a type parameter, so `iftypes` has to
+ * have each iftype whose narrowing a type names.
+ */
+guard_bounds_t* guard_clause_bounds(ast_t* clause, astlist_t* iftypes,
+  pass_opt_t* opt);
+
+/**
+ * Whether no type argument can meet all of these together: the clause of an
+ * `or` guard, the conditions of `iftypes`, and the declared constraint of the
+ * type parameter that the clause is about. False doesn't show that one can.
+ *
+ * With `B: A`, this doesn't look at what a condition on `B` says about `A`.
+ * guard_with_clauses_unsatisfiable does, but that can take long, and this runs
+ * for each clause of a failed subtype check. Establishes a fresh non-monotone
+ * boundary.
+ */
+bool guard_clause_never_holds(ast_t* clause, astlist_t* iftypes,
   pass_opt_t* opt);
 
 /**

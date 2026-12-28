@@ -882,9 +882,13 @@ static bool is_reified_fun_sub_fun(ast_t* sub, ast_t* super,
 
 // Reify a method with the type parameters of another method that has the same
 // number of type parameters, so that the two can be compared. Returns the
-// method itself when the other method has no type parameters.
+// method itself when the other method has no type parameters. If `guarded` is
+// not NULL, it's the method whose guard narrows the type parameters of `super`,
+// and the result names those without that guard's narrowings. Narrowings can't
+// be stripped from the result instead: an `A!` has no `!` left once a `tag`
+// takes the place of A.
 static ast_t* reify_with_super_typeparams(ast_t* sub, ast_t* super,
-  pass_opt_t* opt)
+  ast_t* guarded, pass_opt_t* opt)
 {
   ast_t* sub_typeparams = ast_childidx(sub, 2);
   ast_t* super_typeparams = ast_childidx(super, 2);
@@ -896,6 +900,7 @@ static ast_t* reify_with_super_typeparams(ast_t* sub, ast_t* super,
     ast_childcount(super_typeparams));
 
   ast_t* typeargs = typeargs_naming_typeparams(super_typeparams);
+  guard_strip_method_narrowings(typeargs, guarded);
   ast_t* r_sub = counted_reify_method_def(sub, sub_typeparams, typeargs, NULL,
     opt);
   ast_free_unattached(typeargs);
@@ -1087,11 +1092,11 @@ static bool is_fun_sub_fun(ast_t* sub, ast_t* super, bool concrete,
   bool saved_comparing = opt->check.comparing_methods;
   opt->check.comparing_methods = true;
 
-  ast_t* r_sub = reify_with_super_typeparams(sub, super, opt);
+  ast_t* r_sub = reify_with_super_typeparams(sub, super, NULL, opt);
 
   // The signature of `super` can have capabilities from before a type argument
   // changed a constraint. Reify gives both the ones that the constraints have.
-  ast_t* r_super = reify_with_super_typeparams(super, super, opt);
+  ast_t* r_super = reify_with_super_typeparams(super, super, NULL, opt);
   bool ok = is_reified_fun_sub_fun(r_sub, r_super, concrete, errorf, opt);
 
   opt->check.comparing_methods = saved_comparing;
@@ -4124,8 +4129,11 @@ static void simplify_reified_methodgroup(ast_t* raw, ast_t* typeparams,
 // design/PONY_LANGUAGE_DESIGN.md) so definite structural mismatches beat
 // indeterminate guard outcomes. `constraints` is false when the caller
 // compares the type parameter constraints itself, with guards as bounds.
+// `super_src` is the method that `super_m` was reified from. The comparison of
+// the constraints leaves out the narrowings of its guard. `super_src` can be
+// NULL if that method has no guard, or if `constraints` is false.
 static void check_method_structural_requirements(ast_t* sub_m, ast_t* super_m,
-  bool constraints, bool* definite_fail, bool* indet_fail,
+  ast_t* super_src, bool constraints, bool* definite_fail, bool* indet_fail,
   errorframe_t* errorf, pass_opt_t* opt)
 {
   if((sub_m == NULL) || (super_m == NULL))
@@ -4207,7 +4215,7 @@ static void check_method_structural_requirements(ast_t* sub_m, ast_t* super_m,
   {
     bool saved_comparing = opt->check.comparing_methods;
     opt->check.comparing_methods = true;
-    ast_t* r_sub = reify_with_super_typeparams(sub_m, super_m, opt);
+    ast_t* r_sub = reify_with_super_typeparams(sub_m, super_m, super_src, opt);
     ast_t* sub_tp = ast_child(ast_childidx(r_sub, 2));
     ast_t* super_tp = ast_child(super_tps);
 
@@ -4330,7 +4338,8 @@ static void set_typeparam_caps(ast_t* type, ast_t* typeparams,
 static void signatures_without_guards(group_method_t* sub,
   group_method_t* super, ast_t** n_sub, ast_t** n_super, pass_opt_t* opt)
 {
-  ast_t* r_sub = reify_with_super_typeparams(sub->method, super->method, opt);
+  ast_t* r_sub = reify_with_super_typeparams(sub->method, super->method,
+    super->src, opt);
   *n_sub = (r_sub == sub->method) ? ast_dup(r_sub) : r_sub;
   *n_super = ast_dup(super->method);
   guard_strip_method_narrowings(*n_sub, sub->src);
@@ -4345,8 +4354,8 @@ static guard_rel_t fun_overrides_under_bounds(group_method_t* sub,
 {
   bool definite = false;
   bool indet = false;
-  check_method_structural_requirements(sub->method, super->method, false,
-    &definite, &indet, errorf, opt);
+  check_method_structural_requirements(sub->method, super->method, NULL,
+    false, &definite, &indet, errorf, opt);
 
   if(definite)
     return GUARD_REL_NO;
@@ -4712,13 +4721,14 @@ static bool method_pair_fails_for_typeargs(void* context, ast_t* tps,
 
   bool definite = false;
   bool indet = false;
-  check_method_structural_requirements(sub, super, false, &definite, &indet,
-    NULL, opt);
+  check_method_structural_requirements(sub, super, NULL, false, &definite,
+    &indet, NULL, opt);
 
   if(definite)
     return true;
 
-  ast_t* with_super_tps = reify_with_super_typeparams(sub, super, opt);
+  ast_t* with_super_tps = reify_with_super_typeparams(sub, super,
+    pair->super.src, opt);
   ast_t* sub_result = ast_dup(ast_childidx(with_super_tps, 4));
   ast_t* super_result = ast_dup(ast_childidx(super, 4));
 
@@ -4937,7 +4947,8 @@ static void check_group_defaults(ast_t* sub, ast_t* super,
     sub_g->effective_default_unresolved)
   {
     check_method_structural_requirements(sub_g->raw_default,
-      super_g->raw_default, true, definite_fail, indet_fail, errorf, opt);
+      super_g->raw_default, NULL, true, definite_fail, indet_fail, errorf,
+      opt);
     *indet_fail = true;
   }
   else
@@ -5030,8 +5041,8 @@ static void check_group_defaults(ast_t* sub, ast_t* super,
         // This is a definite no only if it doesn't depend on the guards, such
         // as for a different number of type parameters.
         check_method_structural_requirements(sub_g->effective_default,
-          super_g->effective_default, true, definite_fail, indet_fail, NULL,
-          opt);
+          super_g->effective_default, super_g->effective_default_src, true,
+          definite_fail, indet_fail, NULL, opt);
         *indet_fail = true;
         unshown_count++;
       }
@@ -5152,7 +5163,8 @@ static void check_simplified_methodgroup_sub(ast_t* sub, ast_t* super,
     sub_g->effective_default_unresolved)
   {
     check_method_structural_requirements(sub_g->raw_default,
-      super_g->raw_default, false, definite_fail, indet_fail, errorf, opt);
+      super_g->raw_default, NULL, false, definite_fail, indet_fail, errorf,
+      opt);
   }
 
   // An unguarded method that isn't known has no pairs to check.
@@ -8771,10 +8783,191 @@ static bool check_x_sub_x(ast_t* sub, ast_t* super, check_cap_t check_cap,
   return ok;
 }
 
+// Find the narrowings that `type` names, itself or in the constraints of the
+// type parameters that it names. Returns an `or` guard that makes one of them,
+// or NULL. Adds the iftypes that make them to `iftypes`, if that isn't NULL.
+// `seen` has the type parameters found so far.
+static ast_t* find_narrowings(ast_t* type, astlist_t** seen,
+  astlist_t** iftypes)
+{
+  ast_t* guard = NULL;
+
+  if(ast_id(type) == TK_TYPEPARAMREF)
+  {
+    ast_t* def = (ast_t*)ast_data(type);
+
+    if(astlist_find(*seen, def) == NULL)
+    {
+      *seen = astlist_push(*seen, def);
+
+      for(ast_t* origin = typeparam_origin(def); origin != NULL;
+        origin = typeparam_origin(def))
+      {
+        // A temporary clause can have no parent.
+        ast_t* parent = ast_parent(origin);
+
+        if(ast_id(origin) != TK_IFTYPEGUARD)
+        {
+          if((iftypes != NULL) && (astlist_find(*iftypes, origin) == NULL))
+            *iftypes = astlist_push(*iftypes, origin);
+        } else if((guard == NULL) && (parent != NULL) &&
+          (ast_id(parent) == TK_IFTYPEGUARD_OR)) {
+          guard = parent;
+        }
+
+        def = typeparam_parent(def);
+      }
+
+      ast_t* in_constraint = find_narrowings(
+        ast_childidx((ast_t*)ast_data(type), 1), seen, iftypes);
+
+      if(guard == NULL)
+        guard = in_constraint;
+    }
+
+    return guard;
+  }
+
+  // In a named type or an alias, only the type arguments can name a type
+  // parameter. This runs for many checks, so skip the other children.
+  ast_t* types = type;
+
+  if(ast_id(type) == TK_NOMINAL)
+    types = ast_childidx(type, 2);
+  else if(ast_id(type) == TK_TYPEALIASREF)
+    types = ast_childidx(type, 1);
+
+  for(ast_t* child = ast_child(types); child != NULL;
+    child = ast_sibling(child))
+  {
+    ast_t* in_child = find_narrowings(child, seen, iftypes);
+
+    if(guard == NULL)
+      guard = in_child;
+  }
+
+  return guard;
+}
+
+// find_narrowings for two types.
+static ast_t* find_or_guard(ast_t* a, ast_t* b, astlist_t** iftypes)
+{
+  astlist_t* seen = NULL;
+  ast_t* guard = find_narrowings(a, &seen, iftypes);
+  ast_t* in_b = find_narrowings(b, &seen, iftypes);
+  astlist_free(seen);
+  return (guard != NULL) ? guard : in_b;
+}
+
+// Whether `sub` is a subtype of `super` under each clause of `guard`, an `or`
+// guard. The guard's narrowing has a union of the right sides, but a type
+// argument meets one of the clauses. With two classes and `A <: C or A <: D`,
+// an Array[A] is an Array[C] or an Array[D], and it's never an Array[(C | D)].
+// A clause that guard_clause_never_holds rules out doesn't count: with `A: C`,
+// or in `iftype A <: C`, the clause `A <: D` can't hold. If that rules out
+// every clause, the result is false, as it is for a guard with one clause that
+// can't hold. `iftypes` has the iftypes whose narrowings the types name. If the
+// result is false, `*failed` is a clause for which the check fails.
+static bool is_x_sub_x_for_each_clause(ast_t* guard, astlist_t* iftypes,
+  ast_t* sub, ast_t* super, check_cap_t check_cap, ast_t** failed,
+  pass_opt_t* opt)
+{
+  bool any_ok = false;
+
+  for(ast_t* clause = ast_child(guard); clause != NULL;
+    clause = ast_sibling(clause))
+  {
+    guard_bounds_t* bounds = guard_clause_bounds(clause, iftypes, opt);
+    ast_t* c_sub = ast_dup(sub);
+    ast_t* c_super = ast_dup(super);
+    guard_bounds_apply(bounds, c_sub);
+    guard_bounds_apply(bounds, c_super);
+    guard_bounds_apply_dependent(bounds, c_sub, true);
+    guard_bounds_apply_dependent(bounds, c_super, true);
+
+    // If the types still lead to the guard's narrowing, the check would come
+    // back here without end.
+    bool ok = find_or_guard(c_sub, c_super, NULL) != guard;
+
+    if(ok)
+    {
+      subtype_temp_typeparam_enter();
+      ok = is_x_sub_x(c_sub, c_super, check_cap, NULL, opt);
+      subtype_temp_typeparam_leave();
+    }
+
+    ast_free_unattached(c_sub);
+    ast_free_unattached(c_super);
+    guard_bounds_free(bounds);
+
+    if(ok)
+    {
+      any_ok = true;
+      continue;
+    }
+
+    *failed = clause;
+
+    if(!guard_clause_never_holds(clause, iftypes, opt))
+      return false;
+  }
+
+  return any_ok;
+}
+
 static bool is_x_sub_x(ast_t* sub, ast_t* super, check_cap_t check_cap,
   errorframe_t* errorf, pass_opt_t* opt)
 {
-  return check_x_sub_x(sub, super, check_cap, false, errorf, opt);
+  if(top_level_active || (super == NULL))
+    return check_x_sub_x(sub, super, check_cap, false, errorf, opt);
+
+  astlist_t* iftypes = NULL;
+  ast_t* guard = NULL;
+
+  // Without an `or` guard, one check gives both the answer and the error.
+  if(errorf != NULL)
+  {
+    guard = find_or_guard(sub, super, &iftypes);
+
+    if(guard == NULL)
+    {
+      astlist_free(iftypes);
+      return check_x_sub_x(sub, super, check_cap, false, errorf, opt);
+    }
+  }
+
+  stops_t before = stops_now();
+  bool ok = check_x_sub_x(sub, super, check_cap, false, NULL, opt);
+
+  if(!ok && (guard == NULL))
+    guard = find_or_guard(sub, super, &iftypes);
+
+  if(!ok && (guard != NULL))
+  {
+    stops_t after = stops_now();
+    stops_restore(before);
+    ast_t* failed = NULL;
+    ok = is_x_sub_x_for_each_clause(guard, iftypes, sub, super, check_cap,
+      &failed, opt);
+
+    if(!ok && (errorf != NULL))
+    {
+      check_x_sub_x(sub, super, check_cap, false, errorf, opt);
+      AST_GET_CHILDREN(failed, left, right);
+      ast_error_frame(errorf, failed, "%s has to be a subtype of %s for each "
+        "side of the guard's 'or', and the compiler can't show that where %s "
+        "is a subtype of %s",
+        ast_print_type(sub, opt->strtab), ast_print_type(super, opt->strtab),
+        ast_print_type(left, opt->strtab),
+        ast_print_type(right, opt->strtab));
+    }
+
+    // It doesn't matter that a check stopped if the answer is yes.
+    stops_restore(ok ? before : after);
+  }
+
+  astlist_free(iftypes);
+  return ok;
 }
 
 static bool is_part_sub_part(ast_t* sub, ast_t* super, check_cap_t check_cap,
