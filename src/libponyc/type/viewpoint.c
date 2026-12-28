@@ -3717,6 +3717,21 @@ ast_t* viewpoint_rebuild_with_bound(ast_t* orig, ast_t* bound,
   return result;
 }
 
+ast_t* viewpoint_view_as(ast_t* type, ast_t* right_end, pass_opt_t* opt)
+{
+  if(ast_id(type) != TK_ARROW)
+    return ast_dup(right_end);
+
+  ast_t* right = viewpoint_view_as(ast_childidx(type, 1), right_end, opt);
+
+  if(right == NULL)
+    return NULL;
+
+  ast_t* view = viewpoint_rebuild_with_bound(type, right, opt);
+  ast_free_unattached(right);
+  return view;
+}
+
 static ast_t* consume_type_owned(ast_t* r_type, pass_opt_t* opt)
 {
   ast_t* res = consume_type(r_type, TK_NONE, true, NULL, opt);

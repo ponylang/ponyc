@@ -35,4 +35,5 @@ actor Main
     MP32Run(out)
     MP33Run(out)
     MP34Run(out)
+    MP35Run(out)
     out.print_all(env.out)

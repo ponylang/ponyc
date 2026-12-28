@@ -1433,3 +1433,50 @@ primitive MP33Run
   fun apply(out: _SyncOut) =>
     let c: MP33C[U8] val = recover MP33C[U8] end
     out.push("undecided-match-of-unboxed-tuple-against-value", MP33F[(MP33J[U8] val, U8), (MP33I[U8] val, U8)]((c, U8(1))))
+
+class MP35C
+class MP35D
+
+primitive MP35Run
+  fun apply(out: _SyncOut) =>
+    let name = "typeparam-that-can-be-tuple-out-of-any-iso"
+    out.push(name, "unconstrained, class: " +
+      unconstrained[MP35C iso](recover MP35C end))
+    out.push(name, "unconstrained, tuple: " +
+      unconstrained[(MP35C iso, MP35C iso)](
+        recover iso
+          let c: MP35C ref = MP35C
+          let pair: Any ref = (c, c)
+          pair
+        end))
+    out.push(name, "send, tuple: " +
+      send[(MP35C iso, MP35C iso)](
+        recover iso
+          let c: MP35C ref = MP35C
+          let pair: Any ref = (c, c)
+          pair
+        end))
+    out.push(name, "union operand, tuple: " +
+      union_operand[
+        (MP35C iso, MP35C iso),
+        ((MP35C iso, MP35C iso) | MP35D iso)](
+          (recover MP35C end, recover MP35C end)))
+    out.push(name, "union operand, class: " +
+      union_operand[
+        (MP35C iso, MP35C iso),
+        ((MP35C iso, MP35C iso) | MP35D iso)](recover MP35D end))
+
+  fun unconstrained[T](x: Any iso): String =>
+    match consume x
+    | let _: T => "matched"
+    else "no match" end
+
+  fun send[T: #send](x: Any iso): String =>
+    match consume x
+    | let _: T => "matched"
+    else "no match" end
+
+  fun union_operand[T: Any iso, A: (T | MP35D iso)](x: A): String =>
+    match consume x
+    | let _: T => "matched"
+    else "no match" end

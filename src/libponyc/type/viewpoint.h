@@ -277,6 +277,15 @@ ast_t* viewpoint_rebuild_with_bound(ast_t* orig, ast_t* bound,
   pass_opt_t* opt);
 
 /**
+ * Returns a new type: `right_end` seen through each viewpoint in `type`, in
+ * place of the right end of `type`. For `box->this->T` and `Any ref`, that is
+ * `box->this->Any ref`. If `type` isn't an arrow, returns a copy of
+ * `right_end`. See viewpoint_rebuild_with_bound for what `right_end` can be.
+ * Returns NULL if a viewpoint gives no type.
+ */
+ast_t* viewpoint_view_as(ast_t* type, ast_t* right_end, pass_opt_t* opt);
+
+/**
  * Whether the capability of `type` depends on a downgrade that varies: `type`
  * is an arrow whose downgrade is VIEWPOINT_DOWNGRADE_VARIES, or has one in a
  * side, an element or a member, or behind an alias, at any depth.

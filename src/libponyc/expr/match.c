@@ -360,19 +360,6 @@ static ast_t* substitute_bool_singleton_type(ast_t* case_expr,
   }
 }
 
-// The viewpoint `arrow` with `type` at its right end. For a type that isn't a
-// viewpoint, `type`.
-static ast_t* view_as(ast_t* arrow, ast_t* type, pass_opt_t* opt)
-{
-  if(ast_id(arrow) != TK_ARROW)
-    return ast_dup(type);
-
-  ast_t* view = view_as(ast_childidx(arrow, 1), type, opt);
-  ast_t* result = viewpoint_rebuild_with_bound(arrow, view, opt);
-  ast_free_unattached(view);
-  return result;
-}
-
 // The upper bound of the type parameter that `type` is, or that the viewpoint
 // `type` has at its right end. NULL if there's no type parameter or it has no
 // bound.
@@ -424,7 +411,7 @@ static ast_t* narrow_to_alternative(ast_t* type, ast_t* alt, bool keep_type,
 
     ast_t* whole = ast_dup(member);
     restore_bool_in_type(whole);
-    ast_append(result, view_as(type, whole, opt));
+    ast_append(result, viewpoint_view_as(type, whole, opt));
     ast_free_unattached(whole);
 
     member = (member == alt) ? NULL : ast_sibling(member);
@@ -470,12 +457,12 @@ static ast_t* without_implied_members(ast_t* isect, pass_opt_t* opt)
 static ast_t* view_bound_member(ast_t* type, ast_t* alt, pass_opt_t* opt)
 {
   if(ast_id(alt) != TK_ISECTTYPE)
-    return view_as(type, alt, opt);
+    return viewpoint_view_as(type, alt, opt);
 
   ast_t* member = without_implied_members(alt, opt);
   ast_t* result = (ast_id(member) == TK_ISECTTYPE) ?
     narrow_to_alternative(type, member, false, opt) :
-    view_as(type, member, opt);
+    viewpoint_view_as(type, member, opt);
   ast_free_unattached(member);
   return result;
 }
@@ -739,7 +726,7 @@ static bool cases_cover_bound(ast_t* type, ast_t* bound, ast_t* cases_type,
 
     case TK_TYPEPARAMREF:
     {
-      ast_t* view = view_as(type, bound, opt);
+      ast_t* view = viewpoint_view_as(type, bound, opt);
       bool r = cases_cover(view, cases_type, opt);
       ast_free_unattached(view);
       return r;

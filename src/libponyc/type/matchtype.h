@@ -73,10 +73,11 @@ void match_indet_clear(match_indet_t* indet);
  * intersection in operand. Compared with is_matchtype():
  * 1. An intersection operand accepts when any member accepts and no member
  *    rejects, because a value of an intersection has every member's type.
- * 2. Matching a top type against a tuple pattern skips pairwise alias
- *    compatibility across tuple elements, and returns MATCHTYPE_REJECT rather
- *    than MATCHTYPE_DENY_CAP when the top type's capability can be tag, an
- *    element rejects, and no element denies (so is_extractable() returns
+ * 2. Matching a top type against a tuple pattern, or against a type parameter
+ *    that can be bound to a tuple, skips pairwise alias compatibility across
+ *    tuple elements. For a tuple pattern, it also returns MATCHTYPE_REJECT
+ *    rather than MATCHTYPE_DENY_CAP when the top type's capability can be tag,
+ *    an element rejects, and no element denies (so is_extractable() returns
  *    MATCHTYPE_ACCEPT when operand is a union of that top type and an
  *    accepting tuple member).
  * 3. Matching a tuple against a nominal pattern returns MATCHTYPE_REJECT (so
@@ -203,7 +204,10 @@ typedef member_check_t (*member_check_fn)(ast_t* operand, ast_t* member,
  * `operand` matches A, and the compiler can show that A matches every value of
  * `operand` that B can match. The compiler can't always show that when A is an
  * intersection or a tuple, or has a type parameter. A type parameter, or a
- * viewpoint on one, also passes if each type in its bound passes or is covered.
+ * viewpoint on one, also passes if two things hold. Each type in its bound
+ * passes or is covered, and no tuple that the compiler checks for the bound is
+ * unsafe to take out of `operand`. The compiler doesn't check tuples of tags,
+ * or a bound that allows any type.
  * is_matchtype() applies the same rule to a member that denies, except that it
  * also lets a member cover another when `operand` has a part that can be any
  * type.
