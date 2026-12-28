@@ -3672,7 +3672,10 @@ ast_t* viewpoint_rebuild_arrow(ast_t* orig, ast_t* l_type, ast_t* r_type,
   cap_eph_op_t ops[2];
   size_t count = arrow_mods_ops(orig, ops);
 
-  for(size_t i = 0; (i < count) && (result != NULL); i++)
+  if(result == NULL)
+    return NULL;
+
+  for(size_t i = 0; i < count; i++)
     result = add_step(result, ops[i], opt);
 
   return result;

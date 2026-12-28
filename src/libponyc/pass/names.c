@@ -1119,10 +1119,7 @@ static bool unfold_right(pass_opt_t* opt, ast_t** astp, const char* what)
     {
       cap_eph_op_t ops[2];
       size_t count = arrow_mods_ops(*astp, ops);
-      ast_t* tuple = add_steps(right, ops, count, opt);
-
-      if(tuple != NULL)
-        ast_replace(astp, tuple);
+      ast_replace(astp, add_steps(right, ops, count, opt));
     }
 
     ast_free_unattached(right);
