@@ -73,6 +73,9 @@ bool this_may_become_complete(pass_opt_t* opt, ast_t* ast, ast_t* earlier);
 // call it only where the program has an error if `value` is a tag.
 bool assume_complete_this(pass_opt_t* opt, ast_t* value);
 
+// Whether assume_complete_this would return true. Doesn't change anything.
+bool can_assume_complete_this(pass_opt_t* opt, ast_t* value);
+
 // Whether `def`, a local or parameter of type `type`, is defined outside the
 // recover that encloses the current expression, and `type` isn't sendable.
 bool reads_outer_non_sendable(pass_opt_t* opt, ast_t* def, ast_t* type);

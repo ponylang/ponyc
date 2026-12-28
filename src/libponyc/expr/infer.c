@@ -2495,6 +2495,11 @@ typedef struct
 
   // Whether each argument's type depends on the parameter's type.
   const bool* dep_cache;
+
+  // Whether a default also stays if an argument fits it only in one of these
+  // ways: the call recovers a constructor call, each branch of a control-flow
+  // expression fits by itself, or a literal takes the type of another branch.
+  bool loose;
 } infer_call_t;
 
 // Appends to `trial`, which holds type arguments for the first of
@@ -2535,6 +2540,31 @@ static ast_t* build_trial_typeargs(infer_call_t* call, ast_t* typearg,
   ast_append(trial, ast_dup(typearg));
   append_inferred(call, trial);
   return trial;
+}
+
+// The type that a value has to fit for `param_type` with the type arguments in
+// `trial`, or NULL if that isn't a legal parameter type. When `narrow_from` is
+// non-NULL, narrows it by the enclosing `iftype` then-branches between
+// `narrow_from` and `narrow_stop`, but only once it's known to be legal. The
+// caller frees it with ast_free_unattached.
+static ast_t* required_trial_type(infer_call_t* call, ast_t* trial,
+  ast_t* param_type, ast_t* narrow_from, ast_t* narrow_stop, pass_opt_t* opt)
+{
+  ast_t* r_type = reify(param_type, call->all_typeparams, trial, opt, true);
+  ast_t* wp = consume_binding_type(r_type, opt);
+
+  // consume_binding_type returns its argument if that isn't the type of a
+  // value, such as the type of a method that isn't called.
+  if(wp != r_type)
+  {
+    pony_assert((wp == NULL) || (ast_parent(wp) == NULL));
+    ast_free_unattached(r_type);
+  }
+
+  if((wp != NULL) && (narrow_from != NULL))
+    control_narrow_by_enclosing_iftypes(wp, narrow_from, narrow_stop);
+
+  return wp;
 }
 
 // Whether `arg_type` fits `param_type` with the type arguments in `trial`.
@@ -2589,20 +2619,10 @@ static bool arg_fits_trial(infer_call_t* call, ast_t* typeparam, ast_t* trial,
   if(!trial_covers_type(param_type, call->all_typeparams, trial))
     return true;
 
-  ast_t* r_type = reify(param_type, call->all_typeparams, trial, opt, true);
-  ast_t* wp = consume_binding_type(r_type, opt);
-
-  if((wp != NULL) && (narrow_from != NULL))
-    control_narrow_by_enclosing_iftypes(wp, narrow_from, narrow_stop);
-
+  ast_t* wp = required_trial_type(call, trial, param_type, narrow_from,
+    narrow_stop, opt);
   bool fits = (wp != NULL) && is_subtype(arg_type, wp, NULL, opt);
-
-  // consume_binding_type returns its argument if that isn't the type of a
-  // value, such as the type of a method that isn't called.
-  if((wp != NULL) && (wp != r_type))
-    ast_free_unattached(wp);
-
-  ast_free_unattached(r_type);
+  ast_free_unattached(wp);
   return fits;
 }
 
@@ -2614,34 +2634,87 @@ static ast_t* unwrap_seq(ast_t* ast)
   return ast;
 }
 
+// Whether `type`, the type of `expr`, fits `param_type` once it's written as it
+// is outside of `outer` (see type_at_outer). The other parameters are as for
+// arg_fits_trial.
 static bool arg_fits_trial_leaving(infer_call_t* call, ast_t* typeparam,
-  ast_t* trial, ast_t* param_type, ast_t* expr, ast_t* type,
+  ast_t* trial, ast_t* param_type, ast_t* expr, ast_t* type, ast_t* outer,
   ast_t* narrow_from, ast_t* narrow_stop, pass_opt_t* opt)
 {
-  ast_t* outer_stop = (narrow_from != NULL) ? narrow_from : narrow_stop;
+  ast_t* outside = type_at_outer(opt, type, expr, outer);
+  bool fits = (outside != NULL) && arg_fits_trial(call, typeparam, trial,
+    param_type, outside, narrow_from, narrow_stop, opt);
 
-  if((outer_stop != NULL) && (typeparam_then_iftype(expr, outer_stop) != NULL))
-  {
-    ast_t* outside = iftype_write_leaving(opt, type, expr, outer_stop, expr,
-      outer_stop, false, false, NULL);
-
-    if(outside == NULL)
-      return false;
-
-    bool fits = arg_fits_trial(call, typeparam, trial, param_type, outside,
-      narrow_from, narrow_stop, opt);
+  if(outside != type)
     ast_free_unattached(outside);
+
+  return fits;
+}
+
+// The type with which a typed value has to fit a parameter.
+typedef enum fits_as_t
+{
+  // Its own type.
+  FITS_AS_IS,
+
+  // The alias of its type.
+  FITS_AS_ALIAS,
+
+  // Its own type or, for a constructor call, the type that the call recovers it
+  // to for the parameter.
+  FITS_AS_RECOVERED
+} fits_as_t;
+
+// Whether the constructor call `expr` fits `param_type`, with the type
+// arguments in `trial`, after the call recovers it for the parameter. The other
+// parameters are as for arg_fits_trial_leaving.
+static bool newref_fits_trial(infer_call_t* call, ast_t* typeparam,
+  ast_t* trial, ast_t* param_type, ast_t* expr, ast_t* outer,
+  ast_t* narrow_from, ast_t* narrow_stop, pass_opt_t* opt)
+{
+  if(!trial_covers_type(param_type, call->all_typeparams, trial))
+    return false;
+
+  ast_t* wp = required_trial_type(call, trial, param_type, narrow_from,
+    narrow_stop, opt);
+  ast_t* recovered = (wp != NULL) ? recovered_newref_type(wp, expr, opt) : NULL;
+  bool fits = (recovered != NULL) && arg_fits_trial_leaving(call, typeparam,
+    trial, param_type, expr, recovered, outer, narrow_from, narrow_stop, opt);
+  ast_free_unattached(recovered);
+  ast_free_unattached(wp);
+  return fits;
+}
+
+// Whether `expr`, which has a type that isn't a literal type, fits
+// `param_type`. `as` is as for expr_fits_trial, and the other parameters are as
+// for arg_fits_trial_leaving.
+static bool value_fits_trial(infer_call_t* call, ast_t* typeparam, ast_t* trial,
+  ast_t* param_type, ast_t* expr, ast_t* outer, ast_t* narrow_from,
+  ast_t* narrow_stop, fits_as_t as, pass_opt_t* opt)
+{
+  ast_t* type = ast_type(expr);
+
+  if(as == FITS_AS_ALIAS)
+  {
+    ast_t* aliased = alias(type, opt);
+    bool fits = (aliased == NULL) || (ast_id(aliased) == TK_ALIASED) ||
+      arg_fits_trial_leaving(call, typeparam, trial, param_type, expr, aliased,
+        outer, narrow_from, narrow_stop, opt);
+    ast_free_unattached(aliased);
     return fits;
   }
 
-  return arg_fits_trial(call, typeparam, trial, param_type, type, narrow_from,
-    narrow_stop, opt);
+  return arg_fits_trial_leaving(call, typeparam, trial, param_type, expr, type,
+      outer, narrow_from, narrow_stop, opt) ||
+    ((as == FITS_AS_RECOVERED) && newref_fits_trial(call, typeparam, trial,
+      param_type, expr, outer, narrow_from, narrow_stop, opt));
 }
 
 // Whether `expr`, an argument or a part of one, fits `param_type` with the type
 // arguments in `trial`. Its type can be a literal type, even when only a part
 // of it is a literal. The same parts count as in arg_fits_trial, except that a
-// typed element of a tuple counts only if `param_type` is a tuple type too.
+// typed element of a tuple counts only if `param_type` is a tuple type too or
+// `siblings->whole` is true.
 // `narrow_from` is the innermost `iftype` `then` branch below `narrow_stop`
 // whose value flows directly (through sequences or other such `iftype`s) to
 // the argument, or NULL. When `allow_direct_iftype` is true, an `iftype` at
@@ -2649,10 +2722,14 @@ static bool arg_fits_trial_leaving(infer_call_t* call, ast_t* typeparam,
 // `then` branch. Literal expressions and typed expressions inside any other
 // `iftype` below `narrow_from` (or `narrow_stop` when `narrow_from` is NULL)
 // are checked to fit the expected type at that boundary after leaving those
-// `iftype` branches.
+// `iftype` branches. `as` applies to `expr`, and when `allow_direct_iftype` is
+// true, to the branches of an `iftype` at `expr`. Any other typed part has to
+// fit as its own type. `siblings` are the types that the call gives a literal
+// in `expr` if `param_type` gives it none, or NULL to use no such types.
 static bool expr_fits_trial(infer_call_t* call, ast_t* typeparam, ast_t* trial,
   ast_t* param_type, ast_t* expr, ast_t* narrow_from, ast_t* narrow_stop,
-  bool allow_direct_iftype, pass_opt_t* opt)
+  bool allow_direct_iftype, fits_as_t as, const lit_siblings_t* siblings,
+  pass_opt_t* opt)
 {
   ast_t* type = ast_type(expr);
 
@@ -2660,32 +2737,38 @@ static bool expr_fits_trial(infer_call_t* call, ast_t* typeparam, ast_t* trial,
     !type_mentions_one_typeparam(param_type, typeparam))
     return true;
 
-  if(allow_direct_iftype)
-  {
-    ast_t* value = unwrap_seq(expr);
+  ast_t* value = unwrap_seq(expr);
+  ast_t* outer = (narrow_from != NULL) ? narrow_from : narrow_stop;
+  lit_fallback_t fallback;
+  lit_siblings_t with_fallback;
 
-    if((value != NULL) && (ast_id(value) == TK_IFTYPE_SET))
+  if((value != NULL) && (ast_id(value) == TK_IFTYPE_SET))
+  {
+    if(siblings != NULL)
+      siblings = lit_siblings_add(value, siblings, &fallback, &with_fallback);
+
+    if(allow_direct_iftype)
     {
       AST_GET_CHILDREN(value, left_control, right);
       ast_t* left = ast_childidx(left_control, 2);
 
       if(!ast_checkflag(left, AST_FLAG_JUMPS_AWAY) &&
         !expr_fits_trial(call, typeparam, trial, param_type, left, left,
-          narrow_stop, true, opt))
+          narrow_stop, true, as, siblings, opt))
         return false;
 
       if(!ast_checkflag(right, AST_FLAG_JUMPS_AWAY) &&
         !expr_fits_trial(call, typeparam, trial, param_type, right, narrow_from,
-          narrow_stop, true, opt))
+          narrow_stop, true, as, siblings, opt))
         return false;
 
       return true;
     }
   }
 
-  if((ast_id(type) != TK_LITERAL) && (ast_id(type) != TK_OPERATORLITERAL))
-    return arg_fits_trial_leaving(call, typeparam, trial, param_type, expr,
-      type, narrow_from, narrow_stop, opt);
+  if(!is_type_literal(type))
+    return value_fits_trial(call, typeparam, trial, param_type, expr, outer,
+      narrow_from, narrow_stop, as, opt);
 
   if(ast_id(param_type) == TK_TYPEALIASREF)
   {
@@ -2695,7 +2778,7 @@ static bool expr_fits_trial(infer_call_t* call, ast_t* typeparam, ast_t* trial,
       return true;
 
     bool fits = expr_fits_trial(call, typeparam, trial, unfolded, expr,
-      narrow_from, narrow_stop, false, opt);
+      narrow_from, narrow_stop, false, FITS_AS_IS, siblings, opt);
     ast_free_unattached(unfolded);
     return fits;
   }
@@ -2707,13 +2790,15 @@ static bool expr_fits_trial(infer_call_t* call, ast_t* typeparam, ast_t* trial,
     for(ast_t* p = ast_child(type); p != NULL; p = ast_sibling(p))
     {
       if(!expr_fits_trial(call, typeparam, trial, param_type,
-        (ast_t*)ast_data(p), narrow_from, narrow_stop, false, opt))
+        (ast_t*)ast_data(p), narrow_from, narrow_stop, false, FITS_AS_IS,
+        siblings, opt))
         return false;
     }
 
     ast_t* other_type = ast_type(type);
     return (other_type == NULL) || arg_fits_trial_leaving(call, typeparam,
-      trial, param_type, expr, other_type, narrow_from, narrow_stop, opt);
+      trial, param_type, expr, other_type, outer, narrow_from, narrow_stop,
+      opt);
   }
 
   if((ast_id(param_type) == TK_TUPLETYPE) && (ast_id(expr) == TK_TUPLE) &&
@@ -2721,15 +2806,26 @@ static bool expr_fits_trial(infer_call_t* call, ast_t* typeparam, ast_t* trial,
   {
     ast_t* p_elem = ast_child(param_type);
     ast_t* elem = ast_child(expr);
+    lit_place_t place = {ast_childcount(expr), 0, NULL};
+    lit_siblings_t elem_siblings = {NULL, &place, false};
+
+    if(siblings != NULL)
+    {
+      place.outer = siblings->place;
+      elem_siblings.fallback = siblings->fallback;
+      elem_siblings.whole = siblings->whole;
+    }
 
     while(p_elem != NULL)
     {
       if(!expr_fits_trial(call, typeparam, trial, p_elem, elem, narrow_from,
-        narrow_stop, false, opt))
+        narrow_stop, false, FITS_AS_IS,
+        (siblings != NULL) ? &elem_siblings : NULL, opt))
         return false;
 
       p_elem = ast_sibling(p_elem);
       elem = ast_sibling(elem);
+      place.index++;
     }
 
     return true;
@@ -2738,25 +2834,93 @@ static bool expr_fits_trial(infer_call_t* call, ast_t* typeparam, ast_t* trial,
   if(!trial_covers_type(param_type, call->all_typeparams, trial))
     return true;
 
-  ast_t* r_type = reify(param_type, call->all_typeparams, trial, opt, true);
-  ast_t* wp = consume_binding_type(r_type, opt);
-  bool fits = false;
-
-  if(wp != NULL)
-  {
-    ast_t* outer_stop = (narrow_from != NULL) ? narrow_from : narrow_stop;
-
-    if(narrow_from != NULL)
-      control_narrow_by_enclosing_iftypes(wp, narrow_from, narrow_stop);
-
-    fits = literal_fits_type_leaving(expr, wp, outer_stop, opt);
-  }
-
-  if((wp != NULL) && (wp != r_type))
-    ast_free_unattached(wp);
-
-  ast_free_unattached(r_type);
+  ast_t* wp = required_trial_type(call, trial, param_type, narrow_from,
+    narrow_stop, opt);
+  bool fits = (wp != NULL) && literal_fits_type_leaving(expr, wp, outer,
+    siblings, opt);
+  ast_free_unattached(wp);
   return fits;
+}
+
+typedef struct typed_fit_ctx_t
+{
+  infer_call_t* call;
+  ast_t* typeparam;
+  ast_t* trial;
+  ast_t* param_type;
+  ast_t* arg;
+  fits_as_t as;
+} typed_fit_ctx_t;
+
+static bool typed_branch_fits_trial(pass_opt_t* opt, ast_t* branch,
+  ast_t* then_branch, ast_t* enclosed, void* raw_ctx)
+{
+  typed_fit_ctx_t* ctx = (typed_fit_ctx_t*)raw_ctx;
+  return value_fits_trial(ctx->call, ctx->typeparam, ctx->trial,
+    ctx->param_type, branch, enclosed, then_branch, ctx->arg, ctx->as, opt);
+}
+
+// Whether the typed argument `arg` fits `param_type` with the type arguments in
+// `trial`. With the loose rule for defaults, a control-flow expression also
+// fits if each of its branches does.
+static bool typed_arg_fits_trial(infer_call_t* call, ast_t* typeparam,
+  ast_t* trial, ast_t* param_type, ast_t* arg, fits_as_t as, pass_opt_t* opt)
+{
+  if(value_fits_trial(call, typeparam, trial, param_type, arg, NULL, NULL,
+    NULL, as, opt))
+    return true;
+
+  typed_fit_ctx_t ctx = {call, typeparam, trial, param_type, arg, as};
+  return call->loose &&
+    control_check_branches(opt, arg, typed_branch_fits_trial, &ctx);
+}
+
+typedef enum fit_t
+{
+  FIT_YES,
+
+  // A part has no type yet, or the call can accept more than this check does.
+  FIT_UNKNOWN,
+
+  FIT_NO
+} fit_t;
+
+// Whether the type that the arguments give for `rec`, before widen_direct_cap,
+// is a valid type argument after the decided `typeargs`. FIT_NO if they give no
+// type.
+static fit_t inferred_fit(infer_call_t* call, infer_record_t* rec,
+  ast_t* typeargs, pass_opt_t* opt)
+{
+  ast_t* inferred = NULL;
+
+  if(rec->state == REC_BOUND)
+    inferred = rec->bound.type;
+  else if(rec->state == REC_PINNED)
+    inferred = rec->pinned.type;
+
+  if(inferred == NULL)
+    return FIT_NO;
+
+  fit_t fit = FIT_UNKNOWN;
+  ast_t* trial = build_trial_typeargs(call, inferred, typeargs);
+
+  if(trial_covers_type(ast_childidx(rec->typeparam, 1), call->all_typeparams,
+    trial))
+    fit = typearg_is_valid(rec->typeparam, inferred, call->all_typeparams,
+      trial, opt) ? FIT_YES : FIT_NO;
+
+  ast_free_unattached(trial);
+  return fit;
+}
+
+// Whether the default for `rec` can stay if an argument only fits it once the
+// call recovers a constructor call: only with the loose rule, and only if the
+// inferred type is known not to be a valid type argument. `typeargs` has the
+// type arguments that are decided before this one.
+static bool default_may_recover(infer_call_t* call, infer_record_t* rec,
+  ast_t* typeargs, pass_opt_t* opt)
+{
+  return call->loose && (inferred_fit(call, rec, typeargs, opt) == FIT_NO);
 }
 
 // Whether to keep the default type argument `defarg` of the type parameter
@@ -2770,7 +2934,8 @@ static bool default_fits_args(infer_call_t* call, infer_record_t* rec,
   ast_t* trial = build_trial_typeargs(call, defarg, typeargs);
 
   // Arguments fit as their aliases and as their own types, which differ for
-  // an iso^ or trn^ argument.
+  // an iso^ or trn^ argument. A constructor call can also fit only after it's
+  // recovered.
   bool alias_ok = true;
   bool own_ok = true;
   ast_t* param = ast_child(call->params);
@@ -2788,14 +2953,15 @@ static bool default_fits_args(infer_call_t* call, infer_record_t* rec,
       continue;
 
     // reject_default_for_literal checks these.
-    if((ast_id(arg_type) == TK_LITERAL) ||
-      (ast_id(arg_type) == TK_OPERATORLITERAL))
+    if(is_type_literal(arg_type))
       continue;
 
-    if(!arg_fits_trial(call, typeparam, trial, param_type, arg_type, NULL, NULL,
-      opt))
+    if(!typed_arg_fits_trial(call, typeparam, trial, param_type, arg,
+      FITS_AS_IS, opt))
     {
-      own_ok = false;
+      own_ok = default_may_recover(call, rec, typeargs, opt) &&
+        typed_arg_fits_trial(call, typeparam, trial, param_type, arg,
+          FITS_AS_RECOVERED, opt);
       continue;
     }
 
@@ -2806,15 +2972,9 @@ static bool default_fits_args(infer_call_t* call, infer_record_t* rec,
       !trial_covers_type(param_type, call->all_typeparams, trial))
       continue;
 
-    ast_t* aliased = alias(arg_type, opt);
-
-    if((aliased != NULL) && (ast_id(aliased) != TK_ALIASED) &&
-      !arg_fits_trial(call, typeparam, trial, param_type, aliased, NULL, NULL,
-        opt))
+    if(!typed_arg_fits_trial(call, typeparam, trial, param_type, arg,
+      FITS_AS_ALIAS, opt))
       alias_ok = false;
-
-    if(aliased != NULL)
-      ast_free_unattached(aliased);
   }
 
   ast_free_unattached(trial);
@@ -2822,16 +2982,9 @@ static bool default_fits_args(infer_call_t* call, infer_record_t* rec,
   if(!own_ok || alias_ok)
     return own_ok;
 
-  // An iso^ or trn^ argument fits the default, but its alias doesn't. Use the
-  // inferred type if it is known to be a valid type argument.
-  ast_t* inferred = (rec->state == REC_BOUND) ?
-    rec->bound.type : rec->pinned.type;
-  trial = build_trial_typeargs(call, inferred, typeargs);
-  bool inferred_ok = trial_covers_type(ast_childidx(typeparam, 1),
-    call->all_typeparams, trial) &&
-    typearg_is_valid(typeparam, inferred, call->all_typeparams, trial, opt);
-  ast_free_unattached(trial);
-  return !inferred_ok;
+  // If an iso^ or trn^ argument fits the default, but its alias doesn't, use
+  // the inferred type if it is known to be a valid type argument.
+  return inferred_fit(call, rec, typeargs, opt) != FIT_YES;
 }
 
 // Whether the type argument for `rec` in the last resolution is its default.
@@ -2931,9 +3084,10 @@ static bool reject_invalid_default(infer_call_t* call, ast_t* typeargs,
 
 // Whether an argument with a literal type doesn't fit the type argument for
 // `typeparam` in `trial`, which has a type argument, or a TK_NONE, for each of
-// all_typeparams.
+// all_typeparams. `as` is for the typed branches of an `iftype` argument with a
+// literal type. `siblings` is as for expr_fits_trial.
 static bool literal_arg_misfits(infer_call_t* call, ast_t* typeparam,
-  ast_t* trial, pass_opt_t* opt)
+  ast_t* trial, fits_as_t as, const lit_siblings_t* siblings, pass_opt_t* opt)
 {
   ast_t* param = ast_child(call->params);
   ast_t* arg = ast_child(call->positional);
@@ -2944,14 +3098,25 @@ static bool literal_arg_misfits(infer_call_t* call, ast_t* typeparam,
     ast_t* arg_type = (ast_id(arg) != TK_NONE) ? ast_type(arg) : NULL;
 
     if((arg_type != NULL) && !call->dep_cache[i] &&
-      ((ast_id(arg_type) == TK_LITERAL) ||
-      (ast_id(arg_type) == TK_OPERATORLITERAL)) &&
+      is_type_literal(arg_type) &&
       !expr_fits_trial(call, typeparam, trial, ast_childidx(param, 1), arg,
-        NULL, arg, true, opt))
+        NULL, arg, true, as, siblings, opt))
       return true;
   }
 
   return false;
+}
+
+// A copy of `typeargs` with only the first `count` of them.
+static ast_t* first_typeargs(ast_t* typeargs, size_t count)
+{
+  ast_t* first = ast_from(typeargs, TK_TYPEARGS);
+  ast_t* typearg = ast_child(typeargs);
+
+  for(size_t i = 0; i < count; i++, typearg = ast_sibling(typearg))
+    ast_append(first, ast_dup(typearg));
+
+  return first;
 }
 
 // If an argument with a literal type doesn't fit a default with the resolved
@@ -2966,13 +3131,29 @@ static bool reject_default_for_literal(infer_call_t* call, ast_t* typeargs,
   ast_t* trial = ast_dup(typeargs);
   append_inferred(call, trial);
   infer_record_t* rejected = NULL;
+  lit_siblings_t siblings = {NULL, NULL, false};
 
   for(size_t i = 0; (rejected == NULL) && (i < own_count); i++)
   {
     infer_record_t* rec = &call->records[i];
 
-    if(!uses_default(rec) ||
-      !literal_arg_misfits(call, rec->typeparam, trial, opt))
+    if(!uses_default(rec))
+      continue;
+
+    fits_as_t as = FITS_AS_IS;
+
+    if(call->loose)
+    {
+      ast_t* decided = first_typeargs(typeargs, i);
+
+      if(default_may_recover(call, rec, decided, opt))
+        as = FITS_AS_RECOVERED;
+
+      ast_free_unattached(decided);
+    }
+
+    if(!literal_arg_misfits(call, rec->typeparam, trial, as,
+      call->loose ? &siblings : NULL, opt))
       continue;
 
     for(size_t j = 0; (rejected == NULL) && (j <= i); j++)
@@ -2995,7 +3176,8 @@ static bool reject_default_for_literal(infer_call_t* call, ast_t* typeargs,
 }
 
 // Resolves the type arguments from the records: default-first, in declaration
-// order. Reports an error and returns NULL if one can't be determined.
+// order. Returns NULL if one can't be determined. Reports that, unless
+// `call->loose` is true and the arguments give no type for it.
 static ast_t* resolve_typeargs(pass_opt_t* opt, infer_call_t* call,
   bool has_untyped, ast_t* error_at, const infer_names_t* names)
 {
@@ -3101,6 +3283,13 @@ static ast_t* resolve_typeargs(pass_opt_t* opt, infer_call_t* call,
 report_unbound_label:
     if(resolved == NULL && rec->state == REC_UNBOUND)
     {
+      // The type arguments from the strict rule are still there to use.
+      if(call->loose)
+      {
+        ok = false;
+        break;
+      }
+
       // An argument has no type, or visit_waiting_args found an error in one.
       // That is already reported, except for an argument that jumps away with
       // no value. Report the first such argument, with the message a call to a
@@ -3176,6 +3365,196 @@ report_unbound_label:
     return NULL;
   }
 
+  return typeargs;
+}
+
+// Resolves the type arguments as resolve_typeargs does, without the defaults
+// that turn out not to work once every type argument is known.
+static ast_t* resolve_defaults(pass_opt_t* opt, infer_call_t* call,
+  bool has_untyped, ast_t* error_at, const infer_names_t* names)
+{
+  for(size_t i = 0; i < call->count; i++)
+    call->records[i].default_rejected = false;
+
+  // Each repeat rejects one more default, so this ends.
+  while(true)
+  {
+    ast_t* typeargs = resolve_typeargs(opt, call, has_untyped, error_at, names);
+
+    if((typeargs == NULL) ||
+      (!reject_invalid_default(call, typeargs, opt) &&
+      !reject_default_for_literal(call, typeargs, opt)))
+      return typeargs;
+
+    ast_free_unattached(typeargs);
+  }
+}
+
+// Whether the last resolution used the type that the arguments give for a type
+// parameter with a default.
+static bool drops_default(infer_call_t* call)
+{
+  size_t own_count = ast_childcount(call->typeparams);
+
+  for(size_t i = 0; i < own_count; i++)
+  {
+    infer_record_t* rec = &call->records[i];
+
+    if(!uses_default(rec) &&
+      (ast_id(ast_childidx(rec->typeparam, 2)) != TK_NONE))
+      return true;
+  }
+
+  return false;
+}
+
+// Whether the call accepts the type argument for `typeparam`, one of its own
+// type parameters, in `trial`, which has a type argument, or a TK_NONE, for
+// each of all_typeparams. `error_at` is as for infer_typeargs.
+static fit_t typearg_fits_call(infer_call_t* call, ast_t* typeparam,
+  ast_t* trial, ast_t* error_at, pass_opt_t* opt)
+{
+  fit_t fit = FIT_YES;
+  lit_siblings_t whole = {NULL, NULL, true};
+
+  // The call can still accept a literal that misfits here. This check doesn't
+  // recover every constructor call next to a literal, and `whole` makes it
+  // stricter than the call.
+  if(literal_arg_misfits(call, typeparam, trial, FITS_AS_RECOVERED, &whole,
+    opt))
+    fit = FIT_UNKNOWN;
+
+  ast_t* param = ast_child(call->params);
+  ast_t* arg = ast_child(call->positional);
+
+  for(size_t i = 0; (param != NULL) && (arg != NULL);
+    i++, param = ast_sibling(param), arg = ast_sibling(arg))
+  {
+    ast_t* param_type = ast_childidx(param, 1);
+
+    if((ast_id(arg) == TK_NONE) ||
+      !type_mentions_one_typeparam(param_type, typeparam))
+      continue;
+
+    ast_t* arg_type = ast_type(arg);
+
+    if(call->dep_cache[i] ||
+      !trial_covers_type(param_type, call->all_typeparams, trial))
+      fit = FIT_UNKNOWN;
+
+    if((arg_type != NULL) && !is_typecheck_error(arg_type) &&
+      !call->dep_cache[i] && !is_type_literal(arg_type) &&
+      !typed_arg_fits_trial(call, typeparam, trial, param_type, arg,
+        FITS_AS_RECOVERED, opt))
+    {
+      // The call can still accept `arg`: it checks a `this` again with the type
+      // of a complete object, and a bare call takes any Pointer for a
+      // Pointer[None].
+      if(!can_assume_complete_this(opt, arg) &&
+        ((ast_id(error_at) != TK_CALL) || !is_bare_call(opt, error_at)))
+        return FIT_NO;
+
+      fit = FIT_UNKNOWN;
+    }
+  }
+
+  if(call->other_typeparams == NULL)
+    return fit;
+
+  for(ast_t* p = ast_child(call->other_typeparams); p != NULL;
+    p = ast_sibling(p))
+  {
+    if(type_mentions_one_typeparam(ast_childidx(p, 1), typeparam) ||
+      type_mentions_one_typeparam(ast_childidx(p, 2), typeparam))
+      fit = FIT_UNKNOWN;
+  }
+
+  return fit;
+}
+
+// Whether the call accepts `typeargs` as type arguments, whatever its arguments
+// are. These are the checks that the call runs later, so they give the same
+// answer for code that never runs and for intersections that no type satisfies.
+// check_constraints accepts a type argument outside its constraint in code that
+// never runs only if it reports errors, so this throws the errors away.
+static bool typeargs_are_valid(infer_call_t* call, ast_t* typeargs,
+  ast_t* error_at, pass_opt_t* opt)
+{
+  errors_t* errors = opt->check.errors;
+  opt->check.errors = errors_alloc();
+  bool ok = (ast_id(error_at) == TK_CALL) ?
+    check_method_typeargs(opt, ast_child(error_at), typeargs) :
+    check_constraints(error_at, call->typeparams, typeargs, true, opt);
+  errors_free(opt->check.errors);
+  opt->check.errors = errors;
+  return ok;
+}
+
+// Whether the call accepts the type arguments `typeargs`. Skips what is the
+// same with the type arguments `others`: an argument, or a constructor's own
+// type parameter, that depends only on type arguments that are in both. Needs
+// `call->loose`: the call accepts an argument that only fits by the loose rule,
+// and a strict check would give FIT_NO for it.
+static fit_t typeargs_fit_call(infer_call_t* call, ast_t* typeargs,
+  ast_t* others, ast_t* error_at, pass_opt_t* opt)
+{
+  pony_assert(call->loose);
+
+  if(!typeargs_are_valid(call, typeargs, error_at, opt))
+    return FIT_NO;
+
+  fit_t fit = FIT_YES;
+  ast_t* trial = ast_dup(typeargs);
+  append_inferred(call, trial);
+  ast_t* typeparam = ast_child(call->typeparams);
+  ast_t* typearg = ast_child(typeargs);
+  ast_t* other = ast_child(others);
+
+  while((typeparam != NULL) && (fit != FIT_NO))
+  {
+    if(!is_eqtype_exact(typearg, other, NULL, opt))
+    {
+      fit_t typearg_fit = typearg_fits_call(call, typeparam, trial, error_at,
+        opt);
+
+      if(typearg_fit != FIT_YES)
+        fit = typearg_fit;
+    }
+
+    typeparam = ast_sibling(typeparam);
+    typearg = ast_sibling(typearg);
+    other = ast_sibling(other);
+  }
+
+  ast_free_unattached(trial);
+  return fit;
+}
+
+// Resolves the type arguments again, with the loose rule for defaults (see
+// infer_call_t). `typeargs` is the result without that rule. Returns the new
+// result if the call is known to accept it. Also returns it if that isn't known
+// and the call is known not to accept `typeargs`. Otherwise returns `typeargs`.
+// Frees the one that it doesn't return.
+static ast_t* resolve_loosely(pass_opt_t* opt, infer_call_t* call,
+  ast_t* typeargs, bool has_untyped, ast_t* error_at,
+  const infer_names_t* names)
+{
+  call->loose = true;
+  ast_t* loose = resolve_defaults(opt, call, has_untyped, error_at, names);
+
+  if(loose == NULL)
+    return typeargs;
+
+  fit_t fit = typeargs_fit_call(call, loose, typeargs, error_at, opt);
+
+  if((fit == FIT_YES) || ((fit == FIT_UNKNOWN) &&
+    (typeargs_fit_call(call, typeargs, loose, error_at, opt) == FIT_NO)))
+  {
+    ast_free_unattached(typeargs);
+    return loose;
+  }
+
+  ast_free_unattached(loose);
   return typeargs;
 }
 
@@ -3302,7 +3681,7 @@ static infer_record_t* record_args(pass_opt_t* opt, ast_t* typeparams,
       continue;
     }
 
-    if(ast_id(arg_type) == TK_LITERAL || ast_id(arg_type) == TK_OPERATORLITERAL)
+    if(is_type_literal(arg_type))
     {
       tp_node = ast_child(typeparams);
       for(size_t i = 0; i < tp_count; i++)
@@ -3502,20 +3881,11 @@ ast_t* infer_typeargs(pass_opt_t* opt, ast_t* typeparams,
   call.params = params;
   call.positional = positional;
   call.dep_cache = dep_cache;
-  ast_t* typeargs;
+  ast_t* typeargs = resolve_defaults(opt, &call, has_untyped, error_at, names);
 
-  // Each repeat rejects one more default, so this ends.
-  while(true)
-  {
-    typeargs = resolve_typeargs(opt, &call, has_untyped, error_at, names);
-
-    if((typeargs == NULL) ||
-      (!reject_invalid_default(&call, typeargs, opt) &&
-      !reject_default_for_literal(&call, typeargs, opt)))
-      break;
-
-    ast_free_unattached(typeargs);
-  }
+  if((typeargs != NULL) && !names->strict && drops_default(&call))
+    typeargs = resolve_loosely(opt, &call, typeargs, has_untyped, error_at,
+      names);
 
   free_records(records, count);
   ast_free_unattached(all_typeparams);

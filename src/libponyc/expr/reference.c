@@ -2470,7 +2470,9 @@ bool this_may_become_complete(pass_opt_t* opt, ast_t* ast, ast_t* earlier)
     has_this_that_may_become_complete(opt, ast);
 }
 
-bool assume_complete_this(pass_opt_t* opt, ast_t* value)
+// The `this` in `value` that assume_complete_this can give another type, or
+// NULL.
+static ast_t* find_assumable_this(pass_opt_t* opt, ast_t* value)
 {
   ast_t* this_node = value;
 
@@ -2480,6 +2482,21 @@ bool assume_complete_this(pass_opt_t* opt, ast_t* value)
   if((ast_id(this_node) != TK_THIS) || (ast_type(this_node) == NULL) ||
     !ast_checkflag(ast_type(this_node), AST_FLAG_INCOMPLETE) ||
     !flow_this_may_be_complete(opt, this_node))
+    return NULL;
+
+  return this_node;
+}
+
+bool can_assume_complete_this(pass_opt_t* opt, ast_t* value)
+{
+  return find_assumable_this(opt, value) != NULL;
+}
+
+bool assume_complete_this(pass_opt_t* opt, ast_t* value)
+{
+  ast_t* this_node = find_assumable_this(opt, value);
+
+  if(this_node == NULL)
     return false;
 
   // expr_this gave this node a type, so the same checks can't fail here.

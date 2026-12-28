@@ -1217,11 +1217,7 @@ static void retype_path(pass_opt_t* opt, ast_t* value, ast_t* control,
     ast_setflag(control, AST_FLAG_FFI_BRANCHES);
 }
 
-// `type`, the type of a value at `from`, as it is outside each iftype around
-// `from`, up to and including `outer` if that is an iftype. `outer` is an
-// expression around `from`. If it is NULL, the result is `type`. NULL if the
-// value has no type there. The caller frees the result if it isn't `type`.
-static ast_t* type_at_outer(pass_opt_t* opt, ast_t* type, ast_t* from,
+ast_t* type_at_outer(pass_opt_t* opt, ast_t* type, ast_t* from,
   ast_t* outer)
 {
   if((outer == NULL) || is_type_literal(type) ||
@@ -1290,6 +1286,15 @@ static bool branch_has_error(pass_opt_t* opt, ast_t* branch)
     is_type_literal(type);
 }
 
+// Whether a branch (or loop break value) doesn't count in a check of a control
+// structure's branches, because it has no value or an error that is already
+// reported.
+static bool branch_is_ignored(pass_opt_t* opt, ast_t* branch)
+{
+  return ast_checkflag(branch, AST_FLAG_JUMPS_AWAY) ||
+    branch_has_error(opt, branch);
+}
+
 // Whether a branch (or loop break value) fits `target`, or has an error that is
 // already reported. If not, adds to `errorf` why, at the value that doesn't
 // fit. When `retype` is true, a nested control expression at the end of the
@@ -1299,8 +1304,7 @@ static bool branch_check_fit(pass_opt_t* opt, ast_t* branch, ast_t* target,
   control_fit_t fit, bool retype, ast_t* control, ast_t* enclosed,
   errorframe_t* errorf)
 {
-  if(ast_checkflag(branch, AST_FLAG_JUMPS_AWAY) ||
-    branch_has_error(opt, branch))
+  if(branch_is_ignored(opt, branch))
     return true;
 
   ast_t* branch_type = ast_type(branch);
@@ -1464,6 +1468,46 @@ bool iftype_fits(pass_opt_t* opt, ast_t* value, ast_t* target,
     false, errorf);
 }
 
+typedef struct check_branches_ctx_t
+{
+  branch_check_t check;
+  ast_t* control;
+  ast_t* enclosed;
+  ast_t* then_branch;
+  void* ctx;
+} check_branches_ctx_t;
+
+static bool check_branches_cb(pass_opt_t* opt, ast_t* branch,
+  ast_t* narrowing_store, void* raw_ctx)
+{
+  check_branches_ctx_t inner = *(check_branches_ctx_t*)raw_ctx;
+
+  if((narrowing_store != NULL) && (inner.enclosed == NULL))
+    inner.then_branch = branch;
+
+  if(branch_is_ignored(opt, branch) ||
+    inner.check(opt, branch, inner.then_branch, inner.enclosed, inner.ctx))
+    return true;
+
+  ast_t* control = control_of_value(branch, opt);
+
+  if(control == NULL)
+    return false;
+
+  inner.enclosed = enclosed_iftype(inner.control, control, inner.enclosed);
+  inner.control = control;
+  return for_each_control_branch(opt, control, check_branches_cb, &inner);
+}
+
+bool control_check_branches(pass_opt_t* opt, ast_t* value, branch_check_t check,
+  void* ctx)
+{
+  ast_t* control = control_of_value(value, opt);
+  check_branches_ctx_t check_ctx = {check, control, NULL, NULL, ctx};
+  return (control != NULL) &&
+    for_each_control_branch(opt, control, check_branches_cb, &check_ctx);
+}
+
 bool control_or_newref_fits(pass_opt_t* opt, ast_t* value, ast_t* target,
   errorframe_t* errorf)
 {
@@ -1581,8 +1625,7 @@ static bool pass_branch_cb(pass_opt_t* opt, ast_t* branch,
   (void)narrowing_store;
   branch_pass_ctx_t* ctx = (branch_pass_ctx_t*)raw_ctx;
 
-  if(ast_checkflag(branch, AST_FLAG_JUMPS_AWAY) ||
-    branch_has_error(opt, branch))
+  if(branch_is_ignored(opt, branch))
     return true;
 
   ast_t* inner = control_of_value(branch, opt);
@@ -1640,8 +1683,7 @@ static bool leaf_fits_unrecovered(ast_t* target, ast_t* type, pass_opt_t* opt)
 static bool fit_unrecovered_branch_cb(pass_opt_t* opt, ast_t* branch,
   ast_t* narrowing_store, void* raw_ctx)
 {
-  if(ast_checkflag(branch, AST_FLAG_JUMPS_AWAY) ||
-    branch_has_error(opt, branch))
+  if(branch_is_ignored(opt, branch))
     return true;
 
   branch_unrecovered_ctx_t* ctx = (branch_unrecovered_ctx_t*)raw_ctx;
@@ -2063,8 +2105,7 @@ static bool collect_post_recovery_branch(pass_opt_t* opt, ast_t* branch,
   (void)narrowing_store;
   post_recovery_ctx_t* ctx = (post_recovery_ctx_t*)raw_ctx;
 
-  if(ast_checkflag(branch, AST_FLAG_JUMPS_AWAY) ||
-    branch_has_error(opt, branch))
+  if(branch_is_ignored(opt, branch))
     return true;
 
   ast_t* inner = control_of_value(branch, opt);

@@ -429,8 +429,8 @@ typearg_fault_t typearg_fault(ast_t* typeparam, ast_t* typearg,
  * A type argument outside its constraint is accepted if `orig` never runs (see
  * guard_never_runs).
  *
- * Without `report_errors`, it's never accepted. So inference and method lookup
- * give the same result in code that never runs as in other code.
+ * Without `report_errors`, it's never accepted. So method lookup gives the same
+ * result in code that never runs as in other code.
  */
 bool check_constraints(ast_t* orig, ast_t* typeparams, ast_t* typeargs,
   bool report_errors, pass_opt_t* opt);

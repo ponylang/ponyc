@@ -656,8 +656,109 @@ bool apply_typeargs(pass_opt_t* opt, ast_t** astp, ast_t* typeargs,
 
 static bool place_args_to_infer(pass_opt_t* opt, ast_t* call, ast_t* params);
 
-static bool method_infer_type_params(pass_opt_t* opt, ast_t** astp,
-  ast_t* positional)
+static bool receiver_allows_typeargs(pass_opt_t* opt, ast_t* call,
+  ast_t* typeargs);
+
+static ast_t* method_receiver_type(ast_t* method);
+
+// The type arguments that the arguments of `call` give for its method with
+// `names`. Doesn't check whether the receiver can make the call with them.
+// Returns NULL after reporting an error. Can change the type of the method
+// reference to the signature that its members have with the result.
+static ast_t* infer_typeargs_unchecked(pass_opt_t* opt, ast_t* call,
+  const infer_names_t* names, bool visit_args)
+{
+  AST_GET_CHILDREN(call, lhs, positional);
+  ast_t* typeargs;
+
+  if(!find_members_typeargs(opt, call, lhs, NULL, positional, names, visit_args,
+    &typeargs))
+    return NULL;
+
+  if(typeargs != NULL)
+    return typeargs;
+
+  AST_GET_CHILDREN(ast_type(lhs), cap, typeparams, params);
+  return infer_from_shared(opt, typeparams, params, call, names, visit_args);
+}
+
+// Whether a method of `type` can come from several members of a union or an
+// intersection.
+static bool has_members(ast_t* type)
+{
+  switch(ast_id(type))
+  {
+    case TK_UNIONTYPE:
+    case TK_ISECTTYPE:
+      return true;
+
+    case TK_ARROW:
+      return has_members(ast_childidx(type, 1));
+
+    case TK_TYPEPARAMREF:
+    {
+      ast_t* constraint = typeparam_constraint(type);
+      return (constraint != NULL) && has_members(constraint);
+    }
+
+    case TK_TYPEALIASREF:
+    {
+      ast_t* unfolded = typealias_unfold(type);
+      bool result = (unfolded != NULL) && has_members(unfolded);
+      ast_free_unattached(unfolded);
+      return result;
+    }
+
+    default:
+      return false;
+  }
+}
+
+// The type arguments that the arguments of `call` give for its method. Returns
+// NULL after reporting an error. `visit_args` is as in infer_typeargs. The
+// caller frees the result.
+static ast_t* infer_method_typeargs(pass_opt_t* opt, ast_t* call,
+  bool visit_args)
+{
+  ast_t* method_name = ast_childidx(ast_child(call), 1);
+  const char* callee_name =
+    (method_name != NULL && ast_id(method_name) == TK_ID) ?
+    ast_name(method_name) : "apply";
+
+  // Other type arguments can change which members of an intersection count, and
+  // whether the members of a union agree. So keeping one more default could
+  // make a call an error that compiles without it.
+  infer_names_t names = {.method = callee_name, .owner = callee_name,
+    .strict = call_is_partial_app(opt, call) ||
+      has_members(method_receiver_type(ast_child(call)))};
+
+  ast_t* typeargs = infer_typeargs_unchecked(opt, call, &names, visit_args);
+
+  if((typeargs == NULL) || names.strict ||
+    receiver_allows_typeargs(opt, call, typeargs))
+    return typeargs;
+
+  // The call might work without a default that stays only because of the loose
+  // rule for defaults.
+  names.strict = true;
+  errors_t* errors = opt->check.errors;
+  opt->check.errors = errors_alloc();
+  ast_t* strict = infer_typeargs_unchecked(opt, call, &names, false);
+  errors_free(opt->check.errors);
+  opt->check.errors = errors;
+
+  if((strict != NULL) && receiver_allows_typeargs(opt, call, strict))
+  {
+    ast_free_unattached(typeargs);
+    return strict;
+  }
+
+  // Neither works. The check of the receiver reports why.
+  ast_free_unattached(strict);
+  return typeargs;
+}
+
+static bool method_infer_type_params(pass_opt_t* opt, ast_t** astp)
 {
   ast_t* lhs = *astp;
   ast_t* type = ast_type(lhs);
@@ -678,27 +779,12 @@ static bool method_infer_type_params(pass_opt_t* opt, ast_t** astp,
   if(!place_args_to_infer(opt, call, params))
     return false;
 
-  ast_t* method_name = ast_childidx(lhs, 1);
-  const char* callee_name =
-    (method_name != NULL && ast_id(method_name) == TK_ID) ?
-    ast_name(method_name) : "apply";
-  infer_names_t names = {.method = callee_name, .owner = callee_name};
-
-  ast_t* typeargs;
-
-  if(!find_members_typeargs(opt, call, lhs, NULL, positional, &names, false,
-    &typeargs))
-    return false;
-
-  typeparams = ast_childidx(ast_type(lhs), 1);
-
-  if(typeargs == NULL)
-    typeargs = infer_from_shared(opt, typeparams, params, call, &names, false);
+  ast_t* typeargs = infer_method_typeargs(opt, call, false);
 
   if(typeargs == NULL)
     return false;
 
-  return apply_typeargs(opt, astp, typeargs, typeparams);
+  return apply_typeargs(opt, astp, typeargs, ast_childidx(ast_type(lhs), 1));
 }
 
 static bool extend_positional_args(pass_opt_t* opt, ast_t* params,
@@ -2263,24 +2349,66 @@ static ast_t* known_result(pass_opt_t* opt, ast_t* fun, ast_t* typeargs)
   return reify(result, typeparams, typeargs, opt, true);
 }
 
-bool call_may_use_method(pass_opt_t* opt, ast_t* call, ast_t* r_type,
-  ast_t* fun, ast_t* typeargs)
+// call_may_use_method for a method with the receiver capability `cap` and this
+// result. `result` is NULL if it isn't known yet, and then it doesn't rule out
+// the call.
+static bool receiver_allows_result(pass_opt_t* opt, ast_t* call, ast_t* r_type,
+  token_id cap, ast_t* result)
 {
   AST_GET_CHILDREN(call, lhs, positional);
-  token_id cap = ast_id(ast_child(fun));
 
   // A partial application inside an iftype can store an argument as the type of
   // its parameter (plan_partial_capture), and that can be safe when the
   // argument's own type isn't.
   bool check_args = (ast_id(lhs) != TK_FUNAPP) ||
     (typeparam_then_iftype(call, NULL) == NULL);
-  ast_t* result = known_result(opt, fun, typeargs);
   bool recovers = (!check_args ||
     args_safe_to_recover(opt, positional, r_type, false)) &&
     ((result == NULL) || result_safe_to_recover(opt, lhs, r_type, result));
-  bool ok = receiver_type_may_call(opt, call, lhs, r_type, cap, recovers) &&
+  return receiver_type_may_call(opt, call, lhs, r_type, cap, recovers) &&
     recover_allows_method(opt, call, cap, result, false);
+}
+
+bool call_may_use_method(pass_opt_t* opt, ast_t* call, ast_t* r_type,
+  ast_t* fun, ast_t* typeargs)
+{
+  ast_t* result = known_result(opt, fun, typeargs);
+  bool ok = receiver_allows_result(opt, call, r_type, ast_id(ast_child(fun)),
+    result);
   ast_free_unattached(result);
+  return ok;
+}
+
+// Whether the receiver of `call` can still make the call if its method gets
+// these type arguments. They can give the method a result that an iso or trn
+// receiver, or one from outside the enclosing recover expression, can't return.
+static bool receiver_allows_typeargs(pass_opt_t* opt, ast_t* call,
+  ast_t* typeargs)
+{
+  ast_t* lhs = ast_child(call);
+
+  if((ast_id(lhs) != TK_FUNREF) && (ast_id(lhs) != TK_FUNCHAIN))
+    return true;
+
+  AST_GET_CHILDREN(ast_type(lhs), cap, typeparams, params, result);
+  ast_t* r_type = method_receiver_type(lhs);
+
+  if((ast_id(cap) == TK_AT) || is_typecheck_error(r_type))
+    return true;
+
+  ast_t* effective_r = method_ref_effective_receiver_type(lhs, r_type, opt);
+
+  if(effective_r == NULL)
+    return true;
+
+  ast_t* r_result = reify(result, typeparams, typeargs, opt, true);
+  bool ok = receiver_allows_result(opt, call, effective_r, ast_id(cap),
+    r_result);
+  ast_free_unattached(r_result);
+
+  if(effective_r != r_type)
+    ast_free_unattached(effective_r);
+
   return ok;
 }
 
@@ -3196,7 +3324,7 @@ static bool method_application(pass_opt_t* opt, ast_t* ast,
 
   if(needs_inference)
   {
-    if(!method_infer_type_params(opt, &lhs, positional))
+    if(!method_infer_type_params(opt, &lhs))
       return false;
   }
   else
@@ -5246,12 +5374,13 @@ static bool method_chain(pass_opt_t* opt, ast_t* ast)
 }
 
 // Return the TYPEREF that a constructor call is rooted at, or NULL. Set the
-// method, separator and method_typeargs fields of names.
+// method, separator, method_typeargs and strict fields of names.
 static ast_t* constructor_path_typeref(ast_t* lhs, infer_names_t* names)
 {
   names->method = "create";
   names->separator = NULL;
   names->method_typeargs = false;
+  names->strict = false;
 
   if(ast_id(lhs) == TK_TYPEREF)
     return lhs;
@@ -5279,6 +5408,7 @@ static ast_t* constructor_path_typeref(ast_t* lhs, infer_names_t* names)
 
   names->method = ast_name(name_node);
   names->separator = (lid == TK_DOT) ? "." : "~";
+  names->strict = lid == TK_TILDE;
   return receiver;
 }
 
@@ -5970,26 +6100,9 @@ static ast_result_t infer_call_typeargs(pass_opt_t* opt, ast_t* ast,
     NULL, false) == AST_FATAL)
     return AST_FATAL;
 
-  // Re-read after visits may have replaced children.
-  positional = ast_childidx(ast, 1);
+  // Re-read after the visits may have replaced it.
   lhs = ast_child(ast);
-
-  ast_t* method_name = ast_childidx(lhs, 1);
-  const char* callee_name =
-    (method_name != NULL && ast_id(method_name) == TK_ID)
-    ? ast_name(method_name) : "apply";
-  infer_names_t names = {.method = callee_name, .owner = callee_name};
-
-  ast_t* typeargs;
-  bool ok = find_members_typeargs(opt, ast, lhs, NULL, positional, &names,
-    true, &typeargs);
-  typeparams = ast_childidx(ast_type(lhs), 1);
-
-  if(ok && (typeargs == NULL))
-  {
-    typeargs = infer_from_shared(opt, typeparams,
-      ast_childidx(ast_type(lhs), 2), ast, &names, true);
-  }
+  ast_t* typeargs = infer_method_typeargs(opt, ast, true);
 
   if(typeargs == NULL)
   {
@@ -5998,7 +6111,7 @@ static ast_result_t infer_call_typeargs(pass_opt_t* opt, ast_t* ast,
   }
 
   // &lhs has a parent, so REPLACE updates the tree.
-  if(!apply_typeargs(opt, &lhs, typeargs, typeparams))
+  if(!apply_typeargs(opt, &lhs, typeargs, ast_childidx(ast_type(lhs), 1)))
   {
     ast_settype(ast, ast_from(ast, TK_ERRORTYPE));
     return AST_ERROR;
