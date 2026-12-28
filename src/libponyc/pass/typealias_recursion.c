@@ -5,8 +5,11 @@
 #include "../pkg/package.h"
 #include "../pkg/program.h"
 #include "../type/alias.h"
+#include "../type/assemble.h"
 #include "../type/cap.h"
+#include "../type/subtype.h"
 #include "../type/typealias.h"
+#include "../type/typeparam.h"
 #include "../type/viewpoint.h"
 #include "../../libponyrt/ds/fun.h"
 #include "../../libponyrt/ds/hash.h"
@@ -868,16 +871,21 @@ static bool group_has_base_case(alias_graph_t* g, alias_node_t** members,
 }
 
 
-// The type arguments a recursive group passes to its own members form a graph
-// over the members' type parameters. An argument that is a type parameter P of
-// the referring alias, with or without a capability or `^`/`!`, passes P on:
+// The type arguments that aliases pass to each other form a graph over their
+// type parameters. An argument that is a type parameter P of the referring
+// alias, with or without a capability or `^`/`!`, passes P on:
 // a plain edge from P to the type parameter it fills. Capabilities and
 // modifiers can't grow a type without end. An unmodified reference to a
 // renaming alias of P, such as `Id[P]`, is a plain edge too: reification
 // replaces it by P (typealias_unrename). A larger argument that contains P
 // passes on more than P: an expansive edge. A cycle with an expansive edge
-// makes the arguments grow at each level of the recursion, so the alias stands
-// for infinitely many distinct types.
+// makes the arguments grow at each level of the recursion.
+//
+// check_regular_recursion looks at the arguments that stay when the aliases of
+// a recursive group are expanded. If those grow, the alias stands for
+// infinitely many distinct types. record_growth looks at the arguments as
+// they're written, for all aliases. Those can also grow in a part that no alias
+// uses.
 typedef struct param_edge_t
 {
   size_t from;
@@ -894,6 +902,11 @@ typedef struct param_graph_t
   ssize_t scc_id;
   alias_node_t** members;
   size_t* first_param;
+
+  // Whether this is for the type arguments as they're written, of all aliases.
+  // Otherwise it's for the ones that stay when the aliases that aren't in the
+  // group are expanded.
+  bool as_written;
   param_edge_t* edges;
   size_t edge_count;
   size_t edge_cap;
@@ -930,7 +943,16 @@ static void param_edge_add(param_graph_t* pg, size_t from, size_t to,
 static bool is_member(param_graph_t* pg, ast_t* def)
 {
   alias_node_t* target = node_for_def(pg->g, def);
-  return (target != NULL) && (target->scc_id == pg->scc_id);
+  return (target != NULL) &&
+    (pg->as_written || (target->scc_id == pg->scc_id));
+}
+
+// What `node` stands for if it's a renaming reference and this is for the type
+// arguments as they're written. Reification replaces such a reference, so its
+// other type arguments go away. Otherwise arg_paths leaves those out.
+static ast_t* node_to_look_at(param_graph_t* pg, ast_t* node)
+{
+  return pg->as_written ? typealias_follow_renamings(node) : node;
 }
 
 // Whether `arg` passes on the type parameter at `index` of `typeparams`
@@ -953,6 +975,7 @@ static void add_param_edges(param_graph_t* pg, ast_t* node, size_t from_pos,
   size_t to, ast_t* arg, ast_t* ref, bool from_default)
 {
   ast_t* typeparams = ast_childidx(pg->members[from_pos]->def, 1);
+  node = node_to_look_at(pg, node);
 
   switch(ast_id(node))
   {
@@ -995,12 +1018,19 @@ static void add_param_edges(param_graph_t* pg, ast_t* node, size_t from_pos,
 // of the member at `pos`.
 static void collect_param_edges(param_graph_t* pg, ast_t* node, size_t pos)
 {
+  node = node_to_look_at(pg, node);
+
   if(ast_id(node) == TK_TYPEALIASREF)
   {
     ast_t* def = (ast_t*)ast_data(node);
     alias_node_t* target = node_for_def(pg->g, def);
     bool member = is_member(pg, def);
+    size_t first = 0;
     size_t j = 0;
+
+    if(member)
+      first = pg->first_param[pg->as_written ?
+        (size_t)(target - pg->g->nodes) : target->scc_pos];
 
     for(ast_t* arg = ast_child(ast_childidx(node, 1)); arg != NULL;
       arg = ast_sibling(arg), j++)
@@ -1022,8 +1052,7 @@ static void collect_param_edges(param_graph_t* pg, ast_t* node, size_t pos)
           (ast_line(defarg) == ast_line(arg)) &&
           (ast_pos(defarg) == ast_pos(arg));
 
-        add_param_edges(pg, arg, pos, pg->first_param[target->scc_pos] + j,
-          arg, node, from_default);
+        add_param_edges(pg, arg, pos, first + j, arg, node, from_default);
       }
 
       collect_param_edges(pg, arg, pos);
@@ -1157,6 +1186,46 @@ static void param_components(param_graph_t* pg, size_t param_count,
   ponyint_pool_free_size(param_count * sizeof(size_t), next_edge);
 }
 
+// Whether `edge` is on a cycle that gives larger type arguments each time.
+static bool edge_grows(param_edge_t* edge, size_t* component)
+{
+  return edge->expansive && (component[edge->from] == component[edge->to]);
+}
+
+// Set up a graph without edges for the type parameters of `members`. Returns
+// the number of type parameters.
+static size_t param_graph_init(param_graph_t* pg, alias_graph_t* g,
+  alias_node_t** members, size_t count, ssize_t scc_id, bool as_written)
+{
+  pg->g = g;
+  pg->scc_id = scc_id;
+  pg->as_written = as_written;
+  pg->members = members;
+  pg->edges = NULL;
+  pg->edge_count = 0;
+  pg->edge_cap = 0;
+  pg->first_param = (size_t*)ponyint_pool_alloc_size(
+    (count + 1) * sizeof(size_t));
+  size_t param_count = 0;
+
+  for(size_t i = 0; i < count; i++)
+  {
+    pg->first_param[i] = param_count;
+    param_count += ast_childcount(ast_childidx(members[i]->def, 1));
+  }
+
+  pg->first_param[count] = param_count;
+  return param_count;
+}
+
+static void param_graph_free(param_graph_t* pg, size_t count)
+{
+  if(pg->edge_cap > 0)
+    ponyint_pool_free_size(pg->edge_cap * sizeof(param_edge_t), pg->edges);
+
+  ponyint_pool_free_size((count + 1) * sizeof(size_t), pg->first_param);
+}
+
 static const char* param_name(param_graph_t* pg, size_t count, size_t param)
 {
   size_t pos = 0;
@@ -1175,24 +1244,8 @@ static bool check_regular_recursion(pass_opt_t* opt, alias_graph_t* g,
   alias_node_t** members, size_t count, ssize_t scc_id)
 {
   param_graph_t pg;
-  pg.g = g;
-  pg.scc_id = scc_id;
-  pg.members = members;
-  pg.edges = NULL;
-  pg.edge_count = 0;
-  pg.edge_cap = 0;
-  pg.first_param = (size_t*)ponyint_pool_alloc_size(
-    (count + 1) * sizeof(size_t));
-
-  size_t param_count = 0;
-
-  for(size_t i = 0; i < count; i++)
-  {
-    pg.first_param[i] = param_count;
-    param_count += ast_childcount(ast_childidx(members[i]->def, 1));
-  }
-
-  pg.first_param[count] = param_count;
+  size_t param_count = param_graph_init(&pg, g, members, count, scc_id,
+    false);
   bool ok = true;
 
   if(param_count > 0)
@@ -1208,7 +1261,7 @@ static bool check_regular_recursion(pass_opt_t* opt, alias_graph_t* g,
     {
       param_edge_t* edge = &pg.edges[e];
 
-      if(!edge->expansive || (component[edge->from] != component[edge->to]))
+      if(!edge_grows(edge, component))
         continue;
 
       ast_t* def = members[0]->def;
@@ -1236,10 +1289,7 @@ static bool check_regular_recursion(pass_opt_t* opt, alias_graph_t* g,
     ponyint_pool_free_size(param_count * sizeof(size_t), component);
   }
 
-  if(pg.edge_cap > 0)
-    ponyint_pool_free_size(pg.edge_cap * sizeof(param_edge_t), pg.edges);
-
-  ponyint_pool_free_size((count + 1) * sizeof(size_t), pg.first_param);
+  param_graph_free(&pg, count);
   return ok;
 }
 
@@ -1619,6 +1669,189 @@ static bool check_groups(pass_opt_t* opt, alias_graph_t* g)
 }
 
 
+// Set `cycle` for each type parameter as in alias_param_growth_t. Returns
+// whether one is on a cycle that grows.
+static bool find_growing_cycles(param_graph_t* pg, size_t param_count,
+  size_t* cycle)
+{
+  for(size_t i = 0; i < pg->g->count; i++)
+  {
+    ast_t* body = typealias_body(pg->g->nodes[i].def);
+
+    if(body != NULL)
+      collect_param_edges(pg, body, i);
+  }
+
+  size_t* component = (size_t*)ponyint_pool_alloc_size(
+    param_count * sizeof(size_t));
+  bool* grows = (bool*)ponyint_pool_alloc_size(param_count * sizeof(bool));
+  memset(grows, 0, param_count * sizeof(bool));
+  param_components(pg, param_count, component);
+  bool any = false;
+
+  for(size_t e = 0; e < pg->edge_count; e++)
+  {
+    if(edge_grows(&pg->edges[e], component))
+    {
+      grows[component[pg->edges[e].from]] = true;
+      any = true;
+    }
+  }
+
+  for(size_t p = 0; p < param_count; p++)
+    cycle[p] = grows[component[p]] ? (component[p] + 1) : 0;
+
+  ponyint_pool_free_size(param_count * sizeof(size_t), component);
+  ponyint_pool_free_size(param_count * sizeof(bool), grows);
+  return any;
+}
+
+// The first capability among the members of the intersection `type` that isn't
+// a capability set, or val if there is none.
+static token_id isect_cap(ast_t* type)
+{
+  for(ast_t* child = ast_child(type); child != NULL;
+    child = ast_sibling(child))
+  {
+    if((ast_id(child) == TK_NOMINAL) || (ast_id(child) == TK_TYPEALIASREF))
+    {
+      token_id cap = type_cap(child);
+
+      if((cap != TK_NONE) && !is_cap_set(cap))
+        return cap;
+    }
+  }
+
+  return TK_VAL;
+}
+
+// Replace the capability set of `type`, or of each member of a union, by `cap`.
+// The members of an intersection get what isect_cap gives. Type arguments stay
+// as they are.
+static void replace_cap_sets(ast_t* type, token_id cap)
+{
+  switch(ast_id(type))
+  {
+    case TK_NOMINAL:
+    case TK_TYPEALIASREF:
+      if(is_cap_set(type_cap(type)))
+        type_replace_cap_eph(type, cap, TK_NONE);
+      break;
+
+    case TK_UNIONTYPE:
+    case TK_ISECTTYPE:
+      if(ast_id(type) == TK_ISECTTYPE)
+        cap = isect_cap(type);
+
+      for(ast_t* child = ast_child(type); child != NULL;
+        child = ast_sibling(child))
+        replace_cap_sets(child, cap);
+      break;
+
+    default: {}
+  }
+}
+
+// Choose the type for a type argument for `typeparam` that no alias uses.
+//
+// It's a subtype of the constraint, unless that depends on a type parameter.
+// The compiler can still reject it as a type argument: only a concrete type
+// fits a constraint with a constructor or can be a viewpoint.
+static void choose_unused_type(pass_opt_t* opt, ast_t* typeparam,
+  alias_param_growth_t* param)
+{
+  ast_t* constraint = ast_childidx(typeparam, 1);
+  bool own = is_own_constraint(constraint, typeparam);
+  token_id cap = TK_VAL;
+
+  if((ast_id(constraint) != TK_NONE) && !own &&
+    !type_has_typeparamref(constraint))
+  {
+    ast_t* type = ast_dup(constraint);
+
+    // val is in every capability set.
+    replace_cap_sets(type, TK_VAL);
+
+    if((ast_id(type) != TK_NOMINAL) || !is_top_type(type, true, opt))
+    {
+      param->unused_type = type;
+      return;
+    }
+
+    cap = type_cap(type);
+    ast_free_unattached(type);
+  }
+
+  if(own && (type_cap(constraint) != TK_NONE) &&
+    !is_cap_set(type_cap(constraint)))
+    cap = type_cap(constraint);
+
+  param->none_fits = own || !type_has_typeparamref(constraint);
+  param->unused_type = type_builtin(opt, typeparam, "None");
+
+  if(param->unused_type != NULL)
+    type_replace_cap_eph(param->unused_type, cap, TK_NONE);
+}
+
+// Record which type parameters would get larger type arguments each time an
+// alias is unfolded. check_regular_recursion has rejected the growth that stays
+// when the aliases are expanded, so the rest is in type arguments that no alias
+// uses. replace_growing_args in type/typealias.c has to look at the same type
+// arguments.
+static void record_growth(pass_opt_t* opt, alias_graph_t* g)
+{
+  alias_node_t** members = (alias_node_t**)ponyint_pool_alloc_size(
+    g->count * sizeof(alias_node_t*));
+
+  for(size_t i = 0; i < g->count; i++)
+    members[i] = &g->nodes[i];
+
+  param_graph_t pg;
+  size_t param_count = param_graph_init(&pg, g, members, g->count, -1,
+    true);
+
+  if(param_count > 0)
+  {
+    size_t size = param_count * sizeof(size_t);
+    size_t* cycle = (size_t*)ponyint_pool_alloc_size(size);
+
+    if(find_growing_cycles(&pg, param_count, cycle))
+    {
+      for(size_t i = 0; i < g->count; i++)
+      {
+        ast_t* def = g->nodes[i].def;
+        size_t first = pg.first_param[i];
+        size_t count = pg.first_param[i + 1] - first;
+
+        if(count == 0)
+          continue;
+
+        alias_param_growth_t* params = (alias_param_growth_t*)
+          ponyint_pool_alloc_size(count * sizeof(alias_param_growth_t));
+        memset(params, 0, count * sizeof(alias_param_growth_t));
+        bool grows = false;
+
+        for(size_t j = 0; j < count; j++)
+        {
+          params[j].cycle = cycle[first + j];
+          grows = grows || (cycle[first + j] != 0);
+
+          if(typealias_param_paths(def, j) == 0)
+            choose_unused_type(opt, ast_childidx(ast_childidx(def, 1), j),
+              &params[j]);
+        }
+
+        program_set_alias_growth(def, params, count, grows);
+      }
+    }
+
+    ponyint_pool_free_size(size, cycle);
+  }
+
+  param_graph_free(&pg, g->count);
+  ponyint_pool_free_size(g->count * sizeof(alias_node_t*), members);
+}
+
 static void free_graph(alias_graph_t* g)
 {
   // Destroy the index first; it stores raw pointers into g->nodes,
@@ -1768,8 +2001,9 @@ static void resolve_steps_in_bodies(pass_opt_t* opt, ast_t** alias_defs,
 
 // Check every recursive group of the aliases in `alias_defs`, which must have
 // each alias that one of them refers to.
+// `whole_program` is whether `alias_defs` has all aliases of the program.
 static bool check_aliases(pass_opt_t* opt, ast_t** alias_defs,
-  size_t alias_count)
+  size_t alias_count, bool whole_program)
 {
   alias_graph_t g;
   g.count = alias_count;
@@ -1866,6 +2100,9 @@ static bool check_aliases(pass_opt_t* opt, ast_t** alias_defs,
 
   bool groups_ok = check_groups(opt, &g);
 
+  if(groups_ok && whole_program)
+    record_growth(opt, &g);
+
   free_graph(&g);
   return groups_ok;
 }
@@ -1937,7 +2174,7 @@ ast_result_t pass_typealias_recursion(ast_t** astp, pass_opt_t* opt)
   // An answer about an alias from an earlier pass can be wrong.
   program_set_aliases_resolved(ast);
   program_alias_body_changed(ast);
-  bool ok = check_aliases(opt, alias_defs, alias_count);
+  bool ok = check_aliases(opt, alias_defs, alias_count, true);
   ponyint_pool_free_size(alias_cap * sizeof(ast_t*), alias_defs);
 
   if(ok)
@@ -2194,7 +2431,7 @@ static bool refers_to_illegal(pass_opt_t* opt, ast_t* ref)
     // The pass itself reports the errors.
     errors_t* errors = opt->check.errors;
     opt->check.errors = errors_alloc();
-    illegal = !check_aliases(opt, s.defs, s.count);
+    illegal = !check_aliases(opt, s.defs, s.count, false);
     errors_free(opt->check.errors);
     opt->check.errors = errors;
 

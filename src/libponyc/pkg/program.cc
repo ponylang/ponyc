@@ -186,6 +186,32 @@ static void alias_paths_free(alias_paths_entry_t* e)
   POOL_FREE(alias_paths_entry_t, e);
 }
 
+static size_t alias_growth_hash(alias_growth_t* g)
+{
+  return ponyint_hash_ptr(g->def);
+}
+
+static bool alias_growth_cmp(alias_growth_t* a, alias_growth_t* b)
+{
+  return a->def == b->def;
+}
+
+static void alias_growth_free(alias_growth_t* g)
+{
+  for(size_t i = 0; i < g->count; i++)
+  {
+    if(g->params[i].unused_type != NULL)
+      ast_free_unattached(g->params[i].unused_type);
+  }
+
+  ponyint_pool_free_size(g->count * sizeof(alias_param_growth_t), g->params);
+  POOL_FREE(alias_growth_t, g);
+}
+
+DECLARE_HASHMAP(alias_growth_map, alias_growth_map_t, alias_growth_t);
+DEFINE_HASHMAP(alias_growth_map, alias_growth_map_t, alias_growth_t,
+  alias_growth_hash, alias_growth_cmp, alias_growth_free);
+
 DECLARE_HASHMAP(alias_paths_map, alias_paths_map_t, alias_paths_entry_t);
 DEFINE_HASHMAP(alias_paths_map, alias_paths_map_t, alias_paths_entry_t,
   alias_paths_hash, alias_paths_cmp, alias_paths_free);
@@ -478,6 +504,7 @@ typedef struct program_t
   size_t member_simplifying_depth;
   bool simplify_failed;
   alias_paths_map_t alias_paths;
+  alias_growth_map_t alias_growth;
   alias_renames_map_t alias_renames;
   bool aliases_resolved;
   bool aliases_checked;
@@ -563,6 +590,7 @@ program_t* program_create()
   p->member_simplifying_depth = 0;
   p->simplify_failed = false;
   alias_paths_map_init(&p->alias_paths, 16);
+  alias_growth_map_init(&p->alias_growth, 1);
   alias_renames_map_init(&p->alias_renames, 16);
   p->aliases_resolved = false;
   p->aliases_checked = false;
@@ -620,6 +648,7 @@ void program_free(program_t* program)
   written_types_free(program->written_types);
   written_def_map_destroy(&program->written_defs);
   alias_paths_map_destroy(&program->alias_paths);
+  alias_growth_map_destroy(&program->alias_growth);
   alias_renames_map_destroy(&program->alias_renames);
 
   for(size_t i = 0; i < ALIAS_QUESTION_COUNT; i++)
@@ -1663,6 +1692,28 @@ void program_set_alias_param_paths(ast_t* def, uint16_t* paths, size_t count)
   alias_paths_map_put(&p->alias_paths, e);
 }
 
+
+void program_set_alias_growth(ast_t* def, alias_param_growth_t* params,
+  size_t count, bool grows)
+{
+  alias_growth_t* g = POOL_ALLOC(alias_growth_t);
+  g->def = def;
+  g->params = params;
+  g->count = count;
+  g->grows = grows;
+  g = alias_growth_map_put(&program_of(def)->alias_growth, g);
+
+  if(g != NULL)
+    alias_growth_free(g);
+}
+
+const alias_growth_t* program_alias_growth(ast_t* def)
+{
+  alias_growth_t key;
+  key.def = def;
+  size_t index = HASHMAP_UNKNOWN;
+  return alias_growth_map_get(&program_of(def)->alias_growth, &key, &index);
+}
 
 const uint16_t* program_alias_param_paths(ast_t* def)
 {

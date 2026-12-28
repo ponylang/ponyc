@@ -3,6 +3,8 @@
 
 #include <string>
 
+#include <type/typealias.h>
+
 #include "util.h"
 
 
@@ -2981,6 +2983,657 @@ TEST_F(RecursiveTypeAliasTest, WrittenUnionIsNotAViewpointInDefaultTypeArgument)
   const char* errs[] =
     {"only 'this', refcaps, and type parameters can be viewpoints", NULL};
   DO(test_expected_errors(src, "expr", errs));
+}
+
+
+// Aliases that don't use a type argument.
+#define UNUSED_ARG_ALIASES \
+  "type D[X, Y] is (Y | None)\n" \
+  "type Second[X, Y] is Y\n" \
+  "type A1[X] is (None | Array[A1[X]])\n" \
+  "type Drop[X] is None\n"
+
+static size_t count_nodes(ast_t* ast)
+{
+  size_t count = 1;
+
+  for(ast_t* child = ast_child(ast); child != NULL; child = ast_sibling(child))
+    count += count_nodes(child);
+
+  return count;
+}
+
+TEST_F(RecursiveTypeAliasTest, UnfoldingDoesNotGrow)
+{
+  // The compiler can't finish the later passes if these get larger each time.
+  // So this unfolds them itself.
+  const char* defs[] =
+  {
+    "type T[X] is Array[(T[D[X, U8]] | None)]\n",
+    "type T[X] is Array[(T[D[X, U8]] | X)]\n",
+    "type T[X] is Array[(T[A1[X]] | None)]\n",
+    "type T[X] is Array[(S[D[X, U8]] | None)]\n"
+    "type S[X] is Array[(T[D[X, U16]] | None)]\n",
+    "type T[X: (T1 | U8)] is Array[(S[E[X]] | None)]\n"
+    "type S[X: (T1 | U16)] is Array[(T[E[X]] | None)]\n"
+    "type E[X: (T1 | U8 | U16)] is T1\n"
+  };
+
+  for(const char* def : defs)
+  {
+    SCOPED_TRACE(def);
+    TearDown();
+    SetUp();
+    DO(test_compile((std::string(UNUSED_ARG_ALIASES "trait T1\n") + def +
+      "type Start is T[U8]\n").c_str(), "typealias_recursion"));
+
+    // The first member of the union in the Array is the next reference.
+    ast_t* type = ast_dup(typealias_body(lookup_type("Start")));
+    size_t largest = 0;
+
+    for(int i = 0; i < 20; i++)
+    {
+      ASSERT_ID(TK_TYPEALIASREF, type);
+      ast_t* unfolded = typealias_unfold(type);
+      ast_free_unattached(type);
+      ASSERT_ID(TK_NOMINAL, unfolded);
+      type = ast_dup(ast_child(ast_child(ast_childidx(unfolded, 2))));
+      ast_free_unattached(unfolded);
+
+      if(i < 4)
+        largest = (count_nodes(type) > largest) ? count_nodes(type) : largest;
+      else
+        ASSERT_LE(count_nodes(type), largest);
+    }
+
+    ast_free_unattached(type);
+  }
+}
+
+TEST_F(RecursiveTypeAliasTest, UnusedTypeArgumentThatGrows)
+{
+  // Each time T is unfolded, a type argument that no alias uses would get
+  // larger. The compiler has to stop.
+  const char* defs[] =
+  {
+    // Another alias doesn't use it.
+    "type T[X, Y] is (None | Array[T[D[X, U8], Y]])\n",
+    "type T[X, Y] is (Y | None | Array[T[D[X, U8], Y]])\n",
+    "type T[X, Y] is (X | None | Array[T[D[X, Y], Y]])\n",
+    "type E[X] is Array[D[X, U8]]\n"
+    "type T[X, Y] is (None | Array[T[E[X], Y]])\n",
+
+    // Drop ignores the whole reference to T.
+    "type T[X, Y] is (None | Array[Drop[T[Array[X], Y]]])\n",
+    "type T[X, Y] is (None | Array[Drop[Array[T[(X, X), Y]]]])\n",
+
+    // Reification replaces the reference to Second by U8.
+    "type T[X, Y] is (None | Array[Second[T[Array[X], Y], U8]])\n",
+    "type T[X, Y] is (None | Array[Second[T2[X, Y], U8]])\n"
+    "type T2[X, Y] is (None | Array[Second[T[Array[X], Y], U8]])\n",
+
+    // Another recursive alias passes it only to itself.
+    "type T[X, Y] is (None | Array[T[A1[X], Y]])\n",
+    "type T[X, Y] is (None | Array[A1[T[Array[X], Y]]])\n",
+    "type E[X] is Array[A1[X]]\n"
+    "type T[X, Y] is (None | Array[T[E[X], Y]])\n",
+
+    // The type parameters change places.
+    "type T[X, Y] is (None | Array[T[D[Y, U8], D[X, U16]]])\n",
+
+    // Two aliases use each other.
+    "type T[X, Y] is (None | Array[T2[D[X, U8], Y]])\n"
+    "type T2[X, Y] is (None | Array[T[D[X, U16], Y]])\n",
+
+    // Reification replaces a reference to Second by its type argument.
+    "type T[X, Y] is (None | Array[T[A1[Second[Y, X]], Y]])\n",
+
+    // The type argument for Y puts a union into a union.
+    "type T[X, Y] is (Y | None | Array[T[(Y | D[X, U8]), Y]])\n",
+
+    // Reification can reduce the union `(Y | None)` and the viewpoint
+    // `Y->Array[X]`.
+    "type T[X, Y] is (None | Array[T[D[(X, (Y | None)), U8], Y]])\n",
+    "type V[X, Y: Any #any] is (None | Array[V[D[Y->Array[X], U8], Y]])\n"
+    "type T[X, Y] is (V[X, String] | Y)\n",
+
+    // T refers to itself with eight different type arguments.
+    "type T[X, Y] is (None | Array[T[D[X, U8], Y]] | Array[T[D[X, U16], Y]] |"
+    "  Array[T[D[X, U32], Y]] | Array[T[D[X, U64], Y]] |"
+    "  Array[T[D[X, I8], Y]] | Array[T[D[X, I16], Y]] |"
+    "  Array[T[D[X, I32], Y]] | Array[T[D[X, I64], Y]])\n",
+
+    // T uses X, but not where it gets larger.
+    "type T[X, Y] is (X | None | Array[Drop[T[Array[X], Y]]])\n",
+
+    // The type argument is a default one.
+    "type T3[X, Y = D[X, U8]] is (None | Array[T3[Y]])\n"
+    "type T[X, Y] is (T3[X] | Y)\n"
+  };
+
+  for(const char* def : defs)
+  {
+    for(const char* cap : {"", " val", "!"})
+    {
+      std::string src = std::string(UNUSED_ARG_ALIASES) + def +
+        "class C[A]\n"
+        "  fun f(a: T[String, U32]" + cap + ") => None\n"
+        "  fun g(a: T[A, (U32 | String)]" + cap + ") => None\n"
+        "  fun h[B: Any val](a: Array[T[Array[B], B]" + cap + "]) => None\n"
+        "actor Main\n"
+        "  new create(env: Env) => None\n";
+      SCOPED_TRACE(src);
+      TearDown();
+      SetUp();
+      DO(test_compile(src.c_str(), "verify"));
+    }
+  }
+}
+
+TEST_F(RecursiveTypeAliasTest, UnusedTypeArgumentDoesNotChangeTheType)
+{
+  const char* src =
+    UNUSED_ARG_ALIASES
+    "type T[X] is (None | Array[T[D[X, U8]]])\n"
+    "type S[X] is (None | Array[S[A1[X]]])\n"
+    "type Tree is (None | Array[Tree])\n"
+    "type V[X, Y] is (Y | Array[V[D[X, U8], Y]])\n"
+
+    "class C[A]\n"
+    "  fun t1(a: Array[T[U8]]): Array[T[A]] => a\n"
+    "  fun t2(a: Array[T[A]]): Array[Tree] => a\n"
+    "  fun t3(a: Array[Tree]): Array[T[String]] => a\n"
+    "  fun s1(a: Array[S[A]]): Array[Tree] => a\n"
+    "  fun s2(a: Array[Tree]): Array[S[U8]] => a\n"
+    "  fun v(a: Array[V[A, U16]]): Array[V[String, U16]] => a\n"
+
+    // Unfolding gives a type that a program can write.
+    "  fun u1(a: Array[T[A]]): Array[(None | Array[T[D[A, U8]]])] => a\n"
+    "  fun u2(a: Array[(None | Array[T[D[A, U8]]])]): Array[T[A]] => a\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  DO(test_compile(src, "verify"));
+
+  // A type argument that is used still matters.
+  TearDown();
+  SetUp();
+  const char* errs[] = {"function body isn't the result type", NULL};
+  DO(test_expected_errors(
+    UNUSED_ARG_ALIASES
+    "type V[X, Y] is (Y | Array[V[D[X, U8], Y]])\n"
+    "class C\n"
+    "  fun v(a: Array[V[U8, U16]]): Array[V[U8, U32]] => a\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n", "expr", errs));
+}
+
+TEST_F(RecursiveTypeAliasTest, UnusedTypeArgumentInAnInferredType)
+{
+  // The compiler checks the types of a partial application and of a capture
+  // again, also the type arguments that nothing uses.
+  struct
+  {
+    const char* constraint;
+    const char* arg;
+  } cases[] =
+  {
+    {"T1 #any", "K ref"},
+    {"T1 ref", "K ref"},
+    {"(K ref | K2 ref)", "K ref"},
+    {"(K #any | None)", "K val"},
+    {"(T1 #any & T2 ref)", "K ref"},
+
+    // Only a concrete type fits a constraint with a constructor.
+    {"WithCreate ref", "K ref"},
+
+    // The constraint names its own type parameter.
+    {"Same[X] #read", "K val"},
+    {"(Same[X] #read & T1 #read)", "K box"}
+  };
+
+  // S and T can refer to themselves or to each other. In some of them, X is
+  // used, or is the left side of a viewpoint that Drop ignores.
+  struct
+  {
+    const char* t;
+    const char* s;
+
+    // The alias in the array that the match looks for.
+    const char* next;
+  } bodies[] =
+  {
+    {"(None | Array[T[E[X]]])", "None", "T"},
+    {"(None | Array[T[E[X]]] | Array[Drop[X->String]])", "None", "T"},
+    {"(None | X | Array[T[E[X]]])", "None", "T"},
+    {"(None | Array[T[E[X]]] | Array[S[E[X]]])",
+      "(None | Array[Drop[X->String]])", "T"},
+    {"(None | Array[S[E[X]]])", "(None | Array[T[E[X]]])", "S"},
+    {"(None | Array[S[E[X]]])",
+      "(None | Array[T[E[X]]] | Array[Drop[X->String]])", "S"},
+    {"(None | X | Array[S[E[X]]])", "(None | X | Array[T[E[X]]])", "S"}
+  };
+
+  for(const auto& c : cases)
+  {
+    for(const auto& body : bodies)
+    {
+      std::string x = std::string("[X: ") + c.constraint;
+      std::string src = std::string(
+        "trait T1\n"
+        "trait T2\n"
+        "interface Same[A]\n"
+        "  fun same(that: box->A): Bool\n"
+        "interface WithCreate\n"
+        "  new create()\n"
+        "class K is (T1 & T2)\n"
+        "  new create() => None\n"
+        "  fun same(that: box->K): Bool => true\n"
+        "class K2\n"
+        "type Drop[X] is None\n"
+        "type E") + x + "] is " + c.arg + "\n"
+        "type T" + x + "] is " + body.t + "\n"
+        "type S" + x + "] is " + body.s + "\n"
+        "class G\n"
+        "  fun get(a: T[" + c.arg + "]) => None\n"
+        "  fun each(a: Array[T[" + c.arg + "]]) =>\n"
+        "    for x in a.values() do\n"
+        "      let get' = this~get(x)\n"
+        "      get'()\n"
+        "      let l = {ref()(x) => match x | None => None end}\n"
+        "      l()\n"
+        "      match x\n"
+        "      | let b: Array[" + body.next + "[" + c.arg + "]] =>\n"
+        "        for y in b.values() do\n"
+        "          let l' = {ref()(y) => match y | None => None end}\n"
+        "          l'()\n"
+        "        end\n"
+        "      end\n"
+        "    end\n"
+        "actor Main\n"
+        "  new create(env: Env) => None\n";
+      SCOPED_TRACE(src);
+      TearDown();
+      SetUp();
+      DO(test_compile(src.c_str(), "verify"));
+    }
+  }
+}
+
+TEST_F(RecursiveTypeAliasTest, TypeArgumentThatDependsOnAnotherOne)
+{
+  // The type argument for X is made from another type parameter, and nothing
+  // grows. So it has to stay as it is.
+  const char* src =
+    "interface Box2[A: Any #share]\n"
+    "  fun get(): A\n"
+    "class val BU[A: Any #share] is Box2[A]\n"
+    "  let _a: A\n"
+    "  new val create(a: A) => _a = a\n"
+    "  fun get(): A => _a\n"
+    "class val L[A: Any #share]\n"
+    "  let _a: A\n"
+    "  new val create(a: A) => _a = a\n"
+    "  fun val next(): A => _a\n"
+    "type T[X: Box2[Y] #any, Y: Any #share, Z: Any #share] is\n"
+    "  (None | L[T[BU[Z], Z, Y]])\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n"
+    "  fun f(t: L[T[BU[U8], U8, U16]]) =>\n"
+    "    let x = t.next()\n"
+    "    match x\n"
+    "    | let y: L[T[BU[U16], U16, U8]] =>\n"
+    "      let z = y.next()\n"
+    "      let l = {ref()(z) => match z | None => None end}\n"
+    "      l()\n"
+    "    end\n";
+
+  DO(test_compile(src, "verify"));
+}
+
+TEST_F(RecursiveTypeAliasTest, ReplacementFitsTheConstraint)
+{
+  // The compiler replaces the type arguments that would get larger. It checks
+  // the new ones again in the type of a capture.
+  struct
+  {
+    const char* aliases;
+    const char* type;
+
+    // What the array in the type can have, or NULL.
+    const char* next;
+  } cases[] =
+  {
+    // T and S have different constraints. So the new type argument comes from
+    // the constraint.
+    {"type T[X: T1 #any] is (None | Array[Drop[S[B[X] ref]]] | Array[S[K ref]])"
+      "\n"
+      "type S[X: (T1 #any | U8)] is\n"
+      "  (None | Array[Drop[T[B[X] ref]]] | Array[T[K ref]])",
+      "T[K ref]", "S[K ref]"},
+    {"type T[X: (K ref | B[None] ref | T1 ref)] is\n"
+      "  (None | Array[Drop[S[B[X] ref]]] | Array[S[K ref]])\n"
+      "type S[X: (T1 ref | K2 ref)] is\n"
+      "  (None | Array[Drop[T[B[X] ref]]] | Array[T[K ref]])",
+      "T[K ref]", "S[K ref]"},
+    {"type T[X: (T1 #any & T2 ref)] is\n"
+      "  (None | Array[Drop[S[B[X] ref]]] | Array[S[K ref]])\n"
+      "type S[X: (T1 ref & T2 #any)] is\n"
+      "  (None | Array[Drop[T[B[X] ref]]] | Array[T[K ref]])",
+      "T[K ref]", "S[K ref]"},
+    {"type T[X: (T1 #any & T2 #any)] is\n"
+      "  (None | Array[Drop[S[B[X] ref]]] | Array[S[K ref]])\n"
+      "type S[X: T1 #any] is\n"
+      "  (None | Array[Drop[T[B[X] ref]]] | Array[T[K ref]])",
+      "T[K ref]", "S[K ref]"},
+    {"type T[X: (T1 ref | U8)] is\n"
+      "  (None | Array[Drop[S[B[X] ref]]] | Array[S[K ref]])\n"
+      "type S[X: T1 ref] is\n"
+      "  (None | Array[Drop[T[B[X] ref]]] | Array[T[K ref]])",
+      "T[K ref]", "S[K ref]"},
+
+    // They have the same one, and no type in the constraint fits it.
+    {"type T[X: WithCreate ref] is\n"
+      "  (None | Array[Drop[S[B[X] ref]]] | Array[S[K ref]])\n"
+      "type S[X: WithCreate ref] is\n"
+      "  (None | Array[Drop[T[B[X] ref]]] | Array[T[K ref]])",
+      "T[K ref]", "S[K ref]"},
+    {"type T[X: Same[X] #any] is\n"
+      "  (None | Array[Drop[S[B[X] ref]]] | Array[S[K ref]])\n"
+      "type S[X: Same[X] #any] is\n"
+      "  (None | Array[Drop[T[B[X] ref]]] | Array[T[K ref]])",
+      "T[K ref]", "S[K ref]"},
+
+    // X and Y change places, and have different constraints.
+    {"type T[X: WithCreate ref, Y: (WithCreate ref & T1 ref)] is\n"
+      "  (None | Array[Drop[T[B[Y] ref, B[X] ref]]])",
+      "T[K ref, K ref]", NULL},
+
+    // The compiler puts what W stands for in the place of W, as the whole body
+    // and in a type argument of an alias that stands for it.
+    {"type W[X: WithCreate ref, R] is (None | Array[R])\n"
+      "type T[X: WithCreate ref] is W[B[X] ref, (X | Drop[T[B[X] ref]])]",
+      "T[K ref]", NULL},
+    {"type W[X: WithCreate ref, R] is (None | Array[R])\n"
+      "type T[X: WithCreate ref] is\n"
+      "  Second[U8, W[B[X] ref, (X | Drop[T[B[X] ref]])]]",
+      "T[K ref]", NULL},
+    {"type W[X: WithCreate ref, R] is (None | Array[R])\n"
+      "type T[X: WithCreate ref] is\n"
+      "  (None | Array[Second[U8, W[B[X] ref, (X | Drop[T[B[X] ref]])]]])",
+      "T[K ref]", NULL}
+  };
+
+  for(const auto& c : cases)
+  {
+    std::string src = std::string(
+      "trait T1\n"
+      "trait T2\n"
+      "interface Same[A]\n"
+      "  fun same(that: box->A): Bool\n"
+      "interface WithCreate\n"
+      "  new create()\n"
+      "class K is (T1 & T2)\n"
+      "  new create() => None\n"
+      "  fun same(that: box->K): Bool => true\n"
+      "class K2\n"
+      "class B[A] is (T1 & T2)\n"
+      "  new create() => None\n"
+      "  fun same(that: box->B[A]): Bool => true\n"
+      "type Drop[X] is None\n"
+      "type Second[X, Y] is Y\n") + c.aliases + "\n"
+      "class G\n"
+      "  fun get(a: " + c.type + ") => None\n"
+      "  fun each(a: Array[" + c.type + "]) =>\n"
+      "    for x in a.values() do\n"
+      "      let get' = this~get(x)\n"
+      "      get'()\n"
+      "      let l = {ref()(x) => match x | None => None end}\n"
+      "      l()\n";
+
+    if(c.next != NULL)
+    {
+      src += std::string("      match x\n"
+        "      | let b: Array[") + c.next + "] =>\n"
+        "        for y in b.values() do\n"
+        "          let l' = {ref()(y) => match y | None => None end}\n"
+        "          l'()\n"
+        "        end\n"
+        "      end\n";
+    }
+
+    src += "    end\n"
+      "actor Main\n"
+      "  new create(env: Env) => None\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    DO(test_compile(src.c_str(), "verify"));
+  }
+}
+
+TEST_F(RecursiveTypeAliasTest, ReplacementOfAnAliasThatForwards)
+{
+  // The compiler puts what Forward stands for in its place, and that's another
+  // reference that it replaces the same way.
+  const char* defs[] =
+  {
+    "type U[Y: S val] is (K | Y | L[D[T[K, Forward[Y, Last[Y, Y]]]]])\n"
+    "type T[X: S val, Y: S val] is (K | X | L[U[Y]])\n",
+
+    "type U[X: S val, Y: S val] is\n"
+    "  (K | Y | L[D[T[U[Y, K], Forward[Y, Last[X, X]]]]])\n"
+    "type T[X: S val, Y: S val] is (K | X | L[U[Y, Y]])\n",
+
+    "type U[X: S val, Y: S val] is\n"
+    "  (K | Y | L[D[T[X, Forward[Y, Last[X, X]]]]])\n"
+    "type T[X: S val, Y: S val] is (K | X | L[U[Y, Y]])\n",
+
+    "type U[X: S val, Y: S val] is\n"
+    "  (K | Y | L[D[T[U[Y, K], Forward[Y, Last[X, X]]]]])\n"
+    "type T[X: S val, Y: S val] is (K | L[U[Y, Y]])\n",
+
+    // The type argument after it grows too.
+    "type T[X: S val, Y: S val] is\n"
+    "  (X | None | L[T[Forward[X, K], Forward[Y, K]]])\n",
+    "type T[X: S val, Y: S val] is\n"
+    "  (X | None | Array[T[Forward[X, K], Last[Y, K]]])\n"
+  };
+
+  for(const char* def : defs)
+  {
+    SCOPED_TRACE(def);
+    TearDown();
+    SetUp();
+    DO(test_compile((std::string(
+      "trait val S\n"
+      "class val K is S\n"
+      "class val L[A: Any #any] is S\n"
+      "type D[A: S val] is K\n"
+      "type Last[A: S val, B: S val] is (B | K)\n"
+      "type Forward[A: S val, B: S val] is Last[A, B]\n") + def +
+      "class C\n"
+      "  fun f(a: T[K, K]) => None\n"
+      "  fun g[A: S val](a: Array[T[A, K]]): Array[T[A, K]] => a\n"
+      "actor Main\n"
+      "  new create(env: Env) => None\n").c_str(), "verify"));
+  }
+}
+
+TEST_F(RecursiveTypeAliasTest, ReplacementBesideAReferenceToTheAliasItself)
+{
+  // H ignores a type argument with T in it, and uses another one. What H stands
+  // for changes the capability of T or compares it, and that unfolds T.
+  const char* defs[] =
+  {
+    "type H[A: S val, B] is (B | None)\n"
+    "type T[X] is (None | Array[T[D[X, U8]]] | Array[H[L[T[X]], T[X]]!])\n",
+    "type H[A: S val, B] is (B | None)\n"
+    "type T[X] is (None | Array[T[D[X, U8]]] | Array[H[L[T[X]], T[X]] box])\n",
+    "type H[A: S val, B] is Array[B!]\n"
+    "type T[X] is (None | Array[T[D[X, U8]]] | Array[H[L[T[X]], T[X]]])\n",
+    "type H[A: S val, B] is Array[B box]\n"
+    "type T[X] is (None | Array[T[D[X, U8]]] | Array[H[L[T[X]], T[X]]])\n",
+
+    // The type argument that H ignores grows too.
+    "type H[A: S val, B] is (B | None)\n"
+    "type T[X] is\n"
+    "  (None | Array[T[D[X, U8]]] | Array[H[L[T[D[X, U8]]], T[X]]!])\n",
+    "type H[A: S val, B] is Array[B!]\n"
+    "type T[X] is\n"
+    "  (None | Array[T[D[X, U8]]] | Array[H[L[T[Array[X]]], T[X]]])\n"
+  };
+
+  for(const char* def : defs)
+  {
+    SCOPED_TRACE(def);
+    TearDown();
+    SetUp();
+    DO(test_compile((std::string(
+      "trait val S\n"
+      "class val K is S\n"
+      "class val L[A: Any #any] is S\n"
+      "type D[X, Y] is (Y | None)\n") + def +
+      "class C\n"
+      "  fun f(a: T[U8]) => None\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    let x: T[U8] = None\n").c_str(), "verify"));
+  }
+}
+
+// The type arguments that D ignores would get six times or four times as large
+// with each step, for each of the references.
+TEST_F(RecursiveTypeAliasTest, UnusedTypeArgumentsThatGrowFastDontUseAllMemory)
+{
+  std::string arg = "D[(Array[X] | Array[Y] | Array[Z] | Array[P] | Array[Q] | "
+    "Array[R]), U8]";
+  std::string args = arg;
+
+  for(int i = 1; i < 6; i++)
+    args += ", " + arg;
+
+  std::string aliases[] =
+  {
+    // The check of the capabilities in an alias takes these steps too.
+    "type T[X, Y, Z, P, Q, R] is (None | Array[T[" + args + "] val] | "
+      "D[X, U8])\n"
+    "type V is T[U8, U8, U8, U8, U8, U8]\n",
+
+    "type T[X, Y, Z] is (None\n"
+    "  | Array[T[D[(X, Y, Z), U8], X, Y]] | Array[T[D[(X, Y, Z), U16], X, Y]]\n"
+    "  | Array[T[D[(X, Y, Z), U32], X, Y]]\n"
+    "  | Array[T[D[(X, Y, Z), U64], X, Y]])\n"
+    "type V is T[U8, U8, U8]\n"
+  };
+
+  for(const std::string& def : aliases)
+  {
+    SCOPED_TRACE(def);
+    TearDown();
+    SetUp();
+    DO(test_compile(("type D[X, Y] is (Y | None)\n" + def +
+      "class C\n"
+      "  fun f(a: V) => None\n"
+      "actor Main\n"
+      "  new create(env: Env) => None\n").c_str(), "verify"));
+  }
+}
+
+TEST_F(RecursiveTypeAliasTest, UnusedTypeArgumentWithADependentConstraint)
+{
+  // The type arguments have to fit each other each time.
+  struct
+  {
+    const char* alias;
+    const char* use;
+  } cases[] =
+  {
+    // Y and Z change places, so the type argument for X can't stay the same.
+    {"type T[X: Box2[Y] #any, Y, Z] is (None | Array[T[D[X, Box2[Z]], Z, Y]])",
+      "T[Box8, U8, U16]"},
+
+    // The constraint of Y depends on the type parameter that grows.
+    {"type T[X, Y: Box2[X] #any] is (None | Array[T[D[X, U8], Box8]])",
+      "T[U16, Box2[U16]]"},
+    {"type T[X, Y: Box2[X] #any] is\n"
+      "  (None | Array[T[D[X, U8], Box2[D[X, U8]]]])",
+      "T[U16, Box2[U16]]"},
+
+    // Two aliases.
+    {"type T[X, Y: Box2[X] #any] is (None | Array[S[D[X, U8], Box8]])\n"
+      "type S[X, Y: Box2[X] #any] is (None | Array[T[D[X, U8], Box8]])",
+      "T[U16, Box2[U16]]"}
+  };
+
+  for(const auto& c : cases)
+  {
+    std::string src = std::string(
+      "interface Box2[A]\n"
+      "  fun get(): A\n"
+      "class Box8 is Box2[U8]\n"
+      "  fun get(): U8 => 0\n"
+      "type D[X, Y] is (Y | Y)\n") + c.alias + "\n"
+      "class G\n"
+      "  fun get(a: " + c.use + ") => None\n"
+      "  fun each(a: Array[" + c.use + "]) =>\n"
+      "    for x in a.values() do\n"
+      "      let l = {ref()(x) => match x | None => None end}\n"
+      "      l()\n"
+      "      match x\n"
+      "      | let b: Array[" + c.use + "] => None\n"
+      "      else\n"
+      "        None\n"
+      "      end\n"
+      "    end\n"
+      "actor Main\n"
+      "  new create(env: Env) => None\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    DO(test_compile(src.c_str(), "verify"));
+  }
+}
+
+TEST_F(RecursiveTypeAliasTest, ErrorInAnUnusedTypeArgumentThatGrows)
+{
+  // The type argument for T is a (U8 | None), so it isn't a T1.
+  const char* constraint[] = {"type argument is outside its constraint", NULL};
+  DO(test_expected_errors(
+    "trait T1\n"
+    "type D[X: T1, Y] is (Y | None)\n"
+    "type T[X: T1] is (None | Array[T[D[X, U8]]])\n"
+    "class K is T1\n"
+    "class C\n"
+    "  fun f(a: T[K]) => None\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n", "expr", constraint));
+
+  // The type argument that T passes to itself is a union, so it can't be a
+  // viewpoint. The one that the program writes can.
+  const char* later[] = {"can't be a viewpoint", NULL};
+  TearDown();
+  SetUp();
+  DO(test_expected_errors(
+    "type D[X, Y] is (Y | None)\n"
+    "type Drop[X] is None\n"
+    "type T[X] is\n"
+    "  (None | Array[Drop[X->U8]] | Array[T[D[X, (U8, U8)]]])\n"
+    "class C\n"
+    "  fun f(a: T[String]) => None\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n", "expr", later));
+
+  const char* viewpoint[] = {"(U8 val, U8 val) can't be a viewpoint", NULL};
+  TearDown();
+  SetUp();
+  DO(test_expected_errors(
+    "type D[X, Y] is (Y | None)\n"
+    "type T[X] is (None | Array[T[D[X->U8, U8]]])\n"
+    "class C\n"
+    "  fun f(a: T[(U8, U8)]) => None\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n", "expr", viewpoint));
 }
 
 // An alias passes itself to an alias that puts a capability, a `^` or a `!` on

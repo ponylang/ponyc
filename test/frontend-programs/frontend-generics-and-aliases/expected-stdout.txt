@@ -96,5 +96,10 @@ capability-on-alias-with-tuple: 4
 capability-on-alias-with-tuple: none
 capability-on-alias-with-tuple: same type
 capability-set-from-alias-as-type-argument: 7
+unused-type-argument-that-grows: same type
+unused-type-argument-that-grows: same type
+unused-type-argument-that-grows: same type
+unused-type-argument-that-grows: another type
+unused-type-argument-that-grows: 2
 generic-call-on-intersection-with-member-that-cannot-take-type-argument: any argument
 capability-on-alias-in-message: 5

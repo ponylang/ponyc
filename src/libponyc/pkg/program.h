@@ -269,6 +269,43 @@ void program_set_simplify_failed(ast_t* anchor, bool failed);
 void program_set_alias_param_paths(ast_t* def, uint16_t* paths, size_t count);
 const uint16_t* program_alias_param_paths(ast_t* def);
 
+/**
+ * Whether a type parameter of an alias would get a larger type argument each
+ * time a recursive alias is unfolded, and what to replace that by.
+ */
+typedef struct alias_param_growth_t
+{
+  // 0, or a number if unfolding the aliases would give the type parameter back
+  // to itself in a larger type argument. Type parameters on the same cycles
+  // have the same number.
+  size_t cycle;
+
+  // A type for a type argument that no alias uses, or NULL if an alias uses it.
+  // `none_fits` is whether it's None because the constraint accepts any type.
+  ast_t* unused_type;
+  bool none_fits;
+} alias_param_growth_t;
+
+typedef struct alias_growth_t
+{
+  ast_t* def;
+  alias_param_growth_t* params;
+  size_t count;
+
+  // Whether one of the type parameters is on such a cycle.
+  bool grows;
+} alias_growth_t;
+
+/** Takes `params` and the types in it. */
+void program_set_alias_growth(ast_t* def, alias_param_growth_t* params,
+  size_t count, bool grows);
+
+/**
+ * NULL until PASS_TYPEALIAS_RECURSION accepts the program's aliases. Also NULL
+ * if `def` has no type parameters, or if no type argument would get larger.
+ */
+const alias_growth_t* program_alias_growth(ast_t* def);
+
 /** Whether a type alias definition is a renaming, as typealias_record_renames
  * defines it, and which type parameter it renames: `index` is that type
  * parameter's position, or SIZE_MAX when the alias is not a renaming. Returns
