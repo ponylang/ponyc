@@ -13,6 +13,7 @@
 #include "../pass/sugar.h"
 #include "../pkg/ifdef.h"
 #include "../type/assemble.h"
+#include "../type/isect.h"
 #include "../type/lookup.h"
 #include "../type/reify.h"
 #include "../type/sanitise.h"
@@ -889,6 +890,21 @@ static bare_branches_t combine_same_signature(pass_opt_t* opt, ast_t* control,
   return result;
 }
 
+typedef enum members_fit_t
+{
+  // `control` isn't an argument of a call on a union whose members take types
+  // that can't be combined, or one of those types can't be consumed.
+  MEMBERS_NONE,
+  MEMBERS_FIT,
+  MEMBERS_DONT_FIT
+} members_fit_t;
+
+// Whether each branch of `control`, an iftype, fits each of the types that the
+// members of a union take (`members` from control_declared_target). If not,
+// adds to `errorf` why.
+static members_fit_t iftype_fits_members(pass_opt_t* opt, ast_t* control,
+  errorframe_t* errorf);
+
 // The most specific type in `types`, a union of types to choose from (see
 // is_one_of_types), that all of the branches `branches` of `control` fit. NULL
 // if they fit none, or if they fit several and none of those is a subtype of
@@ -1011,6 +1027,16 @@ bool control_combine_bare_branches(pass_opt_t* opt, ast_t* control)
 
   const char* expected = NULL;
   const char* why_not = NULL;
+
+  // An iftype whose branches fit each of the types that a union's members take
+  // needs no combined type. control_value_type_ok accepts its type as it is.
+  if(!ok && (result != BARE_BRANCHES_ERROR) &&
+    (ast_id(control) == TK_IFTYPE_SET) &&
+    (iftype_fits_members(opt, control, NULL) == MEMBERS_FIT))
+  {
+    ast_free_unattached(branches);
+    return true;
+  }
 
   if((result == BARE_BRANCHES_DIFFER) || (result == BARE_BRANCHES_PRIVATE))
   {
@@ -1200,11 +1226,14 @@ static bool branch_value_fits(pass_opt_t* opt, ast_t* value, ast_t* type,
     return ffi_void_star_param(target, type, opt) ||
       value_type_fits(type, target, false, errorf, opt);
 
-  ast_t* recovered = (value != NULL) ?
+  bool recover = (fit == CONTROL_FIT_NORMAL) || (fit == CONTROL_FIT_BARE);
+  bool bare = (fit == CONTROL_FIT_BARE) || (fit == CONTROL_FIT_BARE_MEMBER);
+  ast_t* recovered = (recover && (value != NULL)) ?
     recovered_newref_type(target, value, opt) : NULL;
   bool fits = value_type_fits((recovered != NULL) ? recovered : type, target,
-    fit == CONTROL_FIT_BARE, errorf, opt);
+    bare, errorf, opt);
   ast_free_unattached(recovered);
+
   return fits;
 }
 
@@ -1248,7 +1277,11 @@ static bool branch_check_fit(pass_opt_t* opt, ast_t* branch, ast_t* target,
 
   errorframe_t info = NULL;
 
-  if(branch_value_fits(opt, value, branch_type, target, fit,
+  // The type of an iftype that has no valid type of its own doesn't count.
+  // Check its branches, which also gives it a type if `retype` is true.
+  bool no_own_type = !in_non_iftype && iftype_used_declared_target(branch);
+
+  if(!no_own_type && branch_value_fits(opt, value, branch_type, target, fit,
     (errorf != NULL) ? &info : NULL))
     return true;
 
@@ -1674,6 +1707,34 @@ static ast_t* consume_assign_target(pass_opt_t* opt, ast_t* declared)
   return target;
 }
 
+bool param_types_dont_combine(pass_opt_t* opt, ast_t* type, ast_t* consumed)
+{
+  return (ast_id(type) == TK_ISECTTYPE) &&
+    ((consumed == NULL) || !isect_types_valid(consumed, opt));
+}
+
+// A TK_ISECTTYPE of the members of the intersection `type`, each consumed. NULL
+// if one of them can't be.
+static ast_t* consume_members(ast_t* type, pass_opt_t* opt)
+{
+  ast_t* members = ast_from(type, TK_ISECTTYPE);
+
+  for(ast_t* c = ast_child(type); c != NULL; c = ast_sibling(c))
+  {
+    ast_t* member = consume_type(c, TK_NONE, false, NULL, opt);
+
+    if(member == NULL)
+    {
+      ast_free_unattached(members);
+      return NULL;
+    }
+
+    ast_append(members, (member == c) ? ast_dup(c) : member);
+  }
+
+  return members;
+}
+
 // The type that the taker of the value of `control` checks it against, when
 // the value goes to a declared type. Without `through_control`, only sequences
 // that end in it and branches of other iftypes can be between `control` and
@@ -1687,10 +1748,19 @@ static ast_t* consume_assign_target(pass_opt_t* opt, ast_t* declared)
 // declared type, if it is an FFI argument without a declared fixed positional
 // parameter, or if the taker consumes the declared type and the declared type
 // can't be consumed. The caller frees the result.
+//
+// With `members`, the result is also NULL if the value is an argument of a
+// TK_CALL and param_types_dont_combine holds for the declared type. Then
+// `*members` is a TK_ISECTTYPE of the members of the declared type, each
+// consumed, or NULL if one of them can't be. The value has to fit each of them.
+// `*members` is NULL in every other case. The caller frees it.
 static ast_t* control_declared_target(pass_opt_t* opt, ast_t* control,
   bool partial, bool through_control, ast_t** call,
-  antecedent_call_target_t* call_target)
+  antecedent_call_target_t* call_target, ast_t** members)
 {
+  if(members != NULL)
+    *members = NULL;
+
   if(call != NULL)
     *call = NULL;
 
@@ -1785,6 +1855,7 @@ static ast_t* control_declared_target(pass_opt_t* opt, ast_t* control,
   // is checked against the result type as each iftype around it narrows it.
   ast_t* stop = taker;
   bool consumed = true;
+  ast_t* taker_call = NULL;
 
   switch(ast_id(taker))
   {
@@ -1802,7 +1873,7 @@ static ast_t* control_declared_target(pass_opt_t* opt, ast_t* control,
     case TK_NAMEDARG:
     case TK_UPDATEARG:
     {
-      ast_t* taker_call = ast_parent(taker);
+      taker_call = ast_parent(taker);
 
       if(ast_id(taker) != TK_POSITIONALARGS)
         taker_call = ast_parent(taker_call);
@@ -1857,6 +1928,15 @@ static ast_t* control_declared_target(pass_opt_t* opt, ast_t* control,
   if(target == declared)
     target = ast_dup(declared);
 
+  if((members != NULL) && (taker_call != NULL) &&
+    (ast_id(taker_call) == TK_CALL) &&
+    param_types_dont_combine(opt, declared, target))
+  {
+    ast_free_unattached(target);
+    target = NULL;
+    *members = consume_members(declared, opt);
+  }
+
   // The copy's scope can point into `owner`.
   if(target != NULL)
     ast_set_scope(target, NULL);
@@ -1865,6 +1945,9 @@ static ast_t* control_declared_target(pass_opt_t* opt, ast_t* control,
 
   if(target != NULL)
     control_narrow_by_enclosing_iftypes(target, narrow_from, stop);
+
+  if((members != NULL) && (*members != NULL))
+    control_narrow_by_enclosing_iftypes(*members, narrow_from, stop);
 
   return target;
 }
@@ -1880,6 +1963,36 @@ static control_fit_t fit_for_taker(pass_opt_t* opt, ast_t* call)
     return CONTROL_FIT_FFI;
 
   return is_bare_call(opt, call) ? CONTROL_FIT_BARE : CONTROL_FIT_NORMAL;
+}
+
+// As fit_for_taker, for the types in `members` from control_declared_target.
+static control_fit_t fit_for_member(pass_opt_t* opt, ast_t* call)
+{
+  return is_bare_call(opt, call) ? CONTROL_FIT_BARE_MEMBER :
+    CONTROL_FIT_MEMBER;
+}
+
+static members_fit_t iftype_fits_members(pass_opt_t* opt, ast_t* control,
+  errorframe_t* errorf)
+{
+  pony_assert(ast_id(control) == TK_IFTYPE_SET);
+
+  ast_t* call;
+  ast_t* members;
+  ast_t* target = control_declared_target(opt, control, false, false, &call,
+    NULL, &members);
+  ast_free_unattached(target);
+
+  if(members == NULL)
+    return MEMBERS_NONE;
+
+  bool ok = true;
+
+  for(ast_t* m = ast_child(members); ok && (m != NULL); m = ast_sibling(m))
+    ok = iftype_fits(opt, control, m, fit_for_member(opt, call), errorf);
+
+  ast_free_unattached(members);
+  return ok ? MEMBERS_FIT : MEMBERS_DONT_FIT;
 }
 
 typedef struct post_recovery_ctx_t
@@ -2045,7 +2158,7 @@ bool control_value_type_ok(pass_opt_t* opt, ast_t* control)
     {
       antecedent_call_target_t call_target = ANTECEDENT_TARGET_NONE;
       ast_t* target = control_declared_target(opt, control, false, false, NULL,
-        &call_target);
+        &call_target, NULL);
 
       if((target != NULL) || (call_target != ANTECEDENT_TARGET_NONE))
       {
@@ -2088,9 +2201,26 @@ bool control_value_type_ok(pass_opt_t* opt, ast_t* control)
     }
   }
 
+  if(is_iftype)
+  {
+    switch(iftype_fits_members(opt, control, &why))
+    {
+      case MEMBERS_NONE:
+        break;
+
+      case MEMBERS_FIT:
+        iftype_mark_declared_target(control);
+        return true;
+
+      case MEMBERS_DONT_FIT:
+        report_forbidden_member(opt, control, type, kind, &why);
+        return false;
+    }
+  }
+
   ast_t* call;
   ast_t* target = control_declared_target(opt, control, false, !is_iftype,
-    &call, NULL);
+    &call, NULL, NULL);
 
   if(!is_iftype && (target != NULL) && (call != NULL) &&
     ((ast_id(call) == TK_FFICALL) || call_is_partial_app(opt, call)))
@@ -2266,9 +2396,45 @@ static ast_t* iftype_write_branch_type_impl(pass_opt_t* opt, ast_t* type,
   // A `break` value goes to a loop, not to where the iftype's value goes.
   errorframe_t why = NULL;
   ast_t* call = NULL;
+  ast_t* members = NULL;
   ast_t* target = (allow_declared && (ast_id(result) == TK_IFTYPE_SET)) ?
-    control_declared_target(opt, ast_parent(owner), true, false, &call, NULL) :
-    NULL;
+    control_declared_target(opt, ast_parent(owner), true, false, &call, NULL,
+      &members) : NULL;
+
+  if(members != NULL)
+  {
+    ast_t* leaf = branch_value(value);
+    control_fit_t fit = fit_for_member(opt, call);
+    bool ok = true;
+
+    for(ast_t* m = ast_child(members); ok && (m != NULL); m = ast_sibling(m))
+    {
+      // The condition holds in the branch, so `m` has its narrowings there.
+      ast_t* store = typeparam_narrowing_store(owner);
+      ast_t* narrowed = ast_dup(m);
+
+      if(ast_id(store) != TK_NONE)
+        typeparam_narrow(narrowed, store);
+
+      errorframe_t* errorf = report ? &why : NULL;
+      ok = branch_value_fits(opt, leaf, type, narrowed, fit, errorf) ||
+        iftype_fits(opt, leaf, narrowed, fit, errorf);
+      ast_free_unattached(narrowed);
+    }
+
+    ast_free_unattached(members);
+
+    if(ok)
+    {
+      if(used_declared != NULL)
+        *used_declared = true;
+
+      // The returned type isn't valid outside the branch. No value is converted
+      // to it: the call either gives the iftype another type, or uses the type
+      // of the branch that is taken (iftype_mark_taken_branch).
+      return typeparam_write_parents(type, owner);
+    }
+  }
 
   if(target != NULL)
   {
@@ -2439,7 +2605,7 @@ bool expr_iftype(pass_opt_t* opt, ast_t* ast)
   {
     antecedent_call_target_t call_target = ANTECEDENT_TARGET_NONE;
     ast_t* target = control_declared_target(opt, ast, true, false, NULL,
-      &call_target);
+      &call_target, NULL);
 
     if((target != NULL) || (call_target != ANTECEDENT_TARGET_NONE))
     {

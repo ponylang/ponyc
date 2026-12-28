@@ -22,7 +22,10 @@ bool expr_iftype(pass_opt_t* opt, ast_t* ast);
  * bare types alone, when the program uses the expression's value:
  * - If the branches have one bare signature, the type is the bare lambda type
  *   of that signature. A signature whose method name is private has no bare
- *   lambda type, and the next rule applies to it.
+ *   lambda type, and the next rules apply to it.
+ * - Otherwise, if `control` is an iftype that is an argument of a call on a
+ *   union whose members take types that can't be combined, and every branch
+ *   fits each of those types, returns true and leaves the type as it is.
  * - Otherwise, if every branch fits the type that the expression's context
  *   expects, such as the declared type of the local that takes the value, the
  *   type is that type.
@@ -99,8 +102,12 @@ bool control_type_members_ok(pass_opt_t* opt, ast_t* control, ast_t* type,
  * branches have types. Otherwise, if each branch fits the declared target type
  * (and for a non-iftype control expression, constructor recovery eliminates the
  * forbidden union), sets the type of `control` to that target type and returns
- * true. In every other case, reports an error and returns false, and the caller
- * must replace the type of `control`.
+ * true. If `control` is an iftype that is an argument of a call on a union,
+ * there might not be one target type, because the types that the union's
+ * members take can't always be combined. If each branch then fits each of those
+ * types, returns true and leaves the type of `control` as it is, although it
+ * isn't valid. In every other case, reports an error and returns false, and the
+ * caller must replace the type of `control`.
  */
 bool control_value_type_ok(pass_opt_t* opt, ast_t* control);
 
@@ -112,7 +119,13 @@ typedef enum
 {
   CONTROL_FIT_NORMAL,
   CONTROL_FIT_BARE,
-  CONTROL_FIT_FFI
+  CONTROL_FIT_FFI,
+
+  // As CONTROL_FIT_NORMAL and CONTROL_FIT_BARE, for a target that is the type
+  // that one member of a union takes, when the types that the members take
+  // can't be combined into one. Constructor calls aren't recovered then.
+  CONTROL_FIT_MEMBER,
+  CONTROL_FIT_BARE_MEMBER
 } control_fit_t;
 
 /**
@@ -136,12 +149,12 @@ ast_t* iftype_of_value(ast_t* value);
  * `*errorf` is NULL; otherwise leaves `*errorf` unchanged. `errorf` can be
  * NULL. For CONTROL_FIT_NORMAL and CONTROL_FIT_BARE, a branch that is a
  * constructor call can fit once it is recovered (recovered_newref_type).
- * CONTROL_FIT_BARE also uses the bare-call `Pointer[None]` rule
- * (value_type_fits). CONTROL_FIT_FFI applies only to direct `iftype`
- * expressions, uses the FFI `Pointer[None]` rule (ffi_void_star_param),
- * rejects a branch that ffi_type_ok rejects, does not recover constructor
- * calls, and on success sets AST_FLAG_FFI_BRANCHES on matched TK_IFTYPE_SET
- * nodes.
+ * CONTROL_FIT_BARE and CONTROL_FIT_BARE_MEMBER also use the bare-call
+ * `Pointer[None]` rule (value_type_fits). CONTROL_FIT_FFI applies only to
+ * direct `iftype` expressions, uses the FFI `Pointer[None]` rule
+ * (ffi_void_star_param), rejects a branch that ffi_type_ok rejects, does not
+ * recover constructor calls, and on success sets AST_FLAG_FFI_BRANCHES on
+ * matched TK_IFTYPE_SET nodes.
  */
 bool control_retype_to_fit(pass_opt_t* opt, ast_t* value, ast_t* target,
   control_fit_t fit, errorframe_t* errorf);
@@ -163,15 +176,24 @@ bool control_or_newref_fits(pass_opt_t* opt, ast_t* value, ast_t* target,
   errorframe_t* errorf);
 
 /**
- * Whether `value` is an iftype (possibly in sequences) that fell back to its
- * declared target, at the top level or in any nested non-jumping branch,
- * because its own type wasn't valid.
+ * Whether iftype_mark_declared_target marked `value`, an iftype (possibly in
+ * sequences), or an iftype in any nested non-jumping branch of it.
  */
 bool iftype_used_declared_target(ast_t* value);
 
 /**
+ * Whether `type`, the type of a parameter, is an intersection that a value
+ * can't have: it isn't valid, or it can't be consumed. The parameter of a call
+ * on a union has such a type if the types that the union's members take can't
+ * be combined. An argument then has to fit each member of the intersection.
+ * `consumed` is what consume_type gives for `type`, or NULL.
+ */
+bool param_types_dont_combine(pass_opt_t* opt, ast_t* type, ast_t* consumed);
+
+/**
  * Record that `ast` (when it is a `TK_IFTYPE_SET`) had no valid type of its
- * own and fell back to its declared target.
+ * own, but its branches fit its declared target, or each of the types that the
+ * members of a union take.
  */
 void iftype_mark_declared_target(ast_t* ast);
 
@@ -225,10 +247,15 @@ bool value_type_safe(pass_opt_t* opt, ast_t* value, ast_t* type,
  * the expression outside the branch that takes the value, such as the iftype,
  * a loop, or another control structure. If `result` is an iftype, a part of the
  * value that no type outside the branch describes gets the declared type that
- * it goes directly to, if it fits that in the branch. When there is no such
- * type and the result is used, returns NULL, and reports an error if `report`
- * is set. An unused result can't carry the value anywhere, so then the type is
- * written with each narrowing as its parent.
+ * it goes directly to, if it fits that in the branch.
+ *
+ * If the value is an argument of a call on a union whose members take types
+ * that can't be combined, there is no such type. If the value fits each of
+ * those types in the branch, the type is then written with each narrowing as
+ * its parent, although that isn't a valid type. In every other case without
+ * such a type, if the result is used, returns NULL, and reports an error if
+ * `report` is set. An unused result can't carry the value anywhere, so then
+ * the type is also written with each narrowing as its parent.
  */
 ast_t* iftype_write_branch_type(pass_opt_t* opt, ast_t* type,
   ast_t* owner, ast_t* value, ast_t* result, bool report);
@@ -237,10 +264,10 @@ ast_t* iftype_write_branch_type(pass_opt_t* opt, ast_t* type,
  * `type`, the type of `value` at `from`, written for use outside each iftype
  * whose then branch holds `from`, below `stop`, innermost first, as
  * iftype_write_branch_type writes it. NULL if one of them returns NULL. When
- * `allow_declared` is false, does not fall back to the enclosing iftype's
- * declared target (use for subexpression or trial checks). When `used_declared`
- * is non-NULL, sets `*used_declared` to true if any step falls back to the
- * declared target (never clears it).
+ * `allow_declared` is false, uses neither the declared target nor the types
+ * that the members of a union take (use for subexpression or trial checks).
+ * When `used_declared` is non-NULL, sets `*used_declared` to true if any step
+ * uses one of these (never clears it).
  */
 ast_t* iftype_write_leaving(pass_opt_t* opt, ast_t* type, ast_t* from,
   ast_t* stop, ast_t* value, ast_t* result, bool allow_declared, bool report,
