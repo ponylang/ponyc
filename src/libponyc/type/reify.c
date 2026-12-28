@@ -5410,6 +5410,36 @@ static bool is_array_init_typeparam(ast_t* typeparam, pass_opt_t* opt)
     ast_in_builtin(entity);
 }
 
+// Whether `typearg` is `typeparam` itself. An iftype can narrow a type
+// parameter, but it's still the same type.
+static bool is_own_typearg(ast_t* typeparam, ast_t* typearg)
+{
+  return is_plain_typeparamref(typearg) &&
+    (typeparam_root((ast_t*)ast_data(typearg)) == typeparam_root(typeparam));
+}
+
+// Whether `type`, from the constraint of one of `typeparams`, names one of them
+// that gets a type argument other than itself.
+static bool names_replaced_typeparam(ast_t* type, ast_t* typeparams,
+  ast_t* typeargs)
+{
+  if(ast_id(type) == TK_TYPEPARAMREF)
+  {
+    ast_t* typearg = find_typearg(type, typeparams, typeargs);
+
+    return (typearg != NULL) &&
+      !is_own_typearg((ast_t*)ast_data(type), typearg);
+  }
+
+  for(ast_t* child = ast_child(type); child != NULL; child = ast_sibling(child))
+  {
+    if(names_replaced_typeparam(child, typeparams, typeargs))
+      return true;
+  }
+
+  return false;
+}
+
 typearg_fault_t typearg_fault(ast_t* typeparam, ast_t* typearg,
   ast_t* typeparams, ast_t* typeargs, errorframe_t* errorf, pass_opt_t* opt)
 {
@@ -5424,8 +5454,12 @@ typearg_fault_t typearg_fault(ast_t* typeparam, ast_t* typearg,
       return TYPEARG_STRUCT;
   }
 
-  if(is_plain_typeparamref(typearg) &&
-    ((ast_t*)ast_data(typearg) == typeparam))
+  // A type parameter meets its own constraint, unless other type arguments
+  // change what the constraint means. The check below is stricter: it can reject
+  // a type parameter for the constraint that it has itself, such as
+  // `((C iso | C val) & T box)`.
+  if(is_own_typearg(typeparam, typearg) &&
+    !names_replaced_typeparam(ast_childidx(typeparam, 1), typeparams, typeargs))
     return TYPEARG_OK;
 
   if(!typearg_meets_constraint(typeparam, typearg, typeparams, typeargs,

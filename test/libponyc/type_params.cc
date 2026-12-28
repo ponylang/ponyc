@@ -9700,3 +9700,91 @@ TEST_F(TypeParamsTest, DefaultArgumentOnAnIntersectionHasOneError)
     "  fun g(): U8 => s().f()\n",
     "uses itself through default arguments");
 }
+
+TEST_F(TypeParamsTest, TypeParameterAsItsOwnTypeArgument)
+{
+  // A type parameter can be the type argument for itself. Its constraint can
+  // name another type parameter, and then that one needs a type argument with
+  // which the constraint still holds.
+  std::string prelude =
+    "interface Format1[A]\n"
+    "  fun fmt(a: A): String\n"
+    "interface HasText\n"
+    "  fun text(): String\n"
+    "interface Makes\n"
+    "  new val create()\n";
+
+  for(const char* program : {
+    "class Own[X, F: Format1[X] val]\n"
+      "  fun f() => Own[U64, F]",
+    "class Own[X, F: Format1[X] val]\n"
+      "  fun f(t: Own[U64, F]) => None",
+    "type Own[X, F: Format1[X] val] is (None | Array[Own[U64, F]])",
+    "trait Own[X, F: Format1[X] val]\n"
+      "  fun f(t: Own[U64, F])",
+    "class Own[X, F: Format1[X] val]\n"
+      "  fun f[Y]() => Own[Y, F]",
+    "class Own[X, F: Format1[X] val]\n"
+      "  fun f() => Own[Array[X], F]",
+    "class Own[X: Any #any, F: Format1[X] val]\n"
+      "  fun f() => Own[X tag, F]",
+    "class Own[X, F: X]\n"
+      "  fun f() => Own[U64, F]",
+    "class Own[X, F: (Format1[X] val & HasText val)]\n"
+      "  fun f() => Own[U64, F]"})
+  {
+    SCOPED_TRACE(program);
+    TearDown();
+    SetUp();
+    TEST_ERRORS_1((prelude + program).c_str(),
+      "type argument is outside its constraint");
+  }
+
+  for(const char* program : {
+    "class Own[X, F: Format1[X] val]\n"
+      "  fun f() => Own[X, F]",
+    "type Own[X, F: Format1[X] val] is (None | Array[Own[X, F]])",
+    "class Own[X, F: HasText val]\n"
+      "  fun f() => Own[U64, F]",
+    "class Own[X, F]\n"
+      "  fun f() => Own[U64, F]",
+    "class Own[X, F: X]\n"
+      "  fun f() => Own[X, F]",
+    "class Own[X: Format1[X] #read]\n"
+      "  fun f() => Own[X]",
+    "class C is HasText\n"
+      "  fun text(): String => \"\"\n"
+      "class Own[X: ((C iso | C val) & HasText box)]\n"
+      "  fun f() => Own[X]",
+    "class Own[X, F: ((Format1[X] iso | Format1[X] val) & HasText box)]\n"
+      "  fun f() => Own[X, F]",
+    "class Own[X, F: ((Format1[X] iso | Format1[X] val) & HasText box)]\n"
+      "  fun f() =>\n"
+      "    iftype X <: HasText val then Own[X, F] end",
+    "class Own[X: Format1[X] #any]\n"
+      "  fun f(t: Own[X]) => None",
+    "class Own[F: (Any val & Makes val)]\n"
+      "  fun f() => Own[F]",
+    "class Own[X, F: (Format1[X] val | None)]\n"
+      "  fun f() => Own[X, F]",
+    "class Own[X, F: Format1[X] val]\n"
+      "  fun f() =>\n"
+      "    iftype X <: HasText val then Own[X, F] end",
+    "class Own[X, F: ((Format1[X] iso | Format1[X] val) & HasText box)]\n"
+      "  fun f() =>\n"
+      "    iftype F <: HasText val then Own[X, F] end",
+    "primitive Own\n"
+      "  fun f[X, F: ((Format1[X] iso | Format1[X] val) & HasText box)](\n"
+      "    n: Bool): None\n"
+      "  =>\n"
+      "    if n then f[X, F](false) end",
+    "class Own[X, F: Format1[X] val]\n"
+      "  fun f() =>\n"
+      "    object fun g() => Own[X, F] end"})
+  {
+    SCOPED_TRACE(program);
+    TearDown();
+    SetUp();
+    TEST_COMPILE((prelude + program).c_str());
+  }
+}
