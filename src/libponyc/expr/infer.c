@@ -2742,28 +2742,27 @@ static bool expr_fits_trial(infer_call_t* call, ast_t* typeparam, ast_t* trial,
   lit_fallback_t fallback;
   lit_siblings_t with_fallback;
 
-  if((value != NULL) && (ast_id(value) == TK_IFTYPE_SET))
+  if((siblings != NULL) && (value != NULL))
+    siblings = lit_siblings_add(value, siblings, NULL, &fallback,
+      &with_fallback);
+
+  if(allow_direct_iftype && (value != NULL) &&
+    (ast_id(value) == TK_IFTYPE_SET))
   {
-    if(siblings != NULL)
-      siblings = lit_siblings_add(value, siblings, &fallback, &with_fallback);
+    AST_GET_CHILDREN(value, left_control, right);
+    ast_t* left = ast_childidx(left_control, 2);
 
-    if(allow_direct_iftype)
-    {
-      AST_GET_CHILDREN(value, left_control, right);
-      ast_t* left = ast_childidx(left_control, 2);
+    if(!ast_checkflag(left, AST_FLAG_JUMPS_AWAY) &&
+      !expr_fits_trial(call, typeparam, trial, param_type, left, left,
+        narrow_stop, true, as, siblings, opt))
+      return false;
 
-      if(!ast_checkflag(left, AST_FLAG_JUMPS_AWAY) &&
-        !expr_fits_trial(call, typeparam, trial, param_type, left, left,
-          narrow_stop, true, as, siblings, opt))
-        return false;
+    if(!ast_checkflag(right, AST_FLAG_JUMPS_AWAY) &&
+      !expr_fits_trial(call, typeparam, trial, param_type, right, narrow_from,
+        narrow_stop, true, as, siblings, opt))
+      return false;
 
-      if(!ast_checkflag(right, AST_FLAG_JUMPS_AWAY) &&
-        !expr_fits_trial(call, typeparam, trial, param_type, right, narrow_from,
-          narrow_stop, true, as, siblings, opt))
-        return false;
-
-      return true;
-    }
+    return true;
   }
 
   if(!is_type_literal(type))
@@ -2807,7 +2806,7 @@ static bool expr_fits_trial(infer_call_t* call, ast_t* typeparam, ast_t* trial,
     ast_t* p_elem = ast_child(param_type);
     ast_t* elem = ast_child(expr);
     lit_place_t place = {ast_childcount(expr), 0, NULL};
-    lit_siblings_t elem_siblings = {NULL, &place, false};
+    lit_siblings_t elem_siblings = {NULL, &place, false, false};
 
     if(siblings != NULL)
     {
@@ -3131,7 +3130,7 @@ static bool reject_default_for_literal(infer_call_t* call, ast_t* typeargs,
   ast_t* trial = ast_dup(typeargs);
   append_inferred(call, trial);
   infer_record_t* rejected = NULL;
-  lit_siblings_t siblings = {NULL, NULL, false};
+  lit_siblings_t siblings = {NULL, NULL, false, false};
 
   for(size_t i = 0; (rejected == NULL) && (i < own_count); i++)
   {
@@ -3415,7 +3414,7 @@ static fit_t typearg_fits_call(infer_call_t* call, ast_t* typeparam,
   ast_t* trial, ast_t* error_at, pass_opt_t* opt)
 {
   fit_t fit = FIT_YES;
-  lit_siblings_t whole = {NULL, NULL, true};
+  lit_siblings_t whole = {NULL, NULL, true, false};
 
   // The call can still accept a literal that misfits here. This check doesn't
   // recover every constructor call next to a literal, and `whole` makes it

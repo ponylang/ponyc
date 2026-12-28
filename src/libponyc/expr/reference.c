@@ -2102,8 +2102,11 @@ bool expr_digestof(pass_opt_t* opt, ast_t* ast)
   if(jumps_away_no_value(opt, expr, "the operand of digestof"))
     return false;
 
-  // A literal gets its type from the type its position expects, and digestof
-  // expects no type.
+  // digestof expects no type, so a literal can only get one from the other
+  // values of a control expression around it.
+  if(!coerce_literals_no_target(&expr, opt))
+    return false;
+
   if(is_type_literal(ast_type(expr)))
   {
     ast_error(opt->check.errors, expr,

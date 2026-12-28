@@ -571,7 +571,9 @@ bool expr_seq(pass_opt_t* opt, ast_t* ast)
       if(ast_checkflag(p, AST_FLAG_JUMPS_AWAY))
         continue;
       ok = false;
-    } else if(is_type_literal(p_type)) {
+    } else if(!coerce_literals_no_target(&p, opt)) {
+      ok = false;
+    } else if(is_type_literal(ast_type(p))) {
       ast_error(opt->check.errors, p, "Cannot infer type of unused literal");
       ok = false;
     }
@@ -599,7 +601,7 @@ bool expr_seq(pass_opt_t* opt, ast_t* ast)
   // sequence, so it's a branch of the whole `if` here.
   if(is_type_literal(ast_type(last)) &&
     may_have_no_value(ast_type(ast_type(last))) &&
-    !coerce_literals_to_siblings(last, opt))
+    !coerce_literals_no_target(&last, opt))
     return false;
 
   if((type == NULL) && may_have_no_value(ast_type(last)))
@@ -611,6 +613,16 @@ bool expr_seq(pass_opt_t* opt, ast_t* ast)
   // Type is unioned with the type of the last child.
   type = control_type_add_branch(opt, type, last);
   ast_settype(ast, type);
+
+  // The cases are checked against the type of the operand before expr_match
+  // runs, so its literals need their types here.
+  if((ast_id(parent) == TK_MATCH) && (ast == ast_child(parent)) &&
+    !coerce_literals_no_target(&ast, opt))
+  {
+    // So expr_match reports no second error for them.
+    ast_settype(ast, ast_from(ast, TK_ERRORTYPE));
+    return false;
+  }
 
   return true;
 }
@@ -2973,15 +2985,14 @@ bool expr_try(pass_opt_t* opt, ast_t* ast)
   if((type == NULL) && !check_code_after_jump(opt, ast))
     return false;
 
-  ast_t* then_type = ast_type(then_clause);
-
-  if(is_typecheck_error(then_type))
+  if(is_typecheck_error(ast_type(then_clause)) ||
+    !coerce_literals_no_target(&then_clause, opt))
   {
     ast_free_unattached(type);
     return false;
   }
 
-  if(is_type_literal(then_type))
+  if(is_type_literal(ast_type(then_clause)))
   {
     ast_error(opt->check.errors, then_clause,
       "Cannot infer type of unused literal");
@@ -3010,15 +3021,14 @@ bool expr_disposing_block(pass_opt_t* opt, ast_t* ast)
     type = control_type_add_branch(opt, type, body);
   }
 
-  ast_t* dispose_type = ast_type(dispose_clause);
-
-  if(is_typecheck_error(dispose_type))
+  if(is_typecheck_error(ast_type(dispose_clause)) ||
+    !coerce_literals_no_target(&dispose_clause, opt))
   {
     ast_free_unattached(type);
     return false;
   }
 
-  if(is_type_literal(dispose_type))
+  if(is_type_literal(ast_type(dispose_clause)))
   {
     ast_error(opt->check.errors, dispose_clause,
       "Cannot infer type of unused literal");
@@ -3098,6 +3108,9 @@ static bool type_break(pass_opt_t* opt, ast_t* ast)
 
     if(repeat_in_unreached_cond(loop, frame_loop_part(&opt->check)))
     {
+      if(!coerce_literals_no_target(&body, opt))
+        return false;
+
       if(is_type_literal(ast_type(body)))
       {
         ast_error(opt->check.errors, body,

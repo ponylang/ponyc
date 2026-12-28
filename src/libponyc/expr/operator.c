@@ -1833,9 +1833,12 @@ bool expr_as(pass_opt_t* opt, ast_t** astp)
     return false;
 
   fold_value(&type, opt);
-  ast_t* expr_type = ast_type(expr);
-  if(is_typecheck_error(expr_type))
+
+  if(is_typecheck_error(ast_type(expr)) ||
+    !coerce_literals_no_target(&expr, opt))
     return false;
+
+  ast_t* expr_type = ast_type(expr);
 
   if(ast_id(expr_type) == TK_LITERAL || ast_id(expr_type) == TK_OPERATORLITERAL)
   {

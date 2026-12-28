@@ -1801,6 +1801,499 @@ TEST_F(LiteralTest, DiscardedBranchWithNoValueLeavesTupleForOuterBranch)
 }
 
 
+static std::string replace_all(std::string text, const std::string& from,
+  const std::string& to)
+{
+  for(size_t at = text.find(from); at != std::string::npos;
+    at = text.find(from, at + to.size()))
+    text.replace(at, from.size(), to);
+
+  return text;
+}
+
+
+// 2.5 can't take the type of the other tuple, so it gets F64 from the expected
+// type. The numbers beside it can, and the order doesn't matter.
+TEST_F(LiteralTest, TupleElementsGetTheirTypesInAnyOrder)
+{
+  const struct
+  {
+    const char* type;
+    const char* literals;
+    const char* values;
+  } tuples[] =
+  {
+    {"((U8 | U16), (F64 | String))", "(1, 2.5)", "(U8(0), \"a\")"},
+    {"((F64 | String), (U8 | U16))", "(2.5, 1)", "(\"a\", U8(0))"},
+    {"((U8 | U16), (F64 | String), (U8 | U16))", "(256, 2.5, 2)",
+      "(U16(0), \"a\", U8(0))"},
+    {"(((F64 | String), (U8 | U16)), (U8 | U16))", "((2.5, 2), 256)",
+      "((\"a\", U8(0)), U16(0))"},
+    {"((F64 | String), (U8 | U16))", "(2.5, 1 + 2)", "(\"a\", U8(0))"}
+  };
+
+  // `%` is the tuple of literals and `$` the one with types.
+  const char* const uses[] =
+  {
+    "let r: T = if c then % else $ end",
+    "let r: T = if c then $ else % end",
+    "let r: T = if c then % elseif d then % else $ end",
+    "let r: T = if c then if d then % else % end else $ end",
+    "let r: T = match c | true => % else $ end",
+    "let r: T = try if c then error end; % else $ end",
+    "let r: T = while c do if d then break % end; $ else $ end",
+    "let r: Array[T] = [if c then % else $ end]",
+    "g(if c then % else $ end)"
+  };
+
+  for(const auto& tuple : tuples)
+  {
+    for(const char* use : uses)
+    {
+      std::string body = replace_all(use, "%", tuple.literals);
+      body = replace_all(body, "$", tuple.values);
+      body = replace_all(body, ": T", std::string(": ") + tuple.type);
+      body = replace_all(body, "[T]", std::string("[") + tuple.type + "]");
+      std::string src = std::string("primitive P\n"
+        "  fun g(x: ") + tuple.type + ") => None\n"
+        "  fun f(c: Bool, d: Bool) =>\n"
+        "    " + body + "\n"
+        "    None\n";
+      SCOPED_TRACE(src);
+      TearDown();
+      SetUp();
+      TEST_COMPILE(src.c_str());
+    }
+  }
+}
+
+
+TEST_F(LiteralTest, TupleElementsGetAllTheirTypesOrNone)
+{
+  const struct
+  {
+    const char* use;
+    const char* error;
+  } rows[] =
+  {
+    // The 2.5 has no type in the other tuple, so the other literals use the
+    // expected type first.
+    {"let r: (((U16, U16), None) | (Any val, (F64 | String))) =\n"
+     "      if c then ((1, 256), 2.5) else ((U8(0), U8(1)), \"s\") end", NULL},
+    {"let r: ((None, (U16, U16)) | ((F64 | String), Any val)) =\n"
+     "      if c then (2.5, (1, 256)) else (\"s\", (U8(0), U8(1))) end", NULL},
+    {"let r: (((U8, U8), None) | (Any val, (F64 | String))) =\n"
+     "      if c then ((256, 2), 2.5) else ((U16(0), U8(1)), \"s\") end",
+     "Literal value is out of range for type (U8)"},
+    {"let r: ((None, (U8, U8)) | ((F64 | String), Any val)) =\n"
+     "      if c then (2.5, (256, 2)) else (\"s\", (U16(0), U8(1))) end",
+     "Literal value is out of range for type (U8)"},
+
+    // Each tuple in an array.
+    {"let y = Array[(U16, String, String)]\n"
+     "    let r: (Array[(U8, F64, None)] |\n"
+     "      Seq[(Any val, (F64 | String), String)] box) =\n"
+     "      if c then [(256, 2.5, \"z\")] else y end",
+     "Literal value is out of range for type (U8)"},
+    {"let y = Array[(String, U16, String)]\n"
+     "    let r: (Array[(F64, U8, None)] |\n"
+     "      Seq[((F64 | String), Any val, String)] box) =\n"
+     "      if c then [(2.5, 256, \"z\")] else y end",
+     "Literal value is out of range for type (U8)"},
+
+    // An integer type from the inner `if` can't be the type of the 2.5, so it
+    // gets the one from the outer `if`.
+    {"let r: ((U8 | F32 | F64), (F64 | String)) =\n"
+     "      if c then (if c then 2.5 else U8(0) end, 1.5)\n"
+     "      else (F64(0), \"a\") end", NULL},
+    {"let r: ((F64 | String), (U8 | F32 | F64)) =\n"
+     "      if c then (1.5, if c then 2.5 else U8(0) end)\n"
+     "      else (\"a\", F64(0)) end", NULL},
+    {"g((if c then (if c then 2.5 else U8(0) end, 1.5)\n"
+     "      else (F64(0), \"a\") end), (F64(1), \"q\"))", NULL},
+
+    // The types of the inner `if` go before those of the outer one.
+    {"let r: (((U8 | U16), (F64 | String)), (F64 | String)) =\n"
+     "      if c then (if c then (256, 2.5) else (U16(0), \"a\") end, 1.5)\n"
+     "      else ((U8(0), \"a\"), \"b\") end", NULL},
+    {"kw(if c then (if c then (256, 2.5) else (U16(0), \"a\") end, 1)\n"
+     "      else ((U8(0), \"a\"), U8(0)) end, ((U8(0), \"a\"), U8(0)))",
+     NULL},
+
+    // The declared type goes before the types of the inner `if`.
+    {"let r: (((U16, U16), None) | (Any val, (F64 | String))) =\n"
+     "      if c then if c then ((300, 2), 2.5)\n"
+     "        else ((U8(0), U8(1)), \"s\") end\n"
+     "      else ((U16(0), U16(0)), F64(1)) end", NULL},
+    {"let r: ((None, (U16, U16)) | ((F64 | String), Any val)) =\n"
+     "      if c then if c then (2.5, (300, 2))\n"
+     "        else (\"s\", (U8(0), U8(1))) end\n"
+     "      else (F64(1), (U16(0), U16(0))) end", NULL},
+
+    // The inner tuple can take its types from the inner and the outer branches,
+    // with and without a declared type.
+    {"let r = if c then if c then (1, 2.5) else (U8(0), \"a\") end\n"
+     "      else (U16(0), F32(1)) end", NULL},
+    {"let r = if c then if c then (2.5, 1) else (\"a\", U8(0)) end\n"
+     "      else (F32(1), U16(0)) end", NULL},
+    {"let r = if c then match c | true => (2.5, 1) else (\"a\", U8(0)) end\n"
+     "      else (F32(1), U16(0)) end", NULL},
+    {"let r = if c then iftype A <: U8 then (2.5, 1) else (\"a\", U8(0)) end\n"
+     "      else (F32(1), U16(0)) end", NULL},
+    {"let r: ((U8 | U16), (F32 | String)) =\n"
+     "      if c then if c then (1, 2.5) else (U8(0), \"a\") end\n"
+     "      else (U16(0), F32(1)) end", NULL},
+    {"let y = Array[((U8 | U16), (F64 | String))]\n"
+     "    let r = if c then [if c then (1, 2.5) else (U8(0), \"a\") end]\n"
+     "      else y end", NULL},
+    {"let y = Array[((F64 | String), (U8 | U16))]\n"
+     "    let r = if c then [if c then (2.5, 1) else (\"a\", U8(0)) end]\n"
+     "      else y end", NULL},
+
+    // The call has to get X from the argument, and the argument has no type.
+    {"h(if c then if c then (1, 2.5) else (U8(0), \"a\") end\n"
+     "      else (U16(0), F32(1)) end)",
+     "could not infer the type arguments of 'h' from this call's arguments"},
+    {"h(if c then if c then (2.5, 1) else (\"a\", U8(0)) end\n"
+     "      else (F32(1), U16(0)) end)",
+     "could not infer the type arguments of 'h' from this call's arguments"},
+
+    // The control expression is an element of a tuple. `q` has no type.
+    {"((let q, let s: (F64 | String)), let z) =\n"
+     "      (if c then (1, 2.5) else (U8(0), \"a\") end, U8(3))\n"
+     "    let v: U8 = q", NULL},
+    {"((let s: (F64 | String), let q), let z) =\n"
+     "      (if c then (2.5, 1) else (\"a\", U8(0)) end, U8(3))\n"
+     "    let v: U8 = q", NULL},
+
+    // An iftype in a tuple doesn't use the types of its other branches after
+    // the expected type.
+    {"let r: (((U8 | U16), (F64 | String)), U8) =\n"
+     "      (iftype A <: U8 then (1, 2.5) else (U8(0), \"a\") end, 1)",
+     "Multiple possible types for literal"},
+    {"let r: (((F64 | String), (U8 | U16)), U8) =\n"
+     "      (iftype A <: U8 then (2.5, 1) else (\"a\", U8(0)) end, 1)",
+     "Multiple possible types for literal"},
+
+    // The call doesn't use them either, so X isn't the default here.
+    {"let v: (U8, (F64 | String)) = (0, \"a\")\n"
+     "    kt((iftype A <: U8 then (1, 2.5) else (U8(0), \"a\") end, 1), v)",
+     NULL},
+    {"let v: ((U8, (F64 | String)), U8) = ((0, \"a\"), 0)\n"
+     "    kw((iftype A <: U8 then (1, 2.5) else (U8(0), \"a\") end, 1), v)",
+     NULL},
+
+    // The 2.5 is only the first element of the first argument.
+    {"gt((if c then (2.5, 1.5) else (U8(0), \"a\") end, 1), (U8(0), \"a\"))",
+     "Inferred possibly integer type U8 for float literal"},
+
+    // Each call uses the default for X.
+    {"k(if c then (1, 2.5) else (U8(0), \"a\") end, (U8(0), \"a\"))", NULL},
+    {"m(if c then (2.5, 1) else (\"a\", U8(0)) end, (\"a\", U8(0)))", NULL},
+    {"kt((if c then (1, 2.5) else (U8(0), \"a\") end, 1), (U8(0), \"a\"))",
+     NULL},
+    {"mt((if c then (2.5, 1) else (\"a\", U8(0)) end, 1), (\"a\", U8(0)))",
+     NULL},
+    {"kw((if c then (1, 2.5) else (U8(0), \"a\") end, 1),\n"
+     "      ((U8(0), \"a\"), U8(0)))", NULL},
+    {"mw((if c then (2.5, 1) else (\"a\", U8(0)) end, 1),\n"
+     "      ((\"a\", U8(0)), U8(0)))", NULL}
+  };
+
+  for(const auto& row : rows)
+  {
+    std::string src = std::string("primitive P\n"
+      "  fun k[X: Any val = ((U8 | U16), (F64 | String))](x: X, y: X) =>\n"
+      "    None\n"
+      "  fun m[X: Any val = ((F64 | String), (U8 | U16))](x: X, y: X) =>\n"
+      "    None\n"
+      "  fun kt[X: Any val = ((U8 | U16), (F64 | String))](x: (X, U8),\n"
+      "    y: X) => None\n"
+      "  fun mt[X: Any val = ((F64 | String), (U8 | U16))](x: (X, U8),\n"
+      "    y: X) => None\n"
+      "  fun kw[X: Any val = (((U8 | U16), (F64 | String)), U8)](x: X,\n"
+      "    y: X) => None\n"
+      "  fun mw[X: Any val = (((F64 | String), (U8 | U16)), U8)](x: X,\n"
+      "    y: X) => None\n"
+      "  fun g[X: Any val = ((U8 | F32 | F64), (F64 | String))](x: X,\n"
+      "    y: X) => None\n"
+      "  fun gt[X: Any val = ((U8 | F32 | F64), (F64 | String))](x: (X, U8),\n"
+      "    y: X) => None\n"
+      "  fun h[X: Any val](x: X) => None\n"
+      "  fun f[A: Any val](c: Bool) =>\n"
+      "    ") + row.use + "\n"
+      "    None\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+
+    if(row.error != NULL)
+    {
+      TEST_ERRORS_1(src.c_str(), row.error);
+    } else {
+      TEST_COMPILE(src.c_str());
+    }
+  }
+}
+
+
+// In these places nothing gives the literals an expected type. The inner tuple
+// takes its types from the inner and the outer branches.
+TEST_F(LiteralTest, NestedTupleLiteralsWithoutExpectedType)
+{
+  const char* uses[] =
+  {
+    "@; None",
+    "(@, U8(0)); None",
+    "[@]; None",
+    "recover @ end; None",
+    "_ = @",
+    "_ = (@, U8(0))",
+    "try if c then error end then @ end",
+    "let r = (@) is (@)",
+    "let r = (@) isnt x",
+    "try (@) as # end",
+    "let r = digestof (@)",
+    "let r = (@, U8(0))._1",
+    "try [@](0)? end",
+    "match @ | let y: Any val => None end",
+    "match (@, U8(0)) | (let y: Any val, let z: U8) => None end",
+    "match recover @ end | let y: Any val => None end",
+    "@any_args(U8(0), (@))",
+    "@any_args(U8(0), recover @ end)"
+  };
+
+  // Each `@` in a use is the value, and `#` is a type that it can have.
+  struct { const char* value; const char* type; } const values[] =
+  {
+    {"if c then if c then (1, 2.5) else (U8(0), \"a\") end "
+      "else (U16(0), F32(1)) end", "(U8, F32)"},
+    {"if c then if c then (2.5, 1) else (\"a\", U8(0)) end "
+      "else (F32(1), U16(0)) end", "(F32, U8)"}
+  };
+
+  for(const char* use : uses)
+  {
+    for(const auto& value : values)
+    {
+      std::string text;
+
+      for(const char* p = use; *p != '\0'; p++)
+      {
+        if((*p == '@') && (strncmp(p, "@any_args", 9) != 0))
+          text += value.value;
+        else if(*p == '#')
+          text += value.type;
+        else
+          text += *p;
+      }
+
+      std::string src = "use @any_args[None](x: U8, ...)\n"
+        "primitive P\n"
+        "  fun f(c: Bool, x: Any val) =>\n"
+        "    " + text + "\n"
+        "    None\n";
+      SCOPED_TRACE(src);
+      TearDown();
+      SetUp();
+      TEST_COMPILE(src.c_str());
+    }
+  }
+}
+
+
+// The operand's literals have their types before the cases are checked.
+TEST_F(LiteralTest, MatchOnNestedTupleLiteralsChecksTheCases)
+{
+  const struct
+  {
+    const char* number;
+    const char* match_case;
+    const char* error;
+  } rows[] =
+  {
+    {"1", "(let i: U8, let j: F32)", NULL},
+    {"1", "(U8(1), let j: F32)", NULL},
+    {"1", "let s: Any iso", "this capture violates capabilities"},
+    {"1", "let s: Bool", "this pattern can never match"},
+    {"1", "(let i: U8, let j: F32, let k: U8)", "this pattern can never match"},
+    {"1", "(1, let j: F32)", "Multiple possible types for literal"},
+    {"1", "let s: Any val if x", "guard must be a boolean expression"},
+    {"300", "(let i: U8, let j: F32)",
+      "Literal value is out of range for type (U8)"}
+  };
+
+  for(const auto& row : rows)
+  {
+    std::string src = std::string("primitive P\n"
+      "  fun f(c: Bool, x: U8) =>\n"
+      "    match if c then if c then (") + row.number + ", 2.5) "
+      "else (U8(0), \"a\") end else (U16(0), F32(1)) end\n"
+      "    | " + row.match_case + " => None\n"
+      "    end";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+
+    if(row.error != NULL)
+    {
+      TEST_ERRORS_1(src.c_str(), row.error);
+    } else {
+      TEST_COMPILE(src.c_str());
+    }
+  }
+}
+
+
+// The literals of an operator have one type. With a 2.5 it can't be the U8 of
+// the inner `if`, so it's the F64 of the outer one.
+TEST_F(LiteralTest, OperatorWithFloatSkipsIntegerTypeOfInnerBranch)
+{
+  const char* const operators[] =
+  {
+    "300 + 2.5",
+    "2.5 + 300",
+    "-1 + 2.5",
+    "(if d then 300 else 2 end) + 2.5",
+    "2.5 + (if d then 300 else 2 end)",
+    "300 + (if d then 2.5 else 1 end)",
+    "300 + (recover val 2.5 end)",
+    "(1 + 300) * 2.5"
+  };
+
+  // `%` is the operator.
+  const char* const uses[] =
+  {
+    "let r: ((U8 | F32 | F64), (F64 | String)) =\n"
+      "      if c then (if d then % else U8(0) end, 1.5)\n"
+      "      else (F64(0), \"a\") end",
+    "let r: ((F64 | String), (U8 | F32 | F64)) =\n"
+      "      if c then (1.5, if d then % else U8(0) end)\n"
+      "      else (\"a\", F64(0)) end",
+    "g((if c then (if d then % else U8(0) end, 1.5)\n"
+      "      else (F64(0), \"a\") end), (F64(1), \"q\"))",
+
+    // The 1.5 isn't an operand, although it's in the same array.
+    "let y = Array[((F64 | String), (U8 | F32 | F64))]\n"
+      "    let r = if c then\n"
+      "        [if c then (1.5, if d then % else U8(0) end)\n"
+      "         else (\"a\", F64(0)) end]\n"
+      "      else y end"
+  };
+
+  for(const char* op : operators)
+  {
+    for(const char* use : uses)
+    {
+      std::string src = std::string("primitive P\n"
+        "  fun g[X: Any val = ((U8 | F32 | F64), (F64 | String))](x: X,\n"
+        "    y: X) => None\n"
+        "  fun f(c: Bool, d: Bool) =>\n"
+        "    ") + replace_all(use, "%", op) + "\n"
+        "    None\n";
+      SCOPED_TRACE(src);
+      TearDown();
+      SetUp();
+      TEST_COMPILE(src.c_str());
+    }
+  }
+
+  // The numbers in an array have one type too.
+  TearDown();
+  SetUp();
+  const char* array =
+    "primitive P\n"
+    "  fun f(c: Bool, d: Bool) =>\n"
+    "    let r: ((Array[U8] | Array[F64]), (F64 | String)) =\n"
+    "      if c then\n"
+    "        (if d then [2.5; if c then 300 else 2 end]\n"
+    "         else Array[U8] end, 1.5)\n"
+    "      else (Array[F64], \"a\") end\n"
+    "    None\n";
+  TEST_COMPILE(array);
+}
+
+
+// The error is at the literal that the types of the other branches don't
+// settle, and it's the same for each order.
+TEST_F(LiteralTest, AmbiguousTupleElementErrorIsAtTheLiteral)
+{
+  const struct
+  {
+    const char* use;
+    const char* error;
+    size_t column;
+  } rows[] =
+  {
+    {"let r = if c then (1, 2) else (x, U8(0)) end",
+     "Multiple possible types for literal", 24},
+    {"let r = if c then (1, 2) else (U8(0), x) end",
+     "Multiple possible types for literal", 27},
+    {"let r = if c then (3, if c then 1 else 2 end) else (U8(1), x) end",
+     "Multiple possible types for literal", 37},
+    {"let q = Array[((U8 | U16), U8)]; let r = if c then [(1, 2)] else q end",
+     "Multiple possible types for literal", 58},
+    {"let r = if c then (iftype A <: U8 then (1, 2.5) else (U8(0), \"a\") end, "
+     "2) else ((x, F64(0)), U8(0)) end",
+     "Multiple possible types for literal", 45},
+    {"let r = if c then (1, 2) else (y, U8(0)) end",
+     "Cannot infer a literal type with multiple formal parameters", 24},
+
+    // The 2.5 can't have the integer type from the inner `if`.
+    {"let r = if c then (if c then 2.5 else U8(0) end, 1) else (z, U8(0)) end",
+     "Multiple possible types for literal", 34},
+    {"if c then (if c then 2.5 else U8(0) end, 1) else (z, U8(0)) end",
+     "Multiple possible types for literal", 26},
+    {"if c then (if c then 1 + 2.5 else U8(0) end, 1) else (z, U8(0)) end",
+     "Multiple possible types for literal", 26},
+
+    // No other type is used after the one from an `iftype`, even if it's an
+    // integer type and the literal is a float.
+    {"let r: Any val = iftype A <: U8 then 2.5 else U8(0) end",
+     "Inferred possibly integer type U8 for float literal", 42},
+    {"let r: Any val = iftype A <: U8 then (2, 2.5) else (U8(0), U8(0)) end",
+     "Inferred possibly integer type U8 for float literal", 46}
+  };
+
+  for(const auto& row : rows)
+  {
+    std::string src = std::string("primitive P\n"
+      "  fun f[A: Any val, B: U8, C: U8](c: Bool, x: (U8 | U16), y: (B | C),\n"
+      "    z: (F32 | F64)) =>\n"
+      "    ") + row.use + "\n"
+      "    None\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_ERRORS_1(src.c_str(), row.error);
+    DO(check_error_at(0, 4, row.column));
+  }
+}
+
+
+// 256 gets U8 from the other tuple, although U16 is in the expected type.
+TEST_F(LiteralTest, TupleElementAfterOneWithNoTypeIsInRange)
+{
+  for(const char* tuple : {"(2.5, 256)", "(2.5, 256 + 1)"})
+  {
+    for(bool literals_first : {true, false})
+    {
+      const char* values = "(\"a\", U8(0))";
+      std::string src = std::string("primitive P\n"
+        "  fun f(c: Bool) =>\n"
+        "    let r: ((F64 | String), (U8 | U16)) =\n"
+        "      if c then ") + (literals_first ? tuple : values) + " else " +
+        (literals_first ? values : tuple) + " end\n"
+        "    None\n";
+      SCOPED_TRACE(src);
+      TearDown();
+      SetUp();
+      TEST_ERRORS_1(src.c_str(), "Literal value is out of range for type (U8)");
+    }
+  }
+}
+
+
 TEST_F(LiteralTest, BreakInUnreachedRepeatConditionHasNoExpectedType)
 {
   // Nothing runs the condition of a loop whose body always breaks.

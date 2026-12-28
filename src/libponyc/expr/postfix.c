@@ -997,7 +997,9 @@ static bool entity_access(pass_opt_t* opt, ast_t** astp)
   if(ast_type(ast) != NULL)
     return true;
 
-  type = ast_type(left); // Literal handling may have changed lhs type
+  // Literal handling can replace the receiver or change its type.
+  left = ast_child(ast);
+  type = ast_type(left);
   pony_assert(type != NULL);
 
   // Unfold type aliases to check for tuple access (e.g., `._1` on an alias
