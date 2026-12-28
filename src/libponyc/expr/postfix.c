@@ -345,6 +345,36 @@ void report_no_context_type(pass_opt_t* opt, ast_t* id, ast_t* arg,
   errorframe_report(&frame, opt->check.errors);
 }
 
+// The Bool that `eq` returns, or NULL if a value can have an `eq` that returns
+// something else. A value of a union can have the method of any member. One of
+// an intersection has a single method, which follows every member's.
+static ast_t* eq_bool_result(deferred_reification_t* eq, pass_opt_t* opt)
+{
+  ast_t* result = deferred_reify(eq, ast_childidx(eq->ast, 4), opt);
+
+  if(!is_bool(result))
+  {
+    ast_free_unattached(result);
+    result = NULL;
+  }
+
+  for(deferred_other_t* o = eq->others; o != NULL; o = o->next)
+  {
+    ast_t* other = eq_bool_result(o->method, opt);
+
+    // A union needs both, and an intersection needs one.
+    if((o->members_of == TK_UNIONTYPE) == (result != NULL))
+    {
+      ast_free_unattached(result);
+      result = other;
+    } else {
+      ast_free_unattached(other);
+    }
+  }
+
+  return result;
+}
+
 bool check_joined_eq(pass_opt_t* opt, ast_t* pattern, ast_t* type,
   deferred_reification_t* method, ast_t* r_method)
 {
@@ -353,6 +383,19 @@ bool check_joined_eq(pass_opt_t* opt, ast_t* pattern, ast_t* type,
 
   bool result = deferred_reify_result_conflict(method, opt);
   size_t index = 0;
+
+  if(result)
+  {
+    // The pattern only needs a Bool, so the other results don't matter.
+    ast_t* bool_result = eq_bool_result(method, opt);
+
+    if(bool_result != NULL)
+    {
+      ast_t* r_result = ast_childidx(r_method, 4);
+      ast_replace(&r_result, bool_result);
+      result = false;
+    }
+  }
 
   if(!result)
   {

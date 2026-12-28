@@ -35,6 +35,18 @@ primitive Five is TakesU8
     | let n: U8 => n == 5
     end
 
+// Only one of these says that eq returns a Bool. The other's result can be a
+// boxed value for its T.
+interface val ReturnsBool
+  fun eq(that: U16): Bool
+interface val ReturnsT[T: Any val]
+  fun eq(that: U16): T
+primitive Six
+  fun eq(that: U16): Bool => that == 6
+class val Seven
+  fun eq(that: (U16 | None), other: U16 = 7): Bool =>
+    match that | let n: U16 => n == other else false end
+
 primitive P
   fun alone[T: TakesSame[T] val](x: (T | C val), t: T): String =>
     match x
@@ -64,6 +76,23 @@ primitive P
       "else"
     end
 
+  fun one_bool[T: Any val](x: U16, p: (ReturnsBool & ReturnsT[T])): String =>
+    match x
+    | p => "eq"
+    else
+      "else"
+    end
+
+  fun one_bool_in_union[T: Any val](x: U16,
+    p: (Six | (ReturnsT[T] & ReturnsBool)))
+    : String
+  =>
+    match x
+    | p => "eq"
+    else
+      "else"
+    end
+
 actor Main
   new create(env: Env) =>
     let c: C val = recover C end
@@ -81,3 +110,19 @@ actor Main
     env.out.print(P.number[Five](5, Five))
     env.out.print(P.number[Five](6, Five))
     env.out.print("c.s: \"" + c.s + "\"")
+    env.out.print(P.one_bool[Bool](6, Six))
+    env.out.print(P.one_bool[Bool](7, Six))
+    env.out.print(P.one_bool[Bool](6, Seven))
+    env.out.print(P.one_bool[Bool](7, Seven))
+    env.out.print(P.one_bool[Any val](6, Six))
+    env.out.print(P.one_bool[Any val](7, Six))
+    env.out.print(P.one_bool[Any val](6, Seven))
+    env.out.print(P.one_bool[Any val](7, Seven))
+    env.out.print(P.one_bool_in_union[Bool](6, Six))
+    env.out.print(P.one_bool_in_union[Bool](7, Six))
+    env.out.print(P.one_bool_in_union[Bool](6, Seven))
+    env.out.print(P.one_bool_in_union[Bool](7, Seven))
+    env.out.print(P.one_bool_in_union[Any val](6, Six))
+    env.out.print(P.one_bool_in_union[Any val](7, Six))
+    env.out.print(P.one_bool_in_union[Any val](6, Seven))
+    env.out.print(P.one_bool_in_union[Any val](7, Seven))

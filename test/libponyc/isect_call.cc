@@ -1680,7 +1680,7 @@ TEST_F(IsectCallTest, OtherErrorsInACallOnSeveralMembers)
     {"f(a: Array[U8] ref): U8", "f(a: Array[U16] ref): U8",
       "g(x: $T): U8 => x.f([1; 2])",
       {"Multiple possible types for literal"}},
-    {"eq(x: U8): Bool", "eq(x: U8): String",
+    {"eq(x: U8): U8", "eq(x: U8): String",
       "g(x: $T): Bool => match U8(1) | x => true else false end",
       {"the 'eq' methods of $T return types that can't be combined"}},
     // Only A's method can be called inside the recover.
@@ -1744,6 +1744,74 @@ TEST_F(IsectCallTest, QuestionMarkWhenOnlyOneMethodIsPartial)
     const char* errs[] = {"call is partial but the method is not",
       "function signature is marked as partial", NULL};
     DO(test_expected_errors(src.c_str(), "verify", errs));
+  }
+}
+
+TEST_F(IsectCallTest, PatternWhoseEqReturnsBoolInOneMember)
+{
+  // Any object of an intersection follows EqBool's `eq`, so it returns a Bool.
+  std::string prelude = "interface val EqBool\n  fun eq(x: U8): Bool\n"
+    "interface val EqT[T: Any val]\n  fun eq(x: U8): T\n"
+    "interface val EqString\n  fun eq(x: U8): String\n"
+    "interface val EqBig\n  fun eq(x: U16): Bool\n"
+    "interface val EqBigT[T: Any val]\n  fun eq(x: U16): T\n"
+    "primitive Good\n  fun eq(x: U8): Bool => x == 1\n"
+    "actor Main\n"
+    "  new create(env: Env) => g[Bool](Good)\n"
+    "  fun g[T: Any val](x: ";
+  const char* match = "): Bool =>\n"
+    "    match U8(1) | x => true else false end\n";
+
+  std::vector<std::string> ok = in_each_order({"EqBool", "EqT[T]"}, " & ");
+
+  for(const std::string& type : in_each_order({"Good", "(EqBool & EqT[T])"},
+    " | "))
+    ok.push_back(type);
+
+  for(const std::string& type : ok)
+  {
+    std::string src = prelude + type + match;
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    DO(test_compile(src.c_str(), "ir"));
+  }
+
+  // No object has these types, but a member still returns a Bool.
+  for(const std::string& type : in_each_order({"EqBool", "EqString"}, " & "))
+  {
+    std::string src = prelude + "Good, y: (" + type + ")): Bool =>\n"
+      "    match U8(1) | y => true else false end\n";
+    src.replace(src.find("g[Bool](Good)"), 13, "None");
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_COMPILE(src.c_str());
+  }
+
+  struct { std::vector<std::string> members; const char* op;
+    const char* error; } bad[] =
+  {
+    {{"EqString", "EqT[T]"}, " & ", "return types that can't be combined"},
+    {{"Good", "(EqString & EqT[T])"}, " | ",
+      "return types that can't be combined"},
+    {{"EqBool", "EqT[T]"}, " | ", "eq must return Bool when pattern matching"},
+    // The results are fine here, so the error is about the parameters.
+    {{"EqBool", "(EqBig & EqBigT[T])"}, " | ",
+      "take types that can't be combined"}
+  };
+
+  for(auto& b : bad)
+  {
+    for(const std::string& type : in_each_order(b.members, b.op))
+    {
+      std::string src = prelude + type + match;
+      src.replace(src.find("g[Bool](Good)"), 13, "None");
+      SCOPED_TRACE(src);
+      TearDown();
+      SetUp();
+      TEST_ERRORS_1(src.c_str(), b.error);
+    }
   }
 }
 
