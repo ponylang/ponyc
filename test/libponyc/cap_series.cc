@@ -9877,6 +9877,64 @@ TEST_F(CapSeriesTest, ExplicitCapWrittenModifiersAndExpressions)
   DO(test_compile(expr_and_bare_clean, "ir"));
 }
 
+TEST_F(CapSeriesTest, ExplicitCapWithUnsatisfiableConnectedConstraint)
+{
+  // No type argument can satisfy a constraint that is connected to `A`, so no
+  // instantiation gives `A` a bare type.
+  const char* ok[] = {
+    "class C[A, B: (A & String val & U8 val)]\n"
+      "  fun f(x: A box) => None\n",
+    "class C[B: (A & String val & U8 val), A]\n"
+      "  fun f(x: A box) => None\n",
+    "class C[A, B: A, D: (B & String val & U8 val)]\n"
+      "  fun f(x: A box) => None\n",
+    "class C[A, B, D: (A & B & Any #any), E: (B & String val & U8 val)]\n"
+      "  fun f(x: A box) => None\n",
+    "class Box[X]\n"
+      "class C[A, B: (Box[A] val & String val)]\n"
+      "  fun f(x: A box) => None\n",
+    "class C\n"
+      "  fun f[A, B: (A & String val & U8 val)](x: A box) => None\n",
+    "class C[E, F: (E & String val & U8 val)]\n"
+      "  fun f[A, B: (A & E)](x: A box) => None\n",
+    "class C[A: #read, B: (A & String val & U8 val)]\n"
+      "  fun f(x: A box) => None\n"
+  };
+
+  for(const char* src : ok)
+  {
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    DO(test_compile(src, "expr"));
+  }
+
+  // The first constraint holds for a union of a tuple that has a bare type in
+  // it and `String val`. The unsatisfiable one in the second isn't connected to
+  // `A`.
+  const char* bad[] = {
+    "class C[A, B: (A & String val)]\n"
+      "  fun f(x: A box) => None\n",
+    "class C[A, B: (String val & U8 val)]\n"
+      "  fun f(x: A box) => None\n",
+    "class C[E, F: (E & String val & U8 val)]\n"
+      "  fun f[A](x: A box) => None\n"
+  };
+
+  for(const char* src : bad)
+  {
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    const char* errs[] = {
+      "can't apply capability 'box' to type parameter 'A' because its "
+        "constraint allows bare types; only 'val' is allowed here",
+      NULL
+    };
+    DO(test_expected_errors(src, "expr", errs));
+  }
+}
+
 TEST_F(CapSeriesTest, ExplicitCapBareLeavesAndRecoverChecks)
 {
   // Bare-allowing constraints, aliases, viewpoints, constructors, `.>` chains,

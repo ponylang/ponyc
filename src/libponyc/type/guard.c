@@ -12882,6 +12882,91 @@ static void collect_forward_tps_in_type(ast_t* type, ast_vec_t* worklist,
   }
 }
 
+// Adds the type parameters in the list `tps` whose declared constraint mentions
+// `tp`.
+static void collect_dependent_tps(ast_t* tps, ast_t* tp, ast_vec_t* worklist,
+  ast_vec_t* visited)
+{
+  if((tps == NULL) || (ast_id(tps) != TK_TYPEPARAMS))
+    return;
+
+  for(ast_t* other = ast_child(tps); other != NULL; other = ast_sibling(other))
+  {
+    if(ast_vec_has(visited, other))
+      continue;
+
+    ast_vec_t mentioned;
+    ast_vec_t seen;
+    ast_vec_init(&mentioned);
+    ast_vec_init(&seen);
+    collect_forward_tps_in_type(typeparam_declared_constraint(other),
+      &mentioned, &seen);
+
+    if(ast_vec_has(&seen, tp))
+    {
+      ast_vec_push(visited, other);
+      ast_vec_push(worklist, other);
+    }
+
+    ast_vec_free(&mentioned);
+    ast_vec_free(&seen);
+  }
+}
+
+bool guard_component_unsatisfiable(ast_t* tp, pass_opt_t* opt)
+{
+  ast_t* root = typeparam_root(unwrap_narrowed_typeparam(tp));
+
+  if(root == NULL)
+    return false;
+
+  // A method's type parameters can depend on those of its type.
+  ast_t* own = ast_parent(root);
+  ast_t* owner = (own != NULL) ? ast_parent(own) : NULL;
+  ast_t* enclosing = NULL;
+
+  if((owner != NULL) && program_is_method(owner))
+  {
+    ast_t* members = ast_parent(owner);
+
+    while((members != NULL) && (ast_id(members) != TK_MEMBERS))
+      members = ast_parent(members);
+
+    if((members != NULL) && (ast_parent(members) != NULL))
+      enclosing = ast_childidx(ast_parent(members), 1);
+  }
+
+  unfold_scope_begin();
+  ast_vec_t worklist;
+  ast_vec_t visited;
+  ast_vec_init(&worklist);
+  ast_vec_init(&visited);
+  ast_vec_push(&visited, root);
+  ast_vec_push(&worklist, root);
+  bool unsat = false;
+
+  for(size_t i = 0; !unsat && (i < worklist.count); i++)
+  {
+    ast_t* cur = worklist.items[i];
+    ast_t* constraint = typeparam_declared_constraint(cur);
+    capset_t capset = CAPSET_NONE;
+
+    if(program_get_typeparam_canon(cur, &capset))
+      unsat = (capset == CAPSET_NONE);
+    else
+      unsat = guard_constraint_unsatisfiable(constraint, opt);
+
+    collect_forward_tps_in_type(constraint, &worklist, &visited);
+    collect_dependent_tps(own, cur, &worklist, &visited);
+    collect_dependent_tps(enclosing, cur, &worklist, &visited);
+  }
+
+  ast_vec_free(&worklist);
+  ast_vec_free(&visited);
+  unfold_scope_end();
+  return unsat;
+}
+
 static capset_t guard_constraint_exact_capset_ctx(ast_t* tp,
   size_t* min_cycle_depth, exact_capset_ctx_t* ctx, pass_opt_t* opt);
 

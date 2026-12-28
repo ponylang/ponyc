@@ -623,6 +623,16 @@ void guard_conj_free(guard_conj_t* conj);
 bool guard_constraint_unsatisfiable(ast_t* constraint, pass_opt_t* opt);
 
 /**
+ * Return true if no type argument can satisfy the declared constraint of `tp`,
+ * or of a type parameter that is connected to it: one constraint mentions the
+ * other type parameter, directly or through more type parameters. Looks at the
+ * type parameters in the list of `tp` and, for a method, of its type, and
+ * ignores active `iftype` conditions. Returns false if a constraint can't be
+ * decided.
+ */
+bool guard_component_unsatisfiable(ast_t* tp, pass_opt_t* opt);
+
+/**
  * Compute the satisfiable capset_t bitmask for a declared TK_TYPEPARAM `tp`
  * over its forward declared-constraint graph (0 = unsatisfiable, 1 bit =
  * single capability, >1 bits = multiple). When `cache_deps` is true, also

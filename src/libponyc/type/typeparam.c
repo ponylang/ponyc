@@ -6173,7 +6173,7 @@ static bool typeparam_allows_bare_leaves(ast_t* typeparamref, pass_opt_t* opt)
 
   if((active == NULL) || (ast_id(active) == TK_NONE) ||
     is_own_constraint(active, def))
-    return true;
+    return (opt == NULL) || !guard_component_unsatisfiable(def, opt);
 
   // Greatest fixed point over the reachable type-parameter constraint graph:
   // each node starts at true and can flip to false at most once.
@@ -6231,7 +6231,8 @@ static bool typeparam_allows_bare_leaves(ast_t* typeparamref, pass_opt_t* opt)
   bool allows = fp.tps[0].allows;
   bare_fp_free(&fp);
 
-  if(allows && (opt != NULL) && guard_constraint_unsatisfiable(active, opt))
+  if(allows && (opt != NULL) && (guard_constraint_unsatisfiable(active, opt) ||
+    guard_component_unsatisfiable(def, opt)))
     allows = false;
 
   unfold_scope_end();
