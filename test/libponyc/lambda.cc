@@ -8,6 +8,7 @@
 #include <cstring>
 #include <string>
 #include <tuple>
+#include <vector>
 
 
 // Parsing tests regarding expressions
@@ -733,6 +734,278 @@ TEST_F(LambdaTest, InferFromUnionOfGenericLambdaInterfaces)
     "    let f: (One[U8] | One[U16]) = {(a: U8): None => None}\n";
 
   TEST_COMPILE(src);
+}
+
+
+// A partial lambda can only be a type with a partial method.
+TEST_F(LambdaTest, InferForPartialLambdaFromPartialLambdaType)
+{
+  static const struct { const char* a; const char* b; const char* lambda; }
+    cases[] =
+  {
+    {"{(U16): U16} val", "{(U8): U8 ?} val", "{(x) ? => x + U8(1)}"},
+    {"{(U16): U16} val", "{(U8) ?} val", "{(x) ? => let y: U8 = x; error}"},
+    // Only the type that isn't partial has two parameters.
+    {"{(U16, U8): U16} val", "{(U8): U8 ?} val",
+      "{(x, y: U8 = 1) ? => x + y}"},
+    // The lambda gets its capability from the type.
+    {"{(U16): U16} ref", "{(U8): U8 ?} val", "P~partial(1)"}
+  };
+
+  for(const auto& c : cases)
+  {
+    for(int order = 0; order < 2; order++)
+    {
+      std::string src = "primitive P\n"
+        "  fun partial(a: U8, b: U8): U8 ? => error\n"
+        "  fun f() =>\n"
+        "    let l: (" + std::string(order ? c.b : c.a) + " | " +
+        (order ? c.a : c.b) + ") = " + c.lambda + "\n";
+      SCOPED_TRACE(src);
+      TearDown();
+      SetUp();
+      DO(test_compile(src.c_str(), "expr"));
+    }
+  }
+
+  TEST_ERRORS_1(
+    "primitive P\n"
+    "  fun f() =>\n"
+    "    let l: ({(U16): U16} val | {(U8): U8 ?} val) = {(x) => U8(1)}\n",
+    "a lambda parameter must specify a type or be inferable from context");
+
+  TearDown();
+  SetUp();
+
+  // No type is partial, so the error names the ones that there are.
+  const char* errs[] =
+    {"a lambda parameter must specify a type or be inferable from context",
+      NULL};
+  const char* frame[] = {
+    "this lambda interface is inferred, but it's not the only one",
+    "this lambda interface is inferred, but it's not the only one",
+    NULL
+  };
+  const char** frames[] = {frame, NULL};
+  DO(test_expected_error_frames(
+    "primitive P\n"
+    "  fun f() =>\n"
+    "    let l: ({(U16): U16} val | {(U8): U8} val) = {(x) ? => error}\n",
+    "expr", errs, frames));
+}
+
+
+// A type that the lambda can't be, by the name of its method, by a capability
+// or by the number of type parameters, doesn't count, also if it's the only one
+// with as many parameters as the lambda.
+TEST_F(LambdaTest, InferFromUnionWithATypeThatTheLambdaCantBe)
+{
+  static const struct { const char* a; const char* b; const char* lambda; }
+    cases[] =
+  {
+    {"Foo", "{(U8): U8} val", "{(x) => x + U8(1)}"},
+    {"Foo", "{(U8): U8} val", "{foo(x) => let y: U16 = x; y}"},
+    {"{(U16, U8): U16} iso", "{(U8): U8} val",
+      "{(x, y: U8 = 1) => x + y} val"},
+    {"{box(U16, U8): U16} ref", "{ref(U8): U8} ref",
+      "{ref(x, y: U8 = 1) => x + y}"},
+    {"{[X: Any val](U16, U16): U16} val", "{(U8): U8} val",
+      "{(x, y: U8 = 1) => x + y}"},
+    // The lambda can be both, but only one has as many parameters.
+    {"{(U16): U16} val", "{(U8, U8): U8} val", "{(x, y: U8 = 1) => x + y}"}
+  };
+
+  for(const auto& c : cases)
+  {
+    for(int order = 0; order < 2; order++)
+    {
+      std::string src = "interface val Foo\n"
+        "  fun foo(x: U16): U16\n"
+        "primitive P\n"
+        "  fun f() =>\n"
+        "    let l: (" + std::string(order ? c.b : c.a) + " | " +
+        (order ? c.a : c.b) + ") = " + c.lambda + "\n";
+      SCOPED_TRACE(src);
+      TearDown();
+      SetUp();
+      DO(test_compile(src.c_str(), "expr"));
+    }
+  }
+
+  // Only the one with another name is partial, so the lambda still gets its
+  // types from the other one.
+  TearDown();
+  SetUp();
+  TEST_ERRORS_1(
+    "primitive P\n"
+    "  fun f() =>\n"
+    "    let l: ({foo(U8): U8 ?} val | {(U8): U8} val) = {(x) ? => error}\n",
+    "right side must be a subtype of left side");
+}
+
+
+// The lambda can get types from both interfaces only if their type parameters
+// admit the same types, and code can construct the same ones.
+TEST_F(LambdaTest, InferFromUnionOfInterfacesWithGenericMethods)
+{
+  static const struct { const char* a; const char* b; const char* lambda;
+    bool ok; } cases[] =
+  {
+    {"[X: Make val]", "[X: Make val]", "[Z: Make val]", true},
+    {"[X: (U8 | U16)]", "[X: (U16 | U8)]", "[Z: (U8 | U16)]", true},
+    {"[X: Has[X] val]", "[X: Has[X] val]", "[Z: Has[Z] val]", true},
+    {"[X]", "[X]", "[Z]", true},
+    {"[X: Any val, Y: X]", "[X: Any val, Y: X]", "[Z: Any val, V: Z]", true},
+    {"[X: U8]", "[X: U16]", "[Z: U8]", false},
+    {"[X: Make val]", "[X: Any val]", "[Z: Any val]", false},
+    {"[X: (U8 | U8)]", "[X]", "[Z: (U8 | U8)]", false},
+    {"[X: Any val, Y: X]", "[X: Any val, Y: Any val]",
+      "[Z: Any val, V: Any val]", false},
+    // Code can only construct the X of one of them.
+    {"[X: Make val]", "[X: (Make val | Make val)]", "[Z: Make val]", false}
+  };
+
+  for(const auto& c : cases)
+  {
+    for(const char* type : {"(A | B)", "(B | A)", "(A | B | A2)",
+      "(A2 | B | A)"})
+    {
+      // The results keep each interface from being a subtype of the other one.
+      std::string src =
+        "interface val Make\n"
+        "  new val create()\n"
+        "interface Has[T]\n"
+        "  fun has(t: T): Bool\n"
+        "interface val A\n"
+        "  fun apply" + std::string(c.a) + "(x: X, y: U8): (U8 | U16)\n"
+        "interface val A2\n"
+        "  fun apply" + c.a + "(x: X, y: U8): (U8 | U64)\n"
+        "interface val B\n"
+        "  fun apply" + c.b + "(x: X, y: U8): (U8 | U32)\n"
+        "primitive P\n"
+        "  fun f() =>\n"
+        "    let l: " + type + " = {" + c.lambda + "(x, y): U8 => y}\n";
+      SCOPED_TRACE(src);
+      TearDown();
+      SetUp();
+
+      if(c.ok)
+      {
+        DO(test_compile(src.c_str(), "expr"));
+      } else {
+        TEST_ERRORS_1(src.c_str(),
+          "a lambda parameter must specify a type or be inferable from "
+          "context");
+      }
+    }
+  }
+
+  // The lambda leaves out only the result type.
+  for(const char* type : {"(A | B)", "(B | A)"})
+  {
+    std::string src =
+      "interface val A\n"
+      "  fun apply[X: U8](x: X, y: (U8 | U16)): U8\n"
+      "interface val B\n"
+      "  fun apply[X: Any val](x: X, y: (U8 | U32)): U8\n"
+      "primitive P\n"
+      "  fun f() =>\n"
+      "    let l: " + std::string(type) +
+      " = {[Z: Any val](x: Z, y: (U8 | U16 | U32)) => U8(1)}\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_ERRORS_1(src.c_str(), "right side must be a subtype of left side");
+  }
+
+  TearDown();
+  SetUp();
+
+  // The lambda leaves out only its capability, which is that of both.
+  TEST_COMPILE(
+    "interface val A\n"
+    "  fun apply[X: U8](x: X): (U8 | U16)\n"
+    "interface val B\n"
+    "  fun apply[X: Any val](x: X): (U8 | U32)\n"
+    "primitive P\n"
+    "  fun f(k: U8) =>\n"
+    "    let l: (A | B) = {[Z: Any val](x: Z): U8 => k}\n");
+}
+
+
+// In the iftype, A is F64, so S[A] is more specific than S[F64]. A union can't
+// have two structs, but the lambda can take the more specific one.
+TEST_F(LambdaTest, InferTheMoreSpecificTypeInAnIftype)
+{
+  for(const char* type : {"{(S[A]): U8} val | {(S[F64]): U8} val",
+    "{(S[F64]): U8} val | {(S[A]): U8} val"})
+  {
+    std::string src =
+      "struct S[X: Any val]\n"
+      "  new create() => None\n"
+      "primitive P\n"
+      "  fun f[A: Any val]() =>\n"
+      "    iftype A <: F64 then\n"
+      "      let l: (" + std::string(type) + ") = {(x) => 1}\n"
+      "      let a: (Array[S[A]] | Array[S[F64]]) = []\n"
+      "    end\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    DO(test_compile(src.c_str(), "expr"));
+  }
+}
+
+
+// In the iftype, T[A, A] is more specific than the other two structs, and those
+// can't be compared. So the methods of X and Y can only be joined after one of
+// them is joined with that of Z.
+TEST_F(LambdaTest, InferFromTypesThatOnlyAThirdOneJoins)
+{
+  std::vector<std::string> types = {"{(T[A, F64], T[A, A]): U8} val",
+    "{(T[F64, A], T[A, F64]): U8} val", "{(T[A, A], T[F64, A]): U8} val"};
+  std::vector<std::string> elements = {"Array[(T[A, F64], T[A, A])]",
+    "Array[(T[F64, A], T[A, F64])]", "Array[(T[A, A], T[F64, A])]"};
+  std::vector<size_t> order = {0, 1, 2};
+
+  do
+  {
+    std::string src =
+      "struct T[X: Any val, Y: Any val]\n"
+      "  new create() => None\n"
+      "primitive P\n"
+      "  fun f[A: Any val]() =>\n"
+      "    iftype A <: F64 then\n"
+      "      let l: (" + types[order[0]] + " | " + types[order[1]] + " | " +
+      types[order[2]] + ") = {(x, y) => 1}\n"
+      "      let a: (" + elements[order[0]] + " | " + elements[order[1]] +
+      " | " + elements[order[2]] + ") = []\n"
+      "    end\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    DO(test_compile(src.c_str(), "expr"));
+  } while(std::next_permutation(order.begin(), order.end()));
+}
+
+
+// These lambdas can't be any of the lambda types, only an Any. They still get
+// the types of their parameters from the one that they come closest to.
+TEST_F(LambdaTest, InferForLambdaThatCantBeAnyOfTheLambdaTypes)
+{
+  for(const char* decl : {
+    "(Any val | {(U16): U16} box | {(U8, U8): U8 ?} box) = "
+      "{(x) ? => error} val",
+    "(Any val | {(U8): U8} box | {(U8, U8): U8} box) = {foo(x) => x} val"})
+  {
+    std::string src = "primitive P\n"
+      "  fun f() =>\n"
+      "    let l: " + std::string(decl) + "\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    DO(test_compile(src.c_str(), "expr"));
+  }
 }
 
 

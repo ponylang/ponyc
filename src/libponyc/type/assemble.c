@@ -83,16 +83,6 @@ bool typeexpr_drops_member(token_id t, ast_t* member, ast_t* other,
   return drops;
 }
 
-bool types_can_combine(ast_t* a, ast_t* b, pass_opt_t* opt)
-{
-  if(!is_eqtype(a, b, NULL, opt))
-    return false;
-
-  return guard_equivalent_types_merge(a, b, opt) ||
-    ((type_union_member(a, opt) == UNION_MEMBER_OK) &&
-    (type_union_member(b, opt) == UNION_MEMBER_OK));
-}
-
 bool types_are_equivalent(ast_t* a, ast_t* b, pass_opt_t* opt)
 {
   return is_subtype_exact_dontcare(a, b, opt) &&
