@@ -923,9 +923,10 @@ static bool can_have_def(ast_t* lambda, ast_t* def, ast_t* def_cap)
       TK_NONE))
     return false;
 
-  // If the lambda has an object cap, it must be a subcap of the def's.
+  // If the lambda has an object cap, it must be a subcap of the def's. The
+  // lambda is a new object, so an iso one can also be a val, for example.
   if((ast_id(obj_cap) != TK_NONE) &&
-    !is_cap_sub_cap(ast_id(obj_cap), TK_NONE, ast_id(def_cap), TK_NONE))
+    !is_cap_sub_cap(ast_id(obj_cap), TK_EPHEMERAL, ast_id(def_cap), TK_NONE))
     return false;
 
   return (ast_childcount(params) == ast_childcount(def_params)) ||
