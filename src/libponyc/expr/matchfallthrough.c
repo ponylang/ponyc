@@ -626,7 +626,8 @@ typedef struct view_scan_t
 typedef enum overlap_mode_t
 {
   OVERLAP_REACHABILITY,
-  OVERLAP_CAPTURE
+  OVERLAP_CAPTURE,
+  OVERLAP_EARLIER_ELEMENT
 } overlap_mode_t;
 
 static bool type_has_unreified_view_scan(ast_t* type, view_scan_t* scan,
@@ -799,7 +800,10 @@ static overlap_t overlap_all(overlap_t acc, overlap_t r)
 // `pattern` are asymmetric (used for capture soundness): recursive calls must
 // preserve `(operand, pattern)` order, same-arity tuples give OVERLAP_MAYBE (a
 // later element must not exempt an earlier binding), and so does a top-type
-// `operand` against a tuple `pattern`.
+// `operand` against a tuple `pattern`. OVERLAP_EARLIER_ELEMENT is for a tuple
+// element that a match has checked completely before the element that a capture
+// check is about. It's like OVERLAP_CAPTURE, but two same-arity tuples are
+// disjoint if any element pair is.
 static overlap_t types_overlap_depth(ast_t* operand, ast_t* pattern,
   pass_opt_t* opt, int depth, overlap_mode_t mode)
 {
@@ -927,7 +931,7 @@ static overlap_t types_overlap_depth(ast_t* operand, ast_t* pattern,
   if((ast_id(operand) == TK_NOMINAL) && is_top_type(operand, true, opt) &&
     (ast_id(pattern) == TK_TUPLETYPE))
   {
-    if(mode == OVERLAP_CAPTURE)
+    if(mode != OVERLAP_REACHABILITY)
       return OVERLAP_MAYBE;
 
     overlap_t acc = OVERLAP_MAYBE;
@@ -1047,17 +1051,29 @@ static int tuple_nesting(ast_t* type)
 
 // Directly nested tuples don't count toward the depth limit, so the type of an
 // element can be as deep as it can outside a tuple.
-static overlap_t match_types_overlap_sym(ast_t* a, ast_t* b, pass_opt_t* opt)
+static overlap_t types_overlap_nested(ast_t* a, ast_t* b, pass_opt_t* opt,
+  overlap_mode_t mode)
 {
   int a_nesting = tuple_nesting(a);
   int b_nesting = tuple_nesting(b);
   int nesting = (a_nesting > b_nesting) ? a_nesting : b_nesting;
-  return types_overlap_depth(a, b, opt, -nesting, OVERLAP_REACHABILITY);
+  return types_overlap_depth(a, b, opt, -nesting, mode);
+}
+
+static overlap_t match_types_overlap_sym(ast_t* a, ast_t* b, pass_opt_t* opt)
+{
+  return types_overlap_nested(a, b, opt, OVERLAP_REACHABILITY);
 }
 
 overlap_t match_types_overlap(ast_t* operand, ast_t* pattern, pass_opt_t* opt)
 {
   return types_overlap_depth(operand, pattern, opt, 0, OVERLAP_CAPTURE);
+}
+
+overlap_t match_earlier_element_overlap(ast_t* operand, ast_t* pattern,
+  pass_opt_t* opt)
+{
+  return types_overlap_nested(operand, pattern, opt, OVERLAP_EARLIER_ELEMENT);
 }
 
 typedef enum

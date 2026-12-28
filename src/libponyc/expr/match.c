@@ -2962,7 +2962,9 @@ static capcheck_t capcheck_under(capcheck_t r, bool undecided)
 }
 
 // Whether this position of a tuple exempts the later ones: `overlap` proves
-// that it can't overlap. If it doesn't, and its own check (`r`) or the overlap
+// that it can't overlap. For a position that is a tuple too, one element that
+// can't overlap is a proof, because the match checks all of them before a later
+// position. If there's no proof, and its own check (`r`) or the overlap
 // check stopped before it decided, sets `earlier`: this position might have
 // exempted the later ones, so their failures aren't definite.
 static bool exempts_later(capcheck_t r, overlap_t overlap, bool* earlier)
@@ -3027,7 +3029,7 @@ static capcheck_t operand_ephemeral_cap_overlapping(pass_opt_t* opt,
         // passed: it checks the same pair, so it can't give a proof after that
         // check failed.
         overlap_t overlap = (r == CAPCHECK_PASS) ?
-          match_types_overlap(mc, cc, opt) : OVERLAP_MAYBE;
+          match_earlier_element_overlap(mc, cc, opt) : OVERLAP_MAYBE;
 
         if(exempts_later(r, overlap, &earlier))
           return acc;
@@ -3784,7 +3786,8 @@ static capcheck_t capture_soundness_cap(pass_opt_t* opt, ast_t* pattern,
           acc = capcheck_all(acc, r);
 
           overlap_t overlap = (pt_child != NULL) ?
-            match_types_overlap(type_child, pt_child, opt) : OVERLAP_MAYBE;
+            match_earlier_element_overlap(type_child, pt_child, opt) :
+            OVERLAP_MAYBE;
 
           if(exempts_later(r, overlap, &earlier))
             break;

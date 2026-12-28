@@ -10660,6 +10660,103 @@ TEST_F(MatchTypeTest, TupleCaptureEarlierDisjointPositionExemptsLater)
   TEST_COMPILE(src.c_str());
 }
 
+TEST_F(MatchTypeTest, DisjointElementOfANestedTupleExemptsLater)
+{
+  // The operand and the type of the capture are both unions with None.
+  static const struct
+  {
+    const char* operand;
+    const char* capture;
+    bool ok;
+  } cases[] =
+  {
+    {"((U8, U8), C box)", "((E box, U8), C trn)", true},
+    {"((U8, U8), C box)", "((U8, E box), C trn)", true},
+    {"(((U8, U8), U8), C box)", "(((U8, E box), U8), C trn)", true},
+    {"(Pair[U8, U8], C box)", "(Pair[U8, E box], C trn)", true},
+    // The nested tuple can match.
+    {"((U8, U8), C box)", "((U8, U8), C trn)", false},
+    {"(Any val, C box)", "((E box, U8), C trn)", false},
+    // For an Any, an element that no Any can be is no proof.
+    {"(Any val, C box)", "((N val, U8), C trn)", false},
+    // The element that can't match comes after a C trn.
+    {"(C box, (U8, U8))", "(C trn, (E box, U8))", false},
+    {"((C box, U8), U8)", "((C trn, E box), U8)", false},
+    {"((C box, U8), C box)", "((C trn, E box), C trn)", false}
+  };
+
+  for(const auto& c : cases)
+  {
+    SCOPED_TRACE(std::string(c.operand) + " as " + c.capture);
+    TearDown();
+    SetUp();
+    std::string src = std::string("type Pair[X, Y] is (X, Y)\n"
+      "class C\n"
+      "class E\n"
+      "class \\nosupertype\\ N\n"
+      "primitive P\n"
+      "  fun f(x: (None | ") + c.operand + ")) =>\n"
+      "    match consume x\n"
+      "    | let y: (None | " + c.capture + ") => None\n"
+      "    end";
+
+    if(c.ok)
+    {
+      TEST_COMPILE(src.c_str());
+    } else {
+      const char* errs[] = {violates_caps, NULL};
+      DO(test_expected_errors(src.c_str(), "expr", errs));
+    }
+  }
+}
+
+TEST_F(MatchTypeTest, DisjointElementOfANestedTuplePatternExemptsLater)
+{
+  // The first member can't match a nested pattern with a C, because it has an
+  // N there. So a C iso is never captured as an X, which can be a C iso.
+  static const struct
+  {
+    const char* first;
+    const char* second;
+    const char* pattern;
+    bool ok;
+  } cases[] =
+  {
+    {"((N box, U8), C iso)", "((C box, U8), C iso^)",
+      "((let a: C box, let b: U8), let c: X)", true},
+    {"((U8, N box), C iso)", "((U8, C box), C iso^)",
+      "((let a: U8, let b: C box), let c: X)", true},
+    {"((C box, U8), C iso)", "((C box, U8), C iso^)",
+      "((let a: C box, let b: U8), let c: X)", false},
+    // The N comes after the X.
+    {"((C iso, N box), U8)", "((C iso^, C box), U8)",
+      "((let a: X, let b: C box), let c: U8)", false}
+  };
+
+  for(const auto& c : cases)
+  {
+    SCOPED_TRACE(std::string(c.first) + " as " + c.pattern);
+    TearDown();
+    SetUp();
+    std::string src = std::string("class C\n"
+      "class \\nosupertype\\ N\n"
+      "primitive P\n"
+      "  fun f[X](x: (") + c.first + " | " + c.second + ")) =>\n"
+      "    match x\n"
+      "    | " + c.pattern + " => None\n"
+      "    else None\n"
+      "    end";
+
+    if(c.ok)
+    {
+      TEST_COMPILE(src.c_str());
+    } else {
+      const char* errs[] = {is_unsound, NULL};
+      DO(test_expected_errors(src.c_str(), "expr", errs));
+    }
+  }
+}
+
 // The same rule for a tuple pattern, element by element.
 TEST_F(MatchTypeTest, TuplePatternEarlierStoppedPositionMarksLater)
 {
