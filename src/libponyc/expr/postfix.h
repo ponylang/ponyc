@@ -38,9 +38,10 @@ void report_no_context_type(pass_opt_t* opt, ast_t* id, ast_t* arg,
 
 // Whether a match can use the `eq` methods of `type`, a union or an
 // intersection, that `method` is joined from. Reports an error if no type joins
-// their results, or if none of their parameter types says what a value needs.
-// If only the parameter types have no joined type, this puts the one that a
-// value needs in `r_method`. `pattern` is the pattern that has the type.
+// their results and a value can have an `eq` that doesn't return a Bool, or if
+// none of their parameter types says what a value needs. If the results or the
+// parameter types have no joined type, this puts the one that the match uses in
+// `r_method`. `pattern` is the pattern that has the type.
 bool check_joined_eq(pass_opt_t* opt, ast_t* pattern, ast_t* type,
   deferred_reification_t* method, ast_t* r_method);
 

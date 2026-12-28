@@ -19572,7 +19572,7 @@ Some calls that compiled before are errors now:
 
 - **Arguments that get their type from the parameter.** With `A` and `B` as above, `x.f(1)` doesn't say whether `1` is a `U8` or a `U16`. The same goes for array literals, and for lambdas with a parameter that has no type.
 - **Named arguments.** The members have to agree on which parameter has the name.
-- **Results that don't go together.** If one member returns a `USize` and another one a `U8`, no method can return both. The same goes for a type parameter `X` and an unrelated type, because `X` can't be part of an intersection type. This also applies to the `eq` methods of a value that you use as a pattern in a `match`. And two tuples only go together if each pair of elements does.
+- **Results that don't go together.** If one member returns a `USize` and another one a `U8`, no method can return both. The same goes for a type parameter `X` and an unrelated type, because `X` can't be part of an intersection type. This also applies to the `eq` methods of a value that you use as a pattern in a `match`, unless one of them returns a `Bool`. And two tuples only go together if each pair of elements does.
 - **Type parameters.** The members' methods need the same number of type parameters, and the call needs the same type arguments for all of them. If the members have different defaults, write the type arguments.
 - **A `?` that isn't needed.** A call on an intersection can't raise an error if one of the members' methods isn't partial, so it can't have a `?`.
 - **An `else` that isn't needed.** A call on an intersection can return a more specific type than before. If a `match` on the result now covers all of it, its `else` is unreachable, and you have to remove it.
