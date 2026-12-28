@@ -762,6 +762,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix valid calls rejected when a constraint rules out a type ([PR #9168](https://github.com/ponylang/ponyc/pull/9168))
 - Fix `TCPConnection` aborting the program or connecting twice before it has started ([PR #9187](https://github.com/ponylang/ponyc/pull/9187))
 - Fix lambdas not getting their types from a union with a type that they can't be ([PR #9186](https://github.com/ponylang/ponyc/pull/9186))
+- Recover constructor calls in more positions with a declared type ([PR #9190](https://github.com/ponylang/ponyc/pull/9190))
 
 ### Added
 
