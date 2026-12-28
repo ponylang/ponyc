@@ -403,12 +403,6 @@ bool type_has_eph_modifier(ast_t* type);
 bool is_ephemeral_star(ast_t* type);
 
 /**
- * Set AST_FLAG_WRITTEN_EPHEMERAL on every TK_NOMINAL and TK_TYPEPARAMREF leaf
- * of `type`, walking unions, intersections, tuples, and arrow right-hand sides.
- */
-void type_mark_written_ephemeral(ast_t* type);
-
-/**
  * Whether `type` is a bare nominal type, or a TK_TYPEPARAMREF with recorded
  * capability changes that do not own ephemerality and whose resolved
  * capability does not track ephemerality (`ref`, `val`, `box`, or `tag`), so
@@ -648,19 +642,18 @@ ast_t* type_eph_node(ast_t* type);
 /**
  * If `type` is a bare nominal and `cap` is compatible with bare types
  * (`val`, `box`, `tag`, or a capability set), replace `type`'s capability
- * with `val`, clear recorded changes and `AST_FLAG_WRITTEN_EPHEMERAL`, and
- * set ephemerality to `TK_NONE` — unless `type` already carries an
- * incompatible capability (which is preserved for validation). Return true if
- * `type` is a bare nominal and `cap` is compatible with bare types.
+ * with `val`, clear recorded changes, and set ephemerality to `TK_NONE` —
+ * unless `type` already carries an incompatible capability (which is preserved
+ * for validation). Return true if `type` is a bare nominal and `cap` is
+ * compatible with bare types.
  */
 bool type_normalize_bare_cap(ast_t* type, token_id cap);
 
 /**
  * Replace `type`'s recorded changes with a plain, ephemeral (`consume_eph`),
- * or aliased (`alias_count > 0`) form, preserving AST_FLAG_WRITTEN_EPHEMERAL
- * on the ephemerality child. When `c0_is_eph` is true, record `alias_count`
- * alias steps on a `#send*`/`#any*` start capability; otherwise set
- * TK_ALIASED directly (`alias_count == 1`).
+ * or aliased (`alias_count > 0`) form. When `c0_is_eph` is true, record
+ * `alias_count` alias steps on a `#send*`/`#any*` start capability; otherwise
+ * set TK_ALIASED directly (`alias_count == 1`).
  */
 void type_set_canonical_eph(ast_t* type, int alias_count, bool consume_eph,
   bool c0_is_eph, ast_t* pos);

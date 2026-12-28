@@ -415,20 +415,6 @@ void alias_memo_free(alias_memo_t* memo);
 bool typealias_unfolding(ast_t* typealiasref);
 
 /**
- * Find the name of a type parameter in `type` that an outer capability on
- * `type` would reach, or return NULL if none. The scan descends through
- * unions, intersections, tuples, arrow right-hand sides, and type alias
- * arguments that reach those positions; it does not descend into nominal type
- * arguments or arrow left-hand sides. When `allow_alias_tp` is true, type
- * parameters belonging to an enclosing type alias (at `alias_site`, when
- * non-NULL) are skipped so scanning continues for other open type parameters.
- * The returned name is interned and stays valid after `type` is freed. Call
- * only after PASS_TYPEALIAS_RECURSION has run.
- */
-const char* typealias_cap_typeparam_name(ast_t* type, bool allow_alias_tp,
-  ast_t* alias_site);
-
-/**
  * Return true if `def` is an entity (typically a lifted lambda interface) that
  * carries at least one AST_FLAG_ALIAS_TYPEPARAM type parameter.
  */
@@ -464,23 +450,16 @@ bool typealias_body_has_arrow(ast_t* def);
  */
 bool typealias_body_has_cap_reachable_arrow(ast_t* def);
 
-typedef bool (*alias_descendant_fn)(ast_t* node, bool in_lambda_constraint,
-  ast_t* outer_alias_ref, pass_opt_t* opt, void* ctx);
-
-typedef bool (*alias_unreified_lambda_fn)(ast_t* method, ast_t* def_tps,
-  ast_t* typeargs, ast_t* outer_alias_ref, pass_opt_t* opt, void* ctx);
+typedef bool (*alias_descendant_fn)(ast_t* node, pass_opt_t* opt, void* ctx);
 
 /**
- * Walk every type descendant of `type`, calling `fn` on each visited type node
- * and `pre_reify_fn` (when non-NULL) on each alias-parameterized lambda method
- * before reifying its signature. Stop early and return false if either
- * callback returns false, or if expansion exceeds the work limit (reporting a
- * complexity error at `outer_alias_ref` when `opt` and `outer_alias_ref` are
- * non-NULL); otherwise return true.
+ * Walk every type descendant of `type`, calling `fn` on each visited type node.
+ * Stop early and return false if `fn` returns false, or if expansion exceeds
+ * the work limit (reporting a complexity error at `outer_alias_ref` when `opt`
+ * and `outer_alias_ref` are non-NULL); otherwise return true.
  */
-bool walk_alias_descendants(ast_t* type, bool in_lambda_constraint,
-  ast_t* outer_alias_ref, pass_opt_t* opt, alias_descendant_fn fn,
-  alias_unreified_lambda_fn pre_reify_fn, void* ctx);
+bool walk_alias_descendants(ast_t* type, ast_t* outer_alias_ref,
+  pass_opt_t* opt, alias_descendant_fn fn, void* ctx);
 
 PONY_EXTERN_C_END
 

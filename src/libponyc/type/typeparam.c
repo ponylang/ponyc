@@ -2291,10 +2291,6 @@ ast_t* typeparam_apply_series_bounded(ast_t* type, ast_t* from, pass_opt_t* opt,
           ast_t* r_type = ast_dup(type);
           type_normalize_bare_cap(r_type, TK_VAL);
 
-          if((ast_id(from) == TK_TYPEPARAMREF) &&
-            ast_checkflag(type_eph_node(from), AST_FLAG_WRITTEN_EPHEMERAL))
-            ast_setflag(type_eph_node(r_type), AST_FLAG_WRITTEN_EPHEMERAL);
-
           return r_type;
         }
 
@@ -2572,6 +2568,20 @@ bool is_own_constraint(ast_t* constraint, ast_t* tp)
 {
   return (ast_id(constraint) == TK_TYPEPARAMREF) &&
     (typeparam_root((ast_t*)ast_data(constraint)) == typeparam_root(tp));
+}
+
+bool in_typeparam_constraint(ast_t* type)
+{
+  for(ast_t* child = type; child != NULL; child = ast_parent(child))
+  {
+    ast_t* parent = ast_parent(child);
+
+    if((parent != NULL) && (ast_id(parent) == TK_TYPEPARAM) &&
+      (ast_childidx(parent, 1) == child))
+      return true;
+  }
+
+  return false;
 }
 
 ast_t* typeparam_written_constraint(ast_t* def)
@@ -6336,11 +6346,9 @@ static bool check_deferred_bare_typeparamref(ast_t* ref, ast_t* pos,
   return bad;
 }
 
-static bool deferred_bare_leaves_cb(ast_t* node, bool in_lambda_constraint,
-  ast_t* outer_alias_ref, pass_opt_t* opt, void* ctx_ptr)
+static bool deferred_bare_leaves_cb(ast_t* node, pass_opt_t* opt,
+  void* ctx_ptr)
 {
-  (void)in_lambda_constraint;
-  (void)outer_alias_ref;
   deferred_bare_ctx_t* ctx = (deferred_bare_ctx_t*)ctx_ptr;
 
   if((ast_id(node) == TK_TYPEPARAMREF) &&
@@ -6369,8 +6377,8 @@ bool type_report_deferred_bare_leaves(pass_opt_t* opt, ast_t* pos, ast_t* type)
       {
         deferred_bare_ctx_t ctx = { pos, false };
 
-        if(!walk_alias_descendants(type, false, pos, opt,
-          deferred_bare_leaves_cb, NULL, &ctx))
+        if(!walk_alias_descendants(type, pos, opt, deferred_bare_leaves_cb,
+          &ctx))
           return true;
 
         return ctx.found;
@@ -6418,8 +6426,8 @@ bool type_report_deferred_bare_leaves(pass_opt_t* opt, ast_t* pos, ast_t* type)
 
       deferred_bare_ctx_t ctx = { pos, false };
 
-      if(!walk_alias_descendants(type, false, pos, opt,
-        deferred_bare_leaves_cb, NULL, &ctx))
+      if(!walk_alias_descendants(type, pos, opt, deferred_bare_leaves_cb,
+        &ctx))
         return true;
 
       return ctx.found;

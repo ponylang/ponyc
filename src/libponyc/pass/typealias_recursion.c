@@ -1718,6 +1718,9 @@ static bool resolve_recorded_steps(ast_t** astp, pass_opt_t* opt)
     if(ast_checkflag(*astp, AST_FLAG_DEFAULT_TYPEARG))
       ast_setflag(result, AST_FLAG_DEFAULT_TYPEARG);
 
+    if(ast_checkflag(*astp, AST_FLAG_BUILT_TYPE))
+      ast_setflag(result, AST_FLAG_BUILT_TYPE);
+
     ast_replace(astp, result);
     changed = true;
   }
@@ -1867,6 +1870,34 @@ static bool check_aliases(pass_opt_t* opt, ast_t** alias_defs,
   return groups_ok;
 }
 
+// Keep a copy of each alias, and of the interface of each lambda type that has
+// an alias's type parameters, before the flatten pass reduces the viewpoints in
+// them.
+static void keep_written_defs(ast_t* ast)
+{
+  for(ast_t* child = ast_child(ast); child != NULL; child = ast_sibling(child))
+  {
+    switch(ast_id(child))
+    {
+      case TK_MODULE:
+      case TK_FILE:
+        keep_written_defs(child);
+        break;
+
+      case TK_TYPE:
+        program_keep_written_def(child);
+        break;
+
+      case TK_INTERFACE:
+        if(typealias_has_alias_typeparam(child))
+          program_keep_written_def(child);
+        break;
+
+      default: {}
+    }
+  }
+}
+
 ast_result_t pass_typealias_recursion(ast_t** astp, pass_opt_t* opt)
 {
   ast_t* ast = *astp;
@@ -1910,7 +1941,10 @@ ast_result_t pass_typealias_recursion(ast_t** astp, pass_opt_t* opt)
   ponyint_pool_free_size(alias_cap * sizeof(ast_t*), alias_defs);
 
   if(ok)
+  {
     program_set_aliases_checked(ast);
+    keep_written_defs(ast);
+  }
 
   return ok ? AST_OK : AST_FATAL;
 }

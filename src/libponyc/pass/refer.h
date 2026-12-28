@@ -7,6 +7,13 @@
 
 PONY_EXTERN_C_BEGIN
 
+/** The definition of the type alias that `ast` names in an expression, before
+ * the refer pass resolves it: `Name` or `package.Name`. NULL if it doesn't name
+ * a type alias, if the alias is private to another package, or if the compiler
+ * built `ast` and it has its definition already.
+ */
+ast_t* refer_find_alias(ast_t* ast);
+
 bool def_before_use(pass_opt_t* opt, ast_t* def, ast_t* use, const char* name);
 
 /** Whether a reference to `def` that is the receiver of `method` only names

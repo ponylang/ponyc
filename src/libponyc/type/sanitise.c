@@ -283,5 +283,9 @@ ast_t* sanitise_type(ast_t* type, pass_opt_t* opt)
 
   ast_t* new_type = ast_dup(type);
   sanitise(&new_type, opt);
+
+  if(ast_id(new_type) != TK_NONE)
+    ast_setflag(new_type, AST_FLAG_BUILT_TYPE);
+
   return new_type;
 }

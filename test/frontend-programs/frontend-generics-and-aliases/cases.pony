@@ -1058,3 +1058,23 @@ primitive IG41Show
     | let a: IG41A box => a.n.string()
     | None => "none"
     end
+
+// The default type argument applies a capability to X through a type alias. If
+// X is a tuple, the capability applies to its elements.
+primitive IG42Run
+  fun apply(out: _SyncOut) =>
+    let items: Array[(String val, U8)] = [("a", 1); ("b", 2)]
+    let holder: IG42Holder[(String ref, U8)] =
+      IG42Holder[(String ref, U8)](items)
+    for (name, n) in holder.items().values() do
+      out.push("default-type-argument-with-tuple", name + n.string())
+    end
+
+type IG42Id[X] is X
+
+class IG42Holder[X: Any #any, Y: Any #any = Array[IG42Id[X] val]]
+  let _items: Y
+
+  new create(items': Y) => _items = consume items'
+
+  fun items(): this->Y => _items

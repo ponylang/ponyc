@@ -60,6 +60,9 @@ bool declares_typeparam_named(ast_t* ast, const char* name, pass_opt_t* opt);
  * out again from the parameter's constraint. Its `!` or `^` is kept, because
  * the copy has to mean what the original means: a copy of `X!` without the `!`
  * would have X's capability, not the alias of that capability.
+ *
+ * The rules for written types (written_type.h) aren't checked on the copy, so
+ * check the original where the program wrote it.
  */
 ast_t* sanitise_type(ast_t* type, pass_opt_t* opt);
 

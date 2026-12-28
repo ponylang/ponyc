@@ -90,4 +90,6 @@ viewpoint-of-union-constraint: none
 viewpoint-of-union-constraint: 2
 viewpoint-of-union-constraint: 3
 viewpoint-of-union-constraint: 4
+default-type-argument-with-tuple: a1
+default-type-argument-with-tuple: b2
 generic-call-on-intersection-with-member-that-cannot-take-type-argument: any argument

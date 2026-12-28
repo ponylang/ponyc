@@ -508,12 +508,10 @@ TEST_F(FlattenTest, RecordedStepInConstraintIsNotAnArrow)
     {"Aliased[Id[B]!]", "C val"},
     {"Aliased[Id[Id[B]]!]", "C val"},
     {"Twice[Id[B]]", "C val"},
-    {"Mixed[Id[B]!]", "C val"},
     {"(Aliased[Id[B]!] | None)", "None"},
     {"Nested[B]", "C val"},
     {"Twice[Aliased[Id[B]!]]", "C val"},
     {"Aliased[Id[Aliased[Id[B]!]]!]", "C val"},
-    {"Consumed[Id[C iso]!]", "C tag"},
     {"Aliased[Rec[B]!]", "C val"},
     {"RecAliased[B]", "C val"},
     {"RecStripped[C iso]", "C iso"}
@@ -551,6 +549,8 @@ TEST_F(FlattenTest, RecordedStepInConstraintKeepsErrors)
     {"Aliased[Id[(C, C)]!]", tuple_error},
     {"RecPair[C]", tuple_error},
     {"Consumed[Id[C iso]^]", ephemeral_error},
+    {"Consumed[Id[C iso]!]", ephemeral_error},
+    {"Mixed[Id[C iso]!]", ephemeral_error},
     {"RecConsumed[C]", ephemeral_error}
   };
 
@@ -4068,9 +4068,10 @@ TEST_F(FlattenTest, ExplicitCapSetRejectedOnOpenTypeParam)
     TEST_ERRORS_1(c.src, c.err);
   }
 
-  // Alias-typeparam capability sets inside lambda constraints compile at
-  // declaration, accept concrete/resolved typeargs, and reject open typeparams
-  // or unresolved `this->` viewpoints at instantiation.
+  // A capability set on an alias's type parameter in a lambda constraint
+  // compiles where the alias is declared. A use of the alias can have a
+  // concrete type argument, but not an open type parameter, a tuple or a
+  // viewpoint, also if the viewpoint reduces to a concrete type.
   const char* alias_decls =
     "type Id[X] is X\n"
     "type AliasView[L, R] is L->R\n"
@@ -4101,9 +4102,6 @@ TEST_F(FlattenTest, ExplicitCapSetRejectedOnOpenTypeParam)
     "    g: MakeRead5[String val],\n"
     "    h: MakeAnyStar[String],\n"
     "    i: Outer[String],\n"
-    "    j: MakeSend[box->String ref],\n"
-    "    k: MakeSend[Id[box->String ref]],\n"
-    "    l: MakeSendWrap[Id[box->String ref]],\n"
     "    m: MakeSend[Array[this->String ref]],\n"
     "    n: WrapViaId[String],\n"
     "    o: NestedLamAlias[String]) => None\n";
@@ -4141,27 +4139,38 @@ TEST_F(FlattenTest, ExplicitCapSetRejectedOnOpenTypeParam)
     {"class B[T: Any #any]\n  fun f(x: WrapMakeReadWrap[T]) => None\n",
       "can't apply a capability set to an alias to a type parameter"},
     {"class B\n  fun f(x: MakeSend[this->String ref]) => None\n",
-      "can't apply a capability set to a viewpoint type"},
+      "constraint contains an arrow type"},
     {"class B\n  fun f(x: MakeSend[Id[this->String ref]]) => None\n",
-      "can't apply a capability set to a viewpoint type"},
+      "constraint contains an arrow type"},
     {"class VCon\nclass B[T: VCon #read]\n"
       "  fun f(x: MakeSend[AliasView[T, String ref]]) => None\n",
-      "can't apply a capability set to a viewpoint type"},
+      "constraint contains an arrow type"},
+    {"class B\n  fun f(x: MakeSend[box->String ref]) => None\n",
+      "constraint contains an arrow type"},
+    {"class B\n  fun f(x: MakeSend[Id[box->String ref]]) => None\n",
+      "constraint contains an arrow type"},
+    {"class B\n  fun f(x: MakeSendWrap[Id[box->String ref]]) => None\n",
+      "constraint contains an arrow type"},
     {"class B\n  fun f(x: MakeSend[(this->String ref, U8)]) => None\n",
-      "can't apply a capability set to a viewpoint type"},
+      "constraint contains a tuple"},
+    {"class B\n  fun f(x: MakeSend[((this->String ref, U8) | None)]) => None\n",
+      "constraint contains a tuple"},
     {"class B\n  fun f(x: MakeSend[Id[(this->String ref, U8)]]) => None\n",
-      "can't apply a capability set to a viewpoint type"},
+      "constraint contains a tuple"},
     {"class B\n  fun f(x: MakeReadViaId[this->String ref]) => None\n",
-      "can't apply a capability set to a viewpoint type"},
+      "constraint contains an arrow type"},
     {"class B\n  fun f(x: MakeSendWrap[this->String ref]) => None\n",
-      "can't apply a capability set to a viewpoint type"},
+      "constraint contains an arrow type"},
     {"class B\n  fun f(x: MakeSendWrap[Id[this->String ref]]) => None\n",
-      "can't apply a capability set to a viewpoint type"},
+      "constraint contains an arrow type"},
     {"class VCon\nclass B[T: VCon #read]\n"
       "  fun f(x: MakeSendWrap[AliasView[T, String ref]]) => None\n",
-      "can't apply a capability set to a viewpoint type"},
+      "constraint contains an arrow type"},
     {"class B\n  fun f(x: MakeSendWrap[(this->String ref, U8)]) => None\n",
-      "can't apply a capability set to a viewpoint type"},
+      "constraint contains a tuple"},
+    {"class B\n"
+      "  fun f(x: MakeSendWrap[((this->String ref, U8) | None)]) => None\n",
+      "constraint contains a tuple"},
     {"class B[T: Any #any]\n  fun f(x: MakeRead[T] val) => None\n",
       "can't apply a capability set to type parameter 'T'"},
     {"type MakeSendLam[X] is {[A: X #send](A): None}\n"
@@ -4173,11 +4182,11 @@ TEST_F(FlattenTest, ExplicitCapSetRejectedOnOpenTypeParam)
     {"class B[T: Any #any]\n  fun f(x: Outer[T]) => None\n",
       "can't apply a capability set to type parameter 'T'"},
     {"class B\n  fun f(x: Outer[this->String ref]) => None\n",
-      "can't apply a capability set to a viewpoint type"},
+      "constraint contains an arrow type"},
     {"class B[T: Any #any]\n  fun f(x: NestedLamAlias[T]) => None\n",
       "can't apply a capability set to type parameter 'T'"},
     {"class B\n  fun f(x: NestedLamAlias[this->String ref]) => None\n",
-      "can't apply a capability set to a viewpoint type"},
+      "constraint contains an arrow type"},
   };
 
   for(const auto& c : bad_insts)
@@ -4190,13 +4199,10 @@ TEST_F(FlattenTest, ExplicitCapSetRejectedOnOpenTypeParam)
   }
 
   // Tuples inside nominal type arguments in a lambda constraint remain valid,
-  // viewpoint-bearing aliases reduce before the capability set applies
-  // (`AliasArrow` == `iso->Foo ref` == `Foo tag`, then `#read`), and aliased
-  // capability sets resolve as expected (`#send!` -> `#share`, `#any!` ->
-  // `#alias`, `#send*!` -> `#send`, `#any*!` -> `#any`).
+  // and aliased capability sets resolve as expected (`#send!` -> `#share`,
+  // `#any!` -> `#alias`, `#send*!` -> `#send`, `#any*!` -> `#any`).
   const char* alias_capset_valid =
     "class Foo\n"
-    "type AliasArrow is iso->Foo ref\n"
     "type MakeReadLam[A] is {[T: A #read](): None}\n"
     "type MakeSendBang[X] is {[A: X #send!](A): None}\n"
     "type MakeAnyBang[X] is {[A: X #any!](A): None}\n"
@@ -4204,29 +4210,42 @@ TEST_F(FlattenTest, ExplicitCapSetRejectedOnOpenTypeParam)
     "type MakeAnyStarBang[X] is {[A: X #any*!](A): None}\n"
     "primitive OkInst\n"
     "  fun f(y: MakeReadLam[Array[(String, U8)]]) => None\n"
-    "  fun arrow_ok(f1: MakeReadLam[AliasArrow]) =>\n"
-    "    f1.apply[Foo ref]()\n"
-    "    f1.apply[Foo val]()\n"
-    "    f1.apply[Foo box]()\n"
     "  fun g(a: MakeSendBang[String], b: MakeAnyBang[String],\n"
     "    c: MakeSendStarBang[String], d: MakeAnyStarBang[String]) =>\n"
     "    a.apply[String val](\"ok\")\n"
     "    a.apply[String tag](\"ok\")\n"
     "    b.apply[String ref](recover ref String end)\n"
     "    c.apply[String iso](recover iso String end)\n"
-    "    d.apply[String trn](recover trn String end)\n";
+    "    d.apply[String trn](recover trn String end)\n"
+    "  fun h(r: MakeReadLam[Foo]) =>\n"
+    "    r.apply[Foo ref]()\n"
+    "    r.apply[Foo val]()\n"
+    "    r.apply[Foo box]()\n";
 
   TearDown();
   SetUp();
   DO(test_compile(alias_capset_valid, "verify"));
 
-  const char* alias_bang_bad[] = {
+  // A viewpoint through an alias (`AliasArrow` is `iso->Foo ref`) is rejected
+  // under `#read`.
+  const char* alias_arrow_capset_bad =
     "class Foo\n"
     "type AliasArrow is iso->Foo ref\n"
     "type MakeReadLam[A] is {[T: A #read](): None}\n"
     "primitive P\n"
-    "  fun f(f1: MakeReadLam[AliasArrow]) =>\n"
-    "    f1.apply[Foo tag]()\n",
+    "  fun f(f1: MakeReadLam[AliasArrow]) => None\n";
+
+  TearDown();
+  SetUp();
+  TEST_ERRORS_1(alias_arrow_capset_bad,
+    "constraint contains an arrow type");
+
+  const char* alias_bang_bad[] = {
+    "class Foo\n"
+    "type MakeReadLam[A] is {[T: A #read](): None}\n"
+    "primitive P\n"
+    "  fun f(r: MakeReadLam[Foo]) =>\n"
+    "    r.apply[Foo tag]()\n",
     "type MakeSendBang[X] is {[A: X #send!](A): None}\n"
     "primitive P\n"
     "  fun f(a: MakeSendBang[String]) =>\n"
@@ -4311,17 +4330,18 @@ TEST_F(FlattenTest, ExplicitCapBareAliasDefaultsAndConstraints)
     "type WrapIso[Z] is DefIso[Z]\n"
     "type WrapTrn[Z] is DefTrn[Z]\n"
     "type OuterIso[Z, W = DefIso[Z]] is W\n"
-    "type WrapTupIso[Z] is DefIso[(Z, U8)]\n"
+    "type WrapOptIso[Z] is DefIso[((Z, U8) | None)]\n"
     "type LamIso[Z] is {(Z): DefIso[Z]}\n"
     "type LamTrn[Z] is {(Z): DefTrn[Z]}\n"
     "type LamCon[Z] is {[M: DefIso[Z]](M): None}\n"
     "type DefLamIso[Z, W = {(Z): DefIso[Z]}] is W\n"
     "primitive OkWrapIsoTrn\n"
     "  fun f(a: WrapIso[String], b: WrapTrn[String],\n"
-    "    c: OuterIso[String], d: WrapTupIso[String],\n"
+    "    c: OuterIso[String], d: WrapOptIso[String],\n"
     "    e: LamIso[String], g: LamTrn[String],\n"
     "    h: LamCon[String], k: DefLamIso[String]):\n"
-    "    (String tag, String box, String tag, (String tag, U8 tag)) =>\n"
+    "    (String tag, String box, String tag,\n"
+    "      ((String tag, U8 tag) | None tag)) =>\n"
     "    let r1: String tag = e(\"\")\n"
     "    let r2: String box = g(\"\")\n"
     "    h[String tag](\"\")\n"
@@ -4350,9 +4370,9 @@ TEST_F(FlattenTest, ExplicitCapBareAliasDefaultsAndConstraints)
     "  fun f(x: OuterIso[Fn]) => None\n",
     "type Fn is @{()}\n"
     "type DefIso[X, Y = X iso!] is Y\n"
-    "type WrapTupIso[Z] is DefIso[(Z, U8)]\n"
-    "primitive BadWrapTupIso\n"
-    "  fun f(x: WrapTupIso[Fn]) => None\n",
+    "type WrapOptIso[Z] is DefIso[((Z, U8) | None)]\n"
+    "primitive BadWrapOptIso\n"
+    "  fun f(x: WrapOptIso[Fn]) => None\n",
     "type Fn is @{()}\n"
     "type DefIso[X, Y = X iso!] is Y\n"
     "type LamIso[Z] is {(Z): DefIso[Z]}\n"
@@ -4375,9 +4395,9 @@ TEST_F(FlattenTest, ExplicitCapBareAliasDefaultsAndConstraints)
     "  fun f(x: DefLamIso[Fn]) => None\n",
     "type Fn is @{()}\n"
     "type DefIso[X, Y = X iso!] is Y\n"
-    "type LamTup[Z] is {(): DefIso[(Z, U8)]}\n"
-    "primitive BadLamTup\n"
-    "  fun f(x: LamTup[Fn]) => None\n",
+    "type LamOpt[Z] is {(): DefIso[((Z, U8) | None)]}\n"
+    "primitive BadLamOpt\n"
+    "  fun f(x: LamOpt[Fn]) => None\n",
   };
 
   for(const char* bad : wrap_iso_trn_bad)
@@ -4408,10 +4428,10 @@ TEST_F(FlattenTest, ExplicitCapBareAliasDefaultsAndConstraints)
   TEST_ERRORS_1(def_lam_open_bad,
     "can't apply a capability set to type parameter 'T'");
 
-  // An alias whose type-parameter constraint (not its body) applies a
-  // capability checks the reified constraint in flatten at instantiation
-  // sites, rejecting bare types with non-'val' capabilities while accepting
-  // concrete nominal arguments.
+  // The constraint of the alias's type parameter Y can apply to X a capability
+  // that a bare type can't have. A use of the alias doesn't check that
+  // constraint again. The error for a bare type argument is about the argument
+  // itself.
   const char* con_only_decls =
     "type Fn is @{(U8): U8}\n"
     "type ConOnlyRef[X: Any #any, Y: X ref = String ref] is X\n";
@@ -4429,10 +4449,11 @@ TEST_F(FlattenTest, ExplicitCapBareAliasDefaultsAndConstraints)
       "primitive BadConOnlyBare\n"
       "  fun f(x: ConOnlyRef[Fn]) => None\n";
 
-    const char* errs[] = { "bare types always have 'val' capability", NULL };
+    const char* errs[] = {
+      "a bare type cannot be used as a type argument", NULL };
     TearDown();
     SetUp();
-    DO(test_expected_errors(con_only_bare_bad.c_str(), "flatten", errs));
+    DO(test_expected_errors(con_only_bare_bad.c_str(), "expr", errs));
   }
 }
 

@@ -17,13 +17,12 @@
 #include <stdio.h>
 #include <string.h>
 
-// typealias_cap_typeparam_name must reach every position this writes a
-// capability to, directly and through the `blocking` path kinds it reads for
-// nested alias references. If it misses one, the flatten pass accepts a
-// capability set on an alias to a type parameter, which can't be recorded as
-// a change. flatten.c's in_enclosing_arrow_or_alias must also cover the
-// positions this descends into: the flatten pass keeps a viewpoint there
-// unreduced, so that the capability applies under it.
+// facts_of in written_type.c must count every part of a type that this writes a
+// capability to. If it misses one, the compiler accepts a capability that can't
+// be there, such as a capability set on a type parameter. flatten.c's
+// in_enclosing_arrow_or_alias must also cover the positions this descends into:
+// the flatten pass keeps a viewpoint there unreduced, so that the capability
+// applies under it.
 static void apply_cap_to_type(ast_t** astp, token_id tcap, token_id teph,
   ast_t* pos, ast_t* typeparams, ast_t* typeargs, bool flat)
 {
@@ -103,11 +102,6 @@ static void apply_cap_to_type(ast_t** astp, token_id tcap, token_id teph,
 
       if(!is_bare_nominal(type) || !cap_compatible_with_bare(tcap))
         type_set_eph(type, teph);
-
-      if(teph == TK_EPHEMERAL)
-        ast_setflag(type_eph_node(type), AST_FLAG_WRITTEN_EPHEMERAL);
-      else
-        ast_clearflag(type_eph_node(type), AST_FLAG_WRITTEN_EPHEMERAL);
 
       return;
 
@@ -1482,9 +1476,6 @@ static ast_t* typealias_unfold_impl(ast_t* typealiasref, unfold_mode_t mode,
         ast_free_unattached(r_alias);
         r_alias = modified;
       }
-
-      if((mod == TK_EPHEMERAL) && (r_alias != NULL))
-        type_mark_written_ephemeral(r_alias);
     }
   }
 
@@ -1911,79 +1902,6 @@ bool typealias_unfolding(ast_t* typealiasref)
 {
   pony_assert(ast_id(typealiasref) == TK_TYPEALIASREF);
   return unfolding_contains(typealiasref, SIZE_MAX);
-}
-
-const char* typealias_cap_typeparam_name(ast_t* type, bool allow_alias_tp,
-  ast_t* alias_site)
-{
-  switch(ast_id(type))
-  {
-    case TK_UNIONTYPE:
-    case TK_ISECTTYPE:
-    case TK_TUPLETYPE:
-    {
-      for(ast_t* child = ast_child(type);
-        child != NULL;
-        child = ast_sibling(child))
-      {
-        const char* name = typealias_cap_typeparam_name(child, allow_alias_tp,
-          alias_site);
-
-        if(name != NULL)
-          return name;
-      }
-
-      return NULL;
-    }
-
-    case TK_TYPEPARAMREF:
-    {
-      ast_t* def = (ast_t*)ast_data(type);
-
-      if(allow_alias_tp && (def != NULL) &&
-        (ast_checkflag(def, AST_FLAG_ALIAS_TYPEPARAM) ||
-          ((alias_site != NULL) && is_alias_body_typeparam(alias_site, def))))
-        return NULL;
-
-      return ast_name(ast_child(type));
-    }
-
-    case TK_ARROW:
-      return typealias_cap_typeparam_name(ast_childidx(type, 1),
-        allow_alias_tp, alias_site);
-
-    case TK_TYPEALIASREF:
-    {
-      // An alias body names only the alias's own type parameters, so a
-      // capability reaches a type parameter only inside a type argument
-      // that the alias uses where the capability applies: not inside a
-      // nominal type's type arguments or the left side of an arrow.
-      // Tuples are traversed elementwise. Unfolding instead would reach each
-      // nested alias once for every path to it.
-      ast_t* def = (ast_t*)ast_data(type);
-      const int blocking = ALIAS_PATH_NOMINAL | ALIAS_PATH_ARROW_LEFT;
-      size_t i = 0;
-
-      for(ast_t* arg = ast_child(ast_childidx(type, 1)); arg != NULL;
-        arg = ast_sibling(arg), i++)
-      {
-        if(alias_paths_without(typealias_param_paths(def, i), blocking) == 0)
-          continue;
-
-        const char* name = typealias_cap_typeparam_name(arg, allow_alias_tp,
-          alias_site);
-
-        if(name != NULL)
-          return name;
-      }
-
-      return NULL;
-    }
-
-    default: {}
-  }
-
-  return NULL;
 }
 
 pony_static_assert(sizeof(alias_paths_t) == sizeof(uint16_t),
@@ -2781,43 +2699,31 @@ static size_t seen_defs_count(astlist_t* seen_defs, ast_t* def)
   return count;
 }
 
+// The most types that walk_alias_descendants visits before it reports an error.
 enum { WALK_ALIAS_WORK_LIMIT = 16384 };
 
-static bool walk_alias_descendants_rec(ast_t* type, bool in_lambda_constraint,
-  ast_t* outer_alias_ref, pass_opt_t* opt, alias_descendant_fn fn,
-  alias_unreified_lambda_fn pre_reify_fn, void* ctx, astlist_t* seen_defs,
+static bool walk_alias_descendants_rec(ast_t* type, pass_opt_t* opt,
+  alias_descendant_fn fn, void* ctx, astlist_t* seen_defs,
   alias_memo_t** seen_alias_refs, size_t* steps, bool* over_limit);
 
 static bool walk_body_arrows(ast_t* body, ast_t* def_tps, ast_t* typeargs,
-  ast_t* m_tps, ast_t* r_tps, bool in_lambda_constraint,
-  ast_t* outer_alias_ref, pass_opt_t* opt, alias_descendant_fn fn,
-  alias_unreified_lambda_fn pre_reify_fn, void* ctx, astlist_t* seen_defs,
-  alias_memo_t** seen_alias_refs, size_t* steps, bool* over_limit);
+  ast_t* m_tps, ast_t* r_tps, pass_opt_t* opt, alias_descendant_fn fn,
+  void* ctx, astlist_t* seen_defs, alias_memo_t** seen_alias_refs,
+  size_t* steps, bool* over_limit);
 
 // Walk arrows in an alias's body or lifted alias-lambda method signature
 // (including inside TK_NOMINAL type arguments), reifying each arrow's left and
 // right sides before reduction so invalid capabilities on dropped arrow lefts
 // or adapted rights are checked at use sites.
 static bool walk_body_alias_typeargs(ast_t* alias_ref, ast_t* def_tps,
-  ast_t* typeargs, ast_t* m_tps, ast_t* r_tps, bool in_lambda_constraint,
-  ast_t* outer_alias_ref, pass_opt_t* opt, alias_descendant_fn fn,
-  alias_unreified_lambda_fn pre_reify_fn, void* ctx, astlist_t* seen_defs,
+  ast_t* typeargs, ast_t* m_tps, ast_t* r_tps, pass_opt_t* opt,
+  alias_descendant_fn fn, void* ctx, astlist_t* seen_defs,
   alias_memo_t** seen_alias_refs, size_t* steps, bool* over_limit)
 {
-  ast_t* inner_def = (ast_t*)ast_data(alias_ref);
-  const int blocking = ALIAS_PATH_NOMINAL | ALIAS_PATH_ARROW_LEFT;
-  size_t idx = 0;
-
   for(ast_t* arg = ast_child(ast_childidx(alias_ref, 1)); arg != NULL;
-    arg = ast_sibling(arg), idx++)
+    arg = ast_sibling(arg))
   {
-    bool arg_in_lambda = in_lambda_constraint && (inner_def != NULL) &&
-      (ast_id(inner_def) == TK_TYPE) &&
-      (alias_paths_without(typealias_param_paths(inner_def, idx),
-        blocking) != 0);
-
-    if(!walk_body_arrows(arg, def_tps, typeargs, m_tps, r_tps,
-      arg_in_lambda, outer_alias_ref, opt, fn, pre_reify_fn, ctx,
+    if(!walk_body_arrows(arg, def_tps, typeargs, m_tps, r_tps, opt, fn, ctx,
       seen_defs, seen_alias_refs, steps, over_limit))
       return false;
   }
@@ -2826,9 +2732,8 @@ static bool walk_body_alias_typeargs(ast_t* alias_ref, ast_t* def_tps,
 }
 
 static bool walk_body_arrow_operand(ast_t* side, ast_t* def_tps,
-  ast_t* typeargs, ast_t* m_tps, ast_t* r_tps, bool in_lambda_constraint,
-  ast_t* outer_alias_ref, pass_opt_t* opt, alias_descendant_fn fn,
-  alias_unreified_lambda_fn pre_reify_fn, void* ctx, astlist_t* seen_defs,
+  ast_t* typeargs, ast_t* m_tps, ast_t* r_tps, pass_opt_t* opt,
+  alias_descendant_fn fn, void* ctx, astlist_t* seen_defs,
   alias_memo_t** seen_alias_refs, size_t* steps, bool* over_limit)
 {
   if(side == NULL)
@@ -2837,9 +2742,8 @@ static bool walk_body_arrow_operand(ast_t* side, ast_t* def_tps,
   switch(ast_id(side))
   {
     case TK_ARROW:
-      return walk_body_arrows(side, def_tps, typeargs, m_tps, r_tps,
-        in_lambda_constraint, outer_alias_ref, opt, fn, pre_reify_fn, ctx,
-        seen_defs, seen_alias_refs, steps, over_limit);
+      return walk_body_arrows(side, def_tps, typeargs, m_tps, r_tps, opt, fn,
+        ctx, seen_defs, seen_alias_refs, steps, over_limit);
 
     case TK_UNIONTYPE:
     case TK_ISECTTYPE:
@@ -2847,9 +2751,8 @@ static bool walk_body_arrow_operand(ast_t* side, ast_t* def_tps,
       for(ast_t* child = ast_child(side); child != NULL;
         child = ast_sibling(child))
       {
-        if(!walk_body_arrow_operand(child, def_tps, typeargs, m_tps, r_tps,
-          in_lambda_constraint, outer_alias_ref, opt, fn, pre_reify_fn, ctx,
-          seen_defs, seen_alias_refs, steps, over_limit))
+        if(!walk_body_arrow_operand(child, def_tps, typeargs, m_tps, r_tps, opt,
+          fn, ctx, seen_defs, seen_alias_refs, steps, over_limit))
           return false;
       }
       return true;
@@ -2866,20 +2769,17 @@ static bool walk_body_arrow_operand(ast_t* side, ast_t* def_tps,
         if((m_tps != NULL) && (r_tps != NULL))
           guard_rebind_method_typeparams(r_side, m_tps, r_tps);
 
-        ok = walk_alias_descendants_rec(r_side, in_lambda_constraint,
-          outer_alias_ref, opt, fn, pre_reify_fn, ctx, seen_defs,
+        ok = walk_alias_descendants_rec(r_side, opt, fn, ctx, seen_defs,
           seen_alias_refs, steps, over_limit);
         ast_free_unattached(r_side);
       }
 
       if(ok && (ast_id(side) == TK_NOMINAL))
-        ok = walk_body_arrows(side, def_tps, typeargs, m_tps, r_tps,
-          in_lambda_constraint, outer_alias_ref, opt, fn, pre_reify_fn, ctx,
-          seen_defs, seen_alias_refs, steps, over_limit);
+        ok = walk_body_arrows(side, def_tps, typeargs, m_tps, r_tps, opt, fn,
+          ctx, seen_defs, seen_alias_refs, steps, over_limit);
       else if(ok && (ast_id(side) == TK_TYPEALIASREF))
         ok = walk_body_alias_typeargs(side, def_tps, typeargs, m_tps, r_tps,
-          in_lambda_constraint, outer_alias_ref, opt, fn, pre_reify_fn, ctx,
-          seen_defs, seen_alias_refs, steps, over_limit);
+          opt, fn, ctx, seen_defs, seen_alias_refs, steps, over_limit);
 
       return ok;
     }
@@ -2887,10 +2787,9 @@ static bool walk_body_arrow_operand(ast_t* side, ast_t* def_tps,
 }
 
 static bool walk_body_arrows(ast_t* body, ast_t* def_tps, ast_t* typeargs,
-  ast_t* m_tps, ast_t* r_tps, bool in_lambda_constraint,
-  ast_t* outer_alias_ref, pass_opt_t* opt, alias_descendant_fn fn,
-  alias_unreified_lambda_fn pre_reify_fn, void* ctx, astlist_t* seen_defs,
-  alias_memo_t** seen_alias_refs, size_t* steps, bool* over_limit)
+  ast_t* m_tps, ast_t* r_tps, pass_opt_t* opt, alias_descendant_fn fn,
+  void* ctx, astlist_t* seen_defs, alias_memo_t** seen_alias_refs,
+  size_t* steps, bool* over_limit)
 {
   if(body == NULL)
     return true;
@@ -2909,9 +2808,8 @@ static bool walk_body_arrows(ast_t* body, ast_t* def_tps, ast_t* typeargs,
       for(ast_t* child = ast_child(body); child != NULL;
         child = ast_sibling(child))
       {
-        if(!walk_body_arrows(child, def_tps, typeargs, m_tps, r_tps,
-          in_lambda_constraint, outer_alias_ref, opt, fn, pre_reify_fn, ctx,
-          seen_defs, seen_alias_refs, steps, over_limit))
+        if(!walk_body_arrows(child, def_tps, typeargs, m_tps, r_tps, opt, fn,
+          ctx, seen_defs, seen_alias_refs, steps, over_limit))
           return false;
       }
       return true;
@@ -2920,9 +2818,8 @@ static bool walk_body_arrows(ast_t* body, ast_t* def_tps, ast_t* typeargs,
       for(ast_t* arg = ast_child(ast_childidx(body, 2)); arg != NULL;
         arg = ast_sibling(arg))
       {
-        if(!walk_body_arrows(arg, def_tps, typeargs, m_tps, r_tps, false,
-          outer_alias_ref, opt, fn, pre_reify_fn, ctx, seen_defs,
-          seen_alias_refs, steps, over_limit))
+        if(!walk_body_arrows(arg, def_tps, typeargs, m_tps, r_tps, opt, fn, ctx,
+          seen_defs, seen_alias_refs, steps, over_limit))
           return false;
       }
       return true;
@@ -2931,21 +2828,18 @@ static bool walk_body_arrows(ast_t* body, ast_t* def_tps, ast_t* typeargs,
     {
       AST_GET_CHILDREN(body, left, right);
 
-      if(!walk_body_arrow_operand(left, def_tps, typeargs, m_tps, r_tps,
-        false, outer_alias_ref, opt, fn, pre_reify_fn, ctx,
-        seen_defs, seen_alias_refs, steps, over_limit))
+      if(!walk_body_arrow_operand(left, def_tps, typeargs, m_tps, r_tps, opt,
+        fn, ctx, seen_defs, seen_alias_refs, steps, over_limit))
         return false;
 
       return walk_body_arrow_operand(right, def_tps, typeargs, m_tps, r_tps,
-        in_lambda_constraint, outer_alias_ref, opt, fn, pre_reify_fn, ctx,
-        seen_defs, seen_alias_refs, steps, over_limit);
+        opt, fn, ctx, seen_defs, seen_alias_refs, steps, over_limit);
     }
 
     case TK_TYPEALIASREF:
     {
-      if(!walk_body_alias_typeargs(body, def_tps, typeargs, m_tps, r_tps,
-        in_lambda_constraint, outer_alias_ref, opt, fn, pre_reify_fn, ctx,
-        seen_defs, seen_alias_refs, steps, over_limit))
+      if(!walk_body_alias_typeargs(body, def_tps, typeargs, m_tps, r_tps, opt,
+        fn, ctx, seen_defs, seen_alias_refs, steps, over_limit))
         return false;
 
       ast_t* inner_def = (ast_t*)ast_data(body);
@@ -2962,8 +2856,7 @@ static bool walk_body_arrows(ast_t* body, ast_t* def_tps, ast_t* typeargs,
       if((m_tps != NULL) && (r_tps != NULL))
         guard_rebind_method_typeparams(r_ref, m_tps, r_tps);
 
-      bool ok = walk_alias_descendants_rec(r_ref, in_lambda_constraint,
-        outer_alias_ref, opt, fn, pre_reify_fn, ctx, seen_defs,
+      bool ok = walk_alias_descendants_rec(r_ref, opt, fn, ctx, seen_defs,
         seen_alias_refs, steps, over_limit);
       ast_free_unattached(r_ref);
       return ok;
@@ -2974,9 +2867,8 @@ static bool walk_body_arrows(ast_t* body, ast_t* def_tps, ast_t* typeargs,
   }
 }
 
-static bool walk_alias_descendants_rec(ast_t* type, bool in_lambda_constraint,
-  ast_t* outer_alias_ref, pass_opt_t* opt, alias_descendant_fn fn,
-  alias_unreified_lambda_fn pre_reify_fn, void* ctx, astlist_t* seen_defs,
+static bool walk_alias_descendants_rec(ast_t* type, pass_opt_t* opt,
+  alias_descendant_fn fn, void* ctx, astlist_t* seen_defs,
   alias_memo_t** seen_alias_refs, size_t* steps, bool* over_limit)
 {
   if(type == NULL)
@@ -2990,16 +2882,15 @@ static bool walk_alias_descendants_rec(ast_t* type, bool in_lambda_constraint,
 
   if(ast_id(type) == TK_TYPEALIASREF)
   {
-    alias_memo_t** seen = &seen_alias_refs[in_lambda_constraint ? 1 : 0];
     const void* ignored;
 
-    if(alias_memo_get(*seen, type, &ignored))
+    if(alias_memo_get(*seen_alias_refs, type, &ignored))
       return true;
 
-    alias_memo_add(seen, type, NULL);
+    alias_memo_add(seen_alias_refs, type, NULL);
   }
 
-  if(!fn(type, in_lambda_constraint, outer_alias_ref, opt, ctx))
+  if(!fn(type, opt, ctx))
     return false;
 
   switch(ast_id(type))
@@ -3011,8 +2902,7 @@ static bool walk_alias_descendants_rec(ast_t* type, bool in_lambda_constraint,
       for(ast_t* child = ast_child(type); child != NULL;
         child = ast_sibling(child))
       {
-        if(!walk_alias_descendants_rec(child, in_lambda_constraint,
-          outer_alias_ref, opt, fn, pre_reify_fn, ctx, seen_defs,
+        if(!walk_alias_descendants_rec(child, opt, fn, ctx, seen_defs,
           seen_alias_refs, steps, over_limit))
           return false;
       }
@@ -3024,12 +2914,11 @@ static bool walk_alias_descendants_rec(ast_t* type, bool in_lambda_constraint,
     {
       AST_GET_CHILDREN(type, left, right);
 
-      if(!walk_alias_descendants_rec(left, false, outer_alias_ref, opt, fn,
-        pre_reify_fn, ctx, seen_defs, seen_alias_refs, steps, over_limit))
+      if(!walk_alias_descendants_rec(left, opt, fn, ctx, seen_defs,
+        seen_alias_refs, steps, over_limit))
         return false;
 
-      return walk_alias_descendants_rec(right, in_lambda_constraint,
-        outer_alias_ref, opt, fn, pre_reify_fn, ctx, seen_defs,
+      return walk_alias_descendants_rec(right, opt, fn, ctx, seen_defs,
         seen_alias_refs, steps, over_limit);
     }
 
@@ -3040,8 +2929,7 @@ static bool walk_alias_descendants_rec(ast_t* type, bool in_lambda_constraint,
       for(ast_t* arg = ast_child(typeargs); arg != NULL;
         arg = ast_sibling(arg))
       {
-        if(!walk_alias_descendants_rec(arg, false,
-          outer_alias_ref, opt, fn, pre_reify_fn, ctx, seen_defs,
+        if(!walk_alias_descendants_rec(arg, opt, fn, ctx, seen_defs,
           seen_alias_refs, steps, over_limit))
           return false;
       }
@@ -3057,13 +2945,12 @@ static bool walk_alias_descendants_rec(ast_t* type, bool in_lambda_constraint,
         if(seen_defs_count(seen_defs, def) > max_reentries)
           return true;
 
-        alias_memo_t** seen = &seen_alias_refs[in_lambda_constraint ? 1 : 0];
         const void* ignored;
 
-        if(alias_memo_get(*seen, type, &ignored))
+        if(alias_memo_get(*seen_alias_refs, type, &ignored))
           return true;
 
-        alias_memo_add(seen, type, NULL);
+        alias_memo_add(seen_alias_refs, type, NULL);
 
         astlist_t* next_defs = astlist_push(seen_defs, def);
         ast_t* members = ast_childidx(def, 4);
@@ -3075,13 +2962,6 @@ static bool walk_alias_descendants_rec(ast_t* type, bool in_lambda_constraint,
           if((ast_id(m) != TK_FUN) && (ast_id(m) != TK_BE) &&
             (ast_id(m) != TK_NEW))
             continue;
-
-          if((pre_reify_fn != NULL) &&
-            !pre_reify_fn(m, def_tps, typeargs, outer_alias_ref, opt, ctx))
-          {
-            ok = false;
-            break;
-          }
 
           ast_t* m_tps = ast_childidx(m, 2);
           ast_t* r_tps = NULL;
@@ -3101,24 +2981,21 @@ static bool walk_alias_descendants_rec(ast_t* type, bool in_lambda_constraint,
               for(ast_t* rtp = ast_child(r_tps); ok && (rtp != NULL);
                 rtp = ast_sibling(rtp))
               {
-                ok = fn(rtp, true, outer_alias_ref, opt, ctx) &&
-                  walk_alias_descendants_rec(ast_childidx(rtp, 1), true,
-                  outer_alias_ref, opt, fn, pre_reify_fn, ctx, next_defs,
-                  seen_alias_refs, steps, over_limit) &&
-                  walk_alias_descendants_rec(ast_childidx(rtp, 2), false,
-                  outer_alias_ref, opt, fn, pre_reify_fn, ctx, next_defs,
-                  seen_alias_refs, steps, over_limit);
+                ok = walk_alias_descendants_rec(ast_childidx(rtp, 1), opt, fn,
+                  ctx, next_defs, seen_alias_refs, steps, over_limit) &&
+                  walk_alias_descendants_rec(ast_childidx(rtp, 2), opt, fn, ctx,
+                    next_defs, seen_alias_refs, steps, over_limit);
               }
 
               for(ast_t* tp = ast_child(m_tps); ok && (tp != NULL);
                 tp = ast_sibling(tp))
               {
                 ok = walk_body_arrows(ast_childidx(tp, 1), def_tps, typeargs,
-                  m_tps, r_tps, true, outer_alias_ref, opt, fn, pre_reify_fn,
-                  ctx, next_defs, seen_alias_refs, steps, over_limit) &&
+                  m_tps, r_tps, opt, fn, ctx, next_defs, seen_alias_refs, steps,
+                  over_limit) &&
                   walk_body_arrows(ast_childidx(tp, 2), def_tps, typeargs,
-                  m_tps, r_tps, false, outer_alias_ref, opt, fn, pre_reify_fn,
-                  ctx, next_defs, seen_alias_refs, steps, over_limit);
+                    m_tps, r_tps, opt, fn, ctx, next_defs, seen_alias_refs,
+                    steps, over_limit);
               }
             }
           }
@@ -3135,9 +3012,8 @@ static bool walk_alias_descendants_rec(ast_t* type, bool in_lambda_constraint,
 
               for(ast_t* p = ast_child(r_params); ok && (p != NULL);
                 p = ast_sibling(p))
-                ok = walk_alias_descendants_rec(ast_childidx(p, 1), false,
-                  outer_alias_ref, opt, fn, pre_reify_fn, ctx, next_defs,
-                  seen_alias_refs, steps, over_limit);
+                ok = walk_alias_descendants_rec(ast_childidx(p, 1), opt, fn,
+                  ctx, next_defs, seen_alias_refs, steps, over_limit);
 
               ast_free_unattached(r_params);
             }
@@ -3145,8 +3021,8 @@ static bool walk_alias_descendants_rec(ast_t* type, bool in_lambda_constraint,
             for(ast_t* p = ast_child(m_params); ok && (p != NULL);
               p = ast_sibling(p))
               ok = walk_body_arrows(ast_childidx(p, 1), def_tps, typeargs,
-                m_tps, r_tps, false, outer_alias_ref, opt, fn, pre_reify_fn,
-                ctx, next_defs, seen_alias_refs, steps, over_limit);
+                m_tps, r_tps, opt, fn, ctx, next_defs, seen_alias_refs, steps,
+                over_limit);
           }
 
           if(ok)
@@ -3159,16 +3035,14 @@ static bool walk_alias_descendants_rec(ast_t* type, bool in_lambda_constraint,
               if(r_tps != NULL)
                 guard_rebind_method_typeparams(r_ret, m_tps, r_tps);
 
-              ok = walk_alias_descendants_rec(r_ret, false, outer_alias_ref,
-                opt, fn, pre_reify_fn, ctx, next_defs, seen_alias_refs, steps,
-                over_limit);
+              ok = walk_alias_descendants_rec(r_ret, opt, fn, ctx, next_defs,
+                seen_alias_refs, steps, over_limit);
               ast_free_unattached(r_ret);
             }
 
             if(ok)
-              ok = walk_body_arrows(m_ret, def_tps, typeargs, m_tps, r_tps,
-                false, outer_alias_ref, opt, fn, pre_reify_fn, ctx, next_defs,
-                seen_alias_refs, steps, over_limit);
+              ok = walk_body_arrows(m_ret, def_tps, typeargs, m_tps, r_tps, opt,
+                fn, ctx, next_defs, seen_alias_refs, steps, over_limit);
           }
 
           if(ok)
@@ -3178,9 +3052,8 @@ static bool walk_alias_descendants_rec(ast_t* type, bool in_lambda_constraint,
             {
               if(v->def == m)
               {
-                ok = walk_body_arrows(v->arrow, def_tps, typeargs, m_tps,
-                  r_tps, false, outer_alias_ref, opt, fn, pre_reify_fn, ctx,
-                  next_defs, seen_alias_refs, steps, over_limit);
+                ok = walk_body_arrows(v->arrow, def_tps, typeargs, m_tps, r_tps,
+                  opt, fn, ctx, next_defs, seen_alias_refs, steps, over_limit);
               }
             }
           }
@@ -3200,20 +3073,12 @@ static bool walk_alias_descendants_rec(ast_t* type, bool in_lambda_constraint,
     {
       ast_t* def = (ast_t*)ast_data(type);
       ast_t* typeargs = ast_childidx(type, 1);
-      const int blocking = ALIAS_PATH_NOMINAL | ALIAS_PATH_ARROW_LEFT;
-      size_t idx = 0;
 
       for(ast_t* arg = ast_child(typeargs); arg != NULL;
-        arg = ast_sibling(arg), idx++)
+        arg = ast_sibling(arg))
       {
-        bool arg_in_lambda = in_lambda_constraint && (def != NULL) &&
-          (ast_id(def) == TK_TYPE) &&
-          (alias_paths_without(typealias_param_paths(def, idx),
-            blocking) != 0);
-
-        if(!walk_alias_descendants_rec(arg, arg_in_lambda, outer_alias_ref,
-          opt, fn, pre_reify_fn, ctx, seen_defs, seen_alias_refs, steps,
-          over_limit))
+        if(!walk_alias_descendants_rec(arg, opt, fn, ctx, seen_defs,
+          seen_alias_refs, steps, over_limit))
           return false;
       }
 
@@ -3246,9 +3111,9 @@ static bool walk_alias_descendants_rec(ast_t* type, bool in_lambda_constraint,
           ast_setid(ast_childidx(stripped, 3), TK_NONE);
           const void* ignored = NULL;
 
-          if(!alias_memo_get(seen_alias_refs[0], stripped, &ignored))
+          if(!alias_memo_get(*seen_alias_refs, stripped, &ignored))
           {
-            alias_memo_add(&seen_alias_refs[0], stripped, NULL);
+            alias_memo_add(seen_alias_refs, stripped, NULL);
 
             if((body != NULL) && type_has_direct_typealiasref(body))
             {
@@ -3257,9 +3122,8 @@ static bool walk_alias_descendants_rec(ast_t* type, bool in_lambda_constraint,
 
               if(step != NULL)
               {
-                ok = walk_alias_descendants_rec(step, false, outer_alias_ref,
-                  opt, fn, pre_reify_fn, ctx, next_defs, seen_alias_refs,
-                  steps, over_limit);
+                ok = walk_alias_descendants_rec(step, opt, fn, ctx, next_defs,
+                  seen_alias_refs, steps, over_limit);
                 ast_free_unattached(step);
               }
             }
@@ -3270,9 +3134,8 @@ static bool walk_alias_descendants_rec(ast_t* type, bool in_lambda_constraint,
 
               if(unfolded_stripped != NULL)
               {
-                ok = walk_alias_descendants_rec(unfolded_stripped, false,
-                  outer_alias_ref, opt, fn, pre_reify_fn, ctx, next_defs,
-                  seen_alias_refs, steps, over_limit);
+                ok = walk_alias_descendants_rec(unfolded_stripped, opt, fn, ctx,
+                  next_defs, seen_alias_refs, steps, over_limit);
                 ast_free_unattached(unfolded_stripped);
               }
             }
@@ -3291,9 +3154,8 @@ static bool walk_alias_descendants_rec(ast_t* type, bool in_lambda_constraint,
 
             if(step != NULL)
             {
-              ok = walk_alias_descendants_rec(step, false, outer_alias_ref, opt,
-                fn, pre_reify_fn, ctx, next_defs, seen_alias_refs, steps,
-                over_limit);
+              ok = walk_alias_descendants_rec(step, opt, fn, ctx, next_defs,
+                seen_alias_refs, steps, over_limit);
               ast_free_unattached(step);
             }
           }
@@ -3305,8 +3167,7 @@ static bool walk_alias_descendants_rec(ast_t* type, bool in_lambda_constraint,
 
           if(unfolded != NULL)
           {
-            ok = walk_alias_descendants_rec(unfolded, in_lambda_constraint,
-              outer_alias_ref, opt, fn, pre_reify_fn, ctx, next_defs,
+            ok = walk_alias_descendants_rec(unfolded, opt, fn, ctx, next_defs,
               seen_alias_refs, steps, over_limit);
             ast_free_unattached(unfolded);
           }
@@ -3314,9 +3175,8 @@ static bool walk_alias_descendants_rec(ast_t* type, bool in_lambda_constraint,
 
         if(ok && body_has_arrow && (body != NULL))
         {
-          ok = walk_body_arrows(body, def_tps, typeargs, NULL, NULL, false,
-            outer_alias_ref, opt, fn, pre_reify_fn, ctx, next_defs,
-            seen_alias_refs, steps, over_limit);
+          ok = walk_body_arrows(body, def_tps, typeargs, NULL, NULL, opt, fn,
+            ctx, next_defs, seen_alias_refs, steps, over_limit);
         }
 
         if(ok && body_has_cap)
@@ -3330,8 +3190,7 @@ static bool walk_alias_descendants_rec(ast_t* type, bool in_lambda_constraint,
                   AST_FLAG_DEFAULT_TYPEARG))))
             {
               ok = walk_body_arrows(v->arrow, def_tps, typeargs, NULL, NULL,
-                false, outer_alias_ref, opt, fn, pre_reify_fn, ctx, next_defs,
-                seen_alias_refs, steps, over_limit);
+                opt, fn, ctx, next_defs, seen_alias_refs, steps, over_limit);
             }
           }
         }
@@ -3348,20 +3207,17 @@ static bool walk_alias_descendants_rec(ast_t* type, bool in_lambda_constraint,
   }
 }
 
-bool walk_alias_descendants(ast_t* type, bool in_lambda_constraint,
-  ast_t* outer_alias_ref, pass_opt_t* opt, alias_descendant_fn fn,
-  alias_unreified_lambda_fn pre_reify_fn, void* ctx)
+bool walk_alias_descendants(ast_t* type, ast_t* outer_alias_ref,
+  pass_opt_t* opt, alias_descendant_fn fn, void* ctx)
 {
-  alias_memo_t* seen_aliases[2] = { NULL, NULL };
+  alias_memo_t* seen_aliases = NULL;
   size_t steps = 0;
   bool over_limit = false;
   unfold_scope_begin();
-  bool ok = walk_alias_descendants_rec(type, in_lambda_constraint,
-    outer_alias_ref, opt, fn, pre_reify_fn, ctx, NULL, seen_aliases, &steps,
-    &over_limit);
+  bool ok = walk_alias_descendants_rec(type, opt, fn, ctx,
+    NULL, &seen_aliases, &steps, &over_limit);
   unfold_scope_end();
-  alias_memo_free(seen_aliases[0]);
-  alias_memo_free(seen_aliases[1]);
+  alias_memo_free(seen_aliases);
 
   if(over_limit && (opt != NULL) && (outer_alias_ref != NULL))
   {

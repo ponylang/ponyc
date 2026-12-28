@@ -53,6 +53,9 @@ ast_t* typeparam_root(ast_t* def);
 // as its constraint.
 bool is_own_constraint(ast_t* constraint, ast_t* tp);
 
+// Whether `type` is the constraint of a type parameter, or in one at any depth.
+bool in_typeparam_constraint(ast_t* type);
+
 // The constraint that a type parameter was declared with, which says whether
 // the type parameter is constructable. Substituting an enclosing type's
 // arguments and narrowing don't change it. For a method that two traits

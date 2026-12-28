@@ -122,6 +122,7 @@ add_executable(libponyc.tests
     viewpoint_origin.cc
     viewpoint_whole_type.cc
     with.cc
+    written_type.cc
 )
 
 target_compile_definitions(libponyc.tests PRIVATE

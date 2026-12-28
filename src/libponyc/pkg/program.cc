@@ -2,6 +2,7 @@
 #include "package.h"
 #include "../ast/stringtab.h"
 #include "../codegen/genopt.h"
+#include "../type/written_type.h"
 #include "../../libponyrt/mem/pool.h"
 #include "ponyassert.h"
 #include <string.h>
@@ -33,6 +34,34 @@ static void template_free(template_t* t)
 DECLARE_HASHMAP(template_map, template_map_t, template_t);
 DEFINE_HASHMAP(template_map, template_map_t, template_t, template_hash,
   template_cmp, template_free);
+
+// The copy of an alias, or of the interface of a lambda type that has an
+// alias's type parameters, as the program wrote it.
+typedef struct written_def_t
+{
+  ast_t* def;
+  ast_t* copy;
+} written_def_t;
+
+static size_t written_def_hash(written_def_t* w)
+{
+  return ponyint_hash_ptr(w->def);
+}
+
+static bool written_def_cmp(written_def_t* a, written_def_t* b)
+{
+  return a->def == b->def;
+}
+
+static void written_def_free(written_def_t* w)
+{
+  ast_free_unattached(w->copy);
+  POOL_FREE(written_def_t, w);
+}
+
+DECLARE_HASHMAP(written_def_map, written_def_map_t, written_def_t);
+DEFINE_HASHMAP(written_def_map, written_def_map_t, written_def_t,
+  written_def_hash, written_def_cmp, written_def_free);
 
 typedef struct method_sources_t
 {
@@ -432,6 +461,8 @@ typedef struct program_t
   pass_id last_pass_done;
   bool passes_failed;
   alias_viewpoint_t* alias_viewpoints;
+  written_def_map_t written_defs;
+  struct written_types_t* written_types;
 
   // Parameters whose default argument is being checked, innermost first.
   astlist_t* default_checks;
@@ -515,6 +546,8 @@ program_t* program_create()
   p->deferred = NULL;
   p->draining = false;
   p->alias_viewpoints = NULL;
+  written_def_map_init(&p->written_defs, 16);
+  p->written_types = NULL;
   p->attach_state = ATTACH_NOT_RUN;
   p->last_pass_done = PASS_PARSE;
   p->passes_failed = false;
@@ -583,6 +616,8 @@ void program_free(program_t* program)
     program->alias_viewpoints = next;
   }
 
+  written_types_free(program->written_types);
+  written_def_map_destroy(&program->written_defs);
   alias_paths_map_destroy(&program->alias_paths);
   alias_renames_map_destroy(&program->alias_renames);
 
@@ -1166,6 +1201,44 @@ void program_add_alias_viewpoint(ast_t* def, ast_t* arrow, bool in_params,
 alias_viewpoint_t* program_alias_viewpoints(ast_t* anchor)
 {
   return program_of(anchor)->alias_viewpoints;
+}
+
+
+void program_keep_written_def(ast_t* def)
+{
+  program_t* p = program_of(def);
+  written_def_t key = {def, NULL};
+  size_t index = HASHMAP_UNKNOWN;
+
+  if(written_def_map_get(&p->written_defs, &key, &index) != NULL)
+    return;
+
+  written_def_t* w = POOL_ALLOC(written_def_t);
+  w->def = def;
+  w->copy = ast_dup(def);
+  written_def_map_putindex(&p->written_defs, w, index);
+}
+
+
+ast_t* program_written_def(ast_t* def)
+{
+  written_def_t key = {def, NULL};
+  size_t index = HASHMAP_UNKNOWN;
+  written_def_t* w = written_def_map_get(&program_of(def)->written_defs, &key,
+    &index);
+
+  return (w != NULL) ? w->copy : NULL;
+}
+
+
+written_types_t* program_written_types(ast_t* anchor)
+{
+  program_t* p = program_of(anchor);
+
+  if(p->written_types == NULL)
+    p->written_types = written_types_create();
+
+  return p->written_types;
 }
 
 
