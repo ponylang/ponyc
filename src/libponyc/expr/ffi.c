@@ -338,6 +338,9 @@ static bool declared_ffi(pass_opt_t* opt, ast_t* call, ast_t* decl)
     if(jumps_away_no_value(opt, arg, "an argument"))
       return false;
 
+    if(!coerce_literals_no_target(&arg, opt))
+      return false;
+
     ast_t* a_type = ast_type(arg);
 
     if((a_type != NULL) && is_type_literal(a_type))

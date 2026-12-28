@@ -7,14 +7,6 @@
 
 PONY_EXTERN_C_BEGIN
 
-/// Types that a literal can take if the expected type gives it none, in the
-/// order to try them.
-typedef struct lit_fallback_t
-{
-  ast_t* type;
-  const struct lit_fallback_t* next;
-} lit_fallback_t;
-
 /// The place of an expression in a tuple: element `index` of `count`. `outer`
 /// is the place of that tuple in another tuple, or NULL.
 typedef struct lit_place_t
@@ -24,17 +16,36 @@ typedef struct lit_place_t
   const struct lit_place_t* outer;
 } lit_place_t;
 
-/// For an expression in a branch of an `iftype`, which can be in a branch of
-/// another one: the types of the other branches, from the innermost `iftype`,
-/// and the place of the expression in the value of its branch. `place` is NULL
-/// if the expression is the whole value. If `whole` is true, a check of the
-/// expression includes the types that its typed parts have and that its
-/// literals get, even if no literal needs a type from here.
+/// Types that a literal can take if the expected type gives it none, or more
+/// than one, in the order to try them.
+///
+/// `type` is the type of the other branches of a control expression, and
+/// `is_iftype` is whether that's an `iftype`. `at` is that expression's link in
+/// the chain of tuples and arrays, or NULL for the head of the chain. `place`
+/// is the place of the value that the chain is for, as in lit_siblings_t.
+typedef struct lit_fallback_t
+{
+  ast_t* type;
+  bool is_iftype;
+  struct lit_chain_t* at;
+  const lit_place_t* place;
+  const struct lit_fallback_t* next;
+} lit_fallback_t;
+
+/// For an expression in a branch of a control expression, which can be in a
+/// branch of another one: the types of the other branches, from the innermost
+/// control expression, and the place of the expression in the whole value.
+/// `place` is NULL if the expression is the whole value. If `whole` is true, a
+/// check of the expression includes the types that its typed parts have and
+/// that its literals get, even if no literal needs a type from here. If
+/// `any_value` is true, a check leaves out whether a literal is in the range of
+/// the type it gets from here, and whether that type has the operator.
 typedef struct lit_siblings_t
 {
   const lit_fallback_t* fallback;
   const lit_place_t* place;
   bool whole;
+  bool any_value;
 } lit_siblings_t;
 
 bool expr_literal(pass_opt_t* opt, ast_t* ast, const char* name);
@@ -56,11 +67,12 @@ bool is_pure_numeric_literal_expr(ast_t* ast);
 ///   already have been reported.
 bool coerce_literals(ast_t** astp, ast_t* target_type, pass_opt_t* options);
 
-/** `ast` is a control expression with literals in it that have no type yet. If
- * its other values have a type that they all can take, gives them that type.
- * Returns false after an error.
+/** Gives the literals in `*astp` types where there is no expected type. A
+ * literal takes one from the other values of a control expression around it.
+ * Does nothing if one of the literals can't get a type that way. `*astp` can be
+ * replaced. Returns false after an error.
  */
-bool coerce_literals_to_siblings(ast_t* ast, pass_opt_t* opt);
+bool coerce_literals_no_target(ast_t** astp, pass_opt_t* opt);
 
 /// Report whether coerce_literals could give `literal_expr`, which has a
 /// literal type, a type from `target_type` (the expected type at `outer_stop`).
@@ -82,12 +94,13 @@ bool literal_fits_type_leaving(ast_t* literal_expr, ast_t* target_type,
   ast_t* outer_stop, const lit_siblings_t* siblings, pass_opt_t* options);
 
 /// Returns `siblings` with the type of the other branches of `control` added
-/// before its types, or unchanged if `control` is inside a tuple or isn't an
-/// `iftype` that has literal branches and others. Uses `fallback` and `added`
-/// for the result, so they have to live as long as it.
+/// before its types, or unchanged if `control` has no literal branches or no
+/// others, or is an `iftype` inside a tuple or an array. `at` is as in
+/// lit_fallback_t. Uses `fallback` and `added` for the result, so they have to
+/// live as long as it.
 const lit_siblings_t* lit_siblings_add(ast_t* control,
-  const lit_siblings_t* siblings, lit_fallback_t* fallback,
-  lit_siblings_t* added);
+  const lit_siblings_t* siblings, struct lit_chain_t* at,
+  lit_fallback_t* fallback, lit_siblings_t* added);
 
 /// Report whether literal_unify_control can unify all literal branches in
 /// `ast` with its non-literal sibling types, including range, operator,
