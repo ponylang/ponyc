@@ -1,4 +1,4 @@
-use @pony_os_stderr[Pointer[None]]()
+use @pony_os_stderr[Pointer[U8]]()
 use @pony_os_std_print[None](
   file: Pointer[None] tag, buffer: Pointer[U8] tag, size: USize)
 use @pony_os_std_flush[None](file: Pointer[None] tag)
@@ -23,7 +23,12 @@ actor _Runner
     end
 
   be done(idx: USize, ok: Bool, detail: String) =>
-    if _finished or (idx != _idx) then
+    if _finished then
+      _failed = true
+      _log("HARNESS ERROR: unexpected slot " + idx.string() + " after finish")
+      _env.exitcode(1)
+      return
+    elseif idx != _idx then
       _failed = true
       _log(
         "HARNESS ERROR: unexpected slot " + idx.string() +
@@ -38,6 +43,13 @@ actor _Runner
     _idx = _idx + 1
     if not _launch() then
       _finished = true
+      let expected: USize = 16
+      if _idx != expected then
+        _failed = true
+        _log(
+          "HARNESS ERROR: ran " + _idx.string() + " of " + expected.string() +
+          " cases")
+      end
       if not _failed then
         _env.exitcode(0)
       end
@@ -90,6 +102,9 @@ actor _Runner
     | 14 =>
       _start("codegen-trace-object-static")
       CO15Main(this, _idx)
+    | 15 =>
+      _start("codegen-trace-send-abstract-to-abstract-union-param")
+      CO16Main(this, _idx)
     else
       return false
     end
@@ -99,6 +114,7 @@ actor _Runner
     _current_label = label
     _log("running " + _idx.string() + ": " + label)
 
+  // Write and flush synchronously so stderr shows the case before a GC crash.
   fun _log(msg: String) =>
     let err = @pony_os_stderr()
     @pony_os_std_print(err, msg.cpointer(), msg.size())

@@ -497,3 +497,110 @@ actor CT12Main
       _idx, t1_before and t2_before and t1_after and t2_after,
       "t1=" + t1_before.string() + "/" + t1_after.string() +
       " t2=" + t2_before.string() + "/" + t2_after.string())
+
+class val CT13Leaf
+  let value: U32
+  new val create(value': U32) => value = value'
+
+actor CT13Main
+  var _sent: Bool = false
+  let _runner: _Runner
+  let _idx: USize
+
+  new create(runner: _Runner, idx: USize) =>
+    _runner = runner
+    _idx = idx
+    let a = CT13Leaf(1)
+    let b = CT13Leaf(2)
+    let a_tag: CT13Leaf tag = a
+    let b_tag: CT13Leaf tag = b
+    receive(a_tag, a, b, b_tag)
+    _sent = _counted(a, USize(1)) and _counted(b, USize(1))
+
+  fun _counted(leaf: CT13Leaf tag, count: USize): Bool =>
+    let map = @gc_local(digestof this)
+    @objectmap_has_object_rc(map, digestof leaf, count) and
+      @objectmap_is_immutable(map, digestof leaf)
+
+  be receive(
+    a_tag: CT13Leaf tag,
+    a: CT13Leaf val,
+    b: CT13Leaf val,
+    b_tag: CT13Leaf tag)
+  =>
+    let a_same = a_tag is a
+    let b_same = b_tag is b
+    let a_after = _counted(a, USize(0))
+    let b_after = _counted(b, USize(0))
+    _runner.done(
+      _idx, _sent and a_same and b_same and a_after and b_after,
+      "sent=" + _sent.string() + " a_same=" + a_same.string() +
+      " b_same=" + b_same.string() + " a_after=" + a_after.string() +
+      " b_after=" + b_after.string())
+
+class CT14A
+
+class CT14B
+  let a: CT14A = CT14A
+
+actor CT14Main
+  var _map_before: Pointer[None] = Pointer[None]
+  let _runner: _Runner
+  let _idx: USize
+
+  new create(runner: _Runner, idx: USize) =>
+    _runner = runner
+    _idx = idx
+    let b: CT14B iso = recover CT14B end
+    let t: CT14B tag = b
+    trace(t, consume b, t)
+    _map_before = @gc_local_snapshot(digestof this)
+
+  // Keep t and t2 around b so GC traces a tag first in either trace direction.
+  be trace(t: CT14B tag, b: CT14B iso, t2: CT14B tag) =>
+    let map_after = @gc_local(digestof this)
+    let b_before = @objectmap_has_object_rc(_map_before, digestof b, USize(1))
+    let b_imm = @objectmap_is_immutable(_map_before, digestof b)
+    let a_before = @objectmap_has_object_rc(_map_before, digestof b.a, USize(1))
+    let b_after = @objectmap_has_object_rc(map_after, digestof b, USize(0))
+    let a_after = @objectmap_has_object_rc(map_after, digestof b.a, USize(0))
+    @gc_local_snapshot_destroy(_map_before)
+    _runner.done(
+      _idx, b_before and not b_imm and a_before and b_after and a_after,
+      "b_before=" + b_before.string() + " b_imm=" + b_imm.string() +
+      " a_before=" + a_before.string() + " b_after=" + b_after.string() +
+      " a_after=" + a_after.string())
+
+class CT15A
+
+class CT15B
+  let a: CT15A = CT15A
+  // GC traces a val CT15B's fields because this field can reference an actor.
+  let actor_field: (CT15Main | None) = None
+
+actor CT15Main
+  var _map_before: Pointer[None] = Pointer[None]
+  let _runner: _Runner
+  let _idx: USize
+
+  new create(runner: _Runner, idx: USize) =>
+    _runner = runner
+    _idx = idx
+    let b: CT15B val = recover CT15B end
+    trace(b, b, b)
+    _map_before = @gc_local_snapshot(digestof this)
+
+  // Keep t and t2 around b so GC traces a tag first in either trace direction.
+  be trace(t: CT15B tag, b: CT15B val, t2: CT15B tag) =>
+    let map_after = @gc_local(digestof this)
+    let b_before = @objectmap_has_object_rc(_map_before, digestof b, USize(1))
+    let b_imm = @objectmap_is_immutable(_map_before, digestof b)
+    let a_before = @objectmap_has_object_rc(_map_before, digestof b.a, USize(1))
+    let b_after = @objectmap_has_object_rc(map_after, digestof b, USize(0))
+    let a_after = @objectmap_has_object_rc(map_after, digestof b.a, USize(0))
+    @gc_local_snapshot_destroy(_map_before)
+    _runner.done(
+      _idx, b_before and b_imm and a_before and b_after and a_after,
+      "b_before=" + b_before.string() + " b_imm=" + b_imm.string() +
+      " a_before=" + a_before.string() + " b_after=" + b_after.string() +
+      " a_after=" + a_after.string())
