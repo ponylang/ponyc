@@ -9362,6 +9362,26 @@ TEST_F(TraitsTest, OneGuardThatCoversEachAlternativeIsReported)
   DO(test_expected_errors(src, "verify", errs));
 }
 
+TEST_F(TraitsTest, GuardWithOneCapabilityOfAConstraintsSetIsABound)
+{
+  // Where the guard holds, a Hold[Y] is a Hold[C box]. A C #read is a subtype
+  // of a C box, but that doesn't give Y its capability.
+  const char* src =
+    "class C\n"
+    "class Hold[X: Any #any]\n"
+    "trait T[A: C #read]\n"
+    "  fun f(a: Hold[A]): (Hold[C box] | None) iftype A <: C box => a\n"
+    "  fun f(a: Hold[A]): (Hold[C box] | None) => None\n"
+    "class K[Y: C #read] is T[Y]\n"
+    "  fun f(a: Hold[Y]): (Hold[Y] | None) iftype Y <: C box => a\n"
+    "  fun f(a: Hold[Y]): (Hold[C box] | None) => None\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  TEST_COMPILE(src);
+}
+
+
 // Type parameters that must have the same type argument get one constraint,
 // made from their declared ones. In each program, a declared constraint leads
 // back to one of those type parameters, through a union or through Z!. A
@@ -13301,9 +13321,9 @@ TEST_F(TraitsTest, InheritedGuardInTraitThatPassesATypeParameterTwice)
 
 TEST_F(TraitsTest, InheritedGuardInTraitThatCantBeDecided)
 {
-  // M can't decide whether P is a subtype of Q. That's an error in a trait, as
-  // in a class. A clause that relates the type parameters of the method doesn't
-  // change that. On its own, that clause is no problem.
+  // M can't decide whether X is a subtype of W2[U8]. That's an error in a
+  // trait, as in a class. A clause that relates the type parameters of the
+  // method doesn't change that. On its own, that clause is no problem.
   const char* types =
     "interface val W2[A: Any val]\n"
     "  fun w(): W2[Bx[A]]\n"
@@ -13316,11 +13336,11 @@ TEST_F(TraitsTest, InheritedGuardInTraitThatCantBeDecided)
   const char* m =
     " => 1\n"
 
-    "trait M[A: Any val] is T[A, W2[A], U8, U8]\n";
+    "trait M[A: Any val] is T[W2[A], W2[A], U8, U8]\n";
   const char* k =
     " => 1\n"
 
-    "class K[A: Any val] is T[A, W2[A], U8, U8]\n";
+    "class K[A: Any val] is T[W2[A], W2[A], U8, U8]\n";
   const char* undecided[] = {
     "X <: W2[U8] and P <: Q",
     "X <: W2[U8] and P <: Q and S <: Y"
@@ -13345,6 +13365,25 @@ TEST_F(TraitsTest, InheritedGuardInTraitThatCantBeDecided)
     TearDown();
     SetUp();
     DO(test_compile(src.c_str(), "verify"));
+  }
+
+  // With A for P, the type argument for A decides whether the guard holds. So M
+  // and K can keep it.
+  const char* a_for_p[] = {
+    "trait M[A: Any val] is T[A, W2[A], U8, U8]\n",
+    "class K[A: Any val] is T[A, W2[A], U8, U8]\n"
+  };
+
+  for(const char* type : a_for_p)
+  {
+    for(const char* guard : undecided)
+    {
+      std::string src = std::string(types) + guard + " => 1\n" + type;
+      SCOPED_TRACE(src);
+      TearDown();
+      SetUp();
+      DO(test_compile(src.c_str(), "verify"));
+    }
   }
 }
 

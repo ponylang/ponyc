@@ -25,5 +25,13 @@ iftype-specialization-trait-override: 11
 iftype-specialization-trait-provides: 1
 iftype-specialization-tuple-guard: 1
 iftype-specialization-type-narrowing: 1
+iftype-specialization-disjunction-type-argument: 111 222 0 0 1 2 0
+iftype-specialization-dependent-method: 1 0
+iftype-specialization-dependent-on-type-parameter-of-type: 1 0
+iftype-specialization-dependent-alias: 1 1 0
+iftype-specialization-dependent-constructor: 1 0
+iftype-specialization-unconstrained-constructor: 1 0
 iftype-specialization-behavior: 1
 iftype-specialization-clone-iso-return: 1
+iftype-specialization-dependent-behavior: 1
+iftype-specialization-dependent-behavior: 0

@@ -5,8 +5,10 @@
 
 #include <type/typeparam.h>
 
+#include <algorithm>
 #include <cstring>
 #include <string>
+#include <utility>
 #include <vector>
 
 
@@ -6791,10 +6793,10 @@ TEST_F(IftypeTest, TupleConditionMakesConstraintLoop)
   TEST_ERROR(src, "couldn't find 'show' in 'A'");
 }
 
-TEST_F(IftypeTest, GuardMakesConstraintLoop)
+TEST_F(IftypeTest, GuardOnATypeParamThatIsAConstraintGivesNoMembers)
 {
-  // Under the guard, A is narrowed to B, and B's constraint is A, a loop
-  // that constrains nothing, so a B has no `show`.
+  // Under the guard, A is narrowed to B, and a B is an A, which has no
+  // constraint. So a B has no `show`.
   const char* src =
     "interface Show\n"
     "  fun show(): U8\n"
@@ -6802,7 +6804,7 @@ TEST_F(IftypeTest, GuardMakesConstraintLoop)
     "  fun f[A, B: A](b: B): U8 iftype A <: B => b.show()\n"
     "  fun f[A, B: A](b: B): U8 => 0\n";
 
-  TEST_ERROR(src, "couldn't find 'show' in 'B'");
+  TEST_ERROR(src, "couldn't find 'show' in 'A'");
 }
 
 // Outside the then branch, a narrowed value's type is the condition's
@@ -7594,8 +7596,8 @@ TEST_F(IftypeTest, TypeArgOutsideItsConstraintIsRejectedInReachableCode)
      "    {() => iftype A <: (C iso | C ref) then\n"
      "      let x: (ValArg[A] | None) = None end }()", outside},
 
-    // A guard on A! or A^ narrows the A in the constraint of B too. The type
-    // arguments in the comments take the branch.
+    // With a guard on A! or A^, B is narrowed too, because its constraint names
+    // A. The type arguments in the comments take the branch.
     // C iso, C iso
     {"  fun f[A: C #any, B: A](a: A): None => None\n"
      "  fun f[A: C #any, B: A](a: A): None\n"
@@ -10013,27 +10015,21 @@ TEST_F(IftypeTest, ConstructorBranchIsNotRecoveredFromLocal)
 }
 
 
-// Whether each type parameter reference in `ast` refers to the right type
-// parameter of `method`: X to the one that the guard narrows, any other to the
-// one that `method` declares.
-static bool typeparam_refs_match_guard(ast_t* ast, ast_t* method)
+// Whether each type parameter reference in `ast` refers to a type parameter
+// that `method` declares.
+static bool refers_to_own_typeparams(ast_t* ast, ast_t* method)
 {
   if(ast_id(ast) == TK_TYPEPARAMREF)
   {
-    bool narrowed = strcmp(ast_name(ast_child(ast)), "X") == 0;
-    ast_t* expected = ast_childidx(method, narrowed ? 5 : 2);
-    ast_t* owner = (ast_t*)ast_data(ast);
+    ast_t* def = (ast_t*)ast_data(ast);
 
-    while((owner != NULL) && (owner != expected))
-      owner = ast_parent(owner);
-
-    if(owner == NULL)
+    if((def == NULL) || (ast_parent(def) != ast_childidx(method, 2)))
       return false;
   }
 
   for(ast_t* child = ast_child(ast); child != NULL; child = ast_sibling(child))
   {
-    if(!typeparam_refs_match_guard(child, method))
+    if(!refers_to_own_typeparams(child, method))
       return false;
   }
 
@@ -10041,11 +10037,10 @@ static bool typeparam_refs_match_guard(ast_t* ast, ast_t* method)
 }
 
 
-// The guard narrows X. In the specialization, Y's constraint and default
-// argument refer to the narrowed X, which the guard owns. The class gets a new
-// guard with the method's body, so they have to refer to that one's X. The
-// guard doesn't narrow Z, so a reference to Z is to the method's own.
-TEST_F(IftypeTest, InheritedSpecializationTypeParamRefersToGuardedOne)
+// The guard narrows X, but not in the constraint or the default argument of Y.
+// The class gets its own copy of the method, so they have to refer to the X of
+// that one.
+TEST_F(IftypeTest, InheritedSpecializationTypeParamRefersToItsOwnMethod)
 {
   const char* const type_params[] =
   {
@@ -10076,7 +10071,7 @@ TEST_F(IftypeTest, InheritedSpecializationTypeParamRefersToGuardedOne)
     ASSERT_EQ(ast_id(group), TK_METHODGROUP);
 
     ast_t* spec = ast_childidx(group, 1);
-    ASSERT_TRUE(typeparam_refs_match_guard(ast_childidx(spec, 2), spec));
+    ASSERT_TRUE(refers_to_own_typeparams(ast_childidx(spec, 2), spec));
   }
 }
 
@@ -10700,11 +10695,11 @@ TEST_F(IftypeTest, ModifiedSubjectInItsOwnConstraint)
     {"A: Foo #any", "A^ <: A", 1, 1},
     {"A: Foo #any", "A! <: Same[A]", 1, 1},
     {"A: Foo #any, B: Foo #any", "A! <: (A | B)", 1, 1},
-    {"A: Foo #any, B: A", "A! <: B", 1, 0},
-    {"A: Foo #any, B: A", "A <: B", 1, 0},
-    {"A: Foo #any, B: A", "B! <: Foo box and A! <: B", 3, -1},
-    {"A: Foo #any, B: A", "A! <: B and B! <: Foo box", 3, -1},
-    {"A: Foo #any, B: A", "B! <: Foo tag and A! <: B!", 3, -1},
+    {"A: Foo #any, B: A", "A! <: B", 0, 0},
+    {"A: Foo #any, B: A", "A <: B", 0, 0},
+    {"A: Foo #any, B: A", "B! <: Foo box and A! <: B", 2, -1},
+    {"A: Foo #any, B: A", "A! <: B and B! <: Foo box", 2, -1},
+    {"A: Foo #any, B: A", "B! <: Foo tag and A! <: B!", 2, -1},
     {"A: Foo #any, B: Foo #any", "(A!, B!) <: (B, A)", 2, 2},
     {"A, B: Foo #any", "A <: B and B! <: A", 1, -1},
     {"A, B: Foo #any", "A! <: B or A <: (A | Foo tag)", 1, -1},
@@ -10827,8 +10822,8 @@ TEST_F(IftypeTest, ModifiedSubjectAllowsCapabilityOnAliasToTypeParameterRhs)
 
 TEST_F(IftypeTest, InheritedOrGuardThatNamesATypeParameterBoundByTheSubject)
 {
-  // B's constraint is A, so a clause that puts B in A's constraint puts B in
-  // its own.
+  // B's constraint is the A outside the guard. So a clause that puts B in the
+  // narrowed A's constraint doesn't put B in its own.
   const char* methods[][2] =
   {
     {"A: (Foo trn | Foo val), B: A!", "A! <: B or A <: Foo box"},
@@ -10849,8 +10844,7 @@ TEST_F(IftypeTest, InheritedOrGuardThatNamesATypeParameterBoundByTheSubject)
       "primitive Q is T\n"
       "actor Main\n"
       "  new create(env: Env) => None\n";
-    TEST_ERROR(src.c_str(),
-      "type parameter 'B' can't appear directly in its own constraint");
+    TEST_COMPILE(src.c_str());
   }
 }
 
@@ -12597,32 +12591,49 @@ TEST_F(IftypeTest, DependentTypeParamKeepsItsConstraint)
 TEST_F(IftypeTest, DependentTypeParamInTheConditionOfWhatItDependsOn)
 {
   // The right side of the condition leads back to the subject. It doesn't make
-  // `B` a part of its own constraint.
-  const char* conditions[] =
+  // `B` a part of its own constraint. A `B` is an `A`, and with most of the
+  // conditions an `A` is a `B`.
+  const char* rows[][2] =
   {
-    "A <: B",
-    "A <: (B & C val)",
-    "A <: (B | None)",
-    "A <: Same[B]",
-    "A <: E",
-    "A! <: B",
-    "A^ <: B"
+    {"A <: B", "let v: A = b; let w: B = a"},
+    {"A <: (B & C val)", "let v: A = b; let w: B = a"},
+    {"A <: (B | None)", "let v: A = b"},
+    {"A <: Same[B]", "let v: A = b; let w: B = a"},
+    {"A <: E", "let v: A = b; let w: B = a"},
+    {"A! <: B", "let v: A = b; let w: B = a"},
+    {"A^ <: B", "let v: A = b; let w: B = a"}
   };
 
-  for(const auto& condition : conditions)
+  for(const auto& row : rows)
   {
+    std::string condition = row[0];
+    std::string body = row[1];
     SCOPED_TRACE(condition);
 
     std::string in_iftype = std::string(
       "type Same[X] is X\n"
       "primitive P\n"
       "  fun f[A: Any val, B: A, E: B](a: A, b: B) =>\n"
-      "    iftype ") + condition + " then let v: A = b end";
+      "    iftype ") + condition + " then " + body + " end";
     std::string in_guard = std::string(
       "type Same[X] is X\n"
       "class P[A: Any val, B: A, E: B]\n"
-      "  fun f(a: A, b: B) iftype ") + condition + " => let v: A = b\n"
+      "  fun f(a: A, b: B) iftype ") + condition + " => " + body + "\n"
       "  fun f(a: A, b: B) => None";
+    std::string in_method_guard = std::string(
+      "type Same[X] is X\n"
+      "primitive P\n"
+      "  fun f[A: Any val, B: A, E: B](a: A, b: B) iftype ") + condition +
+      " => " + body + "\n"
+      "  fun f[A: Any val, B: A, E: B](a: A, b: B) => None";
+
+    // Only `B` and `E` are the method's own.
+    std::string in_mixed_guard = std::string(
+      "type Same[X] is X\n"
+      "class P[A: Any val]\n"
+      "  fun f[B: A, E: B](a: A, b: B) iftype ") + condition +
+      " => " + body + "\n"
+      "  fun f[B: A, E: B](a: A, b: B) => None";
 
     TearDown();
     SetUp();
@@ -12630,6 +12641,12 @@ TEST_F(IftypeTest, DependentTypeParamInTheConditionOfWhatItDependsOn)
     TearDown();
     SetUp();
     TEST_COMPILE(with_dependent_types(in_guard.c_str()).c_str());
+    TearDown();
+    SetUp();
+    TEST_COMPILE(with_dependent_types(in_method_guard.c_str()).c_str());
+    TearDown();
+    SetUp();
+    TEST_COMPILE(with_dependent_types(in_mixed_guard.c_str()).c_str());
   }
 
   TearDown();
@@ -12804,6 +12821,9 @@ TEST_F(IftypeTest, DependentTypeParamInNestedConditions)
     std::string in_guard = std::string("class P[") + c[0] +
       "]\n  fun f(b: B) iftype " + c[1] + method +
       "\n  fun f(b: B) => None";
+    std::string in_method_guard = std::string("primitive P\n  fun f[") + c[0] +
+      "](b: B) iftype " + c[1] + method + "\n  fun f[" + c[0] +
+      "](b: B) => None";
 
     SCOPED_TRACE(in_iftype);
     TearDown();
@@ -12812,7 +12832,802 @@ TEST_F(IftypeTest, DependentTypeParamInNestedConditions)
     TearDown();
     SetUp();
     TEST_COMPILE(with_dependent_types(in_guard.c_str()).c_str());
+    TearDown();
+    SetUp();
+    TEST_COMPILE(with_dependent_types(in_method_guard.c_str()).c_str());
   }
+}
+
+
+// A method of P with the unguarded method and one with `guard`.
+static std::string or_guard_program(const std::string& params,
+  const std::string& signature, const std::string& guard,
+  const std::string& body, bool on_method = true)
+{
+  std::string list = "[" + params + "]";
+  std::string head = "  fun f" + (on_method ? list : "") + signature;
+  return std::string(
+    "class C1\n"
+    "class C2\n"
+    "class C3\n"
+    "class Bag[X]\n"
+    "type BagOf[X] is Bag[X]\n"
+    "type Id[X] is X\n"
+    "type And[X, Y] is (X & Y)\n"
+    "interface Fn[X, R]\n"
+    "  fun apply(x: X): R\n"
+    "class Two[X, Y]\n"
+    "class OneOf[X: (Bag[C1] ref | Bag[C2] ref)]\n"
+    "primitive P") + (on_method ? "" : list) + "\n" +
+    head + " => None\n" +
+    head + " iftype " + guard + " =>\n    " + body + "\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+}
+
+
+TEST_F(IftypeTest, OrGuardNarrowsToEachClause)
+{
+  // The type argument meets one of the clauses. So a Bag[A] is a Bag[C1] or a
+  // Bag[C2].
+  const char* guard = "A <: C1 ref or A <: C2 ref";
+  const char* rows[][3] =
+  {
+    {"A", "(b: Bag[A])", "let x: (Bag[C1] | Bag[C2]) = b"},
+    {"A", "(b: Bag[A])", "let x: (Bag[C2] | Bag[C1] | None) = b"},
+    {"A", "(b: Bag[A] box)", "let x: (Bag[C1] box | Bag[C2] box) = b"},
+    {"A", "(b: Bag[Bag[A]])", "let x: (Bag[Bag[C1]] | Bag[Bag[C2]]) = b"},
+    {"A", "(b: Bag[A])", "let x: ((Bag[C1], U8) | (Bag[C2], U8)) = (b, 1)"},
+    {"A", "(b: Two[A, A])", "let x: (Two[C1, C1] | Two[C2, C2]) = b"},
+    {"A", "(b: Fn[A, A])", "let x: (Fn[C1, C1] | Fn[C2, C2]) = b"},
+    {"A", "(b: Bag[A])", "let x: (OneOf[Bag[A]] | None) = None"},
+
+    // Through an alias.
+    {"A", "(b: BagOf[A])", "let x: (Bag[C1] | Bag[C2]) = b"},
+    {"A", "(b: Bag[BagOf[A]])", "let x: (Bag[Bag[C1]] | Bag[Bag[C2]]) = b"},
+
+    // Only the supertype names `A`.
+    {"A", "(b: Fn[(Bag[C1] | Bag[C2]), None])", "let x: Fn[Bag[A], None] = b"},
+
+    // `B` depends on `A`.
+    {"A, B: Bag[A] ref", "(b: B)", "let x: (Bag[C1] | Bag[C2]) = b"},
+
+    // Two type parameters.
+    {"A, B", "(b: Two[A, B])",
+      "let x: (Two[C1, B] | Two[C2, B]) = b"},
+
+    // In a branch that narrows `A` again.
+    {"A", "(b: Bag[A])",
+      "iftype A <: Any #alias then let x: (Bag[C1] | Bag[C2]) = b end"},
+  };
+
+  for(const auto& row : rows)
+  {
+    for(bool on_method : {true, false})
+    {
+      std::string src = or_guard_program(row[0], row[1], guard, row[2],
+        on_method);
+      SCOPED_TRACE(src);
+      TearDown();
+      SetUp();
+      TEST_COMPILE(src.c_str());
+    }
+  }
+
+  // Capabilities, and more clauses.
+  const char* guards[][2] =
+  {
+    {"A <: C1 ref or A <: C1 val", "(Bag[C1] | Bag[C1 val])"},
+    {"A <: C1 ref or A <: C1 box", "(Bag[C1] | Bag[C1 box])"},
+    {"A <: C1 val or A <: C1 box", "(Bag[C1 val] | Bag[C1 box])"},
+    {"A <: C1 iso or A <: C1 tag", "(Bag[C1 iso] | Bag[C1 tag])"},
+    {"A <: C1 ref or A <: C1 box or A <: C1 tag",
+      "(Bag[C1] | Bag[C1 box] | Bag[C1 tag])"},
+    {"A <: C1 ref or A <: C2 ref or A <: C3 ref",
+      "(Bag[C1] | Bag[C2] | Bag[C3])"},
+    {"A <: C1 ref or A <: Bag[C2] ref", "(Bag[C1] | Bag[Bag[C2]])"}
+  };
+
+  for(const auto& g : guards)
+  {
+    std::string src = or_guard_program("A", "(b: Bag[A])", g[0],
+      std::string("let x: ") + g[1] + " = b");
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_COMPILE(src.c_str());
+  }
+
+  // The constraint has a class and a capability set. For each two capabilities
+  // in the set, one clause has the first and the other has the second.
+  const std::vector<std::string> any = {"iso", "trn", "ref", "val", "box",
+    "tag"};
+  const std::vector<std::string> read = {"ref", "val", "box"};
+
+  for(const auto& set : {std::make_pair("#any", any),
+    std::make_pair("#read", read)})
+  {
+    for(const auto& first : set.second)
+    {
+      for(const auto& second : set.second)
+      {
+        if(first == second)
+          continue;
+
+        std::string src = or_guard_program(std::string("A: C1 ") + set.first,
+          "(b: Bag[A])", "A <: C1 " + first + " or A <: C1 " + second,
+          "let x: (Bag[C1 " + first + "] | Bag[C1 " + second + "]) = b");
+        SCOPED_TRACE(src);
+        TearDown();
+        SetUp();
+        TEST_COMPILE(src.c_str());
+      }
+    }
+  }
+}
+
+
+TEST_F(IftypeTest, OrGuardWithAClauseOnADependentTypeParam)
+{
+  // Where `A <: B` holds, A and B are the same type. With `B: A!` that's so
+  // because each capability that B can have is the same with a `!`.
+  const char* rows[][2] =
+  {
+    {"A: Any #any, B: A", "A <: B or A <: C1 ref"},
+    {"A: Any #any, B: A!", "A <: B or A <: C1 ref"},
+    {"A: Any #any, B: A!", "A <: C1 ref or A <: B"}
+  };
+
+  for(const auto& row : rows)
+  {
+    std::string src = or_guard_program(row[0], "(b: Bag[A])", row[1],
+      "let x: (Bag[B] | Bag[C1]) = b");
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_COMPILE(src.c_str());
+  }
+}
+
+
+TEST_F(IftypeTest, LiteralKeepsTheBoundsThatDontLeadBackToTheirTypeParam)
+{
+  // The class of the literal can't have A <: B. It has the other bounds.
+  const char* guards[] =
+  {
+    "A <: Show and A <: B",
+    "A <: B and A <: Show",
+    "A <: (B & Show)",
+    "A <: Both[B]"
+  };
+
+  const char* rows[][2] =
+  {
+    {"A: Any val, B: A", "{()(a): U8 => a.show()}"},
+    {"A: Any val, B: A", "{()(b): U8 => b.show()}"},
+    {"A: Any val, B: A", "{(q: A, r: B): U8 => q.show() + r.show()}"},
+    {"A: Any val, B: A", "object let q: B = b fun g(): U8 => q.show() end"},
+
+    // The declared constraint too.
+    {"A: Named, B: A", "{()(a): U8 => a.show() + a.name()}"},
+    {"A: (Named & Any val), B: A", "{()(b): U8 => b.show() + b.name()}"},
+
+    // A has no declared constraint.
+    {"A, B: A", "{(q: A) => q.show()}"},
+
+    // The declared constraint makes A constructable.
+    {"A: (Named & Mk), B: A", "{() => A.create().show()}"}
+  };
+
+  for(const auto& guard : guards)
+  {
+    for(const auto& row : rows)
+    {
+      for(bool on_method : {true, false})
+      {
+        std::string list = std::string("[") + row[0] + "]";
+        std::string method = "  fun f" + (on_method ? list : "") +
+          "(a: A, b: B)";
+        std::string src =
+          "interface val Show\n"
+          "  fun show(): U8\n"
+          "interface val Named\n"
+          "  fun name(): U8\n"
+          "trait val Mk\n"
+          "  new val create()\n"
+          "type Both[T] is (T & Show)\n"
+          "class C" + (on_method ? "" : list) + "\n" +
+          method + " iftype " + guard + " => " + row[1] + "\n" +
+          method + " => None\n"
+          "actor Main\n"
+          "  new create(env: Env) => None\n";
+        SCOPED_TRACE(src);
+        TearDown();
+        SetUp();
+        TEST_COMPILE(src.c_str());
+      }
+    }
+  }
+
+  // A capability.
+  TEST_COMPILE(
+    "class C\n"
+    "primitive P\n"
+    "  fun f[A: C #any, B: A](a: A): Any iftype A <: C val and A <: B =>\n"
+    "    {()(a): C val => a}\n"
+    "  fun f[A: C #any, B: A](a: A): Any => None\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n");
+}
+
+
+TEST_F(IftypeTest, LiteralCantConstructATypeParamThatAGuardMakesConstructable)
+{
+  // In a literal, as in the method, only the declared constraint makes a type
+  // parameter constructable. The type argument can be the trait.
+  for(const char* guard :
+    {"A <: Mk", "A <: Mk and A <: B", "A <: B and A <: Mk"})
+  {
+    for(bool on_method : {true, false})
+    {
+      std::string list = "[A: Any val, B: A]";
+      std::string method = "  fun f" + (on_method ? list : "") + "()";
+      std::string src =
+        "trait val Mk\n"
+        "  new val create()\n"
+        "class C" + (on_method ? "" : list) + "\n" +
+        method + " iftype " + guard + " => {() => A.create() }\n" +
+        method + " => None\n"
+        "actor Main\n"
+        "  new create(env: Env) => None\n";
+      SCOPED_TRACE(src);
+      TearDown();
+      SetUp();
+      TEST_ERROR(src.c_str(), "can't call a constructor on type parameter A, "
+        "because its constraint isn't constructable");
+    }
+  }
+}
+
+
+TEST_F(IftypeTest, LiteralInAMethodWhoseGuardBoundsTypeParamsByEachOther)
+{
+  // The class of the literal has A and B too. Their constraints can't lead to
+  // each other there.
+  const char* params[] =
+  {
+    "A: Any val, B: A",
+    "A, B: A",
+    "B: A, A: Any val",
+    "A: Any #any, B: A!",
+    "A: Any val, B: Any val"
+  };
+
+  const char* literals[] =
+  {
+    "{() => None}",
+    "{(q: B): B => consume q}",
+    "object fun g(q: B): B => consume q end",
+    "b~get()"
+  };
+
+  for(const auto& p : params)
+  {
+    for(const auto& literal : literals)
+    {
+      for(bool on_method : {true, false})
+      {
+        std::string list = std::string("[") + p + "]";
+        std::string method =
+          "  fun f" + (on_method ? list : "") + "(b: Bag[B])";
+        std::string src =
+          "class Bag[X]\n"
+          "  fun get(): None => None\n"
+          "class C" + (on_method ? "" : list) + "\n" +
+          method + " iftype A <: B => " + literal + "\n" +
+          method + " => None\n"
+          "actor Main\n"
+          "  new create(env: Env) => None\n";
+        SCOPED_TRACE(src);
+        TearDown();
+        SetUp();
+        TEST_COMPILE(src.c_str());
+      }
+    }
+  }
+}
+
+
+TEST_F(IftypeTest, OrGuardWithAClauseAtTheEndOfAChainOfTypeParams)
+{
+  // Where `A <: E` holds, all of the type parameters are the same type.
+  const std::string params = "A: Any val, B: A, D: B, E: D";
+
+  struct { const char* guard; const char* body; bool ok; } rows[] =
+  {
+    {"A <: E or A <: C1 val", "let x: (Bag[E] | Bag[C1 val]) = a", true},
+    {"A <: C1 val or A <: E", "let x: (Bag[E] | Bag[C1 val]) = a", true},
+    {"A <: E or A <: C1 val", "let x: (Bag[A] | Bag[C1 val]) = e", true},
+    {"A <: E or A <: C1 val", "let x: Bag[C1 val] = a", false},
+    {"A <: D or A <: C1 val", "let x: (Bag[E] | Bag[C1 val]) = a", false}
+  };
+
+  for(const auto& row : rows)
+  {
+    std::string src = or_guard_program(params, "(a: Bag[A], e: Bag[E])",
+      row.guard, row.body);
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+
+    if(row.ok)
+    {
+      TEST_COMPILE(src.c_str());
+    } else {
+      TEST_ERROR(src.c_str(), "right side must be a subtype of left side");
+    }
+  }
+}
+
+TEST_F(IftypeTest, OrGuardWithAModifiedSubjectNarrowsToEachClause)
+{
+  const char* rows[][2] =
+  {
+    {"A! <: C1 val or A! <: C2 val", "(Bag[C1 val] | Bag[C2 val])"},
+    {"A! <: C1 ref or A <: C2 ref", "(Bag[C1] | Bag[C2])"}
+  };
+
+  for(const auto& row : rows)
+  {
+    std::string src = or_guard_program("A: Any #any", "(b: Bag[A])", row[0],
+      std::string("let x: ") + row[1] + " = b");
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_COMPILE(src.c_str());
+  }
+
+  // The right side is another type parameter.
+  std::string src = or_guard_program("A: Any #any, B: Any #any", "(a: A)",
+    "A^ <: B or A <: C2 ref", "let x: (B | C2) = consume a");
+  TearDown();
+  SetUp();
+  TEST_COMPILE(src.c_str());
+}
+
+
+TEST_F(IftypeTest, OrGuardOnTypeParamsThatLeadToEachOther)
+{
+  // The bounds that the iftypes give A and B lead back to the guard, so a check
+  // that starts again for each clause would never end. No A is a C1 and a Bag,
+  // so no clause can hold.
+  std::string src = or_guard_program("A: Any #any, B: A", "(b: Bag[A])",
+    "A <: C1 ref or A <: C2 ref",
+    "iftype A <: B then iftype A <: Bag[B] ref then "
+      "let x: (Bag[C1] | Bag[C2]) = b end end");
+
+  TEST_ERROR(src.c_str(), "right side must be a subtype of left side");
+}
+
+
+TEST_F(IftypeTest, OrGuardKeepsWhatAnIftypeAddsToEachClause)
+{
+  const char* rows[][2] =
+  {
+    {"A <: C1 #read or A <: C2 #read",
+      "iftype A <: Any val then let x: (Bag[C1 val] | Bag[C2 val]) = b end"},
+    {"A <: C1 #read or A <: C2 #read",
+      "iftype A <: C1 #any then iftype A <: Any val then "
+        "let x: Bag[C1 val] = b end end"},
+
+    // The iftype narrows A, and the type names only B.
+    {"A <: C1 #read or A <: C2 #read",
+      "iftype A <: Any val then let x: (Bag[C1 val] | Bag[C2 val]) = c end"},
+
+    // The iftype narrows another type parameter, by A.
+    {"A <: C1 ref or A <: C2 ref",
+      "iftype D <: Bag[A] ref then let x: (Bag[C1] | Bag[C2]) = d end"},
+    {"A <: C1 ref or A <: C2 ref",
+      "iftype D <: A then let x: (Bag[C1] | Bag[C2]) = Bag[D] end"},
+
+    // Each clause has a class with another capability.
+    {"A <: C1 ref or A <: C1 box",
+      "iftype A <: Any #read then let x: (Bag[C1] | Bag[C1 box]) = b end"},
+
+    // A C1 val is a subtype of a C1 box, but it doesn't meet the condition.
+    {"A <: C1 #read or A <: C2 #read",
+      "iftype A <: Any box then let x: (Bag[C1 box] | Bag[C2 box]) = b end"},
+
+    // The iftype has a `!`, or more than one condition.
+    {"A <: C1 #read or A <: C2 #read",
+      "iftype A! <: Any val then let x: (Bag[C1 val] | Bag[C2 val]) = b end"},
+    {"A <: C1 #read or A <: C2 #read",
+      "iftype (A, D) <: (Any val, Any val) then "
+        "let x: (Bag[C1 val] | Bag[C2 val]) = b end"},
+
+    // No type argument meets the last clause in the iftype.
+    {"A <: C1 ref or A <: C2 ref or A <: C3 ref",
+      "iftype A <: (C1 ref | C2 ref) then "
+        "let x: (Bag[C1] | Bag[C2]) = b end"},
+    {"A <: C1 ref or A <: C2 ref",
+      "iftype A <: C1 ref then None else "
+        "let x: (Bag[C1] | Bag[C2]) = b end"},
+
+    // No type argument meets the first one.
+    {"A <: C1 ref or A <: C2 ref or A <: C3 ref",
+      "iftype A <: (C2 ref | C3 ref) then "
+        "let x: (Bag[C2] | Bag[C3]) = b end"}
+  };
+
+  for(const auto& row : rows)
+  {
+    std::string src = or_guard_program("A, B: Bag[A] ref, D",
+      "(b: Bag[A], c: B, d: D)", row[0], row[1]);
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_COMPILE(src.c_str());
+  }
+}
+
+
+TEST_F(IftypeTest, OrGuardClauseThatTheConstraintRulesOut)
+{
+  // A clause that no type argument within the constraint meets doesn't count.
+  struct { const char* params; const char* guard; const char* body; bool ok; }
+  rows[] =
+  {
+    {"A: Any val", "A <: C1 ref or A <: C2 val", "let x: Bag[C2 val] = b",
+      true},
+    {"A: Any val", "A <: C2 val or A <: C1 ref", "let x: Bag[C2 val] = b",
+      true},
+    {"A: (C1 val | C2 val)", "A <: C3 val or A <: C1 val",
+      "let x: Bag[C1 val] = b", true},
+    {"A: Any val", "A <: C1 ref or A <: C2 val or A <: C3 val",
+      "let x: (Bag[C2 val] | Bag[C3 val]) = b", true},
+    {"A: Any val", "A <: C1 ref or A <: C2 val",
+      "match \\exhaustive\\ b | let x: Bag[C2 val] => None end", true},
+
+    // A condition on the type parameter that is A's constraint.
+    {"B: Any #any, A: B", "A <: C1 ref or A <: C2 val",
+      "iftype B <: C2 val then let x: Bag[C2 val] = b end", true},
+
+    // The constraint allows both.
+    {"A: Any #any", "A <: C1 ref or A <: C2 val", "let x: Bag[C2 val] = b",
+      false},
+    {"A: (C1 val | C2 val)", "A <: C2 val or A <: C1 val",
+      "let x: Bag[C1 val] = b", false},
+
+    // No clause is left. The body is still checked, as it is with one clause
+    // that can't hold.
+    {"A: (C1 val | C2 val)", "A <: C3 val or A <: C1 ref",
+      "let x: Bag[C1 val] = b", false},
+    {"A: Any val", "A <: C1 val or A <: C2 val",
+      "iftype A <: C3 val then let x: Bag[C1 val] = b end", false},
+
+    // With an A that's a C1 iso, A! is a C1 tag.
+    {"A: Any #send", "A! <: C1 tag or A <: C2 val", "let x: Bag[C2 val] = b",
+      false}
+  };
+
+  for(const auto& row : rows)
+  {
+    for(bool on_method : {true, false})
+    {
+      std::string src = or_guard_program(row.params, "(b: Bag[A])", row.guard,
+        row.body, on_method);
+      SCOPED_TRACE(src);
+      TearDown();
+      SetUp();
+
+      if(row.ok)
+      {
+        TEST_COMPILE(src.c_str());
+      } else {
+        TEST_ERROR(src.c_str(), "right side must be a subtype of left side");
+      }
+    }
+  }
+
+  // The condition of the iftype is about D. The constraint of A rules out the
+  // first clause.
+  std::string iftype_on_d = or_guard_program("A: Any val, D", "(d: D)",
+    "A <: C1 ref or A <: C2 val",
+    "iftype D <: Bag[A] ref then let x: Bag[C2 val] = d end");
+  TearDown();
+  SetUp();
+  TEST_COMPILE(iftype_on_d.c_str());
+
+  // The first clause counts if the set in the constraint has its capability.
+  const std::vector<std::pair<std::string, std::vector<std::string>>> sets =
+  {
+    {"#any", {"iso", "trn", "ref", "val", "box", "tag"}},
+    {"#read", {"ref", "val", "box"}},
+    {"#send", {"iso", "val", "tag"}},
+    {"#share", {"val", "tag"}},
+    {"#alias", {"ref", "val", "box", "tag"}}
+  };
+
+  for(const auto& set : sets)
+  {
+    for(const auto& first : sets[0].second)
+    {
+      bool in_set = std::find(set.second.begin(), set.second.end(), first) !=
+        set.second.end();
+
+      for(const auto& second : set.second)
+      {
+        // With a set other than #any, `A <: C2 tag` alone doesn't make a
+        // Bag[A] a Bag[C2 tag] either.
+        if((second == "tag") && (set.first != "#any"))
+          continue;
+
+        std::string src = or_guard_program("A: Any " + set.first,
+          "(b: Bag[A])", "A <: C1 " + first + " or A <: C2 " + second,
+          "let x: Bag[C2 " + second + "] = b");
+        SCOPED_TRACE(src);
+        TearDown();
+        SetUp();
+
+        if(in_set)
+        {
+          TEST_ERROR(src.c_str(), "right side must be a subtype of left side");
+        } else {
+          TEST_COMPILE(src.c_str());
+        }
+      }
+    }
+  }
+}
+
+TEST_F(IftypeTest, OrGuardOnTypeParamsThatLeadToEachOtherThroughAnAlias)
+{
+  // Id[B] is B, so it also closes the loop between A and B. If the bounds have
+  // that loop, a check of them never ends.
+  const char* rows[][4] =
+  {
+    // The type parameters bound each other through the constraint of B.
+    {"A: Any val, B: A", "B <: C1 val or B <: C2 val", "Id[B]", NULL},
+    {"A: Any val, B: A", "B <: C1 val or B <: C2 val", "Id[Id[B]]", NULL},
+    {"A: Any val, B: A", "B <: C1 val or B <: C2 val", "(Id[B] & Any val)",
+      NULL},
+    {"A: Any val, B: A", "B <: C1 val or B <: C2 val", "And[B, Any val]",
+      NULL},
+    {"A: Any val, B: A, D: Id[B]", "B <: C1 val or B <: C2 val", "Id[D]",
+      NULL},
+
+    // The type parameters bound each other through the guard.
+    {"A: Any val, B: Any val", "B <: A or B <: C1 val", "Id[B]",
+      "(Bag[A] | Bag[C1 val])"},
+    {"A: Any val, B: Any val", "B <: Id[A] or B <: C1 val", "Id[B]",
+      "(Bag[A] | Bag[C1 val])"}
+  };
+
+  for(const auto& row : rows)
+  {
+    for(bool on_method : {true, false})
+    {
+      std::string condition = std::string("iftype A <: ") + row[2];
+
+      {
+        std::string src = or_guard_program(row[0], "(b: B)", row[1],
+          condition + " then let x: String = b end", on_method);
+        SCOPED_TRACE(src);
+        TearDown();
+        SetUp();
+        TEST_ERROR(src.c_str(), "right side must be a subtype of left side");
+      }
+
+      if(row[3] == NULL)
+        continue;
+
+      std::string src = or_guard_program(row[0], "(b: Bag[B])", row[1],
+        condition + " then let x: " + row[3] + " = b end", on_method);
+      SCOPED_TRACE(src);
+      TearDown();
+      SetUp();
+      TEST_COMPILE(src.c_str());
+    }
+  }
+}
+
+TEST_F(IftypeTest, OrGuardWithManyConditions)
+{
+  // The condition on A is the last one.
+  std::string src = or_guard_program("A, D, E, F, G", "(b: Bag[A])",
+    "A <: C1 #read or A <: C2 #read",
+    "iftype (D, E, F, G, A) <: (Any val, Any val, Any val, Any val, Any val) "
+      "then let x: (Bag[C1 val] | Bag[C2 val]) = b end");
+
+  TEST_COMPILE(src.c_str());
+}
+
+
+TEST_F(IftypeTest, InheritedOrGuardNarrowsToEachClause)
+{
+  // A type can inherit the method, also with a type argument that isn't a type
+  // parameter.
+  const char* src =
+    "class C1\n"
+    "class C2\n"
+    "class Bag[X]\n"
+    "trait val T[A]\n"
+    "  fun f(b: Bag[A]) => None\n"
+    "  fun f(b: Bag[A]) iftype A <: C1 ref or A <: C2 ref =>\n"
+    "    let x: (Bag[C1] | Bag[C2]) = b\n"
+    "primitive Q[Z] is T[Z]\n"
+    "primitive S[Z] is T[Bag[Z]]\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    Q[C1].f(Bag[C1])\n"
+    "    Q[String].f(Bag[String])\n"
+    "    S[C1].f(Bag[Bag[C1]])\n";
+  TEST_COMPILE(src);
+}
+
+TEST_F(IftypeTest, OrGuardNeedsEachClause)
+{
+  const char* rows[][3] =
+  {
+    // One clause isn't covered.
+    {"A", "A <: C1 ref or A <: C2 ref", "let x: (Bag[C1] | None) = b"},
+    {"A", "A <: C1 ref or A <: C2 ref", "let x: (Bag[C1] | Bag[C3]) = b"},
+    {"A", "A <: C1 ref or A <: C2 ref or A <: C3 ref",
+      "let x: (Bag[C1] | Bag[C2]) = b"},
+    {"A", "A <: C1 ref or A <: C1 val", "let x: (Bag[C1] | Bag[C1 box]) = b"},
+
+    // No type argument meets the first clause in the iftype, and the others
+    // aren't both covered.
+    {"A", "A <: C1 ref or A <: C2 ref or A <: C3 ref",
+      "iftype A <: (C2 ref | C3 ref) then "
+        "let x: (Bag[C2] | Bag[C1]) = b end"},
+
+    // B can have another capability than A.
+    {"A: Any #any, B: Any #any", "A^ <: B or A <: C2 ref",
+      "let x: (Bag[B] | Bag[C2]) = b"},
+    {"A: Any #any, B: A", "A! <: B or A <: C2 ref",
+      "let x: (Bag[B] | Bag[C2]) = b"},
+    {"A: Any #any, B: A!", "A! <: B or A <: C2 ref",
+      "let x: (Bag[B] | Bag[C2]) = b"},
+
+    // No type argument is a union of the right sides, and no clause has one.
+    {"A", "A <: C1 ref or A <: C2 ref", "let x: Bag[(C1 | C2)] = b"},
+
+    // The type argument can be the union.
+    {"A", "A <: (C1 ref | C2 ref)", "let x: (Bag[C1] | Bag[C2]) = b"},
+    {"A", "A <: (C1 ref | C2 ref) or A <: C1 ref",
+      "let x: (Bag[C1] | Bag[C2]) = b"},
+    {"A", "A <: C1 ref or A <: (C1 ref | C2 ref)",
+      "let x: (Bag[C1] | Bag[(C1 | C2)]) = b"},
+
+    // The iftype leaves both clauses, and only one is covered.
+    {"A", "A <: C1 #read or A <: C2 #read", "iftype A <: Any val then "
+      "let x: (Bag[C1 val] | Bag[C2 box]) = b end"},
+
+    // A C1 iso also meets the first clause.
+    {"A: Any #any", "A! <: C1 tag or A! <: C2 tag",
+      "let x: (Bag[C1 tag] | Bag[C2 tag]) = b"},
+
+    // The guard is about another type parameter.
+    {"A, B", "B <: C1 ref or B <: C2 ref", "let x: (Bag[C1] | Bag[C2]) = b"}
+  };
+
+  for(const auto& row : rows)
+  {
+    for(bool on_method : {true, false})
+    {
+      std::string src = or_guard_program(row[0], "(b: Bag[A])", row[1], row[2],
+        on_method);
+      SCOPED_TRACE(src);
+      TearDown();
+      SetUp();
+      TEST_ERROR(src.c_str(), "right side must be a subtype of left side");
+    }
+  }
+
+  // Only the supertype names `A`.
+  const char* supers[][2] =
+  {
+    {"(b: Fn[Bag[C1], None])", "let x: Fn[Bag[A], None] = b"},
+    {"(b: (Bag[C1] | Bag[C2]))", "let x: (Bag[A] | None) = b"}
+  };
+
+  for(const auto& row : supers)
+  {
+    std::string src = or_guard_program("A", row[0],
+      "A <: C1 ref or A <: C2 ref", row[1]);
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_ERROR(src.c_str(), "right side must be a subtype of left side");
+  }
+
+  // The error says why, and for which clause.
+  std::string src = or_guard_program("A", "(b: Bag[A])",
+    "A <: C1 ref or A <: C2 ref", "let x: (Bag[C1] | None) = b");
+  TearDown();
+  SetUp();
+  DO(test_expected_error_with_frame(src.c_str(), "ir",
+    "right side must be a subtype of left side",
+    "C2 ref is not a subtype of C1 ref"));
+  TearDown();
+  SetUp();
+  DO(test_expected_error_with_frame(src.c_str(), "ir",
+    "right side must be a subtype of left side",
+    "for each side of the guard's 'or', and the compiler can't show that where "
+    "A ref is a subtype of C2 ref"));
+
+  src = or_guard_program("A", "(b: Bag[A])", "A <: C1 ref or A <: C2 ref",
+    "let x: (Bag[C2] | None) = b");
+  TearDown();
+  SetUp();
+  DO(test_expected_error_with_frame(src.c_str(), "ir",
+    "right side must be a subtype of left side",
+    "for each side of the guard's 'or', and the compiler can't show that where "
+    "A ref is a subtype of C1 ref"));
+}
+
+TEST_F(IftypeTest, OrGuardMatchIsExhaustiveIfEachClauseIsCovered)
+{
+  const char* guard = "A <: C1 ref or A <: C2 ref";
+  const char* two = "match b | let x: Bag[C1] => 1 | let y: Bag[C2] => 2";
+
+  // The match covers every case, so its result can't be None.
+  std::string src = or_guard_program("A", "(b: Bag[A])", guard,
+    std::string("let r: USize = ") + two + " end");
+  TEST_COMPILE(src.c_str());
+
+  struct { std::string body; const char* error; } rows[] =
+  {
+    {std::string(two) + " else 3 end",
+      "match is exhaustive, the else clause is unreachable"},
+    {std::string(two) + " | let z: Bag[A] => 3 end",
+      "match contains unreachable cases"},
+
+    // Each case returns, so nothing gets past the match. And without a None in
+    // the type of a match, its result can't be a None later.
+    {"match b | let x: Bag[C1] => return | let y: Bag[C2] => return end\n"
+      "    None", "unreachable code"},
+    {"var r = match b | let x: Bag[C1] => \"a\" | let y: Bag[C2] => \"b\" end\n"
+      "    r = None", "right side must be a subtype of left side"},
+
+    {"try b as (Bag[C1] | Bag[C2]) end", "Cannot cast to subtype"},
+    {"let r: USize = match b | let x: Bag[C1] => 1 end",
+      "right side must be a subtype of left side"}
+  };
+
+  for(const auto& row : rows)
+  {
+    src = or_guard_program("A", "(b: Bag[A])", guard, row.body);
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_ERROR(src.c_str(), row.error);
+  }
+}
+
+
+TEST_F(IftypeTest, OrGuardOnStructs)
+{
+  // A match on a union with a struct in it is an error. The type of `a` is A.
+  const char* src =
+    "struct S1\n"
+    "  fun box tag_id(): U8 => 1\n"
+    "struct S2\n"
+    "  fun box tag_id(): U8 => 2\n"
+    "class Box[A]\n"
+    "  fun f(a: A): U8 iftype A <: S1 ref or A <: S2 ref =>\n"
+    "    match a\n"
+    "    | let x: S1 ref => x.tag_id()\n"
+    "    | let y: S2 ref => y.tag_id()\n"
+    "    end\n"
+    "  fun f(a: A): U8 => 0\n"
+    "  fun g(a: A): U8 iftype A <: S1 ref or A <: S2 ref => a.tag_id()\n"
+    "  fun g(a: A): U8 => 0\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  TEST_COMPILE(src);
 }
 
 
@@ -13483,10 +14298,12 @@ static std::string nested_conditions(const std::string& params,
       "    {() => iftype " + c.outer + " then " + in + "    end }\n";
     inherited += "  fun h" + n + method;
 
-    // The type parameters are the type's, because of #9073.
     types += "primitive G" + n + "[" + params + "]\n"
       "  fun f() => None\n"
       "  fun f() iftype " + c.outer + " => " + in;
+    types += "primitive M" + n + "\n"
+      "  fun f[" + params + "]() => None\n"
+      "  fun f[" + params + "]() iftype " + c.outer + " => " + in;
   }
 
   return "class C\n"
@@ -13524,17 +14341,6 @@ TEST_F(IftypeTest, NestedConditionsThatNameEachOther)
       std::string b = (c[0] == "B: C ") ? (c[0] + set) : c[0];
       std::string params = "A: C " + set + ", " + b;
       std::string src = nested_conditions(params, conditions);
-
-      // The same guards, on the type parameters of the method.
-      for(size_t i = 0; i < conditions.size(); i++)
-      {
-        const nested_t& n = conditions[i];
-        src += "primitive M" + std::to_string(i) + "\n"
-          "  fun f[" + params + "]() => None\n"
-          "  fun f[" + params + "]() iftype " + n.outer + " =>\n"
-          "    iftype " + n.inner + " then None end\n";
-      }
-
       SCOPED_TRACE(src);
       TearDown();
       SetUp();
@@ -13763,10 +14569,13 @@ TEST_F(IftypeTest, NestedConditionsThatNameEachOtherKeepTheirCapabilities)
         "primitive P\n"
         "  fun f" + params + "() => " + outer + " then " + inner + " end\n",
 
-        // The type parameters are the type's, because of #9073.
         "primitive P" + params + "\n"
         "  fun f() => None\n"
         "  fun f() " + outer + " => " + inner + "\n",
+
+        "primitive P\n"
+        "  fun f" + params + "() => None\n"
+        "  fun f" + params + "() " + outer + " => " + inner + "\n",
 
         "primitive P\n"
         "  fun f" + params + "() =>\n"

@@ -311,6 +311,45 @@ static void bounds_narrow(ast_t* guard, ast_t* type)
   }
 }
 
+// Unfold the aliases in `type`, the constraint of a narrowing, that name a type
+// parameter, but not the ones in the type arguments of a named type. With
+// `type Id[X] is X`, a constraint Id[B] can close a cycle just like B, and the
+// code that looks for cycles has to see that. `type` must have a parent.
+static void bounds_unfold_aliases(ast_t* type)
+{
+  if((ast_id(type) == TK_TYPEALIASREF) && type_has_typeparamref(type))
+  {
+    ast_t* unfolded = typealias_unfold(type);
+
+    if(unfolded == NULL)
+      return;
+
+    ast_replace(&type, unfolded);
+  }
+
+  switch(ast_id(type))
+  {
+    case TK_UNIONTYPE:
+    case TK_ISECTTYPE:
+    case TK_TUPLETYPE:
+    case TK_ARROW:
+    {
+      ast_t* child = ast_child(type);
+
+      while(child != NULL)
+      {
+        ast_t* next = ast_sibling(child);
+        bounds_unfold_aliases(child);
+        child = next;
+      }
+
+      return;
+    }
+
+    default: {}
+  }
+}
+
 static ast_t* guard_flat_copy(ast_t* type);
 
 static ast_t* bounds_any_narrowing(guard_bounds_t* bounds, ast_t* root);
@@ -406,32 +445,6 @@ static bool bounds_lead_to(guard_bounds_t* bounds, ast_t* root, ast_t* type)
   return leads;
 }
 
-// Whether the type parameter that `ref` names would have no constraint if its
-// constraint were `type`, with the narrowings of `guard` applied. That is so
-// when `type` names a type parameter whose constraint leads back to the one
-// that `ref` names.
-static bool bounds_lose_constraint(ast_t* guard, ast_t* ref, ast_t* type,
-  pass_opt_t* opt)
-{
-  ast_t* constraint = ast_dup(type);
-  bounds_narrow(guard, constraint);
-  ast_t* def = (ast_t*)ast_data(ref);
-
-  BUILD(typeparam, def,
-    NODE(TK_TYPEPARAM,
-      ID(ast_name(ast_child(def)))
-      TREE(constraint)
-      NONE));
-
-  ast_setdata(typeparam, typeparam_root(def));
-  ast_t* new_ref = ast_dup(ref);
-  ast_setdata(new_ref, typeparam);
-  bool lost = typeparam_constraint(new_ref) == NULL;
-  ast_free_unattached(new_ref);
-  ast_free_unattached(typeparam);
-  return lost;
-}
-
 // Add each member of `type` to `isect` that isn't there yet.
 static void isect_add(ast_t* isect, ast_t* type)
 {
@@ -471,21 +484,30 @@ static ast_t* isect_keeping_both(ast_t* a, ast_t* b)
   return only;
 }
 
-// The intersection of two bounds, which the caller frees. type_isect compares
-// the methods of the two, to leave out a member that the other one gives. For
-// bounds that name a type parameter, such as T[X], the guards of those methods
-// can lead back to here with a new type parameter, again and again.
+// The intersection of two bounds, which the caller frees. It leaves out a bound
+// that every type argument within the other one meets. Being a subtype isn't
+// enough: C #read is a subtype of C box, but a C val meets only C #read.
+//
+// It keeps both if one names a type parameter. With Y: Z, the clause Z <: Y can
+// make Z's constraint Y, and Y's is Z. Without its declared constraint, Z would
+// then have none. Also, to compare the bounds, the compiler compares their
+// methods. For a bound such as T[X], the guards of those methods can lead back
+// to here with a new type parameter, again and again.
 static ast_t* isect_of_bounds(ast_t* a, ast_t* b, pass_opt_t* opt)
 {
   if(type_same_tree(a, b))
     return ast_dup(a);
 
-  if(type_has_typeparamref(a) || type_has_typeparamref(b))
-    return isect_keeping_both(a, b);
+  if(!type_has_typeparamref(a) && !type_has_typeparamref(b))
+  {
+    if(is_subtype_constraint(a, b, NULL, opt))
+      return ast_dup(a);
 
-  // type_isect can give back one of its arguments.
-  ast_t* isect = type_isect(opt, a, b);
-  return ((isect == a) || (isect == b)) ? ast_dup(isect) : isect;
+    if(is_subtype_constraint(b, a, NULL, opt))
+      return ast_dup(b);
+  }
+
+  return isect_keeping_both(a, b);
 }
 
 // Whether a clause with `sub` on its left bounds a type parameter: `sub` is a
@@ -532,30 +554,8 @@ guard_bounds_t* guard_bounds_make(ast_t** subs, ast_t** sups, size_t count,
       // A type parameter with no constraint has itself as its constraint.
       bool self = (ast_id(current) == TK_TYPEPARAMREF) &&
         (typeparam_root((ast_t*)ast_data(current)) == root);
-      ast_t* constraint = NULL;
-
-      if(self)
-      {
-        constraint = ast_dup(sup);
-      } else if(!is_plain_typeparamref(sup) &&
-        !bounds_lead_to(bounds, root, current)) {
-        constraint = isect_of_bounds(current, sup, opt);
-
-        if(bounds_lose_constraint(bounds->guard, sub, constraint, opt))
-        {
-          ast_free_unattached(constraint);
-          constraint = NULL;
-        }
-      }
-
-      // With Y: Z, the clause Z <: Y can make Z's constraint Y, and Y's is Z.
-      // Z would then have no constraint at all, not even its declared one. So
-      // write both bounds. Also do that for each clause whose right side is a
-      // plain type parameter, because clauses that follow can make such a cycle
-      // too. If the constraint already leads back to Z, type_isect could leave
-      // out a bound that the others only give through Z itself.
-      if(constraint == NULL)
-        constraint = isect_keeping_both(current, sup);
+      ast_t* constraint = self ? ast_dup(sup) :
+        isect_of_bounds(current, sup, opt);
 
       ast_setflag_tree(constraint, AST_FLAG_SYNTHESIZED);
 
@@ -583,7 +583,10 @@ guard_bounds_t* guard_bounds_make(ast_t** subs, ast_t** sups, size_t count,
     // The right side and the new constraint can name the type parameters that
     // the clauses up to this one narrow, this one included.
     if(store != NULL)
+    {
+      bounds_unfold_aliases(ast_childidx(ast_child(store), 1));
       bounds_narrow(bounds->guard, ast_childidx(ast_child(store), 1));
+    }
 
     bounds_narrow(bounds->guard, ast_childidx(clause, 1));
   }
@@ -642,6 +645,25 @@ static ast_t* bounds_any_narrowing(guard_bounds_t* bounds, ast_t* root)
   return (n != NULL) ? n : bounds_last_narrowing(bounds->guard, root);
 }
 
+// Whether `ref`, a reference to a type parameter, is the same type without its
+// `!` and `^`. `narrowing` is the last narrowing of the type parameter. If it
+// makes M a val, M! is M. If it's NULL, this is false for M!.
+static bool bounds_same_unmodified(ast_t* ref, ast_t* narrowing)
+{
+  if(!type_has_eph_modifier(ref))
+    return is_plain_typeparamref(ref);
+
+  if((narrowing == NULL) || !cap_series_only_modifiers(ref))
+    return false;
+
+  ast_t* narrowed = ast_dup(ref);
+  ast_setdata(narrowed, narrowing);
+  typeparam_set_cap(narrowed);
+  bool same = !cap_tracks_eph(type_start_cap(narrowed));
+  ast_free_unattached(narrowed);
+  return same;
+}
+
 // Append to `out` a copy of each bound that `type` gives and that doesn't lead
 // to `root`. Follows the type parameters that do, and appends a reference to
 // each of those as it is declared. `seen` has their roots.
@@ -659,21 +681,30 @@ static void bounds_outside_cycle(guard_bounds_t* bounds, ast_t* root,
 
   // A reference that closes a cycle doesn't name the last narrowing. So look at
   // that one's constraint.
-  if(is_plain_typeparamref(type))
+  ast_t* def_root = NULL;
+  ast_t* n = NULL;
+
+  if(ast_id(type) == TK_TYPEPARAMREF)
+  {
+    def_root = typeparam_root((ast_t*)ast_data(type));
+    n = bounds_any_narrowing(bounds, def_root);
+  }
+
+  if((def_root != NULL) && bounds_same_unmodified(type, n))
   {
     ast_t* def = (ast_t*)ast_data(type);
-    ast_t* def_root = typeparam_root(def);
 
     if((def_root == root) || (astlist_find(*seen, def_root) != NULL))
       return;
 
-    ast_t* n = bounds_any_narrowing(bounds, def_root);
     ast_t* constraint = ast_childidx((n != NULL) ? n : def, 1);
 
     if(bounds_lead_to(bounds, root, constraint))
     {
       *seen = astlist_push(*seen, def_root);
       ast_t* declared = ast_dup(type);
+      type_clear_changes(declared);
+      type_set_eph(declared, TK_NONE);
       ast_setdata(declared, def_root);
       typeparam_set_cap(declared);
       ast_append(out, declared);
@@ -848,17 +879,25 @@ bool guard_bounds_apply_dependent(guard_bounds_t* bounds, ast_t* type,
 
   bounds_add_dependent(bounds, type);
   bool changed = false;
+  bool again = true;
 
-  // The capability of a reference comes from the constraints behind it. So set
-  // it again once all of them name the narrowings.
-  for(int i = 0; i < 2; i++)
+  // The capability of a reference comes from the constraints behind it. And
+  // while an old narrowing in those leads back to `root`, bounds_narrow_all
+  // leaves a reference as it is. So each pass can take the narrowings one step
+  // further along a chain of constraints, which has at most `steps` steps.
+  size_t steps = ast_childcount(bounds->dependent) +
+    ast_childcount(bounds->guard) + 1;
+
+  for(size_t i = 0; again && (i <= steps); i++)
   {
+    again = false;
+
     for(ast_t* tp = ast_child(bounds->dependent); tp != NULL;
       tp = ast_sibling(tp))
     {
       if(bounds_narrow_all(bounds, ast_childidx(tp, 1), typeparam_root(tp),
         true))
-        changed = true;
+        again = true;
     }
 
     // guard_bounds_make uses the clauses in the order in which they come. With
@@ -874,7 +913,7 @@ bool guard_bounds_apply_dependent(guard_bounds_t* bounds, ast_t* type,
 
         if(bounds_narrow_all(bounds, constraint, typeparam_root(tp),
           in_typeargs))
-          changed = true;
+          again = true;
       }
     }
 
@@ -883,8 +922,11 @@ bool guard_bounds_apply_dependent(guard_bounds_t* bounds, ast_t* type,
       bounds->cycles_closed = true;
 
       if(bounds_close_cycles(bounds))
-        changed = true;
+        again = true;
     }
+
+    if(again)
+      changed = true;
   }
 
   bounds_narrow(bounds->guard, type);
@@ -6795,8 +6837,8 @@ static guard_rel_t guard_parts_unsatisfiable(ast_t** subs, ast_t** sups,
       if(!guard_same_tree(subs[i], subs[j], NULL))
         continue;
 
-      // type_isect leaves out the C tag of a C val and a C tag. But a guard
-      // needs the exact capability, so nothing fits both.
+      // A guard needs the exact capability, so nothing fits both a C val and a
+      // C tag, although a C val is a subtype of a C tag.
       for(size_t k = i; (k < j) && (res != GUARD_REL_YES); k++)
       {
         if(guard_same_tree(subs[i], subs[k], NULL) &&
@@ -7195,6 +7237,105 @@ static bool parts_rule_each_other_out(ast_t** subs, ast_t** sups,
   subtype_non_monotone_end(saved_nm);
   opt->check.comparing_methods = saved_comparing;
   ast_vec_free(&params);
+  return never;
+}
+
+// Add the condition `sub <: super` to `parts` as a bound of the type parameter
+// that `sub` names. The left side of the bound is the type parameter as it is
+// declared, and not a narrowing of it. A tuple gives a bound for each element.
+// A condition that isn't about a type parameter adds nothing.
+static void add_condition(guard_parts_t* parts, ast_t* sub, ast_t* super,
+  pass_opt_t* opt)
+{
+  if((ast_id(sub) == TK_TUPLETYPE) && (ast_id(super) == TK_TUPLETYPE) &&
+    (ast_childcount(sub) == ast_childcount(super)))
+  {
+    ast_t* right = ast_child(super);
+
+    for(ast_t* left = ast_child(sub); left != NULL; left = ast_sibling(left))
+    {
+      add_condition(parts, left, right, opt);
+      right = ast_sibling(right);
+    }
+
+    return;
+  }
+
+  if(ast_id(sub) != TK_TYPEPARAMREF)
+    return;
+
+  ast_t* root = typeparam_root((ast_t*)ast_data(sub));
+
+  // `A! <: R` bounds A! and not A. typeparam_narrow_argument finds the bound of
+  // A. It needs a narrowing in the store of a clause for that.
+  BUILD(clause, root,
+    NODE(TK_IFTYPEGUARD,
+      NONE
+      NONE
+      NODE(TK_TYPEPARAMS,
+        NODE(TK_TYPEPARAM,
+          ID(ast_name(ast_child(root)))
+          TREE(ast_dup(super))
+          NONE))));
+
+  ast_t* narrowing = ast_child(typeparam_narrowing_store(clause));
+  ast_setdata(narrowing, root);
+  subtype_temp_typeparam_enter();
+  typeparam_narrow_argument(narrowing, sub);
+  subtype_temp_typeparam_leave();
+
+  ast_vec_push(&parts->subs, case_ref_make(root, opt));
+  ast_vec_push(&parts->sups, ast_dup(ast_childidx(narrowing, 1)));
+  ast_free_unattached(clause);
+}
+
+// Add the conditions of `iftypes` to `parts`, and then `clause`, which adds one
+// at most. Returns the index of that one, or the count if it adds none.
+static size_t add_clause_conditions(guard_parts_t* parts, ast_t* clause,
+  astlist_t* iftypes, pass_opt_t* opt)
+{
+  for(astlist_t* p = iftypes; p != NULL; p = astlist_next(p))
+  {
+    ast_t* iftype = astlist_data(p);
+    add_condition(parts, ast_child(iftype), ast_childidx(iftype, 1), opt);
+  }
+
+  size_t index = parts->subs.count;
+  add_condition(parts, ast_child(clause), ast_childidx(clause, 1), opt);
+  return index;
+}
+
+guard_bounds_t* guard_clause_bounds(ast_t* clause, astlist_t* iftypes,
+  pass_opt_t* opt)
+{
+  guard_parts_t parts;
+  guard_parts_init(&parts);
+  add_clause_conditions(&parts, clause, iftypes, opt);
+  guard_bounds_t* bounds = guard_bounds_make(parts.subs.items,
+    parts.sups.items, parts.subs.count, opt);
+  guard_parts_free(&parts);
+  return bounds;
+}
+
+bool guard_clause_never_holds(ast_t* clause, astlist_t* iftypes,
+  pass_opt_t* opt)
+{
+  guard_parts_t parts;
+  guard_parts_init(&parts);
+  size_t index = add_clause_conditions(&parts, clause, iftypes, opt);
+  bool never = false;
+
+  if(index < parts.subs.count)
+  {
+    ast_t* ref = parts.subs.items[index];
+    ast_t* bounds = typeparam_bounds((ast_t*)ast_data(ref), parts.subs.items,
+      parts.sups.items, parts.subs.count, opt);
+    never = guard_conjunction_unsatisfiable(&ref, &bounds, 1, opt) ==
+      GUARD_REL_YES;
+    ast_free_unattached(bounds);
+  }
+
+  guard_parts_free(&parts);
   return never;
 }
 
@@ -9815,19 +9956,17 @@ static guard_rel_t guard_covers_alt(ast_t* earlier, ast_t* earlier_owner,
     (ast_childcount(earlier_tps) != ast_childcount(later_tps)))
     return GUARD_REL_NO;
 
-  // In the earlier method, a constraint that names a type parameter names its
-  // narrowing by the earlier guard. With that, the earlier guard would show
-  // that it holds itself. So write both guards with type parameters that no
-  // guard narrows. The bounds of a guard can also name the root of a type
-  // parameter, so these don't have the roots of the earlier method. A root that
-  // the program keeps lets a comparison of two generic methods keep the bounds
-  // too (lasting_typeparam in reify.c).
+  // Write both guards with type parameters that no guard narrows. With a
+  // narrowing by the earlier guard, the earlier guard would always hold.
+  // The bounds of a guard can also name the root of a type parameter, so these
+  // don't have the roots of the earlier method. A root that the program keeps
+  // lets a comparison of two generic methods keep the bounds too
+  // (lasting_typeparam in reify.c).
   subtype_temp_typeparam_enter();
   ast_t* tps = guard_dup_rebound_typeparams(earlier_tps);
 
   if(tps != NULL)
   {
-    guard_strip_method_narrowings(tps, earlier_owner);
     ast_t* roots = guard_typeparam_copies(tps);
     ast_t* root = (roots != NULL) ? ast_child(roots) : NULL;
 
@@ -11512,31 +11651,21 @@ spec_compat_t guard_spec_compat_with_default(ast_t* spec,
   ast_t* d_tp = ast_child(d_tps);
   ast_t* s_tp = ast_child(s_tps);
 
-  // A call whose guard is undecided takes the default's signature and can run
-  // the specialization. So whether a type parameter needs a concrete type
-  // argument can't depend on the guard.
-  ast_t* open_tps = guard_dup_rebound_typeparams(s_tps);
-  guard_strip_method_narrowings(open_tps, spec);
-  ast_t* open_tp = ast_child(open_tps);
-
   while(d_tp != NULL)
   {
     ast_t* d_c_orig = ast_childidx(d_tp, 1);
     ast_t* s_c = ast_childidx(s_tp, 1);
     ast_t* d_c = ast_dup(d_c_orig);
-    guard_rebind_method_typeparams(d_c, d_tps, open_tps);
+    guard_rebind_method_typeparams(d_c, d_tps, s_tps);
 
     // The type parameter that takes more than concrete type arguments where the
     // other one takes only those.
     ast_t* open = NULL;
 
-    if(!typeparam_constructable_agrees(s_tp, d_tp, d_c, open_tps, opt))
+    if(!typeparam_constructable_agrees(s_tp, d_tp, d_c, s_tps, opt))
       open = d_tp;
-    else if(!typeparam_constructable_agrees(d_tp, s_tp,
-      ast_childidx(open_tp, 1), open_tps, opt))
+    else if(!typeparam_constructable_agrees(d_tp, s_tp, s_c, s_tps, opt))
       open = s_tp;
-
-    guard_rebind_method_typeparams(d_c, open_tps, s_tps);
 
     // d_c names s_tp now if the default's type parameter is unconstrained. A
     // comparison would then use the constraint of s_tp for it.
@@ -11582,7 +11711,6 @@ spec_compat_t guard_spec_compat_with_default(ast_t* spec,
         explain_not_constructable(open, opt);
       }
 
-      ast_free_unattached(open_tps);
       opt->check.comparing_methods = saved_comparing;
       return SPEC_COMPAT_NO;
     }
@@ -11598,7 +11726,6 @@ spec_compat_t guard_spec_compat_with_default(ast_t* spec,
           "default type parameter constraint is defined here");
       }
 
-      ast_free_unattached(open_tps);
       opt->check.comparing_methods = saved_comparing;
       return r;
     }
@@ -11608,10 +11735,7 @@ spec_compat_t guard_spec_compat_with_default(ast_t* spec,
 
     d_tp = ast_sibling(d_tp);
     s_tp = ast_sibling(s_tp);
-    open_tp = ast_sibling(open_tp);
   }
-
-  ast_free_unattached(open_tps);
 
   if(ast_childcount(d_params) != ast_childcount(s_params))
   {

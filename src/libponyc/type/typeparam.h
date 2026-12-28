@@ -115,11 +115,10 @@ ast_t* typeparam_narrowed_constraint(ast_t* current, ast_t* right,
 // TK_DONTCARETYPE is returned unchanged too.
 ast_t* typeparam_written_right(ast_t* right);
 
-// `narrowed` was the narrowing of a trait's type parameter, and is now the
-// narrowing of the type parameter that the type argument `arg` names. Change
-// its constraint from what the argument has to meet to what that type parameter
-// has to meet. They differ if the argument has a `!` or a `^`. With
-// `P <: C tag` and the type argument `A!`, A can be a C iso.
+// `narrowed` is a narrowing of the type parameter that `arg` names. Change its
+// constraint from what `arg` has to meet to what that type parameter has to
+// meet. They differ if `arg` has a `!` or a `^`. If `A!` has to be a C tag, A
+// can be a C iso. `narrowed` has to be in the store of a condition or a clause.
 void typeparam_narrow_argument(ast_t* narrowed, ast_t* arg);
 
 // The innermost TK_ISECTTYPE in the constraint of `def`, a type parameter, that

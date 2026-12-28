@@ -1712,6 +1712,11 @@ bool flatten_leads_to_itself(ast_t* def, ast_t* type)
   return leads_to(def, type, dependent, dependent);
 }
 
+bool flatten_leads_to_typeparam(ast_t* typeparam, ast_t* type)
+{
+  return leads_to(typeparam, type, true, false);
+}
+
 // Report the type parameter `def` if it's in its own constraint.
 static bool check_own_constraint(pass_opt_t* opt, ast_t* def,
   ast_t* constraint)
@@ -1798,12 +1803,10 @@ static ast_t* next_narrowing(ast_t* ast, ast_t* def)
   return def;
 }
 
-// Report each narrowing that `ast`, an iftype or a guard, makes and each of
-// `typeparams` that is in its own constraint. `typeparams` are the type
-// parameters of a guard's method, whose constraints can name the narrowings.
-// finish_narrowing can replace a type parameter with its constraint, so this
-// has to come first.
-static bool check_narrowings(pass_opt_t* opt, ast_t* ast, ast_t* typeparams)
+// Report each narrowing that `ast`, an iftype or a guard, makes that is in its
+// own constraint. finish_narrowing can replace a type parameter with its
+// constraint, so this has to come first.
+static bool check_narrowings(pass_opt_t* opt, ast_t* ast)
 {
   bool modified = false;
 
@@ -1831,10 +1834,6 @@ static bool check_narrowings(pass_opt_t* opt, ast_t* ast, ast_t* typeparams)
   for(ast_t* def = next_narrowing(ast, NULL); def != NULL;
     def = next_narrowing(ast, def))
     ok = check_own_constraint(opt, def, effective_constraint(def)) && ok;
-
-  if(typeparams != NULL)
-    for(ast_t* def = ast_child(typeparams); def != NULL; def = ast_sibling(def))
-      ok = check_own_constraint(opt, def, effective_constraint(def)) && ok;
 
   for(ast_t* def = next_narrowing(ast, NULL); def != NULL;
     def = next_narrowing(ast, def))
@@ -2103,11 +2102,10 @@ static void keep_outer_dependents(ast_t* owner)
 }
 
 // Check and finish the narrowings that `ast`, an iftype or a guard, makes.
-// `typeparams` are as in check_narrowings.
-static bool finish_narrowings(pass_opt_t* opt, ast_t* ast, ast_t* typeparams)
+static bool finish_narrowings(pass_opt_t* opt, ast_t* ast)
 {
   keep_outer_dependents(ast);
-  bool use_right = check_narrowings(opt, ast, typeparams);
+  bool use_right = check_narrowings(opt, ast);
   bool ok = use_right;
   bool clauses = (ast_id(ast) == TK_IFTYPEGUARD_AND) ||
     (ast_id(ast) == TK_IFTYPEGUARD_OR);
@@ -3156,8 +3154,8 @@ ast_result_t pre_pass_flatten(ast_t** astp, pass_opt_t* options)
   bool ok = true;
 
   // An iftype's narrowings come after its then branch in the tree, and a
-  // guard's come after the method's type parameters. The branch and the type
-  // parameters can name the narrowings, so finish those first.
+  // guard's come after the method's parameters and result. Those can name the
+  // narrowings, so finish the narrowings first.
   switch(ast_id(ast))
   {
     case TK_ARROW:
@@ -3171,7 +3169,7 @@ ast_result_t pre_pass_flatten(ast_t** astp, pass_opt_t* options)
       break;
 
     case TK_IFTYPE:
-      ok = finish_narrowings(options, ast, NULL);
+      ok = finish_narrowings(options, ast);
       break;
 
     case TK_FUN:
@@ -3181,7 +3179,7 @@ ast_result_t pre_pass_flatten(ast_t** astp, pass_opt_t* options)
       ast_t* guard = ast_childidx(ast, 5);
 
       if(ast_id(guard) != TK_NONE)
-        ok = finish_narrowings(options, guard, ast_childidx(ast, 2));
+        ok = finish_narrowings(options, guard);
 
       break;
     }

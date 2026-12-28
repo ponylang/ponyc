@@ -600,3 +600,127 @@ primitive IS29Run
   fun apply(out: _SyncOut) =>
     let c = IS29Container[U32](99)
     out.exit("iftype-specialization-type-narrowing", c.get())
+
+// A type argument meets one of the clauses, so an Array[A] is an Array[U8] or
+// an Array[U16].
+primitive IS30Method
+  fun f[A: Any val](a: Array[A]): U8 =>
+    0
+
+  fun f[A: Any val](a: Array[A]): U8 iftype A <: U8 or A <: U16 =>
+    let pair: ((Array[U8], U8) | (Array[U16], U8)) = (a, 10)
+    let array: (Array[U8] | Array[U16]) = a
+
+    let n: U8 =
+      match array
+      | let x: Array[U8] => 1
+      | let x: Array[U16] => 2
+      end
+
+    let m: U8 =
+      match pair
+      | (let x: Array[U8], let y: U8) => y
+      | (let x: Array[U16], let y: U8) => y * 2
+      end
+
+    let k: U8 =
+      match a
+      | let x: Array[U8] => 100
+      | let x: Array[U16] => 200
+      end
+
+    n + m + k
+
+trait val IS30Trait[A: Any val]
+  fun f(a: Array[A]): U8 =>
+    0
+
+  fun f(a: Array[A]): U8 iftype A <: U8 or A <: U16 =>
+    let array: (Array[U8] | Array[U16]) = a
+
+    match array
+    | let x: Array[U8] => 1
+    | let x: Array[U16] => 2
+    end
+
+primitive IS30Inherits[A: Any val] is IS30Trait[A]
+
+primitive IS30Run
+  fun apply(out: _SyncOut) =>
+    out.push("iftype-specialization-disjunction-type-argument",
+      IS30Method.f[U8]([1]).string() + " " +
+      IS30Method.f[U16]([1]).string() + " " +
+      IS30Method.f[U32]([1]).string() + " " +
+      IS30Method.f[(U8 | U16)]([as (U8 | U16): U8(1)]).string() + " " +
+      IS30Inherits[U8].f([1]).string() + " " +
+      IS30Inherits[U16].f([1]).string() + " " +
+      IS30Inherits[U32].f([1]).string())
+
+// The guard compares two type parameters, and one is the constraint of the
+// other. In IS31Inherits, one of the two is the type's.
+primitive IS31Method
+  fun f[X: Any val, Y: X](x: X, y: Y): U8 => 0
+  fun f[X: Any val, Y: X](x: X, y: Y): U8 iftype X <: Y =>
+    let z: Y = x
+    1
+
+trait IS31Trait[X: Any val]
+  fun f[Y: X](x: X, y: Y): U8 => 0
+  fun f[Y: X](x: X, y: Y): U8 iftype X <: Y =>
+    let z: Y = x
+    1
+
+primitive IS31Inherits[X: Any val] is IS31Trait[X]
+
+class IS31Foo
+
+// The type argument (IS31Foo trn | IS31Foo val) has (IS31Foo box | IS31Foo val)
+// as its alias. A guard needs the exact capability, so that isn't an IS31Foo
+// box.
+trait IS31AliasTrait
+  fun f[X: (IS31Foo trn | IS31Foo val), Y: X!](): U8 => 0
+  fun f[X: (IS31Foo trn | IS31Foo val), Y: X!](): U8 iftype X! <: Y => 1
+
+primitive IS31InheritsAlias is IS31AliasTrait
+
+class IS31New
+  let n: U8
+  new create[X: Any val, Y: X](x: X, y: Y) => n = 0
+  new create[X: Any val, Y: X](x: X, y: Y) iftype X <: Y => n = 1
+
+class IS31UnconstrainedNew
+  let n: U8
+  new create[X](x: X) => n = 0
+  new create[X](x: X) iftype X <: U8 => n = 1
+
+actor IS31Behavior
+  be f[X: Any val, Y: X](x: X, y: Y, collector: _Collector, slot: USize) =>
+    collector.record(slot, "iftype-specialization-dependent-behavior", "0")
+
+  be f[X: Any val, Y: X](x: X, y: Y, collector: _Collector, slot: USize)
+    iftype X <: Y
+  =>
+    collector.record(slot, "iftype-specialization-dependent-behavior", "1")
+
+primitive IS31Run
+  fun apply(out: _SyncOut, collector: _Collector) =>
+    out.push("iftype-specialization-dependent-method",
+      IS31Method.f[U8, U8](1, 2).string() + " " +
+      IS31Method.f[(U8 | None), U8](1, 2).string())
+    out.push("iftype-specialization-dependent-on-type-parameter-of-type",
+      IS31Inherits[U8].f[U8](1, 2).string() + " " +
+      IS31Inherits[(U8 | None)].f[U8](1, 2).string())
+    out.push("iftype-specialization-dependent-alias",
+      IS31InheritsAlias.f[IS31Foo trn, IS31Foo box]().string() + " " +
+      IS31InheritsAlias.f[IS31Foo val, IS31Foo val]().string() + " " +
+      IS31InheritsAlias.f[(IS31Foo trn | IS31Foo val), IS31Foo box]().string())
+    out.push("iftype-specialization-dependent-constructor",
+      IS31New.create[U8, U8](1, 2).n.string() + " " +
+      IS31New.create[(U8 | None), U8](1, 2).n.string())
+    out.push("iftype-specialization-unconstrained-constructor",
+      IS31UnconstrainedNew.create[U8](1).n.string() + " " +
+      IS31UnconstrainedNew.create[U16](1).n.string())
+
+    let behavior = IS31Behavior
+    behavior.f[U8, U8](1, 2, collector, 2)
+    behavior.f[(U8 | None), U8](1, 2, collector, 3)

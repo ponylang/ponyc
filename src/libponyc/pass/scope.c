@@ -1620,10 +1620,7 @@ static void narrow_dependents(pass_opt_t* opt, ast_t* scope, ast_t* owner)
         case TK_FUN:
         case TK_BE:
         case TK_NEW:
-          // The constraints of a guarded method's type parameters already name
-          // the guard's narrowings.
-          if(p != scope)
-            typeparams = ast_childidx(p, 2);
+          typeparams = ast_childidx(p, 2);
           break;
 
         case TK_TYPE:
