@@ -786,6 +786,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix the type of a value leaving an `iftype` that narrows its type parameter's constraint ([PR #9313](https://github.com/ponylang/ponyc/pull/9313))
 - Fix timers firing at the wrong time on DragonFly BSD ([PR #9339](https://github.com/ponylang/ponyc/pull/9339))
 - Fix false errors for calls on type parameters that can be `iso` or `trn` ([PR #9349](https://github.com/ponylang/ponyc/pull/9349))
+- Fix valid programs being rejected when a viewpoint can be more than one type ([PR #9300](https://github.com/ponylang/ponyc/pull/9300))
 
 ### Added
 
