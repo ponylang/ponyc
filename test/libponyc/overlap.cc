@@ -631,9 +631,10 @@ protected:
 
   // Compiles each program in `srcs` in `variants` variants (see
   // check_every_order), and runs the query `a` against `b` in both argument
-  // orders with no work limit. Each run must give `expected` without
-  // reaching a limit. Only the results are compared, so the programs can
-  // differ in names or in the order of lambda types, which changes the work.
+  // orders with no work limit. Each run must give `expected` and not set
+  // overlap_limit_hit, which the guard and the limit on recursive bindings
+  // don't set. Only the results are compared, so the programs can differ in
+  // names or in the order of lambda types, which changes the work.
   void check_one_result(overlap_t expected,
     const std::vector<std::string>& srcs, const char* a, const char* b,
     size_t variants)
@@ -838,12 +839,14 @@ TEST_F(OverlapTest, OccursThroughTupleOnly)
     "interface Test\n"
     "  fun z[A, X, Y](box_a: Box[A], box_tuple_a: Box[(A, U8)],\n"
     "    pair_xx: Pair[X, X], pair_tuple_y_y: Pair[(Y, U8), Y],\n"
+    "    pair_xy: Pair[X, Y], pair_tuple_y_x: Pair[(Y, U8), X],\n"
     "    box_alias_a: Box[TupleOf[A]])";
 
   TEST_COMPILE(src);
 
   OVERLAP_BOTH(NO, "box_a", "box_tuple_a");
   OVERLAP_BOTH(NO, "pair_xx", "pair_tuple_y_y");
+  OVERLAP_BOTH(NO, "pair_xy", "pair_tuple_y_x");
   OVERLAP_BOTH(NO, "box_a", "box_alias_a");
 }
 
@@ -2492,10 +2495,10 @@ TEST_F(OverlapTest, BindingReadsAcrossUnionArms)
   OVERLAP_BOTH(MAYBE, "member_left", "member_right");
 }
 
-// A's binding `(IQ[B] & J)` names B, so a link of A's and B's classes would
-// give B's class a binding that holds B. In `right_open`, B's binding also has
-// a type parameter. These queries are finite because unify_classes doesn't
-// link two classes when either names the other in a binding.
+// A's binding `(IQ[B] & J)` names B, and the third position links A and B, so
+// the linked class has a binding that names the class. In `right_open`, B's
+// binding also has a type parameter. Each query must still end with MAYBE,
+// without reaching a limit.
 TEST_F(OverlapTest, SelfNamingBindingEnds)
 {
   const char* src =
@@ -2528,12 +2531,13 @@ TEST_F(OverlapTest, SelfNamingBindingEnds)
 // Linking two bound classes merges their bindings, so whichever class is the
 // root, both classes end with the same bindings, and neither the keys of the
 // type parameters nor the order in which the engine meets the pairs changes
-// the result. In `left`, A's class gets the bindings `(Q | U8)` and U8, and
-// a value of A must also be a String, which U8 can't be. Each `_ba` spelling
+// the result. In `left`, A's class gets the bindings `(Q | U8)` and U8, and a
+// value of A must also be a String, which U8 can't be. Each `_ba` spelling
 // swaps the roles of A and B, and the other programs declare the type
 // parameters in another order or under other names. In `cg_left` against
-// `cg_right`, A's binding names B, so the classes aren't linked, and A's
-// binding `(B | U8)` must be a subtype of U8, which B's binding E can't be.
+// `cg_right`, A's binding `(B | U8)` names B, so the linked class occurs in
+// its own binding. Each binding of the class must be a subtype of U8, and B's
+// binding E can't be.
 TEST_F(OverlapTest, LinkMergesBindingsInEveryOrder)
 {
   const char* body =
@@ -3231,14 +3235,10 @@ TEST_F(OverlapTest, IntersectionTakesEveryBinding)
     "left", "right", 3));
 }
 
-// Known to fail (ponylang/ponyc#8142): when the pairs force a type
-// parameter into an equation in which it occurs in its own binding or link,
-// here through type arguments, as `A = Wrap[B]` and `B = Box[A]`, the occurs
-// check refuses the binding that the engine meets second (see the Bindings
-// comment in overlap.c). The method names decide which one that is. When A
-// keeps its binding, v needs `Wrap[B]` to be a U8, which gives NO. When B
-// keeps its binding, A has none, and v gives MAYBE.
-TEST_F(OverlapTest, DISABLED_RecursiveEquationsInEveryNaming)
+// The pairs force `A = Wrap[B]` and `B = Box[A]`, so each type parameter occurs
+// in its own binding, through the other's. v needs `Wrap[B]` to be a U8, so
+// the answer is NO, in whichever order the method names put the equations.
+TEST_F(OverlapTest, RecursiveEquationsInEveryNaming)
 {
   auto cycle = [](const char* m1, const char* m2) {
     return std::string(
@@ -3260,24 +3260,18 @@ TEST_F(OverlapTest, DISABLED_RecursiveEquationsInEveryNaming)
     "j", 1));
 }
 
-// Known to fail (ponylang/ponyc#8142): the shape of the test above, with the
-// type parameter in a union. The pairs force `A = (B | U8)` and `A = B`, so
-// every solution makes U8 a subtype of A, and v needs A to be a String, so
-// the answer is NO. Linking A and B after A is bound to `(B | U8)` would put
-// B in its own binding, so the occurs check refuses the link, or the
-// binding, whichever the engine meets second. With the methods named p and
-// q, it refuses the link, and A keeps the binding `(B | U8)`, whose U8 can't
-// be a String, which gives NO. With the methods named p and a, it refuses
-// the binding, and A and B are linked with no binding, which gives MAYBE.
-TEST_F(OverlapTest, DISABLED_RecursiveUnionInEveryNaming)
+// The pairs force `A = (B | U8)` and `A = B`, so every solution makes U8 a
+// subtype of A and of B. v needs one of them to be a String, so the answer is
+// NO, whether the engine binds A or links A and B first.
+TEST_F(OverlapTest, RecursiveUnionInEveryNaming)
 {
-  auto cycle = [](const char* m1, const char* m2) {
+  auto cycle = [](const char* m1, const char* m2, const char* v) {
     return std::string(
       "class Wrap[T]\n"
       "class K[A, B]\n"
       "  fun ") + m1 + "(x: Wrap[A]) => None\n"
       "  fun " + m2 + "(x: Wrap[A]) => None\n"
-      "  fun v(): A ? => error\n"
+      "  fun v(): " + v + " ? => error\n"
       "interface J[A, B]\n"
       "  fun " + m1 + "(x: Wrap[(B | U8)])\n"
       "  fun " + m2 + "(x: Wrap[B])\n"
@@ -3286,8 +3280,541 @@ TEST_F(OverlapTest, DISABLED_RecursiveUnionInEveryNaming)
       "  fun z[A, B](k: K[A, B], j: J[A, B])\n";
   };
 
-  DO(check_one_result(OVERLAP_NO, {cycle("p", "q"), cycle("p", "a")}, "k",
-    "j", 1));
+  for(const char* v : {"A", "B"})
+  {
+    SCOPED_TRACE(v);
+    DO(check_one_result(OVERLAP_NO, {cycle("p", "q", v), cycle("p", "a", v)},
+      "k", "j", 1));
+  }
+}
+
+// c's result is a union. Its member J2 links A with B and makes C a U32, in
+// the order of the method names, and the bindings of A and B come from outside
+// of the union. U32 can't be a member of B's binding, and K2 isn't a U64, so
+// the answer is NO in every order. Methods before c can link A with B too, at
+// once or through D, and compare them again.
+TEST_F(OverlapTest, LinkInAnAlternativeReadsLaterBindings)
+{
+  typedef std::vector<std::vector<std::string>> methods_t;
+
+  auto program = [](const char* link, const char* a, const char* b,
+    const methods_t& before)
+  {
+    std::string k;
+    std::string j;
+
+    for(const std::vector<std::string>& m : before)
+    {
+      k += "  fun " + m[0] + "(x: Wrap[" + m[1] + "]) => None\n";
+      j += "  fun " + m[0] + "(x: Wrap[" + m[2] + "])\n";
+    }
+
+    return std::string(
+      "class Wrap[T]\n"
+      "class K2[A, B, C]\n"
+      "  fun ") + link + "(x: Wrap[A]) => None\n"
+      "  fun m(x: Wrap[C]) => None\n"
+      "interface J2[A, B, C]\n"
+      "  fun " + link + "(x: Wrap[B])\n"
+      "  fun m(x: Wrap[U32])\n"
+      "class K[A, B, C, D]\n"
+      "  fun a(x: Wrap[A]) => None\n"
+      "  fun b(x: Wrap[B]) => None\n"
+      "  fun c(): K2[A, B, C] ? => error\n" + k +
+      "interface J[A, B, C, D]\n"
+      "  fun a(x: Wrap[" + a + "])\n"
+      "  fun b(x: Wrap[" + b + "])\n"
+      "  fun c(): (J2[A, B, C] | U64) ?\n" + j +
+      "interface Test\n"
+      "  fun z[A, B, C, D](k: K[A, B, C, D], j: J[A, B, C, D])\n";
+  };
+
+  methods_t none;
+  methods_t at_once = {{"aa", "A", "B"}};
+  methods_t through_d = {{"aa", "A", "D"}, {"ab", "D", "B"}, {"ac", "A", "B"}};
+
+  // B occurs in A's binding. The second run finds this NO too.
+  DO(check_one_result(OVERLAP_NO, {
+    program("l", "(C | Wrap[B])", "(U16 | Wrap[D])", none),
+    program("n", "(C | Wrap[B])", "(U16 | Wrap[D])", none)}, "k", "j", 1));
+
+  // Neither occurs in the other's.
+  DO(check_one_result(OVERLAP_NO, {
+    program("l", "(C | U8)", "(U16 | U8)", none),
+    program("n", "(C | U8)", "(U16 | U8)", none),
+    program("l", "(C | U8)", "(U16 | U8)", at_once),
+    program("l", "(C | U8)", "(U16 | U8)", through_d)}, "k", "j", 1));
+}
+
+// As in LinkInAnAlternativeReadsLaterBindings, with A and B linked by aa. In
+// bb, F1 against IF compares A with B again, and meets E1 against IE, which
+// comes back to F1 against IF. The union in c compares E1 with IE again, where
+// C is a U32, so what bb found for that pair doesn't hold there.
+TEST_F(OverlapTest, ResultThatRestsOnALinkInAnAlternative)
+{
+  auto program = [](const char* pair) {
+    return std::string(
+      "class Wrap[T]\n"
+      "class E1[A, B]\n"
+      "  fun back(): F1[A, B] ? => error\n"
+      "interface IE[A, B]\n"
+      "  fun back(): IF[A, B] ?\n"
+      "class F1[A, B]\n"
+      "  fun go(): E1[A, B] ? => error\n"
+      "  fun l(x: Wrap[A]) => None\n"
+      "interface IF[A, B]\n"
+      "  fun go(): IE[A, B] ?\n"
+      "  fun l(x: Wrap[B])\n"
+      "class K2[A, B, C]\n"
+      "  fun ") + pair + "(): E1[A, B] ? => error\n"
+      "  fun m(x: Wrap[C]) => None\n"
+      "interface J2[A, B, C]\n"
+      "  fun " + pair + "(): IE[A, B] ?\n"
+      "  fun m(x: Wrap[U32])\n"
+      "class K[A, B, C]\n"
+      "  fun a(x: Wrap[A]) => None\n"
+      "  fun aa(x: Wrap[A]) => None\n"
+      "  fun b(x: Wrap[B]) => None\n"
+      "  fun bb(): F1[A, B] ? => error\n"
+      "  fun c(): K2[A, B, C] ? => error\n"
+      "interface J[A, B, C]\n"
+      "  fun a(x: Wrap[(C | U8)])\n"
+      "  fun aa(x: Wrap[B])\n"
+      "  fun b(x: Wrap[(U16 | U8)])\n"
+      "  fun bb(): IF[A, B] ?\n"
+      "  fun c(): (J2[A, B, C] | U64) ?\n"
+      "interface Test\n"
+      "  fun z[A, B, C](k: K[A, B, C], j: J[A, B, C])\n";
+  };
+
+  DO(check_one_result(OVERLAP_NO, {program("l"), program("n")}, "k", "j", 1));
+}
+
+// As in LinkInAnAlternativeReadsLaterBindings, but B has a constraint, and no
+// binding. C is a member of A's binding, so once C is a U32, A isn't a U8.
+TEST_F(OverlapTest, LinkInAnAlternativeReadsConstraints)
+{
+  auto program = [](const char* link) {
+    return std::string(
+      "class Wrap[T]\n"
+      "class K2[A, B: U8, C]\n"
+      "  fun ") + link + "(x: Wrap[A]) => None\n"
+      "  fun m(x: Wrap[C]) => None\n"
+      "interface J2[A, B: U8, C]\n"
+      "  fun " + link + "(x: Wrap[B])\n"
+      "  fun m(x: Wrap[U32])\n"
+      "class K[A, B: U8, C]\n"
+      "  fun a(x: Wrap[A]) => None\n"
+      "  fun c(): K2[A, B, C] ? => error\n"
+      "interface J[A, B: U8, C]\n"
+      "  fun a(x: Wrap[(C | U8)])\n"
+      "  fun c(): (J2[A, B, C] | U64) ?\n"
+      "interface Test\n"
+      "  fun z[A, B: U8, C](k: K[A, B, C], j: J[A, B, C])\n";
+  };
+
+  DO(check_one_result(OVERLAP_NO, {program("l"), program("n")}, "k", "j", 1));
+}
+
+// a and b bind A through `A` and through `A!`, so A has two bindings with
+// different capabilities, and `A = B = String iso` or `String trn` solves the
+// equations. c's union links A with B, which relates the two bindings again.
+// That must not compare their capabilities.
+TEST_F(OverlapTest, LinkInAnAlternativeKeepsCapabilities)
+{
+  auto program = [](const char* cap, const char* alias) {
+    return std::string(
+      "class Wrap[T]\n"
+      "class K2[A, B]\n"
+      "  fun l(x: Wrap[A]) => None\n"
+      "interface J2[A, B]\n"
+      "  fun l(x: Wrap[B])\n"
+      "class K[A, B]\n"
+      "  fun a(x: Wrap[A]) => None\n"
+      "  fun b(x: Wrap[A!]) => None\n"
+      "  fun c(): K2[A, B] ? => error\n"
+      "interface J[A, B]\n"
+      "  fun a(x: Wrap[String ") + cap + "])\n"
+      "  fun b(x: Wrap[String " + alias + "])\n"
+      "  fun c(): (J2[A, B] | U64) ?\n"
+      "interface Test\n"
+      "  fun z[A, B](k: K[A, B], j: J[A, B])\n";
+  };
+
+  DO(check_one_result(OVERLAP_MAYBE, {program("iso", "tag")}, "k", "j", 1));
+  DO(check_one_result(OVERLAP_MAYBE, {program("trn", "box")}, "k", "j", 1));
+}
+
+// In J's first method, F1 against IF meets E1 against IE, which comes back to
+// F1 against IF. Both hold only while A isn't a String, because F1's v needs A
+// to be a U8. So the result for E1 against IE can't be used again in J's third
+// method after the second one makes A a String. IZ keeps the first method
+// possible, so only the third one gives the NO. The names of the methods
+// change the order.
+TEST_F(OverlapTest, ResultThatRestsOnAFinishedPairReadsLaterBindings)
+{
+  auto program = [](const char* first, const char* second) {
+    return std::string(
+      "class Wrap[T]\n"
+      "class E1[A]\n"
+      "  fun back(): F1[A] ? => error\n"
+      "interface IE[A]\n"
+      "  fun back(): IF[A] ?\n"
+      "class F1[A]\n"
+      "  fun go(): E1[A] ? => error\n"
+      "  fun v(): A ? => error\n"
+      "interface IF[A]\n"
+      "  fun go(): IE[A] ?\n"
+      "  fun v(): U8 ?\n"
+      "interface IZ[A]\n"
+      "  fun go(): E1[A] ?\n"
+      "class K[A]\n"
+      "  fun ") + first + "(): F1[A] ? => error\n"
+      "  fun " + second + "(x: Wrap[A]) => None\n"
+      "  fun c(): E1[A] ? => error\n"
+      "interface J[A]\n"
+      "  fun " + first + "(): (IF[A] | IZ[A]) ?\n"
+      "  fun " + second + "(x: Wrap[String])\n"
+      "  fun c(): IE[A] ?\n"
+      "interface Test\n"
+      "  fun z[A](k: K[A], j: J[A])\n";
+  };
+
+  DO(check_one_result(OVERLAP_NO, {program("a", "b"), program("b", "a")},
+    "k", "j", 1));
+}
+
+// Known to fail: ponylang/ponyc#9352. C1 against I1 leads to C2 against I2,
+// whose union member X makes A a String and then comes back to C1 against I1.
+// The engine takes that pair as it was before A was a String, so it doesn't
+// find that C1's v needs A to be a U8. It finds it when C2 against I2 comes
+// first.
+TEST_F(OverlapTest, DISABLED_RevisitInAnAlternativeReadsItsBindings)
+{
+  auto program = [](const char* first, const char* second) {
+    return std::string(
+      "class Wrap[T]\n"
+      "class C1[A]\n"
+      "  fun q(): C2[A] ? => error\n"
+      "  fun v(): A ? => error\n"
+      "interface I1[A]\n"
+      "  fun q(): I2[A] ?\n"
+      "  fun v(): U8 ?\n"
+      "class C2[A]\n"
+      "  fun d(): C3[A] ? => error\n"
+      "interface I2[A]\n"
+      "  fun d(): (X[A] | Y) ?\n"
+      "class C3[A]\n"
+      "  fun e(x: Wrap[A]) => None\n"
+      "  fun n(): U8 ? => error\n"
+      "  fun p(): C1[A] ? => error\n"
+      "interface X[A]\n"
+      "  fun e(x: Wrap[String])\n"
+      "  fun p(): I1[A] ?\n"
+      "interface Y\n"
+      "  fun n(): String ?\n"
+      "class K[A]\n"
+      "  fun ") + first + "(): C1[A] ? => error\n"
+      "  fun " + second + "(): C2[A] ? => error\n"
+      "interface J[A]\n"
+      "  fun " + first + "(): I1[A] ?\n"
+      "  fun " + second + "(): I2[A] ?\n"
+      "interface Test\n"
+      "  fun z[A](k: K[A], j: J[A])\n";
+  };
+
+  DO(check_one_result(OVERLAP_NO, {program("a", "b"), program("b", "a")},
+    "k", "j", 1));
+}
+
+// Known to fail: ponylang/ponyc#9342. m makes A a `Box2[B]`, and v needs it to
+// be a U8. K's type arguments name X, the type parameter of J's own m. The
+// engine makes no binding that reaches X while it compares m, so it doesn't
+// find the conflict when b has made B a `Wrap[X]` before that.
+TEST_F(OverlapTest, DISABLED_TypeArgumentNamesAComparedTypeParameter)
+{
+  for(const char* name : {"b", "z"})
+  {
+    std::string src = std::string(
+      "class Wrap[T]\n"
+      "class Box2[T]\n"
+      "class K[C, R, S]\n"
+      "  fun ") + name + "(x: Wrap[Wrap[C]]) => None\n"
+      "  fun m[Y](x: Wrap[Box2[S]]) => None\n"
+      "  fun v(): R ? => error\n"
+      "interface J[A, B]\n"
+      "  fun " + name + "(x: Wrap[B])\n"
+      "  fun m[X](x: Wrap[A]) =>\n"
+      "    try\n"
+      "      match Mk.mk[X, A, B]()?\n"
+      "      | let j: J[A, B] ref => None\n"
+      "      end\n"
+      "    end\n"
+      "  fun v(): U8 ?\n"
+      "primitive Mk\n"
+      "  fun mk[X, A, B](): K[X, A, B] ref ? => error\n";
+
+    TearDown();
+    SetUp();
+    const char* errs[] = {"this pattern can never match", NULL};
+    DO(test_expected_errors(src.c_str(), "expr", errs));
+  }
+}
+
+// Seeded equations that three recursive aliases solve. In every second
+// program, one more method needs a type that the solution can't have. The
+// other programs hold for the solution, so a NO is wrong for them. The result
+// is the same whatever the names of the methods are, unless a limit stops one
+// of the runs.
+TEST_F(OverlapTest, SeededRecursiveEquationsInEveryNaming)
+{
+  const char* params[3] = {"A", "B", "C"};
+  const char* aliases[3] = {"SA", "SB", "SC"};
+  // Each `@` becomes a digit from 0 to 2, which stands for one of the three
+  // types.
+  const char* shapes[6] = {"(U8 | Wrap[@])", "(None | Box[@])",
+    "(U8 | Pair[@, @])", "(None | Wrap[Box[@]])", "(U8 | (Box[@], Wrap[@]))",
+    "(U8 | Wrap[(@ | None)])"};
+  size_t possible = 0;
+  size_t ruled_out = 0;
+
+  for(uint32_t seed = 1; seed <= 40; seed++)
+  {
+    SCOPED_TRACE(seed);
+    std::mt19937 rng(seed);
+    auto pick = [&](uint32_t n) { return (size_t)(rng() % n); };
+    std::string defs[3];
+
+    for(std::string& def : defs)
+    {
+      for(const char* c = shapes[pick(6)]; *c != '\0'; c++)
+        def += (*c == '@') ? (char)('0' + pick(3)) : *c;
+    }
+
+    auto is_digit = [](const std::string& s, size_t i) {
+      return (s[i] >= '0') && (s[i] <= '2');
+    };
+
+    // Replaces some of the digits with what they stand for.
+    auto expand = [&](const std::string& s) {
+      std::string out;
+
+      for(size_t i = 0; i < s.size(); i++)
+      {
+        if(is_digit(s, i) && (pick(2) == 0))
+          out += defs[s[i] - '0'];
+        else
+          out += s[i];
+      }
+
+      return out;
+    };
+
+    auto named = [&](const std::string& s, const char* const* names) {
+      std::string out;
+
+      for(size_t i = 0; i < s.size(); i++)
+      {
+        if(is_digit(s, i))
+          out += names[s[i] - '0'];
+        else
+          out += s[i];
+      }
+
+      return out;
+    };
+
+    std::vector<std::string> left;
+    std::vector<std::string> right;
+    std::vector<char> names;
+    size_t count = 3 + pick(3);
+
+    for(size_t i = 0; i < count; i++)
+    {
+      size_t x = (i < 3) ? i : pick(3);
+      std::string l = (pick(3) == 0) ? expand(defs[x]) :
+        std::string(1, (char)('0' + x));
+      std::string r = expand(defs[x]);
+      left.push_back("(x: Wrap[" + named(l, params) + "]) => None\n");
+      right.push_back("(x: Wrap[" + named(r, params) + "])\n");
+    }
+
+    if((seed % 2) == 0)
+    {
+      left.push_back(std::string("(): ") + params[pick(3)] + " ? => error\n");
+      right.push_back("(): String ?\n");
+    }
+
+    for(size_t i = 0; i < left.size(); i++)
+      names.push_back((char)('a' + i));
+
+    overlap_t first = OVERLAP_MAYBE;
+    bool have_first = false;
+
+    for(int naming = 0; naming < 4; naming++)
+    {
+      std::string src =
+        "class Wrap[T]\nclass Box[T]\nclass Pair[X, Y]\nclass K[A, B, C]\n";
+
+      for(size_t i = 0; i < left.size(); i++)
+        src += std::string("  fun ") + names[i] + left[i];
+
+      src += "interface J[A, B, C]\n";
+
+      for(size_t i = 0; i < left.size(); i++)
+        src += std::string("  fun ") + names[i] + right[i];
+
+      for(size_t i = 0; i < 3; i++)
+        src += std::string("type ") + aliases[i] + " is " +
+          named(defs[i], aliases) + "\n";
+
+      src +=
+        "interface Test\n"
+        "  fun z[A, B, C](k: K[A, B, C], j: J[A, B, C],\n"
+        "    ks: K[SA, SB, SC], js: J[SA, SB, SC])\n";
+
+      SCOPED_TRACE(src);
+      TearDown();
+      SetUp();
+      DO(test_compile(src.c_str(), "expr"));
+      OverlapRun open = run_overlap(type_of("k"), type_of("j"), &opt);
+      OverlapRun solved = run_overlap(type_of("ks"), type_of("js"), &opt);
+
+      if((seed % 2) == 0)
+      {
+        ASSERT_EQ(OVERLAP_NO, solved.result);
+      } else {
+        ASSERT_NE(OVERLAP_NO, open.result);
+        ASSERT_NE(OVERLAP_NO, solved.result);
+      }
+
+      seeded_shuffle(names.data(), names.size(), &rng);
+
+      if((open.result == OVERLAP_INDETERMINATE) || open.hit)
+        continue;
+
+      if(!have_first)
+      {
+        have_first = true;
+        first = open.result;
+        continue;
+      }
+
+      ASSERT_EQ(first, open.result);
+
+      if(first == OVERLAP_NO)
+        ruled_out++;
+      else
+        possible++;
+    }
+  }
+
+  // The seeds are fixed, so these show that the programs test something.
+  ASSERT_GE(possible, 30u);
+  ASSERT_GE(ruled_out, 30u);
+}
+
+// The programs for one set of three equations, one for each order in which the
+// method names a, b and c can put them. Each equation is the parameter, or
+// the result, of a method of K and of J, with the type parameters `tps`. `wrap`
+// is the kind of the type Wrap.
+static std::vector<std::string> equations_in_every_naming(const char* tps,
+  const char* args, const char* const (&equations)[3][2],
+  const char* wrap = "class")
+{
+  std::string names = "abc";
+  std::vector<std::string> srcs;
+
+  do
+  {
+    std::string k = std::string("class K") + tps + "\n";
+    std::string j = std::string("interface J") + tps + "\n";
+
+    for(size_t i = 0; i < 3; i++)
+    {
+      std::string fun = std::string("  fun ") + names[i];
+      k += fun + equations[i][0] + " => compile_intrinsic\n";
+      j += fun + equations[i][1] + "\n";
+    }
+
+    srcs.push_back(std::string(wrap) + " Wrap[T]\n"
+      "class Box[T]\n"
+      "class Pair[X, Y]\n"
+      "trait Tr\n"
+      "interface I1[T]\n"
+      "  fun i(): T\n" + k + j +
+      "interface Test\n"
+      "  fun z" + tps + "(k: K" + args + ", j: J" + args + ")\n");
+  } while(std::next_permutation(names.begin(), names.end()));
+
+  return srcs;
+}
+
+// Sets of equations that no types solve, in which a type parameter occurs in
+// its own binding. Every naming must give NO, whichever equation the engine
+// meets last.
+TEST_F(OverlapTest, RecursiveBindingsAreAllRead)
+{
+  // B is A, which is `(I1[B] | U8)`, and A is also `Box[A]`.
+  DO(check_one_result(OVERLAP_NO, equations_in_every_naming("[A, B]",
+    "[A, B]", {
+      {"(x: Wrap[B])", "(x: Wrap[A])"},
+      {"(x: Wrap[A])", "(x: Wrap[(I1[B] | U8)])"},
+      {"(x: Wrap[Box[A]])", "(x: Wrap[Box[Box[A]]])"}}), "k", "j", 1));
+
+  // A is `Box[B]` and `Pair[A, A]`, and B is `I1[A]`.
+  DO(check_one_result(OVERLAP_NO, equations_in_every_naming("[A, B]",
+    "[A, B]", {
+      {"(x: Wrap[Box[B]])", "(x: Wrap[A])"},
+      {"(x: Wrap[Pair[A, A]])", "(x: Wrap[A])"},
+      {"(x: Wrap[I1[A]])", "(x: Wrap[B])"}}), "k", "j", 1));
+
+  // A is `Wrap[B]`, and B is both `Pair[A, B]` and `Wrap[Wrap[A]]`.
+  DO(check_one_result(OVERLAP_NO, equations_in_every_naming("[A, B]",
+    "[A, B]", {
+      {"(x: Wrap[Box[A]])", "(x: Wrap[Box[Wrap[B]]])"},
+      {"(x: Wrap[Pair[A, B]])", "(x: Wrap[B])"},
+      {"(x: Wrap[B])", "(x: Wrap[Wrap[Wrap[A]]])"}}), "k", "j", 1));
+
+  // A is `Wrap[B]`, B is `(U8 | A)`, and B must be a Tr, which U8 isn't.
+  DO(check_one_result(OVERLAP_NO, equations_in_every_naming("[A, B]",
+    "[A, B]", {
+      {"(x: Wrap[A])", "(x: Wrap[Wrap[B]])"},
+      {"(x: Wrap[B])", "(x: Wrap[(U8 | A)])"},
+      {"(): B ?", "(): Tr ?"}}), "k", "j", 1));
+}
+
+// The recursive alias `type S is (U8 | Wrap[S])` solves each of these sets of
+// equations, for A and for B, so the answer is never NO. The pairs that the
+// equations lead to repeat before any limit, so the answer is MAYBE.
+TEST_F(OverlapTest, RecursiveBindingsWithASolution)
+{
+  const char* once = "(x: Wrap[(U8 | Wrap[A])])";
+  const char* twice = "(x: Wrap[(U8 | Wrap[(U8 | Wrap[A])])])";
+  const char* thrice =
+    "(x: Wrap[(U8 | Wrap[(U8 | Wrap[(U8 | Wrap[A])])])])";
+  const char* four_times =
+    "(x: Wrap[(U8 | Wrap[(U8 | Wrap[(U8 | Wrap[(U8 | Wrap[A])])])])])";
+
+  for(const char* wrap : {"class", "trait"})
+  {
+    SCOPED_TRACE(wrap);
+    DO(check_one_result(OVERLAP_MAYBE, equations_in_every_naming("[A, B]",
+      "[A, B]", {
+        {"(x: Wrap[A])", once}, {"(x: Wrap[A])", twice},
+        {"(x: Wrap[A])", thrice}}, wrap),
+      "k", "j", 1));
+    DO(check_one_result(OVERLAP_MAYBE, equations_in_every_naming("[A, B]",
+      "[A, B]", {
+        {four_times, "(x: Wrap[A])"}, {"(x: Wrap[A])", once},
+        {"(x: Wrap[B])", twice}}, wrap),
+      "k", "j", 1));
+    DO(check_one_result(OVERLAP_MAYBE, equations_in_every_naming("[A, B]",
+      "[A, B]", {
+        {"(x: Wrap[A])", four_times}, {"(x: Wrap[B])", once},
+        {"(x: Wrap[B])", "(x: Wrap[A])"}}, wrap),
+      "k", "j", 1));
+  }
 }
 
 // No pair that the engine reaches through a type parameter's binding or
@@ -3755,11 +4282,11 @@ static std::string rebind_source(const std::string& tag, int d)
     ": " + l + ", r" + tag + ": " + r + ")\n";
 }
 
-// Each alternative binds A<k> another way. A step that only finds two type
-// parameters in the same class reads how the classes are linked, not their
-// bindings, so the NO results found below the first alternative are used
-// again in the second. Without that, each level doubles the work in one
-// argument order.
+// Each alternative binds A<k> another way. A step that compares a type
+// parameter with itself reads how its class is linked, not the class's
+// bindings, so the NO results found below the first alternative are used again
+// in the second. Without that, each level doubles the work in one argument
+// order.
 TEST_F(OverlapTest, ComplexityRebindingAlternatives)
 {
   std::string src = "class Box[T]\n" + rebind_source("a", 4) +
@@ -7742,19 +8269,14 @@ TEST_F(OverlapTest, BoundSubtypeReadsNoConstraint)
   OVERLAP_BOTH(MAYBE, "l2", "r2");
 }
 
-// A forced equation in which a type parameter occurs in its own binding
-// adds no binding, but the type parameter is still the other side in every
-// instantiation that satisfies the equation, so that side must meet the type
-// parameter's constraint. In q0 vs q1, the methods force A = Wrap[B] and
-// B = Box[A]; the engine refuses the second binding it meets, which follows
-// the methods' names. A: U16 rules out A = Wrap[B] whichever binding is
-// refused. In r0 vs r1, A = (A | String) adds no binding, and A: U8 rules it
-// out. In s0 vs s1, the methods force A = Wrap[B] and A = B; when the
-// binding comes first, the link meets B in A's binding and is refused, and
-// otherwise the binding meets B in the linked class. Either way B: U8 rules
-// out Wrap[B]. t0 vs t1 forces the same equations as s0 vs s1, with the
-// class and the interface swapped.
-TEST_F(OverlapTest, OccursRefusalKeepsConstraintPairs)
+// A type parameter that occurs in its own binding must still meet its
+// constraint. In q0 vs q1, the methods force A = Wrap[B] and B = Box[A], and
+// A: U16 rules out A = Wrap[B]. In r0 vs r1, they force A = (A | String), and
+// A: U8 rules it out. In s0 vs s1, they force A = Wrap[B] and A = B, and
+// B: U8 rules out Wrap[B], whether the engine binds A or links A and B first.
+// t0 vs t1 forces the same equations as s0 vs s1, with the class and the
+// interface swapped.
+TEST_F(OverlapTest, RecursiveBindingMeetsConstraint)
 {
   std::vector<std::string> srcs;
 
@@ -7798,14 +8320,14 @@ TEST_F(OverlapTest, OccursRefusalKeepsConstraintPairs)
   DO(check_one_result(OVERLAP_NO, srcs, "t0", "t1", 1));
 }
 
-// A: Cmp[A], so a value of A that is a Wrap[A] needs Wrap[A] <: Cmp[A],
-// whose methods c give A = Wrap[Wrap[A]]. The occurs check refuses that
-// binding, and the constraint pairs that the step still relates meet ever
-// larger Wrap types until the guard stops the query: INDETERMINATE, not
-// MAYBE, and sound. K[A] against J[A] reaches the guard in the same way
-// through p, and the methods of the second name (U8 against String) give NO
-// whether that name comes before or after p.
-TEST_F(OverlapTest, OccursRefusalCanReachTheGuard)
+// A: Cmp[A], so a value of A that is a Wrap[A] needs Wrap[A] <: Cmp[A], whose
+// methods c give A = Wrap[Wrap[A]]. That binding must meet Cmp[A] too, which
+// gives A = Wrap[Wrap[Wrap[A]]], and so on. The guard stops the chain:
+// INDETERMINATE, not MAYBE, and sound. The limit on recursive bindings ends
+// the passes before the work budget does. K[A] against J[A] grows in the same
+// way through p, and the methods of the second name (U8 against String) give
+// NO whether that name comes before or after p.
+TEST_F(OverlapTest, RecursiveBindingsThatGrow)
 {
   std::vector<std::string> srcs;
 
@@ -7830,6 +8352,766 @@ TEST_F(OverlapTest, OccursRefusalCanReachTheGuard)
 
   DO(check_one_result(OVERLAP_INDETERMINATE, srcs, "a1", "a2", 1));
   DO(check_one_result(OVERLAP_NO, srcs, "k", "j", 1));
+}
+
+// In a, A is a Wrap[A, I[U8]]. For each such binding, b needs one more with a
+// deeper second type argument, which holds no type parameter. The limit on
+// recursive bindings ends that series before it reaches the work budget. The
+// last method, U8 against String, gives the NO: `aa` comes before b, and `z`
+// after it.
+TEST_F(OverlapTest, RecursiveBindingsThatGrowWhereNoTypeParameterIs)
+{
+  std::vector<std::string> srcs;
+
+  for(const char* last : {"aa", "z"})
+  {
+    std::string m(last);
+    srcs.push_back(
+      "class Box[T]\n"
+      "interface I[X]\n"
+      "class Wrap[T, X]\n"
+      "  fun c(x: Box[Wrap[T, I[X]]]) => None\n"
+      "interface Z[T]\n"
+      "  fun c(x: Box[T])\n"
+      "class K[A]\n"
+      "  fun a(x: Box[A]) => None\n"
+      "  fun b(): A ? => error\n"
+      "  fun " + m + "(): U8 => 0\n"
+      "interface J[A]\n"
+      "  fun a(x: Box[Wrap[A, I[U8]]])\n"
+      "  fun b(): Z[A] ?\n"
+      "  fun " + m + "(): String\n"
+      "interface Test\n"
+      "  fun t[A](k: K[A], j: J[A])\n");
+  }
+
+  DO(check_one_result(OVERLAP_NO, srcs, "k", "j", 1));
+}
+
+// The nine unions that `(U8 | Pair[x, y])` gives, where x and y are A, or
+// `type S is (U8 | Pair[S, S])` unfolded once or twice with A in place of S. S
+// solves each of `A = (U8 | Pair[x, y])`. The engine keeps eight recursive
+// bindings of A. With nine, a MAYBE could miss a NO, so the answer is
+// INDETERMINATE. The last method can still rule out the pair.
+TEST_F(OverlapTest, RecursiveBindingLeftOut)
+{
+  std::vector<std::string> args = {"A", "(U8 | Pair[A, A])",
+    "(U8 | Pair[A, (U8 | Pair[A, A])])"};
+
+  for(size_t count = 8; count <= 9; count++)
+  {
+    for(bool ruled_out : {false, true})
+    {
+      SCOPED_TRACE(count);
+      std::string k = "class K[A]\n";
+      std::string j = "interface J[A]\n";
+
+      for(size_t i = 0; i < count; i++)
+      {
+        std::string fun = std::string("  fun ") + (char)('a' + i);
+        k += fun + "(x: Wrap[A]) => None\n";
+        j += fun + "(x: Wrap[(U8 | Pair[" + args[i / 3] + ", " +
+          args[i % 3] + "])])\n";
+      }
+
+      if(ruled_out)
+      {
+        k += "  fun z(): A ? => error\n";
+        j += "  fun z(): String ?\n";
+      }
+
+      overlap_t open = (count > 8) ? OVERLAP_INDETERMINATE : OVERLAP_MAYBE;
+      DO(check_one_result(ruled_out ? OVERLAP_NO : open, {
+        "class Wrap[T]\nclass Pair[X, Y]\n" + k + j +
+        "interface Test\n  fun z[A](k: K[A], j: J[A])\n"}, "k", "j", 1));
+    }
+  }
+}
+
+// The first eight equations give A as many bindings as the engine keeps (see
+// RecursiveBindingLeftOut). The ninth union has a String in place of the U8.
+// The engine leaves out that binding, but relates it with the ones that it
+// keeps, which gives the NO.
+TEST_F(OverlapTest, RecursiveBindingLeftOutIsStillRelated)
+{
+  std::vector<std::string> args = {"A", "(U8 | Pair[A, A])",
+    "(U8 | Pair[A, (U8 | Pair[A, A])])"};
+  std::string k = "class K[A]\n";
+  std::string j = "interface J[A]\n";
+
+  for(size_t i = 0; i < 9; i++)
+  {
+    std::string fun = std::string("  fun ") + (char)('a' + i);
+    k += fun + "(x: Wrap[A]) => None\n";
+    j += fun + "(x: Wrap[(" + ((i == 8) ? "String" : "U8") + " | Pair[" +
+      args[i / 3] + ", " + args[i % 3] + "])])\n";
+  }
+
+  DO(check_one_result(OVERLAP_NO, {
+    "class Wrap[T]\nclass Pair[X, Y]\n" + k + j +
+    "interface Test\n  fun z[A](k: K[A], j: J[A])\n"}, "k", "j", 1));
+}
+
+// With its recursive bindings, the first program needs more nested calls than
+// the depth limit allows, and the second more work than the budget allows. So
+// the first run stops before it compares y and z. The second run leaves those
+// bindings out, but keeps y's binding of B, which isn't recursive. That B is a
+// U8, so z gives the NO. A work limit applies to each run by itself.
+TEST_F(OverlapTest, StoppedRecursiveQueryRunsWithoutRecursiveBindings)
+{
+  auto nest = [](const char* before, const char* after, int depth) {
+    std::string term = "A";
+
+    for(int i = 0; i < depth; i++)
+      term = before + term + after;
+
+    return term;
+  };
+
+  auto program = [](const std::vector<std::string>& terms) {
+    std::string k = "class K[A, B]\n";
+    std::string j = "interface J[A, B]\n";
+
+    for(size_t i = 0; i < terms.size(); i++)
+    {
+      std::string fun = std::string("  fun ") + (char)('a' + i);
+      k += fun + "(x: Wrap[A]) => None\n";
+      j += fun + "(x: Wrap[" + terms[i] + "])\n";
+    }
+
+    return "class Wrap[T]\n" + k +
+      "  fun y(x: Wrap[B]) => None\n"
+      "  fun z(): B ? => error\n" + j +
+      "  fun y(x: Wrap[U8])\n"
+      "  fun z(): String ?\n"
+      "interface Test\n"
+      "  fun z[A, B](k: K[A, B], j: J[A, B])\n";
+  };
+
+  std::vector<std::string> series;
+
+  for(int depth = 8; depth > 0; depth--)
+    series.push_back(nest("(U8 | Wrap[", "])", depth));
+
+  std::pair<std::string, size_t> cases[] = {
+    {program({nest("Wrap[", "]", 19), nest("Wrap[", "]", 20)}), 0},
+    {program(series), 250000}};
+
+  for(auto& c : cases)
+  {
+    const std::string& src = c.first;
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    DO(test_compile(src.c_str(), "expr"));
+    OverlapRun r = run_overlap(type_of("k"), type_of("j"), &opt);
+    ASSERT_EQ(OVERLAP_NO, r.result);
+    ASSERT_TRUE(r.hit) << r.describe();
+    ASSERT_GE(r.total(), c.second) << r.describe();
+
+    if(c.second > 0)
+    {
+      // Enough operations for the second run, but not for the first.
+      overlap_set_work_limit(100000);
+      r = run_overlap(type_of("k"), type_of("j"), &opt);
+      overlap_set_work_limit(0);
+      ASSERT_EQ(OVERLAP_NO, r.result) << r.describe();
+      ASSERT_TRUE(r.hit) << r.describe();
+    }
+
+    // Too few operations for a NO in either run.
+    overlap_set_work_limit(300);
+    r = run_overlap(type_of("k"), type_of("j"), &opt);
+    overlap_set_work_limit(0);
+    ASSERT_EQ(OVERLAP_INDETERMINATE, r.result);
+    ASSERT_TRUE(r.hit) << r.describe();
+  }
+}
+
+// In the first run, C is a recursive union that holds A, so the union of t
+// holds A too, through C. A has eight bindings by then, so t's is left out,
+// and v, which A's other bindings allow, gives no proof. No work limit stops
+// the run. The second run leaves out C's binding. So t's binding isn't
+// recursive, and v reads it: A can't be a U8 or a String, because it must hold
+// a Box.
+TEST_F(OverlapTest, SecondRunReadsABindingThatTheFirstLeftOut)
+{
+  std::string tps = "A, C";
+  std::string k = "  fun a(x: Wrap[C]) => None\n";
+  std::string j = "  fun a(x: Wrap[(U8 | Pair[C, A])])\n";
+
+  for(char name = '1'; name < '9'; name++)
+  {
+    std::string tp = std::string("P") + name;
+    std::string fun = std::string("  fun b") + name;
+    tps += ", " + tp;
+    k += fun + "(x: Wrap[A]) => None\n";
+    j += fun + "(x: Wrap[(U8 | " + tp + ")])\n";
+  }
+
+  DO(check_one_result(OVERLAP_NO, {
+    "class Wrap[T]\nclass Box[T]\nclass Pair[X, Y]\n"
+    "class K[" + tps + "]\n" + k +
+    "  fun t(x: Wrap[A]) => None\n"
+    "  fun v(): A ? => error\n"
+    "interface J[" + tps + "]\n" + j +
+    "  fun t(x: Wrap[(U8 | Box[C])])\n"
+    "  fun v(): (U8 | String) ?\n"
+    "interface Test\n"
+    "  fun z[" + tps + "](k: K[" + tps + "],\n"
+    "    j: J[" + tps + "])\n"}, "k", "j", 1));
+}
+
+// A generic definition `def` with four methods, which return `other` with four
+// larger type arguments. Comparing two pairs of these that refer to each other
+// needs more work than the budget allows.
+static std::string growing(const std::string& def, const std::string& other,
+  const char* body)
+{
+  std::string r = def;
+
+  for(char c = '0'; c < '4'; c++)
+    r += std::string("  fun e") + c + "(): " + other + "[W" + c + "[T]] ?" +
+      body + "\n";
+
+  return r;
+}
+
+static std::string growing_defs()
+{
+  return "class Wrap[T]\n"
+    "class W0[T]\nclass W1[T]\nclass W2[T]\nclass W3[T]\n" +
+    growing("class C0[T]\n", "C1", " => error") +
+    growing("class C1[T]\n", "C0", " => error") +
+    growing("interface I0[T]\n", "I1", "") +
+    growing("interface I1[T]\n", "I0", "");
+}
+
+// One method binds A to `C0[B]`, and another links A and B. If the binding
+// comes first, the link makes it recursive, and c then needs more work than
+// the budget allows. If the link comes first, the binding is recursive when it
+// is made. The second run leaves out the one that comes second, so it reaches
+// z, which gives the NO.
+TEST_F(OverlapTest, SecondRunLeavesOutARecursiveLink)
+{
+  auto program = [&](const std::string& bind, const std::string& link) {
+    return growing_defs() +
+      "class K[A, B]\n"
+      "  fun " + bind + "(x: Wrap[A]) => None\n"
+      "  fun " + link + "(x: Wrap[A]) => None\n"
+      "  fun c(): B ? => error\n"
+      "  fun z(): U8 ? => error\n"
+      "interface J[A, B]\n"
+      "  fun " + bind + "(x: Wrap[C0[B]])\n"
+      "  fun " + link + "(x: Wrap[B])\n"
+      "  fun c(): I0[U8] ?\n"
+      "  fun z(): String ?\n"
+      "interface Test\n"
+      "  fun z[A, B](k: K[A, B], j: J[A, B])\n";
+  };
+
+  for(const std::string& src : {program("a", "b"), program("b", "a")})
+  {
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    DO(test_compile(src.c_str(), "expr"));
+    OverlapRun r = run_overlap(type_of("k"), type_of("j"), &opt);
+    ASSERT_EQ(OVERLAP_NO, r.result) << r.describe();
+    ASSERT_TRUE(r.hit) << r.describe();
+  }
+}
+
+// K2's equations with A2, the first member of c's union, leave a recursive
+// binding out of the second run. That gives MAYBE, which ends the union, so
+// the run reaches z, which gives the NO. Comparing K2 with I0, the other
+// member, would use up the budget first.
+TEST_F(OverlapTest, SecondRunEndsAUnionAtALeftOutBinding)
+{
+  std::string deep = "A";
+
+  for(int i = 0; i < 19; i++)
+    deep = "Wrap[" + deep + "]";
+
+  std::string src = growing_defs() +
+    "interface A2[A]\n"
+    "  fun a(x: Wrap[" + deep + "])\n"
+    "  fun b(x: Wrap[Wrap[" + deep + "]])\n" +
+    growing("class K2[T]\n"
+      "  fun a(x: Wrap[T]) => None\n"
+      "  fun b(x: Wrap[T]) => None\n", "C1", " => error") +
+    "class K[A]\n"
+    "  fun c(): K2[A] ? => error\n"
+    "  fun z(): U8 ? => error\n"
+    "interface J[A]\n"
+    "  fun c(): (A2[A] | I0[U8]) ?\n"
+    "  fun z(): String ?\n"
+    "interface Test\n"
+    "  fun z[A](k: K[A], j: J[A])\n";
+
+  DO(test_compile(src.c_str(), "expr"));
+  OverlapRun r = run_overlap(type_of("k"), type_of("j"), &opt);
+  ASSERT_EQ(OVERLAP_NO, r.result) << r.describe();
+  ASSERT_TRUE(r.hit) << r.describe();
+}
+
+// a links A and B, so the result for D0 and E0, at the end of their chain,
+// rests on two linked type parameters. Inside the union of c, the first run
+// compares that chain again, at the end of the chain of C0 and CI0. The two
+// together pass the depth limit. The second run uses the result again, and z
+// gives the NO.
+TEST_F(OverlapTest, SecondRunReusesAResultInsideAnAlternative)
+{
+  auto chain = [](const std::string& def, const std::string& iface,
+    const std::string& last_def, const std::string& last_iface) {
+    std::string r;
+
+    for(int i = 0; i < 70; i++)
+    {
+      std::string n = std::to_string(i);
+      std::string next = std::to_string(i + 1);
+      r += "class " + def + n + "[A, B]\n";
+      r += (i == 69) ? last_def :
+        "  fun m(): " + def + next + "[A, B] ? => error\n";
+      r += "interface " + iface + n + "[A, B]\n";
+      r += (i == 69) ? last_iface :
+        "  fun m(): " + iface + next + "[A, B] ?\n";
+    }
+
+    return r;
+  };
+
+  std::string src = "class Wrap[T]\n" +
+    chain("D", "E", "  fun l(x: Wrap[A]) => None\n",
+      "  fun l(x: Wrap[B])\n") +
+    chain("C", "CI", "  fun m(): D0[A, B] ? => error\n",
+      "  fun m(): E0[A, B] ?\n") +
+    "class K[A, B]\n"
+    "  fun a(x: Wrap[A]) => None\n"
+    "  fun b(): D0[A, B] ? => error\n"
+    "  fun c(): C0[A, B] ? => error\n"
+    "  fun z(): U8 ? => error\n"
+    "interface J[A, B]\n"
+    "  fun a(x: Wrap[B])\n"
+    "  fun b(): E0[A, B] ?\n"
+    "  fun c(): (CI0[A, B] | U64) ?\n"
+    "  fun z(): String ?\n"
+    "interface Test\n"
+    "  fun z[A, B](k: K[A, B], j: J[A, B])\n";
+
+  DO(test_compile(src.c_str(), "expr"));
+  OverlapRun r = run_overlap(type_of("k"), type_of("j"), &opt);
+  ASSERT_EQ(OVERLAP_NO, r.result) << r.describe();
+  ASSERT_TRUE(r.hit) << r.describe();
+}
+
+// Each level of the nested unions compares two linked type parameters inside
+// its first alternative, which adds a binding to their class. The first run
+// compares the types below that level again for the second alternative, so its
+// work doubles with each level. The second run remembers their NO.
+TEST_F(OverlapTest, SecondRunReusesResultsInNestedAlternatives)
+{
+  std::string as;
+  std::string cs;
+  std::string ka = "U8";
+  std::string jc = "String";
+  std::string kp;
+  std::string jr;
+  std::string end;
+
+  for(int i = 12; i > 0; i--)
+  {
+    std::string n = std::to_string(i);
+    std::string sep = as.empty() ? "" : ", ";
+    as = "A" + n + sep + as;
+    cs = "C" + n + sep + cs;
+    ka = "Q[A" + n + ", " + ka + "]";
+    jc = "Q[C" + n + ", " + jc + "]";
+  }
+
+  for(int i = 1; i <= 12; i++)
+  {
+    kp += "P[A" + std::to_string(i) + ", ";
+    jr += "R[";
+    end += "]";
+  }
+
+  std::string src =
+    "class Wrap[T]\nclass P[X, Y]\nclass Q[X, Y]\n"
+    "type R[T] is (P[U8, T] | P[String, T])\n"
+    "class K[" + as + "]\n"
+    "  fun a(x: Wrap[(" + as + ")]) => None\n"
+    "  fun z(): Wrap[" + kp + "Wrap[" + ka + "]" + end + "] ? => error\n"
+    "interface J[" + cs + "]\n"
+    "  fun a(x: Wrap[(" + cs + ")])\n"
+    "  fun z(): Wrap[" + jr + "Wrap[" + jc + "]" + end + "] ?\n"
+    "interface Test\n"
+    "  fun z[" + as + ", " + cs + "](k: K[" + as + "], j: J[" + cs + "])\n";
+
+  DO(test_compile(src.c_str(), "expr"));
+  OverlapRun r = run_overlap(type_of("k"), type_of("j"), &opt);
+  ASSERT_EQ(OVERLAP_NO, r.result) << r.describe();
+  ASSERT_TRUE(r.hit) << r.describe();
+}
+
+// In the first run, b makes B a recursive type that holds X, a type parameter
+// of m. So the engine can't bind A to m's type, which reaches X through B, and
+// v gives no proof (ponylang/ponyc#9342). The second run leaves out b's
+// binding, so v finds that A isn't a U8.
+TEST_F(OverlapTest, SecondRunBindsWhatARecursiveBindingHides)
+{
+  for(const char* name : {"b", "z"})
+  {
+    std::string b = std::string("  fun ") + name;
+    std::string src =
+      "class Wrap[T]\nclass Box2[T]\nclass Pair[X, Y]\n"
+      "class K[C, R, S]\n" + b + "(x: Wrap[Pair[S, C]]) => None\n"
+      "  fun m[Y](x: Wrap[Box2[S]]) => None\n"
+      "  fun v(): R ? => error\n"
+      "interface J[A, B]\n" + b + "(x: Wrap[B])\n"
+      "  fun m[X](x: Wrap[A]) =>\n"
+      "    try\n"
+      "      match Mk.mk[X, A, B]()?\n"
+      "      | let j: J[A, B] ref => None\n"
+      "      end\n"
+      "    end\n"
+      "  fun v(): U8 ?\n"
+      "primitive Mk\n"
+      "  fun mk[X, A, B](): K[X, A, B] ref ? => error\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    const char* errs[] = {"this pattern can never match", NULL};
+    DO(test_expected_errors(src.c_str(), "expr", errs));
+  }
+}
+
+// b makes J's B a `Wrap[X]`, where X is the type parameter of the method m in
+// progress. In the first run, m links A with B, so A reaches X, D isn't bound
+// to `Box2[A]`, and v gives no proof (ponylang/ponyc#9342). The second run
+// doesn't link A with B, so it binds D, and v finds that a Box2 isn't a U8.
+TEST_F(OverlapTest, SecondRunLeavesOutALinkToAMethodTypeParameter)
+{
+  const char* src =
+    "class Wrap[T]\n"
+    "class Box2[T]\n"
+    "class K[C, R, Q]\n"
+    "  fun b(x: Wrap[Wrap[C]]) => None\n"
+    "  fun m[Y](x: Wrap[R], y: Wrap[Box2[R]]) => None\n"
+    "  fun v(): Q ? => error\n"
+    "interface J[A, B, D]\n"
+    "  fun b(x: Wrap[B])\n"
+    "  fun m[X](x: Wrap[B], y: Wrap[D]) =>\n"
+    "    try\n"
+    "      match Mk.mk[X, A, D]()?\n"
+    "      | let j: J[A, B, D] ref => None\n"
+    "      end\n"
+    "    end\n"
+    "  fun v(): U8 ?\n"
+    "primitive Mk\n"
+    "  fun mk[X, A, D](): K[X, A, D] ref ? => error\n";
+
+  const char* errs[] = {"this pattern can never match", NULL};
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+// K2 is a Z2, so c gives no proof. In the first run, the equations of A2, the
+// other member of c's union, reach the depth limit. The second run finds no
+// proof either, so the call gives the first run's INDETERMINATE.
+TEST_F(OverlapTest, SecondRunWithoutAProofStaysIndeterminate)
+{
+  std::string deep = "A";
+
+  for(int i = 0; i < 19; i++)
+    deep = "Wrap[" + deep + "]";
+
+  std::string src =
+    "class Wrap[T]\n"
+    "interface A2[A]\n"
+    "  fun a(x: Wrap[" + deep + "])\n"
+    "  fun b(x: Wrap[Wrap[" + deep + "]])\n"
+    "trait Z2\n"
+    "class K2[A] is Z2\n"
+    "  fun a(x: Wrap[A]) => None\n"
+    "  fun b(x: Wrap[A]) => None\n"
+    "class K[A]\n"
+    "  fun c(): K2[A] ? => error\n"
+    "interface J[A]\n"
+    "  fun c(): (A2[A] | Z2) ?\n"
+    "interface Test\n"
+    "  fun z[A](k: K[A], j: J[A])\n";
+
+  TEST_COMPILE(src.c_str());
+  OverlapRun r = run_overlap(type_of("k"), type_of("j"), &opt);
+  ASSERT_EQ(OVERLAP_INDETERMINATE, r.result);
+  ASSERT_TRUE(r.hit) << r.describe();
+}
+
+// K[A] can't be a J[A], because of z, so its box doesn't matter to the match.
+// The first run for the two stops at the depth limit, and the program must
+// still compile.
+TEST_F(OverlapTest, StoppedRecursiveQueryKeepsAValidMatch)
+{
+  std::string deep = "A";
+
+  for(int i = 0; i < 19; i++)
+    deep = "Wrap[" + deep + "]";
+
+  std::string a = "  fun a(x: Wrap[" + deep + "])";
+  std::string b = "  fun b(x: Wrap[Wrap[" + deep + "]])";
+  std::string src =
+    "class Wrap[T]\n"
+    "class K[A]\n"
+    "  fun a(x: Wrap[A]) => None\n"
+    "  fun b(x: Wrap[A]) => None\n"
+    "  fun z(): U8 ? => error\n"
+    "interface J[A]\n" + a + "\n" + b + "\n"
+    "  fun z(): String ?\n"
+    "class D[A] is J[A]\n" + a + " => None\n" + b + " => None\n"
+    "  fun z(): String ? => error\n"
+    "primitive Matches\n"
+    "  fun f[A](x: (K[A] box | D[A] ref)) =>\n"
+    "    match x\n"
+    "    | let y: J[A] ref => None\n"
+    "    end\n"
+    "interface Test\n"
+    "  fun z[A](k: K[A], j: J[A])\n";
+
+  TEST_COMPILE(src.c_str());
+  OverlapRun r = run_overlap(type_of("k"), type_of("j"), &opt);
+  ASSERT_TRUE(r.hit) << r.describe();
+}
+
+// Each equation makes A a union that holds A and one more type than the one
+// before it. The engine keeps them all, and v, which has no U64, gives NO in
+// both orders of the names.
+TEST_F(OverlapTest, WideRecursiveUnionsAreAllKept)
+{
+  std::vector<std::string> srcs;
+
+  for(const char* names : {"abcd", "dcba"})
+  {
+    std::string k = "class K[A]\n";
+    std::string j = "interface J[A]\n";
+    std::string term = "A";
+    size_t i = 0;
+
+    for(const char* member : {"U8", "U16", "U32", "U64"})
+    {
+      term += std::string(" | ") + member;
+      std::string fun = std::string("  fun ") + names[i++];
+      k += fun + "(x: Wrap[A]) => None\n";
+      j += fun + "(x: Wrap[(" + term + ")])\n";
+    }
+
+    srcs.push_back("class Wrap[T]\n" + k + "  fun v(): A ? => error\n" + j +
+      "  fun v(): (U8 | U16 | U32) ?\n"
+      "interface Test\n  fun z[A](k: K[A], j: J[A])\n");
+  }
+
+  DO(check_one_result(OVERLAP_NO, srcs, "k", "j", 1));
+}
+
+// Each binding of A holds A, and a deeper member than the one before it. The
+// first run keeps them all. v's union has no member for the last one, wherever
+// its method comes in the order. The second run keeps none of them, so it
+// gives no NO.
+TEST_F(OverlapTest, RecursiveBindingsWithDeeperClosedMembersAreAllKept)
+{
+  auto program = [](const char* last) {
+    return std::string(
+      "class Wrap[T]\n"
+      "class Box[T]\n"
+      "class K[A, P]\n"
+      "  fun a(x: Wrap[A]) => None\n"
+      "  fun c(x: Wrap[A]) => None\n"
+      "  fun d(x: Wrap[A]) => None\n"
+      "  fun ") + last + "(x: Wrap[A]) => None\n"
+      "  fun v(): A ? => error\n"
+      "interface J[A, P]\n"
+      "  fun a(x: Wrap[(Box[A] | P)])\n"
+      "  fun c(x: Wrap[(Box[A] | P | Wrap[None])])\n"
+      "  fun d(x: Wrap[(Box[A] | P | Wrap[Wrap[None]])])\n"
+      "  fun " + last + "(x: Wrap[(Box[A] | P | Wrap[Wrap[Wrap[U64]]])])\n"
+      "  fun v(): (Box[A] | Wrap[None] | Wrap[Wrap[None]]) ?\n"
+      "interface Test\n"
+      "  fun z[A, P](k: K[A, P], j: J[A, P])\n";
+  };
+
+  DO(check_one_result(OVERLAP_NO, {program("e"), program("aa")}, "k", "j",
+    1));
+}
+
+// Each equation makes A a deeper type that holds A, but of another interface
+// than the ones before it. The engine keeps them all.
+TEST_F(OverlapTest, RecursiveBindingsOfOtherTypesAreAllKept)
+{
+  std::string types = "class Wrap[T]\n";
+  std::string k = "class K[A]\n";
+  std::string j = "interface J[A]\n";
+  std::string term = "A";
+
+  for(char name = 'a'; name < 'f'; name++)
+  {
+    std::string type = std::string("I") + name;
+    types += "interface " + type + "[T]\n";
+    std::string fun = std::string("  fun ") + name;
+    k += fun + "(x: Wrap[A]) => None\n";
+    j += fun + "(x: Wrap[" + type + "[" + term + "]])\n";
+    term = "Wrap[" + term + "]";
+  }
+
+  DO(check_one_result(OVERLAP_MAYBE, {types + k + j +
+    "interface Test\n  fun z[A](k: K[A], j: J[A])\n"}, "k", "j", 1));
+}
+
+// A gets ten bindings, more than the limit on recursive ones, and occurs in
+// none of them. So the engine keeps them all, and the answer is MAYBE.
+TEST_F(OverlapTest, BindingsWithoutACycleAreAllKept)
+{
+  std::string tps = "A";
+  std::string k;
+  std::string j;
+
+  for(char name = '0'; name <= '9'; name++)
+  {
+    std::string tp = std::string("P") + name;
+    tps += ", " + tp;
+    std::string fun = std::string("  fun b") + name;
+    k += fun + "(x: Wrap[A]) => None\n";
+    j += fun + "(x: Wrap[(U8 | Wrap[" + tp + "])])\n";
+  }
+
+  DO(check_one_result(OVERLAP_MAYBE, {"class Wrap[T]\n"
+    "class K[" + tps + "]\n" + k + "interface J[" + tps + "]\n" + j +
+    "interface Test\n"
+    "  fun z[" + tps + "](k: K[" + tps + "],\n"
+    "    j: J[" + tps + "])\n"}, "k", "j", 1));
+}
+
+// A type parameter of a method in progress stands for any type, so unify_var
+// adds no binding that names it. Here m makes A equal to a type that names X.
+// In two of the types, A occurs too, before or after X. v, which needs A to be
+// a U8, has no binding to read.
+TEST_F(OverlapTest, NoBindingNamesAMethodTypeParameter)
+{
+  for(const char* term : {"Wrap[X]", "Pair[A, X]", "Pair[X, A]"})
+  {
+    SCOPED_TRACE(term);
+    DO(check_one_result(OVERLAP_MAYBE, {std::string(
+      "class Wrap[T]\n"
+      "class Pair[X, Y]\n"
+      "class K[A]\n"
+      "  fun m[X](x: Wrap[A]) => None\n"
+      "  fun v(): A ? => error\n"
+      "interface J[A]\n"
+      "  fun m[X](x: Wrap[") + term + "])\n"
+      "  fun v(): U8 ?\n"
+      "interface Test\n"
+      "  fun z[A](k: K[A], j: J[A])\n"}, "k", "j", 1));
+  }
+}
+
+// The match is inside J's method m, so the types it compares name m's own type
+// parameter X. b binds J's B to `Wrap[X]`, and then m links B with A, which
+// copies that binding while X is a type parameter of a method in progress. So
+// v, which compares A with a type that isn't a Wrap, rules out the pattern.
+TEST_F(OverlapTest, LinkCopiesABindingThatNamesAMethodTypeParameter)
+{
+  auto program = [](const char* k, const char* j) {
+    return std::string(
+      "class Wrap[T]\n"
+      "class K[C, R, S]\n"
+      "  fun b(x: Wrap[Wrap[C]]) => None\n"
+      "  fun m[Y](x: Wrap[R]) => None\n") + k +
+      "interface J[A, B]\n"
+      "  fun b(x: Wrap[B])\n"
+      "  fun m[X](x: Wrap[B]) =>\n"
+      "    try\n"
+      "      match Mk.mk[X, A, B]()?\n"
+      "      | let j: J[A, B] ref => None\n"
+      "      end\n"
+      "    end\n" + j +
+      "primitive Mk\n"
+      "  fun mk[X, A, B](): K[X, A, B] ref ? => error\n";
+  };
+
+  std::string open = program("", "");
+  TEST_COMPILE(open.c_str());
+
+  std::string ruled_out = program("  fun v(): R ? => error\n",
+    "  fun v(): U16 ?\n");
+  const char* errs[] = {"this pattern can never match", NULL};
+  DO(test_expected_errors(ruled_out.c_str(), "expr", errs));
+}
+
+// An interface can be a subtype of itself with other type arguments, so a pair
+// of one interface expands its methods, and the guard has to end a chain of
+// such pairs.
+TEST_F(OverlapTest, OneInterfaceWithTwoTypeArgumentsReachesTheGuard)
+{
+  DO(check_one_result(OVERLAP_INDETERMINATE, {
+    "class Wrap[T]\n"
+    "interface Iter[T]\n"
+    "  fun enum(): Iter[(U8, T)] ?\n"
+    "interface Test\n"
+    "  fun z[A, B](a: Wrap[Iter[(A, U8)]], b: Wrap[Iter[(B, String)]])\n"},
+    "a", "b", 1));
+}
+
+// A is `Wrap[B]`, B is `Box[A]`, and J's v needs A to be a U8 or a String. L
+// has no v. The order of the declarations, methods and members changes neither
+// the result nor the work.
+TEST_F(OverlapTest, RecursiveBindingsInEveryOrder)
+{
+  const char* src =
+    "class Wrap[T]\n"
+    "class Box[T]\n"
+    "class K[A, B]\n"
+    "  fun m(x: Wrap[A]) => None\n"
+    "  fun n(x: Wrap[B]) => None\n"
+    "  fun v(): A ? => error\n"
+    "interface J[A, B]\n"
+    "  fun m(x: Wrap[Wrap[B]])\n"
+    "  fun n(x: Wrap[Box[A]])\n"
+    "  fun v(): <<|U8;String>> ?\n"
+    "interface L[A, B]\n"
+    "  fun m(x: Wrap[Wrap[B]])\n"
+    "  fun n(x: Wrap[Box[A]])\n"
+    "interface Test\n"
+    "  fun z[A, B](k: K[A, B], j: J[A, B], l: L[A, B])\n";
+
+  std::vector<OverlapRun> first;
+  DO(check_every_order(src, {{"k", "j"}, {"k", "l"}}, 6, {}, &first));
+  ASSERT_EQ(2u, first.size());
+  ASSERT_TRUE((first[0].result == OVERLAP_NO) && !first[0].hit);
+  ASSERT_TRUE((first[1].result == OVERLAP_MAYBE) && !first[1].hit);
+}
+
+// One equation is enough to reach the guard: v then compares `Box[A]` with
+// `Iter[A]`, and enum gives larger types at each step. Without v, as in J2,
+// nothing stops the check.
+TEST_F(OverlapTest, RecursiveBindingCanReachTheGuard)
+{
+  std::vector<std::string> srcs = {
+    "class Wrap[T]\n"
+    "class Box[T]\n"
+    "  fun enum(): Box[(U8, T)] ? => error\n"
+    "interface Iter[T]\n"
+    "  fun enum(): Iter[(U8, T)] ?\n"
+    "class K[A]\n"
+    "  fun p(x: Wrap[A]) => None\n"
+    "  fun v(): A ? => error\n"
+    "interface J[A]\n"
+    "  fun p(x: Wrap[Box[A]])\n"
+    "  fun v(): Iter[A] ?\n"
+    "interface J2[A]\n"
+    "  fun p(x: Wrap[Box[A]])\n"
+    "interface Test\n"
+    "  fun z[A](k: K[A], j: J[A], j2: J2[A])\n"};
+
+  DO(check_one_result(OVERLAP_INDETERMINATE, srcs, "k", "j", 1));
+  DO(check_one_result(OVERLAP_MAYBE, srcs, "k", "j2", 1));
 }
 
 // A class can be an interface only if its method has a default argument of the
@@ -9038,8 +10320,7 @@ static std::string gen_signature(ast_t* t)
 //   substitution that meets the constraints.
 // - A NO stays NO when the pair is the first or the second element of a
 //   tuple whose other element is another pair of the program, which can
-//   bind or link before or after the pair is related: more bindings and
-//   links can only turn MAYBE into NO.
+//   bind or link before or after the pair is related.
 TEST_F(OverlapTest, SeededPrograms)
 {
   const GenNames names[] = {

@@ -61,9 +61,9 @@ static bool is_unify(rel_t rel)
   return (rel == REL_UNIFY) || (rel == REL_BIND);
 }
 
-// The most operations that one query counts before the call stops with
-// OVERLAP_INDETERMINATE. The engine counts its own work, in five counts that
-// the budget limits together:
+// The most operations that one query counts before it stops with
+// OVERLAP_INDETERMINATE. A call can run two queries (see could_overlap). The
+// engine counts its own work, in five counts that the budget limits together:
 //
 // - Steps: relation steps; methods examined by shape, and lookups of a method
 //   in a type; the entries of the provides lists the engine walks, and the
@@ -81,15 +81,15 @@ static bool is_unify(rel_t rel)
 //   leaves and type arguments it searches.
 // - Scans: the frames in progress it examines to find a repeated step or to
 //   stop a growing chain, once for each node of the frame's pair where it
-//   compares the pair in full, and the frames that a remembered result adds
-//   to what a step depends on.
+//   compares the pair in full; and the frames that a remembered result adds to
+//   what a step depends on.
 // - Nodes: the nodes of the trees it makes, puts in canonical form and sorts,
 //   where a copy of a method counts its signature and one node for each
 //   default argument (see signature_nodes); the size of each pair it hashes
 //   and compares, or gives subtype.c; the sizes of the types it compares to
-//   find or merge the bindings and constraints of classes, or to find a
-//   union in a set of types that one value must have; the nodes it visits to
-//   find whether a type holds no type parameter; and the size of each alias
+//   find or merge the bindings and constraints of classes, or to find a union
+//   in a set of types that one value must have; the nodes it visits to find
+//   whether a type holds no type parameter; and the size of each alias
 //   reference whose unfold it looks up.
 //
 // It doesn't count the rest of the work of building the keys of definitions
@@ -163,9 +163,10 @@ static bool is_unify(rel_t rel)
 // can still overflow a scheduler thread's stack.
 #define OVERLAP_MAX_DEPTH 128
 
-// The counts and limits of one call of could_overlap. A call resets the counts
-// when it starts, so a call can't run inside another on the same thread.
-// work_limit stays until a test changes it.
+// The counts of one call of could_overlap, and the limit of its query in
+// progress. A call resets the counts when it starts, so a call can't run
+// inside another on the same thread. Each query of the call sets active_limit
+// and clears limit_hit. work_limit stays until a test changes it.
 static __pony_thread_local bool query_running = false;
 static __pony_thread_local size_t step_count = 0;
 static __pony_thread_local size_t validation_count = 0;
@@ -447,6 +448,10 @@ struct memo_entry_t
   dep_t* deps;
   size_t dep_count;
 
+  // Whether the entry holds only outside of the alternatives of disjunctions
+  // (see unify_linked).
+  bool outside_only;
+
   // Whether a and b are copies that the entry owns.
   bool owns_keys;
 
@@ -570,6 +575,10 @@ typedef struct frame_t
   // The parts of union-find nodes that this frame, and every frame that has
   // finished inside it, read. NULL until the first read.
   overlap_reads_t* reads;
+
+  // Whether the result holds only outside of the alternatives of disjunctions
+  // (see unify_linked).
+  bool outside_only;
 
   // The trees made while this frame was the innermost one.
   tree_list_t trees;
@@ -919,7 +928,8 @@ struct query_t
   bool derived;
 
   // The roots of the method type parameters of the method comparisons in
-  // progress. The engine never binds or links them (see method_check).
+  // progress. While they are here, no step binds or links through a reference
+  // to one of them (see opaque_placeholder).
   ast_t** opaque;
   size_t opaque_len;
   size_t opaque_cap;
@@ -953,6 +963,18 @@ struct query_t
   // The calls of relate, open_walk, occurs_walk and flatten_isect in
   // progress (see OVERLAP_MAX_DEPTH).
   size_t depth;
+
+  // The alternatives of disjunctions in progress (see any_of).
+  size_t alternatives;
+
+  // In an acyclic query, no class can reach itself through its bindings:
+  // unify_var and unify_classes leave out each binding and link that would
+  // allow it. Such a query also skips the steps that unify_linked adds, and
+  // the guard counts every step on two nominal types. `differs` says whether a
+  // query that isn't acyclic did something that an acyclic one wouldn't (see
+  // could_overlap).
+  bool acyclic;
+  bool differs;
 
   // The keys of the definitions the query has compared (see def_key). NULL
   // until first used.
@@ -995,19 +1017,24 @@ static bool is_opaque_ref(query_t* q, ast_t* ref)
   return (def != NULL) && is_opaque_root(q, typeparam_root(def));
 }
 
-// Remembered results compare the method type parameters of the comparisons
-// in progress as one type, which a stored key holds as a reference whose data
-// is this placeholder. Such a type parameter has no union-find node, so a
-// unification or subtype step that reaches one gives OVERLAP_MAYBE, and the
-// occurs check counts it as a flexible occurrence, without looking at which
-// one it is or at its constraint. A method comparison relates no values, so
-// no value step reaches one. No binding names one, because unify_var binds
-// no term with a flexible occurrence, and no link joins one. So a NO found
+// Remembered results compare the method type parameters of the comparisons in
+// progress as one type, which a stored key holds as a reference whose data is
+// this placeholder. A unification or subtype step that reaches such a type
+// parameter gives OVERLAP_MAYBE, and the occurs check gives OCC_UNKNOWN for
+// it, without looking at which one it is or at its constraint. A method
+// comparison relates no values, so no value step reaches one. So a NO found
 // for a pair is a proof for every pair that differs from it only in which of
-// these type parameters it names, or in whether two of its positions name
-// the same one.
+// these type parameters it names, or in whether two of its positions name the
+// same one.
 // The two pairs can still meet different revisits, because a revisit compares
 // exact trees, but a revisit only makes a result more permissive.
+//
+// While the comparison is in progress, unify_var binds no term for which the
+// occurs check gives OCC_UNKNOWN, and no step binds or links through a
+// reference to such a type parameter. A binding or a link made earlier can
+// hold one, if the query also reaches it from outside the method, as when its
+// types name it (ponylang/ponyc#9342). A step that reaches it there also gives
+// OVERLAP_MAYBE.
 static int opaque_placeholder;
 
 static bool is_placeholder(ast_t* ref)
@@ -1394,25 +1421,29 @@ static bool frame_owned(ctx_t* ctx, ast_t* t)
 // definitions take other places in the order, and a query on its types can
 // stop at a different point in the two compiles.
 //
-// Reordering such members or declarations, or renaming a definition, a
-// method or a package's directory, or reordering a list of type parameters,
-// changes the order of the keys, and so the order in which the engine meets
-// pairs. Two paths to one package's directory can also give two keys, as on
-// Windows a symbolic link, a junction or a short name gives the directory
-// another name. The key also keeps the case of a letter that isn't an ASCII
-// letter, so two names that differ only in the case of such letters give
-// two keys. A query's work can then change, so a query can stop at a
-// different point: at the work budget, at the depth limit or at the guard
-// on expansive cycles (see GUARD_LIMIT). A query that stops at none of these
-// gives the same result in every such order, because a class keeps every
-// binding and constraint (see the Bindings comment), the engine relates
-// every pair that it reaches through a binding or a constraint with its own
-// rules (see all_pairs_bound), and a value step relates one set of types
-// however it reaches them (see shared_value). There are two exceptions.
-// First, an equation in which a type parameter occurs in its own binding or
-// link, which the Bindings comment describes. Second, where the compiler
-// builds different definitions in two orders, the engine compares what it
-// receives: the anonymous definitions of ponylang/ponyc#8111.
+// Reordering such members or declarations, or renaming a definition, a method
+// or a package's directory, or reordering a list of type parameters, changes
+// the order of the keys, and so the order in which the engine meets pairs. Two
+// paths to one package's directory can also give two keys, as on Windows a
+// symbolic link, a junction or a short name gives the directory another name.
+// The key also keeps the case of a letter that isn't an ASCII letter, so two
+// names that differ only in the case of such letters give two keys. A query's
+// work can then change, so a query can stop at a different point: at the work
+// budget, at the depth limit, at the guard on expansive cycles (see
+// GUARD_LIMIT) or at the limit on recursive bindings (see
+// RECURSIVE_BINDING_LIMIT). A query that stops at none of these, and isn't
+// acyclic (see could_overlap), gives the same result in every such order,
+// because a class keeps every binding and constraint (see the Bindings
+// comment), the engine relates every pair that it reaches through a binding or
+// a constraint with its own rules (see all_pairs_bound), and a value step
+// relates one set of types however it reaches them (see shared_value). There
+// are three exceptions. First, a query whose types name a type parameter of a
+// method that it compares (ponylang/ponyc#9342, see opaque_placeholder).
+// Second, a query that comes back to a pair in progress inside an alternative
+// that added a binding or a link (ponylang/ponyc#9352, see the Bindings
+// comment). Third, where the compiler builds different definitions in two
+// orders, the engine compares what it receives: the anonymous definitions of
+// ponylang/ponyc#8111.
 //
 // Each part of a key starts with a byte that tells its kind, and a string or
 // a nested key starts with its length, so no part is the start of another.
@@ -2474,34 +2505,39 @@ static void read_node(ctx_t* ctx, node_t* n)
 //
 // A class's bindings are a set, sorted by cmp_type, and a type that is the
 // same as a binding isn't added again (see bind_add). Its constraints are a
-// set in the same way (see merge_cons). So both depend on which types the
-// class was unified and linked with, not on the order in which the engine
-// met them, and a step that reads them relates the same pairs in the same
-// order.
+// set in the same way (see merge_cons). So apart from the bindings that
+// unify_var leaves out (see below), both depend on which types the class was
+// unified and linked with, not on the order in which the engine met them, and
+// a step that reads them relates the same pairs in the same order.
 //
 // Within one pass of all_of, bindings and links are only added: a restore
-// undoes only the changes that an alternative of a disjunction made, when
-// the alternative ends. A new binding or constraint of a class, or a link of
-// two classes, can only turn the result of a step that reads the class from
-// MAYBE into NO, because the step reads every term that class_uses gives it,
-// and a link gives the merged class the terms of both. The occurs check is
-// the one exception: it refuses a binding or a link that would put a class
-// in its own terms, and which one it refuses depends on the order in which
-// the engine meets them (see below). The step that meets a refused binding
-// or link still relates its pairs, but later steps don't read the refused
-// term. Under an F-bounded constraint, such as `A: Cmp[A]`, relating those
-// pairs can meet a larger type at each step until the guard stops the
-// query with INDETERMINATE, where leaving the pairs out would give MAYBE.
-// Both results are sound.
+// undoes only the changes that an alternative of a disjunction made, when the
+// alternative ends. Apart from the three steps listed below and the bindings
+// that unify_var leaves out, a new binding or constraint of a class, or a link
+// of two classes, never turns a NO of a step that reads the class into another
+// result, because the step reads every term that class_uses gives it, and a
+// link gives the merged class the terms of both. It can turn a MAYBE into NO,
+// or into INDETERMINATE, where the guard stops a pair that the new term leads
+// to, or where the class then has too many bindings for a later one.
+//
+// unify_var leaves out some bindings, and later steps don't read them. For a
+// recursive one past RECURSIVE_BINDING_LIMIT, its step gives INDETERMINATE
+// instead of MAYBE. For one whose occurs check gives OCC_UNKNOWN, as when it
+// names a type parameter of a method in progress or reaches one through a
+// binding (see opaque_placeholder), its step gives what its pairs give. A new
+// binding can make unify_var leave out a later one, and a step that needs the
+// later one can then lose its NO.
 //
 // Three steps read less after a link than before, and the pairs that they
 // leave out are related elsewhere:
 //
-// - A unification of two type parameters of one class gives MAYBE at once
-//   (see unify_step). Before the link, unify_classes related each binding
-//   of one class with each binding and constraint of the other. Each of
-//   those bindings is the term of a unify_var, which in every pass relates
-//   it with each binding and constraint of the merged class.
+// - A unification of two type parameters of one class gives MAYBE at once,
+//   except, inside an alternative of a disjunction of a query that isn't
+//   acyclic, of two that aren't the same tree (see unify_linked). Before the
+//   link, unify_classes related each binding of one class with each binding and
+//   constraint of the other. Each of those bindings is the term of a unify_var,
+//   which in every pass relates it with each binding and constraint of the
+//   merged class.
 // - unify_classes links two classes with no bindings without reading their
 //   constraints. Such a link gives no NO before it either, and each step
 //   that reads the merged class later reads the merged constraints.
@@ -2521,36 +2557,43 @@ static void read_node(ctx_t* ctx, node_t* n)
 // it found so far, runs again in the new substitution (see
 // isect_sub_interface and shared_value). A conjunct that gives NO in one
 // order of the conjuncts gives NO in that last pass of every order, because
-// the state it read is part of the last state of every order. So a query
-// that neither guard, the depth limit, a work limit nor the budget stops
-// gives the same result in every order in which it meets the pairs that
-// bind, except where the occurs check refuses a binding or a link.
+// the state it read is part of the last state of every order.
 //
-// Each pass of all_of after the first needs a new binding or link that
-// stays. A link joins two classes, so there are fewer links than classes. A
-// class's bindings are distinct types that the query met, as trees: the
-// subtrees of the query's types and of the signatures, provides entries,
-// constraints and unfolds it made. cmp_type compares alias references
-// without unfolding them, so a recursive alias adds one binding, not a
-// series. So the passes are at most one more than the links and bindings
-// that the conjuncts add. The guard bounds how large the types that a chain
-// of steps meets can grow (see GUARD_LIMIT), and OVERLAP_BUDGET bounds the
-// work of all the passes together.
+// So a query that neither guard, RECURSIVE_BINDING_LIMIT, the depth limit, a
+// work limit nor the budget stops gives the same result in every order in
+// which it meets the pairs that bind, with two exceptions. One is where
+// unify_var leaves out a binding that names a type parameter of a method in
+// progress, or reaches one (ponylang/ponyc#9342). The other is where an
+// alternative of a disjunction adds a binding or a link and then comes back to
+// a pair that was in progress when the alternative started
+// (ponylang/ponyc#9352). The revisit takes the pair as it was without the
+// binding, and the alternative's own passes don't run that pair again. An
+// acyclic query leaves out bindings and links that depend on the order, so
+// neither this paragraph nor the one before it holds for one (see
+// could_overlap).
 //
-// unify_var adds a binding only when the occurs check, which follows every
-// binding of every class it reaches, finds no occurrence of the class in it,
-// and unify_classes links two classes only when neither occurs in a binding
-// of the other. A link merges two sets in which neither class occurs, so the
-// merged class occurs in none of its bindings. So no class reaches itself
-// through any of its bindings, which is what the guard's argument and
-// flatten_isect need for every binding. When the forced unifications put a
-// type parameter in its own binding or link, through a type argument, a
-// union or an intersection, such as `A = Wrap[B]` and `B = Box[A]`, or
-// `A = (B | U8)` and `A = B`, the check refuses the binding or link that the
-// engine meets second. Which one that is follows the order of names, so a
-// renamed method can change a NO into a MAYBE (ponylang/ponyc#8142). Both
-// results are sound: a refused binding or link only leaves out the pairs
-// that later steps would relate with it.
+// Each pass of all_of after the first needs a new binding or link that stays.
+// A link joins two classes, so there are fewer links than classes. A class's
+// bindings are distinct types that the query met, as trees: the subtrees of
+// the query's types and of the signatures, provides entries, constraints and
+// unfolds it made. cmp_type compares alias references without unfolding them,
+// so a recursive alias adds one binding, not a series. So the passes are at
+// most one more than the links and bindings that the conjuncts add. The guard
+// bounds how large the types that a chain of steps meets can grow (see
+// GUARD_LIMIT). From one pass to the next, RECURSIVE_BINDING_LIMIT ends a
+// series in which each recursive binding of a class leads to a larger one.
+// OVERLAP_BUDGET bounds the work of all the passes together, also when the
+// bindings of one class grow through another class that occurs in its own
+// bindings.
+//
+// A class can reach itself through its bindings. A recursive alias can solve
+// `A = Wrap[B]` with `B = Box[A]`, and `A = B = U8` solves `A = (B | U8)` with
+// `A = B`. So code that follows bindings has to end when it comes back to a
+// class: relate ends at a pair that is in progress, the occurs check visits
+// each class once in each context, value_expand takes the terms of each class
+// once, and flatten_isect stops. Only a class that reaches itself through
+// tuple elements alone would need an infinite type, and unify_var and
+// unify_classes give NO for it.
 
 // Adds each narrowing that `type`, one of the two types of a query, names, or
 // that the constraint of such a narrowing names. A narrowing is the type
@@ -2783,7 +2826,7 @@ static void read_root(query_t* q, node_t* n, class_read_t* out)
 }
 
 // Reads the class of the type parameter that ref refers to (see read_root).
-// False when ref has no union-find node (see node_of).
+// False when node_of gives no node for ref.
 static bool read_class(query_t* q, ast_t* ref, class_read_t* out)
 {
   node_t* n = node_of(q, ref);
@@ -3152,7 +3195,9 @@ static overlap_t any_of(query_t* q, size_t n, conjunct_fn fn, void* env)
   {
     size_t m = mark(q);
     alternative_t alt = {fn, env, i};
+    q->alternatives++;
     overlap_t r = all_of(q, 1, run_alternative, &alt);
+    q->alternatives--;
     rollback(q, m);
 
     if(r == OVERLAP_MAYBE)
@@ -3474,22 +3519,27 @@ static bool is_interface(ast_t* t)
 // A step that expands no definition makes its pair smaller, puts in place of a
 // type parameter one of its class's bindings or constraints, or puts in place
 // of an alias reference its unfold, of which a query makes one for each
-// distinct reference. No class reaches itself again through any of its bindings
-// (see the Bindings comment), and a class has finitely many bindings and
-// constraints. So a chain of such steps meets only pairs of parts of the types
-// it started with, of those bindings and constraints and of those unfolds, and
-// a long enough one repeats a pair, which the revisit ends. So an endless chain
-// has endless definition-expanding steps, and their heads come from finitely
-// many definitions. Take the steps of such a chain that have one relation and
-// one pair of heads. If the guard never stops the chain, each of these steps
-// has fewer than GUARD_LIMIT earlier steps with a smaller pair, so their sizes
-// are bounded. There are finitely many pairs of bounded size, because
+// distinct reference. Such steps bind type parameters only to parts of types
+// that are there already, so they add no endless supply of bindings. So a
+// chain of such steps meets only pairs of parts of the types it started with,
+// of those bindings and constraints and of those unfolds, and a long enough
+// one repeats a pair, which the revisit ends. So an endless chain has endless
+// definition-expanding steps, and their heads come from finitely many
+// definitions. Take the steps of such a chain that have one relation and one
+// pair of heads. If the guard never stops the chain, each of these steps has
+// fewer than GUARD_LIMIT earlier steps with a smaller pair, so their sizes are
+// bounded. There are finitely many pairs of bounded size, because
 // type_same_tree compares definitions by pointer, except that reify_method_def
 // can give the type parameters of a method new copies at each step. A chain
 // that names no copies repeats a pair, and the revisit ends it. One that does
-// can go on to OVERLAP_MAX_DEPTH or OVERLAP_BUDGET. A step into a type
-// argument has a smaller pair than the frames it is nested in, so those frames
-// don't count toward the guard.
+// can go on to OVERLAP_MAX_DEPTH or OVERLAP_BUDGET.
+//
+// A step on two types of one definition that isn't an interface only compares
+// their type arguments, so it expands no definition, and the guard doesn't
+// stop it. When a class of type parameters reaches itself through its
+// bindings, such steps can meet larger and larger pairs before one repeats,
+// and the guard would stop a chain that a revisit ends. In an acyclic query,
+// no class does, and the guard counts those steps too.
 //
 // The guard bounds how far a chain grows, not how much work the steps under
 // it take: chains that grow in different ways don't share remembered results,
@@ -3571,9 +3621,9 @@ static node_t* var_root(query_t* q, ast_t* t)
 }
 
 // Sets *ra and *rb to the roots of a and b where they are type parameters,
-// and to NULL elsewhere. Returns false if a type parameter has no union-find
-// node, as a method type parameter in progress has none: a relation step
-// that reaches one gives MAYBE.
+// and to NULL elsewhere. Returns false if node_of gives no node for a type
+// parameter, as for a method type parameter in progress: a relation step that
+// reaches one gives MAYBE.
 static bool var_roots(query_t* q, ast_t* a, ast_t* b, node_t** ra, node_t** rb)
 {
   *ra = NULL;
@@ -3639,10 +3689,18 @@ static void add_split(query_t* q, pairs_t* p, rel_t rel, ast_t* u,
   }
 }
 
+// How a class occurs in a type. Where a type has several occurrences, the
+// highest value counts.
 typedef enum
 {
   OCC_NONE,
+  // The class occurs, and a type may solve the equation.
   OCC_FLEX,
+  // No result: the type names or reaches a method type parameter in progress,
+  // the walk stopped before the end, or the type has a part that the walk
+  // doesn't handle.
+  OCC_UNKNOWN,
+  // Only an infinite type could solve the equation.
   OCC_RIGID
 } occ_t;
 
@@ -3689,8 +3747,9 @@ static occ_t occurs_walk(query_t* q, node_t* root, ast_t* t, uint8_t bits,
 // Within one walk the substitution and the root don't change, so a second
 // visit of a class's bindings or of an alias reference with the same context
 // finds nothing new. A visit that reaches its own key again, through a
-// recursive alias, finds nothing that the first visit doesn't find. The
-// visit walks each of the `count` trees in `bodies`.
+// recursive alias or a class that occurs in its own binding, finds nothing
+// that the first visit doesn't find. The visit walks each of the `count` trees
+// in `bodies`.
 static occ_t occurs_seen_walk(query_t* q, node_t* root, occ_key_kind_t kind,
   uintptr_t id, ast_t** bodies, size_t count, uint8_t bits,
   overlap_occ_t** seen)
@@ -3722,7 +3781,7 @@ static occ_t occurs_seen_walk(query_t* q, node_t* root, occ_key_kind_t kind,
   {
     occ_t ri = occurs_walk(q, root, bodies[i], bits, seen);
 
-    if(ri != OCC_NONE)
+    if(ri > r)
       r = ri;
   }
 
@@ -3742,8 +3801,8 @@ static occ_t occurs_children(query_t* q, node_t* root, ast_t* t, uint8_t bits,
     if(r == OCC_RIGID)
       return r;
 
-    if(r == OCC_FLEX)
-      out = OCC_FLEX;
+    if(r > out)
+      out = r;
   }
 
   return out;
@@ -3753,21 +3812,21 @@ static occ_t occurs_walk_impl(query_t* q, node_t* root, ast_t* t,
   uint8_t bits, overlap_occ_t** seen)
 {
   if(!tick(&occurs_visit_count))
-    return OCC_FLEX;
+    return OCC_UNKNOWN;
 
   switch(ast_id(t))
   {
     case TK_TYPEPARAMREF:
     {
-      // A method type parameter in progress is flexible, so no binding names
-      // one (see opaque_placeholder).
+      // unify_var adds no binding that names a method type parameter in
+      // progress, or reaches one (see opaque_placeholder).
       if(is_opaque_ref(q, t))
-        return OCC_FLEX;
+        return OCC_UNKNOWN;
 
       class_read_t r;
 
       if(!read_class(q, t, &r))
-        return OCC_FLEX;
+        return OCC_UNKNOWN;
 
       if(r.root == root)
       {
@@ -3799,7 +3858,7 @@ static occ_t occurs_walk_impl(query_t* q, node_t* root, ast_t* t,
       // The body names only the alias's own type parameters. The search of
       // the type arguments counts their nodes.
       if(!tick_n(&occurs_visit_count, type_size(t)))
-        return OCC_FLEX;
+        return OCC_UNKNOWN;
 
       if(!type_has_typeparamref(ast_childidx(t, 1)))
         return OCC_NONE;
@@ -3808,7 +3867,7 @@ static occ_t occurs_walk_impl(query_t* q, node_t* root, ast_t* t,
       ast_t* body = unfold(q, t, &index);
 
       if((body == NULL) || limit_hit)
-        return OCC_FLEX;
+        return OCC_UNKNOWN;
 
       return occurs_seen_walk(q, root, OCC_KEY_ALIAS, (uintptr_t)index, &body,
         1, bits, seen);
@@ -3831,9 +3890,9 @@ static occ_t occurs_walk_impl(query_t* q, node_t* root, ast_t* t,
 
     default:
       if(!tick_n(&occurs_visit_count, tree_nodes(t)))
-        return OCC_FLEX;
+        return OCC_UNKNOWN;
 
-      return type_has_typeparamref(t) ? OCC_FLEX : OCC_NONE;
+      return type_has_typeparamref(t) ? OCC_UNKNOWN : OCC_NONE;
   }
 }
 
@@ -3841,7 +3900,7 @@ static occ_t occurs_walk(query_t* q, node_t* root, ast_t* t, uint8_t bits,
   overlap_occ_t** seen)
 {
   if(!depth_enter(q))
-    return OCC_FLEX;
+    return OCC_UNKNOWN;
 
   occ_t r = occurs_walk_impl(q, root, t, bits, seen);
   q->depth--;
@@ -4006,8 +4065,8 @@ static bool class_terms_next(class_terms_t* it, ast_t** term,
 //
 // The guard isn't checked here. A step that expands a term replaces a type
 // parameter with one of finitely many types, so a chain that grows without
-// end also expands nominal pairs, where relate checks the guard (see
-// GUARD_LIMIT).
+// end also has steps that expand definitions, where relate checks the guard
+// (see GUARD_LIMIT).
 static void add_class_terms(pairs_t* p, class_use_t use,
   const class_read_t* r, uint8_t which, ast_t* other, size_t skip)
 {
@@ -4028,25 +4087,41 @@ static void add_class_terms(pairs_t* p, class_use_t use,
   }
 }
 
+// unify_var adds a recursive binding, one in which the class occurs, only to a
+// class that has fewer bindings than this. With `A: Cmp[A]`, a binding `A =
+// Wrap[A]` can lead to a method that needs `A = Wrap[Wrap[A]]`, and so on.
+// Each pass of all_of would add at least one. The guard doesn't end such a
+// series, because it compares only steps in progress. A step whose binding is
+// left out gives INDETERMINATE instead of MAYBE.
+//
+// The limit counts all the bindings of the class, so the order in which they
+// come decides which ones are left out. It is high enough that a class can
+// keep each recursive binding that a few signatures give it. A higher limit
+// makes a series take more work before it ends. A binding in which the class
+// doesn't occur has no limit, because types without a cycle can give a class
+// any number of them.
+#define RECURSIVE_BINDING_LIMIT 8
+
 // `root` is the class of a type parameter that a forced unification makes
-// equal to `term`, which isn't a type parameter. term must be the same type
-// as each of the class's bindings and a subtype of each of its constraints.
-// An occurrence of the class in term reached through tuple elements alone
-// needs an infinite type, so the pair is NO. With no occurrence, term becomes
-// a binding of the class. Any other occurrence adds no binding, as a binding
-// that names its own class would break the argument that no binding reaches
-// its own class (see the Bindings comment), but the pairs still hold: the
-// type parameter is term in every instantiation that satisfies the forced
-// unifications, whether or not term is a binding.
+// equal to `term`, which isn't a type parameter. term must be the same type as
+// each of the class's bindings and a subtype of each of its constraints. An
+// occurrence of the class in term reached through tuple elements alone needs
+// an infinite type, so the pair is NO. Otherwise term becomes a binding of the
+// class, unless it names or reaches a method type parameter in progress
+// (OCC_UNKNOWN), or it is recursive (OCC_FLEX) and the class has
+// RECURSIVE_BINDING_LIMIT bindings or the query is acyclic. A binding that the
+// limit leaves out gives INDETERMINATE instead of MAYBE. One that an acyclic
+// query leaves out gives MAYBE, so a disjunction ends at that alternative. The
+// pairs hold without the binding too: the type parameter is term in every
+// instantiation that satisfies the forced unifications.
 static overlap_t unify_var(query_t* q, node_t* root, ast_t* term)
 {
   class_read_t r;
   read_root(q, root, &r);
 
-  // A binding of the class doesn't reach the class (see the Bindings
-  // comment), so a term that is already one needs no occurs check. The
-  // occurs check reads classes and changes none, so the read and pos still
-  // hold after it.
+  // A term that is already a binding of the class needs no occurs check: each
+  // later bind or link has its own. The occurs check reads classes and changes
+  // none, so the read and pos still hold after it.
   size_t pos;
   bool known = bind_find(q, &r, term, &pos);
   occ_t o = known ? OCC_NONE : occurs(q, r.root, term);
@@ -4062,10 +4137,19 @@ static overlap_t unify_var(query_t* q, node_t* root, ast_t* term)
   add_class_terms(&p, USE_UNIFY, &r, TERMS_BINDINGS | TERMS_CONS, term,
     NO_SKIP);
 
-  if((o == OCC_NONE) && !known)
+  bool stopped = false;
+
+  if(o == OCC_FLEX)
+  {
+    q->differs = true;
+    stopped = !q->acyclic && (r.bindings_len >= RECURSIVE_BINDING_LIMIT);
+  }
+
+  if((o == OCC_NONE) ? !known : ((o == OCC_FLEX) && !q->acyclic && !stopped))
     bind_insert(q, r.root, term, pos);
 
-  return all_pairs_bound(q, &p);
+  overlap_t out = all_pairs_bound(q, &p);
+  return (stopped && (out == OVERLAP_MAYBE)) ? OVERLAP_INDETERMINATE : out;
 }
 
 // For each binding of the class that `a` read, the position of the binding of
@@ -4108,22 +4192,23 @@ static size_t* same_bindings(query_t* q, const class_read_t* a,
 
 // Unifies two classes, `ra` and `rb`. Each binding of one class must unify
 // with each binding of the other, except one that is the same type, and be a
-// subtype of each of the other's constraints. When neither class occurs in
-// the other's bindings, the classes are linked, so the root's bindings
-// become both classes' bindings, and its constraints both classes'
-// constraints. Linking two classes with no bindings checks no constraints, so
-// two type parameters whose constraints no type satisfies together give
-// MAYBE.
+// subtype of each of the other's constraints. The classes are linked, so the
+// root's bindings become both classes' bindings, and its constraints both
+// classes' constraints. Linking two classes with no bindings checks no
+// constraints, so two type parameters whose constraints no type satisfies
+// together give MAYBE.
 //
-// An occurrence reached through tuple elements alone needs an infinite type,
-// so the pair is NO. After any other occurrence, a link would let a binding
-// name its own class (see the Bindings comment), so the classes aren't
-// linked, but the pairs still hold: the two type parameters are the same type
-// in every instantiation that satisfies the forced unifications.
+// An occurrence of one class in a binding of the other, reached through tuple
+// elements alone, needs an infinite type, so the pair is NO.
 //
-// Linking before the bindings are related means that a later pair of the
-// same two classes is answered at once, which keeps chains of bound type
-// parameters linear.
+// If a class occurs in a binding of the other in another way, or the occurs
+// check has no result, the link can make a class reach itself. An acyclic
+// query then relates the pairs but doesn't link: the two type parameters are
+// the same type in every instantiation that satisfies the forced unifications.
+//
+// Linking before the bindings are related means that outside an alternative, a
+// later pair of the same two classes is answered at once (see unify_linked),
+// which keeps chains of bound type parameters linear.
 static overlap_t unify_classes(query_t* q, node_t* ra, node_t* rb)
 {
   class_read_t a;
@@ -4136,7 +4221,7 @@ static overlap_t unify_classes(query_t* q, node_t* ra, node_t* rb)
   {
     occ_t oi = occurs(q, b.root, read_binding(&a, i));
 
-    if(oi != OCC_NONE)
+    if(oi > o)
       o = oi;
   }
 
@@ -4144,7 +4229,7 @@ static overlap_t unify_classes(query_t* q, node_t* ra, node_t* rb)
   {
     occ_t oi = occurs(q, a.root, read_binding(&b, i));
 
-    if(oi != OCC_NONE)
+    if(oi > o)
       o = oi;
   }
 
@@ -4154,7 +4239,7 @@ static overlap_t unify_classes(query_t* q, node_t* ra, node_t* rb)
   if(o == OCC_RIGID)
     return OVERLAP_NO;
 
-  if((o == OCC_NONE) && (a.bindings_len == 0) && (b.bindings_len == 0))
+  if((a.bindings_len == 0) && (b.bindings_len == 0))
   {
     uf_link(q, a.root, b.root);
     return OVERLAP_MAYBE;
@@ -4185,7 +4270,12 @@ static overlap_t unify_classes(query_t* q, node_t* ra, node_t* rb)
       NO_SKIP);
 
   if(o != OCC_NONE)
-    return all_pairs_bound(q, &p);
+  {
+    q->differs = true;
+
+    if(q->acyclic)
+      return all_pairs_bound(q, &p);
+  }
 
   // The link and the binds below can move the lists, so the bindings that
   // the root takes from the child are copied first. Each copy counts.
@@ -4210,6 +4300,52 @@ static overlap_t unify_classes(query_t* q, node_t* ra, node_t* rb)
 
   if(moved != NULL)
     ponyint_pool_free_size(len * sizeof(ast_t*), moved);
+
+  return all_pairs_bound(q, &p);
+}
+
+// Unifies two references to type parameters of one class that aren't the same
+// tree, such as `A` and `B`, or `A` and `A!`. Each binding of the class came
+// from a unify_var, which relates it with the class's other terms again in
+// each pass of all_of. An alternative runs only its own steps again, and the
+// unify_var can be outside of it. A binding that the alternative adds to
+// another class then doesn't reach the pairs of this class. Inside an
+// alternative, this step therefore relates each binding of the class with the
+// other bindings and with the constraints.
+//
+// Each step that reads the bindings runs again when they change, so nested
+// alternatives that each add a binding can take exponential work. An acyclic
+// query skips this step.
+static overlap_t unify_linked(query_t* q, node_t* root)
+{
+  if(q->acyclic)
+    return OVERLAP_MAYBE;
+
+  if(q->alternatives == 0)
+  {
+    q->ctx->frames[q->ctx->frame_len - 1].outside_only = true;
+    return OVERLAP_MAYBE;
+  }
+
+  q->differs = true;
+
+  class_read_t r;
+  read_root(q, root, &r);
+  rel_t rel = class_uses[USE_UNIFY].bindings.rel;
+  pairs_t p;
+  pairs_init(&p);
+
+  for(size_t i = 0; i < r.bindings_len; i++)
+  {
+    ast_t* binding = read_binding(&r, i);
+    add_class_terms(&p, USE_UNIFY, &r, TERMS_CONS, binding, NO_SKIP);
+
+    for(size_t j = i + 1; j < r.bindings_len; j++)
+    {
+      tick(&step_count);
+      pairs_add(&p, rel, binding, read_binding(&r, j));
+    }
+  }
 
   return all_pairs_bound(q, &p);
 }
@@ -4262,7 +4398,7 @@ static overlap_t unify_step(query_t* q, rel_t rel, ast_t* a, ast_t* b)
   if((ra != NULL) && (rb != NULL))
   {
     if(ra == rb)
-      return OVERLAP_MAYBE;
+      return type_same_tree(a, b) ? OVERLAP_MAYBE : unify_linked(q, ra);
 
     return unify_classes(q, ra, rb);
   }
@@ -4360,14 +4496,15 @@ static bool method_shape_ok(ast_t* sub, ast_t* super)
 // One method of the sub type, reified with its type's type arguments, against
 // one method of an interface whose shape it matches (method_shape_ok).
 //
-// A method type parameter is universally quantified. While a comparison is
-// in progress, its method type parameters have no union-find node, and every
+// A method type parameter is universally quantified. While a comparison is in
+// progress, node_of gives no node for its method type parameters, and every
 // relation step that reaches one gives MAYBE, so a NO found here doesn't
-// depend on what they are and holds for every instantiation of them. They
-// stay out of the substitution because reify_method_def's copies of a method
-// can refer to the same type parameter definitions, either the originals or
+// depend on what they are and holds for every instantiation of them. They stay
+// out of the substitution because reify_method_def's copies of a method can
+// refer to the same type parameter definitions, either the originals or
 // renamed copies, so a binding made in one comparison of a method would carry
-// into another comparison of the same method.
+// into another comparison of the same method. A binding made before the
+// comparison can still name one (see opaque_placeholder).
 //
 // Unlike subtype.c's method comparisons, this doesn't set
 // opt->check.comparing_methods. The flag changes only how subtype.c reads
@@ -5089,8 +5226,8 @@ typedef struct isect_members_t
 // The members of an intersection with bound type parameters followed and
 // nested intersections flattened. False if a member isn't a nominal type,
 // such as an unbound type parameter: its methods are unknown. False also if a
-// binding reaches its own class again, which unify_var and unify_classes
-// never let happen.
+// binding reaches its own class again: `A = (A & T)` would only say that A is
+// a subtype of T, so A could have methods that T doesn't.
 static bool flatten_isect(query_t* q, ast_t* t, isect_members_t* m);
 
 // The binding the walk takes for the class `r`, which has `len` bindings.
@@ -5446,8 +5583,8 @@ static overlap_t sub_step(query_t* q, ast_t* a, ast_t* b)
 // parameter or an intersection, shared_value puts in its place those types,
 // and theirs in turn, and relates the set S of types that results: one value
 // must have every type in S. S is a set, sorted by cmp_type, and holds a type
-// that is the same as another once. A type parameter with no union-find node
-// can be any type, so it adds no type to S.
+// that is the same as another once. A type parameter for which node_of gives
+// no node can be any type, so it adds no type to S.
 //
 // One value can have every type in S only if every two types in S overlap,
 // and if, for each union U in S, some member of U overlaps every other type
@@ -5481,8 +5618,8 @@ static overlap_t sub_step(query_t* q, ast_t* a, ast_t* b)
 //
 // The rows depend only on S, so neither the order of the step's two types nor
 // the order of the members of an intersection or of the classes that S reads
-// changes the result or the work. A type added to S can only turn MAYBE into
-// NO, never the reverse: it adds a row, and a conjunct to each alternative of
+// changes the result or the work. A type added to S never turns a NO into
+// another result: it adds a row, and a conjunct to each alternative of
 // each union's row, and a conjunction with more conjuncts, or a disjunction
 // whose alternatives have more conjuncts, gives NO wherever it gave NO
 // before. So the step reads the substitution monotonically: a new binding or
@@ -6040,6 +6177,32 @@ static void dependents_remove(ctx_t* ctx, memo_entry_t* e)
   e->list_frame = NO_FRAME;
 }
 
+// Sets e's read set to what the frame f read, with the current versions.
+static void copy_reads(memo_entry_t* e, frame_t* f)
+{
+  e->reads = NULL;
+  e->count = (f->reads == NULL) ? 0 : overlap_reads_size(f->reads);
+
+  if(e->count == 0)
+    return;
+
+  // Copying the read set takes time and memory in proportion to its size.
+  tick_n(&validation_count, e->count);
+  e->reads = (read_t*)ponyint_pool_alloc_size(e->count * sizeof(read_t));
+  size_t i = HASHMAP_BEGIN;
+  size_t k = 0;
+  read_key_t* r;
+
+  while((r = overlap_reads_next(f->reads, &i)) != NULL)
+  {
+    e->reads[k].key = r;
+    e->reads[k].version = key_version(r);
+    k++;
+  }
+
+  pony_assert(k == e->count);
+}
+
 static void memo_put(query_t* q, size_t hash, frame_t* f, overlap_t result,
   bool with_deps)
 {
@@ -6092,8 +6255,7 @@ static void memo_put(query_t* q, size_t hash, frame_t* f, overlap_t result,
   }
 
   e->result = result;
-  e->reads = NULL;
-  e->count = (f->reads == NULL) ? 0 : overlap_reads_size(f->reads);
+  e->outside_only = f->outside_only && (result != OVERLAP_NO);
   e->deps = NULL;
   e->dep_count = with_deps ? f->dep_len : 0;
 
@@ -6110,30 +6272,22 @@ static void memo_put(query_t* q, size_t hash, frame_t* f, overlap_t result,
     dependents_add(ctx, e);
   }
 
-  if(e->count == 0)
-    return;
-
-  // Copying the read set takes time and memory in proportion to its size.
-  tick_n(&validation_count, e->count);
-  e->reads = (read_t*)ponyint_pool_alloc_size(e->count * sizeof(read_t));
-  size_t i = HASHMAP_BEGIN;
-  size_t k = 0;
-  read_key_t* r;
-
-  while((r = overlap_reads_next(f->reads, &i)) != NULL)
-  {
-    e->reads[k].key = r;
-    e->reads[k].version = key_version(r);
-    k++;
-  }
-
-  pony_assert(k == e->count);
+  copy_reads(e, f);
 }
 
-// Whether a remembered result holds in the current state and stack. Every
-// part of the read set is checked.
-static bool memo_valid(ctx_t* ctx, memo_entry_t* e)
+// Whether a remembered result holds here, in the current state and stack.
+// Every part of the read set is checked.
+static bool memo_valid(query_t* q, memo_entry_t* e)
 {
+  ctx_t* ctx = q->ctx;
+
+  if(e->outside_only && (q->alternatives > 0))
+  {
+    // An acyclic query has no such entry, so it would use the result.
+    q->differs = true;
+    return false;
+  }
+
   if(e->dep_count > 0)
   {
     // Frames leave the stack innermost first, so while the last frame the
@@ -6161,14 +6315,22 @@ static bool memo_valid(ctx_t* ctx, memo_entry_t* e)
 
 // Remembered results.
 //
-// A result depends on the pair, on the state of the classes it read, and,
-// through revisits and the guard, on the frames in progress. A frame's read
-// set holds the link of every union-find node on every find path that it or
-// a frame inside it walked, the bindings of every class whose bindings they
-// used, and the read sets of the remembered results they used. An entry
-// stores the version of each part it read when the frame finished, and it is
-// used again only while every one of those versions is unchanged, so the
-// classes it read are in the same state.
+// A result depends on the pair, on the state of the classes it read, on
+// whether an alternative is in progress, and, through revisits and the guard,
+// on the frames in progress. A frame's read set holds the link of every
+// union-find node on every find path that it or a frame inside it walked, the
+// bindings of every class whose bindings they used, and the read sets of the
+// remembered results they used. An entry stores the version that each part it
+// read had when the frame finished, and it is used again only while every one
+// of those versions is unchanged, so the classes it read are in the same
+// state.
+//
+// A frame also records whether its result holds only outside of the
+// alternatives of disjunctions, because it leaves a pair of linked classes to
+// the steps that gave them their bindings (see unify_linked). Such an entry
+// isn't used inside an alternative. A NO always holds. An entry made inside an
+// alternative holds outside too: inside, unify_linked relates more pairs, and
+// each of them holds in every solution.
 //
 // A frame also records which frames below it its result depends on: the
 // frame a revisit reached, the frames the guard counted when it stopped a
@@ -6187,7 +6349,7 @@ static bool memo_valid(ctx_t* ctx, memo_entry_t* e)
 //   innermost of those frames is still in progress, so the revisits and guard
 //   stops it rests on would happen again.
 //   When that frame ends, settle_dependents frees the entry, or makes it rest
-//   on that frame's own frames.
+//   on that frame's own frames and on what that frame read.
 //
 // Neither kind of entry can turn a result into a false NO: a NO entry is a
 // proof wherever it is used, and the other entries hold no NO. A result found
@@ -6216,10 +6378,35 @@ static bool memo_valid(ctx_t* ctx, memo_entry_t* e)
 // types and the definitions they reach name, so the merges add at most that
 // many operations to each counted step.
 
-// e's frames with the deepest one, f at `depth`, replaced by f's own frames.
-static void promote(ctx_t* ctx, memo_entry_t* e, frame_t* f, size_t depth)
+// Makes e, whose deepest frame is f at `depth`, rest on f's own frames
+// instead, and on what f read, which includes what e read. False if something
+// that e read has changed, as when e was made in an alternative that has
+// ended. Then e can't be used again.
+static bool promote(ctx_t* ctx, memo_entry_t* e, frame_t* f, size_t depth)
 {
   pony_assert(e->deps[e->dep_count - 1].index == depth);
+
+  // Counts the whole read set at once, so the count doesn't depend on the
+  // order of the reads.
+  tick_n(&validation_count, e->count);
+
+  for(size_t i = 0; i < e->count; i++)
+  {
+    size_t index = HASHMAP_UNKNOWN;
+    pony_assert((f->reads != NULL) &&
+      (overlap_reads_get(f->reads, e->reads[i].key, &index) != NULL));
+    (void)index;
+
+    if(key_version(e->reads[i].key) != e->reads[i].version)
+      return false;
+  }
+
+  if(e->reads != NULL)
+    ponyint_pool_free_size(e->count * sizeof(read_t), e->reads);
+
+  copy_reads(e, f);
+  pony_assert(!e->outside_only || f->outside_only);
+  e->outside_only = f->outside_only;
   size_t old_count = e->dep_count;
   size_t cap = (old_count - 1) + f->dep_len;
   dep_t* deps = NULL;
@@ -6271,15 +6458,18 @@ static void promote(ctx_t* ctx, memo_entry_t* e, frame_t* f, size_t depth)
 
   if(count > 0)
     dependents_add(ctx, e);
+
+  return true;
 }
 
-// Settles the remembered results that rest on the frame f at `depth`, which
-// is ending. They hold only while f is in progress, so each is freed, unless
-// f ended with MAYBE or INDETERMINATE and the trail where it started, and no
-// limit stopped the query. Then f itself holds wherever its own frames are in
-// progress, and so does each result that rests on f, which then rests on f's
-// frames instead. None of these results is NO, so this can't make a result a
-// false NO.
+// Settles the remembered results that rest on the frame f at `depth`, which is
+// ending. They hold only while f is in progress, so each is freed, unless f
+// ended with MAYBE or INDETERMINATE and the trail where it started, and no
+// limit stopped the query. When f ended that way, f itself holds wherever its
+// own frames are in progress and what it read hasn't changed. So does each
+// result that rests on f, which then rests on f's frames and reads instead.
+// None of these results is NO, so this can't make a result a false NO. An
+// entry is also freed if something that it read has changed.
 static void settle_dependents(ctx_t* ctx, frame_t* f, size_t depth,
   bool promotes)
 {
@@ -6288,11 +6478,8 @@ static void settle_dependents(ctx_t* ctx, frame_t* f, size_t depth,
     memo_entry_t* e = f->dependents[--f->dependents_len];
     e->list_frame = NO_FRAME;
 
-    if(promotes)
-    {
-      promote(ctx, e, f, depth);
+    if(promotes && promote(ctx, e, f, depth))
       continue;
-    }
 
     memo_entry_t key;
     memset(&key, 0, sizeof(memo_entry_t));
@@ -6371,6 +6558,9 @@ static void stack_pop(query_t* q, size_t hash, overlap_t result)
   }
 
   frame_t* parent = &ctx->frames[depth - 1];
+
+  if(f->outside_only)
+    parent->outside_only = true;
 
   // depend() records for the innermost frame, which is now the parent.
   for(size_t i = 0; i < f->dep_len; i++)
@@ -6572,7 +6762,7 @@ static overlap_t relate(query_t* q, rel_t rel, ast_t* a, ast_t* b)
 
   if(e != NULL)
   {
-    bool valid = memo_valid(ctx, e);
+    bool valid = memo_valid(q, e);
 
     if(limit_hit)
       return OVERLAP_INDETERMINATE;
@@ -6588,6 +6778,12 @@ static overlap_t relate(query_t* q, rel_t rel, ast_t* a, ast_t* b)
       for(size_t i = 0; i < e->dep_count; i++)
         depend(ctx, e->deps[i].index);
 
+      if(e->outside_only)
+      {
+        pony_assert(ctx->frame_len > 0);
+        ctx->frames[ctx->frame_len - 1].outside_only = true;
+      }
+
       return e->result;
     }
   }
@@ -6602,6 +6798,8 @@ static overlap_t relate(query_t* q, rel_t rel, ast_t* a, ast_t* b)
 
   // A revisit assumes the pair holds. The frames above the revisited one now
   // rest on that assumption.
+  size_t smaller = 0;
+
   for(size_t i = 0; i < bucket->len; i++)
   {
     if(!tick(&scan_count))
@@ -6613,7 +6811,12 @@ static overlap_t relate(query_t* q, rel_t rel, ast_t* a, ast_t* b)
     // pairs takes time in proportion to their size, so such a frame counts
     // as that many frames examined.
     if(ctx->frames[idx].size != size)
+    {
+      if(ctx->frames[idx].size < size)
+        smaller++;
+
       continue;
+    }
 
     if(!tick_n(&scan_count, size - 1))
       return OVERLAP_INDETERMINATE;
@@ -6630,10 +6833,17 @@ static overlap_t relate(query_t* q, rel_t rel, ast_t* a, ast_t* b)
 
   stack_push(ctx, rel, derived, a, b, size, bucket);
 
-  bool expands = ((ast_id(na) == TK_NOMINAL) && (ast_id(nb) == TK_NOMINAL)) ||
+  bool nominals = (ast_id(na) == TK_NOMINAL) && (ast_id(nb) == TK_NOMINAL);
+  bool only_typeargs = nominals && !q->acyclic && (nominal_def(na) != NULL) &&
+    (nominal_def(na) == nominal_def(nb)) && !is_interface(na);
+  bool expands = (nominals && !only_typeargs) ||
     ((rel == REL_SUB) && (ast_id(na) == TK_ISECTTYPE) && is_interface(nb));
 
   overlap_t r;
+
+  // The guard would stop this step in an acyclic query (see guard_trips).
+  if(only_typeargs && (smaller >= GUARD_LIMIT))
+    q->differs = true;
 
   if(expands && guard_trips(ctx))
     r = OVERLAP_INDETERMINATE;
@@ -6648,24 +6858,27 @@ static overlap_t relate(query_t* q, rel_t rel, ast_t* a, ast_t* b)
   return r;
 }
 
-// Starts the counts and limits of a call. The caller must clear query_running
-// when it ends.
+// Starts the counts of a call. The caller must clear query_running when it
+// ends.
 static void query_begin(void)
 {
   pony_assert(!query_running);
   query_running = true;
   counts_clear();
-  limit_hit = false;
-  active_limit = ((work_limit != 0) && (work_limit < OVERLAP_BUDGET)) ?
-    work_limit : OVERLAP_BUDGET;
 }
 
-overlap_t could_overlap(ast_t* a, ast_t* b, pass_opt_t* opt)
+// Runs a query with a budget of its own. Sets *differs to whether it did
+// something that an acyclic query wouldn't.
+static overlap_t run_query(ast_t* a, ast_t* b, pass_opt_t* opt,
+  bool acyclic, bool* differs)
 {
-  query_begin();
+  limit_hit = false;
+  active_limit = counts_total() + (((work_limit != 0) &&
+    (work_limit < OVERLAP_BUDGET)) ? work_limit : OVERLAP_BUDGET);
   query_t q;
   memset(&q, 0, sizeof(query_t));
   q.opt = opt;
+  q.acyclic = acyclic;
   note_narrowings(&q, a);
   note_narrowings(&q, b);
   ast_t* sa = counted_canon(&q, a);
@@ -6692,7 +6905,34 @@ overlap_t could_overlap(ast_t* a, ast_t* b, pass_opt_t* opt)
     r = OVERLAP_INDETERMINATE;
 
   pony_assert(q.depth == 0);
+  *differs = q.differs;
   query_free(&q);
+  return r;
+}
+
+overlap_t could_overlap(ast_t* a, ast_t* b, pass_opt_t* opt)
+{
+  query_begin();
+  bool differs;
+  overlap_t r = run_query(a, b, opt, false, &differs);
+
+  // The steps that an acyclic query leaves out can give more proofs, but they
+  // can also hide one. They can use up a limit before the query reaches the
+  // part that rules out the pair. They can also make a later binding
+  // recursive, or make it reach a method type parameter in progress, and
+  // unify_var can then leave it out. An acyclic query can still find such a
+  // proof, and a NO is a proof in both.
+  if((r != OVERLAP_NO) && differs)
+  {
+    bool hit = limit_hit;
+
+    if(run_query(a, b, opt, true, &differs) == OVERLAP_NO)
+      r = OVERLAP_NO;
+
+    // A MAYBE comes from a first run that no limit stopped.
+    limit_hit = hit || (limit_hit && (r == OVERLAP_INDETERMINATE));
+  }
+
   query_running = false;
   return r;
 }
@@ -6719,7 +6959,8 @@ int overlap_cmp_type(ast_t* a, ast_t* b, pass_opt_t* opt)
 {
   pony_assert(!query_running);
 
-  // Building keys can set limit_hit, which the last query's result reports.
+  // Building keys can set limit_hit, which overlap_limit_hit reports for the
+  // last call.
   bool hit = limit_hit;
   query_t q;
   memset(&q, 0, sizeof(query_t));
