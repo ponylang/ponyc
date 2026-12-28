@@ -430,6 +430,46 @@ TEST_P(CodegenFFIExtensionTest, BareFunctionResultsAndFunctionPointerArguments)
   EXPECT_EQ(found, GetParam().rv64 ? "szzs" : "szz-");
 }
 
+// A value pattern can call a bare `eq` with more parameters than the pattern
+// has arguments.
+TEST_P(CodegenFFIExtensionTest, BareEqOfAValuePattern)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun @eq(a: U8, b: I8 = -1, c: Bool = true, d: U16 = 1, e: I32 = 2,\n"
+    "    f: U64 = 3): Bool => true\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    match U8(1) | P => None end";
+
+  TEST_COMPILE(src);
+
+  reach_type_t* t = reach_type_name(compile->reach, "P", &opt);
+  reach_method_t* m = reach_method(t, TK_AT, stringtab(opt.strtab, "eq"), NULL,
+    &opt);
+  LLVMValueRef eq = ((compile_method_t*)m->c_method)->func;
+
+  unsigned zeroext = LLVMGetEnumAttributeKindForName("zeroext", 7);
+  unsigned signext = LLVMGetEnumAttributeKindForName("signext", 7);
+
+  DO(for_calls(LLVMGetValueName(eq), 6, [&](LLVMValueRef call)
+  {
+    std::string found;
+
+    for(unsigned i = 1; i <= 6; i++)
+    {
+      if(LLVMGetCallSiteEnumAttribute(call, i, zeroext) != nullptr)
+        found += 'z';
+      else if(LLVMGetCallSiteEnumAttribute(call, i, signext) != nullptr)
+        found += 's';
+      else
+        found += '-';
+    }
+
+    EXPECT_EQ(found, GetParam().rv64 ? "zszzs-" : "zszz--");
+  }));
+}
+
 // C can call a method through the address that `addressof` gives. If the
 // receiver isn't concrete, any type's method in the slot can be the one.
 TEST_P(CodegenFFIExtensionTest, MethodAddressResults)
