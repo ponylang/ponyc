@@ -1502,6 +1502,7 @@ static const char* const owner_prelude =
   "  fun tag take_trn(x: X trn) => None\n"
   "  fun box box_take_trn(x: X trn) => None\n"
   "  fun tag take_default(o: (O ref | None) = None) => None\n"
+  "  fun tag set_w() => None\n"
   "interface Mover\n"
   "  fun ref move()\n"
   "trait I\n"
@@ -1510,10 +1511,14 @@ static const char* const owner_prelude =
   "  fun tag take(o: O ref) => o.move()\n"
   "trait J\n"
   "class IJ is (I & J)\n"
+  "class W\n"
+  "  fun ref set_w() => None\n"
+  "  fun tag take_trn(x: X trn) => None\n"
   "class O\n"
   "  var i: X iso = X\n"
   "  var t: X trn = X\n"
   "  var u: (X iso | X trn) = recover iso X end\n"
+  "  var w: (X iso | W trn) = recover iso X end\n"
   "  var pair: (X iso, U8) = (recover iso X end, 1)\n"
   "  var j: (I iso & J iso) = recover iso IJ end\n"
   "  var v: (X val | None) = None\n"
@@ -1578,7 +1583,8 @@ TEST_F(ChainTest, Chain_NonEphemeralReceiverIsKeptIfItCannotBeMoved)
     "u.>tag_method(1).set()",
     "pair._1.>tag_method(1).set()",
     "j.>tag_method(1).set()",
-    "let l: (X tag | X trn) = u.>take_trn(recover trn X end)",
+    // The X can be a tag, but `set_w` needs a W that isn't a box.
+    "w.>take_trn(recover trn X end).set_w()",
     "let l: X iso = X; l.>take(this).set()",
     "let l: X iso = X; (l.>take(this)).>take(this).set()",
     "var l: X trn = X; l.>box_take(this).>ref_method().set()"})
