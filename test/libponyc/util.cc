@@ -504,6 +504,12 @@ void PassTest::test_compile(const char* src, const char* pass)
 }
 
 
+void PassTest::test_compile_or_error(const char* src, const char* pass)
+{
+  DO(build_module(pass, src, _first_pkg_path, false, NULL, false));
+}
+
+
 void PassTest::test_compile_resume(const char* pass)
 {
   DO(build_module(pass, NULL, NULL, true, NULL, true));

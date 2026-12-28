@@ -106,6 +106,9 @@ static reach_type_t* add_unused_type(reach_t* r, ast_t* type,
 
 static bool use_specialization(deferred_reification_t* fun, pass_opt_t* opt);
 
+static bool bind_member_typeargs(deferred_reification_t* fun,
+  ast_t* typeargs, pass_opt_t* opt);
+
 static const char* make_type_mangle(ast_t* type, pass_opt_t* opt);
 
 static reach_type_t* reachable_method(reach_t* r, deferred_reification_t* reify,
@@ -762,14 +765,10 @@ static callable_t* new_callable(deferred_reification_t* fun, bool bare,
 
     if(ok)
     {
-      deferred_reify_add_method_typeparams(fun, typeparams, typeargs, opt);
-      ast_t* r_typeparams = deferred_reify(fun, typeparams, opt);
-
       // A member of an intersection whose method needs a concrete type argument
       // still counts: the object's own method accepts `typeargs`, because
       // another member's does, and it's a subtype of both.
-      ok = typeargs_meet_constraints(r_typeparams, typeargs, opt);
-      ast_free_unattached(r_typeparams);
+      ok = bind_member_typeargs(fun, typeargs, opt);
     }
   }
 
@@ -2943,10 +2942,10 @@ static ast_t* select_specialization(deferred_reification_t* fun,
 
       if(undecided != NULL)
       {
+        *undecided_out = true;
+
         if(report_undecided)
           report_undecided_iftype(spec_fun, undecided, opt);
-        else if(undecided_out != NULL)
-          *undecided_out = true;
       }
 
       deferred_reify_free(spec_fun);
@@ -2957,10 +2956,10 @@ static ast_t* select_specialization(deferred_reification_t* fun,
 
       if(undecided != NULL)
       {
+        *undecided_out = true;
+
         if(report_undecided)
           report_undecided_iftype(fun, undecided, opt);
-        else if(undecided_out != NULL)
-          *undecided_out = true;
       }
     }
 
@@ -2973,36 +2972,93 @@ static ast_t* select_specialization(deferred_reification_t* fun,
   return NULL;
 }
 
+// Whether `typeargs`, the method type arguments of `fun`, meet its constraints.
+static bool typeargs_meet_fun_constraints(deferred_reification_t* fun,
+  ast_t* typeargs, pass_opt_t* opt)
+{
+  if(typeargs == NULL)
+    return true;
+
+  ast_t* r_typeparams = deferred_reify(fun, ast_childidx(fun->ast, 2), opt);
+  bool ok = typeargs_meet_constraints(r_typeparams, typeargs, opt);
+  ast_free_unattached(r_typeparams);
+  return ok;
+}
+
+#ifndef PONY_NDEBUG
+// Whether the traits pass found that no call selects `fun`, the default method,
+// or a specialization if `specialized`.
+//
+// The traits pass only considers type arguments that meet the constraints. For
+// a generic call on an intersection, reach can also add a member's method whose
+// constraints the type arguments don't meet. The body and the types of that
+// method can then have a generic type with type arguments that don't meet the
+// constraints of that type. For both, the result is false.
+static bool is_never_selected(deferred_reification_t* fun, bool specialized,
+  pass_opt_t* opt)
+{
+  uint32_t flags = specialized ? AST_FLAG_NEVER_HOLDS :
+    AST_FLAG_OVERRIDDEN_DEFAULT;
+
+  // See guard_typeargs_t for type arguments that aren't concrete.
+  if(specialized && !has_abstract_typearg(fun->type_typeargs) &&
+    !has_abstract_typearg(fun->method_typeargs))
+    flags |= AST_FLAG_COVERED_SHARED;
+
+  if(!ast_checkflag(fun->ast, flags) ||
+    !typeargs_meet_fun_constraints(fun, fun->method_typeargs, opt))
+    return false;
+
+  if(fun->type_typeargs == NULL)
+    return true;
+
+  ast_t* r_typeparams = deferred_reify(fun, fun->type_typeparams, opt);
+  bool ok = typeargs_meet_constraints(r_typeparams, fun->type_typeargs, opt);
+  ast_free_unattached(r_typeparams);
+  return ok;
+}
+#endif
+
 // Makes `fun` the specialization that its type arguments select. Returns false
 // if there isn't one. When `report_undecided` is false, undecided guards set
 // `*undecided_out` without reporting compile errors.
 static bool use_specialization_ex(deferred_reification_t* fun,
   bool report_undecided, bool* undecided_out, pass_opt_t* opt)
 {
-  ast_t* spec = select_specialization(fun, report_undecided, undecided_out,
-    opt);
+  bool undecided = false;
+  ast_t* spec = select_specialization(fun, report_undecided, &undecided, opt);
 
-  if(spec == NULL)
-    return false;
+  if(undecided && (undecided_out != NULL))
+    *undecided_out = true;
 
-  fun->ast = spec;
-
-  // The specialization may name its type parameters differently from the
-  // default (e.g. B instead of A). Rebind so that deferred_reify on the
-  // specialization's param/result types substitutes correctly.
-  if(fun->method_typeparams != NULL)
+  if(spec != NULL)
   {
-    ast_t* spec_typeparams = ast_childidx(spec, 2);
-    ast_t* old_typeargs = fun->method_typeargs;
-    fun->method_typeargs = NULL;
-    ast_free_unattached(fun->method_typeparams);
-    fun->method_typeparams = NULL;
-    deferred_reify_add_method_typeparams(fun, spec_typeparams, old_typeargs,
-      opt);
-    ast_free_unattached(old_typeargs);
+    fun->ast = spec;
+
+    // The specialization may name its type parameters differently from the
+    // default (e.g. B instead of A). Rebind so that deferred_reify on the
+    // specialization's param/result types substitutes correctly.
+    if(fun->method_typeparams != NULL)
+    {
+      ast_t* spec_typeparams = ast_childidx(spec, 2);
+      ast_t* old_typeargs = fun->method_typeargs;
+      fun->method_typeargs = NULL;
+      ast_free_unattached(fun->method_typeparams);
+      fun->method_typeparams = NULL;
+      deferred_reify_add_method_typeparams(fun, spec_typeparams, old_typeargs,
+        opt);
+      ast_free_unattached(old_typeargs);
+    }
   }
 
-  return true;
+#ifndef PONY_NDEBUG
+  // A guard that can't be decided counts as one that doesn't hold. So the
+  // selection can be wrong then, and the caller doesn't use it or there is an
+  // error.
+  pony_assert(undecided || !is_never_selected(fun, spec != NULL, opt));
+#endif
+
+  return spec != NULL;
 }
 
 static bool use_specialization(deferred_reification_t* fun, pass_opt_t* opt)
@@ -3065,31 +3121,15 @@ static bool takes_typearg_count(deferred_reification_t* fun, ast_t* typeargs)
     ((typeargs != NULL) ? ast_childcount(typeargs) : 0);
 }
 
-// Whether m's type arguments meet the constraints of m->fun.
-static bool meets_constraints(reach_method_t* m, pass_opt_t* opt)
-{
-  if(m->typeargs == NULL)
-    return true;
-
-  ast_t* r_typeparams = deferred_reify(m->fun, ast_childidx(m->fun->ast, 2),
-    opt);
-  bool ok = typeargs_meet_constraints(r_typeparams, m->typeargs, opt);
-  ast_free_unattached(r_typeparams);
-  return ok;
-}
-
 static bool bind_member_typeargs(deferred_reification_t* fun,
   ast_t* typeargs, pass_opt_t* opt)
 {
   if(typeargs == NULL)
     return true;
 
-  ast_t* typeparams = ast_childidx(fun->ast, 2);
-  deferred_reify_add_method_typeparams(fun, typeparams, typeargs, opt);
-  ast_t* r_typeparams = deferred_reify(fun, typeparams, opt);
-  bool ok = typeargs_meet_constraints(r_typeparams, typeargs, opt);
-  ast_free_unattached(r_typeparams);
-  return ok;
+  deferred_reify_add_method_typeparams(fun, ast_childidx(fun->ast, 2),
+    typeargs, opt);
+  return typeargs_meet_fun_constraints(fun, typeargs, opt);
 }
 
 // Fails silently on constraint failure or undecided `iftype` guards so callers
@@ -3244,10 +3284,8 @@ static reach_method_t* add_rmethod(reach_t* r, reach_type_t* t,
       bool specialized = use_specialization(fun, opt);
       m->typeargs = fun->method_typeargs;
 
-      // In a concrete type, only a specialization with AST_FLAG_CANT_RUN
-      // can lack a body. Only a type argument that isn't concrete
-      // (ponylang/ponyc#8126) selects one with AST_FLAG_COVERED_SHARED. Nothing
-      // should select one with AST_FLAG_NEVER_HOLDS.
+      // In a concrete type, only a specialization with AST_FLAG_CANT_RUN can
+      // lack a body.
       bool concrete = (t->underlying == TK_PRIMITIVE) ||
         (t->underlying == TK_STRUCT) || (t->underlying == TK_CLASS) ||
         (t->underlying == TK_ACTOR);
@@ -3315,7 +3353,8 @@ static reach_method_t* add_rmethod(reach_t* r, reach_type_t* t,
     if(!is_abstract(t) ||
       (!needs_concrete_typearg(ast_childidx(m->fun->ast, 2), m->typeargs,
         opt) &&
-      ((cap != TK_AT) || !has_isect(t->ast) || meets_constraints(m, opt))))
+      ((cap != TK_AT) || !has_isect(t->ast) ||
+        typeargs_meet_fun_constraints(m->fun, m->typeargs, opt))))
       r->method_stack = reach_method_stack_push(r->method_stack, m);
 
     // Add the method to any subtypes.

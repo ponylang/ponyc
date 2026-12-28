@@ -94,6 +94,11 @@ protected:
   // Check that the given source compiles to the specified pass without error
   void test_compile(const char* src, const char* pass);
 
+  // Compile the given source to the specified pass, and accept an error. After
+  // an error, the program member is NULL. The module and file members are
+  // always NULL.
+  void test_compile_or_error(const char* src, const char* pass);
+
   // Check that the given source compiles to the specified pass without error.
   // Starts from an AST built in a previous call to test_compile
   void test_compile_resume(const char* src);

@@ -50,6 +50,7 @@ add_executable(libponyc.tests
     host.cc
     id.cc
     guard_bounds.cc
+    guard_oracle.cc
     iftype.cc
     inherited_literal.cc
     inherited_literal_compile.cc

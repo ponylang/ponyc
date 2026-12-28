@@ -8249,6 +8249,139 @@ TEST_F(CapSeriesTest, NestedArrowBoundsHoldAtEachInstantiation)
   ASSERT_GT(converted, (size_t)100);
 }
 
+// What a written `!` or `^` makes of a capability.
+static test_pair_t test_modify(test_pair_t t, token_id step)
+{
+  bool unique = (t.first == TK_ISO) || (t.first == TK_TRN);
+
+  if(!unique)
+    return t;
+
+  if(step == TK_EPHEMERAL)
+    return test_pair_t(t.first, TK_EPHEMERAL);
+
+  if(t.second == TK_EPHEMERAL)
+    return test_pair_t(t.first, TK_NONE);
+
+  return test_pair_t((t.first == TK_ISO) ? TK_TAG : TK_BOX, TK_NONE);
+}
+
+// The bounds of o->T, where T is a type parameter with a #send* or #any*
+// constraint and one or two of `!` and `^`, lie above and below what each
+// capability of the parameter gives. test_view uses the compiler's own rules
+// for a viewpoint, so this only tests the modifiers.
+TEST_F(CapSeriesTest, ModifiedStarBoundsHoldForEachCapability)
+{
+  const char* src =
+    "class O\n"
+    "class A\n"
+    "interface Arg[T: #any*]\n"
+    "primitive P\n"
+    "  fun f[Ui: O iso, Ut: O trn, Uf: O ref, Uv: O val, Ub: O box,\n"
+    "    Ur: O #read, Tss: A #send*, Tas: A #any*](\n"
+    "    ui: Ui, ut: Ut, uf: Uf, uv: Uv, ub: Ub, ur: Ur, tss: Arg[Tss],\n"
+    "    tas: Arg[Tas])\n"
+    "  => None";
+
+  TEST_COMPILE(src);
+
+  struct { const char* name; bool eph; } origins[] = {
+    {"ui", false}, {"ui", true}, {"ut", false}, {"ut", true}, {"uf", false},
+    {"uv", false}, {"ub", false}, {"ur", false}};
+  const std::vector<std::vector<token_id>> chains = {{TK_ALIASED},
+    {TK_EPHEMERAL}, {TK_ALIASED, TK_ALIASED}, {TK_ALIASED, TK_EPHEMERAL},
+    {TK_EPHEMERAL, TK_ALIASED}, {TK_EPHEMERAL, TK_EPHEMERAL}};
+  size_t checked = 0;
+
+  for(auto& o : origins)
+  {
+    ast_t* left = ast_dup(type_of(o.name));
+
+    if(o.eph)
+      type_set_eph(left, TK_EPHEMERAL);
+
+    for(const char* name : {"tss", "tas"})
+    {
+      ast_t* param = ast_child(ast_childidx(type_of(name), 2));
+      std::vector<test_pair_t> starts = test_members(param);
+      ASSERT_EQ((strcmp(name, "tss") == 0) ? (size_t)4 : (size_t)8,
+        starts.size());
+
+      for(auto& chain : chains)
+      {
+        ast_t* target = ast_dup(param);
+
+        for(token_id step : chain)
+          ASSERT_TRUE(type_apply_eph(target, cap_eph_op(step), target));
+
+        ast_t* arrow = make_test_arrow(left, target);
+        SCOPED_TRACE(ast_print_type(arrow, opt.strtab));
+        ast_t* upper = viewpoint_upper(arrow, &opt);
+        ast_t* lower = viewpoint_lower(arrow, &opt);
+        ASSERT_NE((void*)NULL, upper);
+        ASSERT_NE((void*)NULL, lower);
+
+        for(auto& start : starts)
+        {
+          test_pair_t t = start;
+
+          for(token_id step : chain)
+            t = test_modify(t, step);
+
+          for(auto& origin : test_members(left))
+          {
+            test_pair_t e;
+            ASSERT_TRUE(test_view(origin, t, &e));
+
+            for(ast_t* bound : {upper, lower})
+            {
+              token_id caps[CAP_SPLIT_MAX];
+              token_id ephs[CAP_SPLIT_MAX];
+              int count = 0;
+              cap_member_t k = {start.first,
+                is_cap_star(type_start_cap(bound)) ? start.second :
+                type_start_eph(bound)};
+              ASSERT_TRUE(cap_series_replay_split(bound, k, caps, ephs,
+                &count));
+              bool found = false;
+
+              for(int i = 0; i < count; i++)
+              {
+                found |= (bound == upper) ?
+                  is_cap_sub_cap(e.first, e.second, caps[i], ephs[i]) :
+                  is_cap_sub_cap(caps[i], ephs[i], e.first, e.second);
+              }
+
+              // An origin with one capability gives one result, and the bound
+              // has to be exactly that.
+              if(test_members(left).size() == 1)
+                found = (count == 1) && (test_pair_t(caps[0], ephs[0]) == e);
+
+              EXPECT_TRUE(found) << ((bound == upper) ? "upper " : "lower ") <<
+                ast_print_type(bound, opt.strtab) << " from " <<
+                token_id_desc(start.first) << " " << token_id_desc(start.second)
+                << " for " << token_id_desc(e.first) << " " <<
+                token_id_desc(e.second);
+              checked++;
+            }
+          }
+        }
+
+        ast_free_unattached(upper);
+        ast_free_unattached(lower);
+        ast_free_unattached(arrow);
+        ast_free_unattached(target);
+      }
+    }
+
+    ast_free_unattached(left);
+  }
+
+  // Ten origin capabilities, each with six chains on 4 + 8 capabilities, and
+  // two bounds.
+  ASSERT_EQ((size_t)1440, checked);
+}
+
 static bool test_pair_is_ephemeral_isolated(token_id cap, token_id eph)
 {
   cap_aliasing(&cap, &eph);
