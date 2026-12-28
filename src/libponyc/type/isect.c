@@ -25,6 +25,22 @@ typedef enum
   AMP_MEANINGS
 } amp_t;
 
+// What to check of the members of an intersection outside nominal types. Inside
+// them it's always everything.
+typedef enum
+{
+  RULES_ALL,
+
+  // Only what kind of type each member is.
+  RULES_KINDS,
+
+  // The same, and RULES_ALL for the type after a viewpoint follows. A union
+  // that can become one type there isn't an error yet.
+  RULES_KINDS_BEFORE_VIEW,
+
+  RULES_COUNT
+} isect_rules_t;
+
 typedef struct isect_check_t
 {
   pass_opt_t* opt;
@@ -32,12 +48,11 @@ typedef struct isect_check_t
   // Where to report an error, or NULL to report none.
   ast_t* at;
 
-  // The alias references and viewpoints already walked, without and with
-  // `kinds_only`, for each meaning of `&`.
-  alias_memo_t* walked[2][AMP_MEANINGS];
+  // The alias references and viewpoints already walked, for each set of rules
+  // and each meaning of `&`.
+  alias_memo_t* walked[RULES_COUNT][AMP_MEANINGS];
 
-  // Outside nominal types, check only what kind of type each member is.
-  bool kinds_only;
+  isect_rules_t rules;
 
   // Don't check the type arguments of nominal types.
   bool skip_typeargs;
@@ -443,8 +458,8 @@ static bool check_isect(isect_check_t* check, ast_t* isect)
 
   for(ast_t* m = first; ok && (m != NULL); m = ast_sibling(m))
   {
-    const char* kind = check->kinds_only ? forbidden_written_kind(m, opt) :
-      forbidden_kind(m);
+    const char* kind = (check->rules == RULES_KINDS_BEFORE_VIEW) ?
+      forbidden_written_kind(m, opt) : forbidden_kind(m);
 
     if(kind != NULL)
     {
@@ -472,7 +487,7 @@ static bool check_isect(isect_check_t* check, ast_t* isect)
       }
     }
 
-    if(check->kinds_only)
+    if(check->rules != RULES_ALL)
       continue;
 
     token_id caps[CAP_SPLIT_MAX];
@@ -696,7 +711,7 @@ static ast_t* viewpoint_around(ast_t* ref)
 static bool walk_viewed_alias(isect_check_t* check, ast_t* arrow, amp_t amp)
 {
   const void* ignored;
-  alias_memo_t* walked = check->walked[check->kinds_only][amp];
+  alias_memo_t* walked = check->walked[check->rules][amp];
 
   if(alias_memo_get(walked, arrow, &ignored))
     return true;
@@ -708,16 +723,19 @@ static bool walk_viewed_alias(isect_check_t* check, ast_t* arrow, amp_t amp)
     return false;
 
   // This also checks everything inside nominal types.
-  bool kinds_only = check->kinds_only;
-  check->kinds_only = true;
-  bool ok = walk(check, right, amp);
-  check->kinds_only = kinds_only;
+  isect_rules_t rules = check->rules;
 
-  if(!ok || kinds_only ||
+  if(rules == RULES_ALL)
+    check->rules = RULES_KINDS_BEFORE_VIEW;
+
+  bool ok = walk(check, right, amp);
+  check->rules = rules;
+
+  if(!ok || (rules != RULES_ALL) ||
     (check->defer_alias_params && typealias_param_in(arrow)))
     return ok;
 
-  ast_t* viewed = viewpoint_reduce(arrow, left, false, check->opt);
+  ast_t* viewed = typealias_view_keep_isects(arrow, check->opt);
 
   if(viewed == NULL)
     return true;
@@ -779,7 +797,7 @@ static bool walk(isect_check_t* check, ast_t* type, amp_t amp)
     {
       const void* ignored;
 
-      alias_memo_t* walked = check->walked[check->kinds_only][amp];
+      alias_memo_t* walked = check->walked[check->rules][amp];
 
       if(alias_memo_get(walked, type, &ignored))
         return true;
@@ -803,11 +821,12 @@ static bool walk(isect_check_t* check, ast_t* type, amp_t amp)
         return true;
 
       // A viewpoint doesn't change the capabilities inside a nominal type.
-      if(check->kinds_only)
+      if(check->rules != RULES_ALL)
       {
-        check->kinds_only = false;
+        isect_rules_t rules = check->rules;
+        check->rules = RULES_ALL;
         bool ok = walk(check, type, AMP_TYPE);
-        check->kinds_only = true;
+        check->rules = rules;
         return ok;
       }
 
@@ -831,8 +850,8 @@ static bool walk_with_memos(isect_check_t* check, ast_t* type, amp_t amp)
 {
   for(int i = 0; i < AMP_MEANINGS; i++)
   {
-    check->walked[0][i] = alias_memo_create();
-    check->walked[1][i] = alias_memo_create();
+    for(int j = 0; j < RULES_COUNT; j++)
+      check->walked[j][i] = alias_memo_create();
   }
 
   bool ok = walk(check, type, amp);
@@ -851,8 +870,8 @@ static bool walk_with_memos(isect_check_t* check, ast_t* type, amp_t amp)
 
   for(int i = 0; i < AMP_MEANINGS; i++)
   {
-    alias_memo_free(check->walked[0][i]);
-    alias_memo_free(check->walked[1][i]);
+    for(int j = 0; j < RULES_COUNT; j++)
+      alias_memo_free(check->walked[j][i]);
   }
 
   while(check->typeparams != NULL)
@@ -890,7 +909,7 @@ bool check_viewed_alias_isects(pass_opt_t* opt, ast_t* ref,
 {
   pony_assert(ast_id(ref) == TK_TYPEALIASREF);
   isect_check_t check = new_check(opt, ref);
-  check.kinds_only = true;
+  check.rules = RULES_KINDS;
   check.defer_alias_params = !in_alias_constraint;
   return walk_with_memos(&check, ref, AMP_TYPE);
 }

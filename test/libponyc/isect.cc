@@ -1760,11 +1760,30 @@ TEST_F(IsectTest, RecursiveAliasWithAUnionThatTheViewpointFolds)
   "interface J[A: Any #any]\n" \
   "  fun j()\n" \
   "type U[A: Any #any] is (J[A] iso | J[A] ref)\n" \
+  "interface AlsoI1\n" \
+  "  fun i1()\n" \
+  "type E is (I1 iso | AlsoI1 ref)\n" \
+  "type Both[A: Any #any, B: Any #any] is (A & B)\n" \
   "class X\n" \
   "  fun f(x: " type ") => None\n" MAIN
 
   VALID(FOLDED("Array[val->(I1 ref & ref->U[N])]"));
   VALID(FOLDED("Array[val->((I1 ref & U[U8]) | N)]"));
+
+  // Both members are the same union, and the viewpoint doesn't make it one
+  // type.
+  INVALID(FOLDED("val->Both[E, E]"),
+    KIND("(I1 iso | AlsoI1 ref)", "a union type"));
+  INVALID(FOLDED("this->Both[U[U8], U[U8]]"),
+    KIND("(J[U8 val] iso | J[U8 val] ref)", "a union type"));
+
+  // One error after the viewpoint, and one before it.
+  TearDown();
+  SetUp();
+  const char* errs[] = {KIND("(I1 val | AlsoI1 val)", "a union type"),
+    KIND("(I1 iso | AlsoI1 ref)", "a union type"), NULL};
+  DO(test_expected_errors(FOLDED("Array[val->(Both[E, E] | N)]"), "verify",
+    errs));
 #undef FOLDED
 }
 
