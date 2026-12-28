@@ -1,6 +1,0 @@
-both 2
-both 2
-both 3
-both 2
-only 3
-not a _T

@@ -1,0 +1,123 @@
+ambiguous-method-default-argument-of-specialization: 7
+ambiguous-method-default-argument-of-specialization: 7
+ambiguous-method-default-argument-of-specialization: 7
+ambiguous-method-default-argument-of-specialization: 7
+combined-traits-with-other-default-arguments: 5 5 5 5 5 5 5 1 1
+combined-traits-with-other-default-arguments: 6 6 6 6 6 6 6 1 1
+combined-traits-with-other-default-arguments: 8 8 8 8 8 8 8 1 1
+combined-traits-with-other-default-arguments: 55 55
+default-argument-iftype-in-generic-caller: ok
+default-argument-local-name-in-caller: ok
+default-argument-of-an-alias-in-an-intersection: 9
+default-argument-of-an-alias-in-an-intersection: 9
+default-argument-of-an-alias-in-an-intersection: 9
+default-argument-of-an-alias-in-an-intersection: 9
+default-argument-of-an-alias-in-an-intersection: 9
+default-argument-of-an-alias-in-an-intersection: 9
+default-argument-of-method-from-two-traits: guarded first 0
+default-argument-of-method-from-two-traits: plain first 0
+default-argument-of-method-from-two-traits: guarded last 0
+default-argument-of-method-from-two-traits: plain last 0
+default-argument-of-method-from-two-traits: guarded same 0
+default-argument-of-method-from-two-traits: plain same 0
+default-argument-of-method-from-two-traits: two sets 0
+default-argument-of-method-from-two-traits: covered 0
+default-argument-of-method-from-two-traits: plain covered 0
+default-argument-of-method-from-two-traits: covered two sets 0
+default-argument-of-method-from-two-traits: covered last 0
+default-argument-of-method-from-two-traits: direct 0
+default-argument-of-method-from-two-traits: plain direct 0
+default-argument-of-method-from-two-traits: through 0
+default-argument-of-method-from-two-traits: plain through 0
+default-argument-of-method-from-two-traits: far 0
+default-argument-of-method-from-two-traits: plain far 0
+default-argument-of-method-from-two-traits: last no body 0
+default-argument-of-one-intersection-member: both 2
+default-argument-of-one-intersection-member: both 2
+default-argument-of-one-intersection-member: both 3
+default-argument-of-one-intersection-member: both 2
+default-argument-of-one-intersection-member: only 3
+default-argument-of-one-intersection-member: not a _T
+default-argument-of-one-intersection-member-differing-in-ephemerality: both 2
+default-argument-of-one-intersection-member-differing-in-ephemerality: only 3
+default-argument-of-one-intersection-member-differing-in-ephemerality: only 3
+default-argument-of-receivers-own-method-many-parameters: 136288
+default-argument-of-receivers-own-method-many-parameters: 142415
+default-argument-of-receivers-own-method-many-parameters: 203288
+default-argument-of-receivers-own-method-many-parameters: 212415
+default-argument-of-selected-specialization: 11 11
+default-argument-of-selected-specialization: 100 100
+default-argument-of-selected-specialization: 3 3
+default-argument-of-selected-specialization: 2 2
+default-argument-of-selected-specialization: 100 100
+default-argument-of-selected-specialization: 7 100
+default-argument-of-selected-specialization: 8 100
+default-argument-of-type-differing-from-unused-type-in-ephemerality: 2
+default-argument-of-type-differing-from-unused-type-in-ephemerality: 1
+default-argument-of-types-differing-in-ephemerality-class: 7
+default-argument-of-types-differing-in-ephemerality-class: 1
+default-argument-of-types-differing-in-ephemerality-interface: 7
+default-argument-of-types-differing-in-ephemerality-interface: 1
+default-argument-of-types-differing-in-ephemerality-trait: 7
+default-argument-of-types-differing-in-ephemerality-trait: 1
+extra-default-argument-in-generic-code: 2
+extra-default-argument-in-generic-code: 2
+extra-default-argument-in-generic-code: 9
+extra-default-argument-in-generic-code: 2
+extra-default-argument-in-generic-code: 29
+extra-default-argument-in-intersection: 6
+extra-default-argument-in-intersection: 63
+extra-default-argument-of-constructor: 4
+extra-default-argument-of-eq-in-generic-match: true
+extra-default-argument-of-eq-in-generic-match: false
+extra-default-argument-of-eq-in-match: yesno
+extra-default-argument-of-inferred-member: 11
+extra-default-argument-of-intersection-in-union: 0055
+extra-default-argument-of-operator: 6
+extra-default-argument-of-operator: 10
+extra-default-argument-shapes: 1
+extra-default-argument-shapes: error
+extra-default-argument-shapes: 1 error
+extra-default-argument-shapes: 7
+extra-default-argument-shapes: 13
+extra-default-argument-shapes: 5
+extra-default-argument-shapes: 10
+extra-default-argument-shapes: a number, other, nested a number
+extra-default-arguments-in-union: ABAB
+extra-default-arguments-in-union: ABc3
+extra-default-arguments-of-different-types-in-union: 1
+extra-default-arguments-of-different-types-in-union: a1ca1ca1c
+extra-default-arguments-of-different-types-of-eq: true
+named-args-of-union-and-intersection: a:7
+named-args-of-union-and-intersection: b:8
+named-args-of-union-and-intersection: c:None
+named-args-of-union-and-intersection: d:9
+named-args-of-union-and-intersection: e:10
+named-arguments-from-methods-that-can-run: one
+named-arguments-from-methods-that-can-run: two
+named-arguments-from-methods-that-can-run: inferred: 12
+named-arguments-from-methods-that-can-run: two
+named-arguments-from-methods-that-can-run: one
+named-arguments-from-methods-that-can-run: inferred, swapped: 12
+named-arguments-from-methods-that-can-run: two
+named-arguments-from-methods-that-can-run: one
+named-arguments-from-methods-that-can-run: partial: 12
+named-arguments-from-methods-that-can-run: two
+named-arguments-from-methods-that-can-run: one
+named-arguments-from-methods-that-can-run: default: 12
+named-arguments-from-methods-that-can-run: two
+named-arguments-from-methods-that-can-run: one
+named-arguments-from-methods-that-can-run: capability: 12
+named-arguments-from-methods-that-can-run: one
+named-arguments-from-methods-that-can-run: two
+named-arguments-from-methods-that-can-run: not sendable: 12
+named-arguments-from-methods-that-can-run: two
+named-arguments-from-methods-that-can-run: one
+named-arguments-from-methods-that-can-run: not sendable, swapped: 12
+named-arguments-from-methods-that-can-run: two
+named-arguments-from-methods-that-can-run: one
+named-arguments-from-methods-that-can-run: bound: 12
+named-arguments-from-methods-that-can-run: iftype: 12
+named-arguments-from-methods-that-can-run: guard: 12
+omitted-arguments-of-different-types-in-union: a1a1
+repeated-alias-keeps-default-argument: 111

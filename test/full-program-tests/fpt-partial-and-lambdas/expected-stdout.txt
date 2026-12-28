@@ -1,0 +1,68 @@
+lambda-local-named-like-unset-field: 16
+lambda-types-from-generic-method: same
+lambda-types-from-generic-method: result
+lambda-types-from-generic-method: parameter
+lambda-types-from-generic-method: 300 1 none 2
+lambda-types-from-generic-method: iso
+lambda-types-from-generic-method: 8 16
+lambda-types-from-generic-method: 6
+lambda-types-from-generic-method: pair 4
+lambda-types-from-generic-method: wider
+lambda-types-from-generic-method: 9
+lambda-types-in-constraint-of-literal: 4
+lambda-types-in-constraint-of-literal: 12
+lambda-types-in-constraint-of-literal: 30
+lambda-types-inferred-from-shorter-interface: 3
+lambda-types-inferred-from-shorter-interface: 4
+lambda-types-inferred-from-shorter-interface: 2
+lambdas-with-default-arguments-as-shorter-interface: 7
+lambdas-with-default-arguments-as-shorter-interface: 8
+non-partial-concrete-through-partial-and-non-partial-trait: ok
+non-partial-interface-dispatch-segregated-from-partial: ok
+partial-application-as-shorter-interface: 3
+partial-application-default-argument-handles-error: 1
+partial-application-in-code-of-ephemeral-form: 0
+partial-application-in-code-of-ephemeral-form: 7
+partial-application-in-iftype-beside-ephemeral-forms: 4 4
+partial-application-in-iftype-beside-ephemeral-forms: 0
+partial-application-in-iftype-branch-that-does-not-run: 7 4
+partial-application-in-iftype-branch-that-does-not-run: 9 4
+partial-application-in-iftype-branch-that-does-not-run: 8 5
+partial-application-in-iftype-branch-that-does-not-run: 9 7
+partial-application-in-iftype-branch-that-does-not-run: 9 4
+partial-application-in-iftype-branch-that-does-not-run: 9 4
+partial-application-in-iftype-with-wider-receiver-outside: 4 2
+partial-application-in-iftype-with-wider-receiver-outside: 3 1
+partial-application-in-iftype-with-wider-receiver-outside: 5 6
+partial-application-in-iftype-with-wider-receiver-outside: 0
+partial-application-method-names-differ: 127
+partial-application-method-names-differ: 123
+partial-application-method-names-differ: 129
+partial-application-method-names-differ: 457
+partial-application-of-constructor-with-ephemeral-form: 7
+partial-application-of-constructor-with-ephemeral-form: 1
+partial-application-of-type-with-ephemeral-form: 7
+partial-application-of-type-with-ephemeral-form: 1
+partial-application-omits-argument: direct A through A bound A named given written given
+partial-application-omits-argument: direct B through B bound B named given written given
+partial-application-omits-argument: direct U8 through U8 bound U8 named given written given
+partial-application-omits-argument: direct S through S bound S named given written given
+partial-application-omits-argument: param A param B param U8
+partial-application-omits-argument: union B union B
+partial-application-omits-argument: intersection A intersection A
+partial-application-omits-argument: known A
+partial-application-on-shorter-interface: 13
+partial-application-uses-default-of-class: class
+partial-application-uses-default-of-class: class
+partial-application-uses-default-of-class: class
+partial-application-uses-default-of-class: class
+partial-application-uses-default-of-class: class
+partial-application-uses-default-of-class: class
+partial-application-uses-default-of-class: class
+partial-application-uses-default-of-class: class
+partial-application-uses-default-of-class: class
+partial-application-uses-default-of-class: class
+partial-constructor-through-type-parameter: ok
+partial-dispatch-through-union-receiver: ok
+partial-interface-large-return-and-error-path: ok
+primitive-non-partial-method-through-partial-interface: ok
