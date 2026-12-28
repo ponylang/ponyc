@@ -1689,6 +1689,10 @@ TEST_F(IsectTest, RecursiveAliasIsInvalidAfterTheViewpoint)
   INVALID(IN_KEPT_VIEWS("Array[box->((I1 iso & I2 ref) | N)]"),
     CAPS("I1 tag", "I2 box"));
 
+  // N is a union, and so is what the viewpoint gives.
+  INVALID(IN_KEPT_VIEWS("Array[(I1 val & val->N)]"),
+    KIND("(None val | Array[val->N] val)", "a union type"));
+
   // The invalid `&` is written inside another type, where the viewpoint doesn't
   // change it. There's one error.
   INVALID(IN_KEPT_VIEWS("Array[val->(V | Array[(I1 iso & I2 ref)])]"),
@@ -1710,6 +1714,23 @@ TEST_F(IsectTest, RecursiveAliasWithItsTypeParameterAsTheViewpoint)
   INVALID(PARAM_VIEW("Q[K box]"), CAPS("I1 tag", "I2 box"));
   INVALID(PARAM_VIEW("Q[K ref]"), CAPS("I1 iso", "I2 ref"));
 #undef PARAM_VIEW
+}
+
+// No use of the alias checks the constraint, so the definition does.
+TEST_F(IsectTest, RecursiveAliasInTheConstraintOfAnAlias)
+{
+#define CONSTRAINT(constraint) \
+  KEPT_VIEWS \
+  "type P[A: K #read, B: " constraint "] is B\n" \
+  "class X\n" \
+  "  fun f(x: P[K val, None]) => None\n" MAIN
+
+  VALID(CONSTRAINT("(None | Array[val->V])"));
+  INVALID(CONSTRAINT("(None | Array[A->V])"),
+    CAPS("A #read->I1 iso", "A #read->I2 ref"));
+  INVALID(CONSTRAINT("(None | Array[A->((I1 iso & I2 ref) | N)])"),
+    CAPS("A #read->I1 iso", "A #read->I2 ref"));
+#undef CONSTRAINT
 }
 
 // A class can't be a member of an intersection, whatever the viewpoint is.

@@ -47,6 +47,11 @@ typedef struct isect_check_t
   // side of a viewpoint is checked on its own.
   bool written;
 
+  // Don't compare capabilities after a viewpoint that names a type parameter of
+  // an alias. That is for the body of the alias, where each use is checked with
+  // the type argument. A constraint isn't part of a use.
+  bool defer_alias_params;
+
   // The interfaces for lambda types in aliases that the walk is in.
   astlist_t* lambdas;
 
@@ -251,6 +256,37 @@ static const char* forbidden_kind(ast_t* member)
   }
 }
 
+// The first alias in `type` that isn't inside a nominal type or on the left
+// side of a viewpoint, or NULL.
+static ast_t* alias_outside_nominal(ast_t* type)
+{
+  switch(ast_id(type))
+  {
+    case TK_TYPEALIASREF:
+      return type;
+
+    case TK_UNIONTYPE:
+    case TK_ISECTTYPE:
+    case TK_TUPLETYPE:
+      for(ast_t* child = ast_child(type); child != NULL;
+        child = ast_sibling(child))
+      {
+        ast_t* alias = alias_outside_nominal(child);
+
+        if(alias != NULL)
+          return alias;
+      }
+
+      return NULL;
+
+    case TK_ARROW:
+      return alias_outside_nominal(ast_childidx(type, 1));
+
+    default:
+      return NULL;
+  }
+}
+
 // Appends the members of `isect` to `members`, with the members of nested
 // intersections and of aliases to intersections in place of them.
 static void collect_members(ast_t* isect, ast_t* members, alias_memo_t* seen,
@@ -273,6 +309,14 @@ static void collect_members(ast_t* isect, ast_t* members, alias_memo_t* seen,
 
       if(member == NULL)
         continue;
+    } else if((ast_id(child) == TK_ARROW) &&
+      (alias_outside_nominal(child) != NULL) &&
+      viewpoint_can_reduce_arrow(child)) {
+      // The flatten pass has kept this viewpoint because of a recursive alias.
+      member = viewpoint_reduce(child, ast_child(child), false, opt);
+
+      if(member == NULL)
+        member = child;
     }
 
     // A member is a value, so `(C ref | C box)` is `C box` here.
@@ -427,9 +471,6 @@ static bool check_isect(isect_check_t* check, ast_t* isect)
   ast_free_unattached(members);
   return ok;
 }
-
-static bool walk_all(pass_opt_t* opt, ast_t* type, ast_t* at, amp_t amp,
-  bool kinds_only);
 
 static bool walk(isect_check_t* check, ast_t* type, amp_t amp);
 
@@ -589,37 +630,6 @@ static bool walk_alias_lambda(isect_check_t* check, ast_t* type)
   return ok;
 }
 
-// The first alias in `type` that isn't inside a nominal type or on the left
-// side of a viewpoint, or NULL.
-static ast_t* alias_outside_nominal(ast_t* type)
-{
-  switch(ast_id(type))
-  {
-    case TK_TYPEALIASREF:
-      return type;
-
-    case TK_UNIONTYPE:
-    case TK_ISECTTYPE:
-    case TK_TUPLETYPE:
-      for(ast_t* child = ast_child(type); child != NULL;
-        child = ast_sibling(child))
-      {
-        ast_t* alias = alias_outside_nominal(child);
-
-        if(alias != NULL)
-          return alias;
-      }
-
-      return NULL;
-
-    case TK_ARROW:
-      return alias_outside_nominal(ast_childidx(type, 1));
-
-    default:
-      return NULL;
-  }
-}
-
 // The outermost viewpoint that applies to `ref`, or NULL.
 static ast_t* viewpoint_around(ast_t* ref)
 {
@@ -675,9 +685,8 @@ static bool walk_viewed_alias(isect_check_t* check, ast_t* arrow, amp_t amp)
   bool ok = walk(check, right, amp);
   check->kinds_only = kinds_only;
 
-  // The type parameter of an alias gets its type where the alias is used, and
-  // the capabilities are checked there.
-  if(!ok || kinds_only || typealias_param_in(arrow))
+  if(!ok || kinds_only ||
+    (check->defer_alias_params && typealias_param_in(arrow)))
     return ok;
 
   ast_t* viewed = viewpoint_reduce(arrow, left, false, check->opt);
@@ -725,7 +734,8 @@ static bool walk(isect_check_t* check, ast_t* type, amp_t amp)
 
     case TK_ARROW:
       if((alias_outside_nominal(type) != NULL) &&
-        (viewpoint_can_reduce_arrow(type) || typealias_param_in(type)))
+        (viewpoint_can_reduce_arrow(type) ||
+          (check->defer_alias_params && typealias_param_in(type))))
         return walk_viewed_alias(check, type, amp);
       break;
 
@@ -829,17 +839,15 @@ static bool walk_with_memos(isect_check_t* check, ast_t* type, amp_t amp)
   return ok;
 }
 
-static bool walk_all(pass_opt_t* opt, ast_t* type, ast_t* at, amp_t amp,
-  bool kinds_only)
+static bool walk_all(pass_opt_t* opt, ast_t* type, ast_t* at, amp_t amp)
 {
   isect_check_t check = new_check(opt, at);
-  check.kinds_only = kinds_only;
   return walk_with_memos(&check, type, amp);
 }
 
 bool isect_types_valid(ast_t* type, pass_opt_t* opt)
 {
-  return walk_all(opt, type, NULL, AMP_TYPE, false);
+  return walk_all(opt, type, NULL, AMP_TYPE);
 }
 
 bool isect_types_valid_outside_typeargs(ast_t* type, pass_opt_t* opt)
@@ -852,7 +860,10 @@ bool isect_types_valid_outside_typeargs(ast_t* type, pass_opt_t* opt)
 bool check_viewed_alias_isects(pass_opt_t* opt, ast_t* ref)
 {
   pony_assert(ast_id(ref) == TK_TYPEALIASREF);
-  return walk_all(opt, ref, ref, AMP_TYPE, true);
+  isect_check_t check = new_check(opt, ref);
+  check.kinds_only = true;
+  check.defer_alias_params = true;
+  return walk_with_memos(&check, ref, AMP_TYPE);
 }
 
 bool check_provided_lambda_isects(pass_opt_t* opt, ast_t* type)
@@ -902,7 +913,7 @@ bool check_isect_types(pass_opt_t* opt, ast_t* ast)
   }
 
   if(ast_id(ast) == TK_TYPEALIASREF)
-    return walk_all(opt, ast, ast, amp, false);
+    return walk_all(opt, ast, ast, amp);
 
   // The types inside a written intersection are in the tree, so they are
   // checked on their own.
