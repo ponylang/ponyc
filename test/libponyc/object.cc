@@ -400,3 +400,19 @@ TEST_F(ObjectTest, ObjectProvidesForwardDeclaredTraitsInterfacesAndAliases)
 
   TEST_COMPILE(src);
 }
+
+TEST_F(ObjectTest, MethodWithoutResultTypeReturnsNone)
+{
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let o = object\n"
+    "      fun get(): U64 => 3\n"
+    "      fun twice() => get() * 2\n"
+    "    end\n"
+    "    o.twice() + 1\n";
+
+  const char* errs[] = {"couldn't find 'add' in 'None'", NULL};
+  DO(test_expected_errors(src, "expr", errs));
+  DO(check_error_line(0, 7));
+}

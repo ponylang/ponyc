@@ -16551,3 +16551,148 @@ TEST_F(TraitsTest, DeferredBodyCheckSurvivesDroppedGuardedClash)
 
   TEST_ERRORS_1(src, "no body found for method 'f'");
 }
+
+
+TEST_F(TraitsTest, BodilessRedeclarationHidesParentBodyRejected)
+{
+  const char* src =
+    "trait T1\n"
+    "  fun f(): String => \"T1 body\"\n"
+    "trait T2 is T1\n"
+    "  fun f(): String\n"
+    "class C is T2\n"
+    "actor Main\n"
+    "  new create(env: Env) => C.f()\n";
+
+  const char* errs[] = {"no body found for method 'f'", NULL};
+  DO(test_expected_errors(src, "traits", errs));
+  DO(check_error_line(0, 5));
+}
+
+TEST_F(TraitsTest, ClassProvidesTwoTraitsWithBodiesRejected)
+{
+  const char* src =
+    "trait T0\n"
+    "  fun m0(): String =>\n"
+    "    let s = \"a\"\n"
+    "    s\n"
+    "trait T1\n"
+    "  fun m0(): String =>\n"
+    "    let s = \"b\"\n"
+    "    s\n"
+    "class C0 is (T0 & T1)\n"
+    "  new create() => None\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  const char* errs[] = {
+    "multiple possible bodies for method m0, local disambiguation required",
+    NULL
+  };
+  DO(test_expected_errors(src, "traits", errs));
+  DO(check_error_line(0, 9));
+}
+
+TEST_F(TraitsTest, ParentTraitsClashOnGetBothOrders)
+{
+  struct Case
+  {
+    const char* name;
+    const char* decl;
+  } const cases[] = {
+    {"s1_then_s2", "trait S3 is (S1 & S2)\n"},
+    {"s2_then_s1", "trait S3 is (S2 & S1)\n"}
+  };
+
+  for(const Case& c : cases)
+  {
+    SCOPED_TRACE(c.name);
+    TearDown();
+    SetUp();
+
+    std::string src =
+      "primitive Name\n"
+      "  fun apply[X](x: X): String =>\n"
+      "    iftype X <: U64 then \"u64\" else \"other\" end\n"
+      "trait T0\n"
+      "  fun get(): (U64 | None)\n"
+      "  fun label(): String => Name(get())\n"
+      "trait S1 is T0\n"
+      "  fun get(): U64\n"
+      "trait S2 is T0\n"
+      "trait M\n"
+      "  fun mk(): T0 val => object val is S3 fun get(): U64 => 1 end\n"
+      "class val C is M\n"
+      "  new val create() => None\n"
+      "actor Main\n"
+      "  new create(env: Env) => C.mk().label()\n" +
+      std::string(c.decl);
+
+    const char* errs[] = {
+      "clashing definitions for method 'get' provided, "
+      "local disambiguation required",
+      NULL
+    };
+    DO(test_expected_errors(src.c_str(), "traits", errs));
+    DO(check_error_at(0, 16, 19));
+    DO(check_info_count(0, 2));
+    DO(check_nth_info(0, 0, "provided here, type: fun", 16, 19));
+    DO(check_nth_info(0, 1, "and here, type: fun", 16, 14));
+  }
+}
+
+TEST_F(TraitsTest, StructResultForAnyRefMethodRejected)
+{
+  const char* src =
+    "class B\n"
+    "  new create() => None\n"
+    "struct S\n"
+    "  new create() => None\n"
+    "trait T\n"
+    "  fun get(): Any ref\n"
+    "  fun f(): String =>\n"
+    "    match get()\n"
+    "    | let b: B ref => \"b\"\n"
+    "    else \"o\" end\n"
+    "class C is T\n"
+    "  new create() => None\n"
+    "  fun get(): S => S\n"
+    "actor Main\n"
+    "  new create(env: Env) => C.f()\n";
+
+  const char* errs[] = {"type does not implement its provides list", NULL};
+  DO(test_expected_errors(src, "expr", errs));
+  DO(check_error_line(0, 11));
+  DO(check_info_count(0, 3));
+  DO(check_frame_exact(0,
+    "S ref is not a subtype of Any ref: "
+    "a struct can't be a subtype of an interface"));
+  DO(check_frame_exact(0, "method result S ref is not a subtype of Any ref"));
+  DO(check_frame_exact(0,
+    "C ref is not a subtype of T ref: "
+    "method 'get' has an incompatible signature"));
+}
+
+TEST_F(TraitsTest, StructAsTraitTypeArgumentRejected)
+{
+  const char* src =
+    "class B\n"
+    "  new create() => None\n"
+    "struct S\n"
+    "  new create() => None\n"
+    "trait T[A: Any ref]\n"
+    "  fun get(): A\n"
+    "  fun f(): String =>\n"
+    "    match get()\n"
+    "    | let b: B ref => \"b\"\n"
+    "    else \"o\" end\n"
+    "class C is T[S]\n"
+    "  new create() => None\n"
+    "  fun get(): S => S\n"
+    "actor Main\n"
+    "  new create(env: Env) => C.f()\n";
+
+  const char* errs[] = {"a struct cannot be used as a type argument", NULL};
+  DO(test_expected_errors(src, "expr", errs));
+  DO(check_error_line(0, 11));
+}

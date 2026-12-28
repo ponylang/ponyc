@@ -13192,3 +13192,132 @@ TEST_F(BadPonyTest, RuntimeOverrideDefaultsBuiltinCalls)
   set_builtin(nullptr);
   DO(test_compile(src, "verify"));
 }
+
+
+TEST_F(BadPonyTest, CrossPackagePrivacyThroughAliasesRejected)
+{
+  struct Case
+  {
+    const char* name;
+    const char* lib;
+    const char* src;
+    const char* err;
+    size_t err_line;
+    const char* source_sub;
+  } const cases[] = {
+    {"private_type_as_alias_type_argument",
+      "interface val HasName\n"
+      "  fun name(): String\n"
+      "primitive _H\n"
+      "  fun name(): String => \"lib._H\"\n"
+      "class val Wrapper[B: HasName val]\n"
+      "  let _b: B\n"
+      "  new val create(b: B) => _b = b\n"
+      "  fun get(): B => _b\n"
+      "type PubW is Wrapper[_H]\n"
+      "primitive MakeW\n"
+      "  fun apply(): PubW => Wrapper[_H](_H)\n",
+      "use l = \"lib\"\n"
+      "actor Main\n"
+      "  new create(env: Env) => l.MakeW().get().name()\n",
+      "can't lookup fields or methods on private types from other modules",
+      3, "l.MakeW().get().name()"},
+    {"private_type_through_private_alias",
+      "primitive _H\n"
+      "  fun name(): String => \"lib._H\"\n"
+      "type _PrivH is _H\n"
+      "primitive MakeH\n"
+      "  fun apply(): _PrivH => _H\n",
+      "use l = \"lib\"\n"
+      "actor Main\n"
+      "  new create(env: Env) => l.MakeH().name()\n",
+      "can't lookup fields or methods on private types from other modules",
+      3, "l.MakeH().name()"},
+    {"private_type_without_alias",
+      "primitive _H\n"
+      "  fun name(): String => \"lib._H\"\n"
+      "primitive MakeH\n"
+      "  fun apply(): _H => _H\n",
+      "use l = \"lib\"\n"
+      "actor Main\n"
+      "  new create(env: Env) => l.MakeH().name()\n",
+      "can't lookup fields or methods on private types from other modules",
+      3, "l.MakeH().name()"},
+    {"private_constructor_through_public_alias",
+      "primitive _Auth\n"
+      "  new _create() => None\n"
+      "type Auth is _Auth\n"
+      "primitive Lib\n"
+      "  fun mint(): Auth => _Auth._create()\n"
+      "  fun privileged(a: Auth): String => \"privileged\"\n",
+      "use l = \"lib\"\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    l.Lib.privileged(l.Lib.mint())\n"
+      "    l.Lib.privileged(l.Auth._create())\n",
+      "can't lookup private methods from outside the module",
+      5, "l.Auth._create()"}
+  };
+
+  for(const Case& c : cases)
+  {
+    SCOPED_TRACE(c.name);
+    TearDown();
+    SetUp();
+    add_module("lib", c.lib);
+    const char* errs[] = {c.err, NULL};
+    DO(test_expected_errors(c.src, "expr", errs));
+    DO(check_error_source(0, c.err_line, c.source_sub));
+  }
+}
+
+TEST_F(BadPonyTest, PrivateMembersThroughPublicAliasRejected)
+{
+  add_module("lib",
+    "class val _K\n"
+    "  let n: U8 = 5\n"
+    "  let _m: U8 = 6\n"
+    "  new val create() => None\n"
+    "  fun _secret(): U8 => 9\n"
+    "type PubK is _K\n"
+    "primitive MakeK\n"
+    "  fun apply(): PubK => _K\n");
+
+  const char* src =
+    "use l = \"lib\"\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let k: l.PubK = l.MakeK()\n"
+    "    k._secret()\n"
+    "    k._m\n";
+
+  const char* errs[] = {
+    "can't lookup private methods from outside the module",
+    "can't lookup private fields from outside the type",
+    NULL
+  };
+  DO(test_expected_errors(src, "expr", errs));
+  DO(check_error_source(0, 5, "k._secret()"));
+  DO(check_error_source(1, 6, "k._m"));
+}
+
+TEST_F(BadPonyTest, StructAsGenericClassTypeArgumentRejected)
+{
+  const char* src =
+    "class B\n"
+    "  new create() => None\n"
+    "struct S\n"
+    "  new create() => None\n"
+    "class G[A: Any ref]\n"
+    "  new create() => None\n"
+    "  fun f(x: A): String =>\n"
+    "    match x\n"
+    "    | let b: B ref => \"b\"\n"
+    "    else \"o\" end\n"
+    "actor Main\n"
+    "  new create(env: Env) => G[S].f(S)\n";
+
+  const char* errs[] = {"a struct cannot be used as a type argument", NULL};
+  DO(test_expected_errors(src, "expr", errs));
+  DO(check_error_line(0, 12));
+}

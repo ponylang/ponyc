@@ -1,1 +1,0 @@
-main.pony:8:20: the subtype in an iftype condition names the type parameter 'A' more than once

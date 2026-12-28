@@ -1,1 +1,0 @@
-main.pony:5:22: try expression never results in an error

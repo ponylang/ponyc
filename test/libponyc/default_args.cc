@@ -1527,3 +1527,129 @@ TEST_F(DefaultArgsTest, ConsumedFieldInExtraDefaultArgument)
     }
   }
 }
+
+TEST_F(DefaultArgsTest, DefaultArgumentCyclesRejected)
+{
+  struct Case
+  {
+    const char* name;
+    const char* src;
+    const char* err;
+    size_t err_line;
+    const char* frame1;
+    size_t line1;
+    const char* frame2;
+    size_t line2;
+  } const cases[] = {
+    {"calls_its_own_method",
+      "primitive P\n"
+      "  fun f(x: U8 = P.f()): U8 => x\n"
+      "actor Main\n"
+      "  new create(env: Env) => P.f(3)\n",
+      "default argument of parameter 'x' of 'P.f' uses itself through "
+      "default arguments",
+      2, "default argument of parameter 'x' of 'P.f' is here", 2, NULL, 0},
+    {"cycle_across_two_primitives",
+      "primitive P\n"
+      "  fun f(x: U8 = Q.g()): U8 => x\n"
+      "primitive Q\n"
+      "  fun g(y: U8 = P.f()): U8 => y\n"
+      "actor Main\n"
+      "  new create(env: Env) => P.f(3)\n",
+      "default argument of parameter 'x' of 'P.f' uses itself through "
+      "default arguments",
+      4, "default argument of parameter 'x' of 'P.f' is here", 2,
+      "default argument of parameter 'y' of 'Q.g' is here", 4},
+    {"cycle_between_two_methods_callee_first",
+      "primitive P\n"
+      "  fun g(y: U8 = P.f()): U8 => y\n"
+      "  fun f(x: U8 = P.g()): U8 => x\n"
+      "actor Main\n"
+      "  new create(env: Env) => P.f(3)\n",
+      "default argument of parameter 'y' of 'P.g' uses itself through "
+      "default arguments",
+      3, "default argument of parameter 'y' of 'P.g' is here", 2,
+      "default argument of parameter 'x' of 'P.f' is here", 3},
+    {"cycle_between_two_methods_caller_first",
+      "primitive P\n"
+      "  fun f(x: U8 = P.g()): U8 => x\n"
+      "  fun g(y: U8 = P.f()): U8 => y\n"
+      "actor Main\n"
+      "  new create(env: Env) => P.f(3)\n",
+      "default argument of parameter 'x' of 'P.f' uses itself through "
+      "default arguments",
+      3, "default argument of parameter 'x' of 'P.f' is here", 2,
+      "default argument of parameter 'y' of 'P.g' is here", 3}
+  };
+
+  for(const Case& c : cases)
+  {
+    SCOPED_TRACE(c.name);
+    TearDown();
+    SetUp();
+    const char* errs[] = {c.err, NULL};
+    DO(test_expected_errors(c.src, "expr", errs));
+    DO(check_error_line(0, c.err_line));
+    DO(check_info_count(0, c.frame2 != NULL ? 2 : 1));
+    DO(check_frame_at_line(0, c.line1, c.frame1));
+    if(c.frame2 != NULL)
+      DO(check_frame_at_line(0, c.line2, c.frame2));
+  }
+}
+
+TEST_F(DefaultArgsTest, PartiallyApplyingOwnMethodInDefaultRejected)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun without(x: U8 = P~without()()): U8 => x\n"
+    "  fun outside(x: U8 = P~outside()(1)): U8 => x\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    P.without()\n"
+    "    P.outside()\n";
+
+  const char* errs[] = {
+    "default argument of parameter 'x' of 'P.without' uses itself through "
+    "default arguments",
+    "default argument of parameter 'x' of 'P.outside' uses itself through "
+    "default arguments",
+    NULL
+  };
+  DO(test_expected_errors(src, "expr", errs));
+  DO(check_error_line(0, 2));
+  DO(check_info_count(0, 1));
+  DO(check_frame_at_line(0, 2,
+    "default argument of parameter 'x' of 'P.without' is here"));
+  DO(check_error_line(1, 3));
+  DO(check_info_count(1, 1));
+  DO(check_frame_at_line(1, 3,
+    "default argument of parameter 'x' of 'P.outside' is here"));
+}
+
+TEST_F(DefaultArgsTest, CallingOwnMethodInClassDefaultRejected)
+{
+  const char* src =
+    "class C\n"
+    "  fun n(): U8 => 3\n"
+    "  fun f(x: U8 = n()): U8 => x\n"
+    "actor Main\n"
+    "  new create(env: Env) => C.f()\n";
+
+  const char* errs[] = {"can't reference 'this' in a default argument", NULL};
+  DO(test_expected_errors(src, "expr", errs));
+  DO(check_error_line(0, 3));
+}
+
+TEST_F(DefaultArgsTest, UncalledDefaultStillVerified)
+{
+  const char* src =
+    "class C\n"
+    "  new create() => None\n"
+    "  fun g(x: U8 = try 3 else 4 end): U8 => x\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  const char* errs[] = {"try expression never results in an error", NULL};
+  DO(test_expected_errors(src, "verify", errs));
+  DO(check_error_line(0, 3));
+}

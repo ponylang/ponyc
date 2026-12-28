@@ -17679,14 +17679,23 @@ TEST_F(VerifyTest, DefaultArgumentCantRaiseErrorInInterfaceMethod)
 TEST_F(VerifyTest, DefaultArgumentCantRaiseErrorReportedOnceForProvidedMethod)
 {
   // The default is checked in the trait, not in each class that gets the
-  // method.
+  // method or each call.
   std::string src = std::string(partial_default_hdr) +
     "trait T\n"
     "  fun f(a: U8 = Q.v()?): U8 => a\n"
     "class C1 is T\n"
-    "class C2 is T";
+    "class C2 is T\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    try\n"
+    "      C1.f()\n"
+    "      C2.f()\n"
+    "    end";
 
   TEST_ERRORS_1(src.c_str(), DEFAULT_CANT_RAISE);
+  DO(check_error_line(0, 5));
+  DO(check_info_count(0, 1));
+  DO(check_frame_at_line(0, 5, "an error can be raised here"));
 }
 
 TEST_F(VerifyTest, DefaultArgumentCantRaiseErrorInIftypeSpecialization)

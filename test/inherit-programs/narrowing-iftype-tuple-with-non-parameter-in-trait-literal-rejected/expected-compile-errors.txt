@@ -1,1 +1,0 @@
-main.pony:7:20: the subtype in an iftype condition must be a type parameter or a tuple of type parameters

@@ -1864,3 +1864,60 @@ TEST_F(CodegenFFITest, ByValueResultOverrideRejected)
   DO(test_expected_error_frames(src, "ir", errs, frames));
   DO(check_error_info(0, 7, 5, "first declaration is here", 1, 5));
 }
+
+
+TEST_F(CodegenFFITest, ConflictingFFIInDefaultMethodOtherDeclaration)
+{
+  add_module("lib",
+    "use @llabs[I64](x: I64)\n"
+    "trait T\n"
+    "  fun f(): I64 => @llabs(-5)\n");
+
+  const char* src =
+    "use l = \"lib\"\n"
+    "use @llabs[U8](x: I64)\n"
+    "class C is l.T\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    C.f()\n"
+    "    @llabs(-7)\n";
+
+  const char* errs[] = {
+    "conflicting calls for FFI function: return values have incompatible types",
+    NULL
+  };
+  DO(test_expected_errors(src, "ir", errs));
+  DO(check_error_source(0, 7, "@llabs(-7)"));
+  DO(check_no_frame_contains(0, "inherited by"));
+}
+
+TEST_F(CodegenFFITest, ConflictingFFIInObjectLiteralOtherDeclaration)
+{
+  add_module("lib",
+    "use @llabs[I64](x: I64)\n"
+    "interface G\n"
+    "  fun g(): I64\n"
+    "trait T\n"
+    "  fun f(): G val =>\n"
+    "    object val is G\n"
+    "      fun g(): I64 =>\n"
+    "        @llabs(-5)\n"
+    "    end\n");
+
+  const char* src =
+    "use l = \"lib\"\n"
+    "use @llabs[U8](x: I64)\n"
+    "class C is l.T\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    C.f().g()\n"
+    "    @llabs(-7)\n";
+
+  const char* errs[] = {
+    "conflicting calls for FFI function: return values have incompatible types",
+    NULL
+  };
+  DO(test_expected_errors(src, "ir", errs));
+  DO(check_error_source(0, 8, "@llabs(-5)"));
+  DO(check_no_frame_contains(0, "inherited by"));
+}

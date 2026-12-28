@@ -14448,3 +14448,220 @@ TEST_F(IftypeTest, ExplicitCapGuardSolverPaths)
   EXPECT_FALSE(cap_series_has_conversion(
     ast_childidx(ast_childidx(ast_childidx(dmt_f, 3), 0), 1)));
 }
+
+
+TEST_F(IftypeTest, CallInIftypeBranchOnIntersectionRejected)
+{
+  const char* src =
+    "class Bar\n"
+    "  var n: U8 = 0\n"
+    "  new create() => None\n"
+    "  fun ref mutate(x: U8): U8 => n = n + x; n\n"
+    "trait val Mut\n"
+    "  fun ref mutate(x: String): U8\n"
+    "trait T[A: Bar #read]\n"
+    "  fun f(a: A): U8 =>\n"
+    "    iftype A <: Mut ref then a.mutate(C) else 0 end\n"
+    "class C is T[Bar val]\n"
+    "  new create() => None\n"
+    "actor Main\n"
+    "  new create(env: Env) => C.f(recover val Bar end)\n";
+
+  const char* errs[] = {"argument not assignable to parameter", NULL};
+  DO(test_expected_errors(src, "expr", errs));
+  DO(check_error_line(0, 9));
+  DO(check_info_count(0, 5));
+  DO(check_frame_exact(0, "argument type is C ref^"));
+  DO(check_frame_exact(0,
+    "parameter type requires (U8 val^ | String val^)"));
+  DO(check_no_frame_contains(0, "inherited by"));
+}
+
+TEST_F(IftypeTest, FieldlessObjectLiteralReturnedAsRefRejected)
+{
+  const char* src =
+    "interface val Showable\n"
+    "  fun show(): String\n"
+    "primitive N is Showable\n"
+    "  fun show(): String => \"n\"\n"
+    "primitive Empty is Showable\n"
+    "  fun show(): String => \"e\"\n"
+    "trait Foo[A: Any val]\n"
+    "  fun mk(): A\n"
+    "  fun f(): String =>\n"
+    "    iftype A <: Showable val then mk().show() else \"other\" end\n"
+    "primitive Mk\n"
+    "  fun make[B2: Any val](): Foo[(B2 | Empty)] =>\n"
+    "    object is Foo[(B2 | Empty)] fun mk(): (B2 | Empty) => Empty end\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    Mk.make[N]().f()\n"
+    "    Mk.make[Array[U8] val]().f()\n";
+
+  const char* errs[] = {"function body isn't the result type", NULL};
+  DO(test_expected_errors(src, "expr", errs));
+  DO(check_error_line(0, 13));
+  DO(check_info_count(0, 3));
+  DO(check_frame_exact(0,
+    "function return type: Foo[(B2 val | Empty val)] ref"));
+  DO(check_frame_exact(0,
+    "function body type: object literal[B2 val] val^"));
+  DO(check_frame_exact(0,
+    "object literal[B2 val] val^ is not a subtype of "
+    "Foo[(B2 val | Empty val)] ref: val^ is not a subcap of ref"));
+}
+
+TEST_F(IftypeTest, IftypeBranchCheckedAgainstTraitOrInterfaceConstraint)
+{
+  struct Case
+  {
+    const char* name;
+    const char* src;
+    size_t err_line;
+  } const cases[] = {
+    {"unprovided_interface",
+      "interface val Showable\n"
+      "  fun show(): String\n"
+      "interface Foo[In: Any val]\n"
+      "  fun f(x: In): String =>\n"
+      "    iftype In <: Showable val then (x + 1).show() else \"o\" end\n"
+      "actor Main\n"
+      "  new create(env: Env) => None\n",
+      5},
+    {"provided_trait_narrower_type_arg",
+      "interface val Showable\n"
+      "  fun show(): String\n"
+      "primitive N is Showable\n"
+      "  fun add(y: U8): N => this\n"
+      "  fun show(): String => \"n\"\n"
+      "trait Foo[In: Any val]\n"
+      "  fun f(x: In): String =>\n"
+      "    iftype In <: Showable val then (x + 1).show() else \"o\" end\n"
+      "class Bar is Foo[N]\n"
+      "actor Main\n"
+      "  new create(env: Env) => Bar.f(N)\n",
+      8}
+  };
+
+  const char* errs[] = {"couldn't find 'add'", NULL};
+
+  for(const Case& c : cases)
+  {
+    SCOPED_TRACE(c.name);
+    TearDown();
+    SetUp();
+    DO(test_expected_errors(c.src, "expr", errs));
+    DO(check_error_line(0, c.err_line));
+    DO(check_no_frame_contains(0, "inherited by"));
+  }
+}
+
+TEST_F(IftypeTest, IftypeBranchErrorAndOtherErrorNoInheritor)
+{
+  const char* src =
+    "interface val Showable\n"
+    "  fun show(): String\n"
+    "trait Foo[In: Any val]\n"
+    "  fun f(x: In): String =>\n"
+    "    iftype In <: Showable val then (x + 1).show() else \"o\" end\n"
+    "  fun g(): U8 => \"notU8\"\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  const char* errs[] = {
+    "couldn't find 'add'",
+    "function body isn't the result type",
+    NULL
+  };
+  DO(test_expected_errors(src, "expr", errs));
+  DO(check_error_line(0, 5));
+  DO(check_error_line(1, 6));
+  DO(check_info_count(1, 3));
+  DO(check_frame_exact(1, "String val is not a subtype of U8 val"));
+}
+
+TEST_F(IftypeTest, IftypeTupleErrorsInTraitLiteralRejected)
+{
+  {
+    SCOPED_TRACE("repeating_type_parameter");
+    const char* src =
+      "interface val Showable\n"
+      "  fun show(): String\n"
+      "trait T[A]\n"
+      "  fun f(): String =>\n"
+      "    let o = object\n"
+      "      fun g(): String =>\n"
+      "        iftype (A, A) <: (Showable, Showable) then \"y\""
+      " else \"n\" end\n"
+      "    end\n"
+      "    o.g()\n"
+      "class C is T[U8]\n"
+      "actor Main\n"
+      "  new create(env: Env) => C.f()\n";
+
+    const char* errs[] = {
+      "the subtype in an iftype condition names the type parameter 'A' "
+      "more than once",
+      NULL
+    };
+    DO(test_expected_errors(src, "expr", errs));
+    DO(check_error_at(0, 7, 20));
+    DO(check_info_count(0, 0));
+  }
+
+  {
+    SCOPED_TRACE("non_parameter_in_tuple");
+    TearDown();
+    SetUp();
+    const char* src =
+      "interface val Showable\n"
+      "  fun show(): String\n"
+      "trait T[A]\n"
+      "  fun f(): String =>\n"
+      "    let o = object\n"
+      "      fun g(): String =>\n"
+      "        iftype (A, String) <: (Showable, Showable) then \"y\" else \"n\""
+      " end\n"
+      "    end\n"
+      "    o.g()\n"
+      "class C is T[U8]\n"
+      "actor Main\n"
+      "  new create(env: Env) => C.f()\n";
+
+    const char* errs[] = {
+      "the subtype in an iftype condition must be a type parameter or a tuple "
+      "of type parameters",
+      NULL
+    };
+    DO(test_expected_errors(src, "expr", errs));
+    DO(check_error_at(0, 7, 20));
+    DO(check_info_count(0, 0));
+  }
+}
+
+TEST_F(IftypeTest, PartialCallInIftypeBranchOfUnprovidedTraitRejected)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun bad(): String ? => error\n"
+    "trait T[A: Any val]\n"
+    "  fun f(): String =>\n"
+    "    iftype A <: U8 then P.bad() else \"x\" end\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  const char* errs[] = {
+    "call is not partial but the method is - a question mark is required "
+    "after this call",
+    "function signature is not marked as partial but the function body can "
+    "raise an error",
+    NULL
+  };
+  DO(test_expected_errors(src, "verify", errs));
+  DO(check_error_line(0, 5));
+  DO(check_info_count(0, 1));
+  DO(check_frame_at_line(0, 2, "method is here"));
+  DO(check_error_line(1, 4));
+  DO(check_info_count(1, 1));
+  DO(check_frame_at_line(1, 5, "an error can be raised here"));
+}

@@ -862,3 +862,29 @@ TEST_F(ScopeTest, PackageAliasNamedLikeThis)
     {"can't use the name 'tHis', which differs from 'this' only by case", NULL};
   DO(test_expected_errors(src, "scope", errs));
 }
+
+TEST_F(ScopeTest, TraitConstructorWithBodyInLibRejected)
+{
+  add_module("lib",
+    "trait Foo\n"
+    "  new create() =>\n"
+    "    _Helper.name()\n"
+    "  fun make(): String => _Helper.name()\n"
+    "primitive _Helper\n"
+    "  fun name(): String => \"lib._Helper\"\n");
+
+  const char* src =
+    "use l = \"lib\"\n"
+    "actor Main\n"
+    "  new create(env: Env) => Bar.make()\n"
+    "class Bar is l.Foo\n";
+
+  const char* errs[] = {
+    "trait constructor cannot specify body",
+    "can't load module 'lib'",
+    NULL
+  };
+  DO(test_expected_errors(src, "scope", errs));
+  DO(check_error_source(0, 3, "_Helper.name()"));
+  DO(check_error_source(1, 1, "use l = \"lib\""));
+}

@@ -1,1 +1,0 @@
-main.pony:12:42: conflicting calls for FFI function: return values have incompatible types
