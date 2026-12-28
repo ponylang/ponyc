@@ -3004,7 +3004,12 @@ static bool members_accept_receiver(pass_opt_t* opt, ast_t* ast, ast_t* lhs,
   return ok;
 }
 
-void set_this_type(pass_opt_t* opt, ast_t* ref, ast_t* type)
+// Stores what `this` is in the method that `ref` calls on `type`, as the type
+// of the method's name. Code generation must run the version of the method for
+// this capability. It can't work it out again, because a copy of the call in a
+// provided method can have another receiver type than the one checked here. A
+// call of a function that isn't bare needs this once its receiver has a type.
+static void set_this_type(pass_opt_t* opt, ast_t* ref, ast_t* type)
 {
   ast_settype(ast_childidx(method_ref_unqualified(ref), 1),
     lookup_receiver_this(type, ref, opt));

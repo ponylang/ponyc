@@ -143,16 +143,9 @@ void call_arg_order_init(call_arg_order_t* out, ast_t* params,
 
 void call_arg_order_free(call_arg_order_t* order);
 
-// Stores what `this` is in the method that `ref` calls on `type`, as the type
-// of the method's name. Code generation must run the version of the method for
-// this capability. It can't work it out again, because a copy of the call in a
-// provided method can have another receiver type than the one checked here. A
-// call of a function that isn't bare needs this once its receiver has a type.
-void set_this_type(pass_opt_t* opt, ast_t* ref, ast_t* type);
-
 // Checks that the receiver of method reference `ref` can call the method with
 // any values of its parameter types, using the result. `ast` is where errors
-// point.
+// point. Also stores what `this` is in the method, for code generation.
 bool check_method_ref_receiver(pass_opt_t* opt, ast_t* ast, ast_t* ref);
 
 // Check that `type` is concrete, so that a bare method can be found from it

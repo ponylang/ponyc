@@ -3,3 +3,4 @@ regression-2674: ok
 regression-3615: ok
 regression-3658: ok
 regression-4783: ok
+regression-9322: ok
