@@ -724,3 +724,194 @@ primitive IS31Run
     let behavior = IS31Behavior
     behavior.f[U8, U8](1, 2, collector, 2)
     behavior.f[(U8 | None), U8](1, 2, collector, 3)
+
+trait IS32Left
+  fun f[B: Any val](b: B): (B | String) => "left default"
+  fun f[B: Any val](b: B): String iftype B <: U8 => "left U8"
+
+trait IS32Right
+  fun f[B: Any val](b: B): (B | String) => "right default"
+  fun f[B: Any val](b: B): String iftype B <: U8 => "right U8"
+
+class IS32A is (IS32Left & IS32Right)
+  fun f[B: Any val](b: B): (B | String) => "A default"
+  fun f[B: Any val](b: B): String iftype B <: U8 => "A U8"
+
+  fun total[B: Any val](b: B): String ? => error
+  fun total[B: Any val](b: B): String iftype B <: U8 => "total"
+
+class IS32B
+  fun f[B: Any val](b: B): (B | String) => "B default"
+  fun f[B: Any val](b: B): String iftype B <: U8 => "B U8"
+
+primitive IS32Constrained[T: (IS32A | IS32B)]
+  fun apply(t: T): String => t.f[U8](1)
+
+primitive IS32Recursive
+  fun f[B: Any val](b: B, n: U8): B => b
+
+  fun f[B: Any val](b: B, n: U8): B iftype B <: U8 =>
+    if n == 0 then return b end
+    let rest: U8 = f[B](b, n - 1)
+    rest + 1
+
+class IS32Foo
+class IS32Cell[T: Any #any]
+
+class IS32This[A: Any #any]
+  fun box f(): U8 iftype A <: IS32Cell[this->IS32Foo ref] ref => 1
+  fun box f(): (U8 | String) => "box"
+
+// The guard of IS32Ring needs more work than a call can spend on it. So the
+// call has the default method's type, but the specialization runs.
+primitive IS32Ring
+  fun f[A: Any #any](): (U8 | String) => "default"
+  fun f[A: Any #any](): U8 iftype A <: IS32J0 ref => 1
+
+class IS32K0
+  fun a(): IS32K1 => IS32K1
+  fun b(): IS32K0 => IS32K0
+
+interface IS32J0
+  fun a(): IS32J0
+  fun b(): IS32J1
+
+class IS32K1
+  fun a(): IS32K2 => IS32K2
+  fun b(): IS32K1 => IS32K1
+
+interface IS32J1
+  fun a(): IS32J1
+  fun b(): IS32J2
+
+class IS32K2
+  fun a(): IS32K3 => IS32K3
+  fun b(): IS32K2 => IS32K2
+
+interface IS32J2
+  fun a(): IS32J2
+  fun b(): IS32J3
+
+class IS32K3
+  fun a(): IS32K4 => IS32K4
+  fun b(): IS32K3 => IS32K3
+
+interface IS32J3
+  fun a(): IS32J3
+  fun b(): IS32J4
+
+class IS32K4
+  fun a(): IS32K5 => IS32K5
+  fun b(): IS32K4 => IS32K4
+
+interface IS32J4
+  fun a(): IS32J4
+  fun b(): IS32J5
+
+class IS32K5
+  fun a(): IS32K6 => IS32K6
+  fun b(): IS32K5 => IS32K5
+
+interface IS32J5
+  fun a(): IS32J5
+  fun b(): IS32J6
+
+class IS32K6
+  fun a(): IS32K7 => IS32K7
+  fun b(): IS32K6 => IS32K6
+
+interface IS32J6
+  fun a(): IS32J6
+  fun b(): IS32J7
+
+class IS32K7
+  fun a(): IS32K8 => IS32K8
+  fun b(): IS32K7 => IS32K7
+
+interface IS32J7
+  fun a(): IS32J7
+  fun b(): IS32J8
+
+class IS32K8
+  fun a(): IS32K9 => IS32K9
+  fun b(): IS32K8 => IS32K8
+
+interface IS32J8
+  fun a(): IS32J8
+  fun b(): IS32J9
+
+class IS32K9
+  fun a(): IS32K10 => IS32K10
+  fun b(): IS32K9 => IS32K9
+
+interface IS32J9
+  fun a(): IS32J9
+  fun b(): IS32J10
+
+class IS32K10
+  fun a(): IS32K11 => IS32K11
+  fun b(): IS32K10 => IS32K10
+
+interface IS32J10
+  fun a(): IS32J10
+  fun b(): IS32J11
+
+class IS32K11
+  fun a(): IS32K12 => IS32K12
+  fun b(): IS32K11 => IS32K11
+
+interface IS32J11
+  fun a(): IS32J11
+  fun b(): IS32J12
+
+class IS32K12
+  fun a(): IS32K13 => IS32K13
+  fun b(): IS32K12 => IS32K12
+
+interface IS32J12
+  fun a(): IS32J12
+  fun b(): IS32J13
+
+class IS32K13
+  fun a(): IS32K0 => IS32K0
+  fun b(): IS32K13 => IS32K13
+
+interface IS32J13
+  fun a(): IS32J13
+  fun b(): IS32J0
+
+primitive IS32Run
+  fun apply(out: _SyncOut) =>
+    let a: IS32A ref = IS32A
+    let written: String = a.f[U8](1)
+    let inferred: String = a.f(U8(1))
+    out.push("iftype-specialization-by-method-type-argument",
+      written + ", " + inferred + ", " + a.total[U8](1))
+
+    let union: (IS32A | IS32B) = IS32B
+    let isect: (IS32Left & IS32Right) = a
+    let mixed: ((IS32Left & IS32Right) | IS32B) = a
+    let from_union: String = union.f[U8](1)
+    let from_isect: String = isect.f[U8](1)
+    let from_mixed: String = mixed.f[U8](1)
+    out.push("iftype-specialization-by-method-type-argument-of-union",
+      from_union + ", " + from_isect + ", " + from_mixed + ", " +
+      IS32Constrained[(IS32A | IS32B)](IS32B) + ", " +
+      IS32Constrained[IS32A](a))
+
+    out.push("iftype-specialization-recursive",
+      IS32Recursive.f[U8](3, 2).string())
+
+    let this_ref: IS32This[IS32Cell[IS32Foo ref] ref] ref =
+      IS32This[IS32Cell[IS32Foo ref] ref]
+    let this_box: IS32This[IS32Cell[IS32Foo ref] ref] box = this_ref
+    let from_ref: U8 = this_ref.f()
+    let from_box: (U8 | String) = this_box.f()
+    out.push("iftype-specialization-by-this",
+      from_ref.string() + ", " + from_box.string())
+
+    // The assignment of a String compiles only if the call has the default
+    // method's type.
+    var from_ring = IS32Ring.f[IS32K0 ref]()
+    out.push("iftype-specialization-over-the-work-limit", from_ring.string())
+    from_ring = "wide"

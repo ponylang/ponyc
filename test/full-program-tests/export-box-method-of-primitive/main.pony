@@ -94,7 +94,8 @@ actor \c_api\ Main is Guard[Cell[String box] ref]
     end
 
   fun tag selects_number(): Bool =>
-    match GuardPrimitive[Cell[String val] ref].select()
+    let selected: Any val = GuardPrimitive[Cell[String val] ref].select()
+    match selected
     | let n: U64 => n == 5
     else false
     end

@@ -10647,8 +10647,7 @@ TEST_F(BadPonyTest, AddressOfMethodOnIntersectionWithANonPartialMember)
 
 TEST_F(BadPonyTest, AddressOfPartialDefaultWhenAnEnclosingIftypeSelects)
 {
-  // Inside the `iftype`, `addressof` uses the default method's signature, the
-  // same as a call.
+  // Inside the `iftype`, `A` is a `U8`, so the method that runs isn't partial.
   const char* src =
     "use @foo[None](...)\n"
 
@@ -10662,13 +10661,13 @@ TEST_F(BadPonyTest, AddressOfPartialDefaultWhenAnEnclosingIftypeSelects)
     "  new create(env: Env) =>\n"
     "    None";
 
-  TEST_ERRORS_1(src, "can't take the address of a partial method");
+  TEST_COMPILE(src);
 }
 
 TEST_F(BadPonyTest, AddressOfPartialDefaultWhenMethodTypeArgsSelect)
 {
-  // When the guard tests a method type parameter, `addressof` uses the default
-  // method's signature, the same as a call.
+  // The guard holds for the method type argument, so the method that runs isn't
+  // partial.
   const char* src =
     "use @foo[None](...)\n"
 
@@ -10681,7 +10680,7 @@ TEST_F(BadPonyTest, AddressOfPartialDefaultWhenMethodTypeArgsSelect)
     "    let m: M box = M\n"
     "    @foo(addressof m.m[U8])";
 
-  TEST_ERRORS_1(src, "can't take the address of a partial method");
+  TEST_COMPILE(src);
 }
 
 TEST_F(BadPonyTest, AddressOfPartialDefaultOfAnIftypeSpecialization)

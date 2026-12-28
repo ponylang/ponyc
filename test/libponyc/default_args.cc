@@ -857,6 +857,47 @@ TEST_F(DefaultArgsTest, DefaultArgumentThatOnlyASpecializationHas)
   TEST_COMPILE(src);
 }
 
+
+TEST_F(DefaultArgsTest, DefaultArgumentThatOnlyTheCallsSpecializationHas)
+{
+  // The call's own type arguments select the specialization.
+  std::string src =
+    "class Foo\n"
+    "class Cell[T: Any #any]\n"
+    "class C\n"
+    "  new create() => None\n"
+    "  fun f[M: Any val](x: U8): String => \"d\"\n"
+    "  fun f[M: Any val](x: U8 = 5): String iftype M <: U8 => \"s\"\n"
+    "  fun box g[M: Any ref](x: U8): String => \"d\"\n"
+    "  fun box g[M: Any ref](x: U8 = 5): String\n"
+    "    iftype M <: Cell[this->Foo ref] ref => \"s\"\n"
+    "class D\n"
+    "  new create() => None\n"
+    "  fun f[M: Any val](x: U8): String => \"d\"\n"
+    "  fun f[M: Any val](x: U8 = 6): String iftype M <: U8 => \"s\"\n"
+    "primitive P\n";
+
+  std::string selected = src + "  fun a(): String => C.f[U8]()\n";
+  TEST_COMPILE(selected.c_str());
+
+  TearDown();
+  SetUp();
+  std::string in_union = src + "  fun a(x: (C | D)): String => x.f[U8]()\n";
+  TEST_COMPILE(in_union.c_str());
+
+  TearDown();
+  SetUp();
+  std::string other = src + "  fun a(): String => C.f[U16]()\n";
+  TEST_ERRORS_1(other.c_str(), "not enough arguments");
+
+  // The check of a left out argument doesn't know what `this` is.
+  TearDown();
+  SetUp();
+  std::string on_this = src +
+    "  fun a(x: C ref): String => x.g[Cell[Foo ref] ref]()\n";
+  TEST_ERRORS_1(on_this.c_str(), "not enough arguments");
+}
+
 TEST_F(DefaultArgsTest, UndecidedSpecializationCannotOmitItsOwnDefault)
 {
   const char* src =

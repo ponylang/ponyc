@@ -91,21 +91,25 @@ primitive IR01Run
     end
 
     let number = IR01ToCounter[U8](IR01Digit[U8])
-    match number.number_ir01[U8, U8](4)
+    let four: Any val = number.number_ir01[U8, U8](4)
+    match four
     | let n: U8 => out.push(case_label, "number " + n.string())
     else
       out.push(case_label, "not a number")
     end
 
     let limit = IR01ToLimit[U8](IR01Bounded[U8])
-    match limit.limit_ir01[U8, U8](6)
+    let six: Any val = limit.limit_ir01[U8, U8](6)
+    match six
     | let n: U8 => out.push(case_label, "limit " + n.string())
     else
       out.push(case_label, "no limit")
     end
 
     let chain: IR01Chain[String] = IR01Loop[String]
-    match chain.link_ir01[String, String]("c")
+    let linked: (IR01Chain[String] | None) =
+      chain.link_ir01[String, String]("c")
+    match linked
     | let c: IR01Chain[String] => out.push(case_label, "chain " + c.name_ir01())
     | None => out.push(case_label, "no chain")
     end
@@ -727,11 +731,12 @@ primitive IR06Run
     let case_label = "iftype-specialization-guards-that-both-hold"
     let compares: IR06Compares = IR06ComparesU8
     let scales: IR06Scales = IR06ScalesF64
+    let scaled: (F64 | None) = scales.f_ir06[F64](2)
 
     let checks = [ as (Bool | None):
       compares.f_ir06[U8](3).string() == "5"
       compares.f_ir06[U16](3).string() == "g"
-      match scales.f_ir06[F64](2) | let r: F64 => r == 2 else false end
+      match scaled | let r: F64 => r == 2 else false end
     ]
     let subtypes = [ as (Bool | None):
       IR06Is[IR06Compares](IR06ComparesU8)

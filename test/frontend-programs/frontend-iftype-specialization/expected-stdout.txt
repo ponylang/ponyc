@@ -31,6 +31,11 @@ iftype-specialization-dependent-on-type-parameter-of-type: 1 0
 iftype-specialization-dependent-alias: 1 1 0
 iftype-specialization-dependent-constructor: 1 0
 iftype-specialization-unconstrained-constructor: 1 0
+iftype-specialization-by-method-type-argument: A U8, A U8, total
+iftype-specialization-by-method-type-argument-of-union: B U8, A U8, A U8, B U8, A U8
+iftype-specialization-recursive: 5
+iftype-specialization-by-this: 1, box
+iftype-specialization-over-the-work-limit: 1
 iftype-specialization-behavior: 1
 iftype-specialization-clone-iso-return: 1
 iftype-specialization-dependent-behavior: 1

@@ -1148,3 +1148,23 @@ void force_downgrade(ast_t* arrow)
   ast_append(ctx, seg);
   ast_arrow_set_view_ctx(arrow, ctx);
 }
+
+std::string ring_of_types(int count)
+{
+  std::string src;
+
+  for(int i = 0; i < count; i++)
+  {
+    std::string n = std::to_string(i);
+    std::string next = std::to_string((i + 1) % count);
+    src += "class K" + n + "\n"
+      "  new create() => None\n"
+      "  fun a(): K" + next + " => K" + next + "\n"
+      "  fun b(): K" + n + " => K" + n + "\n"
+      "interface J" + n + "\n"
+      "  fun a(): J" + n + "\n"
+      "  fun b(): J" + next + "\n";
+  }
+
+  return src;
+}

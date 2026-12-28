@@ -1596,7 +1596,7 @@ static ast_t* narrowed_copy(ast_t* def, ast_t* constraint)
   ast_t* typeargs = ast_from(def, TK_TYPEARGS);
   ast_set_scope(typeargs, NULL);
   ast_append(typeargs, ref);
-  program_add_typeparam_copies(root, hash, typeargs);
+  program_add_typeparam_copies(root, hash, typeargs, true);
   return kept;
 }
 
@@ -1799,7 +1799,7 @@ static ast_t* typeparam_copies(ast_t* own, ast_t** avoid,
   {
     ast_t* typeargs = c->typeargs;
 
-    if(!is_narrowed_copy(typeargs) &&
+    if(c->reusable && !is_narrowed_copy(typeargs) &&
       (program_alpha_kind((ast_t*)ast_data(ast_child(typeargs))) == kind) &&
       (copies_are_canon_cached(typeargs) == want_canon_cached) &&
       copies_have_constraints(typeargs, own, &copies, want_canon_cached) &&
@@ -1864,7 +1864,9 @@ static ast_t* typeparam_copies(ast_t* own, ast_t** avoid,
     }
   }
 
-  program_add_typeparam_copies(first, hash, typeargs);
+  // The checks that find the capabilities give wrong answers after the work ran
+  // out.
+  program_add_typeparam_copies(first, hash, typeargs, !subtype_work_spent());
   return typeargs;
 }
 
@@ -3067,6 +3069,21 @@ static ast_t* with_typeparams_of(ast_t* signature, ast_t* to, pass_opt_t* opt)
     return ast_dup(signature);
 
   ast_t* typeargs = typeargs_naming_typeparams(ast_childidx(to, 2));
+
+  // If `to` has a guard, the names in its scope are for the type parameters as
+  // the guard narrows them. A signature has the declared ones (see
+  // reify_one_method_def), so name those.
+  for(ast_t* arg = ast_child(typeargs); arg != NULL; arg = ast_sibling(arg))
+  {
+    ast_t* def = (ast_t*)ast_data(arg);
+
+    if(typeparam_origin(def) != NULL)
+    {
+      ast_setdata(arg, typeparam_root(def));
+      typeparam_set_cap(arg);
+    }
+  }
+
   ast_t* renamed = reify_method_def(signature, typeparams, typeargs, opt);
   ast_free_unattached(typeargs);
   return renamed;
@@ -4149,6 +4166,14 @@ static ast_t* reify_one_method_def(deferred_reification_t* deferred, ast_t* ast,
   // Duplicate everything except the body and docstring (children 7-8).
   bool dup_child[9] = {true, true, true, true, true, true, true, false, false};
   ast_t* r_ast = ast_dup_partial(ast, dup_child, true, true, true);
+
+  // The signature is for use outside the method, where the guard's narrowings
+  // don't apply. The type arguments keep their own narrowings.
+  if(ast_id(ast_childidx(ast, 5)) != TK_NONE)
+  {
+    for(size_t i = 2; i <= 4; i++)
+      guard_strip_method_narrowings(ast_childidx(r_ast, i), ast);
+  }
 
   bool renamed;
   r_ast = reify_receiver(r_ast, deferred->type_typeparams,

@@ -1680,7 +1680,7 @@ void unfold_scope_end()
   unfold_scopes--;
 }
 
-// A call of typealias_unfold_impl that hasn't returned yet.
+// A call of unfold_alias that hasn't returned yet.
 typedef struct unfold_call_t
 {
   unfold_memo_entry_t* key;
@@ -1700,8 +1700,7 @@ static bool is_being_unfolded(unfold_memo_entry_t* key)
   return false;
 }
 
-static ast_t* typealias_unfold_impl(ast_t* typealiasref, unfold_mode_t mode,
-  bool flat)
+static ast_t* unfold_alias(ast_t* typealiasref, unfold_mode_t mode, bool flat)
 {
   pony_assert(ast_id(typealiasref) == TK_TYPEALIASREF);
 
@@ -1931,12 +1930,20 @@ static ast_t* typealias_unfold_impl(ast_t* typealiasref, unfold_mode_t mode,
   unfold_leave();
 
   if(retry_reduced)
-    return typealias_unfold_impl(typealiasref, UNFOLD_ALL, flat);
+    return unfold_alias(typealiasref, UNFOLD_ALL, flat);
 
   if(r_alias != NULL)
     stamp_private_types(r_alias, typealiasref);
 
   return r_alias;
+}
+
+static ast_t* typealias_unfold_impl(ast_t* typealiasref, unfold_mode_t mode,
+  bool flat)
+{
+  ast_t* unfolded = unfold_alias(typealiasref, mode, flat);
+  subtype_count_limited(unfolded);
+  return unfolded;
 }
 
 ast_t* typealias_unfold(ast_t* typealiasref)

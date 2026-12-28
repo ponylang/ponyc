@@ -817,13 +817,14 @@ TEST_F(AddressofTest, SpecializationInAUnion)
   DO(compiles(src(always, wide, only_union)));
   DO(compiles(src(wide, wide, only_union)));
 
-  // Lookup on Q[U8] alone uses the specialization.
-  const std::string undecided =
+  // P's guard is false for U8, and Q's guard holds. So `addressof` on the
+  // union uses the types of P's default method and Q's specialization.
+  const std::string never =
     "  fun box get[B: Any val](): U8 iftype B <: String => 1\n" + narrow;
   const std::string by_class =
     "  fun box get[B: Any val](): U8 iftype X <: U8 => 1\n" + wide;
 
-  DO(compiles(src(undecided, by_class, each)));
+  DO(compiles(src(never, by_class, each)));
 }
 
 

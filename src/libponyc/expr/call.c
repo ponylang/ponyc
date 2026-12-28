@@ -3214,11 +3214,39 @@ static deferred_reification_t* method_of_ref(pass_opt_t* opt, ast_t* call,
   return method;
 }
 
+// Give `lhs`, a reference to `method` with type arguments, the signature that
+// `method` has for them.
+static void set_signature(pass_opt_t* opt, ast_t* lhs,
+  deferred_reification_t* method)
+{
+  ast_t* type = signature_of(opt, method);
+  ast_t* typeparams = ast_childidx(type, 1);
+  ast_replace(&typeparams, ast_from(typeparams, TK_NONE));
+  ast_settype(lhs, type);
+}
+
+void settle_specialization(pass_opt_t* opt, ast_t* call, ast_t* lhs)
+{
+  if(method_ref_typeargs(lhs) == NULL)
+    return;
+
+  bool known;
+  deferred_reification_t* method = method_of_ref(opt, call, lhs, &known);
+
+  // A constructor's result is the receiver, not the one that it declares.
+  if((method != NULL) && known && (ast_id(method->ast) != TK_NEW) &&
+    (ast_id(ast_childidx(method->ast, 5)) != TK_NONE))
+    set_signature(opt, lhs, method);
+
+  deferred_reify_free(method);
+}
+
 // Until the arguments have types, the signature of `lhs`, the method of `call`,
 // has the types of members that the arguments can rule out. Until the type
 // arguments are known, it has the types of members that don't accept them.
 // Leaves out the members that are now known not to count. Reports an error if
-// the types of the others don't combine.
+// the types of the others don't combine. For a receiver of one type, it gives
+// `lhs` the signature of the specialization that the type arguments select.
 static bool settle_members(pass_opt_t* opt, ast_t* call, ast_t* lhs)
 {
   ast_t* ref = method_ref_unqualified(lhs);
@@ -3231,9 +3259,15 @@ static bool settle_members(pass_opt_t* opt, ast_t* call, ast_t* lhs)
   ast_t* typeargs = method_ref_typeargs(lhs);
 
   if((r_type == NULL) || is_typecheck_error(r_type) ||
-    (ast_id(r_type) == TK_NOMINAL) ||
-    ((typeargs == NULL) && !args_can_drop_members(opt, r_type)))
+    ((typeargs == NULL) && ((ast_id(r_type) == TK_NOMINAL) ||
+      !args_can_drop_members(opt, r_type))))
     return true;
+
+  if(ast_id(r_type) == TK_NOMINAL)
+  {
+    settle_specialization(opt, call, lhs);
+    return true;
+  }
 
   bool known;
   deferred_reification_t* method = method_of_ref(opt, call, lhs, &known);
@@ -3246,15 +3280,10 @@ static bool settle_members(pass_opt_t* opt, ast_t* call, ast_t* lhs)
   // A constructor's result is the receiver, not the one that it declares.
   if(ok && (ast_id(method->ast) != TK_NEW) && (known || (typeargs == NULL)))
   {
-    ast_t* type = signature_of(opt, method);
-
     if(typeargs != NULL)
-    {
-      ast_t* typeparams = ast_childidx(type, 1);
-      ast_replace(&typeparams, ast_from(typeparams, TK_NONE));
-    }
-
-    ast_settype(lhs, type);
+      set_signature(opt, lhs, method);
+    else
+      ast_settype(lhs, signature_of(opt, method));
   }
 
   deferred_reify_free(method);

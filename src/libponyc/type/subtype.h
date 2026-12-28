@@ -243,6 +243,7 @@ typedef struct subtype_isolated_state_t
   bool stopped_a_part;
   bool comparing_methods;
   guard_typeargs_limit_t typeargs_limit;
+  size_t work_end;
 } subtype_isolated_state_t;
 
 /**
@@ -300,18 +301,55 @@ bool is_subtype_fun_for_call(ast_t* sub, ast_t* super,
  * each check, one for each check in progress or pair already proven that the
  * check compares itself with, and one for each node of each type or method
  * that subtype.c builds by reification, by unfolding an alias, or as a bound of
- * a type parameter. The work that guard.c does to evaluate `iftype` guards
- * isn't counted, but the subtype checks it makes are. The count grows only
- * while counting is on (see subtype_count_work), so the difference between two
- * reads is the work done between them while it was on. For tests that compare
- * the work of the subtype checks with the work of the code that calls them;
- * ponylang/ponyc#8130 tracks charging it to type/overlap.c's work budget.
+ * a type parameter. Under a limit, it also has what subtype_count_limited adds.
+ * The count grows only while counting is on, after subtype_count_work or under
+ * subtype_limit_work, so the difference between two reads is the work done
+ * between them while it was on. A change to what is counted can change the type
+ * of a call whose guards need about LOOKUP_WORK_LIMIT (lookup.c) of work.
+ * ponylang/ponyc#8130 tracks charging the count to the work budget of
+ * type/overlap.c.
  */
 size_t subtype_work_count(void);
 
+// The limit and the counting that subtype_limit_work replaces.
+typedef struct subtype_work_limit_t
+{
+  size_t end;
+  bool counting;
+} subtype_work_limit_t;
+
+/**
+ * Until subtype_unlimit_work, the checks on this thread can do about `work`
+ * units of the work that subtype_work_count counts, or less inside of another
+ * limit. After that, each check stops, and what it gives means nothing. So
+ * don't use anything that a check gave under a limit if subtype_unlimit_work
+ * returns true. The limit doesn't stop checks between subtype_isolate_begin and
+ * subtype_isolate_end, but their work counts. Counting is on until
+ * subtype_unlimit_work.
+ */
+subtype_work_limit_t subtype_limit_work(size_t work);
+
+/**
+ * `outer` is what subtype_limit_work gave. Returns whether the work ran out.
+ */
+bool subtype_unlimit_work(subtype_work_limit_t outer);
+
+/**
+ * Adds one to the work, and the nodes of `tree` if it isn't NULL, if there is a
+ * limit. Without a limit it does nothing. For work outside of subtype.c.
+ */
+void subtype_count_limited(ast_t* tree);
+
+/**
+ * Whether the work of subtype_limit_work ran out, so the rest of a computation
+ * under that limit is of no use.
+ */
+bool subtype_work_spent(void);
+
 /**
  * Turns the count that subtype_work_count gives on or off for this thread.
- * It starts off, so that a compile doesn't pay for the count. For tests.
+ * It starts off, so that a check without a limit doesn't pay for the count. For
+ * tests.
  */
 void subtype_count_work(bool on);
 

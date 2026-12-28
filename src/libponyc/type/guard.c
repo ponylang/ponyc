@@ -147,23 +147,12 @@ void guard_strip_method_narrowings(ast_t* ast, ast_t* narrowing_owner)
   if(ast_id(ast) == TK_TYPEPARAMREF)
   {
     ast_t* def = (ast_t*)ast_data(ast);
-    bool changed = false;
 
-    while((def != NULL) &&
-      origin_belongs_to_owner(typeparam_origin(def), narrowing_owner))
+    // A narrowing in a method's guard is of the declared type parameter, or of
+    // an earlier narrowing in the same guard. So the root is the declaration.
+    if(origin_belongs_to_owner(typeparam_origin(def), narrowing_owner))
     {
-      ast_t* parent = typeparam_parent(def);
-
-      if((parent == NULL) || (parent == def))
-        break;
-
-      def = parent;
-      changed = true;
-    }
-
-    if(changed)
-    {
-      ast_setdata(ast, def);
+      ast_setdata(ast, typeparam_root(def));
       typeparam_set_cap(ast);
     }
   }
@@ -1146,6 +1135,19 @@ typedef struct exact_capset_ctx_t exact_capset_ctx_t;
 // reports indeterminate / satisfiable, which is sound.
 #define CONJ_WORK_LIMIT 16384
 
+// Counts a step of such a search, also as work under subtype_limit_work.
+// Returns false if the search has to stop. It's then over CONJ_WORK_LIMIT, also
+// if it was the other limit that ran out.
+static bool conj_step(size_t* steps)
+{
+  subtype_count_limited(NULL);
+
+  if(subtype_work_spent())
+    *steps = CONJ_WORK_LIMIT;
+
+  return ++(*steps) <= CONJ_WORK_LIMIT;
+}
+
 static size_t* exact_capset_ctx_steps(exact_capset_ctx_t* ctx);
 
 static capset_t resolve_declared_exact_capset(ast_t* root,
@@ -1312,7 +1314,7 @@ static bool guard_possible_caps_rec(ast_t* type, token_id* caps,
   if(type == NULL)
     return false;
 
-  if(++(*memo->steps) > CONJ_WORK_LIMIT)
+  if(!conj_step(memo->steps))
     return false;
 
   cap_member_t members[CAP_MEMBERS_MAX];
@@ -1851,6 +1853,12 @@ static bool is_concrete_nominal_def(ast_t* def)
 static bool guard_provable_rec(ast_t* l, ast_t* r, bool* indet,
   const alias_visit_t* visit, pass_opt_t* opt)
 {
+  if(subtype_work_spent())
+  {
+    *indet = true;
+    return false;
+  }
+
   if(ast_id(l) == TK_TYPEALIASREF)
   {
     ast_t* def = (ast_t*)ast_data(l);
@@ -2713,7 +2721,7 @@ static bool apply_eph_op_to_type(ast_t** type_p, cap_eph_op_t op, ast_t* pos,
   if((type_p == NULL) || (*type_p == NULL))
     return true;
 
-  if((steps != NULL) && (++(*steps) > CONJ_WORK_LIMIT))
+  if((steps != NULL) && !conj_step(steps))
     return false;
 
   ast_t* type = *type_p;
@@ -2968,7 +2976,7 @@ static bool atoms_pair_unsatisfiable(const conj_atom_vec_t* atoms,
       if(ast_id(atoms->items[j].type) == TK_UNIONTYPE)
         continue;
 
-      if(++(*search->steps) > CONJ_WORK_LIMIT)
+      if(!conj_step(search->steps))
       {
         pair_indet = true;
         break;
@@ -3009,7 +3017,7 @@ static ast_t* filter_satisfiable_decl_rec(ast_t* decl, conj_search_t* local,
   if(decl == NULL)
     return NULL;
 
-  if(++(*local->steps) > CONJ_WORK_LIMIT)
+  if(!conj_step(local->steps))
     return ast_dup(decl);
 
   const void* cached_val = NULL;
@@ -3216,7 +3224,7 @@ static void collect_conjunction_atoms_rec(ast_t* type, bool is_r_side,
   if((type == NULL) || ((unsat != NULL) && *unsat) || seen->hit_limit)
     return;
 
-  if((search != NULL) && (++(*search->steps) > CONJ_WORK_LIMIT))
+  if((search != NULL) && !conj_step(search->steps))
   {
     seen->hit_limit = true;
     return;
@@ -3584,7 +3592,11 @@ static bool compute_conjunction_unsatisfiable(ast_t* a, bool a_from_r_tp,
   if((a == NULL) && (b == NULL))
     return false;
 
-  if(++(*search->steps) > CONJ_WORK_LIMIT)
+  // The caller can have built these for this call.
+  subtype_count_limited(a);
+  subtype_count_limited(b);
+
+  if(!conj_step(search->steps))
   {
     *indet = true;
     return false;
@@ -4611,6 +4623,15 @@ static bool guard_refute(ast_t* l, ast_t* r, refute_cap_t cap_mode,
   if((l == NULL) || (r == NULL))
     return false;
 
+  subtype_count_limited(l);
+  subtype_count_limited(r);
+
+  if(subtype_work_spent())
+  {
+    *indet = true;
+    return false;
+  }
+
   if(refute_cycle_has(cycles, l, r, cap_mode))
     return false;
 
@@ -4649,9 +4670,13 @@ static iftype_eval_t guard_eval_flat_types(ast_t* l, ast_t* r,
 
 // Whether `type` has no trait, interface, type parameter or lambda type in it,
 // so that a type equivalent to it is the same type written another way. Gives
-// false for some types that have none, such as a recursive type alias.
+// false for some types that have none, such as a recursive type alias, and when
+// the work of subtype_limit_work ran out.
 static bool has_no_equivalent(ast_t* type, const alias_visit_t* visit)
 {
+  if(subtype_work_spent())
+    return false;
+
   ast_t* parts;
 
   switch(ast_id(type))
@@ -4702,6 +4727,12 @@ static bool has_no_equivalent(ast_t* type, const alias_visit_t* visit)
 static bool exact_bound_fails(ast_t* upper, ast_t* r, bool* indet,
   pass_opt_t* opt)
 {
+  if(subtype_work_spent())
+  {
+    *indet = true;
+    return false;
+  }
+
   if(ast_id(upper) == TK_UNIONTYPE)
   {
     bool any_stopped = false;
@@ -4862,7 +4893,10 @@ static bool subj_open_alias_can_unfold(ast_t* alias);
 static void guard_split_clause(ast_t* l, ast_t* r, guard_parts_t* parts,
   pass_opt_t* opt)
 {
-  if(parts->subs.count >= GUARD_PARTS_LIMIT)
+  subtype_count_limited(l);
+  subtype_count_limited(r);
+
+  if((parts->subs.count >= GUARD_PARTS_LIMIT) || subtype_work_spent())
   {
     parts->cut_off = true;
   } else {
@@ -4908,16 +4942,19 @@ static void guard_split_clause(ast_t* l, ast_t* r, guard_parts_t* parts,
     {
       ast_t* rc = ast_child(r);
 
-      for(ast_t* lc = ast_child(l); lc != NULL; lc = ast_sibling(lc))
+      for(ast_t* lc = ast_child(l); (lc != NULL) && !subtype_work_spent();
+        lc = ast_sibling(lc))
       {
         guard_split_clause(ast_dup(lc), ast_dup(rc), parts, opt);
         rc = ast_sibling(rc);
       }
     } else if(each_l) {
-      for(ast_t* lc = ast_child(l); lc != NULL; lc = ast_sibling(lc))
+      for(ast_t* lc = ast_child(l); (lc != NULL) && !subtype_work_spent();
+        lc = ast_sibling(lc))
         guard_split_clause(ast_dup(lc), ast_dup(r), parts, opt);
     } else if(each_r) {
-      for(ast_t* rc = ast_child(r); rc != NULL; rc = ast_sibling(rc))
+      for(ast_t* rc = ast_child(r); (rc != NULL) && !subtype_work_spent();
+        rc = ast_sibling(rc))
         guard_split_clause(ast_dup(l), ast_dup(rc), parts, opt);
     }
 
@@ -5039,7 +5076,8 @@ static iftype_eval_t guard_eval_parts(guard_parts_t* parts, pass_opt_t* opt)
   guard_parts_init(&open);
   iftype_eval_t res = IFTYPE_TRUE;
 
-  for(size_t i = 0; (i < parts->subs.count) && (res != IFTYPE_FALSE); i++)
+  for(size_t i = 0; (i < parts->subs.count) && (res != IFTYPE_FALSE) &&
+    !subtype_work_spent(); i++)
   {
     iftype_eval_t e = guard_eval_types(parts->subs.items[i],
       parts->sups.items[i], opt);
@@ -5057,6 +5095,9 @@ static iftype_eval_t guard_eval_parts(guard_parts_t* parts, pass_opt_t* opt)
       ast_vec_push(&open.sups, parts->sups.items[i]);
     }
   }
+
+  if(subtype_work_spent())
+    any_indet = true;
 
   if((res != IFTYPE_FALSE) && (open.subs.count > 1))
   {
@@ -6539,7 +6580,8 @@ static guard_rel_t guard_parts_unsatisfiable(ast_t** subs, ast_t** sups,
   unrefuted_init(&unrefuted);
   refute_cycle_t outside = refute_from_outside(&unrefuted);
 
-  for(size_t i = 0; (i < count) && (res != GUARD_REL_YES); i++)
+  for(size_t i = 0; (i < count) && (res != GUARD_REL_YES) &&
+    !subtype_work_spent(); i++)
   {
     bool first = true;
 
@@ -6556,7 +6598,7 @@ static guard_rel_t guard_parts_unsatisfiable(ast_t** subs, ast_t** sups,
     ast_vec_t owned;
     ast_vec_init(&owned);
 
-    for(size_t j = i + 1; j < count; j++)
+    for(size_t j = i + 1; (j < count) && !subtype_work_spent(); j++)
     {
       if(!guard_same_tree(subs[i], subs[j], NULL))
         continue;
@@ -6571,6 +6613,7 @@ static guard_rel_t guard_parts_unsatisfiable(ast_t** subs, ast_t** sups,
       }
 
       all = isect_of_bounds(all, sups[j], opt);
+      subtype_count_limited(all);
       ast_vec_push(&owned, all);
     }
 
@@ -6587,6 +6630,9 @@ static guard_rel_t guard_parts_unsatisfiable(ast_t** subs, ast_t** sups,
 
     ast_vec_free(&owned);
   }
+
+  if((res == GUARD_REL_NO) && subtype_work_spent())
+    res = GUARD_REL_INDETERMINATE;
 
   unrefuted_free(&unrefuted);
   return res;
@@ -12489,6 +12535,9 @@ static bool first_look(ast_t* type, ast_t* constraint, unsat_check_t* check)
 static bool bound_has_tuple_rec(ast_t* type, astlist_t* roots,
   alias_memo_t** seen)
 {
+  if(subtype_work_spent())
+    return false;
+
   const void* ignored;
 
   switch(ast_id(type))
@@ -12563,7 +12612,7 @@ static bool bound_has_tuple(ast_t* type, astlist_t* roots)
 static bool type_has_unsatisfiable_isect_rec(ast_t* type, ast_t* constraint,
   astlist_t* roots, unsat_check_t* check, pass_opt_t* opt)
 {
-  if(type == NULL)
+  if((type == NULL) || subtype_work_spent())
     return false;
 
   switch(ast_id(type))
@@ -13457,7 +13506,7 @@ static capset_t guard_constraint_exact_capset_ctx(ast_t* tp,
   if(tp == NULL)
     return CAPSET_ANY;
 
-  if((ctx != NULL) && (++ctx->steps > CONJ_WORK_LIMIT))
+  if((ctx != NULL) && !conj_step(&ctx->steps))
   {
     if(min_cycle_depth != NULL)
       *min_cycle_depth = 0;

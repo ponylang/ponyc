@@ -1668,6 +1668,8 @@ TEST_F(FinalisersTest, TypeArgumentsOfTypeThatCreateNoActor)
   const char* uses[] =
   {
     "Grow[U8].call(true)",
+    // No Array is an A.
+    "Grow[U8].guarded(true)",
     "Grow[U8].twice(true)",
     "Grow[U8].with_method[U8](true)",
     "@cb(addressof Grow[U8].address)",
@@ -1702,7 +1704,6 @@ TEST_F(FinalisersTest, TypeArgumentsOfTypeThatCreateActor)
     "Grow[U8].lambda_sends(true)",
     "Grow[U8].partial_sends(true)",
     "Grow[U8].uses_default(true)",
-    "Grow[U8].guarded(true)",
     "Grow[A].guarded(true)",
     // Each class has its own copy of go.
     "Safe[U8].go(); Sends[U8].go()",
@@ -3438,4 +3439,28 @@ TEST_F(FinalisersTest, TraitFinaliserCallsOnThisWithTwoSendSites)
     DO(check_nth_info(0, 0, "a message might be sent here", 7, 25));
     DO(check_nth_info(0, 1, "a message might be sent here", 8, 9));
   }
+}
+
+
+TEST_F(FinalisersTest, LongCheckOfMethodTypeArgumentRulesOutSpecialization)
+{
+  // K0 isn't a J0: J19 needs a `c`, and no class has one. It takes a long check
+  // to show that.
+  std::string src = ring_of_types(20);
+
+  src +=
+    "  fun c(): None\n"
+    "actor Pinger\n"
+    "  new create() => None\n"
+    "class H\n"
+    "  new create() => None\n"
+    "  fun f[M: Any #any]() => None\n"
+    "  fun f[M: Any #any]() iftype M <: J0 ref => Pinger\n"
+    "class C\n"
+    "  new create() => None\n"
+    "  fun _final() => H.f[K0 ref]()\n"
+    "actor Main\n"
+    "  new create(env: Env) => C\n";
+
+  TEST_COMPILE(src.c_str());
 }
