@@ -1480,9 +1480,8 @@ TEST_F(CodegenFFITest, TypeParamForDeclaredParameter)
 {
   // Nothing generates the call in g for a tuple, or the branch with the tuple
   // in t. The tuples in w and i have a wider type, and the ones in the unions
-  // are behind a pointer. The call in o isn't an FFI call. In c, and in the
-  // inner iftype in n, a branch with a tuple runs, but the type of the branches
-  // together fits the parameter.
+  // are behind a pointer. The call in o isn't an FFI call. In c, a branch with
+  // a tuple runs, but the type of the branches together fits the parameter.
   const char* src =
     "use @foo[None](x: Any val)\n"
     "use @either[None](x: (Array[U8] box | Any val))\n"
@@ -1502,9 +1501,6 @@ TEST_F(CodegenFFITest, TypeParamForDeclaredParameter)
     "  fun take(x: (Array[U8] box | Any val)) => None\n"
     "  fun o[A: Any #read, B: Any val](a: Array[A] ref, b: B) =>\n"
     "    take(iftype A <: U8 then a else b end)\n"
-    "  fun n[A: Any #read, B: Any val, D: Any val](a: Array[A] ref, b: B) =>\n"
-    "    @either(iftype A <: U8 then a else\n"
-    "      iftype D <: U8 then \"\" else b end end)\n"
     "actor Main\n"
     "  new create(env: Env) =>\n"
     "    P.f[U32](1)\n"
@@ -1518,10 +1514,99 @@ TEST_F(CodegenFFITest, TypeParamForDeclaredParameter)
     "    P.i[(U32, U32), U8]((1, 2), 3)\n"
     "    P.t[U8, (U32, U32)](Array[U8], (1, 2))\n"
     "    P.c[(U32, U32), U16]((1, 2))\n"
-    "    P.o[U16, (U32, U32)](Array[U16], (1, 2))\n"
-    "    P.n[U16, (U32, U32), U16](Array[U16], (1, 2))";
+    "    P.o[U16, (U32, U32)](Array[U16], (1, 2))";
 
   TEST_COMPILE(src);
+}
+
+
+// The type of the branch with Box[A] is only valid in that branch, so each
+// branch is checked. In n, the type of the whole iftype doesn't fit the
+// parameter, so each branch is checked too, also in the inner iftype, whose
+// type does fit. In wide and nested, the tuple is behind a pointer: it has a
+// wider type, or is in the union that the `if` has as its type.
+TEST_F(CodegenFFITest, IftypeBranchesForDeclaredParameter)
+{
+  struct { const char* call; bool tuple; } const rows[] =
+  {
+    {"P.w[Ti, None](None)", false},
+    {"P.w[String, U8](1)", false},
+    {"P.w[Ti, (U8, U8)]((1, 2))", false},
+    {"P.w[String, (U8, U8)]((1, 2))", true},
+    {"P.o[Ti, None, U8](None)", false},
+    {"P.o[String, U8, U8](1)", false},
+    {"P.o[String, (U8, U8), U8]((1, 2))", false},
+    {"P.o[String, (U8, U8), U16]((1, 2))", true},
+    {"P.m[Ti, (U8, U8), U8]((1, 2))", true},
+    {"P.m[Ti, (U8, U8), U16]((1, 2))", false},
+    {"P.n[U8, None, U8](Array[U8], None)", false},
+    {"P.n[U16, U8, U16](Array[U16], 1)", false},
+    {"P.n[U16, (U8, U8), U8](Array[U16], (1, 2))", false},
+    {"P.n[U16, (U8, U8), U16](Array[U16], (1, 2))", true},
+    {"P.wide[Ti]()", false},
+    {"P.wide[String]()", false},
+    {"P.ptr[Ti](0)", false},
+    {"P.ptr[String](0)", false},
+    {"P.tagged[Ti]()", false},
+    {"P.tagged[String]()", false},
+    {"P.nested[Ti](true)", false},
+    {"P.nested[String](true)", false}
+  };
+
+  for(const auto& row : rows)
+  {
+    std::string src = std::string(
+      "use @take[None](x: Any val)\n"
+      "use @either[None](x: (Array[U8] box | Any val))\n"
+      "use @pointer[None](x: Pointer[None] tag)\n"
+      "use @tagged[None](x: Any tag)\n"
+      "interface val Small\n"
+      "  fun tiny(): U8\n"
+      "primitive Ti is Small\n"
+      "  fun tiny(): U8 => 0\n"
+      "class val Box[A: Small]\n"
+      "  new val create() => None\n"
+      "primitive P\n"
+      "  fun w[A: Any val, B: Any val](b: B) =>\n"
+      "    @take(iftype A <: Small then Box[A] else b end)\n"
+      "  fun o[A: Any val, B: Any val, D: Any val](b: B) =>\n"
+      "    @take(iftype A <: Small then Box[A] elseif D <: U8 then \"\"\n"
+      "      else b end)\n"
+      "  fun m[A: Any val, B: Any val, D: Any val](b: B) =>\n"
+      "    @take(iftype D <: U8 then b elseif A <: Small then Box[A]\n"
+      "      else None end)\n"
+      "  fun n[A: Any #read, B: Any val, D: Any val](\n"
+      "    a: Array[A] ref, b: B) =>\n"
+      "    @either(iftype A <: U8 then a else\n"
+      "      iftype D <: U8 then \"\" else b end end)\n"
+      "  fun wide[A: Any val]() =>\n"
+      "    @take(iftype A <: Small then\n"
+      "      let v: Any val = (Box[A], U8(1))\n"
+      "      v\n"
+      "    else\n"
+      "      U8(0)\n"
+      "    end)\n"
+      "  fun ptr[A: Any val](size: USize) =>\n"
+      "    @pointer(iftype A <: Small then Pointer[Box[A]] else size end)\n"
+      "  fun tagged[A: Any val]() =>\n"
+      "    @tagged(iftype A <: Small then Box[A] else \"\" end)\n"
+      "  fun nested[A: Any val](c: Bool) =>\n"
+      "    @take(iftype A <: Small then Box[A] else\n"
+      "      if c then (U8(1), U8(1)) else U8(0) end end)\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    ") + row.call + "\n";
+    SCOPED_TRACE(row.call);
+    TearDown();
+    SetUp();
+
+    if(row.tuple)
+    {
+      TEST_ERRORS_1(src.c_str(), "cannot pass tuples as FFI arguments");
+    } else {
+      TEST_COMPILE(src.c_str());
+    }
+  }
 }
 
 

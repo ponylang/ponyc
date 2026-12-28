@@ -1090,6 +1090,104 @@ TEST_F(FFITest, FixedParamIftypeTupleProhibition)
 }
 
 
+// The iftype has no type of its own that is valid outside of it, because Box[A]
+// needs an A that is a Small, or it has one that doesn't fit the parameter.
+// Then no branch can be a tuple.
+TEST_F(FFITest, FixedParamIftypeWithoutOwnTypeTakesNoTuple)
+{
+  struct { const char* param; const char* arg; } const rows[] =
+  {
+    {"Any val",
+      "iftype A <: Small then (Box[A], U8(1)) else U8(0) end"},
+    {"Any val",
+      "iftype A <: Small then Box[A] else (U8(1), U8(1)) end"},
+    {"Any val",
+      "iftype A <: Small then (let x = U8(1); (Box[A], x)) else U8(0) end"},
+    {"Any val",
+      "iftype A <: Small then\n"
+      "      iftype B <: U8 then (Box[A], U8(1)) else U8(0) end\n"
+      "      else U8(0) end"},
+    {"Any val",
+      "iftype A <: Small then Box[A] else\n"
+      "      if true then (U8(1), U8(1)) else (U8(2), U8(2)) end end"},
+
+    // The inner iftype has no type of its own, the outer one has the tuple.
+    {"Any val",
+      "iftype B <: U8 then (U8(1), U8(1)) elseif A <: Small then Box[A]\n"
+      "      else None end"},
+
+    // Each inner iftype has a type of its own that fits the parameter and isn't
+    // a tuple: Any val in the row with w, and a union in the others.
+    {"Any val",
+      "iftype A <: Small then Box[A] elseif B <: U8 then \"\"\n"
+      "      else (U8(1), U8(1)) end"},
+    {"Any val",
+      "iftype A <: Small then Box[A] else\n"
+      "      iftype B <: U8 then \"\" else (U8(1), U8(1)) end end"},
+    {"Any val",
+      "iftype A <: Small then Box[A] else\n"
+      "      iftype B <: U8 then w else (U8(1), U8(1)) end end"},
+    {"(Array[U8] box | Any val)",
+      "iftype A <: U8 then a elseif B <: U8 then \"\"\n"
+      "      else (U8(1), U8(1)) end"}
+  };
+
+  for(const auto& row : rows)
+  {
+    std::string src = std::string("use @take[None](x: ") + row.param + ")\n"
+      "interface val Small\n"
+      "  fun tiny(): U8\n"
+      "class val Box[A: Small]\n"
+      "  new val create() => None\n"
+      "primitive P\n"
+      "  fun f[A: Any val, B: Any val](a: Array[A] ref, w: Any val) =>\n"
+      "    @take(" + row.arg + ")\n";
+    SCOPED_TRACE(src);
+    TEST_ERROR_FRAME(src.c_str(), "argument not a assignable to parameter",
+      "cannot pass tuples as FFI arguments");
+  }
+}
+
+
+// A part of the iftype's type is the parameter's, so the error has only the
+// type of the branch.
+TEST_F(FFITest, FixedParamIftypeWithoutOwnTypeErrorHasTheBranchType)
+{
+  const char* src =
+    "use @take[None](x: Any val)\n"
+    "interface val Small\n"
+    "  fun tiny(): U8\n"
+    "class val Box[A: Small]\n"
+    "  new val create() => None\n"
+    "primitive P\n"
+    "  fun f[A: Any val](a: Array[A] ref) =>\n"
+    "    @take(iftype A <: Small then Box[A] else a end)\n";
+
+  TEST_ERROR_FRAME(src, "argument not a assignable to parameter",
+    "this branch's value has type Array[A val] ref");
+
+  for(errormsg_t* frame = errors_get_first(opt.check.errors)->frame;
+    frame != nullptr; frame = frame->frame)
+  {
+    EXPECT_EQ(strstr(frame->msg, "argument type is"), nullptr);
+  }
+
+  // This union is stored as one tuple, which the source doesn't show.
+  TEST_ERROR_FRAME(
+    "use @take[None](x: Any val)\n"
+    "type U is ((U8, U8) | (U8, (U8 | None)))\n"
+    "interface val Small\n"
+    "  fun tiny(): U8\n"
+    "class val Box[A: Small]\n"
+    "  new val create() => None\n"
+    "primitive P\n"
+    "  fun f[A: Any val](u: U) =>\n"
+    "    @take(iftype A <: Small then Box[A] else u end)\n",
+    "argument not a assignable to parameter",
+    "this branch's value has type U");
+}
+
+
 TEST_F(FFITest, VariadicAndUndeclaredIftypeNotRetyped)
 {
   const char* struct_in_union =
