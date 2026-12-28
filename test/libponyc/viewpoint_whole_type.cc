@@ -2454,6 +2454,51 @@ TEST_F(ViewpointWholeTypeTest, LocalOfEphemeralViewpointThatIsNeverMutable)
     {11, "Invalid type for field of assignment"}}));
 }
 
+TEST_F(ViewpointWholeTypeTest, LocalOfViewpointInIftypeOnEphemeral)
+{
+  // In each branch, A can only be an iso^ or a trn^, but it is written without
+  // the `^`. ref->A is a C iso or a C trn there, which a local can have.
+  std::string types =
+    "class C\n"
+    "type V[T: Any #any] is ref->T\n"
+    "primitive P\n";
+  std::string src = types +
+    "  fun param[A: C #any](x: A) =>\n"
+    "    iftype A <: C iso^ then let q: ref->A = x end\n"
+    "  fun view[W: C #read, A: C iso](x: W->A) =>\n"
+    "    iftype A <: (C iso^ | C ref) then let q: W->A = x end\n"
+    "  fun inferred[A: (C trn | C ref)](x: ref->A) =>\n"
+    "    iftype A <: (C trn^ | C val) then\n"
+    "      let y = consume x\n"
+    "      let q: C box = y\n"
+    "    end\n"
+    "  fun pattern[A: C #any](x: A) =>\n"
+    "    iftype A <: C trn^ then\n"
+    "      match consume x | let q: ref->A => None end\n"
+    "    end\n"
+    "  fun whole[A: C #any](x: A) =>\n"
+    "    iftype A <: C iso^ then let q: V[A] = consume x end\n";
+
+  TEST_COMPILE(src.c_str());
+
+  TearDown();
+  SetUp();
+
+  // With a `^` in the type itself, a local can't have it.
+  src = types +
+    "  fun param[A: C #any](x: A) =>\n"
+    "    iftype A <: C iso^ then let q: ref->A^ = consume x end\n"
+    "  fun written[A: C #any](x: A) =>\n"
+    "    iftype A <: C iso^ then let q: A^ = consume x end\n"
+    "  fun whole[A: C #any](x: A) =>\n"
+    "    iftype A <: C iso^ then let q: V[A]^ = consume x end\n";
+
+  DO(expect_errors_at(src.c_str(), {
+    {5, "Invalid type for field of assignment"},
+    {7, "Invalid type for field of assignment"},
+    {9, "Invalid type for field of assignment"}}));
+}
+
 TEST_F(ViewpointWholeTypeTest, AliasOfViewpointThatIsValRejectsTag)
 {
   // The type argument in each result type is the alias of a viewpoint through a

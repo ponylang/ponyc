@@ -5403,6 +5403,50 @@ static bool is_this_never_ref(ast_t* ref)
     ast_checkflag(def, AST_FLAG_THIS_NEVER_REF);
 }
 
+// Remove from `members`, the capabilities in the set that `typeparamref` starts
+// from, those that its constraint and each enclosing iftype rule out, and
+// return how many are left. If none are, keep them all: nothing can have such a
+// type, and an error about it is clearer with every capability in it.
+static int keep_allowed_caps(ast_t* typeparamref, cap_member_t* members,
+  int count)
+{
+  ast_t* def = (ast_t*)ast_data(typeparamref);
+  pony_assert(count <= CAP_MEMBERS_MAX);
+
+  if(def == NULL)
+    return count;
+
+  capset_t allowed = typeparam_capset(def);
+
+  // Only #send* and #any* have a member that is ephemeral. In the other sets,
+  // the member without the `^` stands for both.
+  if(!is_cap_star(type_start_cap(typeparamref)))
+  {
+    if((allowed & CAPSET_ISO_EPH) != 0)
+      allowed |= CAPSET_ISO;
+
+    if((allowed & CAPSET_TRN_EPH) != 0)
+      allowed |= CAPSET_TRN;
+  }
+
+  cap_member_t kept[CAP_MEMBERS_MAX];
+  int kept_count = 0;
+
+  for(int i = 0; i < count; i++)
+  {
+    if((allowed & capset_of(members[i].cap, members[i].eph)) != 0)
+      kept[kept_count++] = members[i];
+  }
+
+  kept_count = typeparam_keep_permitted_caps(typeparamref, kept, kept_count);
+
+  if(kept_count == 0)
+    return count;
+
+  memcpy(members, kept, (size_t)kept_count * sizeof(cap_member_t));
+  return kept_count;
+}
+
 static ast_t* reify_typeparam_impl(ast_t* type, ast_t* typeparamref,
   bool narrowed, pass_opt_t* opt)
 {
@@ -5416,39 +5460,9 @@ static ast_t* reify_typeparam_impl(ast_t* type, ast_t* typeparamref,
 
   cap_member_t members[CAP_MEMBERS_MAX];
   int count = cap_members(cap, TK_NONE, members);
-  capset_t permitted = CAPSET_NONE;
-  bool use_permitted = false;
 
-  ast_t* def = (ast_t*)ast_data(typeparamref);
-
-  if(narrowed && (def != NULL))
-  {
-    permitted = typeparam_capset(def);
-
-    // Non-star cap sets enumerate only non-ephemeral members, whereas an
-    // `iftype` narrowing to `iso^` or `trn^` sets the ephemeral capset bit.
-    if(!is_cap_star(cap))
-    {
-      if((permitted & CAPSET_ISO_EPH) != 0)
-        permitted |= CAPSET_ISO;
-
-      if((permitted & CAPSET_TRN_EPH) != 0)
-        permitted |= CAPSET_TRN;
-    }
-
-    for(int i = 0; i < count; i++)
-    {
-      if((cap == TK_CAP_READ) && (members[i].cap == TK_REF) &&
-        is_this_never_ref(typeparamref))
-        continue;
-
-      if((permitted & capset_of(members[i].cap, members[i].eph)) != 0)
-      {
-        use_permitted = true;
-        break;
-      }
-    }
-  }
+  if(narrowed)
+    count = keep_allowed_caps(typeparamref, members, count);
 
   ast_t* tuple = ast_from(type, TK_TUPLETYPE);
 
@@ -5456,10 +5470,6 @@ static ast_t* reify_typeparam_impl(ast_t* type, ast_t* typeparamref,
   {
     if((cap == TK_CAP_READ) && (members[i].cap == TK_REF) &&
       is_this_never_ref(typeparamref))
-      continue;
-
-    if(use_permitted &&
-      ((permitted & capset_of(members[i].cap, members[i].eph)) == 0))
       continue;
 
     replace_typeparam(tuple, type, typeparamref, opt, members[i]);
@@ -5890,23 +5900,39 @@ static bool possible_caps_impl(ast_t* type, token_id this_cap,
       if(((mode == POSSIBLE_CAPS_NARROWED) ||
         (mode == POSSIBLE_CAPS_DECLARED)) && (ast_id(type) == TK_TYPEPARAMREF))
       {
-        token_id p_caps[CAP_SPLIT_MAX];
-        token_id p_ephs[CAP_SPLIT_MAX];
-        int p_count = 0;
+        // Each `!` and `^` on the reference applies to a capability that it can
+        // start from.
         ast_t* ref = (mode == POSSIBLE_CAPS_DECLARED) ? declared_ref(type) :
           type;
-        bool listed = typeparamref_possible_caps(ref, p_caps, p_ephs,
-          &p_count);
+
+        // The flatten pass asks before the reference has its capability.
+        if(type_start_cap(ref) == TK_NONE)
+        {
+          if(ref == type)
+            ref = ast_dup(type);
+
+          typeparam_set_cap(ref);
+        }
+
+        cap_member_t starts[CAP_MEMBERS_MAX];
+        int start_count = cap_members(type_start_cap(ref), TK_NONE, starts);
+        start_count = keep_allowed_caps(ref, starts, start_count);
+        token_id start_eph = type_start_eph(ref);
 
         if(ref != type)
           ast_free_unattached(ref);
 
-        if(!listed)
-          return false;
-
-        for(int i = 0; i < p_count; i++)
+        for(int i = 0; i < start_count; i++)
         {
-          if(!add_cap_pair(p_caps[i], p_ephs[i], caps, ephs, count))
+          if((start_count > 1) && (starts[i].cap == TK_REF) &&
+            is_this_never_ref(type))
+            continue;
+
+          if(starts[i].eph == TK_NONE)
+            starts[i].eph = start_eph;
+
+          if(!possible_caps_impl(type, this_cap, &starts[i], true, mode, vcase,
+            caps, ephs, count, opt))
             return false;
         }
 
