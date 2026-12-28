@@ -3636,6 +3636,47 @@ TEST_F(RecursiveTypeAliasTest, ErrorInAnUnusedTypeArgumentThatGrows)
     "  new create(env: Env) => None\n", "expr", viewpoint));
 }
 
+// The capability in the type argument that D ignores can't go on the type
+// parameter of the method. The error is there although no unfold shows it.
+TEST_F(RecursiveTypeAliasTest, RefusedCapabilityInAnUnusedTypeArgumentThatGrows)
+{
+  struct
+  {
+    const char* alias;
+    const char* use;
+  } forms[] =
+  {
+    {"type T[X] is (None | Array[T[D[X ref, U8]]])\n", "T[A]"},
+    {"type T[X] is (None | Array[T[D[X ref, U8]]] | D[X, U8])\n", "T[A]"},
+    {"type T[X] is (None | Array[T[D[Array[X ref], U8]]] | D[X, U8])\n",
+      "T[A]"},
+    {"type T[X] is (None | Array[T[D[{(X ref)}, U8]]] | D[X, U8])\n", "T[A]"},
+    {"type T[X] is (None | Array[T[D[T[D[X ref, U8]], U8]]])\n", "T[A]"},
+
+    // X is A only in the second step.
+    {"type T[X, Y] is (None | Array[T[Y, D[X ref, U8]]] | Array[X])\n",
+      "T[K, A]"}
+  };
+
+  for(auto& form : forms)
+  {
+    std::string src = std::string(
+      "class K\n"
+      "type D[X, Y] is (Y | None)\n") + form.alias +
+      "class C\n"
+      "  fun f[A](a: " + form.use + ") => None\n"
+      "actor Main\n"
+      "  new create(env: Env) => None\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    const char* errs[] = {"can't apply capability 'ref' to type parameter 'A' "
+      "because its constraint allows bare types; only 'val' is allowed here",
+      NULL};
+    DO(test_expected_errors(src.c_str(), "verify", errs));
+  }
+}
+
 // An alias passes itself to an alias that puts a capability, a `^` or a `!` on
 // its type parameter. Each `T` is the same type as `written`.
 TEST_F(RecursiveTypeAliasTest, PassesItselfToATypeParameterWithACapability)

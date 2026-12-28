@@ -3241,6 +3241,57 @@ static bool walk_body_arrows(ast_t* body, ast_t* def_tps, ast_t* typeargs,
   }
 }
 
+// Walk the type arguments in `type`, a part of the body of the alias of
+// `growth`, that replace_growing_args takes out. No unfold shows them.
+// `seen_defs` has a NULL in it while the walk is in one of them. An alias in
+// there doesn't get this walk, because its type arguments can be larger each
+// time.
+static bool walk_growing_args(const alias_growth_t* growth, ast_t* type,
+  ast_t* def_tps, ast_t* typeargs, pass_opt_t* opt, alias_descendant_fn fn,
+  void* ctx, astlist_t* seen_defs, alias_memo_t** seen_alias_refs,
+  size_t* steps, bool* over_limit)
+{
+  if(ast_id(type) == TK_TYPEALIASREF)
+  {
+    for(ast_t* arg = ast_child(ast_childidx(type, 1)); arg != NULL;
+      arg = ast_sibling(arg))
+    {
+      if(!arg_grows(growth, type, arg))
+      {
+        if(!walk_growing_args(growth, arg, def_tps, typeargs, opt, fn, ctx,
+          seen_defs, seen_alias_refs, steps, over_limit))
+          return false;
+
+        continue;
+      }
+
+      ast_t* r_arg = reify(arg, def_tps, typeargs, opt, true);
+
+      if(r_arg == NULL)
+        continue;
+
+      bool ok = walk_alias_descendants_rec(r_arg, opt, fn, ctx, seen_defs,
+        seen_alias_refs, steps, over_limit);
+      ast_free_unattached(r_arg);
+
+      if(!ok)
+        return false;
+    }
+
+    return true;
+  }
+
+  for(ast_t* child = ast_child(type); child != NULL;
+    child = ast_sibling(child))
+  {
+    if(!walk_growing_args(growth, child, def_tps, typeargs, opt, fn, ctx,
+      seen_defs, seen_alias_refs, steps, over_limit))
+      return false;
+  }
+
+  return true;
+}
+
 static bool walk_alias_descendants_rec(ast_t* type, pass_opt_t* opt,
   alias_descendant_fn fn, void* ctx, astlist_t* seen_defs,
   alias_memo_t** seen_alias_refs, size_t* steps, bool* over_limit)
@@ -3477,16 +3528,26 @@ static bool walk_alias_descendants_rec(ast_t* type, pass_opt_t* opt,
         ast_t* body = typealias_body(def);
         bool grows = (body != NULL) && alias_grows(def);
 
-        // Each step would copy the larger type arguments.
         if(grows)
         {
+          const alias_growth_t* growth = program_alias_growth(def);
+
+          if(seen_defs_count(seen_defs, NULL) == 0)
+          {
+            astlist_t* growing_defs = astlist_push(next_defs, NULL);
+            ok = walk_growing_args(growth, body, def_tps, typeargs, opt, fn,
+              ctx, growing_defs, seen_alias_refs, steps, over_limit);
+            ast_t* popped = NULL;
+            astlist_pop(growing_defs, &popped);
+          }
+
           body = ast_dup(body);
-          replace_growing_args(program_alias_growth(def), &body);
+          replace_growing_args(growth, &body);
         }
 
         // Walk the unannotated body first so inner capability rules are
         // checked before the outer capability overwrites them.
-        if(body_has_cap && has_outer_cap)
+        if(ok && body_has_cap && has_outer_cap)
         {
           ast_t* stripped = ast_dup(type);
           ast_setid(ast_childidx(stripped, 2), TK_NONE);
@@ -3524,7 +3585,7 @@ static bool walk_alias_descendants_rec(ast_t* type, pass_opt_t* opt,
           }
 
           ast_free_unattached(stripped);
-        } else if(body_has_cap && !has_outer_cap) {
+        } else if(ok && body_has_cap && !has_outer_cap) {
           // Single-step reify an alias whose body contains capabilities and a
           // direct inner type alias reference (such as `type WrapVal[X] is
           // ToIso[X] val`) so nested annotated aliases are checked before
