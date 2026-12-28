@@ -460,6 +460,12 @@ TEST_F(ViewpointInstancesTest, FailsForOneCapability)
     {"fun f[A: C #any*, B: Id[(A | None)]](x: val->B) =>\n"
       "    iftype A <: C iso^ then let y: (A! | None) = x end", assign},
 
+    // If A is an iso^, box->A is a tag and val->A! is a val.
+    {"fun f[A: C #send*, B: (A | C val)](x: box->B) => let y: val->A! = x",
+      assign},
+    {"fun f[A: C #send*, B: (A | C val)](x: ref->box->B^) =>\n"
+      "    let y: val->A! = x", assign},
+
     // s is an Id[A]!, so it can be a C iso or a C trn that is still in use.
     {"fun f[A: C #send*](s: Id[A]!) =>\n"
       "    iftype A <: C iso^ then match s | let y: val->A => None end end",
