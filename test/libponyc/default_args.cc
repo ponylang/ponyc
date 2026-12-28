@@ -317,7 +317,8 @@ TEST_F(DefaultArgsTest, OmittedArgumentThroughIntersectionWithoutDefault)
 TEST_F(DefaultArgsTest, OmittedArgumentWithTwoKindsOfDefault)
 {
   const char* types[] = {"(A | B)", "(B | A)", "(T & V)", "(V & T)",
-    "Union", "Isect", "(Union | A)"};
+    "Union", "Isect", "(Union | A)", "((T & V) | C)", "(C | (T & V))",
+    "(V & (N | (T & V)))", "(((T & V) | N) & V)"};
 
   for(const char* type : types)
   {
@@ -332,10 +333,14 @@ TEST_F(DefaultArgsTest, OmittedArgumentWithTwoKindsOfDefault)
       "  fun f(l: SourceLoc = __loc): None => None\n"
       "class B\n"
       "  fun f(l: SourceLoc = L.loc()): None => None\n"
+      "class C\n"
+      "  fun f(l: SourceLoc): None => None\n"
       "trait T\n"
       "  fun f(l: SourceLoc = __loc): None\n"
       "trait V\n"
       "  fun f(l: SourceLoc = L.loc()): None\n"
+      "trait N\n"
+      "  fun f(l: SourceLoc): None\n"
       "type Union is (A | B)\n"
       "type Isect is (T & V)\n"
       "primitive P\n"
@@ -1011,8 +1016,7 @@ TEST_F(DefaultArgsTest, PartialApplicationOfUnionThatNeedsTheArgument)
   // one doesn't. The partial application is accepted, but its result needs the
   // argument.
   for(const char* type : {"(B | C)", "(C | B)", "(A | B)", "(B | A)",
-    "((A | B) & N)", "(N & (A | B))", "(A | B | C)", "((T & V) | C)",
-    "(C | (T & V))"})
+    "((A | B) & N)", "(N & (A | B))", "(A | B | C)"})
   {
     SCOPED_TRACE(type);
     TearDown();
@@ -1043,6 +1047,7 @@ TEST_F(DefaultArgsTest, PartialApplicationOfIntersectionWithTwoKindsOfDefault)
   // an error even if each call of the lambda has the argument.
   for(const char* type : {"(T & V)", "(V & T)", "Mixed", "(N & T & V)",
     "((T & V) | B)", "(B | (V & T))", "(Mixed | (A | Mixed))",
+    "((T & V) | C)", "(C | (T & V))", "(C | (T & V) | B)", "(C | (B | Mixed))",
     "((A | B) & V)", "(T & (A | B))", "((T | V) & (A | B))",
     "((Kinds | (A | Kinds)) & V)"})
   {
