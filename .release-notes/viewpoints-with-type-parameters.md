@@ -68,6 +68,18 @@ primitive P
     end
 ```
 
-This also rejects a few captures that are safe, such as an `iso->B` from an `iso->A` with `A: (Counter ref | Counter box), B: (A | None)`.
+This also rejects a few captures that are safe. In the example below, `A` can only be a `Counter val` inside the `iftype`, but `ponyc` still checks `B` against the `Counter tag` in the constraint:
+
+```pony
+primitive P
+  fun take[A: (Counter tag | Counter val), B: (A | None)](c: ref->A) =>
+    iftype A <: Any #read then
+      match c
+      | let b: B => None
+      end
+    end
+```
+
+To make it compile, write `iftype A <: Counter val`.
 
 In a branch that no type argument reaches, such as `iftype A <: Counter iso^` for an `A: Counter #any`, a value with a type such as `T->A` now has the type that it has for a `Counter iso^`. Code there that assigns such a value without a `consume` can be an error. The branch never runs, so you can remove it.
