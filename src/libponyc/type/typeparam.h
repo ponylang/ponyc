@@ -4,6 +4,7 @@
 #include <platform.h>
 #include "ponyassert.h"
 #include "cap.h"
+#include "typealias.h"
 #include "../ast/ast.h"
 #include "../ast/frame.h"
 #include "../pass/pass.h"
@@ -504,6 +505,15 @@ ast_t* typeparam_lower(ast_t* typeparamref, pass_opt_t* opt);
  * does.
  */
 ast_t* typeparam_lower_nested(ast_t* typeparamref, pass_opt_t* opt);
+
+/**
+ * Like typeparam_lower_nested, for a type parameter inside a union in the lower
+ * bounds of another one. `memo` starts as null and keeps which type parameters
+ * have lower bounds, so that a check that follows a chain of them looks at each
+ * only once. The caller frees it with alias_memo_free.
+ */
+ast_t* typeparam_lower_inside(ast_t* typeparamref, alias_memo_t** memo,
+  pass_opt_t* opt);
 
 /**
  * The set of all refcaps that the constraint of a typeparamref allows, or

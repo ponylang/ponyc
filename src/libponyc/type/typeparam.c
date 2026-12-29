@@ -2817,84 +2817,80 @@ int typeparam_keep_permitted_caps(ast_t* typeparamref, cap_member_t* caps,
   return kept;
 }
 
-typedef enum
-{
-  LOWER_NONE,
-  LOWER_NONE_TYPEPARAM,
-  LOWER_SOME
-} constraint_lower_t;
-
-// LOWER_SOME only if a type argument for this constraint has to be a primitive,
-// struct, class or actor. A trait or an interface has subtypes that the
-// constraint doesn't name. LOWER_NONE_TYPEPARAM if a type parameter inside a
-// union is the reason that it isn't LOWER_SOME. Only a union, or a type inside
-// one, returns that.
-static constraint_lower_t constraint_lower_kind(ast_t* type, bool in_union,
+// Whether a type argument for this constraint has to be a primitive, struct,
+// class or actor. A trait or an interface has subtypes that the constraint
+// doesn't name. In a union, that has to be so for each element, and in an
+// intersection, for one member.
+static bool constraint_has_lower(ast_t* type, bool in_union,
   alias_memo_t* memo)
 {
+  const void* found;
+
   switch(ast_id(type))
   {
     case TK_UNIONTYPE:
     case TK_ISECTTYPE:
     {
       bool is_union = ast_id(type) == TK_UNIONTYPE;
-      bool some = false;
-      bool every = true;
 
       for(ast_t* child = ast_child(type); child != NULL;
         child = ast_sibling(child))
       {
-        constraint_lower_t kind = constraint_lower_kind(child,
-          in_union || is_union, memo);
-
-        if((kind == LOWER_NONE_TYPEPARAM) && (in_union || is_union))
-          return kind;
-
-        if((kind == LOWER_SOME) && !in_union && !is_union)
-          return kind;
-
-        some = some || (kind == LOWER_SOME);
-        every = every && (kind == LOWER_SOME);
+        if(constraint_has_lower(child, in_union || is_union, memo) != is_union)
+          return !is_union;
       }
 
-      return (is_union ? every : some) ? LOWER_SOME : LOWER_NONE;
+      return is_union;
     }
 
     case TK_TYPEPARAMREF:
+    {
+      if(!in_union)
+        break;
+
+      // The type argument can be any type that this type parameter allows.
       // Type parameters in unions can share their constraints, as in
-      // C: (A | B), D: (B | A). A subtype check visits each path through them,
-      // and there can be exponentially many.
-      if(in_union)
-        return LOWER_NONE_TYPEPARAM;
-      break;
+      // C: (A | B), D: (B | A), so look at each only once.
+      if(alias_memo_get(memo, type, &found))
+        return found != NULL;
+
+      // This is the answer if the constraint leads back here.
+      alias_memo_put(memo, type, NULL);
+      ast_t* constraint = typeparam_constraint(type);
+      bool ok = (constraint != NULL) &&
+        constraint_has_lower(constraint, true, memo);
+
+      if(ok)
+        alias_memo_put(memo, type, type);
+
+      return ok;
+    }
 
     case TK_TYPEALIASREF:
     {
-      // A type parameter counts only outside a union, so the memo holds
-      // results from inside one only.
-      const void* found;
-
+      // A type parameter that the alias names counts differently in a union, so
+      // the memo only holds results from inside one.
       if(in_union && alias_memo_get(memo, type, &found))
-        return (constraint_lower_t)(uintptr_t)found;
+        return found != NULL;
 
       ast_t* unfolded = typealias_unfold(type);
 
       if(unfolded == NULL)
-        return LOWER_NONE;
+        return false;
 
-      constraint_lower_t kind = constraint_lower_kind(unfolded, in_union, memo);
+      bool ok = constraint_has_lower(unfolded, in_union, memo);
       ast_free_unattached(unfolded);
 
       if(in_union)
-        alias_memo_put(memo, type, (const void*)(uintptr_t)kind);
+        alias_memo_put(memo, type, ok ? type : NULL);
 
-      return kind;
+      return ok;
     }
 
     default: {}
   }
 
-  return is_known(type) ? LOWER_SOME : LOWER_NONE;
+  return is_known(type);
 }
 
 static ast_t* lower_bound(ast_t* typeparamref, bool nested, pass_opt_t* opt)
@@ -2906,10 +2902,10 @@ static ast_t* lower_bound(ast_t* typeparamref, bool nested, pass_opt_t* opt)
     return NULL;
 
   alias_memo_t* memo = alias_memo_create();
-  constraint_lower_t kind = constraint_lower_kind(constraint, false, memo);
+  bool has_lower = constraint_has_lower(constraint, false, memo);
   alias_memo_free(memo);
 
-  if(kind != LOWER_SOME)
+  if(!has_lower)
     return NULL;
 
   return constraint_cap(typeparamref, true, nested, opt);
@@ -2923,6 +2919,20 @@ ast_t* typeparam_lower(ast_t* typeparamref, pass_opt_t* opt)
 ast_t* typeparam_lower_nested(ast_t* typeparamref, pass_opt_t* opt)
 {
   return lower_bound(typeparamref, true, opt);
+}
+
+ast_t* typeparam_lower_inside(ast_t* typeparamref, alias_memo_t** memo,
+  pass_opt_t* opt)
+{
+  pony_assert(ast_id(typeparamref) == TK_TYPEPARAMREF);
+
+  if(*memo == NULL)
+    *memo = alias_memo_create();
+
+  if(!constraint_has_lower(typeparamref, true, *memo))
+    return NULL;
+
+  return constraint_cap(typeparamref, true, true, opt);
 }
 
 static token_id constraint_cap_of(ast_t* def)

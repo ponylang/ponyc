@@ -6117,12 +6117,14 @@ typedef struct lower_answer_t
 typedef struct lower_answers_t
 {
   alias_memo_t* known;
+  alias_memo_t* has_lower; // for typeparam_lower_inside
   lower_answer_t* first;
 } lower_answers_t;
 
 static void lower_answers_free(lower_answers_t* answers)
 {
   alias_memo_free(answers->known);
+  alias_memo_free(answers->has_lower);
 
   while(answers->first != NULL)
   {
@@ -6176,8 +6178,8 @@ static void add_alias_failure(lower_failure_t* failure,
 // of those, if that's a class, primitive, struct or actor, or a union of those.
 // Sets nothing in `failure` when no bound is one of those. `failure` can be
 // NULL. `element` is the element of `union_type` that `lower` comes from.
-// `answers` has the answer for each alias that was checked without a guard
-// stop.
+// `answers` has the answer for each alias and type parameter that was checked
+// without a guard stop.
 static bool is_x_sub_lower(ast_t* sub, ast_t* lower, check_cap_t check_cap,
   ast_t* element, ast_t* union_type, lower_failure_t* failure,
   lower_answers_t* answers, pass_opt_t* opt)
@@ -6226,6 +6228,7 @@ static bool is_x_sub_lower(ast_t* sub, ast_t* lower, check_cap_t check_cap,
       return false;
     }
 
+    case TK_TYPEPARAMREF:
     case TK_TYPEALIASREF:
     {
       const void* found;
@@ -6240,7 +6243,11 @@ static bool is_x_sub_lower(ast_t* sub, ast_t* lower, check_cap_t check_cap,
         return known->fits;
       }
 
-      ast_t* unfolded = counted_unfold(lower);
+      // Type parameters can share their constraints, and there can be
+      // exponentially many paths through those. `answers` has each only once.
+      ast_t* unfolded = (ast_id(lower) == TK_TYPEALIASREF) ?
+        counted_unfold(lower) :
+        count_built(typeparam_lower_inside(lower, &answers->has_lower, opt));
 
       if(unfolded == NULL)
         return false;
@@ -6274,9 +6281,8 @@ static bool is_x_sub_lower(ast_t* sub, ast_t* lower, check_cap_t check_cap,
   }
 
   // A trait or interface has subtypes that aren't named here, and the type
-  // argument can be one that `sub` doesn't fit. Type parameters can share their
-  // constraints, and there can be exponentially many paths through those.
-  if(!is_known(lower) || (ast_id(lower) == TK_TYPEPARAMREF))
+  // argument can be one that `sub` doesn't fit.
+  if(!is_known(lower))
     return false;
 
   bool ok = is_x_sub_x(sub, lower, check_cap, NULL, opt);
@@ -6390,7 +6396,7 @@ static bool is_x_sub_typeparam(ast_t* sub, ast_t* super,
   {
     lower_failure_t failure;
     memset(&failure, 0, sizeof(lower_failure_t));
-    lower_answers_t answers = {NULL, NULL};
+    lower_answers_t answers = {NULL, NULL, NULL};
     bool ok = is_x_sub_lower(sub, super_lower, check_cap, NULL, NULL,
       (errorf != NULL) ? &failure : NULL, &answers, opt);
     lower_answers_free(&answers);
@@ -12086,9 +12092,10 @@ static class_antecedent_caps_t classify_class_caps_impl(pass_opt_t* opt,
   ast_t* class_def, ast_t* class_any, ast_t* type);
 
 // Check a fixed instantiation `target_class` of `class_def` against a type
-// parameter's lower bound containing a union (mirroring is_x_sub_lower). The
-// type argument can be any member of a union, so `target_class` must fit every
-// member. The type argument satisfies every member of an intersection, so
+// parameter's lower bound containing a union (mirroring is_x_sub_lower, but a
+// type parameter in the bound counts as one that `target_class` doesn't fit).
+// The type argument can be any member of a union, so `target_class` must fit
+// every member. The type argument satisfies every member of an intersection, so
 // fitting one known member suffices.
 static class_antecedent_caps_t classify_class_typeparam_union_lower_for(
   pass_opt_t* opt, ast_t* class_def, ast_t* class_any, ast_t* lower,
