@@ -55,8 +55,8 @@ primitive Take
     @addressof_intersection_call(x, I32(100), addressof x.add)
 
   fun isolated(x: (Count iso & CountFrom iso)): I32 =>
-    @addressof_intersection_call(x, addressof x.count, "abc")
-    @addressof_intersection_call(x, addressof x.count, "abcd")
+    @addressof_intersection_call(x, "abc", addressof x.count)
+    @addressof_intersection_call(x, "abcd", addressof x.count)
 
   fun called(x: (A box & B box)): I32 =>
     x.add(200)
