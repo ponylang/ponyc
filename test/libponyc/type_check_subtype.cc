@@ -4545,7 +4545,8 @@ TEST_F(SubTypeTest, ClassNotSubInterfaceWithThisArrowResultInSpecialization)
   const char* errs[] = {"right side must be a subtype of left side", NULL};
   const char* frame0[] = {
     "X box is not a subtype of X ref: box is not a subcap of ref",
-    "(X box, X val, X box) is not a pairwise subtype of (X ref, X val, X box)",
+    "this->X box is not a subtype of this->X ref: "
+      "X box is not a subtype of X ref",
     "method result this->X box is not a subtype of this->X ref",
     "this method 'get' isn't a subtype of the supertype's method below, "
       "and ponyc can't show that the two are never chosen for the same types",
@@ -9336,4 +9337,130 @@ TEST_F(ErrorNamesZTest, SpecializationsOfTheSubtype)
   DO(check_error("w[T: Any val](): U8",
     "w[T: Any val](): String iftype T <: U8 => \"\"\n"
     "  fun w[T: Any val](): String => \"\""));
+}
+
+// Reifying a viewpoint on a type parameter with a capability set reports the
+// failing instantiation without printing a synthetic tuple (#8156).
+TEST_F(SubTypeTest, ViewpointSubtypeErrorNamesFailingInstanceNotSyntheticTuple)
+{
+  // Arrow against arrow inside a real tuple.
+  {
+    const char* src =
+      "class Cell[A]\n"
+      "  var item: A\n"
+      "  new create(a: A) => item = consume a\n"
+      "primitive Example\n"
+      "  fun f[A: Any #read](c: Cell[A] box): (val->A, val->A) =>\n"
+      "    (c.item, c.item)\n";
+
+    const char* errs[] = {"function body isn't the result type", NULL};
+    const char* frame0[] = {
+      "function return type: (val->A #read, val->A #read)",
+      "function body type: "
+        "(Cell[A #read] box->A #read, Cell[A #read] box->A #read)",
+      "A box is not a subtype of A val: when the type argument is ref, "
+        "box is not a subcap of val",
+      "Cell[A #read] box->A #read is not a subtype of val->A #read: "
+        "Cell[A ref] box->A ref is not a subtype of val->A ref",
+      "A box is not a subtype of A val: when the type argument is ref, "
+        "box is not a subcap of val",
+      "Cell[A #read] box->A #read is not a subtype of val->A #read: "
+        "Cell[A ref] box->A ref is not a subtype of val->A ref",
+      "(Cell[A #read] box->A #read, Cell[A #read] box->A #read) is not a "
+        "pairwise subtype of (val->A #read, val->A #read)",
+      NULL
+    };
+    const char** frames[] = {frame0, NULL};
+
+    DO(test_expected_error_frames(src, "expr", errs, frames));
+  }
+
+  // Arrow against type parameter in an invariant type argument.
+  {
+    TearDown();
+    SetUp();
+
+    const char* src =
+      "class Boxed[B]\n"
+      "primitive Example\n"
+      "  fun f[A: Any #read]() =>\n"
+      "    let x: Boxed[val->A] = Boxed[val->A]\n"
+      "    let y: Boxed[A] = x\n";
+
+    const char* errs[] = {"right side must be a subtype of left side", NULL};
+    const char* frame0[] = {
+      "A val is not a subtype of A ref: when the type argument is ref, "
+        "val is not a subcap of ref",
+      "val->A #read is not a subtype of A #read: "
+        "val->A ref is not a subtype of A ref",
+      "Boxed[val->A #read] ref has different type arguments than "
+        "Boxed[A #read] ref^",
+      "this might be possible if either Boxed[val->A #read] ref or "
+        "Boxed[A #read] ref^ were an interface rather than a concrete type",
+      NULL
+    };
+    const char** frames[] = {frame0, NULL};
+
+    DO(test_expected_error_frames(src, "expr", errs, frames));
+  }
+
+  // Arrow against arrow in an invariant type argument.
+  {
+    TearDown();
+    SetUp();
+
+    const char* src =
+      "class Boxed[B]\n"
+      "primitive Example\n"
+      "  fun f[A: Any #read]() =>\n"
+      "    let x: Boxed[box->A] = Boxed[box->A]\n"
+      "    let y: Boxed[val->A] = x\n";
+
+    const char* errs[] = {"right side must be a subtype of left side", NULL};
+    const char* frame0[] = {
+      "A box is not a subtype of A val: when the type argument is ref, "
+        "box is not a subcap of val",
+      "box->A #read is not a subtype of val->A #read: "
+        "box->A ref is not a subtype of val->A ref",
+      "Boxed[box->A #read] ref has different type arguments than "
+        "Boxed[val->A #read] ref^",
+      "this might be possible if either Boxed[box->A #read] ref or "
+        "Boxed[val->A #read] ref^ were an interface rather than a concrete "
+        "type",
+      NULL
+    };
+    const char** frames[] = {frame0, NULL};
+
+    DO(test_expected_error_frames(src, "expr", errs, frames));
+  }
+
+  // Arrow against a type parameter constraint.
+  {
+    TearDown();
+    SetUp();
+
+    const char* src =
+      "class Need[T, B: T]\n"
+      "primitive Example\n"
+      "  fun f[A: Any #read]() =>\n"
+      "    let x: Need[A, box->A] = Need[A, box->A]\n";
+
+    const char* errs[] = {
+      "type argument is outside its constraint",
+      "type argument is outside its constraint",
+      NULL
+    };
+    const char* frame0[] = {
+      "argument: box->A #read",
+      "constraint: A #read",
+      "A box is not a subtype of A ref: when the type argument is ref, "
+        "box is not a subcap of ref",
+      "box->A #read is not in constraint A #read: "
+        "box->A ref is not in constraint A ref",
+      NULL
+    };
+    const char** frames[] = {frame0, frame0, NULL};
+
+    DO(test_expected_error_frames(src, "expr", errs, frames));
+  }
 }

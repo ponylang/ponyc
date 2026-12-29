@@ -6843,18 +6843,32 @@ static bool is_nominal_sub_nominal(ast_t* sub, ast_t* super,
   }
 }
 
-// Returns whether sub is in the constraint for each instance in r_super, a
-// tuple of super's instances, one for each capability a type parameter or
-// `this` in super can have. Comparing sub with a single bound that holds a
-// capability set would count the set as met by any one of its members. r_sub
-// holds sub's instances, split the same way, or is NULL to compare sub itself
-// with each instance. `check_cap` selects how capabilities are compared. When
-// by_cap is true, the error names the failing instance by its capability;
-// otherwise it prints the whole instance. The caller frees r_super and r_sub.
-static bool is_x_sub_each_instance(ast_t* sub, ast_t* super, ast_t* r_sub,
-  ast_t* r_super, check_cap_t check_cap, bool by_cap, errorframe_t* errorf,
-  pass_opt_t* opt)
+typedef enum
 {
+  INSTANCE_ERROR_BY_CAP,
+  INSTANCE_ERROR_VIEWPOINT,
+  INSTANCE_ERROR_PAIR
+} instance_error_t;
+
+// Returns whether sub fits super for each instance in r_super, a tuple of
+// super's instances, one for each capability a type parameter or `this` can
+// have. Comparing sub with a single bound that holds a capability set would
+// count the set as met by any one of its members. r_sub holds sub's instances,
+// split the same way, or is NULL to compare sub itself with each instance.
+// `check_cap` selects how capabilities are compared. `error_kind` chooses how
+// a failing instance is reported: BY_CAP names the failing capability,
+// VIEWPOINT names the failing viewpoint instance, and PAIR names both the
+// failing subtype and supertype instances. The caller frees r_super and r_sub.
+static bool is_x_sub_each_instance(ast_t* sub, ast_t* super, ast_t* r_sub,
+  ast_t* r_super, check_cap_t check_cap, instance_error_t error_kind,
+  errorframe_t* errorf, pass_opt_t* opt)
+{
+  pony_assert(ast_id(r_super) == TK_TUPLETYPE);
+  pony_assert((r_sub == NULL) || ((ast_id(r_sub) == TK_TUPLETYPE) &&
+    (ast_childcount(r_sub) == ast_childcount(r_super))));
+  pony_assert((error_kind == INSTANCE_ERROR_PAIR) ||
+    (check_cap == CHECK_CAP_EQ) || (errorf == NULL));
+
   parts_check_t check = parts_check_start();
   ast_t* one_sub = (r_sub != NULL) ? ast_child(r_sub) : sub;
 
@@ -6864,19 +6878,46 @@ static bool is_x_sub_each_instance(ast_t* sub, ast_t* super, ast_t* r_sub,
 
     if(!ok && (errorf != NULL))
     {
+      stops_t saved = stops_now();
       is_x_sub_x(one_sub, one, check_cap, errorf, opt);
+      stops_restore(saved);
 
-      if(by_cap)
+      switch(error_kind)
       {
-        ast_error_frame(errorf, sub,
-          "%s is not in constraint %s: when the type argument is %s",
-          ast_print_type(sub, opt->strtab), ast_print_type(super, opt->strtab),
-          cap_print(type_start_cap(one)));
-      } else {
-        ast_error_frame(errorf, sub,
-          "%s is not in constraint %s: the viewpoint can be %s",
-          ast_print_type(sub, opt->strtab), ast_print_type(super, opt->strtab),
-          ast_print_type(one, opt->strtab));
+        case INSTANCE_ERROR_BY_CAP:
+          ast_error_frame(errorf, sub,
+            "%s is not in constraint %s: when the type argument is %s",
+            ast_print_type(sub, opt->strtab),
+            ast_print_type(super, opt->strtab),
+            cap_print(type_start_cap(one)));
+          break;
+
+        case INSTANCE_ERROR_VIEWPOINT:
+          ast_error_frame(errorf, sub,
+            "%s is not in constraint %s: the viewpoint can be %s",
+            ast_print_type(sub, opt->strtab),
+            ast_print_type(super, opt->strtab),
+            ast_print_type(one, opt->strtab));
+          break;
+
+        case INSTANCE_ERROR_PAIR:
+          if(check_cap == CHECK_CAP_EQ)
+          {
+            ast_error_frame(errorf, sub,
+              "%s is not in constraint %s: %s is not in constraint %s",
+              ast_print_type(sub, opt->strtab),
+              ast_print_type(super, opt->strtab),
+              ast_print_type(one_sub, opt->strtab),
+              ast_print_type(one, opt->strtab));
+          } else {
+            ast_error_frame(errorf, sub,
+              "%s is not a subtype of %s: %s is not a subtype of %s",
+              ast_print_type(sub, opt->strtab),
+              ast_print_type(super, opt->strtab),
+              ast_print_type(one_sub, opt->strtab),
+              ast_print_type(one, opt->strtab));
+          }
+          break;
       }
     }
 
@@ -7281,7 +7322,7 @@ static bool is_x_sub_typeparam(ast_t* sub, ast_t* super,
     ast_free_unattached(super_lower);
     ast_t* r_super = viewpoint_reifytypeparam(super, super, opt);
     bool ok = is_x_sub_each_instance(sub, super, NULL, r_super, check_cap,
-      true, errorf, opt);
+      INSTANCE_ERROR_BY_CAP, errorf, opt);
     ast_free_unattached(r_super);
     return ok;
   }
@@ -7309,7 +7350,7 @@ static bool is_x_sub_each_arrow_instance(ast_t* sub, ast_t* super,
     return false;
 
   bool ok = is_x_sub_each_instance(sub, super, r_sub, r_super, check_cap,
-    false, errorf, opt);
+    INSTANCE_ERROR_VIEWPOINT, errorf, opt);
   ast_free_unattached(r_super);
   ast_free_unattached(r_sub);
   return ok;
@@ -8005,7 +8046,8 @@ static bool is_typeparam_sub_arrow(ast_t* sub, ast_t* super,
   if(viewpoint_reifytypeparam_pair(sub, super, sub, sub, &r_sub, &r_super,
     opt))
   {
-    bool ok = is_x_sub_x(r_sub, r_super, check_cap, errorf, opt);
+    bool ok = is_x_sub_each_instance(sub, super, r_sub, r_super, check_cap,
+      INSTANCE_ERROR_PAIR, errorf, opt);
     ast_free_unattached(r_sub);
     ast_free_unattached(r_super);
 
@@ -8298,7 +8340,8 @@ static bool is_arrow_sub_typeparam(ast_t* sub, ast_t* super,
   if(viewpoint_reifytypeparam_pair(sub, super, super, sub, &r_sub, &r_super,
     opt))
   {
-    bool ok = is_x_sub_x(r_sub, r_super, check_cap, errorf, opt);
+    bool ok = is_x_sub_each_instance(sub, super, r_sub, r_super, check_cap,
+      INSTANCE_ERROR_PAIR, errorf, opt);
     ast_free_unattached(r_sub);
     ast_free_unattached(r_super);
 
@@ -8486,7 +8529,8 @@ static bool is_arrow_sub_arrow(ast_t* sub, ast_t* super, check_cap_t check_cap,
 
   if(viewpoint_reifypair(sub, super, sub, &r_sub, &r_super, opt))
   {
-    bool ok = is_x_sub_x(r_sub, r_super, check_cap, errorf, opt);
+    bool ok = is_x_sub_each_instance(sub, super, r_sub, r_super, check_cap,
+      INSTANCE_ERROR_PAIR, errorf, opt);
     ast_free_unattached(r_sub);
     ast_free_unattached(r_super);
 
@@ -8771,7 +8815,7 @@ static bool arrow_instances_fit(ast_t* sub, ast_t* super,
     return false;
 
   bool ok = is_x_sub_each_instance(sub, super, r_sub, r_super, check_cap,
-    false, NULL, opt);
+    INSTANCE_ERROR_PAIR, NULL, opt);
   ast_free_unattached(r_sub);
   ast_free_unattached(r_super);
   return ok;
