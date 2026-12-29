@@ -573,6 +573,110 @@ TEST_F(CodegenTraceErrorsTest, UndecidedBareLambdaBesideTwoInterfaces)
   DO(test_compile(src, "ir"));
 }
 
+static std::string undecided_beside_src(const char* arms)
+{
+  return std::string(
+    "class W[A]\n"
+    "interface GrowTwo[A]\n"
+    "  fun f(): GrowTwo[W[A]]\n"
+    "interface GrowThree[A]\n"
+    "  fun f(): GrowThree[W[A]]\n"
+    "interface GrowFour[A]\n"
+    "  fun f(): GrowFour[W[A]]\n"
+    "type Two is @{(GrowTwo[U8]): None}\n"
+    "type Three is @{(GrowThree[U8]): None}\n"
+    "type Four is @{(GrowFour[U8]): None}\n"
+    "class C\n"
+    "class D\n"
+    "interface M\n"
+    "trait T\n"
+    "primitive P is T\n"
+    "actor Main\n"
+    "  var _held: (") + arms + " | None) = None\n"
+    "  new create(env: Env) =>\n"
+    "    C\n"
+    "    D\n";
+}
+
+// A number or another primitive is always a val, and an actor is never a val,
+// an iso or a trn. So a tuple with one can't be an Any iso, for example. The
+// Any iso only matches it together with the tuple type that holds it.
+TEST_F(CodegenTraceErrorsTest, UndecidedBareLambdaBesidePrimitiveOrActor)
+{
+  struct { const char* arms; bool ok; } tests[] = {
+    {"(Three, Any iso) | (Two, (U8, C val))", true},
+    {"(Three, Any iso) | (Two, (C val, U8))", true},
+    {"(Three, Any trn) | (Two, (None, C val))", true},
+    {"(Three, (Any iso & M iso)) | (Two, (U8, C val))", true},
+    {"(Three, Any iso) | (Two, ((U8, C val), D val))", true},
+    {"(Three, (Any iso, U8)) | (Two, ((U8, C val), U8))", true},
+    // The U8 is beside the C, not in a tuple with it.
+    {"(Three, Any iso, C ref) | (Two, U8, C val)", false},
+    {"(Three, Any iso, C iso) | (Two, U8, C val)", true},
+    // A U8 and a tuple with one can be an Any box.
+    {"(Three, Any box) | (Two, (U8, C tag))", false},
+    {"(Three, (Any box & M box)) | (Two, (U8, C tag))", false},
+    {"(Three, (Any box & M box), C box) | (Two, (U8, U8), C tag)", false},
+    {"(Three, Any box, C iso) | (Two, U8, C val)", false},
+    // The first two types differ only in the element that holds the U8, and
+    // only the second can hold a U8.
+    {"(Two, Any iso, C iso) | (Two, U8, C iso) | (Three, U8, C val)", false},
+    // If the lambda fits both types, the trace takes the C as a ref too.
+    {"(Three, Any ref) | (Two, (U8, C val))", false},
+    // A tuple of two classes can be an Any iso.
+    {"(Three, Any iso) | (Two, (D val, C val))", false},
+    // Main is an actor.
+    {"(Three, Any iso) | (Two, (Main, C val))", true},
+    {"(Three, Any trn) | (Two, (Main, C val))", true},
+    {"(Three, Any val) | (Two, (Main, C tag))", true},
+    {"(Three, Any iso, C iso) | (Two, Main, C val)", true},
+    {"(Three, Any val, C iso) | (Two, Main, C val)", true},
+    // A U8 can be an Any val.
+    {"(Three, Any val, C iso) | (Two, U8, C val)", false},
+    // An actor can be an Any ref in its own methods.
+    {"(Three, Any ref) | (Two, (Main, C tag))", false},
+    {"(Three, Any ref, C iso) | (Two, Main, C val)", false}};
+
+  for(auto& t : tests)
+  {
+    SCOPED_TRACE(t.arms);
+    TearDown();
+    SetUp();
+    std::string src = undecided_beside_src(t.arms);
+
+    if(t.ok)
+    {
+      DO(test_compile(src.c_str(), "ir"));
+    } else {
+      const char* errs[] = {undecided_bare_lambda_err, NULL};
+      DO(test_expected_errors(src.c_str(), "ir", errs));
+      DO(check_error_line(0, 17));
+      DO(check_frame_exact(0,
+        "the tuples of the union give different capabilities to the value of "
+        "this type in that tuple: C"));
+    }
+  }
+}
+
+// Only a primitive is a T, so a (P, C) here comes from the last tuple type, and
+// its C is immutable. If the lambda fits the first two types too, the C is
+// mutable: the first type has the interface, and the second may be mutable. If
+// it fits only one of those, the C stays immutable.
+TEST_F(CodegenTraceErrorsTest, UndecidedBareLambdaInThreeTuples)
+{
+  std::string src = undecided_beside_src(
+    "(Three, Any iso) | (Two, (T iso, C val)) | (Four, (P, C val))");
+
+  const char* errs[] = {undecided_bare_lambda_err, NULL};
+  DO(test_expected_errors(src.c_str(), "ir", errs));
+  DO(check_error_line(0, 17));
+  // The program uses the first two tuple types too, and they have an error of
+  // their own. The error for the last type comes first.
+  DO(check_frame_exact(0,
+    "the program uses this tuple type, which a value here can have: "
+    "(@{(GrowFour[U8]): None}, (P, C))"));
+}
+
 // Under fallback tracing (R5 vs R3), _ref_or_tag and _mutable_or_val error
 // while _both_ref and _both_mutable compile cleanly.
 TEST_F(CodegenTraceErrorsTest, UndecidedBareLambdaInFallback)

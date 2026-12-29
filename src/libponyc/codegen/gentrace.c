@@ -4336,6 +4336,11 @@ typedef struct check_hold_t
 
   // If `open` is set, this covers only the empty interfaces in the cell.
   bool holds;
+
+  // The compiled program ignores capabilities when it matches a value. If this
+  // is set, the cell holds the value only because of that. It isn't set for
+  // each such value (see possible_caps).
+  bool wrong_cap;
   trace_leaf_t leaf;
 } check_hold_t;
 
@@ -4376,6 +4381,10 @@ typedef struct check_row_t
 
   // The capabilities that the row gives the object that the check follows.
   trace_leaf_t leaf;
+
+  // Whether one of the row's cells had wrong_cap set. Then no value comes from
+  // this row, but it can match a value that comes from another row.
+  bool wrong_cap;
   struct check_row_t* next;
 } check_row_t;
 
@@ -4676,14 +4685,36 @@ static void add_iface_cap(compile_t* c, trace_leaf_t* leaf, token_id cap,
   trace_caps_add(&leaf->caps, cap);
 }
 
+// The capabilities, as MASK_ bits, that a value of the type t can have. For a
+// tuple type, this doesn't look at its elements.
+static uint8_t possible_caps(reach_type_t* t)
+{
+  switch(t->underlying)
+  {
+    // Such as a number. It's always a val, and MASK_LOCAL can be a box, which
+    // can hold a val.
+    case TK_PRIMITIVE:
+      return MASK_TAG | MASK_LOCAL | MASK_VAL;
+
+    // It's a tag outside of the actor and a ref inside.
+    case TK_ACTOR:
+      return MASK_TAG | MASK_LOCAL;
+
+    default: {}
+  }
+
+  return MASK_TAG | MASK_LOCAL | MASK_VAL | MASK_UNIQUE;
+}
+
 // Whether the element type `type` can hold a value of the concrete type t,
 // ignoring capabilities. If t is a tuple type, this covers only the empty
 // interfaces in `type`, and the caller compares t with the tuple types in it.
-// Adds the capabilities that `type` gives the value to `leaf`. The caller
-// passes an empty leaf, or NULL if it doesn't need them. Apart from tuple
-// types, this is value_match at compile time, for a type that isn't bare.
+// Adds the capabilities that `type` gives the value to `leaf`, which is empty.
+// Sets `wrong_cap`, which is false, if `type` holds the value but gives it only
+// capabilities that aren't in possible_caps. Apart from tuple types, this is
+// value_match at compile time, for a type that isn't bare.
 static bool type_holds(compile_t* c, ast_t* type, reach_type_t* t,
-  trace_leaf_t* leaf)
+  trace_leaf_t* leaf, bool* wrong_cap)
 {
   if(t->underlying == TK_TUPLETYPE)
   {
@@ -4696,9 +4727,7 @@ static bool type_holds(compile_t* c, ast_t* type, reach_type_t* t,
     {
       if(iface_holds(c, x, t))
       {
-        if(leaf != NULL)
-          add_iface_cap(c, leaf, trace_member_cap(x), t);
-
+        add_iface_cap(c, leaf, trace_member_cap(x), t);
         holds = true;
       }
     }
@@ -4717,7 +4746,7 @@ static bool type_holds(compile_t* c, ast_t* type, reach_type_t* t,
     if(unfolded != NULL)
       ast_free_unattached(unfolded);
 
-    if(holds && (leaf != NULL))
+    if(holds)
     {
       reach_type_t* target;
       token_id cap = struct_target(c, type, &target);
@@ -4731,7 +4760,7 @@ static bool type_holds(compile_t* c, ast_t* type, reach_type_t* t,
 
   object_type_t object;
   object_type_init(c, &object, type);
-  bool probed = (leaf != NULL) && takes_fallback(c) && object_mode_matters(t) &&
+  bool probed = takes_fallback(c) && object_mode_matters(t) &&
     (trace_type(type, c) == TRACE_DYNAMIC);
   probed_holder_t probe;
 
@@ -4745,10 +4774,14 @@ static bool type_holds(compile_t* c, ast_t* type, reach_type_t* t,
 
   object_type_destroy(&object);
 
-  if((leaf != NULL) && object_mode_matters(t))
+  if(object_mode_matters(t))
     leaf->caps = mask_caps(mask);
 
-  return mask != 0;
+  if(mask == 0)
+    return false;
+
+  *wrong_cap = (mask & possible_caps(t)) == 0;
+  return true;
 }
 
 // Whether `type` has a tuple type of n elements (see trace_holder_split).
@@ -4856,11 +4889,12 @@ static check_hold_t* cell_holds(check_t* k, check_slot_t* slot,
   if(cell->type == NULL)
   {
     h->holds = true;
+    h->wrong_cap = (cap_mask(cell->cap) & possible_caps(t)) == 0;
     add_iface_cap(k->c, &h->leaf, cell->cap, t);
   } else {
     h->open = (t->underlying == TK_TUPLETYPE) &&
       has_tuple(k->c, cell->type, t->field_count);
-    h->holds = type_holds(k->c, cell->type, t, &h->leaf);
+    h->holds = type_holds(k->c, cell->type, t, &h->leaf, &h->wrong_cap);
   }
 
   // Without a capability, the value has no object whose trace can change.
@@ -4882,7 +4916,8 @@ static bool leaf_same(const trace_leaf_t* a, const trace_leaf_t* b)
 
 static bool row_same_but_pairs(const check_row_t* a, const check_row_t* b)
 {
-  return (a->cells == b->cells) && leaf_same(&a->leaf, &b->leaf);
+  return (a->cells == b->cells) && (a->wrong_cap == b->wrong_cap) &&
+    leaf_same(&a->leaf, &b->leaf);
 }
 
 static bool rows_same(const check_row_t* a, const check_row_t* b)
@@ -5037,6 +5072,7 @@ static check_row_t* line_up_value(check_t* k, check_block_t** blocks,
 
     check_row_t next = *row;
     next.cells = row->cells->next;
+    next.wrong_cap |= h->wrong_cap;
 
     if(follow)
       next.leaf = h->leaf;
@@ -5262,8 +5298,32 @@ static void line_up_tuple(check_t* k, reach_type_t* t, check_slot_t* rest,
   check_free(blocks);
 }
 
-// Reports an error for each two rows between which an undecided pair decides,
-// if that changes the trace mode of `object`. All slots have been compared.
+typedef struct check_conflict_t
+{
+  check_t* k;
+  check_row_t** rows;
+  reach_type_t* object;
+} check_conflict_t;
+
+// Reports an error for each undecided pair that rows[other] needs in addition
+// to the pairs of the two other rows. See trace_conflict_fn.
+static void report_conflict(void* arg, size_t index, size_t second,
+  size_t other)
+{
+  check_conflict_t* conflict = (check_conflict_t*)arg;
+  check_row_t** rows = conflict->rows;
+
+  // codegen_hold_report keeps one of the reports for each traced type.
+  for(check_pairs_t* p = rows[other]->pairs; p != NULL; p = p->rest)
+  {
+    if(!has_pair(rows[index]->pairs, p->pair) &&
+      !has_pair(rows[second]->pairs, p->pair))
+      report_undecided_bare(conflict->k, p->pair, conflict->object);
+  }
+}
+
+// Reports an error for each conflict that trace_row_conflicts finds between the
+// rows. All slots have been compared.
 static void check_rows(check_t* k, check_block_t** blocks, check_row_t* rows,
   reach_type_t* object)
 {
@@ -5280,12 +5340,16 @@ static void check_rows(check_t* k, check_block_t** blocks, check_row_t* rows,
 
   trace_row_t* modes = (trace_row_t*)check_alloc(blocks,
     count * sizeof(trace_row_t));
+  check_row_t** all = (check_row_t**)check_alloc(blocks,
+    count * sizeof(check_row_t*));
   size_t* checks = (size_t*)check_alloc(blocks, pair_count * sizeof(size_t));
   size_t i = 0;
 
   for(check_row_t* row = rows; row != NULL; row = row->next, i++)
   {
+    all[i] = row;
     modes[i].leaf = row->leaf;
+    modes[i].only_with_other = row->wrong_cap;
     modes[i].checks = checks;
 
     for(check_pairs_t* p = row->pairs; p != NULL; p = p->rest)
@@ -5294,25 +5358,8 @@ static void check_rows(check_t* k, check_block_t** blocks, check_row_t* rows,
     checks += modes[i].check_count;
   }
 
-  i = 0;
-
-  // codegen_hold_report keeps one of the reports for each traced type.
-  for(check_row_t* row = rows; row != NULL; row = row->next, i++)
-  {
-    size_t j = 0;
-
-    for(check_row_t* other = rows; other != NULL; other = other->next, j++)
-    {
-      if(!trace_row_changes(modes, count, i, j))
-        continue;
-
-      for(check_pairs_t* p = other->pairs; p != NULL; p = p->rest)
-      {
-        if(!has_pair(row->pairs, p->pair))
-          report_undecided_bare(k, p->pair, object);
-      }
-    }
-  }
+  check_conflict_t conflict = {k, all, object};
+  trace_row_conflicts(modes, count, report_conflict, &conflict);
 }
 
 // Compares the values of the slots with the rows. `object` is the type of the

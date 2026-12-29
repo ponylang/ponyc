@@ -444,13 +444,16 @@ static bool has_check(const trace_row_t* row, size_t check)
   return false;
 }
 
-// Whether the row matches when only the checks of `a` and `b` hold.
-static bool matches_with(const trace_row_t* row, const trace_row_t* a,
-  const trace_row_t* b)
+// Whether the row matches when only the checks of rows a, b and d hold.
+static bool matches_with(const trace_row_t* rows, size_t row, size_t a,
+  size_t b, size_t d)
 {
-  for(size_t i = 0; i < row->check_count; i++)
+  for(size_t i = 0; i < rows[row].check_count; i++)
   {
-    if(!has_check(a, row->checks[i]) && !has_check(b, row->checks[i]))
+    size_t check = rows[row].checks[i];
+
+    if(!has_check(&rows[a], check) && !has_check(&rows[b], check) &&
+      !has_check(&rows[d], check))
       return false;
   }
 
@@ -472,16 +475,16 @@ static void add_leaf(trace_leaf_t* to, const trace_leaf_t* from)
     to->mutable_level = from->mutable_level;
 }
 
-// The trace mode of the object when only the checks of `a` and `b` hold.
-static int matching_mode(const trace_row_t* rows, size_t count,
-  const trace_row_t* a, const trace_row_t* b)
+// The trace mode of the object when only the checks of rows a, b and d hold.
+static int matching_mode(const trace_row_t* rows, size_t count, size_t a,
+  size_t b, size_t d)
 {
   trace_leaf_t sum;
   memset(&sum, 0, sizeof(trace_leaf_t));
 
   for(size_t i = 0; i < count; i++)
   {
-    if(matches_with(&rows[i], a, b))
+    if(matches_with(rows, i, a, b, d))
       add_leaf(&sum, &rows[i].leaf);
   }
 
@@ -495,29 +498,52 @@ static int matching_mode(const trace_row_t* rows, size_t count,
   return mode;
 }
 
-// Why it's enough to compare two rows at a time: take a set of answers, "the
-// given answers", that gives the object another mode than it has if all checks
-// hold. Then this function returns true for some two rows. "A row alone" means
-// that only its checks hold. Then each row that needs no other checks matches
-// too.
+// This compares each row R without `only_with_other` with each other row. It
+// also compares R and a second row together with each other row, if the second
+// row has `only_with_other` and a `unique_level`. Such a row can be half of an
+// upgrade, but a comparison doesn't start from it.
 //
-// - If all checks make the object opaque, some row T has `tag`. The given
-//   answers don't match a row with `tag`. So a row that they match doesn't make
-//   the object opaque alone, but does with T.
-// - If all checks make it immutable, the given answers make it mutable. They
-//   match only rows with `iso` or `trn`, because any other way to make it
-//   mutable would still be there with all checks. Such a row alone makes the
-//   object mutable, and together with a row that has `val`, immutable.
-// - If all checks make it mutable, the given answers make it immutable. So they
-//   match a row V with `val`, and V alone makes the object immutable. If a row
-//   has `ref` or `box`, V and that row make it mutable. Otherwise, a row U with
-//   a `unique_level` and a row M with a `mutable_level` upgrade the object
-//   together.
-//   If U alone makes it immutable, U and M make it mutable. If U alone makes it
-//   mutable, V and U together differ either from V alone or from U alone.
-bool trace_row_changes(const trace_row_t* rows, size_t count, size_t index,
-  size_t other)
+// Why that's enough: "R alone" means that only R's checks hold. Then each row
+// that needs no other checks matches too. In a set of answers that a value can
+// have, a row R without `only_with_other` matches. If there's no conflict, R
+// alone gives the same mode as the whole set. Any two such sets are part of a
+// third one that has all their checks, so all of them give the same mode.
+//
+// The mode of the set comes from one of these. Adding the named rows to R gives
+// the mode of the set, so if R alone gives another mode, there's a conflict.
+//
+// - A row with `tag` matches: R and that row.
+// - Otherwise, a row with `ref` or `box` matches: R and that row.
+// - Otherwise, a row with `val` matches, and a row U with a `unique_level` and
+//   a row M with a `mutable_level` upgrade the object: R, U and M. If R and U,
+//   or R and M, already give another mode than R, that's the conflict.
+//   Otherwise, R alone, R with U and R with M make the object immutable. If U
+//   has `only_with_other`, the three rows are compared. If not, and U alone
+//   makes the object mutable, U and R are the conflict. If U alone makes it
+//   immutable, U and M are.
+// - Otherwise, a row with `val` matches: R and that row.
+// - Otherwise, all rows that match have only `iso` or `trn`, and so does R.
+void trace_row_conflicts(const trace_row_t* rows, size_t count,
+  trace_conflict_fn fn, void* arg)
 {
-  return matching_mode(rows, count, &rows[index], &rows[index]) !=
-    matching_mode(rows, count, &rows[index], &rows[other]);
+  for(size_t i = 0; i < count; i++)
+  {
+    if(rows[i].only_with_other)
+      continue;
+
+    for(size_t second = 0; second < count; second++)
+    {
+      if((second != i) && (!rows[second].only_with_other ||
+        (rows[second].leaf.unique_level == 0)))
+        continue;
+
+      int mode = matching_mode(rows, count, i, second, second);
+
+      for(size_t other = 0; other < count; other++)
+      {
+        if(matching_mode(rows, count, i, second, other) != mode)
+          fn(arg, i, second, other);
+      }
+    }
+  }
 }
