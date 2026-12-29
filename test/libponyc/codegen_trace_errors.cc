@@ -463,6 +463,116 @@ TEST_F(CodegenTraceErrorsTest, UndecidedBareLambdaBelowUniqueInterfaceOrIsect)
   }
 }
 
+// An iso or trn empty interface makes a val object mutable only if the same
+// tuple can have a mutable object.
+TEST_F(CodegenTraceErrorsTest, UndecidedBareLambdaBesideUniqueInterface)
+{
+  struct { const char* arms; bool ok; } tests[] = {
+    {"(Three, Any iso) | (Three, (C val, D val)) | (Two, (C val, D val))",
+      true},
+    {"(Three, Any trn) | (Three, (C val, D tag)) | (Two, (C val, D tag))",
+      true},
+    {"(Three, (U8, Any iso)) | (Three, (U8, (C val, D val)))"
+      " | (Two, (U8, (C val, D val)))", true},
+    // The D is mutable, but it isn't in the tuple that the interface holds.
+    {"(Three, Any iso, D ref) | (Three, (C val, U8), D ref)"
+      " | (Two, (C val, U8), D ref)", true},
+    // The same one level deeper. The first tuple type has an interface for the
+    // element with the D, but its last element is a J, so it never holds a
+    // value with an I.
+    {"(Two, Any iso, J val) | (Three, (Any iso, D ref), I val)"
+      " | (Three, ((C val, U8), D ref), I val)"
+      " | (Two, ((C val, U8), D ref), I val)", true},
+    {"(Three, Any iso) | (Three, (C val, D ref)) | (Two, (C val, D ref))",
+      false},
+    // The C is in a tuple inside the one that the interface holds, and the D
+    // is only in the outer one.
+    {"(Three, Any iso) | (Three, ((C val, U8), D ref))"
+      " | (Two, ((C val, U8), D ref))", false},
+    {"(Three, Any iso) | (Three, (C val, (U8, D ref)))"
+      " | (Two, (C val, (U8, D ref)))", false},
+    {"(Three, (Any iso, U8)) | (Three, ((C val, D ref), U8))"
+      " | (Two, ((C val, D ref), U8))", false},
+    // Only the interface holds a value with a lambda of the type Three, unless
+    // the lambda fits Two as well. Without that, the C is mutable.
+    {"(Three, Any iso) | (Two, Any iso) | (Two, (C val, D val))", false},
+    {"(Three, (U8, Any iso)) | (Two, (U8, Any iso))"
+      " | (Two, (U8, (C val, D val)))", false},
+    // Only the last tuple type may be mutable, so the C is mutable only if the
+    // lambda fits Four.
+    {"(Two, (C val, D val)) | (Three, Any iso) | (Three, (C val, D val))"
+      " | (Four, (C val, D iso))", false}};
+
+  for(auto& t : tests)
+  {
+    SCOPED_TRACE(t.arms);
+    TearDown();
+    SetUp();
+    std::string src = std::string(
+      "class W[A]\n"
+      "interface GrowTwo[A]\n"
+      "  fun f(): GrowTwo[W[A]]\n"
+      "interface GrowThree[A]\n"
+      "  fun f(): GrowThree[W[A]]\n"
+      "interface GrowFour[A]\n"
+      "  fun f(): GrowFour[W[A]]\n"
+      "type Two is @{(GrowTwo[U8]): None}\n"
+      "type Three is @{(GrowThree[U8]): None}\n"
+      "type Four is @{(GrowFour[U8]): None}\n"
+      "class C\n"
+      "class D\n"
+      "trait I\n"
+      "trait J\n"
+      "class OfI is I\n"
+      "class OfJ is J\n"
+      "actor Main\n"
+      "  var _held: (") + t.arms + " | None) = None\n"
+      "  new create(env: Env) =>\n"
+      "    C\n"
+      "    D\n"
+      "    OfI\n"
+      "    OfJ\n";
+
+    if(t.ok)
+    {
+      DO(test_compile(src.c_str(), "ir"));
+    } else {
+      const char* errs[] = {undecided_bare_lambda_err, NULL};
+      DO(test_expected_errors(src.c_str(), "ir", errs));
+      DO(check_error_line(0, 18));
+      DO(check_frame_exact(0,
+        "the tuples of the union give different capabilities to the value of "
+        "this type in that tuple: C"));
+    }
+  }
+}
+
+// The same where no tuple type holds the tuple, only two interfaces. The
+// message has the tuple type, so that a value of it is reachable.
+TEST_F(CodegenTraceErrorsTest, UndecidedBareLambdaBesideTwoInterfaces)
+{
+  const char* src =
+    "use @get_grow_fn[Two]()\n"
+    "class W[A]\n"
+    "interface GrowTwo[A]\n"
+    "  fun f(): GrowTwo[W[A]]\n"
+    "interface GrowThree[A]\n"
+    "  fun f(): GrowThree[W[A]]\n"
+    "type Two is @{(GrowTwo[U8]): None}\n"
+    "type Three is @{(GrowThree[U8]): None}\n"
+    "class C\n"
+    "class D\n"
+    "actor Recv\n"
+    "  be take(x: (Two, (C val, D val))) => None\n"
+    "actor Main\n"
+    "  var _held:\n"
+    "    ((Three, Any iso) | (Three, Any val) | (Two, Any val) | None) = None\n"
+    "  new create(env: Env) =>\n"
+    "    Recv.take(recover (@get_grow_fn(), (C, D)) end)\n";
+
+  DO(test_compile(src, "ir"));
+}
+
 // Under fallback tracing (R5 vs R3), _ref_or_tag and _mutable_or_val error
 // while _both_ref and _both_mutable compile cleanly.
 TEST_F(CodegenTraceErrorsTest, UndecidedBareLambdaInFallback)

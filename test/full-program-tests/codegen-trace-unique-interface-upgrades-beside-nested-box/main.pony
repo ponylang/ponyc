@@ -8,10 +8,9 @@ use @objectmap_is_immutable[Bool](map: Pointer[None], address: USize)
 // inner is a boxed (f, o). Both members hold the value. Through the tuple
 // member, the first element is held as Any val, so on its own it would be
 // walked as immutable, and the boxed second element as Any iso, so it's
-// walked as mutable. Code that takes the whole value out as Any iso can write
-// f through the second element, so every immutable leaf becomes mutable. The
-// send leaves f and o in Main's object map as not immutable, with their
-// fields in the map too.
+// walked as mutable. Code can take the second element out as Any iso and write
+// f through it, so every immutable leaf becomes mutable. The send leaves f and
+// o in Main's object map as not immutable, with their fields in the map too.
 
 class D
 

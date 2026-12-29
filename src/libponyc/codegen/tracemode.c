@@ -4,6 +4,7 @@
 #include "../type/typealias.h"
 #include "../../libponyrt/pony.h"
 #include "ponyassert.h"
+#include <string.h>
 
 // Adds the capabilities of the non-tag parts of an intersection.
 static bool add_isect_parts(trace_caps_t* parts, ast_t* type)
@@ -194,15 +195,6 @@ int trace_caps_mode(const trace_caps_t* caps)
   return PONY_TRACE_MUTABLE;
 }
 
-void trace_unique_tuple_modes(int* modes, size_t count)
-{
-  for(size_t i = 0; i < count; i++)
-  {
-    if(modes[i] == PONY_TRACE_IMMUTABLE)
-      modes[i] = PONY_TRACE_MUTABLE;
-  }
-}
-
 // Appends to `out` the members of `type` with unions flattened, aliases
 // unfolded and intersections distributed over unions. Each member appended
 // is a nominal, a tuple, or a TK_ISECTTYPE whose parts are nominals or
@@ -368,6 +360,23 @@ static void split_member(ast_t* member, ast_t* tuples, ast_t* ifaces,
   }
 }
 
+// Whether a member from holder_members is a tuple or an intersection with one.
+static bool has_tuple_part(ast_t* member)
+{
+  if(ast_id(member) == TK_ISECTTYPE)
+  {
+    for(ast_t* p = ast_child(member); p != NULL; p = ast_sibling(p))
+    {
+      if(ast_id(p) == TK_TUPLETYPE)
+        return true;
+    }
+
+    return false;
+  }
+
+  return ast_id(member) == TK_TUPLETYPE;
+}
+
 void trace_holder_split(ast_t* holder, ast_t** tuples, ast_t** ifaces,
   pass_opt_t* opt)
 {
@@ -381,6 +390,47 @@ void trace_holder_split(ast_t* holder, ast_t** tuples, ast_t** ifaces,
     split_member(member, *tuples, *ifaces, opt);
 
   ast_free_unattached(members);
+}
+
+bool trace_tuple_may_be_mutable(ast_t* tuple, pass_opt_t* opt)
+{
+  pony_assert(ast_id(tuple) == TK_TUPLETYPE);
+  bool found = false;
+
+  for(ast_t* elem = ast_child(tuple); (elem != NULL) && !found;
+    elem = ast_sibling(elem))
+  {
+    ast_t* members = ast_from(elem, TK_UNIONTYPE);
+    holder_members(elem, members);
+
+    for(ast_t* m = ast_child(members); (m != NULL) && !found;
+      m = ast_sibling(m))
+    {
+      if(has_tuple_part(m))
+        continue;
+
+      token_id cap = trace_member_cap(m);
+      found = (cap != TK_VAL) && (cap != TK_TAG);
+    }
+
+    ast_free_unattached(members);
+
+    if(found)
+      break;
+
+    ast_t* tuples;
+    ast_t* ifaces;
+    trace_holder_split(elem, &tuples, &ifaces, opt);
+
+    for(ast_t* x = ast_child(tuples); (x != NULL) && !found;
+      x = ast_sibling(x))
+      found = trace_tuple_may_be_mutable(x, opt);
+
+    ast_free_unattached(tuples);
+    ast_free_unattached(ifaces);
+  }
+
+  return found;
 }
 
 static bool has_check(const trace_row_t* row, size_t check)
@@ -413,14 +463,21 @@ static void add_leaf(trace_leaf_t* to, const trace_leaf_t* from)
   to->caps.local |= from->caps.local;
   to->caps.val |= from->caps.val;
   to->caps.unique |= from->caps.unique;
-  to->unique_tuple |= from->unique_tuple;
+
+  if((from->unique_level != 0) &&
+    ((to->unique_level == 0) || (from->unique_level < to->unique_level)))
+    to->unique_level = from->unique_level;
+
+  if(from->mutable_level > to->mutable_level)
+    to->mutable_level = from->mutable_level;
 }
 
 // The trace mode of the object when only the checks of `a` and `b` hold.
 static int matching_mode(const trace_row_t* rows, size_t count,
   const trace_row_t* a, const trace_row_t* b)
 {
-  trace_leaf_t sum = {{false, false, false, false}, false};
+  trace_leaf_t sum;
+  memset(&sum, 0, sizeof(trace_leaf_t));
 
   for(size_t i = 0; i < count; i++)
   {
@@ -430,25 +487,34 @@ static int matching_mode(const trace_row_t* rows, size_t count,
 
   int mode = trace_caps_mode(&sum.caps);
 
-  if(sum.unique_tuple)
-    trace_unique_tuple_modes(&mode, 1);
+  // See trace_tuple_may_be_mutable.
+  if((mode == PONY_TRACE_IMMUTABLE) && (sum.unique_level != 0) &&
+    (sum.unique_level <= sum.mutable_level))
+    return PONY_TRACE_MUTABLE;
 
   return mode;
 }
 
-// Why it's enough to compare two rows at a time: if some answers give the
-// object another mode than it has if all checks hold, this function returns
-// true for some two rows.
+// Why it's enough to compare two rows at a time: take a set of answers, "the
+// given answers", that gives the object another mode than it has if all checks
+// hold. Then this function returns true for some two rows. "A row alone" means
+// that only its checks hold. Then each row that needs no other checks matches
+// too.
 //
-// For a set of answers, one of the rows that match decides the mode: the first
-// that has `tag`, then `ref`, `box` or `unique_tuple`, then `val`, then `iso`
-// or `trn`. If only that row's checks hold, fewer rows match, but it still
-// does, so the mode stays the same.
-//
-// Let A be the row that decides for the given answers, and B the row that
-// decides if all checks hold. With only A's checks, the mode is that of the
-// given answers. With the checks of A and B, it's that of all checks. The two
-// modes differ, so the function returns true for A and B.
+// - If all checks make the object opaque, some row T has `tag`. The given
+//   answers don't match a row with `tag`. So a row that they match doesn't make
+//   the object opaque alone, but does with T.
+// - If all checks make it immutable, the given answers make it mutable. They
+//   match only rows with `iso` or `trn`, because any other way to make it
+//   mutable would still be there with all checks. Such a row alone makes the
+//   object mutable, and together with a row that has `val`, immutable.
+// - If all checks make it mutable, the given answers make it immutable. So they
+//   match a row V with `val`, and V alone makes the object immutable. If a row
+//   has `ref` or `box`, V and that row make it mutable. Otherwise, a row U with
+//   a `unique_level` and a row M with a `mutable_level` upgrade the object
+//   together.
+//   If U alone makes it immutable, U and M make it mutable. If U alone makes it
+//   mutable, V and U together differ either from V alone or from U alone.
 bool trace_row_changes(const trace_row_t* rows, size_t count, size_t index,
   size_t other)
 {

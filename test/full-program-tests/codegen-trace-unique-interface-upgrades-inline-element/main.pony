@@ -9,10 +9,9 @@ use @objectmap_is_immutable[Bool](map: Pointer[None], address: USize)
 // f in the first element is held as Foo val and Any iso, which on its own
 // gives an immutable trace. A send traces an object in the mode of its first
 // trace that isn't opaque, and the elements are traced in order, so that
-// trace would set f's mode. Code that takes the whole value out as Any iso
-// can write f through the second element, so every immutable leaf becomes
-// mutable: the send leaves f in Main's object map as not immutable, with f's
-// field in the map too.
+// trace would set f's mode. Code can take the second element out as a Foo ref
+// and write f, so every immutable leaf becomes mutable: the send leaves f in
+// Main's object map as not immutable, with f's field in the map too.
 
 class D
 

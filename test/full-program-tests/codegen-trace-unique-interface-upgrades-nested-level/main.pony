@@ -8,10 +8,10 @@ use @objectmap_is_immutable[Bool](map: Pointer[None], address: USize)
 // ((Any iso, U8) | ((Any val, Bar ref), U8)). The first element is a boxed
 // (f, Bar), which both members hold: as an Any iso and as an
 // (Any val, Bar ref). Through the tuple, f is held as Any val, so on its own
-// it would be traced as immutable. Code that takes the first element out as
-// Any iso can write f, so every immutable leaf of that element becomes
-// mutable: the send leaves f in Main's object map as not immutable, with f's
-// field in the map too.
+// it would be traced as immutable. Code can take the Bar out as a ref, and in a
+// recovered tuple the Bar can reach f. So every immutable leaf of that element
+// becomes mutable: the send leaves f in Main's object map as not immutable,
+// with f's field in the map too.
 
 class D
 

@@ -18311,3 +18311,43 @@ TEST_F(MatchTypeTest, CaptureOfTypeParamThatSharesTheLimitOfAnother)
   ASSERT_TRUE(has_note(errors_get_first(opt.check.errors),
     "stopped before it decided"));
 }
+
+// The garbage collector's trace depends on these errors: it treats the objects
+// as immutable, because a program can't take one out as mutable. See
+// trace_tuple_may_be_mutable.
+TEST_F(MatchTypeTest, MutableCaptureOfValTupleBesideUniqueInterfaceRejected)
+{
+  const char* patterns[] = {"let y: Any iso", "let y: Any trn",
+    "let y: Any ref", "(let y: Any iso, _)", "(let y: Foo iso, _)",
+    "(let y: Foo trn, _)", "(let y: Foo ref, _)", "(_, let y: Any ref)"};
+
+  for(const char* cap : {"iso", "trn"})
+  {
+    for(const char* pattern : patterns)
+    {
+      SCOPED_TRACE(std::string(cap) + " " + pattern);
+      TearDown();
+      SetUp();
+      std::string src = std::string(
+        "class Foo\n"
+        "primitive P\n"
+        "  fun f(x: (Any ") + cap + " | (Any val, Any val))) =>\n"
+        "    match consume x\n"
+        "    | " + pattern + " => None\n"
+        "    end";
+      TEST_ERRORS_1(src.c_str(), "this capture violates capabilities");
+    }
+
+    // The same tuple as something that can't be written.
+    TearDown();
+    SetUp();
+    std::string src = std::string(
+      "class Foo\n"
+      "primitive P\n"
+      "  fun f(x: (Any ") + cap + " | (Any val, Any val))) =>\n"
+      "    match consume x\n"
+      "    | (let y: Foo box, _) => None\n"
+      "    end";
+    TEST_COMPILE(src.c_str());
+  }
+}
