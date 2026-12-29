@@ -45,9 +45,9 @@ cmake --build --preset debug --target tool-tests
 ctest --preset debug -L tools
 ```
 
-Each tool test has a check, `<name>-binary-is-current`, that `ctest` runs before it. The check fails when the binary is missing, when one of its inputs no longer exists, or when the binary is older than an input. The inputs include the tool's sources, the shared tool libraries under `tools/lib`, the compiler binaries (`ponyc`, `ponyc-compiler` and `ponylink`), `cmake/BuildPonyBinary.cmake`, and the ponyc arguments file and inputs file that the build generates. The check's failure message gives the command to build the binary. When the check fails, `ctest` doesn't run the tool test. To leave a tool test out of a run with `-E`, also leave out its check, for example `-E '^pony-compiler-tests(-binary-is-current)?$'`.
+Each tool test has a check, `<name>-binary-is-current`, that `ctest` runs before it. The check fails when the binary is missing, when one of its inputs no longer exists, or when the binary is older than an input. The inputs include the tool's sources, the shared tool libraries under `tools/lib`, the standard library under `packages/`, the compiler binaries (`ponyc`, `ponyc-compiler` and `ponylink`), `cmake/BuildPonyBinary.cmake`, and the ponyc arguments file and inputs file that the build generates. The check's failure message gives the command to build the binary. When the check fails, `ctest` doesn't run the tool test. To leave a tool test out of a run with `-E`, also leave out its check, for example `-E '^pony-compiler-tests(-binary-is-current)?$'`.
 
-Files under `packages/` aren't inputs. After a standard library change, the build doesn't rebuild the tool test binaries, and the check still passes. To test the change with the tool tests, delete the tool test binaries from the output directory (for example `build/debug/pony-lint-tests`), then build the `tool-tests` target.
+A change to a `.pony` file under `packages/` makes all tools and tool tests out of date, even if they don't use that package. The default build rebuilds the tools. Use the `tool-tests` target to rebuild the tool tests.
 
 ### Test environment variables
 

@@ -3,7 +3,19 @@
 # expected and, for a run that must fail, its output matches every regex given.
 #
 # Args (passed with -D): WORKDIR (a scratch directory), SOURCE_DIR (the repo
-# root).
+# root), TOOL_INPUTS and TEST_INPUTS (generated input lists for a tool and
+# a tool test).
+
+foreach(_manifest IN ITEMS "${TOOL_INPUTS}" "${TEST_INPUTS}")
+    file(STRINGS "${_manifest}" _sources ENCODING UTF-8)
+    foreach(_package IN ITEMS builtin collections)
+        set(_matches "${_sources}")
+        list(FILTER _matches INCLUDE REGEX "/packages/${_package}/[^/]+[.]pony$")
+        if(NOT _matches)
+            message(SEND_ERROR "${_manifest} has no source from ${_package}")
+        endif()
+    endforeach()
+endforeach()
 
 # The directory name is non-ASCII, so a check that doesn't read the inputs file
 # as UTF-8 fails.
