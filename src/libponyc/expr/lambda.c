@@ -910,10 +910,9 @@ static bool join_type(pass_opt_t* opt, bool bare, ast_t* type, ast_t* other)
   return true;
 }
 
-static bool infers_param_type(ast_t* param)
+static bool omits_param_type(ast_t* param)
 {
-  AST_GET_CHILDREN(param, id, type);
-  return (ast_id(type) == TK_NONE) || is_name_dontcare(ast_name(id));
+  return ast_id(ast_childidx(param, 1)) == TK_NONE;
 }
 
 // Whether a lambda with the parameters `params` can be a type whose method has
@@ -927,7 +926,7 @@ static bool can_omit_params(ast_t* params, ast_t* def_params)
 
   for(ast_t* p = ast_childidx(params, count); p != NULL; p = ast_sibling(p))
   {
-    if(infers_param_type(p) || (param_default_kind(p) != DEFAULT_CALLEE))
+    if(omits_param_type(p) || (param_default_kind(p) != DEFAULT_CALLEE))
       return false;
   }
 
@@ -968,7 +967,8 @@ typedef struct lambda_shape_t
   pass_opt_t* opt;
   ast_t* lambda;
 
-  // As written_param_types gives them. NULL if they can't be compared.
+  // As written_param_types gives them. NULL if they aren't compared, or if one
+  // isn't valid.
   ast_t* written;
 } lambda_shape_t;
 
@@ -1009,46 +1009,121 @@ static bool has_lambda_type(ast_t* type)
   return false;
 }
 
-// Copies of the types that the parameters of `lambda` have in the source, as a
-// TK_TUPLETYPE. It has a TK_NONE for each one that is left out, and for one
-// with a lambda type, because the compiler would make another interface for the
-// copy. The caller frees it. NULL if a type isn't valid. The error is reported
-// when the lambda's own signature is checked.
-static ast_t* written_param_types(pass_opt_t* opt, ast_t* lambda)
+// Whether `type`, which no pass has processed yet, names one of `t_params`.
+static bool names_own_typeparam(ast_t* type, ast_t* t_params)
 {
-  AST_GET_CHILDREN(lambda, receiver_cap, name, t_params, params);
-  ast_t* types = ast_from(params, TK_TUPLETYPE);
+  if(ast_id(type) == TK_NOMINAL)
+  {
+    AST_GET_CHILDREN(type, package, id);
+
+    if(ast_id(package) == TK_NONE)
+    {
+      for(ast_t* t = ast_child(t_params); t != NULL; t = ast_sibling(t))
+      {
+        if(ast_name(ast_child(t)) == ast_name(id))
+          return true;
+      }
+    }
+  }
+
+  for(ast_t* c = ast_child(type); c != NULL; c = ast_sibling(c))
+  {
+    if(names_own_typeparam(c, t_params))
+      return true;
+  }
+
+  return false;
+}
+
+// A copy of `written`, the type of a parameter in the source, after the passes.
+// The caller frees it. NULL if the type isn't valid. This doesn't report the
+// error.
+static ast_t* resolve_written_type(pass_opt_t* opt, ast_t* written)
+{
   errors_t* errors = opt->check.errors;
   opt->check.errors = errors_alloc();
-  bool ok = true;
 
-  for(ast_t* p = ast_child(params); ok && (p != NULL); p = ast_sibling(p))
-  {
-    ast_t* written = ast_childidx(p, 1);
-
-    if((ast_id(written) == TK_NONE) || has_lambda_type(written))
-    {
-      ast_append(types, ast_from(p, TK_NONE));
-      continue;
-    }
-
-    // Name resolution looks at what is around a type, such as an iftype. So the
-    // copy takes the place of the written type for that time.
-    ast_t* type = ast_dup(written);
-    ast_swap(written, type);
-    ok = ast_passes_subtree(&type, opt, PASS_EXPR);
-    ast_swap(type, written);
-    ast_append(types, type);
-  }
+  // Name resolution looks at what is around a type, such as an iftype. So the
+  // copy takes the place of the written type for that time.
+  ast_t* type = ast_dup(written);
+  ast_swap(written, type);
+  bool ok = ast_passes_subtree(&type, opt, PASS_EXPR);
+  ast_swap(type, written);
 
   errors_free(opt->check.errors);
   opt->check.errors = errors;
 
   if(ok)
-    return types;
+    return type;
 
-  ast_free_unattached(types);
+  ast_free_unattached(type);
   return NULL;
+}
+
+// The types that the parameters of `lambda` have in the source, as a
+// TK_TUPLETYPE. It has a TK_NONE for each one that is left out, and for one
+// that names a type parameter of the lambda. The caller frees it. NULL if a
+// type isn't valid.
+static ast_t* written_param_types(pass_opt_t* opt, ast_t* lambda)
+{
+  AST_GET_CHILDREN(lambda, receiver_cap, name, t_params, params);
+  ast_t* types = ast_from(params, TK_TUPLETYPE);
+
+  for(ast_t* p = ast_child(params); p != NULL; p = ast_sibling(p))
+  {
+    ast_t* written = ast_childidx(p, 1);
+    ast_t* type;
+
+    if((ast_id(written) == TK_NONE) || names_own_typeparam(written, t_params))
+      type = ast_from(p, TK_NONE);
+    else
+      type = resolve_written_type(opt, written);
+
+    if(type == NULL)
+    {
+      ast_free_unattached(types);
+      return NULL;
+    }
+
+    ast_append(types, type);
+  }
+
+  return types;
+}
+
+// Sets `*type` to the type of `param` in the source if it names a type
+// parameter of `lambda`. Those don't have a definition yet, so it names the
+// ones of `def` at the same place instead. The caller frees it. Sets NULL if
+// the type can't be compared. Returns false if the type isn't valid with the
+// constraints of `def`.
+static bool written_type_for_def(pass_opt_t* opt, ast_t* lambda,
+  ast_t* param, ast_t* def, ast_t** type)
+{
+  *type = NULL;
+  ast_t* written = ast_childidx(param, 1);
+  ast_t* t_params = ast_childidx(lambda, 2);
+  ast_t* def_t_params = ast_childidx(def, 2);
+
+  // The interface of a lambda type can't refer to the type parameters of
+  // another method.
+  if((ast_id(written) == TK_NONE) || has_lambda_type(written) ||
+    !names_own_typeparam(written, t_params) ||
+    (ast_childcount(t_params) != ast_childcount(def_t_params)))
+    return true;
+
+  pony_assert(!ast_has_scope(param));
+  ast_scope(param);
+  ast_t* def_t = ast_child(def_t_params);
+
+  for(ast_t* t = ast_child(t_params); t != NULL; t = ast_sibling(t))
+  {
+    ast_set(param, ast_name(ast_child(t)), def_t, SYM_NONE, true, opt->strtab);
+    def_t = ast_sibling(def_t);
+  }
+
+  *type = resolve_written_type(opt, written);
+  ast_unscope(param);
+  return *type != NULL;
 }
 
 // Whether each parameter with a written type takes the arguments of `def`. In a
@@ -1059,14 +1134,24 @@ static bool takes_written_types(const lambda_shape_t* shape, ast_t* def)
   if(shape->written == NULL)
     return true;
 
-  ast_t* type = ast_child(shape->written);
+  ast_t* written = ast_child(shape->written);
+  ast_t* own_param = ast_child(ast_childidx(shape->lambda, 3));
   bool bare = (ast_id(shape->lambda) == TK_BARELAMBDA);
   bool ok = true;
 
   for(ast_t* p = ast_child(ast_childidx(def, 3)); ok && (p != NULL);
     p = ast_sibling(p))
   {
-    if(ast_id(type) != TK_NONE)
+    ast_t* type = written;
+
+    // The constraints of the lambda have to accept each type argument that
+    // those of `def` do. So a type that isn't valid with those of `def` isn't
+    // valid with the lambda's either, or the lambda can't have this method.
+    if((ast_id(written) == TK_NONE) && !written_type_for_def(shape->opt,
+      shape->lambda, own_param, def, &type))
+      return false;
+
+    if(type != NULL)
     {
       // These are the rules for parameters in type/subtype.c: the one in
       // check_fun_params, and for bare types the one in bare_methods_match. If
@@ -1087,9 +1172,13 @@ static bool takes_written_types(const lambda_shape_t* shape, ast_t* def)
       }
 
       ok = ok || stopped;
+
+      if(type != written)
+        ast_free_unattached(type);
     }
 
-    type = ast_sibling(type);
+    written = ast_sibling(written);
+    own_param = ast_sibling(own_param);
   }
 
   return ok;
@@ -1193,7 +1282,7 @@ static ast_t* join_fun_defs(pass_opt_t* opt, ast_t* lambda, ast_t* def_args,
   bool omits_type = ast_id(ret_type) == TK_NONE;
 
   for(ast_t* p = ast_child(params); p != NULL; p = ast_sibling(p))
-    omits_type = omits_type || infers_param_type(p);
+    omits_type = omits_type || omits_param_type(p);
 
   if(omits_type && (def_args != NULL) &&
     !typeparams_agree(opt, def_args, ast_childidx(a, 2), ast_childidx(b, 2)))
@@ -1210,7 +1299,7 @@ static ast_t* join_fun_defs(pass_opt_t* opt, ast_t* lambda, ast_t* def_args,
     param = ast_sibling(param))
   {
     // can_omit_params accepts only defs that have a parameter for this one.
-    if(infers_param_type(param))
+    if(omits_param_type(param))
     {
       ok = join_type(opt, bare, ast_childidx(a_param, 1),
         ast_childidx(b_param, 1));
@@ -1434,18 +1523,17 @@ bool expr_lambda(pass_opt_t* opt, ast_t** astp)
     astlist_free(possible_fun_defs);
     astlist_free(possible_obj_caps);
 
-    // The types of a generic lambda can name its type parameters, which don't
-    // have a definition yet. Those of a partial application are the ones of the
-    // method that it applies, and aren't written in the source.
-    lambda_shape_t shape = {opt, ast, ((t_param_count == 0) &&
-      !is_partial_app && (astlist_length(fitting_fun_defs) > 1)) ?
+    // The types of a partial application are the ones of the method that it
+    // applies, and aren't written in the source.
+    lambda_shape_t shape = {opt, ast,
+      (!is_partial_app && (astlist_length(fitting_fun_defs) > 1)) ?
       written_param_types(opt, ast) : NULL};
     prefer_defs(&shape, &fitting_fun_defs, &fitting_obj_caps, has_method_name);
     prefer_defs(&shape, &fitting_fun_defs, &fitting_obj_caps, is_as_partial);
     prefer_defs(&shape, &fitting_fun_defs, &fitting_obj_caps,
-      takes_written_types);
-    prefer_defs(&shape, &fitting_fun_defs, &fitting_obj_caps,
       has_typeparam_count);
+    prefer_defs(&shape, &fitting_fun_defs, &fitting_obj_caps,
+      takes_written_types);
     ast_free_unattached(shape.written);
 
     astlist_t* new_fun_defs = NULL;
@@ -1553,10 +1641,11 @@ bool expr_lambda(pass_opt_t* opt, ast_t** astp)
         infer_lambda_type(&ret_type, ast_childidx(fun_def, 4), def_args,
           t_params, opt);
 
-      // Infer the type of any parameters that were left unspecified.
+      // Infer the type of any parameters that were left unspecified. The method
+      // can have fewer parameters than the lambda. See can_omit_params.
       ast_t* param = ast_child(params);
       ast_t* def_param = ast_child(ast_childidx(fun_def, 3));
-      while((param != NULL) && (def_param != NULL))
+      while(param != NULL)
       {
         ast_t* param_id = ast_child(param);
         ast_t* param_type = ast_sibling(param_id);
@@ -1570,18 +1659,17 @@ bool expr_lambda(pass_opt_t* opt, ast_t** astp)
             module_hygienic_id(&opt->check, opt), opt->strtab);
           ast_set_nice_name(new_id, "_", opt->strtab);
           ast_replace(&param_id, new_id);
-          infer_lambda_type(&param_type, ast_childidx(def_param, 1), def_args,
-            t_params, opt);
         }
+
         // Give a type-unspecified parameter the type of the expected parameter.
-        else if(ast_id(param_type) == TK_NONE)
+        if((ast_id(param_type) == TK_NONE) && (def_param != NULL))
         {
           infer_lambda_type(&param_type, ast_childidx(def_param, 1), def_args,
             t_params, opt);
         }
 
         param = ast_sibling(param);
-        def_param = ast_sibling(def_param);
+        def_param = (def_param != NULL) ? ast_sibling(def_param) : NULL;
       }
     }
   }

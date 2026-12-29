@@ -229,7 +229,7 @@ If the other tuple has an immutable array type, such as `Array[Foo] val`, `ponyc
 
 ## Use the parameter types that you write to choose a lambda's type from a union
 
-If you write the type of a lambda's parameter, `ponyc` now uses it to choose between the lambda types in a union. It doesn't do that for a lambda with type parameters, or for a parameter whose type has a lambda type in it. This program gave an error, and it compiles now:
+If you write the type of a lambda's parameter, `ponyc` now uses it to choose between the lambda types in a union. It doesn't do that for a parameter whose type has a lambda type in it that names a type parameter of the same lambda. This program gave an error, and it compiles now:
 
 ```pony
 actor Main
