@@ -635,8 +635,7 @@ ast_t* ast_from_string(ast_t* ast, const char* name, strtable_t* strtab)
   if(name == NULL)
     return ast_from(ast, TK_NONE);
 
-  token_t* t = token_dup(ast->t);
-  token_set_id(t, TK_ID);
+  token_t* t = token_dup_new_id(ast->t, TK_ID);
   token_set_string(t, name, 0, strtab);
 
   ast_t* new_ast = ast_token(t);
@@ -647,8 +646,7 @@ ast_t* ast_from_string(ast_t* ast, const char* name, strtable_t* strtab)
 ast_t* ast_from_capentry(ast_t* ast, uint64_t low, uint64_t high)
 {
   pony_assert(ast != NULL);
-  token_t* t = token_dup(ast->t);
-  token_set_id(t, TK_CAPENTRY);
+  token_t* t = token_dup_new_id(ast->t, TK_CAPENTRY);
 
   lexint_t lexint = {low, high};
   token_set_int(t, &lexint);
@@ -661,8 +659,7 @@ ast_t* ast_from_capentry(ast_t* ast, uint64_t low, uint64_t high)
 ast_t* ast_from_argindex(ast_t* ast, size_t index)
 {
   pony_assert(ast != NULL);
-  token_t* t = token_dup(ast->t);
-  token_set_id(t, TK_ARGINDEX);
+  token_t* t = token_dup_new_id(ast->t, TK_ARGINDEX);
 
   lexint_t lexint = {(uint64_t)index, 0};
   token_set_int(t, &lexint);
@@ -675,8 +672,7 @@ ast_t* ast_from_argindex(ast_t* ast, size_t index)
 ast_t* ast_from_int(ast_t* ast, uint64_t value)
 {
   pony_assert(ast != NULL);
-  token_t* t = token_dup(ast->t);
-  token_set_id(t, TK_INT);
+  token_t* t = token_dup_new_id(ast->t, TK_INT);
 
   lexint_t lexint = {value, 0};
   token_set_int(t, &lexint);
@@ -689,8 +685,7 @@ ast_t* ast_from_int(ast_t* ast, uint64_t value)
 ast_t* ast_from_float(ast_t* ast, double value)
 {
   pony_assert(ast != NULL);
-  token_t* t = token_dup(ast->t);
-  token_set_id(t, TK_FLOAT);
+  token_t* t = token_dup_new_id(ast->t, TK_FLOAT);
   token_set_float(t, value);
 
   ast_t* new_ast = ast_token(t);
@@ -1163,6 +1158,23 @@ void ast_inheritflags(ast_t* ast)
 
   for(ast_t* child = ast->child; child != NULL; child = ast_sibling(child))
     ast_inheritflags_from(ast, child);
+}
+
+void ast_record_omissions(ast_t* ast, ast_t* cap, ast_t* result)
+{
+  pony_assert((ast_id(ast) == TK_FUN) || (ast_id(ast) == TK_NOMINAL));
+  token_set_omissions(ast->t, ast_id(cap) == TK_NONE,
+    (result != NULL) && (ast_id(result) == TK_NONE));
+}
+
+bool ast_omitted_cap(ast_t* ast)
+{
+  return token_omitted_cap(ast->t);
+}
+
+bool ast_omitted_result(ast_t* ast)
+{
+  return token_omitted_result(ast->t);
 }
 
 int ast_checkflag(ast_t* ast, uint32_t flag)

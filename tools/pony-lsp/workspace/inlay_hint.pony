@@ -3,6 +3,9 @@ use "collections"
 use "json"
 use "pony_compiler"
 
+use @ast_omitted_cap[Bool](ast: Pointer[None] tag)
+use @ast_omitted_result[Bool](ast: Pointer[None] tag)
+
 primitive InlayHints
   """
   Collects inlay hints for a file. Three kinds of hints are emitted:
@@ -54,7 +57,7 @@ class ref _InlayHintCollector is ASTVisitor
     to the receiver cap, parameter type, and return type hint handlers.
     Behaviours (be) and constructors (new) are excluded: be has no receiver cap
     or return type, and new always returns the constructed type which is
-    unambiguous. Parameter hints are emitted inside _try_add_return_type_hint.
+    unambiguous.
 
     A field that the compiler adds for a captured variable is excluded, because
     it isn't written. So is all of the type that the compiler makes for a
@@ -71,8 +74,7 @@ class ref _InlayHintCollector is ASTVisitor
     | TokenIds.tk_flet() | TokenIds.tk_fvar() | TokenIds.tk_embed() =>
       if not Literals.is_implicit_capture(node) then _try_add_hint(node) end
     | TokenIds.tk_fun() =>
-      _try_add_receiver_cap_hint(node)
-      _try_add_return_type_hint(node)
+      _try_add_method_hints(node)
     end
     Continue
 
@@ -108,17 +110,25 @@ class ref _InlayHintCollector is ASTVisitor
 
       let src = id_node.source_contents() as String box
       let after_name = _columns.index(Position(line, col)) + name.size()
-      if InlayHintSource.has_annotation(src, after_name) then
+      let inferred =
+        match node.id()
+        | TokenIds.tk_let() | TokenIds.tk_var() => UnwrittenType(node(1)?)
+        | TokenIds.tk_fvar() => node.has_annotation("ponyint_inferred_capture")
+        else
+          false
+        end
+      if inferred then
+        let type_str = node.ast_type_string() as String
+        _push_hint(
+          (line - 1).i64(),
+          ((col - 1) + name.size()).i64(),
+          ": " + type_str)
+      else
         _add_nominal_hints(
           node(1)?,
           src,
           id_node.position(),
           InlayHintSource.annotation_end(src, after_name))
-      else
-        let type_str = node.ast_type_string() as String
-        let hint_line = (line - 1).i64()
-        let hint_byte = ((col - 1) + name.size()).i64()
-        _push_hint(hint_line, hint_byte, ": " + type_str)
       end
     end
 
@@ -139,10 +149,12 @@ class ref _InlayHintCollector is ASTVisitor
       _add_one_nominal_hint(type_node, src, name, limit)
       try
         let targs = type_node(2)?
+        if targs.id() == TokenIds.tk_none() then return end
+        // A copied default argument can point to a later type declaration.
+        // Written arguments precede the capability or its placeholder at ']'.
+        let cap_start = _columns.index(type_node(3)?.position())
         for child in targs.children() do
-          if child.id() != TokenIds.tk_none() then
-            _add_nominal_hints(child, src, name, limit)
-          end
+          _add_nominal_hints(child, src, name, limit.min(cap_start))
         end
       end
     | TokenIds.tk_uniontype()
@@ -162,9 +174,7 @@ class ref _InlayHintCollector is ASTVisitor
     limit: USize)
   =>
     """
-    Checks whether a tk_nominal type annotation has an explicit capability
-    in source. If not, pushes a capability hint right after the type's source
-    span (name + optional type args).
+    Show the default capability after a nominal type's name or type arguments.
 
     The compiler can put a type in an annotation that isn't written there, such
     as the constraint of a type parameter in an `iftype`. It has the position of
@@ -190,50 +200,25 @@ class ref _InlayHintCollector is ASTVisitor
       if written_in.cpointer() != src.cpointer() then return end
       let name_off = _columns.index(Position(line, col))
       if name_off >= limit then return end
-      if not _is_name_at(src, name_off, name) then return end
-      var j = name_off + name.size()
-      var j_line = line
-      var j_col = col + name.size()
-
-      let targs = nominal(2)?
-      var has_targs = false
-      for child in targs.children() do
-        if child.id() != TokenIds.tk_none() then
-          has_targs = true
-          break
-        end
-      end
-
-      if has_targs then
-        (j, j_line, j_col) =
-          InlayHintSource.scan_past_brackets(src, j, j_line, j_col)?
-      end
-
-      let hint_j_line = j_line
-      let hint_j_col = j_col
-
-      if InlayHintSource.has_explicit_cap_after(src, j) then
-        return
-      end
-
-      let cap_node = nominal(3)?
-      // Skip non-concrete caps (cap sets like #read, #any, or tk_none).
-      let cap_id = cap_node.id()
-      if not _is_concrete_cap(cap_id) then
-        return
-      end
-
-      let cap_str = cap_node.get_print()
-      _push_hint((hint_j_line - 1).i64(), (hint_j_col - 1).i64(), " " + cap_str)
+      if not SourceText.has_name(id_node, name, _columns) then return end
+      _add_cap_hint(nominal, nominal(3)?)
     end
 
-  fun ref _try_add_return_type_hint(node: AST box) =>
+  fun ref _add_cap_hint(node: AST box, cap: AST box) =>
     """
-    After typechecking, child(4) always contains the return type (inferred
-    or explicit). Source scanning distinguishes the two cases.
+    The parser puts an omitted capability at the preceding token. The compiler
+    keeps that token's position and length when it supplies the capability.
+    """
+    if @ast_omitted_cap(node.raw) and _is_concrete_cap(cap.id()) then
+      _push_hint(
+        (cap.line() - 1).i64(),
+        ((cap.pos() - 1) + cap.token_len()).i64(),
+        " " + cap.get_print())
+    end
 
-    Parameter type hints are emitted here too, after the checks that the method
-    is in the source.
+  fun ref _try_add_method_hints(node: AST box) =>
+    """
+    Show omitted capabilities and the default result of a written function.
     """
     try
       let id_node = node(1)?
@@ -252,27 +237,18 @@ class ref _InlayHintCollector is ASTVisitor
       let name_off = _columns.index(Position(line, col))
       // A synthetic method (e.g. eq/ne appended by add_comparable on
       // primitives) inherits its source position from a different node.
-      if not _is_name_at(src, name_off, name) then return end
-      let start = name_off + name.size()
-      var hint_line: USize = 0
-      var hint_col: USize = 0
-      var close_j: USize = 0
-      (close_j, hint_line, hint_col) =
-        InlayHintSource.scan_to_close_paren(
-          src, start, line, col + name.size())?
-
+      if not SourceText.has_name(id_node, name, _columns) then return end
+      _add_cap_hint(node, node(0)?)
       _try_add_param_hints(node, src)
-
-      if InlayHintSource.has_explicit_return_type(src, close_j)? then
-        _add_nominal_hints(node(4)?, src, id_node.position())
-      else
+      if @ast_omitted_result(node.raw) then
+        let after =
+          InlayHintSource.scan_to_close_paren(src, name_off + name.size())?
+        let pos = _columns.position_at(after)
         let type_str = node(4)?.type_string() as String
-        // hint_col is the 1-based column after ')'. _push_hint counts from 0,
-        // so the position immediately after ')' is hint_col - 1.
         _push_hint(
-          (hint_line - 1).i64(),
-          (hint_col - 1).i64(),
-          ": " + type_str)
+          (pos.line() - 1).i64(), (pos.column() - 1).i64(), ": " + type_str)
+      else
+        _add_nominal_hints(node(4)?, src, id_node.position())
       end
     end
 
@@ -299,49 +275,6 @@ class ref _InlayHintCollector is ASTVisitor
         return
       end
       _add_nominal_hints(type_node, src, param(0)?.position())
-    end
-
-  fun ref _try_add_receiver_cap_hint(node: AST box) =>
-    """
-    Emits a receiver capability hint after 'fun' when no explicit capability
-    keyword appears between 'fun' and the function name in source. Synthetic
-    compiler-generated methods (e.g. eq/ne from add_comparable on primitives)
-    are filtered by checking that the source character at the claimed position
-    matches the method name — synthetic methods inherit a stale position that
-    points into a different method's name.
-    """
-    try
-      let cap_node = node(0)?
-      // Skip non-concrete caps (cap sets like #read, #any, or tk_none).
-      let cap_id = cap_node.id()
-      if not _is_concrete_cap(cap_id) then
-        return
-      end
-      let id_node = node(1)?
-      if id_node.id() != TokenIds.tk_id() then
-        return
-      end
-
-      let name = id_node.token_value() as String
-      let line = id_node.line()
-      let col = id_node.pos()
-      if (line == 0) or (col < 3) then
-        // col < 3 guards the USize subtraction below: col - 2 would underflow
-        // for col 0 (no source location) or col 1-2 (impossible in valid Pony).
-        return
-      end
-
-      let src = id_node.source_contents() as String box
-      let name_start = _columns.index(Position(line, col))
-      // Same synthetic method guard as _try_add_return_type_hint.
-      if not _is_name_at(src, name_start, name) then return end
-      if InlayHintSource.has_explicit_receiver_cap(src, name_start) then
-        return
-      end
-      // col is the 1-based column of the function name. _push_hint counts
-      // from 0, so the space before the name is at col - 2
-      // (0-based name start = col - 1; one before that = col - 2).
-      _push_hint((line - 1).i64(), (col - 2).i64(), " " + cap_node.get_print())
     end
 
   fun ref hints(): Array[JSONValue] =>
@@ -392,19 +325,3 @@ class ref _InlayHintCollector is ASTVisitor
     (id == TokenIds.tk_iso()) or (id == TokenIds.tk_trn()) or
       (id == TokenIds.tk_ref()) or (id == TokenIds.tk_val()) or
       (id == TokenIds.tk_box()) or (id == TokenIds.tk_tag())
-
-  fun _is_name_at(src: String box, offset: USize, name: String): Bool =>
-    """
-    Returns true if all of `name` is written at `offset`, and it isn't the start
-    of a longer name.
-    """
-    try
-      src.at(name, offset.isize()) and
-        (not _is_ident_char(src(offset + name.size())?))
-    else
-      false
-    end
-
-  fun _is_ident_char(c: U8): Bool =>
-    ((c >= 'a') and (c <= 'z')) or ((c >= 'A') and (c <= 'Z')) or
-      ((c >= '0') and (c <= '9')) or (c == '_')

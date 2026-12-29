@@ -16,7 +16,9 @@ struct token_t
   size_t len;
   char* printed;
   uint16_t mutation_exclusions;
-  bool newline;
+  bool newline : 1;
+  bool omitted_cap : 1;
+  bool omitted_result : 1;
   uint8_t copy_kind; // A copy_kind_t.
 
   union
@@ -61,6 +63,9 @@ token_t* token_dup(token_t* token)
 token_t* token_dup_new_id(token_t* token, token_id id)
 {
   token_t* new_token = token_dup(token);
+  // A node built at another node's position does not share its syntax.
+  new_token->omitted_cap = false;
+  new_token->omitted_result = false;
   new_token->id = id;
   return new_token;
 }
@@ -410,6 +415,25 @@ void token_set_length(token_t* token, size_t length)
   token->len = length;
 }
 
+
+void token_set_omissions(token_t* token, bool cap, bool result)
+{
+#ifndef PONY_NDEBUG
+  pony_assert(!token->frozen);
+#endif
+  token->omitted_cap = cap;
+  token->omitted_result = result;
+}
+
+bool token_omitted_cap(token_t* token)
+{
+  return token->omitted_cap;
+}
+
+bool token_omitted_result(token_t* token)
+{
+  return token->omitted_result;
+}
 
 bool token_newline(token_t* token)
 {

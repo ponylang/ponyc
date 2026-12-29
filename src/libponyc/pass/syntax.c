@@ -622,6 +622,8 @@ static ast_result_t syntax_nominal(pass_opt_t* opt, ast_t* ast)
   pony_assert(ast != NULL);
   AST_GET_CHILDREN(ast, mod_id, name, typeargs, cap, eph);
 
+  ast_record_omissions(ast, cap, NULL);
+
   if(!is_name_dontcare(ast_name(name)))
     return AST_OK;
 
@@ -1441,6 +1443,8 @@ static ast_result_t syntax_fun(pass_opt_t* opt, ast_t* ast)
   pony_assert(ast_id(ast) == TK_FUN);
   AST_GET_CHILDREN(ast, cap, id, typeparams, params, type, guard, can_error,
     body);
+  ast_record_omissions(ast, cap, type);
+
   switch(ast_id(type))
   {
     case TK_ISO:

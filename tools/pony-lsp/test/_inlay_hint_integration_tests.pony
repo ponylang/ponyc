@@ -43,6 +43,7 @@ primitive \nodoc\ _InlayHintIntegrationTests is TestList
     test(_InlayHintObjectLiteralFieldsTest.create(server))
     test(_InlayHintLiteralCodeTest.create(server))
     test(_InlayHintSpecializedMethodTest.create(server))
+    test(_InlayHintOriginsTest.create(server))
     test(_InlayHintUnwrittenTypesTest.create(server))
     test(_InlayHintWithVariableTest.create(server))
     test(_InlayHintDefaultValueTest.create(server))
@@ -1085,4 +1086,49 @@ class \nodoc\ iso _InlayHintObjectLiteralFieldsTest is UnitTest
             (19, 9, ": ")            // inferred type for `let g`
             (19, 21, ": U32 val")    // inferred type for bare capture `after`
             (20, 9, ": ") ]          // inferred type for `let h`
+          ) ])
+
+class \nodoc\ iso _InlayHintOriginsTest is UnitTest
+  """
+  Comments and line breaks do not change which types and capabilities the
+  author wrote. A method without a body has the same default result type.
+  """
+  let _server: _LspTestServer
+
+  new iso create(server: _LspTestServer) =>
+    _server = server
+
+  fun name(): String =>
+    "inlay_hint/integration/origins"
+
+  fun apply(h: TestHelper) =>
+    _RunLspChecks(
+      h,
+      _server,
+      "inlay_hint/_origins.pony",
+      [ _InlayHintChecker(
+          [ (1, 5, " box")
+            (4, 14, " val")
+            (5, 31, " val")
+            (5, 32, " ref")
+            (6, 9, ": String val")
+            (9, 32, " val")
+            (10, 5, " box")
+            (10, 13, ": None val")
+            (11, 31, " val")
+            (13, 5, " box")
+            (14, 32, ": None val")
+            (18, 13, " box")
+            (18, 22, ": None val")
+            (22, 9, ": ")
+            (22, 17, ": String val")
+            (26, 5, " box")
+            (26, 9, ": None val")
+            (27, 31, " val")
+            (27, 32, " ref")
+            (28, 29, " val")
+            (28, 37, " val")
+            (28, 38, " ref")
+            (34, 42, " val")
+            (38, 24, " val") ]
           ) ])
