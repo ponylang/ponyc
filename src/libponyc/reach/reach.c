@@ -1957,18 +1957,6 @@ static bool has_invalid_class(ast_t* type, pass_opt_t* opt)
   return false;
 }
 
-static bool has_abstract_typearg(ast_t* typeargs)
-{
-  for(ast_t* typearg = (typeargs != NULL) ? ast_child(typeargs) : NULL;
-    typearg != NULL; typearg = ast_sibling(typearg))
-  {
-    if(!is_concrete(typearg))
-      return true;
-  }
-
-  return false;
-}
-
 // The most types that a walk through a type visits. This is far more than the
 // types in ordinary code need. Aliases that use other aliases more than once
 // can stand for a type that is exponentially larger than their definitions.
@@ -2732,6 +2720,18 @@ static bool typeargs_meet_fun_constraints(deferred_reification_t* fun,
 }
 
 #ifndef PONY_NDEBUG
+static bool has_abstract_typearg(ast_t* typeargs)
+{
+  for(ast_t* typearg = (typeargs != NULL) ? ast_child(typeargs) : NULL;
+    typearg != NULL; typearg = ast_sibling(typearg))
+  {
+    if(!is_concrete(typearg))
+      return true;
+  }
+
+  return false;
+}
+
 // Whether the traits pass found that no call selects `fun`, the default method,
 // or a specialization if `specialized`.
 //

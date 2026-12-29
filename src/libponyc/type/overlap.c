@@ -6922,9 +6922,7 @@ static overlap_t run_query(ast_t* a, ast_t* b, pass_opt_t* opt,
     active_limit = counts_total() + (((work_limit != 0) &&
       (work_limit < OVERLAP_BUDGET)) ? work_limit : OVERLAP_BUDGET);
 
-#ifndef PONY_NDEBUG
   size_t depth = depth_count;
-#endif
 
   query_t q;
   memset(&q, 0, sizeof(query_t));
