@@ -30,11 +30,13 @@
   "constructable, but the supertype's method doesn't need one for this type " \
   "parameter"
 
-// For a merged method, whose message shows every constraint it was declared
-// with.
-#define MERGE_DISAGREES \
-  "is constructable, but the supertype's method doesn't need one for this " \
-  "type parameter"
+#define CLASHING_DEFS(name) \
+  "clashing definitions for method '" name "' provided, local disambiguation " \
+  "required"
+
+#define CLASHING_CONSTRUCTABLE_NOTE \
+  "a method type parameter has a constructable constraint in one definition " \
+  "and not the other"
 
 #define TEST_COMPILE(src) DO(test_compile(src, "ir"))
 
@@ -398,8 +400,7 @@ TEST_F(ConstructableTest, DisagreementIsReportedWhereTheGuardIsIndeterminate)
 
 TEST_P(ConstructableMergeTest, ConstructableDeclarationIsRejected)
 {
-  // T2's f needs a concrete type argument for A, so D's f does too.
-  // T1[Make val]'s f accepts Make val for A.
+  // T2's f needs a concrete type argument for A, while T1[Make val]'s does not.
   std::string src = std::string(
     MAKE
     "trait T1[X: Any val]\n"
@@ -410,8 +411,8 @@ TEST_P(ConstructableMergeTest, ConstructableDeclarationIsRejected)
     MAIN
     "    None\n";
 
-  TEST_PROVIDES_ERROR(src.c_str(),
-    MERGE_DISAGREES);
+  DO(test_expected_error_with_frame(src.c_str(), "traits", CLASHING_DEFS("f"),
+    CLASHING_CONSTRUCTABLE_NOTE));
 }
 
 
@@ -443,26 +444,26 @@ INSTANTIATE_TEST_SUITE_P(BothOrders, ConstructableMergeTest,
   ::testing::Values("(T1[Make val] & T2)", "(T2 & T1[Make val])"));
 
 
-TEST_F(ConstructableTest, MergeIsAcceptedWhereBothLeaveOnlyConcrete)
+TEST_F(ConstructableTest, MergeIsRejectedEvenWhenBothLeaveOnlyConcrete)
 {
   const char* provides[] = {"(T1[U8] & T2)", "(T2 & T1[U8])"};
 
   for(const char* p : provides)
   {
     SCOPED_TRACE(p);
+    TearDown();
+    SetUp();
     std::string src = std::string(
       "trait T1[X: Any val]\n"
       "  fun f[A: X, B: (A & Any val)](a: A, b: B): B\n"
       "trait T2\n"
       "  fun f[P: U8, Q: (P & Any val)](a: P, b: Q): Q\n"
       "trait M is ") + p + "\n"
-      "class D is M\n"
-      "  fun f[A: U8, B: (A & Any val)](a: A, b: B): B => b\n"
       MAIN
-      "    let m: M = D\n"
-      "    m.f[U8, U8](1, 1)\n";
+      "    None\n";
 
-    TEST_COMPILE(src.c_str());
+    DO(test_expected_error_with_frame(src.c_str(), "traits",
+      CLASHING_DEFS("f"), CLASHING_CONSTRUCTABLE_NOTE));
   }
 }
 
@@ -1142,22 +1143,42 @@ TEST_F(ConstructableTest, NarrowingToACapSetDoesntLeaveOneConcreteType)
 TEST_F(ConstructableTest, MergedMethodConstructsSiblingOfAnotherName)
 {
   // Q's constraint in T2 names P, which is A in the merged method.
+  for(const char* provides: {"(T1[Impl] & T2)", "(T2 & T1[Impl])"})
+  {
+    SCOPED_TRACE(provides);
+    std::string src = std::string(
+      MAKE
+      IMPL
+      "trait T1[X: Make val]\n"
+      "  fun f[A: X, B: A](a: A, b: B): B\n"
+      "trait T2\n"
+      "  fun f[P: Impl, Q: P](a: P, b: Q): Q\n"
+      "trait M is ") + provides + "\n"
+      "class D is M\n"
+      "  fun f[A: Impl, B: A](a: A, b: B): B => B.create()\n"
+      MAIN
+      "    let m: M = D\n"
+      "    m.f[Impl, Impl](Impl, Impl)\n";
+
+    TEST_COMPILE(src.c_str());
+  }
+
   for(const char* provides: {"(T1[U8] & T2)", "(T2 & T1[U8])"})
   {
     SCOPED_TRACE(provides);
+    TearDown();
+    SetUp();
     std::string src = std::string(
       "trait T1[X: Any val]\n"
       "  fun f[A: X, B: A](a: A, b: B): B\n"
       "trait T2\n"
       "  fun f[P: U8, Q: P](a: P, b: Q): Q\n"
       "trait M is ") + provides + "\n"
-      "class D is M\n"
-      "  fun f[A: U8, B: A](a: A, b: B): B => B.create(3)\n"
       MAIN
-      "    let m: M = D\n"
-      "    m.f[U8, U8](1, 2)\n";
+      "    None\n";
 
-    TEST_COMPILE(src.c_str());
+    DO(test_expected_error_with_frame(src.c_str(), "traits",
+      CLASHING_DEFS("f"), CLASHING_CONSTRUCTABLE_NOTE));
   }
 }
 
@@ -1256,7 +1277,7 @@ TEST_F(ConstructableTest, RepeatedMergesRecordEachConstraintOnce)
 TEST_P(ConstructableDefaultMergeTest, UnionInADefaultTypeArgumentIsRejected)
 {
   // U[Make val] and U[Make val, Make val] name the same type, but Y's default
-  // in U[Make val] is written as a union. So T1's f accepts Make val for A.
+  // in U[Make val] is written as a union, so only T2's f is constructable.
   std::string src = std::string(
     MAKE
     "type U[X: Any val, Y: Any val = (X | X)] is Y\n"
@@ -1268,7 +1289,8 @@ TEST_P(ConstructableDefaultMergeTest, UnionInADefaultTypeArgumentIsRejected)
     MAIN
     "    None\n";
 
-  TEST_PROVIDES_ERROR(src.c_str(), MERGE_DISAGREES);
+  DO(test_expected_error_with_frame(src.c_str(), "traits", CLASHING_DEFS("f"),
+    CLASHING_CONSTRUCTABLE_NOTE));
 }
 
 
@@ -1276,13 +1298,30 @@ INSTANTIATE_TEST_SUITE_P(BothOrders, ConstructableDefaultMergeTest,
   ::testing::Values("(T1 & T2)", "(T2 & T1)"));
 
 
-TEST_P(ConstructableSameNameMergeTest, NeedsConcrete)
+TEST_P(ConstructableSameNameMergeTest, ClashesWhenOnlyOneIsConstructable)
 {
-  // Both traits write A's constraint as X. T2's X is constructable.
+  // Both traits write A's constraint as X, but only T2's X is constructable.
+  std::string src = std::string(
+    MAKE
+    "trait val T1[X: Any val]\n"
+    "  fun f[A: X](): Any val\n"
+    "trait val T2[X: Make val]\n"
+    "  fun f[A: X](): Any val => A.create()\n"
+    "trait val T3[Y: Make val] is ") + GetParam() + "\n"
+    MAIN
+    "    None\n";
+
+  DO(test_expected_error_with_frame(src.c_str(), "traits", CLASHING_DEFS("f"),
+    CLASHING_CONSTRUCTABLE_NOTE));
+}
+
+
+TEST_P(ConstructableSameNameMergeTest, NeedsConcreteWhenBothConstructable)
+{
   std::string src = std::string(
     MAKE
     CLASS_C
-    "trait val T1[X: Any val]\n"
+    "trait val T1[X: Make val]\n"
     "  fun f[A: X](): Any val\n"
     "trait val T2[X: Make val]\n"
     "  fun f[A: X](): Any val => A.create()\n"
@@ -1298,6 +1337,529 @@ TEST_P(ConstructableSameNameMergeTest, NeedsConcrete)
 
 INSTANTIATE_TEST_SUITE_P(BothOrders, ConstructableSameNameMergeTest,
   ::testing::Values("(T1[Y] & T2[Y])", "(T2[Y] & T1[Y])"));
+
+
+TEST_F(ConstructableTest, ForwardDeclaredSubtraitConstructableMerge)
+{
+  // Valid merge: SubMake inherits Make.create() after D is visited during
+  // pass_traits, so both T1[Y] and T2[Y] have constructable A.
+  for(const char* provides: {"(T1[Y] & T2[Y])", "(T2[Y] & T1[Y])"})
+  {
+    SCOPED_TRACE(provides);
+    TearDown();
+    SetUp();
+    std::string src = std::string(
+      "trait T1[X: Make val]\n"
+      "  fun f[A: X](): Any val\n"
+      "trait T2[X: SubMake val]\n"
+      "  fun f[A: X](): Any val\n"
+      "trait D[Y: SubMake val] is ") + provides + "\n"
+      "trait SubMake is Make\n"
+      MAKE
+      MAIN
+      "    None\n";
+
+    TEST_COMPILE(src.c_str());
+  }
+
+  // Forward-declared SubMake: for concrete classes, the compiler must report
+  // the deferred signature clash rather than an earlier body error.
+  const char* inheritors[] = {
+    "trait D is %s\n",
+    "class C is %s\n",
+    "trait D is %s\nclass K is D\n"
+  };
+
+  for(const char* provides: {"(T1[SubMake val] & T2)",
+    "(T2 & T1[SubMake val])"})
+  {
+    for(const char* inheritor : inheritors)
+    {
+      SCOPED_TRACE(provides);
+      SCOPED_TRACE(inheritor);
+      TearDown();
+      SetUp();
+      char decl[128];
+      snprintf(decl, sizeof(decl), inheritor, provides);
+      std::string src = std::string(
+        "trait T1[X: Any val]\n"
+        "  fun f[A: X](): Any val\n"
+        "trait T2\n"
+        "  fun f[A: SubMake val](): Any val => A.create()\n") +
+        decl +
+        "trait SubMake is Make\n"
+        MAKE
+        MAIN
+        "    None\n";
+
+      DO(test_expected_error_with_frame(src.c_str(), "traits",
+        CLASHING_DEFS("f"), CLASHING_CONSTRUCTABLE_NOTE));
+    }
+  }
+}
+
+
+TEST_F(ConstructableTest, LocalDeclarationResolvesConstructableClash)
+{
+  for(const char* provides: {"(T1[Make val] & T2)", "(T2 & T1[Make val])"})
+  {
+    SCOPED_TRACE(provides);
+    TearDown();
+    SetUp();
+    std::string src = std::string(
+      MAKE
+      IMPL
+      "trait val T1[X: Any val]\n"
+      "  fun f[A: X](a: A): A\n"
+      "trait val T2\n"
+      "  fun f[A: Make val](a: A): A => A.create()\n"
+      "class val D is ") + provides + "\n"
+      "  fun f[A: Any val](a: A): A => a\n"
+      MAIN
+      "    D.f[Impl](Impl)\n";
+
+    TEST_COMPILE(src.c_str());
+
+    // A local iftype specialization alone does not resolve clashing defaults.
+    TearDown();
+    SetUp();
+    std::string spec_only = std::string(
+      MAKE
+      "trait val T1[X: Any val]\n"
+      "  fun f[A: X](a: A): A\n"
+      "trait val T2\n"
+      "  fun f[A: Make val](a: A): A => A.create()\n"
+      "trait val D[Z: Any val] is ") + provides + "\n"
+      "  fun f[A: Make val](a: A): A iftype Z <: U8 => A.create()\n"
+      MAIN
+      "    None\n";
+
+    DO(test_expected_error_with_frame(spec_only.c_str(), "traits",
+      CLASHING_DEFS("f"), CLASHING_CONSTRUCTABLE_NOTE));
+  }
+
+  for(const char* provides: {"(T1[U8] & T2)", "(T2 & T1[U8])"})
+  {
+    SCOPED_TRACE(provides);
+    TearDown();
+    SetUp();
+    std::string src = std::string(
+      "trait T1[X: Any val]\n"
+      "  fun f[A: X](a: A): A\n"
+      "trait T2\n"
+      "  fun f[A: U8](a: A): A => A.create(0)\n"
+      "trait M is ") + provides + "\n"
+      "  fun f[A: U8](a: A): A => A.create(0)\n"
+      MAIN
+      "    None\n";
+
+    TEST_COMPILE(src.c_str());
+  }
+}
+
+
+TEST_F(ConstructableTest, ValidGenericMergeAndDiamondConcreteBodies)
+{
+  // Matching generic merges defer concrete body checks; missing and ambiguous
+  // bodies must still be rejected.
+  for(const char* provides: {"(T1[Make val] & T2)", "(T2 & T1[Make val])"})
+  {
+    SCOPED_TRACE(provides);
+    TearDown();
+    SetUp();
+    std::string no_body = std::string(
+      MAKE
+      "trait T1[X: Make val]\n"
+      "  fun f[A: X](a: A): A\n"
+      "trait T2\n"
+      "  fun f[A: Make val](a: A): A\n"
+      "class C is ") + provides + "\n"
+      MAIN
+      "    None\n";
+
+    TEST_ERROR(no_body.c_str(), "no body found for method 'f'");
+
+    TearDown();
+    SetUp();
+    std::string ambig_body = std::string(
+      MAKE
+      "trait T1[X: Make val]\n"
+      "  fun f[A: X](a: A): A => a\n"
+      "trait T2\n"
+      "  fun f[A: Make val](a: A): A => A.create()\n"
+      "class C is ") + provides + "\n"
+      MAIN
+      "    None\n";
+
+    TEST_ERROR(ambig_body.c_str(),
+      "multiple possible bodies for method f, local disambiguation required");
+  }
+
+  // Pure diamond of one written generic method compiles with a body and
+  // reports a missing body without one.
+  {
+    TearDown();
+    SetUp();
+    const char* diamond_ok =
+      "trait Base[X: Any val]\n"
+      "  fun f[A: X](a: A): A => a\n"
+      "trait L is Base[U8]\n"
+      "trait R is Base[U8]\n"
+      "class C is (L & R)\n"
+      MAIN
+      "    C.f[U8](0)\n";
+
+    TEST_COMPILE(diamond_ok);
+
+    TearDown();
+    SetUp();
+    const char* diamond_no_body =
+      "trait Base[X: Any val]\n"
+      "  fun f[A: X](a: A): A\n"
+      "trait L is Base[U8]\n"
+      "trait R is Base[U8]\n"
+      "class C is (L & R)\n"
+      MAIN
+      "    None\n";
+
+    TEST_ERROR(diamond_no_body, "no body found for method 'f'");
+  }
+
+  // Three direct traits: T1 and T2 agree, T3 mismatches.
+  for(const char* provides: {"(T1[Make val] & T2[Make val] & T3)",
+    "(T3 & T1[Make val] & T2[Make val])",
+    "(T1[Make val] & T3 & T2[Make val])"})
+  {
+    SCOPED_TRACE(provides);
+    TearDown();
+    SetUp();
+    std::string three_src = std::string(
+      MAKE
+      "trait T1[X: Any val]\n"
+      "  fun f[A: X](a: A): A\n"
+      "trait T2[X: Any val]\n"
+      "  fun f[A: X](a: A): A\n"
+      "trait T3\n"
+      "  fun f[A: Make val](a: A): A => A.create()\n"
+      "trait D is ") + provides + "\n"
+      MAIN
+      "    None\n";
+
+    DO(test_expected_error_with_frame(three_src.c_str(), "traits",
+      CLASHING_DEFS("f"), CLASHING_CONSTRUCTABLE_NOTE));
+  }
+
+  // Inheriting both a clashing intermediate trait M and one of M's own
+  // providers still rejects M.
+  for(const char* d_provides: {"(M & T1[Make val])", "(T1[Make val] & M)"})
+  {
+    SCOPED_TRACE(d_provides);
+    TearDown();
+    SetUp();
+    std::string src = std::string(
+      MAKE
+      "trait T1[X: Any val]\n"
+      "  fun f[A: X](a: A): A => a\n"
+      "trait T2\n"
+      "  fun f[A: Make val](a: A): A => A.create()\n"
+      "trait M is (T1[Make val] & T2)\n"
+      "trait D is ") + d_provides + "\n"
+      MAIN
+      "    None\n";
+
+    DO(test_expected_error_with_frame(src.c_str(), "traits",
+      CLASHING_DEFS("f"), CLASHING_CONSTRUCTABLE_NOTE));
+  }
+}
+
+
+TEST_F(ConstructableTest, PromotedIftypeTrueSpecConstructableMismatchClashes)
+{
+  for(const char* provides: {"(T1[U8, Make val] & T2[U8])",
+    "(T2[U8] & T1[U8, Make val])"})
+  {
+    SCOPED_TRACE(provides);
+    TearDown();
+    SetUp();
+    std::string src = std::string(
+      MAKE
+      "trait T1[Z: Any val, X: Any val]\n"
+      "  fun f[A: X](a: A): A => a\n"
+      "  fun f[A: X](a: A): A iftype Z <: U8 => a\n"
+      "trait T2[Z: Any val]\n"
+      "  fun f[A: Make val](a: A): A => A.create()\n"
+      "  fun f[A: Make val](a: A): A iftype Z <: U8 => A.create()\n"
+      "trait D is ") + provides + "\n"
+      MAIN
+      "    None\n";
+
+    DO(test_expected_error_with_frame(src.c_str(), "traits",
+      CLASHING_DEFS("f"), CLASHING_CONSTRUCTABLE_NOTE));
+  }
+}
+
+
+TEST_F(ConstructableTest, SecondTypeParamConstructableMismatchClashes)
+{
+  const char* first_param[] = {"A: U8", "A: Any val"};
+  const char* entity_kind[] = {"trait", "interface"};
+
+  for(const char* first : first_param)
+  {
+    for(const char* kind : entity_kind)
+    {
+      for(const char* provides: {"(T1[Make val] & T2)",
+        "(T2 & T1[Make val])"})
+      {
+        SCOPED_TRACE(first);
+        SCOPED_TRACE(kind);
+        SCOPED_TRACE(provides);
+        TearDown();
+        SetUp();
+        std::string src = std::string(MAKE) +
+          kind + " T1[X: Any val]\n"
+          "  fun f[" + first + ", B: X](a: A, b: B): B\n" +
+          kind + " T2\n"
+          "  fun f[" + first + ", B: Make val](a: A, b: B): B\n" +
+          kind + " D is " + provides + "\n"
+          MAIN
+          "    None\n";
+
+        DO(test_expected_error_with_frame(src.c_str(), "traits",
+          CLASHING_DEFS("f"), CLASHING_CONSTRUCTABLE_NOTE));
+      }
+    }
+  }
+}
+
+
+TEST_F(ConstructableTest, OverriddenDefaultConstructableMismatchClashes)
+{
+  // Overridden defaults remain the static signature for undecided calls, so
+  // constructability mismatches on them must clash in both orders.
+  for(const char* provides: {"(T1[Z, U8] & T2[Z, U8])",
+    "(T2[Z, U8] & T1[Z, U8])"})
+  {
+    SCOPED_TRACE(provides);
+    TearDown();
+    SetUp();
+    std::string src = std::string(
+      "trait val I1\n"
+      "type U[X: Any val, Y: Any val = (X | X)] is Y\n"
+      "trait T1[Z: Any val, W: Any val]\n"
+      "  fun f[A: U[U8]](a: A): (String | U8) => 0\n"
+      "  fun f[A: U8](a: A): String iftype Z <: I1 => \"\"\n"
+      "  fun f[A: U8](a: A): U8 iftype W <: U8 => A.create(0)\n"
+      "trait T2[Z: Any val, W: Any val]\n"
+      "  fun f[A: U[U8, U8]](a: A): (String | U8) => A.create(0)\n"
+      "  fun f[A: U8](a: A): String iftype Z <: I1 => \"\"\n"
+      "  fun f[A: U8](a: A): U8 iftype W <: U8 => A.create(0)\n"
+      "trait D[Z: Any val] is ") + provides + "\n"
+      MAIN
+      "    None\n";
+
+    DO(test_expected_error_with_frame(src.c_str(), "traits",
+      CLASHING_DEFS("f"), CLASHING_CONSTRUCTABLE_NOTE));
+  }
+}
+
+
+TEST_F(ConstructableTest, TrailingIftypeTrueSpecConstructableMismatchClashes)
+{
+  // Matching non-constructable overridden defaults, but trailing IFTYPE_TRUE
+  // specializations disagree on constructability.
+  for(const char* provides: {"(T1[Z, U8] & T2[Z, U8])",
+    "(T2[Z, U8] & T1[Z, U8])"})
+  {
+    SCOPED_TRACE(provides);
+    TearDown();
+    SetUp();
+    std::string src = std::string(
+      "trait val I1\n"
+      "type U[X: Any val, Y: Any val = (X | X)] is Y\n"
+      "trait T1[Z: Any val, W: Any val]\n"
+      "  fun f[A: U[U8]](a: A): (String | U8) => 0\n"
+      "  fun f[A: U[U8]](a: A): String iftype Z <: I1 => \"\"\n"
+      "  fun f[A: U[U8]](a: A): U8 iftype W <: U8 => 0\n"
+      "trait T2[Z: Any val, W: Any val]\n"
+      "  fun f[A: U[U8]](a: A): (String | U8) => 0\n"
+      "  fun f[A: U[U8]](a: A): String iftype Z <: I1 => \"\"\n"
+      "  fun f[A: U[U8, U8]](a: A): U8 iftype W <: U8 => A.create(0)\n"
+      "trait D[Z: Any val] is ") + provides + "\n"
+      MAIN
+      "    None\n";
+
+    DO(test_expected_error_with_frame(src.c_str(), "traits",
+      CLASHING_DEFS("f"), CLASHING_CONSTRUCTABLE_NOTE));
+  }
+}
+
+
+TEST_F(ConstructableTest, AsymmetricOverriddenAndNormalDefaultMerge)
+{
+  // T1[Z, U8] has an overridden default (A: U[U8]) replaced by a constructable
+  // trailing IFTYPE_TRUE spec (A: U[U8, U8]). T2's normal default merges
+  // against that trailing spec regardless of provides order.
+  for(const char* provides: {"(T1[Z, U8] & T2[Z])", "(T2[Z] & T1[Z, U8])"})
+  {
+    SCOPED_TRACE(provides);
+    TearDown();
+    SetUp();
+    std::string match_src = std::string(
+      "trait val I1\n"
+      "type U[X: Any val, Y: Any val = (X | X)] is Y\n"
+      "trait T1[Z: Any val, W: Any val]\n"
+      "  fun f[A: U[U8]](a: A): (String | U8) => 0\n"
+      "  fun f[A: U[U8, U8]](a: A): String iftype Z <: I1 => \"\"\n"
+      "  fun f[A: U[U8, U8]](a: A): (String | U8) iftype W <: U8 => "
+      "A.create(0)\n"
+      "trait T2[Z: Any val]\n"
+      "  fun f[A: U[U8, U8]](a: A): (String | U8) => A.create(0)\n"
+      "  fun f[A: U[U8, U8]](a: A): String iftype Z <: I1 => \"\"\n"
+      "trait D[Z: Any val] is ") + provides + "\n"
+      MAIN
+      "    None\n";
+
+    TEST_COMPILE(match_src.c_str());
+
+    TearDown();
+    SetUp();
+    std::string clash_src = std::string(
+      "trait val I1\n"
+      "type U[X: Any val, Y: Any val = (X | X)] is Y\n"
+      "trait T1[Z: Any val, W: Any val]\n"
+      "  fun f[A: U[U8]](a: A): (String | U8) => 0\n"
+      "  fun f[A: U[U8, U8]](a: A): String iftype Z <: I1 => \"\"\n"
+      "  fun f[A: U[U8, U8]](a: A): (String | U8) iftype W <: U8 => "
+      "A.create(0)\n"
+      "trait T2[Z: Any val]\n"
+      "  fun f[A: U[U8]](a: A): (String | U8) => 0\n"
+      "  fun f[A: U[U8, U8]](a: A): String iftype Z <: I1 => \"\"\n"
+      "trait D[Z: Any val] is ") + provides + "\n"
+      MAIN
+      "    None\n";
+
+    DO(test_expected_error_with_frame(clash_src.c_str(), "traits",
+      CLASHING_DEFS("f"), CLASHING_CONSTRUCTABLE_NOTE));
+  }
+}
+
+
+TEST_F(ConstructableTest, DeferredConstructableClashBlamesIntermediateTrait)
+{
+  for(const char* m_provides: {"(T1[Make val] & T2)", "(T2 & T1[Make val])"})
+  {
+    for(const char* d_provides: {"(M & T3[String, Make val])",
+      "(T3[String, Make val] & M)"})
+    {
+      for(bool d_first : {false, true})
+      {
+        SCOPED_TRACE(m_provides);
+        SCOPED_TRACE(d_provides);
+        SCOPED_TRACE(d_first ? "D before M" : "M before D");
+        TearDown();
+        SetUp();
+        std::string m_decl = std::string("trait M is ") + m_provides + "\n";
+        std::string d_decl = std::string("trait D is ") + d_provides + "\n";
+        std::string src = std::string(
+          MAKE
+          "trait T1[X: Any val]\n"
+          "  fun f[A: X](a: A): A => a\n"
+          "trait T2\n"
+          "  fun f[A: Make val](a: A): A => A.create()\n"
+          "trait T3[Z: Any val, X: Any val]\n"
+          "  fun f[A: X](a: A): A => a\n"
+          "  fun f[A: X](a: A): A iftype Z <: U8 => a\n") +
+          (d_first ? (d_decl + m_decl) : (m_decl + d_decl)) +
+          MAIN
+          "    None\n";
+
+        DO(test_expected_error_with_frame(src.c_str(), "traits",
+          CLASHING_DEFS("f"), CLASHING_CONSTRUCTABLE_NOTE));
+
+        errormsg_t* err = errors_get_first(opt.check.errors);
+        ASSERT_NE(err, nullptr);
+        ASSERT_NE(err->source, nullptr);
+        EXPECT_NE(strstr(err->source, "trait M is"), nullptr);
+      }
+    }
+  }
+}
+
+
+TEST_F(ConstructableTest, NonConstructableClashDoesNotEmitConstructableNote)
+{
+  // T1's iftype group defers merging until after pass_traits, when
+  // constructability checks are enabled.
+  const char* t2_decls[] = {
+    "fun f(): None\n",
+    "fun f[A: U8, B: U8](): None\n",
+    "fun f[A: U8](): U8\n",
+    "fun f[A: Any val](): U8\n"
+  };
+
+  for(const char* t2_decl : t2_decls)
+  {
+    for(const char* provides: {"(T1[U8] & T2)", "(T2 & T1[U8])"})
+    {
+      SCOPED_TRACE(t2_decl);
+      SCOPED_TRACE(provides);
+      TearDown();
+      SetUp();
+      std::string src = std::string(
+        "trait T1[Z: Any val]\n"
+        "  fun f[A: U8](): None => None\n"
+        "  fun f[A: U8](): None iftype Z <: U8 => None\n"
+        "trait T2\n"
+        "  ") + t2_decl +
+        "trait D is " + provides + "\n"
+        MAIN
+        "    None\n";
+
+      const char* errs[] = {CLASHING_DEFS("f"), NULL};
+      DO(test_expected_errors(src.c_str(), "traits", errs));
+      DO(check_no_frame_contains(0, CLASHING_CONSTRUCTABLE_NOTE));
+    }
+  }
+
+  for(const char* provides: {"(T1[Y] & T2[Y])", "(T2[Y] & T1[Y])"})
+  {
+    SCOPED_TRACE(provides);
+    TearDown();
+    SetUp();
+    std::string src = std::string(
+      "trait T1[X: Any #any]\n"
+      "  fun f[A: U8](x: X iso)\n"
+      "trait T2[X: Any #any]\n"
+      "  fun f[A: U8](x: X val)\n"
+      "trait D[Y: Any iso] is ") + provides + "\n"
+      MAIN
+      "    None\n";
+
+    const char* errs[] = {CLASHING_DEFS("f"), NULL};
+    DO(test_expected_errors(src.c_str(), "traits", errs));
+    DO(check_no_frame_contains(0, CLASHING_CONSTRUCTABLE_NOTE));
+  }
+
+  for(const char* provides: {"(T1[Y, U8] & T2[Y])", "(T2[Y] & T1[Y, U8])"})
+  {
+    SCOPED_TRACE(provides);
+    TearDown();
+    SetUp();
+    std::string src = std::string(
+      "trait T1[X: Any #any, W: Any val]\n"
+      "  fun f[A: W](x: X iso)\n"
+      "trait T2[X: Any #any]\n"
+      "  fun f[A: U8](x: X val)\n"
+      "trait D[Y: Any iso] is ") + provides + "\n"
+      MAIN
+      "    None\n";
+
+    const char* errs[] = {CLASHING_DEFS("f"), NULL};
+    DO(test_expected_errors(src.c_str(), "traits", errs));
+    DO(check_no_frame_contains(0, CLASHING_CONSTRUCTABLE_NOTE));
+  }
+}
 
 
 TEST_F(ConstructableTest, OverrideDisagreementIsExplained)
