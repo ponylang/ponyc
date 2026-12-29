@@ -6534,50 +6534,18 @@ typedef struct lower_failure_t
   lower_misfit_t in_union;
 } lower_failure_t;
 
-// `seen` has the aliases that the search has followed. None of them has a
-// union, or the search would have ended.
-static bool lower_has_union_rec(ast_t* lower, alias_memo_t** seen)
+// Whether a lower bound is a union or an intersection, also through aliases.
+static bool lower_has_members(ast_t* lower)
 {
-  if(ast_id(lower) == TK_UNIONTYPE)
-    return true;
-
   if(ast_id(lower) == TK_TYPEALIASREF)
   {
-    const void* known;
-
-    if(alias_memo_get(*seen, lower, &known))
-      return false;
-
-    alias_memo_add(seen, lower, NULL);
     ast_t* unfolded = counted_unfold(lower);
-
-    if(unfolded == NULL)
-      return false;
-
-    bool found = lower_has_union_rec(unfolded, seen);
+    bool found = (unfolded != NULL) && lower_has_members(unfolded);
     ast_free_unattached(unfolded);
     return found;
   }
 
-  if(ast_id(lower) != TK_ISECTTYPE)
-    return false;
-
-  for(ast_t* child = ast_child(lower); child != NULL;
-    child = ast_sibling(child))
-  {
-    if(lower_has_union_rec(child, seen))
-      return true;
-  }
-
-  return false;
-}
-
-static bool lower_has_union(ast_t* lower)
-{
-  alias_memo_t* seen = NULL;
-  bool found = lower_has_union_rec(lower, &seen);
-  alias_memo_free(seen);
-  return found;
+  return (ast_id(lower) == TK_UNIONTYPE) || (ast_id(lower) == TK_ISECTTYPE);
 }
 
 // The answer of is_x_sub_lower for an alias. `failure` doesn't have the element
@@ -6649,10 +6617,32 @@ static void add_alias_failure(lower_failure_t* failure,
   add_misfit(failure, &answer->failure.in_union);
 }
 
+// Whether `member`, a member of an intersection in a type parameter's lower
+// bounds, rules `sub` out. Only a member that is one named type does, also
+// through an alias. Nested `iftype`s that no type argument fits together give
+// an intersection inside another. A value that fits one of their conditions is
+// still valid there.
+static bool lower_member_rules_out(ast_t* sub, ast_t* member, pass_opt_t* opt)
+{
+  if(ast_id(member) == TK_TYPEALIASREF)
+  {
+    ast_t* unfolded = counted_unfold(member);
+    bool out = (unfolded != NULL) && lower_member_rules_out(sub, unfolded, opt);
+    ast_free_unattached(unfolded);
+    return out;
+  }
+
+  bool ignored = false;
+  return (ast_id(member) == TK_NOMINAL) &&
+    concrete_rules_out(sub, member, &ignored, opt);
+}
+
 // Check `sub` against a type parameter's lower bounds. The type argument can be
 // any element of a union, so `sub` has to be a subtype of each one. The type
-// argument is in every member of an intersection, so `sub` has to fit only one
-// of those, if that's a class, primitive, struct or actor, or a union of those.
+// argument is in every member of an intersection. So `sub` fits the
+// intersection if it fits one member that is a class, primitive, struct or
+// actor, or a union of those, unless another member rules `sub` out (see
+// lower_member_rules_out).
 // Sets nothing in `failure` when no bound is one of those. `failure` can be
 // NULL. `element` is the element of `union_type` that `lower` comes from.
 // `answers` has the answer for each alias and type parameter that was checked
@@ -6689,20 +6679,27 @@ static bool is_x_sub_lower(ast_t* sub, ast_t* lower, check_cap_t check_cap,
       if(failure != NULL)
         before = *failure;
 
+      bool fits = false;
+      bool ruled_out = false;
+
+      // Check every member. A later one can rule `sub` out, and `failure` can
+      // name an element of a union.
       for(ast_t* child = ast_child(lower); child != NULL;
         child = ast_sibling(child))
       {
         if(is_x_sub_lower(sub, child, check_cap, element, union_type, failure,
           answers, opt))
-        {
-          if(failure != NULL)
-            *failure = before;
-
-          return true;
-        }
+          fits = true;
+        else if(!ruled_out)
+          ruled_out = lower_member_rules_out(sub, child, opt);
       }
 
-      return false;
+      fits = fits && !ruled_out;
+
+      if(fits && (failure != NULL))
+        *failure = before;
+
+      return fits;
     }
 
     case TK_TYPEPARAMREF:
@@ -6838,8 +6835,9 @@ static bool is_x_sub_typeparam(ast_t* sub, ast_t* super,
   // ---
   // N k <: A k'
   //
-  // If the lower bound has a union, N k has to be a subtype of each of its
-  // elements (see is_x_sub_lower).
+  // If the lower bound is a union, N k has to be a subtype of each of its
+  // elements. If it's an intersection, one class in it is enough, unless
+  // another member rules N k out (see is_x_sub_lower).
   //
   // Under a constraint check, when k' is a set:
   // forall k'' in k' . N k <: lowerbound(A k'')
@@ -6869,7 +6867,7 @@ static bool is_x_sub_typeparam(ast_t* sub, ast_t* super,
     return false;
   }
 
-  if((check_cap != CHECK_CAP_EQ) && lower_has_union(super_lower))
+  if((check_cap != CHECK_CAP_EQ) && lower_has_members(super_lower))
   {
     lower_failure_t failure;
     memset(&failure, 0, sizeof(lower_failure_t));
@@ -6879,8 +6877,8 @@ static bool is_x_sub_typeparam(ast_t* sub, ast_t* super,
     lower_answers_free(&answers);
 
     // A constraint that's a type parameter accepts a value that fits that type
-    // parameter. That still holds when the constraint is an intersection that
-    // also has a union, if the value fits the union.
+    // parameter. That still holds when the constraint is an intersection, if
+    // the value fits its other members too.
     if(!ok && is_known(super_lower))
       ok = is_x_sub_x(sub, super_lower, check_cap,
         (failure.first.type == NULL) ? errorf : NULL, opt);
@@ -12645,7 +12643,7 @@ static class_antecedent_caps_t class_caps_none(void)
   return class_caps_make(false, false);
 }
 
-static void collect_union_lower_class_leaves(ast_t* lower, ast_t* class_def,
+static void collect_lower_class_leaves(ast_t* lower, ast_t* class_def,
   astlist_t** leaves)
 {
   switch(ast_id(lower))
@@ -12653,7 +12651,7 @@ static void collect_union_lower_class_leaves(ast_t* lower, ast_t* class_def,
     case TK_UNIONTYPE:
     case TK_ISECTTYPE:
       for(ast_t* c = ast_child(lower); c != NULL; c = ast_sibling(c))
-        collect_union_lower_class_leaves(c, class_def, leaves);
+        collect_lower_class_leaves(c, class_def, leaves);
       return;
 
     case TK_NOMINAL:
@@ -12670,12 +12668,14 @@ static class_antecedent_caps_t classify_class_caps_impl(pass_opt_t* opt,
   ast_t* class_def, ast_t* class_any, ast_t* type);
 
 // Check a fixed instantiation `target_class` of `class_def` against a type
-// parameter's lower bound containing a union (mirroring is_x_sub_lower, but a
-// type parameter in the bound counts as one that `target_class` doesn't fit).
-// The type argument can be any member of a union, so `target_class` must fit
-// every member. The type argument satisfies every member of an intersection, so
-// fitting one known member suffices.
-static class_antecedent_caps_t classify_class_typeparam_union_lower_for(
+// parameter's lower bound that is a union or an intersection (mirroring
+// is_x_sub_lower, but a type parameter in the bound counts as one that
+// `target_class` doesn't fit). The type argument can be any member of a union,
+// so `target_class` must fit every member. The type argument satisfies every
+// member of an intersection, so fitting one known member suffices. Unlike
+// is_x_sub_lower, this doesn't check if another member rules `target_class`
+// out. If one does, no type satisfies the constraint.
+static class_antecedent_caps_t classify_class_lower_members_for(
   pass_opt_t* opt, ast_t* class_def, ast_t* class_any, ast_t* lower,
   ast_t* target_class)
 {
@@ -12689,7 +12689,7 @@ static class_antecedent_caps_t classify_class_typeparam_union_lower_for(
       for(ast_t* c = ast_child(lower); c != NULL; c = ast_sibling(c))
       {
         class_antecedent_caps_t child =
-          classify_class_typeparam_union_lower_for(opt, class_def, class_any,
+          classify_class_lower_members_for(opt, class_def, class_any,
             c, target_class);
         res.can_accept_ref = res.can_accept_ref && child.can_accept_ref;
         res.can_accept_iso_eph =
@@ -12709,7 +12709,7 @@ static class_antecedent_caps_t classify_class_typeparam_union_lower_for(
       for(ast_t* c = ast_child(lower); c != NULL; c = ast_sibling(c))
       {
         class_antecedent_caps_t child =
-          classify_class_typeparam_union_lower_for(opt, class_def, class_any,
+          classify_class_lower_members_for(opt, class_def, class_any,
             c, target_class);
         res.can_accept_ref = res.can_accept_ref || child.can_accept_ref;
         res.can_accept_iso_eph =
@@ -12736,16 +12736,16 @@ static class_antecedent_caps_t classify_class_typeparam_union_lower_for(
   return classify_class_caps_impl(opt, class_def, class_any, lower);
 }
 
-static class_antecedent_caps_t classify_class_typeparam_union_lower(
+static class_antecedent_caps_t classify_class_lower_members(
   pass_opt_t* opt, ast_t* class_def, ast_t* class_any, ast_t* lower)
 {
   astlist_t* leaves = NULL;
-  collect_union_lower_class_leaves(lower, class_def, &leaves);
+  collect_lower_class_leaves(lower, class_def, &leaves);
   class_antecedent_caps_t res = {false, false};
 
   for(astlist_t* c = leaves; c != NULL; c = astlist_next(c))
   {
-    class_antecedent_caps_t cand = classify_class_typeparam_union_lower_for(
+    class_antecedent_caps_t cand = classify_class_lower_members_for(
       opt, class_def, class_any, lower, astlist_data(c));
     res.can_accept_ref = res.can_accept_ref || cand.can_accept_ref;
     res.can_accept_iso_eph =
@@ -12814,9 +12814,9 @@ static class_antecedent_caps_t classify_class_caps_impl(pass_opt_t* opt,
 
       class_antecedent_caps_t res;
 
-      if(lower_has_union(lower))
+      if(lower_has_members(lower))
       {
-        res = classify_class_typeparam_union_lower(opt, class_def, class_any,
+        res = classify_class_lower_members(opt, class_def, class_any,
           lower);
 
         if(is_known(lower))

@@ -3467,10 +3467,14 @@ TEST_F(SugarExprTest, StringConcatChainOnAliasedIntersectionKeepsResultType)
 {
   // An infix call aliases a trn field to box. The box view of `x` finds
   // HasThis.add, not String.add, because S is a subtype of String.add's result.
-  // T does the same for HasExtra.add.
+  // T does the same for HasExtra.add. A String isn't an Other or an Extra, so
+  // the String that String.add gives isn't an S or a T.
   const char* src =
     "interface Extra\n"
     "  fun box extra(): None\n"
+
+    "interface Other\n"
+    "  fun box other(): None\n"
 
     "interface HasExtra[T: (String iso & Extra iso)]\n"
     "  fun box add(that: String box): T^\n"
@@ -3478,7 +3482,8 @@ TEST_F(SugarExprTest, StringConcatChainOnAliasedIntersectionKeepsResultType)
     "interface HasThis[S: String iso]\n"
     "  fun box add(that: this->String ref): S^\n"
 
-    "class Foo[T: (String iso & Extra iso), S: (HasExtra[T] iso & String iso),\n"
+    "class Foo[T: (String iso & Extra iso),\n"
+    "  S: (HasExtra[T] iso & String iso & Other iso),\n"
     "  A: (HasThis[S] trn & String trn)]\n"
     "  let x: A\n"
     "  new create(x': A) => x = consume x'\n"
