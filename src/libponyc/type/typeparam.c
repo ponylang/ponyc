@@ -4411,9 +4411,8 @@ static values_t values_either(values_t l, values_t r)
 // The values in both `l` and `r`, with the `&` applied to each pair of union
 // members. Leaves out a pair that no value can have. Frees both.
 // distributed_isect_sub_x in type/subtype.c, without `combine_caps`, leaves out
-// pairs too. That function can't call could_overlap, which calls the subtype
-// check and can't run inside itself. A pair that only one of them leaves out
-// makes a value fit a type on one side of the iftype and not on the other.
+// pairs too. A pair that only one of them leaves out makes a value fit a type
+// on one side of the iftype and not on the other.
 static values_t values_both(values_t l, values_t r, pass_opt_t* opt)
 {
   if(l.kind == VALUES_TOO_MANY)

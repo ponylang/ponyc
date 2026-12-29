@@ -10043,6 +10043,12 @@ static size_t growth_limit(ast_t* sub, ast_t* super)
 // newest pair on the assumption stack.
 static bool guard_stops_pair(ast_t* sub, ast_t* super)
 {
+  // The could_overlap call that this check is a part of has no answer any more.
+  // To go on can take exponentially long, because no pair that needs another
+  // call of could_overlap can be remembered.
+  if(overlap_out_of_budget())
+    return true;
+
   // After a part without an answer, the check mostly goes on to find a part
   // that definitely fails, and that can take exponentially long.
   bool counted = stopped_a_part && !second_run;

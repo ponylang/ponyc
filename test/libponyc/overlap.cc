@@ -2891,6 +2891,127 @@ TEST_F(OverlapTest, CapabilityCheckIndependentOfFirstBinding)
   }
 }
 
+// Whether a K is a HasA[D] depends on whether the guard of T can hold. To find
+// that out, the subtype check asks could_overlap for a Sink[M] and a PutsAny.
+// The work of that call counts for the first one, and its limit is the same.
+TEST_F(OverlapTest, CallsInsideACallShareItsLimit)
+{
+  const char* src =
+    "interface Named\n"
+    "  fun name(): U8\n"
+    "class val Dog\n"
+    "  new val create() => None\n"
+    "  fun name(): U8 => 1\n"
+    "interface val PutsAny\n"
+    "  fun box put(t: Dog val)\n"
+    "class val Sink[X: Named val]\n"
+    "  fun box put(t: X) => None\n"
+    "interface val T[Z: Named val]\n"
+    "  fun f[M: Z, N: Any val](): (U8 | String)\n"
+    "  fun f[M: Z, N: Any val](): U8\n"
+    "    iftype N <: Sink[M] val and N <: PutsAny val\n"
+    "primitive C\n"
+    "  fun f[M: Dog val, N: Any val](): (U8 | String) => 0\n"
+    "interface HasA[X: Any val]\n"
+    "  fun a(): X\n"
+    "  fun b(): T[Dog val] val\n"
+    "class K\n"
+    "  fun a(): U8 => 0\n"
+    "  fun b(): C val => C\n"
+    "interface Test\n"
+    "  fun z[D: Any val, M: Named val](k: K val, h: HasA[D] val,\n"
+    "    s: Sink[M] val, p: PutsAny val)\n";
+
+  std::vector<OverlapRun> first;
+  DO(check_every_order(src, {{"k", "h"}}, 12, {}, &first));
+  ASSERT_EQ(OVERLAP_NO, first[0].result);
+  ASSERT_FALSE(first[0].hit);
+
+  ast_t* k = type_of("k");
+  ast_t* h = type_of("h");
+  overlap_set_work_limit(0);
+  size_t inner = run_overlap(type_of("s"), type_of("p"), &opt).total();
+  ASSERT_GT(first[0].total(), inner);
+
+  size_t limits[] = {first[0].total() - 1, first[0].total() - inner};
+
+  for(size_t limit : limits)
+  {
+    SCOPED_TRACE(limit);
+    overlap_set_work_limit(limit);
+    OverlapRun r = run_overlap(k, h, &opt);
+    ASSERT_EQ(OVERLAP_INDETERMINATE, r.result) << r.describe();
+    ASSERT_TRUE(r.hit);
+    ASSERT_LE(r.total(), limit + 1000);
+  }
+
+  overlap_set_work_limit(0);
+  ASSERT_TRUE(run_overlap(k, h, &opt) == first[0]);
+}
+
+// Each `KA` needs the next one two times, for `a` and for `b`. The last one needs
+// a call of could_overlap inside the call for `k` and `h`. When the budget is
+// used up there, the check stops. If it went on, the time would double with each
+// `KA`, and this test wouldn't end.
+TEST_F(OverlapTest, CheckInsideACallStopsWithItsBudget)
+{
+  const int length = 40;
+  std::string src =
+    "interface Named\n"
+    "  fun name(): U8\n"
+    "class val Dog\n"
+    "  new val create() => None\n"
+    "  fun name(): U8 => 1\n"
+    "interface val PutsAny\n"
+    "  fun box put(t: Dog val)\n"
+    "class val Sink[X: Named val]\n"
+    "  fun box put(t: X) => None\n"
+    "interface val T[Z: Named val]\n"
+    "  fun f[M: Z, N: Any val](): (U8 | String)\n"
+    "  fun f[M: Z, N: Any val](): U8\n"
+    "    iftype N <: Sink[M] val and N <: PutsAny val\n"
+    "primitive C\n"
+    "  fun f[M: Dog val, N: Any val](): (U8 | String) => 0\n";
+
+  for(int i = 0; i < length; i++)
+  {
+    std::string n = std::to_string(i);
+    std::string next = std::to_string(i + 1);
+    bool last = i == (length - 1);
+    std::string sub = last ? "C" : "KA" + next;
+    std::string super = last ? "T[Dog val]" : "IA" + next;
+    src += "interface val IA" + n + "\n  fun a(): " + super + " val\n"
+      "  fun b(): " + super + " val\n"
+      "class val KA" + n + "\n  new val create() => None\n"
+      "  fun a(): " + sub + " val => a()\n"
+      "  fun b(): " + sub + " val => b()\n";
+  }
+
+  src +=
+    "interface HasA[X: Any val]\n"
+    "  fun a(): X\n"
+    "  fun b(): IA0 val\n"
+    "class K\n"
+    "  fun a(): U8 => 0\n"
+    "  fun b(): KA0 val => b()\n"
+    "interface Test\n"
+    "  fun z[D: Any val](k: K val, h: HasA[D] val)\n";
+
+  DO(test_compile(src.c_str(), "expr"));
+  ast_t* k = type_of("k");
+  ast_t* h = type_of("h");
+  overlap_set_work_limit(0);
+  OverlapRun whole = run_overlap(k, h, &opt);
+  ASSERT_FALSE(whole.hit) << whole.describe();
+
+  // This limit is reached inside the check of `KA0` and `IA0`.
+  overlap_set_work_limit(whole.total() / 2);
+  OverlapRun r = run_overlap(k, h, &opt);
+  overlap_set_work_limit(0);
+  ASSERT_EQ(OVERLAP_INDETERMINATE, r.result) << r.describe();
+  ASSERT_TRUE(r.hit);
+}
+
 // Every order of the members gives one result. The order of two lambda
 // types in an intersection follows the order they are written in, and it
 // decides the order in which the engine meets the pairs that bind a type

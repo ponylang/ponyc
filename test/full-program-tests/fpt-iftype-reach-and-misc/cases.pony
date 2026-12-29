@@ -366,7 +366,11 @@ primitive IR04Run
     out.push(case_label, matcher.with_param(U8(6)) + " " +
       matcher.with_param(IR04Named))
 
-class IR05NoG
+// An IR05Step is an IR05Guarded, because no type is both an IR05TagG and an
+// IR05GivesG. The compiler can't show that, and it can't show the opposite. No
+// answer below depends on it.
+class IR05TagG
+  fun box g_ir05(): String tag => ""
 interface IR05HasG
   fun box g_ir05(): Any val
 interface IR05GivesG[X: Any val]
@@ -377,7 +381,7 @@ interface IR05Guarded
 class IR05Step
   fun box m_ir05[M: Any val, G: Any val](): (U8 | String) => 0
   fun box m_ir05[M: Any val, G: Any val](): (U8 | String)
-    iftype M <: IR05NoG val => ""
+    iftype M <: IR05TagG val => ""
   fun box m_ir05[M: Any val, G: Any val](): U8 iftype M <: IR05HasG val => 1
 
 interface IR05GuardedByHasG
