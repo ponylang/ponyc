@@ -22039,7 +22039,7 @@ actor Main
     env.out.print(P.f[C val, T val]())
 ```
 
-The error was "type parameter constraint has no valid capability". The program compiles now, and prints `same` and `narrower`. The same goes for a method with one of the conditions as its guard and the other one in an `iftype` in its body, unless that `iftype` is in a lambda or an object literal.
+The error was "type parameter constraint has no valid capability". The program compiles now, and prints `same` and `narrower`. The same goes for a method with one of the conditions as its guard and the other one in an `iftype` in its body.
 
 If you also have a condition that compares one of the type parameters with a type, such as `iftype A <: C val`, put it around the other two. Inside of them, it can narrow only the type parameter that it names. In the program above, `iftype A <: C val` in the inner branch narrows `A` and not `B`.
 
@@ -22176,7 +22176,7 @@ actor Main
     env.out.print(P.f[(U8 | None), U8](1, 2))
 ```
 
-The error was "type parameter constraint has no valid capability". The program compiles now, and prints `same` and `other`. You can also write a lambda, an object literal or a partial application in a method with a guard like that now, even if the type parameters are the class's. Inside of a lambda or an object literal there, and for a value that a partial application captures, you still can't use an `A` as a `B`, but the other conditions of the guard apply. A guard with a second condition on `B`, such as `iftype A <: B and B <: Stringable`, is still an error. Write that condition for `A` instead. It means the same, because `A` and `B` are the same type there.
+The error was "type parameter constraint has no valid capability". The program compiles now, and prints `same` and `other`. You can also write a lambda, an object literal or a partial application in a method with a guard like that now, even if the type parameters are the class's. Inside of a lambda or an object literal there, and for a value that a partial application captures, you still can't use an `A` as a `B`, but the other conditions of the guard apply.
 
 In a method with an `or` guard, `ponyc` also rejected a type that names the type parameter in a type argument, where the expected type is a union with one member for each side of the `or`. In this method, `A` is `U8` or `U16`, so an `Array[A]` is always an `Array[U8]` or an `Array[U16]`:
 
