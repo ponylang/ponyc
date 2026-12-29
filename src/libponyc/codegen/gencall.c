@@ -1343,13 +1343,19 @@ static LLVMValueRef next_virtual_target(compile_t* c, reach_type_t* t,
   return NULL;
 }
 
-// Adds a table of the functions that NoAllocCheck has to look into for a call
-// to method m of a t to the current module, unless the module has it.
+// Adds a table of concrete virtual targets for a call to method m of a t to
+// the current module, unless the module already has it. `noalloc` selects
+// PONY_MD_NOALLOC_VIRTUAL_TARGETS (for ThinLTO summary imports of \noalloc\
+// targets) vs PONY_MD_VIRTUAL_TARGETS (for non-\noalloc\ targets that
+// NoAllocCheck inspects).
 static void add_virtual_targets(compile_t* c, reach_type_t* t,
-  reach_method_t* m, const char* method_name)
+  reach_method_t* m, const char* method_name, bool noalloc)
 {
-  const char* name = genname_program_fn(m->full_name, ".virtual_targets",
-    c->opt->strtab);
+  const char* suffix = noalloc ? ".noalloc_virtual_targets" :
+    ".virtual_targets";
+  const char* md_kind = noalloc ? PONY_MD_NOALLOC_VIRTUAL_TARGETS :
+    PONY_MD_VIRTUAL_TARGETS;
+  const char* name = genname_program_fn(m->full_name, suffix, c->opt->strtab);
 
   if(LLVMGetNamedGlobal(c->module, name) != NULL)
     return;
@@ -1357,7 +1363,7 @@ static void add_virtual_targets(compile_t* c, reach_type_t* t,
   size_t count = 0;
   size_t i = HASHMAP_BEGIN;
 
-  while(next_virtual_target(c, t, m, method_name, false, &i) != NULL)
+  while(next_virtual_target(c, t, m, method_name, noalloc, &i) != NULL)
     count++;
 
   size_t size = count * sizeof(LLVMValueRef);
@@ -1370,8 +1376,10 @@ static void add_virtual_targets(compile_t* c, reach_type_t* t,
   size_t n = 0;
   i = HASHMAP_BEGIN;
 
-  for(LLVMValueRef func = next_virtual_target(c, t, m, method_name, false, &i);
-    func != NULL; func = next_virtual_target(c, t, m, method_name, false, &i))
+  for(LLVMValueRef func =
+    next_virtual_target(c, t, m, method_name, noalloc, &i);
+    func != NULL;
+    func = next_virtual_target(c, t, m, method_name, noalloc, &i))
   {
     size_t length;
     const char* func_name = LLVMGetValueName2(func, &length);
@@ -1387,8 +1395,8 @@ static void add_virtual_targets(compile_t* c, reach_type_t* t,
   LLVMSetGlobalConstant(table, true);
   LLVMSetLinkage(table, LLVMPrivateLinkage);
 
-  LLVMGlobalSetMetadata(table, LLVMGetMDKindIDInContext(c->context,
-    PONY_MD_VIRTUAL_TARGETS, sizeof(PONY_MD_VIRTUAL_TARGETS) - 1),
+  LLVMGlobalSetMetadata(table, LLVMGetMDKindIDInContext(c->context, md_kind,
+    (unsigned)strlen(md_kind)),
     LLVMMDNodeInContext2(c->context, names, count + 1));
   ponyint_pool_free_size(names_size, names);
 }
@@ -1423,20 +1431,35 @@ static void mark_virtual_call(compile_t* c, reach_type_t* t,
       next_virtual_target(c, t, m, method_name, true, &j) != NULL;
   }
 
+  bool thin_multi_module = !c->opt->fat_lto && (c->per_module_count > 0);
+
   if(c_m->can_run_noalloc)
   {
     LLVMAttributeRef attr = LLVMCreateStringAttribute(c->context,
       PONY_ATTR_CAN_RUN_NOALLOC, sizeof(PONY_ATTR_CAN_RUN_NOALLOC) - 1, "", 0);
     LLVMAddCallSiteAttribute(call, LLVMAttributeFunctionIndex, attr);
+
+    if(thin_multi_module)
+      add_virtual_targets(c, t, m, method_name, true);
   }
 
   if(c_m->virtual_call_kind == VIRTUAL_CALL_NOALLOC)
   {
     codegen_mark_noalloc_call(c, call);
+
+    if(thin_multi_module && c_m->can_run_noalloc)
+    {
+      LLVMAttributeRef attr = LLVMCreateStringAttribute(c->context,
+        PONY_ATTR_NOALLOC_VIRTUAL_CALL,
+        sizeof(PONY_ATTR_NOALLOC_VIRTUAL_CALL) - 1, m->full_name,
+        (unsigned)strlen(m->full_name));
+      LLVMAddCallSiteAttribute(call, LLVMAttributeFunctionIndex, attr);
+    }
+
     return;
   }
 
-  add_virtual_targets(c, t, m, method_name);
+  add_virtual_targets(c, t, m, method_name, false);
   LLVMAttributeRef attr = LLVMCreateStringAttribute(c->context,
     PONY_ATTR_VIRTUAL_CALL, sizeof(PONY_ATTR_VIRTUAL_CALL) - 1, m->full_name,
     (unsigned)strlen(m->full_name));

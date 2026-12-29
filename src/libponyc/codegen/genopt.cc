@@ -625,7 +625,8 @@ static void prepare_noalloc_check(Module &module)
 
   for(GlobalVariable &global : module.globals())
   {
-    if(global.getMetadata(PONY_MD_VIRTUAL_TARGETS) != nullptr)
+    if((global.getMetadata(PONY_MD_VIRTUAL_TARGETS) != nullptr) ||
+      (global.getMetadata(PONY_MD_NOALLOC_VIRTUAL_TARGETS) != nullptr))
       tables.push_back(&global);
   }
 
@@ -809,7 +810,8 @@ static void keep_target_names(compile_t* c)
 
     for(GlobalVariable &global : module.globals())
     {
-      if(global.getMetadata(PONY_MD_VIRTUAL_TARGETS) == nullptr)
+      if((global.getMetadata(PONY_MD_VIRTUAL_TARGETS) == nullptr) &&
+        (global.getMetadata(PONY_MD_NOALLOC_VIRTUAL_TARGETS) == nullptr))
         continue;
 
       for(Use &use : global.getInitializer()->operands())

@@ -62,13 +62,20 @@
 
 // Marks a call through a vtable that codegen didn't give PONY_ATTR_NOALLOC.
 // The value is the name of the method that it calls. The tables with that name
-// in their PONY_MD_VIRTUAL_TARGETS list the functions that the call can run and
-// that NoAllocCheck has to look into. A function that isn't in a table only
-// traps, has PONY_ATTR_NEEDS_FFI, or has PONY_ATTR_NOALLOC.
+// in their PONY_MD_VIRTUAL_TARGETS list the non-\noalloc\ functions that the
+// call can run and that NoAllocCheck has to look into. A function that isn't
+// in a table only traps, has PONY_ATTR_NEEDS_FFI, or has PONY_ATTR_NOALLOC.
 #define PONY_ATTR_VIRTUAL_CALL "pony.virtual_call"
 
+// Temporary call-site attribute set in multi-module ThinLTO builds on
+// PONY_ATTR_NOALLOC virtual calls that can run a PONY_ATTR_NOALLOC target. The
+// value is the method's full name matching a PONY_MD_NOALLOC_VIRTUAL_TARGETS
+// table. prepare_noalloc_modules removes this attribute before writing bitcode.
+#define PONY_ATTR_NOALLOC_VIRTUAL_CALL "pony.noalloc_virtual_call"
+
 // Marks a call through a vtable that can run a function with PONY_ATTR_NOALLOC.
-// The tables of PONY_ATTR_VIRTUAL_CALL don't list those.
+// PONY_MD_VIRTUAL_TARGETS tables omit those targets; in multi-module ThinLTO
+// builds, PONY_MD_NOALLOC_VIRTUAL_TARGETS tables list them for summary import.
 #define PONY_ATTR_CAN_RUN_NOALLOC "pony.can_run_noalloc"
 
 // In a ThinLTO link, a call that a \noalloc\ function could reach before LTO
@@ -88,5 +95,37 @@
 // Marks a function that ponyc generated. LTO can also see the definitions of C
 // functions, from the runtime or from a C library that is built for LTO.
 #define PONY_ATTR_GENERATED "pony.generated"
+
+// Marks a non-user-\noinline\ PONY_ATTR_VIRTUAL_TARGET (local or imported) on
+// the way to a kept \noalloc\ call. KeepNoAllocCalls holds the target with
+// noinline, noduplicate, and noipa so LTO does not inline, specialize, or run
+// IPO across it at unchecked call sites. During CGSCC optimization,
+// InlineHeldCheckedTargets can still inline it into local \noalloc\ functions,
+// PONY_MD_NOALLOC_VERSION copies, PONY_ATTR_HELD_CHECKED targets, and
+// PONY_ATTR_CHECKED_ONLY copies. The value records pre-existing alwaysinline
+// ('a'), noduplicate ('d'), and noipa ('i') attributes. ResolveCheckedCalls
+// removes it.
+#define PONY_ATTR_HELD_CHECKED "pony.held_checked"
+
+// Marks a local PONY_ATTR_VIRTUAL_TARGET whose PONY_ATTR_HELD_CHECKED hold was
+// released by ResolveCheckedCalls while Attribute::NoIPA stays active until
+// NoAllocCheck settles its PONY_MD_NOALLOC_UNCHECKED snapshot. The value is
+// "noipa" if the function carried noipa before KeepNoAllocCalls, or empty.
+#define PONY_ATTR_HELD_NOIPA "pony.held_noipa"
+
+// Marks an internal function reachable only from checked code (helper copies
+// for checked callers and checked copies of imported \noalloc\ or virtual
+// targets). InlineHeldCheckedTargets may inline PONY_ATTR_HELD_CHECKED targets
+// into it. ResolveCheckedCalls removes it.
+#define PONY_ATTR_CHECKED_ONLY "pony.checked_only"
+
+// Call-site attribute placed alongside noinline by KeepNoAllocCalls on calls
+// inside checked functions when no call argument can hold a locally allocated
+// object and the callee is a \noalloc\ function (not function-level noinline)
+// that can reach an allocating or recorded-call virtual target through recorded
+// calls. InlineHeldCheckedTargets releases both attributes and inlines the call
+// when later inlining supplies a pointer-containing argument derived from a
+// local heap allocation. ResolveCheckedCalls removes any remaining marker.
+#define PONY_ATTR_TARGET_REACH_NOINLINE "pony.target_reach_noinline"
 
 #endif

@@ -88,6 +88,16 @@ set(_methods_rejected-virtual-import
     "Caller[$][a-z]+_nest_|a heap allocation in lib$Nests5.nest"
     "Caller[$][a-z]+_go_|a heap allocation in lib$Allocates5.go"
     "CycleAllocStart[$][a-z]+_apply_|a heap allocation in lib$CycleAlloc5.go")
+# Separate from rejected-virtual-import so neither program exceeds ld.lld's
+# default --error-limit=20 across $box and $val instantiations.
+set(_methods_rejected-cross-thin
+    "DetAllocStart[$][a-z]+_apply_|a heap allocation in lib$DetAlloc5.job|a heap allocation in lib$DetNoInlineAlloc.job"
+    "Caller[$][a-z]+_held_alloc_|a heap allocation|a heap allocation in lib$DetAlloc5.job"
+    "Caller[$][a-z]+_det_noinline_alloc_|a heap allocation|a heap allocation in lib$DetNoInlineAlloc.job"
+    "Caller[$][a-z]+_tuple_capture_|a heap allocation"
+    "Caller[$][a-z]+_virt_noalloc_capture_|a heap allocation"
+    "Caller[$][a-z]+_bare_alloc_|a heap allocation|a heap allocation in lib$BareAlloc5.run"
+    "Caller[$][a-z]+_bare_noinline_capture_|a heap allocation")
 set(_methods_rejected-virtual-copy
     "Run[$][a-z]+_apply_|a heap allocation")
 set(_methods_rejected-recursive
@@ -102,7 +112,8 @@ set(_methods_rejected-runtime
     "_grow_|a heap allocation")
 
 foreach(program rejected rejected-virtual rejected-virtual-import
-    rejected-virtual-copy rejected-recursive rejected-runtime)
+    rejected-cross-thin rejected-virtual-copy rejected-recursive
+    rejected-runtime)
     foreach(mode full thin)
         compile(${program} ${mode})
         if(rc EQUAL 0)
@@ -196,7 +207,8 @@ string(CONCAT _virtual_calls
     "boxed 2\nboxed 2\nboxed 7\nboxed 8\nboxed 9\nboxed 10\nboxed 9 9 2 2\n"
     "cross 5\ncross 6\ncross 7\ncross 8\ncross 1\ncross 5 5 1 5\n"
     "fixed true\nstep 2 6\n"
-    "passed 7 7 9 12 12 11 17 18 8 20\n")
+    "passed 7 7 9 12 12 11 17 18 8 20\n"
+    "cross_thin 14 15 15 21 20 14 14 14 71 true 7 8 10 14 36 true\n")
 
 # A debug build doesn't put objects on the stack.
 foreach(mode full thin)

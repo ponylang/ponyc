@@ -15,21 +15,28 @@ namespace pony {
 // indirect call, that is every method whose address is taken and whose
 // parameters have the same representation as the arguments of the call. If
 // codegen marked the call with PONY_ATTR_NOALLOC or PONY_ATTR_RECORDED_CALL,
-// NoAllocCheck must start at the method. The pass also localizes imported
-// non-\noalloc\ Pony functions reachable from functions with their own check,
-// keeping their bodies for NoAllocCheck. It keeps LTO from inlining a
-// \noalloc\ function where nothing checks the result, if the function is from
-// another module or can run a call with PONY_ATTR_RECORDED_CALL. If a local
-// function with PONY_ATTR_VIRTUAL_TARGET is on the way to such a \noalloc\
-// function, the pass adds a version of it where LTO can inline calls to it;
-// for an imported one that can still allocate or make a recorded call, it
-// detaches the body from the external symbol so LTO does not inline that body
-// at virtual calls instead of calling the defining module's version. Inside
-// versions, \noalloc\ functions, and the helper copies they call, it also
-// marks a call noinline when no argument can hold a locally allocated object
-// and the callee is a \noalloc\ function that can reach a detached imported
-// target, or a versioned local target that can still allocate or make a
-// recorded call, through a recorded call.
+// NoAllocCheck must start at the method (or the method is a generated wrapper
+// whose direct calls are all to PONY_ATTR_NOALLOC functions). The pass also
+// localizes imported non-\noalloc\ Pony functions reachable from functions with
+// their own check, keeping their bodies for NoAllocCheck while keeping bare
+// method address uses on the original symbol and cloning an internal copy for
+// direct and uninlined checked calls. It keeps LTO from inlining a \noalloc\
+// function where nothing checks the result, if the function is from another
+// module or can run a call with PONY_ATTR_RECORDED_CALL. Inside checked
+// functions, it also marks calls with no local-allocation argument to a
+// \noalloc\ function that can reach an allocating or recorded-call virtual
+// target with noinline and PONY_ATTR_TARGET_REACH_NOINLINE (unless the callee
+// is already function-level noinline).
+//
+// For virtual targets on the way to those kept \noalloc\ calls, the pass
+// isolates unchecked callers from checked callers: non-user-noinline targets
+// are held with PONY_ATTR_HELD_CHECKED for InlineHeldCheckedTargets while
+// unchecked callers use internal copies, and user-noinline targets get
+// PONY_MD_NOALLOC_VERSION (local) or detached bodies with
+// PONY_MD_NOALLOC_CHECKED_COPY clones (imported). When allocating code is
+// reachable, imported \noalloc\ functions with pointer-containing parameters
+// also get PONY_MD_NOALLOC_CHECKED_COPY clones for exact-definition HeapToStack
+// analysis. See src/libponylto/README.md for the ThinLTO lifecycle details.
 //
 // With `hold`, it also makes the \noalloc\ functions of this module noinline if
 // they can allocate before LTO optimizes them. ReleaseNoAllocFunctions ends
@@ -45,6 +52,34 @@ private:
   bool hold;
 };
 
+// Inlines PONY_ATTR_HELD_CHECKED virtual targets into local \noalloc\
+// functions, PONY_MD_NOALLOC_VERSION copies, PONY_ATTR_HELD_CHECKED targets,
+// and PONY_ATTR_CHECKED_ONLY copies during CGSCC optimization (before
+// SimplifyAllocatingFunctions, HeapToStack, and before
+// EliminateAvailableExternallyPass drops imported bodies and descriptor
+// globals). Also releases and inlines PONY_ATTR_TARGET_REACH_NOINLINE call
+// sites whose pointer-containing arguments trace back to a local heap
+// allocation.
+class InlineHeldCheckedTargets :
+  public llvm::PassInfoMixin<InlineHeldCheckedTargets>
+{
+public:
+  llvm::PreservedAnalyses run(llvm::LazyCallGraph::SCC &C,
+    llvm::CGSCCAnalysisManager &AM, llvm::LazyCallGraph &CG,
+    llvm::CGSCCUpdateResult &UR);
+};
+
+// Redirects uninlined direct calls in checked code onto exact internal copies
+// (PONY_MD_NOALLOC_CHECKED_COPY / PONY_MD_NOALLOC_VERSION), runs HeapToStack on
+// affected allocating checked functions, and cleans up temporary ThinLTO
+// checked-copy attributes and metadata after CGSCC optimization.
+class ResolveCheckedCalls : public llvm::PassInfoMixin<ResolveCheckedCalls>
+{
+public:
+  llvm::PreservedAnalyses run(llvm::Module &M,
+    llvm::ModuleAnalysisManager &MAM);
+};
+
 // Lets LTO inline the functions that KeepNoAllocCalls held. It runs after
 // HeapToStack, in the same CGSCC extension point, so the inliner copies what
 // NoAllocCheck looks at.
@@ -58,8 +93,10 @@ public:
 };
 
 // Checks the \noalloc\ functions. In a module with PONY_MD_CALL_TARGETS, it
-// adds a NoAllocRecord instead of reporting errors. If KeepNoAllocCalls made
-// a version of a function, it first decides which of the two virtual calls run.
+// adds a NoAllocRecord instead of reporting errors. It first settles any local
+// targets with PONY_MD_NOALLOC_UNCHECKED snapshots and any
+// PONY_MD_NOALLOC_VERSION versions that KeepNoAllocCalls or ResolveCheckedCalls
+// created.
 class NoAllocCheck : public llvm::PassInfoMixin<NoAllocCheck>
 {
 public:
