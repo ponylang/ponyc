@@ -802,6 +802,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Name the method that's wrong in more errors about recursive interfaces ([PR #9410](https://github.com/ponylang/ponyc/pull/9410))
 - Accept a type parameter constrained to `Bool` as a condition ([PR #9426](https://github.com/ponylang/ponyc/pull/9426))
 - Fix valid programs rejected because of an `iftype` method that is never chosen ([PR #9421](https://github.com/ponylang/ponyc/pull/9421))
+- Fix "not enough arguments" when each method that can run has a default ([PR #9425](https://github.com/ponylang/ponyc/pull/9425))
 
 ### Added
 
