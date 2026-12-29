@@ -75,6 +75,23 @@ bool typeexpr_drops_member(token_id t, ast_t* member, ast_t* other,
   pass_opt_t* opt);
 
 /**
+ * Returns whether `ast` is a compiler-built constraint type: `ast` is marked
+ * `AST_FLAG_SYNTHESIZED` and sits under a `TK_TYPEPARAM`, directly or through
+ * unions and intersections.
+ */
+bool typeexpr_in_built_constraint(ast_t* ast);
+
+/**
+ * Splices `child`'s members into its parent when both are `TK_UNIONTYPE`, or
+ * when both are `TK_ISECTTYPE` without `AST_FLAG_MODIFIED_SUBJECT` or
+ * `typeexpr_in_built_constraint`. Flattens nested members of the same kind to
+ * any depth under the same condition, keeping the parent node and its flags.
+ * Returns the last sibling in the spliced range, or `child` if nothing
+ * changed.
+ */
+ast_t* typeexpr_hoist_same_kind_child(ast_t* child);
+
+/**
  * `type`, a union, with one tuple in place of equivalent ones, or NULL if there
  * is nothing to replace. The tuple has the union of the elements at each
  * position. Two tuples stay if they have different structs or different bare

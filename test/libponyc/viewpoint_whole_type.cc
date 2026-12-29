@@ -70,7 +70,7 @@ protected:
 TEST_F(ViewpointWholeTypeTest, AliasOfIsoViewIsTagRejected)
 {
   // A read through a live iso, bound without a written type, is the alias of
-  // the whole viewpoint, (Cell[A] iso->A)!: a tag. It can't be mutated after
+  // the whole viewpoint, (iso->A)!: a tag. It can't be mutated after
   // the iso is sent away (#8083).
   const char* src =
     "class Counter\n"
@@ -855,7 +855,7 @@ TEST_F(ViewpointWholeTypeTest, ReadThroughAliasOfIsoViewRejected)
     "    x.n";
 
   DO(expect_errors_at(src, {
-    {12, "can't read a field through (Cell[A ref] iso->A ref)!"}}));
+    {12, "can't read a field through (iso->A ref)!"}}));
 }
 
 TEST_F(ViewpointWholeTypeTest, ConsumeOwnedViewToBoxField)
@@ -2457,17 +2457,26 @@ TEST_F(ViewpointWholeTypeTest, LocalOfEphemeralViewpointThatIsNeverMutable)
 TEST_F(ViewpointWholeTypeTest, LocalOfViewpointInIftypeOnEphemeral)
 {
   // In each branch, A can only be an iso^ or a trn^, but it is written without
-  // the `^`. ref->A is a C iso or a C trn there, which a local can have.
+  // the `^`. ref->A, iso->A, and trn->A are a C iso or C trn there, which a
+  // local can have.
   std::string types =
     "class C\n"
     "type V[T: Any #any] is ref->T\n"
+    "type VIso[T: Any #any] is iso->T\n"
     "primitive P\n";
   std::string src = types +
     "  fun param[A: C #any](x: A) =>\n"
     "    iftype A <: C iso^ then let q: ref->A = x end\n"
+    "  fun iso_param[A: C #any](x: A) =>\n"
+    "    iftype A <: C iso^ then let q: iso->A = x end\n"
     "  fun view[W: C #read, A: C iso](x: W->A) =>\n"
     "    iftype A <: (C iso^ | C ref) then let q: W->A = x end\n"
     "  fun inferred[A: (C trn | C ref)](x: ref->A) =>\n"
+    "    iftype A <: (C trn^ | C val) then\n"
+    "      let y = consume x\n"
+    "      let q: C box = y\n"
+    "    end\n"
+    "  fun trn_inferred[A: (C trn | C ref)](x: trn->A) =>\n"
     "    iftype A <: (C trn^ | C val) then\n"
     "      let y = consume x\n"
     "      let q: C box = y\n"
@@ -2476,8 +2485,14 @@ TEST_F(ViewpointWholeTypeTest, LocalOfViewpointInIftypeOnEphemeral)
     "    iftype A <: C trn^ then\n"
     "      match consume x | let q: ref->A => None end\n"
     "    end\n"
+    "  fun iso_pattern[A: C #any](x: A) =>\n"
+    "    iftype A <: C iso^ then\n"
+    "      match consume x | let q: iso->A => None end\n"
+    "    end\n"
     "  fun whole[A: C #any](x: A) =>\n"
-    "    iftype A <: C iso^ then let q: V[A] = consume x end\n";
+    "    iftype A <: C iso^ then let q: V[A] = consume x end\n"
+    "  fun iso_whole[A: C #any](x: A) =>\n"
+    "    iftype A <: C iso^ then let q: VIso[A] = consume x end\n";
 
   TEST_COMPILE(src.c_str());
 
@@ -2488,15 +2503,21 @@ TEST_F(ViewpointWholeTypeTest, LocalOfViewpointInIftypeOnEphemeral)
   src = types +
     "  fun param[A: C #any](x: A) =>\n"
     "    iftype A <: C iso^ then let q: ref->A^ = consume x end\n"
+    "  fun iso_param[A: C #any](x: A) =>\n"
+    "    iftype A <: C iso^ then let q: iso->A^ = consume x end\n"
     "  fun written[A: C #any](x: A) =>\n"
     "    iftype A <: C iso^ then let q: A^ = consume x end\n"
     "  fun whole[A: C #any](x: A) =>\n"
-    "    iftype A <: C iso^ then let q: V[A]^ = consume x end\n";
+    "    iftype A <: C iso^ then let q: V[A]^ = consume x end\n"
+    "  fun iso_whole[A: C #any](x: A) =>\n"
+    "    iftype A <: C iso^ then let q: VIso[A]^ = consume x end\n";
 
   DO(expect_errors_at(src.c_str(), {
-    {5, "Invalid type for field of assignment"},
-    {7, "Invalid type for field of assignment"},
-    {9, "Invalid type for field of assignment"}}));
+    {6, "Invalid type for field of assignment"},
+    {8, "Invalid type for field of assignment"},
+    {10, "Invalid type for field of assignment"},
+    {12, "Invalid type for field of assignment"},
+    {14, "Invalid type for field of assignment"}}));
 }
 
 TEST_F(ViewpointWholeTypeTest, AliasOfViewpointThatIsValRejectsTag)

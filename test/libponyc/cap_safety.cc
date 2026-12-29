@@ -1045,11 +1045,11 @@ TEST_F(CapSafetyTest, TypeParamFieldReadThroughBoxAsResultNamesTypeParam)
   const char* errs[] = { "function body isn't the result type", NULL };
   const char* frame0[] = {
     "function return type: T #read",
-    "function body type: C[T #read] box->T #read",
+    "function body type: box->T #read",
     "T box is not a subtype of T ref: when the type argument is ref, box is "
       "not a subcap of ref",
-    "C[T #read] box->T #read is not a subtype of T #read: "
-      "C[T ref] box->T ref is not a subtype of T ref",
+    "box->T #read is not a subtype of T #read: "
+      "box->T ref is not a subtype of T ref",
     NULL
   };
   const char** frames[] = { frame0, NULL };
@@ -2914,9 +2914,13 @@ TEST_F(CapSafetyTest, RefArrowToAnyEphemeralParamRejected)
 {
   const char* src =
     "class C\n"
-    "  fun bad[T: Any #any](x: ref->T^) => None\n";
+    "  fun bad_ref[T: Any #any](x: ref->T^) => None\n"
+    "  fun bad_iso[T: Any #any](x: iso->T^) => None\n";
 
-  const char* errs[] = {"illegal type for parameter", NULL};
+  const char* errs[] = {
+    "illegal type for parameter",
+    "illegal type for parameter",
+    NULL};
   DO(test_expected_errors(src, "verify", errs));
 }
 

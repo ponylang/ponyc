@@ -11,6 +11,7 @@
 #include "../ast/id.h"
 #include "../pkg/package.h"
 #include "../pkg/program.h"
+#include "../type/alias.h"
 #include "../type/assemble.h"
 #include "../type/guard.h"
 #include "../type/subtype.h"
@@ -1839,20 +1840,31 @@ static const char* unmatched_annotation(ast_t* method, ast_t* other)
 // is what a viewpoint applies to. A viewpoint there is a part of that one.
 static void reduce_viewpoints(ast_t** astp, bool in_view, pass_opt_t* opt)
 {
-  if((ast_id(*astp) == TK_ARROW) && !in_view &&
-    viewpoint_can_reduce_arrow(*astp))
+  bool left_visited = false;
+
+  if((ast_id(*astp) == TK_ARROW) && !in_view)
   {
-    ast_t* left = ast_child(*astp);
-    bool alias = ast_id(left) == TK_TYPEALIASREF;
-    ast_t* origin = alias ? typealias_unfold(left) : left;
-    ast_t* reduced = viewpoint_reduce(*astp, origin,
-      viewpoint_in_typeargs(*astp), opt);
+    bool in_typeargs = viewpoint_in_typeargs(*astp);
 
-    if(alias)
-      ast_free_unattached(origin);
+    if(viewpoint_can_reduce_arrow_in(*astp, in_typeargs))
+    {
+      ast_t* left = ast_child(*astp);
 
-    if(reduced != NULL)
-      ast_replace(astp, reduced);
+      if(viewpoint_recorded_type(*astp) == NULL)
+      {
+        reduce_viewpoints(&left, false, opt);
+        left_visited = true;
+      }
+
+      ast_t* reduced = viewpoint_reduce(*astp, left, in_typeargs, opt);
+
+      if(reduced != NULL)
+      {
+        left_visited = left_visited && (ast_id(reduced) == TK_ARROW) &&
+          type_same_tree(ast_child(reduced), left);
+        ast_replace(astp, reduced);
+      }
+    }
   }
 
   ast_t* child = ast_child(*astp);
@@ -1860,6 +1872,9 @@ static void reduce_viewpoints(ast_t** astp, bool in_view, pass_opt_t* opt)
   switch(ast_id(*astp))
   {
     case TK_ARROW:
+      if(!left_visited)
+        reduce_viewpoints(&child, false, opt);
+
       child = ast_sibling(child);
       in_view = true;
       break;
@@ -1881,9 +1896,117 @@ static void reduce_viewpoints(ast_t** astp, bool in_view, pass_opt_t* opt)
 
   while(child != NULL)
   {
+    bool was_arrow = (ast_id(child) == TK_ARROW);
     reduce_viewpoints(&child, in_view, opt);
+
+    if(was_arrow)
+      child = typeexpr_hoist_same_kind_child(child);
+
     child = ast_sibling(child);
   }
+}
+
+static bool resolve_recorded_step_once(ast_t** astp, pass_opt_t* opt)
+{
+  if((ast_id(*astp) != TK_ARROW) || (viewpoint_recorded_type(*astp) == NULL))
+    return false;
+
+  bool in_typeargs = viewpoint_in_typeargs(*astp);
+
+  if(!viewpoint_can_reduce_arrow_in(*astp, in_typeargs))
+    return false;
+
+  ast_t* reduced = viewpoint_reduce_resolve_steps(*astp, in_typeargs, opt);
+
+  if(reduced == NULL)
+    return false;
+
+  ast_replace(astp, reduced);
+  return true;
+}
+
+static bool resolve_mismatched_container_steps(ast_t* container, ast_t* other,
+  signature_comparison_t comparison, pass_opt_t* opt)
+{
+  bool changed = false;
+  ast_t* child = ast_child(container);
+
+  while(child != NULL)
+  {
+    if((ast_id(child) == TK_ARROW) &&
+      (viewpoint_recorded_type(child) != NULL))
+    {
+      ast_t* peer = ast_childidx(other, ast_index(child));
+
+      if(((peer == NULL) ||
+          !compare_signature_nodes(peer, child, comparison)) &&
+        resolve_recorded_step_once(&child, opt))
+      {
+        child = typeexpr_hoist_same_kind_child(child);
+        changed = true;
+      }
+    }
+
+    child = ast_sibling(child);
+  }
+
+  return changed;
+}
+
+// One signature may still hold a deferred recorded-steps viewpoint that
+// `flatten_arrow` already resolved once in the other signature. Resolve a
+// recorded-steps arrow at most once only where its counterpart is already
+// expanded, so a recursive alias whose recorded steps produce another
+// recorded-steps viewpoint is never unfolded a second time.
+static bool resolve_mismatched_steps(ast_t** ap, ast_t** bp,
+  signature_comparison_t comparison, pass_opt_t* opt)
+{
+  ast_t* a = *ap;
+  ast_t* b = *bp;
+  bool a_rec = (ast_id(a) == TK_ARROW) && (viewpoint_recorded_type(a) != NULL);
+  bool b_rec = (ast_id(b) == TK_ARROW) && (viewpoint_recorded_type(b) != NULL);
+
+  if(a_rec && !b_rec)
+    return resolve_recorded_step_once(ap, opt);
+
+  if(b_rec && !a_rec)
+    return resolve_recorded_step_once(bp, opt);
+
+  if(ast_id(a) != ast_id(b))
+    return false;
+
+  if(ast_id(a) == TK_PARAM)
+  {
+    ast_t* ta = ast_childidx(a, 1);
+    ast_t* tb = ast_childidx(b, 1);
+    return resolve_mismatched_steps(&ta, &tb, comparison, opt);
+  }
+
+  bool changed = false;
+
+  if(ast_id(a) == TK_UNIONTYPE)
+  {
+    bool changed_a = resolve_mismatched_container_steps(a, b, comparison, opt);
+    bool changed_b = resolve_mismatched_container_steps(b, a, comparison, opt);
+    changed = changed_a || changed_b;
+  }
+
+  if(ast_childcount(a) != ast_childcount(b))
+    return changed;
+
+  ast_t* ca = ast_child(a);
+  ast_t* cb = ast_child(b);
+
+  while((ca != NULL) && (cb != NULL))
+  {
+    if(resolve_mismatched_steps(&ca, &cb, comparison, opt))
+      changed = true;
+
+    ca = ast_sibling(ca);
+    cb = ast_sibling(cb);
+  }
+
+  return changed;
 }
 
 typedef enum
@@ -1968,6 +2091,10 @@ static bool same_inherited_signature(ast_t* a, ast_t* b,
     reduce_viewpoints(&part_a, false, opt);
     reduce_viewpoints(&part_b, false, opt);
     bool same = compare_signature_nodes(part_a, part_b, comparison);
+
+    if(!same && resolve_mismatched_steps(&part_a, &part_b, comparison, opt))
+      same = compare_signature_nodes(part_a, part_b, comparison);
+
     ast_free_unattached(parts);
 
     if(!same)

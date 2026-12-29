@@ -6120,10 +6120,23 @@ TEST_F(LambdaTest, CaptureWithEphemeralViewpoint)
   const char* src =
     "primitive P\n"
     "  fun f[X](x: X) =>\n"
+    "    {()(y: iso->X^ = consume x) => None}()";
+
+  const char* errs[] = {
+    "Invalid type for field of assignment: iso->X #any ^",
+    NULL};
+  DO(test_errors_at(src, errs, 3, 22));
+}
+
+TEST_F(LambdaTest, CaptureWithStrippedRefViewpointOfEphemeral)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun f[X](x: X) =>\n"
     "    {()(y: ref->X^ = consume x) => None}()";
 
   const char* errs[] = {
-    "Invalid type for field of assignment: ref->X #any ^",
+    "Invalid type for field of assignment: X #any ^",
     NULL};
   DO(test_errors_at(src, errs, 3, 22));
 }
@@ -6132,7 +6145,8 @@ TEST_F(LambdaTest, CaptureByNameOfViewpointOfAliasedTypeParam)
 {
   const char* src =
     "primitive P\n"
-    "  fun f[X](x: ref->X!) => {()(x) => None}()";
+    "  fun f[X](x: val->X!, y: box->X!, z: ref->X!) =>\n"
+    "    {()(x, y, z) => None}()";
 
   TEST_COMPILE(src);
 }

@@ -428,9 +428,24 @@ void alias_memo_free(alias_memo_t* memo);
 /**
  * Whether an unfold on this thread is producing the unfold of this alias
  * reference: the same definition with the same type arguments. Unfolding it
- * again would need the result that is being computed.
+ * again would need the result that is being computed. When this returns true,
+ * it records that the innermost active unfold depends on the matched unfold
+ * so intermediate unfold results are not memoized as standalone.
  */
 bool typealias_unfolding(ast_t* typealiasref);
+
+/**
+ * Whether any type alias unfold is currently in progress on this thread.
+ */
+bool typealias_unfolding_any(void);
+
+/**
+ * Whether any unfold of the type alias definition `def` (with any type
+ * arguments) is currently in progress on this thread. When this returns true,
+ * it records that the innermost active unfold depends on the matched unfold
+ * so intermediate unfold results are not memoized as standalone.
+ */
+bool typealias_def_unfolding(ast_t* def);
 
 /**
  * Return true if `def` is an entity (typically a lifted lambda interface) that

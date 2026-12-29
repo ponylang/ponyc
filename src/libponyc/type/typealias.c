@@ -757,10 +757,12 @@ static unfold_def_t* unfolding_get(ast_t* def)
   return unfold_defs_get(&unfolding, &key, &index);
 }
 
-// Whether a link reached by the unfold `chain` (or by any unfold, for
-// SIZE_MAX) names the same definition with the same type arguments as
-// `typealiasref`.
-static bool unfolding_contains(ast_t* typealiasref, size_t chain)
+// Whether a link in the active unfolds (any chain if `any_chain`, else only
+// `chain`) names the same definition with the same type arguments as
+// `typealiasref`. If `found_chain` is non-NULL, stores the matched link's
+// chain on success.
+static bool unfolding_find_chain(ast_t* typealiasref, bool any_chain,
+  size_t chain, size_t* found_chain)
 {
   unfold_def_t* u = unfolding_get((ast_t*)ast_data(typealiasref));
 
@@ -771,12 +773,22 @@ static bool unfolding_contains(ast_t* typealiasref, size_t chain)
 
   for(size_t i = 0; i < u->count; i++)
   {
-    if(((chain == SIZE_MAX) || (u->chains[i] == chain)) &&
+    if((any_chain || (u->chains[i] == chain)) &&
       type_same_tree(ast_childidx(u->links[i], 1), typeargs))
+    {
+      if(found_chain != NULL)
+        *found_chain = u->chains[i];
+
       return true;
+    }
   }
 
   return false;
+}
+
+static bool unfolding_contains(ast_t* typealiasref, size_t chain)
+{
+  return unfolding_find_chain(typealiasref, false, chain, NULL);
 }
 
 static unfold_def_t* unfolding_push(ast_t* typealiasref, size_t chain)
@@ -1738,17 +1750,29 @@ void unfold_temp_typeparam_leave()
 typedef struct unfold_call_t
 {
   unfold_memo_entry_t* key;
+  size_t chain;
+  size_t min_observed_chain;
   struct unfold_call_t* outer;
 } unfold_call_t;
 
 static __pony_thread_local unfold_call_t* unfold_calls;
+
+static void unfold_observe_chain(size_t observed_chain)
+{
+  if((unfold_calls != NULL) &&
+    (observed_chain < unfold_calls->min_observed_chain))
+    unfold_calls->min_observed_chain = observed_chain;
+}
 
 static bool is_being_unfolded(unfold_memo_entry_t* key)
 {
   for(unfold_call_t* c = unfold_calls; c != NULL; c = c->outer)
   {
     if((c->key->hash == key->hash) && unfold_memo_cmp(c->key, key))
+    {
+      unfold_observe_chain(c->chain);
       return true;
+    }
   }
 
   return false;
@@ -1810,10 +1834,9 @@ static ast_t* unfold_alias(ast_t* typealiasref, unfold_mode_t mode, bool flat)
     return NULL;
   }
 
-  unfold_call_t call = {&key, unfold_calls};
-  unfold_calls = &call;
-
   size_t chain = unfold_depth;
+  unfold_call_t call = {&key, chain, SIZE_MAX, unfold_calls};
+  unfold_calls = &call;
 
   // The definitions whose links this chain pushed, in order, so that the
   // links can be popped when the chain ends. Bounded by chain length.
@@ -1961,14 +1984,21 @@ static ast_t* unfold_alias(ast_t* typealiasref, unfold_mode_t mode, bool flat)
 
   unfold_calls = call.outer;
 
+  if(!retry_reduced && (unfold_calls != NULL) &&
+    (call.min_observed_chain < unfold_calls->min_observed_chain))
+    unfold_calls->min_observed_chain = call.min_observed_chain;
+
   // Recorded before the position stamps, which belong to this reference. With
   // no scope open, the memo ends with the outermost unfold, so that one isn't
   // recorded. Nothing would drop a result that names a temporary type parameter
-  // outside its region.
+  // outside its region. Skip caching if this unfold hit an outer active unfold
+  // frame (`min_observed_chain < chain`), because its result can depend on
+  // which outer alias was unfolding.
   bool names_temp = type_mentions_temp_typeparam(typealiasref);
   bool can_drop = !names_temp || (temp_depth > 0);
 
   if(!retry_reduced && (unfold_depth > 1) && can_drop &&
+    (call.min_observed_chain >= chain) &&
     (program_cap_canon_gen(canon_anchor) == key.canon_gen) &&
     (program_is_cap_canon_suppressed(canon_anchor) == key.canon_suppressed))
   {
@@ -2394,7 +2424,32 @@ void alias_memo_free(alias_memo_t* memo)
 bool typealias_unfolding(ast_t* typealiasref)
 {
   pony_assert(ast_id(typealiasref) == TK_TYPEALIASREF);
-  return unfolding_contains(typealiasref, SIZE_MAX);
+  size_t chain = 0;
+
+  if(!unfolding_find_chain(typealiasref, true, 0, &chain))
+    return false;
+
+  unfold_observe_chain(chain);
+  return true;
+}
+
+bool typealias_unfolding_any(void)
+{
+  return unfold_calls != NULL;
+}
+
+bool typealias_def_unfolding(ast_t* def)
+{
+  if(unfold_calls == NULL)
+    return false;
+
+  unfold_def_t* u = unfolding_get(def);
+
+  if((u == NULL) || (u->count == 0))
+    return false;
+
+  unfold_observe_chain(u->chains[0]);
+  return true;
 }
 
 pony_static_assert(sizeof(alias_paths_t) == sizeof(uint16_t),

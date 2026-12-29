@@ -5523,11 +5523,11 @@ TEST_F(BadPonyTest, MatchSentinelPrimitiveAndTrailingViewCarveoutSoundness)
     "    end\n"
     "  fun bad_trailing_view[T](t: T, b: Bool) =>\n"
     "    match (if b then consume t else None end)\n"
-    "    | let y: Eph[ref->T] => None\n"
+    "    | let y: Eph[iso->T] => None\n"
     "    end\n"
     "  new create(env: Env) => None";
 
-  // `Eph[ref->T]` is `iso^` for `T = Inner iso`, so the compiler rejects that
+  // `Eph[iso->T]` is `iso^` for `T = Inner iso`, so the compiler rejects that
   // pattern before it checks the capture.
   const char* errs[] = {
     "this capture violates capabilities",
@@ -5542,7 +5542,7 @@ TEST_F(BadPonyTest, MatchSentinelPrimitiveAndTrailingViewCarveoutSoundness)
 
 TEST_F(BadPonyTest, MatchEphemeralTrailingViewCaptureSoundness)
 {
-  // `Eph[ref->T]` is `iso^` for `T = Holder iso`, so the compiler rejects the
+  // `Eph[iso->T]` is `iso^` for `T = Holder iso`, so the compiler rejects the
   // pattern whether or not the operand is consumed.
   const char* src =
     "class Holder\n"
@@ -5550,11 +5550,11 @@ TEST_F(BadPonyTest, MatchEphemeralTrailingViewCaptureSoundness)
     "class P\n"
     "  fun consumed[T](x: Holder iso) =>\n"
     "    match consume x\n"
-    "    | let y: Eph[ref->T] => None\n"
+    "    | let y: Eph[iso->T] => None\n"
     "    end\n"
     "  fun aliased[T](x: Holder iso) =>\n"
     "    match x\n"
-    "    | let y: Eph[ref->T] => None\n"
+    "    | let y: Eph[iso->T] => None\n"
     "    end\n"
     "actor Main\n"
     "  new create(env: Env) => None";
@@ -11393,6 +11393,24 @@ TEST_F(BadPonyTest, AddressOfMethodWithRefArrowGenericEphemeralReceiver)
     addressof_generic_eph_note, 6U);
 }
 
+TEST_F(BadPonyTest, AddressOfMethodWithIsoArrowGenericEphemeralReceiver)
+{
+  const char* src =
+    "use @sink[None](...)\n"
+    "class C\n"
+    "  fun tag noop() => None\n"
+    "primitive P\n"
+    "  fun take[A: C #send](x: iso->A): iso->A^ => consume x\n"
+    "  fun g[A: C #send](x: iso->A) =>\n"
+    "    @sink(addressof take[A](consume x).noop)\n"
+    "actor Main\n"
+    "  new create(env: Env) => None";
+
+  TEST_ADDRESSOF_ERROR_AT_LINE(src,
+    "invalid receiver type for addressof:",
+    addressof_generic_eph_note, 7U);
+}
+
 TEST_F(BadPonyTest, AddressOfMethodWithTypeParamArrowGenericEphemeralReceiver)
 {
   const char* src =
@@ -11489,6 +11507,23 @@ TEST_F(BadPonyTest, AddressOfMethodWithRefArrowIsoTypeParamReceiver)
     "  fun tag noop() => None\n"
     "primitive P\n"
     "  fun g[A: C iso](x: ref->A) =>\n"
+    "    @sink(addressof (consume x).noop)\n"
+    "actor Main\n"
+    "  new create(env: Env) => None";
+
+  TEST_ADDRESSOF_ERROR_AT_LINE(src,
+    "invalid receiver type for addressof:",
+    addressof_param_note, 6U);
+}
+
+TEST_F(BadPonyTest, AddressOfMethodWithIsoArrowIsoTypeParamReceiver)
+{
+  const char* src =
+    "use @sink[None](...)\n"
+    "class C\n"
+    "  fun tag noop() => None\n"
+    "primitive P\n"
+    "  fun g[A: C iso](x: iso->A) =>\n"
     "    @sink(addressof (consume x).noop)\n"
     "actor Main\n"
     "  new create(env: Env) => None";

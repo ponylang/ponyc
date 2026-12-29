@@ -3237,7 +3237,7 @@ For a local, a parameter or a `match` capture, `ponyc` reports "can't use a cons
 
 ## Fix aliasing a viewpoint-adapted value keeping its `iso` or `trn`
 
-Aliasing a value whose type is a viewpoint, such as a field read `c.item` with the type `Cell[A] iso->A`, changed only the type's right side. For a `ref` `A`, `iso->(A!)` is still an `iso`, so a program could keep an `iso` alias of an object it no longer owned. This compiled, and the last line changed a `Counter` that another actor owned:
+Aliasing a value whose type is a viewpoint, such as a field read `c.item` with the type `iso->A`, changed only the type's right side. For a `ref` `A`, `iso->(A!)` is still an `iso`, so a program could keep an `iso` alias of an object it no longer owned. This compiled, and the last line changed a `Counter` that another actor owned:
 
 ```pony
 class Counter
@@ -3305,7 +3305,7 @@ primitive Example
     (consume y).>inc()
 ```
 
-Error messages print the type of `x` in the first example as `(Cell[A ref] iso->A ref)!`. Pony has no syntax for `!` directly on a viewpoint.
+Error messages print the type of `x` in the first example as `(iso->A ref)!`. Pony has no syntax for `!` directly on a viewpoint.
 
 ## Untyped locals bound to a read through a consumed `iso` or `trn` get the read's capability in generic code
 
@@ -14016,7 +14016,7 @@ main.pony:5:20: only 'this', refcaps, and type parameters can be viewpoints
                    ^
 ```
 
-For this program, the workaround was to write the local's type, as in `let x: box->T = xs(0)?`. The program now compiles without it. A captured value read from a `val` object, such as an element of a `ReadSeq[T] val`, can still need its type written.
+For this program, the workaround was to write the local's type, as in `let x: box->T = xs(0)?`. The program now compiles without it.
 
 ## Fix compile errors when a directory is named `builtin`
 

@@ -29,14 +29,13 @@
 class AliasTest : public PassTest
 {
 protected:
-  // Alias the arrow type of the named parameter and assert how its right side
-  // was treated. short_circuit == true means alias() must return the input
-  // node unchanged with an un-aliased right side (K->A); short_circuit ==
-  // false means it must return a fresh arrow whose right side is aliased
-  // (K->(A!)). Uses ASSERT, so wrap calls in DO().
-  void check_arrow_alias(const char* name, bool short_circuit)
+  // Alias an arrow type and assert how its right side was treated.
+  // short_circuit == true means alias() must return the input node unchanged
+  // with an un-aliased right side (K->A); short_circuit == false means it must
+  // return a fresh arrow whose right side is aliased (K->(A!)). Uses ASSERT,
+  // so wrap calls in DO().
+  void check_arrow_alias_type(ast_t* type, bool short_circuit)
   {
-    ast_t* type = type_of(name);
     // Guard the setup: a NULL or non-arrow type would otherwise make the
     // un-aliased assertion below pass vacuously.
     ASSERT_NE((void*)NULL, type);
@@ -60,6 +59,11 @@ protected:
       ast_free_unattached(aliased);
     }
   }
+
+  void check_arrow_alias(const char* name, bool short_circuit)
+  {
+    DO(check_arrow_alias_type(type_of(name), short_circuit));
+  }
 };
 
 
@@ -76,11 +80,11 @@ TEST_F(AliasTest, TypesWithoutCapabilityAreNotSendable)
   }
 }
 
-// alias() of an arrow type K->A with a ref viewpoint aliases the right side,
-// producing K->(A!), and an iso or trn viewpoint is aliased as a whole,
-// (K->A)!. For viewpoints that are self-aliasing for every instantiation of
-// A, either is over-conservative: alias(K->A) should be K->A, so the arrow is
-// returned unchanged. A val viewpoint yields val, tag, or #share, and a box
+// alias() of an unreduced arrow type K->A with a ref viewpoint aliases the
+// right side, producing K->(A!), and an iso or trn viewpoint is aliased as a
+// whole, (K->A)!. For viewpoints that are self-aliasing for every instantiation
+// of A, either is over-conservative: alias(K->A) should be K->A, so the arrow
+// is returned unchanged. A val viewpoint yields val, tag, or #share, and a box
 // viewpoint those plus box. All of these alias to themselves.
 //
 // The short-circuit is not observable through ordinary compilation: box->A
@@ -92,7 +96,7 @@ TEST_F(AliasTest, TypesWithoutCapabilityAreNotSendable)
 // Each arrow type is exposed via an interface method parameter (the canonical
 // pattern from type_check_subtype.cc / subtype_cache.cc): every parameter has
 // a unique name and a typed annotation, so type_of(name) returns one
-// well-defined arrow AST per call.
+// well-defined AST per call.
 static const char* TEST_SRC =
   "interface Test[A]\n"
   "  fun z(a_iso: iso->A, a_trn: trn->A, a_ref: ref->A,\n"
@@ -110,16 +114,58 @@ TEST_F(AliasTest, ArrowSelfAliasingViewpointShortCircuits)
 }
 
 
-// A ref viewpoint can produce a non-self-aliasing cap (ref->iso = iso), and
-// ref->X is X for every X, so alias() aliases the right side. This is also the
-// positive control for the test above: it confirms alias() does mark the
-// right side when it should, so the unmarked results for val/box are
-// meaningful rather than vacuous.
+// Flatten strips written ref->A to A (whose alias is A!). For an unreduced
+// TK_ARROW(TK_REF, A), alias() marks the right side; this serves as the
+// positive control for ArrowSelfAliasingViewpointShortCircuits.
 TEST_F(AliasTest, ArrowRefViewpointAliasesRight)
 {
   TEST_COMPILE(TEST_SRC);
 
-  DO(check_arrow_alias("a_ref", false));
+  ast_t* a_ref = type_of("a_ref");
+  ASSERT_NE((void*)NULL, a_ref);
+  ASSERT_EQ(TK_TYPEPARAMREF, ast_id(a_ref));
+
+  ast_t* a_aliased = alias(a_ref, &opt);
+  ASSERT_NE(a_ref, a_aliased);
+  ASSERT_EQ(TK_TYPEPARAMREF, ast_id(a_aliased));
+  ASSERT_EQ(TK_ALIASED, type_eph(a_aliased));
+  ast_free_unattached(a_aliased);
+
+  ast_t* ref_arrow = ast_from(a_ref, TK_ARROW);
+  ast_append(ref_arrow, ast_from(a_ref, TK_REF));
+  ast_append(ref_arrow, ast_dup(a_ref));
+  DO(check_arrow_alias_type(ref_arrow, false));
+  ast_free_unattached(ref_arrow);
+}
+
+
+TEST_F(AliasTest, ViewpointOnlyStepsRequiresRecordedFlag)
+{
+  const char* src =
+    "class C\n"
+    "primitive P\n"
+    "  fun f(x: C iso) => None";
+
+  TEST_COMPILE(src);
+
+  ast_t* c_iso = type_of("x");
+  ASSERT_NE((void*)NULL, c_iso);
+
+  ast_t* arrow = ast_from(c_iso, TK_ARROW);
+  ast_append(arrow, ast_from(c_iso, TK_REF));
+  ast_append(arrow, ast_dup(c_iso));
+  arrow_mods_append(arrow, CAP_EPH_ALIAS, arrow);
+
+  ASSERT_EQ((void*)NULL, viewpoint_only_steps(arrow, &opt));
+
+  ast_setflag(arrow, AST_FLAG_RECORDED_STEPS);
+  ast_t* resolved = viewpoint_only_steps(arrow, &opt);
+  ASSERT_NE((void*)NULL, resolved);
+  ASSERT_EQ(TK_NOMINAL, ast_id(resolved));
+  ASSERT_EQ(TK_ISO, type_cap(resolved));
+  ASSERT_EQ(TK_ALIASED, type_eph(resolved));
+  ast_free_unattached(resolved);
+  ast_free_unattached(arrow);
 }
 
 
@@ -183,20 +229,30 @@ TEST_F(AliasTest, CompatArrowTypeParamAllowEphemeral)
 
   TEST_COMPILE(src);
 
-  ast_t* t_arrow = type_of("t_arrow");
+  ast_t* t_stripped = type_of("t_arrow");
   ast_t* t_eph = type_of("t_eph");
-  ast_t* s_arrow = type_of("s_arrow");
+  ast_t* s_stripped = type_of("s_arrow");
   ast_t* s_eph = type_of("s_eph");
 
-  ASSERT_NE((void*)NULL, t_arrow);
+  ASSERT_NE((void*)NULL, t_stripped);
   ASSERT_NE((void*)NULL, t_eph);
-  ASSERT_NE((void*)NULL, s_arrow);
+  ASSERT_NE((void*)NULL, s_stripped);
   ASSERT_NE((void*)NULL, s_eph);
 
-  ASSERT_EQ(TK_ARROW, ast_id(t_arrow));
+  ASSERT_EQ(TK_TYPEPARAMREF, ast_id(t_stripped));
   ASSERT_EQ(TK_TYPEPARAMREF, ast_id(t_eph));
-  ASSERT_EQ(TK_ARROW, ast_id(s_arrow));
+  ASSERT_EQ(TK_TYPEPARAMREF, ast_id(s_stripped));
   ASSERT_EQ(TK_TYPEPARAMREF, ast_id(s_eph));
+
+  ast_t* t_arrow = ast_from(t_stripped, TK_ARROW);
+  ast_append(t_arrow, ast_from(t_stripped, TK_REF));
+  ast_append(t_arrow, ast_dup(t_stripped));
+  ast_t* s_arrow = ast_from(s_stripped, TK_ARROW);
+  ast_append(s_arrow, ast_from(s_stripped, TK_REF));
+  ast_append(s_arrow, ast_dup(s_stripped));
+
+  ASSERT_EQ(TK_ARROW, ast_id(t_arrow));
+  ASSERT_EQ(TK_ARROW, ast_id(s_arrow));
 
   EXPECT_TRUE(is_compat_type(t_arrow, t_eph, true, &opt));
   EXPECT_TRUE(is_compat_type(t_eph, t_arrow, true, &opt));
@@ -207,6 +263,9 @@ TEST_F(AliasTest, CompatArrowTypeParamAllowEphemeral)
   EXPECT_TRUE(is_compat_type(s_eph, s_arrow, true, &opt));
   EXPECT_FALSE(is_compat_type(s_arrow, s_eph, false, &opt));
   EXPECT_FALSE(is_compat_type(s_eph, s_arrow, false, &opt));
+
+  ast_free_unattached(t_arrow);
+  ast_free_unattached(s_arrow);
 }
 
 
@@ -2117,7 +2176,7 @@ TEST_F(AliasTest, ConsumeToCapThroughOwnedIsoOrTrnViewpointParamValid)
 
 TEST_F(AliasTest, NoViewPassedAsIsoViewpoint)
 {
-  // c.item is a view into c, (Cell[T] iso->T)!, not the consumed viewpoint a
+  // c.item is a view into c, (iso->T)!, not the consumed viewpoint a
   // binding of type iso->T takes: not as an argument and not as a local with
   // a written type. A copy of a parameter of type iso->T into another such
   // binding would give two owners.

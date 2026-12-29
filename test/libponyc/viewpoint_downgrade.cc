@@ -5270,7 +5270,7 @@ TEST_F(ViewpointDowngradeTest, CompatTypeOnSpineAliasAndUnsplitArrows)
   ast_t* left_union_aliased = alias(left_union, &opt);
   ASSERT_NE((void*)NULL, left_union_aliased);
   ASSERT_EQ((void*)NULL, viewpoint_reifyarrow(left_union_aliased, &opt));
-  ASSERT_FALSE(viewpoint_can_open(left_union_aliased));
+  ASSERT_TRUE(viewpoint_can_open(left_union_aliased));
   ASSERT_TRUE(viewpoint_split_cases_hold(left_union_aliased, NULL,
     stays_varying, &opt, &opt));
   ASSERT_FALSE(is_compat_type(left_union_aliased, left_union_aliased, false,
