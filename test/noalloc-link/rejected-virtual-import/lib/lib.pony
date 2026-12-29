@@ -149,3 +149,30 @@ primitive Allocates4 is Allocates
 primitive Allocates5 is Allocates
   fun go(n: U64): U64 =>
     Nest(Nested1, Object(n)) + Array[U64](n.usize()).size().u64()
+
+// A cyclic virtual target that allocates must be rejected.
+trait val CycleAlloc
+  fun go(n: U64): U64
+
+primitive CycleAllocStart
+  fun \noalloc\ apply(c: CycleAlloc, n: U64): U64 => _start(c, n)
+
+  fun _start(c: CycleAlloc, n: U64): U64 => c.go(n)
+
+primitive CycleAlloc1 is CycleAlloc
+  fun go(n: U64): U64 => 1
+
+primitive CycleAlloc2 is CycleAlloc
+  fun go(n: U64): U64 => 2
+
+primitive CycleAlloc3 is CycleAlloc
+  fun go(n: U64): U64 => 3
+
+primitive CycleAlloc4 is CycleAlloc
+  fun go(n: U64): U64 => 4
+
+primitive CycleAlloc5 is CycleAlloc
+  fun go(n: U64): U64 =>
+    if n > 4 then CycleAllocStart(CycleAlloc5, n / 2)
+    else Nest(Nested1, Object(n)) + Array[U64](n.usize() + 4).size().u64()
+    end

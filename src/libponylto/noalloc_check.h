@@ -15,12 +15,21 @@ namespace pony {
 // indirect call, that is every method whose address is taken and whose
 // parameters have the same representation as the arguments of the call. If
 // codegen marked the call with PONY_ATTR_NOALLOC or PONY_ATTR_RECORDED_CALL,
-// NoAllocCheck must start at the method. The pass also keeps the bodies of the
-// functions that ThinLTO imported for the check. It keeps LTO from inlining a
+// NoAllocCheck must start at the method. The pass also localizes imported
+// non-\noalloc\ Pony functions reachable from functions with their own check,
+// keeping their bodies for NoAllocCheck. It keeps LTO from inlining a
 // \noalloc\ function where nothing checks the result, if the function is from
-// another module or can run a call with PONY_ATTR_RECORDED_CALL. If a function
-// with PONY_ATTR_VIRTUAL_TARGET is on the way to such a \noalloc\ function, the
-// pass adds a version of it where LTO can inline that one.
+// another module or can run a call with PONY_ATTR_RECORDED_CALL. If a local
+// function with PONY_ATTR_VIRTUAL_TARGET is on the way to such a \noalloc\
+// function, the pass adds a version of it where LTO can inline calls to it;
+// for an imported one that can still allocate or make a recorded call, it
+// detaches the body from the external symbol so LTO does not inline that body
+// at virtual calls instead of calling the defining module's version. Inside
+// versions, \noalloc\ functions, and the helper copies they call, it also
+// marks a call noinline when no argument can hold a locally allocated object
+// and the callee is a \noalloc\ function that can reach a detached imported
+// target, or a versioned local target that can still allocate or make a
+// recorded call, through a recorded call.
 //
 // With `hold`, it also makes the \noalloc\ functions of this module noinline if
 // they can allocate before LTO optimizes them. ReleaseNoAllocFunctions ends

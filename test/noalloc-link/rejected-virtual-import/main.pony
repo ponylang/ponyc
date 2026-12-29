@@ -68,4 +68,11 @@ actor Main
     do
       env.out.print(Caller.go(g, n).string())
     end
+    for c in
+      [as CycleAlloc:
+        CycleAlloc1; CycleAlloc2; CycleAlloc3; CycleAlloc4
+        CycleAlloc5].values()
+    do
+      env.out.print(CycleAllocStart(c, n).string())
+    end
     env.out.print((Before.other(o, n).n + After.other(o, n).n).string())

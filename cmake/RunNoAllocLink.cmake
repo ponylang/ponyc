@@ -86,7 +86,8 @@ set(_methods_rejected-virtual-import
     "Caller[$][a-z]+_run_new_|a heap allocation|a heap allocation in lib$New.make"
     "Caller[$][a-z]+_digits_|a heap allocation|a heap allocation in U32.string"
     "Caller[$][a-z]+_nest_|a heap allocation in lib$Nests5.nest"
-    "Caller[$][a-z]+_go_|a heap allocation in lib$Allocates5.go")
+    "Caller[$][a-z]+_go_|a heap allocation in lib$Allocates5.go"
+    "CycleAllocStart[$][a-z]+_apply_|a heap allocation in lib$CycleAlloc5.go")
 set(_methods_rejected-virtual-copy
     "Run[$][a-z]+_apply_|a heap allocation")
 set(_methods_rejected-recursive
@@ -185,8 +186,15 @@ string(CONCAT _virtual_calls
     "same 6\nnumber true\n"
     "fold 12\nfold 11\nfold 3\nfold 0\nfold 42\n"
     "nested 5 205\nnested 8 408\nnested 7 102\nnested 16 396\nnested 7 20\n"
-    "nested 16 8\nnested 4 204\nnested 10 210\nnested 23 28\n"
-    "nested 5\nnested 8\nnested 7\nnested 16\nnested 20\nnested 10\n"
+    "nested 16 8\nnested 4 204\nnested 5 205\nnested 10 210\nnested 5 205\n"
+    "nested 6 206\nnested 8 408\nnested 13 213\nnested 6 206\nnested 5 205\n"
+    "nested 23 28\n"
+    "nested 5\nnested 8\nnested 7\nnested 16\nnested 20\nnested 6\n"
+    "nested 5\nnested 10\nnested 13\n"
+    "mid 5\nmid 6\nmid 7\nmid 8\nmid 9\nmid 5\n"
+    "cycle 1\ncycle 1\ncycle 3\ncycle 1\ncycle 14\ncycle 1\n"
+    "boxed 2\nboxed 2\nboxed 7\nboxed 8\nboxed 9\nboxed 10\nboxed 9 9 2 2\n"
+    "cross 5\ncross 6\ncross 7\ncross 8\ncross 1\ncross 5 5 1 5\n"
     "fixed true\nstep 2 6\n"
     "passed 7 12 11 17 18 8 20\n")
 
