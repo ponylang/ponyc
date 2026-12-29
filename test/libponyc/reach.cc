@@ -4601,6 +4601,9 @@ TEST_F(ReachTest, UnionsOfTuplesWithUndecidedStorage)
     "((Array[Grow1[U8]] val, String) | (Array[Grow2[U8]] val, Any val))",
     // To check whether Flip is a FlipI, the compiler has to know whether it is.
     "((FlipI, U8) | (Flip, U8))",
+    // They only differ in their type arguments, which aren't equal: a method of
+    // GiveEphemeral has a ^ that the one of GivePlain doesn't have.
+    "((Grow1[GivePlain], U8) | (Grow1[GiveEphemeral], U8))",
     // The undecided union is a type argument of a member.
     "(Array[((Grow1[U8], U8) | (Grow2[U8], U8))] | None)",
     NULL
@@ -4613,6 +4616,10 @@ TEST_F(ReachTest, UnionsOfTuplesWithUndecidedStorage)
       "  fun f(): Grow1[Array[A]]\n"
       "interface val Grow2[A]\n"
       "  fun f(): Grow2[Array[A]]\n"
+      "interface val GivePlain\n"
+      "  fun give(): Flip iso\n"
+      "interface val GiveEphemeral\n"
+      "  fun give(): Flip iso^\n"
       "interface FlipI\n"
       "  fun f[A: Flip](): U8\n"
       "class Flip\n"
@@ -4661,6 +4668,9 @@ TEST_F(ReachTest, StorageOfUnionsOfTuples)
     {"((GivePlain, U8) | (GiveEphemeral, U8))", true},
     {"((Give[C iso^], G[C iso], U8) | (GivePlain, G[C iso], U8))", true},
     {"((Deep[I1], U8) | (Deep[I2], U8))", true},
+    // The guard of Fits never holds for Ref: an iso receiver doesn't fit the ref
+    // method. So Fits[Ref] and Fits8[Ref] are equal.
+    {"((@{(Fits8[Ref])}, U8) | (@{(Fits[Ref])}, U8))", true},
     {"((S1 ref, U8) | (S1 val, U8))", true},
 
     {"((C, U8) | (D, U8))", false},
@@ -4671,6 +4681,11 @@ TEST_F(ReachTest, StorageOfUnionsOfTuples)
     {"((G[C ref], U8) | (G[C val], U8))", false},
     {"((G[C iso], U8) | (G[C iso^], U8))", false},
     {"((G[Iso3], U8) | (G[Eph3], U8))", false},
+    {"((G[GivePlain], U8) | (G[GiveEphemeral], U8))", false},
+    // The guard of Pick holds for only one of the two type arguments.
+    {"((Pick[GivePlain], U8) | (Pick[GiveEphemeral], U8))", false},
+    {"((Pick[GivePlain], U8) | (HasU8, U8))", true},
+    {"((Pick[GiveEphemeral], U8) | (HasU8, U8))", false},
     {"((Give[C iso^], G[C iso], U8) | (GivePlain, G[C iso^], U8))", false},
     {"((Deep[C], U8) | (Deep[D], U8))", false},
     {"((C, I1) | (I1, C))", false},
@@ -4700,6 +4715,21 @@ TEST_F(ReachTest, StorageOfUnionsOfTuples)
       "  fun give(): C iso\n"
       "interface val GiveEphemeral\n"
       "  fun give(): C iso^\n"
+      "interface val Pick[A: Any val]\n"
+      "  fun number(): String iftype A <: GiveEphemeral\n"
+      "  fun number(): U8 iftype A <: Any val\n"
+      "  fun number(): (U8 | String)\n"
+      "interface val HasU8\n"
+      "  fun number(): U8\n"
+      "class Ref\n"
+      "  fun ref m(d: U8) => None\n"
+      "interface TakesIso[A]\n"
+      "  fun iso m(a: A)\n"
+      "interface val Fits[A]\n"
+      "  fun p[B: A, X: Any val](): String iftype B <: TakesIso[X]\n"
+      "  fun p[B: A, X: Any val](): (U8 | String)\n"
+      "interface val Fits8[A]\n"
+      "  fun p[B: A, X: Any val](): (U8 | String)\n"
       "interface val Grow1[A]\n"
       "  fun f(): Grow1[G[A]]\n"
       "interface val Grow2[A]\n"

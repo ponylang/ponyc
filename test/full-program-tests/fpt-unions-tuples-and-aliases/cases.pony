@@ -1206,3 +1206,146 @@ primitive UT40Run
     var i: U64 = 0
     while (if i < 5 then yes else obj == UT40C(6) end) do i = i + 1 end
     out.push(name, "conditions " + i.string())
+
+class UT41X
+
+interface val UT41MakesIso
+  fun f(): UT41X iso
+
+interface val UT41MakesUnique
+  fun f(): UT41X iso^
+
+// A UT41MakesIso isn't a UT41MakesUnique, so number() gives a U8 for it.
+interface val UT41Choose[A: Any val]
+  fun number(): String iftype A <: UT41MakesUnique
+
+  fun number(): U8 iftype A <: Any val
+
+  fun number(): (U8 | String)
+
+interface val UT41HasU8
+  fun number(): U8
+
+interface val UT41TakesChoose
+  fun take(a: UT41Choose[UT41MakesIso]): UT41X iso^
+
+interface val UT41TakesU8
+  fun take(a: UT41HasU8): UT41X iso^
+
+type UT41Wide is @{(UT41Choose[UT41MakesIso]): UT41X iso^}
+type UT41Narrow is @{(UT41Choose[UT41MakesIso]): UT41X iso}
+type UT41Same is @{(UT41HasU8): UT41X iso}
+type UT41DeepWide is @{(UT41TakesChoose): UT41X iso^}
+type UT41DeepNarrow is @{(UT41TakesU8): UT41X iso}
+type UT41DeepUnique is @{(UT41TakesU8): UT41X iso^}
+
+// Like UT41Choose, but the guard is about a trn. A UT41MakesTrn gives a U8.
+interface val UT41Pick[A: Any val]
+  fun number(): String iftype A <: UT41MakesTrnUnique
+
+  fun number(): U8 iftype A <: Any val
+
+  fun number(): (U8 | String)
+
+interface val UT41MakesTrn
+  fun f(): UT41X trn
+
+interface val UT41MakesTrnUnique
+  fun f(): UT41X trn^
+
+type UT41ByArg1 is @{(UT41Choose[UT41MakesIso]): UT41X trn^}
+type UT41ByArg2 is @{(UT41Choose[UT41MakesUnique]): UT41X trn}
+type UT41ByArg3 is @{(UT41Pick[UT41MakesTrn]): UT41X trn^}
+
+type UT41ByUnique is @{(UT41Choose[UT41MakesUnique]): U8}
+type UT41ByIso is @{(UT41Choose[UT41MakesIso]): U8}
+
+interface val UT41HasString
+  fun number(): String
+
+primitive UT41Five
+  fun number(): U8 => 5
+
+primitive UT41Text
+  fun number(): String => "text"
+
+type UT41Either is
+  ((@{(UT41HasU8): U8}, UT41X ref) | (@{(UT41HasString): U8}, UT41X tag))
+
+// The two unions in each `change` are one type, so an array of the one has to
+// store its elements like an array of the other.
+primitive UT41Run
+  fun apply(out: _SyncOut) =>
+    let same: UT41Same = @{(x: UT41HasU8): UT41X iso => recover UT41X end }
+    let first: Array[((UT41Wide, U8) | (UT41Narrow, U8))] = [
+      (same, 1); (same, 2)]
+    let first_changed = change(first)
+    let first_ok =
+      try
+        (first_changed(0)? is (same, U8(1))) and
+          (first_changed(1)? is (same, U8(2)))
+      else
+        false
+      end
+
+    let deep: UT41DeepNarrow =
+      @{(x: UT41TakesU8): UT41X iso => recover UT41X end }
+    let second: Array[((U8, UT41DeepNarrow) | (U8, UT41DeepWide))] = [
+      (1, deep); (2, deep)]
+    let second_changed = change_deep(second)
+    let second_ok =
+      try
+        (second_changed(0)? is (U8(1), deep)) and
+          (second_changed(1)? is (U8(2), deep))
+      else
+        false
+      end
+
+    // No tuple includes the other one here. The type arguments of the first two
+    // lambda types differ only in a ^, but number() has different results. If the
+    // type arguments counted as equal, this union would be stored in place.
+    let by_arg: UT41ByArg1 =
+      @{(x: UT41Choose[UT41MakesIso]): UT41X trn^ => recover trn UT41X end }
+    let third: Array[((UT41ByArg1, U8) | (UT41ByArg2, U8))] = [
+      (by_arg, 1); (by_arg, 2)]
+    let third_changed = change_by_arg(third)
+    let third_ok =
+      try
+        (third_changed(0)? is (by_arg, U8(1))) and
+          (third_changed(1)? is (by_arg, U8(2)))
+      else
+        false
+      end
+
+    out.push("union-of-tuples-with-iftype-guard-about-ephemerality",
+      ", ".join([first_ok; second_ok; third_ok].values()))
+
+    let by_iso: (UT41ByIso, UT41X) =
+      (@{(x: UT41HasU8): U8 => x.number() + 1 }, UT41X)
+    let by_unique: (UT41ByUnique, UT41X) =
+      (@{(x: UT41HasString): U8 => x.number().size().u8() }, UT41X)
+    out.push("union-of-tuples-with-iftype-guard-about-ephemerality",
+      which(by_iso) + ", " + which(by_unique))
+
+  fun which(x: UT41Either): String =>
+    match x
+    | (let f: @{(UT41HasU8): U8}, let _: UT41X ref) =>
+      "U8 " + f(UT41Five).string()
+    | (let f: @{(UT41HasString): U8}, let _: UT41X tag) =>
+      "String " + f(UT41Text).string()
+    end
+
+  fun change(a: Array[((UT41Wide, U8) | (UT41Narrow, U8))])
+    : Array[((UT41Wide, U8) | (UT41Same, U8))]
+  =>
+    a
+
+  fun change_deep(a: Array[((U8, UT41DeepNarrow) | (U8, UT41DeepWide))])
+    : Array[((U8, UT41DeepWide) | (U8, UT41DeepNarrow) | (U8, UT41DeepUnique))]
+  =>
+    a
+
+  fun change_by_arg(a: Array[((UT41ByArg1, U8) | (UT41ByArg2, U8))])
+    : Array[((UT41ByArg3, U8) | (UT41ByArg2, U8))]
+  =>
+    a
