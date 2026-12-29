@@ -2094,7 +2094,7 @@ static void refer_to_capture(pass_opt_t* opt, ast_t* ast, ast_t* c_id,
 // nested in it, defines. If not, sets `renamed` to whether it is also a field
 // of the literal that isn't visible at `site`, so that a capture of it needs
 // another name.
-static bool literal_defines(capture_scan_t* scan, ast_t* site,
+static bool literal_defines(pass_opt_t* opt, capture_scan_t* scan, ast_t* site,
   const char* name, bool* renamed)
 {
   ast_t* def = ast_get(site, name);
@@ -2103,7 +2103,7 @@ static bool literal_defines(capture_scan_t* scan, ast_t* site,
   if((def != NULL) && !*renamed)
     return true;
 
-  if(scan->in_nested_literal && literal_declares_at(site, NULL, name))
+  if(scan->in_nested_literal && literal_declares_at(opt, site, NULL, name))
     return true;
 
   // An inherited method blocks capturing, as a declared one does.
@@ -2228,7 +2228,7 @@ static bool capture_by_name(pass_opt_t* opt, capture_scan_t* scan,
 
   bool renamed;
 
-  if(literal_defines(scan, ast, name, &renamed))
+  if(literal_defines(opt, scan, ast, name, &renamed))
     return true;
 
   // A variable that a field initialiser consumes is a parameter of create,
@@ -2370,7 +2370,7 @@ static bool refer_to_consumed_path(pass_opt_t* opt, capture_scan_t* scan,
   // its first name.
   bool renamed;
 
-  if(literal_defines(scan, root_id, ast_name(root_id), &renamed))
+  if(literal_defines(opt, scan, root_id, ast_name(root_id), &renamed))
     return false;
 
   BUILD(ref, ast_parent(root_id),
@@ -3443,7 +3443,7 @@ static bool lambda_name_captures_outer(pass_opt_t* opt, ast_t* lambda,
   if(is_name_dontcare(name) || (name == stringtab(opt->strtab, "create")))
     return false;
 
-  if(literal_declares_at(site, ast_parent(lambda), name))
+  if(literal_declares_at(opt, site, ast_parent(lambda), name))
     return false;
 
   ast_t* refdef = ast_get(lambda, name);

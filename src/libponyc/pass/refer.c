@@ -1924,21 +1924,72 @@ static bool refer_lambda_capture(pass_opt_t* opt, ast_t* ast)
   return true;
 }
 
-// The part of `init`, a field initialiser or the body of a method or a lambda,
-// that holds every place where the local `decl` is visible: the nearest node
-// around `decl` that has a scope in the parser's tree, or a `for` or `with`.
-// For a local in the body of a `match` case that an earlier case shares, the
-// part is the cases of the `match`, because sugar_case (pass/sugar.c) copies
-// the shared body into each earlier case that has none. This function sees an
-// actor literal's field initialisers, and the bodies in a nested literal,
-// before sugar and the scope pass run on them. Those passes may make the
-// local's scope smaller than this part, but sugar_for, sugar_with,
-// sugar_match_capture, sugar_case (pass/sugar.c) and scope_subexpr
-// (pass/scope.c) keep it inside. If a local were visible outside this part, a
-// use of it there would become a capture of the outer variable of that name.
-static ast_t* local_region(ast_t* init, ast_t* decl)
+// The names of a `for`, a `with` or a `match` case that `decl` is one of, or
+// `decl` itself if it's none of those. Their tuples aren't sub-expressions.
+static ast_t* bound_names(ast_t* decl)
 {
-  for(ast_t* p = ast_parent(decl); p != init; p = ast_parent(p))
+  ast_t* names = decl;
+  ast_t* p = ast_parent(decl);
+
+  while((ast_id(p) == TK_TUPLE) ||
+    ((ast_id(p) == TK_SEQ) && (ast_childcount(p) == 1)))
+  {
+    names = p;
+    p = ast_parent(p);
+  }
+
+  if(ast_child(p) != names)
+    return decl;
+
+  switch(ast_id(p))
+  {
+    case TK_FOR:
+    case TK_CASE:
+      return names;
+
+    case TK_SEQ:
+      // Each binding of a `with` is a sequence of the names and the value.
+      p = ast_parent(p);
+      return ((ast_id(p) == TK_SEQ) && (ast_id(ast_parent(p)) == TK_WITH) &&
+        (ast_child(ast_parent(p)) == p)) ? names : decl;
+
+    default:
+      return decl;
+  }
+}
+
+// The part of a `with` where the local `decl`, declared in its `names` (the
+// bindings with their initialisers), is visible. sugar_with (pass/sugar.c)
+// evaluates every initialiser before it declares any of the bindings.
+static ast_t* with_names_region(ast_t* names, ast_t* decl)
+{
+  for(ast_t* p = ast_child(names); p != NULL; p = ast_sibling(p))
+  {
+    ast_t* init = ast_childidx(p, 1);
+
+    if(ast_is_within(decl, init))
+      return init;
+  }
+
+  return ast_sibling(names);
+}
+
+// The part of `init`, a field initialiser or the body of a method or a lambda,
+// where the local `decl` is visible. That's the nearest node around `decl` that
+// has a scope in the parser's tree or that ends its locals (scope_ends_locals,
+// pass/scope.c). A binding of a `for` or a `with` is visible in the body. For a
+// local in the body of a `match` case that an earlier case shares, the part is
+// the cases of the `match`, because sugar_case copies the shared body into each
+// earlier case that has none. This function sees some of the code before sugar
+// and the scope pass run on it, so it has to match what pass/sugar.c does. If a
+// local were visible outside this part, a use of it there would become a
+// capture of the outer variable of that name. If the part were too large, a
+// valid use of the outer variable would be an error.
+static ast_t* local_region(pass_opt_t* opt, ast_t* init, ast_t* decl)
+{
+  ast_t* child = bound_names(decl);
+
+  for(ast_t* p = ast_parent(child); p != init; child = p, p = ast_parent(p))
   {
     if(ast_id(p) == TK_CASE)
     {
@@ -1949,14 +2000,23 @@ static ast_t* local_region(ast_t* init, ast_t* decl)
         return ast_parent(p);
     }
 
-    if(ast_has_scope(p))
+    if(ast_has_scope(p) || scope_ends_locals(opt, p))
       return p;
 
     switch(ast_id(p))
     {
       case TK_FOR:
+        return (child == ast_child(p)) ? ast_childidx(p, 2) : child;
+
       case TK_WITH:
-        return p;
+        return (child == ast_child(p)) ? with_names_region(child, decl) : child;
+
+      case TK_ASSIGN:
+        // sugar_update makes an argument of the value in `x(i) = value`.
+        if((ast_id(ast_child(p)) == TK_CALL) && (child == ast_childidx(p, 1)))
+          return child;
+
+        break;
 
       default: {}
     }
@@ -1970,8 +2030,8 @@ static ast_t* local_region(ast_t* init, ast_t* decl)
 // be visible anywhere in its local_region. A lambda capture is visible in the
 // values of the lambda's later captures. Doesn't look in a nested object
 // literal, or in a lambda apart from its captures.
-static bool declares_local_at(ast_t* init, ast_t* ast, ast_t* site,
-  const char* name)
+static bool declares_local_at(pass_opt_t* opt, ast_t* init, ast_t* ast,
+  ast_t* site, const char* name)
 {
   switch(ast_id(ast))
   {
@@ -1980,7 +2040,7 @@ static bool declares_local_at(ast_t* init, ast_t* ast, ast_t* site,
 
     case TK_LAMBDA:
     case TK_BARELAMBDA:
-      return declares_local_at(init, ast_childidx(ast, 4), site, name);
+      return declares_local_at(opt, init, ast_childidx(ast, 4), site, name);
 
     case TK_LAMBDACAPTURES:
       for(ast_t* c = ast_child(ast); c != NULL; c = ast_sibling(c))
@@ -1995,7 +2055,7 @@ static bool declares_local_at(ast_t* init, ast_t* ast, ast_t* site,
           }
         }
 
-        if(declares_local_at(init, ast_childidx(c, 2), site, name))
+        if(declares_local_at(opt, init, ast_childidx(c, 2), site, name))
           return true;
       }
 
@@ -2005,7 +2065,7 @@ static bool declares_local_at(ast_t* init, ast_t* ast, ast_t* site,
     case TK_LET:
     case TK_MATCH_CAPTURE:
       if((ast_name(ast_child(ast)) == name) &&
-        ast_is_within(site, local_region(init, ast)))
+        ast_is_within(site, local_region(opt, init, ast)))
         return true;
 
       break;
@@ -2015,7 +2075,7 @@ static bool declares_local_at(ast_t* init, ast_t* ast, ast_t* site,
 
   for(ast_t* child = ast_child(ast); child != NULL; child = ast_sibling(child))
   {
-    if(declares_local_at(init, child, site, name))
+    if(declares_local_at(opt, init, child, site, name))
       return true;
   }
 
@@ -2074,8 +2134,8 @@ static bool literal_inherits_method(ast_t* literal, const char* name)
 // literal `literal`, may be something the literal declares: an earlier field, a
 // local or lambda capture of the initialiser that may be visible at `site` or,
 // in an actor literal, a method that the literal declares or inherits.
-static bool literal_field_init_declares(ast_t* literal, ast_t* field,
-  ast_t* site, const char* name)
+static bool literal_field_init_declares(pass_opt_t* opt, ast_t* literal,
+  ast_t* field, ast_t* site, const char* name)
 {
   bool is_actor = object_literal_is_actor(literal);
 
@@ -2084,7 +2144,7 @@ static bool literal_field_init_declares(ast_t* literal, ast_t* field,
 
   ast_t* init = ast_childidx(field, 2);
 
-  if(declares_local_at(init, init, site, name))
+  if(declares_local_at(opt, init, init, site, name))
     return true;
 
   // An inherited method is visible in the initialiser, as a declared one is.
@@ -2105,20 +2165,21 @@ static bool params_declare(ast_t* params, const char* name)
 // Whether `name`, used at `site` in the body of `method` of the object literal
 // `literal`, may be something the literal declares: a field, a method that it
 // declares or inherits, a parameter, or a local that may be visible at `site`.
-static bool literal_method_declares(ast_t* literal, ast_t* method,
-  ast_t* site, const char* name)
+static bool literal_method_declares(pass_opt_t* opt, ast_t* literal,
+  ast_t* method, ast_t* site, const char* name)
 {
   ast_t* body = ast_childidx(method, 7);
   return params_declare(ast_childidx(method, 3), name) ||
     literal_member_declares(literal, NULL, true, name) ||
-    declares_local_at(body, body, site, name) ||
+    declares_local_at(opt, body, body, site, name) ||
     literal_inherits_method(literal, name);
 }
 
 // Whether `name`, used at `site` in the body of `lambda`, may be something the
 // lambda declares: its method, a parameter, a capture, or a local that may be
 // visible at `site`.
-static bool lambda_body_declares(ast_t* lambda, ast_t* site, const char* name)
+static bool lambda_body_declares(pass_opt_t* opt, ast_t* lambda, ast_t* site,
+  const char* name)
 {
   AST_GET_CHILDREN(lambda, cap, method_id, t_params, params, captures, ret,
     raises, body);
@@ -2135,10 +2196,11 @@ static bool lambda_body_declares(ast_t* lambda, ast_t* site, const char* name)
       return true;
   }
 
-  return declares_local_at(body, body, site, name);
+  return declares_local_at(opt, body, body, site, name);
 }
 
-bool literal_declares_at(ast_t* site, ast_t* outermost, const char* name)
+bool literal_declares_at(pass_opt_t* opt, ast_t* site, ast_t* outermost,
+  const char* name)
 {
   ast_t* child = NULL;
 
@@ -2155,7 +2217,7 @@ bool literal_declares_at(ast_t* site, ast_t* outermost, const char* name)
         ast_t* literal = ast_parent(ast_parent(p));
 
         if((ast_id(literal) == TK_OBJECT) && (child == ast_childidx(p, 7)) &&
-          literal_method_declares(literal, p, site, name))
+          literal_method_declares(opt, literal, p, site, name))
           return true;
 
         break;
@@ -2163,7 +2225,7 @@ bool literal_declares_at(ast_t* site, ast_t* outermost, const char* name)
 
       case TK_LAMBDA:
         if((child == ast_childidx(p, 7)) &&
-          lambda_body_declares(p, site, name))
+          lambda_body_declares(opt, p, site, name))
           return true;
 
         break;
@@ -2175,7 +2237,7 @@ bool literal_declares_at(ast_t* site, ast_t* outermost, const char* name)
         ast_t* literal = ast_parent(ast_parent(p));
 
         if((ast_id(literal) == TK_OBJECT) &&
-          literal_field_init_declares(literal, p, site, name))
+          literal_field_init_declares(opt, literal, p, site, name))
           return true;
 
         break;
@@ -2192,10 +2254,11 @@ bool literal_declares_at(ast_t* site, ast_t* outermost, const char* name)
 // literal `literal` or of a literal nested in one, is a variable from outside
 // `literal`: a local, a parameter, a match capture, a capture of an enclosing
 // lambda or a field of the enclosing object.
-static bool is_outer_variable_in_field_init(ast_t* literal, ast_t* consume,
-  const char* name)
+static bool is_outer_variable_in_field_init(pass_opt_t* opt, ast_t* literal,
+  ast_t* consume, const char* name)
 {
-  if(is_name_dontcare(name) || literal_declares_at(consume, literal, name))
+  if(is_name_dontcare(name) ||
+    literal_declares_at(opt, consume, literal, name))
     return false;
 
   ast_t* def = ast_get(literal, name);
@@ -2263,7 +2326,7 @@ static void add_consuming_captures_in(pass_opt_t* opt, ast_t* literal,
       if(path == NULL)
         break;
 
-      if(!is_outer_variable_in_field_init(literal, ast, ast_name(root)) ||
+      if(!is_outer_variable_in_field_init(opt, literal, ast, ast_name(root)) ||
         (find_consuming_capture(opt, members, path) != NULL))
         return;
 

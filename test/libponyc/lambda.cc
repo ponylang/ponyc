@@ -12328,6 +12328,110 @@ TEST_F(LambdaTest,
   DO(test_compile(src, "verify"));
 }
 
+// The field initialiser declares a `b` too, but it isn't visible where the
+// outer one is consumed. So the literal takes the outer variable, and the
+// method can't use it afterward.
+TEST_F(LambdaTest, ActorObjectLiteralFieldInitConsumeBesideALocalOfThatName)
+{
+  const char* inits[] = {
+    "for b in many(consume b).values() do None end",
+    "for (k, b) in [as (U64, U64): (1, 2)].values() do None else\n"
+    "          many(consume b) end",
+    "for (k, b) in ([as U64: 1].values(), many(consume b).values()) do\n"
+    "          None end",
+    "with b = kept(consume b) do None end",
+    "with b = Buf, k = kept(consume b) do None end",
+    "with (k, b) = (Buf, kept(consume b)) do None end",
+    "two((let b: U64 = 1; b), kept(consume b).size())",
+    "match (let b: U64 = 1; b) | 1 => kept(consume b).size() end",
+    "{()(k = (let b: U64 = 1; b)) => None}; kept(consume b)",
+    "object\n"
+    "          let k: None =\n"
+    "            (for b in many(consume b).values() do None end; None)\n"
+    "          fun tag many(b': Buf iso): Array[U64] => [1]\n"
+    "          be go() => None end"
+  };
+
+  for(const char* init : inits)
+  {
+    std::string src = std::string(
+      "class Buf\n"
+      "  new create() => None\n"
+      "  fun size(): U64 => 0\n"
+      "  fun dispose() => None\n"
+      "\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    let b: Buf iso = recover Buf end\n"
+      "    let a = object\n"
+      "      let n: None = (") + init + "; None)\n"
+      "      fun tag many(b': Buf iso): Array[U64] => [1]\n"
+      "      fun tag kept(b': Buf iso): Buf ref => consume b'\n"
+      "      fun tag two(x: U64, y: U64): U64 => x\n"
+      "      be go() => None\n"
+      "    end\n";
+    std::string after = src + "    b.size()";
+    SCOPED_TRACE(init);
+    TearDown();
+    SetUp();
+    DO(test_compile(src.c_str(), "verify"));
+    const char* errs[] =
+      {"can't use a consumed local or field in an expression", NULL};
+    DO(test_expected_errors(after.c_str(), "verify", errs));
+  }
+}
+
+// The inner lambda captures the outer `y`, so it can't declare one of its own,
+// although that one isn't visible where the outer one is used.
+TEST_F(LambdaTest, NestedLambdaDeclaresALocalWithTheNameOfACapture)
+{
+  const char* bodies[] = {
+    "for y in y.values() do None end",
+    "for y in [as U64: 1].values() do None else y.values() end",
+    "for (y, k) in (y.values(), y.values()) do None end",
+    "with y = P.made(y) do None end",
+    "with y = D, k = P.made(y) do None end",
+    "P.two((let y: U64 = 1; y), y)",
+    "match (let y: U64 = 1; y) | 1 => y.values() end",
+    "Up(0) = (let y: U64 = 1; y); y.values()",
+    "Up(0) = let y: U64 = 1; y.values()"
+  };
+
+  const char* literals[] = {
+    "    let l = {() => let m = {() => $B; None }; None }",
+    "    let l: (this->{(U8): U8} box | {(U16): U16} box) =\n"
+    "      {(x) => $B; let z: U16 = x; z } box"
+  };
+
+  for(const char* body : bodies)
+  {
+    for(const char* literal : literals)
+    {
+      std::string text = literal;
+      text.replace(text.find("$B"), 2, body);
+      std::string src =
+        "class D\n"
+        "  new create() => None\n"
+        "  fun dispose() => None\n"
+        "\n"
+        "primitive Up\n"
+        "  fun update(i: U64, value: U64) => None\n"
+        "\n"
+        "primitive P\n"
+        "  fun made(a: Array[U64] val): D => D\n"
+        "  fun two(x: U64, a: Array[U64] val) => None\n"
+        "\n"
+        "class C\n"
+        "  fun box f() =>\n"
+        "    let y: Array[U64] val = recover val [1; 2] end\n" + text + "\n";
+      SCOPED_TRACE(src);
+      TearDown();
+      SetUp();
+      TEST_ERRORS_1(src.c_str(), "can't reuse name 'y'");
+    }
+  }
+}
+
 TEST_F(LambdaTest,
   ActorObjectLiteralFieldInitConsumeOfWhileConditionLocalIsNotACapture)
 {

@@ -58,6 +58,16 @@ ast_result_t pass_scope(ast_t** astp, pass_opt_t* options);
 ast_result_t scope_narrowings(pass_opt_t* opt, ast_t* ast);
 
 /**
+ * Whether ast is a sub-expression sequence that isn't the left side of an
+ * assignment. A local declared in it is only visible in it. The names of a
+ * `for`, a `with` or a `match` case can be a tuple, and those locals are
+ * visible in the body, although this is true for the tuple's elements. Before
+ * sugar, this is false for the iterator of a `for`, an initialiser of a `with`
+ * and the value of an update like `x(i) = value`.
+ */
+bool scope_ends_locals(pass_opt_t* opt, ast_t* ast);
+
+/**
  * Whether ast is the scope that the scope pass makes for a sub-expression, a
  * field initialiser or a capture value. The names of the locals declared in
  * such a scope end with it. False for a scope that the parser makes, such as
