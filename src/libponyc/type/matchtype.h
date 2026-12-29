@@ -238,10 +238,10 @@ typedef member_check_t (*member_check_fn)(ast_t* operand, ast_t* member,
  * The caller writes out the aliases of unions in the pattern (see
  * typealias_flatten()), so that their members can cover others and be covered.
  *
- * No member covers another when operand is or holds a type parameter that can
- * be any type, and the bound of a type parameter in the pattern isn't used when
- * operand is or holds any type parameter. One in the type arguments of a class
- * or a trait doesn't count.
+ * When operand is or holds a type parameter that can be any type, no member
+ * covers another, and the bound of a type parameter in the pattern isn't used.
+ * A type parameter in operand that is only in the type arguments of a class or
+ * a trait doesn't count.
  */
 member_check_t matchtype_check_members(ast_t* operand, ast_t* pattern,
   member_check_fn check, void* arg, ast_t** failed, pass_opt_t* opt);

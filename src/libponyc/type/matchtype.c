@@ -1125,6 +1125,9 @@ typedef struct union_check_t
   // A copy of the type that the last call of type_check failed on, or NULL. The
   // error report names it instead of the member that it is a part of.
   ast_t* failed;
+
+  // Whether a part of `operand` can be any type, or -1 if that isn't known yet.
+  int any_type_part;
 } union_check_t;
 
 static void union_check_init(union_check_t* u, ast_t* operand, ast_t* pattern,
@@ -1141,6 +1144,7 @@ static void union_check_init(union_check_t* u, ast_t* operand, ast_t* pattern,
   u->arg = arg;
   u->opt = opt;
   u->failed = NULL;
+  u->any_type_part = -1;
   memset(u->members, 0, u->count * sizeof(member_t));
 
   for(size_t i = 0; i < u->count; i++)
@@ -1239,8 +1243,8 @@ static bool type_covered(union_check_t* u, ast_t* type, bool* stopped,
 static bool typeparam_tuples_match(ast_t* operand, ast_t* pattern,
   errorframe_t* errorf, pass_opt_t* opt);
 
-static member_check_t type_check(union_check_t* u, ast_t* type, bool open,
-  bool in_bound, size_t* budget, match_indet_t* pair);
+static member_check_t type_check(union_check_t* u, ast_t* type, bool in_bound,
+  size_t* budget, match_indet_t* pair);
 
 // How many choices are left for the walk_bound_choices call in progress. The
 // calls inside it use the same count. With a limit for each call, the time
@@ -1688,16 +1692,6 @@ static ast_t* bound_choices_union(ast_t* bound, ast_t* view, bool* limited,
   return types;
 }
 
-// Whether a type parameter in a pattern can pass because each type in its bound
-// does (see denied_type_check). That is wrong if `operand` has a type parameter
-// too. With [A: (Y val | Y ref), B: (A | X val)], the check accepts an A for
-// the A in the bound of B. But when A is bound to (Y val | Y ref), B can be
-// bound to Y ref, and then a Y val would be captured as a Y ref.
-static bool can_open_pattern(ast_t* operand)
-{
-  return !has_typeparam_part(operand, PART_TYPEPARAM);
-}
-
 typedef struct choice_check_t
 {
   union_check_t* u;
@@ -1713,7 +1707,7 @@ static bool check_choice(ast_t* type, ast_t* narrowed, bool last, void* arg,
   choice_check_t* c = (choice_check_t*)arg;
   bool failed = c->u->failed != NULL;
   match_indet_t pair = {false, NULL, NULL};
-  member_check_t r = type_check(c->u, type, true, true, c->budget, &pair);
+  member_check_t r = type_check(c->u, type, true, c->budget, &pair);
 
   if((r != MEMBER_PASS) && (narrowed != NULL))
   {
@@ -1724,7 +1718,7 @@ static bool check_choice(ast_t* type, ast_t* narrowed, bool last, void* arg,
     }
 
     match_indet_clear(&pair);
-    r = type_check(c->u, narrowed, true, true, c->budget, &pair);
+    r = type_check(c->u, narrowed, true, c->budget, &pair);
   }
 
   if((r == MEMBER_FAIL) && !last)
@@ -1791,19 +1785,30 @@ static member_check_t bound_check(union_check_t* u, ast_t* type, ast_t* bound,
   if(view == NULL)
     return MEMBER_FAIL;
 
-  member_check_t r = type_check(u, view, true, true, budget, pair);
+  member_check_t r = type_check(u, view, true, budget, pair);
   ast_free_unattached(view);
   return r;
 }
 
+// Whether the operand is or holds a type parameter that can be any type. The
+// bound of a type parameter in the pattern isn't used then: whether the match
+// is safe depends on the type arguments (see typeparam_bound_allows_any_type).
+static bool operand_can_be_any_type(union_check_t* u)
+{
+  if(u->any_type_part < 0)
+    u->any_type_part = has_typeparam_part(u->operand, PART_OPEN_TYPEPARAM);
+
+  return u->any_type_part != 0;
+}
+
 // The result for `type`, which didn't pass its own check: `r` is that result.
-// `type` passes if a member of `u` covers it. When `open` is set, a type
-// parameter or a viewpoint on one also passes if each type in its bound does
-// (see bound_check) and typeparam_tuples_match is true for it. `indet` has the
-// pair that `r` rests on, and gets the one that the new result rests on.
-// `budget` counts down the bounds.
+// `type` passes if a member of `u` covers it. If no part of the operand can be
+// any type, a type parameter or a viewpoint on one also passes if each type in
+// its bound does (see bound_check) and typeparam_tuples_match is true for it.
+// `indet` has the pair that `r` rests on, and gets the one that the new result
+// rests on. `budget` counts down the bounds.
 static member_check_t denied_type_check(union_check_t* u, ast_t* type,
-  member_check_t r, bool open, size_t* budget, match_indet_t* indet)
+  member_check_t r, size_t* budget, match_indet_t* indet)
 {
   bool stopped = false;
 
@@ -1813,7 +1818,7 @@ static member_check_t denied_type_check(union_check_t* u, ast_t* type,
   ast_t* param = viewpoint_right_end(type);
   ast_t* bound = NULL;
 
-  if(open && (ast_id(param) == TK_TYPEPARAMREF) &&
+  if((ast_id(param) == TK_TYPEPARAMREF) && !operand_can_be_any_type(u) &&
     typeparam_tuples_match(u->operand, type, NULL, u->opt))
     bound = known_bound(param, u->opt);
 
@@ -1836,16 +1841,16 @@ static member_check_t denied_type_check(union_check_t* u, ast_t* type,
 }
 
 // Checks each type that `type`, a member of the pattern that `u` is for, can
-// be: the members of a union, what an alias stands for and, when `open` is set,
-// the bound of a type parameter. Such a type passes if it passes the check
-// itself or by denied_type_check.
+// be: the members of a union and what an alias stands for. Such a type passes
+// if it passes the check itself or by denied_type_check, which can also check
+// the bound of a type parameter.
 //
 // `in_bound` is whether `type` comes from the bound of a type parameter. A
 // match with it that stopped before it decided doesn't pass, because the match
 // with a type argument can decide otherwise. `pair` gets the first pair that
 // the result rests on. See denied_type_check for `budget`.
-static member_check_t type_check(union_check_t* u, ast_t* type, bool open,
-  bool in_bound, size_t* budget, match_indet_t* pair)
+static member_check_t type_check(union_check_t* u, ast_t* type, bool in_bound,
+  size_t* budget, match_indet_t* pair)
 {
   if(ast_id(type) == TK_UNIONTYPE)
   {
@@ -1854,7 +1859,7 @@ static member_check_t type_check(union_check_t* u, ast_t* type, bool open,
     for(ast_t* child = ast_child(type);
       (child != NULL) && (acc != MEMBER_FAIL); child = ast_sibling(child))
     {
-      member_check_t r = type_check(u, child, open, in_bound, budget, pair);
+      member_check_t r = type_check(u, child, in_bound, budget, pair);
 
       if(r != MEMBER_PASS)
         acc = r;
@@ -1877,7 +1882,7 @@ static member_check_t type_check(union_check_t* u, ast_t* type, bool open,
 
     // Flattening removes repeated aliases, so each one is checked once.
     ast_t* flat = typealias_flatten(unfolded);
-    member_check_t r = type_check(u, (flat != NULL) ? flat : unfolded, open,
+    member_check_t r = type_check(u, (flat != NULL) ? flat : unfolded,
       in_bound, budget, pair);
     ast_free_unattached(flat);
     ast_free_unattached(unfolded);
@@ -1902,7 +1907,7 @@ static member_check_t type_check(union_check_t* u, ast_t* type, bool open,
   }
 
   if(r != MEMBER_PASS)
-    r = denied_type_check(u, type, r, open, budget, &indet);
+    r = denied_type_check(u, type, r, budget, &indet);
 
   // For a type parameter, `failed` can already hold a type from its bound.
   if((r == MEMBER_FAIL) && (u->failed == NULL))
@@ -1915,8 +1920,6 @@ static member_check_t type_check(union_check_t* u, ast_t* type, bool open,
 member_check_t matchtype_check_members(ast_t* operand, ast_t* pattern,
   member_check_fn check, void* arg, ast_t** failed, pass_opt_t* opt)
 {
-  bool can_cover = !has_typeparam_part(operand, PART_OPEN_TYPEPARAM);
-  bool open = can_open_pattern(operand);
   size_t budget = MAX_CHECK_STEPS;
   member_check_t acc = MEMBER_PASS;
 
@@ -1930,10 +1933,10 @@ member_check_t matchtype_check_members(ast_t* operand, ast_t* pattern,
   {
     member_check_t r = member_check(&u, m, member);
 
-    if((r != MEMBER_PASS) && can_cover)
+    if((r != MEMBER_PASS) && !operand_can_be_any_type(&u))
     {
       match_indet_t ignored = {false, NULL, NULL};
-      r = denied_type_check(&u, member, r, open, &budget, &ignored);
+      r = denied_type_check(&u, member, r, &budget, &ignored);
       match_indet_clear(&ignored);
     }
 
@@ -2179,19 +2182,18 @@ static bool denied_member_passes(union_match_t* u, member_t* m, ast_t* member,
         w->opt);
   }
 
-  bool open = can_open_pattern(w->operand);
-
   // Without an alias or a type parameter to take apart, the result is the same.
   if((u->flat_pattern == NULL) &&
     (ast_id(member) != TK_TYPEALIASREF) &&
-    (!open || (ast_id(viewpoint_right_end(member)) != TK_TYPEPARAMREF)))
+    ((ast_id(viewpoint_right_end(member)) != TK_TYPEPARAMREF) ||
+      operand_can_be_any_type(w)))
     return false;
 
   match_indet_t parts = {false, NULL, NULL};
   union_check_t* c = (u->flat_pattern != NULL) ? &u->flat : w;
   ast_free_unattached(c->failed);
   c->failed = NULL;
-  member_check_t r = type_check(c, member, open, false, &u->budget, &parts);
+  member_check_t r = type_check(c, member, false, &u->budget, &parts);
 
   if(r == MEMBER_PASS)
   {
