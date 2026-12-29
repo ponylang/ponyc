@@ -50,16 +50,24 @@ typedef enum
  * capabilities inside its type arguments.
  *
  * Only OVERLAP_NO is a proof: no instantiation lets one value have both types.
- * OVERLAP_MAYBE means the check found no proof. OVERLAP_INDETERMINATE means the
- * check stopped before it found one. It stops at the guard on expansive cycles,
- * at the subtype check's guard on a pair that it was given, at the depth limit
- * on nested calls, at a work limit that a test sets, and at the work budget,
- * which is a fixed number of counted operations. It also stops when it can't
- * key a definition, because two definitions have the same key or an anonymous
- * definition's method is no longer in its type. A correct compiler gives
- * neither of these two. The budget counts the check's own work and a fixed
- * number of operations for each part it gives to the subtype check, not the
- * work of the subtype check.
+ * OVERLAP_MAYBE means the check found no proof. OVERLAP_INDETERMINATE means
+ * the check stopped before it found one. It stops at the guard on expansive
+ * cycles, at the subtype check's guard on a pair that it was given, at the
+ * limit on how many types it records for one type parameter before it leaves
+ * out a recursive one, at the depth limit on nested calls, at a work limit
+ * that a test sets, and at the work budget, which is a fixed number of counted
+ * operations. It also stops when it can't key a definition, because two
+ * definitions have the same key or an anonymous definition's method is no
+ * longer in its type. A correct compiler gives neither of these two. The
+ * budget counts the check's own work and a fixed number of operations for each
+ * part it gives to the subtype check, not the work of the subtype check.
+ *
+ * If the check finds no proof, it can run a second time, with a new budget.
+ * The second run leaves out the recursive types, those in which a type
+ * parameter occurs in a type that it must be equal to, as in `A = (U8 |
+ * Wrap[A])`. They can lead to more proofs, but also to a limit. The result is
+ * OVERLAP_NO if either run proves it, and otherwise the result of the first
+ * run.
  *
  * An `iftype` or a guard narrows a type parameter. If one of the two types
  * names the narrowed type parameter, its constraint holds for the type
@@ -98,18 +106,20 @@ typedef enum
  * call can stop at a different point. ponylang/ponyc#8131 tracks replacing
  * the limits that such a stop depends on.
  *
- * A call that neither guard, the depth limit, a work limit nor the budget
- * stops gives the same result in every such order and naming, with two
- * exceptions. First, when the types force a type parameter into an
- * equation in which it occurs in its own binding or link, through a type
- * argument, a union or an intersection, such as `A = Wrap[B]` and
- * `B = Box[A]`, or `A = (B | U8)` and `A = B`, the check refuses the binding
- * or link that it meets second. Which one that is follows names, so renaming
- * a method can change NO into MAYBE (ponylang/ponyc#8142). Both results are
- * sound. Second, where the compiler builds different definitions, as the
- * exception above for ponylang/ponyc#8111 says, the check compares what it
- * receives, and the result can follow it. Both results are sound for the types
- * the check receives.
+ * A call that neither guard, the limit on recursive types, the depth limit, a
+ * work limit nor the budget stops gives the same result in every such order
+ * and naming, with three exceptions. First, when the types name a type
+ * parameter of a method that the check compares, a renaming can change NO into
+ * MAYBE (ponylang/ponyc#9342). Second, a renaming can also change NO into
+ * MAYBE when the check tries one of several ways for a pair to hold, such as a
+ * member of a union, an entry of a provides list or one of the specializations
+ * of a method, and that way fixes a type parameter or makes two of them equal,
+ * and then leads back to a pair that the check is still comparing
+ * (ponylang/ponyc#9352). NO and MAYBE are both sound there. Third, where the
+ * compiler builds different definitions, as the exception above for
+ * ponylang/ponyc#8111 says, the check compares what it receives, and the
+ * result can follow it. Both results are sound for the types the check
+ * receives.
  *
  * Only OVERLAP_NO may let a caller skip a check or report that a match can
  * never happen. A caller that reports an error without a proof tells
@@ -162,8 +172,8 @@ size_t overlap_occurs_visit_count(void);
 /**
  * The number of steps in progress that the last could_overlap call on this
  * thread counted when it examined them to find a repeated step or to stop a
- * growing chain of steps, or when a remembered result added them to what a step
- * depends on. For tests of how the work of could_overlap grows.
+ * growing chain of steps, or when a remembered result added them to what a
+ * step depends on. For tests of how the work of could_overlap grows.
  */
 size_t overlap_scan_count(void);
 
@@ -175,19 +185,23 @@ size_t overlap_scan_count(void);
 size_t overlap_node_count(void);
 
 /**
- * Stop each later could_overlap call on this thread once the sum of the five
- * counts above passes `limit`, returning OVERLAP_INDETERMINATE. The limit
- * counts operations, not time. The work budget still applies, so a limit above
- * it has no effect. 0 removes the limit and leaves the budget. For tests.
+ * Stop each run of a later could_overlap call on this thread once the run
+ * counts more than `limit` operations. A run that stops gives
+ * OVERLAP_INDETERMINATE. The limit counts operations, not time. The five
+ * counts above are the sums of the runs of a call. The work budget still
+ * applies, so a limit above it has no effect. 0 removes the limit and leaves
+ * the budget. For tests.
  */
 void overlap_set_work_limit(size_t limit);
 
 /**
- * Whether the last could_overlap call on this thread stopped because it
- * reached the work limit, the work budget or the depth limit, or because it
- * couldn't key a definition: two definitions had the same key, or an
- * anonymous definition's method was no longer in its type. A correct
- * compiler gives neither. For tests.
+ * Whether a run of the last could_overlap call on this thread stopped because
+ * it reached the work limit, the work budget or the depth limit, or because it
+ * couldn't key a definition: two definitions had the same key, or an anonymous
+ * definition's method was no longer in its type. A correct compiler gives
+ * neither. False when the result is OVERLAP_MAYBE, which comes from a first
+ * run that none of these stopped, even if one of them stopped the second run.
+ * For tests.
  */
 bool overlap_limit_hit(void);
 
