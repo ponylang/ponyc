@@ -622,9 +622,7 @@ static bool is_constraint_member(ast_t* type)
     (ast_childidx(parent, 1) == type);
 }
 
-// Whether a type that has AST_FLAG_NOT_CONSTRUCTABLE keeps it in the place of
-// `type`. In other places, it would make two types different that are the same.
-static bool keeps_not_constructable(ast_t* type)
+bool keeps_not_constructable(ast_t* type)
 {
   return is_alias_typearg(type) || is_constraint_member(type);
 }
@@ -636,12 +634,14 @@ static bool gets_not_constructable(ast_t* ref, ast_t* typearg)
   ast_t* def = (ast_t*)ast_data(ref);
 
   // This is part of the expansion of an alias, so the type argument was written
-  // for the alias.
+  // for the alias. With the flag, `ref` took the place of a union.
   if(is_alias_typeparam(def))
-    return ast_checkflag(typearg, AST_FLAG_NOT_CONSTRUCTABLE) &&
+    return (ast_checkflag(ref, AST_FLAG_NOT_CONSTRUCTABLE) ||
+      ast_checkflag(typearg, AST_FLAG_NOT_CONSTRUCTABLE)) &&
       keeps_not_constructable(ref);
 
-  // With the flag, `ref` itself took the place of another type parameter.
+  // With the flag, `ref` itself took the place of another type parameter or of
+  // a union.
   return is_alias_typearg(ref) &&
     (ast_checkflag(ref, AST_FLAG_NOT_CONSTRUCTABLE) || !is_constructable(def));
 }
@@ -733,6 +733,45 @@ const char* find_dangling_default_ref(ast_t* ast, ast_t* typeparams,
   return NULL;
 }
 
+// Whether `reified`, the default of `typeparam` with these type arguments, gets
+// AST_FLAG_NOT_CONSTRUCTABLE. It isn't in the type arguments of the alias yet,
+// so nothing else can see that it will be one.
+static bool default_is_not_constructable(ast_t* typeparam, ast_t* reified,
+  ast_t* typeparams, ast_t* typeargs)
+{
+  if(!is_alias_typeparam(typeparam))
+    return false;
+
+  ast_t* defarg = ast_childidx(typeparam, 2);
+
+  if((ast_id(defarg) == TK_UNIONTYPE) ||
+    ast_checkflag(defarg, AST_FLAG_WRITTEN_AS_UNION))
+    return ast_id(reified) != TK_UNIONTYPE;
+
+  if(ast_id(defarg) != TK_TYPEPARAMREF)
+    return false;
+
+  ast_t* typearg = find_typearg(defarg, typeparams, typeargs);
+  return (typearg != NULL) &&
+    ast_checkflag(typearg, AST_FLAG_NOT_CONSTRUCTABLE);
+}
+
+// Reifies `defarg`, a reference to an alias that is the default of an alias's
+// type parameter. AST_FLAG_NOT_CONSTRUCTABLE only stays on a type in a place
+// where it counts, so this does it in the type arguments of an alias.
+static ast_t* reify_alias_default(ast_t* defarg, ast_t* typeparams,
+  ast_t* typeargs, pass_opt_t* opt)
+{
+  ast_t* ref = ast_from(defarg, TK_TYPEALIASREF);
+  ast_t* args = ast_from(defarg, TK_TYPEARGS);
+  ast_add(ref, args);
+  ast_add(args, defarg);
+  reify(args, typeparams, typeargs, opt, false);
+  ast_t* reified = ast_pop(args);
+  ast_free(ref);
+  return reified;
+}
+
 // Reify a type parameter's default against the type arguments decided so far.
 // Sibling references in the default must already be TK_TYPEPARAMREF nodes
 // (via resolve_default_typeargs) so that reify() can substitute them.
@@ -744,7 +783,16 @@ ast_t* reify_default(ast_t* typeparam, ast_t* typeparams,
   if(ast_id(defarg) == TK_NONE)
     return NULL;
 
-  return reify(defarg, typeparams, typeargs_so_far, opt, true);
+  if(is_alias_typeparam(typeparam) && (ast_id(defarg) == TK_TYPEALIASREF))
+    return reify_alias_default(defarg, typeparams, typeargs_so_far, opt);
+
+  ast_t* reified = reify(defarg, typeparams, typeargs_so_far, opt, true);
+
+  if(default_is_not_constructable(typeparam, reified, typeparams,
+    typeargs_so_far))
+    ast_setflag(reified, AST_FLAG_NOT_CONSTRUCTABLE);
+
+  return reified;
 }
 
 bool defaults_supply_all_typeargs(ast_t* typeparams, pass_opt_t* opt)

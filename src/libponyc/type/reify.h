@@ -67,6 +67,13 @@ bool defaults_supply_all_typeargs(ast_t* typeparams, pass_opt_t* opt);
  */
 ast_t* reify_typeparamref_typearg(ast_t* ref, ast_t* typearg, pass_opt_t* opt);
 
+/**
+ * Whether a type that has AST_FLAG_NOT_CONSTRUCTABLE keeps it in the place of
+ * `type`: in a type argument of an alias or a lambda type, and in a constraint.
+ * In other places, it would make two types different that are the same.
+ */
+bool keeps_not_constructable(ast_t* type);
+
 ast_t* reify(ast_t* ast, ast_t* typeparams, ast_t* typeargs, pass_opt_t* opt,
   bool duplicate);
 
