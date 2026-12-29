@@ -989,6 +989,30 @@ bool expr_typeref(pass_opt_t* opt, ast_t** astp)
   if(ast_parent(ast) == NULL)
     return true;
 
+  // An unfold of the alias leaves out members that another member covers, and
+  // the other checks of the receiver use the unfold. They only see a union that
+  // still has more than one member.
+  ast_t* written_union = (ast_id(type) == TK_TYPEALIASREF) ?
+    receiver_written_union(type) : NULL;
+
+  if(written_union != NULL)
+  {
+    ast_t* unfolded = typealias_unfold(type);
+    bool stays_union = (unfolded != NULL) && (ast_id(unfolded) == TK_UNIONTYPE);
+    ast_free_unattached(unfolded);
+
+    if(!stays_union)
+    {
+      ast_error(opt->check.errors, ast,
+        "can't use %s as the receiver of a constructor or a function: it "
+        "stands for a union type", ast_print_type(type, opt->strtab));
+      ast_error_continue(opt->check.errors, written_union,
+        "the union type is here");
+      ast_settype(ast, ast_from(type, TK_ERRORTYPE));
+      return false;
+    }
+  }
+
   switch(ast_id(ast_parent(ast)))
   {
     case TK_QUALIFY:

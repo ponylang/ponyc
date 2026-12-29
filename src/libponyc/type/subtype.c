@@ -11955,6 +11955,141 @@ static bool constructable_if(ast_t* type, ast_t* assumed, bool assumption)
   return ok;
 }
 
+// What a type stands for if it is an alias, or a type parameter of an alias: a
+// type written as a union, a type parameter of the alias that it is written in,
+// or anything else (both are NULL).
+typedef struct stands_for_t
+{
+  ast_t* written_union;
+  ast_t* param;
+} stands_for_t;
+
+// What the body of the alias `from` stands for, or what the default type
+// argument of the type parameter `from` does.
+typedef struct declared_type_t
+{
+  ast_t* from;
+  stands_for_t stands_for;
+  struct declared_type_t* next;
+} declared_type_t;
+
+static stands_for_t type_stands_for(ast_t* type, ast_t* alias,
+  declared_type_t** seen);
+
+// `type` is the type that `from` declares, and `alias` is the alias that it is
+// written in. Each one is followed only once, because a chain of aliases can
+// use the one before it more than once in each step.
+static stands_for_t declared_stands_for(ast_t* from, ast_t* type, ast_t* alias,
+  declared_type_t** seen)
+{
+  for(declared_type_t* d = *seen; d != NULL; d = d->next)
+  {
+    if(d->from == from)
+      return d->stands_for;
+  }
+
+  stands_for_t stands_for = type_stands_for(type, alias, seen);
+  declared_type_t* d = POOL_ALLOC(declared_type_t);
+  d->from = from;
+  d->stands_for = stands_for;
+  d->next = *seen;
+  *seen = d;
+  return stands_for;
+}
+
+// `type` is written in the declaration of `alias`, or outside of any alias if
+// that is NULL. This follows what is written, because an unfold loses which
+// types were written as a union.
+static stands_for_t type_stands_for(ast_t* type, ast_t* alias,
+  declared_type_t** seen)
+{
+  stands_for_t none = {NULL, NULL};
+
+  while(type != NULL)
+  {
+    if(written_as_union(type))
+    {
+      stands_for_t in_union = {type, NULL};
+      return in_union;
+    }
+
+    switch(ast_id(type))
+    {
+      case TK_ARROW:
+        type = ast_childidx(type, 1);
+        break;
+
+      case TK_TYPEPARAMREF:
+      {
+        if(alias == NULL)
+          return none;
+
+        ast_t* params = ast_childidx(alias, 1);
+        int index = typeparam_root_index(params,
+          typeparam_root((ast_t*)ast_data(type)));
+
+        if(index < 0)
+          return none;
+
+        stands_for_t param = {NULL, ast_childidx(params, index)};
+        return param;
+      }
+
+      case TK_TYPEALIASREF:
+      {
+        ast_t* def = (ast_t*)ast_data(type);
+
+        if((def == NULL) || (ast_id(def) != TK_TYPE))
+          return none;
+
+        stands_for_t body = declared_stands_for(def, typealias_body(def), def,
+          seen);
+        ast_t* arg = NULL;
+
+        while((arg == NULL) && (body.param != NULL))
+        {
+          arg = ast_childidx(ast_childidx(type, 1), ast_index(body.param));
+
+          // The type argument is a copy of the default. The default itself can
+          // name the type parameters before it.
+          if((arg != NULL) && ast_checkflag(arg, AST_FLAG_DEFAULT_TYPEARG))
+          {
+            arg = NULL;
+            body = declared_stands_for(body.param, ast_childidx(body.param, 2),
+              def, seen);
+          }
+        }
+
+        if(arg == NULL)
+          return body;
+
+        type = arg;
+        break;
+      }
+
+      default:
+        return none;
+    }
+  }
+
+  return none;
+}
+
+ast_t* receiver_written_union(ast_t* type)
+{
+  declared_type_t* seen = NULL;
+  ast_t* written_union = type_stands_for(type, NULL, &seen).written_union;
+
+  while(seen != NULL)
+  {
+    declared_type_t* next = seen->next;
+    POOL_FREE(declared_type_t, seen);
+    seen = next;
+  }
+
+  return written_union;
+}
+
 bool is_constructable_constraint(ast_t* type)
 {
   return constructable_if(type, NULL, false);
