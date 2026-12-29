@@ -9937,6 +9937,230 @@ TEST_F(CapSeriesTest, ExplicitCapWithUnsatisfiableConnectedConstraint)
   }
 }
 
+TEST_F(CapSeriesTest, ExplicitCapWithForcedTypeArgument)
+{
+  const char* decls =
+    "class Box[X]\n"
+    "trait Tr[X]\n"
+    "type Id[X] is X\n"
+    "type Pair[X] is (Box[X], U8)\n";
+
+  // A type argument for `A` with a bare type in it can't satisfy the
+  // constraints, because the two types with the same class need the same type
+  // argument.
+  const char* ok[] = {
+    "class C[A, B: (Box[A] & Box[String val])]\n"
+      "  fun f(x: A box) => None\n",
+    "class C[A, B: (Box[String val] & Box[A])]\n"
+      "  fun f(x: A box) => None\n",
+    "class C[A, B: Box[A], D: (B & Box[String val])]\n"
+      "  fun f(x: A box) => None\n",
+    "class C[A, B: (Box[Box[A]] & Box[Box[String val]])]\n"
+      "  fun f(x: A box) => None\n",
+    "class C[A, B: (Box[(A, U8)] & Box[(String val, U8)])]\n"
+      "  fun f(x: A box) => None\n",
+    "class C[A, B: (Box[(A | None)] & Box[(String val | None)])]\n"
+      "  fun f(x: A box) => None\n",
+    "class C[A, B: (Box[Id[A]] & Box[Id[String val]])]\n"
+      "  fun f(x: A box) => None\n",
+    "class C[A, B: ((Box[A] | None) & Box[String val])]\n"
+      "  fun f(x: A box) => None\n",
+    "class C[A, D: Any #any, B: (Box[A] & Box[D])]\n"
+      "  fun f(x: A box) => None\n",
+    "class C[A, D, B: (Box[A] & Box[D]), E: (Box[D] & Box[String val])]\n"
+      "  fun f(x: A box) => None\n",
+    "class C[D, A: D, B: (Box[D] & Box[String val])]\n"
+      "  fun f(x: A box) => None\n",
+    "class C[A, B: Box[A]]\n"
+      "  fun f() =>\n"
+      "    iftype B <: Box[String val] then\n"
+      "      let x: (A box | None) = None\n"
+      "    end\n",
+    "class C[A, D: E, E, B: (Box[A] & Box[(D | E)]), F: (Box[E] & Box[String val])]\n"
+      "  fun f(x: A box) => None\n",
+    "class C[A, D: E, E, B: (Box[A] & Box[D]), F: (Box[E] & Box[String val])]\n"
+      "  fun f(x: A box) => None\n",
+    "class C[A, B: (Box[Pair[A]] & Box[(Box[String val], U8)])]\n"
+      "  fun f(x: A box) => None\n",
+    "class C[A, B: (Box[Box[String val]] & Box[Id[Box[A]]])]\n"
+      "  fun f(x: A box) => None\n",
+    "class C[A, B: (Box[A] & Box[String val])]\n"
+      "  fun f() =>\n"
+      "    {(x: A box) => None}\n"
+  };
+
+  for(const char* src : ok)
+  {
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    DO(test_compile((std::string(decls) + src).c_str(), "expr"));
+  }
+
+  // The constraints don't keep bare types out of `A`, or, for the two `Tr`s, the
+  // compiler doesn't check it.
+  const char* bad[] = {
+    "class C[A, D, B: (Box[A] & Box[D])]\n"
+      "  fun f(x: A box) => None\n",
+    "class C[A, B: ((Box[A] & Box[String val]) | None)]\n"
+      "  fun f(x: A box) => None\n",
+    "class C[A, D, B: (Box[D] & Box[String val])]\n"
+      "  fun f(x: A box) => None\n",
+    "class C[A, B: (Tr[A] & Tr[String val])]\n"
+      "  fun f(x: A box) => None\n",
+    "class C[A, B: Box[A]]\n"
+      "  fun f() =>\n"
+      "    iftype B <: Box[String val] then None else\n"
+      "      let x: (A box | None) = None\n"
+      "    end\n"
+  };
+
+  for(const char* src : bad)
+  {
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_ERRORS_1((std::string(decls) + src).c_str(),
+      "allows bare types; only 'val' is allowed here");
+  }
+}
+
+TEST_F(CapSeriesTest, ExplicitCapWithUnsatisfiableConstraintInScope)
+{
+  // Each program uses `A box` or `consume tag` where nothing can satisfy a
+  // constraint or a condition in scope.
+  const char* ok[] = {
+    "class C[A, B: (A & String val & U8 val)]\n"
+      "  fun f() =>\n"
+      "    object fun g(x: A box) => None end\n",
+    "class C[A, B: (A & String val & U8 val)]\n"
+      "  fun f() =>\n"
+      "    {(x: A box) => None}\n",
+    "class C[A, B: (A & String val & U8 val)]\n"
+      "  fun f() =>\n"
+      "    object\n"
+      "      fun g() =>\n"
+      "        {(x: A box) => None}\n"
+      "    end\n",
+    "class C[A, B: A]\n"
+      "  fun f() =>\n"
+      "    iftype B <: (String val & U8 val) then\n"
+      "      let x: (A box | None) = None\n"
+      "    end\n",
+    "class C[A, B: A]\n"
+      "  fun f() =>\n"
+      "    iftype B <: (String val & U8 val) then\n"
+      "      iftype A <: A then\n"
+      "        let x: (A box | None) = None\n"
+      "      end\n"
+      "    end\n",
+    "class C[A, B: A]\n"
+      "  fun f() => None\n"
+      "  fun f() iftype B <: (String val & U8 val) =>\n"
+      "    let x: (A box | None) = None\n",
+    "class C[A, B: A, D]\n"
+      "  fun f() => None\n"
+      "  fun f() iftype D <: Any #any and B <: (String val & U8 val) =>\n"
+      "    let x: (A box | None) = None\n",
+    "class C[A]\n"
+      "  fun f[B: (A & String val & U8 val)](x: A box) => None\n",
+    "class C[A]\n"
+      "  fun f[B: (A & String val & U8 val)]() =>\n"
+      "    let x: (A box | None) = None\n",
+    "class C[A]\n"
+      "  fun f[B: (A & String val & U8 val)](x: A) =>\n"
+      "    consume tag x\n",
+    "class C[A, B: A]\n"
+      "  fun f(x: A) =>\n"
+      "    iftype B <: (String val & U8 val) then\n"
+      "      consume tag x\n"
+      "    end\n",
+    "class C[A, B: A]\n"
+      "  fun f() => None\n"
+      "  fun f() iftype B <: (String val & U8 val) =>\n"
+      "    {(x: A box) => None}\n",
+    "class C[A]\n"
+      "  fun f[B: (A & String val & U8 val)]() =>\n"
+      "    {(x: A box) => None}\n",
+    "class C[A, B: A, D]\n"
+      "  fun f() =>\n"
+      "    iftype D <: Any #any then None\n"
+      "    elseif B <: (String val & U8 val) then\n"
+      "      let x: (A box | None) = None\n"
+      "    end\n",
+    "class C[A, B: A, D]\n"
+      "  fun f() =>\n"
+      "    iftype (D, B) <: (Any #any, (String val & U8 val)) then\n"
+      "      let x: (A box | None) = None\n"
+      "    end\n"
+  };
+
+  for(const char* src : ok)
+  {
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    DO(test_compile(src, "expr"));
+  }
+
+  // The constraint or the condition isn't in scope, or a type can satisfy it, or
+  // a lambda can leave the branch. With `B <: String val`, `A` can be
+  // `(String val | (@{(): None}, U8))`. The call of `g` needs the check of the
+  // default argument first, and the constraints around the call don't count
+  // there.
+  const char* bad[] = {
+    "class C[A, B: A]\n"
+      "  fun f() =>\n"
+      "    iftype B <: (String val & U8 val) then None else\n"
+      "      let x: (A box | None) = None\n"
+      "    end\n",
+    "class C[A, B: A]\n"
+      "  fun f() =>\n"
+      "    iftype B <: String val then\n"
+      "      let x: (A box | None) = None\n"
+      "    end\n",
+    "class C[A]\n"
+      "  fun f[B: (A & String val & U8 val)]() => None\n"
+      "  fun g(x: A box) => None\n",
+    "class C[A, B: A]\n"
+      "  fun f() => None\n"
+      "  fun f() iftype B <: (String val & U8 val) => None\n"
+      "  fun g() =>\n"
+      "    let x: (A box | None) = None\n",
+    "class C[A, B: A]\n"
+      "  fun f() =>\n"
+      "    object fun g(x: A box) => None end\n",
+    "class C[A, B: A]\n"
+      "  fun f() =>\n"
+      "    let y = iftype B <: (String val & U8 val) then\n"
+      "      {(x: A box) => None}\n"
+      "    else\n"
+      "      None\n"
+      "    end\n",
+    "class C[A, B: A]\n"
+      "  fun f() =>\n"
+      "    iftype B <: (String val & U8 val) then g() end\n"
+      "  fun g(x: Any val = {(y: A box) => None} val) => None\n",
+    "class C[A]\n"
+      "  fun f[B: (A & String val & U8 val)]() => g()\n"
+      "  fun g(x: Any val = {(y: A box) => None} val) => None\n",
+    "primitive Mk[X]\n"
+      "  fun apply(): X ? => error\n"
+      "class C[A, B: A]\n"
+      "  fun f() =>\n"
+      "    iftype B <: (String val & U8 val) then g() end\n"
+      "  fun g(x: Bool = (try recover tag Mk[A]()? end end; true)) => None\n"
+  };
+
+  for(const char* src : bad)
+  {
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_ERRORS_1(src, "allows bare types; only 'val' is allowed here");
+  }
+}
+
 TEST_F(CapSeriesTest, ExplicitCapBareLeavesAndRecoverChecks)
 {
   // Bare-allowing constraints, aliases, viewpoints, and lambda types reject

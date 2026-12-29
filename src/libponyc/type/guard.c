@@ -2319,6 +2319,13 @@ typedef struct conj_search_t
   size_t* min_cycle_depth;
   exact_capset_ctx_t* exact_ctx;
   struct conj_search_t* unfiltered;
+
+  // If `bare_tp` isn't NULL, the search assumes that the type argument for this
+  // type parameter has a bare type in it. `bare` has the results so far for the
+  // other type parameters.
+  ast_t* bare_tp;
+  bare_search_t* bare;
+
   const active_union_t* active_unions;
   size_t active_id;
   size_t next_active_id;
@@ -2349,6 +2356,8 @@ static void conj_search_init(conj_search_t* search, refute_cap_t cap_mode,
   search->min_cycle_depth = NULL;
   search->exact_ctx = NULL;
   search->unfiltered = NULL;
+  search->bare_tp = NULL;
+  search->bare = NULL;
   search->active_unions = NULL;
   search->active_id = 0;
   search->next_active_id = 0;
@@ -2386,6 +2395,8 @@ static void conj_search_init_from(conj_search_t* dst, const conj_search_t* src,
   dst->min_cycle_depth = src->min_cycle_depth;
   dst->exact_ctx = src->exact_ctx;
   dst->unfiltered = src->unfiltered;
+  dst->bare_tp = src->bare_tp;
+  dst->bare = src->bare;
   dst->steps = src->steps;
   dst->filtered_decls = src->filtered_decls;
   dst->filtered_owned = src->filtered_owned;
@@ -2537,6 +2548,124 @@ static bool typeargs_never_same(ast_t* a, ast_t* b, bool* indet,
   return false;
 }
 
+// Whether a bare type in the type argument for `search->bare_tp` is also in
+// `type`. A type argument inside a named type doesn't count.
+static bool has_bare_tp(ast_t* type, const conj_search_t* search)
+{
+  switch(ast_id(type))
+  {
+    case TK_TYPEPARAMREF:
+      return typeparam_root(unwrap_narrowed_typeparam(
+        (ast_t*)ast_data(type))) == search->bare_tp;
+
+    case TK_ARROW:
+      return has_bare_tp(ast_childidx(type, 1), search);
+
+    case TK_UNIONTYPE:
+    case TK_TUPLETYPE:
+    {
+      for(ast_t* child = ast_child(type); child != NULL;
+        child = ast_sibling(child))
+      {
+        if(has_bare_tp(child, search))
+          return true;
+      }
+
+      return false;
+    }
+
+    case TK_TYPEALIASREF:
+    {
+      ast_t* unfolded = typealias_unfold_nested(type);
+
+      if(unfolded == NULL)
+        return false;
+
+      bool res = has_bare_tp(unfolded, search);
+      ast_free_unattached(unfolded);
+      return res;
+    }
+
+    default:
+      return false;
+  }
+}
+
+static bool typeargs_exclude_bare(ast_t* a, ast_t* b,
+  const conj_search_t* search);
+
+// Whether `a` and `b` can't be the same type if the type argument for
+// `search->bare_tp` has a bare type in it.
+static bool typearg_excludes_bare(ast_t* a, ast_t* b,
+  const conj_search_t* search)
+{
+  if((has_bare_tp(a, search) && !type_allows_bare_leaves(b, search->bare)) ||
+    (has_bare_tp(b, search) && !type_allows_bare_leaves(a, search->bare)))
+    return true;
+
+  if((ast_id(a) == TK_TYPEALIASREF) || (ast_id(b) == TK_TYPEALIASREF))
+  {
+    // A recursive alias always leads through a union, and this doesn't go into
+    // one, so it ends.
+    bool first = ast_id(a) == TK_TYPEALIASREF;
+    ast_t* unfolded = typealias_unfold_nested(first ? a : b);
+
+    if(unfolded == NULL)
+      return false;
+
+    bool res = typearg_excludes_bare(first ? unfolded : a, first ? b : unfolded,
+      search);
+    ast_free_unattached(unfolded);
+    return res;
+  }
+
+  if(ast_id(a) != ast_id(b))
+    return false;
+
+  switch(ast_id(a))
+  {
+    case TK_NOMINAL:
+      return (ast_data(a) == ast_data(b)) && (ast_data(a) != NULL) &&
+        is_concrete_nominal_def((ast_t*)ast_data(a)) &&
+        typeargs_exclude_bare(a, b, search);
+
+    case TK_TUPLETYPE:
+    {
+      ast_t* b_elem = ast_child(b);
+
+      for(ast_t* a_elem = ast_child(a); (a_elem != NULL) && (b_elem != NULL);
+        a_elem = ast_sibling(a_elem), b_elem = ast_sibling(b_elem))
+      {
+        if(typearg_excludes_bare(a_elem, b_elem, search))
+          return true;
+      }
+
+      return false;
+    }
+
+    default:
+      return false;
+  }
+}
+
+// typearg_excludes_bare, for the type arguments of two named types with the
+// same class, actor, primitive or struct.
+static bool typeargs_exclude_bare(ast_t* a, ast_t* b,
+  const conj_search_t* search)
+{
+  ast_t* b_arg = ast_child(ast_childidx(b, 2));
+
+  for(ast_t* a_arg = ast_child(ast_childidx(a, 2));
+    (a_arg != NULL) && (b_arg != NULL);
+    a_arg = ast_sibling(a_arg), b_arg = ast_sibling(b_arg))
+  {
+    if(typearg_excludes_bare(a_arg, b_arg, search))
+      return true;
+  }
+
+  return false;
+}
+
 // Return true when two non-union, non-isect, non-alias atoms cannot share a
 // common inhabitant under `search->cap_mode`.
 static bool atom_pair_unsatisfiable(ast_t* a, bool a_from_r_tp,
@@ -2659,7 +2788,8 @@ static bool atom_pair_unsatisfiable(ast_t* a, bool a_from_r_tp,
     if(a_def != b_def)
       return true;
 
-    return typeargs_never_same(a, b, indet, search->cycles, opt);
+    return typeargs_never_same(a, b, indet, search->cycles, opt) ||
+      ((search->bare_tp != NULL) && typeargs_exclude_bare(a, b, search));
   }
 
   if(a_conc != b_conc)
@@ -13064,8 +13194,8 @@ bool guard_owner_involves_iftype_spec(ast_t* owner, ast_t* orig)
 }
 
 static bool constraint_unsatisfiable_ex(ast_t* constraint, bool declared_only,
-  size_t* min_cycle_depth, exact_capset_ctx_t* ctx, bool* out_indet,
-  pass_opt_t* opt)
+  size_t* min_cycle_depth, exact_capset_ctx_t* ctx, ast_t* bare_tp,
+  bare_search_t* bare, bool* out_indet, pass_opt_t* opt)
 {
   if((constraint == NULL) || (ast_id(constraint) == TK_NONE))
     return false;
@@ -13083,6 +13213,8 @@ static bool constraint_unsatisfiable_ex(ast_t* constraint, bool declared_only,
   conj_search_init(&search, REFUTE_CAP_CONSTRAINT, &outside);
   search.declared_only = declared_only;
   search.min_cycle_depth = min_cycle_depth;
+  search.bare_tp = bare_tp;
+  search.bare = bare;
   conj_search_attach_exact_ctx(&search, ctx);
 
   bool indet = false;
@@ -13105,7 +13237,7 @@ bool guard_constraint_unsatisfiable(ast_t* constraint, pass_opt_t* opt)
 {
   unfold_scope_begin();
   bool unsat = constraint_unsatisfiable_ex(constraint, false, NULL, NULL, NULL,
-    opt);
+    NULL, NULL, opt);
   unfold_scope_end();
   return unsat;
 }
@@ -13179,89 +13311,217 @@ static void collect_forward_tps_in_type(ast_t* type, ast_vec_t* worklist,
   }
 }
 
-// Adds the type parameters in the list `tps` whose declared constraint mentions
-// `tp`.
-static void collect_dependent_tps(ast_t* tps, ast_t* tp, ast_vec_t* worklist,
-  ast_vec_t* visited)
+static void add_typeparams(ast_vec_t* tps, ast_t* list)
 {
-  if((tps == NULL) || (ast_id(tps) != TK_TYPEPARAMS))
+  if((list == NULL) || (ast_id(list) != TK_TYPEPARAMS))
     return;
 
-  for(ast_t* other = ast_child(tps); other != NULL; other = ast_sibling(other))
+  for(ast_t* tp = ast_child(list); tp != NULL; tp = ast_sibling(tp))
   {
-    if(ast_vec_has(visited, other))
-      continue;
-
-    ast_vec_t mentioned;
-    ast_vec_t seen;
-    ast_vec_init(&mentioned);
-    ast_vec_init(&seen);
-    collect_forward_tps_in_type(typeparam_declared_constraint(other),
-      &mentioned, &seen);
-
-    if(ast_vec_has(&seen, tp))
-    {
-      ast_vec_push(visited, other);
-      ast_vec_push(worklist, other);
-    }
-
-    ast_vec_free(&mentioned);
-    ast_vec_free(&seen);
+    if(!ast_vec_has(tps, tp))
+      ast_vec_push(tps, tp);
   }
 }
 
-bool guard_component_unsatisfiable(ast_t* tp, pass_opt_t* opt)
+// Adds the type parameters of the method and the type around `ast`, or of `ast`
+// itself if it is one. Also adds the narrowed type parameters of the method
+// guard around `ast`, and if `iftypes` is true, those of the `iftype`s around it.
+static void add_scope_tps(ast_vec_t* tps, ast_t* ast, bool iftypes)
+{
+  ast_t* child = NULL;
+
+  for(ast_t* p = ast; p != NULL; child = p, p = ast_parent(p))
+  {
+    switch(ast_id(p))
+    {
+      case TK_IFTYPE:
+        if(iftypes && (child != NULL) && (child == ast_childidx(p, 2)))
+          add_typeparams(tps, typeparam_narrowing_store(p));
+        break;
+
+      case TK_FUN:
+      case TK_BE:
+      case TK_NEW:
+      {
+        add_typeparams(tps, ast_childidx(p, 2));
+
+        if((child == NULL) || !ast_under_method_guard(p, ast))
+          break;
+
+        ast_t* guard = ast_childidx(p, 5);
+
+        if(ast_id(guard) == TK_IFTYPEGUARD)
+        {
+          add_typeparams(tps, typeparam_narrowing_store(guard));
+          break;
+        }
+
+        for(ast_t* clause = ast_child(guard); clause != NULL;
+          clause = ast_sibling(clause))
+          add_typeparams(tps, typeparam_narrowing_store(clause));
+
+        break;
+      }
+
+      case TK_INTERFACE:
+      case TK_TRAIT:
+      case TK_PRIMITIVE:
+      case TK_STRUCT:
+      case TK_CLASS:
+      case TK_ACTOR:
+        add_typeparams(tps, ast_childidx(p, 1));
+        return;
+
+      default: {}
+    }
+  }
+}
+
+// Whether `type` has an intersection in it, or an alias that can have one. A
+// constraint without one can't be unsatisfiable by itself.
+static bool may_have_isect(ast_t* type)
+{
+  switch(ast_id(type))
+  {
+    case TK_ISECTTYPE:
+    case TK_TYPEALIASREF:
+      return true;
+
+    case TK_UNIONTYPE:
+    case TK_TUPLETYPE:
+    case TK_ARROW:
+    {
+      for(ast_t* child = ast_child(type); child != NULL;
+        child = ast_sibling(child))
+      {
+        if(may_have_isect(child))
+          return true;
+      }
+
+      return false;
+    }
+
+    default:
+      return false;
+  }
+}
+
+// Whether nothing can satisfy `constraint` if the type argument for `bare_tp`
+// has a bare type in it.
+static bool constraint_excludes_bare(ast_t* constraint, ast_t* bare_tp,
+  bare_search_t* bare, pass_opt_t* opt)
+{
+  return (constraint != NULL) && may_have_isect(constraint) &&
+    constraint_unsatisfiable_ex(constraint, false, NULL, NULL, bare_tp, bare,
+      NULL, opt);
+}
+
+// Whether a constraint of the type parameters in `tps` can be unsatisfiable.
+// If not, there is no need to look for the ones that are connected.
+static bool may_exclude_bare(const ast_vec_t* tps)
+{
+  for(size_t i = 0; i < tps->count; i++)
+  {
+    ast_t* tp = tps->items[i];
+    ast_t* constraint = ast_childidx(tp, 1);
+    ast_t* declared = typeparam_declared_constraint(tp);
+    capset_t capset = CAPSET_NONE;
+
+    if(((constraint != NULL) && may_have_isect(constraint)) ||
+      ((declared != NULL) && may_have_isect(declared)) ||
+      (program_get_typeparam_canon(typeparam_root(unwrap_narrowed_typeparam(
+        tp)), &capset) && (capset == CAPSET_NONE)))
+      return true;
+  }
+
+  return false;
+}
+
+bool guard_component_excludes_bare(ast_t* tp, ast_t* pos, bool iftypes,
+  bare_search_t* bare, pass_opt_t* opt)
 {
   ast_t* root = typeparam_root(unwrap_narrowed_typeparam(tp));
 
   if(root == NULL)
     return false;
 
-  // A method's type parameters can depend on those of its type.
-  ast_t* own = ast_parent(root);
-  ast_t* owner = (own != NULL) ? ast_parent(own) : NULL;
-  ast_t* enclosing = NULL;
-
-  if((owner != NULL) && program_is_method(owner))
-  {
-    ast_t* members = ast_parent(owner);
-
-    while((members != NULL) && (ast_id(members) != TK_MEMBERS))
-      members = ast_parent(members);
-
-    if((members != NULL) && (ast_parent(members) != NULL))
-      enclosing = ast_childidx(ast_parent(members), 1);
-  }
-
   unfold_scope_begin();
+  ast_vec_t scope;
   ast_vec_t worklist;
   ast_vec_t visited;
+  ast_vec_init(&scope);
   ast_vec_init(&worklist);
   ast_vec_init(&visited);
-  ast_vec_push(&visited, root);
-  ast_vec_push(&worklist, root);
-  bool unsat = false;
+  add_scope_tps(&scope, root, false);
+  add_scope_tps(&scope, pos, iftypes);
 
-  for(size_t i = 0; !unsat && (i < worklist.count); i++)
+  // The type of an expression isn't attached to the tree, so `pos` has nothing
+  // around it. The frame has the code that is checked. The frames under it can be
+  // for a caller's code, when a call needs the check of a default argument first.
+  typecheck_frame_t* frame = opt->check.frame;
+
+  if(frame != NULL)
   {
-    ast_t* cur = worklist.items[i];
-    ast_t* constraint = typeparam_declared_constraint(cur);
-    capset_t capset = CAPSET_NONE;
-
-    if(program_get_typeparam_canon(cur, &capset))
-      unsat = (capset == CAPSET_NONE);
-    else
-      unsat = guard_constraint_unsatisfiable(constraint, opt);
-
-    collect_forward_tps_in_type(constraint, &worklist, &visited);
-    collect_dependent_tps(own, cur, &worklist, &visited);
-    collect_dependent_tps(enclosing, cur, &worklist, &visited);
+    add_scope_tps(&scope, frame->iftype_body, iftypes);
+    add_scope_tps(&scope, frame->method, false);
+    add_scope_tps(&scope, frame->type, false);
   }
 
+  ast_vec_push(&visited, root);
+  ast_vec_push(&worklist, root);
+  bool possible = may_exclude_bare(&scope);
+  bool excluded = false;
+
+  for(size_t i = 0; possible && !excluded && (i < worklist.count); i++)
+  {
+    ast_t* cur = worklist.items[i];
+    ast_t* declared = typeparam_declared_constraint(cur);
+    capset_t capset = CAPSET_NONE;
+    excluded = (program_get_typeparam_canon(cur, &capset) &&
+      (capset == CAPSET_NONE)) ||
+      constraint_excludes_bare(declared, root, bare, opt);
+    collect_forward_tps_in_type(declared, &worklist, &visited);
+
+    for(size_t j = 0; !excluded && (j < scope.count); j++)
+    {
+      ast_t* other = scope.items[j];
+      ast_t* other_root = typeparam_root(unwrap_narrowed_typeparam(other));
+      ast_t* constraint = (typeparam_origin(other) != NULL) ?
+        ast_childidx(other, 1) : typeparam_declared_constraint(other);
+
+      if(other_root == cur)
+      {
+        excluded = (typeparam_origin(other) != NULL) &&
+          constraint_excludes_bare(constraint, root, bare, opt);
+        collect_forward_tps_in_type(constraint, &worklist, &visited);
+        continue;
+      }
+
+      if((other_root == NULL) || ast_vec_has(&visited, other_root))
+        continue;
+
+      ast_vec_t mentioned;
+      ast_vec_t seen;
+      ast_vec_init(&mentioned);
+      ast_vec_init(&seen);
+      collect_forward_tps_in_type(constraint, &mentioned, &seen);
+
+      if(ast_vec_has(&seen, cur))
+      {
+        ast_vec_push(&visited, other_root);
+        ast_vec_push(&worklist, other_root);
+      }
+
+      ast_vec_free(&mentioned);
+      ast_vec_free(&seen);
+    }
+  }
+
+  ast_vec_free(&scope);
   ast_vec_free(&worklist);
   ast_vec_free(&visited);
   unfold_scope_end();
-  return unsat;
+  return excluded;
 }
 
 static capset_t guard_constraint_exact_capset_ctx(ast_t* tp,
@@ -13412,7 +13672,7 @@ static bool forward_graph_has_unsat(ast_t* start_tp, size_t* min_cycle_depth,
         shared_unfiltered, &indet, opt);
     } else {
       unsat = constraint_unsatisfiable_ex(decl, true, min_cycle_depth, ctx,
-        &indet, opt);
+        NULL, NULL, &indet, opt);
     }
 
     if(indet)
