@@ -5,6 +5,7 @@
 #include "token.h"
 #include "stringtab.h"
 #include "printbuf.h"
+#include "../expr/control.h"
 #include "../expr/literal.h"
 #include "../type/cap.h"
 #include "../type/subtype.h"
@@ -1931,6 +1932,9 @@ ast_t* ast_jump_next_cleanup(ast_t* jump, ast_t* from)
     switch(ast_id(parent))
     {
       case TK_REPEAT:
+        if(repeat_in_unreached_cond(parent, last))
+          return NULL;
+        // fallthrough
       case TK_WHILE:
         // A break or continue in a loop's else clause targets the enclosing
         // loop, so it also runs the clauses between the two loops.

@@ -100,7 +100,11 @@ static const char* const held[] =
   // The break is in a then clause, and crosses the outer try.
   "(while true do try try recover iso X end then "
     "if cond() then break @ end end then later() end "
-    "else recover iso X end end)"
+    "else recover iso X end end)",
+  // The break is in a repeat else clause whose condition is unreachable, and
+  // crosses the outer try.
+  "(while true do try repeat break until true else break @ end "
+    "then later() end else recover iso X end end)"
 };
 
 // Each `@` is the last thing evaluated before the value is used.
@@ -206,7 +210,21 @@ TEST_F(LaterCodeAliasTest, ReturnedValueIsAliasedWhenCodeRunsAfterIt)
       "elseif A <: D then recover iso X end else @ end then later() end end",
     "if cond() then try return iftype A <: X then "
       "iftype A <: X box then @ else recover iso X end end "
-      "else recover iso X end end then later() end end"
+      "else recover iso X end end then later() end end",
+    "try repeat None until if cond() then return @ end; true end "
+      "then later() end",
+    "try repeat if cond() then continue end; break "
+      "until if cond() then return @ end; true end then later() end",
+    "with d = D do repeat None until if cond() then return @ end; true end end",
+    "repeat break until if cond() then try return @ then later() end end; "
+      "true end",
+    "repeat break until if cond() then with d = D do return @ end end; "
+      "true end",
+    "try repeat break until if cond() then try return @ then later() end end; "
+      "true end then later() end",
+    "if cond() then try repeat return @ until true end then later() end end",
+    "if cond() then try repeat break until true else return @ end "
+      "then later() end end"
   };
 
   for(const char* body : bodies)
@@ -234,7 +252,27 @@ TEST_F(LaterCodeAliasTest, ReturnedValueIsNotAliasedWhenNoCodeRunsAfterIt)
     "if cond() then return _iso end",
     "while cond() do return _iso end",
     "repeat if cond() then return _iso end until true end",
-    "if cond() then try return _iso else None end end"
+    "if cond() then try return _iso else None end end",
+    "try repeat break until if cond() then return _iso end; true end "
+      "then later() end",
+    "try error else repeat break until if cond() then return _iso end; "
+      "true end then later() end",
+    "with d = D do repeat break until if cond() then return _iso end; "
+      "true end end",
+    "if cond() then try repeat return recover iso X end "
+      "until if cond() then return _iso end; true end then later() end end",
+    "try repeat error until if cond() then return _iso end; true end "
+      "else None then later() end",
+    "try repeat break until repeat if cond() then break end "
+      "until if cond() then return _iso end; true end; true end "
+      "then later() end",
+    "try repeat break until if cond() then try error else return _iso end end; "
+      "true end then later() end",
+    "try repeat match cond() | true => break | false => break end "
+      "until if cond() then return _iso end; true end then later() end",
+    "try repeat break until if cond() then "
+      "try None then if cond() then return _iso end end end; true end "
+      "then later() end"
   };
 
   for(const char* body : bodies)
