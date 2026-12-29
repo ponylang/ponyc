@@ -332,17 +332,20 @@ typedef bool (*value_type_check_t)(ast_t* context, ast_t* type,
 
 /**
  * Whether `value`, of type `type`, passes `check`. A control-flow expression
- * passes when `type` passes (provided `newref_recovered` is true, or no branch
- * relied on constructor recovery and the branches combine into a type that
- * passes too), or when every non-jumping value-producing branch (and loop break
- * value) passes. A branch with no type is ignored if an error is already
- * reported. A branch's type can be more precise than the declared type that the
- * control expression was given.
+ * passes when its type passes, or when every non-jumping value-producing branch
+ * (and loop break value) passes. A branch with no type is ignored if an error
+ * is already reported. A branch's type can be more precise than the declared
+ * type that the control expression was given.
  *
  * `newref_recovered` is whether constructor calls in the branches count as
- * recovered to the capability of the declared type. Pass false for an argument
- * written in a call: by the language's rules, the receiver is recovered first,
- * so the argument still has the capability that its constructor gives.
+ * recovered to the capability of the declared type. If it is true, the type of
+ * the control-flow expression is `type`. Pass false for an argument written in
+ * a call: by the language's rules, the receiver is recovered first, so the
+ * argument still has the capability that its constructor gives. Its type is
+ * then the one that its branches form without the parameter's type. If they
+ * don't form a valid type, each branch has to pass. If the parameter can get
+ * another type from each branch of an iftype, each branch has to pass on its
+ * own.
  */
 bool value_type_safe(pass_opt_t* opt, ast_t* value, ast_t* type,
   bool newref_recovered, value_type_check_t check, ast_t* context);

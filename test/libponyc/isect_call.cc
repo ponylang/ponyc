@@ -1276,6 +1276,88 @@ TEST_F(IsectCallTest, MembersThatCannotGiveOneSignature)
   }
 }
 
+// A needs the receiver to recover. An argument that isn't sendable rules that
+// out, so only B's method counts.
+TEST_F(IsectCallTest, KindsOfArgumentsThatRuleOutRecovery)
+{
+  static const struct { const char* arg; bool rules_out; } cases[] =
+  {
+    {"r", true},
+    {"(None; r)", true},
+    {"if c then r else r end", true},
+    {"if c then r else error end", true},
+    {"ifdef linux then r else r end", true},
+    {"iftype T <: K ref then r else r end", true},
+    {"match c | true => r else r end", true},
+    {"match c | true => K else v end", true},
+    {"match c | true => error else r end", true},
+    {"match c | true => (None; r) else (if c then v else r end) end", true},
+    {"try if c then error end; r else v end", true},
+    {"try if c then error end; v else r end", true},
+    {"while c do r else r end", true},
+    {"while c do if c then break r end; v else v end", true},
+    {"repeat r until c end", true},
+    {"with d = D do r end", true},
+    {"u as K ref", true},
+    {"(var q: K ref = r; q = r)", true},
+    {"@get()", true},
+    {"object ref fun ref m() => None end", true},
+    {"(r, v)._1", true},
+    {"[as K ref: r](0)?", true},
+    {"{(): K ref => K}()", true},
+    {"iftype T <: K ref then r else error end", true},
+
+    {"v", false},
+    {"(r; v)", false},
+    {"match c | true => v else v end", false},
+
+    // A K ref or a K tag is a K tag.
+    {"match c | true => r else t end", false},
+    {"try if c then error end; r else t end", false},
+
+    {"while c do if c then break v end; v else v end", false},
+    {"w as K val", false},
+    {"object val fun m() => None end", false}
+  };
+
+  for(const auto& c : cases)
+  {
+    for(const char* type : {"(A iso & B iso)", "(B iso & A iso)"})
+    {
+      std::string src = std::string(
+        "use @get[K ref]()\n"
+        "class K\n"
+        "  new ref create() => None\n"
+        "class D\n"
+        "  new ref create() => None\n"
+        "  fun ref dispose() => None\n"
+        "interface A\n"
+        "  fun ref m[X](a: Any val)\n"
+        "  fun one() => None\n"
+        "interface B\n"
+        "  fun tag m(a: Any tag)\n"
+        "  fun two() => None\n"
+        "primitive P\n"
+        "  fun f[T: Any #any](x: ") + type + ", c: Bool, r: K ref, v: K val,\n"
+        "    t: K tag, u: (K ref | None), w: (K val | None)) ?\n"
+        "  =>\n"
+        "    x.m(" + c.arg + ")\n"
+        "    error\n";
+      SCOPED_TRACE(src);
+      TearDown();
+      SetUp();
+
+      if(c.rules_out)
+      {
+        TEST_COMPILE(src.c_str());
+      } else {
+        TEST_ERRORS_1(src.c_str(),
+          "don't have the same number of type parameters");
+      }
+    }
+  }
+}
+
 TEST_F(IsectCallTest, QuestionMarkOfACallOnSeveralMembers)
 {
   // A call on a union can raise an error if a member's method can. A call on an
