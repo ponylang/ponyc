@@ -207,14 +207,20 @@ protected:
     return tuple;
   }
 
+  // Takes a case whose expression and pattern both have the type `type`.
+  void take_case(match_left_t* left, ast_t* the_case, ast_t* type)
+  {
+    match_left_take(left, the_case, type, type, &opt);
+  }
+
   // Takes cases on tuples of `both`. Each case has the type `one` for two
   // elements that no other case tests, which doubles the parts.
   void take_pairs(match_left_t* left, size_t cases, size_t size, ast_t* one,
     ast_t* both)
   {
     for(size_t i = 0; i < cases; i++)
-      match_left_take(left, case_node(), tuple_of(size, one, both,
-        [i](size_t j) { return (j / 2) == i; }), &opt);
+      take_case(left, case_node(), tuple_of(size, one, both,
+        [i](size_t j) { return (j / 2) == i; }));
   }
 
   // What is left of `type`, a pattern that matches on type alone. `match_type`
@@ -286,7 +292,7 @@ void MatchLeftTest::compare(const std::vector<const char*>& shapes,
     {
       ast_t* case_type = random_union(shapes, 1 + pick(2), case_traits);
       cases.push_back(case_type);
-      match_left_take(&left, the_case, case_type, &opt);
+      take_case(&left, the_case, case_type);
 
       for(size_t i = 0; i < values.size(); i++)
         untaken[i] = untaken[i] && !holds(case_type, values[i]);
@@ -390,7 +396,7 @@ TEST_F(MatchLeftTest, TupleThatCaseMissesStaysWhole)
 
   match_left_t left;
   match_left_init(&left, match_type);
-  match_left_take(&left, case_node(), case_type, &opt);
+  take_case(&left, case_node(), case_type);
   ast_t* type = own(match_left_type(&left, &opt));
   ASSERT_EQ((size_t)1, ast_childcount(type));
   ASSERT_STREQ(ast_print_type(match_type, opt.strtab),
@@ -425,9 +431,9 @@ TEST_F(MatchLeftTest, TooManyParts)
   }
 
   // The case for C2 and the case for the tuple take all of it only together.
-  match_left_take(&left, case_node(), type_of("c2"), &opt);
+  take_case(&left, case_node(), type_of("c2"));
   EXPECT_EQ((size_t)1, ast_childcount(own(match_left_type(&left, &opt))));
-  match_left_take(&left, case_node(), tuple, &opt);
+  take_case(&left, case_node(), tuple);
   EXPECT_EQ((size_t)0, ast_childcount(own(match_left_type(&left, &opt))));
   match_left_free(&left);
 }
@@ -464,13 +470,13 @@ TEST_F(MatchLeftTest, TooManyNestedParts)
       match_type = type;
       match_left_init(&left, match_type);
     } else {
-      match_left_take(&left, the_case, type, &opt);
+      take_case(&left, the_case, type);
     }
   }
 
   EXPECT_EQ((size_t)1, ast_childcount(own(match_left_type(&left, &opt))));
   EXPECT_EQ((size_t)0, left.work);
-  match_left_take(&left, the_case, match_type, &opt);
+  take_case(&left, the_case, match_type);
   EXPECT_EQ((size_t)0,
     ast_childcount(own(match_left_type(&left, &opt))));
   match_left_free(&left);
@@ -512,7 +518,7 @@ TEST_F(MatchLeftTest, TakenElementStaysWhole)
     ast_t* case_type = own(ast_from(program, TK_TUPLETYPE));
     ast_append(case_type, halves);
     ast_append(case_type, ast_dup(class_type(i)));
-    match_left_take(&left, the_case, case_type, &opt);
+    take_case(&left, the_case, case_type);
   }
 
   ast_t* type = own(match_left_type(&left, &opt));
@@ -549,7 +555,7 @@ TEST_F(MatchLeftTest, PatternSpendsTheWork)
     ast_print_type(ast_child(match_left), opt.strtab));
 
   // A case can still take all of the pattern.
-  match_left_take(&left, case_node(), wide, &opt);
+  take_case(&left, case_node(), wide);
   EXPECT_EQ((size_t)0,
     ast_childcount(left_of_pattern(&left, wide, &match_left)));
   match_left_free(&left);
@@ -703,8 +709,8 @@ TEST_F(MatchLeftTest, CopiesAreWork)
   match_left_init(&left, tuple_of(size, both, both,
     [](size_t) { return true; }));
   size_t before = left.work;
-  match_left_take(&left, case_node(), tuple_of(size, type_of("c0"), both,
-    [](size_t) { return true; }), &opt);
+  take_case(&left, case_node(), tuple_of(size, type_of("c0"), both,
+    [](size_t) { return true; }));
   EXPECT_EQ(size, ast_childcount(own(match_left_type(&left, &opt))));
   EXPECT_GT(before - left.work, size * size);
   match_left_free(&left);
@@ -738,7 +744,7 @@ TEST_F(MatchLeftTest, ComparisonsAreWork)
     match_left_t left;
     match_left_init(&left, type_of(generic ? "ga" : "a"));
     size_t before = left.work;
-    match_left_take(&left, case_node(), type_of(generic ? "gb" : "b"), &opt);
+    take_case(&left, case_node(), type_of(generic ? "gb" : "b"));
     EXPECT_EQ((size_t)1, ast_childcount(own(match_left_type(&left, &opt))));
     EXPECT_GT(before - left.work, size * size * types * types);
     match_left_free(&left);
@@ -776,7 +782,7 @@ TEST_F(MatchLeftTest, MethodsOfInterfacesAreWork)
     match_left_t left;
     match_left_init(&left, type_of("x"));
     size_t before = left.work;
-    match_left_take(&left, case_node(), type, &opt);
+    take_case(&left, case_node(), type);
     own(match_left_type(&left, &opt));
     take_work[i] = before - left.work;
     match_left_free(&left);
@@ -855,10 +861,10 @@ TEST_F(MatchLeftTest, LaterCaseIsSubtractedFirst)
     for(size_t j = 0; j < size; j++)
       ast_append(case_type, ast_dup(((j / 2) == i) ? type_of("c0") : both));
 
-    match_left_take(&left, the_case, case_type, &opt);
+    take_case(&left, the_case, case_type);
   }
 
-  match_left_take(&left, the_case, last, &opt);
+  take_case(&left, the_case, last);
   ast_t* type = own(match_left_type(&left, &opt));
   EXPECT_GT(left.work, (size_t)0);
   ASSERT_EQ((size_t)1, ast_childcount(type));

@@ -1220,3 +1220,156 @@ TEST_F(CodegenMatchErrorsTest, ValuePatternWithWiderEqTypeArgDeniesCapture)
   DO(check_unsafe_case(0, 8, "match type: ((D tag | U8 val), Bool val)",
     "pattern type: ((Any box | U8 val), Bool val)", "in P.f[D tag]"));
 }
+
+TEST_F(CodegenMatchErrorsTest, TypeArgDeniesCaptureBesideEqOfTypeArg)
+{
+  // For U8, Q's eq doesn't take Q, so Q's case matches no value.
+  const char* src =
+    "class X\n"
+    "class G[A]\n"
+    "primitive Q[A: Any val]\n"
+    "  fun eq(that: A): Bool => this is that\n"
+    "  fun ne(that: A): Bool => true\n"
+    "primitive P\n"
+    "  fun f[A, B: Any val](x: ((A | None), Q[B])): String =>\n"
+    "    match x\n"
+    "    | (let g: G[X] ref, Q[B]) => \"G\"\n"
+    "    else\n"
+    "      \"else\"\n"
+    "    end\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    P.f[G[X] val, U8]((G[X], Q[U8]))\n";
+
+  DO(test_compile(src, "ir"));
+}
+
+TEST_F(CodegenMatchErrorsTest, EqOfConstraintTakesFewerValuesThanEqOfPrimitive)
+{
+  // The type of b is B, so its case takes only what the eq of the constraint
+  // takes. That can leave out Q, although Q's own eq takes it.
+  struct { const char* constraint; const char* cases; bool ok; } tests[] = {
+    // The match never calls eq for a Q, so the second case has to run for it.
+    {"(Q | R)",
+      "| (_, b) => 1 | (let g: (G[X] ref | None), let q: Q) => 2 else 0",
+      false},
+    {"HasEq[W]",
+      "| (_, b) => 1 | (let g: (G[X] ref | None), let q: Q) => 2 else 0",
+      false},
+    {"HasEq[W]",
+      "| (_, b) => 1 | (let g: (G[X] ref | None), let q: Q) => 2"
+      " | (_, let q: Q) => 3 | (_, W) => 4", false},
+    // With this constraint, the match calls eq for a Q too.
+    {"HasEq[(W | Q)]",
+      "| (_, b) => 1 | (let g: (G[X] ref | None), let q: Q) => 2 else 0",
+      true},
+    {"HasEq[Any val]",
+      "| (_, b) => 1 | (let g: (G[X] ref | None), let q: Q) => 2 else 0",
+      true},
+    // The match calls eq only for a W, and a W is never Q.
+    {"HasEq[W]",
+      "| (let g: (G[X] ref | None), b) => 1 | (_, Q) => 2 else 0", true}};
+
+  for(auto& t : tests)
+  {
+    std::string src = std::string(
+      "class X\n"
+      "class G[A]\n"
+      "primitive W\n"
+      "interface val HasEq[T]\n"
+      "  fun eq(that: T): Bool\n"
+      "  fun ne(that: T): Bool\n"
+      "primitive Q\n"
+      "  fun eq(that: ") + ((strcmp(t.constraint, "HasEq[Any val]") == 0) ?
+        "Any val" : "(W | Q)") + "): Bool => this is that\n"
+      "  fun ne(that: " + ((strcmp(t.constraint, "HasEq[Any val]") == 0) ?
+        "Any val" : "(W | Q)") + "): Bool => true\n"
+      "primitive R\n"
+      "  fun eq(that: (W | R)): Bool => this is that\n"
+      "  fun ne(that: (W | R)): Bool => true\n"
+      "primitive P\n"
+      "  fun f[A, B: " + t.constraint + "](x: ((A | None), (Q | W)), b: B)"
+      ": U8 =>\n"
+      "    match x\n"
+      "    " + t.cases + " end\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    P.f[G[X] val, Q]((None, Q), Q)\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+
+    if(t.ok)
+    {
+      DO(test_compile(src.c_str(), "ir"));
+    } else {
+      const char* errs[] = {unsafe_pattern_err, NULL};
+      DO(test_expected_errors(src.c_str(), "ir", errs));
+    }
+  }
+}
+
+TEST_F(CodegenMatchErrorsTest, EqTakesPrimitiveForTheTypeArgument)
+{
+  // Q's eq takes Q for B = Any val, but not for every B. The type argument for
+  // A denies each capture of g, and no value that is left can match it.
+  struct { const char* type; const char* cases; const char* type_arg;
+    const char* value; bool ok; } tests[] = {
+    // The second element of the pattern can only be a Q, never a W.
+    {"((A, Q[B]) | (G[X] ref, W))",
+      "| (let g: G[X] ref, Q[B]) => 1", "Any val",
+      "(recover val G[X] end, Q[Any val])", true},
+    // An earlier case takes each Q.
+    {"((A | None), (Q[B] | None))",
+      "| (_, Q[B]) => 1 | (let g: (G[X] ref | None), let q: Q[B]) => 2",
+      "Any val", "(None, Q[Any val])", true},
+    {"((A | None), (U8, (Q[B] | None)))",
+      "| (_, (_, Q[B])) => 1"
+      " | (let g: (G[X] ref | None), (_, let q: Q[B])) => 2",
+      "Any val", "(None, (1, Q[Any val]))", true},
+    // Q[W]'s eq takes a W and not Q[W], and a W is never Q.
+    {"((A, Q[B]) | (G[X] ref, W))",
+      "| (let g: G[X] ref, Q[B]) => 1", "W",
+      "(recover val G[X] end, Q[W])", true},
+    {"((A | None), (Q[B] | None))",
+      "| (let g: (G[X] ref | None), Q[B]) => 1", "None",
+      "(None, Q[None])", true},
+    // A capture doesn't use eq, so it takes each Q.
+    {"((A | None), (Q[B] | None))",
+      "| (let g: (G[X] ref | None), let q: Q[B]) => 1", "None",
+      "(None, Q[None])", false},
+    // For U8 the earlier case takes no Q.
+    {"((A | None), (Q[B] | None))",
+      "| (_, Q[B]) => 1 | (let g: (G[X] ref | None), let q: Q[B]) => 2", "U8",
+      "(None, Q[U8])", false}};
+
+  for(auto& t : tests)
+  {
+    std::string src = std::string(
+      "class X\n"
+      "class G[A]\n"
+      "primitive W\n"
+      "primitive Q[A: Any val]\n"
+      "  fun eq(that: A): Bool => this is that\n"
+      "  fun ne(that: A): Bool => true\n"
+      "primitive P\n"
+      "  fun f[A, B: Any val](x: ") + t.type + "): U8 =>\n"
+      "    match x\n"
+      "    " + t.cases + "\n"
+      "    else 0 end\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    P.f[G[X] val, " + t.type_arg + "](" + t.value + ")\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+
+    if(t.ok)
+    {
+      DO(test_compile(src.c_str(), "ir"));
+    } else {
+      const char* errs[] = {unsafe_pattern_err, NULL};
+      DO(test_expected_errors(src.c_str(), "ir", errs));
+    }
+  }
+}

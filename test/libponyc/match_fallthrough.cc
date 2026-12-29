@@ -286,13 +286,16 @@ TEST_F(MatchFallthroughTest, PrimitiveWithSpecializedEqTakesOtherType)
   TEST_ERRORS_1(src.c_str(), conflict);
 }
 
-// The eq of Q takes only a W, so the check of the first case is for a W.
+// The eq of Q takes a W but not Q, and a W is never the same value as Q. So the
+// first case never runs its guard.
 TEST_F(MatchFallthroughTest, PrimitiveWhoseEqDoesNotTakeIt)
 {
   std::string src = with_prelude(
-    "primitive W\n"
+    "trait val T\n"
+    "primitive W is T\n"
     "primitive Q\n"
-    "  fun eq(that: W): Bool => this is that\n"
+    "  fun eq(that: T): Bool => this is that\n"
+    "  fun ne(that: T): Bool => true\n"
     "primitive P\n"
     "  fun f(c: C iso, w: (Q | W)) =>\n"
     "    match (consume c, w)\n"
@@ -300,7 +303,42 @@ TEST_F(MatchFallthroughTest, PrimitiveWhoseEqDoesNotTakeIt)
     "    | (let i: C iso, W) => None\n"
     "    end");
 
-  TEST_ERRORS_1(src.c_str(), conflict);
+  TEST_COMPILE(src.c_str());
+}
+
+// No A is a Q[A], so the first case never runs its guard.
+TEST_F(MatchFallthroughTest, PrimitiveWhoseEqTakesItForNoTypeArgument)
+{
+  std::string src = with_prelude(
+    "primitive Q[A: (U8 | U16)]\n"
+    "  fun eq(that: A): Bool => this is that\n"
+    "  fun ne(that: A): Bool => true\n"
+    "primitive P\n"
+    "  fun f[A: (U8 | U16)](c: C iso, w: (Q[A] | A)) =>\n"
+    "    match (consume c, w)\n"
+    "    | (let r: C box, Q[A]) if Steal(r) => None\n"
+    "    | (let i: C iso, let q: Q[A]) => None\n"
+    "    end");
+
+  TEST_COMPILE(src.c_str());
+}
+
+// For some A, the eq of Q[A] takes a W, but it's false for a W. So the first
+// case never runs its guard for a W.
+TEST_F(MatchFallthroughTest, PrimitiveWhoseEqTakesATypeParameter)
+{
+  std::string src = with_prelude(
+    "primitive W\n"
+    "primitive Q[A: Any val]\n"
+    "  fun eq(that: A): Bool => this is that\n"
+    "primitive P\n"
+    "  fun f[A: Any val](c: C iso, w: (Q[A] | W)) =>\n"
+    "    match (consume c, w)\n"
+    "    | (let r: C box, Q[A]) if Steal(r) => None\n"
+    "    | (let i: C iso, W) => None\n"
+    "    end");
+
+  TEST_COMPILE(src.c_str());
 }
 
 // The first case matches only a Q, although its eq also takes a W.

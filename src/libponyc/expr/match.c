@@ -78,11 +78,9 @@ bool visit_value_patterns(ast_t* pattern, value_pattern_fn_t visit, void* arg)
   }
 }
 
-// Whether `method`, a definition of eq in the group of `eq`, takes the
-// primitive `type` and compares it with `this`, as the eq that the compiler
-// adds to a primitive does.
-static bool eq_compares_identity(deferred_reification_t* eq, ast_t* method,
-  ast_t* type, pass_opt_t* opt)
+// Whether `method`, a definition of eq, compares its argument with `this`, as
+// the eq that the compiler adds to a primitive does.
+static bool eq_compares_identity(ast_t* method, pass_opt_t* opt)
 {
   if(ast_id(method) != TK_FUN)
     return false;
@@ -107,31 +105,48 @@ static bool eq_compares_identity(deferred_reification_t* eq, ast_t* method,
   // where `that` is the name of the parameter.
   ast_t* is = ast_child(body);
 
-  if((ast_id(is) != TK_IS) || (ast_id(ast_child(is)) != TK_THIS) ||
-    (ast_id(ast_childidx(is, 1)) != TK_PARAMREF) ||
-    (ast_name(ast_child(ast_childidx(is, 1))) !=
-      ast_name(ast_child(ast_child(params)))))
-    return false;
+  return (ast_id(is) == TK_IS) && (ast_id(ast_child(is)) == TK_THIS) &&
+    (ast_id(ast_childidx(is, 1)) == TK_PARAMREF) &&
+    (ast_name(ast_child(ast_childidx(is, 1))) ==
+      ast_name(ast_child(ast_child(params))));
+}
 
+// Whether `method`, a definition of eq in the group of `eq`, takes the
+// primitive `type` with any capability. If `type` has type parameters, eq must
+// take it for every type argument.
+static bool eq_takes(deferred_reification_t* eq, ast_t* method, ast_t* type,
+  pass_opt_t* opt)
+{
   ast_t* param = ast_child(ast_childidx(method, 3));
   ast_t* param_type = deferred_reify(eq, ast_childidx(param, 1), opt);
-  bool r = is_subtype_ignore_cap(type, param_type, NULL, opt);
+
+  // The match checks the capability separately, and an iso^ fits each one.
+  // This doesn't use is_subtype_ignore_cap, which accepts a type parameter if
+  // its constraint takes the primitive. A type argument doesn't have to.
+  ast_t* value = replace_cap_and_ephemeral(type, TK_ISO, TK_EPHEMERAL);
+  bool r = is_subtype(value, param_type, NULL, opt);
+  ast_free_unattached(value);
   ast_free_unattached(param_type);
   return r;
 }
 
-// Whether a match on a value of `type` is a match on its type alone, because
-// `type` is a primitive, or a union of equivalent ones.
-static bool is_identity_primitive(pass_opt_t* opt, ast_t* type)
+// Whether `type` is a primitive whose eq compares identity, or a union of
+// equivalent ones. Then a value pattern of the type takes no value of another
+// type. If `takes_all` is set, it must also take each value of the type.
+static bool is_identity_primitive(pass_opt_t* opt, ast_t* type, bool takes_all)
 {
   // A value pattern matches on structural equality. A primitive that isn't a
   // machine word has one value. So if its eq compares identity, as the one that
-  // the compiler adds does, eq is true for each value of the type.
+  // the compiler adds does, eq is true for that value and no other.
   //
-  // The match calls eq only for a value that eq takes, so eq must take the
-  // primitive. The match can also call a specialization of eq in place of the
-  // definition without a guard. So each definition that the type arguments can
-  // select must take the primitive and compare it with `this`.
+  // The match calls eq only for a value that eq takes, so the pattern takes
+  // each value of the type only if eq takes the primitive. The match can also
+  // call a specialization of eq in place of the definition without a guard. So
+  // this checks each definition that the type arguments can select.
+  //
+  // In a generic method, a pattern can have the type of a type parameter. Then
+  // the match calls eq only for a value that the eq of the constraint takes. So
+  // for reified types, use takes_identity_primitive instead of takes_all.
   if(is_typecheck_error(type))
     return false;
 
@@ -142,7 +157,7 @@ static bool is_identity_primitive(pass_opt_t* opt, ast_t* type)
     for(ast_t* child = first; child != NULL; child = ast_sibling(child))
     {
       if((ast_id(child) != TK_NOMINAL) || !is_eqtype(child, first, NULL, opt) ||
-        !is_identity_primitive(opt, child))
+        !is_identity_primitive(opt, child, takes_all))
         return false;
     }
 
@@ -168,7 +183,8 @@ static bool is_identity_primitive(pass_opt_t* opt, ast_t* type)
   bool r = true;
 
   for(astlist_t* m = methods; r && (m != NULL); m = astlist_next(m))
-    r = eq_compares_identity(eq, astlist_data(m), type, opt) ||
+    r = (eq_compares_identity(astlist_data(m), opt) &&
+      (!takes_all || eq_takes(eq, astlist_data(m), type, opt))) ||
       guard_never_holds(astlist_data(m), opt);
 
   astlist_free(methods);
@@ -176,8 +192,28 @@ static bool is_identity_primitive(pass_opt_t* opt, ast_t* type)
   return r;
 }
 
-bool case_expr_matches_type_alone(pass_opt_t* opt, ast_t* case_expr)
+// Whether a value pattern takes each value of its type and no other. The types
+// are reified: `expr_type` is the type of the pattern, and `pattern_type` the
+// type of the values for which the match calls its eq.
+static bool takes_identity_primitive(ast_t* expr_type, ast_t* pattern_type,
+  pass_opt_t* opt)
 {
+  return is_identity_primitive(opt, expr_type, false) &&
+    is_subtype_ignore_cap(expr_type, pattern_type, NULL, opt);
+}
+
+// Whether each part of a case expression matches on its type, or is a primitive
+// that takes each value of its type.
+//
+// With `expr_type` and `pattern_type`, the reified types of the case expression
+// and of its case, this uses takes_identity_primitive for a primitive, and
+// `takes_all` has no effect. If both are NULL, it uses
+// is_identity_primitive(opt, type, takes_all) with the types as written, so the
+// answer is for every type argument.
+static bool only_identity_parts(pass_opt_t* opt, ast_t* case_expr,
+  ast_t* expr_type, ast_t* pattern_type, bool takes_all)
+{
+  pony_assert((expr_type == NULL) == (pattern_type == NULL));
   case_expr = pattern_value(case_expr);
 
   switch(ast_id(case_expr))
@@ -200,16 +236,46 @@ bool case_expr_matches_type_alone(pass_opt_t* opt, ast_t* case_expr)
     // Tuple patterns may contain a mixture of matching on types and values,
     // so we only return true if *all* elements return true.
     case TK_TUPLE:
+    {
+      pony_assert((expr_type == NULL) ||
+        ((ast_id(expr_type) == TK_TUPLETYPE) &&
+        (ast_id(pattern_type) == TK_TUPLETYPE)));
+      ast_t* t = (expr_type != NULL) ? ast_child(expr_type) : NULL;
+      ast_t* p = (expr_type != NULL) ? ast_child(pattern_type) : NULL;
+
       for(ast_t* e = ast_child(case_expr); e != NULL; e = ast_sibling(e))
-        if(!case_expr_matches_type_alone(opt, e))
+      {
+        if(!only_identity_parts(opt, e, t, p, takes_all))
           return false;
+
+        if(expr_type != NULL)
+        {
+          t = ast_sibling(t);
+          p = ast_sibling(p);
+        }
+      }
+
       return true;
+    }
 
     default: {}
   }
 
   // Of the other forms, only a primitive can match on type alone.
-  return is_identity_primitive(opt, ast_type(case_expr));
+  if(expr_type != NULL)
+    return takes_identity_primitive(expr_type, pattern_type, opt);
+
+  return is_identity_primitive(opt, ast_type(case_expr), takes_all);
+}
+
+bool case_expr_matches_type_alone(pass_opt_t* opt, ast_t* case_expr)
+{
+  return only_identity_parts(opt, case_expr, NULL, NULL, true);
+}
+
+bool case_expr_takes_only_type(pass_opt_t* opt, ast_t* case_expr)
+{
+  return only_identity_parts(opt, case_expr, NULL, NULL, false);
 }
 
 static ast_t* make_bool_singleton_type(ast_t* bool_type, token_id id)
@@ -853,10 +919,10 @@ static ast_t* case_value_type(ast_t* case_expr, ast_t* expr_type)
 }
 
 // The type whose values a case takes, so that no later case gets them, or NULL
-// when the case can leave some of them to a later case. `expr_type` is the type
-// of the case expression.
+// when the case can leave some of them to a later case. `expr_type` is the
+// reified type of the case expression, and `pattern_type` that of the case.
 static ast_t* case_covered_type(pass_opt_t* opt, ast_t* the_case,
-  ast_t* expr_type)
+  ast_t* expr_type, ast_t* pattern_type)
 {
   pony_assert(ast_id(the_case) == TK_CASE);
   AST_GET_CHILDREN(the_case, case_expr, guard);
@@ -870,7 +936,7 @@ static ast_t* case_covered_type(pass_opt_t* opt, ast_t* the_case,
   // Only cases that match on type alone can count toward exhaustive match,
   // because matches on structural equality can't be statically evaluated.
   // So, for the purposes of exhaustive match, we ignore those cases.
-  if(!case_expr_matches_type_alone(opt, case_expr))
+  if(!only_identity_parts(opt, case_expr, expr_type, pattern_type, true))
     return NULL;
 
   return case_value_type(case_expr, expr_type);
@@ -891,9 +957,10 @@ static ast_t* case_covered_type(pass_opt_t* opt, ast_t* the_case,
 // elements. With six pairs, so 13 elements, this is enough. With seven pairs,
 // so 15 elements, it isn't.
 //
-// The match-exhaustive-after-too-many-combinations case in
-// fpt-match-patterns-and-exhaustive must need more work than this, or it
-// doesn't test what happens when the work is spent.
+// The match-exhaustive-after-too-many-combinations and
+// denied-capture-after-too-many-combinations cases in
+// fpt-match-patterns-and-exhaustive must need more work than this, or they
+// don't test what happens when the work is spent.
 #define MAX_MATCH_WORK 2000000
 
 // The work of comparing a type with one method of an interface. Such a check
@@ -1181,9 +1248,9 @@ void match_left_free(match_left_t* left)
 }
 
 void match_left_take(match_left_t* left, ast_t* the_case, ast_t* expr_type,
-  pass_opt_t* opt)
+  ast_t* pattern_type, pass_opt_t* opt)
 {
-  ast_t* type = case_covered_type(opt, the_case, expr_type);
+  ast_t* type = case_covered_type(opt, the_case, expr_type, pattern_type);
 
   // The newest type comes first. When a late case takes more values than the
   // earlier ones, subtracting it first leaves less to split.
@@ -1332,7 +1399,7 @@ static ast_t* pattern_own_type(ast_t* case_expr, ast_t* expr_type,
     (ast_id(pattern_type) != TK_TUPLETYPE))
   {
     // A capture whose type is a primitive has the same type either way.
-    return is_identity_primitive(opt, ast_type(case_expr)) ?
+    return takes_identity_primitive(expr_type, pattern_type, opt) ?
       type_as_taken(expr_type, pattern_type, opt) : ast_dup(pattern_type);
   }
 
@@ -1350,9 +1417,44 @@ static ast_t* pattern_own_type(ast_t* case_expr, ast_t* expr_type,
   return result;
 }
 
+// Whether a part of `case_expr` is a primitive whose eq compares identity, but
+// never takes the primitive, so that the case takes no value. The types are as
+// in pattern_own_type.
+static bool takes_no_value(ast_t* case_expr, ast_t* expr_type,
+  ast_t* pattern_type, pass_opt_t* opt)
+{
+  case_expr = pattern_value(case_expr);
+
+  // For a capture, the two types are the same, so they overlap.
+  if((ast_id(case_expr) != TK_TUPLE) || (ast_id(expr_type) != TK_TUPLETYPE) ||
+    (ast_id(pattern_type) != TK_TUPLETYPE))
+    return is_identity_primitive(opt, expr_type, false) &&
+      (could_overlap(expr_type, pattern_type, opt) == OVERLAP_NO);
+
+  ast_t* e = ast_child(expr_type);
+  ast_t* p = ast_child(pattern_type);
+
+  for(ast_t* c = ast_child(case_expr); c != NULL; c = ast_sibling(c))
+  {
+    if(takes_no_value(c, e, p, opt))
+      return true;
+
+    e = ast_sibling(e);
+    p = ast_sibling(p);
+  }
+
+  return false;
+}
+
 ast_t* match_left_pattern_type(match_left_t* left, ast_t* case_expr,
   ast_t* expr_type, ast_t* pattern_type, ast_t** match_type, pass_opt_t* opt)
 {
+  if(takes_no_value(case_expr, expr_type, pattern_type, opt))
+  {
+    *match_type = match_left_type(left, opt);
+    return ast_from(pattern_type, TK_UNIONTYPE);
+  }
+
   ast_t* own_type = pattern_own_type(case_expr, expr_type, pattern_type, opt);
   ast_t* type = case_value_type(case_expr, own_type);
   ast_free_unattached(own_type);

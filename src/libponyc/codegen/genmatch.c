@@ -305,9 +305,10 @@ static matchtype_t matchtype_some_value_for(ast_t* operand, ast_t* pattern,
 // generated as never matching. That is right when the earlier cases take every
 // value that the pattern can match, or when the pattern can't match or can't
 // safely take any value that is left of the match type. Such a value goes to an
-// else or to another case. If there is neither, report_lost_values reports the
-// case later. Never matching is wrong when the pattern can safely take some
-// value that is left, and when the check stops before it decides.
+// else or to another case: if the cases of a match without an else don't take
+// every value, the expression pass adds an else. Never matching is wrong when
+// the pattern can safely take some value that is left, and when the check stops
+// before it decides.
 //
 // TODO(#3956): remove this when the expression pass proves, where a generic
 // method is defined, that its cases are safe for every type argument and
@@ -350,57 +351,6 @@ static bool check_denied_case(compile_t* c, ast_t* match_type,
 
   match_indet_clear(&indet);
   return error;
-}
-
-// Reports each case of a match without an else that is left out, although only
-// that case takes some value. The expression pass counts the case of a primitive
-// as taking each value of that primitive, but a type argument can make eq's
-// parameter a type that the primitive can't safely have. `left` holds the values
-// that the generated cases leave.
-static void report_lost_values(compile_t* c, ast_t* cases, ast_t* match_type,
-  match_left_t* left)
-{
-  deferred_reification_t* reify = c->frame->reify;
-
-  for(ast_t* the_case = ast_child(cases); the_case != NULL;
-    the_case = ast_sibling(the_case))
-  {
-    ast_t* pattern = ast_child(the_case);
-    ast_t* pattern_type = deferred_reify_for_check(reify, ast_type(the_case),
-      c->opt);
-    match_indet_t indet = {false, NULL, NULL};
-    matchtype_t r = is_matchtype_codegen(match_type, pattern_type, &indet,
-      c->opt);
-
-    if(r == MATCHTYPE_DENY_CAP)
-    {
-      ast_t* expr_type = deferred_reify_for_check(reify, ast_type(pattern),
-        c->opt);
-      ast_t* left_type;
-      ast_t* pattern_left = match_left_pattern_type(left, pattern, expr_type,
-        pattern_type, &left_type, c->opt);
-
-      if((ast_child(pattern_left) != NULL) &&
-        (is_matchtype_some_value(left_type, pattern_left, &indet, c->opt) !=
-          MATCHTYPE_REJECT))
-      {
-        report_unsafe_case(c, the_case, match_type, pattern_type,
-          (left->work == 0) ?
-          "the match has no else, and too many combinations of types to check "
-          "that the other cases take every value that this pattern matches, so "
-          "the compiler can't skip it" :
-          "the match has no else, and no other case takes some value that this "
-          "pattern matches, so the compiler can't skip it");
-      }
-
-      ast_free_unattached(expr_type);
-      ast_free_unattached(left_type);
-      ast_free_unattached(pattern_left);
-    }
-
-    match_indet_clear(&indet);
-    ast_free_unattached(pattern_type);
-  }
 }
 
 static bool prefix_type_accepts(compile_t* c, match_prefix_t* prefix)
@@ -2157,10 +2107,6 @@ LLVMValueRef gen_match(compile_t* c, ast_t* ast)
   match_left_t left;
   match_left_init(&left, checked_type);
 
-  // Whether a case is left out because it would be unsafe, and whether a case
-  // is an error.
-  bool left_out = false;
-  bool has_error = false;
   bool consume_pattern = !ast_has_annotation(ast,
     SYNTHETIC_AS_MATCH_ANNOTATION, c->opt->strtab);
 
@@ -2197,7 +2143,6 @@ LLVMValueRef gen_match(compile_t* c, ast_t* ast)
       (full_match != MATCHTYPE_REJECT)) {
       failed = check_denied_case(c, checked_type, &left, the_case,
         full_pattern_type, consume_pattern);
-      left_out = true;
     }
 
     if(!failed && (full_match != MATCHTYPE_REJECT))
@@ -2207,7 +2152,6 @@ LLVMValueRef gen_match(compile_t* c, ast_t* ast)
     }
 
     match_indet_clear(&indet);
-    has_error = has_error || failed;
 
     match_prefix_t prefix;
     match_prefix_t* prefixp = NULL;
@@ -2241,7 +2185,6 @@ LLVMValueRef gen_match(compile_t* c, ast_t* ast)
     {
       report_undecided_case(c, the_case, checked_type, full_pattern_type,
         &indet);
-      has_error = true;
       res = match_never(c, next_block);
     }
 
@@ -2250,15 +2193,15 @@ LLVMValueRef gen_match(compile_t* c, ast_t* ast)
     if(prefixp != NULL)
       ast_free_unattached(prefix.root_prefix);
 
-    ast_free_unattached(full_pattern_type);
-
     if((full_match == MATCHTYPE_ACCEPT) && (res == MATCH_OK))
     {
       ast_t* expr_type = deferred_reify_for_check(reify, ast_type(pattern),
         c->opt);
-      match_left_take(&left, the_case, expr_type, c->opt);
+      match_left_take(&left, the_case, expr_type, full_pattern_type, c->opt);
       ast_free_unattached(expr_type);
     }
+
+    ast_free_unattached(full_pattern_type);
 
     switch(res)
     {
@@ -2303,12 +2246,6 @@ LLVMValueRef gen_match(compile_t* c, ast_t* ast)
 
     the_case = next_case;
     pattern_block = next_block;
-  }
-
-  if((else_block == NULL) && left_out && !has_error)
-  {
-    pony_assert(consume_pattern);
-    report_lost_values(c, cases, checked_type, &left);
   }
 
 #ifndef PONY_NDEBUG

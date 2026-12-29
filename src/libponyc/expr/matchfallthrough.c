@@ -1106,21 +1106,30 @@ static constraint_t access_constraint(access_t* access, path_t* path)
 }
 
 // The type a pattern leaf requires of the value it matches. A qualifying
-// primitive pattern that must fully match requires that primitive itself.
+// primitive pattern that must fully match requires that primitive itself, and
+// its eq must take it. Returns a new tree.
 static ast_t* leaf_requirement(ast_t* pattern, ast_t* type,
   constraint_t constraint, pass_opt_t* opt)
 {
   if((constraint == CONSTRAINT_FULL) && (ast_id(pattern) != TK_MATCH_CAPTURE)
     && (ast_id(pattern) != TK_MATCH_DONTCARE) &&
-    case_expr_matches_type_alone(opt, pattern))
+    case_expr_takes_only_type(opt, pattern))
   {
     ast_t* own = ast_type(pattern);
 
+    if((own != NULL) && is_subtype_ignore_cap(own, type, NULL, opt))
+      return ast_dup(own);
+
     if(own != NULL)
-      return own;
+    {
+      ast_t* both = ast_from(pattern, TK_ISECTTYPE);
+      ast_append(both, ast_dup(own));
+      ast_append(both, ast_dup(type));
+      return both;
+    }
   }
 
-  return type;
+  return ast_dup(type);
 }
 
 // The type a value must have for the case to make `access`: the type of
@@ -1147,7 +1156,7 @@ static ast_t* required_type(access_t* access, ast_t* pattern, ast_t* type,
     type = access->type;
 
   if(!is_multi_tuple(pattern))
-    return ast_dup(leaf_requirement(pattern, type, constraint, opt));
+    return leaf_requirement(pattern, type, constraint, opt);
 
   ast_t* tuple = ast_from(pattern, TK_TUPLETYPE);
   ast_t* p_child = ast_child(pattern);
