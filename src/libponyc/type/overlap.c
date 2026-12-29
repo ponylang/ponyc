@@ -7079,3 +7079,8 @@ bool overlap_limit_hit(void)
 {
   return limit_hit;
 }
+
+bool overlap_out_of_budget(void)
+{
+  return query_running && (counts_total() > active_limit);
+}

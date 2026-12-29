@@ -207,6 +207,12 @@ void overlap_set_work_limit(size_t limit);
 bool overlap_limit_hit(void);
 
 /**
+ * Whether a could_overlap call is in progress on this thread that has used up
+ * its work budget.
+ */
+bool overlap_out_of_budget(void);
+
+/**
  * The number of type nodes in t, counting nominal types and alias references
  * with their type arguments only.
  */
