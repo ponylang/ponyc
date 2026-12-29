@@ -3650,15 +3650,14 @@ static bool attach_body(ast_t* entity, ast_t* method, astlist_t** reported,
 
   ast_t* eff_ref = NULL;
   ast_t* eff_member = resolve_effective_source(entity, method, opt);
+  bool single_decl_gen = (eff_member != NULL) &&
+    (ast_id(ast_childidx(entity, 1)) != TK_NONE);
 
-  // An intermediate trait's overridden default had its checked body stripped
+  // An intermediate trait's overridden default has its checked body stripped
   // by signature_only; fall back to the original written member instead.
   if((eff_member != NULL) && (eff_member != member) &&
     ast_checkflag(eff_member, AST_FLAG_OVERRIDDEN_DEFAULT))
     eff_member = NULL;
-
-  bool single_decl_gen = (eff_member != NULL) &&
-    (ast_id(ast_childidx(entity, 1)) != TK_NONE);
   ast_t* reify_member = member;
   ast_t* reify_type = astlist_data(source.types);
 
@@ -4896,8 +4895,8 @@ static per_trait_status_t simplify_per_trait_member(ast_t* entity,
 
         // Keep child 0's template body intact so a narrower subtype that later
         // drops a bodyless covered fallback can restore it.
-        // AST_FLAG_OVERRIDDEN_DEFAULT exempts child 0 from body checks and
-        // strips its body on attach.
+        // AST_FLAG_OVERRIDDEN_DEFAULT skips body checks on child 0 and strips
+        // its body on attach.
         if(out->unguarded.method != NULL)
           ast_setflag(out->unguarded.method, AST_FLAG_OVERRIDDEN_DEFAULT);
 
@@ -5125,9 +5124,11 @@ static bool try_install_local_spec_match(ast_t* entity, const char* name,
     for(ast_t* s = ast_sibling(ast_child(existing)); s != NULL;
       s = ast_sibling(s))
     {
-      // A trailing IFTYPE_TRUE specialization stands in for the unguarded
-      // default. An inherited specialization with AST_FLAG_NEVER_HOLDS keeps
-      // its slot because subtyping does not prove that its guard never holds.
+      // A trailing IFTYPE_TRUE specialization is either an unpromoted
+      // effective default or a covered fallback, not an undecided
+      // specialization. An inherited specialization with AST_FLAG_NEVER_HOLDS
+      // keeps its slot because subtyping does not prove that its guard never
+      // holds.
       if(!is_undecided_spec(s, opt))
         continue;
 
@@ -5163,8 +5164,9 @@ static bool try_install_local_spec_match(ast_t* entity, const char* name,
 }
 
 // The next of a provided type's specializations, from `*index`, that has an
-// undecided guard, or NULL. Moves `*index` past it. One whose guard always
-// holds stands in for the unguarded method. One with AST_FLAG_NEVER_HOLDS
+// undecided guard, or NULL. Moves `*index` past it. An IFTYPE_TRUE
+// specialization is either an unpromoted effective default or a covered
+// fallback, not an undecided specialization. One with AST_FLAG_NEVER_HOLDS
 // counts, because the same specialization can have that flag in one provided
 // type and not in another.
 static ast_t* next_undecided_spec(per_trait_result_t* r, size_t* index,

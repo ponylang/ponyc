@@ -9635,7 +9635,7 @@ typedef struct renaming_t
   size_t count;
   size_t alloc;
   size_t tries;
-  astlist_t* named; // See find_named.
+  astlist_t* named; // See subtype_find_named.
 } renaming_t;
 
 // Record that `to` takes the place of `from`. False if the renaming is then not
@@ -9842,10 +9842,7 @@ static bool is_renamed_root(ast_t* bound, ast_t* constraint, renaming_t* r)
 // `[X: Get[Y]]`. A type parameter that is a bound itself, such as `Y` in
 // `[X: Y]` or `[X: (Y & S)]`, isn't one. `bound` is whether `type` is a bound.
 // `seen` has the type parameters whose bounds this has looked at.
-// case_collect_top_named / case_constraint_members_expand (type/guard.c) must
-// match which plain-bound parameters find_named excludes and add_goals expands;
-// diverging allows guard shadowing to correlate renamed parameters unsoundly.
-static void find_named(ast_t* type, bool bound, astlist_t** named,
+void subtype_find_named(ast_t* type, bool bound, astlist_t** named,
   astlist_t** seen)
 {
   if(ast_id(type) == TK_TYPEPARAMREF)
@@ -9863,7 +9860,7 @@ static void find_named(ast_t* type, bool bound, astlist_t** named,
     if(!astlist_find(*seen, def))
     {
       *seen = astlist_push(*seen, def);
-      find_named(ast_childidx(def, 1), true, named, seen);
+      subtype_find_named(ast_childidx(def, 1), true, named, seen);
     }
 
     return;
@@ -9872,7 +9869,7 @@ static void find_named(ast_t* type, bool bound, astlist_t** named,
   bound = bound && (ast_id(type) == TK_ISECTTYPE);
 
   for(ast_t* c = ast_child(type); c != NULL; c = ast_sibling(c))
-    find_named(c, bound, named, seen);
+    subtype_find_named(c, bound, named, seen);
 }
 
 // Whether `bound` is `type`, or implies it as a bound. `seen` has the type
@@ -9912,6 +9909,9 @@ static bool implies_bound(ast_t* bound, ast_t* type, astlist_t** seen)
 // that it names and their bounds. `seen` has the ones that were replaced. A
 // member that names no type parameter is no goal, because a renaming doesn't
 // change it. False if `bound` doesn't imply such a member.
+// `case_constraint_members_expand` (type/guard.c) mirrors which plain-bound
+// parameters this expands: diverging allows guard shadowing to correlate
+// alpha-renamed parameters unsoundly.
 static bool add_goals(ast_t* goals, ast_t* constraint, ast_t* bound,
   astlist_t* named, astlist_t** seen)
 {
@@ -10094,8 +10094,8 @@ static bool is_assumption_instance(ast_t* query_sub, ast_t* query_super,
   if(ok)
   {
     astlist_t* seen = NULL;
-    find_named(stored_sub, false, &r.named, &seen);
-    find_named(stored_super, false, &r.named, &seen);
+    subtype_find_named(stored_sub, false, &r.named, &seen);
+    subtype_find_named(stored_super, false, &r.named, &seen);
     astlist_free(seen);
     ok = is_renaming(&r, 0);
     astlist_free(r.named);

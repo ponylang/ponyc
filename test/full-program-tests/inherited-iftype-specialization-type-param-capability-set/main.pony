@@ -147,7 +147,8 @@ trait AlwaysWithBody[P, Q]
   fun f(): U8 iftype Q <: P => 1
   fun f(): U8 iftype P <: Q => 2
 
-// The guard Y <: Z always holds, so its f takes the place of the abstract one.
+// The guard Y <: Z always holds, so its f overrides the abstract default as a
+// trailing fallback.
 class AlwaysDefault[Z: C #read, Y: Z] is AlwaysWithBody[Y, Z]
 
 class AlwaysDefaultUnderBound[Z: C #read, Y: Z, A: Z] is NoDefaultFor[A, Y, Z]

@@ -294,9 +294,9 @@ guard_rel_t guard_types_agree_3val(ast_t* a, ast_t* a_owner, ast_t* a_tps,
 
 /**
  * Guard coverage: whether, for every type that `later` holds for, one of the
- * `count` earlier guards holds. Compares with one name for type parameters
- * that must share a concrete type argument and for each combination of
- * capabilities those type arguments can have. Each `or` alternative of `later`
+ * `count` earlier guards holds. Accounts for type parameters that must share a
+ * concrete type argument and for each combination of capabilities those type
+ * arguments can have. Each `or` alternative of `later`
  * has to be covered by one of the earlier guards, and it can be another one
  * for each alternative: `M <: T1` and `M <: T3` together cover
  * `M <: T1 or M <: T3`. When the result is GUARD_REL_YES, sets `which` to the

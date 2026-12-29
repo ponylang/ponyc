@@ -6000,6 +6000,138 @@ TEST_F(SubTypeTest, RecursiveSharedTypeargSiblingNotUsedAcrossRenaming)
   TEST_ERRORS_1(isect_plain_bound_ancestor_bad,
     "function body isn't the result type");
 
+  // An enclosing active frame excludes plain-bound N while a deeper
+  // intersection-against-interface frame re-exposes N; guard shadowing must
+  // check all active frames so M and Q2 are not joined through N.
+  TearDown();
+  SetUp();
+  const char* nested_frame_cycle_bad =
+    "class C\n"
+    "  fun box g[A: C #read](): U64 => U64(42)\n"
+    "interface val SubG[X: C #read]\n"
+    "  fun box g[A: C #read](): (U64 | String)\n"
+    "  fun box g[A: C #read](): U64 iftype A <: X\n"
+    "interface val I[X: C #read, Y: C #read]\n"
+    "  fun box g[A: C #read](): (U64 | String)\n"
+    "  fun box g[A: C #read](): U64 iftype A <: X\n"
+    "  fun box g[A: C #read](): String iftype A <: Y\n"
+    "interface val T[P: (C #read & SubG[P]), Q: C #read]\n"
+    "  fun next[K: C #read, L: C #read](): WSuper[K, L]\n"
+    "  fun get(): I[P, Q] box\n"
+    "interface val S[P: (C #read & SubG[P]), Q: C #read]\n"
+    "  fun next[K: C #read, L: C #read](): WSub[K, L]\n"
+    "  fun get(): P box\n"
+    "interface val WSuper[P: C #read, Q: C #read]\n"
+    "  fun f[M: (P & SubG[M]), Q2: Q](): T[M, Q2]\n"
+    "interface val WSub[P: C #read, Q: C #read]\n"
+    "  fun f[M: (P & SubG[M]), Q2: Q](): S[M, Q2]\n"
+    "interface val StartSuper\n"
+    "  fun go[N: C #read](): WSuper[N, N]\n"
+    "interface val StartSub\n"
+    "  fun go[N: C #read](): WSub[N, N]\n"
+    "primitive Use\n"
+    "  fun up(x: StartSub): StartSuper => x\n";
+  TEST_ERRORS_1(nested_frame_cycle_bad,
+    "function body isn't the result type");
+
+  // Same nested-frame soundness boundary when a non-recursive second method
+  // reuses the proven enclosing frame via proven_stacks.
+  TearDown();
+  SetUp();
+  const char* nested_frame_proven_bad =
+    "class C\n"
+    "  fun box g[A: C #read](): U64 => U64(42)\n"
+    "interface val SubG[X: C #read]\n"
+    "  fun box g[A: C #read](): (U64 | String)\n"
+    "  fun box g[A: C #read](): U64 iftype A <: X\n"
+    "interface val I[X: C #read, Y: C #read]\n"
+    "  fun box g[A: C #read](): (U64 | String)\n"
+    "  fun box g[A: C #read](): U64 iftype A <: X\n"
+    "  fun box g[A: C #read](): String iftype A <: Y\n"
+    "interface val T[P: (C #read & SubG[P]), Q: C #read]\n"
+    "  fun get(): I[P, Q] box\n"
+    "interface val S[P: (C #read & SubG[P]), Q: C #read]\n"
+    "  fun get(): P box\n"
+    "interface val StartSuper\n"
+    "  fun first[N: C #read, M: (N & SubG[M]), Q2: N](): T[M, Q2]\n"
+    "  fun second[K: C #read, L: C #read, M: (K & SubG[M]), Q2: L]():\n"
+    "    T[M, Q2]\n"
+    "interface val StartSub\n"
+    "  fun first[N: C #read, M: (N & SubG[M]), Q2: N](): S[M, Q2]\n"
+    "  fun second[K: C #read, L: C #read, M: (K & SubG[M]), Q2: L]():\n"
+    "    S[M, Q2]\n"
+    "primitive Use\n"
+    "  fun up(x: StartSub): StartSuper => x\n";
+  TEST_ERRORS_1(nested_frame_proven_bad,
+    "function body isn't the result type");
+
+  // Same nested-frame soundness boundary via sibling X: (M & Q2) re-exposed in
+  // a deeper intersection frame while absent from the enclosing frame.
+  TearDown();
+  SetUp();
+  const char* nested_frame_sibling_bad =
+    "class C\n"
+    "  fun box g[A: C #read](): U64 => U64(42)\n"
+    "interface val SubG[X: C #read]\n"
+    "  fun box g[A: C #read](): (U64 | String)\n"
+    "  fun box g[A: C #read](): U64 iftype A <: X\n"
+    "interface val I[X: C #read, Y: C #read]\n"
+    "  fun box g[A: C #read](): (U64 | String)\n"
+    "  fun box g[A: C #read](): U64 iftype A <: X\n"
+    "  fun box g[A: C #read](): String iftype A <: Y\n"
+    "interface val T[P: (C #read & SubG[P]), Q: C #read]\n"
+    "  fun get(): I[P, Q] box\n"
+    "interface val S[P: (C #read & SubG[P]), Q: C #read]\n"
+    "  fun get(): P box\n"
+    "interface val StartSuper\n"
+    "  fun first[M: (C #read & SubG[M]), Q2: C #read, X: (M & Q2),\n"
+    "    U: (X & SubG[U])](): T[U, Q2]\n"
+    "  fun second[K: (C #read & SubG[K]), L: C #read, U: (K & SubG[U])]():\n"
+    "    T[U, L]\n"
+    "interface val StartSub\n"
+    "  fun first[M: (C #read & SubG[M]), Q2: C #read, X: (M & Q2),\n"
+    "    U: (X & SubG[U])](): S[U, Q2]\n"
+    "  fun second[K: (C #read & SubG[K]), L: C #read, U: (K & SubG[U])]():\n"
+    "    S[U, L]\n"
+    "primitive Use\n"
+    "  fun up(x: StartSub): StartSuper => x\n";
+  TEST_ERRORS_1(nested_frame_sibling_bad,
+    "function body isn't the result type");
+
+  // Same soundness boundary when an unnamed plain-bound ancestor enters
+  // alongside a type-alias intersection constraint.
+  TearDown();
+  SetUp();
+  const char* alias_isect_plain_bound_bad =
+    "class C\n"
+    "interface Empty1\n"
+    "interface Empty2\n"
+    "type EmptyBoth is\n"
+    "  ((Empty1 ref | Empty1 val | Empty1 box) &\n"
+    "    (Empty2 ref | Empty2 val | Empty2 box))\n"
+    "interface val T[P: C #read, Q: C #read, R: Any #any, A: C #read]\n"
+    "  fun f[X: C #read, M: (C #read & EmptyBoth & R),\n"
+    "    N: (C #read & EmptyBoth & R), B: C #read]():\n"
+    "    (T[C val, C val, X, C val], T[M, N, Any box, B])\n"
+    "  fun g(): (U64 | String)\n"
+    "  fun g(): U64 iftype A <: P\n"
+    "  fun g(): String iftype A <: Q\n"
+    "class val K[P: C #read, Q: C #read, R: Any #any, A: C #read]\n"
+    "  fun f[X: C #read, M: (C #read & EmptyBoth & R),\n"
+    "    N: (C #read & EmptyBoth & R), B: C #read]():\n"
+    "    (K[C val, C val, X, C val], K[M, N, Any box, B])\n"
+    "  =>\n"
+    "    (K[C val, C val, X, C val], K[M, N, Any box, B])\n"
+    "  fun g(): (U64 | String) => U64(42)\n"
+    "  fun g(): U64 iftype A <: P => U64(1)\n"
+    "primitive Use\n"
+    "  fun up(k: K[C val, C val, C val, C val])\n"
+    "    : T[C val, C val, C val, C val]\n"
+    "  =>\n"
+    "    k\n";
+  TEST_ERRORS_1(alias_isect_plain_bound_bad,
+    "function body isn't the result type");
+
   // Nested structural subtyping where the sibling X: (Z & W) is directly named
   // in the top assumption pair (in subtype or supertype) compiles, including
   // multi-hop chains (X: Z, Y: (X & W)), in-scope multi-hop siblings, and
@@ -7091,14 +7223,10 @@ TEST_F(SubTypeTest, LongRunWithoutAnAnswerLeavesNothingBehind)
 
 TEST_F(SubTypeTest, ShadowingRecheckOnTrueFallbackMarksUnshownGuard)
 {
-  // In K[U8].f, guard_simplify_copy on `Z <: (NoAnswerVal ref | NoAnswerVal
-  // box)` never inspects sibling X: (Z & W), so it never sees HasMVal and
-  // finishes with rechecks == 0. In guard_set_shadows_3val for the IFTYPE_TRUE
-  // fallback `P <: U8`, sibling X joins Z and W, so capability splitting tests
-  // Z = NoAnswerVal val against HasMVal val in case_combination_excluded and
-  // hits an unshown proof stop (rechecks > 0). Setting out->unshown_guard
-  // keeps the default mismatch against I.f(): U8 undecided rather than
-  // definite.
+  // In K[U8].f, guard_simplify_copy finishes with rechecks == 0 because it
+  // does not inspect sibling X: (Z & W). In guard_set_shadows_3val for
+  // `P <: U8`, sibling X joins Z and W and triggers an unshown proof stop
+  // (rechecks > 0), so out->unshown_guard keeps the mismatch undecided.
   std::string src =
     "class val Dog\n"
     "class val Egg\n"
@@ -7488,19 +7616,26 @@ TEST_F(SubTypeTest, GuardShadowingWorkLimitStopsAndPreservesCompletedYes)
 {
   const char* src =
     "class C\n"
+    "  fun ref mut_op() => None\n"
+    "interface Mut\n"
+    "  fun ref mut_op()\n"
     "interface I[Y: C #read, Z: C #read, A: C #read]\n"
     "  fun f(): C box => C\n"
     "  fun f(): C ref iftype A <: Y => C\n"
     "  fun f(): C val iftype A <: Z => recover val C end\n"
+    "interface IControl[Y: C #read, A: C #read]\n"
+    "  fun f(): C box => C\n"
+    "  fun f(): C ref iftype A <: Y => C\n"
     "class K[Y: C #read, A: C #read]\n"
     "  fun f(): C box => C\n"
     "  fun f(): C ref iftype A <: Y => C\n"
     "interface Test\n"
-    "  fun z[Z: C #read, Y: Z, A: C #read](k: K[Y, A] box, i: I[Y, Z, A] box)\n"
-    "class G[Z: C #read, Y: Z, A: C #read]\n"
+    "  fun z[Z: C #read, Y: Z, A: C #read](k: K[Y, A] box,\n"
+    "    i: I[Y, Z, A] box, ic: IControl[Y, A] box)\n"
+    "class GSplit[Z: C #read, A: Any #any]\n"
     "  fun m(): U8 => 0\n"
-    "  fun m(): U8 iftype A <: Y => 1\n"
-    "  fun m(): U8 iftype A <: Z => 2\n"
+    "  fun m(): U8 iftype A <: C ref => 1\n"
+    "  fun m(): U8 iftype A <: Z and Z <: Mut ref => 2\n"
     "class GOr[A: Any #any]\n"
     "  fun m(): U8 => 0\n"
     "  fun m(): U8 iftype A <: U8 => 1\n"
@@ -7509,12 +7644,23 @@ TEST_F(SubTypeTest, GuardShadowingWorkLimitStopsAndPreservesCompletedYes)
 
   TEST_COMPILE(src);
 
-  // Without a work limit, K[Y, A] box <: I[Y, Z, A] box succeeds via shared
-  // type-argument shadowing in simplify_reified_methodgroup.
-  ASSERT_TRUE(is_subtype(type_of("k"), type_of("i"), NULL, &opt));
+  // Measure work for the control check (without the covered spec) vs. the full
+  // check, then cap the budget just below full_work so exhaustion occurs
+  // inside guard shadowing rather than at subtype entry.
+  size_t before = subtype_work_count();
+  subtype_work_limit_t lim = subtype_limit_work(100000);
+  ASSERT_TRUE(is_subtype(type_of("k"), type_of("ic"), NULL, &opt));
+  size_t prefix_work = subtype_work_count() - before;
+  ASSERT_FALSE(subtype_unlimit_work(lim));
 
-  // Under a tight work limit, guard shadowing stops and reports indeterminate.
-  subtype_work_limit_t lim = subtype_limit_work(1);
+  before = subtype_work_count();
+  lim = subtype_limit_work(100000);
+  ASSERT_TRUE(is_subtype(type_of("k"), type_of("i"), NULL, &opt));
+  size_t full_work = subtype_work_count() - before;
+  ASSERT_FALSE(subtype_unlimit_work(lim));
+  ASSERT_GT(full_work, prefix_work);
+
+  lim = subtype_limit_work(full_work - 1);
   bool stopped = false;
   ASSERT_FALSE(is_subtype_noting_guard(type_of("k"), type_of("i"), &stopped,
     &opt));
@@ -7522,10 +7668,9 @@ TEST_F(SubTypeTest, GuardShadowingWorkLimitStopsAndPreservesCompletedYes)
   ASSERT_TRUE(subtype_work_spent());
   ASSERT_TRUE(subtype_unlimit_work(lim));
 
-  // Direct guard_set_shadows_3val with an already-spent work budget returns
-  // GUARD_REL_INDETERMINATE with a valid `which` index (< count) and
-  // `together == false`.
-  ast_t* g_def = lookup_type("G");
+  // Direct guard_set_shadows_3val on a capability-splitting pair exhausting
+  // the work budget mid-search inside case_compare_each.
+  ast_t* g_def = lookup_type("GSplit");
   ASSERT_NE((void*)NULL, g_def);
   ast_t* group = ast_get(g_def, stringtab(opt.strtab, "m"));
   ASSERT_NE((void*)NULL, group);
@@ -7536,22 +7681,29 @@ TEST_F(SubTypeTest, GuardShadowingWorkLimitStopsAndPreservesCompletedYes)
   ast_t* e_owners[1] = {spec1};
   ast_t* e_tps[1] = {ast_childidx(spec1, 2)};
 
-  lim = subtype_limit_work(1);
-  subtype_count_limited(NULL);
-  ASSERT_TRUE(subtype_work_spent());
+  before = subtype_work_count();
+  lim = subtype_limit_work(100000);
+  guard_rel_t rel = guard_set_shadows_3val(e_guards, e_owners, e_tps, 1,
+    ast_childidx(spec2, 5), spec2, ast_childidx(spec2, 2), NULL, NULL, &opt);
+  size_t case_work = subtype_work_count() - before;
+  ASSERT_EQ(GUARD_REL_YES, rel);
+  ASSERT_FALSE(subtype_unlimit_work(lim));
+  ASSERT_GT(case_work, 1u);
+
+  lim = subtype_limit_work(case_work - 1);
   size_t which = SIZE_MAX;
   bool together = true;
-  guard_rel_t rel = guard_set_shadows_3val(e_guards, e_owners, e_tps, 1,
+  rel = guard_set_shadows_3val(e_guards, e_owners, e_tps, 1,
     ast_childidx(spec2, 5), spec2, ast_childidx(spec2, 2), &which, &together,
     &opt);
   ASSERT_EQ(GUARD_REL_INDETERMINATE, rel);
   ASSERT_EQ(0u, which);
   ASSERT_FALSE(together);
+  ASSERT_TRUE(subtype_work_spent());
   ASSERT_TRUE(subtype_unlimit_work(lim));
 
-  // When the main loop proves all alternatives covered (GUARD_REL_YES) and the
-  // `together` refinement loop hits the work budget, guard_set_shadows_3val
-  // preserves GUARD_REL_YES and `together == true`.
+  // Exhausting the work budget during the `together` refinement loop preserves
+  // the completed GUARD_REL_YES result and `together == true`.
   ast_t* gor_def = lookup_type("GOr");
   ASSERT_NE((void*)NULL, gor_def);
   ast_t* gor_group = ast_get(gor_def, stringtab(opt.strtab, "m"));
@@ -7564,7 +7716,7 @@ TEST_F(SubTypeTest, GuardShadowingWorkLimitStopsAndPreservesCompletedYes)
   ast_t* o_owners[2] = {os1, os2};
   ast_t* o_tps[2] = {ast_childidx(os1, 2), ast_childidx(os2, 2)};
 
-  size_t before = subtype_work_count();
+  before = subtype_work_count();
   lim = subtype_limit_work(10000);
   rel = guard_set_shadows_3val(o_guards, o_owners, o_tps, 2,
     ast_childidx(os3, 5), os3, ast_childidx(os3, 2), NULL, NULL, &opt);

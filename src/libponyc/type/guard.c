@@ -5184,7 +5184,8 @@ static guard_rel_t guard_parts_unsatisfiable(ast_t** subs, ast_t** sups,
 // only where a no means that ponyc can't show a yes.
 static bool recheck_begin(guard_rel_t res, size_t unshown)
 {
-  if((res != GUARD_REL_INDETERMINATE) || !subtype_can_recheck(unshown))
+  if((res != GUARD_REL_INDETERMINATE) || subtype_work_spent() ||
+    !subtype_can_recheck(unshown))
     return false;
 
   subtype_set_unshown_is_no(true);
@@ -14721,6 +14722,9 @@ static guard_rel_t guard_parts_cover_clauses(guard_parts_t* e,
   if(unsat == GUARD_REL_YES)
     return GUARD_REL_NO;
 
+  if(subtype_work_spent())
+    return GUARD_REL_INDETERMINATE;
+
   // Making the bounds already checks types that name the narrowed type
   // parameters.
   subtype_temp_typeparam_enter();
@@ -14825,10 +14829,8 @@ typedef struct case_typeparam_t
   // Whether the guards name it, or a constraint that they lead to does.
   bool in_guards;
 
-  // Whether case_typeparams_add_related added it as a sibling of an in-scope
-  // parameter; directly in-scope parameters are checked via
-  // type_assume_in_scope.
-  bool in_scope;
+  // Whether this parameter was added as a sibling of an in-scope parameter.
+  bool sibling_in_scope;
 
   // Whether the type argument has to be concrete. If so, no other type argument
   // is in a constraint that is a plain reference to this type parameter.
@@ -14870,7 +14872,6 @@ static case_typeparam_t* case_typeparam_find(case_typeparam_t* list,
 }
 
 // Add the type parameter `def` at the end of the list, if it isn't there yet.
-// Returns the added entry, or NULL if it was already present.
 static case_typeparam_t* case_typeparams_add(case_typeparam_t** list,
   ast_t* def)
 {
@@ -14881,7 +14882,7 @@ static case_typeparam_t* case_typeparams_add(case_typeparam_t** list,
   t->root = typeparam_root(def);
   t->def = def;
   t->in_guards = false;
-  t->in_scope = false;
+  t->sibling_in_scope = false;
   t->single = is_constructable(t->root);
   t->same = t;
   t->case_def = NULL;
@@ -14943,78 +14944,108 @@ static bool case_typeparams_named(case_typeparam_t* list, ast_t* type)
   return false;
 }
 
-// Recursive-subtyping scope for guard_parts_cover_by_case. Must match
-// find_named / add_goals in type/subtype.c: any plain-bound ancestor not in
-// top_named is erased by is_assumption_instance when alpha-renaming an
-// out-of-scope type parameter, so keeping it here would correlate renamed
-// parameters unsoundly.
+// Recursive-subtyping scope shared across one guard_set_shadows_3val or
+// guard_covers call. Active frames' subtype_find_named sets are populated
+// lazily only when a renamable parameter requires them.
 typedef struct case_scope_t
 {
   bool in_subtype;
+  bool frames_loaded;
   ast_t* method_tps;
-  astlist_t* top_named;
+  astlist_t** frame_named;
+  size_t frame_count;
 } case_scope_t;
 
-// Collect the type-parameter roots that find_named (type/subtype.c) keeps for
-// the top assumption pair: every TK_TYPEPARAMREF except plain references in
-// bound positions. Must stay in sync with find_named (type/subtype.c).
-static void case_collect_top_named(ast_t* type, bool bound, astlist_t** named,
-  astlist_t** seen)
+static void case_scope_init(case_scope_t* scope)
 {
-  if(ast_id(type) == TK_TYPEPARAMREF)
+  scope->in_subtype = type_assume_depth(TYPE_ASSUME_SUBTYPE) > 0;
+  scope->frames_loaded = false;
+  scope->method_tps = NULL;
+  scope->frame_named = NULL;
+  scope->frame_count = 0;
+}
+
+static void case_scope_ensure_frames(case_scope_t* scope)
+{
+  if(scope->frames_loaded)
   {
-    ast_t* def = (ast_t*)ast_data(type);
-
-    if(def == NULL)
-      return;
-
-    ast_t* root = typeparam_root(def);
-
-    if((!bound || !is_plain_typeparamref(type)) && !astlist_find(*named, root))
-      *named = astlist_push(*named, root);
-
-    if(!astlist_find(*seen, def))
-    {
-      *seen = astlist_push(*seen, def);
-      case_collect_top_named(ast_childidx(def, 1), true, named, seen);
-    }
-
+    pony_assert(type_assume_depth(TYPE_ASSUME_SUBTYPE) == scope->frame_count);
     return;
   }
 
-  bound = bound && (ast_id(type) == TK_ISECTTYPE);
+  scope->frames_loaded = true;
+  scope->frame_count = type_assume_depth(TYPE_ASSUME_SUBTYPE);
 
-  for(ast_t* c = ast_child(type); c != NULL; c = ast_sibling(c))
-    case_collect_top_named(c, bound, named, seen);
-}
+  if(scope->frame_count == 0)
+    return;
 
-static void case_scope_init(case_scope_t* scope, ast_t* method_tps)
-{
-  ast_t* top_sub = NULL;
-  ast_t* top_super = NULL;
-  scope->in_subtype = type_assume_top(TYPE_ASSUME_SUBTYPE, &top_sub,
-    &top_super);
-  scope->method_tps = method_tps;
-  scope->top_named = NULL;
+  scope->frame_named = (astlist_t**)ponyint_pool_alloc_size(
+    scope->frame_count * sizeof(astlist_t*));
 
-  if(scope->in_subtype)
+  for(size_t i = 0; i < scope->frame_count; i++)
   {
+    ast_t* sub = NULL;
+    ast_t* super = NULL;
+    astlist_t* named = NULL;
     astlist_t* seen = NULL;
 
-    if(top_sub != NULL)
-      case_collect_top_named(top_sub, false, &scope->top_named, &seen);
+    if(type_assume_at(TYPE_ASSUME_SUBTYPE, i, &sub, &super))
+    {
+      if(sub != NULL)
+        subtype_find_named(sub, false, &named, &seen);
 
-    if(top_super != NULL)
-      case_collect_top_named(top_super, false, &scope->top_named, &seen);
+      if(super != NULL)
+        subtype_find_named(super, false, &named, &seen);
+    }
 
     astlist_free(seen);
+    scope->frame_named[i] = named;
   }
 }
 
 static void case_scope_free(case_scope_t* scope)
 {
-  astlist_free(scope->top_named);
-  scope->top_named = NULL;
+  if(scope->frame_named != NULL)
+  {
+    for(size_t i = 0; i < scope->frame_count; i++)
+      astlist_free(scope->frame_named[i]);
+
+    ponyint_pool_free_size(scope->frame_count * sizeof(astlist_t*),
+      scope->frame_named);
+    scope->frame_named = NULL;
+  }
+
+  scope->frame_count = 0;
+  scope->frames_loaded = false;
+}
+
+// Whether at least one active subtype assumption frame names `anchor` and
+// every active frame naming `anchor` also names `target`. If an enclosing
+// frame names `anchor` without `target`, is_assumption_instance (subtype.c)
+// can alpha-rename `anchor` without preserving its relation to `target`.
+static bool case_root_preserved_for(case_scope_t* scope, ast_t* anchor,
+  ast_t* target)
+{
+  case_scope_ensure_frames(scope);
+  bool found_anchor = false;
+
+  for(size_t i = 0; i < scope->frame_count; i++)
+  {
+    if(astlist_find(scope->frame_named[i], anchor) != NULL)
+    {
+      found_anchor = true;
+
+      if(astlist_find(scope->frame_named[i], target) == NULL)
+        return false;
+    }
+  }
+
+  return found_anchor;
+}
+
+static bool case_typeparam_in_scope(const case_typeparam_t* t)
+{
+  return t->sibling_in_scope || type_assume_in_scope(t->root);
 }
 
 static bool case_typeparam_is_renamable(const case_typeparam_t* t,
@@ -15026,10 +15057,7 @@ static bool case_typeparam_is_renamable(const case_typeparam_t* t,
   if((scope->method_tps != NULL) && (ast_parent(t->def) == scope->method_tps))
     return false;
 
-  if(t->in_scope || type_assume_in_scope(t->root))
-    return false;
-
-  return true;
+  return !case_typeparam_in_scope(t);
 }
 
 // The members of an intersection, or the type itself.
@@ -15044,14 +15072,16 @@ static ast_t* case_next_member(ast_t* type, ast_t* member)
 }
 
 // Append a copy of each member of `constraint` to `members`, unfolding alias
-// members. When `expand_unnamed` is true, plain-bound type parameters absent
-// from `scope->top_named` are expanded in place to their own constraint
-// members, mirroring add_goals (type/subtype.c).
+// members. When `expand_unnamed` is true, plain-bound type parameters not
+// preserved in every active frame naming `anchor_root` are expanded in place
+// to their own constraint members, mirroring add_goals (type/subtype.c):
+// diverging allows guard shadowing to correlate alpha-renamed parameters
+// unsoundly.
 static void case_constraint_members_expand(ast_t* constraint,
-  bool expand_unnamed, const case_scope_t* scope, ast_t* members,
-  astlist_t** seen)
+  bool expand_unnamed, ast_t* anchor_root, case_scope_t* scope, ast_t* members,
+  astlist_t** seen, size_t* left)
 {
-  ast_t* flat = guard_flat_copy(constraint);
+  ast_t* flat = guard_flat_copy_within(constraint, left);
 
   for(ast_t* m = case_first_member(flat); m != NULL;
     m = case_next_member(flat, m))
@@ -15063,8 +15093,17 @@ static void case_constraint_members_expand(ast_t* constraint,
     if(expand_unnamed && (unfolded != NULL) &&
       (ast_id(unfolded) == TK_ISECTTYPE))
     {
-      case_constraint_members_expand(unfolded, true, scope, members, seen);
+      if((*left > 0) && !subtype_work_spent())
+      {
+        (*left)--;
+        case_constraint_members_expand(unfolded, true, anchor_root, scope,
+          members, seen, left);
+        ast_free_unattached(unfolded);
+        continue;
+      }
+
       ast_free_unattached(unfolded);
+      ast_append(members, ast_dup(m));
       continue;
     }
 
@@ -15072,13 +15111,14 @@ static void case_constraint_members_expand(ast_t* constraint,
     {
       ast_t* def = (ast_t*)ast_data(elem);
 
-      if(!astlist_find(scope->top_named, typeparam_root(def)))
+      if(!case_root_preserved_for(scope, anchor_root, typeparam_root(def)))
       {
-        if(!astlist_find(*seen, def))
+        if((*left > 0) && !subtype_work_spent() && !astlist_find(*seen, def))
         {
+          (*left)--;
           *seen = astlist_push(*seen, def);
-          case_constraint_members_expand(ast_childidx(def, 1), true, scope,
-            members, seen);
+          case_constraint_members_expand(ast_childidx(def, 1), true,
+            anchor_root, scope, members, seen, left);
         }
 
         if(unfolded != NULL)
@@ -15095,19 +15135,20 @@ static void case_constraint_members_expand(ast_t* constraint,
 }
 
 static void case_constraint_members(const case_typeparam_t* t,
-  const case_scope_t* scope, ast_t* members)
+  case_scope_t* scope, ast_t* members)
 {
   bool expand_unnamed = case_typeparam_is_renamable(t, scope);
   astlist_t* seen = NULL;
+  size_t left = GUARD_FLAT_LIMIT;
   case_constraint_members_expand(ast_childidx(t->def, 1), expand_unnamed,
-    scope, members, &seen);
+    t->root, scope, members, &seen, &left);
   astlist_free(seen);
 }
 
 // Add the type parameters that the constraints of `t` and of those after it
 // name.
 static void case_typeparams_add_constraints(case_typeparam_t** list,
-  case_typeparam_t* t, const case_scope_t* scope)
+  case_typeparam_t* t, case_scope_t* scope)
 {
   for(; t != NULL; t = t->next)
   {
@@ -15136,7 +15177,7 @@ static bool case_root_in_scope(case_typeparam_t* list, ast_t* def)
     return true;
 
   case_typeparam_t* found = case_typeparam_find(list, root);
-  return (found != NULL) && found->in_scope;
+  return (found != NULL) && found->sibling_in_scope;
 }
 
 static bool case_constraint_in_scope(case_typeparam_t* list, ast_t* type)
@@ -15155,20 +15196,30 @@ static bool case_constraint_in_scope(case_typeparam_t* list, ast_t* type)
   return true;
 }
 
-static bool case_constraint_named_in_top(ast_t* type, astlist_t* top_named)
+static bool case_constraint_preserved_for(case_scope_t* scope, ast_t* tp_root,
+  ast_t* type)
 {
   if(ast_id(type) == TK_TYPEPARAMREF)
   {
     ast_t* def = (ast_t*)ast_data(type);
 
-    if((def == NULL) || !astlist_find(top_named, typeparam_root(def)))
+    if(def == NULL)
+      return false;
+
+    ast_t* p_root = typeparam_root(def);
+
+    if(!case_root_preserved_for(scope, tp_root, p_root))
+      return false;
+
+    if(!type_assume_in_scope(p_root) &&
+      !case_root_preserved_for(scope, p_root, tp_root))
       return false;
   }
 
   for(ast_t* child = ast_child(type); child != NULL;
     child = ast_sibling(child))
   {
-    if(!case_constraint_named_in_top(child, top_named))
+    if(!case_constraint_preserved_for(scope, tp_root, child))
       return false;
   }
 
@@ -15185,7 +15236,7 @@ static bool case_constraint_named_in_top(ast_t* type, astlist_t* top_named)
 // constraints. Skip siblings that renaming can separate from the parameters
 // their constraints name.
 static void case_typeparams_add_related(case_typeparam_t** list,
-  const case_scope_t* scope)
+  case_scope_t* scope)
 {
   bool added_any;
 
@@ -15201,14 +15252,7 @@ static void case_typeparams_add_related(case_typeparam_t** list,
         continue;
 
       bool allow_all = !scope->in_subtype || (params == scope->method_tps);
-      bool t_in_scope = !allow_all &&
-        (t->in_scope || type_assume_in_scope(t->root));
-      bool t_in_top = !allow_all &&
-        (astlist_find(scope->top_named, t->root) != NULL);
-
-      if(!allow_all && !t_in_scope && !t_in_top)
-        continue;
-
+      bool t_in_scope = !allow_all && case_typeparam_in_scope(t);
       ast_t* t_root_params = ast_parent(t->root);
 
       for(ast_t* tp = ast_child(params); tp != NULL; tp = ast_sibling(tp))
@@ -15231,9 +15275,9 @@ static void case_typeparams_add_related(case_typeparam_t** list,
             (ast_parent(tp_root) == t_root_params);
           bool ok_scope = t_in_scope && same_decl_params &&
             case_constraint_in_scope(*list, c);
-          bool ok_top = !ok_scope && t_in_top &&
-            (astlist_find(scope->top_named, tp_root) != NULL) &&
-            case_constraint_named_in_top(c, scope->top_named);
+          bool ok_top = !ok_scope &&
+            case_root_preserved_for(scope, t->root, tp_root) &&
+            case_constraint_preserved_for(scope, tp_root, c);
 
           if(!ok_scope && !ok_top)
             continue;
@@ -15246,7 +15290,7 @@ static void case_typeparams_add_related(case_typeparam_t** list,
         if(added != NULL)
         {
           if(added_in_scope)
-            added->in_scope = true;
+            added->sibling_in_scope = true;
 
           case_typeparams_add_constraints(list, added, scope);
           added_any = true;
@@ -15309,7 +15353,7 @@ static bool case_typeparams_join(case_typeparam_t* list, case_typeparam_t* t,
 // and so does the clause Y <: Z. X: (Z & W) does the same for Z and W when W's
 // declared constraint is constructable too.
 static void case_typeparams_join_all(case_typeparam_t* list, guard_parts_t* l,
-  const case_scope_t* scope, pass_opt_t* opt)
+  case_scope_t* scope, pass_opt_t* opt)
 {
   bool changed = true;
 
@@ -15376,7 +15420,7 @@ static void case_typeparam_keep_caps(case_typeparam_t* t, ast_t* m)
 // don't lead to the type parameter, because taking them one at a time would
 // multiply the combinations.
 static void case_typeparam_define(case_typeparam_t* list, case_typeparam_t* t,
-  ast_t* defs, const case_scope_t* scope, pass_opt_t* opt)
+  ast_t* defs, case_scope_t* scope, pass_opt_t* opt)
 {
   ast_t* constraint = ast_from(t->def, TK_ISECTTYPE);
   bool in_guards = false;
@@ -16064,8 +16108,9 @@ static guard_rel_t case_compare_each(case_typeparam_t* list, ast_t* defs,
 // ref) also requires Z and W to have the same type argument. The comparison
 // doesn't use that if the guards don't lead to X.
 static guard_rel_t guard_parts_cover_by_case(guard_parts_t* e,
-  guard_parts_t* l, ast_t* method_tps, pass_opt_t* opt)
+  guard_parts_t* l, case_scope_t* scope, pass_opt_t* opt)
 {
+  pony_assert(scope != NULL);
   case_typeparam_t* list = NULL;
 
   // case_next changes the start of the list most often. The type parameters
@@ -16077,9 +16122,7 @@ static guard_rel_t guard_parts_cover_by_case(guard_parts_t* e,
   if(list == NULL)
     return GUARD_REL_NO;
 
-  case_scope_t scope;
-  case_scope_init(&scope, method_tps);
-  case_typeparams_add_constraints(&list, list, &scope);
+  case_typeparams_add_constraints(&list, list, scope);
 
   bool any_single = false;
 
@@ -16093,13 +16136,12 @@ static guard_rel_t guard_parts_cover_by_case(guard_parts_t* e,
 
   if(!any_single)
   {
-    case_scope_free(&scope);
     case_typeparams_free(list);
     return GUARD_REL_NO;
   }
 
-  case_typeparams_add_related(&list, &scope);
-  case_typeparams_join_all(list, l, &scope, opt);
+  case_typeparams_add_related(&list, scope);
+  case_typeparams_join_all(list, l, scope, opt);
   subtype_temp_typeparam_enter();
   ast_t* defs = ast_from(list->def, TK_TYPEPARAMS);
   bool any_joined = false;
@@ -16109,7 +16151,7 @@ static guard_rel_t guard_parts_cover_by_case(guard_parts_t* e,
   {
     if(t->same == t)
     {
-      case_typeparam_define(list, t, defs, &scope, opt);
+      case_typeparam_define(list, t, defs, scope, opt);
 
       if(t->split)
         any_split = true;
@@ -16119,8 +16161,6 @@ static guard_rel_t guard_parts_cover_by_case(guard_parts_t* e,
       any_joined = true;
     }
   }
-
-  case_scope_free(&scope);
 
   if(!any_joined && !any_split)
   {
@@ -16151,12 +16191,17 @@ static guard_rel_t guard_parts_cover_by_case(guard_parts_t* e,
   case_refresh(defs, &case_e, &case_l);
   bool possible = case_caps_possible(list, opt);
 
-  if(possible && any_joined)
+  if(possible && !subtype_work_spent() && any_joined)
     res = guard_parts_cover_as_written(&case_e, &case_l, opt);
 
   if(possible && (res != GUARD_REL_YES) &&
     (any_split || (res == GUARD_REL_INDETERMINATE)))
-    res = case_compare_each(list, defs, &case_e, &case_l, opt);
+  {
+    if(subtype_work_spent())
+      res = GUARD_REL_INDETERMINATE;
+    else
+      res = case_compare_each(list, defs, &case_e, &case_l, opt);
+  }
 
   guard_parts_free(&case_e);
   guard_parts_free(&case_l);
@@ -16181,7 +16226,7 @@ typedef enum guard_typeargs_t
 // guard_parts_cover_as_written. With GUARD_TYPEARGS_SHARED, also as in
 // guard_parts_cover_by_case.
 static guard_rel_t guard_parts_cover(guard_parts_t* e, guard_parts_t* l,
-  ast_t* method_tps, guard_typeargs_t typeargs, pass_opt_t* opt)
+  case_scope_t* scope, guard_typeargs_t typeargs, pass_opt_t* opt)
 {
   guard_rel_t res = guard_parts_cover_as_written(e, l, opt);
 
@@ -16191,14 +16236,14 @@ static guard_rel_t guard_parts_cover(guard_parts_t* e, guard_parts_t* l,
   if(subtype_work_spent())
     return GUARD_REL_INDETERMINATE;
 
-  return guard_rel_or(res, guard_parts_cover_by_case(e, l, method_tps, opt));
+  return guard_rel_or(res, guard_parts_cover_by_case(e, l, scope, opt));
 }
 
 // Whether an alternative of `earlier` covers the clauses `l`. The type
 // parameters of `earlier_tps` are rebound to those of `dst_tps`.
 static guard_rel_t guard_covers_parts(ast_t* earlier, ast_t* earlier_owner,
   ast_t* earlier_tps, ast_t* dst_tps, guard_parts_t* l,
-  guard_typeargs_t typeargs, pass_opt_t* opt)
+  guard_typeargs_t typeargs, case_scope_t* scope, pass_opt_t* opt)
 {
   bool earlier_or = ast_id(earlier) == TK_IFTYPEGUARD_OR;
   guard_rel_t found = GUARD_REL_NO;
@@ -16209,7 +16254,7 @@ static guard_rel_t guard_covers_parts(ast_t* earlier, ast_t* earlier_owner,
   {
     guard_parts_t e;
     guard_alt_parts(e_alt, earlier_owner, earlier_tps, dst_tps, &e, opt);
-    found = guard_rel_or(found, guard_parts_cover(&e, l, dst_tps, typeargs,
+    found = guard_rel_or(found, guard_parts_cover(&e, l, scope, typeargs,
       opt));
     guard_parts_free(&e);
   }
@@ -16223,7 +16268,7 @@ static guard_rel_t guard_covers_parts(ast_t* earlier, ast_t* earlier_owner,
 // Whether the earlier guard covers one alternative of the later guard.
 static guard_rel_t guard_covers_alt(ast_t* earlier, ast_t* earlier_owner,
   ast_t* earlier_tps, ast_t* l_alt, ast_t* later_owner, ast_t* later_tps,
-  pass_opt_t* opt)
+  case_scope_t* scope, pass_opt_t* opt)
 {
   if((earlier_tps != NULL) && (later_tps != NULL) &&
     (ast_childcount(earlier_tps) != ast_childcount(later_tps)))
@@ -16254,8 +16299,10 @@ static guard_rel_t guard_covers_alt(ast_t* earlier, ast_t* earlier_owner,
 
   guard_parts_t l;
   guard_alt_parts(l_alt, later_owner, later_tps, tps, &l, opt);
+  scope->method_tps = tps;
   guard_rel_t rel = guard_covers_parts(earlier, earlier_owner, earlier_tps, tps,
-    &l, GUARD_TYPEARGS_SHARED, opt);
+    &l, GUARD_TYPEARGS_SHARED, scope, opt);
+  scope->method_tps = NULL;
   guard_parts_free(&l);
   ast_free_unattached(tps);
   subtype_temp_typeparam_leave();
@@ -16272,11 +16319,15 @@ static guard_rel_t guard_covers(ast_t* earlier, ast_t* earlier_owner,
   bool later_or = ast_id(later) == TK_IFTYPEGUARD_OR;
   guard_rel_t res = GUARD_REL_YES;
   ast_t* l_alt = later_or ? ast_child(later) : later;
+  case_scope_t scope;
+  case_scope_init(&scope);
 
   for(; (l_alt != NULL) && (res != GUARD_REL_NO) && !subtype_work_spent();
     l_alt = later_or ? ast_sibling(l_alt) : NULL)
     res = guard_rel_and(res, guard_covers_alt(earlier, earlier_owner,
-      earlier_tps, l_alt, later_owner, later_tps, opt));
+      earlier_tps, l_alt, later_owner, later_tps, &scope, opt));
+
+  case_scope_free(&scope);
 
   if((l_alt != NULL) && (res != GUARD_REL_NO) && subtype_work_spent())
     res = GUARD_REL_INDETERMINATE;
@@ -17461,7 +17512,7 @@ guard_rel_t guard_conj_covered_by(guard_conj_t* conj, ast_t* guard,
   bool saved_comparing = opt->check.comparing_methods;
   opt->check.comparing_methods = true;
   guard_rel_t res = guard_covers_parts(guard, NULL, tps, dst_tps, &conj->parts,
-    GUARD_TYPEARGS_SEPARATE, opt);
+    GUARD_TYPEARGS_SEPARATE, NULL, opt);
   opt->check.comparing_methods = saved_comparing;
   return res;
 }
@@ -17517,6 +17568,8 @@ guard_rel_t guard_set_shadows_3val(ast_t** earlier, ast_t** earlier_owners,
   ast_t* first_alt = later_or ? ast_child(later) : later;
   guard_rel_t res = (count > 0) ? GUARD_REL_YES : GUARD_REL_NO;
   ast_t* l_alt = first_alt;
+  case_scope_t scope;
+  case_scope_init(&scope);
 
   for(; (l_alt != NULL) && (res != GUARD_REL_NO) && !subtype_work_spent();
     l_alt = later_or ? ast_sibling(l_alt) : NULL)
@@ -17528,7 +17581,7 @@ guard_rel_t guard_set_shadows_3val(ast_t** earlier, ast_t** earlier_owners,
       (i < count) && (found != GUARD_REL_YES) && !subtype_work_spent(); i++)
     {
       guard_rel_t rel = guard_covers_alt(earlier[i], earlier_owners[i],
-        earlier_tps[i], l_alt, later_owner, later_tps, opt);
+        earlier_tps[i], l_alt, later_owner, later_tps, &scope, opt);
 
       if(rel == GUARD_REL_YES)
       {
@@ -17575,7 +17628,7 @@ guard_rel_t guard_set_shadows_3val(ast_t** earlier, ast_t** earlier_owners,
         !subtype_work_spent();
         check_alt = later_or ? ast_sibling(check_alt) : NULL)
         all = guard_covers_alt(earlier[i], earlier_owners[i], earlier_tps[i],
-          check_alt, later_owner, later_tps, opt);
+          check_alt, later_owner, later_tps, &scope, opt);
 
       if((check_alt == NULL) && (all == GUARD_REL_YES))
       {
@@ -17585,10 +17638,11 @@ guard_rel_t guard_set_shadows_3val(ast_t** earlier, ast_t** earlier_owners,
     }
   }
 
+  case_scope_free(&scope);
   subtype_non_monotone_end(saved_nm);
   opt->check.comparing_methods = saved_comparing;
 
-  if(!subtype_work_spent() && recheck_begin(res, unshown))
+  if(recheck_begin(res, unshown))
   {
     size_t stopped = SIZE_MAX;
     res = recheck_end(guard_set_shadows_3val(earlier, earlier_owners,

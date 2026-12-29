@@ -280,6 +280,16 @@ void subtype_temp_typeparam_enter(void);
 void subtype_temp_typeparam_leave(void);
 
 /**
+ * Add to `*named` the roots of type parameters that `type` names, plus those
+ * reached inside non-plain bounds (such as `Y` in `[X: Get[Y]]`), excluding
+ * plain type-parameter references in bound positions (such as `Y` in `[X: Y]`
+ * or `[X: (Y & S)]`). `bound` is whether `type` is a bound. `*seen` records
+ * definitions whose constraints have already been visited.
+ */
+void subtype_find_named(ast_t* type, bool bound, astlist_t** named,
+  astlist_t** seen);
+
+/**
  * Whether `type` names a type parameter that typeparam_is_temporary is true
  * for.
  */

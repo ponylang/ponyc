@@ -14054,7 +14054,7 @@ TEST_F(ProvidedSpecializationsTest,
 }
 
 TEST_F(ProvidedSpecializationsTest,
-  InterleavedCoveredOnlySpecIsOrderIndependent)
+  InterleavedCoveredSpecIsOrderIndependent)
 {
   // L has a covered specialization (A <: Z, covered by A <: Y under shared
   // type arguments) interleaved before B <: U8. Both trait simplification and
@@ -14097,7 +14097,7 @@ TEST_F(ProvidedSpecializationsTest,
 }
 
 TEST_F(ProvidedSpecializationsTest,
-  CoveredOnlySpecsWithLargeUnionGuardsAreDropped)
+  CoveredSpecsWithLargeUnionGuardsAreDropped)
 {
   // Unreachable covered specializations are dropped per-trait, so their
   // guards are never compared across traits.
@@ -14130,7 +14130,7 @@ TEST_F(ProvidedSpecializationsTest,
   }
 }
 
-TEST_F(ProvidedSpecializationsTest, CoveredOnlySpecsAreDroppedAcrossTraits)
+TEST_F(ProvidedSpecializationsTest, CoveredSpecsAreDroppedAcrossTraits)
 {
   // Covered undecided specializations are dropped during per-trait
   // simplification, leaving only the unguarded default and reachable
