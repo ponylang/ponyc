@@ -826,6 +826,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix `--thin-lto` rejecting valid `\noalloc\` calls across packages ([PR #9511](https://github.com/ponylang/ponyc/pull/9511))
 - Add semantic highlighting and fix references and stale symbols in pony-lsp ([PR #9519](https://github.com/ponylang/ponyc/pull/9519))
 - Make `_final`, `\noalloc\`, and consumed-field receiver checks order-independent and enforce a 1024-combination limit ([PR #9517](https://github.com/ponylang/ponyc/pull/9517))
+- Enforce constructability in `\noalloc\` checks and reject indeterminate `iftype` specialization guards ([PR #9522](https://github.com/ponylang/ponyc/pull/9522))
 
 ### Added
 
@@ -1035,6 +1036,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Check each branch of an `iftype` argument in a call on an `iso` ([PR #9505](https://github.com/ponylang/ponyc/pull/9505))
 - Make `_final`, `\noalloc\`, and consumed-field receiver checks order-independent and enforce a 1024-combination limit ([PR #9517](https://github.com/ponylang/ponyc/pull/9517))
 - Check each branch of an `iftype` in a write to a field of an `iso` or `trn` ([PR #9508](https://github.com/ponylang/ponyc/pull/9508))
+- Enforce constructability in `\noalloc\` checks and reject indeterminate `iftype` specialization guards ([PR #9522](https://github.com/ponylang/ponyc/pull/9522))
 
 ## [0.78.2] - 2026-11-12
 
