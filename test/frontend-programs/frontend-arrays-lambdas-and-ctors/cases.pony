@@ -817,3 +817,41 @@ class AL18Runner
 primitive AL18Run
   fun apply(out: _SyncOut) =>
     AL18Runner(out)
+
+// Regression tests for ponylang/ponyc#8582: default arguments with `this->`
+// in partial applications, and `this->` in lambdas inside field initialisers
+// and non-`box` methods.
+class AL19S
+
+interface AL19H
+  fun box apply(a: this->String ref): USize
+
+class AL19C
+  let h: AL19H box =
+    {(a: this->String ref): USize => a.size() }
+
+  fun m(k: U8, a: Any box = Array[this->AL19S ref]): USize =>
+    match a
+    | let z: Array[this->AL19S ref] box => 1
+    else
+      0
+    end
+
+  fun run_partial(): USize =>
+    let g = this~m()
+    g(1)
+
+  fun ref run_lambda(): USize =>
+    let g = {(x: this->String ref): USize => x.size() }
+    g("hi")
+
+primitive AL19Run
+  fun apply(out: _SyncOut) =>
+    let r: AL19C ref = AL19C
+    let v: AL19C val = recover AL19C end
+    let b: AL19C box = r
+    out.push(
+      "partial-default-this-and-lambda-this",
+      r.run_partial().string() + " " + v.run_partial().string() + " " +
+        b.run_partial().string() + " " + r.h("abc").string() + " " +
+        r.run_lambda().string())

@@ -471,13 +471,14 @@ static ast_t* lambda_literal_around(ast_t* ast, ast_t* method, ast_t** part)
   return NULL;
 }
 
-// If a type in `method` is written where only the literal around it has a
-// `this`, returns what that place is, for the error. Otherwise returns NULL.
-static const char* in_literal_declaration(ast_t* ast, ast_t* method)
+// If a type in `owner` (a method or regular lambda) is written where only a
+// literal around it has a `this`, returns what that place is, for the error.
+// Otherwise returns NULL.
+static const char* in_literal_declaration(ast_t* ast, ast_t* owner)
 {
   ast_t* child = ast;
 
-  for(ast_t* p = ast_parent(ast); (p != NULL) && (p != method);
+  for(ast_t* p = ast_parent(ast); (p != NULL) && (p != owner);
     p = ast_parent(p))
   {
     switch(ast_id(p))
@@ -523,38 +524,35 @@ static ast_result_t syntax_thistype(pass_opt_t* opt, ast_t* ast)
     r = AST_ERROR;
   }
 
+  ast_t* method = opt->check.frame->method;
   ast_t* part;
-  ast_t* lambda = lambda_literal_around(ast, opt->check.frame->method, &part);
+  ast_t* lambda = lambda_literal_around(ast, method, &part);
 
   if((lambda != NULL) && (ast_id(lambda) == TK_BARELAMBDA))
   {
     ast_error(opt->check.errors, ast,
       "can't use 'this' for a viewpoint in a bare lambda");
     r = AST_ERROR;
-  } else if(opt->check.frame->method == NULL) {
+  } else if((lambda == NULL) && (method == NULL)) {
     ast_error(opt->check.errors, ast,
       "can only use 'this' for a viewpoint in a method");
     r = AST_ERROR;
   } else {
-    ast_t* method = opt->check.frame->method;
-    ast_t* cap = ast_child(method);
+    ast_t* owner = (lambda != NULL) ? lambda : method;
+    token_id cap = ast_id(ast_child(owner));
 
     // The sugar pass hasn't filled in default capabilities yet. An unwritten
-    // capability means box only on a fun. A this-> in a regular lambda literal
-    // binds to the lambda's receiver, so the method around it doesn't have to
-    // be a fun. The method's capability is still checked, which is stricter
-    // than the design (ponylang/ponyc#8582).
-    token_id lambda_cap = (lambda != NULL) ? ast_id(ast_child(lambda)) : TK_BOX;
-
+    // capability means box on a fun, and defaults to box on a regular lambda
+    // unless expr_lambda infers a non-box capability from context (checked
+    // there).
     if(((lambda == NULL) && (ast_id(method) != TK_FUN)) ||
-      ((ast_id(cap) != TK_BOX) && (ast_id(cap) != TK_NONE)) ||
-      ((lambda_cap != TK_BOX) && (lambda_cap != TK_NONE)))
+      ((cap != TK_BOX) && (cap != TK_NONE)))
     {
       ast_error(opt->check.errors, ast,
         "can only use 'this' for a viewpoint in a box function");
       r = AST_ERROR;
     } else {
-      const char* place = in_literal_declaration(ast, method);
+      const char* place = in_literal_declaration(ast, owner);
 
       if(place != NULL)
       {
