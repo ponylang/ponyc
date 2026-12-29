@@ -80,7 +80,8 @@ ast_t* reify_defer_arrows(ast_t* ast, ast_t* typeparams, ast_t* typeargs,
 
 /**
  * Whether two types are written the same: same tokens, names and
- * definitions. An ephemeral val, box or tag is the same type as the plain
+ * definitions. AST_FLAG_NOT_CONSTRUCTABLE has to be on the same types, as in
+ * type_same_tree. An ephemeral val, box or tag is the same type as the plain
  * one. Until the names pass has resolved two nominal types, they are the same
  * only if they are written with the same name in the same file.
  */

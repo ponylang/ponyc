@@ -6577,11 +6577,14 @@ static bool same_tree_type(ast_t* a, ast_t* b, void* env)
   return guard_same_tree(a, b, e->with);
 }
 
-// Whether two types are written the same, node for node. Type parameters are
-// compared by guard_typeparamrefs_agree, or if `with` is NULL, by definition.
+// Whether two types are written the same, node for node, with
+// AST_FLAG_NOT_CONSTRUCTABLE on the same types. Type parameters are compared by
+// guard_typeparamrefs_agree, or if `with` is NULL, by definition.
 static bool guard_same_tree(ast_t* a, ast_t* b, const guard_agree_t* with)
 {
-  if((ast_id(a) != ast_id(b)) || (ast_childcount(a) != ast_childcount(b)))
+  if((ast_id(a) != ast_id(b)) || (ast_childcount(a) != ast_childcount(b)) ||
+    (ast_checkflag(a, AST_FLAG_NOT_CONSTRUCTABLE) !=
+    ast_checkflag(b, AST_FLAG_NOT_CONSTRUCTABLE)))
     return false;
 
   switch(ast_id(a))

@@ -493,8 +493,8 @@ bool is_constructable(ast_t* typeparam);
 bool is_constructable_in(ast_t* typeparam, ast_t* lambda_type, pass_opt_t* opt);
 
 // Whether a type parameter with the constraint `type` would be constructable.
-// `type` needs its AST_FLAG_WRITTEN_AS_UNION, if it has one: a union that was
-// reduced to one type isn't constructable.
+// `type` needs its AST_FLAG_WRITTEN_AS_UNION and AST_FLAG_NOT_CONSTRUCTABLE, if
+// it has them: a type with one of them isn't constructable.
 bool is_constructable_constraint(ast_t* type);
 
 // Whether is_constructable_constraint(type) is true if `typeparam`, a type
