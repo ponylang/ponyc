@@ -1811,9 +1811,6 @@ static ast_t* post_recovery_type(pass_opt_t* opt, ast_t* control,
 static bool own_type_passes(pass_opt_t* opt, ast_t* control,
   value_type_check_t check, ast_t* context)
 {
-  if(iftype_used_declared_target(control))
-    return false;
-
   bool recovered_any;
   ast_t* own = post_recovery_type(opt, control, NULL, &recovered_any);
   bool ok = (own != NULL) && control_type_members_ok(opt, control, own,
@@ -1830,8 +1827,8 @@ static bool argument_branch_safe_cb(pass_opt_t* opt, ast_t* branch,
   if(branch_is_ignored(opt, branch))
     return true;
 
-  // An elseif. Its branches belong to the same iftype, so their order can't
-  // decide which of them are joined.
+  // An elseif. Its branches belong to the same iftype, and together they might
+  // not have a type.
   if(ast_id(branch) == TK_IFTYPE_SET)
     return for_each_control_branch(opt, branch, argument_branch_safe_cb,
       raw_ctx);
@@ -1856,18 +1853,11 @@ bool value_type_safe(pass_opt_t* opt, ast_t* value, ast_t* type,
       branch_types_pass(opt, control, check, context);
 
   // The union of the branches can pass when a branch doesn't, because a B ref
-  // and a B tag make a B tag. That's fine if the parameter gets the value as
-  // that type. But an iftype can fit with another target for each branch
-  // (branch_target), and the parameter can then get the B ref as one. In that
-  // case, its type is the parameter's, or it has the flag because the members
-  // of the receiver's union take types that can't be combined.
+  // and a B tag make a B tag. That's fine for an if, but an iftype can fit with
+  // another target for each branch (branch_target). Then the parameter can get
+  // the B ref as one.
   if(ast_id(control) == TK_IFTYPE_SET)
   {
-    if(!ast_checkflag(control, AST_FLAG_IFTYPE_TAKEN_BRANCH) &&
-      check(context, type, opt) &&
-      own_type_passes(opt, control, check, context))
-      return true;
-
     branch_pass_ctx_t ctx = { check, context };
     return for_each_control_branch(opt, control, argument_branch_safe_cb,
       &ctx);
@@ -1875,6 +1865,16 @@ bool value_type_safe(pass_opt_t* opt, ast_t* value, ast_t* type,
 
   return own_type_passes(opt, control, check, context) ||
     branch_types_pass(opt, control, check, context);
+}
+
+bool tuple_elem_type_safe(pass_opt_t* opt, ast_t* value, ast_t* type,
+  value_type_check_t check, ast_t* context)
+{
+  ast_t* control = control_of_value(value, opt);
+
+  return ((control != NULL) &&
+    own_type_passes(opt, control, check, context)) ||
+    value_type_safe(opt, value, type, false, check, context);
 }
 
 void control_narrow_by_enclosing_iftypes(ast_t* type, ast_t* from, ast_t* stop)
