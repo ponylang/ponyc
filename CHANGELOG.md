@@ -1027,6 +1027,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Stop preferring exact parameter count when inferring lambda types from unions ([PR #9450](https://github.com/ponylang/ponyc/pull/9450))
 - Reject inherited methods that disagree on whether a type parameter is constructable ([PR #9455](https://github.com/ponylang/ponyc/pull/9455))
 - Reject a union of one type with itself as the receiver of a constructor or a function ([PR #9472](https://github.com/ponylang/ponyc/pull/9472))
+- Check each branch of an `iftype` argument in a call on an `iso` ([PR #9505](https://github.com/ponylang/ponyc/pull/9505))
 
 ## [0.78.2] - 2026-11-12
 
