@@ -12464,7 +12464,7 @@ TEST_F(IftypeTest, ModifiedSubjectInGuardOfEachKindOfMethod)
   }
 }
 
-TEST_F(IftypeTest, ModifiedSubjectInItsOwnConstraint)
+TEST_F(IftypeTest, SubjectInItsOwnConstraint)
 {
   // The number of errors for a guard and for an iftype. An iftype has one
   // condition, so -1 leaves it out.
@@ -12477,16 +12477,32 @@ TEST_F(IftypeTest, ModifiedSubjectInItsOwnConstraint)
     {"A: Foo #any, B: Foo #any", "A! <: (A | B)", 1, 1},
     {"A: Foo #any, B: A", "A! <: B", 0, 0},
     {"A: Foo #any, B: A", "A <: B", 0, 0},
-    {"A: Foo #any, B: A", "B! <: Foo box and A! <: B", 2, -1},
-    {"A: Foo #any, B: A", "A! <: B and B! <: Foo box", 2, -1},
-    {"A: Foo #any, B: A", "B! <: Foo tag and A! <: B!", 2, -1},
-    {"A: Foo #any, B: Foo #any", "(A!, B!) <: (B, A)", 2, 2},
-    {"A, B: Foo #any", "A <: B and B! <: A", 1, -1},
+    {"A: Foo #any, B: Foo #any", "(A, B) <: (B, (B | None))", 1, 1},
+    {"A: Foo #any, B: Foo #any", "(A!, B!) <: ((A | B), (B | A))", 2, 2},
     {"A, B: Foo #any", "A! <: B or A <: (A | Foo tag)", 1, -1},
-    {"A, B: Foo #any", "(A, B!) <: (B, A)", 1, 1},
-    {"A, B: A", "B! <: Foo box and A! <: B", 1, -1},
     {"A", "A! <: (A | Foo box)", 1, 1},
     {"A", "A! <: (Foo ref | A) or A <: Foo box", 1, -1},
+
+    // The narrowed type parameter leads to the one outside of the condition.
+    // That one's constraint is the declared one, so it doesn't lead back.
+    {"A: Foo #any, B: (A | None)", "A <: B", 0, 0},
+    {"A: Foo #any, B: Same[A]", "A <: B", 0, 0},
+    {"A: Foo #any, B: (A & Any #any)", "A! <: B", 0, 0},
+    {"A: Foo #any, B: A!, C: B", "A <: C", 0, 0},
+    {"A: Foo #any, B: (A | None)", "A <: B or A <: Foo val", 0, -1},
+    {"A: Foo #any, B: A, C: B", "A <: C and C <: Foo box", 0, -1},
+    {"A: Foo #any, B: A", "B! <: Foo box and A! <: B", 0, -1},
+    {"A: Foo #any, B: A", "A! <: B and B! <: Foo box", 0, -1},
+    {"A: Foo #any, B: A", "B! <: Foo tag and A! <: B!", 0, -1},
+    {"A, B: A", "B! <: Foo box and A! <: B", 0, -1},
+
+    // Each condition names the type parameter of the other one.
+    {"A: Foo #any, B: Foo #any", "(A, B) <: (B, A)", 0, 0},
+    {"A: Foo #any, B: Foo #any", "(A!, B!) <: (B, A)", 0, 0},
+    {"A: Foo #any, B: Foo #any", "(A, B) <: ((B | None), (A | None))", 0, 0},
+    {"A: Foo #any, B: Foo #any", "A <: B and A <: Foo box and B <: A", 0, -1},
+    {"A, B: Foo #any", "A <: B and B! <: A", 0, -1},
+    {"A, B: Foo #any", "(A, B!) <: (B, A)", 0, 0},
 
     // A type parameter can lead back to itself if none of the type parameters
     // on the way has a constraint of its own.
@@ -12528,6 +12544,127 @@ TEST_F(IftypeTest, ModifiedSubjectInItsOwnConstraint)
       else if(count > 0)
         DO(test_expected_errors(src.c_str(), "ir", &errors[3 - count]));
     }
+  }
+}
+
+TEST_F(IftypeTest, ConditionsThatLeadBackToATypeParameter)
+{
+  // The branch knows what the conditions say about each type parameter.
+  const char* prelude =
+    "class C\n"
+    "class D\n"
+    "class Same[X: Any #any]\n"
+    "interface val Show\n"
+    "  fun show(): U8\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n"
+    "primitive P\n";
+
+  const char* methods[] =
+  {
+    // A is a B, and B is a Show.
+    "  fun f[A: Any val, B: A](a: A): U8 => 0\n"
+    "  fun f[A: Any val, B: A](a: A): U8\n"
+    "    iftype A <: B and B <: Show\n"
+    "  => a.show()",
+
+    "  fun f[A: Any val, B: A](a: A) =>\n"
+    "    iftype (A, B) <: (B, Show) then a.show() end",
+
+    "  fun f[A: Any val, B: A](a: A) =>\n"
+    "    iftype (B, A) <: (Show, B) then a.show() end",
+
+    // A is an E, E is a B, and B is a Show.
+    "  fun f[A: Any val, B: A, E: B](a: A): U8 => 0\n"
+    "  fun f[A: Any val, B: A, E: B](a: A): U8\n"
+    "    iftype B <: Show and A <: E\n"
+    "  => a.show()",
+
+    // The same if A has no constraint outside of the guard, or if two clauses
+    // test A.
+    "  fun f[A, B: A](a: A): U8 => 0\n"
+    "  fun f[A, B: A](a: A): U8\n"
+    "    iftype A <: (B & Any val) and B <: Show\n"
+    "  => a.show()",
+
+    "  fun f[A: Any val, B: A](a: A): U8 => 0\n"
+    "  fun f[A: Any val, B: A](a: A): U8\n"
+    "    iftype A <: B and A <: Any val and B <: Show\n"
+    "  => a.show()",
+
+    // An A is a B in both sides of the guard.
+    "  fun f[A: C #any, B: A](b: B) => None\n"
+    "  fun f[A: C #any, B: A](b: B) iftype A <: B or A <: C val =>\n"
+    "    iftype B <: (A & C #send) then\n"
+    "      let x: Same[A] = recover Same[B] end\n"
+    "    end",
+
+    "  fun f[A: C #any, B: C #any](a: A, b: B) =>\n"
+    "    iftype B <: A then\n"
+    "      iftype (A, B) <: (B, C val) then\n"
+    "        let x: C val = a\n"
+    "        let y: C val = b\n"
+    "      end\n"
+    "    end",
+
+    "  fun f[A: (C val | D val), B: (C val | D val)](a: A, b: B) =>\n"
+    "    iftype (A, B) <: (B, A) then\n"
+    "      let x: B = a\n"
+    "      let y: A = b\n"
+    "    end",
+
+    "  fun f[A: C #any, B: (A | None)](a: A) =>\n"
+    "    iftype A <: B then let x: B = consume a end",
+
+    // Without another constraint, each of them is the same as the others.
+    "  fun f[A, B, E](e: E) =>\n"
+    "    iftype (A, B, E) <: (B, E, A) then let x: B = consume e end",
+
+    // The class of the literal has the guard's condition in a constraint.
+    "  fun f[A: C #any, B: C #any](b: B) => None\n"
+    "  fun f[A: C #any, B: C #any](b: B) iftype A <: B =>\n"
+    "    {(b: B) => iftype B <: A then let x: A = consume b end }",
+
+    "  fun f[A: C #any, B: C #any](b: B) => None\n"
+    "  fun f[A: C #any, B: C #any](b: B) iftype A <: B =>\n"
+    "    object\n"
+    "      fun g(b: B) => iftype B <: A then let x: A = consume b end\n"
+    "    end"
+  };
+
+  for(const char* method : methods)
+  {
+    SCOPED_TRACE(method);
+    TearDown();
+    SetUp();
+    TEST_COMPILE((std::string(prelude) + method).c_str());
+  }
+
+  const char* unsafe[] =
+  {
+    // B can be a union with an A in it, so a B isn't an A.
+    "  fun f[A: C val, B: (A | None)](b: B) =>\n"
+    "    iftype A <: B then let x: A = b end",
+
+    // A and B can be a C iso, and `a` isn't consumed.
+    "  fun f[A: C #any, B: C #any](a: A) =>\n"
+    "    iftype (A, B) <: ((B | None), (A | None)) then let x: B = a end",
+
+    // The second side of the guard is also true for a C val and a None.
+    "  fun f[A: C #any, B: (A | None)](a: A) => None\n"
+    "  fun f[A: C #any, B: (A | None)](a: A)\n"
+    "    iftype A <: B or A <: C val\n"
+    "  =>\n"
+    "    let x: B = consume a"
+  };
+
+  for(const char* method : unsafe)
+  {
+    SCOPED_TRACE(method);
+    TearDown();
+    SetUp();
+    TEST_ERROR((std::string(prelude) + method).c_str(),
+      "right side must be a subtype of left side");
   }
 }
 

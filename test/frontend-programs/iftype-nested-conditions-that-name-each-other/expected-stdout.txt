@@ -13,3 +13,16 @@ other
 tag
 not tag
 other
+same
+other
+same
+other
+oneone
+none
+twoone
+none
+part
+not a part
+same
+narrower
+other
