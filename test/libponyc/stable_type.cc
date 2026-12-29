@@ -2176,6 +2176,20 @@ TEST_F(StableTypeTest, GenericEphemeralRefArrowLocalRejected)
   DO(test_expected_error_frames(src, "expr", errs, frames));
 }
 
+TEST_F(StableTypeTest, GenericEphemeralIsoArrowLocalRejected)
+{
+  const char* src =
+    "class Inner\n"
+    "primitive P\n"
+    "  fun f[T: Inner #send](x: iso->T) =>\n"
+    "    let y: iso->T^ = consume x\n";
+
+  const char* errs[] = {"Invalid type for field of assignment", NULL};
+  const char* frame[] = {GENERIC_EPH_NOTE, NULL};
+  const char** frames[] = {frame, NULL};
+  DO(test_expected_error_frames(src, "expr", errs, frames));
+}
+
 // `R->T` is `iso` for `R = Main ref` and `T = Inner iso`.
 TEST_F(StableTypeTest, GenericEphemeralTypeParamArrowLocalRejected)
 {
@@ -2323,9 +2337,13 @@ TEST_F(StableTypeTest, RefArrowOverIsoTypeParamRejectedAsParam)
   const char* src =
     "class Inner\n"
     "primitive Q\n"
-    "  fun bad[A: Inner iso](x: ref->A^) => None\n";
+    "  fun bad_ref[A: Inner iso](x: ref->A^) => None\n"
+    "  fun bad_iso[A: Inner iso](x: iso->A^) => None\n";
 
-  const char* errs[] = {"illegal type for parameter", NULL};
+  const char* errs[] = {
+    "illegal type for parameter",
+    "illegal type for parameter",
+    NULL};
   DO(test_expected_errors(src, "verify", errs));
 }
 

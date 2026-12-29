@@ -1214,7 +1214,7 @@ TEST_F(RecoverTest, CantAutoRecover_CtorBoxViewOfAnyTypeParamArg)
 
 TEST_F(RecoverTest, CantRecover_FieldOfBoxReceiverOfAnyTypeParam)
 {
-  // foo.x is Foo[A] box->A, which is A box when A is ref.
+  // foo.x is box->A, which is A box when A is ref.
   const char* src =
     "class Foo[A: Any #any]\n"
     "  var x: A\n"
@@ -6574,7 +6574,7 @@ TEST_F(RecoverTest, Recover_ViewpointIntersectionUniformRecovery)
   ASSERT_EQ(TK_ARROW, ast_id(ast_child(kept_trn)));
   ast_t* open_kept = type_of("r_open_kept");
   ASSERT_EQ(TK_ARROW, ast_id(open_kept));
-  ASSERT_EQ(TK_NOMINAL, ast_id(ast_child(open_kept)));
+  ASSERT_EQ(TK_BOX, ast_id(ast_child(open_kept)));
 
   const char* bad_cases[] = {
     "trait I1\n"

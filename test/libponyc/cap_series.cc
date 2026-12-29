@@ -4614,6 +4614,98 @@ TEST_F(CapSeriesTest, TrailingViewPredicatesChainAndMatchSoundness)
     ast_free_unattached(vt_tarr);
     ast_free_unattached(tup_arr);
     ast_free_unattached(trn_arr);
+
+    struct tv_case_t
+    {
+      const char* name;
+      token_id res;
+      token_id k;
+      token_id k_eph;
+      token_id in_eph;
+      bool apply_alias;
+      token_id expect_left;
+      bool expect_multi;
+    };
+
+    const tv_case_t tv_cases[] = {
+      {"tv_box", TK_BOX, TK_BOX, TK_NONE, TK_NONE, false, TK_BOX, false},
+      {"tv_trn_a", TK_TRN, TK_TRN, TK_NONE, TK_NONE, true, TK_BOX, false},
+      {"tv_ref", TK_REF, TK_REF, TK_NONE, TK_ALIASED, false, TK_NONE, false},
+      {"tv_share", TK_VAL, TK_CAP_SHARE, TK_NONE, TK_NONE, false, TK_VAL,
+        false},
+      {"tv_iso_a", TK_ISO, TK_ISO, TK_NONE, TK_NONE, true, TK_NOMINAL, false},
+      {"tv_iso_e", TK_ISO, TK_ISO, TK_EPHEMERAL, TK_NONE, false, TK_NOMINAL,
+        false},
+      {"tv_multi", TK_BOX, TK_CAP_READ, TK_NONE, TK_NONE, false, TK_NOMINAL,
+        true},
+      {"tv_send_star", TK_TAG, TK_CAP_SEND_STAR, TK_NONE, TK_NONE, false,
+        TK_NOMINAL, true},
+    };
+
+    token_id m_caps[CAP_SPLIT_MAX];
+    token_id m_ephs[CAP_SPLIT_MAX];
+
+    for(const auto& tc : tv_cases)
+    {
+      SCOPED_TRACE(tc.name);
+      ast_t* tv = ast_dup(type_of("hr"));
+      type_view(tv, CAPENTRY_VIEW_UPPER, tc.res, TK_NONE, tc.k, tc.k_eph,
+        tc.in_eph, tv);
+
+      if(tc.apply_alias)
+        ASSERT_TRUE(type_apply_eph(tv, CAP_EPH_ALIAS, tv));
+
+      ASSERT_TRUE(cap_series_ends_in_view(tv));
+
+      if(tc.expect_multi)
+      {
+        int m_count = 0;
+        ASSERT_TRUE(viewpoint_possible_caps(tv, m_caps, m_ephs, &m_count,
+          &opt));
+        ASSERT_GT(m_count, 1);
+      }
+
+      ast_t* vt = viewpoint_type(tv, type_of("u"), &opt);
+      ASSERT_NE((void*)NULL, vt);
+
+      if(tc.expect_left == TK_NONE)
+      {
+        ASSERT_EQ(TK_TYPEPARAMREF, ast_id(vt));
+      } else {
+        ASSERT_EQ(TK_ARROW, ast_id(vt));
+        ASSERT_EQ(tc.expect_left, ast_id(ast_child(vt)));
+
+        if(tc.expect_left != TK_NOMINAL)
+          ASSERT_FALSE(ast_checkflag(vt, AST_FLAG_ARROW_BUILT));
+        else
+          ASSERT_TRUE(ast_checkflag(vt, AST_FLAG_ARROW_BUILT));
+      }
+
+      if(tc.expect_left == TK_BOX && !tc.apply_alias)
+      {
+        ast_t* vt_nom = viewpoint_type(tv, type_of("hr"), &opt);
+        ASSERT_NE((void*)NULL, vt_nom);
+        ASSERT_EQ(TK_NOMINAL, ast_id(vt_nom));
+        ASSERT_EQ(TK_BOX, type_cap(vt_nom));
+        ast_free_unattached(vt_nom);
+      }
+
+      ast_free_unattached(vt);
+      ast_free_unattached(tv);
+    }
+
+    // Multi-cap arrow whose first possible cap is `ref` must not strip.
+    ast_t* read_arr = make_test_arrow(type_of("a"), type_of("hr"));
+    int r_count = 0;
+    ASSERT_TRUE(viewpoint_possible_caps(read_arr, m_caps, m_ephs, &r_count,
+      &opt));
+    ASSERT_GT(r_count, 1);
+    ASSERT_EQ(TK_REF, m_caps[0]);
+    ast_t* vt_read_arr = viewpoint_type(read_arr, type_of("u"), &opt);
+    ASSERT_NE((void*)NULL, vt_read_arr);
+    ASSERT_EQ(TK_ARROW, ast_id(vt_read_arr));
+    ast_free_unattached(vt_read_arr);
+    ast_free_unattached(read_arr);
   }
 
   // (box->#read)->Holder ref can be box or val, so a bound of it doesn't say
@@ -4877,17 +4969,24 @@ TEST_F(CapSeriesTest, AliasedLowerBoundValid)
 TEST_F(CapSeriesTest, AliasedLowerBoundWithAViewOrAConversion)
 {
   // Each is the A tag that an aliased A iso is, or the A box that an aliased
-  // A trn is. A view of an A iso through ref is an A iso, not an A iso^.
+  // A trn is. A view of an A iso through ref or iso is an A iso, not an A iso^.
   const char* fns[] = {
     "fun f[T: A iso](a: A tag): Id[T] iso ! => a",
     "fun f[T: (A iso & I #any)](a: A tag): Id[T] iso ! => a",
     "fun f[T: A iso](a: A tag): ref->(T!) => a",
+    "fun f[T: A iso](a: A tag): iso->(T!) => a",
     "fun f[T: A iso](a: A tag): Aliased[ref->T] => a",
+    "fun f[T: A iso](a: A tag): Aliased[iso->T] => a",
     "fun f[T: A #any](a: A tag): ref->(Id[T] iso !) => a",
+    "fun f[T: A #any](a: A tag): iso->(Id[T] iso !) => a",
     "fun f[T: A trn](a: A val): ref->(T!) => a",
+    "fun f[T: A trn](a: A val): trn->(T!) => a",
     "fun f[T: A trn](a: A trn): ref->(T!) => consume a",
+    "fun f[T: A trn](a: A trn): trn->(T!) => consume a",
     "fun f[T: A iso](g: {(): A iso}): ref->T => g()",
+    "fun f[T: A iso](g: {(): A iso}): iso->T => g()",
     "fun f[T: A trn](g: {(): A trn}): ref->T => g()",
+    "fun f[T: A trn](g: {(): A trn}): trn->T => g()",
     "fun f[T, U](a: A tag): (U! | None) =>\n"
       "    iftype (T, U) <: (A iso^, T!) then a else None end"
   };
@@ -4908,11 +5007,14 @@ TEST_F(CapSeriesTest, AliasedLowerBoundWithAViewOrAConversion)
   }
 
   // An aliased A iso^ is an A iso, and the A tag can be another alias of it.
-  // An A iso isn't the A iso^ that ref->T is for one.
+  // An A iso isn't the A iso^ that ref->T or iso->T is for one.
   const char* star_fns[] = {
     "fun f[T: A #send*](a: A tag): ref->(T!) => a",
+    "fun f[T: A #send*](a: A tag): iso->(T!) => a",
     "fun f[T: A #any*](a: A box): ref->(T!) => a",
+    "fun f[T: A #any*](a: A box): trn->(T!) => a",
     "fun f[T: A #send*](g: {(): A iso}): ref->T => g()",
+    "fun f[T: A #send*](g: {(): A iso}): iso->T => g()",
     "fun f[T, U: #any*](a: A tag): (U! | None) =>\n"
       "    iftype (T, U) <: (A iso, (A iso^ | T!)) then a else None end"
   };
@@ -8814,25 +8916,36 @@ TEST_F(CapSeriesTest, FromArrowKeepsProvenance)
   ast_free_unattached(orig);
 }
 
-// viewpoint_type keeps a class type as the left side of the arrow it builds
-// and marks that arrow. An arrow with a capability left side gets no mark.
+// viewpoint_type normalizes a readable non-ephemeral nominal origin (like
+// Seq[T] box) to its bare capability token with no provenance mark, and keeps
+// a tag nominal origin as TK_NOMINAL with AST_FLAG_ARROW_BUILT.
 TEST_F(CapSeriesTest, ViewpointWithClassOriginMarksProvenance)
 {
   const char* src =
     "primitive P\n"
-    "  fun f[T](xs: Seq[T] box) ? =>\n"
+    "  fun f[T](xs: Seq[T] box, xs_tag: Seq[T] tag) ? =>\n"
     "    let x = xs(0)?";
 
   TEST_COMPILE(src);
 
   ast_t* xs = type_of("xs");
   ASSERT_EQ(TK_NOMINAL, ast_id(xs));
+  ast_t* xs_tag = type_of("xs_tag");
+  ASSERT_EQ(TK_NOMINAL, ast_id(xs_tag));
   ast_t* x = type_of("x");
   ASSERT_EQ(TK_ARROW, ast_id(x));
+  ASSERT_EQ(TK_BOX, ast_id(ast_child(x)));
+  ASSERT_FALSE(ast_checkflag(x, AST_FLAG_ARROW_BUILT));
   ast_t* t = ast_childidx(x, 1);
   ASSERT_EQ(TK_TYPEPARAMREF, ast_id(t));
 
   ast_t* arrow = viewpoint_type(xs, t, &opt);
+  ASSERT_EQ(TK_ARROW, ast_id(arrow));
+  ASSERT_EQ(TK_BOX, ast_id(ast_child(arrow)));
+  ASSERT_FALSE(ast_checkflag(arrow, AST_FLAG_ARROW_BUILT));
+  ast_free_unattached(arrow);
+
+  arrow = viewpoint_type(xs_tag, t, &opt);
   ASSERT_EQ(TK_ARROW, ast_id(arrow));
   ASSERT_EQ(TK_NOMINAL, ast_id(ast_child(arrow)));
   ASSERT_TRUE(ast_checkflag(arrow, AST_FLAG_ARROW_BUILT));
@@ -8857,7 +8970,7 @@ TEST_F(CapSeriesTest, UnbuiltLeftPredicateProvenance)
     "class H[T: Con #read]\n"
     "  fun f(x: T->Foo ref) => None\n"
     "primitive P\n"
-    "  fun g[T](xs: Seq[T] box) ? =>\n"
+    "  fun g[T](xs: Seq[T] box, xs_tag: Seq[T] tag) ? =>\n"
     "    let y = xs(0)?";
 
   TEST_COMPILE(src);
@@ -8867,7 +8980,12 @@ TEST_F(CapSeriesTest, UnbuiltLeftPredicateProvenance)
   ast_clearflag(x, AST_FLAG_ARROW_BUILT);
   ASSERT_TRUE(ast_arrow_has_unbuilt_left(x));
 
-  ast_t* nominal = ast_dup(type_of("y"));
+  ast_t* y = type_of("y");
+  ASSERT_EQ(TK_ARROW, ast_id(y));
+  ASSERT_EQ(TK_BOX, ast_id(ast_child(y)));
+  ast_t* t = ast_childidx(y, 1);
+
+  ast_t* nominal = viewpoint_type(type_of("xs_tag"), t, &opt);
   ASSERT_EQ(TK_ARROW, ast_id(nominal));
   ASSERT_EQ(TK_NOMINAL, ast_id(ast_child(nominal)));
   ast_clearflag(nominal, AST_FLAG_ARROW_BUILT);

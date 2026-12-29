@@ -20,25 +20,6 @@
 #include <stdlib.h>
 #include <string.h>
 
-static void flatten_typeexpr_element(ast_t* type, ast_t* elem, token_id id)
-{
-  if(ast_id(elem) != id)
-  {
-    ast_append(type, elem);
-    return;
-  }
-
-  ast_t* child = ast_child(elem);
-
-  while(child != NULL)
-  {
-    ast_append(type, child);
-    child = ast_sibling(child);
-  }
-
-  ast_free_unattached(elem);
-}
-
 // A struct or a bare type can't be a member of a union or intersection type.
 // Checks `left` and `right`, the two sides of a written union or intersection
 // `ast`, before they are flattened into it. A side that is itself a union or
@@ -81,58 +62,40 @@ static ast_result_t flatten_union(pass_opt_t* opt, ast_t* ast)
 {
   // Flatten unions without testing subtyping. This will be tested after the
   // traits pass, when we have full subtyping information.
-  // If there are more than 2 children, this has already been flattened.
-  if(ast_childcount(ast) > 2)
-    return AST_OK;
+  ast_result_t r = AST_OK;
 
-  AST_GET_CHILDREN(ast, left, right);
-  ast_result_t r = check_forbidden_members(opt, ast, left, right);
-  ast_pop(ast);
-  ast_pop(ast);
+  if(ast_childcount(ast) == 2)
+  {
+    AST_GET_CHILDREN(ast, left, right);
+    r = check_forbidden_members(opt, ast, left, right);
+  }
 
-  flatten_typeexpr_element(ast, left, TK_UNIONTYPE);
-  flatten_typeexpr_element(ast, right, TK_UNIONTYPE);
+  for(ast_t* child = ast_child(ast); child != NULL; child = ast_sibling(child))
+    child = typeexpr_hoist_same_kind_child(child);
 
   return r;
-}
-
-// Whether the intersection `ast` is a constraint that the compiler built, such
-// as an iftype's narrowing, or a part of one that isn't in a type argument.
-static bool in_built_constraint(ast_t* ast)
-{
-  if(!ast_checkflag(ast, AST_FLAG_SYNTHESIZED))
-    return false;
-
-  ast_t* parent = ast_parent(ast);
-
-  while((parent != NULL) && ((ast_id(parent) == TK_UNIONTYPE) ||
-    (ast_id(parent) == TK_ISECTTYPE)))
-    parent = ast_parent(parent);
-
-  return (parent != NULL) && (ast_id(parent) == TK_TYPEPARAM);
 }
 
 static ast_result_t flatten_isect(pass_opt_t* opt, ast_t* ast)
 {
   // Flatten intersections without testing subtyping. This is to preserve any
   // type guarantees that an element in the intersection might make.
-  // If there are more than 2 children, this has already been flattened.
-  if(ast_childcount(ast) > 2)
-    return AST_OK;
-
   // If no type argument meets a narrowing, its capability depends on the order
   // in which the capabilities are combined: trn & (box & #read) is trn, but
   // trn & box & #read is empty. Merging a nested intersection changes that.
-  if(in_built_constraint(ast))
+  if(typeexpr_in_built_constraint(ast))
     return AST_OK;
 
-  AST_GET_CHILDREN(ast, left, right);
-  ast_result_t r = check_forbidden_members(opt, ast, left, right);
-  ast_pop(ast);
-  ast_pop(ast);
+  ast_result_t r = AST_OK;
 
-  flatten_typeexpr_element(ast, left, TK_ISECTTYPE);
-  flatten_typeexpr_element(ast, right, TK_ISECTTYPE);
+  if(ast_childcount(ast) == 2)
+  {
+    AST_GET_CHILDREN(ast, left, right);
+    r = check_forbidden_members(opt, ast, left, right);
+  }
+
+  for(ast_t* child = ast_child(ast); child != NULL; child = ast_sibling(child))
+    child = typeexpr_hoist_same_kind_child(child);
 
   return r;
 }
@@ -2648,17 +2611,9 @@ static ast_result_t flatten_arrow(pass_opt_t* opt, ast_t** astp)
   if(typealias_param_in(*astp) || arrow_in_alias_lambda_interface(*astp))
     keep_alias_viewpoint(*astp);
 
-  // An alias is a viewpoint as what it stands for, and so is a viewpoint of an
-  // alias.
   bool alias = ast_id(left) == TK_TYPEALIASREF;
-  ast_t* opened = viewpoint_or_alias_open(left, opt);
-  ast_t* viewer = (opened != NULL) ? opened : left;
-  ast_t* r_ast = viewpoint_only_steps(*astp, opt);
-
-  if(r_ast == NULL)
-    r_ast = viewpoint_reduce(*astp, viewer, viewpoint_in_typeargs(*astp), opt);
-
-  ast_free_unattached(opened);
+  bool in_typeargs = viewpoint_in_typeargs(*astp);
+  ast_t* r_ast = viewpoint_reduce_resolve_steps(*astp, in_typeargs, opt);
 
   if(r_ast == NULL)
     return AST_ERROR;

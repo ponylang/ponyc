@@ -9,6 +9,7 @@
 #include <type/guard.h>
 #include <type/type_assume.h>
 #include <type/typeparam.h>
+#include <type/viewpoint.h>
 #include "ponyassert.h"
 #include "util.h"
 
@@ -4250,17 +4251,16 @@ TEST_F(SubTypeTest, ViewpointReifyPreservesIftypeNarrowedConstraint)
 
 TEST_F(SubTypeTest, ViewpointReifySendAliasedTypeArgDoesNotSmear)
 {
-  // Instantiating Dummy with T! places T! ahead of T in AST order; reification
-  // must apply each occurrence's own modifier, not apply ! to the unaliased T.
+  // Comparing val->T! against val->T reifies T! first; ! must not smear onto
+  // the unaliased T in val->T (for T = iso, val->iso! is tag, not <: val;
+  // val->T is self-aliasing so removing ! from x compiles without consume).
   const char* src =
-    "class C[Dummy: Any #send, T: Any #send]\n"
-    "  fun box check(v: this->T) => None\n"
     "primitive P\n"
-    "  fun bad[T: Any #send](c: C[T!, T] trn, x: T!) =>\n"
-    "    c.check(x)\n";
+    "  fun bad[T: Any #send](x: val->T!): val->T =>\n"
+    "    x\n";
 
   const char* errs[] = {
-    "argument not assignable to parameter",
+    "function body isn't the result type",
     NULL};
   DO(test_expected_errors(src, "expr", errs));
 }
@@ -4268,19 +4268,27 @@ TEST_F(SubTypeTest, ViewpointReifySendAliasedTypeArgDoesNotSmear)
 
 TEST_F(SubTypeTest, ViewpointReifyEphemeralTypeArgDoesNotSmear)
 {
-  // Instantiating Dummy with T^ places T^ ahead of T in AST order; reification
-  // must not apply ^ to the unaliased RHS T in C[T^, T] trn->T.
+  // Reifying the pair (trn->T^, trn->T) splits T^ first; ^ must not smear
+  // onto the unaliased T in trn->T (for T = iso, trn->iso = iso is not <:
+  // trn->iso^ = iso^).
   const char* src =
-    "class C[Dummy: Any #send*, T: Any #send]\n"
-    "  fun box get(): this->T ? => error\n"
     "primitive P\n"
-    "  fun bad[T: Any #send](c: C[T^, T] trn): T^ ? =>\n"
-    "    c.get()?\n";
+    "  fun f[T: Any #send](a: trn->T^, b: trn->T) =>\n"
+    "    None\n";
 
-  const char* errs[] = {
-    "function body isn't the result type",
-    NULL};
-  DO(test_expected_errors(src, "expr", errs));
+  TEST_COMPILE(src);
+
+  ast_t* a = type_of("a");
+  ast_t* b = type_of("b");
+  ast_t* r_a = NULL;
+  ast_t* r_b = NULL;
+  ASSERT_TRUE(viewpoint_reifypair(a, b, a, &r_a, &r_b, &opt));
+  ASSERT_NE((void*)NULL, r_a);
+  ASSERT_NE((void*)NULL, r_b);
+  ASSERT_FALSE(is_subtype(r_b, r_a, NULL, &opt));
+  ASSERT_TRUE(is_subtype(r_a, r_b, NULL, &opt));
+  ast_free_unattached(r_a);
+  ast_free_unattached(r_b);
 }
 
 
@@ -9909,17 +9917,16 @@ TEST_F(SubTypeTest, ViewpointSubtypeErrorNamesFailingInstanceNotSyntheticTuple)
     const char* errs[] = {"function body isn't the result type", NULL};
     const char* frame0[] = {
       "function return type: (val->A #read, val->A #read)",
-      "function body type: "
-        "(Cell[A #read] box->A #read, Cell[A #read] box->A #read)",
+      "function body type: (box->A #read, box->A #read)",
       "A box is not a subtype of A val: when the type argument is ref, "
         "box is not a subcap of val",
-      "Cell[A #read] box->A #read is not a subtype of val->A #read: "
-        "Cell[A ref] box->A ref is not a subtype of val->A ref",
+      "box->A #read is not a subtype of val->A #read: "
+        "box->A ref is not a subtype of val->A ref",
       "A box is not a subtype of A val: when the type argument is ref, "
         "box is not a subcap of val",
-      "Cell[A #read] box->A #read is not a subtype of val->A #read: "
-        "Cell[A ref] box->A ref is not a subtype of val->A ref",
-      "(Cell[A #read] box->A #read, Cell[A #read] box->A #read) is not a "
+      "box->A #read is not a subtype of val->A #read: "
+        "box->A ref is not a subtype of val->A ref",
+      "(box->A #read, box->A #read) is not a "
         "pairwise subtype of (val->A #read, val->A #read)",
       NULL
     };

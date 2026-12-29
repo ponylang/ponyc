@@ -3425,7 +3425,7 @@ TEST_F(MatchTypeTest, TypeParamInTypeArgArrowThisViewpoint)
 
 TEST_F(MatchTypeTest, TypeParamInTypeArgArrowSameRefcapViewpoint)
 {
-  // A type argument whose viewpoint is a refcap (such as ref->A vs ref->B).
+  // A type argument whose viewpoint is a refcap (such as box->A vs box->B).
   // Both sides share the viewpoint, and A and B could both reify to U8. tag
   // is left out because the compiler rejects a tag->A type argument (#1810).
   // See #7934.
@@ -3435,6 +3435,7 @@ TEST_F(MatchTypeTest, TypeParamInTypeArgArrowSameRefcapViewpoint)
     "interface Test\n"
     "  fun z[A: Any #share, B: Any #share, U: U8 val, S: String val]\n"
     "    (ref_u: Cell[ref->U], ref_s: Cell[ref->S],\n"
+    "     box_u: Cell[box->U], box_s: Cell[box->S],\n"
     "     iso_a: Cell[iso->A], iso_b: Cell[iso->B],\n"
     "     trn_a: Cell[trn->A], trn_b: Cell[trn->B],\n"
     "     ref_a: Cell[ref->A], ref_b: Cell[ref->B],\n"
@@ -3459,19 +3460,31 @@ TEST_F(MatchTypeTest, TypeParamInTypeArgArrowSameRefcapViewpoint)
       << cap;
   }
 
+  ASSERT_EQ(TK_ARROW, ast_id(ast_child(ast_childidx(type_of("box_u"), 2))));
+  ASSERT_EQ(TK_ARROW, ast_id(ast_child(ast_childidx(type_of("box_s"), 2))));
+
   // No type argument is both a U8 and a String, but could_overlap doesn't
   // prove that for two type parameters, so the capability check decides, and
   // it accepts.
-  ASSERT_EQ(OVERLAP_MAYBE,
-    could_overlap(type_of("ref_u"), type_of("ref_s"), &opt));
-  ASSERT_EQ(MATCHTYPE_ACCEPT,
-    is_matchtype(type_of("ref_u"), type_of("ref_s"), NULL, &opt));
+  for(const char* prefix : {"ref", "box"})
+  {
+    std::string u = std::string(prefix) + "_u";
+    std::string s = std::string(prefix) + "_s";
+    ASSERT_EQ(OVERLAP_MAYBE,
+      could_overlap(type_of(u.c_str()), type_of(s.c_str()), &opt))
+      << prefix;
+    ASSERT_EQ(MATCHTYPE_ACCEPT,
+      is_matchtype(type_of(u.c_str()), type_of(s.c_str()), NULL, &opt))
+      << prefix;
 
-  // Symmetric.
-  ASSERT_EQ(OVERLAP_MAYBE,
-    could_overlap(type_of("ref_s"), type_of("ref_u"), &opt));
-  ASSERT_EQ(MATCHTYPE_ACCEPT,
-    is_matchtype(type_of("ref_s"), type_of("ref_u"), NULL, &opt));
+    // Symmetric.
+    ASSERT_EQ(OVERLAP_MAYBE,
+      could_overlap(type_of(s.c_str()), type_of(u.c_str()), &opt))
+      << prefix;
+    ASSERT_EQ(MATCHTYPE_ACCEPT,
+      is_matchtype(type_of(s.c_str()), type_of(u.c_str()), NULL, &opt))
+      << prefix;
+  }
 }
 
 
@@ -3576,7 +3589,7 @@ TEST_F(MatchTypeTest, TypeParamInTypeArgArrowConstraintReject)
 
 TEST_F(MatchTypeTest, CanCaptureRefcapArrowTypeArgFromEphemeralUnion)
 {
-  // The match compares the type arguments Eph[ref->T] and ref->T. See #7934.
+  // The match compares the type arguments Eph[iso->T] and iso->T. See #7934.
   const char* src =
     "class Inner\n"
     "class Wrap[X: #any*]\n"
@@ -3584,13 +3597,14 @@ TEST_F(MatchTypeTest, CanCaptureRefcapArrowTypeArgFromEphemeralUnion)
 
     "class Holder\n"
     "  fun box f[T: Inner #send](\n"
-    "    x: Wrap[Eph[ref->T]] iso, v: Wrap[ref->T] iso, b: Bool)\n"
+    "    x: Wrap[Eph[iso->T]] iso, v: Wrap[iso->T] iso, b: Bool)\n"
     "  =>\n"
     "    match (if b then consume x else consume v end)\n"
-    "    | let y: this->Wrap[ref->T] iso => None\n"
+    "    | let y: this->Wrap[iso->T] iso => None\n"
     "    end";
 
   TEST_COMPILE(src);
+  ASSERT_EQ(TK_ARROW, ast_id(ast_child(ast_childidx(type_of("v"), 2))));
 }
 
 

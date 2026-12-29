@@ -231,10 +231,12 @@ ast_t* add_steps(ast_t* type, const cap_eph_op_t* ops, size_t count,
 ast_t* viewpoint_recorded_type(ast_t* arrow);
 
 /**
- * If `arrow` is `ref->T` with steps, T with those steps, as a new type that the
- * caller owns. `ref->T` is the same type as T, and the names pass uses it to
- * record a step on an alias that it can't look into yet. NULL for any other
- * viewpoint, and while that is still so.
+ * If `arrow` is a compiler-recorded `ref->T` with steps
+ * (`viewpoint_recorded_type(arrow) != NULL`), returns T with those steps as a
+ * new type that the caller owns. `ref->T` is the same type as T, and the names
+ * pass uses it to record a step on an alias that it can't look into yet.
+ * Returns NULL for any other viewpoint (including a non-recorded `ref->T` with
+ * whole-type steps) or while the alias still cannot be opened.
  */
 ast_t* viewpoint_only_steps(ast_t* arrow, pass_opt_t* opt);
 

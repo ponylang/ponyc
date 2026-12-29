@@ -2153,3 +2153,67 @@ ast_t* replace_cap_and_ephemeral(ast_t* type, token_id cap,
   return write_cap_and_ephemeral(type, cap, ephemeral, CAP_WRITE_REPLACE,
     CAPENTRY_NEED, NULL);
 }
+
+bool typeexpr_in_built_constraint(ast_t* ast)
+{
+  if(!ast_checkflag(ast, AST_FLAG_SYNTHESIZED))
+    return false;
+
+  ast_t* parent = ast_parent(ast);
+
+  while((parent != NULL) && ((ast_id(parent) == TK_UNIONTYPE) ||
+    (ast_id(parent) == TK_ISECTTYPE)))
+    parent = ast_parent(parent);
+
+  return (parent != NULL) && (ast_id(parent) == TK_TYPEPARAM);
+}
+
+static bool isect_preserves_nesting(ast_t* node)
+{
+  return (ast_id(node) == TK_ISECTTYPE) &&
+    (ast_checkflag(node, AST_FLAG_MODIFIED_SUBJECT) ||
+      typeexpr_in_built_constraint(node));
+}
+
+ast_t* typeexpr_hoist_same_kind_child(ast_t* child)
+{
+  ast_t* parent = ast_parent(child);
+
+  if(parent == NULL)
+    return child;
+
+  token_id kind = ast_id(parent);
+
+  if(((kind != TK_UNIONTYPE) && (kind != TK_ISECTTYPE)) ||
+    isect_preserves_nesting(parent))
+    return child;
+
+  if((ast_id(child) != kind) || isect_preserves_nesting(child))
+    return child;
+
+  ast_t* next = ast_sibling(child);
+  ast_t* cur = child;
+  ast_t* last = NULL;
+
+  while(cur != next)
+  {
+    if((ast_id(cur) == kind) && !isect_preserves_nesting(cur))
+    {
+      ast_t* first = ast_pop(cur);
+      pony_assert(first != NULL);
+      ast_t* ins = cur;
+      ast_t* member;
+
+      while((member = ast_pop(cur)) != NULL)
+        ins = ast_add_sibling(ins, member);
+
+      ast_replace(&cur, first);
+      continue;
+    }
+
+    last = cur;
+    cur = ast_sibling(cur);
+  }
+
+  return last;
+}

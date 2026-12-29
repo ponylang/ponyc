@@ -1084,7 +1084,9 @@ ast_t* viewpoint_only_steps(ast_t* arrow, pass_opt_t* opt)
 {
   pony_assert(ast_id(arrow) == TK_ARROW);
 
-  if((ast_id(ast_child(arrow)) != TK_REF) || viewpoint_waits_for_aliases(arrow))
+  if((viewpoint_recorded_type(arrow) == NULL) ||
+    (ast_id(ast_child(arrow)) != TK_REF) ||
+    viewpoint_waits_for_aliases(arrow))
     return NULL;
 
   cap_eph_op_t ops[2];
@@ -1574,8 +1576,12 @@ static bool arrow_caps_consume_to(ast_t* consumed, token_id cap,
 
   ast_t* upper = viewpoint_upper(consumed, opt);
 
-  if(upper == NULL)
+  if((upper == NULL) || ((ast_id(upper) != TK_NOMINAL) &&
+    (ast_id(upper) != TK_TYPEPARAMREF)))
+  {
+    ast_free_unattached(upper);
     return false;
+  }
 
   bool ok = is_cap_sub_cap_bound(type_cap(upper), type_eph(upper), cap,
     TK_NONE);

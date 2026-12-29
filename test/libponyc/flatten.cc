@@ -2352,11 +2352,11 @@ TEST_F(FlattenTest, WrittenLeftNestedViewpointInTupleIftypeRejected)
   DO(expect_errors_at(src, left_nested_viewpoint_error, 1, 5, 29));
 }
 
-// A value read through a class type has a viewpoint type whose left side is
-// that class type, such as `Seq[T] box->T`. A lambda, an object literal or a
-// partial application that captures the value, or takes a parameter or result
-// of that type, places the type in its class, which the flatten pass then
-// processes. The compiler built that left side, so the program compiles.
+// A value read through a readable non-ephemeral class or interface type (such
+// as `Seq[T] box`) adapts to a bare capability viewpoint (`box->T`). A lambda,
+// an object literal or a partial application that captures the value, or takes
+// a parameter or result of that type, places that type in its class, which the
+// flatten pass then processes.
 TEST_F(FlattenTest, ClassOriginViewpointCapturedByObjectLiteral)
 {
   const char* src =
@@ -2732,7 +2732,7 @@ TEST_F(FlattenTest, ClassOriginViewpointCaptureKeepsViewpointRejected)
 }
 
 // In a `ref` apply, reading the captured field gives the field's type. That
-// type is still `Seq[T] box->T`, not `T`.
+// type is still `box->T`, not `T`.
 TEST_F(FlattenTest,
   ClassOriginViewpointCaptureInRefLambdaKeepsViewpointRejected)
 {
@@ -3640,8 +3640,8 @@ TEST_F(FlattenTest, DefaultTypeArgViewpointOfAliasOfIntersectionRejected)
   DO(expect_errors_at(src, left_nested_viewpoint_error, 1, 6, 29));
 }
 
-// The default `B = T->A` keeps `Foo box` as its origin, so a field of type
-// `B` read through `x` is not an `A`.
+// The default `B = T->A` normalizes `Foo box->A` to `box->A`, so a field of
+// type `B` read through `x` is not an `A`.
 TEST_F(FlattenTest, DefaultTypeArgViewpointOfWrittenClassTypeArgKeepsViewpoint)
 {
   const char* src =
@@ -3670,7 +3670,7 @@ TEST_F(FlattenTest,
     "expr"));
 }
 
-// The default `B = T->A` keeps what the alias stands for as its origin, so a
+// The default `B = T->A` normalizes `FA->A` (`Foo box->A`) to `box->A`, so a
 // field of type `B` read through `x` is not an `A`.
 TEST_F(FlattenTest, DefaultTypeArgViewpointOfAliasTypeArgKeepsViewpoint)
 {

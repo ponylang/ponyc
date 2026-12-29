@@ -315,11 +315,16 @@ bool viewpoint_varies(ast_t* type, pass_opt_t* opt);
  * left side if it varies. An arrow in a left side can still vary. Pass `open`
  * only if the type at the right end keeps its type argument.
  *
- * Sets `*changed` if the left side of an arrow in it changed. The result might
- * not be a supertype of `arrow` then, because an outer viewpoint or an alias
- * doesn't keep the order of capabilities: `iso^` is below `val`, but
- * `box->iso^` is a tag and `box->val` is a val. The caller owns the result,
- * which is NULL when `arrow` can't be read.
+ * Sets `*changed` if an arrow in it was rebuilt (because a side changed, an
+ * arrow downgraded, or a non-recorded arrow whose right side does not lead to
+ * a recursive alias normalized its left side to a bare capability). When the
+ * right side leads to a recursive alias, a non-recorded arrow still normalizes
+ * its left side (or strips an unmodified `ref` left side) in place without
+ * setting `*changed`. The result might not be a supertype of `arrow` when
+ * `*changed` is set, because an outer viewpoint or an alias doesn't keep the
+ * order of capabilities: `iso^` is below `val`, but `box->iso^` is a tag and
+ * `box->val` is a val. The caller owns the result, which is NULL when `arrow`
+ * can't be read.
  */
 ast_t* viewpoint_settle(ast_t* arrow, bool open, bool* changed,
   pass_opt_t* opt);
@@ -411,11 +416,13 @@ bool viewpoint_defers_arrow_container(ast_t* ast);
 /**
  * Whether the left side of `arrow` can be a viewpoint. A program can write a
  * capability other than tag, `this`, a type parameter, or an alias that stands
- * for a type parameter. The compiler can also build a tag, a class type, a
- * viewpoint, a union, or an alias for one of the last three. A default type
- * argument can put a union there, and then the type argument that it comes from
- * has an error. If the left side was a viewpoint that the program wrote, and
- * reducing it left a type parameter, the result is true.
+ * for a type parameter (provided the alias's written body contains no
+ * viewpoint, even if unfolding reduces it to a type parameter). The compiler
+ * can also build a tag, a class type, a viewpoint, a union, or an alias for
+ * one of the last three. A default type argument can put a union there, and
+ * then the type argument that it comes from has an error. If the left side was
+ * a viewpoint that the program wrote, and reducing it left a type parameter,
+ * the result is true.
  */
 bool viewpoint_left_side_ok(ast_t* arrow);
 
@@ -449,6 +456,14 @@ bool viewpoint_waits_for_aliases(ast_t* type);
 bool viewpoint_can_reduce_arrow(ast_t* arrow);
 
 /**
+ * Like `viewpoint_can_reduce_arrow`, but with `in_typeargs` true, allows an
+ * alias whose own unfold is already in progress once PASS_TYPEALIAS_RECURSION
+ * has accepted the program's aliases, so `viewpoint_reduce` can normalize left
+ * sides of deferred type-argument viewpoints during recursive-alias unfolding.
+ */
+bool viewpoint_can_reduce_arrow_in(ast_t* arrow, bool in_typeargs);
+
+/**
  * Returns whether `type` is in a list of type arguments, directly or through
  * unions, intersections, tuples and viewpoints.
  */
@@ -457,13 +472,29 @@ bool viewpoint_in_typeargs(ast_t* type);
 /**
  * Returns the type that the viewpoint `arrow` gives with `left` as its left
  * side, or NULL if there is none. The caller attaches or frees the result.
+ * Callers must already have reduced any inner viewpoints in `left`.
  *
  * With `in_typeargs`, the result is for a type argument. There, a viewpoint
- * stays as written if its right side leads to a recursive alias: names one,
- * directly or through other aliases, unions, intersections, tuples or
- * viewpoints, but not in the type arguments of a nominal type. With
- * `type S is (None | Array[box->S])`, reducing the `box->S` leads to the same
- * `box->S` again, so the result would have no end.
+ * does not unfold a right side that leads to a recursive alias: one that names
+ * a recursive alias directly or through other aliases, unions, intersections,
+ * tuples or the right side of viewpoints, but not in the type arguments of a
+ * nominal type. With `type S is (None | Array[box->S])`, unfolding `box->S`
+ * leads to `box->S` again, so the result would have no end.
+ *
+ * On that deferred path (and when unfolding either side hits a recursive-alias
+ * cycle), `viewpoint_reduce` still normalizes left sides without unfolding
+ * deferred right sides. A left side normalizes to a single capability when all
+ * of its members resolve after aliasing to the same readable non-ephemeral
+ * capability. Those members may be bare readable capabilities, nominal types,
+ * type aliases, or viewpoints that open, reduce to a nominal type, or are
+ * unmodified viewpoints onto a `ref` type (`L->R ref`). For an arrow that is
+ * not a recorded-steps viewpoint (`viewpoint_recorded_type(arrow) == NULL`),
+ * `viewpoint_reduce` strips leading unmodified viewpoints whose left side is
+ * `ref`, normalizes to `ref`, or has declared capability `ref`. It then
+ * reduces newly exposed inner viewpoints, keeping recursive recorded-steps
+ * viewpoints deferred. When an outer viewpoint remains, inner viewpoints on
+ * its right side get the same left-side normalization and unmodified `ref`
+ * stripping.
  *
  * Only a type argument can have such a viewpoint. Code that uses one as the
  * type of a value opens the viewpoints in it with viewpoint_open_members. Code
@@ -475,9 +506,38 @@ ast_t* viewpoint_reduce(ast_t* arrow, ast_t* left, bool in_typeargs,
   pass_opt_t* opt);
 
 /**
- * Returns whether viewpoint_open can open `type`: a viewpoint with an alias, a
- * union, an intersection or a tuple on its right side, in which all names and
- * the capabilities of all type parameters are known.
+ * Like `viewpoint_reduce` with `ast_child(arrow)` as its left side, but with
+ * `in_typeargs` true also resolves recursive recorded-steps viewpoints
+ * (top-level or exposed by stripping `ref->`). Callers must already have
+ * reduced any inner viewpoints in `ast_child(arrow)`. For a recorded-steps
+ * viewpoint with `in_typeargs` true, if its steps cannot yet be applied and
+ * its right side leads to a recursive or unfolding alias, returns a copy with
+ * its right side reduced or normalized. Use this only for one-shot resolution
+ * outside alias unfolding and reification, such as post-order flattening or
+ * resolving one deferred recorded-steps arrow without recursing into its
+ * replacement. Use `viewpoint_reduce` in repeated substitution passes,
+ * reification, and alias unfolding so recursive recorded-steps viewpoints in
+ * type arguments stay deferred.
+ */
+ast_t* viewpoint_reduce_resolve_steps(ast_t* arrow, bool in_typeargs,
+  pass_opt_t* opt);
+
+/**
+ * Walks `*astp` through deferred-arrow containers (treating viewpoints inside
+ * `TK_TYPEARGS` as type-argument viewpoints), reduces each ready viewpoint
+ * with `viewpoint_reduce`, normalizes inner arrows when a viewpoint in type
+ * arguments waits on an alias that cannot be opened yet, and hoists same-kind
+ * union/intersection results in place.
+ */
+void viewpoint_reduce_deferred_arrows(ast_t** astp, bool in_typeargs,
+  pass_opt_t* opt);
+
+/**
+ * Returns whether viewpoint_open can open `type`: a viewpoint whose arrow
+ * chain (walking right sides) reaches an alias, union, intersection, or
+ * openable arrow on a left side, or an alias, union, intersection, or tuple
+ * at its right end, without first hitting a tuple left side, and in which
+ * all names and the capabilities of all type parameters are known.
  */
 bool viewpoint_can_open(ast_t* type);
 
@@ -489,9 +549,9 @@ bool viewpoint_left_is_known(ast_t* arrow);
 
 /**
  * Returns the type that the viewpoint `type` gives, or NULL if
- * viewpoint_can_open is false for it. The caller frees the result, if it
- * doesn't attach it. A viewpoint in a type argument of the result can stay as
- * written.
+ * viewpoint_can_open is false for it, rebuilding fails, or rebuilding produces
+ * the same tree. The caller frees the result, if it doesn't attach it. A
+ * viewpoint in a type argument of the result can stay as written.
  */
 ast_t* viewpoint_open(ast_t* type, pass_opt_t* opt);
 
@@ -547,10 +607,9 @@ ast_t* viewpoint_upper(ast_t* type, pass_opt_t* opt);
 bool viewpoint_can_be_read(ast_t* type, pass_opt_t* opt);
 
 /**
- * Returns the upper bound of an arrow type, as viewpoint_upper does, but never
- * another arrow type: an alias on either side can make viewpoint_upper return
- * one. Returns NULL if there is no upper bound. The caller must free the result
- * with ast_free_unattached.
+ * Returns the upper bound of an arrow type, as `viewpoint_upper` does; neither
+ * returns another arrow type. Returns NULL if there is no upper bound. The
+ * caller must free the result with ast_free_unattached.
  */
 ast_t* viewpoint_full_upper(ast_t* type, pass_opt_t* opt);
 

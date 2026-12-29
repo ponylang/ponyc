@@ -6,6 +6,7 @@
 #include "type_assume.h"
 #include "typealias.h"
 #include "typeparam.h"
+#include "written_type.h"
 #include "../ast/astbuild.h"
 #include "../pass/names.h"
 #include "../pkg/program.h"
@@ -68,6 +69,9 @@ bool viewpoint_left_side_ok(ast_t* arrow)
 
     case TK_TYPEALIASREF:
     {
+      if(ast_arrow_has_unbuilt_left(arrow) && written_type_has_arrow(left))
+        return false;
+
       ast_t* unfolded = typealias_unfold_defer_arrows(left);
       token_id body = (unfolded != NULL) ? ast_id(unfolded) : TK_NONE;
       ast_free_unattached(unfolded);
@@ -144,9 +148,10 @@ DEFINE_HASHMAP(alias_defs, alias_defs_t, ast_t, alias_def_hash, alias_def_cmp,
 
 // Whether `type` names a recursive alias outside the type arguments of a
 // nominal type. Adds the other aliases that it names there to `seen`, and the
-// new ones to `work`.
+// new ones to `work`. With `!follow_arrow_left`, follows only the right side
+// of `TK_ARROW` nodes.
 static bool names_recursive_alias(ast_t* type, alias_defs_t* seen,
-  astlist_t** work)
+  astlist_t** work, bool follow_arrow_left)
 {
   switch(ast_id(type))
   {
@@ -167,6 +172,155 @@ static bool names_recursive_alias(ast_t* type, alias_defs_t* seen,
       break;
     }
 
+    case TK_ARROW:
+      if(!follow_arrow_left)
+        return names_recursive_alias(ast_childidx(type, 1), seen, work, false);
+      break;
+
+    case TK_UNIONTYPE:
+    case TK_ISECTTYPE:
+    case TK_TUPLETYPE:
+    case TK_TYPEARGS:
+    case TK_PROVIDES:
+      break;
+
+    default:
+      return false;
+  }
+
+  for(ast_t* child = ast_child(type); child != NULL; child = ast_sibling(child))
+  {
+    if(names_recursive_alias(child, seen, work, follow_arrow_left))
+      return true;
+  }
+
+  return false;
+}
+
+// Whether `type` leads to a recursive alias without going into the type
+// arguments of a nominal type. With `!follow_arrow_left`, follows only the
+// right side of `TK_ARROW` nodes.
+static bool leads_to_recursive_alias(ast_t* type, bool follow_arrow_left)
+{
+  alias_defs_t seen;
+  alias_defs_init(&seen, 8);
+  astlist_t* work = NULL;
+  bool leads = names_recursive_alias(type, &seen, &work, follow_arrow_left);
+
+  // A chain of aliases can be too long for a function that calls itself.
+  while(!leads && (work != NULL))
+  {
+    ast_t* def;
+    work = astlist_pop(work, &def);
+    leads = names_recursive_alias(ast_childidx(def, 3), &seen, &work,
+      follow_arrow_left);
+  }
+
+  astlist_free(work);
+  alias_defs_destroy(&seen);
+  return leads;
+}
+
+// Whether `type` has an alias that can't be opened yet. With `any`, that's each
+// alias until PASS_TYPEALIAS_RECURSION has accepted all of them. With
+// `!allow_unfolding`, an alias whose own unfold is in progress also counts.
+static bool has_closed_alias(ast_t* type, bool any, bool allow_unfolding)
+{
+  switch(ast_id(type))
+  {
+    case TK_TYPEALIASREF:
+    {
+      // Unfolding it again, while its unfold is in progress, would never end.
+      if(!allow_unfolding && typealias_unfolding(type))
+        return true;
+
+      ast_t* def = (ast_t*)ast_data(type);
+
+      if(program_aliases_checked(def))
+        return false;
+
+      // An alias that doesn't lead to a recursive one always expands to an end.
+      return any || !program_aliases_resolved(def) ||
+        leads_to_recursive_alias(type, true);
+    }
+
+    case TK_UNIONTYPE:
+    case TK_ISECTTYPE:
+    case TK_TUPLETYPE:
+    case TK_ARROW:
+      for(ast_t* child = ast_child(type); child != NULL;
+        child = ast_sibling(child))
+      {
+        if(has_closed_alias(child, any, allow_unfolding))
+          return true;
+      }
+
+      return false;
+
+    default:
+      return false;
+  }
+}
+
+// Worklist state for leads_to_unfolding_alias: non-recursive aliases go to
+// `seen`/`work`, and recursive or unresolved aliases (plus definitions reached
+// from them) go to `seen_rec`/`work_rec`, so a definition first visited as
+// non-recursive can still be revisited in recursive mode.
+typedef struct unfolding_search_t
+{
+  alias_defs_t seen;
+  alias_defs_t seen_rec;
+  astlist_t* work;
+  astlist_t* work_rec;
+} unfolding_search_t;
+
+static bool names_unfolding_alias(ast_t* type, unfolding_search_t* search,
+  bool in_def_body, bool from_recursive)
+{
+  switch(ast_id(type))
+  {
+    case TK_TYPEALIASREF:
+    {
+      if(typealias_unfolding(type))
+        return true;
+
+      ast_t* def = (ast_t*)ast_data(type);
+
+      if(def != NULL)
+      {
+        bool rec = from_recursive || !program_aliases_resolved(def) ||
+          typealias_is_recursive(def);
+
+        if(rec && typealias_def_unfolding(def))
+          return true;
+
+        size_t index_rec = HASHMAP_UNKNOWN;
+
+        if(rec)
+        {
+          if(alias_defs_get(&search->seen_rec, def, &index_rec) == NULL)
+          {
+            alias_defs_put(&search->seen_rec, def);
+            search->work_rec = astlist_push(search->work_rec, def);
+          }
+        } else if(alias_defs_get(&search->seen_rec, def, &index_rec) == NULL) {
+          size_t index = HASHMAP_UNKNOWN;
+
+          if(alias_defs_get(&search->seen, def, &index) == NULL)
+          {
+            alias_defs_put(&search->seen, def);
+            search->work = astlist_push(search->work, def);
+          }
+        }
+      }
+      break;
+    }
+
+    case TK_NOMINAL:
+      if(!in_def_body)
+        return false;
+      break;
+
     case TK_UNIONTYPE:
     case TK_ISECTTYPE:
     case TK_TUPLETYPE:
@@ -181,110 +335,667 @@ static bool names_recursive_alias(ast_t* type, alias_defs_t* seen,
 
   for(ast_t* child = ast_child(type); child != NULL; child = ast_sibling(child))
   {
-    if(names_recursive_alias(child, seen, work))
+    if(names_unfolding_alias(child, search, in_def_body, from_recursive))
       return true;
   }
 
   return false;
 }
 
-// Whether `type` leads to a recursive alias
-// without going into the type arguments of a nominal type.
-static bool leads_to_recursive_alias(ast_t* type)
+// Whether `type` reaches an alias whose unfold is currently in progress
+// (directly or through alias bodies, including inside nominal type arguments
+// of those bodies).
+static bool leads_to_unfolding_alias(ast_t* type)
 {
-  alias_defs_t seen;
-  alias_defs_init(&seen, 8);
-  astlist_t* work = NULL;
-  bool leads = names_recursive_alias(type, &seen, &work);
+  if(!typealias_unfolding_any())
+    return false;
 
-  // A chain of aliases can be too long for a function that calls itself.
-  while(!leads && (work != NULL))
+  unfolding_search_t search = { .work = NULL, .work_rec = NULL };
+  alias_defs_init(&search.seen, 8);
+  alias_defs_init(&search.seen_rec, 8);
+  bool leads = names_unfolding_alias(type, &search, false, false);
+
+  while(!leads && ((search.work != NULL) || (search.work_rec != NULL)))
   {
     ast_t* def;
-    work = astlist_pop(work, &def);
-    leads = names_recursive_alias(ast_childidx(def, 3), &seen, &work);
+    bool rec = (search.work_rec != NULL);
+
+    if(rec)
+      search.work_rec = astlist_pop(search.work_rec, &def);
+    else
+      search.work = astlist_pop(search.work, &def);
+
+    leads = names_unfolding_alias(ast_childidx(def, 3), &search, true, rec);
   }
 
-  astlist_free(work);
-  alias_defs_destroy(&seen);
+  astlist_free(search.work);
+  astlist_free(search.work_rec);
+  alias_defs_destroy(&search.seen);
+  alias_defs_destroy(&search.seen_rec);
   return leads;
 }
 
-// Whether `type` has an alias that can't be opened yet. With `any`, that's each
-// alias until PASS_TYPEALIAS_RECURSION has accepted all of them.
-static bool has_closed_alias(ast_t* type, bool any)
+static bool arrow_caps_and_names_ready(ast_t* arrow)
 {
-  switch(ast_id(type))
-  {
-    case TK_TYPEALIASREF:
-    {
-      // Unfolding it again, while its unfold is in progress, would never end.
-      if(typealias_unfolding(type))
-        return true;
-
-      ast_t* def = (ast_t*)ast_data(type);
-
-      if(program_aliases_checked(def))
-        return false;
-
-      // An alias that doesn't lead to a recursive one always expands to an end.
-      return any || !program_aliases_resolved(def) ||
-        leads_to_recursive_alias(type);
-    }
-
-    case TK_UNIONTYPE:
-    case TK_ISECTTYPE:
-    case TK_TUPLETYPE:
-    case TK_ARROW:
-      for(ast_t* child = ast_child(type); child != NULL;
-        child = ast_sibling(child))
-      {
-        if(has_closed_alias(child, any))
-          return true;
-      }
-
-      return false;
-
-    default:
-      return false;
-  }
+  return ((viewpoint_recorded_type(arrow) != NULL) ||
+    viewpoint_typeparams_have_caps(arrow)) && names_resolved(arrow);
 }
 
 bool viewpoint_waits_for_aliases(ast_t* type)
 {
-  return has_closed_alias(type, false);
+  return has_closed_alias(type, false, false);
 }
 
-bool viewpoint_can_reduce_arrow(ast_t* arrow)
+bool viewpoint_can_reduce_arrow_in(ast_t* arrow, bool in_typeargs)
 {
   pony_assert(ast_id(arrow) == TK_ARROW);
 
   // PASS_TYPEALIAS_RECURSION opens aliases whose definitions can still have
   // viewpoints with recorded steps. If each unfold reduced those too, its time
   // would double with each alias in a chain.
-  return ((viewpoint_recorded_type(arrow) != NULL) ||
-    viewpoint_typeparams_have_caps(arrow)) && names_resolved(arrow) &&
-    !has_closed_alias(arrow, true);
+  return arrow_caps_and_names_ready(arrow) &&
+    !has_closed_alias(arrow, true, in_typeargs);
+}
+
+bool viewpoint_can_reduce_arrow(ast_t* arrow)
+{
+  return viewpoint_can_reduce_arrow_in(arrow, false);
+}
+
+typedef struct type_visit_t
+{
+  ast_t* key;
+  const struct type_visit_t* prev;
+} type_visit_t;
+
+static bool type_visit_contains_node(const type_visit_t* visited, ast_t* key)
+{
+  for(const type_visit_t* v = visited; v != NULL; v = v->prev)
+  {
+    if(v->key == key)
+      return true;
+  }
+
+  return false;
+}
+
+static bool type_visit_contains_type(const type_visit_t* visited, ast_t* type)
+{
+  for(const type_visit_t* v = visited; v != NULL; v = v->prev)
+  {
+    if((ast_id(v->key) == ast_id(type)) &&
+      type_assume_same(v->key, type, true))
+      return true;
+  }
+
+  return false;
+}
+
+static bool type_visit_contains_alias(const type_visit_t* visited,
+  ast_t* alias_ref)
+{
+  pony_assert(ast_id(alias_ref) == TK_TYPEALIASREF);
+  return type_visit_contains_type(visited, alias_ref);
+}
+
+static bool view_is_ref(ast_t* l_type, pass_opt_t* opt);
+static token_id nominal_non_eph_cap(ast_t* l_type, pass_opt_t* opt);
+static void normalize_deferred_arrows(ast_t** astp, pass_opt_t* opt);
+static bool declared_caps(ast_t* type, token_id* caps, token_id* ephs,
+  int* count, pass_opt_t* opt);
+static bool view_compacts(ast_t* l_type, ast_t* r_type, pass_opt_t* opt);
+static bool views_through_ref(ast_t* l_type, pass_opt_t* opt);
+static ast_t* viewpoint_reduce_impl(ast_t* arrow, ast_t* left, bool in_typeargs,
+  bool resolve_steps, pass_opt_t* opt);
+static void finish_resolved_steps(ast_t** resolvedp, bool in_typeargs,
+  pass_opt_t* opt);
+
+static void hoist_same_kind_tree(ast_t* ast)
+{
+  switch(ast_id(ast))
+  {
+    case TK_UNIONTYPE:
+    case TK_ISECTTYPE:
+    case TK_TUPLETYPE:
+    {
+      ast_t* child = ast_child(ast);
+
+      while(child != NULL)
+      {
+        hoist_same_kind_tree(child);
+        child = typeexpr_hoist_same_kind_child(child);
+        child = ast_sibling(child);
+      }
+
+      break;
+    }
+
+    default: {}
+  }
+}
+
+static bool alias_open_blocked(ast_t* type)
+{
+  return viewpoint_waits_for_aliases(type) || leads_to_unfolding_alias(type);
+}
+
+// Returns false to keep `l_type` as an opaque arrow leaf; returns true with
+// `*opened_out` set to the opened or compacted type (or NULL if opening
+// failed).
+static bool open_left_arrow(ast_t* l_type, const type_visit_t* visited,
+  pass_opt_t* opt, ast_t** opened_out)
+{
+  if(alias_open_blocked(l_type) || type_visit_contains_type(visited, l_type))
+    return false;
+
+  if(viewpoint_can_open(l_type))
+  {
+    *opened_out = viewpoint_open(l_type, opt);
+    return true;
+  }
+
+  ast_t* right = ast_childidx(l_type, 1);
+
+  if((ast_id(right) != TK_NOMINAL) || !arrow_mods_empty(l_type) ||
+    (viewpoint_recorded_type(l_type) != NULL) ||
+    (ast_arrow_view_ctx(l_type) != NULL) ||
+    !viewpoint_can_reduce_arrow(l_type) ||
+    !view_compacts(ast_child(l_type), right, opt))
+    return false;
+
+  ast_t* upper = viewpoint_upper(l_type, opt);
+
+  if(upper == NULL)
+    return false;
+
+  *opened_out = upper;
+  return true;
+}
+
+// Normalized bare readable non-ephemeral capability for a left-side origin, or
+// TK_NONE. Excludes TK_TYPEPARAMREF: type-parameter viewpoints keep their
+// parameter origin (only declared-`ref` parameters strip in `view_is_ref`),
+// and normalizing or stripping an iftype-narrowed parameter would change the
+// type leaving the branch.
+static token_id uniform_nominal_non_eph_cap_rec(ast_t* l_type,
+  const type_visit_t* visited, alias_memo_t** memo, pass_opt_t* opt)
+{
+  switch(ast_id(l_type))
+  {
+    case TK_ISO:
+    case TK_TRN:
+    case TK_REF:
+    case TK_VAL:
+    case TK_BOX:
+      return ast_id(l_type);
+
+    case TK_NOMINAL:
+      return nominal_non_eph_cap(l_type, opt);
+
+    case TK_TYPEALIASREF:
+    {
+      const void* cached;
+
+      if(alias_memo_get(*memo, l_type, &cached))
+        return (token_id)(uintptr_t)cached;
+
+      if(alias_open_blocked(l_type) ||
+        type_visit_contains_alias(visited, l_type))
+        return TK_NONE;
+
+      ast_t* unfolded = typealias_unfold(l_type);
+
+      if(unfolded == NULL)
+        return TK_NONE;
+
+      type_visit_t next = { l_type, visited };
+      token_id cap = uniform_nominal_non_eph_cap_rec(unfolded, &next, memo,
+        opt);
+      ast_free_unattached(unfolded);
+
+      if(cap != TK_NONE)
+        alias_memo_add(memo, l_type, (const void*)(uintptr_t)cap);
+
+      return cap;
+    }
+
+    case TK_ARROW:
+    {
+      const void* cached;
+
+      if(alias_memo_get(*memo, l_type, &cached))
+        return (token_id)(uintptr_t)cached;
+
+      ast_t* opened = NULL;
+      token_id cap = TK_NONE;
+
+      if(views_through_ref(l_type, opt))
+      {
+        cap = uniform_nominal_non_eph_cap_rec(ast_child(l_type), visited, memo,
+          opt);
+      } else if(open_left_arrow(l_type, visited, opt, &opened)) {
+        if(opened != NULL)
+        {
+          type_visit_t next = { l_type, visited };
+          cap = uniform_nominal_non_eph_cap_rec(opened, &next, memo, opt);
+          ast_free_unattached(opened);
+        }
+      }
+
+      if(cap != TK_NONE)
+        alias_memo_add(memo, l_type, (const void*)(uintptr_t)cap);
+
+      return cap;
+    }
+
+    case TK_UNIONTYPE:
+    case TK_ISECTTYPE:
+    {
+      token_id single = TK_NONE;
+
+      for(ast_t* child = ast_child(l_type); child != NULL;
+        child = ast_sibling(child))
+      {
+        token_id c = uniform_nominal_non_eph_cap_rec(child, visited, memo, opt);
+
+        if(c == TK_NONE)
+          return TK_NONE;
+
+        if(single == TK_NONE)
+          single = c;
+        else if(c != single)
+          return TK_NONE;
+      }
+
+      return single;
+    }
+
+    default:
+      return TK_NONE;
+  }
+}
+
+static token_id uniform_nominal_non_eph_cap(ast_t* l_type,
+  const type_visit_t* visited, pass_opt_t* opt)
+{
+  alias_memo_t* memo = NULL;
+  token_id cap = uniform_nominal_non_eph_cap_rec(l_type, visited, &memo, opt);
+  alias_memo_free(memo);
+  return cap;
+}
+
+static ast_t* open_deferred_left(ast_t* left, pass_opt_t* opt,
+  token_id* nom_cap_out)
+{
+  ast_t* opened = alias_open_blocked(left) ? NULL :
+    viewpoint_or_alias_open(left, opt);
+  *nom_cap_out = uniform_nominal_non_eph_cap(
+    (opened != NULL) ? opened : left, NULL, opt);
+  return opened;
+}
+
+static bool deferred_left_is_ref(ast_t* left, ast_t* opened, token_id nom_cap,
+  pass_opt_t* opt)
+{
+  if(nom_cap == TK_REF)
+    return true;
+
+  ast_t* origin = (opened != NULL) ? opened : left;
+  return !alias_open_blocked(origin) && view_is_ref(origin, opt);
+}
+
+static void normalize_arrow_left_cap(ast_t* arrow, ast_t* pos, token_id cap)
+{
+  ast_t* old_left = ast_child(arrow);
+
+  if(ast_id(old_left) != cap)
+    ast_replace(&old_left, ast_from(pos, cap));
+
+  ast_clearflag(arrow, AST_FLAG_ARROW_BUILT);
+
+  ast_t* ctx = ast_arrow_view_ctx(arrow);
+
+  if(ctx != NULL)
+    ast_remove(ctx);
+}
+
+static void normalize_deferred_ctx_type(ast_t** typep, void* env)
+{
+  normalize_deferred_arrows(typep, (pass_opt_t*)env);
+}
+
+typedef enum deferred_arrow_mode_t
+{
+  DEFERRED_NORMALIZE,
+  DEFERRED_REDUCE,
+  DEFERRED_REDUCE_RESOLVE_STEPS
+} deferred_arrow_mode_t;
+
+static void apply_deferred_arrow_left(ast_t* arrow, ast_t* pos,
+  token_id nom_cap, ast_t* opened, ast_t* explicit_left, pass_opt_t* opt)
+{
+  if(nom_cap != TK_NONE)
+  {
+    normalize_arrow_left_cap(arrow, pos, nom_cap);
+    return;
+  }
+
+  ast_t* replacement = NULL;
+
+  // Unwrap only leaf TK_TYPEPARAMREF results from `opened`; splicing compound
+  // or nominal alias bodies into a deferred arrow's left side would duplicate
+  // alias DAGs into exponential ASTs.
+  if((opened != NULL) && (ast_id(opened) == TK_TYPEPARAMREF))
+    replacement = opened;
+  else if(explicit_left != NULL)
+    replacement = explicit_left;
+
+  if(replacement != NULL)
+  {
+    ast_t* old_left = ast_child(arrow);
+    ast_replace(&old_left, ast_dup(replacement));
+
+    if(explicit_left != NULL)
+      ast_arrow_mark_provenance(arrow);
+  }
+
+  viewpoint_ctx_each_type(arrow, normalize_deferred_ctx_type, opt);
+}
+
+// `can_reduce_verified` holds when an enclosing non-recorded TK_ARROW already
+// passed `viewpoint_can_reduce_arrow_in(..., in_typeargs)` and traversal has
+// not crossed into `TK_TYPEARGS` (which `has_closed_alias` does not descend
+// into) or descended below a recorded-steps arrow (for which
+// `viewpoint_can_reduce_arrow_in` skips `viewpoint_typeparams_have_caps`).
+// In DEFERRED_NORMALIZE mode, right-hand sides stay uncompacted and aliases
+// stay unexpanded for outer ephemeral downgrade and leaf counting.
+static void walk_deferred_arrows(ast_t** astp, deferred_arrow_mode_t mode,
+  bool in_typeargs, bool can_reduce_verified, pass_opt_t* opt)
+{
+  ast_t* ast = *astp;
+
+  if(ast_id(ast) == TK_ARROW)
+  {
+    if(!can_reduce_verified && !viewpoint_can_reduce_arrow_in(ast, in_typeargs))
+    {
+      if(in_typeargs && arrow_caps_and_names_ready(ast))
+      {
+        ast_t* left = ast_child(ast);
+        walk_deferred_arrows(&left, DEFERRED_NORMALIZE, true, false, opt);
+        ast_t* right = ast_childidx(ast, 1);
+        walk_deferred_arrows(&right, DEFERRED_NORMALIZE, true, false, opt);
+      }
+
+      return;
+    }
+
+    if(viewpoint_recorded_type(ast) != NULL)
+    {
+      if(mode == DEFERRED_NORMALIZE)
+      {
+        ast_t* right = ast_childidx(ast, 1);
+        walk_deferred_arrows(&right, mode, in_typeargs, false, opt);
+        return;
+      }
+
+      ast_t* r_type = viewpoint_reduce_impl(ast, ast_child(ast), in_typeargs,
+        mode == DEFERRED_REDUCE_RESOLVE_STEPS, opt);
+
+      if(r_type != NULL)
+        ast_replace(astp, r_type);
+
+      return;
+    }
+
+    if(mode == DEFERRED_NORMALIZE)
+    {
+      ast_t* left = ast_child(ast);
+      walk_deferred_arrows(&left, DEFERRED_REDUCE, in_typeargs, true, opt);
+
+      ast_t* right = ast_childidx(ast, 1);
+      walk_deferred_arrows(&right, DEFERRED_NORMALIZE, in_typeargs, true, opt);
+
+      token_id nom_cap = TK_NONE;
+      ast_t* opened = open_deferred_left(left, opt, &nom_cap);
+
+      if(arrow_mods_empty(ast) &&
+        deferred_left_is_ref(left, opened, nom_cap, opt))
+      {
+        ast_free_unattached(opened);
+        ast_t* inner = ast_take(right);
+        ast_replace(astp, inner);
+        return;
+      }
+
+      apply_deferred_arrow_left(ast, left, nom_cap, opened, NULL, opt);
+      ast_free_unattached(opened);
+      return;
+    }
+
+    ast_t* left = ast_child(ast);
+    walk_deferred_arrows(&left, mode, in_typeargs, true, opt);
+    ast_t* r_type = viewpoint_reduce_impl(ast, left, in_typeargs,
+      mode == DEFERRED_REDUCE_RESOLVE_STEPS, opt);
+
+    if(r_type != NULL)
+      ast_replace(astp, r_type);
+
+    return;
+  }
+
+  if(!viewpoint_defers_arrow_container(ast))
+    return;
+
+  if(ast_id(ast) == TK_TYPEARGS)
+  {
+    in_typeargs = true;
+    can_reduce_verified = false;
+  }
+
+  ast_t* child = ast_child(ast);
+
+  while(child != NULL)
+  {
+    bool was_arrow = (ast_id(child) == TK_ARROW);
+    walk_deferred_arrows(&child, mode, in_typeargs, can_reduce_verified, opt);
+
+    if(was_arrow)
+      child = typeexpr_hoist_same_kind_child(child);
+
+    child = ast_sibling(child);
+  }
+}
+
+void viewpoint_reduce_deferred_arrows(ast_t** astp, bool in_typeargs,
+  pass_opt_t* opt)
+{
+  walk_deferred_arrows(astp, DEFERRED_REDUCE, in_typeargs, false, opt);
+}
+
+static void normalize_deferred_arrows(ast_t** astp, pass_opt_t* opt)
+{
+  walk_deferred_arrows(astp, DEFERRED_NORMALIZE, true, false, opt);
+}
+
+static void finish_resolved_steps(ast_t** resolvedp, bool in_typeargs,
+  pass_opt_t* opt)
+{
+  ast_t* resolved = *resolvedp;
+
+  // Use DEFERRED_REDUCE (not DEFERRED_REDUCE_RESOLVE_STEPS) so any recursive
+  // recorded-steps arrow returned by add_steps stays deferred and cannot loop.
+  if((ast_id(resolved) != TK_ARROW) ||
+    (viewpoint_recorded_type(resolved) == NULL))
+    walk_deferred_arrows(resolvedp, DEFERRED_REDUCE, in_typeargs, false, opt);
+
+  hoist_same_kind_tree(*resolvedp);
+}
+
+static ast_t* reduce_recursive_alias_arrow(ast_t* arrow, ast_t* left,
+  bool resolve_steps, pass_opt_t* opt)
+{
+  pony_assert(viewpoint_recorded_type(arrow) == NULL);
+
+  ast_t* cur = arrow;
+  ast_t* cur_left = left;
+  bool next_can_reduce_verified = false;
+  token_id nom_cap = TK_NONE;
+  ast_t* opened = NULL;
+
+  while(true)
+  {
+    opened = open_deferred_left(cur_left, opt, &nom_cap);
+
+    if(!arrow_mods_empty(cur) ||
+      !deferred_left_is_ref(cur_left, opened, nom_cap, opt))
+      break;
+
+    ast_free_unattached(opened);
+    opened = NULL;
+
+    ast_t* next = ast_childidx(cur, 1);
+
+    if((ast_id(next) == TK_ARROW) &&
+      (viewpoint_recorded_type(next) == NULL) &&
+      arrow_mods_empty(next) &&
+      (ast_id(ast_child(next)) != TK_ARROW) &&
+      !viewpoint_defers_arrow_container(ast_child(next)) &&
+      (next_can_reduce_verified || viewpoint_can_reduce_arrow_in(next, true)))
+    {
+      next_can_reduce_verified = true;
+      cur = next;
+      cur_left = ast_child(next);
+      continue;
+    }
+
+    ast_t* res = ast_dup(next);
+    walk_deferred_arrows(&res,
+      resolve_steps ? DEFERRED_REDUCE_RESOLVE_STEPS : DEFERRED_REDUCE,
+      true, false, opt);
+    return res;
+  }
+
+  ast_t* result = ast_dup(cur);
+  ast_t* explicit_left = (cur_left != ast_child(cur)) ? cur_left : NULL;
+  apply_deferred_arrow_left(result, cur_left, nom_cap, opened, explicit_left,
+    opt);
+  ast_free_unattached(opened);
+
+  ast_t* new_right = ast_childidx(result, 1);
+  normalize_deferred_arrows(&new_right, opt);
+  return result;
+}
+
+static ast_t* viewpoint_reduce_impl(ast_t* arrow, ast_t* left, bool in_typeargs,
+  bool resolve_steps, pass_opt_t* opt)
+{
+  pony_assert(ast_id(arrow) == TK_ARROW);
+  ast_t* right = ast_childidx(arrow, 1);
+
+  if(viewpoint_recorded_type(arrow) != NULL)
+  {
+    if(!resolve_steps && in_typeargs &&
+      (leads_to_recursive_alias(right, false) ||
+        leads_to_unfolding_alias(right)))
+    {
+      pony_assert(ast_id(ast_child(arrow)) == TK_REF);
+      ast_t* deferred = ast_dup(arrow);
+      ast_t* new_right = ast_childidx(deferred, 1);
+      normalize_deferred_arrows(&new_right, opt);
+      return deferred;
+    }
+
+    ast_t* copy = ast_dup(arrow);
+    ast_t* copy_right = ast_childidx(copy, 1);
+    walk_deferred_arrows(&copy_right,
+      resolve_steps ? DEFERRED_REDUCE_RESOLVE_STEPS : DEFERRED_REDUCE,
+      in_typeargs, false, opt);
+    ast_t* resolved = viewpoint_only_steps(copy, opt);
+
+    if(resolved != NULL)
+    {
+      ast_free_unattached(copy);
+      finish_resolved_steps(&resolved, in_typeargs, opt);
+      return resolved;
+    }
+
+    if(in_typeargs && (leads_to_recursive_alias(copy_right, false) ||
+      leads_to_unfolding_alias(copy_right)))
+      return copy;
+
+    ast_free_unattached(copy);
+    return NULL;
+  }
+
+  if(in_typeargs && (leads_to_recursive_alias(right, false) ||
+    leads_to_unfolding_alias(left) || leads_to_unfolding_alias(right)))
+    return reduce_recursive_alias_arrow(arrow, left, resolve_steps, opt);
+
+  ast_t* result = viewpoint_rebuild_arrow(arrow, left, right, opt);
+
+  if((result == NULL) && in_typeargs &&
+    (leads_to_recursive_alias(left, true) ||
+      leads_to_recursive_alias(right, true)))
+    return reduce_recursive_alias_arrow(arrow, left, resolve_steps, opt);
+
+  if(result != NULL)
+    hoist_same_kind_tree(result);
+
+  return result;
 }
 
 ast_t* viewpoint_reduce(ast_t* arrow, ast_t* left, bool in_typeargs,
   pass_opt_t* opt)
 {
-  pony_assert(ast_id(arrow) == TK_ARROW);
-  ast_t* right = ast_childidx(arrow, 1);
+  return viewpoint_reduce_impl(arrow, left, in_typeargs, false, opt);
+}
 
-  if(in_typeargs && leads_to_recursive_alias(right))
+ast_t* viewpoint_reduce_resolve_steps(ast_t* arrow, bool in_typeargs,
+  pass_opt_t* opt)
+{
+  return viewpoint_reduce_impl(arrow, ast_child(arrow), in_typeargs, true, opt);
+}
+
+static bool arrow_can_open_node(ast_t* type)
+{
+  ast_t* cur = type;
+
+  while(ast_id(cur) == TK_ARROW)
   {
-    ast_t* result = ast_dup(arrow);
-    ast_t* old_left = ast_child(result);
-    ast_replace(&old_left, ast_dup(left));
-    return result;
+    AST_GET_CHILDREN(cur, left, right);
+
+    switch(ast_id(left))
+    {
+      case TK_TYPEALIASREF:
+      case TK_UNIONTYPE:
+      case TK_ISECTTYPE:
+        return true;
+
+      case TK_TUPLETYPE:
+        return false;
+
+      case TK_ARROW:
+        if(arrow_can_open_node(left))
+          return true;
+        break;
+
+      default: {}
+    }
+
+    cur = right;
   }
 
-  if(viewpoint_recorded_type(arrow) != NULL)
-    return viewpoint_only_steps(arrow, opt);
+  switch(ast_id(cur))
+  {
+    case TK_TYPEALIASREF:
+    case TK_UNIONTYPE:
+    case TK_ISECTTYPE:
+    case TK_TUPLETYPE:
+      return true;
 
-  return viewpoint_rebuild_arrow(arrow, left, right, opt);
+    default:
+      return false;
+  }
 }
 
 bool viewpoint_can_open(ast_t* type)
@@ -292,22 +1003,8 @@ bool viewpoint_can_open(ast_t* type)
   if(ast_id(type) != TK_ARROW)
     return false;
 
-  ast_t* right = type;
-
-  while(ast_id(right) == TK_ARROW)
-    right = ast_childidx(right, 1);
-
-  switch(ast_id(right))
-  {
-    case TK_TYPEALIASREF:
-    case TK_UNIONTYPE:
-    case TK_ISECTTYPE:
-    case TK_TUPLETYPE:
-      return viewpoint_typeparams_have_caps(type) && names_resolved(type);
-
-    default:
-      return false;
-  }
+  return arrow_can_open_node(type) &&
+    viewpoint_typeparams_have_caps(type) && names_resolved(type);
 }
 
 ast_t* viewpoint_open(ast_t* type, pass_opt_t* opt)
@@ -316,7 +1013,15 @@ ast_t* viewpoint_open(ast_t* type, pass_opt_t* opt)
     return NULL;
 
   AST_GET_CHILDREN(type, left, right);
-  return viewpoint_rebuild_arrow(type, left, right, opt);
+  ast_t* result = viewpoint_rebuild_arrow(type, left, right, opt);
+
+  if((result != NULL) && type_same_tree(result, type))
+  {
+    ast_free_unattached(result);
+    return NULL;
+  }
+
+  return result;
 }
 
 static bool arrow_spine_has_alias(ast_t* arrow)
@@ -470,16 +1175,21 @@ static bool has_viewpoint_to_open(ast_t* type)
   }
 }
 
-static void open_members(ast_t** astp, pass_opt_t* opt)
+static void open_members(ast_t** astp, bool* changed, pass_opt_t* opt)
 {
   if(!has_viewpoint_to_open(*astp))
     return;
 
-  ast_t* opened = viewpoint_open(*astp, opt);
-
-  if(opened != NULL)
+  if(ast_id(*astp) == TK_ARROW)
   {
-    ast_replace(astp, opened);
+    ast_t* opened = viewpoint_open(*astp, opt);
+
+    if(opened != NULL)
+    {
+      ast_replace(astp, opened);
+      *changed = true;
+    }
+
     return;
   }
 
@@ -487,7 +1197,12 @@ static void open_members(ast_t** astp, pass_opt_t* opt)
 
   while(child != NULL)
   {
-    open_members(&child, opt);
+    bool was_arrow = (ast_id(child) == TK_ARROW);
+    open_members(&child, changed, opt);
+
+    if(was_arrow)
+      child = typeexpr_hoist_same_kind_child(child);
+
     child = ast_sibling(child);
   }
 }
@@ -498,7 +1213,15 @@ ast_t* viewpoint_open_members(ast_t* type, pass_opt_t* opt)
     return NULL;
 
   ast_t* result = ast_dup(type);
-  open_members(&result, opt);
+  bool changed = false;
+  open_members(&result, &changed, opt);
+
+  if(!changed)
+  {
+    ast_free_unattached(result);
+    return NULL;
+  }
+
   return result;
 }
 
@@ -508,12 +1231,6 @@ ast_t* viewpoint_or_alias_open(ast_t* type, pass_opt_t* opt)
     viewpoint_open(type, opt);
 }
 
-typedef struct type_visit_t
-{
-  ast_t* key;
-  const struct type_visit_t* prev;
-} type_visit_t;
-
 typedef struct leaf_visit_t
 {
   ast_t* alias_ref;
@@ -521,30 +1238,6 @@ typedef struct leaf_visit_t
   bool cycled_in_tuple;
   struct leaf_visit_t* prev;
 } leaf_visit_t;
-
-static bool type_visit_contains_node(const type_visit_t* visited, ast_t* key)
-{
-  for(const type_visit_t* v = visited; v != NULL; v = v->prev)
-  {
-    if(v->key == key)
-      return true;
-  }
-
-  return false;
-}
-
-static bool type_visit_contains_alias(const type_visit_t* visited,
-  ast_t* alias_ref)
-{
-  for(const type_visit_t* v = visited; v != NULL; v = v->prev)
-  {
-    if((ast_id(v->key) == TK_TYPEALIASREF) &&
-      type_assume_same(v->key, alias_ref, true))
-      return true;
-  }
-
-  return false;
-}
 
 // Whether `cap` and `eph` are `iso^` or `trn^` once any alias is resolved.
 static bool pair_is_ephemeral_isolated(token_id cap, token_id eph)
@@ -2842,8 +3535,6 @@ static void view_parts_free(view_parts_t* p)
     ponyint_pool_free_size(p->alloc * sizeof(view_part_t), p->parts);
 }
 
-static bool view_is_ref(ast_t* l_type, pass_opt_t* opt);
-
 // A copy of `type` that is A for A!, A^ and ref->A, and box->A for box->A!,
 // box->A^ and (box->A)!. Those have the same number of non-sendable leaves, so
 // an ephemeral downgrade has one answer for all of them. That isn't so through
@@ -2884,10 +3575,12 @@ static ast_t* counted_form(ast_t* type, pass_opt_t* opt)
     type_set_start_cap(end, start);
   }
 
+  normalize_deferred_arrows(&r, opt);
+
   ast_t* seen = r;
 
   while((ast_id(seen) == TK_ARROW) && (ast_arrow_view_ctx(seen) == NULL) &&
-    ((ast_id(ast_child(seen)) == TK_REF) || view_is_ref(ast_child(seen), opt)))
+    view_is_ref(ast_child(seen), opt))
     seen = ast_childidx(seen, 1);
 
   if(seen == r)
@@ -3071,6 +3764,51 @@ static bool side_is_view(ast_t* type)
     cap_series_ends_in_view(type));
 }
 
+static token_id readable_non_eph_cap(token_id cap, token_id eph)
+{
+  if((cap == TK_NONE) || is_cap_set(cap))
+    return TK_NONE;
+
+  cap_aliasing(&cap, &eph);
+
+  if((eph != TK_NONE) || (cap == TK_TAG))
+    return TK_NONE;
+
+  return cap;
+}
+
+static token_id declared_uniform_non_eph_cap(ast_t* type, pass_opt_t* opt)
+{
+  token_id caps[CAP_SPLIT_MAX];
+  token_id ephs[CAP_SPLIT_MAX];
+  int count = 0;
+
+  if(!declared_caps(type, caps, ephs, &count, opt) || (count <= 0))
+    return TK_NONE;
+
+  token_id single = TK_NONE;
+
+  for(int i = 0; i < count; i++)
+  {
+    token_id cap = readable_non_eph_cap(caps[i], ephs[i]);
+
+    if(cap == TK_NONE)
+      return TK_NONE;
+
+    if(single == TK_NONE)
+      single = cap;
+    else if(cap != single)
+      return TK_NONE;
+  }
+
+  return single;
+}
+
+static bool declared_single_ref(ast_t* type, pass_opt_t* opt)
+{
+  return declared_uniform_non_eph_cap(type, opt) == TK_REF;
+}
+
 // Whether `l_type` is an arrow T1->ref that has the capability of T1, so that
 // l_type->T3 is T1->T3. That needs an arrow without whole-type `!` or `^`
 // steps that never adapts an iso^ or trn^ T1 as val. A ref that comes from a
@@ -3085,10 +3823,19 @@ static bool views_through_ref(ast_t* l_type, pass_opt_t* opt)
 
   ast_t* right = ast_childidx(l_type, 1);
 
-  return ((ast_id(right) == TK_NOMINAL) ||
-      (ast_id(right) == TK_TYPEPARAMREF)) &&
-    (type_cap(right) == TK_REF) && !cap_series_ends_in_view(right) &&
-    (viewpoint_arrow_downgrade(l_type, opt) == VIEWPOINT_DOWNGRADE_NEVER);
+  if(((ast_id(right) != TK_NOMINAL) && (ast_id(right) != TK_TYPEPARAMREF)) ||
+    (type_cap(right) != TK_REF) || cap_series_ends_in_view(right))
+    return false;
+
+  if((ast_id(right) == TK_TYPEPARAMREF) && !declared_single_ref(right, opt))
+    return false;
+
+  if(ephemeral_arrow_downgrade(l_type, opt) == VIEWPOINT_DOWNGRADE_NEVER)
+    return true;
+
+  ast_t* left = ast_child(l_type);
+  return !alias_open_blocked(left) &&
+    !viewpoint_left_is_ephemeral_isolated(left, NULL, opt);
 }
 
 // Whether `l_type->r_type`, whose right side is a nominal type, reduces to its
@@ -3103,8 +3850,7 @@ static bool view_compacts(ast_t* l_type, ast_t* r_type, pass_opt_t* opt)
     token_id ephs[CAP_SPLIT_MAX];
     int count = 0;
 
-    if(!viewpoint_possible_caps(r_type, caps, ephs, &count, opt) ||
-      (count == 0))
+    if(!declared_caps(r_type, caps, ephs, &count, opt) || (count == 0))
       return false;
 
     bool all_share = true;
@@ -3158,55 +3904,67 @@ static bool view_compacts(ast_t* l_type, ast_t* r_type, pass_opt_t* opt)
         token_id caps[CAP_SPLIT_MAX];
         token_id ephs[CAP_SPLIT_MAX];
         int count = 0;
-        return viewpoint_possible_caps(l_type, caps, ephs, &count, opt) &&
-          (count == 1);
+        return declared_caps(l_type, caps, ephs, &count, opt) && (count == 1);
       }
 
       return true;
 
+    case TK_ISO:
+    case TK_TRN:
+    case TK_REF:
+    case TK_VAL:
+    case TK_BOX:
+    case TK_TAG:
+      return true;
+
+    case TK_UNIONTYPE:
+    case TK_ISECTTYPE:
+    case TK_TYPEALIASREF:
     case TK_THISTYPE:
+    case TK_TUPLETYPE:
+    default:
       return false;
-
-    default: {}
   }
-
-  return true;
 }
 
-// Whether every capability of `l_type` is `ref`: ref->T = T.
+// Whether every declared capability of `l_type` is `ref` (ignoring iftype
+// narrowing): ref->T = T.
 static bool view_is_ref(ast_t* l_type, pass_opt_t* opt)
 {
-  if(!side_is_view(l_type))
-  {
-    if((ast_id(l_type) != TK_NOMINAL) && (ast_id(l_type) != TK_TYPEPARAMREF))
-      return false;
+  if(ast_id(l_type) == TK_REF)
+    return true;
 
-    token_id cap = type_cap(l_type);
+  if(!side_is_view(l_type) && (ast_id(l_type) != TK_TYPEPARAMREF))
+    return (ast_id(l_type) == TK_NOMINAL) && (type_cap(l_type) == TK_REF);
 
-    if(!is_cap_set(cap))
-      return cap == TK_REF;
-  }
+  return declared_single_ref(l_type, opt);
+}
 
-  token_id caps[CAP_SPLIT_MAX];
-  token_id ephs[CAP_SPLIT_MAX];
-  int count = 0;
+// Single readable non-ephemeral cap of a TK_NOMINAL origin (after aliasing),
+// or TK_NONE.
+static token_id nominal_non_eph_cap(ast_t* l_type, pass_opt_t* opt)
+{
+  if(ast_id(l_type) != TK_NOMINAL)
+    return TK_NONE;
 
-  if(!viewpoint_possible_caps(l_type, caps, ephs, &count, opt) ||
-    (count != 1))
-    return false;
+  if(!cap_series_ends_in_view(l_type))
+    return readable_non_eph_cap(type_cap(l_type), type_eph(l_type));
 
-  token_id c = caps[0];
-  token_id e = ephs[0];
-  cap_aliasing(&c, &e);
-  return c == TK_REF;
+  return declared_uniform_non_eph_cap(l_type, opt);
+}
+
+static ast_t* view_arrow_create_left(ast_t* pos, ast_t* owned_left,
+  ast_t* r_type)
+{
+  BUILD(arrow, pos,
+    NODE(TK_ARROW, TREE(owned_left) TREE(ast_dup(r_type))));
+  ast_arrow_mark_provenance(arrow);
+  return arrow;
 }
 
 static ast_t* view_arrow_create(ast_t* l_type, ast_t* r_type)
 {
-  BUILD(arrow, l_type,
-    NODE(TK_ARROW, TREE(ast_dup(l_type)) TREE(ast_dup(r_type))));
-  ast_arrow_mark_provenance(arrow);
-  return arrow;
+  return view_arrow_create_left(l_type, ast_dup(l_type), r_type);
 }
 
 // `l_type->r_type` for a left side that isn't an alias, a union or an
@@ -3234,12 +3992,24 @@ static ast_t* view_leaf(ast_t* l_type, ast_t* r_type, pass_opt_t* opt)
       return NULL;
   }
 
-  if(view_is_ref(l_type, opt))
+  token_id nom_cap = TK_NONE;
+
+  if(ast_id(l_type) == TK_NOMINAL)
+  {
+    nom_cap = nominal_non_eph_cap(l_type, opt);
+
+    if(nom_cap == TK_REF)
+      return ast_dup(r_type);
+  } else if(view_is_ref(l_type, opt)) {
     return ast_dup(r_type);
+  }
 
-  ast_t* arrow = view_arrow_create(l_type, r_type);
+  ast_t* arrow = view_arrow_create_left(l_type,
+    (nom_cap != TK_NONE) ? ast_from(l_type, nom_cap) : ast_dup(l_type),
+    r_type);
 
-  if((ast_id(r_type) != TK_NOMINAL) || !view_compacts(l_type, r_type, opt))
+  if((ast_id(r_type) != TK_NOMINAL) ||
+    !view_compacts(ast_child(arrow), r_type, opt))
     return arrow;
 
   ast_t* upper = viewpoint_upper(arrow, opt);
@@ -3260,16 +4030,22 @@ static bool append_adapted(ast_t* type, ast_t* member)
     return false;
   }
 
-  ast_append(type, member);
+  member = ast_append(type, member);
+  typeexpr_hoist_same_kind_child(member);
   return true;
 }
 
-// `l_type->r_type` for a right side that is already adapted, where `ctx` holds
-// the segments around `leaf`, the leaf of `r_type` before it was adapted.
-// `r_type` is `leaf` itself when nothing adapted it.
-static ast_t* view_adapted(ast_t* l_type, ast_t* r_type, ast_t* leaf,
-  ast_t* ctx, pass_opt_t* opt)
+typedef ast_t* (*view_left_fn)(ast_t* l_type, ast_t* r_type, void* env,
+  const type_visit_t* visited, pass_opt_t* opt);
+
+// Sets `*handled = true` and returns the result (or NULL on failure); sets
+// `*handled = false` when the caller must adapt `l_type` directly.
+static ast_t* dispatch_view_left(ast_t* l_type, ast_t* r_type,
+  view_left_fn fn, void* env, const type_visit_t* visited, pass_opt_t* opt,
+  bool* handled)
 {
+  *handled = true;
+
   switch(ast_id(l_type))
   {
     case TK_TYPEALIASREF:
@@ -3279,7 +4055,7 @@ static ast_t* view_adapted(ast_t* l_type, ast_t* r_type, ast_t* leaf,
       if(unfolded == NULL)
         return NULL;
 
-      ast_t* result = view_adapted(unfolded, r_type, leaf, ctx, opt);
+      ast_t* result = fn(unfolded, r_type, env, visited, opt);
       ast_free_unattached(unfolded);
       return result;
     }
@@ -3287,20 +4063,97 @@ static ast_t* view_adapted(ast_t* l_type, ast_t* r_type, ast_t* leaf,
     case TK_UNIONTYPE:
     case TK_ISECTTYPE:
     {
+      token_id nom_cap = uniform_nominal_non_eph_cap(l_type, visited, opt);
+
+      if(nom_cap != TK_NONE)
+      {
+        ast_t* cap = ast_from(l_type, nom_cap);
+        ast_t* result = fn(cap, r_type, env, visited, opt);
+        ast_free_unattached(cap);
+        return result;
+      }
+
+      // Distribute union and intersection left viewpoints (such as when
+      // reifying T^->... with T = (Pair iso | Pair val)) across their members.
       ast_t* type = ast_from(l_type, ast_id(l_type));
 
       for(ast_t* child = ast_child(l_type); child != NULL;
         child = ast_sibling(child))
       {
-        if(!append_adapted(type, view_adapted(child, r_type, leaf, ctx, opt)))
+        if(!append_adapted(type, fn(child, r_type, env, visited, opt)))
           return NULL;
       }
 
       return type;
     }
 
+    case TK_ARROW:
+    {
+      if(views_through_ref(l_type, opt))
+        return fn(ast_child(l_type), r_type, env, visited, opt);
+
+      ast_t* opened = NULL;
+
+      if(open_left_arrow(l_type, visited, opt, &opened))
+      {
+        if(opened == NULL)
+          return NULL;
+
+        type_visit_t next = { l_type, visited };
+        ast_t* result = fn(opened, r_type, env, &next, opt);
+        ast_free_unattached(opened);
+        return result;
+      }
+
+      break;
+    }
+
+    // Nothing can be read through a tuple. A type argument can put one here
+    // before the flatten pass has checked it, so leave the arrow for that
+    // check.
+    case TK_TUPLETYPE:
+    {
+      BUILD(arrow, l_type,
+        NODE(TK_ARROW, TREE(ast_dup(l_type)) TREE(ast_dup(r_type))));
+      return arrow;
+    }
+
     default: {}
   }
+
+  *handled = false;
+  return NULL;
+}
+
+typedef struct view_adapted_env_t
+{
+  ast_t* leaf;
+  ast_t* ctx;
+} view_adapted_env_t;
+
+static ast_t* view_adapted(ast_t* l_type, ast_t* r_type, ast_t* leaf,
+  ast_t* ctx, const type_visit_t* visited, pass_opt_t* opt);
+
+static ast_t* view_adapted_left(ast_t* l_type, ast_t* r_type, void* env,
+  const type_visit_t* visited, pass_opt_t* opt)
+{
+  view_adapted_env_t* a = (view_adapted_env_t*)env;
+  return view_adapted(l_type, r_type, a->leaf, a->ctx, visited, opt);
+}
+
+// `l_type->r_type` for a right side that is already adapted, where `ctx` holds
+// the segments around `leaf`, the leaf of `r_type` before it was adapted.
+// `r_type` is `leaf` itself when nothing adapted it.
+static ast_t* view_adapted(ast_t* l_type, ast_t* r_type, ast_t* leaf,
+  ast_t* ctx, const type_visit_t* visited, pass_opt_t* opt)
+{
+  bool handled = false;
+  view_adapted_env_t env = { leaf, ctx };
+  ast_t* dispatched = dispatch_view_left(l_type, r_type, view_adapted_left,
+    &env, visited, opt, &handled);
+
+  if(handled)
+    return dispatched;
 
   switch(ast_id(r_type))
   {
@@ -3313,7 +4166,8 @@ static ast_t* view_adapted(ast_t* l_type, ast_t* r_type, ast_t* leaf,
       for(ast_t* child = ast_child(r_type); child != NULL;
         child = ast_sibling(child))
       {
-        if(!append_adapted(type, view_adapted(l_type, child, leaf, ctx, opt)))
+        if(!append_adapted(type, view_adapted(l_type, child, leaf, ctx,
+          visited, opt)))
           return NULL;
       }
 
@@ -3474,7 +4328,8 @@ static ast_t* view_from_leaf(ast_t* l_type, ast_t* leaf,
       {
         ast_t* own = ast_dup(ctx);
         view_ctx_add_stored(own, ast_arrow_view_ctx(p->ast), gate, opt);
-        ast_t* next = view_adapted(ast_child(p->ast), cur, leaf, own, opt);
+        ast_t* next = view_adapted(ast_child(p->ast), cur, leaf, own, NULL,
+          opt);
         ast_free_unattached(own);
         ast_free_unattached(cur);
         cur = next;
@@ -3494,7 +4349,7 @@ static ast_t* view_from_leaf(ast_t* l_type, ast_t* leaf,
   if(cur != NULL)
   {
     view_ctx_add_stored(ctx, stored, gate, opt);
-    result = view_adapted(l_type, cur, leaf, ctx, opt);
+    result = view_adapted(l_type, cur, leaf, ctx, NULL, opt);
     ast_free_unattached(cur);
   }
 
@@ -3637,6 +4492,15 @@ static ast_t* view_down(ast_t* l_type, ast_t* r_type, const view_path_t* path,
   return NULL;
 }
 
+static ast_t* viewpoint_type_impl(ast_t* l_type, ast_t* r_type,
+  ast_t* stored, const type_visit_t* visited, pass_opt_t* opt);
+
+static ast_t* viewpoint_type_left(ast_t* l_type, ast_t* r_type, void* env,
+  const type_visit_t* visited, pass_opt_t* opt)
+{
+  return viewpoint_type_impl(l_type, r_type, (ast_t*)env, visited, opt);
+}
+
 // flatten.c's defer_adapted records the types this removes from a reduced
 // arrow: it follows how this unfolds alias references, adapts each member of
 // a union, intersection or tuple, adapts inner arrows (deferring a left alias
@@ -3644,55 +4508,14 @@ static ast_t* view_down(ast_t* l_type, ast_t* r_type, const view_path_t* path,
 // whole. For an iso^ or trn^ left side, view_down does these steps. A change to
 // any of them in either function needs the same change there.
 static ast_t* viewpoint_type_impl(ast_t* l_type, ast_t* r_type,
-  ast_t* stored, pass_opt_t* opt)
+  ast_t* stored, const type_visit_t* visited, pass_opt_t* opt)
 {
-  switch(ast_id(l_type))
-  {
-    case TK_TYPEALIASREF:
-    {
-      ast_t* unfolded = typealias_unfold(l_type);
+  bool handled = false;
+  ast_t* dispatched = dispatch_view_left(l_type, r_type, viewpoint_type_left,
+    stored, visited, opt, &handled);
 
-      if(unfolded == NULL)
-        return NULL;
-
-      ast_t* result = viewpoint_type_impl(unfolded, r_type, stored, opt);
-      ast_free_unattached(unfolded);
-      return result;
-    }
-
-    // Distribute union and intersection left viewpoints (such as when reifying
-    // T^->... with T = (Pair iso | Pair val)) across their members.
-    case TK_UNIONTYPE:
-    case TK_ISECTTYPE:
-    {
-      ast_t* type = ast_from(l_type, ast_id(l_type));
-
-      for(ast_t* child = ast_child(l_type); child != NULL;
-        child = ast_sibling(child))
-      {
-        if(!append_adapted(type, viewpoint_type_impl(child, r_type, stored,
-          opt)))
-          return NULL;
-      }
-
-      return type;
-    }
-
-    // Nothing can be read through a tuple. A type argument can put one here
-    // before the flatten pass has checked it, so leave the arrow for that
-    // check.
-    case TK_TUPLETYPE:
-    {
-      BUILD(arrow, l_type,
-        NODE(TK_ARROW, TREE(ast_dup(l_type)) TREE(ast_dup(r_type))));
-      return arrow;
-    }
-
-    default: {}
-  }
-
-  if(views_through_ref(l_type, opt))
-    return viewpoint_type_impl(ast_child(l_type), r_type, stored, opt);
+  if(handled)
+    return dispatched;
 
   if(viewpoint_left_is_ephemeral_isolated(l_type, NULL, opt))
   {
@@ -3723,7 +4546,7 @@ static ast_t* viewpoint_type_impl(ast_t* l_type, ast_t* r_type,
     {
       ast_t* ctx = view_ctx_create(leaf);
       view_ctx_add_stored(ctx, stored, NULL, opt);
-      result = view_adapted(l_type, reduced, leaf, ctx, opt);
+      result = view_adapted(l_type, reduced, leaf, ctx, NULL, opt);
       ast_free_unattached(ctx);
     } else {
       // The leaf has become a tuple, a union or an alias, and a step on the
@@ -3814,7 +4637,7 @@ ast_t* viewpoint_type(ast_t* l_type, ast_t* r_type, pass_opt_t* opt)
     0, NULL, false, 0, 0, NULL) != -1)
     return ast_dup(r_type);
 
-  ast_t* result = viewpoint_type_impl(l_type, r_type, NULL, opt);
+  ast_t* result = viewpoint_type_impl(l_type, r_type, NULL, NULL, opt);
   type_assume_leave(TYPE_ASSUME_VIEWPOINT);
   return result;
 }
@@ -3826,7 +4649,7 @@ ast_t* viewpoint_rebuild_arrow(ast_t* orig, ast_t* l_type, ast_t* r_type,
   ast_t* stored = ast_arrow_view_ctx(orig);
   ast_t* result = (stored == NULL) ?
     viewpoint_type(l_type, r_type, opt) :
-    viewpoint_type_impl(l_type, r_type, stored, opt);
+    viewpoint_type_impl(l_type, r_type, stored, NULL, opt);
 
   // The whole-type steps of `orig` apply to whatever the new sides adapt to:
   // a record on an arrow, a recorded change on a nominal type or a type
@@ -4623,13 +5446,9 @@ static void settle_ctx(ast_t* arrow, pass_opt_t* opt)
     ast_free_unattached(ctx);
 }
 
-// A copy of `arrow` that holds the downgrade of each arrow in it. One that
-// varies keeps its view context, as settle_ctx leaves it, if `open` or if it is
-// in a left side. Otherwise it has `val` for its left side. One that never
-// downgrades has no view context. Only an arrow with a new side, or one that
-// always downgrades, is adapted again, which sets `*rebuilt`: adapting it can
-// replace a type parameter on the left, which an iftype narrows, with its
-// capability.
+// Sets `*rebuilt` only when re-adapting an arrow (which can replace an
+// iftype-narrowed left type parameter with its capability), not when
+// normalizing a recursive-alias arrow in place.
 static ast_t* settle_arrows(ast_t* arrow, bool open, bool* rebuilt,
   pass_opt_t* opt)
 {
@@ -4667,6 +5486,18 @@ static ast_t* settle_arrows(ast_t* arrow, bool open, bool* rebuilt,
   else if((d == VIEWPOINT_DOWNGRADE_NEVER) && (ctx != NULL))
     ast_remove(ctx);
 
+  token_id norm_cap = TK_NONE;
+
+  if(!changed && (viewpoint_recorded_type(result) == NULL) &&
+    (ast_id(l) != TK_ISO) && (ast_id(l) != TK_TRN) &&
+    (ast_id(l) != TK_VAL) && (ast_id(l) != TK_BOX))
+  {
+    norm_cap = uniform_nominal_non_eph_cap(l, NULL, opt);
+
+    if((norm_cap != TK_NONE) && !leads_to_recursive_alias(r, false))
+      changed = true;
+  }
+
   if(changed)
   {
     *rebuilt = true;
@@ -4681,6 +5512,19 @@ static ast_t* settle_arrows(ast_t* arrow, bool open, bool* rebuilt,
   ast_replace(&old_left, l);
   ast_t* old_right = ast_childidx(result, 1);
   ast_replace(&old_right, r);
+
+  if(norm_cap != TK_NONE)
+  {
+    if((norm_cap == TK_REF) && arrow_mods_empty(result))
+    {
+      ast_t* inner = ast_take(old_right);
+      ast_free_unattached(result);
+      return inner;
+    }
+
+    normalize_arrow_left_cap(result, old_left, norm_cap);
+  }
+
   return result;
 }
 
@@ -4887,9 +5731,8 @@ static ast_t* nested_view_bound(ast_t* arrow, ast_t* bound, bool upper,
   if(!side_is_view(ast_child(arrow)) && !side_is_view(ast_childidx(arrow, 1)))
     return bound;
 
-  // A side that is an alias gives an arrow with the alias unfolded.
-  if((bound != NULL) && (ast_id(bound) == TK_ARROW))
-    return bound;
+  pony_assert((bound == NULL) || (ast_id(bound) == TK_NOMINAL) ||
+    (ast_id(bound) == TK_TYPEPARAMREF));
 
   ast_t* target = viewpoint_arrow_target(arrow);
 
@@ -4997,6 +5840,131 @@ static bool bound_is_listed(ast_t* arrow, bool upper,
   return true;
 }
 
+static bool can_be_read_in(ast_t* type, const viewpoint_case_t* vcase,
+  pass_opt_t* opt)
+{
+  switch(ast_id(type))
+  {
+    case TK_UNIONTYPE:
+    case TK_ISECTTYPE:
+    case TK_TUPLETYPE:
+      for(ast_t* c = ast_child(type); c != NULL; c = ast_sibling(c))
+      {
+        if(!can_be_read_in(c, vcase, opt))
+          return false;
+      }
+
+      return true;
+
+    case TK_ARROW:
+    {
+      ast_t* upper = viewpoint_upper_in(type, vcase, opt);
+
+      if(upper == NULL)
+        return false;
+
+      ast_free_unattached(upper);
+      return true;
+    }
+
+    default:
+      return true;
+  }
+}
+
+static ast_t* check_readable_bound(ast_t* result,
+  const viewpoint_case_t* vcase, pass_opt_t* opt)
+{
+  if((result != NULL) && !can_be_read_in(result, vcase, opt))
+  {
+    ast_free_unattached(result);
+    return NULL;
+  }
+
+  return result;
+}
+
+static ast_t* finish_expanded_bound(ast_t* type, ast_t* result, bool upper,
+  const viewpoint_case_t* vcase, pass_opt_t* opt)
+{
+  if(result == NULL)
+    return NULL;
+
+  if(ast_id(result) == TK_ARROW)
+  {
+    if(type_same_tree(result, type))
+    {
+      ast_free_unattached(result);
+      return NULL;
+    }
+
+    ast_t* bound = upper ? viewpoint_upper_in(result, vcase, opt) :
+      viewpoint_lower_in(result, vcase, opt);
+    ast_free_unattached(result);
+    return bound;
+  }
+
+  return check_readable_bound(result, vcase, opt);
+}
+
+static ast_t* expand_bound_sides(ast_t* type, bool upper,
+  const viewpoint_case_t* vcase, bool* expanded, pass_opt_t* opt)
+{
+  AST_GET_CHILDREN(type, left, right);
+  *expanded = true;
+
+  switch(ast_id(left))
+  {
+    case TK_TYPEALIASREF:
+    {
+      ast_t* unfolded = typealias_unfold(left);
+
+      if(unfolded == NULL)
+        return NULL;
+
+      ast_t* result = viewpoint_rebuild_arrow(type, unfolded, right, opt);
+      ast_free_unattached(unfolded);
+      return finish_expanded_bound(type, result, upper, vcase, opt);
+    }
+
+    case TK_UNIONTYPE:
+    case TK_ISECTTYPE:
+      return finish_expanded_bound(type,
+        viewpoint_rebuild_arrow(type, left, right, opt), upper, vcase, opt);
+
+    case TK_TUPLETYPE:
+      return NULL;
+
+    default: {}
+  }
+
+  switch(ast_id(right))
+  {
+    case TK_UNIONTYPE:
+    case TK_ISECTTYPE:
+    case TK_TUPLETYPE:
+      return finish_expanded_bound(type,
+        viewpoint_rebuild_arrow(type, left, right, opt), upper, vcase, opt);
+
+    case TK_TYPEALIASREF:
+    {
+      ast_t* unfolded = typealias_unfold(right);
+
+      if(unfolded == NULL)
+        return NULL;
+
+      ast_t* result = viewpoint_rebuild_arrow(type, left, unfolded, opt);
+      ast_free_unattached(unfolded);
+      return finish_expanded_bound(type, result, upper, vcase, opt);
+    }
+
+    default: {}
+  }
+
+  *expanded = false;
+  return NULL;
+}
+
 // An upper bound of an arrow, computed from the bounds of its sides. See
 // nested_view_bound for when it is wrong or missing.
 static ast_t* upper_from_sides(ast_t* type, const viewpoint_case_t* vcase,
@@ -5019,23 +5987,6 @@ static ast_t* upper_from_sides(ast_t* type, const viewpoint_case_t* vcase,
     case TK_NOMINAL:
     case TK_TYPEPARAMREF:
       break;
-
-    case TK_UNIONTYPE:
-    case TK_ISECTTYPE:
-    case TK_TUPLETYPE:
-      return viewpoint_rebuild_arrow(type, left, right, opt);
-
-    case TK_TYPEALIASREF:
-    {
-      ast_t* unfolded = typealias_unfold(right);
-
-      if(unfolded == NULL)
-        return NULL;
-
-      ast_t* result = viewpoint_rebuild_arrow(type, left, unfolded, opt);
-      ast_free_unattached(unfolded);
-      return result;
-    }
 
     case TK_ARROW:
       r_right = viewpoint_upper_in(right, vcase, opt);
@@ -5099,27 +6050,6 @@ static ast_t* upper_from_sides(ast_t* type, const viewpoint_case_t* vcase,
       break;
     }
 
-    case TK_TYPEALIASREF:
-    {
-      ast_t* unfolded = typealias_unfold(left);
-
-      if(unfolded == NULL)
-      {
-        if(r_right != right)
-          ast_free_unattached(r_right);
-
-        return NULL;
-      }
-
-      ast_t* result = viewpoint_rebuild_arrow(type, unfolded, r_right, opt);
-
-      if(r_right != right)
-        ast_free_unattached(r_right);
-
-      ast_free_unattached(unfolded);
-      return result;
-    }
-
     case TK_ARROW:
     {
       ast_t* l_upper = viewpoint_upper_in(left, vcase, opt);
@@ -5177,20 +6107,21 @@ ast_t* viewpoint_upper_in(ast_t* type, const viewpoint_case_t* vcase,
   pass_opt_t* opt)
 {
   pony_assert(ast_id(type) == TK_ARROW);
-  ast_t* bound;
+  bool expanded = false;
+  ast_t* bound = expand_bound_sides(type, true, vcase, &expanded, opt);
 
-  if((ast_id(ast_childidx(type, 1)) != TK_TYPEALIASREF) &&
-    bound_is_listed(type, true, vcase, &bound, opt))
-    return bound;
+  if(!expanded && !bound_is_listed(type, true, vcase, &bound, opt))
+  {
+    bound = upper_from_sides(type, vcase, opt);
+    bound = nested_view_bound(type, bound, true, vcase, opt);
 
-  bound = upper_from_sides(type, vcase, opt);
-  bound = nested_view_bound(type, bound, true, vcase, opt);
+    // The capability set that is written on the left side can have a tag that
+    // its constraint or an iftype rules out.
+    if(bound == NULL)
+      bound = listed_join(type, true, vcase, opt);
+  }
 
-  // The capability set that is written on the left side can have a tag that its
-  // constraint or an iftype rules out.
-  if(bound == NULL)
-    bound = listed_join(type, true, vcase, opt);
-
+  pony_assert((bound == NULL) || (ast_id(bound) != TK_ARROW));
   return bound;
 }
 
@@ -5201,47 +6132,12 @@ ast_t* viewpoint_upper(ast_t* type, pass_opt_t* opt)
 
 bool viewpoint_can_be_read(ast_t* type, pass_opt_t* opt)
 {
-  switch(ast_id(type))
-  {
-    case TK_UNIONTYPE:
-    case TK_ISECTTYPE:
-    case TK_TUPLETYPE:
-      for(ast_t* c = ast_child(type); c != NULL; c = ast_sibling(c))
-      {
-        if(!viewpoint_can_be_read(c, opt))
-          return false;
-      }
-
-      return true;
-
-    case TK_ARROW:
-    {
-      ast_t* upper = viewpoint_upper(type, opt);
-
-      if(upper == NULL)
-        return false;
-
-      ast_free_unattached(upper);
-      return true;
-    }
-
-    default:
-      return true;
-  }
+  return can_be_read_in(type, NULL, opt);
 }
 
 ast_t* viewpoint_full_upper(ast_t* type, pass_opt_t* opt)
 {
-  ast_t* upper = viewpoint_upper(type, opt);
-
-  while((upper != NULL) && (ast_id(upper) == TK_ARROW))
-  {
-    ast_t* next = viewpoint_upper(upper, opt);
-    ast_free_unattached(upper);
-    upper = next;
-  }
-
-  return upper;
+  return viewpoint_upper(type, opt);
 }
 
 bool viewpoint_isolated_to_ref(token_id* cap, token_id* eph)
@@ -5317,23 +6213,6 @@ static ast_t* lower_from_sides(ast_t* type, const viewpoint_case_t* vcase,
     case TK_TYPEPARAMREF:
       break;
 
-    case TK_UNIONTYPE:
-    case TK_ISECTTYPE:
-    case TK_TUPLETYPE:
-      return viewpoint_rebuild_arrow(type, left, right, opt);
-
-    case TK_TYPEALIASREF:
-    {
-      ast_t* unfolded = typealias_unfold(right);
-
-      if(unfolded == NULL)
-        return NULL;
-
-      ast_t* result = viewpoint_rebuild_arrow(type, left, unfolded, opt);
-      ast_free_unattached(unfolded);
-      return result;
-    }
-
     case TK_ARROW:
       r_right = viewpoint_lower_in(right, vcase, opt);
 
@@ -5371,27 +6250,6 @@ static ast_t* lower_from_sides(ast_t* type, const viewpoint_case_t* vcase,
     case TK_THISTYPE:
       l_cap = TK_CAP_READ;
       break;
-
-    case TK_TYPEALIASREF:
-    {
-      ast_t* unfolded = typealias_unfold(left);
-
-      if(unfolded == NULL)
-      {
-        if(r_right != right)
-          ast_free_unattached(r_right);
-
-        return NULL;
-      }
-
-      ast_t* result = viewpoint_rebuild_arrow(type, unfolded, r_right, opt);
-
-      if(r_right != right)
-        ast_free_unattached(r_right);
-
-      ast_free_unattached(unfolded);
-      return result;
-    }
 
     case TK_NOMINAL:
     case TK_TYPEPARAMREF:
@@ -5520,14 +6378,17 @@ ast_t* viewpoint_lower_in(ast_t* type, const viewpoint_case_t* vcase,
   pass_opt_t* opt)
 {
   pony_assert(ast_id(type) == TK_ARROW);
-  ast_t* bound;
+  bool expanded = false;
+  ast_t* bound = expand_bound_sides(type, false, vcase, &expanded, opt);
 
-  if((ast_id(ast_childidx(type, 1)) != TK_TYPEALIASREF) &&
-    bound_is_listed(type, false, vcase, &bound, opt))
-    return bound;
+  if(!expanded && !bound_is_listed(type, false, vcase, &bound, opt))
+  {
+    bound = lower_from_sides(type, vcase, opt);
+    bound = nested_view_bound(type, bound, false, vcase, opt);
+  }
 
-  bound = lower_from_sides(type, vcase, opt);
-  return nested_view_bound(type, bound, false, vcase, opt);
+  pony_assert((bound == NULL) || (ast_id(bound) != TK_ARROW));
+  return bound;
 }
 
 ast_t* viewpoint_lower(ast_t* type, pass_opt_t* opt)
@@ -5584,7 +6445,12 @@ static void replace_type_impl(ast_t** astp, ast_t* target, ast_t* with,
 
     while(child != NULL)
     {
+      bool was_arrow = (ast_id(child) == TK_ARROW);
       replace_type_impl(&child, target, with, child_defer, opt);
+
+      if(was_arrow)
+        child = typeexpr_hoist_same_kind_child(child);
+
       child = ast_sibling(child);
     }
   }
@@ -5665,14 +6531,17 @@ static void replace_type_impl(ast_t** astp, ast_t* target, ast_t* with,
       default:
         pony_assert(0);
     }
-  } else if((ast_id(ast) == TK_ARROW) && !defer_arrow &&
-    viewpoint_can_reduce_arrow(ast)) {
-    // Recalculate outermost arrow types top-down.
-    ast_t* r_type = viewpoint_reduce(ast, ast_child(ast),
-      viewpoint_in_typeargs(ast), opt);
+  } else if((ast_id(ast) == TK_ARROW) && !defer_arrow) {
+    bool in_typeargs = viewpoint_in_typeargs(ast);
 
-    if(r_type != NULL)
-      ast_replace(astp, r_type);
+    if(viewpoint_can_reduce_arrow_in(ast, in_typeargs))
+    {
+      // Recalculate outermost arrow types top-down.
+      ast_t* r_type = viewpoint_reduce(ast, ast_child(ast), in_typeargs, opt);
+
+      if(r_type != NULL)
+        ast_replace(astp, r_type);
+    }
   }
 }
 

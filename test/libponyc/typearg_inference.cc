@@ -11244,7 +11244,7 @@ TEST_F(TypeArgInferenceTest, UndecidedCheck)
     // The same for the bound of a viewpoint.
     {"fun f[X: (NT[None] | String tag)](x: X) => None\n"
       "  fun h[A: V #any](k: K[A] box) => f(k.a)", "None",
-      "use A tag or K[A #any] box->A #any for 'X'", NULL},
+      "use A tag or box->A #any for 'X'", NULL},
 
     // Y is outside its constraint, but that's no error in a branch that never
     // runs. X still depends on the check.

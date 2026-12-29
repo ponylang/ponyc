@@ -98,45 +98,13 @@ static void reify_arrow(ast_t** astp, bool in_typeargs, pass_opt_t* opt)
   ast_t* ast = *astp;
   pony_assert(ast_id(ast) == TK_ARROW);
 
-  if(!viewpoint_can_reduce_arrow(ast))
+  if(!viewpoint_can_reduce_arrow_in(ast, in_typeargs))
     return;
 
   ast_t* r_type = viewpoint_reduce(ast, ast_child(ast), in_typeargs, opt);
 
   if(r_type != NULL)
     ast_replace(astp, r_type);
-}
-
-static void reduce_deferred_arrows(ast_t** astp, bool in_typeargs,
-  pass_opt_t* opt)
-{
-  ast_t* ast = *astp;
-
-  if(ast_id(ast) == TK_ARROW)
-  {
-    if((viewpoint_recorded_type(ast) == NULL) &&
-      !viewpoint_typeparams_have_caps(ast))
-      return;
-
-    ast_t* left = ast_child(ast);
-    reduce_deferred_arrows(&left, false, opt);
-    reify_arrow(astp, in_typeargs, opt);
-    return;
-  }
-
-  if(!viewpoint_defers_arrow_container(ast))
-    return;
-
-  if(ast_id(ast) == TK_TYPEARGS)
-    in_typeargs = true;
-
-  ast_t* child = ast_child(ast);
-
-  while(child != NULL)
-  {
-    reduce_deferred_arrows(&child, in_typeargs, opt);
-    child = ast_sibling(child);
-  }
 }
 
 enum { PENDING_CAPSET_WORK_LIMIT = 4096 };
@@ -319,7 +287,7 @@ static ast_t* apply_pending_capset_to_type_rec(ast_t* type,
 
         if(unfolded != NULL)
         {
-          reduce_deferred_arrows(&unfolded, false, ctx->opt);
+          viewpoint_reduce_deferred_arrows(&unfolded, false, ctx->opt);
           ctx->active = astlist_push(ctx->active, type);
           bool sub_cycle = false;
           ast_t* r = apply_pending_capset_to_type_rec(unfolded, ctx,
@@ -665,7 +633,7 @@ static void reify_typeparamref(pass_opt_t* opt, ast_t** astp, ast_t* typeparams,
     is_pending_alias_capset(ast)) && type_has_deferred_arrow(typearg))
   {
     reduced = ast_dup(typearg);
-    reduce_deferred_arrows(&reduced, viewpoint_in_typeargs(ast), opt);
+    viewpoint_reduce_deferred_arrows(&reduced, viewpoint_in_typeargs(ast), opt);
     typearg = reduced;
   }
 
@@ -5990,7 +5958,7 @@ bool check_alias_ref_constraints(pass_opt_t* opt, ast_t* ast)
 
     while(child != NULL)
     {
-      reduce_deferred_arrows(&child, true, opt);
+      viewpoint_reduce_deferred_arrows(&child, true, opt);
       child = ast_sibling(child);
     }
 
