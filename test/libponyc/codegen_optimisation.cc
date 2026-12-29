@@ -4296,6 +4296,65 @@ TEST_F(CodegenOptimisationTest, HeapToStackKeepsObjectWithCapturedAddress)
   EXPECT_EQ((size_t)0, count_alloc_calls(*module->getFunction("g")));
 }
 
+// A call that only reads memory can still return a result that depends on the
+// address, as digestof and an identity comparison do. That keeps the object on
+// the heap.
+TEST_F(CodegenOptimisationTest, HeapToStackReadOnlyCallThatUsesAnAddress)
+{
+  static const struct { const char* callee; bool on_heap; } cases[] =
+  {
+    {"declare i64 @callee(ptr captures(address)) memory(none)", true},
+    {"declare i1 @callee(ptr captures(address)) memory(read)", true},
+    {"declare double @callee(ptr captures(address)) memory(read)", true},
+    {"declare i64 @callee(ptr captures(ret: address)) memory(none)", true},
+    {"declare i64 @callee(ptr) memory(read)", true},
+    {"define i64 @callee(ptr %p) noinline memory(none) {\n"
+      "  %i = ptrtoint ptr %p to i64\n"
+      "  ret i64 %i\n"
+      "}", true},
+
+    {"declare i1 @callee(ptr captures(address_is_null)) memory(none)", false},
+    {"declare i64 @callee(ptr captures(none)) memory(read)", false},
+    // It has no result that could depend on the address.
+    {"declare void @callee(ptr captures(address)) memory(read)", false},
+    // It has no capture attribute, but its body only reads a field.
+    {"define i64 @callee(ptr %p) noinline memory(read) {\n"
+      "  %n = load i64, ptr %p\n"
+      "  ret i64 %n\n"
+      "}", false}
+  };
+
+  for(const auto& c : cases)
+  {
+    SCOPED_TRACE(c.callee);
+    std::string callee = c.callee;
+    size_t type_at = callee.find(' ') + 1;
+    std::string type = callee.substr(type_at,
+      callee.find(' ', type_at) - type_at);
+    std::string ir = callee + "\n"
+      "declare ptr @pony_ctx()\n"
+      "declare noalias ptr @pony_alloc_small(ptr, i32)\n"
+      "define " + type + " @f(i64 %v) {\n"
+      "  %c = call ptr @pony_ctx()\n"
+      "  %p = call ptr @pony_alloc_small(ptr %c, i32 0)\n"
+      "  store i64 %v, ptr %p\n" +
+      ((type == "void") ?
+        "  call void @callee(ptr %p)\n  ret void\n}\n" :
+        "  %r = call " + type + " @callee(ptr %p)\n  ret " + type +
+          " %r\n}\n");
+
+    llvm::LLVMContext context;
+    llvm::SMDiagnostic err;
+    auto module = llvm::parseAssemblyString(ir, err, context);
+    ASSERT_NE(nullptr, module.get()) << err.getMessage().str();
+
+    run_heap_to_stack_on(*module);
+
+    EXPECT_EQ((size_t)(c.on_heap ? 1 : 0),
+      count_alloc_calls(*module->getFunction("f")));
+  }
+}
+
 // Once the body of ponyint_gc_native_store is inlined, the check uses the
 // address as an integer, and that use must keep the object on the heap.
 TEST_F(CodegenOptimisationTest, HeapToStackKeepsObjectWithAddressUsedAsInteger)
