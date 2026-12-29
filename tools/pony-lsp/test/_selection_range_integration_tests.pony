@@ -1198,7 +1198,8 @@ class \nodoc\ iso _SelectionRangeExpressionsTest is UnitTest
         // `U8` in an array in a `for`
         _SelectionRangeChainChecker(
           (93, 17),
-          [ (93, 13, 93, 26)
+          [ (93, 17, 93, 19)
+            (93, 13, 93, 26)
             (93, 13, 93, 33)
             (93, 13, 93, 35)
             (93, 4, 93, 47)

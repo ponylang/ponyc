@@ -210,6 +210,8 @@ actor LanguageServer is (Notifier & RequestSender)
       match \exhaustive\ r.method
       | Methods.text_document().inlay_hint() =>
         _route_doc(r, {(wm, uri, req) => wm.inlay_hint(uri, req) })
+      | Methods.text_document().semantic_tokens_full() =>
+        _route_doc(r, {(wm, uri, req) => wm.semantic_tokens(uri, req) })
       | Methods.text_document().references() =>
         _route_doc(r, {(wm, uri, req) => wm.references(uri, req) })
       | Methods.text_document().prepare_rename() =>
@@ -327,6 +329,7 @@ actor LanguageServer is (Notifier & RequestSender)
             this._expect_responses_for.delete(i)?
             // handle the response
             match \exhaustive\ expected_method
+            | Methods.workspace().semantic_tokens_refresh() => None
             | Methods.workspace().configuration() =>
               this.handle_configuration(r)
             | Methods.client().register_capability() =>
@@ -456,8 +459,8 @@ actor LanguageServer is (Notifier & RequestSender)
           JSONObject
             .update(
               "capabilities",
-              JSONObject
-                .update("workspace", _workspace_capabilities())
+              client.semantic_tokens.advertise(
+                JSONObject.update("workspace", _workspace_capabilities())
                 .update("documentHighlightProvider", true)
                 .update("hoverProvider", true)
                 .update(
@@ -496,7 +499,7 @@ actor LanguageServer is (Notifier & RequestSender)
                       "retriggerCharacters",
                       JSONArray.push("(").push(",")))
                 .update("typeHierarchyProvider", true)
-                .update("callHierarchyProvider", true))
+                .update("callHierarchyProvider", true)))
             .update(
               "serverInfo",
               JSONObject

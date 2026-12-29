@@ -66,10 +66,11 @@ class ref ProgramErrors
     end
     dirs
 
-  fun ref remove_missing(auth: FileAuth) =>
+  fun ref remove_missing(auth: FileAuth): Array[String] =>
     """
     Remove the errors of each program whose directory doesn't exist anymore.
     Nothing compiles it again, so its errors would never go away.
+    Return the directories of these programs.
     """
     let missing = Array[String]
     for dir in _reports.keys() do
@@ -78,6 +79,7 @@ class ref ProgramErrors
     for dir in missing.values() do
       try _reports.remove(dir)? end
     end
+    missing
 
   fun failed_programs(): Iterator[String]^ =>
     """

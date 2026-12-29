@@ -9,6 +9,7 @@ class val Client
   let client_name: (String val | None)
   let client_version: (String val | None)
   let capabilities: JSONObject
+  let semantic_tokens: SemanticTokenLegend
   let _supports_workspace_folders: Bool
   let _supports_configuration: Bool
   let _supports_configuration_dynamic_registration: Bool
@@ -51,6 +52,7 @@ class val Client
       else
         JSONObject
       end
+    semantic_tokens = SemanticTokenLegend(capabilities)
     this._supports_workspace_folders =
       try
         JSONPathParser
@@ -227,6 +229,12 @@ class val Client
       end
       if this.supports_workspace_diagnostic_refresh() then
         s.append("\trefreshing diagnostics\r\n")
+      end
+      if semantic_tokens.enabled() then
+        s.append("\tfull semantic tokens\r\n")
+      end
+      if semantic_tokens.refresh then
+        s.append("\trefreshing semantic tokens\r\n")
       end
       if this.supports_inlay_hint_refresh() then
         s.append("\trefreshing inlay hints\r\n")

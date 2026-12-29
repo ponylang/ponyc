@@ -40,7 +40,7 @@ Moves values through a generic `Stack` and `Collect` that have the capability se
 
 ### [capability-set-constraints](language-features/capability-set-constraints/)
 
-Uses a capability set without a type in constraints and in an `iftype` condition. A `Mailbox[A: #send]` holds a value that you can send to another actor, including a `\nosupertype\` class, which `Any #send` rejects. A `Label[A: (Stringable #read & #share)]` combines a type with a set. `Broadcast` has the condition `iftype A <: #share`, so the program sends a `String val` to two mailboxes, and a `Secret iso` to only one.
+A `Mailbox[A: #send]` holds a value that you can send to another actor, including a `\nosupertype\` class, which `Any #send` rejects. A `Label[A: (Stringable #read & #share)]` combines a type with a set. `Broadcast` has the condition `iftype A <: #share`, so the program sends a `String val` to two mailboxes, and a `Secret iso` to only one. Open the example with `pony-lsp` to see how semantic highlighting distinguishes capabilities from method names.
 
 ### [optional-arguments](language-features/optional-arguments/)
 

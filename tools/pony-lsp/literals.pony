@@ -63,8 +63,7 @@ primitive Literals
           Continue
       end
     // The inferred type of a variable can refer to `literal` too, so look for
-    // the written reference first. The type of an array literal counts as
-    // unwritten, even in `[as T: x]`.
+    // the written reference first.
     file.visit(SkipUnwrittenTypes(finder))
     if finder.found is None then file.visit(finder) end
     finder.found

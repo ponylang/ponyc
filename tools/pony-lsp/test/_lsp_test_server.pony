@@ -26,8 +26,10 @@ actor _LspTestServer is Channel
   let _opened: Set[String]
   let _in_flight: Map[I64, _PendingRequest]
   var _next_id: I64
+  var _expect_refresh: (TestHelper | None)
 
-  new create(workspace_dir: String) =>
+  new create(workspace_dir: String, refresh: (TestHelper | None) = None) =>
+    _expect_refresh = refresh
     _workspace_dir = workspace_dir
     _server = None
     _ready = false
@@ -120,7 +122,14 @@ actor _LspTestServer is Channel
         end
       end
     | let req: RequestMessage val =>
-      if req.method == Methods.workspace().configuration() then
+      if req.method == "workspace/semanticTokens/refresh" then
+        match _expect_refresh = None
+        | let h: TestHelper => h.complete_action("semantic token refresh")
+        end
+        try
+          (_server as BaseProtocol)(ResponseMessage(req.id, None).into_bytes())
+        end
+      elseif req.method == Methods.workspace().configuration() then
         try
           let proto = _server as BaseProtocol
           proto(ResponseMessage(req.id, JSONArray).into_bytes())

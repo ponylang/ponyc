@@ -34,11 +34,11 @@ actor WorkspaceManager
     How many compilations were started.
     """
   let _queue: CompileQueue = CompileQueue
-  var _symbol_requests: Array[(String, RequestMessage val)] =
+  var _refresh_tokens: Bool = false
+  var _document_requests: Array[(String, RequestMessage val)] =
     Array[(String, RequestMessage val)]
     """
-    The document symbols requests, with the document's path, that wait for a
-    compilation.
+    Requests for document symbols or semantic tokens that await compilation.
     """
   let _errors: ProgramErrors = ProgramErrors
 
@@ -179,7 +179,7 @@ actor WorkspaceManager
     end
 
     let is_first = this._modules.size() == 0
-    this._errors.remove_missing(this._file_auth)
+    _remove_missing_program_errors()
     for (path, state) in this._modules.pairs() do
       if (not folders.contains(path)) and
         (state.is_folder_removed or old_folders.contains(path))
@@ -234,6 +234,12 @@ actor WorkspaceManager
       this._queue.outdated(path)
     else
       state.set_outdated(this._compilations)
+    end
+
+  fun ref _remove_missing_program_errors() =>
+    // Without the error report, an earlier compilation can look current.
+    for dir in _errors.remove_missing(_file_auth).values() do
+      try _modules(dir)?.set_outdated(_compilations) end
     end
 
   fun ref _drop_if_removed(path: String, state: ModuleState) =>
@@ -404,8 +410,9 @@ actor WorkspaceManager
         end
       end
 
-      this._errors.remove_missing(this._file_auth)
+      _remove_missing_program_errors()
       this._update_client_diagnostics()
+      _refresh_tokens = _client.semantic_tokens.refresh
       if this._client.supports_inlay_hint_refresh() then
         // tell the client to re-request inlay hints for all open documents
         this._request_sender.send_request(
@@ -422,27 +429,41 @@ actor WorkspaceManager
         " but already received results for run " + this._compile_run.string())
     end
 
-    this._compile_next()
-    this._answer_symbol_requests()
+    // One refresh covers all the packages in the queue.
+    if (not _compile_next()) and _refresh_tokens then
+      _refresh_tokens = false
+      _request_sender.send_request(
+        Methods.workspace().semantic_tokens_refresh(), None)
+    end
+    this._answer_document_requests()
 
-  fun ref _compile_next() =>
+  fun ref _compile_next(): Bool =>
     """
-    Start the next compilation, unless one is running.
+    Return true if we started another compilation.
     """
     match this._queue.start_next(this._file_auth)
     | let dir: String =>
       this._compile(this._ensure_module(FilePath(this._file_auth, dir)))
+      true
+    else
+      false
     end
 
-  fun ref _answer_symbol_requests() =>
+  fun ref _answer_document_requests() =>
     """
-    Handle the waiting document symbols requests again. Those that still have to
-    wait are kept.
+    Retry waiting requests. Some can still need another compilation.
     """
+    if _document_requests.size() == 0 then return end
+    let tokens = Map[String, (JSONObject | None)]
     let requests =
-      this._symbol_requests = Array[(String, RequestMessage val)]
+      this._document_requests = Array[(String, RequestMessage val)]
+    let pending = if requests.size() > 1 then _queue.expected() end
     for (path, request) in requests.values() do
-      this._handle_document_symbols(path, request)
+      if request.method == Methods.text_document().semantic_tokens_full() then
+        _handle_semantic_tokens(path, request, tokens, pending)
+      else
+        this._handle_document_symbols(path, request, pending)
+      end
     end
 
   fun ref _compile(module: ModuleState) =>
@@ -1083,7 +1104,8 @@ actor WorkspaceManager
 
   fun ref _handle_document_symbols(
     document_path: String,
-    request: RequestMessage val)
+    request: RequestMessage val,
+    pending: (Set[String] box | None) = None)
   =>
     """
     Answer a document symbols request. If the document has no result but its
@@ -1095,9 +1117,9 @@ actor WorkspaceManager
       match \exhaustive\ mod_state.get_document(document_path)
       | let doc: DocumentState =>
         if (doc.file() is None) and
-          this._queue.is_expected(Path.dir(document_path))
+          this._queue.is_expected(Path.dir(document_path), pending)
         then
-          this._symbol_requests.push((document_path, request))
+          this._document_requests.push((document_path, request))
           return
         end
         var json_arr = JSONArray
@@ -1247,6 +1269,48 @@ actor WorkspaceManager
           .update("items", JSONArray(diagnostics))
       )
     )
+
+  be semantic_tokens(document_uri: String, request: RequestMessage val) =>
+    """
+    Return full semantic tokens for the compiled file, if available.
+    """
+    _handle_semantic_tokens(_paths.from_uri(document_uri), request)
+
+  fun ref _handle_semantic_tokens(
+    path: String,
+    request: RequestMessage val,
+    tokens: (Map[String, (JSONObject | None)] | None) = None,
+    pending: (Set[String] box | None) = None)
+  =>
+    let legend = _client.semantic_tokens
+    let dir = Path.dir(path)
+    // An editor may send its only request before compilation finishes.
+    // On save, even an available file can have the wrong token positions.
+    if legend.enabled() and _queue.is_expected(dir, pending) then
+      _document_requests.push((path, request))
+      return
+    end
+    match tokens
+    | let batch: Map[String, (JSONObject | None)] =>
+      try
+        _channel.send(ResponseMessage(request.id, batch(path)?))
+        return
+      end
+    end
+    let result =
+      if legend.enabled() and not _errors.contains(dir) then
+        try
+          let state = _find_workspace_module(path)?
+          if state.is_outdated() then error end
+          let doc = state.get_document(path) as DocumentState
+          let file = doc.file() as SourceFile
+          _SemanticTokens(file, legend)
+        end
+      end
+    match tokens
+    | let batch: Map[String, (JSONObject | None)] => batch(path) = result
+    end
+    _channel.send(ResponseMessage(request.id, result))
 
   be inlay_hint(document_uri: String, request: RequestMessage val) =>
     """

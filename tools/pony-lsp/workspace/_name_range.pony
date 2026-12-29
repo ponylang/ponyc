@@ -32,6 +32,13 @@ primitive _NameRange
     Return whether the name of `ast` is in the source at its position.
     """
     let node = ASTIdentifier.identifier_node(ast)
+    can_be_written(ast, node) and _is_name_at(node)
+
+  fun can_be_written(ast: AST box, node: AST box): Bool =>
+    """
+    Return false for implicit calls that can share a written name.
+    If the result is true, the caller must still check the spelling.
+    """
     match ast.id()
     | TokenIds.tk_funref() | TokenIds.tk_beref()
     | TokenIds.tk_funchain() | TokenIds.tk_bechain() =>
@@ -53,7 +60,7 @@ primitive _NameRange
         end
       end
     end
-    _is_name_at(node)
+    true
 
   fun _is_in_partial_application(ast: AST box): Bool =>
     try

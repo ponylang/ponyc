@@ -6,6 +6,16 @@ primitive \nodoc\ _SourceScannerTests is TestList
 
   fun tag tests(test: PonyTest) =>
     test(_BalanceTest)
+    test(_AnnotationTest)
+
+class \nodoc\ iso _AnnotationTest is UnitTest
+  fun name(): String => "source_scanner/annotation"
+
+  fun apply(h: TestHelper) ? =>
+    let annotation = "\\hint'('\\\\')\\"
+    h.assert_eq[USize](
+      annotation.size(),
+      SourceScanner.skip_quoted(annotation + " ref", 0, '\\')?)
 
 class \nodoc\ iso _BalanceTest is UnitTest
   """
