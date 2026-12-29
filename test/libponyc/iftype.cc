@@ -11672,34 +11672,130 @@ TEST_F(IftypeTest, ConstructorBranchArgumentPreventsReceiverRecovery)
 
 TEST_F(IftypeTest, ArgumentWithSafeCombinedType)
 {
-  // The branches together have type Foo tag, which is safe to write into an
-  // iso, as for an `if`.
-  const char* const values[] =
+  // @ is a Foo ref. With q, it makes a Foo tag, which is safe to write into an
+  // iso. That's enough for an `if`, also if it's in a branch of an `iftype`.
+  // The branches of an `iftype` itself each have to be safe.
+  const struct { const char* value; bool safe; } cases[] =
   {
-    "if true then p else q end",
-    "iftype A <: U8 then p else q end",
-    "iftype A <: U8 then Foo else q end",
-    "iftype A <: U8 then p else iftype A <: U16 then q else Foo end end",
+    {"if true then @ else q end", true},
+    {"if true then iftype A <: U8 then @ else q end else q end", true},
+    {"iftype A <: U8 then q else q end", true},
+    {"iftype A <: U8 then if true then @ else q end else q end", true},
+    {"iftype A <: U8 then q else (if true then @ else q end) end", true},
+    {"iftype A <: U8 then q elseif A <: U16 then\n"
+      "      if true then @ else q end else q end", true},
+    {"iftype A <: U8 then @ else q end", false},
+    {"iftype A <: U8 then q else @ end", false},
+    {"iftype A <: U8 then q elseif A <: U16 then @ else q end", false},
+    {"iftype A <: U8 then @ else iftype A <: U16 then q else @ end end",
+      false},
+    {"iftype A <: U8 then q else iftype A <: U16 then q else @ end end", false}
   };
 
-  for(const char* value : values)
-  {
-    std::string src = std::string(
-      "class Foo\n"
-      "  new create() => None\n"
-      "class Bar\n"
-      "  fun ref put(x: Foo tag) => None\n"
-      "primitive P\n"
-      "  fun f[A: Any val](b: Bar iso, r: Bar ref, p: Foo ref, q: Foo tag) =>\n"
-      "    b.put(") + value + ")\n"
-      "    b.>put(" + value + ")\n"
-      "    recover r.put(" + value + ") end\n"
-      "actor Main\n"
-      "  new create(env: Env) =>\n"
-      "    P\n";
+  const char* target = "receiver type is not a subtype of target type";
 
-    SCOPED_TRACE(src);
-    TEST_COMPILE(src.c_str());
+  // In a `recover`, a Foo ref from outside of it is a Foo tag.
+  const struct { const char* before; const char* after; const char* ref;
+    const char* error; } calls[] =
+  {
+    {"b.put(", ")", "p", target},
+    {"b.>put(", ")", "Foo", target},
+    {"t.put(", ")", "p", target},
+    {"recover r.put(", ") end", "Foo",
+      "can't call method on non-sendable object inside of a recover "
+      "expression"},
+    {"recover r.put(", ") end", "p", NULL},
+    {"let k: K iso = K(", ")", "p",
+      "right side must be a subtype of left side"},
+
+    // An iftype in a tuple can't fit the parameter branch by branch.
+    {"b.pair((", ", 1))", "p", NULL},
+    {"let k: K iso = K.pair((", ", 1))", "p", NULL}
+  };
+
+  for(const auto& c : cases)
+  {
+    for(const auto& call : calls)
+    {
+      std::string value = c.value;
+
+      for(size_t at = value.find('@'); at != std::string::npos;
+        at = value.find('@'))
+        value.replace(at, 1, call.ref);
+
+      std::string src = std::string(
+        "class Foo\n"
+        "  new create() => None\n"
+        "class Bar\n"
+        "  fun ref put(x: Foo tag) => None\n"
+        "  fun ref pair(x: (Foo tag, U8)) => None\n"
+        "class K\n"
+        "  new create(x: Foo tag) => None\n"
+        "  new pair(x: (Foo tag, U8)) => None\n"
+        "primitive P\n"
+        "  fun f[A: Any val](b: Bar iso, t: Bar trn, r: Bar ref, p: Foo ref,\n"
+        "    q: Foo tag)\n"
+        "  =>\n"
+        "    ") + call.before + value + call.after + "\n";
+      SCOPED_TRACE(src);
+      TearDown();
+      SetUp();
+
+      if(c.safe || (call.error == NULL))
+      {
+        DO(test_compile(src.c_str(), "expr"));
+      } else {
+        TEST_ERROR(src.c_str(), call.error);
+      }
+    }
+  }
+}
+
+
+TEST_F(IftypeTest, IftypeAndTupleArgument)
+{
+  // p is a Foo ref and q is a Foo tag, so together they are a Foo tag. That's
+  // enough for an iftype in a tuple. An iftype of tuples needs each branch to
+  // be safe.
+  const struct { const char* value; bool safe; } cases[] =
+  {
+    {"(iftype A <: U8 then p else q end, 1)", true},
+    {"(iftype A <: U8 then p else p end, 1)", false},
+    {"iftype A <: U8 then (q, 1) else (q, 2) end", true},
+    {"iftype A <: U8 then (p, 1) else (q, 1) end", false},
+    {"iftype A <: U8 then (q, 1) else (p, 1) end", false}
+  };
+
+  const struct { const char* before; const char* error; } calls[] =
+  {
+    {"b.pair(", "receiver type is not a subtype of target type"},
+    {"let k: K iso = K.pair(", "right side must be a subtype of left side"}
+  };
+
+  for(const auto& c : cases)
+  {
+    for(const auto& call : calls)
+    {
+      std::string src = std::string(
+        "class Foo\n"
+        "class Bar\n"
+        "  fun ref pair(x: (Foo tag, U8)) => None\n"
+        "class K\n"
+        "  new pair(x: (Foo tag, U8)) => None\n"
+        "primitive P\n"
+        "  fun f[A: Any val](b: Bar iso, p: Foo ref, q: Foo tag) =>\n"
+        "    ") + call.before + c.value + ")\n";
+      SCOPED_TRACE(src);
+      TearDown();
+      SetUp();
+
+      if(c.safe)
+      {
+        DO(test_compile(src.c_str(), "expr"));
+      } else {
+        TEST_ERROR(src.c_str(), call.error);
+      }
+    }
   }
 }
 

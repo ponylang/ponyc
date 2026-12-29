@@ -1963,8 +1963,10 @@ static bool safe_to_write_trn(ast_t* context, ast_t* type, pass_opt_t* opt)
   return safe_to_write_cap(TK_TRN, type, opt);
 }
 
+// Whether `arg` is safe to write into an object of type `dest_type`. `in_tuple`
+// is whether it's an element of a tuple that is the argument.
 static bool arg_safe_to_autorecover(ast_t* dest_type, ast_t* arg,
-  pass_opt_t* opt)
+  bool in_tuple, pass_opt_t* opt)
 {
   ast_t* expr = unwrap_tuple_seq(arg);
 
@@ -1984,12 +1986,16 @@ static bool arg_safe_to_autorecover(ast_t* dest_type, ast_t* arg,
     for(ast_t* child = ast_child(expr); child != NULL;
       child = ast_sibling(child))
     {
-      if(!arg_safe_to_autorecover(dest_type, child, opt))
+      if(!arg_safe_to_autorecover(dest_type, child, true, opt))
         return false;
     }
 
     return true;
   }
+
+  if(in_tuple)
+    return tuple_elem_type_safe(opt, arg, ast_type(arg),
+      safe_to_write_receiver, dest_type);
 
   return value_type_safe(opt, arg, ast_type(arg), false,
     safe_to_write_receiver, dest_type);
@@ -2233,7 +2239,7 @@ ast_t* recovered_newref_type(ast_t* dest_type, ast_t* value, pass_opt_t* opt)
   for(ast_t* arg = ast_child(positional); arg != NULL; arg = ast_sibling(arg))
   {
     if(!arg_is_omitted(arg, opt->strtab) &&
-      !arg_safe_to_autorecover(resolved, arg, opt))
+      !arg_safe_to_autorecover(resolved, arg, false, opt))
     {
       ast_free_unattached(resolved);
       return NULL;

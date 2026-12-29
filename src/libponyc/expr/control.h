@@ -343,12 +343,19 @@ typedef bool (*value_type_check_t)(ast_t* context, ast_t* type,
  * a call: by the language's rules, the receiver is recovered first, so the
  * argument still has the capability that its constructor gives. Its type is
  * then the one that its branches form without the parameter's type. If they
- * don't form a valid type, each branch has to pass. If the parameter can get
- * another type from each branch of an iftype, each branch has to pass on its
- * own.
+ * don't form a valid type, each branch has to pass. The type of an iftype
+ * doesn't count for an argument: each of its branches has to pass on its own.
  */
 bool value_type_safe(pass_opt_t* opt, ast_t* value, ast_t* type,
   bool newref_recovered, value_type_check_t check, ast_t* context);
+
+/**
+ * value_type_safe for an element of a tuple that is an argument. An iftype in a
+ * tuple can't fit the parameter branch by branch, so it's enough if the type
+ * that its branches form passes `check`.
+ */
+bool tuple_elem_type_safe(pass_opt_t* opt, ast_t* value, ast_t* type,
+  value_type_check_t check, ast_t* context);
 
 /**
  * `type`, the type of `value` in the then branch of the iftype `owner`,
