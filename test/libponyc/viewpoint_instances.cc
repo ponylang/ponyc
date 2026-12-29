@@ -850,7 +850,7 @@ TEST_F(ViewpointInstancesTest, PartOfTypeParameterInMatchAccepted)
 {
   const char* methods[] = {
     // Each capability of the operand fits each one of B.
-    "fun f[A: (C tag | C val), B: ((A & Tr #read) | None)](x: box->A) =>\n"
+    "fun f[A: (C tag | C val), B: ((A & Tr box) | None)](x: box->A) =>\n"
     "    iftype A <: Tr #read then\n"
     "      match x | let y: B => None end\n"
     "    end",

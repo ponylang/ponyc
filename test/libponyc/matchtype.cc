@@ -17468,3 +17468,413 @@ TEST_F(MatchTypeTest, CaptureOfTypeParamThatChangesCapabilityRejected)
     TEST_ERRORS_1(src.c_str(), "this capture ");
   }
 }
+
+// Methods of a primitive. C is an I, E is a J, Both is both, and D is neither.
+static std::string match_on_isect_program(const char* method)
+{
+  return std::string("interface I\n"
+    "  fun i(): U8\n"
+    "class C is I\n"
+    "  fun i(): U8 => 0\n"
+    "class D\n"
+    "interface J\n"
+    "  fun j(): U8\n"
+    "class E is J\n"
+    "  fun j(): U8 => 0\n"
+    "class Both is (I & J)\n"
+    "  fun i(): U8 => 0\n"
+    "  fun j(): U8 => 0\n"
+    "type DOrI is (D val | ((C iso | I val | I tag) &\n"
+    "  (C iso | I val | I box)))\n"
+    "primitive P\n"
+    "  fun f") + method;
+}
+
+TEST_F(MatchTypeTest, CaptureOfTypeParamInSeveralUnionsChecksWhatTheyShare)
+{
+  // The type argument can be a C iso, and an Any trn can hold a C.
+  const char* methods[] =
+  {
+    "[A: ((C #any | Any #share) & (C #any | Any box))](x: Any trn) =>\n"
+    "    match consume x | let y: A => None else None end",
+
+    "[A: ((C #any | Any #share) & (C #any | Any box))](x: Any trn): A^ ? =>\n"
+    "    (consume x) as A^",
+
+    "[A: (C #any | Any #share)](x: Any trn) =>\n"
+    "    iftype A <: (C #any | Any box) then\n"
+    "      match consume x | let y: A => None else None end\n"
+    "    end",
+
+    "[A: ((C #any | Any #share) & (C #any | Any box)), B: A](x: Any trn) =>\n"
+    "    match consume x | let y: B => None else None end",
+
+    "[A: (D val | ((C #any | Any #share) & (C #any | Any box)))]\n"
+    "    (x: Any trn)\n"
+    "  =>\n"
+    "    match consume x | let y: A => None else None end",
+
+    "[A: ((C #any | Any #share) & (C #any | Any box))](x: Any trn) =>\n"
+    "    match consume x | let y: ref->A => None else None end",
+
+    "[A: ((C #any | I #share) & (C #any | I box))](x: I trn) =>\n"
+    "    match consume x | let y: iso->A => None else None end",
+
+    // The type argument can be a C iso, and the None doesn't cover that.
+    "[A: ((C #any | I #share) & (C #any | I box))](x: I trn) =>\n"
+    "    match consume x | let y: (A | None) => None else None end",
+
+    "[A: (D val | ((C #any | I #share) & (C #any | I box)))](x: I trn) =>\n"
+    "    match consume x | let y: (A | None) => None else None end",
+
+    "[A: (D val | ((C #any | I #share) & (C #any | I box))), B: A]\n"
+    "    (x: I trn)\n"
+    "  =>\n"
+    "    match consume x | let y: (B | None) => None else None end",
+
+    "[A: (D val | ((C #any | I #share) & (C #any | I box)))](x: I trn) =>\n"
+    "    match consume x | let y: (ref->A | None) => None else None end",
+
+    "[A: (D val | ((C #any | I #share) & (C #any | I box)))]\n"
+    "    (x: (I trn, U8))\n"
+    "  =>\n"
+    "    match consume x\n"
+    "    | (let y: (A | None), let z: U8) => None\n"
+    "    else\n"
+    "      None\n"
+    "    end",
+
+    // A can be a C iso, inside the union of the alias.
+    "[A: (E val | DOrI)](x: I trn) =>\n"
+    "    match consume x | let y: ref->A => None else None end",
+
+    "[A: (E val | DOrI)](x: I trn) =>\n"
+    "    match consume x | let y: (ref->A | None) => None else None end",
+
+    // B can be a C ref and A a C val. The union in the other member of A's
+    // constraint doesn't change that.
+    "[B: C #read, A: (C #read | (D val & (Any val | I val)))]\n"
+    "    (x: ref->B)\n"
+    "  =>\n"
+    "    match x | let y: ref->A => None else None end",
+
+    "[B: C #read, A: (C #read | (D val & (Any val | I val)))]\n"
+    "    (x: ref->B)\n"
+    "  =>\n"
+    "    match x | let y: (ref->A | None) => None else None end",
+
+    "[B: C #any, A: (C #any | (D val & (Any val | I val)))]\n"
+    "    (x: (box->B | None))\n"
+    "  =>\n"
+    "    match consume x | let y: box->A => None else None end",
+
+    // X can be a (C ref | C val) and A a C val.
+    "[X: I #read, A: (X & (Any #read | X))](x: (X | None)) =>\n"
+    "    match consume x | let y: A => None else None end",
+
+    // X can be a D tag and A a D val.
+    "[X: D #send, A: ((X | D val) & (X | Any val))](x: X) =>\n"
+    "    match consume x | let y: box->A => None else None end",
+
+    // An X can be a C tag, and A can be an Any box. The lower bound of box->A
+    // has a tag and a val, which share nothing.
+    "[X: (C #any | E #share), A: ((I iso | Any box) & Any #any)](x: X) =>\n"
+    "    match consume x | let y: box->A => None else None end",
+
+    // X can be a (C ref | C val), and then A can be a C ref.
+    "[X: I #read, A: (X & (X | Any #share))](x: X) =>\n"
+    "    match consume x | let y: A => None else None end",
+
+    // Y is an X!, so it can be a tag when X is an iso.
+    "[X: D #any, Y: X!, A: (Y & (Any tag | Any val))](x: X) =>\n"
+    "    match consume x | let y: A => None else None end",
+
+    // Y and Z name each other, and neither is an X.
+    "[X: D #any, W: Y, Y: Z, Z: Y, A: (W & (Any ref | Any val))](x: X) =>\n"
+    "    match consume x | let y: A => None else None end"
+  };
+
+  for(const char* method : methods)
+  {
+    SCOPED_TRACE(method);
+    TearDown();
+    SetUp();
+    TEST_ERRORS_1(match_on_isect_program(method).c_str(),
+      "this capture violates capabilities");
+  }
+}
+
+TEST_F(MatchTypeTest, CaptureOfTypeParamInSeveralUnionsIgnoresWhatOnlyOneHas)
+{
+  const char* methods[] =
+  {
+    // C can't be an iso, because the second union has no C iso.
+    "[A: ((C #any | Any #share) & (C #share | Any box))](x: Any trn) =>\n"
+    "    match consume x | let y: A => None else None end",
+
+    "[A: (C #any & (C trn | Any #share))](x: I trn) =>\n"
+    "    match consume x | let y: A => None else None end",
+
+    // A D ref isn't a C, and the unions share no other ref.
+    "[A: ((C #share | D ref) & (C #any | D val))](x: I trn) =>\n"
+    "    match consume x | let y: A => None else None end",
+
+    // The C can't be a J and the E can't be an I, so only a D val matches.
+    "[X: (C trn | E trn | D val), A: ((I #any | D val) & (J #any | D val))]\n"
+    "    (x: X)\n"
+    "  =>\n"
+    "    match consume x | let y: A => None else None end",
+
+    // A C ref isn't a D ref, so A is a C val.
+    "[B: C #any, A: ((B | I val) & (C val | D ref))](x: I val) =>\n"
+    "    match x | let y: A => None else None end",
+
+    // If B is an iso, it's a D. That isn't an I.
+    "[B: (C val | D iso), A: (B & (C #any | D #any))](x: I trn) =>\n"
+    "    match consume x | let y: A => None else None end",
+
+    // A can be a C ref, a C val or a C box, and the C box covers each.
+    "[A: ((C #read | I val) & (C #read | I box))](x: (C ref | I val)) =>\n"
+    "    match x | let y: (A | C box) => None end",
+
+    // A value that is an I and a J can be a box->A.
+    "[A: (I #any & (J iso | C #any))](x: (I ref & J ref)) =>\n"
+    "    match consume x | let y: box->A => None else None end",
+
+    // Both sides have the same type parameter.
+    "[A: ((C #any | I #share) & (C #any | I box))](x: (box->A | None)) =>\n"
+    "    match consume x | let y: box->A => None else None end",
+
+    "[A: ((C #any | I #share) & (C #any | I box))](x: (box->A | None)) =>\n"
+    "    match consume x | let y: (box->A | D box) => None else None end",
+
+    "[A: ((C #read | I val) & (C #read | I box)), B: A]\n"
+    "    (x: (box->B | None))\n"
+    "  =>\n"
+    "    match consume x | let y: box->A => None else None end",
+
+    // B is written as #any, but it can only be a trn or a box.
+    "[B: (C #any & (I trn | I box)), A: ((C #any | D val) & (C val | B))]\n"
+    "    (x: I trn)\n"
+    "  =>\n"
+    "    match consume x | let y: A => None else None end",
+
+    // A is an X, so both have the same capability.
+    "[X: D #any, A: (X & (Any ref | Any val))](x: X) =>\n"
+    "    match consume x | let y: A => None else None end",
+
+    "[X: D #share, A: (X & (Any ref | Any val))](x: X) =>\n"
+    "    match consume x | let y: box->A => None else None end",
+
+    "[X: D #share, A: (X & (Any ref | Any val))](x: (X | None)) =>\n"
+    "    match consume x | let y: (box->A | None) => None end",
+
+    // The same if A is a Y, and Y an X.
+    "[X: D #any, Y: X, A: (Y & (Any ref | Any val | Any trn))](x: X) =>\n"
+    "    match consume x | let y: box->A => None else None end",
+
+    "[X: D #any, Z: X, Y: Z, A: (Y & (Any ref | Any val))](x: X) =>\n"
+    "    match consume x | let y: A => None else None end",
+
+    "[X: D #read, A: (X & (Any #read | X))](x: (X | None)) =>\n"
+    "    match consume x | let y: A => None else None end",
+
+    "[X: D #any, A: (X & (Any #any | I val))](x: (box->X | None)) =>\n"
+    "    match consume x | let y: box->A => None else None end",
+
+    "[X: D #any, A: (X & (Any #any | I val))](x: (this->X | None)) =>\n"
+    "    match consume x | let y: this->A => None else None end",
+
+    // In a primitive, `this` is a val, so this->A is one too.
+    "[A: ((C #any | I #share) & (C #any | I box))](x: I trn) =>\n"
+    "    match consume x | let y: this->A => None else None end",
+
+    // The match with B is needed both inside an intersection pattern and
+    // outside one.
+    "[X: ((I val | C ref) & Both #any), B: I val,\n"
+    "    A: ((D tag | Any val) & B)]\n"
+    "    (x: X)\n"
+    "  =>\n"
+    "    match consume x | let y: A => None else None end",
+
+    // Nothing is an iso and also a #read, so A is only a tag.
+    "[A: ((Any box | C #share) & ((Any iso & I #read) | Any tag))]\n"
+    "    (x: Any ref)\n"
+    "  =>\n"
+    "    match consume x | let y: A! => None else None end"
+  };
+
+  for(const char* method : methods)
+  {
+    SCOPED_TRACE(method);
+    TearDown();
+    SetUp();
+    TEST_COMPILE(match_on_isect_program(method).c_str());
+  }
+}
+
+TEST_F(MatchTypeTest, FieldOfTypeParamInSeveralUnionsCanBeRead)
+{
+  TEST_COMPILE(
+    "class C\n"
+    "class D\n"
+    "class Holder[A: (Any #any & (C #any | D #any))]\n"
+    "  let _v: (A | None)\n"
+    "  new create(v: (A | None)) => _v = consume v\n"
+    "  fun get(): this->A ? => _v as this->A\n");
+}
+
+TEST_F(MatchTypeTest, CaptureOfThisViewpointOfTypeParamInSeveralUnionsRejected)
+{
+  // The receiver can be a ref, and then this->A can be an iso.
+  TEST_ERRORS_1(
+    "interface I\n"
+    "  fun i(): U8\n"
+    "class C is I\n"
+    "  fun i(): U8 => 0\n"
+    "class Holder[A: ((C #any | I #share) & (C #any | I box))]\n"
+    "  fun f(x: I trn) =>\n"
+    "    match consume x | let y: this->A => None else None end\n",
+    "this capture violates capabilities");
+}
+
+static bool has_note(errormsg_t* error, const char* note)
+{
+  for(errormsg_t* e = error->frame; e != NULL; e = e->frame)
+  {
+    if(strstr(e->msg, note) != NULL)
+      return true;
+  }
+
+  return false;
+}
+
+TEST_F(MatchTypeTest, CaptureOfTypeParamInSeveralUnionsThatNothingFitsRejected)
+{
+  // A is always a D, but each union alone has a C.
+  TEST_ERRORS_1(match_on_isect_program(
+    "[A: ((D #any | C iso) & (D #any | C val))](x: I trn) =>\n"
+    "    match consume x | let y: A => None else None end").c_str(),
+    "this pattern can never match");
+  errormsg_t* error = errors_get_first(opt.check.errors);
+  ASSERT_TRUE(has_note(error, "cannot match any type that fits"));
+  ASSERT_FALSE(has_note(error, "could violate capabilities"));
+}
+
+// Interfaces N0, N1 and so on, such as "N0 val | N1 val".
+static std::string numbered(int from, int to, const char* suffix,
+  const char* separator)
+{
+  std::string s;
+
+  for(int i = from; i < to; i++)
+    s += std::string((i > from) ? separator : "") + "N" + std::to_string(i) +
+      suffix;
+
+  return s;
+}
+
+static std::string many_choices_program(const char* cap, const char* method)
+{
+  std::string src;
+
+  // N0 to N31, in four unions of eight.
+  for(int i = 0; i < 32; i++)
+    src += "interface N" + std::to_string(i) + "\n  fun m" +
+      std::to_string(i) + "()\n";
+
+  src += "class C\nprimitive P\n  fun f[A: (";
+
+  for(int i = 0; i < 32; i += 8)
+    src += std::string((i > 0) ? " & " : "") + "(" +
+      numbered(i, i + 8, cap, " | ") + ")";
+
+  return src + ")]" + method;
+}
+
+TEST_F(MatchTypeTest, CaptureOfTypeParamInManyUnionsThatAcceptAllCompiles)
+{
+  // Trying the combinations would reach the limit, but no interface alone is
+  // denied.
+  TEST_COMPILE(many_choices_program(" val",
+    "(x: Any val) => match x | let y: A => None else None end\n").c_str());
+}
+
+TEST_F(MatchTypeTest, CaptureOfTypeParamInTooManyUnionsSaysSo)
+{
+  // Each possible choice is a val, because a C has none of the methods. But
+  // each interface alone can be an iso, so the choices have to be tried.
+  std::string src = many_choices_program(" #any",
+    "(x: Any val) => match x | let y: A => None else None end\n");
+  size_t end = src.find(")]");
+  ASSERT_NE(std::string::npos, end);
+  src.insert(end, " & (C iso | Any val)");
+
+  TEST_ERRORS_1(src.c_str(), "this capture violates capabilities");
+  ASSERT_TRUE(has_note(errors_get_first(opt.check.errors),
+    "too many combinations"));
+}
+
+TEST_F(MatchTypeTest, CaptureOfTypeParamInNestedConstraintsCompiles)
+{
+  // Each constraint names the type parameter before it, and each has unions. An
+  // interface alone can be a ref, so the combinations have to be tried. The
+  // match with each type parameter and with each viewpoint is kept. Without
+  // that, the count grows exponentially.
+  std::string src = "interface N0\n  fun m0()\ninterface N1\n  fun m1()\n"
+    "interface N2\n  fun m2()\nclass C\nprimitive P\n  fun f[";
+
+  for(int i = 0; i < 12; i++)
+  {
+    src += (i > 0) ? ", A" : "A";
+    src += std::to_string(i) + ": (";
+
+    if(i > 0)
+      src += "A" + std::to_string(i - 1) + " & ";
+
+    src += "(" + numbered(0, 3, " #any", " | ") +
+      ") & (C ref | Any val))";
+  }
+
+  src += "](x: N0 val) => match x | let y: ";
+
+  for(const char* pattern : {"A11", "(A11 | None)", "box->A11",
+    "(box->A11 | None)"})
+  {
+    SCOPED_TRACE(pattern);
+    TearDown();
+    SetUp();
+    size_t before = matchtype_union_match_count();
+    TEST_COMPILE((src + pattern + " => None else None end\n").c_str());
+    ASSERT_LE(matchtype_union_match_count() - before, (size_t)2000);
+  }
+}
+
+TEST_F(MatchTypeTest, CaptureOfTypeParamThatSharesTheLimitOfAnother)
+{
+  // B and F each need more than half of the limit, so a match that needs both
+  // reaches it. The match with the union (B | F | C val) is tried on its own
+  // and also inside the match with A. The two results differ.
+  std::string src;
+
+  for(int i = 0; i < 56; i++)
+    src += "interface N" + std::to_string(i) + "\n  fun m" +
+      std::to_string(i) + "()\n";
+
+  src += "class C\ninterface J\n  fun j()\nclass E is J\n  fun j() => None\n"
+    "primitive P\n  fun f[";
+
+  for(int i = 0; i < 56; i += 28)
+    src += std::string((i > 0) ? "F" : "B") + ": ((C iso | Any val) & (" +
+      numbered(i, i + 8, " #any", " | ") + ") & (" +
+      numbered(i + 8, i + 16, " #any", " | ") + ") & (" +
+      numbered(i + 16, i + 24, " #any", " | ") + ") & (" +
+      numbered(i + 24, i + 28, " #any", " | ") + ")), ";
+
+  src += "G: ((B | F | C val) & (E iso | Any val)), "
+    "A: ((B | F | C val) & G & (E iso | Any val))](x: Any val) =>\n"
+    "    match x | let y: (A | None) => None else None end\n";
+  TEST_ERRORS_1(src.c_str(), "this capture violates capabilities");
+  ASSERT_TRUE(has_note(errors_get_first(opt.check.errors),
+    "stopped before it decided"));
+}
