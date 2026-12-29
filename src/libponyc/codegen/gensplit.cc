@@ -6,6 +6,7 @@
 
 #include "llvm_config_begin.h"
 
+#include <llvm/ADT/DenseSet.h>
 #include <llvm/ADT/MapVector.h>
 #include <llvm/ADT/SetVector.h>
 #include <llvm/ADT/SmallPtrSet.h>
@@ -47,6 +48,12 @@ using namespace llvm;
 
 typedef SmallPtrSet<Function*, 16> function_set_t;
 
+struct NoAllocPrep
+{
+  function_set_t imports;
+  DenseMap<Function*, SmallSetVector<Function*, 8>> virtual_edges;
+};
+
 // The tables that mark_virtual_call in gencall.c made for a module, by name.
 typedef StringMap<GlobalVariable*> target_tables_t;
 
@@ -73,9 +80,10 @@ struct NoAllocModule
 };
 
 // Prepares the modules for a ThinLTO link, which checks each of them by itself,
-// and returns the functions that need an import. The check of a \noalloc\
-// method needs the body of every function that the method can reach through
-// direct calls. A function that it can run through a vtable gets
+// and returns the functions that need an import along with virtual-call edges
+// for module summaries. The check of a \noalloc\ method needs the body of every
+// function that the method can reach through direct calls or virtual calls
+// devirtualized during LTO. A function that it can run through a vtable gets
 // PONY_ATTR_VIRTUAL_TARGET, and its own module checks it.
 //
 // If nothing that such a call can run has anything to find even now, the call
@@ -84,7 +92,7 @@ struct NoAllocModule
 // PONY_ATTR_RECORDED_CALL, and the result of the check of such a function only
 // matters if noalloc_errors in src/libponylto/noalloc_records.h finds that a
 // call that is left after LTO can run it.
-static function_set_t prepare_noalloc_modules(compile_t* c)
+static NoAllocPrep prepare_noalloc_modules(compile_t* c)
 {
   StringMap<Function*> definitions;
   // The functions that the vtables have now, by the name that the tables of
@@ -130,7 +138,7 @@ static function_set_t prepare_noalloc_modules(compile_t* c)
     }
   }
 
-  function_set_t imports;
+  NoAllocPrep prep;
   SmallPtrSet<CallBase*, 16> virtual_calls;
   // The functions that can have something to find, themselves or in what they
   // call, and the callers of each function.
@@ -182,12 +190,17 @@ static function_set_t prepare_noalloc_modules(compile_t* c)
 
       if(callee != nullptr)
       {
-        // A \noalloc\ function is checked in its own module. If it's inlined
-        // here, what it calls is checked here too.
+        bool unimported_noalloc = (callee->getParent() != mod) &&
+          callee->hasFnAttribute(PONY_ATTR_NOALLOC) &&
+          callee->hasFnAttribute(Attribute::NoInline);
+
+        // A \noalloc\ function is checked in its own module. Import it unless
+        // it is \noinline\ so ThinLTO can import its direct and virtual callees
+        // into this module and inline it when needed.
         if((callee->getParent() != mod) &&
           callee->hasFnAttribute(PONY_ATTR_GENERATED) &&
-          !callee->hasFnAttribute(PONY_ATTR_NOALLOC))
-          imports.insert(callee);
+          !callee->hasFnAttribute(PONY_ATTR_NEEDS_FFI) && !unimported_noalloc)
+          prep.imports.insert(callee);
 
         if(!callee->hasFnAttribute(PONY_ATTR_NEEDS_FFI) &&
           !call->hasFnAttr(PONY_ATTR_NEEDS_FFI))
@@ -199,7 +212,8 @@ static function_set_t prepare_noalloc_modules(compile_t* c)
             suspects.insert(f);
         }
 
-        state.add(callee);
+        if(!unimported_noalloc)
+          state.add(callee);
         continue;
       }
 
@@ -207,10 +221,9 @@ static function_set_t prepare_noalloc_modules(compile_t* c)
         !call->hasFnAttr(PONY_ATTR_VIRTUAL_CALL))
         suspects.insert(f);
 
-      // LTO can find out what this call runs, and inline it here. Each
-      // function that it can run has the attribute too, has
-      // PONY_ATTR_NEEDS_FFI, only traps, or is one that codegen made for
-      // `is` or `digestof`, none of which needs an import.
+      // LTO can find out what this call runs and inline it here. Codegen builds
+      // no PONY_MD_VIRTUAL_TARGETS table for a PONY_ATTR_NOALLOC virtual call,
+      // so this branch adds no synthetic summary edges.
       if(call->isIndirectCall() && call->hasFnAttr(PONY_ATTR_NOALLOC))
       {
         FunctionType* type = call->getFunctionType();
@@ -248,8 +261,28 @@ static function_set_t prepare_noalloc_modules(compile_t* c)
           modules[target->getParent()].add(target);
           callers[target].insert(f);
 
+          // ThinLTO imports functions only through call edges in the module
+          // summary, not through descriptor references. Compare against `mod`
+          // rather than `f->getParent()` so another module importing `f`
+          // transitively imports `target` from `f->getParent()` too. Skip
+          // cross-module \noinline\ \noalloc\ targets, which cannot be inlined
+          // into `mod` and are checked in their own module.
+          bool unimported_noalloc = (target->getParent() != mod) &&
+            target->hasFnAttribute(PONY_ATTR_NOALLOC) &&
+            target->hasFnAttribute(Attribute::NoInline);
+
+          if((target->getParent() != mod) &&
+            target->hasFnAttribute(PONY_ATTR_GENERATED) &&
+            !target->hasFnAttribute(PONY_ATTR_NEEDS_FFI) &&
+            !unimported_noalloc)
+          {
+            prep.imports.insert(target);
+            prep.virtual_edges[f].insert(target);
+          }
+
           // LTO can inline this one here too.
-          state.add(target);
+          if(!unimported_noalloc)
+            state.add(target);
         }
       }
     }
@@ -342,19 +375,52 @@ static function_set_t prepare_noalloc_modules(compile_t* c)
       cast<GlobalVariable>(table)->eraseFromParent();
   }
 
-  return imports;
+  return prep;
+}
+
+// Declares cross-module virtual targets that build_summary adds to this
+// module's call edges. Must run before AssignGUIDPass so each new declaration
+// gets a GUID before build_summary and WriteBitcodeToFile run.
+static void declare_virtual_targets(Module& mod, const NoAllocPrep& prep)
+{
+  SmallSetVector<Function*, 16> missing;
+
+  for(Function& caller : mod)
+  {
+    auto it = prep.virtual_edges.find(&caller);
+
+    if(it == prep.virtual_edges.end())
+      continue;
+
+    for(Function* target : it->second)
+    {
+      if((target->getParent() != &mod) && !target->hasLocalLinkage() &&
+        (mod.getFunction(target->getName()) == nullptr))
+        missing.insert(target);
+    }
+  }
+
+  for(Function* target : missing)
+  {
+    Function* ref = Function::Create(target->getFunctionType(),
+      GlobalValue::ExternalLinkage, target->getAddressSpace(),
+      target->getName(), &mod);
+    ref->setCallingConv(target->getCallingConv());
+    ref->setVisibility(target->getVisibility());
+  }
 }
 
 // Builds the summary that a ThinLTO link uses to decide what to import. A
-// function in `imports` gets imported even if it's big or \noinline\.
-static ModuleSummaryIndex build_summary(Module& mod,
-  const function_set_t& imports)
+// function in `prep.imports` gets imported even if it's big or \noinline\.
+// Also adds synthetic summary call edges from `prep.virtual_edges` to virtual
+// targets so ThinLTO imports them along the call graph.
+static ModuleSummaryIndex build_summary(Module& mod, const NoAllocPrep& prep)
 {
   SmallVector<std::pair<Function*, AttributeList>, 16> changed;
 
   for(Function& f : mod)
   {
-    if(!imports.contains(&f))
+    if(!prep.imports.contains(&f))
       continue;
 
     changed.push_back({&f, f.getAttributes()});
@@ -368,6 +434,42 @@ static ModuleSummaryIndex build_summary(Module& mod,
     /*GetBFICallback=*/nullptr,
     &PSI);
 
+  for(Function& caller : mod)
+  {
+    auto it = prep.virtual_edges.find(&caller);
+
+    if(it == prep.virtual_edges.end())
+      continue;
+
+    ValueInfo vi = index.getValueInfo(caller.getGUID());
+
+    if(!vi || vi.getSummaryList().empty())
+      continue;
+
+    auto* fs = dyn_cast<FunctionSummary>(vi.getSummaryList().front().get());
+
+    if(fs == nullptr)
+      continue;
+
+    SmallDenseSet<GlobalValue::GUID, 8> existing;
+
+    for(const FunctionSummary::EdgeTy& edge : fs->calls())
+      existing.insert(edge.first.getGUID());
+
+    for(Function* target : it->second)
+    {
+      Function* ref = nullptr;
+
+      if(target->getParent() == &mod)
+        ref = target;
+      else if(!target->hasLocalLinkage())
+        ref = mod.getFunction(target->getName());
+
+      if((ref != nullptr) && existing.insert(ref->getGUID()).second)
+        fs->addCall({index.getOrInsertValueInfo(ref), CalleeInfo()});
+    }
+  }
+
   // Only the summary says so. The functions keep their own attributes.
   for(auto& entry : changed)
     entry.first->setAttributes(entry.second);
@@ -376,7 +478,7 @@ static ModuleSummaryIndex build_summary(Module& mod,
 }
 
 static bool write_module_bitcode(compile_t* c, Module& mod,
-  const function_set_t& imports, const char* file_bc, errors_t* errors)
+  const NoAllocPrep& prep, const char* file_bc, errors_t* errors)
 {
   if(c->opt->verbosity >= VERBOSITY_MINIMAL)
     fprintf(stderr, "Writing %s\n", file_bc);
@@ -398,9 +500,11 @@ static bool write_module_bitcode(compile_t* c, Module& mod,
   }
   else
   {
+    declare_virtual_targets(mod, prep);
+
     AssignGUIDPass::runOnModule(mod);
 
-    ModuleSummaryIndex index = build_summary(mod, imports);
+    ModuleSummaryIndex index = build_summary(mod, prep);
 
     WriteBitcodeToFile(mod, out,
       /*ShouldPreserveUseListOrder=*/false,
@@ -453,10 +557,10 @@ static bool emit_per_module_bitcode(compile_t* c, const char*** out_files,
   const char** files = (const char**)ponyint_pool_alloc_size(
     count * sizeof(const char*));
 
-  function_set_t imports;
+  NoAllocPrep prep;
 
   if(!c->opt->fat_lto && c->has_noalloc)
-    imports = prepare_noalloc_modules(c);
+    prep = prepare_noalloc_modules(c);
 
   for(size_t i = 0; i < count; i++)
   {
@@ -478,7 +582,7 @@ static bool emit_per_module_bitcode(compile_t* c, const char*** out_files,
 
     gensplit_name_local_values(c->per_module_states[i].module, i);
 
-    if(!write_module_bitcode(c, mod, imports, file_bc, errors))
+    if(!write_module_bitcode(c, mod, prep, file_bc, errors))
     {
       for(size_t j = 0; j < i; j++)
         unlink_file(files[j]);

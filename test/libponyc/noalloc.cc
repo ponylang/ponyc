@@ -3,6 +3,7 @@
 #include <lto_attributes.h>
 
 #include <codegen/genopt.h>
+#include <codegen/gensplit.h>
 #include <heap_to_stack.h>
 #include <noalloc_check.h>
 #include <noalloc_records.h>
@@ -11,10 +12,13 @@
 
 #include "llvm_config_begin.h"
 
+#include <llvm/Bitcode/BitcodeReader.h>
 #include <llvm/IR/InstIterator.h>
+#include <llvm/IR/ModuleSummaryIndex.h>
 #include <llvm/IR/Verifier.h>
 #include <llvm/IR/Module.h>
 #include <llvm/AsmParser/Parser.h>
+#include <llvm/Support/MemoryBuffer.h>
 #include <llvm/Support/SourceMgr.h>
 #include <llvm/IR/DiagnosticInfo.h>
 #include <llvm/IR/DiagnosticPrinter.h>
@@ -30,6 +34,7 @@
 #include "llvm_config_end.h"
 
 #include <algorithm>
+#include <filesystem>
 #include <set>
 #include <string>
 #include <vector>
@@ -6394,6 +6399,1133 @@ TEST_F(NoAllocIRTest, CheckDropsTheFunctionsThatCodegenKept)
   EXPECT_EQ(nullptr, module->getFunction("helper"));
   EXPECT_EQ(nullptr, module->getNamedGlobal("table"));
   EXPECT_NE(nullptr, module->getNamedGlobal("kept"));
+}
+
+TEST_F(NoAllocIRTest, KeepsTargetReachingNoAllocCallsInVersionsAndCallers)
+{
+  // @inner_run reaches only unversioned @leaf.
+  parse(
+    "declare ptr @pony_alloc_small(ptr, i32)\n"
+    "@job_inst = external constant i8\n"
+    "@job_inst2 = external constant i8\n"
+    "@vtable = private constant [7 x ptr] "
+      "[ptr @target1, ptr @target2, ptr @leaf, ptr @imp_target, "
+      "ptr @mid_impl, ptr @rec_target, ptr @clean_target]\n"
+    "define void @start(ptr %j, ptr %arg) #0 {\n"
+    "  call void %j(ptr %arg) \"pony.recorded_call\"=\"m_job\"\n"
+    "  ret void\n"
+    "}\n"
+    "define void @other_noalloc(ptr %arg, ptr %ctx) #0 {\n"
+    "  call void @target2(ptr %arg, ptr %ctx)\n"
+    "  ret void\n"
+    "}\n"
+    "define void @mid_run(ptr %m, ptr %arg) #0 {\n"
+    "  call void %m(ptr %arg) \"pony.recorded_call\"=\"m_mid\"\n"
+    "  ret void\n"
+    "}\n"
+    "define void @imp_run(ptr %m, ptr %ctx) #0 {\n"
+    "  call void %m(ptr %ctx) \"pony.recorded_call\"=\"m_imp\"\n"
+    "  ret void\n"
+    "}\n"
+    "define void @hop_run(ptr %h, ptr %arg) #0 {\n"
+    "  call void %h(ptr @job_inst, ptr %arg) \"pony.recorded_call\"=\"m_hop\"\n"
+    "  ret void\n"
+    "}\n"
+    "define void @rec_run(ptr %r) #0 {\n"
+    "  call void %r(ptr @job_inst) \"pony.recorded_call\"=\"m_rec\"\n"
+    "  ret void\n"
+    "}\n"
+    "define void @clean_run(ptr %c, i64 %n) #0 {\n"
+    "  call void %c(i64 %n) \"pony.recorded_call\"=\"m_clean\"\n"
+    "  ret void\n"
+    "}\n"
+    "define void @inner_run(ptr %op, i64 %n) #0 {\n"
+    "  call void %op(i64 %n) \"pony.recorded_call\"=\"m_leaf\"\n"
+    "  ret void\n"
+    "}\n"
+    "define void @shared_helper(ptr %j, ptr %arg) #1 {\n"
+    "  call void @start(ptr %j, ptr %arg) #4\n"
+    "  ret void\n"
+    "}\n"
+    "define void @fwd_helper(ptr %j, ptr %arg) #1 {\n"
+    "  call void @start(ptr %j, ptr %arg) #4\n"
+    "  ret void\n"
+    "}\n"
+    "define available_externally void @imp_target(ptr %ctx) unnamed_addr #6 {\n"
+    "  %p = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+    "  call void @inner_run(ptr @job_inst, i64 3) #4\n"
+    "  ret void\n"
+    "}\n"
+    "define void @mid_impl(ptr %j, ptr %arg) #7 {\n"
+    "  call void %j(ptr %arg) \"pony.recorded_call\"=\"m_job\"\n"
+    "  ret void\n"
+    "}\n"
+    "define void @rec_helper(ptr %op) #1 {\n"
+    "  call void %op(i64 5) \"pony.recorded_call\"=\"m_leaf\"\n"
+    "  ret void\n"
+    "}\n"
+    "define void @clean_helper(i64 %n) #1 {\n"
+    "  %done = icmp eq i64 %n, 0\n"
+    "  br i1 %done, label %exit, label %more\n"
+    "more:\n"
+    "  %next = sub i64 %n, 1\n"
+    "  call void @clean_helper(i64 %next)\n"
+    "  ret void\n"
+    "exit:\n"
+    "  ret void\n"
+    "}\n"
+    "define void @rec_target(ptr %op) #8 {\n"
+    "  call void @inner_run(ptr @job_inst, i64 4) #4\n"
+    "  call void @rec_helper(ptr %op)\n"
+    "  ret void\n"
+    "}\n"
+    "define void @clean_target(i64 %n) #9 {\n"
+    "  call void @inner_run(ptr @job_inst, i64 %n) #4\n"
+    "  call void @clean_helper(i64 %n)\n"
+    "  ret void\n"
+    "}\n"
+    "define void @target1(ptr %arg, ptr %ctx) #2 {\n"
+    "  call void @start(ptr @job_inst, ptr %arg) #4\n"
+    "  %fresh = call ptr @alloc_box(ptr %ctx)\n"
+    "  call void @start(ptr @job_inst, ptr %fresh) #4\n"
+    "  call void @other_noalloc(ptr %arg, ptr %ctx) #4\n"
+    "  call void @mid_run(ptr @job_inst, ptr %arg) #4\n"
+    "  call void @imp_run(ptr @job_inst, ptr %ctx) #4\n"
+    "  call void @shared_helper(ptr @job_inst, ptr %arg)\n"
+    "  call void @inner_run(ptr @job_inst, i64 1) #4\n"
+    "  ret void\n"
+    "}\n"
+    "define void @target2(ptr %arg, ptr %ctx) #3 {\n"
+    "  %p = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+    "  call void @start(ptr @job_inst, ptr %arg) #4\n"
+    "  call void @inner_run(ptr @job_inst, i64 2) #4\n"
+    "  ret void\n"
+    "}\n"
+    "define void @leaf(i64 %n) #5 {\n"
+    "  ret void\n"
+    "}\n"
+    "define ptr @prim_create(ptr %this) #1 {\n"
+    "  ret ptr %this\n"
+    "}\n"
+    "define ptr @alloc_box(ptr %ctx) #1 {\n"
+    "  %p = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+    "  ret ptr %p\n"
+    "}\n"
+    "define void @unchecked_caller(ptr %ctx) #1 {\n"
+    "  %b = call ptr @alloc_box(ptr %ctx)\n"
+    "  call void @foo_param(ptr %b) #4\n"
+    "  ret void\n"
+    "}\n"
+    "define void @foo_const() #0 {\n"
+    "  %s = call ptr @prim_create(ptr @job_inst)\n"
+    "  call void @start(ptr %s, ptr null) #4\n"
+    "  call void @hop_run(ptr @mid_impl, ptr null) #4\n"
+    "  call void @rec_run(ptr @rec_target) #4\n"
+    "  call void @clean_run(ptr @clean_target, i64 7) #4\n"
+    "  call void @fwd_helper(ptr @job_inst, ptr null)\n"
+    "  ret void\n"
+    "}\n"
+    "define void @foo_param(ptr %b) #0 {\n"
+    "  call void @start(ptr @job_inst, ptr %b) #4\n"
+    "  call void @shared_helper(ptr @job_inst, ptr %b)\n"
+    "  ret void\n"
+    "}\n"
+    "define void @foo_select(i1 %cond) #0 {\n"
+    "  %j = select i1 %cond, ptr @job_inst, ptr @job_inst2\n"
+    "  call void @start(ptr %j, ptr null) #4\n"
+    "  ret void\n"
+    "}\n"
+    "define void @foo_box(ptr %ctx) #0 {\n"
+    "  %b = call ptr @alloc_box(ptr %ctx)\n"
+    "  call void @start(ptr @job_inst, ptr %b) #4\n"
+    "  call void @shared_helper(ptr @job_inst, ptr %b)\n"
+    "  ret void\n"
+    "}\n"
+    "attributes #0 = { \"pony.noalloc\" \"pony.generated\" }\n"
+    "attributes #1 = { \"pony.generated\" }\n"
+    "attributes #2 = { \"pony.virtual_target\"=\"target1\" "
+      "\"pony.generated\" }\n"
+    "attributes #3 = { \"pony.virtual_target\"=\"target2\" "
+      "\"pony.generated\" }\n"
+    "attributes #4 = { alwaysinline \"pony.noalloc\" }\n"
+    "attributes #5 = { \"pony.virtual_target\"=\"leaf\" "
+      "\"pony.generated\" }\n"
+    "attributes #6 = { \"pony.virtual_target\"=\"imp_target\" "
+      "\"pony.generated\" }\n"
+    "attributes #7 = { \"pony.virtual_target\"=\"mid_impl\" "
+      "\"pony.generated\" }\n"
+    "attributes #8 = { \"pony.virtual_target\"=\"rec_target\" "
+      "\"pony.generated\" }\n"
+    "attributes #9 = { \"pony.virtual_target\"=\"clean_target\" "
+      "\"pony.generated\" }\n"
+    "!pony.call.targets = !{!0, !1, !2, !3, !4, !5, !6, !7}\n"
+    "!0 = !{!\"m_job\", !\"other\", !\"Other\"}\n"
+    "!1 = !{!\"m_job\", !\"target1\", !\"Target1\"}\n"
+    "!2 = !{!\"m_mid\", !\"target2\", !\"Target2\"}\n"
+    "!3 = !{!\"m_leaf\", !\"leaf\", !\"Leaf\"}\n"
+    "!4 = !{!\"m_imp\", !\"imp_target\", !\"ImpTarget\"}\n"
+    "!5 = !{!\"m_hop\", !\"mid_impl\", !\"MidImpl\"}\n"
+    "!6 = !{!\"m_rec\", !\"rec_target\", !\"RecTarget\"}\n"
+    "!7 = !{!\"m_clean\", !\"clean_target\", !\"CleanTarget\"}\n");
+  run<pony::KeepNoAllocCalls>();
+  EXPECT_FALSE(llvm::verifyModule(*module, &llvm::errs()));
+
+  auto kept_calls = [&](const char* caller)
+  {
+    std::multiset<std::string> kept;
+    llvm::Function* fn = module->getFunction(caller);
+    EXPECT_NE(nullptr, fn) << caller;
+    if(fn == nullptr)
+      return kept;
+
+    for(auto& block : *fn)
+    {
+      for(auto& inst : block)
+      {
+        if(auto* call = llvm::dyn_cast<llvm::CallBase>(&inst))
+        {
+          if(call->isNoInline())
+          {
+            llvm::Function* callee = call->getCalledFunction();
+            kept.insert(callee != nullptr ? callee->getName().str() :
+              "<indirect>");
+          }
+        }
+      }
+    }
+
+    return kept;
+  };
+
+  auto has_call_to = [&](const char* caller, const char* target_name)
+  {
+    llvm::Function* fn = module->getFunction(caller);
+    if(fn == nullptr)
+      return false;
+
+    for(auto& block : *fn)
+      for(auto& inst : block)
+        if(auto* call = llvm::dyn_cast<llvm::CallBase>(&inst))
+          if(auto* callee = call->getCalledFunction())
+            if(callee->getName() == target_name)
+              return true;
+
+    return false;
+  };
+
+  auto calls_to = [&](const char* caller, const char* callee_name)
+  {
+    std::vector<llvm::CallBase*> found;
+    llvm::Function* fn = module->getFunction(caller);
+    EXPECT_NE(nullptr, fn) << caller;
+    if(fn == nullptr)
+      return found;
+
+    for(auto& block : *fn)
+      for(auto& inst : block)
+        if(auto* call = llvm::dyn_cast<llvm::CallBase>(&inst))
+          if(auto* callee = call->getCalledFunction())
+            if(callee->getName() == callee_name)
+              found.push_back(call);
+
+    return found;
+  };
+
+  EXPECT_EQ((std::multiset<std::string>{
+    "imp_run", "mid_run", "other_noalloc", "start"}),
+    kept_calls("target1.noalloc_version"));
+  auto t1_starts = calls_to("target1.noalloc_version", "start");
+  ASSERT_EQ(2u, t1_starts.size());
+  EXPECT_TRUE(t1_starts[0]->isNoInline());
+  EXPECT_FALSE(t1_starts[1]->isNoInline());
+
+  EXPECT_EQ((std::multiset<std::string>{"start"}),
+    kept_calls("target2.noalloc_version"));
+
+  EXPECT_TRUE(has_call_to("target1.noalloc_version",
+    "shared_helper.noalloc_copy"));
+  EXPECT_TRUE(has_call_to("foo_param", "shared_helper.noalloc_copy"));
+  EXPECT_TRUE(has_call_to("foo_box", "shared_helper.noalloc_alloc_copy"));
+  EXPECT_TRUE(has_call_to("foo_const", "fwd_helper.noalloc_copy"));
+
+  EXPECT_EQ((std::multiset<std::string>{"start"}),
+    kept_calls("shared_helper.noalloc_copy"));
+  EXPECT_EQ(std::multiset<std::string>{},
+    kept_calls("shared_helper.noalloc_alloc_copy"));
+  EXPECT_EQ((std::multiset<std::string>{"start"}),
+    kept_calls("fwd_helper.noalloc_copy"));
+
+  EXPECT_EQ((std::multiset<std::string>{"hop_run", "rec_run", "start"}),
+    kept_calls("foo_const"));
+  EXPECT_EQ((std::multiset<std::string>{"start"}), kept_calls("foo_param"));
+  EXPECT_EQ((std::multiset<std::string>{"start"}), kept_calls("foo_select"));
+  EXPECT_EQ(std::multiset<std::string>{}, kept_calls("foo_box"));
+
+  // Acyclic case: @target does not call @start.
+  parse(
+    "declare ptr @pony_alloc_small(ptr, i32)\n"
+    "@job_inst = external constant i8\n"
+    "@vtable = private constant [2 x ptr] [ptr @target, ptr @leaf]\n"
+    "define void @start(ptr %j, ptr %arg) #0 {\n"
+    "  call void %j(ptr %arg) \"pony.recorded_call\"=\"m_job\"\n"
+    "  ret void\n"
+    "}\n"
+    "define void @inner_run(ptr %op) #0 {\n"
+    "  call void %op() \"pony.recorded_call\"=\"m_leaf\"\n"
+    "  ret void\n"
+    "}\n"
+    "define void @target(ptr %ctx) #2 {\n"
+    "  %p = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+    "  call void @inner_run(ptr @job_inst) #4\n"
+    "  ret void\n"
+    "}\n"
+    "define void @leaf() #5 { ret void }\n"
+    "define void @foo(ptr %ctx) #0 {\n"
+    "  call void @start(ptr @job_inst, ptr null) #4\n"
+    "  %b = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+    "  call void @start(ptr @job_inst, ptr %b) #4\n"
+    "  ret void\n"
+    "}\n"
+    "attributes #0 = { \"pony.noalloc\" \"pony.generated\" }\n"
+    "attributes #2 = { \"pony.virtual_target\"=\"target\" "
+      "\"pony.generated\" }\n"
+    "attributes #4 = { alwaysinline \"pony.noalloc\" }\n"
+    "attributes #5 = { \"pony.virtual_target\"=\"leaf\" "
+      "\"pony.generated\" }\n"
+    "!pony.call.targets = !{!0, !1}\n"
+    "!0 = !{!\"m_job\", !\"target\", !\"Target\"}\n"
+    "!1 = !{!\"m_leaf\", !\"leaf\", !\"Leaf\"}\n");
+  run<pony::KeepNoAllocCalls>();
+  EXPECT_FALSE(llvm::verifyModule(*module, &llvm::errs()));
+  auto foo_starts = calls_to("foo", "start");
+  ASSERT_EQ(2u, foo_starts.size());
+  EXPECT_TRUE(foo_starts[0]->isNoInline());
+  EXPECT_FALSE(foo_starts[1]->isNoInline());
+  EXPECT_EQ(std::multiset<std::string>{}, kept_calls("target.noalloc_version"));
+
+  // Multi-pass upgrade: @early_noalloc binds to @inner_helper.noalloc_copy on
+  // pass 1, then upgrades to @inner_helper.noalloc_alloc_copy after
+  // @outer_helper is cloned into checked.
+  parse(
+    "declare ptr @pony_alloc_small(ptr, i32)\n"
+    "@job_inst = external constant i8\n"
+    "@vtable = private constant [1 x ptr] [ptr @target]\n"
+    "define void @start(ptr %j, ptr %arg) #0 {\n"
+    "  call void %j(ptr %arg) \"pony.recorded_call\"=\"m_job\"\n"
+    "  ret void\n"
+    "}\n"
+    "define void @target(ptr %ctx) #2 {\n"
+    "  %p = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+    "  call void @start(ptr @job_inst, ptr %p) #4\n"
+    "  ret void\n"
+    "}\n"
+    "define void @inner_helper(ptr %j, ptr %p) #1 {\n"
+    "  call void @start(ptr %j, ptr %p) #4\n"
+    "  ret void\n"
+    "}\n"
+    "define void @early_noalloc(ptr %p) #0 {\n"
+    "  call void @inner_helper(ptr @job_inst, ptr %p)\n"
+    "  ret void\n"
+    "}\n"
+    "define void @clean_caller(ptr %p) #0 {\n"
+    "  call void @inner_helper(ptr @job_inst, ptr %p)\n"
+    "  ret void\n"
+    "}\n"
+    "define void @outer_helper(ptr %ctx) #1 {\n"
+    "  %b = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+    "  call void @early_noalloc(ptr %b) #4\n"
+    "  ret void\n"
+    "}\n"
+    "define void @late_noalloc(ptr %ctx) #0 {\n"
+    "  call void @outer_helper(ptr %ctx)\n"
+    "  ret void\n"
+    "}\n"
+    "attributes #0 = { \"pony.noalloc\" \"pony.generated\" }\n"
+    "attributes #1 = { \"pony.generated\" }\n"
+    "attributes #2 = { \"pony.virtual_target\"=\"target\" "
+      "\"pony.generated\" }\n"
+    "attributes #4 = { alwaysinline \"pony.noalloc\" }\n"
+    "!pony.call.targets = !{!0}\n"
+    "!0 = !{!\"m_job\", !\"target\", !\"Target\"}\n");
+  run<pony::KeepNoAllocCalls>();
+  EXPECT_FALSE(llvm::verifyModule(*module, &llvm::errs()));
+  EXPECT_TRUE(has_call_to("early_noalloc", "inner_helper.noalloc_alloc_copy"));
+  EXPECT_TRUE(has_call_to("clean_caller", "inner_helper.noalloc_copy"));
+  EXPECT_EQ(std::multiset<std::string>{},
+    kept_calls("inner_helper.noalloc_alloc_copy"));
+  EXPECT_EQ((std::multiset<std::string>{"start"}),
+    kept_calls("inner_helper.noalloc_copy"));
+}
+
+TEST_F(NoAllocIRTest, KeepsTargetReachingNoAllocIndirectCalls)
+{
+  parse(
+    "declare ptr @pony_alloc_small(ptr, i32)\n"
+    "@job_inst = external constant i8\n"
+    "@vtable = private constant [5 x ptr] "
+      "[ptr @start, ptr @target, ptr @indirect_start, ptr @indirect_clean, "
+      "ptr @indirect_from_helper]\n"
+    "define void @start(ptr %j, ptr %arg) #0 {\n"
+    "  call void %j(ptr %arg) \"pony.recorded_call\"=\"m_job\"\n"
+    "  ret void\n"
+    "}\n"
+    "define void @indirect_start(ptr %j, ptr %arg) #0 {\n"
+    "  call void @start(ptr %j, ptr %arg) #3\n"
+    "  ret void\n"
+    "}\n"
+    "define void @indirect_clean(ptr %j, ptr %arg, i64 %tag) #0 {\n"
+    "  call void @start(ptr %j, ptr %arg) #3\n"
+    "  ret void\n"
+    "}\n"
+    "define void @indirect_from_helper(ptr %j, ptr %arg, i32 %tag) #0 {\n"
+    "  call void @start(ptr %j, ptr %arg) #3\n"
+    "  ret void\n"
+    "}\n"
+    "define void @indirect_helper(ptr %fn_h, ptr %ctx) #1 {\n"
+    "  %b = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+    "  call void %fn_h(ptr @job_inst, ptr %b, i32 1) "
+      "\"pony.can_run_noalloc\"\n"
+    "  ret void\n"
+    "}\n"
+    "define void @unchecked_indirect(ptr %fn3, ptr %ctx) #1 {\n"
+    "  %b = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+    "  call void %fn3(ptr @job_inst, ptr %b, i64 1) "
+      "\"pony.can_run_noalloc\"\n"
+    "  ret void\n"
+    "}\n"
+    "define void @indirect_wrapper(ptr %fn, ptr %j, ptr %arg) #0 {\n"
+    "  call void %fn(ptr %j, ptr %arg) \"pony.can_run_noalloc\"\n"
+    "  ret void\n"
+    "}\n"
+    "define void @target(ptr %fn, ptr %arg, ptr %ctx) #2 {\n"
+    "  call void @indirect_wrapper(ptr %fn, ptr @job_inst, ptr %arg) #3\n"
+    "  call void %fn(ptr @job_inst, ptr %arg) \"pony.can_run_noalloc\"\n"
+    "  %b = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+    "  call void %fn(ptr @job_inst, ptr %b) \"pony.can_run_noalloc\"\n"
+    "  ret void\n"
+    "}\n"
+    "define void @foo(ptr %fn, ptr %fn3, ptr %fn_h, ptr %ctx) #0 {\n"
+    "  call void %fn(ptr @job_inst, ptr null) \"pony.can_run_noalloc\"\n"
+    "  call void %fn3(ptr @job_inst, ptr null, i64 1) "
+      "\"pony.can_run_noalloc\"\n"
+    "  call void @indirect_helper(ptr %fn_h, ptr %ctx)\n"
+    "  %b = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+    "  call void %fn(ptr @job_inst, ptr %b) \"pony.can_run_noalloc\"\n"
+    "  ret void\n"
+    "}\n"
+    "attributes #0 = { \"pony.noalloc\" \"pony.generated\" }\n"
+    "attributes #1 = { \"pony.generated\" }\n"
+    "attributes #2 = { \"pony.virtual_target\"=\"target\" "
+      "\"pony.generated\" }\n"
+    "attributes #3 = { alwaysinline \"pony.noalloc\" }\n"
+    "!pony.call.targets = !{!0}\n"
+    "!0 = !{!\"m_job\", !\"target\", !\"Target\"}\n");
+  run<pony::KeepNoAllocCalls>();
+  EXPECT_FALSE(llvm::verifyModule(*module, &llvm::errs()));
+
+  auto calls_in = [&](const char* caller)
+  {
+    std::vector<llvm::CallBase*> calls;
+    llvm::Function* fn = module->getFunction(caller);
+    EXPECT_NE(nullptr, fn) << caller;
+    if(fn == nullptr)
+      return calls;
+
+    for(auto& block : *fn)
+      for(auto& inst : block)
+        if(auto* call = llvm::dyn_cast<llvm::CallBase>(&inst))
+          calls.push_back(call);
+
+    return calls;
+  };
+
+  auto tv_calls = calls_in("target.noalloc_version");
+  ASSERT_EQ(4u, tv_calls.size());
+  EXPECT_TRUE(tv_calls[0]->isNoInline());
+  EXPECT_TRUE(tv_calls[1]->isNoInline());
+  EXPECT_FALSE(tv_calls[2]->isNoInline());
+  EXPECT_FALSE(tv_calls[3]->isNoInline());
+
+  auto foo_calls = calls_in("foo");
+  ASSERT_EQ(5u, foo_calls.size());
+  EXPECT_TRUE(foo_calls[0]->isNoInline());
+  EXPECT_TRUE(foo_calls[1]->isNoInline());
+  EXPECT_FALSE(foo_calls[2]->isNoInline());
+  EXPECT_FALSE(foo_calls[3]->isNoInline());
+  EXPECT_FALSE(foo_calls[4]->isNoInline());
+
+  auto wrapper_calls = calls_in("indirect_wrapper");
+  ASSERT_EQ(1u, wrapper_calls.size());
+  EXPECT_TRUE(wrapper_calls[0]->isNoInline());
+
+  auto dirty_indirect = calls_in("indirect_start");
+  ASSERT_EQ(1u, dirty_indirect.size());
+  EXPECT_FALSE(dirty_indirect[0]->isNoInline());
+
+  auto clean_indirect = calls_in("indirect_clean");
+  ASSERT_EQ(1u, clean_indirect.size());
+  EXPECT_TRUE(clean_indirect[0]->isNoInline());
+
+  auto from_helper = calls_in("indirect_from_helper");
+  ASSERT_EQ(1u, from_helper.size());
+  EXPECT_FALSE(from_helper[0]->isNoInline());
+}
+
+TEST_F(NoAllocIRTest, LocalAllocationFlowForTargetReachingCalls)
+{
+  parse(
+    "declare ptr @pony_alloc_small(ptr, i32)\n"
+    "declare ptr @ext_ptr()\n"
+    "declare void @escape_ptr(ptr)\n"
+    "declare void @llvm.lifetime.start.p0(i64 immarg, ptr nocapture)\n"
+    "declare void @llvm.lifetime.end.p0(i64 immarg, ptr nocapture)\n"
+    "@job_inst = external constant i8\n"
+    "@vtable = private constant [1 x ptr] [ptr @target]\n"
+    "define void @start_ptr(ptr %p) #0 {\n"
+    "  call void %p() \"pony.recorded_call\"=\"m_job\"\n"
+    "  ret void\n"
+    "}\n"
+    "define void @start_struct({ptr, i64} %s) #0 {\n"
+    "  %p = extractvalue {ptr, i64} %s, 0\n"
+    "  call void %p() \"pony.recorded_call\"=\"m_job\"\n"
+    "  ret void\n"
+    "}\n"
+    "define void @start_scalars({i64, i64} %s) #0 {\n"
+    "  call void @start_ptr(ptr @job_inst) #3\n"
+    "  ret void\n"
+    "}\n"
+    "define void @start_arr([2 x ptr] %a) #0 {\n"
+    "  call void @start_ptr(ptr @job_inst) #3\n"
+    "  ret void\n"
+    "}\n"
+    "define void @start_vec(<2 x ptr> %v) #0 {\n"
+    "  call void @start_ptr(ptr @job_inst) #3\n"
+    "  ret void\n"
+    "}\n"
+    "define void @target(ptr %ctx) #2 {\n"
+    "  %p = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+    "  call void @start_ptr(ptr @job_inst) #3\n"
+    "  ret void\n"
+    "}\n"
+    "define ptr @clean_with_scalar(ptr %p, i64 %n) #1 { ret ptr %p }\n"
+    "define ptr @rec_fn(ptr %p) #1 {\n"
+    "  call void %p() \"pony.recorded_call\"=\"m_other\"\n"
+    "  ret ptr %p\n"
+    "}\n"
+    "define void @test_clean(i1 %cond, i64 %n, ptr %arg, [2 x ptr] %a) #0 {\n"
+    "entry:\n"
+    "  %slot = alloca ptr\n"
+    "  store ptr @job_inst, ptr %slot\n"
+    "  %loaded_slot = load ptr, ptr %slot\n"
+    "  call void @start_ptr(ptr %loaded_slot) #3\n"
+    "  %sslot = alloca {ptr, i64}\n"
+    "  call void @llvm.lifetime.start.p0(i64 16, ptr %sslot)\n"
+    "  %sfield = getelementptr {ptr, i64}, ptr %sslot, i32 0, i32 0\n"
+    "  store ptr @job_inst, ptr %sfield\n"
+    "  %sloaded = load ptr, ptr %sfield\n"
+    "  call void @llvm.lifetime.end.p0(i64 16, ptr %sslot)\n"
+    "  call void @start_ptr(ptr %sloaded) #3\n"
+    "  %field = getelementptr i8, ptr %arg, i64 8\n"
+    "  %loaded_field = load ptr, ptr %field\n"
+    "  call void @start_ptr(ptr %loaded_field) #3\n"
+    "  %c = call ptr @clean_with_scalar(ptr @job_inst, i64 %n)\n"
+    "  call void @start_ptr(ptr %c) #3\n"
+    "  %st0 = insertvalue {ptr, i64} zeroinitializer, ptr @job_inst, 0\n"
+    "  %st1 = insertvalue {ptr, i64} %st0, i64 %n, 1\n"
+    "  call void @start_struct({ptr, i64} %st1) #3\n"
+    "  %ext_p = extractvalue {ptr, i64} %st1, 0\n"
+    "  call void @start_ptr(ptr %ext_p) #3\n"
+    "  %sc0 = insertvalue {i64, i64} zeroinitializer, i64 %n, 0\n"
+    "  call void @start_scalars({i64, i64} %sc0) #3\n"
+    "  call void @start_arr([2 x ptr] %a) #3\n"
+    "  %cast_p = bitcast ptr %arg to ptr\n"
+    "  call void @start_ptr(ptr %cast_p) #3\n"
+    "  %frz_p = freeze ptr %arg\n"
+    "  call void @start_ptr(ptr %frz_p) #3\n"
+    "  %vc = insertelement <2 x ptr> zeroinitializer, ptr %arg, i32 0\n"
+    "  %ec = extractelement <2 x ptr> %vc, i32 0\n"
+    "  call void @start_ptr(ptr %ec) #3\n"
+    "  %shc = shufflevector <2 x ptr> %vc, <2 x ptr> zeroinitializer, "
+      "<2 x i32> <i32 0, i32 2>\n"
+    "  call void @start_vec(<2 x ptr> %shc) #3\n"
+    "  br label %loop\n"
+    "loop:\n"
+    "  %p = phi ptr [ @job_inst, %entry ], [ %p, %loop ]\n"
+    "  call void @start_ptr(ptr %p) #3\n"
+    "  br i1 %cond, label %loop, label %exit\n"
+    "exit:\n"
+    "  ret void\n"
+    "}\n"
+    "define void @test_dirty(i1 %cond, ptr %ctx) #0 {\n"
+    "entry:\n"
+    "  %box = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+    "  %slot = alloca ptr\n"
+    "  store ptr %box, ptr %slot\n"
+    "  %loaded = load ptr, ptr %slot\n"
+    "  call void @start_ptr(ptr %loaded) #3\n"
+    "  %sslot = alloca {ptr, i64}\n"
+    "  %sfield = getelementptr {ptr, i64}, ptr %sslot, i32 0, i32 0\n"
+    "  store ptr %box, ptr %sfield\n"
+    "  %sloaded = load ptr, ptr %sfield\n"
+    "  call void @start_ptr(ptr %sloaded) #3\n"
+    "  %esc = alloca ptr\n"
+    "  store ptr @job_inst, ptr %esc\n"
+    "  call void @escape_ptr(ptr %esc)\n"
+    "  %esc_loaded = load ptr, ptr %esc\n"
+    "  call void @start_ptr(ptr %esc_loaded) #3\n"
+    "  %self_esc = alloca ptr\n"
+    "  %other_slot = alloca ptr\n"
+    "  store ptr @job_inst, ptr %self_esc\n"
+    "  store ptr %self_esc, ptr %other_slot\n"
+    "  %self_loaded = load ptr, ptr %self_esc\n"
+    "  call void @start_ptr(ptr %self_loaded) #3\n"
+    "  %self_loop = alloca ptr\n"
+    "  store ptr %self_loop, ptr %self_loop\n"
+    "  %self_loop_loaded = load ptr, ptr %self_loop\n"
+    "  call void @start_ptr(ptr %self_loop_loaded) #3\n"
+    "  %box_i = ptrtoint ptr %box to i64\n"
+    "  %box_p = inttoptr i64 %box_i to ptr\n"
+    "  call void @start_ptr(ptr %box_p) #3\n"
+    "  %iv = insertelement <2 x i64> zeroinitializer, i64 %box_i, i32 0\n"
+    "  %pv = inttoptr <2 x i64> %iv to <2 x ptr>\n"
+    "  call void @start_vec(<2 x ptr> %pv) #3\n"
+    "  %sel = select i1 %cond, ptr @job_inst, ptr %box\n"
+    "  call void @start_ptr(ptr %sel) #3\n"
+    "  %c = call ptr @clean_with_scalar(ptr %box, i64 1)\n"
+    "  call void @start_ptr(ptr %c) #3\n"
+    "  %r = call ptr @rec_fn(ptr @job_inst)\n"
+    "  call void @start_ptr(ptr %r) #3\n"
+    "  %e = call ptr @ext_ptr()\n"
+    "  call void @start_ptr(ptr %e) #3\n"
+    "  %st = insertvalue {ptr, i64} zeroinitializer, ptr %box, 0\n"
+    "  call void @start_struct({ptr, i64} %st) #3\n"
+    "  %st_agg = insertvalue {ptr, i64} %st, i64 7, 1\n"
+    "  call void @start_struct({ptr, i64} %st_agg) #3\n"
+    "  %ext_d = extractvalue {ptr, i64} %st, 0\n"
+    "  call void @start_ptr(ptr %ext_d) #3\n"
+    "  %arr_d = insertvalue [2 x ptr] zeroinitializer, ptr %box, 0\n"
+    "  call void @start_arr([2 x ptr] %arr_d) #3\n"
+    "  %v = insertelement <2 x ptr> zeroinitializer, ptr %box, i32 0\n"
+    "  call void @start_vec(<2 x ptr> %v) #3\n"
+    "  %ed = extractelement <2 x ptr> %v, i32 0\n"
+    "  call void @start_ptr(ptr %ed) #3\n"
+    "  %shd = shufflevector <2 x ptr> zeroinitializer, <2 x ptr> %v, "
+      "<2 x i32> <i32 0, i32 2>\n"
+    "  call void @start_vec(<2 x ptr> %shd) #3\n"
+    "  %cast_d = bitcast ptr %box to ptr\n"
+    "  call void @start_ptr(ptr %cast_d) #3\n"
+    "  %frz_d = freeze ptr %box\n"
+    "  call void @start_ptr(ptr %frz_d) #3\n"
+    "  br label %loop\n"
+    "loop:\n"
+    "  %p = phi ptr [ %box, %entry ], [ %p, %loop ]\n"
+    "  call void @start_ptr(ptr %p) #3\n"
+    "  br i1 %cond, label %loop, label %exit\n"
+    "exit:\n"
+    "  ret void\n"
+    "}\n"
+    "attributes #0 = { \"pony.noalloc\" \"pony.generated\" }\n"
+    "attributes #1 = { \"pony.generated\" }\n"
+    "attributes #2 = { \"pony.virtual_target\"=\"target\" "
+      "\"pony.generated\" }\n"
+    "attributes #3 = { alwaysinline \"pony.noalloc\" }\n"
+    "!pony.call.targets = !{!0}\n"
+    "!0 = !{!\"m_job\", !\"target\", !\"Target\"}\n");
+  run<pony::KeepNoAllocCalls>();
+  EXPECT_FALSE(llvm::verifyModule(*module, &llvm::errs()));
+
+  auto check_all_start_calls = [&](const char* caller, bool expect_noinline,
+    unsigned expected_count)
+  {
+    unsigned count = 0;
+    llvm::Function* fn = module->getFunction(caller);
+    ASSERT_NE(nullptr, fn) << caller;
+    for(auto& block : *fn)
+    {
+      for(auto& inst : block)
+      {
+        if(auto* call = llvm::dyn_cast<llvm::CallBase>(&inst))
+        {
+          if(auto* callee = call->getCalledFunction())
+          {
+            if(callee->getName().starts_with("start_"))
+            {
+              count++;
+              EXPECT_EQ(expect_noinline, call->isNoInline())
+                << caller << " call #" << count << " to "
+                << callee->getName().str();
+            }
+          }
+        }
+      }
+    }
+    EXPECT_EQ(expected_count, count) << caller;
+  };
+
+  check_all_start_calls("test_clean", true, 13u);
+  check_all_start_calls("test_dirty", false, 21u);
+}
+
+TEST_F(NoAllocIRTest, ImportedVirtualTargetLocalizedOrDetached)
+{
+  parse(
+    "declare ptr @pony_alloc_small(ptr, i32)\n"
+    "$imp_on_the_way = comdat any\n"
+    "$imp_clean_on_the_way = comdat any\n"
+    "$imp_rec_on_the_way = comdat any\n"
+    "$imp_vt_direct = comdat any\n"
+    "$imp_self_rec = comdat any\n"
+    "@vtable = private constant [8 x ptr] "
+      "[ptr @imp_indirect, ptr @imp_on_the_way, ptr @imp_ffi, "
+      "ptr @imp_vt_direct, ptr @local_target, ptr @imp_clean_on_the_way, "
+      "ptr @imp_self_rec, ptr @imp_rec_on_the_way]\n"
+    "define available_externally void @imp_noalloc(ptr %f) unnamed_addr #0 {\n"
+    "  call void %f() \"pony.recorded_call\"=\"m\"\n"
+    "  ret void\n"
+    "}\n"
+    "define available_externally void @imp_indirect() unnamed_addr #2 {\n"
+    "  ret void\n"
+    "}\n"
+    "define available_externally void @imp_direct() unnamed_addr #3 {\n"
+    "  ret void\n"
+    "}\n"
+    "define available_externally void @imp_on_the_way(ptr %f, ptr %ctx) "
+      "unnamed_addr #4 comdat !custom !0 {\n"
+    "  %p = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+    "  call void @imp_noalloc(ptr %f) #5\n"
+    "  ret void\n"
+    "}\n"
+    "define available_externally void @imp_clean_on_the_way() "
+      "unnamed_addr #9 comdat {\n"
+    "  call void @imp_noalloc(ptr null) #5\n"
+    "  ret void\n"
+    "}\n"
+    "define available_externally void @imp_rec_on_the_way(ptr %f) "
+      "unnamed_addr #11 comdat {\n"
+    "  call void @imp_noalloc(ptr %f) #5\n"
+    "  call void %f() \"pony.recorded_call\"=\"m\"\n"
+    "  ret void\n"
+    "}\n"
+    "define available_externally void @imp_helper(ptr %f) unnamed_addr #1 {\n"
+    "  call void @imp_noalloc(ptr %f) #5\n"
+    "  ret void\n"
+    "}\n"
+    "define available_externally dso_local hidden void "
+      "@imp_vt_direct(ptr %f, ptr %ctx) unnamed_addr #7 comdat {\n"
+    "  %p = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+    "  call void @imp_noalloc(ptr %f) #5\n"
+    "  ret void\n"
+    "}\n"
+    "define available_externally void @imp_self_rec(ptr %f, ptr %ctx) "
+      "unnamed_addr #10 comdat {\n"
+    "  %p = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+    "  call void @imp_noalloc(ptr %f) #5\n"
+    "  call void @imp_self_rec(ptr %f, ptr %ctx)\n"
+    "  ret void\n"
+    "}\n"
+    "define void @local_target(ptr %f, ptr %ctx) #8 {\n"
+    "  call void @imp_helper(ptr %f)\n"
+    "  call void @imp_vt_direct(ptr %f, ptr %ctx)\n"
+    "  ret void\n"
+    "}\n"
+    "define available_externally void @imp_ffi() unnamed_addr #6 {\n"
+    "  ret void\n"
+    "}\n"
+    "define void @method(ptr %f, ptr %ctx) #0 {\n"
+    "  call void @imp_noalloc(ptr %f) #5\n"
+    "  call void @imp_direct() \"pony.recorded_call\"=\"m\"\n"
+    "  call void @imp_on_the_way(ptr %f, ptr %ctx)\n"
+    "  call void @imp_ffi()\n"
+    "  ret void\n"
+    "}\n"
+    "attributes #0 = { \"pony.noalloc\" \"pony.generated\" }\n"
+    "attributes #1 = { \"pony.generated\" }\n"
+    "attributes #2 = { \"pony.virtual_target\"=\"imp_indirect\" "
+      "\"pony.generated\" }\n"
+    "attributes #3 = { \"pony.virtual_target\"=\"imp_direct\" "
+      "\"pony.generated\" }\n"
+    "attributes #4 = { \"pony.virtual_target\"=\"imp_on_the_way\" "
+      "\"pony.generated\" }\n"
+    "attributes #5 = { \"pony.noalloc\" }\n"
+    "attributes #6 = { noinline \"pony.needs_ffi\" \"pony.generated\" }\n"
+    "attributes #7 = { \"pony.virtual_target\"=\"imp_vt_direct\" "
+      "\"pony.generated\" }\n"
+    "attributes #8 = { \"pony.virtual_target\"=\"local_target\" "
+      "\"pony.generated\" }\n"
+    "attributes #9 = { \"pony.virtual_target\"=\"imp_clean_on_the_way\" "
+      "\"pony.generated\" }\n"
+    "attributes #10 = { \"pony.virtual_target\"=\"imp_self_rec\" "
+      "\"pony.generated\" }\n"
+    "attributes #11 = { \"pony.virtual_target\"=\"imp_rec_on_the_way\" "
+      "\"pony.generated\" }\n"
+    "!0 = !{!\"tag\"}\n");
+  run<pony::KeepNoAllocCalls>();
+  EXPECT_FALSE(llvm::verifyModule(*module, &llvm::errs()));
+
+  auto* imp_indirect = module->getFunction("imp_indirect");
+  ASSERT_NE(nullptr, imp_indirect);
+  EXPECT_TRUE(imp_indirect->hasInternalLinkage());
+  EXPECT_FALSE(imp_indirect->hasFnAttribute("pony.virtual_target"));
+
+  auto* imp_direct = module->getFunction("imp_direct");
+  ASSERT_NE(nullptr, imp_direct);
+  EXPECT_TRUE(imp_direct->hasInternalLinkage());
+  EXPECT_FALSE(imp_direct->hasFnAttribute("pony.virtual_target"));
+
+  auto* imp_on_the_way = module->getFunction("imp_on_the_way");
+  ASSERT_NE(nullptr, imp_on_the_way);
+  EXPECT_TRUE(imp_on_the_way->isDeclaration());
+  EXPECT_TRUE(imp_on_the_way->hasExternalLinkage());
+  EXPECT_EQ(nullptr, imp_on_the_way->getComdat());
+  EXPECT_EQ(nullptr, imp_on_the_way->getMetadata("custom"));
+
+  auto* imp_copy = module->getFunction("imp_on_the_way.noalloc_copy");
+  ASSERT_NE(nullptr, imp_copy);
+  EXPECT_FALSE(imp_copy->isDeclaration());
+
+  bool method_calls_copy = false;
+  for(auto& block : *module->getFunction("method"))
+    for(auto& inst : block)
+      if(auto* call = llvm::dyn_cast<llvm::CallBase>(&inst))
+        if(call->getCalledFunction() == imp_copy)
+          method_calls_copy = true;
+  EXPECT_TRUE(method_calls_copy);
+
+  for(auto& block : *imp_copy)
+    for(auto& inst : block)
+      if(auto* call = llvm::dyn_cast<llvm::CallBase>(&inst))
+        EXPECT_FALSE(call->isNoInline());
+
+  auto* imp_clean = module->getFunction("imp_clean_on_the_way");
+  ASSERT_NE(nullptr, imp_clean);
+  EXPECT_FALSE(imp_clean->isDeclaration());
+  EXPECT_TRUE(imp_clean->hasInternalLinkage());
+  EXPECT_EQ(nullptr, imp_clean->getComdat());
+  EXPECT_FALSE(imp_clean->hasFnAttribute("pony.virtual_target"));
+
+  auto* imp_rec = module->getFunction("imp_rec_on_the_way");
+  ASSERT_NE(nullptr, imp_rec);
+  EXPECT_TRUE(imp_rec->isDeclaration());
+  EXPECT_TRUE(imp_rec->hasExternalLinkage());
+  EXPECT_EQ(nullptr, imp_rec->getComdat());
+
+  auto* imp_helper = module->getFunction("imp_helper");
+  ASSERT_NE(nullptr, imp_helper);
+  EXPECT_FALSE(imp_helper->isDeclaration());
+  EXPECT_TRUE(imp_helper->hasInternalLinkage());
+
+  auto* imp_vt_decl = module->getFunction("imp_vt_direct");
+  ASSERT_NE(nullptr, imp_vt_decl);
+  EXPECT_TRUE(imp_vt_decl->isDeclaration());
+  EXPECT_TRUE(imp_vt_decl->hasExternalLinkage());
+  EXPECT_TRUE(imp_vt_decl->hasHiddenVisibility());
+  EXPECT_TRUE(imp_vt_decl->isDSOLocal());
+  EXPECT_EQ(nullptr, imp_vt_decl->getComdat());
+  EXPECT_TRUE(imp_vt_decl->hasFnAttribute("pony.virtual_target"));
+  EXPECT_EQ(imp_vt_decl,
+    module->getNamedGlobal("vtable")->getInitializer()->getOperand(3));
+
+  auto* imp_vt_direct = module->getFunction("imp_vt_direct.noalloc_direct");
+  ASSERT_NE(nullptr, imp_vt_direct);
+  EXPECT_FALSE(imp_vt_direct->isDeclaration());
+  EXPECT_TRUE(imp_vt_direct->hasInternalLinkage());
+  EXPECT_EQ(nullptr, imp_vt_direct->getComdat());
+  EXPECT_FALSE(imp_vt_direct->hasFnAttribute("pony.virtual_target"));
+
+  bool vt_direct_keeps_noalloc = false;
+  for(auto& block : *imp_vt_direct)
+    for(auto& inst : block)
+      if(auto* call = llvm::dyn_cast<llvm::CallBase>(&inst))
+        if(auto* callee = call->getCalledFunction())
+          if(callee->getName() == "imp_noalloc")
+            vt_direct_keeps_noalloc = call->isNoInline();
+  EXPECT_TRUE(vt_direct_keeps_noalloc);
+
+  bool local_calls_direct = false;
+  for(auto& block : *module->getFunction("local_target"))
+    for(auto& inst : block)
+      if(auto* call = llvm::dyn_cast<llvm::CallBase>(&inst))
+        if(call->getCalledFunction() == imp_vt_direct)
+          local_calls_direct = true;
+  EXPECT_TRUE(local_calls_direct);
+
+  auto* imp_self_rec = module->getFunction("imp_self_rec");
+  ASSERT_NE(nullptr, imp_self_rec);
+  EXPECT_TRUE(imp_self_rec->isDeclaration());
+  EXPECT_TRUE(imp_self_rec->hasExternalLinkage());
+  EXPECT_EQ(nullptr, imp_self_rec->getComdat());
+  EXPECT_EQ(nullptr, module->getFunction("imp_self_rec.noalloc_direct"));
+
+  auto* imp_noalloc = module->getFunction("imp_noalloc");
+  ASSERT_NE(nullptr, imp_noalloc);
+  EXPECT_TRUE(imp_noalloc->hasAvailableExternallyLinkage());
+
+  auto* imp_ffi = module->getFunction("imp_ffi");
+  ASSERT_NE(nullptr, imp_ffi);
+  EXPECT_TRUE(imp_ffi->hasAvailableExternallyLinkage());
+
+  // Imported virtual targets are also localized when no calls need to be kept
+  // noinline.
+  parse(
+    "@vtable = private constant [1 x ptr] [ptr @imp_target]\n"
+    "define available_externally void @imp_target() unnamed_addr #2 {\n"
+    "  ret void\n"
+    "}\n"
+    "define void @method(ptr %f) #0 {\n"
+    "  call void %f() \"pony.noalloc\"\n"
+    "  ret void\n"
+    "}\n"
+    "attributes #0 = { \"pony.noalloc\" \"pony.generated\" }\n"
+    "attributes #2 = { \"pony.virtual_target\"=\"imp_target\" "
+      "\"pony.generated\" }\n");
+  run<pony::KeepNoAllocCalls>();
+  EXPECT_FALSE(llvm::verifyModule(*module, &llvm::errs()));
+
+  auto* imp_target = module->getFunction("imp_target");
+  ASSERT_NE(nullptr, imp_target);
+  EXPECT_TRUE(imp_target->hasInternalLinkage());
+  EXPECT_FALSE(imp_target->hasFnAttribute("pony.virtual_target"));
+}
+
+TEST_F(NoAllocLTOTest, ThinLTOSplitSummaryForcesImportsAndVirtualEdges)
+{
+  const char* callees =
+    "class CrossBox\n"
+    "  var n: U64\n"
+    "  new create(n': U64) => n = n'\n"
+    "\n"
+    "trait val CrossOp\n"
+    "  fun run(n: U64): U64\n"
+    "\n"
+    "primitive CrossTarget1 is CrossOp\n"
+    "  fun run(n: U64): U64 => CrossBox(n + 1).n\n"
+    "primitive CrossTarget2 is CrossOp\n"
+    "  fun run(n: U64): U64 => n + 2\n"
+    "primitive CrossTarget3 is CrossOp\n"
+    "  fun run(n: U64): U64 => n + 3\n"
+    "primitive CrossTarget4 is CrossOp\n"
+    "  fun run(n: U64): U64 => n + 4\n"
+    "primitive CrossTarget5 is CrossOp\n"
+    "  fun run(n: U64): U64 => n + 5\n"
+    "\n"
+    "primitive CrossWrapper\n"
+    "  fun \\noalloc\\ run_op(op: CrossOp, n: U64): U64 => _run_op(op, n)\n"
+    "  fun \\noinline\\ _run_op(op: CrossOp, n: U64): U64 => op.run(n)\n"
+    "\n"
+    "primitive CrossNoAlloc\n"
+    "  fun \\noalloc\\ apply(n: U64): U64 => n + 10\n"
+    "\n"
+    "primitive CrossNoInline\n"
+    "  fun \\noalloc, noinline\\ apply(n: U64): U64 => _inner(n)\n"
+    "  fun \\noinline\\ _inner(n: U64): U64 => n + 20\n"
+    "\n"
+    "interface NeedsFFIIface\n"
+    "  fun ref m(): U64\n"
+    "\n"
+    "class NeedsFFIOk\n"
+    "  new create() => None\n"
+    "  fun ref m(): U64 => 2\n"
+    "\n"
+    "primitive NeedsFFIPrim\n"
+    "  fun ref m(): U64 => 1\n";
+
+  const char* src =
+    "use \"callees\"\n"
+    "\n"
+    "primitive Caller\n"
+    "  fun \\noalloc\\ run_all(op: CrossOp, n: U64): U64 =>\n"
+    "    _run(op, n) + CrossWrapper.run_op(op, n) + CrossNoAlloc(n) +\n"
+    "      CrossNoInline(n)\n"
+    "\n"
+    "  fun \\noinline\\ _run(op: CrossOp, n: U64): U64 =>\n"
+    "    let a = op.run(n) + CrossTarget1.run(n)\n"
+    "    op.run(a)\n"
+    "\n"
+    "  fun \\noalloc\\ reach_ffi(x: NeedsFFIIface ref): U64 =>\n"
+    "    _reach_ffi(x)\n"
+    "\n"
+    "  fun _reach_ffi(x: NeedsFFIIface ref): U64 =>\n"
+    "    match x\n"
+    "    | let p: NeedsFFIPrim ref => p.m()\n"
+    "    else\n"
+    "      0\n"
+    "    end\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let ops: Array[CrossOp] = [\n"
+    "      CrossTarget1; CrossTarget2; CrossTarget3\n"
+    "      CrossTarget4; CrossTarget5\n"
+    "    ]\n"
+    "    for op in ops.values() do\n"
+    "      Caller.run_all(op, 1)\n"
+    "    end\n"
+    "    Caller.reach_ffi(NeedsFFIOk)";
+
+  add_module("callees", callees);
+
+  struct CleanupGuard
+  {
+    std::string dir;
+    const char** files = nullptr;
+    size_t count = 0;
+
+    ~CleanupGuard()
+    {
+      if(files != nullptr)
+        cleanup_bc_files(files, count);
+      if(!dir.empty())
+      {
+        std::error_code ec;
+        std::filesystem::remove_all(dir, ec);
+        EXPECT_FALSE(ec) << ec.message();
+      }
+    }
+  } guard{make_test_dir(testing::TempDir() + "ponyc_noalloc_split")};
+
+  opt.release = true;
+  opt.fat_lto = false;
+  opt.output = guard.dir.c_str();
+  TEST_COMPILE(src);
+  ASSERT_TRUE(pony_specific_opt(compile));
+  ASSERT_GT(compile->per_module_count, 1u);
+
+  ASSERT_TRUE(split_and_emit_bitcode(compile, &guard.files, &guard.count));
+  ASSERT_EQ(compile->per_module_count, guard.count);
+
+  bool checked_noalloc = false;
+  bool checked_noinline = false;
+  bool checked_inner = false;
+  bool checked_target = false;
+  bool checked_caller_edges = false;
+  bool checked_same_mod_edges = false;
+  bool checked_needs_ffi = false;
+  llvm::GlobalValue::GUID target1_guid = 0;
+  llvm::GlobalValue::GUID target2_guid = 0;
+
+  // Collect target GUIDs across all bitcode files first because module order
+  // is arbitrary.
+  for(size_t i = 0; i < guard.count; i++)
+  {
+    auto buf = llvm::MemoryBuffer::getFile(guard.files[i]);
+    ASSERT_TRUE(bool(buf)) << guard.files[i];
+    llvm::LLVMContext ctx;
+    auto mod_or_err = llvm::parseBitcodeFile((*buf)->getMemBufferRef(), ctx);
+    ASSERT_TRUE(bool(mod_or_err)) << llvm::toString(mod_or_err.takeError());
+    for(llvm::Function& fn : **mod_or_err)
+    {
+      if(fn.isDeclaration())
+        continue;
+      if(fn.getName().contains("CrossTarget1$box_run_"))
+        target1_guid = fn.getGUID();
+      else if(fn.getName().contains("CrossTarget2$box_run_"))
+        target2_guid = fn.getGUID();
+    }
+  }
+  ASSERT_NE(0u, target1_guid);
+  ASSERT_NE(0u, target2_guid);
+
+  for(size_t i = 0; i < guard.count; i++)
+  {
+    auto buf = llvm::MemoryBuffer::getFile(guard.files[i]);
+    ASSERT_TRUE(bool(buf)) << guard.files[i];
+    auto idx_or_err = llvm::getModuleSummaryIndex((*buf)->getMemBufferRef());
+    ASSERT_TRUE(bool(idx_or_err)) << llvm::toString(idx_or_err.takeError());
+    llvm::LLVMContext ctx;
+    auto mod_or_err = llvm::parseBitcodeFile((*buf)->getMemBufferRef(), ctx);
+    ASSERT_TRUE(bool(mod_or_err)) << llvm::toString(mod_or_err.takeError());
+
+    auto summary_always_inline = [&](const llvm::Function& fn) -> bool
+    {
+      llvm::ValueInfo vi = (*idx_or_err)->getValueInfo(fn.getGUID());
+      if(!vi || vi.getSummaryList().empty())
+        return false;
+      auto* fs = llvm::dyn_cast<llvm::FunctionSummary>(
+        vi.getSummaryList().front().get());
+      return (fs != nullptr) && fs->fflags().AlwaysInline;
+    };
+
+    auto count_edges = [&](const llvm::Function& fn,
+      llvm::GlobalValue::GUID guid) -> unsigned
+    {
+      llvm::ValueInfo vi = (*idx_or_err)->getValueInfo(fn.getGUID());
+      EXPECT_TRUE(bool(vi));
+      if(!vi || vi.getSummaryList().empty())
+        return 0;
+      auto* fs = llvm::dyn_cast<llvm::FunctionSummary>(
+        vi.getSummaryList().front().get());
+      EXPECT_NE(nullptr, fs);
+      if(fs == nullptr)
+        return 0;
+      unsigned edges = 0;
+      for(const auto& edge : fs->calls())
+      {
+        if(edge.first.getGUID() == guid)
+          edges++;
+      }
+      return edges;
+    };
+
+    for(llvm::Function& fn : **mod_or_err)
+    {
+      if(fn.isDeclaration())
+        continue;
+
+      llvm::StringRef name = fn.getName();
+
+      if(name.contains("CrossNoAlloc") && name.contains("_apply_"))
+      {
+        checked_noalloc = true;
+        EXPECT_TRUE(summary_always_inline(fn)) << name.str();
+        EXPECT_FALSE(fn.hasFnAttribute(llvm::Attribute::AlwaysInline))
+          << name.str();
+      }
+      else if(name.contains("CrossNoInline") && name.contains("_apply_"))
+      {
+        checked_noinline = true;
+        EXPECT_FALSE(summary_always_inline(fn)) << name.str();
+        EXPECT_TRUE(fn.hasFnAttribute(llvm::Attribute::NoInline))
+          << name.str();
+      }
+      else if(name.contains("CrossNoInline") && name.contains("__inner_"))
+      {
+        checked_inner = true;
+        EXPECT_FALSE(summary_always_inline(fn)) << name.str();
+      }
+      else if(name.contains("CrossTarget1$box_run_"))
+      {
+        checked_target = true;
+        EXPECT_TRUE(summary_always_inline(fn)) << name.str();
+        EXPECT_FALSE(fn.hasFnAttribute(llvm::Attribute::AlwaysInline))
+          << name.str();
+      }
+      else if(name.contains("NeedsFFIPrim") && name.contains("_m_"))
+      {
+        checked_needs_ffi = true;
+        EXPECT_TRUE(fn.hasFnAttribute(PONY_ATTR_NEEDS_FFI)) << name.str();
+        EXPECT_FALSE(summary_always_inline(fn)) << name.str();
+      }
+      else if(name.contains("Caller$box__run_"))
+      {
+        checked_caller_edges = true;
+        EXPECT_EQ(1u, count_edges(fn, target1_guid));
+        EXPECT_EQ(1u, count_edges(fn, target2_guid));
+      }
+      else if(name.contains("CrossWrapper$box__run_op_"))
+      {
+        checked_same_mod_edges = true;
+        EXPECT_EQ(1u, count_edges(fn, target1_guid));
+      }
+    }
+  }
+
+  EXPECT_TRUE(checked_noalloc);
+  EXPECT_TRUE(checked_noinline);
+  EXPECT_TRUE(checked_inner);
+  EXPECT_TRUE(checked_target);
+  EXPECT_TRUE(checked_caller_edges);
+  EXPECT_TRUE(checked_same_mod_edges);
+  EXPECT_TRUE(checked_needs_ffi);
 }
 
 TEST_F(NoAllocLTOTest, CodegenKeepsNoAllocFunctionsForTheCheck)

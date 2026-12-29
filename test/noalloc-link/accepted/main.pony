@@ -1,5 +1,6 @@
 use "nested"
 use "nested_import"
+use "nested_op"
 use "other"
 use "passed"
 
@@ -54,6 +55,9 @@ primitive NestedStart
   fun \noalloc\ apply(j: NestedJob, n: U64): U64 => _start(j, n)
 
   fun _start(j: NestedJob, n: U64): U64 => j.job(n)
+
+primitive CrossMainCaller
+  fun \noalloc\ apply(n: U64): U64 => NestedStart(CrossOpJob, n)
 
 // With this many implementers, a call through the trait goes through the
 // vtable.
@@ -381,7 +385,9 @@ actor Main
     let nested =
       [as NestedJob:
         NestedJob1; NestedJob2; NestedJob3; NestedJob4; NestedJob5
-        NestedJob6; NestedJob7; ImportJob]
+        NestedJob6; NestedJob7; NestedJob8; ImportJob; CrossOpJob
+        CrossOp6Job; CrossNoInlineOpJob; ThirdPkgOpJob; BigRunJob
+        CrossThreeLevelJob]
     for job in nested.values() do
       env.out.print("nested " + NestedStart(job, n).string() + " " +
         job.job(n + 200).string())
@@ -390,11 +396,43 @@ actor Main
       NestedDirect.checked(n + 2).string())
     for op in
       [as NestedOp:
-        NestedOp1; NestedOp2; NestedOp3; NestedOp4; NestedOp5
-        ImportOp].values()
+        NestedOp1; NestedOp2; NestedOp3; NestedOp4; NestedOp5; NestedOp6
+        NestedOp7; ImportOp; ThirdPkgOp].values()
     do
       env.out.print("nested " + NestedRun(op, NestedBox(n)).string())
     end
+    for mid in
+      [as MidOp: MidOp1; MidOp2; MidOp3; MidOp4; MidOp5; ImportMidOp].values()
+    do
+      env.out.print("mid " + MidRun(mid, n).string())
+    end
+    for job in
+      [as CycleJob:
+        CycleSelf; CycleMutualA; CycleMutualB; CycleHelper; CycleLeaf].values()
+    do
+      env.out.print("cycle " + CycleStart(job, n).string())
+    end
+    env.out.print("cycle " + CycleEntry(n).string())
+    for job in
+      [as BoxedJob:
+        BoxedJob1; BoxedJob2; BoxedJob3; BoxedJob4; BoxedJob5
+        BoxedJob6].values()
+    do
+      env.out.print("boxed " + BoxedStart(job, NestedBox(n)).string())
+    end
+    env.out.print("boxed " + BoxedCaller.direct(n).string() + " " +
+      BoxedCaller.via_helper(n).string() + " " +
+      BoxedCaller.via_param(NestedBox(n)).string() + " " +
+      BoxedCaller.via_param_helper(NestedBox(n)).string())
+    for job in
+      [as CrossJob:
+        CrossJob1; CrossJob2; CrossJob3; CrossJob4; CrossCycleJob].values()
+    do
+      env.out.print("cross " + CrossStart(job, n).string())
+    end
+    env.out.print("cross " + DirectCrossOp(n).string() + " " +
+      DirectNoInlineCross(n).string() + " " +
+      CrossFooCaller(n).string() + " " + CrossMainCaller(n).string())
     NeedsFFI(env.out)
     env.out.print("passed " + PassedCalls.take(n).string() + " " +
       PassedCalls.take_nested(n).string() + " " +

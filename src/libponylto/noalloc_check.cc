@@ -17,6 +17,7 @@
 #include <llvm/IR/DiagnosticInfo.h>
 #include <llvm/IR/InstIterator.h>
 #include <llvm/IR/Instructions.h>
+#include <llvm/IR/IntrinsicInst.h>
 #include <llvm/IR/Module.h>
 #include <llvm/Transforms/IPO/GlobalDCE.h>
 #include <llvm/Transforms/Utils/Cloning.h>
@@ -292,6 +293,7 @@ public:
   // through another such call that `check` didn't follow. Only valid after
   // `check` returned false for F.
   std::vector<NoAllocCall> recorded_calls(Function& F) const;
+  bool has_recorded_calls(Function& F);
 
 private:
   virtual_targets_t targets;
@@ -299,6 +301,7 @@ private:
   DenseMap<Function*, CacheEntry> cache;
   SmallVector<Function*, 16> passed;
   DenseMap<const Function*, FunctionCalls> calls;
+  DenseMap<const Function*, bool> has_recorded_cache;
 
   bool check_function(Function& F, AllocInfo& found);
   bool check_call(CallBase& call, FunctionCalls& out, AllocInfo& found);
@@ -350,6 +353,56 @@ std::vector<NoAllocCall> Checker::recorded_calls(Function& F) const
   }
 
   return result;
+}
+
+bool Checker::has_recorded_calls(Function& F)
+{
+  auto cached = has_recorded_cache.find(&F);
+
+  if(cached != has_recorded_cache.end())
+    return cached->second;
+
+  SmallVector<const Function*, 16> work = {&F};
+  SmallPtrSet<const Function*, 16> seen = {&F};
+
+  while(!work.empty())
+  {
+    const Function* function = work.pop_back_val();
+    auto cached_fn = has_recorded_cache.find(function);
+
+    if(cached_fn != has_recorded_cache.end())
+    {
+      if(cached_fn->second)
+      {
+        has_recorded_cache[&F] = true;
+        return true;
+      }
+
+      continue;
+    }
+
+    auto it = calls.find(function);
+
+    if(it == calls.end())
+      continue;
+
+    if(!it->second.recorded.empty())
+    {
+      has_recorded_cache[&F] = true;
+      return true;
+    }
+
+    for(Function* callee : it->second.functions)
+    {
+      if(seen.insert(callee).second)
+        work.push_back(callee);
+    }
+  }
+
+  for(const Function* function : seen)
+    has_recorded_cache[function] = false;
+
+  return false;
 }
 
 bool Checker::check_function(Function& F, AllocInfo& found)
@@ -483,6 +536,33 @@ static void replace_address(Function& from, Function& to)
   });
 }
 
+// Renames an imported function to an internal function with `suffix` for
+// direct callers and replaces non-call (address/vtable) uses with a fresh
+// external declaration carrying the original name.
+static void split_imported_body(Function& function, const Twine& suffix)
+{
+  std::string name = function.getName().str();
+  GlobalValue::VisibilityTypes visibility = function.getVisibility();
+  bool dso_local = function.isDSOLocal();
+  AttributeList attrs = function.getAttributes();
+
+  function.removeFnAttr(PONY_ATTR_VIRTUAL_TARGET);
+  function.setComdat(nullptr);
+  function.setName(name + suffix);
+  function.setLinkage(GlobalValue::InternalLinkage);
+
+  Function* original = Function::Create(function.getFunctionType(),
+    GlobalValue::ExternalLinkage, function.getAddressSpace(), name,
+    function.getParent());
+  original->setCallingConv(function.getCallingConv());
+  original->setAttributes(attrs);
+  original->setUnnamedAddr(function.getUnnamedAddr());
+  original->setVisibility(visibility);
+  original->setDSOLocal(dso_local);
+
+  replace_address(function, *original);
+}
+
 // Makes an imported function local to this module, which keeps its body.
 static void make_local(Function& function)
 {
@@ -493,6 +573,7 @@ static void make_local(Function& function)
   // that a call through a vtable calls this method, it still finds the body.
   if(function.hasGlobalUnnamedAddr())
   {
+    function.setComdat(nullptr);
     function.setLinkage(GlobalValue::InternalLinkage);
     return;
   }
@@ -500,18 +581,7 @@ static void make_local(Function& function)
   // C code can compare the address of a bare method. So the calls in this
   // module call a copy, and every other use still gets the address of the
   // original.
-  std::string name = function.getName().str();
-  function.setName(name + ".noalloc_copy");
-  function.setLinkage(GlobalValue::InternalLinkage);
-
-  Function* original = Function::Create(function.getFunctionType(),
-    GlobalValue::ExternalLinkage, function.getAddressSpace(), name,
-    function.getParent());
-  original->setCallingConv(function.getCallingConv());
-  original->setAttributes(function.getAttributes());
-  original->setUnnamedAddr(function.getUnnamedAddr());
-
-  replace_address(function, *original);
+  split_imported_body(function, ".noalloc_copy");
 }
 
 // The \noalloc\ functions that LTO must not inline where nothing checks the
@@ -520,8 +590,6 @@ struct CallsToKeep
 {
   SmallPtrSet<Function*, 8> functions;
   SmallPtrSet<Function*, 16> on_the_way;
-
-  bool can_run_any(const CallBase& call) const;
 };
 
 // Whether an indirect call can run a \noalloc\ function. Codegen says so for a
@@ -533,21 +601,102 @@ static bool can_run_noalloc(const CallBase& call)
     !(call.hasFnAttr(PONY_ATTR_VIRTUAL_CALL) || is_checked_call(call)));
 }
 
-// Whether LTO can find out in this module that a call of this type runs
-// `target`.
-static bool can_find_target(FunctionType* type, Function* target)
+// Matches direct calls to a set of functions and indirect `can_run_noalloc`
+// calls that could reach any address-taken function in that set.
+struct CallTargetMatcher
 {
-  return target->hasAddressTaken() && pony::can_be_target(type,
-    target->getFunctionType(), target->getParent()->getDataLayout());
-}
+  const SmallPtrSetImpl<Function*>& functions;
+  const DataLayout& layout;
+  SmallSetVector<FunctionType*, 8> addr_taken_types;
 
-bool CallsToKeep::can_run_any(const CallBase& call) const
+  CallTargetMatcher(const SmallPtrSetImpl<Function*>& functions,
+    const DataLayout& layout) : functions(functions), layout(layout)
+  {
+    for(Function* target : functions)
+    {
+      if(target->hasAddressTaken())
+        addr_taken_types.insert(target->getFunctionType());
+    }
+  }
+
+  bool can_run_any(const CallBase& call) const
+  {
+    if(Function* callee = called_function(call))
+      return functions.contains(callee);
+
+    if(addr_taken_types.empty() || !can_run_noalloc(call))
+      return false;
+
+    FunctionType* call_type = call.getFunctionType();
+    return any_of(addr_taken_types, [&](FunctionType* target_type) {
+      return pony::can_be_target(call_type, target_type, layout); });
+  }
+};
+
+struct ReverseCallGraph
 {
-  if(Function* callee = called_function(call))
-    return functions.contains(callee);
+  DenseMap<Function*, SmallSetVector<Function*, 4>> callers;
+  MapVector<FunctionType*, SmallSetVector<Function*, 4>> indirect_callers;
+  StringMap<SmallSetVector<Function*, 4>> recorded_callers;
+  SmallVector<Function*, 16> noalloc_fns;
 
-  return can_run_noalloc(call) && any_of(functions, [&](Function* target) {
-    return can_find_target(call.getFunctionType(), target); });
+  template<typename Fn>
+  void for_each_caller(Function* function, Fn&& add) const
+  {
+    auto it = callers.find(function);
+
+    if(it != callers.end())
+      for_each(it->second, add);
+
+    if(indirect_callers.empty() ||
+      !function->hasFnAttribute(PONY_ATTR_NOALLOC) ||
+      !function->hasAddressTaken())
+      return;
+
+    FunctionType* fn_type = function->getFunctionType();
+    const DataLayout& layout = function->getParent()->getDataLayout();
+
+    for(const auto& [type, functions] : indirect_callers)
+    {
+      if(pony::can_be_target(type, fn_type, layout))
+        for_each(functions, add);
+    }
+  }
+};
+
+static ReverseCallGraph build_reverse_call_graph(Module& module)
+{
+  ReverseCallGraph graph;
+
+  for(Function& function : module)
+  {
+    if(function.isDeclaration() ||
+      !function.hasFnAttribute(PONY_ATTR_GENERATED))
+      continue;
+
+    if(function.hasFnAttribute(PONY_ATTR_NOALLOC))
+      graph.noalloc_fns.push_back(&function);
+
+    for(Instruction& inst : instructions(function))
+    {
+      auto* call = dyn_cast<CallBase>(&inst);
+
+      if(call == nullptr)
+        continue;
+
+      Attribute recorded = call->getFnAttr(PONY_ATTR_RECORDED_CALL);
+
+      if(recorded.isValid())
+        graph.recorded_callers[recorded.getValueAsString()].insert(&function);
+
+      if(Function* callee = called_function(*call))
+        graph.callers[callee].insert(&function);
+      else if(can_run_noalloc(*call))
+        graph.indirect_callers[call->getFunctionType()].insert(&function);
+    }
+  }
+
+  return graph;
 }
 
 // The module of a \noalloc\ function checks it, with what LTO finds out about
@@ -561,33 +710,13 @@ bool CallsToKeep::can_run_any(const CallBase& call) const
 //
 // Keep each \noalloc\ function that can run one of these too, because it can
 // have its code inlined.
-static CallsToKeep find_calls_to_keep(Module& module)
+static CallsToKeep find_calls_to_keep(Module& module,
+  const ReverseCallGraph& graph)
 {
-  DenseMap<Function*, SmallSetVector<Function*, 4>> callers;
-  MapVector<FunctionType*, SmallSetVector<Function*, 4>> indirect_callers;
   SmallSetVector<Function*, 16> work;
 
-  for(Function& function : module)
-  {
-    if(!function.hasFnAttribute(PONY_ATTR_GENERATED))
-      continue;
-
-    for(Instruction& inst : instructions(function))
-    {
-      auto* call = dyn_cast<CallBase>(&inst);
-
-      if(call == nullptr)
-        continue;
-
-      if(call->hasFnAttr(PONY_ATTR_RECORDED_CALL))
-        work.insert(&function);
-
-      if(Function* callee = called_function(*call))
-        callers[callee].insert(&function);
-      else if(can_run_noalloc(*call))
-        indirect_callers[call->getFunctionType()].insert(&function);
-    }
-  }
+  for(const auto& entry : graph.recorded_callers)
+    work.insert(entry.second.begin(), entry.second.end());
 
   CallsToKeep result;
   SmallPtrSet<Function*, 16> seen(work.begin(), work.end());
@@ -602,7 +731,12 @@ static CallsToKeep find_calls_to_keep(Module& module)
       continue;
     }
 
-    for(Function* caller : callers.lookup(function))
+    auto it = graph.callers.find(function);
+
+    if(it == graph.callers.end())
+      continue;
+
+    for(Function* caller : it->second)
     {
       if(seen.insert(caller).second)
         work.insert(caller);
@@ -611,14 +745,13 @@ static CallsToKeep find_calls_to_keep(Module& module)
 
   Checker checker(module);
 
-  for(Function& function : module)
+  for(Function* function : graph.noalloc_fns)
   {
     AllocInfo found = {};
 
-    if(function.hasAvailableExternallyLinkage() &&
-      function.hasFnAttribute(PONY_ATTR_NOALLOC) &&
-      checker.check(function, found))
-      result.functions.insert(&function);
+    if(function->hasAvailableExternallyLinkage() &&
+      checker.check(*function, found))
+      result.functions.insert(function);
   }
 
   work.insert(result.functions.begin(), result.functions.end());
@@ -635,19 +768,382 @@ static CallsToKeep find_calls_to_keep(Module& module)
   while(!work.empty())
   {
     Function* function = work.pop_back_val();
+    graph.for_each_caller(function, add);
+  }
 
-    for(Function* caller : callers.lookup(function))
-      add(caller);
+  return result;
+}
 
-    if(!function->hasFnAttribute(PONY_ATTR_NOALLOC))
-      continue;
+static bool type_contains_pointer(const Type* type)
+{
+  if(type->isPointerTy())
+    return true;
 
-    for(auto& [type, functions] : indirect_callers)
+  if(const auto* vec = dyn_cast<VectorType>(type))
+    return vec->getElementType()->isPointerTy();
+
+  if(const auto* arr = dyn_cast<ArrayType>(type))
+    return type_contains_pointer(arr->getElementType());
+
+  if(const auto* st = dyn_cast<StructType>(type))
+    return any_of(st->elements(), type_contains_pointer);
+
+  return false;
+}
+
+// Tracks whether a call argument in a checked function may hold a pointer to
+// an object allocated in that function or in a checked caller in this module,
+// so calls that could let HeapToStack move that object to the stack stay
+// inlineable.
+class LocalAllocFlow
+{
+public:
+  LocalAllocFlow(Checker& checker,
+    const SmallSetVector<Function*, 32>& checked) :
+    checker(checker), checked(checked) {}
+
+  void record_indirect_calls(Function& function)
+  {
+    for(Instruction& inst : instructions(function))
     {
-      if(can_find_target(type, function))
-        for_each(functions, add);
+      auto* call = dyn_cast<CallBase>(&inst);
+
+      if((call != nullptr) && (called_function(*call) == nullptr) &&
+        can_run_noalloc(*call))
+        indirect_calls[call->getFunctionType()].push_back(call);
     }
   }
+
+  void clear_cache()
+  {
+    known_clean.clear();
+    known_dirty.clear();
+  }
+
+  bool may_pass_local_object(const CallBase& call)
+  {
+    return any_of(call.args(), [&](const Use& arg) {
+      return may_carry(arg.get());
+    });
+  }
+
+private:
+  Checker& checker;
+  const SmallSetVector<Function*, 32>& checked;
+  MapVector<FunctionType*, SmallVector<const CallBase*, 4>> indirect_calls;
+  SmallPtrSet<const Value*, 32> known_clean;
+  SmallPtrSet<const Value*, 32> known_dirty;
+
+  static bool alloca_escapes_or_enqueue_stores(const AllocaInst* alloca_inst,
+    SmallVectorImpl<const Value*>& out_values)
+  {
+    SmallVector<const Value*, 8> ptr_work = {alloca_inst};
+    SmallPtrSet<const Value*, 8> seen_ptrs = {alloca_inst};
+
+    while(!ptr_work.empty())
+    {
+      const Value* ptr = ptr_work.pop_back_val();
+
+      for(const User* user : ptr->users())
+      {
+        if(isa<LoadInst>(user))
+          continue;
+
+        if(const auto* ii = dyn_cast<IntrinsicInst>(user))
+        {
+          if(ii->isLifetimeStartOrEnd())
+            continue;
+        }
+
+        if(isa<GetElementPtrInst>(user) || isa<BitCastInst>(user) ||
+          isa<AddrSpaceCastInst>(user))
+        {
+          if(seen_ptrs.insert(user).second)
+            ptr_work.push_back(user);
+          continue;
+        }
+
+        if(const auto* store = dyn_cast<StoreInst>(user))
+        {
+          if((store->getPointerOperand() == ptr) &&
+            (store->getValueOperand() != ptr))
+          {
+            out_values.push_back(store->getValueOperand());
+            continue;
+          }
+        }
+
+        return true;
+      }
+    }
+
+    return false;
+  }
+
+  bool may_carry(const Value* root)
+  {
+    SmallVector<const Value*, 32> work = {root};
+    SmallPtrSet<const Value*, 32> visited;
+
+    while(!work.empty())
+    {
+      const Value* value = work.pop_back_val();
+
+      if(!type_contains_pointer(value->getType()) || isa<Constant>(value) ||
+        known_clean.contains(value))
+        continue;
+
+      if(known_dirty.contains(value))
+      {
+        known_dirty.insert(root);
+        return true;
+      }
+
+      if(!visited.insert(value).second)
+        continue;
+
+      if(const auto* arg = dyn_cast<Argument>(value))
+      {
+        const Function* parent = arg->getParent();
+
+        if(parent->hasMetadata(PONY_MD_NOALLOC_VERSION))
+          continue;
+
+        unsigned idx = arg->getArgNo();
+
+        for(const User* user : parent->users())
+        {
+          const auto* cb = dyn_cast<CallBase>(user);
+
+          if((cb != nullptr) && (called_function(*cb) == parent) &&
+            checked.contains(const_cast<Function*>(cb->getFunction())) &&
+            (idx < cb->arg_size()))
+            work.push_back(cb->getArgOperand(idx));
+        }
+
+        if(!indirect_calls.empty() &&
+          parent->hasFnAttribute(PONY_ATTR_NOALLOC) &&
+          parent->hasAddressTaken())
+        {
+          FunctionType* fn_type = parent->getFunctionType();
+          const DataLayout& layout = parent->getParent()->getDataLayout();
+
+          for(const auto& [call_type, calls] : indirect_calls)
+          {
+            if(!pony::can_be_target(call_type, fn_type, layout))
+              continue;
+
+            for(const CallBase* cb : calls)
+            {
+              if(idx < cb->arg_size())
+                work.push_back(cb->getArgOperand(idx));
+            }
+          }
+        }
+
+        continue;
+      }
+
+      if(const auto* alloca_inst = dyn_cast<AllocaInst>(value))
+      {
+        if(alloca_escapes_or_enqueue_stores(alloca_inst, work))
+        {
+          known_dirty.insert(root);
+          return true;
+        }
+
+        continue;
+      }
+
+      if(const auto* load = dyn_cast<LoadInst>(value))
+      {
+        work.push_back(load->getPointerOperand());
+        continue;
+      }
+
+      if(isa<GetElementPtrInst>(value) || isa<AddrSpaceCastInst>(value) ||
+        isa<FreezeInst>(value) || (isa<BitCastInst>(value) &&
+        type_contains_pointer(cast<User>(value)->getOperand(0)->getType())))
+      {
+        work.push_back(cast<User>(value)->getOperand(0));
+        continue;
+      }
+
+      if(const auto* sel = dyn_cast<SelectInst>(value))
+      {
+        work.push_back(sel->getTrueValue());
+        work.push_back(sel->getFalseValue());
+        continue;
+      }
+
+      if(const auto* phi = dyn_cast<PHINode>(value))
+      {
+        for(const Use& incoming : phi->incoming_values())
+          work.push_back(incoming.get());
+        continue;
+      }
+
+      if(const auto* ins = dyn_cast<InsertValueInst>(value))
+      {
+        work.push_back(ins->getAggregateOperand());
+        work.push_back(ins->getInsertedValueOperand());
+        continue;
+      }
+
+      if(const auto* ext = dyn_cast<ExtractValueInst>(value))
+      {
+        work.push_back(ext->getAggregateOperand());
+        continue;
+      }
+
+      if(const auto* ins_elt = dyn_cast<InsertElementInst>(value))
+      {
+        work.push_back(ins_elt->getOperand(0));
+        work.push_back(ins_elt->getOperand(1));
+        continue;
+      }
+
+      if(const auto* ext_elt = dyn_cast<ExtractElementInst>(value))
+      {
+        work.push_back(ext_elt->getVectorOperand());
+        continue;
+      }
+
+      if(const auto* shuf = dyn_cast<ShuffleVectorInst>(value))
+      {
+        work.push_back(shuf->getOperand(0));
+        work.push_back(shuf->getOperand(1));
+        continue;
+      }
+
+      // A cross-package primitive constructor is a call before inlining.
+      if(const auto* cb = dyn_cast<CallBase>(value))
+      {
+        Function* callee = called_function(*cb);
+
+        if((callee == nullptr) || callee->isDeclaration() ||
+          !callee->hasFnAttribute(PONY_ATTR_GENERATED))
+        {
+          known_dirty.insert(root);
+          return true;
+        }
+
+        AllocInfo found = {};
+
+        if(checker.check(*callee, found) ||
+          checker.has_recorded_calls(*callee))
+        {
+          known_dirty.insert(root);
+          return true;
+        }
+
+        for(const Use& arg : cb->args())
+          work.push_back(arg.get());
+        continue;
+      }
+
+      known_dirty.insert(root);
+      return true;
+    }
+
+    known_clean.insert(visited.begin(), visited.end());
+    return false;
+  }
+};
+
+struct TargetReach
+{
+  SmallPtrSet<Function*, 8> noalloc_fns;
+  SmallPtrSet<Function*, 32> all_fns;
+};
+
+// Finds functions in `module` that reach any function in `targets` through
+// one or more PONY_ATTR_RECORDED_CALL hops.
+static TargetReach find_target_reaching_noalloc(Module& module,
+  const ReverseCallGraph& graph, const SmallVectorImpl<Function*>& targets)
+{
+  if(graph.recorded_callers.empty())
+    return {};
+
+  NamedMDNode* lists = module.getNamedMetadata(PONY_MD_CALL_TARGETS);
+
+  if(lists == nullptr)
+    return {};
+
+  StringMap<SmallSetVector<StringRef, 2>> symbol_to_lists;
+
+  for(const MDNode* node : lists->operands())
+  {
+    StringRef list_name = cast<MDString>(node->getOperand(0))->getString();
+
+    if(!graph.recorded_callers.contains(list_name))
+      continue;
+
+    for(unsigned i = 1; i < node->getNumOperands(); i += 2)
+    {
+      StringRef symbol = cast<MDString>(node->getOperand(i))->getString();
+      symbol_to_lists[symbol].insert(list_name);
+    }
+  }
+
+  SmallVector<Function*, 16> can_reach_work;
+  TargetReach result;
+  StringSet<> visited_lists;
+
+  auto enqueue_recorded_callers = [&](StringRef sym)
+  {
+    auto it = symbol_to_lists.find(sym);
+
+    if(it == symbol_to_lists.end())
+      return;
+
+    for(StringRef list_name : it->second)
+    {
+      if(!visited_lists.insert(list_name).second)
+        continue;
+
+      auto callers_it = graph.recorded_callers.find(list_name);
+
+      if(callers_it == graph.recorded_callers.end())
+        continue;
+
+      for(Function* caller : callers_it->second)
+      {
+        if(result.all_fns.insert(caller).second)
+          can_reach_work.push_back(caller);
+      }
+    }
+  };
+
+  for(Function* target : targets)
+    enqueue_recorded_callers(symbol_of(*target));
+
+  if(can_reach_work.empty())
+    return {};
+
+  auto add_caller = [&](Function* caller)
+  {
+    if(result.all_fns.insert(caller).second)
+      can_reach_work.push_back(caller);
+  };
+
+  while(!can_reach_work.empty())
+  {
+    Function* function = can_reach_work.pop_back_val();
+    graph.for_each_caller(function, add_caller);
+
+    if(function->hasFnAttribute(PONY_ATTR_VIRTUAL_TARGET))
+      enqueue_recorded_callers(symbol_of(*function));
+  }
+
+  for(Function* function : graph.noalloc_fns)
+  {
+    if(result.all_fns.contains(function))
+      result.noalloc_fns.insert(function);
+  }
+
+  if(result.noalloc_fns.empty())
+    return {};
 
   return result;
 }
@@ -662,6 +1158,151 @@ static Function* clone_local(Function* function, const Twine& suffix)
   return clone;
 }
 
+// Detaches the bodies of `imported_targets` from their external symbols so LTO
+// cannot inline those unversioned bodies (whose \noalloc\ calls are marked
+// noinline) at virtual calls instead of calling the defining module's version.
+static bool detach_imported_virtual_targets(
+  const SmallVectorImpl<Function*>& imported_targets)
+{
+  bool changed = false;
+
+  for(Function* F : imported_targets)
+  {
+    bool has_direct_call = any_of(F->users(), [&](const User* user) {
+      const auto* cb = dyn_cast<CallBase>(user);
+      return (cb != nullptr) && (called_function(*cb) == F) &&
+        (cb->getFunction() != F);
+    });
+
+    if(!has_direct_call)
+    {
+      F->deleteBody();
+      F->clearMetadata();
+      F->setComdat(nullptr);
+    }
+    else
+    {
+      split_imported_body(*F, ".noalloc_direct");
+    }
+
+    changed = true;
+  }
+
+  return changed;
+}
+
+// Rewrites calls in `checked` functions to helpers in `to_keep.on_the_way`
+// onto local copies so LTO can inline their \noalloc\ calls without affecting
+// unchecked callers. For helpers in `split_helpers`, keeps separate copies for
+// call sites that may pass a locally allocated object and those that do not,
+// so a caller that passes a local object does not keep the helper's \noalloc\
+// call inlineable for callers that do not.
+static bool clone_helpers_for_checked(const CallsToKeep& to_keep,
+  const SmallPtrSetImpl<Function*>& split_helpers,
+  SmallSetVector<Function*, 32>& checked, LocalAllocFlow& flow)
+{
+  DenseMap<Function*, Function*> clean_copies;
+
+  if(split_helpers.empty())
+  {
+    for(size_t i = 0; i < checked.size(); i++)
+    {
+      for(Instruction& inst : instructions(*checked[i]))
+      {
+        auto* call = dyn_cast<CallBase>(&inst);
+        Function* callee = (call != nullptr) ? called_function(*call) : nullptr;
+
+        if((callee == nullptr) || !to_keep.on_the_way.contains(callee))
+          continue;
+
+        Function*& copy = clean_copies[callee];
+
+        if(copy == nullptr)
+        {
+          copy = clone_local(callee, ".noalloc_copy");
+          checked.insert(copy);
+        }
+
+        call->setCalledOperand(copy);
+      }
+    }
+
+    return !clean_copies.empty();
+  }
+
+  struct PendingCall
+  {
+    CallBase* call;
+    Function* orig;
+  };
+
+  DenseMap<Function*, Function*> alloc_copies;
+  SmallVector<PendingCall, 32> pending;
+
+  auto collect_calls = [&](Function* function)
+  {
+    flow.record_indirect_calls(*function);
+
+    for(Instruction& inst : instructions(*function))
+    {
+      auto* call = dyn_cast<CallBase>(&inst);
+      Function* callee = (call != nullptr) ? called_function(*call) : nullptr;
+
+      if((callee != nullptr) && to_keep.on_the_way.contains(callee))
+        pending.push_back({call, callee});
+    }
+  };
+
+  for(Function* function : checked)
+    collect_calls(function);
+
+  for(;;)
+  {
+    SmallVector<std::pair<PendingCall, bool>, 16> rewrites;
+    SmallVector<PendingCall, 32> next_pending;
+
+    for(PendingCall p : pending)
+    {
+      bool can_split = split_helpers.contains(p.orig);
+      bool dirty = can_split && flow.may_pass_local_object(*p.call);
+      Function* copy = dirty ? alloc_copies.lookup(p.orig) :
+        clean_copies.lookup(p.orig);
+
+      if(called_function(*p.call) != copy)
+        rewrites.push_back({p, dirty});
+
+      if(can_split && !dirty)
+        next_pending.push_back(p);
+    }
+
+    pending = std::move(next_pending);
+
+    if(rewrites.empty())
+      break;
+
+    for(const auto& [p, dirty] : rewrites)
+    {
+      auto& map = dirty ? alloc_copies : clean_copies;
+      const char* suffix = dirty ? ".noalloc_alloc_copy" : ".noalloc_copy";
+      Function*& copy = map[p.orig];
+
+      if(copy == nullptr)
+      {
+        copy = clone_local(p.orig, suffix);
+
+        if(checked.insert(copy))
+          collect_calls(copy);
+      }
+
+      p.call->setCalledOperand(copy);
+    }
+
+    flow.clear_cache();
+  }
+
+  return !clean_copies.empty() || !alloc_copies.empty();
+}
+
 // Marks the calls that `to_keep` is about noinline, except in \noalloc\
 // functions. They call copies of the other functions on the way. Any other
 // function can run without a check. That includes one with
@@ -670,23 +1311,60 @@ static Function* clone_local(Function* function, const Twine& suffix)
 //
 // A function with that attribute can need the inlining to be free of
 // allocations. So it also gets a version where the calls can be inlined, as in
-// a \noalloc\ function. use_noalloc_versions decides which of the two
-// virtual calls run.
-static bool keep_calls(Module& module, const CallsToKeep& to_keep)
+// a \noalloc\ function. use_noalloc_versions selects which of the two virtual
+// calls run.
+//
+// A \noalloc\ function can reach a versioned local target (that can still
+// allocate or make a recorded call) or a detached imported target through one
+// or more recorded calls. Inside versions, \noalloc\ functions, and the helper
+// copies they call, mark calls to such \noalloc\ functions noinline when no
+// argument can hold a locally allocated object. Otherwise, inlining that
+// \noalloc\ function can devirtualize a call to a local target's original body
+// or leave a recorded call to a detached imported target inside a version
+// (which use_noalloc_versions rejects). Calls that may pass a locally
+// allocated object stay inlineable so HeapToStack can move that object to the
+// stack.
+static bool keep_calls(Module& module, const CallsToKeep& to_keep,
+  const ReverseCallGraph& graph)
 {
-  DenseMap<Function*, Function*> copies;
-  SmallPtrSet<Function*, 32> checked;
-  SmallVector<Function*, 16> work;
+  Checker checker(module);
+  SmallSetVector<Function*, 32> checked;
   SmallVector<Function*, 4> targets;
+  SmallVector<Function*, 4> imported_targets;
+  SmallVector<Function*, 4> protected_targets;
 
   for(Function& function : module)
   {
     if(!function.isDeclaration() && function.hasFnAttribute(PONY_ATTR_NOALLOC))
-      work.push_back(&function);
-    else if(is_only_virtual_target(&function) &&
-      to_keep.on_the_way.contains(&function))
-      targets.push_back(&function);
+    {
+      checked.insert(&function);
+    }
+    else if(to_keep.on_the_way.contains(&function) && has_own_check(function))
+    {
+      AllocInfo found = {};
+      bool may_need_version = checker.check(function, found) ||
+        checker.has_recorded_calls(function);
+
+      if(is_only_virtual_target(&function))
+      {
+        targets.push_back(&function);
+
+        if(may_need_version)
+          protected_targets.push_back(&function);
+      }
+      else if(function.hasAvailableExternallyLinkage() && may_need_version)
+      {
+        imported_targets.push_back(&function);
+        protected_targets.push_back(&function);
+      }
+    }
   }
+
+  TargetReach target_reach;
+
+  if(!protected_targets.empty())
+    target_reach = find_target_reaching_noalloc(module, graph,
+      protected_targets);
 
   SmallVector<GlobalValue*, 4> versions;
 
@@ -696,39 +1374,26 @@ static bool keep_calls(Module& module, const CallsToKeep& to_keep)
     version->setMetadata(PONY_MD_NOALLOC_VERSION,
       MDNode::get(module.getContext(), ValueAsMetadata::get(target)));
     versions.push_back(version);
-    work.push_back(version);
+    checked.insert(version);
   }
 
   // Nothing calls them, so LTO would delete them.
   if(!versions.empty())
     appendToCompilerUsed(module, versions);
 
-  while(!work.empty())
+  LocalAllocFlow flow(checker, checked);
+  bool changed = !versions.empty();
+  changed |= clone_helpers_for_checked(to_keep, target_reach.all_fns, checked,
+    flow);
+
+  auto mark_noinline = [&](CallBase& call)
   {
-    Function* function = work.pop_back_val();
-    checked.insert(function);
+    call.removeFnAttr(Attribute::AlwaysInline);
+    call.setIsNoInline();
+    changed = true;
+  };
 
-    for(Instruction& inst : instructions(*function))
-    {
-      auto* call = dyn_cast<CallBase>(&inst);
-      Function* callee = (call != nullptr) ? called_function(*call) : nullptr;
-
-      if((callee == nullptr) || !to_keep.on_the_way.contains(callee))
-        continue;
-
-      Function*& copy = copies[callee];
-
-      if(copy == nullptr)
-      {
-        copy = clone_local(callee, ".noalloc_copy");
-        work.push_back(copy);
-      }
-
-      call->setCalledOperand(copy);
-    }
-  }
-
-  bool changed = !copies.empty() || !versions.empty();
+  CallTargetMatcher keep_matcher(to_keep.functions, module.getDataLayout());
 
   for(Function& function : module)
   {
@@ -740,15 +1405,31 @@ static bool keep_calls(Module& module, const CallsToKeep& to_keep)
       auto* call = dyn_cast<CallBase>(&inst);
 
       if((call != nullptr) && !call->isNoInline() &&
-        to_keep.can_run_any(*call))
+        keep_matcher.can_run_any(*call))
+        mark_noinline(*call);
+    }
+  }
+
+  if(!target_reach.noalloc_fns.empty())
+  {
+    CallTargetMatcher target_matcher(target_reach.noalloc_fns,
+      module.getDataLayout());
+
+    for(Function* function : checked)
+    {
+      for(Instruction& inst : instructions(*function))
       {
-        call->removeFnAttr(Attribute::AlwaysInline);
-        call->setIsNoInline();
-        changed = true;
+        auto* call = dyn_cast<CallBase>(&inst);
+
+        if((call != nullptr) && !call->isNoInline() &&
+          target_matcher.can_run_any(*call) &&
+          !flow.may_pass_local_object(*call))
+          mark_noinline(*call);
       }
     }
   }
 
+  changed |= detach_imported_virtual_targets(imported_targets);
   return changed;
 }
 
@@ -830,9 +1511,14 @@ PreservedAnalyses KeepNoAllocCalls::run(Module &M, ModuleAnalysisManager &)
   SmallPtrSet<FunctionType*, 8> types;
   SmallPtrSet<FunctionType*, 8> noalloc_types;
   SmallVector<Function*, 16> work;
+  bool has_noalloc_def = false;
 
   for(auto &F : M)
   {
+    if(!F.isDeclaration() && F.hasFnAttribute(PONY_ATTR_GENERATED) &&
+      F.hasFnAttribute(PONY_ATTR_NOALLOC))
+      has_noalloc_def = true;
+
     // An imported function is checked in its own module.
     if(!F.isDeclarationForLinker() && has_own_check(F) &&
       seen.insert(&F).second)
@@ -910,14 +1596,6 @@ PreservedAnalyses KeepNoAllocCalls::run(Module &M, ModuleAnalysisManager &)
       {
         if(seen.insert(callee).second)
           work.push_back(callee);
-
-        // ThinLTO drops the body of an imported function before NoAllocCheck
-        // runs.
-        if(callee->hasAvailableExternallyLinkage())
-        {
-          make_local(*callee);
-          changed = true;
-        }
       } else if(!is_codegen_non_alloc_function(callee->getName())) {
         CB->setIsNoInline();
         changed = true;
@@ -925,10 +1603,34 @@ PreservedAnalyses KeepNoAllocCalls::run(Module &M, ModuleAnalysisManager &)
     }
   }
 
-  CallsToKeep to_keep = find_calls_to_keep(M);
+  if(has_noalloc_def)
+  {
+    ReverseCallGraph graph = build_reverse_call_graph(M);
+    CallsToKeep to_keep = find_calls_to_keep(M, graph);
 
-  if(!to_keep.functions.empty())
-    changed |= keep_calls(M, to_keep);
+    if(!to_keep.functions.empty())
+      changed |= keep_calls(M, to_keep, graph);
+  }
+
+  // ThinLTO drops the body of an imported function before NoAllocCheck runs.
+  // Run after find_calls_to_keep and keep_calls, which inspect
+  // available_externally linkage and detach imported virtual targets first.
+  SmallVector<Function*, 16> to_localize;
+
+  for(Function& F : M)
+  {
+    if(F.hasAvailableExternallyLinkage() && seen.contains(&F) &&
+      F.hasFnAttribute(PONY_ATTR_GENERATED) &&
+      !F.hasFnAttribute(PONY_ATTR_NOALLOC) &&
+      !F.hasFnAttribute(PONY_ATTR_NEEDS_FFI))
+      to_localize.push_back(&F);
+  }
+
+  for(Function* F : to_localize)
+  {
+    make_local(*F);
+    changed = true;
+  }
 
   if(hold)
     changed |= hold_functions(M);
