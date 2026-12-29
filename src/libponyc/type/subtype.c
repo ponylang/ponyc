@@ -3894,11 +3894,10 @@ static bool one_choice_fails(ast_t* sub, ast_t* super, check_cap_t check_cap,
 // `sub`, the result is true. Without `combine_caps`, it is false if no value
 // can have the type `sub`.
 //
-// Without `combine_caps`, values_of in type/typeparam.c has to leave out the
-// same choices, for the type of a value that goes out of an iftype. A choice
-// that only one of the two leaves out makes a value fit a type on one side of
-// the iftype and not on the other. A value is never compared with
-// `combine_caps`.
+// Without `combine_caps`, values_both in type/typeparam.c has to leave out each
+// choice that this does, for the type of a value that goes out of an iftype.
+// Otherwise the value fits a type inside the iftype and not outside. A value is
+// never compared with `combine_caps`.
 static bool distributed_isect_sub_x(ast_t* sub, ast_t* super,
   check_cap_t check_cap, bool combine_caps, bool* checked, pass_opt_t* opt)
 {

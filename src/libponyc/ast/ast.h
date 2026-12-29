@@ -212,6 +212,7 @@ enum
   // On a TK_ISECTTYPE, it's AST_FLAG_ALIASED_SUBJECT.
   // On a TK_TYPEPARAM, it's AST_FLAG_DEPENDENT_NARROWING.
   // On a TK_ARROW, it's AST_FLAG_RECORDED_STEPS.
+  // On a TK_UNIONTYPE, it's AST_FLAG_EACH_CAP.
   AST_FLAG_MAY_BREAK_VALUE = 0x4000000,
   // On a TK_ISECTTYPE with AST_FLAG_MODIFIED_SUBJECT around the copy of a right
   // side: it records a `!` on the subject. Without this flag, it records a `^`.
@@ -228,6 +229,10 @@ enum
   // On a TK_ARROW only: the program didn't write this viewpoint. The compiler
   // made it, as `ref->T`, to record steps on T. See viewpoint_recorded_type.
   AST_FLAG_RECORDED_STEPS = AST_FLAG_MAY_BREAK_VALUE,
+  // On a TK_UNIONTYPE in the supertype of a dependent narrowing only: it stands
+  // for one type with a set of capabilities that has no name, with a member for
+  // each capability. See undo_change in typeparam.c.
+  AST_FLAG_EACH_CAP = AST_FLAG_MAY_BREAK_VALUE,
   // Loop part has a reachable continue.
   // On what a local reference refers to, and on a method, the bit is
   // AST_FLAG_CONSUMED. On a type or a TK_TYPEARGS, it's AST_FLAG_BUILT_TYPE.
