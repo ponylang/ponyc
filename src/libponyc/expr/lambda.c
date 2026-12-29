@@ -2181,9 +2181,10 @@ static void refer_to_capture(pass_opt_t* opt, ast_t* ast, ast_t* c_id,
 // Whether `name`, used at `site`, is something the literal, or a literal
 // nested in it, defines. If not, sets `renamed` to whether it is also a field
 // of the literal that isn't visible at `site`, so that a capture of it needs
-// another name.
+// another name. `replaced` is whether the caller gives the use another name in
+// any case.
 static bool literal_defines(pass_opt_t* opt, capture_scan_t* scan, ast_t* site,
-  const char* name, bool* renamed)
+  const char* name, bool replaced, bool* renamed)
 {
   ast_t* def = ast_get(site, name);
   *renamed = is_current_or_later_field(scan, def);
@@ -2191,7 +2192,15 @@ static bool literal_defines(pass_opt_t* opt, capture_scan_t* scan, ast_t* site,
   if((def != NULL) && !*renamed)
     return true;
 
-  if(scan->in_nested_literal && literal_declares_at(opt, site, NULL, name))
+  // If a capture keeps the name and a local has it too, the scope pass reports
+  // that. It can't if the use gets another name. In a shared `match` body, such
+  // a use isn't captured if one of the cases declares the name, and a copy that
+  // needs the outer variable is then an error.
+  shared_body_t shared = (replaced || *renamed) ? SHARED_BODY_ANY_CASE :
+    SHARED_BODY_EVERY_CASE;
+
+  if(scan->in_nested_literal && literal_declares_at(opt, site, NULL, name,
+    shared))
     return true;
 
   // An inherited method blocks capturing, as a declared one does.
@@ -2314,22 +2323,22 @@ static bool capture_by_name(pass_opt_t* opt, capture_scan_t* scan,
     (comparable && !is_comparable_variable(opt, ctx, refdef, name))))
     return true;
 
-  bool renamed;
-
-  if(literal_defines(opt, scan, ast, name, &renamed))
-    return true;
-
   // A variable that a field initialiser consumes is a parameter of create,
   // not a field. The initialisers use the parameter. A method can't.
   const char* nice = ast_nice_name(ast_child(ast));
   ast_t* consumed = consuming_capture_param(opt, scan, nice);
+  bool replaced = (consumed != NULL) && (scan->init_field != NULL);
+  bool renamed;
+
+  if(literal_defines(opt, scan, ast, name, replaced, &renamed))
+    return true;
 
   if(consumed != NULL)
   {
     if(scan->reporting_comparable)
       return true;
 
-    if(scan->init_field != NULL)
+    if(replaced)
     {
       refer_to_capture(opt, ast, ast_child(consumed), nice);
       return true;
@@ -2458,7 +2467,7 @@ static bool refer_to_consumed_path(pass_opt_t* opt, capture_scan_t* scan,
   // its first name.
   bool renamed;
 
-  if(literal_defines(opt, scan, root_id, ast_name(root_id), &renamed))
+  if(literal_defines(opt, scan, root_id, ast_name(root_id), true, &renamed))
     return false;
 
   BUILD(ref, ast_parent(root_id),
@@ -3531,7 +3540,8 @@ static bool lambda_name_captures_outer(pass_opt_t* opt, ast_t* lambda,
   if(is_name_dontcare(name) || (name == stringtab(opt->strtab, "create")))
     return false;
 
-  if(literal_declares_at(opt, site, ast_parent(lambda), name))
+  if(literal_declares_at(opt, site, ast_parent(lambda), name,
+    SHARED_BODY_EVERY_CASE))
     return false;
 
   ast_t* refdef = ast_get(lambda, name);
