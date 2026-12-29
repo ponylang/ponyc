@@ -646,7 +646,8 @@ static ast_t* ffi_param_type(pass_opt_t* opt, ast_t* call, ast_t* args,
 // expression depends on this, has_own_type (expr/call.c) must be false for it,
 // or a named argument can go to the wrong parameter without an error. The
 // exception is a control-flow expression: args_type_safe checks the type that
-// its branches form without the expected type (newref_recovered = false).
+// its branches form without the expected type (value_type_safe without a
+// target).
 // visit_before_type (expr/infer.c) must stop at any expression whose type
 // depends on this, or a valid argument in a constructor can be an error.
 static ast_t* antecedent_type(pass_opt_t* opt, ast_t* ast, bool* is_recovered,

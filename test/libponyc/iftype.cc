@@ -11819,6 +11819,202 @@ TEST_F(IftypeTest, UnsafeWriteToTupleOfFields)
 }
 
 
+static std::string field_write(const char* write, const char* cap)
+{
+  return
+    "class Foo\n"
+    "  new ref create() => None\n"
+    "class Bar\n"
+    "  new ref create() => None\n"
+    "type OrNone[A: Any #any] is (A | None)\n"
+    "class G[A: Any #any, B: Any #any]\n"
+    "  var a: (A | None) = None\n"
+    "  var ab: (A | B | None) = None\n"
+    "  var ar: (A | Foo ref | None) = None\n"
+    "  var alias: OrNone[A] = None\n"
+    "class H\n"
+    "  var m: (Foo tag | String ref) = Foo\n"
+    "  var t: Foo tag = Foo\n"
+    "  var tv: (Foo trn | Foo val) = recover val Foo end\n"
+    "primitive P\n"
+    "  fun f[A: Any #any, B: Any #any](g: G[A, B] " + std::string(cap) +
+    ",\n"
+    "    h: H " + cap + ", c: Bool, r: Foo ref, t: Foo tag, v: Foo val,\n"
+    "    b: Bar ref, u: ((Foo ref, U8) | (String ref, U8)), x: Foo trn) ?\n"
+    "  =>\n"
+    "    " + write + "\n"
+    "    if c then error end\n";
+}
+
+
+TEST_F(IftypeTest, SafeWriteToField)
+{
+  const char* writes[] =
+  {
+    // The branch is a Foo tag.
+    "g.a = iftype A <: Foo tag then (if c then r else t end) else error end",
+    "h.m = iftype A <: U8 then (if c then r else t end) else t end",
+    "(g.a) = iftype A <: Foo tag then None; if c then r else t end "
+      "else error end",
+    // The condition makes the type of the field sendable in the branch.
+    "g.a = iftype A <: Foo tag then r else None end",
+    "g.a = iftype A <: Foo tag then if c then r else error end else None end",
+    "g.a = iftype A <: Bar tag then b elseif A <: Foo tag then r "
+      "else None end",
+    "g.a = iftype A <: Foo tag then (iftype A <: Foo tag then r else t end) "
+      "else None end",
+    "g.a = iftype A <: Foo #any then (iftype A <: Foo tag then r "
+      "else None end) else None end",
+    "g.a = iftype A <: Foo tag then (iftype B <: U8 then None else r end) "
+      "else None end",
+    "g.ab = iftype A <: Foo tag then (iftype B <: Bar tag then r "
+      "else None end) else None end",
+    "g.alias = iftype A <: Foo tag then r else None end",
+    // The inner then branch never runs.
+    "g.a = iftype A <: Foo tag then (iftype A <: Foo ref then r "
+      "elseif A <: Foo tag then t else None end) else None end",
+    // The type of the field is sendable without a narrowing.
+    "h.t = iftype A <: U8 then r else t end",
+    // The value of the if is a Foo tag.
+    "h.m = if c then (iftype A <: U8 then r else t end) else t end",
+    // The constructor call recovers to a val.
+    "h.tv = Foo",
+    "h.tv = if c then Foo else v end",
+    "h.tv = match c | true => Foo else v end",
+    "h.tv = while c do if c then break Foo end; v else v end",
+    "h.tv = if c then Foo else consume x end",
+    "h.tv = iftype A <: U8 then Foo else v end",
+    "h.tv = iftype A <: U8 then (if c then Foo else v end) else v end",
+    "h.tv = if c then (iftype A <: U8 then Foo else v end) else v end",
+
+    "(g.a, let n: U8) = iftype A <: Foo tag then (r, 1) else (None, 2) end",
+    "(g.a, let n: U8) = iftype A <: Foo tag then "
+      "(if c then (r, 1) else (t, 1) end) else (None, 2) end",
+    "(h.m, let n: U8) = if c then (r, 1) else (t, 1) end",
+    "(h.m, let n: U8) = iftype A <: U8 then "
+      "(if c then (r, 1) else (t, 1) end) else (t, 1) end",
+    "(h.t, (g.a, _)) = iftype A <: Foo tag then (r, (r, r)) "
+      "else (t, (None, r)) end",
+    "(h.m, h.t) = iftype A <: U8 then (t, r) else (v, t) end"
+  };
+
+  for(const char* cap : {"iso", "trn"})
+  {
+    for(const char* write : writes)
+    {
+      std::string src = field_write(write, cap);
+      SCOPED_TRACE(src);
+      TearDown();
+      SetUp();
+      DO(test_compile(src.c_str(), "expr"));
+    }
+  }
+}
+
+
+TEST_F(IftypeTest, UnsafeWriteToField)
+{
+  // `note` is true if only the type of the whole iftype is safe.
+  struct
+  {
+    const char* write;
+    bool note;
+  } cases[] =
+  {
+    // If A is a Foo ref, the field gets r as a Foo ref.
+    {"g.alias = iftype A <: Foo ref then r else None end", false},
+    {"g.a = iftype A <: Foo ref then r elseif A <: Foo tag then t "
+      "else None end", false},
+    {"g.a = iftype A <: Foo tag then t elseif A <: Foo ref then r "
+      "else None end", false},
+    {"g.a = iftype A <: Foo ref then (if c then r else error end) "
+      "else None end", false},
+    {"g.a = iftype A <: Foo #any then (iftype A <: Foo ref then r "
+      "else None end) else None end", false},
+    // If the value is an iftype, its branches never count as one type.
+    {"h.m = iftype A <: U8 then r else t end", true},
+    {"h.m = iftype A <: U8 then t else r end", true},
+    {"h.m = iftype A <: U8 then (iftype A <: U16 then r else t end) else t end",
+      true},
+    {"h.m = iftype A <: U8 then t elseif A <: U16 then r else t end", true},
+    // The condition doesn't narrow the type of the field in the else branch.
+    {"g.ar = iftype A <: Foo tag then None else r end", false},
+    {"g.ar = iftype A <: Foo tag then None elseif A <: Bar tag then r "
+      "else None end", false},
+    // B can be anything.
+    {"g.ab = iftype A <: Foo tag then r else None end", false},
+    // The value of the if has to fit the field without the condition.
+    {"g.ar = if c then (iftype A <: Foo tag then r else None end) "
+      "else None end", false},
+
+    {"(g.a, let n: U8) = iftype A <: Foo ref then (r, 1) else (None, 2) end",
+      false},
+    {"(h.m, let n: U8) = iftype A <: U8 then (r, 1) else (t, 2) end", true},
+    {"(h.m, let n: U8) = iftype A <: U8 then u else (t, 1) end", false},
+    {"(h.m, h.t) = iftype A <: U8 then (r, r) else (v, t) end", false},
+    {"(h.t, (g.a, _)) = iftype A <: Foo ref then (r, (r, r)) "
+      "else (t, (None, r)) end", false}
+  };
+
+  for(const char* cap : {"iso", "trn"})
+  {
+    for(auto& test : cases)
+    {
+      std::string src = field_write(test.write, cap);
+      SCOPED_TRACE(src);
+      TearDown();
+      SetUp();
+      TEST_ERROR(src.c_str(), "not safe to write right side to left side");
+
+      bool note = false;
+
+      for(errormsg_t* f = errors_get_first(opt.check.errors)->frame; f != NULL;
+        f = f->frame)
+      {
+        if(strstr(f->msg, "every branch of an iftype must be safe") != NULL)
+          note = true;
+      }
+
+      EXPECT_EQ(test.note, note);
+    }
+  }
+
+  std::string joined = field_write(
+    "h.m = iftype A <: U8 then r else t end", "iso");
+  TEST_ERROR_FRAME(joined.c_str(),
+    "not safe to write right side to left side",
+    "every branch of an iftype must be safe to write. To write this value "
+    "with the right side type, assign it to a local first");
+
+  // Everything is safe to write to a ref.
+  for(auto& test : cases)
+  {
+    std::string src = field_write(test.write, "ref");
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    DO(test_compile(src.c_str(), "expr"));
+  }
+}
+
+
+TEST_F(IftypeTest, WriteToTupleFromIntersectionOfTuples)
+{
+  // The type of i has an error. The write is still checked, one branch at a
+  // time.
+  const char* src =
+    "class Foo\n"
+    "class G[A: Any #any]\n"
+    "  var a: (A | None) = None\n"
+    "primitive P\n"
+    "  fun f[A: Any #any](g: G[A] iso, i: ((Foo ref, U8) & (Foo tag, U8))) =>\n"
+    "    (g.a, let n: U8) = iftype A <: Foo tag then i else (None, 2) end";
+
+  TEST_ERROR(src, "is a tuple type, so it can't be a member of an intersection "
+    "type");
+}
+
+
 TEST_F(IftypeTest, ArgumentWithSafeDeclaredType)
 {
   // The value goes to a tag, and each branch is a val.

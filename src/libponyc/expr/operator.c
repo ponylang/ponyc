@@ -1297,9 +1297,10 @@ static void free_assign_types(ast_t* fl_type, ast_t* wl_type,
   ast_free_unattached(recovered_left_type);
 }
 
-static bool safe_to_write_target(ast_t* left, ast_t* type, pass_opt_t* opt)
+static bool safe_to_write_target(ast_t* left, ast_t* target, ast_t* type,
+  pass_opt_t* opt)
 {
-  return safe_to_move(left, type, WRITE, opt);
+  return safe_to_move(left, target, type, WRITE, opt);
 }
 
 // The type that `ast` would have if `this` was ref, when `ast` is `this` or a
@@ -1356,17 +1357,16 @@ static bool writable_through_ref_this(pass_opt_t* opt, ast_t* ast)
 }
 
 // Whether a value of type `type` would be safe to write to the field that the
-// TK_FVARREF `ast` names if `this` was ref.
-static bool safe_to_write_through_ref_this(ast_t* ast, ast_t* type,
-  pass_opt_t* opt)
+// TK_FVARREF `ast` names, which has type `target`, if `this` was ref.
+static bool safe_to_write_through_ref_this(ast_t* ast, ast_t* target,
+  ast_t* type, pass_opt_t* opt)
 {
-  AST_GET_CHILDREN(ast, origin, field);
-  ast_t* o_type = type_through_ref_this(opt, origin);
+  ast_t* o_type = type_through_ref_this(opt, ast_child(ast));
 
   if(o_type == NULL)
     return false;
 
-  bool ok = safe_to_move_field(o_type, ast_type(field), type, WRITE, opt);
+  bool ok = safe_to_move_field(o_type, target, type, WRITE, opt);
   ast_free_unattached(o_type);
   return ok;
 }
@@ -1621,7 +1621,7 @@ bool expr_assign(pass_opt_t* opt, ast_t* ast)
 
         if(strcmp(ast_name(ast_childidx(fn, 1)), "_final") == 0)
           advice = ", and a _final method must be box";
-        else if(value_type_safe(opt, right, r_type, true,
+        else if(value_type_safe(opt, right, r_type, fl_type,
           safe_to_write_through_ref_this, unwrapped_left))
           advice = ". If you are trying to change state in a function use fun "
             "ref";
@@ -1640,13 +1640,7 @@ bool expr_assign(pass_opt_t* opt, ast_t* ast)
     return false;
   }
 
-  // For a tuple of targets, safe_to_move needs a type that destructures. The
-  // type of the whole value does, but the type of one branch might not.
-  bool ok_safe = (ast_id(unwrapped_left) == TK_TUPLE) ?
-    safe_to_write_target(left, r_type, opt) :
-    value_type_safe(opt, right, r_type, true, safe_to_write_target, left);
-
-  if(!ok_safe)
+  if(!value_type_safe(opt, right, r_type, fl_type, safe_to_write_target, left))
   {
     ast_error(opt->check.errors, ast,
       "not safe to write right side to left side");
@@ -1662,6 +1656,13 @@ bool expr_assign(pass_opt_t* opt, ast_t* ast)
         "left side type: %s",
         ast_print_type(ast_type(ast_child(unwrapped_left)), opt->strtab));
     }
+
+    if(!retyped && (iftype_of_value(right) != NULL) &&
+      safe_to_write_target(left, fl_type, r_type, opt))
+      ast_error_continue(opt->check.errors, right,
+        "every branch of an iftype must be safe to write. To write this value "
+        "with the right side type, assign it to a local first");
+
     free_assign_types(fl_type, wl_type, recovered_left_type);
     return false;
   }

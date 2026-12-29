@@ -325,29 +325,35 @@ ast_t* iftype_taken_branch_value(deferred_reification_t* reify, ast_t* value,
 
 /**
  * A check of `type`, the type of a value, against `context`, such as whether
- * the value is safe to write into a receiver of type `context`.
+ * the value is safe to write into a receiver of type `context`. `target` is as
+ * for value_type_safe. `type` can be NULL if `target` isn't. The check then
+ * passes only if every value that fits `target` is safe.
  */
-typedef bool (*value_type_check_t)(ast_t* context, ast_t* type,
+typedef bool (*value_type_check_t)(ast_t* context, ast_t* target, ast_t* type,
   pass_opt_t* opt);
 
 /**
- * Whether `value`, of type `type`, passes `check`. A control-flow expression
- * passes when its type passes, or when every non-jumping value-producing branch
- * (and loop break value) passes. A branch with no type is ignored if an error
- * is already reported. A branch's type can be more precise than the declared
- * type that the control expression was given.
+ * Whether `value`, of type `type`, passes `check`. For a control-flow
+ * expression other than an iftype, the type that its branches form has to pass,
+ * or else every non-jumping value-producing branch (and loop break value). A
+ * branch with no type is ignored if an error is already reported.
  *
- * `newref_recovered` is whether constructor calls in the branches count as
- * recovered to the capability of the declared type. If it is true, the type of
- * the control-flow expression is `type`. Pass false for an argument written in
- * a call: by the language's rules, the receiver is recovered first, so the
- * argument still has the capability that its constructor gives. Its type is
- * then the one that its branches form without the parameter's type. If they
- * don't form a valid type, each branch has to pass. The type of an iftype
- * doesn't count for an argument: each of its branches has to pass on its own.
+ * If `value` is an iftype, the type of the whole iftype doesn't count: every
+ * branch has to pass on its own.
+ *
+ * `target` is the declared type of the left side of an assignment. If the left
+ * side is a tuple, `target` is a tuple type. The value has to fit `target`. In
+ * each branch of an iftype, `check` gets `target` with the narrowings of that
+ * branch. The narrowings of an iftype inside another control-flow expression
+ * don't count. A constructor call counts with the capability that it recovers
+ * to for `target`, but not if it's an element of a tuple.
+ *
+ * `target` is NULL for an argument written in a call. By the language's rules,
+ * the receiver is recovered before the constructor calls in an argument are, so
+ * those have the capability that the constructor gives.
  */
 bool value_type_safe(pass_opt_t* opt, ast_t* value, ast_t* type,
-  bool newref_recovered, value_type_check_t check, ast_t* context);
+  ast_t* target, value_type_check_t check, ast_t* context);
 
 /**
  * value_type_safe for an element of a tuple that is an argument. An iftype in a
