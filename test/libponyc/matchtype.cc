@@ -4738,6 +4738,121 @@ TEST_F(MatchTypeTest, CantTakeTypeParameterThatCanBeUnsafeTupleOutOfAnyIso)
   }
 }
 
+TEST_F(MatchTypeTest, TypeParameterInTwoElementsOfTuplePattern)
+{
+  struct Case
+  {
+    const char* typeparams;
+    const char* operand;
+    const char* pattern;
+    const char* condition;
+    bool ok;
+  };
+
+  static const Case cases[] =
+  {
+    // T can be (C ref | C val), so one element can be a C ref and the other one
+    // a C val.
+    {"T: (C ref | C val)", "Any iso", "(let a: T, let b: T)", "", false},
+    {"T: Named #read", "Any iso", "(let a: T, let b: T)", "", false},
+    {"T: Named #read", "Any trn", "(let a: T, let b: T)", "", false},
+    {"T: Named #alias", "Any iso", "(let a: T, let b: T)", "", false},
+    {"T: Named #any", "Any iso", "(let a: T!, let b: T!)", "", false},
+    {"T: (Named #read & Other #read)", "Any iso", "(let a: T, let b: T)", "",
+      false},
+    {"T: C #read, U: (T | None)", "Any iso", "(let a: U, let b: U)", "",
+      false},
+    {"T: Named #read", "Any iso", "let a: Two[T]", "", false},
+    {"T: Named #read", "Any iso", "(let a: this->T, let b: this->T)", "",
+      false},
+    {"T: C #read, U: Named #read", "Any iso", "(let a: T->U, let b: T->U)", "",
+      false},
+
+    // A union has no constructor, so T can only be one type here.
+    {"T: C #read", "Any iso", "(let a: T, let b: T)", "", true},
+    {"T: Make #read", "Any iso", "(let a: T, let b: T)", "", true},
+    {"T: (Named #read & Make #read)", "Any iso", "(let a: T, let b: T)", "",
+      true},
+    {"T: C #read, U: T", "Any iso", "(let a: T, let b: U)", "", true},
+    {"T: C #read", "Any iso", "(let a: this->T, let b: this->T)", "", true},
+    {"T: C #read", "Any iso", "(let a: T->Named, let b: T)", "", true},
+
+    // `this` has one capability.
+    {"T", "Any iso", "(let a: this->C, let b: this->C)", "", true},
+
+    // Two of these capabilities can always refer to the same object.
+    {"T: Named #share", "Any iso", "(let a: T, let b: T)", "", true},
+    {"T: Named ref", "Any iso", "(let a: T, let b: T)", "", true},
+    {"T: (C ref | C box)", "Any iso", "(let a: T, let b: T)", "", true},
+    {"T: Named #read", "Any iso", "(let a: T, let b: C tag)", "", true},
+    {"T: Named #read", "Any iso", "(let a: T, _)", "", true},
+
+    // T can still be a union in a branch that knows more about it.
+    {"T: Any #read", "Any iso", "(let a: T, let b: T)", "T <: C #read", false},
+    {"T: Named #read", "Any iso", "(let a: T, let b: T)", "T <: C val", true},
+    {"T: Named #read", "Any iso", "(let a: T, let b: T)", "T <: Named #share",
+      true},
+    {"T: C #any", "Any iso", "(let a: T, let b: T)", "T <: C #read", true},
+
+    // T has the capability of U in these branches, and U can only be one type.
+    {"T: Named #read, U: C #read", "Any iso", "(let a: T, let b: T)", "T <: U",
+      true},
+    {"T: Named #read, U: C #read", "Any iso", "(let a: T, let b: T)",
+      "T <: (U & Other #read)", true},
+    {"T: Named #read, U: C #read", "Any iso", "(let a: T, let b: T)",
+      "T <: Id[U]", true},
+    {"T: Named #read, U: C #read, V: Named #read", "Any iso",
+      "(let a: T, let b: T)", "(T, V) <: (V, U)", true},
+
+    // Both can be the same union.
+    {"T: Named #read, U: Named #read", "Any iso", "(let a: T, let b: T)",
+      "T <: U", false},
+    {"T: Named #read, U: Named #read", "Any iso", "(let a: T, let b: T)",
+      "(T, U) <: (U, T)", false},
+    {"T: Named #read, U: C #read", "Any iso", "(let a: T, let b: T)",
+      "T <: (U | C ref)", false}
+  };
+
+  for(const auto& c : cases)
+  {
+    std::string match = std::string("match consume x | ") + c.pattern +
+      " => None end";
+
+    if(c.condition[0] != '\0')
+      match = std::string("iftype ") + c.condition + " then " + match + " end";
+
+    std::string src =
+      "interface Named\n"
+      "  fun box name(): U8\n"
+      "interface Other\n"
+      "  fun box other(): U8\n"
+      "trait Make\n"
+      "  new create()\n"
+      "class C is Make\n"
+      "  new create() => None\n"
+      "  fun name(): U8 => 0\n"
+      "  fun other(): U8 => 0\n"
+      "type Two[X: Any #any] is (X, X)\n"
+      "type Id[X: Any #any] is X\n"
+      "class P\n"
+      "  fun f[" + std::string(c.typeparams) + "](x: " + c.operand + ") =>\n"
+      "    " + match + "\n"
+      "actor Main\n"
+      "  new create(env: Env) => None";
+
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+
+    if(c.ok)
+    {
+      TEST_COMPILE(src.c_str());
+    } else {
+      TEST_ERRORS_1(src.c_str(), "this capture violates capabilities");
+    }
+  }
+}
+
 TEST_F(MatchTypeTest, CanTakeTypeParameterThatCanOnlyBeSafeTupleOutOfAnyIso)
 {
   static const typeparam_tuple_case_t cases[] =

@@ -121,9 +121,10 @@ void matchtype_drop_results(ast_t* root);
 
 /**
  * Whether two distinct references with types `a` and `b` can refer to the
- * same object, for every capability each can have. A type parameter or `this`
- * that appears in both types takes the same capability in each. Returns false
- * when a capability can't be determined.
+ * same object, for every capability each can have. `this`, or a type parameter
+ * that can only be one concrete type, takes the same capability in both types.
+ * A type parameter that can be a union doesn't. Returns false when a capability
+ * can't be determined.
  */
 bool is_alias_compat_type(ast_t* a, ast_t* b, pass_opt_t* opt);
 
