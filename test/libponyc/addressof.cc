@@ -727,6 +727,106 @@ TEST_F(AddressofTest, TypeThatTheConstraintExcludes)
 }
 
 
+// V2's method has a parameter more than the function pointer.
+TEST_F(AddressofTest, TypeThatOnlyItsCapabilityExcludes)
+{
+  auto src = [this](const char* params, const char* body)
+  {
+    return program(std::string(
+      "class V1\n"
+      "  fun box m(x: U8): U64 => 0\n"
+      "class V2\n"
+      "  fun box m(x: U8, y: U8): U64 => 0\n"
+      "actor Main\n"
+      "  new create(env: Env) => None\n"
+      "primitive G\n"
+      "  fun g[") + params + "](a: A) => " + body + "\n");
+  };
+
+  const char* when_val = "iftype A <: Any val then @sink(addressof a.m) end";
+  const char* when_read =
+    "iftype A <: Any #read then @sink(addressof a.m) end";
+
+  DO(compiles(src("A: (V1 val | V2 ref)", when_val)));
+  DO(compiles(src("A: (V2 ref | V1 val)", when_val)));
+  DO(compiles(src("A: (V1 #share | V2 trn)", when_val)));
+  DO(compiles(src("A: ((V1 val | V2 ref) & Any val)",
+    "@sink(addressof a.m)")));
+  DO(compiles(src("B: (V1 val | V2 ref), A: B", when_val)));
+
+  DO(fails(src("A: (V1 val | V2 ref)", when_read), OTHER_COUNT("m")));
+  DO(fails(src("A: (V1 val | V2 #share)", when_val), OTHER_COUNT("m")));
+  DO(fails(src("B: (V1 val | V2 val), A: B", when_val), OTHER_COUNT("m")));
+
+  // The `!` makes a V2 trn a V2 box.
+  DO(fails(src("B: (V1 trn | V2 trn), A: B!", when_read), OTHER_COUNT("m")));
+}
+
+
+// The constraint of A has a trait or an interface that names A.
+TEST_F(AddressofTest, TypeThatAConstraintWithItsOwnTypeParameterExcludes)
+{
+  auto src = [this](const char* kind, const char* provides,
+    const char* constraint)
+  {
+    return program(
+      std::string(kind) + " val K[X: Any val]\n"
+      "  fun box k(x: X): Bool\n"
+      "trait val Mark[X: Any val]\n"
+      "class val V1 is (K[V1] & Mark[V1])\n"
+      "  fun box k(x: V1): Bool => true\n"
+      "  fun box m(x: U8): U64 => 0\n"
+      "class val V2" + provides + "\n"
+      "  fun box k(x: String): Bool => true\n"
+      "  fun box m(x: U8, y: U8 = 5): U64 => 0\n"
+      "actor Main\n"
+      "  new create(env: Env) => None\n"
+      "primitive G\n"
+      "  fun g[A: " + constraint + "](a: A) => @sink(addressof a.m)\n");
+  };
+
+  // V2 isn't a Mark, or a K of anything but a String.
+  DO(compiles(src("trait", "", "(Mark[A] & (V1 | V2))")));
+  DO(compiles(src("trait", "", "((V1 | V2) & Mark[A])")));
+  DO(compiles(src("trait", " is K[String]", "(K[A] & (V1 | V2))")));
+
+  DO(fails(src("trait", " is (K[String] & Mark[V2])", "(Mark[A] & (V1 | V2))"),
+    OTHER_COUNT("m")));
+
+  // V2 isn't a K[A] here either, but the check doesn't see that for an
+  // interface.
+  DO(fails(src("interface", "", "(K[A] & (V1 | V2))"), OTHER_COUNT("m")));
+}
+
+
+// A type parameter that is written without a constraint has itself as its
+// constraint.
+TEST_F(AddressofTest, TypeParameterWithAnUnconstrainedOneAsItsConstraint)
+{
+  auto src = [this](const char* params, const char* condition)
+  {
+    return program(std::string(
+      "class V1\n"
+      "  fun tag m(x: U8): U64 => 0\n"
+      "class V2\n"
+      "  fun tag m(x: U8, y: U8): U64 => 0\n"
+      "actor Main\n"
+      "  new create(env: Env) => None\n"
+      "primitive G\n"
+      "  fun g[") + params + "](a: A) =>\n"
+      "    iftype A <: " + condition + " then @sink(addressof a.m) end\n");
+  };
+
+  const char* params[] = {"B, A: B", "B: #any, A: B", "B, A: B!",
+    "B, A: (B | V1 ref)", "A: B, B: A"};
+
+  for(const char* p : params)
+  {
+    DO(compiles(src(p, "V1 ref")));
+    DO(fails(src(p, "(V1 ref | V2 ref)"), OTHER_COUNT("m")));
+  }
+}
+
 TEST_F(AddressofTest, UnionAsTheTypeArgument)
 {
   // S3 isn't a Same[S3], but (S1 | S3) is a Same of the union. Then the
