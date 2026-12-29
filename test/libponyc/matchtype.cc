@@ -6069,6 +6069,30 @@ TEST_F(MatchTypeTest, CanMatchTupleMemberCoveredByTupleMemberOutOfTuple)
     is_matchtype(type_of("t"), type_of("pat"), NULL, &opt));
 }
 
+TEST_F(MatchTypeTest, CoversElementsOfTupleOutOfTuple)
+{
+  // Each T1 that is held as a T2 is an instance of both, so the first member
+  // covers the second one for a T2, but not for an Any.
+  const char* src =
+    "trait T1\n"
+    "trait T2\n"
+    "class Foo\n"
+    "interface Test\n"
+    "  fun z(first: (T2 ref, U8), second: (Any val, T2 ref),\n"
+    "    any: (Any val, Any ref),\n"
+    "    in_first: (((T1 box & T2 box), U8) | (T1 val, U8)),\n"
+    "    in_second: ((Foo val, (T1 box & T2 box)) | (Foo ref, T1 val)))";
+
+  TEST_COMPILE(src);
+
+  ASSERT_EQ(MATCHTYPE_ACCEPT,
+    is_matchtype(type_of("first"), type_of("in_first"), NULL, &opt));
+  ASSERT_EQ(MATCHTYPE_ACCEPT,
+    is_matchtype(type_of("second"), type_of("in_second"), NULL, &opt));
+  ASSERT_EQ(MATCHTYPE_DENY_CAP,
+    is_matchtype(type_of("any"), type_of("in_second"), NULL, &opt));
+}
+
 TEST_F(MatchTypeTest, CanCoverAliasedTupleThatHasLeafAnyCantMatch)
 {
   const char* src =
@@ -6612,6 +6636,33 @@ TEST_F(MatchTypeTest, CanCoverUnionMembers)
     {"[T: (C ref | U8), U: T]", "(U | None)", "(T1 box | T2 val)", false,
       "P.f[C ref, C ref](C)"},
 
+    // Seen through a box, a Foo val is still a Foo val, which A takes. No C is
+    // a Foo.
+    {"[A: Foo val, B: (C iso | A)]", "box->A", "B", false,
+      "P.f[Foo val, Foo val](recover val Foo end)"},
+    // Seen through a box, a T1 ref is a T1 box, and C box covers U for it.
+    {"[T: T1 ref, U: C iso]", "box->T", "(C box | U)", false,
+      "P.f[C ref, C iso](C)"},
+
+    // The bound is an intersection that holds a union.
+    {"[T: ((C ref | U8) & Any #read)]", "T", "(T1 box | T2 val)", false,
+      "P.f[C ref](C)"},
+    {"[T: ((C ref | U8) & Any #read)]", "T", "(T1 box | T2 iso)", false,
+      "P.f[(C ref | U8)](C)"},
+    {"[T: (Any #alias & (C #read | U8))]", "box->T", "(T1 box | T2 iso)", false,
+      "P.f[C val](C)"},
+    {"[T: ((C ref | U8) & Any #read), U: T]", "U", "(T1 box | T2 iso)", false,
+      "P.f[C ref, C ref](C)"},
+    {"[S: (C ref | U8), T: ((S | E ref) & Any #read)]", "T",
+      "(T1 box | T2 iso)", false, "P.f[C ref, C ref](C)"},
+    {"[A: ((Foo val | Bar val) & Any #read), B: (C iso | A)]", "A", "B", false,
+      "P.f[Foo val, Foo val](recover val Foo end)"},
+    {"[T: ((Foo ref | Bar ref) & Any #read)]", "Any val",
+      "((Foo val, (Foo val | Bar val)) | (Foo ref, box->T))", true,
+      "P.f[Foo ref](U8(1))"},
+    {"[T: ((Foo ref | Bar ref) & #any)]", "Any val",
+      "((Foo val, (Foo val | Bar val)) | (Foo ref, T))", true, NULL},
+
     // Each alias is denied as a whole, and each holds the type that covers a
     // type of the other.
     {"", "Any ref", "(XA | XB)", true, NULL},
@@ -6705,7 +6756,66 @@ TEST_F(MatchTypeTest, CanCoverUnionMembers)
     {"[T: (C iso | U8)]", "T1 ref", "(T | T2 ref)", false, "P.f[C iso](C)"},
     {"[T: Foo iso]", "Any val", "(T | Foo val)", false, "P.f[Foo iso](U8(1))"},
     {"[T: Foo #send]", "Any val", "(T | Foo val)", false,
-      "P.f[Foo iso](U8(1))"}
+      "P.f[Foo iso](U8(1))"},
+
+    // The operand is a type parameter, and another member covers the one that
+    // needs an ephemeral operand only for the types in its bound.
+    {"[T: (C ref | U8)]", "T", "(T1 box | T2 iso)", false, "P.f[C ref](C)"},
+    {"[T: (C ref | U8)]", "T", "(T2 iso^ | T1 box)", true,
+      "P.f[(C ref | U8)](C)"},
+    {"[S: (C ref | U8), T: S]", "T", "(T1 box | T2 iso)", false,
+      "P.f[C ref, C ref](C)"},
+    {"[A: T1 ref, B: C iso]", "A", "(C box | B)", false,
+      "P.f[E ref, C iso](E)"},
+
+    // The bound of B is split. An A never matches C iso.
+    {"[A: Foo val, B: (C iso | A)]", "A", "B", false,
+      "P.f[Foo val, Foo val](recover val Foo end)"},
+    {"[A: Foo #read, B: (A | C iso)]", "A", "B", false,
+      "P.f[Foo ref, C iso](Foo)"},
+
+    // T can be a Foo ref or a Bar ref, and another member covers each one.
+    {"[T: (Foo ref | Bar ref)]", "Any val", "(T | Foo val | Bar val)", false,
+      "P.f[Foo ref](U8(1))"},
+
+    // One tuple covers the other element by element.
+    {"[T: Foo ref]", "Any val", "((Foo val, Any val) | (Foo ref, box->T))",
+      false, "P.f[Foo ref](U8(1))"},
+    {"[T: (Foo ref | Bar ref)]", "Any val",
+      "((Foo val, (Foo val | Bar val)) | (Foo ref, box->T))", false,
+      "P.f[Bar ref](U8(1))"},
+    {"[T: Any #read]", "Any val", "((T, box->T) | (Any val, val->T))", false,
+      "P.f[(Foo ref | Bar val)](U8(1))"},
+    {"[T: Any #read]", "Any val",
+      "((U8, (T, Foo ref)) | (U8, (val->T, (Any val | U8))))", true,
+      "P.f[Foo ref](U8(1))"},
+    {"[T: Foo ref]", "Any val", "((Foo ref, T) | (Foo val, OrU16[val->T]))",
+      false, "P.f[Foo ref](U8(1))"},
+
+    // T can be a tuple that holds an empty interface, such as
+    // (Any val, Bar val).
+    {"[T: (Any val | U8)]", "T", "((Foo val, Any val) | (Foo ref, Bar box))",
+      true,
+      "P.f[(Any val, Bar val)]((U8(1), recover Bar end))"},
+    {"[T: Any val]", "(T | None)",
+      "((Foo val, Any val) | (Foo ref, Bar box))", true,
+      "P.f[(Any val, Bar val)](None)"},
+    {"[T: AU]", "(T | None)", "((Foo val, Any val) | (Foo ref, Bar box))",
+      true, NULL},
+    {"[T: AU, U: T]", "(U | None)",
+      "((Foo val, Any val) | (Foo ref, Bar box))", true, NULL},
+    {"[T: (AU | Foo ref)]", "(T | None)",
+      "((Foo val, Any val) | (Foo ref, Bar box))", true,
+      "P.f[Foo ref](None)"},
+    {"[T: Any val, U: (T | U8)]", "(U | None)",
+      "((Foo val, Any val) | (Foo ref, Bar box))", true, NULL},
+
+    // Each T1 that is held as a T2 is an instance of both.
+    {"", "T2 ref", "((T1 box & T2 box) | T1 val)", false, "P.f(C)"},
+    {"", "(T2 ref | None)", "(None | T1 val | (T1 box & T2 box))", true,
+      "P.f(C)"},
+    {"", "(T2 ref & T3[U8] ref)", "((T1 box & T2 box & T3[U8] box) | T1 val)",
+      false, NULL}
   };
 
   for(const coverage_case_t& c : cases)
@@ -6713,6 +6823,99 @@ TEST_F(MatchTypeTest, CanCoverUnionMembers)
     std::string src = coverage_program(c);
     SCOPED_TRACE(src);
     DO(test_compile(src.c_str(), (c.call != NULL) ? "ir" : "expr"));
+  }
+}
+
+TEST_F(MatchTypeTest, TupleFitsEachMemberOfIntersectionConstraint)
+{
+  // A T that is a tuple fits both halves, so its elements have only the
+  // capabilities that both halves allow. Two elements of a tuple held as an
+  // Any iso can be the same object, which can't be both a ref and a val, or
+  // twice an iso.
+  struct
+  {
+    bool compiles;
+    const char* first;
+    const char* second;
+  } cases[] = {
+    {true, "#read", "#send"},
+    {true, "#read", "iso"},
+    {true, "#alias", "#send"},
+    {true, "#alias", "#share"},
+    {true, "ref", "#any"},
+    {false, "#read", "#any"},
+    {false, "#read", "#alias"},
+    {false, "#send", "iso"},
+    {false, "#any", "trn"}
+  };
+
+  for(const auto& c : cases)
+  {
+    for(bool swapped : {false, true})
+    {
+      std::string first = "(Any " + std::string(c.first) + " | C iso)";
+      std::string second = "(Any " + std::string(c.second) + " | C ref)";
+      std::string src =
+        "class C\n"
+        "primitive P\n"
+        "  fun f[T: (" + (swapped ? second : first) + " & " +
+        (swapped ? first : second) + ")](x: Any iso) =>\n"
+        "    match consume x\n"
+        "    | let y: T => None\n"
+        "    end";
+      SCOPED_TRACE(src);
+
+      if(c.compiles)
+      {
+        TEST_COMPILE(src.c_str());
+      } else {
+        TEST_ERRORS_1(src.c_str(), "this capture violates capabilities");
+        errors_free(opt.check.errors);
+        opt.check.errors = errors_alloc();
+      }
+    }
+  }
+}
+
+TEST_F(MatchTypeTest, TupleFitsEachMemberOfNestedIntersectionConstraint)
+{
+  // As in TupleFitsEachMemberOfIntersectionConstraint. A half can allow more
+  // than one empty interface, name another type parameter, or have no type.
+  struct
+  {
+    bool compiles;
+    const char* params;
+  } cases[] = {
+    {true, "T: ((Any val | Any ref) & (Any #any | C ref))"},
+    {false, "T: ((Any val | Any trn) & (Any #any | C ref))"},
+    {false, "T: ((Any trn | Any val) & (C ref | Any #any))"},
+    {true, "S: (Any #send | C ref), T: ((Any #read | C iso) & S)"},
+    {false, "S: (Any #alias | C ref), T: ((Any #read | C iso) & S)"},
+    {true, "T: ((Any #read | C iso) & (Any #send | C ref) & #any)"},
+    {false, "T: ((Any #read | C iso) & (Any #any | C ref) & #any)"},
+    {false, "T: (Any #read & #any)"},
+    {false, "S, T: (Any iso & S)"}
+  };
+
+  for(const auto& c : cases)
+  {
+    std::string src =
+      "class C\n"
+      "primitive P\n"
+      "  fun f[" + std::string(c.params) + "](x: Any iso) =>\n"
+      "    match consume x\n"
+      "    | let y: T => None\n"
+      "    end";
+    SCOPED_TRACE(src);
+
+    if(c.compiles)
+    {
+      TEST_COMPILE(src.c_str());
+    } else {
+      TEST_ERRORS_1(src.c_str(), "this capture violates capabilities");
+      errors_free(opt.check.errors);
+      opt.check.errors = errors_alloc();
+    }
   }
 }
 
@@ -6768,30 +6971,178 @@ TEST_F(MatchTypeTest, AliasOfUnionGivesTheResultOfItsMembers)
   }
 }
 
+TEST_F(MatchTypeTest, CanCoverTupleOfManyTypeParametersWithUnionBounds)
+{
+  // The check opens T once for each element. If it opened T again for each
+  // member of the union in the first tuple, it would stop at its limit.
+  std::string covering;
+  std::string covered;
+
+  for(int i = 0; i < 100; i++)
+  {
+    covering += ", (Foo val | Bar val | C val)";
+    covered += ", box->T";
+  }
+
+  std::string tuples = "((Foo val" + covering + ") | (Foo ref" + covered + "))";
+  const coverage_case_t c = {"[T: (Foo ref | Bar ref | C ref)]", "Any val",
+    tuples.c_str(), true, NULL};
+  TEST_COMPILE(coverage_program(c).c_str());
+}
+
+TEST_F(MatchTypeTest, EachCoveringMemberHasItsOwnLimitOfTheCoverageCheck)
+{
+  // The check of the first tuple uses most of its limit before it gets to the
+  // element that doesn't fit. The second tuple covers the third one.
+  std::string covering;
+  std::string covered;
+
+  for(int i = 0; i < 100; i++)
+  {
+    covering += ", OrU16[val->T]";
+    covered += ", OrU16[T]";
+  }
+
+  std::string tuples = "(((Foo val | Bar val)" + covering + ", Bar val) | " +
+    "(Foo val" + covering + ", Any val) | (Foo ref" + covered + ", Any val))";
+  const coverage_case_t c =
+    {"[T: Foo ref]", "Any val", tuples.c_str(), true, NULL};
+  TEST_COMPILE(coverage_program(c).c_str());
+}
+
+TEST_F(MatchTypeTest, ViewpointOnTypeParamWithUnionInIntersectionConstraint)
+{
+  // Seen through a box, a T2 val stays a val and a D ref is a D box. The two
+  // have different capabilities, so neither can stand for the whole constraint.
+  const char* types =
+    "trait T1\n"
+    "trait T2\n"
+    "class C is T2\n"
+    "class D is T1\n";
+
+  const char* errors[] = {
+    // An A can be a T2 val, which isn't captured as a T2 ref.
+    "class Box1[A: ((T2 val | D ref) & Any #read)]\n"
+    "  let v: A\n"
+    "  new create(x: A) => v = consume x\n"
+    "primitive P[A: ((T2 val | D ref) & Any #read)]\n"
+    "  fun f(b: Box1[A] box) =>\n"
+    "    match b.v | let y: (D box | T2 ref) => None end",
+    "primitive P[A: ((T2 val | D ref) & Any #any)]\n"
+    "  fun f(x: box->A) =>\n"
+    "    match x | let y: (D box | T2 ref) => None end",
+    "primitive P[A: ((T2 val | D ref) & Any #read), B: (D ref | A)]\n"
+    "  fun f(x: box->B) =>\n"
+    "    match x | let y: (D box | T2 ref) => None end",
+    "primitive P[A: ((T2 val | D ref) & Any #read)]\n"
+    "  fun f(x: (box->A | U8)) =>\n"
+    "    match x | let y: (D box | T2 ref) => None end",
+    // An A can be a D ref, which is a D box here.
+    "primitive P[A: ((D ref | C tag) & Any #any)]\n"
+    "  fun f(x: box->A) =>\n"
+    "    match x | let y: (C tag | A) => None end"
+  };
+
+  for(const char* error : errors)
+  {
+    std::string src = std::string(types) + error;
+    SCOPED_TRACE(error);
+    TEST_ERRORS_1(src.c_str(), "this capture violates capabilities");
+    errors_free(opt.check.errors);
+    opt.check.errors = errors_alloc();
+  }
+
+  // A U8 is in both constraints.
+  std::string src = std::string(types) +
+    "primitive P[A: ((C ref | U8) & Any #read), B: (A & Any #send)]\n"
+    "  fun f(x: box->A) =>\n"
+    "    match x | let y: (B | None) => None end\n"
+    "actor Main\n"
+    "  new create(env: Env) => P[U8, U8].f(1)";
+  DO(test_compile(src.c_str(), "ir"));
+}
+
+TEST_F(MatchTypeTest, IntersectionConstraintOpensToLimitedNumberOfTypes)
+{
+  // The operand is checked for each of the 256 types that T can be, but not for
+  // 257. The same goes for a U, which can be a T, and for a T in a tuple that
+  // another one covers.
+  for(int count : {256, 257})
+  {
+    std::string classes;
+    std::string bound = "((C ref";
+    std::string covering = "C val";
+
+    for(int i = 1; i < count; i++)
+    {
+      std::string name = "Q" + std::to_string(i);
+      classes += "class " + name + "\n";
+      bound += " | " + name + " ref";
+      covering += " | " + name + " val";
+    }
+
+    bound += ") & Any #read)";
+    std::string params = "[T: " + bound + ", U: (T | U8)]";
+
+    for(const char* operand : {"T", "U"})
+    {
+      for(const char* pattern : {"(T1 box | T2 val)", "(T1 box | T2 iso)"})
+      {
+        const coverage_case_t c =
+          {params.c_str(), operand, pattern, false, NULL};
+        std::string src = classes + coverage_program(c);
+        SCOPED_TRACE(std::to_string(count) + operand + pattern);
+
+        if(count == 256)
+        {
+          TEST_COMPILE(src.c_str());
+        } else {
+          DO(test_expected_error_with_frame(src.c_str(), "expr",
+            "this capture violates capabilities", "stopped at its limit"));
+          errors_free(opt.check.errors);
+          opt.check.errors = errors_alloc();
+        }
+      }
+    }
+
+    std::string tuples = "((Foo val, (" + covering + ")) | (Foo ref, box->T))";
+    const coverage_case_t c =
+      {params.c_str(), "Any val", tuples.c_str(), false, NULL};
+    std::string src = classes + coverage_program(c);
+    SCOPED_TRACE(count);
+
+    if(count == 256)
+    {
+      TEST_COMPILE(src.c_str());
+    } else {
+      DO(test_expected_error_with_frame(src.c_str(), "expr",
+        "this capture violates capabilities", "stopped before it decided"));
+      errors_free(opt.check.errors);
+      opt.check.errors = errors_alloc();
+    }
+  }
+}
+
 TEST_F(MatchTypeTest, CantCoverUnionMembers)
 {
   const coverage_case_t cases[] = {
+    // The bound is an intersection that holds a union. A T can be a T2 that
+    // isn't a T1, an iso that nothing else covers, or a C, which the second
+    // element of the first tuple doesn't match.
+    {"[T: ((C ref | T2 ref) & Any #read)]", "T", "(T1 box | T2 iso)", false,
+      NULL},
+    {"[T: ((C iso | U8) & Any #any)]", "T", "(T1 box | T2 iso)", false, NULL},
+    {"[T: ((Foo ref | C ref) & Any #read)]", "Any val",
+      "((Foo val, (Foo val | Bar val)) | (Foo ref, box->T))", true, NULL},
+
+    // Seen through a box, a Foo ref is a Foo box, which isn't an A.
+    {"[A: Foo ref, B: (C iso | A)]", "box->A", "B", false, NULL},
+
     // The operand holds a type parameter, and no member covers T2 val.
     {"[T: Any val]", "(C ref | T)", "(Foo box | T2 val)", false, NULL},
     {"[A]", "(K[A] ref | U8)", "(Foo box | T2 val)", false, NULL},
     // T1 box covers T2 val for a C, but not for a T2.
     {"[T: (C ref | T2 box)]", "(T | None)", "(T1 box | T2 val)", false, NULL},
-
-    // T can be a tuple that holds an empty interface, such as
-    // (Any val, Bar val). For such an operand, the check doesn't find that one
-    // tuple covers another.
-    {"[T: (Any val | U8)]", "T", "((Foo val, Any val) | (Foo ref, Bar box))",
-      true, NULL},
-    {"[T: Any val]", "(T | None)",
-      "((Foo val, Any val) | (Foo ref, Bar box))", true, NULL},
-    {"[T: AU]", "(T | None)", "((Foo val, Any val) | (Foo ref, Bar box))",
-      true, NULL},
-    {"[T: AU, U: T]", "(U | None)",
-      "((Foo val, Any val) | (Foo ref, Bar box))", true, NULL},
-    {"[T: (AU | Foo ref)]", "(T | None)",
-      "((Foo val, Any val) | (Foo ref, Bar box))", true, NULL},
-    {"[T: Any val, U: (T | U8)]", "(U | None)",
-      "((Foo val, Any val) | (Foo ref, Bar box))", true, NULL},
 
     // With another type for S, a Foo ref isn't an S.
     {"[S: Foo #read]", "Any val", "(S | OrU16[Foo ref])", true, NULL},
@@ -6835,13 +7186,33 @@ TEST_F(MatchTypeTest, CantCoverUnionMembers)
     {"[T: (Foo iso | Bar iso)]", "Any val", "(T | Foo val)", false, NULL},
     {"[T: (Foo ref | Foo val)]", "Any ref", "(T | U8 box)", false, NULL},
 
-    // A constraint that is an intersection with a union in it isn't opened.
+    // T can be a NoSup, which an Any val never holds. The constraint is an
+    // intersection with a union in it.
     {"[T: ((Foo ref | NoSup) & #any)]", "Any val",
+      "((Foo val, (Foo val | NoSup)) | (Foo ref, T))", false, NULL},
+    {"[T: ((NoSup | Foo ref) & #any)]", "Any val",
       "((Foo val, (Foo val | NoSup)) | (Foo ref, T))", false, NULL},
     {"[T: ((Foo ref | NoSup) & #any)]", "Any val",
       "((Foo val, (Foo val | NoSup)) | (Foo ref, box->T))", false, NULL},
     {"[T: (Bar ref | ((Foo ref | NoSup) & #any))]", "Any val",
       "((Foo val, (Foo val | Bar val | NoSup)) | (Foo ref, T))", false, NULL},
+
+    // A NoSup is never an Any, so it would be captured as a NoSup val.
+    {"[T: ((Foo ref | NoSup ref) & #any)]", "T", "(Any ref | NoSup val)", false,
+      NULL},
+    {"[T: ((Foo ref | NoSup ref) & #read)]", "(T | None)",
+      "(Any ref | NoSup val | None)", false, NULL},
+    {"[T: ((Foo ref | NoSup ref) & (Foo ref | NoSup ref))]", "T",
+      "(Any ref | NoSup val)", false, NULL},
+
+    // The operand can be a tuple if A is one, so T isn't opened.
+    {"[A: Any val, T: (Foo ref | Bar ref)]", "A", "(T | Foo val | Bar val)",
+      false, NULL},
+
+    // It takes both of the first two tuples to cover the last one.
+    {"", "Any val",
+      "((Foo val, U8) | (Bar val, U8) | ((Foo ref | Bar ref), U8))", true,
+      NULL},
 
     // T can be bound to T2 val, whether TT is written out or not.
     {"[T: (T1 box | T2 val | Foo ref)]", "C ref", "(T | Foo box)", false, NULL},
@@ -6873,11 +7244,38 @@ TEST_F(MatchTypeTest, CantCoverUnionMembers)
     {"[S, T: S]", "(C ref | T)", "(T1 box | T2 val)", false, NULL},
     {"[T: #share]", "(C ref | T)", "(T1 box | T2 val)", false, NULL},
 
-    // For a member that needs an ephemeral operand, the check doesn't take the
-    // operand T apart, and doesn't use the bound of B when the operand is a
-    // type parameter.
-    {"[T: (C ref | U8)]", "T", "(T1 box | T2 iso)", false, NULL},
-    {"[A: T1 ref, B: C iso]", "A", "(C box | B)", false, NULL},
+    // The tuples have different numbers of elements.
+    {"[T: Foo ref]", "Any val", "((Foo val, Any val, Any val) | (Foo ref, T))",
+      false, NULL},
+    {"[T: Foo ref]", "Any val", "((Foo val, Any val) | (Foo ref, T, U8))",
+      false, NULL},
+
+    // For a T2 val or a C ref in the bound of T, no member covers the iso.
+    {"[T: (C ref | T2 val)]", "T", "(T1 box | T2 iso)", false, NULL},
+    {"[T: (C ref | U8)]", "T", "(T1 iso | U8)", false, NULL},
+    // A T1 val can be a C, and B can be a C iso.
+    {"[A: T1 val, B: (A | C iso)]", "A", "B", false, NULL},
+
+    // No tuple covers the other for each type that T can be.
+    {"[T: Foo ref]", "Any val", "((Foo val, Bar val) | (Foo ref, box->T))",
+      false, NULL},
+    {"[T: (Foo ref | Bar ref)]", "Any val",
+      "((Foo val, Foo val) | (Foo ref, box->T))", false, NULL},
+    {"[T: (Foo ref | NoSup ref)]", "Any val",
+      "((Foo val, Foo val) | (Foo ref, box->T))", false, NULL},
+    {"[T: Any ref]", "Any val", "((Foo val, Foo val) | (Foo ref, box->T))",
+      false, NULL},
+    // T can be a NoSup, which an Any val never holds.
+    {"[T]", "Any val", "((Foo val, val->T) | (Foo ref, T))", false, NULL},
+    {"[T: NoSup ref]", "Any val", "((Foo val, val->T) | (Foo ref, T))", false,
+      NULL},
+
+    // A T1 that is a T2 isn't always a T3[U8].
+    {"", "T2 ref", "((T1 box & T2 box & T3[U8] box) | T1 val)", false, NULL},
+    {"", "T3[U8] ref", "((T1 box & T2 box) | T1 val)", false, NULL},
+    {"", "(T2 ref | T3[U8] ref)", "((T1 box & T2 box) | T1 val)", false, NULL},
+    // The intersection fails itself.
+    {"", "T2 ref", "((T1 val & T2 val) | T1 val)", false, NULL},
 
     // With A bound to (E val | E ref), B can be E ref, and an E val would then
     // be captured as an E ref.
@@ -6976,7 +7374,10 @@ TEST_F(MatchTypeTest, CanCoverUnionMembersThroughViewpoint)
     {"[T: (Foo ref | Bar ref)]", "Any val",
       "(box->this->T | Foo val | Bar val)", "[Bar ref](U8(1))"},
     {"[U: Foo #read, T: (Foo ref | Bar ref)]", "Any val",
-      "(U->T | Foo val | Bar val)", "[Foo box, Bar ref](U8(1))"}
+      "(U->T | Foo val | Bar val)", "[Foo box, Bar ref](U8(1))"},
+    {"[T: Any #read]", "Any val",
+      "(this->box->T | (this->T, box->this->T) | (Any val, val->T))",
+      "[Foo val](U8(1))"}
   };
 
   for(const char* const* c : cases)
@@ -7103,9 +7504,9 @@ TEST_F(MatchTypeTest, ErrorFramesNameTheUncoveredTypeInBoundOrAlias)
 TEST_F(MatchTypeTest, ErrorFrameNamesTheUncoveredMemberThatNeedsEphemeral)
 {
   const coverage_case_t cases[] = {
-    {"[T: (C ref | U8)]", "T", "(T1 box | U16 | T2 iso | U32)", false, NULL},
-    {"[T: (C ref | U8)]", "T", "OrU16[(T1 box | T2 iso)]", false, NULL},
-    {"[A: T1 ref, B: C iso]", "A", "(C box | B)", false, NULL}
+    {"[T]", "T", "(T1 box | U16 | T2 iso | U32)", false, NULL},
+    {"[T]", "T", "OrU16[(T1 box | T2 iso)]", false, NULL},
+    {"[A, B: C iso]", "A", "(E box | B)", false, NULL}
   };
   const char* named[] = {"T2 iso", "T2 iso", "B iso"};
 
@@ -7116,10 +7517,18 @@ TEST_F(MatchTypeTest, ErrorFrameNamesTheUncoveredMemberThatNeedsEphemeral)
       " needs an ephemeral operand, and no other type in the union covers it";
     SCOPED_TRACE(cases[i].pattern);
     DO(test_expected_error_with_frame(src.c_str(), "expr",
-      "this capture violates capabilities", frame.c_str()));
+      "this capture is unsound", frame.c_str()));
     errors_free(opt.check.errors);
     opt.check.errors = errors_alloc();
   }
+
+  const coverage_case_t part =
+    {"[A, B: (A | C iso)]", "(A | None)", "(E box | B)", false, NULL};
+  std::string src = coverage_program(part);
+  DO(test_expected_error_with_frame(src.c_str(), "expr",
+    "this capture violates capabilities",
+    "B #any needs an ephemeral operand, and no other type in the union covers "
+    "it"));
 }
 
 TEST_F(MatchTypeTest, CanGenerateMatchWhenCheckOfWholeAliasStops)
@@ -7546,12 +7955,16 @@ TEST_F(MatchTypeTest, ErrorFramesNameTheLimitOfTheCoverageCheck)
 {
   std::string types;
   std::string leaves;
+  std::string covering;
+  std::string covered;
 
   for(int i = 0; i < 300; i++)
   {
     std::string name = std::to_string(i);
     types += "type W" + name + " is U8\n";
     leaves += ", W" + name;
+    covering += ", OrU16[val->T]";
+    covered += ", OrU16[T]";
   }
 
   // From V2 on, the bound of each type parameter names the two before it, so
@@ -7578,12 +7991,15 @@ TEST_F(MatchTypeTest, ErrorFramesNameTheLimitOfTheCoverageCheck)
   TEST_COMPILE(src.c_str());
 
   // The first member covers the second one, but only a check of each element
-  // shows it.
+  // shows it, and that opens the aliases.
   std::string tuples = "((Foo val, Any val" + leaves + ") | (Foo ref, AN" +
     leaves + "))";
+  std::string generic_tuples = "((Foo val" + covering + ") | (Foo ref" +
+    covered + "))";
   const coverage_case_t cases[] = {
     {params.c_str(), "T1 ref", "(V23 | T2 ref | T3[U8] ref)", false, NULL},
-    {"", "Any val", tuples.c_str(), true, NULL}
+    {"", "Any val", tuples.c_str(), true, NULL},
+    {"[T: Foo ref]", "Any val", generic_tuples.c_str(), true, NULL}
   };
 
   for(const coverage_case_t& c : cases)
@@ -17700,7 +18116,7 @@ TEST_F(MatchTypeTest, CaptureOfTypeParamThatChangesCapabilityRejected)
     "    | let y: B => None\n"
     "    end",
 
-    "[A: Other #read, B: (Inner iso | A)](x: A) =>\n"
+    "[A: Some #read, B: (Inner iso | A)](x: A) =>\n"
     "    match consume x\n"
     "    | let y: B => None\n"
     "    end",
@@ -17749,8 +18165,8 @@ TEST_F(MatchTypeTest, CaptureOfTypeParamThatChangesCapabilityRejected)
     SCOPED_TRACE(method);
     TearDown();
     SetUp();
-    std::string src = std::string("class Inner\nclass Other\nprimitive P\n"
-      "  fun f") + method;
+    std::string src = std::string("trait Some\nclass Inner\nclass Other\n"
+      "primitive P\n  fun f") + method;
     TEST_ERRORS_1(src.c_str(), "this capture ");
   }
 }

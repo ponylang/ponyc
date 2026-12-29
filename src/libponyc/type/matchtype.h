@@ -181,6 +181,22 @@ matchtype_t is_matchtype_some_value(ast_t* operand, ast_t* pattern,
 matchtype_t is_matchtype_some_value_direct(ast_t* operand, ast_t* pattern,
   match_indet_t* indet, pass_opt_t* opt);
 
+/**
+ * Returns a new type that has every value of `type`, a type parameter or a
+ * viewpoint on one, whatever the type argument is. This is the bound of the
+ * type parameter, seen through the viewpoint. For a bound that is an
+ * intersection holding a union, it is a union of the types that the bound
+ * allows. Returns NULL if `type` is another type or if a type argument can be
+ * any type.
+ *
+ * Also returns NULL for such an intersection if it allows no type, if the
+ * capability of the type parameter already has a viewpoint, if there are too
+ * many choices of one member from each union in it, or if the call comes from a
+ * check that already goes through such choices. Sets `limited` to true if there
+ * are too many. `limited` can be NULL.
+ */
+ast_t* matchtype_bound(ast_t* type, bool* limited, pass_opt_t* opt);
+
 // The result of a check of one member of a union pattern.
 typedef enum
 {
