@@ -5814,3 +5814,121 @@ TEST_F(RecoverTest, CantRecover_ViewpointToCapabilityThatDoesntFitTheValue)
     TEST_ERRORS_1(viewpoint_recover_program(p.method).c_str(), p.error);
   }
 }
+
+// The type of the parameter is an intersection of what the methods of a union
+// take. If a method names a type parameter in it, the members only become the
+// same type, or a val and a box of one, with the type argument.
+TEST_F(RecoverTest, CanRecover_StructBranchesForAJoinedParameter)
+{
+  const struct { const char* v; const char* w; const char* arg; } rows[] =
+  {
+    {"B[A] val", "B[U8] val", "if c then B[U8] else p end"},
+    {"B[A] val", "B[U8] box", "if c then B[U8] else p end"},
+    {"B[A] box", "B[U8] val", "if c then p else B[U8] end"},
+    {"B[A] val", "B[U8] tag", "if c then B[U8] else p end"},
+    {"B[A] val", "B[U8] val", "match c | true => B[U8] else p end"},
+    {"B[A] val", "B[U8] val", "iftype Z <: U8 then B[U8] else p end"},
+    {"B[A] val", "B[U8] box", "iftype Z <: U8 then p else B[U8] end"},
+
+    // These don't need the types to be combined.
+    {"B[A] val", "B[A] val", "if c then B[U8] else p end"},
+    {"B[A] iso", "B[U8] val", "if c then B[U8] else recover B[U8] end end"},
+    {"B[A] val", "B[U8] val", "B[U8]"}
+  };
+
+  for(const auto& row : rows)
+  {
+    for(const char* kind : {"struct", "class"})
+    {
+      for(const char* u : {"(V | W)", "(W | V)"})
+      {
+        for(const char* typearg : {"", "[U8]"})
+        {
+          std::string src = std::string(kind) + " B[T]\n"
+            "  new create() => None\n"
+            "primitive V\n"
+            "  fun f[A](x: A, y: " + row.v + ") => None\n"
+            "primitive W\n"
+            "  fun f[A](x: A, y: " + row.w + ") => None\n"
+            "primitive P\n"
+            "  fun g[Z: Any val](u: " + u + ", c: Bool, p: B[U8] val) =>\n"
+            "    u.f" + typearg + "(U8(1), " + row.arg + ")\n"
+            "actor Main\n"
+            "  new create(env: Env) =>\n"
+            "    P.g[U8](V, true, recover B[U8] end)\n";
+          SCOPED_TRACE(src);
+          TearDown();
+          SetUp();
+          TEST_COMPILE_IR(src.c_str());
+        }
+      }
+    }
+  }
+}
+
+TEST_F(RecoverTest, CanRecover_StructBranchesForAnyFormOfJoinedCall)
+{
+  for(const char* call : {
+    "u.f[U8](U8(1), if c then B[U8] else p end)",
+    "u.f(U8(1), if c then B[U8] else p end)",
+    "u.f[U8](where x = U8(1), y = if c then B[U8] else p end)",
+    "u.f(where y = if c then B[U8] else p end, x = U8(1))",
+    "u.>f[U8](U8(1), if c then B[U8] else p end)",
+    "u.f[U8](U8(1), if c then iftype Z <: U8 then B[U8] else p end "
+      "else p end)"})
+  {
+    std::string src = std::string("struct B[T]\n"
+      "  new create() => None\n"
+      "primitive V\n"
+      "  fun f[A](x: A, y: B[A] val) => None\n"
+      "primitive W\n"
+      "  fun f[A](x: A, y: B[U8] box) => None\n"
+      "primitive X\n"
+      "  fun f[A](x: A, y: B[A] box) => None\n"
+      "primitive P\n"
+      "  fun g[Z: Any val](u: (V | W | X), c: Bool, p: B[U8] val) =>\n"
+      "    ") + call + "\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    P.g[U8](V, true, recover B[U8] end)\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_COMPILE_IR(src.c_str());
+  }
+}
+
+TEST_F(RecoverTest, CantRecover_StructBranchesForAJoinedParameter)
+{
+  const char* struct_error = "a struct can't be a member of a union type";
+
+  const struct { const char* w; const char* typearg; const char* arg; } rows[] =
+  {
+    // The struct can keep the R, which isn't sendable.
+    {"B[U8] val", "[U8]", "if c then B[U8].keep(r) else p end"},
+    {"B[U8] box", "[U8]", "if c then B[U8].keep(r) else p end"},
+    {"B[U8] box", "", "if c then B[U8].keep(r) else p end"},
+    {"B[U8] val", "[U8]", "iftype Z <: U8 then B[U8].keep(r) else p end"},
+    // No value is a B[U8] and a B[U16].
+    {"B[U16] val", "[U8]", "if c then B[U8] else p end"}
+  };
+
+  for(const auto& row : rows)
+  {
+    std::string src = std::string("class R\n"
+      "struct B[T]\n"
+      "  new create() => None\n"
+      "  new keep(r: R) => None\n"
+      "primitive V\n"
+      "  fun f[A](x: A, y: B[A] val) => None\n"
+      "primitive W\n"
+      "  fun f[A](x: A, y: ") + row.w + ") => None\n"
+      "primitive P\n"
+      "  fun g[Z: Any val](u: (V | W), c: Bool, p: B[U8] val, r: R) =>\n"
+      "    u.f" + row.typearg + "(U8(1), " + row.arg + ")\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_ERRORS_1(src.c_str(), struct_error);
+  }
+}

@@ -96,9 +96,10 @@ bool control_type_members_ok(pass_opt_t* opt, ast_t* control, ast_t* type,
  * constructor recovery on its branches eliminates the forbidden union, and the
  * resulting type fits that declared type. Then the resulting type is the type
  * of `control`. The type of a parameter can name a type parameter that still
- * has to be inferred. If no part of that type can be used before then, or the
- * call is a partial application, returns true for any union that has a struct
- * member and no ordinary members, and leaves the type of `control` unchanged.
+ * has to be inferred. If no part of that type can be used before then, if the
+ * union doesn't go away for the part that can, or if the call is a partial
+ * application, returns true for any union that has a struct member and no
+ * ordinary members, and leaves the type of `control` unchanged.
  * control_finish_arg checks it later. If `control` is an iftype whose type is
  * still TK_LITERAL and that goes directly to a declared type or a call
  * parameter, leaves its type unchanged and returns true so literal coercion
