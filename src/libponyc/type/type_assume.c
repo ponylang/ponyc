@@ -293,13 +293,16 @@ bool type_assume_same(ast_t* query, ast_t* stored, bool caps)
         && type_assume_same(q_rhs, s_rhs, caps);
     }
 
-    // Capability and viewpoint leaves. They appear as the LHS of a
-    // TK_ARROW, where two arrows with matching LHS caps and matching
-    // RHS types are the same assumption. Two leaf nodes of the same
-    // kind have no children to compare further, so kind equality
-    // (already established by the qid check above) is the answer.
+    // Bare capability nodes on the LHS of a TK_ARROW. TK_ISO and TK_TRN
+    // can carry an optional TK_EPHEMERAL child, which must match.
     case TK_ISO:
     case TK_TRN:
+      return ast_bare_cap_eph(query) == ast_bare_cap_eph(stored);
+
+    // Other capability and viewpoint leaves. They appear as the LHS of a
+    // TK_ARROW, where two leaf nodes of the same kind have no children to
+    // compare further, so kind equality (already established by the qid
+    // check above) is the answer.
     case TK_REF:
     case TK_VAL:
     case TK_BOX:

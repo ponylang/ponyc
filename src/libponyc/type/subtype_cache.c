@@ -184,7 +184,10 @@ static void scratch_append_u8(uint8_t v)
 //     differently without a sentinel byte.
 //   - TK_ARROW: append what viewpoint_arrow_marks_fingerprint gives, which
 //     includes the view context, then recurse LHS then RHS.
-//   - All other nodes (cap leaves, TK_THISTYPE, TK_DONTCARETYPE,
+//   - TK_ISO / TK_TRN (bare cap nodes under TK_ARROW): append
+//     ast_bare_cap_eph(node) so `iso` and `iso^` (and `trn` and `trn^`) stay
+//     distinct.
+//   - All other nodes (other cap leaves, TK_THISTYPE, TK_DONTCARETYPE,
 //     TK_FUNTYPE, TK_INFERTYPE, TK_ERRORTYPE, TK_NONE, etc.): id only.
 //     None of these nodes have subtype-relevant children, so the token
 //     id alone identifies them.
@@ -305,9 +308,14 @@ static void fingerprint_node(ast_t* node)
       return;
     }
 
+    case TK_ISO:
+    case TK_TRN:
+      scratch_append_u32((uint32_t)ast_bare_cap_eph(node));
+      return;
+
     default:
       // Leaves with no further structure relevant to the subtype
-      // answer: cap leaves under TK_ARROW, TK_THISTYPE,
+      // answer: other cap leaves under TK_ARROW, TK_THISTYPE,
       // TK_DONTCARETYPE, TK_FUNTYPE, TK_INFERTYPE, TK_ERRORTYPE, the
       // implicit TK_NONE used as a sentinel for missing optional
       // children. The id alone distinguishes them.

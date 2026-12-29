@@ -396,6 +396,19 @@ ast_t* ast_from_capentry(ast_t* ast, uint64_t low, uint64_t high);
  */
 ast_t* ast_from_argindex(ast_t* ast, size_t index);
 ast_t* ast_from_float(ast_t* ast, double value);
+
+/**
+ * Returns `TK_EPHEMERAL` if bare capability node `ast` carries an ephemeral
+ * child (valid only on `TK_ISO` or `TK_TRN`), or `TK_NONE` otherwise.
+ */
+token_id ast_bare_cap_eph(ast_t* ast);
+
+/**
+ * Builds a bare capability node at `pos` with capability `cap` and optional
+ * `TK_EPHEMERAL` child `eph` (valid only when `cap` is `TK_ISO` or `TK_TRN`).
+ */
+ast_t* ast_from_bare_cap(ast_t* pos, token_id cap, token_id eph);
+
 /** Copy a subtree, keeping existing `ast_data` and symbol-table pointers into
  * the original tree except inside `TK_PARAM` default-argument expressions,
  * which are closed onto their own copies. Duplicating a default-argument

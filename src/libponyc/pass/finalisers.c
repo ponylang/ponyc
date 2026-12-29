@@ -228,11 +228,21 @@ static bool same_written_type(ast_t* a, ast_t* b)
         return false;
       break;
 
+    // Bare TK_ISO/TK_TRN on the left of a TK_ARROW can carry a TK_EPHEMERAL
+    // child; nominal/typeparam capability nodes carry TK_CAPENTRY children.
+    case TK_ISO:
+    case TK_TRN:
+    {
+      ast_t* ac = ast_child(a);
+      ast_t* bc = ast_child(b);
+      bool a_eph = (ac != NULL) && (ast_id(ac) == TK_EPHEMERAL);
+      bool b_eph = (bc != NULL) && (ast_id(bc) == TK_EPHEMERAL);
+      return a_eph == b_eph;
+    }
+
     // The names are the definitions' names. A capability can have the changes
     // that led to it as its children.
     case TK_ID:
-    case TK_ISO:
-    case TK_TRN:
     case TK_REF:
     case TK_VAL:
     case TK_BOX:

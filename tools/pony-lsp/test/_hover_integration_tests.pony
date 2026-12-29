@@ -989,7 +989,7 @@ class \nodoc\ iso _HoverIntegrationTypeFormsTest is UnitTest
           21,
           ["fun box view(x: (box->(A->B)! | None val) = None)"])
         _HoverChecker(71, 8, ["let y: (A->B)!\n"])
-        _HoverChecker(84, 8, ["let twice: ((_Cell[A] iso^->A)!)!\n"])
+        _HoverChecker(84, 8, ["let twice: ((iso^->A)!)!\n"])
         _HoverChecker(
           86, 6, ["class _EphemeralSets[A: Any #send*, B: Any #any*]\n"])
         _HoverChecker(

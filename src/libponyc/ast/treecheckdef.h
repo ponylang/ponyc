@@ -534,10 +534,10 @@ RULE(param_ref,
 
 
 GROUP(type,
-  type_infix, type_tuple, type_arrow, type_this, cap, cap_set_type, nominal,
-  type_param_ref, type_alias_ref, dontcare_type, fun_type, error_type,
-  infer_type, lambda_type, barelambda_type, literal_type, opliteral_type,
-  control_type);
+  type_infix, type_tuple, type_arrow, type_this, cap_eph_type,
+  cap_non_eph_type, cap_set_type, nominal, type_param_ref, type_alias_ref,
+  dontcare_type, fun_type, error_type, infer_type, lambda_type,
+  barelambda_type, literal_type, opliteral_type, control_type);
 
 RULE(type_infix, ONE_OR_MORE(type), TK_UNIONTYPE, TK_ISECTTYPE);
 
@@ -625,6 +625,8 @@ RULE(at, LEAF, TK_AT);
 RULE(bool_literal, HAS_TYPE(type), TK_TRUE, TK_FALSE);
 RULE(aliased, LEAF, TK_ALIASED);
 RULE(cap, LEAF, TK_ISO, TK_TRN, TK_REF, TK_VAL, TK_BOX, TK_TAG);
+RULE(cap_eph_type, OPTIONAL(ephemeral), TK_ISO, TK_TRN);
+RULE(cap_non_eph_type, LEAF, TK_REF, TK_VAL, TK_BOX, TK_TAG);
 RULE(cap_val, LEAF, TK_VAL);
 RULE(control_type, LEAF, TK_IF, TK_CASES, TK_COMPILE_INTRINSIC,
   TK_COMPILE_ERROR, TK_RETURN, TK_BREAK, TK_CONTINUE, TK_ERROR);

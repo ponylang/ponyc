@@ -466,6 +466,31 @@ static bool isolated_to_kept_this(token_id* cap, token_id* eph)
 // `this->` in a `fun box` method never adapts through `iso` or `trn` (#1887).
 // Ephemeral ones become `eph_cap`, from downcast_eph_cap, except that a trn^
 // becomes a box and not a ref for a `.>`.
+static token_id downcast_iso_trn_cap(token_id cap, token_id eph, ast_t* right,
+  token_id eph_cap, bool is_chain, pass_opt_t* opt)
+{
+  if(cap == TK_ISO)
+  {
+    if(eph == TK_EPHEMERAL)
+      return eph_cap;
+
+    if(!arrow_right_can_be_box_or_tag(right, opt))
+      return TK_REF;
+
+    return TK_NONE;
+  }
+
+  if(cap == TK_TRN)
+  {
+    if(eph == TK_EPHEMERAL)
+      return (eph_cap == TK_REF) ? cap_box_this(TK_TRN, is_chain) : eph_cap;
+
+    return TK_BOX;
+  }
+
+  return TK_NONE;
+}
+
 static ast_t* downcast_arrow_left(ast_t* left, ast_t* right, token_id eph_cap,
   ast_t* from, pass_opt_t* opt)
 {
@@ -488,14 +513,13 @@ static ast_t* downcast_arrow_left(ast_t* left, ast_t* right, token_id eph_cap,
       return res;
     }
 
-    case TK_TRN:
-      return ast_from(left, TK_BOX);
-
     case TK_ISO:
-      if(!arrow_right_can_be_box_or_tag(right, opt))
-        return ast_from(left, TK_REF);
-
-      return left;
+    case TK_TRN:
+    {
+      token_id target = downcast_iso_trn_cap(ast_id(left),
+        ast_bare_cap_eph(left), right, eph_cap, is_chain, opt);
+      return (target != TK_NONE) ? ast_from(left, target) : left;
+    }
 
     case TK_NOMINAL:
     case TK_TYPEPARAMREF:
@@ -504,32 +528,12 @@ static ast_t* downcast_arrow_left(ast_t* left, ast_t* right, token_id eph_cap,
       token_id eph = type_eph(left);
       cap_aliasing(&cap, &eph);
 
-      if(cap == TK_ISO)
+      token_id target = downcast_iso_trn_cap(cap, eph, right, eph_cap,
+        is_chain, opt);
+
+      if(target != TK_NONE)
       {
-        if(eph == TK_EPHEMERAL)
-        {
-          return convert_cap_and_ephemeral(left, eph_cap, TK_NONE,
-            CAPENTRY_LOOKUP_RECEIVER, (from != NULL) ? from : left);
-        }
-
-        if(!arrow_right_can_be_box_or_tag(right, opt))
-          return convert_cap_and_ephemeral(left, TK_REF, TK_NONE,
-            CAPENTRY_LOOKUP_RECEIVER, (from != NULL) ? from : left);
-
-        return left;
-      }
-
-      if(cap == TK_TRN)
-      {
-        if(eph == TK_EPHEMERAL)
-        {
-          token_id target = (eph_cap == TK_REF) ?
-            cap_box_this(cap, is_chain) : eph_cap;
-          return convert_cap_and_ephemeral(left, target, TK_NONE,
-            CAPENTRY_LOOKUP_RECEIVER, (from != NULL) ? from : left);
-        }
-
-        return convert_cap_and_ephemeral(left, TK_BOX, TK_NONE,
+        return convert_cap_and_ephemeral(left, target, TK_NONE,
           CAPENTRY_LOOKUP_RECEIVER, (from != NULL) ? from : left);
       }
 

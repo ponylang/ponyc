@@ -1,6 +1,7 @@
 #include <gtest/gtest.h>
 #include <platform.h>
 #include <ast/error.h>
+#include <codegen/genname.h>
 #include <pass/flatten.h>
 #include <type/alias.h>
 #include <type/assemble.h>
@@ -1721,7 +1722,24 @@ TEST_F(ViewpointOriginTest, ConcreteNominalOriginNormalizesToBareCap)
     ast_free_unattached(vt_ref);
   }
 
-  const char* kept_nominal[] = {"c_tag", "c_iso_a", "c_iso_e", "c_trn_e"};
+  const std::pair<const char*, token_id> eph_cases[] = {
+    {"c_iso_e", TK_ISO},
+    {"c_trn_e", TK_TRN},
+  };
+
+  for(const auto& tc : eph_cases)
+  {
+    SCOPED_TRACE(tc.first);
+    ast_t* vt = viewpoint_type(type_of(tc.first), b, &opt);
+    ASSERT_NE((void*)NULL, vt);
+    ASSERT_EQ(TK_ARROW, ast_id(vt));
+    ASSERT_EQ(tc.second, ast_id(ast_child(vt)));
+    ASSERT_EQ(TK_EPHEMERAL, ast_bare_cap_eph(ast_child(vt)));
+    ASSERT_FALSE(ast_checkflag(vt, AST_FLAG_ARROW_BUILT));
+    ast_free_unattached(vt);
+  }
+
+  const char* kept_nominal[] = {"c_tag", "c_iso_a"};
 
   for(const char* name : kept_nominal)
   {
@@ -1755,7 +1773,7 @@ TEST_F(ViewpointOriginTest, ConcreteNominalOriginNormalizesToBareCap)
 }
 
 
-TEST_F(ViewpointOriginTest, MixedUnionOriginNormalizesNonEphemeralMember)
+TEST_F(ViewpointOriginTest, MixedUnionOriginNormalizesConcreteMembers)
 {
   const char* src =
     "class Pair\n"
@@ -1767,7 +1785,8 @@ TEST_F(ViewpointOriginTest, MixedUnionOriginNormalizesNonEphemeralMember)
     "type RecBox is Box[(None | box->RecBox)] box\n"
     "primitive P\n"
     "  fun f[U: Any #any](\n"
-    "    u_mix: (Pair iso^ | Pair val), p_iso_e: Pair iso^, u: U,\n"
+    "    u_mix: (Pair iso^ | Pair val), u_nom: (Pair iso! | Pair val),\n"
+    "    p_iso_e: Pair iso^, u: U,\n"
     "    u_box: (Foo box | Bar box), i_box: (I1 box & I2 box),\n"
     "    u_ref: (Foo ref | Bar ref), rb: RecBox)\n"
     "  =>\n"
@@ -1776,18 +1795,19 @@ TEST_F(ViewpointOriginTest, MixedUnionOriginNormalizesNonEphemeralMember)
   TEST_COMPILE(src);
 
   ast_t* u_mix = type_of("u_mix");
+  ast_t* u_nom = type_of("u_nom");
   ast_t* p_iso_e = type_of("p_iso_e");
   ast_t* u = type_of("u");
 
-  ast_t* top = viewpoint_type(u_mix, u, &opt);
-  ASSERT_NE((void*)NULL, top);
-  ASSERT_EQ(TK_UNIONTYPE, ast_id(top));
-  ASSERT_EQ((size_t)2, ast_childcount(top));
+  ast_t* top_nom = viewpoint_type(u_nom, u, &opt);
+  ASSERT_NE((void*)NULL, top_nom);
+  ASSERT_EQ(TK_UNIONTYPE, ast_id(top_nom));
+  ASSERT_EQ((size_t)2, ast_childcount(top_nom));
 
-  bool saw_val = false;
-  bool saw_nom = false;
+  bool nom_val = false;
+  bool nom_kept = false;
 
-  for(ast_t* m = ast_child(top); m != NULL; m = ast_sibling(m))
+  for(ast_t* m = ast_child(top_nom); m != NULL; m = ast_sibling(m))
   {
     ASSERT_EQ(TK_ARROW, ast_id(m));
     token_id lid = ast_id(ast_child(m));
@@ -1795,15 +1815,44 @@ TEST_F(ViewpointOriginTest, MixedUnionOriginNormalizesNonEphemeralMember)
     if(lid == TK_VAL)
     {
       ASSERT_FALSE(ast_checkflag(m, AST_FLAG_ARROW_BUILT));
-      saw_val = true;
+      nom_val = true;
     } else if(lid == TK_NOMINAL) {
       ASSERT_TRUE(ast_checkflag(m, AST_FLAG_ARROW_BUILT));
-      saw_nom = true;
+      nom_kept = true;
+    }
+  }
+
+  ASSERT_TRUE(nom_val);
+  ASSERT_TRUE(nom_kept);
+  ast_free_unattached(top_nom);
+
+  ast_t* top = viewpoint_type(u_mix, u, &opt);
+  ASSERT_NE((void*)NULL, top);
+  ASSERT_EQ(TK_UNIONTYPE, ast_id(top));
+  ASSERT_EQ((size_t)2, ast_childcount(top));
+
+  bool saw_val = false;
+  bool saw_iso_e = false;
+
+  for(ast_t* m = ast_child(top); m != NULL; m = ast_sibling(m))
+  {
+    ASSERT_EQ(TK_ARROW, ast_id(m));
+    ast_t* l = ast_child(m);
+    token_id lid = ast_id(l);
+
+    if(lid == TK_VAL)
+    {
+      ASSERT_FALSE(ast_checkflag(m, AST_FLAG_ARROW_BUILT));
+      saw_val = true;
+    } else if(lid == TK_ISO) {
+      ASSERT_EQ(TK_EPHEMERAL, ast_bare_cap_eph(l));
+      ASSERT_FALSE(ast_checkflag(m, AST_FLAG_ARROW_BUILT));
+      saw_iso_e = true;
     }
   }
 
   ASSERT_TRUE(saw_val);
-  ASSERT_TRUE(saw_nom);
+  ASSERT_TRUE(saw_iso_e);
   ast_free_unattached(top);
 
   ast_t* inner = ast_from(u_mix, TK_ARROW);
@@ -1815,7 +1864,7 @@ TEST_F(ViewpointOriginTest, MixedUnionOriginNormalizesNonEphemeralMember)
   ASSERT_EQ((size_t)2, ast_childcount(nested));
 
   bool nested_val = false;
-  bool nested_nom = false;
+  bool nested_iso_e = false;
 
   for(ast_t* m = ast_child(nested); m != NULL; m = ast_sibling(m))
   {
@@ -1828,16 +1877,18 @@ TEST_F(ViewpointOriginTest, MixedUnionOriginNormalizesNonEphemeralMember)
       ASSERT_FALSE(ast_checkflag(m, AST_FLAG_ARROW_BUILT));
       ASSERT_FALSE(ast_checkflag(r, AST_FLAG_ARROW_BUILT));
       nested_val = true;
-    } else if((ast_id(r) == TK_ARROW) && (ast_id(ast_child(r)) == TK_NOMINAL)) {
-      ASSERT_EQ(TK_NOMINAL, ast_id(ast_child(m)));
-      ASSERT_TRUE(ast_checkflag(m, AST_FLAG_ARROW_BUILT));
-      ASSERT_TRUE(ast_checkflag(r, AST_FLAG_ARROW_BUILT));
-      nested_nom = true;
+    } else if((ast_id(r) == TK_ARROW) && (ast_id(ast_child(r)) == TK_ISO)) {
+      ASSERT_EQ(TK_ISO, ast_id(ast_child(m)));
+      ASSERT_EQ(TK_EPHEMERAL, ast_bare_cap_eph(ast_child(m)));
+      ASSERT_EQ(TK_EPHEMERAL, ast_bare_cap_eph(ast_child(r)));
+      ASSERT_FALSE(ast_checkflag(m, AST_FLAG_ARROW_BUILT));
+      ASSERT_FALSE(ast_checkflag(r, AST_FLAG_ARROW_BUILT));
+      nested_iso_e = true;
     }
   }
 
   ASSERT_TRUE(nested_val);
-  ASSERT_TRUE(nested_nom);
+  ASSERT_TRUE(nested_iso_e);
   ast_free_unattached(nested);
   ast_free_unattached(inner);
 
@@ -2076,7 +2127,9 @@ TEST_F(ViewpointOriginTest, RecursiveAliasInTypeArgsNormalizesOrigins)
     ast_t* arg = param_x_arg("g4_ie");
     ASSERT_NE((void*)NULL, arg);
     ASSERT_EQ(TK_ARROW, ast_id(arg));
-    ASSERT_EQ(TK_NOMINAL, ast_id(ast_child(arg)));
+    ASSERT_EQ(TK_ISO, ast_id(ast_child(arg)));
+    ASSERT_EQ(TK_EPHEMERAL, ast_bare_cap_eph(ast_child(arg)));
+    ASSERT_FALSE(ast_checkflag(arg, AST_FLAG_ARROW_BUILT));
     ast_t* rhs = ast_childidx(arg, 1);
     ASSERT_EQ(TK_UNIONTYPE, ast_id(rhs));
     ast_t* inner_arrow = ast_child(rhs);
@@ -2227,11 +2280,17 @@ TEST_F(ViewpointOriginTest, RecursiveAliasViewpointReduceModifiedAndViewCtx)
     ASSERT_NE((void*)NULL, res);
     ASSERT_EQ(TK_ARROW, ast_id(res));
     ast_t* res_left = ast_child(res);
-    ASSERT_EQ(TK_NOMINAL, ast_id(res_left));
-    ASSERT_EQ(TK_ISO, type_cap(res_left));
-    ASSERT_EQ(TK_EPHEMERAL, type_eph(res_left));
-    ASSERT_TRUE(ast_checkflag(res, AST_FLAG_ARROW_BUILT));
+    ASSERT_EQ(TK_ISO, ast_id(res_left));
+    ASSERT_EQ(TK_EPHEMERAL, ast_bare_cap_eph(res_left));
+    ASSERT_FALSE(ast_checkflag(res, AST_FLAG_ARROW_BUILT));
     ast_free_unattached(res);
+
+    ast_t* res_mix = viewpoint_reduce(arr, mix_u, true, &opt);
+    ASSERT_NE((void*)NULL, res_mix);
+    ASSERT_EQ(TK_ARROW, ast_id(res_mix));
+    ASSERT_EQ(TK_UNIONTYPE, ast_id(ast_child(res_mix)));
+    ASSERT_TRUE(ast_checkflag(res_mix, AST_FLAG_ARROW_BUILT));
+    ast_free_unattached(res_mix);
     ast_free_unattached(arr);
 
     ast_t* id_b = ast_child(ast_childidx(
@@ -2429,7 +2488,9 @@ TEST_F(ViewpointOriginTest, RecursiveAliasViewpointReduceModifiedAndViewCtx)
     ast_t* res_eph = viewpoint_reduce(arr_eph, foo_iso_e, true, &opt);
     ASSERT_NE((void*)NULL, res_eph);
     ASSERT_EQ(TK_ARROW, ast_id(res_eph));
-    ASSERT_EQ(TK_NOMINAL, ast_id(ast_child(res_eph)));
+    ASSERT_EQ(TK_ISO, ast_id(ast_child(res_eph)));
+    ASSERT_EQ(TK_EPHEMERAL, ast_bare_cap_eph(ast_child(res_eph)));
+    ASSERT_FALSE(ast_checkflag(res_eph, AST_FLAG_ARROW_BUILT));
     ast_t* kept_ctx = ast_arrow_view_ctx(res_eph);
     ASSERT_NE((void*)NULL, kept_ctx);
     ast_t* ctx_leaf = ast_child(kept_ctx);
@@ -2442,7 +2503,9 @@ TEST_F(ViewpointOriginTest, RecursiveAliasViewpointReduceModifiedAndViewCtx)
     ASSERT_NE((void*)NULL, res_oeph);
     ast_t* inner_eph = ast_childidx(res_oeph, 1);
     ASSERT_EQ(TK_ARROW, ast_id(inner_eph));
-    ASSERT_EQ(TK_NOMINAL, ast_id(ast_child(inner_eph)));
+    ASSERT_EQ(TK_ISO, ast_id(ast_child(inner_eph)));
+    ASSERT_EQ(TK_EPHEMERAL, ast_bare_cap_eph(ast_child(inner_eph)));
+    ASSERT_FALSE(ast_checkflag(inner_eph, AST_FLAG_ARROW_BUILT));
     ast_t* inner_ctx = ast_arrow_view_ctx(inner_eph);
     ASSERT_NE((void*)NULL, inner_ctx);
     ast_t* inner_ctx_leaf = ast_child(inner_ctx);
@@ -4696,9 +4759,10 @@ TEST_F(ViewpointOriginTest, InvariantTypeArgStructuralEqualityNormalized)
 
 TEST_F(ViewpointOriginTest, DeferredAliasLeftNoExponentialBlowup)
 {
-  // Ephemeral (iso^) alias DAGs and mutually recursive rings on the left of
-  // deferred recursive-alias arrows must preserve TK_TYPEALIASREF instead of
-  // splicing into an O(2^N) AST.
+  // On the left of a deferred recursive-alias arrow, ephemeral (`iso^`) alias
+  // DAGs normalize to bare `iso^` instead of splicing into an O(2^N) AST.
+  // Non-normalizing mixed-cap aliases and mutually recursive rings preserve
+  // `TK_TYPEALIASREF` instead of splicing.
   std::string src =
     "class Box[X: Any #any*, Y: Any #any*]\n"
     "class Wrap[X: Any #any*]\n"
@@ -4709,7 +4773,10 @@ TEST_F(ViewpointOriginTest, DeferredAliasLeftNoExponentialBlowup)
     "type NodeRing[L: Any #any*, R: Any #any*] is\n"
     "  Box[(None | L->R), (None | L->R)] iso^\n"
     "type D25 is Box[U32, U32] iso^\n"
-    "type B25 is Box[U32, U32] iso^\n";
+    "type B25 is Box[U32, U32] iso^\n"
+    "type EU0 is Box[U32, U32] iso^\n"
+    "type EV0 is Box[U32, U32] iso^\n"
+    "type MixAlias is (Box[U32, U32] box | Box[U32, U32] val)\n";
 
   for(int i = 24; i >= 0; i--)
   {
@@ -4717,6 +4784,14 @@ TEST_F(ViewpointOriginTest, DeferredAliasLeftNoExponentialBlowup)
       std::to_string(i + 1) + ", S]\n";
     src += "type B" + std::to_string(i) + " is NodeBox[B" +
       std::to_string(i + 1) + ", S]\n";
+  }
+
+  for(int i = 1; i <= 25; i++)
+  {
+    src += "type EU" + std::to_string(i) + " is (EU" +
+      std::to_string(i - 1) + " | EV" + std::to_string(i - 1) + ")\n";
+    src += "type EV" + std::to_string(i) + " is (EU" +
+      std::to_string(i - 1) + " | EV" + std::to_string(i - 1) + ")\n";
   }
 
   for(int i = 0; i < 25; i++)
@@ -4728,16 +4803,39 @@ TEST_F(ViewpointOriginTest, DeferredAliasLeftNoExponentialBlowup)
   src +=
     "type A25 is NodeRing[A0, A25]\n"
     "primitive P\n"
-    "  fun f(d0: D0, b0: B0, a0: A0) => None\n";
+    "  fun f(d0: D0, m0: MixAlias, eu: EU25, b0: B0, a0: A0, s: S) => None\n";
 
   TEST_COMPILE(src.c_str());
+
+  ast_t* m0 = type_of("m0");
+  ast_t* eu = type_of("eu");
+  ast_t* s_ty = type_of("s");
+  ast_t* m_arr = make_arrow(m0, ast_dup(m0), ast_dup(s_ty));
+  ast_t* m_res = viewpoint_reduce(m_arr, ast_child(m_arr), true, &opt);
+  ASSERT_NE((void*)NULL, m_res);
+  ASSERT_EQ(TK_ARROW, ast_id(m_res));
+  ASSERT_EQ(TK_TYPEALIASREF, ast_id(ast_child(m_res)));
+  ast_free_unattached(m_res);
+  ast_free_unattached(m_arr);
+
+  ast_t* eu_arr = make_arrow(eu, ast_dup(eu), ast_dup(s_ty));
+  ast_t* eu_res = viewpoint_reduce(eu_arr, ast_child(eu_arr), true, &opt);
+  ASSERT_NE((void*)NULL, eu_res);
+  ASSERT_EQ(TK_ARROW, ast_id(eu_res));
+  ASSERT_EQ(TK_ISO, ast_id(ast_child(eu_res)));
+  ASSERT_EQ(TK_EPHEMERAL, ast_bare_cap_eph(ast_child(eu_res)));
+  ASSERT_FALSE(ast_checkflag(eu_res, AST_FLAG_ARROW_BUILT));
+  ast_free_unattached(eu_res);
+  ast_free_unattached(eu_arr);
 
   ast_t* ud0 = typealias_unfold(type_of("d0"));
   ASSERT_NE((void*)NULL, ud0);
   ASSERT_EQ(TK_NOMINAL, ast_id(ud0));
   ast_t* d0_arg = ast_child(ast_childidx(ud0, 2));
   ASSERT_EQ(TK_ARROW, ast_id(d0_arg));
-  ASSERT_EQ(TK_TYPEALIASREF, ast_id(ast_child(d0_arg)));
+  ASSERT_EQ(TK_ISO, ast_id(ast_child(d0_arg)));
+  ASSERT_EQ(TK_EPHEMERAL, ast_bare_cap_eph(ast_child(d0_arg)));
+  ASSERT_FALSE(ast_checkflag(d0_arg, AST_FLAG_ARROW_BUILT));
   ast_free_unattached(ud0);
 
   ast_t* ub0 = typealias_unfold(type_of("b0"));
@@ -4747,7 +4845,9 @@ TEST_F(ViewpointOriginTest, DeferredAliasLeftNoExponentialBlowup)
   ASSERT_EQ(TK_ARROW, ast_id(b0_arg));
   ast_t* b0_in = ast_childidx(b0_arg, 1);
   ASSERT_EQ(TK_ARROW, ast_id(b0_in));
-  ASSERT_EQ(TK_TYPEALIASREF, ast_id(ast_child(b0_in)));
+  ASSERT_EQ(TK_ISO, ast_id(ast_child(b0_in)));
+  ASSERT_EQ(TK_EPHEMERAL, ast_bare_cap_eph(ast_child(b0_in)));
+  ASSERT_FALSE(ast_checkflag(b0_in, AST_FLAG_ARROW_BUILT));
   ast_free_unattached(ub0);
 
   ast_t* ua0 = typealias_unfold(type_of("a0"));
@@ -5321,7 +5421,8 @@ TEST_F(ViewpointOriginTest,
     "    foo_box: Foo box,\n"
     "    a_tp: A,\n"
     "    c_defer: BoxOfView[BoxView[U ref], Rec],\n"
-    "    c_neg: BoxOfView[View[Foo iso^, U ref], Rec])\n"
+    "    c_eph_fixed: BoxOfView[View[Foo iso^, U ref], Rec],\n"
+    "    c_neg: BoxOfView[View[Foo iso^, U box], Rec])\n"
     "  =>\n"
     "    None\n";
 
@@ -5352,6 +5453,15 @@ TEST_F(ViewpointOriginTest,
   ASSERT_EQ(TK_BOX, ast_id(ast_child(c_defer_arg)));
   ASSERT_FALSE(ast_checkflag(c_defer_arg, AST_FLAG_ARROW_BUILT));
   ast_free_unattached(c_defer);
+
+  ast_t* c_eph_fixed = typealias_unfold(type_of("c_eph_fixed"));
+  ASSERT_NE((void*)NULL, c_eph_fixed);
+  ast_t* c_eph_fixed_arg = ast_child(ast_childidx(c_eph_fixed, 2));
+  ASSERT_EQ(TK_ARROW, ast_id(c_eph_fixed_arg));
+  ASSERT_EQ(TK_ISO, ast_id(ast_child(c_eph_fixed_arg)));
+  ASSERT_EQ(TK_EPHEMERAL, ast_bare_cap_eph(ast_child(c_eph_fixed_arg)));
+  ASSERT_FALSE(ast_checkflag(c_eph_fixed_arg, AST_FLAG_ARROW_BUILT));
+  ast_free_unattached(c_eph_fixed);
 
   ast_t* c_neg = typealias_unfold(type_of("c_neg"));
   ASSERT_NE((void*)NULL, c_neg);
@@ -7008,11 +7118,12 @@ TEST_F(ViewpointOriginTest, SettleLeavingIftypeNormalizesFixedNominalOrigin)
       "type Rec is (None | Box[box->Rec])\n"
       "type RecIso is (None | Box[box->RecIso] iso)\n"
       "primitive P\n"
-      "  fun f(\n"
+      "  fun f[A: Any #any](\n"
       "    a_ref: Any ref,\n"
       "    a_box: Any box,\n"
       "    a_trn_a: Any trn!,\n"
       "    c_ref: C ref,\n"
+      "    a_tp: A,\n"
       "    rec_v: Rec,\n"
       "    rec_iso: RecIso)\n"
       "  =>\n"
@@ -7102,5 +7213,466 @@ TEST_F(ViewpointOriginTest, SettleLeavingIftypeNormalizesFixedNominalOrigin)
       ast_free_unattached(res);
       ast_free_unattached(arr);
     }
+
+    // 5. `Any iso^->Rec` and `Any trn^->Rec` with `AST_FLAG_ARROW_BUILT` and
+    //    a varying `TK_VIEWCTX` (sibling `A: Any #any`) normalize left to bare
+    //    `iso^`/`trn^`, clear the flag, and preserve `TK_VIEWCTX`.
+    ast_t* a_tp = type_of("a_tp");
+    for(token_id cap : {TK_ISO, TK_TRN})
+    {
+      ast_t* any_eph = ast_dup(a_box);
+      ast_setid(ast_childidx(any_eph, 3), cap);
+      type_set_eph(any_eph, TK_EPHEMERAL);
+      ast_t* arr = make_arrow(rec_v, any_eph, ast_dup(rec_v));
+      ast_setflag(arr, AST_FLAG_ARROW_BUILT);
+      ast_t* ctx = ast_from(c_ref, TK_VIEWCTX);
+      ast_append(ctx, ast_from(c_ref, TK_NONE));
+      ast_t* seg = ast_from(c_ref, TK_VIEWSEG);
+      ast_append(seg, ast_from(c_ref, TK_NONE));
+      ast_t* sibs = ast_from(c_ref, TK_VIEWSIBS);
+      ast_append(sibs, ast_dup(a_tp));
+      ast_append(seg, sibs);
+      ast_append(ctx, seg);
+      ast_arrow_set_view_ctx(arr, ctx);
+
+      bool changed = true;
+      ast_t* res = viewpoint_settle(arr, true, &changed, &opt);
+      ASSERT_NE((void*)NULL, res);
+      ASSERT_FALSE(changed);
+      ASSERT_EQ(TK_ARROW, ast_id(res));
+      ASSERT_EQ(cap, ast_id(ast_child(res)));
+      ASSERT_EQ(TK_EPHEMERAL, ast_bare_cap_eph(ast_child(res)));
+      ASSERT_FALSE(ast_checkflag(res, AST_FLAG_ARROW_BUILT));
+      ASSERT_NE((void*)NULL, ast_arrow_view_ctx(res));
+      ast_free_unattached(res);
+      ast_free_unattached(arr);
+    }
+  }
+}
+
+
+TEST_F(ViewpointOriginTest, EphemeralNominalOriginInGenericArgCompilesIR)
+{
+  // Ephemeral `iso^` and `trn^` concrete nominal receivers normalize to bare
+  // `iso^->` / `trn^->` so wrapping `(consume cell).item` in a generic inside
+  // an `iftype` branch compiles through IR without leaking `Cell[T, U]`.
+  const char* src =
+    "class Cell[T: Any #any, U: Any #any]\n"
+    "  var item: U\n"
+    "  new create(u: U) => item = consume u\n"
+    "class Wrap[X: Any #any]\n"
+    "  let v: X\n"
+    "  new create(x: X) => v = consume x\n"
+    "class Inner\n"
+    "  var n: U64 = 0\n"
+    "  new iso create(v: U64) => n = v\n"
+    "  fun ref inc() => n = n + 1\n"
+    "  fun box read(): U64 => n\n"
+    "class Outer\n"
+    "  var inner: Inner ref\n"
+    "  new create(i: Inner ref) => inner = i\n"
+    "  fun box get(): this->Inner ref => inner\n"
+    "  fun box share(to: {(this->Inner ref)} val) => to(inner)\n"
+    "primitive Runner\n"
+    "  fun wrap_iso[T: Any #any, U: Any #any](cell: Cell[T, U] iso): U64 =>\n"
+    "    iftype T <: U64 then\n"
+    "      let v = (consume cell).item\n"
+    "      let w = Wrap(v)\n"
+    "      let capture = {()(w) => None }\n"
+    "      0\n"
+    "    else\n"
+    "      1\n"
+    "    end\n"
+    "  fun wrap_trn[T: Any #any, U: Any #any](cell: Cell[T, U] trn): U64 =>\n"
+    "    iftype T <: U64 then\n"
+    "      let v = (consume cell).item\n"
+    "      let w = Wrap(v)\n"
+    "      let capture = {()(w) => None }\n"
+    "      0\n"
+    "    else\n"
+    "      1\n"
+    "    end\n"
+    "  fun call_on_iso_eph[A: Outer #read](cell: Cell[U64, A] iso): Inner box\n"
+    "  =>\n"
+    "    (consume cell).item.get()\n"
+    "  fun call_on_trn_eph[A: Outer ref](cell: Cell[U64, A] trn): Inner ref\n"
+    "  =>\n"
+    "    (consume cell).item.get()\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let c1: Cell[U64, Inner iso] iso =\n"
+    "      recover Cell[U64, Inner iso](Inner(1)) end\n"
+    "    let c2: Cell[U64, Inner val] trn =\n"
+    "      recover Cell[U64, Inner val](recover val Inner(2) end) end\n"
+    "    let c3: Cell[U64, Outer ref] iso =\n"
+    "      recover Cell[U64, Outer ref](Outer(Inner(3))) end\n"
+    "    let c4: Cell[U64, Outer ref] trn =\n"
+    "      recover Cell[U64, Outer ref](Outer(Inner(4))) end\n"
+    "    Runner.wrap_iso[U64, Inner iso](consume c1)\n"
+    "    Runner.wrap_trn[U64, Inner val](consume c2)\n"
+    "    Runner.call_on_iso_eph[Outer ref](consume c3)\n"
+    "    Runner.call_on_trn_eph[Outer ref](consume c4)\n";
+
+  DO(test_compile(src, "ir"));
+
+  // Negative control for `downcast_arrow_left` chain rule on bare `trn^->A`:
+  // `.>` keeps the receiver alive, so `this` is `box` (not `ref`).
+  {
+    TearDown();
+    SetUp();
+    const char* bad_chain =
+      "class Cell[A: Any #any]\n"
+      "  var item: A\n"
+      "  new create(a: A) => item = consume a\n"
+      "class Inner\n"
+      "class Outer\n"
+      "  var inner: Inner ref = Inner\n"
+      "  fun box share(to: {(this->Inner ref)} val) => to(inner)\n"
+      "primitive P\n"
+      "  fun bad[A: Outer ref](cell: Cell[A] trn) =>\n"
+      "    (consume cell).item.>share({(i: Inner ref) => None} val)\n";
+
+    const char* errs[] = { "argument not assignable to parameter", NULL };
+    DO(test_expected_errors(bad_chain, "expr", errs));
+  }
+}
+
+
+TEST_F(ViewpointOriginTest, BareEphemeralOriginPrintGennameSubtypeExtractAndCtx)
+{
+  // Verify bare `iso^` and `trn^` origins across printing, genname, subtype
+  // caching, viewpoint_extract, viewpoint_left_is_ephemeral_isolated,
+  // uniform ephemeral compound origins, and TK_VIEWCTX preservation.
+  const char* src =
+    "class C\n"
+    "class D\n"
+    "class Box[X: Any #any*]\n"
+    "type Rec is (None | Box[box->Rec])\n"
+    "type RecIso[L: C iso] is (None | Box[L->RecIso[L]])\n"
+    "type RecIsoE[L: C iso] is (None | Box[L^->RecIsoE[L]])\n"
+    "type RecTrn[L: C trn] is (None | Box[L->RecTrn[L]])\n"
+    "type RecTrnE[L: C trn] is (None | Box[L^->RecTrnE[L]])\n"
+    "primitive P\n"
+    "  fun f[A: C #read, B: Any #any](\n"
+    "    c_iso: C iso, c_iso_e: C iso^,\n"
+    "    c_trn: C trn, c_trn_e: C trn^,\n"
+    "    u_iso_e: (C iso^ | D iso^),\n"
+    "    u_trn_e: (C trn^ | D trn^),\n"
+    "    u_iso_mix: (C iso | D iso^),\n"
+    "    u_trn_mix: (C trn | D trn^),\n"
+    "    a: A, b: B, rec_v: Rec,\n"
+    "    r_iso: RecIso[C iso], r_iso_e: RecIsoE[C iso],\n"
+    "    r_trn: RecTrn[C trn], r_trn_e: RecTrnE[C trn])\n"
+    "  =>\n"
+    "    None\n";
+
+  TEST_COMPILE(src);
+
+  ast_t* c_iso = type_of("c_iso");
+  ast_t* c_iso_e = type_of("c_iso_e");
+  ast_t* c_trn = type_of("c_trn");
+  ast_t* c_trn_e = type_of("c_trn_e");
+  ast_t* a = type_of("a");
+  ast_t* b = type_of("b");
+  ast_t* rec_v = type_of("rec_v");
+
+  // 1. ast_print_type and genname_type distinguish iso vs iso^ and trn vs trn^.
+  ast_t* iso_a = viewpoint_type(c_iso, a, &opt);
+  ast_t* iso_e_a = viewpoint_type(c_iso_e, a, &opt);
+  ast_t* trn_a = viewpoint_type(c_trn, a, &opt);
+  ast_t* trn_e_a = viewpoint_type(c_trn_e, a, &opt);
+  ASSERT_NE((void*)NULL, iso_a);
+  ASSERT_NE((void*)NULL, iso_e_a);
+  ASSERT_NE((void*)NULL, trn_a);
+  ASSERT_NE((void*)NULL, trn_e_a);
+
+  ASSERT_STREQ("iso->A #read", ast_print_type(iso_a, opt.strtab));
+  ASSERT_STREQ("iso^->A #read", ast_print_type(iso_e_a, opt.strtab));
+  ASSERT_STREQ("trn->A #read", ast_print_type(trn_a, opt.strtab));
+  ASSERT_STREQ("trn^->A #read", ast_print_type(trn_e_a, opt.strtab));
+
+  const char* gn_iso = genname_type(type_of("r_iso"), opt.strtab);
+  const char* gn_iso_e = genname_type(type_of("r_iso_e"), opt.strtab);
+  const char* gn_trn = genname_type(type_of("r_trn"), opt.strtab);
+  const char* gn_trn_e = genname_type(type_of("r_trn_e"), opt.strtab);
+  ASSERT_NE((const char*)NULL, strstr(gn_iso, "_v_iso_"));
+  ASSERT_NE((const char*)NULL, strstr(gn_iso_e, "_v_isoeph_"));
+  ASSERT_NE((const char*)NULL, strstr(gn_trn, "_v_trn_"));
+  ASSERT_NE((const char*)NULL, strstr(gn_trn_e, "_v_trneph_"));
+
+  // 2. Subtype cache must not conflate `iso->A` with `iso^->A` (or trn/trn^).
+  ASSERT_TRUE(is_subtype(iso_e_a, iso_a, NULL, &opt));
+  ASSERT_FALSE(is_subtype(iso_a, iso_e_a, NULL, &opt));
+  ASSERT_TRUE(is_subtype(trn_e_a, trn_a, NULL, &opt));
+  ASSERT_FALSE(is_subtype(trn_a, trn_e_a, NULL, &opt));
+
+  // 3. viewpoint_left_is_ephemeral_isolated and viewpoint_extract on bare caps.
+  bool concrete = false;
+  ASSERT_TRUE(viewpoint_left_is_ephemeral_isolated(ast_child(iso_e_a),
+    &concrete, &opt));
+  ASSERT_TRUE(concrete);
+  concrete = false;
+  ASSERT_TRUE(viewpoint_left_is_ephemeral_isolated(ast_child(trn_e_a),
+    &concrete, &opt));
+  ASSERT_TRUE(concrete);
+  ASSERT_FALSE(viewpoint_left_is_ephemeral_isolated(ast_child(iso_a), NULL,
+    &opt));
+  ASSERT_FALSE(viewpoint_left_is_ephemeral_isolated(ast_child(trn_a), NULL,
+    &opt));
+
+  ast_t* c_box = ast_dup(c_iso);
+  ast_setid(ast_childidx(c_box, 3), TK_BOX);
+  ast_t* ext_iso_e = viewpoint_extract(ast_child(iso_e_a), c_box, &opt);
+  ast_t* ext_trn_e = viewpoint_extract(ast_child(trn_e_a), c_box, &opt);
+  ast_t* ext_iso = viewpoint_extract(ast_child(iso_a), c_box, &opt);
+  ast_t* ext_trn = viewpoint_extract(ast_child(trn_a), c_box, &opt);
+  ASSERT_NE((void*)NULL, ext_iso_e);
+  ASSERT_NE((void*)NULL, ext_trn_e);
+  ASSERT_NE((void*)NULL, ext_iso);
+  ASSERT_NE((void*)NULL, ext_trn);
+  ASSERT_EQ(TK_VAL, type_cap(ext_iso_e));
+  ASSERT_EQ(TK_VAL, type_cap(ext_trn_e));
+  ASSERT_EQ(TK_TAG, type_cap(ext_iso));
+  ASSERT_EQ(TK_BOX, type_cap(ext_trn));
+  ast_free_unattached(ext_iso_e);
+  ast_free_unattached(ext_trn_e);
+  ast_free_unattached(ext_iso);
+  ast_free_unattached(ext_trn);
+  ast_free_unattached(c_box);
+
+  ast_free_unattached(iso_a);
+  ast_free_unattached(iso_e_a);
+  ast_free_unattached(trn_a);
+  ast_free_unattached(trn_e_a);
+
+  // 4. Uniform ephemeral compound origins normalize in both eager and deferred
+  //    paths.
+  for(auto tc : std::vector<std::pair<const char*, token_id>>{
+    {"u_iso_e", TK_ISO}, {"u_trn_e", TK_TRN}})
+  {
+    SCOPED_TRACE(tc.first);
+    ast_t* vt = viewpoint_type(type_of(tc.first), a, &opt);
+    ASSERT_NE((void*)NULL, vt);
+    ASSERT_EQ(TK_ARROW, ast_id(vt));
+    ASSERT_EQ(tc.second, ast_id(ast_child(vt)));
+    ASSERT_EQ(TK_EPHEMERAL, ast_bare_cap_eph(ast_child(vt)));
+    ASSERT_FALSE(ast_checkflag(vt, AST_FLAG_ARROW_BUILT));
+    ast_free_unattached(vt);
+  }
+
+  for(auto tc : std::vector<std::pair<const char*, token_id>>{
+    {"u_iso_e", TK_ISO}, {"u_trn_e", TK_TRN}})
+  {
+    SCOPED_TRACE(tc.first);
+    ast_t* arr = make_arrow(rec_v, ast_dup(type_of(tc.first)), ast_dup(rec_v));
+    ast_t* res = viewpoint_reduce(arr, ast_child(arr), true, &opt);
+    ASSERT_NE((void*)NULL, res);
+    ASSERT_EQ(TK_ARROW, ast_id(res));
+    ASSERT_EQ(tc.second, ast_id(ast_child(res)));
+    ASSERT_EQ(TK_EPHEMERAL, ast_bare_cap_eph(ast_child(res)));
+    ASSERT_FALSE(ast_checkflag(res, AST_FLAG_ARROW_BUILT));
+    ast_free_unattached(res);
+    ast_free_unattached(arr);
+  }
+
+  // Negative control: same-cap mixed-ephemerality compound origins must not
+  // collapse to a single bare capability in either eager or deferred paths.
+  for(auto tc : std::vector<std::pair<const char*, token_id>>{
+    {"u_iso_mix", TK_ISO}, {"u_trn_mix", TK_TRN}})
+  {
+    SCOPED_TRACE(tc.first);
+    ast_t* mix = type_of(tc.first);
+    ast_t* vt = viewpoint_type(mix, a, &opt);
+    ASSERT_NE((void*)NULL, vt);
+    ASSERT_EQ(TK_UNIONTYPE, ast_id(vt));
+    ASSERT_EQ((size_t)2, ast_childcount(vt));
+    bool saw_plain = false;
+    bool saw_eph = false;
+    for(ast_t* m = ast_child(vt); m != NULL; m = ast_sibling(m))
+    {
+      ASSERT_EQ(TK_ARROW, ast_id(m));
+      ASSERT_EQ(tc.second, ast_id(ast_child(m)));
+      if(ast_bare_cap_eph(ast_child(m)) == TK_EPHEMERAL)
+        saw_eph = true;
+      else
+        saw_plain = true;
+    }
+    ASSERT_TRUE(saw_plain);
+    ASSERT_TRUE(saw_eph);
+    ast_free_unattached(vt);
+
+    ast_t* arr = make_arrow(rec_v, ast_dup(mix), ast_dup(rec_v));
+    ast_t* res = viewpoint_reduce(arr, ast_child(arr), true, &opt);
+    ASSERT_NE((void*)NULL, res);
+    ASSERT_EQ(TK_ARROW, ast_id(res));
+    ASSERT_EQ(TK_UNIONTYPE, ast_id(ast_child(res)));
+    ast_free_unattached(res);
+    ast_free_unattached(arr);
+  }
+
+  // 5. view_adapted with VIEWPOINT_DOWNGRADE_VARIES normalizes C iso^ to iso^
+  //    and preserves TK_VIEWCTX.
+  {
+    ast_t* tup = ast_from(a, TK_TUPLETYPE);
+    ast_append(tup, ast_dup(a));
+    ast_append(tup, ast_dup(b));
+    ast_t* vt = viewpoint_type(c_iso_e, tup, &opt);
+    ASSERT_NE((void*)NULL, vt);
+    ASSERT_EQ(TK_TUPLETYPE, ast_id(vt));
+    ast_t* elem0 = ast_child(vt);
+    ASSERT_EQ(TK_ARROW, ast_id(elem0));
+    ASSERT_EQ(TK_ISO, ast_id(ast_child(elem0)));
+    ASSERT_EQ(TK_EPHEMERAL, ast_bare_cap_eph(ast_child(elem0)));
+    ASSERT_FALSE(ast_checkflag(elem0, AST_FLAG_ARROW_BUILT));
+    ASSERT_NE((void*)NULL, ast_arrow_view_ctx(elem0));
+    ast_free_unattached(vt);
+    ast_free_unattached(tup);
+  }
+
+  // 6. apply_deferred_arrow_left preserves TK_VIEWCTX on ephemeral bare caps
+  //    and normalizes deferred arrows inside TK_VIEWCTX.
+  {
+    ast_t* arr = make_arrow(c_iso_e, ast_dup(c_iso_e), ast_dup(rec_v));
+    ast_t* ctx = ast_from(c_iso_e, TK_VIEWCTX);
+    ast_append(ctx, ast_from(c_iso_e, TK_NONE));
+    ast_t* seg = ast_from(c_iso_e, TK_VIEWSEG);
+    ast_append(seg, ast_from(c_iso_e, TK_NONE));
+    ast_t* sibs = ast_from(c_iso_e, TK_VIEWSIBS);
+    ast_append(sibs, make_arrow(c_iso, ast_dup(c_iso), ast_dup(rec_v)));
+    ast_append(seg, sibs);
+    ast_append(ctx, seg);
+    ast_arrow_set_view_ctx(arr, ctx);
+
+    ast_t* res = viewpoint_reduce(arr, ast_child(arr), true, &opt);
+    ASSERT_NE((void*)NULL, res);
+    ASSERT_EQ(TK_ARROW, ast_id(res));
+    ASSERT_EQ(TK_ISO, ast_id(ast_child(res)));
+    ASSERT_EQ(TK_EPHEMERAL, ast_bare_cap_eph(ast_child(res)));
+    ASSERT_FALSE(ast_checkflag(res, AST_FLAG_ARROW_BUILT));
+    ast_t* res_ctx = ast_arrow_view_ctx(res);
+    ASSERT_NE((void*)NULL, res_ctx);
+    ast_t* res_seg = ast_childidx(res_ctx, 1);
+    ASSERT_NE((void*)NULL, res_seg);
+    ast_t* res_sib = ast_child(ast_childidx(res_seg, 1));
+    ASSERT_EQ(TK_ARROW, ast_id(res_sib));
+    ASSERT_EQ(TK_ISO, ast_id(ast_child(res_sib)));
+    ASSERT_EQ(TK_NONE, ast_bare_cap_eph(ast_child(res_sib)));
+    ast_free_unattached(res);
+    ast_free_unattached(arr);
+  }
+}
+
+
+TEST_F(ViewpointOriginTest, GuardAndTypeAssumeDistinguishBareEphemeralCap)
+{
+  // `iftype` specialization, `guard_types_agree`, `guard_possible_caps_rec`,
+  // and `type_assume` must treat `iso->A` and `iso^->A` (and `trn->A` vs
+  // `trn^->A`) as distinct types rather than colliding on bare capability
+  // token id.
+  for(const char* cap : {"iso", "trn"})
+  {
+    SCOPED_TRACE(cap);
+    TearDown();
+    SetUp();
+
+    // Negative control: `iso` vs `iso^` and `trn` vs `trn^` guards disagree.
+    std::string bad_src = std::string(
+      "class Origin\n"
+      "class Wrap[X: Any #any*]\n"
+      "type PlainView[L: Origin ") + cap + ", R: Any #read] is L->R\n"
+      "type EphView[L: Origin " + cap + ", R: Any #read] is L^->R\n"
+      "interface SubI\n"
+      "  fun f[A: Any #read, B: Any #any*](x: A): U64\n"
+      "  fun f[A: Any #read, B: Any #any*](x: A): U64\n"
+      "    iftype B <: Wrap[PlainView[Origin " + cap + ", A]]\n"
+      "class BadImpl\n"
+      "  fun f[A: Any #read, B: Any #any*](x: A): U64 => 0\n"
+      "  fun f[A: Any #read, B: Any #any*](x: A): String\n"
+      "    iftype B <: Wrap[EphView[Origin " + cap + ", A]]\n"
+      "  =>\n"
+      "    \"bad\"\n"
+      "primitive P\n"
+      "  fun check(b: BadImpl) =>\n"
+      "    let i: SubI = b\n";
+
+    const char* errs[] = { "right side must be a subtype of left side", NULL };
+    DO(test_expected_errors(bad_src.c_str(), "expr", errs));
+
+    // Positive control: matching `iso^` / `trn^` guards agree, and
+    // `guard_possible_caps_rec` on an unwrapped `iso^->A` / `trn^->A` refutes
+    // a non-ephemeral `Origin iso` / `Origin trn` branch.
+    TearDown();
+    SetUp();
+    std::string ok_src = std::string(
+      "class Origin\n"
+      "class Wrap[X: Any #any*]\n"
+      "type EphView[L: Origin ") + cap + ", R: Any #read] is L^->R\n"
+      "interface SubI\n"
+      "  fun f[A: Any #read, B: Any #any*](x: A): U64\n"
+      "  fun f[A: Any #read, B: Any #any*](x: A): String\n"
+      "    iftype B <: Wrap[EphView[Origin " + cap + ", A]]\n"
+      "  fun g[A: Origin #read, B: Wrap[Origin " + cap + "]](x: A): U64\n"
+      "class GoodImpl\n"
+      "  fun f[A: Any #read, B: Any #any*](x: A): U64 => 0\n"
+      "  fun f[A: Any #read, B: Any #any*](x: A): String\n"
+      "    iftype B <: Wrap[EphView[Origin " + cap + ", A]]\n"
+      "  =>\n"
+      "    \"ok\"\n"
+      "  fun g[A: Origin #read, B: Wrap[Origin " + cap + "]](x: A): U64 => 0\n"
+      "  fun g[A: Origin #read, B: Wrap[Origin " + cap + "]](x: A): String\n"
+      "    iftype B <: Wrap[EphView[Origin " + cap + ", A]]\n"
+      "  =>\n"
+      "    \"dead\"\n"
+      "primitive P\n"
+      "  fun check(g: GoodImpl) =>\n"
+      "    let i: SubI = g\n";
+
+    TEST_COMPILE(ok_src.c_str());
+  }
+
+  // `iftype` guard assumption on `B <: Wrap[iso->A]` must not satisfy
+  // `Wrap[iso^->A]` (and same for `trn` vs `trn^`), while `B <: Wrap[iso^->A]`
+  // does satisfy `Wrap[iso^->A]`.
+  for(const char* cap : {"iso", "trn"})
+  {
+    SCOPED_TRACE(cap);
+    TearDown();
+    SetUp();
+
+    std::string bad_src = std::string(
+      "class Origin\n"
+      "class Wrap[X: Any #any*]\n"
+      "type PlainView[L: Origin ") + cap + ", R: Any #read] is L->R\n"
+      "type EphView[L: Origin " + cap + ", R: Any #read] is L^->R\n"
+      "primitive P\n"
+      "  fun bad[A: Any #read, B: Any #any](b: B):\n"
+      "    Wrap[EphView[Origin " + cap + ", A]] ?\n"
+      "  =>\n"
+      "    iftype B <: Wrap[PlainView[Origin " + cap + ", A]] then\n"
+      "      b\n"
+      "    else\n"
+      "      error\n"
+      "    end\n";
+
+    const char* errs[] = { "function body isn't the result type", NULL };
+    DO(test_expected_errors(bad_src.c_str(), "expr", errs));
+
+    TearDown();
+    SetUp();
+    std::string ok_src = std::string(
+      "class Origin\n"
+      "class Wrap[X: Any #any*]\n"
+      "type EphView[L: Origin ") + cap + ", R: Any #read] is L^->R\n"
+      "primitive P\n"
+      "  fun ok[A: Any #read, B: Any #any](b: B):\n"
+      "    Wrap[EphView[Origin " + cap + ", A]] ?\n"
+      "  =>\n"
+      "    iftype B <: Wrap[EphView[Origin " + cap + ", A]] then\n"
+      "      b\n"
+      "    else\n"
+      "      error\n"
+      "    end\n";
+
+    TEST_COMPILE(ok_src.c_str());
   }
 }

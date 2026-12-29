@@ -737,9 +737,8 @@ TEST_F(ViewpointWholeTypeTest, ReadThroughConsumedIsoCopiedRejected)
   DO(expect_errors_at(src, {
     {9, "function body isn't the result type"}}));
   ASSERT_TRUE(first_error_frame_has(
-    "((Cell[A trn] iso^->A trn)!)! is an "
-    "alias of a value of type (Cell[A trn] "
-    "iso^->A trn)!. Pony has no syntax"));
+    "((iso^->A trn)!)! is an "
+    "alias of a value of type (iso^->A trn)!. Pony has no syntax"));
 }
 
 TEST_F(ViewpointWholeTypeTest, ReadThroughConsumedIsoPassedAsValRejected)
@@ -1050,11 +1049,10 @@ TEST_F(ViewpointWholeTypeTest, AutoRecoveredCallOnAliasOverReadTargetRejected)
 
   DO(expect_errors_at(src, {
     {11, "receiver type is not a subtype of target type"}}));
-  EXPECT_TRUE(first_error_frame_has("receiver type: (Cell[A #read] iso^->A "
+  EXPECT_TRUE(first_error_frame_has("receiver type: (iso^->A "
     "#read)! (which becomes 'A tag' in this context)"));
   ASSERT_TRUE(first_error_frame_has(
-    "is an alias of a value of type Cell[A "
-    "#read] iso^->A #read. Pony has no syntax"));
+    "is an alias of a value of type iso^->A #read. Pony has no syntax"));
 }
 
 TEST_F(ViewpointWholeTypeTest, RecoverAliasOfReadToValRejected)
