@@ -7116,7 +7116,8 @@ TEST_F(IftypeTest, GuardThatMentionsThisIsUndecidedForUnionInConstraint)
 TEST_F(IftypeTest, GuardThatMentionsThisIsUndecidedForIntersectionInConstraint)
 {
   // The object is a T, which can have another capability than a member of its
-  // constraint. So the first specialization can run in all of these.
+  // constraint. So the first specialization can run in all of these, but it
+  // isn't the only one.
   const char* types =
     "class Foo\n"
     "class Cell[T: Any #any]\n"
@@ -7145,11 +7146,7 @@ TEST_F(IftypeTest, GuardThatMentionsThisIsUndecidedForIntersectionInConstraint)
     "  new create(t': T) => t = t'\n"
     "  fun box g(): RESULT => t.get[Cell[Foo box] ref]()\n",
 
-    // T! is a box.
-    "primitive G[T: (T0 trn & T1 trn)]\n"
-    "  fun g(x: T!): RESULT => x.get[Cell[Foo box] ref]()\n",
-
-    // The intersection is a member of a union.
+    // The intersection is a member of a union, and T2's method can run too.
     "trait T2\n"
     "  fun box get[X: Any #any](): String => \"t2\"\n"
     "primitive G[T: ((T0 trn & T1 trn) | T2 trn)]\n"
@@ -8160,10 +8157,10 @@ TEST_F(IftypeTest, ActorCallsSelectSpecialization)
   }
 }
 
-TEST_F(IftypeTest, GuardThatMentionsThisIsUndecidedForNarrowedTypeParameter)
+// The narrowed constraint of S is an intersection.
+TEST_F(IftypeTest, GuardThatMentionsThisIsDecidedForNarrowedTypeParameter)
 {
-  // S is a ref in the branch, so the guard holds. The lookup doesn't use that:
-  // the narrowed constraint of S is an intersection.
+  // S is a ref in the branch, so the guard holds.
   std::string src =
     "class Foo\n"
     "class Cell[T: Any #any]\n"
@@ -8178,16 +8175,86 @@ TEST_F(IftypeTest, GuardThatMentionsThisIsUndecidedForNarrowedTypeParameter)
     "    iftype S <: C[Cell[Foo ref] ref] ref then\n";
 
   std::string direct = src + "      s.get()\n    else 0 end\n";
-  TEST_ERROR(direct.c_str(), "function body isn't the result type");
+  TEST_COMPILE(direct.c_str());
 
-  std::string concrete = src +
-    "      let c: C[Cell[Foo ref] ref] ref = s\n"
-    "      c.get()\n"
-    "    else 0 end\n";
+  // S can also be a val or a box here, and then the guard is false.
+  std::string open = src;
+  std::string narrowed = "ref then";
+  open.replace(open.rfind(narrowed), narrowed.size(), "#read then");
+  open += "      s.get()\n    else 0 end\n";
 
   TearDown();
   SetUp();
-  TEST_COMPILE(concrete.c_str());
+  TEST_ERROR(open.c_str(), "function body isn't the result type");
+}
+
+// The members of the constraint can have other capabilities than the object,
+// but the object can have only one.
+TEST_F(IftypeTest, GuardThatMentionsThisIsDecidedForConstraintWithOneCapability)
+{
+  const char* types =
+    "class Foo\n"
+    "class Cell[T: Any #any]\n"
+    "class C[A: Any #any]\n"
+    "  new create() => None\n"
+    "  fun box get(): U8 iftype A <: Cell[this->Foo ref] ref => 1\n"
+    "  fun box get(): (U8 | String) => \"d\"\n"
+    "class D[A: Any #any]\n"
+    "  new create() => None\n"
+    "  fun box get(): U8 iftype A <: Cell[this->Foo ref] ref => 1\n"
+    "  fun box get(): (U8 | String) => \"d\"\n"
+    "trait T1\n"
+    "type Id[A: Any #any] is A\n"
+    "type Both is (C[Cell[Foo ref] ref] ref | D[Cell[Foo ref] ref] val)\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  struct { const char* constraint; const char* receiver; bool decided; } cases[] =
+  {
+    {"(C[Cell[Foo ref] ref] ref | D[Cell[Foo ref] ref] ref)", "S", true},
+    {"(C[Cell[Foo val] ref] val | D[Cell[Foo val] ref] val)", "S", true},
+    {"(C[Cell[Foo ref] ref] #any & T1 ref)", "S!", true},
+    {"(C[Cell[Foo ref] ref] #read & T1 ref)", "S", true},
+    {"(T1 ref & C[Cell[Foo ref] ref] #read)", "S", true},
+    {"(C[Cell[Foo ref] ref] ref | D[Cell[Foo ref] ref] ref)", "ref->S", true},
+    {"(C[Cell[Foo val] ref] ref | D[Cell[Foo val] ref] ref)", "val->S", true},
+    {"(C[Cell[Foo ref] ref] ref | D[Cell[Foo ref] ref] ref)", "Id[S]", true},
+    {"(C[Cell[Foo box] ref] trn | D[Cell[Foo box] ref] trn)", "Id[S]!", true},
+
+    // The guard is false for the second member.
+    {"(C[Cell[Foo ref] ref] ref | C[Cell[Foo ref] val] ref)", "S", false},
+    {"(C[Cell[Foo ref] ref] ref | D[Cell[Foo val] ref] ref)", "S", false},
+
+    // The guard is false for the capability that the object has.
+    {"(C[Cell[Foo ref] ref] val | D[Cell[Foo ref] ref] val)", "S", false},
+    {"(C[Cell[Foo ref] ref] ref | D[Cell[Foo ref] ref] ref)", "val->S", false},
+    {"(C[Cell[Foo ref] ref] #read & T1 val)", "S", false},
+
+    // The object can have several capabilities.
+    {"(C[Cell[Foo ref] ref] ref | D[Cell[Foo ref] ref] val)", "S", false},
+    {"(C[Cell[Foo ref] ref] #read & T1 #read)", "S", false},
+    {"(C[Cell[Foo ref] ref] ref | D[Cell[Foo ref] ref] val)", "Id[S]", false},
+
+    // The object is a C or a D, and the alias has no capability.
+    {"Any #any", "Both", false}
+  };
+
+  for(auto& c : cases)
+  {
+    SCOPED_TRACE(std::string(c.receiver) + ": " + c.constraint);
+    std::string src = std::string(types) + "primitive P[S: " + c.constraint +
+      "]\n  fun f(s: " + c.receiver + "): U8 => s.get()\n";
+
+    if(c.decided)
+    {
+      TEST_COMPILE(src.c_str());
+    } else {
+      TEST_ERROR(src.c_str(), "function body isn't the result type");
+    }
+
+    TearDown();
+    SetUp();
+  }
 }
 
 TEST_F(IftypeTest, GuardThatMentionsThisIsUndecidedForBoundOfThis)

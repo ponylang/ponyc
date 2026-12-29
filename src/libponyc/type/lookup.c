@@ -343,7 +343,9 @@ typedef struct param_results_t
 // `this_open` is true where the lookup doesn't know what a method's `this` is.
 // A member of a union or an intersection can have another capability than the
 // object. That doesn't matter for an intersection that is the receiver itself,
-// or for a union that lookup_this_cap gives one capability for.
+// or for a union that lookup_this_cap gives one capability for. If `this_open`
+// is true, `object` is the type parameter or the arrow that is the type of the
+// object, or NULL if there's none.
 typedef struct lookup_memo_t
 {
   ast_t* receiver;
@@ -356,6 +358,7 @@ typedef struct lookup_memo_t
   ast_t* call;
   ast_t* typeparam;
   bool this_open;
+  ast_t* object;
 } lookup_memo_t;
 
 // When `found` isn't NULL, the lookup adds to it and doesn't check default
@@ -1120,28 +1123,40 @@ static guard_result_t lookup_evaluate_guard(deferred_reification_t* fun,
   return result;
 }
 
-// Whether `this_type`, from set_thistype, is the type of `this` whatever
-// capability `receiver` has. If not, it can be only a bound of the types that
-// `this` can have.
-static bool this_is_exact(ast_t* receiver, ast_t* this_type, pass_opt_t* opt)
+// The capability that a value of `type` has if it can have only one. Otherwise,
+// TK_NONE.
+static token_id only_cap(ast_t* type, pass_opt_t* opt)
 {
   token_id caps[CAP_SPLIT_MAX];
   token_id ephs[CAP_SPLIT_MAX];
   int count = 0;
 
+  if(!viewpoint_possible_caps(type, caps, ephs, &count, opt) || (count != 1))
+    return TK_NONE;
+
+  // A trn! is a box.
+  cap_aliasing(&caps[0], &ephs[0]);
+  return caps[0];
+}
+
+// Whether `this_type`, from set_thistype, is the type of `this` whatever
+// capability `receiver` has. If not, it can be only a bound of the types that
+// `this` can have.
+static bool this_is_exact(ast_t* receiver, ast_t* this_type, pass_opt_t* opt)
+{
   return type_same_tree(receiver, this_type) ||
-    (viewpoint_possible_caps(receiver, caps, ephs, &count, opt) &&
-    (count == 1));
+    (only_cap(receiver, opt) != TK_NONE);
 }
 
 // The specialization a call selects, if every guard before it is false and
 // its own guard is true before full instantiation. NULL when the default
 // method is selected or a guard is undecided: an undecided specialization can
 // run, so the call takes the default method's signature, which every
-// specialization's signature satisfies.
+// specialization's signature satisfies. `this_open` and `object` are as in
+// lookup_memo_t.
 static ast_t* lookup_select_specialization(ast_t* default_method,
   ast_t* typeparams, ast_t* typeargs, ast_t* m_typeargs, ast_t* thistype,
-  bool this_open, ast_t* from, pass_opt_t* opt)
+  bool this_open, ast_t* object, ast_t* from, pass_opt_t* opt)
 {
   ast_t* parent = ast_parent(default_method);
 
@@ -1150,8 +1165,15 @@ static ast_t* lookup_select_specialization(ast_t* default_method,
 
   deferred_reification_t* temp = deferred_reify_new(default_method,
     typeparams, typeargs, thistype);
-  set_thistype(temp, thistype, TK_NONE, from, opt);
-  this_open = this_open || !this_is_exact(thistype, temp->thistype, opt);
+  token_id object_cap = (this_open && (object != NULL)) ?
+    only_cap(object, opt) : TK_NONE;
+  set_thistype(temp, thistype, object_cap, from, opt);
+
+  if(object_cap != TK_NONE)
+    this_open = false;
+  else
+    this_open = this_open || !this_is_exact(thistype, temp->thistype, opt);
+
   ast_t* result = NULL;
   guard_run_t run = {opt->program_pass < PASS_REACH, false, LOOKUP_WORK_LIMIT};
 
@@ -1429,7 +1451,7 @@ static bool check_default(pass_opt_t* opt, ast_t* from, ast_t* method,
 }
 
 static deferred_reification_t* lookup_nominal(pass_opt_t* opt, ast_t* from,
-  ast_t* orig, bool this_open, ast_t* type, const char* name,
+  ast_t* orig, bool this_open, ast_t* object, ast_t* type, const char* name,
   ast_t* m_typeargs, bool errors, bool allow_private, bool check_defaults)
 {
   pony_assert(ast_id(type) == TK_NOMINAL);
@@ -1475,7 +1497,8 @@ static deferred_reification_t* lookup_nominal(pass_opt_t* opt, ast_t* from,
         if((opt != NULL) && !lookup_member_defaults)
         {
           ast_t* spec = lookup_select_specialization(find, typeparams,
-            ast_childidx(type, 2), m_typeargs, orig, this_open, from, opt);
+            ast_childidx(type, 2), m_typeargs, orig, this_open, object,
+            from, opt);
 
           if(spec != NULL)
             find = spec;
@@ -1734,13 +1757,13 @@ static deferred_reification_t* lookup_with_this(pass_opt_t* opt, ast_t* from,
   bool allow_private, bool check_defaults)
 {
   if(memo->this_cap == TK_NONE)
-    return lookup_nominal(opt, from, orig, memo->this_open, type, name,
-      memo->typeargs, errors, allow_private, check_defaults);
+    return lookup_nominal(opt, from, orig, memo->this_open, memo->object, type,
+      name, memo->typeargs, errors, allow_private, check_defaults);
 
   ast_t* this_type = lookup_this_type(orig, memo->this_cap, from, opt);
   deferred_reification_t* result = lookup_nominal(opt, from, this_type,
-    memo->this_open, type, name, memo->typeargs, errors, allow_private,
-    check_defaults);
+    memo->this_open, memo->object, type, name, memo->typeargs, errors,
+    allow_private, check_defaults);
   ast_free_unattached(this_type);
   return result;
 }
@@ -2410,7 +2433,7 @@ static deferred_reification_t* lookup_in_view(pass_opt_t* opt, ast_t* from,
   view_stack_t views = {view, NULL, found->views};
   lookup_memo_t inner = {memo->receiver, NULL, share ? memo->params : NULL,
     memo->skip_defaults, memo->this_cap, memo->typeargs, memo->written,
-    memo->call, memo->typeparam, memo->this_open};
+    memo->call, memo->typeparam, memo->this_open, memo->object};
   found->views = &views;
   deferred_reification_t* result = lookup_base(opt, from, orig, call_type,
     type, name, errors, allow_private, found, &inner);
@@ -3023,7 +3046,7 @@ static deferred_reification_t* isect_pick(pass_opt_t* opt, ast_t* from,
   joined_method_t joined = {NULL, NULL, NULL, false};
   lookup_memo_t inner = {receiver, NULL, NULL, memo->skip_defaults,
     memo->this_cap, memo->typeargs, memo->written, memo->call,
-    memo->typeparam, memo->this_open};
+    memo->typeparam, memo->this_open, memo->object};
 
   // A member can be a union with another intersection in it, which has to know
   // the receiver. Results for another receiver can't be shared.
@@ -3562,6 +3585,29 @@ static bool is_or_unfolds_to_isect(ast_t* type, pass_opt_t* opt)
   return is_isect;
 }
 
+// Sets `this_open` for the members of a union or an intersection that a lookup
+// on `orig` leads to. A union or an intersection has no capability of its own,
+// so only a type parameter or an arrow can be the `object`.
+static void open_this(lookup_memo_t* memo, ast_t* orig)
+{
+  bool is_alias = ast_id(orig) == TK_TYPEALIASREF;
+  ast_t* type = is_alias ? typealias_unfold(orig) : orig;
+  bool has_cap = (type != NULL) &&
+    ((ast_id(type) == TK_TYPEPARAMREF) || (ast_id(type) == TK_ARROW));
+
+  if(is_alias)
+    ast_free_unattached(type);
+
+  memo->this_open = true;
+  memo->object = has_cap ? orig : NULL;
+}
+
+static void close_this(lookup_memo_t* memo)
+{
+  memo->this_open = false;
+  memo->object = NULL;
+}
+
 static deferred_reification_t* lookup_base(pass_opt_t* opt, ast_t* from,
   ast_t* orig, ast_t* call_type, ast_t* type, const char* name, bool errors,
   bool allow_private, found_methods_t* found, lookup_memo_t* memo)
@@ -3571,11 +3617,17 @@ static deferred_reification_t* lookup_base(pass_opt_t* opt, ast_t* from,
     case TK_UNIONTYPE:
     {
       // lookup_this_cap only gives a capability if the union is the receiver.
-      bool outer_open = memo->this_open;
-      memo->this_open = outer_open || (memo->this_cap == TK_NONE);
+      bool opens = !memo->this_open && (memo->this_cap == TK_NONE);
+
+      if(opens)
+        open_this(memo, orig);
+
       deferred_reification_t* result = lookup_union(opt, from, orig, call_type,
         type, name, errors, allow_private, found, memo);
-      memo->this_open = outer_open;
+
+      if(opens)
+        close_this(memo);
+
       return result;
     }
 
@@ -3583,12 +3635,18 @@ static deferred_reification_t* lookup_base(pass_opt_t* opt, ast_t* from,
     {
       // If the object is seen through a type parameter or an arrow, `orig` is
       // that type and not this intersection.
-      bool outer_open = memo->this_open;
-      memo->this_open = outer_open ||
-        (!is_or_unfolds_to_isect(orig, opt) && (memo->this_cap == TK_NONE));
+      bool opens = !memo->this_open && (memo->this_cap == TK_NONE) &&
+        !is_or_unfolds_to_isect(orig, opt);
+
+      if(opens)
+        open_this(memo, orig);
+
       deferred_reification_t* result = lookup_isect(opt, from, call_type, type,
         name, errors, allow_private, found, memo);
-      memo->this_open = outer_open;
+
+      if(opens)
+        close_this(memo);
+
       return result;
     }
 
@@ -3657,7 +3715,7 @@ static deferred_reification_t* lookup_with_typeargs(pass_opt_t* opt,
   // With `found`, `type` can be one member of the receiver.
   lookup_memo_t memo = {type, NULL, NULL, skip_defaults,
     (found != NULL) ? found->this_cap : lookup_this_cap(type, from), typeargs,
-    written, call, NULL, false};
+    written, call, NULL, false, NULL};
   deferred_reification_t* result = lookup_base(opt, from, type, type, type,
     name, errors, allow_private, found, &memo);
   ref_memo_free(memo.refs);
@@ -3812,7 +3870,7 @@ static ast_t* total_constructor(pass_opt_t* opt, ast_t* from, ast_t* type,
 
     case TK_NOMINAL:
     {
-      deferred_reification_t* fun = lookup_nominal(opt, from, type, true,
+      deferred_reification_t* fun = lookup_nominal(opt, from, type, true, NULL,
         type, name, search->call->typeargs, false, true, false);
 
       if(fun == NULL)
@@ -4419,8 +4477,8 @@ deferred_reification_t* lookup_call_skip_defaults(pass_opt_t* opt, ast_t* from,
 static bool nominal_takes_concrete(pass_opt_t* opt, ast_t* from, ast_t* type,
   const char* name, ast_t* typeargs, bool errors)
 {
-  deferred_reification_t* method = lookup_nominal(opt, from, type, true, type,
-    name, typeargs, false, true, false);
+  deferred_reification_t* method = lookup_nominal(opt, from, type, true, NULL,
+    type, name, typeargs, false, true, false);
 
   if(method == NULL)
     return true;
@@ -4502,7 +4560,7 @@ static bool methods_take_concrete(pass_opt_t* opt, ast_t* from, ast_t* type,
     case TK_ISECTTYPE:
     {
       lookup_memo_t lookups = {NULL, NULL, NULL, true, this_cap, typeargs,
-        ast_childcount(typeargs), NULL, NULL, true};
+        ast_childcount(typeargs), NULL, NULL, true, NULL};
       deferred_reification_t* joined = lookup_base(opt, from, type, NULL, type,
         name, false, true, NULL, &lookups);
       ref_memo_free(lookups.refs);
@@ -4521,7 +4579,7 @@ static bool methods_take_concrete(pass_opt_t* opt, ast_t* from, ast_t* type,
       for(ast_t* m = ast_child(type); m != NULL; m = ast_sibling(m))
       {
         lookup_memo_t alone = {NULL, NULL, NULL, true, this_cap, NULL, 0,
-          NULL, NULL, true};
+          NULL, NULL, true, NULL};
         deferred_reification_t* method = lookup_base(opt, from, m, NULL, m,
           name, false, true, NULL, &alone);
         ref_memo_free(alone.refs);
@@ -4834,7 +4892,7 @@ static omitted_result_t omitted_default_of_nominal(omitted_query_t* q,
   // default argument of the same kind wherever the unguarded method has one
   // (guard_spec_compat_with_default).
   deferred_reification_t* method = lookup_nominal(q->opt, q->from, type, true,
-    type, q->name, q->typeargs, false, false, false);
+    NULL, type, q->name, q->typeargs, false, false, false);
 
   if(method == NULL)
     return result;
@@ -4843,7 +4901,7 @@ static omitted_result_t omitted_default_of_nominal(omitted_query_t* q,
     ((q->arrow != NULL) ? q->arrow : type);
   size_t written = (q->typeargs != NULL) ? ast_childcount(q->typeargs) : 0;
   lookup_memo_t memo = {type, NULL, NULL, true, q->this_cap, q->typeargs,
-    written, NULL, NULL, true};
+    written, NULL, NULL, true, NULL};
 
   bool usable = !q->in_isect || !q->only_usable ||
     (receiver_may_run(q->receiver, method, q->from, &memo, q->opt) &&
