@@ -1276,6 +1276,116 @@ TEST_F(IsectCallTest, MembersThatCannotGiveOneSignature)
   }
 }
 
+// Both members count when `[En]` is checked, and B's method accepts it. The
+// result or an argument can then rule out B's method for an iso. The type
+// argument has to meet the constraint of A's method too if that's the one left.
+TEST_F(IsectCallTest, TypeArgumentOutsideTheConstraintOfTheMethodThatIsLeft)
+{
+  const char* outside = "type argument is outside its constraint";
+  const struct { const char* constraint; const char* receiver; const char* call;
+    const char* error; } cases[] =
+  {
+    {"String", "iso", "x.result[En](e)", outside},
+    {"String", "iso", "x~result[En](e)()", outside},
+    {"String", "iso", "x.arg[En](e, k)", outside},
+    {"String", "ref", "recover x.result[En](e) end", outside},
+
+    {"En", "iso", "x.result[En](e)", NULL},
+    {"Any val", "iso", "x.result[En](e)", NULL},
+    {"En", "iso", "x.arg[En](e, k)", NULL},
+
+    // B's method is the one that's used.
+    {"String", "iso", "x.result[En](e); 1", NULL},
+    {"String", "iso", "x.>result[En](e); 1", NULL},
+    {"String", "iso", "x.arg[En](e, K)", NULL},
+    {"String", "ref", "x.arg[En](e, k)", NULL}
+  };
+
+  for(const auto& c : cases)
+  {
+    for(bool swap : {false, true})
+    {
+      std::string a = std::string("A ") + c.receiver;
+      std::string b = std::string("B ") + c.receiver;
+      std::string src = std::string(
+        "primitive En\n"
+        "class K\n"
+        "  new iso create() => None\n"
+        "interface A\n"
+        "  fun tag result[X: ") + c.constraint + "](a: X): U8\n"
+        "  fun tag arg[X: " + c.constraint + "](a: X, k: K tag): U8\n"
+        "interface B\n"
+        "  fun ref result[X: En](a: X): String ref\n"
+        "  fun ref arg[X: En](a: X, k: K ref): U8\n"
+        "primitive P\n"
+        "  fun f(x: (" + (swap ? (b + " & " + a) : (a + " & " + b)) +
+        "), e: En, k: K ref): U8 =>\n"
+        "    " + c.call + "\n";
+      SCOPED_TRACE(src);
+      TearDown();
+      SetUp();
+
+      if(c.error == NULL)
+      {
+        TEST_COMPILE(src.c_str());
+      } else {
+        TEST_ERRORS_1(src.c_str(), c.error);
+      }
+    }
+  }
+}
+
+// The object can be a C, or an A and a B, and in some cases also a D. For an
+// iso, B's method doesn't count. Each member of the union has to accept the
+// type argument. In an intersection, it's enough that D's method does.
+TEST_F(IsectCallTest, TypeArgumentOutsideTheConstraintOfOneMemberOfAUnion)
+{
+  const char* outside = "type argument is outside its constraint";
+  const struct { const char* isect; const char* constraint; const char* error; }
+    cases[] =
+  {
+    {"(A iso & B iso)", "String", outside},
+    {"(B iso & A iso)", "String", outside},
+    {"(A iso & B iso)", "En", NULL},
+    {"(D iso & A iso & B iso)", "String", NULL},
+    {"(B iso & A iso & D iso)", "String", NULL}
+  };
+
+  for(const auto& c : cases)
+  {
+    for(bool swap : {false, true})
+    {
+      std::string type = swap ? (std::string("(") + c.isect + " | C iso)") :
+        (std::string("(C iso | ") + c.isect + ")");
+      std::string src = std::string(
+        "primitive En\n"
+        "interface A\n"
+        "  fun tag f[X: ") + c.constraint + "](a: X): U8\n"
+        "interface B\n"
+        "  fun ref f[X: En](a: X): String ref\n"
+        "interface C\n"
+        "  fun tag f[X: Any val](a: X): (U16 | None)\n"
+        "  fun tag only_c()\n"
+        "interface D\n"
+        "  fun tag f[X: Any val](a: X): U8\n"
+        "  fun tag only_d()\n"
+        "primitive P\n"
+        "  fun g(x: " + type + ", e: En): (U8 | U16 | None) =>\n"
+        "    x.f[En](e)\n";
+      SCOPED_TRACE(src);
+      TearDown();
+      SetUp();
+
+      if(c.error == NULL)
+      {
+        TEST_COMPILE(src.c_str());
+      } else {
+        TEST_ERRORS_1(src.c_str(), c.error);
+      }
+    }
+  }
+}
+
 // A needs the receiver to recover. An argument that isn't sendable rules that
 // out, so only B's method counts.
 TEST_F(IsectCallTest, KindsOfArgumentsThatRuleOutRecovery)

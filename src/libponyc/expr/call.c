@@ -3584,13 +3584,11 @@ bool args_can_drop_members(pass_opt_t* opt, ast_t* type)
   return (opt->check.frame->recover != NULL) || receiver_may_recover(type);
 }
 
-// The method that `lhs`, a reference to a method, is for in `call`. NULL if
-// there is none. `*known` is false if it has type parameters, and `lhs` has no
-// type arguments for them. The caller frees the method.
-static deferred_reification_t* method_of_ref(pass_opt_t* opt, ast_t* call,
-  ast_t* lhs, bool* known)
+// The method that `lhs`, a reference to a method, is for in `call`, without the
+// type arguments of `lhs`. NULL if there is none. The caller frees it.
+static deferred_reification_t* open_method_of_ref(pass_opt_t* opt, ast_t* call,
+  ast_t* lhs)
 {
-  *known = false;
   ast_t* ref = method_ref_unqualified(lhs);
   AST_GET_CHILDREN(ref, receiver, id);
   ast_t* r_type = ast_type(receiver);
@@ -3604,22 +3602,49 @@ static deferred_reification_t* method_of_ref(pass_opt_t* opt, ast_t* call,
   if(effective != r_type)
     ast_free_unattached(effective);
 
-  if(method == NULL)
-    return NULL;
+  return method;
+}
 
+// Adds `typeargs`, which can be NULL, to `method`. Returns false if `method`
+// has type parameters that this gives no type arguments for.
+static bool add_method_typeargs(pass_opt_t* opt, deferred_reification_t* method,
+  ast_t* typeargs)
+{
   ast_t* typeparams = ast_childidx(method->ast, 2);
-  *known = ast_id(typeparams) == TK_NONE;
+
+  if(ast_id(typeparams) == TK_NONE)
+    return true;
+
+  if((typeargs == NULL) ||
+    (ast_childcount(typeparams) != ast_childcount(typeargs)))
+    return false;
 
   // The types of the members can combine for these type arguments, and not for
   // others.
-  if(!*known && (typeargs != NULL) &&
-    (ast_childcount(typeparams) == ast_childcount(typeargs)))
+  deferred_reify_add_method_typeparams(method, typeparams, typeargs, opt);
+  return true;
+}
+
+// Whether `typeargs` meet the constraints of `method`, which doesn't have them
+// yet. Reports an error if they don't. Each member of a union has to accept
+// them. The lookup only leaves members of an intersection that do, or if there
+// are none, all that the receiver can call.
+static bool method_takes_typeargs(pass_opt_t* opt, ast_t* call,
+  deferred_reification_t* method, ast_t* typeargs)
+{
+  ast_t* own = deferred_reify_own_def(method, NULL, opt);
+  ast_t* typeparams = ast_childidx(own, 2);
+  bool ok = (ast_childcount(typeparams) != ast_childcount(typeargs)) ||
+    check_constraints(call, typeparams, typeargs, true, opt);
+  ast_free_unattached(own);
+
+  for(deferred_other_t* o = method->others; ok && (o != NULL); o = o->next)
   {
-    deferred_reify_add_method_typeparams(method, typeparams, typeargs, opt);
-    *known = true;
+    if(o->members_of == TK_UNIONTYPE)
+      ok = method_takes_typeargs(opt, call, o->method, typeargs);
   }
 
-  return method;
+  return ok;
 }
 
 // Give `lhs`, a reference to `method` with type arguments, the signature that
@@ -3638,11 +3663,12 @@ void settle_specialization(pass_opt_t* opt, ast_t* call, ast_t* lhs)
   if(method_ref_typeargs(lhs) == NULL)
     return;
 
-  bool known;
-  deferred_reification_t* method = method_of_ref(opt, call, lhs, &known);
+  deferred_reification_t* method = open_method_of_ref(opt, call, lhs);
 
   // A constructor's result is the receiver, not the one that it declares.
-  if((method != NULL) && known && (ast_id(method->ast) != TK_NEW) &&
+  if((method != NULL) &&
+    add_method_typeargs(opt, method, method_ref_typeargs(lhs)) &&
+    (ast_id(method->ast) != TK_NEW) &&
     (ast_id(ast_childidx(method->ast, 5)) != TK_NONE))
     set_signature(opt, lhs, method);
 
@@ -3653,7 +3679,8 @@ void settle_specialization(pass_opt_t* opt, ast_t* call, ast_t* lhs)
 // has the types of members that the arguments can rule out. Until the type
 // arguments are known, it has the types of members that don't accept them.
 // Leaves out the members that are now known not to count. Reports an error if
-// the types of the others don't combine. For a receiver of one type, it gives
+// the types of the others don't combine, or if the type arguments don't meet
+// the constraints of the others. For a receiver of one type, it gives
 // `lhs` the signature of the specialization that the type arguments select.
 static bool settle_members(pass_opt_t* opt, ast_t* call, ast_t* lhs)
 {
@@ -3677,12 +3704,20 @@ static bool settle_members(pass_opt_t* opt, ast_t* call, ast_t* lhs)
     return true;
   }
 
-  bool known;
-  deferred_reification_t* method = method_of_ref(opt, call, lhs, &known);
+  deferred_reification_t* method = open_method_of_ref(opt, call, lhs);
 
   if(method == NULL)
     return true;
 
+  // The type arguments can come from a member that is left out now.
+  if((typeargs != NULL) && args_can_drop_members(opt, r_type) &&
+    !method_takes_typeargs(opt, call, method, typeargs))
+  {
+    deferred_reify_free(method);
+    return false;
+  }
+
+  bool known = add_method_typeargs(opt, method, typeargs);
   bool ok = !known || check_joined_types(opt, ref, r_type, method, true);
 
   // A constructor's result is the receiver, not the one that it declares.
@@ -3753,11 +3788,12 @@ bool call_context_param(pass_opt_t* opt, ast_t* call, ast_t* param, ast_t* arg,
       if((r_type == NULL) || is_typecheck_error(r_type))
         return true;
 
-      method = method_of_ref(opt, call, lhs, &known);
+      method = open_method_of_ref(opt, call, lhs);
 
       if(method == NULL)
         return true;
 
+      known = add_method_typeargs(opt, method, method_ref_typeargs(lhs));
       break;
     }
 
