@@ -17330,6 +17330,195 @@ TEST_F(MatchTypeTest, CaptureOfTypeParamWithLargeConstraint)
   TEST_COMPILE(src.c_str());
 }
 
+// The condition gives A a constraint with two unions of 21 members. 420 of the
+// 441 combinations have two different classes. The other 21 are within the
+// limits.
+TEST_F(MatchTypeTest, CombinationsOfTwoClassesDontCountTowardLimit)
+{
+  struct Case
+  {
+    const char* cap;        // The capability of K0 in the constraint of A,
+    const char* branch_cap; // and in the condition.
+    const char* params;
+    const char* match;
+    const char* err;
+  };
+
+  static const Case cases[] =
+  {
+    {"#any", "#send", "x: Rest", "match consume x | let a: A => 1 else 2 end",
+      NULL},
+    {"#any", "#send", "x: (Rest | K0 box)",
+      "match consume x | let a: A => 1 else 2 end",
+      "this capture violates capabilities"},
+
+    // The match is exhaustive.
+    {"val", "val", "x: A, y: Bool",
+      "match (consume x, y)\n"
+      "      | (let a: Rest, _) => 1\n"
+      "      | (let a: K0 val, true) => 1\n"
+      "      | (let a: K0 val, false) => 1\n"
+      "      end", NULL},
+    {"val", "val", "x: A, y: Bool",
+      "match (consume x, y)\n"
+      "      | (let a: Rest, _) => 1\n"
+      "      | (let a: K0 val, true) => 1\n"
+      "      end", "function body isn't the result type"},
+    {"val", "val", "x: A, y: Bool",
+      "match (consume x, y)\n"
+      "      | (let a: Rest, _) => 1\n"
+      "      | (let a: K0 val, true) => 1\n"
+      "      | (let a: K0 val, false) => 1\n"
+      "      else 2 end", "match is exhaustive"},
+
+    // The guard of the first case can keep `x`.
+    {"#any", "iso", "x: A",
+      "match consume x\n"
+      "      | let a: Rest if Keep(a) => 1\n"
+      "      | let a: A => 1\n"
+      "      end", NULL},
+    {"#any", "iso", "x: A",
+      "match consume x\n"
+      "      | let a: K0 box if Keep(a) => 1\n"
+      "      | let a: A => 1\n"
+      "      end", "this case can bind the match operand as A #send"}
+  };
+
+  std::string classes = "class K0\n";
+  std::string rest;
+
+  for(int i = 1; i <= 20; i++)
+  {
+    std::string name = "K" + std::to_string(i);
+    classes += "class " + name + "\n";
+    rest += ((i > 1) ? " | " : "") + name + " val";
+  }
+
+  for(const auto& c : cases)
+  {
+    std::string src = classes +
+      "type Rest is (" + rest + ")\n"
+      "primitive Keep\n"
+      "  fun apply(a: Any tag): Bool => false\n"
+      "primitive P\n"
+      "  fun f[A: (Rest | K0 " + c.cap + ")](" + c.params + "): U8\n"
+      "  =>\n"
+      "    iftype A <: (Rest | K0 " + c.branch_cap + ") then\n"
+      "      " + c.match + "\n"
+      "    else\n"
+      "      3\n"
+      "    end\n"
+      "actor Main\n"
+      "  new create(env: Env) => None";
+
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+
+    if(c.err == NULL)
+    {
+      TEST_COMPILE(src.c_str());
+    } else {
+      TEST_ERRORS_1(src.c_str(), c.err);
+    }
+  }
+}
+
+// Each constraint or condition leaves at most one combination without two
+// different classes.
+TEST_F(MatchTypeTest, OneCombinationWithoutTwoClassesIsChecked)
+{
+  static const struct { const char* fun; const char* err; } cases[] =
+  {
+    // A is C val here.
+    {"[A: (C val | D iso)](x: C val): U8 =>\n"
+      "    iftype A <: (C val | E iso) then\n"
+      "      match x | let a: A => 1 else 2 end\n"
+      "    else 3 end", NULL},
+    {"[A: ((C val | D iso) & (C val | E iso))](x: C val): U8 =>\n"
+      "    match x | let a: A => 1 else 2 end", NULL},
+    {"[A: (C val | D iso)](x: A): U8 =>\n"
+      "    iftype A <: (C val | E iso) then\n"
+      "      match consume x\n"
+      "      | let a: C val if Keep(a) => 1\n"
+      "      | let b: A => 2\n"
+      "      end\n"
+      "    else 3 end", NULL},
+
+    // A is C ref.
+    {"[A: (C ref | D iso)](x: (C val | None)): U8 =>\n"
+      "    iftype A <: (C ref | E iso) then\n"
+      "      match x | let a: A => 1 else 2 end\n"
+      "    else 3 end", "this capture violates capabilities"},
+
+    // No value has the type of A. The case doesn't cover it.
+    {"[A: (C val & D val), B: Any val](x: A): U8 =>\n"
+      "    match x | let b: B => 1 end", "function body isn't the result type"}
+  };
+
+  for(const auto& c : cases)
+  {
+    std::string src = std::string(
+      "class C\n"
+      "class D\n"
+      "class E\n"
+      "primitive Keep\n"
+      "  fun apply(a: Any tag): Bool => false\n"
+      "primitive P\n"
+      "  fun f") + c.fun + "\n"
+      "actor Main\n"
+      "  new create(env: Env) => None";
+
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+
+    if(c.err == NULL)
+    {
+      TEST_COMPILE(src.c_str());
+    } else {
+      TEST_ERRORS_1(src.c_str(), c.err);
+    }
+  }
+}
+
+// One of the two unions has more members than the check compares combinations.
+// The other one leaves two of them.
+TEST_F(MatchTypeTest, LargeUnionWithFewPossibleCombinationsIsChecked)
+{
+  std::string classes;
+  std::string large;
+
+  for(int i = 0; i < 70; i++)
+  {
+    std::string name = "K" + std::to_string(i);
+    classes += "class " + name + "\n";
+    large += ((i > 0) ? " | " : "") + name + " val";
+  }
+
+  large += " | E iso";
+  const std::string small = "K0 val | K1 val | D iso";
+
+  for(int i = 0; i < 2; i++)
+  {
+    std::string src = classes +
+      "class D\n"
+      "class E\n"
+      "primitive P\n"
+      "  fun f[A: (" + ((i == 0) ? large : small) + ")](x: K0 val): U8 =>\n"
+      "    iftype A <: (" + ((i == 0) ? small : large) + ") then\n"
+      "      match x | let a: A => 1 else 2 end\n"
+      "    else 3 end\n"
+      "actor Main\n"
+      "  new create(env: Env) => None";
+
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_COMPILE(src.c_str());
+  }
+}
+
 // Nine classes with nine traits are more combinations than the check compares.
 TEST_F(MatchTypeTest, CaptureOfTypeParamWithTooManyCombinationsMayBeUnsound)
 {
