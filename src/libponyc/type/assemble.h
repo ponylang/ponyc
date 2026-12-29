@@ -91,10 +91,11 @@ bool typeexpr_drops_member(token_id t, ast_t* member, ast_t* other,
  * value that comes from there has them joined.
  *
  * The result is a union with the members of the unions in `type`, and without
- * `keep_aliases`, also of the aliases. It can have a single member, members
- * that others make redundant, and tuples that can only be joined now, so the
- * caller folds it again. If the only tuples to join are in one member of
- * `type`, the result is NULL. The caller frees the result.
+ * `keep_aliases`, also of the aliases, but a recursive alias without a tuple
+ * stays. It can have a single member, members that others make redundant, and
+ * tuples that can only be joined now, so the caller folds it again. If the only
+ * tuples to join are in one member of `type`, the result is NULL. The caller
+ * frees the result.
  */
 ast_t* type_join_equivalent_tuples(pass_opt_t* opt, bool exact,
   bool keep_aliases, ast_t* type);

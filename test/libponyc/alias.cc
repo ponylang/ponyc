@@ -7261,14 +7261,107 @@ TEST_F(AliasTest, ConsumedTupleArgumentWithAliasInfersTheSameTypeAsItsExpansion)
     "    split(pair(consume x, y))\n");
 }
 
-TEST_F(AliasTest, ConsumedTupleArgumentWithRecursiveAliasInfersItsExpansion)
+TEST_F(AliasTest, RecursiveAliasInATypeThatIsComparedAsAParameter)
 {
-  TEST_VERIFY(
-    "type Tree is (None | Array[Tree])\n"
+  // These compare the consumed type of a copy, and free both.
+  const char* programs[] =
+  {
+    "type S is (Array[S] val | None)\n"
     "primitive P\n"
-    "  fun f[A](t: (A, U32), r: Array[A]) => None\n"
-    "  fun g(x: (Tree, U32), r: Array[(None | Array[Tree])]) =>\n"
-    "    f(consume x, r)\n");
+    "  fun sh[N: Any #share](p: N) => None\n"
+    "class G[A: Any #read]\n"
+    "  var f: (A | S)\n"
+    "  new create(g: (A | S)) => f = g\n"
+    "  fun h() => P.sh(f)\n",
+
+    "type R is (Array[R] | None)\n"
+    "class C\n"
+    "class A1\n"
+    "  fun m(x: (C ref | R)) => None\n"
+    "class A2\n"
+    "  fun m(x: (C iso | R)) => None\n"
+    "class A3\n"
+    "  fun m(x: (C val | R)) => None\n"
+    "interface I1\n"
+    "  fun m(x: (C ref | R))\n"
+    "interface I2\n"
+    "  fun m(x: (C iso | R))\n"
+    "interface I3\n"
+    "  fun m(x: (C val | R))\n"
+    "primitive P\n"
+    "  fun f(u: (A1 | A2), r: R) => u.m(r)\n"
+    "  fun g(u: (A2 | A1 | A3), r: R) => u.m(r)\n"
+    "  fun h(u: (I1 & I2), r: R) => u.m(r)\n"
+    "  fun k(u: (I3 & I1 & I2), r: R) => u.m(r)\n"
+  };
+
+  for(const char* program : programs)
+  {
+    SCOPED_TRACE(program);
+    TearDown();
+    SetUp();
+
+    TEST_COMPILE((std::string("actor Main\n"
+      "  new create(env: Env) => None\n") + program).c_str());
+  }
+}
+
+TEST_F(AliasTest, RecursiveAliasStaysClosedForInference)
+{
+  // Tree and what it names are different types when types merge. None of these
+  // opens Tree in `x`.
+  const char* prelude =
+    "type Tree is (None | Array[Tree])\n"
+    "type Doc is Tree\n"
+    "class C\n"
+    "  var t: Tree = None\n"
+    "  fun ref take(): Tree => t = None\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n"
+    "primitive P\n"
+    "  fun same[N](a: N, b: N) => None\n"
+    "  fun first[A](t: (A, U32), r: Array[A]) => None\n";
+
+  const char* values[] =
+  {
+    "(x: Tree, y: $) =>\n    same(consume x, y)\n",
+    "(x: Tree, y: $) =>\n    let z = x\n    same(z, y)\n",
+    "(x: Tree, y: $) =>\n    let z = consume x\n    same(z, y)\n",
+    "(x: (Tree, U32), y: $) =>\n    (let z, _) = x\n    same(z, y)\n",
+    "(x: (Tree, U32), y: $) =>\n    let z = x._1\n    same(z, y)\n",
+    "(x: C, y: $) =>\n    let z = x.take()\n    same(z, y)\n",
+    "(x: Tree, y: $) =>\n    let z = if true then x else x end\n"
+      "    same(z, y)\n",
+    "(x: Array[Tree], y: $) ? =>\n    let z = x(0)?\n    same(z, y)\n",
+    "(x: (Tree, U32), y: Array[$]) =>\n    first(consume x, y)\n",
+    // Through a viewpoint that changes nothing.
+    "(x: C, y: $) =>\n    same(x.t, y)\n",
+    "(x: Tree, c: C, y: $) =>\n    let z = x\n    same(z, c.t)\n"
+      "    same(z, y)\n",
+    "(x: Array[Tree], y: $) =>\n    for z in x.values() do same(z, y) end\n",
+    // In a union, and by another name.
+    "(x: (Tree | U8), y: ($ | U8)) =>\n    same(consume x, y)\n",
+    "(x: Doc, y: $) =>\n    same(consume x, y)\n",
+    "(x: Doc, y: $) =>\n    let z = x\n    same(z, y)\n"
+  };
+
+  for(const char* value : values)
+  {
+    for(const char* type : {"Tree", "(None | Array[Tree])"})
+    {
+      std::string method = value;
+      method.replace(method.find('$'), 1, type);
+      std::string src = std::string(prelude) + "  fun f" + method;
+      SCOPED_TRACE(src);
+      TearDown();
+      SetUp();
+
+      if(!strcmp(type, "Tree"))
+        TEST_COMPILE(src.c_str());
+      else
+        DO(test_error(src.c_str(), "expr"));
+    }
+  }
 }
 
 TEST_F(AliasTest, TupleArgumentWithViewpointInAliasInfersUpperBound)
@@ -7396,7 +7489,7 @@ TEST_F(AliasTest, InferenceLooksThroughAliasesThatStayInTuples)
     "  fun f(kept: (Opt2[C], P12), y: ((C | None | D), P12)) =>\n"
     "    Q.split(Q.pair(consume kept, consume y))\n",
 
-    "  fun f(kept: (Tree, P12), a: Array[(None | Array[Tree])]) =>\n"
+    "  fun f(kept: (Tree, P12), a: Array[Tree]) =>\n"
     "    Q.first(consume kept, a)\n"
   };
 

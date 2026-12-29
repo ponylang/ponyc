@@ -147,12 +147,21 @@ static ast_t* find_infer_type_rec(pass_opt_t* opt, ast_t* type,
 
     case TK_TYPEALIASREF:
     {
+      // A recursive alias isn't the same type as what it names when types merge
+      // (see guard_types_merge), so the local gets the alias.
+      bool whole = path == NULL;
+
+      if(whole && typealias_is_recursive((ast_t*)ast_data(type)))
+        return type;
+
       const void* found;
 
       if(alias_memo_get(*memos, type, &found))
         return (ast_t*)found;
 
-      ast_t* unfolded = typealias_unfold_nested(type);
+      ast_t* unfolded = whole ?
+        typealias_unfold_nested_keep_recursive(type) :
+        typealias_unfold_nested(type);
 
       if(unfolded == NULL)
         return NULL;

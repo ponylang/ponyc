@@ -543,6 +543,28 @@ static void join_later_tuples(pass_opt_t* opt, bool exact, ast_t* type)
   }
 }
 
+// Sets `*members` as split_members does, for a join of the tuples in them. A
+// recursive alias isn't the same type as what it names (see guard_types_merge),
+// so one without a tuple stays as it is.
+static void split_tuple_members(ast_t* type, astlist_t** members,
+  astlist_t** owned)
+{
+  astlist_t* folded = NULL;
+  guard_typeexpr_members(type, TK_UNIONTYPE, &folded, owned);
+
+  for(astlist_t* m = folded; m != NULL; m = astlist_next(m))
+  {
+    ast_t* member = astlist_data(m);
+
+    if(has_tuple(member))
+      unfold_members(TK_UNIONTYPE, member, members, owned);
+    else
+      *members = astlist_append(*members, member);
+  }
+
+  astlist_free(folded);
+}
+
 // Whether a tuple of `as`, the members of `a`, can be joined with one of `bs`,
 // the members of `b`.
 static bool any_tuples_join(pass_opt_t* opt, bool exact, ast_t* a,
@@ -610,7 +632,7 @@ ast_t* type_join_equivalent_tuples(pass_opt_t* opt, bool exact,
     if(keep_aliases)
       written_members(child, &members[i]);
     else
-      split_members(child, &members[i], &owned);
+      split_tuple_members(child, &members[i], &owned);
 
     for(size_t j = 0; !joins && (j < i); j++)
       joins = any_tuples_join(opt, exact, ast_childidx(type, j), members[j],

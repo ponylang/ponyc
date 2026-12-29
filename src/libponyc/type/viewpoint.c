@@ -3615,6 +3615,17 @@ static ast_t* viewpoint_type_impl(ast_t* l_type, ast_t* r_type,
       ast_t* unfolded = typealias_unfold(r_type);
       ast_t* result = (unfolded != NULL) ?
         viewpoint_type(l_type, unfolded, opt) : NULL;
+
+      // A recursive alias isn't the same type as what it names when types merge
+      // (see guard_types_merge), so it stays if the viewpoint changes nothing.
+      if((result != NULL) &&
+        typealias_is_recursive((ast_t*)ast_data(r_type)) &&
+        type_same_tree(result, unfolded))
+      {
+        ast_free_unattached(result);
+        result = ast_dup(r_type);
+      }
+
       ast_free_unattached(unfolded);
       unfold_scope_end();
       return result;
