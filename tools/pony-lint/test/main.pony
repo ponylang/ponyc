@@ -201,6 +201,7 @@ actor \nodoc\ Main is TestList
     test(_TestLinterIntermediateConfigLoading)
     test(_TestLinterSubdirsParseRules)
     test(_TestLinterSubdirsExprRules)
+    test(_TestLinterFieldDiagnostics)
 
     // ExplainHelpers tests
     test(_TestExplainFormatEnabled)
