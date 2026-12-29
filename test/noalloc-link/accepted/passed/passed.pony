@@ -7,16 +7,32 @@ class PassedBox
 class Keeper
   var kept: (PassedBox | None) = None
 
-// Each method takes a new object from its caller. The object can only go to the
-// stack if LTO inlines the method into the caller and then removes the uses of
-// the object that can't run or do nothing.
+// Each method takes a new object from its caller. Methods that return the
+// object or conditionally capture it (`give`, `give_one`, `keep`, `next`) need
+// LTO to inline them so dead or escaping uses simplify away. For methods that
+// only read or mutate the object passed inside a tuple (`take*`,
+// `mutate_noinline`), LTO moves the object to the stack even when it does not
+// inline the call.
 primitive PassedMethods
   fun \noalloc\ take(a: (PassedBox, U64)): U64 =>
     a._1.n + a._2
 
+  fun \noalloc, noinline\ take_noinline(a: (PassedBox, U64)): U64 =>
+    a._1.n + a._2
+
+  fun \noalloc, noinline\ mutate_noinline(a: (PassedBox ref, U64)): U64 =>
+    a._1.n = a._1.n + a._2
+    a._1.n
+
   fun \noalloc\ take_nested(a: ((PassedBox, U64), (U64 | None))): U64 =>
     (let p, let q) = a
     p._1.n + p._2 + match q | let x: U64 => x else 0 end
+
+  fun \noalloc, noinline\ take_nested_noinline(
+    a: ((PassedBox, U64), U64)): U64
+  =>
+    (let p, let q) = a
+    p._1.n + p._2 + q
 
   fun \noalloc\ give(b: PassedBox, k: U64): (PassedBox, U64) =>
     (b, k + b.n)
@@ -40,7 +56,11 @@ primitive PassedMethods
 
 primitive PassedCalls
   fun \noalloc\ take(n: U64): U64 => _take(n)
+  fun \noalloc\ take_noinline(n: U64): U64 => _take_noinline(n)
+  fun \noalloc\ mutate_noinline(n: U64): U64 =>
+    PassedMethods.mutate_noinline((PassedBox(n), 5))
   fun \noalloc\ take_nested(n: U64): U64 => _take_nested(n)
+  fun \noalloc\ take_nested_noinline(n: U64): U64 => _take_nested_noinline(n)
   fun \noalloc\ give(n: U64): U64 => _give(n)
   fun \noalloc\ give_one(n: U64): U64 => _give_one(n)
   fun \noalloc\ keep(keeper: Keeper, n: U64): U64 => _keep(keeper, n)
@@ -50,8 +70,14 @@ primitive PassedCalls
   fun _take(n: U64): U64 =>
     PassedMethods.take((PassedBox(n), 3))
 
+  fun _take_noinline(n: U64): U64 =>
+    PassedMethods.take_noinline((PassedBox(n), 3))
+
   fun _take_nested(n: U64): U64 =>
     PassedMethods.take_nested(((PassedBox(n), 3), n + 1))
+
+  fun _take_nested_noinline(n: U64): U64 =>
+    PassedMethods.take_nested_noinline(((PassedBox(n), 3), n + 1))
 
   fun _give(n: U64): U64 =>
     (let b, let k) = PassedMethods.give(PassedBox(n), 3)

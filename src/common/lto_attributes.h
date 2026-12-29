@@ -32,6 +32,11 @@
 // function that NoAllocCheck checks.
 #define PONY_ATTR_NEEDS_FFI "pony.needs_ffi"
 
+// Marks a collecting copy or collecting dispatch. Its trailing parameter is
+// the caller's GC frame pointer; HeapToStack checks this attribute when
+// verifying that a local GC frame alloca does not escape.
+#define PONY_ATTR_GC_COLLECTING "pony.gc.collecting"
+
 // Marks a call to a recursive collecting copy, or to a dispatch that calls at
 // least one, whose caller doesn't poll after the call, because the copy or the
 // dispatch does. OptimizeGcCalls (src/libponylto/gc_calls.cc) must not send a
