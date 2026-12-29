@@ -1610,6 +1610,21 @@ static size_t method_param_count(ast_t* method)
   return ast_childcount(ast_childidx(method, 3));
 }
 
+// Whether the function pointer has types from `def`, a method of a member of
+// the type `receiver`.
+static bool address_has_types_from(addressof_check_t* c, ast_t* receiver,
+  deferred_reification_t* def)
+{
+  if(!method_checks_receiver(def->ast))
+    return true;
+
+  ast_t* fun = deferred_reify_own_def(def, NULL, c->opt);
+  bool ok = addressof_may_use_method(c->opt, c->expr, receiver, fun,
+    method_ref_typeargs(c->expr));
+  ast_free_unattached(fun);
+  return ok;
+}
+
 // Whether the class `member` has every method of `type`, a trait or an
 // interface, by name. The method that `c` is about has to take the arguments
 // that `type`'s takes.
@@ -1720,9 +1735,12 @@ static bool bare_types_can_be_same(addressof_check_t* c, ast_t* a, ast_t* b)
 
 // False if no object with the type `member` can also have the type `type`.
 // Both are nominal types. This ignores capabilities, so the result is true for
-// types that only their capabilities exclude.
+// types that only their capabilities exclude. If `member` is abstract and `type`
+// is a class, the result is false if the function pointer has types from the
+// class: then members_take_call checks the class instead of `member`.
+// `receiver` is as in arity_pos_t.
 static bool object_can_have_nominal(addressof_check_t* c, ast_t* member,
-  ast_t* type)
+  ast_t* type, ast_t* receiver)
 {
   bool stopped = false;
   bool open = type_mentions_typeparam(member) || type_mentions_typeparam(type);
@@ -1742,9 +1760,21 @@ static bool object_can_have_nominal(addressof_check_t* c, ast_t* member,
   bool same = ast_data(member) == ast_data(type);
 
   // An object with both types is an instance of the concrete one.
-  // members_take_call checks that one where it finds it.
   if(is_abstract_type(member))
-    return same || is_abstract_type(type);
+  {
+    if(same || is_abstract_type(type))
+      return true;
+
+    deferred_reification_t* def = lookup_has_method(type, c->name) ?
+      lookup_try(c->opt, c->expr, type, c->name, true) : NULL;
+
+    if(def == NULL)
+      return false;
+
+    bool has_types = address_has_types_from(c, receiver, def);
+    deferred_reify_free(def);
+    return !has_types;
+  }
 
   if(!same && !is_abstract_type(type))
     return false;
@@ -1761,15 +1791,16 @@ static bool object_can_have_nominal(addressof_check_t* c, ast_t* member,
 
 // False if no object with the nominal type `member` can also have the type
 // `type`. A type parameter's constraint has every type argument in it.
+// `receiver` is as in arity_pos_t.
 static bool object_can_have_type(addressof_check_t* c, ast_t* member,
-  ast_t* type)
+  ast_t* type, ast_t* receiver)
 {
   switch(ast_id(type))
   {
     case TK_UNIONTYPE:
       for(ast_t* m = ast_child(type); m != NULL; m = ast_sibling(m))
       {
-        if(object_can_have_type(c, member, m))
+        if(object_can_have_type(c, member, m, receiver))
           return true;
       }
       return false;
@@ -1777,29 +1808,29 @@ static bool object_can_have_type(addressof_check_t* c, ast_t* member,
     case TK_ISECTTYPE:
       for(ast_t* m = ast_child(type); m != NULL; m = ast_sibling(m))
       {
-        if(!object_can_have_type(c, member, m))
+        if(!object_can_have_type(c, member, m, receiver))
           return false;
       }
       return true;
 
     case TK_ARROW:
-      return object_can_have_type(c, member, ast_childidx(type, 1));
+      return object_can_have_type(c, member, ast_childidx(type, 1), receiver);
 
     case TK_TYPEPARAMREF:
       return object_can_have_type(c, member,
-        ast_childidx((ast_t*)ast_data(type), 1));
+        ast_childidx((ast_t*)ast_data(type), 1), receiver);
 
     case TK_TYPEALIASREF:
     {
       ast_t* unfolded = typealias_unfold(type);
       bool can_have = (unfolded == NULL) ||
-        object_can_have_type(c, member, unfolded);
+        object_can_have_type(c, member, unfolded, receiver);
       ast_free_unattached(unfolded);
       return can_have;
     }
 
     case TK_NOMINAL:
-      return object_can_have_nominal(c, member, type);
+      return object_can_have_nominal(c, member, type, receiver);
 
     default:
       return true;
@@ -1860,24 +1891,54 @@ static bool objects_take_count(addressof_check_t* c, ast_t* type)
   }
 }
 
+// A member of a union, and the member of a union around it that it is in, or
+// NULL.
+typedef struct union_member_pos_t
+{
+  ast_t* type;
+  const struct union_member_pos_t* outer;
+} union_member_pos_t;
+
 // Where members_take_call is in the receiver's type.
 typedef struct arity_pos_t
 {
+  // The type that has to be able to call the method: the receiver's type, or
+  // the member of it that this is in, if that is a union.
+  ast_t* receiver;
+
   // The type parameter in the receiver's type whose constraint this is in, or
   // NULL.
   ast_t* param;
+
+  // The innermost member of a union that this is in, or NULL.
+  const union_member_pos_t* member;
 
   // This is in an intersection with a member for which objects_take_count is
   // true.
   bool count_known;
 } arity_pos_t;
 
+// Whether a type argument can have an object with the nominal type `type`,
+// which is at `pos` in a type parameter's constraint. An object with only the
+// types of another member of a union isn't at `pos`.
+static bool object_can_be_at(addressof_check_t* c, ast_t* type,
+  const arity_pos_t* pos)
+{
+  for(const union_member_pos_t* m = pos->member; m != NULL; m = m->outer)
+  {
+    if(!object_can_have_type(c, type, m->type, pos->receiver))
+      return false;
+  }
+
+  return object_can_have_type(c, type, pos->param, pos->receiver);
+}
+
 // Whether the method has as many parameters in each member of a union or an
 // intersection as in the function pointer. C passes an argument for each of
 // those. For a type parameter, this looks at its constraint. There, a member
-// that no type argument can have in it doesn't count. A member whose method the
-// receiver can't call doesn't count either, if another member of the
-// intersection shows that each object takes the arguments.
+// that no type argument can have in it doesn't count. A member that the
+// function pointer has no types from doesn't count either, if another member of
+// the intersection shows that each object takes the arguments.
 //
 // The function pointer for a bare lambda is the lambda itself. Nothing converts
 // the arguments and the result, so the types have to be the same as well.
@@ -1891,12 +1952,27 @@ static bool members_take_call(addressof_check_t* c, ast_t* type,
       // fallthrough
 
     case TK_UNIONTYPE:
+    {
+      bool is_union = ast_id(type) == TK_UNIONTYPE;
+      bool is_receiver = pos.receiver == type;
+      union_member_pos_t member = {NULL, pos.member};
+
       for(ast_t* m = ast_child(type); m != NULL; m = ast_sibling(m))
       {
+        if(is_union)
+        {
+          member.type = m;
+          pos.member = &member;
+
+          if(is_receiver)
+            pos.receiver = m;
+        }
+
         if(!members_take_call(c, m, pos))
           return false;
       }
       return true;
+    }
 
     case TK_ARROW:
       return members_take_call(c, ast_childidx(type, 1), pos);
@@ -1911,6 +1987,10 @@ static bool members_take_call(addressof_check_t* c, ast_t* type,
     case TK_TYPEALIASREF:
     {
       ast_t* unfolded = typealias_unfold(type);
+
+      if((unfolded != NULL) && (pos.receiver == type))
+        pos.receiver = unfolded;
+
       bool ok = (unfolded == NULL) || members_take_call(c, unfolded, pos);
       ast_free_unattached(unfolded);
       return ok;
@@ -1924,11 +2004,10 @@ static bool members_take_call(addressof_check_t* c, ast_t* type,
       if(def == NULL)
         return true;
 
-      token_id cap = ast_id(ast_child(def->ast));
       bool ok = method_param_count(def->ast) == c->param_count;
 
-      if(!ok && pos.count_known && (cap != TK_AT))
-        ok = !is_cap_sub_cap(type_cap(type), TK_NONE, cap, TK_NONE);
+      if(!ok && pos.count_known)
+        ok = !address_has_types_from(c, pos.receiver, def);
 
       ast_t* signature = ast_type(c->expr);
       bool bare_differs = ok && is_bare_nominal(type) &&
@@ -1936,7 +2015,7 @@ static bool members_take_call(addressof_check_t* c, ast_t* type,
           ast_childidx(signature, 3), same_type, c->opt);
 
       if((!ok || bare_differs) && (pos.param != NULL) &&
-        !object_can_have_type(c, type, pos.param))
+        !object_can_be_at(c, type, &pos))
       {
         ok = true;
         bare_differs = false;
@@ -1954,7 +2033,7 @@ static bool members_take_call(addressof_check_t* c, ast_t* type,
 
 static bool check_addressof_members(addressof_check_t* c, ast_t* type)
 {
-  arity_pos_t pos = {NULL, false};
+  arity_pos_t pos = {type, NULL, NULL, false};
 
   if(members_take_call(c, type, pos))
     return true;

@@ -2342,22 +2342,21 @@ static bool auto_recover_call(ast_t* ast, ast_t* receiver_type, pass_opt_t* opt,
     args_safe_to_recover(opt, positional, receiver_type, true);
 }
 
-// The result of `fun`, or NULL if it depends on method type arguments that
-// aren't known yet. `typeargs` has the known ones, or is NULL. The caller frees
-// the result.
-static ast_t* known_result(pass_opt_t* opt, ast_t* fun, ast_t* typeargs)
+// `type`, a type in the signature of a method with these type parameters, or
+// NULL if it depends on method type arguments that aren't known yet. `typeargs`
+// has the known ones, or is NULL. The caller frees the result.
+static ast_t* known_type(pass_opt_t* opt, ast_t* typeparams, ast_t* type,
+  ast_t* typeargs)
 {
-  AST_GET_CHILDREN(fun, cap, id, typeparams, params, result);
-
   if((ast_id(typeparams) == TK_NONE) ||
-    !type_mentions_typeparams(result, typeparams))
-    return ast_dup(result);
+    !type_mentions_typeparams(type, typeparams))
+    return ast_dup(type);
 
   if((typeargs == NULL) ||
     (ast_childcount(typeparams) != ast_childcount(typeargs)))
     return NULL;
 
-  return reify(result, typeparams, typeargs, opt, true);
+  return reify(type, typeparams, typeargs, opt, true);
 }
 
 // call_may_use_method for a method with the receiver capability `cap` and this
@@ -2383,11 +2382,45 @@ static bool receiver_allows_result(pass_opt_t* opt, ast_t* call, ast_t* r_type,
 bool call_may_use_method(pass_opt_t* opt, ast_t* call, ast_t* r_type,
   ast_t* fun, ast_t* typeargs)
 {
-  ast_t* result = known_result(opt, fun, typeargs);
+  ast_t* result = known_type(opt, ast_childidx(fun, 2), ast_childidx(fun, 4),
+    typeargs);
   bool ok = receiver_allows_result(opt, call, r_type, ast_id(ast_child(fun)),
     result);
   ast_free_unattached(result);
   return ok;
+}
+
+// Whether a ref or box method with this signature may treat a receiver of type
+// `r_type` as ref when it is iso or trn, if code can call it with any values of
+// its parameter types and gets the result. All of them have to be safe to move
+// into or out of the receiver. A type that depends on method type arguments
+// that aren't known yet counts as safe. `typeargs` is as in known_type.
+static bool any_call_can_recover(pass_opt_t* opt, ast_t* r_type,
+  ast_t* typeparams, ast_t* params, ast_t* result, ast_t* typeargs)
+{
+  ast_t* known = known_type(opt, typeparams, result, typeargs);
+  bool ok = (known == NULL) ||
+    safe_to_autorecover(r_type, known, EXTRACT, false, opt);
+  ast_free_unattached(known);
+
+  for(ast_t* param = ast_child(params); ok && (param != NULL);
+    param = ast_sibling(param))
+  {
+    known = known_type(opt, typeparams, ast_childidx(param, 1), typeargs);
+    ok = (known == NULL) ||
+      safe_to_autorecover(r_type, known, WRITE, false, opt);
+    ast_free_unattached(known);
+  }
+
+  return ok;
+}
+
+bool addressof_may_use_method(pass_opt_t* opt, ast_t* from, ast_t* r_type,
+  ast_t* fun, ast_t* typeargs)
+{
+  AST_GET_CHILDREN(fun, cap, id, typeparams, params, result);
+  return receiver_type_may_call(opt, from, from, r_type, ast_id(cap),
+    any_call_can_recover(opt, r_type, typeparams, params, result, typeargs));
 }
 
 // Whether the receiver of `call` can still make the call if its method gets
@@ -2712,10 +2745,8 @@ static bool nonsendable_recover_allows(pass_opt_t* opt, ast_t* ast)
 }
 
 // Whether a ref or box method may treat a receiver of type `r_type` as ref when
-// it is iso or trn. `positional` holds the arguments of the call. When it is
-// NULL, code can call the function with any values of its parameter types, and
-// it gets the result, so recovery needs them all to be safe to move into or out
-// of the receiver.
+// it is iso or trn. `positional` holds the arguments of the call. It is NULL
+// when there is no call, and code can call the function with any values.
 static bool receiver_can_recover(pass_opt_t* opt, ast_t* lhs, ast_t* r_type,
   ast_t* positional)
 {
@@ -2724,16 +2755,7 @@ static bool receiver_can_recover(pass_opt_t* opt, ast_t* lhs, ast_t* r_type,
   if(positional != NULL)
     return auto_recover_call(lhs, r_type, opt, positional, result);
 
-  bool can_recover = safe_to_autorecover(r_type, result, EXTRACT, false, opt);
-
-  for(ast_t* param = ast_child(params); can_recover && (param != NULL);
-    param = ast_sibling(param))
-  {
-    can_recover = safe_to_autorecover(r_type, ast_childidx(param, 1), WRITE,
-      false, opt);
-  }
-
-  return can_recover;
+  return any_call_can_recover(opt, r_type, typeparams, params, result, NULL);
 }
 
 // Whether sendable arguments and a sendable result would let a receiver of type

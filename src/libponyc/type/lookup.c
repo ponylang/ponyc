@@ -1185,6 +1185,19 @@ static ast_t* lookup_select_specialization(ast_t* default_method,
   return result;
 }
 
+// The expression that uses `from`, a reference to a method, or NULL. Type
+// arguments, as in recv.f[A](...), are between the two.
+static ast_t* method_ref_user(ast_t* from)
+{
+  ast_t* user = ast_parent(from);
+
+  if((user != NULL) && ((ast_id(user) == TK_QUALIFY) ||
+    (method_ref_unqualified(user) == from)))
+    user = ast_parent(user);
+
+  return user;
+}
+
 // Whether `from`, a reference to a method, is used without the default of the
 // parameter at `index` named `name`: the call supplies the parameter, or it's
 // an `addressof`.
@@ -1193,13 +1206,7 @@ static bool unused_default(ast_t* from, size_t index, const char* name)
   if(from == NULL)
     return false;
 
-  ast_t* call = ast_parent(from);
-
-  // A call with type arguments, recv.f[A](...), puts them between the call
-  // and the method's name.
-  if((call != NULL) && ((ast_id(call) == TK_QUALIFY) ||
-    (method_ref_unqualified(call) == from)))
-    call = ast_parent(call);
+  ast_t* call = method_ref_user(from);
 
   if((call != NULL) && (ast_id(call) == TK_ADDRESS))
     return true;
@@ -2901,9 +2908,9 @@ bool method_checks_receiver(ast_t* method)
   return (ast_id(method) == TK_FUN) && (ast_id(ast_child(method)) != TK_AT);
 }
 
-// Whether a call on `receiver` can run `method`. `memo` has the call and its
-// type arguments. Without a call, one whose arguments rule out recovering the
-// receiver can still fail.
+// Whether a call on `receiver`, or an `addressof`, can run `method`. `memo` has
+// the call and its type arguments. If `from` is in neither of the two, a call
+// whose arguments rule out recovering the receiver can still fail.
 static bool receiver_may_run(ast_t* receiver, deferred_reification_t* method,
   ast_t* from, lookup_memo_t* memo, pass_opt_t* opt)
 {
@@ -2938,13 +2945,17 @@ static bool receiver_may_run(ast_t* receiver, deferred_reification_t* method,
 
     default:
     {
-      if(memo->call == NULL)
+      ast_t* user = (memo->call == NULL) ? method_ref_user(from) : NULL;
+      bool is_address = (user != NULL) && (ast_id(user) == TK_ADDRESS);
+
+      if((memo->call == NULL) && !is_address)
         return receiver_type_may_call(opt, from, from, receiver,
           ast_id(ast_child(method->ast)), true);
 
       ast_t* fun = deferred_reify_own_def(method, NULL, opt);
-      bool ok = call_may_use_method(opt, memo->call, receiver, fun,
-        memo->typeargs);
+      bool ok = is_address ?
+        addressof_may_use_method(opt, from, receiver, fun, memo->typeargs) :
+        call_may_use_method(opt, memo->call, receiver, fun, memo->typeargs);
       ast_free_unattached(fun);
       return ok;
     }

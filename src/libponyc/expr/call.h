@@ -223,6 +223,14 @@ bool call_may_use_method(pass_opt_t* opt, ast_t* call, ast_t* r_type,
   ast_t* fun, ast_t* typeargs);
 
 /**
+ * call_may_use_method for an `addressof`, where `from` is the reference to the
+ * method. C can pass any values of the parameter types and gets the result, so
+ * a receiver can recover only if all of them are safe.
+ */
+bool addressof_may_use_method(pass_opt_t* opt, ast_t* from, ast_t* r_type,
+  ast_t* fun, ast_t* typeargs);
+
+/**
  * Whether the arguments of a call on a receiver of type `type` can rule out the
  * method of a member of `type` (see call_may_use_method).
  */
