@@ -8654,7 +8654,7 @@ TEST_F(TraitsTest, InheritedIftypeOverriddenDefaultSkipsForeignDefaultArg)
 
     "actor Main\n"
     "  new create(env: Env) =>\n"
-    "    let n: (U8 | String) = try C.f[U16]()? else U8(0) end\n";
+    "    let n: U8 = C.f[U16]()\n";
 
   add_module("pkg_a", pkg_src);
   DO(test_compile(main_src, "reach"));

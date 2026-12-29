@@ -940,6 +940,41 @@ TEST_F(IsectTest, UnionInTheSubjectOfAGuard)
 }
 
 
+// To show that no T is an H takes a search through the unions, which has to
+// count as work, so that a limit applies to it.
+TEST_F(IsectTest, SearchThroughUnionsInAConstraintCountsAsWork)
+{
+  std::string decls;
+  std::string constraint;
+
+  for(int i = 0; i < 40; i++)
+  {
+    std::string n = std::to_string(i);
+    decls += "interface tag G" + n + "\n  fun tag g" + n + "(): U8\n"
+      "interface tag H" + n + "\n  fun tag h" + n + "(): U8\n";
+    constraint += ((i == 0) ? "(G" : " & (G") + n + " | H" + n + ")";
+  }
+
+  std::string src = decls +
+    "interface tag H\n"
+    "  fun tag h(): U8\n"
+    "class C\n"
+    "  fun f[T: (" + constraint + ")](x: T, h: H) => None\n";
+
+  DO(test_compile(src.c_str(), "expr"));
+
+  ast_t* clause = ast_from(type_of("x"), TK_IFTYPEGUARD);
+  ast_append(clause, ast_dup(type_of("x")));
+  ast_append(clause, ast_dup(type_of("h")));
+  size_t before = subtype_work_count();
+  subtype_work_limit_t outer = subtype_limit_work(10000000);
+  guard_eval(clause, NULL, &opt);
+  subtype_unlimit_work(outer);
+  ast_free_unattached(clause);
+  ASSERT_GT(subtype_work_count() - before, (size_t)100000);
+}
+
+
 // An alias can repeat an intersection or a union 2^40 times. Each check here
 // fails for a part of the type first.
 TEST_F(IsectTest, RepeatedAliasesInAConstraintInBoundedTime)

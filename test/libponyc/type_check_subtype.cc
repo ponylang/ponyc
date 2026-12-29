@@ -6565,6 +6565,87 @@ TEST_F(SubTypeTest, MismatchIsFoundAfterACheckGoesOverALimit)
   ASSERT_TRUE(stopped);
 }
 
+TEST_F(SubTypeTest, WorkLimitStopsChecks)
+{
+  const char* src =
+    "interface I\n"
+    "  fun f(): I\n"
+    "class C\n"
+    "  fun f(): C => f()\n"
+    "interface Test\n"
+    "  fun z(c: C, i: I)\n";
+
+  TEST_COMPILE(src);
+
+  // The limit inside doesn't give more work than the one around it.
+  subtype_work_limit_t outer = subtype_limit_work(1);
+  subtype_work_limit_t inner = subtype_limit_work(1000);
+  bool stopped = false;
+  ASSERT_FALSE(is_subtype_noting_guard(type_of("c"), type_of("i"), &stopped,
+    &opt));
+  ASSERT_TRUE(stopped);
+  ASSERT_TRUE(subtype_work_spent());
+  ASSERT_TRUE(subtype_unlimit_work(inner));
+  ASSERT_TRUE(subtype_unlimit_work(outer));
+
+  // Nothing of the limit is left, and nothing counts anymore.
+  ASSERT_FALSE(subtype_work_spent());
+  size_t before = subtype_work_count();
+  ASSERT_TRUE(is_subtype(type_of("c"), type_of("i"), NULL, &opt));
+  ASSERT_EQ(before, subtype_work_count());
+
+  outer = subtype_limit_work(1000);
+  ASSERT_TRUE(is_subtype(type_of("c"), type_of("i"), NULL, &opt));
+  ASSERT_FALSE(subtype_unlimit_work(outer));
+}
+
+TEST_F(SubTypeTest, WorkLimitDoesNotStopIsolatedChecks)
+{
+  const char* src =
+    "interface I\n"
+    "  fun f(): I\n"
+    "class C\n"
+    "  fun f(): C => f()\n"
+    "interface Test\n"
+    "  fun z(c: C, i: I)\n";
+
+  TEST_COMPILE(src);
+
+  subtype_work_limit_t outer = subtype_limit_work(1);
+  subtype_isolated_state_t saved = subtype_isolate_begin(&opt);
+  bool in_isolation = is_subtype(type_of("c"), type_of("i"), NULL, &opt);
+  subtype_isolate_end(saved, &opt);
+  bool after = is_subtype(type_of("c"), type_of("i"), NULL, &opt);
+
+  ASSERT_TRUE(subtype_unlimit_work(outer));
+  ASSERT_TRUE(in_isolation);
+  ASSERT_FALSE(after);
+}
+
+TEST_F(SubTypeTest, AnswerOfCheckThatRunsOutOfWorkIsNotKept)
+{
+  const char* src =
+    "interface I\n"
+    "  fun f(): I\n"
+    "class C\n"
+    "  fun f(): C => f()\n"
+    "interface Test\n"
+    "  fun z(c: C, i: I)\n";
+
+  TEST_COMPILE(src);
+
+  subtype_kept_start(0);
+  subtype_work_limit_t outer = subtype_limit_work(1);
+  bool limited = is_subtype(type_of("c"), type_of("i"), NULL, &opt);
+  bool spent = subtype_unlimit_work(outer);
+  bool ok = is_subtype(type_of("c"), type_of("i"), NULL, &opt);
+  subtype_kept_stop();
+
+  ASSERT_FALSE(limited);
+  ASSERT_TRUE(spent);
+  ASSERT_TRUE(ok);
+}
+
 TEST_F(SubTypeTest, KeptAnswersAreTheSameAnswers)
 {
   // The answer of each check is kept between the start and the stop, so the

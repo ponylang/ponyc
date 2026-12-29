@@ -3,6 +3,7 @@
 
 #include "util.h"
 
+#include <type/subtype.h>
 #include <type/typeparam.h>
 
 #include <algorithm>
@@ -21,6 +22,16 @@
 #define TEST_ERRORS_2(src, err1, err2) \
   { const char* errs[] = {err1, err2, NULL}; \
     DO(test_expected_errors(src, "ir", errs)); }
+
+// Also checks that the compile does less than `max_work` of the work that
+// subtype_work_count counts.
+#define TEST_COMPILE_WORK(src, max_work) \
+  { size_t before = subtype_work_count(); \
+    subtype_count_work(true); \
+    test_compile(src, "ir"); \
+    subtype_count_work(false); \
+    ASSERT_FALSE(HasFatalFailure()); \
+    ASSERT_LT(subtype_work_count() - before, (size_t)max_work); }
 
 #define TEST_COMPILE_IN_DEFAULTS(decls, method) \
   DO(compile_in_defaults(decls, method))
@@ -6369,15 +6380,15 @@ TEST_F(IftypeTest, NestedTupleGuardSubjectIsAnError)
 }
 
 // A call is typed by the specialization lookup selects before full
-// instantiation. A guard that still names a type parameter, or that mentions
-// `this`, is undecided, and the call then takes the default method's
-// signature. See ponylang/ponyc#7495.
+// instantiation. If a guard holds for some instantiations and not for others,
+// it's undecided, and the call then takes the default method's signature. See
+// ponylang/ponyc#7495 and ponylang/ponyc#7504.
 
-TEST_F(IftypeTest, GuardOnMethodTypeParameterTypesCallAsDefault)
+TEST_F(IftypeTest, MethodTypeArgumentSelectsBeforeLaterGuard)
 {
-  // For C[U8].f[U8](), the `M <: U8` specialization runs, so the call can
-  // return a String even though C[U8] passes the later `A <: U8` guard.
-  const char* src =
+  // For C[U8].f[U8](), the `M <: U8` specialization runs, so the call returns a
+  // String even though C[U8] passes the later `A <: U8` guard.
+  std::string src =
     "class C[A: Any val]\n"
     "  new create() => None\n"
     "  fun f[M: Any val](): String iftype M <: U8 => \"first\"\n"
@@ -6385,10 +6396,13 @@ TEST_F(IftypeTest, GuardOnMethodTypeParameterTypesCallAsDefault)
     "  fun f[M: Any val](): (U8 | String) => 0\n"
 
     "actor Main\n"
-    "  new create(env: Env) =>\n"
-    "    let x: U8 = C[U8].f[U8]()\n";
+    "  new create(env: Env) =>\n";
 
-  TEST_ERROR(src, "right side must be a subtype of left side");
+  std::string good = src + "    let x: String = C[U8].f[U8]()\n";
+  TEST_COMPILE(good.c_str());
+
+  std::string bad = src + "    let x: U8 = C[U8].f[U8]()\n";
+  TEST_ERROR(bad.c_str(), "right side must be a subtype of left side");
 }
 
 TEST_F(IftypeTest, GuardOnTypeArgumentNamingTypeParameterTypesCallAsDefault)
@@ -6427,7 +6441,7 @@ TEST_F(IftypeTest, GuardOnAliasNamingTypeParameterTypesCallAsDefault)
   TEST_ERROR(src, "function body isn't the result type");
 }
 
-TEST_F(IftypeTest, ClosedGuardBeforeUndecidedGuardTypesCall)
+TEST_F(IftypeTest, TrueGuardBeforeGuardOnMethodTypeParameterTypesCall)
 {
   // C[U8]'s first guard holds, so the later guard on M doesn't matter.
   const char* src =
@@ -6444,9 +6458,10 @@ TEST_F(IftypeTest, ClosedGuardBeforeUndecidedGuardTypesCall)
   TEST_COMPILE(src);
 }
 
-TEST_F(IftypeTest, FalseClosedGuardBeforeUndecidedGuardTypesCallAsDefault)
+TEST_F(IftypeTest, MethodTypeArgumentSelectsAfterFalseGuard)
 {
-  // C[U16]'s first guard is false, and the next one is undecided.
+  // C[U16]'s first guard is false, and the next one holds for the call's type
+  // argument.
   const char* src =
     "class C[A: Any val]\n"
     "  new create() => None\n"
@@ -6458,23 +6473,31 @@ TEST_F(IftypeTest, FalseClosedGuardBeforeUndecidedGuardTypesCallAsDefault)
     "  new create(env: Env) =>\n"
     "    let x: U8 = C[U16].f[U8]()\n";
 
-  TEST_ERROR(src, "right side must be a subtype of left side");
+  TEST_COMPILE(src);
 }
 
 TEST_F(IftypeTest, UndecidedAndClauseMakesGuardUndecided)
 {
-  // `A <: U8` holds for C[U8], but the `M <: U8` clause is undecided.
+  // `A <: U8` holds for C[U8], but the `M <: U8` clause is undecided for T. So
+  // the call can't have the type of the first guard, nor of the second one,
+  // which holds.
   const char* src =
     "class C[A: Any val]\n"
     "  new create() => None\n"
     "  fun f[M: Any val](): U8 iftype A <: U8 and M <: U8 => 1\n"
+    "  fun f[M: Any val](): String iftype A <: U8 => \"s\"\n"
     "  fun f[M: Any val](): (U8 | String) => \"d\"\n"
 
-    "actor Main\n"
-    "  new create(env: Env) =>\n"
-    "    let x: U8 = C[U8].f[U16]()\n";
+    "primitive G\n"
+    "  fun g[T: Any val]() =>\n"
+    "    let x: U8 = C[U8].f[T]()\n"
+    "    let y: String = C[U8].f[T]()\n"
 
-  TEST_ERROR(src, "right side must be a subtype of left side");
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  TEST_ERRORS_2(src, "right side must be a subtype of left side",
+    "right side must be a subtype of left side");
 }
 
 TEST_F(IftypeTest, OrGuardOnClosedTypeArgumentTypesCall)
@@ -6551,11 +6574,10 @@ TEST_F(IftypeTest, ClosedGuardDecidesWithOtherTypeArgumentOpen)
   TEST_COMPILE(src);
 }
 
-TEST_F(IftypeTest, GuardOnThisTypesCallAsDefault)
+TEST_F(IftypeTest, GuardOnThisTypesCallOnIso)
 {
-  // For an iso receiver, `this->Foo ref` is Foo iso when the call is typed,
-  // but a `fun box` call dispatches as ref, where the first guard holds.
-  const char* src =
+  // An iso receiver of a `fun box` is a ref in it, so the first guard holds.
+  std::string src =
     "class Foo\n"
     "class Cell[T: Any #read]\n"
     "class C[A: Any ref]\n"
@@ -6566,10 +6588,13 @@ TEST_F(IftypeTest, GuardOnThisTypesCallAsDefault)
 
     "actor Main\n"
     "  new create(env: Env) =>\n"
-    "    let c: C[Cell[Foo ref] ref] iso = C[Cell[Foo ref] ref]\n"
-    "    let x: U8 = c.get()\n";
+    "    let c: C[Cell[Foo ref] ref] iso = C[Cell[Foo ref] ref]\n";
 
-  TEST_ERROR(src, "right side must be a subtype of left side");
+  std::string good = src + "    let x: String = c.get()\n";
+  TEST_COMPILE(good.c_str());
+
+  std::string bad = src + "    let x: U8 = c.get()\n";
+  TEST_ERROR(bad.c_str(), "right side must be a subtype of left side");
 }
 
 TEST_F(IftypeTest, CapabilityOnlyGuardDecidesWithOpenTypeArgument)
@@ -6593,10 +6618,9 @@ TEST_F(IftypeTest, CapabilityOnlyGuardDecidesWithOpenTypeArgument)
   TEST_COMPILE(src);
 }
 
-TEST_F(IftypeTest, OrGuardWithFalseAndUndecidedBranchesIsUndecided)
+TEST_F(IftypeTest, OrGuardWithFalseClausesOnOpenTypeIsFalse)
 {
-  // For C[U8, T], `A <: U16` is false but `A <: Array[B] val` is undecided,
-  // so the `or` is undecided.
+  // For C[U8, T], `A <: Array[B] val` is false whatever T is.
   const char* src =
     "class C[A: Any val, B: Any val]\n"
     "  new create() => None\n"
@@ -6606,6 +6630,27 @@ TEST_F(IftypeTest, OrGuardWithFalseAndUndecidedBranchesIsUndecided)
 
     "primitive G[T: Any val]\n"
     "  fun apply(c: C[U8, T]): U8 =>\n"
+    "    c.f()\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(IftypeTest, OrGuardWithFalseAndUndecidedBranchesIsUndecided)
+{
+  // For C[Array[U8] val, T], `A <: U16` is false, but `A <: Array[B] val` holds
+  // when T is U8.
+  const char* src =
+    "class C[A: Any val, B: Any val]\n"
+    "  new create() => None\n"
+    "  fun f(): String iftype A <: Array[B] val or A <: U16 => \"s\"\n"
+    "  fun f(): U8 iftype A <: Array[U8] val => 1\n"
+    "  fun f(): (U8 | String) => 0\n"
+
+    "primitive G[T: Any val]\n"
+    "  fun apply(c: C[Array[U8] val, T]): U8 =>\n"
     "    c.f()\n";
 
   TEST_ERROR(src, "function body isn't the result type");
@@ -6669,6 +6714,1651 @@ TEST_F(IftypeTest, CapabilityOnlyGuardDecidesThroughAlias)
     "    G[U16](C[Boxed[U16]])\n";
 
   TEST_COMPILE(src);
+}
+
+TEST_F(IftypeTest, ConstraintThatAdmitsOtherCapabilitiesLeavesGuardUndecided)
+{
+  // T can be a Foo ref, for which the guard doesn't hold.
+  const char* src =
+    "class Foo\n"
+    "primitive P\n"
+    "  fun f[A: Any #any](): U8 iftype A <: Foo box => 1\n"
+    "  fun f[A: Any #any](): (U8 | String) => \"d\"\n"
+
+    "primitive G[T: Foo #read]\n"
+    "  fun apply(): U8 => P.f[T]()\n";
+
+  TEST_ERROR(src, "function body isn't the result type");
+}
+
+TEST_F(IftypeTest, InferredTypeArgumentSelectsSpecialization)
+{
+  const char* src =
+    "class C\n"
+    "  fun f[B: Any val](b: B): (B | String) => \"d\"\n"
+    "  fun f[B: Any val](b: B): B iftype B <: U8 => b\n"
+    "  fun apply[B: Any val](b: B): (B | String) => \"d\"\n"
+    "  fun apply[B: Any val](b: B): B iftype B <: U8 => b\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let c: C ref = C\n"
+    "    let x: U8 = c.f(U8(1))\n"
+    "    let y: U8 = c(U8(2))\n"
+    "    let z: U8 = c~f(U8(3))()\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(IftypeTest, InferredTypeArgumentSelectsDefault)
+{
+  const char* src =
+    "class C\n"
+    "  fun f[B: Any val](b: B): (B | String) => \"d\"\n"
+    "  fun f[B: Any val](b: B): B iftype B <: U8 => b\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let x: U16 = C.f(U16(1))\n";
+
+  TEST_ERROR(src, "right side must be a subtype of left side");
+}
+
+TEST_F(IftypeTest, DefaultTypeArgumentSelectsSpecialization)
+{
+  const char* src =
+    "class C\n"
+    "  fun f[B: Any val = U8](): (U8 | String) => \"d\"\n"
+    "  fun f[B: Any val = U8](): U8 iftype B <: U8 => 1\n"
+    "  fun g[A: Any val, B: Any val = U8](): (U8 | String) => \"d\"\n"
+    "  fun g[A: Any val, B: Any val = U8](): U8 iftype B <: U8 => 2\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let x: U8 = C.f()\n"
+    "    let y: U8 = C.g[String]()\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(IftypeTest, AddressOfMethodWithTypeArgumentsSelectsSpecialization)
+{
+  const char* src =
+    "use @sink[None](callback: @{(U8): U8})\n"
+    "primitive P\n"
+    "  fun @f[B: Any val = U8](n: U8): (U8 | String) => \"d\"\n"
+    "  fun @f[B: Any val = U8](n: U8): U8 iftype B <: U8 => n\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    @sink(addressof P.f)\n"
+    "    @sink(addressof P.f[U8])\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(IftypeTest, SpecializationCallsItselfWithItsNarrowedTypeParameter)
+{
+  // B is a U8 here, so the call runs this specialization again.
+  const char* src =
+    "primitive P\n"
+    "  fun f[B: Any val](b: B, n: Bool): B => b\n"
+    "  fun f[B: Any val](b: B, n: Bool): B iftype B <: U8 =>\n"
+    "    if n then return b end\n"
+    "    let x: U8 = f[B](b, true)\n"
+    "    x + 1\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let x: U8 = P.f[U8](3, false)\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(IftypeTest, SpecializationCallsItselfWithTheTypesNarrowedTypeParameter)
+{
+  const char* src =
+    "class C[A: Any val]\n"
+    "  let a: A\n"
+    "  new create(a': A) => a = a'\n"
+    "  fun f(n: Bool): A => a\n"
+    "  fun f(n: Bool): A iftype A <: U8 =>\n"
+    "    if n then return a end\n"
+    "    let o = C[A](a)\n"
+    "    o.f(true) + this.f(true) + 1\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let x: U8 = C[U8](3).f(false)\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(IftypeTest, DefaultCallsItselfWithItsOwnTypeParameter)
+{
+  // B can be a U8, for which the other method runs.
+  const char* src =
+    "primitive P\n"
+    "  fun f[B: Any val](n: U8): String iftype B <: U8 => \"s\"\n"
+    "  fun f[B: Any val](n: U8): (U8 | String) =>\n"
+    "    let x: U8 = f[B](n)\n"
+    "    x\n";
+
+  TEST_ERROR(src, "right side must be a subtype of left side");
+}
+
+TEST_F(IftypeTest, PartialDefaultNeedsNoQuestionMarkForTotalSpecialization)
+{
+  const char* src =
+    "class C\n"
+    "  fun f[B: Any val](b: B): B ? => error\n"
+    "  fun f[B: Any val](b: B): B iftype B <: U8 => b\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    C.f[U8](1)\n"
+    "    C.f(U8(2))\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(IftypeTest, QuestionMarkOnCallThatSelectsTotalSpecialization)
+{
+  const char* src =
+    "class C\n"
+    "  fun f[B: Any val](b: B): B ? => error\n"
+    "  fun f[B: Any val](b: B): B iftype B <: U8 => b\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    try C.f[U8](1)?; C.f[U16](1)? end\n";
+
+  TEST_ERROR(src, "call is partial but the method is not");
+}
+
+TEST_F(IftypeTest, CastOfCallToTypeOfSelectedSpecialization)
+{
+  std::string src =
+    "primitive P\n"
+    "  fun f[A: Any val](a: A): U8 iftype A <: U8 => a\n"
+    "  fun f[A: Any val](a: A): (U8 | String) => \"\"\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    try ";
+
+  std::string narrow = src + "P.f[U8](3) as U8 end\n";
+  TEST_ERROR(narrow.c_str(), "Cannot cast to same type");
+
+  TearDown();
+  SetUp();
+  std::string wide = src + "P.f[U16](3) as U8 end\n";
+  TEST_COMPILE(wide.c_str());
+}
+
+TEST_F(IftypeTest, AddressOfHasResultOfSelectedSpecialization)
+{
+  std::string decls =
+    "primitive P\n"
+    "  fun @f[A: Any val](a: A): (U8 | U16) => U8(0)\n"
+    "  fun @f[A: Any val](a: A): U16 iftype A <: U8 => 1\n"
+    "actor Main\n"
+    "  new create(env: Env) => @take(addressof P.f[U8])\n";
+
+  std::string narrow = "use @take[None](f: @{(U8): U16})\n" + decls;
+  TEST_COMPILE(narrow.c_str());
+
+  // Two bare lambda types need the same result.
+  TearDown();
+  SetUp();
+  std::string wide = "use @take[None](f: @{(U8): (U8 | U16)})\n" + decls;
+  TEST_ERROR(wide.c_str(), "argument not a assignable to parameter");
+}
+
+TEST_F(IftypeTest, PartialOperatorThatSelectsTotalSpecialization)
+{
+  // `C - U8(1)` would call `sub`.
+  const char* src =
+    "class C\n"
+    "  new create() => None\n"
+    "  fun sub[A: Any val](a: A): U8 => 9\n"
+    "  fun sub_partial[A: Any val](a: A): U8 ? => error\n"
+    "  fun sub_partial[A: Any val](a: A): U8 iftype A <: U8 => 1\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    try C -? U8(1) end";
+
+  TEST_ERRORS_2(src, "call is partial but the method is not - call "
+    "'sub_partial' by its name, without a question mark",
+    "try expression never results in an error");
+}
+
+TEST_F(IftypeTest, QuestionMarkOnConstructorThatSelectsTotalSpecialization)
+{
+  std::string src =
+    "class C\n"
+    "  new create[B: Any val](x: B) ? => error\n"
+    "  new create[B: Any val](x: B) iftype B <: U8 => None\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    P[C ref]()\n"
+    "primitive P[T: C ref]\n"
+    "  fun apply() => ";
+
+  std::string total = src + "T.create[U8](3)\n";
+  TEST_COMPILE(total.c_str());
+
+  TearDown();
+  SetUp();
+  std::string marked = src + "try T.create[U8](3)? end\n";
+  TEST_ERRORS_2(marked.c_str(), "call is partial but the method is not",
+    "try expression never results in an error");
+}
+
+// The members of a union can be called through one signature, so code
+// generation has to select the same methods as the call.
+TEST_F(IftypeTest, MethodTypeArgumentSelectsForUnionAndIntersectionReceivers)
+{
+  const char* types =
+    "trait T1\n"
+    "  fun g[B: Any val](b: B): (B | USize) => 1\n"
+    "  fun g[B: Any val](b: B): USize iftype B <: U8 => 2\n"
+    "  fun p[B: Any val](b: B) ? => error\n"
+    "  fun p[B: Any val](b: B) iftype B <: U8 => None\n"
+    "trait T2\n"
+    "  fun g[B: Any val](b: B): (B | USize) => 3\n"
+    "  fun g[B: Any val](b: B): USize iftype B <: U8 => 4\n"
+    "  fun p[B: Any val](b: B) ? => error\n"
+    "  fun p[B: Any val](b: B) iftype B <: U8 => None\n"
+    "class M is (T1 & T2)\n"
+    "  fun g[B: Any val](b: B): (B | USize) => 5\n"
+    "  fun g[B: Any val](b: B): USize iftype B <: U8 => 6\n"
+    "  fun p[B: Any val](b: B) ? => error\n"
+    "  fun p[B: Any val](b: B) iftype B <: U8 => None\n"
+    "class N\n"
+    "  fun g[B: Any val](b: B): (B | USize) => 7\n"
+    "  fun g[B: Any val](b: B): USize iftype B <: U8 => 8\n"
+    "  fun p[B: Any val](b: B) ? => error\n"
+    "  fun p[B: Any val](b: B) iftype B <: U8 => None\n"
+    "primitive P[T: (M | N)]\n"
+    "  fun apply(t: T): USize => t.p[U8](0); t.g[U8](0)\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n";
+
+  const char* bodies[] =
+  {
+    "    let u: (M | N) = N\n"
+    "    let y: USize = u.g[U8](0)\n"
+    "    let z: USize = u.g(U8(0))\n"
+    "    u.p[U8](0)\n",
+
+    "    let u: (T1 & T2) = M\n"
+    "    let y: USize = u.g[U8](0)\n"
+    "    u.p[U8](0)\n",
+
+    "    let u: ((T1 & T2) | N) = M\n"
+    "    let y: USize = u.g[U8](0)\n"
+    "    u.p[U8](0)\n",
+
+    "    P[(M | N)](N)\n",
+    "    P[M](M)\n"
+  };
+
+  for(const char* body : bodies)
+  {
+    SCOPED_TRACE(body);
+    std::string src = std::string(types) + body;
+    TEST_COMPILE(src.c_str());
+    TearDown();
+    SetUp();
+  }
+}
+
+// A guard that mentions `this` is decided with the capability that `this` has
+// in the method that runs.
+
+static const char* const this_guard_prefix =
+  "class Foo\n"
+  "class Cell[T: Any #any]\n"
+  "class C[A: Any #any]\n"
+  "  fun box get(): U8 iftype A <: Cell[this->Foo ref] ref => 1\n"
+  "  fun box get(): (U8 | String) => \"d\"\n"
+  "  fun box add(o: U8): U8 iftype A <: Cell[this->Foo ref] ref => 1\n"
+  "  fun box add(o: U8): (U8 | String) => \"d\"\n"
+  "type OfRef is C[Cell[Foo ref] ref]\n"
+  "type OfVal is C[Cell[Foo val] ref]\n"
+  "type OfBox is C[Cell[Foo box] ref]\n"
+  "actor Main\n"
+  "  new create(env: Env) => None\n"
+  "primitive P\n";
+
+TEST_F(IftypeTest, GuardThatMentionsThisIsDecidedForReceiver)
+{
+  // An iso or trn receiver of a `fun box` is a ref in it.
+  const char* methods[] =
+  {
+    "  fun f(c: OfRef ref): U8 => c.get()\n",
+    "  fun f(c: OfVal val): U8 => c.get()\n",
+    "  fun f(c: OfBox box): U8 => c.get()\n",
+    "  fun f(c: OfRef iso): U8 => c.get()\n",
+    "  fun f(c: OfRef trn): U8 => c.get()\n",
+    "  fun f(c: OfRef iso): U8 => (consume c).get()\n",
+    "  fun f(c: OfRef ref): U8 => c + 1\n"
+  };
+
+  for(const char* method : methods)
+  {
+    SCOPED_TRACE(method);
+    std::string src = std::string(this_guard_prefix) + method;
+    TEST_COMPILE(src.c_str());
+    TearDown();
+    SetUp();
+  }
+}
+
+TEST_F(IftypeTest, GuardThatMentionsThisIsFalseForReceiver)
+{
+  const char* methods[] =
+  {
+    "  fun f(c: OfRef box): U8 => c.get()\n",
+    "  fun f(c: OfRef val): U8 => c.get()\n",
+    "  fun f(c: OfVal ref): U8 => c.get()\n",
+    "  fun f(c: OfVal iso): U8 => c.get()\n",
+    "  fun f(c: OfBox ref): U8 => c.get()\n"
+  };
+
+  for(const char* method : methods)
+  {
+    SCOPED_TRACE(method);
+    std::string src = std::string(this_guard_prefix) + method;
+    TEST_ERROR(src.c_str(), "function body isn't the result type");
+    TearDown();
+    SetUp();
+  }
+}
+
+TEST_F(IftypeTest, GuardThatMentionsThisIsUndecidedForOpenReceiver)
+{
+  // D's `this` can be a val, and then so is `c`.
+  const char* src =
+    "class Foo\n"
+    "class Cell[T: Any #any]\n"
+    "class C[A: Any #any]\n"
+    "  fun box get(): U8 iftype A <: Cell[this->Foo ref] ref => 1\n"
+    "  fun box get(): (U8 | String) => \"d\"\n"
+    "class D\n"
+    "  let c: C[Cell[Foo ref] ref] ref = C[Cell[Foo ref] ref]\n"
+    "  fun box f(): U8 => c.get()\n";
+
+  TEST_ERROR(src, "function body isn't the result type");
+}
+
+TEST_F(IftypeTest, GuardThatMentionsThisIsUndecidedForUnionInConstraint)
+{
+  // For G[(OfRef ref | OfVal val)], a call through the union has one `this` for
+  // both members.
+  std::string src = std::string(this_guard_prefix) +
+    "primitive G[T: (OfRef ref | OfVal val)]\n"
+    "  fun apply(c: T): U8 => c.get()\n";
+
+  TEST_ERROR(src.c_str(), "function body isn't the result type");
+}
+
+TEST_F(IftypeTest, GuardThatMentionsThisIsUndecidedForIntersectionInConstraint)
+{
+  // The object is a T, which can have another capability than a member of its
+  // constraint. So the first specialization can run in all of these.
+  const char* types =
+    "class Foo\n"
+    "class Cell[T: Any #any]\n"
+    "trait T0\n"
+    "  fun box get[X: Any #any](): U8 iftype X <: Cell[this->Foo ref] ref\n"
+    "    => 1\n"
+    "  fun box get[X: Any #any](): String iftype X <: Any ref => \"s\"\n"
+    "  fun box get[X: Any #any](): (U8 | String) => \"d\"\n"
+    "trait T1\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  const char* callers[] =
+  {
+    // T can be a ref, val or box.
+    "primitive G[T: (T0 #read & T1 #read)]\n"
+    "  fun g(x: T): RESULT => x.get[Cell[Foo ref] ref]()\n",
+
+    "primitive G[T: Any #any]\n"
+    "  fun g(x: T, d: RESULT): RESULT =>\n"
+    "    iftype T <: T0 #read then x.get[Cell[Foo ref] ref]() else d end\n",
+
+    // `t` is a T box in a box G.
+    "class G[T: (T0 ref & T1 ref)]\n"
+    "  let t: T\n"
+    "  new create(t': T) => t = t'\n"
+    "  fun box g(): RESULT => t.get[Cell[Foo box] ref]()\n",
+
+    // T! is a box.
+    "primitive G[T: (T0 trn & T1 trn)]\n"
+    "  fun g(x: T!): RESULT => x.get[Cell[Foo box] ref]()\n",
+
+    // The intersection is a member of a union.
+    "trait T2\n"
+    "  fun box get[X: Any #any](): String => \"t2\"\n"
+    "primitive G[T: ((T0 trn & T1 trn) | T2 trn)]\n"
+    "  fun g(x: T!): RESULT => x.get[Cell[Foo box] ref]()\n"
+  };
+
+  for(const char* caller : callers)
+  {
+    SCOPED_TRACE(caller);
+
+    for(const char* type : {"U8", "String"})
+    {
+      std::string src = std::string(types) + caller;
+
+      for(size_t at = src.find("RESULT"); at != std::string::npos;
+        at = src.find("RESULT"))
+        src.replace(at, 6, type);
+
+      TEST_ERROR(src.c_str(), "function body isn't the result type");
+      TearDown();
+      SetUp();
+    }
+  }
+}
+
+TEST_F(IftypeTest, GuardThatMentionsThisIsDecidedForIntersectionReceiver)
+{
+  const char* src =
+    "class Foo\n"
+    "class Cell[T: Any #any]\n"
+    "trait T0\n"
+    "  fun box get[X: Any #any](): U8 iftype X <: Cell[this->Foo ref] ref\n"
+    "    => 1\n"
+    "  fun box get[X: Any #any](): (U8 | String) => \"d\"\n"
+    "trait T1\n"
+    "type Isect is (T0 ref & T1 ref)\n"
+    "type Alias is Isect\n"
+    "class D is (T0 & T1)\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let r: (T0 ref & T1 ref) = D\n"
+    "    let x: U8 = r.get[Cell[Foo ref] ref]()\n"
+    "    let b: (T0 box & T1 box) = r\n"
+    "    let y: U8 = b.get[Cell[Foo box] ref]()\n"
+    "    let q: Alias = r\n"
+    "    let z: U8 = q.get[Cell[Foo ref] ref]()\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(IftypeTest, GuardThatMentionsThisIsDecidedForTypeParameterInUnion)
+{
+  // The call uses the one capability that the whole union has.
+  const char* src =
+    "class Foo\n"
+    "class Cell[T: Any #any]\n"
+    "trait T0\n"
+    "  fun box get[X: Any #any](): U8 iftype X <: Cell[this->Foo ref] ref\n"
+    "    => 1\n"
+    "  fun box get[X: Any #any](): (U8 | String) => \"d\"\n"
+    "trait T1\n"
+    "class C\n"
+    "  fun box get[X: Any #any](): U8 => 2\n"
+    "class D is (T0 & T1)\n"
+    "primitive G[T: (T0 ref & T1 ref)]\n"
+    "  fun g(x: (T | C ref)): U8 => x.get[Cell[Foo ref] ref]()\n"
+    "actor Main\n"
+    "  new create(env: Env) => G[D ref].g(D)\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(IftypeTest, CallOnNarrowedTypeParameterNeedsPartialSpecializationsMark)
+{
+  const char* src =
+    "class Foo\n"
+    "class Cell[T: Any #any]\n"
+    "class D\n"
+    "  fun box get[X: Any #any]() ? => error\n"
+    "  fun box get[X: Any #any]() iftype X <: Cell[this->Foo ref] ref ? =>\n"
+    "    error\n"
+    "  fun box get[X: Any #any]() iftype X <: Any ref => None\n"
+    "primitive G\n"
+    "  fun g[T: Any #any](x: T) ? =>\n"
+    "    iftype T <: D #read then x.get[Cell[Foo ref] ref]() end\n"
+    "    error\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    try G.g[D ref](D)? end\n";
+
+  TEST_ERROR(src, "a question mark is required after this call");
+}
+
+TEST_F(IftypeTest, GuardsThatNameEachOtherCompileInReasonableTime)
+{
+  // The check of one of these guards compares each method's guards again, one
+  // level deeper. Without LOOKUP_WORK_LIMIT, this takes minutes.
+  const char* src =
+    "interface box I[A: Any #any]\n"
+    "  fun box f0[M: Any #any](): Any val\n"
+    "  fun box f0[M: Any #any](): U8 iftype A <: I[M] #any\n"
+    "  fun box f1[M: Any #any](): Any val\n"
+    "  fun box f1[M: Any #any](): U8 iftype M <: I[A] #any\n"
+    "class K[A: Any #any]\n"
+    "  new create() => None\n"
+    "  fun box f0[M: Any #any](): Any val => None\n"
+    "  fun box f0[M: Any #any](): U8 iftype A <: I[M] #any => 1\n"
+    "  fun box f1[M: Any #any](): Any val => None\n"
+    "  fun box f1[M: Any #any](): U8 iftype M <: I[A] #any => 1\n"
+    "primitive G\n"
+    "  fun a[B: Any #any]() =>\n"
+    "    let x: Any val = K[K[B] ref].f0[K[B] ref]()\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  TEST_COMPILE_WORK(src, 700000);
+}
+
+TEST_F(IftypeTest, LongCheckDecidesGuardWithoutTypeParameters)
+{
+  std::string src = ring_of_types(20) +
+    "class X[A: Any #any]\n"
+    "  new create() => None\n"
+    "  fun f(): U8 iftype A <: J0 ref => 1\n"
+    "  fun f(): (U8 | String) => \"default\"\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let x: U8 = X[K0 ref].f()\n";
+
+  TEST_COMPILE(src.c_str());
+}
+
+TEST_F(IftypeTest, GuardThatMentionsThisIsUndecidedForFieldOfThis)
+{
+  // In go, `this` can be a Bar ref, a Bar val or a Bar box, so the first guard
+  // of f can hold or not. The second always holds.
+  const char* types =
+    "actor Main\n"
+    "  new create(env: Env) => None\n"
+    "class Foo\n"
+    "  new create() => None\n"
+    "class Cell[T: Any #any]\n"
+    "  new create() => None\n"
+    "class C[A: Any #any]\n"
+    "  new create() => None\n"
+    "  fun box f(): (U8 | String) => \"default\"\n"
+    "  fun box f(): U8 iftype A <: Cell[this->Foo ref] ref => 1\n"
+    "  fun box f(): String iftype A <: Any ref => \"\"\n"
+    "class Bar\n"
+    "  let c: C[Cell[Foo ref] ref] ref = C[Cell[Foo ref] ref]\n"
+    "  let d: C[Cell[Foo val] ref] ref = C[Cell[Foo val] ref]\n"
+    "  new create() => None\n";
+
+  for(const char* field: {"c", "d"})
+  {
+    for(const char* type: {"U8", "String"})
+    {
+      std::string src = std::string(types) +
+        "  fun box go(): " + type + " => " + field + ".f()\n";
+      TearDown();
+      SetUp();
+      TEST_ERROR(src.c_str(), "function body isn't the result type");
+    }
+  }
+}
+
+TEST_F(IftypeTest, LongCheckNextToOpenClauseIsDecided)
+{
+  // K0 is a J0 and isn't a Long. That decides both guards, whatever M is, and
+  // in whatever order they list their clauses.
+  std::string types = ring_of_types(20) +
+    "interface Long\n"
+    "  fun a(): J1\n"
+    "  fun c()\n";
+
+  const char* guards[][2] =
+  {
+    {"A <: J0 ref and A <: Long ref and M <: U8",
+      "A <: J0 ref or A <: Array[M] ref"},
+    {"M <: U8 and A <: Long ref and A <: J0 ref",
+      "A <: Array[M] ref or A <: J0 ref"}
+  };
+
+  for(auto& guard: guards)
+  {
+    std::string src = types +
+      "class X[A: Any #any]\n"
+      "  new create() => None\n"
+      "  fun f[M: Any val](): (U8 | String) => \"default\"\n"
+      "  fun f[M: Any val](): (U8 | String) iftype " + guard[0] + " => \"\"\n"
+      "  fun f[M: Any val](): U8 iftype A <: Any ref => 1\n"
+      "  fun g[M: Any val](): (U8 | String) => \"default\"\n"
+      "  fun g[M: Any val](): U8 iftype " + guard[1] + " => 1\n"
+      "primitive G\n"
+      "  fun f[M: Any val](): U8 => X[K0 ref].f[M]()\n"
+      "  fun g[M: Any val](): U8 => X[K0 ref].g[M]()\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    G.f[U16]()\n"
+      "    G.g[U16]()\n";
+
+    TEST_COMPILE(src.c_str());
+  }
+}
+
+TEST_F(IftypeTest, ClauseThatMentionsThisDoesntHideTheOthers)
+{
+  // The receiver is a type parameter with two capabilities, so nothing is known
+  // about a clause that mentions `this`. The other clause decides the guard.
+  const char* guards[][2] =
+  {
+    {"A <: Cell[this->Foo ref] ref or A <: Foo ref",
+      "A <: Cell[this->Foo ref] ref and A <: Cell[Foo ref] ref"},
+    {"A <: Foo ref or A <: Cell[this->Foo ref] ref",
+      "A <: Cell[Foo ref] ref and A <: Cell[this->Foo ref] ref"}
+  };
+
+  for(auto& guard: guards)
+  {
+    std::string src = std::string(
+      "class Foo\n"
+      "  new create() => None\n"
+      "class Cell[T: Any #any]\n"
+      "class C[A: Any #any]\n"
+      "  new create() => None\n"
+      "  fun box f(): (U8 | String) => \"default\"\n"
+      "  fun box f(): U8 iftype ") + guard[0] + " => 1\n"
+      "  fun box g(): (U8 | String) => \"default\"\n"
+      "  fun box g(): (U8 | String) iftype " + guard[1] + " => \"\"\n"
+      "  fun box g(): U8 iftype A <: Any ref => 1\n"
+      "primitive G[T: (C[Foo ref] ref | C[Foo ref] val)]\n"
+      "  fun f(c: T): U8 => c.f()\n"
+      "  fun g(c: T): U8 => c.g()\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    G[C[Foo ref] ref].f(C[Foo ref])\n"
+      "    G[C[Foo ref] ref].g(C[Foo ref])\n";
+
+    TEST_COMPILE(src.c_str());
+  }
+}
+
+TEST_F(IftypeTest, GuardWithManyPartsIsDecided)
+{
+  // This is more than GUARD_PARTS_LIMIT (guard.c), where guard_eval gives up.
+  std::string src = "primitive T0\n";
+  std::string members = "T0";
+
+  for(int i = 1; i <= 300; i++)
+  {
+    std::string name = "T" + std::to_string(i);
+    src += "primitive " + name + "\n";
+    members += " | " + name;
+  }
+
+  src += "type All is (" + members + ")\n"
+    "class C[A: Any #any]\n"
+    "  new create() => None\n"
+    "  fun f(): (U8 | String) => \"default\"\n"
+    "  fun f(): U8 iftype A <: Any val => 1\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let x: U8 = C[All].f()\n";
+
+  TEST_COMPILE(src.c_str());
+}
+
+TEST_F(IftypeTest, GuardOnVeryLargeTypeCompilesInReasonableTime)
+{
+  // T20 has about a million parts, and M4 and R4 have 256 members each, in
+  // another order. Nothing calls G.a. If an evaluation goes on after
+  // LOOKUP_WORK_LIMIT, or doesn't count the work of splitting the types, this
+  // takes minutes.
+  std::string src = "type T1[A: Any #any] is (A, U8)\n";
+
+  for(int i = 2; i <= 20; i++)
+  {
+    std::string prev = "T" + std::to_string(i - 1) + "[A]";
+    src += "type T" + std::to_string(i) + "[A: Any #any] is (" + prev + ", " +
+      prev + ")\n";
+  }
+
+  src +=
+    "primitive K1[A: Any val]\n"
+    "primitive K2[A: Any val]\n"
+    "primitive K3[A: Any val]\n"
+    "primitive K4[A: Any val]\n"
+    "type M1[A: Any val] is (K1[A] | K2[A] | K3[A] | K4[A])\n"
+    "type R1[A: Any val] is (K4[A] | K3[A] | K2[A] | K1[A])\n";
+
+  for(int i = 2; i <= 4; i++)
+  {
+    std::string n = std::to_string(i);
+    std::string m = "M" + std::to_string(i - 1);
+    std::string r = "R" + std::to_string(i - 1);
+    src += "type M" + n + "[A: Any val] is (" + m + "[K1[A]] | " + m +
+      "[K2[A]] | " + m + "[K3[A]] | " + m + "[K4[A]])\n"
+      "type R" + n + "[A: Any val] is (" + r + "[K4[A]] | " + r +
+      "[K3[A]] | " + r + "[K2[A]] | " + r + "[K1[A]])\n";
+  }
+
+  src +=
+    "primitive P\n"
+    "  fun f[A: Any #any](): (U8 | String) => \"default\"\n"
+    "  fun f[A: Any #any](): U8 iftype A <: Any val => 1\n"
+    "  fun g[A: Any val](): (U8 | String) => \"default\"\n"
+    "  fun g[A: Any val](): U8 iftype A <: R4[U8] => 1\n"
+    "primitive G\n"
+    "  fun a[M: Any val]() =>\n"
+    "    P.f[T20[U8]]()\n"
+    "    P.f[T20[M]]()\n";
+
+  for(int i = 0; i < 40; i++)
+    src += "    P.g[M4[M]]()\n";
+
+  src +=
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  TEST_COMPILE_WORK(src.c_str(), 40000000);
+}
+
+TEST_F(IftypeTest, LongCheckAfterFalseGuardCompilesInReasonableTime)
+{
+  // The first guard is false, but not because of the receiver's type arguments
+  // alone. The second takes a very long check. Nothing calls G.a, so only the
+  // call evaluates it.
+  const char* types =
+    "interface box I[A: Any #any]\n"
+    "  fun box f0[M: Any #any](): Any val\n"
+    "  fun box f0[M: Any #any](): U8 iftype A <: I[M] #any\n"
+    "  fun box f1[M: Any #any](): Any val\n"
+    "  fun box f1[M: Any #any](): U8 iftype M <: I[A] #any\n"
+    "class K[A: Any #any]\n"
+    "  new create() => None\n"
+    "  fun box f0[M: Any #any](): Any val => None\n"
+    "  fun box f0[M: Any #any](): U8 iftype A <: I[M] #any => 1\n"
+    "  fun box f1[M: Any #any](): Any val => None\n"
+    "  fun box f1[M: Any #any](): U8 iftype M <: I[A] #any => 1\n"
+    "class L\n"
+    "  new create() => None\n"
+    "class X[A: Any #any, B: Any #any]\n"
+    "  new create() => None\n"
+    "  fun f[M: Any #any](): (U8 | String) => \"default\"\n"
+    "  fun f[M: Any #any](): U8 iftype M <: U8 => 1\n"
+    "  fun f[M: Any #any](): (U8 | String) iftype A <: I[B] #any => 2\n"
+    "  fun g(): (U8 | String) => \"default\"\n"
+    "  fun g(): U8 iftype A <: Array[this->L ref] ref => 1\n"
+    "  fun g(): (U8 | String) iftype A <: I[B] #any => 2\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n"
+    "primitive G\n"
+    "  fun a() =>\n";
+
+  for(const char* call: {"f[U16]()", "g()"})
+  {
+    std::string src = types;
+
+    for(int i = 0; i < 4; i++)
+      src += std::string("    X[K[K[K[L ref] ref] ref] ref, "
+        "K[K[L ref] ref] ref].") + call + "\n";
+
+    TearDown();
+    SetUp();
+    TEST_COMPILE_WORK(src.c_str(), 2500000);
+  }
+}
+
+TEST_F(IftypeTest, LongCheckAfterGuardThatReceiverMakesFalseIsDecided)
+{
+  // The receiver's type arguments make the first guard false, whatever M is.
+  // The second depends only on them, so its check has no limit.
+  std::string src = ring_of_types(33) +
+    "class X[A: Any #any]\n"
+    "  new create() => None\n"
+    "  fun f[M: Any val](): (U8 | String) => \"default\"\n"
+    "  fun f[M: Any val](): U8 iftype M <: String and A <: String => 1\n"
+    "  fun f[M: Any val](): U8 iftype A <: J0 ref => 2\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let x: U8 = X[K0 ref].f[U8]()\n";
+
+  TEST_COMPILE(src.c_str());
+}
+
+TEST_F(IftypeTest, CheckThatRunsOutOfWorkDoesNotChangeLaterChecks)
+{
+  // The guard compares two generic methods. The comparison is over
+  // LOOKUP_WORK_LIMIT before it has the capabilities that the constraint of X
+  // allows. The last line needs them for the same type arguments.
+  const char* src =
+    "type D4[A: Any #any] is (((A, A), (A, A)), ((A, A), (A, A)))\n"
+    "type D[A: Any #any] is D4[D4[D4[D4[A]]]]\n"
+    "interface Big\n"
+    "  fun big(w: D[U8], x: D[U16], y: D[U32], z: D[U64]): None\n"
+    "class iso Foo\n"
+    "  new iso create() => None\n"
+    "  fun big(w: D[(U8 | None)], x: D[(U16 | None)], y: D[(U32 | None)],\n"
+    "    z: D[(U64 | None)]): None => None\n"
+    "class Cell[T: Any #any]\n"
+    "  new tag create() => None\n"
+    "interface Sub[A: Any #any]\n"
+    "  fun f[X: (A & Big #any)](b: Cell[X iso] tag): U8\n"
+    "class C[A: Any #any]\n"
+    "  new create() => None\n"
+    "  fun f[X: (A & Big #any)](b: Cell[X iso] tag): U8 => 7\n"
+    "primitive P\n"
+    "  fun m[B: Any #any](): (U8 | String) => \"default\"\n"
+    "  fun m[B: Any #any](): U8 iftype B <: Sub[Foo iso] ref => 1\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    P.m[C[Foo iso] ref]()\n"
+    "    C[Foo iso].f[Foo iso](Cell[Foo iso])\n";
+
+  TEST_COMPILE(src);
+
+  // The guard holds, so with enough work this would compile.
+  std::string over = std::string(src) +
+    "    let x: U8 = P.m[C[Foo iso] ref]()\n";
+
+  TearDown();
+  SetUp();
+  TEST_ERROR(over.c_str(), "right side must be a subtype of left side");
+}
+
+TEST_F(IftypeTest, ClauseAfterFalseClauseOfAndIsNotEvaluatedForReach)
+{
+  // The clause about A takes a long check. No result needs it, and the call
+  // itself has a limit there, because the guard before it depends on the call.
+  std::string types = ring_of_types(40) +
+    "class X[A: Any ref]\n"
+    "  new create() => None\n"
+    "  fun f[M: Any val](): (U8 | String) => \"default\"\n"
+    "  fun f[M: Any val](): U8 iftype M <: U16 => 1\n"
+    "  fun f[M: Any val](): U8 iftype M <: U8 and A <: J0 ref => 2\n"
+    "class Y\n"
+    "  new create() => None\n"
+    "  fun f[M: Any val](): (U8 | String) => \"default\"\n";
+
+  const char* mains[] = {
+    "class F\n"
+    "  new create() => None\n"
+    "  fun _final() => X[K0 ref].f[U32]()\n"
+    "actor Main\n"
+    "  new create(env: Env) => F\n",
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let u: (X[K0 ref] | Y) = X[K0 ref]\n"
+    "    u.f[U32]()\n"
+  };
+
+  for(size_t i = 0; i < 2; i++)
+  {
+    TearDown();
+    SetUp();
+    std::string src = types + mains[i];
+    size_t before = subtype_work_count();
+    subtype_count_work(true);
+    DO(test_compile(src.c_str(), "reach"));
+    subtype_count_work(false);
+    ASSERT_LT(subtype_work_count() - before, 1000000u);
+  }
+}
+
+TEST_F(IftypeTest, LongClausesShareTheWorkLimit)
+{
+  // Each clause takes a long check. LOOKUP_WORK_LIMIT is for all clauses of one
+  // lookup together.
+  std::string src = ring_of_types(40) +
+    "primitive P\n"
+    "  fun f[M: Any ref](): (U8 | String) => \"default\"\n"
+    "  fun f[M: Any ref](): U8 iftype M <: J0 ref";
+
+  for(int i = 1; i < 40; i++)
+    src += " or M <: J" + std::to_string(i) + " ref";
+
+  src +=
+    " => 1\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n"
+    "primitive G\n"
+    "  fun a() => P.f[K0 ref]()\n";
+
+  // The compiler looks up the method more than once for a call.
+  TEST_COMPILE_WORK(src.c_str(), 60000000);
+}
+
+TEST_F(IftypeTest, ResultAfterTheWorkLimitIsNotUsed)
+{
+  // All members but the last match the guard. The work can run out at the end
+  // of any of them, and then the last one isn't checked.
+  const char* params[] = {"a", "b", "c", "d", "e", "f", "g", "h"};
+  std::string sigs;
+  std::string methods;
+
+  for(const char* p: params)
+  {
+    sigs += std::string("  fun ") + p + "(x: T): T\n";
+    methods += std::string("  fun ") + p + "(x: T): T => x\n";
+  }
+
+  const int first = 72;
+  const int last = 128;
+
+  for(int count = first; count <= last; count += 8)
+  {
+    SCOPED_TRACE(count);
+    std::string src = "interface val I[T: Any val]\n" + sigs;
+    std::string members;
+
+    for(int i = 0; i < count; i++)
+    {
+      std::string name = "C" + std::to_string(i);
+      src += "class val " + name + "[T: Any val]\n" + methods;
+      members += name + "[T] val | ";
+    }
+
+    src +=
+      "class val Bad[T: Any val]\n"
+      "primitive P\n"
+      "  fun f[M: Any val, N: Any val](): (U8 | String) => \"default\"\n"
+      "  fun f[M: Any val, N: Any val](): U8 iftype M <: I[N] val => 1\n"
+      "primitive G\n"
+      "  fun a[T: Any val](): U8 => P.f[(" + members + "Bad[T] val), T]()\n"
+      "actor Main\n"
+      "  new create(env: Env) => None\n";
+
+    TearDown();
+    SetUp();
+    TEST_ERROR(src.c_str(), "function body isn't the result type");
+
+    // Without Bad, the guard holds. The smallest count shows that the work is
+    // enough for that many members, and the largest that it can run out.
+    src.replace(src.find("Bad[T] val), T]"), 15, "C0[T] val), T]");
+    TearDown();
+    SetUp();
+
+    if(count == first)
+    {
+      TEST_COMPILE(src.c_str());
+    } else if(count == last) {
+      TEST_ERROR(src.c_str(), "function body isn't the result type");
+    }
+  }
+}
+
+TEST_F(IftypeTest, FirstFalseClauseOfAndDecides)
+{
+  // N's clause depends on the call too, but it isn't needed. It would take all
+  // the work that LOOKUP_WORK_LIMIT allows, and the next guard needs some.
+  std::string src = ring_of_types(33) +
+    "primitive P\n"
+    "  fun f[M: Any val, N: Any ref](): (U8 | String) => \"default\"\n"
+    "  fun f[M: Any val, N: Any ref](): String iftype M <: U8 and\n"
+    "    N <: J0 ref => \"\"\n"
+    "  fun f[M: Any val, N: Any ref](): U8 iftype M <: String => 1\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let x: U8 = P.f[String, K0 ref]()\n";
+
+  TEST_COMPILE(src.c_str());
+}
+
+TEST_F(IftypeTest, ClauseThatMentionsThisNextToOpenClauseIsUndecided)
+{
+  // As in GuardThatMentionsThisIsUndecidedForBoundOfThis, `this` isn't known.
+  // Y's clause holds, but E[U] ref is open, so guard_eval decides it. The
+  // clause that mentions `this` can't be a part of that.
+  struct { const char* guard; const char* result; bool decided; } cases[] =
+  {
+    {"X <: Cell[this->Foo ref] ref and Y <: HasA ref", "String", false},
+    {"Y <: HasA ref and X <: Cell[this->Foo ref] ref", "String", false},
+    {"Y <: HasA ref and X <: Cell[this->Foo ref] ref", "U8", false},
+    {"Y <: HasA ref", "U8", true}
+  };
+
+  for(const auto& c : cases)
+  {
+    SCOPED_TRACE(c.guard);
+    std::string src = std::string(
+      "interface HasA\n"
+      "  fun a(): U8\n"
+      "class E[T: Any val]\n"
+      "  fun a(): U8 => 1\n"
+      "class Foo\n"
+      "class Cell[T: Any #any]\n"
+      "class D\n"
+      "  new create() => None\n"
+      "  fun box get[X: Any #any, Y: Any #any](): U8 iftype ") + c.guard +
+      " => 1\n"
+      "  fun box get[X: Any #any, Y: Any #any](): String iftype X <: Any ref\n"
+      "    => \"s\"\n"
+      "  fun box get[X: Any #any, Y: Any #any](): (U8 | String) => \"d\"\n"
+      "class O\n"
+      "  let d: D ref\n"
+      "  new create(d': D ref) => d = d'\n"
+      "class Q\n"
+      "  let o: O trn\n"
+      "  new create(o': O trn) => o = consume o'\n"
+      "primitive G\n"
+      "  fun g[U: Any val, T: Q #read](x: T): " + c.result + " =>\n"
+      "    x.o.d.get[Cell[Foo ref] ref, E[U] ref]()\n"
+      "actor Main\n"
+      "  new create(env: Env) => None\n";
+
+    TearDown();
+    SetUp();
+
+    if(c.decided)
+    {
+      TEST_COMPILE(src.c_str());
+    } else {
+      TEST_ERROR(src.c_str(), "function body isn't the result type");
+    }
+  }
+}
+
+TEST_F(IftypeTest, LargeAliasInOpenClauseCompilesInReasonableTime)
+{
+  // D12 stands for a type with thousands of parts. The compiler can have to
+  // unfold it to find out if a clause is open, and again to evaluate each open
+  // clause. LOOKUP_WORK_LIMIT is for that too, or these calls take a minute.
+  std::string src =
+    "class Cell[A: Any #any]\n"
+    "class P2[A: Any #any, B: Any #any]\n"
+    "type D0[X: Any #any] is Cell[X] ref\n";
+
+  for(int i = 1; i <= 12; i++)
+    src += "type D" + std::to_string(i) + "[X: Any #any] is D" +
+      std::to_string(i - 1) + "[P2[X, X] ref]\n";
+
+  for(int i = 0; i < 30; i++)
+    src += "interface X" + std::to_string(i) + "\n  fun x" +
+      std::to_string(i) + "()\n";
+
+  src +=
+    "primitive P\n"
+    "  fun f[M: Any #any](): (U8 | String) => \"default\"\n"
+    "  fun f[M: Any #any](): U8 iftype M <: X0 ref";
+
+  for(int i = 1; i < 30; i++)
+    src += " or M <: X" + std::to_string(i) + " ref";
+
+  src +=
+    " => 1\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n"
+    "primitive K\n"
+    "  fun go[T: Any #any]() =>\n";
+
+  for(int i = 0; i < 6; i++)
+    src += "    P.f[D12[T]]()\n    P.f[Cell[D12[T]] ref]()\n";
+
+  TEST_COMPILE_WORK(src.c_str(), 20000000);
+}
+
+TEST_F(IftypeTest, SearchForUnsatisfiableConstraintSharesTheWorkLimit)
+{
+  // T is an intersection of unions, so to show that no T can satisfy a clause
+  // of the guard takes a long search. That has to stop when the work of the
+  // lookup runs out. `max_work` is more than the lookups of the call need, and
+  // less than they need if the search doesn't stop.
+  struct
+  {
+    int unions;
+    int types;
+    int clauses;
+    size_t max_work;
+  } cases[] =
+  {
+    // One long search.
+    {8, 8, 1, 450000},
+
+    // Many short ones.
+    {40, 1, 40, 450000}
+  };
+
+  for(const auto& c : cases)
+  {
+    std::string src =
+      "class val K[Z: Any tag]\n"
+      "primitive M\n"
+      "  fun f[X: Any val](): U8 => 0\n"
+      "  fun f[X: Any val](): U8 iftype ";
+    std::string interfaces;
+
+    for(int i = 0; i < c.clauses; i++)
+    {
+      std::string n = std::to_string(i);
+      src += ((i == 0) ? "X <: H" : " or X <: H") + n + " val";
+      interfaces += "interface H" + n + "\n  fun h" + n + "(): USize\n";
+    }
+
+    src += " => 1\n";
+    std::string constraint;
+    int count = 0;
+
+    for(int i = 0; i < c.unions; i++)
+    {
+      constraint += (i == 0) ? "(" : " & (";
+
+      for(int j = 0; j < 2; j++)
+      {
+        constraint += (j == 0) ? "K[(S" : " | K[(S";
+
+        for(int k = 0; k < c.types; k++, count++)
+        {
+          std::string n = std::to_string(count);
+          interfaces += "interface tag G" + n + "\n  fun tag g" + n +
+            "(): U8\n";
+          constraint += " | G" + n;
+        }
+
+        constraint += ")]";
+      }
+
+      constraint += ")";
+    }
+
+    src += interfaces +
+      "actor Main\n"
+      "  new create(env: Env) => None\n"
+      "class C[S: Any tag, T: (" + constraint + ")]\n"
+      "  fun g(): U8 => ";
+
+    size_t work[2];
+
+    for(int i = 0; i < 2; i++)
+    {
+      std::string program = src + ((i == 0) ? "0\n" : "M.f[T]()\n");
+      TearDown();
+      SetUp();
+      size_t before = subtype_work_count();
+      subtype_count_work(true);
+      TEST_COMPILE(program.c_str());
+      subtype_count_work(false);
+      work[i] = subtype_work_count() - before;
+    }
+
+    EXPECT_LT(work[1] - work[0], c.max_work);
+  }
+}
+
+TEST_F(IftypeTest, AliasesInAConstraintShareTheWorkLimit)
+{
+  const std::string method =
+    "primitive M\n"
+    "  fun f[X: Any #any](): (U8 | None) => None\n"
+    "  fun f[X: Any #any](): U8 iftype X <: Any val => 1\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  // A18 stands for a type with 2^18 parts.
+  std::string doubled =
+    "class Pair[A: Any #any, B: Any #any]\n"
+    "type A0 is Pair[U8, U8]\n";
+
+  for(int i = 1; i <= 18; i++)
+  {
+    std::string prev = std::to_string(i - 1);
+    doubled += "type A" + std::to_string(i) + " is Pair[A" + prev + ", A" +
+      prev + "]\n";
+  }
+
+  doubled += method +
+    "  fun g[T: A18 #read](): (U8 | None) => M.f[T]()\n";
+  TEST_COMPILE_WORK(doubled.c_str(), 700000);
+
+  // Unfolding P gives P with its type arguments in 7! different orders.
+  std::string orders =
+    "class Pair[A: Any #any, B: Any #any]\n"
+    "type P[A: Any #any, B: Any #any, C: Any #any, D: Any #any,\n"
+    "  E: Any #any, F: Any #any, G: Any #any] is\n"
+    "  (None | Pair[P[B, A, C, D, E, F, G], P[B, C, D, E, F, G, A]])\n" +
+    method +
+    "  fun g[A: Any #any, B: Any #any, C: Any #any, D: Any #any,\n"
+    "    E: Any #any, F: Any #any, G: Any #any](): (U8 | None) =>\n"
+    "    M.f[P[A, B, C, D, E, F, G]]()\n";
+  TearDown();
+  SetUp();
+  TEST_COMPILE_WORK(orders.c_str(), 700000);
+}
+
+TEST_F(IftypeTest, SplitOfAGuardStopsWhenTheWorkRunsOut)
+{
+  // Each member of R gives a clause with a copy of the tuple.
+  std::string src;
+  std::string members = "Part0";
+  std::string elements = "A";
+
+  for(int i = 0; i < 600; i++)
+  {
+    std::string n = std::to_string(i);
+    src += "interface Part" + n + "\n  fun m" + n + "(): U8\n";
+
+    if(i > 0)
+      members += " & Part" + n;
+  }
+
+  for(int i = 0; i < 350; i++)
+    elements += ", U8";
+
+  src +=
+    "type R is (" + members + ")\n"
+    "type Big[A] is (" + elements + ")\n"
+    "primitive M\n"
+    "  fun f[T](): (U8 | String) => 0\n"
+    "  fun f[T](): U8 iftype T <: R => 1\n"
+    "class C[A]\n"
+    "  fun g() => M.f[Big[A]]()\n"
+    "actor Main\n"
+    "  new create(env: Env) => C[U8].g()\n";
+
+  size_t before = subtype_work_count();
+  TEST_COMPILE_WORK(src.c_str(), 700000);
+
+  // The copies count as work. Otherwise the split wouldn't stop.
+  ASSERT_GT(subtype_work_count() - before, (size_t)250000);
+}
+
+TEST_F(IftypeTest, CheckOfEightTypesThatNameEachOtherIsDecided)
+{
+  // A check of a ring of types takes much more work with each type. This one is
+  // small enough for LOOKUP_WORK_LIMIT.
+  std::string src = ring_of_types(8) +
+    "class X\n"
+    "  new create() => None\n"
+    "  fun f[M: Any #any](): (U8 | String) => \"default\"\n"
+    "  fun f[M: Any #any](): U8 iftype M <: J0 ref => 1\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let x: U8 = X.f[K0 ref]()\n";
+
+  TEST_COMPILE(src.c_str());
+}
+
+TEST_F(IftypeTest, LongCheckNextToCapabilityThatDecides)
+{
+  // The capability of W[T] ref decides the first clause, whatever T is. The
+  // second clause takes a long check.
+  std::string src = ring_of_types(33) +
+    "interface E[T: Any #any]\n"
+    "interface L\n"
+    "  fun c(): J0\n"
+    "class W[T: Any #any]\n"
+    "  new create() => None\n"
+    "  fun c(): K0 => K0\n"
+    "class X[A: Any #any]\n"
+    "  new create() => None\n"
+    "  fun f[M: Any val](): (U8 | String) => \"default\"\n"
+    "  fun f[M: Any val](): U8 iftype A <: Any ref or\n"
+    "    A <: (E[M] ref & L ref) => 1\n"
+    "primitive G\n"
+    "  fun f[T: Any val](): U8 => X[W[T] ref].f[T]()\n"
+    "actor Main\n"
+    "  new create(env: Env) => G.f[U8]()\n";
+
+  TEST_COMPILE(src.c_str());
+}
+
+TEST_F(IftypeTest, LongCheckNextToThisIsLeftToReach)
+{
+  // K0 is a J0, whatever `this` is, but that takes a long check. The call has
+  // the default method's type, and the specialization runs.
+  std::string src = ring_of_types(20) +
+    "class Foo\n"
+    "class Cell[T: Any #any]\n"
+    "class X[A: Any #any]\n"
+    "  new create() => None\n"
+    "  fun box f(): (U8 | String) => \"default\"\n"
+    "  fun box f(): U8 iftype A <: (Cell[this->Foo ref] ref | J0 ref) => 1\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n";
+
+  std::string good = src + "    let x: (U8 | String) = X[K0 ref].f()\n";
+  TEST_COMPILE(good.c_str());
+
+  std::string bad = src + "    let x: U8 = X[K0 ref].f()\n";
+  TEST_ERROR(bad.c_str(), "right side must be a subtype of left side");
+}
+
+TEST_F(IftypeTest, LongCheckOfMethodTypeArgumentIsLeftToReach)
+{
+  // The call has the default method's type, and the specialization runs.
+  std::string src = ring_of_types(20) +
+    "class X\n"
+    "  new create() => None\n"
+    "  fun f[M: Any #any](): (U8 | String) => \"default\"\n"
+    "  fun f[M: Any #any](): U8 iftype M <: J0 ref => 1\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n";
+
+  std::string good = src + "    let x: (U8 | String) = X.f[K0 ref]()\n";
+  TEST_COMPILE(good.c_str());
+
+  std::string bad = src + "    let x: U8 = X.f[K0 ref]()\n";
+  TEST_ERROR(bad.c_str(), "right side must be a subtype of left side");
+}
+
+TEST_F(IftypeTest, GuardThatOnlyReachDecidesCompilesInReasonableTime)
+{
+  // Nothing at the call is generic, and nothing calls G.a. Without
+  // LOOKUP_WORK_LIMIT, this takes minutes.
+  const char* src =
+    "interface box I[A: Any #any]\n"
+    "  fun box f0[M: Any #any](): Any val\n"
+    "  fun box f0[M: Any #any](): U8 iftype A <: I[M] #any\n"
+    "  fun box f1[M: Any #any](): Any val\n"
+    "  fun box f1[M: Any #any](): U8 iftype M <: I[A] #any\n"
+    "class K[A: Any #any]\n"
+    "  new create() => None\n"
+    "  fun box f0[M: Any #any](): Any val => None\n"
+    "  fun box f0[M: Any #any](): U8 iftype A <: I[M] #any => 1\n"
+    "  fun box f1[M: Any #any](): Any val => None\n"
+    "  fun box f1[M: Any #any](): U8 iftype M <: I[A] #any => 1\n"
+    "class L\n"
+    "  new create() => None\n"
+    "primitive G\n"
+    "  fun a() =>\n"
+    "    let x: Any val = K[K[K[L] ref] ref].f0[K[K[L] ref] ref]()\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  TEST_COMPILE_WORK(src, 700000);
+}
+
+TEST_F(IftypeTest, LongCheckInGuardWithTypeParameterDoesntStopReach)
+{
+  // The reach pass looks up `f` before it knows M, so that lookup can stop at
+  // LOOKUP_WORK_LIMIT. Then it needs the check without a limit.
+  std::string src = ring_of_types(33) +
+    "class X[A: Any #any]\n"
+    "  new create() => None\n"
+    "  fun f[M: Any val](): String iftype M <: U8 and A <: J0 ref => \"\"\n"
+    "  fun f[M: Any val](): String => \"default\"\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    X[K0 ref].f[U8]()\n";
+
+  TEST_COMPILE(src.c_str());
+}
+
+TEST_F(IftypeTest, LongCheckInReachAgreesWithCallOnUnion)
+{
+  // At the call, the constraint of T proves the guard at once. In the reach
+  // pass, T is a K0, and the same guard needs more than LOOKUP_WORK_LIMIT. The
+  // reach pass keeps the answer once it has one, so each call is in a program
+  // of its own, and looks up the method for a box receiver first.
+  std::string types = ring_of_types(20);
+
+  for(const char* name: {"X", "Y"})
+  {
+    types += std::string("class ") + name + "[A: Any #any]\n"
+      "  new create() => None\n"
+      "  fun f(): (U8 | String) => \"default\"\n"
+      "  fun f(): U8 iftype A <: J0 ref => 1\n"
+      "  fun g[M: Any #any](): (U8 | String) => \"default\"\n"
+      "  fun g[M: Any #any](): U8 iftype M <: J0 ref => 1\n";
+  }
+
+  std::string of_class = types +
+    "primitive G\n"
+    "  fun f[T: J0 ref](u: (X[T] box | Y[T] box)): U8 => u.f()\n"
+    "actor Main\n"
+    "  new create(env: Env) => G.f[K0 ref](Y[K0 ref])\n";
+  TEST_COMPILE(of_class.c_str());
+
+  std::string of_method = types +
+    "primitive G\n"
+    "  fun g[T: J0 ref](u: (X[U8] box | Y[U8] box)): U8 => u.g[T]()\n"
+    "actor Main\n"
+    "  new create(env: Env) => G.g[K0 ref](Y[U8])\n";
+  TEST_COMPILE(of_method.c_str());
+}
+
+TEST_F(IftypeTest, ActorCallsSelectSpecialization)
+{
+  // Only the specializations take a second argument that can be left out.
+  std::string src =
+    "actor A\n"
+    "  new create[M: Any val](x: M, y: U8) => None\n"
+    "  new create[M: Any val](x: M, y: U8 = 1) iftype M <: U8 => None\n"
+    "  be b[M: Any val](x: M, y: U8) => None\n"
+    "  be b[M: Any val](x: M, y: U8 = 1) iftype M <: U8 => None\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n";
+
+  for(const char* call : {"A.create[MM](1)", "A.create(MM(1))",
+    "A.create[U8](1).b[MM](1)", "A.create[U8](1).b(MM(1))"})
+  {
+    SCOPED_TRACE(call);
+
+    for(const char* type : {"U8", "U16"})
+    {
+      std::string program = src + "    " + call + "\n";
+      program.replace(program.find("MM"), 2, type);
+      TearDown();
+      SetUp();
+
+      if(strcmp(type, "U8") == 0)
+      {
+        TEST_COMPILE(program.c_str());
+      } else {
+        TEST_ERROR(program.c_str(), "not enough arguments");
+      }
+    }
+  }
+}
+
+TEST_F(IftypeTest, GuardThatMentionsThisIsUndecidedForNarrowedTypeParameter)
+{
+  // S is a ref in the branch, so the guard holds. The lookup doesn't use that:
+  // the narrowed constraint of S is an intersection.
+  std::string src =
+    "class Foo\n"
+    "class Cell[T: Any #any]\n"
+    "class C[A: Any #any]\n"
+    "  new create() => None\n"
+    "  fun box get(): U8 iftype A <: Cell[this->Foo ref] ref => 1\n"
+    "  fun box get(): (U8 | String) => \"d\"\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n"
+    "primitive P\n"
+    "  fun a[S: C[Cell[Foo ref] ref] #any](s: S): U8 =>\n"
+    "    iftype S <: C[Cell[Foo ref] ref] ref then\n";
+
+  std::string direct = src + "      s.get()\n    else 0 end\n";
+  TEST_ERROR(direct.c_str(), "function body isn't the result type");
+
+  std::string concrete = src +
+    "      let c: C[Cell[Foo ref] ref] ref = s\n"
+    "      c.get()\n"
+    "    else 0 end\n";
+
+  TearDown();
+  SetUp();
+  TEST_COMPILE(concrete.c_str());
+}
+
+TEST_F(IftypeTest, GuardThatMentionsThisIsUndecidedForBoundOfThis)
+{
+  // An O trn that is seen through T can be a box, a trn or a val. The type of
+  // `this` in `get` is a bound of what these give.
+  const std::string types =
+    "class Foo\n"
+    "class Cell[T: Any #any]\n"
+    "class D\n"
+    "  new create() => None\n"
+    "  fun box get[X: Any #any](): U8 iftype X <: Cell[this->Foo ref] ref\n"
+    "    => 1\n"
+    "  fun box get[X: Any #any](): String iftype X <: Any ref => \"s\"\n"
+    "  fun box get[X: Any #any](): (U8 | String) => \"d\"\n"
+    "class O\n"
+    "  let d: D ref\n"
+    "  new create(d': D ref) => d = d'\n"
+    "class Q\n"
+    "  let o: O trn\n"
+    "  new create(o': O trn) => o = consume o'\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n"
+    "primitive G\n"
+    "  fun g[T: Q #read](x: T): ";
+
+  for(const char* type : {"U8", "String"})
+  {
+    std::string src = types + type + " => x.o.d.get[Cell[Foo ref] ref]()\n";
+    TearDown();
+    SetUp();
+    TEST_ERROR(src.c_str(), "function body isn't the result type");
+  }
+}
+
+TEST_F(IftypeTest, RecoveredReceiverNeedsSelectedResultToBeSendable)
+{
+  const char* types =
+    "class B\n"
+    "class C\n"
+    "  new iso create() => None\n"
+    "  fun box wide[M: Any val](): Any tag => B\n"
+    "  fun box wide[M: Any val](): B ref iftype M <: U8 => B\n"
+    "  fun box narrow[M: Any val](): Any ref => B\n"
+    "  fun box narrow[M: Any val](): B iso^ iftype M <: U8 =>\n"
+    "    recover iso B end\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let c: C iso = C\n";
+
+  std::string bad = std::string(types) + "    let y: Any tag = c.wide[U8]()\n";
+  TEST_ERROR(bad.c_str(), "receiver type is not a subtype of target type");
+  TearDown();
+  SetUp();
+
+  std::string good = std::string(types) +
+    "    let y: Any tag = c.narrow[U8]()\n";
+  TEST_COMPILE(good.c_str());
+}
+
+TEST_F(IftypeTest, OtherClausesDecideGuardThatMentionsThis)
+{
+  // As in GuardThatMentionsThisIsUndecidedForUnionInConstraint, `this` isn't
+  // known for a call on G's `c`. The other clauses are.
+  const char* before =
+    "class Foo\n"
+    "class Cell[T: Any #any]\n"
+    "class C[A: Any #any, B: Any #any]\n"
+    "  fun box get(): String\n"
+    "    iftype A <: Cell[this->Foo ref] ref ";
+  const char* after =
+    " => \"s\"\n"
+    "  fun box get(): U8 iftype B <: Any val => 1\n"
+    "  fun box get(): (U8 | String) => 0\n"
+    "type OfRef is C[Cell[Foo ref] ref, Foo val]\n"
+    "type OfVal is C[Cell[Foo val] ref, Foo val]\n"
+    "primitive G[T: (OfRef ref | OfVal val)]\n"
+    "  fun apply(c: T): ";
+  const char* main =
+    " => c.get()\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  struct { const char* clause; const char* result; bool decided; } cases[] =
+  {
+    // The first guard fails.
+    {"and B <: Foo ref", "U8", true},
+    // It holds.
+    {"or A <: Any ref", "String", true},
+    // It depends on `this`.
+    {"and B <: Foo val", "String", false},
+    {"or A <: Foo val", "U8", false}
+  };
+
+  for(const auto& c : cases)
+  {
+    SCOPED_TRACE(c.clause);
+    std::string src = std::string(before) + c.clause + after + c.result + main;
+
+    if(c.decided)
+    {
+      TEST_COMPILE(src.c_str());
+    } else {
+      TEST_ERROR(src.c_str(), "function body isn't the result type");
+    }
+
+    TearDown();
+    SetUp();
+  }
+}
+
+TEST_F(IftypeTest, ChainedCallThatDispatchesAsBoxSelectsPartialDefault)
+{
+  // `this` is a box in a `.>` call on a trn, so the guard doesn't hold.
+  const char* types =
+    "class Foo\n"
+    "class Cell[T: Any #any]\n"
+    "class C[A: Any #any]\n"
+    "  new trn create() => None\n"
+    "  fun box get() ? => error\n"
+    "  fun box get() iftype A <: Cell[this->Foo ref] ref => None\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n";
+
+  std::string partial = std::string(types) +
+    "    try C[Cell[Foo ref] ref].>get()? end\n";
+  TEST_COMPILE(partial.c_str());
+  TearDown();
+  SetUp();
+
+  std::string total = std::string(types) +
+    "    try C[Cell[Foo ref] ref].>get() end\n";
+  TEST_ERROR(total.c_str(), "a question mark is required after this call");
+}
+
+TEST_F(IftypeTest, DefaultThatCanRunMustNotReadConsumedField)
+{
+  // The compiler checks the methods that a call can run without the capability
+  // of its receiver, so a guard that mentions `this` excludes none.
+  const char* src =
+    "class Foo\n"
+    "class Cell[T: Any #any]\n"
+    "class C[A: Any #any]\n"
+    "  fun box get(m: Main ref): None\n"
+    "    iftype A <: Cell[this->Foo ref] ref => None\n"
+    "  fun box get(m: Main ref): None => m.s\n"
+    "class D[A: Any #any]\n"
+    "  fun box get(m: Main ref): None\n"
+    "    iftype A <: Cell[this->Foo ref] ref => None\n"
+    "  fun box get(m: Main ref): None => m.s\n"
+    "actor Main\n"
+    "  var s: Foo iso = Foo\n"
+    "  new create(env: Env) => go(C[Cell[Foo ref] ref])\n"
+    "  fun ref pick(a: Foo iso, n: None): Foo iso^ => consume a\n"
+    "  fun ref go(\n"
+    "    u: (C[Cell[Foo ref] ref] ref | D[Cell[Foo val] ref] val))\n"
+    "  =>\n"
+    "    s = pick(consume s, u.get(this))\n";
+
+  TEST_ERROR(src, "can't call 'get' while 's' is consumed");
+}
+
+TEST_F(IftypeTest, DefaultThatCanRunMustBeNoAlloc)
+{
+  const char* src =
+    "class Foo\n"
+    "class Cell[T: Any #any]\n"
+    "class C[A: Any #any]\n"
+    "  fun \\noalloc\\ box get(): None\n"
+    "    iftype A <: Cell[this->Foo ref] ref => None\n"
+    "  fun box get(): None => Foo; None\n"
+    "class D[A: Any #any]\n"
+    "  fun \\noalloc\\ box get(): None\n"
+    "    iftype A <: Cell[this->Foo ref] ref => None\n"
+    "  fun box get(): None => Foo; None\n"
+    "primitive P\n"
+    "  fun \\noalloc\\ go(\n"
+    "    u: (C[Cell[Foo ref] ref] ref | D[Cell[Foo val] ref] val))\n"
+    "  => u.get()\n";
+
+  TEST_ERROR(src, "cannot make a virtual call to a non-'noalloc' method");
 }
 
 // An iftype whose subject is constrained by another type parameter, or whose

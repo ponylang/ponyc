@@ -536,6 +536,9 @@ static bool is_eq_typeargs(ast_t* a, ast_t* b, errorframe_t* errorf,
 static __pony_thread_local size_t work_count = 0;
 static __pony_thread_local bool counting_work = false;
 
+// The work count at which the checks stop; see subtype_limit_work.
+static __pony_thread_local size_t work_end = SIZE_MAX;
+
 // Reifying a type or a method, unfolding an alias, or applying a capability to
 // a type parameter's constraint builds a tree in time proportional to its size,
 // and the tree can be far larger than the types the check started from: a chain
@@ -543,13 +546,19 @@ static __pony_thread_local bool counting_work = false;
 // trees that double at each step. So the work count adds the nodes of each tree
 // that the code in this file builds this way, and the code in this file calls
 // reify, reify_method_def, typealias_unfold and typealias_unfold_nested only
-// through count_built and the counted versions below.
+// through count_built, count_unfolded and the counted versions below.
 static ast_t* count_built(ast_t* tree)
 {
   if(counting_work && (tree != NULL))
     work_count += ast_nodecount(tree);
 
   return tree;
+}
+
+// Under a limit, typealias.c counts each alias that it unfolds.
+static ast_t* count_unfolded(ast_t* unfolded)
+{
+  return (work_end == SIZE_MAX) ? count_built(unfolded) : unfolded;
 }
 
 static ast_t* counted_reify(ast_t* ast, ast_t* typeparams, ast_t* typeargs,
@@ -584,13 +593,13 @@ static __pony_thread_local size_t check_unfold_users = 0;
 static ast_t* counted_unfold(ast_t* type)
 {
   if((check_unfold_users == 0) || type_has_typeparamref(type))
-    return count_built(typealias_unfold_nested(type));
+    return count_unfolded(typealias_unfold_nested(type));
 
   const void* known = NULL;
 
   if(!alias_memo_get(check_unfolds, type, &known))
   {
-    ast_t* unfolded = count_built(typealias_unfold_nested(type));
+    ast_t* unfolded = count_unfolded(typealias_unfold_nested(type));
 
     if(unfolded == NULL)
       return NULL;
@@ -3050,7 +3059,7 @@ bool isect_has_union_part(ast_t* type)
 
       case TK_TYPEALIASREF:
       {
-        ast_t* unfolded = typealias_unfold(child);
+        ast_t* unfolded = count_unfolded(typealias_unfold(child));
 
         if(unfolded == NULL)
           break;
@@ -4737,7 +4746,7 @@ static bool names_interface(ast_t* ast, interface_kind_t kind, int aliases)
     if(aliases == 0)
       return true;
 
-    ast_t* unfolded = count_built(typealias_unfold(ast));
+    ast_t* unfolded = count_unfolded(typealias_unfold(ast));
     bool found = (unfolded == NULL) ||
       names_interface(unfolded, kind, aliases - 1);
     ast_free_unattached(unfolded);
@@ -8128,6 +8137,7 @@ subtype_isolated_state_t subtype_isolate_begin(pass_opt_t* opt)
   saved.comparing_methods = opt->check.comparing_methods;
   guard_typeargs_limit_t no_checks = {0, 0};
   saved.typeargs_limit = guard_typeargs_limit_swap(no_checks);
+  saved.work_end = work_end;
 
   subtype_cache_clear();
   non_monotone_floor = 0;
@@ -8145,6 +8155,7 @@ subtype_isolated_state_t subtype_isolate_begin(pass_opt_t* opt)
   second_run = false;
   short_checks = false;
   opt->check.comparing_methods = false;
+  work_end = SIZE_MAX;
   return saved;
 }
 
@@ -8179,6 +8190,7 @@ void subtype_isolate_end(subtype_isolated_state_t saved, pass_opt_t* opt)
   stopped_a_part = saved.stopped_a_part;
   opt->check.comparing_methods = saved.comparing_methods;
   guard_typeargs_limit_swap(saved.typeargs_limit);
+  work_end = saved.work_end;
 }
 
 void subtype_temp_typeparam_enter(void)
@@ -8939,7 +8951,7 @@ static void append_provided_as(ast_t* type, ast_t* all, pass_opt_t* opt)
   {
     // This keeps no record of the aliases it has been through, so it can't use
     // counted_unfold: the unfold has to be flat if the aliases repeat often.
-    ast_t* unfolded = count_built(typealias_unfold(type));
+    ast_t* unfolded = count_unfolded(typealias_unfold(type));
 
     if(unfolded != NULL)
       append_provided_as(unfolded, all, opt);
@@ -9207,7 +9219,7 @@ static PONY_NOINLINE bool run_whole_check(ast_t* sub, ast_t* super,
     stops_restore(after);
   }
 
-  if(can_keep && subtype_kept_wants(parts) &&
+  if(can_keep && !subtype_work_spent() && subtype_kept_wants(parts) &&
     !type_mentions_temp_typeparam(sub) && !type_mentions_temp_typeparam(super))
   {
     kept.ok = ok;
@@ -9453,6 +9465,12 @@ static bool is_part_sub_part(ast_t* sub, ast_t* super, check_cap_t check_cap,
   // A check scans the assumption stack and the pairs proven so far.
   if(counting_work)
     work_count += 1 + my_depth + type_assume_proven_mark(TYPE_ASSUME_SUBTYPE);
+
+  if(subtype_work_spent())
+  {
+    subtype_record_expansive_stop();
+    return false;
+  }
 
   // Top-level boundary: drop any cache state from a prior user-level
   // subtype call. Two reasons combine here.
@@ -10055,6 +10073,39 @@ static bool is_x_sub_x_impl(ast_t* sub, ast_t* super, check_cap_t check_cap,
 
   pony_assert(0);
   return false;
+}
+
+subtype_work_limit_t subtype_limit_work(size_t work)
+{
+  subtype_work_limit_t outer = {work_end, counting_work};
+
+  if((work_end == SIZE_MAX) || ((work_count + work) < work_end))
+    work_end = work_count + work;
+
+  counting_work = true;
+  return outer;
+}
+
+bool subtype_unlimit_work(subtype_work_limit_t outer)
+{
+  bool spent = subtype_work_spent();
+  work_end = outer.end;
+  counting_work = outer.counting;
+  return spent;
+}
+
+void subtype_count_limited(ast_t* tree)
+{
+  if(work_end == SIZE_MAX)
+    return;
+
+  work_count++;
+  count_built(tree);
+}
+
+bool subtype_work_spent(void)
+{
+  return work_count >= work_end;
 }
 
 size_t subtype_work_count(void)
@@ -11095,7 +11146,7 @@ bool has_isect(ast_t* type)
 
     case TK_TYPEALIASREF:
     {
-      ast_t* unfolded = count_built(typealias_unfold(type));
+      ast_t* unfolded = count_unfolded(typealias_unfold(type));
       bool r = (unfolded != NULL) && has_isect(unfolded);
       ast_free_unattached(unfolded);
       return r;
@@ -11225,7 +11276,7 @@ ast_t* concrete_type(ast_t* type)
 
     case TK_TYPEALIASREF:
     {
-      ast_t* unfolded = count_built(typealias_unfold(type));
+      ast_t* unfolded = count_unfolded(typealias_unfold(type));
       ast_t* r = concrete_type(unfolded);
       ast_free_unattached(unfolded);
       return r;
@@ -11464,7 +11515,7 @@ static bool provides_has_members(ast_t* type, const entity_visit_t* visited)
 
     case TK_TYPEALIASREF:
     {
-      ast_t* unfolded = count_built(typealias_unfold(type));
+      ast_t* unfolded = count_unfolded(typealias_unfold(type));
 
       if(unfolded == NULL)
         return false;
@@ -11565,7 +11616,7 @@ bool is_top_type(ast_t* type, bool ignore_cap, pass_opt_t* opt)
 
     case TK_TYPEALIASREF:
     {
-      ast_t* unfolded = count_built(typealias_unfold(type));
+      ast_t* unfolded = count_unfolded(typealias_unfold(type));
 
       if(unfolded == NULL)
         return false;
@@ -11646,7 +11697,7 @@ bool is_entity(ast_t* type, token_id entity)
 
     case TK_TYPEALIASREF:
     {
-      ast_t* unfolded = count_built(typealias_unfold(type));
+      ast_t* unfolded = count_unfolded(typealias_unfold(type));
       if(unfolded == NULL)
         return false;
       bool ok = is_entity(unfolded, entity);
@@ -12216,7 +12267,7 @@ static class_antecedent_caps_t classify_class_caps_impl(pass_opt_t* opt,
 
     case TK_TYPEALIASREF:
     {
-      ast_t* unfolded = count_built(typealias_unfold(type));
+      ast_t* unfolded = count_unfolded(typealias_unfold(type));
 
       if(unfolded == NULL)
         return class_caps_none();

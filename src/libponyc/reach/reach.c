@@ -809,7 +809,7 @@ static callable_t* callable_method(ast_t* type, ast_t* scope, token_id cap,
   ast_t* r_type = replace_cap_and_ephemeral(type,
     ((cap == TK_TAG) || bare) ? TK_BOX : cap, TK_NONE);
   deferred_reification_t* funs[2] = {
-    lookup_try(opt, NULL, r_type, name, true), NULL};
+    lookup_call(opt, NULL, r_type, name, typeargs, false, true), NULL};
 
   if((funs[0] != NULL) && !specialize)
   {
@@ -3069,15 +3069,16 @@ static bool use_specialization(deferred_reification_t* fun, pass_opt_t* opt)
 
 // The method `name` of `type` for a receiver with the capability `cap`, which
 // is the capability of `this` in the method's types. The types in the
-// reification are scoped to `type`. When `default_only` is true, returns the
-// unguarded default method without running `iftype` specialization.
+// reification are scoped to `type`. `typeargs` has the call's method type
+// arguments, or is NULL. When `default_only` is true, returns the unguarded
+// default method without running `iftype` specialization.
 static deferred_reification_t* lookup_for_cap_ex(ast_t* type, token_id cap,
-  const char* name, bool default_only, pass_opt_t* opt)
+  const char* name, ast_t* typeargs, bool default_only, pass_opt_t* opt)
 {
   ast_t* r_type = replace_cap_and_ephemeral(type, cap, TK_NONE);
   deferred_reification_t* fun = default_only ?
     lookup_try_default(opt, NULL, r_type, name, false) :
-    lookup_try(opt, NULL, r_type, name, false);
+    lookup_call(opt, NULL, r_type, name, typeargs, false, false);
 
   if(fun != NULL)
   {
@@ -3094,13 +3095,13 @@ static deferred_reification_t* lookup_for_cap_ex(ast_t* type, token_id cap,
 static deferred_reification_t* lookup_for_cap(ast_t* type, token_id cap,
   const char* name, pass_opt_t* opt)
 {
-  return lookup_for_cap_ex(type, cap, name, false, opt);
+  return lookup_for_cap_ex(type, cap, name, NULL, false, opt);
 }
 
 static deferred_reification_t* lookup_default_for_cap(ast_t* type,
   token_id cap, const char* name, pass_opt_t* opt)
 {
-  return lookup_for_cap_ex(type, cap, name, true, opt);
+  return lookup_for_cap_ex(type, cap, name, NULL, true, opt);
 }
 
 deferred_reification_t* reach_selected_method(ast_t* type, token_id cap,
@@ -3202,7 +3203,8 @@ static reach_method_t* add_rmethod(reach_t* r, reach_type_t* t,
     // member supplies the anchor's name and type arguments.
     if(bare || !has_isect(t->ast))
     {
-      fun = lookup_for_cap_ex(t->ast, cap, n->name, m->bare_isect_anchor, opt);
+      fun = lookup_for_cap_ex(t->ast, cap, n->name, typeargs,
+        m->bare_isect_anchor, opt);
 
       if((fun != NULL) &&
         (((ast_id(ast_child(fun->ast)) == TK_AT) != bare) ||

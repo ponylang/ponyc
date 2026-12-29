@@ -10,6 +10,7 @@
 #include "../ast/token.h"
 #include "../ast/id.h"
 #include "../ast/printbuf.h"
+#include "../ast/astbuild.h"
 #include "../../libponyrt/ds/fun.h"
 #include "../../libponyrt/ds/hash.h"
 #include "../../libponyrt/mem/pool.h"
@@ -20,6 +21,7 @@
 #include "../pkg/program.h"
 #include "../ast/frame.h"
 #include "../expr/call.h"
+#include "../expr/infer.h"
 #include "../expr/literal.h"
 #include "ponyassert.h"
 #include <string.h>
@@ -338,6 +340,10 @@ typedef struct param_results_t
 // `call` is the call if its arguments can stop the receiver from recovering, or
 // NULL. `typeparam` is the outermost type parameter that the lookup is in, or
 // NULL. It's the `this` in the constraints that `typeargs` have to meet.
+// `this_open` is true where the lookup doesn't know what a method's `this` is.
+// A member of a union or an intersection can have another capability than the
+// object. That doesn't matter for an intersection that is the receiver itself,
+// or for a union that lookup_this_cap gives one capability for.
 typedef struct lookup_memo_t
 {
   ast_t* receiver;
@@ -349,6 +355,7 @@ typedef struct lookup_memo_t
   size_t written;
   ast_t* call;
   ast_t* typeparam;
+  bool this_open;
 } lookup_memo_t;
 
 // When `found` isn't NULL, the lookup adds to it and doesn't check default
@@ -826,6 +833,9 @@ static ast_t* downcast_receiver(ast_t* receiver, token_id val_cap, ast_t* from,
   }
 }
 
+static void set_thistype(deferred_reification_t* method, ast_t* orig,
+  token_id this_cap, ast_t* from, pass_opt_t* opt);
+
 typedef enum
 {
   GUARD_FALSE,
@@ -833,9 +843,33 @@ typedef enum
   GUARD_UNDECIDED
 } guard_result_t;
 
+// About the most work (see subtype_work_count) that one lookup does for the
+// clauses that guard_run_t limits. Guards that name each other through an
+// interface can take exponentially long.
+#define LOOKUP_WORK_LIMIT 30000
+
+// For the evaluation of the guards of one method group, in order.
+typedef struct guard_run_t
+{
+  // True to find the type of a call before the reach pass. When it's false, a
+  // clause has no limit if its types are all known: the reach pass has to agree
+  // with the method that runs, and lookup_reachable_methods lists the methods
+  // that can run.
+  bool for_call;
+
+  // True after a guard that the receiver's type arguments alone don't decide.
+  // Before that, a clause that depends only on them has no limit. After that,
+  // each clause has one if `for_call` is true.
+  bool past_receiver;
+
+  // What is left of LOOKUP_WORK_LIMIT.
+  size_t work_left;
+} guard_run_t;
+
 // Whether a reified guard type has a part that is known only at full
 // instantiation: a type parameter, including one of the method's own or one
-// in a type alias's type arguments, or `this` from a type argument.
+// in a type alias's type arguments, or `this` from a type argument or from the
+// type of the receiver.
 static bool guard_type_open(ast_t* type)
 {
   switch(ast_id(type))
@@ -898,99 +932,206 @@ static bool cap_decides_guard(ast_t* sub, ast_t* super, pass_opt_t* opt)
   return is_top_type(super, true, opt);
 }
 
-// Whether a guard type as written mentions `this`.
-static bool guard_type_open_this(ast_t* type)
+static subtype_work_limit_t limit_run(guard_run_t* run, size_t* before)
 {
-  if(ast_id(type) == TK_THISTYPE)
-    return true;
-
-  for(ast_t* child = ast_child(type); child != NULL;
-    child = ast_sibling(child))
-  {
-    if(guard_type_open_this(child))
-      return true;
-  }
-
-  return false;
+  *before = subtype_work_count();
+  return subtype_limit_work(run->work_left);
 }
 
-// Evaluate a guard before full instantiation: a test whose types are still
-// open, or whose check has no answer, is undecided, and `and` and `or` combine
-// results with three-valued logic.
-static guard_result_t lookup_evaluate_guard(deferred_reification_t* fun,
-  ast_t* guard, pass_opt_t* opt)
+// Returns whether the work ran out. What the evaluation gave means nothing
+// then.
+static bool unlimit_run(guard_run_t* run, subtype_work_limit_t outer,
+  size_t before)
 {
-  switch(ast_id(guard))
+  size_t used = subtype_work_count() - before;
+  run->work_left = (used < run->work_left) ? (run->work_left - used) : 0;
+  return subtype_unlimit_work(outer);
+}
+
+// A copy of `type`, from the guard of `spec`, with the types that `fun` gives
+// its type parameters and `this`.
+static ast_t* reify_guard_type(deferred_reification_t* fun, ast_t* type,
+  ast_t* spec, pass_opt_t* opt)
+{
+  ast_t* copy = ast_dup(type);
+
+  // The guard's own narrowings would make it hold.
+  guard_strip_method_narrowings(copy, spec);
+  ast_t* r_type = deferred_reify_keep_isects(fun, copy, opt);
+  ast_free_unattached(copy);
+  return r_type;
+}
+
+// Evaluate `clause` of the guard of `spec`, if its types are known or the
+// capability of its subject decides it. Otherwise it's undecided, and `*open`
+// is the clause with the types that `fun` gives. If the work runs out, it's
+// undecided and `*open` isn't set. `*receiver_only` is set if the clause
+// depends only on the receiver's type arguments. If `needed` is false, a clause
+// that depends on anything else is undecided.
+static guard_result_t evaluate_known_clause(deferred_reification_t* fun,
+  ast_t* clause, ast_t* spec, bool needed, ast_t** open, bool* receiver_only,
+  guard_run_t* run, pass_opt_t* opt)
+{
+  AST_GET_CHILDREN(clause, subtype, supertype);
+
+  ast_t* own_typeparams = ast_childidx(spec, 2);
+
+  // A guard's subject can't mention `this`.
+  *receiver_only = !type_contains_thistype(supertype) &&
+    !type_mentions_typeparams(subtype, own_typeparams) &&
+    !type_mentions_typeparams(supertype, own_typeparams);
+  bool limited = run->for_call && (run->past_receiver || !*receiver_only);
+
+  if((!needed && !*receiver_only) || (limited && (run->work_left == 0)))
+    return GUARD_UNDECIDED;
+
+  subtype_work_limit_t outer;
+  size_t before = 0;
+
+  if(limited)
+    outer = limit_run(run, &before);
+
+  ast_t* r_sub = reify_guard_type(fun, subtype, spec, opt);
+  ast_t* r_super = reify_guard_type(fun, supertype, spec, opt);
+  subtype_count_limited(r_sub);
+  subtype_count_limited(r_super);
+  bool is_open = guard_type_open(r_super) ||
+    (guard_type_open(r_sub) && !cap_decides_guard(r_sub, r_super, opt));
+  guard_result_t result = GUARD_UNDECIDED;
+
+  if(!is_open)
   {
-    case TK_IFTYPEGUARD:
-    {
-      AST_GET_CHILDREN(guard, subtype, supertype);
+    bool stopped = false;
 
-      // Reification replaces `this` with the receiver's static type, so look
-      // for it before. A guard's subject can't mention `this`.
-      if(guard_type_open_this(supertype))
-        return GUARD_UNDECIDED;
-
-      ast_t* r_sub = deferred_reify_keep_isects(fun, subtype, opt);
-      ast_t* r_super = deferred_reify_keep_isects(fun, supertype, opt);
-      guard_result_t result;
-      bool stopped = false;
-
-      if(guard_type_open(r_super) ||
-        (guard_type_open(r_sub) && !cap_decides_guard(r_sub, r_super, opt)))
-        result = GUARD_UNDECIDED;
-      else if(is_subtype_constraint_noting_guard(r_sub, r_super, &stopped, opt))
-        result = GUARD_TRUE;
-      else
-        result = stopped ? GUARD_UNDECIDED : GUARD_FALSE;
-
-      ast_free_unattached(r_sub);
-      ast_free_unattached(r_super);
-      return result;
-    }
-
-    case TK_IFTYPEGUARD_AND:
-    {
-      guard_result_t result = GUARD_TRUE;
-
-      for(ast_t* child = ast_child(guard); child != NULL;
-        child = ast_sibling(child))
-      {
-        guard_result_t r = lookup_evaluate_guard(fun, child, opt);
-
-        if(r == GUARD_FALSE)
-          return GUARD_FALSE;
-
-        if(r == GUARD_UNDECIDED)
-          result = GUARD_UNDECIDED;
-      }
-
-      return result;
-    }
-
-    case TK_IFTYPEGUARD_OR:
-    {
-      guard_result_t result = GUARD_FALSE;
-
-      for(ast_t* child = ast_child(guard); child != NULL;
-        child = ast_sibling(child))
-      {
-        guard_result_t r = lookup_evaluate_guard(fun, child, opt);
-
-        if(r == GUARD_TRUE)
-          return GUARD_TRUE;
-
-        if(r == GUARD_UNDECIDED)
-          result = GUARD_UNDECIDED;
-      }
-
-      return result;
-    }
-
-    default:
-      pony_assert(0);
-      return GUARD_FALSE;
+    if(is_subtype_constraint_noting_guard(r_sub, r_super, &stopped, opt))
+      result = GUARD_TRUE;
+    else if(!stopped)
+      result = GUARD_FALSE;
   }
+
+  if(limited && unlimit_run(run, outer, before))
+  {
+    result = GUARD_UNDECIDED;
+    is_open = false;
+  }
+
+  if(is_open)
+  {
+    BUILD(r_clause, clause,
+      NODE(TK_IFTYPEGUARD, TREE(r_sub) TREE(r_super) NONE));
+    *open = r_clause;
+  } else {
+    ast_free_unattached(r_sub);
+    ast_free_unattached(r_super);
+  }
+
+  return result;
+}
+
+// Evaluate the clauses from evaluate_known_clause that are open, all of them
+// together. `guard` is an `and` or an `or` of them.
+static guard_result_t evaluate_open_clauses(ast_t* guard, guard_run_t* run,
+  pass_opt_t* opt)
+{
+  size_t before;
+  subtype_work_limit_t outer = limit_run(run, &before);
+  iftype_eval_t eval = guard_eval((ast_childcount(guard) == 1) ?
+    ast_child(guard) : guard, NULL, opt);
+
+  if(unlimit_run(run, outer, before))
+    return GUARD_UNDECIDED;
+
+  switch(eval)
+  {
+    case IFTYPE_TRUE: return GUARD_TRUE;
+    case IFTYPE_FALSE: return GUARD_FALSE;
+    default: return GUARD_UNDECIDED;
+  }
+}
+
+// Evaluate the guard of `spec` before full instantiation. When `this_open` is
+// true, `fun` doesn't have the type of `this` in the method that runs, so
+// nothing is known about a clause that mentions `this`.
+static guard_result_t lookup_evaluate_guard(deferred_reification_t* fun,
+  ast_t* spec, bool this_open, guard_run_t* run, pass_opt_t* opt)
+{
+  ast_t* guard = ast_childidx(spec, 5);
+
+  // A false clause decides an `and`, and a true clause decides an `or`. A
+  // clause with the other result says nothing about the rest.
+  bool single = ast_id(guard) == TK_IFTYPEGUARD;
+  bool disjunction = ast_id(guard) == TK_IFTYPEGUARD_OR;
+  guard_result_t decides = disjunction ? GUARD_TRUE : GUARD_FALSE;
+  guard_result_t result = disjunction ? GUARD_FALSE : GUARD_TRUE;
+
+  // The result from the clauses that depend only on the receiver's type
+  // arguments, for `run->past_receiver`.
+  guard_result_t receiver_result = result;
+  ast_t* open_clauses = NULL;
+
+  for(ast_t* clause = single ? guard : ast_child(guard); clause != NULL;
+    clause = single ? NULL : ast_sibling(clause))
+  {
+    // The result is known. The other clauses matter only for
+    // `run->past_receiver`, and only if the next guard is evaluated.
+    if((result == decides) && (disjunction || run->past_receiver ||
+      (receiver_result == decides)))
+      break;
+
+    guard_result_t r = GUARD_UNDECIDED;
+    ast_t* open = NULL;
+    bool receiver_only = false;
+
+    if(!this_open || !type_contains_thistype(ast_childidx(clause, 1)))
+      r = evaluate_known_clause(fun, clause, spec, result != decides, &open,
+        &receiver_only, run, opt);
+
+    if(!receiver_only)
+      receiver_result = GUARD_UNDECIDED;
+    else if((r == decides) || (r == GUARD_UNDECIDED))
+      receiver_result = r;
+
+    if(open != NULL)
+    {
+      if(open_clauses == NULL)
+        open_clauses = ast_from(guard, disjunction ? TK_IFTYPEGUARD_OR :
+          TK_IFTYPEGUARD_AND);
+
+      ast_append(open_clauses, open);
+    } else if((r == decides) ||
+      ((r == GUARD_UNDECIDED) && (result != decides))) {
+      result = r;
+    }
+  }
+
+  if((open_clauses != NULL) && (result != decides))
+  {
+    guard_result_t r = evaluate_open_clauses(open_clauses, run, opt);
+
+    if((r == decides) || (r == GUARD_UNDECIDED))
+      result = r;
+  }
+
+  ast_free_unattached(open_clauses);
+
+  if(receiver_result == GUARD_UNDECIDED)
+    run->past_receiver = true;
+
+  return result;
+}
+
+// Whether `this_type`, from set_thistype, is the type of `this` whatever
+// capability `receiver` has. If not, it can be only a bound of the types that
+// `this` can have.
+static bool this_is_exact(ast_t* receiver, ast_t* this_type, pass_opt_t* opt)
+{
+  token_id caps[CAP_SPLIT_MAX];
+  token_id ephs[CAP_SPLIT_MAX];
+  int count = 0;
+
+  return type_same_tree(receiver, this_type) ||
+    (viewpoint_possible_caps(receiver, caps, ephs, &count, opt) &&
+    (count == 1));
 }
 
 // The specialization a call selects, if every guard before it is false and
@@ -999,7 +1140,8 @@ static guard_result_t lookup_evaluate_guard(deferred_reification_t* fun,
 // run, so the call takes the default method's signature, which every
 // specialization's signature satisfies.
 static ast_t* lookup_select_specialization(ast_t* default_method,
-  ast_t* typeparams, ast_t* typeargs, ast_t* thistype, pass_opt_t* opt)
+  ast_t* typeparams, ast_t* typeargs, ast_t* m_typeargs, ast_t* thistype,
+  bool this_open, ast_t* from, pass_opt_t* opt)
 {
   ast_t* parent = ast_parent(default_method);
 
@@ -1008,13 +1150,23 @@ static ast_t* lookup_select_specialization(ast_t* default_method,
 
   deferred_reification_t* temp = deferred_reify_new(default_method,
     typeparams, typeargs, thistype);
+  set_thistype(temp, thistype, TK_NONE, from, opt);
+  this_open = this_open || !this_is_exact(thistype, temp->thistype, opt);
   ast_t* result = NULL;
+  guard_run_t run = {opt->program_pass < PASS_REACH, false, LOOKUP_WORK_LIMIT};
+
+  if((m_typeargs != NULL) && (ast_childcount(m_typeargs) !=
+    ast_childcount(ast_childidx(default_method, 2))))
+    m_typeargs = NULL;
 
   for(ast_t* spec = ast_sibling(default_method); spec != NULL;
     spec = ast_sibling(spec))
   {
-    ast_t* guard = ast_childidx(spec, 5);
-    guard_result_t r = lookup_evaluate_guard(temp, guard, opt);
+    deferred_reification_t* spec_fun = deferred_reify_dup_for(temp,
+      ast_childidx(spec, 2), m_typeargs, opt);
+    guard_result_t r = lookup_evaluate_guard(spec_fun, spec, this_open, &run,
+      opt);
+    deferred_reify_free(spec_fun);
 
     if(r == GUARD_UNDECIDED)
     {
@@ -1270,8 +1422,8 @@ static bool check_default(pass_opt_t* opt, ast_t* from, ast_t* method,
 }
 
 static deferred_reification_t* lookup_nominal(pass_opt_t* opt, ast_t* from,
-  ast_t* orig, ast_t* type, const char* name, bool errors, bool allow_private,
-  bool check_defaults)
+  ast_t* orig, bool this_open, ast_t* type, const char* name,
+  ast_t* m_typeargs, bool errors, bool allow_private, bool check_defaults)
 {
   pony_assert(ast_id(type) == TK_NOMINAL);
 
@@ -1316,7 +1468,7 @@ static deferred_reification_t* lookup_nominal(pass_opt_t* opt, ast_t* from,
         if((opt != NULL) && !lookup_member_defaults)
         {
           ast_t* spec = lookup_select_specialization(find, typeparams,
-            ast_childidx(type, 2), orig, opt);
+            ast_childidx(type, 2), m_typeargs, orig, this_open, from, opt);
 
           if(spec != NULL)
             find = spec;
@@ -1568,19 +1720,20 @@ static ast_t* lookup_box_this_type(ast_t* type, token_id this_cap, ast_t* from,
   return downcast;
 }
 
-// lookup_nominal, with `this_cap` as the capability of `this` unless that's
-// TK_NONE.
+// lookup_nominal, with `memo->this_cap` as the capability of `this` unless
+// that's TK_NONE.
 static deferred_reification_t* lookup_with_this(pass_opt_t* opt, ast_t* from,
-  ast_t* orig, token_id this_cap, ast_t* type, const char* name, bool errors,
+  ast_t* orig, lookup_memo_t* memo, ast_t* type, const char* name, bool errors,
   bool allow_private, bool check_defaults)
 {
-  if(this_cap == TK_NONE)
-    return lookup_nominal(opt, from, orig, type, name, errors, allow_private,
-      check_defaults);
+  if(memo->this_cap == TK_NONE)
+    return lookup_nominal(opt, from, orig, memo->this_open, type, name,
+      memo->typeargs, errors, allow_private, check_defaults);
 
-  ast_t* this_type = lookup_this_type(orig, this_cap, from, opt);
-  deferred_reification_t* result = lookup_nominal(opt, from, this_type, type,
-    name, errors, allow_private, check_defaults);
+  ast_t* this_type = lookup_this_type(orig, memo->this_cap, from, opt);
+  deferred_reification_t* result = lookup_nominal(opt, from, this_type,
+    memo->this_open, type, name, memo->typeargs, errors, allow_private,
+    check_defaults);
   ast_free_unattached(this_type);
   return result;
 }
@@ -2250,7 +2403,7 @@ static deferred_reification_t* lookup_in_view(pass_opt_t* opt, ast_t* from,
   view_stack_t views = {view, NULL, found->views};
   lookup_memo_t inner = {memo->receiver, NULL, share ? memo->params : NULL,
     memo->skip_defaults, memo->this_cap, memo->typeargs, memo->written,
-    memo->call, memo->typeparam};
+    memo->call, memo->typeparam, memo->this_open};
   found->views = &views;
   deferred_reification_t* result = lookup_base(opt, from, orig, call_type,
     type, name, errors, allow_private, found, &inner);
@@ -2859,7 +3012,7 @@ static deferred_reification_t* isect_pick(pass_opt_t* opt, ast_t* from,
   joined_method_t joined = {NULL, NULL, NULL, false};
   lookup_memo_t inner = {receiver, NULL, NULL, memo->skip_defaults,
     memo->this_cap, memo->typeargs, memo->written, memo->call,
-    memo->typeparam};
+    memo->typeparam, memo->this_open};
 
   // A member can be a union with another intersection in it, which has to know
   // the receiver. Results for another receiver can't be shared.
@@ -3386,6 +3539,18 @@ static deferred_reification_t* lookup_ref(pass_opt_t* opt, ast_t* from,
   return result;
 }
 
+// Whether the receiver `type` is an intersection, or an alias of one.
+static bool is_or_unfolds_to_isect(ast_t* type, pass_opt_t* opt)
+{
+  if(ast_id(type) != TK_TYPEALIASREF)
+    return ast_id(type) == TK_ISECTTYPE;
+
+  ast_t* unfolded = unfold_receiver(type, opt);
+  bool is_isect = (unfolded != NULL) && is_or_unfolds_to_isect(unfolded, opt);
+  ast_free_unattached(unfolded);
+  return is_isect;
+}
+
 static deferred_reification_t* lookup_base(pass_opt_t* opt, ast_t* from,
   ast_t* orig, ast_t* call_type, ast_t* type, const char* name, bool errors,
   bool allow_private, found_methods_t* found, lookup_memo_t* memo)
@@ -3393,12 +3558,28 @@ static deferred_reification_t* lookup_base(pass_opt_t* opt, ast_t* from,
   switch(ast_id(type))
   {
     case TK_UNIONTYPE:
-      return lookup_union(opt, from, orig, call_type, type, name, errors,
-        allow_private, found, memo);
+    {
+      // lookup_this_cap only gives a capability if the union is the receiver.
+      bool outer_open = memo->this_open;
+      memo->this_open = outer_open || (memo->this_cap == TK_NONE);
+      deferred_reification_t* result = lookup_union(opt, from, orig, call_type,
+        type, name, errors, allow_private, found, memo);
+      memo->this_open = outer_open;
+      return result;
+    }
 
     case TK_ISECTTYPE:
-      return lookup_isect(opt, from, call_type, type, name, errors,
-        allow_private, found, memo);
+    {
+      // If the object is seen through a type parameter or an arrow, `orig` is
+      // that type and not this intersection.
+      bool outer_open = memo->this_open;
+      memo->this_open = outer_open ||
+        (!is_or_unfolds_to_isect(orig, opt) && (memo->this_cap == TK_NONE));
+      deferred_reification_t* result = lookup_isect(opt, from, call_type, type,
+        name, errors, allow_private, found, memo);
+      memo->this_open = outer_open;
+      return result;
+    }
 
     case TK_TUPLETYPE:
       if(errors)
@@ -3415,7 +3596,7 @@ static deferred_reification_t* lookup_base(pass_opt_t* opt, ast_t* from,
     case TK_NOMINAL:
     {
       deferred_reification_t* result = lookup_with_this(opt, from, orig,
-        memo->this_cap, type, name, errors, allow_private,
+        memo, type, name, errors, allow_private,
         (found == NULL) && !memo->skip_defaults);
 
       if((result != NULL) && (found != NULL) &&
@@ -3465,7 +3646,7 @@ static deferred_reification_t* lookup_with_typeargs(pass_opt_t* opt,
   // With `found`, `type` can be one member of the receiver.
   lookup_memo_t memo = {type, NULL, NULL, skip_defaults,
     (found != NULL) ? found->this_cap : lookup_this_cap(type, from), typeargs,
-    written, call, NULL};
+    written, call, NULL, false};
   deferred_reification_t* result = lookup_base(opt, from, type, type, type,
     name, errors, allow_private, found, &memo);
   ref_memo_free(memo.refs);
@@ -3492,6 +3673,7 @@ astlist_t* lookup_reachable_methods(pass_opt_t* opt,
 
   ast_t* default_method = ast_child(group);
   astlist_t* list = NULL;
+  guard_run_t run = {false, false, LOOKUP_WORK_LIMIT};
 
   for(ast_t* spec = ast_sibling(default_method); spec != NULL;
     spec = ast_sibling(spec))
@@ -3500,8 +3682,9 @@ astlist_t* lookup_reachable_methods(pass_opt_t* opt,
     // default, so bind the call's type arguments to its own.
     deferred_reification_t* spec_fun = deferred_reify_dup_for(fun,
       ast_childidx(spec, 2), typeargs, opt);
-    guard_result_t r = lookup_evaluate_guard(spec_fun, ast_childidx(spec, 5),
-      opt);
+    // The callers look up `fun` on a type that can leave out a part of the
+    // receiver, such as the arrow around it.
+    guard_result_t r = lookup_evaluate_guard(spec_fun, spec, true, &run, opt);
     deferred_reify_free(spec_fun);
 
     if(r == GUARD_FALSE)
@@ -3610,8 +3793,8 @@ static ast_t* total_constructor(pass_opt_t* opt, ast_t* from, ast_t* type,
 
     case TK_NOMINAL:
     {
-      deferred_reification_t* fun = lookup_nominal(opt, from, type, type, name,
-        false, true, false);
+      deferred_reification_t* fun = lookup_nominal(opt, from, type, true,
+        type, name, search->call->typeargs, false, true, false);
 
       if(fun == NULL)
         return NULL;
@@ -4153,10 +4336,17 @@ static deferred_reification_t* lookup_for_call(pass_opt_t* opt, ast_t* call,
   ast_t* from, ast_t* type, const char* name, ast_t* typeargs, bool errors,
   bool allow_private, bool skip_defaults)
 {
+  // Type arguments that the program doesn't write are all inferred or all
+  // defaults, so the list is complete. Count them all as written.
+  size_t written = written_typeargs(typeargs);
+
+  if((written == 0) && (typeargs != NULL))
+    written = ast_childcount(typeargs);
+
   // Without an intersection, a call uses the method that lookup_base gives.
   if(!looks_at_isect(type, NULL, NULL))
-    return lookup_type(opt, from, type, name, errors, allow_private,
-      skip_defaults, NULL);
+    return lookup_with_typeargs(opt, NULL, from, type, name, typeargs, written,
+      errors, allow_private, skip_defaults, NULL);
 
   // Without `errors`, the type can come from a type argument. Generic code
   // stays valid with a type argument that has such an intersection.
@@ -4168,13 +4358,6 @@ static deferred_reification_t* lookup_for_call(pass_opt_t* opt, ast_t* call,
     ast_free_unattached(mixed);
     return NULL;
   }
-
-  // Type arguments that the program doesn't write are all inferred or all
-  // defaults, so the list is complete. Count them all as written.
-  size_t written = written_typeargs(typeargs);
-
-  if((written == 0) && (typeargs != NULL))
-    written = ast_childcount(typeargs);
 
   size_t error_count = errors_get_count(opt->check.errors);
   deferred_reification_t* method = lookup_with_typeargs(opt, call, from, type,
@@ -4217,8 +4400,8 @@ deferred_reification_t* lookup_call_skip_defaults(pass_opt_t* opt, ast_t* from,
 static bool nominal_takes_concrete(pass_opt_t* opt, ast_t* from, ast_t* type,
   const char* name, ast_t* typeargs, bool errors)
 {
-  deferred_reification_t* method = lookup_nominal(opt, from, type, type, name,
-    false, true, false);
+  deferred_reification_t* method = lookup_nominal(opt, from, type, true, type,
+    name, typeargs, false, true, false);
 
   if(method == NULL)
     return true;
@@ -4300,7 +4483,7 @@ static bool methods_take_concrete(pass_opt_t* opt, ast_t* from, ast_t* type,
     case TK_ISECTTYPE:
     {
       lookup_memo_t lookups = {NULL, NULL, NULL, true, this_cap, typeargs,
-        ast_childcount(typeargs), NULL, NULL};
+        ast_childcount(typeargs), NULL, NULL, true};
       deferred_reification_t* joined = lookup_base(opt, from, type, NULL, type,
         name, false, true, NULL, &lookups);
       ref_memo_free(lookups.refs);
@@ -4319,7 +4502,7 @@ static bool methods_take_concrete(pass_opt_t* opt, ast_t* from, ast_t* type,
       for(ast_t* m = ast_child(type); m != NULL; m = ast_sibling(m))
       {
         lookup_memo_t alone = {NULL, NULL, NULL, true, this_cap, NULL, 0,
-          NULL, NULL};
+          NULL, NULL, true};
         deferred_reification_t* method = lookup_base(opt, from, m, NULL, m,
           name, false, true, NULL, &alone);
         ref_memo_free(alone.refs);
@@ -4573,8 +4756,8 @@ static omitted_result_t omitted_default_of_nominal(omitted_query_t* q,
   // unguarded method while a guard is undecided. Each specialization has a
   // default argument of the same kind wherever the unguarded method has one
   // (guard_spec_compat_with_default).
-  deferred_reification_t* method = lookup_nominal(q->opt, q->from, type, type,
-    q->name, false, false, false);
+  deferred_reification_t* method = lookup_nominal(q->opt, q->from, type, true,
+    type, q->name, q->typeargs, false, false, false);
 
   if(method == NULL)
     return result;
@@ -4584,7 +4767,7 @@ static omitted_result_t omitted_default_of_nominal(omitted_query_t* q,
     ((q->arrow != NULL) ? q->arrow : type);
   size_t written = (q->typeargs != NULL) ? ast_childcount(q->typeargs) : 0;
   lookup_memo_t memo = {type, NULL, NULL, true, q->this_cap, q->typeargs,
-    written, NULL, NULL};
+    written, NULL, NULL, true};
 
   bool usable = !q->in_isect || !q->only_usable ||
     (receiver_may_run(q->receiver, method, q->from, &memo, q->opt) &&

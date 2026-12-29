@@ -24,11 +24,17 @@ deferred_reification_t* lookup_try(pass_opt_t* opt, ast_t* from, ast_t* type,
 
 // The method or field named `name` that a call at `from` on `type` uses.
 // `typeargs` is the call's method type arguments, or NULL when the call has
-// none or they aren't known yet. The result is that of `lookup`, with one
-// difference: a method of a member of an intersection only counts if the
-// receiver can call it and it can take `typeargs`. If no member has such a
+// none or they aren't known yet. The result is that of `lookup`, with two
+// differences. `typeargs` can decide a guard on the method's own type
+// parameters, so the result can be a specialization where `lookup` gives the
+// default method. And a method of a member of an intersection only counts if
+// the receiver can call it and it can take `typeargs`. If no member has such a
 // method, they all count, so the caller still has to check the receiver and the
 // type arguments.
+//
+// Before the reach pass, a guard that takes too much work to check is
+// undecided, which gives the default method. The reach pass always finds the
+// method that runs.
 //
 // With `errors`, reports an error when it gives NULL. It also gives NULL when
 // `type` leads to an intersection for which lookup_mixes_kinds holds. Without
@@ -59,11 +65,11 @@ deferred_reification_t* lookup_try_default(pass_opt_t* opt, ast_t* from,
 
 // The methods of the method group holding `fun->ast` that a call with method
 // type arguments `typeargs` (NULL when the call has none) can run, judged
-// before full instantiation: in declaration order, each specialization whose
-// guard is true or undecided, up to and including the first true one, then the
-// default method if no guard is true. For a method outside a method group, the
-// list holds only that method. The method ASTs stay valid after `fun` is
-// freed. Free the list with astlist_free.
+// before full instantiation, and for any `this`: in declaration order, each
+// specialization whose guard is true or undecided, up to and including the
+// first true one, then the default method if no guard is true. For a method
+// outside a method group, the list holds only that method. The method ASTs
+// stay valid after `fun` is freed. Free the list with astlist_free.
 astlist_t* lookup_reachable_methods(pass_opt_t* opt,
   deferred_reification_t* fun, ast_t* typeargs);
 

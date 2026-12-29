@@ -2091,6 +2091,8 @@ bool expr_addressof(pass_opt_t* opt, ast_t* ast)
       if(!method_check_type_params(opt, &expr))
         return false;
 
+      settle_specialization(opt, NULL, expr);
+
       AST_GET_CHILDREN(expr, receiver, method);
       if(ast_id(receiver) == ast_id(expr))
         AST_GET_CHILDREN_NO_DECL(receiver, receiver, method);

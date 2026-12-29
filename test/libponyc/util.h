@@ -272,4 +272,9 @@ private:
 // takes_fallback).
 extern const char* const uncompared_types;
 
+
+// `count` classes K0, K1... and interfaces J0, J1... The check of K0 against J0
+// compares each class with each interface.
+std::string ring_of_types(int count);
+
 #endif

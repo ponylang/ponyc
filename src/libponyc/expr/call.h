@@ -109,6 +109,11 @@ bool normalise_args(pass_opt_t* opt, ast_t* params, ast_t* positional,
 bool apply_typeargs(pass_opt_t* opt, ast_t** astp, ast_t* typeargs,
   ast_t* inferred_from);
 
+// Type `lhs`, a reference to a method with type arguments, from the
+// specialization that they select, if there is one. A lookup before the type
+// arguments were known can't choose it. `call` is as in lookup_called, or NULL.
+void settle_specialization(pass_opt_t* opt, ast_t* call, ast_t* lhs);
+
 // Find the accessible method definition referenced by a constructor-path LHS
 // (Type, Type.m, Type~m, or qualified forms). Sets *out_def to the owning
 // concrete type definition. Returns NULL when lhs is not such a reference.

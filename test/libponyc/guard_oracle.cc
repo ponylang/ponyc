@@ -325,17 +325,25 @@ static uint64_t expected(const guard_pair_t& p, const std::string& z,
     DEFAULT;
 }
 
+// Each method has a result type of its own, and each call needs the one of the
+// method that it selects. The methods of INHERITED share one instead: ponyc
+// can't always tell which inherited method an override has to agree with. See
+// ponylang/ponyc#8013.
 static void emit_guard_pair(const guard_pair_t& p, const std::string& suffix,
   std::string& decls, std::string& calls, size_t* second_line = NULL)
 {
+  bool typed = p.shape != INHERITED;
   std::string head = std::string("  fun f[Z: C ") + p.z->cap + ", A: C " +
-    p.a->cap + "](): U64 ";
-  std::string fallback = head + "=> 0\n";
-  std::string first = head + "iftype " + ((p.shape == Z_ON_THE_LEFT) ?
-    std::string("Z <: ") + p.first->text : p.first->text +
-    std::string(" <: Z")) + ((p.shape == FIRST_HAS_TWO_CLAUSES) ?
-    " and A <: C #send" : "") + " => 1\n";
-  std::string second = head + "iftype " + p.second->text + " <: Z" +
+    p.a->cap + "](): ";
+  std::string fallback = head + (typed ? "(U8 | U16 | U32) => U8(0)\n" :
+    "U64 => 0\n");
+  std::string first = head + (typed ? "U16" : "U64") + " iftype " +
+    ((p.shape == Z_ON_THE_LEFT) ? std::string("Z <: ") + p.first->text :
+    p.first->text + std::string(" <: Z")) +
+    ((p.shape == FIRST_HAS_TWO_CLAUSES) ? " and A <: C #send" : "") +
+    " => 1\n";
+  std::string second = head + (typed ? "U32" : "U64") + " iftype " +
+    p.second->text + " <: Z" +
     ((p.shape == SECOND_HAS_TWO_CLAUSES) ? " and A <: C #send" : "") +
     " => 2\n";
 
@@ -352,10 +360,26 @@ static void emit_guard_pair(const guard_pair_t& p, const std::string& suffix,
     decls += second;
   }
 
+  size_t n = 0;
+
   for(const std::string& z : p.z->members)
   {
     for(const std::string& a : p.a->members)
-      calls += "    P" + suffix + ".f[C " + z + ", C " + a + "]()\n";
+    {
+      std::string call = "P" + suffix + ".f[C " + z + ", C " + a + "]()\n";
+      std::string x = "x" + suffix + "_" + std::to_string(n++);
+      uint64_t selected = expected(p, z, a);
+
+      if(!typed)
+        calls += "    " + call;
+      else if(selected == FIRST)
+        calls += "    let " + x + ": U16 = " + call;
+      else if(selected == SECOND)
+        calls += "    let " + x + ": U32 = " + call;
+      else
+        // With the type of a specialization, `x` couldn't be a U8.
+        calls += "    var " + x + " = " + call + "    " + x + " = U8(0)\n";
+    }
   }
 }
 

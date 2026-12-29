@@ -1,6 +1,7 @@
 #include "verify_call.h"
 #include "../ast/id.h"
 #include "../expr/call.h"
+#include "../pass/sugar.h"
 #include "../pkg/ifdef.h"
 #include "../pkg/package.h"
 #include "../type/lookup.h"
@@ -55,6 +56,24 @@ static bool is_sugared_receiver(ast_t* receiver)
     is_name_internal_test(ast_name(ast_child(receiver)));
 }
 
+// Reports the `?` of a call to a method that can't raise an error.
+static void unneeded_question_mark(pass_opt_t* opt, ast_t* call,
+  ast_t* call_error, ast_t* method)
+{
+  // Without its `?`, an operator calls another method.
+  if(ast_has_annotation(call, INFIX_BINOP_ANNOTATION, opt->strtab))
+  {
+    ast_error(opt->check.errors, call_error,
+      "call is partial but the method is not - call '%s' by its name, without "
+      "a question mark", ast_name(method));
+    return;
+  }
+
+  ast_error(opt->check.errors, call_error,
+    "call is partial but the method is not - this question mark should be "
+    "removed");
+}
+
 static bool check_partial_function_call(pass_opt_t* opt, ast_t* ast)
 {
   pony_assert((ast_id(ast) == TK_FUNREF) || (ast_id(ast) == TK_FUNCHAIN) ||
@@ -100,8 +119,9 @@ static bool check_partial_function_call(pass_opt_t* opt, ast_t* ast)
   ast_t* effective_recv_type = method_ref_effective_receiver_type(ast,
     recv_type, opt);
   ast_t* typeargs = method_ref_typeargs(ast);
-  deferred_reification_t* method_def = lookup_called(opt, call, receiver,
-    effective_recv_type, ast_name(method), typeargs, false, true);
+  deferred_reification_t* method_def = lookup_called(opt, call,
+    method_ref_unqualified(ast), effective_recv_type, ast_name(method),
+    typeargs, false, true);
 
   // The members of a type parameter's constraint can disagree on whether the
   // constructor can raise an error.
@@ -161,9 +181,7 @@ static bool check_partial_function_call(pass_opt_t* opt, ast_t* ast)
     }
   } else {
     if((ast_id(call_error) == TK_QUESTION) && !sugared) {
-      ast_error(opt->check.errors, call_error,
-        "call is partial but the method is not - " \
-        "this question mark should be removed");
+      unneeded_question_mark(opt, call, call_error, method);
       ast_error_continue(opt->check.errors, method_error,
         "method is here");
       r = false;
@@ -222,9 +240,7 @@ bool verify_behaviour_call(pass_opt_t* opt, ast_t* ast)
 
   if((ast_id(call_error) == TK_QUESTION) && !is_sugared_receiver(receiver))
   {
-    ast_error(opt->check.errors, call_error,
-      "call is partial but the method is not - " \
-      "this question mark should be removed");
+    unneeded_question_mark(opt, call, call_error, method);
     return false;
   }
 
