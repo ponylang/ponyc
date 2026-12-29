@@ -139,26 +139,37 @@ typedef struct trace_leaf_t
   uint32_t mutable_level;
 } trace_leaf_t;
 
-/** A tuple or an empty interface of a holder type that can hold a value.
+/** A tuple or an empty interface of a holder type that can match a value.
  * `checks` has the undecided subtype checks, each as a number that identifies
- * it. It holds the value if all of them succeed.
+ * it. It matches the value if all of them succeed.
  */
 typedef struct trace_row_t
 {
   size_t* checks;
   size_t check_count;
   trace_leaf_t leaf;
+
+  // Set if no value comes from this row. The row can still match a value that
+  // comes from a row without this.
+  bool only_with_other;
 } trace_row_t;
 
-/** Whether the object's trace mode changes if the checks of rows[other] hold in
- * addition to those of rows[index]. The leaf of each row needs a capability.
- *
- * If this is false for every two rows, every combination of answers that
- * matches a row gives the object the same mode. So a caller doesn't have to try
- * each combination.
+/** Gets a conflict from trace_row_conflicts: the object's trace mode changes if
+ * the checks of rows[other] hold in addition to those of rows[index] and
+ * rows[second]. `index` and `second` can be the same.
  */
-bool trace_row_changes(const trace_row_t* rows, size_t count, size_t index,
+typedef void (*trace_conflict_fn)(void* arg, size_t index, size_t second,
   size_t other);
+
+/** Calls `fn` for conflicts between the rows. The leaf of each row needs a
+ * capability.
+ *
+ * Without a conflict, the object has the same mode with every combination of
+ * answers for which a row without `only_with_other` matches. So a caller
+ * doesn't have to try each combination.
+ */
+void trace_row_conflicts(const trace_row_t* rows, size_t count,
+  trace_conflict_fn fn, void* arg);
 
 PONY_EXTERN_C_END
 

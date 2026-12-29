@@ -6,7 +6,7 @@ use @gc_local[Pointer[None]](target: Main)
 use @objectmap_has_object[Bool](map: Pointer[None], address: USize)
 use @objectmap_is_immutable[Bool](map: Pointer[None], address: USize)
 
-// In each case, Main sends a tuple with a Foo. An Any iso or an Any trn holds
+// In each case, Main sends a tuple with a Foo. An Any iso or an Any trn matches
 // the tuple too, or could hold another tuple of the same type, but no type that
 // holds this tuple lets a match take an object out of it as mutable. So the
 // send leaves the Foo in Main's object map as immutable.
@@ -61,13 +61,16 @@ actor Recv
   be interface_for_other_tuple(x: InterfaceForOtherTupleHold iso) => None
 
   // The compiler can't decide whether Two and Three are related, so it can't
-  // decide whether the Any iso can hold the tuple that Main sends. This
-  // compiles because the Foo is immutable with each answer.
+  // decide whether the Any iso matches the tuples that Main sends. This
+  // compiles because the Foo is immutable with each answer. A tuple with a U8
+  // can't be an Any iso, so the (U8, Foo val) always comes from the last tuple
+  // type.
   be undecided(
     x:
       ( (Three, Any iso)
       | (Three, (Foo val, Bar val))
       | (Two, (Foo val, Bar val))
+      | (Two, (U8, Foo val))
       | None ))
   =>
     None
@@ -102,11 +105,15 @@ actor Main
     let bar_f: Bar val = Bar
     recv.undecided((@codegentest_get_grow_fn(), (foo_f, bar_f)))
 
+    let foo_g: Foo val = Foo
+    recv.undecided((@codegentest_get_grow_fn(), (U8(1), foo_g)))
+
     let map = @gc_local(this)
 
     if immutable(map, foo_a) and immutable(map, foo_b) and
       immutable(map, foo_c) and immutable(map, foo_d) and
-      immutable(map, digestof foo_e) and immutable(map, digestof foo_f)
+      immutable(map, digestof foo_e) and immutable(map, digestof foo_f) and
+      immutable(map, digestof foo_g)
     then
       env.exitcode(1)
     end

@@ -128,6 +128,7 @@ struct test_row_t
 {
   unsigned checks;
   trace_leaf_t leaf;
+  bool only_with_other;
 };
 
 static std::vector<size_t> check_list(unsigned checks)
@@ -143,7 +144,8 @@ static std::vector<size_t> check_list(unsigned checks)
   return list;
 }
 
-// The mode if exactly the checks in `held` hold, or -1 if no row matches.
+// The mode if exactly the checks in `held` hold, or -1 if no row without
+// `only_with_other` matches.
 static int mode_with(const std::vector<test_row_t>& rows, unsigned held)
 {
   trace_caps_t caps = {false, false, false, false};
@@ -156,7 +158,7 @@ static int mode_with(const std::vector<test_row_t>& rows, unsigned held)
     if((row.checks & ~held) != 0)
       continue;
 
-    any = true;
+    any |= !row.only_with_other;
     caps.tag |= row.leaf.caps.tag;
     caps.local |= row.leaf.caps.local;
     caps.val |= row.leaf.caps.val;
@@ -180,6 +182,25 @@ static int mode_with(const std::vector<test_row_t>& rows, unsigned held)
   return mode;
 }
 
+struct conflicts_t
+{
+  const std::vector<test_row_t>& rows;
+  size_t count;
+};
+
+// Checks that the answers of a conflict give two modes.
+static void check_conflict(void* arg, size_t index, size_t second,
+  size_t other)
+{
+  conflicts_t* conflicts = (conflicts_t*)arg;
+  const std::vector<test_row_t>& rows = conflicts->rows;
+  unsigned held = rows[index].checks | rows[second].checks;
+  int mode = mode_with(rows, held);
+  EXPECT_NE(-1, mode);
+  EXPECT_NE(mode, mode_with(rows, held | rows[other].checks));
+  conflicts->count++;
+}
+
 // Compares the result for the rows with the modes for each combination of
 // answers.
 static void compare_rows(const std::vector<test_row_t>& rows)
@@ -201,22 +222,12 @@ static void compare_rows(const std::vector<test_row_t>& rows)
     checks.push_back(check_list(row.checks));
 
   for(size_t i = 0; i < rows.size(); i++)
-    list.push_back({checks[i].data(), checks[i].size(), rows[i].leaf});
+    list.push_back({checks[i].data(), checks[i].size(), rows[i].leaf,
+      rows[i].only_with_other});
 
-  bool conflict = false;
-
-  for(size_t i = 0; i < rows.size(); i++)
-  {
-    for(size_t j = 0; j < rows.size(); j++)
-    {
-      bool expected = mode_with(rows, rows[i].checks) !=
-        mode_with(rows, rows[i].checks | rows[j].checks);
-      ASSERT_EQ(expected, trace_row_changes(list.data(), list.size(), i, j));
-      conflict |= expected;
-    }
-  }
-
-  ASSERT_EQ(modes.size() > 1, conflict);
+  conflicts_t conflicts = {rows, 0};
+  trace_row_conflicts(list.data(), list.size(), check_conflict, &conflicts);
+  ASSERT_EQ(modes.size() > 1, conflicts.count > 0);
 }
 
 // The rows with up to three checks.
@@ -297,6 +308,31 @@ TEST_F(TraceModeTest, RowConflictsWithTwoCapabilities)
     {
       for(size_t c = b; c < n; c++)
         DO(compare_rows({kinds[a], kinds[b], kinds[c]}));
+    }
+  }
+}
+
+// Sets of two or three rows with at least one row of each kind: one that can
+// hold a value by itself, and one that needs another row.
+TEST_F(TraceModeTest, RowConflictsWithRowsThatNeedAnother)
+{
+  std::vector<test_row_t> kinds = row_kinds();
+  std::vector<test_row_t> all = kinds;
+
+  for(test_row_t row : kinds)
+  {
+    row.only_with_other = true;
+    all.push_back(row);
+  }
+
+  for(size_t a = 0; a < kinds.size(); a++)
+  {
+    for(size_t b = kinds.size(); b < all.size(); b++)
+    {
+      DO(compare_rows({all[a], all[b]}));
+
+      for(size_t c = 0; c < all.size(); c++)
+        DO(compare_rows({all[a], all[b], all[c]}));
     }
   }
 }

@@ -20350,7 +20350,7 @@ type U is
 
 This union compiled, unless the program also had a lambda literal of one of these types. If the program got such a lambda from a C function and put it in the union, the garbage collector treated the `C` beside it as a `C tag`. The collector could then free the objects in the fields of a `C ref` that the program still held, and their `_final` ran too early.
 
-`ponyc` now reports an error when a field or a parameter of a message has such a union as its type, even if the program never puts a lambda in it. The same error comes up for an array of such a union, if the program uses its elements or uses one of the tuple types somewhere else. A few unions that are safe get it too, if they also have an `Any iso` or an `Any trn` beside a bare lambda.
+`ponyc` now reports an error when a field or a parameter of a message has such a union as its type, even if the program never puts a lambda in it. The same error comes up for an array of such a union, if the program uses its elements or uses one of the tuple types somewhere else. A few unions that are safe get it too.
 
 To avoid the error, give the object the same capability in each tuple, or use simpler types in the bare lambdas:
 
