@@ -35,4 +35,5 @@ actor Main
     IS31Run(out, collector)
     IS32Run(out)
     IS33Run(out)
+    IS34Run(out)
     collector.sync_done(out.into_val())

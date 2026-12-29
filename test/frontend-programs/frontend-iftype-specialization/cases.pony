@@ -958,3 +958,55 @@ primitive IS33Run
     out.exit("iftype-specialization-defaults-second",
       (IS33Caller[IS33Run].call() * 100) +
       (IS33Caller[IS33Run].partial() * 10) + IS33Caller[IS33Run].pattern())
+
+class IS34Foo
+
+class IS34Cell[T: Any #any]
+
+trait IS34T[A: Any #any]
+  fun box get(): U8 iftype A <: IS34Cell[this->IS34Foo ref] ref =>
+    1
+
+  fun box get(): (U8 | String) =>
+    "default"
+
+class IS34C[A: Any #any] is IS34T[A]
+  new create() => None
+
+class IS34D[A: Any #any] is IS34T[A]
+  new create() => None
+
+class IS34Holder[S: (IS34C[IS34Ref] ref | IS34D[IS34Ref] ref)]
+  var _s: S
+
+  new create(s: S) => _s = consume s
+
+  fun ref read(): U8 => _s.get()
+
+type IS34Ref is IS34Cell[IS34Foo ref] ref
+type IS34Box is IS34Cell[IS34Foo box] ref
+
+// The guard mentions `this`, whose only possible capability comes from the type
+// parameter and not from its constraint's members.
+primitive IS34Run
+  fun apply(out: _SyncOut) =>
+    out.push("iftype-specialization-by-this-of-type-parameter",
+      narrowed[IS34C[IS34Ref] ref](IS34C[IS34Ref]).string() + ", " +
+      from_union[IS34D[IS34Ref] ref](IS34D[IS34Ref]).string() + ", " +
+      aliased[IS34C[IS34Box] trn](recover IS34C[IS34Box] end).string() + ", " +
+      from_val[IS34D[IS34Ref] val](recover IS34D[IS34Ref] end).string() +
+      ", " + IS34Holder[IS34D[IS34Ref] ref](IS34D[IS34Ref]).read().string())
+
+  fun narrowed[S: IS34C[IS34Ref] #any](s: S): U8 =>
+    iftype S <: IS34C[IS34Ref] ref then s.get() else 0 end
+
+  fun from_union[S: (IS34C[IS34Ref] ref | IS34D[IS34Ref] ref)](s: S): U8 =>
+    s.get()
+
+  fun aliased[S: (IS34C[IS34Box] trn | IS34D[IS34Box] trn)](s: S!): U8 =>
+    s.get()
+
+  fun from_val[S: (IS34C[IS34Ref] val | IS34D[IS34Ref] val)](s: S)
+    : (U8 | String)
+  =>
+    s.get()
