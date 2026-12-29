@@ -434,7 +434,8 @@ typedef enum guard_property_t
   /// The property holds for every value of the type.
   GUARD_PROPERTY_HOLDS,
   /// The property holds for a value of the type, unless another of its types
-  /// gives GUARD_PROPERTY_NEVER. Only a check gives this, not
+  /// gives GUARD_PROPERTY_NEVER or a concrete type gives
+  /// GUARD_PROPERTY_INDETERMINATE. Only a check gives this, not
   /// guard_check_possible_types.
   GUARD_PROPERTY_PRESUMED,
   /// The property doesn't hold for any value of the type. Only a check gives
@@ -443,6 +444,9 @@ typedef enum guard_property_t
   /// A value of the type doesn't have the property, unless another of its types
   /// says that it does.
   GUARD_PROPERTY_FAILS,
+  /// A property check or branch-satisfiability check stopped without a
+  /// definite answer, or expansion reached a limit.
+  GUARD_PROPERTY_INDETERMINATE,
   /// The type says nothing about the property.
   GUARD_PROPERTY_UNKNOWN
 } guard_property_t;
@@ -480,44 +484,78 @@ typedef struct guard_possible_check_t
   void (*failed)(const guard_possible_type_t* type, void* arg,
     pass_opt_t* opt);
   /// Whether `check` can give something other than GUARD_PROPERTY_UNKNOWN for
-  /// `type`, which is a named type. If it's wrong, the result is still right,
-  /// but the check can reach its limit sooner.
+  /// `type`, which is a named type.
   bool (*relevant)(ast_t* type, void* arg);
   void* arg;
-  /// How many steps the check has taken. A step is a type to check, or a
-  /// comparison of two types. Their number can grow exponentially with the
-  /// number of unions in an intersection, so there is a limit. The caller sets
-  /// `*steps` to 0 first. Several checks can count together, and then share the
-  /// limit.
-  size_t* steps;
 } guard_possible_check_t;
 
 /**
  * Whether a property holds for every value whose type satisfies `type`. The
- * property has to be one that holds for a value if it holds for any one type
- * that the value has, like a guarantee about a method.
+ * property must hold for a value if it holds for any one type that the value
+ * has, such as a guarantee about a method.
  *
  * A type that satisfies an intersection satisfies at least one member of each
- * union in it. So this goes through each way to take one member of each. It
- * leaves out a way if the compiler can tell that no type satisfies two of its
- * types together. Before it gives GUARD_PROPERTY_FAILS, it also leaves out a
- * way with a concrete type if no type arguments fit all of its types. This
- * compares capabilities as a constraint does. `type` can be the type of a value
- * too, because the members of an intersection that isn't a constraint are
- * traits and interfaces with the same capability, and those don't rule each
- * other out.
+ * union in it. For each combination taking one member from each union,
+ * guard_check_possible_types drops the branch if the compiler can show that no
+ * type satisfies two of its members together or that no type arguments fit a
+ * concrete member together with the rest of the branch. Each remaining branch
+ * is a surviving branch. The check compares capabilities as in a constraint.
  *
- * The property also holds for a way if `check` gave GUARD_PROPERTY_PRESUMED for
- * one of its types, and GUARD_PROPERTY_NEVER for none.
+ * A branch passes without expanding remaining unions once any member gives
+ * GUARD_PROPERTY_HOLDS, or once a member gives GUARD_PROPERTY_PRESUMED (with
+ * no GUARD_PROPERTY_NEVER and no concrete GUARD_PROPERTY_INDETERMINATE) and
+ * every remaining union contains only traits, interfaces, regular lambda
+ * types, and bare capability sets after unwrapping.
  *
- * The result is for the first way for which the property doesn't hold. It's
- * GUARD_PROPERTY_FAILS if `check` gave that or GUARD_PROPERTY_NEVER for one of
- * its types, and GUARD_PROPERTY_UNKNOWN if not. If the check reaches its limit,
- * the result is GUARD_PROPERTY_UNKNOWN too, and it can then depend on the order
- * of the members.
+ * Flat unions, flat intersections, and intersections with a single union whose
+ * arms stay within the nested-union and modifier expansion limits never hit
+ * the branch cutoff. Multi-union intersections use an isolated per-call branch
+ * limit, and the result does not depend on the written order of `&` or `|`
+ * members. Returns GUARD_PROPERTY_FAILS when any surviving branch definitely
+ * fails (calling `check->failed` once), GUARD_PROPERTY_UNKNOWN when no branch
+ * fails and some surviving branch has no member with a verdict,
+ * GUARD_PROPERTY_INDETERMINATE when an expansion limit or an indeterminate
+ * check prevents a definite answer, and GUARD_PROPERTY_HOLDS otherwise.
  */
 guard_property_t guard_check_possible_types(
   const guard_possible_check_t* check, ast_t* type, pass_opt_t* opt);
+
+/**
+ * Outcome of guard_find_single_concrete_type.
+ */
+typedef enum guard_single_t
+{
+  /// At least one surviving branch exists, and every surviving branch has the
+  /// same single concrete named type (ignoring outer capability).
+  GUARD_SINGLE_OK,
+  /// No surviving branch exists, a surviving branch has no concrete named
+  /// type, or two surviving branches have distinct concrete types.
+  GUARD_SINGLE_NONE,
+  /// Expansion reached a limit, or branch satisfiability or type-argument
+  /// equivalence was indeterminate without a definite GUARD_SINGLE_NONE.
+  GUARD_SINGLE_INDETERMINATE
+} guard_single_t;
+
+/**
+ * Whether every value whose type satisfies `type` has the same single concrete
+ * named type (class, actor, primitive, or struct, ignoring outer capability).
+ *
+ * Uses an isolated per-call branch limit for multi-union intersections and
+ * gives the same result regardless of `&` or `|` member order. Drops branches
+ * shown unsatisfiable and requires at least one surviving branch.
+ *
+ * When `targets` is non-NULL, stores a non-empty list of freshly duplicated
+ * concrete nominal targets (deduplicated by structural type-argument equality)
+ * on GUARD_SINGLE_OK, and NULL otherwise. Free the returned list with
+ * guard_targets_free.
+ */
+guard_single_t guard_find_single_concrete_type(ast_t* type,
+  astlist_t** targets, pass_opt_t* opt);
+
+/**
+ * Frees a target list returned by guard_find_single_concrete_type.
+ */
+void guard_targets_free(astlist_t* targets);
 
 /**
  * Whether, for every alternative of `guard` (NULL or TK_NONE for no guard), the

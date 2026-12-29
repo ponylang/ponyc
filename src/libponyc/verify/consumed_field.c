@@ -144,8 +144,6 @@ struct consumed_field_t
   instance_t start;
   // How many of the instances count for MAX_INSTANCES.
   size_t instance_count;
-  // How many steps the second run has taken in guard_check_possible_types.
-  size_t instance_steps;
   size_t pass;
   checked_t* assumed;
   // The current pass relied on a method being safe that has an error.
@@ -216,7 +214,6 @@ static void free_instances(consumed_field_t* f)
   instance_map_destroy(&f->instances);
   memset(&f->instances, 0, sizeof(instance_map_t));
   f->instance_count = 0;
-  f->instance_steps = 0;
 }
 
 void consumed_field_free(consumed_field_t* f)
@@ -1061,13 +1058,9 @@ static bool check_possible_types(consumed_field_t* f, pass_opt_t* opt,
   instance_t* in, ast_t* method_ref, ast_t* receiver, ast_t* type,
   const char* name, ast_t* typeargs, size_t param)
 {
-  // The second run checks a call again for each instance, so all its calls
-  // count their steps together. The first run keeps its results for the next
-  // calls. So a result can't depend on how many steps other calls took.
-  size_t steps = 0;
   possible_call_t call = {f, in, method_ref, receiver, name, typeargs, param};
   guard_possible_check_t check = {check_possible_type, possible_type_failed,
-    possible_type_relevant, &call, (in == NULL) ? &steps : &f->instance_steps};
+    possible_type_relevant, &call};
 
   switch(guard_check_possible_types(&check, type, opt))
   {

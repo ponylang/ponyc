@@ -14,11 +14,15 @@
 #include "viewpoint.h"
 #include "../ast/astbuild.h"
 #include "../ast/id.h"
+#include "../ast/printbuf.h"
 #include "../ast/symtab.h"
 #include "../expr/infer.h"
+#include "../pkg/package.h"
 #include "../pkg/program.h"
 #include "../../libponyrt/mem/pool.h"
 #include "ponyassert.h"
+#include <inttypes.h>
+#include <stdlib.h>
 #include <string.h>
 
 typedef struct alias_visit_t
@@ -7105,7 +7109,7 @@ static ast_t* closed_bounds(ast_t* bounds)
   return closed;
 }
 
-static bool bounds_unsatisfiable(ast_t* bounds, pass_opt_t* opt)
+static guard_rel_t bounds_unsatisfiable_3val(ast_t* bounds, pass_opt_t* opt)
 {
   unrefuted_vec_t unrefuted;
   unrefuted_init(&unrefuted);
@@ -7117,18 +7121,23 @@ static bool bounds_unsatisfiable(ast_t* bounds, pass_opt_t* opt)
     &indet, opt);
   conj_search_free(&search);
   unrefuted_free(&unrefuted);
-  return unsat;
+
+  if(unsat)
+    return GUARD_REL_YES;
+
+  return indet ? GUARD_REL_INDETERMINATE : GUARD_REL_NO;
 }
 
 // Whether no type arguments satisfy all the clauses, going by the constraints
 // of the type parameters and by clauses on different ones, or on a type
 // parameter and its narrowing. In a method with X: P, the clauses P <: U8 and
 // X <: String can't both hold. With X: (P & String val), P <: U8 can't hold.
-// False doesn't show that the clauses can hold. `tps` are the type parameters
-// of the method, or NULL. With `related`, a type parameter that is declared
-// beside another one and whose constraint names that one counts too.
-static bool parts_rule_each_other_out(ast_t** subs, ast_t** sups,
-  size_t count, ast_t* tps, bool related, pass_opt_t* opt)
+// GUARD_REL_NO doesn't show that the clauses can hold. `tps` are the type
+// parameters of the method, or NULL. With `related`, a type parameter that is
+// declared beside another one and whose constraint names that one counts too.
+static guard_rel_t parts_rule_each_other_out_3val(ast_t** subs, ast_t** sups,
+  size_t count, ast_t* tps, bool related, bool check_declared_unsat,
+  pass_opt_t* opt)
 {
   ast_vec_t params;
   ast_vec_init(&params);
@@ -7146,7 +7155,7 @@ static bool parts_rule_each_other_out(ast_t** subs, ast_t** sups,
   if(params.count == 0)
   {
     ast_vec_free(&params);
-    return false;
+    return GUARD_REL_NO;
   }
 
   // The bounds of each type parameter. If a clause adds a bound that names no
@@ -7191,15 +7200,16 @@ static bool parts_rule_each_other_out(ast_t** subs, ast_t** sups,
   opt->check.comparing_methods = true;
   subtype_non_monotone_state_t saved_nm = subtype_non_monotone_begin();
   subtype_temp_typeparam_enter();
-  bool never = false;
+  guard_rel_t res = GUARD_REL_NO;
 
   for(size_t i = 0; i < all_bounds.count; i++)
   {
     bool narrowed = typeparam_narrow(all_bounds.items[i], copies);
 
     // Skip a type parameter that the clauses say nothing about.
-    if(!never && (narrowed || clause_adds[i]))
-      never = bounds_unsatisfiable(all_bounds.items[i], opt);
+    if((res != GUARD_REL_YES) && (narrowed || clause_adds[i]))
+      res = guard_rel_or(res, bounds_unsatisfiable_3val(all_bounds.items[i],
+        opt));
 
     ast_free_unattached(all_bounds.items[i]);
   }
@@ -7212,7 +7222,7 @@ static bool parts_rule_each_other_out(ast_t** subs, ast_t** sups,
   refute_cycle_t outside = refute_from_outside(&unrefuted);
 
   // A clause whose left side isn't a plain reference isn't in the bounds.
-  for(size_t i = 0; (i < count) && !never; i++)
+  for(size_t i = 0; (i < count) && (res != GUARD_REL_YES); i++)
   {
     if(is_plain_ref(subs[i], opt))
       continue;
@@ -7222,8 +7232,11 @@ static bool parts_rule_each_other_out(ast_t** subs, ast_t** sups,
     typeparam_narrow(sub, copies);
     typeparam_narrow(sup, copies);
     bool indet = false;
-    never = refute_by_conjunction(sub, sup, REFUTE_CAP_CONSTRAINT, &indet,
+    bool unsat = refute_by_conjunction(sub, sup, REFUTE_CAP_CONSTRAINT, &indet,
       &outside, opt);
+    guard_rel_t step = unsat ? GUARD_REL_YES :
+      (indet ? GUARD_REL_INDETERMINATE : GUARD_REL_NO);
+    res = guard_rel_or(res, step);
     ast_free_unattached(sub);
     ast_free_unattached(sup);
   }
@@ -7233,18 +7246,29 @@ static bool parts_rule_each_other_out(ast_t** subs, ast_t** sups,
   ast_free_unattached(copies);
 
   // If no type satisfies the constraints alone, that says nothing about the
-  // clauses, so it isn't a yes.
-  for(size_t i = 0; (i < params.count) && never; i++)
+  // clauses, so it isn't a yes when checking clauses relative to constraints.
+  if(check_declared_unsat)
   {
-    ast_t* bounds = typeparam_bounds(params.items[i], NULL, NULL, 0, opt);
-    never = !bounds_unsatisfiable(bounds, opt);
-    ast_free_unattached(bounds);
+    for(size_t i = 0; (i < params.count) && (res != GUARD_REL_NO); i++)
+    {
+      ast_t* bounds = typeparam_bounds(params.items[i], NULL, NULL, 0, opt);
+      guard_rel_t decl_unsat = bounds_unsatisfiable_3val(bounds, opt);
+      res = guard_rel_and(res, guard_rel_not(decl_unsat));
+      ast_free_unattached(bounds);
+    }
   }
 
   subtype_non_monotone_end(saved_nm);
   opt->check.comparing_methods = saved_comparing;
   ast_vec_free(&params);
-  return never;
+  return res;
+}
+
+static bool parts_rule_each_other_out(ast_t** subs, ast_t** sups,
+  size_t count, ast_t* tps, bool related, pass_opt_t* opt)
+{
+  return parts_rule_each_other_out_3val(subs, sups, count, tps, related, true,
+    opt) == GUARD_REL_YES;
 }
 
 // Add the condition `sub <: super` to `parts` as a bound of the type parameter
@@ -7358,20 +7382,46 @@ guard_rel_t guard_conjunction_unsatisfiable(ast_t** subs, ast_t** sups,
   return res;
 }
 
-// The most steps that the calls of guard_check_possible_types with the same
-// `steps` counter can take together.
-#define GUARD_POSSIBLE_LIMIT 1000
+// Per-call budgets. GUARD_POSSIBLE_BRANCH_BUDGET divides evenly across sibling
+// arms in multi-union intersections, across compound arms in non-standalone
+// nested compound unions, and across uncached compound arms in standalone
+// nested compound unions. GUARD_POSSIBLE_MOD_BUDGET divides evenly across `&`
+// members that contain a nested `&` so unordered siblings receive identical
+// budgets. GUARD_POSSIBLE_WIDEN_BUDGET caps AST nodes visited in a single
+// capability-widening call.
+#define GUARD_POSSIBLE_BRANCH_BUDGET 1024
+#define GUARD_POSSIBLE_MOD_BUDGET 256
+#define GUARD_POSSIBLE_WIDEN_BUDGET 4096
+
+// 2 `#any*` states x 0..2 trailing `!` steps (`cap_aliasing` saturates after
+// two `!`).
+#define POSSIBLE_MOD_STATES 6
+#define POSSIBLE_STANDALONE_SLOTS (2 * POSSIBLE_MOD_STATES)
 
 // A `!`, a `^`, a viewpoint or another change of the capability around a type.
-// The value that guard_check_possible_types is about has the type with these
-// around it, but guard_possible_type_t has the type without them.
+// The value satisfies the type with these around it, while
+// guard_possible_type_t holds the inner type without them.
 typedef struct possible_modifier_t
 {
   // Whether this is only a `!`.
   bool aliased;
+  // The TK_TYPEPARAMREF or TK_ARROW AST that introduced this modifier.
+  ast_t* origin;
   // The one around this one, or NULL.
   const struct possible_modifier_t* outer;
 } possible_modifier_t;
+
+// Ancestor alias or type-parameter currently being expanded along this entry's
+// derivation chain. Propagated strictly downward (never across siblings) so
+// cycle termination never conflates distinct sibling modifier scopes.
+typedef struct possible_ancestor_t
+{
+  token_id kind;
+  ast_t* node;
+  uint8_t mod_state;
+  size_t depth;
+  const struct possible_ancestor_t* prev;
+} possible_ancestor_t;
 
 typedef struct possible_list_t
 {
@@ -7380,10 +7430,18 @@ typedef struct possible_list_t
   bool in_constraint;
   // The innermost modifier around `t.type`, or NULL.
   const possible_modifier_t* modifier;
+  const possible_ancestor_t* ancestors;
+  // Remaining `&`-split budget checked before modifier-bearing expansion.
+  size_t mod_budget;
+  // Whether this entry passed through an `&` with >= 2 members containing a
+  // nested `&`.
+  bool in_isect;
+  // Whether a modifier was pushed below an `&` split on this entry's path.
+  bool mod_under_isect;
   struct possible_list_t* next;
 } possible_list_t;
 
-// A named type that has been taken.
+// A named or tuple type that has been taken.
 typedef struct possible_taken_t
 {
   const possible_list_t* entry;
@@ -7395,46 +7453,89 @@ typedef struct possible_taken_t
 typedef struct possible_param_t
 {
   ast_t* ref;
+  ast_t* def;
+  ast_t* self;
+  const possible_modifier_t* modifier;
+  size_t anc_depth;
+  size_t mod_budget;
+  bool in_isect;
+  bool mod_under_isect;
   const struct possible_param_t* next;
 } possible_param_t;
 
-// Unions to take a member of, in the order in which they're written.
-typedef struct possible_unions_t
+// An arrow already unwrapped on the current branch under a given scope.
+typedef struct possible_arrow_t
 {
-  possible_list_t* first;
-  // Only valid if `first` isn't NULL.
-  possible_list_t* last;
-} possible_unions_t;
+  ast_t* type;
+  ast_t* self;
+  const possible_modifier_t* modifier;
+  size_t mod_budget;
+  bool in_isect;
+  bool mod_under_isect;
+  const struct possible_arrow_t* next;
+} possible_arrow_t;
 
-// When to take a member of a union. Each union multiplies the number of ways, so
-// those that decide the most come first.
+// A type alias already expanded on the current branch under a given scope.
+typedef struct possible_alias_t
+{
+  ast_t* type;
+  ast_t* self;
+  bool in_constraint;
+  const possible_modifier_t* modifier;
+  size_t mod_budget;
+  bool in_isect;
+  bool mod_under_isect;
+  const struct possible_alias_t* next;
+} possible_alias_t;
+
+// Union expansion priority.
 typedef enum possible_order_t
 {
-  // The union has a concrete type, or a member that isn't a named type. Two
-  // concrete types rule each other out. After these unions, `check` can't give
-  // GUARD_PROPERTY_NEVER any more.
+  // Every flattened arm is a concrete nominal type.
+  POSSIBLE_ALL_CONCRETE,
+  // At least one arm can be concrete, bare, a tuple, or an unconstrained or
+  // cyclic type parameter.
   POSSIBLE_CONCRETE,
-  // The check's `relevant` is true for a trait or an interface in the union.
+  // Every arm is purely abstract (traits, interfaces, regular lambda types, or
+  // bare capability sets), and at least one arm is relevant to `check`.
   POSSIBLE_RELEVANT,
-  // The members can only rule out other types.
-  POSSIBLE_IRRELEVANT,
-  POSSIBLE_ORDER_COUNT
+  // Every arm is purely abstract, and none is relevant to `check`.
+  POSSIBLE_IRRELEVANT
 } possible_order_t;
 
-// What is left to take. The unions come after all other types.
+// A deduplicated, sorted multi-arm union pending expansion.
+typedef struct possible_union_t
+{
+  ast_t* self;
+  bool in_constraint;
+  const possible_modifier_t* modifier;
+  const possible_ancestor_t* ancestors;
+  size_t mod_budget;
+  bool in_isect;
+  bool mod_under_isect;
+  ast_vec_t arms;
+  ast_vec_t owned;
+  possible_order_t bucket;
+  bool bucket_ready;
+  printbuf_t* key;
+  struct possible_union_t* next;
+} possible_union_t;
+
 typedef struct possible_todo_t
 {
   possible_list_t* types;
-  possible_unions_t unions[POSSIBLE_ORDER_COUNT];
+  possible_union_t* unions;
 } possible_todo_t;
 
 // What the types that have been taken say about a value.
 typedef struct possible_result_t
 {
-  // The named types taken so far. `check` gave GUARD_PROPERTY_HOLDS for none.
+  // Taken nominals and tuples on this branch.
   possible_taken_t* taken;
   // The type parameters whose constraints the types came from.
   const possible_param_t* params;
+  const possible_arrow_t* arrows;
+  const possible_alias_t* aliases;
   // The first type for which `check` gave GUARD_PROPERTY_NEVER. If there is
   // none, the first one for which it gave GUARD_PROPERTY_FAILS, or NULL.
   const guard_possible_type_t* failed;
@@ -7442,7 +7543,425 @@ typedef struct possible_result_t
   bool never;
   // Whether `check` gave GUARD_PROPERTY_PRESUMED for a type.
   bool presumed;
+  // Whether `check` gave GUARD_PROPERTY_INDETERMINATE for a concrete member,
+  // or modifier expansion hit its limit on a non-abstract member.
+  bool concrete_indet;
+  // Whether `check` gave GUARD_PROPERTY_INDETERMINATE for an abstract member,
+  // or modifier expansion hit its limit on a purely abstract member.
+  bool abstract_indet;
+  // Whether pairwise refutation was indeterminate on this branch.
+  bool branch_sat_indet;
+  // Whether modifier expansion hit its limit on this branch.
+  bool mod_cutoff;
 } possible_result_t;
+
+typedef struct single_target_t
+{
+  ast_t* type;
+  bool from_indet;
+  struct single_target_t* next;
+} single_target_t;
+
+typedef struct single_state_t
+{
+  single_target_t* targets;
+  bool has_definite_branch;
+  bool has_indet_branch;
+  bool saw_indet;
+} single_state_t;
+
+typedef enum possible_mode_t
+{
+  POSSIBLE_MODE_PROPERTY,
+  POSSIBLE_MODE_SINGLE
+} possible_mode_t;
+
+typedef struct standalone_tp_entry_t
+{
+  size_t slot;
+  ast_t* def;
+  ast_t* self;
+  size_t self_hash;
+  guard_property_t result;
+} standalone_tp_entry_t;
+
+static size_t standalone_tp_hash(standalone_tp_entry_t* e)
+{
+  size_t h = ponyint_hash_ptr(e->def);
+  h = ponyint_hash_size(h + e->slot);
+
+  if(e->self != NULL)
+    h = ponyint_hash_size(h + e->self_hash);
+
+  return h;
+}
+
+static bool standalone_tp_cmp(standalone_tp_entry_t* a,
+  standalone_tp_entry_t* b)
+{
+  if((a->slot != b->slot) || (a->def != b->def))
+    return false;
+
+  if((a->self == NULL) || (b->self == NULL))
+    return a->self == b->self;
+
+  return (a->self_hash == b->self_hash) && type_same_tree(a->self, b->self);
+}
+
+static void standalone_tp_free(standalone_tp_entry_t* e)
+{
+  if(e->self != NULL)
+    ast_free_unattached(e->self);
+
+  POOL_FREE(standalone_tp_entry_t, e);
+}
+
+DECLARE_HASHMAP(standalone_tp_map, standalone_tp_map_t, standalone_tp_entry_t);
+DEFINE_HASHMAP(standalone_tp_map, standalone_tp_map_t, standalone_tp_entry_t,
+  standalone_tp_hash, standalone_tp_cmp, standalone_tp_free);
+
+typedef struct standalone_alias_entry_t
+{
+  size_t slot;
+  ast_t* type;
+  size_t type_hash;
+  ast_t* self;
+  size_t self_hash;
+  guard_property_t result;
+} standalone_alias_entry_t;
+
+static size_t standalone_alias_hash(standalone_alias_entry_t* e)
+{
+  size_t h = ponyint_hash_size(e->type_hash + e->slot);
+
+  if(e->self != NULL)
+    h = ponyint_hash_size(h + e->self_hash);
+
+  return h;
+}
+
+static bool standalone_alias_cmp(standalone_alias_entry_t* a,
+  standalone_alias_entry_t* b)
+{
+  if((a->slot != b->slot) || (a->type_hash != b->type_hash) ||
+    !type_same_tree(a->type, b->type))
+    return false;
+
+  if((a->self == NULL) || (b->self == NULL))
+    return a->self == b->self;
+
+  return (a->self_hash == b->self_hash) && type_same_tree(a->self, b->self);
+}
+
+static void standalone_alias_free(standalone_alias_entry_t* e)
+{
+  ast_free_unattached(e->type);
+
+  if(e->self != NULL)
+    ast_free_unattached(e->self);
+
+  POOL_FREE(standalone_alias_entry_t, e);
+}
+
+DECLARE_HASHMAP(standalone_alias_map, standalone_alias_map_t,
+  standalone_alias_entry_t);
+DEFINE_HASHMAP(standalone_alias_map, standalone_alias_map_t,
+  standalone_alias_entry_t, standalone_alias_hash, standalone_alias_cmp,
+  standalone_alias_free);
+
+struct canon_memo_map_t;
+static void canon_memo_free(struct canon_memo_map_t* map);
+
+typedef struct possible_engine_t
+{
+  possible_mode_t mode;
+  union
+  {
+    const guard_possible_check_t* check;
+    single_state_t* single;
+  } u;
+  standalone_tp_map_t* standalone_tp;
+  standalone_alias_map_t* standalone_alias;
+  struct canon_memo_map_t* canon_memo;
+  struct canon_memo_map_t* canon_strict_memo;
+  size_t union_depth;
+} possible_engine_t;
+
+static void possible_engine_destroy(possible_engine_t* engine)
+{
+  if(engine->standalone_tp != NULL)
+  {
+    standalone_tp_map_destroy(engine->standalone_tp);
+    POOL_FREE(standalone_tp_map_t, engine->standalone_tp);
+    engine->standalone_tp = NULL;
+  }
+
+  if(engine->standalone_alias != NULL)
+  {
+    standalone_alias_map_destroy(engine->standalone_alias);
+    POOL_FREE(standalone_alias_map_t, engine->standalone_alias);
+    engine->standalone_alias = NULL;
+  }
+
+  canon_memo_free(engine->canon_memo);
+  engine->canon_memo = NULL;
+  canon_memo_free(engine->canon_strict_memo);
+  engine->canon_strict_memo = NULL;
+}
+
+static bool standalone_tp_get(const possible_engine_t* engine, size_t slot,
+  ast_t* def, ast_t* self, size_t self_hash, guard_property_t* out)
+{
+  pony_assert(slot < POSSIBLE_STANDALONE_SLOTS);
+
+  if(engine->standalone_tp == NULL)
+    return false;
+
+  standalone_tp_entry_t key = {slot, def,
+    (engine->mode == POSSIBLE_MODE_PROPERTY) ? self : NULL,
+    (engine->mode == POSSIBLE_MODE_PROPERTY) ? self_hash : 0,
+    GUARD_PROPERTY_HOLDS};
+  size_t index = HASHMAP_UNKNOWN;
+  standalone_tp_entry_t* p = standalone_tp_map_get(engine->standalone_tp, &key,
+    &index);
+
+  if(p == NULL)
+    return false;
+
+  *out = p->result;
+  return true;
+}
+
+static void standalone_tp_put(possible_engine_t* engine, size_t slot,
+  ast_t* def, ast_t* self, size_t self_hash, guard_property_t result)
+{
+  pony_assert(slot < POSSIBLE_STANDALONE_SLOTS);
+
+  if(engine->standalone_tp == NULL)
+  {
+    engine->standalone_tp = POOL_ALLOC(standalone_tp_map_t);
+    standalone_tp_map_init(engine->standalone_tp, 8);
+  }
+
+  standalone_tp_entry_t* node = POOL_ALLOC(standalone_tp_entry_t);
+  node->slot = slot;
+  node->def = def;
+  node->self = (engine->mode == POSSIBLE_MODE_PROPERTY) ? ast_dup(self) : NULL;
+  node->self_hash = (engine->mode == POSSIBLE_MODE_PROPERTY) ? self_hash : 0;
+  node->result = result;
+  standalone_tp_entry_t* prev = standalone_tp_map_put(engine->standalone_tp,
+    node);
+
+  if(prev != NULL)
+    standalone_tp_free(prev);
+}
+
+static bool standalone_alias_get(const possible_engine_t* engine, size_t slot,
+  ast_t* type, size_t type_hash, ast_t* self, size_t self_hash,
+  guard_property_t* out)
+{
+  pony_assert(slot < POSSIBLE_STANDALONE_SLOTS);
+
+  if(engine->standalone_alias == NULL)
+    return false;
+
+  standalone_alias_entry_t key = {slot, type, type_hash,
+    (engine->mode == POSSIBLE_MODE_PROPERTY) ? self : NULL,
+    (engine->mode == POSSIBLE_MODE_PROPERTY) ? self_hash : 0,
+    GUARD_PROPERTY_HOLDS};
+  size_t index = HASHMAP_UNKNOWN;
+  standalone_alias_entry_t* a = standalone_alias_map_get(
+    engine->standalone_alias, &key, &index);
+
+  if(a == NULL)
+    return false;
+
+  *out = a->result;
+  return true;
+}
+
+static void standalone_alias_put(possible_engine_t* engine, size_t slot,
+  ast_t* type, size_t type_hash, ast_t* self, size_t self_hash,
+  guard_property_t result)
+{
+  pony_assert(slot < POSSIBLE_STANDALONE_SLOTS);
+
+  if(engine->standalone_alias == NULL)
+  {
+    engine->standalone_alias = POOL_ALLOC(standalone_alias_map_t);
+    standalone_alias_map_init(engine->standalone_alias, 8);
+  }
+
+  standalone_alias_entry_t* node = POOL_ALLOC(standalone_alias_entry_t);
+  node->slot = slot;
+  node->type = ast_dup(type);
+  node->type_hash = type_hash;
+  node->self = (engine->mode == POSSIBLE_MODE_PROPERTY) ? ast_dup(self) : NULL;
+  node->self_hash = (engine->mode == POSSIBLE_MODE_PROPERTY) ? self_hash : 0;
+  node->result = result;
+  standalone_alias_entry_t* prev = standalone_alias_map_put(
+    engine->standalone_alias, node);
+
+  if(prev != NULL)
+    standalone_alias_free(prev);
+}
+
+static bool typeparamref_is_alias_only(ast_t* type)
+{
+  return cap_series_empty(type) && !is_pending_alias_capset(type) &&
+    (ast_id(ast_childidx(type, 2)) == TK_ALIASED);
+}
+
+static uint8_t possible_mod_state(const possible_modifier_t* m)
+{
+  bool has_any = false;
+  uint8_t alias_after_any = 0;
+
+  // Walk innermost to outermost matching apply_modifiers_to_type: an outer
+  // non-aliased modifier resets to `#any*`, clearing any inner `!` steps.
+  for(; m != NULL; m = m->outer)
+  {
+    if(m->aliased)
+    {
+      if(alias_after_any < 2)
+        alias_after_any++;
+    } else {
+      has_any = true;
+      alias_after_any = 0;
+    }
+  }
+
+  uint8_t state = (uint8_t)((has_any ? 3 : 0) + alias_after_any);
+  pony_assert(state < POSSIBLE_MOD_STATES);
+  return state;
+}
+
+static uint8_t possible_mod_state_with_tp(const possible_modifier_t* m,
+  ast_t* tp_ref)
+{
+  if(is_plain_typeparamref(tp_ref))
+    return possible_mod_state(m);
+
+  possible_modifier_t inner = {typeparamref_is_alias_only(tp_ref), tp_ref, m};
+  return possible_mod_state(&inner);
+}
+
+static size_t ancestor_tp_depth(const possible_ancestor_t* anc, ast_t* def,
+  uint8_t mod_state)
+{
+  for(; anc != NULL; anc = anc->prev)
+  {
+    if((anc->kind == TK_TYPEPARAMREF) && (anc->node == def) &&
+      (anc->mod_state == mod_state))
+      return anc->depth;
+  }
+
+  return SIZE_MAX;
+}
+
+static size_t ancestor_alias_depth(const possible_ancestor_t* anc, ast_t* ref,
+  uint8_t mod_state)
+{
+  for(; anc != NULL; anc = anc->prev)
+  {
+    if((anc->kind == TK_TYPEALIASREF) && (anc->mod_state == mod_state) &&
+      type_same_tree(anc->node, ref))
+      return anc->depth;
+  }
+
+  return SIZE_MAX;
+}
+
+static bool has_taken_param(const possible_param_t* params, ast_t* def,
+  ast_t* ref, ast_t* self, const possible_modifier_t* modifier,
+  size_t mod_budget, bool in_isect, bool mod_under_isect, bool compare_self)
+{
+  for(; params != NULL; params = params->next)
+  {
+    if((params->def == def) && (params->modifier == modifier) &&
+      (params->mod_budget == mod_budget) && (params->in_isect == in_isect) &&
+      (params->mod_under_isect == mod_under_isect) &&
+      type_same_tree(params->ref, ref) &&
+      (!compare_self || type_same_tree(params->self, self)))
+      return true;
+  }
+
+  return false;
+}
+
+static bool has_taken_arrow(const possible_arrow_t* arrows, ast_t* type,
+  ast_t* self, const possible_modifier_t* modifier, size_t mod_budget,
+  bool in_isect, bool mod_under_isect, bool compare_self)
+{
+  for(; arrows != NULL; arrows = arrows->next)
+  {
+    if((arrows->modifier == modifier) && (arrows->mod_budget == mod_budget) &&
+      (arrows->in_isect == in_isect) &&
+      (arrows->mod_under_isect == mod_under_isect) &&
+      type_same_tree(arrows->type, type) &&
+      (!compare_self || type_same_tree(arrows->self, self)))
+      return true;
+  }
+
+  return false;
+}
+
+static bool has_taken_alias(const possible_alias_t* aliases, ast_t* type,
+  ast_t* self, bool in_constraint, const possible_modifier_t* modifier,
+  size_t mod_budget, bool in_isect, bool mod_under_isect, bool compare_self)
+{
+  for(; aliases != NULL; aliases = aliases->next)
+  {
+    if((aliases->in_constraint == in_constraint) &&
+      (aliases->modifier == modifier) && (aliases->mod_budget == mod_budget) &&
+      (aliases->in_isect == in_isect) &&
+      (aliases->mod_under_isect == mod_under_isect) &&
+      type_same_tree(aliases->type, type) &&
+      (!compare_self || type_same_tree(aliases->self, self)))
+      return true;
+  }
+
+  return false;
+}
+
+static bool type_has_active_explicit_cap(ast_t* ref,
+  const possible_modifier_t* modifier)
+{
+  return (modifier == NULL) && !cap_series_ends_in_view(ref) &&
+    !cap_series_ends_in_chain(ref) && !is_plain_typeparamref(ref) &&
+    !typeparamref_is_alias_only(ref) && (type_cap(ref) != TK_NONE);
+}
+
+static bool param_has_active_explicit_cap(const possible_param_t* p)
+{
+  return type_has_active_explicit_cap(p->ref, p->modifier);
+}
+
+static bool all_params_unnarrowed(const possible_param_t* params)
+{
+  for(; params != NULL; params = params->next)
+  {
+    if((typeparam_parent(params->def) != NULL) ||
+      param_has_active_explicit_cap(params))
+      return false;
+  }
+
+  return true;
+}
+
+static bool has_taken_entry(const possible_taken_t* taken,
+  const possible_list_t* entry, bool compare_self)
+{
+  for(; taken != NULL; taken = taken->next)
+  {
+    if((taken->entry->modifier == entry->modifier) &&
+      type_same_tree(taken->entry->t.type, entry->t.type) &&
+      (!compare_self || type_same_tree(taken->entry->t.self, entry->t.self)))
+      return true;
+  }
+
+  return false;
+}
 
 // The entry `list` with the type `type`, and nothing after it.
 static possible_list_t in_place_of(possible_list_t* list, ast_t* type)
@@ -7464,6 +7983,38 @@ static possible_list_t member_in_place_of(possible_list_t* list, ast_t* member)
   return r;
 }
 
+static possible_list_t member_in_place_of_union(const possible_union_t* u,
+  ast_t* member)
+{
+  possible_list_t r = {{member, u->in_constraint ? u->self : member},
+    u->in_constraint, u->modifier, u->ancestors, u->mod_budget, u->in_isect,
+    u->mod_under_isect, NULL};
+  return r;
+}
+
+typedef struct bucket_visit_t
+{
+  token_id kind;
+  ast_t* node;
+  const struct bucket_visit_t* prev;
+} bucket_visit_t;
+
+static bool bucket_visit_has(const bucket_visit_t* visit, token_id kind,
+  ast_t* node)
+{
+  for(; visit != NULL; visit = visit->prev)
+  {
+    if(visit->kind != kind)
+      continue;
+
+    if((kind == TK_TYPEPARAMREF) ? (visit->node == node) :
+      type_same_tree(visit->node, node))
+      return true;
+  }
+
+  return false;
+}
+
 // The innermost modifier that is around both entries, or NULL.
 static const possible_modifier_t* common_modifier(const possible_list_t* a,
   const possible_list_t* b)
@@ -7480,37 +8031,120 @@ static const possible_modifier_t* common_modifier(const possible_list_t* a,
   return NULL;
 }
 
+static ast_t* apply_modifiers_to_type(ast_t* orig,
+  const possible_modifier_t* start, const possible_modifier_t* end,
+  const bucket_visit_t* visit, size_t* budget)
+{
+  if(*budget == 0)
+    return NULL;
+
+  (*budget)--;
+
+  switch(ast_id(orig))
+  {
+    case TK_TUPLETYPE:
+    case TK_UNIONTYPE:
+    case TK_ISECTTYPE:
+    {
+      ast_t* dup = ast_from(orig, ast_id(orig));
+
+      for(ast_t* c = ast_child(orig); c != NULL; c = ast_sibling(c))
+      {
+        ast_t* child = apply_modifiers_to_type(c, start, end, visit, budget);
+
+        if(child == NULL)
+        {
+          ast_free_unattached(dup);
+          return NULL;
+        }
+
+        ast_append(dup, child);
+      }
+
+      return dup;
+    }
+
+    case TK_TYPEALIASREF:
+    {
+      if(bucket_visit_has(visit, TK_TYPEALIASREF, orig))
+        return NULL;
+
+      ast_t* unfolded = typealias_unfold(orig);
+
+      if(unfolded == NULL)
+        return NULL;
+
+      bucket_visit_t next = {TK_TYPEALIASREF, orig, visit};
+      ast_t* res = apply_modifiers_to_type(unfolded, start, end, &next, budget);
+      ast_free_unattached(unfolded);
+      return res;
+    }
+
+    case TK_ARROW:
+    {
+      possible_modifier_t inner = {false, orig, start};
+      return apply_modifiers_to_type(ast_childidx(orig, 1), &inner, end, visit,
+        budget);
+    }
+
+    case TK_NOMINAL:
+      break;
+
+    default:
+      return NULL;
+  }
+
+  token_id cap_id;
+  token_id eph_id;
+
+  if(!cap_series_empty(orig) && cap_series_ends_in_view(orig))
+  {
+    cap_id = TK_CAP_ANY_STAR;
+    eph_id = TK_NONE;
+  } else {
+    cap_id = type_cap(orig);
+    eph_id = type_eph(orig);
+    cap_aliasing(&cap_id, &eph_id);
+  }
+
+  for(const possible_modifier_t* m = start; m != end; m = m->outer)
+  {
+    if(m->aliased)
+    {
+      if(eph_id == TK_NONE)
+      {
+        eph_id = TK_ALIASED;
+        cap_aliasing(&cap_id, &eph_id);
+      } else {
+        // Aliasing an ephemeral capability drops ephemerality; widening to
+        // `#any` stays sound for subtyping such as `iso^ <: trn^`.
+        cap_id = TK_CAP_ANY;
+        eph_id = TK_NONE;
+      }
+    } else {
+      cap_id = TK_CAP_ANY_STAR;
+      eph_id = TK_NONE;
+    }
+  }
+
+  ast_t* type = ast_dup(orig);
+  type_replace_cap(type, cap_id);
+  ast_setid(ast_childidx(type, 4), eph_id);
+  return type;
+}
+
 // The type in `entry` with every capability that the modifiers inside `end` can
-// give it. The caller frees the result if it isn't the type itself.
+// give it, or NULL if an inner type cannot be widened safely. The caller frees
+// the result if it isn't the type itself.
 static ast_t* apply_modifiers(const possible_list_t* entry,
   const possible_modifier_t* end)
 {
   if(entry->modifier == end)
     return entry->t.type;
 
-  ast_t* type = ast_dup(entry->t.type);
-  ast_t* cap = ast_childidx(type, 3);
-  ast_t* eph = ast_childidx(type, 4);
-  token_id cap_id = ast_id(cap);
-  token_id eph_id = ast_id(eph);
-
-  for(const possible_modifier_t* m = entry->modifier; m != end; m = m->outer)
-  {
-    if(m->aliased && (eph_id == TK_NONE))
-      eph_id = TK_ALIASED;
-    else
-      cap_id = TK_CAP_ANY_STAR;
-
-    cap_aliasing(&cap_id, &eph_id);
-
-    // #any* includes the ephemeral capabilities.
-    if(cap_id == TK_CAP_ANY_STAR)
-      eph_id = TK_NONE;
-  }
-
-  ast_setid(cap, cap_id);
-  ast_setid(eph, eph_id);
-  return type;
+  size_t budget = GUARD_POSSIBLE_WIDEN_BUDGET;
+  return apply_modifiers_to_type(entry->t.type, entry->modifier, end, NULL,
+    &budget);
 }
 
 bool is_concrete_nominal(ast_t* type)
@@ -7523,9 +8157,12 @@ bool is_concrete_nominal(ast_t* type)
 // doesn't have.
 static bool lacks_interface_method(ast_t* type, ast_t* iface)
 {
+  if((ast_id(iface) != TK_NOMINAL) || !is_concrete_nominal(type))
+    return false;
+
   ast_t* def = (ast_t*)ast_data(iface);
 
-  if((ast_id(def) != TK_INTERFACE) || !is_concrete_nominal(type))
+  if((def == NULL) || (ast_id(def) != TK_INTERFACE))
     return false;
 
   for(ast_t* m = ast_child(ast_childidx(def, 4)); m != NULL;
@@ -7543,57 +8180,114 @@ static bool lacks_interface_method(ast_t* type, ast_t* iface)
 
 // Whether `trait` is a trait that the concrete type `type` only provides with
 // other type arguments, or not at all.
-static bool never_provides(ast_t* type, ast_t* trait, pass_opt_t* opt)
+static guard_rel_t never_provides(ast_t* type, ast_t* trait, pass_opt_t* opt)
 {
+  if((ast_id(trait) != TK_NOMINAL) || !is_concrete_nominal(type))
+    return GUARD_REL_NO;
+
   ast_t* def = (ast_t*)ast_data(trait);
 
-  if((ast_id(def) != TK_TRAIT) || !is_concrete_nominal(type))
-    return false;
+  if((def == NULL) || (ast_id(def) != TK_TRAIT))
+    return GUARD_REL_NO;
 
   if(!entity_provides_def((ast_t*)ast_data(type), def))
-    return true;
+    return GUARD_REL_YES;
 
   if(ast_child(ast_childidx(trait, 2)) == NULL)
-    return false;
+    return GUARD_REL_NO;
 
+  bool saved_comparing = opt->check.comparing_methods;
+  opt->check.comparing_methods = true;
+  subtype_non_monotone_state_t nm = subtype_non_monotone_begin();
   unrefuted_vec_t unrefuted;
   unrefuted_init(&unrefuted);
   refute_cycle_t outside = refute_from_outside(&unrefuted);
   ast_t* list = ast_from(type, TK_PROVIDES);
   subtype_append_provided(type, list, opt);
-  bool never = true;
+  guard_rel_t never = GUARD_REL_YES;
 
-  for(ast_t* p = ast_child(list); never && (p != NULL); p = ast_sibling(p))
+  for(ast_t* p = ast_child(list); (never != GUARD_REL_NO) && (p != NULL);
+    p = ast_sibling(p))
   {
+    if(ast_data(p) != def)
+      continue;
+
     bool indet = false;
-    never = (ast_data(p) != def) ||
-      typeargs_never_same(p, trait, &indet, &outside, opt);
+    bool diff = typeargs_never_same(p, trait, &indet, &outside, opt);
+    guard_rel_t step = diff ? GUARD_REL_YES :
+      (indet ? GUARD_REL_INDETERMINATE : GUARD_REL_NO);
+    never = guard_rel_and(never, step);
   }
 
   ast_free_unattached(list);
   unrefuted_free(&unrefuted);
+  subtype_non_monotone_end(nm);
+  opt->check.comparing_methods = saved_comparing;
   return never;
 }
 
 // Whether the compiler can tell that no value has both types.
-static bool never_both(const possible_list_t* a, const possible_list_t* b,
-  pass_opt_t* opt)
+static guard_rel_t never_both(const possible_list_t* a,
+  const possible_list_t* b, pass_opt_t* opt)
 {
   ast_t* a_type = a->t.type;
   ast_t* b_type = b->t.type;
+  bool a_concrete = is_concrete_nominal(a_type);
+  bool b_concrete = is_concrete_nominal(b_type);
+
+  if(a_concrete && b_concrete && (ast_data(a_type) != ast_data(b_type)))
+    return GUARD_REL_YES;
+
+  if((a_concrete && (ast_id(b_type) == TK_TUPLETYPE)) ||
+    (b_concrete && (ast_id(a_type) == TK_TUPLETYPE)))
+    return GUARD_REL_YES;
 
   if(lacks_interface_method(a_type, b_type) ||
-    lacks_interface_method(b_type, a_type) ||
-    never_provides(a_type, b_type, opt) || never_provides(b_type, a_type, opt))
-    return true;
+    lacks_interface_method(b_type, a_type))
+    return GUARD_REL_YES;
+
+  guard_rel_t res = never_provides(a_type, b_type, opt);
+
+  if(res == GUARD_REL_YES)
+    return GUARD_REL_YES;
+
+  res = guard_rel_or(res, never_provides(b_type, a_type, opt));
+
+  if(res == GUARD_REL_YES)
+    return GUARD_REL_YES;
 
   // Leave out the modifiers that are around both types. With
   // B: (T iso & U tag), no type satisfies B, so nothing has the type B!.
   const possible_modifier_t* common = common_modifier(a, b);
   a_type = apply_modifiers(a, common);
   b_type = apply_modifiers(b, common);
-  bool never = guard_conjunction_unsatisfiable(&a_type, &b_type, 1, opt) ==
-    GUARD_REL_YES;
+
+  if((a_type == NULL) || (b_type == NULL))
+  {
+    if((a_type != NULL) && (a_type != a->t.type))
+      ast_free_unattached(a_type);
+
+    if((b_type != NULL) && (b_type != b->t.type))
+      ast_free_unattached(b_type);
+
+    return res;
+  }
+
+  if(a_concrete && !b_concrete)
+  {
+    res = guard_rel_or(res,
+      guard_conjunction_unsatisfiable(&a_type, &b_type, 1, opt));
+  } else if(!a_concrete && b_concrete) {
+    res = guard_rel_or(res,
+      guard_conjunction_unsatisfiable(&b_type, &a_type, 1, opt));
+  } else {
+    res = guard_rel_or(res,
+      guard_conjunction_unsatisfiable(&a_type, &b_type, 1, opt));
+
+    if((res != GUARD_REL_YES) && !type_same_tree(a_type, b_type))
+      res = guard_rel_or(res,
+        guard_conjunction_unsatisfiable(&b_type, &a_type, 1, opt));
+  }
 
   if(a_type != a->t.type)
     ast_free_unattached(a_type);
@@ -7601,31 +8295,39 @@ static bool never_both(const possible_list_t* a, const possible_list_t* b,
   if(b_type != b->t.type)
     ast_free_unattached(b_type);
 
-  return never;
+  return res;
 }
 
-// A copy of `type` that allows every capability. NULL if `type` has a part
-// other than a named type, outside of type arguments.
-static ast_t* with_any_cap(ast_t* type)
+static ast_t* with_any_cap_rec(ast_t* type, const bucket_visit_t* visit,
+  size_t* budget)
 {
+  if(*budget == 0)
+    return NULL;
+
+  (*budget)--;
+
   switch(ast_id(type))
   {
     case TK_NOMINAL:
     {
       ast_t* copy = ast_dup(type);
-      ast_setid(ast_childidx(copy, 3), TK_CAP_ANY_STAR);
+      type_replace_cap(copy, TK_CAP_ANY_STAR);
       ast_setid(ast_childidx(copy, 4), TK_NONE);
       return copy;
     }
 
     case TK_TYPEALIASREF:
     {
+      if(bucket_visit_has(visit, TK_TYPEALIASREF, type))
+        return NULL;
+
       ast_t* unfolded = typealias_unfold(type);
 
       if(unfolded == NULL)
         return NULL;
 
-      ast_t* copy = with_any_cap(unfolded);
+      bucket_visit_t next = {TK_TYPEALIASREF, type, visit};
+      ast_t* copy = with_any_cap_rec(unfolded, &next, budget);
       ast_free_unattached(unfolded);
       return copy;
     }
@@ -7639,7 +8341,7 @@ static ast_t* with_any_cap(ast_t* type)
       for(ast_t* child = ast_child(type); child != NULL;
         child = ast_sibling(child))
       {
-        ast_t* member = with_any_cap(child);
+        ast_t* member = with_any_cap_rec(child, visit, budget);
 
         if(member == NULL)
         {
@@ -7656,6 +8358,15 @@ static ast_t* with_any_cap(ast_t* type)
     default:
       return NULL;
   }
+}
+
+// A copy of `type` that allows every capability. NULL if `type` has a part
+// other than a named type, outside of type arguments, or exceeds the widen
+// budget.
+static ast_t* with_any_cap(ast_t* type)
+{
+  size_t budget = GUARD_POSSIBLE_WIDEN_BUDGET;
+  return with_any_cap_rec(type, NULL, &budget);
 }
 
 // Add the clause that `sub` is a subtype of `sup`, without regard to their
@@ -7696,7 +8407,7 @@ static void add_same_types(ast_t* a, ast_t* b, guard_parts_t* parts)
     if((ast_id(a_type) == TK_TUPLETYPE) && (ast_id(b_type) == TK_TUPLETYPE))
       add_same_types(a_type, b_type, parts);
     else if((ast_id(a_type) == TK_NOMINAL) && (ast_id(b_type) == TK_NOMINAL) &&
-      (ast_data(a_type) == ast_data(b_type)) &&
+      (ast_data(a_type) != NULL) && (ast_data(a_type) == ast_data(b_type)) &&
       (ast_id((ast_t*)ast_data(a_type)) != TK_INTERFACE))
       add_same_types(ast_childidx(a_type, 2), ast_childidx(b_type, 2), parts);
 
@@ -7765,6 +8476,9 @@ static void add_other_type_clauses(ast_t* type, ast_t* other,
 {
   ast_t* def = (ast_t*)ast_data(other);
 
+  if(def == NULL)
+    return;
+
   if(def == (ast_t*)ast_data(type))
   {
     add_same_typeargs(type, other, parts);
@@ -7776,6 +8490,9 @@ static void add_other_type_clauses(ast_t* type, ast_t* other,
     add_interface_clauses(type, other, parts, opt);
     return;
   }
+
+  if(ast_child(ast_childidx(other, 2)) == NULL)
+    return;
 
   ast_t* list = ast_from(type, TK_PROVIDES);
   subtype_append_provided(type, list, opt);
@@ -7798,113 +8515,3811 @@ static void add_other_type_clauses(ast_t* type, ast_t* other,
   ast_free_unattached(list);
 }
 
-// Whether the compiler can tell that no type arguments let a value have all the
-// types in `so_far`. never_both compares only two types.
-static bool never_all(const possible_result_t* so_far, pass_opt_t* opt)
+static bool has_same_nominal(const ast_vec_t* vec, ast_t* type)
 {
-  const possible_taken_t* concrete = so_far->taken;
+  for(size_t i = 0; i < vec->count; i++)
+  {
+    if(type_assume_same(vec->items[i], type, true))
+      return true;
+  }
 
-  while((concrete != NULL) && !is_concrete_nominal(concrete->entry->t.type))
-    concrete = concrete->next;
+  return false;
+}
 
-  if(concrete == NULL)
+static bool type_mentions_tp_root(ast_t* type, ast_t* root)
+{
+  if((type == NULL) || (root == NULL))
     return false;
 
-  ast_t* type = concrete->entry->t.type;
-  guard_parts_t parts;
-  guard_parts_init(&parts);
+  if(ast_id(type) == TK_TYPEPARAMREF)
+  {
+    ast_t* def = (ast_t*)ast_data(type);
+    return (def != NULL) && (typeparam_root(def) == root);
+  }
+
+  for(ast_t* c = ast_child(type); c != NULL; c = ast_sibling(c))
+  {
+    if(type_mentions_tp_root(c, root))
+      return true;
+  }
+
+  return false;
+}
+
+static bool vec_mentions_tp_root(const ast_vec_t* vec, ast_t* root)
+{
+  for(size_t i = 0; i < vec->count; i++)
+  {
+    if(type_mentions_tp_root(vec->items[i], root))
+      return true;
+  }
+
+  return false;
+}
+
+static int expand_cap_members(token_id cap, token_id eph,
+  cap_member_t out[CAP_MEMBERS_MAX])
+{
+  cap_aliasing(&cap, &eph);
+
+  if(is_cap_star(cap) && (eph != TK_NONE))
+    cap = cap_star_plain(cap);
+
+  int count = cap_members(cap, eph, out);
+
+  for(int i = 0; i < count; i++)
+    cap_aliasing(&out[i].cap, &out[i].eph);
+
+  return count;
+}
+
+static bool cap_members_accept(token_id sub_cap, token_id sub_eph,
+  const cap_member_t* members, int count)
+{
+  for(int i = 0; i < count; i++)
+  {
+    if(is_cap_sub_cap(sub_cap, sub_eph, members[i].cap, members[i].eph))
+      return true;
+  }
+
+  return false;
+}
+
+// Whether an explicit capability on `p->ref` (not wrapped in an outer
+// modifier) rules out every value on `so_far` without expanding `p->def`'s
+// union constraint. Only primitives (always `val`) and actors (never `iso`,
+// `trn`, `val`, `iso^`, or `trn^`) are refuted here; classes and structs can
+// satisfy incompatible capabilities simultaneously via `iso^` or `trn^`.
+static bool param_cap_refutes_branch(const possible_param_t* p,
+  const ast_vec_t* concretes)
+{
+  if(!param_has_active_explicit_cap(p))
+    return false;
+
+  cap_member_t p_members[CAP_MEMBERS_MAX];
+  int p_count = expand_cap_members(type_cap(p->ref), type_eph(p->ref),
+    p_members);
+
+  if(p_count == 0)
+    return false;
+
+  for(size_t i = 0; i < concretes->count; i++)
+  {
+    ast_t* def = (ast_t*)ast_data(concretes->items[i]);
+
+    if(def == NULL)
+      continue;
+
+    if((ast_id(def) == TK_PRIMITIVE) &&
+      !cap_members_accept(TK_VAL, TK_NONE, p_members, p_count))
+      return true;
+
+    // Inside an actor's own methods, `this` can be `ref` or `box` (and
+    // `ref <: box <: tag`), so an actor is only ruled out by capabilities that
+    // exclude `ref` (i.e. `iso`, `trn`, `val`, `iso^`, `trn^`).
+    if((ast_id(def) == TK_ACTOR) &&
+      !cap_members_accept(TK_REF, TK_NONE, p_members, p_count))
+      return true;
+  }
+
+  return false;
+}
+
+// Whether the compiler can tell that no type arguments let a value have all the
+// types in `so_far`. never_both compares only two types.
+static guard_rel_t never_all_ex(const possible_result_t* so_far,
+  bool include_params, size_t* param_dep_depth, pass_opt_t* opt)
+{
+  if(param_dep_depth != NULL)
+    *param_dep_depth = SIZE_MAX;
+
+  const possible_param_t* params = include_params ? so_far->params : NULL;
+
+  if((so_far->taken == NULL) ||
+    ((so_far->taken->next == NULL) && (params == NULL)))
+    return GUARD_REL_NO;
+
+  ast_vec_t concretes;
+  ast_vec_init(&concretes);
 
   for(const possible_taken_t* t = so_far->taken; t != NULL; t = t->next)
   {
-    if(t != concrete)
-      add_other_type_clauses(type, t->entry->t.type, &parts, opt);
+    ast_t* ty = t->entry->t.type;
+
+    if(is_concrete_nominal(ty) && !has_same_nominal(&concretes, ty))
+      ast_vec_push(&concretes, ty);
   }
 
-  // The type argument can be a union that has more types than `type`. So `type`
-  // is on the left.
-  for(const possible_param_t* p = so_far->params; p != NULL; p = p->next)
+  if(concretes.count == 0)
   {
-    ast_vec_push(&parts.subs, with_any_cap(type));
-    ast_vec_push(&parts.sups, case_ref_make(declared_typeparam(p->ref), opt));
+    ast_vec_free(&concretes);
+    return GUARD_REL_NO;
   }
 
-  bool never = parts_rule_each_other_out(parts.subs.items, parts.sups.items,
-    parts.subs.count, NULL, false, opt);
+  // Active explicit-cap params already disable caching at and below `p`
+  // (`all_params_unnarrowed` / `has_explicit_cap`), and frames above `p` have
+  // `cur_depth < p->anc_depth`, so leaving `*param_dep_depth` untouched skips
+  // a redundant `without_params` pass.
+  for(const possible_param_t* p = params; p != NULL; p = p->next)
+  {
+    if(param_cap_refutes_branch(p, &concretes))
+    {
+      ast_vec_free(&concretes);
+      return GUARD_REL_YES;
+    }
+  }
+
+  ast_vec_t others;
+  ast_vec_init(&others);
+
+  for(const possible_taken_t* t = so_far->taken; t != NULL; t = t->next)
+  {
+    ast_t* ty = t->entry->t.type;
+
+    if((ast_id(ty) == TK_NOMINAL) && !is_concrete_nominal(ty) &&
+      !has_same_nominal(&others, ty))
+      ast_vec_push(&others, ty);
+  }
+
+  guard_parts_t parts;
+  guard_parts_init(&parts);
+
+  // Collect clauses against every distinct concrete member on the branch so
+  // the result does not depend on which concrete member was taken first.
+  for(size_t i = 0; i < concretes.count; i++)
+  {
+    ast_t* type = concretes.items[i];
+
+    for(size_t j = i + 1; j < concretes.count; j++)
+      add_other_type_clauses(type, concretes.items[j], &parts, opt);
+
+    for(size_t j = 0; j < others.count; j++)
+      add_other_type_clauses(type, others.items[j], &parts, opt);
+  }
+
+  ast_vec_t param_defs;
+  ast_vec_init(&param_defs);
+  size_t min_used_depth = SIZE_MAX;
+
+  // Only include an outer type parameter when it is narrowed (carrying extra
+  // declared bounds outside the narrowing) or referenced by a collected
+  // branch clause in `parts`. An unnarrowed outer parameter with no cross-type
+  // clause in `parts` already has its current-branch constraint expanded onto
+  // `so_far->taken`, and explicit cap modifiers are checked above.
+  for(const possible_param_t* p = params; p != NULL; p = p->next)
+  {
+    pony_assert(p->def != NULL);
+    ast_t* root = typeparam_root(p->def);
+
+    if((typeparam_parent(p->def) == NULL) &&
+      !vec_mentions_tp_root(&parts.subs, root) &&
+      !vec_mentions_tp_root(&parts.sups, root))
+      continue;
+
+    if(p->anc_depth < min_used_depth)
+      min_used_depth = p->anc_depth;
+
+    ast_t* def = declared_typeparam(p->ref);
+    bool seen = false;
+
+    for(size_t i = 0; i < param_defs.count; i++)
+    {
+      if(param_defs.items[i] == def)
+      {
+        seen = true;
+        break;
+      }
+    }
+
+    if(!seen)
+      ast_vec_push(&param_defs, def);
+  }
+
+  for(size_t i = 0; i < concretes.count; i++)
+  {
+    ast_t* type = concretes.items[i];
+
+    // The type argument can be a union that has more types than `type`. So
+    // `type` is on the left.
+    for(size_t j = 0; j < param_defs.count; j++)
+    {
+      ast_t* any_type = with_any_cap(type);
+
+      if(any_type != NULL)
+      {
+        ast_vec_push(&parts.subs, any_type);
+        ast_vec_push(&parts.sups, case_ref_make(param_defs.items[j], opt));
+
+        if((param_dep_depth != NULL) && (min_used_depth < *param_dep_depth))
+          *param_dep_depth = min_used_depth;
+      }
+    }
+  }
+
+  ast_vec_free(&concretes);
+  ast_vec_free(&others);
+  ast_vec_free(&param_defs);
+
+  if(parts.subs.count == 0)
+  {
+    guard_parts_free(&parts);
+    return GUARD_REL_NO;
+  }
+
+  guard_rel_t never = parts_rule_each_other_out_3val(parts.subs.items,
+    parts.sups.items, parts.subs.count, NULL, false, false, opt);
   guard_parts_free(&parts);
   return never;
 }
 
-static possible_order_t union_order(const guard_possible_check_t* check,
-  ast_t* type)
+typedef struct bucket_memo_t
 {
-  possible_order_t order = POSSIBLE_IRRELEVANT;
+  ast_vec_t tp_done;
+  alias_memo_t* alias_done;
+} bucket_memo_t;
 
-  for(ast_t* m = ast_child(type); m != NULL; m = ast_sibling(m))
-  {
-    if((ast_id(m) != TK_NOMINAL) || is_concrete_nominal(m))
-      return POSSIBLE_CONCRETE;
-
-    if(check->relevant(m, check->arg))
-      order = POSSIBLE_RELEVANT;
-  }
-
-  return order;
+static void bucket_memo_init(bucket_memo_t* memo)
+{
+  ast_vec_init(&memo->tp_done);
+  memo->alias_done = NULL;
 }
 
-static guard_property_t check_possible(const guard_possible_check_t* check,
-  possible_todo_t todo, const possible_result_t* so_far, pass_opt_t* opt);
-
-// Checks a value for each member of the union in `entry`.
-static guard_property_t check_possible_union(
-  const guard_possible_check_t* check, possible_list_t* entry,
-  possible_todo_t todo, const possible_result_t* so_far, pass_opt_t* opt)
+static void bucket_memo_free(bucket_memo_t* memo)
 {
-  for(ast_t* m = ast_child(entry->t.type); m != NULL; m = ast_sibling(m))
-  {
-    possible_list_t next = member_in_place_of(entry, m);
-    todo.types = &next;
-    guard_property_t r = check_possible(check, todo, so_far, opt);
+  ast_vec_free(&memo->tp_done);
+  alias_memo_free(memo->alias_done);
+}
 
-    if(r != GUARD_PROPERTY_HOLDS)
-      return r;
+static bool arm_is_purely_abstract(ast_t* m, const bucket_visit_t* visit,
+  bucket_memo_t memo[2], bool in_param_alias)
+{
+  size_t slot = in_param_alias ? 1 : 0;
+
+  switch(ast_id(m))
+  {
+    case TK_NOMINAL:
+    {
+      if(is_bare_cap_set(m))
+        return true;
+
+      ast_t* def = (ast_t*)ast_data(m);
+      return (def != NULL) && !is_concrete_nominal(m) && !is_bare_nominal(m);
+    }
+
+    case TK_ARROW:
+      return arm_is_purely_abstract(ast_childidx(m, 1), visit, memo,
+        in_param_alias);
+
+    case TK_TYPEALIASREF:
+    {
+      bool is_param = ast_child(ast_childidx(m, 1)) != NULL;
+
+      if(is_param && in_param_alias)
+        return false;
+
+      const void* dummy = NULL;
+
+      if(alias_memo_get(memo[slot].alias_done, m, &dummy))
+        return true;
+
+      if(bucket_visit_has(visit, TK_TYPEALIASREF, m))
+        return false;
+
+      ast_t* unfolded = typealias_unfold(m);
+
+      if(unfolded == NULL)
+        return false;
+
+      bucket_visit_t next = {TK_TYPEALIASREF, m, visit};
+      bool ok = arm_is_purely_abstract(unfolded, &next, memo,
+        in_param_alias || is_param);
+      ast_free_unattached(unfolded);
+
+      if(ok)
+        alias_memo_add(&memo[slot].alias_done, m, NULL);
+
+      return ok;
+    }
+
+    case TK_TYPEPARAMREF:
+    {
+      ast_t* def = (ast_t*)ast_data(m);
+
+      if((def == NULL) || (typeparam_constraint(m) == NULL))
+        return false;
+
+      if(ast_vec_has(&memo[slot].tp_done, def))
+        return true;
+
+      if(bucket_visit_has(visit, TK_TYPEPARAMREF, def))
+        return false;
+
+      bucket_visit_t next = {TK_TYPEPARAMREF, def, visit};
+      bool ok = arm_is_purely_abstract(ast_childidx(def, 1), &next, memo,
+        in_param_alias);
+
+      if(ok)
+        ast_vec_push(&memo[slot].tp_done, def);
+
+      return ok;
+    }
+
+    case TK_UNIONTYPE:
+    case TK_ISECTTYPE:
+    {
+      if(ast_child(m) == NULL)
+        return false;
+
+      for(ast_t* c = ast_child(m); c != NULL; c = ast_sibling(c))
+      {
+        if(!arm_is_purely_abstract(c, visit, memo, in_param_alias))
+          return false;
+      }
+
+      return true;
+    }
+
+    default:
+      return false;
+  }
+}
+
+static bool arm_is_concrete_nominal(ast_t* m, const bucket_visit_t* visit,
+  bool in_param_alias)
+{
+  switch(ast_id(m))
+  {
+    case TK_NOMINAL:
+      return is_concrete_nominal(m);
+
+    case TK_ARROW:
+      return arm_is_concrete_nominal(ast_childidx(m, 1), visit,
+        in_param_alias);
+
+    case TK_TYPEALIASREF:
+    {
+      bool is_param = ast_child(ast_childidx(m, 1)) != NULL;
+
+      if(is_param && in_param_alias)
+        return false;
+
+      if(bucket_visit_has(visit, TK_TYPEALIASREF, m))
+        return false;
+
+      ast_t* unfolded = typealias_unfold(m);
+
+      if(unfolded == NULL)
+        return false;
+
+      bucket_visit_t next = {TK_TYPEALIASREF, m, visit};
+      bool ok = arm_is_concrete_nominal(unfolded, &next,
+        in_param_alias || is_param);
+      ast_free_unattached(unfolded);
+      return ok;
+    }
+
+    default:
+      return false;
+  }
+}
+
+static bool arm_is_relevant(const guard_possible_check_t* check, ast_t* m,
+  const bucket_visit_t* visit, bucket_memo_t memo[2], bool in_param_alias,
+  bool* hit_cycle)
+{
+  size_t slot = in_param_alias ? 1 : 0;
+
+  switch(ast_id(m))
+  {
+    case TK_NOMINAL:
+      return !is_bare_cap_set(m) && check->relevant(m, check->arg);
+
+    case TK_ARROW:
+      return arm_is_relevant(check, ast_childidx(m, 1), visit, memo,
+        in_param_alias, hit_cycle);
+
+    case TK_TYPEALIASREF:
+    {
+      bool is_param = ast_child(ast_childidx(m, 1)) != NULL;
+
+      if(is_param && in_param_alias)
+        return true;
+
+      const void* dummy = NULL;
+
+      if(alias_memo_get(memo[slot].alias_done, m, &dummy))
+        return false;
+
+      if(bucket_visit_has(visit, TK_TYPEALIASREF, m))
+      {
+        *hit_cycle = true;
+        return false;
+      }
+
+      ast_t* unfolded = typealias_unfold(m);
+
+      if(unfolded == NULL)
+        return false;
+
+      bucket_visit_t next = {TK_TYPEALIASREF, m, visit};
+      bool sub_cycle = false;
+      bool rel = arm_is_relevant(check, unfolded, &next, memo,
+        in_param_alias || is_param, &sub_cycle);
+      ast_free_unattached(unfolded);
+      *hit_cycle |= sub_cycle;
+
+      if(!rel && !sub_cycle)
+        alias_memo_add(&memo[slot].alias_done, m, NULL);
+
+      return rel;
+    }
+
+    case TK_TYPEPARAMREF:
+    {
+      ast_t* def = (ast_t*)ast_data(m);
+
+      if((def == NULL) || (typeparam_constraint(m) == NULL))
+        return false;
+
+      if(ast_vec_has(&memo[slot].tp_done, def))
+        return false;
+
+      if(bucket_visit_has(visit, TK_TYPEPARAMREF, def))
+      {
+        *hit_cycle = true;
+        return false;
+      }
+
+      bucket_visit_t next = {TK_TYPEPARAMREF, def, visit};
+      bool sub_cycle = false;
+      bool rel = arm_is_relevant(check, ast_childidx(def, 1), &next, memo,
+        in_param_alias, &sub_cycle);
+      *hit_cycle |= sub_cycle;
+
+      if(!rel && !sub_cycle)
+        ast_vec_push(&memo[slot].tp_done, def);
+
+      return rel;
+    }
+
+    case TK_UNIONTYPE:
+    case TK_ISECTTYPE:
+    {
+      for(ast_t* c = ast_child(m); c != NULL; c = ast_sibling(c))
+      {
+        if(arm_is_relevant(check, c, visit, memo, in_param_alias, hit_cycle))
+          return true;
+      }
+
+      return false;
+    }
+
+    default:
+      return false;
+  }
+}
+
+static possible_order_t classify_union_bucket(
+  const guard_possible_check_t* check, const ast_vec_t* arms)
+{
+  bool all_concrete = arms->count > 0;
+  bool all_abstract = arms->count > 0;
+  bucket_memo_t abs_memo[2];
+  bucket_memo_init(&abs_memo[0]);
+  bucket_memo_init(&abs_memo[1]);
+
+  for(size_t i = 0; (all_concrete || all_abstract) && (i < arms->count); i++)
+  {
+    if(all_concrete)
+    {
+      if(arm_is_concrete_nominal(arms->items[i], NULL, false))
+      {
+        all_abstract = false;
+        continue;
+      }
+
+      all_concrete = false;
+    }
+
+    if(all_abstract &&
+      !arm_is_purely_abstract(arms->items[i], NULL, abs_memo, false))
+      all_abstract = false;
+  }
+
+  bucket_memo_free(&abs_memo[0]);
+  bucket_memo_free(&abs_memo[1]);
+
+  if(all_concrete)
+    return POSSIBLE_ALL_CONCRETE;
+
+  if(!all_abstract)
+    return POSSIBLE_CONCRETE;
+
+  if((check != NULL) && (check->relevant != NULL))
+  {
+    bucket_memo_t rel_memo[2];
+    bucket_memo_init(&rel_memo[0]);
+    bucket_memo_init(&rel_memo[1]);
+
+    for(size_t i = 0; i < arms->count; i++)
+    {
+      bool hit_cycle = false;
+
+      if(arm_is_relevant(check, arms->items[i], NULL, rel_memo, false,
+        &hit_cycle))
+      {
+        bucket_memo_free(&rel_memo[0]);
+        bucket_memo_free(&rel_memo[1]);
+        return POSSIBLE_RELEVANT;
+      }
+    }
+
+    bucket_memo_free(&rel_memo[0]);
+    bucket_memo_free(&rel_memo[1]);
+  }
+
+  return POSSIBLE_IRRELEVANT;
+}
+
+typedef enum canon_frame_kind_t
+{
+  CANON_FRAME_LAMBDA,
+  CANON_FRAME_TP
+} canon_frame_kind_t;
+
+typedef struct canon_memo_entry_t
+{
+  ast_t* def;
+  uint8_t kind_tag;
+  size_t lam_depth;
+  size_t tp_depth;
+  size_t other_outer_depth;
+  ast_t** cycle_defs;
+  size_t cycle_def_count;
+  char digest[33];
+} canon_memo_entry_t;
+
+static size_t canon_memo_hash(canon_memo_entry_t* e)
+{
+  size_t h = ponyint_hash_ptr(e->def);
+  h = ponyint_hash_size(h ^ ((size_t)e->kind_tag * 1315423911u));
+  h = ponyint_hash_size(h ^ (e->lam_depth * 2654435761u));
+  return ponyint_hash_size(h ^ e->tp_depth);
+}
+
+static bool canon_memo_cmp(canon_memo_entry_t* a, canon_memo_entry_t* b)
+{
+  return (a->def == b->def) && (a->kind_tag == b->kind_tag) &&
+    (a->lam_depth == b->lam_depth) && (a->tp_depth == b->tp_depth);
+}
+
+static void canon_memo_entry_free(canon_memo_entry_t* e)
+{
+  if(e->cycle_defs != NULL)
+    ponyint_pool_free_size(e->cycle_def_count * sizeof(ast_t*), e->cycle_defs);
+
+  POOL_FREE(canon_memo_entry_t, e);
+}
+
+DECLARE_HASHMAP(canon_memo_map, canon_memo_map_t, canon_memo_entry_t);
+DEFINE_HASHMAP(canon_memo_map, canon_memo_map_t, canon_memo_entry_t,
+  canon_memo_hash, canon_memo_cmp, canon_memo_entry_free);
+
+typedef struct canon_frame_t
+{
+  canon_frame_kind_t kind;
+  ast_t* def;
+  size_t depth;
+  size_t lam_depth;
+  size_t tp_depth;
+  size_t max_outer;
+  size_t max_outer_lam;
+  size_t max_outer_tp;
+  ast_vec_t cycle_defs;
+  canon_memo_map_t* scoped_memo;
+  struct canon_frame_t* prev;
+} canon_frame_t;
+
+typedef struct canon_key_ctx_t
+{
+  canon_frame_t* frames;
+  canon_memo_map_t** memo;
+  bool strict_identity;
+  bool may_collide;
+  pass_opt_t* opt;
+} canon_key_ctx_t;
+
+static void canon_memo_free(canon_memo_map_t* map)
+{
+  if(map != NULL)
+  {
+    canon_memo_map_destroy(map);
+    POOL_FREE(canon_memo_map_t, map);
+  }
+}
+
+static void ast_vec_add_unique(ast_vec_t* dst, ast_t* item)
+{
+  if(!ast_vec_has(dst, item))
+    ast_vec_push(dst, item);
+}
+
+static bool canon_cycle_conflicts(ast_t* const* cycle_defs, size_t count,
+  const canon_frame_t* top, const canon_frame_t* stop)
+{
+  if(count == 0)
+    return false;
+
+  for(const canon_frame_t* cur = top; (cur != NULL) && (cur != stop);
+    cur = cur->prev)
+  {
+    for(size_t i = 0; i < count; i++)
+    {
+      if(cycle_defs[i] == cur->def)
+        return true;
+    }
+  }
+
+  return false;
+}
+
+static bool canon_memo_get(canon_memo_map_t* map, ast_t* def, uint8_t kind_tag,
+  size_t lam_depth, size_t tp_depth, const canon_frame_t* top,
+  const canon_frame_t* stop, const char** digest_out, size_t* other_outer_out)
+{
+  if(map == NULL)
+    return false;
+
+  canon_memo_entry_t key;
+  memset(&key, 0, sizeof(key));
+  key.def = def;
+  key.kind_tag = kind_tag;
+  key.lam_depth = lam_depth;
+  key.tp_depth = tp_depth;
+  size_t index = HASHMAP_UNKNOWN;
+  canon_memo_entry_t* e = canon_memo_map_get(map, &key, &index);
+
+  if((e == NULL) || canon_cycle_conflicts(e->cycle_defs, e->cycle_def_count,
+    top, stop))
+    return false;
+
+  *digest_out = e->digest;
+  *other_outer_out = e->other_outer_depth;
+  return true;
+}
+
+static void canon_memo_put(canon_memo_map_t** map_ptr, ast_t* def,
+  uint8_t kind_tag, size_t lam_depth, size_t tp_depth,
+  size_t other_outer_depth, const ast_vec_t* cycle_defs,
+  const char digest[33])
+{
+  if(*map_ptr == NULL)
+  {
+    *map_ptr = POOL_ALLOC(canon_memo_map_t);
+    canon_memo_map_init(*map_ptr, 8);
+  }
+
+  canon_memo_entry_t* node = POOL_ALLOC(canon_memo_entry_t);
+  node->def = def;
+  node->kind_tag = kind_tag;
+  node->lam_depth = lam_depth;
+  node->tp_depth = tp_depth;
+  node->other_outer_depth = other_outer_depth;
+  node->cycle_def_count = cycle_defs->count;
+
+  if(cycle_defs->count > 0)
+  {
+    size_t sz = cycle_defs->count * sizeof(ast_t*);
+    node->cycle_defs = (ast_t**)ponyint_pool_alloc_size(sz);
+    memcpy(node->cycle_defs, cycle_defs->items, sz);
+  } else {
+    node->cycle_defs = NULL;
+  }
+
+  memcpy(node->digest, digest, 33);
+  canon_memo_entry_t* prev = canon_memo_map_put(*map_ptr, node);
+
+  if(prev != NULL)
+    canon_memo_entry_free(prev);
+}
+
+static void canon_mark_dep(canon_key_ctx_t* ctx, canon_frame_t* target)
+{
+  for(canon_frame_t* f = ctx->frames; (f != NULL) && (f != target);
+    f = f->prev)
+  {
+    if(target->depth > f->max_outer)
+      f->max_outer = target->depth;
+
+    if((target->kind == CANON_FRAME_LAMBDA) &&
+      (target->depth > f->max_outer_lam))
+      f->max_outer_lam = target->depth;
+    else if((target->kind == CANON_FRAME_TP) &&
+      (target->depth > f->max_outer_tp))
+      f->max_outer_tp = target->depth;
+  }
+}
+
+static canon_frame_t* canon_frame_at_depth(canon_frame_t* start, size_t depth)
+{
+  for(canon_frame_t* f = start; f != NULL; f = f->prev)
+  {
+    if(f->depth == depth)
+      return f;
+  }
+
+  return NULL;
+}
+
+static bool canon_memo_lookup(canon_key_ctx_t* ctx, ast_t* def,
+  uint8_t kind_tag, size_t cur_lam_depth, size_t cur_tp_depth,
+  const char** digest_out)
+{
+  pony_assert(ctx->memo != NULL);
+  size_t other_outer = 0;
+
+  if(canon_memo_get(*ctx->memo, def, kind_tag, 0, 0, ctx->frames, NULL,
+    digest_out, &other_outer))
+    return true;
+
+  for(canon_frame_t* f = ctx->frames; f != NULL; f = f->prev)
+  {
+    if(f->scoped_memo == NULL)
+      continue;
+
+    bool hit = false;
+
+    if(f->kind == CANON_FRAME_LAMBDA)
+    {
+      hit = canon_memo_get(f->scoped_memo, def, kind_tag, cur_lam_depth, 0,
+        ctx->frames, f, digest_out, &other_outer);
+
+      if(!hit && (cur_tp_depth > 0))
+        hit = canon_memo_get(f->scoped_memo, def, kind_tag, cur_lam_depth,
+          cur_tp_depth, ctx->frames, f, digest_out, &other_outer);
+    } else {
+      hit = canon_memo_get(f->scoped_memo, def, kind_tag, 0, cur_tp_depth,
+        ctx->frames, f, digest_out, &other_outer);
+
+      if(!hit && (cur_lam_depth > 0))
+        hit = canon_memo_get(f->scoped_memo, def, kind_tag, cur_lam_depth,
+          cur_tp_depth, ctx->frames, f, digest_out, &other_outer);
+    }
+
+    if(hit)
+    {
+      canon_mark_dep(ctx, f);
+
+      if(other_outer > 0)
+      {
+        canon_frame_t* anc = canon_frame_at_depth(f->prev, other_outer);
+
+        if(anc != NULL)
+          canon_mark_dep(ctx, anc);
+      }
+
+      return true;
+    }
+  }
+
+  return false;
+}
+
+static void canon_memo_store(canon_key_ctx_t* ctx, const canon_frame_t* frame,
+  uint8_t kind_tag, size_t cur_lam_depth, size_t cur_tp_depth,
+  const char digest[33])
+{
+  if(frame->max_outer == 0)
+  {
+    canon_memo_put(ctx->memo, frame->def, kind_tag, 0, 0, 0,
+      &frame->cycle_defs, digest);
+    return;
+  }
+
+  canon_frame_t* owner = canon_frame_at_depth(ctx->frames, frame->max_outer);
+
+  if(owner == NULL)
+    return;
+
+  ast_vec_add_unique(&owner->cycle_defs, frame->def);
+
+  for(size_t i = 0; i < frame->cycle_defs.count; i++)
+    ast_vec_add_unique(&owner->cycle_defs, frame->cycle_defs.items[i]);
+
+  size_t ld = (frame->max_outer_lam > 0) ? cur_lam_depth : 0;
+  size_t td = (frame->max_outer_tp > 0) ? cur_tp_depth : 0;
+  size_t other_outer = (owner->kind == CANON_FRAME_LAMBDA) ?
+    frame->max_outer_tp : frame->max_outer_lam;
+  canon_memo_put(&owner->scoped_memo, frame->def, kind_tag, ld, td,
+    other_outer, &frame->cycle_defs, digest);
+}
+
+static void fnv1a_mix(uint64_t* h, const void* data, size_t len)
+{
+  const uint8_t* p = (const uint8_t*)data;
+
+  for(size_t i = 0; i < len; i++)
+  {
+    *h ^= (uint64_t)p[i];
+    *h *= 1099511628211ULL;
+  }
+}
+
+static void fnv1a_mix_u32_le(uint64_t* h, uint32_t v)
+{
+  uint8_t b[4] = {(uint8_t)v, (uint8_t)(v >> 8), (uint8_t)(v >> 16),
+    (uint8_t)(v >> 24)};
+  fnv1a_mix(h, b, sizeof(b));
+}
+
+static void fnv1a_mix_u64_le(uint64_t* h, uint64_t v)
+{
+  uint8_t b[8] = {(uint8_t)v, (uint8_t)(v >> 8), (uint8_t)(v >> 16),
+    (uint8_t)(v >> 24), (uint8_t)(v >> 32), (uint8_t)(v >> 40),
+    (uint8_t)(v >> 48), (uint8_t)(v >> 56)};
+  fnv1a_mix(h, b, sizeof(b));
+}
+
+static void fnv1a_128_digest(const char* s, size_t len, char out[33])
+{
+  uint64_t h1 = 14695981039346656037ULL;
+  uint64_t h2 = 0x9e3779b97f4a7c15ULL;
+
+  for(size_t i = 0; i < len; i++)
+  {
+    uint8_t b = (uint8_t)s[i];
+    h1 ^= (uint64_t)b;
+    h1 *= 1099511628211ULL;
+    h2 ^= (uint64_t)(b ^ 0x5a);
+    h2 *= 1099511628211ULL;
+  }
+
+  snprintf(out, 33, "%016" PRIx64 "%016" PRIx64, h1, h2);
+}
+
+static void hash_ast_body(ast_t* node, uint64_t* h)
+{
+  fnv1a_mix_u32_le(h, (uint32_t)ast_id(node));
+
+  switch(ast_id(node))
+  {
+    case TK_ID:
+    {
+      const char* s = ast_name(node);
+
+      if(s != NULL)
+      {
+        if(s[0] == '$')
+          fnv1a_mix(h, "$HYG", 5);
+        else
+          fnv1a_mix(h, s, strlen(s) + 1);
+      }
+      break;
+    }
+
+    case TK_STRING:
+    {
+      const char* s = ast_name(node);
+      size_t len = (s != NULL) ? ast_name_len(node) : 0;
+      fnv1a_mix_u64_le(h, (uint64_t)len);
+
+      if(len > 0)
+        fnv1a_mix(h, s, len);
+
+      break;
+    }
+
+    case TK_INT:
+    {
+      lexint_t* v = ast_int(node);
+      fnv1a_mix_u64_le(h, v->low);
+      fnv1a_mix_u64_le(h, v->high);
+      break;
+    }
+
+    case TK_FLOAT:
+    {
+      double d = ast_float(node);
+      uint64_t bits = 0;
+      memcpy(&bits, &d, sizeof(bits));
+      fnv1a_mix_u64_le(h, bits);
+      break;
+    }
+
+    default: {}
+  }
+
+  for(ast_t* c = ast_child(node); c != NULL; c = ast_sibling(c))
+    hash_ast_body(c, h);
+
+  uint8_t end_mark = 0xff;
+  fnv1a_mix(h, &end_mark, 1);
+}
+
+static int compare_cstr_ptrs(const void* a, const void* b)
+{
+  return strcmp(*(const char* const*)a, *(const char* const*)b);
+}
+
+static void print_normalized_module(printbuf_t* buf, ast_t* node)
+{
+  ast_t* module = ast_nearest(node, TK_MODULE);
+
+  if(module == NULL)
+  {
+    printbuf(buf, "$NOMOD");
+    return;
+  }
+
+  size_t load_idx = module_load_index(module);
+
+  if(load_idx == 0)
+  {
+    printbuf(buf, "$BUILTIN");
+    return;
+  }
+
+  if(load_idx == 1)
+  {
+    printbuf(buf, "$MAIN");
+    return;
+  }
+
+  const char* qname = module_qualified_name(module);
+
+  if(qname == NULL)
+  {
+    printbuf(buf, "$NOMOD");
+    return;
+  }
+
+  // Strip the main package's directory basename prefix when present so
+  // relative sub-packages stay independent of the checkout directory name.
+  ast_t* prog = ast_parent(module);
+
+  if((prog != NULL) && (ast_id(prog) == TK_PROGRAM))
+  {
+    ast_t* main_mod = NULL;
+
+    for(ast_t* m = ast_child(prog); m != NULL; m = ast_sibling(m))
+    {
+      if((ast_id(m) == TK_MODULE) && (module_load_index(m) == 1))
+      {
+        main_mod = m;
+        break;
+      }
+    }
+
+    if(main_mod != NULL)
+    {
+      const char* main_q = module_qualified_name(main_mod);
+
+      if(main_q != NULL)
+      {
+        size_t main_len = strlen(main_q);
+
+        if((main_len > 0) && (strncmp(qname, main_q, main_len) == 0) &&
+          ((qname[main_len] == '/') || (qname[main_len] == '\\')))
+        {
+          printbuf(buf, "$MAIN");
+          qname += main_len;
+        }
+      }
+    }
+  }
+
+  size_t start = buf->offset;
+  printbuf(buf, "%s", qname);
+
+  for(size_t i = start; i < buf->offset; i++)
+  {
+    if(buf->m[i] == '\\')
+      buf->m[i] = '/';
+  }
+
+  printbuf(buf, ":%zu", load_idx);
+}
+
+static void canonical_type_key(ast_t* type, printbuf_t* buf,
+  canon_key_ctx_t* ctx);
+
+static void canonical_cap_key(ast_t* type, printbuf_t* buf)
+{
+  printbuf(buf, ":%d:%d:%d:%d:%d:%d", (int)type_is_instance(type),
+    (ast_id(type) == TK_TYPEPARAMREF) ?
+      (is_pending_alias_capset(type) ? 1 : 0) : 0,
+    (int)type_cap(type), (int)type_eph(type), (int)type_start_cap(type),
+    (int)type_start_eph(type));
+  ast_t* cap = (ast_id(type) == TK_NOMINAL) ? ast_childidx(type, 3) :
+    ast_childidx(type, 1);
+
+  for(ast_t* e = ast_child(cap); e != NULL; e = ast_sibling(e))
+  {
+    char ebuf[128];
+    cap_entry_snprint(ebuf, sizeof(ebuf), e);
+    printbuf(buf, "/%s", ebuf);
+  }
+}
+
+static void canonical_anon_entity_key(ast_t* def, ast_t* nominal,
+  ast_t* typeargs, bool bare, printbuf_t* buf, canon_key_ctx_t* ctx);
+
+static bool is_anon_entity_def(ast_t* def)
+{
+  if(def == NULL)
+    return false;
+
+  switch(ast_id(def))
+  {
+    case TK_INTERFACE:
+    case TK_CLASS:
+    case TK_PRIMITIVE:
+    case TK_ACTOR:
+    case TK_STRUCT:
+    {
+      const char* name = ast_name(ast_child(def));
+      return (name != NULL) && (name[0] == '$');
+    }
+
+    default:
+      return false;
+  }
+}
+
+static bool is_pure_anon_interface(ast_t* def)
+{
+  if((def == NULL) || (ast_id(def) != TK_INTERFACE) || !is_anon_entity_def(def))
+    return false;
+
+  ast_t* members = ast_childidx(def, 4);
+
+  if(members == NULL)
+    return true;
+
+  for(ast_t* m = ast_child(members); m != NULL; m = ast_sibling(m))
+  {
+    if(ast_id(m) == TK_METHODGROUP)
+    {
+      for(ast_t* item = ast_child(m); item != NULL; item = ast_sibling(item))
+      {
+        ast_t* body = ast_childidx(item, 7);
+
+        if((body != NULL) && (ast_id(body) != TK_NONE))
+          return false;
+      }
+    } else if((ast_id(m) == TK_FUN) || (ast_id(m) == TK_BE) ||
+      (ast_id(m) == TK_NEW)) {
+      ast_t* body = ast_childidx(m, 7);
+
+      if((body != NULL) && (ast_id(body) != TK_NONE))
+        return false;
+    } else {
+      return false;
+    }
+  }
+
+  return true;
+}
+
+static void print_entity_owner_identity(printbuf_t* buf, ast_t* node,
+  canon_key_ctx_t* ctx)
+{
+  for(ast_t* p = node; p != NULL; p = ast_parent(p))
+  {
+    switch(ast_id(p))
+    {
+      case TK_FUN:
+      case TK_BE:
+      case TK_NEW:
+      {
+        ast_t* method_name = ast_childidx(p, 1);
+        ast_t* parent = ast_parent(p);
+        print_entity_owner_identity(buf, parent, ctx);
+        printbuf(buf, ".%s",
+          (method_name != NULL) ? ast_name(method_name) : "");
+
+        if((parent != NULL) && (ast_id(parent) == TK_METHODGROUP))
+          printbuf(buf, ":%zu", ast_index(p));
+
+        return;
+      }
+
+      case TK_CLASS:
+      case TK_ACTOR:
+      case TK_PRIMITIVE:
+      case TK_STRUCT:
+      case TK_TRAIT:
+      case TK_INTERFACE:
+      case TK_TYPE:
+      {
+        if(is_anon_entity_def(p))
+        {
+          canonical_anon_entity_key(p, NULL, NULL, is_bare_def(p), buf, ctx);
+          return;
+        }
+
+        ast_t* name = ast_child(p);
+        print_normalized_module(buf, p);
+        printbuf(buf, "::%s", (name != NULL) ? ast_name(name) : "");
+        return;
+      }
+
+      default: {}
+    }
+  }
+
+  if(!ctx->strict_identity)
+    ctx->may_collide = true;
+
+  printbuf(buf, "$NOOWNER");
+}
+
+static void collect_flat_children(ast_t* type, token_id kind, ast_vec_t* out)
+{
+  if(ast_id(type) == kind)
+  {
+    for(ast_t* c = ast_child(type); c != NULL; c = ast_sibling(c))
+      collect_flat_children(c, kind, out);
+
+    return;
+  }
+
+  ast_vec_push(out, type);
+}
+
+static void canonical_sorted_types_key(ast_t** items, size_t count,
+  const char* open, const char* sep, const char* close, bool dedup,
+  printbuf_t* buf, canon_key_ctx_t* ctx)
+{
+  printbuf_t** child_bufs = (count > 0) ?
+    (printbuf_t**)ponyint_pool_alloc_size(count * sizeof(printbuf_t*)) : NULL;
+  const char** keys = (count > 0) ?
+    (const char**)ponyint_pool_alloc_size(count * sizeof(const char*)) : NULL;
+
+  for(size_t i = 0; i < count; i++)
+  {
+    child_bufs[i] = printbuf_new();
+    canonical_type_key(items[i], child_bufs[i], ctx);
+    keys[i] = child_bufs[i]->m;
+  }
+
+  if(count > 1)
+    qsort(keys, count, sizeof(const char*), compare_cstr_ptrs);
+
+  printbuf(buf, "%s", open);
+  bool first = true;
+
+  for(size_t i = 0; i < count; i++)
+  {
+    if(dedup && (i > 0) && (strcmp(keys[i - 1], keys[i]) == 0))
+      continue;
+
+    printbuf(buf, "%s%s", first ? "" : sep, keys[i]);
+    first = false;
+  }
+
+  printbuf(buf, "%s", close);
+
+  for(size_t i = 0; i < count; i++)
+    printbuf_free(child_bufs[i]);
+
+  if(count > 0)
+  {
+    ponyint_pool_free_size(count * sizeof(printbuf_t*), child_bufs);
+    ponyint_pool_free_size(count * sizeof(const char*), keys);
+  }
+}
+
+static void canonical_typeargs_key(ast_t* typeargs, printbuf_t* buf,
+  canon_key_ctx_t* ctx)
+{
+  if((typeargs == NULL) || (ast_id(typeargs) != TK_TYPEARGS))
+    return;
+
+  printbuf(buf, "[");
+  bool first = true;
+
+  for(ast_t* arg = ast_child(typeargs); arg != NULL; arg = ast_sibling(arg))
+  {
+    if(!first)
+      printbuf(buf, ",");
+
+    first = false;
+    canonical_type_key(arg, buf, ctx);
+  }
+
+  printbuf(buf, "]");
+}
+
+static void canonical_typeparams_key(ast_t* typeparams, printbuf_t* buf,
+  canon_key_ctx_t* ctx)
+{
+  if((typeparams == NULL) || (ast_id(typeparams) != TK_TYPEPARAMS))
+    return;
+
+  printbuf(buf, "[");
+  bool first = true;
+
+  for(ast_t* tp = ast_child(typeparams); tp != NULL; tp = ast_sibling(tp))
+  {
+    if(!first)
+      printbuf(buf, ",");
+
+    first = false;
+    ast_t* constraint = ast_childidx(tp, 1);
+    ast_t* defarg = ast_childidx(tp, 2);
+
+    if(constraint != NULL)
+      canonical_type_key(constraint, buf, ctx);
+
+    if((defarg != NULL) && (ast_id(defarg) != TK_NONE))
+    {
+      printbuf(buf, "=");
+      canonical_type_key(defarg, buf, ctx);
+    }
+  }
+
+  printbuf(buf, "]");
+}
+
+static void canonical_guard_key(ast_t* guard, printbuf_t* buf,
+  canon_key_ctx_t* ctx)
+{
+  if((guard == NULL) || (ast_id(guard) == TK_NONE))
+    return;
+
+  switch(ast_id(guard))
+  {
+    case TK_IFTYPEGUARD:
+    {
+      printbuf(buf, "G(");
+      canonical_type_key(ast_child(guard), buf, ctx);
+      printbuf(buf, "<:");
+      canonical_type_key(ast_childidx(guard, 1), buf, ctx);
+      printbuf(buf, ")");
+      return;
+    }
+
+    case TK_IFTYPEGUARD_AND:
+    case TK_IFTYPEGUARD_OR:
+    {
+      size_t count = ast_childcount(guard);
+      printbuf_t** child_bufs = (count > 0) ?
+        (printbuf_t**)ponyint_pool_alloc_size(count * sizeof(printbuf_t*)) :
+        NULL;
+      const char** keys = (count > 0) ?
+        (const char**)ponyint_pool_alloc_size(count * sizeof(const char*)) :
+        NULL;
+      size_t idx = 0;
+
+      for(ast_t* c = ast_child(guard); c != NULL; c = ast_sibling(c), idx++)
+      {
+        child_bufs[idx] = printbuf_new();
+        canonical_guard_key(c, child_bufs[idx], ctx);
+        keys[idx] = child_bufs[idx]->m;
+      }
+
+      if(count > 1)
+        qsort(keys, count, sizeof(const char*), compare_cstr_ptrs);
+
+      printbuf(buf, "%s",
+        (ast_id(guard) == TK_IFTYPEGUARD_AND) ? "G&(" : "G|(");
+
+      for(size_t i = 0; i < count; i++)
+        printbuf(buf, "%s%s", (i > 0) ? "," : "", keys[i]);
+
+      printbuf(buf, ")");
+
+      for(size_t i = 0; i < count; i++)
+        printbuf_free(child_bufs[i]);
+
+      if(count > 0)
+      {
+        ponyint_pool_free_size(count * sizeof(printbuf_t*), child_bufs);
+        ponyint_pool_free_size(count * sizeof(const char*), keys);
+      }
+
+      return;
+    }
+
+    default:
+      printbuf(buf, "G%d", (int)ast_id(guard));
+      return;
+  }
+}
+
+static void canonical_lambda_method_key(ast_t* method, bool hash_body,
+  printbuf_t* buf, canon_key_ctx_t* ctx)
+{
+  AST_GET_CHILDREN(method, cap, id, typeparams, params, result, guard, error,
+    body);
+  bool is_noalloc = (ctx->opt != NULL) &&
+    ast_has_annotation(method, "noalloc", ctx->opt->strtab);
+  printbuf(buf, "%d:%d:%d:%s(", (int)ast_id(method), (int)ast_id(cap),
+    is_noalloc ? 1 : 0, (id != NULL) ? ast_name(id) : "");
+  canonical_typeparams_key(typeparams, buf, ctx);
+
+  if((params != NULL) && (ast_id(params) == TK_PARAMS))
+  {
+    bool first = true;
+
+    for(ast_t* p = ast_child(params); p != NULL; p = ast_sibling(p))
+    {
+      if(!first)
+        printbuf(buf, ",");
+
+      first = false;
+      canonical_type_key(ast_childidx(p, 1), buf, ctx);
+      ast_t* defval = ast_childidx(p, 2);
+
+      if((defval != NULL) && (ast_id(defval) != TK_NONE))
+        printbuf(buf, "=1");
+    }
+  }
+
+  printbuf(buf, "):");
+  canonical_type_key(result, buf, ctx);
+
+  if((guard != NULL) && (ast_id(guard) != TK_NONE))
+  {
+    printbuf(buf, ":");
+    canonical_guard_key(guard, buf, ctx);
+  }
+
+  printbuf(buf, ":%d", (error != NULL) ? (int)ast_id(error) : 0);
+
+  if(hash_body && (body != NULL) && (ast_id(body) != TK_NONE))
+  {
+    uint64_t bh = 14695981039346656037ULL;
+    hash_ast_body(body, &bh);
+    printbuf(buf, ":B%016" PRIx64, bh);
+  }
+}
+
+static void collect_anon_members(ast_t* members, ast_vec_t* out)
+{
+  for(ast_t* m = ast_child(members); m != NULL; m = ast_sibling(m))
+  {
+    if(ast_id(m) == TK_METHODGROUP)
+    {
+      for(ast_t* item = ast_child(m); item != NULL; item = ast_sibling(item))
+        ast_vec_push(out, item);
+    } else {
+      switch(ast_id(m))
+      {
+        case TK_FUN:
+        case TK_BE:
+        case TK_NEW:
+        case TK_FVAR:
+        case TK_FLET:
+        case TK_EMBED:
+          ast_vec_push(out, m);
+          break;
+
+        default: {}
+      }
+    }
+  }
+}
+
+static void canonical_anon_entity_body(ast_t* def, bool pure_iface,
+  bool bare, printbuf_t* buf, canon_key_ctx_t* ctx)
+{
+  bool is_addressof = (ctx->opt != NULL) &&
+    ast_has_annotation(def, ADDRESSOF_TYPE_ANNOTATION, ctx->opt->strtab);
+  printbuf(buf, "$ANON:%d:%d:%d:", (int)ast_id(def), bare ? 1 : 0,
+    is_addressof ? 1 : 0);
+  canonical_typeparams_key(ast_childidx(def, 1), buf, ctx);
+
+  ast_t* provides = ast_childidx(def, 3);
+
+  if((provides != NULL) && (ast_id(provides) == TK_PROVIDES))
+  {
+    ast_vec_t provs;
+    ast_vec_init(&provs);
+
+    for(ast_t* p = ast_child(provides); p != NULL; p = ast_sibling(p))
+      ast_vec_push(&provs, p);
+
+    canonical_sorted_types_key(provs.items, provs.count, "{P:", ",", "}", true,
+      buf, ctx);
+    ast_vec_free(&provs);
+  }
+
+  ast_t* members = ast_childidx(def, 4);
+
+  if(members != NULL)
+  {
+    ast_vec_t items;
+    ast_vec_init(&items);
+    collect_anon_members(members, &items);
+
+    if(items.count > 0)
+    {
+      size_t count = items.count;
+      printbuf_t** m_bufs = (printbuf_t**)ponyint_pool_alloc_size(
+        count * sizeof(printbuf_t*));
+      const char** m_keys = (const char**)ponyint_pool_alloc_size(
+        count * sizeof(const char*));
+
+      for(size_t i = 0; i < count; i++)
+      {
+        ast_t* item = items.items[i];
+        m_bufs[i] = printbuf_new();
+
+        switch(ast_id(item))
+        {
+          case TK_FUN:
+          case TK_BE:
+          case TK_NEW:
+            canonical_lambda_method_key(item, !pure_iface, m_bufs[i], ctx);
+            break;
+
+          case TK_FVAR:
+          case TK_FLET:
+          case TK_EMBED:
+            printbuf(m_bufs[i], "%d:%s:", (int)ast_id(item),
+              ast_name(ast_child(item)));
+            canonical_type_key(ast_childidx(item, 1), m_bufs[i], ctx);
+            break;
+
+          default: {}
+        }
+
+        m_keys[i] = m_bufs[i]->m;
+      }
+
+      if(count > 1)
+        qsort(m_keys, count, sizeof(const char*), compare_cstr_ptrs);
+
+      for(size_t i = 0; i < count; i++)
+        printbuf(buf, "%s%s", (i > 0) ? ";" : "", m_keys[i]);
+
+      for(size_t i = 0; i < count; i++)
+        printbuf_free(m_bufs[i]);
+
+      ponyint_pool_free_size(count * sizeof(printbuf_t*), m_bufs);
+      ponyint_pool_free_size(count * sizeof(const char*), m_keys);
+    }
+
+    ast_vec_free(&items);
+  }
+}
+
+// Anonymous entities (desugared lambda interfaces, object/lambda literal
+// classes, etc.) receive sequential `$N` hygienic IDs in written order
+// (sugar.c / lambda.c). Key them by structure and de Bruijn binder depth.
+static void canonical_anon_entity_key(ast_t* def, ast_t* nominal,
+  ast_t* typeargs, bool bare, printbuf_t* buf, canon_key_ctx_t* ctx)
+{
+  if(ctx->strict_identity)
+  {
+    const char* dname = ast_name(ast_child(def));
+    printbuf(buf, "$DEF:");
+    print_normalized_module(buf, def);
+    printbuf(buf, "::%s", (dname != NULL) ? dname : "");
+    canonical_typeargs_key(typeargs, buf, ctx);
+
+    if(nominal != NULL)
+      canonical_cap_key(nominal, buf);
+
+    return;
+  }
+
+  ctx->may_collide = true;
+
+  size_t depth = 0;
+
+  for(canon_frame_t* f = ctx->frames; f != NULL; f = f->prev)
+  {
+    if(f->kind != CANON_FRAME_LAMBDA)
+      continue;
+
+    if(f->def == def)
+    {
+      canon_mark_dep(ctx, f);
+      printbuf(buf, "$ANONREC:%zu", depth);
+      canonical_typeargs_key(typeargs, buf, ctx);
+
+      if(nominal != NULL)
+        canonical_cap_key(nominal, buf);
+
+      return;
+    }
+
+    depth++;
+  }
+
+  uint8_t kind_tag = bare ? 1 : 0;
+  size_t my_depth = (ctx->frames != NULL) ? (ctx->frames->depth + 1) : 1;
+  size_t my_lam_depth = (ctx->frames != NULL) ?
+    (ctx->frames->lam_depth + 1) : 1;
+  size_t my_tp_depth = (ctx->frames != NULL) ? ctx->frames->tp_depth : 0;
+  const char* cached_dig = NULL;
+
+  if(canon_memo_lookup(ctx, def, kind_tag, my_lam_depth, my_tp_depth,
+    &cached_dig))
+  {
+    printbuf(buf, "$ANONH:%d:%s", bare ? 1 : 0, cached_dig);
+    canonical_typeargs_key(typeargs, buf, ctx);
+
+    if(nominal != NULL)
+      canonical_cap_key(nominal, buf);
+
+    return;
+  }
+
+  canon_frame_t frame;
+  memset(&frame, 0, sizeof(frame));
+  frame.kind = CANON_FRAME_LAMBDA;
+  frame.def = def;
+  frame.depth = my_depth;
+  frame.lam_depth = my_lam_depth;
+  frame.tp_depth = my_tp_depth;
+  ast_vec_init(&frame.cycle_defs);
+  frame.prev = ctx->frames;
+  printbuf_t* sub = printbuf_new();
+  canon_key_ctx_t sub_ctx = {&frame, ctx->memo, ctx->strict_identity, false,
+    ctx->opt};
+  bool pure_iface = is_pure_anon_interface(def);
+  canonical_anon_entity_body(def, pure_iface, bare, sub, &sub_ctx);
+  canon_memo_free(frame.scoped_memo);
+
+  char dig[33];
+  fnv1a_128_digest(sub->m, sub->offset, dig);
+  canon_memo_store(ctx, &frame, kind_tag, my_lam_depth, my_tp_depth, dig);
+  ast_vec_free(&frame.cycle_defs);
+
+  printbuf(buf, "$ANONH:%d:%s", bare ? 1 : 0, dig);
+  printbuf_free(sub);
+  canonical_typeargs_key(typeargs, buf, ctx);
+
+  if(nominal != NULL)
+    canonical_cap_key(nominal, buf);
+}
+
+static void canonical_arrow_ctx_slot(ast_t* slot, printbuf_t* buf,
+  canon_key_ctx_t* ctx)
+{
+  if((slot == NULL) || (ast_id(slot) == TK_NONE))
+  {
+    printbuf(buf, ":0");
+    return;
+  }
+
+  printbuf(buf, ":1{");
+  canonical_type_key(slot, buf, ctx);
+  printbuf(buf, "}");
+}
+
+static void canonical_typeparam_def_key(ast_t* def, printbuf_t* buf,
+  canon_key_ctx_t* ctx)
+{
+  if(def == NULL)
+  {
+    if(!ctx->strict_identity)
+      ctx->may_collide = true;
+
+    printbuf(buf, "$TP:NULL");
+    return;
+  }
+
+  ast_t* root = typeparam_root(def);
+  ast_t* root_parent = ast_parent(root);
+  bool matched_lambda = false;
+  size_t depth = 0;
+
+  for(canon_frame_t* f = ctx->frames; f != NULL; f = f->prev)
+  {
+    if(f->kind != CANON_FRAME_LAMBDA)
+      continue;
+
+    if((root_parent != NULL) && (root_parent == ast_childidx(f->def, 1)))
+    {
+      canon_mark_dep(ctx, f);
+      printbuf(buf, "$LTP:%zu:%zu", depth, ast_index(root));
+      matched_lambda = true;
+      break;
+    }
+
+    if((root_parent != NULL) && (ast_id(root_parent) == TK_TYPEPARAMS))
+    {
+      ast_t* m = ast_parent(root_parent);
+
+      if((m != NULL) && ((ast_id(m) == TK_FUN) || (ast_id(m) == TK_BE) ||
+        (ast_id(m) == TK_NEW)) &&
+        (ast_nearest(m, ast_id(f->def)) == f->def))
+      {
+        canon_mark_dep(ctx, f);
+        printbuf(buf, "$LMTP:%zu:%zu", depth, ast_index(root));
+        matched_lambda = true;
+        break;
+      }
+    }
+
+    depth++;
+  }
+
+  if(!matched_lambda)
+  {
+    if(root_parent == NULL)
+    {
+      ast_t* origin = program_alpha_origin(root);
+
+      if(origin != NULL)
+      {
+        printbuf(buf, "$ALPHA:");
+        print_entity_owner_identity(buf, origin, ctx);
+        printbuf(buf, ":%zu", program_alpha_index(root));
+      } else {
+        const char* rname = ast_name(ast_child(root));
+        printbuf(buf, "$ALPHA:%s", (rname != NULL) ? rname : "");
+      }
+    } else {
+      printbuf(buf, "$TP:");
+      print_entity_owner_identity(buf, root_parent, ctx);
+      printbuf(buf, ":%s:%zu", ast_name(ast_child(root)), ast_index(root));
+    }
+  }
+
+  // Distinguish iftype-narrowed definitions (and detached alpha params
+  // without an origin) by encoding their constraint.
+  bool need_constraint = (def != root) ||
+    ((!matched_lambda) && (root_parent == NULL) &&
+      (program_alpha_origin(root) == NULL));
+
+  if(!need_constraint)
+    return;
+
+  size_t tp_depth = 0;
+
+  for(canon_frame_t* f = ctx->frames; f != NULL; f = f->prev)
+  {
+    if(f->kind != CANON_FRAME_TP)
+      continue;
+
+    if(f->def == def)
+    {
+      canon_mark_dep(ctx, f);
+      printbuf(buf, "~$TPREC:%zu", tp_depth);
+      return;
+    }
+
+    tp_depth++;
+  }
+
+  size_t my_depth = (ctx->frames != NULL) ? (ctx->frames->depth + 1) : 1;
+  size_t my_lam_depth = (ctx->frames != NULL) ? ctx->frames->lam_depth : 0;
+  size_t my_tp_depth = (ctx->frames != NULL) ? (ctx->frames->tp_depth + 1) : 1;
+  const char* cached_dig = NULL;
+
+  if(ctx->strict_identity)
+    printbuf(buf, "~D:%zu:%zu", ast_line(def), ast_pos(def));
+  else
+    ctx->may_collide = true;
+
+  if(canon_memo_lookup(ctx, def, 2, my_lam_depth, my_tp_depth, &cached_dig))
+  {
+    printbuf(buf, "~H:%s", cached_dig);
+    return;
+  }
+
+  canon_frame_t tp_frame;
+  memset(&tp_frame, 0, sizeof(tp_frame));
+  tp_frame.kind = CANON_FRAME_TP;
+  tp_frame.def = def;
+  tp_frame.depth = my_depth;
+  tp_frame.lam_depth = my_lam_depth;
+  tp_frame.tp_depth = my_tp_depth;
+  ast_vec_init(&tp_frame.cycle_defs);
+  tp_frame.prev = ctx->frames;
+  printbuf_t* sub = printbuf_new();
+  canon_key_ctx_t sub_ctx = {&tp_frame, ctx->memo, ctx->strict_identity, false,
+    ctx->opt};
+  canonical_type_key(ast_childidx(def, 1), sub, &sub_ctx);
+  canon_memo_free(tp_frame.scoped_memo);
+
+  char dig[33];
+  fnv1a_128_digest(sub->m, sub->offset, dig);
+  canon_memo_store(ctx, &tp_frame, 2, my_lam_depth, my_tp_depth, dig);
+  ast_vec_free(&tp_frame.cycle_defs);
+
+  printbuf(buf, "~H:%s", dig);
+  printbuf_free(sub);
+}
+
+static void canonical_arrow_key(ast_t* type, ast_t* right, printbuf_t* buf,
+  canon_key_ctx_t* ctx)
+{
+  ast_t* left = ast_child(type);
+  printbuf(buf, "(");
+  canonical_type_key(left, buf, ctx);
+  printbuf(buf, "->");
+
+  if(right != NULL)
+    canonical_type_key(right, buf, ctx);
+
+  printbuf(buf, "#");
+
+  cap_eph_op_t ops[2];
+  size_t op_count = arrow_mods_ops(type, ops);
+  printbuf(buf, "%zu", op_count);
+
+  for(size_t i = 0; i < op_count; i++)
+    printbuf(buf, ":%u", (unsigned)ops[i]);
+
+  ast_t* ctx_ast = ast_arrow_view_ctx(type);
+
+  if(ctx_ast == NULL)
+  {
+    printbuf(buf, ":0)");
+    return;
+  }
+
+  printbuf(buf, ":1");
+  ast_t* leaf = ast_child(ctx_ast);
+  canonical_arrow_ctx_slot(leaf, buf, ctx);
+  printbuf(buf, ":%zu", ast_childcount(ctx_ast) - 1);
+
+  for(ast_t* seg = ast_sibling(leaf); seg != NULL; seg = ast_sibling(seg))
+  {
+    ast_t* gate = ast_child(seg);
+    ast_t* sibs = ast_sibling(gate);
+    canonical_arrow_ctx_slot(gate, buf, ctx);
+
+    if(ast_id(sibs) != TK_VIEWSIBS)
+    {
+      printbuf(buf, ":0");
+      continue;
+    }
+
+    ast_vec_t sib_vec;
+    ast_vec_init(&sib_vec);
+
+    for(ast_t* sib = ast_child(sibs); sib != NULL; sib = ast_sibling(sib))
+      ast_vec_push(&sib_vec, sib);
+
+    printbuf(buf, ":1");
+    canonical_sorted_types_key(sib_vec.items, sib_vec.count, "{", ",", "}",
+      true, buf, ctx);
+    ast_vec_free(&sib_vec);
+  }
+
+  printbuf(buf, ")");
+}
+
+static void canonical_type_key(ast_t* type, printbuf_t* buf,
+  canon_key_ctx_t* ctx)
+{
+  if(type == NULL)
+  {
+    printbuf(buf, "$NULL");
+    return;
+  }
+
+  switch(ast_id(type))
+  {
+    case TK_UNIONTYPE:
+    case TK_ISECTTYPE:
+    {
+      token_id kind = ast_id(type);
+      ast_vec_t children;
+      ast_vec_init(&children);
+      collect_flat_children(type, kind, &children);
+      canonical_sorted_types_key(children.items, children.count,
+        (kind == TK_UNIONTYPE) ? "(|" : "(&",
+        (kind == TK_UNIONTYPE) ? "|" : "&", ")", true, buf, ctx);
+      ast_vec_free(&children);
+      return;
+    }
+
+    case TK_TUPLETYPE:
+    {
+      printbuf(buf, "(");
+      bool first = true;
+
+      for(ast_t* c = ast_child(type); c != NULL; c = ast_sibling(c))
+      {
+        if(!first)
+          printbuf(buf, ",");
+
+        first = false;
+        canonical_type_key(c, buf, ctx);
+      }
+
+      printbuf(buf, ")");
+      return;
+    }
+
+    case TK_NOMINAL:
+    {
+      ast_t* typeargs = ast_childidx(type, 2);
+
+      if(is_bare_cap_set(type))
+      {
+        printbuf(buf, "$CAPSET");
+        canonical_cap_key(type, buf);
+        return;
+      }
+
+      ast_t* def = (ast_t*)ast_data(type);
+
+      if(def == NULL)
+      {
+        if(ctx->strict_identity)
+          printbuf(buf, "$UNRESOLVED@%zu:%zu:", ast_line(type), ast_pos(type));
+        else
+          ctx->may_collide = true;
+
+        printbuf(buf, "$UNRESOLVED:");
+        ast_print_type_to(buf, type);
+        return;
+      }
+
+      if(is_anon_entity_def(def))
+      {
+        canonical_anon_entity_key(def, type, typeargs, is_bare_nominal(type),
+          buf, ctx);
+        return;
+      }
+
+      const char* name = ast_name(ast_child(def));
+      print_normalized_module(buf, def);
+      printbuf(buf, "::%s", (name != NULL) ? name : "");
+      canonical_typeargs_key(typeargs, buf, ctx);
+      canonical_cap_key(type, buf);
+      return;
+    }
+
+    case TK_TYPEALIASREF:
+    {
+      ast_t* typeargs = ast_childidx(type, 1);
+      ast_t* cap = ast_childidx(type, 2);
+      ast_t* eph = ast_childidx(type, 3);
+      ast_t* def = (ast_t*)ast_data(type);
+
+      if(def == NULL)
+      {
+        if(ctx->strict_identity)
+          printbuf(buf, "$UNRESOLVED_ALIAS@%zu:%zu:", ast_line(type),
+            ast_pos(type));
+        else
+          ctx->may_collide = true;
+
+        printbuf(buf, "$UNRESOLVED_ALIAS:");
+        ast_print_type_to(buf, type);
+        return;
+      }
+
+      const char* name = ast_name(ast_child(def));
+      printbuf(buf, "$ALIAS:");
+      print_normalized_module(buf, def);
+      printbuf(buf, "::%s", (name != NULL) ? name : "");
+      canonical_typeargs_key(typeargs, buf, ctx);
+      printbuf(buf, ":%d:%d", (int)ast_id(cap), (int)ast_id(eph));
+      return;
+    }
+
+    case TK_TYPEPARAMREF:
+    {
+      ast_t* def = (ast_t*)ast_data(type);
+
+      if(def == NULL)
+      {
+        if(ctx->strict_identity)
+        {
+          printbuf(buf, "$TP:NULL:%zu:%zu:", ast_line(type), ast_pos(type));
+        } else {
+          ctx->may_collide = true;
+          printbuf(buf, "$TP:NULL:");
+        }
+
+        ast_t* id = ast_child(type);
+        const char* name = (id != NULL) ? ast_name(id) : NULL;
+        printbuf(buf, "%s", (name != NULL) ? name : "");
+        canonical_cap_key(type, buf);
+        return;
+      }
+
+      canonical_typeparam_def_key(def, buf, ctx);
+      canonical_cap_key(type, buf);
+      return;
+    }
+
+    case TK_ARROW:
+      canonical_arrow_key(type, ast_childidx(type, 1), buf, ctx);
+      return;
+
+    case TK_THISTYPE:
+      printbuf(buf, "$THIS:%d",
+        ast_checkflag(type, AST_FLAG_ENCLOSING_THIS) ? 1 : 0);
+      return;
+
+    case TK_ISO:
+    case TK_TRN:
+    case TK_REF:
+    case TK_VAL:
+    case TK_BOX:
+    case TK_TAG:
+    case TK_CAP_READ:
+    case TK_CAP_SEND:
+    case TK_CAP_SHARE:
+    case TK_CAP_ALIAS:
+    case TK_CAP_ANY:
+    case TK_CAP_SEND_STAR:
+    case TK_CAP_ANY_STAR:
+    case TK_NONE:
+    case TK_DONTCARETYPE:
+    case TK_BOOL_TRUE:
+    case TK_BOOL_FALSE:
+    case TK_INFERTYPE:
+    case TK_ERRORTYPE:
+      printbuf(buf, "$TK%d", (int)ast_id(type));
+      return;
+
+    default:
+      if(ctx->strict_identity)
+        printbuf(buf, "$TK%d@%zu:%zu:", (int)ast_id(type), ast_line(type),
+          ast_pos(type));
+      else
+        ctx->may_collide = true;
+
+      printbuf(buf, "$TK%d:", (int)ast_id(type));
+      ast_print_type_to(buf, type);
+      return;
+  }
+}
+
+static void print_modifier_chain_key(const possible_modifier_t* m,
+  printbuf_t* buf, canon_key_ctx_t* ctx)
+{
+  if(m == NULL)
+    return;
+
+  print_modifier_chain_key(m->outer, buf, ctx);
+  printbuf(buf, "/");
+
+  if(ast_id(m->origin) == TK_ARROW)
+    canonical_arrow_key(m->origin, NULL, buf, ctx);
+  else
+    canonical_type_key(m->origin, buf, ctx);
+}
+
+static void print_ancestor_chain_key(const possible_ancestor_t* a,
+  printbuf_t* buf, canon_key_ctx_t* ctx)
+{
+  if(a == NULL)
+    return;
+
+  print_ancestor_chain_key(a->prev, buf, ctx);
+
+  if(a->kind == TK_TYPEALIASREF)
+  {
+    printbuf(buf, "/A:%u:", (unsigned)a->mod_state);
+    canonical_type_key(a->node, buf, ctx);
+  } else {
+    printbuf(buf, "/P:%u:", (unsigned)a->mod_state);
+    canonical_typeparam_def_key(a->node, buf, ctx);
+  }
+}
+
+typedef struct arm_key_t
+{
+  ast_t* arm;
+  printbuf_t* key;
+  bool may_collide;
+} arm_key_t;
+
+static int compare_arm_keys(const void* a, const void* b)
+{
+  const arm_key_t* ka = (const arm_key_t*)a;
+  const arm_key_t* kb = (const arm_key_t*)b;
+  return strcmp(ka->key->m, kb->key->m);
+}
+
+static void collect_raw_union_arms(ast_t* type, const bucket_visit_t* visit,
+  alias_memo_t** seen, ast_vec_t* raw, ast_vec_t* owned)
+{
+  if(ast_id(type) == TK_UNIONTYPE)
+  {
+    for(ast_t* m = ast_child(type); m != NULL; m = ast_sibling(m))
+      collect_raw_union_arms(m, visit, seen, raw, owned);
+
+    return;
+  }
+
+  // Only flatten monomorphic aliases here; parameterized aliases can generate
+  // exponentially many distinct instantiations and unfold under the engine's
+  // budgets.
+  if((ast_id(type) == TK_TYPEALIASREF) &&
+    (ast_child(ast_childidx(type, 1)) == NULL))
+  {
+    if(bucket_visit_has(visit, TK_TYPEALIASREF, type))
+    {
+      ast_vec_push(raw, type);
+      return;
+    }
+
+    const void* dummy = NULL;
+
+    if(alias_memo_get(*seen, type, &dummy))
+      return;
+
+    ast_t* unfolded = typealias_unfold(type);
+
+    if(unfolded != NULL)
+    {
+      alias_memo_add(seen, type, NULL);
+      ast_vec_push(owned, unfolded);
+      bucket_visit_t next = {TK_TYPEALIASREF, type, visit};
+      collect_raw_union_arms(unfolded, &next, seen, raw, owned);
+      return;
+    }
+  }
+
+  ast_vec_push(raw, type);
+}
+
+static void free_owned_asts(ast_vec_t* owned)
+{
+  for(size_t i = 0; i < owned->count; i++)
+    ast_free_unattached(owned->items[i]);
+
+  ast_vec_free(owned);
+}
+
+static bool canonical_types_equal_rec(ast_t* a, ast_t* b, size_t* budget);
+
+static bool canonical_type_sets_equal(const ast_vec_t* as, const ast_vec_t* bs,
+  size_t* budget)
+{
+  bool stack_matched[32];
+  size_t msize = bs->count * sizeof(bool);
+  bool* matched_b = (bs->count <= 32) ? stack_matched :
+    (bool*)ponyint_pool_alloc_size(msize);
+
+  if(bs->count > 0)
+    memset(matched_b, 0, msize);
+
+  size_t matched_count = 0;
+  bool eq = true;
+
+  for(size_t i = 0; i < as->count; i++)
+  {
+    bool found = false;
+
+    if((i < bs->count) &&
+      (ast_id(as->items[i]) == ast_id(bs->items[i])) &&
+      canonical_types_equal_rec(as->items[i], bs->items[i], budget))
+    {
+      found = true;
+
+      if(!matched_b[i])
+      {
+        matched_b[i] = true;
+        matched_count++;
+      }
+    }
+
+    for(size_t j = 0; !found && (j < bs->count); j++)
+    {
+      if(j == i)
+        continue;
+
+      if((ast_id(as->items[i]) == ast_id(bs->items[j])) &&
+        canonical_types_equal_rec(as->items[i], bs->items[j], budget))
+      {
+        found = true;
+
+        if(!matched_b[j])
+        {
+          matched_b[j] = true;
+          matched_count++;
+        }
+
+        break;
+      }
+    }
+
+    if(!found)
+    {
+      eq = false;
+      break;
+    }
+  }
+
+  for(size_t j = 0; eq && (matched_count < bs->count) && (j < bs->count); j++)
+  {
+    if(matched_b[j])
+      continue;
+
+    bool found = false;
+
+    for(size_t i = 0; i < as->count; i++)
+    {
+      if((ast_id(bs->items[j]) == ast_id(as->items[i])) &&
+        canonical_types_equal_rec(bs->items[j], as->items[i], budget))
+      {
+        found = true;
+        break;
+      }
+    }
+
+    if(!found)
+      eq = false;
+  }
+
+  if(matched_b != stack_matched)
+    ponyint_pool_free_size(msize, matched_b);
+
+  return eq;
+}
+
+static bool canonical_arrow_ctx_equal(ast_t* ctx_a, ast_t* ctx_b,
+  size_t* budget)
+{
+  if((ctx_a == NULL) || (ctx_b == NULL))
+    return ctx_a == ctx_b;
+
+  if(ast_childcount(ctx_a) != ast_childcount(ctx_b))
+    return false;
+
+  ast_t* leaf_a = ast_child(ctx_a);
+  ast_t* leaf_b = ast_child(ctx_b);
+
+  if(!canonical_types_equal_rec(leaf_a, leaf_b, budget))
+    return false;
+
+  for(ast_t* sa = ast_sibling(leaf_a), *sb = ast_sibling(leaf_b);
+    (sa != NULL) && (sb != NULL); sa = ast_sibling(sa), sb = ast_sibling(sb))
+  {
+    ast_t* ga = ast_child(sa);
+    ast_t* gb = ast_child(sb);
+
+    if(!canonical_types_equal_rec(ga, gb, budget))
+      return false;
+
+    ast_t* sibs_a = ast_sibling(ga);
+    ast_t* sibs_b = ast_sibling(gb);
+
+    if((ast_id(sibs_a) != TK_VIEWSIBS) || (ast_id(sibs_b) != TK_VIEWSIBS))
+    {
+      if(ast_id(sibs_a) != ast_id(sibs_b))
+        return false;
+
+      continue;
+    }
+
+    ast_vec_t va;
+    ast_vec_t vb;
+    ast_vec_init(&va);
+    ast_vec_init(&vb);
+
+    for(ast_t* s = ast_child(sibs_a); s != NULL; s = ast_sibling(s))
+      ast_vec_push(&va, s);
+
+    for(ast_t* s = ast_child(sibs_b); s != NULL; s = ast_sibling(s))
+      ast_vec_push(&vb, s);
+
+    bool eq = canonical_type_sets_equal(&va, &vb, budget);
+    ast_vec_free(&va);
+    ast_vec_free(&vb);
+
+    if(!eq)
+      return false;
+  }
+
+  return true;
+}
+
+static bool canonical_types_equal_rec(ast_t* a, ast_t* b, size_t* budget)
+{
+  if(a == b)
+    return true;
+
+  if((a == NULL) || (b == NULL) || (ast_id(a) != ast_id(b)))
+    return false;
+
+  if(*budget == 0)
+    return false;
+
+  (*budget)--;
+
+  switch(ast_id(a))
+  {
+    case TK_UNIONTYPE:
+    case TK_ISECTTYPE:
+    {
+      token_id kind = ast_id(a);
+      ast_vec_t as;
+      ast_vec_t bs;
+      ast_vec_init(&as);
+      ast_vec_init(&bs);
+      collect_flat_children(a, kind, &as);
+      collect_flat_children(b, kind, &bs);
+      bool eq = canonical_type_sets_equal(&as, &bs, budget);
+      ast_vec_free(&as);
+      ast_vec_free(&bs);
+      return eq;
+    }
+
+    case TK_NOMINAL:
+    {
+      if((ast_data(a) != ast_data(b)) || !cap_series_equal(a, b) ||
+        (type_cap(a) != type_cap(b)) || (type_eph(a) != type_eph(b)) ||
+        (type_start_cap(a) != type_start_cap(b)))
+        return false;
+
+      if((ast_data(a) == NULL) &&
+        ((!is_bare_cap_set(a) && type_unresolved_apart(a, b)) ||
+          !type_same_tree(ast_childidx(a, 0), ast_childidx(b, 0)) ||
+          !type_same_tree(ast_childidx(a, 1), ast_childidx(b, 1))))
+        return false;
+
+      return canonical_types_equal_rec(ast_childidx(a, 2), ast_childidx(b, 2),
+        budget);
+    }
+
+    case TK_TYPEALIASREF:
+    {
+      if((ast_data(a) != ast_data(b)) ||
+        (ast_id(ast_childidx(a, 2)) != ast_id(ast_childidx(b, 2))) ||
+        (ast_id(ast_childidx(a, 3)) != ast_id(ast_childidx(b, 3))))
+        return false;
+
+      if((ast_data(a) == NULL) &&
+        (type_unresolved_apart(a, b) ||
+          !type_same_tree(ast_childidx(a, 0), ast_childidx(b, 0))))
+        return false;
+
+      return canonical_types_equal_rec(ast_childidx(a, 1), ast_childidx(b, 1),
+        budget);
+    }
+
+    case TK_TYPEPARAMREF:
+    {
+      if((ast_data(a) != ast_data(b)) || !cap_series_equal(a, b) ||
+        (ast_id(ast_childidx(a, 1)) != ast_id(ast_childidx(b, 1))) ||
+        (ast_id(ast_childidx(a, 2)) != ast_id(ast_childidx(b, 2))) ||
+        (type_start_cap(a) != type_start_cap(b)) ||
+        (type_is_instance(a) != type_is_instance(b)) ||
+        (is_pending_alias_capset(a) != is_pending_alias_capset(b)))
+        return false;
+
+      if((ast_data(a) == NULL) &&
+        !type_same_tree(ast_childidx(a, 0), ast_childidx(b, 0)))
+        return false;
+
+      return true;
+    }
+
+    case TK_THISTYPE:
+      return ast_checkflag(a, AST_FLAG_ENCLOSING_THIS) ==
+        ast_checkflag(b, AST_FLAG_ENCLOSING_THIS);
+
+    case TK_ARROW:
+      return arrow_mods_equal(a, b) &&
+        canonical_types_equal_rec(ast_child(a), ast_child(b), budget) &&
+        canonical_types_equal_rec(ast_childidx(a, 1), ast_childidx(b, 1),
+          budget) &&
+        canonical_arrow_ctx_equal(ast_arrow_view_ctx(a), ast_arrow_view_ctx(b),
+          budget);
+
+    case TK_TUPLETYPE:
+    case TK_TYPEARGS:
+    {
+      if(ast_childcount(a) != ast_childcount(b))
+        return false;
+
+      for(ast_t* ca = ast_child(a), *cb = ast_child(b);
+        (ca != NULL) && (cb != NULL);
+        ca = ast_sibling(ca), cb = ast_sibling(cb))
+      {
+        if(!canonical_types_equal_rec(ca, cb, budget))
+          return false;
+      }
+
+      return true;
+    }
+
+    default:
+      return type_same_tree(a, b);
+  }
+}
+
+static bool canonical_types_equal(ast_t* a, ast_t* b)
+{
+  size_t budget = 65536;
+  return canonical_types_equal_rec(a, b, &budget);
+}
+
+static void canonicalize_type_list(possible_engine_t* engine,
+  const ast_vec_t* raw, ast_vec_t* out, pass_opt_t* opt)
+{
+  if(raw->count <= 1)
+  {
+    if(raw->count == 1)
+      ast_vec_push(out, raw->items[0]);
+
+    return;
+  }
+
+  size_t count = raw->count;
+  arm_key_t stack_pairs[8];
+  arm_key_t* pairs = (count <= 8) ? stack_pairs :
+    (arm_key_t*)ponyint_pool_alloc_size(count * sizeof(arm_key_t));
+
+  for(size_t i = 0; i < count; i++)
+  {
+    pairs[i].arm = raw->items[i];
+    pairs[i].key = printbuf_new();
+    canon_key_ctx_t ctx = {NULL, &engine->canon_memo, false, false, opt};
+    canonical_type_key(raw->items[i], pairs[i].key, &ctx);
+    pairs[i].may_collide = ctx.may_collide;
+  }
+
+  if(count == 2)
+  {
+    if(strcmp(pairs[0].key->m, pairs[1].key->m) > 0)
+    {
+      arm_key_t tmp = pairs[0];
+      pairs[0] = pairs[1];
+      pairs[1] = tmp;
+    }
+  } else {
+    qsort(pairs, count, sizeof(arm_key_t), compare_arm_keys);
+  }
+
+  size_t i = 0;
+
+  while(i < count)
+  {
+    size_t run_end = i + 1;
+    bool run_collide = pairs[i].may_collide;
+
+    while((run_end < count) &&
+      (strcmp(pairs[i].key->m, pairs[run_end].key->m) == 0))
+    {
+      if(pairs[run_end].may_collide)
+        run_collide = true;
+
+      run_end++;
+    }
+
+    // When no digest, anonymous entity, or unresolved type appeared in this
+    // equal-key run, `canonical_type_key` is a bijective canonical encoding.
+    if((run_end == i + 1) || !run_collide)
+    {
+      ast_vec_push(out, pairs[i].arm);
+    } else {
+      // Equal canonical keys that may collide (non-pure anonymous entities,
+      // unresolved types, or digest collisions): sort by strict identity and
+      // drop only canonically equal trees.
+      size_t run_len = run_end - i;
+      arm_key_t stack_strict[8];
+      arm_key_t* strict_pairs = (run_len <= 8) ? stack_strict :
+        (arm_key_t*)ponyint_pool_alloc_size(run_len * sizeof(arm_key_t));
+
+      for(size_t j = 0; j < run_len; j++)
+      {
+        strict_pairs[j].arm = pairs[i + j].arm;
+        strict_pairs[j].key = printbuf_new();
+        strict_pairs[j].may_collide = false;
+        canon_key_ctx_t s_ctx = {NULL, &engine->canon_strict_memo, true, false,
+          opt};
+        canonical_type_key(pairs[i + j].arm, strict_pairs[j].key, &s_ctx);
+      }
+
+      if(run_len == 2)
+      {
+        if(strcmp(strict_pairs[0].key->m, strict_pairs[1].key->m) > 0)
+        {
+          arm_key_t tmp = strict_pairs[0];
+          strict_pairs[0] = strict_pairs[1];
+          strict_pairs[1] = tmp;
+        }
+      } else {
+        qsort(strict_pairs, run_len, sizeof(arm_key_t), compare_arm_keys);
+      }
+
+      size_t sj = 0;
+
+      while(sj < run_len)
+      {
+        size_t s_end = sj + 1;
+
+        while((s_end < run_len) &&
+          (strcmp(strict_pairs[sj].key->m, strict_pairs[s_end].key->m) == 0))
+          s_end++;
+
+        size_t kept_start = out->count;
+        ast_vec_push(out, strict_pairs[sj].arm);
+
+        for(size_t sk = sj + 1; sk < s_end; sk++)
+        {
+          bool dup = false;
+
+          for(size_t kp = kept_start; kp < out->count; kp++)
+          {
+            if(canonical_types_equal(out->items[kp], strict_pairs[sk].arm))
+            {
+              dup = true;
+              break;
+            }
+          }
+
+          if(!dup)
+            ast_vec_push(out, strict_pairs[sk].arm);
+        }
+
+        sj = s_end;
+      }
+
+      for(size_t j = 0; j < run_len; j++)
+        printbuf_free(strict_pairs[j].key);
+
+      if(strict_pairs != stack_strict)
+        ponyint_pool_free_size(run_len * sizeof(arm_key_t), strict_pairs);
+    }
+
+    i = run_end;
+  }
+
+  for(size_t k = 0; k < count; k++)
+    printbuf_free(pairs[k].key);
+
+  if(pairs != stack_pairs)
+    ponyint_pool_free_size(count * sizeof(arm_key_t), pairs);
+}
+
+// Flattens `entry->t.type`, sorts arms canonically, and drops duplicate arms.
+// Caller owns `arms_out` and `owned_out`.
+static void canonicalize_union_entry(possible_engine_t* engine,
+  const possible_list_t* entry, ast_vec_t* arms_out, ast_vec_t* owned_out,
+  pass_opt_t* opt)
+{
+  ast_vec_t raw;
+  ast_vec_init(&raw);
+  alias_memo_t* seen = NULL;
+  collect_raw_union_arms(entry->t.type, NULL, &seen, &raw, owned_out);
+  alias_memo_free(seen);
+  canonicalize_type_list(engine, &raw, arms_out, opt);
+  ast_vec_free(&raw);
+
+  // Place direct concrete arms before non-concrete arms (preserving canonical
+  // order within each group) so concrete failures report specific diagnostics
+  // before generic abstract ones regardless of alphabetical naming.
+  if(arms_out->count >= 2)
+  {
+    ast_vec_t non_concrete;
+    ast_vec_init(&non_concrete);
+    size_t write = 0;
+
+    for(size_t i = 0; i < arms_out->count; i++)
+    {
+      if(is_concrete_nominal(arms_out->items[i]))
+        arms_out->items[write++] = arms_out->items[i];
+      else
+        ast_vec_push(&non_concrete, arms_out->items[i]);
+    }
+
+    for(size_t i = 0; i < non_concrete.count; i++)
+      arms_out->items[write++] = non_concrete.items[i];
+
+    ast_vec_free(&non_concrete);
+  }
+}
+
+static void print_union_tiebreak_body(possible_union_t* u, printbuf_t* ukey,
+  canon_key_ctx_t* ctx)
+{
+  printbuf(ukey, "(|");
+
+  for(size_t i = 0; i < u->arms.count; i++)
+  {
+    if(i > 0)
+      printbuf(ukey, "|");
+
+    canonical_type_key(u->arms.items[i], ukey, ctx);
+  }
+
+  printbuf(ukey, "):%d@B:%zu:%d:%d", u->in_constraint ? 1 : 0, u->mod_budget,
+    u->in_isect ? 1 : 0, u->mod_under_isect ? 1 : 0);
+
+  if(u->in_constraint)
+  {
+    printbuf(ukey, "@S:");
+    canonical_type_key(u->self, ukey, ctx);
+  }
+
+  if(u->modifier != NULL)
+  {
+    printbuf(ukey, "@M:");
+    print_modifier_chain_key(u->modifier, ukey, ctx);
+  }
+
+  if(u->ancestors != NULL)
+  {
+    printbuf(ukey, "@A:");
+    print_ancestor_chain_key(u->ancestors, ukey, ctx);
+  }
+}
+
+static const char* union_tiebreak_key(possible_engine_t* engine,
+  possible_union_t* u, pass_opt_t* opt)
+{
+  if(u->key != NULL)
+    return u->key->m;
+
+  printbuf_t* ukey = printbuf_new();
+  canon_key_ctx_t ctx = {NULL, &engine->canon_memo, false, false, opt};
+  print_union_tiebreak_body(u, ukey, &ctx);
+
+  if(ctx.may_collide)
+  {
+    // Break structural-hash collisions on non-pure anonymous entities (such as
+    // object literals) deterministically without altering pure-interface order.
+    canon_key_ctx_t s_ctx = {NULL, &engine->canon_strict_memo, true, false,
+      opt};
+    printbuf(ukey, "@I:");
+    print_union_tiebreak_body(u, ukey, &s_ctx);
+  }
+
+  u->key = ukey;
+  return u->key->m;
+}
+
+// Whether two concrete nominal types have the same definition and mutually
+// equivalent invariant type arguments, ignoring outer receiver capability.
+// Sets `*exact_out` to true when the type arguments match structurally.
+static guard_rel_t same_concrete_nominal(ast_t* a, ast_t* b, bool* exact_out,
+  pass_opt_t* opt)
+{
+  pony_assert((ast_id(a) == TK_NOMINAL) && (ast_id(b) == TK_NOMINAL));
+  *exact_out = false;
+
+  if(ast_data(a) != ast_data(b))
+    return GUARD_REL_NO;
+
+  if(type_assume_same(ast_childidx(a, 2), ast_childidx(b, 2), true))
+  {
+    *exact_out = true;
+    return GUARD_REL_YES;
+  }
+
+  bool stopped1 = false;
+  bool ok1 = is_subtype_ignore_cap_noting_guard(a, b, &stopped1, opt);
+  guard_rel_t r1 = ok1 ? GUARD_REL_YES :
+    (stopped1 ? GUARD_REL_INDETERMINATE : GUARD_REL_NO);
+
+  if(r1 == GUARD_REL_NO)
+    return GUARD_REL_NO;
+
+  bool stopped2 = false;
+  bool ok2 = is_subtype_ignore_cap_noting_guard(b, a, &stopped2, opt);
+  guard_rel_t r2 = ok2 ? GUARD_REL_YES :
+    (stopped2 ? GUARD_REL_INDETERMINATE : GUARD_REL_NO);
+  return guard_rel_and(r1, r2);
+}
+
+static void single_targets_free(single_target_t* targets)
+{
+  while(targets != NULL)
+  {
+    single_target_t* next = targets->next;
+    ast_free_unattached(targets->type);
+    POOL_FREE(single_target_t, targets);
+    targets = next;
+  }
+}
+
+static guard_rel_t never_all_checking_param_dep(const possible_result_t* so_far,
+  size_t* min_param_dep, pass_opt_t* opt)
+{
+  size_t dep_depth = SIZE_MAX;
+  guard_rel_t all_unsat = never_all_ex(so_far, true, &dep_depth, opt);
+
+  if((dep_depth < *min_param_dep) && (all_unsat != GUARD_REL_NO))
+  {
+    guard_rel_t without_params = (so_far->taken->next != NULL) ?
+      never_all_ex(so_far, false, NULL, opt) : GUARD_REL_NO;
+
+    if(all_unsat != without_params)
+      *min_param_dep = dep_depth;
+  }
+
+  return all_unsat;
+}
+
+static guard_property_t check_single_leaf(single_state_t* single,
+  const possible_result_t* so_far, size_t* min_param_dep, pass_opt_t* opt)
+{
+  bool found_concrete = false;
+
+  for(const possible_taken_t* t = so_far->taken; t != NULL; t = t->next)
+  {
+    if(is_concrete_nominal(t->entry->t.type))
+    {
+      found_concrete = true;
+      break;
+    }
+  }
+
+  if(!found_concrete)
+    return (so_far->mod_cutoff || so_far->concrete_indet ||
+      so_far->branch_sat_indet) ?
+      GUARD_PROPERTY_INDETERMINATE : GUARD_PROPERTY_FAILS;
+
+  guard_rel_t all_unsat = never_all_checking_param_dep(so_far, min_param_dep,
+    opt);
+
+  if(all_unsat == GUARD_REL_YES)
+    return GUARD_PROPERTY_HOLDS;
+
+  if(so_far->mod_cutoff || so_far->concrete_indet)
+    return GUARD_PROPERTY_INDETERMINATE;
+
+  bool leaf_indet = so_far->branch_sat_indet ||
+    (all_unsat == GUARD_REL_INDETERMINATE);
+
+  if(!leaf_indet)
+    single->has_definite_branch = true;
+  else
+    single->has_indet_branch = true;
+
+  for(const possible_taken_t* t = so_far->taken; t != NULL; t = t->next)
+  {
+    ast_t* c = t->entry->t.type;
+
+    if(!is_concrete_nominal(c))
+      continue;
+
+    // Once `saw_indet` is set, only a conflict between two definite targets
+    // can change the outcome from INDETERMINATE to NONE; skip indeterminate
+    // leaves and `from_indet` targets to avoid quadratic accumulation.
+    if(single->saw_indet && leaf_indet)
+      continue;
+
+    // Fast structural pre-pass before running full subtype checks.
+    bool fast_skip = false;
+
+    for(single_target_t* existing = single->targets; existing != NULL;
+      existing = existing->next)
+    {
+      if(single->saw_indet && existing->from_indet)
+        continue;
+
+      if((!existing->from_indet || leaf_indet) &&
+        (ast_data(existing->type) == ast_data(c)) &&
+        type_assume_same(ast_childidx(existing->type, 2),
+          ast_childidx(c, 2), true))
+      {
+        fast_skip = true;
+        break;
+      }
+    }
+
+    if(fast_skip)
+      continue;
+
+    bool exact_match = false;
+
+    for(single_target_t* existing = single->targets; existing != NULL;
+      existing = existing->next)
+    {
+      if(single->saw_indet && existing->from_indet)
+        continue;
+
+      bool exact = false;
+      guard_rel_t rel = same_concrete_nominal(existing->type, c, &exact, opt);
+
+      if(rel == GUARD_REL_NO)
+      {
+        if(!leaf_indet && !existing->from_indet)
+          return GUARD_PROPERTY_FAILS;
+
+        single->saw_indet = true;
+      } else if(rel == GUARD_REL_INDETERMINATE) {
+        single->saw_indet = true;
+      } else if(exact) {
+        bool was_from_indet = existing->from_indet;
+        exact_match = true;
+        existing->from_indet = was_from_indet && leaf_indet;
+
+        if(!was_from_indet || leaf_indet)
+          break;
+      }
+    }
+
+    if(!exact_match && !(single->saw_indet && leaf_indet))
+    {
+      single_target_t* node = POOL_ALLOC(single_target_t);
+      node->type = ast_dup(c);
+      node->from_indet = leaf_indet;
+      node->next = single->targets;
+      single->targets = node;
+    }
   }
 
   return GUARD_PROPERTY_HOLDS;
 }
 
-// Checks a value whose type satisfies all types in `so_far->taken` and in
-// `todo`.
-static guard_property_t check_possible(const guard_possible_check_t* check,
-  possible_todo_t todo, const possible_result_t* so_far, pass_opt_t* opt)
+static guard_property_t check_property_leaf(
+  const guard_possible_check_t* check, const possible_result_t* so_far,
+  size_t* min_param_dep, pass_opt_t* opt)
 {
-  if(todo.types == NULL)
+  guard_property_t raw;
+
+  if(so_far->concrete_indet)
+    raw = GUARD_PROPERTY_INDETERMINATE;
+  else if(so_far->never)
+    raw = GUARD_PROPERTY_FAILS;
+  else if(so_far->presumed)
+    raw = GUARD_PROPERTY_HOLDS;
+  else if(so_far->abstract_indet)
+    raw = GUARD_PROPERTY_INDETERMINATE;
+  else if(so_far->failed != NULL)
+    raw = GUARD_PROPERTY_FAILS;
+  else
+    raw = GUARD_PROPERTY_UNKNOWN;
+
+  if(raw == GUARD_PROPERTY_HOLDS)
+    return GUARD_PROPERTY_HOLDS;
+
+  guard_rel_t all_unsat = never_all_checking_param_dep(so_far, min_param_dep,
+    opt);
+
+  if(all_unsat == GUARD_REL_YES)
+    return GUARD_PROPERTY_HOLDS;
+
+  bool sat_indet = so_far->branch_sat_indet || so_far->mod_cutoff ||
+    (all_unsat == GUARD_REL_INDETERMINATE);
+
+  if(sat_indet)
+    return GUARD_PROPERTY_INDETERMINATE;
+
+  if(raw == GUARD_PROPERTY_FAILS)
   {
-    for(int i = 0; i < POSSIBLE_ORDER_COUNT; i++)
-    {
-      possible_list_t* entry = todo.unions[i].first;
-
-      if((i > POSSIBLE_CONCRETE) && so_far->presumed && !so_far->never)
-        return GUARD_PROPERTY_HOLDS;
-
-      if(entry != NULL)
-      {
-        todo.unions[i].first = entry->next;
-        return check_possible_union(check, entry, todo, so_far, opt);
-      }
-    }
-
-    if(so_far->failed == NULL)
-      return GUARD_PROPERTY_UNKNOWN;
-
-    if(never_all(so_far, opt))
-      return GUARD_PROPERTY_HOLDS;
-
     check->failed(so_far->failed, check->arg, opt);
     return GUARD_PROPERTY_FAILS;
   }
 
-  if(++*check->steps > GUARD_POSSIBLE_LIMIT)
+  return raw;
+}
+
+static guard_property_t combine_branch_outcomes(guard_property_t a,
+  guard_property_t b)
+{
+  if((a == GUARD_PROPERTY_FAILS) || (b == GUARD_PROPERTY_FAILS))
+    return GUARD_PROPERTY_FAILS;
+
+  if((a == GUARD_PROPERTY_UNKNOWN) || (b == GUARD_PROPERTY_UNKNOWN))
     return GUARD_PROPERTY_UNKNOWN;
+
+  if((a == GUARD_PROPERTY_INDETERMINATE) ||
+    (b == GUARD_PROPERTY_INDETERMINATE))
+    return GUARD_PROPERTY_INDETERMINATE;
+
+  return GUARD_PROPERTY_HOLDS;
+}
+
+static bool so_far_is_empty(const possible_result_t* so_far)
+{
+  return (so_far->taken == NULL) && (so_far->failed == NULL) &&
+    !so_far->never && !so_far->presumed && !so_far->concrete_indet &&
+    !so_far->abstract_indet && !so_far->branch_sat_indet &&
+    !so_far->mod_cutoff;
+}
+
+static bool type_reaches_kind_rec(ast_t* m, token_id target,
+  const bucket_visit_t* visit, bucket_memo_t local_seen[2],
+  bucket_memo_t no_target_memo[2], bool in_param_alias, bool* hit_cycle)
+{
+  token_id id = ast_id(m);
+  token_id dual = (target == TK_UNIONTYPE) ? TK_ISECTTYPE : TK_UNIONTYPE;
+
+  if(id == target)
+    return true;
+
+  size_t slot = in_param_alias ? 1 : 0;
+
+  if(id == dual)
+  {
+    for(ast_t* c = ast_child(m); c != NULL; c = ast_sibling(c))
+    {
+      if(type_reaches_kind_rec(c, target, visit, local_seen, no_target_memo,
+        in_param_alias, hit_cycle))
+        return true;
+    }
+
+    return false;
+  }
+
+  switch(id)
+  {
+    case TK_NOMINAL:
+    case TK_TUPLETYPE:
+      return false;
+
+    case TK_ARROW:
+      return type_reaches_kind_rec(ast_childidx(m, 1), target, visit,
+        local_seen, no_target_memo, in_param_alias, hit_cycle);
+
+    case TK_TYPEALIASREF:
+    {
+      bool is_param = ast_child(ast_childidx(m, 1)) != NULL;
+
+      if(is_param && in_param_alias)
+        return true;
+
+      if(bucket_visit_has(visit, TK_TYPEALIASREF, m))
+      {
+        *hit_cycle = true;
+        return false;
+      }
+
+      const void* dummy = NULL;
+
+      if(alias_memo_get(no_target_memo[slot].alias_done, m, &dummy))
+        return false;
+
+      if(alias_memo_get(local_seen[slot].alias_done, m, &dummy))
+      {
+        *hit_cycle = true;
+        return false;
+      }
+
+      alias_memo_add(&local_seen[slot].alias_done, m, NULL);
+      ast_t* unfolded = typealias_unfold(m);
+
+      if(unfolded == NULL)
+        return false;
+
+      bucket_visit_t next = {TK_TYPEALIASREF, m, visit};
+      bool sub_cycle = false;
+      bool found = type_reaches_kind_rec(unfolded, target, &next, local_seen,
+        no_target_memo, in_param_alias || is_param, &sub_cycle);
+      ast_free_unattached(unfolded);
+
+      if(found)
+        return true;
+
+      if(sub_cycle)
+        *hit_cycle = true;
+      else
+        alias_memo_add(&no_target_memo[slot].alias_done, m, NULL);
+
+      return false;
+    }
+
+    case TK_TYPEPARAMREF:
+    {
+      ast_t* def = (ast_t*)ast_data(m);
+
+      if((def == NULL) || (typeparam_constraint(m) == NULL))
+        return false;
+
+      if(bucket_visit_has(visit, TK_TYPEPARAMREF, def))
+      {
+        *hit_cycle = true;
+        return false;
+      }
+
+      if(ast_vec_has(&no_target_memo[slot].tp_done, def))
+        return false;
+
+      if(ast_vec_has(&local_seen[slot].tp_done, def))
+      {
+        *hit_cycle = true;
+        return false;
+      }
+
+      ast_vec_push(&local_seen[slot].tp_done, def);
+      bucket_visit_t next = {TK_TYPEPARAMREF, def, visit};
+      bool sub_cycle = false;
+      bool found = type_reaches_kind_rec(ast_childidx(def, 1), target, &next,
+        local_seen, no_target_memo, in_param_alias, &sub_cycle);
+
+      if(found)
+        return true;
+
+      if(sub_cycle)
+        *hit_cycle = true;
+      else
+        ast_vec_push(&no_target_memo[slot].tp_done, def);
+
+      return false;
+    }
+
+    default:
+      return false;
+  }
+}
+
+static bool type_reaches_kind(ast_t* m, token_id target,
+  bucket_memo_t no_target_memo[2])
+{
+  while(ast_id(m) == TK_ARROW)
+    m = ast_childidx(m, 1);
+
+  token_id id = ast_id(m);
+
+  if(id == target)
+    return true;
+
+  if((id == TK_NOMINAL) || (id == TK_TUPLETYPE))
+    return false;
+
+  bucket_memo_t local_seen[2];
+  bucket_memo_init(&local_seen[0]);
+  bucket_memo_init(&local_seen[1]);
+  bool hit_cycle = false;
+  bool found = type_reaches_kind_rec(m, target, NULL, local_seen,
+    no_target_memo, false, &hit_cycle);
+  bucket_memo_free(&local_seen[0]);
+  bucket_memo_free(&local_seen[1]);
+  return found;
+}
+
+static bool type_mentions_params(ast_t* type, const possible_param_t* params)
+{
+  if((type == NULL) || (params == NULL))
+    return false;
+
+  if(ast_id(type) == TK_TYPEPARAMREF)
+  {
+    ast_t* def = (ast_t*)ast_data(type);
+
+    if(def == NULL)
+      return false;
+
+    ast_t* root = typeparam_root(def);
+
+    for(const possible_param_t* p = params; p != NULL; p = p->next)
+    {
+      if((p->def != NULL) && (typeparam_root(p->def) == root))
+        return true;
+    }
+
+    return false;
+  }
+
+  for(ast_t* c = ast_child(type); c != NULL; c = ast_sibling(c))
+  {
+    if(type_mentions_params(c, params))
+      return true;
+  }
+
+  return false;
+}
+
+static bool arm_reaches_param_or_cycle_rec(ast_t* m,
+  const possible_ancestor_t* ancestors, const possible_result_t* so_far,
+  const bucket_visit_t* visit, bucket_memo_t* local_seen,
+  bucket_memo_t* safe_memo, bool* hit_cycle)
+{
+  switch(ast_id(m))
+  {
+    case TK_NOMINAL:
+      return type_mentions_params(ast_childidx(m, 2), so_far->params);
+
+    case TK_TUPLETYPE:
+      return type_mentions_params(m, so_far->params);
+
+    case TK_UNIONTYPE:
+    case TK_ISECTTYPE:
+      for(ast_t* c = ast_child(m); c != NULL; c = ast_sibling(c))
+      {
+        if(arm_reaches_param_or_cycle_rec(c, ancestors, so_far, visit,
+          local_seen, safe_memo, hit_cycle))
+          return true;
+      }
+
+      return false;
+
+    case TK_ARROW:
+      for(const possible_arrow_t* a = so_far->arrows; a != NULL; a = a->next)
+      {
+        if(type_same_tree(a->type, m))
+          return true;
+      }
+
+      return type_mentions_params(ast_child(m), so_far->params) ||
+        arm_reaches_param_or_cycle_rec(ast_childidx(m, 1), ancestors, so_far,
+          visit, local_seen, safe_memo, hit_cycle);
+
+    case TK_TYPEALIASREF:
+    {
+      if(ast_child(ast_childidx(m, 1)) != NULL)
+        return true;
+
+      for(const possible_ancestor_t* a = ancestors; a != NULL; a = a->prev)
+      {
+        if((a->kind == TK_TYPEALIASREF) && type_same_tree(a->node, m))
+          return true;
+      }
+
+      for(const possible_alias_t* a = so_far->aliases; a != NULL; a = a->next)
+      {
+        if(type_same_tree(a->type, m))
+          return true;
+      }
+
+      const void* dummy = NULL;
+
+      if(alias_memo_get(safe_memo->alias_done, m, &dummy))
+        return false;
+
+      if(bucket_visit_has(visit, TK_TYPEALIASREF, m) ||
+        alias_memo_get(local_seen->alias_done, m, &dummy))
+      {
+        *hit_cycle = true;
+        return false;
+      }
+
+      alias_memo_add(&local_seen->alias_done, m, NULL);
+      ast_t* unfolded = typealias_unfold(m);
+
+      if(unfolded == NULL)
+        return false;
+
+      bucket_visit_t next = {TK_TYPEALIASREF, m, visit};
+      bool sub_cycle = false;
+      bool needs = arm_reaches_param_or_cycle_rec(unfolded, ancestors, so_far,
+        &next, local_seen, safe_memo, &sub_cycle);
+      ast_free_unattached(unfolded);
+
+      if(needs)
+        return true;
+
+      if(sub_cycle)
+        *hit_cycle = true;
+      else
+        alias_memo_add(&safe_memo->alias_done, m, NULL);
+
+      return false;
+    }
+
+    case TK_TYPEPARAMREF:
+    {
+      ast_t* def = (ast_t*)ast_data(m);
+
+      if(def == NULL)
+        return false;
+
+      for(const possible_ancestor_t* a = ancestors; a != NULL; a = a->prev)
+      {
+        if((a->kind == TK_TYPEPARAMREF) && (a->node == def))
+          return true;
+      }
+
+      for(const possible_param_t* p = so_far->params; p != NULL; p = p->next)
+      {
+        if(p->def == def)
+          return true;
+      }
+
+      if(typeparam_constraint(m) == NULL)
+        return false;
+
+      if(ast_vec_has(&safe_memo->tp_done, def))
+        return false;
+
+      if(bucket_visit_has(visit, TK_TYPEPARAMREF, def) ||
+        ast_vec_has(&local_seen->tp_done, def))
+      {
+        *hit_cycle = true;
+        return false;
+      }
+
+      ast_vec_push(&local_seen->tp_done, def);
+      bucket_visit_t next = {TK_TYPEPARAMREF, def, visit};
+      bool sub_cycle = false;
+      bool needs = arm_reaches_param_or_cycle_rec(ast_childidx(def, 1),
+        ancestors, so_far, &next, local_seen, safe_memo, &sub_cycle);
+
+      if(needs)
+        return true;
+
+      if(sub_cycle)
+        *hit_cycle = true;
+      else
+        ast_vec_push(&safe_memo->tp_done, def);
+
+      return false;
+    }
+
+    default:
+      return false;
+  }
+}
+
+// Whether a compound arm on a standalone union path cannot rely on closed
+// standalone memoization (inline union/intersection, parameterized alias, cycle
+// back to an active ancestor, or reference to an outer `so_far` param, arrow,
+// or alias) and must divide the downward branch budget.
+static bool arm_needs_budget(ast_t* m, const possible_ancestor_t* ancestors,
+  const possible_result_t* so_far, bucket_memo_t* safe_memo)
+{
+  ast_t* head = m;
+
+  while(ast_id(head) == TK_ARROW)
+    head = ast_childidx(head, 1);
+
+  token_id hid = ast_id(head);
+
+  if((hid != TK_TYPEPARAMREF) &&
+    !((hid == TK_TYPEALIASREF) && (ast_child(ast_childidx(head, 1)) == NULL)))
+    return true;
+
+  bucket_memo_t local_seen;
+  bucket_memo_init(&local_seen);
+  bool hit_cycle = false;
+  bool needs = arm_reaches_param_or_cycle_rec(m, ancestors, so_far, NULL,
+    &local_seen, safe_memo, &hit_cycle);
+  bucket_memo_free(&local_seen);
+  return needs;
+}
+
+static possible_result_t mark_mod_cutoff(const possible_result_t* so_far,
+  ast_t* type)
+{
+  possible_result_t r = *so_far;
+  r.mod_cutoff = true;
+  bucket_memo_t abs_memo[2];
+  bucket_memo_init(&abs_memo[0]);
+  bucket_memo_init(&abs_memo[1]);
+
+  if(arm_is_purely_abstract(type, NULL, abs_memo, false))
+    r.abstract_indet = true;
+  else
+    r.concrete_indet = true;
+
+  bucket_memo_free(&abs_memo[0]);
+  bucket_memo_free(&abs_memo[1]);
+  return r;
+}
+
+static possible_order_t union_bucket(const possible_engine_t* engine,
+  possible_union_t* u)
+{
+  if(!u->bucket_ready)
+  {
+    const guard_possible_check_t* chk =
+      (engine->mode == POSSIBLE_MODE_PROPERTY) ? engine->u.check : NULL;
+    u->bucket = classify_union_bucket(chk, &u->arms);
+    u->bucket_ready = true;
+  }
+
+  return u->bucket;
+}
+
+static bool possible_is_standalone_context(const possible_result_t* so_far,
+  uint64_t budget, bool in_multi_union, size_t mod_budget)
+{
+  return !in_multi_union && so_far_is_empty(so_far) &&
+    all_params_unnarrowed(so_far->params) &&
+    (budget == GUARD_POSSIBLE_BRANCH_BUDGET) &&
+    (mod_budget == GUARD_POSSIBLE_MOD_BUDGET);
+}
+
+static bool possible_is_standalone(possible_todo_t todo,
+  const possible_result_t* so_far, uint64_t budget, bool in_multi_union,
+  const possible_list_t* entry)
+{
+  return (todo.types == NULL) && (todo.unions == NULL) &&
+    possible_is_standalone_context(so_far, budget, in_multi_union,
+      entry->mod_budget);
+}
+
+static size_t possible_standalone_slot(const possible_list_t* entry,
+  uint8_t mod_state)
+{
+  return (size_t)(entry->in_constraint ? POSSIBLE_MOD_STATES : 0) +
+    (size_t)mod_state;
+}
+
+// Unlinks `entry` from `todo->unions`; call restore_union after recursion
+// because `prev` lives in an ancestor frame.
+static void detach_union(possible_todo_t* todo, possible_union_t* prev,
+  possible_union_t* entry)
+{
+  if(prev != NULL)
+    prev->next = entry->next;
+  else
+    todo->unions = entry->next;
+}
+
+static void restore_union(possible_union_t* prev, possible_union_t* entry)
+{
+  if(prev != NULL)
+    prev->next = entry;
+}
+
+// Checks a value whose type satisfies all types in `so_far->taken` and in
+// `todo`. In POSSIBLE_MODE_SINGLE, returns GUARD_PROPERTY_FAILS on a definite
+// GUARD_SINGLE_NONE, GUARD_PROPERTY_INDETERMINATE on budget cutoff or an
+// indeterminate leaf without a concrete target, and GUARD_PROPERTY_HOLDS
+// otherwise (also setting `single->saw_indet` on an indeterminate conflict).
+static guard_property_t check_possible_engine(possible_engine_t* engine,
+  possible_todo_t todo, const possible_result_t* so_far, uint64_t budget,
+  bool in_multi_union, size_t* min_cycle_depth, size_t* min_param_dep,
+  pass_opt_t* opt);
+
+static guard_property_t check_possible_unions(possible_engine_t* engine,
+  possible_todo_t todo, const possible_result_t* so_far, uint64_t budget,
+  bool in_multi_union, size_t* min_cycle_depth, size_t* min_param_dep,
+  pass_opt_t* opt)
+{
+  size_t multi_count = 0;
+  bool check_presumed = (engine->mode == POSSIBLE_MODE_PROPERTY) &&
+    so_far->presumed && !so_far->never && !so_far->concrete_indet;
+  bool need_bucket = check_presumed || (todo.unions->next != NULL);
+  bool all_unions_abstract = true;
+  possible_union_t* best = NULL;
+  possible_union_t* best_prev = NULL;
+  possible_union_t* prev = NULL;
+
+  for(possible_union_t* u = todo.unions; u != NULL; prev = u, u = u->next)
+  {
+    pony_assert(u->arms.count >= 2);
+    multi_count++;
+
+    if(need_bucket)
+    {
+      possible_order_t ub = union_bucket(engine, u);
+
+      if(ub <= POSSIBLE_CONCRETE)
+        all_unions_abstract = false;
+
+      bool take = false;
+
+      if(best == NULL)
+        take = true;
+      else if(ub != union_bucket(engine, best))
+        take = ub < union_bucket(engine, best);
+      else if(u->arms.count != best->arms.count)
+        take = u->arms.count < best->arms.count;
+      else
+        take = strcmp(union_tiebreak_key(engine, u, opt),
+          union_tiebreak_key(engine, best, opt)) < 0;
+
+      if(take)
+      {
+        best = u;
+        best_prev = prev;
+      }
+    } else {
+      best = u;
+      best_prev = prev;
+    }
+  }
+
+  if(check_presumed && all_unions_abstract)
+    return GUARD_PROPERTY_HOLDS;
+
+  bool next_multi = in_multi_union || (multi_count >= 2);
+  bool standalone_path = possible_is_standalone_context(so_far, budget,
+    next_multi, best->mod_budget);
+  uint64_t child_budget = budget;
+  size_t compound_arms = 0;
+  size_t div_arms = 0;
+  bool skip_budgeted = false;
+  bool arm_stack[8];
+  bool* budgeted_arm = NULL;
+
+  if(next_multi)
+  {
+    if(budget < (uint64_t)best->arms.count)
+      return GUARD_PROPERTY_INDETERMINATE;
+
+    child_budget = budget / (uint64_t)best->arms.count;
+  } else {
+    size_t arm_count = best->arms.count;
+    budgeted_arm = (arm_count <= 8) ? arm_stack :
+      (bool*)ponyint_pool_alloc_size(arm_count * sizeof(bool));
+    bucket_memo_t no_union_memo[2];
+    bucket_memo_init(&no_union_memo[0]);
+    bucket_memo_init(&no_union_memo[1]);
+
+    for(size_t i = 0; i < arm_count; i++)
+    {
+      budgeted_arm[i] = type_reaches_kind(best->arms.items[i], TK_UNIONTYPE,
+        no_union_memo);
+
+      if(budgeted_arm[i])
+        compound_arms++;
+    }
+
+    bucket_memo_free(&no_union_memo[0]);
+    bucket_memo_free(&no_union_memo[1]);
+
+    if(compound_arms >= 2)
+    {
+      if(standalone_path)
+      {
+        bucket_memo_t safe_memo;
+        bucket_memo_init(&safe_memo);
+
+        for(size_t i = 0; i < arm_count; i++)
+        {
+          if(budgeted_arm[i])
+          {
+            budgeted_arm[i] = arm_needs_budget(best->arms.items[i],
+              best->ancestors, so_far, &safe_memo);
+
+            if(budgeted_arm[i])
+              div_arms++;
+          }
+        }
+
+        bucket_memo_free(&safe_memo);
+      } else {
+        div_arms = compound_arms;
+      }
+
+      if(div_arms >= 2)
+      {
+        if(budget < (uint64_t)div_arms)
+          skip_budgeted = true;
+        else
+          child_budget = budget / (uint64_t)div_arms;
+      }
+    }
+  }
+
+  detach_union(&todo, best_prev, best);
+  guard_property_t combined = skip_budgeted ?
+    GUARD_PROPERTY_INDETERMINATE : GUARD_PROPERTY_HOLDS;
+  engine->union_depth++;
+
+  for(size_t i = 0; i < best->arms.count; i++)
+  {
+    bool use_div = (budgeted_arm != NULL) && (div_arms >= 2) &&
+      budgeted_arm[i];
+
+    if(skip_budgeted && use_div)
+      continue;
+
+    uint64_t arm_budget = (next_multi || use_div) ? child_budget : budget;
+    possible_list_t next = member_in_place_of_union(best, best->arms.items[i]);
+    todo.types = &next;
+    guard_property_t r = check_possible_engine(engine, todo, so_far, arm_budget,
+      next_multi, min_cycle_depth, min_param_dep, opt);
+    combined = combine_branch_outcomes(combined, r);
+
+    if(combined == GUARD_PROPERTY_FAILS)
+      break;
+  }
+
+  engine->union_depth--;
+  restore_union(best_prev, best);
+
+  if((budgeted_arm != NULL) && (budgeted_arm != arm_stack))
+    ponyint_pool_free_size(best->arms.count * sizeof(bool), budgeted_arm);
+
+  return combined;
+}
+
+static guard_property_t check_possible_union(possible_engine_t* engine,
+  possible_list_t* entry, possible_todo_t todo, const possible_result_t* so_far,
+  uint64_t budget, bool in_multi_union, size_t* min_cycle_depth,
+  size_t* min_param_dep, pass_opt_t* opt)
+{
+  possible_union_t u;
+  u.self = entry->t.self;
+  u.in_constraint = entry->in_constraint;
+  u.modifier = entry->modifier;
+  u.ancestors = entry->ancestors;
+  u.mod_budget = entry->mod_budget;
+  u.in_isect = entry->in_isect;
+  u.mod_under_isect = entry->mod_under_isect;
+  ast_vec_init(&u.arms);
+  ast_vec_init(&u.owned);
+  u.bucket = POSSIBLE_IRRELEVANT;
+  u.bucket_ready = false;
+  u.key = NULL;
+  canonicalize_union_entry(engine, entry, &u.arms, &u.owned, opt);
+  guard_property_t r;
+
+  if(u.arms.count == 0)
+  {
+    r = check_possible_engine(engine, todo, so_far, budget, in_multi_union,
+      min_cycle_depth, min_param_dep, opt);
+  } else if(u.arms.count == 1) {
+    possible_list_t next = member_in_place_of(entry, u.arms.items[0]);
+    next.next = todo.types;
+    todo.types = &next;
+    r = check_possible_engine(engine, todo, so_far, budget, in_multi_union,
+      min_cycle_depth, min_param_dep, opt);
+  } else {
+    u.next = todo.unions;
+    todo.unions = &u;
+    r = check_possible_engine(engine, todo, so_far, budget, in_multi_union,
+      min_cycle_depth, min_param_dep, opt);
+  }
+
+  if(u.key != NULL)
+    printbuf_free(u.key);
+
+  ast_vec_free(&u.arms);
+  free_owned_asts(&u.owned);
+  return r;
+}
+
+static guard_property_t check_possible_isect(possible_engine_t* engine,
+  possible_list_t* entry, possible_todo_t todo, const possible_result_t* so_far,
+  uint64_t budget, bool in_multi_union, size_t* min_cycle_depth,
+  size_t* min_param_dep, pass_opt_t* opt)
+{
+  ast_vec_t raw_members;
+  ast_vec_init(&raw_members);
+  collect_flat_children(entry->t.type, TK_ISECTTYPE, &raw_members);
+
+  if(raw_members.count == 0)
+  {
+    ast_vec_free(&raw_members);
+    return check_possible_engine(engine, todo, so_far, budget, in_multi_union,
+      min_cycle_depth, min_param_dep, opt);
+  }
+
+  ast_vec_t members;
+  ast_vec_init(&members);
+  canonicalize_type_list(engine, &raw_members, &members, opt);
+  ast_vec_free(&raw_members);
+
+  size_t count = members.count;
+  size_t branching_isects = 0;
+  bucket_memo_t no_isect_memo[2];
+  bucket_memo_init(&no_isect_memo[0]);
+  bucket_memo_init(&no_isect_memo[1]);
+
+  for(size_t i = 0; i < count; i++)
+  {
+    if(type_reaches_kind(members.items[i], TK_ISECTTYPE, no_isect_memo))
+      branching_isects++;
+  }
+
+  bucket_memo_free(&no_isect_memo[0]);
+  bucket_memo_free(&no_isect_memo[1]);
+  size_t child_budget = (branching_isects >= 2) ?
+    (entry->mod_budget / branching_isects) : entry->mod_budget;
+  bool child_in_isect = entry->in_isect || (branching_isects >= 2);
+  possible_list_t stack_list[8];
+  size_t size = count * sizeof(possible_list_t);
+  possible_list_t* list = (count <= 8) ? stack_list :
+    (possible_list_t*)ponyint_pool_alloc_size(size);
+
+  for(size_t i = 0; i < count; i++)
+  {
+    list[i] = member_in_place_of(entry, members.items[i]);
+    list[i].mod_budget = child_budget;
+    list[i].in_isect = child_in_isect;
+    list[i].next = (i + 1 < count) ? &list[i + 1] : todo.types;
+  }
+
+  ast_vec_free(&members);
+  todo.types = list;
+  guard_property_t r = check_possible_engine(engine, todo, so_far, budget,
+    in_multi_union, min_cycle_depth, min_param_dep, opt);
+
+  if(list != stack_list)
+    ponyint_pool_free_size(size, list);
+
+  return r;
+}
+
+static guard_property_t check_possible_alias(possible_engine_t* engine,
+  possible_list_t* entry, possible_todo_t todo, const possible_result_t* so_far,
+  uint64_t budget, bool in_multi_union, size_t* min_cycle_depth,
+  size_t* min_param_dep, pass_opt_t* opt)
+{
+  ast_t* type = entry->t.type;
+  uint8_t mod_state = possible_mod_state(entry->modifier);
+  size_t cyc = ancestor_alias_depth(entry->ancestors, type, mod_state);
+
+  if(cyc != SIZE_MAX)
+  {
+    if(cyc < *min_cycle_depth)
+      *min_cycle_depth = cyc;
+
+    return check_possible_engine(engine, todo, so_far, budget, in_multi_union,
+      min_cycle_depth, min_param_dep, opt);
+  }
+
+  bool is_param_alias = ast_child(ast_childidx(type, 1)) != NULL;
+
+  if((entry->mod_under_isect || is_param_alias) && (entry->mod_budget == 0))
+  {
+    possible_result_t r = mark_mod_cutoff(so_far, type);
+    return check_possible_engine(engine, todo, &r, budget, in_multi_union,
+      min_cycle_depth, min_param_dep, opt);
+  }
+
+  if(has_taken_alias(so_far->aliases, type, entry->t.self, entry->in_constraint,
+    entry->modifier, entry->mod_budget, entry->in_isect, entry->mod_under_isect,
+    engine->mode == POSSIBLE_MODE_PROPERTY))
+  {
+    *min_cycle_depth = 0;
+    return check_possible_engine(engine, todo, so_far, budget, in_multi_union,
+      min_cycle_depth, min_param_dep, opt);
+  }
+
+  bool use_cache = (engine->union_depth > 0) &&
+    possible_is_standalone(todo, so_far, budget, in_multi_union, entry);
+  size_t slot = possible_standalone_slot(entry, mod_state);
+  size_t type_hash = 0;
+  size_t self_hash = 0;
+  bool hashed = false;
+
+  if(use_cache && (engine->standalone_alias != NULL))
+  {
+    type_hash = type_tree_hash(type);
+
+    if(engine->mode == POSSIBLE_MODE_PROPERTY)
+      self_hash = type_tree_hash(entry->t.self);
+
+    hashed = true;
+    guard_property_t cached;
+
+    if(standalone_alias_get(engine, slot, type, type_hash, entry->t.self,
+      self_hash, &cached))
+      return cached;
+  }
+
+  ast_t* unfolded = typealias_unfold(type);
+
+  if(unfolded == NULL)
+    return check_possible_engine(engine, todo, so_far, budget, in_multi_union,
+      min_cycle_depth, min_param_dep, opt);
+
+  size_t cur_depth = (entry->ancestors != NULL) ?
+    (entry->ancestors->depth + 1) : 1;
+  possible_ancestor_t anc = {TK_TYPEALIASREF, type, mod_state, cur_depth,
+    entry->ancestors};
+  possible_list_t next = in_place_of(entry, unfolded);
+  next.ancestors = &anc;
+  next.next = todo.types;
+  todo.types = &next;
+
+  possible_alias_t alias = {type, entry->t.self, entry->in_constraint,
+    entry->modifier, entry->mod_budget, entry->in_isect, entry->mod_under_isect,
+    so_far->aliases};
+  possible_result_t with_alias = *so_far;
+  with_alias.aliases = &alias;
+
+  size_t child_min_cycle = SIZE_MAX;
+  size_t child_param_dep = SIZE_MAX;
+  guard_property_t r = check_possible_engine(engine, todo, &with_alias, budget,
+    in_multi_union, &child_min_cycle, &child_param_dep, opt);
+  ast_free_unattached(unfolded);
+
+  if(child_min_cycle < *min_cycle_depth)
+    *min_cycle_depth = child_min_cycle;
+
+  if(child_param_dep < *min_param_dep)
+    *min_param_dep = child_param_dep;
+
+  if(use_cache && (child_min_cycle >= cur_depth) &&
+    (child_param_dep >= cur_depth) && (r != GUARD_PROPERTY_FAILS))
+  {
+    if(!hashed)
+    {
+      type_hash = type_tree_hash(type);
+
+      if(engine->mode == POSSIBLE_MODE_PROPERTY)
+        self_hash = type_tree_hash(entry->t.self);
+    }
+
+    standalone_alias_put(engine, slot, type, type_hash, entry->t.self,
+      self_hash, r);
+  }
+
+  return r;
+}
+
+static guard_property_t check_possible_arrow(possible_engine_t* engine,
+  possible_list_t* entry, possible_todo_t todo, const possible_result_t* so_far,
+  uint64_t budget, bool in_multi_union, size_t* min_cycle_depth,
+  size_t* min_param_dep, pass_opt_t* opt)
+{
+  ast_t* type = entry->t.type;
+
+  if(entry->mod_budget == 0)
+  {
+    possible_result_t r = mark_mod_cutoff(so_far, type);
+    return check_possible_engine(engine, todo, &r, budget, in_multi_union,
+      min_cycle_depth, min_param_dep, opt);
+  }
+
+  if(has_taken_arrow(so_far->arrows, type, entry->t.self, entry->modifier,
+    entry->mod_budget, entry->in_isect, entry->mod_under_isect,
+    engine->mode == POSSIBLE_MODE_PROPERTY))
+  {
+    *min_cycle_depth = 0;
+    return check_possible_engine(engine, todo, so_far, budget, in_multi_union,
+      min_cycle_depth, min_param_dep, opt);
+  }
+
+  // A viewpoint changes only the capability.
+  possible_modifier_t modifier = {false, type, entry->modifier};
+  possible_list_t next = in_place_of(entry, ast_childidx(type, 1));
+  next.modifier = &modifier;
+
+  if(entry->in_isect)
+    next.mod_under_isect = true;
+
+  next.next = todo.types;
+  todo.types = &next;
+  possible_arrow_t arrow = {type, entry->t.self, entry->modifier,
+    entry->mod_budget, entry->in_isect, entry->mod_under_isect, so_far->arrows};
+  possible_result_t with_arrow = *so_far;
+  with_arrow.arrows = &arrow;
+  return check_possible_engine(engine, todo, &with_arrow, budget,
+    in_multi_union, min_cycle_depth, min_param_dep, opt);
+}
+
+static guard_property_t check_possible_typeparam(possible_engine_t* engine,
+  possible_list_t* entry, possible_todo_t todo, const possible_result_t* so_far,
+  uint64_t budget, bool in_multi_union, size_t* min_cycle_depth,
+  size_t* min_param_dep, pass_opt_t* opt)
+{
+  ast_t* type = entry->t.type;
+  ast_t* def = (ast_t*)ast_data(type);
+
+  if((def == NULL) || (typeparam_constraint(type) == NULL))
+    return check_possible_engine(engine, todo, so_far, budget, in_multi_union,
+      min_cycle_depth, min_param_dep, opt);
+
+  uint8_t mod_state = possible_mod_state_with_tp(entry->modifier, type);
+  size_t cyc = ancestor_tp_depth(entry->ancestors, def, mod_state);
+
+  if(cyc != SIZE_MAX)
+  {
+    if(cyc < *min_cycle_depth)
+      *min_cycle_depth = cyc;
+
+    return check_possible_engine(engine, todo, so_far, budget, in_multi_union,
+      min_cycle_depth, min_param_dep, opt);
+  }
+
+  bool plain = is_plain_typeparamref(type);
+
+  if((!plain || entry->mod_under_isect) && (entry->mod_budget == 0))
+  {
+    possible_result_t r = mark_mod_cutoff(so_far, type);
+    return check_possible_engine(engine, todo, &r, budget, in_multi_union,
+      min_cycle_depth, min_param_dep, opt);
+  }
+
+  if(has_taken_param(so_far->params, def, type, entry->t.self, entry->modifier,
+    entry->mod_budget, entry->in_isect, entry->mod_under_isect,
+    engine->mode == POSSIBLE_MODE_PROPERTY))
+  {
+    // ancestor_tp_depth handles ancestor cycles earlier; do not cache a match
+    // here standalone because it depends on outer `so_far` context.
+    *min_cycle_depth = 0;
+    return check_possible_engine(engine, todo, so_far, budget, in_multi_union,
+      min_cycle_depth, min_param_dep, opt);
+  }
+
+  // An explicit capability on `type` can refute primitives/actors via
+  // `param_cap_refutes_branch`, and `slot` does not distinguish `Q val` from
+  // `Q ref`; skip `standalone_tp` for active explicit-cap references.
+  bool has_explicit_cap = type_has_active_explicit_cap(type, entry->modifier);
+  bool use_cache = (engine->union_depth > 0) && !has_explicit_cap &&
+    possible_is_standalone(todo, so_far, budget, in_multi_union, entry);
+  size_t slot = possible_standalone_slot(entry, mod_state);
+  size_t self_hash = 0;
+  bool hashed = false;
+
+  if(use_cache && (engine->standalone_tp != NULL))
+  {
+    if(engine->mode == POSSIBLE_MODE_PROPERTY)
+      self_hash = type_tree_hash(entry->t.self);
+
+    hashed = true;
+    guard_property_t cached;
+
+    if(standalone_tp_get(engine, slot, def, entry->t.self, self_hash, &cached))
+      return cached;
+  }
+
+  // This takes one constraint at a time, because typeparam_constraint goes
+  // past a B! in the constraint of another type parameter. A B! refers to
+  // the same objects as a B, and only the capability can be different.
+  size_t cur_depth = (entry->ancestors != NULL) ?
+    (entry->ancestors->depth + 1) : 1;
+  possible_ancestor_t anc = {TK_TYPEPARAMREF, def, mod_state, cur_depth,
+    entry->ancestors};
+  possible_list_t next = in_place_of(entry, ast_childidx(def, 1));
+  next.in_constraint = true;
+  next.ancestors = &anc;
+
+  possible_modifier_t modifier = {typeparamref_is_alias_only(type), type,
+    entry->modifier};
+
+  if(!plain)
+  {
+    next.modifier = &modifier;
+
+    if(entry->in_isect)
+      next.mod_under_isect = true;
+  }
+
+  next.next = todo.types;
+  todo.types = &next;
+  possible_param_t param = {type, def, entry->t.self, entry->modifier,
+    cur_depth, entry->mod_budget, entry->in_isect, entry->mod_under_isect,
+    so_far->params};
+  possible_result_t with_param = *so_far;
+  with_param.params = &param;
+
+  size_t child_min_cycle = SIZE_MAX;
+  size_t child_param_dep = SIZE_MAX;
+  guard_property_t r = check_possible_engine(engine, todo, &with_param, budget,
+    in_multi_union, &child_min_cycle, &child_param_dep, opt);
+
+  if(child_min_cycle < *min_cycle_depth)
+    *min_cycle_depth = child_min_cycle;
+
+  if(child_param_dep < *min_param_dep)
+    *min_param_dep = child_param_dep;
+
+  if(use_cache && (child_min_cycle >= cur_depth) &&
+    (child_param_dep >= cur_depth) && (r != GUARD_PROPERTY_FAILS))
+  {
+    if(!hashed && (engine->mode == POSSIBLE_MODE_PROPERTY))
+      self_hash = type_tree_hash(entry->t.self);
+
+    standalone_tp_put(engine, slot, def, entry->t.self, self_hash, r);
+  }
+
+  return r;
+}
+
+static guard_property_t check_possible_engine(possible_engine_t* engine,
+  possible_todo_t todo, const possible_result_t* so_far, uint64_t budget,
+  bool in_multi_union, size_t* min_cycle_depth, size_t* min_param_dep,
+  pass_opt_t* opt)
+{
+  pony_assert(((engine->mode == POSSIBLE_MODE_PROPERTY) &&
+    (engine->u.check != NULL)) || ((engine->mode == POSSIBLE_MODE_SINGLE) &&
+    (engine->u.single != NULL)));
+
+  if(todo.types == NULL)
+  {
+    if(todo.unions == NULL)
+    {
+      if(engine->mode == POSSIBLE_MODE_SINGLE)
+        return check_single_leaf(engine->u.single, so_far, min_param_dep, opt);
+
+      return check_property_leaf(engine->u.check, so_far, min_param_dep, opt);
+    }
+
+    return check_possible_unions(engine, todo, so_far, budget, in_multi_union,
+      min_cycle_depth, min_param_dep, opt);
+  }
 
   possible_list_t* entry = todo.types;
   ast_t* type = entry->t.type;
@@ -7913,150 +12328,241 @@ static guard_property_t check_possible(const guard_possible_check_t* check,
   switch(ast_id(type))
   {
     case TK_UNIONTYPE:
-    {
-      possible_list_t later = in_place_of(entry, type);
-      possible_unions_t* unions = &todo.unions[union_order(check, type)];
-      possible_list_t* before = (unions->first != NULL) ? unions->last : NULL;
-
-      if(before != NULL)
-        before->next = &later;
-      else
-        unions->first = &later;
-
-      unions->last = &later;
-      guard_property_t r = check_possible(check, todo, so_far, opt);
-
-      // The callers use the list again for the other members of a union.
-      if(before != NULL)
-        before->next = NULL;
-
-      return r;
-    }
+      return check_possible_union(engine, entry, todo, so_far, budget,
+        in_multi_union, min_cycle_depth, min_param_dep, opt);
 
     case TK_ISECTTYPE:
-    {
-      size_t size = ast_childcount(type) * sizeof(possible_list_t);
-      possible_list_t* list = (possible_list_t*)ponyint_pool_alloc_size(size);
-      possible_list_t* next = list;
-
-      for(ast_t* m = ast_child(type); m != NULL; m = ast_sibling(m), next++)
-      {
-        *next = member_in_place_of(entry, m);
-        next->next = (ast_sibling(m) != NULL) ? next + 1 : todo.types;
-      }
-
-      todo.types = list;
-      guard_property_t r = check_possible(check, todo, so_far, opt);
-      ponyint_pool_free_size(size, list);
-      return r;
-    }
+      return check_possible_isect(engine, entry, todo, so_far, budget,
+        in_multi_union, min_cycle_depth, min_param_dep, opt);
 
     case TK_TYPEALIASREF:
-    {
-      ast_t* unfolded = typealias_unfold(type);
-
-      if(unfolded == NULL)
-        return GUARD_PROPERTY_UNKNOWN;
-
-      possible_list_t next = in_place_of(entry, unfolded);
-      next.next = todo.types;
-      todo.types = &next;
-      guard_property_t r = check_possible(check, todo, so_far, opt);
-      ast_free_unattached(unfolded);
-      return r;
-    }
+      return check_possible_alias(engine, entry, todo, so_far, budget,
+        in_multi_union, min_cycle_depth, min_param_dep, opt);
 
     case TK_ARROW:
-    {
-      // A viewpoint changes only the capability.
-      possible_modifier_t modifier = {false, entry->modifier};
-      possible_list_t next = in_place_of(entry, ast_childidx(type, 1));
-      next.modifier = &modifier;
-      next.next = todo.types;
-      todo.types = &next;
-      return check_possible(check, todo, so_far, opt);
-    }
+      return check_possible_arrow(engine, entry, todo, so_far, budget,
+        in_multi_union, min_cycle_depth, min_param_dep, opt);
 
     case TK_TYPEPARAMREF:
-    {
-      if(typeparam_constraint(type) == NULL)
-        break;
-
-      // This takes one constraint at a time, because typeparam_constraint goes
-      // past a B! in the constraint of another type parameter. A B! refers to
-      // the same objects as a B, and only the capability can be different.
-      possible_list_t next = in_place_of(entry,
-        ast_childidx((ast_t*)ast_data(type), 1));
-      next.in_constraint = true;
-
-      possible_modifier_t modifier = {cap_series_empty(type) &&
-        (ast_id(ast_childidx(type, 2)) == TK_ALIASED), entry->modifier};
-
-      if(!is_plain_typeparamref(type))
-        next.modifier = &modifier;
-
-      next.next = todo.types;
-      todo.types = &next;
-      possible_param_t param = {type, so_far->params};
-      possible_result_t with_param = *so_far;
-      with_param.params = &param;
-      return check_possible(check, todo, &with_param, opt);
-    }
+      return check_possible_typeparam(engine, entry, todo, so_far, budget,
+        in_multi_union, min_cycle_depth, min_param_dep, opt);
 
     default: {}
   }
 
+  bool is_trackable = (ast_id(type) == TK_NOMINAL) ||
+    (ast_id(type) == TK_TUPLETYPE);
+
+  if(is_trackable && has_taken_entry(so_far->taken, entry,
+    engine->mode == POSSIBLE_MODE_PROPERTY))
+    return check_possible_engine(engine, todo, so_far, budget, in_multi_union,
+      min_cycle_depth, min_param_dep, opt);
+
   possible_result_t r = *so_far;
-
-  switch(check->check(&entry->t, check->arg, opt))
-  {
-    case GUARD_PROPERTY_HOLDS:
-      return GUARD_PROPERTY_HOLDS;
-
-    case GUARD_PROPERTY_PRESUMED:
-      r.presumed = true;
-      break;
-
-    case GUARD_PROPERTY_NEVER:
-      if(!r.never)
-        r.failed = &entry->t;
-
-      r.never = true;
-      break;
-
-    case GUARD_PROPERTY_FAILS:
-      if(r.failed == NULL)
-        r.failed = &entry->t;
-      break;
-
-    case GUARD_PROPERTY_UNKNOWN: {}
-  }
-
-  if(ast_id(type) != TK_NOMINAL)
-    return check_possible(check, todo, &r, opt);
-
   possible_taken_t taken = {entry, so_far->taken};
 
-  for(possible_taken_t* t = taken.next; t != NULL; t = t->next)
+  // Refute pairwise conflicts before invoking the property callback so dead
+  // branches do not trigger stateful caller work (such as method checks).
+  if(is_trackable)
   {
-    if(++*check->steps > GUARD_POSSIBLE_LIMIT)
-      return GUARD_PROPERTY_UNKNOWN;
+    for(possible_taken_t* t = taken.next; t != NULL; t = t->next)
+    {
+      guard_rel_t unsat = never_both(t->entry, entry, opt);
 
-    if(never_both(t->entry, entry, opt))
-      return GUARD_PROPERTY_HOLDS;
+      if(unsat == GUARD_REL_YES)
+        return GUARD_PROPERTY_HOLDS;
+
+      if(unsat == GUARD_REL_INDETERMINATE)
+        r.branch_sat_indet = true;
+    }
+
+    r.taken = &taken;
   }
 
-  r.taken = &taken;
-  return check_possible(check, todo, &r, opt);
+  if(engine->mode == POSSIBLE_MODE_PROPERTY)
+  {
+    switch(engine->u.check->check(&entry->t, engine->u.check->arg, opt))
+    {
+      case GUARD_PROPERTY_HOLDS:
+        return GUARD_PROPERTY_HOLDS;
+
+      case GUARD_PROPERTY_PRESUMED:
+        r.presumed = true;
+        break;
+
+      case GUARD_PROPERTY_NEVER:
+        if(!r.never)
+          r.failed = &entry->t;
+
+        r.never = true;
+        break;
+
+      case GUARD_PROPERTY_FAILS:
+        if(r.failed == NULL)
+          r.failed = &entry->t;
+        break;
+
+      case GUARD_PROPERTY_INDETERMINATE:
+        if(is_concrete_nominal(type))
+          r.concrete_indet = true;
+        else
+          r.abstract_indet = true;
+        break;
+
+      case GUARD_PROPERTY_UNKNOWN: {}
+    }
+  }
+
+  return check_possible_engine(engine, todo, &r, budget, in_multi_union,
+    min_cycle_depth, min_param_dep, opt);
 }
 
 guard_property_t guard_check_possible_types(
   const guard_possible_check_t* check, ast_t* type, pass_opt_t* opt)
 {
-  possible_list_t first = {{type, type}, false, NULL, NULL};
-  possible_todo_t todo = {&first, {{NULL, NULL}}};
-  possible_result_t none = {NULL, NULL, NULL, false, false};
-  return check_possible(check, todo, &none, opt);
+  possible_engine_t engine;
+  memset(&engine, 0, sizeof(engine));
+  engine.mode = POSSIBLE_MODE_PROPERTY;
+  engine.u.check = check;
+  possible_list_t first = {{type, type}, false, NULL, NULL,
+    GUARD_POSSIBLE_MOD_BUDGET, false, false, NULL};
+  possible_todo_t todo = {&first, NULL};
+  possible_result_t none;
+  memset(&none, 0, sizeof(none));
+  size_t min_cycle_depth = SIZE_MAX;
+  size_t min_param_dep = SIZE_MAX;
+  guard_property_t r = check_possible_engine(&engine, todo, &none,
+    GUARD_POSSIBLE_BRANCH_BUDGET, false, &min_cycle_depth, &min_param_dep,
+    opt);
+  possible_engine_destroy(&engine);
+  return r;
+}
+
+guard_single_t guard_find_single_concrete_type(ast_t* type,
+  astlist_t** targets, pass_opt_t* opt)
+{
+  if(targets != NULL)
+    *targets = NULL;
+
+  if(type == NULL)
+    return GUARD_SINGLE_NONE;
+
+  if(ast_id(type) == TK_TUPLETYPE)
+    return GUARD_SINGLE_NONE;
+
+  if(ast_id(type) == TK_NOMINAL)
+  {
+    if(!is_concrete_nominal(type))
+      return GUARD_SINGLE_NONE;
+
+    if(targets != NULL)
+      *targets = astlist_push(NULL, ast_dup(type));
+
+    return GUARD_SINGLE_OK;
+  }
+
+  if(ast_id(type) == TK_UNIONTYPE)
+  {
+    ast_t* first_arm = NULL;
+    bool all_direct_nominal = true;
+
+    for(ast_t* m = ast_child(type); m != NULL; m = ast_sibling(m))
+    {
+      if(ast_id(m) == TK_TUPLETYPE)
+        return GUARD_SINGLE_NONE;
+
+      if(ast_id(m) != TK_NOMINAL)
+      {
+        all_direct_nominal = false;
+        break;
+      }
+
+      if(!is_concrete_nominal(m))
+        return GUARD_SINGLE_NONE;
+
+      if(first_arm == NULL)
+      {
+        first_arm = m;
+      } else if(ast_data(m) != ast_data(first_arm)) {
+        return GUARD_SINGLE_NONE;
+      } else if(!type_assume_same(ast_childidx(m, 2),
+        ast_childidx(first_arm, 2), true)) {
+        all_direct_nominal = false;
+        break;
+      }
+    }
+
+    if(all_direct_nominal && (first_arm != NULL))
+    {
+      if(targets != NULL)
+        *targets = astlist_push(NULL, ast_dup(first_arm));
+
+      return GUARD_SINGLE_OK;
+    }
+  }
+
+  single_state_t single = {NULL, false, false, false};
+  possible_engine_t engine;
+  memset(&engine, 0, sizeof(engine));
+  engine.mode = POSSIBLE_MODE_SINGLE;
+  engine.u.single = &single;
+  possible_list_t first = {{type, type}, false, NULL, NULL,
+    GUARD_POSSIBLE_MOD_BUDGET, false, false, NULL};
+  possible_todo_t todo = {&first, NULL};
+  possible_result_t none;
+  memset(&none, 0, sizeof(none));
+  size_t min_cycle_depth = SIZE_MAX;
+  size_t min_param_dep = SIZE_MAX;
+  guard_property_t r = check_possible_engine(&engine, todo, &none,
+    GUARD_POSSIBLE_BRANCH_BUDGET, false, &min_cycle_depth, &min_param_dep,
+    opt);
+  possible_engine_destroy(&engine);
+
+  if(r == GUARD_PROPERTY_FAILS)
+  {
+    single_targets_free(single.targets);
+    return GUARD_SINGLE_NONE;
+  }
+
+  if(single.saw_indet || (r == GUARD_PROPERTY_INDETERMINATE))
+  {
+    single_targets_free(single.targets);
+    return GUARD_SINGLE_INDETERMINATE;
+  }
+
+  if(!single.has_definite_branch)
+  {
+    single_targets_free(single.targets);
+    return single.has_indet_branch ? GUARD_SINGLE_INDETERMINATE :
+      GUARD_SINGLE_NONE;
+  }
+
+  if(targets != NULL)
+  {
+    astlist_t* out = NULL;
+
+    for(single_target_t* p = single.targets; p != NULL; )
+    {
+      single_target_t* next = p->next;
+      out = astlist_push(out, p->type);
+      POOL_FREE(single_target_t, p);
+      p = next;
+    }
+
+    *targets = out;
+  } else {
+    single_targets_free(single.targets);
+  }
+
+  return GUARD_SINGLE_OK;
+}
+
+void guard_targets_free(astlist_t* targets)
+{
+  for(astlist_t* p = targets; p != NULL; p = astlist_next(p))
+    ast_free_unattached(astlist_data(p));
+
+  astlist_free(targets);
 }
 
 // Remove the clauses that say nothing about `params`: the ones that name none

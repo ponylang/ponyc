@@ -1377,8 +1377,7 @@ TEST_F(NoAllocVirtualCallTest, NoAllocCallsIsectWithMoreSpecificBehaviourError)
     "a 'noalloc' method cannot call a behaviour, because calling one sends a "
     "message";
 
-  for(const char* constraint : {"(Fn & Act)", "(Act & Fn)",
-    "(NoAllocBeh & Fn)"})
+  for(const char* constraint : {"(Fn & Act)", "(Act & Fn)"})
   {
     for(const char* body : {"x.f()", "x.>f()"})
     {
@@ -1398,13 +1397,22 @@ TEST_F(NoAllocVirtualCallTest, NoAllocCallsIsectWithMoreSpecificBehaviourError)
     "iftype X <: Act then x.f() end");
   TEST_ERRORS_1(narrowed.c_str(), error);
 
-  TearDown();
-  SetUp();
+  // Fn doesn't say that its method is 'noalloc'; intersection order is
+  // canonicalized so both orders report the same diagnostic.
+  for(const char* constraint : {"(Fn & NoAllocBeh)", "(NoAllocBeh & Fn)"})
+  {
+    for(const char* body : {"x.f()", "x.>f()"})
+    {
+      SCOPED_TRACE(std::string(constraint) + " " + body);
+      TearDown();
+      SetUp();
 
-  // Fn doesn't say that its method is 'noalloc'.
-  std::string traits = isect_with_behaviour("(Fn & NoAllocBeh)", "x.f()");
-  TEST_ERRORS_1(traits.c_str(),
-    "a 'noalloc' method cannot make a virtual call to a non-'noalloc' method");
+      std::string traits = isect_with_behaviour(constraint, body);
+      TEST_ERRORS_1(traits.c_str(),
+        "a 'noalloc' method cannot make a virtual call to a non-'noalloc' "
+        "method");
+    }
+  }
 }
 
 // A constraint that names an actor with a behaviour. `actor` and `other` are
@@ -1632,27 +1640,22 @@ TEST_F(NoAllocVirtualCallTest, NoAllocCallsIsectWithMoreSpecificFunction)
 TEST_F(NoAllocVirtualCallTest, NoAllocCallsIsectWithArgsOnlyBehaviourTakesError)
 {
   // The noalloc function doesn't accept the type argument, and the behaviour
-  // does. The error is about the first of them.
-  struct { const char* constraint; const char* error; } cases[] =
+  // does. Intersection order is canonicalized so both orders report the same
+  // diagnostic.
+  for(const char* constraint : {"(WideBeh & NarrowF)", "(NarrowF & WideBeh)"})
   {
-    {"(WideBeh & NarrowF)", "a 'noalloc' method cannot call a behaviour, "
-      "because calling one sends a message"},
-    {"(NarrowF & WideBeh)", "a 'noalloc' method cannot make a virtual call to "
-      "a non-'noalloc' method"}
-  };
-
-  for(auto& c : cases)
-  {
-    SCOPED_TRACE(c.constraint);
+    SCOPED_TRACE(constraint);
     TearDown();
     SetUp();
 
-    std::string src = isect_with_behaviour(c.constraint, "x.g[NS]()") +
+    std::string src = isect_with_behaviour(constraint, "x.g[NS]()") +
       "\ntrait tag NarrowF\n"
       "  fun \\noalloc\\ tag g[Z: Stringable val]()\n"
       "trait tag WideBeh\n"
       "  be \\noalloc\\ g[Z: Any val]()";
-    TEST_ERRORS_1(src.c_str(), c.error);
+    TEST_ERRORS_1(src.c_str(),
+      "a 'noalloc' method cannot make a virtual call to a non-'noalloc' "
+      "method");
   }
 }
 
@@ -2225,9 +2228,28 @@ TEST_F(NoAllocVirtualCallTest, NoAllocCallOnConstraintWithOtherTypeArgError)
 {
   // An object can be an ArgP and an ArgAny. ArgP's method doesn't accept U8.
   DO(test_expected_error_with_frame(noalloc_call_program(
-    "A: ((ArgP | Bad) & (ArgAny | Bad2))", "A", "a.arg[U8]()").c_str(), "expr",
+    "A: (ArgP & (ArgAny | Bad2))", "A", "a.arg[U8]()").c_str(), "expr",
     "a 'noalloc' method cannot make a virtual call to a non-'noalloc' method",
     "this method doesn't accept the type arguments of the call"));
+
+  // When both unions are symmetric 2-arm mixed unions, canonical ordering
+  // picks the same failing member in both written & orders.
+  const char* orders[] =
+  {
+    "A: ((ArgP | Bad) & (ArgAny | Bad2))",
+    "A: ((ArgAny | Bad2) & (ArgP | Bad))"
+  };
+
+  for(const char* tp : orders)
+  {
+    SCOPED_TRACE(tp);
+    TearDown();
+    SetUp();
+    DO(test_expected_error_with_frame(noalloc_call_program(
+      tp, "A", "a.arg[U8]()").c_str(), "expr",
+      "a 'noalloc' method cannot make a virtual call to a non-'noalloc' method",
+      "this method is not marked 'noalloc'"));
+  }
 }
 
 TEST_F(NoAllocVirtualCallTest, NoAllocCallOnConstraintErrorNamesPossibleType)
@@ -2277,76 +2299,128 @@ TEST_F(NoAllocVirtualCallTest, NoAllocCallOnConstraintWithActorItCannotRun)
 
 TEST_F(NoAllocVirtualCallTest, NoAllocCallOnConstraintWithManyUnions)
 {
-  // Every type can be each of the interfaces, so there are at least 2^count ways
-  // to take one from each union. With a count of 12, that's more than
-  // GUARD_POSSIBLE_LIMIT. The compiler takes the unions of interfaces last, so
-  // it doesn't reach the limit with those. With unions that also have a class,
-  // it does, and the call is an error, also if A can't be a Bad or an actor. If
-  // A can only be one type, the compiler finds that first. In the rows with
-  // SafeAct, A can be an actor. SafeTrait's function isn't enough at the
-  // limit, although lookup gives it.
+  // Every type can be each of the interfaces, so there are at least 2^count
+  // ways to take one from each union. With a count of 12, 2^12 = 4096 exceeds
+  // the per-site branch budget (1024). All-concrete unions expand before mixed
+  // unions, and purely abstract unions expand last (and can be skipped once a
+  // branch already holds). When multi-union expansion hits the budget before
+  // reaching a leaf, the check stops as indeterminate and rejects the call.
   const char* not_noalloc =
     "a 'noalloc' method cannot make a virtual call to a non-'noalloc' method";
   const char* behaviour =
     "a 'noalloc' method cannot call a behaviour, because calling one sends a "
     "message";
+  const char* indet_frame =
+    "could not determine whether the called method is 'noalloc' for the "
+    "receiver's type";
+  const char* not_marked_frame = "this method is not marked 'noalloc'";
 
-  const char* no_name = "(I0 | I1) & ";
-  const char* name = "(N0 | N1) & ";
-  const char* be_name = "(B0 | B1) & ";
-  const char* class_too = "(N0 | N1 | NoName tag) & ";
-  const char* be_class_too = "(B0 | B1 | NoName tag) & ";
+  enum union_kind { U_NO_NAME, U_NAME, U_BE_NAME, U_CLASS_TOO, U_BE_CLASS_TOO };
 
-  struct { const char* first; const char* names; int count; const char* rest;
-    const char* error; } cases[] =
+  std::string extra_ifaces;
+
+  for(int i = 0; i < 24; i++)
   {
-    {"", no_name, 12, "(Safe tag | Bad tag) & (Safe tag | Bad2 tag)", NULL},
-    {"", no_name, 12, "(Act tag | Safe tag) & (Act2 tag | Safe tag)", NULL},
-    {"", name, 12, "(Safe tag | Bad tag) & (Safe tag | Bad2 tag)", NULL},
-    {"", name, 3, "(Safe tag | SafeTag tag | Bad tag) & "
-      "(Safe tag | SafeTag tag | Bad2 tag)", NULL},
-    {"", name, 12, "(Safe tag | SafeTag tag | Bad tag) & "
-      "(Safe tag | SafeTag tag | Bad2 tag)", NULL},
-    {"", class_too, 3, "(Safe tag | SafeTag tag | Bad tag) & "
-      "(Safe tag | SafeTag tag | Bad2 tag)", NULL},
-    {"", class_too, 12, "(Safe tag | SafeTag tag | Bad tag) & "
-      "(Safe tag | SafeTag tag | Bad2 tag)", not_noalloc},
-    {"", name, 3, "(Act tag | Safe tag | SafeTag tag) & "
-      "(Act2 tag | Safe tag | SafeTag tag)", NULL},
-    {"", name, 12, "(Act tag | Safe tag | SafeTag tag) & "
-      "(Act2 tag | Safe tag | SafeTag tag)", NULL},
-    {"", be_name, 3, "(Act tag | Safe tag | SafeTag tag) & "
-      "(Act2 tag | Safe tag | SafeTag tag)", NULL},
-    {"", be_name, 12, "(Act tag | Safe tag | SafeTag tag) & "
-      "(Act2 tag | Safe tag | SafeTag tag)", NULL},
-    {"", be_class_too, 12, "(Act tag | Safe tag | SafeTag tag) & "
-      "(Act2 tag | Safe tag | SafeTag tag)", behaviour},
-    {"SafeTrait & ", name, 12, "(SafeAct tag | SafeTag tag)", behaviour},
-    {"", name, 12, "SafeTrait & (SafeAct tag | SafeTag tag)", behaviour},
-    {"SafeTrait & ", name, 12, "SafeTrait", NULL},
-    {"SafeTrait & ", class_too, 12, "SafeTrait", not_noalloc},
-    {"(Act tag | SafeAct tag) & ", no_name, 12,
-      "(SafeAct tag | SafeTag tag) & SafeTrait", behaviour},
-    {"", name, 12, "Bad2 tag", NULL}
+    std::string is = std::to_string(i);
+    extra_ifaces += "\ninterface tag J" + is +
+      "\ninterface tag N" + is + "\n  fun tag name()" +
+      "\ninterface tag B" + is + "\n  be name()";
+  }
+
+  auto build_unions = [](union_kind kind, int count) -> std::string
+  {
+    std::string out;
+
+    for(int i = 0; i < count; i++)
+    {
+      std::string a = std::to_string(2 * i);
+      std::string b = std::to_string(2 * i + 1);
+
+      switch(kind)
+      {
+        case U_NO_NAME:
+          out += "(J" + a + " | J" + b + ") & ";
+          break;
+
+        case U_NAME:
+          out += "(N" + a + " | N" + b + ") & ";
+          break;
+
+        case U_BE_NAME:
+          out += "(B" + a + " | B" + b + ") & ";
+          break;
+
+        case U_CLASS_TOO:
+          out += "(N" + a + " | N" + b + " | NoName tag) & ";
+          break;
+
+        case U_BE_CLASS_TOO:
+          out += "(B" + a + " | B" + b + " | NoName tag) & ";
+          break;
+      }
+    }
+
+    return out;
+  };
+
+  struct { const char* first; union_kind kind; int count; const char* rest;
+    const char* error; const char* frame; } cases[] =
+  {
+    {"", U_NO_NAME, 12, "(Safe tag | Bad tag) & (Safe tag | Bad2 tag)",
+      NULL, NULL},
+    {"", U_NO_NAME, 12, "(Act tag | Safe tag) & (Act2 tag | Safe tag)",
+      NULL, NULL},
+    {"", U_NAME, 12, "(Safe tag | Bad tag) & (Safe tag | Bad2 tag)",
+      NULL, NULL},
+    {"", U_NAME, 3, "(Safe tag | SafeTag tag | Bad tag) & "
+      "(Safe tag | SafeTag tag | Bad2 tag)", NULL, NULL},
+    {"", U_NAME, 12, "(Safe tag | SafeTag tag | Bad tag) & "
+      "(Safe tag | SafeTag tag | Bad2 tag)", NULL, NULL},
+    {"", U_CLASS_TOO, 3, "(Safe tag | SafeTag tag | Bad tag) & "
+      "(Safe tag | SafeTag tag | Bad2 tag)", NULL, NULL},
+    {"", U_CLASS_TOO, 12, "(Safe tag | SafeTag tag | Bad tag) & "
+      "(Safe tag | SafeTag tag | Bad2 tag)", NULL, NULL},
+    {"", U_NAME, 3, "(Act tag | Safe tag | SafeTag tag) & "
+      "(Act2 tag | Safe tag | SafeTag tag)", NULL, NULL},
+    {"", U_NAME, 12, "(Act tag | Safe tag | SafeTag tag) & "
+      "(Act2 tag | Safe tag | SafeTag tag)", NULL, NULL},
+    {"", U_BE_NAME, 3, "(Act tag | Safe tag | SafeTag tag) & "
+      "(Act2 tag | Safe tag | SafeTag tag)", NULL, NULL},
+    {"", U_BE_NAME, 12, "(Act tag | Safe tag | SafeTag tag) & "
+      "(Act2 tag | Safe tag | SafeTag tag)", NULL, NULL},
+    {"", U_BE_CLASS_TOO, 12, "(Act tag | Safe tag | SafeTag tag) & "
+      "(Act2 tag | Safe tag | SafeTag tag)", NULL, NULL},
+    {"SafeTrait & ", U_NAME, 3, "(SafeAct tag | SafeTag tag)", behaviour, NULL},
+    {"", U_NAME, 3, "SafeTrait & (SafeAct tag | SafeTag tag)", behaviour, NULL},
+    {"SafeTrait & ", U_NAME, 12, "(SafeAct tag | SafeTag tag)",
+      not_noalloc, indet_frame},
+    {"", U_NAME, 12, "SafeTrait & (SafeAct tag | SafeTag tag)",
+      not_noalloc, indet_frame},
+    {"SafeTrait & ", U_NAME, 12, "SafeTrait", NULL, NULL},
+    {"SafeTrait & ", U_CLASS_TOO, 12, "SafeTrait", not_noalloc, indet_frame},
+    {"(Act tag | SafeAct tag) & ", U_NO_NAME, 3,
+      "(SafeAct tag | SafeTag tag) & SafeTrait", behaviour, NULL},
+    {"(Act tag | SafeAct tag) & ", U_NO_NAME, 12,
+      "(SafeAct tag | SafeTag tag) & SafeTrait", behaviour, NULL},
+    {"", U_NAME, 3, "Bad2 tag", NULL, NULL},
+    {"", U_NAME, 12, "Bad2 tag", not_noalloc, not_marked_frame},
+    {"Bad2 tag & ", U_NAME, 12, "Bad2 tag", not_noalloc, not_marked_frame}
   };
 
   for(auto& c : cases)
   {
-    SCOPED_TRACE(c.first + std::to_string(c.count) + c.names + c.rest);
-    std::string constraint = std::string("A: (") + c.first;
-
-    for(int i = 0; i < c.count; i++)
-      constraint += c.names;
-
-    std::string src = noalloc_call_program((constraint + c.rest + ")").c_str(),
-      "A", "a.name()") + "\ninterface tag I0\ninterface tag I1"
-      "\ninterface tag N0\n  fun tag name()"
-      "\ninterface tag N1\n  fun tag name()"
-      "\ninterface tag B0\n  be name()\ninterface tag B1\n  be name()";
+    SCOPED_TRACE(std::string(c.first) + std::to_string(c.count) + ":" +
+      std::to_string((int)c.kind) + ":" + c.rest);
+    std::string constraint = std::string("A: (") + c.first +
+      build_unions(c.kind, c.count) + c.rest + ")";
+    std::string src = noalloc_call_program(constraint.c_str(), "A", "a.name()")
+      + extra_ifaces;
 
     if(c.error == NULL)
     {
       DO(test_compile(src.c_str(), "verify"));
+    } else if(c.frame != NULL) {
+      DO(test_expected_error_with_frame(src.c_str(), "expr", c.error, c.frame));
     } else {
       const char* errs[] = {c.error, NULL};
       DO(test_expected_errors(src.c_str(), "expr", errs));
@@ -2355,6 +2429,371 @@ TEST_F(NoAllocVirtualCallTest, NoAllocCallOnConstraintWithManyUnions)
     TearDown();
     SetUp();
   }
+
+  // Repeated identical union members in `&` deduplicate before branch
+  // splitting, so 12 copies of `(N0 | N1 | NoName tag)` with `SafeTrait` do
+  // not hit the 1024-combination cutoff.
+  std::string dup_constraint = "A: (SafeTrait & ";
+
+  for(int i = 0; i < 12; i++)
+    dup_constraint += "(N0 | N1 | NoName tag) & ";
+
+  dup_constraint += "SafeTrait)";
+  std::string dup_src = noalloc_call_program(dup_constraint.c_str(), "A",
+    "a.name()") + extra_ifaces;
+  DO(test_compile(dup_src.c_str(), "verify"));
+}
+
+TEST_F(NoAllocVirtualCallTest,
+  NoAllocCallOnConstraintOrderIndependenceAndBudget)
+{
+  const char* not_noalloc =
+    "a 'noalloc' method cannot make a virtual call to a non-'noalloc' method";
+
+  std::string ifaces;
+  std::string abs_fwd, abs_rev;
+  std::string mix_fwd, mix_rev;
+
+  for(int i = 0; i < 12; i++)
+  {
+    std::string a = "P" + std::to_string(2 * i);
+    std::string b = "P" + std::to_string(2 * i + 1);
+    ifaces += "\ninterface tag " + a + "\n  fun tag name()\ninterface tag " + b
+      + "\n  fun tag name()";
+    abs_fwd += "(" + a + " | " + b + ") & ";
+    mix_fwd += "(" + a + " | " + b + " | NoName tag) & ";
+  }
+
+  for(int i = 11; i >= 0; i--)
+  {
+    std::string a = "P" + std::to_string(2 * i);
+    std::string b = "P" + std::to_string(2 * i + 1);
+    abs_rev += "(" + b + " | " + a + ") & ";
+    mix_rev += "(NoName tag | " + b + " | " + a + ") & ";
+  }
+
+  std::string big_iface_union = "(";
+
+  for(int i = 0; i < 20; i++)
+  {
+    if(i > 0)
+      big_iface_union += " | ";
+
+    big_iface_union += "P" + std::to_string(i);
+  }
+
+  big_iface_union += ")";
+
+  std::string cap_unions;
+  std::string tp_unions;
+  std::string neg_tp_unions;
+  std::string alias_unions;
+
+  for(int i = 0; i < 12; i++)
+  {
+    std::string p = "P" + std::to_string(2 * i);
+    std::string q = "P" + std::to_string(2 * i + 1);
+    cap_unions += "((#read | " + p + ") & (#send | " + q + ")) & ";
+    tp_unions += "(B | " + p + ") & ";
+    neg_tp_unions += "(B | " + p + " | " + q + ") & ";
+    alias_unions += "((P0 & WrapConcrete) | " + p + " | " + q + ") & ";
+  }
+
+  // Settled branches pass in both & orders (concrete/trait first vs strictly
+  // last); mixed unions, concrete-containing aliases/typeparams, and cyclic
+  // typeparams are not purely abstract and hit cutoff in both & orders.
+  struct { std::string tp; bool compiles; } settled_cases[] =
+  {
+    {"A: (Safe tag & " + mix_fwd + "Safe tag)", true},
+    {"A: (" + mix_rev + "Safe tag)", true},
+    {"A: (SafeTrait & " + abs_fwd + "SafeTrait)", true},
+    {"A: (" + abs_rev + "SafeTrait)", true},
+    {"A: (SafeTrait & " + cap_unions + "SafeTrait)", true},
+    {"B: (P1 | P2), A: (SafeTrait & " + tp_unions + "SafeTrait)", true},
+    {"A: ((SafeTrait | Safe tag) & " + big_iface_union + ")", true},
+    {"A: (" + big_iface_union + " & (SafeTrait | Safe tag))", true},
+    {"A: ((SafeTrait | Safe tag) & " + abs_fwd + "SafeTrait)", true},
+    {"A: (" + abs_fwd + "(SafeTrait | Safe tag))", true},
+    {"A: (SafeTrait & " + mix_fwd + "SafeTrait)", false},
+    {"A: (" + mix_rev + "SafeTrait)", false},
+    // Non-abstract wrappers must not skip expansion.
+    {"B: (P1 | NoName tag), A: (SafeTrait & " + neg_tp_unions + "SafeTrait)",
+      false},
+    {"B: D, D: B, A: (SafeTrait & " + neg_tp_unions + "SafeTrait)", false},
+    {"A: (SafeTrait & " + alias_unions + "SafeTrait)", false}
+  };
+
+  for(const auto& c : settled_cases)
+  {
+    SCOPED_TRACE(c.tp);
+    std::string src = noalloc_call_program(c.tp.c_str(), "A", "a.name()") +
+      ifaces + "\ntype WrapConcrete is (P1 | NoName tag)";
+
+    if(c.compiles)
+    {
+      DO(test_compile(src.c_str(), "verify"));
+    } else {
+      DO(test_expected_error_with_frame(src.c_str(), "expr", not_noalloc,
+        "could not determine whether the called method is 'noalloc' for the "
+        "receiver's type"));
+    }
+
+    TearDown();
+    SetUp();
+  }
+
+  // Regular lambda types are purely abstract and pass in both &/| orders.
+  std::string lam_fwd = "A: (SafeTrait";
+  std::string lam_rev = "A: (";
+
+  for(int i = 0; i < 12; i++)
+  {
+    std::string p = "P" + std::to_string(i);
+    lam_fwd += " & (" + p + " | {(U8): None} tag)";
+  }
+
+  for(int i = 11; i >= 0; i--)
+  {
+    std::string p = "P" + std::to_string(i);
+    lam_rev += "({(U8): None} tag | " + p + ") & ";
+  }
+
+  lam_fwd += ")";
+  lam_rev += "SafeTrait)";
+
+  for(const std::string& tp : {lam_fwd, lam_rev})
+  {
+    SCOPED_TRACE(tp);
+    std::string src = noalloc_call_program(tp.c_str(), "A", "a.name()") +
+      ifaces;
+    DO(test_compile(src.c_str(), "verify"));
+    TearDown();
+    SetUp();
+  }
+
+  // Reordering `&` inside a repeated compound union arm must preserve arm
+  // deduplication and stay within the 10-union (2^10 = 1024) budget, while a
+  // genuinely distinct 2-arm union exceeds 1024 (2^11 = 2048) and fails.
+  std::string u10;
+
+  for(int i = 0; i < 10; i++)
+  {
+    std::string a = "P" + std::to_string(2 * i);
+    std::string b = "P" + std::to_string(2 * i + 1);
+    u10 += "(" + a + " | " + b + ") & ";
+  }
+
+  struct { const char* arm; bool compiles; } dedup_cases[] =
+  {
+    {"((P20 & P21) | (P20 & P21))", true},
+    {"((P20 & P21) | (P21 & P20))", true},
+    {"((P20 & P21) | (P22 & P23))", false}
+  };
+
+  for(const auto& dc : dedup_cases)
+  {
+    SCOPED_TRACE(dc.arm);
+    std::string tp = std::string("A: (Bad2 tag & ") + u10 + dc.arm + ")";
+    std::string src = noalloc_call_program(tp.c_str(), "A", "a.name()") +
+      ifaces;
+
+    if(dc.compiles)
+    {
+      DO(test_compile(src.c_str(), "verify"));
+    } else {
+      const char* errs[] = {not_noalloc, NULL};
+      DO(test_expected_errors(src.c_str(), "expr", errs));
+    }
+
+    TearDown();
+    SetUp();
+  }
+
+  // Distinct modifier scopes (`X!` vs `Y0!..Y9!`) with identical union bodies
+  // must produce the same result in both `&` orders.
+  std::string mod_y_params;
+  std::string mod_y_refs;
+
+  for(int i = 0; i < 10; i++)
+  {
+    std::string y = "Y" + std::to_string(i);
+    mod_y_params += y + ": (Bad tag | Bad val), ";
+
+    if(i > 0)
+      mod_y_refs += " & ";
+
+    mod_y_refs += y + "!";
+  }
+
+  for(const std::string& order : {
+    mod_y_refs + " & X!",
+    "X! & " + mod_y_refs})
+  {
+    SCOPED_TRACE(order);
+    std::string tp = "T: Any #any, " + mod_y_params +
+      "X: (T & (Bad tag | Bad val)), A: (" + order + ")";
+    std::string src = noalloc_call_program(tp.c_str(), "A",
+      "iftype T <: Bad iso then a.name() end");
+    DO(test_compile(src.c_str(), "verify"));
+    TearDown();
+    SetUp();
+  }
+
+  // Whole-branch refutation with multiple concrete members: every pair is
+  // satisfiable on its own, so refutation requires checking all members
+  // together in both `&` orders.
+  const char* pair_defs =
+    "\ntrait tag Has1[T: Any val]"
+    "\ntrait tag Has2[T: Any val]"
+    "\nclass Pair[T1: Any val, T2: Any val] is (Has1[T1] & Has2[T2])"
+    "\n  fun tag name() => None";
+
+  for(const char* tp : {
+    "X: Any val, Y: Any val, Z: Any val, A: ((Safe tag | "
+      "(Pair[X, Y] tag & Pair[Z, Z] tag & Has1[U8] & Has2[U16])) & Named)",
+    "X: Any val, Y: Any val, Z: Any val, A: ((Safe tag | "
+      "(Pair[Z, Z] tag & Pair[X, Y] tag & Has2[U16] & Has1[U8])) & Named)"})
+  {
+    SCOPED_TRACE(tp);
+    std::string src = noalloc_call_program(tp, "A", "a.name()") + pair_defs;
+    DO(test_compile(src.c_str(), "verify"));
+    TearDown();
+    SetUp();
+  }
+
+  // Viewpoint `P->` around a modifier `&` diamond with a `\noalloc\` trait
+  // leaf: depth 7 compiles, while depth 10 exceeds the modifier expansion
+  // limit.
+  for(int depth : {7, 10})
+  {
+    SCOPED_TRACE(depth);
+    std::string ds = std::to_string(depth);
+    std::string src =
+      "trait box HasM\n  fun \\noalloc\\ tag m() => None\n"
+      "class C1 is HasM\n"
+      "class Host[P: C1 #read, A" + ds + ": HasM, B" + ds + ": HasM";
+
+    for(int i = depth - 1; i >= 0; i--)
+    {
+      std::string ns = std::to_string(i + 1);
+      std::string body = "(A" + ns + "! & B" + ns + "!)";
+      src += ", A" + std::to_string(i) + ": " + body;
+
+      if(i > 0)
+        src += ", B" + std::to_string(i) + ": " + body;
+    }
+
+    src +=
+      "]\n"
+      "  fun \\noalloc\\ box run(x: P->A0) => x.m()\n";
+
+    if(depth == 7)
+    {
+      DO(test_compile(src.c_str(), "verify"));
+    } else {
+      DO(test_expected_error_with_frame(src.c_str(), "expr", not_noalloc,
+        "could not determine whether the called method is 'noalloc' for the "
+        "receiver's type"));
+    }
+
+    TearDown();
+    SetUp();
+  }
+
+  // Distinct anonymous concrete classes (one `\noalloc\`, one not) in a union
+  // must not be merged in either `if`/`else` order.
+  for(const char* branch : {"if c then a else b end",
+    "if c then b else a end"})
+  {
+    SCOPED_TRACE(branch);
+    std::string src =
+      "class Box\n"
+      "primitive Runner\n"
+      "  fun \\noalloc\\ run(c: Bool) =>\n"
+      "    let a = object fun \\noalloc\\ f() => None end\n"
+      "    let b = object fun f() => Box end\n"
+      "    (";
+    src += branch;
+    src += ").f()\n";
+    const char* errs[] = {not_noalloc, NULL};
+    DO(test_expected_errors(src.c_str(), "expr", errs));
+    TearDown();
+    SetUp();
+  }
+
+  // Standalone memoization must distinguish `self` when a method's type
+  // parameter constraint references `this->` in both arm orders.
+  for(const char* u_order : {"U[A, B]", "U[B, A]"})
+  {
+    SCOPED_TRACE(u_order);
+    std::string src =
+      "class C\n"
+      "interface Hold[T]\n"
+      "  fun hold(x: T)\n"
+      "class HoldV\n"
+      "  fun hold(x: C val) => None\n"
+      "trait HasNoAlloc\n"
+      "  fun \\noalloc\\ box f[T: Hold[this->C ref] ref](): U32\n"
+      "trait NonNoAlloc\n"
+      "  fun box f[T: Any #any](): U32\n"
+      "type U[X, Y] is (X | Y)\n"
+      "primitive Caller\n"
+      "  fun \\noalloc\\ run[\n"
+      "    P: C ref,\n"
+      "    M: (HasNoAlloc #read & NonNoAlloc #read),\n"
+      "    A: M val,\n"
+      "    B: M ref\n"
+      "  ](x: P->";
+    src += u_order;
+    src += "): U32 =>\n    x.f[HoldV ref]()\n";
+    const char* errs[] = {not_noalloc, NULL};
+    DO(test_expected_errors(src.c_str(), "expr", errs));
+    TearDown();
+    SetUp();
+  }
+
+  // Standalone memoization must not cache a branch whose refutation depended
+  // on an outer type parameter (`P`'s constraint) and reuse it under `Z` where
+  // `P` is not in scope. Both `(P | Z)` and `(Z | P)` must fail `\noalloc\`.
+  for(const char* outer : {"(P | Z)", "(Z | P)"})
+  {
+    SCOPED_TRACE(outer);
+    std::string full =
+      "class Box\n"
+      "trait tag T[X]\n"
+      "class Safe\n  fun \\noalloc\\ tag name() => None\n"
+      "class Bad is T[Safe tag]\n"
+      "  fun tag name() => Box\n"
+      "primitive Runner\n"
+      "  fun \\noalloc\\ run[P: (W | Safe tag), W: (Bad tag & T[P]), Z: W, "
+      "A: " + std::string(outer) + "](a: A) =>\n"
+      "    a.name()\n";
+    const char* errs[] = {not_noalloc, NULL};
+    DO(test_expected_errors(full.c_str(), "expr", errs));
+    TearDown();
+    SetUp();
+  }
+
+  // Flat union of 32 distinct concrete classes compiles cleanly end-to-end.
+  std::string many_safe_defs;
+  std::string many_safe_union = "(";
+
+  for(int i = 0; i < 32; i++)
+  {
+    std::string cls = "S" + std::to_string(i);
+    many_safe_defs += "\nclass " + cls +
+      "\n  fun \\noalloc\\ tag name() => None";
+
+    if(i > 0)
+      many_safe_union += " | ";
+
+    many_safe_union += cls + " tag";
+  }
+
+  many_safe_union += ")";
+  std::string big_single = noalloc_call_program(
+    ("A: " + many_safe_union).c_str(), "A", "a.name()") + many_safe_defs;
+  DO(test_compile(big_single.c_str(), "verify"));
 }
 
 TEST_F(NoAllocVirtualCallTest, NoAllocCallOnConstraintThatRulesOutTypesWithThis)
