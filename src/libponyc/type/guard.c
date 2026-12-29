@@ -1628,30 +1628,9 @@ static bool guard_possible_caps_rec(ast_t* type, token_id* caps,
           hit_cycle, declared_only, min_cycle_depth, ctx, opt) ||
         !guard_possible_caps_rec(right, r_caps, r_ephs, &r_count, memo,
           hit_cycle, declared_only, min_cycle_depth, ctx, opt) ||
-        !viewpoint_arrow_left_caps(type, l_caps, l_ephs, &l_count, opt))
+        !viewpoint_arrow_combine_caps(type, l_caps, l_ephs, l_count,
+          r_caps, r_ephs, r_count, caps, ephs, count, opt))
         return false;
-
-      for(int i = 0; i < l_count; i++)
-      {
-        token_id lc = l_caps[i];
-        token_id le = l_ephs[i];
-
-        for(int j = 0; j < r_count; j++)
-        {
-          token_id c = r_caps[j];
-          token_id e = r_ephs[j];
-
-          if(cap_view_upper(lc, le, &c, &e))
-          {
-            // A whole-type `!` or `^` applies to each adapted capability.
-            if(!arrow_mods_empty(type))
-              arrow_mods_apply_pair(type, &c, &e);
-
-            if(!add_cap_pair(c, e, caps, ephs, count))
-              return false;
-          }
-        }
-      }
 
       return declared_only ? true : (*count > 0);
     }

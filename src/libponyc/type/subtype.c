@@ -7488,6 +7488,23 @@ static void arrow_downgrade_note(errorframe_t* errorf, ast_t* pos,
   viewpoint_siblings_note(errorf, pos, arrow, opt);
 }
 
+// Heuristic ordering for diagnostic notes: EXCEPT_ISO downgrades every
+// non-`iso` capability unconditionally, while VARIES downgrades only at some
+// instantiations.
+static int downgrade_rank(viewpoint_downgrade_t downgrade)
+{
+  switch(downgrade)
+  {
+    case VIEWPOINT_DOWNGRADE_NEVER: return 0;
+    case VIEWPOINT_DOWNGRADE_VARIES: return 1;
+    case VIEWPOINT_DOWNGRADE_EXCEPT_ISO: return 2;
+    case VIEWPOINT_DOWNGRADE_ALWAYS: return 3;
+  }
+
+  pony_assert(0);
+  return 0;
+}
+
 static void arrow_pair_eph_val_error_note(errorframe_t* errorf, ast_t* sub,
   ast_t* super, pass_opt_t* opt)
 {
@@ -7500,8 +7517,7 @@ static void arrow_pair_eph_val_error_note(errorframe_t* errorf, ast_t* sub,
   // Name the side that adapts as val, or that does so for more type arguments.
   if(sub_d != super_d)
   {
-    bool name_sub = (sub_d == VIEWPOINT_DOWNGRADE_ALWAYS) ||
-      (super_d == VIEWPOINT_DOWNGRADE_NEVER);
+    bool name_sub = downgrade_rank(sub_d) > downgrade_rank(super_d);
     arrow_eph_val_error_note(errorf, sub,
       name_sub ? "the subtype" : "the supertype", name_sub ? sub_d : super_d);
   }
@@ -8310,12 +8326,11 @@ static bool is_arrow_sub_nominal(ast_t* sub, ast_t* super,
   //
   // One bound for all the cases loses the constraint of a type parameter in
   // T2, such as (String iso | String ref).
-  if((check_cap != CHECK_CAP_IGNORE) && (check_cap != CHECK_CAP_EQ) &&
-    viewpoint_varies(sub, opt))
+  if((check_cap != CHECK_CAP_IGNORE) && (check_cap != CHECK_CAP_EQ))
   {
     bounds_env_t env = {check_cap, opt, super};
 
-    if(viewpoint_every_case(sub, NULL, upper_holds, &env, opt))
+    if(viewpoint_split_cases_hold(sub, NULL, upper_holds, &env, opt))
       return true;
   }
 
@@ -8483,15 +8498,10 @@ static bool arrow_bounds_fit(ast_t* sub, ast_t* super, check_cap_t check_cap,
   // T: String iso, because both are val at the same instantiations and iso^ at
   // the others. The bounds over all cases, below, are val for the first and
   // iso^ for the second.
-  bool varies = viewpoint_varies(sub, opt) || viewpoint_varies(super, opt);
+  bounds_env_t env = {check_cap, opt, NULL};
 
-  if(varies)
-  {
-    bounds_env_t env = {check_cap, opt, NULL};
-
-    if(viewpoint_every_case(sub, super, bounds_hold, &env, opt))
-      return true;
-  }
+  if(viewpoint_split_cases_hold(sub, super, bounds_hold, &env, opt))
+    return true;
 
   // No elements need reification.
   //
@@ -8537,11 +8547,15 @@ static bool arrow_bounds_fit(ast_t* sub, ast_t* super, check_cap_t check_cap,
   if(ok)
     ok = is_x_sub_bound(sub_upper, super_lower, check_cap, errorf, opt);
 
-  if(ok && varies && (check_cap == CHECK_CAP_EQ))
+  if(ok && (check_cap == CHECK_CAP_EQ))
   {
-    varying_constraint_error(errorf, sub, super, !viewpoint_varies(sub, opt),
-      opt);
-    ok = false;
+    bool sub_varies = viewpoint_varies(sub, opt);
+
+    if(sub_varies || viewpoint_varies(super, opt))
+    {
+      varying_constraint_error(errorf, sub, super, !sub_varies, opt);
+      ok = false;
+    }
   }
 
   if(!ok)
@@ -8560,10 +8574,10 @@ static bool is_arrow_sub_arrow(ast_t* sub, ast_t* super, check_cap_t check_cap,
     return is_x_sub_x(ast_childidx(sub, 1), ast_childidx(super, 1),
       CHECK_CAP_IGNORE, errorf, opt);
 
-  // The rules below can miss this. viewpoint_every_case leaves out some of the
-  // arrows that vary when there are many, and a bound of such an arrow covers
-  // both of its answers. The rules are also slow for a nested viewpoint: they
-  // split it for each capability at each level.
+  // The rules below can miss this. viewpoint_split_cases_hold leaves out
+  // EXCEPT_ISO arrows and arrows past the limit, and a bound of such an arrow
+  // covers all of its answers. The rules are also slow for a nested viewpoint:
+  // they split it for each capability at each level.
   if(is_same_arrow_sub_arrow(sub, super, check_cap, opt))
     return true;
 
