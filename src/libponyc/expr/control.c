@@ -267,12 +267,7 @@ static bool has_then_clause(pass_opt_t* opt, ast_t* try_expr)
     opt->strtab);
 }
 
-// Whether other code runs after `value` is evaluated and before it is used: the
-// then clause of a try, the dispose calls of a with block, or the condition of
-// a loop. This only checks the parent of `value`, which must be a control
-// structure, a break or a return. False for any other parent, even if `value`
-// is the last expression of a branch that has such code after it.
-static bool code_runs_after(pass_opt_t* opt, ast_t* value)
+bool code_runs_after(pass_opt_t* opt, ast_t* value)
 {
   ast_t* parent = ast_parent(value);
 
@@ -314,9 +309,7 @@ static ast_t* branch_value(ast_t* branch)
   return branch;
 }
 
-// The control-flow expression that is `value` itself, through any sequences
-// that end in it. Excludes synthetic `as` matches. NULL otherwise.
-static ast_t* control_of_value(ast_t* value, pass_opt_t* opt)
+ast_t* control_of_value(ast_t* value, pass_opt_t* opt)
 {
   value = branch_value(value);
 
@@ -344,9 +337,6 @@ static ast_t* control_of_value(ast_t* value, pass_opt_t* opt)
   }
 }
 
-typedef bool (*control_branch_fn_t)(pass_opt_t* opt, ast_t* branch,
-  ast_t* narrowing_store, void* ctx);
-
 static bool for_each_loop_break(pass_opt_t* opt, ast_t* loop, ast_t* node,
   control_branch_fn_t on_branch, void* ctx)
 {
@@ -367,11 +357,14 @@ static bool for_each_loop_break(pass_opt_t* opt, ast_t* loop, ast_t* node,
     }
 
     case TK_WHILE:
-    case TK_REPEAT:
       // Breaks inside an inner loop's cond or body target the inner loop;
       // only its else clause can break out of `loop`.
       return for_each_loop_break(opt, loop, ast_childidx(node, 2), on_branch,
         ctx);
+
+    case TK_REPEAT:
+      return !repeat_has_else(node) ||
+        for_each_loop_break(opt, loop, ast_childidx(node, 2), on_branch, ctx);
 
     case TK_NEW:
     case TK_BE:
@@ -390,7 +383,7 @@ static bool for_each_loop_break(pass_opt_t* opt, ast_t* loop, ast_t* node,
   }
 }
 
-static bool for_each_control_branch(pass_opt_t* opt, ast_t* control,
+bool for_each_control_branch(pass_opt_t* opt, ast_t* control,
   control_branch_fn_t on_branch, void* ctx)
 {
   switch(ast_id(control))

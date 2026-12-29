@@ -1384,121 +1384,66 @@ ast_result_t expr_pre_assign(pass_opt_t* opt, ast_t* ast)
 }
 
 static bool with_initialiser_loses_cap(pass_opt_t* opt, ast_t* expr,
-  ast_t** offending);
+  bool check_self, ast_t** offending);
 
-static bool with_loop_breaks_lose_cap(pass_opt_t* opt, ast_t* loop,
-  ast_t* node, ast_t** offending)
+static bool with_branch_cb(pass_opt_t* opt, ast_t* branch,
+  ast_t* narrowing_store, void* ctx)
 {
-  if(node == NULL)
-    return false;
+  (void)narrowing_store;
 
-  if((ast_id(node) == TK_BREAK) && (break_value_loop(node) == loop) &&
-    with_initialiser_loses_cap(opt, ast_child(node), offending))
+  if(code_runs_after(opt, branch))
     return true;
 
-  for(ast_t* child = ast_child(node); child != NULL; child = ast_sibling(child))
-  {
-    if(with_loop_breaks_lose_cap(opt, loop, child, offending))
-      return true;
-  }
-
-  return false;
+  return !with_initialiser_loses_cap(opt, branch, false, (ast_t**)ctx);
 }
 
-// `expr_tuple` aliases non-last elements in a tuple's type, so descend through
-// value-producing branches and `TK_TUPLE` children to check each element's own
-// type.
+// `expr_tuple` aliases non-last elements of a tuple literal, so descend through
+// value-producing branches to check each `TK_TUPLE` element's own type.
+// `check_self` is false on branches so a non-tuple-literal branch widened by
+// an enclosing control expression is not rejected on its pre-widening type,
+// while `TK_TUPLE` elements are still checked before aliasing. Stop at
+// `TK_RECOVER` (recovery replaces the body's capabilities), synthetic `as`
+// matches (`expr_tuple` does not alias their result tuple), and branches where
+// `code_runs_after` holds (`alias_if_code_follows` already aliased them).
 static bool with_initialiser_loses_cap(pass_opt_t* opt, ast_t* expr,
-  ast_t** offending)
+  bool check_self, ast_t** offending)
 {
   if((expr == NULL) || (ast_id(expr) == TK_NONE) ||
     ast_checkflag(expr, AST_FLAG_JUMPS_AWAY) ||
     in_unsatisfiable_specialization(opt, expr))
     return false;
 
-  ast_t* expr_type = ast_type(expr);
-
-  if((expr_type != NULL) && !is_typecheck_error(expr_type) &&
-    loses_cap_when_aliased(opt, expr_type))
+  if(check_self)
   {
-    *offending = expr;
-    return true;
+    ast_t* expr_type = ast_type(expr);
+
+    if((expr_type != NULL) && !is_typecheck_error(expr_type) &&
+      loses_cap_when_aliased(opt, expr_type))
+    {
+      *offending = expr;
+      return true;
+    }
   }
 
-  switch(ast_id(expr))
+  if(ast_id(expr) == TK_SEQ)
+    return with_initialiser_loses_cap(opt, ast_childlast(expr), false,
+      offending);
+
+  if(ast_id(expr) == TK_TUPLE)
   {
-    case TK_SEQ:
-      return with_initialiser_loses_cap(opt, ast_childlast(expr), offending);
-
-    case TK_TUPLE:
-      for(ast_t* c = ast_child(expr); c != NULL; c = ast_sibling(c))
-      {
-        if(with_initialiser_loses_cap(opt, c, offending))
-          return true;
-      }
-      return false;
-
-    case TK_IF:
-      return with_initialiser_loses_cap(opt, ast_childidx(expr, 1),
-          offending) ||
-        with_initialiser_loses_cap(opt, ast_childidx(expr, 2), offending);
-
-    case TK_IFTYPE_SET:
+    for(ast_t* c = ast_child(expr); c != NULL; c = ast_sibling(c))
     {
-      AST_GET_CHILDREN(expr, left_control, right);
-      return with_initialiser_loses_cap(opt, ast_childidx(left_control, 2),
-          offending) ||
-        with_initialiser_loses_cap(opt, right, offending);
+      if(with_initialiser_loses_cap(opt, c, true, offending))
+        return true;
     }
 
-    case TK_MATCH:
-    {
-      ast_t* cases = ast_childidx(expr, 1);
-
-      if(ast_id(cases) != TK_NONE)
-      {
-        for(ast_t* c = ast_child(cases); c != NULL; c = ast_sibling(c))
-        {
-          if(with_initialiser_loses_cap(opt, ast_childidx(c, 2), offending))
-            return true;
-        }
-      }
-
-      return with_initialiser_loses_cap(opt, ast_childidx(expr, 2), offending);
-    }
-
-    case TK_TRY:
-    case TK_TRY_NO_CHECK:
-      return with_initialiser_loses_cap(opt, ast_child(expr), offending) ||
-        (try_has_else(expr) &&
-          with_initialiser_loses_cap(opt, ast_childidx(expr, 1), offending));
-
-    case TK_DISPOSING_BLOCK:
-      return with_initialiser_loses_cap(opt, ast_child(expr), offending);
-
-    case TK_RECOVER:
-      return (ast_id(ast_child(expr)) == TK_NONE) &&
-        with_initialiser_loses_cap(opt, ast_childidx(expr, 1), offending);
-
-    case TK_WHILE:
-      return with_initialiser_loses_cap(opt, ast_childidx(expr, 1),
-          offending) ||
-        with_initialiser_loses_cap(opt, ast_childidx(expr, 2), offending) ||
-        with_loop_breaks_lose_cap(opt, expr, ast_child(expr), offending) ||
-        with_loop_breaks_lose_cap(opt, expr, ast_childidx(expr, 1), offending);
-
-    case TK_REPEAT:
-      return with_initialiser_loses_cap(opt, ast_child(expr), offending) ||
-        (repeat_has_else(expr) &&
-          with_initialiser_loses_cap(opt, ast_childidx(expr, 2), offending)) ||
-        with_loop_breaks_lose_cap(opt, expr, ast_child(expr), offending) ||
-        (repeat_cond_reached(expr) &&
-          with_loop_breaks_lose_cap(opt, expr, ast_childidx(expr, 1),
-            offending));
-
-    default:
-      return false;
+    return false;
   }
+
+  if(control_of_value(expr, opt) == expr)
+    return !for_each_control_branch(opt, expr, with_branch_cb, offending);
+
+  return false;
 }
 
 bool expr_assign(pass_opt_t* opt, ast_t* ast)
@@ -1548,7 +1493,7 @@ bool expr_assign(pass_opt_t* opt, ast_t* ast)
   ast_t* with_bad = NULL;
 
   if(ast_has_annotation(right, WITH_INITIALISER_ANNOTATION, opt->strtab) &&
-    with_initialiser_loses_cap(opt, right, &with_bad))
+    with_initialiser_loses_cap(opt, right, true, &with_bad))
   {
     errorframe_t frame = NULL;
     ast_error_frame(&frame, right,

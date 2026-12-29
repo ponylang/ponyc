@@ -386,6 +386,46 @@ bool try_has_else(ast_t* ast);
 bool expr_try(pass_opt_t* opt, ast_t* ast);
 
 /**
+ * Whether other code runs after `value` is evaluated and before it is used:
+ * the then clause of a try, the dispose calls of a with block, or the
+ * condition of a loop. Checks only `ast_parent(value)`, which must be one of
+ * those control structures, a `TK_BREAK`, or a `TK_RETURN` (for `TK_BREAK` or
+ * `TK_RETURN`, also checks enclosing cleanup blocks crossed by the jump).
+ * Returns false for any other parent, even if `value` is the last expression
+ * of a branch that has such code after it.
+ */
+bool code_runs_after(pass_opt_t* opt, ast_t* value);
+
+/**
+ * Callback for `for_each_control_branch`. `branch` is a value-position branch
+ * or `break` value expression of the control structure; `narrowing_store` is
+ * the `typeparam_narrowing_store` for a `TK_IFTYPE_SET` `then` branch, or NULL
+ * otherwise. Return true to continue visiting remaining branches, or false to
+ * stop early.
+ */
+typedef bool (*control_branch_fn_t)(pass_opt_t* opt, ast_t* branch,
+  ast_t* narrowing_store, void* ctx);
+
+/**
+ * The control-flow expression that is `value` itself, through any sequences
+ * that end in it. Excludes synthetic `as` matches and `TK_RECOVER`. Returns
+ * NULL otherwise.
+ */
+ast_t* control_of_value(ast_t* value, pass_opt_t* opt);
+
+/**
+ * Invokes `on_branch` non-recursively on each value-position branch and
+ * valued loop `break` expression of `control` (skipping absent `match` `else`
+ * clauses, unreachable `try` and `repeat` `else` clauses, and unreached
+ * `repeat` conditions). Still invokes `on_branch` for branches with
+ * `AST_FLAG_JUMPS_AWAY` or typecheck errors; callbacks must filter those
+ * themselves. Stops early and returns false on the first callback that returns
+ * false; returns true if every callback returns true.
+ */
+bool for_each_control_branch(pass_opt_t* opt, ast_t* control,
+  control_branch_fn_t on_branch, void* ctx);
+
+/**
  * `value` is a branch of a control structure, or the value of a break or a
  * return. Aliases its type if other code runs after it is evaluated and before
  * it is used, such as the then clause of a try. That code can move an iso or a

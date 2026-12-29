@@ -746,13 +746,19 @@ TEST_F(WithTest, InitialiserThatCanBeIsoOrTrnRejected)
     "  new iso make_iso() => None\n"
     "  new trn make_trn() => None\n"
     "  fun tag dispose() => None\n"
+    "class Q\n"
+    "  new ref create() => None\n"
+    "  fun tag dispose() => None\n"
+    "class _Iter\n"
+    "  fun ref has_next(): Bool => false\n"
+    "  fun ref next(): None => None\n"
     "type Alias is R iso\n"
     "class C[A: R #any, S: R #send]\n"
     "  let a: A\n"
     "  let i: R iso = R.make_iso()\n"
     "  new create(a': A) => a = consume a'\n"
-    "  fun f(p: A, s: S, x: R iso, y: Alias, r: R ref, v: R val, "
-    "u: (R iso | None), cond: Bool) =>\n"
+    "  fun f(p: A, s: S, x: R iso, y: Alias, r: R ref, q: Q ref, v: R val, "
+    "u: (R iso | None), u_tup: ((R iso, R ref) | None), cond: Bool) =>\n"
     "    ";
 
   for(const char* block : {
@@ -771,16 +777,33 @@ TEST_F(WithTest, InitialiserThatCanBeIsoOrTrnRejected)
     "with z = (x, r) do None end",
     "with (z, (w, d)) = (r, (r, x)) do {() => w.dispose()}() end",
     "with (z, (w, d)) = (r, (x, r)) do None end",
+    "with ((z, w), d) = ((if cond then (x, r) else (r, r) end), r) "
+      "do None end",
     "with (z, w) = (if cond then (x, r) else (r, r) end) do None end",
     "with (z, w) = (if cond then (r, r) else (x, r) end) do None end",
+    "with (z, w) = (ifdef debug then (x, r) else (r, r) end) do None end",
+    "with (z, w) = (ifdef debug then (r, r) else (x, r) end) do None end",
+    "with (z, w) = (ifdef debug then (r, r) elseif linux then (x, r) "
+      "else (r, r) end) do None end",
     "with (z, w) = (try (x, r) else (r, r) end) do None end",
     "with (z, w) = (try if cond then error end; (r, r) else (x, r) end) "
       "do None end",
+    "with (z, w) = (try u_tup as (R iso, R ref) else (r, r) end) do None end",
     "with (z, w) = (match cond | true => (x, r) else (r, r) end) do None end",
     "with (z, w) = (match cond | true => (r, r) else (x, r) end) do None end",
-    "with (z, w) = (with d = r do (x, r) end) do None end",
-    "with (z, w) = recover (x, v) end do None end",
-    "with (z, w) = (while cond do (x, r) else (r, r) end) do None end",
+    "with (z, w) = recover (R, v) end do None end",
+    "with (z, w) = recover (v, x) end do None end",
+    "with (z, w) = (with d = r do (R.make_iso(), r) end) do None end",
+    "with (z, w) = (try (R.make_iso(), r) then None end) do None end",
+    "with (z, w) = (try if cond then error end; (q, r) "
+      "else (R.make_iso(), r) then None end) do None end",
+    "with (z, w) = (while cond do (R.make_iso(), r) else (q, r) end) "
+      "do None end",
+    "with (z, w) = (repeat (R.make_iso(), r) until true end) do None end",
+    "with (z, w) = (while cond do try if cond then break (R.make_iso(), r) "
+      "end; (q, r) then None end else (q, r) end) do None end",
+    "with (z, w) = (while cond do with d = r do break (R.make_iso(), r) end "
+      "else (q, r) end) do None end",
     "with (z, w) = (while cond do (r, r) else (x, r) end) do None end",
     "with (z, w) = (while cond do break (x, r) else (r, r) end) do None end",
     "with (z, w) = (while if cond then break (x, r) else true end do (r, r) "
@@ -788,12 +811,32 @@ TEST_F(WithTest, InitialiserThatCanBeIsoOrTrnRejected)
     "with (z, w) = (while cond do "
       "break (if cond then break (x, r) end; (r, r)) "
       "else (r, r) end) do None end",
-    "with (z, w) = (repeat (x, r) until true end) do None end",
+    "with (z, w) = (while cond do "
+      "try (r, r) then if cond then break (x, r) end end "
+      "else (r, r) end) do None end",
+    "with (z, w) = (while cond do "
+      "try if cond then break (x, r) else error end else (r, r) end "
+      "else (r, r) end) do None end",
+    "with (z, w) = (while cond do "
+      "try if cond then error end; (r, r) else break (x, r) end "
+      "else (r, r) end) do None end",
+    "with (z, w) = (while cond do "
+      "(while true do (r, r) else break (x, r) end) "
+      "else (r, r) end) do None end",
+    "with (z, w) = (while cond do "
+      "(repeat if cond then break end; (r, r) until true "
+      "else break (x, r) end) "
+      "else (r, r) end) do None end",
     "with (z, w) = (repeat break (x, r) until true end) do None end",
     "with (z, w) = (repeat (r, r) until if cond then break (x, r) else true "
       "end end) do None end",
     "with (z, w) = (repeat if cond then break end; (r, r) until true "
       "else (x, r) end) do None end",
+    "with (z, w) = (for _ in _Iter do (r, r) else (x, r) end) do None end",
+    "with (z, w) = (for _ in _Iter do break (x, r) else (r, r) end) "
+      "do None end",
+    "with (z, w) = (for _ in _Iter do (R.make_iso(), r) else (q, r) end) "
+      "do None end",
     "with (z, w) = (iftype A <: R #send then (p, r) else (r, r) end) "
       "do None end",
     "with (z, w) = (iftype A <: R #share then (r, r) else (x, r) end) "
@@ -817,15 +860,20 @@ TEST_F(WithTest, InitialiserThatCantBeIsoOrTrnAllowed)
   const char* decls =
     "class R\n"
     "  new ref create() => None\n"
+    "  new iso make_iso() => None\n"
     "  fun tag dispose() => None\n"
     "class Q\n"
     "  fun tag dispose() => None\n"
+    "class _Iter\n"
+    "  fun ref has_next(): Bool => false\n"
+    "  fun ref next(): None => None\n"
     "class C[A: R #any, S: R #read, I: R iso]\n"
     "  let a: A\n"
     "  embed r': R = R\n"
     "  new create(a': A) => a = consume a'\n"
+    "  fun make_iso_pair(): (R iso^, R ref) => (R.make_iso(), R)\n"
     "  fun f(p: A!, s: S, x: R iso, t: R tag, r: R ref, v: R val, i: I, "
-    "n: A) =>\n"
+    "n: A, u_iso_tup: ((R iso, R ref) | None), cond: Bool) =>\n"
     "    ";
 
   for(const char* block : {
@@ -837,11 +885,90 @@ TEST_F(WithTest, InitialiserThatCantBeIsoOrTrnAllowed)
     "with z = s do None end",
     "with z = consume ref x do None end",
     "with z = (let q = x; q) do None end",
+    "with z = (if cond then R.make_iso() else r end) do None end",
+    "with z = (if cond then r else R.make_iso() end) do None end",
+    "with z = (ifdef debug then R.make_iso() else r end) do None end",
+    "with z = (if cond then x else t end) do None end",
+    "with z = (match cond | true => R.make_iso() else r end) do None end",
+    "with z = (match cond | true => r else R.make_iso() end) do None end",
+    "with z = (iftype A <: R #share then R.make_iso() else r end) do None end",
+    "with z = (iftype A <: R #share then r else R.make_iso() end) do None end",
+    "with z = (try if cond then error end; R.make_iso() else r end) "
+      "do None end",
+    "with z = (try if cond then error end; r else R.make_iso() end) "
+      "do None end",
+    "with z = (while cond do break R.make_iso() else r end) do None end",
+    "with z = (while cond do break r else R.make_iso() end) do None end",
+    "with z = (repeat if cond then break R.make_iso() else break end "
+      "until true else r end) do None end",
+    "with z = (repeat if cond then break end; r until true "
+      "else R.make_iso() end) do None end",
     "with (z, w) = ((let q = x; q), r) do None end",
     "with (z, w) = (r, t) do None end",
+    "with (z, w) = (if cond then make_iso_pair() else (r, r) end) do None end",
+    "with (z, w) = ((if cond then R.make_iso() else r end), r) do None end",
+    "with (z, w) = (try u_iso_tup as (R iso, R ref) else (t, r) end) "
+      "do None end",
     "with (z, w) = recover tag (x, v) end do None end",
+    "with (z, w) = recover (x, v) end do None end",
+    "with (z, w) = recover let t': R trn = recover trn R end; (t', v) end "
+      "do None end",
+    "with (z, w) = (with d = r do (x, r) end) do None end",
+    "with (z, w) = (with d = r do (r, x) end) do None end",
+    "with (z, w) = (try (x, r) then None end) do None end",
+    "with (z, w) = (try (r, x) then None end) do None end",
+    "with (z, w) = (try if cond then error end; (r, r) else (x, r) "
+      "then None end) do None end",
+    "with (z, w) = (try if cond then error end; (r, r) else (r, x) "
+      "then None end) do None end",
+    "with (z, w) = (while cond do (x, r) else (r, r) end) do None end",
+    "with (z, w) = (while cond do (r, x) else (r, r) end) do None end",
+    "with (z, w) = (repeat (x, r) until true end) do None end",
+    "with (z, w) = (repeat (r, x) until true end) do None end",
+    "with (z, w) = (for _ in _Iter do (x, r) else (r, r) end) do None end",
+    "with (z, w) = (for _ in _Iter do (r, x) else (r, r) end) do None end",
+    "with (z, w) = (for _ in _Iter do with d = r do break (x, r) end "
+      "else (r, r) end) do None end",
+    "with (z, w) = (while cond do try if cond then break (x, r) end; (r, r) "
+      "then None end else (r, r) end) do None end",
+    "with (z, w) = (while cond do try if cond then break (r, x) end; (r, r) "
+      "then None end else (r, r) end) do None end",
+    "with (z, w) = (while cond do "
+      "try if cond then break (x, r) else error end else (r, r) then None end "
+      "else (r, r) end) do None end",
+    "with (z, w) = (while cond do "
+      "try if cond then error end; (r, r) else break (x, r) then None end "
+      "else (r, r) end) do None end",
+    "with (z, w) = (while cond do with d = r do break (x, r) end "
+      "else (r, r) end) do None end",
+    "with (z, w) = (while cond do with d = r do break (r, x) end "
+      "else (r, r) end) do None end",
+    "with (z, w) = (while cond do with d = r do "
+      "try if cond then break (x, r) else error end else (r, r) end end "
+      "else (r, r) end) do None end",
+    "with (z, w) = (while try if cond then break (x, r) end; true "
+      "then None end do (r, r) else (r, r) end) do None end",
+    "with (z, w) = (repeat (r, r) until try if cond then break (x, r) end; "
+      "true then None end end) do None end",
+    "with (z, w) = (repeat with d = r do break (x, r) end until true end) "
+      "do None end",
+    "with (z, w) = (while cond do "
+      "try break (if cond then break (x, r) end; (r, r)) then None end "
+      "else (r, r) end) do None end",
+    "with (z, w) = (while cond do "
+      "break (if cond then with d = r do break (x, r) end end; (r, r)) "
+      "else (r, r) end) do None end",
+    "with (z, w) = (while cond do "
+      "with d = r do (while true do (r, r) else break (x, r) end) end "
+      "else (r, r) end) do None end",
+    "with (z, w) = (while cond do "
+      "try (repeat if cond then break end; (r, r) until true "
+      "else break (x, r) end) then None end "
+      "else (r, r) end) do None end",
     "with (z, w) = (while false do (while true do break (x, r) end); (r, r) "
       "else (r, r) end) do None end",
+    "with (z, w) = (while cond do (repeat break (x, r) until true end); "
+      "(r, r) else (r, r) end) do None end",
     "with (z, w) = (repeat break (r, r) until if true then break (x, r) "
       "else true end end) do None end",
     "with z = if true then r else t end do None end",
