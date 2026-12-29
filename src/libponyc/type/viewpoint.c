@@ -1276,9 +1276,6 @@ static bool is_varying_downgrade(viewpoint_downgrade_t downgrade)
     (downgrade == VIEWPOINT_DOWNGRADE_EXCEPT_ISO);
 }
 
-static viewpoint_downgrade_t ephemeral_arrow_downgrade(ast_t* arrow,
-  pass_opt_t* opt);
-
 // Replaces `iso^`/`trn^` with `val` only for ALWAYS; valid only for checks
 // where adding `val` for VARIES or EXCEPT_ISO cannot change the result.
 static void downgrade_always_left_caps(viewpoint_downgrade_t downgrade,
@@ -1399,6 +1396,17 @@ static bool combine_arrow_caps(ast_t* arrow, viewpoint_downgrade_t downgrade,
   return true;
 }
 
+bool viewpoint_arrow_combine_caps_downgrade(ast_t* arrow,
+  viewpoint_downgrade_t downgrade,
+  const token_id* l_caps, const token_id* l_ephs, int l_count,
+  const token_id* r_caps, const token_id* r_ephs, int r_count,
+  token_id* caps, token_id* ephs, int* count)
+{
+  pony_assert(ast_id(arrow) == TK_ARROW);
+  return combine_arrow_caps(arrow, downgrade, l_caps, l_ephs, l_count,
+    r_caps, r_ephs, r_count, true, true, caps, ephs, count);
+}
+
 bool viewpoint_arrow_combine_caps(ast_t* arrow,
   const token_id* l_caps, const token_id* l_ephs, int l_count,
   const token_id* r_caps, const token_id* r_ephs, int r_count,
@@ -1408,7 +1416,8 @@ bool viewpoint_arrow_combine_caps(ast_t* arrow,
 
   viewpoint_downgrade_t downgrade =
     caps_have_pair_ephemeral_isolated(l_caps, l_ephs, l_count) ?
-    ephemeral_arrow_downgrade(arrow, opt) : VIEWPOINT_DOWNGRADE_NEVER;
+    viewpoint_ephemeral_arrow_downgrade(arrow, opt) :
+    VIEWPOINT_DOWNGRADE_NEVER;
 
   return combine_arrow_caps(arrow, downgrade, l_caps, l_ephs, l_count,
     r_caps, r_ephs, r_count, true, true, caps, ephs, count);
@@ -1435,10 +1444,6 @@ static bool caps_have_ephemeral_isolated(const token_id* caps,
     *is_concrete = all_eph_iso;
   return true;
 }
-
-// The downgrade of `arrow` where its left side is an `iso^` or a `trn^`.
-static viewpoint_downgrade_t ephemeral_arrow_downgrade(ast_t* arrow,
-  pass_opt_t* opt);
 
 static bool viewpoint_left_is_ephemeral_isolated_impl(ast_t* l_type,
   bool* is_concrete, const type_visit_t* visited, pass_opt_t* opt)
@@ -1573,7 +1578,8 @@ static bool viewpoint_left_is_ephemeral_isolated_impl(ast_t* l_type,
       // takes time exponential in the number of nested viewpoints.
       if(viewpoint_left_is_ephemeral_isolated_impl(right, NULL, visited, opt) ||
         (viewpoint_left_is_ephemeral_isolated_impl(left, NULL, visited, opt) &&
-        (ephemeral_arrow_downgrade(l_type, opt) != VIEWPOINT_DOWNGRADE_ALWAYS)))
+        (viewpoint_ephemeral_arrow_downgrade(l_type, opt) !=
+          VIEWPOINT_DOWNGRADE_ALWAYS)))
       {
         if(is_concrete != NULL)
           *is_concrete = false;
@@ -3423,9 +3429,10 @@ static viewpoint_downgrade_t ctx_downgrade(ast_t* right, ast_t* ctx,
     VIEWPOINT_DOWNGRADE_ALWAYS;
 }
 
-static viewpoint_downgrade_t ephemeral_arrow_downgrade(ast_t* arrow,
+viewpoint_downgrade_t viewpoint_ephemeral_arrow_downgrade(ast_t* arrow,
   pass_opt_t* opt)
 {
+  pony_assert(ast_id(arrow) == TK_ARROW);
   return ctx_downgrade(ast_childidx(arrow, 1), ast_arrow_view_ctx(arrow), NULL,
     opt);
 }
@@ -3435,7 +3442,7 @@ viewpoint_downgrade_t viewpoint_arrow_downgrade(ast_t* arrow, pass_opt_t* opt)
   pony_assert(ast_id(arrow) == TK_ARROW);
 
   return viewpoint_left_is_ephemeral_isolated(ast_child(arrow), NULL, opt) ?
-    ephemeral_arrow_downgrade(arrow, opt) : VIEWPOINT_DOWNGRADE_NEVER;
+    viewpoint_ephemeral_arrow_downgrade(arrow, opt) : VIEWPOINT_DOWNGRADE_NEVER;
 }
 
 static ast_t* view_ctx_create(ast_t* pos)
@@ -5791,7 +5798,8 @@ static int keep_allowed_caps(ast_t* typeparamref, cap_member_t* members,
       kept[kept_count++] = members[i];
   }
 
-  kept_count = typeparam_keep_permitted_caps(typeparamref, kept, kept_count);
+  kept_count = typeparam_keep_permitted_caps(typeparamref, kept, kept_count,
+    is_cap_star(type_start_cap(typeparamref)));
 
   if(kept_count == 0)
     return count;

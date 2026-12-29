@@ -12,3 +12,8 @@ iso, iso: tuple and
 iso, val: - -
 trn, iso: - -
 tag, iso^: tuple and
+bare: 1 0
+bare_trn: 1 0
+isect_bb: 1 0
+alias_c: 1 0
+shadow: 1 2 1 2

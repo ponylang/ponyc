@@ -548,10 +548,12 @@ void typeparam_error_refused_cap(pass_opt_t* opt, errorframe_t* frame,
 /**
  * Keep only the capabilities in `caps` that a type argument for this
  * typeparamref can have, going by the types its constraint is made of. Keeps
- * one when that isn't certain. Returns the new count.
+ * one when that isn't certain. When `match_eph` is true, match both capability
+ * and ephemerality; otherwise a non-ephemeral entry in `caps` also matches an
+ * ephemeral `iso^` or `trn^` in the constraint. Returns the new count.
  */
 int typeparam_keep_permitted_caps(ast_t* typeparamref, cap_member_t* caps,
-  int count);
+  int count, bool match_eph);
 
 /**
  * Write each capability that a value of type `typeparamref` can have, with its
@@ -606,10 +608,19 @@ ast_t* typeparam_lower_inside(ast_t* typeparamref, alias_memo_t** memo,
 token_id typeparam_constraint_cap(ast_t* typeparamref);
 
 /**
- * What typeparam_constraint_cap gives for the constraint outside of every
- * condition. It's the same if `typeparamref` doesn't refer to a narrowing.
+ * What typeparam_constraint_cap gives using only declared constraints for
+ * `typeparamref` and any type parameter its constraint references, outside any
+ * `iftype` or guard narrowing, synthesized constraint, or unmet-constraint
+ * fallback.
  */
 token_id typeparam_declared_cap(ast_t* typeparamref);
+
+/**
+ * Whether the declared constraint of `def` (a TK_TYPEPARAM), outside any
+ * `iftype` or guard narrowing or synthesized constraint, allows an `iso^` or
+ * `trn^` type argument.
+ */
+bool typeparam_declared_can_be_ephemeral(ast_t* def);
 
 /**
  * The capability of a typeparamref that was changed to one that its constraint
@@ -646,6 +657,10 @@ void typeparam_kept_stop();
  *   is a subcap of, such as an iso that fits a tag
  * - the set for the type parameter that the narrowing narrows
  * - the set for the constraint that the type parameter was declared with
+ *
+ * When a fallback from the last two items applies to an unmet constraint whose
+ * members forbid ephemerality, `iso^` and `trn^` in the fallback set become
+ * `iso` and `trn`.
  *
  * If the constraint of a type parameter is itself one of those type parameters,
  * the set comes from there. If the constraint only contains one, such as

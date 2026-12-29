@@ -4,6 +4,8 @@
 #include <string>
 
 #include <codegen/genname.h>
+#include <type/lookup.h>
+#include <type/typeparam.h>
 
 #include "util.h"
 
@@ -1240,4 +1242,1283 @@ TEST_F(CapStarNameTest, EphemeralTypeArgument)
     else
       EXPECT_NE(a, b);
   }
+}
+
+class CapStarConstraintTest : public PassTest
+{
+protected:
+  capset_t kept_permitted_caps(ast_t* ref, token_id cap, bool match_eph)
+  {
+    cap_member_t caps[CAP_MEMBERS_MAX];
+    int n = cap_members(cap, TK_NONE, caps);
+    n = typeparam_keep_permitted_caps(ref, caps, n, match_eph);
+    capset_t kept = CAPSET_NONE;
+
+    for(int i = 0; i < n; i++)
+      kept |= capset_of(caps[i].cap, caps[i].eph);
+
+    return kept;
+  }
+};
+
+TEST_F(CapStarConstraintTest, SubstitutedEphemeralConstraintsCompileToIr)
+{
+  const char* src =
+    "class C\n"
+    "class Box[X: Any #any*]\n"
+    "type Id[X: Any #any*] is X\n"
+    "trait L[B: C #any*, M: Any #any*]\n"
+    "  fun bare[N: B](): U8 => 0\n"
+    "  fun bare[N: B](): U8 iftype M <: Box[C iso] val => 1\n"
+    "  fun bare[N: B](): U8 iftype M <: Box[N] val => 2\n"
+    "  fun bare_trn[N: B](): U8 => 0\n"
+    "  fun bare_trn[N: B](): U8 iftype M <: Box[C trn] val => 1\n"
+    "  fun bare_trn[N: B](): U8 iftype M <: Box[N] val => 2\n"
+    "  fun isect_bb[N: (B & B)](): U8 => 0\n"
+    "  fun isect_bb[N: (B & B)](): U8 iftype M <: Box[C iso] val => 1\n"
+    "  fun isect_bb[N: (B & B)](): U8 iftype M <: Box[N] val => 2\n"
+    "  fun alias_c[N: Id[B]](): U8 => 0\n"
+    "  fun alias_c[N: Id[B]](): U8 iftype M <: Box[C iso] val => 1\n"
+    "  fun alias_c[N: Id[B]](): U8 iftype M <: Box[N] val => 2\n"
+    "  fun aliased[N: B!](x: N): U8 => 0\n"
+    "class KIso[M: Any #any*] is L[C iso^, M]\n"
+    "class KTrn[M: Any #any*] is L[C trn^, M]\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let ki = KIso[Box[C iso^] val]\n"
+    "    ki.bare[C iso^]()\n"
+    "    ki.isect_bb[C iso^]()\n"
+    "    ki.alias_c[C iso^]()\n"
+    "    ki.aliased[C iso](recover iso C end)\n"
+    "    let kt: KTrn[Box[C trn^] val] ref = KTrn[Box[C trn^] val]\n"
+    "    kt.bare_trn[C trn^]()\n"
+    "    kt.aliased[C trn](recover trn C end)\n";
+
+  DO(test_compile(src, "ir"));
+}
+
+TEST_F(CapStarConstraintTest, PendingAliasCapSetEphemerality)
+{
+  const char* send_bad =
+    "type SendStarFn[X] is {[N: X #send*](N): None}\n";
+  DO(test_expected_error_with_frame(send_bad, "verify",
+    "illegal type for parameter",
+    "N has the capability #send*, so it can be ephemeral. Use N! in place of "
+    "N"));
+
+  TearDown();
+  SetUp();
+  const char* any_bad =
+    "type AnyStarFn[X] is {[N: X #any*](N): None}\n";
+  DO(test_expected_error_with_frame(any_bad, "verify",
+    "illegal type for parameter",
+    "N has the capability #any*, so it can be ephemeral. Use N! in place of "
+    "N"));
+
+  TearDown();
+  SetUp();
+  const char* ok_src =
+    "class C\n"
+    "type SendStarFn[X] is {[N: X #send*](N!): None}\n"
+    "type AnyStarFn[X] is {[N: X #any*](N!): None}\n"
+    "type SendStarBangFn[X] is {[N: X #send*!](N): None}\n"
+    "type AnyStarBangFn[X] is {[N: X #any*!](N): None}\n"
+    "primitive P\n"
+    "  fun f(a: SendStarFn[C], b: AnyStarFn[C],\n"
+    "    c: SendStarBangFn[C], d: AnyStarBangFn[C]) => None\n";
+  DO(test_compile(ok_src, "verify"));
+
+  auto check_iface_tp = [&](const char* trace, ast_t* iface_def,
+    capset_t expected) {
+    SCOPED_TRACE(trace);
+    ASSERT_NE((void*)NULL, iface_def);
+    ast_t* m = ast_get(iface_def, stringtab(opt.strtab, "apply"));
+    ASSERT_NE((void*)NULL, m);
+    ast_t* ref = ast_childidx(ast_child(ast_childidx(m, 3)), 1);
+    ASSERT_EQ(TK_TYPEPARAMREF, ast_id(ref));
+    EXPECT_EQ(expected, kept_permitted_caps(ref, TK_CAP_ANY_STAR, true));
+  };
+
+  ast_t* send_def = lookup_type("SendStarFn");
+  ASSERT_NE((void*)NULL, send_def);
+  ast_t* send_body = ast_child(ast_childidx(send_def, 3));
+  ASSERT_NE((void*)NULL, send_body);
+  check_iface_tp("SendStarFn", (ast_t*)ast_data(send_body), CAPSET_SEND_STAR);
+
+  ast_t* any_def = lookup_type("AnyStarFn");
+  ASSERT_NE((void*)NULL, any_def);
+  ast_t* any_body = ast_child(ast_childidx(any_def, 3));
+  ASSERT_NE((void*)NULL, any_body);
+  check_iface_tp("AnyStarFn", (ast_t*)ast_data(any_body), CAPSET_ANY_STAR);
+
+  ast_t* send_bang_def = lookup_type("SendStarBangFn");
+  ASSERT_NE((void*)NULL, send_bang_def);
+  ast_t* send_bang_body = ast_child(ast_childidx(send_bang_def, 3));
+  ASSERT_NE((void*)NULL, send_bang_body);
+  check_iface_tp("SendStarBangFn", (ast_t*)ast_data(send_bang_body),
+    CAPSET_SEND);
+
+  ast_t* any_bang_def = lookup_type("AnyStarBangFn");
+  ASSERT_NE((void*)NULL, any_bang_def);
+  ast_t* any_bang_body = ast_child(ast_childidx(any_bang_def, 3));
+  ASSERT_NE((void*)NULL, any_bang_body);
+  check_iface_tp("AnyStarBangFn", (ast_t*)ast_data(any_bang_body), CAPSET_ANY);
+}
+
+TEST_F(CapStarConstraintTest, IntersectionEphemerality)
+{
+  const char* src =
+    "trait T1\n"
+    "trait T2\n"
+    "class C is (T1 & T2)\n"
+    "trait L[A: Any #any*, B: Any #any*]\n"
+    "  fun f[N: (A & B)]() => None\n"
+    "class KDisjoint is L[(C iso^ | C ref), (C trn^ | C ref)]\n"
+    "class KShared is L[(C iso^ | C ref), (C iso^ | C ref)]\n"
+    "class KSame is L[C iso^, C iso^]\n"
+    "class KUnsat is L[C iso^, C ref]\n"
+    "primitive P\n"
+    "  fun f[N: (T1 #any* & T2 iso)](x: N) => None\n"
+    "  fun g[N: (T1 #send* & T2 #read)](x: N) => None\n"
+    "  fun use_k(d: KDisjoint, s: KShared, m: KSame, u: KUnsat,\n"
+    "    p: P) => None\n";
+
+  DO(test_compile(src, "verify"));
+
+  auto check_method_tp = [&](const char* param_name, const char* method_name,
+    bool expected) {
+    SCOPED_TRACE(std::string(param_name) + "." + method_name);
+    ast_t* t = type_of(param_name);
+    ASSERT_NE((void*)NULL, t);
+    ast_t* def = (ast_t*)ast_data(t);
+    ASSERT_NE((void*)NULL, def);
+    ast_t* m = ast_get(def, stringtab(opt.strtab, method_name));
+    ASSERT_NE((void*)NULL, m);
+    ast_t* n_def = ast_child(ast_childidx(m, 2));
+    ASSERT_NE((void*)NULL, n_def);
+    EXPECT_EQ(expected, typeparam_declared_can_be_ephemeral(n_def));
+  };
+
+  check_method_tp("d", "f", false);
+  check_method_tp("s", "f", true);
+  check_method_tp("m", "f", true);
+  check_method_tp("u", "f", false);
+  check_method_tp("p", "f", false);
+  check_method_tp("p", "g", false);
+}
+
+TEST_F(CapStarConstraintTest, SynthesizedGuardConstraintDoesNotLeakStar)
+{
+  const char* src =
+    "class C\n"
+    "class Outer[A]\n"
+    "  fun f() => None\n"
+    "  fun f() iftype A <: C #send* =>\n"
+    "    let g = {(x: A) => None}\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    Outer[C val].f()\n";
+
+  DO(test_compile(src, "ir"));
+}
+
+TEST_F(CapStarConstraintTest, DeadNonEphemeralIftypeBranchesUnderEphemeral)
+{
+  const char* src =
+    "class C\n"
+    "class KIso[B: C #any*]\n"
+    "  fun f[N: B](x: N!) =>\n"
+    "    iftype B <: C iso^ then\n"
+    "      iftype N <: C iso then\n"
+    "        let a: (N | None) = None\n"
+    "        let y: N! = consume x\n"
+    "      end\n"
+    "      iftype N <: C val then\n"
+    "        let b: (N | None) = None\n"
+    "      end\n"
+    "      iftype N <: C tag then\n"
+    "        let c: (N | None) = None\n"
+    "      end\n"
+    "    end\n"
+    "class KTrn[B: C #any*]\n"
+    "  fun f[N: B](x: N!) =>\n"
+    "    iftype B <: C trn^ then\n"
+    "      iftype N <: C trn then\n"
+    "        let a: (N | None) = None\n"
+    "        let y: N! = consume x\n"
+    "      end\n"
+    "      iftype N <: C val then\n"
+    "        let b: (N | None) = None\n"
+    "      end\n"
+    "      iftype N <: C box then\n"
+    "        let c: (N | None) = None\n"
+    "      end\n"
+    "    end\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    KIso[C iso^].f[C iso^](recover iso C end)\n"
+    "    KTrn[C trn^].f[C trn^](recover trn C end)\n";
+
+  DO(test_compile(src, "ir"));
+}
+
+TEST_F(CapStarConstraintTest, DeadEphemeralIftypeBranchKeepsEphemerality)
+{
+  const char* src =
+    "class C\n"
+    "class KIso[B: C #any*]\n"
+    "  fun f[N: B]() =>\n"
+    "    iftype B <: C iso^ then\n"
+    "      iftype N <: C trn^ then\n"
+    "        let a: (N | None) = None\n"
+    "      end\n"
+    "    end\n";
+
+  DO(test_expected_error_with_frame(src, "verify",
+    "Invalid type for field of assignment: (N #send* | None val)",
+    "N has the capability #send*, so it can be ephemeral. Use N! in place of "
+    "N"));
+}
+
+TEST_F(CapStarConstraintTest, ArrowConstraintWithNarrowedStarLeftSide)
+{
+  const char* src =
+    "class C\n"
+    "class Box[X: Any #any*]\n"
+    "trait Inner[X: Any #any*, M: Any #any*]\n"
+    "  fun f[N: (X & C #any*)](): U8 => 0\n"
+    "  fun f[N: (X & C #any*)](): U8 iftype M <: Box[C iso] val => 1\n"
+    "  fun f[N: (X & C #any*)](): U8 iftype M <: Box[N] val => 2\n"
+    "class Outer[P: C #any*, M: Any #any*]\n"
+    "  fun make(): U8 => 0\n"
+    "  fun make(): U8 iftype P <: (C iso^ | C iso) =>\n"
+    "    let i = object is Inner[P->C ref, M] end\n"
+    "    iftype P <: C iso^ then\n"
+    "      i.f[C iso^]()\n"
+    "    else\n"
+    "      0\n"
+    "    end\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    Outer[C iso^, Box[C iso^] val].make()\n";
+
+  DO(test_compile(src, "ir"));
+}
+
+TEST_F(CapStarConstraintTest, ArrowTupleDowngradeDropsEphemeralityAndKeepsVal)
+{
+  const char* src =
+    "class C\n"
+    "trait Inner[X: Any #any]\n"
+    "  fun f[N: X](x: N): None => None\n"
+    "trait VariesTrait[X: Any #any*]\n"
+    "  fun f[N: X](x: N!) => None\n"
+    "class OuterAlways[P: C #any*]\n"
+    "  fun make() => None\n"
+    "  fun make() iftype P <: (C iso^ | C iso) =>\n"
+    "    let o = object is Inner[P->(C ref, C ref)] end\n"
+    "class OuterVaries[P: C #any*]\n"
+    "  fun make() => None\n"
+    "  fun make() iftype P <: C iso^ =>\n"
+    "    let v = object is VariesTrait[P->(C ref | (C ref, C ref))] end\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    OuterAlways[C iso^].make()\n"
+    "    OuterVaries[C iso^].make()\n";
+
+  DO(test_compile(src, "ir"));
+
+  auto check_caps = [&](const char* local, capset_t expected) {
+    SCOPED_TRACE(local);
+    ast_t* t = type_of(local);
+    ASSERT_NE((void*)NULL, t);
+    ast_t* def = (ast_t*)ast_data(t);
+    ASSERT_NE((void*)NULL, def);
+    ast_t* f = ast_get(def, stringtab(opt.strtab, "f"));
+    ASSERT_NE((void*)NULL, f);
+    ast_t* n_def = ast_child(ast_childidx(f, 2));
+    ASSERT_NE((void*)NULL, n_def);
+    EXPECT_EQ(expected, typeparam_capset(n_def));
+    ast_t* ref = ast_childidx(ast_child(ast_childidx(f, 3)), 1);
+    ASSERT_EQ(TK_TYPEPARAMREF, ast_id(ref));
+    EXPECT_EQ(expected, kept_permitted_caps(ref, TK_CAP_ANY_STAR, true));
+  };
+
+  check_caps("o", CAPSET_VAL | CAPSET_ISO);
+  check_caps("v", CAPSET_ISO_EPH | CAPSET_VAL);
+}
+
+TEST_F(CapStarConstraintTest, SameTypeparamAsCastUnderEphemeralGuard)
+{
+  const char* src =
+    "class C\n"
+    "trait TIso[B: C #any*]\n"
+    "  fun cast_eph[N: B](x: (N! | None)): (N^ | None) => None\n"
+    "  fun cast_eph[N: B](x: (N! | None)): (N^ | None) iftype B <: C iso^ =>\n"
+    "    try (consume x) as N^ else None end\n"
+    "  fun cast_plain[N: B](x: (N! | None)): (N | None) => None\n"
+    "  fun cast_plain[N: B](x: (N! | None)): (N | None) iftype B <: C iso^ =>\n"
+    "    try (consume x) as N else None end\n"
+    "  fun match_a[N: B](x: (N! | None)): (N | None) => None\n"
+    "  fun match_a[N: B](x: (N! | None)): (N | None) iftype B <: C iso^ =>\n"
+    "    match consume x\n"
+    "    | let y: N! => consume y\n"
+    "    else None\n"
+    "    end\n"
+    "trait TTrn[B: C #any*]\n"
+    "  fun cast_eph[N: B](x: (N! | None)): (N^ | None) => None\n"
+    "  fun cast_eph[N: B](x: (N! | None)): (N^ | None) iftype B <: C trn^ =>\n"
+    "    try (consume x) as N^ else None end\n"
+    "  fun cast_plain[N: B](x: (N! | None)): (N | None) => None\n"
+    "  fun cast_plain[N: B](x: (N! | None)): (N | None) iftype B <: C trn^ =>\n"
+    "    try (consume x) as N else None end\n"
+    "class NarrowedCapture[A: C #any*]\n"
+    "  var _x: (A! | None) = None\n"
+    "  fun ref cast_eph(): (A^ | None) =>\n"
+    "    iftype A <: C iso^ then\n"
+    "      try (_x = None) as A^ else None end\n"
+    "    else\n"
+    "      None\n"
+    "    end\n"
+    "class KIso is TIso[C iso^]\n"
+    "class KTrn is TTrn[C trn^]\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    KIso.cast_eph[C iso^](recover iso C end)\n"
+    "    KIso.cast_plain[C iso^](recover iso C end)\n"
+    "    KIso.match_a[C iso^](recover iso C end)\n"
+    "    KTrn.cast_eph[C trn^](recover trn C end)\n"
+    "    KTrn.cast_plain[C trn^](recover trn C end)\n"
+    "    NarrowedCapture[C iso^].cast_eph()\n";
+
+  DO(test_compile(src, "ir"));
+
+  TearDown();
+  SetUp();
+  const char* unsat_as =
+    "class C\n"
+    "class K[A: Any #any*]\n"
+    "  fun f(x: A!): (A^ | None) =>\n"
+    "    iftype A <: C iso^ then\n"
+    "      iftype A <: C trn^ then\n"
+    "        try x as A^ else None end\n"
+    "      else None end\n"
+    "    else None end\n";
+  const char* cap_err[] = {
+    "this capture violates capabilities, because the match would need to "
+    "differentiate by capability at runtime instead of matching on type alone",
+    NULL
+  };
+
+  DO(test_expected_errors(unsat_as, "verify", cap_err));
+}
+
+TEST_F(CapStarConstraintTest, ModifiedSubjectGuardOnSubstitutedEphemeral)
+{
+  const char* src =
+    "class C\n"
+    "trait L[B: C #any*]\n"
+    "  fun fi[N: B](x: N!): (N | None) => None\n"
+    "  fun fi[N: B](x: N!): (N | None) iftype N! <: C iso => consume x\n"
+    "  fun ft[N: B](x: N!): (N | None) => None\n"
+    "  fun ft[N: B](x: N!): (N | None) iftype N! <: C trn => consume x\n"
+    "class KIso is L[C iso^]\n"
+    "class KTrn is L[C trn^]\n"
+    "class KMixed[N: (C #any* & C iso)]\n"
+    "  fun f(x: N): C iso => consume x\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    KIso.fi[C iso^](recover iso C end)\n"
+    "    KTrn.ft[C trn^](recover trn C end)\n"
+    "    KMixed[C iso].f(recover iso C end)\n";
+
+  DO(test_compile(src, "ir"));
+}
+
+TEST_F(CapStarConstraintTest, DeclaredCapAndEphemeralityAcrossNarrowings)
+{
+  const char* src =
+    "class C\n"
+    "trait ViewTrait[B: Any #any*]\n"
+    "  fun f[N: B](x: N!) => None\n"
+    "trait PairTrait[A: Any #any*, B: Any #any*]\n"
+    "  fun f[N: (A & B)](x: N!) => None\n"
+    "type IsoView[X: C #any*] is iso->X\n"
+    "class KIsoView[X: C #any*] is ViewTrait[iso->X]\n"
+    "class KBoxView[X: C #any*] is ViewTrait[box->X]\n"
+    "class KIsoViewBang[X: C #any*] is ViewTrait[IsoView[X]!]\n"
+    "class KReadStarView[P: C #read, X: C #any*] is ViewTrait[P->X]\n"
+    "class KReadLeftView[P: C #read] is ViewTrait[P->C ref]\n"
+    "class KIsoSub is ViewTrait[C iso^]\n"
+    "class KTrnSub is ViewTrait[C trn^]\n"
+    "class KUnsat is PairTrait[C iso^, C ref]\n"
+    "class BoxStar[B: Any #any*]\n"
+    "  fun f[N: B](): (N! | None) => None\n"
+    "class KThisView[X: C #any*]\n"
+    "  fun make(tx: BoxStar[this->X], tr: BoxStar[this->C ref]) =>\n"
+    "    tx.f[this->X]()\n"
+    "    tr.f[this->C ref]()\n"
+    "class NarrowedOuter[B: C #any*]\n"
+    "  fun f() => None\n"
+    "  fun f() iftype B <: C val =>\n"
+    "    let o = object\n"
+    "      fun g[N: B](x: N!) => None\n"
+    "    end\n"
+    "    let nv = object is ViewTrait[iso->B] end\n"
+    "    o.g[B](recover val C end)\n"
+    "trait MiddleTrait[B: Any #any*, X: C #read]\n"
+    "  fun f[N: B](x: N!) => None\n"
+    "  fun f[N: B](x: N!) iftype X <: C ref => None\n"
+    "class OuterLost[P: C #any*, X: C #read]\n"
+    "  fun make() => None\n"
+    "  fun make() iftype P <: (C iso^ | C ref) =>\n"
+    "    let ol = object is MiddleTrait[P->(C ref, X), X] end\n"
+    "type WrapRead[Z: C #read] is Z\n"
+    "class OuterAliasView[P: C #any*, X: C #read]\n"
+    "  fun make() => None\n"
+    "  fun make() iftype P <: (C iso^ | C ref) =>\n"
+    "    let oav = object is MiddleTrait[P->(C ref, WrapRead[X]), X] end\n"
+    "class OuterArrowRight[P: C #any*, X: C #any]\n"
+    "  fun make() => None\n"
+    "  fun make() iftype P <: (C iso^ | C ref) and X <: C ref =>\n"
+    "    let oar = object is ViewTrait[P->(C ref, C ref, X)] end\n"
+    "class OuterUnconstrained[P: C #any*, X]\n"
+    "  fun make() => None\n"
+    "  fun make() iftype P <: (C iso^ | C ref) and X <: C ref =>\n"
+    "    let ou = object is ViewTrait[P->(C ref, C ref, X)] end\n"
+    "class SynthOuter[A]\n"
+    "  fun f() => None\n"
+    "  fun f() iftype A <: C #send* =>\n"
+    "    let sg = {(x: A) => None}\n"
+    "primitive Use\n"
+    "  fun refs(i: KIsoView[C iso^], b: KBoxView[C iso^],\n"
+    "    ib: KIsoViewBang[C iso^], s: KReadStarView[C ref, C iso^],\n"
+    "    r: KReadLeftView[C ref], si: KIsoSub, st: KTrnSub,\n"
+    "    u: KUnsat) => None\n";
+
+  DO(test_compile(src, "verify"));
+
+  auto method_param_tp = [&](const char* name, const char* method,
+    ast_t** out_def, ast_t** out_ref) {
+    *out_def = NULL;
+    *out_ref = NULL;
+    ast_t* t = type_of(name);
+    ASSERT_NE((void*)NULL, t);
+    ast_t* def = (ast_t*)ast_data(t);
+    ASSERT_NE((void*)NULL, def);
+    ast_t* m = ast_get(def, stringtab(opt.strtab, method));
+    ASSERT_NE((void*)NULL, m);
+    *out_def = ast_child(ast_childidx(m, 2));
+    ast_t* param = ast_child(ast_childidx(m, 3));
+    ASSERT_NE((void*)NULL, param);
+    ast_t* ref = ast_childidx(param, 1);
+    ASSERT_EQ(TK_TYPEPARAMREF, ast_id(ref));
+    *out_ref = ref;
+  };
+
+  auto check_tp = [&](const char* name, const char* method, bool expected_eph,
+    token_id expected_cap) {
+    SCOPED_TRACE(std::string(name) + "." + method);
+    ast_t* n_def = NULL;
+    ast_t* ref = NULL;
+    method_param_tp(name, method, &n_def, &ref);
+    ASSERT_NE((void*)NULL, n_def);
+    ASSERT_NE((void*)NULL, ref);
+    EXPECT_EQ(expected_eph, typeparam_declared_can_be_ephemeral(n_def));
+    EXPECT_EQ(expected_cap, typeparam_declared_cap(ref));
+  };
+
+  check_tp("i", "f", true, TK_CAP_SEND_STAR);
+  check_tp("b", "f", false, TK_CAP_ALIAS);
+  check_tp("ib", "f", false, TK_CAP_SEND);
+  check_tp("s", "f", true, TK_CAP_ANY_STAR);
+  check_tp("r", "f", false, TK_CAP_READ);
+  check_tp("si", "f", true, TK_CAP_SEND_STAR);
+  check_tp("st", "f", true, TK_CAP_ANY_STAR);
+  check_tp("u", "f", false, TK_NONE);
+  check_tp("o", "g", true, TK_CAP_ANY_STAR);
+  check_tp("nv", "f", true, TK_CAP_SEND_STAR);
+  check_tp("oar", "f", true, TK_CAP_ANY_STAR);
+  check_tp("ou", "f", true, TK_CAP_ANY_STAR);
+
+  auto check_middle_spec = [&](const char* local) {
+    SCOPED_TRACE(local);
+    ast_t* ol_t = type_of(local);
+    ASSERT_NE((void*)NULL, ol_t);
+    ast_t* ol_def = (ast_t*)ast_data(ol_t);
+    ASSERT_NE((void*)NULL, ol_def);
+    ast_t* ol_group = ast_get(ol_def, stringtab(opt.strtab, "f"));
+    ASSERT_NE((void*)NULL, ol_group);
+    ASSERT_EQ(TK_METHODGROUP, ast_id(ol_group));
+    ast_t* ol_spec = ast_childidx(ol_group, 1);
+    ASSERT_NE((void*)NULL, ol_spec);
+    ast_t* ol_n_def = ast_child(ast_childidx(ol_spec, 2));
+    ASSERT_NE((void*)NULL, ol_n_def);
+    ast_t* ol_n_ref = ast_childidx(ast_child(ast_childidx(ol_spec, 3)), 1);
+    ASSERT_EQ(TK_TYPEPARAMREF, ast_id(ol_n_ref));
+    EXPECT_TRUE(typeparam_declared_can_be_ephemeral(ol_n_def));
+    EXPECT_EQ(TK_CAP_ANY_STAR, typeparam_declared_cap(ol_n_ref));
+  };
+
+  check_middle_spec("ol");
+  check_middle_spec("oav");
+
+  ast_t* sg_def = NULL;
+  ast_t* sg_ref = NULL;
+  method_param_tp("sg", "apply", &sg_def, &sg_ref);
+  ASSERT_NE((void*)NULL, sg_ref);
+  EXPECT_EQ(TK_CAP_ANY, typeparam_declared_cap(sg_ref));
+
+  auto check_keep_permitted = [&](const char* name, token_id cap) {
+    SCOPED_TRACE(name);
+    ast_t* n_def = NULL;
+    ast_t* ref = NULL;
+    method_param_tp(name, "f", &n_def, &ref);
+    ASSERT_NE((void*)NULL, ref);
+
+    cap_member_t exact_caps[CAP_MEMBERS_MAX];
+    int exact_n = cap_members(TK_CAP_ANY_STAR, TK_NONE, exact_caps);
+    exact_n = typeparam_keep_permitted_caps(ref, exact_caps, exact_n, true);
+    ASSERT_EQ(1, exact_n);
+    EXPECT_EQ(cap, exact_caps[0].cap);
+    EXPECT_EQ(TK_EPHEMERAL, exact_caps[0].eph);
+
+    cap_member_t plain_caps[CAP_MEMBERS_MAX];
+    int plain_n = cap_members(TK_CAP_ANY, TK_NONE, plain_caps);
+    plain_n = typeparam_keep_permitted_caps(ref, plain_caps, plain_n, false);
+    ASSERT_EQ(1, plain_n);
+    EXPECT_EQ(cap, plain_caps[0].cap);
+    EXPECT_EQ(TK_NONE, plain_caps[0].eph);
+  };
+
+  check_keep_permitted("si", TK_ISO);
+  check_keep_permitted("st", TK_TRN);
+
+  auto check_keep_permitted_set = [&](const char* name, capset_t expected) {
+    SCOPED_TRACE(name);
+    ast_t* n_def = NULL;
+    ast_t* ref = NULL;
+    method_param_tp(name, "f", &n_def, &ref);
+    ASSERT_NE((void*)NULL, ref);
+    EXPECT_EQ(expected, kept_permitted_caps(ref, TK_CAP_ANY_STAR, true));
+  };
+
+  check_keep_permitted_set("i", CAPSET_SEND_STAR);
+  check_keep_permitted_set("b", CAPSET_VAL | CAPSET_BOX | CAPSET_TAG);
+
+  auto check_reified_tp = [&](const char* param_name, bool expected_eph,
+    token_id expected_cap, capset_t expected_capset,
+    capset_t expected_permitted) {
+    SCOPED_TRACE(param_name);
+    ast_t* t = type_of(param_name);
+    ASSERT_NE((void*)NULL, t);
+    deferred_reification_t* dr = lookup_try(&opt, t, t,
+      stringtab(opt.strtab, "f"), true);
+    ASSERT_NE((void*)NULL, dr);
+    ast_t* m = deferred_reify_method_def(dr, dr->ast, &opt);
+    EXPECT_NE((void*)NULL, m);
+
+    if(m != NULL)
+    {
+      ast_t* n_def = ast_child(ast_childidx(m, 2));
+      ast_t* ret = ast_childidx(m, 4);
+      ast_t* ref = NULL;
+      EXPECT_NE((void*)NULL, n_def);
+      EXPECT_NE((void*)NULL, ret);
+
+      if(ret != NULL)
+      {
+        EXPECT_EQ(TK_UNIONTYPE, ast_id(ret));
+
+        if(ast_id(ret) == TK_UNIONTYPE)
+        {
+          for(ast_t* c = ast_child(ret); c != NULL; c = ast_sibling(c))
+          {
+            if(ast_id(c) == TK_TYPEPARAMREF)
+            {
+              ref = c;
+              break;
+            }
+          }
+        }
+      }
+
+      EXPECT_NE((void*)NULL, ref);
+
+      if((n_def != NULL) && (ref != NULL))
+      {
+        EXPECT_EQ(expected_eph, typeparam_declared_can_be_ephemeral(n_def));
+        EXPECT_EQ(expected_cap, typeparam_declared_cap(ref));
+        EXPECT_EQ(expected_capset, typeparam_capset(n_def));
+        EXPECT_EQ(expected_permitted, kept_permitted_caps(ref, TK_CAP_ANY_STAR,
+          true));
+      }
+
+      ast_free_unattached(m);
+    }
+
+    deferred_reify_free(dr);
+  };
+
+  check_reified_tp("tx", true, TK_CAP_ANY_STAR, CAPSET_ANY_STAR,
+    CAPSET_ANY_STAR);
+  check_reified_tp("tr", false, TK_CAP_READ, CAPSET_READ, CAPSET_READ);
+}
+
+// AST_FLAG_COVERED_SHARED holds only when non-ephemeral iso/trn is excluded
+// from N's possible capabilities.
+TEST_F(CapStarConstraintTest, ExactEphemeralGuardCoversSubstitutedParam)
+{
+  const char* src =
+    "class C\n"
+    "class Box[X: Any #any*, Y: Any #any]\n"
+    "trait LIso[B: C #any*, P: C #read, M: Any #any*]\n"
+    "  fun f[N: B](): U8 => 0\n"
+    "  fun f[N: B](): U8\n"
+    "    iftype M <: (Box[C iso^, C ref] val | Box[C iso^, C val] val |\n"
+    "      Box[C iso^, C box] val)\n"
+    "  =>\n"
+    "    1\n"
+    "  fun f[N: B](): U8 iftype M <: Box[N, P] val => 2\n"
+    "trait LTrn[B: C #any*, P: C #read, M: Any #any*]\n"
+    "  fun f[N: B](): U8 => 0\n"
+    "  fun f[N: B](): U8\n"
+    "    iftype M <: (Box[C trn^, C ref] val | Box[C trn^, C val] val |\n"
+    "      Box[C trn^, C box] val)\n"
+    "  =>\n"
+    "    1\n"
+    "  fun f[N: B](): U8 iftype M <: Box[N, P] val => 2\n"
+    "class KIso[P: C #read, M: Any #any*] is LIso[C iso^, P, M]\n"
+    "class KTrn[P: C #read, M: Any #any*] is LTrn[C trn^, P, M]\n"
+    "primitive Use\n"
+    "  fun refs(i: KIso[C ref, Box[C iso^, C ref] val],\n"
+    "    t: KTrn[C ref, Box[C trn^, C ref] val]) => None\n";
+
+  DO(test_compile(src, "verify"));
+
+  auto check_covered = [&](const char* param_name) {
+    SCOPED_TRACE(param_name);
+    ast_t* t = type_of(param_name);
+    ASSERT_NE((void*)NULL, t);
+    ast_t* def = (ast_t*)ast_data(t);
+    ASSERT_NE((void*)NULL, def);
+    ast_t* group = ast_get(def, stringtab(opt.strtab, "f"));
+    ASSERT_NE((void*)NULL, group);
+    ASSERT_EQ(TK_METHODGROUP, ast_id(group));
+    ASSERT_EQ(3u, ast_childcount(group));
+    EXPECT_TRUE(ast_checkflag(ast_childidx(group, 2),
+      AST_FLAG_COVERED_SHARED));
+  };
+
+  check_covered("i");
+  check_covered("t");
+}
+
+TEST_F(CapStarConstraintTest, GuardPreservesEphemeralWhenAllowed)
+{
+  const char* src =
+    "class C\n"
+    "class Box[X: Any #any*]\n"
+    "class K1[N: C #any*, M]\n"
+    "  fun f(): U8 => 0\n"
+    "  fun f(): U8\n"
+    "    iftype M <: (Box[C iso] val | Box[C val] val | Box[C tag] val)\n"
+    "  =>\n"
+    "    1\n"
+    "  fun f(): U8 iftype N <: C #send* and M <: Box[N] val => 2\n"
+    "class K2[N: C #any*, M]\n"
+    "  fun f(): U8 => 0\n"
+    "  fun f(): U8 iftype M <: Box[C iso] val => 1\n"
+    "  fun f(): U8 iftype N <: C iso^ and M <: Box[N] val => 2\n"
+    "class K3[N: C #send*, P: C #any*, M]\n"
+    "  fun f(): U8 => 0\n"
+    "  fun f(): U8\n"
+    "    iftype M <: (Box[C iso] val | Box[C val] val | Box[C tag] val)\n"
+    "  =>\n"
+    "    1\n"
+    "  fun f(): U8 iftype P <: N and M <: Box[N] val => 2\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    K1[C iso^, Box[C iso^] val].f()\n"
+    "    K2[C iso^, Box[C iso^] val].f()\n"
+    "    K3[C iso^, C iso^, Box[C iso^] val].f()\n";
+
+  DO(test_compile(src, "ir"));
+}
+
+TEST_F(CapStarConstraintTest, NonEphemeralConstraintsShadowUnionGuard)
+{
+  struct
+  {
+    const char* name;
+    const char* src;
+  } const cases[] = {
+    {"NonEphemeralGuard",
+      "class C\n"
+      "class Box[X: Any #any*]\n"
+      "class K[N: C #any*, M]\n"
+      "  fun f(): U8 => 0\n"
+      "  fun f(): U8\n"
+      "    iftype M <: (Box[C iso] val | Box[C val] val | Box[C tag] val)\n"
+      "  =>\n"
+      "    1\n"
+      "  fun f(): U8 iftype N <: C #send and M <: Box[N] val => 2\n"},
+    {"MixedStarIntersection",
+      "class C\n"
+      "class Box[X: Any #any*]\n"
+      "class K[N: (C #send* & C #send), M]\n"
+      "  fun f(): U8 => 0\n"
+      "  fun f(): U8\n"
+      "    iftype M <: (Box[C iso] val | Box[C val] val | Box[C tag] val)\n"
+      "  =>\n"
+      "    1\n"
+      "  fun f(): U8 iftype M <: Box[N] val => 2\n"},
+    {"JoinedUnconstrainedTypeParam",
+      "class C\n"
+      "class Box[X: Any #any*]\n"
+      "class K[N: C #send*, P, M]\n"
+      "  fun f(): U8 => 0\n"
+      "  fun f(): U8\n"
+      "    iftype M <: (Box[C iso] val | Box[C val] val | Box[C tag] val)\n"
+      "  =>\n"
+      "    1\n"
+      "  fun f(): U8 iftype P <: N and M <: Box[N] val => 2\n"}
+  };
+  const char* shadow_err[] = {
+    "specialization is unreachable because a previous guard matches all the "
+    "same types",
+    NULL
+  };
+
+  for(const auto& c : cases)
+  {
+    SCOPED_TRACE(c.name);
+    TearDown();
+    SetUp();
+    DO(test_expected_errors(c.src, "verify", shadow_err));
+  }
+}
+
+TEST_F(CapStarConstraintTest, CyclicArrowConstraintDoesNotCrash)
+{
+  const char* src =
+    "class C\n"
+    "type View[L, R] is L->R\n"
+    "class K[P: C #any*, N: (Any #any* & M), M: View[P, N]]\n";
+  const char* err[] = {
+    "type parameter 'N' has a cyclic capability or modifier constraint",
+    "type parameter 'M' has a cyclic capability or modifier constraint",
+    "type parameter 'N' can't appear directly in its own constraint",
+    "constraint contains an arrow type; arrow types can't be used as type "
+    "constraints",
+    NULL
+  };
+
+  DO(test_expected_errors(src, "verify", err));
+
+  TearDown();
+  SetUp();
+  const char* ctx_src =
+    "class C\n"
+    "type View[L, R] is L->R\n"
+    "class K[P: C #any*, N: (Any #any* & M), M: View[P, (C ref, N)]]\n";
+  const char* ctx_err[] = {
+    "type parameter 'N' has a cyclic capability or modifier constraint",
+    "type parameter 'M' has a cyclic capability or modifier constraint",
+    "type parameter 'N' can't appear directly in its own constraint",
+    "constraint contains a tuple; tuple types can't be used as type "
+    "constraints",
+    NULL
+  };
+
+  DO(test_expected_errors(ctx_src, "verify", ctx_err));
+
+  TearDown();
+  SetUp();
+  const char* outer_ctx_src =
+    "class C\n"
+    "type View[L, R] is L->R\n"
+    "class K[P: C #any*, Q: View[P, (C ref, M)], M: View[P, (C ref, M)]]\n";
+  const char* outer_ctx_err[] = {
+    "type parameter 'M' has a cyclic capability or modifier constraint",
+    "constraint contains a tuple; tuple types can't be used as type "
+    "constraints",
+    "constraint contains a tuple; tuple types can't be used as type "
+    "constraints",
+    NULL
+  };
+
+  DO(test_expected_errors(outer_ctx_src, "verify", outer_ctx_err));
+
+  TearDown();
+  SetUp();
+  const char* mutual_cycle_src =
+    "class C\n"
+    "type View[L: Any #any*, R: Any #any*] is L->R\n"
+    "class K[A: Any #any*, B: Any #any*]\n"
+    "  fun f() =>\n"
+    "    iftype A <: C ref then\n"
+    "      object\n"
+    "        fun m[W: View[B, X], X: View[B, Y], Y: View[B, (X | A)]]() =>\n"
+    "          None\n"
+    "        fun m[W: View[B, X], X: View[B, Y], Y: View[B, (X | A)]]()\n"
+    "          iftype W! <: C iso => None\n"
+    "      end\n"
+    "    end\n";
+  const char* mutual_cycle_err[] = {
+    "type parameter 'X' has a cyclic capability or modifier constraint",
+    "type parameter 'Y' has a cyclic capability or modifier constraint",
+    "constraint contains an arrow type; arrow types can't be used as type "
+    "constraints",
+    "constraint contains an arrow type; arrow types can't be used as type "
+    "constraints",
+    "constraint contains an arrow type; arrow types can't be used as type "
+    "constraints",
+    "type parameter 'X' has a cyclic capability or modifier constraint",
+    "type parameter 'Y' has a cyclic capability or modifier constraint",
+    "constraint contains an arrow type; arrow types can't be used as type "
+    "constraints",
+    "constraint contains an arrow type; arrow types can't be used as type "
+    "constraints",
+    "constraint contains an arrow type; arrow types can't be used as type "
+    "constraints",
+    "constraint contains an arrow type; arrow types can't be used as type "
+    "constraints",
+    NULL
+  };
+
+  DO(test_expected_errors(mutual_cycle_src, "verify", mutual_cycle_err));
+
+  TearDown();
+  SetUp();
+  const char* conv_rhs_src =
+    "class C\n"
+    "trait Inner[P: C #any*, A: Any #any*, X: Any #any*]\n"
+    "  fun f() =>\n"
+    "    iftype A <: X then\n"
+    "      let x: (A! | None) = None\n"
+    "    end\n"
+    "class Outer[P: C #any*, A: Any #any*]\n"
+    "  fun make() => None\n"
+    "  fun make() iftype P <: (C iso^ | C ref) =>\n"
+    "    let o = object is Inner[P, A, P->(C ref, A ref)] end\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    Outer[C iso^, C iso^].make()\n";
+
+  DO(test_compile(conv_rhs_src, "ir"));
+}
+
+TEST_F(CapStarConstraintTest, UnmetConstraintForbidsEphemeralityForms)
+{
+  const char* ok_src =
+    "class C\n"
+    "trait T1\n"
+    "trait T2\n"
+    "type UnmetAlias[U: Any #any*, V: Any #any*] is (U & V)\n"
+    "trait TopAliasTrait[U: C #any*, V: C #any*]\n"
+    "  fun f[N: UnmetAlias[U, V]](x: N!) => None\n"
+    "trait TopUnionTrait[U: C #any*, V: C #any*, W: C #any*]\n"
+    "  fun f[N: ((U & V) | (U & W))](x: N!) => None\n"
+    "class KTopAlias is TopAliasTrait[C iso^, C val]\n"
+    "class KTopUnion is TopUnionTrait[C iso^, C val, C ref]\n"
+    "primitive UseTop\n"
+    "  fun refs(ta: KTopAlias, tu: KTopUnion) => None\n"
+    "trait SubNonEph[B: C #any*, U: T1 #any, V: T2 #any,\n"
+    "  W: T1 #any, Z: T2 #any]\n"
+    "  fun f[N: B]() =>\n"
+    "    iftype B <: C iso^ then\n"
+    "      iftype N <: (U & V) then\n"
+    "        let a: (N | None) = None\n"
+    "      end\n"
+    "      iftype N <: ((U & V) | (W & Z)) then\n"
+    "        let b: (N | None) = None\n"
+    "      end\n"
+    "      iftype N <: UnmetAlias[U, V] then\n"
+    "        let c: (N | None) = None\n"
+    "      end\n"
+    "      iftype N <: (UnmetAlias[U, V] | UnmetAlias[U, V]) then\n"
+    "        let d: (N | None) = None\n"
+    "      end\n"
+    "    end\n"
+    "class K[B: C #any*] is\n"
+    "  SubNonEph[B, T1 val, T2 ref, T1 box, T2 tag]\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    K[C iso^].f[C iso^]()\n";
+
+  DO(test_compile(ok_src, "ir"));
+
+  auto check_no_eph = [&](const char* local) {
+    SCOPED_TRACE(local);
+    ast_t* t = type_of(local);
+    ASSERT_NE((void*)NULL, t);
+    ast_t* def = (ast_t*)ast_data(t);
+    ASSERT_NE((void*)NULL, def);
+    ast_t* f = ast_get(def, stringtab(opt.strtab, "f"));
+    ASSERT_NE((void*)NULL, f);
+    ast_t* n_def = ast_child(ast_childidx(f, 2));
+    ASSERT_NE((void*)NULL, n_def);
+    capset_t cs = typeparam_capset(n_def);
+    EXPECT_EQ(CAPSET_ANY, cs);
+  };
+
+  check_no_eph("ta");
+  check_no_eph("tu");
+
+  const char* eph_cases[] = {
+    "class C\n"
+    "trait T1\n"
+    "trait T2\n"
+    "trait Sub[B: C #any*, U: Any #any*, V: Any #any*]\n"
+    "  fun f[N: B]() =>\n"
+    "    iftype B <: C iso^ then\n"
+    "      iftype N <: (U & V) then\n"
+    "        let a: (N | None) = None\n"
+    "      end\n"
+    "    end\n"
+    "class K[B: C #any*] is Sub[B, T1 iso^, T2 trn^]\n",
+    "class C\n"
+    "trait T1\n"
+    "trait T2\n"
+    "trait Sub[B: C #any*, U: Any #any*, V: Any #any*,\n"
+    "  W: Any #any*, Z: Any #any*]\n"
+    "  fun f[N: B]() =>\n"
+    "    iftype B <: C iso^ then\n"
+    "      iftype N <: ((U & V) | (W & Z)) then\n"
+    "        let a: (N | None) = None\n"
+    "      end\n"
+    "    end\n"
+    "class K[B: C #any*] is Sub[B, T1 iso^, T2 trn^, T1 val, T2 ref]\n",
+    "class C\n"
+    "trait T1\n"
+    "trait T2\n"
+    "type UnmetAlias[U: Any #any*, V: Any #any*] is (U & V)\n"
+    "trait Sub[B: C #any*, U: Any #any*, V: Any #any*]\n"
+    "  fun f[N: B]() =>\n"
+    "    iftype B <: C iso^ then\n"
+    "      iftype N <: UnmetAlias[U, V] then\n"
+    "        let a: (N | None) = None\n"
+    "      end\n"
+    "    end\n"
+    "class K[B: C #any*] is Sub[B, T1 iso^, T2 trn^]\n"
+  };
+
+  for(size_t i = 0; i < (sizeof(eph_cases) / sizeof(eph_cases[0])); i++)
+  {
+    SCOPED_TRACE(i);
+    TearDown();
+    SetUp();
+    DO(test_expected_error_with_frame(eph_cases[i], "verify",
+      "Invalid type for field of assignment: (N #send* | None val)",
+      "N has the capability #send*, so it can be ephemeral. Use N! in place "
+      "of N"));
+  }
+
+  TearDown();
+  SetUp();
+  const char* mod_eph_src =
+    "class C\n"
+    "class K[B: C #any*]\n"
+    "  fun f[M: B, N: M]() => None\n"
+    "  fun f[M: B, N: M]()\n"
+    "    iftype B <: C iso^ and M! <: C iso and N <: C trn^\n"
+    "  =>\n"
+    "    let a: (N | None) = None\n";
+
+  DO(test_expected_error_with_frame(mod_eph_src, "verify",
+    "Invalid type for field of assignment: (N #any* | None val)",
+    "N has the capability #any*, so it can be ephemeral. Use N! in place "
+    "of N"));
+
+  TearDown();
+  SetUp();
+  const char* unfinished_mod_src =
+    "class C\n"
+    "class K[B: C #any*]\n"
+    "  fun f[M: B]() =>\n"
+    "    iftype B <: C iso^ then\n"
+    "      iftype M! <: C iso then\n"
+    "        let sat: (M! | None) = None\n"
+    "      end\n"
+    "      iftype M <: C trn^ then\n"
+    "        iftype M! <: C iso then\n"
+    "          let a: (M! | None) = None\n"
+    "        end\n"
+    "      end\n"
+    "    end\n";
+
+  DO(test_compile(unfinished_mod_src, "name"));
+
+  ast_t* sat_type = type_of("sat");
+  ASSERT_NE((void*)NULL, sat_type);
+  ASSERT_EQ(TK_UNIONTYPE, ast_id(sat_type));
+  ast_t* sat_ref = ast_child(sat_type);
+  ASSERT_EQ(TK_TYPEPARAMREF, ast_id(sat_ref));
+  ast_t* sat_def = (ast_t*)ast_data(sat_ref);
+  ASSERT_NE((void*)NULL, sat_def);
+  ASSERT_TRUE(ast_checkflag(ast_childidx(sat_def, 1),
+    AST_FLAG_MODIFIED_SUBJECT));
+  EXPECT_EQ(CAPSET_ISO_EPH, kept_permitted_caps(sat_ref, TK_CAP_ANY_STAR,
+    true));
+  EXPECT_EQ(CAPSET_ISO_EPH, typeparam_canon_or_permitted_capset(sat_def,
+    false));
+
+  ast_t* a_type = type_of("a");
+  ASSERT_NE((void*)NULL, a_type);
+  ASSERT_EQ(TK_UNIONTYPE, ast_id(a_type));
+  ast_t* m_ref = ast_child(a_type);
+  ASSERT_EQ(TK_TYPEPARAMREF, ast_id(m_ref));
+  ast_t* m_def = (ast_t*)ast_data(m_ref);
+  ASSERT_NE((void*)NULL, m_def);
+  ASSERT_TRUE(ast_checkflag(ast_childidx(m_def, 1), AST_FLAG_MODIFIED_SUBJECT));
+  EXPECT_EQ(CAPSET_NONE, kept_permitted_caps(m_ref, TK_CAP_ANY_STAR, true));
+  EXPECT_EQ(CAPSET_NONE, typeparam_canon_or_permitted_capset(m_def, false));
+  EXPECT_EQ(CAPSET_ISO_EPH, typeparam_capset(m_def));
+}
+
+TEST_F(CapStarConstraintTest, PermittedCapsAcrossChainsIntersectionsAndArrows)
+{
+  const char* src =
+    "class C\n"
+    "  fun ref mut_me(other: C box) => None\n"
+    "trait TIso[B: C #any*]\n"
+    "  fun ret[N: B](x: N!): (N | None) => None\n"
+    "  fun ret[N: B](x: N!): (N | None) iftype B <: C iso^ => consume x\n"
+    "  fun cast_eph[N: B](x: (N! | None)): (N^ | None) => None\n"
+    "  fun cast_eph[N: B](x: (N! | None)): (N^ | None) iftype B <: C iso^ =>\n"
+    "    try (consume x) as N^ else None end\n"
+    "  fun match_eph[N: B](x: (N! | None)): (N | None) => None\n"
+    "  fun match_eph[N: B](x: (N! | None)): (N | None) iftype B <: C iso^ =>\n"
+    "    match consume x\n"
+    "    | let y: N! => consume y\n"
+    "    else None\n"
+    "    end\n"
+    "trait TTrn[B: C #any*]\n"
+    "  fun call_mut[N: B](x: N!, other: C box) => None\n"
+    "  fun call_mut[N: B](x: N!, other: C box) iftype B <: C trn^ =>\n"
+    "    (consume x).mut_me(other)\n"
+    "  fun call_mut_bare[N: B](p: {(): N} val, other: C box) => None\n"
+    "  fun call_mut_bare[N: B](p: {(): N} val, other: C box)\n"
+    "    iftype B <: C trn^\n"
+    "  =>\n"
+    "    p().mut_me(other)\n"
+    "  fun ret[N: B](x: N!): (N | None) => None\n"
+    "  fun ret[N: B](x: N!): (N | None) iftype B <: C trn^ => consume x\n"
+    "  fun cast_eph[N: B](x: (N! | None)): (N^ | None) => None\n"
+    "  fun cast_eph[N: B](x: (N! | None)): (N^ | None) iftype B <: C trn^ =>\n"
+    "    try (consume x) as N^ else None end\n"
+    "trait TUnconstrained[B]\n"
+    "  fun id[N: B](x: N): N => x\n"
+    "class KIsoChain[A: C iso] is TIso[A^]\n"
+    "class KTrnChain[A: C trn] is TTrn[A^]\n"
+    "class KUnconstrained[A] is TUnconstrained[A!]\n"
+    "class KUnconstrainedBang[A, N: C #any*]\n"
+    "  fun ret(x: N!): (N | None) =>\n"
+    "    iftype N <: (A! | C iso^) then consume x else None end\n"
+    "  fun cast_eph(x: (N! | None)): (N^ | None) =>\n"
+    "    iftype N <: (A! | C iso^) then\n"
+    "      try (consume x) as N^ else None end\n"
+    "    else None end\n"
+    "class KBareMatch[B: C #any*]\n"
+    "  fun bare_eph[N: B](p: {(): (N | None)} val): (N | None) => None\n"
+    "  fun bare_eph[N: B](p: {(): (N | None)} val): (N | None)\n"
+    "    iftype B <: C iso^\n"
+    "  =>\n"
+    "    match p()\n"
+    "    | let y: N! => consume y\n"
+    "    else None\n"
+    "    end\n"
+    "  fun bare_mixed[N: B](p: {(): (N | None)} val): (N! | None) => None\n"
+    "  fun bare_mixed[N: B](p: {(): (N | None)} val): (N! | None)\n"
+    "    iftype B <: (C iso^ | C trn)\n"
+    "  =>\n"
+    "    match p()\n"
+    "    | let y: N! => consume y\n"
+    "    else None\n"
+    "    end\n"
+    "class KDeadBranchMatch[A: Any #any*]\n"
+    "  fun make[B: Any #any*](): (B^ | None) => None\n"
+    "  fun conv_dead(): (C iso | None) =>\n"
+    "    iftype A <: C iso^ then\n"
+    "      iftype A <: C trn^ then\n"
+    "        let z: (A iso | None) = None\n"
+    "        match consume z\n"
+    "        | let y: C iso => consume y\n"
+    "        else None\n"
+    "        end\n"
+    "      else None end\n"
+    "    else None end\n"
+    "  fun consumed_dead(): (A^ | None) =>\n"
+    "    iftype A <: C iso^ then\n"
+    "      iftype A <: C trn^ then\n"
+    "        try make[A]() as A^ else None end\n"
+    "      else None end\n"
+    "    else None end\n"
+    "class KIsoSub is TIso[C iso^]\n"
+    "class KIsect[B: C #any*]\n"
+    "  fun cast_eph[N: (B & C #any*)](x: (N! | None)): (N^ | None) => None\n"
+    "  fun cast_eph[N: (B & C #any*)](x: (N! | None)): (N^ | None)\n"
+    "    iftype B <: C iso^\n"
+    "  =>\n"
+    "    try (consume x) as N^ else None end\n"
+    "  fun ret[N: (B & C #any*)](x: N!): (N | None) => None\n"
+    "  fun ret[N: (B & C #any*)](x: N!): (N | None) iftype B <: C iso^ =>\n"
+    "    consume x\n"
+    "class KArrow[P: C #any*]\n"
+    "  fun make() => None\n"
+    "  fun make() iftype P <: C iso^ =>\n"
+    "    let a = object is TIso[P->C ref] end\n"
+    "    a.ret[C iso^](recover iso C end)\n"
+    "    a.cast_eph[C iso^](recover iso C end)\n"
+    "    a.match_eph[C iso^](recover iso C end)\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let ki: KIsoChain[C iso] ref = KIsoChain[C iso]\n"
+    "    ki.ret[C iso^](recover iso C end)\n"
+    "    ki.cast_eph[C iso^](recover iso C end)\n"
+    "    ki.match_eph[C iso^](recover iso C end)\n"
+    "    let kt: KTrnChain[C trn] ref = KTrnChain[C trn]\n"
+    "    kt.call_mut[C trn^](recover trn C end, C)\n"
+    "    kt.call_mut_bare[C trn^]({(): C trn^ => recover trn C end}, C)\n"
+    "    kt.ret[C trn^](recover trn C end)\n"
+    "    kt.cast_eph[C trn^](recover trn C end)\n"
+    "    let ku: KUnconstrained[C iso] ref = KUnconstrained[C iso]\n"
+    "    ku.id[C tag](recover iso C end)\n"
+    "    KUnconstrainedBang[C iso, C iso^].ret(recover iso C end)\n"
+    "    KUnconstrainedBang[C iso, C iso^].cast_eph(recover iso C end)\n"
+    "    KBareMatch[C iso^].bare_eph[C iso^]({(): (C iso^ | None) => None})\n"
+    "    KBareMatch[C trn].bare_mixed[C trn]({(): (C trn | None) => None})\n"
+    "    KDeadBranchMatch[C iso^].conv_dead()\n"
+    "    KDeadBranchMatch[C iso^].consumed_dead()\n"
+    "    KIsoSub.match_eph[C iso^](recover iso C end)\n"
+    "    KIsect[C iso^].cast_eph[C iso^](recover iso C end)\n"
+    "    KIsect[C iso^].ret[C iso^](recover iso C end)\n"
+    "    KArrow[C iso^].make()\n";
+
+  DO(test_compile(src, "ir"));
+
+  ast_t* ku_type = type_of("ku");
+  ASSERT_NE((void*)NULL, ku_type);
+  ast_t* ku_def = (ast_t*)ast_data(ku_type);
+  ASSERT_NE((void*)NULL, ku_def);
+  ast_t* ku_id = ast_get(ku_def, stringtab(opt.strtab, "id"));
+  ASSERT_NE((void*)NULL, ku_id);
+  ast_t* ku_ref = ast_childidx(ast_child(ast_childidx(ku_id, 3)), 1);
+  ASSERT_EQ(TK_TYPEPARAMREF, ast_id(ku_ref));
+  EXPECT_EQ(CAPSET_ALIAS, kept_permitted_caps(ku_ref, TK_CAP_ANY, false));
+
+  TearDown();
+  SetUp();
+  const char* unconsumed_src =
+    "class C\n"
+    "trait TIso[B: C #any*]\n"
+    "  fun bad[N: B](x: (N! | None)): (N | None) => None\n"
+    "  fun bad[N: B](x: (N! | None)): (N | None) iftype B <: C iso^ =>\n"
+    "    match x\n"
+    "    | let y: N! => consume y\n"
+    "    else None\n"
+    "    end\n"
+    "class KIsoSub is TIso[C iso^]\n";
+  const char* eph_err[] = {
+    "this capture violates capabilities, because the match would need to "
+    "differentiate by capability at runtime instead of matching on type alone",
+    NULL
+  };
+
+  DO(test_expected_errors(unconsumed_src, "verify", eph_err));
+
+  TearDown();
+  SetUp();
+  const char* unsat_unconsumed_src =
+    "class C\n"
+    "class K[A: Any #any*]\n"
+    "  fun f(x: (A! | None)) =>\n"
+    "    iftype A <: C iso^ then\n"
+    "      iftype A <: C trn^ then\n"
+    "        match x\n"
+    "        | let y: A! => None\n"
+    "        else None\n"
+    "        end\n"
+    "      end\n"
+    "    end\n";
+
+  DO(test_expected_errors(unsat_unconsumed_src, "verify", eph_err));
+}
+
+TEST_F(CapStarConstraintTest, ViewedStarReceiverUsesViewpointForAutorecover)
+{
+  const char* ok_src =
+    "class C\n"
+    "  fun ref set_val(v: C val) => None\n"
+    "primitive P\n"
+    "  fun f[A: C #any*](x: iso->A!, v: C val) =>\n"
+    "    iftype A <: (C ref | C trn^) then\n"
+    "      x.set_val(v)\n"
+    "    end\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    P.f[C ref](recover iso C end, recover val C end)\n"
+    "    P.f[C trn^](recover iso C end, recover val C end)\n";
+
+  DO(test_compile(ok_src, "ir"));
+
+  TearDown();
+  SetUp();
+  const char* bad_src =
+    "class C\n"
+    "  fun ref set_box(b: C box) => None\n"
+    "primitive P\n"
+    "  fun f[A: C #any*](x: iso->A!, b: C box) =>\n"
+    "    iftype A <: (C ref | C trn^) then\n"
+    "      x.set_box(b)\n"
+    "    end\n";
+
+  DO(test_expected_error_with_frame(bad_src, "verify",
+    "receiver type is not a subtype of target type",
+    "this would be possible if the arguments and return value were all "
+    "sendable"));
+}
+
+TEST_F(CapStarConstraintTest, ExplicitNonStarCapOnSubstitutedEphemeral)
+{
+  const char* ok_src =
+    "class C\n"
+    "trait L[B: C #any*]\n"
+    "  fun id_iso[N: B](x: N iso): N iso => consume x\n"
+    "  fun id_trn[N: B](x: N trn): N trn => consume x\n"
+    "class KIso is L[C iso^]\n"
+    "class KTrn is L[C trn^]\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    KIso.id_iso[C iso^](recover iso C end)\n"
+    "    KTrn.id_trn[C trn^](recover trn C end)\n";
+
+  DO(test_compile(ok_src, "ir"));
+
+  TearDown();
+  SetUp();
+  const char* bad_src =
+    "class C\n"
+    "class K[B: C #any*]\n"
+    "  fun bad_iso[N: B](p: {(): N iso} val): (N iso^ | None) =>\n"
+    "    iftype B <: C iso^ then p() else None end\n"
+    "  fun bad_trn[N: B](p: {(): N trn} val): (N trn^ | None) =>\n"
+    "    iftype B <: C trn^ then p() else None end\n"
+    "  fun bad_match[N: B](p: {(): (N | None)} val): (N iso^ | None) =>\n"
+    "    iftype N <: C val then\n"
+    "      match p()\n"
+    "      | let y: N iso => consume y\n"
+    "      else None\n"
+    "      end\n"
+    "    else None end\n";
+  const char* err[] = {
+    "function body isn't the result type",
+    "function body isn't the result type",
+    "this capture violates capabilities, because the match would need to "
+    "differentiate by capability at runtime instead of matching on type alone",
+    NULL
+  };
+
+  DO(test_expected_errors(bad_src, "verify", err));
 }

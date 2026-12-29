@@ -1337,7 +1337,8 @@ static bool type_can_have_cap(ast_t* type, token_id cap, token_id* eph)
   // With [B: (C #any & (I trn | I box))], B has the written capability #any,
   // but it can only be a trn or a box.
   if(ast_id(type) == TK_TYPEPARAMREF)
-    count = typeparam_keep_permitted_caps(type, caps, count);
+    count = typeparam_keep_permitted_caps(type, caps, count,
+      is_cap_star(type_cap(type)));
 
   bool found = false;
   *eph = TK_NONE;
@@ -4365,7 +4366,7 @@ static bool view_changes_cap(ast_t* operand)
   int start_count = cap_members(type_start_cap(operand), TK_NONE, starts);
   cap_member_t caps[CAP_MEMBERS_MAX];
   int count = cap_members(TK_CAP_ANY, TK_NONE, caps);
-  count = typeparam_keep_permitted_caps(operand, caps, count);
+  count = typeparam_keep_permitted_caps(operand, caps, count, false);
 
   for(int i = 0; i < count; i++)
   {

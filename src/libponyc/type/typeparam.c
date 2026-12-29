@@ -573,11 +573,30 @@ static cap_eph_mask_t cap_eph_mask_isect(cap_eph_mask_t a, cap_eph_mask_t b,
         cap_set_isect(cap_eph_states[i].cap, cap_eph_states[j].cap);
 
       if(c != TK_NONE)
-        out |= cap_eph_bit(c, (is_eph || other_eph) ? TK_EPHEMERAL : TK_NONE);
+        out |= cap_eph_bit(c, (is_eph && other_eph) ? TK_EPHEMERAL : TK_NONE);
     }
   }
 
   return out;
+}
+
+// The capabilities in `mask` with ephemerality dropped (`iso^` -> `iso`,
+// `trn^` -> `trn`).
+static cap_eph_mask_t cap_eph_mask_drop_eph(cap_eph_mask_t mask)
+{
+  if((mask & cap_eph_bit(TK_ISO, TK_EPHEMERAL)) != 0)
+  {
+    mask &= ~cap_eph_bit(TK_ISO, TK_EPHEMERAL);
+    mask |= cap_eph_bit(TK_ISO, TK_NONE);
+  }
+
+  if((mask & cap_eph_bit(TK_TRN, TK_EPHEMERAL)) != 0)
+  {
+    mask &= ~cap_eph_bit(TK_TRN, TK_EPHEMERAL);
+    mask |= cap_eph_bit(TK_TRN, TK_NONE);
+  }
+
+  return mask;
 }
 
 static cap_eph_mask_t cap_eph_mask_apply_chain(cap_eph_mask_t mask,
@@ -628,8 +647,6 @@ static cap_eph_mask_t cap_mask_narrow_by_cap(cap_eph_mask_t mask, token_id cap)
   return out;
 }
 
-static bool declared_can_be_ephemeral(ast_t* def);
-
 // The capabilities in `mask`, without their ephemerality.
 static capset_t cap_eph_mask_to_plain_capset(cap_eph_mask_t mask)
 {
@@ -658,15 +675,19 @@ static capset_t cap_eph_mask_to_capset(cap_eph_mask_t mask)
   return set;
 }
 
+static token_id cap_from_mask_with_eph(cap_eph_mask_t mask, bool allow_eph)
+{
+  return capset_cover(allow_eph ? cap_eph_mask_to_capset(mask) :
+    cap_eph_mask_to_plain_capset(mask));
+}
+
 // The capability for a type parameter `def` whose constraint has `mask`. Pass
 // NULL as `def` for one that leaves out iso^ and trn^.
 static token_id cap_from_mask(cap_eph_mask_t mask, ast_t* def)
 {
-  if(cap_eph_has_eph(mask) && (def != NULL) && declared_can_be_ephemeral(def))
-    return ((cap_eph_mask_to_capset(mask) & ~CAPSET_SEND_STAR) == 0) ?
-      TK_CAP_SEND_STAR : TK_CAP_ANY_STAR;
-
-  return capset_cover(cap_eph_mask_to_plain_capset(mask));
+  bool allow_eph = (def != NULL) && cap_eph_has_eph(mask) &&
+    typeparam_declared_can_be_ephemeral(def);
+  return cap_from_mask_with_eph(mask, allow_eph);
 }
 
 // A type parameter whose constraint a walk is inside, linked to the ones around
@@ -697,6 +718,35 @@ static void visited_node_free_answers(visited_node_t* node)
 {
   alias_memo_free(node->answers);
   alias_memo_free(node->depths);
+}
+
+static visited_node_t* visited_seed_pair(visited_node_t* def_node,
+  visited_node_t* last_node, ast_t* def, ast_t* last_def)
+{
+  visited_node_t* visited = NULL;
+
+  if(def != NULL)
+  {
+    visited_node_init(def_node, def, NULL);
+    visited = def_node;
+  }
+
+  if((last_def != NULL) && (last_def != def))
+  {
+    visited_node_init(last_node, last_def, visited);
+    visited = last_node;
+  }
+
+  return visited;
+}
+
+static void visited_free_pair(visited_node_t* visited)
+{
+  while(visited != NULL)
+  {
+    visited_node_free_answers(visited);
+    visited = visited->next;
+  }
 }
 
 static void lower_cycle_depth(size_t* min_cycle_depth, size_t depth)
@@ -775,6 +825,7 @@ typedef struct constraint_mask_memo_t
 {
   alias_memo_t* alias_memo;
   mask_tp_map_t tp_memo;
+  bool tp_memo_init;
   // Whether apply_cap leaves an alias in place if the capability `nested_cap`
   // changes nothing in it. `kept` has what apply_cap_keeps found for aliases:
   // first for a lower bound, then for an upper bound, then for an upper bound
@@ -790,6 +841,9 @@ typedef struct constraint_mask_memo_t
   bool met_none;
   // Whether the walk reached a type parameter without any capability.
   bool met_invalid;
+  // Whether the walk uses only declared constraints, omitting narrowings and
+  // unmet-constraint fallbacks.
+  bool declared_only;
 } constraint_mask_memo_t;
 
 // The answers of cap_constraint_mask_walk for references to aliases without
@@ -813,13 +867,10 @@ static void constraint_mask_memo_empty(constraint_mask_memo_t* memo)
   memset(memo, 0, sizeof(*memo));
 }
 
-static void constraint_mask_memo_ensure(constraint_mask_memo_t* memo)
+static void constraint_mask_memo_ensure_alias(constraint_mask_memo_t* memo)
 {
   if(memo->alias_memo == NULL)
-  {
     memo->alias_memo = alias_memo_create();
-    mask_tp_map_init(&memo->tp_memo, 8);
-  }
 }
 
 static void constraint_mask_memo_destroy(constraint_mask_memo_t* memo)
@@ -827,8 +878,13 @@ static void constraint_mask_memo_destroy(constraint_mask_memo_t* memo)
   if(memo->alias_memo != NULL)
   {
     alias_memo_free(memo->alias_memo);
-    mask_tp_map_destroy(&memo->tp_memo);
     memo->alias_memo = NULL;
+  }
+
+  if(memo->tp_memo_init)
+  {
+    mask_tp_map_destroy(&memo->tp_memo);
+    memo->tp_memo_init = false;
   }
 
   for(size_t i = 0; i < 3; i++)
@@ -858,12 +914,188 @@ static ast_t* typeparam_wider(ast_t* def)
   return (original != def) ? original : NULL;
 }
 
+enum
+{
+  UNMET_EPH_VISITING = 1,
+  UNMET_EPH_ALLOWS = 2,
+  UNMET_EPH_FORBIDS = 3
+};
+
+// Whether `type` is a TK_ISECTTYPE that typeparam_subject_right puts around a
+// right side. The constraint of a narrowing that isn't finished yet has the
+// same flag, but two children.
+static bool is_marked_right(ast_t* type)
+{
+  return (ast_id(type) == TK_ISECTTYPE) &&
+    ast_checkflag(type, AST_FLAG_MODIFIED_SUBJECT) &&
+    (ast_sibling(ast_child(type)) == NULL);
+}
+
+static bool unmet_constraint_forbids_eph_rec(ast_t* type,
+  constraint_mask_memo_t* memo, visited_node_t* visited,
+  size_t* min_cycle_depth, alias_memo_t** seen)
+{
+  pony_assert(visited != NULL);
+
+  if(type == NULL)
+    return false;
+
+  switch(ast_id(type))
+  {
+    case TK_ISECTTYPE:
+    {
+      if(is_marked_right(type))
+        return false;
+
+      if(ast_checkflag(type, AST_FLAG_MODIFIED_SUBJECT))
+        return unmet_constraint_forbids_eph_rec(ast_child(type), memo, visited,
+          min_cycle_depth, seen);
+
+      for(ast_t* child = ast_child(type); child != NULL;
+        child = ast_sibling(child))
+      {
+        size_t c_cycle = SIZE_MAX;
+        cap_eph_mask_t c_mask = cap_constraint_mask_walk(child, memo, visited,
+          &c_cycle);
+        lower_cycle_depth(min_cycle_depth, c_cycle);
+
+        if(c_cycle <= visited->depth)
+          continue;
+
+        if(c_mask != 0)
+        {
+          if(!cap_eph_has_eph(c_mask))
+            return true;
+        } else if(unmet_constraint_forbids_eph_rec(child, memo, visited,
+          min_cycle_depth, seen)) {
+          return true;
+        }
+      }
+
+      return false;
+    }
+
+    case TK_UNIONTYPE:
+    {
+      bool any = false;
+
+      for(ast_t* child = ast_child(type); child != NULL;
+        child = ast_sibling(child))
+      {
+        any = true;
+        size_t c_cycle = SIZE_MAX;
+        cap_eph_mask_t c_mask = cap_constraint_mask_walk(child, memo, visited,
+          &c_cycle);
+        lower_cycle_depth(min_cycle_depth, c_cycle);
+
+        if(c_cycle <= visited->depth)
+          return false;
+
+        if(c_mask != 0)
+        {
+          if(cap_eph_has_eph(c_mask))
+            return false;
+        } else if(!unmet_constraint_forbids_eph_rec(child, memo, visited,
+          min_cycle_depth, seen)) {
+          return false;
+        }
+      }
+
+      return any;
+    }
+
+    case TK_TYPEALIASREF:
+    {
+      const void* found;
+
+      if((*seen != NULL) && alias_memo_get(*seen, type, &found))
+        return found == (const void*)(uintptr_t)UNMET_EPH_FORBIDS;
+
+      alias_memo_add(seen, type, (const void*)(uintptr_t)UNMET_EPH_VISITING);
+      ast_t* unfolded = typealias_unfold_nested(type);
+
+      if(unfolded == NULL)
+        return false;
+
+      bool forbids = unmet_constraint_forbids_eph_rec(unfolded, memo, visited,
+        min_cycle_depth, seen);
+      ast_free_unattached(unfolded);
+      alias_memo_put(*seen, type,
+        (const void*)(uintptr_t)(forbids ? UNMET_EPH_FORBIDS :
+          UNMET_EPH_ALLOWS));
+      return forbids;
+    }
+
+    default:
+      return false;
+  }
+}
+
+static bool unmet_constraint_forbids_eph(ast_t* type,
+  constraint_mask_memo_t* memo, visited_node_t* visited,
+  size_t* min_cycle_depth)
+{
+  if(type == NULL)
+    return false;
+
+  alias_memo_t* seen = NULL;
+  bool forbids = unmet_constraint_forbids_eph_rec(type, memo, visited,
+    min_cycle_depth, &seen);
+  alias_memo_free(seen);
+  return forbids;
+}
+
 // The capabilities that a type argument for `def` can have. If there are none,
-// the ones that typeparam_set_cap documents for that case.
+// the ones that typeparam_set_cap documents for that case. When
+static bool tp_memo_get(constraint_mask_memo_t* memo, ast_t* def,
+  cap_eph_mask_t* out)
+{
+  if(!memo->tp_memo_init)
+    return false;
+
+  mask_tp_entry_t key = { def, 0 };
+  size_t index = HASHMAP_UNKNOWN;
+  mask_tp_entry_t* found = mask_tp_map_get(&memo->tp_memo, &key, &index);
+
+  if(found == NULL)
+    return false;
+
+  *out = found->mask;
+  return true;
+}
+
+static void tp_memo_put(constraint_mask_memo_t* memo, ast_t* def,
+  cap_eph_mask_t mask)
+{
+  if(!memo->tp_memo_init)
+  {
+    mask_tp_map_init(&memo->tp_memo, 8);
+    memo->tp_memo_init = true;
+  }
+
+  mask_tp_entry_t* entry = POOL_ALLOC(mask_tp_entry_t);
+  entry->def = def;
+  entry->mask = mask;
+  mask_tp_entry_t* old = mask_tp_map_put(&memo->tp_memo, entry);
+
+  if(old != NULL)
+    POOL_FREE(mask_tp_entry_t, old);
+}
+
+// `memo->declared_only` is true, unwraps narrowings to declared constraints
+// and omits unmet-constraint fallbacks.
 static cap_eph_mask_t cap_constraint_mask_for_tp_def(ast_t* def,
   constraint_mask_memo_t* memo, visited_node_t* visited,
   size_t* min_cycle_depth)
 {
+  if(memo->declared_only)
+  {
+    def = unwrap_narrowed_typeparam(def);
+
+    if(def == NULL)
+      return cap_eph_bit(TK_CAP_ANY, TK_NONE);
+  }
+
   size_t found = visited_find_depth(visited, def);
 
   if(found > 0)
@@ -873,29 +1105,26 @@ static cap_eph_mask_t cap_constraint_mask_for_tp_def(ast_t* def,
     return cap_eph_bit(TK_CAP_ANY, TK_NONE);
   }
 
-  constraint_mask_memo_ensure(memo);
-  mask_tp_entry_t key;
-  key.def = def;
-  key.mask = 0;
-  size_t index = HASHMAP_UNKNOWN;
-  mask_tp_entry_t* found_entry = mask_tp_map_get(&memo->tp_memo, &key, &index);
+  cap_eph_mask_t cached = 0;
 
-  if(found_entry != NULL)
-    return found_entry->mask;
+  if(tp_memo_get(memo, def, &cached))
+    return cached;
 
   eph_map_t r_chain = eph_map_identity();
-  ast_t* last_def = NULL;
-  ast_t* r_constraint = typeparam_constraint_with_eph(def, &r_chain,
-    &last_def);
+  ast_t* last_def = def;
+  ast_t* r_constraint = memo->declared_only ?
+    typeparam_declared_constraint(def) :
+    typeparam_constraint_with_eph(def, &r_chain, &last_def);
   visited_node_t node;
   visited_node_init(&node, def, visited);
   size_t sub_cycle = SIZE_MAX;
 
-  cap_eph_mask_t sub_mask = (r_constraint != NULL) ?
+  cap_eph_mask_t sub_mask =
+    ((r_constraint != NULL) && (ast_id(r_constraint) != TK_NONE)) ?
     cap_constraint_mask_walk(r_constraint, memo, &node, &sub_cycle) :
     cap_eph_bit(TK_CAP_ANY, TK_NONE);
 
-  if(sub_mask == 0)
+  if((sub_mask == 0) && !memo->declared_only)
   {
     ast_t* wider = typeparam_wider(last_def);
     ast_t* declared = ast_type(typeparam_root(last_def));
@@ -915,12 +1144,24 @@ static cap_eph_mask_t cap_constraint_mask_for_tp_def(ast_t* def,
       constraint_mask_memo_destroy(&unmet_memo);
     }
 
+    bool fallback = false;
+
     if((wider != NULL) && (sub_mask == 0))
+    {
       sub_mask = cap_constraint_mask_for_tp_def(wider, memo, &node,
         &sub_cycle);
+      fallback = true;
+    }
 
     if((declared != NULL) && (sub_mask == 0))
+    {
       sub_mask = cap_constraint_mask_walk(declared, memo, &node, &sub_cycle);
+      fallback = true;
+    }
+
+    if(fallback && cap_eph_has_eph(sub_mask) &&
+      unmet_constraint_forbids_eph(r_constraint, memo, &node, &sub_cycle))
+      sub_mask = cap_eph_mask_drop_eph(sub_mask);
 
     if(names_unmet && (sub_mask == 0))
       sub_mask = cap_eph_bit(TK_CAP_ANY, TK_NONE);
@@ -935,18 +1176,10 @@ static cap_eph_mask_t cap_constraint_mask_for_tp_def(ast_t* def,
 
   cap_eph_mask_t chained = cap_eph_mask_apply_chain(sub_mask, r_chain);
 
-  if(sub_cycle >= node.depth)
-  {
-    mask_tp_entry_t* entry = POOL_ALLOC(mask_tp_entry_t);
-    entry->def = def;
-    entry->mask = chained;
-    mask_tp_entry_t* old = mask_tp_map_put(&memo->tp_memo, entry);
-
-    if(old != NULL)
-      POOL_FREE(mask_tp_entry_t, old);
-  } else {
+  if((visited != NULL) && (sub_cycle >= node.depth))
+    tp_memo_put(memo, def, chained);
+  else
     lower_cycle_depth(min_cycle_depth, sub_cycle);
-  }
 
   return chained;
 }
@@ -997,8 +1230,9 @@ static bool cap_view_possible_caps(ast_t* type, constraint_mask_memo_t* memo,
 
   cap_eph_mask_t chained = cap_constraint_mask_for_tp_def(
     (ast_t*)ast_data(type), memo, visited, min_cycle_depth);
-  cap_eph_mask_t r_mask = cap_eph_mask_apply_chain(
-    cap_mask_narrow_by_cap(chained, type_start_cap(type)),
+  cap_eph_mask_t narrowed = memo->declared_only ? chained :
+    cap_mask_narrow_by_cap(chained, type_start_cap(type));
+  cap_eph_mask_t r_mask = cap_eph_mask_apply_chain(narrowed,
     eph_map_from_token(type_start_eph(type)));
 
   if(r_mask == 0)
@@ -1017,11 +1251,530 @@ static bool cap_view_possible_caps(ast_t* type, constraint_mask_memo_t* memo,
   return true;
 }
 
+static bool is_synthesized_constraint(ast_t* def, ast_t* constraint)
+{
+  return (constraint != NULL) &&
+    ast_checkflag(constraint, AST_FLAG_SYNTHESIZED) &&
+    (program_alpha_origin(def) == NULL);
+}
+
+static bool tp_def_is_narrowed_or_synthesized(ast_t* def)
+{
+  if((def == NULL) || (ast_id(def) != TK_TYPEPARAM))
+    return false;
+
+  if(unwrap_narrowed_typeparam(def) != def)
+    return true;
+
+  return is_synthesized_constraint(def, ast_childidx(def, 1));
+}
+
+typedef struct ctx_unwrap_env_t
+{
+  visited_node_t* seen;
+  bool needed;
+} ctx_unwrap_env_t;
+
+static bool type_needs_declared_unwrap(ast_t* type, visited_node_t* seen);
+
+static void ctx_needs_unwrap_cb(ast_t** typep, void* arg)
+{
+  ctx_unwrap_env_t* env = (ctx_unwrap_env_t*)arg;
+
+  if(!env->needed && type_needs_declared_unwrap(*typep, env->seen))
+    env->needed = true;
+}
+
+static bool type_needs_declared_unwrap(ast_t* type, visited_node_t* seen)
+{
+  if(type == NULL)
+    return false;
+
+  switch(ast_id(type))
+  {
+    case TK_NOMINAL:
+      return false;
+
+    case TK_TYPEPARAMREF:
+    {
+      ast_t* def = (ast_t*)ast_data(type);
+
+      if(tp_def_is_narrowed_or_synthesized(def))
+        return true;
+
+      if((def == NULL) || (visited_find_depth(seen, def) > 0))
+        return false;
+
+      visited_node_t node;
+      visited_node_init(&node, def, seen);
+      return type_needs_declared_unwrap(ast_childidx(def, 1), &node);
+    }
+
+    case TK_ARROW:
+    {
+      AST_GET_CHILDREN(type, left, right);
+
+      if(type_needs_declared_unwrap(left, seen) ||
+        type_needs_declared_unwrap(right, seen))
+        return true;
+
+      ctx_unwrap_env_t env = { seen, false };
+      viewpoint_ctx_each_type(type, ctx_needs_unwrap_cb, &env);
+      return env.needed;
+    }
+
+    default:
+      for(ast_t* child = ast_child(type); child != NULL;
+        child = ast_sibling(child))
+      {
+        if(type_needs_declared_unwrap(child, seen))
+          return true;
+      }
+
+      return false;
+  }
+}
+
+typedef struct declared_tp_map_t
+{
+  ast_t* orig;
+  ast_t* tmp;
+  token_id cap;
+  bool refreshed;
+  bool cap_computed;
+  struct declared_tp_map_t* next;
+} declared_tp_map_t;
+
+static cap_eph_mask_t declared_constraint_mask(ast_t* def);
+
+static void rewrite_declared_refs(ast_t* type, declared_tp_map_t** map);
+
+static void ctx_rewrite_declared_cb(ast_t** typep, void* arg)
+{
+  rewrite_declared_refs(*typep, (declared_tp_map_t**)arg);
+}
+
+static ast_t* declared_tp_map_get_or_create(ast_t* root_def,
+  declared_tp_map_t** map)
+{
+  for(declared_tp_map_t* e = *map; e != NULL; e = e->next)
+  {
+    if(e->orig == root_def)
+      return e->tmp;
+  }
+
+  ast_t* tmp_tp = ast_from(root_def, TK_TYPEPARAM);
+  ast_setdata(tmp_tp, tmp_tp);
+  ast_append(tmp_tp, ast_dup(ast_child(root_def)));
+
+  declared_tp_map_t* entry = POOL_ALLOC(declared_tp_map_t);
+  entry->orig = root_def;
+  entry->tmp = tmp_tp;
+  entry->cap = TK_NONE;
+  entry->refreshed = false;
+  entry->cap_computed = false;
+  entry->next = *map;
+  *map = entry;
+
+  ast_t* decl = typeparam_declared_constraint(root_def);
+  bool has_decl = (decl != NULL) && (ast_id(decl) != TK_NONE);
+  ast_t* decl_copy = NULL;
+
+  if(has_decl)
+  {
+    decl_copy = ast_dup(decl);
+    // Clear AST_FLAG_SYNTHESIZED so typeparam_declared_constraint keeps
+    // `decl_copy` instead of reading `ast_type(tmp_tp)` (NULL, since `tmp_tp`
+    // has no alpha origin).
+    ast_clearflag(decl_copy, AST_FLAG_SYNTHESIZED);
+  } else {
+    ast_t* self = ast_from(root_def, TK_TYPEPARAMREF);
+    ast_append(self, ast_dup(ast_child(root_def)));
+    ast_append(self, ast_from(root_def, TK_NONE));
+    ast_append(self, ast_from(root_def, TK_NONE));
+    ast_setdata(self, tmp_tp);
+    decl_copy = self;
+  }
+
+  ast_append(tmp_tp, decl_copy);
+  ast_append(tmp_tp, ast_from(root_def, TK_NONE));
+
+  if(has_decl)
+    rewrite_declared_refs(decl_copy, map);
+
+  return tmp_tp;
+}
+
+static void rewrite_declared_refs(ast_t* type, declared_tp_map_t** map)
+{
+  if(type == NULL)
+    return;
+
+  switch(ast_id(type))
+  {
+    case TK_NOMINAL:
+      return;
+
+    case TK_TYPEPARAMREF:
+    {
+      ast_t* orig_def = (ast_t*)ast_data(type);
+
+      if(orig_def == NULL)
+        return;
+
+      ast_t* root_def = unwrap_narrowed_typeparam(orig_def);
+
+      if(root_def == NULL)
+        return;
+
+      ast_t* tmp_tp = declared_tp_map_get_or_create(root_def, map);
+      ast_setdata(type, tmp_tp);
+      return;
+    }
+
+    case TK_ARROW:
+    {
+      AST_GET_CHILDREN(type, left, right);
+      rewrite_declared_refs(left, map);
+      rewrite_declared_refs(right, map);
+      viewpoint_ctx_each_type(type, ctx_rewrite_declared_cb, map);
+      return;
+    }
+
+    default:
+      for(ast_t* child = ast_child(type); child != NULL;
+        child = ast_sibling(child))
+        rewrite_declared_refs(child, map);
+
+      return;
+  }
+}
+
+static void refresh_declared_caps(ast_t* type, declared_tp_map_t* map);
+
+static void declared_tp_refresh_entry(declared_tp_map_t* e,
+  declared_tp_map_t* map)
+{
+  if(e->refreshed)
+    return;
+
+  e->refreshed = true;
+  refresh_declared_caps(ast_childidx(e->tmp, 1), map);
+}
+
+static void ctx_refresh_declared_cb(ast_t** typep, void* arg)
+{
+  refresh_declared_caps(*typep, (declared_tp_map_t*)arg);
+}
+
+static void refresh_declared_caps(ast_t* type, declared_tp_map_t* map)
+{
+  if(type == NULL)
+    return;
+
+  switch(ast_id(type))
+  {
+    case TK_NOMINAL:
+      return;
+
+    case TK_TYPEPARAMREF:
+    {
+      if(is_pending_alias_capset(type) || type_is_instance(type))
+        return;
+
+      ast_t* def = (ast_t*)ast_data(type);
+
+      for(declared_tp_map_t* e = map; e != NULL; e = e->next)
+      {
+        if(e->tmp == def)
+        {
+          declared_tp_refresh_entry(e, map);
+
+          if(!e->cap_computed)
+          {
+            e->cap = cap_from_mask_with_eph(declared_constraint_mask(e->tmp),
+              true);
+            e->cap_computed = true;
+          }
+
+          if(e->cap != TK_NONE)
+            type_set_start_cap(type, e->cap);
+
+          return;
+        }
+      }
+
+      return;
+    }
+
+    case TK_ARROW:
+    {
+      AST_GET_CHILDREN(type, left, right);
+      refresh_declared_caps(left, map);
+      refresh_declared_caps(right, map);
+      viewpoint_ctx_each_type(type, ctx_refresh_declared_cb, map);
+      return;
+    }
+
+    default:
+      for(ast_t* child = ast_child(type); child != NULL;
+        child = ast_sibling(child))
+        refresh_declared_caps(child, map);
+
+      return;
+  }
+}
+
+static void declared_tp_map_free(declared_tp_map_t* map)
+{
+  while(map != NULL)
+  {
+    declared_tp_map_t* next = map->next;
+    ast_free_unattached(map->tmp);
+    POOL_FREE(declared_tp_map_t, map);
+    map = next;
+  }
+}
+
+typedef struct ctx_visited_env_t
+{
+  visited_node_t* visited;
+  size_t* min_cycle_depth;
+  visited_node_t* local_seen;
+  alias_memo_t** seen_aliases;
+  bool declared_only;
+  bool hit;
+} ctx_visited_env_t;
+
+static bool arrow_ctx_reaches_visited(ast_t* arrow, visited_node_t* visited,
+  size_t* min_cycle_depth, visited_node_t* local_seen,
+  alias_memo_t** seen_aliases, bool declared_only);
+
+static bool type_reaches_visited(ast_t* type, visited_node_t* visited,
+  size_t* min_cycle_depth, visited_node_t* local_seen,
+  alias_memo_t** seen_aliases, bool declared_only)
+{
+  if((type == NULL) || (visited == NULL))
+    return false;
+
+  switch(ast_id(type))
+  {
+    case TK_NOMINAL:
+      return false;
+
+    case TK_TYPEPARAMREF:
+    {
+      ast_t* def = (ast_t*)ast_data(type);
+
+      if(declared_only)
+        def = unwrap_narrowed_typeparam(def);
+
+      if(def == NULL)
+        return false;
+
+      size_t found = visited_find_depth(visited, def);
+
+      if(found > 0)
+      {
+        lower_cycle_depth(min_cycle_depth, found);
+        return true;
+      }
+
+      if(visited_find_depth(local_seen, def) > 0)
+        return false;
+
+      visited_node_t node;
+      visited_node_init(&node, def, local_seen);
+      ast_t* constraint = declared_only ?
+        typeparam_declared_constraint(def) :
+        ast_childidx(def, 1);
+      return type_reaches_visited(constraint, visited, min_cycle_depth, &node,
+        seen_aliases, declared_only);
+    }
+
+    case TK_TYPEALIASREF:
+    {
+      const void* known;
+
+      if((*seen_aliases != NULL) && alias_memo_get(*seen_aliases, type,
+        &known))
+        return false;
+
+      alias_memo_add(seen_aliases, type, (const void*)1);
+      ast_t* unfolded = typealias_unfold_nested(type);
+
+      if(unfolded == NULL)
+        return false;
+
+      bool hit = type_reaches_visited(unfolded, visited, min_cycle_depth,
+        local_seen, seen_aliases, declared_only);
+      ast_free_unattached(unfolded);
+      return hit;
+    }
+
+    case TK_ARROW:
+    {
+      AST_GET_CHILDREN(type, left, right);
+
+      if(type_reaches_visited(left, visited, min_cycle_depth, local_seen,
+        seen_aliases, declared_only) ||
+        type_reaches_visited(right, visited, min_cycle_depth, local_seen,
+          seen_aliases, declared_only))
+        return true;
+
+      return arrow_ctx_reaches_visited(type, visited, min_cycle_depth,
+        local_seen, seen_aliases, declared_only);
+    }
+
+    default:
+      for(ast_t* child = ast_child(type); child != NULL;
+        child = ast_sibling(child))
+      {
+        if(type_reaches_visited(child, visited, min_cycle_depth, local_seen,
+          seen_aliases, declared_only))
+          return true;
+      }
+
+      return false;
+  }
+}
+
+static void ctx_reaches_visited_cb(ast_t** typep, void* arg)
+{
+  ctx_visited_env_t* env = (ctx_visited_env_t*)arg;
+
+  if(env->hit)
+    return;
+
+  if(type_reaches_visited(*typep, env->visited, env->min_cycle_depth,
+    env->local_seen, env->seen_aliases, env->declared_only))
+    env->hit = true;
+}
+
+static bool arrow_ctx_reaches_visited(ast_t* arrow, visited_node_t* visited,
+  size_t* min_cycle_depth, visited_node_t* local_seen,
+  alias_memo_t** seen_aliases, bool declared_only)
+{
+  if((visited == NULL) || (ast_arrow_view_ctx(arrow) == NULL))
+    return false;
+
+  ctx_visited_env_t env = {
+    visited, min_cycle_depth, local_seen, seen_aliases, declared_only, false
+  };
+  viewpoint_ctx_each_type(arrow, ctx_reaches_visited_cb, &env);
+  return env.hit;
+}
+
+static bool arrow_reaches_visited(ast_t* arrow, visited_node_t* visited,
+  size_t* min_cycle_depth, bool declared_only)
+{
+  alias_memo_t* seen_aliases = NULL;
+  bool hit = type_reaches_visited(ast_childidx(arrow, 1), visited,
+    min_cycle_depth, NULL, &seen_aliases, declared_only) ||
+    arrow_ctx_reaches_visited(arrow, visited, min_cycle_depth, NULL,
+      &seen_aliases, declared_only);
+  alias_memo_free(seen_aliases);
+  return hit;
+}
+
+// Returns the ephemeral downgrade of `arrow` without re-entering `visited`
+// cycles. With `declared_only`, evaluates against declared constraints.
+static viewpoint_downgrade_t arrow_ephemeral_downgrade(ast_t* arrow,
+  bool declared_only, visited_node_t* visited, size_t* min_cycle_depth,
+  size_t r_cycle)
+{
+  if((visited != NULL) && ((r_cycle <= visited->depth) ||
+    arrow_reaches_visited(arrow, visited, min_cycle_depth, declared_only)))
+    return VIEWPOINT_DOWNGRADE_VARIES;
+
+  if(!declared_only)
+    return viewpoint_ephemeral_arrow_downgrade(arrow, NULL);
+
+  ast_t* right = ast_childidx(arrow, 1);
+
+  if(!type_needs_declared_unwrap(right, NULL))
+  {
+    ctx_unwrap_env_t unwrap_env = { NULL, false };
+    viewpoint_ctx_each_type(arrow, ctx_needs_unwrap_cb, &unwrap_env);
+
+    if(!unwrap_env.needed)
+      return viewpoint_ephemeral_arrow_downgrade(arrow, NULL);
+  }
+
+  ast_t* unwrapped = ast_dup(arrow);
+  declared_tp_map_t* map = NULL;
+  rewrite_declared_refs(ast_childidx(unwrapped, 1), &map);
+  viewpoint_ctx_each_type(unwrapped, ctx_rewrite_declared_cb, &map);
+
+  subtype_temp_typeparam_enter();
+
+  for(declared_tp_map_t* e = map; e != NULL; e = e->next)
+    declared_tp_refresh_entry(e, map);
+
+  refresh_declared_caps(ast_childidx(unwrapped, 1), map);
+  viewpoint_ctx_each_type(unwrapped, ctx_refresh_declared_cb, map);
+  viewpoint_downgrade_t downgrade = viewpoint_ephemeral_arrow_downgrade(
+    unwrapped, NULL);
+
+  subtype_temp_typeparam_leave();
+
+  ast_free_unattached(unwrapped);
+  declared_tp_map_free(map);
+  return downgrade;
+}
+
+static cap_eph_mask_t arrow_combine_capsets(ast_t* arrow, capset_t l_set,
+  capset_t r_set, bool declared_only, visited_node_t* visited,
+  size_t* min_cycle_depth, size_t r_cycle)
+{
+  cap_member_t l_members[CAP_MEMBERS_MAX];
+  cap_member_t r_members[CAP_MEMBERS_MAX];
+  int l_count = capset_members(l_set, l_members);
+  int r_count = capset_members(r_set, r_members);
+  token_id l_caps[CAP_MEMBERS_MAX];
+  token_id l_ephs[CAP_MEMBERS_MAX];
+  token_id r_caps[CAP_MEMBERS_MAX];
+  token_id r_ephs[CAP_MEMBERS_MAX];
+
+  for(int i = 0; i < l_count; i++)
+  {
+    l_caps[i] = l_members[i].cap;
+    l_ephs[i] = l_members[i].eph;
+  }
+
+  for(int i = 0; i < r_count; i++)
+  {
+    r_caps[i] = r_members[i].cap;
+    r_ephs[i] = r_members[i].eph;
+  }
+
+  viewpoint_downgrade_t downgrade =
+    ((l_set & (CAPSET_ISO_EPH | CAPSET_TRN_EPH)) != 0) ?
+    arrow_ephemeral_downgrade(arrow, declared_only, visited, min_cycle_depth,
+      r_cycle) :
+    VIEWPOINT_DOWNGRADE_NEVER;
+
+  token_id caps[CAP_SPLIT_MAX];
+  token_id ephs[CAP_SPLIT_MAX];
+  int count = 0;
+  bool ok = viewpoint_arrow_combine_caps_downgrade(arrow, downgrade, l_caps,
+    l_ephs, l_count, r_caps, r_ephs, r_count, caps, ephs, &count);
+  pony_assert(ok);
+  (void)ok;
+
+  cap_eph_mask_t mask = 0;
+
+  for(int i = 0; i < count; i++)
+    mask |= cap_eph_bit(caps[i], ephs[i]);
+
+  return mask;
+}
+
 static cap_eph_mask_t cap_constraint_mask_walk(ast_t* type,
   constraint_mask_memo_t* memo, visited_node_t* visited,
   size_t* min_cycle_depth)
 {
-  if(type == NULL)
+  if((type == NULL) || (ast_id(type) == TK_NONE))
     return cap_eph_bit(TK_CAP_ANY, TK_NONE);
 
   switch(ast_id(type))
@@ -1039,6 +1792,9 @@ static cap_eph_mask_t cap_constraint_mask_walk(ast_t* type,
 
     case TK_ISECTTYPE:
     {
+      if(is_marked_right(type))
+        return cap_eph_bit(TK_CAP_ANY_STAR, TK_NONE);
+
       ast_t* child = ast_child(type);
       cap_eph_mask_t mask = cap_constraint_mask_walk(child, memo, visited,
         min_cycle_depth);
@@ -1123,9 +1879,9 @@ static cap_eph_mask_t cap_constraint_mask_walk(ast_t* type,
           (const void*)(uintptr_t)chained);
       }
 
-      return cap_eph_mask_apply_chain(
-        cap_mask_narrow_by_cap(chained, type_start_cap(type)),
-        eph_map_from_series(type));
+      cap_eph_mask_t narrowed = memo->declared_only ? chained :
+        cap_mask_narrow_by_cap(chained, type_start_cap(type));
+      return cap_eph_mask_apply_chain(narrowed, eph_map_from_series(type));
     }
 
     case TK_TYPEALIASREF:
@@ -1138,7 +1894,7 @@ static cap_eph_mask_t cap_constraint_mask_walk(ast_t* type,
 
       if(answers == NULL)
       {
-        constraint_mask_memo_ensure(memo);
+        constraint_mask_memo_ensure_alias(memo);
         answers = memo->alias_memo;
       }
 
@@ -1182,19 +1938,42 @@ static cap_eph_mask_t cap_constraint_mask_walk(ast_t* type,
       return mask;
     }
 
+    case TK_ISO:
+    case TK_TRN:
+    case TK_REF:
+    case TK_VAL:
+    case TK_BOX:
+    case TK_TAG:
+    case TK_CAP_SEND:
+    case TK_CAP_SHARE:
+    case TK_CAP_READ:
+    case TK_CAP_ALIAS:
+    case TK_CAP_ANY:
+    case TK_CAP_SEND_STAR:
+    case TK_CAP_ANY_STAR:
+      return cap_eph_bit(ast_id(type), TK_NONE);
+
+    case TK_THISTYPE:
+      return cap_eph_bit(TK_CAP_READ, TK_NONE);
+
     case TK_ARROW:
     {
-      token_id caps[CAP_SPLIT_MAX];
-      token_id ephs[CAP_SPLIT_MAX];
-      int count = 0;
-      cap_eph_mask_t mask = 0;
+      AST_GET_CHILDREN(type, left, right);
+      size_t l_cycle = SIZE_MAX;
+      size_t r_cycle = SIZE_MAX;
+      cap_eph_mask_t l_mask = cap_constraint_mask_walk(left, memo, visited,
+        &l_cycle);
+      cap_eph_mask_t r_mask = cap_constraint_mask_walk(right, memo, visited,
+        &r_cycle);
+      lower_cycle_depth(min_cycle_depth, l_cycle);
+      lower_cycle_depth(min_cycle_depth, r_cycle);
 
-      if(viewpoint_written_caps(type, caps, ephs, &count, NULL))
-      {
-        for(int i = 0; i < count; i++)
-          mask |= cap_eph_bit(caps[i], ephs[i]);
-      }
+      if((l_mask == 0) || (r_mask == 0))
+        return 0;
 
+      cap_eph_mask_t mask = arrow_combine_capsets(type,
+        cap_eph_mask_to_capset(l_mask), cap_eph_mask_to_capset(r_mask),
+        memo->declared_only, visited, min_cycle_depth, r_cycle);
       return (mask != 0) ? mask : cap_eph_bit(TK_CAP_ANY, TK_NONE);
     }
 
@@ -1215,18 +1994,32 @@ static cap_eph_mask_t cap_constraint_mask(ast_t* type)
 }
 
 // As cap_constraint_mask, but what cap_isect_unmet gives if that is empty.
-static cap_eph_mask_t cap_constraint_mask_or_unmet(ast_t* type)
+// If `def` is non-NULL, seeds cycle detection with it.
+static cap_eph_mask_t cap_constraint_mask_or_unmet(ast_t* type, ast_t* def)
 {
-  cap_eph_mask_t mask = cap_constraint_mask(type);
+  cap_eph_mask_t mask = 0;
 
-  if(mask != 0)
-    return mask;
+  for(int pass = 0; (pass < 2) && (mask == 0); pass++)
+  {
+    visited_node_t def_node;
+    visited_node_t* visited = NULL;
 
-  constraint_mask_memo_t memo;
-  constraint_mask_memo_empty(&memo);
-  memo.unmet = true;
-  mask = cap_constraint_mask_walk(type, &memo, NULL, NULL);
-  constraint_mask_memo_destroy(&memo);
+    if(def != NULL)
+    {
+      visited_node_init(&def_node, def, NULL);
+      visited = &def_node;
+    }
+
+    constraint_mask_memo_t memo;
+    constraint_mask_memo_empty(&memo);
+    memo.unmet = pass == 1;
+    mask = cap_constraint_mask_walk(type, &memo, visited, NULL);
+    constraint_mask_memo_destroy(&memo);
+
+    if(visited != NULL)
+      visited_node_free_answers(&def_node);
+  }
+
   return mask;
 }
 
@@ -1258,91 +2051,20 @@ bool typeparam_constraint_has_cap(ast_t* constraint)
   return (mask != 0) || memo.met_none || memo.met_invalid;
 }
 
-static bool can_be_ephemeral_walk(ast_t* type, alias_memo_t** seen)
+static cap_eph_mask_t declared_constraint_mask(ast_t* def)
 {
-  switch(ast_id(type))
-  {
-    case TK_UNIONTYPE:
-    case TK_ISECTTYPE:
-    {
-      for(ast_t* child = ast_child(type); child != NULL;
-        child = ast_sibling(child))
-      {
-        if(can_be_ephemeral_walk(child, seen))
-          return true;
-      }
-
-      return false;
-    }
-
-    case TK_NOMINAL:
-      return is_cap_star(type_cap(type));
-
-    case TK_TYPEPARAMREF:
-    case TK_TYPEALIASREF:
-      break;
-
-    default:
-      return false;
-  }
-
-  // A `!` or a `^` changes what the set has, so use the capabilities after it.
-  // A program can't write a `^` in a constraint, but a type argument for a
-  // trait can put one here, and so can the guard of a method around a lambda or
-  // an object literal.
-  if(type_has_eph_modifier(type))
-    return cap_eph_has_eph(cap_constraint_mask(type));
-
-  // The walk ends at the first type that allows an iso^ or a trn^, so a type
-  // that this has been to doesn't.
-  const void* known;
-
-  if(alias_memo_get(*seen, type, &known))
-    return false;
-
-  alias_memo_add(seen, type, NULL);
-
-  if(ast_id(type) == TK_TYPEPARAMREF)
-    return can_be_ephemeral_walk(
-      ast_childidx(typeparam_root((ast_t*)ast_data(type)), 1), seen);
-
-  if(is_cap_star(type_cap(type)))
-    return true;
-
-  ast_t* unfolded = typealias_unfold_nested(type);
-
-  if(unfolded == NULL)
-    return false;
-
-  bool ephemeral = can_be_ephemeral_walk(unfolded, seen);
-  ast_free_unattached(unfolded);
-  return ephemeral;
+  pony_assert((def != NULL) && (ast_id(def) == TK_TYPEPARAM));
+  constraint_mask_memo_t memo;
+  constraint_mask_memo_empty(&memo);
+  memo.declared_only = true;
+  cap_eph_mask_t mask = cap_constraint_mask_for_tp_def(def, &memo, NULL, NULL);
+  constraint_mask_memo_destroy(&memo);
+  return mask;
 }
 
-// Whether the declared constraint of `def`, or of the type parameter that it
-// narrows, allows an iso^ or a trn^, also through the type parameters and
-// aliases that it names. If not, one of those only comes from the condition of
-// an iftype.
-static bool declared_can_be_ephemeral(ast_t* def)
+bool typeparam_declared_can_be_ephemeral(ast_t* def)
 {
-  alias_memo_t* seen = NULL;
-  bool ephemeral = can_be_ephemeral_walk(
-    ast_childidx(typeparam_root(def), 1), &seen);
-  alias_memo_free(seen);
-  return ephemeral;
-}
-
-static token_id cap_from_constraint(ast_t* type, eph_map_t chain_map,
-  ast_t* def)
-{
-  if(type == NULL)
-    return cap_with_chain(TK_CAP_ANY, TK_NONE, chain_map, NULL);
-
-  if((ast_id(type) == TK_NOMINAL) && !cap_series_ends_in_view(type))
-    return cap_with_chain(type_cap(type), type_eph(type), chain_map, NULL);
-
-  cap_eph_mask_t mask = cap_constraint_mask(type);
-  return cap_from_mask(cap_eph_mask_apply_chain(mask, chain_map), def);
+  return cap_eph_has_eph(declared_constraint_mask(def));
 }
 
 // Stores in `caps` and `ephs` what `ref`, a type parameter with recorded
@@ -2788,14 +3510,18 @@ ast_t* typeparam_upper_nested(ast_t* typeparamref, pass_opt_t* opt)
   return constraint_cap(typeparamref, false, true, opt);
 }
 
-// The capabilities that a type argument for this constraint can have, with `^`
-// ignored. A type with `!` or a type parameter counts as every capability,
-// because its own capability doesn't say what the type argument has: a C iso!
-// is a type argument for C tag too. So cap_constraint_mask can't be used for
-// this.
-static capset_t constraint_named_caps(ast_t* type, alias_memo_t* memo)
+static capset_t capset_apply_eph_map(capset_t set, eph_map_t chain);
+static capset_t capset_from_possible_caps(ast_t* type);
+
+// The capabilities (including ephemerality) that a type argument for this
+// constraint can have. A nominal type with `!` counts as every capability
+// because its own capability doesn't say what the type argument has: a
+// `C iso!` is a type argument for `C tag` too.
+static capset_t constraint_named_caps(ast_t* type,
+  constraint_mask_memo_t* memo, visited_node_t* visited,
+  size_t* min_cycle_depth)
 {
-  const capset_t all = capset_of(TK_CAP_ANY, TK_NONE);
+  const capset_t all = CAPSET_ANY_STAR;
 
   switch(ast_id(type))
   {
@@ -2805,43 +3531,175 @@ static capset_t constraint_named_caps(ast_t* type, alias_memo_t* memo)
 
       for(ast_t* child = ast_child(type); child != NULL;
         child = ast_sibling(child))
-        mask = (capset_t)(mask | constraint_named_caps(child, memo));
+        mask = (capset_t)(mask | constraint_named_caps(child, memo, visited,
+          min_cycle_depth));
 
       return mask;
     }
 
     case TK_ISECTTYPE:
     {
+      if(is_marked_right(type))
+        return all;
+
+      if(ast_checkflag(type, AST_FLAG_MODIFIED_SUBJECT))
+        return constraint_named_caps(ast_child(type), memo, visited,
+          min_cycle_depth);
+
       capset_t mask = all;
 
       for(ast_t* child = ast_child(type); child != NULL;
         child = ast_sibling(child))
-        mask = (capset_t)(mask & constraint_named_caps(child, memo));
+        mask = (capset_t)(mask & constraint_named_caps(child, memo, visited,
+          min_cycle_depth));
+
+      return mask;
+    }
+
+    case TK_TUPLETYPE:
+    {
+      capset_t mask = CAPSET_NONE;
+
+      for(ast_t* child = ast_child(type); child != NULL;
+        child = ast_sibling(child))
+      {
+        capset_t c = constraint_named_caps(child, memo, visited,
+          min_cycle_depth);
+
+        if(c == CAPSET_NONE)
+          return CAPSET_NONE;
+
+        mask = (capset_t)(mask | c);
+      }
 
       return mask;
     }
 
     case TK_NOMINAL:
+    {
+      if(!cap_series_empty(type) && cap_series_ends_in_view(type))
+        return capset_from_possible_caps(type);
+
+      token_id c = type_cap(type);
+
+      if(c == TK_NONE)
+        return all;
+
       return (type_eph(type) == TK_ALIASED) ? all :
-        capset_of(type_cap(type), TK_NONE);
+        capset_of(c, type_eph(type));
+    }
+
+    case TK_TYPEPARAMREF:
+    {
+      if(is_pending_alias_capset(type))
+      {
+        token_id c = type_start_cap(type);
+        token_id e = type_eph(type);
+        cap_aliasing(&c, &e);
+        return capset_of(c, e);
+      }
+
+      if(!cap_series_only_modifiers(type))
+        return all;
+
+      ast_t* def = (ast_t*)ast_data(type);
+
+      if(def == NULL)
+        return all;
+
+      size_t found = visited_find_depth(visited, def);
+
+      if(found > 0)
+      {
+        lower_cycle_depth(min_cycle_depth, found);
+        return all;
+      }
+
+      cap_eph_mask_t cached = 0;
+
+      if(tp_memo_get(memo, def, &cached))
+        return capset_apply_eph_map((capset_t)cached,
+          eph_map_from_series(type));
+
+      ast_t* constraint = ast_childidx(def, 1);
+
+      if((constraint == NULL) || (ast_id(constraint) == TK_NONE) ||
+        is_own_constraint(constraint, def))
+        return capset_apply_eph_map(CAPSET_ANY, eph_map_from_series(type));
+
+      visited_node_t node;
+      visited_node_init(&node, def, visited);
+      size_t sub_cycle = SIZE_MAX;
+      capset_t sub = constraint_named_caps(constraint, memo, &node,
+        &sub_cycle);
+
+      if(sub_cycle < node.depth)
+        lower_cycle_depth(min_cycle_depth, sub_cycle);
+      else
+        tp_memo_put(memo, def, (cap_eph_mask_t)sub);
+
+      return capset_apply_eph_map(sub, eph_map_from_series(type));
+    }
+
+    case TK_ISO:
+    case TK_TRN:
+    case TK_REF:
+    case TK_VAL:
+    case TK_BOX:
+    case TK_TAG:
+    case TK_CAP_SEND:
+    case TK_CAP_SHARE:
+    case TK_CAP_READ:
+    case TK_CAP_ALIAS:
+    case TK_CAP_ANY:
+    case TK_CAP_SEND_STAR:
+    case TK_CAP_ANY_STAR:
+      return capset_of(ast_id(type), TK_NONE);
+
+    case TK_THISTYPE:
+      return CAPSET_READ;
+
+    case TK_ARROW:
+    {
+      AST_GET_CHILDREN(type, left, right);
+      size_t l_cycle = SIZE_MAX;
+      size_t r_cycle = SIZE_MAX;
+      capset_t l_set = constraint_named_caps(left, memo, visited, &l_cycle);
+      capset_t r_set = constraint_named_caps(right, memo, visited, &r_cycle);
+      lower_cycle_depth(min_cycle_depth, l_cycle);
+      lower_cycle_depth(min_cycle_depth, r_cycle);
+
+      if((l_set == CAPSET_NONE) || (r_set == CAPSET_NONE))
+        return CAPSET_NONE;
+
+      cap_eph_mask_t mask = arrow_combine_capsets(type, l_set, r_set, false,
+        visited, min_cycle_depth, r_cycle);
+      return (mask != 0) ? cap_eph_mask_to_capset(mask) : all;
+    }
 
     case TK_TYPEALIASREF:
     {
+      constraint_mask_memo_ensure_alias(memo);
       const void* found;
 
-      if(alias_memo_get(memo, type, &found))
+      if(alias_memo_get(memo->alias_memo, type, &found))
         return (capset_t)(uintptr_t)found;
 
       ast_t* unfolded = typealias_unfold_nested(type);
       capset_t mask = all;
+      size_t sub_cycle = SIZE_MAX;
 
       if(unfolded != NULL)
       {
-        mask = constraint_named_caps(unfolded, memo);
+        mask = constraint_named_caps(unfolded, memo, visited, &sub_cycle);
         ast_free_unattached(unfolded);
       }
 
-      alias_memo_put(memo, type, (const void*)(uintptr_t)mask);
+      if((visited == NULL) || (sub_cycle > visited->depth))
+        alias_memo_put(memo->alias_memo, type, (const void*)(uintptr_t)mask);
+      else
+        lower_cycle_depth(min_cycle_depth, sub_cycle);
+
       return mask;
     }
 
@@ -2857,7 +3715,6 @@ bool typeparamref_possible_caps(ast_t* typeparamref, token_id* caps,
   pony_assert(ast_id(typeparamref) == TK_TYPEPARAMREF);
   constraint_mask_memo_t memo;
   constraint_mask_memo_empty(&memo);
-  constraint_mask_memo_ensure(&memo);
   bool ok = cap_view_possible_caps(typeparamref, &memo, NULL, NULL, caps, ephs,
     count, false);
   constraint_mask_memo_destroy(&memo);
@@ -2869,7 +3726,6 @@ capset_t typeparam_capset(ast_t* typeparam)
   pony_assert(ast_id(typeparam) == TK_TYPEPARAM);
   constraint_mask_memo_t memo;
   constraint_mask_memo_empty(&memo);
-  constraint_mask_memo_ensure(&memo);
   cap_eph_mask_t mask = cap_constraint_mask_for_tp_def(typeparam, &memo, NULL,
     NULL);
   constraint_mask_memo_destroy(&memo);
@@ -2877,27 +3733,51 @@ capset_t typeparam_capset(ast_t* typeparam)
 }
 
 int typeparam_keep_permitted_caps(ast_t* typeparamref, cap_member_t* caps,
-  int count)
+  int count, bool match_eph)
 {
   pony_assert(ast_id(typeparamref) == TK_TYPEPARAMREF);
 
-  // A chain that aliases a type parameter on the way, such as B: A!, can end
-  // in a capability that the last constraint doesn't name.
+  ast_t* def = (ast_t*)ast_data(typeparamref);
   eph_map_t chain_map = eph_map_identity();
-  ast_t* constraint = typeparam_constraint_with_eph(
-    (ast_t*)ast_data(typeparamref), &chain_map, NULL);
+  ast_t* last_def = NULL;
+  ast_t* constraint = typeparam_constraint_with_eph(def, &chain_map, &last_def);
 
-  if((constraint == NULL) || !eph_map_is_identity(chain_map))
-    return count;
+  capset_t mask;
 
-  alias_memo_t* memo = alias_memo_create();
-  capset_t mask = constraint_named_caps(constraint, memo);
-  alias_memo_free(memo);
+  if((constraint == NULL) || (ast_id(constraint) == TK_NONE))
+  {
+    if(eph_map_is_identity(chain_map))
+      return count;
+
+    mask = CAPSET_ANY;
+  } else {
+    visited_node_t def_node;
+    visited_node_t last_node;
+    visited_node_t* visited = visited_seed_pair(&def_node, &last_node, def,
+      last_def);
+    constraint_mask_memo_t memo;
+    constraint_mask_memo_empty(&memo);
+    mask = constraint_named_caps(constraint, &memo, visited, NULL);
+    constraint_mask_memo_destroy(&memo);
+    visited_free_pair(visited);
+  }
+
+  mask = capset_apply_eph_map(mask, chain_map);
+
+  if(!match_eph)
+  {
+    if((mask & CAPSET_ISO_EPH) != 0)
+      mask |= CAPSET_ISO;
+
+    if((mask & CAPSET_TRN_EPH) != 0)
+      mask |= CAPSET_TRN;
+  }
+
   int kept = 0;
 
   for(int i = 0; i < count; i++)
   {
-    if((mask & capset_of(caps[i].cap, TK_NONE)) != 0)
+    if((mask & capset_of(caps[i].cap, caps[i].eph)) != 0)
       caps[kept++] = caps[i];
   }
 
@@ -3022,23 +3902,35 @@ ast_t* typeparam_lower_inside(ast_t* typeparamref, alias_memo_t** memo,
   return constraint_cap(typeparamref, true, true, opt);
 }
 
-static token_id constraint_cap_of(ast_t* def)
-{
-  eph_map_t chain_map = eph_map_identity();
-  ast_t* constraint = typeparam_constraint_with_eph(def, &chain_map, NULL);
-  return cap_from_constraint(constraint, chain_map, def);
-}
-
 token_id typeparam_constraint_cap(ast_t* typeparamref)
 {
   pony_assert(ast_id(typeparamref) == TK_TYPEPARAMREF);
-  return constraint_cap_of((ast_t*)ast_data(typeparamref));
+  ast_t* def = (ast_t*)ast_data(typeparamref);
+  eph_map_t chain_map = eph_map_identity();
+  ast_t* last_def = NULL;
+  ast_t* constraint = typeparam_constraint_with_eph(def, &chain_map, &last_def);
+  visited_node_t def_node;
+  visited_node_t last_node;
+  visited_node_t* visited = visited_seed_pair(&def_node, &last_node, def,
+    last_def);
+  constraint_mask_memo_t memo;
+  constraint_mask_memo_empty(&memo);
+  cap_eph_mask_t mask = cap_constraint_mask_walk(constraint, &memo, visited,
+    NULL);
+  constraint_mask_memo_destroy(&memo);
+  visited_free_pair(visited);
+  return cap_from_mask(cap_eph_mask_apply_chain(mask, chain_map), def);
 }
 
 token_id typeparam_declared_cap(ast_t* typeparamref)
 {
   pony_assert(ast_id(typeparamref) == TK_TYPEPARAMREF);
-  return constraint_cap_of(typeparam_root((ast_t*)ast_data(typeparamref)));
+  ast_t* def = (ast_t*)ast_data(typeparamref);
+
+  if(def == NULL)
+    return TK_CAP_ANY;
+
+  return cap_from_mask_with_eph(declared_constraint_mask(def), true);
 }
 
 token_id typeparam_explicit_cap(ast_t* typeparamref)
@@ -3250,16 +4142,6 @@ ast_t* typeparam_subject_right(ast_t* right, ast_t* subject, bool* modified)
   }
 
   return marked;
-}
-
-// Whether `type` is a TK_ISECTTYPE that typeparam_subject_right puts around a
-// right side. The constraint of a narrowing that isn't finished yet has the
-// same flag, but two children.
-static bool is_marked_right(ast_t* type)
-{
-  return (ast_id(type) == TK_ISECTTYPE) &&
-    ast_checkflag(type, AST_FLAG_MODIFIED_SUBJECT) &&
-    (ast_sibling(ast_child(type)) == NULL);
 }
 
 ast_t* typeparam_narrowed_constraint(ast_t* current, ast_t* right,
@@ -3720,9 +4602,9 @@ void typeparam_finish_narrowing(ast_t* def, ast_t* narrowing, bool use_right)
 
     if(!any)
     {
-      cap_eph_mask_t mask = cap_constraint_mask_or_unmet(current);
-      changed = declared_can_be_ephemeral(def) ? cap_eph_mask_to_capset(mask) :
-        cap_eph_mask_to_plain_capset(mask);
+      cap_eph_mask_t mask = cap_constraint_mask_or_unmet(current, def);
+      changed = typeparam_declared_can_be_ephemeral(def) ?
+        cap_eph_mask_to_capset(mask) : cap_eph_mask_to_plain_capset(mask);
       allowed = changed;
     }
 
@@ -6636,8 +7518,7 @@ ast_t* typeparam_declared_constraint(ast_t* def)
   // declared constraint in `ast_type(def)`. Alpha copies
   // (`program_alpha_origin(def) != NULL`) may inherit `AST_FLAG_SYNTHESIZED`
   // on a substituted constraint and must keep it.
-  if((constraint != NULL) && ast_checkflag(constraint, AST_FLAG_SYNTHESIZED) &&
-    (program_alpha_origin(def) == NULL))
+  if(is_synthesized_constraint(def, constraint))
     return ast_type(def);
 
   return constraint;
@@ -6784,6 +7665,13 @@ static capset_t permitted_capset_walk(ast_t* type,
 
     case TK_ISECTTYPE:
     {
+      if(is_marked_right(type))
+        return CAPSET_ANY_STAR;
+
+      if(ast_checkflag(type, AST_FLAG_MODIFIED_SUBJECT))
+        return permitted_capset_walk(ast_child(type), memo, visited,
+          min_cycle_depth, declared_only);
+
       capset_t acc = CAPSET_ANY_STAR;
 
       for(ast_t* child = ast_child(type); child != NULL;

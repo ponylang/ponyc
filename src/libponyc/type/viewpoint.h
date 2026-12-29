@@ -106,6 +106,13 @@ typedef enum viewpoint_downgrade_t
 viewpoint_downgrade_t viewpoint_arrow_downgrade(ast_t* arrow, pass_opt_t* opt);
 
 /**
+ * Returns the downgrade of `arrow` assuming its left side is `iso^` or `trn^`,
+ * based only on its right side and view context.
+ */
+viewpoint_downgrade_t viewpoint_ephemeral_arrow_downgrade(ast_t* arrow,
+  pass_opt_t* opt);
+
+/**
  * Combines left capability pairs `(l_caps, l_ephs)` with concrete right
  * capability pairs `(r_caps, r_ephs)` (not capability sets) through `arrow`,
  * applying `arrow`'s downgrade and whole-arrow `!`/`^` steps and skipping
@@ -117,6 +124,15 @@ bool viewpoint_arrow_combine_caps(ast_t* arrow,
   const token_id* l_caps, const token_id* l_ephs, int l_count,
   const token_id* r_caps, const token_id* r_ephs, int r_count,
   token_id* caps, token_id* ephs, int* count, pass_opt_t* opt);
+
+/**
+ * Like viewpoint_arrow_combine_caps, using a precomputed `downgrade`.
+ */
+bool viewpoint_arrow_combine_caps_downgrade(ast_t* arrow,
+  viewpoint_downgrade_t downgrade,
+  const token_id* l_caps, const token_id* l_ephs, int l_count,
+  const token_id* r_caps, const token_id* r_ephs, int r_count,
+  token_id* caps, token_id* ephs, int* count);
 
 /**
  * If `type`, or an element, a member or the right side of an arrow in it, is an
