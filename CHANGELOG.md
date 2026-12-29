@@ -1001,6 +1001,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Use all other branches of an `iftype` to find the type of a number literal ([PR #9364](https://github.com/ponylang/ponyc/pull/9364))
 - Report an error if a number literal could have a type that `ponyc` can't check ([PR #9372](https://github.com/ponylang/ponyc/pull/9372))
 - Accept overrides and interface matches that fit an intersection constraint as a whole ([PR #9299](https://github.com/ponylang/ponyc/pull/9299))
+- Report an error if `ponyc` can't tell what a type argument is ([PR #9422](https://github.com/ponylang/ponyc/pull/9422))
 
 ## [0.78.2] - 2026-11-12
 
