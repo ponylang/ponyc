@@ -21464,7 +21464,7 @@ primitive Example
     outer.get()
 ```
 
-A `recover` of an element that was read through a consumed `trn`. Before:
+A `recover` of an element that was read through a consumed `trn` when a sibling element can be sendable for some type arguments and non-sendable for others. Before:
 
 ```pony
 class Two[A, B]
@@ -21472,7 +21472,7 @@ class Two[A, B]
   new create(a: A, b: B) => pair = (consume a, consume b)
 
 primitive Example
-  fun f[A: Any #any, B: Any box](h: Two[A, B] trn): box->A =>
+  fun f[A: Any #any, B: Any #any](h: Two[A, B] trn): box->A =>
     let x = (consume h).pair._1
     recover consume x end
 ```
@@ -21481,7 +21481,7 @@ After:
 
 ```pony
 primitive Example
-  fun f[A: Any #any, B: Any box](h: Two[A, B] trn): box->A =>
+  fun f[A: Any #any, B: Any #any](h: Two[A, B] trn): box->A =>
     let x: val->A = (consume h).pair._1
     recover consume x end
 ```

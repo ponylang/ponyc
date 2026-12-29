@@ -8411,215 +8411,245 @@ static bool test_caps_contain(token_id cap, token_id eph,
   return false;
 }
 
-// Check viewpoint_downgrade_left_caps on one list of distinct pairs against
-// the rule: NEVER keeps the list, ALWAYS turns each iso^ and trn^ into val,
-// and VARIES adds val when the list has an iso^ or trn^.
-static void check_downgrade_left_caps(const token_id* in_caps,
-  const token_id* in_ephs, int in_count)
-{
-  bool has_eph_iso = false;
-
-  for(int i = 0; i < in_count; i++)
-  {
-    if(test_pair_is_ephemeral_isolated(in_caps[i], in_ephs[i]))
-      has_eph_iso = true;
-  }
-
-  for(int d = 0; d < 3; d++)
-  {
-    viewpoint_downgrade_t downgrade = (viewpoint_downgrade_t)d;
-    const char* names[] = {"NEVER", "ALWAYS", "VARIES"};
-    std::string trace = std::string(names[d]) + ", input";
-
-    for(int i = 0; i < in_count; i++)
-    {
-      trace += std::string(" ") + token_id_desc(in_caps[i]);
-
-      if(in_ephs[i] == TK_EPHEMERAL)
-        trace += "^";
-      else if(in_ephs[i] == TK_ALIASED)
-        trace += "!";
-    }
-
-    SCOPED_TRACE(trace);
-    token_id caps[CAP_SPLIT_MAX];
-    token_id ephs[CAP_SPLIT_MAX];
-    int count = in_count;
-
-    for(int i = 0; i < in_count; i++)
-    {
-      caps[i] = in_caps[i];
-      ephs[i] = in_ephs[i];
-    }
-
-    ASSERT_TRUE(viewpoint_downgrade_left_caps(downgrade, caps, ephs, &count));
-
-    token_id want_caps[CAP_SPLIT_MAX];
-    token_id want_ephs[CAP_SPLIT_MAX];
-    int want_count = 0;
-
-    for(int i = 0; i < in_count; i++)
-    {
-      token_id cap = in_caps[i];
-      token_id eph = in_ephs[i];
-
-      if((downgrade == VIEWPOINT_DOWNGRADE_ALWAYS) &&
-        test_pair_is_ephemeral_isolated(cap, eph))
-      {
-        cap = TK_VAL;
-        eph = TK_NONE;
-      }
-
-      if(!test_caps_contain(cap, eph, want_caps, want_ephs, want_count))
-      {
-        want_caps[want_count] = cap;
-        want_ephs[want_count] = eph;
-        want_count++;
-      }
-    }
-
-    if((downgrade == VIEWPOINT_DOWNGRADE_VARIES) && has_eph_iso &&
-      !test_caps_contain(TK_VAL, TK_NONE, want_caps, want_ephs, want_count))
-    {
-      want_caps[want_count] = TK_VAL;
-      want_ephs[want_count] = TK_NONE;
-      want_count++;
-    }
-
-    ASSERT_EQ(want_count, count);
-
-    for(int i = 0; i < count; i++)
-    {
-      ASSERT_TRUE(test_caps_contain(caps[i], ephs[i], want_caps, want_ephs,
-        want_count));
-      ASSERT_FALSE(test_caps_contain(caps[i], ephs[i], caps, ephs, i));
-    }
-  }
-}
-
-// viewpoint_downgrade_left_caps rewrites a left side's capabilities for each
-// downgrade.
-TEST_F(CapSeriesTest, DowngradeLeftCapsRule)
-{
-  const token_id all_caps[] = {TK_ISO, TK_TRN, TK_REF, TK_VAL, TK_BOX, TK_TAG,
-    TK_CAP_READ, TK_CAP_SEND, TK_CAP_SHARE, TK_CAP_ALIAS, TK_CAP_ANY};
-  const token_id all_ephs[] = {TK_NONE, TK_EPHEMERAL, TK_ALIASED};
-
-  for(token_id cap : all_caps)
-  {
-    for(token_id eph : all_ephs)
-    {
-      token_id caps[1] = {cap};
-      token_id ephs[1] = {eph};
-      DO(check_downgrade_left_caps(caps, ephs, 1));
-    }
-  }
-
-  // Lists of two and three distinct pairs of concrete capabilities.
-  token_id p_caps[12];
-  token_id p_ephs[12];
-  int n = 0;
-  const token_id concrete[] = {TK_ISO, TK_TRN, TK_REF, TK_VAL, TK_BOX,
-    TK_TAG};
-
-  for(token_id cap : concrete)
-  {
-    p_caps[n] = cap;
-    p_ephs[n] = TK_NONE;
-    n++;
-    p_caps[n] = cap;
-    p_ephs[n] = TK_EPHEMERAL;
-    n++;
-  }
-
-  for(int i = 0; i < n; i++)
-  {
-    for(int j = i + 1; j < n; j++)
-    {
-      token_id caps2[2] = {p_caps[i], p_caps[j]};
-      token_id ephs2[2] = {p_ephs[i], p_ephs[j]};
-      DO(check_downgrade_left_caps(caps2, ephs2, 2));
-
-      for(int k = j + 1; k < n; k++)
-      {
-        token_id caps3[3] = {p_caps[i], p_caps[j], p_caps[k]};
-        token_id ephs3[3] = {p_ephs[i], p_ephs[j], p_ephs[k]};
-        DO(check_downgrade_left_caps(caps3, ephs3, 3));
-      }
-    }
-  }
-
-  // A full list with an iso^ and no val has no room for val under VARIES.
-  const token_id no_val[] = {TK_ISO, TK_TRN, TK_REF, TK_BOX, TK_TAG,
-    TK_CAP_READ};
-  token_id caps[CAP_SPLIT_MAX];
-  token_id ephs[CAP_SPLIT_MAX];
-  int count = 0;
-
-  for(token_id cap : no_val)
-  {
-    for(token_id eph : all_ephs)
-    {
-      caps[count] = cap;
-      ephs[count] = eph;
-      count++;
-    }
-  }
-
-  ASSERT_EQ(CAP_SPLIT_MAX, count);
-  ASSERT_FALSE(viewpoint_downgrade_left_caps(VIEWPOINT_DOWNGRADE_VARIES, caps,
-    ephs, &count));
-}
-
-// viewpoint_arrow_left_caps rewrites a left side's capabilities with the
-// arrow's own downgrade, and leaves a list with no iso^ or trn^ alone.
-TEST_F(CapSeriesTest, ArrowLeftCapsFollowsDowngrade)
+TEST_F(CapSeriesTest, ArrowCombineCapsFollowsDowngrade)
 {
   const char* src =
     "class Cell[A]\n"
     "  var item: A\n"
     "  new create(x: A) => item = consume x\n"
+    "class Origin\n"
     "primitive P\n"
-    "  fun f[A: Cell[A] ref](c_iso: Cell[A] iso, a: A) => None";
+    "  fun f[T: Origin trn, A: Cell[A] ref, X: Any #any, B: Any box](\n"
+    "    c_iso: Cell[A] iso, a: A,\n"
+    "    t_trn: Origin trn,\n"
+    "    p_except: T^->(X, B),\n"
+    "    p_self: T^->(X, X))\n"
+    "  =>\n"
+    "    None";
 
   TEST_COMPILE(src);
 
   ast_t* left = ast_dup(type_of("c_iso"));
   type_set_eph(left, TK_EPHEMERAL);
-  ast_t* arrow = make_test_arrow(left, type_of("a"));
+  ast_t* never_arrow = make_test_arrow(left, type_of("a"));
   ast_free_unattached(left);
+  ASSERT_EQ(VIEWPOINT_DOWNGRADE_NEVER,
+    viewpoint_arrow_downgrade(never_arrow, &opt));
 
-  token_id caps[CAP_SPLIT_MAX] = {TK_ISO, TK_TRN, TK_REF};
-  token_id ephs[CAP_SPLIT_MAX] = {TK_EPHEMERAL, TK_EPHEMERAL, TK_NONE};
-  int count = 3;
-
-  ASSERT_EQ(VIEWPOINT_DOWNGRADE_NEVER, viewpoint_arrow_downgrade(arrow, &opt));
-  ASSERT_TRUE(viewpoint_arrow_left_caps(arrow, caps, ephs, &count, &opt));
-  ASSERT_EQ(3, count);
-  ASSERT_TRUE(test_caps_contain(TK_ISO, TK_EPHEMERAL, caps, ephs, count));
-  ASSERT_TRUE(test_caps_contain(TK_TRN, TK_EPHEMERAL, caps, ephs, count));
-  ASSERT_TRUE(test_caps_contain(TK_REF, TK_NONE, caps, ephs, count));
-
-  force_downgrade(arrow);
+  ast_t* always_arrow = ast_dup(never_arrow);
+  force_downgrade(always_arrow);
   ASSERT_EQ(VIEWPOINT_DOWNGRADE_ALWAYS,
-    viewpoint_arrow_downgrade(arrow, &opt));
-  ASSERT_TRUE(viewpoint_arrow_left_caps(arrow, caps, ephs, &count, &opt));
-  ASSERT_EQ(2, count);
-  ASSERT_TRUE(test_caps_contain(TK_VAL, TK_NONE, caps, ephs, count));
-  ASSERT_TRUE(test_caps_contain(TK_REF, TK_NONE, caps, ephs, count));
+    viewpoint_arrow_downgrade(always_arrow, &opt));
 
-  token_id plain_caps[CAP_SPLIT_MAX] = {TK_REF, TK_BOX};
-  token_id plain_ephs[CAP_SPLIT_MAX] = {TK_NONE, TK_NONE};
-  int plain_count = 2;
-  ASSERT_TRUE(viewpoint_arrow_left_caps(arrow, plain_caps, plain_ephs,
-    &plain_count, &opt));
-  ASSERT_EQ(2, plain_count);
-  ASSERT_TRUE(test_caps_contain(TK_REF, TK_NONE, plain_caps, plain_ephs,
-    plain_count));
-  ASSERT_TRUE(test_caps_contain(TK_BOX, TK_NONE, plain_caps, plain_ephs,
-    plain_count));
+  ast_t* except_elem = ast_child(type_of("p_except"));
+  ASSERT_EQ(TK_ARROW, ast_id(except_elem));
+  ASSERT_EQ(VIEWPOINT_DOWNGRADE_EXCEPT_ISO,
+    viewpoint_arrow_downgrade(except_elem, &opt));
 
-  ast_free_unattached(arrow);
+  ast_t* var_arrow = make_test_arrow(type_of("t_trn"),
+    ast_childidx(except_elem, 1));
+  type_set_eph(ast_child(var_arrow), TK_EPHEMERAL);
+  ASSERT_EQ(VIEWPOINT_DOWNGRADE_VARIES,
+    viewpoint_arrow_downgrade(var_arrow, &opt));
+
+  // (X, X) yields EXCEPT_ISO because the two elements are non-sendable
+  // together.
+  ast_t* self_elem = ast_child(type_of("p_self"));
+  ASSERT_EQ(TK_ARROW, ast_id(self_elem));
+  ASSERT_EQ(VIEWPOINT_DOWNGRADE_EXCEPT_ISO,
+    viewpoint_arrow_downgrade(self_elem, &opt));
+
+  struct downgrade_case_t
+  {
+    ast_t* arrow;
+    viewpoint_downgrade_t downgrade;
+    const char* name;
+  };
+
+  const downgrade_case_t cases[] = {
+    {never_arrow, VIEWPOINT_DOWNGRADE_NEVER, "NEVER"},
+    {always_arrow, VIEWPOINT_DOWNGRADE_ALWAYS, "ALWAYS"},
+    {except_elem, VIEWPOINT_DOWNGRADE_EXCEPT_ISO, "EXCEPT_ISO"},
+    {var_arrow, VIEWPOINT_DOWNGRADE_VARIES, "VARIES"}
+  };
+  const std::pair<token_id, token_id> lefts[] = {
+    {TK_ISO, TK_EPHEMERAL}, {TK_TRN, TK_EPHEMERAL},
+    {TK_ISO, TK_NONE}, {TK_ISO, TK_ALIASED},
+    {TK_TRN, TK_NONE}, {TK_TRN, TK_ALIASED},
+    {TK_REF, TK_NONE}, {TK_VAL, TK_NONE},
+    {TK_BOX, TK_NONE}, {TK_TAG, TK_NONE}
+  };
+  const std::pair<token_id, token_id> rights[] = {
+    {TK_ISO, TK_NONE}, {TK_ISO, TK_EPHEMERAL}, {TK_ISO, TK_ALIASED},
+    {TK_TRN, TK_NONE}, {TK_TRN, TK_EPHEMERAL}, {TK_TRN, TK_ALIASED},
+    {TK_REF, TK_NONE}, {TK_VAL, TK_NONE},
+    {TK_BOX, TK_NONE}, {TK_TAG, TK_NONE}
+  };
+
+  for(const downgrade_case_t& dc : cases)
+  {
+    for(auto l : lefts)
+    {
+      for(auto r : rights)
+      {
+        std::string trace = std::string(dc.name) + " left=" +
+          token_id_desc(l.first) + "/" + token_id_desc(l.second) + " right=" +
+          token_id_desc(r.first) + "/" + token_id_desc(r.second);
+        SCOPED_TRACE(trace);
+
+        token_id lc = l.first;
+        token_id le = l.second;
+        token_id rc = r.first;
+        token_id re = r.second;
+        token_id out_caps[CAP_SPLIT_MAX];
+        token_id out_ephs[CAP_SPLIT_MAX];
+        int out_count = 0;
+
+        ASSERT_TRUE(viewpoint_arrow_combine_caps(dc.arrow,
+          &lc, &le, 1, &rc, &re, 1, out_caps, out_ephs, &out_count, &opt));
+
+        token_id want_caps[CAP_SPLIT_MAX];
+        token_id want_ephs[CAP_SPLIT_MAX];
+        int want_count = 0;
+
+        auto add_want = [&](token_id eff_lc, token_id eff_le)
+        {
+          token_id c = rc;
+          token_id e = re;
+
+          if(!cap_view_upper(eff_lc, eff_le, &c, &e))
+            return;
+
+          if(!test_caps_contain(c, e, want_caps, want_ephs, want_count))
+          {
+            want_caps[want_count] = c;
+            want_ephs[want_count] = e;
+            want_count++;
+          }
+        };
+
+        bool eph_iso = test_pair_is_ephemeral_isolated(lc, le);
+
+        if(eph_iso && (dc.downgrade == VIEWPOINT_DOWNGRADE_ALWAYS))
+        {
+          add_want(TK_VAL, TK_NONE);
+        } else if(eph_iso && (dc.downgrade == VIEWPOINT_DOWNGRADE_EXCEPT_ISO)) {
+          token_id norm_rc = rc;
+          token_id norm_re = re;
+          cap_aliasing(&norm_rc, &norm_re);
+
+          if(norm_rc == TK_ISO)
+            add_want(lc, le);
+          else
+            add_want(TK_VAL, TK_NONE);
+        } else {
+          add_want(lc, le);
+
+          if(eph_iso && (dc.downgrade == VIEWPOINT_DOWNGRADE_VARIES))
+            add_want(TK_VAL, TK_NONE);
+        }
+
+        ASSERT_EQ(want_count, out_count);
+
+        for(int i = 0; i < out_count; i++)
+        {
+          ASSERT_TRUE(test_caps_contain(out_caps[i], out_ephs[i],
+            want_caps, want_ephs, want_count));
+          ASSERT_FALSE(test_caps_contain(out_caps[i], out_ephs[i],
+            out_caps, out_ephs, i));
+        }
+      }
+    }
+  }
+
+  // Whole-arrow `!` applies to each adapted pair, and multi-left inputs
+  // deduplicate across left and right pairs (including explicit val alongside
+  // ephemeral iso^/trn^).
+  ast_t* aliased_except = alias(except_elem, &opt);
+  ASSERT_NE((void*)NULL, aliased_except);
+  token_id ex_l_caps[2] = {TK_VAL, TK_TRN};
+  token_id ex_l_ephs[2] = {TK_NONE, TK_EPHEMERAL};
+  token_id ex_r_caps[3] = {TK_ISO, TK_REF, TK_VAL};
+  token_id ex_r_ephs[3] = {TK_NONE, TK_NONE, TK_NONE};
+  token_id ex_out_caps[CAP_SPLIT_MAX];
+  token_id ex_out_ephs[CAP_SPLIT_MAX];
+  int ex_out_count = 0;
+  ASSERT_TRUE(viewpoint_arrow_combine_caps(aliased_except,
+    ex_l_caps, ex_l_ephs, 2, ex_r_caps, ex_r_ephs, 3,
+    ex_out_caps, ex_out_ephs, &ex_out_count, &opt));
+  ASSERT_EQ(2, ex_out_count);
+  ASSERT_TRUE(test_caps_contain(TK_ISO, TK_NONE, ex_out_caps, ex_out_ephs,
+    ex_out_count));
+  ASSERT_TRUE(test_caps_contain(TK_VAL, TK_NONE, ex_out_caps, ex_out_ephs,
+    ex_out_count));
+  ast_free_unattached(aliased_except);
+
+  // Put TK_TRN^ before TK_VAL with r = {TK_ISO} so EXCEPT_ISO must not mark
+  // val_done and suppress the explicit TK_VAL left entry.
+  token_id ord_l_caps[2] = {TK_TRN, TK_VAL};
+  token_id ord_l_ephs[2] = {TK_EPHEMERAL, TK_NONE};
+  token_id ord_r_caps[1] = {TK_ISO};
+  token_id ord_r_ephs[1] = {TK_NONE};
+  int ord_out_count = 0;
+  ASSERT_TRUE(viewpoint_arrow_combine_caps(except_elem,
+    ord_l_caps, ord_l_ephs, 2, ord_r_caps, ord_r_ephs, 1,
+    ex_out_caps, ex_out_ephs, &ord_out_count, &opt));
+  ASSERT_EQ(2, ord_out_count);
+  ASSERT_TRUE(test_caps_contain(TK_ISO, TK_EPHEMERAL, ex_out_caps, ex_out_ephs,
+    ord_out_count));
+  ASSERT_TRUE(test_caps_contain(TK_VAL, TK_NONE, ex_out_caps, ex_out_ephs,
+    ord_out_count));
+
+  token_id multi_l_caps[3] = {TK_ISO, TK_TRN, TK_VAL};
+  token_id multi_l_ephs[3] = {TK_EPHEMERAL, TK_EPHEMERAL, TK_NONE};
+  token_id multi_r_caps[2] = {TK_ISO, TK_REF};
+  token_id multi_r_ephs[2] = {TK_NONE, TK_NONE};
+  int multi_out_count = 0;
+  ASSERT_TRUE(viewpoint_arrow_combine_caps(var_arrow,
+    multi_l_caps, multi_l_ephs, 3, multi_r_caps, multi_r_ephs, 2,
+    ex_out_caps, ex_out_ephs, &multi_out_count, &opt));
+  ASSERT_EQ(3, multi_out_count);
+  ASSERT_TRUE(test_caps_contain(TK_ISO, TK_EPHEMERAL, ex_out_caps, ex_out_ephs,
+    multi_out_count));
+  ASSERT_TRUE(test_caps_contain(TK_TRN, TK_EPHEMERAL, ex_out_caps, ex_out_ephs,
+    multi_out_count));
+  ASSERT_TRUE(test_caps_contain(TK_VAL, TK_NONE, ex_out_caps, ex_out_ephs,
+    multi_out_count));
+
+  const token_id no_val[] = {TK_ISO, TK_TRN, TK_REF, TK_BOX, TK_TAG,
+    TK_CAP_READ};
+  const token_id all_ephs[] = {TK_NONE, TK_EPHEMERAL, TK_ALIASED};
+  token_id full_caps[CAP_SPLIT_MAX];
+  token_id full_ephs[CAP_SPLIT_MAX];
+  int full_count = 0;
+
+  for(token_id cap : no_val)
+  {
+    for(token_id eph : all_ephs)
+    {
+      full_caps[full_count] = cap;
+      full_ephs[full_count] = eph;
+      full_count++;
+    }
+  }
+
+  ASSERT_EQ(CAP_SPLIT_MAX, full_count);
+  ASSERT_FALSE(viewpoint_arrow_combine_caps(always_arrow,
+    ex_l_caps + 1, ex_l_ephs + 1, 1, ex_r_caps, ex_r_ephs, 1,
+    full_caps, full_ephs, &full_count, &opt));
+  ASSERT_EQ(CAP_SPLIT_MAX, full_count);
+  ASSERT_FALSE(viewpoint_arrow_combine_caps(except_elem,
+    ex_l_caps + 1, ex_l_ephs + 1, 1, ex_r_caps + 1, ex_r_ephs + 1, 1,
+    full_caps, full_ephs, &full_count, &opt));
+  ASSERT_EQ(CAP_SPLIT_MAX, full_count);
+  ASSERT_FALSE(viewpoint_arrow_combine_caps(var_arrow,
+    ex_l_caps + 1, ex_l_ephs + 1, 1, ex_r_caps + 1, ex_r_ephs + 1, 1,
+    full_caps, full_ephs, &full_count, &opt));
+  ASSERT_EQ(CAP_SPLIT_MAX, full_count);
+
+  ast_free_unattached(var_arrow);
+  ast_free_unattached(always_arrow);
+  ast_free_unattached(never_arrow);
 }
 
 // Reifying a deferred arrow can turn its left side into an arrow without

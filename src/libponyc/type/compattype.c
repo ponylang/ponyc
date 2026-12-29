@@ -63,18 +63,114 @@ static bool is_typeparam_compat_typeparam(ast_t* a, ast_t* b,
 typedef struct compat_env_t
 {
   bool allow_ephemeral;
+  bool varies_checked;
+  bool varies;
+  bool same_tree;
   pass_opt_t* opt;
 
   // What a single arrow is checked against. NULL for a pair of arrows.
   ast_t* other;
 } compat_env_t;
 
-// Whether the lower bounds are compatible in `vcase`. The lower bound over all
-// cases isn't enough: the one of iso and val is iso^.
+static bool arrow_is_single_member(ast_t* type)
+{
+  while(ast_id(type) == TK_ARROW)
+  {
+    AST_GET_CHILDREN(type, left, right);
+
+    switch(ast_id(left))
+    {
+      case TK_ARROW:
+        if(!arrow_is_single_member(left))
+          return false;
+        break;
+
+      case TK_ISO:
+      case TK_TRN:
+      case TK_REF:
+      case TK_VAL:
+      case TK_BOX:
+      case TK_TAG:
+      case TK_THISTYPE:
+      case TK_NOMINAL:
+      case TK_TYPEPARAMREF:
+        break;
+
+      default:
+        return false;
+    }
+
+    type = right;
+  }
+
+  return (ast_id(type) == TK_NOMINAL) || (ast_id(type) == TK_TYPEPARAMREF);
+}
+
 static bool arrow_compat_in(ast_t* a, ast_t* b, const viewpoint_case_t* vcase,
   void* env)
 {
   compat_env_t* e = (compat_env_t*)env;
+
+  // Every viewpoint_every_case iteration fixes the same arrows, so whether
+  // either side still varies is invariant.
+  if(!e->varies_checked)
+  {
+    e->varies_checked = true;
+    e->varies = viewpoint_varies_in(a, vcase, e->opt) ||
+      ((b != NULL) && viewpoint_varies_in(b, vcase, e->opt));
+    e->same_tree = e->varies && (b != NULL) && type_same_tree(a, b) &&
+      arrow_is_single_member(a);
+  }
+
+  // An arrow that still varies in `vcase` can have a lower bound it never
+  // takes (such as `iso^` for `iso` and `val`), so compare possible
+  // `(cap, eph)` pairs directly.
+  if(e->varies)
+  {
+    token_id a_caps[CAP_SPLIT_MAX];
+    token_id a_ephs[CAP_SPLIT_MAX];
+    int a_count = 0;
+
+    if(!viewpoint_possible_caps_in(a, vcase, a_caps, a_ephs, &a_count,
+        e->opt) ||
+      (a_count == 0))
+      return false;
+
+    if(e->same_tree)
+    {
+      for(int i = 0; i < a_count; i++)
+      {
+        if(!is_cap_compat_cap(a_caps[i], a_ephs[i], a_caps[i], a_ephs[i],
+          e->allow_ephemeral))
+          return false;
+      }
+
+      return true;
+    }
+
+    ast_t* other = (b != NULL) ? b : e->other;
+    token_id b_caps[CAP_SPLIT_MAX];
+    token_id b_ephs[CAP_SPLIT_MAX];
+    int b_count = 0;
+
+    if(!viewpoint_possible_caps_in(other, vcase, b_caps, b_ephs, &b_count,
+        e->opt) ||
+      (b_count == 0))
+      return false;
+
+    for(int i = 0; i < a_count; i++)
+    {
+      for(int j = 0; j < b_count; j++)
+      {
+        if(!is_cap_compat_cap(a_caps[i], a_ephs[i], b_caps[j], b_ephs[j],
+          e->allow_ephemeral))
+          return false;
+      }
+    }
+
+    return true;
+  }
+
   ast_t* a_lower = viewpoint_lower_in(a, vcase, e->opt);
 
   if(a_lower == NULL)
@@ -87,6 +183,24 @@ static bool arrow_compat_in(ast_t* a, ast_t* b, const viewpoint_case_t* vcase,
   ast_free_unattached(a_lower);
   ast_free_unattached(b_lower);
   return ok;
+}
+
+static ast_t* unfold_or_open_arrow(ast_t* arrow, pass_opt_t* opt)
+{
+  ast_t* next = viewpoint_unfold_spine_aliases(arrow, opt);
+
+  if((next == NULL) && viewpoint_can_open(arrow))
+  {
+    next = viewpoint_open(arrow, opt);
+
+    if((next != NULL) && type_same_tree(next, arrow))
+    {
+      ast_free_unattached(next);
+      next = NULL;
+    }
+  }
+
+  return next;
 }
 
 static bool is_arrow_compat_nominal(ast_t* a, ast_t* b, bool allow_ephemeral,
@@ -121,12 +235,17 @@ static bool is_arrow_compat_nominal(ast_t* a, ast_t* b, bool allow_ephemeral,
     return ok;
   }
 
+  ast_t* u_a = unfold_or_open_arrow(a, opt);
+
+  if(u_a != NULL)
+  {
+    bool ok = is_compat_type(u_a, b, allow_ephemeral, opt);
+    ast_free_unattached(u_a);
+    return ok;
+  }
+
   // No elements need reification.
-  //
-  // forall cases of T1->T2 . lowerbound(T1->T2) ~ N k
-  // ---
-  // T1->T2 ~ N k
-  compat_env_t env = {allow_ephemeral, opt, b};
+  compat_env_t env = {allow_ephemeral, false, false, false, opt, b};
   return viewpoint_every_case(a, NULL, arrow_compat_in, &env, opt);
 }
 
@@ -177,10 +296,19 @@ static bool is_arrow_compat_arrow(ast_t* a, ast_t* b, bool allow_ephemeral,
     return ok;
   }
 
-  // forall cases . lowerbound(T1->T2) ~ lowerbound(T3->T4)
-  // ---
-  // T1->T2 ~ T3->T4
-  compat_env_t env = {allow_ephemeral, opt, NULL};
+  ast_t* u_a = unfold_or_open_arrow(a, opt);
+  ast_t* u_b = unfold_or_open_arrow(b, opt);
+
+  if((u_a != NULL) || (u_b != NULL))
+  {
+    bool ok = is_compat_type((u_a != NULL) ? u_a : a,
+      (u_b != NULL) ? u_b : b, allow_ephemeral, opt);
+    ast_free_unattached(u_a);
+    ast_free_unattached(u_b);
+    return ok;
+  }
+
+  compat_env_t env = {allow_ephemeral, false, false, false, opt, NULL};
   return viewpoint_every_case(a, b, arrow_compat_in, &env, opt);
 }
 

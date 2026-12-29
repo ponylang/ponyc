@@ -434,14 +434,18 @@ static token_id downcast_eph_cap(ast_t* arrow, token_id val_cap, ast_t* from,
     case VIEWPOINT_DOWNGRADE_NEVER:
       return TK_REF;
 
+    case VIEWPOINT_DOWNGRADE_EXCEPT_ISO:
     case VIEWPOINT_DOWNGRADE_VARIES:
       // A `.>` can give back an iso or a trn here. If `this` were a val, the
       // method could keep a val of an object that can still change.
       return keeps_receiver(from) ? TK_BOX : val_cap;
 
-    default:
+    case VIEWPOINT_DOWNGRADE_ALWAYS:
       return val_cap;
   }
+
+  pony_assert(0);
+  return TK_BOX;
 }
 
 // viewpoint_isolated_to_ref for the receiver of a `.>`: a trn becomes a box,
@@ -768,18 +772,14 @@ static ast_t* downcast_receiver(ast_t* receiver, token_id val_cap, ast_t* from,
     case TK_ARROW:
     {
       // A receiver with whole-type steps is judged as its least upper bound.
-      // One that varies can be iso for some type arguments and val for others.
-      // Those join to tag, so change each capability before the join. For a
-      // `.>`, a trn^ and a val would join to val. The caller keeps the trn, so
+      // Isolated and non-isolated capabilities (such as iso and val, or iso
+      // and box) join to tag, so change each capability before the join. For a
+      // `.>`, a trn^ and a val would join to val; the caller keeps the trn, so
       // `this` can't be a val.
       if(!arrow_mods_empty(receiver))
       {
-        viewpoint_cap_map_t* map = NULL;
-
-        if(keeps_receiver(from))
-          map = isolated_to_kept_this;
-        else if(viewpoint_varies(receiver, opt))
-          map = viewpoint_isolated_to_ref;
+        viewpoint_cap_map_t* map = keeps_receiver(from) ?
+          isolated_to_kept_this : viewpoint_isolated_to_ref;
 
         ast_t* bound = viewpoint_arrow_join_target(receiver, true, map,
           CAPENTRY_LOOKUP_RECEIVER, (from != NULL) ? from : receiver, NULL,

@@ -1,7 +1,9 @@
 #include <gtest/gtest.h>
 #include <platform.h>
 #include <ast/error.h>
+#include <type/alias.h>
 #include <type/cap.h>
+#include <type/compattype.h>
 #include <type/reify.h>
 #include <type/viewpoint.h>
 
@@ -2305,13 +2307,14 @@ TEST_F(ViewpointDowngradeTest, WrittenTypesMakeUnclearProgramsCompile)
     "  fun f[T: Origin iso, A: Any trn](h: Isos[A] iso): val->A =>\n"
     "    (consume h).p._1\n");
 
-  // Always a val, except where the element is an iso.
+  // A sibling that can be sendable leaves the element as a trn for some type
+  // arguments, so recover needs a written val->A on x.
   COMPILE_AT("verify",
     "primitive P\n"
-    "  fun f[A: Any #any, B: Any box](h: Two[A, B] trn): box->A =>\n"
+    "  fun f[A: Any #any, B: Any #any](h: Two[A, B] trn): box->A =>\n"
     "    let x: val->A = (consume h).pair._1\n"
     "    recover consume x end\n"
-    "  fun g[A: Any #any, B: Any box](h: Two[A, B] trn): box->A =>\n"
+    "  fun g[A: Any #any, B: Any #any](h: Two[A, B] trn): box->A =>\n"
     "    let x = (consume h).pair._1\n"
     "    consume x\n");
 
@@ -2461,6 +2464,7 @@ TEST_F(ViewpointDowngradeTest, DowngradeHoldsAtEachTypeArgument)
     {"Named #read", {ref, val, box}},
     {"Named #any", {iso, trn, ref, val, box, tag}},
     {"(Named iso | Named ref)", {iso, ref}},
+    {"(Named iso | Named box)", {iso, box}},
     {"(Any val | Named ref)", {val, ref}}
   };
 
@@ -2483,7 +2487,7 @@ TEST_F(ViewpointDowngradeTest, DowngradeHoldsAtEachTypeArgument)
     {"B", "Any #any", {iso, trn, ref, val, box, tag, two, mixed, one}}
   };
 
-  size_t answers[3] = {0, 0, 0};
+  size_t answers[4] = {0, 0, 0, 0};
   size_t kept_open = 0;
 
   std::vector<std::pair<const char*, const bound_spec_t*>> cases;
@@ -2547,7 +2551,9 @@ TEST_F(ViewpointDowngradeTest, DowngradeHoldsAtEachTypeArgument)
       answers[d]++;
 
       bool some_kept = false;
+      bool some_kept_non_iso = false;
       bool some_down = false;
+      bool some_down_leaf = false;
 
       for(const leaves_t& arg : bound.args)
       {
@@ -2564,11 +2570,15 @@ TEST_F(ViewpointDowngradeTest, DowngradeHoldsAtEachTypeArgument)
           for(token_id leaf : arg)
           {
             // An iso^ or a trn^ adapts val, box and tag as a val does.
-            bool kept = (leaf == TK_ISO) || (((leaf == TK_TRN) ||
-              (leaf == TK_REF)) && (own < 2) && !beside);
+            bool kept_non_iso = ((leaf == TK_TRN) || (leaf == TK_REF)) &&
+              (own < 2) && !beside;
+            bool kept = (leaf == TK_ISO) || kept_non_iso;
             bool down = ((leaf == TK_TRN) || (leaf == TK_REF)) && !kept;
+            bool down_leaf = !cap_sendable(leaf) && ((own >= 2) || beside);
             some_kept |= kept;
+            some_kept_non_iso |= kept_non_iso;
             some_down |= down;
+            some_down_leaf |= down_leaf;
           }
         }
       }
@@ -2579,10 +2589,17 @@ TEST_F(ViewpointDowngradeTest, DowngradeHoldsAtEachTypeArgument)
       if(d == VIEWPOINT_DOWNGRADE_ALWAYS)
         ASSERT_FALSE(some_kept);
 
+      if(d == VIEWPOINT_DOWNGRADE_EXCEPT_ISO)
+      {
+        ASSERT_TRUE(some_kept);
+        ASSERT_TRUE(some_down_leaf);
+        ASSERT_FALSE(some_kept_non_iso);
+      }
+
       if(d == VIEWPOINT_DOWNGRADE_VARIES)
       {
         ASSERT_TRUE(some_kept);
-        ASSERT_TRUE(some_down);
+        ASSERT_TRUE(some_down_leaf);
         kept_open++;
       }
     }
@@ -2591,6 +2608,7 @@ TEST_F(ViewpointDowngradeTest, DowngradeHoldsAtEachTypeArgument)
   // The table reaches every answer.
   ASSERT_LT(20u, answers[VIEWPOINT_DOWNGRADE_NEVER]);
   ASSERT_LT(20u, answers[VIEWPOINT_DOWNGRADE_ALWAYS]);
+  ASSERT_LT(10u, answers[VIEWPOINT_DOWNGRADE_EXCEPT_ISO]);
   ASSERT_LT(10u, kept_open);
 }
 
@@ -4595,4 +4613,766 @@ TEST_F(ViewpointDowngradeTest, DeeplyNestedReads)
   src += "\n    let y = consume x\n";
 
   COMPILE_AT("expr", src.c_str());
+}
+
+// An element beside a sibling that is never sendable downgrades to val for
+// every non-sendable capability while keeping iso as iso^ (#9112).
+TEST_F(ViewpointDowngradeTest, ExceptIsoBesideNonSendableSiblingCompiles)
+{
+  COMPILE_AT("ir",
+    "class IsoCls\n"
+    "class RefCls\n"
+    "primitive P\n"
+    "  fun f[A: Any #any, B: Any box](h: Two[A, B] trn): box->A =>\n"
+    "    let x = (consume h).pair._1\n"
+    "    recover consume x end\n"
+    "  fun f_val[A: Any #any, B: Any box](h: Two[A, B] trn): val->A =>\n"
+    "    let x = (consume h).pair._1\n"
+    "    recover consume x end\n"
+    "  fun f_ref_sib[A: Any #any, B: Any ref](h: Two[A, B] trn): box->A =>\n"
+    "    let x = (consume h).pair._1\n"
+    "    recover consume x end\n"
+    "  fun f_trn_sib[A: Any #any, B: Any trn](h: Two[A, B] trn): val->A =>\n"
+    "    let x = (consume h).pair._1\n"
+    "    recover consume x end\n"
+    "  fun f_iso[A: (IsoCls iso | RefCls ref), B: Any box](\n"
+    "    h: Two[A, B] iso): (IsoCls tag | RefCls val)\n"
+    "  =>\n"
+    "    let x = (consume h).pair._1\n"
+    "    match x\n"
+    "    | let o: IsoCls tag => o\n"
+    "    | let v: RefCls val => v\n"
+    "    end\n"
+    "  fun f_union_trn[A: (Origin iso | Origin trn), B: Any box](\n"
+    "    h: Two[A, B] trn): val->A\n"
+    "  =>\n"
+    "    let x = (consume h).pair._1\n"
+    "    recover consume x end\n"
+    "  fun f_union_ref[A: (Origin iso | Origin ref), B: Any box](\n"
+    "    h: Two[A, B] trn): val->A\n"
+    "  =>\n"
+    "    let x = (consume h).pair._1\n"
+    "    recover consume x end\n"
+    "  fun f_holder[A: Any #any](h: Holder[A] trn): box->A =>\n"
+    "    let x = (consume h).pair._1\n"
+    "    recover consume x end\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let b: Origin box = Origin\n"
+    "    P.f[Origin iso, Origin box](recover Two[Origin iso, Origin box](\n"
+    "      recover Origin end, Origin) end)\n"
+    "    P.f[Origin trn, Origin box](recover Two[Origin trn, Origin box](\n"
+    "      recover Origin end, Origin) end)\n"
+    "    P.f[Origin ref, Origin box](recover Two[Origin ref, Origin box](\n"
+    "      Origin, Origin) end)\n"
+    "    P.f[Origin val, Origin box](recover Two[Origin val, Origin box](\n"
+    "      recover Origin end, Origin) end)\n"
+    "    P.f[Origin box, Origin box](recover Two[Origin box, Origin box](\n"
+    "      Origin, Origin) end)\n"
+    "    P.f[Origin tag, Origin box](recover Two[Origin tag, Origin box](\n"
+    "      b, Origin) end)\n"
+    "    P.f[(Origin ref, Origin ref), Origin box](\n"
+    "      recover Two[(Origin ref, Origin ref), Origin box](\n"
+    "        (Origin, Origin), Origin) end)\n"
+    "    P.f[(Origin iso, Origin ref), Origin box](\n"
+    "      recover Two[(Origin iso, Origin ref), Origin box](\n"
+    "        (recover Origin end, Origin), Origin) end)\n"
+    "    P.f_holder[Origin iso](recover Holder[Origin iso](\n"
+    "      recover Origin end, recover Origin end) end)\n"
+    "    P.f_holder[Origin ref](recover Holder[Origin ref](\n"
+    "      Origin, Origin) end)\n");
+
+  // #any* (including iso^ and trn^) and A! beside a non-sendable sibling.
+  COMPILE_AT("verify",
+    "class TwoAlias[A: Any #any*, B]\n"
+    "  let pair: (A!, B)\n"
+    "  new create(a: A!, b: B) => pair = (consume a, consume b)\n"
+    "primitive P\n"
+    "  fun f_alias[A: Any #any*, B: Any box](\n"
+    "    h: TwoAlias[A, B] trn): box->A!\n"
+    "  =>\n"
+    "    let x = (consume h).pair._1\n"
+    "    recover consume x end\n"
+    "  fun f_star[T: Origin trn, A: Any #any*, B: Any box](\n"
+    "    s: {(): T^->(A, B)} val): box->A\n"
+    "  =>\n"
+    "    let x = s()._1\n"
+    "    recover consume x end\n");
+
+  // Leaving an iftype that narrows B to Any box preserves EXCEPT_ISO and
+  // TK_VIEWFORCED, including when the read occurs before the iftype
+  // (requiring settle_ctx to freeze TK_VIEWSIBS) or A is
+  // (Origin iso | Origin box).
+  COMPILE_AT("verify",
+    "primitive P\n"
+    "  fun f_open[A: Any #any, B: Any #any](h: Two[A, B] trn):\n"
+    "    (box->A | None)\n"
+    "  =>\n"
+    "    let x = iftype B <: Any box then (consume h).pair._1 else None end\n"
+    "    recover consume x end\n"
+    "  fun f_open_preread[A: Any #any, B: Any #any](h: Two[A, B] trn):\n"
+    "    (box->A | None)\n"
+    "  =>\n"
+    "    let x = (consume h).pair._1\n"
+    "    let y = iftype B <: Any box then consume x else None end\n"
+    "    recover consume y end\n"
+    "  fun f_iso_box_open[A: (Origin iso | Origin box), B: Any #any](\n"
+    "    h: Two[A, B] trn): (Origin iso^ | Origin val | None)\n"
+    "  =>\n"
+    "    iftype B <: Any box then (consume h).pair._1 else None end\n");
+
+  COMPILE_AT("expr",
+    "primitive P\n"
+    "  fun f[T: Origin trn, A: Any #any, B: Any box](p: T^->(A, B)) => None\n"
+    "  fun g[T: Origin trn, A: (Origin iso | Origin box), B: Any box](\n"
+    "    q: T^->(A, B))\n"
+    "  =>\n"
+    "    None\n");
+  ast_t* settle_elem = ast_child(type_of("p"));
+  ASSERT_EQ(VIEWPOINT_DOWNGRADE_EXCEPT_ISO,
+    viewpoint_arrow_downgrade(settle_elem, &opt));
+  bool settle_changed = false;
+  ast_t* settled = viewpoint_settle(settle_elem, false, &settle_changed, &opt);
+  ASSERT_NE((void*)NULL, settled);
+  ASSERT_TRUE(settle_changed);
+  ASSERT_EQ(TK_ARROW, ast_id(settled));
+  ASSERT_EQ(TK_VAL, ast_id(ast_child(settled)));
+  ASSERT_EQ((void*)NULL, ast_arrow_view_ctx(settled));
+  ast_free_unattached(settled);
+
+  ast_t* iso_box_elem = ast_child(type_of("q"));
+  ASSERT_EQ(VIEWPOINT_DOWNGRADE_EXCEPT_ISO,
+    viewpoint_arrow_downgrade(iso_box_elem, &opt));
+  bool iso_box_changed = false;
+  ast_t* iso_box_settled = viewpoint_settle(iso_box_elem, true,
+    &iso_box_changed, &opt);
+  ASSERT_NE((void*)NULL, iso_box_settled);
+  ASSERT_NE((void*)NULL, ast_arrow_view_ctx(iso_box_settled));
+  ASSERT_EQ(VIEWPOINT_DOWNGRADE_EXCEPT_ISO,
+    viewpoint_arrow_downgrade(iso_box_settled, &opt));
+  ast_free_unattached(iso_box_settled);
+
+  // `fun box` calls on EXCEPT_ISO receivers and on `(Boxed iso | Boxed box)`
+  // receivers (both ephemeral and aliased).
+  COMPILE_AT("verify",
+    "class Boxed\n"
+    "  let s: String ref = String\n"
+    "  fun box get(): this->String ref => s\n"
+    "  fun box get_val(): this->String val => \"ok\"\n"
+    "  fun box put(arr: Array[this->String ref] ref) => arr.push(s)\n"
+    "primitive P\n"
+    "  fun f_dot[A: (Boxed iso | Boxed ref), B: Any box](\n"
+    "    h: Two[A, B] trn): String val\n"
+    "  =>\n"
+    "    ((consume h).pair._1).get()\n"
+    "  fun f_aliased_dot[A: (Boxed iso | Boxed ref), B: Any box](\n"
+    "    h: Two[A, B] trn): String val\n"
+    "  =>\n"
+    "    let x = (consume h).pair._1\n"
+    "    x.get_val()\n"
+    "  fun f_chain_box[A: (Boxed iso | Boxed ref), B: Any box](\n"
+    "    h: Two[A, B] trn, arr: Array[String box] ref)\n"
+    "  =>\n"
+    "    (consume h).pair._1 .> put(arr)\n"
+    "  fun f_iso_box_dot[A: (Boxed iso | Boxed box), B: Any box](\n"
+    "    h: Two[A, B] trn): String val\n"
+    "  =>\n"
+    "    ((consume h).pair._1).get()\n"
+    "  fun f_iso_box_two[A: (Boxed iso | Boxed box), B: Any box](\n"
+    "    h: Two[A, B] trn): String val\n"
+    "  =>\n"
+    "    let x = (consume h).pair._1\n"
+    "    x.get_val()\n"
+    "  fun f_iso_box_cell[A: (Boxed iso | Boxed box)](\n"
+    "    h: Cell[A] trn): String val\n"
+    "  =>\n"
+    "    let x = (consume h).item\n"
+    "    x.get_val()\n");
+
+  // Under an outer non-ephemeral trn-> viewpoint, EXCEPT_ISO yields {iso^, val}
+  // (ephemeral, allowing an iso capture) whereas VARIES would yield trn->trn^
+  // = trn (non-ephemeral). Guard refutation over an aliased EXCEPT_ISO tuple
+  // also proves it cannot instantiate to trn.
+  COMPILE_AT("verify",
+    "class IsoCls\n"
+    "class RefCls\n"
+    "class Arr[Z: Any #any*]\n"
+    "type Al[Y: Any #any*] is Y!\n"
+    "interface H\n"
+    "  fun f_guard[T: Origin trn, A: (Origin iso | Origin ref),\n"
+    "    B: Any box, X: Any #any](): Any tag\n"
+    "  fun f_guard[T: Origin trn, A: (Origin iso | Origin ref),\n"
+    "    B: Any box, X: Any #any](): U8\n"
+    "    iftype X <: (Arr[Al[T^->(A, B)]] ref &\n"
+    "      Arr[(Origin trn, val->B)] ref)\n"
+    "class K\n"
+    "  fun f_guard[T: Origin trn, A: (Origin iso | Origin ref),\n"
+    "    B: Any box, X: Any #any](): Any tag\n"
+    "  =>\n"
+    "    \"no\"\n"
+    "primitive P\n"
+    "  fun f_match[U: Origin trn, T: Origin trn,\n"
+    "    A: (IsoCls iso | RefCls ref), B: Any box](\n"
+    "    s: {(): U->(T^->(A, B))} val): (IsoCls iso^ | RefCls val)\n"
+    "  =>\n"
+    "    match s()._1\n"
+    "    | let o: IsoCls iso => consume o\n"
+    "    | let v: RefCls val => v\n"
+    "    end\n"
+    "  fun check_guard() =>\n"
+    "    let h: H val = K\n");
+}
+
+TEST_F(ViewpointDowngradeTest, ExceptIsoPreservesSoundness)
+{
+  // Inner iso-> arrows separate `leaf` from `right`, so `right` having cap
+  // `iso` doesn't guarantee `leaf` is sendable: instantiating A to String ref
+  // or (String ref, String ref) downgrades T^ to val, so returning iso^ must
+  // be rejected.
+  REJECT_AT("expr",
+    "interface Maker[T: Origin trn, A: (String iso | String ref),\n"
+    "  B: String ref]\n"
+    "  fun make(): T^->(iso->(A, B))\n"
+    "primitive P\n"
+    "  fun to_iso[T: Origin trn, A: (String iso | String ref),\n"
+    "    B: String ref](m: Maker[T, A, B]): String iso^\n"
+    "  =>\n"
+    "    m.make()._1\n",
+    8, "function body isn't the result type");
+
+  REJECT_AT("expr",
+    "interface Maker[T: Origin trn, A: Any ref, B: String ref]\n"
+    "  fun make(): T^->((iso->A), B)\n"
+    "primitive P\n"
+    "  fun to_iso[T: Origin trn, A: Any ref, B: String ref](\n"
+    "    m: Maker[T, A, B]): Any iso^\n"
+    "  =>\n"
+    "    m.make()._1\n",
+    7, "function body isn't the result type");
+
+  // (U->I1 ref & U->I2 ref) beside B: Any box downgrades to val when U is ref,
+  // so returning I1 iso^ is rejected.
+  REJECT_AT("expr",
+    "interface I1\n"
+    "interface I2\n"
+    "primitive P\n"
+    "  fun mk[T: Origin trn, U: Origin #any, B: Any box](): None ? => error\n"
+    "  fun mk[T: Origin trn, U: Origin #any, B: Any box]():\n"
+    "    T^->((U->I1 ref & U->I2 ref), B)\n"
+    "    iftype U <: (Origin iso | Origin ref) ?\n"
+    "  =>\n"
+    "    error\n"
+    "  fun f[T: Origin trn, U: Origin #any, B: Any box](): I1 iso^ ? =>\n"
+    "    iftype U <: (Origin iso | Origin ref) then\n"
+    "      mk[T, U, B]()?._1\n"
+    "    else\n"
+    "      error\n"
+    "    end\n",
+    11, "function body isn't the result type");
+
+  // A `.>` chain on an EXCEPT_ISO value can hand back a live iso^ when A is
+  // iso, so `this` in the chained fun box must be box, not val.
+  REJECT_AT("expr",
+    "class Boxed\n"
+    "  let s: String ref = String\n"
+    "  fun box put(arr: Array[this->String ref] ref) => arr.push(s)\n"
+    "primitive P\n"
+    "  fun f[A: (Boxed iso | Boxed ref), B: Any box](\n"
+    "    h: Two[A, B] trn, arr: Array[String val] ref)\n"
+    "  =>\n"
+    "    (consume h).pair._1 .> put(arr)\n",
+    8, "argument not assignable to parameter");
+
+  // An aliased EXCEPT_ISO tuple still overlaps `(Origin iso, val->B)` in
+  // guard refutation; treating EXCEPT_ISO as ALWAYS would refute the guard.
+  REJECT_AT("expr",
+    "class Arr[Z: Any #any*]\n"
+    "type Al[Y: Any #any*] is Y!\n"
+    "interface H\n"
+    "  fun f_guard[T: Origin trn, A: (Origin iso | Origin ref),\n"
+    "    B: Any box, X: Any #any](): Any tag\n"
+    "  fun f_guard[T: Origin trn, A: (Origin iso | Origin ref),\n"
+    "    B: Any box, X: Any #any](): U8\n"
+    "    iftype X <: (Arr[Al[T^->(A, B)]] ref &\n"
+    "      Arr[(Origin iso, val->B)] ref)\n"
+    "class K\n"
+    "  fun f_guard[T: Origin trn, A: (Origin iso | Origin ref),\n"
+    "    B: Any box, X: Any #any](): Any tag\n"
+    "  =>\n"
+    "    \"no\"\n"
+    "primitive P\n"
+    "  fun check_guard() =>\n"
+    "    let h: H val = K\n",
+    17, "right side must be a subtype of left side");
+
+  // Auto-recovered `fun ref` failure on `(Boxed iso | Boxed box)` beside
+  // `B: Any box` reports `A box` (not `A tag`).
+  REJECT_AT("expr",
+    "class Boxed\n"
+    "  fun ref touch() => None\n"
+    "primitive P\n"
+    "  fun f[A: (Boxed iso | Boxed box), B: Any box](h: Two[A, B] trn) =>\n"
+    "    let x = (consume h).pair._1\n"
+    "    x.touch()\n",
+    6, "receiver type is not a subtype of target type");
+  ASSERT_TRUE(first_error_frame_has("which becomes 'A box' in this context"));
+
+  // Consuming an EXCEPT_ISO parameter fails because A = iso yields iso^,
+  // which no binding can hold.
+  REJECT_AT("expr",
+    "primitive P\n"
+    "  fun f[T: Origin trn, A: Any #any, B: Any box](\n"
+    "    x: T^->(A, B)): val->A\n"
+    "  =>\n"
+    "    (consume x)._1\n",
+    5, "can't consume to this capability");
+  ASSERT_TRUE(first_error_frame_has(
+    "can be iso^ for some type arguments and val for others"));
+  ASSERT_TRUE(first_error_frame_has("The type val->A fits the value"));
+
+  // Returning an untyped EXCEPT_ISO local consumes it automatically.
+  REJECT_AT("verify",
+    "primitive P\n"
+    "  fun f[A: Any #any, B: Any box](h: Two[A, B] trn): val->A =>\n"
+    "    let x = (consume h).pair._1\n"
+    "    try\n"
+    "      x\n"
+    "    then\n"
+    "      let t: A tag = x\n"
+    "    end\n",
+    7, "can't use a consumed local or field in an expression");
+  ASSERT_TRUE(first_error_frame_has(
+    "'x' can be iso for some type arguments and val for others"));
+  ASSERT_TRUE(first_error_frame_has(
+    "If you declare it with the type val->A, returning it doesn't consume it"));
+
+  // When the left origin isn't always iso^ or trn^, EXCEPT_ISO notes still
+  // mention trn^ / trn.
+  REJECT_AT("expr",
+    "primitive P\n"
+    "  fun f[A: Any #any, B: Any box, H: Two[A, B] #any](h: H) =>\n"
+    "    iftype H <: (Two[A, B] trn | Two[A, B] ref) then\n"
+    "      let p: H^->(A, B) = (consume h).pair\n"
+    "      None\n"
+    "    end\n",
+    4, "Invalid type for field of assignment");
+  ASSERT_TRUE(first_error_frame_has(
+    "can be iso^ or trn^ for some type arguments and val for others"));
+
+  REJECT_AT("verify",
+    "primitive P\n"
+    "  fun f[A: Any #any, B: Any box, H: Two[A, B] #any](h: H): Any tag =>\n"
+    "    iftype H <: (Two[A, B] trn | Two[A, B] ref) then\n"
+    "      let x = (consume h).pair._1\n"
+    "      try\n"
+    "        x\n"
+    "      then\n"
+    "        let t: A tag = x\n"
+    "      end\n"
+    "    else\n"
+    "      None\n"
+    "    end\n",
+    8, "can't use a consumed local or field in an expression");
+  ASSERT_TRUE(first_error_frame_has(
+    "'x' can be iso or trn for some type arguments and val for others"));
+
+  // Subtyping an EXCEPT_ISO arrow (Two[A, A]) against a VARIES arrow (Cell[A])
+  // names the EXCEPT_ISO subtype in the downgrade note and lists its sibling.
+  REJECT_AT("expr",
+    "primitive P\n"
+    "  fun f[A: Any #any](\n"
+    "    h: Two[A, A] trn, u: Cell[A] trn)\n"
+    "  =>\n"
+    "    var x = (consume u).item\n"
+    "    x = (consume h).pair._1\n",
+    6, "right side must be a subtype of left side");
+  ASSERT_TRUE(first_error_frame_has(
+    "the subtype can adapt ephemeral iso^/trn^ viewpoints as val->"));
+  ASSERT_TRUE(first_error_frame_has(
+    "is an element of a tuple that also holds A"));
+
+  REJECT_AT("expr",
+    "primitive P\n"
+    "  fun f[A: Any #any, B: Any box](h: Two[A, B] trn): A val =>\n"
+    "    let x = (consume h).pair._1\n"
+    "    recover consume x end\n",
+    4, "function body isn't the result type");
+
+  REJECT_AT("expr",
+    "primitive P\n"
+    "  fun f[A: (Origin iso | Origin ref), B: Any box](\n"
+    "    h: Two[A, B] iso): Origin iso^\n"
+    "  =>\n"
+    "    let x = (consume h).pair._1\n"
+    "    recover consume x end\n",
+    6, "function body isn't the result type");
+
+  REJECT_AT("expr",
+    "primitive P\n"
+    "  fun f[A: (Origin iso | Origin ref), B: Any box](\n"
+    "    h: Two[A, B] trn): Origin iso^\n"
+    "  =>\n"
+    "    let x = (consume h).pair._1\n"
+    "    recover iso consume x end\n",
+    6, "can't recover to this capability");
+
+  // On an aliased Cell[(Boxed iso | Boxed box)] trn receiver, `fun box` calls
+  // rely on auto-recovery; returning non-sendable `this->String ref` is
+  // rejected.
+  REJECT_AT("expr",
+    "class Boxed\n"
+    "  let s: String ref = String\n"
+    "  fun box get(): this->String ref => s\n"
+    "primitive P\n"
+    "  fun f[A: (Boxed iso | Boxed box)](h: Cell[A] trn): String box =>\n"
+    "    let x = (consume h).item\n"
+    "    x.get()\n",
+    7, "receiver type is not a subtype of target type");
+  ASSERT_TRUE(first_error_frame_has(
+    "this would be possible if the arguments and return value were all "
+    "sendable"));
+
+  // Constraint equality accepts matching EXCEPT_ISO origins and distinguishes
+  // EXCEPT_ISO from ALWAYS (val->A), VARIES (T^->A with A: Any #any), and
+  // NEVER (T^->A with non-tuple A: Origin #any).
+  COMPILE_AT("verify",
+    "class G[X: Any #any*]\n"
+    "  fun m[Y: X]() => None\n"
+    "primitive P\n"
+    "  fun f[T: Origin trn, T2: Origin trn, A: Any #any, B: Any box](\n"
+    "    g: G[T^->(A, B)] box)\n"
+    "  =>\n"
+    "    g.m[T2^->(A, B)]()\n");
+
+  REJECT_AT("expr",
+    "class G[X: Any #any*]\n"
+    "  fun m[Y: X]() => None\n"
+    "primitive P\n"
+    "  fun f[T: Origin trn, A: Any #any, B: Any box](\n"
+    "    g: G[T^->(A, B)] box)\n"
+    "  =>\n"
+    "    g.m[(val->A, val->B)]()\n",
+    7, "type argument is outside its constraint");
+
+  REJECT_AT("expr",
+    "class G[X: Any #any*]\n"
+    "  fun m[Y: X]() => None\n"
+    "primitive P\n"
+    "  fun f[T: Origin trn, A: Any #any, B: Any box](\n"
+    "    g: G[T^->(A, B)] box)\n"
+    "  =>\n"
+    "    g.m[(T^->A, val->B)]()\n",
+    7, "type argument is outside its constraint");
+
+  REJECT_AT("expr",
+    "class G[X: Any #any*]\n"
+    "  fun m[Y: X]() => None\n"
+    "primitive P\n"
+    "  fun f[T: Origin trn, A: Origin #any, B: Any box](\n"
+    "    g: G[T^->(A, B)] box)\n"
+    "  =>\n"
+    "    g.m[(T^->A, val->B)]()\n",
+    7, "type argument is outside its constraint");
+
+  // Negative control: when B can be sendable (B: Any #any), downgrade is
+  // VARIES (not EXCEPT_ISO), so recover consume x end still fails.
+  REJECT_AT("expr",
+    "primitive P\n"
+    "  fun f[A: Any #any, B: Any #any](h: Two[A, B] trn): box->A =>\n"
+    "    let x = (consume h).pair._1\n"
+    "    recover consume x end\n",
+    4, "function body isn't the result type");
+}
+
+TEST_F(ViewpointDowngradeTest, CompatTypeOnSpineAliasAndUnsplitArrows)
+{
+  COMPILE_AT("expr",
+    "interface I1\n"
+    "interface I2\n"
+    "interface IBox[X]\n"
+    "type RecU is (I2 ref | IBox[RecU] val)\n"
+    "type Id[X: Any #any] is X\n"
+    "type Id2[X: Any #any] is X\n"
+    "primitive P\n"
+    "  fun f[T: Origin trn, U: Origin trn, B: Any box, C: Any #any,\n"
+    "    R: Origin #read, D: Origin tag,\n"
+    "    B1: Any #any, B2: Any #any, B3: Any #any, B4: Any #any,\n"
+    "    B5: Any #any](\n"
+    "    p_any: T^->(C, B), id_c: Id[C], id2_c: Id2[C],\n"
+    "    trn_r: U->R, id_r: Id[R], non_var: val->D,\n"
+    "    p1: T^->(Origin ref, B1), p2: T^->(Origin ref, B2),\n"
+    "    p3: T^->(Origin ref, B3), p4: T^->(Origin ref, B4),\n"
+    "    p5: T^->(Origin ref, B5),\n"
+    "    u_rec: (I1 iso | RecU), u_left: (I1 ref | I2 val),\n"
+    "    o_iso: Origin iso, o_trn: Origin trn, o_box: Origin box,\n"
+    "    o_tag: Origin tag)\n"
+    "  =>\n"
+    "    None\n");
+
+  ast_t* o_iso = type_of("o_iso");
+  ast_t* o_trn = type_of("o_trn");
+  ast_t* o_box = type_of("o_box");
+  ast_t* o_tag = type_of("o_tag");
+  ast_t* non_var = type_of("non_var");
+  ASSERT_EQ(TK_ARROW, ast_id(non_var));
+  ASSERT_FALSE(viewpoint_varies(non_var, &opt));
+
+  // Two distinct spine-alias arrows T^->Id[C] and T^->Id2[C] neither split in
+  // viewpoint_reifypair nor satisfy type_same_tree, so compatibility requires
+  // unfolding both spine aliases.
+  ast_t* plain_arrow = ast_child(type_of("p_any"));
+  ast_t* alias_arrow = ast_dup(plain_arrow);
+  ast_t* right = ast_childidx(alias_arrow, 1);
+  ast_replace(&right, ast_dup(type_of("id_c")));
+  ast_t* alias2_arrow = ast_dup(plain_arrow);
+  ast_t* right2 = ast_childidx(alias2_arrow, 1);
+  ast_replace(&right2, ast_dup(type_of("id2_c")));
+  ASSERT_EQ(VIEWPOINT_DOWNGRADE_EXCEPT_ISO,
+    viewpoint_arrow_downgrade(alias_arrow, &opt));
+  ASSERT_EQ((void*)NULL, viewpoint_reifyarrow(alias_arrow, &opt));
+  ASSERT_EQ((void*)NULL, viewpoint_reifyarrow(alias2_arrow, &opt));
+  ASSERT_TRUE(is_compat_type(alias_arrow, alias_arrow, true, &opt));
+  ASSERT_FALSE(is_compat_type(alias_arrow, alias_arrow, false, &opt));
+  ASSERT_TRUE(is_compat_type(alias_arrow, alias2_arrow, true, &opt));
+  ASSERT_FALSE(is_compat_type(alias_arrow, alias2_arrow, false, &opt));
+  ASSERT_FALSE(is_compat_type(alias_arrow, o_iso, true, &opt));
+  ASSERT_FALSE(is_compat_type(alias_arrow, o_tag, false, &opt));
+  ASSERT_TRUE(is_compat_type(non_var, alias_arrow, true, &opt));
+  ASSERT_FALSE(is_compat_type(non_var, alias_arrow, false, &opt));
+
+  ast_t* alias_aliased = alias(alias_arrow, &opt);
+  ast_t* alias2_aliased = alias(alias2_arrow, &opt);
+  ASSERT_NE((void*)NULL, alias_aliased);
+  ASSERT_NE((void*)NULL, alias2_aliased);
+  ASSERT_TRUE(is_compat_type(alias_aliased, alias_aliased, true, &opt));
+  ASSERT_TRUE(is_compat_type(alias_aliased, alias_aliased, false, &opt));
+  ASSERT_TRUE(is_compat_type(alias_aliased, alias2_aliased, true, &opt));
+  ASSERT_TRUE(is_compat_type(alias_aliased, alias2_aliased, false, &opt));
+  ASSERT_TRUE(is_compat_type(alias_aliased, o_tag, false, &opt));
+  ASSERT_FALSE(is_compat_type(alias_aliased, o_iso, true, &opt));
+  ASSERT_TRUE(is_compat_type(non_var, alias_aliased, false, &opt));
+  ASSERT_TRUE(is_compat_type(non_var, alias_aliased, true, &opt));
+
+  ast_free_unattached(alias2_aliased);
+  ast_free_unattached(alias_aliased);
+  ast_free_unattached(alias2_arrow);
+  ast_free_unattached(alias_arrow);
+
+  // A recorded-steps spine-alias arrow reduces to its modified target rather
+  // than keeping an outer ref-> arrow.
+  ast_t* rec_arrow = ast_from(type_of("id_c"), TK_ARROW);
+  ast_add(rec_arrow, ast_dup(type_of("id_c")));
+  ast_add(rec_arrow, ast_from(rec_arrow, TK_REF));
+  ast_setflag(rec_arrow, AST_FLAG_RECORDED_STEPS);
+  ASSERT_TRUE(arrow_mods_append(rec_arrow, CAP_EPH_ALIAS, rec_arrow));
+  ast_t* unfolded_rec = viewpoint_unfold_spine_aliases(rec_arrow, &opt);
+  ASSERT_NE((void*)NULL, unfolded_rec);
+  ASSERT_EQ(TK_TYPEPARAMREF, ast_id(unfolded_rec));
+  ASSERT_EQ(TK_ALIASED, type_eph(unfolded_rec));
+  ast_free_unattached(unfolded_rec);
+  ast_free_unattached(rec_arrow);
+
+  // Deferred TK_UNIONTYPE arrow (T^->(I1 iso | RecU))! opens in
+  // is_compat_type (`I1 iso !~ I2 val`).
+  ast_t* union_arrow = ast_dup(plain_arrow);
+  ast_t* u_right = ast_childidx(union_arrow, 1);
+  ast_replace(&u_right, ast_dup(type_of("u_rec")));
+  ast_t* union_aliased = alias(union_arrow, &opt);
+  ASSERT_NE((void*)NULL, union_aliased);
+  ASSERT_FALSE(is_compat_type(union_aliased, union_aliased, false, &opt));
+  ASSERT_FALSE(is_compat_type(union_arrow, union_arrow, true, &opt));
+  ast_free_unattached(union_aliased);
+  ast_free_unattached(union_arrow);
+
+  // Spine-alias nominal check: U->Id[R] (U: Origin trn, R: Origin #read)
+  // unfolds to U->R so R splits before comparing with Origin box / Origin trn
+  // (without unfolding, viewpoint_lower_in yields ephemeral Origin trn^).
+  ast_t* alias_read = ast_dup(type_of("trn_r"));
+  ast_t* r_right = ast_childidx(alias_read, 1);
+  ast_replace(&r_right, ast_dup(type_of("id_r")));
+  ASSERT_EQ((void*)NULL, viewpoint_reifyarrow(alias_read, &opt));
+  ASSERT_TRUE(is_compat_type(alias_read, o_box, false, &opt));
+  ASSERT_FALSE(is_compat_type(alias_read, o_trn, true, &opt));
+  ast_free_unattached(alias_read);
+
+  // viewpoint_split_cases_hold returns false without calling `fn` when there
+  // is no VIEWPOINT_DOWNGRADE_VARIES arrow to split.
+  auto always_true = [](ast_t*, ast_t*, const viewpoint_case_t*,
+    void*) -> bool
+  {
+    return true;
+  };
+  ASSERT_FALSE(viewpoint_split_cases_hold(plain_arrow, NULL, always_true, NULL,
+    &opt));
+  ASSERT_FALSE(viewpoint_split_cases_hold(non_var, NULL, always_true, NULL,
+    &opt));
+
+  // Chain concrete VARIES arrows with no capsets or aliases so one stays
+  // unsplit in is_compat_type (pinned below via viewpoint_split_cases_hold).
+  auto make_arrow = [](ast_t* l, ast_t* r) -> ast_t*
+  {
+    ast_t* a = ast_from(l, TK_ARROW);
+    ast_add(a, ast_dup(r));
+    ast_add(a, ast_dup(l));
+    return a;
+  };
+  ast_t* c45 = make_arrow(ast_child(type_of("p4")), ast_child(type_of("p5")));
+  ast_t* c35 = make_arrow(ast_child(type_of("p3")), c45);
+  ast_t* c25 = make_arrow(ast_child(type_of("p2")), c35);
+  ast_t* chain = make_arrow(ast_child(type_of("p1")), c25);
+  ast_free_unattached(c25);
+  ast_free_unattached(c35);
+  ast_free_unattached(c45);
+
+  ASSERT_EQ((void*)NULL, viewpoint_reifyarrow(chain, &opt));
+  ASSERT_EQ((void*)NULL, viewpoint_unfold_spine_aliases(chain, &opt));
+  ASSERT_TRUE(viewpoint_varies(chain, &opt));
+
+  auto stays_varying = [](ast_t* a, ast_t*, const viewpoint_case_t* vcase,
+    void* env) -> bool
+  {
+    return viewpoint_varies_in(a, vcase, (pass_opt_t*)env);
+  };
+  ASSERT_TRUE(viewpoint_split_cases_hold(chain, NULL, stays_varying, &opt,
+    &opt));
+
+  // Bare chain has caps {trn^, val}: val !~ iso and val !~ trn, trn^ is
+  // ephemeral, and self-compatibility holds only when allow_ephemeral is true.
+  ASSERT_FALSE(is_compat_type(chain, o_iso, true, &opt));
+  ASSERT_FALSE(is_compat_type(chain, o_trn, true, &opt));
+  ASSERT_FALSE(is_compat_type(chain, o_box, false, &opt));
+  ASSERT_TRUE(is_compat_type(chain, o_box, true, &opt));
+  ASSERT_FALSE(is_compat_type(chain, o_tag, false, &opt));
+  ASSERT_TRUE(is_compat_type(chain, chain, true, &opt));
+  ASSERT_FALSE(is_compat_type(chain, chain, false, &opt));
+  ASSERT_FALSE(is_compat_type(non_var, chain, false, &opt));
+  ASSERT_TRUE(is_compat_type(non_var, chain, true, &opt));
+
+  // Aliased (chain)! has caps {trn, val}: val !~ trn, while compatible with
+  // box, tag, non-varying val->D, and itself under !allow_ephemeral.
+  ast_t* aliased_chain = alias(chain, &opt);
+  ASSERT_NE((void*)NULL, aliased_chain);
+  ASSERT_EQ((void*)NULL, viewpoint_reifyarrow(aliased_chain, &opt));
+  ASSERT_FALSE(is_compat_type(aliased_chain, o_iso, true, &opt));
+  ASSERT_FALSE(is_compat_type(aliased_chain, o_trn, true, &opt));
+  ASSERT_TRUE(is_compat_type(aliased_chain, o_box, false, &opt));
+  ASSERT_TRUE(is_compat_type(aliased_chain, o_tag, false, &opt));
+  ASSERT_TRUE(is_compat_type(aliased_chain, aliased_chain, true, &opt));
+  ASSERT_TRUE(is_compat_type(aliased_chain, aliased_chain, false, &opt));
+  ASSERT_TRUE(is_compat_type(non_var, aliased_chain, false, &opt));
+  ASSERT_TRUE(is_compat_type(non_var, aliased_chain, true, &opt));
+  ASSERT_FALSE(is_compat_type(chain, aliased_chain, true, &opt));
+  ASSERT_FALSE(is_compat_type(aliased_chain, chain, true, &opt));
+
+  // An unsplit arrow with a left-spine TK_UNIONTYPE `(I1 ref | I2 val)`
+  // cannot take the single-member self-compatibility shortcut (`trn !~ val`).
+  ast_t* left_union = make_arrow(type_of("u_left"), chain);
+  ast_t* left_union_aliased = alias(left_union, &opt);
+  ASSERT_NE((void*)NULL, left_union_aliased);
+  ASSERT_EQ((void*)NULL, viewpoint_reifyarrow(left_union_aliased, &opt));
+  ASSERT_FALSE(viewpoint_can_open(left_union_aliased));
+  ASSERT_TRUE(viewpoint_split_cases_hold(left_union_aliased, NULL,
+    stays_varying, &opt, &opt));
+  ASSERT_FALSE(is_compat_type(left_union_aliased, left_union_aliased, false,
+    &opt));
+  ast_free_unattached(left_union_aliased);
+  ast_free_unattached(left_union);
+
+  ast_free_unattached(aliased_chain);
+  ast_free_unattached(chain);
+}
+
+TEST_F(ViewpointDowngradeTest, IsectLeafBesideNonSendableSiblingStaysVaries)
+{
+  COMPILE_AT("expr",
+    "interface I1\n"
+    "interface I2\n"
+    "type AliasUnion is (I1 iso | I1 ref)\n"
+    "type AliasParam[A: Any #any] is A\n"
+    "primitive P\n"
+    "  fun mk[T: Origin trn, U: Origin #any, B: Any box](): None ? => error\n"
+    "  fun mk[T: Origin trn, U: Origin #any, B: Any box]():\n"
+    "    T^->((U->I1 ref & U->I2 ref), B)\n"
+    "    iftype U <: (Origin iso | Origin ref) ?\n"
+    "  =>\n"
+    "    error\n"
+    "  fun f[T: Origin trn, U: Origin #any, A: Any #any, B: Any box](\n"
+    "    i1: I1 iso, au: AliasUnion, ap: AliasParam[A]): None ?\n"
+    "  =>\n"
+    "    iftype U <: (Origin iso | Origin ref) then\n"
+    "      let x = mk[T, U, B]()?._1\n"
+    "    end\n");
+
+  ast_t* isect = type_of("x");
+  ASSERT_EQ(TK_ISECTTYPE, ast_id(isect));
+  ast_t* member = ast_child(isect);
+  ASSERT_EQ(TK_ARROW, ast_id(member));
+  ASSERT_EQ(VIEWPOINT_DOWNGRADE_VARIES,
+    viewpoint_arrow_downgrade(member, &opt));
+
+  // Replace the right side with concrete I1 iso while keeping the TK_ISECTTYPE
+  // view_ctx leaf.
+  ast_t* iso_member = ast_dup(member);
+
+  if(!arrow_mods_empty(iso_member))
+    ast_remove(arrow_mods(iso_member));
+
+  ast_t* right = ast_childidx(iso_member, 1);
+  ast_replace(&right, ast_dup(type_of("i1")));
+  ASSERT_EQ(VIEWPOINT_DOWNGRADE_VARIES,
+    viewpoint_arrow_downgrade(iso_member, &opt));
+
+  token_id caps[CAP_SPLIT_MAX];
+  token_id ephs[CAP_SPLIT_MAX];
+  int count = 0;
+  ASSERT_TRUE(viewpoint_possible_caps(iso_member, caps, ephs, &count, &opt));
+
+  bool saw_val = false;
+  bool saw_iso_eph = false;
+
+  for(int i = 0; i < count; i++)
+  {
+    if((caps[i] == TK_VAL) && (ephs[i] == TK_NONE))
+      saw_val = true;
+
+    if((caps[i] == TK_ISO) && (ephs[i] == TK_EPHEMERAL))
+      saw_iso_eph = true;
+  }
+
+  ASSERT_TRUE(saw_val);
+  ASSERT_TRUE(saw_iso_eph);
+  ast_free_unattached(iso_member);
+
+  // Also test an arrow whose right side is itself a TK_ISECTTYPE leaf (absent
+  // view_ctx leaf), an alias to a compound type (VARIES), and an alias to a
+  // single type parameter (EXCEPT_ISO).
+  ast_t* direct_isect = ast_dup(member);
+
+  if(!arrow_mods_empty(direct_isect))
+    ast_remove(arrow_mods(direct_isect));
+
+  ast_t* ctx = ast_arrow_view_ctx(direct_isect);
+  ASSERT_NE((void*)NULL, ctx);
+  ast_t* leaf_slot = ast_child(ctx);
+  ASSERT_EQ(TK_ISECTTYPE, ast_id(leaf_slot));
+  ast_t* direct_right = ast_childidx(direct_isect, 1);
+  ast_replace(&direct_right, ast_dup(leaf_slot));
+  ast_replace(&leaf_slot, ast_from(ctx, TK_NONE));
+  ASSERT_EQ(VIEWPOINT_DOWNGRADE_VARIES,
+    viewpoint_arrow_downgrade(direct_isect, &opt));
+
+  ast_t* alias_union = ast_dup(direct_isect);
+  ast_t* alias_right = ast_childidx(alias_union, 1);
+  ast_replace(&alias_right, ast_dup(type_of("au")));
+  ASSERT_EQ(VIEWPOINT_DOWNGRADE_VARIES,
+    viewpoint_arrow_downgrade(alias_union, &opt));
+  ast_free_unattached(alias_union);
+
+  ast_t* alias_param = ast_dup(direct_isect);
+  ast_t* param_right = ast_childidx(alias_param, 1);
+  ast_replace(&param_right, ast_dup(type_of("ap")));
+  ASSERT_EQ(VIEWPOINT_DOWNGRADE_EXCEPT_ISO,
+    viewpoint_arrow_downgrade(alias_param, &opt));
+  ast_free_unattached(alias_param);
+  ast_free_unattached(direct_isect);
 }

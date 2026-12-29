@@ -78,7 +78,9 @@ void viewpoint_arrow_marks_fingerprint(ast_t* arrow, void (*append)(uint32_t),
 
 /**
  * How an arrow's left side adapts its right side where the left side is
- * `iso^` or `trn^`.
+ * `iso^` or `trn^`. Both VIEWPOINT_DOWNGRADE_EXCEPT_ISO and
+ * VIEWPOINT_DOWNGRADE_VARIES satisfy viewpoint_varies; only
+ * VIEWPOINT_DOWNGRADE_VARIES is split by viewpoint_every_case.
  */
 typedef enum viewpoint_downgrade_t
 {
@@ -87,6 +89,10 @@ typedef enum viewpoint_downgrade_t
 
   // As `val`, at every instantiation.
   VIEWPOINT_DOWNGRADE_ALWAYS,
+
+  // As itself when the right side is `iso` or `iso^` (not `iso!`), and as
+  // `val` otherwise.
+  VIEWPOINT_DOWNGRADE_EXCEPT_ISO,
 
   // As itself at some instantiations and as `val` at others, or the compiler
   // can't show that the answer is always the same.
@@ -100,45 +106,42 @@ typedef enum viewpoint_downgrade_t
 viewpoint_downgrade_t viewpoint_arrow_downgrade(ast_t* arrow, pass_opt_t* opt);
 
 /**
- * Rewrites a list of `(cap, eph)` pairs that a left side can have for the
- * downgrade `downgrade`. NEVER leaves the list as it is. ALWAYS replaces each
- * `iso^` and `trn^` with `val`, and removes repeated pairs. VARIES keeps them,
- * and adds `val` when the list has an `iso^` or `trn^`. The arrays have room
- * for CAP_SPLIT_MAX pairs. Returns false if the result doesn't fit.
+ * Combines left capability pairs `(l_caps, l_ephs)` with concrete right
+ * capability pairs `(r_caps, r_ephs)` (not capability sets) through `arrow`,
+ * applying `arrow`'s downgrade and whole-arrow `!`/`^` steps and skipping
+ * unreadable pairs. Appends distinct normalized result pairs to
+ * `(caps, ephs, count)` (bounded by CAP_SPLIT_MAX). Returns false if the
+ * combined pairs don't fit in CAP_SPLIT_MAX.
  */
-bool viewpoint_downgrade_left_caps(viewpoint_downgrade_t downgrade,
-  token_id* caps, token_id* ephs, int* count);
-
-/**
- * viewpoint_downgrade_left_caps with the downgrade of `arrow`, for a list of
- * the capabilities that its left side can have. A list with no `iso^` or
- * `trn^` stays as it is.
- */
-bool viewpoint_arrow_left_caps(ast_t* arrow, token_id* caps, token_id* ephs,
-  int* count, pass_opt_t* opt);
+bool viewpoint_arrow_combine_caps(ast_t* arrow,
+  const token_id* l_caps, const token_id* l_ephs, int l_count,
+  const token_id* r_caps, const token_id* r_ephs, int r_count,
+  token_id* caps, token_id* ephs, int* count, pass_opt_t* opt);
 
 /**
  * If `type`, or an element, a member or the right side of an arrow in it, is an
- * arrow whose downgrade is VIEWPOINT_DOWNGRADE_VARIES, add a frame to `errorf`
- * at `pos` that says why a binding can't have that type and which written type
- * can hold the value. Does nothing for any other type.
+ * arrow whose downgrade is VIEWPOINT_DOWNGRADE_VARIES or
+ * VIEWPOINT_DOWNGRADE_EXCEPT_ISO, add a frame to `errorf` at `pos` that says
+ * why a binding can't have that type and which written type can hold the value.
+ * Does nothing for any other type.
  */
 void viewpoint_binding_note(errorframe_t* errorf, ast_t* pos, ast_t* type,
   pass_opt_t* opt);
 
 /**
- * If `type` is an arrow whose downgrade is VIEWPOINT_DOWNGRADE_VARIES, add a
- * frame to `errorf` at `pos` that says why returning `name`, a local or
- * parameter with that type, consumes it, and which written type prevents that.
- * Does nothing for any other type.
+ * If `type` is an arrow whose downgrade is VIEWPOINT_DOWNGRADE_VARIES or
+ * VIEWPOINT_DOWNGRADE_EXCEPT_ISO, add a frame to `errorf` at `pos` that says
+ * why returning `name`, a local or parameter with that type, consumes it, and
+ * which written type prevents that. Does nothing for any other type.
  */
 void viewpoint_returned_note(errorframe_t* errorf, ast_t* pos,
   const char* name, ast_t* type, pass_opt_t* opt);
 
 /**
- * When the downgrade of `arrow` is VIEWPOINT_DOWNGRADE_VARIES and depends on
- * the tuple elements around it, add a frame to `errorf` at `pos` for the type
- * of each one. An error gets these frames once.
+ * When the downgrade of `arrow` is VIEWPOINT_DOWNGRADE_VARIES or
+ * VIEWPOINT_DOWNGRADE_EXCEPT_ISO and depends on the tuple elements around it,
+ * add a frame to `errorf` at `pos` for the type of each one. An error gets
+ * these frames once.
  */
 void viewpoint_siblings_note(errorframe_t* errorf, ast_t* pos, ast_t* arrow,
   pass_opt_t* opt);
@@ -287,14 +290,17 @@ ast_t* viewpoint_view_as(ast_t* type, ast_t* right_end, pass_opt_t* opt);
 
 /**
  * Whether the capability of `type` depends on a downgrade that varies: `type`
- * is an arrow whose downgrade is VIEWPOINT_DOWNGRADE_VARIES, or has one in a
- * side, an element or a member, or behind an alias, at any depth.
+ * is an arrow whose downgrade is VIEWPOINT_DOWNGRADE_VARIES or
+ * VIEWPOINT_DOWNGRADE_EXCEPT_ISO, or has one in a side, an element or a member,
+ * or behind an alias, at any depth.
  *
  * viewpoint_upper and viewpoint_lower give bounds of every capability such a
  * type can have. A lower bound of a type that varies can be a capability that
- * the type never has: the one of `iso` and `val` is `iso^`. So a rule that uses
- * a lower bound in place of the type itself, and not as a lower bound, needs
- * viewpoint_every_case or this check.
+ * the type never has: the one of `iso` and `val` is `iso^`.
+ * viewpoint_every_case splits only VIEWPOINT_DOWNGRADE_VARIES, not
+ * VIEWPOINT_DOWNGRADE_EXCEPT_ISO, so a rule that uses a lower bound in place of
+ * the type itself must check viewpoint_varies_in or viewpoint_one_cap_in before
+ * treating viewpoint_lower_in as a single capability.
  */
 bool viewpoint_varies(ast_t* type, pass_opt_t* opt);
 
@@ -303,10 +309,11 @@ bool viewpoint_varies(ast_t* type, pass_opt_t* opt);
  * downgrade and its `!` and `^` steps, for use where a type parameter in it no
  * longer has the constraint of an iftype. An arrow that always or never
  * downgrades no longer depends on its view context. The view context of one
- * that varies keeps only the types that can still decide it. Without `open`,
- * `arrow`, or an arrow in its right side, gets `val` for its left side if it
- * varies. An arrow in a left side can still vary. Pass `open` only if the type
- * at the right end keeps its type argument.
+ * whose downgrade is VIEWPOINT_DOWNGRADE_VARIES or
+ * VIEWPOINT_DOWNGRADE_EXCEPT_ISO keeps only the types that can still decide it.
+ * Without `open`, `arrow`, or an arrow in its right side, gets `val` for its
+ * left side if it varies. An arrow in a left side can still vary. Pass `open`
+ * only if the type at the right end keeps its type argument.
  *
  * Sets `*changed` if the left side of an arrow in it changed. The result might
  * not be a supertype of `arrow` then, because an outer viewpoint or an alias
@@ -318,15 +325,24 @@ ast_t* viewpoint_settle(ast_t* arrow, bool open, bool* changed,
   pass_opt_t* opt);
 
 /**
- * One answer, NEVER or ALWAYS, for each varying arrow in one or two types.
- * Arrows that downgrade at the same instantiations get one answer. No
- * instantiation has the answers of some cases, such as ALWAYS for a type by
- * itself and NEVER for the same type as one element of a pair.
+ * One answer, NEVER or ALWAYS, for each VIEWPOINT_DOWNGRADE_VARIES arrow in one
+ * or two types. Arrows that downgrade at the same instantiations get one
+ * answer. No instantiation has the answers of some cases, such as ALWAYS for a
+ * type by itself and NEVER for the same type as one element of a pair.
  *
- * A case leaves out an arrow inside an alias, and some arrows when there are
- * many. For those, the `_in` functions below cover both answers.
+ * A case leaves out VIEWPOINT_DOWNGRADE_EXCEPT_ISO arrows (whose downgrade is
+ * decided per right-hand capability), arrows inside an alias, and some arrows
+ * when there are many. Every iteration of a viewpoint_every_case call fixes
+ * the same set of arrows. For arrows left out, the `_in` functions below cover
+ * all remaining answers.
  */
 typedef struct viewpoint_case_t viewpoint_case_t;
+
+/**
+ * Like viewpoint_varies, evaluated inside `vcase` (which can be NULL).
+ */
+bool viewpoint_varies_in(ast_t* type, const viewpoint_case_t* vcase,
+  pass_opt_t* opt);
 
 typedef bool viewpoint_case_fn(ast_t* a, ast_t* b,
   const viewpoint_case_t* vcase, void* env);
@@ -334,11 +350,19 @@ typedef bool viewpoint_case_fn(ast_t* a, ast_t* b,
 /**
  * Whether `fn` is true in every case of `a` and `b`, except a case known to
  * have no instantiation. `fn` can be called for such a case too. Together the
- * cases cover every instantiation. `b` can be NULL. A type in which nothing
- * varies has one case.
+ * cases cover every instantiation. `b` can be NULL. A type with no
+ * VIEWPOINT_DOWNGRADE_VARIES arrow has one case.
  */
 bool viewpoint_every_case(ast_t* a, ast_t* b, viewpoint_case_fn* fn, void* env,
   pass_opt_t* opt);
+
+/**
+ * Like viewpoint_every_case, except returns true only when `a` and `b` have at
+ * least one VIEWPOINT_DOWNGRADE_VARIES arrow to split and `fn` holds in every
+ * possible case. Returns false when nothing splits or a case fails.
+ */
+bool viewpoint_split_cases_hold(ast_t* a, ast_t* b, viewpoint_case_fn* fn,
+  void* env, pass_opt_t* opt);
 
 /**
  * viewpoint_upper and viewpoint_lower for the instantiations in one case.
@@ -348,6 +372,14 @@ ast_t* viewpoint_upper_in(ast_t* type, const viewpoint_case_t* vcase,
 
 ast_t* viewpoint_lower_in(ast_t* type, const viewpoint_case_t* vcase,
   pass_opt_t* opt);
+
+/**
+ * Like viewpoint_possible_caps, evaluated inside `vcase` (which can be NULL).
+ * Linked type-parameter and view-context `this` correlation run only when
+ * `vcase` has no split arrows; otherwise this can return a superset.
+ */
+bool viewpoint_possible_caps_in(ast_t* type, const viewpoint_case_t* vcase,
+  token_id* caps, token_id* ephs, int* count, pass_opt_t* opt);
 
 /**
  * Whether `type` has one capability in `vcase`, and which.

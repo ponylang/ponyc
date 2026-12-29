@@ -393,6 +393,9 @@ static ast_t* unfold_arrow_spine_aliases(ast_t* arrow, pass_opt_t* opt)
   if(!viewpoint_can_reduce_arrow(arrow))
     return NULL;
 
+  if(viewpoint_recorded_type(arrow) != NULL)
+    return viewpoint_only_steps(arrow, opt);
+
   bool failed = false;
   ast_t* prepared = unfold_arrow_spine_lefts(arrow, &failed, opt);
 
@@ -574,52 +577,148 @@ static bool caps_have_pair_ephemeral_isolated(const token_id* caps,
   return false;
 }
 
-bool viewpoint_downgrade_left_caps(viewpoint_downgrade_t downgrade,
-  token_id* caps, token_id* ephs, int* count)
+static bool is_varying_downgrade(viewpoint_downgrade_t downgrade)
 {
-  switch(downgrade)
-  {
-    case VIEWPOINT_DOWNGRADE_NEVER:
-      return true;
-
-    case VIEWPOINT_DOWNGRADE_ALWAYS:
-    {
-      // Rewrite in place: each pair is read before any write can reach it.
-      int n = *count;
-      *count = 0;
-
-      for(int i = 0; i < n; i++)
-      {
-        token_id cap = caps[i];
-        token_id eph = ephs[i];
-        apply_eph_val_cap(true, &cap, &eph);
-
-        if(!add_cap_pair(cap, eph, caps, ephs, count))
-          return false;
-      }
-
-      return true;
-    }
-
-    case VIEWPOINT_DOWNGRADE_VARIES:
-      if(!caps_have_pair_ephemeral_isolated(caps, ephs, *count))
-        return true;
-
-      return add_cap_pair(TK_VAL, TK_NONE, caps, ephs, count);
-  }
-
-  pony_assert(0);
-  return false;
+  return (downgrade == VIEWPOINT_DOWNGRADE_VARIES) ||
+    (downgrade == VIEWPOINT_DOWNGRADE_EXCEPT_ISO);
 }
 
-bool viewpoint_arrow_left_caps(ast_t* arrow, token_id* caps, token_id* ephs,
-  int* count, pass_opt_t* opt)
+static viewpoint_downgrade_t ephemeral_arrow_downgrade(ast_t* arrow,
+  pass_opt_t* opt);
+
+// Replaces `iso^`/`trn^` with `val` only for ALWAYS; valid only for checks
+// where adding `val` for VARIES or EXCEPT_ISO cannot change the result.
+static void downgrade_always_left_caps(viewpoint_downgrade_t downgrade,
+  token_id* caps, token_id* ephs, int* count)
+{
+  if(downgrade != VIEWPOINT_DOWNGRADE_ALWAYS)
+    return;
+
+  // Rewrite in place: each pair is read before any write can reach it, and the
+  // output has at most `n` pairs so add_cap_pair cannot overflow CAP_SPLIT_MAX.
+  int n = *count;
+  pony_assert(n <= CAP_SPLIT_MAX);
+  *count = 0;
+
+  for(int i = 0; i < n; i++)
+  {
+    token_id cap = caps[i];
+    token_id eph = ephs[i];
+    apply_eph_val_cap(true, &cap, &eph);
+
+    bool ok = add_cap_pair(cap, eph, caps, ephs, count);
+    pony_assert(ok);
+    (void)ok;
+  }
+}
+
+static void arrow_always_downgrade_left_caps(ast_t* arrow, token_id* caps,
+  token_id* ephs, int* count, pass_opt_t* opt)
 {
   if(!caps_have_pair_ephemeral_isolated(caps, ephs, *count))
-    return true;
+    return;
 
-  return viewpoint_downgrade_left_caps(viewpoint_arrow_downgrade(arrow, opt),
-    caps, ephs, count);
+  downgrade_always_left_caps(viewpoint_arrow_downgrade(arrow, opt), caps, ephs,
+    count);
+}
+
+static bool add_combined_pair(ast_t* arrow, token_id lc, token_id le,
+  token_id rc, token_id re, bool apply_mods, bool skip_unreadable,
+  token_id* caps, token_id* ephs, int* count)
+{
+  if(!cap_view_upper(lc, le, &rc, &re))
+    return skip_unreadable;
+
+  // A whole-type `!` or `^` applies to each adapted capability before any
+  // caller joins them: (iso^)! is iso, which isn't below val, although iso^ is.
+  if(apply_mods)
+    arrow_mods_apply_pair(arrow, &rc, &re);
+
+  return add_cap_pair(rc, re, caps, ephs, count);
+}
+
+static bool combine_arrow_caps(ast_t* arrow, viewpoint_downgrade_t downgrade,
+  const token_id* l_caps, const token_id* l_ephs, int l_count,
+  const token_id* r_caps, const token_id* r_ephs, int r_count,
+  bool with_mods, bool skip_unreadable, token_id* caps, token_id* ephs,
+  int* count)
+{
+  bool apply_mods = with_mods && !arrow_mods_empty(arrow);
+  bool val_done = false;
+
+  for(int i = 0; i < l_count; i++)
+  {
+    token_id lc = l_caps[i];
+    token_id le = l_ephs[i];
+    bool eph_iso = pair_is_ephemeral_isolated(lc, le);
+
+    if(eph_iso && (downgrade == VIEWPOINT_DOWNGRADE_ALWAYS))
+    {
+      lc = TK_VAL;
+      le = TK_NONE;
+      eph_iso = false;
+    }
+
+    bool is_val = (lc == TK_VAL) && (le == TK_NONE);
+
+    if(is_val && val_done)
+      continue;
+
+    bool add_val = eph_iso && (downgrade == VIEWPOINT_DOWNGRADE_VARIES) &&
+      !val_done;
+
+    for(int j = 0; j < r_count; j++)
+    {
+      token_id rc = r_caps[j];
+      token_id re = r_ephs[j];
+      pony_assert(!is_cap_set(rc));
+
+      if(eph_iso && (downgrade == VIEWPOINT_DOWNGRADE_EXCEPT_ISO))
+      {
+        token_id norm_rc = rc;
+        token_id norm_re = re;
+        cap_aliasing(&norm_rc, &norm_re);
+
+        token_id eff_lc = (norm_rc == TK_ISO) ? lc : TK_VAL;
+        token_id eff_le = (norm_rc == TK_ISO) ? le : TK_NONE;
+
+        if(!add_combined_pair(arrow, eff_lc, eff_le, rc, re, apply_mods,
+          skip_unreadable, caps, ephs, count))
+          return false;
+      } else {
+        if(!add_combined_pair(arrow, lc, le, rc, re, apply_mods,
+          skip_unreadable, caps, ephs, count))
+          return false;
+
+        if(add_val)
+        {
+          if(!add_combined_pair(arrow, TK_VAL, TK_NONE, rc, re, apply_mods,
+            skip_unreadable, caps, ephs, count))
+            return false;
+        }
+      }
+    }
+
+    if(is_val || add_val)
+      val_done = true;
+  }
+
+  return true;
+}
+
+bool viewpoint_arrow_combine_caps(ast_t* arrow,
+  const token_id* l_caps, const token_id* l_ephs, int l_count,
+  const token_id* r_caps, const token_id* r_ephs, int r_count,
+  token_id* caps, token_id* ephs, int* count, pass_opt_t* opt)
+{
+  pony_assert(ast_id(arrow) == TK_ARROW);
+
+  viewpoint_downgrade_t downgrade =
+    caps_have_pair_ephemeral_isolated(l_caps, l_ephs, l_count) ?
+    ephemeral_arrow_downgrade(arrow, opt) : VIEWPOINT_DOWNGRADE_NEVER;
+
+  return combine_arrow_caps(arrow, downgrade, l_caps, l_ephs, l_count,
+    r_caps, r_ephs, r_count, true, true, caps, ephs, count);
 }
 
 static bool caps_have_ephemeral_isolated(const token_id* caps,
@@ -1125,9 +1224,10 @@ static bool arrow_left_can_pass_mutable_impl(ast_t* left,
       int count = 0;
 
       if(!viewpoint_possible_caps(left, caps, ephs, &count, opt) ||
-        (count == 0) || !viewpoint_downgrade_left_caps(downgrade, caps, ephs,
-          &count))
+        (count == 0))
         return true;
+
+      downgrade_always_left_caps(downgrade, caps, ephs, &count);
 
       for(int i = 0; i < count; i++)
       {
@@ -2484,6 +2584,40 @@ static ast_t* view_ctx_leaf(ast_t* ctx, ast_t* right)
   return (ast_id(leaf) == TK_NONE) ? right : leaf;
 }
 
+static bool leaf_is_single_type_impl(ast_t* leaf, const type_visit_t* visited)
+{
+  switch(ast_id(leaf))
+  {
+    case TK_NOMINAL:
+    case TK_TYPEPARAMREF:
+      return true;
+
+    case TK_TYPEALIASREF:
+    {
+      if(type_visit_contains_alias(visited, leaf))
+        return false;
+
+      ast_t* unfolded = typealias_unfold(leaf);
+
+      if(unfolded == NULL)
+        return false;
+
+      type_visit_t next = { leaf, visited };
+      bool ok = leaf_is_single_type_impl(unfolded, &next);
+      ast_free_unattached(unfolded);
+      return ok;
+    }
+
+    default:
+      return false;
+  }
+}
+
+static bool leaf_is_single_type(ast_t* leaf)
+{
+  return leaf_is_single_type_impl(leaf, NULL);
+}
+
 // How an `iso^` or `trn^` left side adapts `right`, whose view context is
 // `ctx`, or NULL. It adapts as `val` in two cases: the leaf of the context can
 // be a tuple with two or more non-sendable parts, or the leaf is non-sendable
@@ -2574,16 +2708,23 @@ static viewpoint_downgrade_t ctx_downgrade(ast_t* right, ast_t* ctx,
 
   bool right_may_hold_iso = caps_may_hold_iso(right_caps);
 
-  // The list for `right` answers for the leaf too when they are the same,
-  // except for an intersection, whose members are checked one by one.
+  bool single_leaf = (leaf == right) && leaf_is_single_type(leaf);
+
+  // The list for `right` answers for the leaf too when they are the same
+  // single type (not a compound type).
   if(always && !leaf_fixed)
-    always = !(((leaf == right) && (ast_id(leaf) != TK_ISECTTYPE)) ?
-      right_may_hold_iso : leaf_may_hold_iso(leaf, opt));
+    always = !(single_leaf ? right_may_hold_iso : leaf_may_hold_iso(leaf, opt));
 
   // Where the leaf is sendable, `iso^` and `val` adapt it alike unless it is an
   // iso. The same holds for the element beside a sibling, which is `right`.
   if(always || (beside_always && !right_may_hold_iso))
     return VIEWPOINT_DOWNGRADE_ALWAYS;
+
+  // Only when `leaf` is `right` and a single type does an `iso` `right`
+  // guarantee a sendable leaf (so `iso` stays `iso^` while every other
+  // capability downgrades).
+  if(single_leaf && beside_always)
+    return VIEWPOINT_DOWNGRADE_EXCEPT_ISO;
 
   return downgrade_can_matter(right_caps) ? VIEWPOINT_DOWNGRADE_VARIES :
     VIEWPOINT_DOWNGRADE_ALWAYS;
@@ -3211,7 +3352,7 @@ static ast_t* view_adapted(ast_t* l_type, ast_t* r_type, ast_t* leaf,
   } else {
     // The downgrade of a type without type parameters never varies. If it did,
     // the type would stay a viewpoint, which code generation can't handle.
-    pony_assert((d != VIEWPOINT_DOWNGRADE_VARIES) ||
+    pony_assert(!is_varying_downgrade(d) ||
       !leaf_count_is_fixed(leaf) || !leaf_count_is_fixed(own) ||
       !leaf_count_is_fixed(l_type));
 
@@ -4348,8 +4489,8 @@ static bool case_is_possible(const viewpoint_case_t* vcase, pass_opt_t* opt)
   return true;
 }
 
-// `d`, the downgrade of `arrow`, in `vcase`, which can be NULL. VARIES when the
-// arrow varies and the case doesn't fix it.
+// `d`, the downgrade of `arrow`, in `vcase`, which can be NULL. Returns `d`
+// unchanged when `d` isn't VARIES or `vcase` doesn't fix `arrow`.
 static viewpoint_downgrade_t downgrade_in_case(viewpoint_downgrade_t d,
   ast_t* arrow, const viewpoint_case_t* vcase, pass_opt_t* opt)
 {
@@ -4366,9 +4507,32 @@ static viewpoint_downgrade_t downgrade_in_case(viewpoint_downgrade_t d,
   return d;
 }
 
+static bool case_lookup_arrow(ast_t* arrow, const viewpoint_case_t* vcase,
+  viewpoint_downgrade_t* out)
+{
+  if(vcase == NULL)
+    return false;
+
+  for(int i = 0; i < vcase->count; i++)
+  {
+    if(vcase->arrow[i] == arrow)
+    {
+      *out = vcase->downgrade[i];
+      return true;
+    }
+  }
+
+  return false;
+}
+
 static viewpoint_downgrade_t case_downgrade(ast_t* arrow,
   const viewpoint_case_t* vcase, pass_opt_t* opt)
 {
+  viewpoint_downgrade_t d;
+
+  if(case_lookup_arrow(arrow, vcase, &d))
+    return d;
+
   return downgrade_in_case(viewpoint_arrow_downgrade(arrow, opt), arrow, vcase,
     opt);
 }
@@ -4382,7 +4546,7 @@ static bool varies_in(ast_t* type, const viewpoint_case_t* vcase,
   switch(ast_id(type))
   {
     case TK_ARROW:
-      if(case_downgrade(type, vcase, opt) == VIEWPOINT_DOWNGRADE_VARIES)
+      if(is_varying_downgrade(case_downgrade(type, vcase, opt)))
         return true;
       // fall-through
     case TK_TUPLETYPE:
@@ -4423,6 +4587,12 @@ static bool varies_in(ast_t* type, const viewpoint_case_t* vcase,
 bool viewpoint_varies(ast_t* type, pass_opt_t* opt)
 {
   return varies_in(type, NULL, NULL, opt);
+}
+
+bool viewpoint_varies_in(ast_t* type, const viewpoint_case_t* vcase,
+  pass_opt_t* opt)
+{
+  return varies_in(type, vcase, NULL, opt);
 }
 
 // Replace the view context of `arrow` with what it says while the types in it
@@ -4468,7 +4638,8 @@ static ast_t* settle_arrows(ast_t* arrow, bool open, bool* rebuilt,
 
   AST_GET_CHILDREN(arrow, left, right);
   viewpoint_downgrade_t d = viewpoint_arrow_downgrade(arrow, opt);
-  bool closes = (d == VIEWPOINT_DOWNGRADE_VARIES) && !open;
+  bool varies = is_varying_downgrade(d);
+  bool closes = varies && !open;
   bool changed = closes || (d == VIEWPOINT_DOWNGRADE_ALWAYS);
   ast_t* l = closes ? ast_from(left, TK_VAL) :
     settle_arrows(left, true, &changed, opt);
@@ -4491,7 +4662,7 @@ static ast_t* settle_arrows(ast_t* arrow, bool open, bool* rebuilt,
 
   ast_t* ctx = ast_arrow_view_ctx(result);
 
-  if(d == VIEWPOINT_DOWNGRADE_VARIES)
+  if(varies)
     settle_ctx(result, opt);
   else if((d == VIEWPOINT_DOWNGRADE_NEVER) && (ctx != NULL))
     ast_remove(ctx);
@@ -4521,9 +4692,9 @@ ast_t* viewpoint_settle(ast_t* arrow, bool open, bool* changed,
   return settle_arrows(arrow, open, changed, opt);
 }
 
-// Add each varying arrow in `type` to `vcase`, except one with the same
-// downgrade as an arrow already in it. Leaves out an arrow inside an alias, and
-// one that doesn't fit. A bound covers both answers of an arrow left out.
+// Add each VIEWPOINT_DOWNGRADE_VARIES arrow in `type` to `vcase`, except one
+// with the same downgrade as an arrow already in it. Leaves out EXCEPT_ISO
+// arrows, arrows inside an alias, and arrows that don't fit.
 static void collect_varying(ast_t* type, viewpoint_case_t* vcase,
   pass_opt_t* opt)
 {
@@ -4555,8 +4726,8 @@ static void collect_varying(ast_t* type, viewpoint_case_t* vcase,
   }
 }
 
-bool viewpoint_every_case(ast_t* a, ast_t* b, viewpoint_case_fn* fn, void* env,
-  pass_opt_t* opt)
+static bool every_case_impl(ast_t* a, ast_t* b, viewpoint_case_fn* fn,
+  void* env, bool require_split, pass_opt_t* opt)
 {
   viewpoint_case_t vcase;
   memset(&vcase, 0, sizeof(viewpoint_case_t));
@@ -4564,6 +4735,9 @@ bool viewpoint_every_case(ast_t* a, ast_t* b, viewpoint_case_fn* fn, void* env,
 
   if(b != NULL)
     collect_varying(b, &vcase, opt);
+
+  if(require_split && (vcase.count == 0))
+    return false;
 
   for(int bits = 0; bits < (1 << vcase.count); bits++)
   {
@@ -4577,6 +4751,18 @@ bool viewpoint_every_case(ast_t* a, ast_t* b, viewpoint_case_fn* fn, void* env,
   }
 
   return true;
+}
+
+bool viewpoint_every_case(ast_t* a, ast_t* b, viewpoint_case_fn* fn, void* env,
+  pass_opt_t* opt)
+{
+  return every_case_impl(a, b, fn, env, false, opt);
+}
+
+bool viewpoint_split_cases_hold(ast_t* a, ast_t* b, viewpoint_case_fn* fn,
+  void* env, pass_opt_t* opt)
+{
+  return every_case_impl(a, b, fn, env, true, opt);
 }
 
 static ast_t* join_target(ast_t* arrow, const token_id* caps,
@@ -6939,7 +7125,10 @@ static bool arrow_possible_caps(ast_t* arrow, token_id this_cap,
       r_caps, r_ephs, &r_count, split_budget, cache, opt))
     return false;
 
-  if(caps_have_pair_ephemeral_isolated(l_caps, l_ephs, l_count))
+  viewpoint_downgrade_t downgrade = VIEWPOINT_DOWNGRADE_NEVER;
+
+  if(caps_have_pair_ephemeral_isolated(l_caps, l_ephs, l_count) &&
+    !case_lookup_arrow(arrow, vcase, &downgrade))
   {
     // The downgrade needs every capability of the right side, also when
     // this_cap, `start`, the case or an unreadable left side give fewer here,
@@ -6966,42 +7155,12 @@ static bool arrow_possible_caps(ast_t* arrow, token_id this_cap,
     // nested viewpoint takes time exponential in the number of levels.
     viewpoint_downgrade_t d = ctx_downgrade(right, ast_arrow_view_ctx(arrow),
       all ? &listed : NULL, opt);
-
-    if(!viewpoint_downgrade_left_caps(downgrade_in_case(d, arrow, vcase, opt),
-      l_caps, l_ephs, &l_count))
-      return false;
+    downgrade = downgrade_in_case(d, arrow, vcase, opt);
   }
 
-  for(int i = 0; i < l_count; i++)
-  {
-    token_id lc = l_caps[i];
-    token_id le = l_ephs[i];
-
-    for(int j = 0; j < r_count; j++)
-    {
-      token_id cap = r_caps[j];
-      token_id eph = r_ephs[j];
-
-      if(!cap_view_upper(lc, le, &cap, &eph))
-      {
-        if(mode == POSSIBLE_CAPS_SKIP_UNREADABLE)
-          continue;
-
-        return false;
-      }
-
-      // A whole-type `!` or `^` applies to each adapted capability before any
-      // caller joins them: (iso^)! is iso, which isn't below val, although
-      // iso^ is.
-      if(with_mods)
-        arrow_mods_apply_pair(arrow, &cap, &eph);
-
-      if(!add_cap_pair(cap, eph, caps, ephs, count))
-        return false;
-    }
-  }
-
-  return true;
+  return combine_arrow_caps(arrow, downgrade, l_caps, l_ephs, l_count,
+    r_caps, r_ephs, r_count, with_mods,
+    mode == POSSIBLE_CAPS_SKIP_UNREADABLE, caps, ephs, count);
 }
 
 // `ref`, a type parameter reference, or a copy of it that refers to the type
@@ -7387,7 +7546,7 @@ static ast_t* copy_varying_arrow(ast_t* type, pass_opt_t* opt)
   switch(ast_id(type))
   {
     case TK_ARROW:
-      if(viewpoint_arrow_downgrade(type, opt) == VIEWPOINT_DOWNGRADE_VARIES)
+      if(is_varying_downgrade(viewpoint_arrow_downgrade(type, opt)))
         return ast_dup(type);
 
       // In iso->T^->A, it is T^->A that varies.
@@ -7472,12 +7631,18 @@ void viewpoint_binding_note(errorframe_t* errorf, ast_t* pos, ast_t* type,
   if(!arrow_mods_empty(arrow))
     ast_remove(arrow_mods(arrow));
 
+  viewpoint_downgrade_t d = viewpoint_arrow_downgrade(arrow, opt);
+  bool all_eph = false;
+  viewpoint_left_is_ephemeral_isolated(ast_child(arrow), &all_eph, opt);
+  const char* kept = ((d == VIEWPOINT_DOWNGRADE_EXCEPT_ISO) && all_eph) ?
+    "iso^" : "iso^ or trn^";
   ast_t* written = written_view(arrow, TK_VAL);
   ast_error_frame(errorf, pos,
-    "%s can be iso^ or trn^ for some type arguments and val for others. A "
-    "binding can't have a type that can be iso^ or trn^. The type %s fits the "
-    "value for every type argument",
-    ast_print_type(arrow, opt->strtab), written_view_text(written, opt));
+    "%s can be %s for some type arguments and val for others. A binding can't "
+    "have a type that can be %s. The type %s fits the value for every type "
+    "argument",
+    ast_print_type(arrow, opt->strtab), kept, kept,
+    written_view_text(written, opt));
   ast_free_unattached(written);
   ast_free_unattached(arrow);
 }
@@ -7485,14 +7650,22 @@ void viewpoint_binding_note(errorframe_t* errorf, ast_t* pos, ast_t* type,
 void viewpoint_returned_note(errorframe_t* errorf, ast_t* pos,
   const char* name, ast_t* type, pass_opt_t* opt)
 {
-  if((ast_id(type) != TK_ARROW) ||
-    (viewpoint_arrow_downgrade(type, opt) != VIEWPOINT_DOWNGRADE_VARIES))
+  if(ast_id(type) != TK_ARROW)
     return;
 
+  viewpoint_downgrade_t d = viewpoint_arrow_downgrade(type, opt);
+
+  if(!is_varying_downgrade(d))
+    return;
+
+  bool all_eph = false;
+  viewpoint_left_is_ephemeral_isolated(ast_child(type), &all_eph, opt);
+  const char* kept = ((d == VIEWPOINT_DOWNGRADE_EXCEPT_ISO) && all_eph) ?
+    "iso" : "iso or trn";
   ast_t* written = written_view(type, TK_VAL);
   ast_error_frame(errorf, pos,
-    "'%s' can be iso or trn for some type arguments and val for others. If you "
-    "declare it with the type %s, returning it doesn't consume it", name,
+    "'%s' can be %s for some type arguments and val for others. If you declare "
+    "it with the type %s, returning it doesn't consume it", name, kept,
     written_view_text(written, opt));
   ast_free_unattached(written);
 }
@@ -7522,7 +7695,7 @@ void viewpoint_siblings_note(errorframe_t* errorf, ast_t* pos, ast_t* arrow,
   ast_t* ctx = ast_arrow_view_ctx(arrow);
 
   if((errorf == NULL) || (ctx == NULL) ||
-    (viewpoint_arrow_downgrade(arrow, opt) != VIEWPOINT_DOWNGRADE_VARIES))
+    !is_varying_downgrade(viewpoint_arrow_downgrade(arrow, opt)))
     return;
 
   if(has_note(errorf, siblings_note_text))
@@ -7666,6 +7839,13 @@ void viewpoint_alias_note(errorframe_t* errorf, ast_t* sub, ast_t* super,
   ast_free_unattached(bare);
 }
 
+bool viewpoint_possible_caps_in(ast_t* type, const viewpoint_case_t* vcase,
+  token_id* caps, token_id* ephs, int* count, pass_opt_t* opt)
+{
+  return possible_caps_impl(type, TK_CAP_READ, NULL, true, POSSIBLE_CAPS_EXACT,
+    vcase, caps, ephs, count, opt);
+}
+
 bool viewpoint_one_cap_in(ast_t* type, const viewpoint_case_t* vcase,
   token_id* cap, token_id* eph, pass_opt_t* opt)
 {
@@ -7673,8 +7853,8 @@ bool viewpoint_one_cap_in(ast_t* type, const viewpoint_case_t* vcase,
   token_id ephs[CAP_SPLIT_MAX];
   int count = 0;
 
-  if(!possible_caps_impl(type, TK_CAP_READ, NULL, true, POSSIBLE_CAPS_EXACT,
-    vcase, caps, ephs, &count, opt) || (count == 0))
+  if(!viewpoint_possible_caps_in(type, vcase, caps, ephs, &count, opt) ||
+    (count == 0))
     return false;
 
   // Two names for one capability, such as val and val^, are one.
@@ -7936,9 +8116,10 @@ bool viewpoint_arrow_takes_whole_eph(ast_t* arrow, cap_eph_op_t op,
   token_id ephs[CAP_SPLIT_MAX];
   int count = 0;
 
-  if(!declared_caps(left, caps, ephs, &count, opt) ||
-    !viewpoint_arrow_left_caps(arrow, caps, ephs, &count, opt))
+  if(!declared_caps(left, caps, ephs, &count, opt))
     return true;
+
+  arrow_always_downgrade_left_caps(arrow, caps, ephs, &count, opt);
 
   for(int i = 0; i < count; i++)
   {

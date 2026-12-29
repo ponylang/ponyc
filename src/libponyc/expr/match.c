@@ -2248,33 +2248,11 @@ static bool readable_possible_caps(ast_t* type, token_id* caps,
       int r_count = 0;
 
       if(!readable_possible_caps(left, l_caps, l_ephs, &l_count, opt) ||
-        !readable_possible_caps(right, r_caps, r_ephs, &r_count, opt) ||
-        !viewpoint_arrow_left_caps(type, l_caps, l_ephs, &l_count, opt))
+        !readable_possible_caps(right, r_caps, r_ephs, &r_count, opt))
         return false;
 
-      for(int i = 0; i < l_count; i++)
-      {
-        token_id lc = l_caps[i];
-        token_id le = l_ephs[i];
-
-        for(int j = 0; j < r_count; j++)
-        {
-          token_id cap = r_caps[j];
-          token_id eph = r_ephs[j];
-
-          if(!cap_view_upper(lc, le, &cap, &eph))
-            continue;
-
-          // A whole-type `!` or `^` applies to each adapted capability.
-          if(!arrow_mods_empty(type))
-            arrow_mods_apply_pair(type, &cap, &eph);
-
-          if(!add_cap_pair(cap, eph, caps, ephs, count))
-            return false;
-        }
-      }
-
-      return true;
+      return viewpoint_arrow_combine_caps(type, l_caps, l_ephs, l_count,
+        r_caps, r_ephs, r_count, caps, ephs, count, opt);
     }
 
     default:
