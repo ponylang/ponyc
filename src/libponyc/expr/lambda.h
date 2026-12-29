@@ -114,9 +114,11 @@ bool expr_lambda(pass_opt_t* opt, ast_t** astp);
 
 bool expr_object(pass_opt_t* opt, ast_t** astp);
 
-/** Returns whether the object literal `literal` declares a behaviour, which
- * makes it an actor. An actor literal's field initialisers run in its
- * constructors, not where the literal is written.
+/** Returns whether the object literal `literal` declares or inherits a
+ * behaviour, which makes it an actor. An actor literal's field initialisers
+ * run in its constructors, not where the literal is written. Call at or after
+ * PASS_REFER, once named traits, interfaces and type aliases have finished
+ * PASS_TRAITS.
  */
 bool object_literal_is_actor(ast_t* literal);
 

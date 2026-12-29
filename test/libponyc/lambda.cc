@@ -19339,3 +19339,262 @@ TEST_F(LambdaTest, PrimitiveThisNeverRefInLambdaTypesAndSubtype)
     TEST_ERRORS_1(tc.src, tc.err);
   }
 }
+
+
+TEST_F(LambdaTest, ObjectLiteralInheritingBehaviourLiftsToActor)
+{
+  const char* other =
+    "trait CrossPkgBe\n"
+    "  be ping() => None\n";
+
+  const char* src =
+    "use other = \"other\"\n"
+    "trait WithBe\n"
+    "  be bar() => None\n"
+    "trait SubBe is WithBe\n"
+    "trait OtherTrait\n"
+    "  fun tag ok(): U32 => 1\n"
+    "interface IWithBe\n"
+    "  be bar()\n"
+    "interface IWithDefaultBe\n"
+    "  be bar() => None\n"
+    "trait TwoBe\n"
+    "  be bar() => None\n"
+    "  be baz() => None\n"
+    "trait GuardedBe[A: Any val]\n"
+    "  be bar() => None\n"
+    "  be bar() iftype A <: U8 => None\n"
+    "trait GuardedFun[A: Any val]\n"
+    "  fun tag bar() => None\n"
+    "  fun tag bar() iftype A <: U8 => None\n"
+    "type BeAlias is WithBe\n"
+    "type IdAlias[X] is X\n"
+    "class Holder\n"
+    "  var n: U32 = 0\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let a1: WithBe tag = object is WithBe end\n"
+    "    a1.bar()\n"
+    "    let a2: WithBe tag = object is WithBe\n"
+    "      var x: U32 = 1\n"
+    "    end\n"
+    "    a2.bar()\n"
+    "    let a3: WithBe tag = object tag is WithBe end\n"
+    "    a3.bar()\n"
+    "    let a4: WithBe tag = object is SubBe end\n"
+    "    a4.bar()\n"
+    "    let a5: WithBe tag = object is BeAlias end\n"
+    "    a5.bar()\n"
+    "    let a6: WithBe tag = object is IdAlias[WithBe] end\n"
+    "    a6.bar()\n"
+    "    let a7: (WithBe tag & OtherTrait tag) =\n"
+    "      object is (WithBe & OtherTrait) end\n"
+    "    a7.bar()\n"
+    "    let a8: other.CrossPkgBe tag = object is other.CrossPkgBe end\n"
+    "    a8.ping()\n"
+    "    let outer_v: U32 = 42\n"
+    "    let iso_h: Holder iso = recover Holder end\n"
+    "    let a9: WithBe tag = object is WithBe\n"
+    "      let v: U32 = outer_v\n"
+    "      let h: Holder iso = consume iso_h\n"
+    "      let l: {(): U32} = {(): U32 => if true then return 1 end; 0}\n"
+    "      let m: Any = object\n"
+    "        fun g(): U32 => if true then return 1 end; 0\n"
+    "      end\n"
+    "    end\n"
+    "    a9.bar()\n"
+    "    let a10: IWithDefaultBe tag = object is IWithDefaultBe end\n"
+    "    a10.bar()\n"
+    "    let a11: TwoBe tag = object is TwoBe\n"
+    "      fun tag bar() => None\n"
+    "    end\n"
+    "    a11.baz()\n"
+    "    let p1: WithBe val = object val is WithBe\n"
+    "      fun tag bar() => None\n"
+    "    end\n"
+    "    p1.bar()\n"
+    "    let p2: IWithBe val = object val is IWithBe\n"
+    "      fun tag bar() => None\n"
+    "    end\n"
+    "    p2.bar()\n"
+    "    let p4: GuardedBe[U16] val = object val is GuardedBe[U16]\n"
+    "      fun tag bar() => None\n"
+    "    end\n"
+    "    p4.bar()\n"
+    "    let p5: GuardedBe[U8] val = object val is GuardedBe[U8]\n"
+    "      fun tag bar() => None\n"
+    "    end\n"
+    "    p5.bar()\n"
+    "    check_group[U16]()\n"
+    "    let f = {(): U32 =>\n"
+    "      let o = object\n"
+    "        let x: U32 = (if true then return 1 end; 0)\n"
+    "      end\n"
+    "      0\n"
+    "    }\n"
+    "    f()\n"
+    "    let bare_ret = object\n"
+    "      let x: U32 = (if false then return end; 0)\n"
+    "    end\n"
+    "  fun check_group[B: Any val]() =>\n"
+    "    let a_grp: GuardedBe[B] tag = object is GuardedBe[B] end\n"
+    "    a_grp.bar()\n"
+    "    let p_fun: GuardedFun[B] val = object val is GuardedFun[B] end\n"
+    "    p_fun.bar()\n"
+    "    let p3: GuardedBe[B] val = object val is GuardedBe[B]\n"
+    "      fun tag bar() => None\n"
+    "      fun tag bar() iftype B <: U8 => None\n"
+    "    end\n"
+    "    p3.bar()\n";
+
+  add_module("other", other);
+  DO(test_compile(src, "ir"));
+
+  const struct
+  {
+    const char* name;
+    const char* src;
+    const char* err;
+    const char* err2;
+  } bad_cases[] = {
+    {"non_tag_cap_on_inherited_be",
+      "trait WithBe\n"
+      "  be bar() => None\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    let o = object ref is WithBe end\n",
+      "object literals with behaviours are actors and so must have tag "
+      "capability", NULL},
+    {"return_in_inherited_be_actor_field_init",
+      "trait WithBe\n"
+      "  be bar() => None\n"
+      "class C\n"
+      "  fun f(): U32 =>\n"
+      "    let o = object is WithBe\n"
+      "      let x: U32 = (return 1)\n"
+      "    end\n"
+      "    0\n",
+      "return must occur in a method body", NULL},
+    {"return_in_lambda_capture_in_inherited_be_actor_field_init",
+      "trait WithBe\n"
+      "  be bar() => None\n"
+      "class C\n"
+      "  fun f(): U32 =>\n"
+      "    let o = object is WithBe\n"
+      "      let l: Any = {()(x: U32 = (return 1)) => None}\n"
+      "    end\n"
+      "    0\n",
+      "return must occur in a method body", NULL},
+    {"return_in_nested_non_actor_in_inherited_be_actor_field_init",
+      "trait WithBe\n"
+      "  be bar() => None\n"
+      "class C\n"
+      "  fun f(): U32 =>\n"
+      "    let o = object is WithBe\n"
+      "      let inner: Any = object\n"
+      "        let x: U32 = (return 1)\n"
+      "      end\n"
+      "    end\n"
+      "    0\n",
+      "return must occur in a method body", NULL},
+    {"return_value_in_non_actor_field_init_in_ctor",
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    let o = object\n"
+      "      let x: U32 = (return 1)\n"
+      "    end\n",
+      "A return in a constructor or a behaviour can't return a value", NULL},
+    {"return_value_in_nested_non_actor_field_init_in_be",
+      "actor Main\n"
+      "  new create(env: Env) => None\n"
+      "  be go() =>\n"
+      "    let o = object\n"
+      "      let inner: Any = object\n"
+      "        let x: U32 = (return 1)\n"
+      "      end\n"
+      "    end\n",
+      "A return in a constructor or a behaviour can't return a value", NULL},
+    {"break_in_inherited_be_actor_field_init",
+      "trait WithBe\n"
+      "  be bar() => None\n"
+      "class C\n"
+      "  fun f() =>\n"
+      "    while true do\n"
+      "      let o = object is WithBe\n"
+      "        let x: U32 = (break)\n"
+      "      end\n"
+      "    end\n",
+      "must be in a loop", NULL},
+    {"unguarded_fun_tag_only_still_inherits_guarded_be",
+      "trait GuardedBe[A: Any val]\n"
+      "  be bar() => None\n"
+      "  be bar() iftype A <: U8 => None\n"
+      "class C[B: Any val]\n"
+      "  fun f() =>\n"
+      "    let o = object val is GuardedBe[B]\n"
+      "      fun tag bar() => None\n"
+      "    end\n",
+      "cannot add a behaviour (bar) to a primitive", NULL},
+    {"partial_override_of_two_behaviours_still_lifts",
+      "trait TwoBe\n"
+      "  be bar() => None\n"
+      "  be baz() => None\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    let o = object val is TwoBe\n"
+      "      fun tag bar() => None\n"
+      "    end\n",
+      "object literals with behaviours are actors and so must have tag "
+      "capability", NULL},
+    {"return_in_nested_actor_in_inherited_be_actor_field_init",
+      "trait WithBe\n"
+      "  be bar() => None\n"
+      "class C\n"
+      "  fun f(): U32 =>\n"
+      "    let o = object is WithBe\n"
+      "      let inner: Any tag = object is WithBe\n"
+      "        let x: U32 = (return 1)\n"
+      "      end\n"
+      "    end\n"
+      "    0\n",
+      "return must occur in a method body", NULL},
+    {"non_sendable_capture_in_inherited_be_actor_field_init",
+      "trait WithBe\n"
+      "  be bar() => None\n"
+      "class Holder\n"
+      "  var n: U32 = 0\n"
+      "class C\n"
+      "  fun f() =>\n"
+      "    let h: Holder ref = Holder\n"
+      "    let o = object is WithBe\n"
+      "      let captured: Holder ref = h\n"
+      "    end\n",
+      "this parameter must be sendable", NULL},
+    {"omitted_cap_fun_does_not_prevent_actor_lifting",
+      "trait WithBe\n"
+      "  be bar() => None\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    let o = object val is WithBe\n"
+      "      fun bar() => None\n"
+      "    end\n",
+      "object literals with behaviours are actors and so must have tag "
+      "capability",
+      "type does not implement its provides list"},
+  };
+
+  for(const auto& tc : bad_cases)
+  {
+    SCOPED_TRACE(tc.name);
+    TearDown();
+    SetUp();
+    if(tc.err2 != NULL)
+    {
+      TEST_ERRORS_2(tc.src, tc.err, tc.err2);
+    }
+    else
+    {
+      TEST_ERRORS_1(tc.src, tc.err);
+    }
+  }
+}

@@ -8,10 +8,10 @@
 PONY_EXTERN_C_BEGIN
 
 /**
- * Marks the seq with its own scope that the scope pass wraps around a field
- * initialiser of a non-actor object literal, or a lambda's capture value. The
- * refer pass also puts it on the seq of an actor literal's consuming capture
- * (CONSUMING_CAPTURE_ANNOTATION in expr/lambda.h).
+ * Marks the seq with its own scope wrapped around a lambda's capture value
+ * (in PASS_SCOPE), a non-actor object literal's field initialiser (via
+ * scope_object_field_inits in PASS_REFER), or an actor literal's consuming
+ * capture (CONSUMING_CAPTURE_ANNOTATION in expr/lambda.h).
  */
 #define FIELD_INIT_ANNOTATION "ponyint_field_init"
 
@@ -74,6 +74,13 @@ bool scope_ends_locals(pass_opt_t* opt, ast_t* ast);
  * a default argument or a repeat condition.
  */
 bool scope_is_subexpr_scope(pass_opt_t* opt, ast_t* ast);
+
+/**
+ * Scope the field initialisers of a non-actor object literal and check for
+ * name clashes against its declared members. Call at or after PASS_REFER,
+ * once provides types are resolved and `ast` is known not to be an actor.
+ */
+bool scope_object_field_inits(pass_opt_t* opt, ast_t* ast);
 
 /**
 * Import a module, either with a qualifying name or by merging it into the

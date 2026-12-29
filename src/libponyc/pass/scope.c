@@ -1001,8 +1001,8 @@ static ast_result_t scope_iftype_guard_or(pass_opt_t* opt, ast_t* ast)
 // visible only in that sub-expression", design/PONY_LANGUAGE_DESIGN.md). A
 // lambda's capture value is a field initialiser of the lambda's literal, so
 // the same holds. It runs where the literal is written, so the scope is inside
-// the enclosing scope. For an object literal, the later passes run on the
-// initialiser when the refer pass reaches the literal (refer_object). A
+// the enclosing scope. For an object literal, the scope and refer passes run
+// on the initialiser when the refer pass reaches the literal (refer_object). A
 // capture value goes through the passes with the rest of the lambda. An actor
 // literal's field initialisers run in the actor's constructors instead, as a
 // named actor's do.
@@ -1176,8 +1176,9 @@ static bool check_duplicate_literal_names(pass_opt_t* opt, ast_t* list)
 }
 
 // Check initialiser locals against syntactically visible literal members
-// during PASS_SCOPE so clashes report before PASS_REFER can fail on a
-// self-reference. expr/lambda.c (expr_object) runs
+// before PASS_REFER visits the initialisers (during PASS_SCOPE for lambdas
+// and at the start of refer_object for non-actor object literals) so clashes
+// report before a self-reference fails. expr/lambda.c (expr_object) runs
 // pass/traits.c (check_entity_shadowing) after the anonymous type completes
 // PASS_TRAITS to check against inherited methods, implicit captures, and
 // primitive eq/ne.
@@ -1272,42 +1273,33 @@ static ast_result_t scope_lambda(pass_opt_t* opt, ast_t* ast)
   return r;
 }
 
-static ast_result_t scope_object(pass_opt_t* opt, ast_t* ast)
+bool scope_object_field_inits(pass_opt_t* opt, ast_t* ast)
 {
+  pony_assert(ast_id(ast) == TK_OBJECT);
   ast_t* members = ast_childidx(ast, 2);
-  ast_result_t r = AST_OK;
+  bool ok = true;
 
-  // An actor literal's field initialisers are scoped in the actor's
-  // constructors.
-  bool is_actor = object_literal_is_actor(ast);
-
-  if(!is_actor)
+  for(ast_t* p = ast_child(members); p != NULL; p = ast_sibling(p))
   {
-    for(ast_t* p = ast_child(members); p != NULL; p = ast_sibling(p))
+    switch(ast_id(p))
     {
-      switch(ast_id(p))
+      case TK_FVAR:
+      case TK_FLET:
+      case TK_EMBED:
       {
-        case TK_FVAR:
-        case TK_FLET:
-        case TK_EMBED:
-        {
-          if(!scope_field_init(opt, ast_childidx(p, 2), false))
-            r = AST_ERROR;
+        if(!scope_field_init(opt, ast_childidx(p, 2), false))
+          ok = false;
 
-          break;
-        }
-
-        default: {}
+        break;
       }
+
+      default: {}
     }
   }
 
   if(!ast_has_annotation(ast, PARTIAL_APP_ANNOTATION, opt->strtab) &&
     !ast_has_annotation(ast, LAMBDA_OBJECT_ANNOTATION, opt->strtab))
   {
-    if(!check_duplicate_literal_names(opt, members))
-      r = AST_ERROR;
-
     for(ast_t* p = ast_child(members); p != NULL; p = ast_sibling(p))
     {
       switch(ast_id(p))
@@ -1320,7 +1312,7 @@ static ast_result_t scope_object(pass_opt_t* opt, ast_t* ast)
 
           if(ast_has_annotation(init, FIELD_INIT_ANNOTATION, opt->strtab) &&
             !check_init_declared_clashes(opt, init, ast))
-            r = AST_ERROR;
+            ok = false;
 
           break;
         }
@@ -1328,6 +1320,44 @@ static ast_result_t scope_object(pass_opt_t* opt, ast_t* ast)
         default: {}
       }
     }
+  }
+
+  return ok;
+}
+
+static bool object_literal_declares_be(ast_t* literal)
+{
+  ast_t* members = ast_childidx(literal, 2);
+
+  for(ast_t* m = ast_child(members); m != NULL; m = ast_sibling(m))
+  {
+    if(ast_id(m) == TK_BE)
+      return true;
+  }
+
+  return false;
+}
+
+static ast_result_t scope_object(pass_opt_t* opt, ast_t* ast)
+{
+  ast_t* members = ast_childidx(ast, 2);
+  ast_result_t r = AST_OK;
+
+  if(!ast_has_annotation(ast, PARTIAL_APP_ANNOTATION, opt->strtab) &&
+    !ast_has_annotation(ast, LAMBDA_OBJECT_ANNOTATION, opt->strtab))
+  {
+    if(!check_duplicate_literal_names(opt, members))
+      r = AST_ERROR;
+  }
+
+  // Without a provides list, actor status is determined solely by direct
+  // behaviours, so non-actor field initialisers can be scoped in PASS_SCOPE.
+  // Otherwise defer to refer_object once inherited behaviours are resolved.
+  if((ast_id(ast_childidx(ast, 1)) == TK_NONE) &&
+    !object_literal_declares_be(ast))
+  {
+    if(!scope_object_field_inits(opt, ast))
+      r = AST_ERROR;
   }
 
   return r;
