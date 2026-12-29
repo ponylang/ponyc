@@ -80,6 +80,15 @@ bool visit_value_patterns(ast_t* pattern, value_pattern_fn_t visit, void* arg);
 bool case_expr_matches_type_alone(pass_opt_t* opt, ast_t* case_expr);
 
 /**
+ * Whether a case expression is a capture, `_`, a Bool literal, a primitive
+ * whose eq compares identity, or a tuple of those. Such a case takes only
+ * values of its type. It can leave out some of them: if eq doesn't take the
+ * primitive, the case takes none. For any other expression, this returns false,
+ * even if it takes only values of its type.
+ */
+bool case_expr_takes_only_type(pass_opt_t* opt, ast_t* case_expr);
+
+/**
  * The values of a match type, or of a pattern, that no case so far takes.
  * Capabilities don't count, as in a runtime type check.
  */
@@ -117,11 +126,12 @@ void match_left_free(match_left_t* left);
 /**
  * Removes the values that `the_case` always takes. Call it for each case that
  * can match. A case with a guard removes nothing, and neither does one whose
- * pattern doesn't match on type alone: see case_expr_matches_type_alone.
- * `expr_type` is the reified type of the case expression.
+ * pattern doesn't match on type alone: see case_expr_matches_type_alone. For a
+ * primitive, that depends on the two types, which are as in
+ * match_left_pattern_type.
  */
 void match_left_take(match_left_t* left, ast_t* the_case, ast_t* expr_type,
-  pass_opt_t* opt);
+  ast_t* pattern_type, pass_opt_t* opt);
 
 /**
  * The type of the values of the match type that are left, as a union. It has no
@@ -136,7 +146,8 @@ ast_t* match_left_type(match_left_t* left, pass_opt_t* opt);
  * The type of the values that the pattern `case_expr` can match and that no
  * case so far takes, as a union, like match_left_type. A primitive that matches
  * on type alone has its own type, with the capability with which its eq takes
- * it.
+ * it. If its eq compares identity, but never takes it, the pattern matches no
+ * value, and the union has no members.
  *
  * Sets `*match_type` to the type to compare it with: what match_left_type
  * gives, without the values whose Bool isn't the pattern's literal. The

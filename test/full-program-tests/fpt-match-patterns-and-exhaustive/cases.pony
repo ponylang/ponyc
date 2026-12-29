@@ -1480,3 +1480,66 @@ primitive MP35Run
     match consume x
     | let _: T => "matched"
     else "no match" end
+
+class MP36X
+class MP36G[A]
+type MP36N is (U8 | U16)
+
+primitive MP36P
+  // The cases before the one for G must need more work than MAX_MATCH_WORK in
+  // src/libponyc/expr/match.c. With fewer elements in the tuple they don't. For
+  // A = MP36G[MP36X] val, the case for G never matches.
+  fun f[A, M: Any val](
+    x: ((A | None), M, M, M, M, M, M, M, M, M, M, M, M, M, M, M, M, M, M, M, M,
+      M, M, (Bool | None))): String
+  =>
+    match x
+    | (_, let a: U8, let b: U8, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _,
+      _, _, _, _, _) => "0"
+    | (_, _, _, let a: U8, let b: U8, _, _, _, _, _, _, _, _, _, _, _, _, _, _,
+      _, _, _, _, _) => "1"
+    | (_, _, _, _, _, let a: U8, let b: U8, _, _, _, _, _, _, _, _, _, _, _, _,
+      _, _, _, _, _) => "2"
+    | (_, _, _, _, _, _, _, let a: U8, let b: U8, _, _, _, _, _, _, _, _, _, _,
+      _, _, _, _, _) => "3"
+    | (_, _, _, _, _, _, _, _, _, let a: U8, let b: U8, _, _, _, _, _, _, _, _,
+      _, _, _, _, _) => "4"
+    | (_, _, _, _, _, _, _, _, _, _, _, let a: U8, let b: U8, _, _, _, _, _, _,
+      _, _, _, _, _) => "5"
+    | (_, _, _, _, _, _, _, _, _, _, _, _, _, let a: U8, let b: U8, _, _, _, _,
+      _, _, _, _, _) => "6"
+    | (_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, let a: U8, let b: U8, _, _,
+      _, _, _, _, _) => "7"
+    | (_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, let a: U8, let b: U8,
+      _, _, _, _, _) => "8"
+    | (_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, let a: U8,
+      let b: U8, _, _, _) => "9"
+    | (_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, let a: U8,
+      let b: U8, _) => "10"
+    | (let g: MP36G[MP36X] ref, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _,
+      _, _, _, _, _, _, _) => "G"
+    | (_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _,
+      let b: Bool) => "bool"
+    | (_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _,
+      None) => "none"
+    end
+
+primitive MP36Run
+  fun apply(out: _SyncOut) =>
+    let name = "denied-capture-after-too-many-combinations"
+    let n: U16 = 1
+    let u: U8 = 1
+    out.push(name, MP36P.f[MP36G[MP36X] val, MP36N]((MP36G[MP36X], n, n, n, n,
+      n, n, n, n, n, n, n, n, n, n, n, n, n, n, n, n, n, n, true)))
+    out.push(name, MP36P.f[MP36G[MP36X] val, MP36N]((MP36G[MP36X], n, n, n, n,
+      n, n, n, n, n, n, n, n, n, n, n, n, n, n, n, n, n, n, None)))
+    out.push(name, MP36P.f[MP36G[MP36X] val, MP36N]((None, n, n, n, n, n, n, n,
+      n, n, n, n, n, n, n, n, n, n, n, n, n, n, n, false)))
+    out.push(name, MP36P.f[MP36G[MP36X] val, MP36N]((MP36G[MP36X], u, u, n, n,
+      n, n, n, n, n, n, n, n, n, n, n, n, n, n, n, n, n, n, None)))
+    out.push(name, MP36P.f[MP36G[MP36X] val, MP36N]((MP36G[MP36X], n, n, n, n,
+      n, n, n, n, n, n, n, n, n, n, n, n, n, n, n, n, u, u, None)))
+    out.push(name, MP36P.f[MP36G[MP36X] ref, MP36N]((MP36G[MP36X], n, n, n, n,
+      n, n, n, n, n, n, n, n, n, n, n, n, n, n, n, n, n, n, None)))
+    out.push(name, MP36P.f[MP36G[MP36X] ref, MP36N]((None, n, n, n, n, n, n, n,
+      n, n, n, n, n, n, n, n, n, n, n, n, n, n, n, None)))

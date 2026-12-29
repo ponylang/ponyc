@@ -1843,6 +1843,8 @@ A type argument can also give `eq` a parameter that isn't safe for the primitive
 
 A case with a primitive takes the primitive only if the primitive's `eq` accepts it. If the `eq` takes another type, the case never matched the primitive, but `ponyc` let you leave out the `else`. Now the primitive goes to the `else`. Without an `else`, the value of the `match` can be `None`, so a method that returns it may no longer compile. A `match \exhaustive\` that relies on such a case is an error.
 
+For a generic primitive, whether `eq` takes the primitive can depend on the type argument. With `primitive K[A: Any val]` and `fun eq(that: A)`, the `eq` of `K[Any val]` takes a `K[Any val]`, but the `eq` of `K[U8]` takes a `U8` and not a `K[U8]`. So in a method with its own type parameter `A`, a case with `K[A]` doesn't count, even if your program only calls the method with `Any val`. A case with `K[Any val]` still counts.
+
 Match on the type instead of the value:
 
 ```pony

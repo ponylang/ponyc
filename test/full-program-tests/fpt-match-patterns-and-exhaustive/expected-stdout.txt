@@ -154,3 +154,10 @@ typeparam-that-can-be-tuple-out-of-any-iso: unconstrained, tuple: no match
 typeparam-that-can-be-tuple-out-of-any-iso: send, tuple: no match
 typeparam-that-can-be-tuple-out-of-any-iso: union operand, tuple: matched
 typeparam-that-can-be-tuple-out-of-any-iso: union operand, class: no match
+denied-capture-after-too-many-combinations: bool
+denied-capture-after-too-many-combinations: none
+denied-capture-after-too-many-combinations: bool
+denied-capture-after-too-many-combinations: 0
+denied-capture-after-too-many-combinations: 10
+denied-capture-after-too-many-combinations: G
+denied-capture-after-too-many-combinations: none

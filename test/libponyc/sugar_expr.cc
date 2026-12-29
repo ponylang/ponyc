@@ -4040,6 +4040,111 @@ TEST_F(SugarExprTest, MatchExhaustivePrimitiveWhoseEqDoesNotTakeIt)
 }
 
 
+TEST_F(SugarExprTest, MatchExhaustivePrimitiveWhoseEqDependsOnATypeArgument)
+{
+  // K's case takes each K[A] only if K's eq takes K[A] for each type argument.
+  struct
+  {
+    const char* constraint;
+    const char* eq_param;
+    bool exhaustive;
+  } cases[] = {
+    {"Any val", "A", false},
+    {"Any val", "(A | None)", false},
+    {"Any val", "(D ref | A)", false},
+    {"Any val", "OrNone[A]", false},
+    {"Any box", "A", false},
+    {"Any tag", "A", false},
+    {"Any #share", "A", false},
+    {"T val", "A", false},
+    {"(K[A] | None)", "A", false},
+    {"Any val", "K[A]", true},
+    {"Any val", "Any val", true},
+    {"Any val", "(A | K[A])", true},
+    {"Any val", "(T val | A)", true},
+    {"Any val", "OrNone[K[A]]", true},
+    {"D #read", "A->T box", true},
+    {"D #read", "A->T tag", true}};
+
+  struct { const char* operand; const char* cases; } matches[] = {
+    {"K[A]", "| K[A] => None"},
+    {"(K[A], Bool)", "| (K[A], true) => None | (K[A], false) => None"},
+    {"(Bool, (K[A], U8))", "| (_, (K[A], _)) => None"}};
+
+  for(auto& c : cases)
+  for(auto& m : matches)
+  for(bool specialized : {false, true})
+  {
+    std::string eq = std::string("  fun eq(that: ") + c.eq_param + "): Bool ";
+    std::string src =
+      "trait T\n"
+      "class D\n"
+      "type OrNone[A: Any val] is (A | None)\n"
+      "primitive K[A: " + std::string(c.constraint) + "] is T\n" +
+      (specialized ? eq + "iftype A <: Any val => this is that\n" : "") +
+      eq + "=> this is that\n"
+      "  fun ne(that: " + c.eq_param + "): Bool => true\n"
+      "primitive Test\n"
+      "  fun f[A: " + c.constraint + "](x: " + m.operand + ") =>\n"
+      "    match \\exhaustive\\ x\n"
+      "    " + m.cases + "\n"
+      "    end\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+
+    if(c.exhaustive)
+    {
+      DO(test_compile(src.c_str(), "expr"));
+    } else {
+      TEST_ERRORS_1(src.c_str(),
+        "match marked \\exhaustive\\ is not exhaustive");
+    }
+  }
+}
+
+
+TEST_F(SugarExprTest, MatchExhaustivePrimitiveWithAnotherCapability)
+{
+  // A K tag isn't a T box, but the value that the match passes to eq is.
+  const char* src =
+    "trait T\n"
+    "primitive K is T\n"
+    "  fun tag eq(that: T box): Bool => this is that\n"
+    "  fun tag ne(that: T box): Bool => not eq(that)\n"
+    "primitive Test\n"
+    "  fun f(x: K box, k: K tag) =>\n"
+    "    match \\exhaustive\\ x\n"
+    "    | k => None\n"
+    "    end\n";
+
+  TEST_COMPILE(src);
+}
+
+
+TEST_F(SugarExprTest, MatchExhaustivePrimitiveWhoseTraitHasTheEq)
+{
+  const char* src =
+    "trait val Eq[T: Any val]\n"
+    "  fun eq(that: T): Bool => this is that\n"
+    "  fun ne(that: T): Bool => true\n"
+    "primitive Own[A: Any val] is Eq[Own[A]]\n"
+    "primitive Other[A: Any val] is Eq[A]\n"
+    "primitive Test\n"
+    "  fun own[A: Any val](x: Own[A]) =>\n"
+    "    match \\exhaustive\\ x\n"
+    "    | Own[A] => None\n"
+    "    end\n"
+    "  fun other[A: Any val](x: Other[A]) =>\n"
+    "    match \\exhaustive\\ x\n"
+    "    | Other[A] => None\n"
+    "    end\n";
+
+  TEST_ERRORS_1(src, "match marked \\exhaustive\\ is not exhaustive");
+  DO(check_error_at(0, 12, 5));
+}
+
+
 TEST_F(SugarExprTest, MatchExhaustivePrimitiveWithSpecializedEq)
 {
   const char* src =
