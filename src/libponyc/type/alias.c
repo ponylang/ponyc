@@ -313,11 +313,16 @@ static bool typeparam_is_unsatisfiable(ast_t* ref, pass_opt_t* opt)
   if(def == NULL)
     return false;
 
-  if(guard_component_unsatisfiable(def, opt))
-    return true;
+  ast_t* root = typeparam_root(def);
 
-  if(def == typeparam_root(def))
-    return false;
+  if(root != NULL)
+  {
+    capset_status_t status = CAPSET_DECIDED;
+    capset_t cs = guard_constraint_exact_capset(root, opt, false, &status);
+
+    if((status == CAPSET_DECIDED) && (cs == CAPSET_NONE))
+      return true;
+  }
 
   ast_t* con = ast_childidx(def, 1);
   return (con != NULL) && (ast_id(con) != TK_NONE) &&
