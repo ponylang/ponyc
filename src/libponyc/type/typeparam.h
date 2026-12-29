@@ -179,37 +179,39 @@ ast_t* typeparam_parent(ast_t* def);
 // supertype: an iftype on `A <: Bar` gives `Bar` for `A`. For a `B: A` it gives
 // `Bar` too: a type parameter whose constraint is a narrowed one, or has one as
 // a member of a union or an intersection, also through an alias, becomes that
-// constraint with the supertype in place of the narrowed one. `B` stays if the
-// condition has a `!` or a `^` on its left and a type parameter as its right
-// side or as a member of that, or if the result is a `B` or a union with one. A
-// nominal type in the supertype gets the narrowing's capability (a capability
-// set is made concrete: `#read` gives `box`, other sets give `tag`); a type
-// parameter in it keeps its own start capability and gets the narrowing's
-// recorded capability changes and `!` or `^`, as reification writes it. An
-// iftype on `A^ <: B` limits an `A` that isn't consumed only to a `B!`, so `B`
-// gets a `!` before those changes, except where a `val` views it. A type alias
-// in that supertype is written as what it stands for. If that supertype breaks
-// a constraint, or doesn't limit the values, as in an iftype on `A <: #share`,
-// the narrowing becomes typeparam_parent of it. So does each narrowing in a
-// union that would get a struct or a bare type in it. Inside a type argument, a
-// narrowing becomes typeparam_parent of it, because the type argument is part
-// of the runtime type. On the left of an arrow it does too, unless nothing can
-// be read through that type outside the branch. Then an `Any` with the
-// capability that the narrowing has in the branch takes its place. When the
-// right side of an arrow becomes a union or an intersection, the arrow's
-// viewpoint applies to each member. A type alias at the top level is written as
-// what it stands for. A nominal type whose rewritten type arguments break its
-// definition's constraints becomes what its class provides. For example, with
-// `class Inc[X: (U8 | None)] is Show`, an `Inc[A]` becomes `Show`. An arrow
-// that names one of the narrowings gets the ephemeral downgrade that holds in
-// the branch (viewpoint_settle). It can still vary if its right end is a type
-// parameter that isn't written as a supertype. If the result doesn't cover
-// every value of the arrow, the arrow becomes `box->T` for the type T at its
-// right end, or else its upper bound in the branch. NULL if that leaves nothing
-// valid, or if a type inside a type argument breaks its constraint, because
-// then no type outside the branch describes the value. NULL also if the type is
-// over a limit, and then `*too_large` is a text that says which limit.
-// `too_large` can be NULL.
+// constraint with the supertype in place of the narrowed one. With a `!` or a
+// `^` on the left of the condition, a type parameter on the right is replaced
+// by its constraint first. `B` stays if the condition then has no type that
+// limits the value, or if the result is a `B` or a union with one. A nominal
+// type in the supertype gets the least capability that covers each one that a
+// value of that type can have in the branch, going by the condition and the
+// constraints. If no type argument meets the condition, it gets the one that
+// covers all of `A`. A type parameter in it keeps its own start capability and
+// gets the narrowing's recorded capability changes and `!` or `^`, as
+// reification writes it. An iftype on `A^ <: B` limits an `A` that isn't
+// consumed only to a `B!`, so `B` gets a `!` before those changes, except where
+// a `val` views it. A type alias in that supertype is written as what it stands
+// for. If that supertype breaks a constraint, or doesn't limit the values, as
+// in an iftype on `A <: #share`, the narrowing becomes typeparam_parent of it.
+// So does each narrowing in a union that would get a struct or a bare type in
+// it. Inside a type argument, a narrowing becomes typeparam_parent of it,
+// because the type argument is part of the runtime type. On the left of an
+// arrow it does too, unless nothing can be read through that type outside the
+// branch. Then an `Any` with the capability that the narrowing has in the
+// branch takes its place. When the right side of an arrow becomes a union or an
+// intersection, the arrow's viewpoint applies to each member. A type alias at
+// the top level is written as what it stands for. A nominal type whose
+// rewritten type arguments break its definition's constraints becomes what its
+// class provides. For example, with `class Inc[X: (U8 | None)] is Show`, an
+// `Inc[A]` becomes `Show`. An arrow that names one of the narrowings gets the
+// ephemeral downgrade that holds in the branch (viewpoint_settle). It can still
+// vary if its right end is a type parameter that isn't written as a supertype.
+// If the result doesn't cover every value of the arrow, the arrow becomes
+// `box->T` for the type T at its right end, or else its upper bound in the
+// branch. NULL if that leaves nothing valid, or if a type inside a type
+// argument breaks its constraint, because then no type outside the branch
+// describes the value. NULL also if the type is over a limit, and then
+// `*too_large` is a text that says which limit. `too_large` can be NULL.
 ast_t* typeparam_write_outside(ast_t* type, ast_t* owner,
   const char** too_large, pass_opt_t* opt);
 

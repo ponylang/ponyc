@@ -14757,8 +14757,7 @@ TEST_F(IftypeTest, DependentTypeParamWithTypeArgLeavesAsItself)
 }
 
 
-// Types for values of a type parameter `B` whose constraint names `A`, which an
-// `iftype` narrows.
+// Types for values that leave an `iftype`.
 static const char* const leaving_types =
   "interface Foo\n"
   "  fun mark() => None\n"
@@ -14803,7 +14802,7 @@ TEST_F(IftypeTest, DependentTypeParamLeavesTheBranchWithConditionType)
     {"A: Any #any, B: A", "A <: C box", "B", "C box"},
     {"A: Any #any, B: A!", "A <: C iso", "B", "C tag"},
     {"A: Any #share, B: A", "A! <: C val", "B", "C val"},
-    {"A: Any #any, B: A", "A! <: C box", "B", "C tag"},
+    {"A: Any #any, B: A", "A! <: C box", "B", "C box"},
     {"A: Any #any, E: Any #any, B: A!", "A <: E", "B", "E!"},
     {"A: Any #any, E: Any #any, B: A", "A <: E", "B", "E!"},
     {"A: Any #share, E: Any #share, B: A", "A <: E", "B", "E"},
@@ -14837,6 +14836,41 @@ TEST_F(IftypeTest, DependentTypeParamLeavesTheBranchWithConditionType)
     {"A: Any ref, B: A", "A <: S1 ref", "B", "S1 ref"},
     {"A: Any #share, B: (A & Foo val)", "A <: #share", "B", "Foo val"},
 
+    // More than one capability of A meets the condition. The type is still one
+    // type, which matters for a struct.
+    {"A: Any #any, B: A", "A! <: C #read", "B", "C box"},
+    {"A: Any #any, B: A", "A! <: C tag", "B", "C tag"},
+    {"A: Any #any, B: A", "A! <: S1 box", "B", "S1 box"},
+    {"A: Any #any, B: A", "A! <: S1 #read", "B", "S1 box"},
+    {"A: Any #any, B: A", "A! <: (C box | K tag)", "B", "(C box | K tag)"},
+
+    // With `A! <: E` and `A^ <: E`, E can have another capability than A. So
+    // the constraint of E takes the place of E.
+    {"A: Any #share, E: Any #share, B: A", "A! <: E", "B", "Any tag"},
+    {"A: Any #any, E: Any #any, B: A",
+      "A! <: (E | None)", "B", "(Any tag | None)"},
+    {"A: Any #any, E: Any #any, B: A",
+      "A! <: (E & Foo #any)", "B", "Foo tag"},
+    {"A: Any #any, E: Any #any, B: A",
+      "A! <: Opt[E]", "B", "(Any tag | None)"},
+    {"A: Any #any, E: Any #any, B: A", "A^ <: E", "B", "Any tag"},
+    {"A: Any #any, E: C #share, B: A", "A! <: E", "B", "C tag"},
+    {"A: Any #any, E: C #share, B: A",
+      "A! <: (E | K val)", "B", "(C tag | K val)"},
+    {"A: Any #any, E: C #share, D: A, B: D", "A! <: E", "B", "C tag"},
+    {"A: Any #any, E: C val, B: A!", "A! <: E", "B", "C val"},
+    {"A: Any #any, E: E2, E2: C val, B: A!", "A! <: E", "B", "C val"},
+    {"A: Any #any, E: (C val | K tag), B: A",
+      "A! <: E", "B", "(C val | K tag)"},
+    {"A: Any #any, E: C iso, B: A", "A^ <: E", "B", "C tag"},
+    {"A: Any #any, E: C box, B: A", "A! <: E", "B", "C box"},
+    {"A: C #any, B: A", "A! <: B", "B", "C tag"},
+
+    // An E without a constraint says nothing.
+    {"A: Any #any, E, B: A", "A! <: (E & Foo #any)", "B", "Foo tag"},
+    {"A: Any #any, E, B: A", "A! <: ((E & C val) | K val)", "B",
+      "(C val | K val)"},
+
     // In the branch, the `A` in the constraint of `B` or `D` adds nothing to
     // the other type there.
     {"A: Any val, B: (A | Foo val)", "A <: Foo val", "B", "Foo val"},
@@ -14858,8 +14892,6 @@ TEST_F(IftypeTest, DependentTypeParamLeavesTheBranchWithConditionType)
     // in the condition, if the condition doesn't limit the values, if the type
     // outside would be that type parameter or a union with it, if the supertype
     // can't be written, or if a constraint names `A` only in a type argument.
-    // That's also so for `A! <: E` and `A^ <: E`, where E can have another
-    // capability than A.
     {"A: Any #share, B: A", "B <: C val", "A", "A"},
     {"A: Any #share, B: A", "A <: (#share | Foo)", "B", "B"},
     {"A: Any #share, B: A", "A <: #share", "B", "B"},
@@ -14875,11 +14907,9 @@ TEST_F(IftypeTest, DependentTypeParamLeavesTheBranchWithConditionType)
     {"A: Any val, B: A!", "A <: B", "B", "B"},
     {"A: Any val, B: A!", "A <: (B | None)", "B", "B"},
     {"A: Any #share, B: Bag[A] #share", "A <: C val", "B", "B"},
-    {"A: Any #share, E: Any #share, B: A", "A! <: E", "B", "B"},
-    {"A: Any #any, E: Any #any, B: A", "A! <: (E | None)", "B", "B!"},
-    {"A: Any #any, E: Any #any, B: A", "A! <: (E & Foo #any)", "B", "B!"},
-    {"A: Any #any, E: Any #any, B: A", "A! <: Opt[E]", "B", "B!"},
-    {"A: Any #any, E: Any #any, B: A", "A^ <: E", "B", "B!"},
+    {"A: Any #any, E: #share, B: A", "A! <: E", "B", "B!"},
+    {"A: Any #any, E, B: A", "A! <: (E | C val)", "B", "B!"},
+    {"A: Any #any, E, B: A", "A! <: (E | None)", "B", "B!"},
     {"A: Any #any, E: S1 ref, F: S1 ref", "A <: ((E & F) | C ref)", "A", "A!"},
     {"A: Any #any, E: S1 ref, F: S1 ref, B: A",
       "A <: ((E & F) | C ref)", "B", "B!"}
@@ -14897,6 +14927,434 @@ TEST_F(IftypeTest, DependentTypeParamLeavesTheBranchWithConditionType)
     TearDown();
     SetUp();
     TEST_COMPILE(src.c_str());
+  }
+}
+
+
+// Each type in the condition keeps its own capability outside the branch.
+TEST_F(IftypeTest, TypesLeaveTheBranchWithTheirOwnCapabilities)
+{
+  // `value` uses `v`, which has the type `type`.
+  struct
+  {
+    const char* typeparams;
+    const char* condition;
+    const char* type;
+    const char* value;
+    const char* outside;
+  } const rows[] =
+  {
+    {"A: (C trn | K val)", "A <: (C trn | K val)", "A", "consume v",
+      "(C trn | K val)"},
+    {"A: (C trn | K val)", "A <: (C trn | K val)", "A", "v",
+      "(C box | K val)"},
+    {"A: Any #any", "A <: (C iso | K ref)", "A", "consume v",
+      "(C iso | K ref)"},
+    {"A: Any #any", "A <: (C iso | K ref)", "A", "v", "(C tag | K ref)"},
+    {"A: Any #any", "A <: (C #read | K #share)", "A", "v", "(C box | K tag)"},
+    {"A: Any #any", "A <: (C trn | (K val | String box))", "A", "v",
+      "(C box | K val | String box)"},
+    {"A: Any #any", "A <: Al[C trn]", "A", "v", "(C box | K val)"},
+    {"A: Any #any, E: C val", "A <: (E | K trn)", "A", "consume v",
+      "(E | K trn)"},
+    {"A: Foo trn, B: (A | K val)", "A <: C trn", "B", "consume v",
+      "(C trn | K val)"},
+
+    // Two members with the same class.
+    {"A: Any #any", "A <: (C trn | C val)", "A", "v", "(C box | C val)"},
+    {"A: Any #any", "A <: (C ref | C val)", "A", "v", "(C ref | C val)"},
+    {"A: Any #any, B: A", "A! <: (C ref | C val)", "B", "v",
+      "(C ref | C val)"},
+
+    // One member has each capability that the other one has.
+    {"A: Any #any", "A <: (C ref | C #read)", "A", "v", "C box"},
+    {"A: Any #any", "A <: (C #read | C ref)", "A", "v", "C box"},
+
+    // The constraint of `A` leaves only some capabilities for each type.
+    {"A: (C trn | K val)", "A <: C #any", "A", "consume v", "C trn"},
+    {"A: (C trn | K val)", "A <: K #any", "A", "v", "K val"},
+    {"A: (C trn | K val)", "A <: (C #any | K #any)", "A", "consume v",
+      "(C trn | K val)"},
+
+    {"A: ((C trn | K val) & Any #any)", "A <: (C #any | K #any)", "A", "v",
+      "(C box | K val)"},
+    {"A: Al[C trn]", "A <: (C #any | K #any)", "A", "v", "(C box | K val)"},
+    {"E: C trn, A: (E | K val)", "A <: (C #any | K #any)", "A", "v",
+      "(C box | K val)"},
+    {"A: (Bag[C] ref | Bag[K] val)", "A <: (Bag[C] #any | Bag[K] #any)", "A",
+      "v", "(Bag[C] ref | Bag[K] val)"},
+
+    // Here it leaves none for one of the types. So a `match` on the value can't
+    // have a case for that type.
+    {"A: (C trn | K val)", "A <: (C val | K val)", "A", "v", "K val"},
+    {"A: (C trn | K val)", "A <: (String #any | K #any)", "A", "v", "K val"},
+
+    // One type with two capabilities in the constraint stays two types.
+    {"A: (C ref | C val)", "A <: C #any", "A", "v", "(C ref | C val)"},
+    {"A: (C ref | C val), B: A", "A <: C #any", "B", "v", "(C ref | C val)"},
+    {"D: (C ref | C val), A: D", "A <: C #read", "A", "v", "(C ref | C val)"},
+    {"A: (C ref | C val)", "A <: C #share", "A", "v", "C val"},
+    {"A: Any #any, E: (C ref | C val | K box)", "A! <: (E & (C #any | K #any))",
+      "A", "v", "(C ref | C val | K box)"},
+    {"A: Any #any, E: (C ref | C val | K box), B: A",
+      "A! <: (E & (C #any | K #any))", "B", "v", "(C ref | C val | K box)"},
+
+    // A C is a Foo, but it can have a capability here that a Foo can't.
+    {"A: Any #any", "A <: (Foo #read | C ref)", "A", "v", "(Foo box | C ref)"},
+    {"A: Any #any", "A <: (C ref | Foo #read)", "A", "v", "(C ref | Foo box)"},
+
+    // The `!` rules out the C.
+    {"A: Any #any", "A! <: (C trn | K val)", "A", "v", "K val"},
+    {"A: Any #any, B: A", "A! <: (C trn | K val)", "B", "v", "K val"},
+
+    // The same through another type parameter.
+    {"D: (C trn | K val), A: D", "A <: (C #any | K #any)", "A", "consume v",
+      "(C trn | K val)"},
+    {"D: (C trn | K val), A: D!", "A <: (C #any | K #any)", "A", "v",
+      "(C box | K val)"},
+    {"A: (C trn | K val), B: A", "A <: (C #any | K #any)", "B", "consume v",
+      "(C trn | K val)"},
+    {"A: (C trn | K val), B: A", "A <: C #any", "B", "consume v", "C trn"},
+    {"A: (C trn | K val), B: A!", "A <: (C #any | K #any)", "B", "v",
+      "(C box | K val)"},
+    {"A: (C trn | K val), B: (A & Any #any)", "A <: (C #any | K #any)", "B",
+      "consume v", "(C trn | K val)"},
+    {"A: (C trn | K val), D: A, B: D", "A <: (C #any | K #any)", "B",
+      "consume v", "(C trn | K val)"},
+    {"A: (C trn | K val), B: A", "A! <: (C #any | K #any)", "B", "consume v",
+      "(C trn | K val)"},
+
+    // The constraint of a type parameter in the condition.
+    {"A: Any #any, E: (C trn | K val)", "A <: (E & C #any)", "A", "consume v",
+      "C trn"},
+    {"A: Any #any, E: (C trn | K val)", "A <: (E & (C #any | K #any))", "A",
+      "consume v", "(C trn | K val)"},
+    {"A: Any #any, E: (C box | K val)", "A! <: (E & (C #any | K #any))", "A",
+      "consume v", "(C box | K val)"},
+    {"A: Any #any, E: Foo #any, F: C val", "A <: ((E & F) | K trn)", "A",
+      "consume v", "(C val | K trn)"},
+    {"A: Any #any, E: Foo trn", "A <: ((E & Bar #any) | K val)", "A",
+      "consume v", "((Foo trn & Bar trn) | K val)"},
+    {"A: Any #any, E: (Foo #any | K #any), F: (C val | K trn)", "A <: (E & F)",
+      "A", "consume v", "(C val | K trn)"},
+    {"A: Any #any, E: C trn, B: A", "A! <: E!", "B", "consume v", "C box"},
+
+    // A trn or a box of A meets a `C box` with the `!`.
+    {"A: Any #any, B: (A & (C trn | K val))", "A! <: (C box | K val)", "B",
+      "consume v", "(C trn | K val)"},
+    {"A: Any #any, E: C box, B: (A & (C trn | K val))", "A! <: (E | K val)",
+      "B", "consume v", "(C trn | K val)"},
+    {"A: (C trn | K val)", "A! <: (C box | K val)", "A", "consume v",
+      "(C trn | K val)"},
+
+    // No type argument meets the condition.
+    {"A: Any #share", "A <: C trn", "A", "v", "C tag"},
+    {"A: K val", "A <: C trn", "A", "v", "C val"},
+
+    // An `&` in the condition takes capabilities away from each type.
+    {"A: Any #any", "A <: ((C trn | K val) & #send)", "A", "consume v",
+      "K val"},
+    {"A: Any #any", "A <: ((C #read | K #any) & #send)", "A", "consume v",
+      "(C val | K tag)"},
+    {"A: Any #any", "A <: ((C trn | K val) & (C #any | K #any))", "A",
+      "consume v", "(C trn | K val)"},
+    {"A: Any #any", "A <: ((C #read | K #any) & (C #send | K #share))", "A",
+      "consume v", "(C val | K tag)"},
+    {"A: Any #any", "A <: ((C trn | K val) & (Foo val | K #any))", "A",
+      "consume v", "K val"},
+    {"A: Any #any", "A <: ((Foo trn | K val) & (Bar #any | K #any))", "A",
+      "consume v", "((Foo trn & Bar trn) | K val)"},
+    {"A: Any #any", "A <: (C ref | (K #read & #share))", "A", "v",
+      "(C ref | K val)"},
+    {"A: Any #any", "A! <: (C #any & #read)", "A", "consume v", "C box"},
+    {"A: Any #any, B: A", "A! <: (C #any & #read)", "B", "v", "C box"},
+
+    // `K box` stands for a K trn too, before the `!`. The two types with a C
+    // stay apart, as for a value of type A.
+    {"A: Any #any, B: A", "A! <: (C ref | C val | K box)", "B", "v",
+      "(C ref | C val | K box)"},
+    {"A: Any #any, E: (C ref | C val | K box), B: A", "A! <: E", "B", "v",
+      "(C ref | C val | K box)"},
+    {"A: Any #any, E: #read, B: A", "A! <: (E & C #any)", "B", "v", "C box"},
+    {"A: Any #any", "A <: (C #any & (#read | K #any))", "A", "v", "C box"},
+
+    // The condition is about `A^`. A value that isn't consumed is a plain `C
+    // iso` or `C trn`, and it still counts as a C.
+    {"A: (C iso | K val), E: (C #any* | K #any*)",
+      "A^ <: (E & (C #any* | K #any*))", "A", "v", "(C tag | K val)"},
+    {"A: (C trn | K val), E: (C #any* | K #any*)",
+      "A^ <: (E & (C #any* | K #any*))", "A", "v", "(C box | K val)"},
+
+    // The constraint of A counts for the types in the constraint of E too.
+    {"A: (C trn | K val), E: (C #any | K #any), F: (C #any | K #any)",
+      "A <: (E & F)", "A", "consume v", "(C trn | K val)"},
+    {"A: (C #send | K box), E: (K #any | C val), F: (K #share | Foo #share)",
+      "A <: (E & F)", "A", "v", "C val"},
+    {"A: (C trn | K val), E: (C box | K val)",
+      "A! <: (E & (C #any | K #any))", "A", "consume v", "(C trn | K val)"},
+    {"A: Any #any, E: (C trn | K val), F: (C val | K trn)",
+      "A <: ((E & F) | String val)", "A", "v", "String val"},
+
+    // An iso^ or a trn^ isn't in the constraint of a plain `C trn`.
+    {"A: Any #any, E: (C trn | K box)", "A^ <: (E & (C #any | K #any))", "A",
+      "v", "K box"},
+
+    // Neither type parameter limits anything.
+    {"A: Any #any, E, F, B: A", "A! <: (E & F)", "B", "v", "B!"},
+
+    // Constraints that only name each other.
+    {"A: E, E: A", "A <: (C #any | K #any)", "A", "v", "(C tag | K tag)"},
+    {"A: Any #any, E: F, F: E, B: A", "A! <: E", "B", "v", "B!"},
+    {"A: Any #any, E: F, F: E, B: A", "A! <: (E & C #any)", "B", "v", "C tag"},
+
+    // Each capability of the `#read` is still the same type for a `B: A!`.
+    {"A: Any #any, B: A!", "A! <: C #read", "B", "v", "C box"},
+    {"A: Any #any, B: A!", "A! <: S1 #read", "B", "v", "S1 box"},
+    {"A: Any #any, E: C #read, B: A!", "A! <: E", "B", "v", "C box"},
+    {"A: Any #any, B: (A! & Foo #any)", "A! <: C #read", "B", "v", "C box"},
+    {"A: Any #any, B: (A! | None)", "A! <: C #read", "B", "v",
+      "(C box | None)"},
+
+    // An Any can be a struct.
+    {"A: S1 #read", "A <: (Any ref | K val)", "A", "v", "Any ref"},
+
+    {"A: Any #any", "A! <: (C box | K val)", "A", "consume v",
+      "(C box | K val)"},
+    {"A: Any #any", "A! <: (C tag | K val)", "A", "consume v",
+      "(C tag | K val)"},
+    {"A: Any #any", "A! <: S1 box", "A", "consume v", "S1 box"},
+    {"A: Any #any", "A^ <: (C iso^ | K val)", "A", "consume v",
+      "(C iso | K val)"},
+
+    // A part of the value, or what a method gives for it.
+    {"A: Any #any", "A <: (C trn | K val)", "(A | None)", "consume v",
+      "(C trn | K val | None)"},
+    {"A: Any #any", "A <: (C trn | K val)", "(A, U8)", "v",
+      "((C box | K val), U8)"},
+    {"A: Any #any", "A <: (C trn | K val)", "J[A] box", "v.b()",
+      "(C box | K val)"},
+    {"A: Any #any", "A <: (C trn | K val)", "J[A] box", "v.i()",
+      "(C tag | K val)"},
+    {"A: Any #any", "A <: (C #read | K val)", "J[A] box", "v.i()",
+      "(C tag | K val)"}
+  };
+
+  for(const auto& row : rows)
+  {
+    // The element type of an array is invariant, so only the exact type fits.
+    std::string src = std::string(leaving_types) +
+      "  fun f[" + row.typeparams + "](v: " + row.type + ") ? =>\n"
+      "    let a = [iftype " + row.condition + " then " + row.value +
+      " else error end]\n"
+      "    let r: Array[" + row.outside + "] = a";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_COMPILE(src.c_str());
+  }
+}
+
+
+// The condition of an outer `iftype` or of the method's guard limits the
+// capabilities too.
+TEST_F(IftypeTest, TypesLeaveTheBranchWithTheCapabilitiesOfOuterConditions)
+{
+  const char* const methods[] =
+  {
+    "  fun f[A: Any #any](a: A) ? =>\n"
+    "    iftype A <: (C trn | K val) then\n"
+    "      let s = [iftype A <: (C #any | K #any) then a else error end]\n"
+    "      let r: Array[(C box | K val)] = s\n"
+    "    end",
+
+    "  fun f[A: Any #any, B: A](b: B) ? =>\n"
+    "    iftype A <: (C trn | K val) then\n"
+    "      let s = [iftype A <: (C #any | K #any) then b else error end]\n"
+    "      let r: Array[(C box | K val)] = s\n"
+    "    end",
+
+    "  fun f[A: Any #any](a: A) => None\n"
+    "  fun f[A: Any #any](a: A) iftype A <: C trn or A <: K val =>\n"
+    "    let s = [iftype A <: (C #any | K #any) then a else None end]\n"
+    "    let r: Array[(C box | K val | None)] = s"
+  };
+
+  for(const char* method : methods)
+  {
+    SCOPED_TRACE(method);
+    TearDown();
+    SetUp();
+    TEST_COMPILE((std::string(leaving_types) + method).c_str());
+  }
+}
+
+
+// With `A! <: E`, the value has the type from the constraint of `E`. The limits
+// are for that too.
+TEST_F(IftypeTest, LargeConstraintOfTheConditionsTypeNeedsADeclaredType)
+{
+  const std::string too_large =
+    "the type of this value outside the iftype is too large to work out: ";
+  std::string classes;
+  std::string wide = "E: (Q0 val";
+  std::string deep = "E0: C #any";
+
+  for(int i = 0; i <= 32; i++)
+    classes += "class Q" + std::to_string(i) + "\n";
+
+  for(int i = 1; i <= 32; i++)
+    wide += " | Q" + std::to_string(i) + " val";
+
+  for(int i = 1; i <= 12; i++)
+  {
+    std::string e = "E" + std::to_string(i - 1);
+    deep += ", E" + std::to_string(i) + ": (" + e + " | " + e + "!)";
+  }
+
+  struct
+  {
+    std::string typeparams;
+    std::string condition;
+    std::string error;
+  } const rows[] =
+  {
+    {wide + ")", "A! <: E", "it would have more than 32 types in it"},
+    {deep, "A! <: E12", "the constraints that link the value's type parameter "
+      "to the one in the condition are too large"}
+  };
+
+  for(const auto& row : rows)
+  {
+    for(bool declared : {false, true})
+    {
+      std::string src = std::string(leaving_types) +
+        "  fun f[A: Any #any, " + row.typeparams + ", B: A](b: B) ? =>\n"
+        "    let s" + (declared ? ": B!" : "") + " = iftype " + row.condition +
+        " then b else error end\n" + classes;
+      SCOPED_TRACE(src);
+      TearDown();
+      SetUp();
+
+      if(declared)
+      {
+        TEST_COMPILE(src.c_str());
+      } else {
+        std::string error = too_large + row.error;
+        TEST_ERROR(src.c_str(), error.c_str());
+      }
+    }
+  }
+}
+
+
+// Each class in a union counts once, however many capabilities of `A` meet the
+// condition.
+TEST_F(IftypeTest, UnionOfManyClassesLeavesTheBranchOfAnAliasedCondition)
+{
+  std::string classes;
+  std::string types;
+
+  for(int i = 0; i < 32; i++)
+  {
+    std::string name = "Q" + std::to_string(i);
+    classes += "class " + name + "\n";
+    types += (types.empty() ? "" : " | ") + name + " #read";
+  }
+
+  const std::string conditions[] =
+  {
+    "(" + types + ")",
+    "((" + types + ") & (Any #read | None))"
+  };
+
+  for(const std::string& condition : conditions)
+  {
+    std::string src = std::string(leaving_types) + classes +
+      "primitive Q\n"
+      "  fun f[A: Any #any, B: A](b: B): Any box ? =>\n"
+      "    let s = iftype A! <: " + condition + " then b else error end\n"
+      "    s";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_COMPILE(src.c_str());
+  }
+}
+
+
+// Each alias, or each type parameter, names the one before it twice. So this
+// only finishes if one that repeats isn't looked at again.
+TEST_F(IftypeTest, ValueWithALargeConstraintLeavesTheBranch)
+{
+  const int levels = 24;
+  std::string aliases = "type T0 is (C trn | K val)\n";
+  std::string typeparams = "E0: (C trn | K val)";
+
+  for(int i = 1; i <= levels; i++)
+  {
+    std::string n = std::to_string(i);
+    std::string before = std::to_string(i - 1);
+    aliases += "type T" + n + " is (T" + before + " & (T" + before +
+      " | C ref))\n";
+    typeparams += ", E" + n + ": (E" + before + " | E" + before + "!)";
+  }
+
+  std::string last = std::to_string(levels);
+
+  const std::string all_typeparams[] =
+  {
+    "A: T" + last,
+    typeparams + ", A: E" + last
+  };
+
+  for(const std::string& params : all_typeparams)
+  {
+    std::string src = aliases + leaving_types +
+      "  fun f[" + params + "](a: A): (C box | K val) ? =>\n"
+      "    let s = iftype A <: (C #any | K #any) then a else error end\n"
+      "    s";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_COMPILE(src.c_str());
+  }
+}
+
+
+// A member that isn't sendable can't go into a `val` lambda or an actor, unless
+// the capture has a declared type with only sendable members.
+TEST_F(IftypeTest, TypeThatIsNotSendableLeavesTheBranch)
+{
+  const char* error = "this parameter must be sendable (iso, val or tag)";
+
+  struct
+  {
+    const char* body;
+    const char* error;
+  } const rows[] =
+  {
+    {"let g = {()(a) => None} val", error},
+    {"let g = object be z() => let q = a end", error},
+    {"let g = {()(x: (C tag | K val) = a) => None} val", NULL},
+    {"let x: (C tag | K val) = a; let g = object be z() => let q = x end",
+      NULL}
+  };
+
+  for(const auto& row : rows)
+  {
+    std::string src = std::string(leaving_types) +
+      "  fun f[A: (C trn | K val)](a: A) =>\n"
+      "    iftype A <: (C trn | K val) then " + row.body + " end";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+
+    if(row.error == NULL)
+    {
+      TEST_COMPILE(src.c_str());
+    } else {
+      TEST_ERROR(src.c_str(), row.error);
+    }
   }
 }
 
@@ -15870,6 +16328,18 @@ TEST_F(IftypeTest, DependentTypeParamDoesNotLeaveTheBranchAsItself)
 
     // A struct can't be in a union.
     {
+      "  fun f[A: Any #any, E: S1 ref, B: A](b: B) =>\n"
+      "    let s = iftype A! <: E then b else None end",
+      {"this expression's value would have the type (S1 ref | None val^), and "
+        "a struct can't be a member of a union type", NULL},
+      {
+        "  fun f[A: Any #any, E: S1 ref, B: A](b: B) =>\n"
+        "    let s: (B! | None) = iftype A! <: E then b else None end",
+        NULL
+      }
+    },
+
+    {
       "  fun f[A: Any #any, B: A](b: B) =>\n"
       "    let s = iftype A <: S1 ref then b else None end",
       {"this expression's value would have the type (S1 ref | None val^), and "
@@ -16079,25 +16549,6 @@ TEST_F(IftypeTest, DependentTypeParamDoesNotLeaveTheBranchAsItself)
       {"function body isn't the result type", NULL},
       {NULL, NULL}
     },
-
-    // Each member of the union gets one capability that covers them all.
-    {
-      "  fun f[A: Foo trn, B: (A | K val)](b: B)\n"
-      "    : (Foo tag | K val | None)\n"
-      "  =>\n"
-      "    let s = iftype A <: C trn then consume b else None end\n"
-      "    s",
-      {"function body isn't the result type", NULL},
-      {
-        "  fun f[A: Foo trn, B: (A | K val)](b: B)\n"
-        "    : (Foo tag | K val | None)\n"
-        "  =>\n"
-        "    let s: (B | None) =\n"
-        "      iftype A <: C trn then consume b else None end\n"
-        "    consume s",
-        NULL
-      }
-    }
   };
 
   for(auto& row : rows)
