@@ -77,8 +77,8 @@ jobs:
       - name: Build Debug Runtime
         if: ${{ hashFiles('.libs-cache-miss') == '' }}
         run: |
-          cmake --preset x86-64-debug
-          cmake --build --preset x86-64-debug
+          cmake --preset x86-64-debug -DPONY_TOOLS_IN_DEFAULT_BUILD=OFF
+          cmake --build --preset x86-64-debug --parallel 4
       - name: Test full-programs with --checktree
         if: ${{ hashFiles('.libs-cache-miss') == '' }}
         run: |

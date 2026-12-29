@@ -46,7 +46,7 @@ cmake --preset debug -DCMAKE_C_COMPILER="$CC" -DCMAKE_CXX_COMPILER="$CXX" -DPONY
 # The `cmake --build` below is itself the first assertion: it compiles the
 # instrumented ponyc and links the self-hosted tools (pony-lsp/pony-lint/
 # pony-doc), Pony programs ponyc links via embedded LLD.
-cmake --build --preset debug
+cmake --build --preset debug --parallel 4
 
 # use=coverage sets PONY_OUTPUT_SUFFIX to -coverage. Derive the output dir.
 out=$(find build -maxdepth 1 -type d -name 'debug-coverage' | head -1)

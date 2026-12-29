@@ -56,7 +56,7 @@ jobs:
         if: ${{ hashFiles('.libs-cache-miss') == '' }}
         run: |
           cmake --preset debug -DPONY_USES=systematic_testing
-          cmake --build --preset debug
+          cmake --build --preset debug --parallel 4 --target ponyc
       - name: Run Generative Stress Test
         if: ${{ hashFiles('.libs-cache-miss') == '' }}
         run: |

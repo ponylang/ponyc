@@ -43,7 +43,7 @@ jobs:
         if: ${{ hashFiles('.libs-cache-miss') == '' }}
         run: |
           cmake --preset debug
-          cmake --build --preset debug
+          cmake --build --preset debug --parallel 4 --target ponyc
       # Widen the ephemeral port range and shorten TIME_WAIT so a high-churn run
       # can't exhaust client ports (which would fail connections -- treated as a
       # test failure). The retired tcp-open-close test needed the same tuning.

@@ -26,7 +26,7 @@ echo "=== Build ponyc (debug) ==="
 # gcc/g++ as the C/C++ compilers for the ponyc build itself.
 cmake --preset x86-64-debug \
   -DCMAKE_C_COMPILER=gcc -DCMAKE_CXX_COMPILER=g++
-cmake --build --preset x86-64-debug
+cmake --build --preset x86-64-debug --parallel 4
 
 echo ""
 echo "=== Run core tests (debug codegen) ==="
@@ -39,14 +39,14 @@ env -u PONY_DEBUG ctest --preset x86-64-debug \
 
 echo ""
 echo "=== Build and run tool tests ==="
-cmake --build --preset x86-64-debug --target tool-tests
+cmake --build --preset x86-64-debug --parallel 4 --target tool-tests
 ctest --preset x86-64-debug -L tools --output-on-failure
 
 echo ""
 echo "=== Build ponyc (release) ==="
 cmake --preset x86-64-release \
   -DCMAKE_C_COMPILER=gcc -DCMAKE_CXX_COMPILER=g++
-cmake --build --preset x86-64-release
+cmake --build --preset x86-64-release --parallel 4
 
 echo ""
 echo "=== Check ponyc links Pony programs ==="

@@ -26,7 +26,7 @@ cmake --preset x86-64-debug -DPONY_USES=coverage
 # The `cmake --build` below is itself the first assertion: it compiles the
 # instrumented ponyc and links the self-hosted tools (pony-lsp/pony-lint/
 # pony-doc). A coverage build that can't link them fails here, at build time.
-cmake --build --preset x86-64-debug
+cmake --build --preset x86-64-debug --parallel 4
 
 # use=coverage sets PONY_OUTPUT_SUFFIX to -coverage, so the build output lands in
 # build/debug-coverage. Derive it rather than hardcoding (the suffix is

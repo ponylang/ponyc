@@ -61,7 +61,7 @@ jobs:
         run: cmake --preset windows-x86-64
       - name: Build Debug Runtime
         if: ${{ hashFiles('.libs-cache-miss') == '' }}
-        run: cmake --build --preset windows-x86-64-debug
+        run: cmake --build --preset windows-x86-64-debug --parallel 4 --target ponyc
       - name: Run TCP Swarm Stress Test
         if: ${{ hashFiles('.libs-cache-miss') == '' }}
         run: |

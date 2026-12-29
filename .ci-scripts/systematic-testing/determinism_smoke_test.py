@@ -3,11 +3,14 @@
 
 Self-contained (no pytest); run as
 `python3 .ci-scripts/systematic-testing/determinism_smoke_test.py`. Exits 0 on
-pass, 1 on failure, and prints a one-line summary. Covers the pure helpers
-(parse_order_sig / is_reproducible / explores), including the counterfactual
-cases that must read False; the build/run orchestration needs a built ponyc and
-is exercised end-to-end by the weekly job.
+pass, 1 on failure, and prints a one-line summary. Checks the signatures
+and the build commands.
 """
+
+import pathlib
+import subprocess
+import tempfile
+from unittest import mock
 
 import determinism_smoke as smoke
 
@@ -41,12 +44,31 @@ CASES = [
 ]
 
 
+def build_commands():
+    with tempfile.TemporaryDirectory() as root:
+        compiler = pathlib.Path(root) / smoke.PONYC_REL
+        compiler.parent.mkdir(parents=True)
+        compiler.touch(mode=0o755)
+        success = subprocess.CompletedProcess([], 0)
+        with mock.patch.object(smoke, "run", return_value=success) as run:
+            smoke.build_systematic_ponyc(root)
+            return run.call_args_list == [
+                mock.call(["cmake", "--preset", "debug",
+                           "-DPONY_USES=systematic_testing"], cwd=root),
+                mock.call(["cmake", "--build", "--preset", "debug",
+                           "--parallel", "4", "--target", "ponyc"], cwd=root),
+            ]
+
+
 def run():
     failures = ["%s: expected %r, got %r" % (desc, expected, actual)
                 for desc, actual, expected in CASES if actual != expected]
+    if not build_commands():
+        failures.append("systematic build must target only ponyc in parallel")
     for f in failures:
         print("FAIL: " + f)
-    print("%d/%d checks passed" % (len(CASES) - len(failures), len(CASES)))
+    total = len(CASES) + 1
+    print("%d/%d checks passed" % (total - len(failures), total))
     return 1 if failures else 0
 
 

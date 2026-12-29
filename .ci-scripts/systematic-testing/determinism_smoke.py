@@ -1,22 +1,14 @@
 #!/usr/bin/env python3
 """Weekly regression guard for systematic-testing reproducibility (#5560).
 
-Systematic testing (`use=systematic_testing`) exists so a runtime interleaving
-can be replayed from a seed. The reproducibility half of that only holds above
-one scheduler thread once the scheduler's clock-gated decisions run off a
-deterministic logical clock instead of the wall clock. Nothing in the normal CI
-builds with `use=systematic_testing`, so a regression that reintroduced a
-wall-clock read on the scheduler's control path -- or that broke the systematic
-build outright -- would pass every PR and only surface when someone next tried to
-replay a seed. This guards against that.
+A seed must reproduce the scheduler interleaving. With multiple scheduler
+threads, the scheduler must use a deterministic logical clock for decisions
+that affect the interleaving. A wall clock can change the order on replay.
 
 What it does, from the ponyc source root, in a container that has already built
 build/libs:
 
-  1. Builds a systematic-testing ponyc
-     (`use=systematic_testing`). The build itself is
-     the first assertion -- it is the only thing in CI that compiles that code
-     path.
+  1. Builds ponyc with `-DPONY_USES=systematic_testing`.
   2. Compiles the test/rt-systematic fixtures with it. Each folds the message
      arrival order into an order-sensitive hash, ORDER_SIG, which is a pure
      function of the scheduler interleaving. order-signature exercises the base
@@ -92,9 +84,6 @@ Scope and limits:
     finalizer pass still runs in pointer order, but it runs at termination after
     all observable output and `_final` cannot send messages, so it cannot affect
     replay.
-
-The pure pieces (parse_order_sig / is_reproducible / explores) are unit-tested in
-determinism_smoke_test.py.
 """
 
 import os
@@ -167,18 +156,14 @@ def fail(message):
 
 
 def build_systematic_ponyc(root):
-    # The build is itself an assertion: this is the only place CI compiles the
-    # systematic-testing code path. A failure here is a real regression.
-    #
-    # The `debug` preset is the native build; no processor is pinned. The check
-    # asserts a property and builds + runs on the same machine, so native is
-    # self-consistent, and staying on the native preset keeps the script usable
-    # as-is if the job grows to other architectures.
+    # The check builds and runs on the same machine, so it can use the
+    # native debug preset on each architecture.
     if run(["cmake", "--preset", "debug",
             "-DPONY_USES=systematic_testing"],
            cwd=root).returncode != 0:
         fail("`cmake --preset debug` for the systematic-testing build failed")
-    if run(["cmake", "--build", "--preset", "debug"],
+    if run(["cmake", "--build", "--preset", "debug",
+            "--parallel", "4", "--target", "ponyc"],
            cwd=root).returncode != 0:
         fail("`cmake --build` for the systematic-testing build failed")
 

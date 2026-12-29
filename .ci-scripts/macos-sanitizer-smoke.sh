@@ -37,7 +37,7 @@ cmake --preset debug \
 # tools (pony-lsp/pony-lint/pony-doc) under sanitizers, exercising the
 # embedded ld64.lld link of programs that bundle the C++ runtime
 # (libponyc-standalone.a).
-cmake --build --preset debug
+cmake --build --preset debug --parallel 2
 
 # The sanitizer suffix order is fixed by CMake (address, then undefined, then
 # pool_memalign), independent of the use= order above; derive the output dir

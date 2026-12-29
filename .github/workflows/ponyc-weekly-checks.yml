@@ -98,8 +98,9 @@ jobs:
         run: python3 .ci-scripts/libs-cache/resolve_libs_cache.py --branch-cache --image "$LIBS_IMAGE" --tag "$LIBS_TAG" -- cmake -DJOBS=4 -P lib/build-libs.cmake
       - name: Build Debug Runtime
         run: |
-          cmake --preset x86-64-debug -DPONY_USES=${{ matrix.directives }}
-          cmake --build --preset x86-64-debug
+          cmake --preset x86-64-debug -DPONY_TOOLS_IN_DEFAULT_BUILD=OFF -DPONY_USES=${{ matrix.directives }}
+          cmake --build --preset x86-64-debug --parallel 4
+          cmake --build --preset x86-64-debug --parallel 4 --target tools.pony-mutate
       - name: Test with Debug Runtime
         run: |
           PONY_TEST_DEBUGGER="$(.ci-scripts/test-debugger.sh ${{ matrix.debugger }})"
@@ -107,8 +108,9 @@ jobs:
           PONY_DEBUG=1 ctest --preset x86-64-debug -L "ci-core|ci-weekly" -LE frontend
       - name: Build Release Runtime
         run: |
-          cmake --preset x86-64-release -DPONY_USES=${{ matrix.directives }}
-          cmake --build --preset x86-64-release
+          cmake --preset x86-64-release -DPONY_TOOLS_IN_DEFAULT_BUILD=OFF -DPONY_USES=${{ matrix.directives }}
+          cmake --build --preset x86-64-release --parallel 4
+          cmake --build --preset x86-64-release --parallel 4 --target tools.pony-mutate
       - name: Test with Release Runtime
         run: |
           PONY_TEST_DEBUGGER="$(.ci-scripts/test-debugger.sh ${{ matrix.debugger }})"
@@ -278,7 +280,7 @@ jobs:
       - name: Build Debug Runtime
         run: |
           cmake --preset debug
-          cmake --build --preset debug
+          cmake --build --preset debug --parallel 4 --target ponyc
       - name: ThinLTO smoke test
         run: sh .ci-scripts/thin-lto-smoke.sh
       # cancelled() too: a job that hits its time limit ends cancelled, not
@@ -335,8 +337,9 @@ jobs:
         run: python3 .ci-scripts/libs-cache/resolve_libs_cache.py --branch-cache --image "$LIBS_IMAGE" --tag "$LIBS_TAG" -- cmake -DJOBS=4 -P lib/build-libs.cmake
       - name: Build Release Runtime with always-assert
         run: |
-          cmake --preset x86-64-release -DPONY_ALWAYS_ASSERT=ON
-          cmake --build --preset x86-64-release
+          cmake --preset x86-64-release -DPONY_TOOLS_IN_DEFAULT_BUILD=OFF -DPONY_ALWAYS_ASSERT=ON
+          cmake --build --preset x86-64-release --parallel 4
+          cmake --build --preset x86-64-release --parallel 4 --target tools.pony-mutate
       - name: Test with Release Runtime
         run: |
           PONY_TEST_DEBUGGER="$(.ci-scripts/test-debugger.sh ${{ matrix.debugger }})"
@@ -469,8 +472,12 @@ jobs:
       - name: Build
         id: build
         run: |
-          cmake --preset x86-64-${{ matrix.runtime }} -DPONY_USES=${{ matrix.directives }}
-          cmake --build --preset x86-64-${{ matrix.runtime }}
+          cmake --preset x86-64-${{ matrix.runtime }} -DPONY_TOOLS_IN_DEFAULT_BUILD=OFF -DPONY_USES=${{ matrix.directives }}
+          case "${{ matrix.suite }}" in
+            weekly-stdlib) cmake --build --preset x86-64-${{ matrix.runtime }} --parallel 2 --target tools.pony-mutate ;;
+            thin-lto-libs) cmake --build --preset x86-64-${{ matrix.runtime }} --parallel 2 --target ponyc ;;
+            *) cmake --build --preset x86-64-${{ matrix.runtime }} --parallel 2 ;;
+          esac
       # Each test set is its own step, so a failure in one still runs the
       # others.
       - name: Test ci-core
