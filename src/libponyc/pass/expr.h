@@ -153,10 +153,11 @@ ast_t* fold_as_value(ast_t* type, pass_opt_t* opt);
 ast_t* fold_as_held(ast_t* type, pass_opt_t* opt);
 
 /**
- * Whether a value of `type` is a Bool. That is also true for a
- * `(Bool | Bool box)`.
+ * Whether a value of `type` is a Bool, whatever its capability is. That is also
+ * true for a `(Bool | Bool box)`, and for a `this->Bool box`, the type of a
+ * `Bool box` field in a `fun box`.
  */
-bool is_bool_value(ast_t* type, pass_opt_t* opt);
+bool is_bool_value(ast_t* type);
 
 // Whether `call`, a TK_CALL whose receiver has its type, calls a bare function
 // or a bare lambda.

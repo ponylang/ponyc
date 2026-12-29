@@ -1437,18 +1437,33 @@ ast_t* fold_as_value(ast_t* type, pass_opt_t* opt)
   return type;
 }
 
-bool is_bool_value(ast_t* type, pass_opt_t* opt)
+bool is_bool_value(ast_t* type)
 {
-  if(is_bool(type))
-    return true;
+  switch(ast_id(type))
+  {
+    case TK_TYPEALIASREF:
+    {
+      ast_t* unfolded = typealias_unfold(type);
+      bool result = (unfolded != NULL) && is_bool_value(unfolded);
+      ast_free_unattached(unfolded);
+      return result;
+    }
 
-  ast_t* folded = fold_as_value(type, opt);
-  bool result = (folded != type) && is_bool(folded);
+    case TK_UNIONTYPE:
+      for(ast_t* c = ast_child(type); c != NULL; c = ast_sibling(c))
+      {
+        if(!is_bool_value(c))
+          return false;
+      }
 
-  if(folded != type)
-    ast_free_unattached(folded);
+      return true;
 
-  return result;
+    case TK_ARROW:
+      return is_bool_value(ast_childidx(type, 1));
+
+    default:
+      return is_bool(type);
+  }
 }
 
 bool folds_as_value(ast_t* type, pass_opt_t* opt)
