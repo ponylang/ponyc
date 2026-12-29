@@ -1564,13 +1564,15 @@ TEST_F(ArrayTest, UnionAntecedentRecoveryClassification)
     "    (Array[U8] val | Array[U32] val | T)\n"
     "  =>\n"
     "    [U8(1)]\n"
-    "  fun isect_second_member_ref[T: ((Array[U8] ref &\n"
-    "    Array[Holder ref] ref) | (String ref & Array[Holder ref] ref))]\n"
+    "  fun isect_second_member_ref[X: Any ref,\n"
+    "    T: ((Array[X] ref & Array[Holder ref] ref) |\n"
+    "      (Seq[X] ref & Array[Holder ref] ref))]\n"
     "    (h: Holder ref): (T | Array[U8] val)\n"
     "  =>\n"
     "    [h]\n"
-    "  fun isect_second_member_val[T: ((Array[U8] val & Array[U32] val) |\n"
-    "    (String val & Array[U32] val))](): T\n"
+    "  fun isect_second_member_val[X: Any val,\n"
+    "    T: ((Array[X] val & Array[U32] val) |\n"
+    "      (Seq[X] val & Array[U32] val))](): T\n"
     "  =>\n"
     "    [U32(1)]\n"
     "  fun iface_in_union_bound[T: (Array[Holder ref] ref |\n"
@@ -2721,4 +2723,17 @@ TEST_F(ArrayTest, LiteralIsRecoveredForAnIntersection)
     SetUp();
     TEST_COMPILE((std::string(decls) + "  " + method + "\n").c_str());
   }
+}
+
+TEST_F(ArrayTest, UnionWithATypeParameterThatIsAnArrayRefDoesntRecover)
+{
+  // B can only be an `Array[T ref] ref`, whatever A is. In a `recover`, c is a
+  // `C tag`, and an array of those doesn't fit B.
+  const char* src =
+    "trait T\n"
+    "class C is T\n"
+    "primitive P[A: Any ref, B: (A & Array[T ref] ref)]\n"
+    "  fun f(c: C ref): (B | Array[String] iso^) => [c]\n";
+
+  TEST_COMPILE(src);
 }

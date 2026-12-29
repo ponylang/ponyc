@@ -4831,6 +4831,14 @@ static const char* union_constraint_types =
   "type CRefOrVal is (C ref | C val)\n"
   "type CRefOrT is (C ref | T box)\n"
   "type Or[X: Any #any] is (X | C box)\n"
+  "type AndC[X: Any #any] is (X & C ref)\n"
+  "type JustD is D ref\n"
+  "interface Get\n"
+  "  fun get(): U8\n"
+  "class HasGet[X: Any val]\n"
+  "  let x: X\n"
+  "  new create(x': X) => x = x'\n"
+  "  fun get(): X => x\n"
   "type Alias[X: Any #any] is X!\n"
   "type OrDBox[X: Any #any] is (X | D box)\n"
   "actor Main\n"
@@ -5005,6 +5013,87 @@ TEST_F(TypeParamsTest, ValueThatDoesntFitEveryElementOfAUnionConstraint)
   };
 
   for(auto test : tests)
+  {
+    TearDown();
+    SetUp();
+
+    std::string src = std::string(union_constraint_types) + "  " + test[0] +
+      "\n";
+    SCOPED_TRACE(src);
+    TEST_ERRORS_1(src.c_str(), test[1]);
+  }
+}
+
+TEST_F(TypeParamsTest, ValueThatFitsAClassInAnIntersectionConstraint)
+{
+  const char* tests[] = {
+    // B can only be a C ref, whatever A is.
+    "fun f[A: T ref, B: (A & C ref)](s: C ref): B => s",
+    "fun f[A: T ref, B: (C ref & A)](s: C ref): B => s",
+    "fun f[A: T ref, B: (A & C #any)](s: C ref): B => s",
+    "fun f[A: T ref, B: (A & (T ref & C ref))](s: C ref): B => s",
+    "fun f[A: T ref, X: A, B: (X & A & C ref)](s: C ref): B => s",
+    "fun f[A: Any ref, B: (A & G[A] ref)](s: G[A] ref): B => s",
+    "fun f[A: T iso, B: (A & C iso)](): B => C",
+    "fun f[A: Any val, B: (A & U8)](s: U8): B => s",
+    // No A gets to the inner branch.
+    "fun f[A: T ref](a: A, s: C ref, d: D ref): A =>\n"
+      "    iftype A <: C ref then iftype A <: D ref then d else s end\n"
+      "    else a end",
+    // A can be the E.
+    "fun f[A: Any ref, B: (G[E ref] ref & G[A] ref)](s: G[E ref] ref): B => s",
+    "fun f[A: Any ref, B: (G[E ref] ref & G[A] ref)](s: G[A] ref): B => s",
+    "fun f[A: Any ref, B: ((G[A] ref | G[A] val) & G[E ref] #any)]\n"
+      "    (s: G[A] iso): B => consume s",
+    // The value is a Get if B can be anything.
+    "fun f[X: Any val, A: Any ref, B: (A & HasGet[X] ref & Get ref)]\n"
+      "    (s: HasGet[X] ref): B => s",
+    "fun f[A: T ref, B: AndC[A]](s: C ref): B => s",
+    "fun f[A: T ref, B: T ref](b: B, s: C ref): B =>\n"
+    "    iftype B <: (A & C ref) then s else b end",
+    "fun f[A: T ref, B: (A & C ref)](b: B, s: C ref): B =>\n"
+    "    if true then b else s end",
+    // B can only be an A.
+    "fun f[A: T ref, B: (A & C ref)](b: B): A => b"
+  };
+
+  for(const char* test : tests)
+  {
+    TearDown();
+    SetUp();
+
+    std::string src = std::string(union_constraint_types) + "  " + test + "\n";
+    SCOPED_TRACE(src);
+    TEST_COMPILE(src.c_str());
+  }
+}
+
+TEST_F(TypeParamsTest, ValueThatDoesntFitAnIntersectionConstraint)
+{
+  const char* body = "function body isn't the result type";
+
+  const char* tests[][2] = {
+    {"fun f[A: T ref, B: (A & C ref)](s: D ref): B => s", body},
+    {"fun f[A: T ref, B: (A & C ref)](s: C box): B => s", body},
+    // B can be a C with any capability that A can have.
+    {"fun f[A: T #any, B: (A & C #any)](s: C ref): B => s", body},
+    // A trait has subtypes that the constraint doesn't name.
+    {"fun f[A: T ref, B: (A & T ref)](s: C ref): B => s", body},
+    // Nothing fits B.
+    {"fun f[A: T ref, B: (A & C ref & D ref)](s: C ref): B => s", body},
+    {"fun f[A: T ref, B: (A & C ref & JustD)](s: C ref): B => s", body},
+    {"fun f[A: T ref, B: (A & E ref & T ref)](s: E ref): B => s", body},
+    // A can be a type other than `E ref`.
+    {"fun f[A: Any ref, B: (A & G[A] ref)](s: G[E ref] ref): B => s", body},
+    // B is always a C ref, so the match and the cast always succeed.
+    {"fun f[A: T ref, B: (A & C ref)](c: C ref) =>\n"
+      "    match c | let y: B => None else None end",
+      "match is exhaustive, the else clause is unreachable"},
+    {"fun f[A: T ref, B: (A & C ref)](c: C ref) ? =>\n"
+      "    c as B", "Cannot cast to same type"}
+  };
+
+  for(const auto& test : tests)
   {
     TearDown();
     SetUp();
