@@ -11418,31 +11418,34 @@ TEST_F(TypeArgInferenceTest, UndecidedCheck_TooMany)
   // Each default needs its own check without an answer. The constraints rule
   // out all of the defaults, so the type arguments don't depend on those
   // checks. But 7 checks have more combinations of answers than we try. An
-  // argument that is an ephemeral value doesn't need two checks.
-  struct { int count; const char* arg; const char* error; } rows[] =
+  // argument that is an ephemeral value doesn't need two checks. We don't make
+  // the checks if the default doesn't depend on another type parameter.
+  struct { int count; const char* depends_on; const char* arg;
+    const char* error; } rows[] =
   {
-    {6, "e", NULL},
-    {6, "E", NULL},
-    {6, "make()", NULL},
-    {7, "e",
-      "could not infer the type arguments of 'f' from this call's arguments"}
+    {6, "Z", "e", NULL},
+    {6, "Z", "E", NULL},
+    {6, "Z", "make()", NULL},
+    {7, "Z", "e",
+      "could not infer the type arguments of 'f' from this call's arguments"},
+    {7, "U8", "e", NULL}
   };
 
   for(auto& row : rows)
   {
     std::string src = undecided_types;
-    std::string typeparams;
-    std::string params;
-    std::string args;
+    std::string typeparams = "Y: Any val, Z: Any val = E";
+    std::string params = "y: Y, z: Z";
+    std::string args = "e, e";
 
     for(int i = 0; i < row.count; i++)
     {
       std::string n = std::to_string(i);
-      std::string comma = (i > 0) ? ", " : "";
       src += "primitive T" + n + "\n";
-      typeparams += comma + "X" + n + ": E = Nested[T" + n + "]";
-      params += comma + "x" + n + ": X" + n;
-      args += comma + row.arg;
+      typeparams += ", X" + n + ": E = Nested[(T" + n + ", " +
+        row.depends_on + ")]";
+      params += ", x" + n + ": X" + n;
+      args += std::string(", ") + row.arg;
     }
 
     src += "primitive P\n  fun f[" + typeparams + "](" + params +
@@ -11474,6 +11477,294 @@ TEST_F(TypeArgInferenceTest, UndecidedCheck_AnswerThatDoesNotMatter)
   std::string written = src + "  fun g() =>\n    f[V iso, V iso, V iso, V iso, "
     "V iso, V iso, V iso](V, V, V, V, V, V, V)";
   TEST_EQUIV(inferred.c_str(), written.c_str());
+}
+
+TEST_F(TypeArgInferenceTest, UndecidedCheck_OneAnswerForAUnionAndItsMember)
+{
+  // A C isn't a String. So if it fits the default of X, it fits the default of
+  // A too. With two members that have no answer, it can fit only one of them.
+  const struct { const char* def; const char* error; } rows[] =
+  {
+    {"(Endless[None] | String)", NULL},
+    {"(String | Endless[None])", NULL},
+    {"(String | (Endless[None] | U8))", NULL},
+    {"(Endless[None] | Endless[U8])",
+      "could not infer the type arguments of 'f' from this call's arguments"}
+  };
+
+  for(const auto& row : rows)
+  {
+    std::string src =
+      "interface val Endless[T: Any #any]\n"
+      "  fun mul(y: U8): Endless[Endless[T]]\n"
+      "  fun eat(c: C): None\n"
+      "interface val Eats[T: Any val]\n"
+      "  fun eat(a: T): None\n"
+      "primitive C\n"
+      "  fun mul(y: U8): C => C\n"
+      "  fun eat(c: C): None => None\n"
+      "primitive P\n"
+      "  fun f[A: Eats[X] = Endless[None], X: Any val = " +
+      std::string(row.def) + "]\n"
+      "    (a: A, x: X, y: (Array[X], U8)): A\n"
+      "  =>\n"
+      "    a\n"
+      "  fun g(): C => f(C, C, (Array[C], 1))";
+    SCOPED_TRACE(src);
+    DO(check_default_row(src, row.error));
+  }
+}
+
+TEST_F(TypeArgInferenceTest, UndecidedCheck_MemberThatTheReceiverCantUse)
+{
+  // An iso can only use a ref method if the result can leave it, or if nothing
+  // uses the result.
+  const char* undecided = "type argument is outside its constraint";
+  const struct { const char* result; const char* receiver; const char* call;
+    const char* error; } rows[] =
+  {
+    {"String ref", "(A iso & B iso)", "r.f[E](e)", NULL},
+    {"String ref", "(A iso & B iso)", "r.f(e)", NULL},
+    {"String ref", "(B iso & A iso)", "r.f[E](e)", NULL},
+    {"String ref", "(B iso & A iso)", "r.f(e)", NULL},
+    {"String ref", "AB", "r.f[E](e)", NULL},
+    {"String ref", "AB", "r.f(e)", NULL},
+    {"String val", "(A box & B box)", "r.f[E](e)", NULL},
+    {"String val", "(A box & B box)", "r.f(e)", NULL},
+
+    // A partial application has an alias of the receiver, here a tag.
+    {"U8", "(A iso & B iso)", "r~f[E](e)()", NULL},
+    {"U8", "(A iso & B iso)", "r~f(e)()", NULL},
+
+    {"U8", "(A iso & B iso)", "r.f[E](e)", undecided},
+    {"U8", "(A iso & B iso)", "r.f(e)", undecided},
+    {"Array[X]", "(A iso & B iso)", "r.f[E](e)", undecided},
+    {"String ref", "(A ref & B ref)", "r.f[E](e)", undecided},
+    {"String ref", "(A iso & B iso)", "r.f[E](e); 1", undecided},
+    {"String ref", "(A iso & B iso)", "r.f(e); 1", undecided},
+    {"String ref", "(A iso & B iso)", "r.>f[E](e); 1", undecided},
+    {"String ref", "(A iso & B iso)", "r.>f(e); 1", undecided}
+  };
+
+  for(const auto& row : rows)
+  {
+    std::string src = std::string(undecided_types) +
+      "interface A\n"
+      "  fun ref f[X: (Nested[None] | String)](x: X): " + row.result + "\n"
+      "interface B\n"
+      "  fun tag f[X: Any val](x: X): U8\n"
+      "type AB is (A iso & B iso)\n"
+      "primitive P\n"
+      "  fun g(r: " + row.receiver + ", e: E): U8 =>\n"
+      "    " + row.call;
+    SCOPED_TRACE(src);
+    DO(check_default_row(src, row.error));
+  }
+}
+
+TEST_F(TypeArgInferenceTest, DefaultThatDependsOnTheGuardsForAReceiver)
+{
+  // Each `get` with a guard returns a U8, and each one without can return None.
+  // If a ref, val or box receiver gets a guarded `get` from I but not from C,
+  // a C isn't an I, and T is the type of the argument.
+  const char* no_method = "couldn't find 'only_c' in 'I'";
+  const char* undecided =
+    "could not infer the type arguments of 'f' from this call's arguments";
+  const char* foo_ref = "A <: Cell[this->Foo ref] ref";
+  const char* foo_box = "A <: Cell[this->Foo box] ref";
+
+  const struct { std::string i; std::string c; const char* typearg;
+    const char* error; } rows[] =
+  {
+    // For a ref receiver.
+    {foo_box, foo_ref, "Cell[Foo box] ref", NULL},
+    {foo_ref, "", "Cell[Foo ref] ref", NULL},
+    // For a val receiver.
+    {foo_box, "A <: Cell[Bar] ref", "Cell[Foo val] ref", NULL},
+    // For a box receiver.
+    {foo_ref, "", "Cell[Foo box] ref", NULL},
+
+    {std::string("A <: Cell[Bar] ref or ") + foo_box, foo_ref,
+      "Cell[Foo box] ref", NULL},
+    {std::string("A <: Cell[Foo box] ref and ") + foo_box, foo_ref,
+      "Cell[Foo box] ref", NULL},
+
+    // A C is an I.
+    {foo_box, foo_box, "Cell[Foo box] ref", no_method},
+    {foo_box, "A <: Any ref", "Cell[Foo box] ref", no_method},
+    {foo_ref, "", "Cell[Bar] ref", no_method},
+
+    // It is here too, but we don't look for that.
+    {foo_ref, foo_box, "Cell[Foo box] ref", undecided}
+  };
+
+  for(const auto& row : rows)
+  {
+    std::string a = row.typearg;
+    std::string guarded = "  fun box get(a: A): U8 iftype ";
+    std::string src =
+      "class Foo\n"
+      "class Bar\n"
+      "class Cell[T: Any #any]\n"
+      "interface I[A: Any ref]\n"
+      "  fun box get(a: A): (U8 | None)\n" + guarded + row.i + "\n"
+      "class C[A: Any ref]\n"
+      "  new create() => None\n"
+      "  fun box get(a: A): (U8 | None) => None\n" +
+      (row.c.empty() ? "" : (guarded + row.c + " => 2\n")) +
+      "  fun only_c(): U8 => 1\n"
+      "primitive P\n"
+      "  fun f[T: Any ref = I[" + a + "] ref](x: T): T => x\n"
+      "  fun g(c: C[" + a + "]): U8 => f(c).only_c()";
+    SCOPED_TRACE(src);
+    DO(check_default_row(src, row.error));
+  }
+}
+
+// The constraint of OnlyI has a check like the ones in
+// DefaultThatDependsOnTheGuardsForAReceiver.
+TEST_F(TypeArgInferenceTest, MemberWithAConstraintThatDependsOnTheGuards)
+{
+  const char* src =
+    "class Foo\n"
+    "class Cell[T: Any #read]\n"
+    "interface I[A: Any ref]\n"
+    "  fun box get(a: A): (U8 | None)\n"
+    "  fun box get(a: A): U8 iftype A <: Cell[this->Foo box] ref\n"
+    "class C[A: Any ref]\n"
+    "  new create() => None\n"
+    "  fun box get(a: A): (U8 | None) => None\n"
+    "  fun box get(a: A): U8 iftype A <: Cell[this->Foo ref] ref => 2\n"
+    "interface OnlyI\n"
+    "  fun f[T: I[Cell[Foo box] ref] ref](x: T): None\n"
+    "interface Each\n"
+    "  fun f[T: Any ref](x: T): None\n"
+    "primitive P\n"
+    "  fun g(r: (OnlyI & Each), c: C[Cell[Foo box] ref] ref) =>\n"
+    "    r.f(c)";
+
+  TEST_COMPILE(src);
+}
+
+// The receiver can only use the method of A, but the two members had one
+// signature for the inference.
+TEST_F(TypeArgInferenceTest, OnlyTheMethodThatTheReceiverCanUseGivesTypes)
+{
+  const struct { const char* constraint; const char* error; } rows[] =
+  {
+    {"Any val", NULL},
+    {"E", NULL},
+    {"String", "type argument is outside its constraint"}
+  };
+
+  for(const auto& row : rows)
+  {
+    for(const char* receiver : {"(A iso & B iso)", "(B iso & A iso)"})
+    {
+      std::string src = std::string(undecided_types) +
+        "interface A\n"
+        "  fun tag f[X: " + row.constraint + "](x: X): U8\n"
+        "interface B\n"
+        "  fun ref f[X: E](x: X): String ref\n"
+        "primitive P\n"
+        "  fun g(r: " + receiver + ", e: E): U8 => r.f(e)";
+      SCOPED_TRACE(src);
+      DO(check_default_row(src, row.error));
+    }
+  }
+}
+
+// A Square isn't a Shape for a Maker, but the type argument for S is the
+// default and not the type of the argument.
+TEST_F(TypeArgInferenceTest, DefaultWithAConstraintThatNamesALaterDefault)
+{
+  const char* src =
+    "interface val Shape\n"
+    "  fun area(): U8\n"
+    "primitive Square\n"
+    "  fun area(): U8 => 1\n"
+    "interface val Maker[T: Any val]\n"
+    "  fun make(): T\n"
+    "interface val ShapeMaker\n"
+    "  fun make(): Shape\n"
+    "primitive SquareMaker\n"
+    "  fun make(): Square => Square\n"
+    "class Inv[T]\n"
+    "primitive P\n"
+    "  fun f[M: Maker[S] = ShapeMaker, S: Any val = Shape](m: M, s: S):\n"
+    "    Inv[(M, S)]\n"
+    "  =>\n"
+    "    Inv[(M, S)]\n"
+    "  fun g(): Inv[(ShapeMaker, Shape)] => f(SquareMaker, Square)";
+
+  TEST_COMPILE(src);
+}
+
+// The default of X0 doesn't meet its constraint. While it still counts, the
+// default of X1 doesn't fit the argument, and with the type of the argument for
+// X1, the default of X2 doesn't meet its constraint. Without it, both do.
+TEST_F(TypeArgInferenceTest, DefaultThatFitsAfterAnEarlierOneIsRejected)
+{
+  const char* src =
+    "interface val Has[X: Any val]\n"
+    "  fun has(): X\n"
+    "interface val Takes[X: Any val]\n"
+    "  fun take(x: X): None\n"
+    "interface val Gives[X: Any val]\n"
+    "  fun give(): X\n"
+    "interface val D0\n"
+    "  fun d0(): None\n"
+    "primitive A0\n"
+    "  fun d0(): None => None\n"
+    "  fun has(): U8 => 1\n"
+    "primitive A1\n"
+    "  fun take(x: A0): None => None\n"
+    "interface val D2\n"
+    "  fun give(): Takes[A0]\n"
+    "primitive A2\n"
+    "  fun give(): A1 => A1\n"
+    "class Inv[T]\n"
+    "primitive P\n"
+    "  fun f[X0: Has[X3] = D0, X1: Any val = Takes[X0], X2: Gives[X1] = D2,\n"
+    "    X3: Any val = U8](x0: X0, x1: X1, x2: X2): Inv[(X0, X1, X2)]\n"
+    "  =>\n"
+    "    Inv[(X0, X1, X2)]\n"
+    "  fun g(): Inv[(A0, Takes[A0], D2)] => f(A0, A1, A2)";
+
+  TEST_COMPILE(src);
+}
+
+// The defaults of X0 and X2 depend on each other. The default of X2 doesn't
+// meet its constraint while the one of X0 counts, and it's rejected first.
+TEST_F(TypeArgInferenceTest, DefaultRejectedBeforeAnEarlierOne)
+{
+  const char* src =
+    "interface val Has[X: Any val]\n"
+    "  fun has(): X\n"
+    "interface val Takes[X: Any val]\n"
+    "  fun take(x: X): None\n"
+    "interface val Gives[X: Any val]\n"
+    "  fun give(): X\n"
+    "interface val D0\n"
+    "  fun d0(): None\n"
+    "primitive A0\n"
+    "  fun d0(): None => None\n"
+    "  fun has(): A2 => A2\n"
+    "primitive A1\n"
+    "  fun take(x: A0): None => None\n"
+    "interface val D2\n"
+    "  fun give(): Takes[A0]\n"
+    "primitive A2\n"
+    "  fun give(): A1 => A1\n"
+    "class Inv[T]\n"
+    "primitive P\n"
+    "  fun f[X0: Has[X2] = D0, X1: Any val = Takes[X0], X2: Gives[X1] = D2]\n"
+    "    (x0: X0, x1: X1, x2: X2): Inv[(X0, X1, X2)]\n"
+    "  =>\n"
+    "    Inv[(X0, X1, X2)]\n"
+    "  fun g(): Inv[(A0, Takes[A0], A2)] => f(A0, A1, A2)";
+
+  TEST_COMPILE(src);
 }
 
 TEST_F(TypeArgInferenceTest, UndecidedCheck_Constructor)

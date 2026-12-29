@@ -931,11 +931,10 @@ bool expr_qualify(pass_opt_t* opt, ast_t** astp)
         return false;
 
       if(typeargs != NULL)
-      {
-        type = ast_type(left);
         ast_replace(&right, typeargs);
-      }
 
+      // find_members_typeargs can replace the type.
+      type = ast_type(left);
       ast_t* typeparams = ast_childidx(type, 1);
 
       if(!add_default_typeargs(opt, typeparams, right))

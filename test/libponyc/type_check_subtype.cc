@@ -4682,10 +4682,8 @@ TEST_F(SubTypeTest, SpecializationGuardsInPrimitiveKeepRefWithOtherResult)
 {
   // The guards belong to C's and I's methods, where `this` can be ref, so
   // Cell[this->Foo ref] and Cell[this->Foo box] are different guards, even
-  // when the check runs inside a primitive's method. C's unguarded method
-  // doesn't override I's specialization, so C isn't shown to be an I. The
-  // guards have left sides that aren't type parameters, so ponyc can't decide
-  // more than that.
+  // when the check runs inside a primitive's method. A ref receiver gets I's
+  // specialization and C's unguarded method.
   const char* src =
     "class Foo\n"
     "class Cell[T: Any #read]\n"
@@ -4703,13 +4701,99 @@ TEST_F(SubTypeTest, SpecializationGuardsInPrimitiveKeepRefWithOtherResult)
   const char* frame0[] = {
     "function return type: I[Cell[Foo box] ref] ref",
     "function body type: C[Cell[Foo box] ref] ref^",
-    "ponyc can't tell whether this method 'get' and the supertype's method "
-      "below are ever chosen for the same types",
+    "None val is not a subtype of U8 val",
+    "not every element of (U8 val | None val) is a subtype of U8 val",
+    "method result (U8 val | None val) is not a subtype of U8 val",
+    "if the receiver is a ref, this method 'get' is called, and it isn't a "
+      "subtype of the supertype's method below",
     "the supertype's method",
     NULL
   };
   const char** frames[] = {frame0, NULL};
   DO(test_expected_error_frames(src, "expr", errs, frames));
+}
+
+TEST_F(SubTypeTest, SpecializationGuardsShowTheReceiverThatFails)
+{
+  // I's specialization returns a U8, and C's method without a guard can return
+  // None. C's specialization is never chosen for the receiver in the error.
+  const struct { const char* i; const char* c; const char* typearg;
+    const char* receiver; } rows[] =
+  {
+    {"this->Foo box", "this->Foo ref", "Foo box", "ref"},
+    {"this->Foo box", "Bar", "Foo val", "val"},
+    {"this->Foo ref", "Bar", "Foo box", "box"}
+  };
+
+  for(const auto& row : rows)
+  {
+    std::string arg = std::string("[Cell[") + row.typearg + "] ref] ref";
+    std::string src = std::string(
+      "class Foo\n"
+      "class Bar\n"
+      "class Cell[T: Any #any]\n"
+      "interface I[A: Any ref]\n"
+      "  fun box get(a: A): (U8 | None)\n"
+      "  fun box get(a: A): U8 iftype A <: Cell[") + row.i + "] ref\n"
+      "class C[A: Any ref]\n"
+      "  fun box get(a: A): (U8 | None) => None\n"
+      "  fun box get(a: A): U8 iftype A <: Cell[" + row.c + "] ref => 2\n"
+      "primitive P\n"
+      "  fun apply(c: C" + arg + "): I" + arg + " => c";
+    std::string frame = std::string("if the receiver is a ") + row.receiver +
+      ", this method 'get' is called, and it isn't a subtype of the "
+      "supertype's method below";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    DO(test_expected_error_with_frame(src.c_str(), "expr",
+      "function body isn't the result type", frame.c_str()));
+  }
+}
+
+TEST_F(SubTypeTest, SpecializationGuardsRuleOutAPattern)
+{
+  // A ref receiver gets a method from C that doesn't fit the one from I, so a
+  // C is never an I.
+  const char* never = "this pattern can never match";
+  const struct { const char* guard; const char* body; const char* error; }
+    rows[] =
+  {
+    {"this->Foo ref", "match c | let i: I[Cell[Foo box] ref] => 1 else 2 end",
+      never},
+    {"this->Foo ref", "try c as I[Cell[Foo box] ref]; 1 else 2 end", never},
+    {"this->Foo box", "match c | let i: I[Cell[Foo box] ref] => 1 else 2 end",
+      NULL},
+    {"this->Foo box", "try c as I[Cell[Foo box] ref]; 1 else 2 end", NULL}
+  };
+
+  for(const auto& row : rows)
+  {
+    std::string src = std::string(
+      "class Foo\n"
+      "class Cell[T: Any #any]\n"
+      "interface I[A: Any #any]\n"
+      "  fun box get(a: A): (U8 | None)\n"
+      "  fun box get(a: A): U8 iftype A <: Cell[this->Foo box] ref\n"
+      "class C[A: Any #any]\n"
+      "  fun box get(a: A): (U8 | None) => None\n"
+      "  fun box get(a: A): U8 iftype A <: Cell[") + row.guard +
+      "] ref => 2\n"
+      "primitive P\n"
+      "  fun g(c: (C[Cell[Foo box] ref] | None)): U8 =>\n"
+      "    " + row.body;
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+
+    if(row.error == NULL)
+    {
+      DO(test_compile(src.c_str(), "expr"));
+    } else {
+      const char* errs[] = {row.error, NULL};
+      DO(test_expected_errors(src.c_str(), "expr", errs));
+    }
+  }
 }
 
 TEST_F(SubTypeTest, SpecializationGuardsInPrimitiveWithSameResult)
