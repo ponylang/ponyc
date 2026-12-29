@@ -7296,7 +7296,7 @@ TEST_F(MatchTypeTest, ErrorFramesNameTheLimitOfTheCoverageCheck)
   // is checked.
   std::string params = "[V0: X0 val, V1: X1 val";
 
-  for(int i = 0; i < 16; i++)
+  for(int i = 0; i < 24; i++)
   {
     std::string name = std::to_string(i);
     types += "class X" + name + " is (T1 & " + ((i % 2) ? "T2" : "T3[U8]") +
@@ -7318,7 +7318,7 @@ TEST_F(MatchTypeTest, ErrorFramesNameTheLimitOfTheCoverageCheck)
   std::string tuples = "((Foo val, Any val" + leaves + ") | (Foo ref, AN" +
     leaves + "))";
   const coverage_case_t cases[] = {
-    {params.c_str(), "T1 ref", "(V15 | T2 ref | T3[U8] ref)", false, NULL},
+    {params.c_str(), "T1 ref", "(V23 | T2 ref | T3[U8] ref)", false, NULL},
     {"", "Any val", tuples.c_str(), true, NULL}
   };
 
@@ -14528,7 +14528,8 @@ TEST_F(MatchTypeTest, TypeParamOperandPreservesIdentityInPatternIntersection)
   check_isect(ir_xa, {ir_tw1, ir_t2t}, MATCHTYPE_ACCEPT);
   check_isect(ir_x, {ir_ra, ir_t2}, MATCHTYPE_ACCEPT);
   check_isect(ir_x, {ir_xu, ir_t1, ir_t2}, MATCHTYPE_ACCEPT);
-  check_isect(ir_x, {ir_z, ir_t1, ir_t2}, MATCHTYPE_ACCEPT);
+  // X can be a (C ref | C val), and then Z can be only the C ref.
+  check_isect(ir_x, {ir_z, ir_t1, ir_t2}, MATCHTYPE_DENY_CAP);
   check_isect(ir_x, {ir_x, ir_t1a, ir_u23}, MATCHTYPE_ACCEPT);
   check_isect(ir_x, {ir_x, ir_t1a, ir_u}, MATCHTYPE_ACCEPT);
   // Xa can be a (C val | C tag), and Zb only the C val.
@@ -14707,8 +14708,8 @@ TEST_F(MatchTypeTest, TypeParamOperandPreservesIdentityInPatternIntersection)
     }
   }
 
-  // Pattern member X denies (X #read vs X ref), while (T1 ref & T2 ref)
-  // accepts ((C ref | B val) vs (T1 ref & T2 ref)).
+  // Pattern member X alone denies (X #read vs X ref). But Y can only be a
+  // C ref, and a B val isn't a C.
   const char* deny_self_src =
     "trait T1\n"
     "trait T2\n"
@@ -14720,25 +14721,7 @@ TEST_F(MatchTypeTest, TypeParamOperandPreservesIdentityInPatternIntersection)
 
   TearDown();
   SetUp();
-  TEST_ERRORS_1(deny_self_src, "this capture violates capabilities");
-
-  bool saw_self_deny = false;
-
-  for(errormsg_t* e = errors_get_first(opt.check.errors); e != NULL;
-    e = e->next)
-  {
-    for(errormsg_t* f = e->frame; f != NULL; f = f->frame)
-    {
-      if(strstr(f->msg, "matching X #read with X ref") != NULL)
-        saw_self_deny = true;
-
-      EXPECT_EQ(nullptr, strstr(f->msg, "with T1 ref")) << f->msg;
-      EXPECT_EQ(nullptr, strstr(f->msg, "with T2 ref")) << f->msg;
-      EXPECT_EQ(nullptr, strstr(f->msg, "B val")) << f->msg;
-    }
-  }
-
-  EXPECT_TRUE(saw_self_deny);
+  TEST_COMPILE(deny_self_src);
 
   // Both the type-parameter part and the remaining members accept, so the match
   // compiles. The I2 and the T1a differ in a ^.
@@ -17702,6 +17685,153 @@ TEST_F(MatchTypeTest, CaptureOfTypeParamInSeveralUnionsIgnoresWhatOnlyOneHas)
     "    (x: Any ref)\n"
     "  =>\n"
     "    match consume x | let y: A! => None else None end"
+  };
+
+  for(const char* method : methods)
+  {
+    SCOPED_TRACE(method);
+    TearDown();
+    SetUp();
+    TEST_COMPILE(match_on_isect_program(method).c_str());
+  }
+}
+
+TEST_F(MatchTypeTest, CaptureOfTypeParamWithAnotherInItsConstraintRejected)
+{
+  const char* methods[] =
+  {
+    // X can be a (C ref | C val), and then A can be only the C ref.
+    "[X: I #read, A: (X | None)](x: X) =>\n"
+    "    match x | let y: A => None else None end",
+
+    "[X: I #read, A: (X & (X | Any #share))](x: X!) =>\n"
+    "    match x | let y: A => None else None end",
+
+    "[X: I #any, A: (X & X)](x: X) =>\n"
+    "    match consume x | let y: A => None else None end",
+
+    "[X: I #any, Y: (X | I val), A: (X & Y)](x: X) =>\n"
+    "    match consume x | let y: A => None else None end",
+
+    // X can be a (C trn | C tag) and A a C trn. An A! is a C box then.
+    "[X: I #any, A: (I iso | X)](x: X) =>\n"
+    "    match consume x | let y: A! => None else None end",
+
+    "[X: I #any, Y: (I iso | X), A: Y](x: X) =>\n"
+    "    match consume x | let y: A! => None else None end",
+
+    // X and Z are each one type, but one can be a D ref and the other a D val.
+    "[X: D #any, Z: D #any, Y: (X | Z), A: Y](x: Y) =>\n"
+    "    match consume x | let y: A => None else None end",
+
+    "[X: D #any, Z: D #any, Y: (X | Z), A: (Y & (X | Z))](x: Y) =>\n"
+    "    match consume x | let y: A => None else None end",
+
+    // X can be a D ref, and Y has a D val too.
+    "[X: D #any, Y: (X | D val), A: (Y & (X | C val))](x: Y) =>\n"
+    "    match consume x | let y: A => None else None end",
+
+    // The same with other patterns, and with the constraint in a condition.
+    "[X: I #read, A: (X | None)](x: X): A^ ? =>\n"
+    "    x as A^",
+
+    "[X: I #read, A: (X | None)](x: X) =>\n"
+    "    match x | let y: (A | U8) => None else None end",
+
+    "[X: I #any, A: (X | None)](x: X) =>\n"
+    "    match consume x | let y: box->A => None else None end",
+
+    "[X: I #read, A: Any #read](x: X) =>\n"
+    "    iftype A <: (X | None) then\n"
+    "      match x | let y: A => None else None end\n"
+    "    end",
+
+    // B can be a D iso, and an Any trn can hold a D.
+    "[B: (D #any | Any trn), A: ((D #any | C ref) & B)](x: Any trn) =>\n"
+    "    match consume x | let y: A => None else None end"
+  };
+
+  for(const char* method : methods)
+  {
+    SCOPED_TRACE(method);
+    TearDown();
+    SetUp();
+    TEST_ERRORS_1(match_on_isect_program(method).c_str(),
+      "this capture violates capabilities");
+  }
+}
+
+TEST_F(MatchTypeTest, CaptureOfTypeParamWithAnotherInItsConstraintCompiles)
+{
+  const char* methods[] =
+  {
+    // An A that is a D is an X, and so is each D in a Y.
+    "[X: D #any, Y: (X | C val), A: Y](x: Y) =>\n"
+    "    match consume x | let y: A => None else None end",
+
+    "[X: D #any, Y: (X | C val), A: Y](x: (Y | None)) =>\n"
+    "    match consume x | let y: A => None else None end",
+
+    "[X: D #any, Y: (X | C val), A: (Y & (X | C val))](x: Y) =>\n"
+    "    match consume x | let y: A => None else None end",
+
+    "[X: D #any, Y: (X | C val), A: Y](x: (Y, U8)) =>\n"
+    "    match consume x | (let y: A, let z: U8) => None else None end",
+
+    "[X: D #any, Y: (X | C val), Z: Y, A: Y](x: Z) =>\n"
+    "    match consume x | let y: A => None else None end",
+
+    "[X: D #any, Y: (X | C val), Z: (Y | None), A: Z](x: Z) =>\n"
+    "    match consume x | let y: A => None else None end",
+
+    "[X: D #any, Y: (X | C val), A: (Y & D #any)](x: Y) =>\n"
+    "    match consume x | let y: A => None else None end",
+
+    "[X: D #any, Y: (X | C val), A: Y](x: Y): A^ ? =>\n"
+    "    (consume x) as A^",
+
+    "[X: D #any, Y: (X | C val), A: Y](x: Y) =>\n"
+    "    match consume x | let y: box->A => None else None end",
+
+    "[X: D #any, Y: (X | C val), A: Y](x: box->Y) =>\n"
+    "    match consume x | let y: box->A => None else None end",
+
+    "[X: D #any, Y: (X | C val), A: (Y & (X | C val))](x: Y) =>\n"
+    "    match consume x | let y: box->A => None else None end",
+
+    "[X: D #any, Y: (X | C val), A: (D #any | C val)](x: Y) =>\n"
+    "    iftype A <: Y then\n"
+    "      match consume x | let y: A => None else None end\n"
+    "    end",
+
+    // X and Y have the same capability, whichever of them A is.
+    "[X: C #read, Y: X, A: (Any #any & (X | Y))](x: Y) =>\n"
+    "    match x | let y: box->A => None else None end",
+
+    // A can only be a C box or a Both box, and each X fits that.
+    "[X: (I trn | I box), Y: (X & (C box | Both box)), A: (Y & X)](x: X) =>\n"
+    "    match consume x | let y: A => None else None end",
+
+    // A can be a C ref, a C val or a C box, and the C box covers each.
+    "[W: (C #read | D val), A: ((I #read | D val) & W)](x: I val) =>\n"
+    "    match x | let y: (A | C box) => None else None end",
+
+    // B rules out each C but a C trn, and an A! is a C box then.
+    "[B: (D #any | Any trn), A: ((C #any | C ref) & B)](x: I ref) =>\n"
+    "    match x | let y: A! => None else None end",
+
+    // The same if the constraint of B comes from another type parameter.
+    "[W: (D #any | Any trn), B: W, A: ((C #any | C ref) & B)]\n"
+    "    (x: I ref)\n"
+    "  =>\n"
+    "    match x | let y: A! => None else None end",
+
+    // Each value of an X has the same capability here.
+    "[X: I val, A: (X | None)](x: X) =>\n"
+    "    match x | let y: A => None else None end",
+
+    "[X: D #any, A: (X | None)](x: X) =>\n"
+    "    match consume x | let y: A => None else None end"
   };
 
   for(const char* method : methods)

@@ -23614,7 +23614,7 @@ primitive P
 
 It's an error now. To compile it, match a type that a `Named trn` can be matched as, such as `let y: Dog val`.
 
-A few safe matches are errors now too. They match an `X!`, where `X` is a type parameter that can be a union. For example, with `[X: Named #read, A: (X & (X | Any #share))]`, an `X!` could be matched as an `A`. `ponyc` can't tell that from the unsafe match of an `X`.
+A match of an `X` or an `X!`, where `X` is a type parameter that can be a union, can be an error now too. For example, with `[X: Named #read, A: (X & (X | Any #share))]`, both could be matched as an `A`. But `X` can be a `(Dog ref | Dog val)` with `A` as a `Dog ref`, and then the value can be a `Dog val`.
 
 ## Name the method that's wrong in more errors about recursive interfaces
 

@@ -1293,17 +1293,21 @@ static ast_t* first_union(ast_t* members)
   return child;
 }
 
-// Whether `type` is an intersection that holds a union, also in a nested
-// intersection.
-static bool isect_holds_union(ast_t* type)
+// Whether a check of `bound` as a whole, a part of the bound of a type
+// parameter, can differ from a check of each type that walk_bound_choices gives
+// for it: it's a type parameter, or an intersection that holds one or a union.
+static bool has_choices(ast_t* bound)
 {
-  if(ast_id(type) != TK_ISECTTYPE)
+  if(ast_id(bound) == TK_TYPEPARAMREF)
+    return true;
+
+  if(ast_id(bound) != TK_ISECTTYPE)
     return false;
 
-  for(ast_t* child = ast_child(type); child != NULL;
+  for(ast_t* child = ast_child(bound); child != NULL;
     child = ast_sibling(child))
   {
-    if((ast_id(child) == TK_UNIONTYPE) || isect_holds_union(child))
+    if((ast_id(child) == TK_UNIONTYPE) || has_choices(child))
       return true;
   }
 
@@ -1434,10 +1438,13 @@ static ast_t* members_with_cap(ast_t* members, token_id cap, bool params,
 // type, but each type parameter in it has only the capability of the choice. A
 // match is safe if it's safe with one of the two: an operand `B` fits `B`, but
 // not `B val`, and a `C val` can fit `B val`, but not `B`. match_choice can
-// find it safe in one more way (see take_param_caps). Returns false to end the
-// walk.
-typedef bool (*bound_type_fn)(ast_t* type, ast_t* narrowed, void* arg,
-  pass_opt_t* opt);
+// find it safe in one more way (see take_param_caps).
+//
+// Returns false if the match isn't safe. If `last` is true, that ends the walk.
+// If it's false, the function must drop that result: walk_choices then calls it
+// for the types that remain with the bounds of the type parameters.
+typedef bool (*bound_type_fn)(ast_t* type, ast_t* narrowed, bool last,
+  void* arg, pass_opt_t* opt);
 
 typedef enum
 {
@@ -1451,14 +1458,119 @@ static const token_id each_cap[] = {TK_ISO, TK_TRN, TK_REF, TK_VAL, TK_BOX,
 
 #define EACH_CAP_COUNT (sizeof(each_cap) / sizeof(each_cap[0]))
 
-static choices_end_t walk_choices(ast_t* members, ast_t* view, bound_type_fn fn,
-  void* arg, pass_opt_t* opt)
+// Whether the type argument for the type parameter `param` can only be one
+// concrete type, so that all its values have the same capability.
+static bool is_one_type(ast_t* param)
+{
+  return is_constructable(typeparam_root((ast_t*)ast_data(param)));
+}
+
+// Whether a choice of one member from each union in `bound` can have only type
+// parameters in it, each of which can be a union.
+static bool has_params_choice(ast_t* bound)
+{
+  switch(ast_id(bound))
+  {
+    case TK_TYPEPARAMREF:
+      return !is_one_type(bound);
+
+    case TK_UNIONTYPE:
+      for(ast_t* child = ast_child(bound); child != NULL;
+        child = ast_sibling(child))
+      {
+        if(has_params_choice(child))
+          return true;
+      }
+
+      return false;
+
+    case TK_ISECTTYPE:
+      for(ast_t* child = ast_child(bound); child != NULL;
+        child = ast_sibling(child))
+      {
+        if(!has_params_choice(child))
+          return false;
+      }
+
+      return true;
+
+    default:
+      return false;
+  }
+}
+
+// Returns a new list of members with the bound of each type parameter in
+// `members` instead of the type parameter, or NULL if there is none to replace.
+// A type parameter that can only be one type stays in the list too: an operand
+// with the same type parameter has the same capability. `opened` has the type
+// parameters whose bounds are already in the list, and gets the new ones.
+static ast_t* open_member_params(ast_t* members, ast_t* opened, pass_opt_t* opt)
+{
+  ast_t* result = ast_from(members, TK_ISECTTYPE);
+  bool any = false;
+
+  for(ast_t* child = ast_child(members); child != NULL;
+    child = ast_sibling(child))
+  {
+    ast_t* bound = (ast_id(child) == TK_TYPEPARAMREF) ?
+      known_bound(child, opt) : NULL;
+
+    bool keep = (bound == NULL) || is_one_type(child);
+
+    if(keep)
+      append_new_type(result, child);
+
+    if(bound == NULL)
+      continue;
+
+    size_t count = ast_childcount(opened);
+    append_new_type(opened, child);
+
+    if(ast_childcount(opened) > count)
+    {
+      collect_bound_members(bound, result);
+      any = true;
+    } else if(!keep) {
+      any = true;
+    }
+
+    ast_free_unattached(bound);
+  }
+
+  if(any && (ast_child(result) != NULL))
+    return result;
+
+  ast_free_unattached(result);
+  return NULL;
+}
+
+// `opened` has the type parameters whose bounds are in `members`.
+static choices_end_t walk_choices(ast_t* members, ast_t* opened, ast_t* view,
+  bound_type_fn fn, void* arg, pass_opt_t* opt)
 {
   ast_t* choices = first_union(members);
 
   if(choices == NULL)
   {
-    for(size_t i = 0; i < EACH_CAP_COUNT; i++)
+    // The bounds of the type parameters can add many choices, so the first ones
+    // are used only if the match isn't safe without them, or if each member is
+    // a type parameter that can be a union. An X matches such an X, although
+    // the two can be different parts of its type argument.
+    ast_t* split_opened = ast_dup(opened);
+    ast_t* split = open_member_params(members, split_opened, opt);
+    bool last = split == NULL;
+
+    if(!last && ((ast_child(opened) != NULL) || has_params_choice(members)))
+    {
+      choices_end_t end = walk_choices(split, split_opened, view, fn, arg, opt);
+      ast_free_unattached(split);
+      ast_free_unattached(split_opened);
+      return end;
+    }
+
+    choices_end_t end = CHOICES_DONE;
+
+    for(size_t i = 0; (i < EACH_CAP_COUNT) && (end == CHOICES_DONE); i++)
     {
       if(!members_can_have_cap(members, each_cap[i]))
         continue;
@@ -1470,7 +1582,7 @@ static choices_end_t walk_choices(ast_t* members, ast_t* view, bound_type_fn fn,
       ast_t* narrowed_view = differs ?
         viewpoint_view_as(view, narrowed, opt) : NULL;
       bool go_on = (type_view != NULL) &&
-        fn(type_view, narrowed_view, arg, opt);
+        fn(type_view, narrowed_view, last, arg, opt);
 
       ast_free_unattached(type);
       ast_free_unattached(narrowed);
@@ -1478,10 +1590,15 @@ static choices_end_t walk_choices(ast_t* members, ast_t* view, bound_type_fn fn,
       ast_free_unattached(narrowed_view);
 
       if(!go_on)
-        return CHOICES_ENDED;
+        end = CHOICES_ENDED;
     }
 
-    return CHOICES_DONE;
+    if((end == CHOICES_ENDED) && !last)
+      end = walk_choices(split, split_opened, view, fn, arg, opt);
+
+    ast_free_unattached(split);
+    ast_free_unattached(split_opened);
+    return end;
   }
 
   for(ast_t* choice = ast_child(choices); choice != NULL;
@@ -1516,8 +1633,11 @@ static choices_end_t walk_choices(ast_t* members, ast_t* view, bound_type_fn fn,
         possible = !a_member_rejects(type, chosen, type, opt);
     }
 
-    choices_end_t end = possible ? walk_choices(chosen, view, fn, arg, opt) :
-      CHOICES_DONE;
+    choices_end_t end = CHOICES_DONE;
+
+    if(possible)
+      end = walk_choices(chosen, opened, view, fn, arg, opt);
+
     ast_free_unattached(chosen);
 
     if(end != CHOICES_DONE)
@@ -1527,11 +1647,13 @@ static choices_end_t walk_choices(ast_t* members, ast_t* view, bound_type_fn fn,
   return CHOICES_DONE;
 }
 
-// Calls `fn` for each type that `bound` allows. `bound` is a member of the bound
-// of the type parameter at the right end of `view`, and each type is seen
+// Calls `fn` for each type that `bound` allows. `bound` is a member of the
+// bound of the type parameter at the right end of `view`, and each type is seen
 // through the viewpoints in `view`. Goes through each choice of one member from
 // each union, and through each capability that the chosen types have in common.
-// A choice of types that no value has together doesn't count.
+// Also goes through the bounds of the type parameters in a choice, if the match
+// isn't safe without them or if the choice has only type parameters that can be
+// unions. A choice of types that no value has together doesn't count.
 static choices_end_t walk_bound_choices(ast_t* bound, ast_t* view,
   bound_type_fn fn, void* arg, pass_opt_t* opt)
 {
@@ -1544,7 +1666,9 @@ static choices_end_t walk_bound_choices(ast_t* bound, ast_t* view,
   int saved = mode_enter(MODE_BOUND_CHOICES);
   ast_t* members = ast_from(bound, TK_ISECTTYPE);
   collect_bound_members(bound, members);
-  choices_end_t end = walk_choices(members, view, fn, arg, opt);
+  ast_t* opened = ast_from(bound, TK_ISECTTYPE);
+  choices_end_t end = walk_choices(members, opened, view, fn, arg, opt);
+  ast_free_unattached(opened);
   ast_free_unattached(members);
   match_mode = saved;
   bound_choices = outer;
@@ -1569,7 +1693,7 @@ typedef struct choice_check_t
   member_check_t result;
 } choice_check_t;
 
-static bool check_choice(ast_t* type, ast_t* narrowed, void* arg,
+static bool check_choice(ast_t* type, ast_t* narrowed, bool last, void* arg,
   pass_opt_t* opt)
 {
   (void)opt;
@@ -1588,6 +1712,18 @@ static bool check_choice(ast_t* type, ast_t* narrowed, void* arg,
 
     match_indet_clear(&pair);
     r = type_check(c->u, narrowed, true, true, c->budget, &pair);
+  }
+
+  if((r == MEMBER_FAIL) && !last)
+  {
+    if(!failed)
+    {
+      ast_free_unattached(c->u->failed);
+      c->u->failed = NULL;
+    }
+
+    match_indet_clear(&pair);
+    return false;
   }
 
   match_indet_move(c->pair, &pair);
@@ -1621,13 +1757,18 @@ static member_check_t bound_check(union_check_t* u, ast_t* type, ast_t* bound,
     return acc;
   }
 
-  if(isect_holds_union(bound) || (ast_id(type) == TK_ARROW))
+  if(has_choices(bound) || (ast_id(type) == TK_ARROW))
   {
     choice_check_t c = {u, budget, pair, MEMBER_PASS};
+    choices_end_t end = walk_bound_choices(bound, type, check_choice, &c,
+      u->opt);
 
-    if(walk_bound_choices(bound, type, check_choice, &c, u->opt) ==
-      CHOICES_LIMIT)
+    if(end == CHOICES_LIMIT)
       return MEMBER_INDET;
+
+    // The walk also ends if a type can't be seen through the viewpoints.
+    if((end == CHOICES_ENDED) && (c.result == MEMBER_PASS))
+      return MEMBER_FAIL;
 
     return c.result;
   }
@@ -5241,8 +5382,8 @@ static bool bound_leaf_denied(ast_t* operand, ast_t* type, ast_t* view,
 }
 
 // Whether a match of `operand` is denied for a part of `type` on its own. If
-// not, it isn't denied for any type that walk_bound_choices gives for it. See
-// bound_leaf_denied.
+// not, it isn't denied for any type that walk_bound_choices gives for it,
+// unless has_params_choice is true for `type`. See bound_leaf_denied.
 static bool a_bound_part_denied(ast_t* operand, ast_t* type, ast_t* view,
   pass_opt_t* opt)
 {
@@ -5298,15 +5439,17 @@ static bool is_or_extends(ast_t* tp, ast_t* def)
 }
 
 // Returns a reference in `type` to the type parameter `def` (see
-// typeparam_root), or to one that extends it (see is_or_extends), or NULL.
-// Doesn't look in type arguments.
+// typeparam_root), or to one that extends it or that it extends (see
+// is_or_extends), or NULL. Doesn't look in type arguments.
 static ast_t* find_typeparam(ast_t* type, ast_t* def)
 {
   switch(ast_id(type))
   {
     case TK_TYPEPARAMREF:
-      return is_or_extends(typeparam_root((ast_t*)ast_data(type)), def) ?
-        type : NULL;
+    {
+      ast_t* tp = typeparam_root((ast_t*)ast_data(type));
+      return (is_or_extends(tp, def) || is_or_extends(def, tp)) ? type : NULL;
+    }
 
     case TK_UNIONTYPE:
     case TK_ISECTTYPE:
@@ -5359,6 +5502,45 @@ static bool take_param_caps(ast_t* type, ast_t* choice)
   return changed;
 }
 
+// Returns a new type like `operand`, but with the bound of each type parameter
+// that can be a union instead of the type parameter, so that take_param_caps
+// can change the ones in the bound. With [X: D #any, Y: (X | C val), A: Y], a
+// `Y` is an `X` or a `C val`, and if A is a D ref, X is one too. `opened` gets
+// the type parameters that were replaced.
+static ast_t* operand_of_params(ast_t* operand, ast_t* opened, pass_opt_t* opt)
+{
+  if(ast_id(operand) == TK_UNIONTYPE)
+  {
+    ast_t* result = ast_from(operand, TK_UNIONTYPE);
+
+    for(ast_t* child = ast_child(operand); child != NULL;
+      child = ast_sibling(child))
+      ast_append(result, operand_of_params(child, opened, opt));
+
+    return result;
+  }
+
+  ast_t* param = viewpoint_right_end(operand);
+
+  if((ast_id(param) != TK_TYPEPARAMREF) || is_one_type(param))
+    return ast_dup(operand);
+
+  size_t count = ast_childcount(opened);
+  append_new_type(opened, param);
+
+  if(ast_childcount(opened) == count)
+    return ast_dup(operand);
+
+  ast_t* bound = known_bound(param, opt);
+  ast_t* viewed = (bound != NULL) ? viewpoint_view_as(operand, bound, opt) :
+    NULL;
+  ast_t* result = (viewed != NULL) ? operand_of_params(viewed, opened, opt) :
+    ast_dup(operand);
+  ast_free_unattached(viewed);
+  ast_free_unattached(bound);
+  return result;
+}
+
 typedef struct choice_match_t
 {
   ast_t* operand;
@@ -5367,7 +5549,7 @@ typedef struct choice_match_t
   bool any; // Whether there was a type to match.
 } choice_match_t;
 
-static bool match_choice(ast_t* type, ast_t* narrowed, void* arg,
+static bool match_choice(ast_t* type, ast_t* narrowed, bool last, void* arg,
   pass_opt_t* opt)
 {
   choice_match_t* m = (choice_match_t*)arg;
@@ -5383,7 +5565,9 @@ static bool match_choice(ast_t* type, ast_t* narrowed, void* arg,
 
   if(r == MATCHTYPE_DENY_CAP)
   {
-    ast_t* operand = ast_dup(m->operand);
+    ast_t* opened = ast_from(type, TK_ISECTTYPE);
+    ast_t* operand = operand_of_params(m->operand, opened, opt);
+    ast_free(opened);
 
     if(take_param_caps(operand, type))
     {
@@ -5392,6 +5576,12 @@ static bool match_choice(ast_t* type, ast_t* narrowed, void* arg,
     }
 
     ast_free_unattached(operand);
+  }
+
+  if((r == MATCHTYPE_DENY_CAP) && !last)
+  {
+    match_indet_clear(&pair);
+    return false;
   }
 
   match_indet_move(&match_indet, &pair);
@@ -5435,13 +5625,17 @@ static matchtype_t match_bound_choices(ast_t* operand, ast_t* bound,
 }
 
 // Matches `operand` against `bound`, a member of the bound that
-// is_x_match_bound gets. The result from each member of an intersection on its
-// own can be wrong if it isn't a rejection:
+// is_x_match_bound gets. The match with `bound` as a whole, or with each member
+// of an intersection on its own, can be wrong if it isn't a rejection:
 //
 // - ((C #any | Any #share) & (C #any | Any box)) accepts an Any trn, because
 //   both unions have a member that does. But the type can be a C iso.
 // - (C #any & (C trn | Any #share)) denies an I trn, because C #any alone can
 //   be a C iso. But the type can't.
+// - With [X: I #read, A: (X | None)], the member X accepts an X. But X can be a
+//   (C ref | C val), and A only the C ref.
+// - With [X: D #any, Y: (X | C val), A: Y], the member X denies a Y. But if A
+//   is a D ref, X is one too (see operand_of_params).
 //
 // With a viewpoint in `view`, the same goes for the capabilities of one member
 // (see bound_leaf_denied).
@@ -5452,7 +5646,7 @@ static matchtype_t match_bound_member(ast_t* operand, ast_t* bound, ast_t* view,
   errorframe_t* errorf, bool report_reject, pass_opt_t* opt)
 {
   if((view == NULL) || in_mode(MODE_SOME_VALUE) ||
-    !(isect_holds_union(bound) || is_arrow_view(view)))
+    !(has_choices(bound) || is_arrow_view(view)))
     return is_x_match_viewed(operand, bound, view, errorf, report_reject, opt);
 
   // The matches below get to a type parameter in `bound` more than once.
@@ -5465,6 +5659,7 @@ static matchtype_t match_bound_member(ast_t* operand, ast_t* bound, ast_t* view,
   indet_scope_end(scope, &pair);
 
   if((ok == MATCHTYPE_REJECT) || ((ok == MATCHTYPE_ACCEPT) &&
+    !has_params_choice(bound) &&
     !a_bound_part_denied(operand, bound, view, opt)))
   {
     match_indet_move(&match_indet, &pair);
@@ -5836,8 +6031,8 @@ static matchtype_t is_x_match_typeparam(ast_t* operand, ast_t* pattern,
 }
 
 // Returns the bound of the type parameter at the right end of `arrow` as a new
-// type, with nested unions flattened, if it's known and an intersection in it
-// holds a union. Otherwise returns NULL.
+// type, with nested unions flattened, if it's known and has_choices is true for
+// it or for a member of it. Otherwise returns NULL.
 static ast_t* bound_with_choices(ast_t* arrow, pass_opt_t* opt)
 {
   ast_t* param = viewpoint_right_end(arrow);
@@ -5850,7 +6045,7 @@ static ast_t* bound_with_choices(ast_t* arrow, pass_opt_t* opt)
   if(bound == NULL)
     return NULL;
 
-  if(isect_holds_union(bound))
+  if(has_choices(bound))
     return bound;
 
   ast_t* flat = typealias_flatten(bound);
@@ -5866,7 +6061,7 @@ static ast_t* bound_with_choices(ast_t* arrow, pass_opt_t* opt)
     for(ast_t* child = ast_child(bound); child != NULL;
       child = ast_sibling(child))
     {
-      if(isect_holds_union(child))
+      if(has_choices(child))
         return bound;
     }
   }
