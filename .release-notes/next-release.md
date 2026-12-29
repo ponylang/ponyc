@@ -24266,3 +24266,7 @@ When the constraint of a type parameter used such an alias, the time to compile 
 
 The same happened with a chain of aliases where each default uses the alias before it more than once, like `type D1[X, Y = (D0[X] & D0[X])] is Y`.
 
+## Fix duplicate pony-lint diagnostics for field initializers
+
+If a field initializer contains a match that needs an `\exhaustive\` annotation, `pony-lint` used to report the missing annotation once for each constructor. It now reports it once for each match.
+
