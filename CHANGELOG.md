@@ -805,6 +805,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix valid programs rejected because of an `iftype` method that is never chosen ([PR #9421](https://github.com/ponylang/ponyc/pull/9421))
 - Fix "not enough arguments" when each method that can run has a default ([PR #9425](https://github.com/ponylang/ponyc/pull/9425))
 - Move objects passed in tuples to the stack when the called method isn't inlined ([PR #9433](https://github.com/ponylang/ponyc/pull/9433))
+- Stop printing tuples the program doesn't contain in viewpoint subtype errors ([PR #9436](https://github.com/ponylang/ponyc/pull/9436))
 
 ### Added
 
