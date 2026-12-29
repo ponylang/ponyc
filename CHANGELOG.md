@@ -799,6 +799,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix valid values rejected for a type parameter with a class and another type parameter in its constraint ([PR #9408](https://github.com/ponylang/ponyc/pull/9408))
 - Fix the check of a match on a type parameter with an `&` and unions in its constraint ([PR #9406](https://github.com/ponylang/ponyc/pull/9406))
 - Report more patterns that can never match in a method with type parameters ([PR #9407](https://github.com/ponylang/ponyc/pull/9407))
+- Name the method that's wrong in more errors about recursive interfaces ([PR #9410](https://github.com/ponylang/ponyc/pull/9410))
 
 ### Added
 
