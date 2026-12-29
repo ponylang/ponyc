@@ -1034,6 +1034,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Reject a union of one type with itself as the receiver of a constructor or a function ([PR #9472](https://github.com/ponylang/ponyc/pull/9472))
 - Check each branch of an `iftype` argument in a call on an `iso` ([PR #9505](https://github.com/ponylang/ponyc/pull/9505))
 - Make `_final`, `\noalloc\`, and consumed-field receiver checks order-independent and enforce a 1024-combination limit ([PR #9517](https://github.com/ponylang/ponyc/pull/9517))
+- Check each branch of an `iftype` in a write to a field of an `iso` or `trn` ([PR #9508](https://github.com/ponylang/ponyc/pull/9508))
 
 ## [0.78.2] - 2026-11-12
 
