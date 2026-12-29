@@ -4887,9 +4887,11 @@ static bool subj_open_alias_can_unfold(ast_t* alias);
 // with the same number of elements give a clause for each element, and a
 // tuple against an interface that every type provides gives a clause for
 // each element. So `(M, N) <: (U8, U16)` is `M <: U8 and N <: U16`. A union on
-// the right isn't split: one member is enough there. A clause under `!`, `^`
-// or a viewpoint, and a type parameter that stands for a tuple, aren't split
-// either: such a clause is evaluated whole. Takes ownership of `l` and `r`.
+// the right isn't split: one member is enough there. A clause under a
+// viewpoint, and a type parameter that stands for a tuple, aren't split either:
+// such a clause is evaluated whole. An alias that can be unfolded is split like
+// the type that it names, with a `!` or a `^` on it put onto each member. Takes
+// ownership of `l` and `r`.
 static void guard_split_clause(ast_t* l, ast_t* r, guard_parts_t* parts,
   pass_opt_t* opt)
 {
@@ -5871,6 +5873,20 @@ static bool is_subj_arrow_left_token(token_id id)
   }
 }
 
+// Whether two references to a type parameter have the same `!` or `^` and the
+// same recorded changes of the capability. A `!` or a `^` doesn't count if it
+// makes no difference for the capability of either reference: if `A` is a
+// `ref`, `A!` and `A` are the same type. This doesn't compare the capabilities.
+// They can be different for the same type parameter: in the `T[C ref]` of a
+// `trait T[X: C #any]`, a reference to the `M` of a method `f[M: X]` still has
+// `#any`.
+static bool typeparamref_same_modifiers(ast_t* a, ast_t* b)
+{
+  bool same = (type_eph(a) == type_eph(b)) ||
+    (!cap_tracks_eph(type_cap(a)) && !cap_tracks_eph(type_cap(b)));
+  return same && cap_series_equal(a, b);
+}
+
 static bool subj_same_typeparamref(ast_t* a, ast_t* a_tps, ast_t* b,
   ast_t* b_tps)
 {
@@ -5879,7 +5895,7 @@ static bool subj_same_typeparamref(ast_t* a, ast_t* a_tps, ast_t* b,
     switch(typeparam_method_refs_compare(a, b))
     {
       case TYPEPARAM_MATCH_SAME:
-        return (type_eph(a) == type_eph(b)) && cap_series_equal(a, b);
+        return typeparamref_same_modifiers(a, b);
 
       case TYPEPARAM_MATCH_DIFFERENT:
         return false;
@@ -5899,12 +5915,12 @@ static bool subj_same_typeparamref(ast_t* a, ast_t* a_tps, ast_t* b,
     if(a_idx != b_idx)
       return false;
 
-    return (type_eph(a) == type_eph(b)) && cap_series_equal(a, b);
+    return typeparamref_same_modifiers(a, b);
   }
 
   return (a_root != NULL) && (a_root == b_root) &&
     (type_start_cap(a) == type_start_cap(b)) &&
-    (type_eph(a) == type_eph(b)) && cap_series_equal(a, b);
+    typeparamref_same_modifiers(a, b);
 }
 
 static bool subj_open_alias_mentions_open_param(ast_t* node, ast_t* typeparams,
@@ -5972,7 +5988,12 @@ static bool subj_type_has_blocked_alias(ast_t* node,
   return false;
 }
 
-static bool subj_open_alias_has_param_modifier(ast_t* node, ast_t* typeparams,
+// Whether `node`, from the body of an alias, has a part that keeps the alias
+// from being unfolded. That's a viewpoint like `X->C`, if `X` is a type
+// parameter of the alias and its type argument names a type parameter. With
+// `in_eager_reify`, it's also another alias that can't be unfolded, except in
+// the type arguments of a named type.
+static bool subj_open_alias_has_blocked_part(ast_t* node, ast_t* typeparams,
   ast_t* typeargs, bool in_eager_reify, const alias_visit_t* visited,
   alias_memo_t** can_unfold)
 {
@@ -5990,14 +6011,9 @@ static bool subj_open_alias_has_param_modifier(ast_t* node, ast_t* typeparams,
     {
       ast_t* arg = ast_childidx(typeargs, (size_t)idx);
 
-      if((arg != NULL) && type_mentions_typeparam(arg))
-      {
-        if(ast_id(ast_childidx(node, 2)) != TK_NONE)
-          return true;
-
-        if(in_eager_reify && subj_type_has_blocked_alias(arg, NULL, can_unfold))
-          return true;
-      }
+      if(in_eager_reify && (arg != NULL) && type_mentions_typeparam(arg) &&
+        subj_type_has_blocked_alias(arg, NULL, can_unfold))
+        return true;
     }
 
     return false;
@@ -6005,29 +6021,23 @@ static bool subj_open_alias_has_param_modifier(ast_t* node, ast_t* typeparams,
 
   if(id == TK_TYPEALIASREF)
   {
-    if(subj_open_alias_mentions_open_param(ast_childidx(node, 1), typeparams,
-      typeargs))
+    if(in_eager_reify && subj_open_alias_mentions_open_param(
+      ast_childidx(node, 1), typeparams, typeargs))
     {
-      if(ast_id(ast_childidx(node, 3)) != TK_NONE)
+      if(subj_open_alias_has_blocked_part(ast_childidx(node, 1), typeparams,
+        typeargs, true, visited, can_unfold))
         return true;
 
-      if(in_eager_reify)
-      {
-        if(subj_open_alias_has_param_modifier(ast_childidx(node, 1), typeparams,
-          typeargs, true, visited, can_unfold))
-          return true;
+      ast_t* r_node = reify(node, typeparams, typeargs, NULL, true);
 
-        ast_t* r_node = reify(node, typeparams, typeargs, NULL, true);
+      if(r_node == NULL)
+        return true;
 
-        if(r_node == NULL)
-          return true;
-
-        bool blocked = (ast_id(r_node) == TK_TYPEALIASREF) &&
-          !subj_open_alias_can_unfold_visited(r_node, true,
-            subj_visited_of(node, r_node, visited), can_unfold);
-        ast_free_unattached(r_node);
-        return blocked;
-      }
+      bool blocked = (ast_id(r_node) == TK_TYPEALIASREF) &&
+        !subj_open_alias_can_unfold_visited(r_node, true,
+          subj_visited_of(node, r_node, visited), can_unfold);
+      ast_free_unattached(r_node);
+      return blocked;
     }
   }
 
@@ -6041,7 +6051,7 @@ static bool subj_open_alias_has_param_modifier(ast_t* node, ast_t* typeparams,
 
   for(ast_t* child = ast_child(node); child != NULL; child = ast_sibling(child))
   {
-    if(subj_open_alias_has_param_modifier(child, typeparams, typeargs,
+    if(subj_open_alias_has_blocked_part(child, typeparams, typeargs,
       child_eager, visited, can_unfold))
       return true;
   }
@@ -6065,11 +6075,7 @@ static bool subj_open_alias_body_can_unfold(ast_t* alias, ast_t* def,
   {
     ast_t* body_args = ast_childidx(body, 1);
 
-    if(subj_open_alias_mentions_open_param(body_args, typeparams, typeargs) &&
-      (ast_id(ast_childidx(body, 3)) != TK_NONE))
-      return false;
-
-    if(subj_open_alias_has_param_modifier(body_args, typeparams, typeargs,
+    if(subj_open_alias_has_blocked_part(body_args, typeparams, typeargs,
       in_eager_reify, &frame, can_unfold))
       return false;
 
@@ -6085,7 +6091,7 @@ static bool subj_open_alias_body_can_unfold(ast_t* alias, ast_t* def,
     return ok;
   }
 
-  if(subj_open_alias_has_param_modifier(body, typeparams, typeargs,
+  if(subj_open_alias_has_blocked_part(body, typeparams, typeargs,
     in_eager_reify, &frame, can_unfold))
     return false;
 
@@ -6114,9 +6120,6 @@ static bool subj_open_alias_can_unfold_visited(ast_t* alias,
 {
   if(!type_mentions_typeparam(alias))
     return true;
-
-  if(ast_id(ast_childidx(alias, 3)) != TK_NONE)
-    return false;
 
   ast_t* def = (ast_t*)ast_data(alias);
 
@@ -6226,8 +6229,10 @@ typedef struct guard_shared_t
   astlist_t* joined_types;
 } guard_shared_t;
 
-// How two types are compared. In all but the first two modes, generic lambda
-// types also have to be the same for a call (guard_counts_lambda_calls).
+// How two types are compared. A `!` or a `^` on a type parameter never counts
+// if it makes no difference for the capability. In all but the first two modes,
+// generic lambda types also have to be the same for a call
+// (guard_counts_lambda_calls).
 typedef enum
 {
   // Two types agree if they are the same type.
@@ -6243,8 +6248,8 @@ typedef enum
 
   // As AGREE_MERGE, for two types that are subtypes of each other. Viewpoints
   // don't count in two parts that are equivalent, and neither does a `!` or a
-  // `^` that doesn't change a type parameter. A union of equivalent tuples is
-  // the same as the tuple that they join to (see type_join_equivalent_tuples).
+  // `^` that a viewpoint makes irrelevant. A union of equivalent tuples is the
+  // same as the tuple that they join to (see type_join_equivalent_tuples).
   AGREE_MERGE_EQUIVALENT,
 
   // As AGREE_MERGE, but a type parameter in the first type, or a viewpoint
@@ -6330,7 +6335,7 @@ static guard_rel_t guard_typeparamrefs_agree(ast_t* a, ast_t* b,
     return subj_same_typeparamref(a, with->a_tps, b, with->b_tps) ?
       GUARD_REL_YES : GUARD_REL_NO;
 
-  if(!possible || (type_eph(a) != type_eph(b)) || !cap_series_equal(a, b))
+  if(!possible || !typeparamref_same_modifiers(a, b))
     return GUARD_REL_NO;
 
   return ((a_count > 1) || (b_count > 1)) ?
@@ -8020,9 +8025,7 @@ static bool guard_keeps_recursive(guard_agree_mode_t mode)
     (mode == AGREE_NARROWED);
 }
 
-// Whether a comparison looks at what `alias` names. Unfolding some aliases that
-// have a type parameter as a type argument loses the type parameter's
-// capability.
+// Whether a comparison looks at what `alias` names.
 static bool guard_alias_opens(ast_t* alias, guard_agree_mode_t mode)
 {
   if(guard_keeps_recursive(mode) &&

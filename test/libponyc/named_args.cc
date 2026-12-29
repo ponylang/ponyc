@@ -328,11 +328,33 @@ TEST_F(NamedArgsTest, RecursiveAliasReplacesATypeThatAMemberOfItIsEquivalentTo)
     disagree));
 }
 
-TEST_F(NamedArgsTest, AliasWithAliasedTypeArgumentReplacesATypeLikeItsMember)
+TEST_F(NamedArgsTest, AliasWithViewpointTypeArgumentReplacesATypeLikeItsMember)
 {
   // Al[A] counts as one type, because its members can't be compared without
   // losing the capability of A. I2 is a strict subtype of it. The members of
-  // Al[U8] can be compared.
+  // Al[C ref] can be compared.
+  const char* prelude =
+    "class C\n"
+    "interface val I1\n  fun f(a: U8, b: U8): U8\n"
+    "interface val I2\n  fun f(b: U8, a: U8): U8\n"
+    "class val Box[X: Any #any]\n  fun f(a: U8, b: U8): (U8 | None) => a\n"
+    "type Al[X: C #read] is (I1 | Box[X->C])\n"
+    "primitive P\n";
+  const char* call = " =>\n    x.f(where a = 7, b = 9)\n";
+  std::string generic = std::string(prelude) + "  fun apply[A: C #read](x: ";
+  std::string plain = std::string(prelude) + "  fun apply(x: ";
+
+  DO(check(generic + "(Al[A] | I2))" + call, NULL));
+  DO(check(generic + "(I2 | Al[A]))" + call, NULL));
+  DO(check(generic + "(I1 | Box[A->C] | I2))" + call, disagree));
+  DO(check(plain + "(Al[C ref] | I2))" + call, disagree));
+  DO(check(plain + "(I2 | Al[C ref]))" + call, disagree));
+}
+
+TEST_F(NamedArgsTest, AliasWithAliasedTypeArgumentCountsAsItsMembers)
+{
+  // The `!` doesn't keep the members of Al[A] from being compared, so I2 has to
+  // agree with each of them, as it does if they are written out.
   const char* prelude =
     "interface val I1\n  fun f(a: U8, b: U8): U8\n"
     "interface val I2\n  fun f(b: U8, a: U8): U8\n"
@@ -343,8 +365,8 @@ TEST_F(NamedArgsTest, AliasWithAliasedTypeArgumentReplacesATypeLikeItsMember)
   std::string generic = std::string(prelude) + "  fun apply[A: Any #any](x: ";
   std::string plain = std::string(prelude) + "  fun apply(x: ";
 
-  DO(check(generic + "(Al[A] | I2))" + call, NULL));
-  DO(check(generic + "(I2 | Al[A]))" + call, NULL));
+  DO(check(generic + "(Al[A] | I2))" + call, disagree));
+  DO(check(generic + "(I2 | Al[A]))" + call, disagree));
   DO(check(generic + "(I1 | Box[A!] | I2))" + call, disagree));
   DO(check(plain + "(Al[U8] | I2))" + call, disagree));
   DO(check(plain + "(I2 | Al[U8]))" + call, disagree));
