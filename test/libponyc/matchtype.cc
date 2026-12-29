@@ -6733,6 +6733,38 @@ TEST_F(MatchTypeTest, CanCoverUnionMembers)
     {"[T: ((C val | E val) & #share)]", "T1 ref", "(T | T2 ref)", false,
       "P.f[C val](C)"},
 
+    // The operand is or holds a type parameter that isn't related to the
+    // covered one.
+    {"[A: Any val, T: (Foo ref | Bar ref)]", "A", "(T | Foo val | Bar val)",
+      false, "P.f[Foo val, Foo ref](recover val Foo end)"},
+    {"[A: Any val, T: (Foo ref | Bar ref)]", "A", "(T | Foo val | Bar val)",
+      true, "P.f[(U8, U8), (Foo ref | Bar ref)]((1, 1))"},
+    {"[A: Any val, T: (Foo ref | Bar ref)]", "(A | None)",
+      "(Foo val | T | Bar val)", true, "P.f[Foo val, Bar ref](None)"},
+    {"[A: Any val, T: (Foo ref | Bar ref), U: T]", "A",
+      "(U | Foo val | Bar val)", false, "P.f[U8, Foo ref, Foo ref](1)"},
+    {"[A: Any val, T: (Foo ref | Bar ref)]", "A",
+      "(OrU16[T] | Foo val | Bar val)", false, "P.f[U8, Foo ref](1)"},
+    {"[A: Any val, T: ((Foo ref | Bar ref) & Any #read)]", "A",
+      "(T | Foo val | Bar val)", false, "P.f[U8, Foo ref](1)"},
+    {"[A: Any val, T: (Foo iso | Bar iso)]", "A", "(T | Foo val | Bar val)",
+      false, "P.f[Foo val, Foo iso](recover val Foo end)"},
+    {"[A: Any val, T: (Foo ref | Bar ref)]", "(A, U8)",
+      "((T | Foo val | Bar val), U8)", true, "P.f[U8, Foo ref]((1, 1))"},
+
+    // The bound of the covered type parameter names one that the operand holds.
+    // That one is a val, so each part of it can be captured.
+    {"[A: Any val, B: (A | Foo ref)]", "A", "(B | Foo val)", false,
+      "P.f[Foo val, Foo ref](recover val Foo end)"},
+    {"[A: Any val, B: (A | Foo ref)]", "(A | None)", "(Foo val | B)", true,
+      "P.f[U8, Foo ref](1)"},
+    {"[A: Any val, X: Foo val, T: (X | Foo ref | Bar ref)]", "(A | X)",
+      "(T | Foo val | Bar val)", false, "P.f[U8, Foo val, Foo ref](1)"},
+
+    // A can be any type, but it is only in the type arguments of a class.
+    {"[A, S: Any val, T: (K[A] ref | Bar ref)]", "(K[A] val | S)",
+      "(T | K[A] val | Bar val)", false, "P.f[U8, U8, K[U8] ref](1)"},
+
     // The covering member has a type parameter in its type arguments.
     {"[A]", "T1 ref", "(C3[A] val | T3[A] ref)", false, "P.f[U8](C)"},
     {"[A]", "T1 ref", "(T3[A] ref | C3[A] val)", true, "P.f[U8](C)"},
@@ -7219,9 +7251,44 @@ TEST_F(MatchTypeTest, CantCoverUnionMembers)
     {"[T: ((Foo ref | NoSup ref) & (Foo ref | NoSup ref))]", "T",
       "(Any ref | NoSup val)", false, NULL},
 
-    // The operand can be a tuple if A is one, so T isn't opened.
-    {"[A: Any val, T: (Foo ref | Bar ref)]", "A", "(T | Foo val | Bar val)",
+    // No member covers the Bar ref in the bound of T.
+    {"[A: Any val, T: (Foo ref | Bar ref)]", "A", "(T | Foo val)", false, NULL},
+    // T can be a tuple of Any ref elements, so its bound isn't used. No member
+    // covers the Any ref either.
+    {"[A: Any val, T: (Any ref | Bar ref)]", "A", "(T | Foo val | Bar val)",
       false, NULL},
+
+    // B can be A or a type that A holds. If A is (Foo val | Foo ref) and B is
+    // Foo ref, a Foo val would be captured as a Foo ref.
+    {"[A: (Foo val | Foo ref), B: (A | Bar val)]", "A", "(B | None)", false,
+      NULL},
+    {"[A: (Foo val | Foo ref), B: (A | Bar val), S: (B | U8)]", "A",
+      "(S | None)", false, NULL},
+    {"[A: (Foo val | Foo ref), B: (A | Bar val)]", "A", "(OrU16[B] | None)",
+      false, NULL},
+    {"[A: (Foo val | Foo ref), B: (A & Any #read)]", "A", "(B | None)", false,
+      NULL},
+    {"[A: (Foo val | Foo ref), B: ((A | Bar val) & Any #read)]", "A",
+      "(B | None)", false, NULL},
+    {"[S: (Foo val | Foo ref), A: S, B: (S | Bar val)]", "A", "(B | None)",
+      false, NULL},
+    {"[S: (Foo val | Foo ref), A: S, B: (S | Bar val)]", "(A, U8)",
+      "((B | None), U8)", true, NULL},
+    {"[S: (Foo val | Foo ref), A: OrU16[S], B: (S | Bar val)]", "A",
+      "(B | None)", false, NULL},
+
+    // Seen through a box, a B that is a Foo val is still a Foo val, and a Foo
+    // ref would be captured as one.
+    {"[A: (Foo val | Foo ref), B: (A | Bar val)]", "A", "(box->B | None)",
+      false, NULL},
+
+    // U can be any type. If U is Foo val and T is Foo ref, a Foo val would be
+    // captured as a Foo ref.
+    {"[U, T: (C val | Foo ref)]", "(C ref | U)", "(T | C box)", false, NULL},
+    {"[U: #share, T: (C val | Foo ref)]", "(C ref | U)", "(C box | T)", true,
+      NULL},
+    {"[U, T: (C val | Foo ref)]", "(C ref | U)", "(OrU16[T] | C box)", false,
+      NULL},
 
     // It takes both of the first two tuples to cover the last one.
     {"", "Any val",
@@ -7391,7 +7458,15 @@ TEST_F(MatchTypeTest, CanCoverUnionMembersThroughViewpoint)
       "(U->T | Foo val | Bar val)", "[Foo box, Bar ref](U8(1))"},
     {"[T: Any #read]", "Any val",
       "(this->box->T | (this->T, box->this->T) | (Any val, val->T))",
-      "[Foo val](U8(1))"}
+      "[Foo val](U8(1))"},
+
+    // The value has a type parameter too.
+    {"[A: Any val, T: (Foo ref | Bar ref)]", "A",
+      "(this->T | Foo val | Bar val)",
+      "[Foo val, Foo ref](recover val Foo end)"},
+    {"[A: Any val, T: (Foo ref | Bar ref)]", "this->A",
+      "(this->T | Foo val | Bar val)",
+      "[Foo val, Foo ref](recover val Foo end)"}
   };
 
   for(const char* const* c : cases)
@@ -7433,7 +7508,11 @@ TEST_F(MatchTypeTest, CantCoverUnionMembersThroughViewpoint)
     {"[T: (Foo ref | Bar ref)]", "Any box", "(this->T | Foo val | Bar val)"},
     // Foo val covers the Foo ref in the bound of T, but nothing covers the
     // Any ref.
-    {"[T: (Any ref | Foo ref)]", "Any val", "(this->T | Foo val)"}
+    {"[T: (Any ref | Foo ref)]", "Any val", "(this->T | Foo val)"},
+
+    // B can be a part of A.
+    {"[A: (Foo val | Foo ref), B: (A | Bar val)]", "this->A",
+      "(this->B | None)"}
   };
 
   for(const char* const* c : cases)
