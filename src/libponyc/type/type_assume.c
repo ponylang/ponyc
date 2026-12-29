@@ -798,6 +798,20 @@ bool type_assume_outermost(type_assume_op_t op, ast_t** a, ast_t** b)
 }
 
 
+bool type_assume_top(type_assume_op_t op, ast_t** a, ast_t** b)
+{
+  pony_assert(op < TYPE_ASSUME_OP_COUNT);
+
+  if(assume_stacks[op].len == 0)
+    return false;
+
+  size_t idx = assume_stacks[op].len - 1;
+  *a = assume_stacks[op].entries[idx].a;
+  *b = assume_stacks[op].entries[idx].b;
+  return true;
+}
+
+
 bool type_assume_in_scope(ast_t* typeparam)
 {
   if(!in_scope_known)

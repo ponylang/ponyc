@@ -5818,10 +5818,9 @@ TEST_F(SubTypeTest, InterfaceMethodGuardOnTypeParamAndItsBoundIsRejected)
   TEST_ERRORS_1(src, "function body isn't the result type");
 }
 
-// This program is valid: A <: Y and A <: Z match the same types, so I's method
-// for A <: Z can't run. A check of whether a value converts doesn't use that
-// fact, so K needs a method that fits it (ponylang/ponyc#7983).
-TEST_F(SubTypeTest, InterfaceMethodGuardThatCannotRunIsStillCompared)
+// A <: Y and A <: Z match the same types when Y: Z and Z: C #read, so within-
+// type shadowing drops I's unreachable specialization for A <: Z.
+TEST_F(SubTypeTest, InterfaceMethodGuardThatCannotRunIsDropped)
 {
   const char* src =
     "class C\n"
@@ -5838,7 +5837,95 @@ TEST_F(SubTypeTest, InterfaceMethodGuardThatCannotRunIsStillCompared)
     "  =>\n"
     "    k\n";
 
-  TEST_ERRORS_1(src, "function body isn't the result type");
+  TEST_COMPILE(src);
+}
+
+// Inside a recursive subtype check, sibling constraints on out-of-scope method
+// type parameters must not drop a specialization, because
+// is_assumption_instance can alpha-rename those parameters to unrelated ones
+// without the sibling.
+TEST_F(SubTypeTest, RecursiveSharedTypeargSiblingNotUsedAcrossRenaming)
+{
+  const char* recursive_bad =
+    "class C\n"
+    "interface val T[P: C #read, Q: C #read, A: C #read]\n"
+    "  fun f[M: C #read, N: C #read, Z: (M & N),\n"
+    "    K: C #read, L: C #read, B: C #read](): (T[M, N, B], T[K, L, B])\n"
+    "  fun g(): (U64 | String)\n"
+    "  fun g(): U64 iftype A <: P\n"
+    "  fun g(): String iftype A <: Q\n"
+    "interface val S[P: C #read, Q: C #read, A: C #read]\n"
+    "  fun f[M: C #read, N: C #read, Z: (M & N),\n"
+    "    K: C #read, L: C #read, B: C #read](): (S[M, N, B], S[K, L, B])\n"
+    "  fun g(): (U64 | String)\n"
+    "  fun g(): U64 iftype A <: P\n"
+    "primitive Use\n"
+    "  fun up(s: S[C val, C val, C val]): T[C val, C val, C val] => s\n";
+  TEST_ERRORS_1(recursive_bad, "function body isn't the result type");
+
+  // Sibling Z: (M & K) mixes an in-scope M with an out-of-scope K; K can be
+  // renamed to L, so Z must not join M and K.
+  TearDown();
+  SetUp();
+  const char* mixed_sibling_bad =
+    "class C\n"
+    "interface val T[P: C #read, Q: C #read, A: C #read]\n"
+    "  fun f[K: C #read, L: C #read, Z: (P & K), B: C #read]():\n"
+    "    (T[P, K, B], T[P, L, B])\n"
+    "  fun g(): (U64 | String)\n"
+    "  fun g(): U64 iftype A <: P\n"
+    "  fun g(): String iftype A <: Q\n"
+    "interface val S[P: C #read, Q: C #read, A: C #read]\n"
+    "  fun f[K: C #read, L: C #read, Z: (P & K), B: C #read]():\n"
+    "    (S[P, K, B], S[P, L, B])\n"
+    "  fun g(): (U64 | String)\n"
+    "  fun g(): U64 iftype A <: P\n"
+    "primitive Use\n"
+    "  fun up[M: C #read](s: S[M, M, M]): T[M, M, M] => s\n";
+  TEST_ERRORS_1(mixed_sibling_bad, "function body isn't the result type");
+
+  // Nested structural subtyping where the sibling X: (Z & W) is directly named
+  // in the top assumption pair (K[Z, W, X, A], I[Z, W, A]) still compiles,
+  // including multi-hop chains (X: Z, Y: (X & W)) and in-scope siblings.
+  TearDown();
+  SetUp();
+  const char* nested_ok =
+    "class C\n"
+    "trait L[P: C #read, Q: C #read, A: Any #any]\n"
+    "  fun f(): (U8 | String) => 0\n"
+    "  fun f(): U8 iftype A <: P => 1\n"
+    "  fun f(): String iftype A <: Q => \"\"\n"
+    "interface I[P: C #read, Q: C #read, A: Any #any]\n"
+    "  fun f(): (U8 | String)\n"
+    "  fun f(): U8 iftype A <: P\n"
+    "  fun f(): String iftype A <: Q\n"
+    "class K[Z: C #read, W: C #read, X: (Z & W), A: Any #any] is L[Z, W, A]\n"
+    "class K2[Z: C #read, W: C #read, X: Z, Y: (X & W), A: Any #any]\n"
+    "  is L[Z, W, A]\n"
+    "interface Outer\n"
+    "  fun make[Z: C #read, W: C #read, X: (Z & W), A: Any #any]():\n"
+    "    I[Z, W, A]\n"
+    "  fun make2[Z: C #read, W: C #read, X: Z, Y: (X & W), A: Any #any]():\n"
+    "    I[Z, W, A]\n"
+    "class Provider\n"
+    "  fun make[Z: C #read, W: C #read, X: (Z & W), A: Any #any]():\n"
+    "    K[Z, W, X, A]\n"
+    "  =>\n"
+    "    K[Z, W, X, A]\n"
+    "  fun make2[Z: C #read, W: C #read, X: Z, Y: (X & W), A: Any #any]():\n"
+    "    K2[Z, W, X, Y, A]\n"
+    "  =>\n"
+    "    K2[Z, W, X, Y, A]\n"
+    "class KSimple[Z: C #read, A: Any #any]\n"
+    "  fun f(): (U8 | String) => 0\n"
+    "  fun f(): U8 iftype A <: Z => 1\n"
+    "primitive Use\n"
+    "  fun outer(p: Provider): Outer => p\n"
+    "  fun up[Z: C #read, W: C #read, X: (Z & W), A: Any #any](\n"
+    "    k: KSimple[Z, A]): I[Z, W, A]\n"
+    "  =>\n"
+    "    k\n";
+  TEST_COMPILE(nested_ok);
 }
 
 // The iftype narrows A from C tag to Y, so A leads to Z through the narrowing,
@@ -5883,10 +5970,9 @@ TEST_F(SubTypeTest, ProvidedMethodGuardsWithSwappedTypeArguments)
   TEST_ERRORS_1(src, "type does not implement its provides list");
 }
 
-// This program is valid, because Y's type argument has to be Z's. If K provides
-// T, every K converts to T, and a comparison of guards that lets a value
-// convert doesn't use that yet (guard_typeargs_t in guard.h).
-// ponylang/ponyc#7983 tracks such programs.
+// This program is valid, because Y's type argument has to be Z's. Cross-method
+// guard coverage (guard_conj_covered_by) doesn't use that yet
+// (guard_typeargs_t in guard.h). ponylang/ponyc#7983 tracks such programs.
 TEST_F(SubTypeTest, ProvidedMethodGuardOnTypeParamAndItsBoundIsRejected)
 {
   const char* src =

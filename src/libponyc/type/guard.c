@@ -14933,12 +14933,89 @@ static void case_typeparams_add_constraints(case_typeparam_t** list,
     case_typeparams_add_named(list, ast_childidx(t->def, 1));
 }
 
+// Whether `type` directly contains a TK_TYPEPARAMREF whose root is `root`,
+// without descending into constraints.
+static bool case_named_in_type(ast_t* type, ast_t* root)
+{
+  if((ast_id(type) == TK_TYPEPARAMREF) && (ast_data(type) != NULL) &&
+    (typeparam_root((ast_t*)ast_data(type)) == root))
+    return true;
+
+  for(ast_t* child = ast_child(type); child != NULL;
+    child = ast_sibling(child))
+  {
+    if(case_named_in_type(child, root))
+      return true;
+  }
+
+  return false;
+}
+
+static bool case_named_in_top(ast_t* top_sub, ast_t* top_super, ast_t* root)
+{
+  return ((top_sub != NULL) && case_named_in_type(top_sub, root)) ||
+    ((top_super != NULL) && case_named_in_type(top_super, root));
+}
+
+static bool case_constraint_in_scope(ast_t* type)
+{
+  if(ast_id(type) == TK_TYPEPARAMREF)
+  {
+    ast_t* def = (ast_t*)ast_data(type);
+
+    if((def == NULL) || !type_assume_in_scope(typeparam_root(def)))
+      return false;
+  }
+
+  for(ast_t* child = ast_child(type); child != NULL;
+    child = ast_sibling(child))
+  {
+    if(!case_constraint_in_scope(child))
+      return false;
+  }
+
+  return true;
+}
+
+static bool case_constraint_named_in_top(ast_t* type, ast_t* top_sub,
+  ast_t* top_super)
+{
+  if(ast_id(type) == TK_TYPEPARAMREF)
+  {
+    ast_t* def = (ast_t*)ast_data(type);
+
+    if((def == NULL) ||
+      !case_named_in_top(top_sub, top_super, typeparam_root(def)))
+      return false;
+  }
+
+  for(ast_t* child = ast_child(type); child != NULL;
+    child = ast_sibling(child))
+  {
+    if(!case_constraint_named_in_top(child, top_sub, top_super))
+      return false;
+  }
+
+  return true;
+}
+
 // Add each type parameter that is declared beside one in the list, if its
 // constraint names one in the list outside the type arguments of a named type.
 // Also add those that the constraints of the added ones name. X: (Z & W) can
 // require Z and W to have the same type argument.
-static void case_typeparams_add_related(case_typeparam_t** list)
+//
+// Inside a recursive subtype check, is_assumption_instance can alpha-rename
+// out-of-scope type parameters without checking sibling constraints. Only
+// inspect siblings of `t` when outside a subtype stack, in `method_tps`, or
+// when either (1) `t` and every type parameter in the sibling's constraint are
+// in scope for the outermost check, or (2) `t`, the sibling, and every type
+// parameter in its constraint are directly named in the top assumption pair.
+static void case_typeparams_add_related(case_typeparam_t** list,
+  ast_t* method_tps)
 {
+  ast_t* top_sub = NULL;
+  ast_t* top_super = NULL;
+  bool in_subtype = type_assume_top(TYPE_ASSUME_SUBTYPE, &top_sub, &top_super);
   size_t count = 0;
   size_t last;
 
@@ -14955,10 +15032,33 @@ static void case_typeparams_add_related(case_typeparam_t** list)
       if((params == NULL) || (ast_id(params) != TK_TYPEPARAMS))
         continue;
 
+      bool allow_all = !in_subtype || (params == method_tps);
+      bool t_in_scope = !allow_all && type_assume_in_scope(t->root);
+      bool t_in_top = !allow_all &&
+        case_named_in_top(top_sub, top_super, t->root);
+
+      if(!allow_all && !t_in_scope && !t_in_top)
+        continue;
+
       for(ast_t* tp = ast_child(params); tp != NULL; tp = ast_sibling(tp))
       {
-        if(case_typeparams_named(*list, ast_childidx(tp, 1)))
-          case_typeparams_add(list, tp);
+        ast_t* c = ast_childidx(tp, 1);
+
+        if(!case_typeparams_named(*list, c))
+          continue;
+
+        if(!allow_all)
+        {
+          bool ok_scope = t_in_scope && case_constraint_in_scope(c);
+          bool ok_top = t_in_top &&
+            case_named_in_top(top_sub, top_super, typeparam_root(tp)) &&
+            case_constraint_named_in_top(c, top_sub, top_super);
+
+          if(!ok_scope && !ok_top)
+            continue;
+        }
+
+        case_typeparams_add(list, tp);
       }
 
       case_typeparams_add_constraints(list, t);
@@ -15785,15 +15885,14 @@ static guard_rel_t case_compare_each(case_typeparam_t* list, ast_t* defs,
 // class, A <: Z covers A <: C val and C val <: Z, because C val <: Z holds only
 // when Z's type argument is a C val.
 //
-// guard_typeargs_t says when a yes can be wrong. The comparison doesn't find
-// every pair of guards that hold for the same types. In a method with
-// X: (Z & W), where Z and W are the class's type parameters, Z and W have the
-// same type argument. That isn't used when the guards name none of the method's
-// type parameters. X: (Box[Z] ref & Box[W] ref) also requires Z and W to have
-// the same type argument. The comparison doesn't use that if the guards don't
-// lead to X.
+// The comparison doesn't find every pair of guards that hold for the same
+// types. In a method with X: (Z & W), where Z and W are the class's type
+// parameters, Z and W have the same type argument. That isn't used when the
+// guards name none of the method's type parameters. X: (Box[Z] ref & Box[W]
+// ref) also requires Z and W to have the same type argument. The comparison
+// doesn't use that if the guards don't lead to X.
 static guard_rel_t guard_parts_cover_by_case(guard_parts_t* e,
-  guard_parts_t* l, pass_opt_t* opt)
+  guard_parts_t* l, ast_t* method_tps, pass_opt_t* opt)
 {
   case_typeparam_t* list = NULL;
 
@@ -15811,7 +15910,7 @@ static guard_rel_t guard_parts_cover_by_case(guard_parts_t* e,
   for(case_typeparam_t* t = list; t != NULL; t = t->next)
     t->in_guards = true;
 
-  case_typeparams_add_related(&list);
+  case_typeparams_add_related(&list, method_tps);
   case_typeparams_join_all(list, l, opt);
   subtype_temp_typeparam_enter();
   ast_t* defs = ast_from(list->def, TK_TYPEPARAMS);
@@ -15861,14 +15960,14 @@ static guard_rel_t guard_parts_cover_by_case(guard_parts_t* e,
 // guard_parts_cover_as_written. With GUARD_TYPEARGS_SHARED, also as in
 // guard_parts_cover_by_case.
 static guard_rel_t guard_parts_cover(guard_parts_t* e, guard_parts_t* l,
-  guard_typeargs_t typeargs, pass_opt_t* opt)
+  ast_t* method_tps, guard_typeargs_t typeargs, pass_opt_t* opt)
 {
   guard_rel_t res = guard_parts_cover_as_written(e, l, opt);
 
   if((res == GUARD_REL_YES) || (typeargs == GUARD_TYPEARGS_SEPARATE))
     return res;
 
-  return guard_rel_or(res, guard_parts_cover_by_case(e, l, opt));
+  return guard_rel_or(res, guard_parts_cover_by_case(e, l, method_tps, opt));
 }
 
 // Whether an alternative of `earlier` covers the clauses `l`. The type
@@ -15886,7 +15985,8 @@ static guard_rel_t guard_covers_parts(ast_t* earlier, ast_t* earlier_owner,
   {
     guard_parts_t e;
     guard_alt_parts(e_alt, earlier_owner, earlier_tps, dst_tps, &e, opt);
-    found = guard_rel_or(found, guard_parts_cover(&e, l, typeargs, opt));
+    found = guard_rel_or(found, guard_parts_cover(&e, l, dst_tps, typeargs,
+      opt));
     guard_parts_free(&e);
   }
 

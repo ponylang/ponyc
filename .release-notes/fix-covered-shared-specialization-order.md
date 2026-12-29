@@ -1,0 +1,5 @@
+## Drop unreachable `iftype` specializations covered by shared type arguments during subtyping
+
+When a type inherited `iftype` method specializations from two traits or interfaces and some specializations were covered by an earlier specialization only because two type parameters share the same concrete type argument (for example `[Z: C #read, Y: Z]` where `A <: Y` covers `A <: Z`), `ponyc` previously kept those unreachable specializations in `is`-list order and compared them during subtyping. Swapping `is (L & R)` to `is (R & L)` could change whether the type implemented its provides list or satisfied another interface.
+
+Within-type specialization shadowing during subtyping now drops unreachable specializations covered under shared type arguments, matching inherited specialization simplification. Traits and classes no longer retain covered undecided specializations, so provides checking and interface subtyping produce the same result regardless of `is`-list order. Valid conversions to an interface whose later specialization is shadowed under shared type arguments now also compile.

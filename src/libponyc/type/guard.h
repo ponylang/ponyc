@@ -301,8 +301,10 @@ guard_rel_t guard_types_agree_3val(ast_t* a, ast_t* a_owner, ast_t* a_tps,
  * class, and Y: Z, it finds that Y <: C val and Z <: C val hold for the same
  * types, and that C val <: Z holds only when Z's type argument is a C val.
  *
- * When a value can convert because of the result, use GUARD_TYPEARGS_SEPARATE.
- * That rejects some valid programs (ponylang/ponyc#7983).
+ * Cross-method guard coverage (guard_conj_covered_by) still uses
+ * GUARD_TYPEARGS_SEPARATE, which rejects some valid programs
+ * (ponylang/ponyc#7983). Within-type specialization shadowing uses
+ * GUARD_TYPEARGS_SHARED.
  */
 typedef enum guard_typeargs_t
 {
@@ -336,8 +338,7 @@ guard_rel_t guard_set_shadows_3val(ast_t** earlier, ast_t** earlier_owners,
 /**
  * Whether two guards hold for the same types: each covers the other. A local
  * specialization replaces an inherited one when their guards do. Compares with
- * GUARD_TYPEARGS_SHARED, so don't use this to decide whether a value converts.
- * Establishes a fresh non-monotone boundary.
+ * GUARD_TYPEARGS_SHARED. Establishes a fresh non-monotone boundary.
  */
 guard_rel_t guard_same_types_3val(ast_t* a, ast_t* a_owner, ast_t* a_tps,
   ast_t* b, ast_t* b_owner, ast_t* b_tps, pass_opt_t* opt);

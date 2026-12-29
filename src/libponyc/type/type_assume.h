@@ -388,6 +388,12 @@ size_t type_assume_depth(type_assume_op_t op);
 bool type_assume_outermost(type_assume_op_t op, ast_t** a, ast_t** b);
 
 /**
+ * The pair that op's newest check in progress is about. False if there is no
+ * check in progress.
+ */
+bool type_assume_top(type_assume_op_t op, ast_t** a, ast_t** b);
+
+/**
  * Whether the outermost subtype check in progress names `typeparam`, a type
  * parameter's typeparam_root, also through the constraint of another one. Then
  * `typeparam` is in scope where that check was made, and stands for one type

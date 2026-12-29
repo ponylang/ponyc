@@ -289,11 +289,11 @@ enum
   // types, or finds a stored answer about constructability, has to compare the
   // flag. Subtyping doesn't depend on it.
   AST_FLAG_NOT_CONSTRUCTABLE = AST_FLAG_CONST_ARRAY,
-  // On an inherited specialization in a TK_METHODGROUP only (disjoint from
-  // TK_SEQ): the specializations before it match every type that it matches,
-  // but the compiler finds that only with GUARD_TYPEARGS_SHARED. It stays for
-  // the check of the provides list, and can lack a body. A call can still
-  // select it (see guard_typeargs_t in type/guard.h).
+  // On an inherited trailing IFTYPE_TRUE specialization in a TK_METHODGROUP
+  // only (disjoint from TK_SEQ): earlier guards cover it under
+  // GUARD_TYPEARGS_SHARED, and it could not replace the unguarded default. It
+  // stays to carry AST_FLAG_OVERRIDDEN_DEFAULT fallback semantics, and can
+  // lack a body if ambiguous across multiple traits.
   AST_FLAG_COVERED_SHARED = AST_FLAG_CONST_ARRAY,
   // To test for either of the two flags of a specialization that isn't expected
   // to run.

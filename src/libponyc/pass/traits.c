@@ -1621,16 +1621,13 @@ static bool method_is_true_spec(ast_t* method, pass_opt_t* opt)
     (guard_eval(g, method, opt) == IFTYPE_TRUE);
 }
 
-static bool is_covered_only_spec(ast_t* method, pass_opt_t* opt)
-{
-  return (ast_checkflag(method, AST_FLAG_COVERED_SHARED) != 0) &&
-    !method_is_true_spec(method, opt);
-}
-
 static bool is_undecided_spec(ast_t* method, pass_opt_t* opt)
 {
-  return (ast_checkflag(method, AST_FLAG_COVERED_SHARED) == 0) &&
-    !method_is_true_spec(method, opt);
+  if(method_is_true_spec(method, opt))
+    return false;
+
+  pony_assert(ast_checkflag(method, AST_FLAG_COVERED_SHARED) == 0);
+  return true;
 }
 
 static bool is_local_method_node(ast_t* method)
@@ -1689,38 +1686,15 @@ static ast_t* find_matching_spec(ast_t* first_spec, size_t limit,
   return NULL;
 }
 
-static ast_t* find_matching_covered_spec(ast_t** prev_covered,
-  size_t prev_count, ast_t* method, bool* out_indet, pass_opt_t* opt)
-{
-  *out_indet = false;
-  ast_t* matched = NULL;
-
-  for(size_t i = 0; i < prev_count; i++)
-  {
-    ast_t* s = prev_covered[i];
-    guard_rel_t rel = guard_matches_3val(ast_childidx(s, 5), s,
-      ast_childidx(s, 2), ast_childidx(method, 5), method,
-      ast_childidx(method, 2), opt);
-
-    if(rel == GUARD_REL_INDETERMINATE)
-    {
-      *out_indet = true;
-      return NULL;
-    }
-
-    if((rel == GUARD_REL_YES) && (matched == NULL))
-      matched = s;
-  }
-
-  return matched;
-}
-
 static ast_t* next_undecided_in_group(ast_t* from, ast_t* existing_true)
 {
   for(ast_t* s = from; s != NULL; s = ast_sibling(s))
   {
-    if((s != existing_true) && (ast_checkflag(s, AST_FLAG_COVERED_SHARED) == 0))
+    if(s != existing_true)
+    {
+      pony_assert(ast_checkflag(s, AST_FLAG_COVERED_SHARED) == 0);
       return s;
+    }
   }
 
   return NULL;
@@ -2392,37 +2366,6 @@ static bool add_methodgroup_from_trait(ast_t* entity, ast_t* group,
     ast_t* next_undec = use_semantic_guard_match ?
       next_undecided_in_group(ast_sibling(ast_child(existing)), existing_true) :
       NULL;
-    ast_t* stack_covered[8];
-    ast_t** prev_covered = stack_covered;
-    size_t prev_covered_count = 0;
-    size_t prev_covered_cap = 0;
-
-    if(use_semantic_guard_match)
-    {
-      for(ast_t* s = ast_sibling(ast_child(existing)); s != NULL;
-        s = ast_sibling(s))
-      {
-        if((s != existing_true) &&
-          (ast_checkflag(s, AST_FLAG_COVERED_SHARED) != 0))
-          prev_covered_count++;
-      }
-
-      if(prev_covered_count > 8)
-      {
-        prev_covered_cap = prev_covered_count * sizeof(ast_t*);
-        prev_covered = (ast_t**)ponyint_pool_alloc_size(prev_covered_cap);
-      }
-
-      size_t k = 0;
-
-      for(ast_t* s = ast_sibling(ast_child(existing)); s != NULL;
-        s = ast_sibling(s))
-      {
-        if((s != existing_true) &&
-          (ast_checkflag(s, AST_FLAG_COVERED_SHARED) != 0))
-          prev_covered[k++] = s;
-      }
-    }
 
     bool ok = true;
 
@@ -2431,35 +2374,18 @@ static bool add_methodgroup_from_trait(ast_t* entity, ast_t* group,
       ast_t* m = copies[i].method;
       ast_t* match = NULL;
       bool m_is_true = false;
-      bool m_is_covered = false;
 
       if(use_semantic_guard_match)
       {
         m_is_true = method_is_true_spec(m, opt);
-        m_is_covered = !m_is_true &&
-          (ast_checkflag(m, AST_FLAG_COVERED_SHARED) != 0);
 
         if(m_is_true)
         {
           match = existing_true;
         }
-        else if(m_is_covered)
-        {
-          bool indet = false;
-          match = find_matching_covered_spec(prev_covered, prev_covered_count,
-            m, &indet, opt);
-
-          if(indet)
-          {
-            ast_error(opt->check.errors, ast_childidx(m, 5),
-              "cannot decide iftype specialization guard for inherited method "
-              "'%s'", method_name);
-            ok = false;
-            break;
-          }
-        }
         else
         {
+          pony_assert(ast_checkflag(m, AST_FLAG_COVERED_SHARED) == 0);
           match = next_undec;
           pony_assert(match != NULL);
           next_undec = next_undecided_in_group(ast_sibling(match),
@@ -2485,30 +2411,15 @@ static bool add_methodgroup_from_trait(ast_t* entity, ast_t* group,
         ast_swap(m, ph);
         ast_remove(ph);
 
-        if(m_is_covered)
-        {
-          if(next_undec != NULL)
-          {
-            ast_swap(next_undec, m);
-            ast_add_sibling(m, next_undec);
-          } else {
-            append_spec_to_methodgroup(existing, m, true, opt);
-          }
-        } else {
-          append_spec_to_methodgroup(existing, m, use_semantic_guard_match,
-            opt);
+        append_spec_to_methodgroup(existing, m, use_semantic_guard_match, opt);
 
-          if(m_is_true)
-            existing_true = m;
-        }
+        if(m_is_true)
+          existing_true = m;
 
         attach_inherited_method_meta(entity, m, trait_ref, copies[i].member,
           opt);
       }
     }
-
-    if(prev_covered != stack_covered)
-      ponyint_pool_free_size(prev_covered_cap, prev_covered);
 
     return ok;
   }
@@ -4863,10 +4774,10 @@ static per_trait_status_t simplify_per_trait_member(ast_t* entity,
     if(out->spec_count > 0)
     {
       // The earlier specializations together can shadow this one.
-      // simplify_reified_methodgroup (type/subtype.c) drops a specialization
-      // only by GUARD_TYPEARGS_SEPARATE. This has to drop the same ones, or the
-      // check of the provides list reports a missing method. One that only
-      // GUARD_TYPEARGS_SHARED finds covered stays and is marked.
+      // simplify_reified_methodgroup (type/subtype.c) drops specializations by
+      // the same GUARD_TYPEARGS_SHARED comparison. An IFTYPE_TRUE
+      // specialization with a body stays only as a fallback to carry
+      // AST_FLAG_OVERRIDDEN_DEFAULT semantics when it cannot replace child 0.
       size_t size = out->spec_count * sizeof(ast_t*);
       ast_t** e_methods = (ast_t**)ponyint_pool_alloc_size(size);
       ast_t** e_guards = (ast_t**)ponyint_pool_alloc_size(size);
@@ -4885,21 +4796,16 @@ static per_trait_status_t simplify_per_trait_member(ast_t* entity,
         out->spec_count, guard, r_spec, r_tps, GUARD_TYPEARGS_SHARED, NULL,
         NULL, opt);
 
-      // GUARD_TYPEARGS_SHARED finds everything that GUARD_TYPEARGS_SEPARATE
-      // does.
-      if(rel != GUARD_REL_NO)
+      if(rel == GUARD_REL_INDETERMINATE)
       {
-        guard_rel_t separate = guard_set_shadows_3val(e_guards, e_methods,
-          e_tps, out->spec_count, guard, r_spec, r_tps,
-          GUARD_TYPEARGS_SEPARATE, NULL, NULL, opt);
-
-        if(separate == GUARD_REL_YES)
-          shadowed = true;
-        else if((rel == GUARD_REL_INDETERMINATE) ||
-          (separate == GUARD_REL_INDETERMINATE))
-          shadow_indet = true;
-        else
+        shadow_indet = true;
+      }
+      else if(rel == GUARD_REL_YES)
+      {
+        if((e == IFTYPE_TRUE) && (ast_id(ast_childidx(r_spec, 7)) != TK_NONE))
           covered = true;
+        else
+          shadowed = true;
       }
 
       ponyint_pool_free_size(size, e_methods);
@@ -4910,6 +4816,10 @@ static per_trait_status_t simplify_per_trait_member(ast_t* entity,
     if(shadowed)
     {
       ast_free_unattached(r_spec);
+
+      if(e == IFTYPE_TRUE)
+        break;
+
       continue;
     }
 
@@ -4921,17 +4831,10 @@ static per_trait_status_t simplify_per_trait_member(ast_t* entity,
       return PER_TRAIT_INDET;
     }
 
-    if(covered)
-      ast_setflag(r_spec, AST_FLAG_COVERED_SHARED);
-
     if((e == IFTYPE_UNDECIDED) && guard_never_holds(r_spec, opt))
       ast_setflag(r_spec, AST_FLAG_NEVER_HOLDS);
 
-    // A specialization with AST_FLAG_COVERED_SHARED and no body doesn't take
-    // the unguarded method's place, because the type would then have no default
-    // that can run.
-    if((e == IFTYPE_TRUE) &&
-      !(covered && (ast_id(ast_childidx(r_spec, 7)) == TK_NONE)))
+    if(e == IFTYPE_TRUE)
     {
       // Promote r_spec to child 0 only if every earlier specialization stays
       // compatible with it; otherwise keep out->unguarded.method for its
@@ -4965,7 +4868,6 @@ static per_trait_status_t simplify_per_trait_member(ast_t* entity,
       if(can_promote)
       {
         guard_clear_on_method(r_spec, opt);
-        ast_clearflag(r_spec, AST_FLAG_COVERED_SHARED);
 
         if(out->unguarded.method != NULL)
           ast_free_unattached(out->unguarded.method);
@@ -4973,6 +4875,9 @@ static per_trait_status_t simplify_per_trait_member(ast_t* entity,
         out->unguarded.method = r_spec;
         out->unguarded.member = m;
       } else {
+        if(covered)
+          ast_setflag(r_spec, AST_FLAG_COVERED_SHARED);
+
         if(out->unguarded.method != NULL)
         {
           ast_setflag(out->unguarded.method, AST_FLAG_OVERRIDDEN_DEFAULT);
@@ -4996,10 +4901,6 @@ static per_trait_status_t simplify_per_trait_member(ast_t* entity,
     out->specs[out->spec_count].method = r_spec;
     out->specs[out->spec_count].member = m;
     out->spec_count++;
-
-    // Nothing after a guard that always holds can run.
-    if(e == IFTYPE_TRUE)
-      break;
   }
 
   return PER_TRAIT_OK;
@@ -5213,10 +5114,9 @@ static bool try_install_local_spec_match(ast_t* entity, const char* name,
     for(ast_t* s = ast_sibling(ast_child(existing)); s != NULL;
       s = ast_sibling(s))
     {
-      // A local specialization cannot run in a covered slot, and a trailing
-      // IFTYPE_TRUE specialization stands in for the unguarded default. An
-      // inherited specialization with AST_FLAG_NEVER_HOLDS keeps its slot
-      // because subtyping does not prove that its guard never holds.
+      // A trailing IFTYPE_TRUE specialization stands in for the unguarded
+      // default. An inherited specialization with AST_FLAG_NEVER_HOLDS keeps
+      // its slot because subtyping does not prove that its guard never holds.
       if(!is_undecided_spec(s, opt))
         continue;
 
@@ -5251,11 +5151,11 @@ static bool try_install_local_spec_match(ast_t* entity, const char* name,
   return true;
 }
 
-// The next of a provided type's specializations, from `*index`, that doesn't
-// have AST_FLAG_COVERED_SHARED and has an undecided guard, or NULL. Moves
-// `*index` past it. One whose guard always holds stands in for the unguarded
-// method. One with AST_FLAG_NEVER_HOLDS counts, because the same specialization
-// can have that flag in one provided type and not in another.
+// The next of a provided type's specializations, from `*index`, that has an
+// undecided guard, or NULL. Moves `*index` past it. One whose guard always
+// holds stands in for the unguarded method. One with AST_FLAG_NEVER_HOLDS
+// counts, because the same specialization can have that flag in one provided
+// type and not in another.
 static ast_t* next_undecided_spec(per_trait_result_t* r, size_t* index,
   pass_opt_t* opt)
 {
@@ -5623,39 +5523,6 @@ simplify_status_t traits_simplify_member_if_needed(ast_t* entity,
     !check_provided_specs_agree(entity, name, results, prov_count,
       &compute_indet, &indet_node, &indet_is_constraint, opt))
     compute_ok = false;
-
-  for(size_t i = 0; compute_ok && (i < prov_count); i++)
-  {
-    for(size_t a = 0; compute_ok && (a < results[i].spec_count); a++)
-    {
-      ast_t* ma = results[i].specs[a].method;
-
-      if(!is_covered_only_spec(ma, opt))
-        continue;
-
-      for(size_t j = i + 1; compute_ok && (j < prov_count); j++)
-      {
-        for(size_t b = 0; compute_ok && (b < results[j].spec_count); b++)
-        {
-          ast_t* mb = results[j].specs[b].method;
-
-          if(!is_covered_only_spec(mb, opt))
-            continue;
-
-          guard_rel_t rel = guard_matches_3val(ast_childidx(ma, 5), ma,
-            ast_childidx(ma, 2), ast_childidx(mb, 5), mb, ast_childidx(mb, 2),
-            opt);
-
-          if(rel == GUARD_REL_INDETERMINATE)
-          {
-            compute_ok = false;
-            compute_indet = true;
-            indet_node = ast_childidx(mb, 5);
-          }
-        }
-      }
-    }
-  }
 
   bool local_spec_undecided = false;
 

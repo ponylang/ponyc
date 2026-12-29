@@ -4782,25 +4782,22 @@ static void simplify_reified_methodgroup(ast_t* raw, ast_t* typeparams,
     bool shadow_indet = false;
     subtype_temp_typeparam_enter();
 
-    if(!identity_sub || super_tps_narrower(r_spec_tps, super_canonical_tps,
-      opt))
+    if(!identity_sub || ast_checkflag(m, AST_FLAG_COVERED_SHARED) ||
+      super_tps_narrower(r_spec_tps, super_canonical_tps, opt))
     {
       if(out->spec_count > 0)
       {
         // The earlier specializations together can shadow this one. Their
-        // guards are simplified copies, with no narrowings to strip. Whether a
-        // value converts can depend on the result, so this comparison needs
-        // GUARD_TYPEARGS_SEPARATE (guard.h). simplify_per_trait_member
-        // (pass/traits.c) must drop a specialization by the same comparison.
-        // If it drops more, the check of the provides list reports them as
-        // missing.
+        // guards are simplified copies, with no narrowings to strip.
+        // simplify_per_trait_member (pass/traits.c) drops inherited
+        // specializations by the same GUARD_TYPEARGS_SHARED comparison.
         size_t size = out->spec_count * sizeof(ast_t*);
         ast_t** owners = (ast_t**)ponyint_pool_alloc_size(size);
         memset(owners, 0, size);
 
         guard_rel_t rel = guard_set_shadows_3val(out->spec_guards, owners,
           out->spec_tps, out->spec_count, simp_guard, NULL, effective_tps,
-          GUARD_TYPEARGS_SEPARATE, NULL, NULL, opt);
+          GUARD_TYPEARGS_SHARED, NULL, NULL, opt);
         ponyint_pool_free_size(size, owners);
 
         shadowed = (rel == GUARD_REL_YES);
@@ -4816,6 +4813,9 @@ static void simplify_reified_methodgroup(ast_t* raw, ast_t* typeparams,
       ast_free_unattached(r_spec_tps);
 
       ast_free_unattached(r_spec);
+
+      if(e == IFTYPE_TRUE)
+        break;
 
       continue;
     }

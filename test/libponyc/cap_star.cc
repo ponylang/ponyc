@@ -1865,8 +1865,8 @@ TEST_F(CapStarConstraintTest, DeclaredCapAndEphemeralityAcrossNarrowings)
   check_reified_tp("tr", false, TK_CAP_READ, CAPSET_READ, CAPSET_READ);
 }
 
-// AST_FLAG_COVERED_SHARED holds only when non-ephemeral iso/trn is excluded
-// from N's possible capabilities.
+// The covered specialization is dropped only when non-ephemeral iso/trn is
+// excluded from N's possible capabilities.
 TEST_F(CapStarConstraintTest, ExactEphemeralGuardCoversSubstitutedParam)
 {
   const char* src =
@@ -1890,13 +1890,15 @@ TEST_F(CapStarConstraintTest, ExactEphemeralGuardCoversSubstitutedParam)
     "  fun f[N: B](): U8 iftype M <: Box[N, P] val => 2\n"
     "class KIso[P: C #read, M: Any #any*] is LIso[C iso^, P, M]\n"
     "class KTrn[P: C #read, M: Any #any*] is LTrn[C trn^, P, M]\n"
+    "class KNonEph[P: C #read, M: Any #any*] is LIso[C iso, P, M]\n"
     "primitive Use\n"
     "  fun refs(i: KIso[C ref, Box[C iso^, C ref] val],\n"
-    "    t: KTrn[C ref, Box[C trn^, C ref] val]) => None\n";
+    "    t: KTrn[C ref, Box[C trn^, C ref] val],\n"
+    "    n: KNonEph[C ref, Box[C iso, C ref] val]) => None\n";
 
   DO(test_compile(src, "verify"));
 
-  auto check_covered = [&](const char* param_name) {
+  auto check_count = [&](const char* param_name, size_t expected) {
     SCOPED_TRACE(param_name);
     ast_t* t = type_of(param_name);
     ASSERT_NE((void*)NULL, t);
@@ -1905,13 +1907,12 @@ TEST_F(CapStarConstraintTest, ExactEphemeralGuardCoversSubstitutedParam)
     ast_t* group = ast_get(def, stringtab(opt.strtab, "f"));
     ASSERT_NE((void*)NULL, group);
     ASSERT_EQ(TK_METHODGROUP, ast_id(group));
-    ASSERT_EQ(3u, ast_childcount(group));
-    EXPECT_TRUE(ast_checkflag(ast_childidx(group, 2),
-      AST_FLAG_COVERED_SHARED));
+    ASSERT_EQ(expected, ast_childcount(group));
   };
 
-  check_covered("i");
-  check_covered("t");
+  check_count("i", 2u);
+  check_count("t", 2u);
+  check_count("n", 3u);
 }
 
 TEST_F(CapStarConstraintTest, GuardPreservesEphemeralWhenAllowed)
