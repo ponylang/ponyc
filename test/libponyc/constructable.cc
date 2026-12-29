@@ -925,6 +925,12 @@ TEST_P(ConstructableAliasTest, HasConstructorCalls)
     "type BothIds[X: Any val, Y: Any val] is (Id[X] & Id[Y])\n",
     "type DefaultBoth[X: Any val, Y: Any val, Z: Any val = (X & Y)] is Z\n",
     "type DefaultMake[X: Any val, Y: Any val = Make val] is Y\n",
+    "type BesideDefault[X: Any val, Y: Any val, Z: Any val = X] is (Y & Z)\n",
+    "type DefaultBeside[X: Any val, Y: Any val, Z: Any val = X] is (Z & Y)\n",
+    "type TwoDefaults[X: Any val, Y: Any val, Z: Any val = X,\n"
+    "  W: Any val = (Y & Z)] is W\n",
+    "type SwappedDefaults[X: Any val, Y: Any val, Z: Any val = X,\n"
+    "  W: Any val = (Z & Y)] is W\n",
     std::string("class D\n"
     "  fun make[A: ") + GetParam() + "](x: A): A => A.create()\n",
     MAIN
@@ -955,8 +961,79 @@ INSTANTIATE_TEST_SUITE_P(Aliases, ConstructableAliasTest,
     "BothIds[Any val, Make val]",
     "DefaultBoth[Make val, Any val]",
     "DefaultBoth[Any val, Make val]",
-    "DefaultMake[Any val]"));
+    "DefaultMake[Any val]",
+    "BesideDefault[Make val, Any val]",
+    "BesideDefault[Any val, Make val]",
+    "DefaultBeside[Make val, Any val]",
+    "DefaultBeside[Any val, Make val]",
+    "TwoDefaults[Make val, Any val]",
+    "TwoDefaults[Any val, Make val]",
+    "SwappedDefaults[Make val, Any val]",
+    "SwappedDefaults[Any val, Make val]"));
 
+
+TEST_F(ConstructableTest, DefaultsThatRepeatAnAliasTakeBoundedTime)
+{
+  // Each default uses the alias before it twice.
+  std::string src =
+    MAKE
+    IMPL
+    "type D0[X: Any val, Y: Any val = X] is Y\n";
+
+  for(int i = 1; i <= 40; i++)
+  {
+    std::string before = "D" + std::to_string(i - 1);
+    src += "type D" + std::to_string(i) + "[X: Any val, Y: Any val = " +
+      before + "[" + before + "[X]]] is Y\n";
+  }
+
+  src +=
+    "class N[A: D40[Make]]\n"
+    "  fun f(): A => A.create()\n"
+    MAIN
+    "    N[Impl].f()\n";
+
+  TEST_COMPILE(src.c_str());
+}
+
+TEST_F(ConstructableTest, DefaultsThatRepeatTypeParametersTakeBoundedTime)
+{
+  // Each default names the two type parameters before it.
+  std::string src =
+    "interface val I\n"
+    "type D[P0: Any val, P1: Any val = P0";
+
+  for(int i = 2; i <= 60; i++)
+  {
+    src += ", P" + std::to_string(i) + ": Any val = (P" +
+      std::to_string(i - 2) + " & P" + std::to_string(i - 1) + ")";
+  }
+
+  // I isn't concrete, so the check of the type argument looks for a
+  // constructor in the constraint.
+  src +=
+    "] is P60\n"
+    "class N[A: D[I]]\n"
+    MAIN
+    "    N[I]\n";
+
+  TEST_COMPILE(src.c_str());
+}
+
+TEST_F(ConstructableTest, EachUseOfADefaultHasItsOwnTypeArguments)
+{
+  // Only D[Make] has a constructor. It has to be the second one, because the
+  // search would end before D[I] if it was the first.
+  TEST_COMPILE(
+    "interface val I\n"
+    MAKE
+    IMPL
+    "type D[X: Any val, Y: Any val = X] is Y\n"
+    "class N[A: (D[I] & D[Make])]\n"
+    "  fun f(): A => A.create()\n"
+    MAIN
+    "    N[Impl].f()\n");
+}
 
 TEST_F(ConstructableTest, DefaultUnionInLiteralDoesntNeedConcrete)
 {
