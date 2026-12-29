@@ -66,28 +66,32 @@ primitive _NameRange
       false
     end
 
-  fun node_at(node: AST box, cursor: Position): AST box =>
+  fun node_at(file: AST box, cursor: Position)
+    : ((_NameAtCursor, LspPositionRange) | None)
+  =>
     """
-    Return the node whose name is written at `cursor` in the file of `node`, or
-    `node` if there is none. `node` can be one that the compiler added. In
-    `Foo(1)`, it's the reference to `create`.
+    Find the written name under the cursor. For a named argument, return
+    all its parameters with the range of the name at the call.
     """
-    var file: AST box = node
-    try
-      while file.id() != TokenIds.tk_file() do file = file.parent() as AST end
-    else
-      return node
-    end
     let finder =
       object ref is ASTVisitor
-        var found: AST box = node
+        var found: ((_NameAtCursor, LspPositionRange) | None) = None
 
         fun ref visit(ast: AST box): VisitResult =>
+          if ast.id() == TokenIds.tk_call() then
+            for arg in _NamedArguments(ast, cursor).values() do
+              if (arg.first <= cursor) and (cursor <= arg.last) then
+                let range = Columns(ast).range(arg.first, arg.last)
+                found = (arg, range)
+                return Stop
+              end
+            end
+          end
           let line = ASTIdentifier.identifier_node(ast).line()
           if (line == cursor.line()) and _NameRange.is_written(ast) then
             (let first, let last) = _NameRange(ast)
             if (first <= cursor) and (cursor <= last) then
-              found = ast
+              found = (ast, Columns(ast).range(first, last))
               return Stop
             end
           end

@@ -62,7 +62,9 @@ bool has_generated_names(ast_t* type, pass_opt_t* opt);
  * reference says that the literal can't capture the field.
  * Matched by `Literals.passes_value` in `tools/pony-lsp/literals.pony`; if
  * this string drifts, the selection in pony-lsp grows from the first use of the
- * variable to the whole literal.
+ * variable to the whole literal. _BindingGroups in
+ * tools/pony-lsp/workspace/_resolve_ast_target.pony also matches it.
+ * A mismatch leaves uses in the literal unchanged on rename.
  */
 #define NAMED_CAPTURE_ANNOTATION "ponyint_named_capture"
 

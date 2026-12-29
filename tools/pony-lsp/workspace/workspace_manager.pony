@@ -735,20 +735,35 @@ actor WorkspaceManager
     document_path: String,
     line: I64,
     column: I64,
-    bare_types: Bool = false): ((AST box, SourceFile val) | None)
+    bare_types: Bool = false)
+    : ((_NameAtCursor, SourceFile val, LspPositionRange) | None)
   =>
     """
-    Find the AST node whose name is written at the given position, or the node
-    from `_find_node_and_file` if there is none. A type that is used as a value,
-    such as `None`, has no references. Pass `bare_types = true` to find the
-    reference to the type there anyway.
+    Return the node and the range of its name at the cursor. For a type
+    used as a value, such as `None`, return the implicit constructor reference.
+    Pass `bare_types = true` to select the written type instead.
     """
-    match _find_node_and_file(document_path, line, column)
-    | (let node: AST box, let f: SourceFile val, let cursor: Position) =>
-      if (not bare_types) and CallHierarchy._is_synthetic_newref(node) then
-        return (node, f)
+    match _get_index_and_file(document_path)
+    | (let index: PositionIndex val, let f: SourceFile val) =>
+      let cursor = Columns(f.ast).ast_position(line, column)
+      let indexed = index.find_node_at(cursor.line(), cursor.column())
+      match indexed
+      | let node: AST box =>
+        if (not bare_types) and CallHierarchy._is_synthetic_newref(node) then
+          (let first, let last) = _NameRange(node)
+          return (node, f, Columns(node).range(first, last))
+        end
       end
-      (_NameRange.node_at(node, cursor), f)
+      match _NameRange.node_at(f.ast, cursor)
+      | (let node: _NameAtCursor, let range: LspPositionRange) =>
+        (node, f, range)
+      else
+        match indexed
+        | let node: AST box =>
+          (let first, let last) = _NameRange(node)
+          (node, f, Columns(node).range(first, last))
+        end
+      end
     end
 
   fun ref _find_method_node(
@@ -853,7 +868,7 @@ actor WorkspaceManager
       end
     let document_path = this._paths.from_uri(document_uri)
     match _find_named_node(document_path, line, column)
-    | (let node: AST box, let f: SourceFile val) =>
+    | (let node: _NameAtCursor, let f: SourceFile val, _) =>
       let highlights = DocumentHighlights.collect(node, f)
       var json_arr = JSONArray
       for (range, kind) in highlights.values() do
@@ -886,7 +901,7 @@ actor WorkspaceManager
       end
     let document_path = this._paths.from_uri(document_uri)
     match _find_named_node(document_path, line, column)
-    | (let node: AST box, _) =>
+    | (let node: _NameAtCursor, _, _) =>
       let locations =
         References.collect(
           node,
@@ -920,7 +935,7 @@ actor WorkspaceManager
     let document_path = this._paths.from_uri(document_uri)
     match
       _find_named_node(document_path, line, column where bare_types = true)
-    | (let node: AST box, _) =>
+    | (let node: _NameAtCursor, _, let range: LspPositionRange) =>
       match Rename.target_of(node, this._modules, this._folders)
       | let message: String =>
         this._channel.send(
@@ -930,9 +945,6 @@ actor WorkspaceManager
             ResponseError(ErrorCodes.request_failed(), message)))
         return
       end
-      (let start_pos, let end_pos) = _NameRange(node)
-      let range =
-        Columns(node).range(start_pos, end_pos)
       this._channel.send(ResponseMessage(request.id, range.to_json()))
       return
     end
@@ -974,7 +986,7 @@ actor WorkspaceManager
     let document_path = this._paths.from_uri(document_uri)
     match
       _find_named_node(document_path, line, column where bare_types = true)
-    | (let node: AST box, _) =>
+    | (let node: _NameAtCursor, _, _) =>
       match \exhaustive\ Rename.collect(
         node,
         this._modules,

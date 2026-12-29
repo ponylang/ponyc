@@ -6,37 +6,27 @@ type DocumentHighlight is (LspPositionRange, I64)
 
 primitive DocumentHighlights
   """
-  Collects `textDocument/documentHighlight` results for a given AST node.
-
-  Walking the entire file AST, it finds every node that resolves to the same
-  definition as the cursor node and returns each as a `(range, kind)` pair,
-  where `kind` is a `DocumentHighlightKind` value (Text=1, Read=2, Write=3).
+  Finds occurrences of a symbol for `textDocument/documentHighlight`.
   """
   fun collect(
-    node: AST box,
+    node: _NameAtCursor,
     file': SourceFile val): Array[DocumentHighlight]
   =>
     """
-    Walk the file AST and return the source ranges and kinds of all nodes
-    that resolve to the same definition as `node`, including the definition
-    site itself.
+    Return the range and highlight kind of each occurrence of the symbol
+    at `node` in the file, including its declaration.
 
-    Each element of the returned array is `(range, kind)` where `kind` is a
-    `DocumentHighlightKind` value:
-    - **Write (3)**: the node is the left-hand side of a `tk_assign`, or is
-      any value-binding declaration (`tk_let`, `tk_var`, `tk_fvar`, `tk_flet`,
-      `tk_embed`, `tk_param`, `tk_match_capture`). All declaration sites are
-      Write, consistent with mainstream LSP convention (clangd, rust-analyzer,
-      tsserver).
-    - **Read (2)**: a reference token (field ref, var ref, param ref,
-      function/behaviour/constructor call site, etc.).
-    - **Text (1)**: function/method/type declarations and type references.
+    Assignments and value declarations are writes (3). A capture without
+    an initializer counts as a read (2) of the captured name. Other reads
+    include calls and named arguments. Method declarations, type declarations
+    and type references are text (1).
 
     For a `this`, the result is each `this` that is written in the same method
     or field.
     """
-    if node.id() == TokenIds.tk_this() then
-      return _ThisHighlights(node)
+    match node
+    | let ast: AST box if ast.id() == TokenIds.tk_this() =>
+      return _ThisHighlights(ast)
     end
 
     let target =
@@ -45,6 +35,7 @@ primitive DocumentHighlights
       | None => return []
       end
 
+    target.join_bindings({(v) => file'.ast.visit(v) }, false)
     target.join_versions({(visitor) => file'.ast.visit(visitor) })
 
     let collector = _HighlightCollector(target)
@@ -53,23 +44,16 @@ primitive DocumentHighlights
 
 class ref _HighlightCollector is ASTVisitor
   """
-  AST visitor that collects `(range, kind)` pairs for every node in the file
-  that resolves to a given target definition.
-
-  Kind assignment rules:
-  - **Write**: the node is at child index 0 of a `tk_assign` parent, or is any
-    value-binding declaration (`tk_let`, `tk_var`, `tk_fvar`, `tk_flet`,
-    `tk_embed`, `tk_param`, `tk_match_capture`).
-  - **Read**: a reference token (field ref, var ref, param ref,
-    function/behaviour/constructor call site, etc.).
-  - **Text**: method/function/type declarations and type references.
+  Collects one highlight per source position.
   """
   let _target: _ReferenceTarget
+  let _has_parameter: Bool
   let _highlights: Array[DocumentHighlight] ref
   let _seen: Set[String]
 
   new ref create(target: _ReferenceTarget) =>
     _target = target
+    _has_parameter = target.has_parameter()
     _highlights = Array[DocumentHighlight].create()
     _seen = Set[String].create()
 
@@ -79,6 +63,12 @@ class ref _HighlightCollector is ASTVisitor
     // receiver.
     if ast.id() == TokenIds.tk_this() then
       return Continue
+    end
+
+    if _has_parameter and (ast.id() == TokenIds.tk_call()) then
+      for arg in _target.named_arguments(ast).values() do
+        _add(ast, arg.first, arg.last, DocumentHighlightKind.read())
+      end
     end
 
     if _target.matches(ast) then
@@ -97,21 +87,25 @@ class ref _HighlightCollector is ASTVisitor
           _decl_or_read_kind(ast)
         end
       (let start_pos, let end_pos) = _NameRange(ast)
-      // Deduplicate: skip if this start position was already added
-      // (e.g. declaration node and its tk_id child can both resolve
-      // to the same target and produce the same highlight span).
-      let key: String val =
-        recover val
-          start_pos.line().string() + ":" + start_pos.column().string()
-        end
-      if not _seen.contains(key) then
-        _seen.set(key)
-        _highlights.push(
-          ( Columns(ast).range(start_pos, end_pos)
-          , kind))
-      end
+      _add(ast, start_pos, end_pos, kind)
     end
     Continue
+
+  fun ref _add(
+    ast: AST box,
+    start_pos: Position,
+    end_pos: Position,
+    kind: I64)
+  =>
+    // A declaration and its identifier can have the same source range.
+    let key: String val =
+      recover val
+        start_pos.line().string() + ":" + start_pos.column().string()
+      end
+    if not _seen.contains(key) then
+      _seen.set(key)
+      _highlights.push((Columns(ast).range(start_pos, end_pos), kind))
+    end
 
   fun _is_assign_lhs(ast: AST box): Bool =>
     """
