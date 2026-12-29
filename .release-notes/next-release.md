@@ -24396,3 +24396,13 @@ We fixed `ponyc --thin-lto` rejecting valid `\noalloc\` methods that pass a loca
 
 Previously, `ponyc --thin-lto` reported heap allocation errors in four cross-package patterns: virtual calls to `\noalloc\` trait methods, virtual calls to bare methods, virtual calls to targets that transitively call a `\noalloc\` method with a virtual call, and calls passing a locally allocated object (directly or inside a tuple) to a `\noalloc, noinline\` method. With `--thin-lto`, `ponyc` now promotes those locally allocated objects to the stack and links these programs without a heap allocation error, matching full LTO.
 
+## Add semantic highlighting and fix references and stale symbols in pony-lsp
+
+If your editor supports full semantic tokens, it can now highlight Pony capabilities and distinguish a field from a local variable. For example, in `let name: String val = user.name`, the first `name` is a local variable, the second is a field, and `val` is a capability. Your theme determines how they look.
+
+`pony-lsp` uses the compiled file. Save your changes to update the highlighting.
+
+Find References now includes types you write in array literals. For example, a search for `Point` includes the type in `[as Point: p]`. It skips the inferred type in `[p]`. You can also expand the selection to the written type.
+
+If you delete a file while it is open in your editor, the server used to show its old symbols even after it compiled the package again. The server now clears those symbols when a successful compilation leaves out the file.
+
