@@ -480,11 +480,11 @@ static void init_runtime_decls(compile_t* c)
   // call for a store into its field would turn off collection during
   // behaviors for the actor. HeapToStack (libponylto/heap_to_stack.cc)
   // matches this call by the function's name and keeps the object on the heap
-  // when the call is in the function that allocates the object. When the call
-  // is in a function that gets the object as an argument, HeapToStack reads
-  // the capture attribute that LLVM infers for that function's parameter.
-  // When a link doesn't merge the runtime bitcode, LLVM infers it from this
-  // declaration.
+  // when the call is in the function that allocates the object or in a
+  // defined callee that HeapToStack inspects directly. When the call is in a
+  // callee that HeapToStack checks through LLVM's capture attribute, LLVM
+  // infers that attribute from this declaration if the link doesn't merge the
+  // runtime bitcode.
   LLVMAddFunction(c->module, PONY_GC_NATIVE_STORE_NAME, type);
   type = LLVMFunctionType(c->void_type, NULL, 0, false);
   LLVMAddFunction(c->module, "ponyint_gc_native_alias", type);

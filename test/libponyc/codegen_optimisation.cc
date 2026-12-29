@@ -1831,6 +1831,1936 @@ TEST_F(CodegenOptimisationTest, HeapToStackComparisons)
 }
 
 
+TEST_F(CodegenOptimisationTest, HeapToStackTupleArgumentPromoted)
+{
+  const char* ir =
+    "target datalayout = \"e-p:64:64-i64:64\"\n"
+    "declare ptr @pony_ctx()\n"
+    "declare noalias ptr @pony_alloc_small(ptr, i32)\n"
+    "declare void @sink_i64(i64)\n"
+    "declare void @ext_nocapture(ptr captures(none))\n"
+    "declare i32 @__gxx_personality_v0(...)\n"
+    "declare void @gc_finish_roots(ptr, ptr captures(none))"
+    " \"pony.gc.finish_roots\"\n"
+    "define i64 @read_field({ ptr, i64 } %t) noinline {\n"
+    "  %p = extractvalue { ptr, i64 } %t, 0\n"
+    "  %n = extractvalue { ptr, i64 } %t, 1\n"
+    "  %v = load i64, ptr %p\n"
+    "  %s = add i64 %v, %n\n"
+    "  ret i64 %s\n"
+    "}\n"
+    "define void @mutate_field({ ptr, i64 } %t) noinline {\n"
+    "  %p = extractvalue { ptr, i64 } %t, 0\n"
+    "  %n = extractvalue { ptr, i64 } %t, 1\n"
+    "  store i64 %n, ptr %p\n"
+    "  ret void\n"
+    "}\n"
+    "define ptr @return_loaded({ ptr, i64 } %t) noinline {\n"
+    "  %p = extractvalue { ptr, i64 } %t, 0\n"
+    "  %inner = load ptr, ptr %p\n"
+    "  ret ptr %inner\n"
+    "}\n"
+    "define i64 @read_nested({ { ptr, i64 }, i64 } %t) noinline {\n"
+    "  %inner = extractvalue { { ptr, i64 }, i64 } %t, 0\n"
+    "  %p = extractvalue { ptr, i64 } %inner, 0\n"
+    "  %v = load i64, ptr %p\n"
+    "  ret i64 %v\n"
+    "}\n"
+    "define i64 @hop1({ ptr, i64 } %t) noinline {\n"
+    "  %r = call i64 @read_field({ ptr, i64 } %t)\n"
+    "  ret i64 %r\n"
+    "}\n"
+    "define i64 @rec_tuple({ ptr, i64 } %t, i64 %n) noinline {\n"
+    "entry:\n"
+    "  %done = icmp eq i64 %n, 0\n"
+    "  br i1 %done, label %base, label %step\n"
+    "base:\n"
+    "  %p = extractvalue { ptr, i64 } %t, 0\n"
+    "  %v = load i64, ptr %p\n"
+    "  ret i64 %v\n"
+    "step:\n"
+    "  %n1 = sub i64 %n, 1\n"
+    "  %r = call i64 @rec_tuple({ ptr, i64 } %t, i64 %n1)\n"
+    "  ret i64 %r\n"
+    "}\n"
+    "define void @borrow_in_callee({ ptr, i64 } %t) noinline {\n"
+    "  %p = extractvalue { ptr, i64 } %t, 0\n"
+    "  %b = call ptr asm sideeffect \"\", \"=r,0\"(ptr %p),"
+    " !pony.gc.borrow !0\n"
+    "  call void @gc_finish_roots(ptr null, ptr %b)\n"
+    "  ret void\n"
+    "}\n"
+    "define void @callee_ext_nocapture({ ptr, i64 } %t) noinline {\n"
+    "  %p = extractvalue { ptr, i64 } %t, 0\n"
+    "  call void @ext_nocapture(ptr %p)\n"
+    "  ret void\n"
+    "}\n"
+    "define i1 @callee_cmp_null_fn({ ptr, i64 } %t) noinline {\n"
+    "  %p = extractvalue { ptr, i64 } %t, 0\n"
+    "  %r = icmp eq ptr %p, null\n"
+    "  ret i1 %r\n"
+    "}\n"
+    "define i64 @callee_invokes_read({ ptr, i64 } %t)"
+    " noinline personality ptr @__gxx_personality_v0 {\n"
+    "entry:\n"
+    "  %r = invoke i64 @read_field({ ptr, i64 } %t)\n"
+    "    to label %ok unwind label %err\n"
+    "ok:\n"
+    "  ret i64 %r\n"
+    "err:\n"
+    "  %lp = landingpad { ptr, i32 } cleanup\n"
+    "  ret i64 0\n"
+    "}\n"
+    "define i64 @forward_ptr_to_tuple(ptr %p, i64 %n) noinline {\n"
+    "  %t0 = insertvalue { ptr, i64 } undef, ptr %p, 0\n"
+    "  %t1 = insertvalue { ptr, i64 } %t0, i64 %n, 1\n"
+    "  %r = call i64 @read_field({ ptr, i64 } %t1)\n"
+    "  ret i64 %r\n"
+    "}\n"
+    "define void @ctor_dup(ptr captures(none) %a, ptr captures(none) %b) {\n"
+    "  store i64 1, ptr %a\n"
+    "  store i64 2, ptr %b\n"
+    "  ret void\n"
+    "}\n"
+    "define i64 @read_tuple(i64 %n) {\n"
+    "  %c = call ptr @pony_ctx()\n"
+    "  %p = call ptr @pony_alloc_small(ptr %c, i32 0)\n"
+    "  store i64 %n, ptr %p\n"
+    "  %t0 = insertvalue { ptr, i64 } undef, ptr %p, 0\n"
+    "  %t1 = insertvalue { ptr, i64 } %t0, i64 %n, 1\n"
+    "  %r = call i64 @read_field({ ptr, i64 } %t1)\n"
+    "  ret i64 %r\n"
+    "}\n"
+    "define void @mutate_tuple(i64 %n) {\n"
+    "  %c = call ptr @pony_ctx()\n"
+    "  %p = call ptr @pony_alloc_small(ptr %c, i32 0)\n"
+    "  %t0 = insertvalue { ptr, i64 } undef, ptr %p, 0\n"
+    "  %t1 = insertvalue { ptr, i64 } %t0, i64 %n, 1\n"
+    "  call void @mutate_field({ ptr, i64 } %t1)\n"
+    "  ret void\n"
+    "}\n"
+    "define ptr @return_loaded_field(ptr %x) {\n"
+    "  %c = call ptr @pony_ctx()\n"
+    "  %p = call ptr @pony_alloc_small(ptr %c, i32 0)\n"
+    "  store ptr %x, ptr %p\n"
+    "  %t0 = insertvalue { ptr, i64 } undef, ptr %p, 0\n"
+    "  %t1 = insertvalue { ptr, i64 } %t0, i64 7, 1\n"
+    "  %r = call ptr @return_loaded({ ptr, i64 } %t1)\n"
+    "  ret ptr %r\n"
+    "}\n"
+    "define i64 @nested_tuple(i64 %n) {\n"
+    "  %c = call ptr @pony_ctx()\n"
+    "  %p = call ptr @pony_alloc_small(ptr %c, i32 0)\n"
+    "  store i64 %n, ptr %p\n"
+    "  %i0 = insertvalue { ptr, i64 } undef, ptr %p, 0\n"
+    "  %i1 = insertvalue { ptr, i64 } %i0, i64 %n, 1\n"
+    "  %o0 = insertvalue { { ptr, i64 }, i64 } undef, { ptr, i64 } %i1, 0\n"
+    "  %o1 = insertvalue { { ptr, i64 }, i64 } %o0, i64 1, 1\n"
+    "  %r = call i64 @read_nested({ { ptr, i64 }, i64 } %o1)\n"
+    "  ret i64 %r\n"
+    "}\n"
+    "define i64 @multi_hop(i64 %n) {\n"
+    "  %c = call ptr @pony_ctx()\n"
+    "  %p = call ptr @pony_alloc_small(ptr %c, i32 0)\n"
+    "  store i64 %n, ptr %p\n"
+    "  %t0 = insertvalue { ptr, i64 } undef, ptr %p, 0\n"
+    "  %t1 = insertvalue { ptr, i64 } %t0, i64 %n, 1\n"
+    "  %r = call i64 @hop1({ ptr, i64 } %t1)\n"
+    "  ret i64 %r\n"
+    "}\n"
+    "define i64 @recursive_callee(i64 %n) {\n"
+    "  %c = call ptr @pony_ctx()\n"
+    "  %p = call ptr @pony_alloc_small(ptr %c, i32 0)\n"
+    "  store i64 %n, ptr %p\n"
+    "  %t0 = insertvalue { ptr, i64 } undef, ptr %p, 0\n"
+    "  %t1 = insertvalue { ptr, i64 } %t0, i64 %n, 1\n"
+    "  %r = call i64 @rec_tuple({ ptr, i64 } %t1, i64 %n)\n"
+    "  ret i64 %r\n"
+    "}\n"
+    "define void @disjoint_extract(i64 %n) {\n"
+    "  %c = call ptr @pony_ctx()\n"
+    "  %p = call ptr @pony_alloc_small(ptr %c, i32 0)\n"
+    "  %t0 = insertvalue { ptr, i64 } undef, ptr %p, 0\n"
+    "  %t1 = insertvalue { ptr, i64 } %t0, i64 %n, 1\n"
+    "  %x = extractvalue { ptr, i64 } %t1, 1\n"
+    "  call void @sink_i64(i64 %x)\n"
+    "  ret void\n"
+    "}\n"
+    "define { ptr, i64 } @overwrite_insert(i64 %n) {\n"
+    "  %c = call ptr @pony_ctx()\n"
+    "  %p = call ptr @pony_alloc_small(ptr %c, i32 0)\n"
+    "  %t0 = insertvalue { ptr, i64 } undef, ptr %p, 0\n"
+    "  %t1 = insertvalue { ptr, i64 } %t0, i64 %n, 1\n"
+    "  %t2 = insertvalue { ptr, i64 } %t1, ptr null, 0\n"
+    "  ret { ptr, i64 } %t2\n"
+    "}\n"
+    "define i64 @phi_and_select(i1 %cond, i64 %n) {\n"
+    "entry:\n"
+    "  %c = call ptr @pony_ctx()\n"
+    "  %p = call ptr @pony_alloc_small(ptr %c, i32 0)\n"
+    "  store i64 %n, ptr %p\n"
+    "  %t0 = insertvalue { ptr, i64 } undef, ptr %p, 0\n"
+    "  %ta = insertvalue { ptr, i64 } %t0, i64 1, 1\n"
+    "  %tb = insertvalue { ptr, i64 } %t0, i64 2, 1\n"
+    "  %ts = select i1 %cond, { ptr, i64 } %ta, { ptr, i64 } %tb\n"
+    "  br i1 %cond, label %left, label %right\n"
+    "left:\n"
+    "  br label %join\n"
+    "right:\n"
+    "  br label %join\n"
+    "join:\n"
+    "  %tp = phi { ptr, i64 } [ %ts, %left ], [ %tb, %right ]\n"
+    "  %r = call i64 @read_field({ ptr, i64 } %tp)\n"
+    "  ret i64 %r\n"
+    "}\n"
+    "define void @borrow_tuple_arg(i64 %n) {\n"
+    "  %c = call ptr @pony_ctx()\n"
+    "  %p = call ptr @pony_alloc_small(ptr %c, i32 0)\n"
+    "  %t0 = insertvalue { ptr, i64 } undef, ptr %p, 0\n"
+    "  %t1 = insertvalue { ptr, i64 } %t0, i64 %n, 1\n"
+    "  call void @borrow_in_callee({ ptr, i64 } %t1)\n"
+    "  ret void\n"
+    "}\n"
+    "define i64 @ptr_fallback_via_tuple(i64 %n) {\n"
+    "  %c = call ptr @pony_ctx()\n"
+    "  %p = call ptr @pony_alloc_small(ptr %c, i32 0)\n"
+    "  store i64 %n, ptr %p\n"
+    "  %r = call i64 @forward_ptr_to_tuple(ptr %p, i64 %n)\n"
+    "  ret i64 %r\n"
+    "}\n"
+    "define i64 @normal_tail_call_tuple(i64 %n) {\n"
+    "  %c = call ptr @pony_ctx()\n"
+    "  %p = call ptr @pony_alloc_small(ptr %c, i32 0)\n"
+    "  store i64 %n, ptr %p\n"
+    "  %t0 = insertvalue { ptr, i64 } undef, ptr %p, 0\n"
+    "  %t1 = insertvalue { ptr, i64 } %t0, i64 %n, 1\n"
+    "  %r = tail call i64 @read_field({ ptr, i64 } %t1)\n"
+    "  ret i64 %r\n"
+    "}\n"
+    "define void @dup_newcall_args() {\n"
+    "  %c = call ptr @pony_ctx()\n"
+    "  %p = call ptr @pony_alloc_small(ptr %c, i32 0)\n"
+    "  call void @ctor_dup(ptr %p, ptr %p), !pony.newcall !0\n"
+    "  ret void\n"
+    "}\n"
+    "define void @ext_nocapture_in_callee(i64 %n) {\n"
+    "  %c = call ptr @pony_ctx()\n"
+    "  %p = call ptr @pony_alloc_small(ptr %c, i32 0)\n"
+    "  %t0 = insertvalue { ptr, i64 } undef, ptr %p, 0\n"
+    "  %t1 = insertvalue { ptr, i64 } %t0, i64 %n, 1\n"
+    "  call void @callee_ext_nocapture({ ptr, i64 } %t1)\n"
+    "  ret void\n"
+    "}\n"
+    "define i1 @callee_cmp_null(i64 %n) {\n"
+    "  %c = call ptr @pony_ctx()\n"
+    "  %p = call ptr @pony_alloc_small(ptr %c, i32 0)\n"
+    "  %t0 = insertvalue { ptr, i64 } undef, ptr %p, 0\n"
+    "  %t1 = insertvalue { ptr, i64 } %t0, i64 %n, 1\n"
+    "  %r = call i1 @callee_cmp_null_fn({ ptr, i64 } %t1)\n"
+    "  ret i1 %r\n"
+    "}\n"
+    "define i64 @multi_index_agg(i64 %n) {\n"
+    "  %c = call ptr @pony_ctx()\n"
+    "  %p = call ptr @pony_alloc_small(ptr %c, i32 0)\n"
+    "  store i64 %n, ptr %p\n"
+    "  %a = insertvalue { { ptr, i64 }, i64 } undef, ptr %p, 0, 0\n"
+    "  %q = extractvalue { { ptr, i64 }, i64 } %a, 0, 0\n"
+    "  %v = load i64, ptr %q\n"
+    "  ret i64 %v\n"
+    "}\n"
+    "define i64 @invoke_tuple_promoted(i64 %n)"
+    " personality ptr @__gxx_personality_v0 {\n"
+    "entry:\n"
+    "  %c = call ptr @pony_ctx()\n"
+    "  %p = call ptr @pony_alloc_small(ptr %c, i32 0)\n"
+    "  store i64 %n, ptr %p\n"
+    "  %t0 = insertvalue { ptr, i64 } undef, ptr %p, 0\n"
+    "  %t1 = insertvalue { ptr, i64 } %t0, i64 %n, 1\n"
+    "  %r = invoke i64 @read_field({ ptr, i64 } %t1)\n"
+    "    to label %ok unwind label %err\n"
+    "ok:\n"
+    "  ret i64 %r\n"
+    "err:\n"
+    "  %lp = landingpad { ptr, i32 } cleanup\n"
+    "  ret i64 0\n"
+    "}\n"
+    "define i64 @cached_callee_twice(i64 %n) {\n"
+    "  %c = call ptr @pony_ctx()\n"
+    "  %p = call ptr @pony_alloc_small(ptr %c, i32 0)\n"
+    "  store i64 %n, ptr %p\n"
+    "  %t0 = insertvalue { ptr, i64 } undef, ptr %p, 0\n"
+    "  %t1 = insertvalue { ptr, i64 } %t0, i64 %n, 1\n"
+    "  %r1 = call i64 @read_field({ ptr, i64 } %t1)\n"
+    "  %r2 = call i64 @read_field({ ptr, i64 } %t1)\n"
+    "  %s = add i64 %r1, %r2\n"
+    "  ret i64 %s\n"
+    "}\n"
+    "define void @tail_finish_roots(ptr %poll) {\n"
+    "  %c = call ptr @pony_ctx()\n"
+    "  %p = call ptr @pony_alloc_small(ptr %c, i32 0)\n"
+    "  store i64 42, ptr %p\n"
+    "  %b = call ptr asm sideeffect \"\", \"=r,0\"(ptr %p),"
+    " !pony.gc.borrow !0\n"
+    "  tail call void @gc_finish_roots(ptr %poll, ptr %b)\n"
+    "  ret void\n"
+    "}\n"
+    "define i64 @callee_invoke_promoted(i64 %n) {\n"
+    "  %c = call ptr @pony_ctx()\n"
+    "  %p = call ptr @pony_alloc_small(ptr %c, i32 0)\n"
+    "  store i64 %n, ptr %p\n"
+    "  %t0 = insertvalue { ptr, i64 } undef, ptr %p, 0\n"
+    "  %t1 = insertvalue { ptr, i64 } %t0, i64 %n, 1\n"
+    "  %r = call i64 @callee_invokes_read({ ptr, i64 } %t1)\n"
+    "  ret i64 %r\n"
+    "}\n"
+    "define i1 @zero_gep_cmp_null() {\n"
+    "  %c = call ptr @pony_ctx()\n"
+    "  %p = call ptr @pony_alloc_small(ptr %c, i32 0)\n"
+    "  %q = getelementptr i8, ptr %p, i64 0\n"
+    "  %r = icmp eq ptr %q, null\n"
+    "  ret i1 %r\n"
+    "}\n"
+    "!0 = !{}\n";
+
+  llvm::LLVMContext context;
+  llvm::SMDiagnostic err;
+  auto module = llvm::parseAssemblyString(ir, err, context);
+  ASSERT_NE(nullptr, module.get()) << err.getMessage().str();
+
+  run_heap_to_stack_on(*module);
+
+  const char* promoted[] = {
+    "read_tuple", "mutate_tuple", "return_loaded_field", "nested_tuple",
+    "multi_hop", "recursive_callee", "disjoint_extract", "overwrite_insert",
+    "phi_and_select", "borrow_tuple_arg", "ptr_fallback_via_tuple",
+    "normal_tail_call_tuple", "dup_newcall_args", "ext_nocapture_in_callee",
+    "callee_cmp_null", "multi_index_agg", "invoke_tuple_promoted",
+    "cached_callee_twice", "tail_finish_roots", "callee_invoke_promoted",
+    "zero_gep_cmp_null"
+  };
+
+  for(const char* name : promoted)
+  {
+    llvm::Function* fn = module->getFunction(name);
+    ASSERT_NE(nullptr, fn) << name;
+    EXPECT_EQ((size_t)0, count_alloc_calls(*fn)) << name;
+  }
+
+  // Verify the tail flag was cleared on normal_tail_call_tuple.
+  llvm::Function* tail_fn = module->getFunction("normal_tail_call_tuple");
+  ASSERT_NE(nullptr, tail_fn);
+  bool found_call = false;
+  for(auto& bb : *tail_fn)
+  {
+    for(auto& inst : bb)
+    {
+      if(auto* ci = llvm::dyn_cast<llvm::CallInst>(&inst))
+      {
+        if((ci->getCalledFunction() != nullptr) &&
+          (ci->getCalledFunction()->getName() == "read_field"))
+        {
+          found_call = true;
+          EXPECT_FALSE(ci->isTailCall());
+        }
+      }
+    }
+  }
+  EXPECT_TRUE(found_call);
+
+  // Verify @ctor_dup was inlined cleanly once in dup_newcall_args.
+  llvm::Function* dup_fn = module->getFunction("dup_newcall_args");
+  ASSERT_NE(nullptr, dup_fn);
+  for(auto& bb : *dup_fn)
+  {
+    for(auto& inst : bb)
+    {
+      if(auto* cb = llvm::dyn_cast<llvm::CallBase>(&inst))
+      {
+        if(cb->getCalledFunction() != nullptr)
+          EXPECT_NE("ctor_dup", cb->getCalledFunction()->getName());
+      }
+    }
+  }
+
+  // Verify tail flag was cleared on gc_finish_roots in tail_finish_roots.
+  llvm::Function* fin_fn = module->getFunction("tail_finish_roots");
+  ASSERT_NE(nullptr, fin_fn);
+  bool found_finish = false;
+  for(auto& bb : *fin_fn)
+  {
+    for(auto& inst : bb)
+    {
+      if(auto* ci = llvm::dyn_cast<llvm::CallInst>(&inst))
+      {
+        if((ci->getCalledFunction() != nullptr) &&
+          (ci->getCalledFunction()->getName() == "gc_finish_roots"))
+        {
+          found_finish = true;
+          EXPECT_FALSE(ci->isTailCall());
+        }
+      }
+    }
+  }
+  EXPECT_TRUE(found_finish);
+}
+
+
+TEST_F(CodegenOptimisationTest, HeapToStackTupleAllocaSlot)
+{
+  std::string ir =
+    "target datalayout = \"e-p:64:64-i64:64-i128:128\"\n"
+    "@g = global ptr null\n"
+    "declare ptr @pony_ctx()\n"
+    "declare noalias ptr @pony_alloc_small(ptr, i32)\n"
+    "declare void @llvm.lifetime.start.p0(ptr)\n"
+    "declare void @llvm.lifetime.end.p0(ptr)\n"
+    "declare void @llvm.memcpy.p0.p0.i64(ptr, ptr, i64, i1)\n"
+    "declare void @sink_i64(i64)\n"
+    "declare ptr @ponyint_gc_poll(ptr, ptr)\n"
+    "declare ptr @poll_slow(ptr, ptr)\n"
+    "declare void @gc_finish_roots(ptr, ptr captures(none))"
+    " \"pony.gc.finish_roots\"\n"
+    "declare void @collect.gc(ptr) \"pony.gc.collecting\"\n"
+    "declare void @collect_two.gc(ptr, ptr) \"pony.gc.collecting\"\n"
+    "declare void @collect_poll(ptr) \"pony.gc.needs_poll\"\n"
+    "declare void @collect_frame_md(ptr)\n"
+    "declare void @escape_non_gc(ptr)\n"
+    "declare void @escape.gc(ptr)\n";
+  ir +=
+    "define i64 @read_field({ ptr, i64 } %t) noinline {\n"
+    "  %p = extractvalue { ptr, i64 } %t, 0\n"
+    "  %v = load i64, ptr %p\n"
+    "  ret i64 %v\n"
+    "}\n"
+    "define i64 @callee_slot_helper({ ptr, i64 } %t) noinline {\n"
+    "  %slot = alloca { ptr, i64 }, align 8\n"
+    "  call void @llvm.lifetime.start.p0(ptr %slot)\n"
+    "  store { ptr, i64 } %t, ptr %slot\n"
+    "  %p = load ptr, ptr %slot\n"
+    "  %v = load i64, ptr %p\n"
+    "  call void @llvm.lifetime.end.p0(ptr %slot)\n"
+    "  ret i64 %v\n"
+    "}\n"
+    "define void @callee_self_store_helper({ ptr, i64 } %t) noinline {\n"
+    "  %slot = alloca { ptr, i64 }, align 8\n"
+    "  store { ptr, i64 } %t, ptr %slot\n"
+    "  store ptr %slot, ptr %slot\n"
+    "  ret void\n"
+    "}\n"
+    "define void @callee_reload_escape_helper({ ptr, i64 } %t) noinline {\n"
+    "  %slot = alloca { ptr, i64 }, align 8\n"
+    "  store { ptr, i64 } %t, ptr %slot\n"
+    "  %p = load ptr, ptr %slot\n"
+    "  store ptr %p, ptr @g\n"
+    "  ret void\n"
+    "}\n"
+    "define i64 @callee_nonconst_gep_helper({ ptr, i64 } %t, i64 %idx)"
+    " noinline {\n"
+    "  %slot = alloca [2 x { ptr, i64 }], align 8\n"
+    "  store { ptr, i64 } %t, ptr %slot\n"
+    "  %gep = getelementptr [2 x { ptr, i64 }], ptr %slot, i64 0, i64 %idx\n"
+    "  %re = load { ptr, i64 }, ptr %gep\n"
+    "  %p = extractvalue { ptr, i64 } %re, 0\n"
+    "  %v = load i64, ptr %p\n"
+    "  ret i64 %v\n"
+    "}\n"
+    "define i64 @caller_slot_reload_field(i64 %n) {\n"
+    "  %slot = alloca { i64, ptr }, align 8\n"
+    "  %c = call ptr @pony_ctx()\n"
+    "  %p = call ptr @pony_alloc_small(ptr %c, i32 0)\n"
+    "  store i64 %n, ptr %p\n"
+    "  %t0 = insertvalue { i64, ptr } undef, i64 %n, 0\n"
+    "  %t1 = insertvalue { i64, ptr } %t0, ptr %p, 1\n"
+    "  store { i64, ptr } %t1, ptr %slot\n"
+    "  %f1 = getelementptr inbounds { i64, ptr }, ptr %slot, i32 0, i32 1\n"
+    "  %p2 = load ptr, ptr %f1\n"
+    "  %v = load i64, ptr %p2\n"
+    "  ret i64 %v\n"
+    "}\n"
+    "define i64 @caller_slot_reload_whole(i64 %n) {\n"
+    "  %slot = alloca { ptr, i64 }, align 8\n"
+    "  %c = call ptr @pony_ctx()\n"
+    "  %p = call ptr @pony_alloc_small(ptr %c, i32 0)\n"
+    "  store i64 %n, ptr %p\n"
+    "  %t0 = insertvalue { ptr, i64 } undef, ptr %p, 0\n"
+    "  %t1 = insertvalue { ptr, i64 } %t0, i64 %n, 1\n"
+    "  store { ptr, i64 } %t1, ptr %slot\n"
+    "  %re = load { ptr, i64 }, ptr %slot\n"
+    "  %r = call i64 @read_field({ ptr, i64 } %re)\n"
+    "  ret i64 %r\n"
+    "}\n"
+    "define i64 @callee_slot_reload(i64 %n) {\n"
+    "  %c = call ptr @pony_ctx()\n"
+    "  %p = call ptr @pony_alloc_small(ptr %c, i32 0)\n"
+    "  store i64 %n, ptr %p\n"
+    "  %t0 = insertvalue { ptr, i64 } undef, ptr %p, 0\n"
+    "  %t1 = insertvalue { ptr, i64 } %t0, i64 %n, 1\n"
+    "  %r = call i64 @callee_slot_helper({ ptr, i64 } %t1)\n"
+    "  ret i64 %r\n"
+    "}\n"
+    "define i64 @loop_overwrite_nonzero_offset(i64 %n) {\n"
+    "entry:\n"
+    "  %slot = alloca { i64, ptr }, align 8\n"
+    "  br label %loop\n"
+    "loop:\n"
+    "  %i = phi i64 [ 0, %entry ], [ %i1, %loop ]\n"
+    "  %acc = phi i64 [ 0, %entry ], [ %acc1, %loop ]\n"
+    "  %c = call ptr @pony_ctx()\n"
+    "  %p = call ptr @pony_alloc_small(ptr %c, i32 0)\n"
+    "  store i64 %i, ptr %p\n"
+    "  %t0 = insertvalue { i64, ptr } undef, i64 %i, 0\n"
+    "  %t1 = insertvalue { i64, ptr } %t0, ptr %p, 1\n"
+    "  store { i64, ptr } %t1, ptr %slot\n"
+    "  %f1 = getelementptr inbounds { i64, ptr }, ptr %slot, i32 0, i32 1\n"
+    "  %p2 = load ptr, ptr %f1\n"
+    "  %v = load i64, ptr %p2\n"
+    "  %acc1 = add i64 %acc, %v\n"
+    "  %i1 = add i64 %i, 1\n"
+    "  %done = icmp eq i64 %i1, %n\n"
+    "  br i1 %done, label %exit, label %loop\n"
+    "exit:\n"
+    "  ret i64 %acc1\n"
+    "}\n"
+    "define i64 @loop_padding_not_overwrite(i64 %n, i1 %cond) {\n"
+    "entry:\n"
+    "  %slot = alloca { i8, i128 }, align 16\n"
+    "  br label %loop\n"
+    "loop:\n"
+    "  %i = phi i64 [ 0, %entry ], [ %i1, %cont ]\n"
+    "  %c = call ptr @pony_ctx()\n"
+    "  %p = call ptr @pony_alloc_small(ptr %c, i32 0)\n"
+    "  store i64 %i, ptr %p\n"
+    "  br i1 %cond, label %do_store, label %do_pad\n"
+    "do_store:\n"
+    "  %off8 = getelementptr i8, ptr %slot, i64 8\n"
+    "  store ptr %p, ptr %off8\n"
+    "  br label %cont\n"
+    "do_pad:\n"
+    "  store { i8, i128 } zeroinitializer, ptr %slot\n"
+    "  %off8b = getelementptr i8, ptr %slot, i64 8\n"
+    "  %prev = load ptr, ptr %off8b\n"
+    "  %v = load i64, ptr %prev\n"
+    "  call void @sink_i64(i64 %v)\n"
+    "  br label %cont\n"
+    "cont:\n"
+    "  %i1 = add i64 %i, 1\n"
+    "  %done = icmp eq i64 %i1, %n\n"
+    "  br i1 %done, label %exit, label %loop\n"
+    "exit:\n"
+    "  ret i64 %i1\n"
+    "}\n"
+    "define void @type_pun_load(i64 %n) {\n"
+    "  %slot = alloca { ptr, i64 }, align 8\n"
+    "  %c = call ptr @pony_ctx()\n"
+    "  %p = call ptr @pony_alloc_small(ptr %c, i32 0)\n"
+    "  %t0 = insertvalue { ptr, i64 } undef, ptr %p, 0\n"
+    "  %t1 = insertvalue { ptr, i64 } %t0, i64 %n, 1\n"
+    "  store { ptr, i64 } %t1, ptr %slot\n"
+    "  %raw = load i64, ptr %slot\n"
+    "  call void @sink_i64(i64 %raw)\n"
+    "  ret void\n"
+    "}\n"
+    "define void @nested_padding_load() {\n"
+    "  %slot = alloca { { i8 }, i64 }, align 8\n"
+    "  %c = call ptr @pony_ctx()\n"
+    "  %p = call ptr @pony_alloc_small(ptr %c, i32 0)\n"
+    "  %off4 = getelementptr i8, ptr %slot, i64 4\n"
+    "  store ptr %p, ptr %off4\n"
+    "  %re = load { { i8 }, i64 }, ptr %slot\n"
+    "  %x = extractvalue { { i8 }, i64 } %re, 1\n"
+    "  call void @sink_i64(i64 %x)\n"
+    "  ret void\n"
+    "}\n";
+  ir +=
+    "define void @partial_overlap_load() {\n"
+    "  %slot = alloca [16 x i8], align 8\n"
+    "  %c = call ptr @pony_ctx()\n"
+    "  %p = call ptr @pony_alloc_small(ptr %c, i32 0)\n"
+    "  store ptr %p, ptr %slot\n"
+    "  %off4 = getelementptr i8, ptr %slot, i64 4\n"
+    "  %v = load i64, ptr %off4\n"
+    "  call void @sink_i64(i64 %v)\n"
+    "  ret void\n"
+    "}\n"
+    "define i64 @nonconst_gep_tuple_caller(i64 %idx) {\n"
+    "  %slot = alloca [2 x { ptr, i64 }], align 8\n"
+    "  %c = call ptr @pony_ctx()\n"
+    "  %p = call ptr @pony_alloc_small(ptr %c, i32 0)\n"
+    "  store i64 1, ptr %p\n"
+    "  %t0 = insertvalue { ptr, i64 } undef, ptr %p, 0\n"
+    "  %t1 = insertvalue { ptr, i64 } %t0, i64 1, 1\n"
+    "  store { ptr, i64 } %t1, ptr %slot\n"
+    "  %gep = getelementptr [2 x { ptr, i64 }], ptr %slot, i64 0, i64 %idx\n"
+    "  %re = load { ptr, i64 }, ptr %gep\n"
+    "  %q = extractvalue { ptr, i64 } %re, 0\n"
+    "  %v = load i64, ptr %q\n"
+    "  ret i64 %v\n"
+    "}\n"
+    "define i64 @nonconst_gep_tuple_callee(i64 %idx) {\n"
+    "  %c = call ptr @pony_ctx()\n"
+    "  %p = call ptr @pony_alloc_small(ptr %c, i32 0)\n"
+    "  %t0 = insertvalue { ptr, i64 } undef, ptr %p, 0\n"
+    "  %t1 = insertvalue { ptr, i64 } %t0, i64 1, 1\n"
+    "  %r = call i64 @callee_nonconst_gep_helper({ ptr, i64 } %t1, i64 %idx)\n"
+    "  ret i64 %r\n"
+    "}\n"
+    "define void @callee_alloca_self_store() {\n"
+    "  %c = call ptr @pony_ctx()\n"
+    "  %p = call ptr @pony_alloc_small(ptr %c, i32 0)\n"
+    "  %t0 = insertvalue { ptr, i64 } undef, ptr %p, 0\n"
+    "  %t1 = insertvalue { ptr, i64 } %t0, i64 1, 1\n"
+    "  call void @callee_self_store_helper({ ptr, i64 } %t1)\n"
+    "  ret void\n"
+    "}\n"
+    "define void @callee_alloca_reload_escape() {\n"
+    "  %c = call ptr @pony_ctx()\n"
+    "  %p = call ptr @pony_alloc_small(ptr %c, i32 0)\n"
+    "  %t0 = insertvalue { ptr, i64 } undef, ptr %p, 0\n"
+    "  %t1 = insertvalue { ptr, i64 } %t0, i64 1, 1\n"
+    "  call void @callee_reload_escape_helper({ ptr, i64 } %t1)\n"
+    "  ret void\n"
+    "}\n"
+    "define void @slot_borrow_loaded_no_lifetime() {\n"
+    "  %slot = alloca [16 x i8], align 8\n"
+    "  %c = call ptr @pony_ctx()\n"
+    "  %p = call ptr @pony_alloc_small(ptr %c, i32 0)\n"
+    "  store ptr %p, ptr %slot\n"
+    "  %root = call ptr asm sideeffect \"\", \"=r,0\"(ptr %slot),"
+    " !pony.gc.borrow !0\n"
+    "  %re = load ptr, ptr %root\n"
+    "  store ptr %re, ptr @g\n"
+    "  ret void\n"
+    "}\n"
+    "define void @slot_borrow_gc_frame() {\n"
+    "  %slot = alloca [16 x i8], align 8\n"
+    "  %frame = alloca [24 x i8], align 8\n"
+    "  %c = call ptr @pony_ctx()\n"
+    "  %p = call ptr @pony_alloc_small(ptr %c, i32 0)\n"
+    "  store ptr %p, ptr %slot\n"
+    "  %root = call ptr asm sideeffect \"\", \"=r,0\"(ptr %slot),"
+    " !pony.gc.borrow !0\n"
+    "  %fslot = getelementptr i8, ptr %frame, i64 16\n"
+    "  store ptr %root, ptr %fslot\n"
+    "  %rec = call ptr asm \"\", \"=r,0\"(ptr %frame)\n"
+    "  call void @collect.gc(ptr %rec)\n"
+    "  ret void\n"
+    "}\n"
+    "define i64 @disjoint_tuple_slot_load(i64 %n) {\n"
+    "  %slot = alloca { ptr, i64 }, align 8\n"
+    "  %c = call ptr @pony_ctx()\n"
+    "  %p = call ptr @pony_alloc_small(ptr %c, i32 0)\n"
+    "  %t0 = insertvalue { ptr, i64 } undef, ptr %p, 0\n"
+    "  %t1 = insertvalue { ptr, i64 } %t0, i64 %n, 1\n"
+    "  store { ptr, i64 } %t1, ptr %slot\n"
+    "  %f1 = getelementptr inbounds { ptr, i64 }, ptr %slot, i32 0, i32 1\n"
+    "  %v = load i64, ptr %f1\n"
+    "  ret i64 %v\n"
+    "}\n"
+    "define i64 @struct_multifield_overwrite(i64 %n, i1 %cond) {\n"
+    "entry:\n"
+    "  %slot = alloca [16 x i8], align 8\n"
+    "  br label %loop\n"
+    "loop:\n"
+    "  %i = phi i64 [ 0, %entry ], [ %i1, %cont ]\n"
+    "  %c = call ptr @pony_ctx()\n"
+    "  %p = call ptr @pony_alloc_small(ptr %c, i32 0)\n"
+    "  store i64 %i, ptr %p\n"
+    "  br i1 %cond, label %do_store, label %do_over\n"
+    "do_store:\n"
+    "  store ptr %p, ptr %slot\n"
+    "  br label %cont\n"
+    "do_over:\n"
+    "  store { i32, i32 } zeroinitializer, ptr %slot\n"
+    "  %re = load ptr, ptr %slot\n"
+    "  %v = load i64, ptr %re\n"
+    "  call void @sink_i64(i64 %v)\n"
+    "  br label %cont\n"
+    "cont:\n"
+    "  %i1 = add i64 %i, 1\n"
+    "  %done = icmp eq i64 %i1, %n\n"
+    "  br i1 %done, label %exit, label %loop\n"
+    "exit:\n"
+    "  ret i64 %i1\n"
+    "}\n"
+    "define i64 @struct_tail_padding_not_overwrite(i64 %n, i1 %cond) {\n"
+    "entry:\n"
+    "  %slot = alloca { i64, i8 }, align 8\n"
+    "  br label %loop\n"
+    "loop:\n"
+    "  %i = phi i64 [ 0, %entry ], [ %i1, %cont ]\n"
+    "  %c = call ptr @pony_ctx()\n"
+    "  %p = call ptr @pony_alloc_small(ptr %c, i32 0)\n"
+    "  store i64 %i, ptr %p\n"
+    "  br i1 %cond, label %do_store, label %do_pad\n"
+    "do_store:\n"
+    "  %off8 = getelementptr i8, ptr %slot, i64 8\n"
+    "  store ptr %p, ptr %off8\n"
+    "  br label %cont\n"
+    "do_pad:\n"
+    "  store { i64, i8 } zeroinitializer, ptr %slot\n"
+    "  %off8b = getelementptr i8, ptr %slot, i64 8\n"
+    "  %prev = load ptr, ptr %off8b\n"
+    "  %v = load i64, ptr %prev\n"
+    "  call void @sink_i64(i64 %v)\n"
+    "  br label %cont\n"
+    "cont:\n"
+    "  %i1 = add i64 %i, 1\n"
+    "  %done = icmp eq i64 %i1, %n\n"
+    "  br i1 %done, label %exit, label %loop\n"
+    "exit:\n"
+    "  ret i64 %i1\n"
+    "}\n"
+    "define i1 @misaligned_dyn_load_leaks_addr(i64 %idx) {\n"
+    "  %slot = alloca [16 x i8], align 8\n"
+    "  %c = call ptr @pony_ctx()\n"
+    "  %p = call ptr @pony_alloc_small(ptr %c, i32 0)\n"
+    "  store ptr %p, ptr %slot\n"
+    "  %g = getelementptr i8, ptr %slot, i64 %idx\n"
+    "  %v = load ptr, ptr %g, align 1\n"
+    "  %r = icmp eq ptr %v, null\n"
+    "  ret i1 %r\n"
+    "}\n"
+    "define void @slot_lifetime_operand_bundle() {\n"
+    "  %slot = alloca [16 x i8], align 8\n"
+    "  %other = alloca [16 x i8], align 8\n"
+    "  %c = call ptr @pony_ctx()\n"
+    "  %p = call ptr @pony_alloc_small(ptr %c, i32 0)\n"
+    "  store ptr %p, ptr %slot\n"
+    "  call void @llvm.lifetime.start.p0(ptr %other) [ \"deopt\"(ptr %slot) ]\n"
+    "  ret void\n"
+    "}\n"
+    "define void @slot_memcpy_dest() {\n"
+    "  %slot = alloca [16 x i8], align 8\n"
+    "  %other = alloca [16 x i8], align 8\n"
+    "  %c = call ptr @pony_ctx()\n"
+    "  %p = call ptr @pony_alloc_small(ptr %c, i32 0)\n"
+    "  store ptr %p, ptr %slot\n"
+    "  call void @llvm.memcpy.p0.p0.i64(ptr %slot, ptr %other, i64 16,"
+    " i1 false)\n"
+    "  ret void\n"
+    "}\n"
+    "define void @slot_borrow_gc_frame_md() {\n"
+    "  %slot = alloca [16 x i8], align 8\n"
+    "  %frame = alloca [24 x i8], align 8\n"
+    "  %c = call ptr @pony_ctx()\n"
+    "  %p = call ptr @pony_alloc_small(ptr %c, i32 0)\n"
+    "  store ptr %p, ptr %slot\n"
+    "  %root = call ptr asm sideeffect \"\", \"=r,0\"(ptr %slot),"
+    " !pony.gc.borrow !0\n"
+    "  %fslot = getelementptr i8, ptr %frame, i64 16\n"
+    "  store ptr %root, ptr %fslot\n"
+    "  call void @collect_frame_md(ptr %frame), !pony.gc.frame !0\n"
+    "  ret void\n"
+    "}\n"
+    "define void @slot_borrow_gc_needs_poll() {\n"
+    "  %slot = alloca [16 x i8], align 8\n"
+    "  %frame = alloca [24 x i8], align 8\n"
+    "  call void @llvm.lifetime.start.p0(ptr %frame)\n"
+    "  %c = call ptr @pony_ctx()\n"
+    "  %p = call ptr @pony_alloc_small(ptr %c, i32 0)\n"
+    "  store ptr %p, ptr %slot\n"
+    "  %root = call ptr asm sideeffect \"\", \"=r,0\"(ptr %slot),"
+    " !pony.gc.borrow !0\n"
+    "  store ptr %root, ptr %frame\n"
+    "  call void @collect_poll(ptr %frame)\n"
+    "  call void @llvm.lifetime.end.p0(ptr %frame)\n"
+    "  ret void\n"
+    "}\n"
+    "define void @slot_borrow_inlined_poll() {\n"
+    "  %slot = alloca [16 x i8], align 8\n"
+    "  %frame = alloca [24 x i8], align 8\n"
+    "  %c = call ptr @pony_ctx()\n"
+    "  %p = call ptr @pony_alloc_small(ptr %c, i32 0)\n"
+    "  store ptr %p, ptr %slot\n"
+    "  %root = call ptr asm sideeffect \"\", \"=r,0\"(ptr %slot),"
+    " !pony.gc.borrow !0\n"
+    "  store ptr %root, ptr %frame\n"
+    "  %poll = call ptr @ponyint_gc_poll(ptr %c, ptr %frame)\n"
+    "  ret void\n"
+    "}\n"
+    "define void @slot_borrow_chained_gc_frame() {\n"
+    "  %slot = alloca [16 x i8], align 8\n"
+    "  %outer = alloca [24 x i8], align 8\n"
+    "  %inner = alloca [24 x i8], align 8\n"
+    "  %c = call ptr @pony_ctx()\n"
+    "  %p = call ptr @pony_alloc_small(ptr %c, i32 0)\n"
+    "  store ptr %p, ptr %slot\n"
+    "  %root = call ptr asm sideeffect \"\", \"=r,0\"(ptr %slot),"
+    " !pony.gc.borrow !0\n"
+    "  store ptr %root, ptr %outer\n"
+    "  store ptr %outer, ptr %inner\n"
+    "  %poll = call ptr @ponyint_gc_poll(ptr %c, ptr %inner)\n"
+    "  ret void\n"
+    "}\n"
+    "define void @slot_borrow_begins_collection() {\n"
+    "  %slot = alloca [16 x i8], align 8\n"
+    "  %frame = alloca [24 x i8], align 8\n"
+    "  %c = call ptr @pony_ctx()\n"
+    "  %p = call ptr @pony_alloc_small(ptr %c, i32 0)\n"
+    "  store ptr %p, ptr %slot\n"
+    "  %root = call ptr asm sideeffect \"\", \"=r,0\"(ptr %slot),"
+    " !pony.gc.borrow !0\n"
+    "  store ptr %root, ptr %frame\n"
+    "  %poll = call ptr @poll_slow(ptr %c, ptr %frame)\n"
+    "  call void @gc_finish_roots(ptr %poll, ptr null)\n"
+    "  ret void\n"
+    "}\n"
+    "define void @slot_borrow_tail_collecting() {\n"
+    "  %slot = alloca [16 x i8], align 8\n"
+    "  %frame = alloca [24 x i8], align 8\n"
+    "  %c = call ptr @pony_ctx()\n"
+    "  %p = call ptr @pony_alloc_small(ptr %c, i32 0)\n"
+    "  store ptr %p, ptr %slot\n"
+    "  %root = call ptr asm sideeffect \"\", \"=r,0\"(ptr %slot),"
+    " !pony.gc.borrow !0\n"
+    "  store ptr %root, ptr %frame\n"
+    "  %rec = call ptr asm \"\", \"=r,0\"(ptr %frame)\n"
+    "  tail call void @collect.gc(ptr %rec)\n"
+    "  ret void\n"
+    "}\n";
+  ir +=
+    "define void @slot_borrow_musttail_collecting(ptr %unused) {\n"
+    "  %slot = alloca [16 x i8], align 8\n"
+    "  %frame = alloca [24 x i8], align 8\n"
+    "  %c = call ptr @pony_ctx()\n"
+    "  %p = call ptr @pony_alloc_small(ptr %c, i32 0)\n"
+    "  store ptr %p, ptr %slot\n"
+    "  %root = call ptr asm sideeffect \"\", \"=r,0\"(ptr %slot),"
+    " !pony.gc.borrow !0\n"
+    "  store ptr %root, ptr %frame\n"
+    "  %rec = call ptr asm \"\", \"=r,0\"(ptr %frame)\n"
+    "  musttail call void @collect.gc(ptr %rec)\n"
+    "  ret void\n"
+    "}\n"
+    "define void @slot_borrow_chained_gc_frame_escapes() {\n"
+    "  %slot = alloca [16 x i8], align 8\n"
+    "  %outer = alloca [24 x i8], align 8\n"
+    "  %inner = alloca [24 x i8], align 8\n"
+    "  %c = call ptr @pony_ctx()\n"
+    "  %p = call ptr @pony_alloc_small(ptr %c, i32 0)\n"
+    "  store ptr %p, ptr %slot\n"
+    "  %root = call ptr asm sideeffect \"\", \"=r,0\"(ptr %slot),"
+    " !pony.gc.borrow !0\n"
+    "  store ptr %root, ptr %outer\n"
+    "  store ptr %outer, ptr %inner\n"
+    "  call void @escape_non_gc(ptr %inner)\n"
+    "  ret void\n"
+    "}\n"
+    "define void @slot_borrow_frame_loaded() {\n"
+    "  %slot = alloca [16 x i8], align 8\n"
+    "  %frame = alloca [24 x i8], align 8\n"
+    "  %c = call ptr @pony_ctx()\n"
+    "  %p = call ptr @pony_alloc_small(ptr %c, i32 0)\n"
+    "  store ptr %p, ptr %slot\n"
+    "  %root = call ptr asm sideeffect \"\", \"=r,0\"(ptr %slot),"
+    " !pony.gc.borrow !0\n"
+    "  store ptr %root, ptr %frame\n"
+    "  %re = load ptr, ptr %frame\n"
+    "  store ptr %re, ptr @g\n"
+    "  ret void\n"
+    "}\n"
+    "define void @slot_borrow_frame_non_gc_call() {\n"
+    "  %slot = alloca [16 x i8], align 8\n"
+    "  %frame = alloca [24 x i8], align 8\n"
+    "  %c = call ptr @pony_ctx()\n"
+    "  %p = call ptr @pony_alloc_small(ptr %c, i32 0)\n"
+    "  store ptr %p, ptr %slot\n"
+    "  %root = call ptr asm sideeffect \"\", \"=r,0\"(ptr %slot),"
+    " !pony.gc.borrow !0\n"
+    "  store ptr %root, ptr %frame\n"
+    "  call void @escape_non_gc(ptr %frame)\n"
+    "  ret void\n"
+    "}\n"
+    "define void @slot_borrow_frame_non_generated_gc() {\n"
+    "  %slot = alloca [16 x i8], align 8\n"
+    "  %frame = alloca [24 x i8], align 8\n"
+    "  %c = call ptr @pony_ctx()\n"
+    "  %p = call ptr @pony_alloc_small(ptr %c, i32 0)\n"
+    "  store ptr %p, ptr %slot\n"
+    "  %root = call ptr asm sideeffect \"\", \"=r,0\"(ptr %slot),"
+    " !pony.gc.borrow !0\n"
+    "  store ptr %root, ptr %frame\n"
+    "  call void @escape.gc(ptr %frame)\n"
+    "  ret void\n"
+    "}\n"
+    "define void @slot_borrow_frame_wrong_arg_pos() {\n"
+    "  %slot = alloca [16 x i8], align 8\n"
+    "  %frame = alloca [24 x i8], align 8\n"
+    "  %c = call ptr @pony_ctx()\n"
+    "  %p = call ptr @pony_alloc_small(ptr %c, i32 0)\n"
+    "  store ptr %p, ptr %slot\n"
+    "  %root = call ptr asm sideeffect \"\", \"=r,0\"(ptr %slot),"
+    " !pony.gc.borrow !0\n"
+    "  store ptr %root, ptr %frame\n"
+    "  call void @collect_two.gc(ptr %frame, ptr null)\n"
+    "  ret void\n"
+    "}\n"
+    "define void @slot_borrow_frame_addr_stored() {\n"
+    "  %slot = alloca [16 x i8], align 8\n"
+    "  %frame = alloca [24 x i8], align 8\n"
+    "  %c = call ptr @pony_ctx()\n"
+    "  %p = call ptr @pony_alloc_small(ptr %c, i32 0)\n"
+    "  store ptr %p, ptr %slot\n"
+    "  %root = call ptr asm sideeffect \"\", \"=r,0\"(ptr %slot),"
+    " !pony.gc.borrow !0\n"
+    "  store ptr %root, ptr %frame\n"
+    "  store ptr %frame, ptr @g\n"
+    "  ret void\n"
+    "}\n"
+    "define void @slot_borrow_sideeffect_record() {\n"
+    "  %slot = alloca [16 x i8], align 8\n"
+    "  %frame = alloca [24 x i8], align 8\n"
+    "  %c = call ptr @pony_ctx()\n"
+    "  %p = call ptr @pony_alloc_small(ptr %c, i32 0)\n"
+    "  store ptr %p, ptr %slot\n"
+    "  %root = call ptr asm sideeffect \"\", \"=r,0\"(ptr %slot),"
+    " !pony.gc.borrow !0\n"
+    "  store ptr %root, ptr %frame\n"
+    "  %rec = call ptr asm sideeffect \"\", \"=r,0\"(ptr %frame)\n"
+    "  call void @collect.gc(ptr %rec)\n"
+    "  ret void\n"
+    "}\n"
+    "define void @slot_borrow_finish_arg0() {\n"
+    "  %slot = alloca [16 x i8], align 8\n"
+    "  %c = call ptr @pony_ctx()\n"
+    "  %p = call ptr @pony_alloc_small(ptr %c, i32 0)\n"
+    "  store ptr %p, ptr %slot\n"
+    "  %root = call ptr asm sideeffect \"\", \"=r,0\"(ptr %slot),"
+    " !pony.gc.borrow !0\n"
+    "  call void @gc_finish_roots(ptr %root, ptr null)\n"
+    "  ret void\n"
+    "}\n"
+    "define void @slot_borrow_stored_global() {\n"
+    "  %slot = alloca [16 x i8], align 8\n"
+    "  %c = call ptr @pony_ctx()\n"
+    "  %p = call ptr @pony_alloc_small(ptr %c, i32 0)\n"
+    "  store ptr %p, ptr %slot\n"
+    "  %root = call ptr asm sideeffect \"\", \"=r,0\"(ptr %slot),"
+    " !pony.gc.borrow !0\n"
+    "  store ptr %root, ptr @g\n"
+    "  ret void\n"
+    "}\n"
+    "define void @slot_borrow_unused() {\n"
+    "  %slot = alloca [16 x i8], align 8\n"
+    "  %c = call ptr @pony_ctx()\n"
+    "  %p = call ptr @pony_alloc_small(ptr %c, i32 0)\n"
+    "  store ptr %p, ptr %slot\n"
+    "  %root = call ptr asm sideeffect \"\", \"=r,0\"(ptr %slot),"
+    " !pony.gc.borrow !0\n"
+    "  ret void\n"
+    "}\n"
+    "!0 = !{}\n";
+
+  llvm::LLVMContext context;
+  llvm::SMDiagnostic err;
+  auto module = llvm::parseAssemblyString(ir, err, context);
+  ASSERT_NE(nullptr, module.get()) << err.getMessage().str();
+
+  // Verify padding struct layouts match the test's assumptions.
+  const llvm::DataLayout& dl = module->getDataLayout();
+  auto* pad_fn = module->getFunction("loop_padding_not_overwrite");
+  ASSERT_NE(nullptr, pad_fn);
+  auto* pad_alloca =
+    llvm::cast<llvm::AllocaInst>(&pad_fn->getEntryBlock().front());
+  auto* pad_st = llvm::cast<llvm::StructType>(pad_alloca->getAllocatedType());
+  ASSERT_EQ(16u,
+    dl.getStructLayout(pad_st)->getElementOffset(1).getFixedValue());
+
+  auto* nested_fn = module->getFunction("nested_padding_load");
+  ASSERT_NE(nullptr, nested_fn);
+  auto* nested_alloca =
+    llvm::cast<llvm::AllocaInst>(&nested_fn->getEntryBlock().front());
+  auto* nested_st =
+    llvm::cast<llvm::StructType>(nested_alloca->getAllocatedType());
+  ASSERT_EQ(8u,
+    dl.getStructLayout(nested_st)->getElementOffset(1).getFixedValue());
+
+  auto* tail_pad_fn = module->getFunction("struct_tail_padding_not_overwrite");
+  ASSERT_NE(nullptr, tail_pad_fn);
+  auto* tail_pad_alloca =
+    llvm::cast<llvm::AllocaInst>(&tail_pad_fn->getEntryBlock().front());
+  auto* tail_pad_st =
+    llvm::cast<llvm::StructType>(tail_pad_alloca->getAllocatedType());
+  ASSERT_EQ(16u, dl.getStructLayout(tail_pad_st)->getSizeInBytes()
+    .getFixedValue());
+
+  run_heap_to_stack_on(*module);
+
+  const char* promoted[] = {
+    "caller_slot_reload_field", "caller_slot_reload_whole",
+    "callee_slot_reload", "loop_overwrite_nonzero_offset",
+    "slot_borrow_gc_frame", "disjoint_tuple_slot_load",
+    "struct_multifield_overwrite", "slot_borrow_gc_frame_md",
+    "slot_borrow_gc_needs_poll", "slot_borrow_inlined_poll",
+    "slot_borrow_chained_gc_frame", "slot_borrow_begins_collection",
+    "slot_borrow_tail_collecting"
+  };
+  for(const char* name : promoted)
+  {
+    llvm::Function* fn = module->getFunction(name);
+    ASSERT_NE(nullptr, fn) << name;
+    EXPECT_EQ((size_t)0, count_alloc_calls(*fn)) << name;
+  }
+
+  // Verify tail flag was cleared on collect.gc in slot_borrow_tail_collecting.
+  llvm::Function* tc_fn = module->getFunction("slot_borrow_tail_collecting");
+  ASSERT_NE(nullptr, tc_fn);
+  bool found_collect = false;
+  for(auto& bb : *tc_fn)
+  {
+    for(auto& inst : bb)
+    {
+      if(auto* ci = llvm::dyn_cast<llvm::CallInst>(&inst))
+      {
+        if((ci->getCalledFunction() != nullptr) &&
+          (ci->getCalledFunction()->getName() == "collect.gc"))
+        {
+          found_collect = true;
+          EXPECT_FALSE(ci->isTailCall());
+        }
+      }
+    }
+  }
+  EXPECT_TRUE(found_collect);
+
+  const char* kept[] = {
+    "loop_padding_not_overwrite", "type_pun_load", "nested_padding_load",
+    "partial_overlap_load", "nonconst_gep_tuple_caller",
+    "nonconst_gep_tuple_callee", "callee_alloca_self_store",
+    "callee_alloca_reload_escape", "slot_borrow_loaded_no_lifetime",
+    "struct_tail_padding_not_overwrite", "misaligned_dyn_load_leaks_addr",
+    "slot_lifetime_operand_bundle", "slot_memcpy_dest",
+    "slot_borrow_frame_loaded", "slot_borrow_frame_non_gc_call",
+    "slot_borrow_frame_non_generated_gc", "slot_borrow_frame_wrong_arg_pos",
+    "slot_borrow_frame_addr_stored", "slot_borrow_sideeffect_record",
+    "slot_borrow_finish_arg0", "slot_borrow_stored_global",
+    "slot_borrow_unused", "slot_borrow_musttail_collecting",
+    "slot_borrow_chained_gc_frame_escapes"
+  };
+  for(const char* name : kept)
+  {
+    llvm::Function* fn = module->getFunction(name);
+    ASSERT_NE(nullptr, fn) << name;
+    EXPECT_EQ((size_t)1, count_alloc_calls(*fn)) << name;
+  }
+}
+
+
+TEST_F(CodegenOptimisationTest, HeapToStackTupleAlloca32Bit)
+{
+  const char* ir =
+    "target datalayout = \"e-p:32:32-i64:64\"\n"
+    "declare ptr @pony_ctx()\n"
+    "declare noalias ptr @pony_alloc_small(ptr, i32)\n"
+    "define i32 @loop_slot_32(i32 %n) {\n"
+    "entry:\n"
+    "  %slot = alloca { i32, ptr }, align 4\n"
+    "  br label %loop\n"
+    "loop:\n"
+    "  %i = phi i32 [ 0, %entry ], [ %i1, %loop ]\n"
+    "  %acc = phi i32 [ 0, %entry ], [ %acc1, %loop ]\n"
+    "  %c = call ptr @pony_ctx()\n"
+    "  %p = call ptr @pony_alloc_small(ptr %c, i32 0)\n"
+    "  store i32 %i, ptr %p\n"
+    "  %t0 = insertvalue { i32, ptr } undef, i32 %i, 0\n"
+    "  %t1 = insertvalue { i32, ptr } %t0, ptr %p, 1\n"
+    "  store { i32, ptr } %t1, ptr %slot\n"
+    "  %f1 = getelementptr inbounds { i32, ptr }, ptr %slot, i32 0, i32 1\n"
+    "  %p2 = load ptr, ptr %f1\n"
+    "  %v = load i32, ptr %p2\n"
+    "  %acc1 = add i32 %acc, %v\n"
+    "  %i1 = add i32 %i, 1\n"
+    "  %done = icmp eq i32 %i1, %n\n"
+    "  br i1 %done, label %exit, label %loop\n"
+    "exit:\n"
+    "  ret i32 %acc1\n"
+    "}\n";
+
+  llvm::LLVMContext context;
+  llvm::SMDiagnostic err;
+  auto module = llvm::parseAssemblyString(ir, err, context);
+  ASSERT_NE(nullptr, module.get()) << err.getMessage().str();
+
+  run_heap_to_stack_on(*module);
+
+  EXPECT_EQ((size_t)0, count_alloc_calls(*module->getFunction("loop_slot_32")));
+}
+
+
+TEST_F(CodegenOptimisationTest, HeapToStackTupleArgumentRejected)
+{
+  std::string ir =
+    "target datalayout = \"e-p:64:64-i64:64\"\n"
+    "@g = global ptr null\n"
+    "declare ptr @pony_ctx()\n"
+    "declare noalias ptr @pony_alloc_small(ptr, i32)\n"
+    "declare void @ponyint_gc_native_store(ptr captures(none)) memory(read)\n"
+    "declare void @ext_capturing(ptr)\n"
+    "declare void @sink_i64(i64)\n"
+    "declare void @empty_fn()\n"
+    "declare i32 @__gxx_personality_v0(...)\n"
+    "declare void @gc_finish_roots(ptr, ptr captures(none))"
+    " \"pony.gc.finish_roots\"\n"
+    "define void @callee_store_global({ ptr, i64 } %t) noinline {\n"
+    "  %p = extractvalue { ptr, i64 } %t, 0\n"
+    "  store ptr %p, ptr @g\n"
+    "  ret void\n"
+    "}\n"
+    "define ptr @callee_ret_ptr({ ptr, i64 } %t) noinline {\n"
+    "  %p = extractvalue { ptr, i64 } %t, 0\n"
+    "  ret ptr %p\n"
+    "}\n"
+    "define { ptr, i64 } @callee_ret_tuple({ ptr, i64 } %t) noinline {\n"
+    "  ret { ptr, i64 } %t\n"
+    "}\n"
+    "define i1 @callee_cmp_other({ ptr, i64 } %t, ptr %q) noinline {\n"
+    "  %p = extractvalue { ptr, i64 } %t, 0\n"
+    "  %r = icmp eq ptr %p, %q\n"
+    "  ret i1 %r\n"
+    "}\n"
+    "define i1 @callee_cmp_other_ro({ ptr, i64 } %t, ptr %q)"
+    " noinline memory(read) {\n"
+    "  %p = extractvalue { ptr, i64 } %t, 0\n"
+    "  %r = icmp eq ptr %p, %q\n"
+    "  ret i1 %r\n"
+    "}\n"
+    "define void @callee_native_store({ ptr, i64 } %t) noinline {\n"
+    "  %p = extractvalue { ptr, i64 } %t, 0\n"
+    "  call void @ponyint_gc_native_store(ptr %p)\n"
+    "  ret void\n"
+    "}\n"
+    "define void @callee_ptrtoint({ ptr, i64 } %t) noinline {\n"
+    "  %p = extractvalue { ptr, i64 } %t, 0\n"
+    "  %i = ptrtoint ptr %p to i64\n"
+    "  call void @sink_i64(i64 %i)\n"
+    "  ret void\n"
+    "}\n"
+    "define void @callee_ext_decl({ ptr, i64 } %t) noinline {\n"
+    "  %p = extractvalue { ptr, i64 } %t, 0\n"
+    "  call void @ext_capturing(ptr %p)\n"
+    "  ret void\n"
+    "}\n"
+    "define void @callee_indirect({ ptr, i64 } %t, ptr %fp) noinline {\n"
+    "  %p = extractvalue { ptr, i64 } %t, 0\n"
+    "  call void %fp(ptr %p)\n"
+    "  ret void\n"
+    "}\n"
+    "define available_externally i64 @callee_avail_ext({ ptr, i64 } %t)"
+    " noinline {\n"
+    "  %p = extractvalue { ptr, i64 } %t, 0\n"
+    "  %v = load i64, ptr %p\n"
+    "  ret i64 %v\n"
+    "}\n"
+    "define linkonce_odr i64 @callee_linkonce({ ptr, i64 } %t) noinline {\n"
+    "  %p = extractvalue { ptr, i64 } %t, 0\n"
+    "  %v = load i64, ptr %p\n"
+    "  ret i64 %v\n"
+    "}\n"
+    "define weak i64 @callee_weak({ ptr, i64 } %t) noinline {\n"
+    "  %p = extractvalue { ptr, i64 } %t, 0\n"
+    "  %v = load i64, ptr %p\n"
+    "  ret i64 %v\n"
+    "}\n"
+    "define i64 @callee_noipa({ ptr, i64 } %t) noinline noipa {\n"
+    "  %p = extractvalue { ptr, i64 } %t, 0\n"
+    "  %v = load i64, ptr %p\n"
+    "  ret i64 %v\n"
+    "}\n"
+    "define void @callee_proto_mismatch({ i64, i64 } %x) noinline {\n"
+    "  ret void\n"
+    "}\n"
+    "define void @callee_vararg({ ptr, i64 } %t, ...) noinline {\n"
+    "  ret void\n"
+    "}\n"
+    "define void @read_field_void({ ptr, i64 } %t) noinline {\n"
+    "  %p = extractvalue { ptr, i64 } %t, 0\n"
+    "  %v = load i64, ptr %p\n"
+    "  call void @sink_i64(i64 %v)\n"
+    "  ret void\n"
+    "}\n"
+    "define void @mr_a({ ptr, i64 } %t, i1 %c) noinline {\n"
+    "  br i1 %c, label %go, label %done\n"
+    "go:\n"
+    "  call void @mr_b({ ptr, i64 } %t, i1 false)\n"
+    "  br label %done\n"
+    "done:\n"
+    "  ret void\n"
+    "}\n"
+    "define void @mr_b({ ptr, i64 } %t, i1 %c) noinline {\n"
+    "  br i1 %c, label %rec, label %esc\n"
+    "rec:\n"
+    "  call void @mr_a({ ptr, i64 } %t, i1 false)\n"
+    "  ret void\n"
+    "esc:\n"
+    "  %p = extractvalue { ptr, i64 } %t, 0\n"
+    "  store ptr %p, ptr @g\n"
+    "  ret void\n"
+    "}\n"
+    "define void @dual_slot_callee({ ptr, ptr } %t) noinline {\n"
+    "  %p0 = extractvalue { ptr, ptr } %t, 0\n"
+    "  %v = load i64, ptr %p0\n"
+    "  call void @sink_i64(i64 %v)\n"
+    "  %p1 = extractvalue { ptr, ptr } %t, 1\n"
+    "  store ptr %p1, ptr @g\n"
+    "  ret void\n"
+    "}\n"
+    "define void @callee_borrow_escape({ ptr, i64 } %t) noinline {\n"
+    "  %p = extractvalue { ptr, i64 } %t, 0\n"
+    "  %b = call ptr asm sideeffect \"\", \"=r,0\"(ptr %p),"
+    " !pony.gc.borrow !0\n"
+    "  store ptr %b, ptr @g\n"
+    "  ret void\n"
+    "}\n"
+    "define i1 @callee_gep_cmp_fn({ ptr, i64 } %t, i64 %off) noinline {\n"
+    "  %p = extractvalue { ptr, i64 } %t, 0\n"
+    "  %q = getelementptr i8, ptr %p, i64 %off\n"
+    "  %r = icmp eq ptr %q, null\n"
+    "  ret i1 %r\n"
+    "}\n"
+    "define i1 @is_null_ro(ptr captures(address_is_null) %p)"
+    " noinline memory(none) {\n"
+    "  %r = icmp eq ptr %p, null\n"
+    "  ret i1 %r\n"
+    "}\n"
+    "define i1 @callee_cmp_null_ro({ ptr, i64 } %t) noinline {\n"
+    "  %p = extractvalue { ptr, i64 } %t, 0\n"
+    "  %r = icmp eq ptr %p, null\n"
+    "  ret i1 %r\n"
+    "}\n"
+    "define void @callee_invokes_escape({ ptr, i64 } %t)"
+    " noinline personality ptr @__gxx_personality_v0 {\n"
+    "entry:\n"
+    "  invoke void @callee_store_global({ ptr, i64 } %t)\n"
+    "    to label %ok unwind label %err\n"
+    "ok:\n"
+    "  ret void\n"
+    "err:\n"
+    "  %lp = landingpad { ptr, i32 } cleanup\n"
+    "  ret void\n"
+    "}\n";
+  ir +=
+    "define void @store_global() {\n"
+    "  %c = call ptr @pony_ctx()\n"
+    "  %p = call ptr @pony_alloc_small(ptr %c, i32 0)\n"
+    "  %t = insertvalue { ptr, i64 } undef, ptr %p, 0\n"
+    "  call void @callee_store_global({ ptr, i64 } %t)\n"
+    "  ret void\n"
+    "}\n"
+    "define ptr @return_ptr() {\n"
+    "  %c = call ptr @pony_ctx()\n"
+    "  %p = call ptr @pony_alloc_small(ptr %c, i32 0)\n"
+    "  %t = insertvalue { ptr, i64 } undef, ptr %p, 0\n"
+    "  %r = call ptr @callee_ret_ptr({ ptr, i64 } %t)\n"
+    "  ret ptr %r\n"
+    "}\n"
+    "define { ptr, i64 } @return_tuple() {\n"
+    "  %c = call ptr @pony_ctx()\n"
+    "  %p = call ptr @pony_alloc_small(ptr %c, i32 0)\n"
+    "  %t = insertvalue { ptr, i64 } undef, ptr %p, 0\n"
+    "  %r = call { ptr, i64 } @callee_ret_tuple({ ptr, i64 } %t)\n"
+    "  ret { ptr, i64 } %r\n"
+    "}\n"
+    "define i1 @cmp_other(ptr %q) {\n"
+    "  %c = call ptr @pony_ctx()\n"
+    "  %p = call ptr @pony_alloc_small(ptr %c, i32 0)\n"
+    "  %t = insertvalue { ptr, i64 } undef, ptr %p, 0\n"
+    "  %r = call i1 @callee_cmp_other({ ptr, i64 } %t, ptr %q)\n"
+    "  ret i1 %r\n"
+    "}\n"
+    "define i1 @cmp_other_readonly(ptr %q) {\n"
+    "  %c = call ptr @pony_ctx()\n"
+    "  %p = call ptr @pony_alloc_small(ptr %c, i32 0)\n"
+    "  %t = insertvalue { ptr, i64 } undef, ptr %p, 0\n"
+    "  %r = call i1 @callee_cmp_other_ro({ ptr, i64 } %t, ptr %q)\n"
+    "  ret i1 %r\n"
+    "}\n"
+    "define void @native_store_check() {\n"
+    "  %c = call ptr @pony_ctx()\n"
+    "  %p = call ptr @pony_alloc_small(ptr %c, i32 0)\n"
+    "  %t = insertvalue { ptr, i64 } undef, ptr %p, 0\n"
+    "  call void @callee_native_store({ ptr, i64 } %t)\n"
+    "  ret void\n"
+    "}\n"
+    "define void @ptrtoint_in_callee() {\n"
+    "  %c = call ptr @pony_ctx()\n"
+    "  %p = call ptr @pony_alloc_small(ptr %c, i32 0)\n"
+    "  %t = insertvalue { ptr, i64 } undef, ptr %p, 0\n"
+    "  call void @callee_ptrtoint({ ptr, i64 } %t)\n"
+    "  ret void\n"
+    "}\n"
+    "define void @ext_decl() {\n"
+    "  %c = call ptr @pony_ctx()\n"
+    "  %p = call ptr @pony_alloc_small(ptr %c, i32 0)\n"
+    "  %t = insertvalue { ptr, i64 } undef, ptr %p, 0\n"
+    "  call void @callee_ext_decl({ ptr, i64 } %t)\n"
+    "  ret void\n"
+    "}\n"
+    "define void @indirect_call(ptr %fp) {\n"
+    "  %c = call ptr @pony_ctx()\n"
+    "  %p = call ptr @pony_alloc_small(ptr %c, i32 0)\n"
+    "  %t = insertvalue { ptr, i64 } undef, ptr %p, 0\n"
+    "  call void @callee_indirect({ ptr, i64 } %t, ptr %fp)\n"
+    "  ret void\n"
+    "}\n"
+    "define i64 @available_externally_callee() {\n"
+    "  %c = call ptr @pony_ctx()\n"
+    "  %p = call ptr @pony_alloc_small(ptr %c, i32 0)\n"
+    "  %t = insertvalue { ptr, i64 } undef, ptr %p, 0\n"
+    "  %r = call i64 @callee_avail_ext({ ptr, i64 } %t)\n"
+    "  ret i64 %r\n"
+    "}\n"
+    "define i64 @linkonce_odr_callee() {\n"
+    "  %c = call ptr @pony_ctx()\n"
+    "  %p = call ptr @pony_alloc_small(ptr %c, i32 0)\n"
+    "  %t = insertvalue { ptr, i64 } undef, ptr %p, 0\n"
+    "  %r = call i64 @callee_linkonce({ ptr, i64 } %t)\n"
+    "  ret i64 %r\n"
+    "}\n"
+    "define i64 @weak_callee() {\n"
+    "  %c = call ptr @pony_ctx()\n"
+    "  %p = call ptr @pony_alloc_small(ptr %c, i32 0)\n"
+    "  %t = insertvalue { ptr, i64 } undef, ptr %p, 0\n"
+    "  %r = call i64 @callee_weak({ ptr, i64 } %t)\n"
+    "  ret i64 %r\n"
+    "}\n"
+    "define i64 @noipa_callee() {\n"
+    "  %c = call ptr @pony_ctx()\n"
+    "  %p = call ptr @pony_alloc_small(ptr %c, i32 0)\n"
+    "  %t = insertvalue { ptr, i64 } undef, ptr %p, 0\n"
+    "  %r = call i64 @callee_noipa({ ptr, i64 } %t)\n"
+    "  ret i64 %r\n"
+    "}\n"
+    "define void @mismatched_proto() {\n"
+    "  %c = call ptr @pony_ctx()\n"
+    "  %p = call ptr @pony_alloc_small(ptr %c, i32 0)\n"
+    "  %t = insertvalue { ptr, i64 } undef, ptr %p, 0\n"
+    "  call void @callee_proto_mismatch({ ptr, i64 } %t)\n"
+    "  ret void\n"
+    "}\n"
+    "define void @vararg_callee() {\n"
+    "  %c = call ptr @pony_ctx()\n"
+    "  %p = call ptr @pony_alloc_small(ptr %c, i32 0)\n"
+    "  %t = insertvalue { ptr, i64 } undef, ptr %p, 0\n"
+    "  call void ({ ptr, i64 }, ...) @callee_vararg({ ptr, i64 } %t)\n"
+    "  ret void\n"
+    "}\n"
+    "define void @operand_bundle() {\n"
+    "  %c = call ptr @pony_ctx()\n"
+    "  %p = call ptr @pony_alloc_small(ptr %c, i32 0)\n"
+    "  %t = insertvalue { ptr, i64 } undef, ptr %p, 0\n"
+    "  call void @empty_fn() [ \"deopt\"({ ptr, i64 } %t) ]\n"
+    "  ret void\n"
+    "}\n"
+    "define void @callee_position() {\n"
+    "  %c = call ptr @pony_ctx()\n"
+    "  %p = call ptr @pony_alloc_small(ptr %c, i32 0)\n"
+    "  call void %p()\n"
+    "  ret void\n"
+    "}\n"
+    "define void @vector_gep(<2 x i64> %idx) {\n"
+    "  %c = call ptr @pony_ctx()\n"
+    "  %p = call ptr @pony_alloc_small(ptr %c, i32 0)\n"
+    "  %v = getelementptr i8, ptr %p, <2 x i64> %idx\n"
+    "  ret void\n"
+    "}\n";
+  ir +=
+    "define void @gc_jump_tuple() {\n"
+    "  %c = call ptr @pony_ctx()\n"
+    "  %p = call ptr @pony_alloc_small(ptr %c, i32 0)\n"
+    "  %t = insertvalue { ptr, i64 } undef, ptr %p, 0\n"
+    "  tail call void @read_field_void({ ptr, i64 } %t) #0\n"
+    "  ret void\n"
+    "}\n"
+    "define void @musttail_tuple({ ptr, i64 } %unused) {\n"
+    "  %c = call ptr @pony_ctx()\n"
+    "  %p = call ptr @pony_alloc_small(ptr %c, i32 0)\n"
+    "  %t = insertvalue { ptr, i64 } undef, ptr %p, 0\n"
+    "  musttail call void @read_field_void({ ptr, i64 } %t)\n"
+    "  ret void\n"
+    "}\n"
+    "define void @loop_reuse_tuple(i64 %n) {\n"
+    "entry:\n"
+    "  br label %loop\n"
+    "loop:\n"
+    "  %i = phi i64 [ 0, %entry ], [ %i1, %loop ]\n"
+    "  %prev = phi { ptr, i64 } [ zeroinitializer, %entry ], [ %t, %loop ]\n"
+    "  %c = call ptr @pony_ctx()\n"
+    "  %p = call ptr @pony_alloc_small(ptr %c, i32 0)\n"
+    "  %t = insertvalue { ptr, i64 } undef, ptr %p, 0\n"
+    "  call void @read_field_void({ ptr, i64 } %prev)\n"
+    "  %i1 = add i64 %i, 1\n"
+    "  %done = icmp eq i64 %i1, %n\n"
+    "  br i1 %done, label %exit, label %loop\n"
+    "exit:\n"
+    "  ret void\n"
+    "}\n"
+    "define void @mutual_rec_capture(i1 %cond) {\n"
+    "  %c = call ptr @pony_ctx()\n"
+    "  %p = call ptr @pony_alloc_small(ptr %c, i32 0)\n"
+    "  %t = insertvalue { ptr, i64 } undef, ptr %p, 0\n"
+    "  call void @mr_a({ ptr, i64 } %t, i1 %cond)\n"
+    "  ret void\n"
+    "}\n"
+    "define void @dual_slot_one_escapes() {\n"
+    "  %c = call ptr @pony_ctx()\n"
+    "  %p = call ptr @pony_alloc_small(ptr %c, i32 0)\n"
+    "  %t0 = insertvalue { ptr, ptr } undef, ptr %p, 0\n"
+    "  %t1 = insertvalue { ptr, ptr } %t0, ptr %p, 1\n"
+    "  call void @dual_slot_callee({ ptr, ptr } %t1)\n"
+    "  ret void\n"
+    "}\n"
+    "define void @depth_cap_exceeded() {\n"
+    "  %c = call ptr @pony_ctx()\n"
+    "  %p = call ptr @pony_alloc_small(ptr %c, i32 0)\n"
+    "  %a1 = insertvalue { ptr } undef, ptr %p, 0\n"
+    "  %a2 = insertvalue { { ptr } } undef, { ptr } %a1, 0\n"
+    "  %a3 = insertvalue { { { ptr } } } undef, { { ptr } } %a2, 0\n"
+    "  %a4 = insertvalue { { { { ptr } } } } undef, { { { ptr } } } %a3, 0\n"
+    "  %a5 = insertvalue { { { { { ptr } } } } } undef,"
+    " { { { { ptr } } } } %a4, 0\n"
+    "  %a6 = insertvalue { { { { { { ptr } } } } } } undef,"
+    " { { { { { ptr } } } } } %a5, 0\n"
+    "  %a7 = insertvalue { { { { { { { ptr } } } } } } } undef,"
+    " { { { { { { ptr } } } } } } %a6, 0\n"
+    "  %a8 = insertvalue { { { { { { { { ptr } } } } } } } } undef,"
+    " { { { { { { { ptr } } } } } } } %a7, 0\n"
+    "  %a9 = insertvalue { { { { { { { { { ptr } } } } } } } } } undef,"
+    " { { { { { { { { ptr } } } } } } } } %a8, 0\n"
+    "  %a10 = insertvalue { { { { { { { { { { ptr } } } } } } } } } } undef,"
+    " { { { { { { { { { ptr } } } } } } } } } %a9, 0\n"
+    "  %a11 = insertvalue"
+    " { { { { { { { { { { { ptr } } } } } } } } } } } undef,"
+    " { { { { { { { { { { ptr } } } } } } } } } } %a10, 0\n"
+    "  %a12 = insertvalue"
+    " { { { { { { { { { { { { ptr } } } } } } } } } } } } undef,"
+    " { { { { { { { { { { { ptr } } } } } } } } } } } %a11, 0\n"
+    "  %a13 = insertvalue"
+    " { { { { { { { { { { { { { ptr } } } } } } } } } } } } } undef,"
+    " { { { { { { { { { { { { ptr } } } } } } } } } } } } %a12, 0\n"
+    "  %a14 = insertvalue"
+    " { { { { { { { { { { { { { { ptr } } } } } } } } } } } } } } undef,"
+    " { { { { { { { { { { { { { ptr } } } } } } } } } } } } } %a13, 0\n"
+    "  %a15 = insertvalue"
+    " { { { { { { { { { { { { { { { ptr } } } } } } } } } } } } } } } undef,"
+    " { { { { { { { { { { { { { { ptr } } } } } } } } } } } } } } %a14, 0\n"
+    "  %a16 = insertvalue"
+    " { { { { { { { { { { { { { { { { ptr } } } } } } } } } } } } } } } }"
+    " undef,"
+    " { { { { { { { { { { { { { { { ptr } } } } } } } } } } } } } } } %a15, 0\n"
+    "  %a17 = insertvalue"
+    " { { { { { { { { { { { { { { { { { ptr } } } } } } } } } } } } } } } } }"
+    " undef,"
+    " { { { { { { { { { { { { { { { { ptr } } } } } } } } } } } } } } } }"
+    " %a16, 0\n"
+    "  %e = extractvalue"
+    " { { { { { { { { { { { { { { { { { ptr } } } } } } } } } } } } } } } } }"
+    " %a17, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0\n"
+    "  store i64 1, ptr %e\n"
+    "  ret void\n"
+    "}\n"
+    "define void @callee_borrow_escape_caller() {\n"
+    "  %c = call ptr @pony_ctx()\n"
+    "  %p = call ptr @pony_alloc_small(ptr %c, i32 0)\n"
+    "  %t = insertvalue { ptr, i64 } undef, ptr %p, 0\n"
+    "  call void @callee_borrow_escape({ ptr, i64 } %t)\n"
+    "  ret void\n"
+    "}\n"
+    "define void @caller_borrow_escape() {\n"
+    "  %c = call ptr @pony_ctx()\n"
+    "  %p = call ptr @pony_alloc_small(ptr %c, i32 0)\n"
+    "  %b = call ptr asm sideeffect \"\", \"=r,0\"(ptr %p),"
+    " !pony.gc.borrow !0\n"
+    "  store ptr %b, ptr @g\n"
+    "  ret void\n"
+    "}\n"
+    "define void @musttail_finish_roots(ptr %poll, ptr %unused) {\n"
+    "  %c = call ptr @pony_ctx()\n"
+    "  %p = call ptr @pony_alloc_small(ptr %c, i32 0)\n"
+    "  %b = call ptr asm sideeffect \"\", \"=r,0\"(ptr %p),"
+    " !pony.gc.borrow !0\n"
+    "  musttail call void @gc_finish_roots(ptr %poll, ptr %b)\n"
+    "  ret void\n"
+    "}\n"
+    "define i1 @callee_gep_cmp(i64 %off) {\n"
+    "  %c = call ptr @pony_ctx()\n"
+    "  %p = call ptr @pony_alloc_small(ptr %c, i32 0)\n"
+    "  %t = insertvalue { ptr, i64 } undef, ptr %p, 0\n"
+    "  %r = call i1 @callee_gep_cmp_fn({ ptr, i64 } %t, i64 %off)\n"
+    "  ret i1 %r\n"
+    "}\n"
+    "define i1 @caller_gep_cmp(i64 %off) {\n"
+    "  %c = call ptr @pony_ctx()\n"
+    "  %p = call ptr @pony_alloc_small(ptr %c, i32 0)\n"
+    "  %q = getelementptr i8, ptr %p, i64 %off\n"
+    "  %r = icmp eq ptr %q, null\n"
+    "  ret i1 %r\n"
+    "}\n"
+    "define void @invoke_tuple_rejected()"
+    " personality ptr @__gxx_personality_v0 {\n"
+    "entry:\n"
+    "  %c = call ptr @pony_ctx()\n"
+    "  %p = call ptr @pony_alloc_small(ptr %c, i32 0)\n"
+    "  %t = insertvalue { ptr, i64 } undef, ptr %p, 0\n"
+    "  invoke void @callee_store_global({ ptr, i64 } %t)\n"
+    "    to label %ok unwind label %err\n"
+    "ok:\n"
+    "  ret void\n"
+    "err:\n"
+    "  %lp = landingpad { ptr, i32 } cleanup\n"
+    "  ret void\n"
+    "}\n"
+    "define i1 @offset_ptr_readonly_helper(i64 %off) {\n"
+    "  %c = call ptr @pony_ctx()\n"
+    "  %p = call ptr @pony_alloc_small(ptr %c, i32 0)\n"
+    "  %q = getelementptr i8, ptr %p, i64 %off\n"
+    "  %r = call i1 @is_null_ro(ptr %q)\n"
+    "  ret i1 %r\n"
+    "}\n"
+    "define i1 @offset_tuple_cmp_after_base(i64 %off) {\n"
+    "  %c = call ptr @pony_ctx()\n"
+    "  %p = call ptr @pony_alloc_small(ptr %c, i32 0)\n"
+    "  %t0 = insertvalue { ptr, i64 } undef, ptr %p, 0\n"
+    "  %r0 = call i1 @callee_cmp_null_ro({ ptr, i64 } %t0)\n"
+    "  %q1 = getelementptr i8, ptr %p, i64 %off\n"
+    "  %t1 = insertvalue { ptr, i64 } undef, ptr %q1, 0\n"
+    "  %r1 = call i1 @callee_cmp_null_ro({ ptr, i64 } %t1)\n"
+    "  %r = xor i1 %r0, %r1\n"
+    "  ret i1 %r\n"
+    "}\n"
+    "define void @can_be_reused_nondom_phi_succ(i1 %c0, i1 %c1) {\n"
+    "entry:\n"
+    "  br i1 %c0, label %loop, label %other\n"
+    "other:\n"
+    "  br label %merge\n"
+    "loop:\n"
+    "  %prev = phi { ptr, i64 } [ zeroinitializer, %entry ], [ %cur, %back ]\n"
+    "  %c = call ptr @pony_ctx()\n"
+    "  %a = call ptr @pony_alloc_small(ptr %c, i32 0)\n"
+    "  %tup = insertvalue { ptr, i64 } undef, ptr %a, 0\n"
+    "  br label %merge\n"
+    "merge:\n"
+    "  %m = phi { ptr, i64 } [ %prev, %loop ], [ zeroinitializer, %other ]\n"
+    "  %cur = phi { ptr, i64 } [ %tup, %loop ], [ zeroinitializer, %other ]\n"
+    "  br i1 %c1, label %back, label %exit\n"
+    "back:\n"
+    "  br label %loop\n"
+    "exit:\n"
+    "  call void @read_field_void({ ptr, i64 } %m)\n"
+    "  call void @read_field_void({ ptr, i64 } %cur)\n"
+    "  ret void\n"
+    "}\n"
+    "define void @callee_invoke_rejected() {\n"
+    "  %c = call ptr @pony_ctx()\n"
+    "  %p = call ptr @pony_alloc_small(ptr %c, i32 0)\n"
+    "  %t = insertvalue { ptr, i64 } undef, ptr %p, 0\n"
+    "  call void @callee_invokes_escape({ ptr, i64 } %t)\n"
+    "  ret void\n"
+    "}\n"
+    "attributes #0 = { \"pony.gc.jump\" }\n"
+    "!0 = !{}\n";
+
+  llvm::LLVMContext context;
+  llvm::SMDiagnostic err;
+  auto module = llvm::parseAssemblyString(ir, err, context);
+  ASSERT_NE(nullptr, module.get()) << err.getMessage().str();
+
+  run_heap_to_stack_on(*module);
+
+  const char* kept[] = {
+    "store_global", "return_ptr", "return_tuple", "cmp_other",
+    "cmp_other_readonly", "native_store_check", "ptrtoint_in_callee",
+    "ext_decl", "indirect_call", "available_externally_callee",
+    "linkonce_odr_callee", "weak_callee", "noipa_callee", "mismatched_proto",
+    "vararg_callee", "operand_bundle", "callee_position", "vector_gep",
+    "gc_jump_tuple", "musttail_tuple", "loop_reuse_tuple",
+    "mutual_rec_capture", "dual_slot_one_escapes", "depth_cap_exceeded",
+    "callee_borrow_escape_caller", "caller_borrow_escape",
+    "musttail_finish_roots", "callee_gep_cmp", "caller_gep_cmp",
+    "invoke_tuple_rejected", "offset_ptr_readonly_helper",
+    "offset_tuple_cmp_after_base", "can_be_reused_nondom_phi_succ",
+    "callee_invoke_rejected"
+  };
+
+  for(const char* name : kept)
+  {
+    llvm::Function* fn = module->getFunction(name);
+    ASSERT_NE(nullptr, fn) << name;
+    EXPECT_EQ((size_t)1, count_alloc_calls(*fn)) << name;
+  }
+}
+
+
+TEST_F(CodegenOptimisationTest, HeapToStackArrayAggregate)
+{
+  std::string ir =
+    "target datalayout = \"e-p:64:64-i16:16-i64:64\"\n"
+    "declare ptr @pony_ctx()\n"
+    "declare noalias ptr @pony_alloc_small(ptr, i32)\n"
+    "declare void @sink_i64(i64)\n"
+    "define i64 @read_arr_elem([2 x { ptr, i64 }] %a) noinline {\n"
+    "  %p = extractvalue [2 x { ptr, i64 }] %a, 1, 0\n"
+    "  %v = load i64, ptr %p\n"
+    "  ret i64 %v\n"
+    "}\n"
+    "define i64 @array_slot_reload_whole(i64 %n) {\n"
+    "  %slot = alloca [2 x { ptr, i64 }], align 8\n"
+    "  %c = call ptr @pony_ctx()\n"
+    "  %p = call ptr @pony_alloc_small(ptr %c, i32 0)\n"
+    "  store i64 %n, ptr %p\n"
+    "  %a = insertvalue [2 x { ptr, i64 }] zeroinitializer, ptr %p, 1, 0\n"
+    "  store [2 x { ptr, i64 }] %a, ptr %slot\n"
+    "  %re = load [2 x { ptr, i64 }], ptr %slot\n"
+    "  %r = call i64 @read_arr_elem([2 x { ptr, i64 }] %re)\n"
+    "  ret i64 %r\n"
+    "}\n"
+    "define i64 @array_slot_reload_elem(i64 %n) {\n"
+    "  %slot = alloca [2 x { ptr, i64 }], align 8\n"
+    "  %c = call ptr @pony_ctx()\n"
+    "  %p = call ptr @pony_alloc_small(ptr %c, i32 0)\n"
+    "  store i64 %n, ptr %p\n"
+    "  %a = insertvalue [2 x { ptr, i64 }] zeroinitializer, ptr %p, 1, 0\n"
+    "  store [2 x { ptr, i64 }] %a, ptr %slot\n"
+    "  %e1 = getelementptr inbounds [2 x { ptr, i64 }], ptr %slot,"
+    " i32 0, i32 1, i32 0\n"
+    "  %q = load ptr, ptr %e1\n"
+    "  %v = load i64, ptr %q\n"
+    "  ret i64 %v\n"
+    "}\n"
+    "define i64 @array_loop_overwrite_head_mid_tail(i64 %n, i1 %cond) {\n"
+    "entry:\n"
+    "  %slot = alloca [16 x i8], align 8\n"
+    "  br label %loop\n"
+    "loop:\n"
+    "  %i = phi i64 [ 0, %entry ], [ %i1, %cont ]\n"
+    "  %c = call ptr @pony_ctx()\n"
+    "  %p = call ptr @pony_alloc_small(ptr %c, i32 0)\n"
+    "  store i64 %i, ptr %p\n"
+    "  br i1 %cond, label %do_store, label %do_over\n"
+    "do_store:\n"
+    "  %off1 = getelementptr i8, ptr %slot, i64 1\n"
+    "  store ptr %p, ptr %off1, align 1\n"
+    "  br label %cont\n"
+    "do_over:\n"
+    "  store [8 x i16] zeroinitializer, ptr %slot\n"
+    "  %off1b = getelementptr i8, ptr %slot, i64 1\n"
+    "  %re = load ptr, ptr %off1b, align 1\n"
+    "  %v = load i64, ptr %re\n"
+    "  call void @sink_i64(i64 %v)\n"
+    "  br label %cont\n"
+    "cont:\n"
+    "  %i1 = add i64 %i, 1\n"
+    "  %done = icmp eq i64 %i1, %n\n"
+    "  br i1 %done, label %exit, label %loop\n"
+    "exit:\n"
+    "  ret i64 %i1\n"
+    "}\n"
+    "define i64 @array_middle_tail_padding_not_overwrite(i64 %n, i1 %cond)"
+    " {\n"
+    "entry:\n"
+    "  %slot = alloca [3 x { i64, i8 }], align 8\n"
+    "  br label %loop\n"
+    "loop:\n"
+    "  %i = phi i64 [ 0, %entry ], [ %i1, %cont ]\n"
+    "  %c = call ptr @pony_ctx()\n"
+    "  %p = call ptr @pony_alloc_small(ptr %c, i32 0)\n"
+    "  store i64 %i, ptr %p\n"
+    "  br i1 %cond, label %do_store, label %do_pad\n"
+    "do_store:\n"
+    "  %off24 = getelementptr i8, ptr %slot, i64 24\n"
+    "  store ptr %p, ptr %off24\n"
+    "  br label %cont\n"
+    "do_pad:\n"
+    "  store [3 x { i64, i8 }] zeroinitializer, ptr %slot\n"
+    "  %off24b = getelementptr i8, ptr %slot, i64 24\n"
+    "  %re = load ptr, ptr %off24b\n"
+    "  %v = load i64, ptr %re\n"
+    "  call void @sink_i64(i64 %v)\n"
+    "  br label %cont\n"
+    "cont:\n"
+    "  %i1 = add i64 %i, 1\n"
+    "  %done = icmp eq i64 %i1, %n\n"
+    "  br i1 %done, label %exit, label %loop\n"
+    "exit:\n"
+    "  ret i64 %i1\n"
+    "}\n"
+    "define i64 @array_internal_padding_not_overwrite(i64 %n, i1 %cond) {\n"
+    "entry:\n"
+    "  %slot = alloca [3 x { i8, i64 }], align 8\n"
+    "  br label %loop\n"
+    "loop:\n"
+    "  %i = phi i64 [ 0, %entry ], [ %i1, %cont ]\n"
+    "  %c = call ptr @pony_ctx()\n"
+    "  %p = call ptr @pony_alloc_small(ptr %c, i32 0)\n"
+    "  store i64 %i, ptr %p\n"
+    "  br i1 %cond, label %do_store, label %do_pad\n"
+    "do_store:\n"
+    "  %off16 = getelementptr i8, ptr %slot, i64 16\n"
+    "  store ptr %p, ptr %off16\n"
+    "  br label %cont\n"
+    "do_pad:\n"
+    "  store [3 x { i8, i64 }] zeroinitializer, ptr %slot\n"
+    "  %off16b = getelementptr i8, ptr %slot, i64 16\n"
+    "  %re = load ptr, ptr %off16b\n"
+    "  %v = load i64, ptr %re\n"
+    "  call void @sink_i64(i64 %v)\n"
+    "  br label %cont\n"
+    "cont:\n"
+    "  %i1 = add i64 %i, 1\n"
+    "  %done = icmp eq i64 %i1, %n\n"
+    "  br i1 %done, label %exit, label %loop\n"
+    "exit:\n"
+    "  ret i64 %i1\n"
+    "}\n"
+    "define void @array_padding_reload() {\n"
+    "  %slot = alloca [2 x { i8, i64 }], align 8\n"
+    "  %c = call ptr @pony_ctx()\n"
+    "  %p = call ptr @pony_alloc_small(ptr %c, i32 0)\n"
+    "  %off4 = getelementptr i8, ptr %slot, i64 4\n"
+    "  store ptr %p, ptr %off4, align 4\n"
+    "  %re = load [2 x { i8, i64 }], ptr %slot\n"
+    "  %x = extractvalue [2 x { i8, i64 }] %re, 0, 1\n"
+    "  call void @sink_i64(i64 %x)\n"
+    "  ret void\n"
+    "}\n";
+  ir +=
+    "define i64 @array_tail_padding_not_overwrite(i64 %n, i1 %cond) {\n"
+    "entry:\n"
+    "  %slot = alloca [2 x { i8, i64 }], align 8\n"
+    "  br label %loop\n"
+    "loop:\n"
+    "  %i = phi i64 [ 0, %entry ], [ %i1, %cont ]\n"
+    "  %c = call ptr @pony_ctx()\n"
+    "  %p = call ptr @pony_alloc_small(ptr %c, i32 0)\n"
+    "  store i64 %i, ptr %p\n"
+    "  br i1 %cond, label %do_store, label %do_pad\n"
+    "do_store:\n"
+    "  %off12 = getelementptr i8, ptr %slot, i64 12\n"
+    "  store ptr %p, ptr %off12, align 4\n"
+    "  br label %cont\n"
+    "do_pad:\n"
+    "  store [2 x { i8, i64 }] zeroinitializer, ptr %slot\n"
+    "  %off12b = getelementptr i8, ptr %slot, i64 12\n"
+    "  %re = load ptr, ptr %off12b, align 4\n"
+    "  %v = load i64, ptr %re\n"
+    "  call void @sink_i64(i64 %v)\n"
+    "  br label %cont\n"
+    "cont:\n"
+    "  %i1 = add i64 %i, 1\n"
+    "  %done = icmp eq i64 %i1, %n\n"
+    "  br i1 %done, label %exit, label %loop\n"
+    "exit:\n"
+    "  ret i64 %i1\n"
+    "}\n"
+    "define i64 @array_middle_padding_not_overwrite(i64 %n, i1 %cond) {\n"
+    "entry:\n"
+    "  %slot = alloca [3 x { i8, i16, i8, i8 }], align 8\n"
+    "  br label %loop\n"
+    "loop:\n"
+    "  %i = phi i64 [ 0, %entry ], [ %i1, %cont ]\n"
+    "  %c = call ptr @pony_ctx()\n"
+    "  %p = call ptr @pony_alloc_small(ptr %c, i32 0)\n"
+    "  store i64 %i, ptr %p\n"
+    "  br i1 %cond, label %do_store, label %do_pad\n"
+    "do_store:\n"
+    "  %off5 = getelementptr i8, ptr %slot, i64 5\n"
+    "  store ptr %p, ptr %off5, align 1\n"
+    "  br label %cont\n"
+    "do_pad:\n"
+    "  store [3 x { i8, i16, i8, i8 }] zeroinitializer, ptr %slot\n"
+    "  %off5b = getelementptr i8, ptr %slot, i64 5\n"
+    "  %re = load ptr, ptr %off5b, align 1\n"
+    "  %v = load i64, ptr %re\n"
+    "  call void @sink_i64(i64 %v)\n"
+    "  br label %cont\n"
+    "cont:\n"
+    "  %i1 = add i64 %i, 1\n"
+    "  %done = icmp eq i64 %i1, %n\n"
+    "  br i1 %done, label %exit, label %loop\n"
+    "exit:\n"
+    "  ret i64 %i1\n"
+    "}\n";
+
+  llvm::LLVMContext context;
+  llvm::SMDiagnostic err;
+  auto module = llvm::parseAssemblyString(ir, err, context);
+  ASSERT_NE(nullptr, module.get()) << err.getMessage().str();
+
+  const llvm::DataLayout& dl = module->getDataLayout();
+  auto* mid_fn =
+    module->getFunction("array_middle_tail_padding_not_overwrite");
+  ASSERT_NE(nullptr, mid_fn);
+  auto* mid_arr = llvm::cast<llvm::ArrayType>(
+    llvm::cast<llvm::AllocaInst>(&mid_fn->getEntryBlock().front())
+      ->getAllocatedType());
+  ASSERT_EQ(16u, dl.getTypeAllocSize(mid_arr->getElementType())
+    .getFixedValue());
+
+  auto* int_fn = module->getFunction("array_internal_padding_not_overwrite");
+  ASSERT_NE(nullptr, int_fn);
+  auto* int_arr = llvm::cast<llvm::ArrayType>(
+    llvm::cast<llvm::AllocaInst>(&int_fn->getEntryBlock().front())
+      ->getAllocatedType());
+  auto* int_st = llvm::cast<llvm::StructType>(int_arr->getElementType());
+  ASSERT_EQ(8u,
+    dl.getStructLayout(int_st)->getElementOffset(1).getFixedValue());
+
+  auto* mid_pad_fn =
+    module->getFunction("array_middle_padding_not_overwrite");
+  ASSERT_NE(nullptr, mid_pad_fn);
+  auto* mid_pad_arr = llvm::cast<llvm::ArrayType>(
+    llvm::cast<llvm::AllocaInst>(&mid_pad_fn->getEntryBlock().front())
+      ->getAllocatedType());
+  auto* mid_pad_st =
+    llvm::cast<llvm::StructType>(mid_pad_arr->getElementType());
+  ASSERT_EQ(6u, dl.getTypeAllocSize(mid_pad_st).getFixedValue());
+  ASSERT_EQ(2u,
+    dl.getStructLayout(mid_pad_st)->getElementOffset(1).getFixedValue());
+
+  run_heap_to_stack_on(*module);
+
+  EXPECT_EQ((size_t)0,
+    count_alloc_calls(*module->getFunction("array_slot_reload_whole")));
+  EXPECT_EQ((size_t)0,
+    count_alloc_calls(*module->getFunction("array_slot_reload_elem")));
+  EXPECT_EQ((size_t)0, count_alloc_calls(
+    *module->getFunction("array_loop_overwrite_head_mid_tail")));
+
+  EXPECT_EQ((size_t)1, count_alloc_calls(*mid_fn));
+  EXPECT_EQ((size_t)1, count_alloc_calls(*int_fn));
+  EXPECT_EQ((size_t)1,
+    count_alloc_calls(*module->getFunction("array_padding_reload")));
+  EXPECT_EQ((size_t)1, count_alloc_calls(
+    *module->getFunction("array_tail_padding_not_overwrite")));
+  EXPECT_EQ((size_t)1, count_alloc_calls(*mid_pad_fn));
+}
+
+
+TEST_F(CodegenOptimisationTest, HeapToStackBudgets)
+{
+  // Build IR programmatically to exercise MAX_CALLEE_ARGS (64),
+  // MAX_CALLEE_STEPS (512), and MAX_CALLER_STEPS (4096) with passing controls.
+  std::string ir =
+    "target datalayout = \"e-p:64:64-i64:64\"\n"
+    "declare ptr @pony_ctx()\n"
+    "declare noalias ptr @pony_alloc_small(ptr, i32)\n"
+    "define i64 @chain_leaf({ ptr, i64 } %t) noinline {\n"
+    "  %p = extractvalue { ptr, i64 } %t, 0\n"
+    "  %v = load i64, ptr %p\n"
+    "  ret i64 %v\n"
+    "}\n";
+
+  // 64-callee chain: chain_63 -> chain_62 -> ... -> chain_1 -> chain_leaf
+  // (64 callees total -> promoted).
+  // 65-callee chain: chain_64 -> chain_63 -> ... -> chain_leaf
+  // (65 callees total -> exceeds MAX_CALLEE_ARGS = 64 -> kept on heap).
+  for(int i = 1; i <= 64; ++i)
+  {
+    std::string next = (i == 1) ? "chain_leaf" :
+      ("chain_" + std::to_string(i - 1));
+    ir += "define i64 @chain_" + std::to_string(i) +
+      "({ ptr, i64 } %t) noinline {\n"
+      "  %r = call i64 @" + next + "({ ptr, i64 } %t)\n"
+      "  ret i64 %r\n"
+      "}\n";
+  }
+
+  ir +=
+    "define i64 @call_chain_64() {\n"
+    "  %c = call ptr @pony_ctx()\n"
+    "  %p = call ptr @pony_alloc_small(ptr %c, i32 0)\n"
+    "  %t = insertvalue { ptr, i64 } undef, ptr %p, 0\n"
+    "  %r = call i64 @chain_63({ ptr, i64 } %t)\n"
+    "  ret i64 %r\n"
+    "}\n"
+    "define i64 @call_chain_65() {\n"
+    "  %c = call ptr @pony_ctx()\n"
+    "  %p = call ptr @pony_alloc_small(ptr %c, i32 0)\n"
+    "  %t = insertvalue { ptr, i64 } undef, ptr %p, 0\n"
+    "  %r = call i64 @chain_64({ ptr, i64 } %t)\n"
+    "  ret i64 %r\n"
+    "}\n";
+
+  // Callee with 20 loads (promoted) vs 600 loads (> MAX_CALLEE_STEPS = 512,
+  // kept on heap).
+  auto add_step_callee = [&](const char* name, int loads) {
+    ir += std::string("define i64 @") + name + "({ ptr, i64 } %t) noinline {\n"
+      "  %p = extractvalue { ptr, i64 } %t, 0\n";
+    for(int i = 0; i < loads; ++i)
+    {
+      ir += "  %v" + std::to_string(i) + " = load i64, ptr %p\n";
+    }
+    ir += "  ret i64 %v" + std::to_string(loads - 1) + "\n}\n";
+  };
+
+  add_step_callee("steps_small", 20);
+  add_step_callee("steps_over_budget", 600);
+
+  ir +=
+    "define i64 @call_steps_small() {\n"
+    "  %c = call ptr @pony_ctx()\n"
+    "  %p = call ptr @pony_alloc_small(ptr %c, i32 0)\n"
+    "  %t = insertvalue { ptr, i64 } undef, ptr %p, 0\n"
+    "  %r = call i64 @steps_small({ ptr, i64 } %t)\n"
+    "  ret i64 %r\n"
+    "}\n"
+    "define i64 @call_steps_over_budget() {\n"
+    "  %c = call ptr @pony_ctx()\n"
+    "  %p = call ptr @pony_alloc_small(ptr %c, i32 0)\n"
+    "  %t = insertvalue { ptr, i64 } undef, ptr %p, 0\n"
+    "  %r = call i64 @steps_over_budget({ ptr, i64 } %t)\n"
+    "  ret i64 %r\n"
+    "}\n";
+
+  // Exponential 2-tuple DAG in caller: depth 5 (32 paths -> promoted control)
+  // vs depth 14 (16,384 paths -> exceeds MAX_CALLER_STEPS = 4096, kept on
+  // heap without hanging).
+  ir += "%d1 = type { ptr, ptr }\n";
+  for(int i = 2; i <= 14; ++i)
+  {
+    ir += "%d" + std::to_string(i) + " = type { %d" + std::to_string(i - 1) +
+      ", %d" + std::to_string(i - 1) + " }\n";
+  }
+  auto add_dag_fn = [&](const char* name, int depth) {
+    ir += std::string("define void @") + name + "() {\n"
+      "  %c = call ptr @pony_ctx()\n"
+      "  %v0 = call ptr @pony_alloc_small(ptr %c, i32 0)\n";
+    for(int i = 1; i <= depth; ++i)
+    {
+      std::string ty = "%d" + std::to_string(i);
+      std::string prev_ty = (i == 1) ? "ptr" : ("%d" + std::to_string(i - 1));
+      std::string prev_v = "%v" + std::to_string(i - 1);
+      ir += "  %a" + std::to_string(i) + " = insertvalue " + ty + " undef, " +
+        prev_ty + " " + prev_v + ", 0\n";
+      ir += "  %v" + std::to_string(i) + " = insertvalue " + ty + " %a" +
+        std::to_string(i) + ", " + prev_ty + " " + prev_v + ", 1\n";
+    }
+    ir += "  ret void\n}\n";
+  };
+  add_dag_fn("caller_small_dag", 5);
+  add_dag_fn("caller_exp_dag", 14);
+
+  llvm::LLVMContext context;
+  llvm::SMDiagnostic err;
+  auto module = llvm::parseAssemblyString(ir, err, context);
+  ASSERT_NE(nullptr, module.get()) << err.getMessage().str();
+
+  run_heap_to_stack_on(*module);
+
+  EXPECT_EQ((size_t)0,
+    count_alloc_calls(*module->getFunction("call_chain_64")));
+  EXPECT_EQ((size_t)1,
+    count_alloc_calls(*module->getFunction("call_chain_65")));
+  EXPECT_EQ((size_t)0,
+    count_alloc_calls(*module->getFunction("call_steps_small")));
+  EXPECT_EQ((size_t)1,
+    count_alloc_calls(*module->getFunction("call_steps_over_budget")));
+  EXPECT_EQ((size_t)0,
+    count_alloc_calls(*module->getFunction("caller_small_dag")));
+  EXPECT_EQ((size_t)1,
+    count_alloc_calls(*module->getFunction("caller_exp_dag")));
+}
+
+
 TEST_F(CodegenOptimisationTest, NativeCallbackAndStructReferenceStore)
 {
   const char* src =
@@ -5512,9 +7442,11 @@ TEST_F(CodegenOptimisationTest, CollectingCopyAddsOnlyTheParentFrame)
   {
     SCOPED_TRACE(copy->getName().str());
     ASSERT_TRUE(copy->hasFnAttribute(PONY_ATTR_GC_ORIGINAL));
+    EXPECT_TRUE(copy->hasFnAttribute(PONY_ATTR_GC_COLLECTING));
     auto* ordinary = module->getFunction(
       copy->getFnAttribute(PONY_ATTR_GC_ORIGINAL).getValueAsString());
     ASSERT_NE(nullptr, ordinary);
+    EXPECT_FALSE(ordinary->hasFnAttribute(PONY_ATTR_GC_COLLECTING));
     EXPECT_EQ(ordinary->arg_size() + 1, copy->arg_size());
     llvm::Argument* parent = copy->getArg(copy->arg_size() - 1);
     for(auto& block : *copy)
@@ -5530,6 +7462,7 @@ TEST_F(CodegenOptimisationTest, CollectingCopyAddsOnlyTheParentFrame)
   ASSERT_FALSE(dispatchers.empty());
   for(auto* dispatch : dispatchers)
   {
+    EXPECT_TRUE(dispatch->hasFnAttribute(PONY_ATTR_GC_COLLECTING));
     size_t targets = 0;
     size_t ordinary = 0;
     for(auto& block : *dispatch)

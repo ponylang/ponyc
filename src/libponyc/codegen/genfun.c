@@ -798,6 +798,10 @@ LLVMValueRef genfun_gc_target(compile_t* c, reach_type_t* t, reach_method_t* m)
       PONY_ATTR_GC_ORIGINAL, sizeof(PONY_ATTR_GC_ORIGINAL) - 1, m->full_name,
       (unsigned)strlen(m->full_name));
     LLVMAddAttributeAtIndex(cm->gc_func, LLVMAttributeFunctionIndex, original);
+    LLVMAttributeRef collecting = LLVMCreateStringAttribute(c->context,
+      PONY_ATTR_GC_COLLECTING, sizeof(PONY_ATTR_GC_COLLECTING) - 1, "", 0);
+    LLVMAddAttributeAtIndex(cm->gc_func, LLVMAttributeFunctionIndex,
+      collecting);
     if(gengc_method_recursive(m))
     {
       LLVMAttributeRef needs_poll = LLVMCreateStringAttribute(c->context,

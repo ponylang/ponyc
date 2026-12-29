@@ -2904,7 +2904,10 @@ TEST_P(NoAllocTargetTest, NoAllocBareCallWithSmallNumberInTupleArgument)
 
     opt.release = true;
     TEST_COMPILE(src.c_str());
-    check_small_number_in_object();
+    // On 32-bit targets, the forwarding wrapper boxes the U8 argument inside
+    // the tuple, and HeapToStack moves that box to the stack because C.m and
+    // D.m do not capture it.
+    EXPECT_FALSE(run_noalloc_check()) << errors_text();
   }
 }
 

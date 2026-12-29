@@ -9,6 +9,7 @@
 #include <llvm/IR/IRBuilder.h>
 #include <llvm/IR/Dominators.h>
 #include <llvm/IR/DebugInfo.h>
+#include <llvm/IR/InlineAsm.h>
 #include <llvm/IR/InstIterator.h>
 #include <llvm/IR/InstrTypes.h>
 #include <llvm/IR/IntrinsicInst.h>
@@ -16,10 +17,17 @@
 #include <llvm/Analysis/CGSCCPassManager.h>
 #include <llvm/Analysis/LazyCallGraph.h>
 #include <llvm/Transforms/Utils/Cloning.h>
+#include <llvm/ADT/DenseMap.h>
+#include <llvm/ADT/DenseSet.h>
+#include <llvm/ADT/Hashing.h>
+#include <llvm/ADT/SetVector.h>
 #include <llvm/ADT/SmallPtrSet.h>
 #include <llvm/ADT/SmallSet.h>
 #include <llvm/ADT/Statistic.h>
 #include <llvm/Support/Debug.h>
+
+#include <algorithm>
+#include <limits>
 
 using namespace llvm;
 
@@ -31,6 +39,16 @@ STATISTIC(NumStackAlloc, "Number of allocations promoted to stack");
 // Pony's heap allocator uses size classes starting at 2^HEAP_MINBITS bytes.
 // This must match HEAP_MINBITS in libponyrt/mem/heap.h.
 static constexpr unsigned HEAP_MINBITS = 5;
+
+// Maximum aggregate nesting depth tracked by ElemPath and padding checks.
+// Exceeding this cap conservatively keeps the allocation on the heap.
+static constexpr unsigned MAX_ELEM_PATH_DEPTH = 16;
+
+// Worklist limits for caller escape analysis and bounded interprocedural
+// inspection of exact-definition callees.
+static constexpr unsigned MAX_CALLER_STEPS = 4096;
+static constexpr unsigned MAX_CALLEE_ARGS = 64;
+static constexpr unsigned MAX_CALLEE_STEPS = 512;
 
 // The alloca's alignment must match the runtime's heap guarantee. The
 // `align` attribute on pony_alloc, pony_alloc_small and
@@ -51,7 +69,7 @@ static void printTransform(Instruction *i, const char *s)
     DIScope *scope = location->getScope();
     DILocation *at = location->getInlinedAt();
 
-    if(at != NULL)
+    if(at != nullptr)
     {
       DIScope *scope_at = at->getScope();
       dbgs() << "[" << i->getParent()->getParent()->getName()
@@ -71,190 +89,490 @@ static void printTransform(Instruction *i, const char *s)
 
 namespace pony {
 
-PreservedAnalyses HeapToStack::run(LazyCallGraph::SCC &C,
-  CGSCCAnalysisManager &AM, LazyCallGraph &CG, CGSCCUpdateResult &UR)
+// Chain of StructType / ArrayType element indices locating a scalar pointer
+// inside a tracked aggregate value. Empty when the tracked value is itself a
+// scalar pointer.
+using ElemPath = SmallVector<unsigned, 4>;
+
+struct PathKey
 {
-  auto &FAM =
-    AM.getResult<FunctionAnalysisManagerCGSCCProxy>(C, CG).getManager();
+  ElemPath path;
+  // True once the tracked pointer has stepped through a non-zero GEP. An
+  // offset pointer can become null, equal a global, or wrap across the sign
+  // bit depending on address, so when true, HeapToStack disables
+  // location-independent comparison checks, the onlyReadsMemory() call
+  // shortcut, and PONY_MD_NEWCALL tracking.
+  bool is_offset = false;
 
-  bool changed = false;
-
-  SmallVector<Function*, 4> functions;
-  for(LazyCallGraph::Node &N : C)
-    functions.push_back(&N.getFunction());
-
-  for(Function *fp : functions)
+  bool operator==(const PathKey &other) const
   {
-    if(fp->isDeclaration())
-      continue;
+    return (is_offset == other.is_offset) && (path == other.path);
+  }
+};
 
-    if(runOnFunction(*fp, FAM, CG, AM, UR))
-      changed = true;
+// Interns PathKey values to compact uint32_t IDs so worklists, visited sets,
+// and callee caches avoid ElemPath copies and linear scans.
+class PathTable
+{
+  SmallVector<PathKey, 16> entries;
+  SmallDenseMap<uint64_t, SmallVector<uint32_t, 2>, 16> buckets;
+
+  static uint64_t hashKey(const PathKey &key)
+  {
+    return (uint64_t)hash_combine(key.is_offset,
+      hash_combine_range(key.path.begin(), key.path.end()));
   }
 
-  return changed ? PreservedAnalyses::none() : PreservedAnalyses::all();
-}
+public:
+  static constexpr uint32_t BASE_PTR_ID = 0;
+  static constexpr uint32_t OFFSET_PTR_ID = 1;
 
-bool HeapToStack::runOnFunction(Function &f, FunctionAnalysisManager &FAM,
-  LazyCallGraph &CG, CGSCCAnalysisManager &AM, CGSCCUpdateResult &UR)
-{
-  bool changed = false;
-  bool restart;
-
-  do
+  PathTable()
   {
-    restart = false;
-    DominatorTree &dt = FAM.getResult<DominatorTreeAnalysis>(f);
-    BasicBlock &entry = f.getEntryBlock();
-    IRBuilder<> builder(&entry, entry.begin());
+    entries.push_back(PathKey{{}, false});
+    entries.push_back(PathKey{{}, true});
+  }
 
-    for(auto block = f.begin(); block != f.end(); ++block)
+  uint32_t intern(const PathKey &key)
+  {
+    if(key.path.empty())
+      return key.is_offset ? OFFSET_PTR_ID : BASE_PTR_ID;
+
+    uint64_t h = hashKey(key);
+    auto &bucket = buckets[h];
+    for(uint32_t id : bucket)
     {
-      for(auto iter = block->begin(); iter != block->end();)
-      {
-        Instruction *inst = &(*iter);
-
-        if(runOnInstruction(builder, inst, dt, f))
-        {
-          changed = restart = true;
-
-          FAM.invalidate(f, PreservedAnalyses::none());
-
-          auto *FN = CG.lookup(f);
-          if(FN)
-          {
-            auto *FC = CG.lookupSCC(*FN);
-            if(FC)
-            {
-              updateCGAndAnalysisManagerForCGSCCPass(
-                CG, *FC, *FN, AM, UR, FAM);
-            }
-          }
-
-          break;
-        }
-
-        ++iter;
-      }
-
-      if(restart)
-        break;
+      if(entries[id] == key)
+        return id;
     }
-  } while(restart);
 
-  return changed;
+    uint32_t id = (uint32_t)entries.size();
+    entries.push_back(key);
+    bucket.push_back(id);
+    return id;
+  }
+
+  const PathKey &get(uint32_t id) const { return entries[id]; }
+};
+
+struct TrackedUse
+{
+  const Use *use;
+  uint32_t path_id;
+};
+
+using VisitedValueSet = SmallDenseSet<std::pair<const Value*, uint32_t>, 32>;
+
+struct CalleeArgKey
+{
+  const Function *fn;
+  unsigned arg_idx;
+  uint32_t path_id;
+
+  bool operator==(const CalleeArgKey &other) const
+  {
+    return (fn == other.fn) && (arg_idx == other.arg_idx) &&
+      (path_id == other.path_id);
+  }
+};
+
+struct CalleeArgKeyInfo
+{
+  static unsigned getHashValue(const CalleeArgKey &key)
+  {
+    return (unsigned)hash_combine(key.fn, key.arg_idx, key.path_id);
+  }
+
+  static bool isEqual(const CalleeArgKey &a, const CalleeArgKey &b)
+  {
+    return a == b;
+  }
+};
+
+using CalleeArgSet = SmallDenseSet<CalleeArgKey, 16, CalleeArgKeyInfo>;
+using CalleeCaptureCache =
+  SmallDenseMap<CalleeArgKey, bool, 32, CalleeArgKeyInfo>;
+
+struct FunctionEscapeCache
+{
+  PathTable path_table;
+  CalleeCaptureCache callee_cache;
+};
+
+struct StepBudget
+{
+  unsigned used = 0;
+  unsigned limit = 0;
+  bool exceeded = false;
+
+  bool consume(unsigned n = 1)
+  {
+    if((n > limit) || (used > (limit - n)))
+    {
+      exceeded = true;
+      return false;
+    }
+
+    used += n;
+    return true;
+  }
+
+  bool checkTotal(size_t pending)
+  {
+    if((pending > limit) || (used > (limit - (unsigned)pending)))
+    {
+      exceeded = true;
+      return false;
+    }
+
+    return true;
+  }
+};
+
+#ifndef NDEBUG
+static void assertTrackedPathValid(Type *ty, ArrayRef<unsigned> path)
+{
+  for(unsigned idx : path)
+  {
+    if(auto *st = dyn_cast<StructType>(ty))
+    {
+      assert(idx < st->getNumElements());
+      ty = st->getElementType(idx);
+    }
+    else if(auto *arr = dyn_cast<ArrayType>(ty))
+    {
+      assert(idx < arr->getNumElements());
+      ty = arr->getElementType();
+    }
+    else
+    {
+      llvm_unreachable("ElemPath stepped through non-aggregate type");
+    }
+  }
+
+  assert(ty->isPointerTy() && "ElemPath must terminate at a scalar pointer");
+}
+#endif
+
+static bool enqueueUses(const Value *val, uint32_t path_id,
+  const PathTable &path_table, SmallVectorImpl<TrackedUse> &work,
+  VisitedValueSet &visited, StepBudget &budget)
+{
+#ifndef NDEBUG
+  assertTrackedPathValid(val->getType(), path_table.get(path_id).path);
+#else
+  (void)path_table;
+#endif
+  if(!visited.insert({val, path_id}).second)
+    return true;
+
+  for(const Use &u : val->uses())
+  {
+    work.push_back({&u, path_id});
+    if(!budget.checkTotal(work.size()))
+      return false;
+  }
+
+  return true;
 }
 
-bool HeapToStack::runOnInstruction(IRBuilder<> &builder, Instruction *inst,
-  DominatorTree &dt, Function &f)
+static bool pathHasPrefix(ArrayRef<unsigned> path, ArrayRef<unsigned> prefix)
 {
-  auto call_base = dyn_cast<CallBase>(inst);
-  if(!call_base)
+  return (path.size() >= prefix.size()) &&
+    std::equal(prefix.begin(), prefix.end(), path.begin());
+}
+
+static APInt offset128(const APInt &off)
+{
+  return off.sextOrTrunc(128);
+}
+
+static bool rangesOverlap(const APInt &off1, TypeSize size1,
+  const APInt &off2, TypeSize size2)
+{
+  if(size1.isScalable() || size2.isScalable())
+    return true;
+
+  uint64_t s1 = size1.getFixedValue();
+  uint64_t s2 = size2.getFixedValue();
+  if((s1 == 0) || (s2 == 0))
     return false;
 
-  CallBase &call = *call_base;
-  Function *fun = call.getCalledFunction();
+  APInt end1 = off1 + APInt(128, s1);
+  APInt end2 = off2 + APInt(128, s2);
+  return off1.slt(end2) && off2.slt(end1);
+}
 
-  if(fun == NULL)
+static bool rangeContains(const APInt &outer_off, TypeSize outer_size,
+  const APInt &inner_off, TypeSize inner_size)
+{
+  if(outer_size.isScalable() || inner_size.isScalable())
     return false;
 
-  bool small = false;
+  APInt outer_end = outer_off + APInt(128, outer_size.getFixedValue());
+  APInt inner_end = inner_off + APInt(128, inner_size.getFixedValue());
+  return outer_off.sle(inner_off) && inner_end.sle(outer_end);
+}
 
-  // These names must match the definitions in actor.c. Those functions are
-  // `used`, so LLVM keeps the size argument that is read below. They carry
-  // PONY_NOINLINE so the CGSCC inliner preserves these call sites until
-  // HeapToStack has run; InlineRemainingAllocPass (inline_remaining_alloc.cc)
-  // strips the attribute and inlines whatever call sites remain afterward.
-  if(fun->getName().compare("pony_alloc") == 0)
-  {
-  }
-  else if((fun->getName().compare("pony_alloc_small") == 0) ||
-    (fun->getName().compare("pony_alloc_small_shared_start") == 0))
-  {
-    // Memory on the stack has no heap chunk, so a struct that starts with an
-    // embedded field and is allocated on the stack needs no shared-start bit.
-    small = true;
-  }
-  else
-  {
-    return false;
-  }
+static bool aggregateElementOffsetAndType(Type *ty, ArrayRef<unsigned> path,
+  const DataLayout &dl, uint64_t &offset, Type *&elem_ty)
+{
+  constexpr uint64_t max_u64 = std::numeric_limits<uint64_t>::max();
+  offset = 0;
 
-  Value *size = call.getArgOperand(1);
-  ++NumHeapAlloc;
-  ConstantInt *int_size = dyn_cast_or_null<ConstantInt>(size);
-
-  if(int_size == NULL)
+  for(unsigned idx : path)
   {
-    printTransform(inst, "variable size allocation");
-    return false;
-  }
-
-  uint64_t alloc_size = int_size->getZExtValue();
-
-  if(small)
-  {
-    int_size = ConstantInt::get(builder.getInt64Ty(),
-      ((int64_t)1) << (alloc_size + HEAP_MINBITS));
-  }
-  else
-  {
-    if(alloc_size > 1024)
+    if(auto *st = dyn_cast<StructType>(ty))
     {
-      printTransform(inst, "large allocation");
+      if(!st->isSized() || (idx >= st->getNumElements()))
+        return false;
+
+      const StructLayout *sl = dl.getStructLayout(st);
+      TypeSize elem_off = sl->getElementOffset(idx);
+      if(elem_off.isScalable())
+        return false;
+
+      uint64_t add = elem_off.getFixedValue();
+      if(add > (max_u64 - offset))
+        return false;
+
+      offset += add;
+      ty = st->getElementType(idx);
+    }
+    else if(auto *arr = dyn_cast<ArrayType>(ty))
+    {
+      if(idx >= arr->getNumElements())
+        return false;
+
+      Type *elt = arr->getElementType();
+      if(!elt->isSized())
+        return false;
+
+      TypeSize stride_ts = dl.getTypeAllocSize(elt);
+      if(stride_ts.isScalable())
+        return false;
+
+      uint64_t stride = stride_ts.getFixedValue();
+      if((stride > 0) && ((uint64_t)idx > (max_u64 / stride)))
+        return false;
+
+      uint64_t add = (uint64_t)idx * stride;
+      if(add > (max_u64 - offset))
+        return false;
+
+      offset += add;
+      ty = elt;
+    }
+    else
+    {
       return false;
     }
   }
 
-  SmallVector<CallInst*, 4> tail;
-  SmallVector<Instruction*, 4> new_calls;
-
-  if(!canStackAlloc(inst, dt, tail, new_calls))
+  if(!ty->isPointerTy())
     return false;
 
-  for(auto iter = tail.begin(), end = tail.end(); iter != end; ++iter)
-    (*iter)->setTailCall(false);
+  elem_ty = ty;
+  return true;
+}
 
-  BasicBlock::iterator begin = call.getCaller()->getEntryBlock().begin();
+static bool findAggregatePathAtOffset(Type *ty, uint64_t rel_offset,
+  Type *target_ty, const DataLayout &dl, ElemPath &out_path)
+{
+  out_path.clear();
 
-  // No lifetime markers. canStackAlloc lets a trace read this stack address
-  // through a slot that holds the address from an earlier run of the
-  // allocation. With markers around each run, that read would come after the
-  // earlier object's lifetime ended, and LLVM could give the memory to another
-  // slot.
-  const DataLayout &DL = inst->getModule()->getDataLayout();
-  AllocaInst *replace = new AllocaInst(builder.getInt8Ty(), 0, int_size,
-    inst->getPointerAlignment(DL), "", begin);
-
-  replace->setDebugLoc(inst->getDebugLoc());
-
-  inst->replaceAllUsesWith(replace);
-
-  auto invoke = dyn_cast<InvokeInst>(static_cast<Instruction*>(&call));
-  if(invoke)
+  while(true)
   {
-    UncondBrInst::Create(invoke->getNormalDest(), invoke->getIterator());
-    invoke->getUnwindDest()->removePredecessor(call.getParent());
-  }
+    if((rel_offset == 0) && (ty == target_ty))
+      return true;
 
-  inst->eraseFromParent();
+    if(out_path.size() >= MAX_ELEM_PATH_DEPTH)
+      return false;
 
-  for(auto new_call: new_calls)
-  {
-    InlineFunctionInfo ifi{};
-
-    auto new_call_base = dyn_cast<CallBase>(new_call);
-    if(new_call_base)
+    if(auto *st = dyn_cast<StructType>(ty))
     {
-      InlineFunction(*new_call_base, ifi);
+      if(!st->isSized() || (st->getNumElements() == 0))
+        return false;
+
+      const StructLayout *sl = dl.getStructLayout(st);
+      TypeSize struct_size = sl->getSizeInBytes();
+      if(struct_size.isScalable() ||
+        (rel_offset >= struct_size.getFixedValue()))
+        return false;
+
+      unsigned idx = sl->getElementContainingOffset(rel_offset);
+      if(idx >= st->getNumElements())
+        return false;
+
+      TypeSize elem_off = sl->getElementOffset(idx);
+      if(elem_off.isScalable() || (rel_offset < elem_off.getFixedValue()))
+        return false;
+
+      out_path.push_back(idx);
+      rel_offset -= elem_off.getFixedValue();
+      ty = st->getElementType(idx);
+    }
+    else if(auto *arr = dyn_cast<ArrayType>(ty))
+    {
+      Type *elt = arr->getElementType();
+      if(!elt->isSized())
+        return false;
+
+      TypeSize stride_ts = dl.getTypeAllocSize(elt);
+      if(stride_ts.isScalable() || (stride_ts.getFixedValue() == 0))
+        return false;
+
+      uint64_t stride = stride_ts.getFixedValue();
+      uint64_t idx = rel_offset / stride;
+      if((idx >= arr->getNumElements()) ||
+        (idx > std::numeric_limits<unsigned>::max()))
+        return false;
+
+      out_path.push_back((unsigned)idx);
+      rel_offset %= stride;
+      ty = elt;
+    }
+    else
+    {
+      return false;
     }
   }
+}
 
-  printTransform(replace, "stack allocation");
-  --NumHeapAlloc;
-  ++NumStackAlloc;
+// Returns true when storing a value of type `ty` writes every byte in
+// `[rel_off, rel_off + target_size)` through non-padding fields.
+static bool typeWritesNonPaddingRangeRel(Type *ty, uint64_t rel_off,
+  uint64_t target_size, const DataLayout &dl, unsigned depth)
+{
+  constexpr uint64_t max_u64 = std::numeric_limits<uint64_t>::max();
 
-  return true;
+  if((depth > MAX_ELEM_PATH_DEPTH) || (target_size == 0) || !ty->isSized())
+    return false;
+
+  if(target_size > (max_u64 - rel_off))
+    return false;
+
+  uint64_t target_end = rel_off + target_size;
+
+  if(auto *st = dyn_cast<StructType>(ty))
+  {
+    if(st->getNumElements() == 0)
+      return false;
+
+    const StructLayout *sl = dl.getStructLayout(st);
+    TypeSize struct_size = sl->getSizeInBytes();
+    if(struct_size.isScalable() || (target_end > struct_size.getFixedValue()))
+      return false;
+
+    uint64_t covered = rel_off;
+    unsigned start_idx = sl->getElementContainingOffset(rel_off);
+
+    for(unsigned i = start_idx, e = st->getNumElements();
+      (i < e) && (covered < target_end); ++i)
+    {
+      Type *elt = st->getElementType(i);
+      if(!elt->isSized())
+        return false;
+
+      TypeSize elem_off_ts = sl->getElementOffset(i);
+      TypeSize elem_store_ts = dl.getTypeStoreSize(elt);
+      if(elem_off_ts.isScalable() || elem_store_ts.isScalable())
+        return false;
+
+      uint64_t elem_store_size = elem_store_ts.getFixedValue();
+      if(elem_store_size == 0)
+        continue;
+
+      uint64_t elem_start = elem_off_ts.getFixedValue();
+      if(elem_store_size > (max_u64 - elem_start))
+        return false;
+
+      uint64_t elem_end = elem_start + elem_store_size;
+      if(elem_end <= covered)
+        continue;
+
+      if(elem_start > covered)
+        return false;
+
+      uint64_t sub_end = (elem_end < target_end) ? elem_end : target_end;
+      uint64_t sub_size = sub_end - covered;
+
+      if(!typeWritesNonPaddingRangeRel(elt, covered - elem_start, sub_size,
+          dl, depth + 1))
+        return false;
+
+      covered = sub_end;
+    }
+
+    return covered == target_end;
+  }
+
+  if(auto *arr = dyn_cast<ArrayType>(ty))
+  {
+    uint64_t num_elems = arr->getNumElements();
+    Type *elt = arr->getElementType();
+    if((num_elems == 0) || !elt->isSized())
+      return false;
+
+    TypeSize stride_ts = dl.getTypeAllocSize(elt);
+    if(stride_ts.isScalable() || (stride_ts.getFixedValue() == 0))
+      return false;
+
+    uint64_t stride = stride_ts.getFixedValue();
+    if(num_elems > (max_u64 / stride))
+      return false;
+
+    uint64_t total_bytes = num_elems * stride;
+    if(target_end > total_bytes)
+      return false;
+
+    uint64_t first_idx = rel_off / stride;
+    uint64_t last_idx = (target_end - 1) / stride;
+
+    uint64_t head_rel = rel_off - (first_idx * stride);
+    uint64_t head_end = (first_idx + 1) * stride;
+    uint64_t head_sub_end = (head_end < target_end) ? head_end : target_end;
+    uint64_t head_sub_size = head_sub_end - rel_off;
+
+    if(!typeWritesNonPaddingRangeRel(elt, head_rel, head_sub_size, dl,
+        depth + 1))
+      return false;
+
+    if(first_idx == last_idx)
+      return true;
+
+    // Check one representative full middle element (including any tail
+    // padding inside its alloc stride) rather than iterating the array.
+    if((first_idx + 1) < last_idx)
+    {
+      if(!typeWritesNonPaddingRangeRel(elt, 0, stride, dl, depth + 1))
+        return false;
+    }
+
+    uint64_t tail_sub_size = target_end - (last_idx * stride);
+    return typeWritesNonPaddingRangeRel(elt, 0, tail_sub_size, dl, depth + 1);
+  }
+
+  TypeSize store_size = dl.getTypeStoreSize(ty);
+  if(store_size.isScalable())
+    return false;
+
+  return target_end <= store_size.getFixedValue();
+}
+
+static bool typeWritesNonPaddingRange(Type *ty, const APInt &base_off,
+  const APInt &target_off, uint64_t target_size, const DataLayout &dl)
+{
+  if((target_size == 0) || !ty->isSized())
+    return false;
+
+  TypeSize ty_store_size = dl.getTypeStoreSize(ty);
+  if(!rangeContains(base_off, ty_store_size, target_off,
+      TypeSize::getFixed(target_size)))
+    return false;
+
+  uint64_t rel_off = (target_off - base_off).getZExtValue();
+  return typeWritesNonPaddingRangeRel(ty, rel_off, target_size, dl, 0);
 }
 
 // Returns true when some CFG path that starts just after `from` reaches `to`
@@ -263,6 +581,12 @@ bool HeapToStack::runOnInstruction(IRBuilder<> &builder, Instruction *inst,
 static bool reachesAvoiding(Instruction *from, Instruction *to,
   const SmallPtrSetImpl<Instruction*> &stops)
 {
+  SmallPtrSet<BasicBlock*, 8> interesting_blocks;
+  interesting_blocks.insert(from->getParent());
+  interesting_blocks.insert(to->getParent());
+  for(Instruction *stop : stops)
+    interesting_blocks.insert(stop->getParent());
+
   SmallVector<Instruction*, 16> work;
   SmallPtrSet<BasicBlock*, 16> visited;
 
@@ -285,15 +609,18 @@ static bool reachesAvoiding(Instruction *from, Instruction *to,
     BasicBlock *bb = inst->getParent();
     bool stopped = false;
 
-    for(; inst != nullptr; inst = inst->getNextNode())
+    if(interesting_blocks.count(bb))
     {
-      if(inst == to)
-        return true;
-
-      if(stops.count(inst) || (inst == from))
+      for(; inst != nullptr; inst = inst->getNextNode())
       {
-        stopped = true;
-        break;
+        if(inst == to)
+          return true;
+
+        if(stops.count(inst) || (inst == from))
+        {
+          stopped = true;
+          break;
+        }
       }
     }
 
@@ -310,12 +637,13 @@ static bool reachesAvoiding(Instruction *from, Instruction *to,
   return false;
 }
 
-// Adds to `overwrites` every store into `slot` that writes at least `size`
-// bytes starting at constant offset `offset`. The store can go through GEPs
-// and bitcasts of `slot`.
-static void collectOverwrites(AllocaInst *slot, const APInt &offset,
-  TypeSize size, const DataLayout &dl,
-  SmallPtrSetImpl<Instruction*> &overwrites)
+// Adds to `overwrites` every store into `slot` that writes every byte in
+// `[target_off, target_off + target_size)` through non-padding fields. The
+// store can go through scalar GEPs and bitcasts of `slot`. Returns false if
+// `budget` is exceeded.
+static bool collectOverwrites(AllocaInst *slot, const APInt &target_off,
+  uint64_t target_size, const DataLayout &dl,
+  SmallPtrSetImpl<Instruction*> &overwrites, StepBudget &budget)
 {
   SmallVector<Value*, 8> ptrs;
   SmallPtrSet<Value*, 8> seen;
@@ -328,8 +656,14 @@ static void collectOverwrites(AllocaInst *slot, const APInt &offset,
 
     for(User *u : ptr->users())
     {
+      if(!budget.consume())
+        return false;
+
       if(isa<GetElementPtrInst>(u) || isa<BitCastInst>(u))
       {
+        if(!u->getType()->isPointerTy())
+          continue;
+
         if(seen.insert(u).second)
           ptrs.push_back(u);
       }
@@ -338,17 +672,20 @@ static void collectOverwrites(AllocaInst *slot, const APInt &offset,
         if(si->getPointerOperand() != ptr)
           continue;
 
-        APInt si_offset(64, 0);
+        APInt si_offset(
+          dl.getIndexTypeSizeInBits(si->getPointerOperand()->getType()), 0);
         Value *base = si->getPointerOperand()->
           stripAndAccumulateConstantOffsets(dl, si_offset, true);
 
-        if((base == slot) && (si_offset == offset) &&
-          TypeSize::isKnownGE(
-            dl.getTypeStoreSize(si->getValueOperand()->getType()), size))
+        if((base == slot) &&
+          typeWritesNonPaddingRange(si->getValueOperand()->getType(),
+            offset128(si_offset), target_off, target_size, dl))
           overwrites.insert(si);
       }
     }
   }
+
+  return true;
 }
 
 // A comparison reads the address but doesn't let it escape. Its result stays
@@ -377,336 +714,7 @@ static bool isLocationIndependentComparison(ICmpInst *cmp, Value *value)
   return cmp->isEquality() && isa<GlobalValue>(other);
 }
 
-bool HeapToStack::canStackAlloc(Instruction *alloc, DominatorTree &dt,
-  SmallVector<CallInst*, 4> &tail, SmallVector<Instruction*, 4> &new_calls)
-{
-  SmallVector<Use*, 16> work;
-  SmallSet<Use*, 16> visited;
-
-  for(auto iter = alloc->use_begin(), end = alloc->use_end();
-    iter != end; ++iter)
-  {
-    Use *use = &(*iter);
-    visited.insert(use);
-    work.push_back(use);
-  }
-
-  while(!work.empty())
-  {
-    Use *use = work.pop_back_val();
-    Instruction *inst = cast<Instruction>(use->getUser());
-    Value *value = use->get();
-
-    switch(inst->getOpcode())
-    {
-      case Instruction::Call:
-      case Instruction::Invoke:
-      {
-        auto ci = dyn_cast<CallInst>(inst);
-        if(ci && ci->isTailCall())
-        {
-          // A call that gets the address of an object on the stack can't be a
-          // loop or a jump.
-          if(ci->getAttributes().hasFnAttr(PONY_ATTR_GC_JUMP))
-          {
-            printTransform(alloc, "captured allocation");
-            printTransform(inst, "captured here (call that has to be a jump)");
-            return false;
-          }
-
-          tail.push_back(ci);
-        }
-
-        auto call_base = dyn_cast<CallBase>(inst);
-        if(!call_base)
-        {
-          return false;
-        }
-
-        CallBase &call = *call_base;
-        if(isGcRootBorrow(call))
-          break;
-
-        // The check before a struct field store or a Pointer store. If the
-        // object moved to the stack, the check would find no heap chunk for
-        // the address and would turn off collection during behaviors for the
-        // actor. The object stays on the heap whatever attributes the
-        // function has, so this test comes before the read-only test.
-        Function *callee = call.getCalledFunction();
-        if((callee != nullptr) &&
-          (callee->getName() == PONY_GC_NATIVE_STORE_NAME))
-        {
-          printTransform(alloc, "captured allocation");
-          printTransform(inst, "captured here (native store check)");
-          return false;
-        }
-
-        if(call.onlyReadsMemory())
-        {
-          Type *type = inst->getType();
-
-          if(type->isVoidTy() ||
-            type->isFPOrFPVectorTy() ||
-            type->isIntOrIntVectorTy()
-            )
-          {
-            break;
-          }
-        }
-
-        if(inst->getMetadata(PONY_MD_NEWCALL) != NULL)
-          new_calls.push_back(inst);
-
-        auto first = call.arg_begin();
-
-        for(auto iter = first, end = call.arg_end(); iter != end; ++iter)
-        {
-          if(iter->get() == value)
-          {
-            if(!call.doesNotCapture((unsigned)(iter - first)))
-            {
-              printTransform(alloc, "captured allocation");
-              printTransform(inst, "captured here (call arg)");
-              return false;
-            }
-          }
-        }
-        break;
-      }
-
-      case Instruction::Load:
-        break;
-
-      case Instruction::ICmp:
-      {
-        if(!isLocationIndependentComparison(cast<ICmpInst>(inst), value))
-        {
-          printTransform(alloc, "captured allocation");
-          printTransform(inst, "captured here (comparison)");
-          return false;
-        }
-
-        break;
-      }
-
-      case Instruction::Store:
-      {
-        if(value == inst->getOperand(0))
-        {
-          Value *dest = inst->getOperand(1);
-          const DataLayout &dl =
-            inst->getModule()->getDataLayout();
-
-          APInt store_offset(64, 0);
-          Value *store_base =
-            dest->stripAndAccumulateConstantOffsets(dl, store_offset,
-              true);
-
-          if(!isa<AllocaInst>(store_base))
-          {
-            printTransform(alloc, "captured allocation");
-            printTransform(inst, "captured here (store to non-stack)");
-            return false;
-          }
-
-          // A store into a root copy is not an escape: only finishing calls
-          // read a root copy (isTraceOnlyRootCopy). It is safe while the facts
-          // listed at the borrow skip below hold.
-          AllocaInst *slot = cast<AllocaInst>(store_base);
-          if(isTraceOnlyRootCopy(slot))
-            break;
-
-          bool store_reach_checked = false;
-          bool store_reaches_alloc = false;
-          SmallVector<Value*, 8> slot_ptrs;
-          SmallSet<Value*, 8> slot_seen;
-          slot_ptrs.push_back(slot);
-          slot_seen.insert(slot);
-
-          // `overwrites` includes this store. After any store in
-          // `overwrites` runs, the bytes this store writes no longer hold an
-          // address that an earlier run of this store wrote. A store in
-          // `overwrites` can write an address from an earlier run of the
-          // allocation. That address is a use of the allocation, and the walk
-          // checks it separately.
-          SmallPtrSet<Instruction*, 8> overwrites;
-          collectOverwrites(slot, store_offset,
-            dl.getTypeStoreSize(inst->getOperand(0)->getType()), dl,
-            overwrites);
-
-          while(!slot_ptrs.empty())
-          {
-            Value *ptr = slot_ptrs.pop_back_val();
-
-            for(auto ui = ptr->user_begin(), ue = ptr->user_end();
-              ui != ue; ++ui)
-            {
-              Instruction *user = dyn_cast<Instruction>(*ui);
-              if(user == nullptr)
-                continue;
-
-              // A trace through a borrow of the slot can run between the
-              // allocation and the store. The field that the store writes then
-              // holds the object from the store's previous run. After the move,
-              // every run of the allocation returns the same stack address, so
-              // the trace reads the new object in place of that previous
-              // object. This skip, the skip of a store into a root copy above,
-              // and the skip of a copy into a root copy below are safe only
-              // while these facts hold:
-              // - only behavior handlers, a fieldless actor constructor's
-              //   handler, collecting copies and collecting dispatches poll, so
-              //   a non-actor constructor never polls (genfun_be and
-              //   genfun_newbe in src/libponyc/codegen/genfun.c make the
-              //   handlers poll, method_eligible in
-              //   src/libponyc/codegen/gengc.c gives a collecting copy only to
-              //   a function, and a constructor makes no call to a collecting
-              //   dispatch),
-              // - codegen makes a constructor's receiver after its arguments
-              //   (gen_call_maybe_narrow in src/libponyc/codegen/gencall.c),
-              // - within the function where HeapToStack promotes it, the alloca
-              //   of a promoted allocation has no lifetime markers
-              //   (runOnInstruction); the inliner adds markers only around the
-              //   whole inlined body,
-              // - the load checks below keep the object on the heap when a
-              //   program load could read the previous object after the
-              //   allocation.
-              // Then each field of the object at the stack address holds a
-              // valid value whenever a trace reads it: a value from the last
-              // construction that finished, or one that a later constructor
-              // wrote before it raised an error. Nothing still reads the
-              // previous object. If one of the facts changes, a trace can read
-              // uninitialized memory or the program can read a freed object.
-              if(auto* call = dyn_cast<CallBase>(user))
-                if(isGcRootBorrow(*call))
-                  continue;
-
-              // A memcpy of the slot into a root copy gives the trace the
-              // slot's bytes, as a borrow of the slot does.
-              if(auto* copy = dyn_cast<MemTransferInst>(user))
-              {
-                auto* dest = dyn_cast<AllocaInst>(
-                  getUnderlyingObject(copy->getRawDest()));
-                if(copy->getRawSource() == ptr && dest != nullptr &&
-                  isTraceOnlyRootCopy(dest))
-                  continue;
-              }
-
-              if(isa<GetElementPtrInst>(user) ||
-                isa<BitCastInst>(user))
-              {
-                if(slot_seen.insert(user).second)
-                  slot_ptrs.push_back(user);
-              }
-              else if(auto *li = dyn_cast<LoadInst>(user))
-              {
-                Value *load_addr = li->getPointerOperand();
-                APInt load_offset(64, 0);
-                Value *load_base =
-                  load_addr->stripAndAccumulateConstantOffsets(
-                    dl, load_offset, true);
-
-                if(load_base == store_base &&
-                  load_offset != store_offset)
-                  continue;
-
-                if(canBeReused(li, alloc, dt))
-                  return false;
-
-                // After the move, every run of the allocation uses the same
-                // stack address. The load can return an address from an
-                // earlier run of the allocation when two paths pass no store
-                // in `overwrites`: one from this store to the allocation, and
-                // one from the allocation to the load.
-                if(!store_reach_checked)
-                {
-                  store_reaches_alloc =
-                    reachesAvoiding(inst, alloc, overwrites);
-                  store_reach_checked = true;
-                }
-
-                if(store_reaches_alloc &&
-                  reachesAvoiding(alloc, li, overwrites))
-                {
-                  printTransform(alloc, "captured allocation");
-                  printTransform(li, "captured here (load of earlier store)");
-                  return false;
-                }
-
-                for(auto lui = li->use_begin(), lue = li->use_end();
-                  lui != lue; ++lui)
-                {
-                  Use *load_use = &(*lui);
-
-                  if(visited.insert(load_use).second)
-                    work.push_back(load_use);
-                }
-              }
-              else if(auto *si = dyn_cast<StoreInst>(user))
-              {
-                if(si->getValueOperand() == ptr)
-                {
-                  printTransform(alloc, "captured allocation");
-                  printTransform(inst,
-                    "captured here (alloca address stored)");
-                  return false;
-                }
-              }
-              else
-              {
-                printTransform(alloc, "captured allocation");
-                printTransform(inst,
-                  "captured here (alloca use in call/unknown)");
-                return false;
-              }
-            }
-          }
-        }
-        break;
-      }
-
-      case Instruction::BitCast:
-      case Instruction::GetElementPtr:
-      case Instruction::PHI:
-      case Instruction::Select:
-      {
-        if(canBeReused(inst, alloc, dt))
-          return false;
-
-        for(auto iter = inst->use_begin(), end = inst->use_end();
-          iter != end; ++iter)
-        {
-          Use *use = &(*iter);
-
-          if(visited.insert(use).second)
-            work.push_back(use);
-        }
-        break;
-      }
-
-      default:
-      {
-        // KeepNativeStoreChecks keeps some calls to ponyint_gc_native_store
-        // until after this pass. The inliner can inline the others before it.
-        // Once the body of ponyint_gc_native_store
-        // (libponyrt/sched/scheduler.c) is inlined, that check leaves no call
-        // with that name, and only a use of the address as an integer
-        // (ptrtoint) keeps the object on the heap, because ptrtoint reaches
-        // this case. That body must keep such a use: the page map lookup is the
-        // one that must remain. A comparison of the address with null does not
-        // keep the object on the heap. Nor does a call there that takes the
-        // address, only reads memory and returns void, an integer, a bool or a
-        // float: it passes the read-only test in the Call case.
-        printTransform(alloc, "captured allocation");
-        printTransform(inst, "captured here (unknown)");
-        return false;
-      }
-    }
-  }
-
-  return true;
-}
-
-bool HeapToStack::canBeReused(Instruction *def, Instruction *alloc,
+static bool canBeReused(Instruction *def, Instruction *alloc,
   DominatorTree &dt)
 {
   if(def->use_empty() || !dt.dominates(def, alloc))
@@ -777,7 +785,7 @@ bool HeapToStack::canBeReused(Instruction *def, Instruction *alloc,
         inst = inst->getNextNode();
       }
     }
-    else if((bb == def_block) || ((bb == alloc_block) && (inst != start)))
+    else if(((bb == def_block) || (bb == alloc_block)) && (inst != start))
     {
       continue;
     }
@@ -816,6 +824,1137 @@ bool HeapToStack::canBeReused(Instruction *def, Instruction *alloc,
   }
 
   return false;
+}
+
+static bool handleTailCall(CallBase &cb, SmallVectorImpl<CallInst*> *tail)
+{
+  if(tail == nullptr)
+    return true;
+
+  auto *ci = dyn_cast<CallInst>(&cb);
+  if((ci != nullptr) && ci->isTailCall())
+  {
+    // A call that gets the address of an object on the stack can't be a loop
+    // or a jump.
+    if(ci->isMustTailCall() ||
+      ci->getAttributes().hasFnAttr(PONY_ATTR_GC_JUMP))
+      return false;
+
+    tail->push_back(ci);
+  }
+
+  return true;
+}
+
+// Whether `call` is the non-side-effecting identity inline asm that
+// caller_frame (src/libponyc/codegen/gengc.c) wraps a GC frame pointer in.
+static bool isGcRecordIdentity(const CallBase &call)
+{
+  if((call.arg_size() != 1) || !call.getType()->isPointerTy() ||
+    (call.getType() != call.getArgOperand(0)->getType()))
+    return false;
+
+  auto *identity = dyn_cast<InlineAsm>(call.getCalledOperand());
+  return (identity != nullptr) && !identity->hasSideEffects() &&
+    identity->getAsmString().empty() &&
+    (identity->getConstraintString() == "=r,0");
+}
+
+static bool isGcCollectingCall(const CallBase &call)
+{
+  if(call.getMetadata(PONY_MD_GC_FRAME) != nullptr)
+    return true;
+
+  const Function *callee = call.getCalledFunction();
+  if(callee == nullptr)
+    return false;
+
+  return callee->hasFnAttribute(PONY_ATTR_GC_COLLECTING) ||
+    callee->hasFnAttribute(PONY_ATTR_GC_NEEDS_POLL);
+}
+
+// Whether `root_frame` is a write-only local GC frame alloca built by
+// caller_frame (src/libponyc/codegen/gengc.c) and passed only to GC polls,
+// trailing parent-frame arguments of collecting calls, or as the parent
+// pointer of an inner local GC frame after inlining.
+//
+// `verified_frames` is bound to a single `tail` collector (one `canStackAlloc`
+// or `calleeDoesNotCaptureArg` call): on a cache hit, any `tail` calls on
+// `root_frame` were already recorded into `tail` on the first visit.
+static bool isWriteOnlyGcFrame(AllocaInst *root_frame,
+  SmallVectorImpl<CallInst*> *tail,
+  SmallPtrSetImpl<const AllocaInst*> &verified_frames, StepBudget &budget)
+{
+  if(verified_frames.count(root_frame))
+    return true;
+
+  SmallVector<const AllocaInst*, 4> visited_frames;
+  SmallPtrSet<const AllocaInst*, 8> seen_frames;
+  SmallVector<Value*, 8> ptrs;
+  SmallPtrSet<Value*, 16> seen_vals;
+
+  seen_frames.insert(root_frame);
+  visited_frames.push_back(root_frame);
+  seen_vals.insert(root_frame);
+  ptrs.push_back(root_frame);
+
+  const Function *fn = root_frame->getFunction();
+
+  while(!ptrs.empty())
+  {
+    Value *ptr = ptrs.pop_back_val();
+    for(const Use &u : ptr->uses())
+    {
+      if(!budget.consume())
+        return false;
+
+      auto *user = dyn_cast<Instruction>(u.getUser());
+      if(user == nullptr)
+        return false;
+
+      if(auto *lt = dyn_cast<LifetimeIntrinsic>(user))
+      {
+        if(lt->isArgOperand(&u))
+          continue;
+        return false;
+      }
+
+      if(auto *si = dyn_cast<StoreInst>(user))
+      {
+        if(u.getOperandNo() == si->getPointerOperandIndex())
+          continue;
+
+        // An inlined collecting callee can store the outer frame pointer into
+        // field 0 (parent) of an inner local GC frame alloca.
+        if(u.getOperandNo() == 0)
+        {
+          Value *dest_base = getUnderlyingObject(si->getPointerOperand());
+          if(auto *inner = dyn_cast<AllocaInst>(dest_base))
+          {
+            if(inner->getFunction() == fn)
+            {
+              if(verified_frames.count(inner))
+                continue;
+
+              if(seen_frames.insert(inner).second)
+              {
+                visited_frames.push_back(inner);
+                if(seen_vals.insert(inner).second)
+                  ptrs.push_back(inner);
+              }
+              continue;
+            }
+          }
+        }
+
+        return false;
+      }
+
+      if(isa<GetElementPtrInst>(user) || isa<BitCastInst>(user) ||
+        isa<PHINode>(user) || isa<SelectInst>(user))
+      {
+        if(!user->getType()->isPointerTy())
+          return false;
+
+        if(auto *gep = dyn_cast<GetElementPtrInst>(user))
+        {
+          if(u.getOperandNo() != gep->getPointerOperandIndex())
+            return false;
+        }
+        else if(isa<SelectInst>(user) && (u.getOperandNo() == 0))
+        {
+          return false;
+        }
+
+        if(seen_vals.insert(user).second)
+          ptrs.push_back(user);
+        continue;
+      }
+
+      if(auto *cb = dyn_cast<CallBase>(user))
+      {
+        if(!cb->isArgOperand(&u))
+          return false;
+
+        if(isGcRecordIdentity(*cb))
+        {
+          if(seen_vals.insert(cb).second)
+            ptrs.push_back(cb);
+          continue;
+        }
+
+        const Function *callee = cb->getCalledFunction();
+        bool valid_gc_use =
+          isGcPoll(callee) ||
+          beginsGcCollection(*cb) ||
+          (isGcCollectingCall(*cb) &&
+            (cb->getArgOperandNo(&u) == (cb->arg_size() - 1)));
+
+        if(valid_gc_use && handleTailCall(*cb, tail))
+          continue;
+      }
+
+      return false;
+    }
+  }
+
+  for(const AllocaInst *frame : visited_frames)
+    verified_frames.insert(frame);
+
+  return true;
+}
+
+// Whether a root borrow (`isGcRootBorrow`) has at least one use and every use
+// passes the address only to a finishing call (`gc_finish_roots`) or stores it
+// into a write-only local GC frame alloca. Also records any tail
+// finishing/collecting calls in caller context so their tail flags are cleared
+// before promotion.
+static bool isTraceOnlyBorrow(CallBase &borrow,
+  SmallVectorImpl<CallInst*> *tail,
+  SmallPtrSetImpl<const AllocaInst*> &verified_frames, StepBudget &budget)
+{
+  if(borrow.use_empty())
+    return false;
+
+  for(const Use &u : borrow.uses())
+  {
+    if(!budget.consume())
+      return false;
+
+    if(auto *cb = dyn_cast<CallBase>(u.getUser()))
+    {
+      if(cb->isArgOperand(&u) && (cb->getArgOperandNo(&u) != 0) &&
+        isGcFinishRoots(cb->getCalledFunction()))
+      {
+        if(!handleTailCall(*cb, tail))
+          return false;
+        continue;
+      }
+    }
+
+    if(auto *si = dyn_cast<StoreInst>(u.getUser()))
+    {
+      if(u.getOperandNo() == 0)
+      {
+        Value *base = getUnderlyingObject(si->getPointerOperand());
+        if(auto *frame = dyn_cast<AllocaInst>(base))
+        {
+          if((frame->getFunction() == borrow.getFunction()) &&
+            isWriteOnlyGcFrame(frame, tail, verified_frames, budget))
+            continue;
+        }
+      }
+    }
+
+    return false;
+  }
+
+  return true;
+}
+
+static bool stepAggregateUse(const Use *use, uint32_t path_id,
+  PathTable &path_table, SmallVectorImpl<TrackedUse> &work,
+  VisitedValueSet &visited, StepBudget &budget)
+{
+  Instruction *inst = cast<Instruction>(use->getUser());
+  const PathKey &key = path_table.get(path_id);
+
+  switch(inst->getOpcode())
+  {
+    case Instruction::InsertValue:
+    {
+      auto *ins = cast<InsertValueInst>(inst);
+      if(use->getOperandNo() == 1)
+      {
+        if((ins->getNumIndices() + key.path.size()) > MAX_ELEM_PATH_DEPTH)
+          return false;
+
+        PathKey next_key;
+        next_key.is_offset = key.is_offset;
+        next_key.path.append(ins->idx_begin(), ins->idx_end());
+        next_key.path.append(key.path.begin(), key.path.end());
+        uint32_t next_id = path_table.intern(next_key);
+        return enqueueUses(ins, next_id, path_table, work, visited, budget);
+      }
+
+      if(use->getOperandNo() == 0)
+      {
+        if(pathHasPrefix(key.path, ins->getIndices()))
+          return true;
+
+        return enqueueUses(ins, path_id, path_table, work, visited, budget);
+      }
+
+      return false;
+    }
+
+    case Instruction::ExtractValue:
+    {
+      auto *ext = cast<ExtractValueInst>(inst);
+      if(use->getOperandNo() != 0)
+        return false;
+
+      if(!pathHasPrefix(key.path, ext->getIndices()))
+        return true;
+
+      PathKey next_key;
+      next_key.is_offset = key.is_offset;
+      next_key.path.append(
+        key.path.begin() + ext->getNumIndices(), key.path.end());
+      uint32_t next_id = path_table.intern(next_key);
+      return enqueueUses(ext, next_id, path_table, work, visited, budget);
+    }
+
+    case Instruction::PHI:
+    case Instruction::Select:
+    {
+      if(isa<SelectInst>(inst) && (use->getOperandNo() == 0))
+        return false;
+
+      return enqueueUses(inst, path_id, path_table, work, visited, budget);
+    }
+
+    case Instruction::BitCast:
+    case Instruction::GetElementPtr:
+    {
+      if(!key.path.empty() || !inst->getType()->isPointerTy())
+        return false;
+
+      uint32_t next_id = path_id;
+      if(auto *gep = dyn_cast<GetElementPtrInst>(inst))
+      {
+        if(use->getOperandNo() != gep->getPointerOperandIndex())
+          return false;
+
+        if(!gep->hasAllZeroIndices())
+          next_id = PathTable::OFFSET_PTR_ID;
+      }
+
+      return enqueueUses(inst, next_id, path_table, work, visited, budget);
+    }
+
+    default:
+      return false;
+  }
+}
+
+struct SlotReuseContext
+{
+  Instruction *alloc;
+  DominatorTree *dt;
+  SmallVectorImpl<CallInst*> *tail;
+  SmallPtrSet<Instruction*, 16> not_reused;
+  SmallPtrSet<const AllocaInst*, 8> verified_frames;
+};
+
+static bool walkAllocaSlotStore(StoreInst *store, uint32_t path_id,
+  PathTable &path_table, SmallVectorImpl<TrackedUse> &work,
+  VisitedValueSet &visited, StepBudget &budget,
+  SmallPtrSetImpl<const AllocaInst*> &verified_frames,
+  SlotReuseContext *reuse_ctx)
+{
+  Value *dest = store->getPointerOperand();
+  const DataLayout &dl = store->getModule()->getDataLayout();
+
+  APInt store_offset(dl.getIndexTypeSizeInBits(dest->getType()), 0);
+  Value *store_base =
+    dest->stripAndAccumulateConstantOffsets(dl, store_offset, true);
+
+  auto *slot = dyn_cast<AllocaInst>(store_base);
+  if((slot == nullptr) || (slot->getFunction() != store->getFunction()))
+  {
+    if(reuse_ctx != nullptr)
+    {
+      printTransform(reuse_ctx->alloc, "captured allocation");
+      printTransform(store, "captured here (store to non-stack)");
+    }
+    return false;
+  }
+
+  // A store into a root copy is not an escape: only finishing calls read a
+  // root copy (isTraceOnlyRootCopy). It is safe while the facts listed at the
+  // borrow skip below hold.
+  if(isTraceOnlyRootCopy(slot))
+    return true;
+
+  bool key_is_offset = path_table.get(path_id).is_offset;
+  uint64_t elem_offset = 0;
+  Type *elem_type = nullptr;
+  if(!aggregateElementOffsetAndType(store->getValueOperand()->getType(),
+      path_table.get(path_id).path, dl, elem_offset, elem_type))
+    return false;
+
+  TypeSize eff_size = dl.getTypeStoreSize(elem_type);
+  if(eff_size.isScalable())
+    return false;
+
+  APInt eff_offset = offset128(store_offset) + APInt(128, elem_offset);
+
+  bool store_reach_checked = false;
+  bool store_reaches_alloc = false;
+  SmallPtrSet<Instruction*, 8> overwrites;
+
+  SmallVector<Value*, 8> slot_ptrs;
+  SmallPtrSet<Value*, 8> slot_seen;
+  slot_ptrs.push_back(slot);
+  slot_seen.insert(slot);
+
+  SmallVectorImpl<CallInst*> *tail =
+    (reuse_ctx != nullptr) ? reuse_ctx->tail : nullptr;
+
+  while(!slot_ptrs.empty())
+  {
+    Value *ptr = slot_ptrs.pop_back_val();
+
+    for(const Use &slot_use : ptr->uses())
+    {
+      if(!budget.consume())
+        return false;
+
+      auto *user = dyn_cast<Instruction>(slot_use.getUser());
+      if(user == nullptr)
+        return false;
+
+      if(auto *lt = dyn_cast<LifetimeIntrinsic>(user))
+      {
+        if(lt->isArgOperand(&slot_use))
+          continue;
+
+        return false;
+      }
+
+      // A trace through a borrow of the slot can run between the allocation
+      // and the store. The field that the store writes then holds the object
+      // from the store's previous run. After the move, every run of the
+      // allocation returns the same stack address, so the trace reads the new
+      // object in place of that previous object. This skip, the skip of a
+      // store into a root copy above, and the skip of a copy into a root copy
+      // below are safe only while these facts hold:
+      // - only behavior handlers, a fieldless actor constructor's handler,
+      //   collecting copies and collecting dispatches poll, so a non-actor
+      //   constructor never polls (genfun_be and genfun_newbe in
+      //   src/libponyc/codegen/genfun.c make the handlers poll,
+      //   method_eligible in src/libponyc/codegen/gengc.c gives a collecting
+      //   copy only to a function, and a constructor makes no call to a
+      //   collecting dispatch),
+      // - codegen makes a constructor's receiver after its arguments
+      //   (gen_call_maybe_narrow in src/libponyc/codegen/gencall.c),
+      // - within the function where HeapToStack promotes it, the alloca of a
+      //   promoted allocation has no lifetime markers (runOnInstruction); the
+      //   inliner adds markers only around the whole inlined body,
+      // - the load checks below keep the object on the heap when a program
+      //   load could read the previous object after the allocation.
+      // Then each field of the object at the stack address holds a valid value
+      // whenever a trace reads it: a value from the last construction that
+      // finished, or one that a later constructor wrote before it raised an
+      // error. Nothing still reads the previous object. If one of the facts
+      // changes, a trace can read uninitialized memory or the program can read
+      // a freed object.
+      if(auto *call = dyn_cast<CallBase>(user))
+      {
+        if(isGcRootBorrow(*call))
+        {
+          if(call->isArgOperand(&slot_use) &&
+            isTraceOnlyBorrow(*call, tail, verified_frames, budget))
+            continue;
+
+          return false;
+        }
+      }
+
+      // A memcpy of the slot into a root copy gives the trace the slot's
+      // bytes, as a borrow of the slot does.
+      if(auto *copy = dyn_cast<MemTransferInst>(user))
+      {
+        auto *copy_dest = dyn_cast<AllocaInst>(
+          getUnderlyingObject(copy->getRawDest()));
+        if(copy->isArgOperand(&slot_use) &&
+          (copy->getArgOperandNo(&slot_use) == 1) &&
+          (copy_dest != nullptr) && isTraceOnlyRootCopy(copy_dest))
+          continue;
+
+        return false;
+      }
+
+      if(isa<GetElementPtrInst>(user) || isa<BitCastInst>(user))
+      {
+        if(!user->getType()->isPointerTy())
+          return false;
+
+        if(auto *gep = dyn_cast<GetElementPtrInst>(user))
+        {
+          if(slot_use.getOperandNo() != gep->getPointerOperandIndex())
+            return false;
+        }
+
+        if(slot_seen.insert(user).second)
+          slot_ptrs.push_back(user);
+      }
+      else if(auto *li = dyn_cast<LoadInst>(user))
+      {
+        if(slot_use.getOperandNo() != li->getPointerOperandIndex())
+          return false;
+
+        Value *load_addr = li->getPointerOperand();
+        APInt load_offset(dl.getIndexTypeSizeInBits(load_addr->getType()), 0);
+        Value *load_base =
+          load_addr->stripAndAccumulateConstantOffsets(dl, load_offset, true);
+
+        // Reject non-constant offsets from `slot` (which could read misaligned
+        // bytes of the stored pointer and observe numeric address bits).
+        if(load_base != store_base)
+          return false;
+
+        Type *load_type = li->getType();
+        TypeSize load_size = dl.getTypeStoreSize(load_type);
+        APInt load_off = offset128(load_offset);
+        if(!rangesOverlap(load_off, load_size, eff_offset, eff_size))
+          continue;
+
+        if(!rangeContains(load_off, load_size, eff_offset, eff_size))
+          return false;
+
+        ElemPath loaded_path;
+        uint64_t rel_offset = (eff_offset - load_off).getZExtValue();
+        if(!findAggregatePathAtOffset(load_type, rel_offset, elem_type, dl,
+            loaded_path))
+          return false;
+
+        if(reuse_ctx != nullptr)
+        {
+          if(!reuse_ctx->not_reused.count(li))
+          {
+            if(canBeReused(li, reuse_ctx->alloc, *reuse_ctx->dt))
+              return false;
+
+            reuse_ctx->not_reused.insert(li);
+          }
+
+          // After the move, every run of the allocation uses the same stack
+          // address. The load can return an address from an earlier run of the
+          // allocation when two paths pass no store in `overwrites`: one from
+          // this store to the allocation, and one from the allocation to the
+          // load.
+          if(!store_reach_checked)
+          {
+            // `overwrites` includes this store. After any store in
+            // `overwrites` runs, the bytes this store writes no longer hold an
+            // address that an earlier run of this store wrote.
+            if(!collectOverwrites(slot, eff_offset, eff_size.getFixedValue(),
+                dl, overwrites, budget))
+              return false;
+            store_reaches_alloc =
+              reachesAvoiding(store, reuse_ctx->alloc, overwrites);
+            store_reach_checked = true;
+          }
+
+          if(store_reaches_alloc &&
+            reachesAvoiding(reuse_ctx->alloc, li, overwrites))
+          {
+            printTransform(reuse_ctx->alloc, "captured allocation");
+            printTransform(li, "captured here (load of earlier store)");
+            return false;
+          }
+        }
+
+        uint32_t loaded_id =
+          path_table.intern(PathKey{std::move(loaded_path), key_is_offset});
+        if(!enqueueUses(li, loaded_id, path_table, work, visited, budget))
+          return false;
+      }
+      else if(auto *si = dyn_cast<StoreInst>(user))
+      {
+        if(slot_use.getOperandNo() != si->getPointerOperandIndex())
+        {
+          if(reuse_ctx != nullptr)
+          {
+            printTransform(reuse_ctx->alloc, "captured allocation");
+            printTransform(store, "captured here (alloca address stored)");
+          }
+          return false;
+        }
+      }
+      else
+      {
+        if(reuse_ctx != nullptr)
+        {
+          printTransform(reuse_ctx->alloc, "captured allocation");
+          printTransform(store, "captured here (alloca use in call/unknown)");
+        }
+        return false;
+      }
+    }
+  }
+
+  return true;
+}
+
+static bool isExactInspectableCallee(const Function *callee,
+  const FunctionType *call_type, unsigned arg_i)
+{
+  // hasExactDefinition() rejects declarations, available_externally bodies
+  // (which ThinLTO can de-refine in another module), *_odr and interposable
+  // linkages, noipa, and nobuiltin.
+  return (callee != nullptr) &&
+    callee->hasExactDefinition() &&
+    !callee->isVarArg() &&
+    (call_type == callee->getFunctionType()) &&
+    (arg_i < callee->arg_size());
+}
+
+// Inspects an exact-definition callee (and bounded transitive exact callees)
+// to prove that `root_path_id` inside argument `root_arg_i` does not escape,
+// return, leak its address, or reach `ponyint_gc_native_store`.
+static bool calleeDoesNotCaptureArg(const Function *root_callee,
+  unsigned root_arg_i, uint32_t root_path_id,
+  const FunctionType *root_call_type, FunctionEscapeCache &cache)
+{
+  if(!isExactInspectableCallee(root_callee, root_call_type, root_arg_i))
+    return false;
+
+  CalleeArgKey root_key{root_callee, root_arg_i, root_path_id};
+  auto cached = cache.callee_cache.find(root_key);
+  if(cached != cache.callee_cache.end())
+    return cached->second;
+
+  CalleeArgSet visited_args;
+  SmallVector<TrackedUse, 16> work;
+  VisitedValueSet visited_values;
+  SmallPtrSet<const AllocaInst*, 8> verified_frames;
+  StepBudget budget{0, MAX_CALLEE_STEPS, false};
+
+  auto fail = [&]() -> bool
+  {
+    if(!budget.exceeded)
+      cache.callee_cache.try_emplace(root_key, false);
+    return false;
+  };
+
+  auto enqueueCalleeArg = [&](const Function *fn, unsigned idx,
+    uint32_t path_id) -> bool
+  {
+    CalleeArgKey key{fn, idx, path_id};
+    auto it = cache.callee_cache.find(key);
+    if(it != cache.callee_cache.end())
+      return it->second;
+
+    if(!visited_args.insert(key).second)
+      return true;
+
+    if(visited_args.size() > MAX_CALLEE_ARGS)
+    {
+      budget.exceeded = true;
+      return false;
+    }
+
+    const Argument *arg = fn->getArg(idx);
+    return enqueueUses(arg, path_id, cache.path_table, work, visited_values,
+      budget);
+  };
+
+  if(!enqueueCalleeArg(root_callee, root_arg_i, root_path_id))
+    return fail();
+
+  while(!work.empty())
+  {
+    if(!budget.consume())
+      return fail();
+
+    TrackedUse item = work.pop_back_val();
+    const Use *use = item.use;
+    uint32_t path_id = item.path_id;
+    const PathKey &key = cache.path_table.get(path_id);
+    bool is_scalar = key.path.empty();
+    bool is_offset = key.is_offset;
+
+    auto *inst = dyn_cast<Instruction>(use->getUser());
+    if(inst == nullptr)
+      return fail();
+
+    Value *value = use->get();
+
+    switch(inst->getOpcode())
+    {
+      case Instruction::Load:
+        if(!is_scalar)
+          return fail();
+        break;
+
+      case Instruction::ICmp:
+        if(!is_scalar || is_offset ||
+          !isLocationIndependentComparison(cast<ICmpInst>(inst), value))
+          return fail();
+        break;
+
+      case Instruction::InsertValue:
+      case Instruction::ExtractValue:
+      case Instruction::PHI:
+      case Instruction::Select:
+      case Instruction::BitCast:
+      case Instruction::GetElementPtr:
+        if(!stepAggregateUse(use, path_id, cache.path_table, work,
+            visited_values, budget))
+          return fail();
+        break;
+
+      case Instruction::Store:
+      {
+        auto *si = cast<StoreInst>(inst);
+        if(use->getOperandNo() == si->getPointerOperandIndex())
+        {
+          if(!is_scalar)
+            return fail();
+          break;
+        }
+
+        if(use->getOperandNo() == 0)
+        {
+          if(!walkAllocaSlotStore(si, path_id, cache.path_table, work,
+              visited_values, budget, verified_frames, nullptr))
+            return fail();
+          break;
+        }
+
+        return fail();
+      }
+
+      case Instruction::Call:
+      case Instruction::Invoke:
+      {
+        auto *cb = cast<CallBase>(inst);
+        if(!cb->isArgOperand(use))
+          return fail();
+
+        unsigned arg_i = cb->getArgOperandNo(use);
+
+        if(is_scalar && isGcRootBorrow(*cb))
+        {
+          if(!isTraceOnlyBorrow(*cb, nullptr, verified_frames, budget))
+            return fail();
+          break;
+        }
+
+        const Function *callee = cb->getCalledFunction();
+        if((callee != nullptr) &&
+          (callee->getName() == PONY_GC_NATIVE_STORE_NAME))
+          return fail();
+
+        if(is_scalar && cb->doesNotCapture(arg_i))
+          break;
+
+        if(!isExactInspectableCallee(callee, cb->getFunctionType(), arg_i))
+          return fail();
+
+        if(!enqueueCalleeArg(callee, arg_i, path_id))
+          return fail();
+
+        break;
+      }
+
+      default:
+        return fail();
+    }
+  }
+
+  // Commit all coinductively proved callee-argument-path entries only after
+  // the entire worklist drains cleanly.
+  for(const CalleeArgKey &key : visited_args)
+    cache.callee_cache[key] = true;
+
+  return true;
+}
+
+static bool canStackAlloc(Instruction *alloc, DominatorTree &dt,
+  SmallVectorImpl<CallInst*> &tail,
+  SmallSetVector<Instruction*, 4> &new_calls, FunctionEscapeCache &cache)
+{
+  SmallVector<TrackedUse, 16> work;
+  VisitedValueSet visited;
+  StepBudget budget{0, MAX_CALLER_STEPS, false};
+  SlotReuseContext reuse_ctx{alloc, &dt, &tail, {}, {}};
+
+  if(!enqueueUses(alloc, PathTable::BASE_PTR_ID, cache.path_table, work,
+      visited, budget))
+    return false;
+
+  while(!work.empty())
+  {
+    if(!budget.consume())
+      return false;
+
+    TrackedUse item = work.pop_back_val();
+    const Use *use = item.use;
+    uint32_t path_id = item.path_id;
+    const PathKey &key = cache.path_table.get(path_id);
+    bool is_scalar = key.path.empty();
+    bool is_offset = key.is_offset;
+
+    auto *inst = dyn_cast<Instruction>(use->getUser());
+    if(inst == nullptr)
+      return false;
+
+    Value *value = use->get();
+
+    switch(inst->getOpcode())
+    {
+      case Instruction::Call:
+      case Instruction::Invoke:
+      {
+        auto &call = *cast<CallBase>(inst);
+        if(!handleTailCall(call, &tail))
+        {
+          printTransform(alloc, "captured allocation");
+          printTransform(inst, "captured here (call that has to be a jump)");
+          return false;
+        }
+
+        if(!call.isArgOperand(use))
+        {
+          printTransform(alloc, "captured allocation");
+          printTransform(inst, "captured here (non-arg call use)");
+          return false;
+        }
+
+        unsigned arg_i = call.getArgOperandNo(use);
+
+        if(is_scalar && isGcRootBorrow(call))
+        {
+          if(!isTraceOnlyBorrow(call, &tail, reuse_ctx.verified_frames,
+              budget))
+          {
+            printTransform(alloc, "captured allocation");
+            printTransform(inst, "captured here (non-trace borrow)");
+            return false;
+          }
+          break;
+        }
+
+        // The check before a struct field store or a Pointer store. If the
+        // object moved to the stack, the check would find no heap chunk for
+        // the address and would turn off collection during behaviors for the
+        // actor. The object stays on the heap whatever attributes the
+        // function has, so this test comes before the read-only test.
+        Function *callee = call.getCalledFunction();
+        if((callee != nullptr) &&
+          (callee->getName() == PONY_GC_NATIVE_STORE_NAME))
+        {
+          printTransform(alloc, "captured allocation");
+          printTransform(inst, "captured here (native store check)");
+          return false;
+        }
+
+        if(is_scalar)
+        {
+          if(!is_offset && call.onlyReadsMemory())
+          {
+            Type *type = inst->getType();
+
+            if(type->isVoidTy() ||
+              type->isFPOrFPVectorTy() ||
+              type->isIntOrIntVectorTy())
+            {
+              break;
+            }
+          }
+
+          if(!is_offset && (inst->getMetadata(PONY_MD_NEWCALL) != nullptr))
+            new_calls.insert(inst);
+
+          if(call.doesNotCapture(arg_i))
+            break;
+        }
+
+        if(!calleeDoesNotCaptureArg(callee, arg_i, path_id,
+            call.getFunctionType(), cache))
+        {
+          printTransform(alloc, "captured allocation");
+          printTransform(inst, "captured here (call arg)");
+          return false;
+        }
+        break;
+      }
+
+      case Instruction::Load:
+        if(!is_scalar)
+        {
+          printTransform(alloc, "captured allocation");
+          printTransform(inst, "captured here (load from aggregate)");
+          return false;
+        }
+        break;
+
+      case Instruction::ICmp:
+      {
+        if(!is_scalar || is_offset ||
+          !isLocationIndependentComparison(cast<ICmpInst>(inst), value))
+        {
+          printTransform(alloc, "captured allocation");
+          printTransform(inst, "captured here (comparison)");
+          return false;
+        }
+
+        break;
+      }
+
+      case Instruction::Store:
+      {
+        auto *si = cast<StoreInst>(inst);
+        if(use->getOperandNo() == 0)
+        {
+          if(!walkAllocaSlotStore(si, path_id, cache.path_table, work, visited,
+              budget, reuse_ctx.verified_frames, &reuse_ctx))
+            return false;
+        }
+        else if(use->getOperandNo() == si->getPointerOperandIndex())
+        {
+          if(!is_scalar)
+          {
+            printTransform(alloc, "captured allocation");
+            printTransform(inst, "captured here (store through aggregate)");
+            return false;
+          }
+        }
+        else
+        {
+          return false;
+        }
+        break;
+      }
+
+      case Instruction::InsertValue:
+      case Instruction::ExtractValue:
+      case Instruction::BitCast:
+      case Instruction::GetElementPtr:
+      case Instruction::PHI:
+      case Instruction::Select:
+      {
+        if(!reuse_ctx.not_reused.count(inst))
+        {
+          if(canBeReused(inst, alloc, dt))
+            return false;
+
+          reuse_ctx.not_reused.insert(inst);
+        }
+
+        if(!stepAggregateUse(use, path_id, cache.path_table, work, visited,
+            budget))
+        {
+          printTransform(alloc, "captured allocation");
+          printTransform(inst, "captured here (aggregate/pointer step)");
+          return false;
+        }
+        break;
+      }
+
+      default:
+      {
+        // KeepNativeStoreChecks keeps some calls to ponyint_gc_native_store
+        // until after this pass. The inliner can inline the others before it.
+        // Once the body of ponyint_gc_native_store
+        // (libponyrt/sched/scheduler.c) is inlined, that check leaves no call
+        // with that name, and only a use of the address as an integer
+        // (ptrtoint) keeps the object on the heap, because ptrtoint reaches
+        // this case. That body must keep such a use: the page map lookup is the
+        // one that must remain. A comparison of the address with null does not
+        // keep the object on the heap. Nor does a call there that takes the
+        // address, only reads memory and returns void, an integer, a bool or a
+        // float: it passes the read-only test in the Call case.
+        printTransform(alloc, "captured allocation");
+        printTransform(inst, "captured here (unknown)");
+        return false;
+      }
+    }
+  }
+
+  return true;
+}
+
+static bool runOnInstruction(IRBuilder<> &builder, Instruction *inst,
+  DominatorTree &dt, FunctionEscapeCache &cache)
+{
+  auto call_base = dyn_cast<CallBase>(inst);
+  if(!call_base)
+    return false;
+
+  CallBase &call = *call_base;
+  Function *fun = call.getCalledFunction();
+
+  if(fun == nullptr)
+    return false;
+
+  bool small = false;
+
+  // These names must match the definitions in actor.c. Those functions are
+  // `used`, so LLVM keeps the size argument that is read below. They carry
+  // PONY_NOINLINE so the CGSCC inliner preserves these call sites until
+  // HeapToStack has run; InlineRemainingAllocPass (inline_remaining_alloc.cc)
+  // strips the attribute and inlines whatever call sites remain afterward.
+  if(fun->getName().compare("pony_alloc") == 0)
+  {
+  }
+  else if((fun->getName().compare("pony_alloc_small") == 0) ||
+    (fun->getName().compare("pony_alloc_small_shared_start") == 0))
+  {
+    // Memory on the stack has no heap chunk, so a struct that starts with an
+    // embedded field and is allocated on the stack needs no shared-start bit.
+    small = true;
+  }
+  else
+  {
+    return false;
+  }
+
+  Value *size = call.getArgOperand(1);
+  ++NumHeapAlloc;
+  ConstantInt *int_size = dyn_cast_or_null<ConstantInt>(size);
+
+  if(int_size == nullptr)
+  {
+    printTransform(inst, "variable size allocation");
+    return false;
+  }
+
+  uint64_t alloc_size = int_size->getZExtValue();
+
+  if(small)
+  {
+    int_size = ConstantInt::get(builder.getInt64Ty(),
+      ((int64_t)1) << (alloc_size + HEAP_MINBITS));
+  }
+  else
+  {
+    if(alloc_size > 1024)
+    {
+      printTransform(inst, "large allocation");
+      return false;
+    }
+  }
+
+  SmallVector<CallInst*, 4> tail;
+  SmallSetVector<Instruction*, 4> new_calls;
+
+  if(!canStackAlloc(inst, dt, tail, new_calls, cache))
+    return false;
+
+  for(auto iter = tail.begin(), end = tail.end(); iter != end; ++iter)
+    (*iter)->setTailCall(false);
+
+  BasicBlock::iterator begin = call.getCaller()->getEntryBlock().begin();
+
+  // No lifetime markers. canStackAlloc lets a trace read this stack address
+  // through a slot that holds the address from an earlier run of the
+  // allocation. With markers around each run, that read would come after the
+  // earlier object's lifetime ended, and LLVM could give the memory to another
+  // slot.
+  const DataLayout &DL = inst->getModule()->getDataLayout();
+  AllocaInst *replace = new AllocaInst(builder.getInt8Ty(), 0, int_size,
+    inst->getPointerAlignment(DL), "", begin);
+
+  replace->setDebugLoc(inst->getDebugLoc());
+
+  inst->replaceAllUsesWith(replace);
+
+  auto invoke = dyn_cast<InvokeInst>(static_cast<Instruction*>(&call));
+  if(invoke)
+  {
+    UncondBrInst::Create(invoke->getNormalDest(), invoke->getIterator());
+    invoke->getUnwindDest()->removePredecessor(call.getParent());
+  }
+
+  inst->eraseFromParent();
+
+  for(auto new_call: new_calls)
+  {
+    InlineFunctionInfo ifi{};
+
+    auto new_call_base = dyn_cast<CallBase>(new_call);
+    if(new_call_base)
+    {
+      InlineFunction(*new_call_base, ifi);
+    }
+  }
+
+  printTransform(replace, "stack allocation");
+  --NumHeapAlloc;
+  ++NumStackAlloc;
+
+  return true;
+}
+
+PreservedAnalyses HeapToStack::run(LazyCallGraph::SCC &C,
+  CGSCCAnalysisManager &AM, LazyCallGraph &CG, CGSCCUpdateResult &UR)
+{
+  auto &FAM =
+    AM.getResult<FunctionAnalysisManagerCGSCCProxy>(C, CG).getManager();
+
+  bool changed = false;
+
+  SmallVector<Function*, 4> functions;
+  for(LazyCallGraph::Node &N : C)
+    functions.push_back(&N.getFunction());
+
+  for(Function *fp : functions)
+  {
+    if(fp->isDeclaration())
+      continue;
+
+    if(runOnFunction(*fp, FAM, CG, AM, UR))
+      changed = true;
+  }
+
+  return changed ? PreservedAnalyses::none() : PreservedAnalyses::all();
+}
+
+bool HeapToStack::runOnFunction(Function &f, FunctionAnalysisManager &FAM,
+  LazyCallGraph &CG, CGSCCAnalysisManager &AM, CGSCCUpdateResult &UR)
+{
+  bool changed = false;
+  bool restart;
+  FunctionEscapeCache cache;
+
+  do
+  {
+    restart = false;
+    DominatorTree &dt = FAM.getResult<DominatorTreeAnalysis>(f);
+    BasicBlock &entry = f.getEntryBlock();
+    IRBuilder<> builder(&entry, entry.begin());
+
+    for(auto block = f.begin(); block != f.end(); ++block)
+    {
+      for(auto iter = block->begin(); iter != block->end();)
+      {
+        Instruction *inst = &(*iter);
+
+        if(runOnInstruction(builder, inst, dt, cache))
+        {
+          changed = restart = true;
+          cache.callee_cache.clear();
+
+          FAM.invalidate(f, PreservedAnalyses::none());
+
+          auto *FN = CG.lookup(f);
+          if(FN)
+          {
+            auto *FC = CG.lookupSCC(*FN);
+            if(FC)
+            {
+              updateCGAndAnalysisManagerForCGSCCPass(
+                CG, *FC, *FN, AM, UR, FAM);
+            }
+          }
+
+          break;
+        }
+
+        ++iter;
+      }
+
+      if(restart)
+        break;
+    }
+  } while(restart);
+
+  return changed;
 }
 
 } // namespace pony

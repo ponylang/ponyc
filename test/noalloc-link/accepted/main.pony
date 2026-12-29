@@ -435,7 +435,10 @@ actor Main
       CrossFooCaller(n).string() + " " + CrossMainCaller(n).string())
     NeedsFFI(env.out)
     env.out.print("passed " + PassedCalls.take(n).string() + " " +
+      PassedCalls.take_noinline(n).string() + " " +
+      PassedCalls.mutate_noinline(n).string() + " " +
       PassedCalls.take_nested(n).string() + " " +
+      PassedCalls.take_nested_noinline(n).string() + " " +
       PassedCalls.give(n).string() + " " +
       PassedCalls.give_one(n).string() + " " +
       PassedCalls.give_one(n + 2).string() + " " +
