@@ -1802,85 +1802,45 @@ static bool branch_types_pass(pass_opt_t* opt, ast_t* control,
   return for_each_control_branch(opt, control, pass_branch_cb, &ctx);
 }
 
-typedef struct branch_unrecovered_ctx_t
-{
-  ast_t* target;
-  ast_t* outer;
-} branch_unrecovered_ctx_t;
-
-static bool branch_types_fit_unrecovered(pass_opt_t* opt, ast_t* control,
-  ast_t* target, ast_t* outer);
-
-// Whether `type`, the type of a leaf branch, fits `target` without
-// constructor recovery. Constructor recovery applies only when `type` is a
-// single TK_NOMINAL and `target` resolves to a single concrete capability.
-static bool leaf_fits_unrecovered(ast_t* target, ast_t* type, pass_opt_t* opt)
-{
-  if(ast_id(type) != TK_NOMINAL)
-    return true;
-
-  ast_t* resolved = newref_target_type(target, opt);
-
-  if(resolved == NULL)
-    return true;
-
-  bool ok = is_cap_sub_cap(type_cap(type), type_eph(type), type_cap(resolved),
-    type_eph(resolved));
-  ast_free_unattached(resolved);
-  return ok;
-}
-
-static bool fit_unrecovered_branch_cb(pass_opt_t* opt, ast_t* branch,
-  ast_t* narrowing_store, void* raw_ctx)
-{
-  if(branch_is_ignored(opt, branch))
-    return true;
-
-  branch_unrecovered_ctx_t* ctx = (branch_unrecovered_ctx_t*)raw_ctx;
-  ast_t* target = branch_target(ctx->target, narrowing_store, ctx->outer);
-  bool ok;
-  ast_t* inner = control_of_value(branch, opt);
-
-  if(inner != NULL)
-  {
-    ok = branch_types_fit_unrecovered(opt, inner, target, ctx->outer);
-  } else {
-    ast_t* value = branch_value(branch);
-    ast_t* type = (value != NULL) ? ast_type(value) : NULL;
-    ok = !is_typecheck_error(type) && leaf_fits_unrecovered(target, type, opt);
-  }
-
-  if(target != ctx->target)
-    ast_free_unattached(target);
-
-  return ok;
-}
-
-// Whether each non-jumping value-producing branch (and loop break value) of
-// `control` fits `target` without constructor recovery. `outer` is the
-// parameter of value_outer for `control`.
-static bool branch_types_fit_unrecovered(pass_opt_t* opt, ast_t* control,
-  ast_t* target, ast_t* outer)
-{
-  branch_unrecovered_ctx_t ctx = { target, value_outer(control, outer) };
-  return for_each_control_branch(opt, control, fit_unrecovered_branch_cb,
-    &ctx);
-}
-
 static ast_t* post_recovery_type(pass_opt_t* opt, ast_t* control,
   ast_t* target, bool* recovered_any);
 
-// Whether the type that `control` forms from its branches passes `check`. The
-// type that it has can be the declared type that the branches fit, which says
-// less about them.
+// Whether the branches of `control` form a valid type, and it passes `check`.
+// The type that `control` has can be the declared type instead, if only the
+// separate branches fit it.
 static bool own_type_passes(pass_opt_t* opt, ast_t* control,
   value_type_check_t check, ast_t* context)
 {
+  if(iftype_used_declared_target(control))
+    return false;
+
   bool recovered_any;
   ast_t* own = post_recovery_type(opt, control, NULL, &recovered_any);
-  bool ok = (own != NULL) && check(context, own, opt);
+  bool ok = (own != NULL) && control_type_members_ok(opt, control, own,
+    false) && check(context, own, opt);
   ast_free_unattached(own);
   return ok;
+}
+
+static bool argument_branch_safe_cb(pass_opt_t* opt, ast_t* branch,
+  ast_t* narrowing_store, void* raw_ctx)
+{
+  (void)narrowing_store;
+
+  if(branch_is_ignored(opt, branch))
+    return true;
+
+  // An elseif. Its branches belong to the same iftype, so their order can't
+  // decide which of them are joined.
+  if(ast_id(branch) == TK_IFTYPE_SET)
+    return for_each_control_branch(opt, branch, argument_branch_safe_cb,
+      raw_ctx);
+
+  branch_pass_ctx_t* ctx = (branch_pass_ctx_t*)raw_ctx;
+  ast_t* value = branch_value(branch);
+  ast_t* type = (value != NULL) ? ast_type(value) : NULL;
+  return !is_typecheck_error(type) &&
+    value_type_safe(opt, branch, type, false, ctx->check, ctx->context);
 }
 
 bool value_type_safe(pass_opt_t* opt, ast_t* value, ast_t* type,
@@ -1891,16 +1851,30 @@ bool value_type_safe(pass_opt_t* opt, ast_t* value, ast_t* type,
   if(control == NULL)
     return check(context, type, opt);
 
-  // If the branches of an argument can't combine into a type, `type` is the
-  // parameter's, which says nothing about the branches. Their union can leave
-  // one out, because a B ref and a B tag make a B tag.
-  if(check(context, type, opt) && (newref_recovered ||
-    (!iftype_used_declared_target(control) &&
-    branch_types_fit_unrecovered(opt, control, type, NULL) &&
-    own_type_passes(opt, control, check, context))))
-    return true;
+  if(newref_recovered)
+    return check(context, type, opt) ||
+      branch_types_pass(opt, control, check, context);
 
-  return branch_types_pass(opt, control, check, context);
+  // The union of the branches can pass when a branch doesn't, because a B ref
+  // and a B tag make a B tag. That's fine if the parameter gets the value as
+  // that type. But an iftype can fit with another target for each branch
+  // (branch_target), and the parameter can then get the B ref as one. In that
+  // case, its type is the parameter's, or it has the flag because the members
+  // of the receiver's union take types that can't be combined.
+  if(ast_id(control) == TK_IFTYPE_SET)
+  {
+    if(!ast_checkflag(control, AST_FLAG_IFTYPE_TAKEN_BRANCH) &&
+      check(context, type, opt) &&
+      own_type_passes(opt, control, check, context))
+      return true;
+
+    branch_pass_ctx_t ctx = { check, context };
+    return for_each_control_branch(opt, control, argument_branch_safe_cb,
+      &ctx);
+  }
+
+  return own_type_passes(opt, control, check, context) ||
+    branch_types_pass(opt, control, check, context);
 }
 
 void control_narrow_by_enclosing_iftypes(ast_t* type, ast_t* from, ast_t* stop)

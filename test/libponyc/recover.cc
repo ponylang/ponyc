@@ -5261,9 +5261,8 @@ TEST_F(RecoverTest, CantAutoRecover_IsoReceiverCallWithRecoveredBranch)
   TearDown();
   SetUp();
 
-  // Positive control for `value_type_safe` `branch_types_pass` fallback: a
-  // struct-union `if` retypes to `S iso`, so `branch_types_fit_unrecovered` is
-  // false for `S.make_trn()`, but `S trn^` is still safe for a `trn` receiver.
+  // The branches can't form a type, because S is a struct. But each of them is
+  // safe for a trn receiver.
   const char* src14 =
     "struct S\n"
     "  new trn make_trn() => None\n"
@@ -5279,6 +5278,130 @@ TEST_F(RecoverTest, CantAutoRecover_IsoReceiverCallWithRecoveredBranch)
     "    P.f(consume h, true, S.make_iso())";
 
   TEST_COMPILE_IR(src14);
+}
+
+// The type that counts is the one that the branches form, not the parameter's,
+// even if only the separate branches fit the parameter.
+TEST_F(RecoverTest, AutoRecover_ArgumentThatFitsByItsBranches)
+{
+  const char* split = "iftype A <: Foo ref then r elseif A <: Foo tag then t "
+    "else error end";
+
+  const struct { const char* call; std::string arg; bool ok; } cases[] =
+  {
+    {"h.take[A]", "iftype A <: Foo tag then t else error end", true},
+    {"h.take[A]", "iftype A <: Foo tag then (if c then t else t end) "
+      "else error end", true},
+
+    // This is a Foo tag, because a Foo ref is one.
+    {"h.take[A]", "iftype A <: Foo tag then (if c then r else t end) "
+      "else error end", true},
+    {"h.take[A]", "iftype A <: Foo tag then match c | true => r else t end "
+      "else error end", true},
+    {"h.take[A]", "iftype A <: Foo tag then (iftype B <: U8 then r else t end) "
+      "else error end", true},
+    {"h.take_tag", "iftype A <: Foo ref then r else t end", true},
+
+    {"h.take[A]", "iftype A <: Foo ref then r else error end", false},
+    {"h.take[A]", "iftype A <: Foo ref then Foo else error end", false},
+    {"h.take[A]", "iftype A <: Foo ref then (if c then Foo else r end) "
+      "else error end", false},
+
+    // Each branch fits another type. If A is Foo ref, take gets a Foo ref.
+    {"h.take[A]", split, false},
+    {"h.take[A]", std::string("(None; ") + split + ")", false},
+    {"h.take[A]", std::string("iftype B <: U8 then (") + split + ") "
+      "else error end", false},
+    {"h.take[A]", "iftype A <: Foo ref then Foo elseif A <: Foo tag then t "
+      "else error end", false},
+    {"h.take[A]", "iftype A <: Foo ref then (if c then r else r end) "
+      "elseif A <: Foo tag then t else error end", false},
+    {"h.take[A]", "iftype A <: Foo tag then t elseif A <: Foo ref then r "
+      "else error end", false},
+    {"h.take_pair[A]", "iftype A <: Foo ref then (r, consume i) "
+      "elseif A <: Foo tag then (t, i) else error end", false},
+    {"h.take_pair[A]", "iftype A <: Foo tag then (t, i) else error end", true},
+    {"w.take[A]", split, false},
+    {"u.take[A]", split, false},
+    {"h.>take[A]", split, false},
+
+    // The parameters of H and J don't combine into one type.
+    {"q.take[A]", "iftype A <: Foo tag then (if c then r else t end) "
+      "else error end", true},
+    {"q.take[A]", split, false},
+    {"q.>take[A]", split, false},
+    {"q.take[A]", std::string("iftype B <: U8 then (") + split + ") "
+      "else error end", false}
+  };
+
+  for(const auto& c : cases)
+  {
+    std::string src =
+      "class Foo\n"
+      "  new ref create() => None\n"
+      "class Bar\n"
+      "class H\n"
+      "  fun ref take[A: Any #any](x: (A | Bar ref)) => None\n"
+      "  fun ref take_tag(x: Foo tag) => None\n"
+      "  fun ref take_pair[A: Any #any](\n"
+      "    x: ((Foo tag, Foo iso) | (A, Foo tag))) => None\n"
+      "class I\n"
+      "  fun ref take[A: Any #any](x: (A | Bar ref)) => None\n"
+      "class J\n"
+      "  fun ref take[A: Any #any](x: Foo tag) => None\n"
+      "primitive P\n"
+      "  fun f[A: Any #any, B: Any #any](h: H iso, w: H trn,\n"
+      "    u: (H iso | I iso), q: (H iso | J iso), c: Bool, r: Foo ref,\n"
+      "    t: Foo tag, i: Foo iso) ?\n"
+      "  =>\n"
+      "    " + std::string(c.call) + "(" + c.arg + ")\n"
+      "    error\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+
+    if(c.ok)
+    {
+      TEST_COMPILE(src.c_str());
+    } else {
+      TEST_ERRORS_1(src.c_str(),
+        "receiver type is not a subtype of target type");
+    }
+  }
+
+  // The same for a constructor whose result has to recover.
+  TearDown();
+  SetUp();
+  std::string src =
+    "class Foo\n"
+    "class Holder[A: Any #any]\n"
+    "  new ref create(x: A) => None\n"
+    "primitive P\n"
+    "  fun f[A: Any #any](r: Foo ref, t: Foo tag) ? =>\n"
+    "    let h: Holder[A] iso = Holder[A](" + std::string(split) + ")\n"
+    "    error\n";
+  TEST_ERRORS_1(src.c_str(), "right side must be a subtype of left side");
+
+  // The same for a receiver from outside a recover expression. The object that
+  // the recover returns can't get into it.
+  TearDown();
+  SetUp();
+  src =
+    "class Foo\n"
+    "class Bar\n"
+    "class H\n"
+    "  fun ref take[A: Any #any](x: (A | Bar ref)) => None\n"
+    "class J\n"
+    "  fun ref take[A: Any #any](x: Foo tag) => None\n"
+    "primitive P\n"
+    "  fun f[A: Any #any](q: (H ref | J ref), t: Foo tag): Foo iso^ ? =>\n"
+    "    recover\n"
+    "      let r: Foo ref = Foo\n"
+    "      q.take[A](" + std::string(split) + ")\n"
+    "      r\n"
+    "    end\n";
+  TEST_ERRORS_1(src.c_str(), "can't call method on non-sendable object inside "
+    "of a recover expression");
 }
 
 TEST_F(RecoverTest, CantAutoRecover_TryThenAliasesControlFlowBranches)

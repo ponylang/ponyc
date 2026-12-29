@@ -721,7 +721,13 @@ TEST_F(NamedArgsTest, ArgumentThatRulesOutRecovery)
       {m1.c_str(), by_ref, "x.f(where a = 1, b = 2, n = n)", NULL},
       {m1.c_str(), by_ref, "x.f(where n = n, b = 1, a = 2)", NULL},
       {m1.c_str(), by_ref, "x.>f(where a = 1, b = 2, n = n)", NULL},
+      {m1.c_str(), by_ref, "x.f(where a = 1, b = 2, n = (None; n))", NULL},
+      {m1.c_str(), by_ref,
+        "x.f(where a = 1, b = 2, n = match b | true => n else v end)", NULL},
       // These arguments don't rule it out.
+      {m1.c_str(), by_ref,
+        "x.f(where a = 1, b = 2, n = match b | true => v else v end)",
+        disagree},
       {m1.c_str(), by_ref, "x.f(where a = 1, b = 2, n = v)", disagree},
       {m1.c_str(), by_ref, "x.f(where a = 1, b = 2, n = recover Note end)",
         disagree}
@@ -730,7 +736,8 @@ TEST_F(NamedArgsTest, ArgumentThatRulesOutRecovery)
     for(const named_arg_case_t& c : cases)
     {
       DO(check_both(c, decls,
-        "fun apply(x: ($A & $B), n: Note ref, v: Note val) => $C", r.cap));
+        "fun apply(x: ($A & $B), n: Note ref, v: Note val, b: Bool) => $C",
+        r.cap));
     }
   }
 

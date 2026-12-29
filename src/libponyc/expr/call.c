@@ -1128,11 +1128,13 @@ static bool methods_agree_on_count(pass_opt_t* opt, ast_t* call,
 }
 
 // Whether `arg` has a type that args_type_safe can rely on without depending on
-// which parameter `arg` is checked against.
+// which parameter `arg` is checked against. An iftype whose branches don't form
+// a valid type has only the parameter's.
 static bool arg_has_own_type(pass_opt_t* opt, ast_t* arg)
 {
   return (ast_type(arg) != NULL) &&
-    ast_has_annotation(arg, OWN_TYPE_ANNOTATION, opt->strtab);
+    ast_has_annotation(arg, OWN_TYPE_ANNOTATION, opt->strtab) &&
+    !iftype_used_declared_target(arg);
 }
 
 typedef enum arg_fit_t
@@ -6285,17 +6287,50 @@ static ast_result_t constructor_path_infer(pass_opt_t* opt, ast_t* ast,
   return AST_OK;
 }
 
+static bool has_own_type(pass_opt_t* opt, ast_t* expr);
+
+static bool branch_has_own_type(pass_opt_t* opt, ast_t* branch,
+  ast_t* narrowing_store, void* ctx)
+{
+  (void)narrowing_store;
+  (void)ctx;
+
+  return ast_checkflag(branch, AST_FLAG_JUMPS_AWAY) ||
+    has_own_type(opt, branch);
+}
+
+// has_own_type for the receiver of a call or of an element read. Only the array
+// in `[...].values()` gets a type from the parameter there.
+static bool receiver_has_own_type(pass_opt_t* opt, ast_t* expr)
+{
+  switch(ast_id(expr))
+  {
+    case TK_ARRAY:
+      return !is_receiver_of_values(expr);
+
+    case TK_TUPLE:
+    case TK_LAMBDA:
+    case TK_BARELAMBDA:
+      return true;
+
+    case TK_SEQ:
+      return receiver_has_own_type(opt, ast_childlast(expr));
+
+    default:
+      return has_own_type(opt, expr);
+  }
+}
+
 // Whether `expr`, an expression without a type yet, gets a type that
 // args_type_safe can rely on without depending on the parameter that its
 // context expects. False when that isn't certain. An expression that uses
-// antecedent_type (pass/expr.c), or that control_retype_to_fit can change,
-// can't be here, except an `if`. If the `if` has struct branches whose
-// constructor calls are recovered for the type of the parameter
-// (control_value_type_ok), args_type_safe checks its branches without
-// constructor recovery (newref_recovered = false). With any other expression
-// whose type depends on the parameter, a named argument can go to the wrong
-// parameter without an error.
-static bool has_own_type(ast_t* expr)
+// antecedent_type (pass/expr.c) can't be here, except a control-flow
+// expression. Its type can depend on the parameter (control_value_type_ok,
+// control_retype_to_fit), but args_type_safe checks the type that its branches
+// form without the parameter (newref_recovered = false). With any other
+// expression whose type depends on the parameter, a named argument can go to
+// the wrong parameter without an error.
+static bool has_own_type(pass_opt_t* opt, ast_t* expr)
 {
   switch(ast_id(expr))
   {
@@ -6307,6 +6342,10 @@ static bool has_own_type(ast_t* expr)
     case TK_STRING:
     case TK_TRUE:
     case TK_FALSE:
+    case TK_AS:
+    case TK_ASSIGN:
+    case TK_FFICALL:
+    case TK_OBJECT:
       return true;
 
     // The arguments of a call don't matter: only the parameters of the method
@@ -6315,18 +6354,25 @@ static bool has_own_type(ast_t* expr)
     case TK_DOT:
     case TK_CHAIN:
     case TK_QUALIFY:
-      return has_own_type(ast_child(expr));
+      return receiver_has_own_type(opt, ast_child(expr));
 
     case TK_CONSUME:
     case TK_RECOVER:
-      return has_own_type(ast_childidx(expr, 1));
+      return has_own_type(opt, ast_childidx(expr, 1));
 
     case TK_SEQ:
-      return (ast_childcount(expr) == 1) && has_own_type(ast_child(expr));
+      return has_own_type(opt, ast_childlast(expr));
 
     case TK_IF:
-      return has_own_type(ast_childidx(expr, 1)) &&
-        has_own_type(ast_childidx(expr, 2));
+    case TK_IFDEF:
+    case TK_IFTYPE_SET:
+    case TK_MATCH:
+    case TK_TRY:
+    case TK_TRY_NO_CHECK:
+    case TK_DISPOSING_BLOCK:
+    case TK_WHILE:
+    case TK_REPEAT:
+      return for_each_control_branch(opt, expr, branch_has_own_type, NULL);
 
     default:
       return false;
@@ -6335,7 +6381,7 @@ static bool has_own_type(ast_t* expr)
 
 static void mark_own_type(pass_opt_t* opt, ast_t* arg)
 {
-  if(has_own_type(arg) &&
+  if(has_own_type(opt, arg) &&
     !ast_has_annotation(arg, OWN_TYPE_ANNOTATION, opt->strtab))
     ast_add_internal_annotation(arg, OWN_TYPE_ANNOTATION, opt->strtab);
 }
