@@ -18915,3 +18915,204 @@ TEST_F(LambdaTest, ArgumentForACapabilitySet)
     TEST_COMPILE(src.c_str());
   }
 }
+
+
+TEST_F(LambdaTest, WrittenThisTypeInBoxLambdaInsideNonBoxContextsCompiles)
+{
+  // A regular `box` (or unwritten-cap) lambda's own `apply` method is `box`,
+  // so written `this->` inside the lambda binds to the lambda's receiver even
+  // when the lambda is written in a non-`box` method, constructor, behaviour,
+  // or field initialiser.
+  const char* src =
+    "class S\n"
+    "interface H\n"
+    "  fun box apply(a: this->S ref): this->S ref\n"
+    "class C\n"
+    "  let h: H box = {(a: this->S ref): this->S ref => a}\n"
+    "  let h_box: H box =\n"
+    "    {box(a: this->S ref): this->S ref => a}\n"
+    "  new create() =>\n"
+    "    let g = {(x: this->S ref): this->S ref => x}\n"
+    "    g(S)\n"
+    "  fun ref f_ref() =>\n"
+    "    let g = {(x: this->S ref): this->S ref => x}\n"
+    "    g(S)\n"
+    "  fun val f_val() =>\n"
+    "    let g = {box(x: this->S ref): this->S ref => x}\n"
+    "    g(S)\n"
+    "  fun iso f_iso() =>\n"
+    "    let g = {(x: this->S ref): this->S ref => x}\n"
+    "    g(S)\n"
+    "  fun trn f_trn() =>\n"
+    "    let g = {(x: this->S ref): this->S ref => x}\n"
+    "    g(S)\n"
+    "  fun tag f_tag() =>\n"
+    "    let g = {(x: this->S ref): this->S ref => x}\n"
+    "    g(S)\n"
+    "actor A\n"
+    "  be run() =>\n"
+    "    let g = {(x: this->S ref): this->S ref => x}\n"
+    "    g(S)\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let c = C\n"
+    "    c.h(S)\n"
+    "    c.h_box(S)\n"
+    "    c.f_ref()\n"
+    "    A.run()\n";
+
+  DO(test_compile(src, "ir"));
+}
+
+
+TEST_F(LambdaTest, WrittenThisTypeInLambdaNegativeAndInferredControls)
+{
+  // Written `this->` is rejected in an explicit non-`box` lambda, bare lambda,
+  // capture type, object-literal non-`box` method or field type inside a `box`
+  // lambda, and unwritten-cap lambda inferred as non-`box`.
+  const struct
+  {
+    const char* name;
+    const char* src;
+    const char* err;
+  } cases[] = {
+    {"explicit_ref_lambda_in_box",
+      "class C\n"
+      "  fun box f() =>\n"
+      "    let g = {ref(x: this->String ref): USize => x.size()}\n",
+      "can only use 'this' for a viewpoint in a box function"},
+    {"explicit_ref_lambda_in_field_init",
+      "class C\n"
+      "  let h: {ref(String ref): USize} ref =\n"
+      "    {ref(a: this->String ref): USize => a.size()}\n",
+      "can only use 'this' for a viewpoint in a box function"},
+    {"bare_lambda_in_field_init",
+      "class C\n"
+      "  let h: @{(String box)} = @{(a: this->String ref) => None}\n",
+      "can't use 'this' for a viewpoint in a bare lambda"},
+    {"capture_type_in_field_init",
+      "class C\n"
+      "  let h: {()} = {()(x: this->String ref = String) => None}\n",
+      "can only use 'this' for a viewpoint in a method"},
+    {"capture_type_in_fun_ref",
+      "class C\n"
+      "  fun ref f() =>\n"
+      "    let g = {()(x: this->String ref = String) => None}\n",
+      "can only use 'this' for a viewpoint in a box function"},
+    {"object_fun_ref_inside_box_lambda",
+      "class C\n"
+      "  fun ref f() =>\n"
+      "    let g = {() =>\n"
+      "      object\n"
+      "        fun ref m(x: this->String ref) => None\n"
+      "      end\n"
+      "    }\n",
+      "can only use 'this' for a viewpoint in a box function"},
+    {"object_field_type_inside_box_lambda",
+      "class C\n"
+      "  fun ref f() =>\n"
+      "    let g = {() =>\n"
+      "      object\n"
+      "        let x: this->String ref = String\n"
+      "      end\n"
+      "    }\n",
+      "can't use 'this' for a viewpoint in the type of a field"},
+    {"inferred_ref_lambda_param",
+      "interface I\n"
+      "  fun ref apply(x: String ref): String ref\n"
+      "class C\n"
+      "  fun ref f() =>\n"
+      "    let g: I ref = {(x: this->String ref): String ref => x}\n",
+      "can only use 'this' for a viewpoint in a box function"},
+    {"inferred_ref_lambda_ret_type",
+      "interface I\n"
+      "  fun ref apply(x: String ref): String ref\n"
+      "class C\n"
+      "  fun ref f() =>\n"
+      "    let g: I ref = {(x: String ref): this->String ref => x}\n",
+      "can only use 'this' for a viewpoint in a box function"},
+    {"inferred_ref_lambda_tparam_default",
+      "interface I\n"
+      "  fun ref apply[A: Any #read = String ref](x: A)\n"
+      "class C\n"
+      "  fun ref f() =>\n"
+      "    let g: I ref = {[A: Any #read = this->String ref](x: A) => None}\n",
+      "can only use 'this' for a viewpoint in a box function"},
+    {"inferred_ref_lambda_nested_capture_value",
+      "interface I\n"
+      "  fun ref apply(s: String ref)\n"
+      "class C\n"
+      "  fun ref f() =>\n"
+      "    let g: I ref = {(s: String ref) =>\n"
+      "      let h = {()(x = (let a: this->String ref = s; a)) => None}\n"
+      "      None\n"
+      "    }\n",
+      "can only use 'this' for a viewpoint in a box function"},
+    {"inferred_ref_lambda_object_field_init",
+      "interface I\n"
+      "  fun ref apply(s: String ref)\n"
+      "class C\n"
+      "  fun ref f() =>\n"
+      "    let g: I ref = {(s: String ref) =>\n"
+      "      object\n"
+      "        let x: String box = (let a: this->String ref = s; a)\n"
+      "      end\n"
+      "      None\n"
+      "    }\n",
+      "can only use 'this' for a viewpoint in a box function"},
+  };
+
+  for(const auto& tc : cases)
+  {
+    SCOPED_TRACE(tc.name);
+    TearDown();
+    SetUp();
+    TEST_ERRORS_1(tc.src, tc.err);
+  }
+
+  // Positive controls: an unwritten-cap lambda inferred as `ref` compiles when
+  // inheriting an `AST_FLAG_ENCLOSING_THIS` parameter type from an enclosing
+  // `fun box`, or when containing a nested `box` lambda or `object` `fun box`
+  // with its own `this->`.
+  {
+    TearDown();
+    SetUp();
+    const char* ok_src =
+      "interface I\n"
+      "  fun ref apply()\n"
+      "class C\n"
+      "  fun box f() =>\n"
+      "    let g: {ref(this->String ref): this->String ref} ref = {(x) => x}\n"
+      "  fun ref g_nested() =>\n"
+      "    let l: I ref = {() =>\n"
+      "      let h = {(x: this->String ref): this->String ref => x}\n"
+      "      h(String)\n"
+      "      let o = object\n"
+      "        fun box m(x: this->String ref): this->String ref => x\n"
+      "      end\n"
+      "      o.m(String)\n"
+      "      None\n"
+      "    }\n";
+
+    TEST_COMPILE(ok_src);
+  }
+}
+
+
+TEST_F(LambdaTest, PartialApplicationDefaultArgWithThisViewpointCompiles)
+{
+  // Regression test for ponylang/ponyc#8582: partially applying a method whose
+  // default argument is a lambda typed with `this->` compiles.
+  const char* src =
+    "class S\n"
+    "class C\n"
+    "  fun m(k: U8,\n"
+    "    f: {(this->S ref): this->S ref} box = {(s) => s}): U8\n"
+    "  =>\n"
+    "    k\n"
+    "  fun h(): U8 =>\n"
+    "    let g = this~m()\n"
+    "    g(1)\n";
+
+  TEST_COMPILE(src);
+}

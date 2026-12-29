@@ -1421,6 +1421,48 @@ static void free_fun_defs(astlist_t* fun_defs)
 }
 
 
+static bool check_non_box_lambda_thistype(pass_opt_t* opt, ast_t* ast)
+{
+  if(ast == NULL)
+    return true;
+
+  switch(ast_id(ast))
+  {
+    case TK_THISTYPE:
+      if(!ast_checkflag(ast, AST_FLAG_ENCLOSING_THIS))
+      {
+        ast_error(opt->check.errors, ast,
+          "can only use 'this' for a viewpoint in a box function");
+        return false;
+      }
+      return true;
+
+    case TK_LAMBDA:
+      // Capture values and `_` capture types evaluate in the enclosing lambda.
+      return check_non_box_lambda_thistype(opt, ast_childidx(ast, 4));
+
+    case TK_BARELAMBDA:
+    case TK_FUN:
+    case TK_NEW:
+    case TK_BE:
+      return true;
+
+    default:
+      break;
+  }
+
+  bool ok = true;
+
+  for(ast_t* child = ast_child(ast); child != NULL; child = ast_sibling(child))
+  {
+    if(!check_non_box_lambda_thistype(opt, child))
+      ok = false;
+  }
+
+  return ok;
+}
+
+
 static token_id lambda_effective_cap(pass_opt_t* opt, ast_t* lambda);
 
 
@@ -1612,6 +1654,8 @@ bool expr_lambda(pass_opt_t* opt, ast_t** astp)
     possible_obj_caps = new_obj_caps;
   }
 
+  bool had_receiver_cap = (ast_id(receiver_cap) != TK_NONE);
+
   if(astlist_length(possible_fun_defs) == 1)
   {
     ast_t* fun_def = astlist_data(possible_fun_defs);
@@ -1736,6 +1780,24 @@ bool expr_lambda(pass_opt_t* opt, ast_t** astp)
   }
 
   free_fun_defs(possible_fun_defs);
+
+  // An omitted lambda receiver capability was allowed past pass_syntax as
+  // potentially box; if the inferred capability is not box, reject any
+  // written `this->` that belongs to this lambda.
+  if(!had_receiver_cap && (ast_id(receiver_cap) != TK_BOX) &&
+    (ast_id(receiver_cap) != TK_NONE))
+  {
+    bool ok = check_non_box_lambda_thistype(opt, t_params);
+    ok = check_non_box_lambda_thistype(opt, params) && ok;
+    ok = check_non_box_lambda_thistype(opt, ret_type) && ok;
+    ok = check_non_box_lambda_thistype(opt, body) && ok;
+
+    if(!ok)
+    {
+      ast_free_unattached(annotation);
+      return false;
+    }
+  }
 
   bool bare = ast_id(ast) == TK_BARELAMBDA;
   ast_t* members = ast_from(ast, TK_MEMBERS);
