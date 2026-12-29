@@ -500,17 +500,17 @@ bool viewpoint_in_typeargs(ast_t* type);
  * On that deferred path (and when unfolding either side hits a recursive-alias
  * cycle), `viewpoint_reduce` still normalizes left sides without unfolding
  * deferred right sides. A left side normalizes to a single capability when all
- * of its members resolve after aliasing to the same readable non-ephemeral
- * capability. Those members may be bare readable capabilities, nominal types,
- * type aliases, or viewpoints that open, reduce to a nominal type, or are
- * unmodified viewpoints onto a `ref` type (`L->R ref`). For an arrow that is
- * not a recorded-steps viewpoint (`viewpoint_recorded_type(arrow) == NULL`),
- * `viewpoint_reduce` strips leading unmodified viewpoints whose left side is
- * `ref`, normalizes to `ref`, or has declared capability `ref`. It then
- * reduces newly exposed inner viewpoints, keeping recursive recorded-steps
- * viewpoints deferred. When an outer viewpoint remains, inner viewpoints on
- * its right side get the same left-side normalization and unmodified `ref`
- * stripping.
+ * of its members resolve after aliasing to the same readable concrete
+ * capability (including `iso^` and `trn^`). Those members may be bare readable
+ * capabilities, nominal types, type aliases, or viewpoints that open, reduce to
+ * a nominal type, or are unmodified viewpoints onto a `ref` type (`L->R ref`).
+ * For an arrow that is not a recorded-steps viewpoint
+ * (`viewpoint_recorded_type(arrow) == NULL`), `viewpoint_reduce` strips leading
+ * unmodified viewpoints whose left side is `ref`, normalizes to `ref`, or has
+ * declared capability `ref`. It then reduces newly exposed inner viewpoints,
+ * keeping recursive recorded-steps viewpoints deferred. When an outer viewpoint
+ * remains, inner viewpoints on its right side get the same left-side
+ * normalization and unmodified `ref` stripping.
  *
  * Only a type argument can have such a viewpoint. Code that uses one as the
  * type of a value opens the viewpoints in it with viewpoint_open_members. Code

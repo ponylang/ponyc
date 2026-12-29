@@ -1357,7 +1357,8 @@ static bool guard_possible_caps_rec(ast_t* type, token_id* caps,
     case TK_VAL:
     case TK_BOX:
     case TK_TAG:
-      return add_cap_pair(ast_id(type), TK_NONE, caps, ephs, count);
+      return add_cap_pair(ast_id(type), ast_bare_cap_eph(type), caps, ephs,
+        count);
 
     case TK_THISTYPE:
     {
@@ -14407,6 +14408,11 @@ static guard_rel_t guard_types_agree_rec(ast_t* a, ast_t* b,
     // An absent type.
     case TK_NONE:
       return GUARD_REL_YES;
+
+    case TK_ISO:
+    case TK_TRN:
+      return (ast_bare_cap_eph(a) == ast_bare_cap_eph(b)) ?
+        GUARD_REL_YES : GUARD_REL_NO;
 
     default:
       // `this` or a capability as the left side of an arrow.

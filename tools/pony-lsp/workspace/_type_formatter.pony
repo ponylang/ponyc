@@ -188,11 +188,8 @@ primitive _TypeFormatter
       // Arrow type: left->right
       try
         let left_node = type_node(0)?
-        let cap = extract_capability(left_node.id())
         let left =
-          if cap.size() > 0 then
-            cap
-          elseif left_node.id() == TokenIds.tk_arrow() then
+          if left_node.id() == TokenIds.tk_arrow() then
             // `->` is right-associative, so a viewpoint on the left needs them.
             "(" + extract_type(left_node) + ")"
           else
@@ -205,8 +202,13 @@ primitive _TypeFormatter
       end
     | TokenIds.tk_thistype() => "this"
     else
-      // For other type node types
-      TokenIds.string(node_id)
+      let cap = extract_capability(node_id)
+      if cap.size() > 0 then
+        cap + _extract_ephemeral(type_node, 0)
+      else
+        // For other type node types
+        TokenIds.string(node_id)
+      end
     end
 
   fun _with_modifiers(arrow: AST box, text: String): String =>

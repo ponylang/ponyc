@@ -40,8 +40,8 @@ primitive _TypeExtractor
         {(types) => DocTuple(types) })
     | ast.TokenIds.tk_arrow() => _arrow(type_ast, module_map)
     | ast.TokenIds.tk_thistype() => DocThis
-    | ast.TokenIds.tk_iso() => DocCapability(type_ast.get_print())
-    | ast.TokenIds.tk_trn() => DocCapability(type_ast.get_print())
+    | ast.TokenIds.tk_iso() => _bare_capability(type_ast)
+    | ast.TokenIds.tk_trn() => _bare_capability(type_ast)
     | ast.TokenIds.tk_ref() => DocCapability(type_ast.get_print())
     | ast.TokenIds.tk_val() => DocCapability(type_ast.get_print())
     | ast.TokenIds.tk_box() => DocCapability(type_ast.get_print())
@@ -53,6 +53,15 @@ primitive _TypeExtractor
       _Unreachable()
       DocCapability("unknown")
     end
+
+  fun _bare_capability(type_ast: ast.AST box): DocCapability =>
+    let eph =
+      try
+        if type_ast(0)?.id() == ast.TokenIds.tk_ephemeral() then "^" else "" end
+      else
+        ""
+      end
+    DocCapability(type_ast.get_print() + eph)
 
   fun _capability_set(type_ast: ast.AST box): DocCapability =>
     """

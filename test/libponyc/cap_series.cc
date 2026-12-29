@@ -4634,7 +4634,7 @@ TEST_F(CapSeriesTest, TrailingViewPredicatesChainAndMatchSoundness)
       {"tv_share", TK_VAL, TK_CAP_SHARE, TK_NONE, TK_NONE, false, TK_VAL,
         false},
       {"tv_iso_a", TK_ISO, TK_ISO, TK_NONE, TK_NONE, true, TK_NOMINAL, false},
-      {"tv_iso_e", TK_ISO, TK_ISO, TK_EPHEMERAL, TK_NONE, false, TK_NOMINAL,
+      {"tv_iso_e", TK_ISO, TK_ISO, TK_EPHEMERAL, TK_NONE, false, TK_ISO,
         false},
       {"tv_multi", TK_BOX, TK_CAP_READ, TK_NONE, TK_NONE, false, TK_NOMINAL,
         true},

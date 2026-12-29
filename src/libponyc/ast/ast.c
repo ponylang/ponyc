@@ -698,6 +698,44 @@ ast_t* ast_from_float(ast_t* ast, double value)
   return new_ast;
 }
 
+token_id ast_bare_cap_eph(ast_t* ast)
+{
+  pony_assert(ast != NULL);
+  token_id id = ast_id(ast);
+  pony_assert(
+    (id == TK_ISO) || (id == TK_TRN) || (id == TK_REF) ||
+    (id == TK_VAL) || (id == TK_BOX) || (id == TK_TAG));
+
+  ast_t* child = ast_child(ast);
+
+  if(child == NULL)
+    return TK_NONE;
+
+  pony_assert((id == TK_ISO) || (id == TK_TRN));
+  pony_assert(ast_id(child) == TK_EPHEMERAL);
+  pony_assert(ast_sibling(child) == NULL);
+  return TK_EPHEMERAL;
+}
+
+ast_t* ast_from_bare_cap(ast_t* pos, token_id cap, token_id eph)
+{
+  pony_assert(pos != NULL);
+  pony_assert(
+    (cap == TK_ISO) || (cap == TK_TRN) || (cap == TK_REF) ||
+    (cap == TK_VAL) || (cap == TK_BOX) || (cap == TK_TAG));
+  pony_assert((eph == TK_NONE) || (eph == TK_EPHEMERAL));
+
+  ast_t* node = ast_from(pos, cap);
+
+  if(eph == TK_EPHEMERAL)
+  {
+    pony_assert((cap == TK_ISO) || (cap == TK_TRN));
+    ast_append(node, ast_from(pos, TK_EPHEMERAL));
+  }
+
+  return node;
+}
+
 ast_t* ast_dup(ast_t* ast)
 {
   return duplicate(NULL, ast, true);
@@ -2806,6 +2844,13 @@ static void print_type(printbuf_t* buffer, ast_t* type, bool print_cap)
       break;
 
     case TK_NONE:
+      break;
+
+    case TK_ISO:
+    case TK_TRN:
+      printbuf(buffer, "%s", token_print(type->t));
+      if(ast_bare_cap_eph(type) == TK_EPHEMERAL)
+        printbuf(buffer, "^");
       break;
 
     default:

@@ -219,3 +219,39 @@ class \nodoc\ _TestCapabilitySetInMarkdown is UnitTest
       doc.TypeRenderer.render(alone, doc.MkDocsLinkFormat, false, false))
     h.assert_eq[String](
       "#any*", doc.TypeRenderer.render(alone, None, false, false))
+
+class \nodoc\ _TestBareEphemeralViewpointOrigins is UnitTest
+  """
+  Normalized bare `iso^` and `trn^` viewpoint origins keep their `^` in the
+  extracted documentation.
+  """
+  fun name(): String => "Extractor/bare-ephemeral-viewpoint-origins"
+
+  fun apply(h: TestHelper) =>
+    let source =
+      """
+      class _Origin
+      trait _Base[L: _Origin #read, A: Any #any*]
+        fun view(x: L^->A) => None
+      class C[A: Any #any*] is _Base[_Origin iso, A]
+      class D[A: Any #any*] is _Base[_Origin trn, A]
+      """
+    try
+      let program = _DefaultValueTestHelper._compile(h, source)?
+      let docs = doc.Extractor(program, false)
+      for (entity_name, expected) in
+        [ as (String, String):
+          ("C", "iso^->A")
+          ("D", "trn^->A")
+        ].values()
+      do
+        let entity = _FindDocs.entity(docs, entity_name)?
+        let param = _FindDocs.function(entity, "view")?.params(0)?
+        h.assert_eq[String](
+          expected,
+          doc.TypeRenderer.render(param.param_type, None, false, false),
+          entity_name)
+      end
+    else
+      h.fail("extraction failed")
+    end

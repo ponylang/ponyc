@@ -438,8 +438,31 @@ static bool type_visit_contains_alias(const type_visit_t* visited,
   return type_visit_contains_type(visited, alias_ref);
 }
 
+typedef struct cap_pair_t
+{
+  token_id cap;
+  token_id eph;
+} cap_pair_t;
+
+static const void* cap_pair_pack(cap_pair_t pair)
+{
+  pony_assert((pair.eph == TK_NONE) ||
+    ((pair.eph == TK_EPHEMERAL) &&
+      ((pair.cap == TK_ISO) || (pair.cap == TK_TRN))));
+  return (const void*)(uintptr_t)(((uint32_t)pair.cap << 1) |
+    ((pair.eph == TK_EPHEMERAL) ? 1u : 0u));
+}
+
+static cap_pair_t cap_pair_unpack(const void* packed)
+{
+  uintptr_t v = (uintptr_t)packed;
+  cap_pair_t pair = { (token_id)(v >> 1),
+    (v & 1u) ? TK_EPHEMERAL : TK_NONE };
+  return pair;
+}
+
 static bool view_is_ref(ast_t* l_type, pass_opt_t* opt);
-static token_id nominal_non_eph_cap(ast_t* l_type, pass_opt_t* opt);
+static cap_pair_t nominal_concrete_cap(ast_t* l_type, pass_opt_t* opt);
 static void normalize_deferred_arrows(ast_t** astp, pass_opt_t* opt);
 static bool declared_caps(ast_t* type, token_id* caps, token_id* ephs,
   int* count, pass_opt_t* opt);
@@ -512,14 +535,16 @@ static bool open_left_arrow(ast_t* l_type, const type_visit_t* visited,
   return true;
 }
 
-// Normalized bare readable non-ephemeral capability for a left-side origin, or
-// TK_NONE. Excludes TK_TYPEPARAMREF: type-parameter viewpoints keep their
-// parameter origin (only declared-`ref` parameters strip in `view_is_ref`),
-// and normalizing or stripping an iftype-narrowed parameter would change the
-// type leaving the branch.
-static token_id uniform_nominal_non_eph_cap_rec(ast_t* l_type,
+// Normalized bare readable concrete capability (including `iso^` and `trn^`)
+// for a left-side origin, or `{ TK_NONE, TK_NONE }`. Excludes TK_TYPEPARAMREF:
+// type-parameter viewpoints keep their parameter origin (only declared-`ref`
+// parameters strip in `view_is_ref`), and normalizing or stripping an
+// iftype-narrowed parameter would change the type leaving the branch.
+static cap_pair_t uniform_nominal_concrete_cap_rec(ast_t* l_type,
   const type_visit_t* visited, alias_memo_t** memo, pass_opt_t* opt)
 {
+  cap_pair_t none = { TK_NONE, TK_NONE };
+
   switch(ast_id(l_type))
   {
     case TK_ISO:
@@ -527,36 +552,39 @@ static token_id uniform_nominal_non_eph_cap_rec(ast_t* l_type,
     case TK_REF:
     case TK_VAL:
     case TK_BOX:
-      return ast_id(l_type);
+    {
+      cap_pair_t pair = { ast_id(l_type), ast_bare_cap_eph(l_type) };
+      return pair;
+    }
 
     case TK_NOMINAL:
-      return nominal_non_eph_cap(l_type, opt);
+      return nominal_concrete_cap(l_type, opt);
 
     case TK_TYPEALIASREF:
     {
       const void* cached;
 
       if(alias_memo_get(*memo, l_type, &cached))
-        return (token_id)(uintptr_t)cached;
+        return cap_pair_unpack(cached);
 
       if(alias_open_blocked(l_type) ||
         type_visit_contains_alias(visited, l_type))
-        return TK_NONE;
+        return none;
 
       ast_t* unfolded = typealias_unfold(l_type);
 
       if(unfolded == NULL)
-        return TK_NONE;
+        return none;
 
       type_visit_t next = { l_type, visited };
-      token_id cap = uniform_nominal_non_eph_cap_rec(unfolded, &next, memo,
+      cap_pair_t pair = uniform_nominal_concrete_cap_rec(unfolded, &next, memo,
         opt);
       ast_free_unattached(unfolded);
 
-      if(cap != TK_NONE)
-        alias_memo_add(memo, l_type, (const void*)(uintptr_t)cap);
+      if(pair.cap != TK_NONE)
+        alias_memo_add(memo, l_type, cap_pair_pack(pair));
 
-      return cap;
+      return pair;
     }
 
     case TK_ARROW:
@@ -564,99 +592,105 @@ static token_id uniform_nominal_non_eph_cap_rec(ast_t* l_type,
       const void* cached;
 
       if(alias_memo_get(*memo, l_type, &cached))
-        return (token_id)(uintptr_t)cached;
+        return cap_pair_unpack(cached);
 
       ast_t* opened = NULL;
-      token_id cap = TK_NONE;
+      cap_pair_t pair = none;
 
       if(views_through_ref(l_type, opt))
       {
-        cap = uniform_nominal_non_eph_cap_rec(ast_child(l_type), visited, memo,
-          opt);
+        pair = uniform_nominal_concrete_cap_rec(ast_child(l_type), visited,
+          memo, opt);
       } else if(open_left_arrow(l_type, visited, opt, &opened)) {
         if(opened != NULL)
         {
           type_visit_t next = { l_type, visited };
-          cap = uniform_nominal_non_eph_cap_rec(opened, &next, memo, opt);
+          pair = uniform_nominal_concrete_cap_rec(opened, &next, memo, opt);
           ast_free_unattached(opened);
         }
       }
 
-      if(cap != TK_NONE)
-        alias_memo_add(memo, l_type, (const void*)(uintptr_t)cap);
+      if(pair.cap != TK_NONE)
+        alias_memo_add(memo, l_type, cap_pair_pack(pair));
 
-      return cap;
+      return pair;
     }
 
     case TK_UNIONTYPE:
     case TK_ISECTTYPE:
     {
-      token_id single = TK_NONE;
+      cap_pair_t single = none;
 
       for(ast_t* child = ast_child(l_type); child != NULL;
         child = ast_sibling(child))
       {
-        token_id c = uniform_nominal_non_eph_cap_rec(child, visited, memo, opt);
+        cap_pair_t c = uniform_nominal_concrete_cap_rec(child, visited, memo,
+          opt);
 
-        if(c == TK_NONE)
-          return TK_NONE;
+        if(c.cap == TK_NONE)
+          return none;
 
-        if(single == TK_NONE)
+        if(single.cap == TK_NONE)
           single = c;
-        else if(c != single)
-          return TK_NONE;
+        else if((c.cap != single.cap) || (c.eph != single.eph))
+          return none;
       }
 
       return single;
     }
 
     default:
-      return TK_NONE;
+      return none;
   }
 }
 
-static token_id uniform_nominal_non_eph_cap(ast_t* l_type,
+static cap_pair_t uniform_nominal_concrete_cap(ast_t* l_type,
   const type_visit_t* visited, pass_opt_t* opt)
 {
   alias_memo_t* memo = NULL;
-  token_id cap = uniform_nominal_non_eph_cap_rec(l_type, visited, &memo, opt);
+  cap_pair_t pair = uniform_nominal_concrete_cap_rec(l_type, visited, &memo,
+    opt);
   alias_memo_free(memo);
-  return cap;
+  return pair;
 }
 
 static ast_t* open_deferred_left(ast_t* left, pass_opt_t* opt,
-  token_id* nom_cap_out)
+  cap_pair_t* nom_cap_out)
 {
   ast_t* opened = alias_open_blocked(left) ? NULL :
     viewpoint_or_alias_open(left, opt);
-  *nom_cap_out = uniform_nominal_non_eph_cap(
+  *nom_cap_out = uniform_nominal_concrete_cap(
     (opened != NULL) ? opened : left, NULL, opt);
   return opened;
 }
 
-static bool deferred_left_is_ref(ast_t* left, ast_t* opened, token_id nom_cap,
+static bool deferred_left_is_ref(ast_t* left, ast_t* opened, cap_pair_t nom_cap,
   pass_opt_t* opt)
 {
-  if(nom_cap == TK_REF)
+  if(nom_cap.cap == TK_REF)
     return true;
 
   ast_t* origin = (opened != NULL) ? opened : left;
   return !alias_open_blocked(origin) && view_is_ref(origin, opt);
 }
 
-static void normalize_arrow_left_cap(ast_t* arrow, ast_t* pos, token_id cap)
+static void normalize_arrow_left_cap(ast_t* arrow, ast_t* pos, cap_pair_t cap)
 {
   ast_t* old_left = ast_child(arrow);
 
-  if(ast_id(old_left) != cap)
-    ast_replace(&old_left, ast_from(pos, cap));
+  if((ast_id(old_left) != cap.cap) ||
+    (ast_bare_cap_eph(old_left) != cap.eph))
+    ast_replace(&old_left, ast_from_bare_cap(pos, cap.cap, cap.eph));
 
   ast_clearflag(arrow, AST_FLAG_ARROW_BUILT);
 
-  ast_t* ctx = ast_arrow_view_ctx(arrow);
+  if(cap.eph == TK_NONE)
+  {
+    ast_t* ctx = ast_arrow_view_ctx(arrow);
 
-  if(ctx != NULL)
-    ast_remove(ctx);
+    if(ctx != NULL)
+      ast_remove(ctx);
+  }
 }
 
 static void normalize_deferred_ctx_type(ast_t** typep, void* env)
@@ -672,11 +706,15 @@ typedef enum deferred_arrow_mode_t
 } deferred_arrow_mode_t;
 
 static void apply_deferred_arrow_left(ast_t* arrow, ast_t* pos,
-  token_id nom_cap, ast_t* opened, ast_t* explicit_left, pass_opt_t* opt)
+  cap_pair_t nom_cap, ast_t* opened, ast_t* explicit_left, pass_opt_t* opt)
 {
-  if(nom_cap != TK_NONE)
+  if(nom_cap.cap != TK_NONE)
   {
     normalize_arrow_left_cap(arrow, pos, nom_cap);
+
+    if(nom_cap.eph == TK_EPHEMERAL)
+      viewpoint_ctx_each_type(arrow, normalize_deferred_ctx_type, opt);
+
     return;
   }
 
@@ -755,7 +793,7 @@ static void walk_deferred_arrows(ast_t** astp, deferred_arrow_mode_t mode,
       ast_t* right = ast_childidx(ast, 1);
       walk_deferred_arrows(&right, DEFERRED_NORMALIZE, in_typeargs, true, opt);
 
-      token_id nom_cap = TK_NONE;
+      cap_pair_t nom_cap = { TK_NONE, TK_NONE };
       ast_t* opened = open_deferred_left(left, opt, &nom_cap);
 
       if(arrow_mods_empty(ast) &&
@@ -839,7 +877,7 @@ static ast_t* reduce_recursive_alias_arrow(ast_t* arrow, ast_t* left,
   ast_t* cur = arrow;
   ast_t* cur_left = left;
   bool next_can_reduce_verified = false;
-  token_id nom_cap = TK_NONE;
+  cap_pair_t nom_cap = { TK_NONE, TK_NONE };
   ast_t* opened = NULL;
 
   while(true)
@@ -1450,6 +1488,15 @@ static bool viewpoint_left_is_ephemeral_isolated_impl(ast_t* l_type,
 {
   switch(ast_id(l_type))
   {
+    case TK_ISO:
+    case TK_TRN:
+      if(ast_bare_cap_eph(l_type) != TK_EPHEMERAL)
+        return false;
+
+      if(is_concrete != NULL)
+        *is_concrete = true;
+      return true;
+
     case TK_NOMINAL:
     case TK_TYPEPARAMREF:
     {
@@ -1881,6 +1928,10 @@ static bool arrow_left_can_pass_mutable_impl(ast_t* left,
 
     case TK_ISO:
     case TK_TRN:
+      if(ast_bare_cap_eph(left) == TK_EPHEMERAL)
+        return downgrade != VIEWPOINT_DOWNGRADE_ALWAYS;
+      return true;
+
     case TK_REF:
       return true;
 
@@ -3771,41 +3822,49 @@ static bool side_is_view(ast_t* type)
     cap_series_ends_in_view(type));
 }
 
-static token_id readable_non_eph_cap(token_id cap, token_id eph)
+static cap_pair_t readable_concrete_cap(token_id cap, token_id eph)
 {
+  cap_pair_t none = { TK_NONE, TK_NONE };
+
   if((cap == TK_NONE) || is_cap_set(cap))
-    return TK_NONE;
+    return none;
 
   cap_aliasing(&cap, &eph);
 
-  if((eph != TK_NONE) || (cap == TK_TAG))
-    return TK_NONE;
+  if(cap == TK_TAG)
+    return none;
 
-  return cap;
+  if((eph != TK_NONE) &&
+    !((eph == TK_EPHEMERAL) && ((cap == TK_ISO) || (cap == TK_TRN))))
+    return none;
+
+  cap_pair_t pair = { cap, eph };
+  return pair;
 }
 
-static token_id declared_uniform_non_eph_cap(ast_t* type, pass_opt_t* opt)
+static cap_pair_t declared_uniform_concrete_cap(ast_t* type, pass_opt_t* opt)
 {
+  cap_pair_t none = { TK_NONE, TK_NONE };
   token_id caps[CAP_SPLIT_MAX];
   token_id ephs[CAP_SPLIT_MAX];
   int count = 0;
 
   if(!declared_caps(type, caps, ephs, &count, opt) || (count <= 0))
-    return TK_NONE;
+    return none;
 
-  token_id single = TK_NONE;
+  cap_pair_t single = none;
 
   for(int i = 0; i < count; i++)
   {
-    token_id cap = readable_non_eph_cap(caps[i], ephs[i]);
+    cap_pair_t pair = readable_concrete_cap(caps[i], ephs[i]);
 
-    if(cap == TK_NONE)
-      return TK_NONE;
+    if(pair.cap == TK_NONE)
+      return none;
 
-    if(single == TK_NONE)
-      single = cap;
-    else if(cap != single)
-      return TK_NONE;
+    if(single.cap == TK_NONE)
+      single = pair;
+    else if((pair.cap != single.cap) || (pair.eph != single.eph))
+      return none;
   }
 
   return single;
@@ -3813,7 +3872,8 @@ static token_id declared_uniform_non_eph_cap(ast_t* type, pass_opt_t* opt)
 
 static bool declared_single_ref(ast_t* type, pass_opt_t* opt)
 {
-  return declared_uniform_non_eph_cap(type, opt) == TK_REF;
+  cap_pair_t pair = declared_uniform_concrete_cap(type, opt);
+  return (pair.cap == TK_REF) && (pair.eph == TK_NONE);
 }
 
 // Whether `l_type` is an arrow T1->ref that has the capability of T1, so that
@@ -3948,17 +4008,19 @@ static bool view_is_ref(ast_t* l_type, pass_opt_t* opt)
   return declared_single_ref(l_type, opt);
 }
 
-// Single readable non-ephemeral cap of a TK_NOMINAL origin (after aliasing),
-// or TK_NONE.
-static token_id nominal_non_eph_cap(ast_t* l_type, pass_opt_t* opt)
+// Single readable concrete cap (including `iso^` and `trn^`) of a TK_NOMINAL
+// origin (after aliasing), or `{ TK_NONE, TK_NONE }`.
+static cap_pair_t nominal_concrete_cap(ast_t* l_type, pass_opt_t* opt)
 {
+  cap_pair_t none = { TK_NONE, TK_NONE };
+
   if(ast_id(l_type) != TK_NOMINAL)
-    return TK_NONE;
+    return none;
 
   if(!cap_series_ends_in_view(l_type))
-    return readable_non_eph_cap(type_cap(l_type), type_eph(l_type));
+    return readable_concrete_cap(type_cap(l_type), type_eph(l_type));
 
-  return declared_uniform_non_eph_cap(l_type, opt);
+  return declared_uniform_concrete_cap(l_type, opt);
 }
 
 static ast_t* view_arrow_create_left(ast_t* pos, ast_t* owned_left,
@@ -3970,9 +4032,14 @@ static ast_t* view_arrow_create_left(ast_t* pos, ast_t* owned_left,
   return arrow;
 }
 
-static ast_t* view_arrow_create(ast_t* l_type, ast_t* r_type)
+static ast_t* view_arrow_create_origin(ast_t* l_type, ast_t* r_type,
+  cap_pair_t nom_cap)
 {
-  return view_arrow_create_left(l_type, ast_dup(l_type), r_type);
+  return view_arrow_create_left(l_type,
+    (nom_cap.cap != TK_NONE) ?
+      ast_from_bare_cap(l_type, nom_cap.cap, nom_cap.eph) :
+      ast_dup(l_type),
+    r_type);
 }
 
 // `l_type->r_type` for a left side that isn't an alias, a union or an
@@ -4000,21 +4067,19 @@ static ast_t* view_leaf(ast_t* l_type, ast_t* r_type, pass_opt_t* opt)
       return NULL;
   }
 
-  token_id nom_cap = TK_NONE;
+  cap_pair_t nom_cap = { TK_NONE, TK_NONE };
 
   if(ast_id(l_type) == TK_NOMINAL)
   {
-    nom_cap = nominal_non_eph_cap(l_type, opt);
+    nom_cap = nominal_concrete_cap(l_type, opt);
 
-    if(nom_cap == TK_REF)
+    if(nom_cap.cap == TK_REF)
       return ast_dup(r_type);
   } else if(view_is_ref(l_type, opt)) {
     return ast_dup(r_type);
   }
 
-  ast_t* arrow = view_arrow_create_left(l_type,
-    (nom_cap != TK_NONE) ? ast_from(l_type, nom_cap) : ast_dup(l_type),
-    r_type);
+  ast_t* arrow = view_arrow_create_origin(l_type, r_type, nom_cap);
 
   if((ast_id(r_type) != TK_NOMINAL) ||
     !view_compacts(ast_child(arrow), r_type, opt))
@@ -4071,11 +4136,11 @@ static ast_t* dispatch_view_left(ast_t* l_type, ast_t* r_type,
     case TK_UNIONTYPE:
     case TK_ISECTTYPE:
     {
-      token_id nom_cap = uniform_nominal_non_eph_cap(l_type, visited, opt);
+      cap_pair_t nom_cap = uniform_nominal_concrete_cap(l_type, visited, opt);
 
-      if(nom_cap != TK_NONE)
+      if(nom_cap.cap != TK_NONE)
       {
-        ast_t* cap = ast_from(l_type, nom_cap);
+        ast_t* cap = ast_from_bare_cap(l_type, nom_cap.cap, nom_cap.eph);
         ast_t* result = fn(cap, r_type, env, visited, opt);
         ast_free_unattached(cap);
         return result;
@@ -4220,7 +4285,8 @@ static ast_t* view_adapted(ast_t* l_type, ast_t* r_type, ast_t* leaf,
 
     // The bound that a viewpoint reduces to isn't the type at every
     // instantiation here, so keep the arrow.
-    result = view_arrow_create(l_type, r_type);
+    cap_pair_t nom_cap = nominal_concrete_cap(l_type, opt);
+    result = view_arrow_create_origin(l_type, r_type, nom_cap);
 
     if(!ast_view_ctx_is_empty(own))
     {
@@ -4778,6 +4844,9 @@ static bool arrow_left_is_simple_non_ephemeral(ast_t* left)
   {
     case TK_ISO:
     case TK_TRN:
+      ok = (ast_bare_cap_eph(left) == TK_NONE);
+      break;
+
     case TK_REF:
     case TK_VAL:
     case TK_BOX:
@@ -5116,7 +5185,9 @@ ast_t* viewpoint_extract(ast_t* l_type, ast_t* r_type, pass_opt_t* opt)
 
     case TK_ISO:
     case TK_TRN:
-      return viewpoint_extract_isolated(ast_id(l_type), r_type, opt);
+      if(ast_bare_cap_eph(l_type) == TK_NONE)
+        return viewpoint_extract_isolated(ast_id(l_type), r_type, opt);
+      break;
 
     case TK_REF:
       return consume_type_owned(r_type, opt);
@@ -5494,15 +5565,15 @@ static ast_t* settle_arrows(ast_t* arrow, bool open, bool* rebuilt,
   else if((d == VIEWPOINT_DOWNGRADE_NEVER) && (ctx != NULL))
     ast_remove(ctx);
 
-  token_id norm_cap = TK_NONE;
+  cap_pair_t norm_cap = { TK_NONE, TK_NONE };
 
   if(!changed && (viewpoint_recorded_type(result) == NULL) &&
     (ast_id(l) != TK_ISO) && (ast_id(l) != TK_TRN) &&
     (ast_id(l) != TK_VAL) && (ast_id(l) != TK_BOX))
   {
-    norm_cap = uniform_nominal_non_eph_cap(l, NULL, opt);
+    norm_cap = uniform_nominal_concrete_cap(l, NULL, opt);
 
-    if((norm_cap != TK_NONE) && !leads_to_recursive_alias(r, false))
+    if((norm_cap.cap != TK_NONE) && !leads_to_recursive_alias(r, false))
       changed = true;
   }
 
@@ -5521,9 +5592,9 @@ static ast_t* settle_arrows(ast_t* arrow, bool open, bool* rebuilt,
   ast_t* old_right = ast_childidx(result, 1);
   ast_replace(&old_right, r);
 
-  if(norm_cap != TK_NONE)
+  if(norm_cap.cap != TK_NONE)
   {
-    if((norm_cap == TK_REF) && arrow_mods_empty(result))
+    if((norm_cap.cap == TK_REF) && arrow_mods_empty(result))
     {
       ast_t* inner = ast_take(old_right);
       ast_free_unattached(result);
@@ -6028,6 +6099,7 @@ static ast_t* upper_from_sides(ast_t* type, const viewpoint_case_t* vcase,
     case TK_BOX:
     case TK_TAG:
       l_cap = ast_id(left);
+      l_eph = ast_bare_cap_eph(left);
       break;
 
     case TK_THISTYPE:
@@ -6254,6 +6326,7 @@ static ast_t* lower_from_sides(ast_t* type, const viewpoint_case_t* vcase,
     case TK_BOX:
     case TK_TAG:
       l_cap = ast_id(left);
+      l_eph = ast_bare_cap_eph(left);
       break;
 
     case TK_THISTYPE:
@@ -8180,7 +8253,8 @@ static bool possible_caps_rec(ast_t* type, token_id this_cap,
     case TK_VAL:
     case TK_BOX:
     case TK_TAG:
-      return add_cap_pair(ast_id(type), TK_NONE, caps, ephs, count);
+      return add_cap_pair(ast_id(type), ast_bare_cap_eph(type), caps, ephs,
+        count);
 
     case TK_THISTYPE:
     {

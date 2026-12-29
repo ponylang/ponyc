@@ -351,6 +351,8 @@ static void type_append(printbuf_t* buf, ast_t* type, bool first,
     case TK_BOX:
     case TK_TAG:
       printbuf(buf, "%s", cap_print(ast_id(type)));
+      if(ast_bare_cap_eph(type) == TK_EPHEMERAL)
+        printbuf(buf, "eph");
       return;
 
     default: {}

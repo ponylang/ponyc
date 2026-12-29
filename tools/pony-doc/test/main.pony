@@ -58,6 +58,7 @@ actor \nodoc\ Main is TestList
     test(_TestExplicitCapabilityTypeParamRefs)
     test(_TestLambdaTypeWithThis)
     test(_TestCapabilitySetInMarkdown)
+    test(_TestBareEphemeralViewpointOrigins)
 
     // Inherited method tests
     test(_TestInheritedMethodTypeParamNames)
