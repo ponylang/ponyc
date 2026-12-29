@@ -1,3 +1,54 @@
+## Fix order-dependent checking of inherited `iftype` specializations
+
+When a type inherits `iftype` method specializations from multiple traits or interfaces, `ponyc` now checks them identically regardless of their order in the `is` list. Previously, `ponyc` could accept or reject a type depending on `is` order.
+
+## Reject mismatched inherited `iftype` specializations and shadowing or undecidable local specializations
+
+Previously, `ponyc` could accept mismatches in method type-parameter constraints or constructability between inherited `iftype` specializations when the inheriting type declared a single local `iftype` specialization. `ponyc` now rejects those conflicts in every `is` order unless the inheriting type declares both a local unguarded method and at least one local `iftype` specialization.
+
+For example, the following single local specialization no longer resolves a constraint mismatch between `L` and `R`:
+
+```pony
+trait Base[A: Any val]
+  fun k[M: (A | U16)](): U8 => 0
+
+trait L[A: Any val] is Base[A]
+  fun k[M: (A | U16)](): U8 iftype A <: U8 => 1
+
+trait R[A: Any val] is Base[A]
+  fun k[M: (U8 | U16)](): U8 iftype A <: U8 => 2
+
+// Previously accepted; now a compile error:
+class Broken[A: Any val] is (L[A] & R[A])
+  fun k[M: (A | U16)](): U8 iftype A <: U8 => 3
+
+// Fix: declare both the unguarded method and the specialization locally:
+class Fixed[A: Any val] is (L[A] & R[A])
+  fun k[M: (A | U16)](): U8 => 3
+  fun k[M: (A | U16)](): U8 iftype A <: U8 => 4
+```
+
+`ponyc` now also reports a compile error when a local specialization shadows an inherited specialization because type-parameter constraints force two type parameters to have the same type argument. Whenever `ponyc` cannot decide whether an earlier guard shadows a later specialization (for local, inherited, or mixed specializations), it now reports a compile error instead of accepting the specialization. If existing code fails with these errors, remove or reorder the unreachable specialization, narrow or replace the shadowing local specialization (or declare both the unguarded method and specialization locally), or simplify the guard so `ponyc` can compare it.
+
+For example, here `Y: Z` forces `Y` and `Z` to have the same type argument, so the local specialization shadows the inherited specialization:
+
+```pony
+class C
+
+trait T[Z: C #read, A: Any #any, B: Any val]
+  fun f(): U8 => 0
+  fun f(): U8 iftype A <: Z and B <: U8 => 2
+
+// Previously accepted; now a compile error:
+class Broken[Z: C #read, Y: Z, A: Any #any, B: Any val] is T[Z, A, B]
+  fun f(): U8 iftype A <: Y => 1
+
+// Fix: declare both the unguarded method and specialization locally:
+class Fixed[Z: C #read, Y: Z, A: Any #any, B: Any val] is T[Z, A, B]
+  fun f(): U8 => 0
+  fun f(): U8 iftype A <: Y => 1
+```
+
 ## Fix a crash when you read a field through a `tag`
 
 You can't read a field through a `tag`. If the type of the field was a union, `ponyc` didn't notice and crashed:

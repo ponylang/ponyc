@@ -271,6 +271,18 @@ guard_rel_t guard_matches_3val(ast_t* a, ast_t* a_owner, ast_t* a_tps,
   ast_t* b, ast_t* b_owner, ast_t* b_tps, pass_opt_t* opt);
 
 /**
+ * Whether two types agree under normalized structural type agreement
+ * (design/language/subtyping-and-recursive-types.md), without mutating `a` or
+ * `b`. When `a_owner` or `b_owner` is non-NULL, it must be a method node
+ * (TK_FUN, TK_BE, or TK_NEW), and guard narrowings owned by it are ignored in
+ * the corresponding type. When `a_tps` and `b_tps` are non-NULL, they are
+ * TK_TYPEPARAMS lists that align the two methods' type parameters by position.
+ * Inherits any active enclosing non-monotone boundary without raising it.
+ */
+guard_rel_t guard_types_agree_3val(ast_t* a, ast_t* a_owner, ast_t* a_tps,
+  ast_t* b, ast_t* b_owner, ast_t* b_tps, pass_opt_t* opt);
+
+/**
  * What a comparison of two iftype guards uses about type arguments.
  * GUARD_TYPEARGS_SEPARATE compares the guards as written.
  * GUARD_TYPEARGS_SHARED also compares them with one name for the type

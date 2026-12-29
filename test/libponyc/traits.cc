@@ -4,6 +4,7 @@
 #include <ast/ast.h>
 #include <pass/traits.h>
 #include <type/cap.h>
+#include <type/guard.h>
 #include <type/subtype.h>
 
 #include "util.h"
@@ -11040,9 +11041,9 @@ TEST_F(TraitsTest, GuardWithALargeWrittenConstraintCanBeCompared)
 
 // B <: G[Z] val holds only when Y and Z have the same type argument, so A <: Z
 // covers A <: Y. The first guard has more parts than the compiler splits a
-// guard into. A yes for such a guard counts as undecided, so the second guard
-// isn't reported as unreachable.
-TEST_F(TraitsTest, GuardWithTooManyPartsDoesNotCoverAShorterOne)
+// guard into, so the compiler cannot decide whether it covers the second guard
+// and reports a compile error.
+TEST_F(TraitsTest, GuardWithTooManyPartsCannotBeDecidedIsAnError)
 {
   std::string declared, subs, sups;
 
@@ -11063,12 +11064,15 @@ TEST_F(TraitsTest, GuardWithTooManyPartsDoesNotCoverAShorterOne)
     "  fun f(): U8 iftype A <: Z and (" + subs + ") <: (" + sups + ") => 1\n"
     "  fun f(): U8 iftype A <: Y and B <: G[Z] val => 2\n";
 
-  DO(test_compile(src.c_str(), "verify"));
+  const char* errs[] = {"cannot decide whether a previous guard shadows this "
+    "specialization", NULL};
+  DO(test_expected_errors(src.c_str(), "verify", errs));
 }
 
-// With one name for Y and Z, the comparison of I1 with I2 stops, because each
-// next has a larger type argument. As written, get's results already differ.
-TEST_F(TraitsTest, GuardComparisonThatStopsOnlyWithOneTypeArgumentIsNotAnError)
+// With one name for Y and Z, the comparison of I1 with I2 stops because each
+// next has a larger type argument, so the compiler reports an indeterminate
+// comparison as a compile error.
+TEST_F(TraitsTest, GuardComparisonThatStopsOnlyWithOneTypeArgumentIsAnError)
 {
   const char* src =
     "class C\n"
@@ -11083,7 +11087,9 @@ TEST_F(TraitsTest, GuardComparisonThatStopsOnlyWithOneTypeArgumentIsNotAnError)
     "  fun f(): U8 iftype A <: I1[Y] val => 1\n"
     "  fun f(): U8 iftype A <: I2[Z] val => 2\n";
 
-  DO(test_compile(src, "verify"));
+  const char* errs[] = {"cannot decide whether a previous guard shadows this "
+    "specialization", NULL};
+  DO(test_expected_errors(src, "verify", errs));
 }
 
 // In N[Z, Y], the clause P <: Q is Z <: Y. Y's constraint names Z, and that
@@ -11111,10 +11117,10 @@ TEST_F(TraitsTest, GuardClauseWithABoundedTypeParamOnItsRightIsABound)
   }
 }
 
-// As in GuardComparisonThatStopsOnlyWithOneTypeArgumentIsNotAnError, the
-// comparison of T's two guards stops. That doesn't show that the second f can't
-// run, so its body and U's make f ambiguous.
-TEST_F(TraitsTest, InheritedMethodWhoseGuardComparisonStopsCanStillRun)
+// As in GuardComparisonThatStopsOnlyWithOneTypeArgumentIsAnError, the
+// comparison of T's two guards stops, so the compiler reports an indeterminate
+// inherited-guard error.
+TEST_F(TraitsTest, InheritedMethodWhoseGuardComparisonStopsIsAnError)
 {
   const char* src =
     "class C\n"
@@ -11135,10 +11141,7 @@ TEST_F(TraitsTest, InheritedMethodWhoseGuardComparisonStopsCanStillRun)
     "class K[Z: C #read, Y: Z, A: Any #any]\n"
     "  is (T[A, I1[Y] val, I2[Z] val] & U[A, I1[Y] val, I2[Z] val])\n";
   const char* errs[] = {
-    BODY_AND_NO_BODY("f"),
-    BODY_AND_NO_BODY("f"),
-    "multiple possible bodies for method f, local disambiguation required",
-    NULL};
+    "cannot decide iftype specialization guard for inherited method 'f'", NULL};
 
   DO(test_expected_errors(src, "verify", errs));
 }
@@ -11747,15 +11750,49 @@ protected:
     DO(test_compile(src.c_str(), "verify"));
   }
 
+  static constexpr const char* kDiffErr =
+    "provided types have different iftype specializations of method 'k', "
+    "local unguarded method and specialization required";
+  static constexpr const char* kIndetErr =
+    "cannot decide iftype specialization guard for inherited method 'k'";
+  static constexpr const char* kTpIndetErr =
+    "cannot decide type parameter constraint for inherited method 'k'";
+  static constexpr const char* kFlip =
+    "interface FlipI\n"
+    "  fun f[A: Flip](): U8\n"
+    "class Flip\n"
+    "  fun f[A: Any ref](): U8 iftype A <: FlipI => 1\n"
+    "  fun f[A: Any ref](): (U8 | String) => \"no\"\n";
+
   void rejected(const std::string& decls, const char* x, const char* y,
     const std::string& body = "")
   {
     std::string src = source(decls, x, y, body);
-    const char* error =
-      "provided types have different iftype specializations of method 'k', "
-      "local unguarded method and specialization required";
-    const char* errs[] = {error, error, NULL};
+    const char* errs[] = {kDiffErr, kDiffErr, NULL};
     DO(test_expected_errors(src.c_str(), "traits", errs));
+  }
+
+  static void make_indeterminate_union_pair(std::string& union_a,
+    std::string& union_b)
+  {
+    const char* prims[] = {
+      "U8", "U16", "U32", "U64", "U128", "I8", "I16", "I32", "I64", "I128"};
+    union_a.clear();
+    union_b.clear();
+
+    for(int i = 0; i < 4; i++)
+    {
+      for(int j = 0; j < 10; j++)
+      {
+        for(int k = 0; k < 10; k++)
+        {
+          std::string box = std::string("Box[") + prims[i] + ", " + prims[j] +
+            ", " + prims[k] + "] val";
+          union_a = union_a.empty() ? box : (union_a + " | " + box);
+          union_b = union_b.empty() ? box : (box + " | " + union_b);
+        }
+      }
+    }
   }
 };
 
@@ -12283,6 +12320,1907 @@ TEST_F(ProvidedSpecializationsTest, SpecializationThatCanRunIsNotIgnored)
     "local unguarded method and specialization required";
   const char* errs[] = {error, error, NULL};
   DO(test_expected_errors(src.c_str(), "traits", errs));
+}
+
+TEST_F(ProvidedSpecializationsTest, AlwaysTrueVsUndecidedGuard)
+{
+  const char* decls =
+    "trait L[A: Any val]\n"
+    "  fun k(): U8 => 0\n"
+    "  fun k(): U8 iftype A <: Any val => 1\n"
+    "trait R[A: Any val]\n"
+    "  fun k(): U8 => 0\n"
+    "  fun k(): U8 iftype A <: U8 => 2\n";
+  DO(rejected(decls, "L[A]", "R[A]"));
+}
+
+TEST_F(ProvidedSpecializationsTest, NonMatchingGuardsWithNoAllocAnnotation)
+{
+  const char* src =
+    "trait A[X: Any val]\n"
+    "  fun k(): U8\n"
+    "  fun \\noalloc\\ k(): U8 iftype X <: U8\n"
+    "trait B[X: Any val]\n"
+    "  fun k(): U8\n"
+    "  fun k(): U8 iftype X <: (U8 | U16)\n"
+    "trait F[X: Any val] is (A[X] & B[X])\n"
+    "trait G[X: Any val] is (B[X] & A[X])\n";
+  const char* errs[] = {kDiffErr, kDiffErr, NULL};
+  DO(test_expected_errors(src, "traits", errs));
+}
+
+TEST_F(ProvidedSpecializationsTest, SameGenericTraitWithDifferentInstantiations)
+{
+  const char* src =
+    "trait Gen[A: Any val]\n"
+    "  fun k[T: Any val](): String => \"default\"\n"
+    "  fun k[T: Any val](): String iftype A <: U8 => \"A\"\n"
+    "  fun k[T: Any val](): String iftype T <: U16 => \"T\"\n"
+    "trait F[X: Any val] is (Gen[U16] & Gen[X])\n"
+    "trait G[X: Any val] is (Gen[X] & Gen[U16])\n";
+  const char* errs[] = {kDiffErr, kDiffErr, NULL};
+  DO(test_expected_errors(src, "traits", errs));
+}
+
+TEST_F(ProvidedSpecializationsTest, MethodTypeParamConstraintsDiffer)
+{
+  const char* decls =
+    "trait L[A: Any val]\n"
+    "  fun k[M: (A | U16)](): U8 => 0\n"
+    "  fun k[M: (A | U16)](): U8 iftype A <: U8 => 1\n"
+    "trait R[A: Any val]\n"
+    "  fun k[M: (A | U16)](): U8 => 0\n"
+    "  fun k[M: (U8 | U16)](): U8 iftype A <: U8 => 2\n";
+
+  DO(rejected(decls, "L[A]", "R[A]"));
+  TearDown();
+  SetUp();
+  DO(rejected(decls, "L[A]", "R[A]",
+    "  fun k[M: (A | U16)](): U8 => 3\n"));
+  TearDown();
+  SetUp();
+  DO(rejected(decls, "L[A]", "R[A]",
+    "  fun k[M: (A | U16)](): U8 iftype A <: U8 => 3\n"));
+  TearDown();
+  SetUp();
+  DO(accepted(decls, "L[A]", "R[A]",
+    "  fun k[M: (A | U16)](): U8 => 3\n"
+    "  fun k[M: (A | U16)](): U8 iftype A <: U8 => 4\n"));
+}
+
+TEST_F(ProvidedSpecializationsTest, MethodTypeParamConstraintsAgreeStructurally)
+{
+  const char* union_decls =
+    "trait Base\n"
+    "  fun k[M: (U8 | U16)](): U8 => 0\n"
+    "trait L[A: Any val] is Base\n"
+    "  fun k[M: (U8 | U16)](): U8 iftype A <: U8 => 1\n"
+    "trait R[A: Any val] is Base\n"
+    "  fun k[M: (U16 | U8)](): U8 iftype A <: U8 => 2\n";
+  DO(accepted(union_decls, "L[A]", "R[A]",
+    "  fun k[M: (U8 | U16)](): U8 iftype A <: U8 => 3\n"));
+
+  const char* alias_decls =
+    "type MyU8 is U8\n"
+    "trait Base\n"
+    "  fun k[M: U8](): U8 => 0\n"
+    "trait L[A: Any val] is Base\n"
+    "  fun k[M: U8](): U8 iftype A <: U8 => 1\n"
+    "trait R[A: Any val] is Base\n"
+    "  fun k[M: MyU8](): U8 iftype A <: U8 => 2\n";
+  TearDown();
+  SetUp();
+  DO(accepted(alias_decls, "L[A]", "R[A]",
+    "  fun k[M: U8](): U8 iftype A <: U8 => 3\n"));
+}
+
+TEST_F(ProvidedSpecializationsTest, MethodTypeParamViewpointConstraintReduces)
+{
+  const char* forward =
+    "class C\n"
+    "class Box[X: Any #any]\n"
+    "trait L[A: Any val, B: C #read]\n"
+    "  fun k[N: B, M: Box[N->C ref] ref](): U8\n"
+    "  fun k[N: B, M: Box[N->C ref] ref](): U8 iftype A <: U8\n"
+    "trait R[A: Any val]\n"
+    "  fun k[N: C val, M: Box[C val] ref](): U8\n"
+    "  fun k[N: C val, M: Box[C val] ref](): U8 iftype A <: U8\n"
+    "trait F[A: Any val] is (L[A, C val] & R[A])\n"
+    "trait G[A: Any val] is (R[A] & L[A, C val])\n";
+  DO(test_compile(forward, "verify"));
+
+  const char* reverse =
+    "class C\n"
+    "class Box[X: Any #any]\n"
+    "trait L[A: Any val, B: C #read]\n"
+    "  fun k[M: Box[N->C ref] ref, N: B](): U8\n"
+    "  fun k[M: Box[N->C ref] ref, N: B](): U8 iftype A <: U8\n"
+    "trait R[A: Any val]\n"
+    "  fun k[M: Box[C val] ref, N: C val](): U8\n"
+    "  fun k[M: Box[C val] ref, N: C val](): U8 iftype A <: U8\n"
+    "trait F[A: Any val] is (L[A, C val] & R[A])\n"
+    "trait G[A: Any val] is (R[A] & L[A, C val])\n";
+  TearDown();
+  SetUp();
+  DO(test_compile(reverse, "verify"));
+
+  const char* chained =
+    "class C\n"
+    "class Box[X: Any #any]\n"
+    "trait L[A: Any val, B: C #read]\n"
+    "  fun k[P: Box[M->C ref] ref, M: N, N: B](): U8 => 0\n"
+    "  fun k[P: Box[M->C ref] ref, M: N, N: B](): U8 iftype A <: U8 => 1\n"
+    "trait R[A: Any val]\n"
+    "  fun k[P: Box[C val] ref, M: N, N: C val](): U8 => 0\n"
+    "  fun k[P: Box[C val] ref, M: N, N: C val](): U8 iftype A <: U8 => 2\n"
+    "trait F[A: Any val] is (L[A, C val] & R[A])\n"
+    "  fun k[P: Box[C val] ref, M: N, N: C val](): U8 => 3\n"
+    "trait G[A: Any val] is (R[A] & L[A, C val])\n"
+    "  fun k[P: Box[C val] ref, M: N, N: C val](): U8 => 3\n";
+  TearDown();
+  SetUp();
+  DO(test_compile(chained, "verify"));
+
+  const char* alias_arrow =
+    "class C\n"
+    "class Box[X: Any #any*]\n"
+    "type Id[T: Any #any*] is T\n"
+    "trait L[A: Any #any, B: C #read]\n"
+    "  fun k[N: B](): U8\n"
+    "  fun k[N: B](): U8 iftype A <: Box[Id[N]->C ref] ref\n"
+    "trait R[A: Any #any]\n"
+    "  fun k[N: C val](): U8\n"
+    "  fun k[N: C val](): U8 iftype A <: Box[C val] ref\n"
+    "trait F[A: Any #any] is (L[A, C val] & R[A])\n"
+    "trait G[A: Any #any] is (R[A] & L[A, C val])\n";
+  TearDown();
+  SetUp();
+  DO(test_compile(alias_arrow, "verify"));
+
+  const char* distributed_method_tp_arrow =
+    "class C\n"
+    "class D\n"
+    "class Box[X: Any #any]\n"
+    "trait L[A: Any #any, B1: C #read, B2: C #read]\n"
+    "  fun k[N: B1, M: B2, P: Box[N->(M->C ref | D ref)] ref](): U8\n"
+    "  fun k[N: B1, M: B2, P: Box[N->(M->C ref | D ref)] ref](): U8\n"
+    "    iftype A <: U8\n"
+    "trait R[A: Any #any]\n"
+    "  fun k[N: C ref, M: C val, P: Box[(C val | D ref)] ref](): U8\n"
+    "  fun k[N: C ref, M: C val, P: Box[(C val | D ref)] ref](): U8\n"
+    "    iftype A <: U8\n"
+    "trait F[A: Any #any] is (L[A, C ref, C val] & R[A])\n"
+    "trait G[A: Any #any] is (R[A] & L[A, C ref, C val])\n";
+  TearDown();
+  SetUp();
+  DO(test_compile(distributed_method_tp_arrow, "verify"));
+
+  const char* right_nested_partial_arrow =
+    "class C\n"
+    "class Box[X: Any #any]\n"
+    "trait L[A: Any #any, B: C #read]\n"
+    "  fun k[N: C #read, M: B](): U8\n"
+    "  fun k[N: C #read, M: B](): U8 iftype A <: Box[N->M->C ref] ref\n"
+    "trait R[A: Any #any]\n"
+    "  fun k[N: C #read, M: C ref](): U8\n"
+    "  fun k[N: C #read, M: C ref](): U8 iftype A <: Box[N->C ref] ref\n"
+    "trait F[A: Any #any] is (L[A, C ref] & R[A])\n"
+    "trait G[A: Any #any] is (R[A] & L[A, C ref])\n";
+  TearDown();
+  SetUp();
+  DO(test_compile(right_nested_partial_arrow, "verify"));
+
+  const char* reduced_arrow_mismatch =
+    "class C\n"
+    "class Box[X: Any #any]\n"
+    "trait L[A: Any #any, B: C #read]\n"
+    "  fun k[M: B, P: Box[M->C ref] ref](): U8\n"
+    "  fun k[M: B, P: Box[M->C ref] ref](): U8 iftype A <: U8\n"
+    "trait R[A: Any #any]\n"
+    "  fun k[M: C box, P: Box[C val] ref](): U8\n"
+    "  fun k[M: C box, P: Box[C val] ref](): U8 iftype A <: U8\n"
+    "trait F[A: Any #any] is (L[A, C box] & R[A])\n"
+    "trait G[A: Any #any] is (R[A] & L[A, C box])\n";
+  const char* diff_errs[] = {kDiffErr, kDiffErr, NULL};
+  TearDown();
+  SetUp();
+  DO(test_expected_errors(reduced_arrow_mismatch, "traits", diff_errs));
+}
+
+TEST_F(ProvidedSpecializationsTest, MethodTypeParamConstructabilityDiffers)
+{
+  const char* decls =
+    "trait L[X: Any val, A: Any val]\n"
+    "  fun k[M: X](): U8 => 0\n"
+    "  fun k[M: X](): U8 iftype A <: U8 => 1\n"
+    "trait R[A: Any val]\n"
+    "  fun k[M: U8](): U8 => 0\n"
+    "  fun k[M: U8](): U8 iftype A <: U8 => 2\n";
+
+  DO(rejected(decls, "L[U8, A]", "R[A]"));
+  TearDown();
+  SetUp();
+  DO(rejected(decls, "L[U8, A]", "R[A]",
+    "  fun k[M: U8](): U8 => 3\n"));
+  TearDown();
+  SetUp();
+  DO(rejected(decls, "L[U8, A]", "R[A]",
+    "  fun k[M: U8](): U8 iftype A <: U8 => 3\n"));
+  TearDown();
+  SetUp();
+  DO(accepted(decls, "L[U8, A]", "R[A]",
+    "  fun k[M: U8](): U8 => 3\n"
+    "  fun k[M: U8](): U8 iftype A <: U8 => 4\n"));
+}
+
+TEST_F(ProvidedSpecializationsTest, DefiniteMismatchBeatsIndeterminateGuard)
+{
+  std::string union_a;
+  std::string union_b;
+  make_indeterminate_union_pair(union_a, union_b);
+
+  std::string box_decl = "class Box[X: Any val, Y: Any val, Z: Any val]\n";
+
+  std::string matching_slot1 = box_decl +
+    "trait L[A: Any val]\n"
+    "  fun k(): U8\n"
+    "  fun k(): U8 iftype A <: (" + union_a + ")\n"
+    "  fun k(): U8 iftype A <: U16\n"
+    "trait R[A: Any val]\n"
+    "  fun k(): U8\n"
+    "  fun k(): U8 iftype A <: (" + union_b + ")\n"
+    "  fun k(): U8 iftype A <: U16\n"
+    "trait F[A: Any val] is (L[A] & R[A])\n"
+    "trait G[A: Any val] is (R[A] & L[A])\n";
+  const char* indet_errs[] = {kIndetErr, kIndetErr, NULL};
+  DO(test_expected_errors(matching_slot1.c_str(), "traits", indet_errs));
+
+  TearDown();
+  SetUp();
+  std::string decls = box_decl +
+    "trait L[A: Any val]\n"
+    "  fun k(): U8\n"
+    "  fun k(): U8 iftype A <: (" + union_a + ")\n"
+    "  fun k(): U8 iftype A <: U16\n"
+    "trait R[A: Any val]\n"
+    "  fun k(): U8\n"
+    "  fun k(): U8 iftype A <: (" + union_b + ")\n"
+    "  fun k(): U8 iftype A <: U32\n";
+
+  DO(rejected(decls, "L[A]", "R[A]"));
+
+  TearDown();
+  SetUp();
+  std::string tp_matching = box_decl +
+    "trait L[A: Any val]\n"
+    "  fun k[M: (" + union_a + ")](): U8\n"
+    "  fun k[M: (" + union_a + ")](): U8 iftype A <: U16\n"
+    "trait R[A: Any val]\n"
+    "  fun k[M: (" + union_b + ")](): U8\n"
+    "  fun k[M: (" + union_b + ")](): U8 iftype A <: U16\n"
+    "trait F[A: Any val] is (L[A] & R[A])\n"
+    "trait G[A: Any val] is (R[A] & L[A])\n";
+  const char* tp_indet_errs[] = {kTpIndetErr, kTpIndetErr, NULL};
+  DO(test_expected_errors(tp_matching.c_str(), "traits", tp_indet_errs));
+
+  TearDown();
+  SetUp();
+  std::string tp_diff_guard = box_decl +
+    "trait L[A: Any val]\n"
+    "  fun k[M: (" + union_a + ")](): U8\n"
+    "  fun k[M: (" + union_a + ")](): U8 iftype A <: U16\n"
+    "trait R[A: Any val]\n"
+    "  fun k[M: (" + union_b + ")](): U8\n"
+    "  fun k[M: (" + union_b + ")](): U8 iftype A <: U32\n";
+  DO(rejected(tp_diff_guard, "L[A]", "R[A]"));
+
+  TearDown();
+  SetUp();
+  std::string tp_indet_then_second_tp_diff = box_decl +
+    "trait L[A: Any val]\n"
+    "  fun k[M1: (" + union_a + "), M2: U8](): U8\n"
+    "  fun k[M1: (" + union_a + "), M2: U8](): U8 iftype A <: U16\n"
+    "trait R[A: Any val]\n"
+    "  fun k[M1: (" + union_b + "), M2: String](): U8\n"
+    "  fun k[M1: (" + union_b + "), M2: String](): U8 iftype A <: U16\n";
+  DO(rejected(tp_indet_then_second_tp_diff, "L[A]", "R[A]"));
+
+  TearDown();
+  SetUp();
+  std::string indet_then_unequal_count = box_decl +
+    "trait L[A: Any val]\n"
+    "  fun k(): U8\n"
+    "  fun k(): U8 iftype A <: (" + union_a + ")\n"
+    "  fun k(): U8 iftype A <: U16\n"
+    "trait R[A: Any val]\n"
+    "  fun k(): U8\n"
+    "  fun k(): U8 iftype A <: (" + union_b + ")\n";
+  DO(rejected(indet_then_unequal_count, "L[A]", "R[A]"));
+
+  // A large undecided-capset constraint on M must not starve a later sibling
+  // mismatch in the same generic type argument list.
+  TearDown();
+  SetUp();
+  const char* diff_errs[] = {kDiffErr, kDiffErr, NULL};
+  std::string tuple_sibling_after_indet_tp = std::string(kFlip) + box_decl +
+    "class Pair[P: Any #any, Q: Any val]\n"
+    "trait L[A: Any #any]\n"
+    "  fun k[M: ((Flip iso & FlipI iso) | " + union_a + ")](): U8\n"
+    "  fun k[M: ((Flip iso & FlipI iso) | " + union_a + ")](): U8\n"
+    "    iftype A <: Pair[M!, U8] ref\n"
+    "trait R[A: Any #any]\n"
+    "  fun k[M: ((Flip iso & FlipI iso) | " + union_b + ")](): U8\n"
+    "  fun k[M: ((Flip iso & FlipI iso) | " + union_b + ")](): U8\n"
+    "    iftype A <: Pair[M!, U16] ref\n"
+    "trait F[A: Any #any] is (L[A] & R[A])\n"
+    "trait G[A: Any #any] is (R[A] & L[A])\n";
+  DO(test_expected_errors(tuple_sibling_after_indet_tp.c_str(), "traits",
+    diff_errs));
+
+  // An explicit capability conversion on an undecided-capset indeterminate
+  // method type parameter must stay indeterminate rather than mismatching.
+  TearDown();
+  SetUp();
+  std::string cap_conv_indet_tp = std::string(kFlip) + box_decl +
+    "trait L[A: Any #any]\n"
+    "  fun k[M: ((Flip ref & FlipI ref) | " + union_a + "), N: M val](): U8\n"
+    "  fun k[M: ((Flip ref & FlipI ref) | " + union_a + "), N: M val](): U8\n"
+    "    iftype A <: U16\n"
+    "trait R[A: Any #any]\n"
+    "  fun k[M: ((Flip ref & FlipI ref) | " + union_b + "), N: M](): U8\n"
+    "  fun k[M: ((Flip ref & FlipI ref) | " + union_b + "), N: M](): U8\n"
+    "    iftype A <: U16\n"
+    "trait F[A: Any #any] is (L[A] & R[A])\n"
+    "trait G[A: Any #any] is (R[A] & L[A])\n";
+  DO(test_expected_errors(cap_conv_indet_tp.c_str(), "traits",
+    tp_indet_errs));
+
+  TearDown();
+  SetUp();
+  std::string three_trait = box_decl +
+    "trait L[A: Any val]\n"
+    "  fun k(): U8\n"
+    "  fun k(): U8 iftype A <: (" + union_a + ")\n"
+    "trait M[A: Any val]\n"
+    "  fun k(): U8\n"
+    "  fun k(): U8 iftype A <: (" + union_b + ")\n"
+    "trait R[A: Any val]\n"
+    "  fun k(): U8\n"
+    "  fun k(): U8 iftype A <: U32\n"
+    "trait F[A: Any val] is (L[A] & M[A] & R[A])\n"
+    "trait G[A: Any val] is (R[A] & M[A] & L[A])\n";
+  DO(test_expected_errors(three_trait.c_str(), "traits", diff_errs));
+}
+
+TEST_F(ProvidedSpecializationsTest, LocalGuardReplacesAlignedSlotAcrossTraits)
+{
+  // With C a class and Y: Z, Y and Z share one type argument, so A <: Y
+  // matches inherited A <: Z and resolves the L/R body conflict on slot 0.
+  const char* src =
+    "class C\n"
+    "trait Base\n"
+    "  fun k(): U8 => 0\n"
+    "trait L[A: Any #any, P: C #read] is Base\n"
+    "  fun k(): U8 iftype A <: P => 1\n"
+    "trait R[A: Any #any, P: C #read] is Base\n"
+    "  fun k(): U8 iftype A <: P => 2\n"
+    "class F[Z: C #read, Y: Z, A: Any #any] is (L[A, Z] & R[A, Z])\n"
+    "  fun k(): U8 iftype A <: Y => 6\n"
+    "class G[Z: C #read, Y: Z, A: Any #any] is (R[A, Z] & L[A, Z])\n"
+    "  fun k(): U8 iftype A <: Y => 6\n";
+
+  DO(test_compile(src, "verify"));
+
+  for(const char* type : {"F", "G"})
+  {
+    ast_t* group = ast_get(lookup_type(type), stringtab(opt.strtab, "k"));
+    ASSERT_EQ(ast_id(group), TK_METHODGROUP);
+    ASSERT_EQ(ast_childcount(group), 2u);
+  }
+}
+
+TEST_F(ProvidedSpecializationsTest,
+  MethodTypeParamConstraintCapCanonicalizationAndAliasingAgree)
+{
+  struct CapCase
+  {
+    const char* l_tp;
+    const char* l_c;
+    const char* r_tp;
+    const char* r_c;
+    const char* fg_tp;
+    bool accept;
+  };
+
+  const CapCase cases[] = {
+    {"Any #read", "X val", "Any val", "X", "Any val", true},
+    {"Any #any", "X tag", "Any iso", "X!", "Any iso", true},
+    {"Any #any", "Box[X iso^] ref", "Any iso", "Box[X^] ref", "Any iso", true},
+    {"Any #any", "X box", "Any trn", "X!", "Any trn", true},
+    {"Any #any", "Box[X trn^] ref", "Any trn", "Box[X^] ref", "Any trn", true},
+    {"Any #read", "X val", "Any #read", "X", "Any #read", false},
+    {"Any #any*", "Box[Aliased[X!]] ref", "Any #any*", "Box[X] ref",
+      "Any #any*", false},
+  };
+
+  const char* diff_errs[] = {kDiffErr, kDiffErr, NULL};
+
+  for(const CapCase& c : cases)
+  {
+    TearDown();
+    SetUp();
+    std::string src =
+      std::string("class Box[T: Any #any*]\n"
+      "type Aliased[T: Any #any*] is T!\n"
+      "trait L[X: ") + c.l_tp + ", A: Any val]\n"
+      "  fun k[M: " + c.l_c + "](): U8\n"
+      "  fun k[M: " + c.l_c + "](): U8 iftype A <: U8\n"
+      "trait R[X: " + c.r_tp + ", A: Any val]\n"
+      "  fun k[M: " + c.r_c + "](): U8\n"
+      "  fun k[M: " + c.r_c + "](): U8 iftype A <: U8\n"
+      "trait F[X: " + c.fg_tp + ", A: Any val] is (L[X, A] & R[X, A])\n"
+      "trait G[X: " + c.fg_tp + ", A: Any val] is (R[X, A] & L[X, A])\n";
+    SCOPED_TRACE(src);
+
+    if(c.accept)
+      DO(test_compile(src.c_str(), "verify"));
+    else
+      DO(test_expected_errors(src.c_str(), "traits", diff_errs));
+  }
+
+  struct StarCapCase
+  {
+    const char* l_c;
+    const char* r_c;
+    const char* u_arg;
+  };
+
+  const StarCapCase star_cases[] = {
+    {"Box[X iso^] ref", "Box[X] ref", "C iso^"},
+    {"Box[X iso] ref", "Box[X!] ref", "C iso^"},
+    {"Box[X trn^] ref", "Box[X] ref", "C trn^"},
+    {"Box[X trn] ref", "Box[X!] ref", "C trn^"},
+  };
+
+  for(const StarCapCase& sc : star_cases)
+  {
+    TearDown();
+    SetUp();
+    std::string src =
+      std::string("class C\n"
+      "class Box[T: Any #any*]\n"
+      "trait L[U: Any #any*, A: Any val]\n"
+      "  fun k[X: U, M: ") + sc.l_c + "](): U8\n"
+      "  fun k[X: U, M: " + sc.l_c + "](): U8 iftype A <: U8\n"
+      "trait R[U: Any #any*, A: Any val]\n"
+      "  fun k[X: U, M: " + sc.r_c + "](): U8\n"
+      "  fun k[X: U, M: " + sc.r_c + "](): U8 iftype A <: U8\n"
+      "trait F[A: Any val] is (L[" + sc.u_arg + ", A] & R[" + sc.u_arg +
+      ", A])\n"
+      "trait G[A: Any val] is (R[" + sc.u_arg + ", A] & L[" + sc.u_arg +
+      ", A])\n";
+    SCOPED_TRACE(src);
+    DO(test_compile(src.c_str(), "verify"));
+  }
+
+  const StarCapCase star_guard_cases[] = {
+    {"Box[X tag] ref", "Box[Aliased[X!]] ref", "C iso^"},
+    {"Box[X box] ref", "Box[Aliased[X!]] ref", "C trn^"},
+  };
+
+  for(const StarCapCase& sc : star_guard_cases)
+  {
+    TearDown();
+    SetUp();
+    std::string src =
+      std::string("class C\n"
+      "class Box[T: Any #any*]\n"
+      "type Aliased[T: Any #any*] is T!\n"
+      "trait L[U: Any #any*, A: Any #any]\n"
+      "  fun k[X: U](): U8\n"
+      "  fun k[X: U](): U8 iftype A <: ") + sc.l_c + "\n"
+      "trait R[U: Any #any*, A: Any #any]\n"
+      "  fun k[X: U](): U8\n"
+      "  fun k[X: U](): U8 iftype A <: " + sc.r_c + "\n"
+      "trait F[A: Any #any] is (L[" + sc.u_arg + ", A] & R[" + sc.u_arg +
+      ", A])\n"
+      "trait G[A: Any #any] is (R[" + sc.u_arg + ", A] & L[" + sc.u_arg +
+      ", A])\n";
+    SCOPED_TRACE(src);
+    DO(test_compile(src.c_str(), "verify"));
+  }
+
+  TearDown();
+  SetUp();
+  const char* aliased_val =
+    "class C\n"
+    "trait L[A: Any val, B: C #any]\n"
+    "  fun k[N: B, M: N!](): U8\n"
+    "  fun k[N: B, M: N!](): U8 iftype A <: U8\n"
+    "trait R[A: Any val]\n"
+    "  fun k[N: C val, M: N](): U8\n"
+    "  fun k[N: C val, M: N](): U8 iftype A <: U8\n"
+    "trait F[A: Any val] is (L[A, C val] & R[A])\n"
+    "trait G[A: Any val] is (R[A] & L[A, C val])\n";
+  DO(test_compile(aliased_val, "verify"));
+
+  TearDown();
+  SetUp();
+  const char* aliased_iso =
+    "class C\n"
+    "trait L[A: Any val, B: C #any]\n"
+    "  fun k[N: B, M: N!](): U8\n"
+    "  fun k[N: B, M: N!](): U8 iftype A <: U8\n"
+    "trait R[A: Any val]\n"
+    "  fun k[N: C iso, M: N](): U8\n"
+    "  fun k[N: C iso, M: N](): U8 iftype A <: U8\n"
+    "trait F[A: Any val] is (L[A, C iso] & R[A])\n"
+    "trait G[A: Any val] is (R[A] & L[A, C iso])\n";
+  DO(test_expected_errors(aliased_iso, "traits", diff_errs));
+
+  TearDown();
+  SetUp();
+  const char* union_no_eph =
+    "class C\n"
+    "trait L[X: Any #any, A: Any val]\n"
+    "  fun k[M: X!](): U8\n"
+    "  fun k[M: X!](): U8 iftype A <: U8\n"
+    "trait R[X: (C val | C tag), A: Any val]\n"
+    "  fun k[M: X](): U8\n"
+    "  fun k[M: X](): U8 iftype A <: U8\n"
+    "trait F[X: (C val | C tag), A: Any val] is (L[X, A] & R[X, A])\n"
+    "trait G[X: (C val | C tag), A: Any val] is (R[X, A] & L[X, A])\n";
+  DO(test_compile(union_no_eph, "verify"));
+
+  TearDown();
+  SetUp();
+  const char* union_has_iso =
+    "class C\n"
+    "trait L[X: Any #any, A: Any val]\n"
+    "  fun k[M: X!](): U8\n"
+    "  fun k[M: X!](): U8 iftype A <: U8\n"
+    "trait R[X: (C iso | C tag), A: Any val]\n"
+    "  fun k[M: X](): U8\n"
+    "  fun k[M: X](): U8 iftype A <: U8\n"
+    "trait F[X: (C iso | C tag), A: Any val] is (L[X, A] & R[X, A])\n"
+    "trait G[X: (C iso | C tag), A: Any val] is (R[X, A] & L[X, A])\n";
+  DO(test_expected_errors(union_has_iso, "traits", diff_errs));
+
+  TearDown();
+  SetUp();
+  const char* alias_explicit_val =
+    "type ValOf[Y] is Y val\n"
+    "trait Base[A: Any val]\n"
+    "  fun k[M: A](): U8 => 0\n"
+    "trait L[A: Any val] is Base[A]\n"
+    "  fun k[M: ValOf[A]](): U8 iftype A <: U8 => 1\n"
+    "trait R[A: Any val] is Base[A]\n"
+    "  fun k[M: A](): U8 iftype A <: U8 => 2\n"
+    "class F[A: Any val] is (L[A] & R[A])\n"
+    "  fun k[M: A](): U8 iftype A <: U8 => 3\n"
+    "class G[A: Any val] is (R[A] & L[A])\n"
+    "  fun k[M: A](): U8 iftype A <: U8 => 3\n";
+  DO(test_compile(alias_explicit_val, "verify"));
+
+  TearDown();
+  SetUp();
+  const char* consume_val =
+    "class C\n"
+    "class Box[T: Any #any*]\n"
+    "trait L[A: Any val, B: C #any]\n"
+    "  fun k[N: B, M: Box[N^] ref](): U8\n"
+    "  fun k[N: B, M: Box[N^] ref](): U8 iftype A <: U8\n"
+    "trait R[A: Any val]\n"
+    "  fun k[N: C val, M: Box[N] ref](): U8\n"
+    "  fun k[N: C val, M: Box[N] ref](): U8 iftype A <: U8\n"
+    "trait F[A: Any val] is (L[A, C val] & R[A])\n"
+    "trait G[A: Any val] is (R[A] & L[A, C val])\n";
+  DO(test_compile(consume_val, "verify"));
+
+  for(const char* concrete_cap : {"Any iso", "Any trn"})
+  {
+    TearDown();
+    SetUp();
+    std::string star_to_concrete =
+      std::string("class Box[T: Any #any*]\n"
+      "trait L[U: Any #any*, A: Any #any]\n"
+      "  fun k[X: U, M: Box[X!] ref](): U8\n"
+      "  fun k[X: U, M: Box[X!] ref](): U8 iftype A <: Box[X!] ref\n"
+      "trait R[A: Any #any]\n"
+      "  fun k[X: ") + concrete_cap + ", M: Box[X!] ref](): U8\n"
+      "  fun k[X: " + concrete_cap + ", M: Box[X!] ref](): U8"
+      " iftype A <: Box[X!] ref\n"
+      "trait F[A: Any #any] is (L[" + concrete_cap + ", A] & R[A])\n"
+      "trait G[A: Any #any] is (R[A] & L[" + concrete_cap + ", A])\n";
+    SCOPED_TRACE(star_to_concrete);
+    DO(test_compile(star_to_concrete.c_str(), "verify"));
+  }
+
+  for(const char* eph_cap : {"C iso^", "C trn^"})
+  {
+    TearDown();
+    SetUp();
+    std::string cap_name = (eph_cap[2] == 'i') ? "iso" : "trn";
+    std::string post_rebind_view =
+      std::string("class C\n"
+      "class Box[T: Any #any*]\n"
+      "type AsCap[T: Any #any*] is T ") + cap_name + "\n"
+      "trait L[V: C #read, E: Any #any*, A: Any #any]\n"
+      "  fun k[U: V, M: E](): U8 => 0\n"
+      "  fun k[U: V, M: E](): U8 iftype A <: Box[AsCap[U->M]] ref => 1\n"
+      "trait R[E: Any #any*, A: Any #any]\n"
+      "  fun k[U: C ref, M: E](): U8 => 0\n"
+      "  fun k[U: C ref, M: E](): U8 iftype A <: Box[M!] ref => 2\n"
+      "trait F[A: Any #any] is (L[C ref, " + eph_cap + ", A] & R[" + eph_cap +
+      ", A])\n"
+      "trait G[A: Any #any] is (R[" + eph_cap + ", A] & L[C ref, " + eph_cap +
+      ", A])\n";
+    SCOPED_TRACE(post_rebind_view);
+    DO(test_compile(post_rebind_view.c_str(), "verify"));
+
+    const char* other_cap = (eph_cap[2] == 'i') ? "tag" : "box";
+    const std::pair<std::string, std::string> eph_mismatches[] = {
+      {"X!", "X"},
+      {std::string("X ") + other_cap, "X!"},
+    };
+
+    for(const auto& pair : eph_mismatches)
+    {
+      TearDown();
+      SetUp();
+      std::string eph_diff =
+        std::string("class C\n"
+        "class Box[T: Any #any*]\n"
+        "trait L[E: Any #any*, A: Any #any]\n"
+        "  fun k[X: (E & C #any*)](): U8\n"
+        "  fun k[X: (E & C #any*)](): U8 iftype A <: Box[") + pair.first +
+        "] ref\n"
+        "trait R[E: Any #any*, A: Any #any]\n"
+        "  fun k[X: (E & C #any*)](): U8\n"
+        "  fun k[X: (E & C #any*)](): U8 iftype A <: Box[" + pair.second +
+        "] ref\n"
+        "trait F[A: Any #any] is (L[" + eph_cap + ", A] & R[" + eph_cap +
+        ", A])\n"
+        "trait G[A: Any #any] is (R[" + eph_cap + ", A] & L[" + eph_cap +
+        ", A])\n";
+      SCOPED_TRACE(eph_diff);
+      DO(test_expected_errors(eph_diff.c_str(), "traits", diff_errs));
+    }
+  }
+
+  {
+    const char* view_match =
+      "class Box[T: Any #any]\n"
+      "trait L[A: Any #any]\n"
+      "  fun k[M: Any #any](): U8\n"
+      "  fun k[M: Any #any](): U8 iftype A <: Box[box->M] ref\n"
+      "trait R[A: Any #any]\n"
+      "  fun k[M: Any #any](): U8\n"
+      "  fun k[M: Any #any](): U8 iftype A <: Box[box->M] ref\n"
+      "trait F[A: Any #any] is (L[A] & R[A])\n"
+      "trait G[A: Any #any] is (R[A] & L[A])\n";
+    TearDown();
+    SetUp();
+    DO(test_compile(view_match, "verify"));
+
+    for(const char* other_view : {"M", "trn->M"})
+    {
+      TearDown();
+      SetUp();
+      std::string view_diff =
+        std::string("class Box[T: Any #any]\n"
+        "trait L[A: Any #any]\n"
+        "  fun k[M: Any #any](): U8\n"
+        "  fun k[M: Any #any](): U8 iftype A <: Box[box->M] ref\n"
+        "trait R[A: Any #any]\n"
+        "  fun k[M: Any #any](): U8\n"
+        "  fun k[M: Any #any](): U8 iftype A <: Box[") + other_view +
+        "] ref\n"
+        "trait F[A: Any #any] is (L[A] & R[A])\n"
+        "trait G[A: Any #any] is (R[A] & L[A])\n";
+      SCOPED_TRACE(view_diff);
+      DO(test_expected_errors(view_diff.c_str(), "traits", diff_errs));
+    }
+  }
+}
+
+TEST_F(ProvidedSpecializationsTest,
+  MethodTypeParamRenamedInterdependentConstraints)
+{
+  const char* diff_errs[] = {kDiffErr, kDiffErr, NULL};
+
+  const char* renamed_match =
+    "trait L[A: Any val]\n"
+    "  fun k[P: Any val, Q: P](): U8\n"
+    "  fun k[P: Any val, Q: P](): U8 iftype A <: U8\n"
+    "trait R[A: Any val]\n"
+    "  fun k[X: Any val, Y: X](): U8\n"
+    "  fun k[X: Any val, Y: X](): U8 iftype A <: U8\n"
+    "trait F[A: Any val] is (L[A] & R[A])\n"
+    "trait G[A: Any val] is (R[A] & L[A])\n";
+  DO(test_compile(renamed_match, "verify"));
+
+  TearDown();
+  SetUp();
+  const char* renamed_mismatch =
+    "trait L[A: Any val]\n"
+    "  fun k[P: Any val, Q: Any val, S: P](): U8\n"
+    "  fun k[P: Any val, Q: Any val, S: P](): U8 iftype A <: U8\n"
+    "trait R[A: Any val]\n"
+    "  fun k[X: Any val, Y: Any val, Z: Y](): U8\n"
+    "  fun k[X: Any val, Y: Any val, Z: Y](): U8 iftype A <: U8\n"
+    "trait F[A: Any val] is (L[A] & R[A])\n"
+    "trait G[A: Any val] is (R[A] & L[A])\n";
+  DO(test_expected_errors(renamed_mismatch, "traits", diff_errs));
+
+  TearDown();
+  SetUp();
+  const char* unconstrained_match =
+    "trait L[A: Any val]\n"
+    "  fun k[M](): U8\n"
+    "  fun k[M](): U8 iftype A <: U8\n"
+    "trait R[A: Any val]\n"
+    "  fun k[N](): U8\n"
+    "  fun k[N](): U8 iftype A <: U8\n"
+    "trait F[A: Any val] is (L[A] & R[A])\n"
+    "trait G[A: Any val] is (R[A] & L[A])\n";
+  DO(test_compile(unconstrained_match, "verify"));
+
+  TearDown();
+  SetUp();
+  const char* unconstrained_vs_constrained =
+    "trait L[A: Any val]\n"
+    "  fun k[M](): U8\n"
+    "  fun k[M](): U8 iftype A <: U8\n"
+    "trait R[A: Any val]\n"
+    "  fun k[M: Any val](): U8\n"
+    "  fun k[M: Any val](): U8 iftype A <: U8\n"
+    "trait F[A: Any val] is (L[A] & R[A])\n"
+    "trait G[A: Any val] is (R[A] & L[A])\n";
+  DO(test_expected_errors(unconstrained_vs_constrained, "traits", diff_errs));
+}
+
+TEST_F(ProvidedSpecializationsTest, MethodTypeParamAndGuardRecursiveAlias)
+{
+  const char* rec_alias =
+    "class Box[T: Any #any]\n"
+    "type Rec is (U8 | Box[Rec] val)\n"
+    "trait L[A: Any val]\n"
+    "  fun k[M: Rec](): U8\n"
+    "  fun k[M: Rec](): U8 iftype A <: Rec\n"
+    "trait R[A: Any val]\n"
+    "  fun k[M: Rec](): U8\n"
+    "  fun k[M: Rec](): U8 iftype A <: Rec\n"
+    "trait F[A: Any val] is (L[A] & R[A])\n"
+    "trait G[A: Any val] is (R[A] & L[A])\n";
+  DO(test_compile(rec_alias, "verify"));
+
+  TearDown();
+  SetUp();
+  const char* distinct_rec_agree =
+    "class Box[T: Any #any]\n"
+    "type Rec1 is (U8 | Box[Rec1] val)\n"
+    "type Rec2 is (Box[Rec2] val | U8)\n"
+    "trait L[A: Any #any]\n"
+    "  fun k(): U8\n"
+    "  fun k(): U8 iftype A <: Rec1\n"
+    "  fun k(): U8 iftype A <: {[P: Rec1](P): U8} val\n"
+    "trait R[A: Any #any]\n"
+    "  fun k(): U8\n"
+    "  fun k(): U8 iftype A <: Rec2\n"
+    "  fun k(): U8 iftype A <: {[P: Rec2](P): U8} val\n"
+    "trait F[A: Any #any] is (L[A] & R[A])\n"
+    "trait G[A: Any #any] is (R[A] & L[A])\n";
+  DO(test_compile(distinct_rec_agree, "verify"));
+
+  TearDown();
+  SetUp();
+  const char* distinct_rec_mismatch =
+    "class Box[T: Any #any]\n"
+    "type Rec1 is (U8 | Box[Rec1] val)\n"
+    "type Rec3 is (String | Box[Rec3] val)\n"
+    "trait L[A: Any val]\n"
+    "  fun k[M: Any val](): U8\n"
+    "  fun k[M: Rec1](): U8 iftype A <: U8\n"
+    "trait R[A: Any val]\n"
+    "  fun k[M: Any val](): U8\n"
+    "  fun k[M: Rec3](): U8 iftype A <: U8\n"
+    "trait F[A: Any val] is (L[A] & R[A])\n"
+    "trait G[A: Any val] is (R[A] & L[A])\n";
+  const char* diff_errs[] = {kDiffErr, kDiffErr, NULL};
+  DO(test_expected_errors(distinct_rec_mismatch, "traits", diff_errs));
+}
+
+TEST_F(ProvidedSpecializationsTest, GuardViewpointReducesForAlignedSpecs)
+{
+  const char* src =
+    "class C\n"
+    "class Box[X: Any #any]\n"
+    "trait L[A: Any #any, B: C #read]\n"
+    "  fun k[N: B](): U8\n"
+    "  fun k[N: B](): U8 iftype A <: Box[N->C ref] ref\n"
+    "trait R[A: Any #any]\n"
+    "  fun k[N: C val](): U8\n"
+    "  fun k[N: C val](): U8 iftype A <: Box[C val] ref\n"
+    "trait F[A: Any #any] is (L[A, C val] & R[A])\n"
+    "trait G[A: Any #any] is (R[A] & L[A, C val])\n";
+  DO(test_compile(src, "verify"));
+
+  TearDown();
+  SetUp();
+  const char* guard_cap_alias =
+    "type ValOf[Y] is Y val\n"
+    "trait L[X: Any #read, A: Any val]\n"
+    "  fun k(): U8\n"
+    "  fun k(): U8 iftype A <: ValOf[X]\n"
+    "trait R[X: Any val, A: Any val]\n"
+    "  fun k(): U8\n"
+    "  fun k(): U8 iftype A <: X\n"
+    "trait F[X: Any val, A: Any val] is (L[X, A] & R[X, A])\n"
+    "trait G[X: Any val, A: Any val] is (R[X, A] & L[X, A])\n";
+  DO(test_compile(guard_cap_alias, "verify"));
+
+  TearDown();
+  SetUp();
+  const char* stripped_narrowing_viewpoint =
+    "class C\n"
+    "class Box[X: Any #any]\n"
+    "trait L[A: C #read, D: C #read, B: Any #any]\n"
+    "  fun k(): U8\n"
+    "  fun k(): U8 iftype A <: D and B <: Box[A->C ref] ref\n"
+    "trait R[A: C #read, B: Any #any]\n"
+    "  fun k(): U8\n"
+    "  fun k(): U8 iftype A <: C val and B <: Box[C val] ref\n"
+    "trait F[A: C #read, B: Any #any] is (L[A, C val, B] & R[A, B])\n"
+    "trait G[A: C #read, B: Any #any] is (R[A, B] & L[A, C val, B])\n";
+  const char* diff_errs[] = {kDiffErr, kDiffErr, NULL};
+  DO(test_expected_errors(stripped_narrowing_viewpoint, "traits", diff_errs));
+
+  TearDown();
+  SetUp();
+  const char* cap_alias_conversion_agree =
+    "type Id[T: Any #any] is T\n"
+    "trait L[X: Any #any, A: Any #any]\n"
+    "  fun k(): U8\n"
+    "  fun k(): U8 iftype A <: Id[X!] box\n"
+    "trait R[X: Any #any, A: Any #any]\n"
+    "  fun k(): U8\n"
+    "  fun k(): U8 iftype A <: X box\n"
+    "trait F[X: Any #any, A: Any #any] is (L[X, A] & R[X, A])\n"
+    "trait G[X: Any #any, A: Any #any] is (R[X, A] & L[X, A])\n";
+  DO(test_compile(cap_alias_conversion_agree, "verify"));
+}
+
+TEST_F(ProvidedSpecializationsTest,
+  UndecidedCapsetCanonicalizationAndDefiniteMismatch)
+{
+  const std::string flip = kFlip;
+  const char* indet_errs[] = {kIndetErr, kIndetErr, NULL};
+  const char* tp_indet_errs[] = {kTpIndetErr, kTpIndetErr, NULL};
+  const char* diff_errs[] = {kDiffErr, kDiffErr, NULL};
+
+  std::string tp_cap_indet = flip +
+    "trait L[X: Any #any, A: Any val]\n"
+    "  fun k[M: X val](): U8\n"
+    "  fun k[M: X val](): U8 iftype A <: U8\n"
+    "trait R[X: Any #any, A: Any val]\n"
+    "  fun k[M: X](): U8\n"
+    "  fun k[M: X](): U8 iftype A <: U8\n"
+    "trait F[X: ((Flip ref & FlipI ref) | U8 val), A: Any val]\n"
+    "  is (L[X, A] & R[X, A])\n"
+    "trait G[X: ((Flip ref & FlipI ref) | U8 val), A: Any val]\n"
+    "  is (R[X, A] & L[X, A])\n";
+  DO(test_expected_errors(tp_cap_indet.c_str(), "traits", tp_indet_errs));
+
+  TearDown();
+  SetUp();
+  std::string tp_cap_definite = flip +
+    "class Two[P: Any #any, Q: Any #any]\n"
+    "trait L[X: Any #any, A: Any val]\n"
+    "  fun k[M: Two[X val, U8] ref](): U8\n"
+    "  fun k[M: Two[X val, U8] ref](): U8 iftype A <: U8\n"
+    "trait R[X: Any #any, A: Any val]\n"
+    "  fun k[M: Two[X, String] ref](): U8\n"
+    "  fun k[M: Two[X, String] ref](): U8 iftype A <: U8\n"
+    "trait F[X: ((Flip ref & FlipI ref) | U8 val), A: Any val]\n"
+    "  is (L[X, A] & R[X, A])\n"
+    "trait G[X: ((Flip ref & FlipI ref) | U8 val), A: Any val]\n"
+    "  is (R[X, A] & L[X, A])\n";
+  DO(test_expected_errors(tp_cap_definite.c_str(), "traits", diff_errs));
+
+  TearDown();
+  SetUp();
+  std::string tp_distinct_caps = flip +
+    "trait L[X: Any #any, A: Any val]\n"
+    "  fun k[M: X ref](): U8\n"
+    "  fun k[M: X ref](): U8 iftype A <: U8\n"
+    "trait R[X: Any #any, A: Any val]\n"
+    "  fun k[M: X box](): U8\n"
+    "  fun k[M: X box](): U8 iftype A <: U8\n"
+    "trait F[X: ((Flip ref & FlipI ref) | U8 val), A: Any val]\n"
+    "  is (L[X, A] & R[X, A])\n"
+    "trait G[X: ((Flip ref & FlipI ref) | U8 val), A: Any val]\n"
+    "  is (R[X, A] & L[X, A])\n";
+  DO(test_expected_errors(tp_distinct_caps.c_str(), "traits", diff_errs));
+
+  TearDown();
+  SetUp();
+  std::string tp_eph_indet = flip +
+    "trait L[X: Any #any, A: Any val]\n"
+    "  fun k[M: X!](): U8\n"
+    "  fun k[M: X!](): U8 iftype A <: U8\n"
+    "trait R[X: Any #any, A: Any val]\n"
+    "  fun k[M: X](): U8\n"
+    "  fun k[M: X](): U8 iftype A <: U8\n"
+    "trait F[X: ((Flip iso & FlipI iso) | U8 val), A: Any val]\n"
+    "  is (L[X, A] & R[X, A])\n"
+    "trait G[X: ((Flip iso & FlipI iso) | U8 val), A: Any val]\n"
+    "  is (R[X, A] & L[X, A])\n";
+  DO(test_expected_errors(tp_eph_indet.c_str(), "traits", tp_indet_errs));
+
+  TearDown();
+  SetUp();
+  std::string guard_cap_indet = flip +
+    "trait L[X: Any #any, A: Any #any]\n"
+    "  fun k(): U8\n"
+    "  fun k(): U8 iftype A <: X val\n"
+    "trait R[X: Any #any, A: Any #any]\n"
+    "  fun k(): U8\n"
+    "  fun k(): U8 iftype A <: X\n"
+    "trait F[X: ((Flip ref & FlipI ref) | U8 val), A: Any #any]\n"
+    "  is (L[X, A] & R[X, A])\n"
+    "trait G[X: ((Flip ref & FlipI ref) | U8 val), A: Any #any]\n"
+    "  is (R[X, A] & L[X, A])\n";
+  DO(test_expected_errors(guard_cap_indet.c_str(), "traits", indet_errs));
+
+  TearDown();
+  SetUp();
+  std::string guard_cap_definite = flip +
+    "trait L[X: Any #any, A: Any #any, B: Any val]\n"
+    "  fun k(): U8\n"
+    "  fun k(): U8 iftype A <: X val and B <: U8\n"
+    "trait R[X: Any #any, A: Any #any, B: Any val]\n"
+    "  fun k(): U8\n"
+    "  fun k(): U8 iftype A <: X and B <: String\n"
+    "trait F[X: ((Flip ref & FlipI ref) | U8 val), A: Any #any, B: Any val]\n"
+    "  is (L[X, A, B] & R[X, A, B])\n"
+    "trait G[X: ((Flip ref & FlipI ref) | U8 val), A: Any #any, B: Any val]\n"
+    "  is (R[X, A, B] & L[X, A, B])\n";
+  DO(test_expected_errors(guard_cap_definite.c_str(), "traits", diff_errs));
+
+  TearDown();
+  SetUp();
+  std::string guard_distinct_caps = flip +
+    "trait L[X: Any #any, A: Any #any]\n"
+    "  fun k(): U8\n"
+    "  fun k(): U8 iftype A <: X ref\n"
+    "trait R[X: Any #any, A: Any #any]\n"
+    "  fun k(): U8\n"
+    "  fun k(): U8 iftype A <: X box\n"
+    "trait F[X: ((Flip ref & FlipI ref) | U8 val), A: Any #any]\n"
+    "  is (L[X, A] & R[X, A])\n"
+    "trait G[X: ((Flip ref & FlipI ref) | U8 val), A: Any #any]\n"
+    "  is (R[X, A] & L[X, A])\n";
+  DO(test_expected_errors(guard_distinct_caps.c_str(), "traits", diff_errs));
+
+  for(int order = 0; order < 2; order++)
+  {
+    TearDown();
+    SetUp();
+    std::string l_union = (order == 0) ? "(X ref | X val)" : "(X val | X ref)";
+    std::string r_union = (order == 0) ? "(X ref | X box)" : "(X box | X ref)";
+    std::string union_mismatch = flip +
+      "trait L[X: Any #any, A: Any #any]\n"
+      "  fun k(): U8\n"
+      "  fun k(): U8 iftype A <: " + l_union + "\n"
+      "trait R[X: Any #any, A: Any #any]\n"
+      "  fun k(): U8\n"
+      "  fun k(): U8 iftype A <: " + r_union + "\n"
+      "trait F[X: ((Flip ref & FlipI ref) | U8 val), A: Any #any]\n"
+      "  is (L[X, A] & R[X, A])\n"
+      "trait G[X: ((Flip ref & FlipI ref) | U8 val), A: Any #any]\n"
+      "  is (R[X, A] & L[X, A])\n";
+    SCOPED_TRACE(union_mismatch);
+    DO(test_expected_errors(union_mismatch.c_str(), "traits", diff_errs));
+  }
+
+  TearDown();
+  SetUp();
+  std::string compound_clause_mismatch = flip +
+    "trait L[X: Any #any, A: Any #any, B: Any #any]\n"
+    "  fun k(): U8\n"
+    "  fun k(): U8 iftype A <: X ref and B <: X\n"
+    "trait R[X: Any #any, A: Any #any, B: Any #any]\n"
+    "  fun k(): U8\n"
+    "  fun k(): U8 iftype A <: X box and B <: X\n"
+    "trait F[X: ((Flip ref & FlipI ref) | U8 val), A: Any #any, B: Any #any]\n"
+    "  is (L[X, A, B] & R[X, A, B])\n"
+    "trait G[X: ((Flip ref & FlipI ref) | U8 val), A: Any #any, B: Any #any]\n"
+    "  is (R[X, A, B] & L[X, A, B])\n";
+  DO(test_expected_errors(compound_clause_mismatch.c_str(), "traits",
+    diff_errs));
+
+  TearDown();
+  SetUp();
+  std::string impossible_tag_vs_bare = flip +
+    "trait L[X: Any #any, A: Any #any]\n"
+    "  fun k(): U8\n"
+    "  fun k(): U8 iftype A <: X tag\n"
+    "trait R[X: Any #any, A: Any #any]\n"
+    "  fun k(): U8\n"
+    "  fun k(): U8 iftype A <: X\n"
+    "trait F[X: ((Flip ref & FlipI ref) | U8 val), A: Any #any]\n"
+    "  is (L[X, A] & R[X, A])\n"
+    "trait G[X: ((Flip ref & FlipI ref) | U8 val), A: Any #any]\n"
+    "  is (R[X, A] & L[X, A])\n";
+  DO(test_expected_errors(impossible_tag_vs_bare.c_str(), "traits",
+    diff_errs));
+
+  TearDown();
+  SetUp();
+  std::string reordered_union_and_clauses = flip +
+    "type Inner[X: Any #any] is (X val | U8)\n"
+    "trait L[X: Any #any, A: Any #any, B: Any val]\n"
+    "  fun k[M: (Inner[X] | String)](): U8\n"
+    "  fun k[M: (Inner[X] | String)](): U8 iftype B <: U8 and A <: X val\n"
+    "trait R[X: Any #any, A: Any #any, B: Any val]\n"
+    "  fun k[M: (X | U8 | String)](): U8\n"
+    "  fun k[M: (X | U8 | String)](): U8 iftype A <: X and B <: U8\n"
+    "trait F[X: ((Flip ref & FlipI ref) | U8 val), A: Any #any, B: Any val]\n"
+    "  is (L[X, A, B] & R[X, A, B])\n"
+    "trait G[X: ((Flip ref & FlipI ref) | U8 val), A: Any #any, B: Any val]\n"
+    "  is (R[X, A, B] & L[X, A, B])\n";
+  DO(test_expected_errors(reordered_union_and_clauses.c_str(), "traits",
+    tp_indet_errs));
+
+  TearDown();
+  SetUp();
+  std::string two_bit_certain_plus_undecided = flip +
+    "trait L[X: Any #any, A: Any val]\n"
+    "  fun k[M: X!](): U8\n"
+    "  fun k[M: X!](): U8 iftype A <: U8\n"
+    "trait R[X: Any #any, A: Any val]\n"
+    "  fun k[M: X](): U8\n"
+    "  fun k[M: X](): U8 iftype A <: U8\n"
+    "trait F[X: ((Flip iso & FlipI iso) | U8 val | String box), A: Any val]\n"
+    "  is (L[X, A] & R[X, A])\n"
+    "trait G[X: ((Flip iso & FlipI iso) | U8 val | String box), A: Any val]\n"
+    "  is (R[X, A] & L[X, A])\n";
+  DO(test_expected_errors(two_bit_certain_plus_undecided.c_str(), "traits",
+    tp_indet_errs));
+
+  TearDown();
+  SetUp();
+  std::string asym_method_tp_undecided = flip +
+    "trait L[X: Any #any, A: Any #any]\n"
+    "  fun k[M: X val](): U8\n"
+    "  fun k[M: X val](): U8 iftype A <: M\n"
+    "trait R[X: Any #any, A: Any #any]\n"
+    "  fun k[M: X](): U8\n"
+    "  fun k[M: X](): U8 iftype A <: M!\n"
+    "trait F[X: ((Flip iso & FlipI iso) | U8 val), A: Any #any]\n"
+    "  is (L[X, A] & R[X, A])\n"
+    "trait G[X: ((Flip iso & FlipI iso) | U8 val), A: Any #any]\n"
+    "  is (R[X, A] & L[X, A])\n";
+  DO(test_expected_errors(asym_method_tp_undecided.c_str(), "traits",
+    tp_indet_errs));
+
+  TearDown();
+  SetUp();
+  std::string asym_method_tp_same_constraint = flip +
+    "trait L[X: Any #any, A: Any #any]\n"
+    "  fun k[M: X](): U8\n"
+    "  fun k[M: X](): U8 iftype A <: M\n"
+    "trait R[X: Any #any, A: Any #any]\n"
+    "  fun k[M: X](): U8\n"
+    "  fun k[M: X](): U8 iftype A <: M!\n"
+    "trait F[X: ((Flip iso & FlipI iso) | U8 val), A: Any #any]\n"
+    "  is (L[X, A] & R[X, A])\n"
+    "trait G[X: ((Flip iso & FlipI iso) | U8 val), A: Any #any]\n"
+    "  is (R[X, A] & L[X, A])\n";
+  DO(test_expected_errors(asym_method_tp_same_constraint.c_str(), "traits",
+    indet_errs));
+
+  TearDown();
+  SetUp();
+  std::string undecided_always_agrees = flip +
+    "trait L[X: Any #any, A: Any #any]\n"
+    "  fun k(): U8\n"
+    "  fun k(): U8 iftype A <: X!\n"
+    "trait R[X: Any #any, A: Any #any]\n"
+    "  fun k(): U8\n"
+    "  fun k(): U8 iftype A <: X\n"
+    "trait F[X: ((Flip ref & FlipI ref) | U8 val | String box), A: Any #any]\n"
+    "  is (L[X, A] & R[X, A])\n"
+    "trait G[X: ((Flip ref & FlipI ref) | U8 val | String box), A: Any #any]\n"
+    "  is (R[X, A] & L[X, A])\n";
+  DO(test_compile(undecided_always_agrees.c_str(), "verify"));
+
+  TearDown();
+  SetUp();
+  std::string sat_undecided_val = flip +
+    "class Box[T: Any #any]\n"
+    "trait L[X: Any #any, A: Any #any]\n"
+    "  fun k(): U8\n"
+    "  fun k(): U8 iftype A <: X val\n"
+    "trait R[X: Any #any, A: Any #any]\n"
+    "  fun k(): U8\n"
+    "  fun k(): U8 iftype A <: X\n"
+    "trait F[K: (Flip ref & FlipI ref), X: Box[K] val, A: Any #any]\n"
+    "  is (L[X, A] & R[X, A])\n"
+    "trait G[K: (Flip ref & FlipI ref), X: Box[K] val, A: Any #any]\n"
+    "  is (R[X, A] & L[X, A])\n";
+  DO(test_expected_errors(sat_undecided_val.c_str(), "traits", indet_errs));
+
+  TearDown();
+  SetUp();
+  std::string sat_undecided_multibit_no_singleton = flip +
+    "class Box[T: Any #any]\n"
+    "trait L[M: Any #any, A: Any #any]\n"
+    "  fun k(): U8\n"
+    "  fun k(): U8 iftype A <: M val\n"
+    "trait R[M: Any #any, A: Any #any]\n"
+    "  fun k(): U8\n"
+    "  fun k(): U8 iftype A <: M\n"
+    "trait F[K: (Flip ref & FlipI ref), M: Box[K] #read, A: Any #any]\n"
+    "  is (L[M, A] & R[M, A])\n"
+    "trait G[K: (Flip ref & FlipI ref), M: Box[K] #read, A: Any #any]\n"
+    "  is (R[M, A] & L[M, A])\n";
+  DO(test_expected_errors(sat_undecided_multibit_no_singleton.c_str(),
+    "traits", diff_errs));
+
+  TearDown();
+  SetUp();
+  const char* unsat_capset_none =
+    "class Box[T: Any #any]\n"
+    "trait L[A: Any #any, B: Any #any]\n"
+    "  fun k[X: B](): U8\n"
+    "  fun k[X: B](): U8 iftype A <: Box[X val] ref\n"
+    "trait R[A: Any #any, B: Any #any]\n"
+    "  fun k[X: B](): U8\n"
+    "  fun k[X: B](): U8 iftype A <: Box[X] ref\n"
+    "trait F[A: Any #any] is (L[A, (U8 & String)] & R[A, (U8 & String)])\n"
+    "trait G[A: Any #any] is (R[A, (U8 & String)] & L[A, (U8 & String)])\n";
+  DO(test_expected_errors(unsat_capset_none, "traits", diff_errs));
+
+  TearDown();
+  SetUp();
+  std::string undecided_eph_capset = flip +
+    "class Box[T: Any #any*]\n"
+    "trait L[E: Any #any*, A: Any #any]\n"
+    "  fun k[X: (E & Any #any*)](): U8\n"
+    "  fun k[X: (E & Any #any*)](): U8 iftype A <: Box[X!] ref\n"
+    "trait R[E: Any #any*, A: Any #any]\n"
+    "  fun k[X: (E & Any #any*)](): U8\n"
+    "  fun k[X: (E & Any #any*)](): U8 iftype A <: Box[X] ref\n"
+    "trait F[A: Any #any]\n"
+    "  is (L[((Flip iso^ & FlipI iso^) | U8 val | String box), A] &\n"
+    "    R[((Flip iso^ & FlipI iso^) | U8 val | String box), A])\n"
+    "trait G[A: Any #any]\n"
+    "  is (R[((Flip iso^ & FlipI iso^) | U8 val | String box), A] &\n"
+    "    L[((Flip iso^ & FlipI iso^) | U8 val | String box), A])\n";
+  DO(test_expected_errors(undecided_eph_capset.c_str(), "traits", indet_errs));
+}
+
+TEST_F(ProvidedSpecializationsTest, TemporaryMethodTypeParamChainedCapset)
+{
+  const char* diff_errs[] = {kDiffErr, kDiffErr, NULL};
+
+  // M2: M1 with M1: A instantiated to U8 makes M2 val agree with M2.
+  const char* chained_val_match =
+    "class Box[T: Any #any]\n"
+    "trait L[A: Any #any, X: Any #any]\n"
+    "  fun k[M1: A, M2: M1](): U8 => 0\n"
+    "  fun k[M1: A, M2: M1](): U8 iftype X <: Box[M2 val] ref => 1\n"
+    "trait R[B: Any val, X: Any #any]\n"
+    "  fun k[M1: B, M2: M1](): U8 => 0\n"
+    "  fun k[M1: B, M2: M1](): U8 iftype X <: Box[M2] ref => 1\n"
+    "trait F[X: Any #any] is (L[U8, X] & R[U8, X])\n"
+    "trait G[X: Any #any] is (R[U8, X] & L[U8, X])\n";
+  DO(test_compile(chained_val_match, "verify"));
+
+  // M becomes unsatisfiable (String & U8), so N ref does not agree with N.
+  TearDown();
+  SetUp();
+  const char* chained_unsat_mismatch =
+    "class Box[T: Any #any]\n"
+    "trait L[A: Any #any, B: Any #any, X: Any val]\n"
+    "  fun k[M: (A & U8), N: (Box[M] #any & B), P: N ref](): U8 => 0\n"
+    "  fun k[M: (A & U8), N: (Box[M] #any & B), P: N ref](): U8\n"
+    "    iftype X <: U8 => 1\n"
+    "trait R[A: Any #any, B: Any #any, X: Any val]\n"
+    "  fun k[M: (A & U8), N: (Box[M] #any & B), P: N](): U8 => 0\n"
+    "  fun k[M: (A & U8), N: (Box[M] #any & B), P: N](): U8\n"
+    "    iftype X <: U8 => 2\n"
+    "trait F[X: Any val] is (L[String, Any ref, X] & R[String, Any ref, X])\n"
+    "trait G[X: Any val] is (R[String, Any ref, X] & L[String, Any ref, X])\n";
+  DO(test_expected_errors(chained_unsat_mismatch, "traits", diff_errs));
+}
+
+TEST_F(ProvidedSpecializationsTest,
+  AlignedMethodTypeParamDiamondUndecidedCapset)
+{
+  const std::string flip = kFlip;
+  const char* indet_errs[] = {kIndetErr, kIndetErr, NULL};
+
+  std::string diamond = flip +
+    "trait Base[X: Any #any, A: Any #any]\n"
+    "  fun k[M: X](): U8 => 0\n"
+    "  fun k[M: X](): U8 iftype A <: M! => 1\n"
+    "trait L[X: Any #any, A: Any #any] is Base[X, A]\n"
+    "trait R[X: Any #any, A: Any #any] is Base[X, A]\n"
+    "trait F[X: ((Flip iso & FlipI iso) | U8 val), A: Any #any]\n"
+    "  is (L[X, A] & R[X, A])\n"
+    "trait G[X: ((Flip iso & FlipI iso) | U8 val), A: Any #any]\n"
+    "  is (R[X, A] & L[X, A])\n";
+  DO(test_compile(diamond.c_str(), "verify"));
+
+  TearDown();
+  SetUp();
+  std::string lambda_diamond = flip +
+    "trait L[X: Any #any, A: Any #any]\n"
+    "  fun k(): U8\n"
+    "  fun k(): U8 iftype A <: {[M: X](M!): U8} val\n"
+    "trait R[X: Any #any, A: Any #any]\n"
+    "  fun k(): U8\n"
+    "  fun k(): U8 iftype A <: {[N: X](N!): U8} val\n"
+    "trait F[X: ((Flip iso & FlipI iso) | U8 val), A: Any #any]\n"
+    "  is (L[X, A] & R[X, A])\n"
+    "trait G[X: ((Flip iso & FlipI iso) | U8 val), A: Any #any]\n"
+    "  is (R[X, A] & L[X, A])\n";
+  DO(test_compile(lambda_diamond.c_str(), "verify"));
+
+  TearDown();
+  SetUp();
+  std::string semantic_coupled = flip +
+    "type Id[T: Any #any] is T\n"
+    "trait L1[A: Any #any, P: Any #any]\n"
+    "  fun k(): U8\n"
+    "  fun k(): U8 iftype A <: {[M: (P & FlipI ref)](M!): U8} val\n"
+    "trait R1[A: Any #any, P: Any #any]\n"
+    "  fun k(): U8\n"
+    "  fun k(): U8 iftype A <: {[M: (FlipI ref & P)](M!): U8} val\n"
+    "trait F1[A: Any #any] is (L1[A, Flip ref] & R1[A, Flip ref])\n"
+    "trait G1[A: Any #any] is (R1[A, Flip ref] & L1[A, Flip ref])\n"
+    "trait L1u[A: Any #any, P: Any #any]\n"
+    "  fun k(): U8\n"
+    "  fun k(): U8\n"
+    "    iftype A <: {[M: ((P & FlipI ref) | U8 val)](M val): U8} val\n"
+    "trait R1u[A: Any #any, P: Any #any]\n"
+    "  fun k(): U8\n"
+    "  fun k(): U8\n"
+    "    iftype A <: {[M: (U8 val | (FlipI ref & P))](M val): U8} val\n"
+    "trait F1u[A: Any #any] is (L1u[A, Flip ref] & R1u[A, Flip ref])\n"
+    "trait G1u[A: Any #any] is (R1u[A, Flip ref] & L1u[A, Flip ref])\n"
+    "trait L2[X: Any #any, A: Any #any]\n"
+    "  fun k[M1: Id[X], M2: M1](): U8\n"
+    "  fun k[M1: Id[X], M2: M1](): U8 iftype A <: M2!\n"
+    "trait R2[X: Any #any, A: Any #any]\n"
+    "  fun k[N1: X, N2: N1](): U8\n"
+    "  fun k[N1: X, N2: N1](): U8 iftype A <: N2!\n"
+    "trait F2[X: ((Flip iso & FlipI iso) | U8 val), A: Any #any]\n"
+    "  is (L2[X, A] & R2[X, A])\n"
+    "trait G2[X: ((Flip iso & FlipI iso) | U8 val), A: Any #any]\n"
+    "  is (R2[X, A] & L2[X, A])\n"
+    "trait L3[A: Any #any]\n"
+    "  fun k[M1: M2, M2: M1](): U8\n"
+    "  fun k[M1: M2, M2: M1](): U8 iftype A <: M1!\n"
+    "trait R3[A: Any #any]\n"
+    "  fun k[N1: N2, N2: N1](): U8\n"
+    "  fun k[N1: N2, N2: N1](): U8 iftype A <: N1!\n"
+    "trait F3[A: Any #any] is (L3[A] & R3[A])\n"
+    "trait G3[A: Any #any] is (R3[A] & L3[A])\n"
+    "interface WrapC[T: Any #any]\n"
+    "trait L4[X: Any #any, A: Any #any]\n"
+    "  fun k[M1: (WrapC[M2] #any & X), M2: M1](): U8\n"
+    "  fun k[M1: (WrapC[M2] #any & X), M2: M1](): U8 iftype A <: M1!\n"
+    "trait R4[X: Any #any, A: Any #any]\n"
+    "  fun k[N1: (WrapC[N2] #any & X), N2: N1](): U8\n"
+    "  fun k[N1: (WrapC[N2] #any & X), N2: N1](): U8 iftype A <: N1!\n"
+    "trait F4[X: ((Flip iso & FlipI iso) | U8 val), A: Any #any]\n"
+    "  is (L4[X, A] & R4[X, A])\n"
+    "trait G4[X: ((Flip iso & FlipI iso) | U8 val), A: Any #any]\n"
+    "  is (R4[X, A] & L4[X, A])\n";
+  DO(test_compile(semantic_coupled.c_str(), "verify"));
+
+  // Covered-only specializations with transitive uncoupled method type
+  // parameters (so only guard matching compares them).
+  TearDown();
+  SetUp();
+  std::string covered_uncoupled = flip +
+    "class C\n"
+    "class Box[T: Any #any]\n"
+    "trait L[Z: C #read, P: C #read, X: Any #any, A: Any #any, B: Any #any]\n"
+    "  fun k[M1: X, M2: M1](): U8\n"
+    "  fun k[M1: X, M2: M1](): U8 iftype A <: P\n"
+    "  fun k[M1: X, M2: M1](): U8 iftype A <: Z and B <: Box[M2!] ref\n"
+    "trait R[Z: C #read, P: C #read, X: Any #any, A: Any #any, B: Any #any]\n"
+    "  fun k[N1: X, N2: N1](): U8\n"
+    "  fun k[N1: X, N2: N1](): U8 iftype A <: P\n"
+    "  fun k[N1: X val, N2: N1](): U8 iftype A <: Z and B <: Box[N2!] ref\n"
+    "trait F[Z: C #read, Y: Z, X: ((Flip iso & FlipI iso) | U8 val),\n"
+    "  A: Any #any, B: Any #any] is (L[Z, Y, X, A, B] & R[Z, Y, X, A, B])\n"
+    "trait G[Z: C #read, Y: Z, X: ((Flip iso & FlipI iso) | U8 val),\n"
+    "  A: Any #any, B: Any #any] is (R[Z, Y, X, A, B] & L[Z, Y, X, A, B])\n";
+  DO(test_expected_errors(covered_uncoupled.c_str(), "traits", indet_errs));
+
+  TearDown();
+  SetUp();
+  std::string covered_wrapped_uncoupled = flip +
+    "class C\n"
+    "class Box[T: Any #any]\n"
+    "type Wrap[T: Any #any] is T\n"
+    "trait L[Z: C #read, P: C #read, X: Any #any, A: Any #any, B: Any #any]\n"
+    "  fun k[M1: X, M2: Wrap[M1]](): U8\n"
+    "  fun k[M1: X, M2: Wrap[M1]](): U8 iftype A <: P\n"
+    "  fun k[M1: X, M2: Wrap[M1]](): U8\n"
+    "    iftype A <: Z and B <: Box[Wrap[M2!]] ref\n"
+    "trait R[Z: C #read, P: C #read, X: Any #any, A: Any #any, B: Any #any]\n"
+    "  fun k[N1: X, N2: Wrap[N1]](): U8\n"
+    "  fun k[N1: X, N2: Wrap[N1]](): U8 iftype A <: P\n"
+    "  fun k[N1: X val, N2: Wrap[N1]](): U8\n"
+    "    iftype A <: Z and B <: Box[Wrap[N2!]] ref\n"
+    "trait F[Z: C #read, Y: Z, X: ((Flip iso & FlipI iso) | U8 val),\n"
+    "  A: Any #any, B: Any #any] is (L[Z, Y, X, A, B] & R[Z, Y, X, A, B])\n"
+    "trait G[Z: C #read, Y: Z, X: ((Flip iso & FlipI iso) | U8 val),\n"
+    "  A: Any #any, B: Any #any] is (R[Z, Y, X, A, B] & L[Z, Y, X, A, B])\n";
+  DO(test_expected_errors(covered_wrapped_uncoupled.c_str(), "traits",
+    indet_errs));
+
+  // Coupled constraints with asymmetric capset-bound work limits must produce
+  // the same outcome in both `is` orders.
+  TearDown();
+  SetUp();
+  std::string sym_coupled_bounds =
+    "class C\n"
+    "type R0 is (C ref | C val | C box)\n"
+    "type R1 is (R0 | R0)\n"
+    "type R2 is (R1 | R1)\n"
+    "type R3 is (R2 | R2)\n"
+    "type R4 is (R3 | R3)\n"
+    "type R5 is (R4 | R4)\n"
+    "type R6 is (R5 | R5)\n"
+    "type R7 is (R6 | R6)\n"
+    "type R8 is (R7 | R7)\n"
+    "type R9 is (R8 | R8)\n"
+    "type R10 is (R9 | R9)\n"
+    "type R11 is (R10 | R10)\n"
+    "type R12 is (R11 | R11)\n"
+    "type R13 is (R12 | R12)\n"
+    "type R14 is (R13 | R13)\n"
+    "type R15 is (R14 | R14)\n"
+    "trait L[Z: C #read, P: C #read, A: Any #any, B: Any #any]\n"
+    "  fun k(): U8\n"
+    "  fun k(): U8 iftype A <: P\n"
+    "  fun k(): U8 iftype A <: Z and B <: {[M: R0](M): U8} val\n"
+    "trait R[Z: C #read, P: C #read, A: Any #any, B: Any #any]\n"
+    "  fun k(): U8\n"
+    "  fun k(): U8 iftype A <: P\n"
+    "  fun k(): U8 iftype A <: Z and B <: {[M: R15](M val): U8} val\n"
+    "trait F[Z: C #read, Y: Z, A: Any #any, B: Any #any]\n"
+    "  is (L[Z, Y, A, B] & R[Z, Y, A, B])\n"
+    "trait G[Z: C #read, Y: Z, A: Any #any, B: Any #any]\n"
+    "  is (R[Z, Y, A, B] & L[Z, Y, A, B])\n";
+  DO(test_compile(sym_coupled_bounds.c_str(), "verify"));
+}
+
+TEST_F(ProvidedSpecializationsTest, LambdaBinderCapAgreementAndMismatch)
+{
+  const char* diff_errs[] = {kDiffErr, kDiffErr, NULL};
+
+  const char* lambda_binder_agree =
+    "trait L[A: Any #any]\n"
+    "  fun k(): U8\n"
+    "  fun k(): U8 iftype A <: {[Q: Any val](Q!): U8} val\n"
+    "trait R[A: Any #any]\n"
+    "  fun k(): U8\n"
+    "  fun k(): U8 iftype A <: {[P: Any val](P): U8} val\n"
+    "trait F[A: Any #any] is (L[A] & R[A])\n"
+    "trait G[A: Any #any] is (R[A] & L[A])\n";
+  DO(test_compile(lambda_binder_agree, "verify"));
+
+  TearDown();
+  SetUp();
+  const char* lambda_binder_mismatch =
+    "trait L[A: Any #any]\n"
+    "  fun k(): U8\n"
+    "  fun k(): U8 iftype A <: {[Q: Any iso](Q!): U8} val\n"
+    "trait R[A: Any #any]\n"
+    "  fun k(): U8\n"
+    "  fun k(): U8 iftype A <: {[P: Any iso](P): U8} val\n"
+    "trait F[A: Any #any] is (L[A] & R[A])\n"
+    "trait G[A: Any #any] is (R[A] & L[A])\n";
+  DO(test_expected_errors(lambda_binder_mismatch, "traits", diff_errs));
+
+  TearDown();
+  SetUp();
+  const char* lambda_default_mismatch =
+    "trait L[A: Any val]\n"
+    "  fun k(): U8 => 0\n"
+    "  fun k(): U8 iftype A <: {[P: Any val = U8](P): None} val => 1\n"
+    "trait R[A: Any val]\n"
+    "  fun k(): U8 => 0\n"
+    "  fun k(): U8 iftype A <: {[P: Any val](P): None} val => 2\n"
+    "trait F[A: Any val] is (L[A] & R[A])\n"
+    "trait G[A: Any val] is (R[A] & L[A])\n";
+  DO(test_expected_errors(lambda_default_mismatch, "traits", diff_errs));
+
+  TearDown();
+  SetUp();
+  const char* lambda_constructable_mismatch =
+    "trait L[X: Any val, A: Any val]\n"
+    "  fun k[M: {[P: X](P): None} val](): U8 => 0\n"
+    "  fun k[M: {[P: X](P): None} val](): U8 iftype A <: U8 => 1\n"
+    "trait R[A: Any val]\n"
+    "  fun k[M: {[P: U8](P): None} val](): U8 => 0\n"
+    "  fun k[M: {[P: U8](P): None} val](): U8 iftype A <: U8 => 2\n"
+    "trait F[A: Any val] is (L[U8, A] & R[A])\n"
+    "trait G[A: Any val] is (R[A] & L[U8, A])\n";
+  DO(test_expected_errors(lambda_constructable_mismatch, "traits", diff_errs));
+
+  TearDown();
+  SetUp();
+  const char* lambda_infer_mismatch =
+    "type Id[T: Any val] is T\n"
+    "trait L[A: Any val]\n"
+    "  fun k(): U8 => 0\n"
+    "  fun k(): U8 iftype A <: {[P: Any val](Id[P]): None} val => 1\n"
+    "trait R[A: Any val]\n"
+    "  fun k(): U8 => 0\n"
+    "  fun k(): U8 iftype A <: {[P: Any val](P): None} val => 2\n"
+    "trait F[A: Any val] is (L[A] & R[A])\n"
+    "trait G[A: Any val] is (R[A] & L[A])\n";
+  DO(test_expected_errors(lambda_infer_mismatch, "traits", diff_errs));
+
+  TearDown();
+  SetUp();
+  const char* lambda_binder_viewpoint =
+    "class C\n"
+    "class Box[T: Any #any]\n"
+    "trait L[A: Any #any, B: C #read]\n"
+    "  fun k(): U8\n"
+    "  fun k(): U8 iftype A <: {[N: B](Box[N->C ref] ref): U8} val\n"
+    "trait R[A: Any #any]\n"
+    "  fun k(): U8\n"
+    "  fun k(): U8 iftype A <: {[N: C val](Box[C val] ref): U8} val\n"
+    "trait F[A: Any #any] is (L[A, C val] & R[A])\n"
+    "trait G[A: Any #any] is (R[A] & L[A, C val])\n";
+  DO(test_compile(lambda_binder_viewpoint, "verify"));
+}
+
+TEST_F(ProvidedSpecializationsTest, WorkLimitVsDefiniteGuardMismatch)
+{
+  const char* indet_errs[] = {kIndetErr, kIndetErr, NULL};
+  const char* diff_errs[] = {kDiffErr, kDiffErr, NULL};
+
+  std::string union_a;
+  std::string union_b;
+  make_indeterminate_union_pair(union_a, union_b);
+  std::string work_limit_vs_definite =
+    "class Box[P: Any val, Q: Any val, S: Any val]\n"
+    "trait L[X: Any val, Y: Any val]\n"
+    "  fun k(): U8\n"
+    "  fun k(): U8 iftype X <: (" + union_a + ") and Y <: U8\n"
+    "trait R[X: Any val, Y: Any val]\n"
+    "  fun k(): U8\n"
+    "  fun k(): U8 iftype X <: (" + union_b + ") and Y <: String\n"
+    "trait F[X: Any val, Y: Any val] is (L[X, Y] & R[X, Y])\n"
+    "trait G[X: Any val, Y: Any val] is (R[X, Y] & L[X, Y])\n";
+  DO(test_expected_errors(work_limit_vs_definite.c_str(), "traits", diff_errs));
+
+  TearDown();
+  SetUp();
+  std::string work_limit_indet_control =
+    "class Box[P: Any val, Q: Any val, S: Any val]\n"
+    "trait L[X: Any val, Y: Any val]\n"
+    "  fun k(): U8\n"
+    "  fun k(): U8 iftype X <: (" + union_a + ") and Y <: U8\n"
+    "trait R[X: Any val, Y: Any val]\n"
+    "  fun k(): U8\n"
+    "  fun k(): U8 iftype X <: (" + union_b + ") and Y <: U8\n"
+    "trait F[X: Any val, Y: Any val] is (L[X, Y] & R[X, Y])\n"
+    "trait G[X: Any val, Y: Any val] is (R[X, Y] & L[X, Y])\n";
+  DO(test_expected_errors(work_limit_indet_control.c_str(), "traits",
+    indet_errs));
+}
+
+TEST_F(ProvidedSpecializationsTest, LocalIndeterminateGuardIsAnError)
+{
+  const char* errs[] = {kIndetErr, NULL};
+
+  std::string with_inherited_spec = std::string(kFlip) +
+    "trait T[A: Any val]\n"
+    "  fun k(): U8 => 0\n"
+    "  fun k(): U8 iftype A <: U8 => 1\n"
+    "class K[A: Any val, B: Flip ref] is T[A]\n"
+    "  fun k(): U8 iftype B <: FlipI ref => 2\n";
+  DO(test_expected_errors(with_inherited_spec.c_str(), "traits", errs));
+
+  TearDown();
+  SetUp();
+  std::string unguarded_only = std::string(kFlip) +
+    "trait T\n"
+    "  fun k(): U8 => 0\n"
+    "class K[B: Flip ref] is T\n"
+    "  fun k(): U8 iftype B <: FlipI ref => 2\n";
+  DO(test_expected_errors(unguarded_only.c_str(), "traits", errs));
+}
+
+TEST_F(ProvidedSpecializationsTest,
+  LocalTrueGuardDoesNotReplaceInheritedUndecidedSlot)
+{
+  // Local A <: Z evaluates to true (since A: Z), so it must not replace
+  // inherited undecided A <: Y; it precedes inherited specializations and
+  // shadows A <: Y in both provides orders.
+  const char* src =
+    "class C\n"
+    "trait L[P: C #read, A: Any #any]\n"
+    "  fun k(): U8 => 0\n"
+    "  fun k(): U8 iftype A <: P => 1\n"
+    "trait R[P: C #read, Q: C #read, A: Any #any]\n"
+    "  fun k(): U8 => 0\n"
+    "  fun k(): U8 iftype A <: P => 1\n"
+    "  fun k(): U8 iftype A <: Q => 2\n"
+    "trait F[Z: C #read, Y: Z, W: Z, A: Z] is (L[Y, A] & R[Y, W, A])\n"
+    "  fun k(): U8 iftype A <: Z => 3\n"
+    "trait G[Z: C #read, Y: Z, W: Z, A: Z] is (R[Y, W, A] & L[Y, A])\n"
+    "  fun k(): U8 iftype A <: Z => 3\n";
+  const char* err =
+    "specialization is unreachable because a previous guard matches all the "
+    "same types";
+  const char* errs[] = {err, err, NULL};
+  DO(test_expected_errors(src, "verify", errs));
+
+  TearDown();
+  SetUp();
+  const char* single_trait =
+    "class C\n"
+    "trait T[P: C #read, A: Any #any]\n"
+    "  fun k(): U8 => 0\n"
+    "  fun k(): U8 iftype A <: P => 1\n"
+    "class K[Z: C #read, Y: Z, A: Z] is T[Y, A]\n"
+    "  fun k(): U8 iftype A <: Z => 2\n";
+  const char* single_errs[] = {err, NULL};
+  DO(test_expected_errors(single_trait, "verify", single_errs));
+}
+
+TEST_F(ProvidedSpecializationsTest,
+  LocalSpecializationSkipsTrailingInheritedTrueSpec)
+{
+  // Local A <: Y is undecided, while inherited A <: Z is a trailing unpromoted
+  // always-true specialization. Matching skips the trailing true
+  // specialization, so local A <: Y is prepended before T's B <: String
+  // specialization and shadows it.
+  const char* src =
+    "class C\n"
+    "trait T[Z: C #read, A: Any #any]\n"
+    "  fun f[B: Any val](): U8 ? => error\n"
+    "  fun f[B: Any val](): U8 iftype B <: String ? => error\n"
+    "  fun f[B: Any val](): U8 iftype A <: Z => 1\n"
+    "class K[Z: C #read, Y: Z, A: Z] is T[Z, A]\n"
+    "  fun f[B: Any val](): U8 iftype A <: Y => 2\n";
+  const char* errs[] = {
+    "specialization is unreachable because a previous guard matches all the "
+    "same types", NULL};
+  DO(test_expected_errors(src, "verify", errs));
+
+  // A local specialization covering an inherited unpromoted trailing
+  // always-true fallback is valid because the fallback stands in for the
+  // unguarded default.
+  TearDown();
+  SetUp();
+  const char* cover_trailing_true =
+    "trait T[B: Any val, C: B, D: Any val]\n"
+    "  fun f(): Any val => U8(0)\n"
+    "  fun f(): Any val iftype B <: U8 and C <: U16 => U8(1)\n"
+    "  fun f(): U8 iftype D <: Any val => U8(2)\n"
+    "class K[B: Any val, C: B] is T[B, C, String]\n"
+    "  new create() => None\n"
+    "  fun f(): U8 iftype B <: Any val => U8(3)\n";
+  DO(test_compile(cover_trailing_true, "verify"));
+
+  // In two-step inheritance where the trailing always-true fallback is later
+  // dropped as shadowed, the compiler must still check the remaining trailing
+  // undecided specialization for local shadowing.
+  TearDown();
+  SetUp();
+  const char* two_step_shadowed =
+    "trait T[A: Any val, B: Any val]\n"
+    "  fun f(): Any val => U8(0)\n"
+    "  fun f(): Any val iftype A <: (U8 | U16) => U8(1)\n"
+    "  fun f(): Any val iftype A <: U32 => U8(2)\n"
+    "  fun f(): U8 iftype B <: U16 => U8(3)\n"
+    "trait Mid[A: Any val] is T[A, U16]\n"
+    "class Sub[A: (U8 | U16 | U32)] is Mid[A]\n"
+    "  new create() => None\n"
+    "  fun f(): U8 iftype A <: (U16 | U32) => U8(4)\n";
+  DO(test_expected_errors(two_step_shadowed, "verify", errs));
+}
+
+TEST_F(ProvidedSpecializationsTest,
+  LocalFalseGuardDoesNotReplaceInheritedUndecidedSlot)
+{
+  // Inherited B <: U8 and C <: U16 (with C: B) remains undecided with
+  // AST_FLAG_NEVER_HOLDS; local A <: String evaluates to false (for A: U8), so
+  // it does not replace that inherited slot and is prepended instead.
+  const char* local_false =
+    "trait T[B: Any val, C: B]\n"
+    "  fun f(): U8 => 0\n"
+    "  fun f(): U8 iftype B <: U8 and C <: U16 => 1\n"
+    "class K[A: U8, B: Any val, C: B] is T[B, C]\n"
+    "  fun f(): U8 iftype A <: String => 2\n";
+  DO(test_compile(local_false, "verify"));
+  ast_t* group = ast_get(lookup_type("K"), stringtab(opt.strtab, "f"));
+  ASSERT_EQ(ast_id(group), TK_METHODGROUP);
+  ASSERT_EQ(ast_childcount(group), 3u);
+}
+
+TEST_F(ProvidedSpecializationsTest,
+  InterleavedCoveredOnlySpecIsOrderIndependent)
+{
+  // L has a covered specialization (A <: Z, covered by A <: Y only under
+  // shared type arguments) interleaved before B <: U8.
+  const char* src =
+    "class C\n"
+    "trait L[Z: C #read, P: C #read, A: Any #any, B: Any val]\n"
+    "  fun k(): Any val => U8(0)\n"
+    "  fun k(): U8 iftype A <: P => 1\n"
+    "  fun k(): (String | U16) iftype A <: Z => \"covered\"\n"
+    "  fun k(): U16 iftype B <: U8 => 3\n"
+    "trait R[P: C #read, A: Any #any, B: Any val]\n"
+    "  fun k(): Any val => U8(0)\n"
+    "  fun k(): U8 iftype A <: P => 10\n"
+    "  fun k(): U16 iftype B <: U8 => 30\n"
+    "trait F[Z: C #read, Y: Z, A: Any #any, B: Any val]\n"
+    "  is (L[Z, Y, A, B] & R[Y, A, B])\n"
+    "trait G[Z: C #read, Y: Z, A: Any #any, B: Any val]\n"
+    "  is (R[Y, A, B] & L[Z, Y, A, B])\n";
+  const char* err = "type does not implement its provides list";
+  const char* errs[] = {err, err, NULL};
+  DO(test_expected_errors(src, "expr", errs));
+
+  TearDown();
+  SetUp();
+  const char* valid_src =
+    "class C\n"
+    "trait L[Z: C #read, P: C #read, A: Any #any, B: Any val]\n"
+    "  fun k(): Any val => U8(0)\n"
+    "  fun k(): U8 iftype A <: P => 1\n"
+    "  fun k(): U16 iftype A <: Z => 2\n"
+    "  fun k(): (String | U16) iftype B <: U8 => \"s\"\n"
+    "trait R[P: C #read, A: Any #any, B: Any val]\n"
+    "  fun k(): Any val => U8(0)\n"
+    "  fun k(): U8 iftype A <: P => 10\n"
+    "  fun k(): (String | U16) iftype B <: U8 => \"r\"\n"
+    "trait F[Z: C #read, Y: Z, A: Any #any, B: Any val]\n"
+    "  is (L[Z, Y, A, B] & R[Y, A, B])\n"
+    "trait G[Z: C #read, Y: Z, A: Any #any, B: Any val]\n"
+    "  is (R[Y, A, B] & L[Z, Y, A, B])\n";
+  DO(test_compile(valid_src, "verify"));
+}
+
+TEST_F(ProvidedSpecializationsTest,
+  CoveredOnlySpecsWithIndeterminateGuardsAreAnError)
+{
+  std::string union_a;
+  std::string union_b;
+  make_indeterminate_union_pair(union_a, union_b);
+
+  std::string src =
+    "class C\n"
+    "class Box[X: Any val, Y: Any val, Z: Any val]\n"
+    "trait L[Z: C #read, P: C #read, A: Any #any, B: Any val]\n"
+    "  fun k(): U8 => 0\n"
+    "  fun k(): U8 iftype A <: P => 1\n"
+    "  fun k(): U8 iftype A <: Z and B <: (" + union_a + ") => 2\n"
+    "trait R[Z: C #read, P: C #read, A: Any #any, B: Any val]\n"
+    "  fun k(): U8 => 0\n"
+    "  fun k(): U8 iftype A <: P => 1\n"
+    "  fun k(): U8 iftype A <: Z and B <: (" + union_b + ") => 3\n"
+    "trait F[Z: C #read, Y: Z, A: Any #any, B: Any val]\n"
+    "  is (L[Z, Y, A, B] & R[Z, Y, A, B])\n"
+    "trait G[Z: C #read, Y: Z, A: Any #any, B: Any val]\n"
+    "  is (R[Z, Y, A, B] & L[Z, Y, A, B])\n";
+  const char* errs[] = {kIndetErr, kIndetErr, NULL};
+  DO(test_expected_errors(src.c_str(), "traits", errs));
+}
+
+TEST_F(ProvidedSpecializationsTest, CoveredOnlySpecsNormalizationAndMerging)
+{
+  // Two traits provide covered specializations whose guards match only after
+  // viewpoint reduction and alias/cap normalization; each matching pair merges
+  // into one slot.
+  const char* norm_merge =
+    "class C\n"
+    "class Box[T: Any #any]\n"
+    "type ValOf[Y] is Y val\n"
+    "trait L[Z: C #read, P: C #read, A: Any #any, B: C #read, D: Any #any,\n"
+    "  X: Any #read]\n"
+    "  fun k[N: B](): U8\n"
+    "  fun k[N: B](): U8 iftype A <: P\n"
+    "  fun k[N: B](): U8 iftype A <: Z and D <: Box[N->C ref] ref\n"
+    "  fun k[N: B](): U8 iftype A <: Z and A <: ValOf[X]\n"
+    "trait R[Z: C #read, P: C #read, A: Any #any, D: Any #any, X: Any val]\n"
+    "  fun k[N: C val](): U8\n"
+    "  fun k[N: C val](): U8 iftype A <: P\n"
+    "  fun k[N: C val](): U8 iftype A <: Z and D <: Box[C val] ref\n"
+    "  fun k[N: C val](): U8 iftype A <: Z and A <: X\n"
+    "trait F[Z: C #read, Y: Z, A: Any #any, D: Any #any, X: Any val]\n"
+    "  is (L[Z, Y, A, C val, D, X] & R[Z, Y, A, D, X])\n"
+    "trait G[Z: C #read, Y: Z, A: Any #any, D: Any #any, X: Any val]\n"
+    "  is (R[Z, Y, A, D, X] & L[Z, Y, A, C val, D, X])\n";
+  DO(test_compile(norm_merge, "verify"));
+
+  for(const char* type : {"F", "G"})
+  {
+    ast_t* group = ast_get(lookup_type(type), stringtab(opt.strtab, "k"));
+    ASSERT_EQ(ast_id(group), TK_METHODGROUP);
+    ASSERT_EQ(ast_childcount(group), 4u);
+  }
+
+  TearDown();
+  SetUp();
+  const char* multi_covered =
+    "class C\n"
+    "trait L[Z: C #read, P: C #read, A: Any #any, B: Any val, D: Any val]\n"
+    "  fun k(): U8 ? => error\n"
+    "  fun k(): U8 iftype A <: P ? => error\n"
+    "  fun k(): U8 iftype A <: Z and B <: U8 => 2\n"
+    "  fun k(): U8 iftype A <: Z and B <: U16 => 3\n"
+    "  fun k(): U8 iftype D <: Any val => 1\n"
+    "trait R[Z: C #read, P: C #read, A: Any #any, B: Any val, D: Any val]\n"
+    "  fun k(): U8 ? => error\n"
+    "  fun k(): U8 iftype A <: P ? => error\n"
+    "  fun k(): U8 iftype A <: Z and B <: U32 => 4\n"
+    "  fun k(): U8 iftype D <: Any val => 1\n"
+    "trait F[Z: C #read, Y: Z, A: Any #any, B: Any val]\n"
+    "  is (L[Z, Y, A, B, U8] & R[Z, Y, A, B, U8])\n"
+    "trait G[Z: C #read, Y: Z, A: Any #any, B: Any val]\n"
+    "  is (R[Z, Y, A, B, U8] & L[Z, Y, A, B, U8])\n";
+  DO(test_compile(multi_covered, "verify"));
+
+  for(const char* type : {"F", "G"})
+  {
+    ast_t* group = ast_get(lookup_type(type), stringtab(opt.strtab, "k"));
+    ASSERT_EQ(ast_id(group), TK_METHODGROUP);
+    ASSERT_EQ(ast_childcount(group), 6u);
+
+    ast_t* s0 = ast_childidx(group, 0);
+    ast_t* s1 = ast_childidx(group, 1);
+    ast_t* s2 = ast_childidx(group, 2);
+    ast_t* s3 = ast_childidx(group, 3);
+    ast_t* s4 = ast_childidx(group, 4);
+    ast_t* s5 = ast_childidx(group, 5);
+    ASSERT_EQ(ast_id(ast_childidx(s0, 5)), TK_NONE);
+    ASSERT_FALSE(ast_checkflag(s1, AST_FLAG_COVERED_SHARED));
+    ASSERT_EQ(guard_eval(ast_childidx(s1, 5), s1, &opt), IFTYPE_UNDECIDED);
+    ASSERT_TRUE(ast_checkflag(s2, AST_FLAG_COVERED_SHARED));
+    ASSERT_TRUE(ast_checkflag(s3, AST_FLAG_COVERED_SHARED));
+    ASSERT_TRUE(ast_checkflag(s4, AST_FLAG_COVERED_SHARED));
+    ASSERT_FALSE(ast_checkflag(s5, AST_FLAG_COVERED_SHARED));
+    ASSERT_EQ(guard_eval(ast_childidx(s5, 5), s5, &opt), IFTYPE_TRUE);
+  }
+
+  const std::string flip = std::string("class C\n") + kFlip;
+  TearDown();
+  SetUp();
+  std::string cov_indet = flip +
+    "trait L[Z: C #read, P: C #read, A: Any #any, B: Any #any, X: Any #any]\n"
+    "  fun k(): U8\n"
+    "  fun k(): U8 iftype A <: P\n"
+    "  fun k(): U8 iftype A <: Z and B <: X val\n"
+    "trait R[Z: C #read, P: C #read, A: Any #any, B: Any #any, X: Any #any]\n"
+    "  fun k(): U8\n"
+    "  fun k(): U8 iftype A <: P\n"
+    "  fun k(): U8 iftype A <: Z and B <: X\n"
+    "trait F[Z: C #read, Y: Z, A: Any #any, B: Any #any,\n"
+    "  X: ((Flip ref & FlipI ref) | U8 val)]\n"
+    "  is (L[Z, Y, A, B, X] & R[Z, Y, A, B, X])\n"
+    "trait G[Z: C #read, Y: Z, A: Any #any, B: Any #any,\n"
+    "  X: ((Flip ref & FlipI ref) | U8 val)]\n"
+    "  is (R[Z, Y, A, B, X] & L[Z, Y, A, B, X])\n";
+  const char* errs[] = {kIndetErr, kIndetErr, NULL};
+  DO(test_expected_errors(cov_indet.c_str(), "traits", errs));
+
+  TearDown();
+  SetUp();
+  std::string cov_distinct = flip +
+    "trait L[Z: C #read, P: C #read, A: Any #any, B: Any #any, X: Any #any]\n"
+    "  fun k(): U8\n"
+    "  fun k(): U8 iftype A <: P\n"
+    "  fun k(): U8 iftype A <: Z and B <: X ref\n"
+    "trait R[Z: C #read, P: C #read, A: Any #any, B: Any #any, X: Any #any]\n"
+    "  fun k(): U8\n"
+    "  fun k(): U8 iftype A <: P\n"
+    "  fun k(): U8 iftype A <: Z and B <: X box\n"
+    "trait F[Z: C #read, Y: Z, A: Any #any, B: Any #any,\n"
+    "  X: ((Flip ref & FlipI ref) | U8 val)]\n"
+    "  is (L[Z, Y, A, B, X] & R[Z, Y, A, B, X])\n"
+    "trait G[Z: C #read, Y: Z, A: Any #any, B: Any #any,\n"
+    "  X: ((Flip ref & FlipI ref) | U8 val)]\n"
+    "  is (R[Z, Y, A, B, X] & L[Z, Y, A, B, X])\n";
+  // X ref vs X box on an undecided capset do not trigger an indeterminate
+  // guard-matching error during specialization merging; post-traits cap
+  // checking later reports the refused explicit capabilities on X.
+  const char* ref_err = "can't apply capability 'ref' to type parameter 'X'";
+  const char* box_err = "can't apply capability 'box' to type parameter 'X'";
+  const char* distinct_errs[] = {
+    ref_err, ref_err, box_err, box_err,
+    box_err, box_err, ref_err, ref_err, NULL};
+  DO(test_expected_errors(cov_distinct.c_str(), "traits", distinct_errs));
+
+  TearDown();
+  SetUp();
+  const char* many_covered =
+    "class C\n"
+    "trait L[Z: C #read, P: C #read, A: Any #any, B: Any val]\n"
+    "  fun k(): U8\n"
+    "  fun k(): U8 iftype A <: P\n"
+    "  fun k(): U8 iftype A <: Z and B <: U8\n"
+    "  fun k(): U8 iftype A <: Z and B <: U16\n"
+    "  fun k(): U8 iftype A <: Z and B <: U32\n"
+    "  fun k(): U8 iftype A <: Z and B <: U64\n"
+    "  fun k(): U8 iftype A <: Z and B <: U128\n"
+    "  fun k(): U8 iftype A <: Z and B <: I8\n"
+    "  fun k(): U8 iftype A <: Z and B <: I16\n"
+    "  fun k(): U8 iftype A <: Z and B <: I32\n"
+    "  fun k(): U8 iftype A <: Z and B <: I64\n"
+    "trait R[Z: C #read, P: C #read, A: Any #any, B: Any val]\n"
+    "  fun k(): U8\n"
+    "  fun k(): U8 iftype A <: P\n"
+    "  fun k(): U8 iftype A <: Z and B <: U8\n"
+    "  fun k(): U8 iftype A <: Z and B <: String\n"
+    "trait F[Z: C #read, Y: Z, A: Any #any, B: Any val]\n"
+    "  is (L[Z, Y, A, B] & R[Z, Y, A, B])\n"
+    "trait G[Z: C #read, Y: Z, A: Any #any, B: Any val]\n"
+    "  is (R[Z, Y, A, B] & L[Z, Y, A, B])\n";
+  DO(test_compile(many_covered, "verify"));
+
+  for(const char* type : {"F", "G"})
+  {
+    ast_t* group = ast_get(lookup_type(type), stringtab(opt.strtab, "k"));
+    ASSERT_EQ(ast_id(group), TK_METHODGROUP);
+    ASSERT_EQ(ast_childcount(group), 12u);
+  }
+}
+
+TEST_F(TraitsTest, LocalSpecializationShadowsInheritedUnderSharedTypeargs)
+{
+  const char* src =
+    "class C\n"
+    "trait T[Z: C #read, A: Any #any, B: Any val]\n"
+    "  fun f(): U8 => 0\n"
+    "  fun f(): U8 iftype A <: Z and B <: U8 => 2\n"
+    "class K[Z: C #read, Y: Z, A: Any #any, B: Any val] is T[Z, A, B]\n"
+    "  fun f(): U8 iftype A <: Y => 1\n";
+
+  const char* errs[] = {
+    "specialization is unreachable because a previous guard matches all the "
+      "same types",
+    NULL};
+  DO(test_expected_errors(src, "verify", errs));
+}
+
+TEST_F(TraitsTest, LocalSpecializationIndeterminateOverInheritedIsAnError)
+{
+  const char* src =
+    "class C\n"
+    "interface I1[X: Any #any]\n"
+    "  fun box get(): X\n"
+    "  fun box next(): I1[Array[X] ref] val\n"
+    "interface I2[X: Any #any]\n"
+    "  fun box get(): X\n"
+    "  fun box next(): I2[Array[X] ref] val\n"
+    "trait T[Z: C #read, A: Any #any, B: Any val]\n"
+    "  fun f(): U8 => 0\n"
+    "  fun f(): U8 iftype A <: I2[Z] val and B <: U8 => 2\n"
+    "class K[Z: C #read, Y: Z, A: Any #any, B: Any val] is T[Z, A, B]\n"
+    "  fun f(): U8 iftype A <: I1[Y] val => 1\n";
+
+  const char* errs[] = {
+    "cannot decide whether a previous guard shadows this specialization",
+    NULL};
+  DO(test_expected_errors(src, "verify", errs));
 }
 
 TEST_F(TraitsTest, SpecializationWithLiteralAddedToInheritedMethod)

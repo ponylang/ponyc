@@ -431,8 +431,11 @@ TEST_P(ConstructableMergeTest, DefaultAndSpecializationAreRejected)
     MAIN
     "    None\n";
 
-  TEST_PROVIDES_ERROR(src.c_str(),
-    MERGE_DISAGREES);
+  const char* errs[] = {
+    "provided types have different iftype specializations of method 'f', "
+    "local unguarded method and specialization required",
+    NULL};
+  DO(test_expected_errors(src.c_str(), "traits", errs));
 }
 
 

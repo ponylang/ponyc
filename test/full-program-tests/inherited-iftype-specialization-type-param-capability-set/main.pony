@@ -92,15 +92,6 @@ class OwnBeforeCoveredTogether[Z: C #read, Y: Z, A: Any #any]
   is SecondOrNone[A, Y, Z]
   fun f(): U8 iftype A <: Z => 4
 
-trait One[A, P]
-  fun f(): U8 => 3
-  fun f(): U8 iftype A <: P => 1
-
-// The class's own guard covers the inherited one, which isn't an error in the
-// class.
-class OwnCoversInherited[Z: C #read, Y: Z, A: Any #any] is One[A, Z]
-  fun f(): U8 iftype A <: (Y | None) => 4
-
 trait FirstOrNoneAbstract[A, P, Q] is FirstOrNone[A, P, Q]
   fun f(): U8 iftype A <: Q
 
@@ -561,10 +552,6 @@ actor Main
         OwnBeforeCoveredTogether[C ref, C ref, C ref].f(), 4)
       ( "own before covered together none",
         OwnBeforeCoveredTogether[C ref, C ref, None].f(), 5)
-      ( "own covers inherited ref",
-        OwnCoversInherited[C ref, C ref, C ref].f(), 4)
-      ( "own covers inherited val",
-        OwnCoversInherited[C ref, C ref, C val].f(), 3)
       ("unreached ref", Unreached[C ref, C ref, C ref].f(), 1)
       ("unreached val", Unreached[C ref, C ref, C val].f(), 3)
       ( "own before unreached abstract",

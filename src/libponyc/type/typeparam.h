@@ -455,6 +455,23 @@ bool typeparam_canonicalize_explicit_cap(ast_t* typeparamref, ast_t* pos);
 bool typeparam_can_canonicalize_explicit_cap(ast_t* typeparamref);
 
 /**
+ * Compute how an explicit capability on `typeparamref` canonicalizes under a
+ * single-capability declared capset `cs`, without mutating `typeparamref`.
+ * Returns true if canonicalization applies, writing the alias count, whether
+ * `^` applies, and whether `cs` is ephemeral to any non-NULL out-parameters.
+ */
+bool typeparam_explicit_cap_canon_plan(ast_t* typeparamref, capset_t cs,
+  int* out_aliases, bool* out_eph, bool* out_base_eph);
+
+/**
+ * Return the declared root TK_TYPEPARAM eligible for explicit-capability
+ * canonicalization on `typeparamref`, or NULL if `typeparamref` is not a
+ * TK_TYPEPARAMREF or is narrowed by an `iftype` expression. Does not check
+ * cap-series shape or `program_is_cap_canon_suppressed`.
+ */
+ast_t* typeparam_explicit_cap_canon_root(ast_t* typeparamref);
+
+/**
  * Canonicalize explicit capabilities on every TK_TYPEPARAMREF leaf of `type`,
  * walking unions, intersections, tuples, and arrow right-hand sides.
  */

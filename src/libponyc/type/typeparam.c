@@ -6675,7 +6675,7 @@ static bool decode_single_capset(capset_t cs, token_id* out_cap,
 pony_static_assert(sizeof(capset_t) == sizeof(uint8_t),
   "program typeparam_canon stores capset_t as uint8_t");
 
-static bool typeparam_explicit_cap_canon_plan(ast_t* typeparamref, capset_t cs,
+bool typeparam_explicit_cap_canon_plan(ast_t* typeparamref, capset_t cs,
   int* out_aliases, bool* out_eph, bool* out_base_eph)
 {
   if((typeparamref == NULL) || (ast_id(typeparamref) != TK_TYPEPARAMREF))
@@ -6769,16 +6769,9 @@ static bool typeparam_canonicalize_explicit_cap_with_capset(ast_t* typeparamref,
   return true;
 }
 
-// The type parameter whose declared constraint can canonicalize the explicit
-// capability of `typeparamref`, or NULL.
-static ast_t* typeparam_canon_root(ast_t* typeparamref)
+ast_t* typeparam_explicit_cap_canon_root(ast_t* typeparamref)
 {
   if((typeparamref == NULL) || (ast_id(typeparamref) != TK_TYPEPARAMREF))
-    return NULL;
-
-  if(cap_series_empty(typeparamref) || cap_series_ends_in_view(typeparamref) ||
-    cap_series_ends_in_chain(typeparamref) ||
-    !cap_series_has_conversion(typeparamref))
     return NULL;
 
   ast_t* def = (ast_t*)ast_data(typeparamref);
@@ -6791,8 +6784,22 @@ static ast_t* typeparam_canon_root(ast_t* typeparamref)
   if((origin != NULL) && (ast_id(origin) == TK_IFTYPE))
     return NULL;
 
-  ast_t* root = (def != NULL) ?
-    typeparam_root(unwrap_narrowed_typeparam(def)) : NULL;
+  return (def != NULL) ? typeparam_root(unwrap_narrowed_typeparam(def)) : NULL;
+}
+
+// The type parameter whose declared constraint can canonicalize the explicit
+// capability of `typeparamref`, or NULL.
+static ast_t* typeparam_canon_root(ast_t* typeparamref)
+{
+  if((typeparamref == NULL) || (ast_id(typeparamref) != TK_TYPEPARAMREF))
+    return NULL;
+
+  if(cap_series_empty(typeparamref) || cap_series_ends_in_view(typeparamref) ||
+    cap_series_ends_in_chain(typeparamref) ||
+    !cap_series_has_conversion(typeparamref))
+    return NULL;
+
+  ast_t* root = typeparam_explicit_cap_canon_root(typeparamref);
 
   if((root == NULL) || program_is_cap_canon_suppressed(root))
     return NULL;
