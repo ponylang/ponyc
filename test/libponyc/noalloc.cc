@@ -2179,6 +2179,154 @@ TEST_F(NoAllocVirtualCallTest, NoAllocCallIndeterminateGuardPropagation)
   }
 }
 
+TEST_F(NoAllocVirtualCallTest, NoAllocConstructorOnConstructableReceiver)
+{
+  const char* primary =
+    "a 'noalloc' method cannot make a virtual call to a non-'noalloc' method";
+  const char* ctor_frame =
+    "this method is a constructor, not a 'noalloc' function";
+
+  // 1) Constructable type parameter constrained by an interface or trait
+  // (including `new \noalloc\` on a trait) fails before code generation for
+  // both explicit `A.create()` and implicit desugared `A`.
+  const char* rejected_cases[] =
+  {
+    "interface val Make\n"
+    "  new val create()\n"
+    "primitive Caller\n"
+    "  fun \\noalloc\\ bad[A: Make val](): A => A.create()\n"
+    "actor Main\n"
+    "  new create(env: Env) => None",
+
+    "interface val Make\n"
+    "  new val create()\n"
+    "primitive Caller\n"
+    "  fun \\noalloc\\ bad[A: Make val](): A => A\n"
+    "actor Main\n"
+    "  new create(env: Env) => None",
+
+    "trait val Make\n"
+    "  new val create()\n"
+    "primitive Caller\n"
+    "  fun \\noalloc\\ bad[A: Make val](): A => A.create()\n"
+    "actor Main\n"
+    "  new create(env: Env) => None",
+
+    "trait val MakeNoAlloc\n"
+    "  new \\noalloc\\ val create()\n"
+    "primitive Caller\n"
+    "  fun \\noalloc\\ bad[A: MakeNoAlloc val](): A => A.create()\n"
+    "actor Main\n"
+    "  new create(env: Env) => None",
+
+    // Constructable interface intersected with a union of two concrete types
+    // does not identify a single concrete type.
+    "interface val Make\n"
+    "  new val create()\n"
+    "class val C1 is Make\n"
+    "  new val create() => None\n"
+    "class val C2 is Make\n"
+    "  new val create() => None\n"
+    "primitive Caller\n"
+    "  fun \\noalloc\\ bad[A: (Make val & (C1 val | C2 val))](): A =>\n"
+    "    A.create()\n"
+    "actor Main\n"
+    "  new create(env: Env) => None",
+
+    // A `new` method group with an indeterminate `iftype` guard still settles
+    // immediately as `fail` by method kind (not indeterminate).
+    "primitive P1\n"
+    "class W[X]\n"
+    "interface LoopI\n"
+    "  fun f(): LoopI\n"
+    "class GrowBare[X]\n"
+    "  fun f(): GrowBare[W[X]] => GrowBare[W[X]]\n"
+    "trait val MakeSpec\n"
+    "  new \\noalloc\\ val create[T: Any val]() iftype T <: LoopI val\n"
+    "  new \\noalloc\\ val create[T: Any val]()\n"
+    "primitive Caller\n"
+    "  fun \\noalloc\\ bad[A: MakeSpec val](): A =>\n"
+    "    A.create[GrowBare[P1] val]()\n"
+    "actor Main\n"
+    "  new create(env: Env) => None"
+  };
+
+  for(size_t i = 0; i < sizeof(rejected_cases) / sizeof(rejected_cases[0]); i++)
+  {
+    SCOPED_TRACE(i);
+    TearDown();
+    SetUp();
+    DO(test_expected_error_with_frame(rejected_cases[i], "expr", primary,
+      ctor_frame));
+  }
+
+  // 2) Single concrete class/actor constructors, intersections or `iftype`
+  // narrowings to a single concrete type, and unsatisfiable intersections pass
+  // before code generation (deferred to release-build verification).
+  const char* accepted_cases[] =
+  {
+    "interface val Make\n"
+    "  new val create()\n"
+    "class val C1 is Make\n"
+    "  new val create() => None\n"
+    "actor Act\n"
+    "  new create() => None\n"
+    "primitive Caller\n"
+    "  fun \\noalloc\\ ok_cls(): C1 => C1.create()\n"
+    "  fun \\noalloc\\ ok_act(): Act => Act.create()\n"
+    "  fun \\noalloc\\ ok_isect[A: (C1 val & Make val)](): A => A.create()\n"
+    "  fun \\noalloc\\ ok_iftype[A: Make val](): (A | None) =>\n"
+    "    iftype A <: C1 val then A.create() else None end\n"
+    "actor Main\n"
+    "  new create(env: Env) => None",
+
+    "class val C1\n"
+    "  new val create() => None\n"
+    "class val C2\n"
+    "  new val create() => None\n"
+    "primitive Caller\n"
+    "  fun \\noalloc\\ ok_unsat[A: (C1 val & C2 val)](): A => A.create()\n"
+    "actor Main\n"
+    "  new create(env: Env) => None"
+  };
+
+  for(size_t i = 0; i < sizeof(accepted_cases) / sizeof(accepted_cases[0]); i++)
+  {
+    SCOPED_TRACE(i);
+    TearDown();
+    SetUp();
+    DO(test_compile(accepted_cases[i], "expr"));
+  }
+
+  // 3) A `be` method group with an indeterminate `iftype` guard also settles
+  // immediately as a behaviour error (not indeterminate) when checked through a
+  // union whose other arm is a `'noalloc'` function.
+  {
+    TearDown();
+    SetUp();
+    const char* be_src =
+      "primitive P1\n"
+      "class W[X]\n"
+      "interface LoopI\n"
+      "  fun f(): LoopI\n"
+      "class GrowBare[X]\n"
+      "  fun f(): GrowBare[W[X]] => GrowBare[W[X]]\n"
+      "trait tag IndetBe\n"
+      "  be \\noalloc\\ m[T: Any val]() iftype T <: LoopI val\n"
+      "  be \\noalloc\\ m[T: Any val]()\n"
+      "trait tag GoodFn\n"
+      "  fun \\noalloc\\ tag m[T: Any val]()\n"
+      "primitive Caller\n"
+      "  fun \\noalloc\\ bad(x: (IndetBe | GoodFn)) =>\n"
+      "    x.m[GrowBare[P1] val]()\n"
+      "actor Main\n"
+      "  new create(env: Env) => None";
+    TEST_ERRORS_1(be_src,
+      "a 'noalloc' method cannot call a behaviour, because calling one sends "
+      "a message");
+  }
+}
+
 // A program with the call `body` in a noalloc method that has the type
 // parameters `typeparams` and the parameter `a: type`. `name` is noalloc in
 // Safe, SafeTag, SafeTrait and SafeAct.
