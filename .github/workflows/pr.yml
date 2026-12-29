@@ -125,10 +125,12 @@ jobs:
           # passing as an empty arg (argparse would see it and exit 2).
           LIBS_BRANCH_CACHE: ${{ github.event.pull_request.head.repo.full_name == github.repository && '--branch-cache' || '' }}
         run: python3 .ci-scripts/libs-cache/pr_libs_cache.py $LIBS_BRANCH_CACHE --image "$LIBS_IMAGE" --tag "$LIBS_TAG" -- cmake -DJOBS=4 -P lib/build-libs.cmake
+      # The tools suite runs for every PR that this suite runs for, and it builds
+      # the tools. So this build leaves them out.
       - name: Build Debug Runtime
         run: |
-          cmake --preset x86-64-debug
-          cmake --build --preset x86-64-debug
+          cmake --preset x86-64-debug -DPONY_TOOLS_IN_DEFAULT_BUILD=OFF
+          cmake --build --preset x86-64-debug --parallel 4
       - name: Test with Debug Runtime
         run: |
           PONY_TEST_DEBUGGER="$(.ci-scripts/test-debugger.sh lldb)"
@@ -204,8 +206,7 @@ jobs:
       - name: Build
         run: |
           cmake --preset debug
-          cmake --build --preset debug
-          cmake --build --preset debug --target pony-compiler-tests
+          cmake --build --preset debug --parallel 4 --target pony-compiler-tests
       - name: Test pony-compiler
         run: ctest --preset debug -R pony-compiler-tests
 
@@ -235,12 +236,14 @@ jobs:
           # passing as an empty arg (argparse would see it and exit 2).
           LIBS_BRANCH_CACHE: ${{ github.event.pull_request.head.repo.full_name == github.repository && '--branch-cache' || '' }}
         run: python3 .ci-scripts/libs-cache/pr_libs_cache.py $LIBS_BRANCH_CACHE --image "$LIBS_IMAGE" --tag "$LIBS_TAG" -- cmake -DJOBS=4 -P lib/build-libs.cmake
+      # `make` builds the targets on its command line one after another, but it
+      # builds the tests in tool-tests at the same time. tool-tests also builds
+      # pony-compiler-tests, which this job doesn't run.
       - name: Build
         id: build
         run: |
           cmake --preset debug
-          cmake --build --preset debug
-          cmake --build --preset debug --target pony-doc-tests pony-lint-tests pony-lsp-tests pony-dep-tests pony-agent-server-tests pony-mutate-tests
+          cmake --build --preset debug --parallel 4 --target tools tool-tests
       # One pony-lint can use more than 4 GB of memory and the runner has 16 GB,
       # so only two run at a time. Each half takes about as long as the other.
       - name: Lint
@@ -321,7 +324,7 @@ jobs:
       - name: Build
         run: |
           cmake --preset x86-64-debug -DPONY_INSTALL_SYMLINKS=OFF
-          cmake --build --preset x86-64-debug
+          cmake --build --preset x86-64-debug --parallel 4
       - name: Install
         run: cmake --install build/build_x86-64-debug --prefix install
       - name: Upload installed ponyc

@@ -49,6 +49,8 @@ Each tool test has a check, `<name>-binary-is-current`, that `ctest` runs before
 
 A change to a `.pony` file under `packages/` makes all tools and tool tests out of date, even if they don't use that package. The default build rebuilds the tools. Use the `tool-tests` target to rebuild the tool tests.
 
+To leave the tools out of the default build, configure with `-DPONY_TOOLS_IN_DEFAULT_BUILD=OFF`. The `tools` target still builds them. `cmake --install` and the mutation tests that run `pony-mutate` fail when the tools aren't built.
+
 ### Test environment variables
 
 Use these variables to change how ponyc compiles Pony code during a test or tool build. Set a variable to `1` to enable it. Unset it to use the default for that test or build.

@@ -880,6 +880,8 @@ else()
 endif()
 option(PONY_INSTALL_SYMLINKS
     "Create <prefix>/bin and <prefix>/lib links to the versioned install" ON)
+option(PONY_TOOLS_IN_DEFAULT_BUILD
+    "Build the tools, such as pony-lint, in the default build. cmake --install needs them." ON)
 
 # The target the runtime is built for. The runtime bitcode is compiled for it.
 # libponyc gets it as PONY_OWN_RUNTIME_TRIPLE, so ponyc doesn't link its own
@@ -997,6 +999,12 @@ else()
     # so a rebuilt ponyc needs the compiler and ponylink built from the same
     # source.
     add_dependencies(ponyc ponyc-compiler ponylink)
+    # ponyc merges the runtime bitcode into each program it compiles. When the
+    # file is missing, it uses the static runtime and reports no error. So a
+    # target that runs ponyc needs the bitcode first.
+    if(TARGET libponyrt_bc)
+        add_dependencies(ponyc libponyrt_bc)
+    endif()
 
     if(NOT WIN32)
         add_subdirectory(test/ponyc-driver)
@@ -1023,6 +1031,15 @@ else()
     add_subdirectory(tools/pony-dep)
     add_subdirectory(tools/pony-agent-server)
     add_subdirectory(tools/pony-mutate)
+
+    set(PONY_TOOLS
+        tools.pony-lsp tools.pony-lint tools.pony-doc tools.pony-dep
+        tools.pony-agent-server tools.pony-mutate)
+    add_custom_target(tools)
+    add_dependencies(tools ${PONY_TOOLS})
+    if(NOT PONY_TOOLS_IN_DEFAULT_BUILD)
+        set_target_properties(${PONY_TOOLS} PROPERTIES EXCLUDE_FROM_ALL TRUE)
+    endif()
 
     # Test binaries compiled with the just-built ponyc. Built on demand, NOT under
     # ALL: each runs ponyc to compile builtin and the stdlib packages, so building
@@ -1641,9 +1658,7 @@ else()
     # CMake 4.5 warns when it can't tell which target builds an installed file.
     set(_tool_build_depends "")
     if(CMAKE_VERSION VERSION_GREATER_EQUAL 4.5)
-        set(_tool_build_depends BUILD_DEPENDS
-            tools.pony-lsp tools.pony-lint tools.pony-doc tools.pony-dep
-            tools.pony-agent-server tools.pony-mutate)
+        set(_tool_build_depends BUILD_DEPENDS ${PONY_TOOLS})
     endif()
     install(PROGRAMS
         ${PONY_OUTPUT_DIR}/pony-lsp${CMAKE_EXECUTABLE_SUFFIX}
