@@ -560,8 +560,13 @@ class val Linter
             info.suppressions)
         mod.ast.visit(dispatcher)
 
+        // The compiler copies a field initializer into every constructor.
+        let seen = HashSet[Diagnostic, _DiagnosticHash]
         for d in dispatcher.diagnostics().values() do
-          all_diags.push(d)
+          if not seen.contains(d) then
+            seen.set(d)
+            all_diags.push(d)
+          end
         end
       end
     end
@@ -1012,3 +1017,8 @@ class ref _FileCollector is WalkHandler
       result.push(f)
     end
     consume result
+
+primitive _DiagnosticHash is HashFunction[Diagnostic]
+  fun hash(d: Diagnostic): USize => d.line.hash() xor d.column.hash()
+
+  fun eq(a: Diagnostic, b: Diagnostic): Bool => a == b

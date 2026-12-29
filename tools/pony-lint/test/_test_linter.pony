@@ -1018,13 +1018,14 @@ primitive \nodoc\ _LintTree
   """
   Write Pony files, in directories one level below a new directory or in that
   directory, and lint the directory. Return each diagnostic as its rule and the
-  name of its file, sorted.
+  name of its file, sorted. Optionally include the line and column.
   """
   fun apply(
     h: TestHelper,
     files: Array[(String, String, String)] val,
     rules: Array[lint.ASTRule val] val,
-    statuses: Array[(String, lint.RuleStatus)] val)
+    statuses: Array[(String, lint.RuleStatus)] val,
+    include_location: Bool = false)
     : (Array[String] val, lint.ExitCode) ?
   =>
     let auth = FileAuth(h.env.root)
@@ -1060,7 +1061,12 @@ primitive \nodoc\ _LintTree
 
     let found = recover iso Array[String] end
     for d in diags.values() do
-      found.push(d.rule_id + " " + Path.base(d.file))
+      let entry: String val = d.rule_id + " " + Path.base(d.file)
+      if include_location then
+        found.push(entry + ":" + d.line.string() + ":" + d.column.string())
+      else
+        found.push(entry)
+      end
     end
     (consume found, exit_code)
 
@@ -1151,3 +1157,37 @@ class \nodoc\ _TestLinterSubdirsExprRules is UnitTest
         "safety/exhaustive-match unused.pony" ],
       found)
     h.assert_is[lint.ExitCode](lint.ExitViolations, exit_code)
+
+class \nodoc\ _TestLinterFieldDiagnostics is UnitTest
+  fun name(): String =>
+    "Linter: constructors do not duplicate field initializer diagnostics"
+
+  fun apply(h: TestHelper) ? =>
+    let source =
+      """
+      class Sample
+        let ok: Bool = true
+        let result: U8 = match ok
+          | true => 1
+          | false => 2
+          end
+        let second: U8 = match ok
+          | true => 3
+          | false => 4
+          end
+        new create() => None
+        new other() => None
+      """
+    (let found, let exit_code) =
+      _LintTree(
+        h,
+        [ (".", "sample.pony", source) ],
+        [as lint.ASTRule val: lint.ExhaustiveMatch],
+        [ ("style", lint.RuleOff); ("safety/exhaustive-match", lint.RuleOn) ]
+        where include_location = true)?
+
+    h.assert_is[lint.ExitCode](lint.ExitViolations, exit_code)
+    h.assert_array_eq_unordered[String](
+      [ "safety/exhaustive-match sample.pony:3:20"
+        "safety/exhaustive-match sample.pony:7:20" ],
+      found)
