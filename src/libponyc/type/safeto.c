@@ -284,13 +284,15 @@ static bool receiver_allows_move(ast_t* receiver_type, ast_t* type,
     case TK_NOMINAL:
     case TK_TYPEPARAMREF:
       if(is_cap_star(type_cap(receiver_type)) &&
-        (ast_id(receiver_type) == TK_TYPEPARAMREF))
+        (ast_id(receiver_type) == TK_TYPEPARAMREF) &&
+        cap_series_only_modifiers(receiver_type))
       {
         // In `iftype A <: X iso^`, A still has the whole set, but the type
         // argument is an iso^.
         cap_member_t members[CAP_MEMBERS_MAX];
         int count = cap_members(type_cap(receiver_type), TK_NONE, members);
-        count = typeparam_keep_permitted_caps(receiver_type, members, count);
+        count = typeparam_keep_permitted_caps(receiver_type, members, count,
+          true);
 
         for(int i = 0; i < count; i++)
         {

@@ -1754,34 +1754,6 @@ static bool cap_series_compare_start(ast_t* sub, ast_t* super, cap_member_t k,
   return true;
 }
 
-static token_id cap_series_effective_start_eph(ast_t* type)
-{
-  token_id eph = type_start_eph(type);
-
-  if((ast_id(type) != TK_TYPEPARAMREF) || (ast_data(type) == NULL))
-    return eph;
-
-  token_id start_cap = type_start_cap(type);
-
-  if(is_cap_star(start_cap) ||
-    ((start_cap != TK_ISO) && (start_cap != TK_TRN)))
-    return eph;
-
-  // Not the capabilities that an enclosing iftype allows: a reference that
-  // starts from one member of #send* or #any* has that member's ephemerality,
-  // and an iso can be the alias of an iso^.
-  capset_t cs = typeparam_canon_or_permitted_capset((ast_t*)ast_data(type),
-    true);
-  bool singleton_eph =
-    ((start_cap == TK_ISO) && (cs == CAPSET_ISO_EPH)) ||
-    ((start_cap == TK_TRN) && (cs == CAPSET_TRN_EPH));
-
-  if(!singleton_eph)
-    return eph;
-
-  return (eph == TK_ALIASED) ? TK_NONE : TK_EPHEMERAL;
-}
-
 bool cap_series_compare_permitted(ast_t* sub, ast_t* super, cap_compare_t* cmp,
   cap_series_failure_t* fail)
 {
@@ -1790,10 +1762,12 @@ bool cap_series_compare_permitted(ast_t* sub, ast_t* super, cap_compare_t* cmp,
 
   cap_member_t caps[CAP_MEMBERS_MAX];
   int count = cap_series_shared_starts(sub, super, caps);
-  token_id sub_eph = cap_series_effective_start_eph(sub);
-  token_id super_eph = cap_series_effective_start_eph(super);
-  count = typeparam_keep_permitted_caps(sub, caps, count);
-  count = typeparam_keep_permitted_caps(super, caps, count);
+  token_id sub_eph = type_start_eph(sub);
+  token_id super_eph = type_start_eph(super);
+  bool match_eph = is_cap_star(type_start_cap(sub)) ||
+    is_cap_star(type_start_cap(super));
+  count = typeparam_keep_permitted_caps(sub, caps, count, match_eph);
+  count = typeparam_keep_permitted_caps(super, caps, count, match_eph);
 
   for(int i = 0; i < count; i++)
   {
@@ -1818,8 +1792,8 @@ bool cap_series_compare(ast_t* sub, ast_t* super, cap_compare_t* cmp,
   if(count == 0)
     return false;
 
-  token_id sub_eph = cap_series_effective_start_eph(sub);
-  token_id super_eph = cap_series_effective_start_eph(super);
+  token_id sub_eph = type_start_eph(sub);
+  token_id super_eph = type_start_eph(super);
 
   for(int i = 0; i < count; i++)
   {

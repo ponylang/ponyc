@@ -10566,10 +10566,9 @@ static void case_typeparams_join_all(case_typeparam_t* list, guard_parts_t* l,
   }
 }
 
-// Keep the capabilities in `t` that the member `m` of its constraint allows. A
-// type argument for C iso! has the capability tag. The comparison ignores `^`,
-// so it can keep an iso^ for C iso, which adds a combination that no type
-// argument has.
+// Keep the capabilities in `t` that the member `m` of its constraint allows.
+// A type argument for `C iso!` has capability `tag`; `C iso^` allows only
+// `iso^`, and `C iso` allows only `iso`.
 static void case_typeparam_keep_caps(case_typeparam_t* t, ast_t* m)
 {
   cap_member_t members[CAP_MEMBERS_MAX];
@@ -10584,7 +10583,7 @@ static void case_typeparam_keep_caps(case_typeparam_t* t, ast_t* m)
     {
       cap_member_t member = members[j];
       cap_aliasing(&member.cap, &member.eph);
-      found = t->caps[i].cap == member.cap;
+      found = (t->caps[i].cap == member.cap) && (t->caps[i].eph == member.eph);
     }
 
     if(found)
@@ -10607,6 +10606,7 @@ static void case_typeparam_define(case_typeparam_t* list, case_typeparam_t* t,
 {
   ast_t* constraint = ast_from(t->def, TK_ISECTTYPE);
   bool in_guards = false;
+  bool can_be_ephemeral = true;
 
   for(case_typeparam_t* u = list; u != NULL; u = u->next)
   {
@@ -10614,22 +10614,17 @@ static void case_typeparam_define(case_typeparam_t* list, case_typeparam_t* t,
     {
       case_constraint_members(ast_childidx(u->def, 1), constraint);
       in_guards = in_guards || u->in_guards;
+      can_be_ephemeral = can_be_ephemeral &&
+        typeparam_declared_can_be_ephemeral(u->def);
     }
   }
 
   bool has_nominal = false;
-  bool has_star = false;
 
-  for(ast_t* m = ast_child(constraint); m != NULL; m = ast_sibling(m))
-  {
-    has_star = has_star || ((ast_id(m) == TK_NOMINAL) &&
-      is_cap_star(type_cap(m)));
-  }
-
-  // An iftype can tell an iso^ from an iso, but without #send* or #any*, no
-  // type argument is an iso^ or a trn^.
-  t->cap_count = cap_members(has_star ? TK_CAP_ANY_STAR : TK_CAP_ANY, TK_NONE,
-    t->caps);
+  // An iftype can tell an iso^ from an iso, but a type argument can be iso^ or
+  // trn^ only when every joined parameter's declared constraint allows it.
+  t->cap_count = cap_members(can_be_ephemeral ? TK_CAP_ANY_STAR : TK_CAP_ANY,
+    TK_NONE, t->caps);
 
   ast_t* m = ast_child(constraint);
 

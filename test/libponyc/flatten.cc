@@ -4166,7 +4166,7 @@ TEST_F(FlattenTest, ExplicitCapSetRejectedOnOpenTypeParam)
     "type MakeRead2[X: Any #read] is {[A: X #read](A): None}\n"
     "type MakeRead3[X: String tag] is {[A: X #read](A): None}\n"
     "type MakeRead5[X: String val] is {[A: X #read](A val): None}\n"
-    "type MakeAnyStar[X] is {[A: X #any*](A): None}\n"
+    "type MakeAnyStar[X] is {[A: X #any*](A!): None}\n"
     "type Outer[X] is {(): {[A: X #read](A): None}}\n"
     "type MakeSend[X] is {[A: X #send](A): None}\n"
     "type MakeSendWrap[X] is {[A: Id[X] #send](A): None}\n"

@@ -3028,12 +3028,15 @@ static bool star_operand_allows_capture(ast_t* operand, ast_t* capture,
   if((ast_id(operand) != TK_TYPEPARAMREF) ||
     (ast_id(capture) != TK_TYPEPARAMREF) ||
     !is_cap_star(type_start_cap(operand)) ||
+    !is_cap_star(type_start_cap(capture)) ||
     (typeparam_root((ast_t*)ast_data(operand)) !=
       typeparam_root((ast_t*)ast_data(capture))))
     return false;
 
   cap_member_t members[CAP_MEMBERS_MAX];
   int count = cap_members(type_start_cap(operand), TK_NONE, members);
+  count = typeparam_keep_permitted_caps(operand, members, count, true);
+  count = typeparam_keep_permitted_caps(capture, members, count, true);
 
   for(int i = 0; i < count; i++)
   {
@@ -3067,7 +3070,7 @@ static bool star_operand_allows_capture(ast_t* operand, ast_t* capture,
       return false;
   }
 
-  return true;
+  return count > 0;
 }
 
 // The result of a capture check. CAPCHECK_INDET means that the check failed

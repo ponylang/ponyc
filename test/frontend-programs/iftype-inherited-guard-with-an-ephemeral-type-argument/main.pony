@@ -43,6 +43,48 @@ trait T2[P: C #any*, Q: C #any*]
 
 class Two[A: C #any*, B: C #any*] is T2[A!, B^]
 
+// A substituted iso^ or trn^ constraint on a method type parameter stays
+// ephemeral in viewpoints, intersections, aliases, and guard checks.
+class EphemTarget
+class EphemBox[X: Any #any*]
+type EphemId[X: Any #any*] is X
+
+trait EphemTrait[B: EphemTarget #any*, A: Any #any*]
+  fun bare[N: B](): U8 => 0
+  fun bare[N: B](): U8
+    iftype B <: EphemTarget iso^ and A <: EphemBox[N->EphemTarget ref] val
+  =>
+    1
+
+  fun bare_trn[N: B](): U8 => 0
+  fun bare_trn[N: B](): U8
+    iftype B <: EphemTarget trn^ and A <: EphemBox[N->EphemTarget ref] val
+  =>
+    1
+
+  fun isect_bb[N: (B & B)](): U8 => 0
+  fun isect_bb[N: (B & B)](): U8
+    iftype B <: EphemTarget iso^ and A <: EphemBox[N->EphemTarget ref] val
+  =>
+    1
+
+  fun alias_c[N: EphemId[B]](): U8 => 0
+  fun alias_c[N: EphemId[B]](): U8
+    iftype B <: EphemTarget iso^ and A <: EphemBox[N->EphemTarget ref] val
+  =>
+    1
+
+  fun shadow[N: B](): U8 => 0
+  fun shadow[N: B](): U8 iftype A <: EphemBox[EphemTarget iso] val => 1
+  fun shadow[N: B](): U8 iftype A <: EphemBox[N] val => 2
+
+  fun shadow_trn[N: B](): U8 => 0
+  fun shadow_trn[N: B](): U8 iftype A <: EphemBox[EphemTarget trn] val => 1
+  fun shadow_trn[N: B](): U8 iftype A <: EphemBox[N] val => 2
+
+class EphemIso[A: Any #any*] is EphemTrait[EphemTarget iso^, A]
+class EphemTrn[A: Any #any*] is EphemTrait[EphemTarget trn^, A]
+
 actor Main
   new create(env: Env) =>
     print[C iso](env, "iso")
@@ -63,6 +105,36 @@ actor Main
     env.out.print("iso, val: " + Two[C iso, C val].s())
     env.out.print("trn, iso: " + Two[C trn, C iso].s())
     env.out.print("tag, iso^: " + Two[C tag, C iso^].s())
+
+    env.out.print("bare: " +
+      EphemIso[EphemBox[EphemTarget iso^] val].bare[EphemTarget iso^]()
+        .string() + " " +
+      EphemIso[EphemBox[EphemTarget iso] val].bare[EphemTarget iso^]()
+        .string())
+    env.out.print("bare_trn: " +
+      EphemTrn[EphemBox[EphemTarget trn^] val].bare_trn[EphemTarget trn^]()
+        .string() + " " +
+      EphemTrn[EphemBox[EphemTarget trn] val].bare_trn[EphemTarget trn^]()
+        .string())
+    env.out.print("isect_bb: " +
+      EphemIso[EphemBox[EphemTarget iso^] val].isect_bb[EphemTarget iso^]()
+        .string() + " " +
+      EphemIso[EphemBox[EphemTarget iso] val].isect_bb[EphemTarget iso^]()
+        .string())
+    env.out.print("alias_c: " +
+      EphemIso[EphemBox[EphemTarget iso^] val].alias_c[EphemTarget iso^]()
+        .string() + " " +
+      EphemIso[EphemBox[EphemTarget iso] val].alias_c[EphemTarget iso^]()
+        .string())
+    env.out.print("shadow: " +
+      EphemIso[EphemBox[EphemTarget iso] val].shadow[EphemTarget iso^]()
+        .string() + " " +
+      EphemIso[EphemBox[EphemTarget iso^] val].shadow[EphemTarget iso^]()
+        .string() + " " +
+      EphemTrn[EphemBox[EphemTarget trn] val].shadow_trn[EphemTarget trn^]()
+        .string() + " " +
+      EphemTrn[EphemBox[EphemTarget trn^] val].shadow_trn[EphemTarget trn^]()
+        .string())
 
   fun print[A: C #any*](env: Env, name: String) =>
     env.out.print(name + ": " + Plain[A].s() + " | " + Aliased[A].s() + " | " +
