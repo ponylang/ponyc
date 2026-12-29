@@ -4656,6 +4656,7 @@ static std::string sibling_program(const char* signature,
     "  fun tiny(): U8\n"
     "primitive Ti is Tiny\n"
     "  fun tiny(): U8 => 0\n"
+    "class val OnlyIM[T: Tiny] is IM\n"
     "class val Only[T: Tiny]\n"
     "  new val create() => None\n"
     "type PA[T: Tiny] is (Only[T], U16)\n"
@@ -4929,6 +4930,14 @@ TEST_F(LiteralTest, IftypeLiteralNextToABranchThatIsNotANumber)
     {"[T: Any val](): (U16 | IM)",
       "iftype T <: String then 1 elseif T <: Tiny then mk[T]() "
       "else U16(0) end", NULL},
+    {"[T: Any val](): (U8 | U16 | IM)",
+      "iftype T <: String then 70000 else recover val iftype T <: Tiny then "
+      "OnlyIM[T] else U16(0) end end end", RANGE_ERROR("U16")},
+    {"[T: Any val](): (U8 | U16 | IM)",
+      "iftype T <: String then recover val (None; recover val "
+      "iftype T <: Tiny then OnlyIM[T] else U16(0) end end) end "
+      "else 70000 end",
+      RANGE_ERROR("U16")},
     {"[T: Any val](): ((U16 | IM), U8)",
       "iftype T <: String then (1, 2) elseif T <: Tiny then mt[T]() "
       "else (U16(0), U8(0)) end", NULL}
@@ -5084,6 +5093,150 @@ TEST_F(LiteralTest, UnusedLiteralNextToAnotherBranch)
     TearDown();
     SetUp();
   }
+}
+
+
+// ponyc can't tell whether a number is an Exp[None], because that leads to an
+// endless series of other types. If that makes a difference for the type of a
+// literal, it's an error.
+TEST_F(LiteralTest, NumberTypesThatCannotBeDecided)
+{
+#define UNDECIDED(type) "could not infer literal type, because ponyc can't " \
+  "tell which number types are subtypes of " type
+
+  const struct
+  {
+    const char* method;
+    const char* error;
+  } rows[] =
+  {
+    {"fun f(): (Exp[None] | U16) => 1",
+      UNDECIDED("(Exp[None val] val | U16 val")},
+    {"fun f(): (Exp[None] | F32) => 1.5",
+      UNDECIDED("(Exp[None val] val | F32 val")},
+    {"fun f(): Exp[None] => 1", UNDECIDED("Exp[None val] val")},
+    {"fun f(): ((Exp[None] | U16), U8) => (1, 2)",
+      UNDECIDED("((Exp[None val] val | U16 val")},
+    {"fun f(): Array[(Exp[None] | U16)] => [1]",
+      UNDECIDED("(Exp[None val] val | U16 val")},
+    {"fun f(): ((Exp[None] & Any val) | U16) => 1",
+      UNDECIDED("((Exp[None val] val & Any val)")},
+
+    {"fun f(): Al => 1", UNDECIDED("Al")},
+    {"fun f(): (Many[None] | U16) => 1",
+      UNDECIDED("(Many[None val] val | U16 val")},
+
+    // A type parameter next to such a type, and one with it in its constraint.
+    {"fun f[A: U16](): (Exp[None] | A) => 1",
+      UNDECIDED("(Exp[None val] val | A val")},
+    {"fun f[A: U8](): (Exp[None] | A) => 1",
+      UNDECIDED("(Exp[None val] val | A val")},
+    {"fun f[A: (Real[A] val & Number & Exp[None])](a: A): A => 1",
+      UNDECIDED("A val")},
+    {"fun f[A: (Real[A] val & Number & Exp[None])](): box->A => 1",
+      UNDECIDED("box->A val")},
+    {"fun f[A: Exp[None]](x: A): Any val =>\n"
+      "    iftype A <: Number then let y: A = 1; y else x end",
+      UNDECIDED("A val")},
+
+    // One number type that fits is enough for an integer literal. A float
+    // literal needs a type that can't be an integer, also in another branch.
+    {"fun f[A: (Real[A] val & Number & (Exp[None] | U16))](): A => 1", NULL},
+    {"fun f[A: (Real[A] val & Number & Part[None])](): A => 1", NULL},
+    {"fun f[A: (Real[A] val & Number & (Exp[None] | F32))](): A => 1", NULL},
+    {"fun f[A: (Real[A] val & Number & (Exp[None] | F32))](): A => 1.5",
+      UNDECIDED("A val")},
+    {"fun f[A: (Real[A] val & Number & (Exp[None] | F32)), B: Any val]\n"
+      "    (a: A, b: Bool): Any val =>\n"
+      "    iftype B <: U8 then if b then a else 1.5 end else F64(0) end",
+      UNDECIDED("A val")},
+    {"fun f[A: (Real[A] val & Number & (Exp[None] | F32)), B: Any val]\n"
+      "    (a: A): Any val => iftype B <: U8 then a else 1.5 end",
+      UNDECIDED("(A val ^)")},
+
+    // If ponyc can't decide on the declared type, the types of the other
+    // branches aren't tried.
+    {"fun f[A: Any val](): (Exp[None] | String) =>\n"
+      "    iftype A <: U8 then 1 else U16(0) end",
+      UNDECIDED("(Exp[None val] val | String val")},
+
+    // Or the types of an outer iftype, if it can't decide on an inner one.
+    {"fun f[A: (Real[A] val & Number & Exp[None]), B: Any val, C: Any val]\n"
+      "    (a: A): Any val => iftype B <: U8 then\n"
+      "      iftype C <: U8 then 70000 else a end\n"
+      "    else U16(0) end", UNDECIDED("(A val ^)")},
+    {"fun f[A: (Real[A] val & Number & Exp[None]), B: Any val, C: Any val]\n"
+      "    (a: A): Any val => iftype B <: U8 then\n"
+      "      iftype C <: U8 then (1, 70000) else (U8(1), a) end\n"
+      "    else (U8(1), U16(0)) end", UNDECIDED("((U8 val^, A val ^))")},
+
+    // The other values of an if or a match come before the expected type.
+    {"fun f(x: Exp[None], b: Bool): Adder => if b then x else 1 end",
+      UNDECIDED("Exp[None val] val")},
+    {"fun f(x: Exp[None], b: Bool): Adder =>\n"
+      "    match b | true => x else 1 end", UNDECIDED("Exp[None val] val")},
+    {"fun f[A: (Real[A] val & Number & Exp[None])](a: A, b: Bool): Any val =>"
+      "\n    if b then a else 1 end", UNDECIDED("A val ^")},
+
+    // A peer operand doesn't decide either.
+    {"fun f[A: (Real[A] val & Number & Exp[None]), B: Any val](a: A): Bool =>"
+      "\n    (iftype B <: U8 then 70000 else a end) is U32(1)",
+      UNDECIDED("(A val)")},
+
+    // Such a type in another branch of an iftype isn't a number type, so it
+    // gives the literal no type.
+    {"fun f[A: Any val, B: Any val](x: Exp[None]): Any val =>\n"
+      "    iftype A <: U8 then iftype B <: U8 then 70000 else x end\n"
+      "    else U16(0) end", "Literal value is out of range for type (U16)"},
+    {"fun f[A: Any val](x: Exp[None]): Any val =>\n"
+      "    iftype A <: U8 then 1 else x end", MULTIPLE_TYPES},
+    {"fun f[A: Any val](x: Exp[None]): Adder =>\n"
+      "    iftype A <: U8 then x else 1 end", NULL},
+
+    // A default type argument stays, so the literal still reports it.
+    {"fun t[X: Any val = (Exp[None] | U16)](x: X, y: X) => None\n"
+      "  fun f() => t(1, U16(2))", UNDECIDED("(Exp[None val] val | U16 val")},
+    {"fun t[X: Any val = (Exp[None] | U16)](x: (X, U8), y: X) => None\n"
+      "  fun f() => t((1, 2), U16(2))",
+      UNDECIDED("((Exp[None val] val | U16 val")},
+
+    // The type that ponyc can't decide on makes no difference here.
+    {"fun f(): (Exp[None] | U8) => 300",
+      "Literal value is out of range for type (U8)"},
+    {"fun f(): ((Exp[None] & Tiny) | U16) => 70000",
+      "Literal value is out of range for type (U16)"},
+
+    // The other literal in the tuple already rules the default out.
+    {"fun t[X: Any val = ((Exp[None] | U16), (U8 | U32))](x: X, y: X) => None\n"
+      "  fun f(y: (U16, U8)) => t((1, 2), y)", NULL},
+    {"fun t[X: Any val = ((U8 | U32), (Exp[None] | U16))](x: X, y: X) => None\n"
+      "  fun f(y: (U8, U16)) => t((1, 2), y)", NULL},
+    {"fun f(): (Exp[None] | U16 | U32) => 1", MULTIPLE_TYPES},
+    {"fun f[A: U16](): (Exp[None] | A | U8) => 1", AMBIGUOUS_UNION},
+    {"fun f[A: Any val](): Any val => iftype A <: U8 then 1 else U16(0) end",
+      NULL},
+    {"fun f(): (Exp[None] | U16) => U16(1)", NULL},
+    {"fun t[X: Any val = (Exp[None] | U16)](x: X, y: X) => None\n"
+      "  fun f[A: Any val]() =>\n"
+      "    t(iftype A <: U8 then 1 else U16(2) end, U16(2))", NULL}
+  };
+
+#undef UNDECIDED
+
+  for(const auto& row : rows)
+    check_row(std::string("interface val Many[T: Any #any]\n"
+      "  fun neg(): Many[Many[T]]\n"
+      "interface val Part[T: Any #any]\n"
+      "  fun neg(): (I8 | Many[T])\n"
+      "interface val Adder\n"
+      "  fun add(y: U8): Any val\n"
+      "interface val Tiny\n"
+      "  fun tiny(): U8\n"
+      "interface val Exp[T: Any #any]\n"
+      "  fun add(y: U8): Exp[Exp[T]]\n"
+      "type Al is (Exp[None] | U16)\n"
+      "primitive P\n"
+      "  ") + row.method + "\n", row.error);
 }
 
 #undef NO_VALID_TYPES
