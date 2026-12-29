@@ -83,6 +83,14 @@ ast_t* reify(ast_t* ast, ast_t* typeparams, ast_t* typeargs, pass_opt_t* opt,
   bool duplicate);
 
 /**
+ * Like reify, but keeps substituted unused type arguments of TK_TYPEALIASREF
+ * nodes uncanonicalized so callers that walk alias descendants can still
+ * validate capabilities and viewpoints inside them.
+ */
+ast_t* reify_keep_unused(ast_t* ast, ast_t* typeparams, ast_t* typeargs,
+  pass_opt_t* opt, bool duplicate);
+
+/**
  * Like reify, but leaves TK_ARROW nodes at the top level and inside unions,
  * tuples, intersections, alias type arguments, and arrow right-hand sides
  * unreduced so an enclosing viewpoint can adapt them top-down. Clears

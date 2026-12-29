@@ -1794,9 +1794,10 @@ static void choose_unused_type(pass_opt_t* opt, ast_t* typeparam,
 }
 
 // Record which type parameters would get larger type arguments each time an
-// alias is unfolded. check_regular_recursion has rejected the growth that stays
-// when the aliases are expanded, so the rest is in type arguments that no alias
-// uses. replace_growing_args in type/typealias.c has to look at the same type
+// alias is unfolded, and replacement types for unused type parameters.
+// check_regular_recursion has rejected the growth that stays when the aliases
+// are expanded, so the rest is in type arguments that no alias uses.
+// replace_growing_args in type/typealias.c has to look at the same type
 // arguments.
 static void record_growth(pass_opt_t* opt, alias_graph_t* g)
 {
@@ -1815,34 +1816,47 @@ static void record_growth(pass_opt_t* opt, alias_graph_t* g)
     size_t size = param_count * sizeof(size_t);
     size_t* cycle = (size_t*)ponyint_pool_alloc_size(size);
 
-    if(find_growing_cycles(&pg, param_count, cycle))
+    bool any_growing = find_growing_cycles(&pg, param_count, cycle);
+
+    for(size_t i = 0; i < g->count; i++)
     {
-      for(size_t i = 0; i < g->count; i++)
+      ast_t* def = g->nodes[i].def;
+      size_t first = pg.first_param[i];
+      size_t count = pg.first_param[i + 1] - first;
+
+      if(count == 0)
+        continue;
+
+      bool has_unused = false;
+
+      for(size_t j = 0; j < count; j++)
       {
-        ast_t* def = g->nodes[i].def;
-        size_t first = pg.first_param[i];
-        size_t count = pg.first_param[i + 1] - first;
-
-        if(count == 0)
-          continue;
-
-        alias_param_growth_t* params = (alias_param_growth_t*)
-          ponyint_pool_alloc_size(count * sizeof(alias_param_growth_t));
-        memset(params, 0, count * sizeof(alias_param_growth_t));
-        bool grows = false;
-
-        for(size_t j = 0; j < count; j++)
+        if(typealias_param_paths(def, j) == 0)
         {
-          params[j].cycle = cycle[first + j];
-          grows = grows || (cycle[first + j] != 0);
-
-          if(typealias_param_paths(def, j) == 0)
-            choose_unused_type(opt, ast_childidx(ast_childidx(def, 1), j),
-              &params[j]);
+          has_unused = true;
+          break;
         }
-
-        program_set_alias_growth(def, params, count, grows);
       }
+
+      if(!any_growing && !has_unused)
+        continue;
+
+      alias_param_growth_t* params = (alias_param_growth_t*)
+        ponyint_pool_alloc_size(count * sizeof(alias_param_growth_t));
+      memset(params, 0, count * sizeof(alias_param_growth_t));
+      bool grows = false;
+
+      for(size_t j = 0; j < count; j++)
+      {
+        params[j].cycle = any_growing ? cycle[first + j] : 0;
+        grows = grows || (params[j].cycle != 0);
+
+        if(typealias_param_paths(def, j) == 0)
+          choose_unused_type(opt, ast_childidx(ast_childidx(def, 1), j),
+            &params[j]);
+      }
+
+      program_set_alias_growth(def, params, count, grows);
     }
 
     ponyint_pool_free_size(size, cycle);

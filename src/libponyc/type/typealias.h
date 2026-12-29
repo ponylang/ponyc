@@ -217,6 +217,12 @@ typedef struct typealias_precheck_t
 } typealias_precheck_t;
 
 /**
+ * Whether `typeparam` shares a constraint dependency with another type
+ * parameter in its enclosing TK_TYPEPARAMS list.
+ */
+bool typealias_param_is_linked(ast_t* typeparam);
+
+/**
  * Like typealias_unfold_keep_isects, but leaves TK_ARROW nodes unreduced so
  * callers can inspect them before and after viewing. Records a copy of each
  * affected subtree into `*prechecks_out` (or sets it to NULL if none) whenever

@@ -287,7 +287,7 @@ static bool are_linked(ast_t* a, ast_t* b)
     type_mentions_one_typeparam(ast_childidx(b, 1), a));
 }
 
-static bool constraint_is_linked(ast_t* typeparam)
+bool typealias_param_is_linked(ast_t* typeparam)
 {
   for(ast_t* p = ast_child(ast_parent(typeparam)); p != NULL;
     p = ast_sibling(p))
@@ -323,8 +323,8 @@ static bool same_constraint(ast_t* a, ast_t* b)
 {
   param_pair_t pair = {a, b};
   type_tree_hook_t hook = {same_param_of_pair, NULL, &pair};
-  return !constraint_is_linked(a) && type_same_tree_hooked(ast_childidx(a, 1),
-    ast_childidx(b, 1), &hook);
+  return !typealias_param_is_linked(a) &&
+    type_same_tree_hooked(ast_childidx(a, 1), ast_childidx(b, 1), &hook);
 }
 
 // A reference to type parameter number `i` of the alias `def`.
@@ -509,7 +509,7 @@ static void replace_growing_args(const alias_growth_t* growth, ast_t** astp)
       continue;
     }
 
-    if(!constraint_is_linked(typeparam))
+    if(!typealias_param_is_linked(typeparam))
     {
       size_t from;
       ast_t* unused = NULL;
@@ -3826,7 +3826,7 @@ static bool walk_alias_descendants_rec(ast_t* type, pass_opt_t* opt,
 
           if(ast_id(m_tps) == TK_TYPEPARAMS)
           {
-            r_tps = reify(m_tps, def_tps, typeargs, opt, true);
+            r_tps = reify_keep_unused(m_tps, def_tps, typeargs, opt, true);
 
             if(r_tps != NULL)
             {
@@ -3864,7 +3864,8 @@ static bool walk_alias_descendants_rec(ast_t* type, pass_opt_t* opt,
           if(ok)
           {
             ast_t* m_params = ast_childidx(m, 3);
-            ast_t* r_params = reify(m_params, def_tps, typeargs, opt, true);
+            ast_t* r_params = reify_keep_unused(m_params, def_tps, typeargs,
+              opt, true);
 
             if(r_params != NULL)
             {
@@ -3889,7 +3890,8 @@ static bool walk_alias_descendants_rec(ast_t* type, pass_opt_t* opt,
           if(ok)
           {
             ast_t* m_ret = ast_childidx(m, 4);
-            ast_t* r_ret = reify(m_ret, def_tps, typeargs, opt, true);
+            ast_t* r_ret = reify_keep_unused(m_ret, def_tps, typeargs, opt,
+              true);
 
             if(r_ret != NULL)
             {
