@@ -54,4 +54,7 @@ iftype-result-rewrite-positions: foo
 iftype-return-generic-container-cap-narrowing: 1
 iftype-return-typeparam: 1
 iftype-true: 1
+iftype-guard-for-type-outside-intersection: 0, 7
+iftype-guard-for-type-outside-intersection: 2, 8
+type-argument-for-two-intersections: 3, 4
 iftype-guard-narrows-default-arguments: be 3

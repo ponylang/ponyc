@@ -14104,8 +14104,6 @@ actor Main
 
 `ponyc` rejected this program with "can't find a compatible 'name' method on type 'U8 ref'". It now compiles and prints `both`.
 
-Some calls like this one can still fail. The case we know of is a type argument where only the capability is wrong, and it isn't a `tag`, such as an `Array[U8] ref` where the other method takes an `Array[U8] val`.
-
 ## Fix pony-lsp losing files and errors when it compiles more than once
 
 If you opened a file while pony-lsp was compiling something else, it could be left without any results until you saved it. With files from two packages open when your editor started, that was the case for one of them. If you saved a fix while a compile was failing, the fix wasn't noticed and the old error stayed. pony-lsp now compiles those files after the running compile, in the order you opened or saved them.

@@ -1981,149 +1981,6 @@ bool reach_subtype_never_related(ast_t* sub, ast_t* super, pass_opt_t* opt)
     is_subtype_ignore_cap_noting_guard, &stopped, opt);
 }
 
-// Whether each capability of `type` itself is tag. It ignores those in its type
-// arguments.
-static bool is_all_tag(ast_t* type, size_t* budget)
-{
-  if(*budget == 0)
-    return false;
-
-  (*budget)--;
-
-  switch(ast_id(type))
-  {
-    case TK_UNIONTYPE:
-    case TK_ISECTTYPE:
-    case TK_TUPLETYPE:
-      break;
-
-    case TK_NOMINAL:
-      return cap_single(type) == TK_TAG;
-
-    case TK_TYPEALIASREF:
-    {
-      ast_t* unfolded = typealias_unfold(type);
-      bool all = (unfolded != NULL) && is_all_tag(unfolded, budget);
-      ast_free_unattached(unfolded);
-      return all;
-    }
-
-    default:
-      return false;
-  }
-
-  for(ast_t* child = ast_child(type); child != NULL; child = ast_sibling(child))
-  {
-    if(!is_all_tag(child, budget))
-      return false;
-  }
-
-  return true;
-}
-
-// Whether `typearg` certainly doesn't meet `constraint`. This is false when the
-// check can't decide.
-//
-// It checks the capability of `typearg` itself too, but only if that is tag.
-// The type checker accepts some others that fail an exact check here. When `A`
-// is an `iso^`, `A!` is an iso here and `val->A!` is a val, but a generic
-// method can use both for a `tag` constraint.
-static bool fails_constraint(ast_t* typearg, ast_t* constraint,
-  pass_opt_t* opt)
-{
-  size_t budget = TYPE_WALK_BUDGET;
-  bool stopped = false;
-  return subtype_never_related(typearg, constraint,
-    is_all_tag(typearg, &budget) ? is_subtype_constraint_noting_guard :
-    is_subtype_ignore_cap_noting_guard,
-    &stopped, opt);
-}
-
-// The method of `type` with n's name, or NULL if there is none or the name is a
-// field's.
-static deferred_reification_t* lookup_method(ast_t* type,
-  reach_method_name_t* n, pass_opt_t* opt)
-{
-  deferred_reification_t* fun = lookup_try(opt, NULL, type, n->name, true);
-
-  if(fun == NULL)
-    return NULL;
-
-  token_id id = ast_id(fun->ast);
-
-  if((id == TK_FUN) || (id == TK_BE) || (id == TK_NEW))
-    return fun;
-
-  deferred_reify_free(fun);
-  return NULL;
-}
-
-// Whether `type`, a TK_NOMINAL, certainly has no method with n's name that can
-// take m's type arguments.
-static bool nominal_rejects_typeargs(ast_t* type, reach_method_name_t* n,
-  reach_method_t* m, pass_opt_t* opt)
-{
-  deferred_reification_t* fun = lookup_method(type, n, opt);
-
-  if(fun == NULL)
-    return true;
-
-  ast_t* typeparams = ast_childidx(fun->ast, 2);
-  bool rejects = ast_childcount(typeparams) != ast_childcount(m->typeargs);
-
-  if(!rejects)
-  {
-    deferred_reify_add_method_typeparams(fun, typeparams, m->typeargs, opt);
-    ast_t* r_typeparams = deferred_reify(fun, typeparams, opt);
-    ast_t* typearg = ast_child(m->typeargs);
-
-    for(ast_t* typeparam = ast_child(r_typeparams);
-      !rejects && (typeparam != NULL); typeparam = ast_sibling(typeparam))
-    {
-      rejects = fails_constraint(typearg, ast_childidx(typeparam, 1), opt);
-      typearg = ast_sibling(typearg);
-    }
-
-    ast_free_unattached(r_typeparams);
-  }
-
-  deferred_reify_free(fun);
-  return rejects;
-}
-
-// Whether `type` certainly has no method with n's name that can take m's type
-// arguments. This is false when it can't be decided, and when m has no type
-// arguments.
-//
-// `this` is a ref here, but in the call it can have another capability. A wrong
-// answer because of that doesn't lose a method that runs. A constraint with
-// `this` is on a box function, and the object's method is also added for the
-// intersection itself, which doesn't ask this. That isn't so for a bare
-// function, but its constraints can't have `this`.
-static bool rejects_typeargs(ast_t* type, reach_method_name_t* n,
-  reach_method_t* m, pass_opt_t* opt)
-{
-  if(m->typeargs == NULL)
-    return false;
-
-  if(ast_id(type) == TK_ISECTTYPE)
-  {
-    for(ast_t* child = ast_child(type); child != NULL;
-      child = ast_sibling(child))
-    {
-      if(!rejects_typeargs(child, n, m, opt))
-        return false;
-    }
-
-    return true;
-  }
-
-  if(ast_id(type) != TK_NOMINAL)
-    return false;
-
-  return nominal_rejects_typeargs(type, n, m, opt);
-}
-
 // A forwarding method with m's name, capability and partiality. The caller sets
 // its parameters, result, and mangled, representation and full names.
 static reach_method_t* new_forwarding_method(reach_method_t* m)
@@ -2569,8 +2426,6 @@ size_t reach_source_index(reach_method_t* m, reach_method_t* target,
 static void add_omitted_defaults(reach_t* r, reach_type_t* t,
   reach_method_t* own, reach_method_t* m, pass_opt_t* opt)
 {
-  // With an intersection, `m` also gets to types that satisfy only one of its
-  // members. No call for `m` can have an object of such a type.
   if(is_abstract(t) || !takes_omitted(own, m))
     return;
 
@@ -2592,48 +2447,10 @@ static void add_omitted_defaults(reach_t* r, reach_type_t* t,
   }
 }
 
-// Whether to leave out t's own method, because it can't take m's type arguments
-// and no call that needs m runs it. `member_rejects` is whether the type that t
-// gets m through certainly has no method that can take them. For a member of an
-// intersection, that type is the member itself.
-//
-// In a generic call on an intersection, only one member's method has to take
-// the type arguments. The body of another member's method, or of the method of
-// a type that implements only that member, can be invalid for them. t's method
-// stays when the member's method can take them, even if the check of t's own
-// method fails, because t can then be the receiver.
-static bool leaves_out_own_method(reach_type_t* t, reach_method_name_t* n,
-  reach_method_t* m, bool member_rejects, pass_opt_t* opt)
-{
-  // This doesn't use `member_rejects`, which is false when the check of the
-  // member's constraints can't decide. This check always can. It skips
-  // abstract types, because their subtypes can include the receiver.
-  if(!is_abstract(t) && has_abstract_typearg(m->typeargs))
-  {
-    deferred_reification_t* own = lookup_method(t->ast, n, opt);
-
-    if(own != NULL)
-    {
-      bool needs_concrete = needs_concrete_typearg(ast_childidx(own->ast, 2),
-        m->typeargs, opt);
-      deferred_reify_free(own);
-
-      if(needs_concrete)
-        return true;
-    }
-  }
-
-  return member_rejects && rejects_typeargs(t->ast, n, m, opt);
-}
-
-static void add_rmethod_to_subtypes(reach_t* r, reach_type_t* t,
-  reach_method_name_t* n, reach_method_t* m, pass_opt_t* opt);
-
-// See leaves_out_own_method for `member_rejects`.
 static void add_rmethod_to_subtype(reach_t* r, reach_type_t* t,
-  reach_method_name_t* n, reach_method_t* m, bool member_rejects,
-  pass_opt_t* opt)
+  reach_method_name_t* n, reach_method_t* m, pass_opt_t* opt)
 {
+  pony_assert(!is_abstract(t));
   pony_assert(!m->bare_isect_anchor);
 
   // Add the method to the type if it isn't already there.
@@ -2642,19 +2459,8 @@ static void add_rmethod_to_subtype(reach_t* r, reach_type_t* t,
   if(n2 == NULL)
     return;
 
-  // Don't return when t's own method is left out, because t still needs the
-  // forwarding method below. In a concrete type, that method is a trap. An
-  // abstract type passes it on to its subtypes, and one of them can be the
-  // receiver.
-  bool left_out = leaves_out_own_method(t, n, m, member_rejects, opt);
+  reach_method_t* own = add_rmethod(r, t, n2, m->cap, m->typeargs, opt, false);
 
-  reach_method_t* own = NULL;
-
-  if(!left_out)
-    own = add_rmethod(r, t, n2, m->cap, m->typeargs, opt, false);
-
-  // Another path can have added t's method for m without t's own method, so
-  // this comes before the check for it.
   if(omits_for(own, m))
     add_omitted_defaults(r, t, own, m, opt);
 
@@ -2678,11 +2484,6 @@ static void add_rmethod_to_subtype(reach_t* r, reach_type_t* t,
   // didn't find it in the map but index is where we can put the
   // new one without another search
   reach_mangled_putindex(&n2->r_mangled, mangled, index);
-
-  // Propagate `mangled` when add_rmethod did not propagate `own` to t's
-  // subtypes.
-  if(left_out || (own == NULL) || own->bare_isect_anchor)
-    add_rmethod_to_subtypes(r, t, n2, mangled, opt);
 }
 
 // Adding a method can add types and methods to the maps in reach_t and
@@ -2731,31 +2532,6 @@ static void free_items(void* items, size_t count)
     ponyint_pool_free_size(count * sizeof(void*), items);
 }
 
-// Whether t has m only because of a call on an intersection, and t's own method
-// certainly can't take m's type arguments. If m isn't a forwarding method, it's
-// t's own. Then there can be a call on t itself, and every subtype of t can
-// take that call.
-static bool member_rejects_typeargs(reach_type_t* t, reach_method_name_t* n,
-  reach_method_t* m, pass_opt_t* opt)
-{
-  return m->forwarding && rejects_typeargs(t->ast, n, m, opt);
-}
-
-// See leaves_out_own_method for `member_rejects`.
-static void add_rmethod_to_cached_subtypes(reach_t* r, reach_type_t* t,
-  reach_method_name_t* n, reach_method_t* m, bool member_rejects,
-  pass_opt_t* opt)
-{
-  // add_subtype_edge gives m to each type that this loop adds to t->subtypes.
-  size_t count;
-  reach_type_t** subtypes = types_in(&t->subtypes, &count);
-
-  for(size_t i = 0; i < count; i++)
-    add_rmethod_to_subtype(r, subtypes[i], n, m, member_rejects, opt);
-
-  free_items(subtypes, count);
-}
-
 static void add_rmethod_to_subtypes(reach_t* r, reach_type_t* t,
   reach_method_name_t* n, reach_method_t* m, pass_opt_t* opt)
 {
@@ -2768,43 +2544,19 @@ static void add_rmethod_to_subtypes(reach_t* r, reach_type_t* t,
   switch(t->underlying)
   {
     case TK_UNIONTYPE:
+    case TK_ISECTTYPE:
     case TK_INTERFACE:
     case TK_TRAIT:
-      add_rmethod_to_cached_subtypes(r, t, n, m,
-        member_rejects_typeargs(t, n, m, opt), opt);
-      break;
-
-    case TK_ISECTTYPE:
     {
-      add_rmethod_to_cached_subtypes(r, t, n, m,
-        member_rejects_typeargs(t, n, m, opt), opt);
+      // add_subtype_edge gives m to each type that this loop adds to
+      // t->subtypes.
+      size_t count;
+      reach_type_t** subtypes = types_in(&t->subtypes, &count);
 
-      // A subtype check can stop without an answer for a type that satisfies
-      // the intersection. So give m to the subtypes of each member too. They
-      // include types that don't satisfy the other members, where
-      // genfun_forward makes a trap if it can't forward m.
-      for(ast_t* child = ast_child(t->ast_cap); child != NULL;
-        child = ast_sibling(child))
-      {
-        // Pass from=NULL so lookup skips its private-access checks (which are
-        // gated on from != NULL && opt != NULL). Reachability must not enforce
-        // access control, which is why this historically passed a NULL opt; but
-        // opt is now needed so the subtype machinery (is_bare) can intern into
-        // this compilation's table when child is a union or intersection.
-        deferred_reification_t* find = lookup_try(opt, NULL, child, n->name,
-          false);
+      for(size_t i = 0; i < count; i++)
+        add_rmethod_to_subtype(r, subtypes[i], n, m, opt);
 
-        if(find == NULL)
-          continue;
-
-        deferred_reify_free(find);
-
-        reach_type_t* member = add_unused_type(r, child, opt);
-        bool member_rejects = rejects_typeargs(member->ast, n, m, opt);
-        add_rmethod_to_subtype(r, member, n, m, member_rejects, opt);
-        add_rmethod_to_cached_subtypes(r, member, n, m, member_rejects, opt);
-      }
-
+      free_items(subtypes, count);
       break;
     }
 
@@ -2983,11 +2735,12 @@ static bool typeargs_meet_fun_constraints(deferred_reification_t* fun,
 // Whether the traits pass found that no call selects `fun`, the default method,
 // or a specialization if `specialized`.
 //
-// The traits pass only considers type arguments that meet the constraints. For
-// a generic call on an intersection, reach can also add a member's method whose
-// constraints the type arguments don't meet. The body and the types of that
-// method can then have a generic type with type arguments that don't meet the
-// constraints of that type. For both, the result is false.
+// The traits pass only considers type arguments that meet the constraints. A
+// constraint that uses `this->` depends on the receiver, and reach can add a
+// method for a receiver whose constraint the type arguments don't meet. The
+// body and the types of that method can then have a generic type with type
+// arguments that don't meet the constraints of that type. For both, the result
+// is false.
 static bool is_never_selected(deferred_reification_t* fun, bool specialized,
   pass_opt_t* opt)
 {
@@ -3361,7 +3114,7 @@ static reach_method_t* add_rmethod(reach_t* r, reach_type_t* t,
     if(n->id == TK_BE)
     {
       for(reach_type_t* s = t->next_same; s != t; s = s->next_same)
-        add_rmethod_to_subtype(r, s, n, m, false, opt);
+        add_rmethod_to_subtype(r, s, n, m, opt);
     }
   }
 
@@ -3387,7 +3140,7 @@ static void add_methods_to_type(reach_t* r, reach_type_t* from,
       if(!m->internal)
       {
         add_rmethod_to_subtype(r, to, n, m,
-          member_rejects_typeargs(from, n, m, opt), opt);
+          opt);
       }
     }
 
@@ -3423,8 +3176,7 @@ static void add_behaviors_to_same_type(reach_t* r, reach_type_t* from,
 
     for(size_t k = 0; k < m_count; k++)
     {
-      add_rmethod_to_subtype(r, to, n, methods[k],
-        member_rejects_typeargs(from, n, methods[k], opt), opt);
+      add_rmethod_to_subtype(r, to, n, methods[k], opt);
     }
 
     ponyint_pool_free_size(size, methods);
