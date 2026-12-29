@@ -4,13 +4,16 @@
 #include "compattype.h"
 #include "guard.h"
 #include "reify.h"
+#include "subtype.h"
 #include "typealias.h"
 #include "typeparam.h"
 #include "viewpoint.h"
 #include "../ast/token.h"
 #include "../ast/astbuild.h"
 #include "../pass/expr.h"
+#include "../../libponyrt/mem/pool.h"
 #include "ponyassert.h"
+#include <string.h>
 
 typedef enum recovery_t
 {
@@ -303,30 +306,253 @@ static bool recover_cap_from_lub(token_id lub_cap, token_id lub_eph,
   }
 }
 
-static bool typeparam_is_unsatisfiable(ast_t* ref, pass_opt_t* opt)
+typedef struct tp_clone_entry_t
 {
-  if(opt == NULL)
+  ast_t* orig;
+  ast_t* clone;
+} tp_clone_entry_t;
+
+#define TP_CLONE_INLINE 8
+
+typedef struct tp_clone_map_t
+{
+  tp_clone_entry_t inline_entries[TP_CLONE_INLINE];
+  tp_clone_entry_t* entries;
+  size_t count;
+  size_t capacity;
+} tp_clone_map_t;
+
+static void tp_clone_map_init(tp_clone_map_t* map)
+{
+  map->entries = map->inline_entries;
+  map->count = 0;
+  map->capacity = TP_CLONE_INLINE;
+}
+
+static void tp_clone_map_free(tp_clone_map_t* map)
+{
+  for(size_t i = 0; i < map->count; i++)
+    ast_free_unattached(map->entries[i].clone);
+
+  if(map->entries != map->inline_entries)
+    ponyint_pool_free_size(map->capacity * sizeof(tp_clone_entry_t),
+      map->entries);
+}
+
+static bool tp_def_has_narrowed_graph_rec(ast_t* def, astlist_t** visited);
+
+static bool tp_constraint_has_narrowed_graph(ast_t* node, astlist_t** visited)
+{
+  if(node == NULL)
     return false;
 
-  ast_t* def = (ast_t*)ast_data(ref);
+  if(ast_id(node) == TK_TYPEPARAMREF)
+    return tp_def_has_narrowed_graph_rec((ast_t*)ast_data(node), visited);
 
-  if(def == NULL)
-    return false;
-
-  ast_t* root = typeparam_root(def);
-
-  if(root != NULL)
+  if(ast_id(node) == TK_TYPEALIASREF)
   {
-    capset_status_t status = CAPSET_DECIDED;
-    capset_t cs = guard_constraint_exact_capset(root, opt, false, &status);
+    ast_t* def = (ast_t*)ast_data(node);
+    ast_t* typeargs = ast_childidx(node, 1);
 
-    if((status == CAPSET_DECIDED) && (cs == CAPSET_NONE))
+    if((def != NULL) && (ast_id(def) == TK_TYPE) &&
+      (typeargs != NULL) && (ast_id(typeargs) == TK_TYPEARGS))
+    {
+      size_t idx = 0;
+
+      for(ast_t* arg = ast_child(typeargs); arg != NULL;
+        arg = ast_sibling(arg), idx++)
+      {
+        if((typealias_param_paths(def, idx) != 0) &&
+          tp_constraint_has_narrowed_graph(arg, visited))
+          return true;
+      }
+
+      return false;
+    }
+  }
+
+  for(ast_t* child = ast_child(node); child != NULL; child = ast_sibling(child))
+  {
+    if(tp_constraint_has_narrowed_graph(child, visited))
       return true;
   }
 
+  return false;
+}
+
+static bool tp_def_has_narrowed_graph_rec(ast_t* def, astlist_t** visited)
+{
+  if((def == NULL) || (ast_id(def) != TK_TYPEPARAM))
+    return false;
+
   ast_t* con = ast_childidx(def, 1);
-  return (con != NULL) && (ast_id(con) != TK_NONE) &&
-    guard_constraint_unsatisfiable(con, opt);
+
+  if((con == NULL) || (ast_id(con) == TK_NONE))
+    return false;
+
+  if(con != typeparam_declared_constraint(def))
+    return true;
+
+  if(astlist_find(*visited, def) != NULL)
+    return false;
+
+  *visited = astlist_push(*visited, def);
+  return tp_constraint_has_narrowed_graph(con, visited);
+}
+
+static bool tp_def_has_narrowed_graph(ast_t* def)
+{
+  astlist_t* visited = NULL;
+  bool found = tp_def_has_narrowed_graph_rec(def, &visited);
+  astlist_free(visited);
+  return found;
+}
+
+static ast_t* clone_narrowed_tp(ast_t* def, tp_clone_map_t* map);
+
+static void rebind_cloned_tp_refs(ast_t* node, tp_clone_map_t* map)
+{
+  if(node == NULL)
+    return;
+
+  if(ast_id(node) == TK_TYPEPARAMREF)
+  {
+    ast_t* r_def = (ast_t*)ast_data(node);
+
+    if((r_def != NULL) && tp_def_has_narrowed_graph(r_def))
+    {
+      ast_t* r_clone = clone_narrowed_tp(r_def, map);
+
+      if(r_clone != NULL)
+        ast_setdata(node, r_clone);
+    }
+
+    return;
+  }
+
+  if(ast_id(node) == TK_TYPEALIASREF)
+  {
+    ast_t* def = (ast_t*)ast_data(node);
+    ast_t* typeargs = ast_childidx(node, 1);
+
+    if((def != NULL) && (ast_id(def) == TK_TYPE) &&
+      (typeargs != NULL) && (ast_id(typeargs) == TK_TYPEARGS))
+    {
+      size_t idx = 0;
+
+      for(ast_t* arg = ast_child(typeargs); arg != NULL;
+        arg = ast_sibling(arg), idx++)
+      {
+        if(typealias_param_paths(def, idx) != 0)
+          rebind_cloned_tp_refs(arg, map);
+      }
+
+      return;
+    }
+  }
+
+  for(ast_t* child = ast_child(node); child != NULL; child = ast_sibling(child))
+    rebind_cloned_tp_refs(child, map);
+}
+
+static ast_t* clone_narrowed_tp(ast_t* def, tp_clone_map_t* map)
+{
+  for(size_t i = 0; i < map->count; i++)
+  {
+    if(map->entries[i].orig == def)
+      return map->entries[i].clone;
+  }
+
+  ast_t* con = ast_childidx(def, 1);
+  ast_t* temp = ast_from(def, TK_TYPEPARAM);
+
+  if(ast_checkflag(def, AST_FLAG_THIS_NEVER_REF))
+    ast_setflag(temp, AST_FLAG_THIS_NEVER_REF);
+
+  ast_append(temp, ast_dup(ast_child(def)));
+  ast_t* con_copy = (con != NULL) ? ast_dup(con) : ast_from(def, TK_NONE);
+  ast_clearflag(con_copy, AST_FLAG_SYNTHESIZED);
+  ast_append(temp, con_copy);
+  ast_append(temp, ast_from(def, TK_NONE));
+
+  if(map->count == map->capacity)
+  {
+    size_t new_cap = map->capacity * 2;
+    tp_clone_entry_t* next = (tp_clone_entry_t*)ponyint_pool_alloc_size(
+      new_cap * sizeof(tp_clone_entry_t));
+    memcpy(next, map->entries, map->count * sizeof(tp_clone_entry_t));
+
+    if(map->entries != map->inline_entries)
+      ponyint_pool_free_size(map->capacity * sizeof(tp_clone_entry_t),
+        map->entries);
+
+    map->entries = next;
+    map->capacity = new_cap;
+  }
+
+  map->entries[map->count].orig = def;
+  map->entries[map->count].clone = temp;
+  map->count++;
+  rebind_cloned_tp_refs(ast_childidx(temp, 1), map);
+  return temp;
+}
+
+static guard_rel_t typeparam_def_is_unsatisfiable(ast_t* def,
+  bool declared_only, pass_opt_t* opt)
+{
+  if(opt == NULL)
+    return GUARD_REL_INDETERMINATE;
+
+  if(def == NULL)
+    return GUARD_REL_NO;
+
+  bool saved_undecided = opt->check.undecided_caps;
+  capset_status_t status = CAPSET_DECIDED;
+  capset_t cs = guard_constraint_exact_capset(def, opt, false, &status);
+  opt->check.undecided_caps = saved_undecided;
+
+  if((status == CAPSET_DECIDED) && (cs == CAPSET_NONE))
+    return GUARD_REL_YES;
+
+  bool indet = status != CAPSET_DECIDED;
+
+  if(!declared_only)
+  {
+    ast_t* con = ast_childidx(def, 1);
+
+    if((con != NULL) && (ast_id(con) != TK_NONE))
+    {
+      if(guard_constraint_unsatisfiable(con, opt))
+        return GUARD_REL_YES;
+
+      if(tp_def_has_narrowed_graph(def))
+      {
+        // Clone reachable narrowed or synthesized TK_TYPEPARAM definitions
+        // into temporaries so guard_constraint_exact_capset evaluates the
+        // full narrowed constraint graph instead of unwrapping to declared
+        // roots.
+        tp_clone_map_t map;
+        tp_clone_map_init(&map);
+        subtype_temp_typeparam_enter();
+        ast_t* temp = clone_narrowed_tp(def, &map);
+        capset_status_t n_status = CAPSET_DECIDED;
+        bool saved_n = opt->check.undecided_caps;
+        capset_t n_cs = guard_constraint_exact_capset(temp, opt, false,
+          &n_status);
+        opt->check.undecided_caps = saved_n;
+        subtype_temp_typeparam_leave();
+        tp_clone_map_free(&map);
+
+        if((n_status == CAPSET_DECIDED) && (n_cs == CAPSET_NONE))
+          return GUARD_REL_YES;
+
+        if(n_status != CAPSET_DECIDED)
+          indet = true;
+      }
+    }
+  }
+
+  return indet ? GUARD_REL_INDETERMINATE : GUARD_REL_NO;
 }
 
 static bool typeparam_rejects_tuple_lift(ast_t* type, ast_t* pos,
@@ -335,10 +561,7 @@ static bool typeparam_rejects_tuple_lift(ast_t* type, ast_t* pos,
   if(!type_can_be_tuple(type, opt))
     return false;
 
-  if(typeparam_is_unsatisfiable(type, opt))
-    return false;
-
-  if((opt != NULL) && (pos != NULL) && guard_never_runs(pos, type, NULL, opt))
+  if(type_has_unsatisfiable_typeparam(type, pos, opt) == GUARD_REL_YES)
     return false;
 
   return true;
@@ -2167,31 +2390,315 @@ static ast_t* recover_type_inner(ast_t* type, token_id cap, ast_t* pos,
   pass_opt_t* opt, recovery_t* tuple_elem_recover, unsigned flags,
   refused_cap_t* refused);
 
-typedef struct unsat_ctx_env_t
+typedef struct unsat_walk_t
 {
-  alias_memo_t** seen;
-  astlist_t** checked_defs;
-  bool* has_typeparam;
+  alias_memo_t* seen;
+  astlist_t* checked_defs;
+  ast_t* visited_refs;
+  ast_t* pos;
+  bool declared_only;
+  bool collect_refs;
+  bool indeterminate;
   pass_opt_t* opt;
+} unsat_walk_t;
+
+typedef struct unsat_ctx_t
+{
+  unsat_walk_t* state;
   bool found;
-} unsat_ctx_env_t;
+} unsat_ctx_t;
 
 static bool type_has_unsatisfiable_component_walk(ast_t* type,
-  alias_memo_t** seen, astlist_t** checked_defs, bool* has_typeparam,
-  pass_opt_t* opt);
+  unsat_walk_t* state);
 
 static void unsat_in_ctx(ast_t** typep, void* env)
 {
-  unsat_ctx_env_t* e = (unsat_ctx_env_t*)env;
+  unsat_ctx_t* ctx = (unsat_ctx_t*)env;
 
-  if(!e->found && type_has_unsatisfiable_component_walk(*typep, e->seen,
-    e->checked_defs, e->has_typeparam, e->opt))
-    e->found = true;
+  if(!ctx->found && type_has_unsatisfiable_component_walk(*typep, ctx->state))
+    ctx->found = true;
+}
+
+static bool ast_references_typeparam(ast_t* node, ast_t* target)
+{
+  if(node == NULL)
+    return false;
+
+  if(ast_id(node) == TK_TYPEPARAMREF)
+  {
+    ast_t* def = (ast_t*)ast_data(node);
+    return (def != NULL) && (unwrap_narrowed_typeparam(def) == target);
+  }
+
+  if(ast_id(node) == TK_TYPEALIASREF)
+  {
+    ast_t* def = (ast_t*)ast_data(node);
+    ast_t* typeargs = ast_childidx(node, 1);
+
+    if((def != NULL) && (ast_id(def) == TK_TYPE) &&
+      (typeargs != NULL) && (ast_id(typeargs) == TK_TYPEARGS))
+    {
+      size_t idx = 0;
+
+      for(ast_t* arg = ast_child(typeargs); arg != NULL;
+        arg = ast_sibling(arg), idx++)
+      {
+        if((typealias_param_paths(def, idx) != 0) &&
+          ast_references_typeparam(arg, target))
+          return true;
+      }
+
+      return false;
+    }
+  }
+
+  for(ast_t* child = ast_child(node); child != NULL; child = ast_sibling(child))
+  {
+    if(ast_references_typeparam(child, target))
+      return true;
+  }
+
+  return false;
+}
+
+static ast_t* enclosing_method_of(ast_t* node)
+{
+  for(ast_t* cur = node; cur != NULL; cur = ast_parent(cur))
+  {
+    token_id id = ast_id(cur);
+
+    if((id == TK_FUN) || (id == TK_BE) || (id == TK_NEW))
+      return cur;
+  }
+
+  return NULL;
+}
+
+static ast_t* enclosing_entity_of(ast_t* node)
+{
+  for(ast_t* cur = node; cur != NULL; cur = ast_parent(cur))
+  {
+    switch(ast_id(cur))
+    {
+      case TK_CLASS:
+      case TK_ACTOR:
+      case TK_PRIMITIVE:
+      case TK_STRUCT:
+      case TK_TRAIT:
+      case TK_INTERFACE:
+        return cur;
+
+      default:
+        break;
+    }
+  }
+
+  return NULL;
+}
+
+#define CONNECTED_SIBS_INLINE 16
+
+static ast_t* active_sibling_def(ast_t* sib, ast_t* pos, strtable_t* strtab)
+{
+  if(pos == NULL)
+    return sib;
+
+  const char* name = ast_name(ast_child(sib));
+  const char* rkey = NULL;
+
+  for(ast_t* cursor = pos; cursor != NULL; cursor = ast_scope_parent(cursor))
+  {
+    if(!ast_has_scope(cursor))
+      continue;
+
+    ast_t* found = ast_get_own(cursor, name);
+
+    if((found != NULL) && (ast_id(found) == TK_TYPEPARAM) &&
+      (unwrap_narrowed_typeparam(found) == sib))
+      return found;
+
+    if(strtab != NULL)
+    {
+      if(rkey == NULL)
+        rkey = typeparam_receiver_key(strtab, name);
+
+      found = ast_get_own(cursor, rkey);
+
+      if((found != NULL) && (ast_id(found) == TK_TYPEPARAM) &&
+        (unwrap_narrowed_typeparam(found) == sib))
+        return found;
+    }
+  }
+
+  return sib;
+}
+
+static bool connected_siblings_unsat(ast_t* def, unsat_walk_t* state)
+{
+  ast_t* base = unwrap_narrowed_typeparam(def);
+
+  if(base == NULL)
+    return false;
+
+  ast_t* tps = ast_parent(base);
+
+  if((tps == NULL) || (ast_id(tps) != TK_TYPEPARAMS))
+    return false;
+
+  ast_t* owner = ast_parent(tps);
+
+  if(owner == NULL)
+    return false;
+
+  ast_t* entity = NULL;
+  ast_t* method = NULL;
+  token_id owner_id = ast_id(owner);
+
+  if((owner_id == TK_FUN) || (owner_id == TK_BE) || (owner_id == TK_NEW))
+  {
+    method = owner;
+    entity = enclosing_entity_of(ast_parent(method));
+  } else {
+    entity = owner;
+    ast_t* pos_method = enclosing_method_of(state->pos);
+
+    if((pos_method != NULL) &&
+      (enclosing_entity_of(ast_parent(pos_method)) == entity))
+      method = pos_method;
+  }
+
+  if((entity == NULL) || (enclosing_entity_of(entity) != entity))
+    return false;
+
+  ast_t* entity_tps = ast_childidx(entity, 1);
+
+  if((entity_tps != NULL) && (ast_id(entity_tps) != TK_TYPEPARAMS))
+    entity_tps = NULL;
+
+  ast_t* method_tps = (method != NULL) ? ast_childidx(method, 2) : NULL;
+
+  if((method_tps != NULL) && (ast_id(method_tps) != TK_TYPEPARAMS))
+    method_tps = NULL;
+
+  size_t count = ((entity_tps != NULL) ? ast_childcount(entity_tps) : 0) +
+    ((method_tps != NULL) ? ast_childcount(method_tps) : 0);
+
+  if(count <= 1)
+    return false;
+
+  ast_t* inline_sibs[CONNECTED_SIBS_INLINE];
+  ast_t* inline_active[CONNECTED_SIBS_INLINE];
+  bool inline_in_comp[CONNECTED_SIBS_INLINE];
+  ast_t** sibs = (count <= CONNECTED_SIBS_INLINE) ? inline_sibs :
+    (ast_t**)ponyint_pool_alloc_size(count * sizeof(ast_t*));
+  ast_t** active_sibs = (count <= CONNECTED_SIBS_INLINE) ? inline_active :
+    (ast_t**)ponyint_pool_alloc_size(count * sizeof(ast_t*));
+  bool* in_comp = (count <= CONNECTED_SIBS_INLINE) ? inline_in_comp :
+    (bool*)ponyint_pool_alloc_size(count * sizeof(bool));
+
+  strtable_t* strtab = (state->opt != NULL) ? state->opt->strtab : NULL;
+  size_t idx = 0;
+
+  if(entity_tps != NULL)
+  {
+    for(ast_t* sib = ast_child(entity_tps); sib != NULL;
+      sib = ast_sibling(sib), idx++)
+    {
+      ast_t* act = active_sibling_def(sib, state->pos, strtab);
+
+      if((sib == base) && (act == base))
+        act = def;
+
+      sibs[idx] = sib;
+      active_sibs[idx] = act;
+      in_comp[idx] = (sib == base);
+    }
+  }
+
+  if(method_tps != NULL)
+  {
+    for(ast_t* sib = ast_child(method_tps); sib != NULL;
+      sib = ast_sibling(sib), idx++)
+    {
+      ast_t* act = active_sibling_def(sib, state->pos, strtab);
+
+      if((sib == base) && (act == base))
+        act = def;
+
+      sibs[idx] = sib;
+      active_sibs[idx] = act;
+      in_comp[idx] = (sib == base);
+    }
+  }
+
+  bool changed = true;
+
+  while(changed)
+  {
+    changed = false;
+
+    for(size_t i = 0; i < count; i++)
+    {
+      if(!in_comp[i])
+        continue;
+
+      ast_t* con_i = ast_childidx(active_sibs[i], 1);
+
+      for(size_t j = 0; j < count; j++)
+      {
+        if(in_comp[j])
+          continue;
+
+        ast_t* con_j = ast_childidx(active_sibs[j], 1);
+
+        if(ast_references_typeparam(con_i, sibs[j]) ||
+          ast_references_typeparam(con_j, sibs[i]))
+        {
+          in_comp[j] = true;
+          changed = true;
+        }
+      }
+    }
+  }
+
+  bool found = false;
+
+  for(size_t i = 0; i < count; i++)
+  {
+    if(!in_comp[i] || (sibs[i] == base))
+      continue;
+
+    ast_t* target = active_sibs[i];
+
+    if(astlist_find(state->checked_defs, target) != NULL)
+      continue;
+
+    state->checked_defs = astlist_push(state->checked_defs, target);
+    guard_rel_t rel = typeparam_def_is_unsatisfiable(target, false,
+      state->opt);
+
+    if(rel == GUARD_REL_YES)
+    {
+      found = true;
+      break;
+    }
+
+    if(rel == GUARD_REL_INDETERMINATE)
+      state->indeterminate = true;
+  }
+
+  if(sibs != inline_sibs)
+  {
+    ponyint_pool_free_size(count * sizeof(ast_t*), sibs);
+    ponyint_pool_free_size(count * sizeof(ast_t*), active_sibs);
+    ponyint_pool_free_size(count * sizeof(bool), in_comp);
+  }
+
+  return found;
 }
 
 static bool type_has_unsatisfiable_component_walk(ast_t* type,
-  alias_memo_t** seen, astlist_t** checked_defs, bool* has_typeparam,
-  pass_opt_t* opt)
+  unsat_walk_t* state)
 {
   if(type == NULL)
     return false;
@@ -2200,17 +2707,37 @@ static bool type_has_unsatisfiable_component_walk(ast_t* type,
   {
     case TK_TYPEPARAMREF:
     {
-      *has_typeparam = true;
       ast_t* def = (ast_t*)ast_data(type);
 
       if(def == NULL)
         return false;
 
-      if(astlist_find(*checked_defs, def) != NULL)
+      if(astlist_find(state->checked_defs, def) != NULL)
         return false;
 
-      *checked_defs = astlist_push(*checked_defs, def);
-      return typeparam_is_unsatisfiable(type, opt);
+      state->checked_defs = astlist_push(state->checked_defs, def);
+
+      if(state->collect_refs)
+      {
+        if(state->visited_refs == NULL)
+          state->visited_refs = ast_from(type, TK_TUPLETYPE);
+
+        ast_append(state->visited_refs, ast_dup(type));
+      }
+
+      guard_rel_t rel = typeparam_def_is_unsatisfiable(def,
+        state->declared_only, state->opt);
+
+      if(rel == GUARD_REL_YES)
+        return true;
+
+      if(rel == GUARD_REL_INDETERMINATE)
+        state->indeterminate = true;
+
+      if(!state->declared_only && connected_siblings_unsat(def, state))
+        return true;
+
+      return false;
     }
 
     case TK_NOMINAL:
@@ -2222,8 +2749,7 @@ static bool type_has_unsatisfiable_component_walk(ast_t* type,
         for(ast_t* child = ast_child(typeargs); child != NULL;
           child = ast_sibling(child))
         {
-          if(type_has_unsatisfiable_component_walk(child, seen, checked_defs,
-            has_typeparam, opt))
+          if(type_has_unsatisfiable_component_walk(child, state))
             return true;
         }
       }
@@ -2235,15 +2761,13 @@ static bool type_has_unsatisfiable_component_walk(ast_t* type,
     {
       AST_GET_CHILDREN(type, left, right);
 
-      if(type_has_unsatisfiable_component_walk(left, seen, checked_defs,
-        has_typeparam, opt) ||
-        type_has_unsatisfiable_component_walk(right, seen, checked_defs,
-        has_typeparam, opt))
+      if(type_has_unsatisfiable_component_walk(left, state) ||
+        type_has_unsatisfiable_component_walk(right, state))
         return true;
 
-      unsat_ctx_env_t env = {seen, checked_defs, has_typeparam, opt, false};
-      viewpoint_ctx_each_type(type, unsat_in_ctx, &env);
-      return env.found;
+      unsat_ctx_t ctx = {state, false};
+      viewpoint_ctx_each_type(type, unsat_in_ctx, &ctx);
+      return ctx.found;
     }
 
     case TK_UNIONTYPE:
@@ -2252,8 +2776,7 @@ static bool type_has_unsatisfiable_component_walk(ast_t* type,
       for(ast_t* child = ast_child(type); child != NULL;
         child = ast_sibling(child))
       {
-        if(type_has_unsatisfiable_component_walk(child, seen, checked_defs,
-          has_typeparam, opt))
+        if(type_has_unsatisfiable_component_walk(child, state))
           return true;
       }
 
@@ -2263,17 +2786,36 @@ static bool type_has_unsatisfiable_component_walk(ast_t* type,
     {
       const void* ignored;
 
-      if(alias_memo_get(*seen, type, &ignored))
+      if(alias_memo_get(state->seen, type, &ignored))
         return false;
 
-      alias_memo_add(seen, type, NULL);
+      alias_memo_add(&state->seen, type, NULL);
+
+      // Inspect used alias type arguments before unfolding, because unfolding
+      // can compact a viewpoint and erase its origin type parameter.
+      ast_t* def = (ast_t*)ast_data(type);
+      ast_t* typeargs = ast_childidx(type, 1);
+
+      if((def != NULL) && (ast_id(def) == TK_TYPE) &&
+        (typeargs != NULL) && (ast_id(typeargs) == TK_TYPEARGS))
+      {
+        size_t idx = 0;
+
+        for(ast_t* arg = ast_child(typeargs); arg != NULL;
+          arg = ast_sibling(arg), idx++)
+        {
+          if((typealias_param_paths(def, idx) != 0) &&
+            type_has_unsatisfiable_component_walk(arg, state))
+            return true;
+        }
+      }
+
       ast_t* unfolded = typealias_unfold_nested(type);
 
       if(unfolded == NULL)
         return false;
 
-      bool found = type_has_unsatisfiable_component_walk(unfolded, seen,
-        checked_defs, has_typeparam, opt);
+      bool found = type_has_unsatisfiable_component_walk(unfolded, state);
       ast_free_unattached(unfolded);
       return found;
     }
@@ -2283,25 +2825,48 @@ static bool type_has_unsatisfiable_component_walk(ast_t* type,
   }
 }
 
-static bool viewpoint_has_zero_instantiations(ast_t* type, ast_t* pos,
-  pass_opt_t* opt)
+static guard_rel_t type_has_unsatisfiable_typeparam_impl(ast_t* type,
+  ast_t* pos, bool declared_only, pass_opt_t* opt)
 {
   if(opt == NULL)
-    return false;
+    return GUARD_REL_INDETERMINATE;
 
-  alias_memo_t* seen = NULL;
-  astlist_t* checked_defs = NULL;
-  bool has_typeparam = false;
-  bool found = type_has_unsatisfiable_component_walk(type, &seen,
-    &checked_defs, &has_typeparam, opt);
-  alias_memo_free(seen);
-  astlist_free(checked_defs);
+  bool saved_undecided = opt->check.undecided_caps;
+  opt->check.undecided_caps = false;
+
+  unsat_walk_t state = {
+    NULL, NULL, NULL, pos, declared_only,
+    !declared_only && (pos != NULL), false, opt
+  };
+  bool found = type_has_unsatisfiable_component_walk(type, &state);
+
+  if(!found && !declared_only && (pos != NULL) && (state.visited_refs != NULL))
+    found = guard_never_runs(pos, state.visited_refs, NULL, opt);
+
+  guard_rel_t res = GUARD_REL_NO;
 
   if(found)
-    return true;
+    res = GUARD_REL_YES;
+  else if(state.indeterminate || opt->check.undecided_caps)
+    res = GUARD_REL_INDETERMINATE;
 
-  return has_typeparam && (pos != NULL) &&
-    guard_never_runs(pos, type, NULL, opt);
+  opt->check.undecided_caps = saved_undecided;
+  alias_memo_free(state.seen);
+  astlist_free(state.checked_defs);
+  ast_free_unattached(state.visited_refs);
+  return res;
+}
+
+guard_rel_t type_has_unsatisfiable_typeparam(ast_t* type, ast_t* pos,
+  pass_opt_t* opt)
+{
+  return type_has_unsatisfiable_typeparam_impl(type, pos, false, opt);
+}
+
+guard_rel_t type_has_declared_unsatisfiable_typeparam(ast_t* type,
+  pass_opt_t* opt)
+{
+  return type_has_unsatisfiable_typeparam_impl(type, NULL, true, opt);
 }
 
 static void free_owned_asts(astlist_t* owned)
@@ -2771,7 +3336,8 @@ static ast_t* recover_viewpoint_group(ast_t* type, token_id cap, ast_t* pos,
   token_id caps[CAP_SPLIT_MAX];
   token_id ephs[CAP_SPLIT_MAX];
   int count = 0;
-  bool zero_inst = viewpoint_has_zero_instantiations(type, pos, opt);
+  bool zero_inst = type_has_unsatisfiable_typeparam(type, pos, opt) ==
+    GUARD_REL_YES;
 
   if(!zero_inst)
   {

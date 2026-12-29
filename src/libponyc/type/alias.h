@@ -6,6 +6,7 @@
 #include "../ast/frame.h"
 #include "../pass/pass.h"
 #include "cap.h"
+#include "guard.h"
 #include "typealias.h"
 #include "typeparam.h"
 
@@ -239,6 +240,41 @@ ast_t* viewpoint_recorded_type(ast_t* arrow);
  * whole-type steps) or while the alias still cannot be opened.
  */
 ast_t* viewpoint_only_steps(ast_t* arrow, pass_opt_t* opt);
+
+/**
+ * Whether any type parameter referenced in `type` definitely has zero valid
+ * type-argument instantiations under its constraints, narrowings, connected
+ * entity and method sibling parameters, and (when `pos != NULL`) enclosing
+ * `iftype` and guard conditions at `pos`. Unused type-alias arguments are
+ * skipped.
+ *
+ * Returns GUARD_REL_YES when a referenced type parameter definitely has zero
+ * valid instantiations. Returns GUARD_REL_INDETERMINATE when `opt == NULL`,
+ * or when no parameter is proven unsatisfiable and either satisfiability or
+ * the exact capability set cannot be decided for a parameter's declared or
+ * narrowed constraints, or `opt->check.undecided_caps` is raised during alias
+ * unfolding or guard checks. Returns GUARD_REL_NO otherwise. Preserves
+ * `opt->check.undecided_caps`.
+ */
+guard_rel_t type_has_unsatisfiable_typeparam(ast_t* type, ast_t* pos,
+  pass_opt_t* opt);
+
+/**
+ * Whether any type parameter referenced in `type` definitely has zero valid
+ * type-argument instantiations under its declared constraints alone (ignoring
+ * constraints on other type parameters that reference it, `iftype`s, and
+ * guard narrowings). Unused type-alias arguments are skipped.
+ *
+ * Returns GUARD_REL_YES when a referenced type parameter definitely has zero
+ * valid instantiations. Returns GUARD_REL_INDETERMINATE when `opt == NULL`,
+ * or when no parameter is proven unsatisfiable and either satisfiability or
+ * the exact capability set cannot be decided for a parameter's declared
+ * constraints, or `opt->check.undecided_caps` is raised during alias
+ * unfolding. Returns GUARD_REL_NO otherwise. Preserves
+ * `opt->check.undecided_caps`.
+ */
+guard_rel_t type_has_declared_unsatisfiable_typeparam(ast_t* type,
+  pass_opt_t* opt);
 
 PONY_EXTERN_C_END
 

@@ -1,5 +1,9 @@
 #include <gtest/gtest.h>
 #include <platform.h>
+#include <expr/call.h>
+#include <type/alias.h>
+#include <type/cap.h>
+#include <type/viewpoint.h>
 
 #include <cstring>
 #include <vector>
@@ -7133,5 +7137,2711 @@ TEST_F(RecoverTest, Recover_ViewpointOverDagAliasInBoundedTime)
     TearDown();
     SetUp();
     TEST_COMPILE(src.c_str());
+  }
+}
+
+TEST_F(RecoverTest, CanAutoRecover_NormalizedIntersectionTarget)
+{
+  const char* src =
+    "trait SuperI\n"
+    "trait SubI is SuperI\n"
+    "trait GenSuperI[X]\n"
+    "trait GenSubI[X] is GenSuperI[X]\n"
+    "trait T1\n"
+    "trait T2\n"
+    "trait SubPairI is (T1 & T2)\n"
+    "type PairI is (T1 val & T2 val)\n"
+    "interface I1\n"
+    "  fun tag m(): U8\n"
+    "class Foo is (SubI & SubPairI)\n"
+    "  new ref create() => None\n"
+    "  fun tag m(): U8 => 0\n"
+    "class GenFoo[X] is GenSubI[X]\n"
+    "  new ref create() => None\n"
+    "class Key\n"
+    "class Boxed\n"
+    "type Id[X] is X\n"
+    "type AliasGen[X: Boxed #read, Y] is X->GenFoo[Y] ref\n"
+    "type AliasGenFoo[X] is GenFoo[X] val\n"
+    "type CompactedGen[X: Key #read] is GenFoo[X->Key ref] val\n"
+    "type SameGen[X: Key #read] is\n"
+    "  (Id[GenFoo[X->Key ref] val] | GenFoo[X->Key ref] val)\n"
+    "type AliasSub[X, Y: Boxed val] is\n"
+    "  (GenSubI[X] val & Y->GenSuperI[X] ref)\n"
+    "class W[A]\n"
+    "interface GrowTwo[A]\n"
+    "  fun f(): GrowTwo[W[A]]\n"
+    "interface GrowThree[A]\n"
+    "  fun f(): GrowThree[W[A]]\n"
+    "class Impl\n"
+    "  fun f(): GrowThree[W[U8]] => f()\n"
+    "primitive P\n"
+    "  fun sub_super(): (SubI val & SuperI val) => Foo\n"
+    "  fun super_sub(): (SuperI val & SubI val) => Foo\n"
+    "  fun sub_any(): (SubI val & Any val) => Foo\n"
+    "  fun any_sub(): (Any val & SubI val) => Foo\n"
+    "  fun nested_isect_alias(): (PairI & SubPairI val) => Foo\n"
+    "  fun view_declared[T: Boxed val](): (T->I1 ref & Any val) => Foo\n"
+    "  fun view_narrowed[T: Boxed #read](y: (T->SubI ref & T->SuperI ref)):\n"
+    "    (T->SubI ref & T->SuperI ref)\n"
+    "  =>\n"
+    "    iftype T <: Boxed val then Foo else y end\n"
+    "  fun nested_isect_in_union[T: Boxed #read](\n"
+    "    y: ((T->SubI ref & T->SuperI ref) | SubI val)):\n"
+    "    ((T->SubI ref & T->SuperI ref) | SubI val)\n"
+    "  =>\n"
+    "    iftype T <: Boxed val then Foo else y end\n"
+    "  fun nested_union_in_isect(): ((I1 iso^ | I1 val) & Any val) => Foo\n"
+    "  fun pointwise_eph(): (SubI iso^ & SuperI iso^) => Foo\n"
+    "  fun view_nominal_union(): (val->I1 ref | I1 iso^) => Foo\n"
+    "  fun view_nominal_isect(): (val->I1 ref & Any val) => Foo\n"
+    "  fun box this_in_typeargs():\n"
+    "    (GenSubI[this->Boxed ref] val & GenSuperI[this->Boxed ref] val)\n"
+    "  =>\n"
+    "    GenFoo[this->Boxed ref]\n"
+    "  fun val_view_unsat_typearg[U: (Key #read & Boxed #read)]():\n"
+    "    val->GenFoo[U] ref\n"
+    "  =>\n"
+    "    GenFoo[U]\n"
+    "  fun sat_view_unsat_typearg[T: Boxed val,\n"
+    "    U: (Key #read & Boxed #read)](): T->GenFoo[U] ref\n"
+    "  =>\n"
+    "    GenFoo[U]\n"
+    "  fun sat_view_union_unsat_typearg[T: Boxed #read,\n"
+    "    U: (Key #read & Boxed #read)](\n"
+    "    y: T->(GenFoo[U] ref | GenFoo[U] val)):\n"
+    "    T->(GenFoo[U] ref | GenFoo[U] val)\n"
+    "  =>\n"
+    "    iftype T <: Boxed val then GenFoo[U] else y end\n"
+    "  fun alias_gen_unsat_typearg[T: Boxed val,\n"
+    "    U: (Key #read & Boxed #read)](): AliasGen[T, U]\n"
+    "  =>\n"
+    "    GenFoo[U]\n"
+    "  fun alias_arrow_and_sub[T: Boxed val, U: (Key val & Boxed val)]():\n"
+    "    AliasSub[U, T]\n"
+    "  =>\n"
+    "    GenFoo[U]\n"
+    "  fun view_in_nominal_typearg[U: (Key #read & Boxed #read)]():\n"
+    "    GenFoo[U->Key ref] val\n"
+    "  =>\n"
+    "    GenFoo[U->Key ref]\n"
+    "  fun sat_outer_view_in_typearg[T: Boxed val,\n"
+    "    U: (Key #read & Boxed #read)](): T->GenFoo[U->Key ref] ref\n"
+    "  =>\n"
+    "    GenFoo[U->Key ref]\n"
+    "  fun eph_union_view_in_typearg[U: (Key #read & Boxed #read)]():\n"
+    "    (GenFoo[U->Key ref] iso^ | GenFoo[U->Key ref] val)\n"
+    "  =>\n"
+    "    GenFoo[U->Key ref]\n"
+    "  fun undec_view_in_typearg[A: (Impl #read & GrowTwo[U8] #read),\n"
+    "    B: (A & Impl #read)](): GenFoo[B->Impl ref] val\n"
+    "  =>\n"
+    "    GenFoo[B->Impl ref]\n"
+    "  fun sat_arrow_alias_genfoo[T: Boxed val,\n"
+    "    U: (Key #read & Boxed #read)](): T->AliasGenFoo[U]\n"
+    "  =>\n"
+    "    GenFoo[U]\n"
+    "  fun same_gen_alias[U: (Key #read & Boxed #read)](): SameGen[U] =>\n"
+    "    GenFoo[U->Key ref]\n"
+    "  fun compacted_gen_alias[U: (Key val & Boxed val)]():\n"
+    "    CompactedGen[U]\n"
+    "  =>\n"
+    "    GenFoo[U->Key ref]\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    P.sub_super()\n"
+    "    P.super_sub()\n"
+    "    P.sub_any()\n"
+    "    P.any_sub()\n"
+    "    P.nested_isect_alias()\n"
+    "    P.view_declared[Boxed val]()\n"
+    "    P.view_narrowed[Boxed val](recover Foo end)\n"
+    "    P.nested_isect_in_union[Boxed val](recover Foo end)\n"
+    "    P.nested_union_in_isect()\n"
+    "    P.pointwise_eph()\n"
+    "    P.view_nominal_union()\n"
+    "    P.view_nominal_isect()\n"
+    "    P.this_in_typeargs()\n";
+
+  TEST_COMPILE_IR(src);
+}
+
+TEST_F(RecoverTest, CantAutoRecover_NonCollapsingOrInvalidIntersectionTarget)
+{
+  const struct
+  {
+    const char* src;
+    const char* err;
+  } cases[] = {
+    {"trait T1\n"
+      "trait T2\n"
+      "class Foo is (T1 & T2)\n"
+      "  new ref create() => None\n"
+      "primitive P\n"
+      "  fun f(): (T1 val & T2 val) => Foo\n",
+      "function body isn't the result type"},
+    {"interface I1\n"
+      "  fun tag m(): U8\n"
+      "interface I2\n"
+      "  fun tag m(): U8\n"
+      "class Foo\n"
+      "  new ref create() => None\n"
+      "  fun tag m(): U8 => 0\n"
+      "primitive P\n"
+      "  fun f(): (I1 val & I2 val) => Foo\n",
+      "function body isn't the result type"},
+    // The compiler rejects a non-collapsing intersection with `this->` inside
+    // a primitive fun box under an unsatisfiable iftype without crashing.
+    {"trait T1[X]\n"
+      "trait T2[X]\n"
+      "class B\n"
+      "class Foo[X] is (T1[X] & T2[X])\n"
+      "  new ref create() => None\n"
+      "primitive P\n"
+      "  fun box f[A: B #read](\n"
+      "    y: (T1[this->B ref] val & T2[this->B ref] val)):\n"
+      "    (T1[this->B ref] val & T2[this->B ref] val)\n"
+      "  =>\n"
+      "    iftype A <: B iso then Foo[this->B ref] else y end\n",
+      "function body isn't the result type"},
+    // Inside primitive fun box, value-type intersection keeps `this->` as
+    // `{ref, val, box}` before intersection collapse so `T^->(this->SubI ref)`
+    // stays non-uniform `{iso^, val}` instead of collapsing to `SubI val`.
+    {"trait SuperI\n"
+      "trait SubI is SuperI\n"
+      "class Boxed\n"
+      "class Foo is SubI\n"
+      "  new ref create() => None\n"
+      "primitive P\n"
+      "  fun box f[T: Boxed iso](): (T^->(this->SubI ref) & SuperI val) =>\n"
+      "    Foo\n",
+      "function body isn't the result type"},
+    // Memoized non-intersection simplification of `Id[T^->(this->SubI ref)]`
+    // in primitive fun box must not leak into an enclosing intersection.
+    {"trait SuperI\n"
+      "trait SubI is SuperI\n"
+      "class Boxed\n"
+      "class Foo is SubI\n"
+      "  new ref create() => None\n"
+      "type Id[X: Any #any*] is X\n"
+      "primitive P\n"
+      "  fun box f[T: Boxed iso]():\n"
+      "    (Id[T^->(this->SubI ref)] |\n"
+      "      (Id[T^->(this->SubI ref)] & SuperI val))\n"
+      "  =>\n"
+      "    Foo\n",
+      "function body isn't the result type"},
+  };
+
+  for(const auto& c : cases)
+  {
+    SCOPED_TRACE(c.src);
+    TearDown();
+    SetUp();
+    TEST_ERRORS_1(c.src, c.err);
+  }
+
+  // Earlier checks reject mismatched-ephemerality intersections; test via API.
+  {
+    const char* src =
+      "interface I1\n"
+      "  fun tag m(): U8\n"
+      "type Pair[X, Y] is (X, Y)\n"
+      "primitive P\n"
+      "  fun f(i1_iso_eph: I1 iso^, any_val: Any val,\n"
+      "    pair_tpl: Pair[Any val, Any val])\n"
+      "  =>\n"
+      "    None\n";
+    TearDown();
+    SetUp();
+    TEST_COMPILE(src);
+
+    ast_t* i1_iso_eph = type_of("i1_iso_eph");
+    ast_t* any_val = type_of("any_val");
+    ast_t* pair_tpl = type_of("pair_tpl");
+    ASSERT_NE((void*)NULL, i1_iso_eph);
+    ASSERT_NE((void*)NULL, any_val);
+    ASSERT_NE((void*)NULL, pair_tpl);
+
+    ast_t* bad_isect = ast_from(i1_iso_eph, TK_ISECTTYPE);
+    ast_append(bad_isect, ast_dup(i1_iso_eph));
+    ast_append(bad_isect, ast_dup(any_val));
+
+    ast_t* res_isect = newref_target_type(bad_isect, NULL, &opt);
+    EXPECT_EQ((void*)NULL, res_isect);
+    ast_free_unattached(res_isect);
+
+    ast_t* union_with_bad = ast_from(i1_iso_eph, TK_UNIONTYPE);
+    ast_append(union_with_bad, ast_dup(bad_isect));
+    ast_append(union_with_bad, ast_dup(any_val));
+
+    ast_t* res_union = newref_target_type(union_with_bad, NULL, &opt);
+    EXPECT_EQ((void*)NULL, res_union);
+    ast_free_unattached(res_union);
+    ast_free_unattached(union_with_bad);
+
+    ast_t* alias_pair = ast_dup(pair_tpl);
+    ast_t* pair_first = ast_child(ast_childidx(alias_pair, 1));
+    ast_replace(&pair_first, ast_dup(bad_isect));
+    ast_t* union_with_alias_tup = ast_from(i1_iso_eph, TK_UNIONTYPE);
+    ast_append(union_with_alias_tup, alias_pair);
+    ast_append(union_with_alias_tup, ast_dup(any_val));
+
+    ast_t* res_alias_tup = newref_target_type(union_with_alias_tup, NULL,
+      &opt);
+    EXPECT_EQ((void*)NULL, res_alias_tup);
+    ast_free_unattached(res_alias_tup);
+    ast_free_unattached(union_with_alias_tup);
+
+    ast_t* tup_with_bad = ast_from(i1_iso_eph, TK_TUPLETYPE);
+    ast_append(tup_with_bad, bad_isect);
+    ast_append(tup_with_bad, ast_dup(any_val));
+    ast_t* union_with_tup = ast_from(i1_iso_eph, TK_UNIONTYPE);
+    ast_append(union_with_tup, tup_with_bad);
+    ast_append(union_with_tup, ast_dup(any_val));
+
+    ast_t* res_tup_union = newref_target_type(union_with_tup, NULL, &opt);
+    EXPECT_EQ((void*)NULL, res_tup_union);
+    ast_free_unattached(res_tup_union);
+    ast_free_unattached(union_with_tup);
+  }
+}
+
+TEST_F(RecoverTest, CanAutoRecover_NarrowedUnionAndCompoundArrowTarget)
+{
+  const char* src =
+    "trait Super\n"
+    "class Sub is Super\n"
+    "  new ref create() => None\n"
+    "trait SuperI\n"
+    "trait SubI is SuperI\n"
+    "class Foo is SubI\n"
+    "  new ref create() => None\n"
+    "class Boxed\n"
+    "type Id[X] is X\n"
+    "type AliasUnion is (Foo ref | Foo val)\n"
+    "type AliasIsect is (SubI ref & SuperI ref)\n"
+    "type AliasFoo is Foo ref\n"
+    "class Holder\n"
+    "  fun box this_union(): (this->Foo val | Foo val) => Foo\n"
+    "primitive P\n"
+    "  fun narrowed_union_ret[T: Boxed #read](y: (T->Foo ref | Foo val)):\n"
+    "    (T->Foo ref | Foo val)\n"
+    "  =>\n"
+    "    iftype T <: Boxed val then Foo else y end\n"
+    "  fun narrowed_union_var[T: Boxed #read](y: (T->Foo ref | Foo val)) =>\n"
+    "    var x: (T->Foo ref | Foo val) =\n"
+    "      iftype T <: Boxed val then Foo else y end\n"
+    "  fun arrow_union_decl[T: Boxed val](): T->(Foo ref | Foo val) => Foo\n"
+    "  fun arrow_union_narrow[T: Boxed #read](y: T->(Foo ref | Foo val)):\n"
+    "    T->(Foo ref | Foo val)\n"
+    "  =>\n"
+    "    iftype T <: Boxed val then Foo else y end\n"
+    "  fun arrow_alias_union[T: Boxed #read](y: T->AliasUnion):\n"
+    "    T->AliasUnion\n"
+    "  =>\n"
+    "    iftype T <: Boxed val then Foo else y end\n"
+    "  fun arrow_isect_decl[T: Boxed val](): T->(SubI ref & SuperI ref) =>\n"
+    "    Foo\n"
+    "  fun arrow_isect_narrow[T: Boxed #read](y: T->(SubI ref & SuperI ref)):\n"
+    "    T->(SubI ref & SuperI ref)\n"
+    "  =>\n"
+    "    iftype T <: Boxed val then Foo else y end\n"
+    "  fun arrow_alias_isect[T: Boxed #read](y: T->AliasIsect):\n"
+    "    T->AliasIsect\n"
+    "  =>\n"
+    "    iftype T <: Boxed val then Foo else y end\n"
+    "  fun id_arrow_alias_isect[T: Boxed #read](y: Id[T]->AliasIsect):\n"
+    "    Id[T]->AliasIsect\n"
+    "  =>\n"
+    "    iftype T <: Boxed val then Foo else y end\n"
+    "  fun arrow_alias_foo[T: Boxed #read](y: T->AliasFoo): T->AliasFoo =>\n"
+    "    iftype T <: Boxed val then Foo else y end\n"
+    "  fun arrow_sub_super[T: Boxed val](): T->(Sub ref | Super val) => Sub\n"
+    "  fun nested_arrow_union[T: Boxed val, U: Boxed #read](\n"
+    "    y: T->(U->(Foo ref | Foo val))): T->(U->(Foo ref | Foo val))\n"
+    "  =>\n"
+    "    iftype U <: Boxed val then Foo else y end\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let h = Holder\n"
+    "    h.this_union()\n"
+    "    P.narrowed_union_ret[Boxed val](recover Foo end)\n"
+    "    P.narrowed_union_var[Boxed val](recover Foo end)\n"
+    "    P.arrow_union_decl[Boxed val]()\n"
+    "    P.arrow_union_narrow[Boxed val](recover Foo end)\n"
+    "    P.arrow_alias_union[Boxed val](recover Foo end)\n"
+    "    P.arrow_isect_decl[Boxed val]()\n"
+    "    P.arrow_isect_narrow[Boxed val](recover Foo end)\n"
+    "    P.arrow_alias_isect[Boxed val](recover Foo end)\n"
+    "    P.id_arrow_alias_isect[Boxed val](recover Foo end)\n"
+    "    P.arrow_alias_foo[Boxed val](recover Foo end)\n"
+    "    P.arrow_sub_super[Boxed val]()\n"
+    "    P.nested_arrow_union[Boxed val, Boxed val](recover Foo end)\n";
+
+  TEST_COMPILE_IR(src);
+
+  // Construct unreduced TK_ARROW nodes directly to bypass flatten reduction.
+  {
+    const char* api_src =
+      "trait SuperI\n"
+      "trait SubI is SuperI\n"
+      "class Foo is SubI\n"
+      "  new ref create() => None\n"
+      "class Boxed\n"
+      "type Id[X] is X\n"
+      "type AliasUnion is (Foo ref | Foo val)\n"
+      "type AliasIsect is (SubI ref & SuperI ref)\n"
+      "primitive P\n"
+      "  fun f[T: Boxed #read](u: (Foo ref | Foo val), a: AliasUnion,\n"
+      "    i: (SubI ref & SuperI ref), ai: AliasIsect)\n"
+      "  =>\n"
+      "    iftype T <: Boxed val then\n"
+      "      let tp: T = recover Boxed end\n"
+      "      let id_tp: Id[T] = recover Boxed end\n"
+      "      None\n"
+      "    end\n";
+    TearDown();
+    SetUp();
+    TEST_COMPILE(api_src);
+
+    ast_t* tp = type_of("tp");
+    ast_t* id_tp = type_of("id_tp");
+    ast_t* u_type = type_of("u");
+    ast_t* a_type = type_of("a");
+    ast_t* i_type = type_of("i");
+    ast_t* ai_type = type_of("ai");
+    ASSERT_NE((void*)NULL, tp);
+    ASSERT_NE((void*)NULL, id_tp);
+    ASSERT_NE((void*)NULL, u_type);
+    ASSERT_NE((void*)NULL, a_type);
+    ASSERT_NE((void*)NULL, i_type);
+    ASSERT_NE((void*)NULL, ai_type);
+
+    ast_t* union_arrow = ast_from(tp, TK_ARROW);
+    ast_append(union_arrow, ast_dup(tp));
+    ast_append(union_arrow, ast_dup(u_type));
+    ast_t* res1 = newref_target_type(union_arrow, NULL, &opt);
+    ASSERT_NE((void*)NULL, res1);
+    ASSERT_EQ(TK_NOMINAL, ast_id(res1));
+    EXPECT_EQ(TK_VAL, type_cap(res1));
+    ast_free_unattached(res1);
+    ast_free_unattached(union_arrow);
+
+    ast_t* spine_arrow = ast_from(id_tp, TK_ARROW);
+    ast_append(spine_arrow, ast_dup(id_tp));
+    ast_append(spine_arrow, ast_dup(a_type));
+    ast_t* res2 = newref_target_type(spine_arrow, NULL, &opt);
+    ASSERT_NE((void*)NULL, res2);
+    ASSERT_EQ(TK_NOMINAL, ast_id(res2));
+    EXPECT_EQ(TK_VAL, type_cap(res2));
+    ast_free_unattached(res2);
+    ast_free_unattached(spine_arrow);
+
+    ast_t* isect_arrow = ast_from(tp, TK_ARROW);
+    ast_append(isect_arrow, ast_dup(tp));
+    ast_append(isect_arrow, ast_dup(i_type));
+    ast_t* res3 = newref_target_type(isect_arrow, NULL, &opt);
+    ASSERT_NE((void*)NULL, res3);
+    ASSERT_EQ(TK_NOMINAL, ast_id(res3));
+    EXPECT_STREQ("SubI", ast_name(ast_childidx(res3, 1)));
+    EXPECT_EQ(TK_VAL, type_cap(res3));
+    ast_free_unattached(res3);
+    ast_free_unattached(isect_arrow);
+
+    ast_t* spine_isect = ast_from(id_tp, TK_ARROW);
+    ast_append(spine_isect, ast_dup(id_tp));
+    ast_append(spine_isect, ast_dup(ai_type));
+    ast_t* res4 = newref_target_type(spine_isect, NULL, &opt);
+    ASSERT_NE((void*)NULL, res4);
+    ASSERT_EQ(TK_NOMINAL, ast_id(res4));
+    EXPECT_STREQ("SubI", ast_name(ast_childidx(res4, 1)));
+    EXPECT_EQ(TK_VAL, type_cap(res4));
+    ast_free_unattached(res4);
+    ast_free_unattached(spine_isect);
+  }
+}
+
+TEST_F(RecoverTest, CantAutoRecover_NonCollapsingUnionOrNonUniformOriginTarget)
+{
+  const char* cases[] = {
+    "class Foo\n"
+    "  new ref create() => None\n"
+    "class Bar\n"
+    "class Boxed\n"
+    "primitive P\n"
+    "  fun f[T: Boxed #read](y: (T->Foo ref | Bar val)):\n"
+    "    (T->Foo ref | Bar val)\n"
+    "  =>\n"
+    "    iftype T <: Boxed val then Foo else y end\n",
+    "class Foo\n"
+    "  new ref create() => None\n"
+    "class Bar\n"
+    "class Boxed\n"
+    "primitive P\n"
+    "  fun f[T: Boxed #read](y: T->(Foo ref | Bar val)):\n"
+    "    T->(Foo ref | Bar val)\n"
+    "  =>\n"
+    "    iftype T <: Boxed val then Foo else y end\n",
+    "trait T1\n"
+    "trait T2\n"
+    "class Foo is (T1 & T2)\n"
+    "  new ref create() => None\n"
+    "class Boxed\n"
+    "primitive P\n"
+    "  fun f[T: Boxed #read](y: T->(T1 ref & T2 ref)):\n"
+    "    T->(T1 ref & T2 ref)\n"
+    "  =>\n"
+    "    iftype T <: Boxed val then Foo else y end\n",
+    "interface I1\n"
+    "  fun tag m(): U8\n"
+    "interface I2\n"
+    "  fun tag m(): U8\n"
+    "class Foo\n"
+    "  new ref create() => None\n"
+    "  fun tag m(): U8 => 0\n"
+    "class Boxed\n"
+    "primitive P\n"
+    "  fun f[T: Boxed #read](y: T->(I1 ref & I2 ref)):\n"
+    "    T->(I1 ref & I2 ref)\n"
+    "  =>\n"
+    "    iftype T <: Boxed val then Foo else y end\n",
+    "class Foo\n"
+    "  new ref create() => None\n"
+    "class Boxed\n"
+    "primitive P\n"
+    "  fun f[T: Boxed ref, U: Boxed #read](): T->(U->Foo ref) => Foo\n",
+    // Normalization stops on recursive alias cycles without vacuous folding.
+    "class Box[X]\n"
+    "class Foo\n"
+    "  new ref create() => None\n"
+    "type Rec is (Foo val | Box[Rec] val)\n"
+    "primitive P\n"
+    "  fun f(): Rec => Foo\n",
+    // `(Foo val | T)` with `T: Foo val` does not merge the type parameter.
+    "class Key\n"
+    "class Foo\n"
+    "  new ref create() => None\n"
+    "type AliasTP[X: Key #read, T: Foo val] is (X->Foo ref | T)\n"
+    "class G[A: Key #any, B: (A & Key val), T: Foo val]\n"
+    "  fun f(y: (AliasTP[B, T] | Foo val)): (AliasTP[B, T] | Foo val) =>\n"
+    "    iftype A <: Key iso then Foo else y end\n",
+  };
+
+  for(const char* src : cases)
+  {
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_ERRORS_1(src, "function body isn't the result type");
+  }
+}
+
+TEST_F(RecoverTest, CanAutoRecover_DeclaredSimplificationAndMixedTargets)
+{
+  const char* src =
+    "trait SuperI\n"
+    "trait SubI is SuperI\n"
+    "interface I1\n"
+    "  fun tag m(): U8\n"
+    "interface I2\n"
+    "  fun tag n(): U8\n"
+    "class Key\n"
+    "class Boxed\n"
+    "class Bar\n"
+    "class Foo is SubI\n"
+    "  new ref create() => None\n"
+    "  fun tag m(): U8 => 0\n"
+    "  fun tag n(): U8 => 0\n"
+    "interface GenSuper[X]\n"
+    "  fun tag g(): U8\n"
+    "interface GenI1[X]\n"
+    "  fun tag m(): U8\n"
+    "interface GenI2[X]\n"
+    "  fun tag n(): U8\n"
+    "class GenFoo[X]\n"
+    "  new ref create() => None\n"
+    "  fun tag g(): U8 => 0\n"
+    "  fun tag m(): U8 => 0\n"
+    "  fun tag n(): U8 => 0\n"
+    "class GenBar[X]\n"
+    "  new ref create() => None\n"
+    "  fun tag g(): U8 => 0\n"
+    "type Id[X] is X\n"
+    "type Bang[X] is X!\n"
+    "type AliasGenFoo[X] is GenFoo[X] val\n"
+    "type AliasView[X: Key #read] is X->Foo ref\n"
+    "type Mixed[X: Key #read, Y: Boxed #read] is (X->Foo ref | Y->Foo ref)\n"
+    "type AliasUnion2[X: Key #read] is X->(Foo ref | Bar ref)\n"
+    "type AliasIsect2[X: Key #read] is (X->I1 ref & X->I2 ref)\n"
+    "type AliasGenUnion[X: Key #read, Y: Key #read] is\n"
+    "  X->(GenFoo[Y] ref | GenBar[Y] ref)\n"
+    "type AliasGenIsect[X: Key #read, Y: Key #read] is\n"
+    "  (X->GenI1[Y] ref & X->GenI2[Y] ref)\n"
+    "type AliasIgnore[X: Boxed #read, Unused] is X->Foo ref\n"
+    "type ViewI1[X: Key #read] is X->I1 ref\n"
+    "type ViewSubI[X: Key #read] is X->SubI ref\n"
+    "type ViewSuperI[X: Boxed #read] is X->SuperI ref\n"
+    "type ViewGenSub[X: Key #read] is X->GenFoo[X] val\n"
+    "interface ContraI1[X]\n"
+    "  fun tag take(x: X)\n"
+    "  fun tag extra(): U8\n"
+    "interface ContraI2[X]\n"
+    "  fun tag take(x: X)\n"
+    "class ContraFoo[X]\n"
+    "  new ref create() => None\n"
+    "  fun tag take(x: X) => None\n"
+    "  fun tag extra(): U8 => 0\n"
+    // True TK_ARROW under an unsatisfiable iftype: B: (A & (Key trn | Key
+    // ref)) keeps B->Foo iso^ as a TK_ARROW after flatten and simplifies to
+    // Foo iso^ under declared constraints.
+    "class G1Arrow[A: Key #any, B: (A & (Key trn | Key ref))]\n"
+    "  fun single(mk: {(): B->Foo iso^} val): B->Foo iso^ =>\n"
+    "    iftype B <: Key ref then\n"
+    "      iftype A <: Key val then Foo else mk() end\n"
+    "    else\n"
+    "      mk()\n"
+    "    end\n"
+    "  fun union_with_iso(mk: {(): (B->Foo iso^ | Foo iso)} val):\n"
+    "    (B->Foo iso^ | Foo iso)\n"
+    "  =>\n"
+    "    iftype B <: Key ref then\n"
+    "      iftype A <: Key val then Foo else mk() end\n"
+    "    else\n"
+    "      mk()\n"
+    "    end\n"
+    "class G1Alias[A: Key #any, B: (A & Key val)]\n"
+    "  fun single(y: B->Foo ref): B->Foo ref =>\n"
+    "    iftype A <: Key iso then Foo else y end\n"
+    "  fun alias_view(y: AliasView[B]): AliasView[B] =>\n"
+    "    iftype A <: Key iso then Foo else y end\n"
+    "  fun alias_isect_any(y: (ViewI1[B] & Any val)):\n"
+    "    (ViewI1[B] & Any val)\n"
+    "  =>\n"
+    "    iftype A <: Key iso then Foo else y end\n"
+    "  fun alias_union_in_any(y: (AliasUnion2[B] | Any val)):\n"
+    "    (AliasUnion2[B] | Any val)\n"
+    "  =>\n"
+    "    iftype A <: Key iso then Foo else y end\n"
+    "  fun alias_isect_in_i1(y: (AliasIsect2[B] | I1 val)):\n"
+    "    (AliasIsect2[B] | I1 val)\n"
+    "  =>\n"
+    "    iftype A <: Key iso then Foo else y end\n"
+    "class GMixed[A: Key #any, B: (A & Key val), C: Boxed #read]\n"
+    "  fun mixed_union(y: (AliasView[B] | C->Foo ref)):\n"
+    "    (AliasView[B] | C->Foo ref)\n"
+    "  =>\n"
+    "    iftype A <: Key iso then\n"
+    "      iftype C <: Boxed val then Foo else y end\n"
+    "    else\n"
+    "      y\n"
+    "    end\n"
+    "  fun mixed_isect() =>\n"
+    "    iftype C <: Boxed val then\n"
+    "      iftype A <: Key iso then\n"
+    "        let r: (ViewSubI[B] & ViewSuperI[C]) = Foo\n"
+    "      end\n"
+    "    end\n"
+    "  fun id_mixed_union(y: Id[(AliasView[B] | C->Foo ref)]):\n"
+    "    Id[(AliasView[B] | C->Foo ref)]\n"
+    "  =>\n"
+    "    iftype A <: Key iso then\n"
+    "      iftype C <: Boxed val then Foo else y end\n"
+    "    else\n"
+    "      y\n"
+    "    end\n"
+    "  fun id_mixed_isect() =>\n"
+    "    iftype C <: Boxed val then\n"
+    "      iftype A <: Key iso then\n"
+    "        let r: Id[(ViewSubI[B] & ViewSuperI[C])] = Foo\n"
+    "      end\n"
+    "    end\n"
+    "  fun mixed_alias(y: Mixed[B, C]): Mixed[B, C] =>\n"
+    "    iftype A <: Key iso then\n"
+    "      iftype C <: Boxed val then Foo else y end\n"
+    "    else\n"
+    "      y\n"
+    "    end\n"
+    "  fun bang_mixed_alias(y: Bang[Mixed[B, C]]): Bang[Mixed[B, C]] =>\n"
+    "    iftype A <: Key iso then\n"
+    "      iftype C <: Boxed val then Foo else y end\n"
+    "    else\n"
+    "      y\n"
+    "    end\n"
+    // Unused alias type arguments do not affect a live viewpoint when another
+    // parameter or a sibling referencing it has an unsatisfiable guard.
+    "class GUnused[T: Boxed #read, A: Key #any, B: (A & Key #read)]\n"
+    "  fun f(y: AliasIgnore[T, B]): AliasIgnore[T, B] =>\n"
+    "    iftype T <: Boxed val then\n"
+    "      iftype B <: Key val then\n"
+    "        iftype A <: Key iso then Foo else y end\n"
+    "      else\n"
+    "        y\n"
+    "      end\n"
+    "    else\n"
+    "      y\n"
+    "    end\n"
+    "class GUnusedRev[T: Boxed #read, A: Key #read, B: (A & Key val)]\n"
+    "  fun f(y: AliasIgnore[T, A]): AliasIgnore[T, A] =>\n"
+    "    iftype T <: Boxed val then\n"
+    "      iftype A <: Key val then\n"
+    "        iftype B <: Key ref then Foo else y end\n"
+    "      else\n"
+    "        y\n"
+    "      end\n"
+    "    else\n"
+    "      y\n"
+    "    end\n"
+    // Declared-constraint simplification of ViewGenSub[B] and ViewGenSub[B]!
+    // preserves narrowed B in GenFoo's typeargs.
+    "class GRestore[A: Key #any, B: (A & Key #read)]\n"
+    "  fun view_union(y: (ViewGenSub[B] | GenFoo[B] iso^)):\n"
+    "    (ViewGenSub[B] | GenFoo[B] iso^)\n"
+    "  =>\n"
+    "    iftype B <: Key val then\n"
+    "      iftype A <: Key iso then GenFoo[B] else consume y end\n"
+    "    else\n"
+    "      consume y\n"
+    "    end\n"
+    "  fun view_bang_union(y: (ViewGenSub[B]! | GenFoo[B] iso^)):\n"
+    "    (ViewGenSub[B]! | GenFoo[B] iso^)\n"
+    "  =>\n"
+    "    iftype B <: Key val then\n"
+    "      iftype A <: Key iso then GenFoo[B] else consume y end\n"
+    "    else\n"
+    "      consume y\n"
+    "    end\n"
+    "  fun view_local_narrowed() =>\n"
+    "    iftype B <: Key val then\n"
+    "      iftype A <: Key iso then\n"
+    "        let r1: (ViewGenSub[B] | GenFoo[B] iso^) = GenFoo[B]\n"
+    "        let r2: (ViewGenSub[B]! | GenFoo[B] iso^) = GenFoo[B]\n"
+    "      end\n"
+    "    end\n"
+    "class GRestoreCompound[A: Key #any, B: (A & Key val), C: Key #read]\n"
+    "  fun gen_union(y: (AliasGenUnion[B, C] | GenSuper[C] val)):\n"
+    "    (AliasGenUnion[B, C] | GenSuper[C] val)\n"
+    "  =>\n"
+    "    iftype C <: Key val then\n"
+    "      iftype A <: Key iso then GenFoo[C] else y end\n"
+    "    else\n"
+    "      y\n"
+    "    end\n"
+    "  fun gen_isect(y: (AliasGenIsect[B, C] | GenI1[C] val)):\n"
+    "    (AliasGenIsect[B, C] | GenI1[C] val)\n"
+    "  =>\n"
+    "    iftype C <: Key val then\n"
+    "      iftype A <: Key iso then GenFoo[C] else y end\n"
+    "    else\n"
+    "      y\n"
+    "    end\n"
+    "class GObjPositive[A: Key #any, B: (A & Key #read)]\n"
+    "  fun make() => None\n"
+    "  fun make() iftype B <: Key val and A <: Key iso =>\n"
+    "    object\n"
+    "      fun f(): (ViewGenSub[B] | GenFoo[B] iso^) => GenFoo[B]\n"
+    "    end\n"
+    "class GObjLinked[A: Key val, B: A]\n"
+    "  fun make() => None\n"
+    "  fun make() iftype A <: Key ref and B <: Key iso =>\n"
+    "    object\n"
+    "      fun f(): B->(ContraI1[A] ref & ContraI2[B] ref) => ContraFoo[A]\n"
+    "    end\n"
+    "class GObjHalfLinked[A: Key val, B: A]\n"
+    "  fun make() => None\n"
+    "  fun make() iftype B <: Key iso =>\n"
+    "    object\n"
+    "      fun f(): B->(ContraI1[A] ref & ContraI2[B] ref) => ContraFoo[A]\n"
+    "    end\n"
+    "interface HasSelf[X]\n"
+    "  fun tag self_m(): U8\n"
+    "class SelfKey\n"
+    "  fun tag self_m(): U8 => 0\n"
+    "class GObjFBound[A: (SelfKey val & HasSelf[A] val)]\n"
+    "  fun make() => None\n"
+    "  fun make() iftype A <: SelfKey ref =>\n"
+    "    object\n"
+    "      fun f(): (ContraI1[HasSelf[A] val] val & ContraI2[A] val) =>\n"
+    "        ContraFoo[HasSelf[A] val]\n"
+    "    end\n"
+    "class GObjUnnarrowedFBound[A: (SelfKey val & HasSelf[A] val),\n"
+    "  B: Key #read]\n"
+    "  fun make() => None\n"
+    "  fun make() iftype B <: Key val =>\n"
+    "    object\n"
+    "      fun f(a: A): (ContraI1[HasSelf[A] val] val & ContraI2[A] val) =>\n"
+    "        ContraFoo[HasSelf[A] val]\n"
+    "    end\n"
+    "class GObjUnrelatedSibling[A: Key #read, C: Key val]\n"
+    "  fun make() => None\n"
+    "  fun make() iftype A <: Key val and C <: Key ref =>\n"
+    "    object\n"
+    "      fun f(y: A->Foo ref, z: (C | None)): A->Foo ref => Foo\n"
+    "    end\n"
+    "type IgnoreSecond[X, Y] is X\n"
+    "class GObjUnusedAliasSibling[A: Key #read,\n"
+    "  C: IgnoreSecond[Key val, A]]\n"
+    "  fun make() => None\n"
+    "  fun make() iftype A <: Key val and C <: Key ref =>\n"
+    "    object\n"
+    "      fun f(y: A->Foo ref, z: (C | None)): A->Foo ref => Foo\n"
+    "    end\n"
+    "class GObjUnusedTransAlias[A: Key #read,\n"
+    "  B: IgnoreSecond[Key val, A]]\n"
+    "  fun make() => None\n"
+    "  fun make() iftype A <: Key val =>\n"
+    "    object\n"
+    "      fun f(): B->Foo ref => Foo\n"
+    "    end\n"
+    "class RecBox[X]\n"
+    "type Rec is (Foo val | RecBox[Rec] val)\n"
+    "type RecView[X: Key #read] is (X->Foo ref | RecBox[RecView[X]] val)\n"
+    "class GRec[A: Key #any, B: (A & Key val)]\n"
+    "  fun rec_any(y: (Rec | Any val)): (Rec | Any val) => Foo\n"
+    "  fun rec_view_any(y: (RecView[B] | Any val)): (RecView[B] | Any val) =>\n"
+    "    iftype A <: Key iso then Foo else y end\n"
+    "trait GenSuperI[X]\n"
+    "trait GenSubI[X] is GenSuperI[X]\n"
+    "class GenSubFoo[X] is GenSubI[X]\n"
+    "  new ref create() => None\n"
+    "type AliasTupUnion[X: Key #read] is (X->Foo ref | (U8, U8))\n"
+    "type AliasPair[X: Key #read] is (X->Foo ref, U8)\n"
+    "type AliasTP[X: Key #read, T: Foo val] is (X->Foo ref | T)\n"
+    "class GExtra[A: Key #any, B: (A & Key val), C: (A & Key #read),\n"
+    "  T: Foo val]\n"
+    "  fun isect_generic(y: (GenSubI[C] val & GenSuperI[C] val)):\n"
+    "    (GenSubI[C] val & GenSuperI[C] val)\n"
+    "  =>\n"
+    "    iftype C <: Key val then\n"
+    "      iftype A <: Key iso then GenSubFoo[C] else y end\n"
+    "    else\n"
+    "      y\n"
+    "    end\n"
+    "  fun alias_tup_union(y: (AliasTupUnion[B] | Any val)):\n"
+    "    (AliasTupUnion[B] | Any val)\n"
+    "  =>\n"
+    "    iftype A <: Key iso then Foo else y end\n"
+    "  fun alias_pair_union(y: (AliasPair[B] | Any val)):\n"
+    "    (AliasPair[B] | Any val)\n"
+    "  =>\n"
+    "    iftype A <: Key iso then Foo else y end\n"
+    "  fun alias_tp_any(y: (AliasTP[B, T] | Any val)):\n"
+    "    (AliasTP[B, T] | Any val)\n"
+    "  =>\n"
+    "    iftype A <: Key iso then Foo else y end\n"
+    // Non-viewpoint aliases, unions, and intersections containing a
+    // declared-unsatisfiable or undecided type parameter only in nominal
+    // typeargs still recover cleanly.
+    "class W[A]\n"
+    "interface GrowTwo[A]\n"
+    "  fun f(): GrowTwo[W[A]]\n"
+    "interface GrowThree[A]\n"
+    "  fun f(): GrowThree[W[A]]\n"
+    "class Impl\n"
+    "  fun f(): GrowThree[W[U8]] => f()\n"
+    "type Undecided is (Impl val & GrowTwo[U8] val)\n"
+    "primitive PNonViewAlias\n"
+    "  fun direct[A: (Key iso | Boxed val), B: (A & Key val)]():\n"
+    "    GenFoo[B] val\n"
+    "  =>\n"
+    "    GenFoo[B]\n"
+    "  fun alias_direct[A: (Key iso | Boxed val), B: (A & Key val)]():\n"
+    "    AliasGenFoo[B]\n"
+    "  =>\n"
+    "    GenFoo[B]\n"
+    "  fun alias_id[A: (Key iso | Boxed val), B: (A & Key val)]():\n"
+    "    Id[GenFoo[B] val]\n"
+    "  =>\n"
+    "    GenFoo[B]\n"
+    "  fun union_unsat[A: (Key iso | Boxed val), B: (A & Key val)]():\n"
+    "    (GenFoo[B] iso^ | GenFoo[B] val)\n"
+    "  =>\n"
+    "    GenFoo[B]\n"
+    "  fun isect_unsat[A: (Key iso | Boxed val), B: (A & Key val)]():\n"
+    "    (GenSubI[B] val & GenSuperI[B] val)\n"
+    "  =>\n"
+    "    GenSubFoo[B]\n"
+    "  fun union_undec[A: Undecided, B: (A & Impl val)]():\n"
+    "    (GenFoo[B] iso^ | GenFoo[B] val)\n"
+    "  =>\n"
+    "    GenFoo[B]\n"
+    "  fun isect_undec[A: Undecided, B: (A & Impl val)]():\n"
+    "    (GenSubI[B] val & GenSuperI[B] val)\n"
+    "  =>\n"
+    "    GenSubFoo[B]\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let g1a = G1Arrow[Key ref, Key ref]\n"
+    "    g1a.single({(): Foo iso^ => recover Foo end})\n"
+    "    g1a.union_with_iso({(): Foo iso^ => recover Foo end})\n"
+    "    let g1 = G1Alias[Key val, Key val]\n"
+    "    g1.single(recover Foo end)\n"
+    "    g1.alias_view(recover Foo end)\n"
+    "    g1.alias_isect_any(recover Foo end)\n"
+    "    g1.alias_union_in_any(recover Foo end)\n"
+    "    g1.alias_isect_in_i1(recover Foo end)\n"
+    "    let gm = GMixed[Key val, Key val, Boxed val]\n"
+    "    gm.mixed_union(recover Foo end)\n"
+    "    gm.mixed_isect()\n"
+    "    gm.id_mixed_union(recover Foo end)\n"
+    "    gm.id_mixed_isect()\n"
+    "    gm.mixed_alias(recover Foo end)\n"
+    "    gm.bang_mixed_alias(recover Foo end)\n"
+    "    let gu = GUnused[Boxed val, Key val, Key val]\n"
+    "    gu.f(recover Foo end)\n"
+    "    let gur = GUnusedRev[Boxed val, Key val, Key val]\n"
+    "    gur.f(recover Foo end)\n"
+    "    let gr = GRestore[Key val, Key val]\n"
+    "    gr.view_union(recover GenFoo[Key val] end)\n"
+    "    gr.view_bang_union(recover GenFoo[Key val] end)\n"
+    "    gr.view_local_narrowed()\n"
+    "    let grc = GRestoreCompound[Key val, Key val, Key val]\n"
+    "    grc.gen_union(recover GenFoo[Key val] end)\n"
+    "    grc.gen_isect(recover GenFoo[Key val] end)\n"
+    "    let gop = GObjPositive[Key val, Key val]\n"
+    "    gop.make()\n"
+    "    let gol = GObjLinked[Key val, Key val]\n"
+    "    gol.make()\n"
+    "    let gohl = GObjHalfLinked[Key val, Key val]\n"
+    "    gohl.make()\n"
+    "    let gofb = GObjFBound[SelfKey val]\n"
+    "    gofb.make()\n"
+    "    let gouf = GObjUnnarrowedFBound[SelfKey val, Key val]\n"
+    "    gouf.make()\n"
+    "    let gous = GObjUnrelatedSibling[Key val, Key val]\n"
+    "    gous.make()\n"
+    "    let gouas = GObjUnusedAliasSibling[Key val, Key val]\n"
+    "    gouas.make()\n"
+    "    let gouta = GObjUnusedTransAlias[Key val, Key val]\n"
+    "    gouta.make()\n"
+    "    let grec = GRec[Key val, Key val]\n"
+    "    grec.rec_any(recover Foo end)\n"
+    "    grec.rec_view_any(recover Foo end)\n"
+    "    let ge = GExtra[Key val, Key val, Key val, Foo val]\n"
+    "    ge.isect_generic(recover GenSubFoo[Key val] end)\n"
+    "    ge.alias_tup_union(recover Foo end)\n"
+    "    ge.alias_pair_union(recover Foo end)\n"
+    "    ge.alias_tp_any(recover Foo end)\n";
+
+  TEST_COMPILE_IR(src);
+
+  {
+    const char* restore_src =
+      "class Key\n"
+      "class Foo\n"
+      "  new ref create() => None\n"
+      "class GenFoo[X: Any #any*]\n"
+      "  new ref create() => None\n"
+      "class Gen9[X1, X2, X3, X4, X5, X6, X7, X8, X9]\n"
+      "  new ref create() => None\n"
+      "class GenPair[X, Y]\n"
+      "  new ref create() => None\n"
+      "type Bang[X: Any #any*] is X!\n"
+      "type ViewGenSub[X: Key #read] is X->GenFoo[X] val\n"
+      "type ViewGenBox[X: Key #read] is X->GenFoo[X box] val\n"
+      "type ViewGenStar[X: Key #read, Y: Key #any*] is X->GenFoo[Y!] val\n"
+      "type ViewGenBang2[X: Key #read, Y: Key #any*] is\n"
+      "  X->GenFoo[Bang[Y!]] val\n"
+      "type ViewGen9[X1: Key #read, X2, X3, X4, X5, X6, X7, X8, X9] is\n"
+      "  X1->Gen9[X1, X2, X3, X4, X5, X6, X7, X8, X9] val\n"
+      "class GArrowApi[A: Key #any, B: (A & (Key trn | Key ref))]\n"
+      "  fun f(mk: {(): B->Foo iso^} val) =>\n"
+      "    iftype B <: Key ref then\n"
+      "      iftype A <: Key val then\n"
+      "        object\n"
+      "          fun target(): B->Foo iso^ => mk()\n"
+      "        end\n"
+      "      end\n"
+      "    end\n"
+      "class GObjRestore[A: Key #any, B: (A & Key #read)]\n"
+      "  fun make() => None\n"
+      "  fun make() iftype B <: Key val =>\n"
+      "    object\n"
+      "      fun f(obj_view: ViewGenSub[B], obj_b: B) =>\n"
+      "        iftype A <: Key iso then\n"
+      "          let inner_view: ViewGenSub[B] = obj_view\n"
+      "          let inner_obj_b: B = obj_b\n"
+      "          None\n"
+      "        end\n"
+      "        iftype B <: Key ref then\n"
+      "          let inner_b: B = obj_b\n"
+      "          None\n"
+      "        end\n"
+      "    end\n"
+      "class GObjStarCaps[A: Key #any*]\n"
+      "  fun make() => None\n"
+      "  fun make() iftype A <: Key val =>\n"
+      "    object\n"
+      "      fun f(a: A, w: A val) =>\n"
+      "        let obj_star_a: A = a\n"
+      "        let obj_written_val: A val = w\n"
+      "        None\n"
+      "    end\n"
+      "class GObjInnerStar[A: Key #any*]\n"
+      "  fun make() => None\n"
+      "  fun make() iftype A <: Key #any =>\n"
+      "    object\n"
+      "      fun f(a: A) =>\n"
+      "        iftype A <: Key iso then\n"
+      "          let obj_inner_iso_bang: A! = a\n"
+      "          None\n"
+      "        end\n"
+      "    end\n"
+      "class GObjInnerSend[A: Key #send*]\n"
+      "  fun make() => None\n"
+      "  fun make() iftype A <: Key val =>\n"
+      "    object\n"
+      "      fun f(a: A) =>\n"
+      "        iftype A <: Key #send* then\n"
+      "          let oib_plain: A = a\n"
+      "          None\n"
+      "        end\n"
+      "    end\n"
+      "class GObjInnerSendBang[A: Key #any*]\n"
+      "  fun make() => None\n"
+      "  fun make() iftype A <: Key #send* =>\n"
+      "    object\n"
+      "      fun f(a: A) =>\n"
+      "        iftype A <: Key #send* then\n"
+      "          let oib_bang2: Bang[A!] = a\n"
+      "          None\n"
+      "        end\n"
+      "    end\n"
+      "class GObjUnusedTransAlias[A: Key #read]\n"
+      "  fun make() => None\n"
+      "  fun make() iftype A <: Key val =>\n"
+      "    object\n"
+      "      fun f[B: IgnoreSecond[Key val, A],\n"
+      "        C: IgnoreSecond[A, Key val]](b: B, c: C)\n"
+      "      =>\n"
+      "        let unused_trans_b: B = b\n"
+      "        let used_trans_c: C = c\n"
+      "        None\n"
+      "    end\n"
+      "class G9[A: Key #any,\n"
+      "  B1: (A & Key #read), B2: (A & Key #read), B3: (A & Key #read),\n"
+      "  B4: (A & Key #read), B5: (A & Key #read), B6: (A & Key #read),\n"
+      "  B7: (A & Key #read), B8: (A & Key #read), B9: (A & Key #read)]\n"
+      "  fun f(v9: ViewGen9[B1, B2, B3, B4, B5, B6, B7, B8, B9]) =>\n"
+      "    iftype B1 <: Key val then\n"
+      "      iftype B2 <: Key val then\n"
+      "        iftype B3 <: Key val then\n"
+      "          iftype B4 <: Key val then\n"
+      "            iftype B5 <: Key val then\n"
+      "              iftype B6 <: Key val then\n"
+      "                iftype B7 <: Key val then\n"
+      "                  iftype B8 <: Key val then\n"
+      "                    iftype B9 <: Key val then\n"
+      "                      iftype A <: Key iso then\n"
+      "                        let heap_target:\n"
+      "                          ViewGen9[B1, B2, B3, B4, B5, B6, B7, B8, B9]\n"
+      "                          = v9\n"
+      "                        None\n"
+      "                      end\n"
+      "                    end\n"
+      "                  end\n"
+      "                end\n"
+      "              end\n"
+      "            end\n"
+      "          end\n"
+      "        end\n"
+      "      end\n"
+      "    end\n"
+      "type IgnoreSecond[X, Y] is X\n"
+      "trait GenSuperI[X]\n"
+      "trait GenSubI[X] is GenSuperI[X]\n"
+      "class G[A: Key #any, B: (A & Key #read), C: Key #any*]\n"
+      "  fun g(p0: C, a0: C^, b0: Bang[C^]) => None\n"
+      "  fun g(star_send_plain: C, star_send_eph: C^,\n"
+      "    star_send_eph_bang: Bang[C^])\n"
+      "    iftype C <: Key #send*\n"
+      "  =>\n"
+      "    None\n"
+      "  fun f(v1: ViewGenSub[B], v2: ViewGenBox[B],\n"
+      "    v4: ViewGenStar[B, C], v5: ViewGenBang2[B, C], c: C!,\n"
+      "    c2: Bang[C!], b_val: B val,\n"
+      "    b_root: B, gi: (GenSubI[B] val & GenSuperI[B] val))\n"
+      "  =>\n"
+      "    iftype B <: Key val then\n"
+      "      let explicit_val: B val = b_val\n"
+      "      let narrowed_b: B = b_val\n"
+      "      iftype A <: Key iso then\n"
+      "        let restored_target: ViewGenSub[B] = v1\n"
+      "        let written_box: ViewGenBox[B] = v2\n"
+      "        let isect_gen_target: (GenSubI[B] val & GenSuperI[B] val) = gi\n"
+      "        iftype C <: Key iso then\n"
+      "          let star_to_iso: ViewGenStar[B, C] = v4\n"
+      "          None\n"
+      "        end\n"
+      "        iftype C <: Key val then\n"
+      "          let star_to_val: ViewGenStar[B, C] = v4\n"
+      "          None\n"
+      "        end\n"
+      "        iftype C <: Key #send* then\n"
+      "          let star_send_bang: C! = consume c\n"
+      "          let star_send_bang2: Bang[C!] = c2\n"
+      "          let star_bang2_view: ViewGenBang2[B, C] = v5\n"
+      "          None\n"
+      "        end\n"
+      "      end\n"
+      "    end\n"
+      "    let unused_pair: IgnoreSecond[Foo val, B] = Foo\n";
+    TearDown();
+    SetUp();
+    TEST_COMPILE(restore_src);
+
+    ast_t* arrow_target = NULL;
+    std::vector<ast_t*> stack = {module};
+    while(!stack.empty() && (arrow_target == NULL))
+    {
+      ast_t* cur = stack.back();
+      stack.pop_back();
+      if((ast_id(cur) == TK_FUN) &&
+        (strcmp(ast_name(ast_childidx(cur, 1)), "target") == 0))
+      {
+        arrow_target = ast_childidx(cur, 4);
+        break;
+      }
+      for(ast_t* ch = ast_child(cur); ch != NULL; ch = ast_sibling(ch))
+        stack.push_back(ch);
+    }
+    ASSERT_NE((void*)NULL, arrow_target);
+    ASSERT_EQ(TK_ARROW, ast_id(arrow_target));
+    ast_t* res_arrow = newref_target_type(arrow_target, NULL, &opt);
+    ASSERT_NE((void*)NULL, res_arrow);
+    ASSERT_EQ(TK_NOMINAL, ast_id(res_arrow));
+    EXPECT_EQ(TK_ISO, type_cap(res_arrow));
+    EXPECT_EQ(TK_EPHEMERAL, type_eph(res_arrow));
+    ast_free_unattached(res_arrow);
+
+    ast_t* inner_view = type_of("inner_view");
+    ast_t* inner_obj_b = type_of("inner_obj_b");
+    ast_t* obj_b = type_of("obj_b");
+    ast_t* inner_b = type_of("inner_b");
+    ASSERT_NE((void*)NULL, inner_view);
+    ASSERT_NE((void*)NULL, inner_obj_b);
+    ASSERT_NE((void*)NULL, obj_b);
+    ASSERT_NE((void*)NULL, inner_b);
+    EXPECT_EQ(TK_VAL, type_cap(obj_b));
+    ast_t* res_obj = newref_target_type(inner_view, inner_view, &opt);
+    ASSERT_NE((void*)NULL, res_obj);
+    ASSERT_EQ(TK_NOMINAL, ast_id(res_obj));
+    EXPECT_EQ(TK_VAL, type_cap(res_obj));
+    ast_t* obj_arg = ast_child(ast_childidx(res_obj, 2));
+    ASSERT_EQ(TK_TYPEPARAMREF, ast_id(obj_arg));
+    EXPECT_EQ(ast_data(inner_obj_b), ast_data(obj_arg));
+    EXPECT_EQ(TK_VAL, type_cap(obj_arg));
+    ast_free_unattached(res_obj);
+
+    // Ambiguous-origin restoration: outer obj_b and inner iftype-narrowed
+    // inner_b share one unwrapped temporary; restoration must bind back to
+    // obj_b rather than leaving a freed temp pointer.
+    ast_t* amb_pair = ast_from(obj_b, TK_TUPLETYPE);
+    ast_append(amb_pair, ast_dup(obj_b));
+    ast_append(amb_pair, ast_dup(inner_b));
+    ast_t* res_amb = viewpoint_with_declared_typeparams(amb_pair, NULL, NULL,
+      [](ast_t* decl_copy, void*) -> ast_t* { return ast_dup(decl_copy); },
+      NULL);
+    ASSERT_NE((void*)NULL, res_amb);
+    ast_t* amb0 = ast_child(res_amb);
+    ast_t* amb1 = ast_sibling(amb0);
+    EXPECT_EQ(ast_data(obj_b), ast_data(amb0));
+    EXPECT_EQ(ast_data(obj_b), ast_data(amb1));
+    ast_free_unattached(res_amb);
+    ast_free_unattached(amb_pair);
+
+    auto inspect_declared = [](ast_t* ref, token_id* out_cap,
+      token_id* out_eph, ast_t** out_def, bool* out_is_temp = NULL)
+    {
+      struct cap_probe_t
+      {
+        token_id cap;
+        token_id eph;
+        ast_t* def;
+        bool is_temp;
+      } probe = {TK_NONE, TK_NONE, NULL, false};
+
+      ast_t* r = viewpoint_with_declared_typeparams(ref, NULL, NULL,
+        [](ast_t* decl_copy, void* env) -> ast_t*
+        {
+          cap_probe_t* p = (cap_probe_t*)env;
+          p->cap = type_cap(decl_copy);
+          p->eph = type_eph(decl_copy);
+          p->def = (ast_t*)ast_data(decl_copy);
+          p->is_temp = (p->def != NULL) && typeparam_is_temporary(p->def);
+          return NULL;
+        },
+        &probe);
+      EXPECT_EQ((void*)NULL, r);
+      *out_cap = probe.cap;
+      *out_eph = probe.eph;
+
+      if(out_def != NULL)
+        *out_def = probe.def;
+
+      if(out_is_temp != NULL)
+        *out_is_temp = probe.is_temp;
+    };
+
+    // Guarded object literal with star-constrained parameter narrowed to val:
+    // declared caps still include ephemeral iso^/trn^, so whole-type ^ strip
+    // is needed on A->A while written A val stays val.
+    ast_t* obj_star_a = type_of("obj_star_a");
+    ast_t* obj_written_val = type_of("obj_written_val");
+    ASSERT_NE((void*)NULL, obj_star_a);
+    ASSERT_NE((void*)NULL, obj_written_val);
+    token_id w_cap = TK_NONE;
+    token_id w_eph = TK_NONE;
+    inspect_declared(obj_written_val, &w_cap, &w_eph, NULL);
+    EXPECT_EQ(TK_VAL, w_cap);
+    EXPECT_EQ(TK_NONE, w_eph);
+    ast_t* obj_written_arrow = ast_from(obj_written_val, TK_ARROW);
+    ast_append(obj_written_arrow, ast_dup(obj_written_val));
+    ast_append(obj_written_arrow, ast_dup(obj_written_val));
+    EXPECT_FALSE(viewpoint_arrow_takes_whole_eph(obj_written_arrow,
+      CAP_EPH_STRIP, &opt));
+    ast_free_unattached(obj_written_arrow);
+    ast_t* obj_star_arrow = ast_from(obj_star_a, TK_ARROW);
+    ast_append(obj_star_arrow, ast_dup(obj_star_a));
+    ast_append(obj_star_arrow, ast_dup(obj_star_a));
+    EXPECT_TRUE(viewpoint_arrow_takes_whole_eph(obj_star_arrow, CAP_EPH_STRIP,
+      &opt));
+    ast_free_unattached(obj_star_arrow);
+
+    // Direct rebind from inner iftype narrowing to unwrapped object-literal
+    // temp preserves `!` when the object literal narrowed to Key #any, and
+    // possible_caps_rec unwraps synthesized guard constraints on the left
+    // side of a viewpoint arrow (both unwrapping Key val -> Key #send* and
+    // replaying double `!` to `#alias`).
+    ast_t* obj_inner_iso_bang = type_of("obj_inner_iso_bang");
+    ASSERT_NE((void*)NULL, obj_inner_iso_bang);
+    token_id oib_cap = TK_NONE;
+    token_id oib_eph = TK_NONE;
+    bool oib_is_temp = false;
+    inspect_declared(obj_inner_iso_bang, &oib_cap, &oib_eph, NULL,
+      &oib_is_temp);
+    EXPECT_TRUE(oib_is_temp);
+    EXPECT_EQ(TK_CAP_ANY, oib_cap);
+    EXPECT_EQ(TK_NONE, oib_eph);
+    ast_t* oib_restored = viewpoint_with_declared_typeparams(obj_inner_iso_bang,
+      NULL, NULL,
+      [](ast_t* decl_copy, void*) -> ast_t* { return ast_dup(decl_copy); },
+      NULL);
+    ASSERT_NE((void*)NULL, oib_restored);
+    EXPECT_EQ(TK_ISO, type_cap(oib_restored));
+    EXPECT_EQ(TK_ALIASED, type_eph(oib_restored));
+    ast_free_unattached(oib_restored);
+    // Declared `A!` under `Key #any*` is `#any` (still includes iso/trn).
+    ast_t* oib_arrow = ast_from(obj_inner_iso_bang, TK_ARROW);
+    ast_append(oib_arrow, ast_dup(obj_inner_iso_bang));
+    ast_append(oib_arrow, ast_dup(obj_written_val));
+    EXPECT_TRUE(viewpoint_arrow_takes_whole_eph(oib_arrow, CAP_EPH_STRIP,
+      &opt));
+    ast_free_unattached(oib_arrow);
+
+    ast_t* oib_plain = type_of("oib_plain");
+    ast_t* oib_bang2 = type_of("oib_bang2");
+    ASSERT_NE((void*)NULL, oib_plain);
+    ASSERT_NE((void*)NULL, oib_bang2);
+    ast_t* oib_bang2_ref = (ast_id(oib_bang2) == TK_TYPEALIASREF) ?
+      typealias_unfold(oib_bang2) : ast_dup(oib_bang2);
+    ASSERT_NE((void*)NULL, oib_bang2_ref);
+    ASSERT_EQ(TK_TYPEPARAMREF, ast_id(oib_bang2_ref));
+    ast_t* oib_plain_arrow = ast_from(oib_plain, TK_ARROW);
+    ast_append(oib_plain_arrow, ast_dup(oib_plain));
+    ast_append(oib_plain_arrow, ast_dup(obj_written_val));
+    EXPECT_TRUE(viewpoint_arrow_takes_whole_eph(oib_plain_arrow,
+      CAP_EPH_STRIP, &opt));
+    ast_free_unattached(oib_plain_arrow);
+    ast_t* oib_bang2_arrow = ast_from(oib_bang2_ref, TK_ARROW);
+    ast_append(oib_bang2_arrow, oib_bang2_ref);
+    ast_append(oib_bang2_arrow, ast_dup(obj_written_val));
+    EXPECT_FALSE(viewpoint_arrow_takes_whole_eph(oib_bang2_arrow,
+      CAP_EPH_STRIP, &opt));
+    ast_free_unattached(oib_bang2_arrow);
+
+    ast_t* unused_trans_b = type_of("unused_trans_b");
+    ast_t* used_trans_c = type_of("used_trans_c");
+    ASSERT_NE((void*)NULL, unused_trans_b);
+    ASSERT_NE((void*)NULL, used_trans_c);
+    token_id utb_cap = TK_NONE;
+    token_id utb_eph = TK_NONE;
+    ast_t* utb_def = NULL;
+    bool utb_is_temp = true;
+    inspect_declared(unused_trans_b, &utb_cap, &utb_eph, &utb_def,
+      &utb_is_temp);
+    EXPECT_FALSE(utb_is_temp);
+    EXPECT_EQ(ast_data(unused_trans_b), utb_def);
+    token_id utc_cap = TK_NONE;
+    token_id utc_eph = TK_NONE;
+    bool utc_is_temp = false;
+    inspect_declared(used_trans_c, &utc_cap, &utc_eph, NULL, &utc_is_temp);
+    EXPECT_TRUE(utc_is_temp);
+
+    // Exercise heap growth past inline table capacity.
+    ast_t* heap_target = type_of("heap_target");
+    ASSERT_NE((void*)NULL, heap_target);
+    ast_t* res_heap = newref_target_type(heap_target, NULL, &opt);
+    ASSERT_NE((void*)NULL, res_heap);
+    ASSERT_EQ(TK_NOMINAL, ast_id(res_heap));
+    EXPECT_EQ(TK_VAL, type_cap(res_heap));
+    ast_t* heap_args = ast_childidx(res_heap, 2);
+    ASSERT_EQ(TK_TYPEARGS, ast_id(heap_args));
+    EXPECT_EQ(9u, ast_childcount(heap_args));
+
+    for(ast_t* ha = ast_child(heap_args); ha != NULL; ha = ast_sibling(ha))
+    {
+      ASSERT_EQ(TK_TYPEPARAMREF, ast_id(ha));
+      EXPECT_EQ(TK_VAL, type_cap(ha));
+    }
+
+    ast_free_unattached(res_heap);
+
+    ast_t* isect_gen_target = type_of("isect_gen_target");
+    ASSERT_NE((void*)NULL, isect_gen_target);
+    ast_t* ig_narrowed_b = ast_child(ast_childidx(ast_child(isect_gen_target),
+      2));
+    ast_t* res_ig = newref_target_type(isect_gen_target, NULL, &opt);
+    ASSERT_NE((void*)NULL, res_ig);
+    ASSERT_EQ(TK_NOMINAL, ast_id(res_ig));
+    EXPECT_STREQ("GenSubI", ast_name(ast_childidx(res_ig, 1)));
+    EXPECT_EQ(TK_VAL, type_cap(res_ig));
+    ast_t* ig_arg = ast_child(ast_childidx(res_ig, 2));
+    ASSERT_EQ(TK_TYPEPARAMREF, ast_id(ig_arg));
+    EXPECT_EQ(ast_data(ig_narrowed_b), ast_data(ig_arg));
+    EXPECT_EQ(TK_VAL, type_cap(ig_arg));
+    ast_free_unattached(res_ig);
+
+    // Restoring a narrowed type parameter must not rewrite an un-narrowed
+    // reference to the same root parameter in an unused type-alias argument.
+    ast_t* narrowed_b = type_of("narrowed_b");
+    ast_t* unused_pair = type_of("unused_pair");
+    ast_t* b_root = type_of("b_root");
+    ASSERT_NE((void*)NULL, narrowed_b);
+    ASSERT_NE((void*)NULL, unused_pair);
+    ASSERT_NE((void*)NULL, b_root);
+    ast_t* unused_tuple = ast_from(narrowed_b, TK_TUPLETYPE);
+    ast_append(unused_tuple, ast_dup(narrowed_b));
+    ast_append(unused_tuple, ast_dup(unused_pair));
+    ast_t* res_unused = viewpoint_with_declared_typeparams(unused_tuple, NULL,
+      NULL,
+      [](ast_t* decl_copy, void*) -> ast_t* { return ast_dup(decl_copy); },
+      NULL);
+    ASSERT_NE((void*)NULL, res_unused);
+    ast_t* ru0 = ast_child(res_unused);
+    ast_t* ru1 = ast_sibling(ru0);
+    EXPECT_EQ(ast_data(narrowed_b), ast_data(ru0));
+    ast_t* ru1_unused_arg = ast_sibling(ast_child(ast_childidx(ru1, 1)));
+    EXPECT_EQ(ast_data(b_root), ast_data(ru1_unused_arg));
+    ast_free_unattached(res_unused);
+    ast_free_unattached(unused_tuple);
+
+    // Non-temporary ambiguous-origin restoration: mixing un-narrowed b_root
+    // and narrowed_b in either order leaves both bound to b_root.
+    for(int order = 0; order < 2; order++)
+    {
+      ast_t* mix = ast_from(b_root, TK_TUPLETYPE);
+      ast_append(mix, ast_dup(order == 0 ? b_root : narrowed_b));
+      ast_append(mix, ast_dup(order == 0 ? narrowed_b : b_root));
+      ast_t* res_mix = viewpoint_with_declared_typeparams(mix, NULL, NULL,
+        [](ast_t* decl_copy, void*) -> ast_t* { return ast_dup(decl_copy); },
+        NULL);
+      ASSERT_NE((void*)NULL, res_mix);
+      ast_t* m0 = ast_child(res_mix);
+      ast_t* m1 = ast_sibling(m0);
+      EXPECT_EQ(ast_data(b_root), ast_data(m0));
+      EXPECT_EQ(ast_data(b_root), ast_data(m1));
+      ast_free_unattached(res_mix);
+      ast_free_unattached(mix);
+    }
+
+    ast_t* target = type_of("restored_target");
+    ASSERT_NE((void*)NULL, target);
+    ASSERT_EQ(TK_TYPEALIASREF, ast_id(target));
+    ast_t* res = newref_target_type(target, NULL, &opt);
+    ASSERT_NE((void*)NULL, res);
+    ASSERT_EQ(TK_NOMINAL, ast_id(res));
+    EXPECT_EQ(TK_VAL, type_cap(res));
+    ast_t* arg0 = ast_child(ast_childidx(res, 2));
+    ASSERT_EQ(TK_TYPEPARAMREF, ast_id(arg0));
+    EXPECT_EQ(TK_VAL, type_cap(arg0));
+    ast_free_unattached(res);
+
+    ast_t* box_target = type_of("written_box");
+    ASSERT_NE((void*)NULL, box_target);
+    ast_t* res_box = newref_target_type(box_target, NULL, &opt);
+    ASSERT_NE((void*)NULL, res_box);
+    ast_t* box_arg = ast_child(ast_childidx(res_box, 2));
+    ASSERT_EQ(TK_TYPEPARAMREF, ast_id(box_arg));
+    EXPECT_EQ(TK_BOX, type_cap(box_arg));
+    ast_free_unattached(res_box);
+
+    ast_t* explicit_val = type_of("explicit_val");
+    ASSERT_NE((void*)NULL, explicit_val);
+    token_id exp_cap = TK_NONE;
+    token_id exp_eph = TK_NONE;
+    ast_t* exp_def = NULL;
+    inspect_declared(explicit_val, &exp_cap, &exp_eph, &exp_def);
+    EXPECT_NE(ast_data(explicit_val), exp_def);
+    EXPECT_EQ(TK_VAL, exp_cap);
+
+    ast_t* star_iso_target = type_of("star_to_iso");
+    ASSERT_NE((void*)NULL, star_iso_target);
+    ast_t* res_star = newref_target_type(star_iso_target, NULL, &opt);
+    ASSERT_NE((void*)NULL, res_star);
+    ast_t* star_arg = ast_child(ast_childidx(res_star, 2));
+    ASSERT_EQ(TK_TYPEPARAMREF, ast_id(star_arg));
+    EXPECT_EQ(TK_ISO, type_cap(star_arg));
+    EXPECT_EQ(TK_ALIASED, type_eph(star_arg));
+    ast_free_unattached(res_star);
+
+    ast_t* star_val_target = type_of("star_to_val");
+    ASSERT_NE((void*)NULL, star_val_target);
+    ast_t* res_star_val = newref_target_type(star_val_target, NULL, &opt);
+    ASSERT_NE((void*)NULL, res_star_val);
+    ast_t* star_val_arg = ast_child(ast_childidx(res_star_val, 2));
+    ASSERT_EQ(TK_TYPEPARAMREF, ast_id(star_val_arg));
+    EXPECT_EQ(TK_VAL, type_cap(star_val_arg));
+    EXPECT_EQ(TK_NONE, type_eph(star_val_arg));
+    ast_free_unattached(res_star_val);
+
+    auto roundtrip_declared = [](ast_t* ref)
+    {
+      ast_t* res = viewpoint_with_declared_typeparams(ref, NULL, NULL,
+        [](ast_t* decl_copy, void*) -> ast_t* { return ast_dup(decl_copy); },
+        NULL);
+      ASSERT_NE((void*)NULL, res);
+      EXPECT_EQ(ast_data(ref), ast_data(res));
+      EXPECT_EQ(type_cap(ref), type_cap(res));
+      EXPECT_EQ(type_eph(ref), type_eph(res));
+      ast_free_unattached(res);
+    };
+
+    ast_t* star_send_plain = type_of("star_send_plain");
+    ASSERT_NE((void*)NULL, star_send_plain);
+    ASSERT_EQ(TK_TYPEPARAMREF, ast_id(star_send_plain));
+    token_id dsp_cap = TK_NONE;
+    token_id dsp_eph = TK_NONE;
+    ast_t* dsp_def = NULL;
+    inspect_declared(star_send_plain, &dsp_cap, &dsp_eph, &dsp_def);
+    EXPECT_NE(ast_data(star_send_plain), dsp_def);
+    EXPECT_EQ(TK_CAP_ANY_STAR, dsp_cap);
+    EXPECT_EQ(TK_NONE, dsp_eph);
+    roundtrip_declared(star_send_plain);
+
+    ast_t* star_send = type_of("star_send_bang");
+    ASSERT_NE((void*)NULL, star_send);
+    ASSERT_EQ(TK_TYPEPARAMREF, ast_id(star_send));
+    token_id ds_cap = TK_NONE;
+    token_id ds_eph = TK_NONE;
+    ast_t* ds_def = NULL;
+    inspect_declared(star_send, &ds_cap, &ds_eph, &ds_def);
+    EXPECT_NE(ast_data(star_send), ds_def);
+    EXPECT_EQ(TK_CAP_ANY, ds_cap);
+    EXPECT_EQ(TK_NONE, ds_eph);
+    roundtrip_declared(star_send);
+
+    ast_t* star_send2 = type_of("star_send_bang2");
+    ASSERT_NE((void*)NULL, star_send2);
+    ast_t* star_send2_ref = (ast_id(star_send2) == TK_TYPEALIASREF) ?
+      typealias_unfold(star_send2) : ast_dup(star_send2);
+    ASSERT_NE((void*)NULL, star_send2_ref);
+    ASSERT_EQ(TK_TYPEPARAMREF, ast_id(star_send2_ref));
+    EXPECT_EQ(TK_CAP_SHARE, type_cap(star_send2_ref));
+    EXPECT_EQ(TK_NONE, type_eph(star_send2_ref));
+    token_id ds2_cap = TK_NONE;
+    token_id ds2_eph = TK_NONE;
+    ast_t* ds2_def = NULL;
+    inspect_declared(star_send2_ref, &ds2_cap, &ds2_eph, &ds2_def);
+    EXPECT_NE(ast_data(star_send2_ref), ds2_def);
+    EXPECT_EQ(TK_CAP_ALIAS, ds2_cap);
+    EXPECT_EQ(TK_NONE, ds2_eph);
+    roundtrip_declared(star_send2_ref);
+    ast_free_unattached(star_send2_ref);
+
+    // Direct double-aliased star capset (empty cap_series with TK_ALIASED)
+    // preserves both `!` steps across declared rebinding.
+    ast_t* direct_bang2 = ast_dup(star_send);
+    type_clear_changes(direct_bang2);
+    ast_setid(ast_childidx(direct_bang2, 1), TK_CAP_SEND);
+    type_set_eph(direct_bang2, TK_ALIASED);
+    EXPECT_EQ(TK_CAP_SEND, type_cap(direct_bang2));
+    EXPECT_EQ(TK_ALIASED, type_eph(direct_bang2));
+    token_id db2_cap = TK_NONE;
+    token_id db2_eph = TK_NONE;
+    ast_t* db2_def = NULL;
+    inspect_declared(direct_bang2, &db2_cap, &db2_eph, &db2_def);
+    EXPECT_NE(ast_data(direct_bang2), db2_def);
+    EXPECT_EQ(TK_CAP_ALIAS, db2_cap);
+    EXPECT_EQ(TK_NONE, db2_eph);
+    ast_free_unattached(direct_bang2);
+
+    ast_t* star_send_eph = type_of("star_send_eph");
+    ASSERT_NE((void*)NULL, star_send_eph);
+    ASSERT_EQ(TK_TYPEPARAMREF, ast_id(star_send_eph));
+    token_id dse_cap = TK_NONE;
+    token_id dse_eph = TK_NONE;
+    ast_t* dse_def = NULL;
+    inspect_declared(star_send_eph, &dse_cap, &dse_eph, &dse_def);
+    EXPECT_NE(ast_data(star_send_eph), dse_def);
+    EXPECT_EQ(TK_CAP_ANY, dse_cap);
+    EXPECT_EQ(TK_EPHEMERAL, dse_eph);
+    roundtrip_declared(star_send_eph);
+
+    ast_t* star_send_eph_bang = type_of("star_send_eph_bang");
+    ASSERT_NE((void*)NULL, star_send_eph_bang);
+    ast_t* sseb_ref = (ast_id(star_send_eph_bang) == TK_TYPEALIASREF) ?
+      typealias_unfold(star_send_eph_bang) : ast_dup(star_send_eph_bang);
+    ASSERT_NE((void*)NULL, sseb_ref);
+    token_id dseb_cap = TK_NONE;
+    token_id dseb_eph = TK_NONE;
+    ast_t* dseb_def = NULL;
+    inspect_declared(sseb_ref, &dseb_cap, &dseb_eph, &dseb_def);
+    EXPECT_NE(ast_data(sseb_ref), dseb_def);
+    EXPECT_EQ(TK_CAP_ANY, dseb_cap);
+    EXPECT_EQ(TK_NONE, dseb_eph);
+    roundtrip_declared(sseb_ref);
+    ast_free_unattached(sseb_ref);
+
+    ast_t* star_bang2_view = type_of("star_bang2_view");
+    ASSERT_NE((void*)NULL, star_bang2_view);
+    ast_t* res_bang2 = newref_target_type(star_bang2_view, NULL, &opt);
+    ASSERT_NE((void*)NULL, res_bang2);
+    ast_t* bang2_arg = ast_child(ast_childidx(res_bang2, 2));
+    ASSERT_EQ(TK_TYPEALIASREF, ast_id(bang2_arg));
+    ast_t* bang2_unfolded = typealias_unfold(bang2_arg);
+    ASSERT_NE((void*)NULL, bang2_unfolded);
+    ASSERT_EQ(TK_TYPEPARAMREF, ast_id(bang2_unfolded));
+    EXPECT_EQ(TK_CAP_SHARE, type_cap(bang2_unfolded));
+    EXPECT_EQ(TK_NONE, type_eph(bang2_unfolded));
+    ast_free_unattached(bang2_unfolded);
+    ast_free_unattached(res_bang2);
+  }
+}
+
+TEST_F(RecoverTest, CanAutoRecover_AliasDagInBoundedTime)
+{
+  {
+    std::string src =
+      "class Foo\n"
+      "  new ref create() => None\n"
+      "type A0 is Foo val\n";
+
+    for(int i = 1; i <= 40; i++)
+    {
+      std::string prev = "A" + std::to_string(i - 1);
+      src += "type A" + std::to_string(i) + " is (" + prev + " | " +
+        prev + ")\n";
+    }
+
+    src +=
+      "primitive P\n"
+      "  fun f(): A40 => Foo\n";
+
+    SCOPED_TRACE("A40_union_dag");
+    TearDown();
+    SetUp();
+    TEST_COMPILE(src.c_str());
+  }
+
+  {
+    std::string src =
+      "trait SubI\n"
+      "class Foo is SubI\n"
+      "  new ref create() => None\n"
+      "type B0 is SubI val\n";
+
+    for(int i = 1; i <= 40; i++)
+    {
+      std::string prev = "B" + std::to_string(i - 1);
+      src += "type B" + std::to_string(i) + " is (" + prev + " & " +
+        prev + ")\n";
+    }
+
+    src +=
+      "primitive P\n"
+      "  fun f(): B40 => Foo\n";
+
+    SCOPED_TRACE("B40_isect_dag");
+    TearDown();
+    SetUp();
+    TEST_COMPILE(src.c_str());
+  }
+
+  {
+    std::string src =
+      "class Boxed\n"
+      "class Foo\n"
+      "  new ref create() => None\n"
+      "type C0[T: Boxed #read] is T->Foo ref\n";
+
+    for(int i = 1; i <= 40; i++)
+    {
+      std::string prev = "C" + std::to_string(i - 1) + "[T]";
+      src += "type C" + std::to_string(i) + "[T: Boxed #read] is (" +
+        prev + " | " + prev + ")\n";
+    }
+
+    src +=
+      "primitive P\n"
+      "  fun f[T: Boxed #read](y: C40[T]): C40[T] =>\n"
+      "    iftype T <: Boxed val then Foo else y end\n";
+
+    SCOPED_TRACE("C40_viewpoint_dag");
+    TearDown();
+    SetUp();
+    TEST_COMPILE(src.c_str());
+  }
+
+  {
+    std::string src =
+      "class Foo\n"
+      "  new ref create() => None\n"
+      "type P0 is (Foo val, Foo val)\n";
+
+    for(int i = 1; i <= 30; i++)
+    {
+      std::string prev = "P" + std::to_string(i - 1);
+      src += "type P" + std::to_string(i) + " is (" + prev + ", " +
+        prev + ")\n";
+    }
+
+    src +=
+      "primitive P\n"
+      "  fun f(): (P30 | Any val) => Foo\n";
+
+    SCOPED_TRACE("P30_tuple_dag");
+    TearDown();
+    SetUp();
+    TEST_COMPILE(src.c_str());
+  }
+
+  {
+    std::string src =
+      "class Key\n"
+      "class GenFoo[X]\n"
+      "  new ref create() => None\n"
+      "class C[T0: Key #read";
+
+    for(int i = 1; i <= 30; i++)
+    {
+      std::string prev = "T" + std::to_string(i - 1);
+      src += ", T" + std::to_string(i) + ": (" + prev + " & " + prev + ")";
+    }
+
+    src +=
+      "]\n"
+      "  fun f(): GenFoo[T30] val => GenFoo[T30]\n";
+
+    SCOPED_TRACE("T30_constraint_dag");
+    TearDown();
+    SetUp();
+    TEST_COMPILE(src.c_str());
+  }
+}
+
+TEST_F(RecoverTest, CantAutoRecover_DeclaredUnsatisfiableTarget)
+{
+  const char* cases[] = {
+    // Cross-branch declared cap/class conflict:
+    // B: ((Key iso | Boxed val) & Key val) has zero instantiations.
+    "class Key\n"
+    "class Boxed\n"
+    "class Foo\n"
+    "  new ref create() => None\n"
+    "type AliasView[X: Key #read] is X->Foo ref\n"
+    "primitive P\n"
+    "  fun f[A: (Key iso | Boxed val), B: (A & Key val)](): AliasView[B] =>\n"
+    "    Foo\n",
+    // Same cross-branch conflict hidden behind an alias whose body compacts
+    // X->Foo val.
+    "class Key\n"
+    "class Boxed\n"
+    "class Foo\n"
+    "  new ref create() => None\n"
+    "type AliasVal[X: Key #read] is X->Foo val\n"
+    "primitive P\n"
+    "  fun f[A: (Key iso | Boxed val), B: (A & Key #read)](): AliasVal[B] =>\n"
+    "    Foo\n",
+    "class Key\n"
+    "class Boxed\n"
+    "class Foo\n"
+    "  new ref create() => None\n"
+    "type AliasView[X: Key #read] is X->Foo ref\n"
+    "primitive P\n"
+    "  fun f[U: (Key val & Boxed val)](): AliasView[U] => Foo\n",
+    "class Key\n"
+    "class Boxed\n"
+    "class Foo\n"
+    "  new ref create() => None\n"
+    "type AliasVal[X: Key #read] is X->Foo val\n"
+    "primitive P\n"
+    "  fun f[U: (Key #read & Boxed #read)](): AliasVal[U] => Foo\n",
+    // Declared-unsatisfiable TK_ARROW under iftype narrowing: declared
+    // constraints are also unsatisfiable, so auto-recovery fails.
+    "class Key\n"
+    "class Boxed\n"
+    "class Foo\n"
+    "  new ref create() => None\n"
+    "primitive P\n"
+    "  fun f[A: (Key iso | Boxed #read), B: (A & Key #read)](y: B->Foo ref):\n"
+    "    B->Foo ref\n"
+    "  =>\n"
+    "    iftype B <: Key val then Foo else y end\n",
+    // Undecided declared constraint satisfiability blocks auto-recovery on
+    // both narrowed and declared paths.
+    "class W[A]\n"
+    "interface GrowTwo[A]\n"
+    "  fun f(): GrowTwo[W[A]]\n"
+    "interface GrowThree[A]\n"
+    "  fun f(): GrowThree[W[A]]\n"
+    "class Impl\n"
+    "  fun f(): GrowThree[W[U8]] => f()\n"
+    "class Foo\n"
+    "  new ref create() => None\n"
+    "type Undecided is (Impl val & GrowTwo[U8] val)\n"
+    "type AliasView[X: Impl #read] is X->Foo ref\n"
+    "primitive P\n"
+    "  fun f[A: Undecided, B: (A & Impl val)](): AliasView[B] => Foo\n",
+    "class W[A]\n"
+    "interface GrowTwo[A]\n"
+    "  fun f(): GrowTwo[W[A]]\n"
+    "interface GrowThree[A]\n"
+    "  fun f(): GrowThree[W[A]]\n"
+    "class Impl\n"
+    "  fun f(): GrowThree[W[U8]] => f()\n"
+    "class Foo\n"
+    "  new ref create() => None\n"
+    "type Undecided is (Impl val & GrowTwo[U8] val)\n"
+    "type AliasView[X: Impl #read] is X->Foo ref\n"
+    "class G[A: Undecided, B: (A & Impl val)]\n"
+    "  fun f(y: AliasView[B]): AliasView[B] =>\n"
+    "    iftype A <: Impl iso then Foo else y end\n",
+    // Bare TK_ARROW undecided-constraint check on the narrowed path.
+    "class W[A]\n"
+    "interface GrowTwo[A]\n"
+    "  fun f(): GrowTwo[W[A]]\n"
+    "interface GrowThree[A]\n"
+    "  fun f(): GrowThree[W[A]]\n"
+    "class Impl\n"
+    "  fun f(): GrowThree[W[U8]] => f()\n"
+    "class Foo\n"
+    "  new ref create() => None\n"
+    "class G[A: (Impl #read & GrowTwo[U8] #read), B: (A & Impl #read)]\n"
+    "  fun f(y: B->Foo ref): B->Foo ref =>\n"
+    "    iftype B <: Impl val then Foo else y end\n",
+    // Viewpoints (bare, aliased, wrapped in Bang[...]/Id[...], in nominal
+    // type arguments, or in unions, intersections, tuples, and recursive
+    // aliases) with unsatisfiable or undecided origins block auto-recovery.
+    "class Key\n"
+    "class Boxed\n"
+    "class GenFoo[X]\n"
+    "  new ref create() => None\n"
+    "primitive P\n"
+    "  fun f[A: (Key #any & Boxed #any), U: (A & (Key trn | Key ref))]():\n"
+    "    U->GenFoo[U] iso^\n"
+    "  =>\n"
+    "    GenFoo[U]\n",
+    "class Key\n"
+    "class Boxed\n"
+    "class GenFoo[X]\n"
+    "  new ref create() => None\n"
+    "type Id[X: Any #any*] is X\n"
+    "primitive P\n"
+    "  fun f[A: (Key #any & Boxed #any), U: (A & (Key trn | Key ref))]():\n"
+    "    Id[U->GenFoo[U] iso^]\n"
+    "  =>\n"
+    "    GenFoo[U]\n",
+    "class W[A]\n"
+    "interface GrowTwo[A]\n"
+    "  fun f(): GrowTwo[W[A]]\n"
+    "interface GrowThree[A]\n"
+    "  fun f(): GrowThree[W[A]]\n"
+    "class Impl\n"
+    "  fun f(): GrowThree[W[U8]] => f()\n"
+    "class GenFoo[X]\n"
+    "  new ref create() => None\n"
+    "primitive P\n"
+    "  fun f[A: (Impl #any & GrowTwo[U8] #any),\n"
+    "    B: (A & (Impl trn | Impl ref))](): B->GenFoo[B] iso^\n"
+    "  =>\n"
+    "    GenFoo[B]\n",
+    "class Key\n"
+    "class Boxed\n"
+    "trait SuperI[X]\n"
+    "trait SubI is SuperI[Key val]\n"
+    "class Foo is SubI\n"
+    "  new ref create() => None\n"
+    "primitive P\n"
+    "  fun f[U: (Key #read & Boxed #read)]():\n"
+    "    (SubI val & SuperI[U->Key ref] val)\n"
+    "  =>\n"
+    "    Foo\n",
+    "class Key\n"
+    "class Boxed\n"
+    "trait SuperI[X]\n"
+    "trait SubI is SuperI[Key val]\n"
+    "class Foo is SubI\n"
+    "  new ref create() => None\n"
+    "type Id[X] is X\n"
+    "primitive P\n"
+    "  fun f[U: (Key #read & Boxed #read)]():\n"
+    "    Id[(SubI val & SuperI[U->Key ref] val)]\n"
+    "  =>\n"
+    "    Foo\n",
+    "class Key\n"
+    "class Boxed\n"
+    "trait SuperI[X]\n"
+    "trait SubI is SuperI[Key val]\n"
+    "class Foo is SubI\n"
+    "  new ref create() => None\n"
+    "type CompactedSuper[X: Key #read] is SuperI[X->Key ref] val\n"
+    "primitive P\n"
+    "  fun f[U: (Key val & Boxed val)]():\n"
+    "    (SubI val & CompactedSuper[U])\n"
+    "  =>\n"
+    "    Foo\n",
+    "class Key\n"
+    "class Boxed\n"
+    "class GenFoo[X]\n"
+    "  new ref create() => None\n"
+    "primitive P\n"
+    "  fun f[U: (Key #read & Boxed #read)]():\n"
+    "    (GenFoo[U->Key ref] val | GenFoo[Key val] iso^)\n"
+    "  =>\n"
+    "    GenFoo[Key val]\n",
+    "class Key\n"
+    "class Boxed\n"
+    "class GenFoo[X]\n"
+    "  new ref create() => None\n"
+    "type CompactedGen[X: Key #read] is GenFoo[X->Key ref] val\n"
+    "primitive P\n"
+    "  fun f[U: (Key val & Boxed val)]():\n"
+    "    (CompactedGen[U] | GenFoo[Key val] iso^)\n"
+    "  =>\n"
+    "    GenFoo[Key val]\n",
+    "class W[A]\n"
+    "interface GrowTwo[A]\n"
+    "  fun f(): GrowTwo[W[A]]\n"
+    "interface GrowThree[A]\n"
+    "  fun f(): GrowThree[W[A]]\n"
+    "class Impl\n"
+    "  fun f(): GrowThree[W[U8]] => f()\n"
+    "class Box[X]\n"
+    "class GenFoo[X]\n"
+    "  new ref create() => None\n"
+    "type Undecided is (Impl val & GrowTwo[U8] val)\n"
+    "type AliasBox[X: Impl #read] is X->Box[X] ref\n"
+    "primitive P\n"
+    "  fun f[A: Undecided, B: (A & Impl val)]():\n"
+    "    (GenFoo[AliasBox[B]] val | GenFoo[Box[B] val] iso^)\n"
+    "  =>\n"
+    "    GenFoo[Box[B] val]\n",
+    "class Key\n"
+    "class Boxed\n"
+    "class Foo\n"
+    "  new ref create() => None\n"
+    "type Bang[X] is X!\n"
+    "type Id[X] is X\n"
+    "type AliasVal[X: Key #read] is X->Foo val\n"
+    "primitive P\n"
+    "  fun f[U: (Key #read & Boxed #read)](): Bang[AliasVal[U]] => Foo\n",
+    "class Key\n"
+    "class Boxed\n"
+    "class Foo\n"
+    "  new ref create() => None\n"
+    "type Bang[X] is X!\n"
+    "type Id[X] is X\n"
+    "type AliasVal[X: Key #read] is X->Foo val\n"
+    "primitive P\n"
+    "  fun f[U: (Key #read & Boxed #read)](): Bang[Id[AliasVal[U]]] => Foo\n",
+    "class Key\n"
+    "class Boxed\n"
+    "class Foo\n"
+    "  new ref create() => None\n"
+    "type Bang[X] is X!\n"
+    "type AliasVal[X: Key #read] is X->Foo val\n"
+    "primitive P\n"
+    "  fun f[U: (Key #read & Boxed #read)]():\n"
+    "    Bang[(AliasVal[U] | Foo val)]\n"
+    "  =>\n"
+    "    Foo\n",
+    "class Key\n"
+    "class Boxed\n"
+    "class Foo\n"
+    "  new ref create() => None\n"
+    "primitive P\n"
+    "  fun f[U: (Key #read & Boxed #read)](): (U->Foo ref | Foo val) => Foo\n",
+    "class Key\n"
+    "class Boxed\n"
+    "class Foo\n"
+    "  new ref create() => None\n"
+    "primitive P\n"
+    "  fun f[U: (Key #read & Boxed #read)](): ((U->Foo ref, U8) | Any val) =>\n"
+    "    Foo\n",
+    "class Key\n"
+    "class Boxed\n"
+    "class Foo\n"
+    "  new ref create() => None\n"
+    "type AliasView[X: Key #read] is X->Foo ref\n"
+    "primitive P\n"
+    "  fun f[U: (Key #read & Boxed #read)]():\n"
+    "    ((AliasView[U], U8) | Any val)\n"
+    "  =>\n"
+    "    Foo\n",
+    "class W[A]\n"
+    "interface GrowTwo[A]\n"
+    "  fun f(): GrowTwo[W[A]]\n"
+    "interface GrowThree[A]\n"
+    "  fun f(): GrowThree[W[A]]\n"
+    "class Impl\n"
+    "  fun f(): GrowThree[W[U8]] => f()\n"
+    "class Foo\n"
+    "  new ref create() => None\n"
+    "type AliasIso[X: Impl #any] is X->Foo iso^\n"
+    "primitive P\n"
+    "  fun f[A: (Impl #any & GrowTwo[U8] #any),\n"
+    "    B: (A & (Impl trn | Impl ref))](): ((AliasIso[B], U8) | Any val)\n"
+    "  =>\n"
+    "    Foo\n",
+    "class W[A]\n"
+    "interface GrowTwo[A]\n"
+    "  fun f(): GrowTwo[W[A]]\n"
+    "interface GrowThree[A]\n"
+    "  fun f(): GrowThree[W[A]]\n"
+    "class Impl\n"
+    "  fun f(): GrowThree[W[U8]] => f()\n"
+    "class Foo\n"
+    "  new ref create() => None\n"
+    "primitive P\n"
+    "  fun f[A: (Impl #any & GrowTwo[U8] #any),\n"
+    "    B: (A & (Impl trn | Impl ref))](): ((B->Foo iso^, U8) | Any val)\n"
+    "  =>\n"
+    "    Foo\n",
+    "trait SuperI\n"
+    "trait SubI is SuperI\n"
+    "class Key\n"
+    "class Boxed\n"
+    "class Foo is SubI\n"
+    "  new ref create() => None\n"
+    "type ViewSubI[X: Key #read] is X->SubI ref\n"
+    "primitive P\n"
+    "  fun f[U: (Key val & Boxed val)](): (ViewSubI[U] & SuperI val) =>\n"
+    "    Foo\n",
+    "trait GenSuperI[X]\n"
+    "trait GenSubI[X] is GenSuperI[X]\n"
+    "class Key\n"
+    "class Boxed\n"
+    "class GenSubFoo[X] is GenSubI[X]\n"
+    "  new ref create() => None\n"
+    "primitive P\n"
+    "  fun f[A: (Key #any & Boxed #any), U: (A & (Key trn | Key ref))]():\n"
+    "    (U->GenSubI[U] iso^ & U->GenSuperI[U] iso^)\n"
+    "  =>\n"
+    "    GenSubFoo[U]\n",
+    "class Key\n"
+    "class Boxed\n"
+    "class RecBox[X]\n"
+    "class Foo\n"
+    "  new ref create() => None\n"
+    "type RecView[X: Key #read] is (X->Foo ref | RecBox[RecView[X]] val)\n"
+    "primitive P\n"
+    "  fun f[U: (Key #read & Boxed #read)](): (RecView[U] | Any val) => Foo\n",
+    "class W[A]\n"
+    "interface GrowTwo[A]\n"
+    "  fun f(): GrowTwo[W[A]]\n"
+    "interface GrowThree[A]\n"
+    "  fun f(): GrowThree[W[A]]\n"
+    "class Impl\n"
+    "  fun f(): GrowThree[W[U8]] => f()\n"
+    "class Foo\n"
+    "  new ref create() => None\n"
+    "type Undecided is (Impl val & GrowTwo[U8] val)\n"
+    "type Bang[X] is X!\n"
+    "type AliasView[X: Impl #read] is X->Foo ref\n"
+    "primitive P\n"
+    "  fun f[A: Undecided, B: (A & Impl val)](): Bang[AliasView[B]] => Foo\n",
+    "class Key\n"
+    "class Boxed\n"
+    "class GenPair[X, Y]\n"
+    "  new ref create() => None\n"
+    "type MixedCompact[X: Key #read, Y: Key #read] is\n"
+    "  GenPair[X->Key ref, Y->Key ref] val\n"
+    "primitive P\n"
+    "  fun f[U: (Key val & Boxed val), V: (Key #read & Boxed #read)]():\n"
+    "    (MixedCompact[U, V] | GenPair[Key val, V->Key ref] iso^)\n"
+    "  =>\n"
+    "    GenPair[Key val, V->Key ref]\n",
+    "class Key\n"
+    "class Boxed\n"
+    "class GenPair[X, Y]\n"
+    "  new ref create() => None\n"
+    "type Sneaky[X: Key #read, Y: Key #read] is\n"
+    "  (GenPair[X->Key ref, Y->Key ref] val |\n"
+    "    GenPair[Key val, Y->Key ref] iso^)\n"
+    "primitive P\n"
+    "  fun f[U1: (Key val & Boxed val), U2: (Key #read & Boxed #read)]():\n"
+    "    Sneaky[U1, U2]\n"
+    "  =>\n"
+    "    GenPair[Key val, U2->Key ref]\n",
+  };
+
+  for(const char* src : cases)
+  {
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_ERRORS_1(src, "function body isn't the result type");
+  }
+
+  {
+    const char* undec_src =
+      "class W[A]\n"
+      "interface GrowTwo[A]\n"
+      "  fun f(): GrowTwo[W[A]]\n"
+      "interface GrowThree[A]\n"
+      "  fun f(): GrowThree[W[A]]\n"
+      "class Impl\n"
+      "  fun f(): GrowThree[W[U8]] => f()\n"
+      "class Key\n"
+      "class Boxed\n"
+      "class Foo\n"
+      "  new ref create() => None\n"
+      "class GenFoo[X]\n"
+      "  new ref create() => None\n"
+      "type Id[X] is X\n"
+      "type Undecided is (Impl val & GrowTwo[U8] val)\n"
+      "type AliasView[X: Impl #read] is X->Foo ref\n"
+      "type AliasIgnore[X, Y] is X\n"
+      "primitive P\n"
+      "  fun f[A: Undecided, B: (A & Impl val), U: (Key val & Boxed val),\n"
+      "    U2: (Key #read & Boxed #read), T: (Boxed iso | Boxed trn),\n"
+      "    S: (Boxed iso | Boxed ref), TRead: Boxed #read](\n"
+      "    v: AliasView[B], ign: AliasIgnore[Foo val, U],\n"
+      "    mixed: (B | U), id_u: Id[U], foo_val: Foo val,\n"
+      "    gen_id_u: GenFoo[Id[U]] val, t_eph: T^, pair: (Foo ref, U2),\n"
+      "    e_param: (Boxed iso^ | Boxed iso), foo_ref: Foo ref,\n"
+      "    s_eph: S^, foo_iso: Foo iso,\n"
+      "    any_val: Any val, val_u2: val->U2, tread_foo: TRead->Foo ref)\n"
+      "  =>\n"
+      "    None\n";
+    TearDown();
+    SetUp();
+    TEST_COMPILE(undec_src);
+
+    ast_t* target = type_of("v");
+    ast_t* ign = type_of("ign");
+    ast_t* mixed = type_of("mixed");
+    ast_t* id_u = type_of("id_u");
+    ast_t* foo_val = type_of("foo_val");
+    ast_t* gen_id_u = type_of("gen_id_u");
+    ast_t* t_eph = type_of("t_eph");
+    ast_t* pair = type_of("pair");
+    ast_t* e_param = type_of("e_param");
+    ast_t* foo_ref = type_of("foo_ref");
+    ast_t* s_eph = type_of("s_eph");
+    ast_t* foo_iso = type_of("foo_iso");
+    ast_t* any_val = type_of("any_val");
+    ast_t* val_u2 = type_of("val_u2");
+    ast_t* tread_foo = type_of("tread_foo");
+    ASSERT_NE((void*)NULL, target);
+    ASSERT_NE((void*)NULL, ign);
+    ASSERT_NE((void*)NULL, mixed);
+    ASSERT_NE((void*)NULL, id_u);
+    ASSERT_NE((void*)NULL, foo_val);
+    ASSERT_NE((void*)NULL, gen_id_u);
+    ASSERT_NE((void*)NULL, t_eph);
+    ASSERT_NE((void*)NULL, pair);
+    ASSERT_NE((void*)NULL, e_param);
+    ASSERT_NE((void*)NULL, foo_ref);
+    ASSERT_NE((void*)NULL, s_eph);
+    ASSERT_NE((void*)NULL, foo_iso);
+    ASSERT_NE((void*)NULL, any_val);
+    ASSERT_NE((void*)NULL, val_u2);
+    ASSERT_NE((void*)NULL, tread_foo);
+    opt.check.undecided_caps = false;
+    EXPECT_EQ(GUARD_REL_INDETERMINATE,
+      type_has_declared_unsatisfiable_typeparam(target, &opt));
+    EXPECT_FALSE(opt.check.undecided_caps);
+    opt.check.undecided_caps = true;
+    EXPECT_EQ(GUARD_REL_NO,
+      type_has_declared_unsatisfiable_typeparam(ign, &opt));
+    EXPECT_TRUE(opt.check.undecided_caps);
+    ast_t* res_keep_flag = newref_target_type(foo_val, NULL, &opt);
+    ASSERT_NE((void*)NULL, res_keep_flag);
+    EXPECT_TRUE(opt.check.undecided_caps);
+    ast_free_unattached(res_keep_flag);
+    opt.check.undecided_caps = false;
+    EXPECT_EQ(GUARD_REL_INDETERMINATE,
+      type_has_declared_unsatisfiable_typeparam(target, NULL));
+    EXPECT_EQ(GUARD_REL_INDETERMINATE,
+      type_has_unsatisfiable_typeparam(target, NULL, NULL));
+    EXPECT_EQ(GUARD_REL_NO,
+      type_has_declared_unsatisfiable_typeparam(ign, &opt));
+    EXPECT_EQ(GUARD_REL_NO,
+      type_has_unsatisfiable_typeparam(ign, NULL, &opt));
+    EXPECT_EQ(GUARD_REL_YES,
+      type_has_declared_unsatisfiable_typeparam(mixed, &opt));
+    EXPECT_EQ(GUARD_REL_YES,
+      type_has_unsatisfiable_typeparam(mixed, NULL, &opt));
+
+    ast_t* res = newref_target_type(target, NULL, &opt);
+    EXPECT_EQ((void*)NULL, res);
+    EXPECT_FALSE(opt.check.undecided_caps);
+    ast_free_unattached(res);
+
+    // Unreduced `Id[U]->Foo val` is rejected both alone and after `Id[U]`
+    // appears outside a viewpoint in `(GenFoo[Id[U]] val | Id[U]->Foo val)`.
+    ast_t* id_arrow = ast_from(id_u, TK_ARROW);
+    ast_append(id_arrow, ast_dup(id_u));
+    ast_append(id_arrow, ast_dup(foo_val));
+    ast_t* res_id_arrow = newref_target_type(id_arrow, NULL, &opt);
+    EXPECT_EQ((void*)NULL, res_id_arrow);
+    ast_free_unattached(res_id_arrow);
+
+    ast_t* two_slot_u = ast_from(gen_id_u, TK_UNIONTYPE);
+    ast_append(two_slot_u, ast_dup(gen_id_u));
+    ast_append(two_slot_u, id_arrow);
+    ast_t* res_two_slot = newref_target_type(two_slot_u, NULL, &opt);
+    EXPECT_EQ((void*)NULL, res_two_slot);
+    ast_free_unattached(res_two_slot);
+    ast_free_unattached(two_slot_u);
+
+    // A distributed tuple element with a declared-unsatisfiable sibling in its
+    // view context is rejected even when left and right sides are satisfiable.
+    ast_t* ctx_pair = viewpoint_type(t_eph, pair, &opt);
+    ASSERT_NE((void*)NULL, ctx_pair);
+    ASSERT_EQ(TK_TUPLETYPE, ast_id(ctx_pair));
+    ast_t* ctx_elem = ast_child(ctx_pair);
+    ASSERT_EQ(TK_ARROW, ast_id(ctx_elem));
+    ASSERT_NE((void*)NULL, ast_arrow_view_ctx(ctx_elem));
+    EXPECT_EQ(GUARD_REL_YES,
+      type_has_declared_unsatisfiable_typeparam(ctx_elem, &opt));
+    ast_t* res_ctx = newref_target_type(ctx_elem, NULL, &opt);
+    EXPECT_EQ((void*)NULL, res_ctx);
+    ast_free_unattached(res_ctx);
+    ast_free_unattached(ctx_pair);
+
+    // Opening `(Boxed iso^ | Boxed iso)->Foo ref` yields `(Foo iso^ | Foo iso)`
+    // which folds to `Foo iso`.
+    ast_t* eph_arrow = ast_from(e_param, TK_ARROW);
+    ast_append(eph_arrow, ast_dup(e_param));
+    ast_append(eph_arrow, ast_dup(foo_ref));
+    ast_t* res_eph = newref_target_type(eph_arrow, NULL, &opt);
+    ASSERT_NE((void*)NULL, res_eph);
+    ASSERT_EQ(TK_NOMINAL, ast_id(res_eph));
+    EXPECT_EQ(TK_ISO, type_cap(res_eph));
+    EXPECT_EQ(TK_NONE, type_eph(res_eph));
+    ast_free_unattached(res_eph);
+    ast_free_unattached(eph_arrow);
+
+    // A non-union origin with the same capability and differing ephemerality
+    // (`iso^` vs `iso` on `S^->Foo iso` with `S: (Boxed iso | Boxed ref)`)
+    // is not a uniform viewpoint capability.
+    ast_t* star_eph_arrow = ast_from(s_eph, TK_ARROW);
+    ast_append(star_eph_arrow, ast_dup(s_eph));
+    ast_append(star_eph_arrow, ast_dup(foo_iso));
+    ast_t* res_star_eph = newref_target_type(star_eph_arrow, NULL, &opt);
+    EXPECT_EQ((void*)NULL, res_star_eph);
+    ast_free_unattached(res_star_eph);
+    ast_free_unattached(star_eph_arrow);
+
+    // Compacted viewpoint bounds (cap_series ending in CAPENTRY_VIEW_UPPER)
+    // on TK_TYPEPARAMREF and TK_NOMINAL must not be flattened in unions.
+    ast_t* upper_tp = viewpoint_upper(val_u2, &opt);
+    ASSERT_NE((void*)NULL, upper_tp);
+    ASSERT_EQ(TK_TYPEPARAMREF, ast_id(upper_tp));
+    ast_t* union_upper_tp = ast_from(upper_tp, TK_UNIONTYPE);
+    ast_append(union_upper_tp, upper_tp);
+    ast_append(union_upper_tp, ast_dup(any_val));
+    ast_t* res_upper_tp = newref_target_type(union_upper_tp, NULL, &opt);
+    EXPECT_EQ((void*)NULL, res_upper_tp);
+    ast_free_unattached(res_upper_tp);
+    ast_free_unattached(union_upper_tp);
+
+    ast_t* upper_nom = viewpoint_upper(tread_foo, &opt);
+    ASSERT_NE((void*)NULL, upper_nom);
+    ASSERT_EQ(TK_NOMINAL, ast_id(upper_nom));
+    ast_t* union_upper_nom = ast_from(upper_nom, TK_UNIONTYPE);
+    ast_append(union_upper_nom, upper_nom);
+    ast_append(union_upper_nom, ast_dup(any_val));
+    ast_t* res_upper_nom = newref_target_type(union_upper_nom, NULL, &opt);
+    EXPECT_EQ((void*)NULL, res_upper_nom);
+    ast_free_unattached(res_upper_nom);
+    ast_free_unattached(union_upper_nom);
+  }
+
+  // Direct API check: unreadable declared origin B: (A & Key #any) cannot
+  // simplify under declared constraints even when narrowed B <: Key val
+  // satisfies AliasVal's X: Key #read constraint.
+  {
+    const char* unread_src =
+      "class Key\n"
+      "class Foo\n"
+      "  new ref create() => None\n"
+      "type AliasVal[X: Key #read] is X->Foo val\n"
+      "class G[A: Key #any, B: (A & Key #any)]\n"
+      "  fun f(v: Foo val) =>\n"
+      "    iftype B <: Key val then\n"
+      "      iftype A <: Key iso then\n"
+      "        let unreadable_decl: AliasVal[B] = v\n"
+      "        None\n"
+      "      end\n"
+      "    end\n";
+    TearDown();
+    SetUp();
+    TEST_COMPILE(unread_src);
+
+    ast_t* target = type_of("unreadable_decl");
+    ASSERT_NE((void*)NULL, target);
+    ASSERT_EQ(TK_TYPEALIASREF, ast_id(target));
+    ast_t* res = newref_target_type(target, NULL, &opt);
+    EXPECT_EQ((void*)NULL, res);
+    ast_free_unattached(res);
+  }
+}
+
+TEST_F(RecoverTest, CantAutoRecover_ZeroInstantiationsVacuousTarget)
+{
+  const char* g2_targets[] = {
+    "B->Foo ref",
+    "B->(Foo ref | Foo val)",
+    "B->AliasUnion",
+    "B->(SubI ref & SuperI ref)",
+    "B->AliasIsect",
+    "AliasView[B]",
+    "AliasView[B]!",
+    "AliasBang[B]",
+    "Id[AliasView[B]!]",
+    "Bang[AliasView[B]]",
+    "AliasView2[B->Boxed ref, Foo ref]",
+    "Id[B]->Foo ref",
+    "B->AliasView[B]",
+  };
+
+  for(const char* target : g2_targets)
+  {
+    std::string src =
+      "trait SuperI\n"
+      "trait SubI is SuperI\n"
+      "class Key\n"
+      "class Boxed\n"
+      "class Foo is SubI\n"
+      "  new ref create() => None\n"
+      "type Id[X] is X\n"
+      "type Bang[X] is X!\n"
+      "type AliasUnion is (Foo ref | Foo val)\n"
+      "type AliasIsect is (SubI ref & SuperI ref)\n"
+      "type AliasView[X: Key #read] is X->Foo ref\n"
+      "type AliasBang[X: Key #read] is AliasView[X]!\n"
+      "type AliasView2[L: Boxed #read, R] is L->R\n"
+      "class G2[A: Key #any, B: (A & Key #read)]\n"
+      "  fun make(y: " + std::string(target) + "): " +
+      std::string(target) + " =>\n"
+      "    iftype B <: Key val then\n"
+      "      iftype A <: Key iso then Foo else y end\n"
+      "    else\n"
+      "      y\n"
+      "    end\n";
+
+    SCOPED_TRACE(target);
+    TearDown();
+    SetUp();
+    TEST_ERRORS_1(src.c_str(), "function body isn't the result type");
+  }
+
+  const char* extra_cases[] = {
+    // Union with zero-instantiation ephemeral viewpoint must not fold to
+    // Foo val.
+    "class Key\n"
+    "class Foo\n"
+    "  new ref create() => None\n"
+    "class G[A: Key #any, B: (A & Key #read)]\n"
+    "  fun make(y: (B->Foo iso^ | Foo val)): (B->Foo iso^ | Foo val) =>\n"
+    "    iftype B <: Key ref then\n"
+    "      iftype A <: Key iso then Foo else y end\n"
+    "    else\n"
+    "      y\n"
+    "    end\n",
+    "trait SuperI\n"
+    "trait SubI is SuperI\n"
+    "class Key\n"
+    "class Foo is SubI\n"
+    "  new ref create() => None\n"
+    "class G[A: Key #any, B: (A & Key #read)]\n"
+    "  fun make(y: (B->SubI ref & B->SuperI ref)):\n"
+    "    (B->SubI ref & B->SuperI ref)\n"
+    "  =>\n"
+    "    iftype B <: Key val then\n"
+    "      iftype A <: Key iso then Foo else y end\n"
+    "    else\n"
+    "      y\n"
+    "    end\n",
+    // Reverse-dependency unsatisfiability: A's own narrowed constraint is
+    // satisfiable, while sibling B: (A & Key val) contradicts B <: Key ref.
+    "class Key\n"
+    "class Foo\n"
+    "  new ref create() => None\n"
+    "class G[A: Key #read, B: (A & Key val)]\n"
+    "  fun make(y: A->Foo ref): A->Foo ref =>\n"
+    "    iftype A <: Key val then\n"
+    "      iftype B <: Key ref then Foo else y end\n"
+    "    else\n"
+    "      y\n"
+    "    end\n",
+    "class Key\n"
+    "class Foo\n"
+    "  new ref create() => None\n"
+    "type AliasView[X: Key #read] is X->Foo ref\n"
+    "class G[A: Key #read, B: (A & Key val)]\n"
+    "  fun make(y: AliasView[A]): AliasView[A] =>\n"
+    "    iftype A <: Key val then\n"
+    "      iftype B <: Key ref then Foo else y end\n"
+    "    else\n"
+    "      y\n"
+    "    end\n",
+    // Reverse-dependency unsatisfiability on entity, guarded-object-literal,
+    // and method type parameters (including alias-wrapped constraints and
+    // 3-parameter transitive chains).
+    "class Key\n"
+    "class Foo\n"
+    "  new ref create() => None\n"
+    "type AliasView[X: Key #read] is X->Foo ref\n"
+    "class GObjReverse[A: Key #read, B: (A & Key val)]\n"
+    "  fun make() => None\n"
+    "  fun make() iftype A <: Key val and B <: Key ref =>\n"
+    "    object\n"
+    "      fun f(y: AliasView[A], z: (B | None)): AliasView[A] => Foo\n"
+    "    end\n",
+    "class Key\n"
+    "class Foo\n"
+    "  new ref create() => None\n"
+    "type AliasView[X: Key #read] is X->Foo ref\n"
+    "class GObjRev[A: B, B: Key #read]\n"
+    "  fun make() => None\n"
+    "  fun make() iftype B <: Key val and A <: Key ref =>\n"
+    "    object\n"
+    "      fun f(y: AliasView[B], z: (A | None)): AliasView[B] => Foo\n"
+    "    end\n",
+    "class Key\n"
+    "class Foo\n"
+    "  new ref create() => None\n"
+    "type Id[X] is X\n"
+    "type AliasView[X: Key #read] is X->Foo ref\n"
+    "class GObjAliasSib[A: Key #read, B: (Id[A] & Key val)]\n"
+    "  fun make() => None\n"
+    "  fun make() iftype A <: Key val and B <: Key ref =>\n"
+    "    object\n"
+    "      fun f(y: AliasView[A], z: (B | None)): AliasView[A] => Foo\n"
+    "    end\n",
+    "class Key\n"
+    "class Foo\n"
+    "  new ref create() => None\n"
+    "type AliasView[X: Key #read] is X->Foo ref\n"
+    "class GObjChain[A: Key #read, B: A, C: (B & Key val)]\n"
+    "  fun make() => None\n"
+    "  fun make() iftype A <: Key val and C <: Key ref =>\n"
+    "    object\n"
+    "      fun f(y: AliasView[A], z1: (B | None), z2: (C | None)):\n"
+    "        AliasView[A]\n"
+    "      =>\n"
+    "        Foo\n"
+    "    end\n",
+    "class Key\n"
+    "class Boxed\n"
+    "class Foo\n"
+    "  new ref create() => None\n"
+    "type AliasView[X: Key #read] is X->Foo ref\n"
+    "class GChain[A: Key #read, B: A, C: (B & Boxed val)]\n"
+    "  fun make(y: AliasView[A]): AliasView[A] =>\n"
+    "    iftype A <: Key val then Foo else y end\n",
+    "class Key\n"
+    "class Boxed\n"
+    "class Foo\n"
+    "  new ref create() => None\n"
+    "type AliasView[X: Key #read] is X->Foo ref\n"
+    "class GMethodTp[A: Key #read]\n"
+    "  fun f[M: (A & Boxed val)](y: AliasView[A]): AliasView[A] =>\n"
+    "    iftype A <: Key val then Foo else y end\n",
+    "class Key\n"
+    "class Boxed\n"
+    "class Foo\n"
+    "  new ref create() => None\n"
+    "type AliasView[X: Key #read] is X->Foo ref\n"
+    "class GObjMethodTp[A: Key #read]\n"
+    "  fun make() => None\n"
+    "  fun make() iftype A <: Key val =>\n"
+    "    object\n"
+    "      fun f[M: (A & Boxed val)](y: AliasView[A]): AliasView[A] => Foo\n"
+    "    end\n",
+    "class Key\n"
+    "class Foo\n"
+    "  new ref create() => None\n"
+    "type AliasView[X: Key #read] is X->Foo ref\n"
+    "class GObjMethodFromSib[A: Key #read, B: (A & Key val)]\n"
+    "  fun make() => None\n"
+    "  fun make() iftype A <: Key val and B <: Key ref =>\n"
+    "    object\n"
+    "      fun f[M: A](y: AliasView[M], z: (B | None)): AliasView[M] => Foo\n"
+    "    end\n",
+    // Exercise heap allocation (> 16 siblings) in connected-sibling checks.
+    "class Key\n"
+    "class Boxed\n"
+    "class Foo\n"
+    "  new ref create() => None\n"
+    "type AliasView[X: Key #read] is X->Foo ref\n"
+    "class G17[A: Key #read, B: (A & Boxed val),\n"
+    "  T1: Key val, T2: Key val, T3: Key val, T4: Key val, T5: Key val,\n"
+    "  T6: Key val, T7: Key val, T8: Key val, T9: Key val, T10: Key val,\n"
+    "  T11: Key val, T12: Key val, T13: Key val, T14: Key val, T15: Key val]\n"
+    "  fun make(y: AliasView[A]): AliasView[A] =>\n"
+    "    iftype A <: Key val then Foo else y end\n",
+    // Undecided narrowed constraints (direct, transitive, conjunctive,
+    // guarded-object-literal, and connected siblings) fall back to declared
+    // capabilities.
+    "class W[A]\n"
+    "interface GrowTwo[A]\n"
+    "  fun f(): GrowTwo[W[A]]\n"
+    "interface GrowThree[A]\n"
+    "  fun f(): GrowThree[W[A]]\n"
+    "class Impl\n"
+    "  fun f(): GrowThree[W[U8]] => f()\n"
+    "class Foo\n"
+    "  new ref create() => None\n"
+    "type Undecided is (Impl val & GrowTwo[U8] val)\n"
+    "class GNarrowUndec[T: Impl #read]\n"
+    "  fun make(y: T->Foo ref): T->Foo ref =>\n"
+    "    iftype T <: Undecided then Foo else y end\n",
+    "class W[A]\n"
+    "interface GrowTwo[A]\n"
+    "  fun f(): GrowTwo[W[A]]\n"
+    "interface GrowThree[A]\n"
+    "  fun f(): GrowThree[W[A]]\n"
+    "class Impl\n"
+    "  fun f(): GrowThree[W[U8]] => f()\n"
+    "class Foo\n"
+    "  new ref create() => None\n"
+    "type Undecided is (Impl val & GrowTwo[U8] val)\n"
+    "class GDepNarrowUndec[A: Impl #read, B: A]\n"
+    "  fun make(y: B->Foo ref): B->Foo ref =>\n"
+    "    iftype A <: Undecided then Foo else y end\n",
+    "class W[A]\n"
+    "interface GrowTwo[A]\n"
+    "  fun f(): GrowTwo[W[A]]\n"
+    "interface GrowThree[A]\n"
+    "  fun f(): GrowThree[W[A]]\n"
+    "trait Base\n"
+    "  new create()\n"
+    "class Impl is Base\n"
+    "  new create() => None\n"
+    "  fun f(): GrowThree[W[U8]] => f()\n"
+    "class Foo\n"
+    "  new ref create() => None\n"
+    "class GJoinUndec[A: Base #read, B: (A & GrowTwo[U8] #read)]\n"
+    "  fun make(y: B->Foo ref): B->Foo ref =>\n"
+    "    iftype A <: Impl val then Foo else y end\n",
+    "class W[A]\n"
+    "interface GrowTwo[A]\n"
+    "  fun f(): GrowTwo[W[A]]\n"
+    "interface GrowThree[A]\n"
+    "  fun f(): GrowThree[W[A]]\n"
+    "class Impl\n"
+    "  fun f(): GrowThree[W[U8]] => f()\n"
+    "class Foo\n"
+    "  new ref create() => None\n"
+    "type Undecided is (Impl val & GrowTwo[U8] val)\n"
+    "type AliasView[X: Impl #read] is X->Foo ref\n"
+    "class GUndecSib[A: Impl #read, B: (A & Undecided)]\n"
+    "  fun make(y: AliasView[A]): AliasView[A] =>\n"
+    "    iftype A <: Impl val then Foo else y end\n",
+    "class W[A]\n"
+    "interface GrowTwo[A]\n"
+    "  fun f(): GrowTwo[W[A]]\n"
+    "interface GrowThree[A]\n"
+    "  fun f(): GrowThree[W[A]]\n"
+    "class Impl\n"
+    "  fun f(): GrowThree[W[U8]] => f()\n"
+    "class Foo\n"
+    "  new ref create() => None\n"
+    "type Undecided is (Impl val & GrowTwo[U8] val)\n"
+    "class GNestedUndecSib[A: Impl #read, B: (A & Impl #read)]\n"
+    "  fun make(y: A->Foo ref): A->Foo ref =>\n"
+    "    iftype A <: Impl val then\n"
+    "      iftype B <: Undecided then Foo else y end\n"
+    "    else\n"
+    "      y\n"
+    "    end\n",
+    "class W[A]\n"
+    "interface GrowTwo[A]\n"
+    "  fun f(): GrowTwo[W[A]]\n"
+    "interface GrowThree[A]\n"
+    "  fun f(): GrowThree[W[A]]\n"
+    "class Impl\n"
+    "  fun f(): GrowThree[W[U8]] => f()\n"
+    "class Foo\n"
+    "  new ref create() => None\n"
+    "type Undecided is (Impl val & GrowTwo[U8] val)\n"
+    "type AliasView[X: Impl #read] is X->Foo ref\n"
+    "class GObjNarrowUndec[T: Impl #read]\n"
+    "  fun make() => None\n"
+    "  fun make() iftype T <: Undecided =>\n"
+    "    object\n"
+    "      fun f(y: AliasView[T]): AliasView[T] => Foo\n"
+    "    end\n",
+    "class W[A]\n"
+    "interface GrowTwo[A]\n"
+    "  fun f(): GrowTwo[W[A]]\n"
+    "interface GrowThree[A]\n"
+    "  fun f(): GrowThree[W[A]]\n"
+    "class Impl\n"
+    "  fun f(): GrowThree[W[U8]] => f()\n"
+    "class Foo\n"
+    "  new ref create() => None\n"
+    "type Undecided is (Impl val & GrowTwo[U8] val)\n"
+    "type AliasView[X: Impl #read] is X->Foo ref\n"
+    "class GObjUndecSib[A: Impl #read, B: (A & Undecided)]\n"
+    "  fun make() => None\n"
+    "  fun make() iftype A <: Impl val =>\n"
+    "    object\n"
+    "      fun f(y: AliasView[A], z: (B | None)): AliasView[A] => Foo\n"
+    "    end\n",
+    "class Key\n"
+    "class Foo\n"
+    "  new ref create() => None\n"
+    "type Id[X: Any #any*] is X\n"
+    "class G[A: Key #any, B: (A & Key #read)]\n"
+    "  fun make(y: Id[(B->Foo iso^ | Foo val)]):\n"
+    "    Id[(B->Foo iso^ | Foo val)]\n"
+    "  =>\n"
+    "    iftype B <: Key ref then\n"
+    "      iftype A <: Key iso then Foo else y end\n"
+    "    else\n"
+    "      y\n"
+    "    end\n",
+    "trait SuperI\n"
+    "trait SubI is SuperI\n"
+    "class Key\n"
+    "class Foo is SubI\n"
+    "  new ref create() => None\n"
+    "type Id[X] is X\n"
+    "class G[A: Key #any, B: (A & Key #read)]\n"
+    "  fun make(y: Id[(B->SubI ref & B->SuperI ref)]):\n"
+    "    Id[(B->SubI ref & B->SuperI ref)]\n"
+    "  =>\n"
+    "    iftype B <: Key val then\n"
+    "      iftype A <: Key iso then Foo else y end\n"
+    "    else\n"
+    "      y\n"
+    "    end\n",
+    // Non-viewpoint intersections, unions, and tuple viewpoints must not
+    // vacuously collapse under unsatisfiable iftype narrowings.
+    "class Key\n"
+    "interface I1\n"
+    "  fun tag take(x: Key val)\n"
+    "interface I2[X]\n"
+    "  fun tag take(x: X)\n"
+    "class Foo\n"
+    "  new ref create() => None\n"
+    "  fun tag take(x: Key val) => None\n"
+    "class G[A: Key #any, B: (A & Key #read)]\n"
+    "  fun make(y: (I1 val & I2[B] val)): (I1 val & I2[B] val) =>\n"
+    "    iftype B <: Key val then\n"
+    "      iftype A <: Key iso then Foo else y end\n"
+    "    else\n"
+    "      y\n"
+    "    end\n",
+    "class Key\n"
+    "interface I1\n"
+    "  fun tag take(x: Key val)\n"
+    "interface I2[X]\n"
+    "  fun tag take(x: X)\n"
+    "class Foo\n"
+    "  new ref create() => None\n"
+    "  fun tag take(x: Key val) => None\n"
+    "class G[A: Key #any, B: (A & Key #read)]\n"
+    "  fun make(y: (I1 val & I2[B->Key ref] val)):\n"
+    "    (I1 val & I2[B->Key ref] val)\n"
+    "  =>\n"
+    "    iftype B <: Key val then\n"
+    "      iftype A <: Key iso then Foo else y end\n"
+    "    else\n"
+    "      y\n"
+    "    end\n",
+    "class Key\n"
+    "interface I1\n"
+    "  fun tag give(): Key val\n"
+    "interface I2[X]\n"
+    "  fun tag give(): X\n"
+    "class Foo\n"
+    "  new ref create() => None\n"
+    "  fun tag give(): Key val => Key\n"
+    "class G[A: Key #any, B: (A & Key #read)]\n"
+    "  fun make(y: (I2[B] val | I1 val)): (I2[B] val | I1 val) =>\n"
+    "    iftype B <: Key val then\n"
+    "      iftype A <: Key iso then Foo else y end\n"
+    "    else\n"
+    "      y\n"
+    "    end\n",
+    "class Key\n"
+    "class Foo\n"
+    "  new ref create() => None\n"
+    "class G[A: Key #any, B: (A & Key #read)]\n"
+    "  fun make(y: ((B->Foo ref, U8) | Any val)):\n"
+    "    ((B->Foo ref, U8) | Any val)\n"
+    "  =>\n"
+    "    iftype B <: Key val then\n"
+    "      iftype A <: Key iso then Foo else y end\n"
+    "    else\n"
+    "      y\n"
+    "    end\n",
+    // Alias-wrapped viewpoints inside nominal type arguments must not
+    // vacuously compact during unfolding under unsatisfiable iftypes.
+    "class Key\n"
+    "trait SuperI[X]\n"
+    "trait SubI is SuperI[Key val]\n"
+    "class Foo is SubI\n"
+    "  new ref create() => None\n"
+    "type AliasIsect[X: Key #read] is (SubI val & SuperI[X->Key ref] val)\n"
+    "class G[A: Key #any, B: (A & Key #read)]\n"
+    "  fun make(y: AliasIsect[B]): AliasIsect[B] =>\n"
+    "    iftype B <: Key val then\n"
+    "      iftype A <: Key iso then Foo else y end\n"
+    "    else\n"
+    "      y\n"
+    "    end\n",
+    "class Key\n"
+    "class GenFoo[X]\n"
+    "  new ref create() => None\n"
+    "type AliasUnion[X: Key #read] is\n"
+    "  (GenFoo[X->Key ref] val | GenFoo[Key val] val)\n"
+    "class G[A: Key #any, B: (A & Key #read)]\n"
+    "  fun make(y: AliasUnion[B]): AliasUnion[B] =>\n"
+    "    iftype B <: Key val then\n"
+    "      iftype A <: Key iso then GenFoo[Key val] else y end\n"
+    "    else\n"
+    "      y\n"
+    "    end\n",
+    "class Key\n"
+    "trait SuperI[X]\n"
+    "trait SubI is SuperI[Key val]\n"
+    "class Foo is SubI\n"
+    "  new ref create() => None\n"
+    "type WrapIsect[X] is (SubI val & SuperI[X] val)\n"
+    "class G[A: Key #any, B: (A & Key #read)]\n"
+    "  fun make(y: WrapIsect[B->Key ref]): WrapIsect[B->Key ref] =>\n"
+    "    iftype B <: Key val then\n"
+    "      iftype A <: Key iso then Foo else y end\n"
+    "    else\n"
+    "      y\n"
+    "    end\n",
+    // Transitive synthesized guard constraint on a guarded object literal:
+    // captured A carries the synthesized guard narrowing while captured B
+    // inherits it directly or through an alias.
+    "class Key\n"
+    "class Foo\n"
+    "  new ref create() => None\n"
+    "type AliasView[X: Key #read] is X->Foo ref\n"
+    "class GObjTrans[A: Key #read, B: A]\n"
+    "  fun make() => None\n"
+    "  fun make() iftype A <: Key val =>\n"
+    "    object\n"
+    "      fun f(y: AliasView[B]): AliasView[B] =>\n"
+    "        iftype B <: Key ref then Foo else y end\n"
+    "    end\n",
+    "class Key\n"
+    "class Foo\n"
+    "  new ref create() => None\n"
+    "type Id[X] is X\n"
+    "type AliasView[X: Key #read] is X->Foo ref\n"
+    "class GObjTransAlias[A: Key #read, B: Id[A]]\n"
+    "  fun make() => None\n"
+    "  fun make() iftype A <: Key val =>\n"
+    "    object\n"
+    "      fun f(y: AliasView[B]): AliasView[B] =>\n"
+    "        iftype B <: Key ref then Foo else y end\n"
+    "    end\n",
+    "class Boxed\n"
+    "class Foo\n"
+    "  new ref create() => None\n"
+    "class G3[T: Boxed #read]\n"
+    "  fun make(y: T->Foo ref): T->Foo ref =>\n"
+    "    iftype T <: Boxed val then\n"
+    "      iftype T <: Boxed ref then Foo else y end\n"
+    "    else\n"
+    "      y\n"
+    "    end\n",
+  };
+
+  for(const char* src : extra_cases)
+  {
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_ERRORS_1(src, "function body isn't the result type");
+  }
+
+  {
+    const char* src =
+      "trait SuperI\n"
+      "trait SubI is SuperI\n"
+      "class Key\n"
+      "class Foo is SubI\n"
+      "  new ref create() => None\n"
+      "type AliasView[X: Key #read] is X->Foo ref\n"
+      "type ViewSubI[X: Key #read] is X->SubI ref\n"
+      "class G[A: Key #any, B: (A & Key #read)]\n"
+      "  fun f(v: AliasView[B], s: SubI val) =>\n"
+      "    iftype B <: Key val then\n"
+      "      iftype A <: Key iso then\n"
+      "        let alias_ref: AliasView[B] = v\n"
+      "        let mixed_isect: (ViewSubI[B] & SuperI val) = s\n"
+      "        None\n"
+      "      end\n"
+      "    end\n";
+    TearDown();
+    SetUp();
+    TEST_COMPILE(src);
+
+    ast_t* alias_type = type_of("alias_ref");
+    ASSERT_NE((void*)NULL, alias_type);
+    ASSERT_EQ(TK_TYPEALIASREF, ast_id(alias_type));
+    ast_t* res = newref_target_type(alias_type, NULL, &opt);
+    EXPECT_EQ((void*)NULL, res);
+    ast_free_unattached(res);
+
+    ast_t* isect_type = type_of("mixed_isect");
+    ASSERT_NE((void*)NULL, isect_type);
+    ASSERT_EQ(TK_ISECTTYPE, ast_id(isect_type));
+    ast_t* res_isect = newref_target_type(isect_type, NULL, &opt);
+    EXPECT_EQ((void*)NULL, res_isect);
+    ast_free_unattached(res_isect);
+  }
+
+  // Direct API check: an object literal inside an unsatisfiable guarded
+  // method gets synthesized type parameters without a narrowing origin;
+  // newref_target_type must evaluate them under their declared constraints
+  // and return NULL.
+  {
+    const char* src =
+      "class Key\n"
+      "class Foo\n"
+      "  new ref create() => None\n"
+      "type AliasView[X: Key #read] is X->Foo ref\n"
+      "class GObj[A: Key #any, B: (A & Key #read)]\n"
+      "  fun make() => None\n"
+      "  fun make() iftype B <: Key val and A <: Key iso =>\n"
+      "    object\n"
+      "      fun f(obj_alias: AliasView[B]) => None\n"
+      "    end\n";
+    TearDown();
+    SetUp();
+    TEST_COMPILE(src);
+
+    ast_t* obj_alias = type_of("obj_alias");
+    ASSERT_NE((void*)NULL, obj_alias);
+    ASSERT_EQ(TK_TYPEALIASREF, ast_id(obj_alias));
+    ast_t* res = newref_target_type(obj_alias, NULL, &opt);
+    EXPECT_EQ((void*)NULL, res);
+    ast_free_unattached(res);
   }
 }

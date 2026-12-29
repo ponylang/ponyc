@@ -674,6 +674,31 @@ ast_t* viewpoint_lower(ast_t* type, pass_opt_t* opt);
 bool viewpoint_possible_caps(ast_t* type, token_id* caps, token_id* ephs,
   int* count, pass_opt_t* opt);
 
+typedef bool (*viewpoint_typeparam_filter_t)(ast_t* ref, void* env);
+typedef ast_t* (*viewpoint_declared_type_t)(ast_t* decl_type, void* env);
+
+/**
+ * Copies `type` with narrowed and guarded-object-literal type parameters
+ * rebound to their declared constraints, skipping un-narrowed parameters and
+ * unused type-alias arguments. When `filter` is non-NULL, rewrites only
+ * parameters for which `filter(ref, filter_env)` returns true. Calls
+ * `fn(decl_copy, fn_env)`, which must return NULL, `decl_copy`, or a new
+ * unattached AST. `decl_copy` and any temporary type-parameter definitions it
+ * references are valid only during `fn` and must not escape through `fn_env`.
+ *
+ * In any non-NULL returned AST, restores each rewritten parameter to its
+ * original definition. When distinct narrowings (or narrowed and un-narrowed
+ * references) share one declared definition, leaves non-temporary references
+ * bound to that declared definition and restores temporary guarded-object
+ * references to the captured object-literal parameter. A `!` or `^` modifier
+ * on a reference with no recorded capability changes (`cap_series_empty`) is
+ * not preserved across rebinding if it does not apply to the declared
+ * capability. The caller frees a non-NULL result with ast_free_unattached.
+ */
+ast_t* viewpoint_with_declared_typeparams(ast_t* type,
+  viewpoint_typeparam_filter_t filter, void* filter_env,
+  viewpoint_declared_type_t fn, void* fn_env);
+
 /**
  * Whether two arrows are the same type apart from their whole-type `!` and `^`
  * steps (arrow_mods), and can be read. If so, adds the capabilities that they
