@@ -10,6 +10,7 @@
 #include "reference.h"
 #include "../ast/astbuild.h"
 #include "../ast/lexer.h"
+#include "../pkg/ifdef.h"
 #include "../pkg/package.h"
 #include "../pass/expr.h"
 #include "../pass/sugar.h"
@@ -3924,22 +3925,75 @@ static bool method_application(pass_opt_t* opt, ast_t* ast,
   return true;
 }
 
-static bool in_noalloc_method(pass_opt_t* opt, ast_t* ast)
+// Whether `part`, a child of `parent`, is a branch or a condition that
+// in_noalloc_code leaves out. Looks only at `parent`, not at what is around it.
+static bool is_dead_part(pass_opt_t* opt, ast_t* parent, ast_t* part)
+{
+  switch(ast_id(parent))
+  {
+    case TK_IFDEF:
+    {
+      AST_GET_CHILDREN(parent, cond, then_clause, else_clause, else_cond);
+
+      if(part == then_clause)
+        return !ifdef_cond_eval(cond, opt);
+
+      return (part == else_clause) && !ifdef_cond_eval(else_cond, opt);
+    }
+
+    case TK_IFTYPE:
+      return (part == ast_childidx(parent, 2)) &&
+        (guard_eval_iftype(parent, opt) == IFTYPE_FALSE);
+
+    case TK_IFTYPE_SET:
+      return (part == ast_childidx(parent, 1)) &&
+        (guard_eval_iftype(ast_child(parent), opt) == IFTYPE_TRUE);
+
+    case TK_REPEAT:
+      return repeat_in_unreached_cond(parent, part);
+
+    default:
+      return false;
+  }
+}
+
+// The method around `ast` if it's 'noalloc', unless `ast` is in one of its
+// default arguments. NULL if there is none.
+static ast_t* noalloc_method_around(pass_opt_t* opt, ast_t* ast)
 {
   for(ast_t* p = ast; p != NULL; p = ast_parent(p))
   {
     switch(ast_id(p))
     {
+      case TK_PARAM:
+        return NULL;
+
       case TK_FUN:
       case TK_BE:
       case TK_NEW:
-        return ast_has_annotation(p, "noalloc", opt->strtab);
+        return ast_has_annotation(p, "noalloc", opt->strtab) ? p : NULL;
 
       default: {}
     }
   }
 
-  return false;
+  return NULL;
+}
+
+bool in_noalloc_code(pass_opt_t* opt, ast_t* ast)
+{
+  ast_t* method = noalloc_method_around(opt, ast);
+
+  if(method == NULL)
+    return false;
+
+  for(ast_t* part = ast; part != method; part = ast_parent(part))
+  {
+    if(is_dead_part(opt, ast_parent(part), part))
+      return false;
+  }
+
+  return true;
 }
 
 // Calling a behaviour sends a message, even when the behaviour is 'noalloc'.
@@ -3965,7 +4019,7 @@ static bool check_noalloc_bare_call(pass_opt_t* opt, ast_t* ast,
   if(!is_bare(method_receiver_type(lhs), opt))
     return true;
 
-  if(in_noalloc_method(opt, ast))
+  if(in_noalloc_code(opt, ast))
   {
     ast_error(opt->check.errors, ast,
       "a 'noalloc' method cannot call a bare lambda");
@@ -4065,7 +4119,10 @@ static bool check_noalloc_receiver(pass_opt_t* opt, ast_t* ast, ast_t* lhs,
     default: {}
   }
 
-  deferred_reification_t* callee = lookup_try(opt, lhs, type, name, true);
+  // Errors that this reports can be set aside, so it can't be what checks the
+  // default arguments.
+  deferred_reification_t* callee = lookup_call_skip_defaults(opt, lhs, type,
+    name, NULL, false, true);
 
   if(callee == NULL)
     return true;
@@ -4296,8 +4353,8 @@ static bool check_noalloc_method(pass_opt_t* opt, ast_t* ast, ast_t* lhs,
   {
     // This type's method runs. lookup can give the one of another type in the
     // constraint.
-    deferred_reification_t* method = lookup_try(opt, lhs, only, call.name,
-      true);
+    deferred_reification_t* method = lookup_call_skip_defaults(opt, lhs, only,
+      call.name, NULL, false, true);
 
     if(method != NULL)
       behaviour = ast_id(method->ast) == TK_BE;
@@ -4339,18 +4396,37 @@ static bool check_noalloc_method(pass_opt_t* opt, ast_t* ast, ast_t* lhs,
   }
 }
 
+// As check_noalloc_method, but true for code that the 'noalloc' rules don't
+// apply to (in_noalloc_code). That can take long to find out, so this does it
+// only for a call that would be an error.
+static bool check_noalloc_method_here(pass_opt_t* opt, ast_t* ast, ast_t* lhs,
+  ast_t* r_type, const char* name, ast_t* typeargs, bool behaviour)
+{
+  errors_t* saved_errors = opt->check.errors;
+  opt->check.errors = errors_alloc();
+  bool ok = check_noalloc_method(opt, ast, lhs, r_type, name, typeargs,
+    behaviour);
+  errors_free(opt->check.errors);
+  opt->check.errors = saved_errors;
+
+  return ok || !in_noalloc_code(opt, ast) || check_noalloc_method(opt, ast,
+    lhs, r_type, name, typeargs, behaviour);
+}
+
 static bool check_noalloc_method_call(pass_opt_t* opt, ast_t* ast, ast_t* lhs,
   ast_t* r_type)
 {
-  return !in_noalloc_method(opt, ast) || check_noalloc_method(opt, ast, lhs,
-    r_type, ast_name(ast_childidx(method_ref_unqualified(lhs), 1)),
-    method_ref_typeargs(lhs), finds_behaviour(opt, ast, lhs));
+  return (noalloc_method_around(opt, ast) == NULL) ||
+    check_noalloc_method_here(opt, ast, lhs, r_type,
+      ast_name(ast_childidx(method_ref_unqualified(lhs), 1)),
+      method_ref_typeargs(lhs), finds_behaviour(opt, ast, lhs));
 }
 
 bool check_noalloc_eq(pass_opt_t* opt, ast_t* pattern)
 {
-  return !in_noalloc_method(opt, pattern) || check_noalloc_method(opt, pattern,
-    pattern, ast_type(pattern), stringtab(opt->strtab, "eq"), NULL, false);
+  return (noalloc_method_around(opt, pattern) == NULL) ||
+    check_noalloc_method_here(opt, pattern, pattern, ast_type(pattern),
+      stringtab(opt->strtab, "eq"), NULL, false);
 }
 
 bool can_short_circuit(const char* name)

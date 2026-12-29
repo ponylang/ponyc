@@ -417,27 +417,12 @@ static bool declared_ffi(pass_opt_t* opt, ast_t* call, ast_t* decl)
 
 static bool check_noalloc_ffi(pass_opt_t* opt, ast_t* ast)
 {
-  ast_t* enclosing = ast;
+  if(!in_noalloc_code(opt, ast))
+    return true;
 
-  while(enclosing != NULL)
-  {
-    token_id id = ast_id(enclosing);
-
-    if((id == TK_FUN) || (id == TK_BE) || (id == TK_NEW))
-      break;
-
-    enclosing = ast_parent(enclosing);
-  }
-
-  if((enclosing != NULL) &&
-    ast_has_annotation(enclosing, "noalloc", opt->strtab))
-  {
-    ast_error(opt->check.errors, ast,
-      "a 'noalloc' method cannot contain an FFI call");
-    return false;
-  }
-
-  return true;
+  ast_error(opt->check.errors, ast,
+    "a 'noalloc' method cannot contain an FFI call");
+  return false;
 }
 
 bool expr_ffi(pass_opt_t* opt, ast_t* ast)
