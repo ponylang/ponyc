@@ -790,6 +790,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix valid programs being rejected when a viewpoint can be more than one type ([PR #9300](https://github.com/ponylang/ponyc/pull/9300))
 - Fix a crash when an operator on numbers has a `recover` with another type in it ([PR #9353](https://github.com/ponylang/ponyc/pull/9353))
 - Fix a compiler crash on a viewpoint in an alias with a `!` or `^` in an `iftype` condition ([PR #9346](https://github.com/ponylang/ponyc/pull/9346))
+- Fix the type of a call that selects an `iftype` specialization ([PR #9383](https://github.com/ponylang/ponyc/pull/9383))
 
 ### Added
 
