@@ -824,6 +824,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix wrong errors for code that a `\noalloc\` method doesn't run ([PR #9503](https://github.com/ponylang/ponyc/pull/9503))
 - Fix viewpoint-adapted types keeping named receiver types on the left side ([PR #9509](https://github.com/ponylang/ponyc/pull/9509))
 - Fix `--thin-lto` rejecting valid `\noalloc\` calls across packages ([PR #9511](https://github.com/ponylang/ponyc/pull/9511))
+- Add semantic highlighting and fix references and stale symbols in pony-lsp ([PR #9519](https://github.com/ponylang/ponyc/pull/9519))
 
 ### Added
 
@@ -848,6 +849,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Allow a capability set without a type in an iftype condition ([PR #8805](https://github.com/ponylang/ponyc/pull/8805))
 - Allow FFI calls in the default methods of traits and interfaces ([PR #8982](https://github.com/ponylang/ponyc/pull/8982))
 - Add `AST.explicit_capability` to `pony_compiler` ([PR #9374](https://github.com/ponylang/ponyc/pull/9374))
+- Add semantic highlighting and fix references and stale symbols in pony-lsp ([PR #9519](https://github.com/ponylang/ponyc/pull/9519))
 
 ### Changed
 
