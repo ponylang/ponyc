@@ -806,6 +806,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix "not enough arguments" when each method that can run has a default ([PR #9425](https://github.com/ponylang/ponyc/pull/9425))
 - Move objects passed in tuples to the stack when the called method isn't inlined ([PR #9433](https://github.com/ponylang/ponyc/pull/9433))
 - Stop printing tuples the program doesn't contain in viewpoint subtype errors ([PR #9436](https://github.com/ponylang/ponyc/pull/9436))
+- Fix the check of a match on a type parameter with another type parameter in its constraint ([PR #9447](https://github.com/ponylang/ponyc/pull/9447))
 
 ### Added
 
