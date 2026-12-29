@@ -1015,6 +1015,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Accept overrides and interface matches that fit an intersection constraint as a whole ([PR #9299](https://github.com/ponylang/ponyc/pull/9299))
 - Report an error if `ponyc` can't tell what a type argument is ([PR #9422](https://github.com/ponylang/ponyc/pull/9422))
 - Stop preferring exact parameter count when inferring lambda types from unions ([PR #9450](https://github.com/ponylang/ponyc/pull/9450))
+- Reject inherited methods that disagree on whether a type parameter is constructable ([PR #9455](https://github.com/ponylang/ponyc/pull/9455))
 
 ## [0.78.2] - 2026-11-12
 
