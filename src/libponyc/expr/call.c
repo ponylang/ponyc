@@ -1211,6 +1211,60 @@ static arg_fit_t arg_fits_param_impl(pass_opt_t* opt, ast_t* arg,
     ARG_FIT_IFTYPE_UNRETYPED : ARG_FIT_NONE;
 }
 
+// Whether an alias of a value of type `type` fits in `need`.
+static bool alias_fits(pass_opt_t* opt, ast_t* type, ast_t* need)
+{
+  ast_t* aliased = alias(type, opt);
+  bool ok = is_subtype(aliased, need, NULL, opt);
+
+  if(aliased != type)
+    ast_free_unattached(aliased);
+
+  return ok;
+}
+
+// Whether `arg`, which arg_fits_param_impl rejects, would pass if it were
+// consumed. The first four parameters and `member` are as for
+// arg_fits_param_impl. A partial application stores `arg` in a field and passes
+// an alias of the field.
+static bool consumed_arg_fits(pass_opt_t* opt, ast_t* arg, ast_t* p_type,
+  bool is_bare, bool member, bool partial)
+{
+  ast_t* required = consume_type(p_type, TK_NONE, false, NULL, opt);
+  bool ok = required != NULL;
+
+  if(param_types_dont_combine(opt, p_type, required))
+  {
+    ok = true;
+
+    for(ast_t* child = ast_child(p_type); ok && (child != NULL);
+      child = ast_sibling(child))
+      ok = consumed_arg_fits(opt, arg, child, is_bare, true, partial);
+  } else if(ok) {
+    ast_t* consumed = consumed_value_type(opt, arg, member ? NULL : required);
+    ok = (consumed != NULL) &&
+      value_type_fits(consumed, required, is_bare, NULL, opt);
+
+    if(ok && partial)
+    {
+      ast_t* field = captured_value_type(opt, consumed, arg, NULL);
+      ok = (field != NULL) && !is_typecheck_error(field) &&
+        alias_fits(opt, field, required);
+      ast_free_unattached(field);
+
+      // plan_partial_capture can also give the field the parameter's type.
+      if(!ok && (iftype_used_declared_target(arg) ||
+        typeparam_names_enclosing_narrowing(p_type, arg)))
+        ok = alias_fits(opt, p_type, required);
+    }
+
+    ast_free_unattached(consumed);
+  }
+
+  ast_free_unattached(required);
+  return ok;
+}
+
 // Adds to `errorf` that an explicit `recover` helps, if `arg` is a constructor
 // call or an array literal that would fit each member of `p_type` as an iso^,
 // and the members can't be combined into one type that `arg` is recovered to
@@ -2368,6 +2422,22 @@ static bool check_arg_types(pass_opt_t* opt, ast_t* lhs, ast_t* params,
           "this might be possible if all fields were already defined");
 
       final_tag_note(opt, &frame, arg);
+
+      bool consume_helps = consumed_arg_fits(opt, arg, p_type, is_bare, false,
+        partial);
+
+      // The check of an iftype adds the note to its branches. It stops at the
+      // first member of `p_type` that a branch doesn't fit, and it doesn't take
+      // into account that a partial application passes an alias.
+      if(iftype_of_value(arg) == NULL)
+      {
+        if(consume_helps)
+          ast_error_frame(&info, arg, EPHEMERAL_CAP_HINT);
+      } else if(!consume_helps &&
+        (partial || (ast_id(p_type) == TK_ISECTTYPE))) {
+        errorframe_remove(&info, EPHEMERAL_CAP_HINT);
+      }
+
       add_maybe_consumed_notes(opt, &frame, &info, arg);
 
       // Only explain the 'this->' viewpoint when it is actually the cause:
@@ -2981,6 +3051,67 @@ static bool recovered_receiver_frame(errorframe_t* frame, ast_t* pos,
   return false;
 }
 
+// What the members of a receiver's type say about a call.
+typedef enum member_call_t
+{
+  MEMBER_CALL_NO_METHOD, // the type doesn't have the method
+  MEMBER_CALL_ACCEPTED,
+  MEMBER_CALL_REJECTED
+} member_call_t;
+
+static member_call_t members_accept_receiver(pass_opt_t* opt, ast_t* ast,
+  ast_t* lhs, ast_t* r_type, ast_t* receiver, ast_t* param,
+  ast_t* positional);
+
+// Whether a receiver of type `r_type` can call the method that `lhs` refers to.
+static bool receiver_accepted(pass_opt_t* opt, ast_t* ast, ast_t* lhs,
+  ast_t* r_type, ast_t* cap, ast_t* positional)
+{
+  return receiver_type_may_call(opt, ast, lhs, r_type, ast_id(cap),
+    receiver_can_recover(opt, lhs, r_type, positional)) ||
+    (members_accept_receiver(opt, ast, lhs, r_type, r_type, NULL,
+      positional) == MEMBER_CALL_ACCEPTED);
+}
+
+// Marks the call in a partial application's lambda if the partial application
+// can consume its receiver.
+#define CONSUMABLE_RECEIVER_ANNOTATION "ponyint_consumable_receiver"
+
+// Adds EPHEMERAL_CAP_HINT to `errorf` if the receiver of `lhs` would be
+// accepted if it were consumed.
+static void suggest_consume_receiver(pass_opt_t* opt, ast_t* ast, ast_t* lhs,
+  ast_t* cap, ast_t* positional, errorframe_t* errorf)
+{
+  ast_t* receiver = method_receiver(lhs);
+  ast_t* consumed = NULL;
+
+  if(ast_has_annotation(ast, CONSUMABLE_RECEIVER_ANNOTATION, opt->strtab))
+    // The lambda's field would hold the object itself instead of an alias.
+    consumed = consume_type(ast_type(receiver), TK_ALIASED, false, NULL, opt);
+  else if(ast_id(ast) != TK_ADDRESS)
+    // The receiver of `addressof` can't be ephemeral.
+    consumed = consumed_value_type(opt, receiver, NULL);
+
+  if(consumed == NULL)
+    return;
+
+  ast_t* called = called_receiver_type(opt, lhs, consumed);
+  ast_t* r_type = (called != NULL) ?
+    method_ref_effective_receiver_type(lhs, called, opt) : NULL;
+
+  if((r_type != NULL) &&
+    receiver_accepted(opt, ast, lhs, r_type, cap, positional))
+    ast_error_frame(errorf, receiver, EPHEMERAL_CAP_HINT);
+
+  if(r_type != called)
+    ast_free_unattached(r_type);
+
+  if(called != consumed)
+    ast_free_unattached(called);
+
+  ast_free_unattached(consumed);
+}
+
 // Checks that `r_type` (borrowed by this function) can call a method with
 // capability `cap` on `lhs`. `ast` is where errors point. `positional` holds
 // the arguments, or is NULL when there is no call. When `unaliased_r_type` is
@@ -3037,6 +3168,7 @@ static bool check_receiver_subtype(pass_opt_t* opt, ast_t* ast, ast_t* lhs,
 
     ast_error_frame(&frame, cap,
       "target type: %s", ast_print_type(t_type, opt->strtab));
+    suggest_consume_receiver(opt, ast, lhs, cap, positional, &info);
     add_maybe_consumed_notes(opt, &frame, &info, method_receiver(lhs));
 
     if((a_type != r_type) && (arrow != NULL) &&
@@ -3084,14 +3216,6 @@ static bool check_receiver_subtype(pass_opt_t* opt, ast_t* ast, ast_t* lhs,
   ast_free_unattached(t_type);
   return ok;
 }
-
-// What the members of a receiver's type say about a call.
-typedef enum member_call_t
-{
-  MEMBER_CALL_NO_METHOD, // the type doesn't have the method
-  MEMBER_CALL_ACCEPTED,
-  MEMBER_CALL_REJECTED
-} member_call_t;
 
 // Whether a method that needs a `cap` accepts a receiver of the type `type`
 // with each capability of `type` that a type argument for `param` can have.
@@ -3270,10 +3394,7 @@ static bool check_receiver_cap(pass_opt_t* opt, ast_t* ast)
 
   set_this_type(opt, lhs, effective_r);
   ast_t* unaliased_r = (effective_r != r_type) ? r_type : NULL;
-  bool ok = receiver_type_may_call(opt, ast, lhs, effective_r, ast_id(cap),
-    receiver_can_recover(opt, lhs, effective_r, positional)) ||
-    (members_accept_receiver(opt, ast, lhs, effective_r, effective_r, NULL,
-      positional) == MEMBER_CALL_ACCEPTED) ||
+  bool ok = receiver_accepted(opt, ast, lhs, effective_r, cap, positional) ||
     check_receiver_subtype(opt, ast, lhs, effective_r, cap, positional,
       unaliased_r);
 
@@ -4416,18 +4537,6 @@ static ast_t* box_apply_read_type(pass_opt_t* opt, ast_t* type,
   return read;
 }
 
-// Whether an alias of a value of type `type` fits in `need`.
-static bool alias_fits(pass_opt_t* opt, ast_t* type, ast_t* need)
-{
-  ast_t* aliased = alias(type, opt);
-  bool ok = is_subtype(aliased, need, NULL, opt);
-
-  if(aliased != type)
-    ast_free_unattached(aliased);
-
-  return ok;
-}
-
 // The type of the field that holds a captured value of type `type`, or NULL if
 // the lambda's class can't name it or if it's too large. `too_large` is as for
 // captured_value_type. The caller owns the type.
@@ -5298,6 +5407,10 @@ static bool build_partial_application(pass_opt_t* opt, ast_t** astp,
       NODE(TK_DOT,
         NODE(TK_REFERENCE, ID(recv_name))
         TREE(method)));
+
+    // An error in the lambda about its receiver points to the original one.
+    ast_setpos(ast_child(call_receiver), ast_source(receiver),
+      ast_line(receiver), ast_pos(receiver));
   }
 
   ast_t* captures = ast_from(receiver, TK_NONE);
@@ -5463,8 +5576,14 @@ static bool build_partial_application(pass_opt_t* opt, ast_t** astp,
     ponyint_pool_free_size(names_size, (void*)name_slots);
   }
 
+  bool consumable = false;
+
   if(!bare && (ast_id(receiver) != TK_TYPEREF))
   {
+    ast_t* consumed = consumed_value_type(opt, receiver, NULL);
+    consumable = consumed != NULL;
+    ast_free_unattached(consumed);
+
     // Capture `$0 = recv` after bound arguments so bound arguments run before
     // the receiver.
     ast_take(receiver);
@@ -5494,6 +5613,18 @@ static bool build_partial_application(pass_opt_t* opt, ast_t** astp,
   // A `this` that is written in the partial application isn't the lambda's.
   mark_enclosing_this(call_receiver);
 
+  // `$0.f[T2]($1, consume b)`
+  BUILD(call, ast,
+    NODE(TK_CALL,
+      TREE(call_receiver)
+      TREE(lambda_call_args)
+      NONE  // Named args.
+      NODE(can_error)));
+
+  if(consumable)
+    ast_add_internal_annotation(call, CONSUMABLE_RECEIVER_ANNOTATION,
+      opt->strtab);
+
   ast_t* lambda = NULL;
   BUILD_NO_DECL(lambda, ast,
     NODE((bare ? TK_BARELAMBDA : TK_LAMBDA),
@@ -5504,12 +5635,7 @@ static bool build_partial_application(pass_opt_t* opt, ast_t** astp,
       TREE(captures)
       TREE(sanitise_type(ast_childidx(sig, 3), opt))
       NODE(can_error)
-      NODE(TK_SEQ,
-        NODE(TK_CALL,
-          TREE(call_receiver)
-          TREE(lambda_call_args)
-          NONE  // Named args.
-          NODE(can_error)))
+      NODE(TK_SEQ, TREE(call))
       NONE)); // Lambda reference capability.
 
   ast_free_unattached(sig);
@@ -5577,12 +5703,13 @@ static bool chain_receiver_stays_unaliased(pass_opt_t* opt, ast_t* receiver)
 
 // The type that a receiver of type `type` has after the `.>` call `ast`. Each
 // member of a union chains by its own methods, unless the union is nested in an
-// intersection, which chains as a whole. Returns NULL after reporting an error
-// when a method is bare. Also returns NULL when an alias can't be unfolded.
-// `this_cap` is what lookup_this_cap gives for the whole receiver. `keep` is
-// for the whole receiver too, except `unique`, which this sets for each member.
+// intersection, which chains as a whole. Returns NULL when a method is bare or
+// the type has a capability that isn't allowed, and reports that if `report` is
+// true. Also returns NULL when an alias can't be unfolded. `this_cap` is what
+// lookup_this_cap gives for the whole receiver. `keep` is for the whole
+// receiver too, except `unique`, which this sets for each member.
 static ast_t* chain_receiver_type(pass_opt_t* opt, ast_t* ast, ast_t* type,
-  token_id this_cap, chain_keep_t keep)
+  token_id this_cap, chain_keep_t keep, bool report)
 {
   AST_GET_CHILDREN(ast, lhs, positional);
 
@@ -5593,7 +5720,8 @@ static ast_t* chain_receiver_type(pass_opt_t* opt, ast_t* ast, ast_t* type,
     if(unfolded == NULL)
       return NULL;
 
-    ast_t* c_type = chain_receiver_type(opt, ast, unfolded, this_cap, keep);
+    ast_t* c_type = chain_receiver_type(opt, ast, unfolded, this_cap, keep,
+      report);
     ast_free_unattached(unfolded);
     return c_type;
   }
@@ -5605,7 +5733,8 @@ static ast_t* chain_receiver_type(pass_opt_t* opt, ast_t* ast, ast_t* type,
     for(ast_t* child = ast_child(type); child != NULL;
       child = ast_sibling(child))
     {
-      ast_t* c_child = chain_receiver_type(opt, ast, child, this_cap, keep);
+      ast_t* c_child = chain_receiver_type(opt, ast, child, this_cap, keep,
+        report);
 
       if(c_child == NULL)
       {
@@ -5633,7 +5762,9 @@ static ast_t* chain_receiver_type(pass_opt_t* opt, ast_t* ast, ast_t* type,
   {
     if(caps[i] == TK_AT)
     {
-      ast_error(opt->check.errors, ast, "a bare method cannot be chained");
+      if(report)
+        ast_error(opt->check.errors, ast, "a bare method cannot be chained");
+
       return NULL;
     }
   }
@@ -5641,13 +5772,52 @@ static ast_t* chain_receiver_type(pass_opt_t* opt, ast_t* ast, ast_t* type,
   keep.unique = args_safe_to_recover(opt, positional, type, true);
   ast_t* c_type = chain_type(type, caps, count, keep, ast, opt);
 
-  if((c_type != NULL) && type_report_refused_cap(opt, ast, c_type))
+  if((c_type != NULL) &&
+    type_report_refused_cap(opt, report ? ast : NULL, c_type))
   {
     ast_free_unattached(c_type);
     return NULL;
   }
 
   return c_type;
+}
+
+// The type of the chain `ast` if its receiver has the type `r_type`. NULL is as
+// for chain_receiver_type.
+static ast_t* chain_type_for(pass_opt_t* opt, ast_t* ast, ast_t* r_type,
+  bool report)
+{
+  AST_GET_CHILDREN(ast, lhs, positional);
+
+  // The method can only reach what the receiver was read from through one of
+  // its arguments.
+  bool stays = chain_receiver_stays_unaliased(opt, method_receiver(lhs));
+  chain_keep_t keep =
+  {
+    false,
+    stays || args_type_safe(opt, positional, safe_to_write_iso, NULL, true),
+    stays || args_type_safe(opt, positional, safe_to_write_trn, NULL, true)
+  };
+
+  return chain_receiver_type(opt, ast, r_type, lookup_this_cap(r_type, lhs),
+    keep, report);
+}
+
+ast_t* consumed_chain_type(pass_opt_t* opt, ast_t* call)
+{
+  ast_t* receiver = chain_receiver(call);
+  ast_t* consumed = (receiver != NULL) ?
+    consumed_value_type(opt, receiver, NULL) : NULL;
+
+  if(consumed == NULL)
+    return NULL;
+
+  ast_t* type = chain_type_for(opt, call, consumed, false);
+
+  if(type != consumed)
+    ast_free_unattached(consumed);
+
+  return type;
 }
 
 static bool method_chain(pass_opt_t* opt, ast_t* ast)
@@ -5677,18 +5847,7 @@ static bool method_chain(pass_opt_t* opt, ast_t* ast)
     (!check_receiver_cap(opt, ast) || !check_nonsendable_recover(opt, ast)))
     return false;
 
-  // The method can only reach what the receiver was read from through one of
-  // its arguments.
-  bool stays = chain_receiver_stays_unaliased(opt, method_receiver(lhs));
-  chain_keep_t keep =
-  {
-    false,
-    stays || args_type_safe(opt, positional, safe_to_write_iso, NULL, true),
-    stays || args_type_safe(opt, positional, safe_to_write_trn, NULL, true)
-  };
-
-  ast_t* c_type = chain_receiver_type(opt, ast, r_type,
-    lookup_this_cap(r_type, lhs), keep);
+  ast_t* c_type = chain_type_for(opt, ast, r_type, true);
 
   if(c_type == NULL)
     return false;

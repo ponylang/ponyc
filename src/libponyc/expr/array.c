@@ -1314,6 +1314,7 @@ bool expr_array(pass_opt_t* opt, ast_t** astp)
           ast_print_type(type, opt->strtab));
         ast_error_frame(&frame, c_type, "element type: %s",
           ast_print_type(c_type, opt->strtab));
+        suggest_consume(opt, ele, w_type, &info);
         add_maybe_consumed_notes(opt, &frame, &info, ele);
         errorframe_append(&frame, &info);
 

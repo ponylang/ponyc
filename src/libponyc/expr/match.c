@@ -1920,6 +1920,12 @@ static ast_t* make_pattern_type(pass_opt_t* opt, ast_t* pattern, bool element)
     {
       errorframe_t frame = NULL;
       ast_error_frame(&frame, pattern, "eq cannot be called on this pattern");
+      ast_t* consumed = consumed_value_type(opt, pattern, NULL);
+
+      if((consumed != NULL) && is_subtype(consumed, r_type, NULL, opt))
+        ast_error_frame(&info, pattern, EPHEMERAL_CAP_HINT);
+
+      ast_free_unattached(consumed);
       errorframe_append(&frame, &info);
       errorframe_report(&frame, opt->check.errors);
       ok = false;
@@ -4053,9 +4059,9 @@ static bool depends_on_context(ast_t* type)
 
 // Whether a pattern can bind the tuple type `tuple` of the match type as
 // `bind_type`, the type of the capture or of the eq parameter at `pattern`.
-// Reports an error when it can't.
+// When it can't, reports an error if `report` is true.
 static bool check_tuple_binding(pass_opt_t* opt, ast_t* pattern,
-  ast_t* bind_type, ast_t* tuple, ast_t* match_expr)
+  ast_t* bind_type, ast_t* tuple, ast_t* match_expr, bool report)
 {
   // When either type depends on a type parameter or `this`, the type arguments
   // or the receiver decide whether the layouts agree. Code generation then
@@ -4073,6 +4079,9 @@ static bool check_tuple_binding(pass_opt_t* opt, ast_t* pattern,
   if(!has_typeparam_element(bind_type) &&
     is_subtype_ignore_cap(tuple, bind_type, NULL, opt))
     return true;
+
+  if(!report)
+    return false;
 
   errorframe_t frame = NULL;
   ast_error_frame(&frame, pattern,
@@ -4094,9 +4103,9 @@ static bool check_tuple_binding(pass_opt_t* opt, ast_t* pattern,
 // pattern that would bind such a tuple (ponylang/ponyc#7775). If only a type
 // argument supplies the tuple's type, there's no error here, and code
 // generation converts the tuple. `type` is the match type, or the part of it
-// that `pattern` is matched against.
+// that `pattern` is matched against. Reports only if `report` is true.
 static bool check_capture_tuple_layout(pass_opt_t* opt, ast_t* pattern,
-  ast_t* type, ast_t* match_expr)
+  ast_t* type, ast_t* match_expr, bool report)
 {
   switch(ast_id(type))
   {
@@ -4107,7 +4116,8 @@ static bool check_capture_tuple_layout(pass_opt_t* opt, ast_t* pattern,
       if(unfolded == NULL)
         return true;
 
-      bool r = check_capture_tuple_layout(opt, pattern, unfolded, match_expr);
+      bool r = check_capture_tuple_layout(opt, pattern, unfolded, match_expr,
+        report);
       ast_free_unattached(unfolded);
       return r;
     }
@@ -4119,7 +4129,8 @@ static bool check_capture_tuple_layout(pass_opt_t* opt, ast_t* pattern,
         child = ast_sibling(child))
       {
         // One report for a pattern is enough.
-        if(!check_capture_tuple_layout(opt, pattern, child, match_expr))
+        if(!check_capture_tuple_layout(opt, pattern, child, match_expr,
+          report))
           return false;
       }
 
@@ -4128,7 +4139,7 @@ static bool check_capture_tuple_layout(pass_opt_t* opt, ast_t* pattern,
 
     case TK_ARROW:
       return check_capture_tuple_layout(opt, pattern, ast_childidx(type, 1),
-        match_expr);
+        match_expr, report);
 
     case TK_TUPLETYPE:
       break;
@@ -4146,14 +4157,15 @@ static bool check_capture_tuple_layout(pass_opt_t* opt, ast_t* pattern,
     case TK_MATCH_CAPTURE:
     case TK_MATCH_DONTCARE:
       return check_tuple_binding(opt, pattern, ast_type(pattern), type,
-        match_expr);
+        match_expr, report);
 
     case TK_SEQ:
     {
       ast_t* element = pattern_unwrap_seq(pattern);
 
       if(element != pattern)
-        return check_capture_tuple_layout(opt, element, type, match_expr);
+        return check_capture_tuple_layout(opt, element, type, match_expr,
+          report);
 
       break;
     }
@@ -4170,7 +4182,7 @@ static bool check_capture_tuple_layout(pass_opt_t* opt, ast_t* pattern,
       while(pattern_child != NULL)
       {
         if(!check_capture_tuple_layout(opt, pattern_child, type_child,
-          match_expr))
+          match_expr, report))
           ok = false;
 
         pattern_child = ast_sibling(pattern_child);
@@ -4189,7 +4201,8 @@ static bool check_capture_tuple_layout(pass_opt_t* opt, ast_t* pattern,
   if(param_type == NULL)
     return true;
 
-  bool r = check_tuple_binding(opt, pattern, param_type, type, match_expr);
+  bool r = check_tuple_binding(opt, pattern, param_type, type, match_expr,
+    report);
   ast_free_unattached(param_type);
   return r;
 }
@@ -4197,6 +4210,32 @@ static bool check_capture_tuple_layout(pass_opt_t* opt, ast_t* pattern,
 static bool check_noalloc_value_pattern(ast_t* pattern, void* arg)
 {
   return check_noalloc_eq((pass_opt_t*)arg, pattern);
+}
+
+// Checks the type of a match operand against the type of a pattern, or for an
+// `as`, against the type it converts to.
+static matchtype_t check_operand(pass_opt_t* opt, ast_t* match_type,
+  ast_t* pattern_type, bool is_as, errorframe_t* errorf)
+{
+  return is_as ? is_matchtype(match_type, pattern_type, errorf, opt) :
+    is_matchtype_with_consumed_pattern(match_type, pattern_type, errorf, opt);
+}
+
+// Whether `pattern` accepts the operand `match_expr` if it's consumed.
+static bool accepts_consumed_operand(pass_opt_t* opt, ast_t* pattern,
+  ast_t* pattern_type, ast_t* match_expr, bool is_as)
+{
+  ast_t* consumed = consumed_value_type(opt, match_expr, NULL);
+
+  if(consumed == NULL)
+    return false;
+
+  bool ok = (check_operand(opt, consumed, pattern_type, is_as, NULL) ==
+    MATCHTYPE_ACCEPT) && (capture_soundness_cap(opt, pattern, pattern_type,
+    consumed, NULL, is_as, false, false) == CAPCHECK_PASS) &&
+    check_capture_tuple_layout(opt, pattern, consumed, match_expr, false);
+  ast_free_unattached(consumed);
+  return ok;
 }
 
 bool expr_case(pass_opt_t* opt, ast_t* ast)
@@ -4253,9 +4292,8 @@ bool expr_case(pass_opt_t* opt, ast_t* ast)
     opt->strtab);
 
   errorframe_t info = NULL;
-  matchtype_t match_res = is_as ?
-    is_matchtype(match_type, pattern_type, &info, opt) :
-    is_matchtype_with_consumed_pattern(match_type, pattern_type, &info, opt);
+  matchtype_t match_res = check_operand(opt, match_type, pattern_type, is_as,
+    &info);
 
   switch(match_res)
   {
@@ -4264,7 +4302,8 @@ bool expr_case(pass_opt_t* opt, ast_t* ast)
         match_expr, is_as, true, false) != CAPCHECK_PASS)
         ok = false;
 
-      if(!check_capture_tuple_layout(opt, pattern, match_type, match_expr))
+      if(!check_capture_tuple_layout(opt, pattern, match_type, match_expr,
+        true))
         ok = false;
 
       break;
@@ -4300,6 +4339,11 @@ bool expr_case(pass_opt_t* opt, ast_t* ast)
         ast_print_type(match_type, opt->strtab));
       ast_error_frame(&frame, pattern, "pattern type: %s",
         ast_print_type(pattern_type, opt->strtab));
+
+      if(accepts_consumed_operand(opt, pattern, pattern_type, match_expr,
+        is_as))
+        ast_error_frame(&info, match_expr, EPHEMERAL_CAP_HINT);
+
       add_maybe_consumed_notes(opt, &frame, &info, match_expr);
       errorframe_append(&frame, &info);
       ast_error_frame(&frame, match_expr,

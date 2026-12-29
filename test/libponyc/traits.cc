@@ -3,6 +3,7 @@
 
 #include <ast/ast.h>
 #include <pass/traits.h>
+#include <expr/control.h>
 #include <type/cap.h>
 #include <type/guard.h>
 #include <type/subtype.h>
@@ -16150,8 +16151,7 @@ TEST_F(TraitsTest, IntersectionThatIsNoSubtypeOfAnInterfaceGivesTheReasons)
      "  fun h(): U8\n",
      "iso",
      {"(G iso & H iso) is not a subtype of I ref^: iso is not a subcap of "
-      "ref^",
-      EPHEMERAL_CAP_HINT}}};
+      "ref^"}}};
 
   for(auto& c : cases)
   {
@@ -16168,7 +16168,7 @@ TEST_F(TraitsTest, IntersectionThatIsNoSubtypeOfAnInterfaceGivesTheReasons)
       "no element of (G " + cap + " & H " + cap + ") is a subtype of I ref^";
 
     const char* errs[] = {"right side must be a subtype of left side", NULL};
-    const char* frame[4] = {NULL, NULL, NULL, NULL};
+    const char* frame[5] = {NULL, NULL, NULL, NULL, NULL};
     size_t count = 0;
 
     while(c.reasons[count] != NULL)
@@ -16178,6 +16178,11 @@ TEST_F(TraitsTest, IntersectionThatIsNoSubtypeOfAnInterfaceGivesTheReasons)
     }
 
     frame[count] = last.c_str();
+
+    // A consumed `x` fits.
+    if(cap == "iso")
+      frame[count + 1] = EPHEMERAL_CAP_HINT;
+
     const char** frames[] = {frame, NULL};
     DO(test_expected_error_frames(src.c_str(), "expr", errs, frames));
   }

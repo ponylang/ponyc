@@ -1,7 +1,9 @@
 #include <gtest/gtest.h>
 #include <cstring>
+#include <map>
 #include <string>
 #include <vector>
+#include <pkg/package.h>
 #include <type/cap.h>
 #include <type/typealias.h>
 #include <type/viewpoint.h>
@@ -1686,7 +1688,6 @@ TEST_F(CapSafetyTest, ReceiverErrorHintForAddressof)
     "receiver type: Box iso",
     "target type: Box ref",
     "Box iso is not a subtype of Box ref",
-    "this would be possible if the subcap were more ephemeral",
     "this would be possible if the arguments and return value were all "
       "sendable",
     NULL
@@ -1806,7 +1807,6 @@ TEST_F(CapSafetyTest, InfixIsoFieldReceiverIsAliased)
     "receiver type: Item iso!",
     "target type: Item box^",
     "Item iso! is not a subtype of Item box^",
-    "this would be possible if the subcap were more ephemeral",
     "an infix operator aliases its receiver before evaluating the right operand",
     NULL
   };
@@ -2042,7 +2042,6 @@ TEST_F(CapSafetyTest, InfixObjectLiteralFieldIsAliased)
     "receiver type: Item iso!",
     "target type: Item box^",
     "Item iso! is not a subtype of Item box^",
-    "this would be possible if the subcap were more ephemeral",
     "an infix operator aliases its receiver before evaluating the right operand",
     NULL
   };
@@ -2112,7 +2111,6 @@ TEST_F(CapSafetyTest, InfixUnionKeepsEphemeralMemberAndAliasesNonEphemeral)
     "target type: (A box^ | B box^)",
     "B iso! is not a subtype of A box^",
     "B iso! is not a subtype of B box^",
-    "this would be possible if the subcap were more ephemeral",
     "B iso! is not a subtype of any element of (A box^ | B box^)",
     "not every element of (A iso^ | B iso!) is a subtype of (A box^ | B box^)",
     "an infix operator aliases its receiver before evaluating the right operand",
@@ -10013,4 +10011,440 @@ TEST_F(CapSafetyTest, TupleValidPatternsAndLastElementStillCompile)
     "    end";
 
   DO(test_compile(src, "ir"));
+}
+
+TEST_F(CapSafetyTest, SuggestsConsumeExactlyWhereItHelps)
+{
+  static const char* const values[] = {
+    "C iso", "C trn", "C ref", "(C iso | C val)", "(C val | C iso)",
+    "(C iso | None)", "(D iso | C iso)", "(C iso, U8)", "(C iso, C val)",
+    "((C iso, U8) | None)", "Gives iso", "Gives ref", "W[C iso] iso", "C iso!",
+    "A", "A!"};
+  static const char* const targets[] = {
+    "C iso", "C val", "T val", "(C iso | None)", "(C iso | D iso)",
+    "(C iso, U8)", "(C iso, C iso)", "GivesEph ref", "W[C iso] ref",
+    "W[C val] ref", "A"};
+  static const char* const uses[] = {
+    "let y: Target = $",
+    "let y: (U8, Target) = (U8(1), $)",
+    "let y: (Target, U8) = ($, U8(1))",
+    "let y: Array[Target] = [$]",
+    "let y: Target = recover $ end",
+    "let y: Target = if P.yes() then $ else return end",
+    "let y: Target = try P.part()?; $ else return then P.yes() end",
+    "let y: Target = with d = Disposable do $ end",
+    "let y: (U8, Target) = (U8(1), iftype A <: C iso then $ else return end)",
+    "P.take[Target]($)",
+    "match $ | let y: Target => None end",
+    "match ($, U8(1)) | (let y: Target, let z: U8) => None end"};
+
+  auto replace = [](std::string text, const char* from, const std::string& to)
+  {
+    for(size_t at = text.find(from); at != std::string::npos;
+      at = text.find(from, at + to.size()))
+      text.replace(at, strlen(from), to);
+
+    return text;
+  };
+
+  // The errors of a program with a method for each case. The key is the
+  // method's signature and the line that uses `operand`. The value is whether
+  // the error suggests a consume.
+  auto errors = [&](const char* operand)
+  {
+    std::string src =
+      "trait T\n"
+      "class C is T\n"
+      "class D\n"
+      "class Gives\n"
+      "  fun box g(): C iso => C\n"
+      "interface GivesEph\n"
+      "  fun box g(): C iso^\n"
+      "class W[Z]\n"
+      "class Disposable\n"
+      "  fun dispose() => None\n"
+      "primitive P\n"
+      "  fun yes(): Bool => true\n"
+      "  fun part() ? => error\n"
+      "  fun take[Z: Any #any](z: Z) => None\n";
+    size_t i = 0;
+
+    for(const char* target : targets)
+      src += "type T" + std::to_string(i++) + "[A: T iso] is " + target + "\n";
+
+    src += "class H[A: T iso]\n";
+    i = 0;
+
+    for(const char* use : uses)
+    {
+      for(size_t t = 0; t < (sizeof(targets) / sizeof(targets[0])); t++)
+      {
+        for(const char* value : values)
+        {
+          std::string body = replace(use, "Target",
+            "T" + std::to_string(t) + "[A]");
+          src += "  fun f" + std::to_string(i++) + "(x: " + value + ") =>\n"
+            "    " + replace(body, "$", operand) + "\n"
+            "    None\n";
+        }
+      }
+    }
+
+    TearDown();
+    SetUp();
+    add_module("builtin", default_builtin());
+    add_module("prog", src.c_str());
+    EXPECT_TRUE(limit_passes(&opt, "expr"));
+    program = program_load(stringtab(opt.strtab, "prog"), &opt);
+    std::map<std::string, bool> found;
+    std::vector<size_t> starts(1, 0);
+
+    for(size_t at = src.find('\n'); at != std::string::npos;
+      at = src.find('\n', at + 1))
+      starts.push_back(at + 1);
+
+    for(errormsg_t* e = errors_get_first(opt.check.errors); e != NULL;
+      e = e->next)
+    {
+      // The line before has the type of `x`.
+      size_t before = starts[e->line - 2];
+      std::string where = src.substr(before, starts[e->line] - 1 - before);
+      bool& hint = found[replace(where, operand, "x")];
+
+      for(errormsg_t* f = e->frame; f != NULL; f = f->frame)
+        hint = hint || (strstr(f->msg, "Perhaps you meant to consume") != NULL);
+    }
+
+    return found;
+  };
+
+  std::map<std::string, bool> consumed = errors("(consume x)");
+  std::map<std::string, bool> plain = errors("x");
+  size_t suggested = 0;
+
+  for(const auto& e : plain)
+  {
+    SCOPED_TRACE(e.first);
+    EXPECT_EQ(consumed.count(e.first) == 0, e.second);
+    suggested += e.second;
+  }
+
+  EXPECT_LT((size_t)50, suggested);
+  EXPECT_LT((size_t)50, plain.size() - suggested);
+}
+
+TEST_F(CapSafetyTest, SuggestsConsumeOnlyForAValueThatCanBeConsumed)
+{
+  // `var` is what `$` stands for: a variable, a field or `this`. It's NULL if
+  // the method has none of them that the value comes from.
+  struct { const char* var; const char* method; } cases[] = {
+    // The result of a call.
+    {NULL, "fun f() => let y: C iso = P.give()"},
+
+    // A field. Only an assignment to it can also consume it.
+    {NULL, "fun ref f() => let y: C iso = held"},
+    {NULL, "fun ref f() => let y: C iso = field"},
+    {"other", "fun ref f() => field = P.keep($)"},
+    {"field", "fun ref f() => field = P.keep($)"},
+    {"field", "fun ref f() => (field, let n: U8) = (P.keep($), 1)"},
+    {"field", "fun ref f() => (let n: U8, field) = (1, P.keep($))"},
+    {"field", "fun ref f() => field = with d = Eats(P.keep($)) do C end"},
+    {"field", "fun ref f() => P.holder($).other = C"},
+    {"field", "fun ref f() => (field, P.holder($).other) = (C, C)"},
+    {"a.field", "fun f(a: H, b: H) => a.field = P.keep($)"},
+    {"b.field", "fun f(a: H, b: H) => a.field = P.keep($)"},
+    {"a.sub.c", "fun f(a: H, b: H) => a.sub.c = P.keep($)"},
+    {"b.sub.c", "fun f(a: H, b: H) => a.sub.c = P.keep($)"},
+    {"x", "fun ref f(x: C iso) => field = $"},
+
+    // A field of an object literal follows the same rule as other fields.
+    {"a", "fun f() =>\n"
+      "    object\n"
+      "      let a: C iso = C\n"
+      "      let b: C iso = $\n"
+      "    end"},
+    {"a", "fun f() =>\n"
+      "    object\n"
+      "      var a: C iso = C\n"
+      "      let b: C iso = P.keep($)\n"
+      "    end"},
+    {"a", "fun f() =>\n"
+      "    object\n"
+      "      var a: C iso = C\n"
+      "      let b: C iso = (a = P.keep($); C)\n"
+      "    end"},
+
+    // The value of a branch. A new `R` is a ref, but it can recover to an
+    // iso or a val.
+    {"x", "fun f(x: C iso) => let y: C iso = if P.yes() then $ else C end"},
+    {"x", "fun f(x: C iso) =>\n"
+      "    let y: C iso = if P.yes() then $ else P.give() end"},
+    {"x", "fun f(x: C iso) =>\n"
+      "    let y: C iso = if P.yes() then if P.yes() then $ else C end else C "
+      "end"},
+    {"x", "fun f(x: R iso) => let y: R iso = if P.yes() then $ else R end"},
+    {"x", "fun f(x: C iso, n: U8) =>\n"
+      "    let y: C iso = match n | 1 => $ else C end"},
+    {"a", "fun f() =>\n"
+      "    let y: C iso =\n"
+      "      while true do let a: C iso = C; break $ else C end"},
+    {"x", "fun f(x: C iso) => P.keep(try P.part()?; $ else C end)"},
+    {"x", "fun f(x: R trn) => let y: R val = if P.yes() then $ else R end"},
+    {"x", "fun f(x: R iso) => P.take_r(if P.yes() then $ else R end)"},
+    {"x", "fun f(x: R iso) => [as R iso: if P.yes() then $ else R end]"},
+    {"x", "fun f(x: R iso) =>\n"
+      "    let y: (U8, R iso) = (U8(1), if P.yes() then $ else R end)"},
+    {"x", "fun f[X: (C | D)](x: C iso) =>\n"
+      "    let y: C iso = iftype X <: C then $ else C end"},
+    {"x", "fun f[X: (C | D)](x: R iso) =>\n"
+      "    let y: R iso =\n"
+      "      if P.yes() then iftype X <: C then $ else R end else R end"},
+    {"x", "fun f[X: (C | D)](x: C iso) =>\n"
+      "    P.keep(iftype X <: C then $ else C end)"},
+    {"x", "fun f[X: (C | D)](x: C iso) =>\n"
+      "    @one(iftype X <: C then $ else C end)"},
+
+    // The result of a method, a returned value and a default argument.
+    {"this", "fun iso f(): H iso^ => $"},
+    {"this", "fun ref f(): H iso^ => $"},
+    {"this", "fun iso f(): H iso^ => try P.part()?; $ else H then None end"},
+    {"this", "fun iso f(): H iso^ => if P.yes() then return $ end; H"},
+    {"a", "fun f(x: C iso = (let a: C iso = C; $)) => None"},
+
+    // A receiver.
+    {"x", "fun f(x: C iso) => $.eat()"},
+    {"x", "fun f(x: C iso) => $ + 1"},
+    {"x", "fun f(x: (C iso | D iso)) => $.eat()"},
+    {"x", "fun f(x: (C iso | D val)) => $.eat()"},
+    {"x", "fun f[X: (C | D)](x: C iso) =>\n"
+      "    (iftype X <: C then $ else C end).eat()"},
+
+    // The operand of a literal, and a pattern with an eq.
+    {"x", "fun f(x: (F64 iso | F64 val)) => 3 + $"},
+    {"x", "fun f(x: E iso, z: E iso) => match z | $ => None end"},
+    {"x", "fun f(x: E iso, z: E iso) =>\n"
+      "    match (z, U8(1)) | ($, let n: U8) => None end"},
+    {"x", "fun f[X: (C | D)](x: E iso, z: E iso) =>\n"
+      "    match z | (iftype X <: C then $ else E end) => None end"},
+
+    // A method chain gives its receiver.
+    {"x", "fun f(x: C iso) => let y: C iso = $.>touch()"},
+    {"x", "fun f(x: C iso) => $.>touch().>look().eat()"},
+    {NULL, "fun ref f() => let y: C iso = field.>touch()"},
+
+    // A partial application holds an alias of its receiver, unless that is
+    // consumed, and uses an alias of its receiver and arguments.
+    {"x", "fun f(x: C iso) => let g = $~eat()"},
+    {"x", "fun f(x: C iso) => let g = $~look()"},
+    {"x", "fun f(x: C iso) => let g = $~touch()"},
+    {"x", "fun f(x: C trn) => let g = $~touch()"},
+    {"x", "fun f(x: C iso!) => let g = $~look()"},
+    {NULL, "fun ref f() => let g = field~look()"},
+    {"x", "fun f(x: C iso) => let g = P~two($)"},
+    {"x", "fun f(x: C iso) => let g = M2~take($)"},
+    {"x", "fun f(x: (C iso | C val)) => let g = M2~take($)"},
+
+    // Each member of the receiver has a different parameter type.
+    {"x", "fun f(m: (M1 | M2), x: C iso) => m.take($)"},
+    {"x", "fun f(m: (M1 | M2 | M3), x: C iso) => m.take($)"},
+    {"x", "fun f(m: (N1 | N2), x: R iso) =>\n"
+      "    m.take(if P.yes() then $ else R end)"},
+
+    // `x` has a narrowed type.
+    {"y", "fun f[X: Any val](x: X, y: C iso) =>\n"
+      "    iftype X <: C val then let z: (C val, C iso) = (x, $) end"},
+    {"x", "fun f[X: Any iso](x: X) =>\n"
+      "    iftype X <: C iso then\n"
+      "      let y: C iso = try P.part()?; $ else return then None end\n"
+      "    end"},
+    {"x", "fun f[X: Any iso](x: X) =>\n"
+      "    P.keep(iftype X <: C iso then $ else return end)"},
+    {"x", "fun f[X: Any iso](x: X) =>\n"
+      "    P~keep(iftype X <: C iso then $ else return end)"},
+    {"x", "fun f[X: Any trn](m: (M2 | M3), x: X) =>\n"
+      "    m.take(iftype X <: C trn then $ else return end)"},
+
+    // Code runs after `x`, which makes it an alias. The member that is
+    // declared with a ! is an alias if `x` is consumed too.
+    {"x", "fun f(x: (C iso | D iso!)) =>\n"
+      "    let y: (C iso | D iso) =\n"
+      "      try P.part()?; $ else return then None end"},
+    {"x", "fun f(x: (C iso | D iso)) =>\n"
+      "    let y: (C iso | D iso) =\n"
+      "      try P.part()?; $ else return then None end"},
+    {"x", "fun f[X: C iso, Y: D iso](x: (X | Y!)) =>\n"
+      "    let y: (X | Y) = try P.part()?; $ else return then None end"},
+    {"x", "fun f(x: (C iso | D iso!)) =>\n"
+      "    match (try P.part()?; $ else return then None end)\n"
+      "    | let c: C iso => None\n"
+      "    | let d: D iso => None\n"
+      "    end"},
+
+    // The parameter's type depends on the iftype, so the partial application
+    // stores the argument with that type.
+    {"x", "fun f[X: Any val](x: C trn) =>\n"
+      "    iftype X <: C val then G[(C val | X)]~take($) end"},
+    {"x", "fun f[X: Any iso](x: X) =>\n"
+      "    iftype X <: C iso then G[X]~take($) end"},
+
+    // An FFI call and a bare method. The union that `@two` or
+    // `@three` takes can't be consumed, so they get an alias of the argument.
+    {"x", "fun f(x: C iso) => @one($)"},
+    {"x", "fun f(x: C iso) => @two($)"},
+    {"x", "fun f(x: D iso) => @three($)"},
+    {"x", "fun f(x: C iso) => @one(if P.yes() then $ else C end)"},
+    {"x", "fun f(x: Pointer[U8] iso) => P.bare($)"},
+
+    // The receiver of `addressof` can't be ephemeral.
+    {"x", "fun f(x: C iso) => @any(addressof $.nonsendable)"},
+
+    // The layout of the tuple is wrong too.
+    {"x", "fun f(x: ((C iso | D iso), U8)) =>\n"
+      "    match $ | let y: ((C iso, U8) | (D iso, U8)) => None end"},
+
+    {"x", "fun f(x: (C iso | None)): C iso^ ? => $ as C iso^"},
+    {"x", "fun f(x: (C iso | C val | None)): C iso^ ? => $ as C iso^"},
+    {"x", "fun f(x: C iso, y: C iso = C) => let z: (C iso, C iso) = ($, C)"}};
+
+  size_t suggested = 0;
+
+  for(auto& c : cases)
+  {
+    SCOPED_TRACE(c.method);
+
+    auto compiles = [&](const char* operand, const char* pass)
+    {
+      std::string method(c.method);
+
+      if(c.var != NULL)
+        method.replace(method.find('$'), 1, operand);
+
+      std::string src =
+        "use @one[None](x: C iso)\n"
+        "use @two[None](x: (C iso^ | D ref))\n"
+        "use @three[None](x: (C iso^ | D iso))\n"
+        "use @any[None](...)\n"
+        "class iso C\n"
+        "  new iso create() => None\n"
+        "  fun iso eat(): None => None\n"
+        "  fun box look(): None => None\n"
+        "  fun ref touch(): None => None\n"
+        "  fun ref nonsendable(r: R ref): None => None\n"
+        "  fun iso add(n: U8): None => None\n"
+        "class iso D\n"
+        "  new iso create() => None\n"
+        "  fun iso eat(): None => None\n"
+        "class R\n"
+        "  new ref create() => None\n"
+        "class E\n"
+        "  fun iso eq(that: E tag): Bool => true\n"
+        "class Sub\n"
+        "  var c: C iso = C\n"
+        "class Eats\n"
+        "  new create(c: C iso) => None\n"
+        "  fun dispose() => None\n"
+        "primitive P\n"
+        "  fun yes(): Bool => true\n"
+        "  fun part() ? => error\n"
+        "  fun take_r(r: R iso): None => None\n"
+        "  fun holder(c: C iso): H => H\n"
+        "  fun @bare(p: Pointer[None] iso) => None\n"
+        "  fun give(): C iso => C\n"
+        "  fun keep(c: C iso): C iso^ => consume c\n"
+        "  fun two(c: C iso, n: U8): None => None\n"
+        "primitive G[X: Any #any]\n"
+        "  fun take(x: X): None => None\n"
+        "primitive M1\n"
+        "  fun take(c: C ref): None => None\n"
+        "primitive M2\n"
+        "  fun take(c: C val): None => None\n"
+        "primitive N1\n"
+        "  fun take(r: R ref): None => None\n"
+        "primitive N2\n"
+        "  fun take(r: R val): None => None\n"
+        "primitive M3\n"
+        "  fun take(c: D iso): None => None\n"
+        "class H\n"
+        "  let held: C iso = C\n"
+        "  var field: C iso = C\n"
+        "  var other: C iso = C\n"
+        "  embed sub: Sub = Sub\n"
+        "  new iso create() => None\n"
+        "  " + method + "\n";
+
+      TearDown();
+      SetUp();
+      add_module("builtin", default_builtin());
+      add_module("prog", src.c_str());
+      EXPECT_TRUE(limit_passes(&opt, pass));
+      program = program_load(stringtab(opt.strtab, "prog"), &opt);
+      return program != NULL;
+    };
+
+    bool helps = (c.var != NULL) &&
+      compiles((std::string("(consume ") + c.var + ")").c_str(), "verify");
+    EXPECT_FALSE(compiles(c.var, "expr"));
+    size_t hints = 0;
+
+    for(errormsg_t* e = errors_get_first(opt.check.errors); e != NULL;
+      e = e->next)
+    {
+      for(errormsg_t* f = e->frame; f != NULL; f = f->frame)
+        hints += strstr(f->msg, "Perhaps you meant to consume") != NULL;
+    }
+
+    EXPECT_EQ((size_t)(helps ? 1 : 0), hints);
+    suggested += hints;
+  }
+
+  EXPECT_EQ((size_t)51, suggested);
+}
+
+TEST_F(CapSafetyTest, PartialApplicationSuggestsConsumeAtTheReceiver)
+{
+  const char* src =
+    "class C\n"
+    "  fun box look() => None\n"
+    "primitive P\n"
+    "  fun f(x: C iso) => let g = x~look()";
+
+  const char* errs[] = {"receiver type is not a subtype of target type", NULL};
+  DO(test_expected_errors(src, "expr", errs));
+
+  size_t hints = 0;
+
+  for(errormsg_t* f = errors_get_first(opt.check.errors)->frame; f != NULL;
+    f = f->frame)
+  {
+    if(strstr(f->msg, "Perhaps you meant to consume") == NULL)
+      continue;
+
+    hints++;
+    EXPECT_EQ((size_t)4, f->line);
+    EXPECT_EQ((size_t)30, f->pos);
+  }
+
+  EXPECT_EQ((size_t)1, hints);
+}
+
+TEST_F(CapSafetyTest, MethodChainOnANarrowedVariable)
+{
+  // Each `x` has `look` only in the iftype.
+  const char* src =
+    "trait T\n"
+    "  fun box look() => None\n"
+    "primitive P\n"
+    "  fun by_val[A: Any val](x: A) =>\n"
+    "    iftype A <: T val then x.>look()~look() end\n"
+    "  fun by_ref[A: Any ref](x: A) =>\n"
+    "    iftype A <: T ref then x.>look()~look() end\n"
+    "  fun by_box[A: Any box](x: A) =>\n"
+    "    iftype A <: T box then x.>look()~look() end\n"
+    "  fun by_read[A: Any #read](x: A) =>\n"
+    "    iftype A <: T box then x.>look()~look() end\n"
+    "  fun local[A: Any val](x: A) =>\n"
+    "    let y = x\n"
+    "    iftype A <: T val then y.>look()~look() end";
+
+  TEST_COMPILE(src);
 }

@@ -4293,22 +4293,6 @@ static matchtype_t is_typeparam_match_typeparam(ast_t* operand, ast_t* pattern,
               cap_print(fail.k.eph), cap_print(fail.sub_cap),
               cap_print(fail.sub_eph),
               cap_print(fail.super_cap), cap_print(fail.super_eph));
-
-            ast_t* consumed = consume_type(operand, TK_NONE, true, NULL, opt);
-
-            if(consumed != NULL)
-            {
-              cap_series_failure_t ignore;
-
-              if(cap_series_compare(consumed, pattern, is_cap_sub_cap_bound,
-                &ignore) || cap_series_compare_permitted(consumed, pattern,
-                is_cap_sub_cap_bound, &ignore))
-                ast_error_frame(errorf, type_cap_pos(operand),
-                  EPHEMERAL_CAP_HINT);
-
-              if(consumed != operand)
-                ast_free_unattached(consumed);
-            }
           }
 
           return r;
@@ -4327,10 +4311,6 @@ static matchtype_t is_typeparam_match_typeparam(ast_t* operand, ast_t* pattern,
         ast_print_type(operand, opt->strtab), ast_print_type(pattern, opt->strtab),
         cap_print(o_cap), cap_print(o_eph), cap_print(p_cap),
         cap_print(p_eph));
-
-      if((o_eph != TK_ALIASED) &&
-        is_cap_sub_cap_bound(o_cap, TK_EPHEMERAL, p_cap, p_eph))
-        ast_error_frame(errorf, type_cap_pos(operand), EPHEMERAL_CAP_HINT);
     } else if(report_reject) {
       ast_error_frame(errorf, pattern,
         "%s cannot match %s: they are different type parameters",
@@ -4409,8 +4389,8 @@ static matchtype_t eval_reified_pair(ast_t* r_operand, ast_t* r_pattern,
             first_pat = pat_child;
           }
 
-          // Prefer reporting a split that consuming doesn't fix so we don't
-          // suggest `consume` when another instantiation still fails.
+          // Prefer to report a split that consuming doesn't fix. If there is
+          // one, a consume can't fix the match.
           ast_t* consumed = consume_type(op_child, TK_NONE, true, NULL, opt);
           bool consumed_fails = (consumed == NULL) ||
             (match_quiet(consumed, pat_child, opt) != MATCHTYPE_ACCEPT);
@@ -4887,10 +4867,6 @@ static matchtype_t check_nominal_cap(ast_t* operand, ast_t* pattern,
       ast_print_type(pattern, opt->strtab),
       cap_print(o_cap), cap_print(o_eph),
       cap_print(p_cap), cap_print(p_eph));
-
-    if((o_eph != TK_ALIASED) &&
-      is_cap_sub_cap(o_cap, TK_EPHEMERAL, p_cap, p_eph))
-      ast_error_frame(errorf, type_cap_pos(operand), EPHEMERAL_CAP_HINT);
   }
 
   return MATCHTYPE_DENY_CAP;

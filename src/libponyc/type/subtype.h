@@ -53,12 +53,6 @@ PONY_EXTERN_C_BEGIN
 // interfaces that ends at such a stop takes twice as long for each interface.
 #define SUBTYPE_SECOND_COMPARISONS 8
 
-// The note that a capability check adds when the value would fit if it were
-// ephemeral.
-#define EPHEMERAL_CAP_HINT \
-  "this would be possible if the subcap were more ephemeral. " \
-  "Perhaps you meant to consume this variable"
-
 bool is_literal(ast_t* type, const char* name);
 
 bool is_sub_cap_and_ephemeral(ast_t* sub, ast_t* super);

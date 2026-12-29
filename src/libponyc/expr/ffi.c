@@ -320,6 +320,20 @@ static bool declared_ffi(pass_opt_t* opt, ast_t* call, ast_t* decl)
                       ast_print_type(target, opt->strtab));
       final_tag_note(opt, &frame, arg);
       addressof_this_note(opt, &frame, arg, a_type, target);
+
+      // The check of an iftype adds the note to its branches.
+      ast_t* consumed = (iftype_of_value(arg) == NULL) ?
+        consumed_value_type(opt, arg, NULL) : NULL;
+      ast_t* passed = ((consumed != NULL) && !consumed_target) ?
+        alias(consumed, opt) : consumed;
+
+      if((passed != NULL) && is_subtype(passed, target, NULL, opt))
+        ast_error_frame(&info, arg, EPHEMERAL_CAP_HINT);
+
+      if(passed != consumed)
+        ast_free_unattached(passed);
+
+      ast_free_unattached(consumed);
       add_maybe_consumed_notes(opt, &frame, &info, arg);
       errorframe_append(&frame, &info);
       errorframe_report(&frame, opt->check.errors);
