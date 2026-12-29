@@ -8635,7 +8635,10 @@ TEST_F(BadPonyTest, WriteFieldAdviceDependsOnTheValue)
     {"box", "b_trn.r = r_ref", false},
     {"val", "b_iso.v = r_val", true},
     {"val", "b_iso.r = r_ref", false},
-    {"box", "b_ref.r = r_ref", true}
+    {"box", "b_ref.r = r_ref", true},
+    {"box", "g_trn.a = iftype A <: R tag then r_ref else None end", true},
+    {"box", "g_trn.a = iftype A <: R ref then r_ref else None end", false},
+    {"box", "b_trn.m = iftype A <: U8 then r_ref else r_tag end", false}
   };
 
   for(auto& test : cases)
@@ -8647,13 +8650,19 @@ TEST_F(BadPonyTest, WriteFieldAdviceDependsOnTheValue)
       "  var r: (R ref | R val) = R\n"
       "  var t: R tag = R\n"
       "  var v: R val = recover val R end\n"
+      "  var m: (R tag | String ref) = R\n"
       "  new create() => None\n"
-      "class T\n"
+      "class G[A: Any #any]\n"
+      "  var a: (A | None) = None\n"
+      "  new create() => None\n"
+      "class T[A: Any #any]\n"
+      "  var g_trn: G[A] trn = recover trn G[A] end\n"
       "  var b_ref: B ref = B\n"
       "  var b_trn: B trn = recover trn B end\n"
       "  var b_iso: B iso = recover iso B end\n"
       "  fun ";
-    std::string body = std::string(" f(r_ref: R ref, r_val: R val) => ") +
+    std::string body =
+      std::string(" f(r_ref: R ref, r_val: R val, r_tag: R tag) => ") +
       test.write + "\n";
     SCOPED_TRACE(std::string(test.cap) + body);
 

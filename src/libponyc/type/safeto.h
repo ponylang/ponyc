@@ -8,14 +8,20 @@
 
 PONY_EXTERN_C_BEGIN
 
-// Checks whether `type` is safe to move into or out of `ast`. For WRITE,
-// aliases `type` before checking; for EXTRACT, checks `type` directly.
-bool safe_to_move(ast_t* ast, ast_t* type, direction direction,
-  pass_opt_t* opt);
+// Checks whether `type` is safe to move into or out of `ast`, the left side of
+// an assignment. `declared` is the declared type of `ast` (without adaptation),
+// with the narrowings of the iftype branch that `type` comes from, if any.
+// For a tuple, it's the tuple of the declared types of its elements. For WRITE,
+// aliases `type` before checking; for EXTRACT, checks `type` directly. Only
+// `declared` counts if `type` is NULL, or if `ast` is a tuple and `type` can't
+// be destructured.
+bool safe_to_move(ast_t* ast, ast_t* declared, ast_t* type,
+  direction direction, pass_opt_t* opt);
 
 // Whether `type` is safe to move into or out of a field of type `field_type`
 // (without adaptation) through a receiver of type `receiver_type`. For WRITE,
-// aliases `type` before checking; for EXTRACT, checks `type` directly.
+// aliases `type` before checking; for EXTRACT, checks `type` directly. Only
+// `field_type` counts if `type` is NULL.
 bool safe_to_move_field(ast_t* receiver_type, ast_t* field_type, ast_t* type,
   direction direction, pass_opt_t* opt);
 bool safe_to_mutate(ast_t* ast);

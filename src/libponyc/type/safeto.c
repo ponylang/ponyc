@@ -156,12 +156,13 @@ bool safe_to_move_field(ast_t* receiver_type, ast_t* field_type, ast_t* type,
   if(cap == TK_NONE)
     return false;
 
-  ast_t* value = fold_as_value(type, opt);
+  ast_t* value = (type != NULL) ? fold_as_value(type, opt) : NULL;
   ast_t* field_value = fold_as_value(field_type, opt);
 
   // If the field type (without adaptation) is safe, then it's ok as well. So
   // iso.tag = ref should be allowed.
-  bool ok = safe_field_move(cap, value, direction, direction == WRITE, opt) ||
+  bool ok = ((value != NULL) &&
+    safe_field_move(cap, value, direction, direction == WRITE, opt)) ||
     safe_field_move(cap, field_value, direction, false, opt);
 
   if(value != type)
@@ -173,7 +174,8 @@ bool safe_to_move_field(ast_t* receiver_type, ast_t* field_type, ast_t* type,
   return ok;
 }
 
-bool safe_to_move(ast_t* ast, ast_t* type, direction direction, pass_opt_t* opt)
+bool safe_to_move(ast_t* ast, ast_t* declared, ast_t* type,
+  direction direction, pass_opt_t* opt)
 {
   switch(ast_id(ast))
   {
@@ -193,23 +195,28 @@ bool safe_to_move(ast_t* ast, ast_t* type, direction direction, pass_opt_t* opt)
     {
       // If the ast is x.f, we need the type of x, which will be a nominal
       // type or an arrow type, since we were able to lookup a field on it.
-      AST_GET_CHILDREN(ast, left, right);
-      ast_t* l_type = ast_type(left);
-
-      return safe_to_move_field(l_type, ast_type(right), type, direction, opt);
+      return safe_to_move_field(ast_type(ast_child(ast)), declared, type,
+        direction, opt);
     }
 
     case TK_TUPLE:
     {
       size_t arity = ast_childcount(ast);
-      pony_assert(type_destructure_check(type, arity) == TK_TUPLETYPE);
+      pony_assert(ast_id(declared) == TK_TUPLETYPE);
+      ast_t* child_declared = ast_child(declared);
+      // An intersection of tuples has an error already and doesn't destructure.
+      bool destructures = (type != NULL) &&
+        (type_destructure_check(type, arity) == TK_TUPLETYPE);
       size_t i = 0;
 
       for(ast_t* child = ast_child(ast); child != NULL;
         child = ast_sibling(child), i++)
       {
-        ast_t* elem_type = type_destructure_elem(opt, type, i);
-        bool ok = safe_to_move(child, elem_type, direction, opt);
+        ast_t* elem_type = destructures ?
+          type_destructure_elem(opt, type, i) : NULL;
+        bool ok = safe_to_move(child, child_declared, elem_type, direction,
+          opt);
+        child_declared = ast_sibling(child_declared);
         ast_free_unattached(elem_type);
 
         if(!ok)
@@ -224,7 +231,7 @@ bool safe_to_move(ast_t* ast, ast_t* type, direction direction, pass_opt_t* opt)
       // Occurs when there is a tuple on the left. Each child of the tuple will
       // be a sequence, but only sequences with a single writeable child are
       // valid. Other types won't appear here.
-      return safe_to_move(ast_child(ast), type, direction, opt);
+      return safe_to_move(ast_child(ast), declared, type, direction, opt);
     }
 
     default: {}

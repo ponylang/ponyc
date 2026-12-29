@@ -1921,7 +1921,7 @@ static bool args_type_safe(pass_opt_t* opt, ast_t* positional,
       continue;
 
     if(is_typecheck_error(ast_type(arg)) ||
-      !value_type_safe(opt, arg, ast_type(arg), false, check, context))
+      !value_type_safe(opt, arg, ast_type(arg), NULL, check, context))
       return false;
   }
 
@@ -1938,28 +1938,33 @@ static bool args_type_safe(pass_opt_t* opt, ast_t* positional,
 
     if((all || arg_has_own_type(opt, arg)) &&
       (is_typecheck_error(ast_type(arg)) ||
-      !value_type_safe(opt, arg, ast_type(arg), false, check, context)))
+      !value_type_safe(opt, arg, ast_type(arg), NULL, check, context)))
       return false;
   }
 
   return true;
 }
 
-static bool safe_to_write_receiver(ast_t* receiver_type, ast_t* type,
-  pass_opt_t* opt)
+static bool safe_to_write_receiver(ast_t* receiver_type, ast_t* target,
+  ast_t* type, pass_opt_t* opt)
 {
+  (void)target;
   return safe_to_autorecover(receiver_type, type, WRITE, true, opt);
 }
 
-static bool safe_to_write_iso(ast_t* context, ast_t* type, pass_opt_t* opt)
+static bool safe_to_write_iso(ast_t* context, ast_t* target, ast_t* type,
+  pass_opt_t* opt)
 {
   (void)context;
+  (void)target;
   return safe_to_write_cap(TK_ISO, type, opt);
 }
 
-static bool safe_to_write_trn(ast_t* context, ast_t* type, pass_opt_t* opt)
+static bool safe_to_write_trn(ast_t* context, ast_t* target, ast_t* type,
+  pass_opt_t* opt)
 {
   (void)context;
+  (void)target;
   return safe_to_write_cap(TK_TRN, type, opt);
 }
 
@@ -1997,7 +2002,7 @@ static bool arg_safe_to_autorecover(ast_t* dest_type, ast_t* arg,
     return tuple_elem_type_safe(opt, arg, ast_type(arg),
       safe_to_write_receiver, dest_type);
 
-  return value_type_safe(opt, arg, ast_type(arg), false,
+  return value_type_safe(opt, arg, ast_type(arg), NULL,
     safe_to_write_receiver, dest_type);
 }
 
@@ -3006,9 +3011,11 @@ bool receiver_stays_unaliased(pass_opt_t* opt, ast_t* receiver,
     target_def);
 }
 
-static bool is_sendable(ast_t* context, ast_t* type, pass_opt_t* opt)
+static bool is_sendable(ast_t* context, ast_t* target, ast_t* type,
+  pass_opt_t* opt)
 {
   (void)context;
+  (void)target;
   return sendable(type, opt);
 }
 
@@ -6587,7 +6594,7 @@ static bool receiver_has_own_type(pass_opt_t* opt, ast_t* expr)
 // antecedent_type (pass/expr.c) can't be here, except a control-flow
 // expression. Its type can depend on the parameter (control_value_type_ok,
 // control_retype_to_fit), but args_type_safe checks the type that its branches
-// form without the parameter (newref_recovered = false). With any other
+// form without the parameter (value_type_safe without a target). With any other
 // expression whose type depends on the parameter, a named argument can go to
 // the wrong parameter without an error.
 static bool has_own_type(pass_opt_t* opt, ast_t* expr)
