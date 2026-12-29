@@ -3,6 +3,7 @@
 
 #include <type/guard.h>
 #include <type/isect.h>
+#include <type/reify.h>
 #include <type/typealias.h>
 
 #include "util.h"
@@ -90,11 +91,19 @@ TEST_F(IsectTest, CapabilitiesDifferBehindADefaultTypeArgument)
     INVALID(src.c_str(), c.err);
   }
 
-  // An iso^ isn't an #any.
-  INVALID(DEFS MODIFIERS("Any #any")
-    "class User\n"
-    "  fun f(x: Consumed[Id[(T1 iso & T2 ref)]^]) => None\n" MAIN,
-    "type argument is outside its constraint");
+  // An iso^ isn't an #any, and the default type argument's intersection also
+  // has mismatched capabilities.
+  {
+    TearDown();
+    SetUp();
+    const char* errs[] = {
+      "type argument is outside its constraint",
+      CAPS("T1 iso^", "T2 ref^"), NULL};
+    DO(test_expected_errors(DEFS MODIFIERS("Any #any")
+      "class User\n"
+      "  fun f(x: Consumed[Id[(T1 iso & T2 ref)]^]) => None\n" MAIN,
+      "verify", errs));
+  }
 
   // The right side of a condition is a tuple behind the alias.
   INVALID(DEFS MODIFIERS("Any #any*")
@@ -406,7 +415,7 @@ TEST_F(IsectTest, AliasTypeArgument)
     KIND("C ref", "a class"));
   INVALID(ALIASES
     "class X\n  fun f(x: View[(T1 ref & C box)]) => None\n" MAIN,
-    KIND("C val", "a class"));
+    KIND("C box", "a class"));
   INVALID(ALIASES "class X[A: Id[G[(T1 ref & C ref)]] ref]\n" MAIN,
     KIND("C ref", "a class"));
 }
@@ -1829,17 +1838,12 @@ TEST_F(IsectTest, RecursiveAliasWithAUnionThatTheViewpointFolds)
   // Both members are the same union, and the viewpoint doesn't make it one
   // type.
   INVALID(FOLDED("val->Both[E, E]"),
-    KIND("(I1 iso | AlsoI1 ref)", "a union type"));
+    KIND("(I1 val | AlsoI1 val)", "a union type"));
   INVALID(FOLDED("this->Both[U[U8], U[U8]]"),
-    KIND("(J[U8 val] iso | J[U8 val] ref)", "a union type"));
+    KIND("(this->J[U8 val] iso | this->J[U8 val] ref)", "a union type"));
 
-  // One error after the viewpoint, and one before it.
-  TearDown();
-  SetUp();
-  const char* errs[] = {KIND("(I1 val | AlsoI1 val)", "a union type"),
-    KIND("(I1 iso | AlsoI1 ref)", "a union type"), NULL};
-  DO(test_expected_errors(FOLDED("Array[val->(Both[E, E] | N)]"), "verify",
-    errs));
+  INVALID(FOLDED("Array[val->(Both[E, E] | N)]"),
+    KIND("(I1 val | AlsoI1 val)", "a union type"));
 #undef FOLDED
 }
 
@@ -1851,10 +1855,7 @@ TEST_F(IsectTest, RecursiveAliasWithAClassInTheIntersection)
     "class X\n"
     "  fun f(x: Array[val->R]) => None\n" MAIN;
 
-  // One for the definition and two for the use.
-  const char* errs[] = {KIND("K val", "a class"), KIND("K val", "a class"),
-    KIND("K val", "a class"), NULL};
-  DO(test_expected_errors(src, "verify", errs));
+  INVALID(src, KIND("K val", "a class"));
 }
 
 #undef IN_KEPT_VIEWS
@@ -2191,7 +2192,7 @@ TEST_F(IsectTest, AliasLambdaGenericConstraintChain)
   "  fun f(x: R[K val, K val, " last "]) => None\n" MAIN
 
   VALID(MULTI_HOP("K val"));
-  INVALID(MULTI_HOP("K box"), CAPS("M2 box->I1 iso", "I2 val"));
+  INVALID(MULTI_HOP("K box"), CAPS("I1 tag", "I2 val"));
 #undef MULTI_HOP
 
   // Distinct capabilities on fresh method type parameters are not conflated.
@@ -2391,7 +2392,7 @@ TEST_F(IsectTest, AliasLambdaGenericConstraintChain)
     "    ((M->I1 iso & I2 val), Array[R2[Y, X, Array[G] val]])})\n"
     "class C\n"
     "  fun f(x: R2[K val, K box, U8]) => None\n" MAIN,
-    CAPS("M box->I1 iso", "I2 val"));
+    CAPS("I1 tag", "I2 val"));
 #undef PHANTOM_DEFS
 
   // In a primitive, unused alias type arguments inside `&` stay live because
@@ -2901,11 +2902,7 @@ TEST_F(IsectTest, AliasLambdaViewedAndUnviewedMemoIsolation)
     "type R is (None | Bad | Array[val->R])\n"
     "class C\n"
     "  fun f(x: Array[val->R]) => None\n" MAIN;
-  const char* pre_view_errs[] = {KIND("RefClass ref", "a class"),
-    KIND("RefClass ref", "a class"), KIND("RefClass ref", "a class"), NULL};
-  TearDown();
-  SetUp();
-  DO(test_expected_errors(pre_view_src, "verify", pre_view_errs));
+  INVALID(pre_view_src, KIND("RefClass ref", "a class"));
 }
 
 TEST_F(IsectTest, IsectTypesValidAtCutoffReportsNoErrors)
@@ -3071,4 +3068,1728 @@ TEST_F(IsectTest, DeepNonLambdaRecursiveAliasWithIsect)
     "    Any ref, Any ref, Any ref, Any ref, Any ref, Any ref, I1 ref])\n"
     "  => None\n" MAIN,
     KIND("(I1 ref | I2 ref)", "a union type"));
+}
+
+// Viewpoints that fold a union into a single type inside an alias, plus
+// soundness and memo-isolation checks for viewed aliases.
+TEST_F(IsectTest, ViewedAliasWithFoldedUnion)
+{
+#define VIEW_DEFS \
+  "interface I1\n" \
+  "  fun i1()\n" \
+  "interface SubI1 is I1\n" \
+  "  fun subi1()\n" \
+  "interface I2\n" \
+  "  fun i2()\n" \
+  "interface J\n" \
+  "  fun j()\n" \
+  "class C is I1\n" \
+  "  fun i1() => None\n" \
+  "class val K\n" \
+  "type Either is (J iso | J ref)\n" \
+  "type Both[A: Any #any, B: Any #any] is (A & B)\n" \
+  "type WithI[A: Any #any] is (I1 ref & A)\n" \
+  "type Same[A: Any #any] is (A & A)\n" \
+  "type Wrap[A: Any #any] is val->A\n" \
+  "type BoxWrap[A: Any #any] is box->A\n" \
+  "type AliasT[A: K #read] is A\n" \
+  "type N is (None | Array[val->N])\n"
+
+#define VIEW_USE(body) VIEW_DEFS "class X\n" body MAIN
+
+  // ponylang/ponyc#9388: val-> folds (J iso | J ref) to J val, and box-> folds
+  // (J iso | J ref) to (J tag | J box) = J tag. Unions whose members share a
+  // supertype also fold when capabilities align (SubI1 <: I1, C <: I1),
+  // including when that supertype is a deferred viewpoint over a foldable
+  // union.
+  VALID(VIEW_USE("  fun f(x: val->WithI[Either]) => None\n"));
+  VALID(VIEW_USE(
+    "  fun f(x: val->Both[(SubI1 iso | I1 ref), I2 iso]) => None\n"));
+  VALID(VIEW_USE(
+    "  fun f(x: val->Both[(C iso | I1 ref), I2 iso]) => None\n"));
+  VALID(VIEW_USE(
+    "  fun f(x: val->Both[(ref->(I1 iso | I1 ref) | SubI1 box), I2 iso])\n"
+    "  => None\n"));
+  VALID(VIEW_USE(
+    "  fun f(x: val->Both[(SubI1 box | ref->(I1 iso | I1 ref)), I2 iso])\n"
+    "  => None\n"));
+  INVALID(VIEW_USE("  fun f(x: val->WithI[(I2 iso | J ref)]) => None\n"),
+    KIND("(I2 val | J val)", "a union type"));
+  INVALID(VIEW_USE(
+    "  fun f(x: ref->Both[(SubI1 iso | I1 ref), I2 ref]) => None\n"),
+    KIND("(SubI1 iso | I1 ref)", "a union type"));
+  INVALID(VIEW_USE(
+    "  fun f(x: val->Both[(C iso | C ref), I2 iso]) => None\n"),
+    KIND("(C iso | C ref)", "a class"));
+  INVALID(VIEW_USE(
+    "  fun f(x: val->Both[(C iso | K ref), I2 iso]) => None\n"),
+    KIND("(C iso | K ref)", "a union type"));
+  INVALID(VIEW_USE(
+    "  fun f[T: C #read](x: val->Both[(T | C iso), I2 iso]) => None\n"),
+    KIND("(T #read | C iso)", "a class"));
+  INVALID(VIEW_USE("  fun f(x: box->WithI[Either]) => None\n"),
+    CAPS("I1 box", "J tag"));
+  INVALID(VIEW_USE("  fun f(x: ref->WithI[Either]) => None\n"),
+    KIND("(J iso | J ref)", "a union type"));
+  INVALID(VIEW_USE("  fun f(x: this->WithI[Either]) => None\n"),
+    KIND("(this->J iso | this->J ref)", "a union type"));
+
+  VALID(VIEW_USE("  fun f(x: val->Same[Either]) => None\n"));
+  VALID(VIEW_USE("  fun f(x: box->Same[Either]) => None\n"));
+  INVALID(VIEW_USE("  fun f(x: ref->Same[Either]) => None\n"),
+    KIND("(J iso | J ref)", "a union type"));
+  INVALID(VIEW_USE("  fun f(x: this->Same[Either]) => None\n"),
+    KIND("(this->J iso | this->J ref)", "a union type"));
+
+  // Nested arrows, alias helpers, type-parameter and alias viewpoints,
+  // kept arrow in typearg, and ephemeral isolated tuple downgrade.
+  VALID(VIEW_USE("  fun f(x: val->(ref->WithI[Either])) => None\n"));
+  VALID(VIEW_USE("  fun f(x: ref->(val->WithI[Either])) => None\n"));
+  INVALID(VIEW_USE("  fun f(x: ref->(box->WithI[Either])) => None\n"),
+    CAPS("I1 box", "J tag"));
+  VALID(VIEW_USE("  fun f(x: ref->Wrap[WithI[Either]]) => None\n"));
+  VALID(VIEW_USE("  fun f(x: val->BoxWrap[Same[Either]]) => None\n"));
+  VALID(VIEW_USE("  fun f[T: K val](x: T->WithI[Either]) => None\n"));
+  VALID(VIEW_USE("  fun f[T: K val](x: AliasT[T]->WithI[Either]) => None\n"));
+  VALID(VIEW_USE("  fun f(x: Array[val->(WithI[Either] | N)]) => None\n"));
+  VALID(VIEW_DEFS
+    "type IsoView[T: K #any] is T^->(WithI[(J iso | J val)], String ref)\n"
+    "class X\n  fun f(x: IsoView[K iso]) => None\n" MAIN);
+
+  // Non-alias reducible arrow and recursive alias unchanged by a viewpoint as
+  // intersection members.
+  VALID(VIEW_DEFS
+    "type B2 is (val->(I1 iso | I1 ref) & I2 val)\n"
+    "class X\n  fun f(x: B2) => None\n" MAIN);
+  INVALID(VIEW_DEFS
+    "type BadB is (val->(C ref & I2 box) & I1 val)\n"
+    "class X\n  fun f(x: BadB) => None\n" MAIN,
+    KIND("C val", "a class"));
+  INVALID(VIEW_DEFS
+    "type R is (None | Array[R] val)\n"
+    "type Bad1 is (val->(R val) & I1 val)\n"
+    "class X\n  fun f(x: Bad1) => None\n" MAIN,
+    KIND("(None val | Array[R] val)", "a union type"));
+  INVALID(VIEW_DEFS
+    "type R is (None | Array[R] val)\n"
+    "type Bad2 is (val->R & val->R)\n"
+    "class X\n  fun f(x: Bad2) => None\n" MAIN,
+    KIND("(None val | Array[R] val)", "a union type"));
+  INVALID(VIEW_DEFS
+    "type R is (None | Array[R] val)\n"
+    "class X\n  fun f(x: Array[(val->(R val) & I1 val)]) => None\n" MAIN,
+    KIND("(None val | Array[R] val)", "a union type"));
+  VALID(VIEW_DEFS
+    "type R is (I1 val & {(): R} val)\n"
+    "type Good is (val->R & I1 val)\n"
+    "class X\n  fun f(x: Good) => None\n" MAIN);
+
+  // Nominal type argument holding a collapsed 1-member intersection.
+  VALID(VIEW_DEFS
+    "trait T1[A: Any #any]\n"
+    "  fun t1()\n"
+    "trait T2\n"
+    "  fun t2()\n"
+    "class X\n"
+    "  fun f(x: ref->Both[T1[Same[J ref]] ref, T2 ref]) => None\n"
+    "  fun g[T: K val](x: T->Both[T1[Same[J ref]] ref, T2 ref]) => None\n"
+    MAIN);
+  INVALID(VIEW_DEFS
+    "trait T1[A: Any #any]\n"
+    "  fun t1()\n"
+    "trait T2\n"
+    "  fun t2()\n"
+    "class X\n"
+    "  fun f(x: ref->Both[T1[Same[C ref]] ref, T2 ref]) => None\n" MAIN,
+    KIND("C ref", "a class"));
+
+  // Both capabilities and kinds are checked on an inner arrow's left side,
+  // for both a direct nominal argument and an alias to that nominal type.
+  INVALID(VIEW_DEFS
+    "class Holder[A: Any #any]\n"
+    "type UseLeft[A: Any #any, B: Any #any] is A->B\n"
+    "type Outer[T: K #read] is UseLeft[Holder[Both[I1 iso, I2 ref]] ref, T]\n"
+    "class X\n"
+    "  fun f[T: K val](x: val->Outer[T]) => None\n" MAIN,
+    CAPS("I1 iso", "I2 ref"));
+  INVALID(VIEW_DEFS
+    "class Holder[A: Any #any]\n"
+    "type AliasH is Holder[Both[I1 iso, I2 ref]] ref\n"
+    "type UseLeft[A: Any #any, B: Any #any] is A->B\n"
+    "class X\n"
+    "  fun f(x: val->UseLeft[AliasH, K val]) => None\n" MAIN,
+    CAPS("I1 iso", "I2 ref"));
+
+  // Nested arrow left sides inside a viewed arrow are reduced before viewing,
+  // including through alias type arguments, unions, tuples, and intersections.
+  VALID(VIEW_DEFS
+    "class MK\n"
+    "type Outer[B: Any #any] is ref->(B->(I1 ref & I2 box))\n"
+    "class X\n  fun f(x: Outer[val->MK ref]) => None\n" MAIN);
+  INVALID(VIEW_DEFS
+    "class MK\n"
+    "type Outer[B: Any #any] is ref->(B->(I1 ref & I2 box))\n"
+    "class X\n  fun f(x: Outer[ref->MK ref]) => None\n" MAIN,
+    CAPS("I1 ref", "I2 box"));
+  VALID(VIEW_DEFS
+    "class MK\n"
+    "type MkVal is MK val\n"
+    "type AliasOf[A: Any #any] is A\n"
+    "type Outer[B: Any #any] is ref->(B->(I1 ref & I2 box))\n"
+    "class X\n  fun f(x: Outer[AliasOf[MkVal^]]) => None\n" MAIN);
+  INVALID(VIEW_DEFS
+    "class MK\n"
+    "type MkRef is MK ref\n"
+    "type AliasOf[A: Any #any] is A\n"
+    "type Outer[B: Any #any] is ref->(B->(I1 ref & I2 box))\n"
+    "class X\n  fun f(x: Outer[AliasOf[MkRef^]]) => None\n" MAIN,
+    CAPS("I1 ref", "I2 box"));
+  VALID(VIEW_DEFS
+    "class MK\n"
+    "type Maybe[A: Any #any] is (None | A)\n"
+    "type Outer[B: Any #any] is ref->Maybe[B->(I1 ref & I2 box)]\n"
+    "class X\n  fun f(x: Outer[val->MK ref]) => None\n" MAIN);
+  INVALID(VIEW_DEFS
+    "class MK\n"
+    "type Maybe[A: Any #any] is (None | A)\n"
+    "type Outer[B: Any #any] is ref->Maybe[B->(I1 ref & I2 box)]\n"
+    "class X\n  fun f(x: Outer[ref->MK ref]) => None\n" MAIN,
+    CAPS("I1 ref", "I2 box"));
+  VALID(VIEW_DEFS
+    "class MK\n"
+    "type Outer[B: Any #any] is ref->(None | B->(I1 ref & I2 box))\n"
+    "class X\n  fun f(x: Outer[val->MK ref]) => None\n" MAIN);
+  INVALID(VIEW_DEFS
+    "class MK\n"
+    "type Outer[B: Any #any] is ref->(None | B->(I1 ref & I2 box))\n"
+    "class X\n  fun f(x: Outer[ref->MK ref]) => None\n" MAIN,
+    CAPS("I1 ref", "I2 box"));
+  VALID(VIEW_DEFS
+    "class MK\n"
+    "type Outer[B: Any #any] is ref->(U8, B->(I1 ref & I2 box))\n"
+    "class X\n  fun f(x: Outer[val->MK ref]) => None\n" MAIN);
+  INVALID(VIEW_DEFS
+    "class MK\n"
+    "type Outer[B: Any #any] is ref->(U8, B->(I1 ref & I2 box))\n"
+    "class X\n  fun f(x: Outer[ref->MK ref]) => None\n" MAIN,
+    CAPS("I1 ref", "I2 box"));
+  VALID(VIEW_DEFS
+    "class MK\n"
+    "type Outer[B: Any #any] is ref->(I1 val & B->(I1 ref & I2 box))\n"
+    "class X\n  fun f(x: Outer[val->MK ref]) => None\n" MAIN);
+  INVALID(VIEW_DEFS
+    "class MK\n"
+    "type Outer[B: Any #any] is ref->(I1 val & B->(I1 ref & I2 box))\n"
+    "class X\n  fun f(x: Outer[ref->MK ref]) => None\n" MAIN,
+    CAPS("I1 val", "I1 ref"));
+
+  // Written `&` next to a viewed alias (one error from the outer `&`), and a
+  // nested `&` inside a union member of `&` (where C <: I1 folds
+  // (C val | I1 val) to I1 val, so only the inner intersection fails), plus
+  // unions containing deferred arrows that fold to a single valid member.
+  VALID(VIEW_USE("  fun f(x: (I1 val & val->WithI[Either])) => None\n"));
+  VALID(VIEW_DEFS
+    "type Good is ((I1 val | val->(I1 iso | I1 ref)) & I2 val)\n"
+    "class X\n  fun f(x: Good) => None\n" MAIN);
+  VALID(VIEW_DEFS
+    "type Good is ((SubI1 val | val->(SubI1 iso | I1 ref)) & I2 val)\n"
+    "class X\n  fun f(x: Good) => None\n" MAIN);
+  INVALID(VIEW_USE("  fun f(x: (I1 val & val->Both[C, C])) => None\n"),
+    KIND("C val", "a class"));
+  INVALID(VIEW_USE(
+    "  fun f(x: (I1 val & box->Both[I1 iso, I2 ref])) => None\n"),
+    CAPS("I1 val", "I1 tag"));
+  INVALID(VIEW_USE("  fun f(x: val->(I1 ref & Both[C, C])) => None\n"),
+    KIND("C ref", "a class"));
+  INVALID(
+    VIEW_USE("  fun f(x: (I1 val & (val->Both[C, C] | I1 val))) => None\n"),
+    KIND("C ref", "a class"));
+  INVALID(
+    VIEW_USE("  fun f(x: val->(I1 ref & (Both[C, C] | I1 ref))) => None\n"),
+    KIND("C ref", "a class"));
+  INVALID(VIEW_DEFS
+    "type Bad[A: Any #any] is (I1 val & (Both[A, A] | I1 val))\n"
+    "class X\n  fun f(x: Bad[C val]) => None\n" MAIN,
+    KIND("C val", "a class"));
+  INVALID(
+    VIEW_USE("  fun f(x: (I1 val & ((C val & I2 val) | I1 val))) => None\n"),
+    KIND("C val", "a class"));
+
+  // Nested arrows inside nominal type arguments of an alias body are checked
+  // at uses, and written vs unfolded arrows do not share memo entries.
+  VALID(VIEW_DEFS
+    "type Id[A: Any #any] is A\n"
+    "type InnerArr is box->(Id[I1 val] | Array[Both[C, C]])\n"
+    "type Bad is\n"
+    "  Array[val->((box->(Id[I1 val] | Array[Both[C, C]])) | InnerArr)]\n"
+    MAIN);
+  INVALID(VIEW_DEFS
+    "type Id[A: Any #any] is A\n"
+    "type InnerArr is box->(Id[I1 val] | Array[Both[C, C]])\n"
+    "type Bad is\n"
+    "  Array[val->((box->(Id[I1 val] | Array[Both[C, C]])) | InnerArr)]\n"
+    "class X\n  fun f(x: Bad) => None\n" MAIN,
+    KIND("C ref", "a class"));
+  {
+    TearDown();
+    SetUp();
+    const char* errs[] = {KIND("C ref", "a class"), KIND("C ref", "a class"),
+      NULL};
+    DO(test_expected_errors(VIEW_DEFS
+      "type Id[A: Any #any] is A\n"
+      "type Rec is (None | Array[val->(Id[Rec] | Array[Both[C, C]])])\n"
+      "class X\n"
+      "  fun f(x: Array[val->(Id[Rec] | Array[Both[C, C]])]) => None\n" MAIN,
+      "verify", errs));
+  }
+
+  // Alias on the left of an arrow in an alias body: primitive `this` check and
+  // viewpoint capability adaptation, plus direct opened-left arrows.
+  INVALID(VIEW_DEFS
+    "type AliasK is K val\n"
+    "type View[A: Any #any, B: Any #any] is A->B\n"
+    "trait VB[A: (C val | C box)]\n"
+    "primitive P\n"
+    "  fun f(x: View[AliasK, (VB[this->C ref] val & I1 val)]) => None\n" MAIN,
+    "outside its constraint if this is a ref");
+  VALID(VIEW_DEFS
+    "type AliasK is K val\n"
+    "type View[A: Any #any, B: Any #any] is A->B\n"
+    "class X\n"
+    "  fun f(x: View[AliasK, (I1 ref & I2 box)]) => None\n" MAIN);
+  INVALID(VIEW_DEFS
+    "class MK\n"
+    "type AliasRef is MK ref\n"
+    "type View[A: Any #any, B: Any #any] is A->B\n"
+    "class X\n"
+    "  fun f(x: View[AliasRef, (I1 ref & I2 box)]) => None\n" MAIN,
+    CAPS("I1 ref", "I2 box"));
+  INVALID(VIEW_DEFS
+    "class X\n"
+    "  fun f[T: K box](x: AliasT[T]->Both[I1 iso, I2 ref]) => None\n" MAIN,
+    CAPS("I1 tag", "I2 box"));
+  INVALID(VIEW_DEFS
+    "class MK\n"
+    "type AliasRef is MK ref\n"
+    "type ViewDef[A: Any #any, B: Any #any = A->WithI[Either]] is B\n"
+    "class X\n"
+    "  fun f(x: ViewDef[AliasRef]) => None\n" MAIN,
+    KIND("(J iso | J ref)", "a union type"));
+
+  // `this` is checked as ref for a viewed union of alias-wrapped traits in a
+  // primitive.
+  INVALID(VIEW_DEFS
+    "trait VB[A: (C val | C box)]\n"
+    "type WrapIso[A: Any #any] is A iso\n"
+    "type WrapRef[A: Any #any] is A ref\n"
+    "primitive P\n"
+    "  fun f(x: val->Both[(WrapIso[VB[this->C ref]] |\n"
+    "    WrapRef[VB[this->C ref]]), I1 val]) => None\n" MAIN,
+    "outside its constraint if this is a ref");
+  VALID(VIEW_DEFS
+    "trait VB[A: (C val | C box)]\n"
+    "type WrapIso[A: Any #any] is A iso\n"
+    "type WrapRef[A: Any #any] is A ref\n"
+    "primitive P\n"
+    "  fun f(x: val->Both[(WrapIso[VB[this->C val]] |\n"
+    "    WrapRef[VB[this->C val]]), I1 val]) => None\n" MAIN);
+
+  // Type-parameter viewpoints with an alias RHS inside an alias-body
+  // intersection still check member kinds and `this` as ref.
+  VALID(VIEW_DEFS
+    "type AliasI2 is I2 ref\n"
+    "type OkI2[T: K #read] is (T->AliasI2 & T->I1 ref)\n"
+    "class X\n"
+    "  fun f[T: K #read](x: OkI2[T]) => None\n" MAIN);
+  INVALID(VIEW_DEFS
+    "type AliasC is C ref\n"
+    "type BadC[T: K #read] is (T->AliasC & T->I1 ref)\n"
+    "class X\n"
+    "  fun f[T: K #read](x: BadC[T]) => None\n" MAIN,
+    KIND("T #read->C ref", "a class"));
+  INVALID(VIEW_DEFS
+    "primitive P1\n"
+    "type AliasP is P1 val\n"
+    "type BadP[T: K #read] is (T->AliasP & T->I1 val)\n"
+    "class X\n"
+    "  fun f[T: K #read](x: BadP[T]) => None\n" MAIN,
+    KIND("P1 val", "a primitive"));
+  INVALID(VIEW_DEFS
+    "actor A1\n"
+    "type AliasA is A1 tag\n"
+    "type BadA[T: K #read] is (T->AliasA & T->I1 tag)\n"
+    "class X\n"
+    "  fun f[T: K #read](x: BadA[T]) => None\n" MAIN,
+    KIND("A1 tag", "an actor"));
+  INVALID(VIEW_DEFS
+    "type IdU[A: Any #any] is A\n"
+    "type BadU[T: K #read, U: Any #any] is (T->IdU[U] & T->I1 ref)\n"
+    "class X\n"
+    "  fun f[T: K #read, U: Any #any](x: BadU[T, U]) => None\n" MAIN,
+    KIND("T #read->U #any", "a type parameter"));
+  INVALID(VIEW_DEFS
+    "trait VB[A: (C val | C box)]\n"
+    "type WrapVB[A: Any #any] is A ref\n"
+    "type BadVB[T: K #read, A: Any #any] is (T->WrapVB[A] & T->I1 ref)\n"
+    "primitive P\n"
+    "  fun f[T: K #read](x: BadVB[T, VB[this->C ref]]) => None\n" MAIN,
+    "outside its constraint if this is a ref");
+
+  // Union members folding to a deferred arrow or unexpanded alias are expanded
+  // before kind and capability checks.
+  INVALID(VIEW_DEFS
+    "type AC is C ref\n"
+    "type BadBoth is ((C ref | box->AC) & (C ref | box->AC))\n"
+    "class X\n  fun f(x: BadBoth) => None\n" MAIN,
+    KIND("C box", "a class"));
+  INVALID(VIEW_DEFS
+    "class D\n"
+    "type AC is C box\n"
+    "type AD is D box\n"
+    "class X\n  fun f(x: ((C ref | AC) & (D ref | AD))) => None\n" MAIN,
+    KIND("C box", "a class"));
+  VALID(VIEW_DEFS
+    "type AI1 is I1 box\n"
+    "class X\n  fun f(x: ((I1 ref | AI1) & I2 box)) => None\n" MAIN);
+
+  // Deferred arrow on the left side of a viewed intersection reduces before
+  // viewing the intersection.
+  VALID(VIEW_DEFS
+    "class MK\n"
+    "type WrapL[B: Any #any] is B->(I1 ref & I2 box)\n"
+    "type MakeL[A: Any #any] is WrapL[val->A]\n"
+    "class X\n"
+    "  fun f(x: MakeL[MK ref]) => None\n"
+    "  fun g[T: MK #read](x: MakeL[T]) => None\n" MAIN);
+  INVALID(VIEW_DEFS
+    "class MK\n"
+    "type WrapL[B: Any #any] is B->(I1 ref & I2 box)\n"
+    "type MakeL[A: Any #any] is WrapL[ref->A]\n"
+    "class X\n  fun f(x: MakeL[MK ref]) => None\n" MAIN,
+    CAPS("I1 ref", "I2 box"));
+
+  // Order-independent pre-view kind check for an alias behind an arrow inside
+  // a foldable union.
+  INVALID(VIEW_DEFS
+    "type AliasC is C ref\n"
+    "class X\n"
+    "  fun f(x: val->Same[(ref->AliasC | C iso)]) => None\n" MAIN,
+    KIND("(ref->AliasC | C iso)", "a class"));
+  INVALID(VIEW_DEFS
+    "type AliasC is C ref\n"
+    "class X\n"
+    "  fun f(x: val->Same[(C iso | ref->AliasC)]) => None\n" MAIN,
+    KIND("(C iso | ref->AliasC)", "a class"));
+
+#undef VIEW_USE
+#undef VIEW_DEFS
+}
+
+// Deferred arrows in modifying alias type arguments, capability overrides that
+// remove arrows, and unused alias type arguments.
+TEST_F(IsectTest, ViewedAliasInsideModifyingAliasTypeargs)
+{
+#define MOD_DEFS \
+  "interface I1\n" \
+  "  fun i1()\n" \
+  "interface SubI1 is I1\n" \
+  "  fun subi1()\n" \
+  "interface I2\n" \
+  "  fun i2()\n" \
+  "interface AlsoI1\n" \
+  "  fun i1()\n" \
+  "interface J\n" \
+  "  fun j()\n" \
+  "class C is I1\n" \
+  "  fun i1() => None\n" \
+  "class val K\n" \
+  "trait Box2[A: Any #any]\n" \
+  "class BoxClass[A: Any #any]\n" \
+  "class Holder[A: Any #any]\n" \
+  "type Either is (J iso | J ref)\n" \
+  "type EitherK is (K iso | K ref)\n" \
+  "type E is (I1 iso | AlsoI1 ref)\n" \
+  "type Both[A: Any #any, B: Any #any] is (A & B)\n" \
+  "type WithI[A: Any #any] is (I1 ref & A)\n" \
+  "type Same[A: Any #any] is (A & A)\n" \
+  "type Id[A: Any #any] is A\n" \
+  "type ViewVal[A: Any #any] is val->A\n" \
+  "type UseLeft[A: Any #any] is A->K val\n" \
+  "type ViewLeftVal[A: Any #any] is UseLeft[val->A]\n" \
+  "type CapLeftVal[A: Any #any] is UseLeft[A val]\n" \
+  "type MakeVal[A: Any #any] is A val\n" \
+  "type MakeAlias[A: Any #any] is A!\n" \
+  "type BoxView[A: Any #any] is box->A\n" \
+  "type MakeClass[A: Any #any] is BoxClass[val->A]\n" \
+  "type RefAlias is ref->Both[I1 ref, I2 box]\n" \
+  "type LeftBad[X: Any #any] is UseLeft[Holder[Both[X, X]] ref]\n" \
+  "type Drop[A: Any #any, B: Any #any] is B\n" \
+  "type WrapDrop[X: Any #any] is Drop[MakeVal[X], U8]\n" \
+  "type WrapDrop2[X: Any #any] is Drop[X val, U8]\n" \
+  "type WrapDrop3[X: Any #any] is Drop[val->X, U8]\n" \
+  "type OuterWrap[A: Any #any] is val->(A->I1 ref)\n" \
+  "type WrapDropLeft[A: Any #any] is UseLeft[A] val\n" \
+  "type WrapBoth is ref->Both[Box2[LeftBad[C]] ref, I2 ref]\n" \
+  "type CapBoth is WrapBoth box\n" \
+  "type WrapCap is UseLeft[Holder[Both[C, C]] ref] val\n" \
+  "type WrapCapParam[X: Any #any] is UseLeft[Holder[Both[X, X]] ref] val\n" \
+  "type WrapMake is MakeVal[ref->Both[Box2[LeftBad[C]] ref, I2 ref]]\n" \
+  "type WrapIn[X: Any #any] is MakeVal[UseLeft[Holder[Both[X, X]] ref]]\n" \
+  "type LeftVal[A: Any #any] is UseLeft[A val]\n" \
+  "type BoxVal[A: Any #any] is Array[A val]\n" \
+  "type Box[A: Any #any] is Array[A]\n" \
+  "type WrapBox[X: Any #any] is Box[X val]\n"
+
+#define MOD_USE(body) MOD_DEFS "class User\n" body MAIN
+
+  // Valid modifying, unused, and constraint alias type argument cases.
+  VALID(MOD_USE("  fun f(x: ViewVal[ref->Both[I1 ref, I2 box]]) => None\n"));
+  VALID(MOD_USE("  fun f(x: ViewVal[ref->(I1 ref & I2 box)]) => None\n"));
+  VALID(MOD_USE("  fun f(x: ViewLeftVal[ref->EitherK]) => None\n"));
+  VALID(MOD_USE("  fun f(x: CapLeftVal[ref->EitherK]) => None\n"));
+  VALID(MOD_USE("  fun f(x: Id[ref->Both[I1 ref, I2 box]] val) => None\n"));
+  VALID(MOD_USE("  fun f(x: Id[ref->(I1 ref & I2 box)] val) => None\n"));
+  VALID(MOD_USE("  fun f(x: MakeVal[ref->Both[I1 ref, I2 box]]) => None\n"));
+  VALID(MOD_USE(
+    "  fun f(x: MakeAlias[ref->Both[I1 iso, I2 tag]]) => None\n"));
+  VALID(MOD_USE("  fun f(x: Id[ref->Both[I1 iso, I2 tag]]!) => None\n"));
+  VALID(MOD_USE("  fun f(x: Id[Both[I1 iso, I2 tag]!]) => None\n"));
+  VALID(MOD_USE("  fun f(x: ViewVal[ref->WithI[Either]]) => None\n"));
+  VALID(MOD_USE("  fun f(x: ViewVal[ref->Same[Either]]) => None\n"));
+  VALID(MOD_USE("  fun f(x: Id[ref->Same[Either]] val) => None\n"));
+  VALID(MOD_USE("  fun f(x: BoxView[ref->Both[I1 ref, I2 box]]) => None\n"));
+  VALID(MOD_USE(
+    "  fun f(x: MakeVal[BoxView[ref->Both[I1 ref, I2 box]]]) => None\n"));
+  VALID(MOD_USE(
+    "  fun f(x: MakeVal[BoxView[ref->Same[Either]]]) => None\n"));
+  VALID(MOD_USE(
+    "  fun f() => MakeClass[ref->Both[I1 ref, I2 box]].create()\n"));
+  VALID(MOD_USE(
+    "  fun f() => let g = MakeClass[ref->Both[I1 ref, I2 box]]~create()\n"));
+  VALID(MOD_USE(
+    "  fun f[T: K #read](x: ViewVal[Id[T]->Both[I1 ref, I2 box]]) => None\n"));
+  VALID(MOD_USE(
+    "  fun f[T: K #read](x: ViewVal[T ref->Both[I1 ref, I2 box]]) => None\n"));
+  VALID(MOD_USE("  fun f(x: Drop[Both[C, C], U8]!) => None\n"));
+  VALID(MOD_USE("  fun f(x: WrapDrop[Both[C, C]]) => None\n"));
+  VALID(MOD_USE("  fun f(x: WrapDrop2[Both[C, C]]) => None\n"));
+  VALID(MOD_USE("  fun f(x: WrapDrop3[Both[C, C]]) => None\n"));
+  VALID(MOD_USE("  fun f[T: MakeVal[(C ref & I1 ref)]](x: T) => None\n"));
+  VALID(MOD_USE(
+    "  fun f(x: MakeVal[((SubI1 iso | I1 ref) & I2 iso)]) => None\n"));
+  VALID(MOD_USE(
+    "  fun f(x: MakeVal[((C iso | I1 ref) & I2 iso)]) => None\n"));
+
+  // Invalid modifying alias type arguments and capability overrides that
+  // remove an arrow.
+  INVALID(MOD_USE("  fun f(x: ViewVal[val->(C ref & C ref)]) => None\n"),
+    KIND("C ref", "a class"));
+  INVALID(MOD_USE("  fun f(x: Id[val->(C ref & C ref)] val) => None\n"),
+    KIND("C ref", "a class"));
+  INVALID(MOD_USE(
+    "  fun f() => let g = MakeClass[ref->Both[C, C]]~create()\n"),
+    KIND("C ref", "a class"));
+  INVALID(MOD_USE(
+    "  fun f(x: MakeAlias[UseLeft[Holder[Both[C, C]] ref]]) => None\n"),
+    KIND("C ref", "a class"));
+  INVALID(MOD_USE("  fun f(x: LeftBad[C]!) => None\n"),
+    KIND("C ref", "a class"));
+  INVALID(MOD_DEFS
+    "type ChainBare is LeftBad[C]!\n"
+    "class User\n  fun f(x: ChainBare) => None\n" MAIN,
+    KIND("C ref", "a class"));
+  INVALID(MOD_USE("  fun f(x: Id[LeftBad[C]!]) => None\n"),
+    KIND("C ref", "a class"));
+  INVALID(MOD_DEFS
+    "type Dup[A: Any #any] is (K val | A)\n"
+    "class User\n"
+    "  fun f(x: Dup[UseLeft[Holder[Both[C, C]] ref]]) => None\n" MAIN,
+    KIND("C ref", "a class"));
+  INVALID(MOD_USE("  fun f(x: ViewVal[Box2[RefAlias] ref]) => None\n"),
+    CAPS("I1 ref", "I2 box"));
+  INVALID(MOD_USE(
+    "  fun f(x: ViewVal[Box[ref->Both[I1 ref, I2 box]]]) => None\n"),
+    CAPS("I1 ref", "I2 box"));
+  INVALID(MOD_USE(
+    "  fun f(x: MakeVal[Box[ref->Both[I1 ref, I2 box]]]) => None\n"),
+    CAPS("I1 ref", "I2 box"));
+  INVALID(MOD_DEFS
+    "type UseLeftI1[A: Any #any] is A->I1 val\n"
+    "type WrapI1Cap is UseLeftI1[Holder[Both[C, C]] ref] val\n"
+    "class User\n  fun f(x: (I1 val & WrapI1Cap)) => None\n" MAIN,
+    KIND("C ref", "a class"));
+  INVALID(MOD_USE("  fun f(x: ViewVal[ref->Same[E]]) => None\n"),
+    KIND("(I1 val | AlsoI1 val)", "a union type"));
+  INVALID(MOD_USE("  fun f(x: Id[ref->Same[E]] val) => None\n"),
+    KIND("(I1 val | AlsoI1 val)", "a union type"));
+  INVALID(MOD_USE("  fun f() => MakeClass[ref->Same[E]].create()\n"),
+    KIND("(I1 val | AlsoI1 val)", "a union type"));
+  INVALID(MOD_USE(
+    "  fun f(x: OuterWrap[Holder[ref->Both[I1 ref, I2 box]] ref]) => None\n"),
+    CAPS("I1 ref", "I2 box"));
+  INVALID(MOD_USE(
+    "  fun f(x: WrapDropLeft[Holder[ref->Both[I1 ref, I2 box]] ref])\n"
+    "  => None\n"),
+    CAPS("I1 ref", "I2 box"));
+  INVALID(MOD_USE(
+    "  fun f(x: ViewVal[ref->Both[Box2[LeftBad[C]] ref, I2 ref]]) => None\n"),
+    KIND("C ref", "a class"));
+  INVALID(MOD_USE(
+    "  fun f(x: Id[ref->Both[Box2[LeftBad[C]] ref, I2 ref]] val) => None\n"),
+    KIND("C ref", "a class"));
+  INVALID(MOD_USE(
+    "  fun f(x: MakeVal[ref->Both[Box2[LeftBad[C]] ref, I2 ref]]) => None\n"),
+    KIND("C ref", "a class"));
+  INVALID(MOD_USE(
+    "  fun f(x: Id[ref->Both[Box2[LeftBad[C]] ref, I2 ref]]!) => None\n"),
+    KIND("C ref", "a class"));
+  INVALID(MOD_USE("  fun f(x: MakeVal[WrapBoth]) => None\n"),
+    KIND("C ref", "a class"));
+  INVALID(MOD_USE("  fun f(x: Id[WrapBoth] val) => None\n"),
+    KIND("C ref", "a class"));
+  INVALID(MOD_USE(
+    "  fun f(x: MakeVal[Both[Box2[LeftBad[C]] ref, I2 ref]]) => None\n"),
+    KIND("C ref", "a class"));
+  INVALID(MOD_USE("  fun f[T: Any #any](x: Box2[Both[T, T]]!) => None\n"),
+    KIND("T #any", "a type parameter"));
+  INVALID(MOD_USE("  fun f[T: Any #any](x: LeftBad[T]!) => None\n"),
+    KIND("T #any", "a type parameter"));
+  INVALID(MOD_USE("  fun f(x: Box2[LeftBad[C]] val) => None\n"),
+    KIND("C ref", "a class"));
+  INVALID(MOD_USE("  fun f[T: Any #any](x: LeftBad[T] val) => None\n"),
+    KIND("T #any", "a type parameter"));
+  INVALID(MOD_USE("  fun f(x: MakeVal[Box2[LeftBad[C]] box]) => None\n"),
+    KIND("C ref", "a class"));
+  INVALID(MOD_USE("  fun f(x: CapBoth val) => None\n"),
+    KIND("C ref", "a class"));
+  INVALID(MOD_USE(
+    "  fun f(x: MakeVal[BoxView[ref->Both[Box2[LeftBad[C]] ref, I2 ref]]])\n"
+    "  => None\n"),
+    KIND("C ref", "a class"));
+  INVALID(MOD_USE(
+    "  fun f(x: Id[BoxView[ref->Both[Box2[LeftBad[C]] ref, I2 ref]]] val)\n"
+    "  => None\n"),
+    KIND("C ref", "a class"));
+  INVALID(MOD_USE(
+    "  fun f(x: Id[UseLeft[Holder[Both[C, C]] ref] val]) => None\n"),
+    KIND("C ref", "a class"));
+  INVALID(MOD_USE("  fun f(x: WrapCap) => None\n"),
+    KIND("C ref", "a class"));
+  INVALID(MOD_USE("  fun f(x: WrapCap!) => None\n"),
+    KIND("C ref", "a class"));
+  INVALID(MOD_USE("  fun f(x: WrapCapParam[C]) => None\n"),
+    KIND("C ref", "a class"));
+  INVALID(MOD_USE(
+    "  fun f(x: Id[MakeVal[ref->Both[Box2[LeftBad[C]] ref, I2 ref]]])\n"
+    "  => None\n"),
+    KIND("C ref", "a class"));
+  INVALID(MOD_USE("  fun f(x: WrapMake) => None\n"),
+    KIND("C ref", "a class"));
+  INVALID(MOD_USE("  fun f(x: WrapIn[C]) => None\n"),
+    KIND("C ref", "a class"));
+  INVALID(MOD_USE(
+    "  fun f(x: LeftVal[UseLeft[Holder[Both[C, C]] ref]]) => None\n"),
+    KIND("C ref", "a class"));
+  INVALID(MOD_USE("  fun f[T: BoxVal[(C ref & I1 ref)]](x: T) => None\n"),
+    KIND("C ref", "a class"));
+  INVALID(MOD_USE("  fun f[T: WrapBox[(C ref & I1 ref)]](x: T) => None\n"),
+    KIND("C ref", "a class"));
+  INVALID(MOD_DEFS
+    "type Mixed[A: Any #any] is (A | Array[A])\n"
+    "type WrapMixed[X: Any #any] is Mixed[X val]\n"
+    "class User\n  fun f[T: WrapMixed[(C ref & I1 ref)]](x: T) => None\n"
+    MAIN,
+    KIND("C ref", "a class"));
+  INVALID(MOD_DEFS
+    "type LeftOnly[A: Any #any] is A->I1 val\n"
+    "type WrapLeft[X: Any #any] is LeftOnly[X val]\n"
+    "type UseLeftC[A: Any #any] is A->C val\n"
+    "class User\n"
+    "  fun f(x: WrapLeft[UseLeftC[Holder[Both[C, C]] ref]]) => None\n"
+    MAIN,
+    KIND("C ref", "a class"));
+
+  // Lambda alias capability overrides, generic method constraints, and
+  // defaults.
+  INVALID(MOD_DEFS
+    "type L[A: Any #any] is {(A val)} val\n"
+    "class User\n"
+    "  fun f(x: L[UseLeft[Holder[Both[C, C]] ref]]) => None\n" MAIN,
+    KIND("C ref", "a class"));
+  INVALID(MOD_DEFS
+    "type L[X: Any #any] is\n"
+    "  {[M: Array[X]]((X | UseLeft[Holder[Both[I1 ref, M]] ref] val)): None}"
+    " val\n"
+    "class User\n"
+    "  fun f(x: L[U8]) => None\n" MAIN,
+    KIND("M ref", "a type parameter"));
+  VALID(MOD_DEFS
+    "type L[A: Any #any] is\n"
+    "  {[M: Both[A, I1 ref] val](M): (I1 val & I2 val)} val\n"
+    "class User\n"
+    "  fun f(x: L[C ref]) => None\n" MAIN);
+  VALID(MOD_DEFS
+    "type L[A: Any #any] is\n"
+    "  {[M: A val](M): (I1 val & I2 val)} val\n"
+    "class User\n"
+    "  fun f(x: L[MakeVal[Both[I1 ref, I2 box]]]) => None\n" MAIN);
+  VALID(MOD_DEFS
+    "type L[A: Any #any] is\n"
+    "  {[M: A!](M): (I1 val & I2 val)} val\n"
+    "class User\n"
+    "  fun f(x: L[MakeVal[Both[I1 ref, I2 box]]]) => None\n" MAIN);
+  VALID(MOD_DEFS
+    "type L[A: Any #any] is\n"
+    "  {[M: (A | U8)](M): (I1 val & I2 val)} val\n"
+    "class User\n"
+    "  fun f(x: L[MakeVal[Both[I1 ref, I2 box]]]) => None\n" MAIN);
+  INVALID(MOD_DEFS
+    "type L[A: Any #any] is\n"
+    "  {[M: Array[Both[A, I1 ref] val]](M): (I1 val & I2 val)} val\n"
+    "class User\n"
+    "  fun f(x: L[C ref]) => None\n" MAIN,
+    KIND("C val", "a class"));
+  INVALID(MOD_DEFS
+    "type L[A: Any #any] is\n"
+    "  {[M: Any #any = Both[A, I1 ref] val](M): (I1 val & I2 val)} val\n"
+    "class User\n"
+    "  fun f(x: L[C ref]) => None\n" MAIN,
+    KIND("C val", "a class"));
+  INVALID(MOD_DEFS
+    "type L[A: Any #any] is\n"
+    "  {[M: Any #any = A val](M): (I1 val & I2 val)} val\n"
+    "class User\n"
+    "  fun f(x: L[UseLeft[Holder[Both[C, C]] ref]]) => None\n" MAIN,
+    KIND("C ref", "a class"));
+  INVALID(MOD_DEFS
+    "type L[A: Any #any] is\n"
+    "  {[M: Array[A val]](M): (I1 val & I2 val)} val\n"
+    "class User\n"
+    "  fun f(x: L[UseLeft[Holder[Both[C, C]] ref]]) => None\n" MAIN,
+    KIND("C ref", "a class"));
+  VALID(MOD_DEFS
+    "type L[A: Any #any] is\n"
+    "  {[M: (Id[(A & I1 ref)] | Both[A, I1 ref])](M): (I1 val & I2 val)} val\n"
+    "class User\n"
+    "  fun f(x: L[C ref]) => None\n" MAIN);
+  INVALID(MOD_DEFS
+    "type L[A: Any #any] is\n"
+    "  {[M: Array[(Id[(A & I1 ref)] | Both[A, I1 ref])]](M):\n"
+    "    (I1 val & I2 val)} val\n"
+    "class User\n"
+    "  fun f(x: L[C ref]) => None\n" MAIN,
+    KIND("C ref", "a class"));
+  INVALID(MOD_DEFS
+    "type L[A: Any #any] is\n"
+    "  {[M: Any #any = (Id[(A & I1 ref)] | Both[A, I1 ref])](M):\n"
+    "    (I1 val & I2 val)} val\n"
+    "class User\n"
+    "  fun f(x: L[C ref]) => None\n" MAIN,
+    KIND("C ref", "a class"));
+  VALID(MOD_DEFS
+    "type L[A: Any #any] is\n"
+    "  {[M: (A | (A & A))](M): (I1 val & I2 val)} val\n"
+    "class User\n"
+    "  fun f(x: L[C ref]) => None\n" MAIN);
+  INVALID(MOD_DEFS
+    "type L[A: Any #any] is\n"
+    "  {[M: Array[(A | (A & A))]](M): (I1 val & I2 val)} val\n"
+    "class User\n"
+    "  fun f(x: L[C ref]) => None\n" MAIN,
+    KIND("C ref", "a class"));
+  INVALID(MOD_DEFS
+    "type L[A: Any #any] is\n"
+    "  {[M: Any #any = (A | (A & A))](M): (I1 val & I2 val)} val\n"
+    "class User\n"
+    "  fun f(x: L[C ref]) => None\n" MAIN,
+    KIND("C ref", "a class"));
+  VALID(MOD_DEFS
+    "type L[A: Any #any] is\n"
+    "  {[M: MakeVal[(A | (A & A))]](M): (I1 val & I2 val)} val\n"
+    "class User\n"
+    "  fun f(x: L[C ref]) => None\n" MAIN);
+  INVALID(MOD_DEFS
+    "type L[A: Any #any] is\n"
+    "  {[M: Array[MakeVal[(A | (A & A))]]](M): (I1 val & I2 val)} val\n"
+    "class User\n"
+    "  fun f(x: L[C ref]) => None\n" MAIN,
+    KIND("C ref", "a class"));
+  INVALID(MOD_DEFS
+    "type L[A: Any #any] is\n"
+    "  {[M: Any #any = MakeVal[(A | (A & A))]](M): (I1 val & I2 val)} val\n"
+    "class User\n"
+    "  fun f(x: L[C ref]) => None\n" MAIN,
+    KIND("C ref", "a class"));
+  INVALID(MOD_DEFS
+    "type L[X: Any #any] is\n"
+    "  {[M1: Array[X],\n"
+    "    M2: Any #any = UseLeft[Holder[Both[I1 ref, M1]] ref] val]\n"
+    "    (M1, M2): (I1 val & I2 val)} val\n"
+    "class User\n"
+    "  fun f(x: L[U8]) => None\n" MAIN,
+    KIND("M1 ref", "a type parameter"));
+  VALID(MOD_DEFS
+    "class MK\n"
+    "type L[X: MK #read, Y: Any #any] is\n"
+    "  {[M1: X]((Y | UseLeft[Holder[Both[M1->I1 iso, I2 val]] ref])): val->Y}"
+    " val\n"
+    "class User\n"
+    "  fun f(x: L[MK val, K val]) => None\n" MAIN);
+  INVALID(MOD_DEFS
+    "class MK\n"
+    "type L[X: MK #read, Y: Any #any] is\n"
+    "  {[M1: X]((Y | UseLeft[Holder[Both[M1->I1 iso, I2 val]] ref])): val->Y}"
+    " val\n"
+    "class User\n"
+    "  fun f(x: L[MK box, K val]) => None\n" MAIN,
+    CAPS("I1 tag", "I2 val"));
+  VALID(MOD_DEFS
+    "class MK\n"
+    "type L[X: MK #read, Y: Any #any] is\n"
+    "  {[M1: X,\n"
+    "    M2: Any #any = (Y | UseLeft[Holder[Both[M1->I1 iso, I2 val]] ref])]\n"
+    "    (M1, M2): (val->Y, (I1 val & I2 val))} val\n"
+    "class User\n"
+    "  fun f(x: L[MK val, K val]) => None\n" MAIN);
+  INVALID(MOD_DEFS
+    "class MK\n"
+    "type L[X: MK #read, Y: Any #any] is\n"
+    "  {[M1: X,\n"
+    "    M2: Any #any = (Y | UseLeft[Holder[Both[M1->I1 iso, I2 val]] ref])]\n"
+    "    (M1, M2): (val->Y, (I1 val & I2 val))} val\n"
+    "class User\n"
+    "  fun f(x: L[MK box, K val]) => None\n" MAIN,
+    CAPS("I1 tag", "I2 val"));
+
+  // Refused cap still rejected inside modifying alias typearg.
+  INVALID(MOD_USE(
+    "  fun f[T](x: ViewVal[ref->Id[Array[T ref]]]) => None\n"),
+    "can't apply capability 'ref' to type parameter 'T'");
+
+#undef MOD_USE
+#undef MOD_DEFS
+}
+
+// Deferred arrows inside nominal typeargs of aliases and alias-lambdas, plus
+// recursive alias-lambda BFS arrow normalization.
+TEST_F(IsectTest, ViewedAliasInTypeParamAndLambda)
+{
+#define LAM_DEFS \
+  "interface I1\n" \
+  "  fun i1()\n" \
+  "interface I2\n" \
+  "  fun i2()\n" \
+  "interface J\n" \
+  "  fun j()\n" \
+  "class C is I1\n" \
+  "  fun i1() => None\n" \
+  "class val K\n" \
+  "class MK\n" \
+  "trait Box[A: Any #any]\n" \
+  "class Holder[A: Any #any]\n" \
+  "type Either is (J iso | J ref)\n" \
+  "type Both[A: Any #any, B: Any #any] is (A & B)\n" \
+  "type Same[A: Any #any] is (A & A)\n" \
+  "type Id[A: Any #any] is A\n" \
+  "type UseLeft[A: Any #any] is A->I1 val\n" \
+  "type LeftBad[X: Any #any] is UseLeft[Holder[Both[X, X]] ref]\n"
+
+  // Alias typeparam inside nominal typeargs.
+  VALID(LAM_DEFS
+    "type Alias[A: K #read] is Array[A->Same[Either]]\n"
+    "class User\n  fun f(x: Alias[K val]) => None\n" MAIN);
+  INVALID(LAM_DEFS
+    "type Alias[A: K #read] is Array[A->Same[Either]]\n"
+    "class User\n  fun f(x: Alias[K ref]) => None\n" MAIN,
+    KIND("(J iso | J ref)", "a union type"));
+  VALID(LAM_DEFS
+    "type Alias[A: K #read] is Array[Id[A]->Same[Either]]\n"
+    "class User\n  fun f(x: Alias[K val]) => None\n" MAIN);
+  INVALID(LAM_DEFS
+    "type Alias[A: K #read] is Array[Id[A]->Same[Either]]\n"
+    "class User\n  fun f(x: Alias[K ref]) => None\n" MAIN,
+    KIND("(J iso | J ref)", "a union type"));
+  INVALID(LAM_DEFS
+    "type Alias[A: K #read] is Array[A->Both[Box[LeftBad[C]] ref, I2 ref]]\n"
+    "class User\n  fun f(x: Alias[K val]) => None\n" MAIN,
+    KIND("C ref", "a class"));
+
+  // Alias default type argument with a viewed alias inside nominal typeargs.
+  VALID(LAM_DEFS
+    "type Def[A: K #read, B: Any #any = Array[A->Same[Either]]] is B\n"
+    "class User\n  fun f(x: Def[K val]) => None\n" MAIN);
+  INVALID(LAM_DEFS
+    "type Def[A: K #read, B: Any #any = Array[A->Same[Either]]] is B\n"
+    "class User\n  fun f(x: Def[K ref]) => None\n" MAIN,
+    KIND("(J iso | J ref)", "a union type"));
+
+  // Alias-lambda with typeparam inside nominal typeargs.
+  VALID(LAM_DEFS
+    "type L[A: K #read] is {(Array[A->Same[Either]])} val\n"
+    "class User\n  fun f(x: L[K val]) => None\n" MAIN);
+  INVALID(LAM_DEFS
+    "type L[A: K #read] is {(Array[A->Same[Either]])} val\n"
+    "class User\n  fun f(x: L[K ref]) => None\n" MAIN,
+    KIND("(J iso | J ref)", "a union type"));
+  VALID(LAM_DEFS
+    "type L[A: K #read] is {(Array[Id[A]->Both[I1 ref, I2 box]])} val\n"
+    "class User\n  fun f(x: L[K val]) => None\n" MAIN);
+  INVALID(LAM_DEFS
+    "type L[A: K #read] is {(Array[Id[A]->Both[I1 ref, I2 box]])} val\n"
+    "class User\n  fun f(x: L[K ref]) => None\n" MAIN,
+    CAPS("I1 ref", "I2 box"));
+  VALID(LAM_DEFS
+    "type L[A: Any #any] is {(Array[val->Same[A]])} val\n"
+    "class User\n  fun f(x: L[Either]) => None\n" MAIN);
+
+  // Non-parameterized alias-lambda: generic method, multi-use deduplication,
+  // and left-hand alias on an arrow.
+  INVALID(LAM_DEFS
+    "type F is {[A: Any #any](val->(Both[C, C] | A)): None}\n"
+    "class User\n  fun f(x: F) => None\n" MAIN,
+    KIND("C ref", "a class"));
+  INVALID(LAM_DEFS
+    "type F is {(box->Both[I1 iso, I2 ref]): None}\n"
+    "class User\n  fun f(x: F, y: F) => None\n" MAIN,
+    CAPS("I1 tag", "I2 box"));
+  INVALID(LAM_DEFS
+    "type WithDef[A: Any #any, B: Any #any = A->U8] is B\n"
+    "type BadLeft is Holder[Both[C, C]] ref\n"
+    "type F is {(WithDef[BadLeft]): None}\n"
+    "class User\n  fun f(x: F, y: F) => None\n" MAIN,
+    KIND("C ref", "a class"));
+
+  // Alias constraint with deferred arrow and direct intersection (checked at
+  // the alias definition, since uses don't recheck the constraint).
+  VALID(LAM_DEFS
+    "type P[A: MK #read, B: Array[val->Both[I1 iso, I2 box]]] is B\n"
+    "class User\n"
+    "  fun f(x: P[MK val, Array[(I1 val & I2 val)]]) => None\n" MAIN);
+  INVALID(LAM_DEFS
+    "type P[A: MK #read, B: Array[A->Both[I1 iso, I2 box]]] is B\n"
+    "class User\n"
+    "  fun f(x: P[MK val, Array[(I1 val & I2 val)]]) => None\n" MAIN,
+    CAPS("A #read->I1 iso", "A #read->I2 box"));
+  INVALID(LAM_DEFS
+    "type Q[B: (Array[box->Both[I1 iso, I2 ref]] val & I1 val)] is B\n" MAIN,
+    CAPS("I1 tag", "I2 box"));
+
+  // Recursive alias-lambda with viewed alias type arguments.
+  VALID(LAM_DEFS
+    "type R[X: MK #read] is\n"
+    "  (None | {(): (X->Both[I1 iso, I2 box], Array[R[X->Id[MK ref]]])})\n"
+    "class User\n  fun f(x: R[MK val]) => None\n" MAIN);
+  INVALID(LAM_DEFS
+    "type R[X: MK #read] is\n"
+    "  (None | {(): (X->Both[I1 iso, I2 box], Array[R[X->Id[MK ref]]])})\n"
+    "class User\n  fun f(x: R[MK box]) => None\n" MAIN,
+    CAPS("I1 tag", "I2 box"));
+  VALID(LAM_DEFS
+    "type R[X: Holder[MK val] #read] is\n"
+    "  (None | {(): (X->Both[I1 val, I2 val], Array[R[X]])})\n"
+    "type WrapR[T: MK #read] is R[T->Holder[val->Id[MK ref]] ref]\n"
+    "class User\n"
+    "  fun f[T: MK #read](x: WrapR[T]) => None\n" MAIN);
+  VALID(LAM_DEFS
+    "type R[X: MK #read, Y: MK #read] is\n"
+    "  (None | {(): (X->Both[I1 iso, I2 box], Array[R[Y, X->Id[MK ref]]])})\n"
+    "class User\n  fun f(x: R[MK val, MK val]) => None\n" MAIN);
+  INVALID(LAM_DEFS
+    "type R[X: MK #read, Y: MK #read] is\n"
+    "  (None | {(): (X->Both[I1 iso, I2 box], Array[R[Y, X->Id[MK ref]]])})\n"
+    "class User\n  fun f(x: R[MK val, MK box]) => None\n" MAIN,
+    CAPS("I1 tag", "I2 box"));
+  VALID(LAM_DEFS
+    "interface MyCon\n"
+    "  new create()\n"
+    "class ConHolder[A: Any #any] is MyCon\n"
+    "  new create() => None\n"
+    "class val ConK is MyCon\n"
+    "  new create() => None\n"
+    "type R[X: MyCon #read] is\n"
+    "  (None | {(): (X->Both[I1 iso, I2 box],\n"
+    "    Array[R[val->ConHolder[X->Id[ConK ref]] ref]])})\n"
+    "class User\n  fun f(x: R[ConK val]) => None\n" MAIN);
+  INVALID(LAM_DEFS
+    "interface MyCon\n"
+    "  new create()\n"
+    "class ConHolder[A: Any #any] is MyCon\n"
+    "  new create() => None\n"
+    "class ConK is MyCon\n"
+    "  new create() => None\n"
+    "type R[X: MyCon #read] is\n"
+    "  (None | {(): (X->Both[I1 iso, I2 box],\n"
+    "    Array[R[val->ConHolder[X->Id[ConK ref]] ref]])})\n"
+    "class User\n  fun f(x: R[ConK box]) => None\n" MAIN,
+    CAPS("I1 tag", "I2 box"));
+  VALID(LAM_DEFS
+    "interface MyCon\n"
+    "  new create()\n"
+    "class ConHolder[A: Any #any] is MyCon\n"
+    "  new create() => None\n"
+    "class val ConK is MyCon\n"
+    "  new create() => None\n"
+    "type WrapH[A: Any #any] is ConHolder[A]\n"
+    "type ViewVal[A: Any #any] is val->A\n"
+    "type R[X: MyCon #read] is\n"
+    "  (None | {(): (X->Both[I1 iso, I2 box],\n"
+    "    Array[R[ViewVal[WrapH[X->Id[ConK ref]]]]])})\n"
+    "class User\n  fun f(x: R[ConK val]) => None\n" MAIN);
+  INVALID(LAM_DEFS
+    "interface MyCon\n"
+    "  new create()\n"
+    "class ConHolder[A: Any #any] is MyCon\n"
+    "  new create() => None\n"
+    "class ConK is MyCon\n"
+    "  new create() => None\n"
+    "type WrapH[A: Any #any] is ConHolder[A]\n"
+    "type ViewVal[A: Any #any] is val->A\n"
+    "type R[X: MyCon #read] is\n"
+    "  (None | {(): (X->Both[I1 iso, I2 box],\n"
+    "    Array[R[ViewVal[WrapH[X->Id[ConK ref]]]]])})\n"
+    "class User\n  fun f(x: R[ConK box]) => None\n" MAIN,
+    CAPS("I1 tag", "I2 box"));
+  VALID(LAM_DEFS
+    "type R[G: Any val, X: MK #read] is\n"
+    "  (None | {(G): (X->Both[I1 ref, I2 box],\n"
+    "    Array[R[Array[G] val, X->Id[MK ref]]])})\n"
+    "type Pair[A: MK #read, B: MK #read] is\n"
+    "  (R[U8, A], R[U16, B->Id[MK ref]])\n"
+    "class User\n  fun f(x: Pair[MK val, MK val]) => None\n" MAIN);
+  INVALID(LAM_DEFS
+    "type R[G: Any val, X: MK #read] is\n"
+    "  (None | {(G): (X->Both[I1 ref, I2 box],\n"
+    "    Array[R[Array[G] val, X->Id[MK ref]]])})\n"
+    "type Pair[A: MK #read, B: MK #read] is\n"
+    "  (R[U8, A], R[U16, B->Id[MK ref]])\n"
+    "class User\n  fun f(x: Pair[MK val, MK ref]) => None\n" MAIN,
+    CAPS("I1 ref", "I2 box"));
+
+  // Recursive alias-lambda with dependent generic method constraints
+  // containing viewed aliases.
+  VALID(LAM_DEFS
+    "type R[X: MK #read] is\n"
+    "  (None | {[M1: Array[X->Both[I1 ref, I2 box]] val, M2: M1,\n"
+    "    M3: Any #any = M2->Both[I1 ref, I2 box]]\n"
+    "    (M2->Both[I1 ref, I2 box]): Array[R[X]]})\n"
+    "class User\n  fun f(x: R[MK val]) => None\n" MAIN);
+  VALID(LAM_DEFS
+    "type R[X: MK #read] is\n"
+    "  (None | {[M1: Array[X->Both[I1 ref, I2 box]] val, M2: M1]\n"
+    "    (M2): Array[R[X]]})\n"
+    "class User\n  fun f(x: R[MK box]) => None\n" MAIN);
+  INVALID(LAM_DEFS
+    "type R[X: MK #read] is\n"
+    "  (None | {[M1: Array[X->Both[I1 ref, I2 box]] val, M2: M1]\n"
+    "    (M2): Array[R[X]]})\n"
+    "class User\n  fun f(x: R[MK ref]) => None\n" MAIN,
+    CAPS("I1 ref", "I2 box"));
+  INVALID(LAM_DEFS
+    "type R[X: MK #read] is\n"
+    "  (None | {[M1: Array[X->Id[MK ref]] ref, M2: M1,\n"
+    "    M3: Any #any = M2->Both[I1 ref, I2 box]]\n"
+    "    ((I1 val & I2 val)): Array[R[X]]})\n"
+    "class User\n  fun f(x: R[MK val]) => None\n" MAIN,
+    CAPS("I1 ref", "I2 box"));
+
+  // Repeated recursive alias-lambda uses in one outer alias with equivalent
+  // plain and viewed type arguments.
+  VALID(LAM_DEFS
+    "type R[X: MK #read] is\n"
+    "  (None | {(): (X->Both[I1 ref, I2 box], Array[R[X->Id[MK ref]]])})\n"
+    "type Pair[A: MK #read, B: MK #read] is (R[A], R[B->Id[MK ref]])\n"
+    "class User\n"
+    "  fun f(x: Pair[MK val, MK val]) => None\n" MAIN);
+  INVALID(LAM_DEFS
+    "type R[X: MK #read] is\n"
+    "  (None | {(): (X->Both[I1 ref, I2 box], Array[R[X->Id[MK ref]]])})\n"
+    "type Pair[A: MK #read, B: MK #read] is (R[A], R[B->Id[MK ref]])\n"
+    "class User\n"
+    "  fun f(x: Pair[MK val, MK ref]) => None\n" MAIN,
+    CAPS("I1 ref", "I2 box"));
+
+#undef LAM_DEFS
+}
+
+// Reduced arrows in alias definitions, defaults, qualified expressions, and
+// recorded-step viewpoints.
+TEST_F(IsectTest, ViewedAliasInDefinitionsDefaultsQualifyAndRecordedSteps)
+{
+#define DEF_DEFS \
+  "interface I1\n" \
+  "  fun i1()\n" \
+  "interface I2\n" \
+  "  fun i2()\n" \
+  "class C is I1\n" \
+  "  fun i1() => None\n" \
+  "class Holder[A: Any #any]\n" \
+  "type Both[A: Any #any, B: Any #any] is (A & B)\n" \
+  "type Id[A: Any #any] is A\n" \
+  "type BoxWrap[A: Any #any] is Array[A]\n" \
+  "type Unused[A: Any #any] is C\n" \
+  "type Drop[A: Any #any, B: Any #any] is B\n" \
+  "type Cap is (C iso & I1 iso)\n" \
+  "type CapDiff is (I1 iso & I2 ref)\n" \
+  "type AliasOf[X: Any #any*, Y: Any #any = X!] is Y\n"
+
+  // Unused and used alias definitions and defaults with reduced arrows.
+  VALID(DEF_DEFS
+    "type Bad is Array[val->Both[C, C]]\n" MAIN);
+  INVALID(DEF_DEFS
+    "type Bad is Array[val->Both[C, C]]\n"
+    "class User\n  fun f(x: Bad) => None\n" MAIN,
+    KIND("C ref", "a class"));
+  VALID(DEF_DEFS
+    "type Def[A: Any #any = Array[val->Both[C, C]]] is A\n" MAIN);
+  INVALID(DEF_DEFS
+    "type Def[A: Any #any = Array[val->Both[C, C]]] is A\n"
+    "class User\n  fun f(x: Def) => None\n" MAIN,
+    KIND("C ref", "a class"));
+  VALID(DEF_DEFS
+    "type Bad is Array[box->Both[I1 iso, I2 ref]]\n" MAIN);
+  INVALID(DEF_DEFS
+    "type Bad is Array[box->Both[I1 iso, I2 ref]]\n"
+    "class User\n  fun f(x: Bad) => None\n" MAIN,
+    CAPS("I1 tag", "I2 box"));
+
+  // Compiler-built nominal and compound types on the left of a reduced arrow
+  // via alias default.
+  INVALID(DEF_DEFS
+    "type WithDef[A: Any #any, B: Any #any = A->Id[I1 val]] is B\n"
+    "class User\n  fun f(x: WithDef[Holder[Both[C, C]] ref]) => None\n" MAIN,
+    KIND("C ref", "a class"));
+  INVALID(DEF_DEFS
+    "type WithDef[A: Any #any, B: Any #any = A->Id[I1 val]] is B\n"
+    "class User\n  fun f(x: WithDef[Holder[(C & C)] ref]) => None\n" MAIN,
+    KIND("C ref", "a class"));
+  INVALID(DEF_DEFS
+    "type WithDefN[A: Any #any, B: Any #any = val->(A->Id[I1 val])] is B\n"
+    "class User\n  fun f(x: WithDefN[Holder[Both[C, C]] ref]) => None\n" MAIN,
+    KIND("C ref", "a class"));
+  INVALID(DEF_DEFS
+    "type WithDef[A: Any #any, B: Any #any = A->Id[I1 val]] is B\n"
+    "class User\n"
+    "  fun f(x: WithDef[val->Holder[Both[C, C]] ref]) => None\n" MAIN,
+    KIND("C ref", "a class"));
+  INVALID(DEF_DEFS
+    "class val K\n"
+    "type WithDef[A: Any #any, B: Any #any = A->Id[I1 val]] is B\n"
+    "class User\n"
+    "  fun f[T: K #read](x: WithDef[T->Holder[Both[C, C]] ref]) => None\n"
+    MAIN,
+    KIND("C ref", "a class"));
+  VALID(DEF_DEFS
+    "type WithDef[A: Any #any, B: Any #any = A->Id[I1 val]] is B\n"
+    "class User\n"
+    "  fun f(x: Drop[WithDef[Holder[Both[C, C]] ref], U8]) => None\n" MAIN);
+  VALID(DEF_DEFS
+    "type WithDef2[A: Any #any, B: Any #any = (A val)->Id[I1 val]] is B\n"
+    "class User\n"
+    "  fun f(x: Drop[WithDef2[Holder[Both[C, C]] ref], U8]) => None\n" MAIN);
+  {
+    TearDown();
+    SetUp();
+    const char* errs[] = {
+      "type argument is outside its constraint",
+      "type argument is outside its constraint",
+      NULL};
+    DO(test_expected_errors(DEF_DEFS
+      "class NeedsI1[X: I1 val]\n"
+      "type WithDef3[A: Any #any, B: Any #any = (A val)->Id[I1 val]] is B\n"
+      "class User\n"
+      "  fun f(x: Drop[WithDef3[NeedsI1[C] ref], U8]) => None\n" MAIN,
+      "verify", errs));
+  }
+  INVALID(DEF_DEFS
+    "type WithDef[A: Any #any, B: Any #any = Array[A->I1 val]] is (A | B)\n"
+    "class User[T: WithDef[Both[C, C]]]\n  fun f(x: T) => None\n" MAIN,
+    KIND("C ref", "a class"));
+  INVALID(DEF_DEFS
+    "type WithDef[A: Any #any, B: Any #any = Array[A->I1 val]] is (A val | B)\n"
+    "class User[T: WithDef[Both[C, C]]]\n  fun f(x: T) => None\n" MAIN,
+    KIND("C ref", "a class"));
+  INVALID(DEF_DEFS
+    "type WithDef[A: Any #any, B: Any #any = Array[A->I1 val]] is (A | B)\n"
+    "class User[T: WithDef[Both[C, C]] val]\n  fun f(x: T) => None\n" MAIN,
+    KIND("C ref", "a class"));
+  INVALID(DEF_DEFS
+    "type WithDef[A: Any #any, B: Any #any = Array[A->I1 val]] is (A | B)\n"
+    "class User[T: Id[WithDef[Both[C, C]]] val]\n  fun f(x: T) => None\n"
+    MAIN,
+    KIND("C ref", "a class"));
+  INVALID(DEF_DEFS
+    "type WithDef[A: Any #any, B: Any #any = Array[A->I1 val]] is (A | B)\n"
+    "class User\n"
+    "  fun f(x: val->WithDef[Holder[Both[C, C]] ref]) => None\n"
+    MAIN,
+    KIND("C ref", "a class"));
+  INVALID(DEF_DEFS
+    "type WithDef[A: Any #any, B: Any #any = Array[A->I1 val]] is (A | B)\n"
+    "class User\n"
+    "  fun f(x: val->BoxWrap[WithDef[Holder[Both[C, C]] ref]]) => None\n"
+    MAIN,
+    KIND("C ref", "a class"));
+  INVALID(DEF_DEFS
+    "type WithDef[A: Any #any, B: Any #any = Array[A->I1 val]] is (A | B)\n"
+    "class User\n"
+    "  fun f(x: val->Array[WithDef[Holder[Both[C, C]] ref]]) => None\n"
+    MAIN,
+    KIND("C ref", "a class"));
+  INVALID(DEF_DEFS
+    "type WithDefNom[A: Any #any, B: Any #any = Array[A->I1 val]] is\n"
+    "  (Array[A] | B)\n"
+    "class User[T: WithDefNom[Holder[Both[C, C]] ref]]\n"
+    "  fun f(x: T) => None\n" MAIN,
+    KIND("C ref", "a class"));
+  INVALID(DEF_DEFS
+    "type WithDefA[A: Any #any, B: Any #any = Array[A->I1 val]] is A\n"
+    "type UseLeft[X: Any #any] is X->I2 val\n"
+    "class User\n"
+    "  fun f(x: UseLeft[WithDefA[Holder[(C ref & I1 ref)] ref]]) => None\n"
+    MAIN,
+    KIND("C ref", "a class"));
+  INVALID(DEF_DEFS
+    "type WithDef[A: Any #any, B: Any #any = A->Id[I1 val]] is B\n"
+    "class User[T: Any #any]\n"
+    "  fun f() =>\n"
+    "    iftype T <: Array[WithDef[Holder[Both[C, C]] ref]] then\n"
+    "      None\n    end\n" MAIN,
+    KIND("C ref", "a class"));
+  INVALID(DEF_DEFS
+    "class NeedVal[T: Any val]\n"
+    "type Wrap[X: Any #any] is Holder[val->X]\n"
+    "type WithDef[A: Any #any, B: Any #any = A->U8] is B\n"
+    "class User\n"
+    "  fun f(x: val->Wrap[WithDef[NeedVal[C ref]]]) => None\n" MAIN,
+    "type argument is outside its constraint");
+  INVALID(DEF_DEFS
+    "type NeedValAlias[T: Any val] is U8\n"
+    "type Wrap[X: Any #any] is Holder[val->X]\n"
+    "class User\n  fun f(x: val->Wrap[NeedValAlias[C ref]]) => None\n" MAIN,
+    "type argument is outside its constraint");
+  INVALID(DEF_DEFS
+    "type NeedValAlias[T: Any val] is U8\n"
+    "type Wrap[X: Any #any] is Holder[X val]\n"
+    "class User\n  fun f(x: val->Wrap[NeedValAlias[C ref]]) => None\n" MAIN,
+    "type argument is outside its constraint");
+  INVALID(DEF_DEFS
+    "class NeedVal[T: Any val]\n"
+    "type WithDef[A: Any #any, B: Any #any = A->I1 val] is B\n"
+    "type BothUse[X: Any #any] is (Holder[X] | X)\n"
+    "class User\n"
+    "  fun f(x: val->BothUse[WithDef[NeedVal[C ref]]]) => None\n" MAIN,
+    "type argument is outside its constraint");
+
+  // TK_QUALIFY: used alias type argument, unused alias type argument,
+  // concrete constraint on modifying alias, and non-polymorphic alias with
+  // generic apply().
+  INVALID(DEF_DEFS
+    "type Alias[A: Any #any] is Array[A]\n"
+    "class User\n  fun f() => Alias[val->Both[C, C]].create()\n" MAIN,
+    KIND("C ref", "a class"));
+  VALID(DEF_DEFS
+    "class User\n  fun f() => Unused[val->Both[C, C]].create()\n" MAIN);
+  VALID(DEF_DEFS
+    "class BoxClass[A: Any #any]\n"
+    "type EitherC is (C iso | C ref)\n"
+    "type MakeClass[A: C val] is BoxClass[val->A]\n"
+    "class User\n  fun f() => MakeClass[val->EitherC].create()\n" MAIN);
+  VALID(DEF_DEFS
+    "class BoxClass[A: Any #any]\n"
+    "type MakeClass[A: C val] is BoxClass[val->A]\n"
+    "class User\n  fun f() => MakeClass[val->C ref].create()\n" MAIN);
+  INVALID(DEF_DEFS
+    "class BoxClass[A: Any #any]\n"
+    "type MakeClass[A: C val] is BoxClass[val->A]\n"
+    "class User\n  fun f() => MakeClass[ref->C ref].create()\n" MAIN,
+    "type argument is outside its constraint");
+  INVALID(DEF_DEFS
+    "class BoxC[T: C val]\n"
+    "type EitherC is (C iso | C ref)\n"
+    "type Bad is BoxC[box->EitherC]\n"
+    "class User\n  fun f(x: Bad) => None\n" MAIN,
+    "type argument is outside its constraint");
+  INVALID(DEF_DEFS
+    "class BoxAny[T: Any #any]\n"
+    "type EitherC is (C iso | C ref)\n"
+    "type Inner[X: BoxAny[C val]] is X\n"
+    "type BadOuter is Inner[BoxAny[box->EitherC]]\n"
+    "class User\n  fun f(x: BadOuter) => None\n" MAIN,
+    "type argument is outside its constraint");
+  INVALID(DEF_DEFS
+    "primitive P\n"
+    "  fun apply[A: Any #any]() => None\n"
+    "type MyP is P\n"
+    "class User\n  fun f() => MyP[val->Both[C, C]]()\n" MAIN,
+    KIND("C ref", "a class"));
+
+  // Recorded-step arrows (AST_FLAG_RECORDED_STEPS) and `#any*` capset
+  // constraints.
+  VALID(DEF_DEFS
+    "class User[T: AliasOf[Cap^]]\n  fun f(x: T) => None\n" MAIN);
+  VALID(DEF_DEFS
+    "class User[T: Id[AliasOf[Cap^]]]\n  fun f(x: T) => None\n" MAIN);
+  INVALID(DEF_DEFS
+    "class User[T: Array[AliasOf[Cap^]]]\n  fun f(x: T) => None\n" MAIN,
+    KIND("C iso^", "a class"));
+  INVALID(DEF_DEFS
+    "class User[T: BoxWrap[AliasOf[Cap^]]]\n  fun f(x: T) => None\n" MAIN,
+    KIND("C iso^", "a class"));
+  INVALID(DEF_DEFS
+    "type Mixed[A: Any #any] is (A | Array[A])\n"
+    "class User[T: Mixed[AliasOf[Cap^]]]\n  fun f(x: T) => None\n" MAIN,
+    KIND("C iso^", "a class"));
+  INVALID(DEF_DEFS
+    "type LeftOnly[A: Any #any] is A->I1 val\n"
+    "class D is LeftOnly[val->Both[C, C]]\n  fun i1() => None\n" MAIN,
+    KIND("C ref", "a class"));
+  VALID(DEF_DEFS
+    "class User[T: Any #any]\n"
+    "  fun f() =>\n"
+    "    iftype T <: AliasOf[Cap^] then None else None end\n" MAIN);
+  INVALID(DEF_DEFS
+    "type Bad is Array[AliasOf[CapDiff^]]\n"
+    "class User\n  fun f(x: Bad) => None\n" MAIN,
+    CAPS("I1 iso", "I2 ref"));
+  INVALID(DEF_DEFS
+    "type UseLeft[A: Any #any] is A->I1 val\n"
+    "type WrapAlias[X: Any #any*] is AliasOf[X]\n"
+    "class User\n"
+    "  fun f(x: WrapAlias[UseLeft[Holder[Both[C, C]] ref]^]) => None\n" MAIN,
+    KIND("C ref", "a class"));
+  INVALID(DEF_DEFS
+    "type Rec[A: Any #any] is (None | Array[Rec[U8]] | A->I1 val)\n"
+    "type BadRec is AliasOf[Rec[Holder[Both[C, C]] ref]^]\n"
+    "class User\n  fun f(x: BadRec) => None\n" MAIN,
+    KIND("C ref", "a class"));
+  INVALID(DEF_DEFS
+    "class User[T: Id[Array[Both[C, C]]] #any*]\n  fun f(x: T!) => None\n" MAIN,
+    KIND("C ref", "a class"));
+  INVALID(DEF_DEFS
+    "type UseLeft[A: Any #any] is A->I1 val\n"
+    "type ArrLeftBad is Array[UseLeft[Holder[Both[C, C]] ref]]\n"
+    "class User[T: Id[AliasOf[ArrLeftBad^]] #any*]\n"
+    "  fun f(x: T!) => None\n" MAIN,
+    KIND("C ref", "a class"));
+  VALID(DEF_DEFS
+    "class User[T: Id[Both[C, C]] #any*]\n  fun f(x: T!) => None\n" MAIN);
+
+  // Deferred arrows inside nominal type arguments of alias bodies still reduce
+  // during nominal and alias constraint checks.
+  VALID(DEF_DEFS
+    "class BoxC[T: C val]\n"
+    "type EitherC is (C iso | C ref)\n"
+    "type Alias is BoxC[val->EitherC]\n"
+    "class User\n  fun f(x: Alias) => None\n" MAIN);
+  VALID(DEF_DEFS
+    "class BoxC[T: C val]\n"
+    "type EitherC is (C iso | C ref)\n"
+    "type Inner[X: BoxC[C val]] is X\n"
+    "type Outer is Inner[BoxC[val->EitherC]]\n"
+    "class User\n  fun f(x: Outer) => None\n" MAIN);
+  VALID(DEF_DEFS
+    "class BoxIf[T: Any #any]\n"
+    "  fun box foo() iftype T <: I1 val => None\n"
+    "  fun box foo() => None\n"
+    "type Alias is BoxIf[val->(I1 ref & I2 box)]\n"
+    "class User\n  fun f(x: Alias) => None\n" MAIN);
+
+  // Top-down arrow deferral is preserved across modifying alias type
+  // arguments, unreduced outer arrows, reify_default, and
+  // reduce_deferred_arrows.
+  VALID(DEF_DEFS
+    "type IsoView[T: C #any, X: Any #any] is T iso^->X\n"
+    "class BoxAny[A: Any #any]\n"
+    "class User[T: C iso]\n"
+    "  fun g(x: BoxAny[IsoView[T, iso->(Id[C ref], Id[C ref])]]) => None\n"
+    MAIN);
+  VALID(DEF_DEFS
+    "type IsoView[T: C #any, X: Any #any] is T iso^->X\n"
+    "class BoxAny[A: Any #any]\n"
+    "class User[T: C iso]\n"
+    "  fun g(x: BoxAny[IsoView[T, iso->(C ref, C ref)]]) => None\n" MAIN);
+  VALID(DEF_DEFS
+    "type R[X: Any #any] is\n"
+    "  (None | {(): ((X & I1 val),\n"
+    "    Array[R[Id[ref->Both[I1 ref, I2 box]] val]])})\n"
+    "class User\n  fun f(x: R[I2 val]) => None\n" MAIN);
+  VALID(DEF_DEFS
+    "type IsoView[T: C #any, X: Any #any] is T iso^->X\n"
+    "type MaybeAlias[A: Any #any] is (None | A!)\n"
+    "class BoxAny[A: Any #any]\n"
+    "class User[T: C iso]\n"
+    "  fun f(x: BoxAny[T^->MaybeAlias[IsoView[T, iso->(Id[C ref],\n"
+    "    Id[C ref])]]]) => None\n" MAIN);
+  VALID(DEF_DEFS
+    "type IsoView[T: C #any, X: Any #any] is T iso^->X\n"
+    "type Mod[X: Any #any] is X!\n"
+    "class User[T: C iso]\n"
+    "  fun f(x: ref->Mod[IsoView[T, iso->(Id[C ref], Id[C ref])]]):\n"
+    "    (C val, C val) => x\n" MAIN);
+  VALID(DEF_DEFS
+    "type IsoView[T: C #any, X: Any #any] is T iso^->X\n"
+    "type Mod[X: Any #any] is X!\n"
+    "class User[T: C iso]\n"
+    "  fun f(x: Mod[IsoView[T, Both[(iso->(Id[I1 ref], Id[I1 ref]) |\n"
+    "    Any val), I2 val]]]) => None\n" MAIN);
+  VALID(DEF_DEFS
+    "type Rec is (None | Array[Rec] val)\n"
+    "class BoxAny[A: Any #any]\n"
+    "class User[T: C iso]\n"
+    "  fun f(x: BoxAny[T iso^->(iso->(C ref, C ref), Rec)]) => None\n" MAIN);
+  VALID(DEF_DEFS
+    "class BoxDef[A: Any #any, B: Any #any = A]\n"
+    "class User[T: C iso]\n"
+    "  fun f(x: BoxDef[T^->(iso->(C ref, C ref))]) => None\n" MAIN);
+  VALID(DEF_DEFS
+    "type Rec is (None | Array[box->Rec])\n"
+    "class BoxAny[T: Any #any]\n"
+    "primitive Caller\n"
+    "  fun f[A: Any #any, B: Any #any = A](x: BoxAny[B]) => None\n"
+    "class User\n"
+    "  fun g() =>\n"
+    "    let b: BoxAny[box->Rec] = BoxAny[box->Rec]\n"
+    "    Caller.f[box->Rec](b)\n" MAIN);
+  VALID(DEF_DEFS
+    "class MK\n"
+    "type Mod[X: Any #any] is X!\n"
+    "type Outer[B: Any #any] is Mod[ref->(B->Both[I1 ref, I2 box])]\n"
+    "class User\n  fun f(x: Outer[val->MK ref]) => None\n" MAIN);
+  INVALID(DEF_DEFS
+    "class MK\n"
+    "type Mod[X: Any #any] is X!\n"
+    "type Outer[B: Any #any] is Mod[ref->(B->Both[I1 ref, I2 box])]\n"
+    "class User\n  fun f(x: Outer[ref->MK ref]) => None\n" MAIN,
+    CAPS("I1 ref", "I2 box"));
+
+  // Arrow left sides inside nominal type arguments of aliases, alias-lambdas,
+  // and nominal defaults.
+  VALID(DEF_DEFS
+    "type UnusedParam[T: Any #read] is Array[T->I1 val]\n" MAIN);
+  VALID(DEF_DEFS
+    "type UnusedParam[T: Any #read] is Array[T->I1 val]\n"
+    "class User\n  fun f(x: UnusedParam[Holder[I1] val]) => None\n" MAIN);
+  INVALID(DEF_DEFS
+    "type UnusedParam[T: Any #read] is Array[T->I1 val]\n"
+    "class User\n  fun f(x: UnusedParam[Holder[(C & C)] ref]) => None\n"
+    MAIN,
+    KIND("C ref", "a class"));
+  VALID(DEF_DEFS
+    "interface MkCon\n  new create()\n"
+    "class ConHolder[A: Any #any] is MkCon\n  new create() => None\n"
+    "class Box[A: MkCon #read, B: Any #any = A->I1]\n"
+    "type Alias[T: Any #any] is Box[ConHolder[(T & I2)]]\n"
+    "class User\n  fun f(x: Alias[I1]) => None\n" MAIN);
+  VALID(DEF_DEFS
+    "interface MkCon\n  new create()\n"
+    "class ConHolder[A: Any #any] is MkCon\n  new create() => None\n"
+    "class Box[A: MkCon #read, B: Any #any = A->I1]\n"
+    "type UnusedBox is Box[ConHolder[(C & C)]]\n" MAIN);
+  INVALID(DEF_DEFS
+    "interface MkCon\n  new create()\n"
+    "class ConHolder[A: Any #any] is MkCon\n  new create() => None\n"
+    "type Alias2[X: MkCon #read] is Array[val->(X->I1 val)]\n"
+    "class User\n"
+    "  fun f(x: Alias2[ConHolder[(C & C)] ref]) => None\n" MAIN,
+    KIND("C ref", "a class"));
+  INVALID(DEF_DEFS
+    "interface MkCon\n  new create()\n"
+    "class ConHolder[A: Any #any] is MkCon\n  new create() => None\n"
+    "type L2[X: MkCon #read] is {(Array[val->(X->I1 val)]): None}\n"
+    "class User\n"
+    "  fun f(x: L2[ConHolder[(C & C)] ref]) => None\n" MAIN,
+    KIND("C ref", "a class"));
+  INVALID(DEF_DEFS
+    "type WithDef[A: Any #any, B: Any #any = A->I1] is B\n"
+    "type L[A: Any #any] is {(Array[WithDef[Holder[(A & A)]]]): None}\n"
+    "class User\n  fun f(x: L[C]) => None\n" MAIN,
+    KIND("C ref", "a class"));
+  INVALID(DEF_DEFS
+    "type WithDef[A: Any #any, B: Any #any = A->I1] is B\n"
+    "type F1 is {[A: Any #any](WithDef[Holder[(A & A)] ref]): None}\n"
+    "class User\n  fun f(x: F1) => None\n" MAIN,
+    KIND("A #any", "a type parameter"));
+  INVALID(DEF_DEFS
+    "type ViewDirect[A: Any #read] is Array[A->I1 val]\n"
+    "class User\n  fun f(x: ViewDirect[Holder[Both[C, C]] val]) => None\n"
+    MAIN,
+    KIND("C ref", "a class"));
+  INVALID(DEF_DEFS
+    "interface MkCon\n  new create()\n"
+    "class ConHolder[A: Any #any] is MkCon\n  new create() => None\n"
+    "class Box[A: MkCon #read, B: Any #any = A->I1]\n"
+    "class User\n  fun f(x: Box[ConHolder[(C & C)]]) => None\n" MAIN,
+    KIND("C ref", "a class"));
+  INVALID(DEF_DEFS
+    "interface MkCon\n  new create()\n"
+    "class NeedsI1[X: I1 val] is MkCon\n  new create() => None\n"
+    "class Box[A: MkCon #read, B: Any #any = A->I1]\n"
+    "class User\n  fun f(x: Box[NeedsI1[C]]) => None\n" MAIN,
+    "type argument is outside its constraint");
+  INVALID(DEF_DEFS
+    "class NeedsI1[X: I1 val]\n"
+    "type WithDef[A: Any #any, B: Any #any = A->Id[I1 val]] is B\n"
+    "class User\n  fun f(x: WithDef[NeedsI1[C]]) => None\n" MAIN,
+    "type argument is outside its constraint");
+  INVALID(DEF_DEFS
+    "class HolderAny[A]\n"
+    "type WithDef[A: Any #any, B: Any #any = A->Id[I1 val]] is B\n"
+    "type AliasCap[A, B: Any #any = WithDef[HolderAny[A ref] ref]] is B\n"
+    "class User\n  fun f[T](x: AliasCap[T]) => None\n" MAIN,
+    "can't apply capability 'ref' to type parameter 'T'");
+  {
+    TearDown();
+    SetUp();
+    const char* errs[] = {
+      "type argument is outside its constraint",
+      "type argument is outside its constraint",
+      NULL};
+    DO(test_expected_errors(DEF_DEFS
+      "class NeedsI1[X: I1 val]\n"
+      "type WithDef[A: Any #any, B: Any #any = A->Id[I1 val]] is B\n"
+      "type AliasCon[A: Any #any, B: Any #any = WithDef[NeedsI1[A] ref]] is B\n"
+      "class User\n  fun f(x: AliasCon[C]) => None\n" MAIN,
+      "verify", errs));
+  }
+  INVALID(DEF_DEFS
+    "trait VB[A: (C val | C box)]\n"
+    "type WithDef[A: Any #any, B: Any #any = A->Id[I1 val]] is B\n"
+    "class Box[A: (C val | C box),\n"
+    "  B: Any #any = WithDef[Holder[(VB[A] val & I1 val)]]]\n"
+    "primitive P\n  fun f(x: Box[this->C ref]) => None\n" MAIN,
+    "outside its constraint if this is a ref");
+  INVALID(DEF_DEFS
+    "trait VB[A: (C val | C box)]\n"
+    "type WithDef[A: Any #any, B: Any #any = A->Id[I1 val]] is Array[B]\n"
+    "class Box[A: (C val | C box),\n"
+    "  B: Any #any = WithDef[Holder[(VB[A] val & I1 val)]]]\n"
+    "primitive P\n  fun f(x: Box[this->C ref]) => None\n" MAIN,
+    "outside its constraint if this is a ref");
+  INVALID(DEF_DEFS
+    "type WithDefBoth[A: Any #any, B: Any #any = A->Id[I1 val]] is (A | B)\n"
+    "class User\n  fun f(x: WithDefBoth[Holder[(C & C)]]) => None\n" MAIN,
+    KIND("C ref", "a class"));
+  INVALID(DEF_DEFS
+    "interface MkCon\n  new create()\n"
+    "class ConHolder[A: Any #any] is MkCon\n  new create() => None\n"
+    "type BadWrap[A: Any #any] is ConHolder[A]\n"
+    "class Box[A: MkCon #read, B: Any #any = A->Id[I1 val]]\n"
+    "class User\n  fun f(x: Box[BadWrap[(C & C)]]) => None\n" MAIN,
+    KIND("C ref", "a class"));
+  INVALID(DEF_DEFS
+    "type BadWrap[A: Any #any] is Holder[A]\n"
+    "type WithDefBoth[A: Any #any, B: Any #any = A->Id[I1 val]] is (A | B)\n"
+    "class User\n  fun f(x: WithDefBoth[BadWrap[(C & C)]]) => None\n" MAIN,
+    KIND("C ref", "a class"));
+  VALID(DEF_DEFS
+    "type WithDef[A: Any #any, B: Any #any = A->Id[I1 val]] is B\n"
+    "type AliasUnused[A: Any #any,\n"
+    "  B: Any #any = WithDef[Holder[(A & A)] ref]] is B\n"
+    "class User\n  fun f(x: Drop[AliasUnused[C], U8]) => None\n" MAIN);
+  INVALID(DEF_DEFS
+    "class HolderAny[A]\n"
+    "type WithDef[A: Any #any, B: Any #any = A->Id[I1 val]] is B\n"
+    "type AliasUnusedCap[A,\n"
+    "  B: Any #any = WithDef[HolderAny[A ref] ref]] is B\n"
+    "class User\n  fun f[T](x: Drop[AliasUnusedCap[T], U8]) => None\n" MAIN,
+    "can't apply capability 'ref' to type parameter 'T'");
+
+  // Single-error deduplication on unmodified alias typeargs, tuples, and
+  // nominal results of viewed aliases (while still checking written nominals).
+  INVALID(DEF_DEFS
+    "class User\n  fun f(x: Id[box->Both[I1 iso, I2 ref]]) => None\n" MAIN,
+    CAPS("I1 tag", "I2 box"));
+  INVALID(DEF_DEFS
+    "class User\n  fun f(x: BoxWrap[box->Both[I1 iso, I2 ref]]) => None\n"
+    MAIN,
+    CAPS("I1 tag", "I2 box"));
+  INVALID(DEF_DEFS
+    "class User\n  fun f(x: box->(Both[I1 iso, I2 ref], U8)) => None\n" MAIN,
+    CAPS("I1 tag", "I2 box"));
+  INVALID(DEF_DEFS
+    "type InG[A: Any #any, B: Any #any] is Holder[(A & B)]\n"
+    "class User\n  fun f(x: val->InG[I1 iso, I2 ref]) => None\n" MAIN,
+    CAPS("I1 iso", "I2 ref"));
+  INVALID(DEF_DEFS
+    "type InG2[A: Any #any, B: Any #any] is Holder[Both[A, B]]\n"
+    "class User\n  fun f(x: val->InG2[I1 iso, I2 ref]) => None\n" MAIN,
+    CAPS("I1 iso", "I2 ref"));
+  INVALID(DEF_DEFS
+    "class User\n"
+    "  fun f(x: val->(Id[U8] | Holder[(I1 iso & I2 ref)])) => None\n" MAIN,
+    CAPS("I1 iso", "I2 ref"));
+  INVALID(DEF_DEFS
+    "class User\n"
+    "  fun f(x: val->(Id[U8] | Holder[val->Both[C, C]])) => None\n" MAIN,
+    KIND("C ref", "a class"));
+  INVALID(DEF_DEFS
+    "trait T1[A: Any #any]\n  fun t1()\n"
+    "interface I3\n  fun i3()\n"
+    "type T1Wrap is T1[(I1 iso & I2 ref)] iso\n"
+    "class User\n  fun f(x: (I3 val & val->T1Wrap)) => None\n" MAIN,
+    CAPS("I1 iso", "I2 ref"));
+  INVALID(DEF_DEFS
+    "trait T1[A: Any #any]\n  fun t1()\n"
+    "interface I3\n  fun i3()\n"
+    "class User\n"
+    "  fun f(x: (I3 val & val->Id[T1[(I1 iso & I2 ref)] iso])) => None\n"
+    MAIN,
+    CAPS("I1 iso", "I2 ref"));
+  INVALID(DEF_DEFS
+    "class User\n"
+    "  fun f(x: this->(Id[U8] | Holder[(I1 iso & I2 ref)])) => None\n" MAIN,
+    CAPS("I1 iso", "I2 ref"));
+  INVALID(DEF_DEFS
+    "type WithDef[A: Any #any, B: Any #any = A->Id[I1 val]] is B\n"
+    "class User\n  fun f(x: val->WithDef[Holder[Both[C, C]] ref]) => None\n"
+    MAIN,
+    KIND("C ref", "a class"));
+  INVALID(DEF_DEFS
+    "type WithDef[A: Any #any, B: Any #any = (A val)->Id[I1 val]] is B\n"
+    "class User\n  fun f(x: val->WithDef[Holder[Both[C, C]] ref]) => None\n"
+    MAIN,
+    KIND("C ref", "a class"));
+  INVALID(DEF_DEFS
+    "type UseLeft[A: Any #any] is A->Id[I1 val]\n"
+    "class User\n"
+    "  fun f(x: val->UseLeft[Holder[Both[C, C]] ref]) => None\n" MAIN,
+    KIND("C ref", "a class"));
+  INVALID(DEF_DEFS
+    "type TrWrap is Holder[(C & C)]\n"
+    "class User[T: AliasOf[TrWrap^]]\n  fun f(x: T) => None\n" MAIN,
+    KIND("C ref", "a class"));
+
+  // `this` is checked as ref for a reduced viewed alias intersection inside a
+  // primitive, including generic default type arguments and unreachable
+  // iftype / method-guard branches.
+  VALID(DEF_DEFS
+    "trait VB[A: (C val | C box)]\n"
+    "primitive P\n"
+    "  fun f[T: (C val | C box)]() =>\n"
+    "    iftype T <: String then\n"
+    "      let x: (val->Both[VB[this->T] val, I1 val] | None) = None\n"
+    "    end\n"
+    "  fun g[T: (C val | C box)]() iftype T <: String =>\n"
+    "    let x: (val->Both[VB[this->T] val, I1 val] | None) = None\n"
+    "  fun g[T: (C val | C box)]() => None\n" MAIN);
+  INVALID(DEF_DEFS
+    "trait VB[A: (C val | C box)]\n"
+    "primitive P\n"
+    "  fun f[T: Any #any]() =>\n"
+    "    iftype T <: C ref then\n"
+    "      let x: (val->Both[VB[this->T] val, I1 val] | None) = None\n"
+    "    end\n" MAIN,
+    "outside its constraint if this is a ref");
+  INVALID(DEF_DEFS
+    "trait VB[A: (C val | C box)]\n"
+    "primitive P\n"
+    "  fun f(x: val->Both[VB[this->C ref] val, I1 val]) => None\n" MAIN,
+    "outside its constraint if this is a ref");
+  VALID(DEF_DEFS
+    "trait VB[A: (C val | C box)]\n"
+    "primitive P\n"
+    "  fun f(x: val->Both[VB[this->C val] val, I1 val]) => None\n" MAIN);
+  VALID(DEF_DEFS
+    "trait VB[A: (C val | C box)]\n"
+    "class Cls\n"
+    "  fun f(x: val->Both[VB[this->C val] val, I1 val]) => None\n" MAIN);
+  INVALID(DEF_DEFS
+    "trait VB[A: (C val | C box)]\n"
+    "primitive P\n"
+    "  fun f(x: val->(VB[this->C ref] val & Id[I1 val])) => None\n" MAIN,
+    "outside its constraint if this is a ref");
+  INVALID(DEF_DEFS
+    "trait VB[A: (C val | C box)]\n"
+    "class Box[T: (C val | C box),\n"
+    "  U: Any #any = val->Both[VB[T] val, I1 val]]\n"
+    "primitive P\n"
+    "  fun g(x: Box[this->C ref]) => None\n" MAIN,
+    "outside its constraint if this is a ref");
+  VALID(DEF_DEFS
+    "trait VB[A: (C val | C box)]\n"
+    "class Box[T: (C val | C box),\n"
+    "  U: Any #any = val->Both[VB[T] val, I1 val]]\n"
+    "primitive P\n"
+    "  fun g(x: Box[this->C val]) => None\n" MAIN);
+
+  // Error-free validity queries still reject AST_FLAG_ISECT_CHECKED types;
+  // reify clears the flag, while typealias_reify_keep_isects keeps it.
+  {
+    TearDown();
+    SetUp();
+    const char* src = DEF_DEFS
+      "interface J\n  fun j()\n"
+      "trait VB[A: (C val | C box)]\n"
+      "type Either is (J iso | J ref)\n"
+      "type WithI[A: Any #any] is (I1 ref & A)\n"
+      "type InG2[A: Any #any, B: Any #any] is Holder[Both[A, B]]\n"
+      "class User\n"
+      "  fun f(x: box->Both[I1 iso, I2 ref], y: val->WithI[Either],\n"
+      "    z: val->InG2[I1 iso, I2 ref]) => None\n"
+      "primitive P\n"
+      "  fun g(px: val->Both[VB[this->C ref] val, I1 val],\n"
+      "    py: val->Both[VB[this->C val] val, I1 val]) => None\n"
+      MAIN;
+    DO(test_compile(src, "flatten"));
+    ast_t* x_type = type_of("x");
+    ast_t* y_type = type_of("y");
+    ast_t* z_type = type_of("z");
+    ast_t* px_type = type_of("px");
+    ast_t* py_type = type_of("py");
+    ast_t* prim = lookup_type("P");
+    ASSERT_NE(x_type, (void*)NULL);
+    ASSERT_NE(y_type, (void*)NULL);
+    ASSERT_NE(z_type, (void*)NULL);
+    ASSERT_NE(px_type, (void*)NULL);
+    ASSERT_NE(py_type, (void*)NULL);
+    ASSERT_NE(prim, (void*)NULL);
+    ASSERT_TRUE(ast_checkflag(x_type, AST_FLAG_ISECT_CHECKED));
+    ASSERT_TRUE(ast_checkflag(y_type, AST_FLAG_ISECT_CHECKED));
+    ast_t* z_alias = ast_child(ast_childidx(z_type, 2));
+    ASSERT_NE(z_alias, (void*)NULL);
+    ASSERT_EQ(ast_id(z_alias), TK_TYPEALIASREF);
+    ASSERT_TRUE(ast_checkflag(z_alias, AST_FLAG_ISECT_CHECKED));
+    ast_t* none = ast_blank(TK_NONE);
+    ast_t* reified = reify(x_type, none, none, &opt, true);
+    ASSERT_NE(reified, (void*)NULL);
+    ASSERT_FALSE(ast_checkflag(reified, AST_FLAG_ISECT_CHECKED));
+    ast_free_unattached(reified);
+    ast_t* z_reified = reify(z_alias, none, none, &opt, true);
+    ASSERT_NE(z_reified, (void*)NULL);
+    ASSERT_FALSE(ast_checkflag(z_reified, AST_FLAG_ISECT_CHECKED));
+    ast_free_unattached(z_reified);
+    ast_t* defer_reified = reify_defer_arrows(x_type, none, none, &opt, true);
+    ASSERT_NE(defer_reified, (void*)NULL);
+    ASSERT_FALSE(ast_checkflag(defer_reified, AST_FLAG_ISECT_CHECKED));
+    ast_free_unattached(defer_reified);
+    ast_t* z_defer = reify_defer_arrows(z_alias, none, none, &opt, true);
+    ASSERT_NE(z_defer, (void*)NULL);
+    ASSERT_FALSE(ast_checkflag(z_defer, AST_FLAG_ISECT_CHECKED));
+    ast_free_unattached(z_defer);
+    typealias_precheck_t* prechecks = NULL;
+    ast_t* kept = typealias_reify_keep_isects(x_type, none, none, &opt,
+      &prechecks);
+    ASSERT_NE(kept, (void*)NULL);
+    ASSERT_TRUE(ast_checkflag(kept, AST_FLAG_ISECT_CHECKED));
+    ast_free_unattached(kept);
+    typealias_precheck_free(prechecks);
+    ast_t* z_kept = typealias_reify_keep_isects(z_alias, none, none, &opt,
+      &prechecks);
+    ASSERT_NE(z_kept, (void*)NULL);
+    ASSERT_TRUE(ast_checkflag(z_kept, AST_FLAG_ISECT_CHECKED));
+    ast_free_unattached(z_kept);
+    typealias_precheck_free(prechecks);
+    ast_free_unattached(none);
+    ASSERT_FALSE(isect_types_valid(x_type, &opt));
+    ASSERT_TRUE(isect_types_valid(y_type, &opt));
+    ASSERT_FALSE(isect_types_valid(z_type, &opt));
+    frame_push(&opt.check, prim);
+    ASSERT_FALSE(isect_types_valid(px_type, &opt));
+    ASSERT_TRUE(isect_types_valid_outside_typeargs(px_type, &opt));
+    ASSERT_TRUE(isect_types_valid(py_type, &opt));
+    frame_pop(&opt.check);
+    ASSERT_EQ(errors_get_count(opt.check.errors), (size_t)0);
+  }
+
+#undef DEF_DEFS
 }

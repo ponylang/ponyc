@@ -5163,6 +5163,7 @@ TEST_F(BadPonyTest, MatchTupleIsectProjectionWithInvalidMembersAllowed)
     ISECT_KIND_ERROR("(U32 val, Inner iso^)", "a tuple type"),
     ISECT_KIND_ERROR("((Inner iso^, U32 val) | Other iso)", "a union type"),
     ISECT_KIND_ERROR("(UEph | Other2 ref)", "a union type"),
+    ISECT_KIND_ERROR("(Inner iso^, U32 val)", "a tuple type"),
     ISECT_KIND_ERROR(
       "(((Inner iso^, U32 val) & (Any iso^, U32 val)) | Other ref)",
       "a union type"),
@@ -5267,6 +5268,7 @@ TEST_F(BadPonyTest, MatchTupleIsectProjectionWithInvalidMembersRejected)
   const char* errs[] = {
     ISECT_KIND_ERROR("(Inner iso, Inner iso^)", "a tuple type"),
     ISECT_KIND_ERROR("(U | Other2 ref)", "a union type"),
+    ISECT_KIND_ERROR("(Inner iso, U32 val)", "a tuple type"),
     ISECT_KIND_ERROR(
       "(((Inner iso, U32 val) & (Any iso^, U32 val)) | Other ref)",
       "a union type"),

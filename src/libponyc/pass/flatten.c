@@ -2078,49 +2078,119 @@ static ast_t* place_of(ast_t* type)
   return NULL;
 }
 
-// Each entry in the deferred list holds a copy of a type. A TK_SEQ holds a type
-// removed with everything in it, a TK_NONE holds an alias reference removed
-// without its type arguments, and a TK_TYPEARGS holds a type argument that the
-// alias's expansion doesn't contain. If the type is in the interface for a
-// lambda type in an alias, and names a type parameter, its intersection types
-// are checked for each use of the alias. Then a TK_TYPE holds what a TK_NONE
-// does, and a TK_TYPEARGS what a TK_SEQ does. A TK_TYPEPARAM holds what a
-// TK_NONE does, from the constraint of an alias's type parameter. No use of the
-// alias checks that. Entries are in the order flatten removed them. The data of
-// an entry is the place of the type (place_of).
-static void defer_entry(pass_opt_t* opt, ast_t* entry)
+typedef enum
 {
+  // Run check_whole with intersection checks.
+  DEFER_WHOLE,
+
+  // Run check_whole without intersection checks (intersections are absent from
+  // the expansion or checked elsewhere).
+  DEFER_WHOLE_NO_ISECTS,
+
+  // Run constraint and refused-capability checks on an adapted alias reference.
+  DEFER_REF_ONLY,
+
+  // Run intersection checks only (constraints and refused caps are checked on
+  // an earlier sibling).
+  DEFER_ISECTS_ONLY,
+
+  // Run check_viewed_alias_isects on an unreduced copy of a flattened
+  // viewpoint with an alias outside nominal types on its right side.
+  DEFER_VIEWED_ARROW
+} deferred_kind_t;
+
+typedef struct deferred_type_t
+{
+  deferred_kind_t kind;
+  ast_t* type;
+  ast_t* place;
+  ast_t* entity;
+  isect_amp_t amp;
+  bool in_alias_constraint;
+  struct deferred_type_t* next;
+} deferred_type_t;
+
+// Entries are kept in the FIFO order flatten removed them.
+struct deferred_types_t
+{
+  deferred_type_t* head;
+  deferred_type_t* tail;
+};
+
+static void defer_append(pass_opt_t* opt, deferred_type_t* entry)
+{
+  entry->next = NULL;
+
   if(opt->deferred_viewpoint_types == NULL)
-    opt->deferred_viewpoint_types = ast_blank(TK_NONE);
+  {
+    opt->deferred_viewpoint_types = POOL_ALLOC(deferred_types_t);
+    opt->deferred_viewpoint_types->head = entry;
+    opt->deferred_viewpoint_types->tail = entry;
+    return;
+  }
 
-  ast_append(opt->deferred_viewpoint_types, entry);
+  opt->deferred_viewpoint_types->tail->next = entry;
+  opt->deferred_viewpoint_types->tail = entry;
 }
 
-static void defer_type(pass_opt_t* opt, token_id kind, ast_t* type)
+// Takes ownership of unattached `copy`.
+static void defer_type_at(pass_opt_t* opt, deferred_kind_t kind, ast_t* copy,
+  ast_t* place, bool in_alias_constraint, isect_amp_t amp)
 {
-  ast_t* entry = ast_blank(kind);
-  ast_add(entry, ast_dup(type));
-  ast_setdata(entry, place_of(type));
-  defer_entry(opt, entry);
+  deferred_type_t* entry = POOL_ALLOC(deferred_type_t);
+  entry->kind = kind;
+  entry->type = copy;
+  entry->place = place;
+  entry->entity = opt->check.frame->type;
+  entry->amp = amp;
+  entry->in_alias_constraint = in_alias_constraint;
+  entry->next = NULL;
+  defer_append(opt, entry);
 }
 
-// Whether the intersection types in `type` are checked for each use of the
-// alias that it's in. Without a type parameter, they are the same for each use,
-// and what flatten puts in place of `type` can hide that one is invalid.
+static void defer_type(pass_opt_t* opt, deferred_kind_t kind, ast_t* type)
+{
+  defer_type_at(opt, kind, ast_dup(type), place_of(type), false,
+    ISECT_AMP_TYPE);
+}
+
+static bool in_alias_body_or_default(ast_t* type)
+{
+  ast_t* child = type;
+
+  for(ast_t* p = ast_parent(type); p != NULL; child = p, p = ast_parent(p))
+  {
+    if((ast_id(p) == TK_PROVIDES) && (ast_parent(p) != NULL) &&
+      (ast_id(ast_parent(p)) == TK_TYPE))
+      return true;
+
+    if((ast_id(p) == TK_TYPEPARAM) && (child == ast_childidx(p, 2)) &&
+      (ast_id(ast_parent(ast_parent(p))) == TK_TYPE))
+      return true;
+  }
+
+  return false;
+}
+
+// Whether intersection types in `type` are checked at each use of the
+// enclosing alias. Without an alias parameter, a lambda interface's
+// intersections are the same at every use, and what flatten puts in place of
+// `type` can hide an invalid one.
 static bool checked_at_uses(pass_opt_t* opt, ast_t* type)
 {
-  return is_alias_lambda_type(opt->check.frame->type, opt) &&
-    type_mentions_typeparam(type);
+  return (is_alias_lambda_type(opt->check.frame->type, opt) &&
+    typealias_param_or_lifted_in(type)) || in_alias_body_or_default(type);
 }
 
 static void defer_whole(pass_opt_t* opt, ast_t* type)
 {
-  defer_type(opt, checked_at_uses(opt, type) ? TK_TYPEARGS : TK_SEQ, type);
+  defer_type(opt,
+    checked_at_uses(opt, type) ? DEFER_WHOLE_NO_ISECTS : DEFER_WHOLE, type);
 }
 
-static void defer_unused_typearg(pass_opt_t* opt, ast_t* arg)
+static void defer_whole_no_isects(pass_opt_t* opt, ast_t* type)
 {
-  defer_type(opt, TK_TYPEARGS, arg);
+  defer_type(opt, DEFER_WHOLE_NO_ISECTS, type);
 }
 
 // Whether `type` is in the constraint of an alias's type parameter.
@@ -2140,19 +2210,165 @@ static bool in_alias_constraint(ast_t* type)
 
 static void defer_ref_only(pass_opt_t* opt, ast_t* ref)
 {
-  token_id kind = checked_at_uses(opt, ref) ? TK_TYPE :
-    (in_alias_constraint(ref) ? TK_TYPEPARAM : TK_NONE);
-  defer_type(opt, kind, ref);
+  defer_type(opt, DEFER_REF_ONLY, ref);
+}
+
+static bool in_unused_alias_typearg(ast_t* type)
+{
+  ast_t* child = type;
+
+  for(ast_t* p = ast_parent(type); p != NULL; child = p, p = ast_parent(p))
+  {
+    alias_paths_t paths;
+
+    if((ast_id(p) == TK_TYPEARGS) &&
+      typealias_typearg_paths(p, child, &paths, NULL) && (paths == 0))
+      return true;
+  }
+
+  return false;
+}
+
+static bool in_synthesized_type(ast_t* type)
+{
+  for(ast_t* p = type; (p != NULL) &&
+    (is_type_node(p) || (ast_id(p) == TK_TYPEARGS)); p = ast_parent(p))
+  {
+    if(ast_checkflag(p, AST_FLAG_SYNTHESIZED))
+      return true;
+  }
+
+  return false;
+}
+
+// Whether `left` is in a default or built type argument and matches an earlier
+// sibling in that type argument list (where constraints and refused caps are
+// checked). When returning true, sets `*needs_isect_check` to true if no
+// matching earlier sibling is checked unmodified at ISECT_AMP_TYPE.
+static bool left_copied_from_earlier_arg(ast_t* left, bool* needs_isect_check)
+{
+  bool matched_unchecked = false;
+  ast_t* cur = left;
+
+  for(ast_t* p = ast_parent(cur);
+    (p != NULL) && (is_type_node(p) || (ast_id(p) == TK_TYPEARGS));
+    cur = p, p = ast_parent(cur))
+  {
+    if((ast_id(p) != TK_TYPEARGS) ||
+      !ast_checkflag(cur, AST_FLAG_BUILT_TYPE | AST_FLAG_DEFAULT_TYPEARG))
+      continue;
+
+    for(ast_t* sib = ast_child(p); (sib != NULL) && (sib != cur);
+      sib = ast_sibling(sib))
+    {
+      if(!type_same_tree(sib, left))
+        continue;
+
+      if(isect_typearg_checked_unmodified(p, sib))
+      {
+        *needs_isect_check = false;
+        return true;
+      }
+
+      matched_unchecked = true;
+    }
+  }
+
+  if(matched_unchecked)
+  {
+    *needs_isect_check = true;
+    return true;
+  }
+
+  return false;
+}
+
+static void defer_arrow_left(pass_opt_t* opt, ast_t* left, bool skip_isects)
+{
+  switch(ast_id(left))
+  {
+    case TK_TYPEALIASREF:
+    case TK_NOMINAL:
+    case TK_UNIONTYPE:
+    case TK_ISECTTYPE:
+    case TK_TUPLETYPE:
+    case TK_ARROW:
+    {
+      if(in_synthesized_type(left))
+        break;
+
+      bool needs_isect_check = false;
+
+      if(left_copied_from_earlier_arg(left, &needs_isect_check))
+      {
+        if(!skip_isects && needs_isect_check &&
+          !in_unused_alias_typearg(left) && !checked_at_uses(opt, left))
+          defer_type(opt, DEFER_ISECTS_ONLY, left);
+        break;
+      }
+
+      if(skip_isects || in_unused_alias_typearg(left))
+        defer_whole_no_isects(opt, left);
+      else
+        defer_whole(opt, left);
+      break;
+    }
+
+    case TK_TYPEPARAMREF:
+      if(cap_series_has_conversion(left) && !typealias_param_in(left))
+        defer_whole(opt, left);
+      break;
+
+    default:
+      break;
+  }
+}
+
+static bool right_needs_defer(ast_t* right)
+{
+  switch(ast_id(right))
+  {
+    case TK_UNIONTYPE:
+    case TK_ISECTTYPE:
+    case TK_TUPLETYPE:
+    case TK_TYPEALIASREF:
+    case TK_ARROW:
+      return true;
+
+    default:
+      return false;
+  }
+}
+
+static void defer_adapted(pass_opt_t* opt, ast_t* type,
+  bool viewed_isects_deferred, bool in_unfolded_alias);
+
+static void defer_arrows_in_type(pass_opt_t* opt, ast_t* type,
+  bool viewed_isects_deferred)
+{
+  if(ast_id(type) == TK_ARROW)
+  {
+    AST_GET_CHILDREN(type, left, right);
+    defer_arrow_left(opt, left, viewed_isects_deferred);
+    defer_adapted(opt, right, viewed_isects_deferred, true);
+    return;
+  }
+
+  for(ast_t* child = ast_child(type); child != NULL;
+    child = ast_sibling(child))
+    defer_arrows_in_type(opt, child, viewed_isects_deferred);
 }
 
 // Record what viewpoint_type removes from the tree when it adapts `type`.
 // This follows viewpoint_type_impl and view_down (type/viewpoint.c): it unfolds
 // an alias reference that isn't inside a nominal type, adapts each member of a
-// union, intersection or tuple, adapts inner arrows (deferring a left alias
-// reference whole and adapting the right side), and keeps a nominal type
-// whole. A type argument of an unfolded alias stays in the result where the
-// alias body puts it in a nominal type and not on the left side of `->`.
-static void defer_adapted(pass_opt_t* opt, ast_t* type)
+// union, intersection or tuple, adapts inner arrows (deferring a removed left
+// side and adapting the right side), and keeps a nominal type whole. A
+// type argument of an unfolded alias stays in the result where the alias body
+// puts it unmodified in a nominal type and not on the left side of `->` (though
+// deferred arrows inside it still reduce on substitution).
+static void defer_adapted(pass_opt_t* opt, ast_t* type,
+  bool viewed_isects_deferred, bool in_unfolded_alias)
 {
   switch(ast_id(type))
   {
@@ -2161,7 +2377,7 @@ static void defer_adapted(pass_opt_t* opt, ast_t* type)
     case TK_TUPLETYPE:
       for(ast_t* child = ast_child(type); child != NULL;
         child = ast_sibling(child))
-        defer_adapted(opt, child);
+        defer_adapted(opt, child, viewed_isects_deferred, in_unfolded_alias);
       return;
 
     case TK_TYPEALIASREF:
@@ -2175,14 +2391,20 @@ static void defer_adapted(pass_opt_t* opt, ast_t* type)
       {
         alias_paths_t paths = alias_paths_without(
           typealias_param_paths(def, index), ALIAS_PATH_ARROW_LEFT);
+        alias_paths_t unmod_nom = alias_paths_with(
+          alias_paths_without(paths, ALIAS_PATH_MODIFIED), ALIAS_PATH_NOMINAL);
 
-        if(alias_paths_with(paths, ALIAS_PATH_NOMINAL) != 0)
+        if(unmod_nom != 0)
+        {
+          if(reify_has_any_arrow(arg))
+            defer_arrows_in_type(opt, arg, viewed_isects_deferred);
           continue;
+        }
 
         if(paths != 0)
-          defer_adapted(opt, arg);
+          defer_adapted(opt, arg, viewed_isects_deferred, true);
         else
-          defer_unused_typearg(opt, arg);
+          defer_whole_no_isects(opt, arg);
       }
       return;
     }
@@ -2190,12 +2412,9 @@ static void defer_adapted(pass_opt_t* opt, ast_t* type)
     case TK_ARROW:
     {
       AST_GET_CHILDREN(type, left, right);
-
-      if((ast_id(left) == TK_TYPEALIASREF) ||
-        ((ast_id(left) == TK_TYPEPARAMREF) && cap_series_has_conversion(left)))
-        defer_whole(opt, left);
-
-      defer_adapted(opt, right);
+      defer_arrow_left(opt, left,
+        viewed_isects_deferred && in_unfolded_alias);
+      defer_adapted(opt, right, viewed_isects_deferred, in_unfolded_alias);
       return;
     }
 
@@ -2203,8 +2422,7 @@ static void defer_adapted(pass_opt_t* opt, ast_t* type)
   }
 }
 
-// `isects` says whether to check the intersection types that an alias gives.
-static bool check_whole(pass_opt_t* opt, ast_t* type, bool isects)
+static bool check_whole(pass_opt_t* opt, ast_t* type, bool check_isects)
 {
   bool ok = true;
 
@@ -2212,11 +2430,16 @@ static bool check_whole(pass_opt_t* opt, ast_t* type, bool isects)
   {
     case TK_TYPEALIASREF:
       ok = check_alias_ref_constraints(opt, type) &&
-        (!isects || check_isect_types(opt, type));
+        (!check_isects || check_isect_types(opt, type));
 
       if(ok && typealias_ref_needs_cap_unfold(type) &&
         type_report_refused_cap(opt, type, type))
         return false;
+      break;
+
+    case TK_ISECTTYPE:
+      if(check_isects)
+        ok = check_isect_types(opt, type);
       break;
 
     case TK_NOMINAL:
@@ -2238,7 +2461,23 @@ static bool check_whole(pass_opt_t* opt, ast_t* type, bool isects)
   for(ast_t* child = ast_child(type); child != NULL;
     child = ast_sibling(child))
   {
-    if(!check_whole(opt, child, isects))
+    if(!check_whole(opt, child, check_isects))
+      ok = false;
+  }
+
+  return ok;
+}
+
+static bool check_isects_only(pass_opt_t* opt, ast_t* type)
+{
+  bool ok = true;
+
+  if((ast_id(type) == TK_TYPEALIASREF) || (ast_id(type) == TK_ISECTTYPE))
+    ok = check_isect_types(opt, type);
+
+  for(ast_t* child = ast_child(type); child != NULL; child = ast_sibling(child))
+  {
+    if(!check_isects_only(opt, child))
       ok = false;
   }
 
@@ -2247,82 +2486,124 @@ static bool check_whole(pass_opt_t* opt, ast_t* type, bool isects)
 
 bool flatten_check_deferred_types(pass_opt_t* opt)
 {
-  ast_t* deferred = opt->deferred_viewpoint_types;
+  deferred_types_t* deferred = opt->deferred_viewpoint_types;
 
   if(deferred == NULL)
     return true;
 
   opt->deferred_viewpoint_types = NULL;
   bool ok = true;
+  deferred_type_t* entry = deferred->head;
 
-  ast_t* entry;
-
-  while((entry = ast_pop(deferred)) != NULL)
+  while(entry != NULL)
   {
-    bool entry_ok;
-    ast_t* place = (ast_t*)ast_data(entry);
+    deferred_type_t* next = entry->next;
+    bool entry_ok = true;
+
+    // Isolate each deferred check from any enclosing pass frame, then restore
+    // the entity frame where the type was written (skipping alias-lambda
+    // interfaces, whose checks must not be suppressed by check_isect_types).
+    frame_push(&opt->check, NULL);
+    bool pushed_entity = (entry->entity != NULL) &&
+      !is_alias_lambda_type(entry->entity, opt) &&
+      frame_push(&opt->check, entry->entity);
 
     // The checks accept some types in code that never runs. They look for that
     // code around the type.
-    if(place != NULL)
-      ast_set_unlisted_parent(entry,
-        ast_childidx(place, (ast_id(place) == TK_IFTYPE) ? 2 : 7));
+    if(entry->place != NULL)
+      ast_set_unlisted_parent(entry->type,
+        ast_childidx(entry->place,
+          (ast_id(entry->place) == TK_IFTYPE) ? 2 : 7));
 
-    if((ast_id(entry) == TK_NONE) || (ast_id(entry) == TK_TYPE) ||
-      (ast_id(entry) == TK_TYPEPARAM))
+    switch(entry->kind)
     {
-      ast_t* ref = ast_child(entry);
-      entry_ok = check_alias_ref_constraints(opt, ref) &&
-        ((ast_id(entry) == TK_TYPE) ||
-          check_viewed_alias_isects(opt, ref, ast_id(entry) == TK_TYPEPARAM));
+      case DEFER_REF_ONLY:
+        entry_ok = check_alias_ref_constraints(opt, entry->type);
 
-      if(entry_ok && typealias_ref_needs_cap_unfold(ref))
-        entry_ok = !type_report_refused_cap(opt, ref, ref);
-    } else if(ast_id(entry) == TK_TYPEARGS) {
-      // An alias and its expansion mean the same, so an `&` in a type argument
-      // that the expansion doesn't contain isn't an intersection type. And the
-      // ones in an alias for a lambda type are checked for each use of it.
-      entry_ok = check_whole(opt, ast_child(entry), false);
-    } else {
-      entry_ok = check_whole(opt, ast_child(entry), true);
+        if(entry_ok && typealias_ref_needs_cap_unfold(entry->type))
+          entry_ok = !type_report_refused_cap(opt, entry->type, entry->type);
+        break;
+
+      case DEFER_VIEWED_ARROW:
+        entry_ok = check_viewed_alias_isects(opt, entry->type,
+          entry->in_alias_constraint, entry->amp);
+        break;
+
+      case DEFER_ISECTS_ONLY:
+        entry_ok = check_isects_only(opt, entry->type);
+        break;
+
+      case DEFER_WHOLE_NO_ISECTS:
+        entry_ok = check_whole(opt, entry->type, false);
+        break;
+
+      case DEFER_WHOLE:
+        entry_ok = check_whole(opt, entry->type, true);
+        break;
     }
+
+    if(pushed_entity)
+      frame_pop(&opt->check);
+
+    frame_pop(&opt->check);
 
     if(!entry_ok)
       ok = false;
 
-    ast_free(entry);
+    ast_free(entry->type);
+    POOL_FREE(deferred_type_t, entry);
+    entry = next;
   }
 
-  ast_free(deferred);
+  POOL_FREE(deferred_types_t, deferred);
   return ok;
 }
 
-ast_t* flatten_take_deferred_types(pass_opt_t* opt)
+deferred_types_t* flatten_take_deferred_types(pass_opt_t* opt)
 {
-  ast_t* deferred = opt->deferred_viewpoint_types;
+  deferred_types_t* deferred = opt->deferred_viewpoint_types;
   opt->deferred_viewpoint_types = NULL;
   return deferred;
 }
 
-void flatten_restore_deferred_types(pass_opt_t* opt, ast_t* outer)
+void flatten_restore_deferred_types(pass_opt_t* opt, deferred_types_t* outer)
 {
-  ast_t* inner = opt->deferred_viewpoint_types;
+  deferred_types_t* inner = opt->deferred_viewpoint_types;
   opt->deferred_viewpoint_types = outer;
 
   if(inner == NULL)
     return;
 
-  for(ast_t* entry = ast_child(inner); entry != NULL;
-    entry = ast_sibling(entry))
-    defer_entry(opt, entry);
+  if(opt->deferred_viewpoint_types == NULL)
+  {
+    opt->deferred_viewpoint_types = inner;
+    return;
+  }
 
-  ast_free(inner);
+  opt->deferred_viewpoint_types->tail->next = inner->head;
+  opt->deferred_viewpoint_types->tail = inner->tail;
+  POOL_FREE(deferred_types_t, inner);
 }
 
 void flatten_discard_deferred_types(pass_opt_t* opt)
 {
-  ast_free(opt->deferred_viewpoint_types);
+  deferred_types_t* deferred = opt->deferred_viewpoint_types;
+
+  if(deferred == NULL)
+    return;
+
   opt->deferred_viewpoint_types = NULL;
+  deferred_type_t* entry = deferred->head;
+
+  while(entry != NULL)
+  {
+    deferred_type_t* next = entry->next;
+    ast_free(entry->type);
+    POOL_FREE(deferred_type_t, entry);
+    entry = next;
+  }
+
+  POOL_FREE(deferred_types_t, deferred);
 }
 
 static bool arrow_has_written_cap(ast_t* node)
@@ -2359,26 +2640,29 @@ static bool arrow_has_written_cap(ast_t* node)
   return false;
 }
 
-// After crossing a nominal type argument list inside a type alias, keep an
-// arrow deferred only when it contains a written capability.
 static bool defer_after_nominal_args(ast_t* arrow)
 {
-  return arrow_has_written_cap(arrow);
+  AST_GET_CHILDREN(arrow, left, right);
+  return arrow_has_written_cap(arrow) ||
+    isect_has_alias_isect_or_arrow(left) ||
+    isect_has_alias_isect_or_arrow(right) ||
+    typealias_param_or_lifted_in(arrow);
 }
 
-// Whether this arrow sits inside the right side of an enclosing TK_ARROW
-// (without crossing a TK_NOMINAL or another arrow's left side), inside a
-// TK_TYPE alias body (including inside nominal type arguments), inside an
-// alias-parameterized lambda interface, or inside the default of an alias's
-// type parameter. Keeping it unreduced preserves three invariants:
-// 1. It covers every position typealias.c's apply_cap_to_type descends into. A
-//    capability set on an alias reference applies under the viewpoint, so the
-//    viewpoint must still be there.
+// Whether this arrow must stay unreduced until an enclosing arrow, type alias,
+// or alias-owned lambda interface is processed. Keeping it unreduced preserves
+// four invariants:
+// 1. Deferral covers every position typealias.c's apply_cap_to_type descends
+//    into. A capability set on an alias reference applies under the viewpoint,
+//    so the viewpoint must still be there.
 // 2. An enclosing viewpoint adapts inner viewpoints top-down before an inner
 //    non-ephemeral `iso->` compacts non-sendable tuple elements into `iso`.
 // 3. An alias body's arrows are reduced only after type arguments are
-//    substituted, so bare-type checks apply to the instantiated arguments
-//    rather than the alias's own unconstrained type parameters.
+//    substituted, so bare-type and intersection checks apply to the
+//    instantiated arguments rather than the alias's own type parameters.
+// 4. Unfolding an alias that applies a viewpoint, capability, or modifier to a
+//    type argument applies that change before inner arrows are reduced and
+//    intersection-checked.
 static bool in_enclosing_arrow_or_alias(ast_t* arrow)
 {
   ast_t* child = arrow;
@@ -2388,6 +2672,25 @@ static bool in_enclosing_arrow_or_alias(ast_t* arrow)
 
   while(parent != NULL)
   {
+    if(!crossed_arrow_boundary && (ast_id(parent) == TK_TYPEARGS))
+    {
+      bool ref_modified = false;
+      alias_paths_t paths;
+
+      if(typealias_typearg_paths(parent, child, &paths, &ref_modified))
+      {
+        typealias_arrow_defer_t defer = typealias_typearg_arrow_defer(paths,
+          ref_modified);
+
+        if(defer == TYPEALIAS_ARROW_DEFER)
+          return true;
+
+        if((defer == TYPEALIAS_ARROW_RESET) &&
+          (viewpoint_recorded_type(arrow) == NULL))
+          crossed_arrow_boundary = true;
+      }
+    }
+
     if(viewpoint_defers_arrow_container(parent))
     {
       child = parent;
@@ -2611,7 +2914,6 @@ static ast_result_t flatten_arrow(pass_opt_t* opt, ast_t** astp)
   if(typealias_param_in(*astp) || arrow_in_alias_lambda_interface(*astp))
     keep_alias_viewpoint(*astp);
 
-  bool alias = ast_id(left) == TK_TYPEALIASREF;
   bool in_typeargs = viewpoint_in_typeargs(*astp);
   ast_t* r_ast = viewpoint_reduce_resolve_steps(*astp, in_typeargs, opt);
 
@@ -2624,11 +2926,38 @@ static ast_result_t flatten_arrow(pass_opt_t* opt, ast_t** astp)
   if(ast_checkflag(*astp, AST_FLAG_DEFAULT_TYPEARG))
     ast_setflag(r_ast, AST_FLAG_DEFAULT_TYPEARG);
 
-  if(alias || ((ast_id(left) == TK_TYPEPARAMREF) &&
-    cap_series_has_conversion(left) && !typealias_param_in(left)))
-    defer_whole(opt, left);
+  if(!((ast_id(r_ast) == TK_ARROW) && type_same_tree(ast_child(r_ast), left)))
+    defer_arrow_left(opt, left, false);
 
-  defer_adapted(opt, right);
+  if(right_needs_defer(right) &&
+    !type_same_tree(r_ast, right) &&
+    !((ast_id(r_ast) == TK_ARROW) &&
+      type_same_tree(ast_childidx(r_ast, 1), right)))
+  {
+    isect_amp_t amp = ISECT_AMP_TYPE;
+    bool defer_viewed_isects = !is_addressof_type(opt->check.frame->type,
+      opt) && isect_viewed_arrow_amp(*astp, &amp);
+    defer_adapted(opt, right, defer_viewed_isects, false);
+
+    if(defer_viewed_isects)
+    {
+      ast_t* copy = ast_dup(*astp);
+      ast_t* opened = viewpoint_or_alias_open(left, opt);
+
+      if(opened != NULL)
+      {
+        ast_t* copy_left = ast_child(copy);
+        ast_replace(&copy_left, opened);
+        ast_arrow_mark_provenance(copy);
+      }
+
+      bool alias_constraint = in_alias_constraint(*astp);
+      isect_mark_viewed_arrow_result(copy, r_ast, alias_constraint, amp);
+      defer_type_at(opt, DEFER_VIEWED_ARROW, copy, place_of(*astp),
+        alias_constraint, amp);
+    }
+  }
+
   ast_replace(astp, r_ast);
   return AST_OK;
 }

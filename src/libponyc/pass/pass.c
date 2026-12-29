@@ -900,7 +900,7 @@ static bool ast_passes(ast_t** astp, pass_opt_t* options, pass_id last)
   // what an earlier top-level run of the same program left, and drops what a
   // run of another program left.
   bool nested = options->pass_run_depth > 0;
-  ast_t* outer = NULL;
+  deferred_types_t* outer = NULL;
 
   if(nested)
     outer = flatten_take_deferred_types(options);
@@ -1044,7 +1044,7 @@ bool ast_passes_types(ast_t* first, pass_opt_t* options, pass_id last_pass)
 {
   pony_assert(last_pass < PASS_ALL);
 
-  ast_t* outer = flatten_take_deferred_types(options);
+  deferred_types_t* outer = flatten_take_deferred_types(options);
   bool ok = passes_types(first, options, last_pass);
   flatten_restore_deferred_types(options, outer);
   return ok;

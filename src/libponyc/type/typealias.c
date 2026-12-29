@@ -10,6 +10,7 @@
 #include "../ast/id.h"
 #include "../ast/source.h"
 #include "../ast/token.h"
+#include "../pass/refer.h"
 #include "../pkg/program.h"
 #include "../../libponyrt/ds/fun.h"
 #include "../../libponyrt/ds/hash.h"
@@ -31,7 +32,7 @@
 // - fold_aliases in pass.c, which relies on a single capability replacing a
 //   viewpoint. If it doesn't, the fold removes a member that is still needed.
 static void apply_cap_to_type(ast_t** astp, token_id tcap, token_id teph,
-  ast_t* pos)
+  ast_t* pos, bool* dropped_arrow)
 {
   pony_assert(tcap != TK_NONE);
   ast_t* type = *astp;
@@ -47,7 +48,7 @@ static void apply_cap_to_type(ast_t** astp, token_id tcap, token_id teph,
       while(child != NULL)
       {
         ast_t* next = ast_sibling(child);
-        apply_cap_to_type(&child, tcap, teph, pos);
+        apply_cap_to_type(&child, tcap, teph, pos, dropped_arrow);
         child = next;
       }
 
@@ -93,13 +94,16 @@ static void apply_cap_to_type(ast_t** astp, token_id tcap, token_id teph,
       if(is_cap_set(tcap) && (viewpoint_recorded_type(type) == NULL))
       {
         ast_t* right = ast_childidx(type, 1);
-        apply_cap_to_type(&right, tcap, teph, pos);
+        apply_cap_to_type(&right, tcap, teph, pos, dropped_arrow);
         return;
       }
 
+      if(dropped_arrow != NULL)
+        *dropped_arrow = true;
+
       ast_free_unattached(ast_pop(type));
       ast_t* right = ast_pop(type);
-      apply_cap_to_type(&right, tcap, teph, pos);
+      apply_cap_to_type(&right, tcap, teph, pos, dropped_arrow);
       ast_replace(astp, right);
       return;
     }
@@ -153,7 +157,19 @@ static void merge_nested_members(ast_t* type)
   }
 }
 
-static ast_t* unfold_one(ast_t* typealiasref, bool defer_arrows);
+// What an unfold leaves as it is.
+typedef enum unfold_mode_t
+{
+  UNFOLD_ALL,
+  UNFOLD_DEFER_ARROWS,
+  UNFOLD_DEFER_ISECT_ARROWS,
+  UNFOLD_KEEP_RECURSIVE
+} unfold_mode_t;
+
+static ast_t* unfold_one(ast_t* typealiasref, unfold_mode_t mode,
+  typealias_precheck_t** prechecks);
+static void record_isect_precheck_owned(typealias_precheck_t** prechecks,
+  ast_t* owned, typealias_precheck_amp_t amp_kind);
 static token_id bare_modifier(ast_t* typealiasref);
 static bool modify_ref(ast_t* typealiasref, token_id mod);
 
@@ -425,7 +441,7 @@ static ast_t* unfold_once(ast_t* ref)
   }
 
   token_id mod = bare_modifier(ref);
-  ast_t* unfolded = unfold_one(ref, true);
+  ast_t* unfolded = unfold_one(ref, UNFOLD_DEFER_ARROWS, NULL);
 
   if(mod == TK_NONE)
     return unfolded;
@@ -544,6 +560,8 @@ static bool alias_grows(ast_t* def)
   return (growth != NULL) && growth->grows;
 }
 
+static __pony_thread_local bool keeping_isects;
+
 // One step of an unfold. A capability, and a `^` or `!` written with it, apply
 // to every part of the alias body, and to every element if a type argument is a
 // tuple. A `^` or `!` written without a capability applies to the whole
@@ -551,7 +569,8 @@ static bool alias_grows(ast_t* def)
 // The result has one list of members, also if the flatten pass hasn't visited
 // the body and (A & B & C) is still ((A & B) & C). A nested intersection would
 // count as one member.
-static ast_t* unfold_one(ast_t* typealiasref, bool defer_arrows)
+static ast_t* unfold_one(ast_t* typealiasref, unfold_mode_t mode,
+  typealias_precheck_t** prechecks)
 {
   ast_t* def = (ast_t*)ast_data(typealiasref);
   pony_assert(def != NULL);
@@ -568,9 +587,19 @@ static ast_t* unfold_one(ast_t* typealiasref, bool defer_arrows)
   if((ast_id(cap) != TK_NONE) || grows || has_nested_members(alias_body))
   {
     body = ast_dup(alias_body);
+    bool dropped_arrow = false;
 
     if(ast_id(cap) != TK_NONE)
-      apply_cap_to_type(&body, ast_id(cap), ast_id(eph), cap);
+      apply_cap_to_type(&body, ast_id(cap), ast_id(eph), cap, &dropped_arrow);
+
+    if(dropped_arrow && (prechecks != NULL))
+    {
+      ast_t* stripped = ast_dup(typealiasref);
+      ast_setid(ast_childidx(stripped, 2), TK_NONE);
+      ast_setid(ast_childidx(stripped, 3), TK_NONE);
+      record_isect_precheck_owned(prechecks, stripped,
+        TYPEALIAS_PRECHECK_INHERIT);
+    }
 
     if(grows)
       replace_growing_args(program_alias_growth(def), &body);
@@ -581,9 +610,15 @@ static ast_t* unfold_one(ast_t* typealiasref, bool defer_arrows)
       merge_nested_members(body);
   }
 
-  ast_t* r_alias = defer_arrows ?
-    reify_defer_arrows(body, typeparams, typeargs, NULL, true) :
-    reify(body, typeparams, typeargs, NULL, true);
+  ast_t* r_alias;
+
+  if(mode == UNFOLD_DEFER_ISECT_ARROWS)
+    r_alias = reify_defer_isect_arrows(body, typeparams, typeargs, NULL, true,
+      prechecks);
+  else if(mode == UNFOLD_DEFER_ARROWS)
+    r_alias = reify_defer_arrows(body, typeparams, typeargs, NULL, true);
+  else
+    r_alias = reify(body, typeparams, typeargs, NULL, true);
 
   if(body != alias_body)
     ast_free_unattached(body);
@@ -909,14 +944,6 @@ size_t type_tree_hash(ast_t* ast)
   return type_tree_hash_hooked(ast, NULL);
 }
 
-// What an unfold leaves as it is.
-typedef enum unfold_mode_t
-{
-  UNFOLD_ALL,
-  UNFOLD_DEFER_ARROWS,
-  UNFOLD_KEEP_RECURSIVE
-} unfold_mode_t;
-
 // The unfolds that the outermost unfold or scope in progress on this thread
 // has produced, keyed by reference, mode, whether the result is flat, whether
 // it keeps intersections (typealias_unfold_keep_isects), whether it keeps
@@ -989,8 +1016,6 @@ static __pony_thread_local size_t temp_depth;
 static __pony_thread_local unfold_memo_entry_t* temp_entries;
 
 static __pony_thread_local size_t unfold_count;
-
-static __pony_thread_local bool keeping_isects;
 
 bool is_lambda_type_def(ast_t* def)
 {
@@ -1778,19 +1803,36 @@ static bool is_being_unfolded(unfold_memo_entry_t* key)
   return false;
 }
 
-static ast_t* unfold_alias(ast_t* typealiasref, unfold_mode_t mode, bool flat)
+static ast_t* unfold_alias(ast_t* typealiasref, unfold_mode_t mode, bool flat,
+  typealias_precheck_t** prechecks)
 {
   pony_assert(ast_id(typealiasref) == TK_TYPEALIASREF);
+  pony_assert((mode == UNFOLD_DEFER_ISECT_ARROWS) == (prechecks != NULL));
 
   unfold_count++;
   flat = flat && needs_flat(typealiasref);
 
-  // Bare `!`/`^` modifiers must apply to reduced types so arrow viewpoints are
-  // resolved before aliasing or consuming.
-  if((mode == UNFOLD_DEFER_ARROWS) && (bare_modifier(typealiasref) != TK_NONE))
-    mode = UNFOLD_ALL;
+  bool defer_arrows = (mode == UNFOLD_DEFER_ARROWS) ||
+    (mode == UNFOLD_DEFER_ISECT_ARROWS);
 
-  bool defer_arrows = mode == UNFOLD_DEFER_ARROWS;
+  // Bare `!`/`^` modifiers must apply to reduced types so arrow viewpoints are
+  // resolved before aliasing or consuming. When collecting intersection
+  // prechecks, record the unmodified reference first so pre-reduction arrows
+  // are still checked.
+  if(defer_arrows && (bare_modifier(typealiasref) != TK_NONE))
+  {
+    if(mode == UNFOLD_DEFER_ISECT_ARROWS)
+    {
+      ast_t* stripped = ast_dup(typealiasref);
+      ast_setid(ast_childidx(stripped, 3), TK_NONE);
+      record_isect_precheck_owned(prechecks, stripped,
+        TYPEALIAS_PRECHECK_INHERIT);
+      prechecks = NULL;
+    }
+
+    mode = UNFOLD_ALL;
+    defer_arrows = false;
+  }
 
   // A chain that reaches the same definition with the same type arguments
   // twice is a cycle. A nested use of the same alias, as in `Id[Id[A]]`,
@@ -1808,21 +1850,26 @@ static ast_t* unfold_alias(ast_t* typealiasref, unfold_mode_t mode, bool flat)
   key.canon_suppressed = program_is_cap_canon_suppressed(canon_anchor);
   key.canon_gen = program_cap_canon_gen(canon_anchor);
   key.hash = type_tree_hash(typealiasref) + ((size_t)mode * 2) + flat +
-    (key.canon_suppressed ? 8 : 0) + (size_t)(key.canon_gen * 17);
-  size_t memo_index = HASHMAP_UNKNOWN;
-  unfold_memo_entry_t* known = unfold_memo_map_get(&unfold_memo, &key,
-    &memo_index);
+    (key.canon_suppressed ? 8 : 0) + (key.isects ? 16 : 0) +
+    (key.elements ? 32 : 0) + (size_t)(key.canon_gen * 67);
 
-  if(known != NULL)
+  if(mode != UNFOLD_DEFER_ISECT_ARROWS)
   {
-    ast_t* r = (known->unfolded != NULL) ? ast_dup(known->unfolded) : NULL;
+    size_t memo_index = HASHMAP_UNKNOWN;
+    unfold_memo_entry_t* known = unfold_memo_map_get(&unfold_memo, &key,
+      &memo_index);
 
-    unfold_leave();
+    if(known != NULL)
+    {
+      ast_t* r = (known->unfolded != NULL) ? ast_dup(known->unfolded) : NULL;
 
-    if(r != NULL)
-      stamp_private_types(r, typealiasref);
+      unfold_leave();
 
-    return r;
+      if(r != NULL)
+        stamp_private_types(r, typealiasref);
+
+      return r;
+    }
   }
 
   // With `type Al[X] is X!`, a `!` goes on a viewpoint in `A: Al[A->B]`. That
@@ -1855,7 +1902,7 @@ static ast_t* unfold_alias(ast_t* typealiasref, unfold_mode_t mode, bool flat)
     mod_cap * sizeof(token_id));
   mods[mod_count++] = bare_modifier(typealiasref);
 
-  ast_t* r_alias = unfold_one(typealiasref, defer_arrows);
+  ast_t* r_alias = unfold_one(typealiasref, mode, prechecks);
 
   // If the head is itself a TK_TYPEALIASREF (chained alias like
   // `type A is B; type B is (U64, U64)`), unfold transitively until
@@ -1910,7 +1957,7 @@ static ast_t* unfold_alias(ast_t* typealiasref, unfold_mode_t mode, bool flat)
 
     mods[mod_count++] = bare_modifier(r_alias);
 
-    ast_t* next = unfold_one(r_alias, defer_arrows);
+    ast_t* next = unfold_one(r_alias, mode, prechecks);
     ast_free_unattached(r_alias);
     r_alias = next;
   }
@@ -1935,19 +1982,21 @@ static ast_t* unfold_alias(ast_t* typealiasref, unfold_mode_t mode, bool flat)
       (viewpoint_recorded_type(r_alias) != NULL) &&
       viewpoint_can_reduce_arrow(r_alias);
 
-    for(size_t i = 0; i < mod_count; i++)
+    for(size_t i = 0; !retry_reduced && (i < mod_count); i++)
     {
       if(mods[i] != TK_NONE)
-      {
         retry_reduced = true;
-        break;
-      }
     }
   }
 
   if(retry_reduced)
   {
-    ast_free_unattached(r_alias);
+    if(prechecks != NULL)
+      record_isect_precheck_owned(prechecks, r_alias,
+        TYPEALIAS_PRECHECK_INHERIT);
+    else
+      ast_free_unattached(r_alias);
+
     r_alias = NULL;
   } else {
     while((mod_count > 0) && (r_alias != NULL))
@@ -1993,11 +2042,14 @@ static ast_t* unfold_alias(ast_t* typealiasref, unfold_mode_t mode, bool flat)
   // recorded. Nothing would drop a result that names a temporary type parameter
   // outside its region. Skip caching if this unfold hit an outer active unfold
   // frame (`min_observed_chain < chain`), because its result can depend on
-  // which outer alias was unfolding.
+  // which outer alias was unfolding. Precheck-collecting unfolds skip the memo
+  // because memo entries store only the unfolded AST, not the recorded
+  // prechecks.
   bool names_temp = type_mentions_temp_typeparam(typealiasref);
   bool can_drop = !names_temp || (temp_depth > 0);
 
-  if(!retry_reduced && (unfold_depth > 1) && can_drop &&
+  if((mode != UNFOLD_DEFER_ISECT_ARROWS) && !retry_reduced &&
+    (unfold_depth > 1) && can_drop &&
     (call.min_observed_chain >= chain) &&
     (program_cap_canon_gen(canon_anchor) == key.canon_gen) &&
     (program_is_cap_canon_suppressed(canon_anchor) == key.canon_suppressed))
@@ -2027,7 +2079,7 @@ static ast_t* unfold_alias(ast_t* typealiasref, unfold_mode_t mode, bool flat)
   unfold_leave();
 
   if(retry_reduced)
-    return unfold_alias(typealiasref, UNFOLD_ALL, flat);
+    return unfold_alias(typealiasref, UNFOLD_ALL, flat, NULL);
 
   if(r_alias != NULL)
     stamp_private_types(r_alias, typealiasref);
@@ -2038,7 +2090,7 @@ static ast_t* unfold_alias(ast_t* typealiasref, unfold_mode_t mode, bool flat)
 static ast_t* typealias_unfold_impl(ast_t* typealiasref, unfold_mode_t mode,
   bool flat)
 {
-  ast_t* unfolded = unfold_alias(typealiasref, mode, flat);
+  ast_t* unfolded = unfold_alias(typealiasref, mode, flat, NULL);
   subtype_count_limited(unfolded);
   return unfolded;
 }
@@ -2065,39 +2117,138 @@ ast_t* typealias_unfold_nested_keep_recursive(ast_t* typealiasref)
   return typealias_unfold_impl(typealiasref, UNFOLD_KEEP_RECURSIVE, false);
 }
 
-ast_t* typealias_unfold_keep_isects(ast_t* typealiasref)
+static bool isect_scope_enter(void)
 {
   // An unfold in progress can already have replaced an intersection with its
   // only member.
   pony_assert(unfold_depth == unfold_scopes);
+  bool saved = keeping_isects;
   keeping_isects = true;
+  return saved;
+}
+
+static void isect_scope_leave(bool saved)
+{
+  keeping_isects = saved;
+}
+
+ast_t* typealias_unfold_keep_isects(ast_t* typealiasref)
+{
+  bool saved = isect_scope_enter();
   ast_t* unfolded = typealias_unfold_nested(typealiasref);
-  keeping_isects = false;
+  isect_scope_leave(saved);
+  return unfolded;
+}
+
+ast_t* typealias_unfold_keep_isects_defer_arrows(ast_t* typealiasref,
+  typealias_precheck_t** prechecks_out)
+{
+  pony_assert(prechecks_out != NULL);
+  *prechecks_out = NULL;
+  bool saved = isect_scope_enter();
+  ast_t* unfolded = unfold_alias(typealiasref, UNFOLD_DEFER_ISECT_ARROWS,
+    false, prechecks_out);
+  subtype_count_limited(unfolded);
+  isect_scope_leave(saved);
   return unfolded;
 }
 
 ast_t* typealias_reify_keep_isects(ast_t* ast, ast_t* typeparams,
-  ast_t* typeargs, pass_opt_t* opt)
+  ast_t* typeargs, pass_opt_t* opt, typealias_precheck_t** prechecks_out)
 {
-  pony_assert(unfold_depth == unfold_scopes);
-  keeping_isects = true;
-  ast_t* reified = reify(ast, typeparams, typeargs, opt, true);
-  keeping_isects = false;
+  pony_assert(prechecks_out != NULL);
+  *prechecks_out = NULL;
+  bool saved = isect_scope_enter();
+  ast_t* reified = reify_defer_isect_arrows(ast, typeparams, typeargs, opt,
+    true, prechecks_out);
+  isect_scope_leave(saved);
   return reified;
 }
 
 ast_t* typealias_view_keep_isects(ast_t* arrow, pass_opt_t* opt)
 {
-  pony_assert(unfold_depth == unfold_scopes);
-  keeping_isects = true;
+  bool saved = isect_scope_enter();
+  ast_t* copy = NULL;
+
+  if(reify_needs_arrow_left_reduction(arrow))
+  {
+    copy = ast_dup(arrow);
+    reify_reduce_arrow_lefts(copy, opt);
+    arrow = copy;
+  }
+
   ast_t* viewed = viewpoint_reduce(arrow, ast_child(arrow), false, opt);
-  keeping_isects = false;
+  ast_free_unattached(copy);
+  isect_scope_leave(saved);
   return viewed;
+}
+
+void typealias_reduce_all_arrows_keep_isects(ast_t** astp, bool in_typeargs,
+  pass_opt_t* opt)
+{
+  bool saved = isect_scope_enter();
+  reify_reduce_all_arrows(astp, in_typeargs, opt);
+  isect_scope_leave(saved);
 }
 
 bool typealias_keeping_isects()
 {
   return keeping_isects;
+}
+
+// Takes ownership of unattached `owned`.
+static void record_isect_precheck_owned(typealias_precheck_t** prechecks,
+  ast_t* owned, typealias_precheck_amp_t amp_kind)
+{
+  pony_assert(prechecks != NULL);
+
+  if(owned == NULL)
+    return;
+
+  typealias_precheck_t* node = POOL_ALLOC(typealias_precheck_t);
+  node->type = owned;
+  node->amp = amp_kind;
+  node->next = *prechecks;
+  *prechecks = node;
+}
+
+void typealias_record_isect_precheck(typealias_precheck_t** prechecks,
+  ast_t* type, typealias_precheck_amp_t amp_kind)
+{
+  pony_assert(prechecks != NULL);
+
+  if(type == NULL)
+    return;
+
+  record_isect_precheck_owned(prechecks, ast_dup(type), amp_kind);
+}
+
+ast_t* typealias_precheck_pop(typealias_precheck_t** prechecks,
+  typealias_precheck_amp_t* amp_out)
+{
+  if((prechecks == NULL) || (*prechecks == NULL))
+    return NULL;
+
+  typealias_precheck_t* node = *prechecks;
+  *prechecks = node->next;
+
+  if(amp_out != NULL)
+    *amp_out = node->amp;
+
+  ast_t* type = node->type;
+  POOL_FREE(typealias_precheck_t, node);
+  return type;
+}
+
+void typealias_precheck_free(typealias_precheck_t* prechecks)
+{
+  while(prechecks != NULL)
+  {
+    typealias_precheck_t* next = prechecks->next;
+    ast_free_unattached(prechecks->type);
+    POOL_FREE(typealias_precheck_t, prechecks);
+    prechecks = next;
+  }
 }
 
 ast_t* typealias_unfold_defer_arrows(ast_t* typealiasref)
@@ -2186,6 +2337,26 @@ bool typealias_param_in(ast_t* type)
     child = ast_sibling(child))
   {
     if(typealias_param_in(child))
+      return true;
+  }
+
+  return false;
+}
+
+bool typealias_param_or_lifted_in(ast_t* type)
+{
+  if(ast_id(type) == TK_TYPEPARAMREF)
+  {
+    ast_t* def = typeparam_root((ast_t*)ast_data(type));
+
+    if(is_alias_typeparam(def))
+      return true;
+  }
+
+  for(ast_t* child = ast_child(type); child != NULL;
+    child = ast_sibling(child))
+  {
+    if(typealias_param_or_lifted_in(child))
       return true;
   }
 
@@ -2503,6 +2674,86 @@ alias_paths_t alias_paths_with(alias_paths_t paths, int need)
   }
 
   return r;
+}
+
+static ast_t* typeargs_alias_def(ast_t* typeargs, bool* ref_modified)
+{
+  if(ref_modified != NULL)
+    *ref_modified = false;
+
+  ast_t* owner = ast_parent(typeargs);
+
+  if(owner == NULL)
+    return NULL;
+
+  ast_t* def = NULL;
+
+  if(ast_id(owner) == TK_TYPEALIASREF)
+  {
+    def = (ast_t*)ast_data(owner);
+
+    if(ref_modified != NULL)
+    {
+      *ref_modified = (ast_id(ast_childidx(owner, 2)) != TK_NONE) ||
+        (ast_id(ast_childidx(owner, 3)) != TK_NONE);
+    }
+  } else if(ast_id(owner) == TK_TYPEREF) {
+    def = (ast_t*)ast_data(owner);
+  } else if(ast_id(owner) == TK_QUALIFY) {
+    ast_t* target = ast_child(owner);
+
+    if((ast_id(target) == TK_REFERENCE) && (ast_data(target) != NULL))
+      def = (ast_t*)ast_data(target);
+    else
+      def = refer_find_alias(target);
+  }
+
+  return ((def != NULL) && (ast_id(def) == TK_TYPE)) ? def : NULL;
+}
+
+bool typealias_typearg_paths(ast_t* typeargs, ast_t* arg,
+  alias_paths_t* paths_out, bool* ref_modified)
+{
+  bool modified = false;
+  ast_t* def = typeargs_alias_def(typeargs, &modified);
+
+  if(def != NULL)
+  {
+    ast_t* typeparams = ast_childidx(def, 1);
+    size_t idx = ast_index(arg);
+
+    if((ast_id(typeparams) == TK_TYPEPARAMS) &&
+      (idx < ast_childcount(typeparams)))
+    {
+      *paths_out = typealias_param_paths(def, idx);
+
+      if(ref_modified != NULL)
+        *ref_modified = modified;
+
+      return true;
+    }
+  }
+
+  if(ref_modified != NULL)
+    *ref_modified = false;
+
+  return false;
+}
+
+typealias_arrow_defer_t typealias_typearg_arrow_defer(alias_paths_t paths,
+  bool ref_modified)
+{
+  alias_paths_t non_left = alias_paths_without(paths, ALIAS_PATH_ARROW_LEFT);
+  alias_paths_t non_nom = alias_paths_without(non_left, ALIAS_PATH_NOMINAL);
+  bool body_modified = alias_paths_with(paths, ALIAS_PATH_MODIFIED) != 0;
+
+  if(body_modified || ((non_nom != 0) && ref_modified))
+    return TYPEALIAS_ARROW_DEFER;
+
+  if(non_nom == 0)
+    return TYPEALIAS_ARROW_RESET;
+
+  return TYPEALIAS_ARROW_PASS_THROUGH;
 }
 
 // An alias definition whose paths are being computed, with the paths found so

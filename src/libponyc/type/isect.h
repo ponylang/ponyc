@@ -4,8 +4,24 @@
 #include <platform.h>
 #include "../ast/ast.h"
 #include "../pass/pass.h"
+#include "typealias.h"
 
 PONY_EXTERN_C_BEGIN
+
+typedef enum
+{
+  // An `&` here is an intersection type.
+  ISECT_AMP_TYPE,
+
+  // An `&` here combines constraints, or lists what a type provides.
+  ISECT_AMP_CONSTRAINT,
+
+  // An `&` here is part of an enclosing intersection type, which is checked as
+  // a whole.
+  ISECT_AMP_MEMBER,
+
+  ISECT_AMP_MEANINGS
+} isect_amp_t;
 
 /**
  * Checks the intersection types that `ast`, a TK_ISECTTYPE or a
@@ -15,23 +31,59 @@ PONY_EXTERN_C_BEGIN
  * rule. An `&` in a provides list or a constraint is not an intersection
  * type, so it passes. An `&` in a type alias's definition passes too, also one
  * in the signature of a lambda type there, because the check covers each use of
- * the alias.
+ * the alias (viewed aliases in parameterless alias-lambda signatures are
+ * checked by check_viewed_alias_isects during deferred flatten checks).
  */
 bool check_isect_types(pass_opt_t* opt, ast_t* ast);
 
 /**
- * Checks the intersection types in the expansion of `ref`, an alias reference
- * that a viewpoint was applied to. A viewpoint can turn `(C & C)` into `C`, so
- * the tree no longer shows that a class was a member. Outside nominal types,
- * this checks only what kind of type each member is, because the viewpoint
- * changes the capabilities there.
- *
- * Inside nominal types, a viewpoint can be a type parameter of an alias. Then
- * this leaves the capabilities to the uses of the alias, unless `ref` is from
- * the constraint of an alias's type parameter (`in_alias_constraint`).
+ * Whether `type` contains any TK_TYPEALIASREF, TK_ISECTTYPE, or TK_ARROW
+ * anywhere in its subtree.
  */
-bool check_viewed_alias_isects(pass_opt_t* opt, ast_t* ref,
-  bool in_alias_constraint);
+bool isect_has_alias_isect_or_arrow(ast_t* type);
+
+/**
+ * Whether `arg` in `typeargs` is guaranteed to have its intersection types
+ * checked unmodified at ISECT_AMP_TYPE (always true for nominal type
+ * arguments; for alias type arguments, requires an unmodified path not
+ * shadowed by an enclosing modifier, viewpoint, or constraint position).
+ */
+bool isect_typearg_checked_unmodified(ast_t* typeargs, ast_t* arg);
+
+/**
+ * What an `&` at `ast`'s position means for an intersection precheck.
+ */
+typealias_precheck_amp_t isect_precheck_amp_kind(ast_t* ast);
+
+/**
+ * For a TK_ARROW `arrow`, returns true and writes what an `&` at `arrow`'s
+ * position means to `*amp` if `arrow` has an alias outside nominal types on
+ * its right side and its position is not checked elsewhere (such as an unused
+ * alias type argument or a copied iftype/guard constraint). Sets `*amp` to
+ * ISECT_AMP_TYPE when returning false.
+ */
+bool isect_viewed_arrow_amp(ast_t* arrow, isect_amp_t* amp);
+
+/**
+ * Stamps nodes in `reduced` with AST_FLAG_ISECT_CHECKED when a deferred
+ * intersection check on `arrow` covers the reduced result, including nominal
+ * type arguments written on `arrow`'s right side.
+ */
+void isect_mark_viewed_arrow_result(ast_t* arrow, ast_t* reduced,
+  bool in_alias_constraint, isect_amp_t amp);
+
+/**
+ * Checks the intersection types in `arrow`, an unreduced copy of a TK_ARROW
+ * with an alias outside nominal types on its right side. A viewpoint can turn
+ * `(C & C)` into `C` or fold a union into one type, so the check runs on the
+ * unreduced arrow with `amp` describing what `&` means at `arrow`'s position.
+ *
+ * When `!in_alias_constraint`, post-viewpoint checking of any arrow that
+ * mentions an alias type parameter (including lifted alias-lambda parameters)
+ * is left to each use of the alias.
+ */
+bool check_viewed_alias_isects(pass_opt_t* opt, ast_t* arrow,
+  bool in_alias_constraint, isect_amp_t amp);
 
 /**
  * Checks the intersection types in the signature of `type`, a nominal type in a
@@ -50,7 +102,8 @@ bool isect_types_valid(ast_t* type, pass_opt_t* opt);
 
 /**
  * The same as isect_types_valid, but the type arguments of nominal types, and
- * the signatures of lambda types, can have any intersection.
+ * the signatures of lambda types, can have any intersection, and primitive
+ * `this`-as-`ref` type-argument constraint checks are skipped.
  */
 bool isect_types_valid_outside_typeargs(ast_t* type, pass_opt_t* opt);
 

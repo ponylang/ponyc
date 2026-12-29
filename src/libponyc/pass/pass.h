@@ -333,6 +333,7 @@ typedef struct magic_module_t magic_module_t;
 typedef struct plugins_t plugins_t;
 typedef struct pass_timers_t pass_timers_t;
 typedef struct link_job_t link_job_t;
+typedef struct deferred_types_t deferred_types_t;
 
 /** Pass options.
  */
@@ -396,9 +397,9 @@ typedef struct pass_opt_t
 
   typecheck_t check;
 
-  // Types whose constraints wait for the expr pass. Only the flatten.h
-  // functions use this.
-  ast_t* deferred_viewpoint_types;
+  // Types whose checks wait for the expr pass. Only the flatten.h functions
+  // use this.
+  deferred_types_t* deferred_viewpoint_types;
 
   // The number of pass runs in progress.
   size_t pass_run_depth;
