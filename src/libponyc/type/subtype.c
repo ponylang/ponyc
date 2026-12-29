@@ -11683,23 +11683,27 @@ uint32_t integer_min_width(ast_t* type, int data_models)
   return ((data_models == 0) || ((data_models & narrow) != 0)) ? 32 : 64;
 }
 
-// A type alias, and what `constructable` found in its declaration.
-typedef struct followed_alias_t
+// What `constructable` found in a part of a type alias's declaration: the
+// alias's body, or the default type argument of one of its type parameters.
+typedef struct followed_declaration_t
 {
-  ast_t* def;
+  // The alias for its body, or the type parameter for its default.
+  ast_t* from;
+
+  ast_t* alias;
 
   // The alias's own type parameters that it got to.
   astlist_t* params;
 
-  struct followed_alias_t* next;
-} followed_alias_t;
+  struct followed_declaration_t* next;
+} followed_declaration_t;
 
 // What a search of `constructable` followed. None of it made a type parameter
 // constructable, or the search would have ended.
 typedef struct constructable_search_t
 {
   astlist_t* typeparams;
-  followed_alias_t* aliases;
+  followed_declaration_t* declarations;
 
   // If this isn't NULL, a type parameter for which the answer is `assumption`.
   ast_t* assumed;
@@ -11713,8 +11717,8 @@ typedef struct constructable_search_t
 static bool declares_constructable(ast_t* typeparam,
   constructable_search_t* search);
 
-static bool typeargs_constructable(ast_t* ref, astlist_t* params,
-  followed_alias_t* in, constructable_search_t* search);
+static bool alias_constructable(ast_t* ref, followed_declaration_t* in,
+  constructable_search_t* search);
 
 // Whether `type` is written as a union in the source, even one that has been
 // reduced to one type or joined into one tuple. Only for a type parameter's
@@ -11728,12 +11732,12 @@ static bool written_as_union(ast_t* type)
 }
 
 // Whether `type` makes a type parameter constructable. It is written in the
-// type parameter's constraint or in the declaration of the alias `in`, or it is
-// a type argument that the constraint gets. A type parameter of the alias
-// itself gives false here and is added to `in->params`. The caller has to check
-// the type argument for it. The walk doesn't expand an alias, because that
-// loses which types were written as a union.
-static bool constructable(ast_t* type, followed_alias_t* in,
+// type parameter's constraint or in the part of an alias's declaration that
+// `in` is for, or it is a type argument that the constraint gets. A type
+// parameter of that alias gives false here and is added to `in->params`. The
+// caller has to check the type argument for it. The walk doesn't expand an
+// alias, because that loses which types were written as a union.
+static bool constructable(ast_t* type, followed_declaration_t* in,
   constructable_search_t* search)
 {
   if((type == NULL) || written_as_union(type) ||
@@ -11811,7 +11815,7 @@ static bool constructable(ast_t* type, followed_alias_t* in,
 
       if(in != NULL)
       {
-        ast_t* params = ast_childidx(in->def, 1);
+        ast_t* params = ast_childidx(in->alias, 1);
         int index = typeparam_root_index(params, typeparam_root(def));
 
         if(index >= 0)
@@ -11849,32 +11853,7 @@ static bool constructable(ast_t* type, followed_alias_t* in,
     }
 
     case TK_TYPEALIASREF:
-    {
-      ast_t* def = (ast_t*)ast_data(type);
-
-      if((def == NULL) || (ast_id(def) != TK_TYPE))
-        return false;
-
-      followed_alias_t* alias = search->aliases;
-
-      while((alias != NULL) && (alias->def != def))
-        alias = alias->next;
-
-      if(alias == NULL)
-      {
-        alias = POOL_ALLOC(followed_alias_t);
-        alias->def = def;
-        alias->params = NULL;
-        bool ok = constructable(typealias_body(def), alias, search);
-        alias->next = search->aliases;
-        search->aliases = alias;
-
-        if(ok)
-          return true;
-      }
-
-      return typeargs_constructable(type, alias->params, in, search);
-    }
+      return alias_constructable(type, in, search);
 
     default: {}
   }
@@ -11883,34 +11862,92 @@ static bool constructable(ast_t* type, followed_alias_t* in,
   return false;
 }
 
+// Whether `type`, which is the body of `alias` or the default type argument of
+// one of its type parameters, makes a type parameter constructable. If not,
+// sets `params` to the alias's own type parameters that it got to. `from` is
+// the alias or the type parameter with the default. Each part is followed only
+// once, because a chain of aliases can use the one before it more than once in
+// each step.
+static bool declaration_constructable(ast_t* from, ast_t* type, ast_t* alias,
+  constructable_search_t* search, astlist_t** params)
+{
+  for(followed_declaration_t* d = search->declarations; d != NULL; d = d->next)
+  {
+    if(d->from == from)
+    {
+      *params = d->params;
+      return false;
+    }
+  }
+
+  followed_declaration_t* d = POOL_ALLOC(followed_declaration_t);
+  d->from = from;
+  d->alias = alias;
+  d->params = NULL;
+  bool ok = constructable(type, d, search);
+  d->next = search->declarations;
+  search->declarations = d;
+  *params = d->params;
+  return ok;
+}
+
 // Whether a type argument of `ref`, a reference to an alias, makes a type
 // parameter constructable. Only looks at the type arguments for `params`, which
-// are type parameters of the alias. `in` is as in `constructable`.
+// are type parameters of the alias, and, where `ref` leaves one out, for the
+// ones that its default names. Several defaults can name the same type
+// parameter, so this skips the ones in `seen` and adds the rest to it. `in` is
+// as in `constructable`.
 static bool typeargs_constructable(ast_t* ref, astlist_t* params,
-  followed_alias_t* in, constructable_search_t* search)
+  astlist_t** seen, followed_declaration_t* in, constructable_search_t* search)
 {
-  ast_t* def = (ast_t*)ast_data(ref);
-  bool ok = false;
-
-  for(; (params != NULL) && !ok; params = astlist_next(params))
+  for(; params != NULL; params = astlist_next(params))
   {
     ast_t* param = astlist_data(params);
+
+    if(astlist_find(*seen, param) != NULL)
+      continue;
+
+    *seen = astlist_push(*seen, param);
     ast_t* arg = ast_childidx(ast_childidx(ref, 1), ast_index(param));
 
     if(!ast_checkflag(arg, AST_FLAG_DEFAULT_TYPEARG))
     {
-      ok = constructable(arg, in, search);
+      if(constructable(arg, in, search))
+        return true;
+
       continue;
     }
 
-    // A default is written in the alias's declaration, and can name the type
-    // parameters before it.
-    followed_alias_t declaration = {def, NULL, NULL};
-    ok = constructable(ast_childidx(param, 2), &declaration, search) ||
-      typeargs_constructable(ref, declaration.params, in, search);
-    astlist_free(declaration.params);
+    // Follow the default in the alias's declaration, not `arg`, which is a copy
+    // of it.
+    astlist_t* named;
+
+    if(declaration_constructable(param, ast_childidx(param, 2),
+      (ast_t*)ast_data(ref), search, &named) ||
+      typeargs_constructable(ref, named, seen, in, search))
+      return true;
   }
 
+  return false;
+}
+
+// `constructable` for `ref`, a reference to an alias.
+static bool alias_constructable(ast_t* ref, followed_declaration_t* in,
+  constructable_search_t* search)
+{
+  ast_t* def = (ast_t*)ast_data(ref);
+
+  if((def == NULL) || (ast_id(def) != TK_TYPE))
+    return false;
+
+  astlist_t* params;
+
+  if(declaration_constructable(def, typealias_body(def), def, search, &params))
+    return true;
+
+  astlist_t* seen = NULL;
+  bool ok = typeargs_constructable(ref, params, &seen, in, search);
+  astlist_free(seen);
   return ok;
 }
 
@@ -11930,12 +11967,12 @@ static void constructable_search_free(constructable_search_t* search)
 {
   astlist_free(search->typeparams);
 
-  while(search->aliases != NULL)
+  while(search->declarations != NULL)
   {
-    followed_alias_t* next = search->aliases->next;
-    astlist_free(search->aliases->params);
-    POOL_FREE(followed_alias_t, search->aliases);
-    search->aliases = next;
+    followed_declaration_t* next = search->declarations->next;
+    astlist_free(search->declarations->params);
+    POOL_FREE(followed_declaration_t, search->declarations);
+    search->declarations = next;
   }
 }
 
