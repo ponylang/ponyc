@@ -31,6 +31,7 @@ Use these criteria to evaluate proposed language features. When design goals com
 - **Type safety.** A programmer cannot bypass type checking by asserting that a value has a different type.
 - **Memory safety.** Pony must prevent invalid memory access. For example, a program cannot treat an arbitrary number as a valid pointer.
 - **No crashes.** A program that compiles should run without crashing. It can still hang or produce an unintended result.
+- **Safe code without risking compiler safety bugs.** Allow as much safe code as possible and deny unsafe code. Reject a narrow safe edge case when supporting it requires compiler complexity with a risk of safety bugs. In that trade-off, Correctness comes before Simplicity, Consistency, and Completeness.
 - **Sensible error messages.** Where possible, explain the specific error in simple terms. Use Pony's vocabulary and avoid jargon from compiler internals or computer science.
 
 ### Building, upgrading, and using libraries
