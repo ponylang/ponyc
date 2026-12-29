@@ -810,6 +810,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix the check of a match on a type parameter with another type parameter in its constraint ([PR #9447](https://github.com/ponylang/ponyc/pull/9447))
 - Fix valid programs rejected because `ponyc` stopped comparing types too early ([PR #9446](https://github.com/ponylang/ponyc/pull/9446))
 - Fix wrong suggestions to consume a value ([PR #9444](https://github.com/ponylang/ponyc/pull/9444))
+- Fix valid `iftype` conditions on type parameters that name each other being rejected ([PR #9459](https://github.com/ponylang/ponyc/pull/9459))
 
 ### Added
 
