@@ -1435,11 +1435,49 @@ TEST_F(LambdaTest, WrittenParameterTypeChoosesTheLambdaType)
     // The argument is consumed, so an iso one fits a val parameter.
     {"{(K iso): U8} val", "{(U16): U16} val", "{(x: K val) => U8(1)}", false,
       NULL},
-    // A parameter with a lambda type doesn't choose, so the result type is
-    // None.
+    // A written type with a lambda type in it chooses too.
     {"{({(U8)} val): U8} val", "{({(U16)} val): U16} val",
-      "{(f: {(U8)} val) => U8(1)}", false,
-      "right side must be a subtype of left side"},
+      "{(f: {(U8)} val) => U8(1)}", false, NULL},
+    {"{({(U8): U8} val, U8, U8): U8} val", "{({(U16): U16} val, U16): U16} val",
+      "{(f: {(U8): U8} val, y, z: U8 = 1) => y + z}", false, NULL},
+    {"{(Array[{(U8)} val] val, U8): U8} val",
+      "{(Array[{(U16)} val] val, U16): U16} val",
+      "{(f: Array[{(U8)} val] val, y) => y}", false, NULL},
+    // Both take the written type, so nothing chooses the type of `y`.
+    {"{({(U8)} val, U8): U8} val", "{({(U8)} val, U16): U16} val",
+      "{(f: {(U8)} val, y) => y}", false, "a lambda parameter must specify"},
+    // The lambda has a type parameter.
+    {"{[X: Any val](U8, U8, U8): U8} val", "{[X: Any val](U16, U16): U16} val",
+      "{[Y: Any val](x: U8, y, z: U8 = 1) => x + y + z}", false, NULL},
+    // The written type names it. It's at the same place as X.
+    {"{[X: Any val](Array[X] val, U8): U8} val",
+      "{[X: Any val](X, U16): U16} val",
+      "{[Y: Any val](x: Array[Y] val, y) => y}", false, NULL},
+    {"{[X: Any val](X, U8): U8} val", "{[X: Any val](U8, U16): U16} val",
+      "{[Y: Any val](x: Y, y) => y}", false, NULL},
+    {"{[W: Any val, X: Any val](X, U8): U8} val",
+      "{[W: Any val, X: Any val](W, U16): U16} val",
+      "{[X: Any val, W: Any val](x: W, y) => y}", false, NULL},
+    {"{[X: Any val](X, U8): U8} val", "{[X: Any val](X, U16): U16} val",
+      "{[Y: Any val](x: Y, y) => y}", false, "a lambda parameter must specify"},
+    {"{[X: Any #any](X!, U8): U8} val", "{[X: Any #any](U8, U16): U16} val",
+      "{[Y: Any #any](x: Y!, y) => y}", false, NULL},
+    // C[X] isn't a valid type for the second one.
+    {"{[X: R](C[X], U8): U8} val",
+      "{[X: Any val](X, U16): U16} val",
+      "{[Y: R](x: C[Y], y) => y}", false, NULL},
+    {"{[X: Any val]({(U8)} val, U8): U8} val",
+      "{[X: Any val]({(U16)} val, U16): U16} val",
+      "{[Y: Any val](x: {(U8)} val, y) => y}", false, NULL},
+    // Neither has two type parameters.
+    {"{[X: Any val](X, U8): U8} val", "{[X: Any val](U8, U16): U16} val",
+      "{[Y: Any val, Z: Any val](x: Z, y) => y}", false,
+      "a lambda parameter must specify"},
+    // A lambda type that names it isn't compared.
+    {"{[X: Any val]({(X)} val, U8): U8} val",
+      "{[X: Any val]({(U8)} val, U16): U16} val",
+      "{[Y: Any val](x: {(Y)} val, y) => y}", false,
+      "a lambda parameter must specify"},
     // The iftype narrows A, and both branches name it.
     {"{(A): U8} val", "{(U16): U16} val", "{(x: A) => U8(1)}", true, NULL},
     // The lambda gets the types it leaves out from the type it has, and not
@@ -1461,6 +1499,8 @@ TEST_F(LambdaTest, WrittenParameterTypeChoosesTheLambdaType)
 
       std::string src =
         "class K\n"
+        "trait val R\n"
+        "class val C[T: R]\n"
         "primitive P\n"
         "  fun f[A: Any val]() =>\n"
         "    let l: (" + std::string(order ? c.b : c.a) + " | " +
@@ -1488,6 +1528,61 @@ TEST_F(LambdaTest, WrittenParameterTypeChoosesTheLambdaType)
     "    let l: ({(U8, U8): U8} val | {(U16, U8): U8} val) =\n"
     "      {(x: Nope, y) => y}\n",
     "can't find definition of 'Nope'");
+
+  TearDown();
+  SetUp();
+  TEST_ERRORS_1(
+    "primitive P\n"
+    "  fun f() =>\n"
+    "    let l: ({(U8, U8): U8} val | {(U16, U8): U8} val) =\n"
+    "      {(x: {(Nope)} val, y) => y}\n",
+    "can't find definition of 'Nope'");
+}
+
+
+TEST_F(LambdaTest, WrittenTypeOfUnusedParameterIsKept)
+{
+  static const struct { const char* type; const char* lambda;
+    const char* error; } cases[] =
+  {
+    // The type of `l` has fewer parameters than the lambda.
+    {"{(U8): U8} val", "{(x, _: U8 = 1) => x}", NULL},
+    {"{(U8): U8} val", "{(x, _: U8 = 1, _: U16 = 2) => x}", NULL},
+    {"{(U8): U8} val", "{(x, _: U8) => x}",
+      "right side must be a subtype of left side"},
+    {"{(U8): U8} val", "{(x, _ = 1) => x}", "a lambda parameter must specify"},
+
+    // A written type isn't replaced.
+    {"{(U8): U8} val", "{(_: (U8 | None)): U8 => 1}", NULL},
+    {"{(U8): U8} val", "{(_: String): U8 => 1}",
+      "right side must be a subtype of left side"},
+    {"@{(U8): U8}", "@{(_: U16): U8 => 1}",
+      "right side must be a subtype of left side"},
+
+    // The lambda can be both types.
+    {"({(U16): U16} val | {(U8, U8): U8} val)", "{(x, _: U8 = 1) => x}",
+      "a lambda parameter must specify"},
+    {"({(U16): U16} val | {(U8, U8): U8} val)", "{(x: U16, _: U8 = 1) => x}",
+      NULL}
+  };
+
+  for(const auto& c : cases)
+  {
+    std::string src =
+      "primitive P\n"
+      "  fun f() =>\n"
+      "    let l: " + std::string(c.type) + " = " + c.lambda + "\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+
+    if(c.error == NULL)
+    {
+      DO(test_compile(src.c_str(), "expr"));
+    } else {
+      TEST_ERRORS_1(src.c_str(), c.error);
+    }
+  }
 }
 
 
@@ -17816,6 +17911,9 @@ TEST_F(LambdaTest, InferFromEquivalentInterfaces)
     // Only H1 takes a U8.
     "(H1 | H2) => {(_: U8): U8 => 1}",
     "(H2 | H1) => {(_: U8): U8 => 1}",
+    // Both take the written type, and the lambda leaves out no other type.
+    "(H1 | H2) => {(_: (U8 | U16)): U8 => 1}",
+    "(H2 | H1) => {(_: (U8 | U16)): U8 => 1}",
     "(S1 | S2) => {(p) => p}",
     "(S2 | S1) => {(p) => p}",
     "(S1 | S2) => {(p): P1 => p}",
@@ -17852,11 +17950,6 @@ TEST_F(LambdaTest, InferFromEquivalentInterfaces)
     {"(R2 | R1) => {(x) => x(where a = 1, b = 2)}", disagree},
     {"(N1 | N2) => {() => {(x) => x(where a = 1, b = 2)}}", disagree},
     {"(N2 | N1) => {() => {(x) => x(where a = 1, b = 2)}}", disagree},
-    // Both take the written type, so `_` gets no single type.
-    {"(H2 | H1) => {(_: (U8 | U16)): U8 => 1}",
-      "parameter name cannot be \"_\""},
-    {"(H1 | H2) => {(_: (U8 | U16)): U8 => 1}",
-      "parameter name cannot be \"_\""},
     // Different structs and bare types can't be combined, and neither can
     // capabilities.
     {"(T1 | T2) => {(x) => x.v}", no_type},
