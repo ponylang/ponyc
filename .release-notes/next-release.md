@@ -22311,6 +22311,8 @@ interface val Generic[X: Any val]
   fun handler(): Holder[Lambda[X]]
 ```
 
+A `Lambda[(String | String)]` doesn't need a concrete type argument either, because a union has no constructor. So it isn't the same type as a `Lambda[String]`.
+
 ## Reject a capability on a type parameter when ponyc can't tell what its constraint allows
 
 `ponyc` can't always tell which types fit the constraint of a type parameter. It gives up when the constraint is very large, or when it has to compare interfaces whose method types never repeat. Here, it can't tell whether `Impl` is a `GrowTwo[U8]`, so it can't tell whether any type fits `A`:

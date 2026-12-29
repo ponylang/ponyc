@@ -3899,6 +3899,122 @@ TEST_F(JoinedSignatureTest, ThreeLambdaTypesInAnyOrder)
   } while(std::next_permutation(std::begin(values), std::end(values)));
 }
 
+// A union isn't constructable, also when it only has one type in it. The type
+// parameters of the types in `never` aren't constructable, and the ones in
+// `always` are. So a value of type Box[T] for a T from each of them gives an
+// `if` two types, and values for two from the same one give it one type.
+TEST_F(JoinedSignatureTest, LambdaTypesWithAUnionOfOneTypeInAnyOrder)
+{
+  const std::string decls = std::string(lambda_decls) +
+    "type Id[X: Any val] is X\n"
+    "type Twice[X: Any val] is Lambda[(X | X), U8]\n"
+    "type Union[X: Any val = (V | V)] is Lambda[X, U8]\n"
+    "type OrV[X: Any val, Y: Any val = (X | V)] is Lambda[Y, U8]\n"
+    "type Same[X: Any val, Y: Any val = X] is Lambda[Y, U8]\n"
+    "type IdOr[X: Any val, Y: Any val = Id[(X | V)]] is Lambda[Y, U8]\n"
+    "type IdId[X: Any val, Y: Any val = Id[Id[X]]] is Lambda[Y, U8]\n";
+  const std::string never[] = {"Lambda[(V | V), U8]", "Lambda[(V | Id[V]), U8]",
+    "Lambda[(V | V | V), U8]", "Twice[V]", "{[Z: (V | V)](Z, U8)} val",
+    "Union", "OrV[V]", "OrV[V, (V | V)]", "Same[(V | V)]", "IdOr[V]",
+    "IdOr[V, Id[(V | V)]]", "IdId[(V | V)]"};
+  const std::string always[] = {"Lambda[V, U8]", "Lambda[Id[V], U8]",
+    "{[Z: V](Z, U8)} val", "OrV[V, V]", "Same[V]",
+    "IdOr[V, V]", "IdId[V]"};
+
+  bool in_literal = false;
+  auto src = [&](std::vector<std::string> types, const char* declared)
+  {
+    std::string params;
+    std::string values;
+
+    for(size_t i = 0; i < types.size(); i++)
+    {
+      std::string n = std::to_string(i);
+      params += "a" + n + ": Box[" + types[i] + "], ";
+      values += (i + 1 == types.size()) ? ("else a" + n + " end\n") :
+        ((i == 0) ? "if" : "elseif") + (" b == " + n) + " then a" + n + " ";
+    }
+
+    std::string fun = "(" + params + "b: U8): U8 =>\n"
+      "    let y" + declared + " = " + values + "    y.n\n";
+
+    if(!in_literal)
+      return decls + "primitive Q\n  fun q" + fun;
+
+    return decls + "primitive Q\n  fun q() =>\n    object val\n  fun f" +
+      fun + "    end\n";
+  };
+
+  const char* two_types = "can't lookup field n in";
+  const char* declared = ": Box[Lambda[V, U8]]";
+
+  // The body of an object literal goes through the passes later.
+  for(bool literal : {false, true})
+  {
+    in_literal = literal;
+
+    for(const auto& n : never)
+    {
+      SCOPED_TRACE(n);
+      DO(check(src({n, never[0]}, ""), NULL));
+      DO(check(src({never[0], n}, ""), NULL));
+      DO(check(src({n, always[0]}, ""), two_types));
+      DO(check(src({always[0], n}, ""), two_types));
+      DO(check(src({always[0], n}, declared), NULL));
+    }
+
+    for(const auto& a : always)
+    {
+      SCOPED_TRACE(a);
+      DO(check(src({a, always[0]}, ""), NULL));
+      DO(check(src({always[0], a}, ""), NULL));
+      DO(check(src({a, never[0]}, ""), two_types));
+      DO(check(src({never[0], a}, ""), two_types));
+    }
+
+    for(const char* n : {"Lambda[(V | V), U8]", "Union"})
+    {
+      std::vector<std::string> three = {always[0], always[2], n};
+      std::sort(three.begin(), three.end());
+
+      do
+      {
+        DO(check(src(three, ""), two_types));
+        DO(check(src(three, declared), NULL));
+      } while(std::next_permutation(three.begin(), three.end()));
+    }
+  }
+}
+
+// The order of the types in a union doesn't matter, also if two of them have
+// the same text.
+TEST_F(JoinedSignatureTest, MembersWithAUnionOfOneTypeInAnyOrder)
+{
+  const char* types[][2] =
+  {
+    {"(Lambda[(V | V), Y] | Lambda[V, Y])",
+      "(Lambda[V, Y] | Lambda[(V | V), Y])"},
+    {"(Lambda[(V | V), Y] & Lambda[V, Y])",
+      "(Lambda[V, Y] & Lambda[(V | V), Y])"}
+  };
+
+  for(const auto& pair : types)
+  {
+    DO(check(std::string(lambda_decls) +
+      "interface val I[Y: Any val]\n"
+      "  fun f(): Box[" + pair[0] + "]\n"
+      "  fun one()\n"
+      "interface val J[Y: Any val]\n"
+      "  fun f(): Box[" + pair[1] + "]\n"
+      "  fun two()\n"
+      "primitive Q\n"
+      "  fun q[A: Any val](x: (I[A] | J[V])) =>\n"
+      "    iftype A <: V then\n"
+      "      x.f().n\n"
+      "    end\n", NULL));
+  }
+}
+
 // The type arguments of Swaps change places at each level. So a lambda type in
 // the result of I has the M that I writes, and none in the result of J does.
 TEST_F(JoinedSignatureTest, LambdaResultTypesOfARecursiveAliasThatSwaps)
