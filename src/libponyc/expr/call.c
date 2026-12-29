@@ -254,6 +254,11 @@ typedef struct member_typeargs_t
   ast_t* positional;
   const infer_names_t* names;
   report_members_t report;
+  // Whether a member that has no type arguments because a check has no answer
+  // doesn't count for now. settle_members checks it again.
+  bool postpone;
+  // The type arguments that the members left out by `postpone` would have.
+  astlist_t* postponed;
   // The type arguments of two members that aren't the same type.
   ast_t* conflict[2];
 } member_typeargs_t;
@@ -364,7 +369,7 @@ static bool receiver_may_use(pass_opt_t* opt, ast_t* call, ast_t* fun);
 
 // The type arguments for `method`, or NULL. Sets `*undecided` to whether it's
 // NULL because a check has no answer. If the receiver can't use the method, the
-// answer doesn't matter.
+// answer doesn't matter. With `m->postpone`, it doesn't matter yet.
 static ast_t* find_typeargs_of_method(pass_opt_t* opt, member_typeargs_t* m,
   deferred_reification_t* method, bool* undecided)
 {
@@ -393,10 +398,18 @@ static ast_t* find_typeargs_of_method(pass_opt_t* opt, member_typeargs_t* m,
       TYPEARG_UNDECIDED;
   }
 
-  if(*undecided && !receiver_may_use(opt, m->call, own))
+  bool postponed = *undecided && m->postpone;
+
+  if(postponed || (*undecided && !receiver_may_use(opt, m->call, own)))
     *undecided = false;
 
   ast_free_unattached(own);
+
+  if(postponed)
+  {
+    m->postponed = astlist_push(m->postponed, typeargs);
+    return NULL;
+  }
 
   if(!ok)
   {
@@ -405,6 +418,24 @@ static ast_t* find_typeargs_of_method(pass_opt_t* opt, member_typeargs_t* m,
   }
 
   return typeargs;
+}
+
+// Whether the arguments of a call can still show that a member of the receiver
+// doesn't count. `qualify` is the reference to its method with the type
+// arguments that it writes.
+static bool args_decide_later(pass_opt_t* opt, ast_t* qualify, ast_t* r_type)
+{
+  if(ast_id(qualify) != TK_QUALIFY)
+    return false;
+
+  ast_t* call = ast_parent(qualify);
+
+  if((ast_id(call) != TK_CALL) || (ast_child(call) != qualify))
+    return false;
+
+  AST_GET_CHILDREN(call, lhs, positional, namedargs);
+  return ((ast_id(positional) != TK_NONE) || (ast_id(namedargs) != TK_NONE)) &&
+    args_can_drop_members(opt, r_type);
 }
 
 // find_typeargs_of_method, but reports only the errors that `m->report`
@@ -425,6 +456,23 @@ static ast_t* typeargs_of_method(pass_opt_t* opt, member_typeargs_t* m,
   }
 
   return find_typeargs_of_method(opt, m, method, undecided);
+}
+
+// Whether two lists of type arguments differ. Sets `*a` and `*b` to the first
+// two that do.
+static bool typeargs_differ(pass_opt_t* opt, ast_t* typeargs, ast_t* other,
+  ast_t** a, ast_t** b)
+{
+  *a = ast_child(typeargs);
+  *b = ast_child(other);
+
+  while((*a != NULL) && (*b != NULL) && is_eqtype_exact(*a, *b, NULL, opt))
+  {
+    *a = ast_sibling(*a);
+    *b = ast_sibling(*b);
+  }
+
+  return (*a != NULL) && (*b != NULL);
 }
 
 // The type arguments that all members of `method` agree on, or NULL. Each
@@ -476,16 +524,10 @@ static ast_t* typeargs_of_members(pass_opt_t* opt, member_typeargs_t* m,
       continue;
     }
 
-    ast_t* a = ast_child(typeargs);
-    ast_t* b = ast_child(other);
+    ast_t* a;
+    ast_t* b;
 
-    while((a != NULL) && (b != NULL) && is_eqtype_exact(a, b, NULL, opt))
-    {
-      a = ast_sibling(a);
-      b = ast_sibling(b);
-    }
-
-    if((a != NULL) && (b != NULL))
+    if(typeargs_differ(opt, typeargs, other, &a, &b))
     {
       m->conflict[0] = ast_dup(a);
       m->conflict[1] = ast_dup(b);
@@ -545,6 +587,42 @@ static ast_t* try_typeargs_of_members(pass_opt_t* opt, member_typeargs_t* m,
   return typeargs;
 }
 
+// try_typeargs_of_members, but a member that has no type arguments because a
+// check has no answer doesn't count for now. NULL if the default type arguments
+// of such a member differ from the result: with other type arguments, the
+// receiver can be unable to use the member, and then nothing checks it again.
+static ast_t* postponed_typeargs_of_members(pass_opt_t* opt,
+  member_typeargs_t* m, deferred_reification_t* method)
+{
+  bool undecided;
+  m->postpone = true;
+  ast_t* typeargs = try_typeargs_of_members(opt, m, method, &undecided);
+  m->postpone = false;
+
+  for(astlist_t* p = m->postponed; p != NULL; p = astlist_next(p))
+  {
+    ast_t* a;
+    ast_t* b;
+
+    if((typeargs != NULL) &&
+      typeargs_differ(opt, typeargs, astlist_data(p), &a, &b))
+    {
+      ast_free_unattached(typeargs);
+      typeargs = NULL;
+    }
+
+    ast_free_unattached(astlist_data(p));
+  }
+
+  astlist_free(m->postponed);
+  m->postponed = NULL;
+
+  if(typeargs != NULL)
+    ast_setflag(typeargs, AST_FLAG_TYPEARGS_UNDECIDED);
+
+  return typeargs;
+}
+
 // Whether a member of the intersection that `method` is from has type arguments
 // of its own. Members that are unions or intersections don't count.
 static bool any_member_has_typeargs(pass_opt_t* opt, member_typeargs_t* m,
@@ -599,10 +677,14 @@ bool find_members_typeargs(pass_opt_t* opt, ast_t* call, ast_t* lhs,
   bool disputed = (positional != NULL) &&
     (ast_id(ast_childidx(call, 2)) == TK_NAMEDARGS);
 
-  member_typeargs_t m = {call, written, positional, names, REPORT_ALL,
-    {NULL, NULL}};
+  member_typeargs_t m = {call, written, positional, names, REPORT_ALL, false,
+    NULL, {NULL, NULL}};
   bool undecided;
   *typeargs = try_typeargs_of_members(opt, &m, method, &undecided);
+
+  if(undecided && (m.conflict[0] == NULL) &&
+    args_decide_later(opt, call, ast_type(ast_child(lhs))))
+    *typeargs = postponed_typeargs_of_members(opt, &m, method);
 
   if((*typeargs == NULL) && !undecided && (m.conflict[0] == NULL) &&
     visit_args && !disputed)
@@ -2647,15 +2729,16 @@ bool call_may_use_method(pass_opt_t* opt, ast_t* call, ast_t* r_type,
 
 // Whether the receiver of `call`, a call or the qualification of its method,
 // can use `fun`, the method of one of its members. A type that depends on
-// method type arguments doesn't rule that out. The arguments of a qualified
-// method have no type yet, so they don't either.
+// method type arguments that aren't known yet doesn't rule that out. The
+// arguments of a call have no type yet when its method is qualified, so they
+// don't either.
 static bool receiver_may_use(pass_opt_t* opt, ast_t* call, ast_t* fun)
 {
   if(!method_checks_receiver(fun))
     return true;
 
   ast_t* lhs = ast_child(call);
-  ast_t* type = ast_type(ast_child(lhs));
+  ast_t* type = ast_type(ast_child(method_ref_unqualified(lhs)));
   ast_t* r_type = called_receiver_type(opt, lhs, type);
 
   if(r_type == NULL)
@@ -2665,7 +2748,7 @@ static bool receiver_may_use(pass_opt_t* opt, ast_t* call, ast_t* fun)
 
   if(ast_id(call) == TK_CALL)
   {
-    ok = call_may_use_method(opt, call, r_type, fun, NULL);
+    ok = call_may_use_method(opt, call, r_type, fun, method_ref_typeargs(lhs));
   } else {
     ast_t* user = ast_parent(call);
     bool gives_result = (ast_id(lhs) != TK_FUNCHAIN) &&
@@ -3709,6 +3792,28 @@ static bool method_takes_typeargs(pass_opt_t* opt, ast_t* call,
   return ok;
 }
 
+// Whether the type arguments that `call` writes for `ref`, its method, are fine
+// for each member that counts, now that the arguments have types. `typeargs`
+// has them, and then the defaults. Reports an error if they aren't.
+static bool check_postponed_typeargs(pass_opt_t* opt, ast_t* call, ast_t* ref,
+  ast_t* typeargs)
+{
+  ast_t* written = ast_from(typeargs, TK_TYPEARGS);
+  size_t count = written_typeargs(typeargs);
+
+  for(ast_t* typearg = ast_child(typeargs); count > 0;
+    typearg = ast_sibling(typearg), count--)
+    ast_append(written, typearg);
+
+  ast_t* found;
+  bool ok = find_members_typeargs(opt, call, ref, written, NULL, NULL, false,
+    &found);
+  ast_free_unattached(found);
+  ast_free_unattached(written);
+  ast_clearflag(typeargs, AST_FLAG_TYPEARGS_UNDECIDED);
+  return ok;
+}
+
 // Give `lhs`, a reference to `method` with type arguments, the signature that
 // `method` has for them.
 static void set_signature(pass_opt_t* opt, ast_t* lhs,
@@ -3765,6 +3870,11 @@ static bool settle_members(pass_opt_t* opt, ast_t* call, ast_t* lhs)
     settle_specialization(opt, call, lhs);
     return true;
   }
+
+  if((typeargs != NULL) &&
+    ast_checkflag(typeargs, AST_FLAG_TYPEARGS_UNDECIDED) &&
+    !check_postponed_typeargs(opt, call, ref, typeargs))
+    return false;
 
   deferred_reification_t* method = open_method_of_ref(opt, call, lhs);
 
