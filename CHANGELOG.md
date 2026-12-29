@@ -827,6 +827,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Add semantic highlighting and fix references and stale symbols in pony-lsp ([PR #9519](https://github.com/ponylang/ponyc/pull/9519))
 - Make `_final`, `\noalloc\`, and consumed-field receiver checks order-independent and enforce a 1024-combination limit ([PR #9517](https://github.com/ponylang/ponyc/pull/9517))
 - Enforce constructability in `\noalloc\` checks and reject indeterminate `iftype` specialization guards ([PR #9522](https://github.com/ponylang/ponyc/pull/9522))
+- Fix ephemeral iso^ and trn^ viewpoint origins keeping named receiver types ([PR #9525](https://github.com/ponylang/ponyc/pull/9525))
 
 ### Added
 
