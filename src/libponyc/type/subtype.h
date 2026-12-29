@@ -14,10 +14,11 @@ PONY_EXTERN_C_BEGIN
   "a Pointer isn't a C function pointer, and a bare lambda type has no null " \
   "value"
 
-// The recursion-divergence guard stops a check once its types have grown this
-// many times (type_assume_growth), or as many times as one of its generic types
-// has type parameters, if that's more. The first stop in a check can be one
-// time later (see growth_limit).
+// The recursion-divergence guard stops the first run of a check (see
+// run_whole_check) once its types have grown this many times
+// (type_assume_growth), or as many times as one of its generic types has type
+// parameters, if that's more. The first stop in a check can be one time later
+// (see growth_limit).
 #define SUBTYPE_GROWTH_LIMIT 4
 
 // A chain that ends can still take too long. Two methods that reorder ten type
@@ -37,15 +38,19 @@ PONY_EXTERN_C_BEGIN
 // check with the same definitions. Other pairs go on until the same count gets
 // to SUBTYPE_OTHER_CHECKS.
 //
-// A check without an answer starts again, and then the guard stops at
-// SUBTYPE_GROWTH_LIMIT others whether the types grow or not (see
-// run_whole_check).
+// The short run of a check stops at SUBTYPE_GROWTH_LIMIT others whether the
+// types grow or not. In the long run, the types can grow any number of times,
+// and SUBTYPE_LONG_RUN_CHECKS replaces SUBTYPE_EXTRA_CHECKS (see
+// run_whole_check in subtype.c). That's enough for the 1,024 types that ten
+// type parameters with two type arguments each can give. The time that a check
+// without an answer takes goes up with this limit.
 #define SUBTYPE_EXTRA_CHECKS 1000
 #define SUBTYPE_OTHER_CHECKS 10000
 #define SUBTYPE_CHAIN_LIMIT 300
 #define SUBTYPE_SIZE_LIMIT 2000
 #define SUBTYPE_NARROWED_LIMIT 18
 #define SUBTYPE_DEPTH_LIMIT 500
+#define SUBTYPE_LONG_RUN_CHECKS 3000
 
 // A check compares two guarded methods a second time if that uses more bounds
 // (see fun_overrides_under_bounds). This is how often one check can do that
@@ -204,6 +209,14 @@ void subtype_set_rechecks(size_t count);
  */
 bool subtype_allow_recheck(bool allow);
 
+// See run_whole_check.
+typedef enum
+{
+  CHECK_RUN_FIRST,
+  CHECK_RUN_SHORT,
+  CHECK_RUN_LONG
+} check_run_t;
+
 // The work of the searches of guard_conj_find_typeargs.
 typedef struct
 {
@@ -236,10 +249,11 @@ typedef struct subtype_isolated_state_t
   size_t rechecks;
   bool in_provides_retry;
   bool top_level_active;
-  bool second_run;
+  check_run_t current_run;
   bool short_checks;
   bool needs_too_much;
   size_t extra_checks;
+  bool long_run_can_help;
   size_t second_comparisons;
   bool stopped_a_part;
   bool comparing_methods;
@@ -325,8 +339,9 @@ typedef struct subtype_work_limit_t
  * limit. After that, each check stops, and what it gives means nothing. So
  * don't use anything that a check gave under a limit if subtype_unlimit_work
  * returns true. The limit doesn't stop checks between subtype_isolate_begin and
- * subtype_isolate_end, but their work counts. Counting is on until
- * subtype_unlimit_work.
+ * subtype_isolate_end, but their work counts. A check with a limit can have no
+ * answer where the same check without one has, even if the work doesn't run
+ * out. Counting is on until subtype_unlimit_work.
  */
 subtype_work_limit_t subtype_limit_work(size_t work);
 

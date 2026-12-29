@@ -905,3 +905,34 @@ primitive IT40Run
     let k = IT40Conv[IT40T tag](IT40K[IT40T tag])
     out.push("method-with-and-constraint-through-interface",
       l.name() + " " + k.name())
+
+class IT41Wrap[X]
+
+interface IT41Steps
+  fun one(): IT41Steps
+  fun two(): IT41Steps
+  fun name(): String
+
+// The types stop growing after some steps, because each step drops E.
+class IT41Shift[A, B, C, D, E]
+  fun one():
+    IT41Shift[U8, IT41Wrap[A], IT41Wrap[B], IT41Wrap[C], IT41Wrap[D]]
+  =>
+    IT41Shift[U8, IT41Wrap[A], IT41Wrap[B], IT41Wrap[C], IT41Wrap[D]]
+
+  fun two():
+    IT41Shift[U8, IT41Wrap[IT41Wrap[A]], IT41Wrap[IT41Wrap[B]],
+      IT41Wrap[IT41Wrap[C]], IT41Wrap[IT41Wrap[D]]]
+  =>
+    IT41Shift[U8, IT41Wrap[IT41Wrap[A]], IT41Wrap[IT41Wrap[B]],
+      IT41Wrap[IT41Wrap[C]], IT41Wrap[IT41Wrap[D]]]
+
+  fun name(): String => "shift"
+
+primitive IT41Run
+  fun apply(out: _SyncOut) =>
+    let x: Any ref = IT41Shift[U8, U8, U8, U8, U8]
+    match x
+    | let s: IT41Steps =>
+      out.push("types-that-grow-often-but-not-forever", s.one().two().name())
+    end

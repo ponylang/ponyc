@@ -42,4 +42,5 @@ actor Main
     IT38Run(out)
     IT39Run(out)
     IT40Run(out)
+    IT41Run(out)
     collector.sync_done(out.into_val())

@@ -607,8 +607,8 @@ typedef bool (*guard_typeargs_fn)(void* context, ast_t* tps, ast_t* args,
 void guard_typeargs_limit_reset(void);
 
 /**
- * Replace the state of the limit, and return the old one. For a check that has
- * nothing to do with the one in progress.
+ * Replace the state of the limit, and return the old one. For a check whose
+ * searches must not count for a search in progress.
  */
 guard_typeargs_limit_t guard_typeargs_limit_swap(guard_typeargs_limit_t limit);
 

@@ -108,6 +108,7 @@ add_executable(libponyc.tests
     tracemode.cc
     type_check_bind.cc
     type_check_subtype.cc
+    type_growth.cc
     typearg_inference.cc
     type_params.cc
     union_member.cc
