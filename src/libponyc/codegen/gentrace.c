@@ -2059,7 +2059,8 @@ typedef struct box_gen_t
   compile_t* c;
   LLVMValueRef ctx;
 
-  // When not NULL, an i1: every immutable leaf is traced as mutable.
+  // When not NULL, an i1: every immutable leaf is traced as mutable. See
+  // trace_tuple_may_be_mutable.
   LLVMValueRef upgrade;
 
   // The box being traced is the holder function's own value, not one nested
@@ -3395,8 +3396,17 @@ static void box_level_body(box_gen_t* g, LLVMValueRef box,
   // The interface members' masks, for a value that no tuple member holds.
   uint8_t* iface_masks = (uint8_t*)ponyint_pool_alloc_size(nifaces);
 
+  // Whether an iso or trn interface member is live.
+  LLVMValueRef unique = NULL;
+
   for(size_t m = 0; m < ifaces->count; m++)
-    iface_masks[m] = cap_mask(trace_member_cap(ifaces->members[m].type));
+  {
+    token_id cap = trace_member_cap(ifaces->members[m].type);
+    iface_masks[m] = cap_mask(cap);
+
+    if((cap == TK_ISO) || (cap == TK_TRN))
+      unique = box_or(c, unique, ifaces->members[m].live);
+  }
 
   LLVMBasicBlockRef no_tuple = codegen_block(c, "no_tuple");
   LLVMValueRef* live = (LLVMValueRef*)ponyint_pool_alloc_size(
@@ -3436,6 +3446,9 @@ static void box_level_body(box_gen_t* g, LLVMValueRef box,
       bool only = (tuples->count == 1) && (ifaces->count == 0);
       LLVMValueRef any = NULL;
 
+      // Whether a tuple member that can give a leaf a mutable trace is live.
+      LLVMValueRef mut = NULL;
+
       for(size_t m = 0; m < tuples->count; m++)
       {
         live[m] = LLVMConstInt(c->i1, 0, false);
@@ -3451,12 +3464,21 @@ static void box_level_body(box_gen_t* g, LLVMValueRef box,
             tuple_elements_match(g, fields, desc, tuple), "");
 
         any = box_or(c, any, live[m]);
+
+        if((unique != NULL) && trace_tuple_may_be_mutable(tuple, c->opt))
+          mut = box_or(c, mut, live[m]);
       }
+
+      box_gen_t trace = *g;
+
+      if(mut != NULL)
+        trace.upgrade = box_or(c, g->upgrade,
+          LLVMBuildAnd(c->builder, unique, mut, ""));
 
       LLVMBasicBlockRef elements = codegen_block(c, "elements");
       LLVMBuildCondBr(c->builder, any, elements, no_tuple);
       box_continue(c, elements);
-      box_elements(g, box, fields, desc, n, tuples, live, ifaces);
+      box_elements(&trace, box, fields, desc, n, tuples, live, ifaces);
       LLVMBuildBr(c->builder, done);
     }
   } else {
@@ -3464,7 +3486,8 @@ static void box_level_body(box_gen_t* g, LLVMValueRef box,
   }
 
   // No tuple member holds the value, so this walks it with the interface
-  // members' mode.
+  // members' mode. Only an enclosing tuple can need the upgrade here, because
+  // every leaf gets the same mode.
   //
   // Every value matches a member of its holder. So a value that matches none
   // means that the matching is wrong, and a program built with --debug traps
@@ -3582,25 +3605,7 @@ static void box_level(box_gen_t* g, LLVMValueRef box, LLVMValueRef fields,
     ast_free_unattached(in);
   }
 
-  // Code can take a value out through a live iso or trn interface member and
-  // write its leaves, and matching ignores capabilities, so a tuple member
-  // with val elements can be live for the same value. So while such a member
-  // is live, every immutable leaf below it is traced as mutable, which also
-  // reaches every field an immutable trace reaches.
-  // trace_unique_tuple_modes in tracemode.c states the same rule. If the two
-  // differ, check_undecided_bare misses an error or reports one for a valid
-  // program.
-  box_gen_t trace = *g;
-
-  for(size_t m = 0; m < ifaces.count; m++)
-  {
-    token_id cap = trace_member_cap(ifaces.members[m].type);
-
-    if((cap == TK_ISO) || (cap == TK_TRN))
-      trace.upgrade = box_or(c, trace.upgrade, ifaces.members[m].live);
-  }
-
-  box_level_body(&trace, box, fields, desc, &tuples, &ifaces);
+  box_level_body(g, box, fields, desc, &tuples, &ifaces);
 
   box_holder_destroy(&tuples);
   box_holder_destroy(&ifaces);
@@ -4342,6 +4347,12 @@ typedef struct check_cell_t
   ast_t* type;
   token_id cap;
 
+  // The level of the tuple that the cell is an element of, or 0 for the whole
+  // value, and the levels that each object in the cell gets (see trace_leaf_t).
+  uint32_t level;
+  uint32_t unique_level;
+  uint32_t mutable_level;
+
   // Whether the type has a tuple type with a bare element.
   bool bare;
 
@@ -4663,9 +4674,6 @@ static void add_iface_cap(compile_t* c, trace_leaf_t* leaf, token_id cap,
     return;
 
   trace_caps_add(&leaf->caps, cap);
-
-  if((cap == TK_ISO) || (cap == TK_TRN))
-    leaf->unique_tuple = true;
 }
 
 // Whether the element type `type` can hold a value of the concrete type t,
@@ -4849,19 +4857,27 @@ static check_hold_t* cell_holds(check_t* k, check_slot_t* slot,
   {
     h->holds = true;
     add_iface_cap(k->c, &h->leaf, cell->cap, t);
-    return h;
+  } else {
+    h->open = (t->underlying == TK_TUPLETYPE) &&
+      has_tuple(k->c, cell->type, t->field_count);
+    h->holds = type_holds(k->c, cell->type, t, &h->leaf);
   }
 
-  h->open = (t->underlying == TK_TUPLETYPE) &&
-    has_tuple(k->c, cell->type, t->field_count);
-  h->holds = type_holds(k->c, cell->type, t, &h->leaf);
+  // Without a capability, the value has no object whose trace can change.
+  if(caps_mask(&h->leaf.caps) != 0)
+  {
+    h->leaf.unique_level = cell->unique_level;
+    h->leaf.mutable_level = cell->mutable_level;
+  }
+
   return h;
 }
 
 static bool leaf_same(const trace_leaf_t* a, const trace_leaf_t* b)
 {
   return (caps_mask(&a->caps) == caps_mask(&b->caps)) &&
-    (a->unique_tuple == b->unique_tuple);
+    (a->unique_level == b->unique_level) &&
+    (a->mutable_level == b->mutable_level);
 }
 
 static bool row_same_but_pairs(const check_row_t* a, const check_row_t* b)
@@ -5074,16 +5090,30 @@ static void line_up(check_t* k, check_slot_t* slots, check_row_t* rows,
 
 // Adds a cell for the slot to the front of the row's cells: element
 // `slot->index` of `tuple`, or, if `tuple` is NULL, an element of a tuple that
-// an empty interface with the capability `cap` holds. Rows with the same types
-// from this slot on share their cells, so merge_check_row can compare pointers.
+// an empty interface with the capability `cap` holds. `from` is the cell of
+// that tuple. `upgrades` is set if the row's type for the tuple is an `iso` or
+// `trn` empty interface, or may be mutable while another row has such an
+// interface. Rows with the same types from this slot on share their cells, so
+// merge_check_row can compare pointers.
 static void add_check_cell(check_t* k, check_slot_t* slot, check_row_t* row,
-  ast_t* tuple, token_id cap)
+  check_cell_t* from, ast_t* tuple, token_id cap, bool upgrades)
 {
+  uint32_t level = from->level + 1;
+  uint32_t unique_level = from->unique_level;
+  uint32_t mutable_level = from->mutable_level;
+
+  if(upgrades && (tuple != NULL))
+    mutable_level = level;
+  else if(upgrades)
+    unique_level = level;
+
   ast_t* type = (tuple != NULL) ? ast_childidx(tuple, slot->index) : NULL;
 
   for(check_cell_t* x = slot->cells; x != NULL; x = x->down)
   {
     if((x->next == row->cells) && (x->cap == cap) &&
+      (x->unique_level == unique_level) &&
+      (x->mutable_level == mutable_level) &&
       ((x->type == type) || ((x->type != NULL) && (type != NULL) &&
       holder_type_same(x->type, type, keys_unordered(k->c)))))
     {
@@ -5102,10 +5132,45 @@ static void add_check_cell(check_t* k, check_slot_t* slot, check_row_t* row,
   }
 
   cell->cap = cap;
+  cell->level = level;
+  cell->unique_level = unique_level;
+  cell->mutable_level = mutable_level;
   cell->next = row->cells;
   cell->down = slot->cells;
   slot->cells = cell;
   row->cells = cell;
+}
+
+static bool is_unique_iface(ast_t* iface)
+{
+  token_id cap = trace_member_cap(iface);
+  return (cap == TK_ISO) || (cap == TK_TRN);
+}
+
+// Whether an `iso` or `trn` empty interface in the first cell of a row may hold
+// a value of the tuple type t.
+static bool has_unique_iface(check_t* k, reach_type_t* t, check_row_t* rows)
+{
+  bool found = false;
+
+  for(check_row_t* row = rows; (row != NULL) && !found; row = row->next)
+  {
+    if(row->cells->type == NULL)
+      continue;
+
+    ast_t* tuples;
+    ast_t* ifaces;
+    trace_holder_split(row->cells->type, &tuples, &ifaces, k->c->opt);
+
+    for(ast_t* x = ast_child(ifaces); (x != NULL) && !found;
+      x = ast_sibling(x))
+      found = is_unique_iface(x) && iface_holds(k->c, x, t);
+
+    ast_free_unattached(tuples);
+    ast_free_unattached(ifaces);
+  }
+
+  return found;
 }
 
 // Compares a value of the tuple type t in the slot before `rest`. Each of its
@@ -5145,6 +5210,7 @@ static void line_up_tuple(check_t* k, reach_type_t* t, check_slot_t* rest,
   ast_t* owner = ast_from(k->holder, TK_UNIONTYPE);
   check_row_t* result = NULL;
   check_row_t** tail = &result;
+  bool unique = has_unique_iface(k, t, rows);
 
   for(check_row_t* row = rows; row != NULL; row = row->next)
   {
@@ -5155,7 +5221,7 @@ static void line_up_tuple(check_t* k, reach_type_t* t, check_slot_t* rest,
       check_row_t* next = add_check_row(&blocks, &tail, row, cell->next);
 
       for(size_t i = 0; i < n; i++)
-        add_check_cell(k, &all[i], next, NULL, cell->cap);
+        add_check_cell(k, &all[i], next, cell, NULL, cell->cap, false);
 
       continue;
     }
@@ -5172,9 +5238,10 @@ static void line_up_tuple(check_t* k, reach_type_t* t, check_slot_t* rest,
         continue;
 
       check_row_t* next = add_check_row(&blocks, &tail, row, cell->next);
+      bool upgrades = unique && trace_tuple_may_be_mutable(x, c->opt);
 
       for(size_t i = 0; i < n; i++)
-        add_check_cell(k, &all[i], next, x, TK_NONE);
+        add_check_cell(k, &all[i], next, cell, x, TK_NONE, upgrades);
     }
 
     for(ast_t* x = ast_child(ifaces); x != NULL; x = ast_sibling(x))
@@ -5185,7 +5252,8 @@ static void line_up_tuple(check_t* k, reach_type_t* t, check_slot_t* rest,
       check_row_t* next = add_check_row(&blocks, &tail, row, cell->next);
 
       for(size_t i = 0; i < n; i++)
-        add_check_cell(k, &all[i], next, NULL, trace_member_cap(x));
+        add_check_cell(k, &all[i], next, cell, NULL, trace_member_cap(x),
+          is_unique_iface(x));
     }
   }
 

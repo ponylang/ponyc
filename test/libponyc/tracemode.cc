@@ -8,6 +8,7 @@
 #include <type/typealias.h>
 #include <../libponyrt/pony.h>
 #include "util.h"
+#include <algorithm>
 #include <set>
 #include <string>
 #include <vector>
@@ -66,38 +67,58 @@ TEST_F(TraceModeTest, FourCases)
   ASSERT_EQ(PONY_TRACE_MUTABLE, trace_caps_mode(&iso_trn));
 }
 
-// Code can take a tuple out through a live iso or trn empty-interface member
-// and write its leaves, and a tuple member with val elements can hold the
-// same tuple. So every immutable leaf becomes mutable, whatever the other
-// leaves' modes, and opaque leaves stay opaque.
-TEST_F(TraceModeTest, UniqueTupleLeaves)
+// An element with any capability other than val or tag can be mutable, at any
+// depth.
+TEST_F(TraceModeTest, TupleMayBeMutable)
 {
-  int shared[] = {PONY_TRACE_IMMUTABLE, PONY_TRACE_MUTABLE};
-  trace_unique_tuple_modes(shared, 2);
-  ASSERT_EQ(PONY_TRACE_MUTABLE, shared[0]);
-  ASSERT_EQ(PONY_TRACE_MUTABLE, shared[1]);
+  struct { const char* type; bool expected; } tests[] = {
+    {"(C val, D val)", false},
+    {"(C tag, D val)", false},
+    {"(U8, None)", false},
+    {"(C ref, D val)", true},
+    {"(C val, D box)", true},
+    {"(C iso, D val)", true},
+    {"(C val, D trn)", true},
+    // An alias of an iso is a tag, and an alias of a trn is a box.
+    {"(C iso!, D val)", false},
+    {"(C trn!, D val)", true},
+    {"((C val | D tag), U8)", false},
+    {"((C val | D iso), U8)", true},
+    {"(Any val, Any tag)", false},
+    {"(Any val, Any iso)", true},
+    {"((T val & I val), U8)", false},
+    {"((T iso & I iso), U8)", true},
+    {"(C val, (D val, C tag))", false},
+    {"(C val, (D val, C ref))", true},
+    {"(C val, (U8 | (D val, (U8, C ref))))", true},
+    {"(Vals, U8)", false},
+    {"(U8, Refs)", true}};
 
-  int frozen[] = {PONY_TRACE_IMMUTABLE, PONY_TRACE_IMMUTABLE};
-  trace_unique_tuple_modes(frozen, 2);
-  ASSERT_EQ(PONY_TRACE_MUTABLE, frozen[0]);
-  ASSERT_EQ(PONY_TRACE_MUTABLE, frozen[1]);
-
-  int with_tag[] =
-    {PONY_TRACE_OPAQUE, PONY_TRACE_IMMUTABLE, PONY_TRACE_MUTABLE};
-  trace_unique_tuple_modes(with_tag, 3);
-  ASSERT_EQ(PONY_TRACE_OPAQUE, with_tag[0]);
-  ASSERT_EQ(PONY_TRACE_MUTABLE, with_tag[1]);
-  ASSERT_EQ(PONY_TRACE_MUTABLE, with_tag[2]);
-
-  int opaque_and_val[] = {PONY_TRACE_OPAQUE, PONY_TRACE_IMMUTABLE};
-  trace_unique_tuple_modes(opaque_and_val, 2);
-  ASSERT_EQ(PONY_TRACE_OPAQUE, opaque_and_val[0]);
-  ASSERT_EQ(PONY_TRACE_MUTABLE, opaque_and_val[1]);
+  for(auto& t : tests)
+  {
+    SCOPED_TRACE(t.type);
+    TearDown();
+    SetUp();
+    std::string src = std::string(
+      "class C\n"
+      "class D\n"
+      "trait T\n"
+      "interface I\n"
+      "  fun i(): None\n"
+      "type Vals is (C val, D val)\n"
+      "type Refs is (C val, D ref)\n"
+      "interface Test\n"
+      "  fun z(t: ") + t.type + ")";
+    TEST_COMPILE(src.c_str());
+    ASSERT_EQ(t.expected, trace_tuple_may_be_mutable(type_of("t"), &opt));
+  }
 }
 
-static trace_leaf_t row_leaf(token_id cap, bool unique_tuple = false)
+static trace_leaf_t row_leaf(token_id cap, uint32_t unique_level = 0,
+  uint32_t mutable_level = 0)
 {
-  trace_leaf_t leaf = {{false, false, false, false}, unique_tuple};
+  trace_leaf_t leaf = {{false, false, false, false}, unique_level,
+    mutable_level};
   trace_caps_add(&leaf.caps, cap);
   return leaf;
 }
@@ -126,7 +147,8 @@ static std::vector<size_t> check_list(unsigned checks)
 static int mode_with(const std::vector<test_row_t>& rows, unsigned held)
 {
   trace_caps_t caps = {false, false, false, false};
-  bool unique_tuple = false;
+  std::set<uint32_t> unique_levels;
+  uint32_t mutable_level = 0;
   bool any = false;
 
   for(const test_row_t& row : rows)
@@ -139,7 +161,8 @@ static int mode_with(const std::vector<test_row_t>& rows, unsigned held)
     caps.local |= row.leaf.caps.local;
     caps.val |= row.leaf.caps.val;
     caps.unique |= row.leaf.caps.unique;
-    unique_tuple |= row.leaf.unique_tuple;
+    unique_levels.insert(row.leaf.unique_level);
+    mutable_level = std::max(mutable_level, row.leaf.mutable_level);
   }
 
   if(!any)
@@ -147,8 +170,12 @@ static int mode_with(const std::vector<test_row_t>& rows, unsigned held)
 
   int mode = trace_caps_mode(&caps);
 
-  if(unique_tuple)
-    trace_unique_tuple_modes(&mode, 1);
+  // An iso or trn empty interface holds a tuple that may be mutable.
+  for(uint32_t level = 1; level <= mutable_level; level++)
+  {
+    if((mode == PONY_TRACE_IMMUTABLE) && (unique_levels.count(level) != 0))
+      mode = PONY_TRACE_MUTABLE;
+  }
 
   return mode;
 }
@@ -204,7 +231,9 @@ static std::vector<test_row_t> row_kinds()
     kinds.push_back({checks, row_leaf(TK_ISO)});
     kinds.push_back({checks, row_leaf(TK_TAG)});
     // An iso empty interface that holds the tuple.
-    kinds.push_back({checks, row_leaf(TK_ISO, true)});
+    kinds.push_back({checks, row_leaf(TK_ISO, 1, 0)});
+    // A tuple type that may be mutable because of another element.
+    kinds.push_back({checks, row_leaf(TK_VAL, 0, 1)});
   }
 
   return kinds;
@@ -253,7 +282,11 @@ TEST_F(TraceModeTest, RowConflictsWithTwoCapabilities)
     kinds.push_back({checks, tag_val});
     kinds.push_back({checks, ref_val});
     kinds.push_back({checks, iso_val});
-    kinds.push_back({checks, row_leaf(TK_VAL, true)});
+    kinds.push_back({checks, row_leaf(TK_VAL, 1, 0)});
+    // The same for a tuple nested in the first one.
+    kinds.push_back({checks, row_leaf(TK_ISO, 2, 0)});
+    kinds.push_back({checks, row_leaf(TK_VAL, 0, 2)});
+    kinds.push_back({checks, row_leaf(TK_ISO, 2, 1)});
   }
 
   size_t n = kinds.size();

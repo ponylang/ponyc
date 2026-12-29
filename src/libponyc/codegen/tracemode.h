@@ -93,21 +93,30 @@ void trace_caps_add(trace_caps_t* caps, token_id cap);
  */
 int trace_caps_mode(const trace_caps_t* caps);
 
-/** Adjusts the trace modes of the leaves of one tuple that a live `iso` or
- * `trn` empty-interface member holds, such as `Any iso`. The leaves are the
- * tuple's elements, including those of nested tuples.
+/** Whether a value held through the tuple type `tuple` may have an object that
+ * is traced as PONY_TRACE_MUTABLE because of that type. `tuple` must be a
+ * tuple type from `trace_holder_split`.
  *
- * Code can take such a tuple out through that member and write its leaves,
- * and matching ignores capabilities, so a tuple member with `val` elements can
- * hold the same tuple. So every PONY_TRACE_IMMUTABLE leaf becomes
- * PONY_TRACE_MUTABLE, which also reaches every field an immutable trace
- * reaches. PONY_TRACE_OPAQUE leaves don't change.
+ * If a live `iso` or `trn` empty interface, such as `Any iso`, holds the same
+ * tuple, the tuple can come from a `recover`, so one object in it can be
+ * reachable from another one. If code can take one of the objects out with a
+ * mutable capability, it can write what that object reaches. So each object in
+ * the tuple that would be PONY_TRACE_IMMUTABLE is traced as PONY_TRACE_MUTABLE
+ * instead, which also reaches every field an immutable trace reaches. If no
+ * tuple type gives an object a mutable capability, code can't write to any of
+ * them, and they stay PONY_TRACE_IMMUTABLE.
  *
- * box_level in gentrace.c emits the same rule as run-time values. If the two
- * differ, check_undecided_bare misses an error or reports one for a valid
- * program.
+ * box_level_body in gentrace.c emits this rule as run-time values.
+ * line_up_tuple there and matching_mode in tracemode.c apply it at compile
+ * time. If the two differ, check_undecided_bare misses an error or reports one
+ * for a valid program. This function looks only at the
+ * capabilities in the type, so it can be true although no object in the value
+ * is mutable: another tuple type can give the object `val` or `tag`, and a
+ * union element can hold a value through another member, or hold a number.
+ *
+ * If a nested tuple type may be mutable, so may each tuple type around it.
  */
-void trace_unique_tuple_modes(int* modes, size_t count);
+bool trace_tuple_may_be_mutable(ast_t* tuple, pass_opt_t* opt);
 
 /** The capabilities that one tuple or empty interface of a holder type gives to
  * one object in a value.
@@ -118,9 +127,16 @@ typedef struct trace_leaf_t
   // such as a number.
   trace_caps_t caps;
 
-  // Whether an `iso` or `trn` empty interface holds a tuple that the object is
-  // in (see trace_unique_tuple_modes).
-  bool unique_tuple;
+  // The tuples that the object is in have the levels 1, 2 and so on, from the
+  // outermost. This is the level of the tuple that an `iso` or `trn` empty
+  // interface holds, or 0 without one.
+  uint32_t unique_level;
+
+  // The level of a tuple held through a tuple type for which
+  // trace_tuple_may_be_mutable is true, or 0 without one. Of the levels where
+  // an `iso` or `trn` empty interface may start to hold the tuple, it's the
+  // innermost. The types of the tuples around it may be mutable too.
+  uint32_t mutable_level;
 } trace_leaf_t;
 
 /** A tuple or an empty interface of a holder type that can hold a value.
