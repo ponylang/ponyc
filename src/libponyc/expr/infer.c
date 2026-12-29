@@ -1537,8 +1537,35 @@ static void explain_question(question_t* question, ast_t* error_at,
   }
 }
 
+// The only member of the union `super` for which ponyc can't tell whether the
+// nominal type `sub` is a subtype of it, or NULL if there are several. If ponyc
+// can't tell that for `super` either, both checks have the same answer.
+static ast_t* undecided_member(ast_t* sub, ast_t* super, pass_opt_t* opt)
+{
+  ast_t* found = NULL;
+
+  for(ast_t* child = ast_child(super); child != NULL;
+    child = ast_sibling(child))
+  {
+    bool stopped;
+    is_subtype_noting_guard(sub, child, &stopped, opt);
+
+    if(!stopped)
+      continue;
+
+    if(found != NULL)
+      return NULL;
+
+    found = child;
+  }
+
+  return found;
+}
+
 // Whether `sub` is a subtype of `super`. If that has no answer, returns the one
-// in `questions`. If it isn't there, adds it with "no" and returns false.
+// in `questions`. If it isn't there, adds it with "no" and returns false. A
+// question about a union is the one about its undecided_member. Two questions
+// could get answers that can't both be right.
 static bool is_subtype_answered(ast_t* sub, ast_t* super,
   question_t** questions, pass_opt_t* opt)
 {
@@ -1550,9 +1577,18 @@ static bool is_subtype_answered(ast_t* sub, ast_t* super,
   bool stopped;
   bool ok = is_subtype_noting_guard(sub, super, &stopped, opt);
 
-  if(stopped)
-    add_question(questions, NULL, sub, super);
+  if(!stopped)
+    return ok;
 
+  if((ast_id(sub) == TK_NOMINAL) && (ast_id(super) == TK_UNIONTYPE))
+  {
+    ast_t* member = undecided_member(sub, super, opt);
+
+    if(member != NULL)
+      return is_subtype_answered(sub, member, questions, opt);
+  }
+
+  add_question(questions, NULL, sub, super);
   return ok;
 }
 
@@ -3389,6 +3425,36 @@ static bool reject_invalid_default(infer_call_t* call, ast_t* typeargs,
   return true;
 }
 
+// Whether the default type argument `defarg` of the type parameter after the
+// decided `typeargs` violates its constraint, whatever the other type arguments
+// are. reject_invalid_default would reject it too, but only after
+// default_fits_args. That can have checks without an answer, and each of those
+// doubles the resolutions to try.
+static bool default_is_ruled_out(infer_call_t* call, infer_record_t* rec,
+  ast_t* defarg, ast_t* typeargs, pass_opt_t* opt)
+{
+  ast_t* constraint = ast_childidx(rec->typeparam, 1);
+
+  // Another type argument can still change.
+  for(size_t i = 0; i < call->count; i++)
+  {
+    infer_record_t* other = &call->records[i];
+
+    if((other != rec) &&
+      (type_mentions_one_typeparam(constraint, other->typeparam) ||
+      type_mentions_one_typeparam(ast_childidx(rec->typeparam, 2),
+        other->typeparam)))
+      return false;
+  }
+
+  ast_t* trial = build_trial_typeargs(call, defarg, typeargs);
+  bool stopped = false;
+  bool ok = typearg_meets_constraint_noting_guard(rec->typeparam, defarg,
+    call->all_typeparams, trial, &stopped, opt);
+  ast_free_unattached(trial);
+  return !ok && !stopped;
+}
+
 // Whether an argument with a literal type doesn't fit the type argument for
 // `typeparam` in `trial`, which has a type argument, or a TK_NONE, for each of
 // all_typeparams. `as` is for the typed branches of an argument with a literal
@@ -3571,8 +3637,10 @@ static ast_t* resolve_typeargs(pass_opt_t* opt, infer_call_t* call,
 
           if((rec->state == REC_BOUND) || (rec->state == REC_PINNED))
           {
-            default_ok = !rec->default_rejected && default_fits_args(call,
-              rec, reified_default, typeargs, opt);
+            default_ok = !rec->default_rejected &&
+              !default_is_ruled_out(call, rec, reified_default, typeargs,
+                opt) &&
+              default_fits_args(call, rec, reified_default, typeargs, opt);
             rec->default_kept = default_ok;
           }
 

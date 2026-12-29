@@ -359,8 +359,11 @@ static ast_t* infer_from_shared(pass_opt_t* opt, ast_t* typeparams,
     NULL);
 }
 
+static bool receiver_may_use(pass_opt_t* opt, ast_t* call, ast_t* fun);
+
 // The type arguments for `method`, or NULL. Sets `*undecided` to whether it's
-// NULL because a check has no answer.
+// NULL because a check has no answer. If the receiver can't use the method, the
+// answer doesn't matter.
 static ast_t* find_typeargs_of_method(pass_opt_t* opt, member_typeargs_t* m,
   deferred_reification_t* method, bool* undecided)
 {
@@ -388,6 +391,9 @@ static ast_t* find_typeargs_of_method(pass_opt_t* opt, member_typeargs_t* m,
     *undecided = typeargs_fault(typeparams, typeargs, opt) ==
       TYPEARG_UNDECIDED;
   }
+
+  if(*undecided && !receiver_may_use(opt, m->call, own))
+    *undecided = false;
 
   ast_free_unattached(own);
 
@@ -574,6 +580,14 @@ bool find_members_typeargs(pass_opt_t* opt, ast_t* call, ast_t* lhs,
 
   if(method->others == NULL)
   {
+    // `lhs` can still have the signature that this member shares with others
+    // that the receiver can't use for this call. If the numbers of type
+    // parameters differ, this is only the first member, and
+    // methods_agree_on_count has to report that.
+    if((ast_id(method->ast) != TK_NEW) && !lookup_counts_differ(
+      ast_type(ast_child(lhs)), ast_name(ast_childidx(lhs, 1))))
+      ast_settype(lhs, signature_of(opt, method));
+
     deferred_reify_free(method);
     return true;
   }
@@ -2621,6 +2635,47 @@ bool call_may_use_method(pass_opt_t* opt, ast_t* call, ast_t* r_type,
   bool ok = receiver_allows_result(opt, call, r_type, ast_id(ast_child(fun)),
     result);
   ast_free_unattached(result);
+  return ok;
+}
+
+// Whether the receiver of `call`, a call or the qualification of its method,
+// can use `fun`, the method of one of its members. A type that depends on
+// method type arguments doesn't rule that out. The arguments of a qualified
+// method have no type yet, so they don't either.
+static bool receiver_may_use(pass_opt_t* opt, ast_t* call, ast_t* fun)
+{
+  if(!method_checks_receiver(fun))
+    return true;
+
+  ast_t* lhs = ast_child(call);
+  ast_t* type = ast_type(ast_child(lhs));
+  ast_t* r_type = called_receiver_type(opt, lhs, type);
+
+  if(r_type == NULL)
+    return true;
+
+  bool ok;
+
+  if(ast_id(call) == TK_CALL)
+  {
+    ok = call_may_use_method(opt, call, r_type, fun, NULL);
+  } else {
+    ast_t* user = ast_parent(call);
+    bool gives_result = (ast_id(lhs) != TK_FUNCHAIN) &&
+      (ast_id(lhs) != TK_BECHAIN) && (ast_id(user) == TK_CALL) &&
+      is_result_needed(user, opt);
+    ast_t* result = gives_result ? known_type(opt, ast_childidx(fun, 2),
+      ast_childidx(fun, 4), NULL) : NULL;
+    bool recovers = (result == NULL) ||
+      safe_to_autorecover(r_type, result, EXTRACT, false, opt);
+    ast_free_unattached(result);
+    ok = receiver_type_may_call(opt, user, lhs, r_type,
+      ast_id(ast_child(fun)), recovers);
+  }
+
+  if(r_type != type)
+    ast_free_unattached(r_type);
+
   return ok;
 }
 

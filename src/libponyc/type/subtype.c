@@ -6016,6 +6016,140 @@ static bool group_check_fails(const group_check_t* c)
   return c->fails.definite || c->fails.expansive || c->fails.undecided;
 }
 
+// Whether `guard` holds with `this_cap` for `this`. IFTYPE_UNDECIDED if that
+// depends on a type parameter.
+static iftype_eval_t eval_guard_with_this(ast_t* guard, ast_t* this_cap,
+  pass_opt_t* opt)
+{
+  ast_t* clause = (ast_id(guard) == TK_IFTYPEGUARD) ? guard : ast_child(guard);
+
+  for(; clause != NULL;
+    clause = (clause == guard) ? NULL : ast_sibling(clause))
+  {
+    if(type_has_typeparamref(ast_child(clause)) ||
+      type_has_typeparamref(ast_childidx(clause, 1)))
+      return IFTYPE_UNDECIDED;
+  }
+
+  ast_t* with_this = viewpoint_replacethis(guard, this_cap, true, opt);
+  iftype_eval_t eval = guard_eval(with_this, NULL, opt);
+  ast_free_unattached(with_this);
+  return eval;
+}
+
+// Sets `*index` to the number of the method that a receiver with the capability
+// `this_cap` gets from `group`. Returns false if that isn't known.
+static bool method_for_receiver(simplified_methodgroup_t* group,
+  ast_t* this_cap, size_t* index, pass_opt_t* opt)
+{
+  if(group->indeterminate)
+    return false;
+
+  for(size_t i = 0; i < group->spec_count; i++)
+  {
+    iftype_eval_t eval = eval_guard_with_this(group_method(group, i).guard,
+      this_cap, opt);
+
+    if(eval == IFTYPE_TRUE)
+    {
+      *index = i;
+      return true;
+    }
+
+    if(eval != IFTYPE_FALSE)
+      return false;
+  }
+
+  *index = group->spec_count;
+  return true;
+}
+
+// Whether a receiver with the capability `this_cap` shows that the subtype's
+// methods don't agree with the supertype's: the method that it gets from the
+// subtype isn't a subtype of the one that it gets from the supertype.
+static bool group_fails_for_receiver(group_check_t* c, ast_t* this_cap,
+  errorframe_t* errorf, pass_opt_t* opt)
+{
+  size_t j;
+  size_t i;
+
+  if(!method_for_receiver(c->super_g, this_cap, &i, opt) ||
+    !method_for_receiver(c->sub_g, this_cap, &j, opt))
+    return false;
+
+  group_method_t s = group_method(c->sub_g, j);
+  group_method_t t = group_method(c->super_g, i);
+
+  // The rest of the supertype's group isn't compared.
+  if((c->part != NULL) &&
+    ((c->part->method != i) || (guard_alt_count(t.guard) != 1)))
+    return false;
+
+  ast_t* n_sub;
+  ast_t* n_super;
+  signatures_without_guards(&s, &t, &n_sub, &n_super, opt);
+
+  // Only a box method can have a `this->` in it.
+  n_sub = viewpoint_replacethis(n_sub, this_cap, false, opt);
+  n_super = viewpoint_replacethis(n_super, this_cap, false, opt);
+
+  stops_t before = stops_now();
+  bool fails = !is_reified_fun_sub_fun(n_sub, n_super, true, false, NULL,
+    opt) && !stopped_since(before);
+
+  if(fails && (errorf != NULL))
+  {
+    is_reified_fun_sub_fun(n_sub, n_super, true, false, errorf, opt);
+    ast_error_frame(errorf, s.src,
+      "%s is not a subtype of %s: if the receiver is a %s, this method '%s' "
+      "is called, and it isn't a subtype of the supertype's method below",
+      ast_print_type(c->sub, opt->strtab),
+      ast_print_type(c->super, opt->strtab), ast_get_print(this_cap),
+      ast_name(c->super_member_id));
+    ast_error_frame(errorf, t.src, "the supertype's method");
+  }
+
+  ast_free_unattached(n_sub);
+  ast_free_unattached(n_super);
+  return fails;
+}
+
+// Whether some receiver shows that the subtype's methods don't agree with the
+// supertype's. A guard with `this` in it can hold for one receiver and not for
+// another, so comparing the guards of a method pair can leave the pair without
+// an answer that each receiver has. False if no such receiver was found, and
+// always for methods with type parameters.
+static PONY_NOINLINE bool group_fails_for_some_receiver(group_check_t* c,
+  errorframe_t* errorf, pass_opt_t* opt)
+{
+  ast_t* sub = c->sub_g->raw_default;
+  ast_t* super = c->super_g->raw_default;
+
+  if((ast_id(ast_child(super)) != TK_BOX) ||
+    (ast_id(ast_childidx(sub, 2)) != TK_NONE) ||
+    (ast_id(ast_childidx(super, 2)) != TK_NONE))
+    return false;
+
+  static const token_id caps[] = {TK_REF, TK_VAL, TK_BOX};
+  bool saved_comparing = opt->check.comparing_methods;
+  bool saved_poisoned = subtype_cache_subtree_poisoned_get();
+  stops_t before = stops_now();
+  opt->check.comparing_methods = true;
+  bool fails = false;
+
+  for(size_t i = 0; !fails && (i < 3); i++)
+  {
+    ast_t* this_cap = ast_from(super, caps[i]);
+    fails = group_fails_for_receiver(c, this_cap, errorf, opt);
+    ast_free_unattached(this_cap);
+  }
+
+  opt->check.comparing_methods = saved_comparing;
+  stops_restore(before);
+  subtype_cache_subtree_poisoned_set(saved_poisoned);
+  return fails;
+}
+
 // Whether the subtype's methods agree with the part of the supertype's group
 // that is compared. The result is in `c->fails`.
 static void check_simplified_methodgroup_sub(group_check_t* c,
@@ -6023,6 +6157,18 @@ static void check_simplified_methodgroup_sub(group_check_t* c,
 {
   errorframe_t why = NULL;
   check_group_parts(c, (errorf != NULL) ? &why : NULL, opt);
+
+  if(c->fails.undecided && !c->fails.definite)
+  {
+    errorframe_t shown = NULL;
+
+    if(group_fails_for_some_receiver(c, (errorf != NULL) ? &shown : NULL, opt))
+    {
+      c->fails.definite = true;
+      errorframe_discard_if(true, &why);
+      why = shown;
+    }
+  }
 
   if(group_check_fails(c))
     group_fails_if_callable(c, opt);

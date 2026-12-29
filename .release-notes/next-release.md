@@ -20078,7 +20078,28 @@ class Example[A]
     end
 ```
 
-Both now fail with "this pattern can never match". The case was never chosen when the program ran, so you can remove it.
+In the third one, the capability of `this` decides which method of an `iftype` specialization you call. If you call `get` on a `ref`, an `I[Cell[Foo box] ref]` always gives you a `U8`, and a `C[Cell[Foo box] ref]` can give you `None`. So a `C[Cell[Foo box] ref]` is never an `I[Cell[Foo box] ref]`:
+
+```pony
+class Foo
+class Cell[X]
+
+interface I[A]
+  fun box get(a: A): (U8 | None)
+  fun box get(a: A): U8 iftype A <: Cell[this->Foo box] ref
+
+class C[A]
+  fun box get(a: A): (U8 | None) => None
+  fun box get(a: A): U8 iftype A <: Cell[this->Foo ref] ref => 2
+
+primitive Example
+  fun f(c: (C[Cell[Foo box] ref] | None)) =>
+    match c
+    | let i: I[Cell[Foo box] ref] => None
+    end
+```
+
+All three now fail with "this pattern can never match". The case was never chosen when the program ran, so you can remove it.
 
 ## Fix `VariableSize` rejecting some data that isn't aligned to bytes
 
