@@ -11296,9 +11296,9 @@ TEST_F(TraitsTest, TypeArgumentThatSelectsInheritedMethodWithoutBodyIsRejected)
   }
 }
 
-// The type arguments of K never select the last specialization of eq, so it's
-// no error that only one of the traits has a body for it. That body still says
-// that a match on K matches the type alone, in either order.
+// The type arguments of K never select the last specialization of eq, so it is
+// dropped from both traits regardless of which one gives it a body, and a
+// match on K matches the type alone in either order.
 TEST_F(TraitsTest, MatchOnPrimitiveWithOneBodyForEqThatNeverRuns)
 {
   const char* bodies[][2] = {
@@ -11384,11 +11384,10 @@ TEST_F(TraitsTest, GuardThatNarrowsToTypeParamWithAliasedConstraint)
   DO(test_compile(src, "verify"));
 }
 
-// K's guard matches the same types as both inherited ones, and K's f replaces
-// the one for P. The check of the provides list doesn't find that K's guard
-// also covers the one for Q. The default that K inherits returns C box, which
-// doesn't fit that one's C ref, so K must keep the one for Q.
-TEST_F(TraitsTest, OwnGuardKeepsTheOtherInheritedMethodThatItMatches)
+// K's guard matches the same types as both inherited ones. Per-trait
+// simplification and provides checking drop the covered specialization for Q,
+// and K's local specialization replaces the one for P.
+TEST_F(TraitsTest, OwnGuardDropsOtherCoveredInheritedMethod)
 {
   const char* src =
     "class C\n"
@@ -11400,6 +11399,13 @@ TEST_F(TraitsTest, OwnGuardKeepsTheOtherInheritedMethodThatItMatches)
     "  fun box f(): C ref iftype A <: W => C\n";
 
   DO(test_compile(src, "verify"));
+
+  ast_t* k = lookup_type("K");
+  ASSERT_NE((void*)NULL, k);
+  ast_t* group = ast_get(k, stringtab(opt.strtab, "f"));
+  ASSERT_NE((void*)NULL, group);
+  ASSERT_EQ(TK_METHODGROUP, ast_id(group));
+  ASSERT_EQ(2u, ast_childcount(group));
 }
 
 // The guards name only f's own type parameters, and V and W are the same type
@@ -11468,14 +11474,13 @@ TEST_F(TraitsTest, GuardClauseWithAViewpointOfItsOwnTypeParamIsCompared)
   }
 }
 
-// The guard P <: Q always holds, and Q <: P does only because Y's type argument
-// has to be Z's. The f for P <: Q takes the unguarded one's place, so its body
-// and V's make f ambiguous.
-TEST_F(TraitsTest, CoveredInheritedMethodThatAlwaysRunsCanBeAmbiguous)
+// The guard P <: Q always holds, and Q <: P covers it because Y's type
+// argument has to be Z's. P <: Q stays as a covered trailing fallback instead
+// of replacing child 0, so only reachable Q <: P reports a body conflict.
+TEST_F(TraitsTest, CoveredInheritedMethodThatAlwaysRunsDoesNotPromote)
 {
   const char* provides[] = {"(V[Y, Z] & T[Y, Z])", "(T[Y, Z] & V[Y, Z])", NULL};
   const char* errs[] = {
-    "multiple possible bodies for method f, local disambiguation required",
     BODY_AND_NO_BODY("f"),
     NULL};
 
@@ -13614,7 +13619,6 @@ TEST_F(ProvidedSpecializationsTest,
   AlignedMethodTypeParamDiamondUndecidedCapset)
 {
   const std::string flip = kFlip;
-  const char* indet_errs[] = {kIndetErr, kIndetErr, NULL};
 
   std::string diamond = flip +
     "trait Base[X: Any #any, A: Any #any]\n"
@@ -13718,6 +13722,16 @@ TEST_F(ProvidedSpecializationsTest,
     "  A: Any #any, B: Any #any] is (R[Z, Y, X, A, B] & L[Z, Y, X, A, B])\n";
   DO(test_compile(covered_uncoupled.c_str(), "traits"));
 
+  for(const char* name : {"F", "G"})
+  {
+    ast_t* t = lookup_type(name);
+    ASSERT_NE((void*)NULL, t);
+    ast_t* group = ast_get(t, stringtab(opt.strtab, "k"));
+    ASSERT_NE((void*)NULL, group);
+    ASSERT_EQ(TK_METHODGROUP, ast_id(group));
+    ASSERT_EQ(2u, ast_childcount(group));
+  }
+
   TearDown();
   SetUp();
   std::string covered_wrapped_uncoupled = flip +
@@ -13740,10 +13754,21 @@ TEST_F(ProvidedSpecializationsTest,
     "  A: Any #any, B: Any #any] is (R[Z, Y, X, A, B] & L[Z, Y, X, A, B])\n";
   DO(test_compile(covered_wrapped_uncoupled.c_str(), "traits"));
 
+  for(const char* name : {"F", "G"})
+  {
+    ast_t* t = lookup_type(name);
+    ASSERT_NE((void*)NULL, t);
+    ast_t* group = ast_get(t, stringtab(opt.strtab, "k"));
+    ASSERT_NE((void*)NULL, group);
+    ASSERT_EQ(TK_METHODGROUP, ast_id(group));
+    ASSERT_EQ(2u, ast_childcount(group));
+  }
+
   // Coupled constraints with asymmetric capset-bound work limits must produce
   // the same outcome in both `is` orders.
   TearDown();
   SetUp();
+  const char* diff_errs[] = {kDiffErr, kDiffErr, NULL};
   std::string sym_coupled_bounds =
     "class C\n"
     "type R0 is (C ref | C val | C box)\n"
@@ -13762,19 +13787,17 @@ TEST_F(ProvidedSpecializationsTest,
     "type R13 is (R12 | R12)\n"
     "type R14 is (R13 | R13)\n"
     "type R15 is (R14 | R14)\n"
-    "trait L[Z: C #read, P: C #read, A: Any #any, B: Any #any]\n"
+    "trait L[Z: C #read, A: Any #any, B: Any #any]\n"
     "  fun k(): U8\n"
-    "  fun k(): U8 iftype A <: P\n"
     "  fun k(): U8 iftype A <: Z and B <: {[M: R0](M): U8} val\n"
-    "trait R[Z: C #read, P: C #read, A: Any #any, B: Any #any]\n"
+    "trait R[Z: C #read, A: Any #any, B: Any #any]\n"
     "  fun k(): U8\n"
-    "  fun k(): U8 iftype A <: P\n"
     "  fun k(): U8 iftype A <: Z and B <: {[M: R15](M val): U8} val\n"
-    "trait F[Z: C #read, Y: Z, A: Any #any, B: Any #any]\n"
-    "  is (L[Z, Y, A, B] & R[Z, Y, A, B])\n"
-    "trait G[Z: C #read, Y: Z, A: Any #any, B: Any #any]\n"
-    "  is (R[Z, Y, A, B] & L[Z, Y, A, B])\n";
-  DO(test_compile(sym_coupled_bounds.c_str(), "verify"));
+    "trait F[Z: C #read, A: Any #any, B: Any #any]\n"
+    "  is (L[Z, A, B] & R[Z, A, B])\n"
+    "trait G[Z: C #read, A: Any #any, B: Any #any]\n"
+    "  is (R[Z, A, B] & L[Z, A, B])\n";
+  DO(test_expected_errors(sym_coupled_bounds.c_str(), "traits", diff_errs));
 }
 
 TEST_F(ProvidedSpecializationsTest, LambdaBinderCapAgreementAndMismatch)
@@ -14399,12 +14422,9 @@ TEST_F(ProvidedSpecializationsTest,
 TEST_F(ProvidedSpecializationsTest,
   CoveredTrueFallbackIdentitySubAndBodylessCutoff)
 {
-  // A trailing IFTYPE_TRUE specialization with AST_FLAG_COVERED_SHARED must be
-  // dropped in simplify_reified_methodgroup for both identity_sub == true
-  // (converting `this` inside K) and identity_sub == false (reified
-  // conversion outside K). Here A <: U16 => "" prevents P <: Q => 2 from
-  // promoting; without dropping P <: Q => 2 under identity_sub, K's effective
-  // default becomes U8 and as_i() wrongly accepts I's A <: Empty box -> U8.
+  // A <: U16 => "" prevents the covered IFTYPE_TRUE fallback P <: Q => 2 from
+  // replacing K's unguarded default, so K's effective default stays
+  // (U8 | String) for both `this` inside K and an external K[Z, Y, A].
   const char* identity_reject =
     "class C\n"
     "interface Empty\n"
@@ -14444,8 +14464,8 @@ TEST_F(ProvidedSpecializationsTest,
     "    k\n";
   DO(test_expected_errors(reified_reject, "expr", conv_errs));
 
-  // Dropping a bodyless covered IFTYPE_TRUE specialization must stop (break)
-  // before evaluating later specializations in both traits.c and subtype.c.
+  // A dropped bodyless covered IFTYPE_TRUE specialization (P <: Q) still cuts
+  // off later specializations, so B <: I2[Q] val is never evaluated.
   TearDown();
   SetUp();
   const char* bodyless_cutoff =
@@ -14463,6 +14483,146 @@ TEST_F(ProvidedSpecializationsTest,
     "  fun f(): U8 iftype B <: I2[Q] val => 2\n"
     "class K[Z: C #read, Y: Z] is T[Y, Z, I1[Z] val]\n";
   DO(test_compile(bodyless_cutoff, "verify"));
+}
+
+TEST_F(ProvidedSpecializationsTest,
+  CoveredTrueFallbackMultiLevelSubtraitAndVerify)
+{
+  // Re-inheriting an ambiguous covered IFTYPE_TRUE fallback keeps the trailing
+  // fallback (not an orphaned AST_FLAG_OVERRIDDEN_DEFAULT) and reaches cleanly.
+  const char* ambiguous_reinherit_reach =
+    "class C\n"
+    "trait Base1[P: Any #any, Q: Any #any]\n"
+    "  fun box f[A: Any #any, Z: C #read, Y: Z](): (U8 | String)\n"
+    "  fun box f[A: Any #any, Z: C #read, Y: Z](): String\n"
+    "    iftype A <: U16 => \"\"\n"
+    "  fun box f[A: Any #any, Z: C #read, Y: Z](): U8\n"
+    "    iftype Z <: Y and P <: U32 => 1\n"
+    "  fun box f[A: Any #any, Z: C #read, Y: Z](): U8\n"
+    "    iftype Q <: U32 => 2\n"
+    "trait Base2[P: Any #any, Q: Any #any]\n"
+    "  fun box f[A: Any #any, Z: C #read, Y: Z](): (U8 | String)\n"
+    "  fun box f[A: Any #any, Z: C #read, Y: Z](): String\n"
+    "    iftype A <: U16 => \"\"\n"
+    "  fun box f[A: Any #any, Z: C #read, Y: Z](): U8\n"
+    "    iftype Z <: Y and P <: U32 => 1\n"
+    "  fun box f[A: Any #any, Z: C #read, Y: Z](): U8\n"
+    "    iftype Q <: U32 => 3\n"
+    "trait T1 is Base1[U32, U32]\n"
+    "trait T2 is Base2[U32, U32]\n"
+    "trait Mid is (T1 & T2)\n"
+    "trait Sub is Mid\n"
+    "trait AnyF\n"
+    "  fun box f[A: Any #any, Z: Any #any, Y: Any #any](): (U8 | String) => 0\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    run(None)\n"
+    "  fun run(x: Any box) =>\n"
+    "    match x\n"
+    "    | let m: (AnyF box & Sub box) =>\n"
+    "      m.f[U8, (C box | C ref), C ref]()\n"
+    "    end\n";
+  DO(test_compile(ambiguous_reinherit_reach, "verify"));
+
+  for(const char* name : {"Mid", "Sub"})
+  {
+    ast_t* t = lookup_type(name);
+    ASSERT_NE((void*)NULL, t);
+    ast_t* group = ast_get(t, stringtab(opt.strtab, "f"));
+    ASSERT_NE((void*)NULL, group);
+    ASSERT_EQ(TK_METHODGROUP, ast_id(group));
+    ASSERT_EQ(4u, ast_childcount(group));
+    ASSERT_TRUE(ast_checkflag(ast_child(group), AST_FLAG_OVERRIDDEN_DEFAULT));
+    ast_t* last = ast_childlast(group);
+    ASSERT_TRUE(ast_checkflag(last, AST_FLAG_COVERED_SHARED));
+    ASSERT_TRUE(ast_checkflag(last, AST_FLAG_AMBIGUOUS));
+  }
+
+  TearDown();
+  SetUp();
+  DO(test_compile(ambiguous_reinherit_reach, "reach"));
+
+  // A genuinely bodyless IFTYPE_TRUE fallback from an intermediate trait drops
+  // when narrowed into a covered specialization, clearing
+  // AST_FLAG_OVERRIDDEN_DEFAULT so the concrete class must implement f.
+  TearDown();
+  SetUp();
+  const char* bodyless_subtrait_unimpl =
+    "class C\n"
+    "trait Base[P: Any #any, Q: Any #any, A: Any #any]\n"
+    "  fun box f(): (U8 | String)\n"
+    "  fun box f(): String iftype A <: U16 => \"\"\n"
+    "  fun box f(): U8 iftype Q <: P => 1\n"
+    "  fun box f(): U8 iftype P <: Q\n"
+    "trait Mid[Z: Any #any, Y: Z, A: Any #any] is Base[Y, Z, A]\n"
+    "class K[Z: C #read, Y: Z, A: Any #any] is Mid[Z, Y, A]\n";
+  const char* unimpl_errs[] = {
+    "no body found for method 'f'", NULL};
+  DO(test_expected_errors(bodyless_subtrait_unimpl, "verify", unimpl_errs));
+
+  // An empty subtrait SubT[Z, Y] is T[Y, Z] keeps the unguarded signature
+  // (U8 | String) when P <: Q => 2 is covered, matching T[Y, Z] for provides
+  // checking and interface subtyping.
+  TearDown();
+  SetUp();
+  const char* empty_subtrait_provides =
+    "class C\n"
+    "trait T[P: Any #any, Q: Any #any]\n"
+    "  fun box f(): (U8 | String)\n"
+    "  fun box f(): U8 iftype Q <: P => 1\n"
+    "  fun box f(): U8 iftype P <: Q => 2\n"
+    "trait SubT[Z: C #read, Y: Z] is T[Y, Z]\n"
+    "class K1[Z: C #read, Y: Z] is T[Y, Z]\n"
+    "  fun box f(): (U8 | String) => 0\n"
+    "  fun box f(): U8 iftype Z <: Y => 1\n"
+    "class K2[Z: C #read, Y: Z] is SubT[Z, Y]\n"
+    "  fun box f(): (U8 | String) => 0\n"
+    "  fun box f(): U8 iftype Z <: Y => 1\n";
+  DO(test_compile(empty_subtrait_provides, "verify"));
+
+  TearDown();
+  SetUp();
+  const char* empty_subtrait_iface_reject =
+    "class C\n"
+    "trait T[P: Any #any, Q: Any #any]\n"
+    "  fun box f(): (U8 | String)\n"
+    "  fun box f(): U8 iftype Q <: P => 1\n"
+    "  fun box f(): U8 iftype P <: Q => 2\n"
+    "trait SubT[Z: C #read, Y: Z] is T[Y, Z]\n"
+    "interface I\n"
+    "  fun box f(): U8\n"
+    "primitive Use\n"
+    "  fun up_t[Z: C #read, Y: Z](x: T[Y, Z] box): I box => x\n"
+    "  fun up_sub[Z: C #read, Y: Z](x: SubT[Z, Y] box): I box => x\n";
+  const char* two_conv_errs[] = {
+    "function body isn't the result type",
+    "function body isn't the result type",
+    NULL};
+  DO(test_expected_errors(empty_subtrait_iface_reject, "expr", two_conv_errs));
+
+  // A local specialization combined with an inherited trailing
+  // AST_FLAG_COVERED_SHARED fallback compiles cleanly through verify.
+  TearDown();
+  SetUp();
+  const char* local_spec_with_covered_true =
+    "class C\n"
+    "trait T[P: Any #any, Q: Any #any, A: Any #any]\n"
+    "  fun box f(): (U8 | String)\n"
+    "  fun box f(): String iftype A <: U16 => \"\"\n"
+    "  fun box f(): U8 iftype Q <: P => 1\n"
+    "  fun box f(): U8 iftype P <: Q => 2\n"
+    "class KLocal[Z: C #read, Y: Z, A: Any #any] is T[Y, Z, A]\n"
+    "  fun box f(): U8 iftype A <: U32 => 9\n";
+  DO(test_compile(local_spec_with_covered_true, "verify"));
+
+  ast_t* kl = lookup_type("KLocal");
+  ASSERT_NE((void*)NULL, kl);
+  ast_t* group = ast_get(kl, stringtab(opt.strtab, "f"));
+  ASSERT_NE((void*)NULL, group);
+  ASSERT_EQ(TK_METHODGROUP, ast_id(group));
+  ASSERT_EQ(5u, ast_childcount(group));
+  ASSERT_TRUE(ast_checkflag(ast_child(group), AST_FLAG_OVERRIDDEN_DEFAULT));
+  ASSERT_TRUE(ast_checkflag(ast_childlast(group), AST_FLAG_COVERED_SHARED));
 }
 
 TEST_F(TraitsTest, LocalSpecializationShadowsInheritedUnderSharedTypeargs)

@@ -5799,8 +5799,8 @@ TEST_F(SubTypeTest, InterfaceMethodGuardsWithSwappedTypeArguments)
 }
 
 // This program is valid: K's method for A <: Y fits I's method for A <: Z,
-// because Y's type argument has to be Z's. A check of whether a value converts
-// doesn't use that fact, so it rejects the program (ponylang/ponyc#7983).
+// because Y's type argument has to be Z's. Cross-method guard coverage
+// (guard_conj_covered_by) doesn't use that yet (ponylang/ponyc#7983).
 TEST_F(SubTypeTest, InterfaceMethodGuardOnTypeParamAndItsBoundIsRejected)
 {
   const char* src =
@@ -5840,10 +5840,10 @@ TEST_F(SubTypeTest, InterfaceMethodGuardThatCannotRunIsDropped)
   TEST_COMPILE(src);
 }
 
-// Inside a recursive subtype check, sibling constraints on out-of-scope method
-// type parameters must not drop a specialization, because
-// is_assumption_instance can alpha-rename those parameters to unrelated ones
-// without the sibling.
+// Inside a recursive subtype check, guard shadowing must not use sibling
+// constraints on out-of-scope method type parameters to drop a specialization,
+// because is_assumption_instance can alpha-rename those parameters to
+// unrelated ones without the sibling.
 TEST_F(SubTypeTest, RecursiveSharedTypeargSiblingNotUsedAcrossRenaming)
 {
   const char* recursive_bad =
@@ -5863,8 +5863,9 @@ TEST_F(SubTypeTest, RecursiveSharedTypeargSiblingNotUsedAcrossRenaming)
     "  fun up(s: S[C val, C val, C val]): T[C val, C val, C val] => s\n";
   TEST_ERRORS_1(recursive_bad, "function body isn't the result type");
 
-  // Sibling Z: (M & K) mixes an in-scope M with an out-of-scope K; K can be
-  // renamed to L, so Z must not join M and K.
+  // Reified sibling Z: (M & K) (from Z: (P & K)) mixes an in-scope M with an
+  // out-of-scope K; K can be renamed to L, so guard shadowing must not join M
+  // and K through Z.
   TearDown();
   SetUp();
   const char* mixed_sibling_bad =
@@ -5884,9 +5885,38 @@ TEST_F(SubTypeTest, RecursiveSharedTypeargSiblingNotUsedAcrossRenaming)
     "  fun up[M: C #read](s: S[M, M, M]): T[M, M, M] => s\n";
   TEST_ERRORS_1(mixed_sibling_bad, "function body isn't the result type");
 
+  // Siblings Z1: (M & N) and Z2: (N & Q2) are directly named in the top
+  // assumption pair, while N in their constraints is not; guard shadowing
+  // skips Z1 and Z2 rather than joining M and Q2 through an unnamed parameter.
+  TearDown();
+  SetUp();
+  const char* top_constraint_outside_bad =
+    "class C\n"
+    "interface val T[P: C #read, Q: C #read, U: C #read, V: C #read,\n"
+    "  A: C #read]\n"
+    "  fun f[M: C #read, N: C #read, Q2: C #read, Z1: (M & N), Z2: (N & Q2),\n"
+    "    B: C #read](): T[M, Q2, Z1, Z2, B]\n"
+    "  fun g(): (U64 | String)\n"
+    "  fun g(): U64 iftype A <: P\n"
+    "  fun g(): String iftype A <: Q\n"
+    "interface val S[P: C #read, Q: C #read, U: C #read, V: C #read,\n"
+    "  A: C #read]\n"
+    "  fun f[M: C #read, N: C #read, Q2: C #read, Z1: (M & N), Z2: (N & Q2),\n"
+    "    B: C #read](): S[M, Q2, Z1, Z2, B]\n"
+    "  fun g(): (U64 | String)\n"
+    "  fun g(): U64 iftype A <: P\n"
+    "primitive Use\n"
+    "  fun up(s: S[C val, C val, C val, C val, C val])\n"
+    "    : T[C val, C val, C val, C val, C val]\n"
+    "  =>\n"
+    "    s\n";
+  TEST_ERRORS_1(top_constraint_outside_bad,
+    "function body isn't the result type");
+
   // Nested structural subtyping where the sibling X: (Z & W) is directly named
-  // in the top assumption pair (K[Z, W, X, A], I[Z, W, A]) still compiles,
-  // including multi-hop chains (X: Z, Y: (X & W)) and in-scope siblings.
+  // in the top assumption pair (in subtype or supertype) compiles, including
+  // multi-hop chains (X: Z, Y: (X & W)), in-scope multi-hop siblings, and
+  // siblings on the compared generic method itself.
   TearDown();
   SetUp();
   const char* nested_ok =
@@ -5899,14 +5929,32 @@ TEST_F(SubTypeTest, RecursiveSharedTypeargSiblingNotUsedAcrossRenaming)
     "  fun f(): (U8 | String)\n"
     "  fun f(): U8 iftype A <: P\n"
     "  fun f(): String iftype A <: Q\n"
+    "interface IWithX[P: C #read, Q: C #read, X: (P & Q), A: Any #any]\n"
+    "  fun f(): (U8 | String)\n"
+    "  fun f(): U8 iftype A <: P\n"
+    "  fun f(): String iftype A <: Q\n"
+    "interface IGenericMethod[B1: Any #any, B2: Any #any]\n"
+    "  fun ref self(): IGenericMethod[B1, B2]\n"
+    "  fun f[Z: B1, W: B2, X: (Z & W), A: Any #any](): (U8 | String)\n"
+    "  fun f[Z: B1, W: B2, X: (Z & W), A: Any #any](): U8 iftype A <: Z\n"
+    "  fun f[Z: B1, W: B2, X: (Z & W), A: Any #any](): String iftype A <: W\n"
+    "class KGenericMethod[B1: Any #any, B2: Any #any]\n"
+    "  fun ref self(): KGenericMethod[B1, B2] => this\n"
+    "  fun f[Z: B1, W: B2, X: (Z & W), A: Any #any](): (U8 | String) => 0\n"
+    "  fun f[Z: B1, W: B2, X: (Z & W), A: Any #any](): U8 iftype A <: Z => 1\n"
     "class K[Z: C #read, W: C #read, X: (Z & W), A: Any #any] is L[Z, W, A]\n"
     "class K2[Z: C #read, W: C #read, X: Z, Y: (X & W), A: Any #any]\n"
     "  is L[Z, W, A]\n"
+    "class KSimple[Z: C #read, A: Any #any]\n"
+    "  fun f(): (U8 | String) => 0\n"
+    "  fun f(): U8 iftype A <: Z => 1\n"
     "interface Outer\n"
     "  fun make[Z: C #read, W: C #read, X: (Z & W), A: Any #any]():\n"
     "    I[Z, W, A]\n"
     "  fun make2[Z: C #read, W: C #read, X: Z, Y: (X & W), A: Any #any]():\n"
     "    I[Z, W, A]\n"
+    "  fun make_sup[Z: C #read, W: C #read, X: (Z & W), A: Any #any]():\n"
+    "    IWithX[Z, W, X, A]\n"
     "class Provider\n"
     "  fun make[Z: C #read, W: C #read, X: (Z & W), A: Any #any]():\n"
     "    K[Z, W, X, A]\n"
@@ -5916,13 +5964,22 @@ TEST_F(SubTypeTest, RecursiveSharedTypeargSiblingNotUsedAcrossRenaming)
     "    K2[Z, W, X, Y, A]\n"
     "  =>\n"
     "    K2[Z, W, X, Y, A]\n"
-    "class KSimple[Z: C #read, A: Any #any]\n"
-    "  fun f(): (U8 | String) => 0\n"
-    "  fun f(): U8 iftype A <: Z => 1\n"
+    "  fun make_sup[Z: C #read, W: C #read, X: (Z & W), A: Any #any]():\n"
+    "    KSimple[Z, A]\n"
+    "  =>\n"
+    "    KSimple[Z, A]\n"
     "primitive Use\n"
     "  fun outer(p: Provider): Outer => p\n"
     "  fun up[Z: C #read, W: C #read, X: (Z & W), A: Any #any](\n"
     "    k: KSimple[Z, A]): I[Z, W, A]\n"
+    "  =>\n"
+    "    k\n"
+    "  fun up2[Z: C #read, W: C #read, X: Z, Y: (X & W), A: Any #any](\n"
+    "    k: KSimple[Z, A]): I[Z, W, A]\n"
+    "  =>\n"
+    "    k\n"
+    "  fun generic_method[P: C #read, Q: C #read](k: KGenericMethod[P, Q])\n"
+    "    : IGenericMethod[P, Q]\n"
     "  =>\n"
     "    k\n";
   TEST_COMPILE(nested_ok);
@@ -5972,7 +6029,7 @@ TEST_F(SubTypeTest, ProvidedMethodGuardsWithSwappedTypeArguments)
 
 // This program is valid, because Y's type argument has to be Z's. Cross-method
 // guard coverage (guard_conj_covered_by) doesn't use that yet
-// (guard_typeargs_t in guard.h). ponylang/ponyc#7983 tracks such programs.
+// (ponylang/ponyc#7983).
 TEST_F(SubTypeTest, ProvidedMethodGuardOnTypeParamAndItsBoundIsRejected)
 {
   const char* src =

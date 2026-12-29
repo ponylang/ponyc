@@ -811,6 +811,16 @@ actor Main
           TwoTraitsCovC box](
           TwoTraitsCovInhRL[TwoTraitsCovC val, TwoTraitsCovC val,
             TwoTraitsCovC box]), 2)
+      ( "two traits distinct covered LR default",
+        through_two_traits_b1[TwoTraitsCovC val, TwoTraitsCovC val,
+          TwoTraitsCovC ref](
+          TwoTraitsCovInhLR[TwoTraitsCovC val, TwoTraitsCovC val,
+            TwoTraitsCovC ref]), 3)
+      ( "two traits distinct covered RL default",
+        through_two_traits_b2[TwoTraitsCovC val, TwoTraitsCovC val,
+          TwoTraitsCovC ref](
+          TwoTraitsCovInhRL[TwoTraitsCovC val, TwoTraitsCovC val,
+            TwoTraitsCovC ref]), 3)
     ]
 
     for (name, got, expected) in results.values() do

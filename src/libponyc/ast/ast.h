@@ -290,10 +290,10 @@ enum
   // flag. Subtyping doesn't depend on it.
   AST_FLAG_NOT_CONSTRUCTABLE = AST_FLAG_CONST_ARRAY,
   // On an inherited trailing IFTYPE_TRUE specialization in a TK_METHODGROUP
-  // only (disjoint from TK_SEQ): earlier guards cover it under
-  // GUARD_TYPEARGS_SHARED, and it could not replace the unguarded default. It
-  // stays to carry AST_FLAG_OVERRIDDEN_DEFAULT fallback semantics, and can
-  // lack a body if ambiguous across multiple traits.
+  // only (disjoint from TK_SEQ): earlier guards cover it when type parameters
+  // share a concrete type argument, so it does not replace the unguarded
+  // default (which has AST_FLAG_OVERRIDDEN_DEFAULT). It stays as the trailing
+  // fallback, and can lack a body if ambiguous across multiple traits.
   AST_FLAG_COVERED_SHARED = AST_FLAG_CONST_ARRAY,
   // To test for either of the two flags of a specialization that isn't expected
   // to run.

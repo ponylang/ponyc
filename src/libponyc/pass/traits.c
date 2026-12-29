@@ -4703,6 +4703,10 @@ static per_trait_status_t simplify_per_trait_member(ast_t* entity,
   if(r_default == NULL)
     return PER_TRAIT_ERROR;
 
+  // The trait's type arguments can differ here, so clear the flag and set it
+  // again below only if a trailing IFTYPE_TRUE fallback stays.
+  ast_clearflag(r_default, AST_FLAG_OVERRIDDEN_DEFAULT);
+
   out->unguarded.method = r_default;
   out->unguarded.member = raw_default;
   ast_t* first_spec = ast_sibling(raw_default);
@@ -4773,11 +4777,13 @@ static per_trait_status_t simplify_per_trait_member(ast_t* entity,
 
     if(out->spec_count > 0)
     {
-      // The earlier specializations together can shadow this one.
-      // simplify_reified_methodgroup (type/subtype.c) drops specializations by
-      // the same GUARD_TYPEARGS_SHARED comparison. An IFTYPE_TRUE
-      // specialization with a body stays only as a fallback to carry
-      // AST_FLAG_OVERRIDDEN_DEFAULT semantics when it cannot replace child 0.
+      // The earlier specializations together can shadow this one. This must
+      // drop the same specializations as simplify_reified_methodgroup
+      // (type/subtype.c) under guard_set_shadows_3val; dropping more makes
+      // provides checking report missing methods. A covered IFTYPE_TRUE
+      // specialization with a body (or propagated ambiguity) never replaces
+      // child 0, and stays as the trailing fallback behind child 0 (which gets
+      // AST_FLAG_OVERRIDDEN_DEFAULT).
       size_t size = out->spec_count * sizeof(ast_t*);
       ast_t** e_methods = (ast_t**)ponyint_pool_alloc_size(size);
       ast_t** e_guards = (ast_t**)ponyint_pool_alloc_size(size);
@@ -4793,8 +4799,7 @@ static per_trait_status_t simplify_per_trait_member(ast_t* entity,
 
       ast_t* r_tps = ast_childidx(r_spec, 2);
       guard_rel_t rel = guard_set_shadows_3val(e_guards, e_methods, e_tps,
-        out->spec_count, guard, r_spec, r_tps, GUARD_TYPEARGS_SHARED, NULL,
-        NULL, opt);
+        out->spec_count, guard, r_spec, r_tps, NULL, NULL, opt);
 
       if(rel == GUARD_REL_INDETERMINATE)
       {
@@ -4802,7 +4807,9 @@ static per_trait_status_t simplify_per_trait_member(ast_t* entity,
       }
       else if(rel == GUARD_REL_YES)
       {
-        if((e == IFTYPE_TRUE) && (ast_id(ast_childidx(r_spec, 7)) != TK_NONE))
+        if((e == IFTYPE_TRUE) &&
+          ((ast_id(ast_childidx(r_spec, 7)) != TK_NONE) ||
+            ast_checkflag(r_spec, AST_FLAG_AMBIGUOUS)))
           covered = true;
         else
           shadowed = true;
@@ -4836,13 +4843,14 @@ static per_trait_status_t simplify_per_trait_member(ast_t* entity,
 
     if(e == IFTYPE_TRUE)
     {
-      // Promote r_spec to child 0 only if every earlier specialization stays
-      // compatible with it; otherwise keep out->unguarded.method for its
-      // signature only and leave r_spec as the trailing fallback.
-      bool can_promote = true;
+      // Promote an uncovered r_spec to child 0 only if every earlier
+      // specialization stays compatible with it; otherwise keep
+      // out->unguarded.method for its signature only and leave r_spec as the
+      // trailing fallback.
+      bool can_promote = !covered;
       bool compat_indet = false;
 
-      for(size_t prev = 0; prev < out->spec_count; prev++)
+      for(size_t prev = 0; can_promote && (prev < out->spec_count); prev++)
       {
         spec_compat_t compat = guard_spec_compat_with_default(
           out->specs[prev].method, r_spec, false, opt);
@@ -5126,8 +5134,8 @@ static bool try_install_local_spec_match(ast_t* entity, const char* name,
       // A match puts the local specialization in this one's place, behind the
       // inherited ones before it. If nothing matches, it goes in front of them
       // all. So which method runs depends on the result, and this is an error
-      // even if only the comparison with GUARD_TYPEARGS_SHARED stops, or only a
-      // proof that one guard covers the other is missing.
+      // even if only the shared-type-argument comparison stops, or only a proof
+      // that one guard covers the other is missing.
       if(rel == GUARD_REL_INDETERMINATE)
       {
         ast_error(opt->check.errors, l_guard,

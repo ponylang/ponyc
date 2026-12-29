@@ -4775,7 +4775,8 @@ static void simplify_reified_methodgroup(ast_t* raw, ast_t* typeparams,
     // specializations (see "Pony compares `iftype` method specialization
     // guards for override matching and shadowing" in
     // design/PONY_LANGUAGE_DESIGN.md). Skip on an identity-reified subtype
-    // without super constraint narrowing so declaration-level shadowing is
+    // without super constraint narrowing, except for an inherited
+    // AST_FLAG_COVERED_SHARED fallback, so declaration-level shadowing is
     // reported in PASS_VERIFY rather than masked by a provides mismatch in
     // PASS_EXPR.
     bool shadowed = false;
@@ -4789,19 +4790,24 @@ static void simplify_reified_methodgroup(ast_t* raw, ast_t* typeparams,
       {
         // The earlier specializations together can shadow this one. Their
         // guards are simplified copies, with no narrowings to strip.
-        // simplify_per_trait_member (pass/traits.c) drops inherited
-        // specializations by the same GUARD_TYPEARGS_SHARED comparison.
+        // simplify_per_trait_member (pass/traits.c) must drop inherited
+        // specializations by the same guard_set_shadows_3val comparison; if it
+        // drops more, provides checking reports them as missing.
         size_t size = out->spec_count * sizeof(ast_t*);
         ast_t** owners = (ast_t**)ponyint_pool_alloc_size(size);
         memset(owners, 0, size);
 
+        rechecks = 0;
         guard_rel_t rel = guard_set_shadows_3val(out->spec_guards, owners,
           out->spec_tps, out->spec_count, simp_guard, NULL, effective_tps,
-          GUARD_TYPEARGS_SHARED, NULL, NULL, opt);
+          NULL, NULL, opt);
         ponyint_pool_free_size(size, owners);
 
         shadowed = (rel == GUARD_REL_YES);
         shadow_indet = (rel == GUARD_REL_INDETERMINATE);
+
+        if((e == IFTYPE_TRUE) && !shadowed && !shadow_indet && (rechecks > 0))
+          out->unshown_guard = true;
       }
     }
 
@@ -8252,7 +8258,7 @@ static bool is_typeparam_sub_typeparam(ast_t* sub, ast_t* super,
   // interface Get with a method that returns its type parameter. Accepting them
   // for every Z isn't safe: if Z's type argument can be a union, such as
   // (C ref | C val), Y's can be a part of it. A comparison of iftype guards can
-  // treat the two as one (guard_typeargs_t in guard.h).
+  // treat the two as one (guard_set_shadows_3val in guard.h).
   if(errorf != NULL)
   {
     ast_error_frame(errorf, sub,

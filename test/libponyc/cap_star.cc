@@ -1891,10 +1891,12 @@ TEST_F(CapStarConstraintTest, ExactEphemeralGuardCoversSubstitutedParam)
     "class KIso[P: C #read, M: Any #any*] is LIso[C iso^, P, M]\n"
     "class KTrn[P: C #read, M: Any #any*] is LTrn[C trn^, P, M]\n"
     "class KNonEph[P: C #read, M: Any #any*] is LIso[C iso, P, M]\n"
+    "class KTrnNonEph[P: C #read, M: Any #any*] is LTrn[C trn, P, M]\n"
     "primitive Use\n"
     "  fun refs(i: KIso[C ref, Box[C iso^, C ref] val],\n"
     "    t: KTrn[C ref, Box[C trn^, C ref] val],\n"
-    "    n: KNonEph[C ref, Box[C iso, C ref] val]) => None\n";
+    "    n: KNonEph[C ref, Box[C iso, C ref] val],\n"
+    "    nt: KTrnNonEph[C ref, Box[C trn, C ref] val]) => None\n";
 
   DO(test_compile(src, "verify"));
 
@@ -1913,6 +1915,7 @@ TEST_F(CapStarConstraintTest, ExactEphemeralGuardCoversSubstitutedParam)
   check_count("i", 2u);
   check_count("t", 2u);
   check_count("n", 3u);
+  check_count("nt", 3u);
 }
 
 TEST_F(CapStarConstraintTest, GuardPreservesEphemeralWhenAllowed)

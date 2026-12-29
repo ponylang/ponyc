@@ -1088,8 +1088,7 @@ bool verify_methodgroup(pass_opt_t* opt, ast_t* ast)
     bool together = false;
 
     guard_rel_t rel = guard_set_shadows_3val(e_guards, e_owners, e_tps, count,
-      l_guard, later, ast_childidx(later, 2), GUARD_TYPEARGS_SHARED, &which,
-      &together, opt);
+      l_guard, later, ast_childidx(later, 2), &which, &together, opt);
 
     if((rel == GUARD_REL_YES) && together)
     {
