@@ -417,6 +417,29 @@ bool is_alias_body_typeparam(ast_t* ast, ast_t* def);
 void typeparam_cache_canon(ast_t* tp, pass_opt_t* opt);
 
 /**
+ * The type parameters that a check has found so far, and for each one, whether
+ * its type argument can have a bare type in it.
+ */
+typedef struct bare_search_t bare_search_t;
+
+/**
+ * Whether `type` can have a bare type in it, with the results so far in
+ * `search`. Adds the type parameters in `type` that `search` doesn't have yet. A
+ * type argument inside a named type doesn't count.
+ */
+bool type_allows_bare_leaves(ast_t* type, bare_search_t* search);
+
+/**
+ * Set AST_FLAG_NEVER_BARE on `copy` if the constraints around an object literal
+ * or a lambda keep bare types out of the type parameter `def`. `copy` is the
+ * copy of `def` in the literal's class. That class has only the type parameters
+ * that the literal mentions, so its own constraints can't show this. A condition
+ * of an `iftype` around the literal doesn't count, but a method guard does. Call
+ * this while the code around the literal is checked.
+ */
+void typeparam_record_never_bare(ast_t* copy, ast_t* def, pass_opt_t* opt);
+
+/**
  * A concrete capability that a type parameter can't take, because its
  * constraint allows bare types and the capability isn't `val`, or because the
  * compiler can't decide which capabilities the constraint allows. `name` is

@@ -6,6 +6,7 @@
 #include "../pass/pass.h"
 #include "cap.h"
 #include "subtype.h"
+#include "typeparam.h"
 
 PONY_EXTERN_C_BEGIN
 
@@ -650,14 +651,20 @@ void guard_conj_free(guard_conj_t* conj);
 bool guard_constraint_unsatisfiable(ast_t* constraint, pass_opt_t* opt);
 
 /**
- * Return true if no type argument can satisfy the declared constraint of `tp`,
- * or of a type parameter that is connected to it: one constraint mentions the
- * other type parameter, directly or through more type parameters. Looks at the
- * type parameters in the list of `tp` and, for a method, of its type, and
- * ignores active `iftype` conditions. Returns false if a constraint can't be
- * decided.
+ * Return true if the constraints keep bare types out of the type argument for
+ * `tp`, or if nothing can satisfy them. The constraints are those of `tp` and of
+ * every type parameter that is connected to it: the constraint of one mentions
+ * the other, directly or through more type parameters.
+ *
+ * Looks at the type parameters of the methods and types around `tp`, `pos` and
+ * the code that is checked. The guards of these methods count as constraints,
+ * and if `iftypes` is true, the conditions of the `iftype`s around `pos` and
+ * that code do too. `pos` can be NULL. `bare` has the results so far for the
+ * other type parameters, and this can add to it. Returns false if a constraint
+ * can't be decided.
  */
-bool guard_component_unsatisfiable(ast_t* tp, pass_opt_t* opt);
+bool guard_component_excludes_bare(ast_t* tp, ast_t* pos, bool iftypes,
+  bare_search_t* bare, pass_opt_t* opt);
 
 /**
  * Compute the satisfiable capset_t bitmask for a declared TK_TYPEPARAM `tp`

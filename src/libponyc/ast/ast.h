@@ -245,8 +245,12 @@ enum
   AST_FLAG_BUILT_TYPE = AST_FLAG_MAY_CONTINUE,
   // On a desugared array literal's TK_SEQ: eligible for constant array codegen.
   // On a specialization in a TK_METHODGROUP, the bit is
-  // AST_FLAG_COVERED_SHARED.
+  // AST_FLAG_COVERED_SHARED. On a TK_TYPEPARAM, it's AST_FLAG_NEVER_BARE.
   AST_FLAG_CONST_ARRAY  = 0x10000000,
+  // On a TK_TYPEPARAM of a literal's class only: the constraints around the
+  // literal keep bare types out of its type arguments. See
+  // typeparam_record_never_bare.
+  AST_FLAG_NEVER_BARE = AST_FLAG_CONST_ARRAY,
   // On an inherited specialization in a TK_METHODGROUP only (disjoint from
   // TK_SEQ): the specializations before it match every type that it matches,
   // but the compiler finds that only with GUARD_TYPEARGS_SHARED. It stays for

@@ -278,7 +278,7 @@ primitive Caller
 
 ## Reject non-`val` capabilities on type parameters whose constraints allow bare types
 
-Applying a non-`val` concrete capability (`iso`, `trn`, `ref`, `box`, or `tag`) to a type parameter whose constraint allows bare types (such as an unconstrained `[T]`, `[T: #any]`, or `[T: #read]`) is now a compile error. `ponyc` reports this error whether you write the capability directly, apply it through a type alias, or produce it with `consume`, `recover`, or another capability conversion. Constrain the type parameter to `Any` (for example, `[T: Any #any]`) to exclude bare types.
+Applying a non-`val` concrete capability (`iso`, `trn`, `ref`, `box`, or `tag`) to a type parameter whose constraint allows bare types (such as an unconstrained `[T]`, `[T: #any]`, or `[T: #read]`) is now a compile error. `ponyc` reports this error whether you write the capability directly, apply it through a type alias, or produce it with `consume`, `recover`, or another capability conversion. Constrain the type parameter to `Any` (for example, `[T: Any #any]`) to exclude bare types. Sometimes the other constraints in scope already exclude bare types, and then `ponyc` accepts the capability without `Any`. In `class C[A, B: (Box[A] & Box[String val])]`, where `Box` is a class, `A` can only be `String val`, so you can write `A box`.
 
 ```pony
 // Before

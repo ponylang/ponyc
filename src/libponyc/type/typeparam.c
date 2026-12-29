@@ -6871,16 +6871,16 @@ typedef struct bare_alias_stack_t
   const struct bare_alias_stack_t* prev;
 } bare_alias_stack_t;
 
-typedef struct bare_fp_t
+struct bare_search_t
 {
   bare_tp_entry_t* tps;
   size_t count;
   size_t cap;
   bare_tp_entry_t inline_tps[16];
   bool discovered;
-} bare_fp_t;
+};
 
-static void bare_fp_init(bare_fp_t* fp)
+static void bare_fp_init(bare_search_t* fp)
 {
   fp->tps = fp->inline_tps;
   fp->count = 0;
@@ -6888,13 +6888,13 @@ static void bare_fp_init(bare_fp_t* fp)
   fp->discovered = false;
 }
 
-static void bare_fp_free(bare_fp_t* fp)
+static void bare_fp_free(bare_search_t* fp)
 {
   if(fp->tps != fp->inline_tps)
     ponyint_pool_free_size(fp->cap * sizeof(bare_tp_entry_t), fp->tps);
 }
 
-static bool bare_fp_lookup_or_add(bare_fp_t* fp, ast_t* def)
+static bool bare_fp_lookup_or_add(bare_search_t* fp, ast_t* def)
 {
   for(size_t i = 0; i < fp->count; i++)
   {
@@ -6917,10 +6917,11 @@ static bool bare_fp_lookup_or_add(bare_fp_t* fp, ast_t* def)
   }
 
   fp->tps[fp->count].def = def;
-  fp->tps[fp->count].allows = true;
+  bool allows = !ast_checkflag(typeparam_root(def), AST_FLAG_NEVER_BARE);
+  fp->tps[fp->count].allows = allows;
   fp->count++;
   fp->discovered = true;
-  return true;
+  return allows;
 }
 
 static bool bare_alias_stack_has(const bare_alias_stack_t* stack, ast_t* type)
@@ -6942,7 +6943,7 @@ static bool nominal_admits_bare_val(ast_t* type)
     ((capset_of(type_cap(type), type_eph(type)) & CAPSET_VAL) != 0));
 }
 
-static bool bare_fp_eval(ast_t* type, bare_fp_t* fp,
+static bool bare_fp_eval(ast_t* type, bare_search_t* fp,
   const bare_alias_stack_t* active_aliases, alias_memo_t** done_aliases,
   bool* hit_alias_cycle)
 {
@@ -7021,11 +7022,12 @@ static bool bare_fp_eval(ast_t* type, bare_fp_t* fp,
         ast_checkflag(def, AST_FLAG_ALIAS_TYPEPARAM))
         return false;
 
+      // Add a type parameter without a constraint too. The constraint of another
+      // one can keep bare types out of it.
       ast_t* constraint = ast_childidx(def, 1);
 
-      if((constraint == NULL) || (ast_id(constraint) == TK_NONE) ||
-        is_own_constraint(constraint, def))
-        return true;
+      if((constraint != NULL) && is_own_constraint(constraint, def))
+        def = typeparam_root(def);
 
       return bare_fp_lookup_or_add(fp, def);
     }
@@ -7068,13 +7070,82 @@ static bool bare_fp_eval(ast_t* type, bare_fp_t* fp,
   }
 }
 
-static bool typeparam_allows_bare_leaves(ast_t* typeparamref, pass_opt_t* opt)
+bool type_allows_bare_leaves(ast_t* type, bare_search_t* fp)
 {
-  if((typeparamref == NULL) || (ast_id(typeparamref) != TK_TYPEPARAMREF))
-    return false;
+  alias_memo_t* done_aliases = NULL;
+  bool hit_cycle = false;
+  bool allows = bare_fp_eval(type, fp, NULL, &done_aliases, &hit_cycle);
+  alias_memo_free(done_aliases);
+  return allows;
+}
 
-  ast_t* def = (ast_t*)ast_data(typeparamref);
+// Clears `allows` for each type parameter in `fp` whose constraint keeps bare
+// types out, until nothing changes, and adds the type parameters that the
+// constraints name. Stops when it clears the first one. Returns whether it
+// cleared or added any.
+static bool bare_fp_solve(bare_search_t* fp)
+{
+  size_t count = fp->count;
+  bool any_changed = false;
+  bool changed = false;
+  alias_memo_t* init_aliases = NULL;
 
+  for(size_t i = 0; (i < fp->count) && fp->tps[0].allows; i++)
+  {
+    if(!fp->tps[i].allows)
+      continue;
+
+    ast_t* con = ast_childidx(fp->tps[i].def, 1);
+    bool hit_cycle = false;
+
+    if(!bare_fp_eval(con, fp, NULL, &init_aliases, &hit_cycle))
+    {
+      fp->tps[i].allows = false;
+      changed = true;
+    }
+  }
+
+  alias_memo_free(init_aliases);
+
+  while(changed && fp->tps[0].allows)
+  {
+    any_changed = true;
+    changed = false;
+    fp->discovered = false;
+    alias_memo_t* done_aliases = NULL;
+
+    for(size_t idx = fp->count; idx > 0; idx--)
+    {
+      size_t i = idx - 1;
+
+      if(!fp->tps[i].allows)
+        continue;
+
+      ast_t* con = ast_childidx(fp->tps[i].def, 1);
+      bool hit_cycle = false;
+
+      if(!bare_fp_eval(con, fp, NULL, &done_aliases, &hit_cycle))
+      {
+        fp->tps[i].allows = false;
+        changed = true;
+      }
+    }
+
+    alias_memo_free(done_aliases);
+
+    if(fp->discovered)
+      changed = true;
+  }
+
+  return any_changed || changed || (fp->count > count);
+}
+
+// Whether a type argument for `def` can have a bare type in it. `pos` is where a
+// type names `def`, or NULL. If `iftypes` is true, the conditions of the
+// `iftype`s around the code count.
+static bool typeparam_allows_bare_leaves(ast_t* def, ast_t* pos,
+  bool iftypes, pass_opt_t* opt)
+{
   if((def == NULL) || (ast_id(def) != TK_TYPEPARAM) ||
     ast_checkflag(def, AST_FLAG_ALIAS_TYPEPARAM))
     return false;
@@ -7086,74 +7157,53 @@ static bool typeparam_allows_bare_leaves(ast_t* typeparamref, pass_opt_t* opt)
     (cs == CAPSET_NONE))
     return false;
 
-  ast_t* active = ast_childidx(def, 1);
-
-  if((active == NULL) || (ast_id(active) == TK_NONE) ||
-    is_own_constraint(active, def))
-    return (opt == NULL) || !guard_component_unsatisfiable(def, opt);
-
-  // Greatest fixed point over the reachable type-parameter constraint graph:
-  // each node starts at true and can flip to false at most once.
   unfold_scope_begin();
-  bare_fp_t fp;
-  bare_fp_init(&fp);
-  bare_fp_lookup_or_add(&fp, def);
+  bare_search_t search;
+  bare_fp_init(&search);
+  bare_fp_lookup_or_add(&search, def);
+  bare_fp_solve(&search);
 
-  bool changed = false;
-  alias_memo_t* init_aliases = NULL;
+  if(search.tps[0].allows && (opt != NULL) &&
+    guard_constraint_unsatisfiable(ast_childidx(def, 1), opt))
+    search.tps[0].allows = false;
 
-  for(size_t i = 0; (i < fp.count) && fp.tps[0].allows; i++)
+  // The constraint of a connected type parameter can keep bare types out of this
+  // one. That can then keep them out of others.
+  bool changed = (opt != NULL);
+
+  while(changed && search.tps[0].allows)
   {
-    ast_t* con = ast_childidx(fp.tps[i].def, 1);
-    bool hit_cycle = false;
-
-    if(!bare_fp_eval(con, &fp, NULL, &init_aliases, &hit_cycle))
-    {
-      fp.tps[i].allows = false;
-      changed = true;
-    }
-  }
-
-  alias_memo_free(init_aliases);
-
-  while(changed && fp.tps[0].allows)
-  {
+    size_t count = search.count;
     changed = false;
-    fp.discovered = false;
-    alias_memo_t* done_aliases = NULL;
 
-    for(size_t idx = fp.count; idx > 0; idx--)
+    for(size_t i = 0; (i < search.count) && search.tps[0].allows; i++)
     {
-      size_t i = idx - 1;
-
-      if(!fp.tps[i].allows)
-        continue;
-
-      ast_t* con = ast_childidx(fp.tps[i].def, 1);
-      bool hit_cycle = false;
-
-      if(!bare_fp_eval(con, &fp, NULL, &done_aliases, &hit_cycle))
+      if(search.tps[i].allows &&
+        guard_component_excludes_bare(search.tps[i].def, pos, iftypes,
+          &search, opt))
       {
-        fp.tps[i].allows = false;
+        search.tps[i].allows = false;
         changed = true;
       }
     }
 
-    alias_memo_free(done_aliases);
-
-    if(fp.discovered)
+    // A new type parameter needs the same checks.
+    if(bare_fp_solve(&search) || (search.count > count))
       changed = true;
   }
 
-  bool allows = fp.tps[0].allows;
-  bare_fp_free(&fp);
-
-  if(allows && (opt != NULL) && (guard_constraint_unsatisfiable(active, opt) ||
-    guard_component_unsatisfiable(def, opt)))
-    allows = false;
-
+  bool allows = search.tps[0].allows;
+  bare_fp_free(&search);
   unfold_scope_end();
   return allows;
+}
+
+void typeparam_record_never_bare(ast_t* copy, ast_t* def, pass_opt_t* opt)
+{
+  // The value of the literal can leave the branch of an `iftype`, so the
+  // condition of the branch doesn't count.
+  if(!typeparam_allows_bare_leaves(typeparam_root(def), NULL, false, opt))
+    ast_setflag(copy, AST_FLAG_NEVER_BARE);
 }
 
 void typeparam_error_refused_cap(pass_opt_t* opt, errorframe_t* frame,
@@ -7243,7 +7293,7 @@ bool typeparam_cap_refused(ast_t* ref, refused_cap_t* refused, pass_opt_t* opt)
   }
 
   if(((refused->cap == TK_VAL) && (refused->eph == TK_NONE)) ||
-    !typeparam_allows_bare_leaves(ref, opt))
+    !typeparam_allows_bare_leaves(def, ref, true, opt))
     return false;
 
   refused->name = ast_name(ast_child(ref));

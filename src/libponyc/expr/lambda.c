@@ -4113,7 +4113,12 @@ bool expr_object(pass_opt_t* opt, ast_t** astp)
   }
 
   if(ast_id(t_params) == TK_TYPEPARAMS)
+  {
+    for(ast_t* p = ast_child(t_params); p != NULL; p = ast_sibling(p))
+      typeparam_record_never_bare(p, (ast_t*)ast_data(p), opt);
+
     own_collected_typeparams(t_params);
+  }
 
   ast_resetpass(def, PASS_SUGAR);
 
