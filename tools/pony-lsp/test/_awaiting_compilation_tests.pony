@@ -17,6 +17,94 @@ primitive \nodoc\ _AwaitingCompilationTests is TestList
 
   fun tag tests(test: PonyTest) =>
     test(_ExpectedPackages)
+    let left = "trait Left\n  fun value(): U32 => 1\n"
+    let right = "trait Right\n  fun value(): U32 => 2\n"
+    let both: String = left + right
+    let swapped: String = right + left
+    let no_body: String = right + "trait Left\n  fun value(): U32\n"
+    let provider = "use \"../a\"\nclass Concrete is Left\n"
+    let own: String = provider + "  fun value(): U32 => 3\n"
+    let other: String = left + "class Local is Left\n  fun value(): U32 => 5\n"
+    _test(
+      test,
+      "implementation/distinct_owners",
+      [ _step({(c) => c.write("a/main.pony", left) }, [])
+        _step({(c) => c.write("b/main.pony", own) }, [])
+        _step({(c) => c.write("d/main.pony", other) }, [])
+        _step({(c) => c.open("a/main.pony") }, ["compile a"])
+        _step({(c) => c.implementation("a/main.pony", 1) }, ["null"])
+        _step(
+          {(c) => c.implementation("a/main.pony", 1, None) },
+          ["invalid position"])
+        _step({(c) => c.finish() }, [])
+        _step({(c) => c.open("b/main.pony") }, ["compile b"])
+        _step({(c) => c.finish() }, [])
+        _step({(c) => c.open("d/main.pony") }, ["compile d"])
+        _step({(c) => c.finish() }, [])
+        _step({(c) => c.implementation("a/main.pony", 1) }, ["b/main.pony:2"])
+        _step({(c) => c.implementation("d/main.pony", 1) }, ["d/main.pony:3"])
+      ])
+    _test(
+      test,
+      "implementation/separate_compilations",
+      [ _step({(c) => c.write("a/main.pony", both) }, [])
+        _step({(c) => c.write("b/main.pony", own) }, [])
+        _step({(c) => c.write("c/main.pony", provider) }, [])
+        _step({(c) => c.open("a/main.pony") }, ["compile a"])
+        _step({(c) => c.finish() }, [])
+        _step({(c) => c.open("b/main.pony") }, ["compile b"])
+        _step({(c) => c.finish() }, [])
+        _step({(c) => c.open("c/main.pony") }, ["compile c"])
+        _step({(c) => c.finish() }, [])
+        _step(
+          {(c) => c.implementation("a/main.pony", 1) },
+          ["b/main.pony:2"; "a/main.pony:1"])
+        _step({(c) => c.save("a/main.pony", swapped) }, ["compile a"])
+        _step({(c) => c.finish() }, [])
+        _step({(c) => c.implementation("a/main.pony", 1) }, ["empty"])
+        _step(
+          {(c) => c.implementation("a/main.pony", 3) },
+          ["b/main.pony:2"; "a/main.pony:3"])
+        _step({(c) => c.close("b/main.pony") }, [])
+        _step({(c) => c.set_folders(["a"; "c"]) }, [])
+        _step({(c) => c.implementation("a/main.pony", 3) }, ["a/main.pony:3"])
+        _step({(c) => c.save("a/main.pony", no_body) }, ["compile a"])
+        _step({(c) => c.finish() }, [])
+        _step({(c) => c.implementation("a/main.pony", 3) }, ["empty"])
+      ])
+    let middle: String =
+      "use \"../a\"\ntrait Mid is Left\n" +
+        "trait Other is Left\n  fun value(): U32 => 2\n"
+    let children = "use \"../b\"\nclass Child is Mid\nclass Second is Other\n"
+    _test(
+      test,
+      "implementation/removed_intermediate",
+      [ _step({(c) => c.write("a/main.pony", left) }, [])
+        _step({(c) => c.write("b/main.pony", middle) }, [])
+        _step({(c) => c.write("c/main.pony", children) }, [])
+        _step({(c) => c.open("a/main.pony") }, ["compile a"])
+        _step({(c) => c.finish() }, [])
+        _step({(c) => c.open("b/main.pony") }, ["compile b"])
+        _step({(c) => c.finish() }, [])
+        _step({(c) => c.open("c/main.pony") }, ["compile c"])
+        _step({(c) => c.finish() }, [])
+        _step(
+          {(c) => c.implementation("a/main.pony", 1) },
+          ["a/main.pony:1"; "b/main.pony:3"])
+        _step({(c) => c.close("b/main.pony") }, [])
+        _step({(c) => c.set_folders(["a"; "c"]) }, [])
+        _step({(c) => c.implementation("a/main.pony", 1) }, ["a/main.pony:1"])
+      ])
+    _guard_test(
+      test,
+      "implementation/qualified_guards",
+      "primitive Item\n",
+      "primitive Item\n")
+    _guard_test(
+      test,
+      "implementation/alias_guards",
+      "type Item is U8\n",
+      "type Item is U16\n")
     let text = _AwaitingSource()
     let bad = _AwaitingSource("fun bad() => missing")
     let added = _AwaitingSource("fun added(): U8 => 1")
@@ -914,6 +1002,55 @@ primitive \nodoc\ _AwaitingCompilationTests is TestList
         _step({(c) => c.open("a/main%2Epony") }, ["errors a/main%2Epony"])
       ])
 
+  fun tag _guard_test(
+    test: PonyTest,
+    name: String,
+    first: String,
+    second: String)
+  =>
+    let base: String =
+      "use l = \"../c\"\nuse r = \"../d\"\ntrait Base[A]\n" +
+        "  fun kind(): U32 => 1\n"
+    let l = "  fun kind(): U32 iftype A <: l.Item => 2\n"
+    let r = "  fun kind(): U32 iftype A <: r.Item => 3\n"
+    let pick: String =
+      "  fun pick[B: #any*](): U32 => 10\n" +
+        "  fun pick[B: #any*](): U32 iftype B <: #share => 12\n" +
+        "  fun pick[B: #any*](): U32 iftype B <: #send => 11\n"
+    let before: String = base + l + r + pick
+    let after: String = base + r + l + "\n" + pick
+    let child: String =
+      "use \"../a\"\nuse l = \"../c\"\nclass Child[A] is Base[A]\n" +
+        "  fun kind(): U32 iftype A <: l.Item => 4\n"
+    _test(
+      test,
+      name,
+      [ _step({(c) => c.write("c/main.pony", first) }, [])
+        _step({(c) => c.write("d/main.pony", second) }, [])
+        _step({(c) => c.write("a/main.pony", before) }, [])
+        _step({(c) => c.write("b/main.pony", child) }, [])
+        _step({(c) => c.open("a/main.pony") }, ["compile a"])
+        _step({(c) => c.finish() }, [])
+        _step({(c) => c.open("b/main.pony") }, ["compile b"])
+        _step({(c) => c.finish() }, [])
+        _step(
+          {(c) => c.implementation("a/main.pony", 3) },
+          ["a/main.pony:3"; "a/main.pony:5"; "b/main.pony:3"])
+        _step({(c) => c.save("a/main.pony", after) }, ["compile a"])
+        _step({(c) => c.finish() }, [])
+        _step(
+          {(c) => c.implementation("a/main.pony", 3) },
+          ["a/main.pony:3"; "a/main.pony:4"; "b/main.pony:3"])
+        _step(
+          {(c) => c.implementation("a/main.pony", 7) },
+          ["a/main.pony:7"; "a/main.pony:8"; "a/main.pony:9"])
+        _step({(c) => c.save("a/main.pony", before) }, ["compile a"])
+        _step({(c) => c.finish() }, [])
+        _step(
+          {(c) => c.implementation("a/main.pony", 3) },
+          ["a/main.pony:3"; "a/main.pony:5"; "b/main.pony:3"])
+      ])
+
   fun tag _test(
     test: PonyTest,
     name: String,
@@ -1095,6 +1232,20 @@ actor \nodoc\ _AwaitingClient is (Channel & RequestSender & LspCompiler)
     _manager.did_close(
       _uri(file), Notification(Methods.text_document().did_close(), None))
 
+  fun ref implementation(file: String, line: I64, col: (I64 | None) = 7) =>
+    var pos = JSONObject.update("line", line)
+    match col
+    | let n: I64 => pos = pos.update("character", n)
+    end
+    let id = _requests.size().i64() + 1
+    _requests(id) = "implementation"
+    _manager.implementation(
+      _uri(file),
+      RequestMessage(
+        id,
+        "textDocument/implementation",
+        JSONObject.update("position", pos)))
+
   fun ref tokens(file: String) =>
     let id = _requests.size().i64() + 1
     _requests(id) = "tokens"
@@ -1175,6 +1326,29 @@ actor \nodoc\ _AwaitingClient is (Channel & RequestSender & LspCompiler)
         _seen.clear()
         _step = _step + 1
         _start_step()
+      | let id: I64 if _requests.get_or_else(id, "") == "implementation" =>
+        match response.err
+        | let err: ResponseError =>
+          _h.assert_eq[I64](ErrorCodes.invalid_params(), err.code)
+          _seen.push("invalid position")
+          return
+        end
+        if response.result is None then
+          _seen.push("null")
+          return
+        end
+        try
+          let locations = JSONNav(response.result).as_array()?
+          if locations.size() == 0 then _seen.push("empty") end
+          for location in locations.values() do
+            let item = JSONNav(location)
+            let file = _file(item("uri").as_string()?)
+            let line = item("range")("start")("line").as_i64()?
+            _seen.push(file + ":" + line.string())
+          end
+        else
+          _h.fail("Expected implementation locations")
+        end
       | let id: I64 if _requests.get_or_else(id, "") == "tokens" =>
         let label: String = "tokens " + id.string() + " "
         _requests(id) = "answered"

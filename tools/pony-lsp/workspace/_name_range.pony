@@ -27,12 +27,12 @@ primitive _NameRange
     let first = node.position()
     (first, Position(first.line(), (first.column() + _size_at(node)) - 1))
 
-  fun is_written(ast: AST box): Bool =>
+  fun is_written(ast: AST box, file: (Columns | None) = None): Bool =>
     """
     Return whether the name of `ast` is in the source at its position.
     """
     let node = ASTIdentifier.identifier_node(ast)
-    can_be_written(ast, node) and _is_name_at(node)
+    can_be_written(ast, node) and _is_name_at(node, file)
 
   fun can_be_written(ast: AST box, node: AST box): Bool =>
     """
@@ -113,9 +113,9 @@ primitive _NameRange
   fun _is_constructor(ast: AST box): Bool =>
     (ast.id() == TokenIds.tk_newref()) or (ast.id() == TokenIds.tk_newberef())
 
-  fun _is_name_at(node: AST box): Bool =>
+  fun _is_name_at(node: AST box, file: (Columns | None) = None): Bool =>
     (node.id() == TokenIds.tk_id()) and
-      SourceText.has_name(node, node.nice_name())
+      SourceText.has_name(node, node.nice_name(), file)
 
   fun _size_at(node: AST box): USize =>
     """

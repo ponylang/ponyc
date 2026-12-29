@@ -99,24 +99,8 @@ primitive _ResolveASTTarget
       false
     end
 
-class ref _ReferenceTarget
-  """
-  The definition that references are collected for. A specialized method has all
-  of its versions as its declarations. For a rename, the methods that have to
-  have the same name are declarations too. See `join_same_named`.
-  """
-  let declarations: Array[AST] = Array[AST]
-  let _capture_reads: Array[AST] = Array[AST]
-
-  new ref create(definition: AST box) =>
-    var method = _written(AST(definition.raw, definition.strtab))
-    try
-      let parent = method.parent() as AST
-      if parent.id() == TokenIds.tk_methodgroup() then method = parent end
-    end
-    declarations.concat(Members.versions(method).values())
-
-  fun tag _written(definition: AST): AST =>
+primitive _Definition
+  fun _written(definition: AST): AST =>
     """
     If `definition` is a method that a type inherits, return the method in the
     trait or interface where it is written. Otherwise return `definition`. A
@@ -125,7 +109,7 @@ class ref _ReferenceTarget
     """
     match Members.entity_of(definition)
     | let entity: AST =>
-      for provider in _providers(entity).values() do
+      for provider in TypeHierarchy._providers(entity).values() do
         for member in Members(provider).values() do
           if
             (not member.is_inherited_code()) and
@@ -138,23 +122,7 @@ class ref _ReferenceTarget
     end
     definition
 
-  fun tag _providers(entity: AST): Array[AST] =>
-    """
-    Return `entity` and all types that it provides, also through other types.
-    """
-    let result = Array[AST]
-    let entities = [entity]
-    try
-      while entities.size() > 0 do
-        let next = entities.pop()?
-        if result.contains(next, {(a, b) => a == b }) then continue end
-        result.push(next)
-        entities.concat(TypeHierarchy._provides_defs(next(3)?).values())
-      end
-    end
-    result
-
-  fun tag _is_copy(a: AST box, b: AST box): Bool =>
+  fun _is_copy(a: AST box, b: AST box): Bool =>
     """
     Return whether one of `a` and `b` is a copy of the other. The compiler
     copies a method into each type that inherits it.
@@ -175,9 +143,26 @@ class ref _ReferenceTarget
       false
     end
 
-  fun tag _name(definition: AST box): String =>
+  fun _name(definition: AST box): String =>
     let node = ASTIdentifier.identifier_node(definition)
     if node.id() == TokenIds.tk_id() then node.nice_name() else "" end
+
+class ref _ReferenceTarget
+  """
+  The definition that references are collected for. A specialized method has all
+  of its versions as its declarations. For a rename, the methods that have to
+  have the same name are declarations too. See `join_same_named`.
+  """
+  let declarations: Array[AST] = Array[AST]
+  let _capture_reads: Array[AST] = Array[AST]
+
+  new ref create(definition: AST box) =>
+    var method = _Definition._written(AST(definition.raw, definition.strtab))
+    try
+      let parent = method.parent() as AST
+      if parent.id() == TokenIds.tk_methodgroup() then method = parent end
+    end
+    declarations.concat(Members.versions(method).values())
 
   fun ref join_bindings(visit: {(ASTVisitor ref)} box, rename: Bool): Bool =>
     """
@@ -195,7 +180,8 @@ class ref _ReferenceTarget
       else
         return true
       end
-      let groups = _BindingGroups(_name(decl), rename, _capture_reads)
+      let groups =
+        _BindingGroups(_Definition._name(decl), rename, _capture_reads)
       visit(SkipUnwrittenTypes(groups))
       _join_groups(groups.groups)
       for param in groups.fixed.values() do
@@ -209,7 +195,7 @@ class ref _ReferenceTarget
     Return whether the declaration also reads the variable it captures.
     """
     for field in _capture_reads.values() do
-      if _is_copy(field, decl) then return true end
+      if _Definition._is_copy(field, decl) then return true end
     end
     false
 
@@ -261,7 +247,7 @@ class ref _ReferenceTarget
     // from a type that it provides, or those that one call can run.
     let groups = Array[Array[AST]]
     try
-      let name = _name(declarations(0)?)
+      let name = _Definition._name(declarations(0)?)
       for state in modules.values() do
         match state.module()
         | let module: Module =>
@@ -275,7 +261,7 @@ class ref _ReferenceTarget
           end
         end
       end
-      _WorkspaceWalk(modules, _SharedCallCollector(this, name, groups))
+      _WorkspaceWalk(modules, _SharedCallCollector(name, groups))
     end
     _join_groups(groups)
 
@@ -286,7 +272,7 @@ class ref _ReferenceTarget
     for current in declarations.values() do
       for group in groups.values() do
         for member in group.values() do
-          if _is_copy(current, member) then
+          if _Definition._is_copy(current, member) then
             _add_declarations(group)
             group.clear()
             break
@@ -306,11 +292,13 @@ class ref _ReferenceTarget
     type that it provides, and those that the compiler added to one of them.
     """
     let result = Array[AST]
-    for provider in _providers(entity).values() do
+    for provider in TypeHierarchy._providers(entity).values() do
       for member in Members(provider).values() do
         match member.id()
         | TokenIds.tk_fun() | TokenIds.tk_be() | TokenIds.tk_new() =>
-          if (not member.is_inherited_code()) and (_name(member) == name) then
+          if (not member.is_inherited_code()) and
+            (_Definition._name(member) == name)
+          then
             result.push(member)
           end
         end
@@ -366,7 +354,7 @@ class ref _ReferenceTarget
     Return whether `ast` is a declaration of the target or a copy of one.
     """
     for declaration in declarations.values() do
-      if _is_copy(ast, declaration) then return true end
+      if _Definition._is_copy(ast, declaration) then return true end
     end
     false
 
@@ -375,29 +363,23 @@ class ref _SharedCallCollector is ASTVisitor
   Collects the methods named `name` that one reference can stand for, for each
   reference with more than one.
   """
-  let _target: _ReferenceTarget
   let _name: String
   let _groups: Array[Array[AST]]
 
-  new ref create(
-    target: _ReferenceTarget,
-    name: String,
-    groups: Array[Array[AST]])
-  =>
-    _target = target
+  new ref create(name: String, groups: Array[Array[AST]]) =>
     _name = name
     _groups = groups
 
   fun ref visit(ast: AST box): VisitResult =>
     if
       _ResolveASTTarget._is_reference(ast.id()) and
-      (_target._name(ast) == _name)
+      (_Definition._name(ast) == _name)
     then
       let definitions = Members.definitions(ast)
       if definitions.size() > 1 then
         let group = Array[AST]
         for definition in definitions.values() do
-          group.push(_target._written(definition))
+          group.push(_Definition._written(definition))
         end
         _groups.push(group)
       end
@@ -431,7 +413,7 @@ class ref _VersionJoiner is ASTVisitor
       if _target.is_declaration(version) then
         for other in versions.values() do
           if not _target.is_declaration(other) then
-            _target.declarations.push(_target._written(other))
+            _target.declarations.push(_Definition._written(other))
           end
         end
         break

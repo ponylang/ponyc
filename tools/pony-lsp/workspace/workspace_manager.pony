@@ -904,6 +904,29 @@ actor WorkspaceManager
     end
     this._channel.send(ResponseMessage.create(request.id, None))
 
+  be implementation(document_uri: String, request: RequestMessage val) =>
+    """
+    Handle textDocument/implementation for a trait or interface method.
+    """
+    (let line, let column) =
+      match \exhaustive\ _parse_position(request)
+      | (let l: I64, let c: I64) => (l, c)
+      | None => return
+      end
+    let path = _paths.from_uri(document_uri)
+    let result =
+      if (line >= 0) and (column >= 0) then
+        match _get_index_and_file(path)
+        | (_, let file: SourceFile) =>
+          let cursor = Columns(file.ast).ast_position(line, column)
+          match _NameRange.node_at(file.ast, cursor)
+          | (let node: AST box, _) =>
+            _Implementations.collect(node, _modules, _paths)
+          end
+        end
+      end
+    _channel.send(ResponseMessage(request.id, result))
+
   be references(document_uri: String, request: RequestMessage val) =>
     """
     Handle textDocument/references request.

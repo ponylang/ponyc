@@ -127,6 +127,12 @@ primitive TextDocumentMethods
   fun definition(): String val =>
     "textDocument/definition"
 
+  fun implementation(): String val =>
+    """
+    The LSP method name for Go to Implementation.
+    """
+    "textDocument/implementation"
+
   fun type_definition(): String val =>
     "textDocument/typeDefinition"
 
