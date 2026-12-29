@@ -816,6 +816,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix valid `match` expressions rejected for a type parameter with large unions ([PR #9465](https://github.com/ponylang/ponyc/pull/9465))
 - Fix unsafe captures of a type parameter that can be a union ([PR #9468](https://github.com/ponylang/ponyc/pull/9468))
 - Fix the written type of a lambda's `_` parameter being ignored ([PR #9469](https://github.com/ponylang/ponyc/pull/9469))
+- Fix valid actor literals rejected when a field initialiser consumes a variable next to a local with the same name ([PR #9471](https://github.com/ponylang/ponyc/pull/9471))
 
 ### Added
 
