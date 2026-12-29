@@ -185,6 +185,9 @@ if (MSVC)
 
     set_source_files_properties(main.c PROPERTIES LANGUAGE CXX)
     set_property(TARGET libponyc.tests PROPERTY LINK_OPTIONS "/WHOLEARCHIVE:$<TARGET_FILE:libponyrt>")
+
+    # The type checks recurse too deeply for the default of 1 MB.
+    target_link_options(libponyc.tests PRIVATE "/STACK:${PONY_COMPILER_STACK_SIZE}")
 else()
     if(${CMAKE_HOST_SYSTEM_NAME} MATCHES "Darwin")
         target_link_libraries(libponyc.tests PRIVATE
