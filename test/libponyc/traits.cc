@@ -11476,7 +11476,7 @@ TEST_F(TraitsTest, GuardClauseWithAViewpointOfItsOwnTypeParamIsCompared)
 
 // The guard P <: Q always holds, and Q <: P covers it because Y's type
 // argument has to be Z's. P <: Q stays as a covered trailing fallback instead
-// of replacing child 0, so only reachable Q <: P reports a body conflict.
+// of replacing child 0, so only reachable Q <: P has a body conflict.
 TEST_F(TraitsTest, CoveredInheritedMethodThatAlwaysRunsDoesNotPromote)
 {
   const char* provides[] = {"(V[Y, Z] & T[Y, Z])", "(T[Y, Z] & V[Y, Z])", NULL};
@@ -13720,6 +13720,8 @@ TEST_F(ProvidedSpecializationsTest,
     "  A: Any #any, B: Any #any] is (L[Z, Y, X, A, B] & R[Z, Y, X, A, B])\n"
     "trait G[Z: C #read, Y: Z, X: ((Flip iso & FlipI iso) | U8 val),\n"
     "  A: Any #any, B: Any #any] is (R[Z, Y, X, A, B] & L[Z, Y, X, A, B])\n";
+  // Stopped at "traits" because R's covered specialization declares N1: X val
+  // (differing from R's default N1: X), which PASS_EXPR rejects on R itself.
   DO(test_compile(covered_uncoupled.c_str(), "traits"));
 
   for(const char* name : {"F", "G"})
@@ -14422,9 +14424,11 @@ TEST_F(ProvidedSpecializationsTest,
 TEST_F(ProvidedSpecializationsTest,
   CoveredTrueFallbackIdentitySubAndBodylessCutoff)
 {
-  // A <: U16 => "" prevents the covered IFTYPE_TRUE fallback P <: Q => 2 from
-  // replacing K's unguarded default, so K's effective default stays
-  // (U8 | String) for both `this` inside K and an external K[Z, Y, A].
+  // Covered IFTYPE_TRUE fallback P <: Q => 2 does not replace K's unguarded
+  // default, so K's effective default stays (U8 | String) for both `this`
+  // inside K and an external K[Z, Y, A]. These conversions are valid under the
+  // language design and rejected only until cross-method guard_conj_covered_by
+  // uses shared type arguments (ponylang/ponyc#7983).
   const char* identity_reject =
     "class C\n"
     "interface Empty\n"
@@ -14562,7 +14566,9 @@ TEST_F(ProvidedSpecializationsTest,
 
   // An empty subtrait SubT[Z, Y] is T[Y, Z] keeps the unguarded signature
   // (U8 | String) when P <: Q => 2 is covered, matching T[Y, Z] for provides
-  // checking and interface subtyping.
+  // checking and interface subtyping. The interface conversions below are
+  // valid under the language design and rejected only until cross-method
+  // guard_conj_covered_by uses shared type arguments (ponylang/ponyc#7983).
   TearDown();
   SetUp();
   const char* empty_subtrait_provides =
@@ -14623,6 +14629,99 @@ TEST_F(ProvidedSpecializationsTest,
   ASSERT_EQ(5u, ast_childcount(group));
   ASSERT_TRUE(ast_checkflag(ast_child(group), AST_FLAG_OVERRIDDEN_DEFAULT));
   ASSERT_TRUE(ast_checkflag(ast_childlast(group), AST_FLAG_COVERED_SHARED));
+
+  // When an intermediate trait Mid sets AST_FLAG_OVERRIDDEN_DEFAULT for an
+  // uncovered bodyless IFTYPE_TRUE fallback over Base's bodied default,
+  // narrowing Mid in Diamond / K2 restores Base's default body symmetrically.
+  TearDown();
+  SetUp();
+  const char* diamond_bodied_base =
+    "class C\n"
+    "trait Base[P: Any #any, Q: Any #any, A: Any #any]\n"
+    "  fun box f(): (U8 | String) => 0\n"
+    "  fun box f(): String iftype A <: U16 => \"\"\n"
+    "  fun box f(): U8 iftype Q <: P => 1\n"
+    "  fun box f(): U8 iftype P <: Q\n"
+    "trait Mid[Z: Any #any, Y: Z, A: Any #any] is Base[Y, Z, A]\n"
+    "trait Diamond1[Z: C #read, Y: Z, A: Any #any]\n"
+    "  is (Mid[Z, Y, A] & Base[Y, Z, A])\n"
+    "trait Diamond2[Z: C #read, Y: Z, A: Any #any]\n"
+    "  is (Base[Y, Z, A] & Mid[Z, Y, A])\n"
+    "class K1[Z: C #read, Y: Z, A: Any #any] is Base[Y, Z, A]\n"
+    "class K2[Z: C #read, Y: Z, A: Any #any] is Mid[Z, Y, A]\n"
+    "class K3[Z: C #read, Y: Z, A: Any #any] is Diamond1[Z, Y, A]\n"
+    "class K4[Z: C #read, Y: Z, A: Any #any] is Diamond2[Z, Y, A]\n";
+  DO(test_compile(diamond_bodied_base, "verify"));
+
+  // Combining a trait whose covered IFTYPE_TRUE fallback is narrower (U8) than
+  // child 0 ((U8 | String)) with a trait whose normal default is (U8 | String)
+  // merges against child 0 cleanly in both `is` orders.
+  TearDown();
+  SetUp();
+  const char* covered_merge_ok =
+    "class C\n"
+    "trait T1[P: Any #any, Q: Any #any]\n"
+    "  fun box f(): (U8 | String)\n"
+    "  fun box f(): U8 iftype Q <: P => 1\n"
+    "  fun box f(): U8 iftype P <: Q => 2\n"
+    "trait T2[Z: C #read, Y: Z]\n"
+    "  fun box f(): (U8 | String) => 0\n"
+    "  fun box f(): U8 iftype Z <: Y => 1\n"
+    "class KLR[Z: C #read, Y: Z] is (T1[Y, Z] & T2[Z, Y])\n"
+    "  fun box f(): U8 iftype Z <: Y => 3\n"
+    "class KRL[Z: C #read, Y: Z] is (T2[Z, Y] & T1[Y, Z])\n"
+    "  fun box f(): U8 iftype Z <: Y => 3\n";
+  DO(test_compile(covered_merge_ok, "verify"));
+
+  // Combining a trait whose covered fallback is U8 (child 0 (U8 | String))
+  // with a trait whose normal default is U8 clashes in PASS_TRAITS in both
+  // `is` orders rather than silently merging into the covered fallback.
+  for(const char* provides : {"(T1[Y, Z] & T2[Z, Y])", "(T2[Z, Y] & T1[Y, Z])"})
+  {
+    TearDown();
+    SetUp();
+    std::string covered_merge_clash = std::string(
+      "class C\n"
+      "trait T1[P: Any #any, Q: Any #any]\n"
+      "  fun box f(): (U8 | String)\n"
+      "  fun box f(): U8 iftype Q <: P => 1\n"
+      "  fun box f(): U8 iftype P <: Q => 2\n"
+      "trait T2[Z: C #read, Y: Z]\n"
+      "  fun box f(): U8 => 0\n"
+      "  fun box f(): U8 iftype Z <: Y => 1\n"
+      "class K[Z: C #read, Y: Z] is ") + provides + "\n";
+    SCOPED_TRACE(covered_merge_clash);
+    const char* clash_errs[] = {
+      "clashing definitions for method 'f' provided, local disambiguation "
+      "required",
+      NULL};
+    DO(test_expected_errors(covered_merge_clash.c_str(), "traits",
+      clash_errs));
+  }
+
+  // Combining a covered IFTYPE_TRUE fallback with an uncovered bodyless
+  // IFTYPE_TRUE fallback produces the same result in both `is` orders.
+  for(const char* provides :
+    {"(T1[Z, W, D] & T2[Z, W, D])", "(T2[Z, W, D] & T1[Z, W, D])"})
+  {
+    TearDown();
+    SetUp();
+    std::string covered_vs_uncovered = std::string(
+      "class C\n"
+      "trait T1[P: Any #any, Q: Any #any, D: Any #any]\n"
+      "  fun f[M: (P & Q)](): (U8 | String)\n"
+      "  fun f[M: (P & Q)](): U8 iftype P <: Q => 1\n"
+      "  fun f[M: (P & Q)](): String iftype M <: P => \"t1\"\n"
+      "trait T2[P: Any #any, Q: Any #any, D: Any #any]\n"
+      "  fun f[M: (P & Q)](): (U8 | String)\n"
+      "  fun f[M: (P & Q)](): U8 iftype P <: Q => 1\n"
+      "  fun f[M: (P & Q)](): String iftype D <: Any #any\n"
+      "class K[Z: C #read, W: C #read, D: Any #any] is ") + provides + "\n"
+      "  fun f[M: (Z & W)](): U8 iftype Z <: W => 2\n";
+    SCOPED_TRACE(covered_vs_uncovered);
+    DO(test_expected_errors(covered_vs_uncovered.c_str(), "verify",
+      unimpl_errs));
+  }
 }
 
 TEST_F(TraitsTest, LocalSpecializationShadowsInheritedUnderSharedTypeargs)

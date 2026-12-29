@@ -4774,19 +4774,20 @@ static void simplify_reified_methodgroup(ast_t* raw, ast_t* typeparams,
     // Check within-type shadowing against earlier unambiguously reachable
     // specializations (see "Pony compares `iftype` method specialization
     // guards for override matching and shadowing" in
-    // design/PONY_LANGUAGE_DESIGN.md). Skip on an identity-reified subtype
-    // without super constraint narrowing, except for an inherited
-    // AST_FLAG_COVERED_SHARED fallback, so declaration-level shadowing is
-    // reported in PASS_VERIFY rather than masked by a provides mismatch in
-    // PASS_EXPR.
+    // design/language/iftype-and-specializations.md). Skip on an
+    // identity-reified subtype without super constraint narrowing, except for
+    // an inherited AST_FLAG_COVERED_SHARED fallback, so declaration-level
+    // shadowing is reported in PASS_VERIFY rather than masked by a provides
+    // mismatch in PASS_EXPR.
     bool shadowed = false;
     bool shadow_indet = false;
-    subtype_temp_typeparam_enter();
 
-    if(!identity_sub || ast_checkflag(m, AST_FLAG_COVERED_SHARED) ||
-      super_tps_narrower(r_spec_tps, super_canonical_tps, opt))
+    if(out->spec_count > 0)
     {
-      if(out->spec_count > 0)
+      subtype_temp_typeparam_enter();
+
+      if(!identity_sub || ast_checkflag(m, AST_FLAG_COVERED_SHARED) ||
+        super_tps_narrower(r_spec_tps, super_canonical_tps, opt))
       {
         // The earlier specializations together can shadow this one. Their
         // guards are simplified copies, with no narrowings to strip.
@@ -4809,9 +4810,9 @@ static void simplify_reified_methodgroup(ast_t* raw, ast_t* typeparams,
         if((e == IFTYPE_TRUE) && !shadowed && !shadow_indet && (rechecks > 0))
           out->unshown_guard = true;
       }
-    }
 
-    subtype_temp_typeparam_leave();
+      subtype_temp_typeparam_leave();
+    }
 
     if(shadowed)
     {
@@ -9841,6 +9842,9 @@ static bool is_renamed_root(ast_t* bound, ast_t* constraint, renaming_t* r)
 // `[X: Get[Y]]`. A type parameter that is a bound itself, such as `Y` in
 // `[X: Y]` or `[X: (Y & S)]`, isn't one. `bound` is whether `type` is a bound.
 // `seen` has the type parameters whose bounds this has looked at.
+// case_collect_top_named / case_constraint_members_expand (type/guard.c) must
+// match which plain-bound parameters find_named excludes and add_goals expands;
+// diverging allows guard shadowing to correlate renamed parameters unsoundly.
 static void find_named(ast_t* type, bool bound, astlist_t** named,
   astlist_t** seen)
 {

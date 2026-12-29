@@ -5913,6 +5913,93 @@ TEST_F(SubTypeTest, RecursiveSharedTypeargSiblingNotUsedAcrossRenaming)
   TEST_ERRORS_1(top_constraint_outside_bad,
     "function body isn't the result type");
 
+  // Out-of-scope parameters M and Q2 share an unnamed plain-bound ancestor N
+  // (excluded by find_named / expanded by add_goals in is_assumption_instance);
+  // guard shadowing must not join M and Q2 through N.
+  TearDown();
+  SetUp();
+  const char* plain_bound_ancestor_bad =
+    "class C\n"
+    "interface val T[P: C #read, Q: C #read, A: C #read]\n"
+    "  fun next[K: C #read, L: C #read](): WSuper[K, L]\n"
+    "  fun g(): (U64 | String)\n"
+    "  fun g(): U64 iftype A <: P\n"
+    "  fun g(): String iftype A <: Q\n"
+    "interface val S[P: C #read, Q: C #read, A: C #read]\n"
+    "  fun next[K: C #read, L: C #read](): WSub[K, L]\n"
+    "  fun g(): (U64 | String)\n"
+    "  fun g(): U64 iftype A <: P\n"
+    "interface val WSuper[P: C #read, Q: C #read]\n"
+    "  fun f[M: P, Q2: Q, B: C #read](): T[M, Q2, B]\n"
+    "interface val WSub[P: C #read, Q: C #read]\n"
+    "  fun f[M: P, Q2: Q, B: C #read](): S[M, Q2, B]\n"
+    "interface val StartSuper\n"
+    "  fun go[N: C #read](): WSuper[N, N]\n"
+    "interface val StartSub\n"
+    "  fun go[N: C #read](): WSub[N, N]\n"
+    "primitive Use\n"
+    "  fun up(x: StartSub): StartSuper => x\n";
+  TEST_ERRORS_1(plain_bound_ancestor_bad,
+    "function body isn't the result type");
+
+  // Same soundness boundary when the unnamed plain-bound ancestors N and W are
+  // in type_assume_in_scope with an in-scope sibling X: (N & W).
+  TearDown();
+  SetUp();
+  const char* in_scope_plain_bound_ancestor_bad =
+    "class C\n"
+    "interface val T[P: C #read, Q: C #read, A: C #read]\n"
+    "  fun next[K: C #read, L: C #read](): WSuper[K, L]\n"
+    "  fun g(): (U64 | String)\n"
+    "  fun g(): U64 iftype A <: P\n"
+    "  fun g(): String iftype A <: Q\n"
+    "interface val S[P: C #read, Q: C #read, A: C #read]\n"
+    "  fun next[K: C #read, L: C #read](): WSub[K, L]\n"
+    "  fun g(): (U64 | String)\n"
+    "  fun g(): U64 iftype A <: P\n"
+    "interface val WSuper[P: C #read, Q: C #read]\n"
+    "  fun f[M: P, Q2: Q, B: C #read](): T[M, Q2, B]\n"
+    "interface val WSub[P: C #read, Q: C #read]\n"
+    "  fun f[M: P, Q2: Q, B: C #read](): S[M, Q2, B]\n"
+    "interface val StartSuper[N: C #read, W: C #read, X: (N & W)]\n"
+    "  fun go(): WSuper[N, W]\n"
+    "interface val StartSub[N: C #read, W: C #read, X: (N & W)]\n"
+    "  fun go(): WSub[N, W]\n"
+    "primitive Use\n"
+    "  fun up[N: C #read, W: C #read, X: (N & W)](x: StartSub[N, W, X])\n"
+    "    : StartSuper[N, W, X]\n"
+    "  =>\n"
+    "    x\n";
+  TEST_ERRORS_1(in_scope_plain_bound_ancestor_bad,
+    "function body isn't the result type");
+
+  // Same soundness boundary when the unnamed plain-bound ancestor is a member
+  // of an intersection constraint (C #read & R).
+  TearDown();
+  SetUp();
+  const char* isect_plain_bound_ancestor_bad =
+    "class C\n"
+    "interface val T[P: C #read, Q: C #read, R: Any #any, A: C #read]\n"
+    "  fun f[X: C #read, M: (C #read & R), N: (C #read & R), B: C #read]():\n"
+    "    (T[C val, C val, X, C val], T[M, N, Any box, B])\n"
+    "  fun g(): (U64 | String)\n"
+    "  fun g(): U64 iftype A <: P\n"
+    "  fun g(): String iftype A <: Q\n"
+    "class val K[P: C #read, Q: C #read, R: Any #any, A: C #read]\n"
+    "  fun f[X: C #read, M: (C #read & R), N: (C #read & R), B: C #read]():\n"
+    "    (K[C val, C val, X, C val], K[M, N, Any box, B])\n"
+    "  =>\n"
+    "    (K[C val, C val, X, C val], K[M, N, Any box, B])\n"
+    "  fun g(): (U64 | String) => U64(42)\n"
+    "  fun g(): U64 iftype A <: P => U64(1)\n"
+    "primitive Use\n"
+    "  fun up(k: K[C val, C val, C val, C val])\n"
+    "    : T[C val, C val, C val, C val]\n"
+    "  =>\n"
+    "    k\n";
+  TEST_ERRORS_1(isect_plain_bound_ancestor_bad,
+    "function body isn't the result type");
+
   // Nested structural subtyping where the sibling X: (Z & W) is directly named
   // in the top assumption pair (in subtype or supertype) compiles, including
   // multi-hop chains (X: Z, Y: (X & W)), in-scope multi-hop siblings, and
@@ -5975,6 +6062,10 @@ TEST_F(SubTypeTest, RecursiveSharedTypeargSiblingNotUsedAcrossRenaming)
     "  =>\n"
     "    k\n"
     "  fun up2[Z: C #read, W: C #read, X: Z, Y: (X & W), A: Any #any](\n"
+    "    k: KSimple[Z, A]): I[Z, W, A]\n"
+    "  =>\n"
+    "    k\n"
+    "  fun up2_rev[Z: C #read, W: C #read, Y: (X & W), X: Z, A: Any #any](\n"
     "    k: KSimple[Z, A]): I[Z, W, A]\n"
     "  =>\n"
     "    k\n"
@@ -6998,6 +7089,61 @@ TEST_F(SubTypeTest, LongRunWithoutAnAnswerLeavesNothingBehind)
   ASSERT_EQ(other[0], other[1]);
 }
 
+TEST_F(SubTypeTest, ShadowingRecheckOnTrueFallbackMarksUnshownGuard)
+{
+  // In K[U8].f, guard_simplify_copy on `Z <: (NoAnswerVal ref | NoAnswerVal
+  // box)` never inspects sibling X: (Z & W), so it never sees HasMVal and
+  // finishes with rechecks == 0. In guard_set_shadows_3val for the IFTYPE_TRUE
+  // fallback `P <: U8`, sibling X joins Z and W, so capability splitting tests
+  // Z = NoAnswerVal val against HasMVal val in case_combination_excluded and
+  // hits an unshown proof stop (rechecks > 0). Setting out->unshown_guard
+  // keeps the default mismatch against I.f(): U8 undecided rather than
+  // definite.
+  std::string src =
+    "class val Dog\n"
+    "class val Egg\n"
+    "interface HasMVal\n"
+    "  fun val m[M: Any val, X: (M & Egg val)](): (U8 | String)\n"
+    "  fun val m[M: Any val, X: (M & Egg val)](): U8 iftype M <: Dog val\n"
+    "class NoAnswerVal\n"
+    "  fun val m[M: Any val, X: (M & Egg val)](): (U8 | String) => 0\n"
+    "interface I\n"
+    "  fun box f[Z: NoAnswerVal #read,\n"
+    "    W: (NoAnswerVal #read &\n"
+    "      (HasMVal val | NoAnswerVal ref | NoAnswerVal box)),\n"
+    "    X: (Z & W)](): U8\n"
+    "class K[P: Any #any]\n"
+    "  fun box f[Z: NoAnswerVal #read,\n"
+    "    W: (NoAnswerVal #read &\n"
+    "      (HasMVal val | NoAnswerVal ref | NoAnswerVal box)),\n"
+    "    X: (Z & W)](): U8 => 0\n"
+    "  fun box f[Z: NoAnswerVal #read,\n"
+    "    W: (NoAnswerVal #read &\n"
+    "      (HasMVal val | NoAnswerVal ref | NoAnswerVal box)),\n"
+    "    X: (Z & W)](): U8\n"
+    "    iftype Z <: (NoAnswerVal ref | NoAnswerVal box) => 1\n"
+    "  fun box f[Z: NoAnswerVal #read,\n"
+    "    W: (NoAnswerVal #read &\n"
+    "      (HasMVal val | NoAnswerVal ref | NoAnswerVal box)),\n"
+    "    X: (Z & W)](): (U8 | String)\n"
+    "    iftype P <: U8 => \"\"\n"
+    "primitive Use\n"
+    "  fun up(k: K[U8] box): I box => k\n";
+
+  const char* errs[] = {"function body isn't the result type", NULL};
+  const char* frame0[] = {
+    "function return type: I box",
+    "function body type: K[U8 val] box^",
+    "String val is not a subtype of U8 val",
+    "not every element of (U8 val | String val) is a subtype of U8 val",
+    "method result (U8 val | String val) is not a subtype of U8 val",
+    "this method 'f' doesn't match the supertype's, and ponyc can't tell "
+    "whether the two are ever chosen for the same types",
+    NULL};
+  const char** frames[] = {frame0, NULL};
+  DO(test_expected_error_frames(src.c_str(), "expr", errs, frames));
+}
+
 TEST_F(SubTypeTest, LongRunFindsADefiniteNoAfterAPartWithoutAnAnswer)
 {
   // The result has no answer. Only the long run finds out that the parameter
@@ -7336,6 +7482,105 @@ TEST_F(SubTypeTest, WorkLimitStopsChecks)
   outer = subtype_limit_work(1000);
   ASSERT_TRUE(is_subtype(type_of("c"), type_of("i"), NULL, &opt));
   ASSERT_FALSE(subtype_unlimit_work(outer));
+}
+
+TEST_F(SubTypeTest, GuardShadowingWorkLimitStopsAndPreservesCompletedYes)
+{
+  const char* src =
+    "class C\n"
+    "interface I[Y: C #read, Z: C #read, A: C #read]\n"
+    "  fun f(): C box => C\n"
+    "  fun f(): C ref iftype A <: Y => C\n"
+    "  fun f(): C val iftype A <: Z => recover val C end\n"
+    "class K[Y: C #read, A: C #read]\n"
+    "  fun f(): C box => C\n"
+    "  fun f(): C ref iftype A <: Y => C\n"
+    "interface Test\n"
+    "  fun z[Z: C #read, Y: Z, A: C #read](k: K[Y, A] box, i: I[Y, Z, A] box)\n"
+    "class G[Z: C #read, Y: Z, A: C #read]\n"
+    "  fun m(): U8 => 0\n"
+    "  fun m(): U8 iftype A <: Y => 1\n"
+    "  fun m(): U8 iftype A <: Z => 2\n"
+    "class GOr[A: Any #any]\n"
+    "  fun m(): U8 => 0\n"
+    "  fun m(): U8 iftype A <: U8 => 1\n"
+    "  fun m(): U8 iftype A <: U16 => 2\n"
+    "  fun m(): U8 iftype A <: U8 or A <: U16 => 3\n";
+
+  TEST_COMPILE(src);
+
+  // Without a work limit, K[Y, A] box <: I[Y, Z, A] box succeeds via shared
+  // type-argument shadowing in simplify_reified_methodgroup.
+  ASSERT_TRUE(is_subtype(type_of("k"), type_of("i"), NULL, &opt));
+
+  // Under a tight work limit, guard shadowing stops and reports indeterminate.
+  subtype_work_limit_t lim = subtype_limit_work(1);
+  bool stopped = false;
+  ASSERT_FALSE(is_subtype_noting_guard(type_of("k"), type_of("i"), &stopped,
+    &opt));
+  ASSERT_TRUE(stopped);
+  ASSERT_TRUE(subtype_work_spent());
+  ASSERT_TRUE(subtype_unlimit_work(lim));
+
+  // Direct guard_set_shadows_3val with an already-spent work budget returns
+  // GUARD_REL_INDETERMINATE with a valid `which` index (< count) and
+  // `together == false`.
+  ast_t* g_def = lookup_type("G");
+  ASSERT_NE((void*)NULL, g_def);
+  ast_t* group = ast_get(g_def, stringtab(opt.strtab, "m"));
+  ASSERT_NE((void*)NULL, group);
+  ASSERT_EQ(TK_METHODGROUP, ast_id(group));
+  ast_t* spec1 = ast_childidx(group, 1);
+  ast_t* spec2 = ast_childidx(group, 2);
+  ast_t* e_guards[1] = {ast_childidx(spec1, 5)};
+  ast_t* e_owners[1] = {spec1};
+  ast_t* e_tps[1] = {ast_childidx(spec1, 2)};
+
+  lim = subtype_limit_work(1);
+  subtype_count_limited(NULL);
+  ASSERT_TRUE(subtype_work_spent());
+  size_t which = SIZE_MAX;
+  bool together = true;
+  guard_rel_t rel = guard_set_shadows_3val(e_guards, e_owners, e_tps, 1,
+    ast_childidx(spec2, 5), spec2, ast_childidx(spec2, 2), &which, &together,
+    &opt);
+  ASSERT_EQ(GUARD_REL_INDETERMINATE, rel);
+  ASSERT_EQ(0u, which);
+  ASSERT_FALSE(together);
+  ASSERT_TRUE(subtype_unlimit_work(lim));
+
+  // When the main loop proves all alternatives covered (GUARD_REL_YES) and the
+  // `together` refinement loop hits the work budget, guard_set_shadows_3val
+  // preserves GUARD_REL_YES and `together == true`.
+  ast_t* gor_def = lookup_type("GOr");
+  ASSERT_NE((void*)NULL, gor_def);
+  ast_t* gor_group = ast_get(gor_def, stringtab(opt.strtab, "m"));
+  ASSERT_NE((void*)NULL, gor_group);
+  ASSERT_EQ(TK_METHODGROUP, ast_id(gor_group));
+  ast_t* os1 = ast_childidx(gor_group, 1);
+  ast_t* os2 = ast_childidx(gor_group, 2);
+  ast_t* os3 = ast_childidx(gor_group, 3);
+  ast_t* o_guards[2] = {ast_childidx(os1, 5), ast_childidx(os2, 5)};
+  ast_t* o_owners[2] = {os1, os2};
+  ast_t* o_tps[2] = {ast_childidx(os1, 2), ast_childidx(os2, 2)};
+
+  size_t before = subtype_work_count();
+  lim = subtype_limit_work(10000);
+  rel = guard_set_shadows_3val(o_guards, o_owners, o_tps, 2,
+    ast_childidx(os3, 5), os3, ast_childidx(os3, 2), NULL, NULL, &opt);
+  size_t main_work = subtype_work_count() - before;
+  ASSERT_EQ(GUARD_REL_YES, rel);
+  ASSERT_FALSE(subtype_unlimit_work(lim));
+  ASSERT_GT(main_work, 0u);
+
+  together = false;
+  lim = subtype_limit_work(main_work + 1);
+  rel = guard_set_shadows_3val(o_guards, o_owners, o_tps, 2,
+    ast_childidx(os3, 5), os3, ast_childidx(os3, 2), NULL, &together, &opt);
+  ASSERT_TRUE(subtype_work_spent());
+  ASSERT_EQ(GUARD_REL_YES, rel);
+  ASSERT_TRUE(together);
+  ASSERT_TRUE(subtype_unlimit_work(lim));
 }
 
 TEST_F(SubTypeTest, WorkLimitDoesNotStopIsolatedChecks)

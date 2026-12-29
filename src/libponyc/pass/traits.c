@@ -2267,7 +2267,11 @@ static ast_t* group_merge_target(ast_t* existing_group, ast_t* incoming,
   {
     ast_t* true_spec = find_group_true_spec(existing_group, opt);
 
-    if(true_spec != NULL)
+    // A covered trailing IFTYPE_TRUE fallback stays only behind child 0, while
+    // child 0 remains the effective default. Only an uncovered IFTYPE_TRUE
+    // fallback stands in as the target for another trait's default.
+    if((true_spec != NULL) &&
+      !ast_checkflag(true_spec, AST_FLAG_COVERED_SHARED))
       return true_spec;
   }
 
@@ -3646,6 +3650,13 @@ static bool attach_body(ast_t* entity, ast_t* method, astlist_t** reported,
 
   ast_t* eff_ref = NULL;
   ast_t* eff_member = resolve_effective_source(entity, method, opt);
+
+  // An intermediate trait's overridden default had its checked body stripped
+  // by signature_only; fall back to the original written member instead.
+  if((eff_member != NULL) && (eff_member != member) &&
+    ast_checkflag(eff_member, AST_FLAG_OVERRIDDEN_DEFAULT))
+    eff_member = NULL;
+
   bool single_decl_gen = (eff_member != NULL) &&
     (ast_id(ast_childidx(entity, 1)) != TK_NONE);
   ast_t* reify_member = member;
@@ -4780,10 +4791,7 @@ static per_trait_status_t simplify_per_trait_member(ast_t* entity,
       // The earlier specializations together can shadow this one. This must
       // drop the same specializations as simplify_reified_methodgroup
       // (type/subtype.c) under guard_set_shadows_3val; dropping more makes
-      // provides checking report missing methods. A covered IFTYPE_TRUE
-      // specialization with a body (or propagated ambiguity) never replaces
-      // child 0, and stays as the trailing fallback behind child 0 (which gets
-      // AST_FLAG_OVERRIDDEN_DEFAULT).
+      // provides checking report missing methods.
       size_t size = out->spec_count * sizeof(ast_t*);
       ast_t** e_methods = (ast_t**)ponyint_pool_alloc_size(size);
       ast_t** e_guards = (ast_t**)ponyint_pool_alloc_size(size);
@@ -4886,17 +4894,12 @@ static per_trait_status_t simplify_per_trait_member(ast_t* entity,
         if(covered)
           ast_setflag(r_spec, AST_FLAG_COVERED_SHARED);
 
+        // Keep child 0's template body intact so a narrower subtype that later
+        // drops a bodyless covered fallback can restore it.
+        // AST_FLAG_OVERRIDDEN_DEFAULT exempts child 0 from body checks and
+        // strips its body on attach.
         if(out->unguarded.method != NULL)
-        {
           ast_setflag(out->unguarded.method, AST_FLAG_OVERRIDDEN_DEFAULT);
-          ast_t* d_body = ast_childidx(out->unguarded.method, 7);
-
-          if(ast_id(d_body) != TK_NONE)
-          {
-            remove_body_symbols(out->unguarded.method, d_body);
-            ast_replace(&d_body, ast_from(out->unguarded.method, TK_NONE));
-          }
-        }
 
         out->specs[out->spec_count].method = r_spec;
         out->specs[out->spec_count].member = m;
@@ -5693,30 +5696,35 @@ simplify_status_t traits_simplify_member_if_needed(ast_t* entity,
     pony_assert(set);
   }
 
-  // Merge overridden-default groups before other defaults so another trait's
-  // default merges against the trailing IFTYPE_TRUE specialization regardless
-  // of provides order.
-  for(size_t i = 0; ok && (i < prov_count); i++)
+  // Merge overridden-default groups before other defaults (uncovered trailing
+  // IFTYPE_TRUE fallbacks first, then covered fallbacks, then normal defaults)
+  // so merging produces the same result regardless of provides order.
+  for(int tier = 0; ok && (tier < 3); tier++)
   {
-    if((results[i].unguarded.method != NULL) &&
-      ast_checkflag(results[i].unguarded.method, AST_FLAG_OVERRIDDEN_DEFAULT))
+    for(size_t i = 0; ok && (i < prov_count); i++)
     {
-      if(!merge_per_trait_into_entity(entity, &results[i], opt) ||
-        (local_spec_undecided &&
-          !try_install_local_spec_match(entity, name, &local_spec, opt)))
-        ok = false;
-    }
-  }
+      ast_t* u = results[i].unguarded.method;
 
-  for(size_t i = 0; ok && (i < prov_count); i++)
-  {
-    if((results[i].unguarded.method != NULL) &&
-      !ast_checkflag(results[i].unguarded.method, AST_FLAG_OVERRIDDEN_DEFAULT))
-    {
-      if(!merge_per_trait_into_entity(entity, &results[i], opt) ||
-        (local_spec_undecided &&
-          !try_install_local_spec_match(entity, name, &local_spec, opt)))
-        ok = false;
+      if(u == NULL)
+        continue;
+
+      int r_tier = 2;
+
+      if(ast_checkflag(u, AST_FLAG_OVERRIDDEN_DEFAULT))
+      {
+        bool covered_true = (results[i].spec_count > 0) &&
+          ast_checkflag(results[i].specs[results[i].spec_count - 1].method,
+            AST_FLAG_COVERED_SHARED);
+        r_tier = covered_true ? 1 : 0;
+      }
+
+      if(r_tier == tier)
+      {
+        if(!merge_per_trait_into_entity(entity, &results[i], opt) ||
+          (local_spec_undecided &&
+            !try_install_local_spec_match(entity, name, &local_spec, opt)))
+          ok = false;
+      }
     }
   }
 
