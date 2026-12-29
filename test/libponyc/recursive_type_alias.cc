@@ -4019,7 +4019,7 @@ TEST_F(RecursiveTypeAliasTest, IgnoredAliasArgConstructableOrLinkedConstraint)
     "    f()\n",
 
     // Wrapped inner alias inside a compound arg exercises recursive
-    // find_same_alias_arg traversal.
+    // find_same_alias_args traversal.
     "type D[X: (Y | None), Y] is (Y | None)\n"
     "interface I[X: (Y | None), Y]\n"
     "  fun f(): I[D[(X | None), Y], Y]\n"
@@ -4027,6 +4027,75 @@ TEST_F(RecursiveTypeAliasTest, IgnoredAliasArgConstructableOrLinkedConstraint)
     "  fun f(): J\n"
     "primitive P\n"
     "  fun g(x: I[None, U8]): J => x\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n",
+
+    // Mutually linked unused parameters growing together (#9539).
+    "type D[X: Y, Y] is U8\n"
+    "interface I[X: Y, Y]\n"
+    "  fun f(): I[D[X, Y], D[X, Y]]\n"
+    "interface J\n"
+    "  fun f(): J\n"
+    "primitive P\n"
+    "  fun g(x: I[U8, U8]): J => x\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n",
+
+    // Mutually linked unused parameters alongside a used parameter (#9539).
+    "type D[X: Y, Y, Z] is (Z | None)\n"
+    "interface I[X: Y, Y, Z]\n"
+    "  fun f(): I[D[X, Y, Z], D[X, Y, Z], Z]\n"
+    "interface J\n"
+    "  fun f(): J\n"
+    "primitive P\n"
+    "  fun g(x: I[U8, U8, String]): J => x\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n",
+
+    // Recursive alias with mutually linked unused parameters in reach (#9539).
+    "type R[X: Y, Y] is (None | Array[R[X, Y]])\n"
+    "class Node[X: Y, Y]\n"
+    "  let next: (None | Node[R[X, Y], R[X, Y]]) = None\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    Node[None, (U8 | None)]\n",
+
+    // Heterogeneous inner instances in a linked pair peel together from one
+    // inner instance and keep constraints valid in lambda capture (#9539).
+    "type D[X: Y, Y] is U8\n"
+    "class Holder[A: B, B]\n"
+    "  fun make(): D[A, B] => 0\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let x = Holder[D[String, String], D[U8, U8]].make()\n"
+    "    let f = {() => x }\n"
+    "    f()\n",
+
+    // Only a later linked slot grows, so the linked-peel search must continue
+    // past an earlier linked slot that returns NULL (#9539).
+    "type D[X: Y, Y: Any val] is Any val\n"
+    "interface I[X: Y, Y: Any val]\n"
+    "  fun f(): I[X, D[X, Y]]\n"
+    "interface J\n"
+    "  fun f(): J\n"
+    "primitive P\n"
+    "  fun g(x: I[U8, U8]): J => x\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n",
+
+    // Linked pair before an unlinked constructable parameter on the same alias
+    // exercises unlinked-before-linked pass ordering (#9539).
+    "interface val Make\n"
+    "  new val create()\n"
+    "class val Impl\n"
+    "  new val create() => None\n"
+    "type D[X: Y, Y, W: Make val] is Impl\n"
+    "interface I[X: Y, Y, W: Make val]\n"
+    "  fun f(): I[D[X, Y, W], D[X, Y, W], D[X, Y, W]]\n"
+    "interface J\n"
+    "  fun f(): J\n"
+    "primitive P\n"
+    "  fun g(x: I[Impl, Impl, Impl]): J => x\n"
     "actor Main\n"
     "  new create(env: Env) => None\n"
   };

@@ -1598,11 +1598,19 @@ static bool unused_type_fits_constraint(ast_t* tp, bool linked,
   }
 }
 
-// Search `type` for an inner reference to `alias_def` whose `idx`-th argument
-// can replace `outer_args[idx]`. When `linked` is true, accept an inner
-// reference only if all sibling arguments match `outer_args`.
-static ast_t* find_same_alias_arg(ast_t* type, ast_t* alias_def, size_t idx,
-  ast_t* outer_args, bool linked)
+typedef enum peel_unused_mode_t
+{
+  PEEL_NONE = 0,
+  PEEL_UNLINKED,
+  PEEL_LINKED
+} peel_unused_mode_t;
+
+// Search `type` for an inner reference to `alias_def` whose TK_TYPEARGS has the
+// same arity as `outer_args`. When `peel_unused` is non-NULL, accept an inner
+// reference only if every slot with `peel_unused[i] != PEEL_LINKED` (or
+// `i >= count`) matches `outer_args`.
+static ast_t* find_same_alias_args(ast_t* type, ast_t* alias_def,
+  ast_t* outer_args, const uint8_t* peel_unused, size_t count)
 {
   if(type == NULL)
     return NULL;
@@ -1610,43 +1618,38 @@ static ast_t* find_same_alias_arg(ast_t* type, ast_t* alias_def, size_t idx,
   if((ast_id(type) == TK_TYPEALIASREF) && ((ast_t*)ast_data(type) == alias_def))
   {
     ast_t* inner_args = ast_childidx(type, 1);
-    ast_t* inner_arg = ast_childidx(inner_args, idx);
 
-    if(inner_arg != NULL)
+    if((inner_args != NULL) && (ast_id(inner_args) == TK_TYPEARGS))
     {
+      ast_t* ia = ast_child(inner_args);
+      ast_t* oa = ast_child(outer_args);
+      size_t j = 0;
       bool ok = true;
 
-      if(linked)
+      while((ia != NULL) && (oa != NULL))
       {
-        ast_t* ia = ast_child(inner_args);
-        ast_t* oa = ast_child(outer_args);
-        size_t j = 0;
-
-        while((ia != NULL) && (oa != NULL))
+        if((peel_unused != NULL) &&
+          ((j >= count) || (peel_unused[j] != PEEL_LINKED)) &&
+          !type_written_same(ia, oa))
         {
-          if((j != idx) && !type_written_same(ia, oa))
-          {
-            ok = false;
-            break;
-          }
-
-          ia = ast_sibling(ia);
-          oa = ast_sibling(oa);
-          j++;
+          ok = false;
+          break;
         }
 
-        if((ia != NULL) || (oa != NULL))
-          ok = false;
+        ia = ast_sibling(ia);
+        oa = ast_sibling(oa);
+        j++;
       }
 
-      if(ok)
-        return inner_arg;
+      if(ok && (ia == NULL) && (oa == NULL))
+        return inner_args;
     }
   }
 
   for(ast_t* c = ast_child(type); c != NULL; c = ast_sibling(c))
   {
-    ast_t* found = find_same_alias_arg(c, alias_def, idx, outer_args, linked);
+    ast_t* found = find_same_alias_args(c, alias_def, outer_args, peel_unused,
+      count);
 
     if(found != NULL)
       return found;
@@ -1814,7 +1817,6 @@ static void reify_ast_impl(ast_t** astp, ast_t* typeparams, ast_t* typeargs,
       }
     }
 
-    // 0: no peel, 1: peel unlinked, 2: peel linked.
     uint8_t* peel_unused = NULL;
     size_t idx = 0;
 
@@ -1852,10 +1854,11 @@ static void reify_ast_impl(ast_t** astp, ast_t* typeparams, ast_t* typeargs,
         {
           peel_unused = (uint8_t*)ponyint_pool_alloc_size(
             alias_growth->count * sizeof(uint8_t));
-          memset(peel_unused, 0, alias_growth->count * sizeof(uint8_t));
+          memset(peel_unused, PEEL_NONE,
+            alias_growth->count * sizeof(uint8_t));
         }
 
-        peel_unused[idx] = linked ? 2 : 1;
+        peel_unused[idx] = linked ? PEEL_LINKED : PEEL_UNLINKED;
       }
 
       reify_ast_impl(&child, typeparams, typeargs, arg_mode, arg_prechecks,
@@ -1866,19 +1869,72 @@ static void reify_ast_impl(ast_t** astp, ast_t* typeparams, ast_t* typeargs,
 
     if(peel_unused != NULL)
     {
+      bool has_linked = false;
       idx = 0;
 
       for(ast_t* arg = ast_child(ast); arg != NULL;
         arg = ast_sibling(arg), idx++)
       {
-        if((idx >= alias_growth->count) || (peel_unused[idx] == 0))
+        if(idx >= alias_growth->count)
+          break;
+
+        if(peel_unused[idx] == PEEL_LINKED)
+        {
+          has_linked = true;
+          continue;
+        }
+
+        if(peel_unused[idx] != PEEL_UNLINKED)
           continue;
 
-        bool linked = (peel_unused[idx] == 2);
-        ast_t* inner = find_same_alias_arg(arg, alias_def, idx, ast, linked);
+        ast_t* inner_args = find_same_alias_args(arg, alias_def, ast, NULL, 0);
 
-        if(inner != NULL)
-          replace_unused_alias_arg(&arg, inner);
+        if(inner_args != NULL)
+          replace_unused_alias_arg(&arg, ast_childidx(inner_args, idx));
+      }
+
+      if(has_linked)
+      {
+        ast_t* inner_args = NULL;
+        idx = 0;
+
+        for(ast_t* arg = ast_child(ast); arg != NULL;
+          arg = ast_sibling(arg), idx++)
+        {
+          if(idx >= alias_growth->count)
+            break;
+
+          if(peel_unused[idx] != PEEL_LINKED)
+            continue;
+
+          inner_args = find_same_alias_args(arg, alias_def, ast, peel_unused,
+            alias_growth->count);
+
+          if(inner_args != NULL)
+            break;
+        }
+
+        if(inner_args != NULL)
+        {
+          // Duplicate before replacing any slot, because `inner_args` is a
+          // descendant of an argument in `ast` that replacement will free.
+          ast_t* inner_copy = ast_dup(inner_args);
+          ast_t* oa = ast_child(ast);
+          ast_t* ia = ast_child(inner_copy);
+          idx = 0;
+
+          while((oa != NULL) && (ia != NULL))
+          {
+            if((idx < alias_growth->count) && (peel_unused[idx] == PEEL_LINKED))
+              replace_unused_alias_arg(&oa, ia);
+
+            oa = ast_sibling(oa);
+            ia = ast_sibling(ia);
+            idx++;
+          }
+
+          ast_free_unattached(inner_copy);
+        }
       }
 
       ponyint_pool_free_size(alias_growth->count * sizeof(uint8_t),
