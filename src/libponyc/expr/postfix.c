@@ -345,14 +345,15 @@ void report_no_context_type(pass_opt_t* opt, ast_t* id, ast_t* arg,
   errorframe_report(&frame, opt->check.errors);
 }
 
-// The Bool that `eq` returns, or NULL if a value can have an `eq` that returns
-// something else. A value of a union can have the method of any member. One of
-// an intersection has a single method, which follows every member's.
+// The Bool-valued result type that `eq` returns, or NULL if a value can have
+// an `eq` that returns something else. A value of a union can have the method
+// of any member. One of an intersection has a single method, which follows
+// every member's.
 static ast_t* eq_bool_result(deferred_reification_t* eq, pass_opt_t* opt)
 {
   ast_t* result = deferred_reify(eq, ast_childidx(eq->ast, 4), opt);
 
-  if(!is_bool(result))
+  if(!is_bool_value(result))
   {
     ast_free_unattached(result);
     result = NULL;

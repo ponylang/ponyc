@@ -154,8 +154,10 @@ ast_t* fold_as_held(ast_t* type, pass_opt_t* opt);
 
 /**
  * Whether a value of `type` is a Bool, whatever its capability is. That is also
- * true for a `(Bool | Bool box)`, and for a `this->Bool box`, the type of a
- * `Bool box` field in a `fun box`.
+ * true for a `(Bool | Bool box)`, a `this->Bool box` (the type of a `Bool box`
+ * field in a `fun box`), an intersection with a member for which this holds,
+ * or a type parameter whose constraint satisfies this (false for cyclic
+ * constraints).
  */
 bool is_bool_value(ast_t* type);
 
