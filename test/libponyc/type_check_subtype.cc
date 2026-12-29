@@ -8221,6 +8221,164 @@ TEST_F(SubTypeTest, TraitProvidedWithTypeArgumentsThatDifferInAUnionMember)
   DO(test_expected_errors(src, "verify", errs));
 }
 
+TEST_F(SubTypeTest, GuardsThatAddTypeParametersToABound)
+{
+  // The bounds here lead from one type parameter to the next. The check that
+  // compares them must end.
+  for(const char* cap : {"#send*", "#any*"})
+  {
+    for(const char* alias : {"Id[B!]!", "Id[B!]^", "Id[Id[B!]!]!"})
+    {
+      SCOPED_TRACE(std::string(cap) + " " + alias);
+      TearDown();
+      SetUp();
+      std::string f = std::string("  fun f[A: C ") + cap + ", B: A!, D: A]()";
+      std::string src = std::string("class C\n"
+        "type Id[X: Any #any*] is X\n"
+        "primitive P\n") +
+        f + " => None\n" +
+        f + " iftype D <: B => None\n" +
+        f + " iftype D <: " + alias + " and B <: C iso => None";
+
+      DO(test_compile(src.c_str(), "verify"));
+    }
+  }
+}
+
+TEST_F(SubTypeTest, ViewpointOfATypeParameterWithATupleAsItsBound)
+{
+  // `C` is the type argument, so `A: C` has a tuple as its bound.
+  static const struct
+  {
+    const char* c;
+    const char* sub;
+    const char* super;
+    bool ok;
+  } cases[] =
+  {
+    {"(T ref, U8)", "box->A", "box->C", true},
+    {"(T ref, U8)", "box->A", "(T box, U8)", true},
+    {"(T ref, U8)", "box->A", "(Any box, U8)", true},
+    {"(T ref, U8)", "box->A", "(T box, U8, U8)", false},
+    {"(T ref, U8)", "box->A", "(T box, U16)", false},
+    {"(T ref, U8)", "box->A", "(T ref, U8)", false},
+    {"(T ref, U8)", "box->A!", "box->C!", true},
+    {"(T ref, U8)", "ref->A", "(T ref, U8)", true},
+    {"(T ref, U8)", "val->A", "(T val, U8)", true},
+    {"(T ref, U8)", "iso->A", "(T tag, U8)", true},
+    {"(T ref, U8)", "this->A", "this->C", true},
+    {"(T ref, U8)", "this->A", "(T box, U8)", true},
+    {"(T ref, U8)", "this->A", "(T ref, U8)", false},
+    {"(T iso, U8)", "box->A", "(T tag, U8)", true},
+    {"(T iso, U8)", "box->A", "(T box, U8)", false},
+    {"(T trn, U8)", "box->A", "(T box, U8)", true},
+    {"((T ref, U8), U8)", "box->A", "((T box, U8), U8)", true},
+    {"Pair[T ref, U8]", "box->A", "(T box, U8)", true},
+    {"((T ref, U8) | (T val, U8))", "box->A", "(T box, U8)", true},
+    {"((T ref, U8) | (T val, U16))", "box->A", "(T box, U8)", false}
+  };
+
+  for(const auto& c : cases)
+  {
+    SCOPED_TRACE(std::string(c.c) + ": " + c.sub + " <: " + c.super);
+    TearDown();
+    SetUp();
+    std::string i = std::string("I[") + c.c + "]";
+    std::string k = std::string("K[") + c.c + "]";
+    std::string src = std::string("trait T\n"
+      "type Pair[X, Y] is (X, Y)\n"
+      "interface I[C: Any #any]\n"
+      "  fun f[A: C](x: ") + c.sub + ")\n"
+      "class K[C: Any #any]\n"
+      "  fun f[A: C](x: " + c.super + ") => None\n"
+      "primitive P\n"
+      "  fun g(k: " + k + "): " + i + " => k";
+
+    if(c.ok)
+    {
+      TEST_COMPILE(src.c_str());
+    } else {
+      TEST_ERRORS_1(src.c_str(), "function body isn't the result type");
+    }
+  }
+}
+
+TEST_F(SubTypeTest, ViewpointOfATypeParameterWithATupleAsItsBoundInAConstraint)
+{
+  // `J[super]` is a `J[sub]` only if `super` meets the constraint `sub`, which
+  // needs the exact capabilities.
+  static const struct
+  {
+    const char* c;
+    const char* sub;
+    const char* super;
+    bool ok;
+  } cases[] =
+  {
+    {"(T ref, U8)", "box->C", "box->A", true},
+    {"(T ref, U8)", "val->C", "val->A", true},
+    {"(T ref, U8)", "this->C", "this->A", true},
+    {"(T ref, U8)", "(T box, U8)", "box->A", true},
+    {"(T ref, U8)", "(T tag, U8)", "box->A", false},
+    {"(T ref, U8)", "(T val, U8)", "box->A", false},
+    {"(T ref, U8)", "box->A", "box->C", false},
+    {"(T iso, U8)", "box->C", "box->A", true},
+    {"(T trn, U8)", "box->C", "box->A", true},
+    {"((T ref, U8), U8)", "box->C", "box->A", true},
+    {"Pair[T ref, U8]", "box->C", "box->A", true},
+    {"(T ref | U8)", "box->C", "box->A", true},
+    {"(T ref | U8)", "(T tag | U8)", "box->A", false},
+    {"((T ref, U8) | None)", "box->C", "box->A", true},
+    {"((T ref, U8) | (T val, U8))", "box->C", "box->A", true}
+  };
+
+  for(const auto& c : cases)
+  {
+    SCOPED_TRACE(std::string(c.c) + ": " + c.sub + ", " + c.super);
+    TearDown();
+    SetUp();
+    std::string i = std::string("I[") + c.c + "]";
+    std::string k = std::string("K[") + c.c + "]";
+    std::string src = std::string("trait T\n"
+      "type Pair[X, Y] is (X, Y)\n"
+      "interface J[X: Any #any]\n"
+      "  fun g[Y: X]()\n"
+      "interface I[C: Any #any]\n"
+      "  fun f[A: C](x: J[") + c.sub + "])\n"
+      "class K[C: Any #any]\n"
+      "  fun f[A: C](x: J[" + c.super + "]) => None\n"
+      "primitive P\n"
+      "  fun g(k: " + k + "): " + i + " => k";
+
+    if(c.ok)
+    {
+      TEST_COMPILE(src.c_str());
+    } else {
+      TEST_ERRORS_1(src.c_str(), "function body isn't the result type");
+    }
+  }
+}
+
+TEST_F(SubTypeTest, ViewpointOfAUnionBoundInAConstraintNeedsKnownCaps)
+{
+  // With a capability set in the bound, the viewpoint can have a capability
+  // that the constraint doesn't allow.
+  TEST_COMPILE(
+    "trait T\n"
+    "class H[X: (T box | U8)]\n"
+    "primitive P\n"
+    "  fun f[A: (T ref | U8)](x: H[box->A] tag) => None");
+
+  TearDown();
+  SetUp();
+  TEST_ERRORS_1(
+    "trait T\n"
+    "class H[X: (T box | U8)]\n"
+    "primitive P\n"
+    "  fun f[A: (T #any | U8)](x: H[box->A] tag) => None",
+    "type argument is outside its constraint");
+}
+
 TEST_F(SubTypeTest, DefinitionsThatRuleOutASubtype)
 {
   const char* src =
