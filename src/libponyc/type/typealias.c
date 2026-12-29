@@ -680,6 +680,10 @@ bool type_same_tree_hooked(ast_t* a, ast_t* b, const type_tree_hook_t* hook)
   if((ast_id(a) == TK_ID) && (ast_name(a) != ast_name(b)))
     return false;
 
+  if(ast_checkflag(a, AST_FLAG_NOT_CONSTRUCTABLE) !=
+    ast_checkflag(b, AST_FLAG_NOT_CONSTRUCTABLE))
+    return false;
+
   // The same name can refer to different definitions in different packages.
   switch(ast_id(a))
   {

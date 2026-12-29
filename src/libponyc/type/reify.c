@@ -593,6 +593,59 @@ ast_t* reify_typeparamref_typearg(ast_t* ref, ast_t* typearg, pass_opt_t* opt)
   return result;
 }
 
+// Whether `type` is a type argument of an alias or a lambda type.
+static bool is_alias_typearg(ast_t* type)
+{
+  ast_t* parent = ast_parent(type);
+
+  if((parent == NULL) || (ast_id(parent) != TK_TYPEARGS))
+    return false;
+
+  ast_t* ref = ast_parent(parent);
+  return (ref != NULL) && ((ast_id(ref) == TK_TYPEALIASREF) ||
+    ((ast_id(ref) == TK_NOMINAL) && is_lambda_type_def((ast_t*)ast_data(ref))));
+}
+
+// Whether `type` is the constraint of a type parameter, or a member of an `&`
+// in it.
+static bool is_constraint_member(ast_t* type)
+{
+  ast_t* parent = ast_parent(type);
+
+  while((parent != NULL) && (ast_id(parent) == TK_ISECTTYPE))
+  {
+    type = parent;
+    parent = ast_parent(type);
+  }
+
+  return (parent != NULL) && (ast_id(parent) == TK_TYPEPARAM) &&
+    (ast_childidx(parent, 1) == type);
+}
+
+// Whether a type that has AST_FLAG_NOT_CONSTRUCTABLE keeps it in the place of
+// `type`. In other places, it would make two types different that are the same.
+static bool keeps_not_constructable(ast_t* type)
+{
+  return is_alias_typearg(type) || is_constraint_member(type);
+}
+
+// Whether the type that takes the place of `ref`, with the type argument
+// `typearg`, gets AST_FLAG_NOT_CONSTRUCTABLE.
+static bool gets_not_constructable(ast_t* ref, ast_t* typearg)
+{
+  ast_t* def = (ast_t*)ast_data(ref);
+
+  // This is part of the expansion of an alias, so the type argument was written
+  // for the alias.
+  if(is_alias_typeparam(def))
+    return ast_checkflag(typearg, AST_FLAG_NOT_CONSTRUCTABLE) &&
+      keeps_not_constructable(ref);
+
+  // With the flag, `ref` itself took the place of another type parameter.
+  return is_alias_typearg(ref) &&
+    (ast_checkflag(ref, AST_FLAG_NOT_CONSTRUCTABLE) || !is_constructable(def));
+}
+
 static void reify_typeparamref(pass_opt_t* opt, ast_t** astp, ast_t* typeparams,
   ast_t* typeargs, bool defer_arrow)
 {
@@ -616,8 +669,14 @@ static void reify_typeparamref(pass_opt_t* opt, ast_t** astp, ast_t* typeparams,
     typearg = reduced;
   }
 
+  bool not_constructable = gets_not_constructable(ast, typearg);
   ast_t* r_type = reify_typeparamref_typearg(ast, typearg, opt);
   ast_replace(astp, r_type);
+
+  if(not_constructable)
+    ast_setflag(*astp, AST_FLAG_NOT_CONSTRUCTABLE);
+  else
+    ast_clearflag(*astp, AST_FLAG_NOT_CONSTRUCTABLE);
 
   if((reduced != NULL) && (reduced != r_type))
     ast_free_unattached(reduced);
@@ -789,7 +848,9 @@ static bool unresolved_same(ast_t* a, ast_t* b)
 
 bool type_written_same(ast_t* a, ast_t* b)
 {
-  if(ast_id(a) != ast_id(b))
+  if((ast_id(a) != ast_id(b)) ||
+    (ast_checkflag(a, AST_FLAG_NOT_CONSTRUCTABLE) !=
+    ast_checkflag(b, AST_FLAG_NOT_CONSTRUCTABLE)))
     return false;
 
   switch(ast_id(a))
@@ -1158,14 +1219,21 @@ static void flatten_substituted(ast_t** astp, ast_t** before, size_t count)
   // through functions that don't know why, and they have to keep them too.
   bool keep = (ast_id(flat) == TK_ISECTTYPE) && typealias_keeping_isects();
 
+  // A union is never constructable, and that stays so when it gets one member.
+  bool one_of_union = false;
+
   if((ast_childcount(flat) == 1) && !keep)
   {
+    one_of_union = ast_id(flat) == TK_UNIONTYPE;
     ast_t* only = ast_dup(ast_child(flat));
     ast_free(flat);
     flat = only;
   }
 
   ast_replace(astp, flat);
+
+  if(one_of_union && keeps_not_constructable(*astp))
+    ast_setflag(*astp, AST_FLAG_NOT_CONSTRUCTABLE);
 }
 
 // Whether this reification replaces a type parameter reference in `ast`.
@@ -1326,8 +1394,13 @@ static void reify_ast_impl(ast_t** astp, ast_t* typeparams, ast_t* typeargs,
     {
       ast_t* renamed = rename ? typealias_unrename(ast) : NULL;
 
-      if(renamed != NULL)
-        ast_replace(astp, renamed);
+      if(renamed == NULL)
+        break;
+
+      ast_replace(astp, renamed);
+
+      if(!keeps_not_constructable(*astp))
+        ast_clearflag(*astp, AST_FLAG_NOT_CONSTRUCTABLE);
       break;
     }
 

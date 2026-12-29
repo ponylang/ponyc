@@ -3611,8 +3611,10 @@ TEST_F(JoinedSignatureTest, WhichResultTypeIsMoreSpecificInAnIftype)
 }
 
 // The type argument of an interface doesn't make a type parameter of a lambda
-// type in it constructable, and the one of an alias does. So it doesn't matter
-// if the members are one interface or two with the same text.
+// type in it constructable, also if the interface gives it to an alias. A
+// concrete type that the program writes as the type argument of an alias does.
+// So it doesn't matter if the members are one interface or two with the same
+// text.
 TEST_F(JoinedSignatureTest, LambdaResultTypesOfGenericInterfacesInAnIftype)
 {
   const std::string decls =
@@ -3621,26 +3623,327 @@ TEST_F(JoinedSignatureTest, LambdaResultTypesOfGenericInterfacesInAnIftype)
     "class val V\n"
     "  new val create() => None\n"
     "class val Box[X: Any #any]\n"
-    "interface val I[X: Any val]\n"
-    "  fun f(): Box[{[Z: X](Z)} val]\n"
-    "interface val J[X: Any val]\n"
-    "  fun f(): Box[{[Z: X](Z)} val]\n"
-    "primitive Q\n";
+    "  let n: U8 = 0\n"
+    "type Lambda[X: Any val] is {[Z: X](Z)} val\n"
+    "type Nested[X: Any val] is Lambda[X]\n"
+    "type Both[X: Any val] is {[Z: (X & Any val)](Z)} val\n"
+    "type Rec[X: Any val] is (None | {[Z: X](Z)} val | Box[Rec[X]])\n"
+    "type Id[X: Any val] is X\n"
+    "type Renamed[X: Any val] is {[Z: Id[X]](Z)} val\n"
+    "type RenamedBoth[X: Any val] is {[Z: (Id[X] & Any val)](Z)} val\n";
 
-  for(const char* receiver : {"(I[A] | I[V])", "(I[V] | I[A])",
-    "(I[A] | J[V])", "(J[V] | I[A])", "(I[A] | J[V] | I[V])",
-    "(J[V] | I[V] | I[A])", "(I[V] | I[A] | J[V])", "(I[A] & I[V])",
-    "(J[V] & I[A])"})
+  for(const char* type : {"{[Z: X](Z)} val", "Lambda[X]", "Nested[X]",
+    "Both[X]", "Rec[X]", "Lambda[(X | V)]", "Lambda[(X | U8)]",
+    "{(Lambda[X])} val", "Lambda[Id[X]]", "Renamed[X]",
+    "RenamedBoth[X]"})
   {
-    for(const char* constraint : {"Any val", "MakeVal val"})
+    std::string of_a = type;
+    of_a.replace(of_a.find('X'), 1, "A");
+
+    for(const char* receiver : {"(I[A] | I[V])", "(I[V] | I[A])",
+      "(I[A] | J[V])", "(J[V] | I[A])", "(I[A] | J[V] | I[V])",
+      "(J[V] | I[V] | I[A])", "(I[V] | I[A] | J[V])", "(I[A] & I[V])",
+      "(J[V] & I[A])"})
     {
-      DO(check(decls +
-        "  fun q[A: " + constraint + "](x: " + receiver + ") =>\n"
-        "    iftype A <: V then\n"
-        "      let y: Box[{[Z: A](Z)} val] = x.f()\n"
+      for(const char* constraint : {"Any val", "MakeVal val"})
+      {
+        DO(check(decls +
+          "interface val I[X: Any val]\n"
+          "  fun f(): Box[" + type + "]\n"
+          "interface val J[X: Any val]\n"
+          "  fun f(): Box[" + type + "]\n"
+          "primitive Q\n"
+          "  fun q[A: " + constraint + "](x: " + receiver + ") =>\n"
+          "    iftype A <: V then\n"
+          "      let y: Box[" + of_a + "] = x.f()\n"
+          "      x.f().n\n"
+          "    end\n", NULL));
+      }
+    }
+  }
+}
+
+static const char* const lambda_decls =
+  "interface val MakeVal\n"
+  "  new val create()\n"
+  "class val M\n"
+  "  new val create() => None\n"
+  "class val V\n"
+  "  new val create() => None\n"
+  "class val Box[X: Any #any]\n"
+  "  let n: U8 = 0\n"
+  "type Lambda[X: Any val, Y: Any val] is {[Z: X](Z, Y)} val\n";
+
+// An M takes the place of the X of T, but first the X of C does, which is
+// constructable in the first two. The `Lambda[X, Y]` is written in T, so only
+// the X of T counts.
+TEST_F(JoinedSignatureTest, LambdaResultTypeOfAnInheritedMethodInAnIftype)
+{
+  for(const char* c : {"class val C[X: MakeVal val, Y: Any val] is T[X, Y]\n",
+    "trait val C[X: MakeVal val, Y: Any val] is T[X, Y]\n",
+    "class val C[X: Any val, Y: Any val] is T[X, Y]\n"})
+  {
+    DO(check(std::string(lambda_decls) +
+      "trait val T[X: Any val, Y: Any val]\n"
+      "  fun f(): Box[Lambda[X, Y]] => Box[Lambda[X, Y]]\n" + c +
+      "interface val J[X: Any val, Y: Any val]\n"
+      "  fun f(): Box[Lambda[X, Y]]\n"
+      "  fun other()\n"
+      "primitive Q\n"
+      "  fun q[A: Any val](x: (C[M, A] | J[M, V])) =>\n"
+      "    iftype A <: V then\n"
+      "      x.f().n\n"
+      "    end\n", NULL));
+  }
+}
+
+// With V for X, the two lambda types of I have the same text. The type
+// parameter of one of them is constructable and the one of the other isn't. The
+// order of the members doesn't matter.
+TEST_F(JoinedSignatureTest, LambdaResultTypesWithTheSameTextInAnyOrder)
+{
+  const std::string written = "(Array[Lambda[V, Y]] val, U8)";
+  const std::string open = "(Array[Lambda[X, Y]] val, U16)";
+
+  for(const std::string& type : {"(" + written + " | " + open + ")",
+    "(" + open + " | " + written + ")"})
+  {
+    DO(check(std::string(lambda_decls) +
+      "interface val I[X: Any val, Y: Any val]\n"
+      "  fun f(): Box[(" + written + " | " + open + ")]\n"
+      "  fun one()\n"
+      "interface val J[X: Any val, Y: Any val]\n"
+      "  fun f(): Box[" + type + "]\n"
+      "  fun two()\n"
+      "primitive Q\n"
+      "  fun q[A: Any val](x: (I[V, A] | J[V, V])) =>\n"
+      "    iftype A <: V then\n"
+      "      x.f().n\n"
+      "    end\n", NULL));
+  }
+}
+
+// With V for X, two members of the union have the same text. A match has to
+// keep them apart if they are different types.
+TEST_F(JoinedSignatureTest, MatchOnLambdaTypesWithTheSameText)
+{
+  const char* pairs[][2] =
+  {
+    {"(Box[Lambda[X, U8]], U8)", "(Box[Lambda[V, U8]], U8)"},
+    {"(Box[(Lambda[X, U8] | U8)], U8)", "(Box[(Lambda[V, U8] | U8)], U8)"},
+
+    // Id only renames X, so these two are the same type.
+    {"(Box[Id[X]], U8)", "(Box[V], U8)"}
+  };
+  const char* patterns[] = {"Box[Lambda[V, U8]]", "Box[(Lambda[V, U8] | U8)]",
+    "Box[V]"};
+
+  for(size_t i = 0; i < 3; i++)
+  {
+    for(int order = 0; order < 2; order++)
+    {
+      DO(check(std::string(lambda_decls) +
+        "type Id[X: Any val] is X\n"
+        "interface val I[X: Any val]\n"
+        "  fun f(): (" + pairs[i][order] + " | " + pairs[i][1 - order] +
+        " | None)\n"
+        "primitive Q\n"
+        "  fun q(x: I[V]) =>\n"
+        "    match x.f()\n"
+        "    | (let a: " + patterns[i] + ", let b: U8) => None\n"
         "    end\n", NULL));
     }
   }
+}
+
+// I and J have the same two members, in a different order. Both members have to
+// stay: if one of them were left out as a repeat of the other, the order would
+// decide which one.
+TEST_F(JoinedSignatureTest, MembersWithTheSameTextInAnyOrder)
+{
+  const char* types[][2] =
+  {
+    {"(Lambda[X, Y] | Lambda[V, Y])", "(Lambda[V, Y] | Lambda[X, Y])"},
+    {"(Lambda[X, Y] & Lambda[V, Y])", "(Lambda[V, Y] & Lambda[X, Y])"},
+    {"(Id[Lambda[X, Y]] | Lambda[V, Y])", "(Lambda[V, Y] | Id[Lambda[X, Y]])"},
+    {"Or[Lambda[X, Y], Lambda[V, Y]]", "Or[Lambda[V, Y], Lambda[X, Y]]"}
+  };
+
+  for(const auto& pair : types)
+  {
+    DO(check(std::string(lambda_decls) +
+      "type Id[X: Any val] is X\n"
+      "type Or[R: Any val, T: Any val] is (R | T)\n"
+      "interface val I[X: Any val, Y: Any val]\n"
+      "  fun f(): Box[" + pair[0] + "]\n"
+      "  fun one()\n"
+      "interface val J[X: Any val, Y: Any val]\n"
+      "  fun f(): Box[" + pair[1] + "]\n"
+      "  fun two()\n"
+      "primitive Q\n"
+      "  fun q[A: Any val](x: (I[V, A] | J[V, V])) =>\n"
+      "    iftype A <: V then\n"
+      "      x.f().n\n"
+      "    end\n", NULL));
+  }
+}
+
+// Only the type parameter of J's lambda type is constructable, so the call
+// gives both types, and a union has no fields. A union in the type argument of
+// the alias isn't constructable, also when it becomes one type.
+TEST_F(JoinedSignatureTest, LambdaResultTypesOfAnInterfaceAndAWrittenOne)
+{
+  std::string src = std::string(lambda_decls) +
+    "type Id[X: Any val] is X\n"
+    "interface val I[X: Any val, Y: Any val]\n"
+    "  fun f(): Box[$I]\n"
+    "interface val J\n"
+    "  fun f(): Box[$T]\n"
+    "primitive Q\n"
+    "  fun q[A: Any val](x: (I[V, A] | J)) =>\n"
+    "    iftype A <: V then\n"
+    "      x.f().n\n"
+    "    end\n";
+
+  for(const char* type : {"Lambda[V, V]", "Lambda[Id[V], Id[V]]",
+    "{[Z: V](Z, V)} val"})
+  {
+    for(const char* generic : {"Lambda[X, Y]", "Lambda[(X | V), Y]"})
+    {
+      std::string one = src;
+      one.replace(one.find("$I"), 2, generic);
+      one.replace(one.find("$T"), 2, type);
+      DO(check(one, "can't lookup field n in"));
+    }
+  }
+
+  // A union can't have a struct in it.
+  DO(check(std::string(lambda_decls) +
+    "struct S[X: Any #any]\n"
+    "interface val I[X: Any val]\n"
+    "  fun f(): S[Lambda[X, U8]] tag\n"
+    "primitive Q\n"
+    "  fun q(x: I[V], y: S[Lambda[V, U8]] tag, b: Bool) =>\n"
+    "    let z = if b then x.f() else y end\n",
+    "a struct can't be a member of a union type"));
+}
+
+// A union isn't constructable, and that stays so when an M for the X makes it
+// one type. So all of these lambda types agree.
+TEST_F(JoinedSignatureTest, LambdaResultTypesWithAUnionInTheAlias)
+{
+  for(const char* type : {"Lambda[(X | M), Y]", "Lambda[(M | X), Y]",
+    "Lambda[(Id[X] | M), Y]", "OrM[X, Y]", "{[Z: (X | M)](Z, Y)} val"})
+  {
+    DO(check(std::string(lambda_decls) +
+      "type Id[X: Any val] is X\n"
+      "type OrM[X: Any val, Y: Any val] is {[Z: (X | M)](Z, Y)} val\n"
+      "interface val I[X: Any val, Y: Any val]\n"
+      "  fun f(): Box[" + type + "]\n"
+      "  fun one()\n"
+      "interface val J[X: Any val, Y: Any val]\n"
+      "  fun f(): Box[Lambda[X, Y]]\n"
+      "  fun two()\n"
+      "primitive Q\n"
+      "  fun q[A: Any val](x: (I[M, A] | J[M, V])) =>\n"
+      "    iftype A <: V then\n"
+      "      x.f().n\n"
+      "    end\n", NULL));
+  }
+}
+
+// The two arguments give B two different types. A written type argument accepts
+// both.
+TEST_F(JoinedSignatureTest, InferredTypeArgumentFromTwoLambdaTypes)
+{
+  for(const char* args : {"(x.f(), y)", "(y, x.f())"})
+  {
+    std::string src = std::string(lambda_decls) +
+      "interface val I[X: Any val]\n"
+      "  fun f(): Box[Lambda[X, U8]]\n"
+      "primitive Q\n"
+      "  fun two[B: Any val](a: Box[B], b: Box[B]) => None\n"
+      "  fun q(x: I[V], y: Box[Lambda[V, U8]]) =>\n"
+      "    two";
+    DO(check(src + args + "\n",
+      "the arguments give conflicting types for type parameter 'B'"));
+    DO(check(src + "[Lambda[V, U8]]" + args + "\n", NULL));
+  }
+}
+
+// The lambda types of `one` and `two` agree, and the one of `three` doesn't
+// agree with them. So the `if` has two types in each order, and one that
+// accepts all three can be written.
+TEST_F(JoinedSignatureTest, ThreeLambdaTypesInAnyOrder)
+{
+  std::string values[] = {"g.one()", "g.two()", "g.three()"};
+
+  do
+  {
+    std::string src = std::string(lambda_decls) +
+      "type Alias[X: Any val, Y: Any val] is Lambda[X, Y]\n"
+      "interface val G[X: Any val]\n"
+      "  fun one(): Box[Lambda[X, U8]]\n"
+      "  fun two(): Box[Alias[X, U8]]\n"
+      "  fun three(): Box[Lambda[V, U8]]\n"
+      "primitive Q\n"
+      "  fun q(g: G[V], n: U8) =>\n"
+      "    let y$T = if n == 0 then " + values[0] + " elseif n == 1 then " +
+      values[1] + " else " + values[2] + " end\n"
+      "    y.n\n";
+    std::string declared = src;
+    src.replace(src.find("$T"), 2, "");
+    declared.replace(declared.find("$T"), 2, ": Box[Lambda[V, U8]]");
+    DO(check(src, "can't lookup field n in"));
+    DO(check(declared, NULL));
+  } while(std::next_permutation(std::begin(values), std::end(values)));
+}
+
+// The type arguments of Swaps change places at each level. So a lambda type in
+// the result of I has the M that I writes, and none in the result of J does.
+TEST_F(JoinedSignatureTest, LambdaResultTypesOfARecursiveAliasThatSwaps)
+{
+  for(const char* receiver : {"(I[M, A] | J[M, V])", "(J[M, V] | I[M, A])"})
+  {
+    DO(check(std::string(lambda_decls) +
+      "type Swaps[X: Any val, W: Any val, Y: Any val] is\n"
+      "  (None | {[Z: X](Z, Y)} val | Array[Swaps[W, X, Y]] val)\n"
+      "interface val I[X: Any val, Y: Any val]\n"
+      "  fun f(): Box[Swaps[X, M, Y]]\n"
+      "  fun one()\n"
+      "interface val J[X: Any val, Y: Any val]\n"
+      "  fun f(): Box[Swaps[X, X, Y]]\n"
+      "  fun two()\n"
+      "primitive Q\n"
+      "  fun q[A: Any val](x: " + receiver + ") =>\n"
+      "    iftype A <: V then\n"
+      "      x.f().n\n"
+      "    end\n", "can't lookup field n in"));
+  }
+}
+
+// The V in the type of `s.get()` took the place of the X of Source, which isn't
+// constructable. The call of `infer` gives it to B, and then to the X of J.
+// Those are constructable, so the lambda type of J is a `Lambda[V, U8]`.
+TEST_F(JoinedSignatureTest, InferredTypeArgumentOfALambdaTypeInAnIftype)
+{
+  DO(check(std::string(lambda_decls) +
+    "class val Two[X: Any #any, Y: Any #any]\n"
+    "  let n: U8 = 0\n"
+    "type Boxed[X: Any val] is Box[X]\n"
+    "interface val Source[X: Any val]\n"
+    "  fun get(): Boxed[X]\n"
+    "interface val J[X: MakeVal val]\n"
+    "  fun f(): Two[X, Lambda[X, U8]]\n"
+    "interface val K[X: MakeVal val]\n"
+    "  fun f(): Two[X, {[Z: V](Z, U8)} val]\n"
+    "primitive Q\n"
+    "  fun infer[B: MakeVal val](x: Box[B]): J[B] ? => error\n"
+    "  fun q[A: MakeVal val](s: Source[V], k: K[A], b: Bool) ? =>\n"
+    "    iftype A <: V then\n"
+    "      let x = if b then infer(s.get())? else k end\n"
+    "      x.f().n\n"
+    "    end\n", NULL));
 }
 
 // L and M have the same text. If a type is more specific than one of two types

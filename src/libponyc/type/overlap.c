@@ -1892,6 +1892,10 @@ static int cmp_impl(overlap_keys_t* keys, ast_t* a, ast_t* b)
 
   int c = cmp_size(ast_id(a), ast_id(b));
 
+  if(c == 0)
+    c = cmp_size(ast_checkflag(a, AST_FLAG_NOT_CONSTRUCTABLE),
+      ast_checkflag(b, AST_FLAG_NOT_CONSTRUCTABLE));
+
   if(c != 0)
     return c;
 

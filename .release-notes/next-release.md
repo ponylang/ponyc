@@ -22309,7 +22309,19 @@ Now the union keeps both types, and the order doesn't matter. You can't read a f
 - Only one of them needs a concrete type argument, like `{[Z: String](Z)} val`, which needs one, and `{[Z: A](Z)} val` with an `A: Any val`, which doesn't.
 - A call can infer a type argument from a parameter of only one of them. That's so if the type of the parameter in the other one is a type alias like `type Same[X] is X`.
 
-This goes for the values of an `if` or a `match`, the elements of an array literal, unions that you write, and the results of a call on a union. Two structs that only differ in this way can't be in a union, so an `if` that gives one or the other is an error now.
+This goes for the values of an `if` or a `match`, the elements of an array literal, unions that you write, and the results of a call on a union. Two structs that only differ in this way can't be in a union, so an `if` that gives one or the other is an error now. A call that would infer one type argument from both types is an error too, so write out the type argument.
+
+With a type alias, whether the lambda type needs a concrete type argument depends on the type argument that you write for the alias. If that's a type parameter, a type argument that takes its place later doesn't change it. Here, the lambda type of `Written` counts as one that needs a concrete type argument. The one of `Generic` doesn't, and neither does the one of a `Generic[String]`. So `ponyc` keeps the results of the two `handler` methods apart:
+
+```pony
+type Lambda[X: Any val] is {[Z: X](Z)} val
+
+interface val Written
+  fun handler(): Holder[Lambda[String]]
+
+interface val Generic[X: Any val]
+  fun handler(): Holder[Lambda[X]]
+```
 
 ## Reject a capability on a type parameter when ponyc can't tell what its constraint allows
 

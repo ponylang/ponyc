@@ -11623,7 +11623,8 @@ static bool written_as_union(ast_t* type)
 static bool constructable(ast_t* type, followed_alias_t* in,
   constructable_search_t* search)
 {
-  if((type == NULL) || written_as_union(type))
+  if((type == NULL) || written_as_union(type) ||
+    ast_checkflag(type, AST_FLAG_NOT_CONSTRUCTABLE))
     return false;
 
   switch(ast_id(type))
