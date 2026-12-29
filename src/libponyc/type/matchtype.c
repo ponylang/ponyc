@@ -3849,8 +3849,8 @@ static matchtype_t is_tuple_match_tuple(ast_t* operand, ast_t* pattern,
   return ok;
 }
 
-// Capabilities of a fully instantiated leaf type, after resolving `!` and
-// stripping `^`. Returns false if they can't be listed.
+// Capabilities that a leaf type can have, after resolving `!` and stripping
+// `^`. Returns false if they can't be listed.
 static bool leaf_caps(ast_t* type, token_id* caps, int* count, pass_opt_t* opt)
 {
   token_id ephs[CAP_SPLIT_MAX];
@@ -3865,6 +3865,67 @@ static bool leaf_caps(ast_t* type, token_id* caps, int* count, pass_opt_t* opt)
   return true;
 }
 
+// The type parameters that has_one_type_bound is in the constraints of.
+typedef struct bound_walk_t
+{
+  ast_t* def;
+  struct bound_walk_t* prev;
+} bound_walk_t;
+
+// Whether a type parameter in the constraint `bound` makes it allow only one
+// concrete type. In a branch with `T <: U`, T has the capability of U, because
+// a type argument needs the same capability as its constraint. So T is only one
+// type if U is. A class says less: (C ref | C val) meets `T <: C #read`.
+static bool has_one_type_bound(ast_t* bound, bound_walk_t* prev)
+{
+  switch(ast_id(bound))
+  {
+    case TK_ISECTTYPE:
+      for(ast_t* child = ast_child(bound); child != NULL;
+        child = ast_sibling(child))
+      {
+        if(has_one_type_bound(child, prev))
+          return true;
+      }
+
+      return false;
+
+    case TK_TYPEALIASREF:
+    {
+      ast_t* unfolded = typealias_unfold(bound);
+
+      if(unfolded == NULL)
+        return false;
+
+      bool ok = has_one_type_bound(unfolded, prev);
+      ast_free_unattached(unfolded);
+      return ok;
+    }
+
+    case TK_TYPEPARAMREF:
+    {
+      if(is_one_type(bound))
+        return true;
+
+      ast_t* def = (ast_t*)ast_data(bound);
+
+      for(bound_walk_t* w = prev; w != NULL; w = w->prev)
+      {
+        if(w->def == def)
+          return false;
+      }
+
+      bound_walk_t walk = {def, prev};
+      return has_one_type_bound(ast_childidx(def, 1), &walk);
+    }
+
+    default:
+      return false;
+  }
+}
+
+// The first type parameter in `type` that can have more than one capability,
+// but can only be one concrete type, or NULL.
 static ast_t* find_cap_set_typeparam(ast_t* type)
 {
   switch(ast_id(type))
@@ -3880,7 +3941,7 @@ static ast_t* find_cap_set_typeparam(ast_t* type)
         case TK_CAP_ANY:
         case TK_CAP_SEND_STAR:
         case TK_CAP_ANY_STAR:
-          return type;
+          return has_one_type_bound(type, NULL) ? type : NULL;
 
         default:
           return NULL;
@@ -3906,7 +3967,9 @@ static ast_t* find_cap_set_typeparam(ast_t* type)
   return NULL;
 }
 
-// `pair` is the two-element tuple type (a, b).
+// `pair` is the two-element tuple type (a, b). A type parameter that can be a
+// union can have a different capability in each: with a (C ref | C val) for T,
+// one value of T can be a C ref and another one a C val.
 static bool pair_alias_compat(ast_t* pair, pass_opt_t* opt)
 {
   ast_t* typeparam = find_cap_set_typeparam(pair);

@@ -463,8 +463,23 @@ TEST_F(MatchFallthroughTest, OperandAlternativesSeparateCases)
 
 TEST_F(MatchFallthroughTest, TypeParamViewpointIsCheckedPerInstantiation)
 {
-  // box->T is tag, val or tag when T is iso, val or tag, each of which can
-  // alias T.
+  // box->T is tag, val or tag when T is C iso, C val or C tag. Each of those
+  // can alias T.
+  std::string src = with_prelude(
+    "primitive P\n"
+    "  fun f[T: C #send](t: T) =>\n"
+    "    match consume t\n"
+    "    | let a: box->T if Steal(a) => None\n"
+    "    | let b: T => None\n"
+    "    end");
+
+  TEST_COMPILE(src.c_str());
+}
+
+TEST_F(MatchFallthroughTest, TypeParamThatCanBeUnionHasDifferentCapsInTwoCases)
+{
+  // T can be (C iso | C val). The first case can bind a C val then, and the
+  // second one the same object as a C iso.
   std::string src = with_prelude(
     "primitive P\n"
     "  fun f[T: Any #send](t: T) =>\n"
@@ -473,7 +488,9 @@ TEST_F(MatchFallthroughTest, TypeParamViewpointIsCheckedPerInstantiation)
     "    | let b: T => None\n"
     "    end");
 
-  TEST_COMPILE(src.c_str());
+  TEST_ERRORS_1(src.c_str(),
+    "this case can bind the match operand as T #send, but an earlier case can "
+    "expose it as box->T #send and fall through");
 }
 
 TEST_F(MatchFallthroughTest, UnionCaptureMembersComparedPerRuntimeType)
@@ -2825,12 +2842,24 @@ TEST_F(MatchFallthroughTest, OnlyLaterElementOfWholeTuplesConflicts)
     "let b: TS").c_str(), conflict);
 }
 
-// Both uses of A have the same type argument. The comparison of the whole types
-// finds no conflict, and that must decide it: the Z val member conflicts with
-// the T ref member.
+// A can only be one type, a Z val or a Z ref, because Z has a constructor. The
+// comparison of the whole types finds no conflict, and that must decide it: the
+// Z val member conflicts with the T ref member.
 TEST_F(MatchFallthroughTest, TypeParamInBothCasesIsComparedWhole)
 {
-  TEST_COMPILE(members_match("[A: (Z val | T ref)](x: Z iso)", "let a: A",
+  TEST_COMPILE(members_match("[A: (Z #any & (Z val | T ref))](x: Z iso)",
+    "let a: A", "let b: A").c_str());
+}
+
+// A can be a (Z val | Z ref), but no Z is an X.
+TEST_F(MatchFallthroughTest, TypeParamThatCanBeUnionInBothCases)
+{
+  TEST_ERRORS_1(members_match("[A: (Z val | T ref)](x: Z iso)", "let a: A",
+    "let b: A").c_str(), conflict);
+
+  TearDown();
+  SetUp();
+  TEST_COMPILE(members_match("[A: (Z val | X ref)](x: Z iso)", "let a: A",
     "let b: A").c_str());
 }
 
