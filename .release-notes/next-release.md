@@ -1,3 +1,33 @@
+## Simplify invariant `this->` viewpoints
+
+`ponyc` now simplifies invariant `this->` viewpoints whenever every capability `this` can take in the originating `fun box` method produces the same adapted type. That simplification covers `this->T` for type parameters constrained to `val`, `tag`, or `#share` (or narrowed to an invariant capability by `iftype`), `this->C iso!` where non-ephemeral `iso!` resolves to `tag`, nested viewpoints such as `val->(this->C ref)`, and `this->` viewpoints that are invariant over `{val, box}` in `primitive` `fun box` method bodies. `ponyc` also removes redundant nested `this->` viewpoints such as `this->(this->C ref)` (simplifying to `this->C ref`) and `this->(val->T)` (simplifying to `val->T`).
+
+Previously, `ponyc` left those `this->` viewpoints unsimplified. Object literals and lambdas using those types produced different runtime types for `ref` and `val` callers, so non-capturing lambdas and anonymous primitives compared `false` under `is` across `ref` and `val` receivers. When inferring a lambda signature from a single-method interface, `ponyc` also left those `this->` viewpoints in the inferred signature, so the lambda required a `fun box` receiver instead of allowing `fun tag` or `fun val`.
+
+## Reject `primitive` `fun box` intersection types whose members differ for `this = ref`
+
+`ponyc` now checks intersection types containing `this->` viewpoints inside `primitive` `fun box` methods for all three capabilities `ref`, `val`, and `box`, matching `class` `fun box` methods. Previously, `ponyc` checked those intersection types only for `val` and `box`, accepting mixed `this->` intersections such as `(this->A ref & this->B box)` whose members have different capabilities when `this` is `ref`.
+
+Before (now rejected):
+
+```pony
+trait A
+trait B
+
+primitive P
+  fun box check(x: (this->A ref & this->B box)): B box => x
+```
+
+After (use matching capabilities across the intersection members, or explicit `val`):
+
+```pony
+trait A
+trait B
+
+primitive P
+  fun box check(x: (this->A ref & this->B ref)): B box => x
+```
+
 ## Fix capability recovery and capability checks for viewpoint-adapted and intersection types
 
 `ponyc` now evaluates linked capabilities across both sides of a viewpoint together instead of combining impossible pairs when `this` or related type parameters appear on both sides. It also omits `ref` for `this` inside primitive methods, where `this` is never `ref`, and recovers intersections containing viewpoints under the same rules as bare viewpoints.
