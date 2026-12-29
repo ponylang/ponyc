@@ -33,7 +33,8 @@ bool typeparam_bound_allows_any_type(ast_t* bound);
 ast_t* typeparam_nominal_def(ast_t* type);
 
 // Whether a type argument for the type parameter `def` could be a `member`,
-// a member of a union in its constraint. False only when no type argument can,
+// a member of a union in its constraint, or such a member with one capability of
+// the set that it has. False only when no type argument can,
 // because an iftype or a guard narrowed `def`, or because of the rest of the
 // constraint.
 bool typeparam_can_be(ast_t* def, ast_t* member, pass_opt_t* opt);

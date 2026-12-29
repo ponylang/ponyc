@@ -3093,10 +3093,39 @@ typedef enum member_call_t
   MEMBER_CALL_REJECTED
 } member_call_t;
 
+// Whether a method that needs a `cap` accepts a receiver of the type `type`
+// with each capability of `type` that a type argument for `param` can have.
+static bool capabilities_may_call(pass_opt_t* opt, ast_t* ast, ast_t* lhs,
+  ast_t* type, ast_t* param, token_id cap, ast_t* positional)
+{
+  cap_member_t caps[CAP_MEMBERS_MAX];
+  int count = cap_members(type_cap(type), type_eph(type), caps);
+  bool any = false;
+  bool ok = true;
+
+  for(int i = 0; ok && (i < count); i++)
+  {
+    ast_t* one = ast_dup(type);
+    type_set_start_cap(one, caps[i].cap);
+    type_set_eph(one, caps[i].eph);
+
+    if(typeparam_can_be(param, one, opt))
+    {
+      any = true;
+      ok = receiver_type_may_call(opt, ast, lhs, one, cap,
+        receiver_can_recover(opt, lhs, one, positional));
+    }
+
+    ast_free_unattached(one);
+  }
+
+  return any && ok;
+}
+
 // Whether the method that `type`, a type without members, has accepts a
-// receiver of that type.
+// receiver of that type. `param` is as in members_accept_receiver.
 static member_call_t type_accepts_receiver(pass_opt_t* opt, ast_t* ast,
-  ast_t* lhs, ast_t* type, ast_t* positional)
+  ast_t* lhs, ast_t* type, ast_t* param, ast_t* positional)
 {
   ast_t* method = method_ref_unqualified(lhs);
   deferred_reification_t* def = lookup_call(opt, method, type,
@@ -3113,8 +3142,12 @@ static member_call_t type_accepts_receiver(pass_opt_t* opt, ast_t* ast,
 
     // The result that the call gives has the result of each member, so it can
     // only leave the receiver if theirs can.
-    ok = receiver_type_may_call(opt, ast, lhs, type, ast_id(ast_child(fun)),
-      receiver_can_recover(opt, lhs, type, positional));
+    token_id cap = ast_id(ast_child(fun));
+    ok = receiver_type_may_call(opt, ast, lhs, type, cap,
+      receiver_can_recover(opt, lhs, type, positional)) ||
+      ((param != NULL) && (ast_id(type) == TK_NOMINAL) &&
+      cap_series_empty(type) && is_cap_set(type_cap(type)) &&
+      capabilities_may_call(opt, ast, lhs, type, param, cap, positional));
     ast_free_unattached(fun);
   }
 
@@ -3130,8 +3163,11 @@ static member_call_t type_accepts_receiver(pass_opt_t* opt, ast_t* ast,
 // rule out a member of a union, like the U8 in ((U8 | C ref) & (C ref | D val)).
 // Every other member of a union needs the method. A member of an intersection
 // doesn't, because the call only has the types of the members that have it.
+// `param` is the definition of the outermost type parameter around `r_type` that
+// has no view, `!` or `^`, or NULL. The receiver has the capability of the type
+// argument there, so a capability that no type argument can have doesn't matter.
 static member_call_t members_accept_receiver(pass_opt_t* opt, ast_t* ast,
-  ast_t* lhs, ast_t* r_type, ast_t* receiver, ast_t* positional)
+  ast_t* lhs, ast_t* r_type, ast_t* receiver, ast_t* param, ast_t* positional)
 {
   ast_t* members;
 
@@ -3147,10 +3183,17 @@ static member_call_t members_accept_receiver(pass_opt_t* opt, ast_t* ast,
         child = ast_sibling(child))
       {
         member_call_t r = members_accept_receiver(opt, ast, lhs, child,
-          receiver, positional);
+          receiver, param, positional);
 
         if(is_union && (r != MEMBER_CALL_ACCEPTED) &&
           (could_overlap(child, receiver, opt) == OVERLAP_NO))
+          continue;
+
+        // This doesn't leave out a member without the method. The union has no
+        // method then, and leaves the call to the rest of an intersection. With
+        // the member left out, one of the other members could reject the call.
+        if(is_union && (r == MEMBER_CALL_REJECTED) && (param != NULL) &&
+          !typeparam_can_be(param, child, opt))
           continue;
 
         if(r == MEMBER_CALL_NO_METHOD)
@@ -3172,6 +3215,10 @@ static member_call_t members_accept_receiver(pass_opt_t* opt, ast_t* ast,
 
     case TK_TYPEPARAMREF:
       members = typeparam_upper(r_type, opt);
+
+      if((param == NULL) && cap_series_empty(r_type) &&
+        (type_eph(r_type) == TK_NONE))
+        param = (ast_t*)ast_data(r_type);
       break;
 
     case TK_ARROW:
@@ -3179,11 +3226,12 @@ static member_call_t members_accept_receiver(pass_opt_t* opt, ast_t* ast,
       break;
 
     default:
-      return type_accepts_receiver(opt, ast, lhs, r_type, positional);
+      return type_accepts_receiver(opt, ast, lhs, r_type, param, positional);
   }
 
   member_call_t result = (members == NULL) ? MEMBER_CALL_REJECTED :
-    members_accept_receiver(opt, ast, lhs, members, receiver, positional);
+    members_accept_receiver(opt, ast, lhs, members, receiver, param,
+      positional);
   ast_free_unattached(members);
   return result;
 }
@@ -3224,7 +3272,7 @@ static bool check_receiver_cap(pass_opt_t* opt, ast_t* ast)
   ast_t* unaliased_r = (effective_r != r_type) ? r_type : NULL;
   bool ok = receiver_type_may_call(opt, ast, lhs, effective_r, ast_id(cap),
     receiver_can_recover(opt, lhs, effective_r, positional)) ||
-    (members_accept_receiver(opt, ast, lhs, effective_r, effective_r,
+    (members_accept_receiver(opt, ast, lhs, effective_r, effective_r, NULL,
       positional) == MEMBER_CALL_ACCEPTED) ||
     check_receiver_subtype(opt, ast, lhs, effective_r, cap, positional,
       unaliased_r);
