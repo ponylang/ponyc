@@ -1139,6 +1139,29 @@ TEST_F(CodegenMatchErrorsTest, TypeArgDeniesUnionInTuple)
     "pattern type: (C ref, (C val | D ref))", "in P.f[Any iso]"));
 }
 
+TEST_F(CodegenMatchErrorsTest, TypeArgDeniesUnionInTupleOutOfAnyTag)
+{
+  // A tuple of tags fits the pattern, but the pattern's first element also
+  // takes a U8, which is a val.
+  const char* src =
+    "class C\n"
+    "primitive P\n"
+    "  fun f[A](x: A): String =>\n"
+    "    match x\n"
+    "    | (let a: (C tag | U8), let b: C tag) => \"pair\"\n"
+    "    else\n"
+    "      \"else\"\n"
+    "    end\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    P.f[Any tag]((C, C))\n";
+
+  const char* errs[] = {unsafe_pattern_err, NULL};
+  DO(test_expected_errors(src, "ir", errs));
+  DO(check_unsafe_case(0, 5, "match type: Any tag",
+    "pattern type: ((C tag | U8 val), C tag)", "in P.f[Any tag]"));
+}
+
 TEST_F(CodegenMatchErrorsTest, TypeArgDeniesUnionOfOneMachineWord)
 {
   const char* src =

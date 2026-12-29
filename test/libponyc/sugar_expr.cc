@@ -3273,12 +3273,23 @@ TEST_F(SugarExprTest, AsDontCareNestedTupleEmptyInterfaceIsoConflict)
 }
 
 
-TEST_F(SugarExprTest, AsDontCareNestedTupleEmptyInterfaceTagOpaque)
+TEST_F(SugarExprTest, AsDontCareNestedTupleEmptyInterfaceTag)
 {
   const char* src =
     "class Foo\n"
     "  fun f(a: Any tag): Foo tag ? =>\n"
     "    a as (Foo tag, (_, _))";
+
+  TEST_COMPILE(src);
+}
+
+
+TEST_F(SugarExprTest, AsDontCareNestedTupleEmptyInterfaceTagReadable)
+{
+  const char* src =
+    "class Foo\n"
+    "  fun f(a: Any tag): Foo box ? =>\n"
+    "    a as (Foo box, (_, _))";
 
   TEST_ERRORS_1(src, "this capture violates capabilities");
 }

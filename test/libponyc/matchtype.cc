@@ -4135,70 +4135,194 @@ TEST_F(MatchTypeTest, ExtractableThroughIntersectionMember)
     is_extractable(type_of("xt"), type_of("st3"), NULL, &opt));
 }
 
-// A tag is opaque, so a tuple's elements can't be read out of an empty
-// interface whose capability can be tag. See ponylang/ponyc#7365.
+// An empty interface that can be a tag can hold a tuple. Code can only take the
+// tuple's elements out as tags.
 
 #define TEST_ERRORS_1(src, err1) \
   { const char* errs[] = {err1, NULL}; \
     DO(test_expected_errors(src, "expr", errs)); }
 
-TEST_F(MatchTypeTest, CantMatchTupleOutOfAnyTag)
+TEST_F(MatchTypeTest, MatchTupleOfTagsOutOfEmptyInterfaceThatCanBeTag)
 {
-  const char* src =
+  const char* defs =
+    "interface EmptyA\n"
+    "interface EmptyB\n"
+    "type Opaque is Any tag\n"
     "class C\n"
+    "class Eq\n"
+    "  fun tag eq(that: Any tag): Bool => true\n"
+    "class Holder[T: Any #any]\n"
+    "  let held: T\n"
+    "  new create(held': T) => held = consume held'\n"
+    "class \\nosupertype\\ NoSup\n"
+    "struct S\n"
     "primitive P\n"
-    "  fun f(x: Any tag) =>\n"
-    "    match x\n"
-    "    | (let c: C tag, let d: C tag) => None\n"
-    "    end\n"
-    "  fun g(x: Any tag) =>\n"
-    "    match x\n"
-    "    | (let c: C tag, _) => None\n"
-    "    end\n";
+    "  fun f";
 
-  const char* errs[] = {
-    "this capture violates capabilities",
-    "this capture violates capabilities",
-    NULL
+  // The signature, what it matches, and a pattern.
+  const char* cases[][3] = {
+    {"(x: Any tag)", "x", "(let c: C tag, let d: C tag)"},
+    {"(x: Any tag)", "x", "(let c: C tag, _)"},
+    {"(x: Any tag)", "x", "(_, _)"},
+    {"(x: Any tag)", "x", "(let c: Any tag, let d: Any tag)"},
+    {"(x: Any tag)", "x", "((let c: C tag, let d: C tag), let e: C tag)"},
+    {"(x: Any tag)", "x", "(let c: (C box | C tag), let d: C tag)"},
+    {"(x: Any tag, e: Eq tag)", "x", "(e, let d: C tag)"},
+    {"(x: Opaque)", "x", "(let c: C tag, let d: C tag)"},
+    {"(x: (EmptyA tag & EmptyB tag))", "x", "(let c: C tag, let d: C tag)"},
+    {"(x: ((Any tag, U32) | None))", "x",
+      "((let c: C tag, let d: C tag), let n: U32)"},
+    {"[A: Any #share](x: A)", "x", "(let c: C tag, let d: C tag)"},
+    {"[A: Any #send](x: A)", "x", "(let c: C tag, let d: C tag)"},
+    {"[A: Any #any](x: A)", "x", "(let c: C tag, let d: C tag)"},
+    {"[A: Any #alias](x: A)", "x", "(let c: C tag, let d: C tag)"},
+    {"[A: Any iso](x: A!)", "x", "(let c: C tag, let d: C tag)"},
+    {"[A: Any #send](x: A!)", "x", "(let c: C tag, let d: C tag)"},
+    {"(x: Holder[Any iso] box)", "x.held", "(let c: C tag, let d: C tag)"},
+    {"[A: Any #any](x: Holder[A] box)", "x.held",
+      "(let c: C tag, let d: C tag)"},
+    {"(x: (Any tag | (NoSup, U32)))", "x", "(let n: NoSup, _)"},
+    {"(x: (Any tag | (U32, NoSup)))", "x", "(_, let n: NoSup)"},
+    {"(x: (Any tag | (S, NoSup)))", "x", "(let s: S, let n: NoSup)"},
+    {"(x: (Any tag | (NoSup, S)))", "x", "(let n: NoSup, let s: S)"},
+    {"(x: (Any iso! | (NoSup iso, NoSup ref)))", "consume x",
+      "(let n: NoSup iso, let m: NoSup ref)"},
+    // No type argument is an iso or a trn, so the elements don't have to be
+    // alias-compatible with each other.
+    {"[A: Any #share](x: (A | (NoSup ref, NoSup val)))", "x",
+      "(let n: NoSup ref, let m: NoSup val)"},
+    {"[A: Any #alias](x: (A | (NoSup ref, NoSup val)))", "x",
+      "(let n: NoSup ref, let m: NoSup val)"}
   };
-  DO(test_expected_errors(src, "expr", errs));
-  DO(check_error_at(0, 5, 20));
-  DO(check_error_at(1, 9, 20));
+
+  for(auto& c : cases)
+  {
+    std::string src = std::string(defs) + c[0] + " =>\n    match " + c[1] +
+      "\n    | " + c[2] + " => None\n    end\n";
+    SCOPED_TRACE(src);
+    TEST_COMPILE(src.c_str());
+    TearDown();
+    SetUp();
+  }
 }
 
-TEST_F(MatchTypeTest, CantCastTupleOutOfAnyTag)
+TEST_F(MatchTypeTest, CantMatchReadableElementOutOfAnyTag)
+{
+  const char* defs =
+    "interface EmptyA\n"
+    "interface EmptyB\n"
+    "type Opaque is Any tag\n"
+    "class C\n"
+    "class Eq\n"
+    "  fun tag eq(that: Any box): Bool => true\n"
+    "class Holder[T: Any #any]\n"
+    "  let held: T\n"
+    "  new create(held': T) => held = consume held'\n"
+    "class \\nosupertype\\ NoSup\n"
+    "struct S\n"
+    "primitive P\n"
+    "  fun f";
+
+  // The signature, what it matches, and a pattern.
+  const char* cases[][3] = {
+    {"(x: Any tag)", "x", "(let c: C box, let d: C tag)"},
+    {"(x: Any tag)", "x", "(let c: C tag, let d: C val)"},
+    {"(x: Any tag)", "x", "(_, let d: C iso)"},
+    {"(x: Any tag)", "x", "(let c: U8, let d: U8)"},
+    {"(x: Any tag)", "x", "(let c: None, let d: None)"},
+    {"(x: Any tag)", "x", "((let c: C val, let d: C tag), let e: C tag)"},
+    // The struct never matches, but the other element is still checked.
+    {"(x: Any tag)", "x", "(let c: C ref, let s: S)"},
+    {"(x: Any tag, e: Eq tag)", "x", "(e, let d: C tag)"},
+    {"(x: Opaque)", "x", "(let c: C tag, let d: C box)"},
+    {"(x: (EmptyA tag & EmptyB tag))", "x", "(let c: C tag, let d: C box)"},
+    {"(x: ((Any tag, U32) | None))", "x",
+      "((let c: C tag, let d: C box), let n: U32)"},
+    {"[A: Any #share](x: A)", "x", "(let c: C tag, let d: C val)"},
+    {"[A: Any #send](x: A)", "consume x", "(let c: C iso, let d: C tag)"},
+    {"[A: Any #any](x: A)", "x", "(let c: C tag, let d: C box)"},
+    {"[A: Any #alias](x: A)", "x", "(let c: C tag, let d: C box)"},
+    {"[A: Any iso](x: A!)", "x", "(let c: C tag, let d: C box)"},
+    {"[A: Any #send](x: A!)", "x", "(let c: C tag, let d: C val)"},
+    {"(x: Holder[Any iso] box)", "x.held", "(let c: C tag, let d: C box)"},
+    {"[A: Any #any](x: Holder[A] box)", "x.held",
+      "(let c: C tag, let d: C val)"},
+    {"(x: (Any tag | (NoSup, U32)))", "x", "(let n: NoSup, let u: U32)"},
+    {"(x: (Any tag | (U32, NoSup)))", "x", "(let u: U32, let n: NoSup)"},
+    {"(x: (Any tag | (NoSup, C box)))", "x", "(let n: NoSup, let c: C box)"}
+  };
+
+  for(auto& c : cases)
+  {
+    std::string src = std::string(defs) + c[0] + " =>\n    match " + c[1] +
+      "\n    | " + c[2] + " => None\n    end\n";
+    SCOPED_TRACE(src);
+    TEST_ERRORS_1(src.c_str(), "this capture violates capabilities");
+    TearDown();
+    SetUp();
+  }
+}
+
+TEST_F(MatchTypeTest, CantMatchTwoReferencesToOneObjectOutOfCapSet)
+{
+  // A #send or #any operand can be an iso, and then the two elements can be one
+  // object.
+  const char* cases[][2] = {
+    {"#send", "(NoSup iso, NoSup iso)"},
+    {"#send", "(NoSup ref, NoSup val)"},
+    {"#any", "(NoSup iso, NoSup iso)"},
+    {"#any", "(NoSup ref, NoSup val)"}
+  };
+
+  for(auto& c : cases)
+  {
+    std::string src = std::string("class \\nosupertype\\ NoSup\n"
+      "primitive P\n"
+      "  fun f[A: Any ") + c[0] + "](x: (A | " + c[1] + ")): " + c[1] +
+      " ? =>\n    (consume x) as " + c[1] + "\n";
+    SCOPED_TRACE(src);
+    DO(test_expected_error_with_frame(src.c_str(), "expr",
+      "this capture violates capabilities", "two elements of a tuple held as"));
+    TearDown();
+    SetUp();
+  }
+}
+
+TEST_F(MatchTypeTest, CastTupleOfTagsOutOfAnyTag)
+{
+  const char* src =
+    "class C\n"
+    "class \\nosupertype\\ NoSup\n"
+    "primitive P\n"
+    "  fun f(x: Any tag): (C tag, C tag) ? =>\n"
+    "    x as (C tag, C tag)\n"
+    "  fun with_nosup(x: (Any tag | (C tag, NoSup))): (C tag, NoSup) ? =>\n"
+    "    x as (C tag, NoSup)\n"
+    "  fun generic[A: Any tag](x: Any tag): A ? =>\n"
+    "    x as A\n"
+    "  fun use_generic(x: Any tag): (C tag, C tag) ? =>\n"
+    "    generic[(C tag, C tag)](x)?\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(MatchTypeTest, CantCastReadableElementOutOfAnyTag)
 {
   const char* src =
     "class C\n"
     "primitive P\n"
-    "  fun f(x: Any tag) ? =>\n"
-    "    let t = x as (C tag, C tag)";
+    "  fun f(x: Any tag): (C tag, C val) ? =>\n"
+    "    x as (C tag, C val)\n";
 
   TEST_ERRORS_1(src, "this capture violates capabilities");
 }
 
-TEST_F(MatchTypeTest, CantMatchTupleOutOfShareTypeParam)
+TEST_F(MatchTypeTest, CantCastAnyTagToTypeParamThatCanBeReadable)
 {
-  // Any #share can be tag.
   const char* src =
     "primitive P\n"
-    "  fun f[A: Any #share](x: A) =>\n"
-    "    match x\n"
-    "    | (let m: Any tag, let n: Any tag) => None\n"
-    "    end";
-
-  TEST_ERRORS_1(src, "this capture violates capabilities");
-}
-
-TEST_F(MatchTypeTest, CantMatchTupleOutOfAliasTypeParam)
-{
-  // Any #alias can be tag.
-  const char* src =
-    "primitive P\n"
-    "  fun f[A: Any #alias](x: A) =>\n"
-    "    match x\n"
-    "    | (let m: Any tag, let n: Any tag) => None\n"
-    "    end";
+    "  fun f[A: Any #share](x: Any tag): A ? =>\n"
+    "    x as A\n";
 
   TEST_ERRORS_1(src, "this capture violates capabilities");
 }
@@ -4730,8 +4854,7 @@ TEST_F(MatchTypeTest, TypeParameterThatCanBeUnsafeTupleInOtherPatterns)
       "    | let a: (T | Any tag) => None\n"
       "    end", true},
 
-    // A tuple of tags can't be taken out of a tag. Code generation leaves the
-    // case out for such a type argument.
+    // Each tuple that fits the constraint is a tuple of tags.
     {"[T: Any tag](x: Any tag) =>\n"
       "    match x\n"
       "    | let a: T => None\n"
@@ -5710,15 +5833,15 @@ TEST_F(MatchTypeTest, CanMatchAliasedUnionCoveringEachOperandMember)
 
 TEST_F(MatchTypeTest, CoveringMemberExcusesTupleWithStruct)
 {
-  // The tuple can't be read out of the tag, but the value can go to the Any tag
-  // in the pattern.
+  // The C box can't be taken out of the tag, but the value can go to the
+  // Any tag in the pattern.
   const char* src =
     "struct S\n"
     "class C\n"
     "primitive P\n"
     "  fun f(x: Any tag) =>\n"
     "    match x\n"
-    "    | let t: ((S tag, C tag) | Any tag) => None\n"
+    "    | let t: ((S tag, C box) | Any tag) => None\n"
     "    end";
 
   TEST_COMPILE(src);
@@ -7770,59 +7893,6 @@ TEST_F(MatchTypeTest, CanMatchTupleOutOfReadTypeParam)
   TEST_COMPILE(src);
 }
 
-TEST_F(MatchTypeTest, CantMatchTupleOutOfAnyTagInTupleInUnion)
-{
-  const char* src =
-    "class C\n"
-    "primitive P\n"
-    "  fun f(x: ((Any tag, U32) | None)) =>\n"
-    "    match x\n"
-    "    | ((let a: C tag, let b: C tag), let n: U32) => None\n"
-    "    end";
-
-  TEST_ERRORS_1(src, "this capture violates capabilities");
-}
-
-TEST_F(MatchTypeTest, CantMatchTupleOutOfTypeAliasOfAnyTag)
-{
-  const char* src =
-    "class C\n"
-    "type Opaque is Any tag\n"
-    "primitive P\n"
-    "  fun f(x: Opaque) =>\n"
-    "    match x\n"
-    "    | (let c: C tag, let d: C tag) => None\n"
-    "    end";
-
-  TEST_ERRORS_1(src, "this capture violates capabilities");
-}
-
-TEST_F(MatchTypeTest, CantMatchTupleOutOfAliasedSendTypeParam)
-{
-  // A! is #share when A is #send, and #share can be tag.
-  const char* src =
-    "primitive P\n"
-    "  fun f[A: Any #send](x: A!) =>\n"
-    "    match x\n"
-    "    | (let m: Any tag, let n: Any tag) => None\n"
-    "    end";
-
-  TEST_ERRORS_1(src, "this capture violates capabilities");
-}
-
-TEST_F(MatchTypeTest, CantMatchTupleOutOfAliasedIsoTypeParam)
-{
-  // A! is tag when A is iso.
-  const char* src =
-    "primitive P\n"
-    "  fun f[A: Any iso](x: A!) =>\n"
-    "    match x\n"
-    "    | (let m: Any tag, let n: Any tag) => None\n"
-    "    end";
-
-  TEST_ERRORS_1(src, "this capture violates capabilities");
-}
-
 TEST_F(MatchTypeTest, CantMatchAliasedTypeParamAsItself)
 {
   // T! is tag when T is iso, and U! is box when U is trn, so neither match can
@@ -7882,9 +7952,9 @@ TEST_F(MatchTypeTest, CantUnaliasSendTypeParamWithMatch)
   TEST_ERRORS_1(src, "this capture violates capabilities");
 }
 
-TEST_F(MatchTypeTest, CantMatchTupleWithStructOutOfAnyTag)
+TEST_F(MatchTypeTest, TupleWithStructNeverMatchesAnyTag)
 {
-  // Nothing can be read out of a tag, whatever the elements are.
+  // A struct has no supertype, so no value of an Any tag is this tuple.
   const char* src =
     "struct S\n"
     "class C\n"
@@ -7894,7 +7964,7 @@ TEST_F(MatchTypeTest, CantMatchTupleWithStructOutOfAnyTag)
     "    | (let s: S tag, let c: C tag) => None\n"
     "    end";
 
-  TEST_ERRORS_1(src, "this capture violates capabilities");
+  TEST_ERRORS_1(src, "this pattern can never match");
 }
 
 TEST_F(MatchTypeTest, CantBypassAnyBoxCapWithNosupertypeValuePattern)
@@ -7944,45 +8014,6 @@ TEST_F(MatchTypeTest, CantBypassAnyBoxCapWithNosupertypeFirst)
     "  fun f(x: (Any box | (NoSup, Foo ref))) =>\n"
     "    match x\n"
     "    | (let n: NoSup, MutEq) => None\n"
-    "    end";
-
-  TEST_ERRORS_1(src, "this capture violates capabilities");
-}
-
-TEST_F(MatchTypeTest, CantBypassAnyTagWithNosupertypeTuple)
-{
-  const char* src =
-    "class \\nosupertype\\ NoSup\n"
-    "primitive P\n"
-    "  fun f(x: (Any tag | (U32, NoSup))) =>\n"
-    "    match x\n"
-    "    | (let u: U32, let n: NoSup) => None\n"
-    "    end";
-
-  TEST_ERRORS_1(src, "this capture violates capabilities");
-}
-
-TEST_F(MatchTypeTest, CantBypassAnyTagWithNosupertypeFirst)
-{
-  const char* src =
-    "class \\nosupertype\\ NoSup\n"
-    "primitive P\n"
-    "  fun f(x: (Any tag | (NoSup, U32))) =>\n"
-    "    match x\n"
-    "    | (let n: NoSup, let u: U32) => None\n"
-    "    end";
-
-  TEST_ERRORS_1(src, "this capture violates capabilities");
-}
-
-TEST_F(MatchTypeTest, CantBypassAnyTagWithNosupertypeAndDontCare)
-{
-  const char* src =
-    "class \\nosupertype\\ NoSup\n"
-    "primitive P\n"
-    "  fun f(x: (Any tag | (U32, NoSup))) =>\n"
-    "    match x\n"
-    "    | (_, let n: NoSup) => None\n"
     "    end";
 
   TEST_ERRORS_1(src, "this capture violates capabilities");
@@ -8090,48 +8121,6 @@ TEST_F(MatchTypeTest, StructTupleBesideAnyBoxStructLast)
   TEST_COMPILE(src);
 }
 
-TEST_F(MatchTypeTest, CantBypassAnyTagStructWithNosupertype)
-{
-  // Nothing can be read out of a tag, whatever the elements are.
-  const char* src =
-    "class \\nosupertype\\ NoSup\n"
-    "struct PairStruct\n"
-    "primitive P\n"
-    "  fun f(x: (Any tag | (PairStruct, NoSup))) =>\n"
-    "    match x\n"
-    "    | (let s: PairStruct, let n: NoSup) => None\n"
-    "    end";
-
-  TEST_ERRORS_1(src, "this capture violates capabilities");
-}
-
-TEST_F(MatchTypeTest, CantBypassAnyTagStructWithNosupertypeFirst)
-{
-  // Nothing can be read out of a tag, whatever the elements are.
-  const char* src =
-    "class \\nosupertype\\ NoSup\n"
-    "struct PairStruct\n"
-    "primitive P\n"
-    "  fun f(x: (Any tag | (NoSup, PairStruct))) =>\n"
-    "    match x\n"
-    "    | (let n: NoSup, let s: PairStruct) => None\n"
-    "    end";
-
-  TEST_ERRORS_1(src, "this capture violates capabilities");
-}
-
-TEST_F(MatchTypeTest, CantCastAnyTagWithNosupertypeTuple)
-{
-  const char* src =
-    "class \\nosupertype\\ NoSup\n"
-    "class Foo\n"
-    "primitive P\n"
-    "  fun f(x: (Any tag | (Foo tag, NoSup))) ? =>\n"
-    "    x as (Foo tag, NoSup)";
-
-  TEST_ERRORS_1(src, "this capture violates capabilities");
-}
-
 TEST_F(MatchTypeTest, CantCastAnyIsoEphemeralTupleWithNosupertype)
 {
   const char* src =
@@ -8217,21 +8206,6 @@ TEST_F(MatchTypeTest, CantSplitAliasedAnyTrnIntoRefAndValInterfaces)
     "    let y = a\n"
     "    match y\n"
     "    | (let r: Any ref, let v: Any val) => None\n"
-    "    end";
-
-  TEST_ERRORS_1(src, "this capture violates capabilities");
-}
-
-TEST_F(MatchTypeTest, CantMatchTupleWithStructOutOfAnyTagCapFirst)
-{
-  // Nothing can be read out of a tag, whatever the elements are.
-  const char* src =
-    "struct PairStruct\n"
-    "class Foo\n"
-    "primitive P\n"
-    "  fun f(x: Any tag) =>\n"
-    "    match x\n"
-    "    | (let foo: Foo ref, let s: PairStruct) => None\n"
     "    end";
 
   TEST_ERRORS_1(src, "this capture violates capabilities");
@@ -8325,8 +8299,10 @@ TEST_F(MatchTypeTest, ExtractablePreservesDiscriminatedNosupertypeTracing)
     is_extractable(type_of("any_tag"), dc_nosup, NULL, &opt));
   ASSERT_EQ(MATCHTYPE_REJECT,
     is_extractable(type_of("any_tag"), nested_dc_nosup, NULL, &opt));
-  ASSERT_EQ(MATCHTYPE_DENY_CAP,
+  ASSERT_EQ(MATCHTYPE_ACCEPT,
     is_extractable(type_of("any_tag"), dc_foo_tag, NULL, &opt));
+  ASSERT_EQ(MATCHTYPE_DENY_CAP,
+    is_extractable(type_of("any_tag"), type_of("rf_nosup"), NULL, &opt));
   ASSERT_EQ(MATCHTYPE_ACCEPT,
     is_extractable(type_of("any_iso"), foo_dc, NULL, &opt));
   ASSERT_EQ(MATCHTYPE_DENY_CAP,
@@ -13542,15 +13518,12 @@ TEST_F(MatchTypeTest, MatchAnyTrnAliasedResolvesUniqueAndPreservesAliased)
   TearDown();
   SetUp();
 
-  // Any iso! aliases to Any tag (rejected by cap_can_be_tag before
-  // cap_is_unique), and Any trn! / Foo trn! stay aliased against val / ref.
+  // Any trn! and Foo trn! stay aliased against val and ref.
   const char* bad_src =
     "trait Mut\n"
     "  fun ref m()\n"
     "class Foo is Mut\n"
     "  fun ref m() => None\n"
-    "class \\nosupertype\\ NoSup\n"
-    "class \\nosupertype\\ NoSupB\n"
     "primitive P\n"
     "  fun bad_any_val(u: Any trn!) =>\n"
     "    match u\n"
@@ -13559,15 +13532,9 @@ TEST_F(MatchTypeTest, MatchAnyTrnAliasedResolvesUniqueAndPreservesAliased)
     "  fun bad_mut_ref(u: Foo trn!) =>\n"
     "    match u\n"
     "    | let m: Mut ref => None\n"
-    "    end\n"
-    "  fun bad_iso_alias_tuple(u: (Any iso! | (NoSup iso, NoSupB ref))): Bool =>\n"
-    "    match consume u\n"
-    "    | (let a: NoSup iso, let b: NoSupB ref) => true\n"
-    "    else false\n"
     "    end\n";
 
   const char* errs[] = {
-    "this capture violates capabilities",
     "this capture violates capabilities",
     "this capture violates capabilities",
     NULL
@@ -16817,7 +16784,7 @@ TEST_F(MatchTypeTest, ViewpointArrowRejectFramesAndConsumeHints)
     "this capture violates capabilities", "Perhaps you meant to consume"));
 }
 
-TEST_F(MatchTypeTest, ViewpointNullBoundDisjointAndOpaqueTag)
+TEST_F(MatchTypeTest, ViewpointNullBoundDisjointAndTagTuple)
 {
   // Build tag-> arrows directly because Pony syntax forbids them.
   const char* src =
@@ -16840,7 +16807,7 @@ TEST_F(MatchTypeTest, ViewpointNullBoundDisjointAndOpaqueTag)
     "    i_top: (Any val & E val), i_non: (Any val & NonEmpty val),\n"
     "    a_alias: AnyAlias, r_base: RecBase, t_alias: TupAlias,\n"
     "    r_pat: RecPat, tup_or_ns: (NoSup val | (NoSup val, U32)),\n"
-    "    top_tp: TopTp) => None\n";
+    "    top_tp: TopTp, ref_tup: (C1 ref, NoSup val)) => None\n";
 
   TEST_COMPILE(src);
   ast_t* params = ast_childidx(lookup_member("P", "f"), 3);
@@ -16862,6 +16829,7 @@ TEST_F(MatchTypeTest, ViewpointNullBoundDisjointAndOpaqueTag)
   ast_t* r_pat = ast_type(ast_childidx(params, 15));
   ast_t* tup_or_ns = ast_type(ast_childidx(params, 16));
   ast_t* top_tp = ast_type(ast_childidx(params, 17));
+  ast_t* ref_tup = ast_type(ast_childidx(params, 18));
 
   auto make_cap_arrow = [&](token_id cap, ast_t* rhs) {
     ast_t* arrow = ast_from(rhs, TK_ARROW);
@@ -16902,8 +16870,7 @@ TEST_F(MatchTypeTest, ViewpointNullBoundDisjointAndOpaqueTag)
   EXPECT_EQ(MATCHTYPE_REJECT, is_matchtype(tag_x, u32_tup, NULL, &opt));
   EXPECT_EQ(MATCHTYPE_REJECT, is_matchtype(c2_val, tag_c1, NULL, &opt));
 
-  // Empty-interface base vs non-tuple \nosupertype\ returns REJECT (a tag
-  // empty-interface operand forces DENY_CAP only against tuple patterns).
+  // Empty-interface base vs non-tuple \nosupertype\ returns REJECT.
   EXPECT_EQ(MATCHTYPE_REJECT, is_matchtype(tag_any, nosup_val, NULL, &opt));
 
   ast_t* union_op = ast_from(nosup_val, TK_UNIONTYPE);
@@ -16912,12 +16879,12 @@ TEST_F(MatchTypeTest, ViewpointNullBoundDisjointAndOpaqueTag)
   EXPECT_EQ(MATCHTYPE_ACCEPT, is_matchtype(union_op, nosup_val, NULL, &opt));
   ast_free_unattached(union_op);
 
-  // Empty-interface base vs tuple returns DENY_CAP in is_matchtype (tuple
-  // elements cannot be read through an opaque tag), while is_extractable
-  // returns REJECT.
+  // Empty-interface base vs tuple returns DENY_CAP in is_matchtype, even when
+  // an element rejects, while is_extractable returns REJECT.
   EXPECT_EQ(MATCHTYPE_DENY_CAP, is_matchtype(tag_any, nosup_tup, NULL, &opt));
   EXPECT_EQ(MATCHTYPE_REJECT,
     is_extractable(tag_any, nosup_tup, NULL, &opt));
+  EXPECT_EQ(MATCHTYPE_DENY_CAP, is_extractable(tag_any, ref_tup, NULL, &opt));
 
   // Verify the stripped base and pattern are disjoint so the DENY_CAP results
   // below depend on arrow_base_may_hold_top_type and pattern_may_hold_tuple.
