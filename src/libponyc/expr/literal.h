@@ -90,11 +90,13 @@ void literal_report_no_type(ast_t* ast, const char* message, pass_opt_t* opt);
 /** Returns `type`, the type of a branch, without the parts that aren't a number
  * type but that a number fits, like an `Any val`, or that ponyc can't decide
  * on. They give a literal in another branch no type. In a tuple, such a part
- * becomes a `_`. An `Array` of only such parts is left out too. NULL if nothing
- * is left. Takes ownership of `type`, which can be the result. The caller frees
- * the result with ast_free_unattached.
+ * becomes a `_`. An `Array` of only such parts is left out too. An `Array`
+ * inside `depth` others stays as it is. NULL if nothing is left. Takes
+ * ownership of `type`, which can be the result. The caller frees the result
+ * with ast_free_unattached.
  */
-ast_t* literal_drop_number_supertypes(pass_opt_t* opt, ast_t* type);
+ast_t* literal_drop_number_supertypes(pass_opt_t* opt, ast_t* type,
+  size_t depth);
 
 /// Report whether coerce_literals could give `literal_expr`, which has a
 /// literal type, a type from `target_type` (the expected type at `outer_stop`).
