@@ -1762,8 +1762,8 @@ static bool copies_have_constraints(ast_t* typeargs, ast_t* own,
 }
 
 // The number of types that must not mention a method's own type parameters: the
-// types the method is filled in for, the type it's compared with, and the two
-// types of the outermost subtype check (type_assume_outermost).
+// types the method is filled in for, `other` (see reify_method_def_apart), and
+// the two types of the outermost subtype check (type_assume_outermost).
 #define AVOID_COUNT 5
 
 static bool avoided(ast_t** avoid, ast_t* roots)

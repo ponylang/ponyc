@@ -108,14 +108,12 @@ typedef enum
  *
  * A call that neither guard, the limit on recursive types, the depth limit, a
  * work limit nor the budget stops gives the same result in every such order
- * and naming, with three exceptions. First, when the types name a type
- * parameter of a method that the check compares, a renaming can change NO into
- * MAYBE (ponylang/ponyc#9342). Second, a renaming can also change NO into
- * MAYBE when the check tries one of several ways for a pair to hold, such as a
+ * and naming, with two exceptions. First, a renaming can change NO into MAYBE
+ * when the check tries one of several ways for a pair to hold, such as a
  * member of a union, an entry of a provides list or one of the specializations
  * of a method, and that way fixes a type parameter or makes two of them equal,
  * and then leads back to a pair that the check is still comparing
- * (ponylang/ponyc#9352). NO and MAYBE are both sound there. Third, where the
+ * (ponylang/ponyc#9352). NO and MAYBE are both sound there. Second, where the
  * compiler builds different definitions, as the exception above for
  * ponylang/ponyc#8111 says, the check compares what it receives, and the
  * result can follow it. Both results are sound for the types the check

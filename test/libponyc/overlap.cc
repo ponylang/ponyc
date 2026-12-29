@@ -3564,38 +3564,219 @@ TEST_F(OverlapTest, DISABLED_RevisitInAnAlternativeReadsItsBindings)
     "k", "j", 1));
 }
 
-// Known to fail: ponylang/ponyc#9342. m makes A a `Box2[B]`, and v needs it to
-// be a U8. K's type arguments name X, the type parameter of J's own m. The
-// engine makes no binding that reaches X while it compares m, so it doesn't
-// find the conflict when b has made B a `Wrap[X]` before that.
-TEST_F(OverlapTest, DISABLED_TypeArgumentNamesAComparedTypeParameter)
+// `program` with `name` in place of each NAME.
+static std::string with_name(std::string program, const std::string& name)
+{
+  for(size_t at = program.find("NAME"); at != std::string::npos;
+    at = program.find("NAME"))
+    program.replace(at, 4, name);
+
+  return program;
+}
+
+// The match is inside J's or N's method m, and the types it compares name a
+// type parameter of m, or a narrowing with a constraint that names one. The
+// engine compares m with other type parameters, so it finds the conflict
+// whether NAME comes before m or after it.
+TEST_F(OverlapTest, TypesNameAComparedTypeParameter)
+{
+  const char* programs[] = {
+    // NAME makes B a `Wrap[X]`, m makes A a `Box2[B]`, and v needs A to be a
+    // U8.
+    "class K[C, R, S]\n"
+    "  fun NAME(x: Wrap[Wrap[C]]) => None\n"
+    "  fun m[Y](x: Wrap[Box2[S]]) => None\n"
+    "  fun v(): R ? => error\n"
+    "interface J[A, B]\n"
+    "  fun NAME(x: Wrap[B])\n"
+    "  fun m[X](x: Wrap[A]) =>\n"
+    "    try\n"
+    "      match Mk.mk[X, A, B]()?\n"
+    "      | let j: J[A, B] ref => None\n"
+    "      end\n"
+    "    end\n"
+    "  fun v(): U8 ?\n"
+    "primitive Mk\n"
+    "  fun mk[X, A, B](): K[X, A, B] ref ? => error\n",
+
+    // NAME makes B a recursive type that holds X.
+    "class K[C, R, S]\n"
+    "  fun NAME(x: Wrap[Pair[S, C]]) => None\n"
+    "  fun m[Y](x: Wrap[Box2[S]]) => None\n"
+    "  fun v(): R ? => error\n"
+    "interface J[A, B]\n"
+    "  fun NAME(x: Wrap[B])\n"
+    "  fun m[X](x: Wrap[A]) =>\n"
+    "    try\n"
+    "      match Mk.mk[X, A, B]()?\n"
+    "      | let j: J[A, B] ref => None\n"
+    "      end\n"
+    "    end\n"
+    "  fun v(): U8 ?\n"
+    "primitive Mk\n"
+    "  fun mk[X, A, B](): K[X, A, B] ref ? => error\n",
+
+    // m links A with B, which NAME makes a `Wrap[X]`, and makes D a `Box2[A]`.
+    "class K[C, R, Q]\n"
+    "  fun NAME(x: Wrap[Wrap[C]]) => None\n"
+    "  fun m[Y](x: Wrap[R], y: Wrap[Box2[R]]) => None\n"
+    "  fun v(): Q ? => error\n"
+    "interface J[A, B, D]\n"
+    "  fun NAME(x: Wrap[B])\n"
+    "  fun m[X](x: Wrap[B], y: Wrap[D]) =>\n"
+    "    try\n"
+    "      match Mk.mk[X, A, D]()?\n"
+    "      | let j: J[A, B, D] ref => None\n"
+    "      end\n"
+    "    end\n"
+    "  fun v(): U8 ?\n"
+    "primitive Mk\n"
+    "  fun mk[X, A, D](): K[X, A, D] ref ? => error\n",
+
+    // Only the constraint of the narrowed E names X.
+    "class K[C, R, S]\n"
+    "  fun NAME(x: Wrap[C]) => None\n"
+    "  fun m[Y](x: Wrap[Box2[S]]) => None\n"
+    "  fun v(): R ? => error\n"
+    "interface J[A, B, E]\n"
+    "  fun NAME(x: Wrap[Wrap[B]])\n"
+    "  fun m[X](x: Wrap[A]) =>\n"
+    "    iftype E <: Wrap[Wrap[X]] then\n"
+    "      try\n"
+    "        match Mk.mk[E, A, B]()?\n"
+    "        | let j: J[A, B, None] ref => None\n"
+    "        end\n"
+    "      end\n"
+    "    end\n"
+    "  fun v(): U8 ?\n"
+    "primitive Mk\n"
+    "  fun mk[C, A, B](): K[C, A, B] ref ? => error\n",
+
+    // Only the pattern names X, and the method that declares X belongs to the
+    // interface that n gives.
+    "class K2[R, S]\n"
+    "  fun m[Y](x: Wrap[Box2[S]]) => None\n"
+    "class K[R, S]\n"
+    "  fun NAME(x: Wrap[S]) => None\n"
+    "  fun n(): K2[R, S] ? => error\n"
+    "  fun v(): R ? => error\n"
+    "interface J[C, A]\n"
+    "  fun NAME(x: Wrap[Wrap[C]])\n"
+    "  fun n(): N[A, None] ?\n"
+    "  fun v(): U8 ?\n"
+    "interface N[A, D]\n"
+    "  fun m[X](x: Wrap[A]) =>\n"
+    "    try\n"
+    "      match Mk.mk[A, D]()?\n"
+    "      | let j: J[X, A] ref => None\n"
+    "      end\n"
+    "    end\n"
+    "primitive Mk\n"
+    "  fun mk[A, D](): K[A, D] ref ? => error\n",
+
+    // The types name only Y, and the constraint of Y names X.
+    "class K[C, R, S]\n"
+    "  fun NAME(x: Wrap[Wrap[C]]) => None\n"
+    "  fun m[P, Q: Wrap[P]](x: Wrap[Box2[S]]) => None\n"
+    "  fun v(): R ? => error\n"
+    "interface J[A, B]\n"
+    "  fun NAME(x: Wrap[B])\n"
+    "  fun m[X, Y: Wrap[X]](x: Wrap[A]) =>\n"
+    "    try\n"
+    "      match Mk.mk[Y, A, B]()?\n"
+    "      | let j: J[A, B] ref => None\n"
+    "      end\n"
+    "    end\n"
+    "  fun v(): U8 ?\n"
+    "primitive Mk\n"
+    "  fun mk[C, A, B](): K[C, A, B] ref ? => error\n",
+
+    // m makes X the same type as B, NAME makes B a U8, and v needs X to be a
+    // String.
+    "class K[C]\n"
+    "  fun m[Y](x: Wrap[C]) => None\n"
+    "  fun NAME(x: Wrap[U8]) => None\n"
+    "  fun v(): C ? => error\n"
+    "interface J[B]\n"
+    "  fun m[X](x: Wrap[B]) =>\n"
+    "    try\n"
+    "      match Mk.mk[X]()?\n"
+    "      | let j: J[B] ref => None\n"
+    "      end\n"
+    "    end\n"
+    "  fun NAME(x: Wrap[B])\n"
+    "  fun v(): String ?\n"
+    "primitive Mk\n"
+    "  fun mk[C](): K[C] ref ? => error\n"};
+
+  for(const char* program : programs)
+  {
+    for(const char* name : {"b", "z"})
+    {
+      std::string src = "class Wrap[T]\nclass Box2[T]\nclass Pair[X, Y]\n" +
+        with_name(program, name);
+      SCOPED_TRACE(src);
+      TearDown();
+      SetUp();
+      const char* errs[] = {"this pattern can never match", NULL};
+      DO(test_expected_errors(src.c_str(), "expr", errs));
+    }
+  }
+}
+
+// As the first program of TypesNameAComparedTypeParameter, but v lets A be the
+// `Box2[B]` that m makes it, so the pattern can match.
+TEST_F(OverlapTest, TypesNameAComparedTypeParameterAndCanMatch)
 {
   for(const char* name : {"b", "z"})
   {
-    std::string src = std::string(
+    std::string src = with_name(
       "class Wrap[T]\n"
       "class Box2[T]\n"
       "class K[C, R, S]\n"
-      "  fun ") + name + "(x: Wrap[Wrap[C]]) => None\n"
+      "  fun NAME(x: Wrap[Wrap[C]]) => None\n"
       "  fun m[Y](x: Wrap[Box2[S]]) => None\n"
       "  fun v(): R ? => error\n"
       "interface J[A, B]\n"
-      "  fun " + name + "(x: Wrap[B])\n"
+      "  fun NAME(x: Wrap[B])\n"
       "  fun m[X](x: Wrap[A]) =>\n"
       "    try\n"
       "      match Mk.mk[X, A, B]()?\n"
       "      | let j: J[A, B] ref => None\n"
       "      end\n"
       "    end\n"
-      "  fun v(): U8 ?\n"
+      "  fun v(): Box2[B] ?\n"
       "primitive Mk\n"
-      "  fun mk[X, A, B](): K[X, A, B] ref ? => error\n";
-
+      "  fun mk[X, A, B](): K[X, A, B] ref ? => error\n", name);
+    SCOPED_TRACE(src);
     TearDown();
     SetUp();
-    const char* errs[] = {"this pattern can never match", NULL};
-    DO(test_expected_errors(src.c_str(), "expr", errs));
+    TEST_COMPILE(src.c_str());
   }
+}
+
+// K's m gives a K and J's m gives a J, each with the method's own type
+// parameter as its type argument. The types that are compared are inside J's
+// m. Each step puts a renamed copy of the type parameter in the next pair, and
+// the engine comes back to a pair that it has seen.
+TEST_F(OverlapTest, RecursiveInterfaceComparedInsideItsOwnMethodEnds)
+{
+  const char* src =
+    "class K[C]\n"
+    "  fun m[Y](): K[Y] ? => error\n"
+    "interface J[A]\n"
+    "  fun m[X](): J[X] ? =>\n"
+    "    let k: K[X] = Mk.k[X]()?\n"
+    "    let j: J[A] = Mk.j[A]()?\n"
+    "    error\n"
+    "primitive Mk\n"
+    "  fun k[C](): K[C] ? => error\n"
+    "  fun j[A](): J[A] ? => error\n";
+
+  TEST_COMPILE(src);
+  OverlapRun r = run_overlap(type_of("k"), type_of("j"), &opt);
+  ASSERT_EQ(OVERLAP_MAYBE, r.result) << r.describe();
+  ASSERT_FALSE(r.hit) << r.describe();
 }
 
 // Seeded equations that three recursive aliases solve. In every second
@@ -8791,67 +8972,6 @@ TEST_F(OverlapTest, SecondRunReusesResultsInNestedAlternatives)
   ASSERT_TRUE(r.hit) << r.describe();
 }
 
-// In the first run, b makes B a recursive type that holds X, a type parameter
-// of m. So the engine can't bind A to m's type, which reaches X through B, and
-// v gives no proof (ponylang/ponyc#9342). The second run leaves out b's
-// binding, so v finds that A isn't a U8.
-TEST_F(OverlapTest, SecondRunBindsWhatARecursiveBindingHides)
-{
-  for(const char* name : {"b", "z"})
-  {
-    std::string b = std::string("  fun ") + name;
-    std::string src =
-      "class Wrap[T]\nclass Box2[T]\nclass Pair[X, Y]\n"
-      "class K[C, R, S]\n" + b + "(x: Wrap[Pair[S, C]]) => None\n"
-      "  fun m[Y](x: Wrap[Box2[S]]) => None\n"
-      "  fun v(): R ? => error\n"
-      "interface J[A, B]\n" + b + "(x: Wrap[B])\n"
-      "  fun m[X](x: Wrap[A]) =>\n"
-      "    try\n"
-      "      match Mk.mk[X, A, B]()?\n"
-      "      | let j: J[A, B] ref => None\n"
-      "      end\n"
-      "    end\n"
-      "  fun v(): U8 ?\n"
-      "primitive Mk\n"
-      "  fun mk[X, A, B](): K[X, A, B] ref ? => error\n";
-    SCOPED_TRACE(src);
-    TearDown();
-    SetUp();
-    const char* errs[] = {"this pattern can never match", NULL};
-    DO(test_expected_errors(src.c_str(), "expr", errs));
-  }
-}
-
-// b makes J's B a `Wrap[X]`, where X is the type parameter of the method m in
-// progress. In the first run, m links A with B, so A reaches X, D isn't bound
-// to `Box2[A]`, and v gives no proof (ponylang/ponyc#9342). The second run
-// doesn't link A with B, so it binds D, and v finds that a Box2 isn't a U8.
-TEST_F(OverlapTest, SecondRunLeavesOutALinkToAMethodTypeParameter)
-{
-  const char* src =
-    "class Wrap[T]\n"
-    "class Box2[T]\n"
-    "class K[C, R, Q]\n"
-    "  fun b(x: Wrap[Wrap[C]]) => None\n"
-    "  fun m[Y](x: Wrap[R], y: Wrap[Box2[R]]) => None\n"
-    "  fun v(): Q ? => error\n"
-    "interface J[A, B, D]\n"
-    "  fun b(x: Wrap[B])\n"
-    "  fun m[X](x: Wrap[B], y: Wrap[D]) =>\n"
-    "    try\n"
-    "      match Mk.mk[X, A, D]()?\n"
-    "      | let j: J[A, B, D] ref => None\n"
-    "      end\n"
-    "    end\n"
-    "  fun v(): U8 ?\n"
-    "primitive Mk\n"
-    "  fun mk[X, A, D](): K[X, A, D] ref ? => error\n";
-
-  const char* errs[] = {"this pattern can never match", NULL};
-  DO(test_expected_errors(src, "expr", errs));
-}
-
 // K2 is a Z2, so c gives no proof. In the first run, the equations of A2, the
 // other member of c's union, reach the depth limit. The second run finds no
 // proof either, so the call gives the first run's INDETERMINATE.
@@ -9050,9 +9170,9 @@ TEST_F(OverlapTest, NoBindingNamesAMethodTypeParameter)
 }
 
 // The match is inside J's method m, so the types it compares name m's own type
-// parameter X. b binds J's B to `Wrap[X]`, and then m links B with A, which
-// copies that binding while X is a type parameter of a method in progress. So
-// v, which compares A with a type that isn't a Wrap, rules out the pattern.
+// parameter X. b binds J's B to `Wrap[X]`, and m links B with A, which gives A
+// that binding. v compares A with a type that isn't a Wrap, and rules out the
+// pattern.
 TEST_F(OverlapTest, LinkCopiesABindingThatNamesAMethodTypeParameter)
 {
   auto program = [](const char* k, const char* j) {

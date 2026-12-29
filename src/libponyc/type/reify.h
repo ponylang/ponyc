@@ -90,10 +90,10 @@ ast_t* reify_method_def(ast_t* ast, ast_t* typeparams, ast_t* typeargs,
   pass_opt_t* opt);
 
 /**
- * reify_method_def, for a method that is compared with one of the type `other`.
- * If `other` mentions the method's own type parameters, the result declares
- * renamed copies of them, so that a type parameter in `other` doesn't count as
- * the method's own.
+ * reify_method_def, but the result declares none of the type parameters that
+ * `other` mentions. If the method's own are among them, it declares renamed
+ * copies. `other` is the type of the method that this one is compared with, or
+ * a list of references to type parameters. It can be NULL.
  */
 ast_t* reify_method_def_apart(ast_t* ast, ast_t* typeparams, ast_t* typeargs,
   ast_t* other, pass_opt_t* opt);
