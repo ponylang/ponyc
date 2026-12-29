@@ -355,7 +355,8 @@ static int uifset_simple_type(pass_opt_t* opt, ast_t* type, int* undecided)
 }
 
 
-ast_t* literal_drop_number_supertypes(pass_opt_t* opt, ast_t* type)
+ast_t* literal_drop_number_supertypes(pass_opt_t* opt, ast_t* type,
+  size_t depth)
 {
   switch(ast_id(type))
   {
@@ -364,7 +365,7 @@ ast_t* literal_drop_number_supertypes(pass_opt_t* opt, ast_t* type)
       ast_t* unfolded = typealias_unfold(type);
       ast_free_unattached(type);
       return (unfolded != NULL) ?
-        literal_drop_number_supertypes(opt, unfolded) : NULL;
+        literal_drop_number_supertypes(opt, unfolded, depth) : NULL;
     }
 
     case TK_UNIONTYPE:
@@ -374,7 +375,8 @@ ast_t* literal_drop_number_supertypes(pass_opt_t* opt, ast_t* type)
 
       for(ast_t* p = ast_child(type); p != NULL; p = ast_sibling(p))
       {
-        ast_t* part = literal_drop_number_supertypes(opt, ast_dup(p));
+        ast_t* part = literal_drop_number_supertypes(opt, ast_dup(p),
+          depth);
 
         if(part != NULL)
           ast_append(r, part);
@@ -396,8 +398,13 @@ ast_t* literal_drop_number_supertypes(pass_opt_t* opt, ast_t* type)
       if(strcmp(ast_name(ast_childidx(type, 1)), "Array") != 0)
         break;
 
+      // An alias can name itself in the element type, so this has to stop.
+      if(depth == 0)
+        return type;
+
       ast_t* element = ast_child(ast_childidx(type, 2));
-      ast_t* part = literal_drop_number_supertypes(opt, ast_dup(element));
+      ast_t* part = literal_drop_number_supertypes(opt, ast_dup(element),
+        depth - 1);
 
       if(part == NULL)
       {
@@ -418,7 +425,7 @@ ast_t* literal_drop_number_supertypes(pass_opt_t* opt, ast_t* type)
         lower = ast_dup(ast_childidx(type, 1));
 
       ast_free_unattached(type);
-      return literal_drop_number_supertypes(opt, lower);
+      return literal_drop_number_supertypes(opt, lower, depth);
     }
 
     case TK_DONTCARETYPE:

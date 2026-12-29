@@ -3177,12 +3177,29 @@ static void add_type_once(ast_t* types, ast_t* type)
   ast_append(types, type);
 }
 
+// How many array literals in `ast` are inside each other.
+static size_t array_literal_depth(ast_t* ast)
+{
+  size_t depth = 0;
+
+  for(ast_t* p = ast_child(ast); p != NULL; p = ast_sibling(p))
+  {
+    size_t child_depth = array_literal_depth(p);
+
+    if(child_depth > depth)
+      depth = child_depth;
+  }
+
+  return (ast_id(ast) == TK_ARRAY) ? depth + 1 : depth;
+}
+
 // Adds to the union `types` the type that each branch of the iftype `set` has
 // outside `iftype`, which is `set` or an iftype that `set` is a branch of.
 // Leaves out a branch with a literal that has no type yet, also when another
-// part of the branch has a type.
+// part of the branch has a type. `depth` is as for
+// literal_drop_number_supertypes.
 static void add_branch_types(pass_opt_t* opt, ast_t* iftype, ast_t* set,
-  ast_t* types)
+  size_t depth, ast_t* types)
 {
   AST_GET_CHILDREN(set, left_control, right);
   ast_t* branches[] = {ast_childidx(left_control, 2), right};
@@ -3216,7 +3233,7 @@ static void add_branch_types(pass_opt_t* opt, ast_t* iftype, ast_t* set,
       if((inner != branches[i]) && may_have_no_value(inner_type))
         continue;
 
-      add_branch_types(opt, iftype, inner, types);
+      add_branch_types(opt, iftype, inner, depth, types);
       continue;
     }
 
@@ -3236,7 +3253,7 @@ static void add_branch_types(pass_opt_t* opt, ast_t* iftype, ast_t* set,
     }
 
     if(written != NULL)
-      written = literal_drop_number_supertypes(opt, written);
+      written = literal_drop_number_supertypes(opt, written, depth);
 
     if(written != NULL)
       add_type_once(types, written);
@@ -3246,7 +3263,9 @@ static void add_branch_types(pass_opt_t* opt, ast_t* iftype, ast_t* set,
 ast_t* iftype_sibling_types(pass_opt_t* opt, ast_t* iftype)
 {
   ast_t* types = ast_from(iftype, TK_UNIONTYPE);
-  add_branch_types(opt, iftype, iftype, types);
+
+  // Only a literal in an array literal looks at the element type of an Array.
+  add_branch_types(opt, iftype, iftype, array_literal_depth(iftype), types);
 
   if(ast_child(types) != NULL)
     return types;

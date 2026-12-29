@@ -4652,6 +4652,11 @@ static std::string sibling_program(const char* signature,
   return std::string("interface val IM\n"
     "type Pair is (IM, IM)\n"
     "type AnyOrU16 is (Any val | U16)\n"
+    "type Rec is (Any val | Array[Rec])\n"
+    "type RecPair is (U16 | (String, Array[RecPair]))\n"
+    "type RecView is (Any val | Array[box->RecView])\n"
+    "type RecViewPair is (Any val | Array[(ref->RecViewPair, U16)])\n"
+    "type RecOf[V: D #read] is (Any val | Array[V->RecOf[V]])\n"
     "interface val Tiny\n"
     "  fun tiny(): U8\n"
     "primitive Ti is Tiny\n"
@@ -4941,6 +4946,50 @@ TEST_F(LiteralTest, IftypeLiteralNextToABranchThatIsNotANumber)
     {"[T: Any val](): ((U16 | IM), U8)",
       "iftype T <: String then (1, 2) elseif T <: Tiny then mt[T]() "
       "else (U16(0), U8(0)) end", NULL}
+  };
+
+  for(const sibling_row_t& row : rows)
+    check_row(sibling_program(row.signature, row.body), row.error);
+}
+
+
+// The alias of `x` names itself in an Array. The `Any val` in it gives a
+// literal no type at any depth, so the literal gets the U16 of the last branch.
+TEST_F(LiteralTest, IftypeLiteralNextToARecursiveAlias)
+{
+  const sibling_row_t rows[] =
+  {
+    {"[A: Any val](x: Rec)", "let q = iftype A <: U16 then x "
+      "elseif A <: U8 then 70000 else U16(2) end", RANGE_ERROR("U16")},
+    {"[A: Any val](x: Rec)", "let q = iftype A <: U16 then x "
+      "elseif A <: U8 then [70000] else [U16(2)] end", RANGE_ERROR("U16")},
+    {"[A: Any val](x: Rec)", "let q = iftype A <: U16 then x "
+      "elseif A <: U8 then [[70000]] else [[U16(2)]] end",
+      RANGE_ERROR("U16")},
+    {"[A: Any val](x: Array[Rec])", "let q = iftype A <: U16 then x "
+      "elseif A <: U8 then [70000] else [U16(2)] end", RANGE_ERROR("U16")},
+    {"[A: Any val, V: D #read](x: V->Array[Rec])",
+      "let q = iftype A <: U16 then x elseif A <: U8 then [70000] "
+      "else [U16(2)] end", RANGE_ERROR("U16")},
+
+    // The alias names itself through a viewpoint.
+    {"[A: Any val](x: RecView)", "let q = iftype A <: U16 then x "
+      "elseif A <: U8 then 70000 else U16(2) end", RANGE_ERROR("U16")},
+    {"[A: Any val](x: RecView)", "let q = iftype A <: U16 then x "
+      "elseif A <: U8 then [70000] else [U16(2)] end", RANGE_ERROR("U16")},
+    {"[A: Any val](x: RecViewPair)", "let q = iftype A <: U16 then x "
+      "elseif A <: U8 then 70000 else U16(2) end", RANGE_ERROR("U16")},
+    {"[A: Any val, V: D #read](x: RecOf[V])", "let q = iftype A <: U16 then x "
+      "elseif A <: U8 then [70000] else [U16(2)] end", RANGE_ERROR("U16")},
+
+    // The alias has the type for the literal.
+    {"[A: Any val](x: RecPair)",
+      "let q = iftype A <: U16 then x else 70000 end", RANGE_ERROR("U16")},
+    {"[A: Any val](x: RecPair)",
+      "let q = iftype A <: U16 then x else (\"s\", [70000]) end",
+      RANGE_ERROR("U16")},
+    {"[A: Any val](x: RecPair)",
+      "let q = iftype A <: U16 then x else (\"s\", [1]) end", NULL}
   };
 
   for(const sibling_row_t& row : rows)
