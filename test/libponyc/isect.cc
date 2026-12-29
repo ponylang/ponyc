@@ -2,6 +2,7 @@
 #include <platform.h>
 
 #include <type/guard.h>
+#include <type/isect.h>
 
 #include "util.h"
 
@@ -1352,18 +1353,33 @@ TEST_F(IsectTest, AliasesOfLambdaTypesInBoundedTime)
     src += "class X\n  fun f(x: L40[U8]) => None\n" MAIN;
     SCOPED_TRACE(isect);
 
-    // Without an `&`, there's nothing to check, also if a type argument has one.
+    // Without an `&`, or when A does not affect the `&`, L40 compiles.
+    VALID(src.c_str());
+
     if(*isect == '\0')
     {
-      VALID(src.c_str());
       size_t use = src.find("L40[U8]");
       src.replace(use, 7, "L40[(T1 val & T2 val)]");
       VALID(src.c_str());
     }
-    else
-      INVALID(src.c_str(),
-        "type alias expansion is too complex to check its intersection types");
   }
+
+  // When A does enter the `&`, there are 2^40 distinct relevant states.
+  std::string relevant = DEFS
+    "interface val K1[A: Any val]\n"
+    "interface val K2[A: Any val]\n"
+    "type L0[A: Any val] is {((A & T1 val))} val\n";
+
+  for(int i = 1; i <= 40; i++)
+  {
+    std::string prev = "L" + std::to_string(i - 1);
+    relevant += "type L" + std::to_string(i) + "[A: Any val] is {(" + prev +
+      "[K1[A] val], " + prev + "[K2[A] val])} val\n";
+  }
+
+  relevant += "class X\n  fun f(x: L40[T2 val]) => None\n" MAIN;
+  INVALID(relevant.c_str(),
+    "type alias expansion is too complex to check its intersection types");
 }
 
 
@@ -1951,9 +1967,9 @@ TEST_F(IsectTest, AliasLambdaUsedAgainWithALaterStep)
 #undef TWO_USES
 }
 
-// The type arguments of R can get into all 720 orders. That's too many to check
-// each one, but it isn't an error.
-TEST_F(IsectTest, AliasLambdaWithTooManyStepsIsValid)
+// The type arguments of R permute through all 5,040 orders, but none enters
+// `(I1 & I2)`.
+TEST_F(IsectTest, AliasLambdaWithIrrelevantPermutationsIsValid)
 {
   VALID(
     "interface I1\n"
@@ -1961,15 +1977,14 @@ TEST_F(IsectTest, AliasLambdaWithTooManyStepsIsValid)
     "interface I2\n"
     "  fun i2()\n"
     "type R[A: Any val, B: Any val, C: Any val, D: Any val, E: Any val,\n"
-    "  F: Any val] is\n"
+    "  F: Any val, G: Any val] is\n"
     "  (None | (I1 & I2) |\n"
-    "    {(Array[R[B, A, C, D, E, F]]): Array[R[B, C, D, E, F, A]]})\n"
+    "    {(Array[R[B, A, C, D, E, F, G]]): Array[R[B, C, D, E, F, G, A]]})\n"
     "class X\n"
-    "  fun f(x: R[U8, U16, U32, U64, I8, I16]) => None\n" MAIN);
+    "  fun f(x: R[U8, U16, U32, U64, I8, I16, I32]) => None\n" MAIN);
 }
 
-// Each step has a new type parameter as the type argument, so the check has to
-// stop.
+// Each step passes a new type parameter, but A does not enter `(I1 & I2)`.
 TEST_F(IsectTest, AliasLambdaWithANewTypeParameterInEachStep)
 {
   VALID(
@@ -1981,4 +1996,978 @@ TEST_F(IsectTest, AliasLambdaWithANewTypeParameterInEachStep)
     "  (None | (I1 & I2) | {[B: A](B): Array[R[B]]})\n"
     "class X\n"
     "  fun f(x: R[U8]) => None\n" MAIN);
+}
+
+TEST_F(IsectTest, AliasLambdaGrowingIrrelevantArgHidingBadIsect)
+{
+  const char* single =
+    "interface I1\n"
+    "  fun i1()\n"
+    "interface I2\n"
+    "  fun i2()\n"
+    "interface I3\n"
+    "  fun i3()\n"
+    "type R[G: Any val, A1: Any #any, A2: Any #any, A3: Any #any,\n"
+    "  B1: Any #any, B2: Any #any, B3: Any #any, B4: Any #any,\n"
+    "  B5: Any #any] is\n"
+    "  (None | ((A1 | B1) & I3 ref) |\n"
+    "    {(G): Array[R[Array[G] val, A2, A3, A1, B2, B3, B4, B5, B1]]})\n"
+    "class X\n"
+    "  fun f(x: R[U8, Any ref, Any ref, I1 ref,\n"
+    "    Any ref, Any ref, Any ref, Any ref, I2 ref]) => None\n" MAIN;
+  INVALID(single, KIND("(I1 ref | I2 ref)", "a union type"));
+
+  // Exponentially multiplying irrelevant G (4^15 if kept) beside a 15-state
+  // relevant cycle compiles without OOM.
+  VALID(
+    "interface I1\n"
+    "  fun i1()\n"
+    "interface I2\n"
+    "  fun i2()\n"
+    "interface I3\n"
+    "  fun i3()\n"
+    "type R[G: Any val, A1: Any #any, A2: Any #any, A3: Any #any,\n"
+    "  B1: Any #any, B2: Any #any, B3: Any #any, B4: Any #any,\n"
+    "  B5: Any #any] is\n"
+    "  (None | ((A1 | B1) & I3 ref) |\n"
+    "    {(G): Array[R[(G, G, G, G), A2, A3, A1, B2, B3, B4, B5, B1]]})\n"
+    "class X\n"
+    "  fun f(x: R[U8, Any ref, Any ref, I1 ref,\n"
+    "    Any ref, Any ref, Any ref, Any ref, I1 ref]) => None\n" MAIN);
+
+  // Doubling irrelevant G (2^140 if kept) beside a 140-state relevant cycle.
+  VALID(
+    "interface I1\n"
+    "  fun i1()\n"
+    "interface I3\n"
+    "  fun i3()\n"
+    "type R[G: Any val,\n"
+    "  A1: Any #any, A2: Any #any, A3: Any #any, A4: Any #any,\n"
+    "  B1: Any #any, B2: Any #any, B3: Any #any, B4: Any #any, B5: Any #any,\n"
+    "  C1: Any #any, C2: Any #any, C3: Any #any, C4: Any #any, C5: Any #any,\n"
+    "  C6: Any #any, C7: Any #any] is\n"
+    "  (None | ((A1 | B1 | C1) & I3 ref) |\n"
+    "    {(G): Array[R[(G, G), A2, A3, A4, A1, B2, B3, B4, B5, B1,\n"
+    "      C2, C3, C4, C5, C6, C7, C1]]})\n"
+    "class X\n"
+    "  fun f(x: R[U8,\n"
+    "    Any ref, Any ref, Any ref, I1 ref,\n"
+    "    Any ref, Any ref, Any ref, Any ref, I1 ref,\n"
+    "    Any ref, Any ref, Any ref, Any ref, Any ref, Any ref, I1 ref])\n"
+    "  => None\n" MAIN);
+
+#define TWO_USES_SWAP(first, second) \
+  "interface I1\n" \
+  "  fun i1()\n" \
+  "interface I2\n" \
+  "  fun i2()\n" \
+  "interface I3\n" \
+  "  fun i3()\n" \
+  "type R[W: Any val, G: Any val, A1: Any #any, A2: Any #any, A3: Any #any,\n" \
+  "  B1: Any #any, B2: Any #any, B3: Any #any, B4: Any #any,\n" \
+  "  B5: Any #any] is\n" \
+  "  (None | ((A1 | B1) & I3 ref) |\n" \
+  "    {(G, W): Array[R[U8, Array[G] val,\n" \
+  "      A2, A3, A1, B2, B3, B4, B5, B1]]})\n" \
+  "type Small is R[U8, U8, Any ref, Any ref, I1 ref,\n" \
+  "  Any ref, Any ref, Any ref, Any ref, Any ref]\n" \
+  "type Large is R[(U8, U8, U8, U8, U8, U8, U8, U8, U8, U8,\n" \
+  "  U8, U8, U8, U8, U8, U8, U8, U8, U8, U8), U8, Any ref, Any ref, I1 ref,\n" \
+  "  Any ref, Any ref, Any ref, Any ref, I2 ref]\n" \
+  "type T is (None | Array[" first "] | Array[" second "])\n" \
+  "class X\n" \
+  "  fun f(x: T) => None\n" MAIN
+
+  INVALID(TWO_USES_SWAP("Small", "Large"),
+    KIND("(I1 ref | I2 ref)", "a union type"));
+  INVALID(TWO_USES_SWAP("Large", "Small"),
+    KIND("(I1 ref | I2 ref)", "a union type"));
+#undef TWO_USES_SWAP
+}
+
+TEST_F(IsectTest, AliasLambdaGenericConstraintChain)
+{
+  VALID(
+    "type R[X: Any val, Z] is (None | {[Y: X](Y): Array[R[Y, Z]]})\n"
+    "class C\n"
+    "  fun f(x: R[U8, String]) => None\n" MAIN);
+
+#define DEPENDENT_IRREL(last) \
+  "interface I1\n" \
+  "  fun i1()\n" \
+  "interface I2\n" \
+  "  fun i2()\n" \
+  "interface I3\n" \
+  "  fun i3()\n" \
+  "type R[X: Any val, A1: Any #any, A2: Any #any, A3: Any #any,\n" \
+  "  B1: Any #any, B2: Any #any, B3: Any #any, B4: Any #any,\n" \
+  "  B5: Any #any] is\n" \
+  "  (None | ((A1 | B1) & I3 ref) |\n" \
+  "    {[Y: X](Y): Array[R[Y, A2, A3, A1, B2, B3, B4, B5, B1]]})\n" \
+  "class C\n" \
+  "  fun f(x: R[U8, Any ref, Any ref, I1 ref,\n" \
+  "    Any ref, Any ref, Any ref, Any ref, " last "]) => None\n" MAIN
+
+  VALID(DEPENDENT_IRREL("Any ref"));
+  INVALID(DEPENDENT_IRREL("I2 ref"),
+    KIND("(I1 ref | I2 ref)", "a union type"));
+#undef DEPENDENT_IRREL
+
+  INVALID(
+    "interface val J[A: Any val]\n"
+    "interface val I1\n"
+    "type R[X: Any val] is\n"
+    "  (None | (J[X] val & I1 val) | {[Y: X](Y): Array[R[Y]]})\n"
+    "class C\n"
+    "  fun f(x: R[U8]) => None\n" MAIN,
+    "type alias expansion is too complex to check its intersection types");
+
+  INVALID(
+    "class K\n"
+    "interface I1\n"
+    "  fun i1()\n"
+    "interface I2\n"
+    "  fun i2()\n"
+    "type R[X: K #read] is\n"
+    "  (None | (X->I1 iso & X->I2 ref) | {[Y: X](Y): Array[R[Y]]})\n"
+    "class C\n"
+    "  fun f(x: R[K val]) => None\n" MAIN,
+    "type alias expansion is too complex to check its intersection types");
+
+  // Unconstrained `Y: Any #any` repeats the same shape at each step.
+  VALID(
+    "interface val J[A: Any #any]\n"
+    "interface val I1\n"
+    "type R[X: Any #any] is\n"
+    "  (None | {[Y: Any #any]((J[X] val & I1 val), Y): Array[R[Y]]})\n"
+    "class C\n"
+    "  fun f(x: R[U8]) => None\n" MAIN);
+
+  INVALID(
+    "interface val J[A: Any #any]\n"
+    "interface I1\n"
+    "  fun i1()\n"
+    "interface I2\n"
+    "  fun i2()\n"
+    "interface I3\n"
+    "  fun i3()\n"
+    "type R[X: Any #any, A1: Any #any, A2: Any #any, A3: Any #any,\n"
+    "  B1: Any #any, B2: Any #any, B3: Any #any, B4: Any #any,\n"
+    "  B5: Any #any] is\n"
+    "  (None | (J[X] val & I3 val) | ((A1 | B1) & I3 ref) |\n"
+    "    {[Y: Any #any](X, Y): Array[R[Y, A2, A3, A1, B2, B3, B4, B5, B1]]})\n"
+    "class C\n"
+    "  fun f(x: R[U8, Any ref, Any ref, I1 ref,\n"
+    "    Any ref, Any ref, Any ref, Any ref, I2 ref]) => None\n" MAIN,
+    KIND("(I1 ref | I2 ref)", "a union type"));
+
+  // Mutually recursive constraints on the lambda's own type parameters.
+  VALID(
+    "interface val J[A: Any #any]\n"
+    "interface val I1\n"
+    "type R[X: Any #any, Y: Any #any] is\n"
+    "  (None |\n"
+    "    {[A: Array[B] val, B: Array[A] val]((J[X] val & I1 val), A, B):\n"
+    "      Array[R[B, A]]})\n"
+    "class C\n"
+    "  fun f(x: R[U8, U8]) => None\n" MAIN);
+
+  // Multi-hop method constraint chain (M1: X, M2: M1) where M1 precedes M2.
+#define MULTI_HOP(last) \
+  "class val K\n" \
+  "interface I1\n" \
+  "  fun i1()\n" \
+  "interface I2\n" \
+  "  fun i2()\n" \
+  "type R[X: K #read, P: K #read, Q: K #read] is\n" \
+  "  (None | {[M1: X, M2: M1](M2): ((M2->I1 iso & I2 val),\n" \
+  "    Array[R[P, Q, X]])})\n" \
+  "class C\n" \
+  "  fun f(x: R[K val, K val, " last "]) => None\n" MAIN
+
+  VALID(MULTI_HOP("K val"));
+  INVALID(MULTI_HOP("K box"), CAPS("M2 box->I1 iso", "I2 val"));
+#undef MULTI_HOP
+
+  // Distinct capabilities on fresh method type parameters are not conflated.
+#define FRESH_CAP_DIFF(first, second) \
+  "class val K\n" \
+  "interface I1\n" \
+  "  fun i1()\n" \
+  "interface I2\n" \
+  "  fun i2()\n" \
+  "type R[X: K #read] is\n" \
+  "  (None | {((X->I1 iso & I2 val)): Array[R[X]]})\n" \
+  "type Entry is\n" \
+  "  {[Y: K #read](Y): (Array[" first "] | Array[" second "])}\n" \
+  "class C\n" \
+  "  fun f(x: Entry) => None\n" MAIN
+
+  INVALID(FRESH_CAP_DIFF("R[Y val]", "R[Y box]"), CAPS("I1 tag", "I2 val"));
+  INVALID(FRESH_CAP_DIFF("R[Y box]", "R[Y val]"), CAPS("I1 tag", "I2 val"));
+#undef FRESH_CAP_DIFF
+
+  // Distinct constraints on fresh method type parameters are not conflated.
+#define FRESH_CON_DIFF(first, second) \
+  "class val K\n" \
+  "interface I1\n" \
+  "  fun i1()\n" \
+  "interface I2\n" \
+  "  fun i2()\n" \
+  "type R[X: K #read] is\n" \
+  "  (None | {((X->I1 iso & I2 val)): Array[R[X]]})\n" \
+  "type A is {[Y: K val](Y): Array[R[Y]]}\n" \
+  "type B is {[Z: K box](Z): Array[R[Z]]}\n" \
+  "type Entry is (None | {(): (Array[" first "] | Array[" second "])})\n" \
+  "class C\n" \
+  "  fun f(x: Entry) => None\n" MAIN
+
+  INVALID(FRESH_CON_DIFF("A", "B"), CAPS("I1 tag", "I2 val"));
+  INVALID(FRESH_CON_DIFF("B", "A"), CAPS("I1 tag", "I2 val"));
+#undef FRESH_CON_DIFF
+
+  // Fresh and enclosing type parameters in swapped slots are not conflated.
+#define FRESH_SWAP_DIFF(first, second) \
+  "class val K\n" \
+  "interface val J[A: Any #any]\n" \
+  "interface I1\n" \
+  "  fun i1()\n" \
+  "interface I2\n" \
+  "  fun i2()\n" \
+  "type R[X: K #read, Y: K #read] is\n" \
+  "  (None | {((X->I1 iso & I2 val), (J[Y] val & I1 val)): Array[R[X, Y]]})\n" \
+  "type Entry[T: K #read] is\n" \
+  "  {[M: K val](M): (Array[" first "] | Array[" second "])}\n" \
+  "class C[T: K #read]\n" \
+  "  fun f(x: Entry[T]) => None\n" MAIN
+
+  INVALID(FRESH_SWAP_DIFF("R[M, T]", "R[T, M]"),
+    CAPS("T #read->I1 iso", "I2 val"));
+  INVALID(FRESH_SWAP_DIFF("R[T, M]", "R[M, T]"),
+    CAPS("T #read->I1 iso", "I2 val"));
+#undef FRESH_SWAP_DIFF
+
+  // Distinct fresh type parameter indices in the same state stay distinct.
+#define FRESH_INDEX_DIFF(first, second) \
+  "class val K\n" \
+  "interface val J[A: Any #any]\n" \
+  "interface I1\n" \
+  "  fun i1()\n" \
+  "interface I2\n" \
+  "  fun i2()\n" \
+  "type R[A: K #read, B: K #read, Z: K #read] is\n" \
+  "  (None | {((J[A] val & I1 val), (J[B] val & I1 val),\n" \
+  "    (Z->I1 iso & I2 val)): Array[R[A, B, Z]]})\n" \
+  "type Entry is\n" \
+  "  {[M1: K val, M2: K box](M1, M2):\n" \
+  "    (Array[" first "] | Array[" second "])}\n" \
+  "class C\n" \
+  "  fun f(x: Entry) => None\n" MAIN
+
+  INVALID(FRESH_INDEX_DIFF("R[M1, M2, M1]", "R[M1, M2, M2]"),
+    CAPS("I1 tag", "I2 val"));
+  INVALID(FRESH_INDEX_DIFF("R[M1, M2, M2]", "R[M1, M2, M1]"),
+    CAPS("I1 tag", "I2 val"));
+#undef FRESH_INDEX_DIFF
+
+  // Constraint-position `&` through a type alias is not an intersection type,
+  // while an `&` inside a nominal in a constraint still is.
+  VALID(
+    "interface val K[Z: Any val]\n"
+    "interface val T1\n"
+    "interface val T2\n"
+    "type ConAlias[Z: Any val] is (Z & T1 val)\n"
+    "type Id[A: Any val] is A\n"
+    "type R1[Z: Any val] is\n"
+    "  (None | {[Y: ConAlias[Z]](Y): Array[R1[K[Z] val]]} val)\n"
+    "type R2[Z: Any val] is\n"
+    "  (None | {[Y: Id[(Z & T1 val)]](Y): Array[R2[K[Z] val]]} val)\n"
+    "class C\n"
+    "  fun f1(x: R1[T2 val]) => None\n"
+    "  fun f2(x: R2[T2 val]) => None\n" MAIN);
+
+  INVALID(
+    "interface val K[Z: Any val]\n"
+    "interface val T1\n"
+    "interface val T2\n"
+    "type Wrap[A: Any val] is Array[A] val\n"
+    "type R[Z: Any val] is\n"
+    "  (None | {[Y: Wrap[(Z & T1 val)]](Y): Array[R[K[Z] val]]} val)\n"
+    "class C\n"
+    "  fun f(x: R[T2 val]) => None\n" MAIN,
+    "type alias expansion is too complex to check its intersection types");
+
+  // Constraint-position alias with an internal nominal `&` propagates
+  // intersection relevance.
+  INVALID(
+    "interface val K[Z: Any val]\n"
+    "interface val T1\n"
+    "interface val T2\n"
+    "type ConIsect[A: Any val] is Array[(A & T1 val)] val\n"
+    "type R[Z: Any val] is\n"
+    "  (None | {[Y: ConIsect[Z]](Y): Array[R[K[Z] val]]} val)\n"
+    "class C\n"
+    "  fun f(x: R[T2 val]) => None\n" MAIN,
+    "type alias expansion is too complex to check its intersection types");
+
+  INVALID(
+    "interface val T1\n"
+    "  fun t1()\n"
+    "interface val T2\n"
+    "  fun t2()\n"
+    "class val Bad\n"
+    "type ConIsect[A: Any val] is Array[(A & T1 val)] val\n"
+    "type R[A1: Any val, A2: Any val, A3: Any val] is\n"
+    "  (None | (T1 val & T2 val) |\n"
+    "    {[Y: ConIsect[A1]](Y): Array[R[A2, A3, A1]]} val)\n"
+    "class C\n"
+    "  fun f(x: R[T2 val, T2 val, Bad val]) => None\n" MAIN,
+    KIND("Bad val", "a class"));
+
+  // A constraint-position alias with a viewpoint inside a nominal type
+  // propagates viewpoint relevance directly and through helper aliases.
+#define CON_VIEW(con_alias) \
+  "interface I1\n" \
+  "  fun i1()\n" \
+  "interface I2\n" \
+  "  fun i2()\n" \
+  "class val K\n" \
+  "type ApplyView[O: K #read, X: Any #any] is O->X\n" \
+  "type ConView[O: K #read, X: Any #any] is Array[O->X]\n" \
+  "type WrapApply[O: K #read, X: Any #any] is Array[ApplyView[O, X]]\n" \
+  "type R[O: K #read, X: Any #any] is\n" \
+  "  (None | {[M: " con_alias "[O, X]](M): Array[R[O, Array[X]]]})\n" \
+  "class C\n" \
+  "  fun f(x: R[K box, (I1 val & I2 val)]) => None\n" MAIN
+
+  INVALID(CON_VIEW("ConView"),
+    "type alias expansion is too complex to check its intersection types");
+  INVALID(CON_VIEW("WrapApply"),
+    "type alias expansion is too complex to check its intersection types");
+#undef CON_VIEW
+
+  // Unused type parameters of an alias stay irrelevant inside `&`, inside a
+  // constraint, and when the unused argument contains `&`. Used parameters
+  // still fail when a rotating argument makes `&` invalid.
+#define PHANTOM_DEFS \
+  "interface I1\n" \
+  "  fun i1()\n" \
+  "interface I2\n" \
+  "  fun i2()\n" \
+  "class val K\n" \
+  "class val Bad\n" \
+  "type First[A: Any val, B: Any val] is A\n" \
+  "type Drop[A: K #read, B: Any val] is A\n"
+
+  VALID(PHANTOM_DEFS
+    "type R1[X: Any val, G: Any val] is\n"
+    "  (None | (First[X, G] & I1 val) | {(G): Array[R1[X, Array[G] val]]})\n"
+    "type R2[X: K #read, G: Any val] is\n"
+    "  (None | {[M: Drop[X, G]](M):\n"
+    "    ((M->I1 iso & I2 val), Array[R2[X, Array[G] val]])})\n"
+    "type R3[Z: Any val] is\n"
+    "  (None | First[U8, (Z & I1 val)] | {(U8): Array[R3[Array[Z] val]]})\n"
+    "class C\n"
+    "  fun f1(x: R1[I2 val, U8]) => None\n"
+    "  fun f2(x: R2[K val, U8]) => None\n"
+    "  fun f3(x: R3[U8]) => None\n" MAIN);
+
+  INVALID(PHANTOM_DEFS
+    "type R1[X: Any val, Y: Any val, G: Any val] is\n"
+    "  (None | (First[X, G] & I1 val) |\n"
+    "    {(G): Array[R1[Y, X, Array[G] val]]})\n"
+    "class C\n"
+    "  fun f(x: R1[I2 val, Bad val, U8]) => None\n" MAIN,
+    KIND("Bad val", "a class"));
+
+  INVALID(PHANTOM_DEFS
+    "type R2[X: K #read, Y: K #read, G: Any val] is\n"
+    "  (None | {[M: Drop[X, G]](M):\n"
+    "    ((M->I1 iso & I2 val), Array[R2[Y, X, Array[G] val]])})\n"
+    "class C\n"
+    "  fun f(x: R2[K val, K box, U8]) => None\n" MAIN,
+    CAPS("M box->I1 iso", "I2 val"));
+#undef PHANTOM_DEFS
+
+  // In a primitive, unused alias type arguments inside `&` stay live because
+  // `fails_for_ref_this` checks their constraints with `this` as `ref`.
+#define PRIM_PHANTOM_DEFS \
+  "class C\n" \
+  "interface I1[Z: Any #any]\n" \
+  "  fun i1()\n" \
+  "interface I2\n" \
+  "  fun i2()\n" \
+  "type First[A: Any #any, B: (C val | C box)] is (A | Array[First[A, B]])\n" \
+  "type FirstLam[B: (C val | C box)] is {(U8): Array[FirstLam[B]]} val\n"
+
+  INVALID(PRIM_PHANTOM_DEFS
+    "type R[G: (C val | C box), H: (C val | C box)] is\n"
+    "  (None | (I1[First[U8, G]] val & I2 val) | {(U8): Array[R[H, G]]})\n"
+    "primitive P\n"
+    "  fun f(x: R[C val, this->C ref]) => None\n" MAIN,
+    "outside its constraint if this is a ref");
+
+  INVALID(PRIM_PHANTOM_DEFS
+    "class val K\n"
+    "  new val create() => None\n"
+    "type R[T: K #read, G: (C val | C box), H: (C val | C box)] is\n"
+    "  (None | (T->FirstLam[G] & I2 val) | {(U8): Array[R[T, H, G]]})\n"
+    "primitive P\n"
+    "  fun f[T: K #read](x: R[T, C val, this->C ref]) => None\n" MAIN,
+    "outside its constraint if this is a ref");
+#undef PRIM_PHANTOM_DEFS
+
+  // An `&`-bearing alias appearing only inside the type arguments of a
+  // recursive alias-lambda is still discovered and checked.
+#define ARG_ONLY_ALIAS(arg) \
+  "interface I1\n" \
+  "  fun i1()\n" \
+  "interface I2\n" \
+  "  fun i2()\n" \
+  "class val Bad\n" \
+  "type Wrap[A: Any val] is (A & I1 val)\n" \
+  "type R[X: Any val, Y: Any val] is\n" \
+  "  (None | {(X): Array[R[Wrap[Y], I2 val]]} val)\n" \
+  "class C\n" \
+  "  fun f(x: R[U8, " arg "]) => None\n" MAIN
+
+  VALID(ARG_ONLY_ALIAS("I2 val"));
+  INVALID(ARG_ONLY_ALIAS("Bad val"), KIND("Bad val", "a class"));
+#undef ARG_ONLY_ALIAS
+
+  // A viewpoint on a lambda's local method type parameter outside `&` does not
+  // mark the viewpoint origin or the method parameter's constraint relevant.
+  VALID(
+    "interface I1\n"
+    "  fun i1()\n"
+    "interface I2\n"
+    "  fun i2()\n"
+    "trait Base\n"
+    "  new val create()\n"
+    "class val Leaf is Base\n"
+    "  new val create() => None\n"
+    "class val K[Z: Base #read] is Base\n"
+    "  new val create() => None\n"
+    "type R[O: Base #read, G: Any val] is\n"
+    "  (None | (I1 val & I2 val) |\n"
+    "    {[M: G](O->M): Array[R[K[O] val, Array[G] val]]} val)\n"
+    "class C\n"
+    "  fun f(x: R[Leaf val, U8]) => None\n" MAIN);
+}
+
+TEST_F(IsectTest, AliasLambdaGrowingRelevantArgCutoff)
+{
+  INVALID(DEFS
+    "interface val K[Z: Any val]\n"
+    "type R[Z: Any val] is {((Z & T1 val)): K[R[K[Z] val]]} val\n"
+    "class X\n"
+    "  fun f(x: R[T2 val]) => None\n" MAIN,
+    "type alias expansion is too complex to check its intersection types");
+
+  // Each step doubles the type argument size, reaching the cutoff in few steps.
+  INVALID(
+    "interface val J[A: Any val]\n"
+    "interface val I1\n"
+    "type R[Z: Any val] is\n"
+    "  (None | (J[Z] val & I1 val) | {(U8): Array[R[(Z, Z)]]}) \n"
+    "class X\n"
+    "  fun f(x: R[U8]) => None\n" MAIN,
+    "type alias expansion is too complex to check its intersection types");
+
+  // Reports the intersection error rather than the cutoff error.
+  INVALID(
+    "interface val K[Z: Any val]\n"
+    "interface I1\n"
+    "  fun i1()\n"
+    "interface I2\n"
+    "  fun i2()\n"
+    "interface I3\n"
+    "  fun i3()\n"
+    "type R[Z: Any val, A1: Any #any, A2: Any #any, A3: Any #any,\n"
+    "  B1: Any #any, B2: Any #any, B3: Any #any, B4: Any #any,\n"
+    "  B5: Any #any] is\n"
+    "  (None | (Z & I3 val) | ((A1 | B1) & I3 ref) |\n"
+    "    {(U8): Array[R[K[Z] val, A2, A3, A1, B2, B3, B4, B5, B1]]})\n"
+    "class X\n"
+    "  fun f(x: R[I1 val, Any ref, Any ref, I1 ref,\n"
+    "    Any ref, Any ref, Any ref, Any ref, I2 ref]) => None\n" MAIN,
+    KIND("(I1 ref | I2 ref)", "a union type"));
+}
+
+// Cycles of 4, 5, and 7 (140 states) and 6! (720) permutations complete;
+// 7! (5,040) permutations exceed the cutoff.
+TEST_F(IsectTest, AliasLambdaHighPeriodRotationAndRelevantPermutations)
+{
+#define ROT457(last) \
+  "interface I1\n" \
+  "  fun i1()\n" \
+  "interface I2\n" \
+  "  fun i2()\n" \
+  "interface I3\n" \
+  "  fun i3()\n" \
+  "type R[\n" \
+  "  A1: Any #any, A2: Any #any, A3: Any #any, A4: Any #any,\n" \
+  "  B1: Any #any, B2: Any #any, B3: Any #any, B4: Any #any, B5: Any #any,\n" \
+  "  C1: Any #any, C2: Any #any, C3: Any #any, C4: Any #any, C5: Any #any,\n" \
+  "  C6: Any #any, C7: Any #any] is\n" \
+  "  (None | ((A1 | B1 | C1) & I3 ref) |\n" \
+  "    {(U8): Array[R[A2, A3, A4, A1, B2, B3, B4, B5, B1,\n" \
+  "      C2, C3, C4, C5, C6, C7, C1]]})\n" \
+  "class X\n" \
+  "  fun f(x: R[\n" \
+  "    Any ref, Any ref, Any ref, I1 ref,\n" \
+  "    Any ref, Any ref, Any ref, Any ref, " last ",\n" \
+  "    Any ref, Any ref, Any ref, Any ref, Any ref, Any ref, I1 ref])\n" \
+  "  => None\n" MAIN
+
+  VALID(ROT457("I1 ref"));
+  INVALID(ROT457("I2 ref"), KIND("(I1 ref | I2 ref)", "a union type"));
+#undef ROT457
+
+  VALID(
+    "interface val J[A: Any #any]\n"
+    "interface val I1\n"
+    "type R[A: Any #any, B: Any #any, D: Any #any, E: Any #any,\n"
+    "  F: Any #any, G: Any #any] is\n"
+    "  (None | (J[A] val & I1 val) |\n"
+    "    {(Array[R[B, A, D, E, F, G]]): Array[R[B, D, E, F, G, A]]})\n"
+    "class X\n"
+    "  fun f(x: R[U8, U16, U32, U64, I8, I16]) => None\n" MAIN);
+
+#define PERM6(last) \
+  "interface I1\n" \
+  "  fun i1()\n" \
+  "interface I2\n" \
+  "  fun i2()\n" \
+  "interface I3\n" \
+  "  fun i3()\n" \
+  "type R[A: Any #any, B: Any #any, D: Any #any, E: Any #any,\n" \
+  "  F: Any #any, G: Any #any] is\n" \
+  "  (None | ((A | B) & I3 ref) |\n" \
+  "    {(Array[R[B, A, D, E, F, G]]): Array[R[B, D, E, F, G, A]]})\n" \
+  "class X\n" \
+  "  fun f(x: R[Any ref, Any ref, Any ref, Any ref, I1 ref, " last "])\n" \
+  "  => None\n" MAIN
+
+  VALID(PERM6("Any ref"));
+  INVALID(PERM6("I2 ref"), KIND("(I1 ref | I2 ref)", "a union type"));
+#undef PERM6
+
+  INVALID(
+    "interface val J[A: Any #any]\n"
+    "interface val I1\n"
+    "type R[A: Any #any, B: Any #any, D: Any #any, E: Any #any,\n"
+    "  F: Any #any, G: Any #any, H: Any #any] is\n"
+    "  (None | (J[A] val & I1 val) |\n"
+    "    {(Array[R[B, A, D, E, F, G, H]]): Array[R[B, D, E, F, G, H, A]]})\n"
+    "class X\n"
+    "  fun f(x: R[U8, U16, U32, U64, I8, I16, I32]) => None\n" MAIN,
+    "type alias expansion is too complex to check its intersection types");
+}
+
+TEST_F(IsectTest, AliasLambdaOrderIndependenceAtCutoff)
+{
+#define ORDER_DEFS \
+  "interface val J[A: Any val]\n" \
+  "interface I1\n" \
+  "  fun i1()\n" \
+  "interface I2\n" \
+  "  fun i2()\n" \
+  "type TooComplex[Z: Any val] is\n" \
+  "  (None | (J[Z] val & I1 val) | {(U8): Array[TooComplex[(Z, Z)]]}) \n" \
+  "type Good is (None | (I1 val & I2 val))\n" \
+  "type Bad is (None | (I1 iso & I2 ref))\n"
+
+  INVALID(ORDER_DEFS
+    "type Wrap is (Array[TooComplex[U8]] | Array[Good])\n"
+    "class C\n  fun f(x: Wrap) => None\n" MAIN,
+    "type alias expansion is too complex to check its intersection types");
+  INVALID(ORDER_DEFS
+    "type Wrap is (Array[Good] | Array[TooComplex[U8]])\n"
+    "class C\n  fun f(x: Wrap) => None\n" MAIN,
+    "type alias expansion is too complex to check its intersection types");
+
+  INVALID(ORDER_DEFS
+    "type Wrap is (Array[TooComplex[U8]] | Array[Bad])\n"
+    "class C\n  fun f(x: Wrap) => None\n" MAIN,
+    CAPS("I1 iso", "I2 ref"));
+  INVALID(ORDER_DEFS
+    "type Wrap is (Array[Bad] | Array[TooComplex[U8]])\n"
+    "class C\n  fun f(x: Wrap) => None\n" MAIN,
+    CAPS("I1 iso", "I2 ref"));
+  INVALID(ORDER_DEFS
+    "type Wrap is (Array[TooComplex[U8]] | Array[TooComplex[U8]])\n"
+    "class C\n  fun f(x: Wrap) => None\n" MAIN,
+    "type alias expansion is too complex to check its intersection types");
+#undef ORDER_DEFS
+
+  // Two sibling 6! relevant uses inside one non-lambda alias share one check
+  // (1,440 states combined > 1,024) and still compile because each outermost
+  // occurrence gets its own budget. A second use in the same orbit reuses the
+  // cached states.
+#define SIBLING_6_DEFS \
+  "interface val J[A: Any #any]\n" \
+  "interface val I1\n" \
+  "type R[A: Any #any, B: Any #any, D: Any #any, E: Any #any,\n" \
+  "  F: Any #any, G: Any #any] is\n" \
+  "  (None | (J[A] val & I1 val) |\n" \
+  "    {(Array[R[B, A, D, E, F, G]]): Array[R[B, D, E, F, G, A]]})\n"
+
+  VALID(SIBLING_6_DEFS
+    "type Wrap is (Array[R[U8, U16, U32, U64, I8, I16]] |\n"
+    "  Array[R[I32, I64, F32, F64, U8, U16]])\n"
+    "class X\n  fun f(x: Wrap) => None\n" MAIN);
+
+  VALID(SIBLING_6_DEFS
+    "type Wrap is (Array[R[U8, U16, U32, U64, I8, I16]] |\n"
+    "  Array[R[U16, U8, U32, U64, I8, I16]])\n"
+    "class X\n  fun f(x: Wrap) => None\n" MAIN);
+#undef SIBLING_6_DEFS
+
+  // An overflowed BFS does not cache its intermediate visited states as valid.
+#define OVERFLOW_CACHE_DEFS \
+  "interface val J[A: Any val]\n" \
+  "interface I1\n" \
+  "  fun i1()\n" \
+  "interface I2\n" \
+  "  fun i2()\n" \
+  "type Blow[Z: Any val] is (None | (J[Z] val & I1 val) |\n" \
+  "  {(U8): Array[Blow[(Z, Z, Z, Z, Z, Z, Z, Z)]]})\n" \
+  "type Mid1 is {(U8): Array[Mid2]}\n" \
+  "type Mid2 is {(U8): Array[Mid3]}\n" \
+  "type Mid3 is {(U8): Array[Mid4]}\n" \
+  "type Mid4 is {(U8): Array[Mid5]}\n" \
+  "type Mid5 is {(U8): Array[BadLeaf]}\n" \
+  "type BadLeaf is {((I1 iso & I2 ref)): None}\n" \
+  "type Entry is {(U8): (Array[Blow[U8]] | Array[Mid1])}\n"
+
+  INVALID(OVERFLOW_CACHE_DEFS
+    "class C\n  fun f(x: Entry) => None\n" MAIN,
+    "type alias expansion is too complex to check its intersection types");
+
+  INVALID(OVERFLOW_CACHE_DEFS
+    "type Wrap is (Array[Entry] | Array[Mid1])\n"
+    "class C\n  fun f(x: Wrap) => None\n" MAIN,
+    CAPS("I1 iso", "I2 ref"));
+#undef OVERFLOW_CACHE_DEFS
+
+  // Blow overflows at depth 4 while Step1 reaches BadLeaf at depth 4; both
+  // branch orders report the intersection error.
+#define LEVEL_BOUNDARY(first, second, leaf) \
+  "interface val J[A: Any val]\n" \
+  "interface I1\n" \
+  "  fun i1()\n" \
+  "interface I2\n" \
+  "  fun i2()\n" \
+  "type Blow[Z: Any val] is (None | (J[Z] val & I1 val) |\n" \
+  "  {(U8): Array[Blow[(Z, Z, Z, Z, Z, Z, Z, Z)]]})\n" \
+  "type Step1 is {(U8): Array[Step2]}\n" \
+  "type Step2 is {(U8): Array[Step3]}\n" \
+  "type Step3 is {(U8): Array[" leaf "]}\n" \
+  "type GoodLeaf is {((I1 val & I2 val)): None}\n" \
+  "type BadLeaf is {((I1 iso & I2 ref)): None}\n" \
+  "type Entry is {(U8): (Array[" first "] | Array[" second "])}\n" \
+  "class C\n" \
+  "  fun f(x: Entry) => None\n" MAIN
+
+  INVALID(LEVEL_BOUNDARY("Blow[U8]", "Step1", "GoodLeaf"),
+    "type alias expansion is too complex to check its intersection types");
+  INVALID(LEVEL_BOUNDARY("Step1", "Blow[U8]", "GoodLeaf"),
+    "type alias expansion is too complex to check its intersection types");
+  INVALID(LEVEL_BOUNDARY("Blow[U8]", "Step1", "BadLeaf"),
+    CAPS("I1 iso", "I2 ref"));
+  INVALID(LEVEL_BOUNDARY("Step1", "Blow[U8]", "BadLeaf"),
+    CAPS("I1 iso", "I2 ref"));
+#undef LEVEL_BOUNDARY
+
+  // A written root larger than ISECT_LAMBDA_MAX_STATE_KEY_NODES (4096) can
+  // revisit itself, still overflows on growth, and does not cache non-root
+  // states that would overflow when started on their own.
+  std::string big_tuple = "(U8";
+  for(int i = 1; i < 800; i++)
+    big_tuple += ", U8";
+  big_tuple += ")";
+
+  std::string big_cyclic =
+    "interface val J[A: Any val]\n"
+    "interface val I1\n"
+    "type R[Z: Any val] is (None | {((J[Z] val & I1 val)): Array[R[Z]]})\n"
+    "class C\n"
+    "  fun f(x: R[" + big_tuple + "]) => None\n" MAIN;
+  VALID(big_cyclic.c_str());
+
+  std::string big_grow =
+    "interface val J[A: Any val]\n"
+    "interface val I1\n"
+    "type R[Z: Any val] is\n"
+    "  (None | {((J[Z] val & I1 val)): Array[R[Array[Z] val]]})\n"
+    "class C\n"
+    "  fun f(x: R[" + big_tuple + "]) => None\n" MAIN;
+  INVALID(big_grow.c_str(),
+    "type alias expansion is too complex to check its intersection types");
+
+  std::string big_nocache_defs =
+    "interface val J[A: Any val]\n"
+    "interface val I1\n"
+    "type BigRoot[Z: Any val] is\n"
+    "  (None | {((J[Z] val & I1 val)): Array[SmallMid]})\n"
+    "type SmallMid is (None | {(U8): Array[BigRoot[" + big_tuple + "]]})\n";
+  std::string big_nocache_1 = big_nocache_defs +
+    "type Wrap is (Array[BigRoot[" + big_tuple + "]] | Array[SmallMid])\n"
+    "class C\n  fun f(x: Wrap) => None\n" MAIN;
+  std::string big_nocache_2 = big_nocache_defs +
+    "type Wrap is (Array[SmallMid] | Array[BigRoot[" + big_tuple + "]])\n"
+    "class C\n  fun f(x: Wrap) => None\n" MAIN;
+  INVALID(big_nocache_1.c_str(),
+    "type alias expansion is too complex to check its intersection types");
+  INVALID(big_nocache_2.c_str(),
+    "type alias expansion is too complex to check its intersection types");
+}
+
+TEST_F(IsectTest, AliasLambdaIrrelevantArgWithInvalidIsect)
+{
+#define IRREL_ARG(first, second) \
+  "interface I1\n" \
+  "  fun i1()\n" \
+  "interface I2\n" \
+  "  fun i2()\n" \
+  "type Bad is (None | (I1 iso & I2 ref))\n" \
+  "type R[G: Any #any] is\n" \
+  "  (None | (I1 val & I2 val) | {(Array[G]): Array[R[Array[G]]]})\n" \
+  "type Entry is {(U8): (Array[" first "] | Array[" second "])}\n" \
+  "class X\n" \
+  "  fun f(x: Entry) => None\n" MAIN
+
+  INVALID(IRREL_ARG("R[U8]", "R[(I1 iso & I2 ref)]"),
+    CAPS("I1 iso", "I2 ref"));
+  INVALID(IRREL_ARG("R[(I1 iso & I2 ref)]", "R[U8]"),
+    CAPS("I1 iso", "I2 ref"));
+  INVALID(IRREL_ARG("R[U8]", "R[Bad]"), CAPS("I1 iso", "I2 ref"));
+  INVALID(IRREL_ARG("R[Bad]", "R[U8]"), CAPS("I1 iso", "I2 ref"));
+#undef IRREL_ARG
+}
+
+// Type parameters on the left or right of `->` (directly or through helper
+// aliases) stay relevant to intersection checking.
+TEST_F(IsectTest, AliasLambdaParamUnderArrow)
+{
+#define ARROW_DEFS \
+  "interface I1\n" \
+  "  fun i1()\n" \
+  "interface I2\n" \
+  "  fun i2()\n" \
+  "class val K\n" \
+  "type V is (None | (I1 iso & I2 ref) | Array[val->V])\n" \
+  "type AliasV is V\n" \
+  "type ApplyView[O: K #read, X: Any #any] is O->X\n" \
+  "type Id[A: Any #any] is A\n" \
+  "type BoxA[A: Any #any] is Array[A]\n"
+
+#define DIRECT_ARROW(last) \
+  ARROW_DEFS \
+  "type R[O: K #read, P: K #read, Q: K #read] is\n" \
+  "  (None | {(Array[O->V]): Array[R[P, Q, O]]})\n" \
+  "class C\n" \
+  "  fun f(x: R[K val, K val, " last "]) => None\n" MAIN
+
+  VALID(DIRECT_ARROW("K val"));
+  INVALID(DIRECT_ARROW("K box"), CAPS("I1 tag", "I2 box"));
+#undef DIRECT_ARROW
+
+#define HELPER_ARROW(body, use) \
+  ARROW_DEFS \
+  "type R[O: K #read, P: K #read, Q: K #read] is\n" \
+  "  (None | {(Array[" body "]): Array[R[P, Q, O]]})\n" \
+  "class C\n" \
+  "  fun f(x: " use ") => None\n" MAIN
+
+  VALID(HELPER_ARROW("ApplyView[O, V]", "R[K val, K val, K val]"));
+  INVALID(HELPER_ARROW("ApplyView[O, V]", "R[K val, K val, K box]"),
+    CAPS("I1 tag", "I2 box"));
+
+  VALID(HELPER_ARROW("O->Id[V]", "R[K val, K val, K val]"));
+  INVALID(HELPER_ARROW("O->Id[V]", "R[K val, K val, K box]"),
+    CAPS("I1 tag", "I2 box"));
+
+  VALID(HELPER_ARROW("O->AliasV", "R[K val, K val, K val]"));
+  INVALID(HELPER_ARROW("O->AliasV", "R[K val, K val, K box]"),
+    CAPS("I1 tag", "I2 box"));
+#undef HELPER_ARROW
+
+  // Recursive `&`-free alias with a parameter under `->`: skipped when type
+  // arguments have no `&`, checked when a type argument contains `&`.
+#define GROW_ARROW(body, arg) \
+  ARROW_DEFS \
+  "type R[O: K #read, X: Any #any] is\n" \
+  "  (None | {(Array[" body "]): Array[R[O, Array[X]]]})\n" \
+  "class C\n" \
+  "  fun f(x: R[K box, " arg "]) => None\n" MAIN
+
+  VALID(GROW_ARROW("ApplyView[O, X]", "U8"));
+  INVALID(GROW_ARROW("ApplyView[O, X]", "(I1 val & I2 val)"),
+    "type alias expansion is too complex to check its intersection types");
+  INVALID(GROW_ARROW("O->Id[X]", "(I1 val & I2 val)"),
+    "type alias expansion is too complex to check its intersection types");
+  VALID(GROW_ARROW("O->BoxA[X]", "(I1 val & I2 val)"));
+#undef GROW_ARROW
+
+  // An irrelevant `&` type argument does not trigger BFS on an `&`-free
+  // alias-lambda with `->`, while an invalid irrelevant `&` still fails.
+#define GROW_ARROW_IRREL(irrel) \
+  ARROW_DEFS \
+  "type R[O: K #read, X: Any #any, Irrel: Any #any] is\n" \
+  "  (None | {(Array[ApplyView[O, X]], Irrel):\n" \
+  "    Array[R[O, Array[X], Irrel]]})\n" \
+  "class C\n" \
+  "  fun f(x: R[K box, U8, " irrel "]) => None\n" MAIN
+
+  VALID(GROW_ARROW_IRREL("(I1 val & I2 val)"));
+  INVALID(GROW_ARROW_IRREL("(I1 iso & I2 ref)"), CAPS("I1 iso", "I2 ref"));
+#undef GROW_ARROW_IRREL
+
+  // Recursive `&`-bearing alias passed as a type argument to an `&`-free
+  // alias-lambda with `->`, and to an `&`-free recursive non-lambda alias.
+  INVALID(
+    ARROW_DEFS
+    "type W is (None | (I1 val & I2 val) | Array[W])\n"
+    "type R[O: K #read, X: Any #any] is\n"
+    "  (None | {(Array[ApplyView[O, X]]): Array[R[O, Array[X]]]})\n"
+    "class C\n"
+    "  fun f(x: R[K box, W]) => None\n" MAIN,
+    "type alias expansion is too complex to check its intersection types");
+
+  INVALID(
+    ARROW_DEFS
+    "type Box[X: Any #any] is (None | X | Array[Box[X]])\n"
+    "class C\n"
+    "  fun f(x: Box[V]) => None\n" MAIN,
+    CAPS("I1 iso", "I2 ref"));
+
+  // A viewpoint stops at a nominal type, both directly and through aliases.
+  VALID(
+    "interface I1\n"
+    "  fun i1()\n"
+    "interface I2\n"
+    "  fun i2()\n"
+    "trait Base\n"
+    "  new val create()\n"
+    "class val Leaf is Base\n"
+    "  new val create() => None\n"
+    "class val K[Z: Base #read] is Base\n"
+    "  new val create() => None\n"
+    "type BoxedIsect is Array[(I1 val & I2 val)]\n"
+    "type Box[A: Any #any] is Array[A]\n"
+    "type R1[Z: Base #read] is\n"
+    "  (None | {(Z->Array[(I1 val & I2 val)]): Array[R1[K[Z] val]]} val)\n"
+    "type R2[Z: Base #read] is\n"
+    "  (None | {(Z->BoxedIsect): Array[R2[K[Z] val]]} val)\n"
+    "type R3[Z: Base #read] is\n"
+    "  (None | {(Z->Box[(I1 val & I2 val)]): Array[R3[K[Z] val]]} val)\n"
+    "class C\n"
+    "  fun f1(x: R1[Leaf val]) => None\n"
+    "  fun f2(x: R2[Leaf val]) => None\n"
+    "  fun f3(x: R3[Leaf val]) => None\n" MAIN);
+#undef ARROW_DEFS
+}
+
+TEST_F(IsectTest, AliasLambdaViewedAndUnviewedMemoIsolation)
+{
+#define VIEW_UNVIEW(first, second) \
+  "interface I1\n" \
+  "  fun i1()\n" \
+  "interface I2\n" \
+  "  fun i2()\n" \
+  "type H is (None | (I1 iso & I2 ref) | Array[val->H])\n" \
+  "type L is {(Array[" first "]): Array[" second "]}\n" \
+  "class C\n" \
+  "  fun f(x: L) => None\n" MAIN
+
+  INVALID(VIEW_UNVIEW("val->H", "H"), CAPS("I1 iso", "I2 ref"));
+  INVALID(VIEW_UNVIEW("H", "val->H"), CAPS("I1 iso", "I2 ref"));
+#undef VIEW_UNVIEW
+
+  // Pre-viewpoint alias checks report the unviewed error before post-viewpoint
+  // checks run.
+  const char* pre_view_src =
+    "interface I1\n"
+    "  fun i1()\n"
+    "class RefClass\n"
+    "type Bad is (None | (RefClass ref & I1 ref))\n"
+    "type R is (None | Bad | Array[val->R])\n"
+    "class C\n"
+    "  fun f(x: Array[val->R]) => None\n" MAIN;
+  const char* pre_view_errs[] = {KIND("RefClass ref", "a class"),
+    KIND("RefClass ref", "a class"), KIND("RefClass ref", "a class"), NULL};
+  TearDown();
+  SetUp();
+  DO(test_expected_errors(pre_view_src, "verify", pre_view_errs));
+}
+
+TEST_F(IsectTest, IsectTypesValidAtCutoffReportsNoErrors)
+{
+  const char* src =
+    "interface val J[A: Any val]\n"
+    "interface I1\n"
+    "  fun i1()\n"
+    "interface I2\n"
+    "  fun i2()\n"
+    "type TooComplex[Z: Any val] is\n"
+    "  (None | (J[Z] val & I1 val) | {(U8): Array[TooComplex[(Z, Z)]]}) \n"
+    "type Bad is (None | (I1 iso & I2 ref))\n"
+    "type OnlyCutoff is Array[TooComplex[U8]]\n"
+    "type CutoffAndBad is (Array[TooComplex[U8]] | Array[Bad])\n"
+    "class C\n"
+    "  fun f(a: OnlyCutoff, b: CutoffAndBad) => None\n" MAIN;
+
+  DO(test_compile(src, "flatten"));
+  ast_t* a_type = type_of("a");
+  ast_t* b_type = type_of("b");
+  ASSERT_NE(a_type, (void*)NULL);
+  ASSERT_NE(b_type, (void*)NULL);
+
+  ASSERT_TRUE(isect_types_valid(a_type, &opt));
+  ASSERT_EQ(errors_get_count(opt.check.errors), (size_t)0);
+
+  ASSERT_FALSE(isect_types_valid(b_type, &opt));
+  ASSERT_EQ(errors_get_count(opt.check.errors), (size_t)0);
+}
+
+// Deep non-lambda recursive aliases with `&` compile without stack overflow
+// and still report deep invalid intersections.
+TEST_F(IsectTest, DeepNonLambdaRecursiveAliasWithIsect)
+{
+  VALID(
+    "interface I1\n"
+    "  fun i1()\n"
+    "interface I2\n"
+    "  fun i2()\n"
+    "type P[A: Any #any, B: Any #any, C: Any #any, D: Any #any,\n"
+    "  E: Any #any, F: Any #any] is\n"
+    "  (None | (I1 val & I2 val) |\n"
+    "    Array[P[B, A, C, D, E, F]] | Array[P[B, C, D, E, F, A]])\n"
+    "class X\n"
+    "  fun f(x: P[U8, U16, U32, U64, I8, I16]) => None\n" MAIN);
+
+  INVALID(
+    "interface I1\n"
+    "  fun i1()\n"
+    "interface I2\n"
+    "  fun i2()\n"
+    "interface I3\n"
+    "  fun i3()\n"
+    "type P[\n"
+    "  A1: Any #any, A2: Any #any, A3: Any #any, A4: Any #any,\n"
+    "  B1: Any #any, B2: Any #any, B3: Any #any, B4: Any #any, B5: Any #any,\n"
+    "  C1: Any #any, C2: Any #any, C3: Any #any, C4: Any #any, C5: Any #any,\n"
+    "  C6: Any #any, C7: Any #any] is\n"
+    "  (None | ((A1 | B1 | C1) & I3 ref) |\n"
+    "    Array[P[A2, A3, A4, A1, B2, B3, B4, B5, B1,\n"
+    "      C2, C3, C4, C5, C6, C7, C1]])\n"
+    "class X\n"
+    "  fun f(x: P[\n"
+    "    Any ref, Any ref, Any ref, I1 ref,\n"
+    "    Any ref, Any ref, Any ref, Any ref, I2 ref,\n"
+    "    Any ref, Any ref, Any ref, Any ref, Any ref, Any ref, I1 ref])\n"
+    "  => None\n" MAIN,
+    KIND("(I1 ref | I2 ref)", "a union type"));
 }

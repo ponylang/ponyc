@@ -7,6 +7,9 @@
 #include "typealias.h"
 #include "typeparam.h"
 #include "viewpoint.h"
+#include "../../libponyrt/ds/fun.h"
+#include "../../libponyrt/ds/hash.h"
+#include "../../libponyrt/mem/pool.h"
 #include "ponyassert.h"
 #include <string.h>
 
@@ -25,15 +28,6 @@ typedef enum
   AMP_MEANINGS
 } amp_t;
 
-// The number of nodes in the type arguments of the outermost use of `def` that
-// the walk is in.
-typedef struct lambda_size_t
-{
-  ast_t* def;
-  size_t nodes;
-  struct lambda_size_t* next;
-} lambda_size_t;
-
 // What to check of the members of an intersection outside nominal types. Inside
 // them it's always everything.
 typedef enum
@@ -51,17 +45,77 @@ typedef enum
   RULES_COUNT
 } isect_rules_t;
 
-typedef struct isect_check_t
+enum
 {
-  pass_opt_t* opt;
+  REL_TYPE = 0,
+  REL_CON = 1,
+  REL_MODES = 2
+};
 
-  // Where to report an error, or NULL to report none.
-  ast_t* at;
+typedef struct rel_mode_t
+{
+  bool has_isect;
+  bool has_param_under_arrow;
+  bool* relevant;
+} rel_mode_t;
 
-  // The alias references and viewpoints already walked, for each set of rules
-  // and each meaning of `&`.
-  alias_memo_t* walked[RULES_COUNT][AMP_MEANINGS];
+typedef struct rel_def_t
+{
+  ast_t* def;
+  size_t param_count;
+  bool has_top_isect;
+  rel_mode_t modes[REL_MODES];
+  bool* param_used;
+  bool* param_in_type;
+  bool* param_outside_nominal;
+  ast_t* rel_typeparams;
+} rel_def_t;
 
+static size_t rel_def_hash(rel_def_t* d)
+{
+  return ponyint_hash_ptr(d->def);
+}
+
+static bool rel_def_cmp(rel_def_t* a, rel_def_t* b)
+{
+  return a->def == b->def;
+}
+
+static void rel_def_free(rel_def_t* d)
+{
+  if(d->param_count > 0)
+  {
+    size_t sz = d->param_count * sizeof(bool);
+    ponyint_pool_free_size(sz, d->modes[REL_TYPE].relevant);
+
+    if(d->modes[REL_CON].relevant != NULL)
+      ponyint_pool_free_size(sz, d->modes[REL_CON].relevant);
+
+    if(d->param_used != NULL)
+      ponyint_pool_free_size(sz, d->param_used);
+
+    if(d->param_in_type != NULL)
+      ponyint_pool_free_size(sz, d->param_in_type);
+
+    if(d->param_outside_nominal != NULL)
+      ponyint_pool_free_size(sz, d->param_outside_nominal);
+  }
+
+  if(d->rel_typeparams != NULL)
+    ast_free_unattached(d->rel_typeparams);
+
+  POOL_FREE(rel_def_t, d);
+}
+
+DECLARE_HASHMAP(rel_map, rel_map_t, rel_def_t);
+DEFINE_HASHMAP(rel_map, rel_map_t, rel_def_t, rel_def_hash, rel_def_cmp,
+  rel_def_free);
+
+typedef struct lambda_bfs_t lambda_bfs_t;
+struct lambda_state_map_t;
+
+typedef struct walk_mode_t
+{
   isect_rules_t rules;
 
   // Don't check the type arguments of nominal types.
@@ -71,39 +125,48 @@ typedef struct isect_check_t
   // An `&` or an alias that is written inside a nominal type or on the left
   // side of a viewpoint is checked on its own.
   bool written;
+} walk_mode_t;
+
+typedef struct isect_check_t
+{
+  pass_opt_t* opt;
+
+  // Where to report an error, or NULL to report none.
+  ast_t* at;
+
+  walk_mode_t mode;
 
   // Don't compare capabilities after a viewpoint that names a type parameter of
   // an alias. That is for the body of the alias, where each use is checked with
   // the type argument. A constraint isn't part of a use.
   bool defer_alias_params;
 
-  // The interfaces for lambda types in aliases that the walk is in, and how
-  // large the type arguments of the first of them for each interface are.
-  astlist_t* lambdas;
-  lambda_size_t* sizes;
+  // Static intersection-relevance summaries for reachable aliases and
+  // alias-lambdas.
+  rel_map_t rel_map;
+  bool rel_map_inited;
 
-  // Whether to go on after the usual number of uses of a lambda type in its own
-  // signature, and whether a walk has stopped there where it could go on.
-  bool all_uses;
-  bool stopped;
+  // Active BFS for the enclosing outermost alias-lambda occurrence, or NULL.
+  lambda_bfs_t* bfs;
 
-  // The interfaces for lambda types that finds_isect is true for, and the ones
-  // that it's false for.
-  astlist_t* with_isect;
-  astlist_t* without_isect;
+  // Alias-lambda states (`fresh_count == 0`) with a cached BFS outcome
+  // (verified or cutoff) for this check, or NULL.
+  struct lambda_state_map_t* checked_roots;
 
-  // Copies of method type parameters, to free after the walk.
+  // Copies of method type parameters, kept alive until the end of the check so
+  // pool addresses are not reused while an enclosing unfold memo still
+  // references them.
   astlist_t* typeparams;
 
-  // How many nodes of types the walk has been in inside those interfaces, and
-  // whether that's too many.
-  size_t steps;
+  // Set when an alias-lambda BFS hits the cutoff while reporting errors.
   bool too_complex;
 } isect_check_t;
 
-// If the signature of a lambda type in an alias has an `&`, there can be
-// exponentially more types to check than the program has aliases.
-#define ISECT_WALK_MAX 16384
+// Per-occurrence BFS cutoffs for alias-lambda expansion, enforced only at
+// level boundaries so outcomes are independent of member and branch order.
+#define ISECT_LAMBDA_MAX_STATES 1024
+#define ISECT_LAMBDA_MAX_STATE_KEY_NODES 4096
+#define ISECT_LAMBDA_MAX_KEY_NODES 65536
 
 static isect_check_t new_check(pass_opt_t* opt, ast_t* at)
 {
@@ -476,7 +539,7 @@ static bool check_isect(isect_check_t* check, ast_t* isect)
 
   for(ast_t* m = first; ok && (m != NULL); m = ast_sibling(m))
   {
-    const char* kind = (check->rules == RULES_KINDS_BEFORE_VIEW) ?
+    const char* kind = (check->mode.rules == RULES_KINDS_BEFORE_VIEW) ?
       forbidden_written_kind(m, opt) : forbidden_kind(m);
 
     if(kind != NULL)
@@ -490,7 +553,7 @@ static bool check_isect(isect_check_t* check, ast_t* isect)
 
     // An intersection type is normalized for each capability of `this`, ref in
     // a primitive too. So its members have to be valid with a ref.
-    if(!check->skip_typeargs && !viewpoint_this_can_be_ref(opt) &&
+    if(!check->mode.skip_typeargs && !viewpoint_this_can_be_ref(opt) &&
       type_contains_thistype(m))
     {
       ast_t* fails = fails_for_ref_this(m, opt);
@@ -505,7 +568,7 @@ static bool check_isect(isect_check_t* check, ast_t* isect)
       }
     }
 
-    if(check->rules != RULES_ALL)
+    if(check->mode.rules != RULES_ALL)
       continue;
 
     token_id caps[CAP_SPLIT_MAX];
@@ -533,98 +596,1321 @@ static bool check_isect(isect_check_t* check, ast_t* isect)
   return ok;
 }
 
-static bool walk(isect_check_t* check, ast_t* type, amp_t amp);
-
-static size_t count_in(astlist_t* list, ast_t* ast)
+static rel_def_t* rel_map_lookup(isect_check_t* check, ast_t* def)
 {
-  size_t count = 0;
+  if(!check->rel_map_inited)
+    return NULL;
 
-  for(astlist_t* l = list; l != NULL; l = astlist_next(l))
-  {
-    if(astlist_data(l) == ast)
-      count++;
-  }
-
-  return count;
+  rel_def_t key;
+  memset(&key, 0, sizeof(key));
+  key.def = def;
+  size_t index = HASHMAP_UNKNOWN;
+  return rel_map_get(&check->rel_map, &key, &index);
 }
 
-// Whether `type`, or a definition of an alias or of a lambda type in an alias
-// that it names, has an `&` in it. `seen` has the definitions that the search
-// has been in.
-static bool finds_isect(ast_t* type, astlist_t** seen, pass_opt_t* opt)
+static rel_def_t* rel_ensure(isect_check_t* check, ast_t* def,
+  rel_def_t*** list, size_t* count, size_t* cap)
 {
-  ast_t* def = NULL;
+  if(!check->rel_map_inited)
+  {
+    rel_map_init(&check->rel_map, 8);
+    check->rel_map_inited = true;
+  }
 
-  switch(ast_id(type))
+  rel_def_t key;
+  memset(&key, 0, sizeof(key));
+  key.def = def;
+  size_t index = HASHMAP_UNKNOWN;
+  rel_def_t* d = rel_map_get(&check->rel_map, &key, &index);
+
+  if(d != NULL)
+    return d;
+
+  d = POOL_ALLOC(rel_def_t);
+  memset(d, 0, sizeof(rel_def_t));
+  d->def = def;
+  ast_t* typeparams = ast_childidx(def, 1);
+
+  if((typeparams != NULL) && (ast_id(typeparams) == TK_TYPEPARAMS))
+  {
+    d->param_count = ast_childcount(typeparams);
+
+    if(d->param_count > 0)
+    {
+      size_t sz = d->param_count * sizeof(bool);
+      d->modes[REL_TYPE].relevant = (bool*)ponyint_pool_alloc_size(sz);
+      memset(d->modes[REL_TYPE].relevant, 0, sz);
+
+      if(ast_id(def) == TK_TYPE)
+      {
+        d->modes[REL_CON].relevant = (bool*)ponyint_pool_alloc_size(sz);
+        d->param_used = (bool*)ponyint_pool_alloc_size(sz);
+        d->param_in_type = (bool*)ponyint_pool_alloc_size(sz);
+        d->param_outside_nominal = (bool*)ponyint_pool_alloc_size(sz);
+        memset(d->modes[REL_CON].relevant, 0, sz);
+        memset(d->param_used, 0, sz);
+        memset(d->param_in_type, 0, sz);
+        memset(d->param_outside_nominal, 0, sz);
+      }
+    }
+  }
+
+  rel_map_putindex(&check->rel_map, d, index);
+
+  if(*count == *cap)
+  {
+    size_t new_cap = (*cap == 0) ? 8 : (*cap * 2);
+    *list = (*cap == 0) ?
+      (rel_def_t**)ponyint_pool_alloc_size(new_cap * sizeof(rel_def_t*)) :
+      (rel_def_t**)ponyint_pool_realloc_size(*cap * sizeof(rel_def_t*),
+        new_cap * sizeof(rel_def_t*), *list);
+    *cap = new_cap;
+  }
+
+  (*list)[(*count)++] = d;
+  return d;
+}
+
+static void rel_discover_ast(isect_check_t* check, ast_t* node,
+  rel_def_t*** list, size_t* count, size_t* cap)
+{
+  if(node == NULL)
+    return;
+
+  switch(ast_id(node))
+  {
+    case TK_TYPEALIASREF:
+    {
+      ast_t* target = (ast_t*)ast_data(node);
+
+      if((target != NULL) && (ast_id(target) == TK_TYPE))
+        rel_ensure(check, target, list, count, cap);
+      break;
+    }
+
+    case TK_NOMINAL:
+    {
+      ast_t* target = (ast_t*)ast_data(node);
+
+      if((target != NULL) && is_alias_lambda_type(target, check->opt))
+        rel_ensure(check, target, list, count, cap);
+      break;
+    }
+
+    default: {}
+  }
+
+  // Recurse into children even when `target` is already in `rel_map` so
+  // aliases and alias-lambdas inside type arguments are always discovered.
+  for(ast_t* c = ast_child(node); c != NULL; c = ast_sibling(c))
+    rel_discover_ast(check, c, list, count, cap);
+}
+
+typedef struct rel_walk_ctx_t
+{
+  isect_check_t* check;
+  rel_def_t* def;
+  ast_t* typeparams;
+  ast_t* m_typeparams;
+  size_t m_count;
+  bool* m_relevant;
+  size_t mode;
+  bool* changed;
+  bool* m_changed;
+} rel_walk_ctx_t;
+
+typedef struct rel_walk_state_t
+{
+  bool in_rel;
+  bool under_arrow;
+  bool in_nominal;
+  bool mark_used;
+  amp_t amp;
+} rel_walk_state_t;
+
+static bool rel_walk_ast(rel_walk_ctx_t* ctx, ast_t* node,
+  rel_walk_state_t st);
+
+static bool rel_propagate_ref(rel_walk_ctx_t* ctx, ast_t* node, bool is_alias,
+  rel_walk_state_t st)
+{
+  ast_t* target = (ast_t*)ast_data(node);
+  bool match = (target != NULL) && (is_alias ? (ast_id(target) == TK_TYPE) :
+    is_alias_lambda_type(target, ctx->check->opt));
+  rel_def_t* t = match ? rel_map_lookup(ctx->check, target) : NULL;
+  rel_def_t* d = ctx->def;
+  rel_mode_t* dm = &d->modes[ctx->mode];
+  ast_t* args = ast_childidx(node, is_alias ? 1 : 2);
+  bool con_ref = is_alias && (st.amp == AMP_CONSTRAINT);
+  const rel_mode_t* tm = (t != NULL) ?
+    &t->modes[con_ref ? REL_CON : REL_TYPE] : NULL;
+
+  if(tm != NULL)
+  {
+    if(tm->has_isect && !dm->has_isect)
+    {
+      dm->has_isect = true;
+      *ctx->changed = true;
+    }
+
+    if(tm->has_param_under_arrow && !dm->has_param_under_arrow)
+    {
+      dm->has_param_under_arrow = true;
+      *ctx->changed = true;
+    }
+
+    if(!con_ref && is_alias && t->has_top_isect && (ctx->mode == REL_TYPE) &&
+      !st.in_nominal && !d->has_top_isect)
+    {
+      d->has_top_isect = true;
+      *ctx->changed = true;
+    }
+  }
+
+  bool top_isect = !con_ref && is_alias && (t != NULL) && t->has_top_isect;
+  size_t j = 0;
+
+  for(ast_t* arg = ast_child(args); arg != NULL; arg = ast_sibling(arg), j++)
+  {
+    bool arg_used = !is_alias || (t == NULL) ||
+      (!con_ref && st.in_rel && !viewpoint_this_can_be_ref(ctx->check->opt)) ||
+      ((j < t->param_count) && t->param_used[j]);
+
+    if(!arg_used)
+      continue;
+
+    bool arg_rel = st.in_rel ||
+      ((tm != NULL) && (j < t->param_count) && tm->relevant[j]);
+    rel_walk_state_t child = st;
+    child.in_rel = arg_rel;
+    child.mark_used = st.mark_used;
+
+    if(con_ref)
+    {
+      bool arg_in_type = (t != NULL) && (j < t->param_count) &&
+        t->param_in_type[j];
+      child.under_arrow = false;
+      child.in_nominal = st.in_nominal || arg_in_type;
+      child.amp = arg_in_type ? AMP_TYPE : AMP_CONSTRAINT;
+      rel_walk_ast(ctx, arg, child);
+    } else {
+      bool arg_out = is_alias &&
+        ((t == NULL) || ((j < t->param_count) && t->param_outside_nominal[j]));
+      child.under_arrow = st.under_arrow && arg_out;
+      child.in_nominal = st.in_nominal || !arg_out;
+      child.amp = AMP_TYPE;
+      bool arg_top = rel_walk_ast(ctx, arg, child);
+
+      if(arg_out && arg_top)
+        top_isect = true;
+    }
+  }
+
+  return !con_ref && is_alias && top_isect;
+}
+
+// Walks `node` updating `ctx->def`'s relevance summary, and returns whether
+// `node` can produce an intersection type outside any nominal type (reachable
+// by an enclosing viewpoint).
+static bool rel_walk_ast(rel_walk_ctx_t* ctx, ast_t* node,
+  rel_walk_state_t st)
+{
+  if(node == NULL)
+    return false;
+
+  rel_def_t* d = ctx->def;
+  rel_mode_t* dm = &d->modes[ctx->mode];
+  bool top_isect = false;
+
+  switch(ast_id(node))
+  {
+    case TK_ISECTTYPE:
+      if(st.amp == AMP_TYPE)
+      {
+        if(!dm->has_isect)
+        {
+          dm->has_isect = true;
+          *ctx->changed = true;
+        }
+
+        if((ctx->mode == REL_TYPE) && !st.in_nominal && !d->has_top_isect)
+        {
+          d->has_top_isect = true;
+          *ctx->changed = true;
+        }
+
+        st.in_rel = true;
+        st.amp = AMP_MEMBER;
+        top_isect = true;
+      } else if(st.amp == AMP_MEMBER) {
+        st.in_rel = true;
+        top_isect = true;
+      }
+      break;
+
+    case TK_TYPEPARAMREF:
+    {
+      size_t idx = ((ctx->typeparams != NULL) &&
+        (ast_id(ctx->typeparams) == TK_TYPEPARAMS)) ?
+        typealias_typeparam_index(ctx->typeparams, node) : SIZE_MAX;
+
+      if(st.in_rel || st.under_arrow)
+      {
+        if(st.under_arrow && (idx < d->param_count) &&
+          !dm->has_param_under_arrow)
+        {
+          dm->has_param_under_arrow = true;
+          *ctx->changed = true;
+        }
+
+        if((idx < d->param_count) && (dm->relevant != NULL) &&
+          !dm->relevant[idx])
+        {
+          dm->relevant[idx] = true;
+          *ctx->changed = true;
+        }
+      }
+
+      if(st.in_rel && (ctx->m_typeparams != NULL) &&
+        (ast_id(ctx->m_typeparams) == TK_TYPEPARAMS))
+      {
+        size_t m_idx = typealias_typeparam_index(ctx->m_typeparams, node);
+
+        if((m_idx < ctx->m_count) && !ctx->m_relevant[m_idx])
+        {
+          ctx->m_relevant[m_idx] = true;
+
+          if(ctx->m_changed != NULL)
+            *ctx->m_changed = true;
+        }
+      }
+
+      if(st.mark_used && (ctx->mode == REL_TYPE) && (idx < d->param_count) &&
+        (d->param_used != NULL) && !d->param_used[idx])
+      {
+        d->param_used[idx] = true;
+        *ctx->changed = true;
+      }
+
+      if((ctx->mode == REL_CON) && (st.amp != AMP_CONSTRAINT) &&
+        (idx < d->param_count) && (d->param_in_type != NULL) &&
+        !d->param_in_type[idx])
+      {
+        d->param_in_type[idx] = true;
+        *ctx->changed = true;
+      }
+
+      if((ctx->mode == REL_TYPE) && !st.in_nominal && (idx < d->param_count) &&
+        (d->param_outside_nominal != NULL) && !d->param_outside_nominal[idx])
+      {
+        d->param_outside_nominal[idx] = true;
+        *ctx->changed = true;
+      }
+
+      return (st.amp != AMP_CONSTRAINT) && (idx < d->param_count);
+    }
+
+    case TK_ARROW:
+    {
+      AST_GET_CHILDREN(node, left, right);
+      rel_walk_state_t rhs = st;
+      rhs.under_arrow = (st.amp != AMP_CONSTRAINT);
+      bool right_top = rel_walk_ast(ctx, right, rhs);
+
+      rel_walk_state_t lhs = {st.in_rel || right_top, false, true,
+        st.mark_used, AMP_TYPE};
+      rel_walk_ast(ctx, left, lhs);
+
+      for(ast_t* mark = ast_sibling(right); mark != NULL;
+        mark = ast_sibling(mark))
+        rel_walk_ast(ctx, mark, lhs);
+
+      return right_top;
+    }
+
+    case TK_TYPEALIASREF:
+    case TK_NOMINAL:
+      return rel_propagate_ref(ctx, node, ast_id(node) == TK_TYPEALIASREF, st);
+
+    default: {}
+  }
+
+  for(ast_t* c = ast_child(node); c != NULL; c = ast_sibling(c))
+  {
+    if(rel_walk_ast(ctx, c, st))
+      top_isect = true;
+  }
+
+  return top_isect;
+}
+
+static rel_def_t* relevance_for(isect_check_t* check, ast_t* def)
+{
+  rel_def_t* existing = rel_map_lookup(check, def);
+
+  if(existing != NULL)
+    return existing;
+
+  rel_def_t** list = NULL;
+  size_t count = 0;
+  size_t cap = 0;
+  rel_def_t* root = rel_ensure(check, def, &list, &count, &cap);
+
+  for(size_t i = 0; i < count; i++)
+  {
+    ast_t* d = list[i]->def;
+
+    if(ast_id(d) == TK_TYPE)
+    {
+      ast_t* body = typealias_body(d);
+
+      if(body != NULL)
+        rel_discover_ast(check, body, &list, &count, &cap);
+    } else {
+      for(ast_t* m = ast_child(ast_childidx(d, 4)); m != NULL;
+        m = ast_sibling(m))
+      {
+        AST_GET_CHILDREN(m, m_cap, m_id, m_typeparams, params, result);
+        rel_discover_ast(check, m_typeparams, &list, &count, &cap);
+        rel_discover_ast(check, params, &list, &count, &cap);
+        rel_discover_ast(check, result, &list, &count, &cap);
+      }
+    }
+  }
+
+  bool changed = true;
+
+  while(changed)
+  {
+    changed = false;
+
+    for(size_t i = count; i-- > 0; )
+    {
+      rel_def_t* rd = list[i];
+      ast_t* d = rd->def;
+      ast_t* typeparams = ast_childidx(d, 1);
+
+      if(ast_id(d) == TK_TYPE)
+      {
+        ast_t* body = typealias_body(d);
+
+        if(body != NULL)
+        {
+          rel_walk_ctx_t ctx = {check, rd, typeparams, NULL, 0, NULL, REL_TYPE,
+            &changed, NULL};
+          rel_walk_state_t type_st = {false, false, false, true, AMP_TYPE};
+          rel_walk_ast(&ctx, body, type_st);
+
+          ctx.mode = REL_CON;
+          rel_walk_state_t con_st = {false, false, false, false,
+            AMP_CONSTRAINT};
+          rel_walk_ast(&ctx, body, con_st);
+        }
+      } else {
+        for(ast_t* m = ast_child(ast_childidx(d, 4)); m != NULL;
+          m = ast_sibling(m))
+        {
+          AST_GET_CHILDREN(m, m_cap, m_id, m_typeparams, params, result);
+          size_t m_count = (ast_id(m_typeparams) == TK_TYPEPARAMS) ?
+            ast_childcount(m_typeparams) : 0;
+          bool* m_relevant = NULL;
+          bool* m_done = NULL;
+
+          if(m_count > 0)
+          {
+            m_relevant = (bool*)ponyint_pool_alloc_size(
+              m_count * sizeof(bool));
+            m_done = (bool*)ponyint_pool_alloc_size(m_count * sizeof(bool));
+            memset(m_relevant, 0, m_count * sizeof(bool));
+            memset(m_done, 0, m_count * sizeof(bool));
+          }
+
+          rel_walk_ctx_t ctx = {check, rd, typeparams, m_typeparams, m_count,
+            m_relevant, REL_TYPE, &changed, NULL};
+          rel_walk_state_t type_st = {false, false, false, false, AMP_TYPE};
+          rel_walk_state_t con_st = {false, false, false, false,
+            AMP_CONSTRAINT};
+
+          if(m_count > 0)
+          {
+            for(ast_t* tp = ast_child(m_typeparams); tp != NULL;
+              tp = ast_sibling(tp))
+            {
+              AST_GET_CHILDREN(tp, tp_id, constraint, defarg);
+              rel_walk_ast(&ctx, constraint, con_st);
+              rel_walk_ast(&ctx, defarg, type_st);
+            }
+          }
+
+          rel_walk_ast(&ctx, params, type_st);
+          rel_walk_ast(&ctx, result, type_st);
+
+          if(m_count > 0)
+          {
+            bool m_changed = true;
+            ctx.m_changed = &m_changed;
+            rel_walk_state_t rel_con_st = {true, false, false, false,
+              AMP_CONSTRAINT};
+
+            while(m_changed)
+            {
+              m_changed = false;
+              size_t k = 0;
+
+              for(ast_t* tp = ast_child(m_typeparams); tp != NULL;
+                tp = ast_sibling(tp), k++)
+              {
+                if(m_relevant[k] && !m_done[k])
+                {
+                  m_done[k] = true;
+                  rel_walk_ast(&ctx, ast_childidx(tp, 1), rel_con_st);
+                }
+              }
+            }
+
+            ponyint_pool_free_size(m_count * sizeof(bool), m_relevant);
+            ponyint_pool_free_size(m_count * sizeof(bool), m_done);
+          }
+        }
+      }
+    }
+  }
+
+  if(cap > 0)
+    ponyint_pool_free_size(cap * sizeof(rel_def_t*), list);
+
+  return root;
+}
+
+static bool typeargs_can_have_isect(isect_check_t* check, ast_t* node)
+{
+  if(node == NULL)
+    return false;
+
+  switch(ast_id(node))
   {
     case TK_ISECTTYPE:
       return true;
 
     case TK_TYPEALIASREF:
-      def = (ast_t*)ast_data(type);
+    {
+      ast_t* target = (ast_t*)ast_data(node);
+
+      if((target != NULL) && (ast_id(target) == TK_TYPE) &&
+        relevance_for(check, target)->modes[REL_TYPE].has_isect)
+        return true;
       break;
+    }
 
     case TK_NOMINAL:
-      def = (ast_t*)ast_data(type);
+    {
+      ast_t* target = (ast_t*)ast_data(node);
 
-      if(!is_alias_lambda_type(def, opt))
-        def = NULL;
-
+      if((target != NULL) && is_alias_lambda_type(target, check->opt) &&
+        relevance_for(check, target)->modes[REL_TYPE].has_isect)
+        return true;
       break;
+    }
 
     default: {}
   }
 
-  if((def != NULL) && (count_in(*seen, def) == 0))
+  for(ast_t* c = ast_child(node); c != NULL; c = ast_sibling(c))
   {
-    *seen = astlist_push(*seen, def);
-
-    // The body of the alias, or the method of the interface.
-    ast_t* in = (ast_id(def) == TK_TYPE) ? typealias_body(def) :
-      ast_childidx(def, 4);
-
-    if((in != NULL) && finds_isect(in, seen, opt))
-      return true;
-  }
-
-  for(ast_t* c = ast_child(type); c != NULL; c = ast_sibling(c))
-  {
-    if(finds_isect(c, seen, opt))
+    if(typeargs_can_have_isect(check, c))
       return true;
   }
 
   return false;
 }
 
-static size_t count_nodes(ast_t* ast)
+static bool relevant_typeargs_can_have_isect(isect_check_t* check,
+  rel_def_t* rel, ast_t* typeargs)
 {
-  size_t count = 1;
+  size_t i = 0;
 
-  for(ast_t* child = ast_child(ast); child != NULL; child = ast_sibling(child))
-    count += count_nodes(child);
-
-  return count;
-}
-
-// Whether `type` names a type parameter of a method in a lambda type that the
-// walk is in.
-static bool names_lambda_typeparam(isect_check_t* check, ast_t* type)
-{
-  if(ast_id(type) == TK_TYPEPARAMREF)
+  for(ast_t* arg = ast_child(typeargs);
+    (arg != NULL) && (i < rel->param_count);
+    arg = ast_sibling(arg), i++)
   {
-    ast_t* typeparams = ast_parent((ast_t*)ast_data(type));
-    return (typeparams != NULL) &&
-      (count_in(check->typeparams, typeparams) > 0);
-  }
-
-  for(ast_t* child = ast_child(type); child != NULL;
-    child = ast_sibling(child))
-  {
-    if(names_lambda_typeparam(check, child))
+    if(rel->modes[REL_TYPE].relevant[i] && typeargs_can_have_isect(check, arg))
       return true;
   }
 
   return false;
+}
+
+#define FRESH_TP_CONSTRUCTABLE 1U
+#define FRESH_TP_CONSTRUCTABLE_CON 2U
+#define FRESH_TP_FLAGS_READY 4U
+
+typedef struct fresh_tp_t
+{
+  ast_t* tp;
+  uint8_t flags;
+} fresh_tp_t;
+
+static size_t fresh_tp_hash(fresh_tp_t* e)
+{
+  return ponyint_hash_ptr(e->tp);
+}
+
+static bool fresh_tp_cmp(fresh_tp_t* a, fresh_tp_t* b)
+{
+  return a->tp == b->tp;
+}
+
+static void fresh_tp_free(fresh_tp_t* e)
+{
+  POOL_FREE(fresh_tp_t, e);
+}
+
+DECLARE_HASHMAP(fresh_tp_map, fresh_tp_map_t, fresh_tp_t);
+DEFINE_HASHMAP(fresh_tp_map, fresh_tp_map_t, fresh_tp_t, fresh_tp_hash,
+  fresh_tp_cmp, fresh_tp_free);
+
+typedef struct lambda_state_t
+{
+  ast_t* def;
+  rel_def_t* rel;
+  ast_t* typeargs;
+  ast_t** fresh_tps;
+  uint8_t* fresh_flags;
+  size_t fresh_count;
+  size_t key_nodes;
+  size_t hash;
+
+  // True on heap entries (owns `typeargs`); false on stack lookup keys
+  // (borrows unprojected `typeargs`).
+  bool projected;
+
+  // Used in `checked_roots` to record a cutoff hit with no definite error.
+  bool overflow;
+  struct lambda_state_t* next;
+} lambda_state_t;
+
+typedef struct alpha_hash_env_t
+{
+  ast_t** fresh_tps;
+  size_t fresh_count;
+  const type_tree_hook_t* self;
+} alpha_hash_env_t;
+
+typedef struct alpha_same_env_t
+{
+  const lambda_state_t* a;
+  const lambda_state_t* b;
+  const type_tree_hook_t* self;
+} alpha_same_env_t;
+
+static size_t find_fresh_index(ast_t* const* fresh_tps, size_t fresh_count,
+  ast_t* tp)
+{
+  for(size_t i = 0; i < fresh_count; i++)
+  {
+    if(fresh_tps[i] == tp)
+      return i;
+  }
+
+  return SIZE_MAX;
+}
+
+static bool alpha_hash_ref(ast_t* ref, size_t* result, void* env)
+{
+  alpha_hash_env_t* e = (alpha_hash_env_t*)env;
+  size_t idx = find_fresh_index(e->fresh_tps, e->fresh_count,
+    (ast_t*)ast_data(ref));
+
+  if(idx == SIZE_MAX)
+    return false;
+
+  ast_t* cap_node = ast_childidx(ref, 1);
+  size_t h = ponyint_hash_size(idx + 1);
+
+  if((cap_node != NULL) && ast_checkflag(cap_node, AST_FLAG_WRITTEN_CAP))
+    h ^= 0x9e3779b9U;
+
+  // Skip child 0 (the parameter name); hash cap (with cap_series) and eph.
+  for(ast_t* c = ast_sibling(ast_child(ref)); c != NULL; c = ast_sibling(c))
+    h = (h * 31) + type_tree_hash_hooked(c, e->self);
+
+  *result = h;
+  return true;
+}
+
+static bool alpha_same_ref(ast_t* a, ast_t* b, bool* result, void* env)
+{
+  alpha_same_env_t* e = (alpha_same_env_t*)env;
+  size_t ia = find_fresh_index(e->a->fresh_tps, e->a->fresh_count,
+    (ast_t*)ast_data(a));
+  size_t ib = find_fresh_index(e->b->fresh_tps, e->b->fresh_count,
+    (ast_t*)ast_data(b));
+
+  if((ia == SIZE_MAX) && (ib == SIZE_MAX))
+    return false;
+
+  if((ia == SIZE_MAX) || (ib == SIZE_MAX) || (ia != ib))
+  {
+    *result = false;
+    return true;
+  }
+
+  ast_t* cap_a = ast_childidx(a, 1);
+  ast_t* cap_b = ast_childidx(b, 1);
+
+  if(((cap_a != NULL) && ast_checkflag(cap_a, AST_FLAG_WRITTEN_CAP)) !=
+    ((cap_b != NULL) && ast_checkflag(cap_b, AST_FLAG_WRITTEN_CAP)))
+  {
+    *result = false;
+    return true;
+  }
+
+  ast_t* ca = ast_sibling(ast_child(a));
+  ast_t* cb = ast_sibling(ast_child(b));
+
+  while((ca != NULL) && (cb != NULL))
+  {
+    if(!type_same_tree_hooked(ca, cb, e->self))
+    {
+      *result = false;
+      return true;
+    }
+
+    ca = ast_sibling(ca);
+    cb = ast_sibling(cb);
+  }
+
+  *result = (ca == NULL) && (cb == NULL);
+  return true;
+}
+
+static ast_t* next_rel_arg(const lambda_state_t* s, ast_t** argp, size_t* idx)
+{
+  if(s->projected)
+  {
+    ast_t* cur = *argp;
+
+    if(cur != NULL)
+      *argp = ast_sibling(cur);
+
+    return cur;
+  }
+
+  while((*argp != NULL) && (*idx < s->rel->param_count))
+  {
+    ast_t* cur = *argp;
+    *argp = ast_sibling(cur);
+
+    if(s->rel->modes[REL_TYPE].relevant[(*idx)++])
+      return cur;
+  }
+
+  return NULL;
+}
+
+static size_t lambda_state_hash(lambda_state_t* s)
+{
+  return s->hash;
+}
+
+static bool lambda_state_cmp(lambda_state_t* a, lambda_state_t* b)
+{
+  if((a->hash != b->hash) || (a->def != b->def) ||
+    (a->fresh_count != b->fresh_count))
+    return false;
+
+  type_tree_hook_t hook = {alpha_same_ref, NULL, NULL};
+  alpha_same_env_t env = {a, b, &hook};
+  hook.env = &env;
+  const type_tree_hook_t* active_hook = (a->fresh_count > 0) ? &hook : NULL;
+
+  ast_t* cur_a = ast_child(a->typeargs);
+  ast_t* cur_b = ast_child(b->typeargs);
+  size_t ia = 0;
+  size_t ib = 0;
+
+  while(true)
+  {
+    ast_t* arg_a = next_rel_arg(a, &cur_a, &ia);
+    ast_t* arg_b = next_rel_arg(b, &cur_b, &ib);
+
+    if((arg_a == NULL) || (arg_b == NULL))
+    {
+      if(arg_a != arg_b)
+        return false;
+      break;
+    }
+
+    if(!type_same_tree_hooked(arg_a, arg_b, active_hook))
+      return false;
+  }
+
+  for(size_t k = 0; k < a->fresh_count; k++)
+  {
+    if((a->fresh_flags[k] != b->fresh_flags[k]) ||
+      !type_same_tree_hooked(ast_childidx(a->fresh_tps[k], 1),
+        ast_childidx(b->fresh_tps[k], 1), active_hook))
+      return false;
+  }
+
+  return true;
+}
+
+static void lambda_state_free(lambda_state_t* s)
+{
+  pony_assert(s->projected);
+  ast_free_unattached(s->typeargs);
+
+  if(s->fresh_count > 0)
+  {
+    ponyint_pool_free_size(s->fresh_count * sizeof(ast_t*), s->fresh_tps);
+    ponyint_pool_free_size(s->fresh_count * sizeof(uint8_t), s->fresh_flags);
+  }
+
+  POOL_FREE(lambda_state_t, s);
+}
+
+DECLARE_HASHMAP(lambda_state_map, lambda_state_map_t, lambda_state_t);
+DEFINE_HASHMAP(lambda_state_map, lambda_state_map_t, lambda_state_t,
+  lambda_state_hash, lambda_state_cmp, lambda_state_free);
+
+typedef struct walk_item_t
+{
+  ast_t* owned;
+  ast_t* type;
+  walk_mode_t mode;
+  amp_t amp;
+  struct walk_item_t* next;
+} walk_item_t;
+
+typedef struct walk_queue_t
+{
+  alias_memo_t* (*walked)[AMP_MEANINGS][2];
+  walk_item_t* work_head;
+  walk_item_t* work_tail;
+  walk_item_t* view_head;
+  walk_item_t* view_tail;
+} walk_queue_t;
+
+struct lambda_bfs_t
+{
+  lambda_state_map_t visited;
+  alias_memo_t* walked[RULES_COUNT][AMP_MEANINGS][2];
+  fresh_tp_map_t fresh_tps;
+  size_t level;
+  size_t total_states;
+  size_t expanded_key_nodes;
+  size_t root_key_nodes;
+  lambda_state_t* next_head;
+  lambda_state_t* next_tail;
+  size_t next_count;
+  size_t next_key_nodes;
+  bool next_level_overflow;
+};
+
+static bool walk_drain(isect_check_t* check, walk_queue_t* q);
+static bool walk_alias_lambda(isect_check_t* check, ast_t* type);
+
+static void free_walked_table(
+  alias_memo_t* walked[RULES_COUNT][AMP_MEANINGS][2])
+{
+  for(int r = 0; r < RULES_COUNT; r++)
+  {
+    for(int a = 0; a < AMP_MEANINGS; a++)
+    {
+      for(int s = 0; s < 2; s++)
+        alias_memo_free(walked[r][a][s]);
+    }
+  }
+}
+
+static fresh_tp_t* fresh_tp_lookup(lambda_bfs_t* bfs, ast_t* tp)
+{
+  if((tp == NULL) || (fresh_tp_map_size(&bfs->fresh_tps) == 0))
+    return NULL;
+
+  fresh_tp_t key = {tp, 0};
+  size_t index = HASHMAP_UNKNOWN;
+  return fresh_tp_map_get(&bfs->fresh_tps, &key, &index);
+}
+
+static bool collect_key_nodes(lambda_bfs_t* bfs, ast_t* node,
+  ast_t*** tmp_tps, size_t* tmp_count, size_t* tmp_cap, size_t* key_nodes,
+  size_t node_cap)
+{
+  if(node == NULL)
+    return true;
+
+  if(++(*key_nodes) > node_cap)
+    return false;
+
+  if(ast_id(node) == TK_TYPEPARAMREF)
+  {
+    ast_t* tp = (ast_t*)ast_data(node);
+
+    if((fresh_tp_lookup(bfs, tp) != NULL) &&
+      (find_fresh_index(*tmp_tps, *tmp_count, tp) == SIZE_MAX))
+    {
+      if(*tmp_count == *tmp_cap)
+      {
+        size_t new_cap = (*tmp_cap == 0) ? 4 : (*tmp_cap * 2);
+        *tmp_tps = (*tmp_cap == 0) ?
+          (ast_t**)ponyint_pool_alloc_size(new_cap * sizeof(ast_t*)) :
+          (ast_t**)ponyint_pool_realloc_size(*tmp_cap * sizeof(ast_t*),
+            new_cap * sizeof(ast_t*), *tmp_tps);
+        *tmp_cap = new_cap;
+      }
+
+      (*tmp_tps)[(*tmp_count)++] = tp;
+    }
+  }
+
+  for(ast_t* c = ast_child(node); c != NULL; c = ast_sibling(c))
+  {
+    if(!collect_key_nodes(bfs, c, tmp_tps, tmp_count, tmp_cap, key_nodes,
+      node_cap))
+      return false;
+  }
+
+  return true;
+}
+
+static size_t compute_state_hash(ast_t* def, rel_def_t* rel,
+  ast_t* raw_typeargs, ast_t** fresh_tps, const uint8_t* fresh_flags,
+  size_t fresh_count)
+{
+  type_tree_hook_t hook = {NULL, alpha_hash_ref, NULL};
+  alpha_hash_env_t env = {fresh_tps, fresh_count, &hook};
+  hook.env = &env;
+  const type_tree_hook_t* active_hook = (fresh_count > 0) ? &hook : NULL;
+
+  size_t h = ponyint_hash_ptr(def);
+  size_t i = 0;
+
+  for(ast_t* arg = ast_child(raw_typeargs);
+    (arg != NULL) && (i < rel->param_count);
+    arg = ast_sibling(arg), i++)
+  {
+    if(rel->modes[REL_TYPE].relevant[i])
+      h = (h * 31) + type_tree_hash_hooked(arg, active_hook);
+  }
+
+  h = (h * 31) + ponyint_hash_size(fresh_count);
+
+  for(size_t k = 0; k < fresh_count; k++)
+  {
+    ast_t* con = ast_childidx(fresh_tps[k], 1);
+    h = (h * 31) + ponyint_hash_size(fresh_flags[k]);
+    h = (h * 31) + type_tree_hash_hooked(con, active_hook);
+  }
+
+  return h;
+}
+
+static ast_t* build_projected_typeargs(ast_t* typeargs, rel_def_t* rel)
+{
+  ast_t* out = NULL;
+  ast_t* last = NULL;
+  size_t i = 0;
+
+  for(ast_t* arg = ast_child(typeargs);
+    (arg != NULL) && (i < rel->param_count);
+    arg = ast_sibling(arg), i++)
+  {
+    if(rel->modes[REL_TYPE].relevant[i])
+    {
+      if(out == NULL)
+        out = ast_from(typeargs, TK_TYPEARGS);
+
+      ast_list_append(out, &last, ast_dup(arg));
+    }
+  }
+
+  return (out != NULL) ? out : ast_from(typeargs, TK_NONE);
+}
+
+static ast_t* rel_typeparams_for(ast_t* typeparams, rel_def_t* rel)
+{
+  if(rel->rel_typeparams != NULL)
+    return rel->rel_typeparams;
+
+  ast_t* out = NULL;
+  ast_t* last = NULL;
+  size_t i = 0;
+
+  for(ast_t* tp = ast_child(typeparams);
+    (tp != NULL) && (i < rel->param_count);
+    tp = ast_sibling(tp), i++)
+  {
+    if(rel->modes[REL_TYPE].relevant[i])
+    {
+      if(out == NULL)
+        out = ast_from(typeparams, TK_TYPEPARAMS);
+
+      ast_t* dup = ast_dup(tp);
+      // Preserve the original typeparam identity so reify matches references
+      // to `tp`.
+      ast_setdata(dup, (ast_data(tp) != NULL) ? ast_data(tp) : tp);
+      ast_list_append(out, &last, dup);
+    }
+  }
+
+  rel->rel_typeparams = (out != NULL) ? out : ast_from(typeparams, TK_NONE);
+  return rel->rel_typeparams;
+}
+
+static void bfs_enqueue(lambda_bfs_t* bfs, ast_t* def, rel_def_t* rel,
+  ast_t* typeargs)
+{
+  if((bfs->level > 0) && bfs->next_level_overflow)
+    return;
+
+  // Allow revisiting the root state even if its written type arguments exceed
+  // ISECT_LAMBDA_MAX_STATE_KEY_NODES, while aborting growing states early.
+  size_t state_node_cap = (bfs->level == 0) ? SIZE_MAX :
+    ((bfs->root_key_nodes > ISECT_LAMBDA_MAX_STATE_KEY_NODES) ?
+      bfs->root_key_nodes : ISECT_LAMBDA_MAX_STATE_KEY_NODES);
+
+  ast_t** tmp_tps = NULL;
+  size_t tmp_count = 0;
+  size_t tmp_cap = 0;
+  size_t key_nodes = 0;
+  bool fits = true;
+  size_t i = 0;
+
+  for(ast_t* arg = ast_child(typeargs);
+    fits && (arg != NULL) && (i < rel->param_count);
+    arg = ast_sibling(arg), i++)
+  {
+    if(rel->modes[REL_TYPE].relevant[i])
+    {
+      fits = collect_key_nodes(bfs, arg, &tmp_tps, &tmp_count, &tmp_cap,
+        &key_nodes, state_node_cap);
+    }
+  }
+
+  for(size_t k = 0; fits && (k < tmp_count); k++)
+  {
+    fits = collect_key_nodes(bfs, ast_childidx(tmp_tps[k], 1), &tmp_tps,
+      &tmp_count, &tmp_cap, &key_nodes, state_node_cap);
+  }
+
+  if(!fits)
+  {
+    if(tmp_cap > 0)
+      ponyint_pool_free_size(tmp_cap * sizeof(ast_t*), tmp_tps);
+
+    bfs->next_level_overflow = true;
+    return;
+  }
+
+  uint8_t* tmp_flags = NULL;
+
+  if(tmp_count > 0)
+  {
+    tmp_flags = (uint8_t*)ponyint_pool_alloc_size(tmp_count * sizeof(uint8_t));
+
+    for(size_t k = 0; k < tmp_count; k++)
+    {
+      fresh_tp_t* entry = fresh_tp_lookup(bfs, tmp_tps[k]);
+      pony_assert(entry != NULL);
+
+      if((entry->flags & FRESH_TP_FLAGS_READY) == 0)
+      {
+        ast_t* con = ast_childidx(entry->tp, 1);
+        entry->flags = (uint8_t)(FRESH_TP_FLAGS_READY |
+          (is_constructable(entry->tp) ? FRESH_TP_CONSTRUCTABLE : 0U) |
+          (is_constructable_constraint(con) ? FRESH_TP_CONSTRUCTABLE_CON : 0U));
+      }
+
+      tmp_flags[k] = (uint8_t)(entry->flags & ~FRESH_TP_FLAGS_READY);
+    }
+  }
+
+  lambda_state_t key;
+  memset(&key, 0, sizeof(lambda_state_t));
+  key.def = def;
+  key.rel = rel;
+  key.typeargs = typeargs;
+  key.fresh_tps = tmp_tps;
+  key.fresh_flags = tmp_flags;
+  key.fresh_count = tmp_count;
+  key.key_nodes = key_nodes;
+  key.projected = false;
+  key.hash = compute_state_hash(def, rel, typeargs, tmp_tps, tmp_flags,
+    tmp_count);
+
+  size_t index = HASHMAP_UNKNOWN;
+
+  if(lambda_state_map_get(&bfs->visited, &key, &index) != NULL)
+  {
+    if(tmp_count > 0)
+      ponyint_pool_free_size(tmp_count * sizeof(uint8_t), tmp_flags);
+
+    if(tmp_cap > 0)
+      ponyint_pool_free_size(tmp_cap * sizeof(ast_t*), tmp_tps);
+    return;
+  }
+
+  if((bfs->level > 0) &&
+    ((bfs->total_states + bfs->next_count + 1 > ISECT_LAMBDA_MAX_STATES) ||
+      (bfs->expanded_key_nodes + bfs->next_key_nodes + key_nodes >
+        ISECT_LAMBDA_MAX_KEY_NODES)))
+  {
+    if(tmp_count > 0)
+      ponyint_pool_free_size(tmp_count * sizeof(uint8_t), tmp_flags);
+
+    if(tmp_cap > 0)
+      ponyint_pool_free_size(tmp_cap * sizeof(ast_t*), tmp_tps);
+
+    bfs->next_level_overflow = true;
+    return;
+  }
+
+  lambda_state_t* s = POOL_ALLOC(lambda_state_t);
+  memset(s, 0, sizeof(lambda_state_t));
+  s->def = def;
+  s->rel = rel;
+  s->typeargs = build_projected_typeargs(typeargs, rel);
+  s->fresh_count = tmp_count;
+  s->fresh_flags = tmp_flags;
+  s->key_nodes = key_nodes;
+  s->hash = key.hash;
+  s->projected = true;
+
+  if(tmp_count > 0)
+  {
+    s->fresh_tps = (ast_t**)ponyint_pool_alloc_size(
+      tmp_count * sizeof(ast_t*));
+    memcpy(s->fresh_tps, tmp_tps, tmp_count * sizeof(ast_t*));
+  }
+
+  if(tmp_cap > 0)
+    ponyint_pool_free_size(tmp_cap * sizeof(ast_t*), tmp_tps);
+
+  lambda_state_map_putindex(&bfs->visited, s, index);
+
+  if(bfs->next_tail == NULL)
+    bfs->next_head = s;
+  else
+    bfs->next_tail->next = s;
+
+  bfs->next_tail = s;
+  bfs->next_count++;
+  bfs->next_key_nodes += key_nodes;
+}
+
+// Moves `src->typeargs` into `check->checked_roots` when not already cached.
+// Leaves `src` valid only for `bfs.visited` destruction.
+static void steal_checked_root(isect_check_t* check, lambda_state_t* src,
+  bool overflow)
+{
+  pony_assert(src->projected && (src->fresh_count == 0));
+
+  if(check->checked_roots == NULL)
+  {
+    check->checked_roots = POOL_ALLOC(lambda_state_map_t);
+    lambda_state_map_init(check->checked_roots, 16);
+  }
+
+  size_t index = HASHMAP_UNKNOWN;
+
+  if(lambda_state_map_get(check->checked_roots, src, &index) != NULL)
+    return;
+
+  lambda_state_t* copy = POOL_ALLOC(lambda_state_t);
+  memset(copy, 0, sizeof(lambda_state_t));
+  copy->def = src->def;
+  copy->rel = src->rel;
+  copy->typeargs = src->typeargs;
+  src->typeargs = NULL;
+  copy->key_nodes = src->key_nodes;
+  copy->hash = src->hash;
+  copy->projected = true;
+  copy->overflow = overflow;
+  lambda_state_map_putindex(check->checked_roots, copy, index);
+}
+
+static void walk_enqueue(walk_item_t** head, walk_item_t** tail, ast_t* owned,
+  ast_t* type, walk_mode_t mode, amp_t amp)
+{
+  walk_item_t* item = POOL_ALLOC(walk_item_t);
+  item->owned = owned;
+  item->type = type;
+  item->mode = mode;
+  item->amp = amp;
+  item->next = NULL;
+
+  if(*tail == NULL)
+    *head = item;
+  else
+    (*tail)->next = item;
+
+  *tail = item;
+}
+
+static bool run_walk_in(isect_check_t* check,
+  alias_memo_t* walked[RULES_COUNT][AMP_MEANINGS][2], ast_t* type, amp_t amp)
+{
+  walk_queue_t q;
+  memset(&q, 0, sizeof(q));
+  q.walked = walked;
+  walk_enqueue(&q.work_head, &q.work_tail, NULL, type, check->mode, amp);
+  return walk_drain(check, &q);
+}
+
+static bool run_alias_lambda_bfs(isect_check_t* check, ast_t* root_def,
+  rel_def_t* root_rel, ast_t* root_typeargs)
+{
+  walk_mode_t saved_mode = check->mode;
+  walk_mode_t bfs_mode = {RULES_ALL, false, false};
+  check->mode = bfs_mode;
+
+  lambda_bfs_t bfs;
+  memset(&bfs, 0, sizeof(bfs));
+  lambda_state_map_init(&bfs.visited, 16);
+  fresh_tp_map_init(&bfs.fresh_tps, 8);
+
+  bfs_enqueue(&bfs, root_def, root_rel, root_typeargs);
+  lambda_state_t* root_state = bfs.next_head;
+  lambda_state_t* cur_head = root_state;
+  pony_assert(cur_head != NULL);
+  bfs.root_key_nodes = cur_head->key_nodes;
+  bfs.total_states = 1;
+  bfs.expanded_key_nodes = 0;
+
+  check->bfs = &bfs;
+  bool ok = true;
+
+  while(ok && (cur_head != NULL))
+  {
+    bfs.next_head = NULL;
+    bfs.next_tail = NULL;
+    bfs.next_count = 0;
+    bfs.next_key_nodes = 0;
+    bfs.next_level_overflow = false;
+    bfs.level++;
+
+    for(lambda_state_t* state = cur_head; ok && (state != NULL);
+      state = state->next)
+    {
+      ast_t* def = state->def;
+      AST_GET_CHILDREN(def, def_id, typeparams);
+      ast_t* rel_typeparams = rel_typeparams_for(typeparams, state->rel);
+      ast_t* typeargs = state->typeargs;
+
+      for(ast_t* m = ast_child(ast_childidx(def, 4)); ok && (m != NULL);
+        m = ast_sibling(m))
+      {
+        AST_GET_CHILDREN(m, cap, id, m_typeparams, params, result);
+        ast_t* r_typeparams = NULL;
+
+        if(ast_id(m_typeparams) == TK_TYPEPARAMS)
+        {
+          r_typeparams = typealias_reify_keep_isects(m_typeparams,
+            rel_typeparams, typeargs, check->opt);
+
+          if(r_typeparams != NULL)
+          {
+            check->typeparams = astlist_push(check->typeparams, r_typeparams);
+
+            for(ast_t* p = ast_child(r_typeparams); p != NULL;
+              p = ast_sibling(p))
+              ast_setdata(p, p);
+
+            guard_rebind_method_typeparams(r_typeparams, m_typeparams,
+              r_typeparams);
+
+            for(ast_t* p = ast_child(r_typeparams); p != NULL;
+              p = ast_sibling(p))
+            {
+              fresh_tp_t* entry = POOL_ALLOC(fresh_tp_t);
+              entry->tp = p;
+              entry->flags = 0;
+              fresh_tp_map_put(&bfs.fresh_tps, entry);
+            }
+
+            ok = run_walk_in(check, bfs.walked, r_typeparams, AMP_TYPE);
+          }
+        }
+
+        ast_t* types[] = {params, result};
+
+        for(size_t i = 0; ok && (i < 2); i++)
+        {
+          ast_t* reified = typealias_reify_keep_isects(types[i],
+            rel_typeparams, typeargs, check->opt);
+
+          if(reified == NULL)
+            continue;
+
+          if(r_typeparams != NULL)
+            guard_rebind_method_typeparams(reified, m_typeparams, r_typeparams);
+
+          ok = run_walk_in(check, bfs.walked, reified, AMP_TYPE);
+          ast_free_unattached(reified);
+        }
+      }
+    }
+
+    if(!ok)
+      break;
+
+    if(bfs.next_level_overflow)
+    {
+      // Keep `ok = true` so sibling checks in the outer walk still run and
+      // any definite intersection error takes precedence over a cutoff.
+      if(check->at != NULL)
+        check->too_complex = true;
+      break;
+    }
+
+    bfs.total_states += bfs.next_count;
+    bfs.expanded_key_nodes += bfs.next_key_nodes;
+    cur_head = bfs.next_head;
+  }
+
+  bool moved_visited = false;
+
+  if(ok)
+  {
+    // Cache non-root states only when the root itself fits within the normal
+    // per-state and total key-node budgets so caching stays order-independent.
+    if(!bfs.next_level_overflow &&
+      (bfs.root_key_nodes <= ISECT_LAMBDA_MAX_STATE_KEY_NODES) &&
+      (bfs.root_key_nodes + bfs.expanded_key_nodes <=
+        ISECT_LAMBDA_MAX_KEY_NODES))
+    {
+      if((check->checked_roots == NULL) &&
+        (fresh_tp_map_size(&bfs.fresh_tps) == 0))
+      {
+        check->checked_roots = POOL_ALLOC(lambda_state_map_t);
+        *check->checked_roots = bfs.visited;
+        memset(&bfs.visited, 0, sizeof(bfs.visited));
+        moved_visited = true;
+      } else {
+        size_t i = HASHMAP_BEGIN;
+        lambda_state_t* s;
+
+        while((s = lambda_state_map_next(&bfs.visited, &i)) != NULL)
+        {
+          if(s->fresh_count == 0)
+            steal_checked_root(check, s, false);
+        }
+      }
+    } else {
+      steal_checked_root(check, root_state, bfs.next_level_overflow);
+    }
+  }
+
+  check->bfs = NULL;
+  check->mode = saved_mode;
+
+  if(!moved_visited)
+    lambda_state_map_destroy(&bfs.visited);
+  free_walked_table(bfs.walked);
+  fresh_tp_map_destroy(&bfs.fresh_tps);
+  return ok;
 }
 
 // Checks the intersection types in the signature of `type`, if that is the
@@ -633,128 +1919,45 @@ static bool walk_alias_lambda(isect_check_t* check, ast_t* type)
 {
   ast_t* def = (ast_t*)ast_data(type);
 
-  if(!is_alias_lambda_type(def, check->opt))
+  if((def == NULL) || !is_alias_lambda_type(def, check->opt))
     return true;
 
-  if(count_in(check->without_isect, def) > 0)
-    return true;
-
-  // Without an `&` in the signature, there's nothing to check in it, however
-  // many different type arguments the alias gets. The type arguments themselves
-  // have been checked.
-  if(count_in(check->with_isect, def) == 0)
-  {
-    astlist_t* seen = astlist_push(NULL, def);
-    bool found = finds_isect(ast_childidx(def, 4), &seen, check->opt);
-    astlist_free(seen);
-
-    if(!found)
-    {
-      check->without_isect = astlist_push(check->without_isect, def);
-      return true;
-    }
-
-    check->with_isect = astlist_push(check->with_isect, def);
-  }
-
-  AST_GET_CHILDREN(def, def_id, typeparams);
+  rel_def_t* rel = relevance_for(check, def);
   ast_t* typeargs = ast_childidx(type, 2);
 
-  // A recursive alias can use the lambda type in its own signature. After as
-  // many uses as the lambda type has type parameters, each type argument has
-  // had the chance to get to every type parameter.
-  //
-  // With `all_uses`, the walk goes on. Type arguments that aren't larger than
-  // the first ones, and don't name a type parameter that the walk made, are
-  // finite in number.
-  //
-  // TODO(#9363): other type arguments can be new ones each time. What only
-  // comes up later isn't checked.
-  size_t nodes = count_nodes(typeargs);
-  size_t outer = count_in(check->lambdas, def);
+  if(!rel->modes[REL_TYPE].has_isect &&
+    !(rel->modes[REL_TYPE].has_param_under_arrow &&
+      relevant_typeargs_can_have_isect(check, rel, typeargs)))
+    return true;
 
-  if(outer > 0)
+  if(check->bfs != NULL)
   {
-    lambda_size_t* first = check->sizes;
+    bfs_enqueue(check->bfs, def, rel, typeargs);
+    return true;
+  }
 
-    while((first != NULL) && (first->def != def))
-      first = first->next;
+  if(check->checked_roots != NULL)
+  {
+    lambda_state_t key;
+    memset(&key, 0, sizeof(lambda_state_t));
+    key.def = def;
+    key.rel = rel;
+    key.typeargs = typeargs;
+    key.projected = false;
+    key.hash = compute_state_hash(def, rel, typeargs, NULL, NULL, 0);
+    size_t index = HASHMAP_UNKNOWN;
+    lambda_state_t* cached = lambda_state_map_get(check->checked_roots, &key,
+      &index);
 
-    pony_assert(first != NULL);
-    size_t uses = (ast_id(typeparams) == TK_TYPEPARAMS) ?
-      ast_childcount(typeparams) : 0;
-
-    if(outer > uses)
+    if(cached != NULL)
     {
-      if((nodes > first->nodes) || names_lambda_typeparam(check, typeargs))
-        return true;
-
-      if(!check->all_uses)
-      {
-        check->stopped = true;
-        return true;
-      }
+      if(cached->overflow && (check->at != NULL))
+        check->too_complex = true;
+      return true;
     }
   }
 
-  lambda_size_t size = {def, nodes, check->sizes};
-
-  if(outer == 0)
-    check->sizes = &size;
-
-  check->lambdas = astlist_push(check->lambdas, def);
-  bool ok = true;
-
-  for(ast_t* m = ast_child(ast_childidx(def, 4)); ok && (m != NULL);
-    m = ast_sibling(m))
-  {
-    AST_GET_CHILDREN(m, cap, id, m_typeparams, params, result);
-    ast_t* r_typeparams = NULL;
-
-    if(ast_id(m_typeparams) == TK_TYPEPARAMS)
-    {
-      r_typeparams = typealias_reify_keep_isects(m_typeparams, typeparams,
-        typeargs, check->opt);
-
-      if(r_typeparams != NULL)
-      {
-        // The memos can name these type parameters, so they have to stay.
-        check->typeparams = astlist_push(check->typeparams, r_typeparams);
-
-        for(ast_t* p = ast_child(r_typeparams); p != NULL; p = ast_sibling(p))
-          ast_setdata(p, p);
-
-        guard_rebind_method_typeparams(r_typeparams, m_typeparams,
-          r_typeparams);
-        ok = walk(check, r_typeparams, AMP_TYPE);
-      }
-    }
-
-    ast_t* types[] = {params, result};
-
-    for(size_t i = 0; ok && (i < 2); i++)
-    {
-      ast_t* reified = typealias_reify_keep_isects(types[i], typeparams,
-        typeargs, check->opt);
-
-      if(reified == NULL)
-        continue;
-
-      if(r_typeparams != NULL)
-        guard_rebind_method_typeparams(reified, m_typeparams, r_typeparams);
-
-      ok = walk(check, reified, AMP_TYPE);
-      ast_free_unattached(reified);
-    }
-  }
-
-  ast_t* ignored;
-  check->lambdas = astlist_pop(check->lambdas, &ignored);
-
-  if(outer == 0)
-    check->sizes = size.next;
-
-  return ok;
+  return run_alias_lambda_bfs(check, def, rel, typeargs);
 }
 
 // The outermost viewpoint that applies to `ref`, or NULL.
@@ -788,32 +1991,37 @@ static ast_t* viewpoint_around(ast_t* ref)
   return arrow;
 }
 
+static bool walk_node(isect_check_t* check, walk_queue_t* q, ast_t* type,
+  amp_t amp);
+
 // Checks a viewpoint whose right side has an alias in it. The flatten pass
 // leaves one in a type argument if the alias is recursive. The members of an
 // intersection type need the same capability after the viewpoint, and not as
 // they are written.
-static bool walk_viewed_alias(isect_check_t* check, ast_t* arrow, amp_t amp)
+static bool walk_viewed_alias(isect_check_t* check, walk_queue_t* q,
+  ast_t* arrow, amp_t amp)
 {
   const void* ignored;
-  alias_memo_t* walked = check->walked[check->rules][amp];
+  size_t skip = check->mode.skip_typeargs ? 1 : 0;
+  alias_memo_t** walked = &q->walked[check->mode.rules][amp][skip];
 
-  if(alias_memo_get(walked, arrow, &ignored))
+  if(alias_memo_get(*walked, arrow, &ignored))
     return true;
 
-  alias_memo_put(walked, arrow, NULL);
+  alias_memo_add(walked, arrow, NULL);
   AST_GET_CHILDREN(arrow, left, right);
 
-  if(!check->written && !walk(check, left, AMP_TYPE))
+  if(!check->mode.written && !walk_node(check, q, left, AMP_TYPE))
     return false;
 
   // This also checks everything inside nominal types.
-  isect_rules_t rules = check->rules;
+  isect_rules_t rules = check->mode.rules;
 
   if(rules == RULES_ALL)
-    check->rules = RULES_KINDS_BEFORE_VIEW;
+    check->mode.rules = RULES_KINDS_BEFORE_VIEW;
 
-  bool ok = walk(check, right, amp);
-  check->rules = rules;
+  bool ok = walk_node(check, q, right, amp);
+  check->mode.rules = rules;
 
   if(!ok || (rules != RULES_ALL) ||
     (check->defer_alias_params && typealias_param_in(arrow)))
@@ -827,25 +2035,20 @@ static bool walk_viewed_alias(isect_check_t* check, ast_t* arrow, amp_t amp)
   // What can't be reduced yet is checked once its type parameters have types.
   if(ast_id(viewed) != TK_ARROW)
   {
-    bool skip_typeargs = check->skip_typeargs;
-    check->skip_typeargs = true;
-    ok = walk(check, viewed, amp);
-    check->skip_typeargs = skip_typeargs;
+    walk_mode_t viewed_mode = {RULES_ALL, true, check->mode.written};
+    walk_enqueue(&q->view_head, &q->view_tail, viewed, viewed, viewed_mode,
+      amp);
+  } else {
+    ast_free_unattached(viewed);
   }
 
-  ast_free_unattached(viewed);
-  return ok;
+  return true;
 }
 
 // Checks each intersection type in `type`, which comes from expanding an alias.
-static bool walk(isect_check_t* check, ast_t* type, amp_t amp)
+static bool walk_node(isect_check_t* check, walk_queue_t* q, ast_t* type,
+  amp_t amp)
 {
-  if((check->lambdas != NULL) && (++check->steps > ISECT_WALK_MAX))
-  {
-    check->too_complex = true;
-    return false;
-  }
-
   switch(ast_id(type))
   {
     case TK_ISECTTYPE:
@@ -866,51 +2069,62 @@ static bool walk(isect_check_t* check, ast_t* type, amp_t amp)
       if((alias_outside_nominal(type) != NULL) &&
         (viewpoint_can_reduce_arrow(type) ||
           (check->defer_alias_params && typealias_param_in(type))))
-        return walk_viewed_alias(check, type, amp);
+        return walk_viewed_alias(check, q, type, amp);
       break;
 
     case TK_TYPEPARAM:
     {
       // Only the signature of a lambda type has one of these.
       AST_GET_CHILDREN(type, id, constraint, default_typearg);
-      return walk(check, constraint, AMP_CONSTRAINT) &&
-        walk(check, default_typearg, AMP_TYPE);
+      return walk_node(check, q, constraint, AMP_CONSTRAINT) &&
+        walk_node(check, q, default_typearg, AMP_TYPE);
     }
 
     case TK_TYPEALIASREF:
     {
+      ast_t* def = (ast_t*)ast_data(type);
+
+      if((def != NULL) && (ast_id(def) == TK_TYPE))
+      {
+        rel_def_t* rel = relevance_for(check, def);
+        size_t mode = (amp == AMP_CONSTRAINT) ? REL_CON : REL_TYPE;
+
+        if(!rel->modes[mode].has_isect &&
+          !typeargs_can_have_isect(check, ast_childidx(type, 1)))
+          return true;
+      }
+
       const void* ignored;
+      size_t skip = check->mode.skip_typeargs ? 1 : 0;
+      alias_memo_t** walked = &q->walked[check->mode.rules][amp][skip];
 
-      alias_memo_t* walked = check->walked[check->rules][amp];
-
-      if(alias_memo_get(walked, type, &ignored))
+      if(alias_memo_get(*walked, type, &ignored))
         return true;
 
-      alias_memo_put(walked, type, NULL);
+      alias_memo_add(walked, type, NULL);
       ast_t* unfolded = typealias_unfold_keep_isects(type);
 
       if(unfolded == NULL)
         return true;
 
-      bool written = check->written;
-      check->written = false;
-      bool ok = walk(check, unfolded, amp);
-      check->written = written;
-      ast_free_unattached(unfolded);
-      return ok;
+      walk_mode_t unfold_mode = {check->mode.rules, check->mode.skip_typeargs,
+        false};
+      walk_enqueue(&q->work_head, &q->work_tail, unfolded, unfolded,
+        unfold_mode, amp);
+      return true;
     }
 
     default:
-      if(check->skip_typeargs || check->written)
+      if(check->mode.skip_typeargs || check->mode.written)
         return true;
 
       // A viewpoint doesn't change the capabilities inside a nominal type.
-      if(check->rules != RULES_ALL)
+      if(check->mode.rules != RULES_ALL)
       {
-        isect_rules_t rules = check->rules;
-        check->rules = RULES_ALL;
-        bool ok = walk(check, type, AMP_TYPE);
-        check->rules = rules;
+        isect_rules_t rules = check->mode.rules;
+        check->mode.rules = RULES_ALL;
+        bool ok = walk_node(check, q, type, AMP_TYPE);
+        check->mode.rules = rules;
         return ok;
       }
 
@@ -920,56 +2134,95 @@ static bool walk(isect_check_t* check, ast_t* type, amp_t amp)
   for(ast_t* child = ast_child(type); child != NULL;
     child = ast_sibling(child))
   {
-    if(!walk(check, child, amp))
+    if(!walk_node(check, q, child, amp))
       return false;
   }
 
-  // The type arguments go first. walk_alias_lambda skips a lambda type that is
-  // nested in itself too many times, and `walked` would then also skip the same
-  // type as a type argument.
+  // Walk direct type arguments (and enqueue alias type arguments) before
+  // entering an alias-lambda signature so irrelevant type arguments are never
+  // skipped.
   return (ast_id(type) != TK_NOMINAL) || walk_alias_lambda(check, type);
 }
 
-static bool walk_once(isect_check_t* check, ast_t* type, amp_t amp)
+static void free_walk_items(walk_item_t* head)
 {
-  for(int i = 0; i < AMP_MEANINGS; i++)
+  while(head != NULL)
   {
-    for(int j = 0; j < RULES_COUNT; j++)
-      check->walked[j][i] = alias_memo_create();
+    walk_item_t* next = head->next;
+
+    if(head->owned != NULL)
+      ast_free_unattached(head->owned);
+
+    POOL_FREE(walk_item_t, head);
+    head = next;
+  }
+}
+
+static bool walk_drain(isect_check_t* check, walk_queue_t* q)
+{
+  walk_mode_t saved_mode = check->mode;
+  bool ok = true;
+
+  // Drain all unfolded alias work before post-viewpoint checks so a failure on
+  // the pre-viewpoint right-hand side stops before checking the viewed type.
+  while(ok && ((q->work_head != NULL) || (q->view_head != NULL)))
+  {
+    walk_item_t* item;
+
+    if(q->work_head != NULL)
+    {
+      item = q->work_head;
+      q->work_head = item->next;
+
+      if(q->work_head == NULL)
+        q->work_tail = NULL;
+    } else {
+      item = q->view_head;
+      q->view_head = item->next;
+
+      if(q->view_head == NULL)
+        q->view_tail = NULL;
+    }
+
+    check->mode = item->mode;
+    ok = walk_node(check, q, item->type, item->amp);
+
+    if(item->owned != NULL)
+      ast_free_unattached(item->owned);
+
+    POOL_FREE(walk_item_t, item);
   }
 
-  bool ok = walk(check, type, amp);
+  free_walk_items(q->work_head);
+  free_walk_items(q->view_head);
+  q->work_head = NULL;
+  q->work_tail = NULL;
+  q->view_head = NULL;
+  q->view_tail = NULL;
 
-  for(int i = 0; i < AMP_MEANINGS; i++)
-  {
-    for(int j = 0; j < RULES_COUNT; j++)
-      alias_memo_free(check->walked[j][i]);
-  }
-
+  check->mode = saved_mode;
   return ok;
 }
 
 static bool walk_with_memos(isect_check_t* check, ast_t* type, amp_t amp)
 {
-  bool ok = walk_once(check, type, amp);
+  alias_memo_t* walked[RULES_COUNT][AMP_MEANINGS][2];
+  memset(walked, 0, sizeof(walked));
+  bool ok = run_walk_in(check, walked, type, amp);
+  free_walked_table(walked);
 
-  if(check->too_complex)
+  if(ok && check->too_complex)
   {
-    if(check->at != NULL)
-    {
-      ast_error(check->opt->check.errors, check->at,
-        "type alias expansion is too complex to check its intersection types");
-    } else {
-      // It isn't known to be invalid.
-      ok = true;
-    }
-  } else if(ok && check->stopped) {
-    // This can be too much to check for a valid type, so that isn't an error
-    // here. A walk that goes further can also miss a type that the first one
-    // checks, because it reaches a type sooner on a path that stops after it.
-    check->all_uses = true;
-    check->steps = 0;
-    ok = walk_once(check, type, amp) || check->too_complex;
+    ast_error(check->opt->check.errors, check->at,
+      "type alias expansion is too complex to check its intersection types");
+    ok = false;
+  }
+
+  if(check->checked_roots != NULL)
+  {
+    lambda_state_map_destroy(check->checked_roots);
+    POOL_FREE(lambda_state_map_t, check->checked_roots);
+    check->checked_roots = NULL;
   }
 
   while(check->typeparams != NULL)
@@ -979,8 +2232,12 @@ static bool walk_with_memos(isect_check_t* check, ast_t* type, amp_t amp)
     ast_free_unattached(typeparams);
   }
 
-  astlist_free(check->with_isect);
-  astlist_free(check->without_isect);
+  if(check->rel_map_inited)
+  {
+    rel_map_destroy(&check->rel_map);
+    check->rel_map_inited = false;
+  }
+
   return ok;
 }
 
@@ -998,7 +2255,7 @@ bool isect_types_valid(ast_t* type, pass_opt_t* opt)
 bool isect_types_valid_outside_typeargs(ast_t* type, pass_opt_t* opt)
 {
   isect_check_t check = new_check(opt, NULL);
-  check.skip_typeargs = true;
+  check.mode.skip_typeargs = true;
   return walk_with_memos(&check, type, AMP_TYPE);
 }
 
@@ -1007,7 +2264,7 @@ bool check_viewed_alias_isects(pass_opt_t* opt, ast_t* ref,
 {
   pony_assert(ast_id(ref) == TK_TYPEALIASREF);
   isect_check_t check = new_check(opt, ref);
-  check.rules = RULES_KINDS;
+  check.mode.rules = RULES_KINDS;
   check.defer_alias_params = !in_alias_constraint;
   return walk_with_memos(&check, ref, AMP_TYPE);
 }
@@ -1053,7 +2310,7 @@ bool check_isect_types(pass_opt_t* opt, ast_t* ast)
         return true;
 
       isect_check_t check = new_check(opt, ast);
-      check.written = true;
+      check.mode.written = true;
       return walk_with_memos(&check, arrow, amp);
     }
   }
