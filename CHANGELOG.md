@@ -992,6 +992,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Reject a bare lambda where a `Pointer[None]` is expected ([PR #9371](https://github.com/ponylang/ponyc/pull/9371))
 - Use all other branches of an `iftype` to find the type of a number literal ([PR #9364](https://github.com/ponylang/ponyc/pull/9364))
 - Report an error if a number literal could have a type that `ponyc` can't check ([PR #9372](https://github.com/ponylang/ponyc/pull/9372))
+- Accept overrides and interface matches that fit an intersection constraint as a whole ([PR #9299](https://github.com/ponylang/ponyc/pull/9299))
 
 ## [0.78.2] - 2026-11-12
 
