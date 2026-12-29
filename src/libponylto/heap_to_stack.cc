@@ -100,8 +100,8 @@ struct PathKey
   // True once the tracked pointer has stepped through a non-zero GEP. An
   // offset pointer can become null, equal a global, or wrap across the sign
   // bit depending on address, so when true, HeapToStack disables
-  // location-independent comparison checks, the onlyReadsMemory() call
-  // shortcut, and PONY_MD_NEWCALL tracking.
+  // location-independent comparison checks, readsWithoutUsingAddress, and
+  // PONY_MD_NEWCALL tracking.
   bool is_offset = false;
 
   bool operator==(const PathKey &other) const
@@ -1564,6 +1564,28 @@ static bool calleeDoesNotCaptureArg(const Function *root_callee,
   return true;
 }
 
+// Whether the call only reads memory and returns nothing, or returns a number
+// that doesn't depend on the address in this argument. In a loop, two objects
+// that share a stack slot have the same address, so a digestof or an identity
+// comparison in the callee would give the same result for both. Whether the
+// address is null is the same for each object.
+static bool readsWithoutUsingAddress(const CallBase &call, unsigned arg_i)
+{
+  if(!call.onlyReadsMemory())
+    return false;
+
+  Type *type = call.getType();
+
+  if(type->isVoidTy())
+    return true;
+
+  if(!type->isFPOrFPVectorTy() && !type->isIntOrIntVectorTy())
+    return false;
+
+  CaptureComponents captured = call.getCaptureInfo(arg_i);
+  return !capturesAddress(captured) || capturesAddressIsNullOnly(captured);
+}
+
 static bool canStackAlloc(Instruction *alloc, DominatorTree &dt,
   SmallVectorImpl<CallInst*> &tail,
   SmallSetVector<Instruction*, 4> &new_calls, FunctionEscapeCache &cache)
@@ -1645,17 +1667,8 @@ static bool canStackAlloc(Instruction *alloc, DominatorTree &dt,
 
         if(is_scalar)
         {
-          if(!is_offset && call.onlyReadsMemory())
-          {
-            Type *type = inst->getType();
-
-            if(type->isVoidTy() ||
-              type->isFPOrFPVectorTy() ||
-              type->isIntOrIntVectorTy())
-            {
-              break;
-            }
-          }
+          if(!is_offset && readsWithoutUsingAddress(call, arg_i))
+            break;
 
           if(!is_offset && (inst->getMetadata(PONY_MD_NEWCALL) != nullptr))
             new_calls.insert(inst);
@@ -1756,9 +1769,8 @@ static bool canStackAlloc(Instruction *alloc, DominatorTree &dt,
         // (ptrtoint) keeps the object on the heap, because ptrtoint reaches
         // this case. That body must keep such a use: the page map lookup is the
         // one that must remain. A comparison of the address with null does not
-        // keep the object on the heap. Nor does a call there that takes the
-        // address, only reads memory and returns void, an integer, a bool or a
-        // float: it passes the read-only test in the Call case.
+        // keep the object on the heap. Nor does a call there that
+        // readsWithoutUsingAddress accepts.
         printTransform(alloc, "captured allocation");
         printTransform(inst, "captured here (unknown)");
         return false;
