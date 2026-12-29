@@ -819,6 +819,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix valid actor literals rejected when a field initialiser consumes a variable next to a local with the same name ([PR #9471](https://github.com/ponylang/ponyc/pull/9471))
 - Fix objects created in a loop having the same `digestof` in release builds ([PR #9478](https://github.com/ponylang/ponyc/pull/9478))
 - Fix pony-lsp rename for named arguments and lambda captures ([PR #9490](https://github.com/ponylang/ponyc/pull/9490))
+- Fix slow compilation of type aliases whose default type arguments repeat ([PR #9493](https://github.com/ponylang/ponyc/pull/9493))
 
 ### Added
 
