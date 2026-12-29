@@ -92,20 +92,25 @@ ast_t* consumed_chain_type(pass_opt_t* opt, ast_t* call);
 /**
  * Returns `dest_type` normalized to a single TK_NOMINAL with a single concrete
  * capability for constructor recovery, or NULL if `dest_type` does not qualify.
- * Unfolds type aliases and resolves viewpoint-adapted types when every
- * instantiation has readable viewpoint origins and yields the same single
- * concrete capability and ephemerality. A union counts as the type that a value
- * of it has: `C val` for `(C iso^ | C val)`. The caller frees the result with
- * ast_free_unattached.
+ * Unfolds type aliases, distributes viewpoints over compound right-hand sides,
+ * and normalizes valid intersections and unions. Evaluates type parameters
+ * under narrowed constraints when satisfiable, or under declared constraints
+ * when narrowed constraints leave zero valid instantiations or cannot be
+ * decided. Simplifies viewpoints when every instantiation has readable origins
+ * and yields the same single concrete capability and ephemerality, returning
+ * NULL when a viewpoint's declared constraints are unsatisfiable or undecided.
+ * `pos` is the expression AST used for enclosing `iftype` and guard
+ * reachability checks, or NULL when none applies. The caller frees the result
+ * with ast_free_unattached.
  */
-ast_t* newref_target_type(ast_t* dest_type, pass_opt_t* opt);
+ast_t* newref_target_type(ast_t* dest_type, ast_t* pos, pass_opt_t* opt);
 
 /**
  * The type of `value`, a constructor call (directly or at the end of a TK_SEQ
  * chain) whose capability (`ref`, `trn`, or `box`) can lift to the capability
- * of `dest_type` (normalized with `newref_target_type`), recovered to that
- * target capability. NULL if `value` isn't such a call or can't be recovered.
- * The caller frees the result with ast_free_unattached.
+ * of `dest_type` (normalized with `newref_target_type` at `value`), recovered
+ * to that target capability. NULL if `value` isn't such a call or can't be
+ * recovered. The caller frees the result with ast_free_unattached.
  */
 ast_t* recovered_newref_type(ast_t* dest_type, ast_t* value, pass_opt_t* opt);
 

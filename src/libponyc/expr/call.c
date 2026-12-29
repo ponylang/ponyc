@@ -2105,10 +2105,9 @@ static bool is_concrete_single_cap(token_id cap)
   }
 }
 
-// Whether every instantiation of `type` (under narrowed type-parameter
-// constraints) has readable viewpoint origins and yields the same single
-// concrete capability and ephemerality after aliasing. Returns false if the
-// narrowed set is empty. On true, sets `*out_cap` and `*out_eph`.
+// Whether every instantiation of `type` has readable viewpoint origins and
+// yields the same single concrete capability and ephemerality after aliasing.
+// On true, sets `*out_cap` and `*out_eph`.
 static bool uniform_viewpoint_cap(ast_t* type, token_id* out_cap,
   token_id* out_eph, pass_opt_t* opt)
 {
@@ -2151,7 +2150,9 @@ static bool uniform_viewpoint_cap(ast_t* type, token_id* out_cap,
 static ast_t* arrow_nominal_leaf(ast_t* arrow, ast_t** owned)
 {
   *owned = NULL;
+  alias_memo_t* seen = NULL;
   ast_t* cur = arrow;
+  ast_t* leaf = NULL;
 
   while(true)
   {
@@ -2163,52 +2164,681 @@ static ast_t* arrow_nominal_leaf(ast_t* arrow, ast_t** owned)
 
     if(ast_id(cur) == TK_TYPEALIASREF)
     {
-      ast_t* unfolded = typealias_unfold(cur);
+      const void* ignored;
+
+      if(alias_memo_get(seen, cur, &ignored))
+        break;
+
+      alias_memo_add(&seen, cur, NULL);
+      ast_t* unfolded = typealias_unfold_nested(cur);
       ast_free_unattached(*owned);
       *owned = unfolded;
 
       if(unfolded == NULL)
-        return NULL;
+        break;
 
       cur = unfolded;
       continue;
     }
 
-    return (ast_id(cur) == TK_NOMINAL) ? cur : NULL;
+    if(ast_id(cur) == TK_NOMINAL)
+      leaf = cur;
+
+    break;
   }
+
+  alias_memo_free(seen);
+  return leaf;
 }
 
-ast_t* newref_target_type(ast_t* dest_type, pass_opt_t* opt)
+typedef struct view_decl_unsat_ctx_t
 {
-  if(dest_type == NULL)
-    return NULL;
+  alias_memo_t** seen;
+  bool check_nominal_typeargs;
+  astlist_t** origins;
+  pass_opt_t* opt;
+  bool found;
+} view_decl_unsat_ctx_t;
 
-  switch(ast_id(dest_type))
+static bool type_has_viewpoint_declared_unsat_walk(ast_t* type,
+  bool in_viewpoint, bool check_nominal_typeargs, alias_memo_t* seen[2],
+  astlist_t** origins, pass_opt_t* opt);
+
+static void view_decl_unsat_in_ctx(ast_t** typep, void* env)
+{
+  view_decl_unsat_ctx_t* ctx = (view_decl_unsat_ctx_t*)env;
+
+  if(((ctx->origins != NULL) || !ctx->found) &&
+    type_has_viewpoint_declared_unsat_walk(*typep, true,
+      ctx->check_nominal_typeargs, ctx->seen, ctx->origins, ctx->opt))
+    ctx->found = true;
+}
+
+// Whether any viewpoint in `type` depends on a type parameter whose declared
+// constraints are unsatisfiable or undecided. When `check_nominal_typeargs`
+// is false, skips viewpoints inside nominal type arguments. When `origins` is
+// non-NULL, collects every such type-parameter definition instead of stopping
+// on the first match.
+static bool type_has_viewpoint_declared_unsat_walk(ast_t* type,
+  bool in_viewpoint, bool check_nominal_typeargs, alias_memo_t* seen[2],
+  astlist_t** origins, pass_opt_t* opt)
+{
+  if(type == NULL)
+    return false;
+
+  switch(ast_id(type))
   {
-    case TK_TYPEALIASREF:
+    case TK_TYPEPARAMREF:
     {
-      ast_t* unfolded = typealias_unfold(dest_type);
+      if(!(in_viewpoint || cap_series_ends_in_view(type)))
+        return false;
 
-      if(unfolded == NULL)
-        return NULL;
+      if(type_has_declared_unsatisfiable_typeparam(type, opt) == GUARD_REL_NO)
+        return false;
 
-      ast_t* result = newref_target_type(unfolded, opt);
-      ast_free_unattached(unfolded);
-      return result;
+      if(origins != NULL)
+      {
+        ast_t* def = (ast_t*)ast_data(type);
+
+        if((def != NULL) && (astlist_find(*origins, def) == NULL))
+          *origins = astlist_push(*origins, def);
+      }
+
+      return true;
+    }
+
+    case TK_ARROW:
+    {
+      AST_GET_CHILDREN(type, left, right);
+      bool found = type_has_viewpoint_declared_unsat_walk(left, true,
+        check_nominal_typeargs, seen, origins, opt);
+
+      if(found && (origins == NULL))
+        return true;
+
+      if(type_has_viewpoint_declared_unsat_walk(right, true,
+        check_nominal_typeargs, seen, origins, opt))
+      {
+        found = true;
+
+        if(origins == NULL)
+          return true;
+      }
+
+      view_decl_unsat_ctx_t ctx = {
+        seen, check_nominal_typeargs, origins, opt, found
+      };
+      viewpoint_ctx_each_type(type, view_decl_unsat_in_ctx, &ctx);
+      return ctx.found;
+    }
+
+    case TK_NOMINAL:
+    {
+      if(!check_nominal_typeargs)
+        return false;
+
+      ast_t* typeargs = ast_childidx(type, 2);
+      bool found = false;
+
+      if((typeargs != NULL) && (ast_id(typeargs) == TK_TYPEARGS))
+      {
+        for(ast_t* child = ast_child(typeargs); child != NULL;
+          child = ast_sibling(child))
+        {
+          if(type_has_viewpoint_declared_unsat_walk(child, false, true, seen,
+            origins, opt))
+          {
+            found = true;
+
+            if(origins == NULL)
+              return true;
+          }
+        }
+      }
+
+      return found;
     }
 
     case TK_UNIONTYPE:
+    case TK_ISECTTYPE:
+    case TK_TUPLETYPE:
     {
-      // A value of `(C iso^ | C val)` is a `C val`.
-      ast_t* folded = fold_as_value(dest_type, opt);
+      bool found = false;
 
-      if(folded == dest_type)
-        return NULL;
+      for(ast_t* child = ast_child(type); child != NULL;
+        child = ast_sibling(child))
+      {
+        if(type_has_viewpoint_declared_unsat_walk(child, in_viewpoint,
+          check_nominal_typeargs, seen, origins, opt))
+        {
+          found = true;
 
-      ast_t* result = (ast_id(folded) != TK_UNIONTYPE) ?
-        newref_target_type(folded, opt) : NULL;
-      ast_free_unattached(folded);
-      return result;
+          if(origins == NULL)
+            return true;
+        }
+      }
+
+      return found;
+    }
+
+    case TK_TYPEALIASREF:
+    {
+      int slot = in_viewpoint ? 1 : 0;
+      const void* ignored;
+
+      if(alias_memo_get(seen[slot], type, &ignored))
+        return false;
+
+      alias_memo_add(&seen[slot], type, NULL);
+
+      ast_t* def = (ast_t*)ast_data(type);
+
+      if((def == NULL) || (ast_id(def) != TK_TYPE))
+        return false;
+
+      ast_t* typeargs = ast_childidx(type, 1);
+      bool found = false;
+
+      if((typeargs != NULL) && (ast_id(typeargs) == TK_TYPEARGS))
+      {
+        size_t idx = 0;
+
+        for(ast_t* arg = ast_child(typeargs); arg != NULL;
+          arg = ast_sibling(arg), idx++)
+        {
+          alias_paths_t paths = typealias_param_paths(def, idx);
+
+          if(paths == 0)
+            continue;
+
+          alias_paths_t check_paths = check_nominal_typeargs ?
+            paths : alias_paths_without(paths, ALIAS_PATH_NOMINAL);
+
+          if(check_paths == 0)
+            continue;
+
+          bool arg_in_view =
+            (alias_paths_with(check_paths, ALIAS_PATH_ARROW_LEFT) != 0) ||
+            (in_viewpoint &&
+              (alias_paths_without(paths, ALIAS_PATH_NOMINAL) != 0));
+
+          if(type_has_viewpoint_declared_unsat_walk(arg, arg_in_view,
+            check_nominal_typeargs, seen, origins, opt))
+          {
+            found = true;
+
+            if(origins == NULL)
+              return true;
+          }
+        }
+      }
+
+      bool body_has_arrow = check_nominal_typeargs ?
+        typealias_body_has_arrow(def) :
+        typealias_body_has_cap_reachable_arrow(def);
+
+      if(!body_has_arrow)
+        return found;
+
+      ast_t* unfolded = typealias_unfold_nested(type);
+
+      if(unfolded == NULL)
+        return found;
+
+      if(type_has_viewpoint_declared_unsat_walk(unfolded, in_viewpoint,
+        check_nominal_typeargs, seen, origins, opt))
+        found = true;
+
+      ast_free_unattached(unfolded);
+      return found;
+    }
+
+    default:
+      return false;
+  }
+}
+
+static bool type_has_viewpoint_declared_unsat(ast_t* type,
+  bool check_nominal_typeargs, pass_opt_t* opt)
+{
+  alias_memo_t* seen[2] = {NULL, NULL};
+  bool found = type_has_viewpoint_declared_unsat_walk(type, false,
+    check_nominal_typeargs, seen, NULL, opt);
+  alias_memo_free(seen[0]);
+  alias_memo_free(seen[1]);
+  return found;
+}
+
+static bool alias_unfold_erased_unsat_origin(ast_t* alias_ref,
+  ast_t* unfolded, pass_opt_t* opt)
+{
+  alias_memo_t* before_seen[2] = {NULL, NULL};
+  astlist_t* before = NULL;
+  type_has_viewpoint_declared_unsat_walk(alias_ref, false, true, before_seen,
+    &before, opt);
+  alias_memo_free(before_seen[0]);
+  alias_memo_free(before_seen[1]);
+
+  if(before == NULL)
+    return false;
+
+  alias_memo_t* after_seen[2] = {NULL, NULL};
+  astlist_t* after = NULL;
+  type_has_viewpoint_declared_unsat_walk(unfolded, false, true, after_seen,
+    &after, opt);
+  alias_memo_free(after_seen[0]);
+  alias_memo_free(after_seen[1]);
+
+  bool erased = false;
+
+  for(astlist_t* p = before; p != NULL; p = astlist_next(p))
+  {
+    if(astlist_find(after, astlist_data(p)) == NULL)
+    {
+      erased = true;
+      break;
+    }
+  }
+
+  astlist_free(before);
+  astlist_free(after);
+  return erased;
+}
+
+static bool nominals_share_def_and_typeargs(ast_t* a, ast_t* b)
+{
+  if((ast_id(a) != TK_NOMINAL) || (ast_id(b) != TK_NOMINAL))
+    return false;
+
+  if(ast_data(a) != ast_data(b))
+    return false;
+
+  return type_same_tree(ast_childidx(a, 2), ast_childidx(b, 2));
+}
+
+static bool compound_members_differ_beyond_cap(ast_t* compound)
+{
+  ast_t* first = ast_child(compound);
+
+  if(first == NULL)
+    return false;
+
+  for(ast_t* child = ast_sibling(first); child != NULL;
+    child = ast_sibling(child))
+  {
+    if(!nominals_share_def_and_typeargs(first, child))
+      return true;
+  }
+
+  return false;
+}
+
+static ast_t* open_newref_arrow(ast_t* arrow, pass_opt_t* opt)
+{
+  ast_t* unfolded = viewpoint_unfold_spine_aliases(arrow, opt);
+  ast_t* work = (unfolded != NULL) ? unfolded : arrow;
+  ast_t* opened = NULL;
+
+  if((ast_id(work) == TK_ARROW) && viewpoint_can_open(work))
+    opened = viewpoint_open(work, opt);
+
+  ast_t* result = (opened != NULL) ? opened : unfolded;
+
+  if((result != NULL) && type_same_tree(result, arrow))
+  {
+    ast_free_unattached(opened);
+    ast_free_unattached(unfolded);
+    return NULL;
+  }
+
+  if(result != NULL)
+    ast_set_scope(result, ast_scope_parent(arrow));
+
+  if(opened != NULL)
+    ast_free_unattached(unfolded);
+
+  return result;
+}
+
+static bool seen_alias_contains(astlist_t* seen, ast_t* alias_ref)
+{
+  for(astlist_t* p = seen; p != NULL; p = astlist_next(p))
+  {
+    if(type_same_tree(astlist_data(p), alias_ref))
+      return true;
+  }
+
+  return false;
+}
+
+typedef struct newref_memo_t
+{
+  alias_memo_t* map[4];
+  alias_memo_t* tuple_valid[4];
+  astlist_t* owned;
+} newref_memo_t;
+
+static const int newref_memo_null = 0;
+static const int newref_memo_ok = 1;
+
+static int newref_memo_slot(bool in_compound, pass_opt_t* opt)
+{
+  int comparing = ((opt != NULL) && opt->check.comparing_methods) ? 2 : 0;
+  return comparing | (in_compound ? 1 : 0);
+}
+
+static void newref_memo_free(newref_memo_t* memo)
+{
+  for(int i = 0; i < 4; i++)
+  {
+    alias_memo_free(memo->map[i]);
+    alias_memo_free(memo->tuple_valid[i]);
+  }
+
+  for(astlist_t* p = memo->owned; p != NULL; p = astlist_next(p))
+    ast_free_unattached(astlist_data(p));
+
+  astlist_free(memo->owned);
+}
+
+typedef struct unsat_tp_entry_t
+{
+  ast_t* def;
+  bool rewrite;
+} unsat_tp_entry_t;
+
+#define UNSAT_TP_CACHE_INLINE 8
+
+typedef struct unsat_tp_filter_t
+{
+  ast_t* pos;
+  pass_opt_t* opt;
+  unsat_tp_entry_t inline_entries[UNSAT_TP_CACHE_INLINE];
+  unsat_tp_entry_t* entries;
+  size_t count;
+  size_t capacity;
+} unsat_tp_filter_t;
+
+static void unsat_tp_filter_init(unsat_tp_filter_t* f, ast_t* pos,
+  pass_opt_t* opt)
+{
+  f->pos = pos;
+  f->opt = opt;
+  f->entries = f->inline_entries;
+  f->count = 0;
+  f->capacity = UNSAT_TP_CACHE_INLINE;
+}
+
+static void unsat_tp_filter_free(unsat_tp_filter_t* f)
+{
+  if(f->entries != f->inline_entries)
+    ponyint_pool_free_size(f->capacity * sizeof(unsat_tp_entry_t), f->entries);
+}
+
+static bool unsat_tp_filter(ast_t* ref, void* env)
+{
+  unsat_tp_filter_t* f = (unsat_tp_filter_t*)env;
+  ast_t* def = (ast_t*)ast_data(ref);
+
+  if(def == NULL)
+    return false;
+
+  for(size_t i = 0; i < f->count; i++)
+  {
+    if(f->entries[i].def == def)
+      return f->entries[i].rewrite;
+  }
+
+  bool rewrite = type_has_unsatisfiable_typeparam(ref, f->pos, f->opt) !=
+    GUARD_REL_NO;
+
+  if(f->count == f->capacity)
+  {
+    size_t new_cap = f->capacity * 2;
+    unsat_tp_entry_t* next = (unsat_tp_entry_t*)ponyint_pool_alloc_size(
+      new_cap * sizeof(unsat_tp_entry_t));
+    memcpy(next, f->entries, f->count * sizeof(unsat_tp_entry_t));
+
+    if(f->entries != f->inline_entries)
+      ponyint_pool_free_size(f->capacity * sizeof(unsat_tp_entry_t),
+        f->entries);
+
+    f->entries = next;
+    f->capacity = new_cap;
+  }
+
+  f->entries[f->count].def = def;
+  f->entries[f->count].rewrite = rewrite;
+  f->count++;
+  return rewrite;
+}
+
+static ast_t* collapse_isect_members(ast_t* flat, pass_opt_t* opt)
+{
+  size_t count = ast_childcount(flat);
+
+  // Use isect_types_valid_outside_typeargs rather than type_intersect_all
+  // so type arguments (already validated on dest_type) are not re-checked
+  // without an expression position.
+  if(!isect_types_valid_outside_typeargs(flat, opt))
+    return NULL;
+
+  size_t size = count * sizeof(ast_t*);
+  ast_t** members = (ast_t**)ponyint_pool_alloc_size(size);
+  ast_t* child = ast_child(flat);
+
+  for(size_t i = 0; i < count; i++)
+  {
+    members[i] = child;
+    child = ast_sibling(child);
+  }
+
+  for(size_t i = 0; i < count; i++)
+  {
+    for(size_t j = i + 1; (j < count) && (members[i] != NULL); j++)
+    {
+      if(members[j] == NULL)
+        continue;
+
+      if(typeexpr_drops_member(TK_ISECTTYPE, members[j], members[i], opt))
+      {
+        ast_remove(members[j]);
+        members[j] = NULL;
+      } else if(typeexpr_drops_member(TK_ISECTTYPE, members[i], members[j],
+        opt)) {
+        ast_remove(members[i]);
+        members[i] = NULL;
+      }
+    }
+  }
+
+  ponyint_pool_free_size(size, members);
+
+  if(ast_childcount(flat) == 1)
+    return ast_pop(flat);
+
+  return ast_dup(flat);
+}
+
+// Normalizes `type` toward a concrete single-capability TK_NOMINAL, assuming
+// top-level declared-unsatisfiable and undecided viewpoints were already
+// rejected. Returns NULL to abort enclosing compounds when `type` is NULL,
+// contains an invalid intersection, unfolds an alias inside a compound that
+// erases a declared-unsatisfiable or undecided viewpoint origin, or has
+// differing compound members containing one; otherwise returns a new AST.
+static ast_t* normalize_newref_target(ast_t* type, bool in_compound,
+  astlist_t* seen_aliases, newref_memo_t* memo, bool* hit_cycle,
+  pass_opt_t* opt);
+
+// Validates tuple elements (and nested tuple aliases) via
+// normalize_newref_target without expanding tuple-alias DAGs into duplicated
+// ASTs.
+static bool newref_tuple_valid(ast_t* type, bool in_compound,
+  astlist_t* seen_aliases, newref_memo_t* memo, bool* hit_cycle,
+  pass_opt_t* opt)
+{
+  if(type == NULL)
+    return false;
+
+  switch(ast_id(type))
+  {
+    case TK_TUPLETYPE:
+      for(ast_t* child = ast_child(type); child != NULL;
+        child = ast_sibling(child))
+      {
+        if(!newref_tuple_valid(child, in_compound, seen_aliases, memo,
+          hit_cycle, opt))
+          return false;
+      }
+
+      return true;
+
+    case TK_TYPEALIASREF:
+    {
+      if(seen_alias_contains(seen_aliases, type))
+      {
+        *hit_cycle = true;
+        return true;
+      }
+
+      int slot = newref_memo_slot(in_compound, opt);
+      const void* cached = NULL;
+
+      if(alias_memo_get(memo->tuple_valid[slot], type, &cached))
+        return cached == &newref_memo_ok;
+
+      ast_t* unfolded = typealias_unfold_nested(type);
+
+      if(unfolded == NULL)
+      {
+        alias_memo_add(&memo->tuple_valid[slot], type, &newref_memo_ok);
+        return true;
+      }
+
+      ast_set_scope(unfolded, ast_scope_parent(type));
+      bool local_cycle = false;
+      seen_aliases = astlist_push(seen_aliases, type);
+      bool ok = newref_tuple_valid(unfolded, in_compound, seen_aliases, memo,
+        &local_cycle, opt);
+      ast_t* popped;
+      seen_aliases = astlist_pop(seen_aliases, &popped);
+      (void)popped;
+      ast_free_unattached(unfolded);
+
+      if(local_cycle)
+        *hit_cycle = true;
+      else
+        alias_memo_add(&memo->tuple_valid[slot], type,
+          ok ? &newref_memo_ok : &newref_memo_null);
+
+      return ok;
+    }
+
+    case TK_ISECTTYPE:
+    case TK_UNIONTYPE:
+    case TK_ARROW:
+    {
+      ast_t* norm = normalize_newref_target(type, in_compound, seen_aliases,
+        memo, hit_cycle, opt);
+
+      if(norm == NULL)
+        return false;
+
+      ast_free_unattached(norm);
+      return true;
+    }
+
+    default:
+      return true;
+  }
+}
+
+static ast_t* normalize_newref_target(ast_t* type, bool in_compound,
+  astlist_t* seen_aliases, newref_memo_t* memo, bool* hit_cycle,
+  pass_opt_t* opt)
+{
+  if(type == NULL)
+    return NULL;
+
+  ast_t* scope = ast_scope_parent(type);
+
+  switch(ast_id(type))
+  {
+    case TK_TYPEALIASREF:
+    {
+      if(seen_alias_contains(seen_aliases, type))
+      {
+        *hit_cycle = true;
+        return ast_dup(type);
+      }
+
+      int slot = newref_memo_slot(in_compound, opt);
+      const void* cached = NULL;
+
+      if(alias_memo_get(memo->map[slot], type, &cached))
+      {
+        if(cached == &newref_memo_null)
+          return NULL;
+
+        ast_t* dup = ast_dup((ast_t*)cached);
+        ast_set_scope(dup, scope);
+        return dup;
+      }
+
+      bool local_cycle = false;
+      ast_t* res = NULL;
+      ast_t* unfolded = typealias_unfold_nested(type);
+
+      if(unfolded == NULL)
+      {
+        res = ast_dup(type);
+        goto cache_alias;
+      }
+
+      ast_set_scope(unfolded, scope);
+
+      if((in_compound || (ast_id(unfolded) == TK_UNIONTYPE) ||
+          (ast_id(unfolded) == TK_ISECTTYPE)) &&
+        alias_unfold_erased_unsat_origin(type, unfolded, opt))
+      {
+        ast_free_unattached(unfolded);
+        goto cache_alias;
+      }
+
+      seen_aliases = astlist_push(seen_aliases, type);
+
+      if(ast_id(unfolded) == TK_TUPLETYPE)
+      {
+        if(newref_tuple_valid(unfolded, in_compound, seen_aliases, memo,
+          &local_cycle, opt))
+          res = ast_dup(type);
+      } else {
+        res = normalize_newref_target(unfolded, in_compound, seen_aliases,
+          memo, &local_cycle, opt);
+      }
+
+      ast_t* popped;
+      seen_aliases = astlist_pop(seen_aliases, &popped);
+      (void)popped;
+
+      if(res != NULL)
+        ast_set_scope(res, scope);
+
+      ast_free_unattached(unfolded);
+
+    cache_alias:
+      if(local_cycle)
+      {
+        *hit_cycle = true;
+      } else if(res == NULL) {
+        alias_memo_add(&memo->map[slot], type, &newref_memo_null);
+      } else {
+        ast_t* copy = ast_dup(res);
+        memo->owned = astlist_push(memo->owned, copy);
+        alias_memo_add(&memo->map[slot], type, copy);
+      }
+
+      return res;
     }
 
     case TK_NOMINAL:
@@ -2216,44 +2846,254 @@ ast_t* newref_target_type(ast_t* dest_type, pass_opt_t* opt)
       token_id cap = TK_NONE;
       token_id eph = TK_NONE;
 
-      if(cap_series_ends_in_view(dest_type))
+      if(cap_series_ends_in_view(type))
       {
-        if(!uniform_viewpoint_cap(dest_type, &cap, &eph, opt))
-          return NULL;
+        if(!uniform_viewpoint_cap(type, &cap, &eph, opt))
+          return ast_dup(type);
 
-        return replace_cap_and_ephemeral(dest_type, cap, eph);
+        ast_t* res = replace_cap_and_ephemeral(type, cap, eph);
+        ast_set_scope(res, scope);
+        return res;
       }
 
-      cap = type_cap(dest_type);
-      eph = type_eph(dest_type);
+      cap = type_cap(type);
+      eph = type_eph(type);
       cap_aliasing(&cap, &eph);
 
       if(!is_concrete_single_cap(cap))
-        return NULL;
+        return ast_dup(type);
 
-      return ((cap == type_cap(dest_type)) && (eph == type_eph(dest_type))) ?
-        ast_dup(dest_type) : replace_cap_and_ephemeral(dest_type, cap, eph);
+      ast_t* res = ((cap == type_cap(type)) && (eph == type_eph(type))) ?
+        ast_dup(type) : replace_cap_and_ephemeral(type, cap, eph);
+      ast_set_scope(res, scope);
+      return res;
     }
 
     case TK_ARROW:
     {
+      ast_t* opened = open_newref_arrow(type, opt);
+
+      if(opened != NULL)
+      {
+        ast_t* res = normalize_newref_target(opened, in_compound, seen_aliases,
+          memo, hit_cycle, opt);
+
+        if(res != NULL)
+          ast_set_scope(res, scope);
+
+        ast_free_unattached(opened);
+        return res;
+      }
+
       token_id cap = TK_NONE;
       token_id eph = TK_NONE;
 
-      if(!uniform_viewpoint_cap(dest_type, &cap, &eph, opt))
-        return NULL;
+      if(!uniform_viewpoint_cap(type, &cap, &eph, opt))
+        return ast_dup(type);
 
       ast_t* owned_leaf = NULL;
-      ast_t* leaf = arrow_nominal_leaf(dest_type, &owned_leaf);
-      ast_t* result = (leaf != NULL) ?
+      ast_t* leaf = arrow_nominal_leaf(type, &owned_leaf);
+      ast_t* res = (leaf != NULL) ?
         replace_cap_and_ephemeral(leaf, cap, eph) : NULL;
+
+      if(res != NULL)
+        ast_set_scope(res, scope);
+
       ast_free_unattached(owned_leaf);
-      return result;
+      return (res != NULL) ? res : ast_dup(type);
+    }
+
+    case TK_TUPLETYPE:
+      if(!newref_tuple_valid(type, in_compound, seen_aliases, memo, hit_cycle,
+        opt))
+        return NULL;
+
+      return ast_dup(type);
+
+    case TK_UNIONTYPE:
+    {
+      ast_t* u = ast_from(type, TK_UNIONTYPE);
+      ast_set_scope(u, scope);
+      bool child_in_compound = in_compound || (ast_childcount(type) > 1);
+
+      for(ast_t* child = ast_child(type); child != NULL;
+        child = ast_sibling(child))
+      {
+        ast_t* norm = normalize_newref_target(child, child_in_compound,
+          seen_aliases, memo, hit_cycle, opt);
+
+        if(norm == NULL)
+        {
+          ast_free_unattached(u);
+          return NULL;
+        }
+
+        if(ast_id(norm) == TK_UNIONTYPE)
+        {
+          while(ast_child(norm) != NULL)
+            ast_append(u, ast_pop(norm));
+
+          ast_free_unattached(norm);
+        } else {
+          ast_append(u, norm);
+        }
+      }
+
+      if(ast_childcount(u) == 1)
+      {
+        ast_t* only = ast_pop(u);
+        ast_set_scope(only, scope);
+        ast_free_unattached(u);
+        return only;
+      }
+
+      if(compound_members_differ_beyond_cap(u) &&
+        type_has_viewpoint_declared_unsat(u, true, opt))
+      {
+        ast_free_unattached(u);
+        return NULL;
+      }
+
+      ast_t* folded = fold_as_value(u, opt);
+
+      if(folded != u)
+      {
+        ast_set_scope(folded, scope);
+        ast_free_unattached(u);
+        u = folded;
+      }
+
+      if(ast_id(u) != TK_UNIONTYPE)
+      {
+        ast_t* res = normalize_newref_target(u, in_compound, seen_aliases,
+          memo, hit_cycle, opt);
+
+        if(res != NULL)
+          ast_set_scope(res, scope);
+
+        ast_free_unattached(u);
+        return res;
+      }
+
+      return u;
+    }
+
+    case TK_ISECTTYPE:
+    {
+      ast_t* flat = ast_from(type, TK_ISECTTYPE);
+      ast_set_scope(flat, scope);
+      bool child_in_compound = in_compound || (ast_childcount(type) > 1);
+
+      // Value-type intersections keep primitive `fun box` `this->` as
+      // `{ref, val, box}` until the intersection validates and collapses.
+      bool saved_comparing = (opt != NULL) && opt->check.comparing_methods;
+
+      if(opt != NULL)
+        opt->check.comparing_methods = true;
+
+      ast_t* collapsed = NULL;
+      bool valid = true;
+
+      for(ast_t* child = ast_child(type); child != NULL;
+        child = ast_sibling(child))
+      {
+        ast_t* norm = normalize_newref_target(child, child_in_compound,
+          seen_aliases, memo, hit_cycle, opt);
+
+        if(norm == NULL)
+        {
+          valid = false;
+          break;
+        }
+
+        if(ast_id(norm) == TK_ISECTTYPE)
+        {
+          while(ast_child(norm) != NULL)
+            ast_append(flat, ast_pop(norm));
+
+          ast_free_unattached(norm);
+        } else {
+          ast_append(flat, norm);
+        }
+      }
+
+      if(valid && (ast_childcount(flat) > 1) &&
+        compound_members_differ_beyond_cap(flat) &&
+        type_has_viewpoint_declared_unsat(flat, true, opt))
+        valid = false;
+
+      if(valid)
+      {
+        collapsed = (ast_childcount(flat) == 1) ?
+          ast_pop(flat) : collapse_isect_members(flat, opt);
+      }
+
+      if(opt != NULL)
+        opt->check.comparing_methods = saved_comparing;
+
+      ast_free_unattached(flat);
+
+      if(collapsed == NULL)
+        return NULL;
+
+      ast_set_scope(collapsed, scope);
+
+      if(ast_id(collapsed) != TK_ISECTTYPE)
+      {
+        ast_t* res = normalize_newref_target(collapsed, in_compound,
+          seen_aliases, memo, hit_cycle, opt);
+
+        if(res != NULL)
+          ast_set_scope(res, scope);
+
+        ast_free_unattached(collapsed);
+        return res;
+      }
+
+      return collapsed;
     }
 
     default:
-      return NULL;
+      return ast_dup(type);
   }
+}
+
+static ast_t* newref_target_cb(ast_t* decl_type, void* env)
+{
+  pass_opt_t* opt = (pass_opt_t*)env;
+
+  if(type_has_viewpoint_declared_unsat(decl_type, false, opt))
+    return NULL;
+
+  newref_memo_t memo = {
+    {NULL, NULL, NULL, NULL}, {NULL, NULL, NULL, NULL}, NULL
+  };
+  bool hit_cycle = false;
+  ast_t* norm = normalize_newref_target(decl_type, false, NULL, &memo,
+    &hit_cycle, opt);
+  newref_memo_free(&memo);
+
+  if((norm == NULL) || (ast_id(norm) != TK_NOMINAL) ||
+    cap_series_ends_in_view(norm) || !is_concrete_single_cap(type_cap(norm)))
+  {
+    ast_free_unattached(norm);
+    return NULL;
+  }
+
+  return norm;
+}
+
+ast_t* newref_target_type(ast_t* dest_type, ast_t* pos, pass_opt_t* opt)
+{
+  if(dest_type == NULL)
+    return NULL;
+
+  unsat_tp_filter_t filter;
+  unsat_tp_filter_init(&filter, pos, opt);
+  ast_t* norm = viewpoint_with_declared_typeparams(dest_type, unsat_tp_filter,
+    &filter, newref_target_cb, opt);
+  unsat_tp_filter_free(&filter);
+  return norm;
 }
 
 static ast_t* unwrap_newref_call(ast_t* ast)
@@ -2288,7 +3128,7 @@ ast_t* recovered_newref_type(ast_t* dest_type, ast_t* value, pass_opt_t* opt)
   if((src_cap != TK_REF) && (src_cap != TK_TRN) && (src_cap != TK_BOX))
     return NULL;
 
-  ast_t* resolved = newref_target_type(dest_type, opt);
+  ast_t* resolved = newref_target_type(dest_type, value, opt);
 
   if(resolved == NULL)
     return NULL;

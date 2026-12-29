@@ -5765,11 +5765,12 @@ static ast_t* nested_view_bound(ast_t* arrow, ast_t* bound, bool upper,
 }
 
 // Remove from `members`, the capabilities in the set that `typeparamref` starts
-// from, those that its constraint and each enclosing iftype rule out, and
-// return how many are left. If none are, keep them all: nothing can have such a
-// type, and an error about it is clearer with every capability in it.
+// from, those that its constraint (and, unless `declared_only` is true, each
+// enclosing iftype) rules out, and return how many are left. If none are, keep
+// them all: nothing can have such a type, and an error about it is clearer with
+// every capability in it.
 static int keep_allowed_caps(ast_t* typeparamref, cap_member_t* members,
-  int count)
+  int count, bool declared_only)
 {
   ast_t* def = (ast_t*)ast_data(typeparamref);
   pony_assert(count <= CAP_MEMBERS_MAX);
@@ -5777,7 +5778,9 @@ static int keep_allowed_caps(ast_t* typeparamref, cap_member_t* members,
   if(def == NULL)
     return count;
 
-  capset_t allowed = typeparam_capset(def);
+  capset_t allowed = declared_only ?
+    typeparam_canon_or_permitted_capset(def, true) :
+    typeparam_capset(def);
 
   // Only #send* and #any* have a member that is ephemeral. In the other sets,
   // the member without the `^` stands for both.
@@ -5799,8 +5802,9 @@ static int keep_allowed_caps(ast_t* typeparamref, cap_member_t* members,
       kept[kept_count++] = members[i];
   }
 
-  kept_count = typeparam_keep_permitted_caps(typeparamref, kept, kept_count,
-    is_cap_star(type_start_cap(typeparamref)));
+  if(!declared_only)
+    kept_count = typeparam_keep_permitted_caps(typeparamref, kept, kept_count,
+      is_cap_star(type_start_cap(typeparamref)));
 
   if(kept_count == 0)
     return count;
@@ -6632,7 +6636,7 @@ ast_t* viewpoint_reifytypeparam(ast_t* type, ast_t* typeparamref,
 
   cap_member_t members[CAP_MEMBERS_MAX];
   int count = cap_members(cap, TK_NONE, members);
-  count = keep_allowed_caps(typeparamref, members, count);
+  count = keep_allowed_caps(typeparamref, members, count, false);
   ast_t* tuple = ast_from(type, TK_TUPLETYPE);
 
   for(int i = 0; i < count; i++)
@@ -6783,7 +6787,8 @@ static int ref_starts(ast_t* ref, cap_member_t* members)
   token_id cap = type_start_cap(ref);
 
   if(is_cap_set(cap))
-    return keep_allowed_caps(ref, members, cap_members(cap, TK_NONE, members));
+    return keep_allowed_caps(ref, members, cap_members(cap, TK_NONE, members),
+      false);
 
   cap_member_t allowed[CAP_MEMBERS_MAX];
 
@@ -8041,28 +8046,590 @@ static bool arrow_possible_caps(ast_t* arrow, token_id this_cap,
     mode == POSSIBLE_CAPS_SKIP_UNREADABLE, caps, ephs, count);
 }
 
-// `ref`, a type parameter reference, or a copy of it that refers to the type
-// parameter as it's declared, without the iftypes and guards that narrow it.
-static ast_t* declared_ref(ast_t* ref)
+static bool has_direct_synthesized_guard(ast_t* def)
 {
-  ast_t* def = (ast_t*)ast_data(ref);
-  ast_t* root = typeparam_root(def);
+  if((def == NULL) || (ast_id(def) != TK_TYPEPARAM))
+    return false;
 
-  if(root == def)
+  if((typeparam_origin(def) != NULL) || typeparam_is_temporary(def))
+    return false;
+
+  return (unwrap_narrowed_typeparam(def) == def) &&
+    (typeparam_declared_constraint(def) != ast_childidx(def, 1));
+}
+
+static bool has_synthesized_guard_constraint_rec(ast_t* def,
+  astlist_t** visited);
+
+static bool constraint_has_synthesized_guard(ast_t* node, astlist_t** visited)
+{
+  if(node == NULL)
+    return false;
+
+  if(ast_id(node) == TK_TYPEPARAMREF)
+    return has_synthesized_guard_constraint_rec((ast_t*)ast_data(node),
+      visited);
+
+  if(ast_id(node) == TK_TYPEALIASREF)
+  {
+    ast_t* def = (ast_t*)ast_data(node);
+    ast_t* typeargs = ast_childidx(node, 1);
+
+    if((def != NULL) && (ast_id(def) == TK_TYPE) &&
+      (typeargs != NULL) && (ast_id(typeargs) == TK_TYPEARGS))
+    {
+      size_t idx = 0;
+
+      for(ast_t* arg = ast_child(typeargs); arg != NULL;
+        arg = ast_sibling(arg), idx++)
+      {
+        if((typealias_param_paths(def, idx) != 0) &&
+          constraint_has_synthesized_guard(arg, visited))
+          return true;
+      }
+
+      return false;
+    }
+  }
+
+  for(ast_t* child = ast_child(node); child != NULL; child = ast_sibling(child))
+  {
+    if(constraint_has_synthesized_guard(child, visited))
+      return true;
+  }
+
+  return false;
+}
+
+static bool has_synthesized_guard_constraint_rec(ast_t* def,
+  astlist_t** visited)
+{
+  if((def == NULL) || (ast_id(def) != TK_TYPEPARAM))
+    return false;
+
+  if(has_direct_synthesized_guard(def))
+    return true;
+
+  if((typeparam_origin(def) != NULL) || typeparam_is_temporary(def))
+    return false;
+
+  if(astlist_find(*visited, def) != NULL)
+    return false;
+
+  *visited = astlist_push(*visited, def);
+  return constraint_has_synthesized_guard(ast_childidx(def, 1), visited);
+}
+
+static bool has_synthesized_guard_constraint(ast_t* def)
+{
+  astlist_t* visited = NULL;
+  bool found = has_synthesized_guard_constraint_rec(def, &visited);
+  astlist_free(visited);
+  return found;
+}
+
+static void rebind_typeparamref(ast_t* ref, ast_t* def)
+{
+  pony_assert((ref != NULL) && (ast_id(ref) == TK_TYPEPARAMREF));
+  pony_assert((def != NULL) && (ast_id(def) == TK_TYPEPARAM));
+
+  ast_t* old_def = (ast_t*)ast_data(ref);
+
+  if(old_def == def)
+    return;
+
+  // A narrowing gives a reference its capability too. Explicitly written
+  // capabilities (including capability sets) and case-split capabilities stay.
+  bool has_conv = cap_series_has_conversion(ref);
+  bool can_rebind_cap = !ast_checkflag(ast_childidx(ref, 1),
+    AST_FLAG_WRITTEN_CAP) || has_conv;
+  bool rebind_cap = false;
+  bool absorbed_star_alias = false;
+
+  if(can_rebind_cap)
+  {
+    token_id orig_start = type_start_cap(ref);
+    token_id orig_start_eph = cap_series_empty(ref) ?
+      type_eph(ref) : type_start_eph(ref);
+
+    if(old_def == NULL)
+    {
+      rebind_cap = orig_start == TK_NONE;
+    } else {
+      ast_t* probe = ast_from(ref, TK_TYPEPARAMREF);
+      ast_append(probe, ast_dup(ast_child(ref)));
+      ast_append(probe, ast_from(ref, TK_NONE));
+      ast_append(probe, ast_from(ref, TK_NONE));
+      ast_setdata(probe, old_def);
+      typeparam_set_cap(probe);
+      token_id default_cap = type_start_cap(probe);
+      ast_free_unattached(probe);
+
+      if(orig_start == default_cap)
+      {
+        rebind_cap = true;
+      } else if(is_cap_star(default_cap) &&
+        (orig_start == cap_star_plain(default_cap))) {
+        rebind_cap = true;
+        absorbed_star_alias = !has_conv && (orig_start_eph != TK_EPHEMERAL);
+      }
+    }
+  }
+
+  ast_setdata(ref, def);
+
+  if(!rebind_cap)
+    return;
+
+  if(cap_series_empty(ref))
+  {
+    token_id orig_eph = type_eph(ref);
+    type_set_eph(ref, TK_NONE);
+    typeparam_set_cap(ref);
+
+    if(absorbed_star_alias &&
+      (is_cap_star(type_cap(ref)) || cap_tracks_eph(type_cap(ref))))
+      type_change_eph(ref, CAP_EPH_ALIAS, ref);
+
+    if((orig_eph != TK_NONE) &&
+      (is_cap_star(type_cap(ref)) || cap_tracks_eph(type_cap(ref))))
+      type_change_eph(ref, cap_eph_op(orig_eph), ref);
+  } else if(absorbed_star_alias) {
+    ast_t* rebuilt = ast_from(ref, TK_TYPEPARAMREF);
+    ast_append(rebuilt, ast_dup(ast_child(ref)));
+    ast_append(rebuilt, ast_from(ref, TK_NONE));
+    ast_append(rebuilt, ast_from(ref, TK_NONE));
+    ast_setdata(rebuilt, def);
+    typeparam_set_cap(rebuilt);
+
+    if(is_cap_star(type_cap(rebuilt)) || cap_tracks_eph(type_cap(rebuilt)))
+      type_change_eph(rebuilt, CAP_EPH_ALIAS, rebuilt);
+
+    if(cap_series_append(rebuilt, ref))
+    {
+      ast_t* old_cap = ast_childidx(ref, 1);
+      bool written = ast_checkflag(old_cap, AST_FLAG_WRITTEN_CAP);
+      ast_t* new_cap = ast_dup(ast_childidx(rebuilt, 1));
+
+      if(written)
+        ast_setflag(new_cap, AST_FLAG_WRITTEN_CAP);
+
+      ast_replace(&old_cap, new_cap);
+      ast_t* old_eph = ast_childidx(ref, 2);
+      ast_replace(&old_eph, ast_dup(ast_childidx(rebuilt, 2)));
+    } else {
+      typeparam_set_cap(ref);
+    }
+
+    ast_free_unattached(rebuilt);
+  } else {
+    typeparam_set_cap(ref);
+  }
+}
+
+static ast_t* declared_typeparam_def(ast_t* def)
+{
+  if(def == NULL)
+    return NULL;
+
+  ast_t* decl = (typeparam_origin(def) != NULL) ?
+    unwrap_narrowed_typeparam(def) : def;
+
+  if(decl != NULL)
+    decl = typeparam_is_temporary(decl) ? decl : typeparam_root(decl);
+
+  return decl;
+}
+
+static ast_t* declared_typeparamref(ast_t* ref)
+{
+  pony_assert((ref != NULL) && (ast_id(ref) == TK_TYPEPARAMREF));
+  ast_t* def = (ast_t*)ast_data(ref);
+  ast_t* decl = declared_typeparam_def(def);
+
+  if((decl == NULL) || (decl == def))
     return ref;
 
-  // A narrowing gives a reference its capability too. A case split gives it
-  // another one, which stays.
   ast_t* copy = ast_dup(ref);
-  typeparam_set_cap(copy);
-  bool narrowed_cap = type_start_cap(copy) == type_start_cap(ref);
-  type_set_start_cap(copy, type_start_cap(ref));
-  ast_setdata(copy, root);
-
-  if(narrowed_cap)
-    typeparam_set_cap(copy);
-
+  rebind_typeparamref(copy, decl);
   return copy;
+}
+
+typedef struct decl_tp_entry_t
+{
+  ast_t* decl_def;
+  ast_t* orig_def;
+  ast_t* synth_src;
+  bool has_orig;
+  bool ambiguous;
+} decl_tp_entry_t;
+
+#define DECL_TP_MAP_INLINE 8
+
+typedef struct decl_tp_map_t
+{
+  decl_tp_entry_t inline_entries[DECL_TP_MAP_INLINE];
+  decl_tp_entry_t* entries;
+  size_t count;
+  size_t capacity;
+  astlist_t* synth_defs;
+} decl_tp_map_t;
+
+static void decl_tp_map_init(decl_tp_map_t* map)
+{
+  map->entries = map->inline_entries;
+  map->count = 0;
+  map->capacity = DECL_TP_MAP_INLINE;
+  map->synth_defs = NULL;
+}
+
+static void decl_tp_map_free(decl_tp_map_t* map)
+{
+  if(map->entries != map->inline_entries)
+    ponyint_pool_free_size(map->capacity * sizeof(decl_tp_entry_t),
+      map->entries);
+
+  for(astlist_t* p = map->synth_defs; p != NULL; p = astlist_next(p))
+    ast_free_unattached(astlist_data(p));
+
+  astlist_free(map->synth_defs);
+}
+
+static void decl_tp_map_add(decl_tp_map_t* map, ast_t* decl_def,
+  ast_t* orig_def, ast_t* synth_src, bool record_orig)
+{
+  for(size_t i = 0; i < map->count; i++)
+  {
+    if(map->entries[i].decl_def == decl_def)
+    {
+      if(record_orig)
+      {
+        if(!map->entries[i].has_orig)
+        {
+          map->entries[i].orig_def = orig_def;
+          map->entries[i].has_orig = true;
+        } else if(map->entries[i].orig_def != orig_def) {
+          map->entries[i].ambiguous = true;
+        }
+      }
+
+      return;
+    }
+  }
+
+  if(map->count == map->capacity)
+  {
+    size_t new_cap = map->capacity * 2;
+    decl_tp_entry_t* next = (decl_tp_entry_t*)ponyint_pool_alloc_size(
+      new_cap * sizeof(decl_tp_entry_t));
+    memcpy(next, map->entries, map->count * sizeof(decl_tp_entry_t));
+
+    if(map->entries != map->inline_entries)
+      ponyint_pool_free_size(map->capacity * sizeof(decl_tp_entry_t),
+        map->entries);
+
+    map->entries = next;
+    map->capacity = new_cap;
+  }
+
+  map->entries[map->count].decl_def = decl_def;
+  map->entries[map->count].orig_def = record_orig ? orig_def : NULL;
+  map->entries[map->count].synth_src = synth_src;
+  map->entries[map->count].has_orig = record_orig;
+  map->entries[map->count].ambiguous = false;
+  map->count++;
+}
+
+static ast_t* decl_tp_map_find(const decl_tp_map_t* map, ast_t* decl_def,
+  bool temps_only)
+{
+  for(size_t i = 0; i < map->count; i++)
+  {
+    if(map->entries[i].decl_def == decl_def)
+    {
+      if(temps_only && (map->entries[i].synth_src == NULL))
+        return NULL;
+
+      if(map->entries[i].has_orig && !map->entries[i].ambiguous)
+        return map->entries[i].orig_def;
+
+      // Restore synth_src so a returned AST never points to a temporary
+      // un-narrowed TK_TYPEPARAM freed by decl_tp_map_free.
+      return map->entries[i].synth_src;
+    }
+  }
+
+  return NULL;
+}
+
+static ast_t* decl_tp_map_synth_unwrapped(decl_tp_map_t* map, ast_t* def);
+
+static void rewrite_synth_constraint_refs(ast_t* node, ast_t* owner_def,
+  bool match_siblings, decl_tp_map_t* map)
+{
+  if(node == NULL)
+    return;
+
+  if(ast_id(node) == TK_TYPEPARAMREF)
+  {
+    ast_t* r_def = (ast_t*)ast_data(node);
+
+    // An object literal's declared constraint comes from the enclosing scope;
+    // match references to captured sibling parameters on the object literal
+    // so unwrapped temps stay linked.
+    if(match_siblings && (ast_parent(owner_def) != NULL) &&
+      (ast_id(ast_parent(owner_def)) == TK_TYPEPARAMS) &&
+      ((r_def == NULL) || (ast_parent(r_def) != ast_parent(owner_def))))
+    {
+      const char* name = ast_name(ast_child(node));
+
+      for(ast_t* sib = ast_child(ast_parent(owner_def)); sib != NULL;
+        sib = ast_sibling(sib))
+      {
+        if((ast_id(sib) == TK_TYPEPARAM) &&
+          (ast_name(ast_child(sib)) == name))
+        {
+          r_def = sib;
+          break;
+        }
+      }
+    }
+
+    if(has_synthesized_guard_constraint(r_def))
+    {
+      ast_t* r_temp = decl_tp_map_synth_unwrapped(map, r_def);
+
+      if(r_temp != NULL)
+        rebind_typeparamref(node, r_temp);
+    } else if((r_def != NULL) && (r_def != (ast_t*)ast_data(node))) {
+      rebind_typeparamref(node, r_def);
+    }
+
+    return;
+  }
+
+  if(ast_id(node) == TK_TYPEALIASREF)
+  {
+    ast_t* def = (ast_t*)ast_data(node);
+    ast_t* typeargs = ast_childidx(node, 1);
+
+    if((def != NULL) && (ast_id(def) == TK_TYPE) &&
+      (typeargs != NULL) && (ast_id(typeargs) == TK_TYPEARGS))
+    {
+      size_t idx = 0;
+
+      for(ast_t* arg = ast_child(typeargs); arg != NULL;
+        arg = ast_sibling(arg), idx++)
+      {
+        if(typealias_param_paths(def, idx) != 0)
+          rewrite_synth_constraint_refs(arg, owner_def, match_siblings, map);
+      }
+
+      return;
+    }
+  }
+
+  for(ast_t* child = ast_child(node); child != NULL; child = ast_sibling(child))
+    rewrite_synth_constraint_refs(child, owner_def, match_siblings, map);
+}
+
+// Return a map-owned temporary TK_TYPEPARAM without direct or transitive
+// synthesized guard narrowings, reusing an existing entry for `def` if present.
+static ast_t* decl_tp_map_synth_unwrapped(decl_tp_map_t* map, ast_t* def)
+{
+  if(!has_synthesized_guard_constraint(def))
+    return NULL;
+
+  for(size_t i = 0; i < map->count; i++)
+  {
+    if(map->entries[i].synth_src == def)
+      return map->entries[i].decl_def;
+  }
+
+  bool direct = has_direct_synthesized_guard(def);
+  ast_t* decl_con = direct ?
+    typeparam_declared_constraint(def) : ast_childidx(def, 1);
+  ast_t* temp = ast_from(def, TK_TYPEPARAM);
+
+  if(ast_checkflag(def, AST_FLAG_THIS_NEVER_REF))
+    ast_setflag(temp, AST_FLAG_THIS_NEVER_REF);
+
+  ast_append(temp, ast_dup(ast_child(def)));
+  ast_t* con_copy = (decl_con != NULL) ?
+    ast_dup(decl_con) : ast_from(def, TK_NONE);
+  ast_clearflag(con_copy, AST_FLAG_SYNTHESIZED);
+  ast_append(temp, con_copy);
+  ast_append(temp, ast_from(def, TK_NONE));
+  map->synth_defs = astlist_push(map->synth_defs, temp);
+  decl_tp_map_add(map, temp, NULL, def, false);
+  rewrite_synth_constraint_refs(ast_childidx(temp, 1), def, direct, map);
+  return temp;
+}
+
+static void rewrite_declared_typeparams(ast_t** nodep, decl_tp_map_t* map,
+  viewpoint_typeparam_filter_t filter, void* filter_env)
+{
+  ast_t* node = *nodep;
+
+  if(node == NULL)
+    return;
+
+  if(ast_id(node) == TK_TYPEPARAMREF)
+  {
+    ast_t* orig_def = (ast_t*)ast_data(node);
+
+    if(orig_def == NULL)
+      return;
+
+    ast_t* decl_def = declared_typeparam_def(orig_def);
+
+    if(decl_def == NULL)
+      decl_def = orig_def;
+
+    bool needs_synth = has_synthesized_guard_constraint(decl_def);
+
+    if((decl_def == orig_def) && !needs_synth)
+    {
+      decl_tp_map_add(map, orig_def, orig_def, NULL, true);
+      return;
+    }
+
+    if((filter != NULL) && !filter(node, filter_env))
+      return;
+
+    ast_t* synth_src = NULL;
+    ast_t* target_def = decl_def;
+
+    if(needs_synth)
+    {
+      ast_t* temp = decl_tp_map_synth_unwrapped(map, decl_def);
+
+      if(temp != NULL)
+      {
+        synth_src = decl_def;
+        target_def = temp;
+      }
+    }
+
+    decl_tp_map_add(map, target_def, orig_def, synth_src, true);
+
+    if(target_def != orig_def)
+    {
+      ast_t* decl_ref = ast_dup(node);
+      rebind_typeparamref(decl_ref, target_def);
+      ast_replace(nodep, decl_ref);
+    }
+
+    return;
+  }
+
+  if(ast_id(node) == TK_TYPEALIASREF)
+  {
+    ast_t* def = (ast_t*)ast_data(node);
+    ast_t* typeargs = ast_childidx(node, 1);
+
+    if((def != NULL) && (ast_id(def) == TK_TYPE) &&
+      (typeargs != NULL) && (ast_id(typeargs) == TK_TYPEARGS))
+    {
+      ast_t* arg = ast_child(typeargs);
+      size_t idx = 0;
+
+      while(arg != NULL)
+      {
+        ast_t* next = ast_sibling(arg);
+
+        if(typealias_param_paths(def, idx) != 0)
+          rewrite_declared_typeparams(&arg, map, filter, filter_env);
+
+        arg = next;
+        idx++;
+      }
+    }
+
+    return;
+  }
+
+  ast_t* child = ast_child(node);
+
+  while(child != NULL)
+  {
+    ast_t* next = ast_sibling(child);
+    rewrite_declared_typeparams(&child, map, filter, filter_env);
+    child = next;
+  }
+}
+
+static void restore_narrowed_typeparams(ast_t* node, const decl_tp_map_t* map,
+  bool temps_only)
+{
+  if((node == NULL) || (map->count == 0))
+    return;
+
+  if(ast_id(node) == TK_TYPEPARAMREF)
+  {
+    ast_t* orig_def = decl_tp_map_find(map, (ast_t*)ast_data(node),
+      temps_only);
+
+    if((orig_def != NULL) && (orig_def != (ast_t*)ast_data(node)))
+      rebind_typeparamref(node, orig_def);
+
+    return;
+  }
+
+  if(ast_id(node) == TK_TYPEALIASREF)
+  {
+    ast_t* def = (ast_t*)ast_data(node);
+    ast_t* typeargs = ast_childidx(node, 1);
+
+    if((def != NULL) && (ast_id(def) == TK_TYPE) &&
+      (typeargs != NULL) && (ast_id(typeargs) == TK_TYPEARGS))
+    {
+      size_t idx = 0;
+
+      for(ast_t* arg = ast_child(typeargs); arg != NULL;
+        arg = ast_sibling(arg), idx++)
+      {
+        bool arg_temps_only = temps_only ||
+          (typealias_param_paths(def, idx) == 0);
+        restore_narrowed_typeparams(arg, map, arg_temps_only);
+      }
+
+      return;
+    }
+  }
+
+  for(ast_t* child = ast_child(node); child != NULL; child = ast_sibling(child))
+    restore_narrowed_typeparams(child, map, temps_only);
+}
+
+ast_t* viewpoint_with_declared_typeparams(ast_t* type,
+  viewpoint_typeparam_filter_t filter, void* filter_env,
+  viewpoint_declared_type_t fn, void* fn_env)
+{
+  if((type == NULL) || (fn == NULL))
+    return NULL;
+
+  decl_tp_map_t map;
+  decl_tp_map_init(&map);
+  subtype_temp_typeparam_enter();
+  ast_t* decl_copy = ast_dup(type);
+  ast_set_scope(decl_copy, ast_scope_parent(type));
+  rewrite_declared_typeparams(&decl_copy, &map, filter, filter_env);
+
+  ast_t* res = fn(decl_copy, fn_env);
+
+  if(res != NULL)
+  {
+    ast_set_scope(res, ast_scope_parent(type));
+    restore_narrowed_typeparams(res, &map, false);
+  }
+
+  if(res != decl_copy)
+    ast_free_unattached(decl_copy);
+
+  subtype_temp_typeparam_leave();
+  decl_tp_map_free(&map);
+  return res;
 }
 
 #define CAP_MEMO_BIT_OK ((uintptr_t)1 << 0)
@@ -8226,11 +8793,23 @@ static bool possible_caps_rec(ast_t* type, token_id this_cap,
       {
         // Each `!` and `^` on the reference applies to a capability that it can
         // start from.
-        ast_t* ref = (mode == POSSIBLE_CAPS_DECLARED) ? declared_ref(type) :
-          type;
+        bool declared_only = mode == POSSIBLE_CAPS_DECLARED;
+        ast_t* orig_def = (ast_t*)ast_data(type);
+        ast_t* decl_def = declared_only ?
+          declared_typeparam_def(orig_def) : orig_def;
+
+        if(decl_def == NULL)
+          decl_def = orig_def;
+
+        bool needs_synth = declared_only &&
+          has_synthesized_guard_constraint(decl_def);
+        ast_t* ref = type;
+
+        if(declared_only && !needs_synth)
+          ref = declared_typeparamref(type);
 
         // The flatten pass asks before the reference has its capability.
-        if(type_start_cap(ref) == TK_NONE)
+        if(!needs_synth && (type_start_cap(ref) == TK_NONE))
         {
           if(ref == type)
             ref = ast_dup(type);
@@ -8239,12 +8818,35 @@ static bool possible_caps_rec(ast_t* type, token_id this_cap,
         }
 
         cap_member_t starts[CAP_MEMBERS_MAX];
-        int start_count = cap_members(type_start_cap(ref), TK_NONE, starts);
-        start_count = keep_allowed_caps(ref, starts, start_count);
-        token_id start_eph = type_start_eph(ref);
+        int start_count = 0;
+        token_id start_eph = TK_NONE;
 
-        if(ref != type)
-          ast_free_unattached(ref);
+        if(needs_synth)
+        {
+          decl_tp_map_t map;
+          decl_tp_map_init(&map);
+          subtype_temp_typeparam_enter();
+          ast_t* temp = decl_tp_map_synth_unwrapped(&map, decl_def);
+          ref = ast_dup(type);
+
+          if(type_start_cap(ref) == TK_NONE)
+            typeparam_set_cap(ref);
+
+          rebind_typeparamref(ref, temp);
+          start_count = cap_members(type_start_cap(ref), TK_NONE, starts);
+          start_count = keep_allowed_caps(ref, starts, start_count, true);
+          start_eph = type_start_eph(ref);
+          ast_setdata(ref, decl_def);
+          subtype_temp_typeparam_leave();
+          decl_tp_map_free(&map);
+        } else {
+          start_count = cap_members(type_start_cap(ref), TK_NONE, starts);
+          start_count = keep_allowed_caps(ref, starts, start_count,
+            declared_only);
+          start_eph = type_start_eph(ref);
+        }
+
+        bool ok = true;
 
         for(int i = 0; i < start_count; i++)
         {
@@ -8255,12 +8857,18 @@ static bool possible_caps_rec(ast_t* type, token_id this_cap,
           if(starts[i].eph == TK_NONE)
             starts[i].eph = start_eph;
 
-          if(!possible_caps_rec(type, this_cap, &starts[i], true, mode, vcase,
+          if(!possible_caps_rec(ref, this_cap, &starts[i], true, mode, vcase,
             caps, ephs, count, split_budget, cache, opt))
-            return false;
+          {
+            ok = false;
+            break;
+          }
         }
 
-        return true;
+        if(ref != type)
+          ast_free_unattached(ref);
+
+        return ok;
       }
 
       if(cap_series_ends_in_view(type))
