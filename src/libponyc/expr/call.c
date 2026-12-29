@@ -19,6 +19,7 @@
 #include "../type/isect.h"
 #include "../type/guard.h"
 #include "../type/lookup.h"
+#include "../type/overlap.h"
 #include "../type/reify.h"
 #include "../type/safeto.h"
 #include "../type/typeparam.h"
@@ -2986,55 +2987,107 @@ static bool check_receiver_subtype(pass_opt_t* opt, ast_t* ast, ast_t* lhs,
   return ok;
 }
 
-// Whether `r_type` is a union, and the method that each member has accepts a
-// receiver of that member's type.
-static bool members_accept_receiver(pass_opt_t* opt, ast_t* ast, ast_t* lhs,
-  ast_t* r_type, ast_t* positional)
+// What the members of a receiver's type say about a call.
+typedef enum member_call_t
 {
-  if(ast_id(r_type) == TK_TYPEALIASREF)
+  MEMBER_CALL_NO_METHOD, // the type doesn't have the method
+  MEMBER_CALL_ACCEPTED,
+  MEMBER_CALL_REJECTED
+} member_call_t;
+
+// Whether the method that `type`, a type without members, has accepts a
+// receiver of that type.
+static member_call_t type_accepts_receiver(pass_opt_t* opt, ast_t* ast,
+  ast_t* lhs, ast_t* type, ast_t* positional)
+{
+  ast_t* method = method_ref_unqualified(lhs);
+  deferred_reification_t* def = lookup_call(opt, method, type,
+    ast_name(ast_childidx(method, 1)), method_ref_typeargs(lhs), false, true);
+
+  if(def == NULL)
+    return MEMBER_CALL_NO_METHOD;
+
+  bool ok = !method_checks_receiver(def->ast);
+
+  if(!ok)
   {
-    ast_t* unfolded = typealias_unfold(r_type);
-    bool ok = (unfolded != NULL) &&
-      members_accept_receiver(opt, ast, lhs, unfolded, positional);
-    ast_free_unattached(unfolded);
-    return ok;
+    ast_t* fun = deferred_reify_method_def(def, def->ast, opt);
+
+    // The result that the call gives has the result of each member, so it can
+    // only leave the receiver if theirs can.
+    ok = receiver_type_may_call(opt, ast, lhs, type, ast_id(ast_child(fun)),
+      receiver_can_recover(opt, lhs, type, positional));
+    ast_free_unattached(fun);
   }
 
-  if(ast_id(r_type) != TK_UNIONTYPE)
-    return false;
+  deferred_reify_free(def);
+  return ok ? MEMBER_CALL_ACCEPTED : MEMBER_CALL_REJECTED;
+}
 
-  ast_t* method = method_ref_unqualified(lhs);
-  const char* name = ast_name(ast_childidx(method, 1));
-  bool ok = true;
+// Whether the method of each member of `r_type` accepts a receiver of that
+// member's type. A type parameter has the members of its constraint. Its own
+// type isn't enough for this check, because the lower bound of an `A iso^` that
+// a method needs can be an `iso!`, which a `tag` fits.
+// `receiver` is the type of the receiver, which `r_type` is a part of. It can
+// rule out a member of a union, like the U8 in ((U8 | C ref) & (C ref | D val)).
+// Every other member of a union needs the method. A member of an intersection
+// doesn't, because the call only has the types of the members that have it.
+static member_call_t members_accept_receiver(pass_opt_t* opt, ast_t* ast,
+  ast_t* lhs, ast_t* r_type, ast_t* receiver, ast_t* positional)
+{
+  ast_t* members;
 
-  for(ast_t* child = ast_child(r_type); ok && (child != NULL);
-    child = ast_sibling(child))
+  switch(ast_id(r_type))
   {
-    if(members_accept_receiver(opt, ast, lhs, child, positional))
-      continue;
-
-    deferred_reification_t* def = lookup_call(opt, method, child, name,
-      method_ref_typeargs(lhs), false, true);
-
-    if(def == NULL)
-      return false;
-
-    if(method_checks_receiver(def->ast))
+    case TK_UNIONTYPE:
+    case TK_ISECTTYPE:
     {
-      ast_t* fun = deferred_reify_method_def(def, def->ast, opt);
+      bool is_union = ast_id(r_type) == TK_UNIONTYPE;
+      member_call_t result = MEMBER_CALL_NO_METHOD;
 
-      // The result that the call gives has the result of each member, so it can
-      // only leave the receiver if theirs can.
-      ok = receiver_type_may_call(opt, ast, lhs, child,
-        ast_id(ast_child(fun)), receiver_can_recover(opt, lhs, child,
-          positional));
-      ast_free_unattached(fun);
+      for(ast_t* child = ast_child(r_type); child != NULL;
+        child = ast_sibling(child))
+      {
+        member_call_t r = members_accept_receiver(opt, ast, lhs, child,
+          receiver, positional);
+
+        if(is_union && (r != MEMBER_CALL_ACCEPTED) &&
+          (could_overlap(child, receiver, opt) == OVERLAP_NO))
+          continue;
+
+        if(r == MEMBER_CALL_NO_METHOD)
+        {
+          // The union doesn't have the method either.
+          if(is_union)
+            return r;
+        } else if(result != MEMBER_CALL_REJECTED) {
+          result = r;
+        }
+      }
+
+      return result;
     }
 
-    deferred_reify_free(def);
+    case TK_TYPEALIASREF:
+      members = typealias_unfold(r_type);
+      break;
+
+    case TK_TYPEPARAMREF:
+      members = typeparam_upper(r_type, opt);
+      break;
+
+    case TK_ARROW:
+      members = viewpoint_full_upper(r_type, opt);
+      break;
+
+    default:
+      return type_accepts_receiver(opt, ast, lhs, r_type, positional);
   }
 
-  return ok;
+  member_call_t result = (members == NULL) ? MEMBER_CALL_REJECTED :
+    members_accept_receiver(opt, ast, lhs, members, receiver, positional);
+  ast_free_unattached(members);
+  return result;
 }
 
 // Stores what `this` is in the method that `ref` calls on `type`, as the type
@@ -3073,7 +3126,8 @@ static bool check_receiver_cap(pass_opt_t* opt, ast_t* ast)
   ast_t* unaliased_r = (effective_r != r_type) ? r_type : NULL;
   bool ok = receiver_type_may_call(opt, ast, lhs, effective_r, ast_id(cap),
     receiver_can_recover(opt, lhs, effective_r, positional)) ||
-    members_accept_receiver(opt, ast, lhs, effective_r, positional) ||
+    (members_accept_receiver(opt, ast, lhs, effective_r, effective_r,
+      positional) == MEMBER_CALL_ACCEPTED) ||
     check_receiver_subtype(opt, ast, lhs, effective_r, cap, positional,
       unaliased_r);
 

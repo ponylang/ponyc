@@ -101,5 +101,19 @@ unused-type-argument-that-grows: same type
 unused-type-argument-that-grows: same type
 unused-type-argument-that-grows: another type
 unused-type-argument-that-grows: 2
+type-parameter-with-a-capability-per-member: f 11 20 11 20
+type-parameter-with-a-capability-per-member: v 15 25 15 25
+type-parameter-with-a-capability-per-member: r 1 0 1 0
+type-parameter-with-a-capability-per-member: cap 1 3 1 5
+type-parameter-with-a-capability-per-member: chain 13 20 13 20
+type-parameter-with-a-capability-per-member: part 17 27 17 27
+type-parameter-with-a-capability-per-member: g 24 224 24 224
+type-parameter-with-a-capability-per-member: fld 11 20 11 20
+type-parameter-with-a-capability-per-member: iso 25 43 25 43
+type-parameter-with-a-capability-per-member: intf 11 20 11 20
+type-parameter-with-a-capability-per-member: tag 1 22 22 22
+type-parameter-with-a-capability-per-member: val 40 21 40 21
+type-parameter-with-a-capability-per-member: nar 11 20 0 11
+type-parameter-with-a-capability-per-member: isect 11 20 11 20
 generic-call-on-intersection-with-member-that-cannot-take-type-argument: any argument
 capability-on-alias-in-message: 5

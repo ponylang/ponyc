@@ -666,3 +666,150 @@ TEST_F(UnionReceiverTest, TypeParameterMovesIntoOrOutOfIsolated)
       TEST_ERRORS_1(src.c_str(), m.error);
   }
 }
+
+
+// A call on a type parameter with a union in its constraint. The method of each
+// member of the union has to accept a receiver of that member's type.
+TEST_F(UnionReceiverTest, TypeParameterWithACapabilityForEachMember)
+{
+  const char* classes =
+    "class S\n"
+    "interface NeedsRef\n"
+    "  fun ref m(): U32\n"
+    "class C\n"
+    "  let s: S = S\n"
+    "  fun ref m(): U32 => 0\n"
+    "  fun ref take(x: S): U32 => 0\n"
+    "  fun ref get(): S => s\n"
+    "  fun tag any(): U32 => 0\n"
+    "  fun iso isolated(): U32 => 0\n"
+    "  fun trn unique(): U32 => 0\n"
+    "class D\n"
+    "  let s: S = S\n"
+    "  fun box m(): U32 => 0\n"
+    "  fun box take(x: S): U32 => 0\n"
+    "  fun box get(): this->S => s\n"
+    "  fun box any(): U32 => 0\n"
+    "  fun box isolated(): U32 => 0\n"
+    "  fun box unique(): U32 => 0\n"
+    "class F\n"
+    "  fun ref m(): U32 => 0\n"
+    "class E\n"
+    "interface Open\n"
+    "type CD is (C ref | D val)\n";
+
+  const char* call = "receiver type is not a subtype of target type";
+
+  const struct { const char* params; const char* type; const char* body;
+    const char* error; } calls[] =
+  {
+    {"A: (C ref | D val)", "A", "x.m()", NULL},
+    {"A: (D val | C ref)", "A", "x.m()", NULL},
+    {"A: (C ref | D box)", "A", "x.m()", NULL},
+    {"A: (C ref | D #read)", "A", "x.m()", NULL},
+    {"A: CD", "A", "x.m()", NULL},
+    {"A: (NeedsRef ref | D val)", "A", "x.m()", NULL},
+    {"A: (C box | D val)", "A", "x.m()", call},
+    {"A: (C ref | D tag)", "A", "x.m()", call},
+    {"A: (C ref | D #any)", "A", "x.m()", call},
+    {"A: (C #read | D val)", "A", "x.m()", call},
+
+    // The kinds of call.
+    {"A: (C ref | D val)", "A", "x.>m(); U32(0)", NULL},
+    {"A: (C ref | D val)", "A", "let f' = x~m(); f'()", NULL},
+    {"A: (C ref | D val)", "A", "x.take(S)", NULL},
+    {"A: (C ref | D val)", "A", "x.get(); U32(0)", NULL},
+    {"A: (C tag | D val)", "A", "x.any()", NULL},
+    {"A: (C tag | D tag)", "A", "x.any()", call},
+
+    // The recovery of an iso is checked for the member that needs it.
+    {"A: (C iso | D val)", "A", "x.m()", NULL},
+    {"A: (C trn | D val)", "A", "x.m()", NULL},
+    {"A: (C iso | D val)", "A", "let y = x.get(); U32(0)", call},
+
+    // Other ways to get to the union.
+    {"A: (C ref | D val)", "A!", "x.m()", NULL},
+    {"A: (C ref | D val)", "ref->A", "x.m()", NULL},
+    {"A: (C ref | D val)", "box->A", "x.m()", call},
+    {"A: (C ref | D val)", "val->A", "x.m()", call},
+    {"A: (C tag | D val)", "box->A", "x.any()", NULL},
+    {"A: (C ref | D val), B: A", "B", "x.m()", NULL},
+    {"A: C ref, B: (A | D val)", "B", "x.m()", NULL},
+    {"A: (C ref | D val)", "(A | D box)", "x.m()", NULL},
+    {"A: (C ref | D val)", "(A | C val)", "x.m()", call},
+
+    // An alias isn't isolated, so it can't be the receiver of a `fun iso` or a
+    // `fun trn`.
+    {"A: C iso, B: (A | D ref)", "B", "(consume x).isolated()", NULL},
+    {"A: C trn, B: (A | D ref)", "B", "(consume x).unique()", NULL},
+    {"A: C iso, B: (A | D ref)", "B", "let y = x; y.isolated()", call},
+    {"A: C iso, B: (A | D ref)", "ref->B", "let y = x; y.isolated()", call},
+    {"A: C iso, B: (A | D ref)", "ref->B", "let y = x; y.unique()", call},
+    {"A: C trn, B: (A | D ref)", "ref->B", "let y = x; y.isolated()", call},
+    {"A: C trn, B: (A | D ref)", "ref->B", "let y = x; y.unique()", call},
+    {"A: C trn, B: (A | D ref)", "ref->B", "let y = x; y.any()", NULL},
+    {"A: C trn, B: (A | D ref), E1: B", "ref->E1", "let y = x; y.unique()",
+      call},
+
+    // Only the members of an intersection that have the method count.
+    {"A: ((C ref | D val) & Any #any)", "A", "x.m()", NULL},
+    {"A: (Any #any & (C ref | D val))", "A", "x.m()", NULL},
+    {"A: ((C val | D val) & Any #any)", "A", "x.m()", call},
+    {"A: ((C ref | D val) & (Open ref | Open val))", "A", "x.m()", NULL},
+    {"A: ((C box | D val) & (Open box | Open val))", "A", "x.m()", call},
+    {"A: (((C ref | D val) & (Open ref | Open val)) | D val)", "A", "x.m()",
+      NULL},
+
+    // A member of the union that the rest of the constraint rules out doesn't
+    // count.
+    {"A: ((C ref | D val) & (C ref | E ref))", "A", "x.m()", NULL},
+    {"A: ((F box | C ref) & (C ref | D val))", "A", "x.m()", NULL},
+    {"A: ((C ref | D val) & (C box | D val))", "A", "x.m()", NULL},
+    {"A: Any #any", "A",
+      "iftype A <: (C ref | D val) then x.m() else 0 end", NULL},
+    {"A: (C ref | D val | E ref)", "A",
+      "iftype A <: (C ref | D val) then x.m() else 0 end", NULL},
+    {"A: (C ref | D val | F box)", "A",
+      "iftype A <: (C ref | D val) then x.m() else 0 end", NULL},
+    {"A: (C ref | D val | NeedsRef box)", "A",
+      "iftype A <: (C ref | D val) then x.m() else 0 end", call}
+  };
+
+  for(const auto& c : calls)
+  {
+    std::string src = std::string(classes) +
+      "primitive P[" + c.params + "]\n"
+      "  fun f(x: " + c.type + "): U32 =>\n"
+      "    " + c.body + "\n";
+
+    if(c.error == NULL)
+      compiles(src);
+    else
+      fails(src, c.error);
+  }
+
+  // A field has the capability that the receiver of the method gives it.
+  const struct { const char* params; const char* cap; const char* method;
+    const char* error; } fields[] =
+  {
+    {"A: (C ref | D val)", "ref", "m", NULL},
+    {"A: (C iso | D val)", "ref", "m", NULL},
+    {"A: (C tag | D ref)", "box", "any", NULL},
+    {"A: (C ref | D val)", "box", "m", call},
+    {"A: (C iso | D val)", "box", "m", call}
+  };
+
+  for(const auto& f : fields)
+  {
+    std::string src = std::string(classes) +
+      "class H[" + f.params + "]\n"
+      "  let x: A\n"
+      "  new create(x': A) => x = consume x'\n"
+      "  fun " + f.cap + " f(): U32 => x." + f.method + "()\n";
+
+    if(f.error == NULL)
+      compiles(src);
+    else
+      fails(src, f.error);
+  }
+}
