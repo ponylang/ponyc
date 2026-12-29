@@ -1977,28 +1977,20 @@ static ast_t* with_names_region(ast_t* names, ast_t* decl)
 // The part of `init`, a field initialiser or the body of a method or a lambda,
 // where the local `decl` is visible. That's the nearest node around `decl` that
 // has a scope in the parser's tree or that ends its locals (scope_ends_locals,
-// pass/scope.c). A binding of a `for` or a `with` is visible in the body. For a
-// local in the body of a `match` case that an earlier case shares, the part is
-// the cases of the `match`, because sugar_case copies the shared body into each
-// earlier case that has none. This function sees some of the code before sugar
-// and the scope pass run on it, so it has to match what pass/sugar.c does. If a
-// local were visible outside this part, a use of it there would become a
-// capture of the outer variable of that name. If the part were too large, a
-// valid use of the outer variable would be an error.
+// pass/scope.c). A binding of a `for` or a `with` is visible in the body. This
+// function sees some of the code before sugar and the scope pass run on it, so
+// it has to match what pass/sugar.c does. If a local were visible outside this
+// part, a use of it there would become a capture of the outer variable of that
+// name. If the part were too large, a valid use of the outer variable would be
+// an error. The copies that sugar_case makes of a `match` case's body aren't in
+// this part. local_visible_at has the rule for them.
 static ast_t* local_region(pass_opt_t* opt, ast_t* init, ast_t* decl)
 {
   ast_t* child = bound_names(decl);
 
-  for(ast_t* p = ast_parent(child); p != init; child = p, p = ast_parent(p))
+  while(child != init)
   {
-    if(ast_id(p) == TK_CASE)
-    {
-      ast_t* prev = ast_previous(p);
-
-      if((prev != NULL) && (ast_id(ast_childidx(prev, 2)) == TK_NONE) &&
-        ast_is_within(decl, ast_childidx(p, 2)))
-        return ast_parent(p);
-    }
+    ast_t* p = ast_parent(child);
 
     if(ast_has_scope(p) || scope_ends_locals(opt, p))
       return p;
@@ -2020,18 +2012,93 @@ static ast_t* local_region(pass_opt_t* opt, ast_t* init, ast_t* decl)
 
       default: {}
     }
+
+    child = p;
   }
 
   return init;
 }
 
-// Whether `ast`, in the field initialiser or the body `init`, declares a local
-// or a lambda capture called `name` that may be visible at `site`. A local may
-// be visible anywhere in its local_region. A lambda capture is visible in the
-// values of the lambda's later captures. Doesn't look in a nested object
-// literal, or in a lambda apart from its captures.
+// The case before `the_case` in its `match`, if it has no body and so shares
+// the body that `the_case` has or gets. NULL otherwise.
+static ast_t* previous_sharing_case(ast_t* the_case)
+{
+  ast_t* prev = ast_previous(the_case);
+  return ((prev != NULL) && (ast_id(ast_childidx(prev, 2)) == TK_NONE)) ?
+    prev : NULL;
+}
+
+// The body that `the_case` has or gets from a later case.
+static ast_t* shared_case_body(ast_t* the_case)
+{
+  ast_t* body = ast_childidx(the_case, 2);
+
+  while((ast_id(body) == TK_NONE) && (ast_sibling(the_case) != NULL))
+  {
+    the_case = ast_sibling(the_case);
+    body = ast_childidx(the_case, 2);
+  }
+
+  return body;
+}
+
 static bool declares_local_at(pass_opt_t* opt, ast_t* init, ast_t* ast,
-  ast_t* site, const char* name)
+  ast_t* site, const char* name, shared_body_t shared);
+
+// Whether the local `decl`, called `name`, is visible at `site`. That's
+// anywhere in its local_region, unless the region is a `match` case that shares
+// its body with other cases. sugar_case (pass/sugar.c) copies the body into
+// each of them. A local of the body is then visible in all of these cases. For
+// a local of a pattern or a guard, `shared` says when it counts in the body.
+static bool local_visible_at(pass_opt_t* opt, ast_t* init, ast_t* decl,
+  ast_t* site, const char* name, shared_body_t shared)
+{
+  ast_t* region = local_region(opt, init, decl);
+
+  if(ast_id(region) != TK_CASE)
+    return ast_is_within(site, region);
+
+  ast_t* body = ast_childidx(region, 2);
+
+  if(ast_is_within(decl, body))
+  {
+    for(ast_t* c = region; c != NULL; c = previous_sharing_case(c))
+    {
+      if(ast_is_within(site, c))
+        return true;
+    }
+
+    return false;
+  }
+
+  if(!ast_is_within(site, shared_case_body(region)))
+    return ast_is_within(site, region);
+
+  if(shared == SHARED_BODY_ANY_CASE)
+    return true;
+
+  // The body is that of a later case. A local of that case with this name
+  // decides whether the name counts.
+  if(!ast_is_within(site, body))
+    return false;
+
+  for(ast_t* c = previous_sharing_case(region); c != NULL;
+    c = previous_sharing_case(c))
+  {
+    if(!declares_local_at(opt, init, c, c, name, shared))
+      return false;
+  }
+
+  return true;
+}
+
+// Whether `ast`, in the field initialiser or the body `init`, declares a local
+// or a lambda capture called `name` that may be visible at `site`
+// (local_visible_at). A lambda capture is visible in the values of the lambda's
+// later captures. Doesn't look in a nested object literal, or in a lambda apart
+// from its captures.
+static bool declares_local_at(pass_opt_t* opt, ast_t* init, ast_t* ast,
+  ast_t* site, const char* name, shared_body_t shared)
 {
   switch(ast_id(ast))
   {
@@ -2040,7 +2107,8 @@ static bool declares_local_at(pass_opt_t* opt, ast_t* init, ast_t* ast,
 
     case TK_LAMBDA:
     case TK_BARELAMBDA:
-      return declares_local_at(opt, init, ast_childidx(ast, 4), site, name);
+      return declares_local_at(opt, init, ast_childidx(ast, 4), site, name,
+        shared);
 
     case TK_LAMBDACAPTURES:
       for(ast_t* c = ast_child(ast); c != NULL; c = ast_sibling(c))
@@ -2055,7 +2123,8 @@ static bool declares_local_at(pass_opt_t* opt, ast_t* init, ast_t* ast,
           }
         }
 
-        if(declares_local_at(opt, init, ast_childidx(c, 2), site, name))
+        if(declares_local_at(opt, init, ast_childidx(c, 2), site, name,
+          shared))
           return true;
       }
 
@@ -2065,7 +2134,7 @@ static bool declares_local_at(pass_opt_t* opt, ast_t* init, ast_t* ast,
     case TK_LET:
     case TK_MATCH_CAPTURE:
       if((ast_name(ast_child(ast)) == name) &&
-        ast_is_within(site, local_region(opt, init, ast)))
+        local_visible_at(opt, init, ast, site, name, shared))
         return true;
 
       break;
@@ -2075,7 +2144,7 @@ static bool declares_local_at(pass_opt_t* opt, ast_t* init, ast_t* ast,
 
   for(ast_t* child = ast_child(ast); child != NULL; child = ast_sibling(child))
   {
-    if(declares_local_at(opt, init, child, site, name))
+    if(declares_local_at(opt, init, child, site, name, shared))
       return true;
   }
 
@@ -2135,7 +2204,7 @@ static bool literal_inherits_method(ast_t* literal, const char* name)
 // local or lambda capture of the initialiser that may be visible at `site` or,
 // in an actor literal, a method that the literal declares or inherits.
 static bool literal_field_init_declares(pass_opt_t* opt, ast_t* literal,
-  ast_t* field, ast_t* site, const char* name)
+  ast_t* field, ast_t* site, const char* name, shared_body_t shared)
 {
   bool is_actor = object_literal_is_actor(literal);
 
@@ -2144,7 +2213,7 @@ static bool literal_field_init_declares(pass_opt_t* opt, ast_t* literal,
 
   ast_t* init = ast_childidx(field, 2);
 
-  if(declares_local_at(opt, init, init, site, name))
+  if(declares_local_at(opt, init, init, site, name, shared))
     return true;
 
   // An inherited method is visible in the initialiser, as a declared one is.
@@ -2166,12 +2235,12 @@ static bool params_declare(ast_t* params, const char* name)
 // `literal`, may be something the literal declares: a field, a method that it
 // declares or inherits, a parameter, or a local that may be visible at `site`.
 static bool literal_method_declares(pass_opt_t* opt, ast_t* literal,
-  ast_t* method, ast_t* site, const char* name)
+  ast_t* method, ast_t* site, const char* name, shared_body_t shared)
 {
   ast_t* body = ast_childidx(method, 7);
   return params_declare(ast_childidx(method, 3), name) ||
     literal_member_declares(literal, NULL, true, name) ||
-    declares_local_at(opt, body, body, site, name) ||
+    declares_local_at(opt, body, body, site, name, shared) ||
     literal_inherits_method(literal, name);
 }
 
@@ -2179,7 +2248,7 @@ static bool literal_method_declares(pass_opt_t* opt, ast_t* literal,
 // lambda declares: its method, a parameter, a capture, or a local that may be
 // visible at `site`.
 static bool lambda_body_declares(pass_opt_t* opt, ast_t* lambda, ast_t* site,
-  const char* name)
+  const char* name, shared_body_t shared)
 {
   AST_GET_CHILDREN(lambda, cap, method_id, t_params, params, captures, ret,
     raises, body);
@@ -2196,11 +2265,11 @@ static bool lambda_body_declares(pass_opt_t* opt, ast_t* lambda, ast_t* site,
       return true;
   }
 
-  return declares_local_at(opt, body, body, site, name);
+  return declares_local_at(opt, body, body, site, name, shared);
 }
 
 bool literal_declares_at(pass_opt_t* opt, ast_t* site, ast_t* outermost,
-  const char* name)
+  const char* name, shared_body_t shared)
 {
   ast_t* child = NULL;
 
@@ -2217,7 +2286,7 @@ bool literal_declares_at(pass_opt_t* opt, ast_t* site, ast_t* outermost,
         ast_t* literal = ast_parent(ast_parent(p));
 
         if((ast_id(literal) == TK_OBJECT) && (child == ast_childidx(p, 7)) &&
-          literal_method_declares(opt, literal, p, site, name))
+          literal_method_declares(opt, literal, p, site, name, shared))
           return true;
 
         break;
@@ -2225,7 +2294,7 @@ bool literal_declares_at(pass_opt_t* opt, ast_t* site, ast_t* outermost,
 
       case TK_LAMBDA:
         if((child == ast_childidx(p, 7)) &&
-          lambda_body_declares(opt, p, site, name))
+          lambda_body_declares(opt, p, site, name, shared))
           return true;
 
         break;
@@ -2237,7 +2306,7 @@ bool literal_declares_at(pass_opt_t* opt, ast_t* site, ast_t* outermost,
         ast_t* literal = ast_parent(ast_parent(p));
 
         if((ast_id(literal) == TK_OBJECT) &&
-          literal_field_init_declares(opt, literal, p, site, name))
+          literal_field_init_declares(opt, literal, p, site, name, shared))
           return true;
 
         break;
@@ -2258,7 +2327,8 @@ static bool is_outer_variable_in_field_init(pass_opt_t* opt, ast_t* literal,
   ast_t* consume, const char* name)
 {
   if(is_name_dontcare(name) ||
-    literal_declares_at(opt, consume, literal, name))
+    literal_declares_at(opt, consume, literal, name,
+      SHARED_BODY_EVERY_CASE))
     return false;
 
   ast_t* def = ast_get(literal, name);

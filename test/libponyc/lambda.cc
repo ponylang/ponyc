@@ -12423,6 +12423,28 @@ TEST_F(LambdaTest,
   DO(test_compile(src, "verify"));
 }
 
+static std::string actor_literal_with_field_init(const std::string& init)
+{
+  return
+    "class Buf\n"
+    "  new create() => None\n"
+    "  fun size(): U64 => 0\n"
+    "  fun dispose() => None\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let b: Buf iso = recover Buf end\n"
+    "    let x: (U64 | U8 | U32 | Buf val | None) = U64(1)\n"
+    "    let a = object\n"
+    "      let n: Any tag = " + init + "\n"
+    "      fun tag many(b': Buf iso): Array[U64] => [1]\n"
+    "      fun tag kept(b': Buf iso): Buf ref => consume b'\n"
+    "      fun tag seen(b': Any tag): None => None\n"
+    "      fun tag two(x': U64, y: U64): U64 => x'\n"
+    "      be go() => None\n"
+    "    end\n";
+}
+
 // The field initialiser declares a `b` too, but it isn't visible where the
 // outer one is consumed. So the literal takes the outer variable, and the
 // method can't use it afterward.
@@ -12430,16 +12452,24 @@ TEST_F(LambdaTest, ActorObjectLiteralFieldInitConsumeBesideALocalOfThatName)
 {
   const char* inits[] = {
     "for b in many(consume b).values() do None end",
+    "for b in [as U64: 1].values() do None else many(consume b) end",
     "for (k, b) in [as (U64, U64): (1, 2)].values() do None else\n"
     "          many(consume b) end",
     "for (k, b) in ([as U64: 1].values(), many(consume b).values()) do\n"
     "          None end",
+    "for k in many(consume b).values() do let b: U64 = k; b end",
+    "for k in [as U64: 1].values() do let b: U64 = k; b else\n"
+    "          many(consume b) end",
     "with b = kept(consume b) do None end",
     "with b = Buf, k = kept(consume b) do None end",
     "with (k, b) = (Buf, kept(consume b)) do None end",
+    "with k = kept(consume b) do let b: U64 = 1; b end",
+    "with k = (let b: U64 = 1; Buf) do seen(consume b) end",
+    "for k in [as U64: (let b: U64 = 1; b)].values() do None else\n"
+    "          seen(consume b) end",
     "two((let b: U64 = 1; b), kept(consume b).size())",
     "match (let b: U64 = 1; b) | 1 => kept(consume b).size() end",
-    "{()(k = (let b: U64 = 1; b)) => None}; kept(consume b)",
+    "({()(k = (let b: U64 = 1; b)) => None}; kept(consume b))",
     "object\n"
     "          let k: None =\n"
     "            (for b in many(consume b).values() do None end; None)\n"
@@ -12449,24 +12479,52 @@ TEST_F(LambdaTest, ActorObjectLiteralFieldInitConsumeBesideALocalOfThatName)
 
   for(const char* init : inits)
   {
-    std::string src = std::string(
-      "class Buf\n"
-      "  new create() => None\n"
-      "  fun size(): U64 => 0\n"
-      "  fun dispose() => None\n"
-      "\n"
-      "actor Main\n"
-      "  new create(env: Env) =>\n"
-      "    let b: Buf iso = recover Buf end\n"
-      "    let a = object\n"
-      "      let n: None = (") + init + "; None)\n"
-      "      fun tag many(b': Buf iso): Array[U64] => [1]\n"
-      "      fun tag kept(b': Buf iso): Buf ref => consume b'\n"
-      "      fun tag two(x: U64, y: U64): U64 => x\n"
-      "      be go() => None\n"
-      "    end\n";
+    const std::string forms[] = {init, std::string("(") + init + "; None)"};
+
+    for(const std::string& form : forms)
+    {
+      std::string src = actor_literal_with_field_init(form);
+      std::string after = src + "    b.size()";
+      SCOPED_TRACE(form);
+      TearDown();
+      SetUp();
+      DO(test_compile(src.c_str(), "verify"));
+      const char* errs[] =
+        {"can't use a consumed local or field in an expression", NULL};
+      DO(test_expected_errors(after.c_str(), "verify", errs));
+    }
+  }
+}
+
+// The body of a `match` case is copied into each case before it that has none.
+// In a copy whose case doesn't declare `b`, the name is the outer variable. A
+// local of the shared body isn't visible in the other cases or the `else`.
+TEST_F(LambdaTest, ActorObjectLiteralFieldInitConsumeBesideASharedCaseBody)
+{
+  const char* captured[] = {
+    "| let k: U64 | let b: Buf val => seen(consume b)",
+    "| let k: U64 | let b: Buf val | let j: U8 => seen(consume b)",
+    "| let b: Buf val | let k: U64 | let b: Buf val => seen(consume b)",
+    "| let k: U64 | let j: U8 if (let b: U64 = 1; b) == 1 =>\n"
+    "        seen(consume b)",
+    "| let k: U64 | let j: U8 if let b: U64 = 1; b == 1 => seen(consume b)",
+    "| let k: U64 | let j: U8 => let b: U64 = 1; b\n"
+    "      | let z: U32 => seen(consume b)",
+    "| let z: U32 => seen(consume b)\n"
+    "      | let k: U64 | let j: U8 => let b: U64 = 1; b",
+    "| let k: U64 | let j: U8 => let b: U64 = 1; b else seen(consume b)",
+    "| let k: U64 | let b: Buf val =>\n"
+    "        object let c: Any tag = consume b\n"
+    "        be go() => None end",
+    "| let k: U64 | let b: Buf val => {()(c = consume b) => None}"
+  };
+
+  for(const char* cases : captured)
+  {
+    std::string src =
+      actor_literal_with_field_init(std::string("match x ") + cases + " end");
     std::string after = src + "    b.size()";
-    SCOPED_TRACE(init);
+    SCOPED_TRACE(cases);
     TearDown();
     SetUp();
     DO(test_compile(src.c_str(), "verify"));
@@ -12474,6 +12532,130 @@ TEST_F(LambdaTest, ActorObjectLiteralFieldInitConsumeBesideALocalOfThatName)
       {"can't use a consumed local or field in an expression", NULL};
     DO(test_expected_errors(after.c_str(), "verify", errs));
   }
+}
+
+// If every case that shares the body declares `b`, the literal doesn't capture
+// the outer variable, and it isn't consumed.
+TEST_F(LambdaTest, ActorObjectLiteralFieldInitConsumesTheLocalOfASharedCase)
+{
+  const char* inits[] = {
+    "match x | let b: U64 | let b: Buf val => consume b end",
+    "match x | let b: U64 | let b: U8 | let b: Buf val => consume b end",
+    "match x | let k: U64 if let b: U64 = 1; b == 1\n"
+    "        | let j: U8 if let b: U64 = 1; b == 1 => consume b end",
+    "match x | let k: U64 | let j: U8 => let b: U64 = 1; consume b end"
+  };
+
+  for(const char* init : inits)
+  {
+    std::string src = actor_literal_with_field_init(init) + "    b.size()";
+    SCOPED_TRACE(init);
+    TearDown();
+    SetUp();
+    DO(test_compile(src.c_str(), "verify"));
+  }
+}
+
+// Each case declares `b` twice. If each of them were looked up in all earlier
+// cases, and those again in the ones before, this would never end.
+TEST_F(LambdaTest, ActorObjectLiteralFieldInitWithManySharedCases)
+{
+  std::string cases = "match x | let k: U64";
+
+  for(int i = 0; i < 40; i++)
+    cases += " | (let b: U64, let b: U64)";
+
+  std::string src =
+    actor_literal_with_field_init(cases + " => seen(consume b) end");
+  DO(test_error(src.c_str(), "expr"));
+}
+
+// An outer variable that needs another name in a nested lambda or method would
+// get it in every copy of a shared case body. So the case that declares `b`
+// would use the outer variable.
+TEST_F(LambdaTest, NestedLiteralInAnActorLiteralWithASharedCaseBody)
+{
+  const char* some_declare_b[] = {
+    "| let k: U64 | let b: Buf val => b",
+    "| let b: Buf val | let k: U64 => b",
+    "| let k: U64 | let b: Buf val | let j: U8 => b",
+    "| let k: U64 | (let b: Buf val) => b",
+    "| let b: Buf val | let k: U64 | let j: U8 => b"
+  };
+
+  // The outer `b` needs another name because an initialiser consumes it, or
+  // because a field is called `b` too.
+  const char* not_defined = "cannot capture \"b\", variable not defined";
+  const char* fields[][2] = {
+    {"let c: Any ref = {(): Any val => $M}\n"
+    "      let d: Any val = consume b", not_defined},
+    {"let c: Any ref = object\n"
+    "        fun f(): Any val => $M\n"
+    "      end\n"
+    "      let d: Any val = consume b", not_defined},
+    {"let c: Any ref = {(): Any ref => object let z: Any val = $M end}\n"
+    "      let d: Any val = consume b", "can't find declaration of 'b'"},
+    {"let c: Any ref = {(): Any ref => {()(z = $M): Any val => z}}\n"
+    "      let d: Any val = consume b", not_defined},
+    {"let b: Any ref = {(): Any val => $M}", "can't reuse name 'b'"},
+    {"let a: Any ref = {(): Any val => $M}\n"
+    "      let b: U64 = 1", "declaration of 'b' appears after use"}
+  };
+
+  for(const auto& field : fields)
+  {
+    for(const char* cases : some_declare_b)
+    {
+      std::string members = field[0];
+      members.replace(members.find("$M"), 2,
+        std::string("(match x ") + cases + " else None end)");
+      std::string src =
+        "class val Buf\n"
+        "  new val create() => None\n"
+        "\n"
+        "actor Main\n"
+        "  new create(env: Env) =>\n"
+        "    let b: Buf val = Buf\n"
+        "    let x: (U64 | U8 | Buf val | None) = U64(1)\n"
+        "    object\n"
+        "      " + members + "\n"
+        "      be go() => None\n"
+        "    end\n";
+      SCOPED_TRACE(members);
+      TearDown();
+      SetUp();
+      const char* errs[] = {field[1], NULL};
+      DO(test_expected_errors(src.c_str(), "verify", errs));
+    }
+  }
+}
+
+// Only a parameter of the literal can replace the field `h.b`. The case that
+// declares `h` would consume the field of the outer `h`.
+TEST_F(LambdaTest, NestedLiteralConsumesAFieldInASharedCaseBody)
+{
+  const char* src =
+    "class val Buf\n"
+    "  new val create() => None\n"
+    "\n"
+    "class Hold\n"
+    "  var b: Buf val = Buf\n"
+    "  new iso create() => None\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let h: Hold ref = Hold\n"
+    "    let x: (Hold val | U64) = U64(1)\n"
+    "    h.b = (object\n"
+    "      let n: Any tag = object\n"
+    "        let m: Any tag = match x\n"
+    "          | let h: Hold val | let k: U64 => consume h.b end\n"
+    "        be f() => None\n"
+    "      end\n"
+    "      be go() => None\n"
+    "    end; Buf)";
+
+  DO(test_error(src, "verify"));
 }
 
 // The inner lambda captures the outer `y`, so it can't declare one of its own,
@@ -12489,7 +12671,9 @@ TEST_F(LambdaTest, NestedLambdaDeclaresALocalWithTheNameOfACapture)
     "P.two((let y: U64 = 1; y), y)",
     "match (let y: U64 = 1; y) | 1 => y.values() end",
     "Up(0) = (let y: U64 = 1; y); y.values()",
-    "Up(0) = let y: U64 = 1; y.values()"
+    "Up(0) = let y: U64 = 1; y.values()",
+    "match D | let k: Any tag | let y: D => y end",
+    "match D | let y: D | let k: Any tag => y end"
   };
 
   const char* literals[] = {

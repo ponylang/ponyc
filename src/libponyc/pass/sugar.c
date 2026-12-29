@@ -1025,10 +1025,11 @@ static bool sugar_match_capture(pass_opt_t* opt, ast_t* pattern)
 }
 
 
-// local_region (pass/refer.c) relies on a local of a shared body staying
-// visible only inside the cases of the `match`. If a copy took the body
-// outside them, an actor literal could consume an outer variable that a field
-// initialiser never consumes.
+// local_visible_at (pass/refer.c) relies on a shared body being copied into
+// each case just before it that has no body, and into no other case. If one of
+// those cases got no copy, an actor literal could consume an outer variable
+// that a field initialiser never consumes. If another case got one, a valid use
+// of the outer variable could be an error.
 static ast_result_t sugar_case(pass_opt_t* opt, ast_t* ast)
 {
   ast_result_t r = AST_OK;
