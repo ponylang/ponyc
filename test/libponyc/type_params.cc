@@ -9844,11 +9844,11 @@ TEST_F(TypeParamsTest, TypeParameterAsItsOwnTypeArgument)
       "  fun f() => Own[X]",
     "class C is HasText\n"
       "  fun text(): String => \"\"\n"
-      "class Own[X: ((C iso | C val) & HasText box)]\n"
+      "class Own[X: ((C iso | C val) & HasText #send)]\n"
       "  fun f() => Own[X]",
-    "class Own[X, F: ((Format1[X] iso | Format1[X] val) & HasText box)]\n"
+    "class Own[X, F: ((Format1[X] iso | Format1[X] val) & HasText #send)]\n"
       "  fun f() => Own[X, F]",
-    "class Own[X, F: ((Format1[X] iso | Format1[X] val) & HasText box)]\n"
+    "class Own[X, F: ((Format1[X] iso | Format1[X] val) & HasText #send)]\n"
       "  fun f() =>\n"
       "    iftype X <: HasText val then Own[X, F] end",
     "class Own[X: Format1[X] #any]\n"
@@ -9860,11 +9860,11 @@ TEST_F(TypeParamsTest, TypeParameterAsItsOwnTypeArgument)
     "class Own[X, F: Format1[X] val]\n"
       "  fun f() =>\n"
       "    iftype X <: HasText val then Own[X, F] end",
-    "class Own[X, F: ((Format1[X] iso | Format1[X] val) & HasText box)]\n"
+    "class Own[X, F: ((Format1[X] iso | Format1[X] val) & HasText #send)]\n"
       "  fun f() =>\n"
       "    iftype F <: HasText val then Own[X, F] end",
     "primitive Own\n"
-      "  fun f[X, F: ((Format1[X] iso | Format1[X] val) & HasText box)](\n"
+      "  fun f[X, F: ((Format1[X] iso | Format1[X] val) & HasText #send)](\n"
       "    n: Bool): None\n"
       "  =>\n"
       "    if n then f[X, F](false) end",

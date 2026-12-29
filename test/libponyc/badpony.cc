@@ -12381,8 +12381,9 @@ TEST_F(BadPonyTest, ProvenSubtypeCheckDoesNotAnswerConstraintCheck)
 
 TEST_F(BadPonyTest, IntersectionWithOtherMemberProvidingMethodCompiles)
 {
-  // C is a subtype of O if the constraint (A & W) is a subtype of I #read.
-  // A's ref and W's val don't agree, so the aggregate check uses A alone,
+  // C is a subtype of O if the constraint (A #read & W) is a subtype of
+  // I #read.
+  // A's #read and W's val don't agree, so the aggregate check uses A alone,
   // which lacks f. W provides f, so the per-member rule still runs.
   const char* src =
     "interface I\n"
@@ -12393,7 +12394,7 @@ TEST_F(BadPonyTest, IntersectionWithOtherMemberProvidingMethodCompiles)
     "trait A\n"
     "  fun g(): None\n"
     "interface O\n"
-    "  fun m[T: (A & W)]()\n"
+    "  fun m[T: (A #read & W)]()\n"
     "class C\n"
     "  fun m[T: I #read]() => None\n"
     "actor Main\n"
@@ -12416,7 +12417,7 @@ TEST_F(BadPonyTest, IntersectionWithTypeParameterProvidingMethodCompiles)
     "trait A\n"
     "  fun g(): None\n"
     "interface O[X: V val]\n"
-    "  fun m[T: (A & X)]()\n"
+    "  fun m[T: (A #read & X)]()\n"
     "class C\n"
     "  fun m[T: I #read]() => None\n"
     "class D[X: V val]\n"

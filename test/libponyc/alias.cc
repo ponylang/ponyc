@@ -3730,25 +3730,23 @@ TEST_F(AliasTest, RepeatedAliasesInConstraintsThatNeedEachOtherInBoundedTime)
 
 TEST_F(AliasTest, AliasInConstraintLoopHasDifferentCapsInEachConstraint)
 {
-  // The capabilities of G[P2] and I[P1] depend on which type parameter's
-  // constraint they are looked up from.
+  // The capabilities of G[P1] and G[P3] depend on which type parameter's
+  // constraint they are looked up from. Using those for one constraint in
+  // another one gives P2 a second error.
   const char* src =
     "trait T1\n"
-    "trait T3 is T1\n"
-    "type G[Y: Any #any] is Y\n"
-    "type I[Y: Any #any] is Y\n"
-    "type H[Y: Any #any] is T3 val\n"
+    "type G[Y: Any #any] is (Y | T1 tag)\n"
+    "type I[Y: Any #any] is (Y & T1 box)\n"
+    "type H[Y: Any #any] is (G[Y] & I[Y])\n"
     "primitive P\n"
-    "  fun f[P1: ((T1 iso & H[P1]) & G[P2]), P2: (G[P1] | I[P1])]() => None\n";
+    "  fun f[P1: (G[P1] & G[P3]),\n"
+    "    P2: ((T1 #send | T1 #any) & (H[P1] & G[P3])),\n"
+    "    P3: (G[P2] & T1 tag)]() => None\n";
 
-  const char* no_cap = "type parameter constraint has no valid capability";
   const char* errs[] = {
-    no_cap,
-    no_cap,
     "type parameter 'P1' can't appear directly in its own constraint",
-    no_cap,
-    no_cap,
-    "type parameter 'P2' can't appear directly in its own constraint", NULL};
+    "type parameter 'P2' can't appear directly in its own constraint",
+    "type parameter 'P3' can't appear directly in its own constraint", NULL};
   DO(test_expected_errors(src, "verify", errs));
 }
 
@@ -3758,22 +3756,16 @@ TEST_F(AliasTest, RepeatedAliasInConstraintLoopKeepsWhereItLeads)
   // first.
   const char* src =
     "trait T1\n"
-    "trait T3 is T1\n"
-    "type G[Y: Any #any] is (Y & T1 ref)\n"
-    "type I[Y: Any #any] is Y\n"
+    "type G[Y: Any #any] is (Y | T1 val)\n"
+    "type I[Y: Any #any] is (Y | T1 ref)\n"
     "type H[Y: Any #any] is (G[Y] | G[Y])\n"
     "primitive P\n"
-    "  fun f[P0: (G[P1] | H[P1]), P1: H[P2],\n"
-    "    P2: ((I[P0] & T1 #share) & T3 #alias)]() => None\n";
+    "  fun f[P1: ((H[P2] & T1 tag) & T1 trn),\n"
+    "    P2: (I[P1] & (I[P2] & H[P1]))]() => None\n";
 
-  const char* no_cap = "type parameter constraint has no valid capability";
   const char* errs[] = {
-    no_cap,
-    no_cap,
-    "type parameter 'P0' can't appear directly in its own constraint",
-    no_cap,
+    "type parameter constraint has no valid capability",
     "type parameter 'P1' can't appear directly in its own constraint",
-    no_cap,
     "type parameter 'P2' can't appear directly in its own constraint", NULL};
   DO(test_expected_errors(src, "verify", errs));
 }

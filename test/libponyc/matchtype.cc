@@ -14673,7 +14673,9 @@ TEST_F(MatchTypeTest, TypeParamOperandPreservesIdentityInPatternIntersection)
     "class A is T1\n"
     "class B is T2\n"
     "class Host\n"
-    "  fun box f[X: (A ref | B val), Y: (X & T1 box & T2 box)](x: this->X) =>\n"
+    "  fun box f[X: (A ref | B val), Y: (X & T1 #read & T2 #read)]\n"
+    "    (x: this->X)\n"
+    "  =>\n"
     "    match x | let y: this->Y => None end\n",
 
     // Pattern member X denies (X #read vs X ref), while (T1 ref & T2 ref)
@@ -17259,7 +17261,7 @@ TEST_F(MatchTypeTest, CaptureOfTypeParamChecksEachConstraintMember)
     "    | let y: iso->A => None\n"
     "    end\n"
 
-    "  fun isect[A: ((Inner ref | Other val) & T box)]\n"
+    "  fun isect[A: ((Inner ref | Other val) & T #read)]\n"
     "    (x: (Inner iso | Other val))\n"
     "  =>\n"
     "    match consume x\n"

@@ -120,10 +120,9 @@ static ast_result_t flatten_isect(pass_opt_t* opt, ast_t* ast)
   if(ast_childcount(ast) > 2)
     return AST_OK;
 
-  // Merging a nested intersection changes the order in which
-  // cap_isect_constraint combines the capabilities, and the result depends on
-  // the order: trn & (box & #read) is trn, but trn & box & #read is empty.
-  // TODO(#7382): merge this one too when the order doesn't matter.
+  // If no type argument meets a narrowing, its capability depends on the order
+  // in which the capabilities are combined: trn & (box & #read) is trn, but
+  // trn & box & #read is empty. Merging a nested intersection changes that.
   if(in_built_constraint(ast))
     return AST_OK;
 
@@ -1451,6 +1450,32 @@ static ast_result_t flatten_typeparam(pass_opt_t* opt, ast_t* ast)
     AST_OK : AST_ERROR;
 }
 
+// Report each written constraint in `typeparams` that allows no capability,
+// unless it names another type parameter without one. That has the error then.
+// This comes before the constraints are flattened, because one of them can name
+// a type parameter whose constraint is wrong, and flatten_typeparamref would
+// report that too.
+static bool check_declared_caps(pass_opt_t* opt, ast_t* typeparams)
+{
+  bool ok = true;
+
+  for(ast_t* def = ast_child(typeparams); def != NULL; def = ast_sibling(def))
+  {
+    ast_t* declared = ast_childidx(def, 1);
+
+    if(is_written_constraint(declared, def) &&
+      written_type_can_be_constraint(declared) &&
+      !typeparam_constraint_has_cap(declared))
+    {
+      ast_error(opt->check.errors, declared,
+        "type parameter constraint has no valid capability");
+      ok = false;
+    }
+  }
+
+  return ok;
+}
+
 // A copy of `constraint`, the constraint of the narrowing `def`, with only the
 // right side of a condition where `def` has no other constraint.
 static ast_t* written_constraint(ast_t* constraint, ast_t* def)
@@ -1798,6 +1823,37 @@ static void keep_outer_dependents(ast_t* owner)
     name_outer_in_right(ast_child(clause), ast_childidx(clause, 1), owner);
 }
 
+// Report each type in `right`, the right side for `subject` in an iftype
+// condition, that allows no capability. A tuple or a viewpoint in it has
+// another error.
+static bool check_written_caps(pass_opt_t* opt, ast_t* subject, ast_t* right)
+{
+  if(ast_id(subject) == TK_TUPLETYPE)
+  {
+    bool ok = true;
+    ast_t* r = ast_child(right);
+
+    for(ast_t* s = ast_child(subject); s != NULL; s = ast_sibling(s))
+    {
+      ok = check_written_caps(opt, s, r) && ok;
+      r = ast_sibling(r);
+    }
+
+    return ok;
+  }
+
+  alias_memo_t* memo = alias_memo_create();
+  forbidden_t kind = forbidden_kind(right, memo, opt);
+  alias_memo_free(memo);
+
+  if((kind != FORBIDDEN_NONE) || typeparam_constraint_has_cap(right))
+    return true;
+
+  ast_error(opt->check.errors, right,
+    "type parameter constraint has no valid capability");
+  return false;
+}
+
 // Check and finish the narrowings that `ast`, an iftype or a guard, makes.
 static bool finish_narrowings(pass_opt_t* opt, ast_t* ast)
 {
@@ -1809,7 +1865,11 @@ static bool finish_narrowings(pass_opt_t* opt, ast_t* ast)
 
   for(ast_t* clause = clauses ? ast_child(ast) : ast; clause != NULL;
     clause = clauses ? ast_sibling(clause) : NULL)
-    ok = check_written_viewpoints(opt, clause) && ok;
+  {
+    bool clause_ok = check_written_viewpoints(opt, clause) && use_right &&
+      check_written_caps(opt, ast_child(clause), ast_childidx(clause, 1));
+    ok = clause_ok && ok;
+  }
 
   for(ast_t* def = next_narrowing(ast, NULL); def != NULL;
     def = next_narrowing(ast, def))
@@ -1871,26 +1931,21 @@ ast_result_t flatten_typeparamref(pass_opt_t* opt, ast_t* ast)
     }
   }
 
-  token_id set_cap = typeparam_constraint_cap(ast);
-  ast_t* def = (ast_t*)ast_data(ast);
+  // This also gives a capability in a branch that no type argument takes.
+  // check_written_caps reports a condition that no type can meet, and
+  // check_declared_caps a constraint.
+  typeparam_set_cap(ast);
 
-  if((set_cap == TK_NONE) && (typeparam_origin(def) != NULL) &&
-    typeparam_is_dependent_narrowing(def))
+  if(type_start_cap(ast) == TK_NONE)
   {
-    // With `A <: C iso` and a `B: (A & C #read)`, no type arguments meet the
-    // condition. The condition doesn't name B, so that isn't an error.
-    typeparam_set_cap(ast);
-    set_cap = type_start_cap(ast);
-  }
+    if(errors_get_count(opt->check.errors) == 0)
+    {
+      ast_error(opt->check.errors, constraint,
+        "type parameter constraint has no valid capability");
+      ast_error_continue(opt->check.errors, (ast_t*)ast_data(ast),
+        "type parameter definition is here");
+    }
 
-  type_set_start_cap(ast, set_cap);
-
-  if(set_cap == TK_NONE)
-  {
-    ast_error(opt->check.errors, constraint,
-      "type parameter constraint has no valid capability");
-    ast_error_continue(opt->check.errors, def,
-      "type parameter definition is here");
     return AST_ERROR;
   }
 
@@ -2892,6 +2947,7 @@ ast_result_t pre_pass_flatten(ast_t** astp, pass_opt_t* options)
 
     case TK_TYPEPARAMS:
       ok = check_cyclic_cap_constraints(options, ast);
+      ok = check_declared_caps(options, ast) && ok;
       break;
 
     case TK_IFTYPE:

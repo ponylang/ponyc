@@ -24,14 +24,14 @@ class II02C
 
 primitive II02P
   fun different[X: Any #any](): Bool =>
-    iftype X <: (II02C val & II02I box) then true else false end
+    iftype X <: (II02C #read & II02I box) then true else false end
 
   fun same[X: Any #any](): Bool =>
     iftype X <: (II02C val & II02I val) then true else false end
 
 class II02G[X: Any #any]
   fun met(): Bool => false
-  fun met(): Bool iftype X <: (II02C val & II02I box) => true
+  fun met(): Bool iftype X <: (II02C #read & II02I box) => true
 
 primitive II02Run
   fun apply(out: _SyncOut) =>

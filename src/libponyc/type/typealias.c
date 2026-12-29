@@ -1360,9 +1360,8 @@ static bool alias_in_typeargs(ast_t* typealiasref)
 // MAX_REPEATS references, on top of MAX_VISITS_EACH for each different one. In
 // a flat type the members have lost the groups that the aliases gave them.
 // The method that a partial application on an intersection uses can depend on
-// those (#4088), and so can the capabilities of a constraint (#7382) and a call
-// on members with different numbers of parameters (#7243). So a type with few
-// repeats stays as it is written.
+// those (#4088), and so can a call on members with different numbers of
+// parameters (#7243). So a type with few repeats stays as it is written.
 #define MAX_VISITS_EACH 4
 #define MAX_REPEATS 64
 

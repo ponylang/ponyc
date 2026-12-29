@@ -2539,10 +2539,10 @@ TEST_F(FinalisersTest, SingleConcreteTypeUnionAccepted)
 
     // Intersection with capability union and trait.
     "trait T\n"
-    "  fun box m()\n"
+    "  fun tag m()\n"
     "class C is T\n"
-    "  fun box m() => None\n"
-    "actor A[X: ((C iso | C val) & T box)]\n"
+    "  fun tag m() => None\n"
+    "actor A[X: ((C val | C tag) & T #send)]\n"
     "  let x: X\n"
     "  new create(x': X) => x = consume x'\n"
     "  fun _final() => x.m()\n",

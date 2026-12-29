@@ -555,8 +555,8 @@ TEST_F(EphemeralTypeargsTest, ConditionOnTagRulesOutIsoInTypeArgument)
   TEST_COMPILE(src);
 }
 
-// TODO(#7382): this should compile, because T can only be a C tag in the
-// branch.
+// TODO(#7330): this should compile, because T can only be a C tag in the
+// branch. A lambda there still uses the declared constraint of T.
 TEST_F(EphemeralTypeargsTest, ConditionOnTagKeepsIsoInParameter)
 {
   const char* src =

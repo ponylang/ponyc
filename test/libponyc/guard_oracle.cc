@@ -441,8 +441,6 @@ protected:
   struct guard_line_t
   {
     const char* text;
-    // Whether it holds in any call.
-    bool holds;
     // Whether ponyc can report it as unreachable: in each call where it holds,
     // one of the guards before it does too. Those can be in the primitive that
     // inherits this one. But if the two hold in the same calls, the guard of
@@ -458,16 +456,12 @@ protected:
       "guards together match all the same types") == 0);
   }
 
-  // Check that each error is right. ponyc rejects some guards that never hold
-  // (ponylang/ponyc#8002). That error can be for the declaration of a type
-  // parameter, and then it doesn't show which guard it is about.
+  // Check that each error is right.
   void check_errors(const std::string& src,
     const std::vector<guard_line_t>& guards)
   {
     errormsg_t* error = errors_get_first(opt.check.errors);
     ASSERT_NE((void*)NULL, error);
-    size_t holds = std::count_if(guards.begin(), guards.end(),
-      [](const guard_line_t& g) { return g.holds; });
 
     for(; error != NULL; error = error->next)
     {
@@ -483,17 +477,8 @@ protected:
           guard = &g;
       }
 
-      if(strcmp(error->msg, "type parameter constraint has no valid capability")
-        == 0)
-      {
-        if(guard != NULL)
-          EXPECT_FALSE(guard->holds) << error->line;
-        else
-          EXPECT_EQ((size_t)0, holds) << error->line;
-      } else {
-        EXPECT_TRUE(is_unreachable_error(error->msg)) << error->msg;
-        EXPECT_TRUE((guard != NULL) && guard->unreachable) << error->line;
-      }
+      EXPECT_TRUE(is_unreachable_error(error->msg)) << error->msg;
+      EXPECT_TRUE((guard != NULL) && guard->unreachable) << error->line;
     }
   }
 
@@ -783,9 +768,8 @@ TEST_P(GuardOracleTest, CallsSelectWhatTheTruthTableGives)
     return;
   }
 
-  DO(check_errors(src, {{" => 1\n", s.first_holds_once, false},
-    {" => 2\n", s.second_holds_once,
-      !s.second_needed && ((p.shape != INHERITED) || !s.same)}}));
+  DO(check_errors(src, {{" => 1\n", false},
+    {" => 2\n", !s.second_needed && ((p.shape != INHERITED) || !s.same)}}));
 }
 
 INSTANTIATE_TEST_SUITE_P(Pairs, GuardOracleTest,
@@ -972,7 +956,7 @@ TEST_P(RelatedGuardOracleTest, CallsSelectWhatTheTruthTableGives)
     return;
   }
 
-  DO(check_errors(src, {{" => 1\n", false, false}}));
+  DO(check_errors(src, {{" => 1\n", false}}));
 }
 
 INSTANTIATE_TEST_SUITE_P(Guards, RelatedGuardOracleTest,
@@ -1095,7 +1079,6 @@ TEST_P(BoundGuardOracleTest, CallsSelectWhatTheTruthTableGives)
   std::string calls;
   emit_bound_guard(p, "", decls, calls);
   std::string src = wrap_main(decls, calls);
-  bool holds = classify_bound_guard(p) == BATCH_VALID;
 
   SCOPED_TRACE(src);
   DO(test_compile_or_error(src.c_str(), "reach"));
@@ -1103,7 +1086,7 @@ TEST_P(BoundGuardOracleTest, CallsSelectWhatTheTruthTableGives)
   if(program != NULL)
     DO(check_calls(p.a->members.size(), expect));
   else
-    DO(check_errors(src, {{" => 1\n", holds, false}}));
+    DO(check_errors(src, {{" => 1\n", false}}));
 }
 
 INSTANTIATE_TEST_SUITE_P(Bounds, BoundGuardOracleTest,
@@ -1465,9 +1448,8 @@ TEST_P(SingleGuardOracleTest, CallsSelectWhatTheTruthTableGives)
     return;
   }
 
-  DO(check_errors(src, {{" => 1\n", s.first_holds_once, false},
-    {" => 2\n", s.second_holds_once,
-      !s.second_needed && (!p.inherited || !s.same)}}));
+  DO(check_errors(src, {{" => 1\n", false},
+    {" => 2\n", !s.second_needed && (!p.inherited || !s.same)}}));
 }
 
 INSTANTIATE_TEST_SUITE_P(Guards, SingleGuardOracleTest,
@@ -1652,7 +1634,6 @@ TEST_P(SharedGuardOracleTest, CallsSelectWhatTheTruthTableGives)
   std::string calls;
   emit_shared_guard(p, "", decls, calls);
   std::string src = wrap_main(decls, calls);
-  two_forms_summary_t s = summarize_two_forms(p);
   bool covered = shared_guard_covered(p);
 
   SCOPED_TRACE(src);
@@ -1660,11 +1641,10 @@ TEST_P(SharedGuardOracleTest, CallsSelectWhatTheTruthTableGives)
 
   if(program == NULL)
   {
-    std::vector<guard_line_t> guards = {{" => 1\n", s.first_holds_once, false},
-      {" => 2\n", s.second_holds_once, false}};
+    std::vector<guard_line_t> guards = {{" => 1\n", false}, {" => 2\n", false}};
 
     if(p.local)
-      guards.push_back({" => 3\n", s.second_holds_once, false});
+      guards.push_back({" => 3\n", false});
 
     DO(check_errors(src, guards));
     return;
@@ -1833,14 +1813,13 @@ TEST_P(SpellingGuardOracleTest, GuardReplacesTheSameGuard)
   std::string calls;
   emit_spelling_case(p, "", decls, calls);
   std::string src = wrap_main(decls, calls);
-  bool used = classify_spelling_case(p) == BATCH_VALID;
 
   SCOPED_TRACE(src);
   DO(test_compile_or_error(src.c_str(), "reach"));
 
   if(program == NULL)
   {
-    DO(check_errors(src, {{" => 1\n", used, false}}));
+    DO(check_errors(src, {{" => 1\n", false}}));
     return;
   }
 
@@ -1942,7 +1921,6 @@ TEST_P(IftypeGuardOracleTest, CallsRunTheBranchThatTheTruthTableGives)
   std::string calls;
   emit_iftype_condition(p, "", decls, calls);
   std::string src = wrap_main(decls, calls);
-  two_forms_summary_t s = summarize_two_forms(p);
   size_t branch_calls[3] = {0, 0, 0};
 
   for(const std::string& zc : p.z->members)
@@ -1961,8 +1939,7 @@ TEST_P(IftypeGuardOracleTest, CallsRunTheBranchThatTheTruthTableGives)
 
   if(program == NULL)
   {
-    DO(check_errors(src, {{" then Br1", s.first_holds_once, false},
-      {" then Br2", s.second_holds_once, false}}));
+    DO(check_errors(src, {{" then Br1", false}, {" then Br2", false}}));
     return;
   }
 
@@ -1971,27 +1948,8 @@ TEST_P(IftypeGuardOracleTest, CallsRunTheBranchThatTheTruthTableGives)
   DO(check_calls(branch_calls[SECOND], expect, "Br2"));
 }
 
-// Leaves out the ones where A has only one capability and a condition never
-// holds. The error for that doesn't show which condition it is about.
-static std::vector<two_forms_t> iftype_conditions()
-{
-  std::vector<two_forms_t> cases;
-
-  for(const two_forms_t& c : two_forms(false))
-  {
-    const std::string& only = c.a->members[0];
-
-    if((c.a->members.size() > 1) || (in_set(c.first->apply(only), c.z) &&
-      in_set(c.second->apply(only), c.z)))
-      cases.push_back(c);
-  }
-
-  return cases;
-}
-
 INSTANTIATE_TEST_SUITE_P(Conditions, IftypeGuardOracleTest,
-  testing::ValuesIn(make_batches(iftype_conditions(),
-    classify_iftype_condition)),
+  testing::ValuesIn(make_batches(two_forms(false), classify_iftype_condition)),
   case_name());
 
 struct unmet_constraint_program_t
@@ -2139,5 +2097,5 @@ TEST(GuardOracleBatchingTest, CoversAllSelectedCases)
   check_suite(single_guards(), classify_single_guard);
   check_suite(shared_guards(), classify_shared_guard);
   check_suite(spelling_cases(), classify_spelling_case);
-  check_suite(iftype_conditions(), classify_iftype_condition);
+  check_suite(two_forms(false), classify_iftype_condition);
 }
