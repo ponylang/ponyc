@@ -54,6 +54,10 @@ Uses the `\noalloc\` annotation on methods to guarantee they perform no heap all
 
 Prints all command-line arguments and environment variables passed to the program. Demonstrates `Env.args` for argument access and `Env.vars` for environment variable iteration.
 
+### [remove-after-iteration](language-features/remove-after-iteration/)
+
+Collects the names of sold-out items while iterating over a `Map`. A second loop removes them from the map. The example enables the `safety/mutation-during-iteration` rule in `pony-lint`.
+
 ## Actors and Concurrency
 
 ### [counter](actors/counter/)

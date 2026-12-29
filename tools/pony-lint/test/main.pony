@@ -501,6 +501,12 @@ actor \nodoc\ Main is TestList
     test(_TestExprNodeScannerFindsMatch)
     test(_TestExprNodeScannerSkipsPassExpr)
 
+    test(_TestMutationDuringIteration)
+    test(_TestMutationDuringIterationConfig)
+    test(_TestMutationDuringIterationReceivers)
+    test(_TestMutationDuringIterationCopies)
+    test(_TestMutationDuringIterationPaths)
+
     // ExhaustiveMatch tests
     test(_TestExhaustiveMatchFlagged)
     test(_TestExhaustiveMatchAllCasesJumpFlagged)

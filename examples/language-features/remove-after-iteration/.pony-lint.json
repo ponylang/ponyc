@@ -1,0 +1,5 @@
+{
+  "rules": {
+    "safety/mutation-during-iteration": "on"
+  }
+}
