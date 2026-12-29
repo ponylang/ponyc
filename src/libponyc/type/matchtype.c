@@ -3849,25 +3849,6 @@ static matchtype_t is_tuple_match_tuple(ast_t* operand, ast_t* pattern,
   return ok;
 }
 
-// Whether the capability of `type`, after resolving `!`, can be tag.
-static bool cap_can_be_tag(ast_t* type)
-{
-  token_id cap = type_cap(type);
-  token_id eph = type_eph(type);
-  cap_aliasing(&cap, &eph);
-
-  cap_member_t members[CAP_MEMBERS_MAX];
-  int count = cap_members(cap, eph, members);
-
-  for(int i = 0; i < count; i++)
-  {
-    if(members[i].cap == TK_TAG)
-      return true;
-  }
-
-  return false;
-}
-
 // Capabilities of a fully instantiated leaf type, after resolving `!` and
 // stripping `^`. Returns false if they can't be listed.
 static bool leaf_caps(ast_t* type, token_id* caps, int* count, pass_opt_t* opt)
@@ -3982,16 +3963,14 @@ bool is_alias_compat_type(ast_t* a, ast_t* b, pass_opt_t* opt)
   return ok;
 }
 
-// #send, #any, and iso! (tag) can be tag, so cap_can_be_tag rejects them
-// before the caller reaches this check. Resolve `!` so trn! (box) is not
-// treated as unique (and iso! returns false if called directly).
-static bool cap_is_unique(ast_t* type)
+// Whether the capability of `type`, after resolving `!`, can be iso or trn.
+static bool cap_can_be_unique(ast_t* type)
 {
   token_id cap = type_cap(type);
   token_id eph = type_eph(type);
   cap_aliasing(&cap, &eph);
 
-  return (cap == TK_ISO) || (cap == TK_TRN);
+  return cap_has_iso_or_trn(cap);
 }
 
 // Whether every reference that `a` holds can alias every reference that `b`
@@ -4226,32 +4205,6 @@ static matchtype_t is_nominal_match_tuple(ast_t* operand, ast_t* pattern,
     }
   }
 
-  // A tuple that an element rejects can't be read out of the operand, so
-  // is_extractable gets REJECT for it. When it matches
-  // ((U32, Any tag) | (String, (U32, NoSup iso))) against
-  // (String, (U32, NoSup iso)), it compares Any tag against (U32, NoSup iso).
-  // The DENY_CAP below would override the ACCEPT of the other union member.
-  if(in_mode(MODE_EXTRACTABLE) && (deny_child == NULL) &&
-    (reject_child != NULL))
-    return MATCHTYPE_REJECT;
-
-  // A tag is opaque. The garbage collector keeps a tuple's elements alive
-  // through a tag but traces them as opaque, so their fields aren't safe to
-  // read and the elements can't be read out of the tag. This holds even when an
-  // element rejects, because codegen still reads tuple elements to check them.
-  if(cap_can_be_tag(operand))
-  {
-    if(errorf != NULL)
-    {
-      ast_error_frame(errorf, pattern,
-        "%s can't be matched against a tuple: its capability can be tag, and "
-        "a tuple's elements can't be read through a tag",
-        ast_print_type(operand, opt->strtab));
-    }
-
-    return MATCHTYPE_DENY_CAP;
-  }
-
   if(deny_child != NULL)
   {
     if(errorf != NULL)
@@ -4264,9 +4217,10 @@ static matchtype_t is_nominal_match_tuple(ast_t* operand, ast_t* pattern,
   }
 
   // Check pairwise alias compatibility even when an element rejects: earlier
-  // elements can still run against the iso/trn top type before the rejecting
-  // element fails at runtime. is_extractable skips this check (matchtype.h).
-  if(!in_mode(MODE_EXTRACTABLE) && cap_is_unique(operand) &&
+  // elements can still run against a top type that can be iso or trn before the
+  // rejecting element fails at runtime. is_extractable skips this check
+  // (matchtype.h).
+  if(!in_mode(MODE_EXTRACTABLE) && cap_can_be_unique(operand) &&
     !tuple_leaves_alias_compat(operand, pattern, errorf, opt))
     return MATCHTYPE_DENY_CAP;
 
@@ -4786,9 +4740,11 @@ static matchtype_t arrow_null_bound_result(ast_t* operand, ast_t* pattern,
   while(ast_id(base) == TK_ARROW)
     base = ast_childidx(base, 1);
 
-  // Return DENY_CAP when an empty-interface operand matches a tuple (tuple
-  // elements cannot be read through an opaque tag); otherwise reject provably
-  // disjoint runtime types.
+  // A REJECT from `base` proves that the runtime types are disjoint. But for a
+  // tuple taken out of an empty interface, a capability denial must beat a
+  // rejecting element, and `base` can't show that denial: its capability can
+  // allow an element that the viewpoint doesn't. is_extractable doesn't need
+  // this (matchtype.h).
   if(!(arrow_is_operand && !in_mode(MODE_EXTRACTABLE) &&
     arrow_base_may_hold_top_type(base, opt) &&
     pattern_may_hold_tuple(pattern, opt)))
@@ -5822,24 +5778,6 @@ static bool parts_give_tuple(ast_t* operand, ast_t* pattern, bool in_isect,
   return false;
 }
 
-// Whether a leaf type can only have the capability tag.
-static bool holds_only_tags(ast_t* leaf, pass_opt_t* opt)
-{
-  token_id caps[CAP_SPLIT_MAX];
-  int count;
-
-  if(!leaf_caps(leaf, caps, &count, opt))
-    return false;
-
-  for(int i = 0; i < count; i++)
-  {
-    if(caps[i] != TK_TAG)
-      return false;
-  }
-
-  return true;
-}
-
 // Finds a tuple that fits `bound`, the bound of the type parameter in
 // `pattern`, and that can't safely be taken out of `operand`. Returns NULL if
 // there is none.
@@ -5849,10 +5787,9 @@ static bool holds_only_tags(ast_t* leaf, pass_opt_t* opt)
 // elements typed as the interface stand for all such tuples. A tuple fits an
 // intersection if it fits each member.
 //
-// This leaves out a tuple of tags. Its elements can all refer to one object,
-// and only an operand that can be a tag is unsafe for it. It also leaves out
-// each tuple that fits a bound that allows any type. Code generation checks
-// these for each type argument (see check_denied_case in genmatch.c).
+// This leaves out each tuple that fits a bound that allows any type. Code
+// generation checks these for each type argument (see check_denied_case in
+// genmatch.c).
 static ast_t* unsafe_tuple_in_bound(ast_t* operand, ast_t* bound,
   ast_t* pattern, pass_opt_t* opt)
 {
@@ -5925,8 +5862,8 @@ static ast_t* unsafe_tuple_in_bound(ast_t* operand, ast_t* bound,
       ast_append(tuple, element);
       ast_append(tuple, ast_dup(element));
 
-      if(!known || (!holds_only_tags(ast_child(tuple), opt) &&
-        !parts_give_tuple(operand, pattern, false, tuple, NULL, opt)))
+      if(!known ||
+        !parts_give_tuple(operand, pattern, false, tuple, NULL, opt))
         return tuple;
 
       ast_free_unattached(tuple);

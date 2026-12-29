@@ -75,16 +75,15 @@ void match_indet_clear(match_indet_t* indet);
  *    rejects, because a value of an intersection has every member's type.
  * 2. Matching a top type against a tuple pattern, or against a type parameter
  *    that can be bound to a tuple, skips pairwise alias compatibility across
- *    tuple elements. For a tuple pattern, it also returns MATCHTYPE_REJECT
- *    rather than MATCHTYPE_DENY_CAP when the top type's capability can be tag,
- *    an element rejects, and no element denies (so is_extractable() returns
- *    MATCHTYPE_ACCEPT when operand is a union of that top type and an
- *    accepting tuple member).
+ *    tuple elements.
  * 3. Matching a tuple against a nominal pattern returns MATCHTYPE_REJECT (so
  *    is_extractable() returns MATCHTYPE_ACCEPT when operand is a union of a
  *    tuple with incompatible element capabilities and an accepting nominal
  *    member).
- * Except in 2 and 3, results have the same meaning as for is_matchtype().
+ * 4. Matching a viewpoint that has no upper bound, and whose right side can be
+ *    an empty interface, against a tuple returns MATCHTYPE_REJECT rather than
+ *    MATCHTYPE_DENY_CAP when an element rejects and no element denies.
+ * Except in 2, 3 and 4, results have the same meaning as for is_matchtype().
  * Reports no errors.
  *
  * When `indet` isn't NULL, it receives a pair of types whose check stopped
@@ -206,8 +205,8 @@ typedef member_check_t (*member_check_fn)(ast_t* operand, ast_t* member,
  * intersection or a tuple, or has a type parameter. A type parameter, or a
  * viewpoint on one, also passes if two things hold. Each type in its bound
  * passes or is covered, and no tuple that the compiler checks for the bound is
- * unsafe to take out of `operand`. The compiler doesn't check tuples of tags,
- * or a bound that allows any type.
+ * unsafe to take out of `operand`. The compiler doesn't check a bound that
+ * allows any type.
  * is_matchtype() applies the same rule to a member that denies, except that it
  * also lets a member cover another when `operand` has a part that can be any
  * type.

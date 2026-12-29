@@ -32,6 +32,18 @@ class MatchAny
     _out.print(_label)
     true
 
+class MatchTag
+  let _out: OutStream
+  let _label: String
+
+  new create(out: OutStream, label: String) =>
+    _out = out
+    _label = label
+
+  fun box eq(that: Any tag): Bool =>
+    _out.print(_label)
+    true
+
 class UnconvProbe
   let _out: OutStream
   let _label: String
@@ -215,6 +227,11 @@ actor Main
     _nosup_any_val((U32(1), recover val NoSup end))
     _nosup_any_val_exhaustive((U32(1), recover val NoSup end))
     _nosup_any_box((Foo(15), NoSup))
+    _nosup_any_tag((Foo(16), NoSup))
+    let foo_bar: Any tag = (Foo(17), Bar)
+    _nosup_any_tag(foo_bar)
+    _tags_from_type_arg[Any tag]((Foo(18), Bar))
+    _readable_from_type_arg[Any tag]((Foo(19), Bar))
     _nosup_any_ref((Foo(18), NoSup))
     _nosup_any_iso((recover val Foo(16) end, recover val NoSup end))
     _nosup_any_val_prefix[Bool]((U32(1), true, recover val NoSup end))
@@ -491,6 +508,30 @@ actor Main
       _out.print("ns_box:" + f.v.string())
     else
       _out.print("ns_box:else")
+    end
+
+  fun _nosup_any_tag(x: (Any tag | (Foo tag, NoSup))) =>
+    match x
+    | (MatchTag(_out, "ns_tag:0"), let n: NoSup) =>
+      _out.print("ns_tag:body")
+    else
+      _out.print("ns_tag:else")
+    end
+
+  fun _tags_from_type_arg[A](x: A) =>
+    match x
+    | (let f: Foo tag, let b: Bar tag) =>
+      _out.print("ta_tag:body")
+    else
+      _out.print("ta_tag:else")
+    end
+
+  fun _readable_from_type_arg[A](x: A) =>
+    match x
+    | (let f: Foo box, let b: Bar tag) =>
+      _out.print("ta_box:body")
+    else
+      _out.print("ta_box:else")
     end
 
   fun _nosup_any_ref(x: (Any ref | (Foo ref, NoSup))) =>

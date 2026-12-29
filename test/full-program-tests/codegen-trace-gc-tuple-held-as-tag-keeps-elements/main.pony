@@ -11,8 +11,46 @@ use @pony_ctx[Pointer[None]]()
 // inline tuple. A last shape sends objects that only the tuples reference, then
 // new objects after the collections: if an old object had been collected, a new
 // one could take its address.
+//
+// Receiver and Sender also take the elements out of tuples that they hold as an
+// Any tag, with a match, an `as`, and an `as` to a type parameter. If an Item
+// had been collected, a Foo could take its memory, and the match would fail.
 
 class Foo
+
+class Item
+  fun tag id(): U8 => 1
+
+primitive Take
+  fun make(): Any tag =>
+    let held: (U64 | None) = U64(0x1122334455667788)
+    let nested: ((Item, U8) | None) = (Item, U8(4))
+    (Item, held, nested)
+
+  fun good(x: Any tag): Bool =>
+    try
+      match x
+      | (let a: Item tag, let n: Any tag, let t: Any tag) =>
+        (let a', let n', let t') = x as (Item tag, Any tag, Any tag)
+        (let a'', _, _) = _generic[(Item tag, Any tag, Any tag)](x)?
+
+        match t
+        | (let b: Item tag, _) =>
+          (a is a') and (a is a'') and (a isnt b) and
+            (n is n') and (n is U64(0x1122334455667788)) and (t is t') and
+            (a.id() == 1) and (b.id() == 1)
+        else
+          false
+        end
+      else
+        false
+      end
+    else
+      false
+    end
+
+  fun _generic[A: Any tag](x: Any tag): A ? =>
+    x as A
 
 actor Receiver
   let _plain: Array[Any tag] = Array[Any tag]
@@ -21,6 +59,7 @@ actor Receiver
   let _mixed: Array[Any tag] = Array[Any tag]
   let _fresh: Array[Any tag] = Array[Any tag]
   let _fresh_new: Array[Any tag] = Array[Any tag]
+  let _taken: Array[Any tag] = Array[Any tag]
 
   be plain(x: Any tag) =>
     _plain.push(x)
@@ -45,10 +84,17 @@ actor Receiver
   be fresh_new(x: Any tag) =>
     _fresh_new.push(x)
 
+  be taken(x: Any tag) =>
+    _taken.push(x)
+    @pony_triggergc(@pony_ctx())
+
   be check(plain': Any tag, nested': Any tag, tagged': Any tag,
-    mixed': Any tag)
+    mixed': Any tag, taken_by_sender: USize)
   =>
-    var good: USize = 0
+    var good: USize = taken_by_sender
+    for s in _taken.values() do
+      if Take.good(s) then good = good + 1 end
+    end
     for s in _plain.values() do
       if s is plain' then good = good + 1 end
     end
@@ -67,13 +113,14 @@ actor Receiver
         if s is t then reused = reused + 1 end
       end
     end
-    @pony_exitcode(if (good == 200) and (reused == 0) then 1 else 2 end)
+    @pony_exitcode(if (good == 300) and (reused == 0) then 1 else 2 end)
 
 actor Sender
   let _r: Receiver
   let _foo: Foo = Foo
   var _last: (U64 | None) = None
   var _last_foo: Foo = Foo
+  let _taken: Array[Any tag] = Array[Any tag]
 
   new create(r: Receiver) =>
     _r = r
@@ -92,6 +139,8 @@ actor Sender
       let held: (U64 | None) = U64(0x1122334455667788)
       _r.mixed((_foo, (held, U8(3)), U8(4)))
       _r.fresh((Foo, U8(9)))
+      _r.taken(Take.make())
+      _taken.push(Take.make())
       k = k + 1
     end
     churn(10)
@@ -119,8 +168,12 @@ actor Sender
       let middle: (((U64 | None), U8) | None) = (deeper, U8(4))
       let small: (U8 | None) = U8(7)
       let held: (U64 | None) = U64(0x1122334455667788)
+      var taken: USize = 0
+      for s in _taken.values() do
+        if Take.good(s) then taken = taken + 1 end
+      end
       _r.check((inner, U8(3)), (middle, U8(5)), (small, U8(8)),
-        (_foo, (held, U8(3)), U8(4)))
+        (_foo, (held, U8(3)), U8(4)), taken)
     end
 
 actor Main

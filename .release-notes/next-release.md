@@ -9462,39 +9462,25 @@ actor A
 
 `RuntimeBackend.sendv` is supposed to raise an error when `data` has fewer than `from + count` entries. When `from + count` was larger than `USize.max_value()`, `sendv` didn't raise. Instead it crashed or sent bytes from arbitrary memory to the peer. It also returned a result instead of raising when `from` was past the end of `data` and `count` was 0. Now `sendv` raises an error for any `from` and `count` that reach past the end of `data`.
 
-## Reject matching a tuple out of an `Any tag`
+## Fix use of freed memory when you take a tuple out of an `Any tag`
 
-A `match` or `as` could extract the elements of a tuple held as an `Any tag`, or as another empty interface with a `tag` capability. A `tag` is opaque, so the garbage collector doesn't trace the tuple's elements through it, and the extracted elements could already be freed:
+You can use `match` or `as` to take the elements of a tuple out of an `Any tag`, or out of another empty interface with a `tag` capability. But the garbage collector didn't keep those elements alive. If nothing else referred to them, you could get an object that was already freed:
 
 ```pony
 actor Holder
   var _saved: Any tag = None
+
   new create() =>
-    _saved = (Foo, USize(1))
+    _saved = (Foo, Foo)
     extract()
 
   be extract() =>
     match _saved
-    | (let f: Foo tag, _) => None // f could point at a freed Foo
+    | (let a: Foo tag, let b: Foo tag) => None // a and b could already be freed
     end
 ```
 
-This is now a compile error. The same applies when the `Any tag` is inside a tuple or a union, such as a field of type `((Any tag, U32) | None)`, and to an empty interface whose capability can be `tag`, such as a type parameter constrained by `Any`, `Any #share` or `Any #alias`. Keep the tuple with a capability that can read it, such as `Any val`, if you need to match its elements later:
-
-```pony
-actor Holder
-  var _saved: Any val = None
-  new create() =>
-    _saved = (recover val Foo end, USize(1))
-    extract()
-
-  be extract() =>
-    match _saved
-    | (let f: Foo val, _) => None
-    end
-```
-
-Generic code that matches a tuple out of an unconstrained type parameter still compiles. When the type argument is an empty interface with a `tag` capability, such as `Any tag`, that case no longer matches at runtime.
+Now the tuple keeps its elements alive for as long as you have the `Any tag`. As before, you can only take out an element as a `tag`. Taking out a `(Foo val, Foo tag)` or a `(U8, U8)` is a compile error, because you'd be able to read something that you only had as a `tag`. Use `_` for an element that you don't need, such as the `U8` in a `(Foo, U8)`.
 
 ## Fix crashes when socket calls are given `AsioEvent.none()`
 
