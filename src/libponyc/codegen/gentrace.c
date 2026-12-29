@@ -53,8 +53,8 @@ static LLVMValueRef call_trace_box(compile_t* c, LLVMValueRef ctx,
 // (probed_object_mode) and not from the capabilities of its members.
 //
 // TODO(#8086): when the cause above is gone, remove takes_fallback,
-// probed_holder_t, the functions that take one apart from member_mask, and
-// mode_mask. From member_mask, remove `probe`. Then remove what only those use,
+// probed_holder_t, the functions that take one apart from member_caps, and
+// mode_caps. From member_caps, remove `probe`. Then remove what only those use,
 // here and in matchtype.c, and compile_t's traced_type.
 static bool takes_fallback(compile_t* c)
 {
@@ -1336,31 +1336,32 @@ static LLVMValueRef holder_trace_fun(compile_t* c, ast_t* type)
   return codegen_resolve_function(c, h->fun);
 }
 
-// A part state is the local, val and unique flags of trace_caps_t for the
-// parts of an intersection, as a 3-bit index: bit 0 is local, bit 1 val and
-// bit 2 unique. A set of part states is a bit mask with bit i set for state i.
-#define PART_STATES 8
+// A part state is the ref, box, val and unique flags of trace_caps_t for the
+// parts of an intersection, as a 4-bit index with one bit for each flag. A set
+// of part states is a bit mask with bit i set for state i.
+#define PART_STATES 16
 
 // The set holding only the state of one part with the capability cap. A tag
 // part gives state 0.
-static uint8_t part_state_set(token_id cap)
+static uint16_t part_state_set(token_id cap)
 {
-  trace_caps_t parts = {false, false, false, false};
+  trace_caps_t parts = {false, false, false, false, false};
 
   if(cap != TK_TAG)
     trace_caps_add(&parts, cap);
 
-  return (uint8_t)(1 << ((parts.local ? 1 : 0) | (parts.val ? 2 : 0) |
-    (parts.unique ? 4 : 0)));
+  return (uint16_t)(1 << ((parts.ref ? 1 : 0) | (parts.box ? 2 : 0) |
+    (parts.val ? 4 : 0) | (parts.unique ? 8 : 0)));
 }
 
 // The flags of the part state i.
 static trace_caps_t part_state_caps(int i)
 {
-  trace_caps_t parts = {false, false, false, false};
-  parts.local = (i & 1) != 0;
-  parts.val = (i & 2) != 0;
-  parts.unique = (i & 4) != 0;
+  trace_caps_t parts = {false, false, false, false, false};
+  parts.ref = (i & 1) != 0;
+  parts.box = (i & 2) != 0;
+  parts.val = (i & 4) != 0;
+  parts.unique = (i & 8) != 0;
   return parts;
 }
 
@@ -1384,7 +1385,7 @@ struct object_type_t
   reach_type_t* t;
   bool abstract;
   token_id cap;
-  uint8_t state;
+  uint16_t state;
 
   // For a union or an intersection: its members.
   size_t count;
@@ -1477,7 +1478,7 @@ static bool object_leaf_live(compile_t* c, object_type_t* n, reach_type_t* k)
 // The part states an object of the run-time type k can have through n, as a
 // part of an intersection. A union part gives the states of each member, so
 // this is the same as distributing the intersection over its union parts.
-static uint8_t object_part_states(compile_t* c, object_type_t* n,
+static uint16_t object_part_states(compile_t* c, object_type_t* n,
   reach_type_t* k)
 {
   switch(n->id)
@@ -1487,7 +1488,7 @@ static uint8_t object_part_states(compile_t* c, object_type_t* n,
 
     case TK_UNIONTYPE:
     {
-      uint8_t states = 0;
+      uint16_t states = 0;
 
       for(size_t i = 0; i < n->count; i++)
         states |= object_part_states(c, &n->children[i], k);
@@ -1498,12 +1499,12 @@ static uint8_t object_part_states(compile_t* c, object_type_t* n,
     case TK_ISECTTYPE:
     {
       // Only state 0: no part added yet.
-      uint8_t states = 1;
+      uint16_t states = 1;
 
       for(size_t i = 0; (i < n->count) && (states != 0); i++)
       {
-        uint8_t part = object_part_states(c, &n->children[i], k);
-        uint8_t joined = 0;
+        uint16_t part = object_part_states(c, &n->children[i], k);
+        uint16_t joined = 0;
 
         for(int a = 0; a < PART_STATES; a++)
         {
@@ -1513,7 +1514,7 @@ static uint8_t object_part_states(compile_t* c, object_type_t* n,
           for(int b = 0; b < PART_STATES; b++)
           {
             if((part & (1 << b)) != 0)
-              joined |= (uint8_t)(1 << (a | b));
+              joined |= (uint16_t)(1 << (a | b));
           }
         }
 
@@ -1548,7 +1549,7 @@ static void add_object_caps(compile_t* c, trace_caps_t* caps, object_type_t* n,
 
     case TK_ISECTTYPE:
     {
-      uint8_t states = object_part_states(c, n, k);
+      uint16_t states = object_part_states(c, n, k);
 
       for(int i = 0; i < PART_STATES; i++)
       {
@@ -1748,10 +1749,10 @@ static int probed_object_mode(compile_t* c, probed_holder_t* p,
 // -1 if no member can hold it.
 static int object_mode(compile_t* c, object_type_t* holder, reach_type_t* k)
 {
-  trace_caps_t caps = {false, false, false, false};
+  trace_caps_t caps = {false, false, false, false, false};
   add_object_caps(c, &caps, holder, k);
 
-  if(!caps.tag && !caps.local && !caps.val && !caps.unique)
+  if(trace_caps_none(&caps))
     return -1;
 
   return trace_caps_mode(&caps);
@@ -1948,7 +1949,8 @@ static LLVMValueRef tuple_walk_fields_fun(compile_t* c, int mode,
 // holders, or, for a class in a program that takes the fallback, from
 // probed_object_mode for each holder with a dynamic trace.
 
-// Capability bits of a trace mask, one for each field of trace_caps_t.
+// Capability bits of a trace mask. MASK_LOCAL is for ref and box, because the
+// trace is the same for both.
 #define MASK_TAG 1
 #define MASK_LOCAL 2
 #define MASK_VAL 4
@@ -1957,39 +1959,45 @@ static LLVMValueRef tuple_walk_fields_fun(compile_t* c, int mode,
 static uint8_t caps_mask(const trace_caps_t* caps)
 {
   return (uint8_t)((caps->tag ? MASK_TAG : 0) |
-    (caps->local ? MASK_LOCAL : 0) | (caps->val ? MASK_VAL : 0) |
-    (caps->unique ? MASK_UNIQUE : 0));
+    ((caps->ref || caps->box) ? MASK_LOCAL : 0) |
+    (caps->val ? MASK_VAL : 0) | (caps->unique ? MASK_UNIQUE : 0));
 }
 
+// Capabilities that have this mask. MASK_LOCAL gives box, also if it came from
+// a ref: the trace mode is the same.
 static trace_caps_t mask_caps(uint8_t mask)
 {
-  trace_caps_t caps;
+  trace_caps_t caps = {false, false, false, false, false};
   caps.tag = (mask & MASK_TAG) != 0;
-  caps.local = (mask & MASK_LOCAL) != 0;
+  caps.box = (mask & MASK_LOCAL) != 0;
   caps.val = (mask & MASK_VAL) != 0;
   caps.unique = (mask & MASK_UNIQUE) != 0;
   return caps;
 }
 
-// The mask for an object with the trace mode `mode` through a member with these
-// capabilities: the capabilities if they give that mode, and otherwise a
+// The capabilities for an object with the trace mode `mode` through a member
+// with the capabilities `caps`: `caps` if they give that mode, and otherwise a
 // capability that does.
-static uint8_t mode_mask(const trace_caps_t* caps, int mode)
+static trace_caps_t mode_caps(const trace_caps_t* caps, int mode)
 {
   if(trace_caps_mode(caps) == mode)
-    return caps_mask(caps);
+    return *caps;
+
+  trace_caps_t other = {false, false, false, false, false};
 
   switch(mode)
   {
-    case PONY_TRACE_MUTABLE: return MASK_LOCAL;
-    case PONY_TRACE_IMMUTABLE: return MASK_VAL;
-    default: return MASK_TAG;
+    case PONY_TRACE_MUTABLE: other.box = true; break;
+    case PONY_TRACE_IMMUTABLE: other.val = true; break;
+    default: other.tag = true; break;
   }
+
+  return other;
 }
 
 static uint8_t cap_mask(token_id cap)
 {
-  trace_caps_t caps = {false, false, false, false};
+  trace_caps_t caps = {false, false, false, false, false};
   trace_caps_add(&caps, cap);
   return caps_mask(&caps);
 }
@@ -2928,19 +2936,19 @@ static int compare_box_cases(const void* a, const void* b)
   return (l < r) ? -1 : ((l > r) ? 1 : 0);
 }
 
-// The capabilities, as a mask, that a member of a holder gives an object of the
-// type k that it holds, or 0 if it doesn't hold it. `probe` is NULL for a type
-// that isn't probed.
-static uint8_t member_mask(compile_t* c, object_type_t* type, reach_type_t* k,
-  probed_holder_t* probe)
+// The capabilities that a member of a holder gives an object of the type k that
+// it holds, or none if it doesn't hold it. `probe` is NULL for a type that
+// isn't probed.
+static trace_caps_t member_caps(compile_t* c, object_type_t* type,
+  reach_type_t* k, probed_holder_t* probe)
 {
-  trace_caps_t caps = {false, false, false, false};
+  trace_caps_t caps = {false, false, false, false, false};
   add_object_caps(c, &caps, type, k);
 
-  if((probe == NULL) || (caps_mask(&caps) == 0))
-    return caps_mask(&caps);
+  if((probe == NULL) || trace_caps_none(&caps))
+    return caps;
 
-  return mode_mask(&caps, probed_object_mode(c, probe, k));
+  return mode_caps(&caps, probed_object_mode(c, probe, k));
 }
 
 // Traces an object element, whose descriptor is desc, with the mode for the
@@ -3002,8 +3010,9 @@ static void box_object_element(box_gen_t* g, LLVMValueRef object,
 
     for(size_t m = 0; m < count; m++)
     {
-      cases[ncases].masks[m] = member_mask(c, &types[m], k,
+      trace_caps_t caps = member_caps(c, &types[m], k,
         ((probed != NULL) && probed[m]) ? &probes[m] : NULL);
+      cases[ncases].masks[m] = caps_mask(&caps);
     }
 
     ncases++;
@@ -4339,7 +4348,7 @@ typedef struct check_hold_t
 
   // The compiled program ignores capabilities when it matches a value. If this
   // is set, the cell holds the value only because of that. It isn't set for
-  // each such value (see possible_caps).
+  // each such value (see can_have_caps).
   bool wrong_cap;
   trace_leaf_t leaf;
 } check_hold_t;
@@ -4685,25 +4694,25 @@ static void add_iface_cap(compile_t* c, trace_leaf_t* leaf, token_id cap,
   trace_caps_add(&leaf->caps, cap);
 }
 
-// The capabilities, as MASK_ bits, that a value of the type t can have. For a
+// Whether a value of the type t can have one of the capabilities `caps`. For a
 // tuple type, this doesn't look at its elements.
-static uint8_t possible_caps(reach_type_t* t)
+static bool can_have_caps(reach_type_t* t, const trace_caps_t* caps)
 {
   switch(t->underlying)
   {
-    // Such as a number. It's always a val, and MASK_LOCAL can be a box, which
-    // can hold a val.
+    // Such as a number. It's always a val, which a box can hold too.
     case TK_PRIMITIVE:
-      return MASK_TAG | MASK_LOCAL | MASK_VAL;
+      return caps->tag || caps->box || caps->val;
 
-    // It's a tag outside of the actor and a ref inside.
+    // It's a tag outside of the actor and a ref inside, which a box can hold
+    // too.
     case TK_ACTOR:
-      return MASK_TAG | MASK_LOCAL;
+      return caps->tag || caps->ref || caps->box;
 
     default: {}
   }
 
-  return MASK_TAG | MASK_LOCAL | MASK_VAL | MASK_UNIQUE;
+  return true;
 }
 
 // Whether the element type `type` can hold a value of the concrete type t,
@@ -4711,8 +4720,8 @@ static uint8_t possible_caps(reach_type_t* t)
 // interfaces in `type`, and the caller compares t with the tuple types in it.
 // Adds the capabilities that `type` gives the value to `leaf`, which is empty.
 // Sets `wrong_cap`, which is false, if `type` holds the value but gives it only
-// capabilities that aren't in possible_caps. Apart from tuple types, this is
-// value_match at compile time, for a type that isn't bare.
+// capabilities that it can't have (see can_have_caps). Apart from tuple types,
+// this is value_match at compile time, for a type that isn't bare.
 static bool type_holds(compile_t* c, ast_t* type, reach_type_t* t,
   trace_leaf_t* leaf, bool* wrong_cap)
 {
@@ -4767,7 +4776,7 @@ static bool type_holds(compile_t* c, ast_t* type, reach_type_t* t,
   if(probed)
     probed_holder_init(c, &probe, &object, type);
 
-  uint8_t mask = member_mask(c, &object, t, probed ? &probe : NULL);
+  trace_caps_t caps = member_caps(c, &object, t, probed ? &probe : NULL);
 
   if(probed)
     probed_holder_destroy(&probe);
@@ -4775,12 +4784,12 @@ static bool type_holds(compile_t* c, ast_t* type, reach_type_t* t,
   object_type_destroy(&object);
 
   if(object_mode_matters(t))
-    leaf->caps = mask_caps(mask);
+    leaf->caps = caps;
 
-  if(mask == 0)
+  if(trace_caps_none(&caps))
     return false;
 
-  *wrong_cap = (mask & possible_caps(t)) == 0;
+  *wrong_cap = !can_have_caps(t, &caps);
   return true;
 }
 
@@ -4888,8 +4897,10 @@ static check_hold_t* cell_holds(check_t* k, check_slot_t* slot,
 
   if(cell->type == NULL)
   {
+    trace_caps_t caps = {false, false, false, false, false};
+    trace_caps_add(&caps, cell->cap);
     h->holds = true;
-    h->wrong_cap = (cap_mask(cell->cap) & possible_caps(t)) == 0;
+    h->wrong_cap = !can_have_caps(t, &caps);
     add_iface_cap(k->c, &h->leaf, cell->cap, t);
   } else {
     h->open = (t->underlying == TK_TUPLETYPE) &&
@@ -4898,7 +4909,7 @@ static check_hold_t* cell_holds(check_t* k, check_slot_t* slot,
   }
 
   // Without a capability, the value has no object whose trace can change.
-  if(caps_mask(&h->leaf.caps) != 0)
+  if(!trace_caps_none(&h->leaf.caps))
   {
     h->leaf.unique_level = cell->unique_level;
     h->leaf.mutable_level = cell->mutable_level;

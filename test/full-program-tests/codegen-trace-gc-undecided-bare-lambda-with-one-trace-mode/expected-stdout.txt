@@ -8,3 +8,4 @@ an iso below an Any iso: kept
 a ref below an Any iso: kept
 an Any ref: kept
 always opaque: freed
+opaque beside an Any ref: freed

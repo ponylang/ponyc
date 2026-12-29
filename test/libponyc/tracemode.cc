@@ -21,7 +21,7 @@ protected:
   // The mode for an object that every member of `holder` can hold.
   int mode_all_live(ast_t* holder)
   {
-    trace_caps_t caps = {false, false, false, false};
+    trace_caps_t caps = {false, false, false, false, false};
 
     if(ast_id(holder) == TK_UNIONTYPE)
     {
@@ -37,34 +37,59 @@ protected:
 
 TEST_F(TraceModeTest, FourCases)
 {
-  trace_caps_t tag_val = {false, false, false, false};
+  trace_caps_t tag_val = {false, false, false, false, false};
   trace_caps_add(&tag_val, TK_TAG);
   trace_caps_add(&tag_val, TK_VAL);
   ASSERT_EQ(PONY_TRACE_OPAQUE, trace_caps_mode(&tag_val));
 
-  trace_caps_t box_val = {false, false, false, false};
+  trace_caps_t box_val = {false, false, false, false, false};
   trace_caps_add(&box_val, TK_BOX);
   trace_caps_add(&box_val, TK_VAL);
   ASSERT_EQ(PONY_TRACE_MUTABLE, trace_caps_mode(&box_val));
 
-  trace_caps_t ref_iso = {false, false, false, false};
+  trace_caps_t ref_iso = {false, false, false, false, false};
   trace_caps_add(&ref_iso, TK_ISO);
   trace_caps_add(&ref_iso, TK_REF);
   ASSERT_EQ(PONY_TRACE_MUTABLE, trace_caps_mode(&ref_iso));
 
-  trace_caps_t val_only = {false, false, false, false};
+  trace_caps_t val_only = {false, false, false, false, false};
   trace_caps_add(&val_only, TK_VAL);
   ASSERT_EQ(PONY_TRACE_IMMUTABLE, trace_caps_mode(&val_only));
 
-  trace_caps_t iso_val = {false, false, false, false};
+  trace_caps_t iso_val = {false, false, false, false, false};
   trace_caps_add(&iso_val, TK_ISO);
   trace_caps_add(&iso_val, TK_VAL);
   ASSERT_EQ(PONY_TRACE_IMMUTABLE, trace_caps_mode(&iso_val));
 
-  trace_caps_t iso_trn = {false, false, false, false};
+  trace_caps_t iso_trn = {false, false, false, false, false};
   trace_caps_add(&iso_trn, TK_TRN);
   trace_caps_add(&iso_trn, TK_ISO);
   ASSERT_EQ(PONY_TRACE_MUTABLE, trace_caps_mode(&iso_trn));
+}
+
+TEST_F(TraceModeTest, IsectCap)
+{
+  auto isect_cap = [](std::initializer_list<token_id> parts) {
+    trace_caps_t caps = {};
+
+    for(token_id cap : parts)
+      trace_caps_add(&caps, cap);
+
+    return trace_isect_cap(&caps);
+  };
+
+  ASSERT_EQ(TK_TAG, isect_cap({}));
+  ASSERT_EQ(TK_VAL, isect_cap({TK_VAL}));
+  ASSERT_EQ(TK_BOX, isect_cap({TK_BOX}));
+  ASSERT_EQ(TK_BOX, isect_cap({TK_BOX, TK_VAL}));
+  ASSERT_EQ(TK_REF, isect_cap({TK_REF}));
+  ASSERT_EQ(TK_REF, isect_cap({TK_REF, TK_BOX}));
+  ASSERT_EQ(TK_REF, isect_cap({TK_REF, TK_VAL}));
+  ASSERT_EQ(TK_ISO, isect_cap({TK_ISO}));
+  ASSERT_EQ(TK_ISO, isect_cap({TK_ISO, TK_TRN}));
+  ASSERT_EQ(TK_REF, isect_cap({TK_ISO, TK_REF}));
+  ASSERT_EQ(TK_REF, isect_cap({TK_ISO, TK_BOX}));
+  ASSERT_EQ(TK_REF, isect_cap({TK_ISO, TK_VAL}));
 }
 
 // An element with any capability other than val or tag can be mutable, at any
@@ -117,7 +142,7 @@ TEST_F(TraceModeTest, TupleMayBeMutable)
 static trace_leaf_t row_leaf(token_id cap, uint32_t unique_level = 0,
   uint32_t mutable_level = 0)
 {
-  trace_leaf_t leaf = {{false, false, false, false}, unique_level,
+  trace_leaf_t leaf = {{false, false, false, false, false}, unique_level,
     mutable_level};
   trace_caps_add(&leaf.caps, cap);
   return leaf;
@@ -148,7 +173,7 @@ static std::vector<size_t> check_list(unsigned checks)
 // `only_with_other` matches.
 static int mode_with(const std::vector<test_row_t>& rows, unsigned held)
 {
-  trace_caps_t caps = {false, false, false, false};
+  trace_caps_t caps = {false, false, false, false, false};
   std::set<uint32_t> unique_levels;
   uint32_t mutable_level = 0;
   bool any = false;
@@ -160,7 +185,8 @@ static int mode_with(const std::vector<test_row_t>& rows, unsigned held)
 
     any |= !row.only_with_other;
     caps.tag |= row.leaf.caps.tag;
-    caps.local |= row.leaf.caps.local;
+    caps.ref |= row.leaf.caps.ref;
+    caps.box |= row.leaf.caps.box;
     caps.val |= row.leaf.caps.val;
     caps.unique |= row.leaf.caps.unique;
     unique_levels.insert(row.leaf.unique_level);
@@ -289,10 +315,14 @@ TEST_F(TraceModeTest, RowConflictsWithTwoCapabilities)
     trace_caps_add(&ref_val.caps, TK_VAL);
     trace_leaf_t iso_val = row_leaf(TK_ISO);
     trace_caps_add(&iso_val.caps, TK_VAL);
+    trace_leaf_t box_val = row_leaf(TK_BOX);
+    trace_caps_add(&box_val.caps, TK_VAL);
 
     kinds.push_back({checks, tag_val});
     kinds.push_back({checks, ref_val});
     kinds.push_back({checks, iso_val});
+    kinds.push_back({checks, box_val});
+    kinds.push_back({checks, row_leaf(TK_BOX)});
     kinds.push_back({checks, row_leaf(TK_VAL, 1, 0)});
     // The same for a tuple nested in the first one.
     kinds.push_back({checks, row_leaf(TK_ISO, 2, 0)});
@@ -388,10 +418,10 @@ TEST_F(TraceModeTest, HolderTypes)
   // is a box.
   ASSERT_EQ(TK_TAG, trace_member_cap(type_of("isect_iso_alias")));
   ASSERT_EQ(PONY_TRACE_OPAQUE, mode_all_live(type_of("isect_iso_alias")));
-  ASSERT_EQ(TK_REF, trace_member_cap(type_of("isect_trn_alias")));
+  ASSERT_EQ(TK_BOX, trace_member_cap(type_of("isect_trn_alias")));
   ASSERT_EQ(PONY_TRACE_MUTABLE, mode_all_live(type_of("isect_trn_alias")));
 
-  // A trn intersection counts as iso, and a box one counts as ref.
+  // A trn intersection counts as iso.
   ASSERT_EQ(TK_ISO, trace_member_cap(type_of("isect_iso")));
   ASSERT_EQ(PONY_TRACE_MUTABLE, mode_all_live(type_of("isect_iso")));
   ASSERT_EQ(TK_ISO, trace_member_cap(type_of("isect_trn")));
@@ -400,7 +430,7 @@ TEST_F(TraceModeTest, HolderTypes)
   ASSERT_EQ(PONY_TRACE_MUTABLE, mode_all_live(type_of("isect_ref")));
   ASSERT_EQ(TK_VAL, trace_member_cap(type_of("isect_val")));
   ASSERT_EQ(PONY_TRACE_IMMUTABLE, mode_all_live(type_of("isect_val")));
-  ASSERT_EQ(TK_REF, trace_member_cap(type_of("isect_box")));
+  ASSERT_EQ(TK_BOX, trace_member_cap(type_of("isect_box")));
   ASSERT_EQ(PONY_TRACE_MUTABLE, mode_all_live(type_of("isect_box")));
   ASSERT_EQ(TK_TAG, trace_member_cap(type_of("isect_tag")));
   ASSERT_EQ(PONY_TRACE_OPAQUE, mode_all_live(type_of("isect_tag")));
@@ -872,7 +902,7 @@ TEST_F(TraceModeHarnessTest, RuleAgreesWithChecker)
         continue;
       }
 
-      trace_caps_t caps = {false, false, false, false};
+      trace_caps_t caps = {false, false, false, false, false};
 
       for(ast_t* m : live)
         trace_caps_add(&caps, trace_member_cap(m));

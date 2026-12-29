@@ -72,7 +72,7 @@ token_id trace_member_cap(ast_t* member)
     {
       // A value of an intersection has every part's type, so code can take it
       // out through any part. So the capability comes from the non-tag parts.
-      trace_caps_t parts = {false, false, false, false};
+      trace_caps_t parts = {false, false, false, false, false};
 
       if(!add_isect_parts(&parts, member))
         break;
@@ -132,13 +132,10 @@ token_id trace_nullable_target_cap(token_id outer, token_id target)
 
 token_id trace_isect_cap(const trace_caps_t* parts)
 {
-  if(!parts->local && !parts->val && !parts->unique)
-    return TK_TAG;
+  if(!parts->ref && !parts->unique)
+    return parts->box ? TK_BOX : (parts->val ? TK_VAL : TK_TAG);
 
-  if(!parts->local && !parts->unique)
-    return TK_VAL;
-
-  if(!parts->local && !parts->val)
+  if(!parts->ref && !parts->box && !parts->val)
     return TK_ISO;
 
   return TK_REF;
@@ -153,8 +150,11 @@ void trace_caps_add(trace_caps_t* caps, token_id cap)
       return;
 
     case TK_REF:
+      caps->ref = true;
+      return;
+
     case TK_BOX:
-      caps->local = true;
+      caps->box = true;
       return;
 
     case TK_VAL:
@@ -173,11 +173,17 @@ void trace_caps_add(trace_caps_t* caps, token_id cap)
   caps->tag = true;
 }
 
+bool trace_caps_none(const trace_caps_t* caps)
+{
+  return !caps->tag && !caps->ref && !caps->box && !caps->val &&
+    !caps->unique;
+}
+
 int trace_caps_mode(const trace_caps_t* caps)
 {
   // With no capability, neither mode is safe: opaque can free fields that
   // code reads, and mutable can read another actor's object.
-  if(!(caps->tag || caps->local || caps->val || caps->unique))
+  if(trace_caps_none(caps))
   {
     pony_assert(0);
     return PONY_TRACE_OPAQUE;
@@ -186,7 +192,7 @@ int trace_caps_mode(const trace_caps_t* caps)
   if(caps->tag)
     return PONY_TRACE_OPAQUE;
 
-  if(caps->local)
+  if(caps->ref || caps->box)
     return PONY_TRACE_MUTABLE;
 
   if(caps->val)
@@ -463,7 +469,8 @@ static bool matches_with(const trace_row_t* rows, size_t row, size_t a,
 static void add_leaf(trace_leaf_t* to, const trace_leaf_t* from)
 {
   to->caps.tag |= from->caps.tag;
-  to->caps.local |= from->caps.local;
+  to->caps.ref |= from->caps.ref;
+  to->caps.box |= from->caps.box;
   to->caps.val |= from->caps.val;
   to->caps.unique |= from->caps.unique;
 

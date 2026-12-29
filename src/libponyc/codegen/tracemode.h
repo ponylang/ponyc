@@ -29,20 +29,26 @@ PONY_EXTERN_C_BEGIN
 token_id trace_member_cap(ast_t* member);
 
 /** The capabilities of the members of a holder type that can hold an
- * object. Start from `{false, false, false, false}`.
+ * object. Start with every field `false`.
  */
 typedef struct trace_caps_t
 {
-  bool tag;     // tag
-  bool local;   // ref or box
-  bool val;     // val
+  bool tag;
+  bool ref;
+  bool box;
+  bool val;
   bool unique;  // iso or trn
 } trace_caps_t;
+
+/** Whether every field is `false`.
+ */
+bool trace_caps_none(const trace_caps_t* caps);
 
 /** The capability of an intersection. `parts` holds the capabilities of the
  * intersection's non-`tag` parts, added with `trace_caps_add`; `parts->tag` is
  * ignored. Returns `tag` if no such part was added, `val` if every part added
- * is `val`, `iso` if every part added is `iso` or `trn`, and `ref` otherwise.
+ * is `val`, `box` if every part added is `val` or `box` and at least one is
+ * `box`, `iso` if every part added is `iso` or `trn`, and `ref` otherwise.
  */
 token_id trace_isect_cap(const trace_caps_t* parts);
 

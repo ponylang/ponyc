@@ -10,7 +10,7 @@ use @pony_ctx[Pointer[None]]()
 // @{(GrowThree[U8]): None} are related. Each union here compiles, because the
 // answer doesn't change how the garbage collector traces an object. Main prints
 // which objects lost their fields to the garbage collector while it held them.
-// The one that is always opaque has to lose them, which shows that the
+// The ones that are always opaque have to lose them, which shows that the
 // collector ran.
 //
 // The bare lambda comes from C. For a lambda in the program, the compiler
@@ -69,6 +69,10 @@ class C10
 class C12
 class C13
 class C14
+  let _mark: Mark
+  new create(bit: I32) => _mark = Mark(bit)
+
+class C15
   let _mark: Mark
   new create(bit: I32) => _mark = Mark(bit)
 
@@ -166,6 +170,10 @@ actor Main
     | (Three, (C6 val, C7 ref))
     | None )
 
+  // A U8 can't be an Any ref, so only the second type holds this tuple.
+  let _number_beside_ref:
+    ((Three, Any ref, C15 ref) | (Two, U8, C15 tag) | None)
+
   // A tuple of the type (Any val, U8) can hold another one.
   let _recursive:
     ((Two, Any ref) | (Three, Any ref) | (Two, (Any val, U8)) | None)
@@ -259,6 +267,7 @@ actor Main
     _other_interface = (f, OnlyI(16))
     _union_element = (f, C5(32))
     _unique_interface = (f, (recover C6(64) end, C7(128)))
+    _number_beside_ref = (f, U8(1), C15(1024))
     _recursive = (f, C1(256))
     let opaque: (Two, C14 tag) = (f, C14(512))
     _in_place = ("", opaque)
@@ -305,6 +314,7 @@ actor Main
     print("a ref below an Any iso", freed, 128)
     print("an Any ref", freed, 256)
     print("always opaque", freed, 512)
+    print("opaque beside an Any ref", freed, 1024)
 
   fun print(name: String, freed: I32, bit: I32) =>
     _env.out.print(name + ": " +
