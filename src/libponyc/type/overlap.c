@@ -939,6 +939,10 @@ struct query_t
   size_t narrowings_len;
   size_t narrowings_cap;
 
+  // A reference to each type parameter that the two types of the query name,
+  // or NULL if they name none (see note_named_typeparams).
+  ast_t* named_typeparams;
+
   // Trees that stay until the query ends: the inputs, the constraints of the
   // union-find nodes, and the trees of frames that finished with bindings that
   // point into them.
@@ -1031,10 +1035,9 @@ static bool is_opaque_ref(query_t* q, ast_t* ref)
 //
 // While the comparison is in progress, unify_var binds no term for which the
 // occurs check gives OCC_UNKNOWN, and no step binds or links through a
-// reference to such a type parameter. A binding or a link made earlier can
-// hold one, if the query also reaches it from outside the method, as when its
-// types name it (ponylang/ponyc#9342). A step that reaches it there also gives
-// OVERLAP_MAYBE.
+// reference to such a type parameter. No earlier binding or link holds one,
+// also if the types of the query name a type parameter of the method: the
+// method that is compared then has other type parameters (see reify_member).
 static int opaque_placeholder;
 
 static bool is_placeholder(ast_t* ref)
@@ -1275,6 +1278,7 @@ static void query_free(query_t* q)
   if(q->narrowings != NULL)
     ponyint_pool_free_size(q->narrowings_cap * sizeof(ast_t*), q->narrowings);
 
+  ast_free_unattached(q->named_typeparams);
   keys_free(q->keys);
 
 #ifndef PONY_NDEBUG
@@ -1437,13 +1441,11 @@ static bool frame_owned(ctx_t* ctx, ast_t* t)
 // comment), the engine relates every pair that it reaches through a binding or
 // a constraint with its own rules (see all_pairs_bound), and a value step
 // relates one set of types however it reaches them (see shared_value). There
-// are three exceptions. First, a query whose types name a type parameter of a
-// method that it compares (ponylang/ponyc#9342, see opaque_placeholder).
-// Second, a query that comes back to a pair in progress inside an alternative
-// that added a binding or a link (ponylang/ponyc#9352, see the Bindings
-// comment). Third, where the compiler builds different definitions in two
-// orders, the engine compares what it receives: the anonymous definitions of
-// ponylang/ponyc#8111.
+// are two exceptions. First, a query that comes back to a pair in progress
+// inside an alternative that added a binding or a link (ponylang/ponyc#9352,
+// see the Bindings comment). Second, where the compiler builds different
+// definitions in two orders, the engine compares what it receives: the
+// anonymous definitions of ponylang/ponyc#8111.
 //
 // Each part of a key starts with a byte that tells its kind, and a string or
 // a nested key starts with its length, so no part is the start of another.
@@ -2523,10 +2525,9 @@ static void read_node(ctx_t* ctx, node_t* n)
 // unify_var leaves out some bindings, and later steps don't read them. For a
 // recursive one past RECURSIVE_BINDING_LIMIT, its step gives INDETERMINATE
 // instead of MAYBE. For one whose occurs check gives OCC_UNKNOWN, as when it
-// names a type parameter of a method in progress or reaches one through a
-// binding (see opaque_placeholder), its step gives what its pairs give. A new
-// binding can make unify_var leave out a later one, and a step that needs the
-// later one can then lose its NO.
+// names a type parameter of a method in progress (see opaque_placeholder), its
+// step gives what its pairs give. A new binding can make unify_var leave out a
+// later one, and a step that needs the later one can then lose its NO.
 //
 // Three steps read less after a link than before, and the pairs that they
 // leave out are related elsewhere:
@@ -2561,16 +2562,13 @@ static void read_node(ctx_t* ctx, node_t* n)
 //
 // So a query that neither guard, RECURSIVE_BINDING_LIMIT, the depth limit, a
 // work limit nor the budget stops gives the same result in every order in
-// which it meets the pairs that bind, with two exceptions. One is where
-// unify_var leaves out a binding that names a type parameter of a method in
-// progress, or reaches one (ponylang/ponyc#9342). The other is where an
-// alternative of a disjunction adds a binding or a link and then comes back to
-// a pair that was in progress when the alternative started
-// (ponylang/ponyc#9352). The revisit takes the pair as it was without the
-// binding, and the alternative's own passes don't run that pair again. An
-// acyclic query leaves out bindings and links that depend on the order, so
-// neither this paragraph nor the one before it holds for one (see
-// could_overlap).
+// which it meets the pairs that bind, with one exception: an alternative of a
+// disjunction adds a binding or a link and then comes back to a pair that was
+// in progress when the alternative started (ponylang/ponyc#9352). The revisit
+// takes the pair as it was without the binding, and the alternative's own
+// passes don't run that pair again. An acyclic query leaves out bindings and
+// links that depend on the order, so neither this paragraph nor the one before
+// it holds for one (see could_overlap).
 //
 // Each pass of all_of after the first needs a new binding or link that stays.
 // A link joins two classes, so there are fewer links than classes. A class's
@@ -2630,6 +2628,32 @@ static void note_narrowings(query_t* q, ast_t* type)
 
   for(ast_t* child = ast_child(type); child != NULL; child = ast_sibling(child))
     note_narrowings(q, child);
+}
+
+// Adds each type parameter that `type`, one of the two types of a query, names,
+// for reify_member. A match inside a generic method can name that method's type
+// parameters, and lead to a comparison of the method itself. The list has a
+// narrowing apart from its root, because its constraint can name one too.
+static void note_named_typeparams(query_t* q, ast_t* type)
+{
+  if(ast_id(type) == TK_TYPEPARAMREF)
+  {
+    if(q->named_typeparams == NULL)
+      q->named_typeparams = ast_from(type, TK_TYPEARGS);
+
+    for(ast_t* ref = ast_child(q->named_typeparams); ref != NULL;
+      ref = ast_sibling(ref))
+    {
+      if(ast_data(ref) == ast_data(type))
+        return;
+    }
+
+    ast_append(q->named_typeparams, ast_dup(type));
+    return;
+  }
+
+  for(ast_t* child = ast_child(type); child != NULL; child = ast_sibling(child))
+    note_named_typeparams(q, child);
 }
 
 // Adds `constraint` to the constraints of `n`, a class of one type parameter.
@@ -3529,10 +3553,10 @@ static bool is_interface(ast_t* t)
 // pair of heads. If the guard never stops the chain, each of these steps has
 // fewer than GUARD_LIMIT earlier steps with a smaller pair, so their sizes are
 // bounded. There are finitely many pairs of bounded size, because
-// type_same_tree compares definitions by pointer, except that reify_method_def
-// can give the type parameters of a method new copies at each step. A chain
-// that names no copies repeats a pair, and the revisit ends it. One that does
-// can go on to OVERLAP_MAX_DEPTH or OVERLAP_BUDGET.
+// type_same_tree compares definitions by pointer, except that reify_member can
+// give the type parameters of a method new copies at each step. A chain that
+// names no copies repeats a pair, and the revisit ends it. One that does can go
+// on to OVERLAP_MAX_DEPTH or OVERLAP_BUDGET.
 //
 // A step on two types of one definition that isn't an interface only compares
 // their type arguments, so it expands no definition, and the guard doesn't
@@ -3696,9 +3720,9 @@ typedef enum
   OCC_NONE,
   // The class occurs, and a type may solve the equation.
   OCC_FLEX,
-  // No result: the type names or reaches a method type parameter in progress,
-  // the walk stopped before the end, or the type has a part that the walk
-  // doesn't handle.
+  // No result: the type names a method type parameter in progress, the walk
+  // stopped before the end, or the type has a part that the walk doesn't
+  // handle.
   OCC_UNKNOWN,
   // Only an infinite type could solve the equation.
   OCC_RIGID
@@ -3819,7 +3843,7 @@ static occ_t occurs_walk_impl(query_t* q, node_t* root, ast_t* t,
     case TK_TYPEPARAMREF:
     {
       // unify_var adds no binding that names a method type parameter in
-      // progress, or reaches one (see opaque_placeholder).
+      // progress (see opaque_placeholder).
       if(is_opaque_ref(q, t))
         return OCC_UNKNOWN;
 
@@ -4107,13 +4131,13 @@ static void add_class_terms(pairs_t* p, class_use_t use,
 // each of the class's bindings and a subtype of each of its constraints. An
 // occurrence of the class in term reached through tuple elements alone needs
 // an infinite type, so the pair is NO. Otherwise term becomes a binding of the
-// class, unless it names or reaches a method type parameter in progress
-// (OCC_UNKNOWN), or it is recursive (OCC_FLEX) and the class has
-// RECURSIVE_BINDING_LIMIT bindings or the query is acyclic. A binding that the
-// limit leaves out gives INDETERMINATE instead of MAYBE. One that an acyclic
-// query leaves out gives MAYBE, so a disjunction ends at that alternative. The
-// pairs hold without the binding too: the type parameter is term in every
-// instantiation that satisfies the forced unifications.
+// class, unless it names a method type parameter in progress (OCC_UNKNOWN), or
+// it is recursive (OCC_FLEX) and the class has RECURSIVE_BINDING_LIMIT
+// bindings or the query is acyclic. A binding that the limit leaves out gives
+// INDETERMINATE instead of MAYBE. One that an acyclic query leaves out gives
+// MAYBE, so a disjunction ends at that alternative. The pairs hold without the
+// binding too: the type parameter is term in every instantiation that
+// satisfies the forced unifications.
 static overlap_t unify_var(query_t* q, node_t* root, ast_t* term)
 {
   class_read_t r;
@@ -4452,12 +4476,16 @@ static overlap_t unify_step(query_t* q, rel_t rel, ast_t* a, ast_t* b)
   return OVERLAP_MAYBE;
 }
 
-// The method reified with the nominal type's type arguments.
+// The method reified with the nominal type's type arguments. It declares no
+// type parameter that the nominal type or the types of the query name. If it
+// needs renamed copies, it uses earlier ones that none of these types name, if
+// there are any. So the steps of `fun m[X](): J[X]` come back to a type that
+// the query has met, and don't make a new one each time.
 static ast_t* reify_member(query_t* q, ast_t* method, ast_t* nominal)
 {
   ast_t* def = nominal_def(nominal);
-  ast_t* r = reify_method_def(method, ast_childidx(def, 1),
-    ast_childidx(nominal, 2), q->opt);
+  ast_t* r = reify_method_def_apart(method, ast_childidx(def, 1),
+    ast_childidx(nominal, 2), q->named_typeparams, q->opt);
 
   if((r != NULL) && (r != method))
     keep_method(q, r);
@@ -4502,11 +4530,10 @@ static bool method_shape_ok(ast_t* sub, ast_t* super)
 // progress, node_of gives no node for its method type parameters, and every
 // relation step that reaches one gives MAYBE, so a NO found here doesn't
 // depend on what they are and holds for every instantiation of them. They stay
-// out of the substitution because reify_method_def's copies of a method can
+// out of the substitution because reify_member's copies of a method can
 // refer to the same type parameter definitions, either the originals or
 // renamed copies, so a binding made in one comparison of a method would carry
-// into another comparison of the same method. A binding made before the
-// comparison can still name one (see opaque_placeholder).
+// into another comparison of the same method.
 //
 // Unlike subtype.c's method comparisons, this doesn't set
 // opt->check.comparing_methods. The flag changes only how subtype.c reads
@@ -6889,6 +6916,8 @@ static overlap_t run_query(ast_t* a, ast_t* b, pass_opt_t* opt,
   q.acyclic = acyclic;
   note_narrowings(&q, a);
   note_narrowings(&q, b);
+  note_named_typeparams(&q, a);
+  note_named_typeparams(&q, b);
   ast_t* sa = counted_canon(&q, a);
   ast_t* sb = counted_canon(&q, b);
 
@@ -6927,9 +6956,8 @@ overlap_t could_overlap(ast_t* a, ast_t* b, pass_opt_t* opt)
   // The steps that an acyclic query leaves out can give more proofs, but they
   // can also hide one. They can use up a limit before the query reaches the
   // part that rules out the pair. They can also make a later binding
-  // recursive, or make it reach a method type parameter in progress, and
-  // unify_var can then leave it out. An acyclic query can still find such a
-  // proof, and a NO is a proof in both.
+  // recursive, and unify_var can then leave it out. An acyclic query can still
+  // find such a proof, and a NO is a proof in both.
   if((r != OVERLAP_NO) && differs)
   {
     bool hit = limit_hit;
