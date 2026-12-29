@@ -3674,8 +3674,10 @@ static deferred_reification_t* lookup_type(pass_opt_t* opt, ast_t* from,
     allow_private, skip_defaults, found);
 }
 
-astlist_t* lookup_reachable_methods(pass_opt_t* opt,
-  deferred_reification_t* fun, ast_t* typeargs)
+// As lookup_reachable_methods. If `for_call` is true, a guard that takes too much
+// work is undecided, as it is for the type of the call.
+static astlist_t* reachable_methods(pass_opt_t* opt,
+  deferred_reification_t* fun, ast_t* typeargs, bool for_call)
 {
   ast_t* group = ast_parent(fun->ast);
 
@@ -3684,7 +3686,7 @@ astlist_t* lookup_reachable_methods(pass_opt_t* opt,
 
   ast_t* default_method = ast_child(group);
   astlist_t* list = NULL;
-  guard_run_t run = {false, false, LOOKUP_WORK_LIMIT};
+  guard_run_t run = {for_call, false, LOOKUP_WORK_LIMIT};
 
   for(ast_t* spec = ast_sibling(default_method); spec != NULL;
     spec = ast_sibling(spec))
@@ -3710,6 +3712,12 @@ astlist_t* lookup_reachable_methods(pass_opt_t* opt,
   if(!ast_checkflag(default_method, AST_FLAG_OVERRIDDEN_DEFAULT))
     list = astlist_push(list, default_method);
   return astlist_reverse(list);
+}
+
+astlist_t* lookup_reachable_methods(pass_opt_t* opt,
+  deferred_reification_t* fun, ast_t* typeargs)
+{
+  return reachable_methods(opt, fun, typeargs, false);
 }
 
 static found_method_t* find_methods(pass_opt_t* opt, ast_t* from, ast_t* type,
@@ -4755,6 +4763,64 @@ static omitted_result_t omitted_default_of_isect(omitted_query_t* q,
   return all;
 }
 
+// The result for the parameter at `q->index` of `method` alone.
+static omitted_result_t omitted_default_of_method(omitted_query_t* q,
+  ast_t* method)
+{
+  ast_t* param = ast_childidx(ast_childidx(method, 3), q->index);
+  omitted_result_t result = {OMITTED_ABSENT, NULL};
+
+  if(param == NULL)
+    return result;
+
+  switch(param_default_kind(param))
+  {
+    case DEFAULT_NONE:
+      result.kind = OMITTED_NONE;
+      result.missing = param;
+      break;
+
+    case DEFAULT_CALLEE: result.kind = OMITTED_CALLEE; break;
+    case DEFAULT_LOC: result.kind = OMITTED_LOC; break;
+  }
+
+  return result;
+}
+
+// `method` is the unguarded method of a method group and has no default
+// argument for the parameter. If a guard is always true, the call can't run
+// `method`. Then the specializations that it can run decide, and they need
+// default arguments of the same kind.
+static omitted_result_t omitted_default_of_specs(omitted_query_t* q,
+  deferred_reification_t* method, omitted_result_t unguarded)
+{
+  ast_t* typeargs = q->typeargs;
+
+  if((typeargs != NULL) && (ast_childcount(typeargs) !=
+    ast_childcount(ast_childidx(method->ast, 2))))
+    typeargs = NULL;
+
+  astlist_t* methods = reachable_methods(q->opt, method, typeargs, true);
+  omitted_result_t result = unguarded;
+
+  for(astlist_t* m = methods; m != NULL; m = astlist_next(m))
+  {
+    omitted_result_t spec = omitted_default_of_method(q, astlist_data(m));
+
+    if((m != methods) && (spec.kind != OMITTED_NONE) &&
+      (spec.kind != result.kind))
+      spec = unguarded;
+
+    result = spec;
+
+    if(result.kind == OMITTED_NONE)
+      break;
+  }
+
+  astlist_free(methods);
+  return result;
+}
+
 static omitted_result_t omitted_default_of_nominal(omitted_query_t* q,
   ast_t* type)
 {
@@ -4773,7 +4839,6 @@ static omitted_result_t omitted_default_of_nominal(omitted_query_t* q,
   if(method == NULL)
     return result;
 
-  ast_t* param = ast_childidx(ast_childidx(method->ast, 3), q->index);
   ast_t* self = (q->self != NULL) ? q->self :
     ((q->arrow != NULL) ? q->arrow : type);
   size_t written = (q->typeargs != NULL) ? ast_childcount(q->typeargs) : 0;
@@ -4785,18 +4850,14 @@ static omitted_result_t omitted_default_of_nominal(omitted_query_t* q,
     accepts_typeargs(method, self, q->this_cap, q->typeargs, written, true,
       true, q->from, q->opt));
 
-  if(usable && (param == NULL))
+  if(usable)
   {
-    result.kind = OMITTED_ABSENT;
-  }
-  else if(usable)
-  {
-    switch(param_default_kind(param))
-    {
-      case DEFAULT_NONE: result.missing = param; break;
-      case DEFAULT_CALLEE: result.kind = OMITTED_CALLEE; break;
-      case DEFAULT_LOC: result.kind = OMITTED_LOC; break;
-    }
+    result = omitted_default_of_method(q, method->ast);
+    ast_t* group = ast_parent(method->ast);
+
+    if((result.kind == OMITTED_NONE) && (group != NULL) &&
+      (ast_id(group) == TK_METHODGROUP) && (ast_child(group) == method->ast))
+      result = omitted_default_of_specs(q, method, result);
   }
 
   deferred_reify_free(method);

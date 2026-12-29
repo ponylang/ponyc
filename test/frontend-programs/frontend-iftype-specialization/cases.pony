@@ -915,3 +915,46 @@ primitive IS32Run
     var from_ring = IS32Ring.f[IS32K0 ref]()
     out.push("iftype-specialization-over-the-work-limit", from_ring.string())
     from_ring = "wide"
+
+primitive IS33Default[A: Any val]
+  fun f(x: I32): I32 =>
+    x
+
+  fun f(x: I32 = 1): I32 iftype A <: Stringable val =>
+    x
+
+  fun f(x: I32 = 2): I32 iftype A <: Any val =>
+    x
+
+  fun eq(that: Any box, x: I32): Bool =>
+    x == 0
+
+  fun eq(that: Any box, x: I32 = 1): Bool iftype A <: Stringable val =>
+    x == 1
+
+  fun eq(that: Any box, x: I32 = 2): Bool iftype A <: Any val =>
+    x == 1
+
+primitive IS33Caller[A: Any val]
+  fun call(): I32 =>
+    IS33Default[A].f()
+
+  fun partial(): I32 =>
+    (IS33Default[A]~f())()
+
+  fun pattern(): I32 =>
+    match "any"
+    | IS33Default[A] => 1
+    else
+      2
+    end
+
+// A guard is always true, so only the two methods with a default can run.
+primitive IS33Run
+  fun apply(out: _SyncOut) =>
+    out.exit("iftype-specialization-defaults-first",
+      (IS33Caller[U8].call() * 100) + (IS33Caller[U8].partial() * 10) +
+      IS33Caller[U8].pattern())
+    out.exit("iftype-specialization-defaults-second",
+      (IS33Caller[IS33Run].call() * 100) +
+      (IS33Caller[IS33Run].partial() * 10) + IS33Caller[IS33Run].pattern())
