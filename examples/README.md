@@ -48,7 +48,7 @@ Uses a method with an optional argument where an interface has a shorter one. `_
 
 ### [noalloc](language-features/noalloc/)
 
-Uses the `\noalloc\` annotation on methods to guarantee they perform no heap allocation. A trait declares `\noalloc\` on `score()`, and two implementing classes provide `\noalloc\` implementations whose bodies contain no heap allocation.
+Uses the `\noalloc\` annotation on methods to guarantee they perform no heap allocation. A trait declares `\noalloc\` on `score()`, and two implementing classes provide `\noalloc\` implementations whose bodies contain no heap allocation. Use Go to Implementation on `_Scorer.score` in `pony-lsp` to find both bodies.
 
 ### [printargs](language-features/printargs/)
 

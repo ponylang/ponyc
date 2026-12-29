@@ -1,5 +1,6 @@
 use ".."
 use "collections"
+use "files"
 use "pony_compiler"
 use "json"
 
@@ -185,6 +186,38 @@ primitive TypeHierarchy
         true  // non-nominal type form — allow through
       end
     end
+
+  fun _owner_key(entity: AST): String ? =>
+    // A declaration can move within a package between compilations.
+    let file = entity.source_file() as String
+    Path.join(Path.dir(file), entity(0)?.token_value() as String)
+
+  fun _providers(
+    entity: AST,
+    current: (Map[String, AST] box | None) = None)
+    : Array[AST]
+  =>
+    """
+    Return `entity` and all types that it provides, also through other types.
+    If you supply `current`, follow only types present in that map.
+    """
+    let result = Array[AST]
+    let entities = [entity]
+    try
+      while entities.size() > 0 do
+        let next = entities.pop()?
+        if result.contains(next, {(a, b) => a == b }) then continue end
+        result.push(next)
+        for parent in _provides_defs(next(3)?).values() do
+          match \exhaustive\ current
+          | None => entities.push(parent)
+          | let index: Map[String, AST] box =>
+            try entities.push(index(_owner_key(parent)?)?) end
+          end
+        end
+      end
+    end
+    result
 
   fun _provides_defs(provides: AST box): Array[AST val] =>
     """

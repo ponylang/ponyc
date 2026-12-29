@@ -4,11 +4,21 @@ primitive SourceText
   """
   Tells what is in the source from what the compiler added.
   """
-  fun has_name(ast: AST box, name: String): Bool =>
+  fun has_name(
+    ast: AST box,
+    name: String,
+    file: (Columns | None) = None)
+    : Bool
+  =>
     """
     Return whether the source has `name` at the position of `ast`.
+    If supplied, `file` must refer to the source of `ast`.
     """
-    let columns = Columns(ast)
+    let columns =
+      match \exhaustive\ file
+      | let existing: Columns => existing
+      | None => Columns(ast)
+      end
     let start = columns.index(ast.position())
     columns.source.at(name, start.isize()) and
       (SourceScanner.skip_name(columns.source, start) ==

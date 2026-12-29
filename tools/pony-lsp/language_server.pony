@@ -224,6 +224,8 @@ actor LanguageServer is (Notifier & RequestSender)
       | Methods.text_document().declaration()
       | Methods.text_document().definition() =>
         _route_doc(r, {(wm, uri, req) => wm.goto_definition(uri, req) })
+      | Methods.text_document().implementation() =>
+        _route_doc(r, {(wm, uri, req) => wm.implementation(uri, req) })
       | Methods.text_document().type_definition() =>
         _route_doc(r, {(wm, uri, req) => wm.type_definition(uri, req) })
       | Methods.text_document().hover() =>
@@ -471,6 +473,7 @@ actor LanguageServer is (Notifier & RequestSender)
                     .update("save", JSONObject.update("includeText", true)))
                 .update("declarationProvider", true)
                 .update("definitionProvider", true)
+                .update("implementationProvider", true)
                 .update("typeDefinitionProvider", true)
                 .update("referencesProvider", true)
                 .update(

@@ -17,6 +17,7 @@ actor \nodoc\ Main is TestList
     Run all pony-lsp test suites.
     """
     test(_InitializeTest)
+    test(_ImplementationTest)
     test(_WorkspaceConfigurationTest)
     test(_DidChangeConfigurationTest)
     test(_DidChangeConfigurationNullTest)
@@ -86,6 +87,7 @@ class \nodoc\ iso _InitializeTest is UnitTest
           try
             let response = harness.sent(0)? as ResponseMessage
             let caps = JSONNav(response.result)("capabilities")
+            h.assert_true(caps("implementationProvider").as_bool()?)
             let tokens = caps("semanticTokensProvider")
             h.assert_true(tokens("full").as_bool()?)
             let types = tokens("legend")("tokenTypes").as_array()?
@@ -99,7 +101,7 @@ class \nodoc\ iso _InitializeTest is UnitTest
             h.assert_eq[USize](
               0, tokens("legend")("tokenModifiers").as_array()?.size())
           else
-            h.fail("Missing semantic token provider or legend")
+            h.fail("Missing implementation or semantic token capability")
           end
           h.complete(true)
           res}
