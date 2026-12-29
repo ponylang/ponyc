@@ -813,6 +813,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix valid `iftype` conditions on type parameters that name each other being rejected ([PR #9459](https://github.com/ponylang/ponyc/pull/9459))
 - Fix union type inference for lambdas with a written capability and viewpoints ([PR #9456](https://github.com/ponylang/ponyc/pull/9456))
 - Keep the default type argument in two more kinds of calls ([PR #9448](https://github.com/ponylang/ponyc/pull/9448))
+- Fix valid `match` expressions rejected for a type parameter with large unions ([PR #9465](https://github.com/ponylang/ponyc/pull/9465))
 
 ### Added
 
