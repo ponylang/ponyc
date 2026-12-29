@@ -4303,8 +4303,9 @@ static ast_t* box_call_signature(pass_opt_t* opt, ast_t* ast, ast_t* r_field,
 // type `need`, which is NULL if apply can't be box.
 //
 // The field has the argument's own type, with two exceptions:
-// - `arg` is an iftype whose own type wasn't valid, but whose branches fit its
-//   declared target or each of the types that a union's members take; or
+// - `arg` is an iftype whose own type wasn't valid, but that waited for a type
+//   argument, or whose branches fit its declared target or each of the types
+//   that a union's members take; or
 // - `inside` names a type parameter that an enclosing iftype narrows, the
 //   argument's type isn't over a limit, and either the lambda's class can't
 //   name that type or a read of that field wouldn't fit in the parameter

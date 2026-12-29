@@ -76,4 +76,7 @@ iftype-union-of-capabilities: special special 0
 iftype-union-of-capabilities: first first none
 iftype-value-that-stays-inside-the-branch: baz
 iftype-value-that-stays-inside-the-branch: baz77
+iftype-argument-without-type-argument: only k; only k, u8 9; only k; only k
+iftype-argument-without-type-argument: u8 1; u16 5, u8 9; u8 3; u8 4
+iftype-argument-without-type-argument: u8 1; u8 2, u8 9; u8 3; u8 4
 iftype-as-operand-in-trait-literal: field: U8

@@ -470,7 +470,8 @@ static bool is_antecedent_dependent(ast_t* arg)
 {
   // subtree_has_dependent doesn't look inside an array literal that isn't in
   // the value. A `break [3]` in it can still be the value of a loop around it.
-  return subtree_has_dependent(arg, arg) || infer_needs_antecedent_type(arg);
+  return subtree_has_dependent(arg, arg) || infer_needs_antecedent_type(arg) ||
+    iftype_waits_for_typearg(arg);
 }
 
 // True when a lambda or bare lambda has any parameter without an explicit
@@ -1870,6 +1871,9 @@ static void report_unbound(pass_opt_t* opt, ast_t* error_at,
       ast_error_continue(opt->check.errors, rec->unbound.anchor,
         "this argument cannot determine '%s'", tp_name);
       ast_error_continue(opt->check.errors, rec->unbound.anchor,
+        iftype_waits_for_typearg(rec->unbound.anchor) ?
+        "a value in this iftype has a type that is valid only in its branch, "
+        "so the iftype has no type of its own" :
         "its type is inferred from the parameter");
       ast_error_continue(opt->check.errors, rec->unbound.anchor,
         "with the type argument written, this argument's type comes "

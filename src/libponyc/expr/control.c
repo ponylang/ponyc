@@ -1444,23 +1444,35 @@ bool control_or_newref_fits(pass_opt_t* opt, ast_t* value, ast_t* target,
   return control_retype_to_fit(opt, value, target, CONTROL_FIT_NORMAL, errorf);
 }
 
-bool iftype_used_declared_target(ast_t* value)
+// Whether `value`, an iftype (possibly in sequences), or an iftype in any
+// nested non-jumping branch of it, has `flag`.
+static bool iftype_has_flag(ast_t* value, uint32_t flag)
 {
   ast_t* iftype_set = iftype_of_value(value);
 
   if(iftype_set == NULL)
     return false;
 
-  if(ast_checkflag(iftype_set, AST_FLAG_IFTYPE_DECLARED_TARGET))
+  if(ast_checkflag(iftype_set, flag))
     return true;
 
   AST_GET_CHILDREN(iftype_set, left_control, right);
   ast_t* left = ast_childidx(left_control, 2);
 
   return (!ast_checkflag(left, AST_FLAG_JUMPS_AWAY) &&
-      iftype_used_declared_target(left)) ||
+      iftype_has_flag(left, flag)) ||
     (!ast_checkflag(right, AST_FLAG_JUMPS_AWAY) &&
-      iftype_used_declared_target(right));
+      iftype_has_flag(right, flag));
+}
+
+bool iftype_used_declared_target(ast_t* value)
+{
+  return iftype_has_flag(value, AST_FLAG_IFTYPE_DECLARED_TARGET);
+}
+
+bool iftype_waits_for_typearg(ast_t* value)
+{
+  return iftype_has_flag(value, AST_FLAG_IFTYPE_WAITS);
 }
 
 void iftype_mark_declared_target(ast_t* ast)
@@ -2668,6 +2680,18 @@ static ast_t* iftype_write_branch_type_impl(pass_opt_t* opt, ast_t* type,
 
       return written;
     }
+  }
+
+  // The call has no type argument for the parameter yet. Once it has one, the
+  // value can still fit the parameter's type.
+  if((too_large == NULL) && (used_declared != NULL) &&
+    (call_target >= ANTECEDENT_TARGET_UNINFERRED))
+  {
+    errorframe_discard(&why);
+    ast_setflag(result, AST_FLAG_IFTYPE_WAITS);
+    iftype_mark_declared_target(result);
+    *used_declared = true;
+    return typeparam_write_parents(type, owner);
   }
 
   if(!report)

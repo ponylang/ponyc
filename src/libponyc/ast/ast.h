@@ -130,7 +130,8 @@ enum
   AST_FLAG_WRITTEN_CAP = AST_FLAG_IMPORT,
   // On TK_IFTYPE_SET only (disjoint from the nodes above): the iftype's own
   // type wasn't valid, but its branches fit its declared target, or each of the
-  // types that the members of a union take. Set through
+  // types that the members of a union take. Also set together with
+  // AST_FLAG_IFTYPE_WAITS, before the branches are checked. Set through
   // iftype_mark_declared_target.
   AST_FLAG_IFTYPE_DECLARED_TARGET = AST_FLAG_IMPORT,
 
@@ -189,6 +190,7 @@ enum
   // method that the call can run is the one that the default was copied from,
   // with the type arguments that the copy has.
   // On a TK_ISECTTYPE, the bit is AST_FLAG_MODIFIED_SUBJECT.
+  // On a TK_IFTYPE_SET, the bit is AST_FLAG_IFTYPE_WAITS.
   AST_FLAG_ONLY_DEFAULT = 0x2000000,
   // On a TK_ISECTTYPE in a narrowed type parameter's constraint only (disjoint
   // from arguments): the subject of the iftype or of a clause of the method
@@ -199,6 +201,12 @@ enum
   // type argument can be in a constraint, so this can't be a bit that a type
   // argument has.
   AST_FLAG_MODIFIED_SUBJECT = AST_FLAG_ONLY_DEFAULT,
+  // On a TK_IFTYPE_SET only (disjoint from arguments' TK_SEQs and types): an
+  // argument, or an iftype at the end of a branch of one, whose own type isn't
+  // valid, for a parameter whose type names a type parameter that the call had
+  // no type argument for. The type is no evidence for that type argument
+  // (iftype_waits_for_typearg).
+  AST_FLAG_IFTYPE_WAITS = AST_FLAG_ONLY_DEFAULT,
   // Loop part has a reachable value break.
   // On a specialization in a TK_METHODGROUP, the bit is AST_FLAG_NEVER_HOLDS.
   // On a TK_ISECTTYPE, it's AST_FLAG_ALIASED_SUBJECT.
