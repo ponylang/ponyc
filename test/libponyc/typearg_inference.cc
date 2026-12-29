@@ -365,6 +365,56 @@ TEST_F(TypeArgInferenceTest, DefaultDropped_NamesEarlierTypeParam)
   TEST_EQUIV(inferred, explicit_form);
 }
 
+TEST_F(TypeArgInferenceTest, DefaultKept_CallInTheGenericItself)
+{
+  // The default names Y, and the type argument for Y names the X around the
+  // call. That X is the same type parameter as the one being inferred.
+  const struct { const char* def; const char* inferred; const char* written; }
+    rows[] =
+  {
+    {"primitive P\n"
+      "  fun h[Y: Any val, X: Any val = Named[Y]](y: Y, x: X): Array[X] =>\n"
+      "    let xs = Array[X]\n",
+      "h(x, C)", "h[X, Named[X]](x, C)"},
+    {"primitive P\n"
+      "  fun h[Y: Any val, X: Any val = Named[Y]](y: Y, x: X): Array[X] =>\n"
+      "    let xs = Array[X]\n",
+      "h(x, CV)", "h[X, Named[X]](x, CV)"},
+    {"class val P[Y: Any val, X: Any val = Named[Y]]\n"
+      "  new val create(y: Y, x: X) => None\n"
+      "  fun h(x: X): Array[X] =>\n"
+      "    let xs = Array[X]\n",
+      "P(x, C)", "P[X, Named[X]](x, C)"},
+
+    // No argument gives a type for X.
+    {"primitive P\n"
+      "  fun h[Y: Any val, X: Any val = Named[Y]](y: Y, x: (X | None) = None)\n"
+      "    : Array[X]\n"
+      "  =>\n"
+      "    let xs = Array[X]\n",
+      "h(x)", "h[(X | None), Named[(X | None)]](x)"}
+  };
+
+  for(const auto& row : rows)
+  {
+    std::string prelude = std::string(
+      "interface val Named[T: Any val]\n"
+      "  fun name(): String\n"
+      "class C\n"
+      "  new create() => None\n"
+      "  fun name(): String => \"C\"\n"
+      "class CV\n"
+      "  new val create() => None\n"
+      "  fun name(): String => \"CV\"\n") + row.def + "    ";
+    std::string inferred = prelude + row.inferred + "\n    xs\n";
+    std::string written = prelude + row.written + "\n    xs\n";
+    SCOPED_TRACE(inferred);
+    TearDown();
+    SetUp();
+    TEST_EQUIV(inferred.c_str(), written.c_str());
+  }
+}
+
 TEST_F(TypeArgInferenceTest, DefaultDropped_NamesCallersTypeParam)
 {
   // The default is the caller's own type parameter in a union.
@@ -8843,6 +8893,150 @@ TEST_F(TypeArgInferenceTest, DefaultKept_ConstructorCallNextToUntypedLiteral)
   }
 }
 
+TEST_F(TypeArgInferenceTest, DefaultKept_ConstructorCallAndLiteralInBranches)
+{
+  // C has to become a C val to fit the default, and a C ref isn't valid for X.
+  // Without the default, that's an error.
+  const struct { const char* param; const char* arg; } rows[] =
+  {
+    {"X", "if k then 1 else C end"},
+    {"Same[X]", "if k then 1 else C end"},
+    {"X", "if k then 1 elseif k then C else (if k then C else 2 end) end"},
+    {"X", "(None; if k then (None; 1) else (None; C) end)"},
+    {"X", "match n | let u: U8 => 1 else C end"},
+    {"X", "match n | let u: U8 => C | None => 1 end"},
+    {"X", "match n | let u: U8 if k => 1 | let v: U8 => C else C end"},
+    {"X", "match n | let u: U8 => (if k then C else 1 end) | None => C end"},
+    {"X", "if k then (match n | let u: U8 => 1 | None => C end) else C end"},
+    {"X", "while k do if k then break C else 1 end else C end"},
+    {"X", "try if k then error end; C else 1 end"},
+    {"X", "if k then C elseif k then return C else 1 end"},
+    {"X", "iftype A <: U8 then 1 else (if k then C else C end) end"},
+    {"X", "iftype A <: U8 then (if k then C else 1 end) else C end"},
+    {"X", "if k then (iftype A <: U8 then 1 else C end) else C end"}
+  };
+
+  const char* prelude =
+    "interface val AddsU8\n"
+    "  fun add(y: U8): U8\n"
+    "class C is AddsU8\n"
+    "  new create() => None\n"
+    "  fun add(y: U8): U8 => y\n"
+    "type Same[X: Any val] is X\n"
+    "primitive P\n"
+    "  fun f[A: (U8 | String)](k: Bool, n: (U8 | None)): AddsU8 =>\n"
+    "    ";
+
+  for(const auto& row : rows)
+  {
+    std::string method = std::string(
+      "  fun two[X: Any val = AddsU8](y: X, x: ") + row.param + "): X => x\n";
+    std::string inferred = std::string(prelude) + "two(C, " + row.arg + ")\n" +
+      method;
+    std::string written = std::string(prelude) + "two[AddsU8](C, " + row.arg +
+      ")\n" + method;
+    SCOPED_TRACE(inferred);
+    TearDown();
+    SetUp();
+    TEST_EQUIV(inferred.c_str(), written.c_str());
+  }
+}
+
+TEST_F(TypeArgInferenceTest, DefaultKept_NarrowedBranchNextToLiteralFitsIt)
+{
+  // A is a U8 in the `then` branch, also for the branches of the `if` in there.
+  const char* prelude =
+    "interface val Adds[T: Any val]\n"
+    "  fun add(y: T): T\n"
+    "class G[T: Any val]\n"
+    "  new create() => None\n"
+    "  fun add(y: T): T => y\n"
+    "primitive P\n"
+    "  fun f[A: (U8 | U16 | String), X: Any val = Adds[A]](a: A, y: X, x: X)\n"
+    "    : X\n"
+    "  =>\n"
+    "    x\n"
+    "  fun g[A: (U8 | U16 | String)](a: A, k: Bool): Adds[A] =>\n"
+    "    f";
+  const char* args =
+    "(a, G[A],\n"
+    "      iftype A <: U8 then (if k then G[U8] else 1 end) else G[A] end)\n";
+  std::string inferred = std::string(prelude) + args;
+  std::string written = std::string(prelude) + "[A, Adds[A]]" + args;
+  TEST_EQUIV(inferred.c_str(), written.c_str());
+}
+
+TEST_F(TypeArgInferenceTest, DefaultKept_BranchesFitItThroughLaterTypeParam)
+{
+  // The default of Y is X. The C fits the default of X once it's recovered, so
+  // X keeps its default, although b's own type is a valid X too.
+  const char* const args[] =
+  {
+    "if k then U8(1) else C end",
+    "if k then 1 else C end",
+    "match n | let u: U8 => 1 else C end",
+    "match n | let u: U8 => 1 | None => C end",
+    "iftype A <: U8 then 1 else C end"
+  };
+
+  const char* prelude =
+    "interface val AddsU8\n"
+    "  fun add(y: U8): U8\n"
+    "interface val AddsAndMuls\n"
+    "  fun add(y: U8): U8\n"
+    "  fun mul(y: U8): U8\n"
+    "class C is AddsAndMuls\n"
+    "  new create() => None\n"
+    "  fun add(y: U8): U8 => y\n"
+    "  fun mul(y: U8): U8 => y\n"
+    "primitive P\n"
+    "  fun f[X: Any val = AddsU8, Y: Any val = X](x: X, y: Y): Array[X] =>\n"
+    "    Array[X]\n"
+    "  fun g[A: (U8 | String)](b: AddsAndMuls, k: Bool, n: (U8 | None)) =>\n"
+    "    let xs = f";
+
+  for(const char* arg : args)
+  {
+    std::string inferred = std::string(prelude) + "(b, " + arg + ")\n    xs\n";
+    std::string written = std::string(prelude) + "[AddsU8, AddsU8](b, " + arg +
+      ")\n    xs\n";
+    SCOPED_TRACE(inferred);
+    TearDown();
+    SetUp();
+    TEST_EQUIV(inferred.c_str(), written.c_str());
+  }
+}
+
+TEST_F(TypeArgInferenceTest, DefaultDropped_BranchNextToLiteralMisfits)
+{
+  // One branch doesn't fit the default, whatever the others do. The call
+  // recovers no constructor call in a tuple.
+  const struct { const char* param; const char* arg; } rows[] =
+  {
+    {"X", "if k then 1 elseif k then C else (if k then s else 2 end) end"},
+    {"X", "if k then 1.5 else C end"},
+    {"X", "match k | true => C | false => (if k then s else 2 end) end"},
+    {"(X, U8)", "(if k then C else 1 end, 1)"}
+  };
+
+  for(const auto& row : rows)
+  {
+    std::string src = std::string(
+      "interface val AddsU8\n"
+      "  fun add(y: U8): U8\n"
+      "class C is AddsU8\n"
+      "  new create() => None\n"
+      "  fun add(y: U8): U8 => y\n"
+      "primitive P\n"
+      "  fun two[X: Any val = AddsU8](y: X, x: ") + row.param +
+      ") => None\n"
+      "  fun f(k: Bool, s: String) =>\n"
+      "    two(C, " + row.arg + ")\n";
+    SCOPED_TRACE(src);
+    DO(check_default_row(src, "type argument is outside its constraint"));
+  }
+}
+
 // Because of the literal, the default for X doesn't stay, although the call
 // recovers the C next to it. X can be Sub, and that accepts both arguments. In
 // the second row, it isn't known yet whether Sub is valid for X, because its
@@ -9563,10 +9757,9 @@ TEST_F(TypeArgInferenceTest, DefaultDropped_ThisMayBeComplete)
   }
 }
 
-// The check for a default doesn't recover the C next to the 1, but the call
-// does if Y's type argument is AddsU8. So a misfit there doesn't show that the
-// call needs the default for X, and the array literal needs C tag.
-TEST_F(TypeArgInferenceTest, DefaultDropped_LiteralMisfitIsNotCertain)
+// The call recovers the C next to the 1 if Y's type argument is AddsU8. So it
+// doesn't need the default for X, and the array literal needs C tag.
+TEST_F(TypeArgInferenceTest, DefaultDropped_RecoveredNextToLiteral)
 {
   const char* const args[] =
   {
@@ -9589,6 +9782,41 @@ TEST_F(TypeArgInferenceTest, DefaultDropped_LiteralMisfitIsNotCertain)
       "    None\n"
       "  fun g(c: Bool, ai: AddsU8, ct: C tag) =>\n"
       "    f(C, ai, ") + arg + ")\n";
+    SCOPED_TRACE(src);
+    DO(check_default_row(src, NULL));
+  }
+}
+
+// Without the default for X, the last argument doesn't fit. The array literal
+// has no type yet, so it doesn't show whether it fits the default.
+TEST_F(TypeArgInferenceTest, DefaultKept_LiteralMisfitsWithoutIt)
+{
+  struct
+  {
+    const char* param;
+    const char* arg;
+  } const rows[] =
+  {
+    {"(U8 | AsTag[X] tag)", "if c then 1 else this end"},
+    {"(U8, AsTag[X] tag)", "(1, this)"},
+    {"(AsTag[X] tag | (U8, AsTag[X] tag))", "(1, this)"},
+    {"(U8 | AsTag[X] tag)", "match c | true => 1 else this end"}
+  };
+
+  for(const auto& row : rows)
+  {
+    std::string src = std::string("class C\n"
+      "  new create() => None\n"
+      "interface AsTag[T]\n"
+      "  fun tag m(x: T): None\n"
+      "primitive P\n"
+      "  fun f[X: Any #share = C val](x: X, z: Array[X], y: ") + row.param +
+      ") =>\n"
+      "    None\n"
+      "class K\n"
+      "  new create(c: Bool, cv: C val) =>\n"
+      "    P.f(C, [cv], " + row.arg + ")\n"
+      "  fun tag m(x: C val): None => None\n";
     SCOPED_TRACE(src);
     DO(check_default_row(src, NULL));
   }
