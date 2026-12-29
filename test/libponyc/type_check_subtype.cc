@@ -8535,3 +8535,805 @@ TEST_F(SubTypeTest, DefinitionsWithATraitInManyProvidesLists)
   ASSERT_FALSE(defs_rule_out_subtype(type_of("c"), type_of("t0")));
   ASSERT_TRUE(defs_rule_out_subtype(type_of("c"), type_of("other")));
 }
+
+// `get` is the only method that can be wrong. The other methods lead back to
+// the interface with other type arguments.
+static std::string wrong_get_in_recursive_interface(const char* sub_get,
+  const char* super_get)
+{
+  return std::string(
+    "interface I[A, B, C1]\n"
+    "  fun m0(): I[B, C1, A]\n"
+    "  fun m1(): I[String iso, B, C1]\n"
+    "  fun m2(): I[String ref, B, C1]\n") +
+    super_get +
+    "class C[A, B, C1]\n"
+    "  fun m0(): C[B, C1, A] => m0()\n"
+    "  fun m1(): C[String iso, B, C1] => m1()\n"
+    "  fun m2(): C[String ref, B, C1] => m2()\n" +
+    sub_get +
+    "actor Main\n"
+    "  new create(env: Env) => None\n"
+    "  fun f(c: C[String, String, String]): I[String, String, String] =>\n"
+    "    c\n";
+}
+
+static const char* wrong_get_reason =
+  "String val^ is not a subtype of String iso^: "
+  "val^ is not a subcap of iso^";
+
+static const char* wrong_get_method =
+  "C[String iso, String iso, String iso] ref is not a subtype of "
+  "I[String iso, String iso, String iso] ref: "
+  "method 'get' has an incompatible signature";
+
+// `get` matches for the type arguments in `f`. It's wrong only for some that
+// the other methods lead to.
+TEST_F(SubTypeTest, ErrorNamesTheFailingMethodOfARecursiveInterface)
+{
+  std::string src = wrong_get_in_recursive_interface(
+    "  fun get(x: (A | B | C1)): None => None\n",
+    "  fun get(x: String val): None\n");
+
+  const char* errs[] = {"function body isn't the result type", NULL};
+  DO(test_expected_errors(src.c_str(), "expr", errs));
+  DO(check_frame_exact(0, wrong_get_reason));
+  DO(check_frame_exact(0, wrong_get_method));
+}
+
+// `get` is wrong for all type arguments, so the error also names it for the
+// ones in `f`. C[String iso, String val, String val] is from a comparison that
+// `m1` leads to.
+TEST_F(SubTypeTest, ErrorNamesTheFailingMethodWithAnotherResultType)
+{
+  std::string src = wrong_get_in_recursive_interface(
+    "  fun get(): U8 => 0\n",
+    "  fun get(): String\n");
+
+  const char* errs[] = {"function body isn't the result type", NULL};
+  DO(test_expected_errors(src.c_str(), "expr", errs));
+  DO(check_frame_exact(0,
+    "method result U8 val is not a subtype of String val"));
+  DO(check_frame_exact(0,
+    "C[String iso, String val, String val] ref is not a subtype of "
+    "I[String iso, String val, String val] ref: "
+    "method 'get' has an incompatible signature"));
+}
+
+// N is wrong for `Any tag` because of its annotation, not its capability.
+TEST_F(SubTypeTest, ErrorNamesTheFailingMethodWithANosupertypeArgument)
+{
+  const char* src =
+    "interface I[A, B, C1]\n"
+    "  fun m0(): I[B, C1, A]\n"
+    "  fun m1(): I[N, B, C1]\n"
+    "  fun m2(): I[N, B, C1]\n"
+    "  fun get(): Any tag\n"
+    "class C[A, B, C1]\n"
+    "  fun m0(): C[B, C1, A] => m0()\n"
+    "  fun m1(): C[N, B, C1] => m1()\n"
+    "  fun m2(): C[N, B, C1] => m2()\n"
+    "  fun get(): (A | B | C1) => get()\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n"
+    "  fun f(c: C[String, String, String]): I[String, String, String] => c\n"
+    "class \\nosupertype\\ N\n";
+
+  const char* errs[] = {"function body isn't the result type", NULL};
+  DO(test_expected_errors(src, "expr", errs));
+  DO(check_frame_exact(0,
+    "C[N ref, String val, String val] ref is not a subtype of "
+    "I[N ref, String val, String val] ref: "
+    "method 'get' has an incompatible signature"));
+}
+
+TEST_F(SubTypeTest, ErrorNamesAMissingMethodOfARecursiveInterface)
+{
+  std::string src = wrong_get_in_recursive_interface("",
+    "  fun get(): String\n");
+
+  const char* errs[] = {"function body isn't the result type", NULL};
+  DO(test_expected_errors(src.c_str(), "expr", errs));
+  DO(check_frame_exact(0,
+    "C[String iso, String val, String val] ref is not a subtype of "
+    "I[String iso, String val, String val] ref: it has no method 'get'"));
+}
+
+// Both `a` and `b` are wrong because of a type that doesn't match an
+// interface. The error for an intersection doesn't say why its members don't
+// match, so `b` mustn't go before `a`.
+TEST_F(SubTypeTest, ErrorDoesNotPreferAMethodWithAnIntersection)
+{
+  const char* src =
+    "interface J\n"
+    "interface I1\n"
+    "  fun start(): I2\n"
+    "interface I2\n"
+    "  fun a(): I3\n"
+    "  fun b(): I4\n"
+    "interface I3\n"
+    "  fun c(): U8\n"
+    "interface I4\n"
+    "  fun d(): U8\n"
+    "interface S4\n"
+    "  fun d(): String\n"
+    "class C1\n"
+    "  fun start(): C2 => C2\n"
+    "class C2\n"
+    "  fun a(): C3 => C3\n"
+    "  fun b(): (S4 & J) => b()\n"
+    "class C3\n"
+    "  fun c(): String => \"\"\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let x: I1 = C1\n";
+
+  const char* errs[] = {"right side must be a subtype of left side", NULL};
+  DO(test_expected_errors(src, "expr", errs));
+  DO(check_frame_exact(0, "String val is not a subtype of U8 val"));
+  DO(check_frame_exact(0,
+    "C3 ref is not a subtype of I3 ref: "
+    "method 'c' has an incompatible signature"));
+}
+
+// Wraps each type in 28 generic classes, one inside another. Returns the
+// declarations of the classes.
+static std::string nest_in_classes(std::string* sub, std::string* super)
+{
+  std::string classes;
+
+  for(int i = 0; i < 28; i++)
+  {
+    std::string name = "L" + std::to_string(i);
+    classes += "class " + name + "[A]\n";
+    *sub = name + "[" + *sub + "]";
+    *super = name + "[" + *super + "]";
+  }
+
+  return classes;
+}
+
+// Only `w` fails by itself. A full comparison of `big` checks the type argument
+// of each class in both directions, so each class doubles the work.
+TEST_F(SubTypeTest, ErrorNamesTheFailingMethodAfterDeepTypeArguments)
+{
+  std::string sub = "IA";
+  std::string super = "IB";
+  std::string classes = nest_in_classes(&sub, &super);
+
+  std::string src =
+    "interface IA\n"
+    "  fun f(): None\n"
+    "interface IB\n"
+    "  fun f(): None\n" +
+    classes +
+    "interface I1\n"
+    "  fun a(): I2\n"
+    "interface I2\n"
+    "  fun big(): " + super + "\n"
+    "  fun z(): I3\n"
+    "  fun w(): U8\n"
+    "interface I3\n"
+    "  fun c(): U8\n"
+    "class C1\n"
+    "  fun a(): C2 => C2\n"
+    "class C2\n"
+    "  fun big(): " + sub + " => big()\n"
+    "  fun z(): C3 => C3\n"
+    "  fun w(): String => \"\"\n"
+    "class C3\n"
+    "  fun c(): None => None\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let x: I1 = C1\n";
+
+  const char* errs[] = {"right side must be a subtype of left side", NULL};
+  DO(test_expected_errors(src.c_str(), "expr", errs));
+  DO(check_frame_exact(0, "String val is not a subtype of U8 val"));
+  DO(check_frame_exact(0,
+    "C2 ref is not a subtype of I2 ref: "
+    "method 'w' has an incompatible signature"));
+}
+
+// `y` fails only because IA doesn't match IB, so it mustn't go before `x`.
+TEST_F(SubTypeTest, ErrorDoesNotPreferAMethodWithInterfaceTypeArguments)
+{
+  const char* src =
+    "interface IA\n"
+    "  fun f(): None\n"
+    "interface IB\n"
+    "  fun f(): String\n"
+    "class L[A]\n"
+    "interface I1\n"
+    "  fun a(): I2\n"
+    "interface I2\n"
+    "  fun x(): I3\n"
+    "  fun y(): L[IB]\n"
+    "interface I3\n"
+    "  fun c(): U8\n"
+    "class C1\n"
+    "  fun a(): C2 => C2\n"
+    "class C2\n"
+    "  fun x(): C3 => C3\n"
+    "  fun y(): L[IA] => y()\n"
+    "class C3\n"
+    "  fun c(): String => \"\"\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let x: I1 = C1\n";
+
+  const char* errs[] = {"right side must be a subtype of left side", NULL};
+  DO(test_expected_errors(src, "expr", errs));
+  DO(check_frame_exact(0, "String val is not a subtype of U8 val"));
+}
+
+// `back` has the wrong type argument X, but ponyc is still comparing the same
+// two types when it gets to `back`. An error for `back` would have no reason,
+// so it mustn't go before `a`. ponyc keeps answers only from depth 8 on
+// (use_cache in type/subtype.c), so the two types come at the end of a chain.
+TEST_F(SubTypeTest, ErrorDoesNotPreferAMethodThatNeedsAPairInProgress)
+{
+  const int depth = 8;
+  std::string src =
+    "class X\n"
+    "class Y\n"
+    "class K[A, B]\n"
+    "interface I3\n"
+    "  fun c(): U8\n"
+    "class C3\n"
+    "  fun c(): String => \"\"\n"
+    "interface IA\n"
+    "  fun a(): C3\n"
+    "  fun back(): K[IA, X]\n"
+    "interface IB\n"
+    "  fun a(): I3\n"
+    "  fun back(): K[IB, Y]\n";
+
+  for(int i = 1; i <= depth; i++)
+  {
+    std::string n = std::to_string(i);
+    std::string next = std::to_string(i + 1);
+    bool last = i == depth;
+    src += "interface P" + n + "\n  fun s(): " +
+      (last ? "K[IB, Y]" : ("P" + next)) + "\n";
+    src += "class Q" + n + "\n  fun s(): " +
+      (last ? "K[IA, X] => s()" : ("Q" + next + " => Q" + next)) + "\n";
+  }
+
+  src +=
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let x: P1 = Q1\n";
+
+  const char* errs[] = {"right side must be a subtype of left side", NULL};
+  DO(test_expected_errors(src.c_str(), "expr", errs));
+  DO(check_frame_exact(0, "String val is not a subtype of U8 val"));
+}
+
+// `z` is the first method that fails, so nothing needs a check of `big`. The
+// types in its guard and its constraint name a type parameter, so there are no
+// cached answers for them, and each class doubles the time.
+TEST_F(SubTypeTest, ErrorWithACostlyLaterGuardEndsInBoundedTime)
+{
+  std::string sub = "(U, IA)";
+  std::string super = "(U, IB)";
+  std::string classes = nest_in_classes(&sub, &super);
+
+  std::string src =
+    "interface IA\n"
+    "  fun f(): None\n"
+    "interface IB\n"
+    "  fun f(): None\n" +
+    classes +
+    "interface I1\n"
+    "  fun a(): I2\n"
+    "interface I2\n"
+    "  fun z(): I3\n"
+    "  fun big[U: Any val, T: " + super + "](): None\n"
+    "interface I3\n"
+    "  fun c(): U8\n"
+    "class C1\n"
+    "  fun a(): C2 => C2\n"
+    "class C2\n"
+    "  fun z(): C3 => C3\n"
+    "  fun big[U: Any val, T: Any ref](): None iftype T <: " + sub + " =>\n"
+    "    None\n"
+    "  fun big[U: Any val, T: Any ref](): None => None\n"
+    "class C3\n"
+    "  fun c(): String => \"\"\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let x: I1 = C1\n";
+
+  const char* errs[] = {"right side must be a subtype of left side", NULL};
+  DO(test_expected_errors(src.c_str(), "expr", errs));
+  DO(check_frame_exact(0, "String val is not a subtype of U8 val"));
+}
+
+// For methods `x` that fail because C3 doesn't match I3. C3 fails only because
+// C2 doesn't match I2, and those two are still being compared. So an error for
+// `x` would have no reason, and `x` mustn't go before `m`.
+class ErrorDoesNotPreferXTest: public PassTest
+{
+  protected:
+    void check_error(const char* super_x, const char* sub_x)
+    {
+      std::string src = std::string(
+        "class Cell[A]\n"
+        "class C6\n"
+        "class \\nosupertype\\ N\n"
+        "interface I1\n"
+        "  fun p(): (I3^ | C3^)\n"
+        "  fun a(): I2\n"
+        "interface I2\n"
+        "  fun m(): I4\n"
+        "  fun ") + super_x + "\n" +
+        "interface I3\n"
+        "  fun q(): I5\n"
+        "interface I4\n"
+        "  fun c(): U8\n"
+        "interface I5\n"
+        "  fun r(): I2\n"
+        "class C1\n"
+        "  fun p(): C3^ => C3\n"
+        "  fun a(): C2 => C2\n"
+        "class C2\n"
+        "  fun m(): C4 => C4\n"
+        "  fun " + sub_x + "\n" +
+        "class C3\n"
+        "  fun q(): C5 => C5\n"
+        "class C4\n"
+        "  fun c(): String => \"\"\n"
+        "class C5\n"
+        "  fun r(): C2 => C2\n"
+        "actor Main\n"
+        "  new create(env: Env) =>\n"
+        "    let x: I1 = C1\n";
+
+      const char* errs[] = {"right side must be a subtype of left side", NULL};
+      DO(test_expected_errors(src.c_str(), "expr", errs));
+      DO(check_frame_exact(0, "String val is not a subtype of U8 val"));
+      DO(check_frame_exact(0,
+        "C2 ref is not a subtype of I2 ref: "
+        "method 'm' has an incompatible signature"));
+    }
+};
+
+// The parameter is wrong too, but the error is about the result.
+TEST_F(ErrorDoesNotPreferXTest, AWrongParameterAfterTheResult)
+{
+  DO(check_error("x(p: U8): I3", "x(p: String): C3 => C3"));
+}
+
+TEST_F(ErrorDoesNotPreferXTest, AWrongParameterAfterATuple)
+{
+  DO(check_error("x(p: U8): (I3, U8)", "x(p: String): (C3, U8) => (C3, 0)"));
+}
+
+// The other member of the union doesn't match either, but the error for that
+// isn't the reason.
+TEST_F(ErrorDoesNotPreferXTest, AWrongParameterAfterAUnionWithATuple)
+{
+  DO(check_error("x(p: U8): (I3 | (U8, U8))", "x(p: String): C3 => C3"));
+}
+
+TEST_F(ErrorDoesNotPreferXTest, AClassForAnInterfaceTypeArgument)
+{
+  DO(check_error("x(): Cell[I3]", "x(): Cell[C3] => x()"));
+}
+
+// The error is about the first member that doesn't match.
+TEST_F(ErrorDoesNotPreferXTest, AWrongLaterMemberOfAUnion)
+{
+  DO(check_error("x(): I3", "x(): (C3 | C6 tag) => C3"));
+}
+
+// The error compares Cell[C3] with the constraint.
+TEST_F(ErrorDoesNotPreferXTest, AWrongParameterAfterATypeParameter)
+{
+  DO(check_error("x[V: Cell[I3] ref](p: U8): V",
+    "x[V: Cell[I3] ref](p: String): Cell[C3] => x[V](p)"));
+}
+
+TEST_F(ErrorDoesNotPreferXTest, AWrongParameterAfterATypeParameterParameter)
+{
+  DO(check_error("x[V: Cell[C3] ref](p: V, q: U8)",
+    "x[V: Cell[C3] ref](p: Cell[I3], q: String) => None"));
+}
+
+TEST_F(ErrorDoesNotPreferXTest, AWrongLaterMemberOfAnIntersection)
+{
+  DO(check_error("x(): (I3 & Any ref)", "x(): C3 box => C3"));
+}
+
+// The constraint is wider, so it isn't wrong.
+TEST_F(ErrorDoesNotPreferXTest, AWiderConstraint)
+{
+  DO(check_error("x[T: U8](p: C3)", "x[T: Any val](p: I3) => None"));
+}
+
+TEST_F(ErrorDoesNotPreferXTest, AWiderConstraintOfAnyCapability)
+{
+  DO(check_error("x[T: U8](p: C3)", "x[T: #share](p: I3) => None"));
+}
+
+// A capability set takes a class that has no supertypes.
+TEST_F(ErrorDoesNotPreferXTest, AWiderConstraintOfANosupertypeClass)
+{
+  DO(check_error("x[T: N val](p: C3)", "x[T: #share](p: I3) => None"));
+}
+
+// `w` fails by itself, but a report of it would take exponential time.
+TEST_F(SubTypeTest, ErrorWithACostlyReportEndsInBoundedTime)
+{
+  std::string sub = "(T, IA)";
+  std::string super = "(T, IB)";
+  std::string classes = nest_in_classes(&sub, &super);
+
+  sub = "(" + sub + ", String)";
+  super = "(" + super + ", U8)";
+
+  std::string src =
+    "interface IA\n"
+    "  fun f(): None\n"
+    "interface IB\n"
+    "  fun f(): None\n" +
+    classes +
+    "interface I1\n"
+    "  fun a(): I2\n"
+    "interface I2\n"
+    "  fun z(): I3\n"
+    "  fun w[T: Any val](): " + super + " iftype T <: U8 => w[T]()\n"
+    "  fun w[T: Any val](): " + super + " => w[T]()\n"
+    "interface I3\n"
+    "  fun c(): U8\n"
+    "class C1\n"
+    "  fun a(): C2 => C2\n"
+    "class C2\n"
+    "  fun z(): C3 => C3\n"
+    "  fun w[T: Any val](): " + sub + " => w[T]()\n"
+    "class C3\n"
+    "  fun c(): String => \"\"\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let x: I1 = C1\n";
+
+  const char* errs[] = {"right side must be a subtype of left side", NULL};
+  DO(test_expected_errors(src.c_str(), "expr", errs));
+  DO(check_frame_exact(0,
+    "C2 ref is not a subtype of I2 ref: "
+    "method 'z' has an incompatible signature"));
+}
+
+// An error is about K6 and J6 hundreds of times. Looking at all their methods
+// each time would take minutes.
+TEST_F(SubTypeTest, ErrorWithManyMethodsEndsInBoundedTime)
+{
+  std::string src =
+    "interface J7\n"
+    "  fun c(): U8\n"
+    "class K7\n"
+    "  fun c(): String => \"\"\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let x: J0 = K0\n";
+
+  std::string params = "p: Array[U8]";
+
+  for(int i = 0; i < 9; i++)
+    params += ", p" + std::to_string(i) + ": Array[U8]";
+
+  for(int i = 0; i < 7; i++)
+  {
+    std::string n = std::to_string(i);
+    std::string next = std::to_string(i + 1);
+    std::string j = "J" + next;
+    std::string k = "K" + next;
+
+    src += "interface J" + n + "\n"
+      "  fun a(): (" + j + ", " + j + ", " + j + ")\n";
+
+    for(int m = 0; (i == 6) && (m < 300); m++)
+      src += "  fun e" + std::to_string(m) +
+        "(" + params + "): None\n";
+
+    src += "class K" + n + "\n"
+      "  fun a(): (" + k + ", " + k + ", " + k + ") => a()\n";
+
+    for(int m = 0; (i == 6) && (m < 300); m++)
+      src += "  fun e" + std::to_string(m) +
+        "(" + params + "): None => None\n";
+  }
+
+  const char* errs[] = {"right side must be a subtype of left side", NULL};
+  DO(test_expected_errors(src.c_str(), "expr", errs));
+  DO(check_frame_exact(0, "String val is not a subtype of U8 val"));
+}
+
+// A program in which C2 has two methods that don't match I2. `z` fails only
+// because C3 doesn't match I3. `w` has the given signatures.
+static std::string wrong_w_after_z(const char* super_w, const char* sub_w)
+{
+  return std::string(
+    "type U8OrU16 is (U8 | U16)\n"
+    "trait T1\n"
+    "interface E0[A]\n"
+    "interface G[A]\n"
+    "  fun g(): A\n"
+    "class Cell[A]\n"
+    "  fun f(): None => None\n"
+    "interface J\n"
+    "  fun f(): None\n"
+    "interface I1\n"
+    "  fun a(): I2\n"
+    "interface I2\n"
+    "  fun z(): I3\n"
+    "  fun ") + super_w + "\n" +
+    "interface I3\n"
+    "  fun c(): U8\n"
+    "class C1\n"
+    "  fun a(): C2 => C2\n"
+    "class C2\n"
+    "  fun z(): C3 => C3\n"
+    "  fun " + sub_w + "\n" +
+    "class C3\n"
+    "  fun c(): String => \"\"\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let x: I1 = C1\n";
+}
+
+// For methods `w` that fail whatever the methods of any interface are.
+class ErrorNamesWTest: public PassTest
+{
+  protected:
+    void check_error(const char* super_w, const char* sub_w)
+    {
+      std::string src = wrong_w_after_z(super_w, sub_w);
+      const char* errs[] = {"right side must be a subtype of left side", NULL};
+      DO(test_expected_errors(src.c_str(), "expr", errs));
+      DO(check_frame_exact(0,
+        "C2 ref is not a subtype of I2 ref: "
+        "method 'w' has an incompatible signature"));
+    }
+};
+
+TEST_F(ErrorNamesWTest, AWrongTupleElement)
+{
+  DO(check_error("w(): (U8, U8)", "w(): (U8, String) => (0, \"\")"));
+}
+
+TEST_F(ErrorNamesWTest, AWrongTupleSize)
+{
+  DO(check_error("w(): (U8, U8)", "w(): (U8, U8, U8) => (0, 0, 0)"));
+}
+
+TEST_F(ErrorNamesWTest, AWrongMemberOfAnIntersection)
+{
+  DO(check_error("w(): (Any val & J val)", "w(): Cell[U8] => w()"));
+}
+
+TEST_F(ErrorNamesWTest, NoFittingMemberOfAUnion)
+{
+  DO(check_error("w(): (U8 | U16)", "w(): String => \"\""));
+}
+
+TEST_F(ErrorNamesWTest, NoFittingTupleOfAUnion)
+{
+  DO(check_error("w(): ((U8, U8) | (U16, U16))",
+    "w(): (U8, String) => (0, \"\")"));
+}
+
+// The result fits, so the error is about the parameter.
+TEST_F(ErrorNamesWTest, AWrongParameterAfterAFittingUnion)
+{
+  DO(check_error("w(p: U8): (U8 | J)", "w(p: String): U8 => 0"));
+}
+
+// All members are of another kind.
+TEST_F(ErrorNamesWTest, NoFittingKindInAUnion)
+{
+  DO(check_error("w(): ((U8, U8) | None)", "w(): String => \"\""));
+}
+
+TEST_F(ErrorNamesWTest, ATupleForAClass)
+{
+  DO(check_error("w(): String", "w(): (String, String) => (\"\", \"\")"));
+}
+
+TEST_F(ErrorNamesWTest, AWrongTypeArgument)
+{
+  DO(check_error("w(): Cell[U8]", "w(): Cell[String] => w()"));
+}
+
+TEST_F(ErrorNamesWTest, AWrongTypeArgumentCapability)
+{
+  DO(check_error("w(): Cell[String box]", "w(): Cell[String val] => w()"));
+}
+
+TEST_F(ErrorNamesWTest, AnInterfaceForAClassTypeArgument)
+{
+  DO(check_error("w(): Cell[Cell[U8]]", "w(): Cell[J] => w()"));
+}
+
+TEST_F(ErrorNamesWTest, AWrongParameterCount)
+{
+  DO(check_error("w()", "w(x: U8) => None"));
+}
+
+TEST_F(ErrorNamesWTest, AWrongConstraint)
+{
+  DO(check_error("w[T: Cell[U8]]()", "w[T: Cell[String]]() => None"));
+}
+
+TEST_F(ErrorNamesWTest, AConstraintOfAnotherCapability)
+{
+  DO(check_error("w[T: Cell[U8] ref]()", "w[T: Cell[U8] box]() => None"));
+}
+
+TEST_F(ErrorNamesWTest, AWrongParameterWithATypeParameter)
+{
+  DO(check_error("w[T](p: U8)", "w[T](p: String) => None"));
+}
+
+TEST_F(ErrorNamesWTest, AWrongParameterAfterAWiderConstraint)
+{
+  DO(check_error("w[T: U8](p: U8)", "w[T: Any val](p: String) => None"));
+}
+
+TEST_F(ErrorNamesWTest, AWrongParameterAfterAFittingCapability)
+{
+  DO(check_error("w(p: U8): Cell[U8] box", "w(p: String): Cell[U8] => w(p)"));
+}
+
+TEST_F(ErrorNamesWTest, AClassForAnotherTypeArgument)
+{
+  DO(check_error("w(): Cell[Any ref]", "w(): Cell[Cell[U8]] => w()"));
+}
+
+TEST_F(ErrorNamesWTest, AConstraintOfOnlyCapabilities)
+{
+  DO(check_error("w[T: #share]()", "w[T: Any #share]() => None"));
+}
+
+TEST_F(ErrorNamesWTest, AConstraintWithoutTheWrongCapability)
+{
+  DO(check_error("w[T: Cell[U8] ref]()", "w[T: #share]() => None"));
+}
+
+// No type argument fits the constraint of `v`, so `v` matches.
+TEST_F(ErrorNamesWTest, AWrongResultAfterAMethodThatNothingCanCall)
+{
+  DO(check_error("v[T: (U8 & U16)](): U8\n  fun w(): U8",
+    "v[T: (U8 & U16)](): String => \"\"\n  fun w(): String => \"\""));
+}
+
+TEST_F(ErrorNamesWTest, AWrongPartial)
+{
+  DO(check_error("w()", "w() ? => error"));
+}
+
+TEST_F(ErrorNamesWTest, AWrongReceiver)
+{
+  DO(check_error("box w()", "ref w() => None"));
+}
+
+TEST_F(ErrorNamesWTest, AMissingDefaultArgument)
+{
+  DO(check_error("w(p: U8 = 0)", "w(p: U8) => None"));
+}
+
+// For methods `w` that stay behind `z`.
+class ErrorNamesZTest: public PassTest
+{
+  protected:
+    void check_error(const char* super_w, const char* sub_w)
+    {
+      std::string src = wrong_w_after_z(super_w, sub_w);
+      const char* errs[] = {"right side must be a subtype of left side", NULL};
+      DO(test_expected_errors(src.c_str(), "expr", errs));
+      DO(check_frame_exact(0,
+        "C2 ref is not a subtype of I2 ref: "
+        "method 'z' has an incompatible signature"));
+    }
+};
+
+TEST_F(ErrorNamesZTest, AnInterfaceInAUnion)
+{
+  DO(check_error("w(): (U8 | J)", "w(): C3 => C3"));
+}
+
+// An error for `w` would also compare the methods of J, because it is about all
+// the elements.
+TEST_F(ErrorNamesZTest, AWrongTupleElementWithAnInterface)
+{
+  DO(check_error("w(): (U8, J)", "w(): (String, C3) => (\"\", C3)"));
+}
+
+// An error for `w` would also compare the methods of J.
+TEST_F(ErrorNamesZTest, AnInterfaceOfTheWrongCapability)
+{
+  DO(check_error("w(): J val", "w(): C3 ref => C3"));
+}
+
+// An error is about the type arguments first.
+TEST_F(ErrorNamesZTest, AnInterfaceInAClassOfTheWrongCapability)
+{
+  DO(check_error("w(): Cell[J] val", "w(): Cell[C3] box => w()"));
+}
+
+// Finding out if Cell provides T1 can take exponential time.
+TEST_F(ErrorNamesZTest, AWrongParameterAfterATrait)
+{
+  DO(check_error("w(p: U8): T1", "w(p: String): Cell[U8] => w(p)"));
+}
+
+TEST_F(ErrorNamesZTest, AnInterfaceForAnotherTypeArgument)
+{
+  DO(check_error("w(): Cell[Any ref]", "w(): Cell[J] => w()"));
+}
+
+TEST_F(ErrorNamesZTest, AWrongParameterAfterAUnionTypeArgument)
+{
+  DO(check_error("w(p: U8): Cell[(U8 | U16)]",
+    "w(p: String): Cell[U8] => w(p)"));
+}
+
+TEST_F(ErrorNamesZTest, AUnionTypeArgument)
+{
+  DO(check_error("w(): Cell[U8]", "w(): Cell[(U8 | U16)] => w()"));
+}
+
+// An error for `w` would also compare Cell with G.
+TEST_F(ErrorNamesZTest, AWrongParameterAfterAUnionWithAnInterface)
+{
+  DO(check_error("w(p: U8): (G[U8] | Cell[U8])",
+    "w(p: String): Cell[U8] => w(p)"));
+}
+
+// The same, because an error for a tuple compares equal elements too.
+TEST_F(ErrorNamesZTest, AWrongTupleElementAfterEqualUnions)
+{
+  DO(check_error("w(): ((G[U8] | Cell[U8]), U8)",
+    "w(): ((G[U8] | Cell[U8]), String) => w()"));
+}
+
+// Only the parameter of `w` is wrong, and that's because of a method of G.
+TEST_F(ErrorNamesZTest, ATupleForAnInterfaceWithoutMethods)
+{
+  DO(check_error("w(p: Cell[U8]): Any val",
+    "w(p: G[U8]): (U8, U8) => (0, 0)"));
+}
+
+// As the test before it.
+TEST_F(ErrorNamesZTest, TypeArgumentsOfAnInterfaceWithoutMethods)
+{
+  DO(check_error("w(p: Cell[U8]): E0[U8]",
+    "w(p: G[U8]): E0[String] => w(p)"));
+}
+
+TEST_F(ErrorNamesZTest, TypeArgumentsOfAnInterface)
+{
+  DO(check_error("w(): G[U8]", "w(): G[String] => w()"));
+}
+
+// The parameter is wrong, but ponyc doesn't look inside the alias before it.
+TEST_F(ErrorNamesZTest, AnAliasBeforeAWrongParameter)
+{
+  DO(check_error("w(p: U8): U8OrU16", "w(p: String): U8 => 0"));
+}
+
+TEST_F(ErrorNamesZTest, SpecializationsOfTheSupertype)
+{
+  DO(check_error(
+    "w[T: Any val](): U8 iftype T <: U8 => 0\n"
+    "  fun w[T: Any val](): U8 => 0",
+    "w[T: Any val](): String => \"\""));
+}
+
+TEST_F(ErrorNamesZTest, SpecializationsOfTheSubtype)
+{
+  DO(check_error("w[T: Any val](): U8",
+    "w[T: Any val](): String iftype T <: U8 => \"\"\n"
+    "  fun w[T: Any val](): String => \"\""));
+}

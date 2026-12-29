@@ -65,6 +65,11 @@ static __pony_thread_local size_t context_stops = 0;
 // see is_nominal_sub_structural_members and is_isect_sub_interface_members.
 static __pony_thread_local size_t method_comparisons = 0;
 
+// How many methods plain_failure_first has looked at in this top-level check,
+// and its limit.
+static __pony_thread_local size_t methods_looked_at = 0;
+#define MAX_LOOKS 2000
+
 // See SUBTYPE_SECOND_COMPARISONS.
 static __pony_thread_local size_t second_comparisons = 0;
 
@@ -1006,7 +1011,9 @@ static PONY_NOINLINE bool check_fun_params(ast_t* sub, ast_t* super,
 
 // `check_concrete` is false when it doesn't matter that `sub` needs a concrete
 // type argument where `super` doesn't. method_pair_fails_for_typeargs has the
-// same rules for `?` and `noalloc`.
+// same rules for `?` and `noalloc`. signature_fails_without_methods compares
+// the same parts in the same order. If it doesn't, an error can end at a method
+// and give no reason.
 static bool is_reified_fun_sub_fun(ast_t* sub, ast_t* super,
   bool check_concrete, bool exact, errorframe_t* errorf, pass_opt_t* opt)
 {
@@ -5247,6 +5254,10 @@ static bool names_interface(ast_t* ast, interface_kind_t kind, int aliases)
 
 static const int MAX_ALIASES = 4;
 
+static bool pre_boundary_local_refutes(ast_t* sub, ast_t* super,
+  check_cap_t check_cap, bool isect_iface, errorframe_t* errorf,
+  pass_opt_t* opt);
+
 static bool assumption_implies(ast_t* query_sub, ast_t* query_super,
   ast_t* stored_sub, ast_t* stored_super, int tag);
 
@@ -6149,6 +6160,286 @@ static PONY_NOINLINE bool can_provide_methods(ast_t* sub, ast_t* super,
   return true;
 }
 
+typedef enum
+{
+  PART_OK,
+  PART_FAILS,
+  PART_UNKNOWN
+} part_answer_t;
+
+static part_answer_t part_without_methods(ast_t* sub, ast_t* super,
+  check_cap_t check_cap, bool typearg, pass_opt_t* opt);
+
+// Calls part_without_methods for each pair of types in two lists. An error is
+// about all the pairs that fail.
+static part_answer_t parts_without_methods(ast_t* sub, ast_t* super,
+  check_cap_t check_cap, bool typearg, pass_opt_t* opt)
+{
+  part_answer_t answer = PART_OK;
+
+  while((sub != NULL) && (super != NULL))
+  {
+    part_answer_t part = part_without_methods(sub, super, check_cap, typearg,
+      opt);
+
+    if(part == PART_UNKNOWN)
+      return PART_UNKNOWN;
+
+    if(part == PART_FAILS)
+      answer = PART_FAILS;
+
+    sub = ast_sibling(sub);
+    super = ast_sibling(super);
+  }
+
+  return answer;
+}
+
+// Compares the same part of two signatures without comparing the methods of
+// any interface. With `typearg`, they are type arguments, so they have to be
+// the same type.
+//
+// PART_OK means that `sub` is a subtype of `super`. PART_FAILS means that it
+// isn't, and that an error can say why. For both, an error doesn't compare the
+// methods of an interface or look through the traits that a type provides. That
+// can take exponential time, and an error may not find a reason that way,
+// because the two types can still be in a comparison. PART_UNKNOWN is for all
+// others.
+static part_answer_t part_without_methods(ast_t* sub, ast_t* super,
+  check_cap_t check_cap, bool typearg, pass_opt_t* opt)
+{
+  token_id sub_id = ast_id(sub);
+  token_id super_id = ast_id(super);
+
+  // Even for two equal unions, an error can be about their members.
+  if((typearg || (sub_id == TK_NOMINAL) || (sub_id == TK_TYPEPARAMREF)) &&
+    type_same_tree(sub, super))
+    return PART_OK;
+
+  if((sub_id == TK_TUPLETYPE) && (super_id == TK_TUPLETYPE))
+    return (ast_childcount(sub) != ast_childcount(super)) ? PART_FAILS :
+      parts_without_methods(ast_child(sub), ast_child(super), check_cap,
+        typearg, opt);
+
+  if(!typearg && ((sub_id == TK_UNIONTYPE) || (super_id == TK_ISECTTYPE)))
+  {
+    // An error is only about the first member that fails.
+    bool split_sub = sub_id == TK_UNIONTYPE;
+    part_answer_t part = PART_OK;
+
+    for(ast_t* child = ast_child(split_sub ? sub : super);
+      (child != NULL) && (part == PART_OK); child = ast_sibling(child))
+      part = part_without_methods(split_sub ? child : sub,
+        split_sub ? super : child, check_cap, false, opt);
+
+    return part;
+  }
+
+  if(!typearg && (super_id == TK_UNIONTYPE) &&
+    ((sub_id == TK_NOMINAL) || (sub_id == TK_TUPLETYPE)))
+  {
+    // An error is about the members up to the first one that matches.
+    part_answer_t part = PART_FAILS;
+
+    for(ast_t* child = ast_child(super);
+      (child != NULL) && (part == PART_FAILS); child = ast_sibling(child))
+      part = part_without_methods(sub, child, check_cap, false, opt);
+
+    return part;
+  }
+
+  if((sub_id == TK_NOMINAL) && (super_id == TK_TUPLETYPE))
+    return PART_FAILS;
+
+  if((super_id != TK_NOMINAL) || (ast_data(super) == NULL) ||
+    is_interface_of_kind(super, INTERFACE_WITH_METHODS, 0))
+    return PART_UNKNOWN;
+
+  token_id super_kind = ast_id((ast_t*)ast_data(super));
+
+  if((sub_id == TK_TUPLETYPE) && (super_kind != TK_INTERFACE))
+    return PART_FAILS;
+
+  if((sub_id != TK_NOMINAL) || (ast_data(sub) == NULL))
+    return PART_UNKNOWN;
+
+  // As in is_part_sub_part and is_nominal_sub_nominal.
+  if(is_bare_cap_set(super))
+    return is_sub_cap_and_eph(sub, super, check_cap, NULL, opt) ? PART_OK :
+      PART_FAILS;
+
+  if(is_bare_cap_set(sub))
+    return PART_FAILS;
+
+  if(ast_data(sub) == ast_data(super))
+  {
+    // An error is about the type arguments and the capability.
+    part_answer_t part = parts_without_methods(
+      ast_child(ast_childidx(sub, 2)), ast_child(ast_childidx(super, 2)),
+      CHECK_CAP_EQ, true, opt);
+
+    // Those of an interface don't have to be the same types.
+    if((part == PART_UNKNOWN) ||
+      ((part == PART_FAILS) && (super_kind == TK_INTERFACE)))
+      return PART_UNKNOWN;
+
+    if(part == PART_FAILS)
+      return PART_FAILS;
+  } else if(super_kind == TK_TRAIT) {
+    return PART_UNKNOWN;
+  } else if(super_kind != TK_INTERFACE) {
+    return PART_FAILS;
+  } else if(typearg) {
+    // They also have to match the other way.
+    return (ast_id((ast_t*)ast_data(sub)) == TK_INTERFACE) ? PART_UNKNOWN :
+      PART_FAILS;
+  }
+
+  return pre_boundary_local_refutes(sub, super, check_cap, false, NULL, opt) ?
+    PART_FAILS : PART_OK;
+}
+
+// As part_without_methods, for a whole part of a signature. An error leaves out
+// the ones that are equal.
+static part_answer_t signature_part(ast_t* sub, ast_t* super,
+  check_cap_t check_cap, pass_opt_t* opt)
+{
+  return type_same_tree(sub, super) ? PART_OK :
+    part_without_methods(sub, super, check_cap, false, opt);
+}
+
+// The part of signature_fails_without_methods for two methods whose types name
+// the same type parameters. An error is only about the first part that fails.
+// So this takes the parts in the order of is_reified_fun_sub_fun and ends at
+// the first one that isn't PART_OK. In another order, an error can end at a
+// method and give no reason.
+static bool parts_fail_without_methods(ast_t* sub, ast_t* super,
+  pass_opt_t* opt)
+{
+  part_answer_t part = signature_part(ast_childidx(sub, 4),
+    ast_childidx(super, 4), CHECK_CAP_SUB, opt);
+
+  ast_t* sub_typeparam = ast_child(ast_childidx(sub, 2));
+  ast_t* super_typeparam = ast_child(ast_childidx(super, 2));
+
+  while((part == PART_OK) && (sub_typeparam != NULL) &&
+    (super_typeparam != NULL))
+  {
+    part = signature_part(ast_childidx(super_typeparam, 1),
+      ast_childidx(sub_typeparam, 1), CHECK_CAP_EQ, opt);
+    sub_typeparam = ast_sibling(sub_typeparam);
+    super_typeparam = ast_sibling(super_typeparam);
+  }
+
+  ast_t* sub_param = ast_child(ast_childidx(sub, 3));
+  ast_t* super_param = ast_child(ast_childidx(super, 3));
+
+  while((part == PART_OK) && (sub_param != NULL) && (super_param != NULL))
+  {
+    // As in check_fun_params. That gives no reason if a type can't be consumed.
+    ast_t* sub_type = consume_type(ast_childidx(sub_param, 1), TK_NONE,
+      false, NULL, opt);
+    ast_t* super_type = consume_type(ast_childidx(super_param, 1), TK_NONE,
+      false, NULL, opt);
+    part = ((sub_type == NULL) || (super_type == NULL)) ? PART_UNKNOWN :
+      signature_part(super_type, sub_type, CHECK_CAP_SUB, opt);
+    ast_free_unattached(sub_type);
+    ast_free_unattached(super_type);
+
+    sub_param = ast_sibling(sub_param);
+    super_param = ast_sibling(super_param);
+  }
+
+  if(part != PART_OK)
+    return part == PART_FAILS;
+
+  return (ast_id(ast_childidx(sub, 6)) == TK_QUESTION) &&
+    (ast_id(ast_childidx(super, 6)) != TK_QUESTION);
+}
+
+// Whether a method's signature isn't a subtype of another's, whatever the
+// methods of any interface are, and an error can say why.
+static bool signature_fails_without_methods(ast_t* sub, ast_t* super,
+  pass_opt_t* opt)
+{
+  if(!method_shape_compatible(sub, super, true, NULL) ||
+    !method_receiver_compatible(sub, super) ||
+    !method_defaults_compatible(sub, super, NULL))
+    return true;
+
+  // As in is_fun_sub_fun.
+  ast_t* r_sub = reify_with_super_typeparams(sub, super, NULL, opt);
+  ast_t* r_super = reify_with_super_typeparams(super, super, NULL, opt);
+  bool fails = parts_fail_without_methods(r_sub, r_super, opt);
+
+  if(r_sub != sub)
+    ast_free_unattached(r_sub);
+
+  if(r_super != super)
+    ast_free_unattached(r_super);
+
+  return fails;
+}
+
+// A copy of a type's method `name` for the type arguments that `type` has, or
+// NULL if the type has no such method or it has specializations.
+static ast_t* reified_method(ast_t* type, const char* name, pass_opt_t* opt)
+{
+  ast_t* def = (ast_t*)ast_data(type);
+  ast_t* method = ast_get(def, name);
+
+  if((method == NULL) || ((ast_id(method) != TK_FUN) &&
+    (ast_id(method) != TK_BE) && (ast_id(method) != TK_NEW)))
+    return NULL;
+
+  return counted_reify_method_def(method, ast_childidx(def, 1),
+    ast_childidx(type, 2), NULL, opt);
+}
+
+// Move the first method that fails without a comparison of the methods of
+// other types to the front, if there is one.
+//
+// This is for a check that reports only the first method that fails. To report
+// a method, the check compares its types again, and takes a pair of types that
+// is still being compared as a match. So if a method fails only because other
+// types don't match, the error can end without a reason. The order of the
+// methods doesn't change whether the check fails.
+//
+// A method with specializations stays in its place, because comparing the
+// guards can take exponential time. So does one with a constraint that maybe no
+// type argument fits. Such a method can match whatever its signature is.
+//
+// An error can be about the same types thousands of times, so there is a limit
+// on the methods this looks at. After that, the methods stay in their order.
+static PONY_NOINLINE void plain_failure_first(members_check_t* m, ast_t* sub,
+  ast_t* super, pass_opt_t* opt)
+{
+  for(size_t i = 0; (i < m->name_count) && (methods_looked_at < MAX_LOOKS); i++)
+  {
+    const char* name = m->names[i];
+    methods_looked_at++;
+
+    ast_t* super_method = has_method_group((ast_t*)ast_data(sub), name) ?
+      NULL : reified_method(super, name, opt);
+
+    if(super_method == NULL)
+      continue;
+
+    ast_t* sub_method = reified_method(sub, name, opt);
+    bool fails = (sub_method == NULL) || (method_always_fits(super_method) &&
+      signature_fails_without_methods(sub_method, super_method, opt));
+    ast_free_unattached(sub_method);
+    ast_free_unattached(super_method);
+
+    if(fails)
+    {
+      memmove(&m->names[1], &m->names[0], i * sizeof(const char*));
+      m->names[0] = name;
+      return;
+    }
+  }
+}
+
 static bool is_nominal_sub_structural_members(ast_t* sub, ast_t* super,
   errorframe_t* errorf, pass_opt_t* opt)
 {
@@ -6180,8 +6471,12 @@ static bool is_nominal_sub_structural_members(ast_t* sub, ast_t* super,
 
   bool undecided_reported = false;
 
+  if((errorf != NULL) && !report_all)
+    plain_failure_first(m, sub, super, opt);
+
   // A check that reports errors takes the methods in the order of the
-  // declarations. Any other goes over them twice (see member_at).
+  // declarations, after the one that plain_failure_first moves to the front.
+  // Any other goes over them twice (see member_at).
   size_t steps = (errorf == NULL) ? (m->name_count * 2) : m->name_count;
 
   for(size_t step = 0; (step < steps) && (!m->fails.definite || report_all);
@@ -9868,6 +10163,7 @@ static PONY_NOINLINE bool run_whole_check(ast_t* sub, ast_t* super,
   {
     stops_t after = stops_now();
     stops_restore(before);
+    methods_looked_at = 0;
     run_check(sub, super, check_cap, second, errorf, opt);
     stops_restore(after);
   }

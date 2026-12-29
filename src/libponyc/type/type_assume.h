@@ -214,7 +214,7 @@ int type_assume_enter_tagged(type_assume_op_t op, ast_t* a, ast_t* b,
 
 /**
  * Whether an active assumption at stack index < floor matches '(a, b)',
- * regardless of the stored entry's tag. Used at non-monotone check boundaries.
+ * regardless of the stored entry's tag.
  */
 bool type_assume_hits_below_floor(type_assume_op_t op, ast_t* a, ast_t* b,
   size_t floor, type_assume_implies_t implies);
