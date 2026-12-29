@@ -2,19 +2,17 @@
 #include "pass.h"
 #include "timing.h"
 #include "../pkg/package.h"
+#include "../type/guard.h"
 #include "../type/lookup.h"
 #include "../type/subtype.h"
-#include "../type/type_assume.h"
 #include "../type/typealias.h"
 #include "../type/reify.h"
-#include "../type/typeparam.h"
 #include "../expr/call.h"
 #include "../expr/control.h"
 #include "../expr/match.h"
 #include "../reach/reach.h"
 #include "traits.h"
 #include "../../libponyrt/mem/pool.h"
-#include "ponyassert.h"
 #include <string.h>
 #include <stdio.h>
 
@@ -410,7 +408,7 @@ static int check_code_send(pass_opt_t* opt, ast_t* fun, ast_t* code,
   // Reify the body with the type arguments of the receiver type and of the
   // method. Without this, expressions like `_min.lt(_max)` inside
   // `Range[USize]` have receiver type `A` (the type parameter), which does not
-  // resolve to a single concrete type in collect_concrete_targets() and
+  // resolve to a single concrete type in guard_find_single_concrete_type() and
   // produces a false positive FINAL_MAY_SEND. An iftype on a type parameter
   // would be undecided, and each of its branches would count.
   ast_t* reified_code = NULL;
@@ -678,348 +676,18 @@ static int check_ffi_call_send(pass_opt_t* opt, ast_t* ast,
   return ctx.result;
 }
 
-typedef enum
-{
-  // Resolved to one or more mutually equivalent concrete nominal targets.
-  TARGETS_OK,
-  // Does not narrow to a single concrete type (abstract type, wider union,
-  // unconstrained or cyclic type parameter, or non-nominal type).
-  TARGETS_NONE,
-  // An intersection contained incompatible concrete members; propagates
-  // through enclosing aliases, type parameters, viewpoints, and intersections.
-  TARGETS_CONFLICT
-} target_status_t;
-
-typedef struct active_type_t
-{
-  ast_t* type;
-  size_t depth;
-  const struct active_type_t* prev;
-} active_type_t;
-
-typedef struct cached_targets_t
-{
-  target_status_t status;
-  astlist_t* targets;
-  struct cached_targets_t* next;
-} cached_targets_t;
-
-typedef struct target_collect_ctx_t
-{
-  pass_opt_t* opt;
-  alias_memo_t* memo;
-  cached_targets_t* cached;
-} target_collect_ctx_t;
-
-static void free_concrete_targets(astlist_t* targets)
-{
-  for(astlist_t* p = targets; p != NULL; p = astlist_next(p))
-    ast_free_unattached(astlist_data(p));
-
-  astlist_free(targets);
-}
-
-static void target_collect_ctx_free(target_collect_ctx_t* ctx)
-{
-  alias_memo_free(ctx->memo);
-
-  while(ctx->cached != NULL)
-  {
-    cached_targets_t* next = ctx->cached->next;
-    free_concrete_targets(ctx->cached->targets);
-    POOL_FREE(cached_targets_t, ctx->cached);
-    ctx->cached = next;
-  }
-}
-
-static astlist_t* dup_concrete_targets(astlist_t* src)
-{
-  astlist_t* dst = NULL;
-
-  for(astlist_t* p = src; p != NULL; p = astlist_next(p))
-    dst = astlist_push(dst, ast_dup(astlist_data(p)));
-
-  return astlist_reverse(dst);
-}
-
-// Whether two concrete nominal types have the same definition and mutually
-// equivalent invariant type arguments, ignoring outer receiver capability.
-static bool same_concrete_nominal(ast_t* a, ast_t* b, pass_opt_t* opt)
-{
-  pony_assert((ast_id(a) == TK_NOMINAL) && (ast_id(b) == TK_NOMINAL));
-
-  if(ast_data(a) != ast_data(b))
-    return false;
-
-  if(type_assume_same(ast_childidx(a, 2), ast_childidx(b, 2), true))
-    return true;
-
-  bool stopped = false;
-
-  if(!is_subtype_ignore_cap_noting_guard(a, b, &stopped, opt) || stopped)
-    return false;
-
-  if(!is_subtype_ignore_cap_noting_guard(b, a, &stopped, opt) || stopped)
-    return false;
-
-  return true;
-}
-
-static bool add_concrete_target(pass_opt_t* opt, ast_t* nominal,
-  astlist_t** targets)
-{
-  bool duplicate = false;
-
-  for(astlist_t* p = *targets; p != NULL; p = astlist_next(p))
-  {
-    ast_t* existing = astlist_data(p);
-
-    if(!same_concrete_nominal(existing, nominal, opt))
-      return false;
-
-    if(type_assume_same(ast_childidx(existing, 2), ast_childidx(nominal, 2),
-      true))
-      duplicate = true;
-  }
-
-  if(!duplicate)
-    *targets = astlist_push(*targets, ast_dup(nominal));
-
-  return true;
-}
-
-static bool merge_concrete_targets(pass_opt_t* opt, astlist_t** dst,
-  astlist_t* src)
-{
-  for(astlist_t* p = src; p != NULL; p = astlist_next(p))
-  {
-    if(!add_concrete_target(opt, astlist_data(p), dst))
-      return false;
-  }
-
-  return true;
-}
-
-// Collects the concrete nominal target(s) of `type` when every union branch
-// and concrete intersection member identifies the same single concrete type
-// (ignoring outer receiver capability). On entry, `*targets` must be NULL.
-// On return, `*targets` is non-NULL if and only if the result is TARGETS_OK.
-static target_status_t collect_concrete_targets(target_collect_ctx_t* ctx,
-  ast_t* type, astlist_t** targets, const active_type_t* active,
-  size_t* min_cycle_depth)
-{
-  pony_assert(*targets == NULL);
-
-  if(type == NULL)
-    return TARGETS_NONE;
-
-  switch(ast_id(type))
-  {
-    case TK_NOMINAL:
-    {
-      ast_t* def = (ast_t*)ast_data(type);
-
-      if(def == NULL)
-        return TARGETS_NONE;
-
-      switch(ast_id(def))
-      {
-        case TK_PRIMITIVE:
-        case TK_STRUCT:
-        case TK_CLASS:
-        case TK_ACTOR:
-          *targets = astlist_push(NULL, ast_dup(type));
-          return TARGETS_OK;
-
-        default:
-          return TARGETS_NONE;
-      }
-    }
-
-    case TK_UNIONTYPE:
-    {
-      if(ast_child(type) == NULL)
-        return TARGETS_NONE;
-
-      astlist_t* local = NULL;
-
-      for(ast_t* child = ast_child(type); child != NULL;
-        child = ast_sibling(child))
-      {
-        astlist_t* child_targets = NULL;
-        target_status_t s = collect_concrete_targets(ctx, child, &child_targets,
-          active, min_cycle_depth);
-
-        // A conflicting intersection inside one union arm does not make an
-        // enclosing intersection contradictory: (U | bottom) = U, not bottom.
-        if(s != TARGETS_OK)
-        {
-          free_concrete_targets(local);
-          return TARGETS_NONE;
-        }
-
-        bool merged = merge_concrete_targets(ctx->opt, &local, child_targets);
-        free_concrete_targets(child_targets);
-
-        if(!merged)
-        {
-          free_concrete_targets(local);
-          return TARGETS_NONE;
-        }
-      }
-
-      *targets = astlist_reverse(local);
-      return TARGETS_OK;
-    }
-
-    case TK_ISECTTYPE:
-    {
-      astlist_t* local = NULL;
-      bool found = false;
-
-      for(ast_t* child = ast_child(type); child != NULL;
-        child = ast_sibling(child))
-      {
-        astlist_t* child_targets = NULL;
-        target_status_t s = collect_concrete_targets(ctx, child, &child_targets,
-          active, min_cycle_depth);
-
-        if(s == TARGETS_CONFLICT)
-        {
-          free_concrete_targets(local);
-          return TARGETS_CONFLICT;
-        }
-
-        if(s == TARGETS_NONE)
-          continue;
-
-        bool merged = merge_concrete_targets(ctx->opt, &local, child_targets);
-        free_concrete_targets(child_targets);
-
-        if(!merged)
-        {
-          free_concrete_targets(local);
-          return TARGETS_CONFLICT;
-        }
-
-        found = true;
-      }
-
-      if(!found)
-        return TARGETS_NONE;
-
-      *targets = astlist_reverse(local);
-      return TARGETS_OK;
-    }
-
-    case TK_ARROW:
-      return collect_concrete_targets(ctx, ast_childidx(type, 1), targets,
-        active, min_cycle_depth);
-
-    case TK_TYPEPARAMREF:
-    case TK_TYPEALIASREF:
-    {
-      const void* cached_ptr = NULL;
-
-      if(alias_memo_get(ctx->memo, type, &cached_ptr))
-      {
-        const cached_targets_t* entry = (const cached_targets_t*)cached_ptr;
-
-        if(entry->status == TARGETS_OK)
-          *targets = dup_concrete_targets(entry->targets);
-
-        return entry->status;
-      }
-
-      bool is_tp = (ast_id(type) == TK_TYPEPARAMREF);
-
-      for(const active_type_t* cur = active; cur != NULL; cur = cur->prev)
-      {
-        bool match = is_tp ?
-          ((ast_id(cur->type) == TK_TYPEPARAMREF) &&
-            (ast_data(cur->type) == ast_data(type))) :
-          ((ast_id(cur->type) == TK_TYPEALIASREF) &&
-            type_same_tree(cur->type, type));
-
-        if(match)
-        {
-          if(cur->depth < *min_cycle_depth)
-            *min_cycle_depth = cur->depth;
-
-          return TARGETS_NONE;
-        }
-      }
-
-      ast_t* inner = NULL;
-
-      if(is_tp)
-      {
-        if(ast_data(type) == NULL)
-          return TARGETS_NONE;
-
-        inner = typeparam_constraint(type);
-      } else {
-        inner = typealias_unfold_nested(type);
-      }
-
-      if(inner == NULL)
-        return TARGETS_NONE;
-
-      active_type_t node = {type, (active != NULL) ? (active->depth + 1) : 0,
-        active};
-      astlist_t* own_targets = NULL;
-      size_t child_min_cycle = SIZE_MAX;
-      target_status_t s = collect_concrete_targets(ctx, inner, &own_targets,
-        &node, &child_min_cycle);
-
-      if(!is_tp)
-        ast_free_unattached(inner);
-
-      if(child_min_cycle >= node.depth)
-      {
-        // Result did not depend on any ancestor strictly above `node`, so it
-        // is valid across every path and can be memoized.
-        cached_targets_t* entry = POOL_ALLOC(cached_targets_t);
-        entry->status = s;
-        entry->targets = own_targets;
-        entry->next = ctx->cached;
-        ctx->cached = entry;
-        alias_memo_add(&ctx->memo, type, entry);
-
-        if(s == TARGETS_OK)
-          *targets = dup_concrete_targets(own_targets);
-      } else {
-        if(child_min_cycle < *min_cycle_depth)
-          *min_cycle_depth = child_min_cycle;
-
-        if(s == TARGETS_OK)
-          *targets = own_targets;
-      }
-
-      return s;
-    }
-
-    default:
-      return TARGETS_NONE;
-  }
-}
-
 // The FINAL_* flags for running the method `name` with the type arguments
 // `typeargs` on a receiver of type `type`. `args` is as for
 // check_omitted_send.
 static int check_receiver_send(pass_opt_t* opt, ast_t* type, const char* name,
   ast_t* typeargs, ast_t* args, final_check_t* check)
 {
-  target_collect_ctx_t ctx = {opt, NULL, NULL};
   astlist_t* targets = NULL;
-  size_t min_cycle_depth = SIZE_MAX;
-  target_status_t status = collect_concrete_targets(&ctx, type, &targets, NULL,
-    &min_cycle_depth);
-  target_collect_ctx_free(&ctx);
+  guard_single_t status = guard_find_single_concrete_type(type, &targets, opt);
 
   // If the receiver does not identify a single concrete type, we can't be
   // certain of what all implementations of the method do. Leave as might send.
-  if(status != TARGETS_OK)
+  if(status != GUARD_SINGLE_OK)
     return FINAL_MAY_SEND;
 
   bool was_stopped = check->stopped;
@@ -1035,7 +703,7 @@ static int check_receiver_send(pass_opt_t* opt, ast_t* type, const char* name,
   }
 
   check->stopped = any_stopped;
-  free_concrete_targets(targets);
+  guard_targets_free(targets);
   return r;
 }
 

@@ -46179,23 +46179,21 @@ TEST_F(VerifyTest, CallOnConstraintWithManyUnions)
 
   // Safe, Safe2, Bad and Bad2 are each an I0, an I1, an N0 and an N1, so all the
   // ways to take those are possible. The call is safe, because A can't be a Bad.
-  // The compiler takes the unions of interfaces last. With 20 unions that also
-  // have a class, it reaches GUARD_POSSIBLE_LIMIT before it has checked all the
-  // ways.
+  // All-concrete unions expand before mixed and interface unions, and identical
+  // unions deduplicate, so the compiler settles on Safe cleanly.
   types = "\ninterface I0\ninterface I1"
     "\ninterface N0\n  fun name(c: C)\ninterface N1\n  fun name(c: C)";
 
-  struct { const char* names; int count; const char* last; bool compiles; }
-    cases[] =
+  struct { const char* names; int count; const char* last; } cases[] =
   {
-    {"(I0 | I1) & ", 3, "(Safe | Bad) & (Safe | Bad2)", true},
-    {"(I0 | I1) & ", 20, "(Safe | Bad) & (Safe | Bad2)", true},
-    {"(N0 | N1) & ", 3, "(Safe | Bad) & (Safe | Bad2)", true},
-    {"(N0 | N1) & ", 20, "(Safe | Bad) & (Safe | Bad2)", true},
-    {"(N0 | N1) & ", 20, "Safe", true},
-    {"(N0 | N1 | NoName) & ", 3, "(Safe | Bad) & (Safe | Bad2)", true},
-    {"(N0 | N1 | NoName) & ", 20, "(Safe | Bad) & (Safe | Bad2)", false},
-    {"(N0 | N1 | NoName) & ", 20, "Safe", true}
+    {"(I0 | I1) & ", 3, "(Safe | Bad) & (Safe | Bad2)"},
+    {"(I0 | I1) & ", 20, "(Safe | Bad) & (Safe | Bad2)"},
+    {"(N0 | N1) & ", 3, "(Safe | Bad) & (Safe | Bad2)"},
+    {"(N0 | N1) & ", 20, "(Safe | Bad) & (Safe | Bad2)"},
+    {"(N0 | N1) & ", 20, "Safe"},
+    {"(N0 | N1 | NoName) & ", 3, "(Safe | Bad) & (Safe | Bad2)"},
+    {"(N0 | N1 | NoName) & ", 20, "(Safe | Bad) & (Safe | Bad2)"},
+    {"(N0 | N1 | NoName) & ", 20, "Safe"}
   };
 
   for(auto& c : cases)
@@ -46210,13 +46208,7 @@ TEST_F(VerifyTest, CallOnConstraintWithManyUnions)
 
     constraint += std::string(c.last) + ")";
     std::string src = isect_program(constraint.c_str(), NULL) + types;
-
-    if(c.compiles)
-    {
-      DO(test_compile(src.c_str(), "verify"));
-    } else {
-      TEST_ERRORS_1(src.c_str(), CANT_CALL("name", "f"));
-    }
+    DO(test_compile(src.c_str(), "verify"));
   }
 }
 
@@ -46290,17 +46282,17 @@ TEST_F(VerifyTest, CallOnConstraintWithUnsafeTypeRejected)
 
 TEST_F(VerifyTest, CallOnConstraintWithManyInterfaces)
 {
-  // A is always a Safe. The compiler compares each two interfaces. With 60, the
-  // comparisons reach GUARD_POSSIBLE_LIMIT.
-  struct { int count; bool compiles; } cases[] = {{30, true}, {60, false}};
+  // A is always a Safe. Non-exponential intersections of many interfaces must
+  // not hit a branch cutoff.
+  int counts[] = {30, 60};
 
-  for(auto& c : cases)
+  for(int count : counts)
   {
-    SCOPED_TRACE(c.count);
+    SCOPED_TRACE(count);
     std::string constraint = "A: (";
     std::string types;
 
-    for(int i = 0; i < c.count; i++)
+    for(int i = 0; i < count; i++)
     {
       std::string name = "J" + std::to_string(i);
       types += "\ninterface " + name;
@@ -46309,14 +46301,7 @@ TEST_F(VerifyTest, CallOnConstraintWithManyInterfaces)
 
     constraint += "(Safe | Bad) & (Safe | Bad2))";
     std::string src = isect_program(constraint.c_str(), NULL) + types;
-
-    if(c.compiles)
-    {
-      DO(test_compile(src.c_str(), "verify"));
-    } else {
-      TEST_ERRORS_1(src.c_str(), CANT_CALL("name", "f"));
-    }
-
+    DO(test_compile(src.c_str(), "verify"));
     TearDown();
     SetUp();
   }
@@ -46623,13 +46608,13 @@ TEST_F(VerifyTest, CallOnConstraintBehindTooManyInstancesCompiles)
 TEST_F(VerifyTest, CallOnConstraintInManyInstances)
 {
   // Only the type arguments of `call_name` say that the object can't be a Bad.
-  // So the compiler checks the call in each instance. With 200 instances, it
-  // reaches GUARD_POSSIBLE_LIMIT. The limit is for each call of `many`.
-  struct { int count; int calls; bool compiles; } cases[] =
+  // Each call site gets its own independent branch budget, so checking 200
+  // instances does not accumulate toward a shared cutoff.
+  struct { int count; int calls; } cases[] =
   {
-    {20, 1, true},
-    {20, 10, true},
-    {200, 1, false}
+    {20, 1},
+    {20, 10},
+    {200, 1}
   };
 
   for(auto& c : cases)
@@ -46654,14 +46639,174 @@ TEST_F(VerifyTest, CallOnConstraintInManyInstances)
       "  fun ref go[A: ((Safe | Bad) & (Safe | Bad2) & Named)](a: A) =>\n"
       "    f = (Sink(consume f); " + many + "K)\n"
       "  fun ref many[A: Named ref](a: A) =>\n" + calls + types;
+    DO(test_compile(src.c_str(), "verify"));
+    TearDown();
+    SetUp();
+  }
+}
 
-    if(c.compiles)
+TEST_F(VerifyTest, CallOnConstraintPerSiteBudgetIsolation)
+{
+  // Each call site in a substituted generic helper gets its own branch budget,
+  // regardless of call order or `&` / `|` member order.
+  // Eight 2-arm unions of unconstrained type parameters plus one 3-arm
+  // compound union expand 2^8 * 3 = 768 leaves per call (1536 > 1024 across
+  // two calls), while nine 2-arm unions plus the same 3-arm union exceed 1024
+  // on a single call and hit cutoff.
+  std::string u8_params, u9_params;
+  std::string u8_fwd, u8_rev, u9_fwd, u9_rev;
+
+  for(int i = 0; i < 9; i++)
+  {
+    std::string a = "W" + std::to_string(2 * i);
+    std::string b = "W" + std::to_string(2 * i + 1);
+    u9_params += a + ", " + b + ", ";
+
+    if(i < 8)
     {
-      DO(test_compile(src.c_str(), "verify"));
-    } else {
-      TEST_ERRORS_1(src.c_str(), CANT_CALL("many", "f"));
+      u8_params += a + ", " + b + ", ";
+      u8_fwd += "(" + a + " | " + b + ") & ";
     }
 
+    u9_fwd += "(" + a + " | " + b + ") & ";
+  }
+
+  for(int i = 8; i >= 0; i--)
+  {
+    std::string a = "W" + std::to_string(2 * i);
+    std::string b = "W" + std::to_string(2 * i + 1);
+
+    if(i < 8)
+      u8_rev += "(" + b + " | " + a + ") & ";
+
+    u9_rev += "(" + b + " | " + a + ") & ";
+  }
+
+  const std::string call_orders[] =
+  {
+    "    call_name[U8, A](a)\n"
+    "    call_name[U16, A](a)\n",
+
+    "    call_name[U16, A](a)\n"
+    "    call_name[U8, A](a)\n"
+  };
+
+  for(const std::string& u8 : {u8_fwd, u8_rev})
+  {
+    for(const std::string& calls : call_orders)
+    {
+      SCOPED_TRACE(u8 + calls);
+      std::string src = std::string(isect_prefix) +
+        "  fun ref call_name[X: Any #any, Y: Named ref](y: Y) => y.name(this)\n"
+        "  fun ref go[" + u8_params +
+        "A: (" + u8 + "(Safe | (NoName & Named) | (Bad & Bad2)) & Named)]\n"
+        "    (a: A) =>\n"
+        "    f = (Sink(consume f); many[A](a); K)\n"
+        "  fun ref many[A: Named ref](a: A) =>\n" + calls;
+      DO(test_compile(src.c_str(), "verify"));
+      TearDown();
+      SetUp();
+    }
+  }
+
+  std::string u12_fwd, u12_rev;
+  std::string extra_ifaces;
+
+  for(int i = 0; i < 12; i++)
+  {
+    std::string a = "R" + std::to_string(2 * i);
+    std::string b = "R" + std::to_string(2 * i + 1);
+    extra_ifaces += "interface " + a + "\n  fun name(c: C)\ninterface " + b +
+      "\n  fun name(c: C)\n";
+    u12_fwd += "(" + a + " | " + b + " | NoName) & ";
+  }
+
+  for(int i = 11; i >= 0; i--)
+  {
+    std::string a = "R" + std::to_string(2 * i);
+    std::string b = "R" + std::to_string(2 * i + 1);
+    u12_rev += " & (NoName | " + b + " | " + a + ")";
+  }
+
+  // Already-settled passing branch (Safe with 12 mixed unions) in both orders.
+  for(const std::string& constraint : {
+    "A: (Safe & " + u12_fwd + "(Safe | Bad))",
+    "A: ((Bad | Safe)" + u12_rev + " & Safe)"})
+  {
+    SCOPED_TRACE(constraint);
+    std::string src = isect_program(constraint.c_str(), NULL) + "\n" +
+      extra_ifaces;
+    DO(test_compile(src.c_str(), "verify"));
+    TearDown();
+    SetUp();
+  }
+
+  // Cutoff order-independence on a safe-surviving constraint scaled past 1024
+  // leaves (2^9 * 3 = 1536 > 1024) in both `&` and `|` orders.
+  for(const std::string& constraint : {
+    "A: (" + u9_fwd + "(Safe | (NoName & Named) | (Bad & Bad2)) & Named)",
+    "A: (Named & ((Bad2 & Bad) | (Named & NoName) | Safe) & " +
+      u9_rev + "Named)"})
+  {
+    SCOPED_TRACE(constraint);
+    std::string src = std::string(isect_prefix) +
+      "  fun ref call_name[X: Any #any, Y: Named ref](y: Y) => y.name(this)\n"
+      "  fun ref go[" + u9_params + constraint + "](a: A) =>\n"
+      "    f = (Sink(consume f); many[A](a); K)\n"
+      "  fun ref many[A: Named ref](a: A) =>\n"
+      "    call_name[U8, A](a)\n";
+    DO(test_expected_error_with_frame(src.c_str(), "verify",
+      CANT_CALL("many", "f"), INFO_UNKNOWN_METHOD("name")));
+    TearDown();
+    SetUp();
+  }
+
+  // Distinct anonymous concrete classes in a union where one assigns to
+  // consumed field `f` must not be merged in either `if`/`else` order.
+  for(const char* branch : {"if cond then a else b end",
+    "if cond then b else a end"})
+  {
+    SCOPED_TRACE(branch);
+    std::string src = std::string(isect_prefix) +
+      "  fun ref go(cond: Bool) =>\n"
+      "    let a = object fun apply(c: C) => None end\n"
+      "    let b = object fun apply(c: C) => c.f = K end\n"
+      "    f = (Sink(consume f); let fn = ";
+    src += branch;
+    src += "; fn(this); K)\n";
+    TEST_ERRORS_1(src.c_str(), CANT_CALL("apply", "f"));
+    ASSERT_STREQ(CANT_CALL("apply", "f"),
+      errors_get_first(opt.check.errors)->msg);
+    TearDown();
+    SetUp();
+  }
+
+  // A primitive caller verifying a class callee whose receiver intersects a
+  // provided trait with a `this->` type argument (`Bad[this->Foo iso] &
+  // Tr[Foo iso]`) must not falsely refute the branch based on the caller's
+  // primitive `this`.
+  {
+    const char* src =
+      "class iso K\n"
+      "class Foo\n"
+      "primitive Sink\n"
+      "  fun apply(k: K iso) => None\n"
+      "class Holder\n"
+      "  var f: K iso = K\n"
+      "trait Tr[T]\n"
+      "  fun touch(h: Holder)\n"
+      "class Bad[T] is Tr[T]\n"
+      "  fun touch(h: Holder) => h.f = K\n"
+      "class Helper\n"
+      "  fun box run[T: Tr[Foo iso]](t: T, h: Holder) =>\n"
+      "    iftype T <: Bad[this->Foo iso] then\n"
+      "      t.touch(h)\n"
+      "    end\n"
+      "primitive Caller\n"
+      "  fun go(h: Holder, helper: Helper, a: Bad[Foo iso]) =>\n"
+      "    h.f = (Sink(consume h.f); helper.run[Bad[Foo iso]](a, h); K)\n";
+    DO(test_expected_error_with_frame(src, "verify",
+      CANT_CALL("run", "h.f"), INFO_USES_FIELD("f")));
     TearDown();
     SetUp();
   }

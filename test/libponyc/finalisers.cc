@@ -2883,32 +2883,7 @@ TEST_F(FinalisersTest, NonSingleConcreteTypeUnionAndConflictRejected)
     "  new create(x': X) => x = x'\n"
     "  fun _final() => x.m()\n",
 
-    // Standalone union with a conflicting intersection arm (both orders).
-    "class C1\n"
-    "  fun tag m() => None\n"
-    "class C2\n"
-    "  fun tag m() => None\n"
-    "class C3\n"
-    "  fun tag m() => None\n"
-    "type Bad is (C2 val & C3 val)\n"
-    "actor A[X: (C1 val | Bad)]\n"
-    "  let x: X\n"
-    "  new create(x': X) => x = x'\n"
-    "  fun _final() => x.m()\n",
-
-    "class C1\n"
-    "  fun tag m() => None\n"
-    "class C2\n"
-    "  fun tag m() => None\n"
-    "class C3\n"
-    "  fun tag m() => None\n"
-    "type Bad is (C2 val & C3 val)\n"
-    "actor A[X: (Bad | C1 val)]\n"
-    "  let x: X\n"
-    "  new create(x': X) => x = x'\n"
-    "  fun _final() => x.m()\n",
-
-    // Cached conflict hit after an earlier union arm memoizes Bad.
+    // Unsatisfiable intersection arm intersected with another conflict.
     "class C1\n"
     "  fun tag m() => None\n"
     "class C2\n"
@@ -2933,10 +2908,638 @@ TEST_F(FinalisersTest, NonSingleConcreteTypeUnionAndConflictRejected)
   }
 }
 
+TEST_F(FinalisersTest, SingleConcreteTypeSurvivingBranchesAcceptAndReject)
+{
+  // Unsatisfiable union arms are dropped; when every surviving branch has the
+  // same concrete type, the finaliser pass checks that type's method.
+  const char* safe_cases[] =
+  {
+    // Intersected unions in both & and | orders.
+    "class C1\n  fun tag work() => None\n"
+    "class C2\n  fun tag work() => None\n"
+    "class C3\n  fun tag work() => None\n"
+    "actor A[X: ((C1 val | C2 val) & (C1 val | C3 val))]\n"
+    "  let x: X\n  new create(x': X) => x = x'\n  fun _final() => x.work()\n",
+
+    "class C1\n  fun tag work() => None\n"
+    "class C2\n  fun tag work() => None\n"
+    "class C3\n  fun tag work() => None\n"
+    "actor A[X: ((C3 val | C1 val) & (C2 val | C1 val))]\n"
+    "  let x: X\n  new create(x': X) => x = x'\n  fun _final() => x.work()\n",
+
+    // Unsatisfiable intersection arm dropped (both union orders).
+    "class C1\n  fun tag m() => None\n"
+    "class C2\n  fun tag m() => None\n"
+    "class C3\n  fun tag m() => None\n"
+    "type Bad is (C2 val & C3 val)\n"
+    "actor A[X: (C1 val | Bad)]\n"
+    "  let x: X\n  new create(x': X) => x = x'\n  fun _final() => x.m()\n",
+
+    "class C1\n  fun tag m() => None\n"
+    "class C2\n  fun tag m() => None\n"
+    "class C3\n  fun tag m() => None\n"
+    "type Bad is (C2 val & C3 val)\n"
+    "actor A[X: (Bad | C1 val)]\n"
+    "  let x: X\n  new create(x': X) => x = x'\n  fun _final() => x.m()\n",
+
+    "class C1\n  fun tag m() => None\n"
+    "class C2\n  fun tag m() => None\n"
+    "actor A[X: ((C1 val & C2 val) | C1 val)]\n"
+    "  let x: X\n  new create(x': X) => x = x'\n  fun _final() => x.m()\n",
+
+    "class C1\n  fun tag m() => None\n"
+    "class C2\n  fun tag m() => None\n"
+    "actor A[X: (C1 val | (C1 val & C2 val))]\n"
+    "  let x: X\n  new create(x': X) => x = x'\n  fun _final() => x.m()\n",
+
+    // Capability-conflict arm dropped (C1 sends, C2 is safe).
+    "actor Pinger\n  new create() => None\n"
+    "class C1\n  fun tag m() => Pinger\n"
+    "class C2\n  fun tag m() => None\n"
+    "actor A[X: ((C1 iso & C1 val) | C2 tag)]\n"
+    "  let x: X\n  new create(x': X) => x = consume x'\n"
+    "  fun _final() => x.m()\n",
+
+    // Interface-refuted arm dropped: C1 lacks OtherIface.other().
+    "interface tag OtherIface\n  fun tag other()\n"
+    "class C1\n  fun tag m() => None\n"
+    "class C2\n  fun tag m() => None\n"
+    "actor A[X: ((C1 val & OtherIface) | C2 val)]\n"
+    "  let x: X\n  new create(x': X) => x = x'\n  fun _final() => x.m()\n",
+
+    // Generic trait refutation: GenericU16 is GenericTrait[U16], not [U8].
+    "trait tag GenericTrait[T: Any val]\n  fun tag m()\n"
+    "class GenericU16 is GenericTrait[U16]\n  fun tag m() => None\n"
+    "class C2\n  fun tag m() => None\n"
+    "actor A[X: U8,\n"
+    "  Y: ((GenericU16 val | C2 val) & (GenericTrait[X] | C2 val))]\n"
+    "  let y: Y\n  new create(y': Y) => y = y'\n  fun _final() => y.m()\n"
+  };
+
+  for(const char* src : safe_cases)
+  {
+    SCOPED_TRACE(src);
+    DO(test_compile(src, "final"));
+    TearDown();
+    SetUp();
+  }
+
+  // Same surviving concrete type whose method sends must be rejected with
+  // the concrete send error (not silently allowed).
+  const char* sending_cases[] =
+  {
+    "actor Pinger\n  new create() => None\n"
+    "class C1\n  fun tag work() => Pinger\n"
+    "class C2\n  fun tag work() => None\n"
+    "class C3\n  fun tag work() => None\n"
+    "actor A[X: ((C1 val | C2 val) & (C1 val | C3 val))]\n"
+    "  let x: X\n  new create(x': X) => x = x'\n  fun _final() => x.work()\n",
+
+    "actor Pinger\n  new create() => None\n"
+    "class C1\n  fun tag m() => None\n"
+    "class C2\n  fun tag m() => Pinger\n"
+    "actor A[X: ((C1 iso & C1 val) | C2 tag)]\n"
+    "  let x: X\n  new create(x': X) => x = consume x'\n"
+    "  fun _final() => x.m()\n"
+  };
+
+  for(const char* src : sending_cases)
+  {
+    SCOPED_TRACE(src);
+    DO(test_expected_error_with_frame(src, "final",
+      "_final cannot create actors or send messages",
+      "a message can be sent here"));
+    TearDown();
+    SetUp();
+  }
+}
+
+TEST_F(FinalisersTest, SingleConcreteTypeSurvivingBranchesInvalidRejected)
+{
+  const char* cases[] =
+  {
+    // Zero surviving branches never pass vacuously.
+    "class C1\n  fun tag m() => None\n"
+    "class C2\n  fun tag m() => None\n"
+    "actor A[X: (C1 val & C2 val)]\n"
+    "  let x: X\n  new create(x': X) => x = x'\n  fun _final() => x.m()\n",
+
+    "class C1\n  fun tag m() => None\n"
+    "class C2\n  fun tag m() => None\n"
+    "class C3\n  fun tag m() => None\n"
+    "class C4\n  fun tag m() => None\n"
+    "actor A[X: ((C1 val | C2 val) & (C3 val | C4 val))]\n"
+    "  let x: X\n  new create(x': X) => x = x'\n  fun _final() => x.m()\n",
+
+    // Multiple distinct concrete surviving branches.
+    "class C1\n  fun tag m() => None\n"
+    "class C2\n  fun tag m() => None\n"
+    "actor A[X: ((C1 val | C2 val) & (C1 val | C2 val))]\n"
+    "  let x: X\n  new create(x': X) => x = x'\n  fun _final() => x.m()\n",
+
+    // Non-concrete surviving branch (Tr1 & Tr2) alongside C1.
+    "trait tag Tr1\n  fun tag m() => None\n"
+    "trait tag Tr2\n  fun tag m() => None\n"
+    "class C1\n  fun tag m() => None\n"
+    "actor A[X: ((Tr1 | C1 val) & (Tr2 | C1 val))]\n"
+    "  let x: X\n  new create(x': X) => x = x'\n  fun _final() => x.m()\n"
+  };
+
+  for(const char* src : cases)
+  {
+    SCOPED_TRACE(src);
+    DO(test_expected_error_with_frame(src, "final",
+      "_final cannot create actors or send messages",
+      "a message might be sent here"));
+    TearDown();
+    SetUp();
+  }
+}
+
+TEST_F(FinalisersTest, SingleConcreteTypeCutoffAndOrderIndependence)
+{
+  // 12 distinct 2-arm unions (2^12 = 4096 > 1024) intersected with C1 must hit
+  // cutoff in both & orders because single-concrete-type checks expand all
+  // unions.
+  std::string ifaces;
+  std::string unions_fwd;
+  std::string unions_rev;
+
+  for(int i = 0; i < 12; i++)
+  {
+    std::string a = "K" + std::to_string(2 * i);
+    std::string b = "K" + std::to_string(2 * i + 1);
+    ifaces += "interface val " + a + "\ninterface val " + b + "\n";
+    unions_fwd += "(" + a + " | " + b + ") & ";
+  }
+
+  for(int i = 11; i >= 0; i--)
+  {
+    std::string a = "K" + std::to_string(2 * i);
+    std::string b = "K" + std::to_string(2 * i + 1);
+    unions_rev += " & (" + b + " | " + a + ")";
+  }
+
+  const std::string cutoff_cases[] =
+  {
+    ifaces +
+    "class C1\n  fun tag m() => None\n"
+    "actor A[X: (" + unions_fwd + "C1 val)]\n"
+    "  let x: X\n  new create(x': X) => x = x'\n  fun _final() => x.m()\n",
+
+    ifaces +
+    "class C1\n  fun tag m() => None\n"
+    "actor A[X: (C1 val" + unions_rev + ")]\n"
+    "  let x: X\n  new create(x': X) => x = x'\n  fun _final() => x.m()\n"
+  };
+
+  for(const std::string& src : cutoff_cases)
+  {
+    SCOPED_TRACE(src);
+    DO(test_expected_error_with_frame(src.c_str(), "final",
+      "_final cannot create actors or send messages",
+      "a message might be sent here"));
+    TearDown();
+    SetUp();
+  }
+
+  // Plain single unions of the same concrete type with different caps, and
+  // sibling modifier scope isolation where the conflict lives strictly behind
+  // shared B (so conflating X!'s and Y!'s scopes would skip B under Y! and
+  // let C1 iso! (tag) & C1 tag survive alongside C2).
+  const char* accepted_cases[] =
+  {
+    "trait tag Tr\n  fun tag m()\n"
+    "class C1 is Tr\n  fun tag m() => None\n"
+    "actor A[X: (Tr & (C1 val | C1 box | C1 tag))]\n"
+    "  let x: X\n  new create(x': X) => x = x'\n  fun _final() => x.m()\n",
+
+    "trait tag Tr\n  fun tag m()\n"
+    "class C1 is Tr\n  fun tag m() => None\n"
+    "actor A[X: ((C1 val | C1 val) & (C1 val | C1 box | C1 tag))]\n"
+    "  let x: X\n  new create(x': X) => x = x'\n  fun _final() => x.m()\n",
+
+    "class C1\n  fun tag m() => None\n"
+    "class C2\n  fun tag m() => None\n"
+    "actor A[T: Any #any, B: C1 iso, X: B, Y: (B & T),\n"
+    "  Z: ((X! & Y!) | C2 val)]\n"
+    "  let z: Z\n  new create(z': Z) => z = z'\n"
+    "  fun _final() =>\n"
+    "    iftype T <: C1 tag then\n"
+    "      z.m()\n"
+    "    end\n",
+
+    "class C1\n  fun tag m() => None\n"
+    "class C2\n  fun tag m() => None\n"
+    "actor A[T: Any #any, B: C1 iso, X: B, Y: (B & T),\n"
+    "  Z: ((Y! & X!) | C2 val)]\n"
+    "  let z: Z\n  new create(z': Z) => z = z'\n"
+    "  fun _final() =>\n"
+    "    iftype T <: C1 tag then\n"
+    "      z.m()\n"
+    "    end\n",
+
+    // Sibling modifier scope isolation for non-plain `B!` inside `R!` vs `S!`.
+    "class C1\n  fun tag m() => None\n"
+    "class C2\n  fun tag m() => None\n"
+    "actor A[T: Any #any, B: C1 iso, R: (B! & T), S: B!,\n"
+    "  Z: ((R! & S!) | C2 val)]\n"
+    "  let z: Z\n  new create(z': Z) => z = z'\n"
+    "  fun _final() =>\n"
+    "    iftype T <: C1 iso then\n"
+    "      z.m()\n"
+    "    end\n",
+
+    "class C1\n  fun tag m() => None\n"
+    "class C2\n  fun tag m() => None\n"
+    "actor A[T: Any #any, B: C1 iso, R: (B! & T), S: B!,\n"
+    "  Z: ((S! & R!) | C2 val)]\n"
+    "  let z: Z\n  new create(z': Z) => z = z'\n"
+    "  fun _final() =>\n"
+    "    iftype T <: C1 iso then\n"
+    "      z.m()\n"
+    "    end\n",
+
+    // Standalone typeparam and type alias behind two `!` steps (exercises
+    // saturated alias modifiers through both direct and chained constraints).
+    "class C1\n  fun tag m() => None\n"
+    "type S is (C1 val | C1 tag)\n"
+    "actor A[Z: S, Y: Z!, X: Y!, W: X]\n"
+    "  let w: W\n"
+    "  new create(w': W) => w = w'\n"
+    "  fun _final() => w.m()\n",
+
+    "class C1\n  fun tag m() => None\n"
+    "type S is (C1 val | C1 tag)\n"
+    "actor A[Y: S!, X: Y!]\n"
+    "  let x: X\n"
+    "  new create(x': X) => x = x'\n"
+    "  fun _final() => x.m()\n"
+  };
+
+  for(const char* src : accepted_cases)
+  {
+    SCOPED_TRACE(src);
+    DO(test_compile(src, "final"));
+    TearDown();
+    SetUp();
+  }
+
+  // Single union of 20 distinct interfaces intersected with C1 val (and with a
+  // 1-arm deduplicated union (C1 val | C1 val)) succeeds cleanly.
+  std::string many_ifaces;
+  std::string big_union = "(";
+
+  for(int i = 0; i < 20; i++)
+  {
+    std::string name = "M" + std::to_string(i);
+    many_ifaces += "interface val " + name + "\n  fun tag m" +
+      std::to_string(i) + "()\n";
+
+    if(i > 0)
+      big_union += " | ";
+
+    big_union += name;
+  }
+
+  big_union += ")";
+  std::string c1_methods = "class C1\n  fun tag m() => None\n";
+
+  for(int i = 0; i < 20; i++)
+    c1_methods += "  fun tag m" + std::to_string(i) + "() => None\n";
+
+  for(const std::string& constraint : {
+    "(C1 val & " + big_union + ")",
+    "((C1 val | C1 val) & " + big_union + ")"})
+  {
+    SCOPED_TRACE(constraint.substr(0, 40));
+    std::string src = many_ifaces + c1_methods +
+      "actor A[X: " + constraint + "]\n"
+      "  let x: X\n  new create(x': X) => x = x'\n  fun _final() => x.m()\n";
+    DO(test_compile(src.c_str(), "final"));
+    TearDown();
+    SetUp();
+  }
+  // Distinct anonymous concrete classes with identical method signatures and
+  // identical bodies must not be merged in a union, including alongside an
+  // unsatisfiable arm or inside generic/lambda type arguments.
+  struct
+  {
+    const char* full;
+    const char* tail;
+  } const anon_branches[] =
+  {
+    {"if true then a else b end", "a else b end"},
+    {"if true then b else a end", "b else a end"}
+  };
+
+  for(const auto& branch : anon_branches)
+  {
+    SCOPED_TRACE(branch.full);
+    std::string src =
+      "actor Ping\n"
+      "  be ping() => None\n"
+      "trait val Runner\n"
+      "  fun f()\n"
+      "actor Main\n"
+      "  new create(env: Env) => None\n"
+      "  fun _final() =>\n"
+      "    let a = object is Runner fun f() => None end\n"
+      "    let b = object is Runner fun f() => Ping.ping() end\n"
+      "    let u = ";
+    src += branch.full;
+    src += "\n    u.f()\n";
+    DO(test_expected_error_with_frame(src.c_str(), "final",
+      "_final cannot create actors or send messages",
+      "a message might be sent here"));
+    TearDown();
+    SetUp();
+
+    // Including an unsatisfiable type-parameter arm `X` alongside distinct
+    // identical-body anonymous classes must still keep both classes distinct.
+    std::string identical_body =
+      "trait val Runner\n"
+      "  fun tag f()\n"
+      "class C1\n  fun tag f() => None\n"
+      "class C2\n  fun tag f() => None\n"
+      "actor A[X: (C1 val & C2 val)]\n"
+      "  let _x: X\n"
+      "  new create(x': X) => _x = x'\n"
+      "  fun _final() =>\n"
+      "    let a = object is Runner fun tag f() => None end\n"
+      "    let b = object is Runner fun tag f() => None end\n"
+      "    let u = if false then _x elseif true then ";
+    identical_body += branch.tail;
+    identical_body += "\n    u.f()\n";
+    DO(test_expected_error_with_frame(identical_body.c_str(), "final",
+      "_final cannot create actors or send messages",
+      "a message might be sent here"));
+    TearDown();
+    SetUp();
+  }
+
+  // Same nominal `Box` with distinct identical-body anonymous classes as
+  // invariant type arguments (directly or inside lambda types) must not merge.
+  for(const char* kind : {"direct", "lambda"})
+  {
+    SCOPED_TRACE(kind);
+    std::string src =
+      "trait val Runner\n  fun tag f()\n"
+      "class Box[T]\n  fun tag m() => None\n"
+      "actor Main\n"
+      "  new create(env: Env) => None\n"
+      "  fun box wrap[T](v: T): Box[T] => Box[T]\n"
+      "  fun box wrap_lam[T](v: T): Box[{(): T} val] => Box[{(): T} val]\n"
+      "  fun _final() =>\n"
+      "    let a = object is Runner fun tag f() => None end\n"
+      "    let b = object is Runner fun tag f() => None end\n";
+
+    if(kind[0] == 'd')
+    {
+      src +=
+        "    let ba = wrap(a)\n"
+        "    let bb = wrap(b)\n";
+    } else {
+      src +=
+        "    let ba = wrap_lam(a)\n"
+        "    let bb = wrap_lam(b)\n";
+    }
+
+    src +=
+      "    let u = if true then ba else bb end\n"
+      "    u.m()\n";
+    DO(test_expected_error_with_frame(src.c_str(), "final",
+      "_final cannot create actors or send messages",
+      "a message might be sent here"));
+    TearDown();
+    SetUp();
+  }
+
+  // Standalone memoization must not cache a branch whose refutation depended
+  // on an outer type parameter (`P`'s constraint) and reuse it under `Z` where
+  // `P` is not in scope. Both `(P | Z)` and `(Z | P)` must reject because `Z`
+  // survives as `C1` alongside `C2`.
+  for(const char* outer : {"(P | Z)", "(Z | P)"})
+  {
+    SCOPED_TRACE(outer);
+    std::string src =
+      "actor Pinger\n  new create() => None\n"
+      "trait val T[X]\n"
+      "class C1 is T[C2 val]\n  fun tag m() => Pinger\n"
+      "class C2\n  fun tag m() => None\n"
+      "actor A[P: (W | C2 val), W: (C1 val & T[P]), Z: W, Outer: ";
+    src += outer;
+    src +=
+      "]\n"
+      "  let o: Outer\n  new create(o': Outer) => o = o'\n"
+      "  fun _final() => o.m()\n";
+    DO(test_expected_error_with_frame(src.c_str(), "final",
+      "_final cannot create actors or send messages",
+      "a message might be sent here"));
+    TearDown();
+    SetUp();
+  }
+
+  // A dead branch hitting the modifier expansion limit must not turn the
+  // result indeterminate in either `&` order: `(C3 val | (M0 & C1 val &
+  // C2 val))` and `(C3 val | (C1 val & C2 val & M0))` must both accept
+  // `C3 val`.
+  {
+    std::string deep =
+      "class C1\n  fun tag m() => None\n"
+      "class C2\n  fun tag m() => None\n"
+      "class C3\n  fun tag m() => None\n"
+      "actor A[M10: C1 val, N10: C1 val";
+
+    for(int i = 9; i >= 0; i--)
+    {
+      std::string next = "(M" + std::to_string(i + 1) + "! & N" +
+        std::to_string(i + 1) + "!)";
+      deep += ", M" + std::to_string(i) + ": " + next;
+
+      if(i > 0)
+        deep += ", N" + std::to_string(i) + ": " + next;
+    }
+
+    for(const char* dead_order : {
+      "(C3 val | (M0 & C1 val & C2 val))",
+      "(C3 val | (C1 val & C2 val & M0))"})
+    {
+      SCOPED_TRACE(dead_order);
+      std::string src = deep + ", X: " + dead_order + "]\n"
+        "  let x: X\n  new create(x': X) => x = x'\n"
+        "  fun _final() => x.m()\n";
+      DO(test_compile(src.c_str(), "final"));
+      TearDown();
+      SetUp();
+    }
+  }
+
+  // `B!` with `B: C1 iso` alongside `C1 tag` is satisfiable (because `!`
+  // widens `iso` to `tag`), so `C1` survives alongside `C2` in both `&` orders.
+  for(const char* order : {
+    "((B! & C1 tag & ITag) | C2 val)",
+    "((C1 tag & B! & ITag) | C2 val)"})
+  {
+    SCOPED_TRACE(order);
+    std::string src =
+      "actor Pinger\n  new create() => None\n"
+      "interface tag ITag\n  fun tag m()\n"
+      "class C1\n  fun tag m() => Pinger\n"
+      "class C2\n  fun tag m() => None\n"
+      "actor A[B: C1 iso, X: ";
+    src += order;
+    src +=
+      "]\n"
+      "  let x: X\n  new create(x': X) => x = x'\n"
+      "  fun _final() => x.m()\n";
+    DO(test_expected_error_with_frame(src.c_str(), "final",
+      "_final cannot create actors or send messages",
+      "a message might be sent here"));
+    TearDown();
+    SetUp();
+  }
+
+  // Inside a type-parameter constraint, `(TRef ref & TBox box)` is refuted
+  // under constraint capability matching, leaving only `C2 val`.
+  {
+    const char* src =
+      "actor Pinger\n  new create() => None\n"
+      "trait ref TRef\n  fun tag m()\n"
+      "trait box TBox\n  fun tag m()\n"
+      "class C1 is (TRef & TBox)\n  fun tag m() => Pinger\n"
+      "class C2\n  fun tag m() => None\n"
+      "actor A[X: ((TRef & TBox) | C2 val)]\n"
+      "  let x: X\n  new create(x': X) => x = x'\n"
+      "  fun _final() => x.m()\n";
+    DO(test_compile(src, "final"));
+    TearDown();
+    SetUp();
+  }
+
+  // 12-level linear union chains (including non-branching `TK_ISECTTYPE` arms
+  // and non-branching `TK_TYPEPARAMREF` arms) intersected with a trait must
+  // compile without hitting cutoff.
+  for(int mode = 0; mode < 2; mode++)
+  {
+    SCOPED_TRACE(mode);
+    std::string src =
+      "trait val Tr\n  fun tag m()\n"
+      "interface val I0\n  fun tag m()\n"
+      "class C0 is Tr\n  fun tag m() => None\n";
+
+    for(int i = 1; i <= 12; i++)
+      src += "class C" + std::to_string(i) + "\n  fun tag m() => None\n";
+
+    src += "actor A[";
+
+    if(mode == 1)
+    {
+      for(int i = 1; i <= 12; i++)
+        src += "W" + std::to_string(i) + ": C" + std::to_string(i) + " val, ";
+    }
+
+    src += "P0: (C0 val | ";
+    src += (mode == 0) ? "(C1 val & I0))" : "W1)";
+
+    for(int i = 1; i <= 11; i++)
+    {
+      std::string leaf = (mode == 0) ?
+        ("(C" + std::to_string(i + 1) + " val & I0)") :
+        ("W" + std::to_string(i + 1));
+      src += ", P" + std::to_string(i) + ": (P" + std::to_string(i - 1) +
+        " | " + leaf + ")";
+    }
+
+    src += ", X: (Tr & P11)]\n"
+      "  let x: X\n  new create(x': X) => x = x'\n  fun _final() => x.m()\n";
+    DO(test_compile(src.c_str(), "final"));
+    TearDown();
+    SetUp();
+  }
+
+  // `&` order-independence when the same modifier `&` diamond appears at
+  // different nesting depths (`(Deep & Wrap)` vs `(Wrap & Deep)` where
+  // `Wrap: (Deep & Extra)` has another nested `&` sibling). Both orders must
+  // produce the same cutoff error rather than depending on `&` member order.
+  {
+    std::string prefix =
+      "class C1\n  fun tag m() => None\n"
+      "actor A[A8: C1 val, B8: C1 val";
+
+    for(int i = 7; i >= 1; i--)
+    {
+      std::string pair = "(A" + std::to_string(i + 1) + "! & B" +
+        std::to_string(i + 1) + "!)";
+      prefix += ", A" + std::to_string(i) + ": " + pair +
+        ", B" + std::to_string(i) + ": " + pair;
+    }
+
+    prefix += ", Deep: (A1! & B1!), Extra: (A7 & B7), Wrap: (Deep & Extra)";
+
+    for(const char* order : {"(Deep & Wrap)", "(Wrap & Deep)"})
+    {
+      SCOPED_TRACE(order);
+      std::string src = prefix + ", X: " + order + "]\n"
+        "  let x: X\n  new create(x': X) => x = x'\n"
+        "  fun _final() => x.m()\n";
+      DO(test_expected_error_with_frame(src.c_str(), "final",
+        "_final cannot create actors or send messages",
+        "a message might be sent here"));
+      TearDown();
+      SetUp();
+    }
+
+    // Duplicate `&` members in a union arm (`(Deep & Extra)` vs
+    // `(Deep & Deep & Extra)`) deduplicate before modifier-limit division,
+    // so both arm orders compile cleanly at the exact boundary.
+    for(const char* arm_order : {
+      "((Deep & Extra) | (Deep & Deep & Extra))",
+      "((Deep & Deep & Extra) | (Deep & Extra))"})
+    {
+      SCOPED_TRACE(arm_order);
+      std::string src = prefix + ", X: " + arm_order + "]\n"
+        "  let x: X\n  new create(x': X) => x = x'\n"
+        "  fun _final() => x.m()\n";
+      DO(test_compile(src.c_str(), "final"));
+      TearDown();
+      SetUp();
+    }
+  }
+
+  // Non-exponential linear modified `&` chain (`P_k: (P_{k-1}! & A_k)` for 9
+  // levels, where each `A_k` aliases a leaf interface) must not hit the
+  // modifier expansion limit even though `!` appears below each `&`.
+  {
+    std::string chain =
+      "class C1\n  fun tag m() => None\n"
+      "interface val T0\n"
+      "type A0 is T0\n";
+    std::string params = "P0: (C1 val & A0)";
+
+    for(int i = 1; i <= 9; i++)
+    {
+      std::string is = std::to_string(i);
+      chain += "interface val T" + is + "\n"
+        "type A" + is + " is T" + is + "\n";
+      params += ", P" + is + ": (P" + std::to_string(i - 1) + "! & A" + is +
+        ")";
+    }
+
+    chain +=
+      "actor A[" + params + ", X: P9]\n"
+      "  let x: X\n  new create(x': X) => x = x'\n"
+      "  fun _final() => x.m()\n";
+    DO(test_compile(chain.c_str(), "final"));
+    TearDown();
+    SetUp();
+  }
+}
+
 TEST_F(FinalisersTest, SingleConcreteTypeUnionDiamondMemoization)
 {
   // Depth-20 diamond DAG of type aliases (2^20 paths) for both accepted and
-  // rejected leaf types so memoization is required to finish quickly.
+  // rejected leaf types.
   auto build_alias_diamond = [](const char* leaf, const char* init)
   {
     std::string src =
@@ -2977,24 +3580,25 @@ TEST_F(FinalisersTest, SingleConcreteTypeUnionDiamondMemoization)
   TearDown();
   SetUp();
 
-  // Depth-8 diamond DAG of distinct type parameters exercising both accepted
-  // and non-concrete (TARGETS_NONE) memoized intersection branches.
-  auto build_tp_diamond = [](const char* leaf_constraint)
+  // Depth-25 diamond DAGs of distinct type parameters (plain `&` and pure `|`)
+  // finish without exponential blowup.
+  auto build_tp_diamond = [](int depth, const char* op, const char* mod,
+    const char* leaf_constraint)
   {
     std::string src =
       "class C1\n"
       "  fun tag m() => None\n"
       "class C2\n"
       "  fun tag m() => None\n"
-      "actor A[A8: ";
+      "actor A[A" + std::to_string(depth) + ": ";
     src += leaf_constraint;
-    src += ", B8: ";
+    src += ", B" + std::to_string(depth) + ": ";
     src += leaf_constraint;
-    for(int i = 7; i >= 0; i--)
+    for(int i = depth - 1; i >= 0; i--)
     {
-      std::string a_next = "A" + std::to_string(i + 1);
-      std::string b_next = "B" + std::to_string(i + 1);
-      std::string pair = "(" + a_next + " & " + b_next + ")";
+      std::string a_next = "A" + std::to_string(i + 1) + mod;
+      std::string b_next = "B" + std::to_string(i + 1) + mod;
+      std::string pair = "(" + a_next + op + b_next + ")";
       src += ", A" + std::to_string(i) + ": " + pair;
       if(i > 0)
         src += ", B" + std::to_string(i) + ": " + pair;
@@ -3007,17 +3611,329 @@ TEST_F(FinalisersTest, SingleConcreteTypeUnionDiamondMemoization)
     return src;
   };
 
-  std::string tp_ok = build_tp_diamond("(C1 val | C1 tag)");
-  DO(test_compile(tp_ok.c_str(), "final"));
+  for(const char* op : {" & ", " | "})
+  {
+    SCOPED_TRACE(op);
+    std::string ok = build_tp_diamond(25, op, "", "(C1 val | C1 tag)");
+    DO(test_compile(ok.c_str(), "final"));
+    TearDown();
+    SetUp();
+
+    std::string none = build_tp_diamond(25, op, "", "(C1 val | C2 val)");
+    DO(test_expected_error_with_frame(none.c_str(), "final",
+      "_final cannot create actors or send messages",
+      "a message might be sent here"));
+    TearDown();
+    SetUp();
+  }
+
+  // Modifier-wrapped `&` diamond: depth 8 stays within the modifier budget and
+  // compiles; depth 10 (2^10 = 1024 > 256) hits the modifier cutoff cleanly.
+  std::string mod_ok = build_tp_diamond(8, " & ", "!", "C1 val");
+  DO(test_compile(mod_ok.c_str(), "final"));
   TearDown();
   SetUp();
 
-  std::string tp_none = build_tp_diamond("(C1 val | C2 val)");
-  DO(test_expected_error_with_frame(tp_none.c_str(), "final",
+  std::string mod_cutoff = build_tp_diamond(10, " & ", "!", "C1 val");
+  DO(test_expected_error_with_frame(mod_cutoff.c_str(), "final",
     "_final cannot create actors or send messages",
     "a message might be sent here"));
   TearDown();
   SetUp();
+
+  // Mixed `!`/plain `&` chain `A_i: (A_{i+1}! & A_{i+1})` at depth 10
+  // (2^10 = 1024 > 256) must terminate cleanly via the modifier expansion
+  // limit instead of blowing up.
+  {
+    std::string src =
+      "class C1\n  fun tag m() => None\n"
+      "actor A[A10: C1 val";
+
+    for(int i = 9; i >= 0; i--)
+    {
+      std::string next = "A" + std::to_string(i + 1);
+      src += ", A" + std::to_string(i) + ": (" + next + "! & " + next + ")";
+    }
+
+    src +=
+      "]\n"
+      "  let x: A0\n  new create(x': A0) => x = x'\n"
+      "  fun _final() => x.m()\n";
+    DO(test_expected_error_with_frame(src.c_str(), "final",
+      "_final cannot create actors or send messages",
+      "a message might be sent here"));
+    TearDown();
+    SetUp();
+  }
+
+  // Depth-25 plain `&` alias diamond compiles without exponential blowup.
+  {
+    std::string src =
+      "class C1\n  fun tag m() => None\n"
+      "type D25 is C1 val\n";
+
+    for(int i = 24; i >= 0; i--)
+    {
+      std::string next = "D" + std::to_string(i + 1);
+      std::string a = "A" + std::to_string(i);
+      std::string b = "B" + std::to_string(i);
+      src += "type " + a + " is " + next + "\n";
+      src += "type " + b + " is " + next + "\n";
+      src += "type D" + std::to_string(i) + " is (" + a + " & " + b + ")\n";
+    }
+
+    src +=
+      "actor A[X: D0, Y: X!]\n"
+      "  let x: X\n  let y: Y\n  new create(x': X, y': Y) => x = x'; y = y'\n"
+      "  fun _final() => x.m(); y.m()\n";
+    DO(test_compile(src.c_str(), "final"));
+    TearDown();
+    SetUp();
+  }
+
+  // Single-union diamond intersected with an equivalent wrapper (`A0 & A0Wrap`)
+  // deduplicates and compiles in O(N), while intersecting with a distinct
+  // modified view (`A0! & A0Wrap`) terminates cleanly at the branch limit.
+  {
+    std::string prefix =
+      "class C1\n  fun tag m() => None\n"
+      "actor A[A25: C1 val, B25: C1 val";
+
+    for(int i = 24; i >= 0; i--)
+    {
+      std::string pair = "(A" + std::to_string(i + 1) + " | B" +
+        std::to_string(i + 1) + ")";
+      prefix += ", A" + std::to_string(i) + ": " + pair;
+
+      if(i > 0)
+        prefix += ", B" + std::to_string(i) + ": " + pair;
+    }
+
+    std::string plain_src = prefix + ", A0Wrap: A0, X: (A0 & A0Wrap)]\n"
+      "  let x: X\n  new create(x': X) => x = x'\n  fun _final() => x.m()\n";
+    DO(test_compile(plain_src.c_str(), "final"));
+    TearDown();
+    SetUp();
+
+    std::string mod_src = prefix + ", A0Wrap: A0, X: (A0! & A0Wrap)]\n"
+      "  let x: X\n  new create(x': X) => x = x'\n  fun _final() => x.m()\n";
+    DO(test_expected_error_with_frame(mod_src.c_str(), "final",
+      "_final cannot create actors or send messages",
+      "a message might be sent here"));
+    TearDown();
+    SetUp();
+  }
+
+  // Standalone depth-25 `|` diamond over an indeterminate 11-union leaf caches
+  // `GUARD_PROPERTY_INDETERMINATE` and terminates in O(N) without hanging.
+  {
+    std::string ifaces;
+    std::string indet = "(";
+
+    for(int i = 0; i < 11; i++)
+    {
+      std::string a = "K" + std::to_string(2 * i);
+      std::string b = "K" + std::to_string(2 * i + 1);
+      ifaces += "interface val " + a + "\ninterface val " + b + "\n";
+
+      if(i > 0)
+        indet += " & ";
+
+      indet += "(" + a + " | " + b + ")";
+    }
+
+    indet += " & C1 val)";
+    std::string src = ifaces + build_tp_diamond(25, " | ", "", indet.c_str());
+    DO(test_expected_error_with_frame(src.c_str(), "final",
+      "_final cannot create actors or send messages",
+      "a message might be sent here"));
+    TearDown();
+    SetUp();
+  }
+
+  // Mutual cyclic type parameters (`B: D, D: B`) inside a union terminate
+  // cleanly and reject the call in `_final`.
+  {
+    const char* cyc_src =
+      "interface tag HasM\n  fun tag m()\n"
+      "class C1\n  fun tag m() => None\n"
+      "actor A[B: D, D: B, X: (HasM & (B | C1 val))]\n"
+      "  let x: X\n  new create(x': X) => x = x'\n  fun _final() => x.m()\n";
+    DO(test_expected_error_with_frame(cyc_src, "final",
+      "_final cannot create actors or send messages",
+      "a message might be sent here"));
+    TearDown();
+    SetUp();
+  }
+
+  // Depth-20 nested `&`-inside-`|` alias diamond hits cutoff cleanly without
+  // hanging.
+  std::string nested_alias =
+    "interface val J0\n  fun tag m()\n"
+    "interface val J1\n  fun tag m()\n"
+    "class C1\n  fun tag m() => None\n"
+    "type D20 is C1 val\n";
+
+  for(int i = 19; i >= 0; i--)
+  {
+    std::string next = "D" + std::to_string(i + 1);
+    nested_alias += "type D" + std::to_string(i) + " is ((" + next +
+      " & J0) | (" + next + " & J1))\n";
+  }
+
+  nested_alias +=
+    "actor A[X: D0]\n"
+    "  let x: X\n  new create(x': X) => x = x'\n  fun _final() => x.m()\n";
+  DO(test_expected_error_with_frame(nested_alias.c_str(), "final",
+    "_final cannot create actors or send messages",
+    "a message might be sent here"));
+  TearDown();
+  SetUp();
+
+  // An object literal with a 25-level guarded method type-parameter DAG inside
+  // a compound union must canonicalize in O(N) instead of 2^24 recursion.
+  {
+    std::string obj =
+      "trait val I\n"
+      "trait val Pair[X, Y]\n"
+      "trait val HasM\n  fun tag m()\n"
+      "class C1\n  fun tag m() => None\n"
+      "class C2\n  fun tag m() => None\n"
+      "class val Target is HasM\n  fun tag m() => None\n"
+      "actor A[X: (C1 val & C2 val)]\n"
+      "  let _x: X\n"
+      "  new create(x': X) => _x = x'\n"
+      "  fun _final() =>\n"
+      "    let o = object is HasM\n"
+      "      fun tag m() => None\n"
+      "      fun f[";
+
+    std::string tparams;
+
+    for(int i = 25; i >= 1; i--)
+    {
+      if(i < 25)
+        tparams += ", ";
+
+      tparams += "P" + std::to_string(i);
+    }
+
+    obj += tparams + "](p: P1) => None\n      fun f[" + tparams +
+      "](p: P1)\n        iftype P25 <: I";
+
+    for(int i = 24; i >= 1; i--)
+    {
+      std::string next = "P" + std::to_string(i + 1);
+      obj += " and P" + std::to_string(i) + " <: Pair[" + next + ", " + next +
+        "]";
+    }
+
+    obj +=
+      "\n      => None\n"
+      "    end\n"
+      "    let u = if false then _x elseif true then o else Target end\n"
+      "    u.m()\n";
+    DO(test_expected_error_with_frame(obj.c_str(), "final",
+      "_final cannot create actors or send messages",
+      "a message might be sent here"));
+    TearDown();
+    SetUp();
+  }
+
+  // A 20-level 2-node-per-layer F-bounded narrowed type-parameter diamond
+  // (`A_i <: (Box[A_i] & Pair[A_{i+1}, B_{i+1}])`,
+  // `B_i <: (Box[B_i] & Pair[A_{i+1}, B_{i+1}])`, `A20 <: Box[A20]`,
+  // `B20 <: Box[B20]`) inside a union must canonicalize in O(N) instead of
+  // 2^20.
+  {
+    std::string tparams = "A20: Any val, B20: Any val";
+
+    for(int i = 19; i >= 1; i--)
+    {
+      std::string is = std::to_string(i);
+      tparams += ", A" + is + ": Any val, B" + is + ": Any val";
+    }
+
+    tparams += ", A0: Any val";
+
+    std::string full =
+      "trait val Box[X]\n"
+      "trait val Pair[X, Y]\n  fun tag m()\n"
+      "class C1\n  fun tag m() => None\n"
+      "actor A[" + tparams + "]\n"
+      "  let _a: A0\n"
+      "  new create(a': A0) => _a = a'\n"
+      "  fun _final() => check(_a)\n"
+      "  fun box check(a: A0) => None\n"
+      "  fun box check(a: A0)\n"
+      "    iftype A20 <: Box[A20] and B20 <: Box[B20]";
+
+    for(int i = 19; i >= 1; i--)
+    {
+      std::string is = std::to_string(i);
+      std::string ns = std::to_string(i + 1);
+      std::string pair = "Pair[A" + ns + ", B" + ns + "]";
+      full += " and A" + is + " <: (Box[A" + is + "] & " + pair + ")"
+        " and B" + is + " <: (Box[B" + is + "] & " + pair + ")";
+    }
+
+    full += " and A0 <: (Box[A0] & Pair[A1, B1])";
+    full +=
+      "\n  =>\n"
+      "    let u = if true then a else C1 end\n"
+      "    u.m()\n";
+    DO(test_expected_error_with_frame(full.c_str(), "final",
+      "_final cannot create actors or send messages",
+      "a message might be sent here"));
+    TearDown();
+    SetUp();
+  }
+
+  // A 16-level chain of mutually recursive 2-node cycles
+  // (`A_k <: Wrap[B_k, A_{k+1}]`, `B_k <: Wrap[A_k, A_{k+1}]`) must
+  // canonicalize in O(N) instead of 2^15.
+  {
+    const int n = 16;
+    std::string tparams;
+    std::string lhs = "(";
+    std::string rhs = "(";
+
+    for(int k = 1; k <= n; k++)
+    {
+      std::string ks = std::to_string(k);
+      std::string next = (k < n) ? ("A" + std::to_string(k + 1)) : "U8";
+
+      if(k > 1)
+      {
+        tparams += ", ";
+        lhs += ", ";
+        rhs += ", ";
+      }
+
+      tparams += "A" + ks + ": Any val, B" + ks + ": Any val";
+      lhs += "A" + ks + ", B" + ks;
+      rhs += "Wrap[B" + ks + ", " + next + "], Wrap[A" + ks + ", " + next + "]";
+    }
+
+    lhs += ")";
+    rhs += ")";
+    std::string src =
+      "trait val Wrap[X, Y]\n  fun tag m()\n"
+      "class C1\n  fun tag m() => None\n"
+      "actor A[" + tparams + "]\n"
+      "  let _a: A1\n"
+      "  new create(a': A1) => _a = a'\n"
+      "  fun _final() =>\n"
+      "    iftype " + lhs + " <: " + rhs + " then\n"
+      "      let u = if true then _a else C1 end\n"
+      "      u.m()\n"
+      "    end\n";
+    DO(test_expected_error_with_frame(src.c_str(), "final",
+      "_final cannot create actors or send messages",
+      "a message might be sent here"));
+    TearDown();
+    SetUp();
+  }
 }
 
 // The parts of a program that a match pattern in a _final can use.
