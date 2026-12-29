@@ -797,6 +797,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix `match` and `as` rejecting tuples with a bare lambda ([PR #9397](https://github.com/ponylang/ponyc/pull/9397))
 - Fix calls being rejected on a type parameter with a union as its constraint ([PR #9403](https://github.com/ponylang/ponyc/pull/9403))
 - Fix valid values rejected for a type parameter with a class and another type parameter in its constraint ([PR #9408](https://github.com/ponylang/ponyc/pull/9408))
+- Fix the check of a match on a type parameter with an `&` and unions in its constraint ([PR #9406](https://github.com/ponylang/ponyc/pull/9406))
 
 ### Added
 
