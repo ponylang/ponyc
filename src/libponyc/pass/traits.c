@@ -1748,10 +1748,10 @@ static void add_written_members(ast_t* both, ast_t* written)
   ast_append(both, ast_dup(written));
 }
 
-// Two traits can provide one method with constraints that are equal only once
-// the traits' type arguments are substituted. A type parameter of the merged
-// method is constructable if the type parameter in either trait is, because the
-// merged method can take its body from either.
+// Two traits can provide one method with constraints written in different ways
+// (for example through aliases or defaults). Record each distinct written
+// constraint so diagnostics on a valid merge show all of them; merges that
+// disagree on constructability are rejected before later passes use them.
 static void merge_written_constraints(ast_t* existing_params, ast_t* params)
 {
   ast_t* ex = ast_child(existing_params);
@@ -1886,9 +1886,53 @@ static void reduce_viewpoints(ast_t** astp, bool in_view, pass_opt_t* opt)
   }
 }
 
-static bool same_inherited_signature_ex(ast_t* a, ast_t* b,
-  signature_comparison_t comparison, pass_opt_t* opt)
+typedef enum
 {
+  TP_CONSTRUCTABLE_MATCH,
+  TP_CONSTRUCTABLE_MISMATCH,
+  TP_CONSTRUCTABLE_ARITY_MISMATCH
+} tp_constructable_match_t;
+
+static tp_constructable_match_t check_typeparams_constructable(ast_t* a_tps,
+  ast_t* b_tps)
+{
+  if((a_tps == NULL) || (b_tps == NULL))
+    return (a_tps == b_tps) ? TP_CONSTRUCTABLE_MATCH :
+      TP_CONSTRUCTABLE_ARITY_MISMATCH;
+
+  if(ast_id(a_tps) != ast_id(b_tps))
+    return TP_CONSTRUCTABLE_ARITY_MISMATCH;
+
+  if(ast_id(a_tps) != TK_TYPEPARAMS)
+    return TP_CONSTRUCTABLE_MATCH;
+
+  if(ast_childcount(a_tps) != ast_childcount(b_tps))
+    return TP_CONSTRUCTABLE_ARITY_MISMATCH;
+
+  for(ast_t* tp_a = ast_child(a_tps), *tp_b = ast_child(b_tps);
+    (tp_a != NULL) && (tp_b != NULL);
+    tp_a = ast_sibling(tp_a), tp_b = ast_sibling(tp_b))
+  {
+    if(is_constructable(tp_a) != is_constructable(tp_b))
+      return TP_CONSTRUCTABLE_MISMATCH;
+  }
+
+  return TP_CONSTRUCTABLE_MATCH;
+}
+
+static bool same_typeparams_constructable(ast_t* a_tps, ast_t* b_tps)
+{
+  return check_typeparams_constructable(a_tps, b_tps) ==
+    TP_CONSTRUCTABLE_MATCH;
+}
+
+static bool same_inherited_signature(ast_t* a, ast_t* b,
+  signature_comparison_t comparison, bool check_constructable, pass_opt_t* opt)
+{
+  if(check_constructable &&
+    !same_typeparams_constructable(ast_childidx(a, 2), ast_childidx(b, 2)))
+    return false;
+
   if(compare_signature_nodes(a, b, comparison))
     return true;
 
@@ -1933,9 +1977,32 @@ static bool same_inherited_signature_ex(ast_t* a, ast_t* b,
   return true;
 }
 
-static bool same_inherited_signature(ast_t* a, ast_t* b, pass_opt_t* opt)
+static bool is_constructable_only_clash(ast_t* a, ast_t* b,
+  signature_comparison_t comparison, pass_opt_t* opt)
 {
-  return same_inherited_signature_ex(a, b, COMPARE_INHERITED_SIGNATURE, opt);
+  return (check_typeparams_constructable(ast_childidx(a, 2),
+    ast_childidx(b, 2)) == TP_CONSTRUCTABLE_MISMATCH) &&
+    same_inherited_signature(a, b, comparison, false, opt);
+}
+
+static void report_inherited_signature_clash(ast_t* loc, ast_t* method,
+  ast_t* other_loc, ast_t* other_method, bool emit_constructable_note,
+  pass_opt_t* opt)
+{
+  ast_error(opt->check.errors, loc,
+    "clashing definitions for method '%s' provided, local disambiguation "
+    "required", ast_name(ast_childidx(method, 1)));
+  ast_error_continue(opt->check.errors, loc,
+    "provided here, type: %s", ast_print_type(method, opt->strtab));
+  ast_error_continue(opt->check.errors, other_loc,
+    "and here, type: %s", ast_print_type(other_method, opt->strtab));
+
+  if(emit_constructable_note)
+  {
+    ast_error_continue(opt->check.errors, loc,
+      "a method type parameter has a constructable constraint in one "
+      "definition and not the other");
+  }
 }
 
 // The provided method must already be reified. `member` is the trait's method
@@ -1963,10 +2030,14 @@ static bool merge_inherited_method(ast_t* entity, ast_t* existing_method,
   if(info->local_define)
     return true;
 
-  bool same_signature = opt->in_traits_pass ?
-    same_inherited_signature_ex(existing_method, method,
-      COMPARE_EXACT_CAP_CHANGES, opt) :
-    same_inherited_signature(existing_method, method, opt);
+  // During pass_traits, forward-declared traits and interfaces may not have
+  // inherited constructors yet, so defer constructability checks until after
+  // pass_traits.
+  bool check_constructable = !opt->in_traits_pass || use_semantic_guard_match;
+  signature_comparison_t sig_cmp = opt->in_traits_pass ?
+    COMPARE_EXACT_CAP_CHANGES : COMPARE_INHERITED_SIGNATURE;
+  bool same_signature = same_inherited_signature(existing_method, method,
+    sig_cmp, check_constructable, opt);
   const char* annotation = unmatched_annotation(existing_method, method);
 
   if(annotation == NULL)
@@ -1974,8 +2045,8 @@ static bool merge_inherited_method(ast_t* entity, ast_t* existing_method,
 
   bool deferred_tp_cap = !same_signature && (annotation == NULL) &&
     opt->in_traits_pass &&
-    same_inherited_signature_ex(existing_method, method,
-      COMPARE_IGNORE_TYPEPARAM_CAP, opt);
+    same_inherited_signature(existing_method, method,
+      COMPARE_IGNORE_TYPEPARAM_CAP, check_constructable, opt);
 
   if((!same_signature && !deferred_tp_cap) || (annotation != NULL))
   {
@@ -1997,20 +2068,17 @@ static bool merge_inherited_method(ast_t* entity, ast_t* existing_method,
 
     pony_assert(info->trait_ref != NULL);
 
-    ast_error(opt->check.errors, trait_ref,
-      "clashing definitions for method '%s' provided, local disambiguation "
-      "required",
-      method_name);
-
     if(!same_signature)
     {
-      ast_error_continue(opt->check.errors, trait_ref,
-        "provided here, type: %s",
-        ast_print_type(method, opt->strtab));
-      ast_error_continue(opt->check.errors, info->trait_ref,
-        "and here, type: %s",
-        ast_print_type(existing_method, opt->strtab));
+      bool constructable_only = check_constructable &&
+        is_constructable_only_clash(existing_method, method, sig_cmp, opt);
+      report_inherited_signature_clash(trait_ref, method, info->trait_ref,
+        existing_method, constructable_only, opt);
     } else {
+      ast_error(opt->check.errors, trait_ref,
+        "clashing definitions for method '%s' provided, local disambiguation "
+        "required",
+        method_name);
       ast_error_continue(opt->check.errors, trait_ref, "provided here");
       ast_error_continue(opt->check.errors, info->trait_ref,
         "and here, where the '%s' annotation is different", annotation);
@@ -2020,7 +2088,17 @@ static bool merge_inherited_method(ast_t* entity, ast_t* existing_method,
     return false;
   }
 
-  if(deferred_tp_cap || program_method_has_deferred_clash(entity, member))
+  ast_t* ex_written = written_method(entity, existing_method);
+  ast_t* mem_written = written_method((ast_t*)ast_data(trait_ref), member);
+  bool same_single_written = (ex_written != NULL) &&
+    (ex_written == mem_written) &&
+    !program_method_has_deferred_clash(entity, existing_method) &&
+    !program_method_has_deferred_clash(entity, member);
+  bool deferred_constructable = !check_constructable &&
+    (ast_id(t_params) == TK_TYPEPARAMS) && !same_single_written;
+
+  if(deferred_tp_cap || deferred_constructable ||
+    program_method_has_deferred_clash(entity, member))
     program_set_method_deferred_clash(entity, existing_method);
 
   merge_written_constraints(ast_childidx(existing_method, 2), t_params);
@@ -2031,9 +2109,7 @@ static bool merge_inherited_method(ast_t* entity, ast_t* existing_method,
   bool has_body = ast_id(method_body) != TK_NONE;
   bool any_body = has_body || (info->body_donor != NULL);
 
-  bool same_body_source = any_body &&
-    (written_method(entity, existing_method) ==
-      written_method((ast_t*)ast_data(trait_ref), member));
+  bool same_body_source = any_body && (ex_written == mem_written);
 
   bool multiple_bodies = any_body && !same_body_source;
 
@@ -2857,9 +2933,10 @@ static bool check_concrete_bodies(ast_t* entity, pass_opt_t* opt)
     (variety != TK_CLASS) && (variety != TK_ACTOR))
     return true;
 
-  // When any method on this entity has a deferred explicit-capability clash,
-  // defer all concrete-body checks on the entity to canonicalize_declared_caps
-  // so an earlier body error does not skip deferred signature/body checks.
+  // When any method on this entity has a deferred signature clash (explicit
+  // capability or constructability), defer all concrete-body checks on the
+  // entity to canonicalize_declared_caps so an earlier body error does not
+  // skip deferred signature/body checks.
   if(entity_has_deferred_clash(entity))
   {
     program_set_entity_bodies_deferred(entity);
@@ -5072,16 +5149,8 @@ static guard_rel_t specs_match_3val(ast_t* a, ast_t* b, ast_t** out_indet_node,
   ast_t* a_tps = ast_childidx(a, 2);
   ast_t* b_tps = ast_childidx(b, 2);
 
-  if(ast_childcount(a_tps) != ast_childcount(b_tps))
+  if(!same_typeparams_constructable(a_tps, b_tps))
     return GUARD_REL_NO;
-
-  for(ast_t* tp_a = ast_child(a_tps), *tp_b = ast_child(b_tps);
-    (tp_a != NULL) && (tp_b != NULL);
-    tp_a = ast_sibling(tp_a), tp_b = ast_sibling(tp_b))
-  {
-    if(is_constructable(tp_a) != is_constructable(tp_b))
-      return GUARD_REL_NO;
-  }
 
   guard_rel_t res = GUARD_REL_YES;
 
@@ -5214,6 +5283,47 @@ static bool check_provided_specs_agree(ast_t* entity, const char* name,
   return true;
 }
 
+static bool check_deferred_constructable_clash(ast_t* entity, ast_t* method,
+  pass_opt_t* opt)
+{
+  method_source_t* sources = program_method_sources(entity, method);
+
+  if((sources == NULL) || (sources->next == NULL))
+    return true;
+
+  ast_t* first_tpl = provided_template(sources->member);
+  ast_t* first_tps = ast_childidx(first_tpl, 2);
+
+  for(method_source_t* s = sources->next; s != NULL; s = s->next)
+  {
+    ast_t* s_tpl = provided_template(s->member);
+
+    if(!same_typeparams_constructable(first_tps, ast_childidx(s_tpl, 2)))
+    {
+      program_push_suppress_cap_canon(entity);
+      ast_t* first_r = reify_provides_type(entity, first_tpl, sources->entry,
+        false, opt);
+      ast_t* r = (first_r != NULL) ?
+        reify_provides_type(entity, s_tpl, s->entry, false, opt) : NULL;
+      program_pop_suppress_cap_canon(entity);
+
+      if((first_r != NULL) && (r != NULL))
+      {
+        bool constructable_only = is_constructable_only_clash(first_r, r,
+          COMPARE_EXACT_CAP_CHANGES, opt);
+        report_inherited_signature_clash(s->entry, r, sources->entry, first_r,
+          constructable_only, opt);
+      }
+
+      ast_free_unattached(r);
+      ast_free_unattached(first_r);
+      return false;
+    }
+  }
+
+  return true;
+}
+
 simplify_status_t traits_simplify_member_if_needed(ast_t* entity,
   const char* name, pass_opt_t* opt)
 {
@@ -5294,6 +5404,17 @@ simplify_status_t traits_simplify_member_if_needed(ast_t* entity,
 
   if((prov_count == 0) || !member_is_affected(entity, name))
   {
+    if((prov_count > 0) && (cur != NULL) && is_method(cur) &&
+      is_provided_method(cur, opt) &&
+      program_method_has_deferred_clash(entity, cur) &&
+      !check_deferred_constructable_clash(entity, cur, opt))
+    {
+      program_member_simplify_end(entity, name);
+      program_set_member_simplify_status(entity, name, false);
+      program_set_simplify_failed(entity, true);
+      return SIMPLIFY_ERROR;
+    }
+
     program_member_simplify_end(entity, name);
     program_set_member_simplify_status(entity, name, true);
     return SIMPLIFY_OK;
@@ -5979,8 +6100,8 @@ static bool direct_sources_exact_agree(ast_t* entity, ast_t* method,
     ast_t* r = reify_provides_type(entity, provided_template(s->member),
       s->entry, false, opt);
 
-    if((r == NULL) || !same_inherited_signature_ex(first_r, r,
-      COMPARE_EXACT_CAP_CHANGES, opt))
+    if((r == NULL) || !same_inherited_signature(first_r, r,
+      COMPARE_EXACT_CAP_CHANGES, true, opt))
       agree = false;
 
     ast_free_unattached(r);
@@ -6435,15 +6556,13 @@ static bool check_multisource_agreement(ast_t* entity, ast_t* method,
     {
       first_r = r;
     } else {
-      if(!same_inherited_signature(first_r, r, opt))
+      if(!same_inherited_signature(first_r, r, COMPARE_INHERITED_SIGNATURE,
+        true, opt))
       {
-        ast_error(opt->check.errors, s->entry,
-          "clashing definitions for method '%s' provided, local disambiguation "
-          "required", ast_name(ast_childidx(method, 1)));
-        ast_error_continue(opt->check.errors, s->entry,
-          "provided here, type: %s", ast_print_type(r, opt->strtab));
-        ast_error_continue(opt->check.errors, first_s->entry,
-          "and here, type: %s", ast_print_type(first_r, opt->strtab));
+        bool constructable_only = is_constructable_only_clash(first_r, r,
+          COMPARE_INHERITED_SIGNATURE, opt);
+        report_inherited_signature_clash(s->entry, r, first_s->entry, first_r,
+          constructable_only, opt);
         ok = false;
         ast_free_unattached(r);
         break;

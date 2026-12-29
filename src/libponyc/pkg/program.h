@@ -213,8 +213,7 @@ method_source_t* program_method_sources(ast_t* anchor, ast_t* method);
 void program_remove_method_sources(ast_t* anchor, ast_t* method);
 
 /** Mark or query whether `method` (which must already have a source entry)
- * had a deferred inherited signature clash pending post-PASS_TRAITS
- * canonicalization.
+ * has a deferred inherited signature clash pending post-pass_traits checks.
  */
 void program_set_method_deferred_clash(ast_t* anchor, ast_t* method);
 bool program_method_has_deferred_clash(ast_t* anchor, ast_t* method);

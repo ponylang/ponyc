@@ -449,8 +449,8 @@ typedef struct pass_opt_t
   // the default arguments of a provided method, and on a default argument
   // copied into a call.
   bool verify_flags_only;
-  // Set while PASS_TRAITS runs so trait method signature clashes wait until
-  // canonicalize_declared_caps checks them after PASS_TRAITS.
+  // True during pass_traits and inherited method-group simplification, so
+  // signature clashes that depend on post-pass_traits state are deferred.
   bool in_traits_pass;
 } pass_opt_t;
 

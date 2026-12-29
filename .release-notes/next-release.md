@@ -2875,13 +2875,13 @@ If you narrowed to an interface or trait, there is no type to name. Put the inte
 
 ## Require methods to agree on whether a type parameter needs a concrete type argument
 
-A method can't implement a trait or interface method if it needs a concrete type argument and the trait's or interface's method also accepts others. The same applies when a type gets one method from two traits and only one of them needs a concrete type argument. A method and its `iftype` specializations must both need a concrete type argument, or neither can.
+A method can't implement a trait or interface method if it needs a concrete type argument and the trait's or interface's method also accepts others. When a type inherits one method from two traits without declaring it locally, both traits' methods must need a concrete type argument, or neither can, even if a filled-in constraint leaves only one concrete type. A method and its `iftype` specializations must both need a concrete type argument, or neither can.
 
 When you call a generic method on a union, the type argument has to suit every member's method. If one member's method needs a concrete type argument, the call has to pass one.
 
 To fix a specialization, give its type parameter the same constraint as the method without a guard. For `fun f[A: X](a: A): A`, write `fun f[A: X](a: A): A iftype X <: U8`, not `fun f[A: U8](a: A): A iftype X <: U8`.
 
-Filling in a trait's type argument doesn't make its method need a concrete type argument. Below, `Factory[Make val]` still accepts `Make val` for `A`, so `Fresh` can't implement it. If the filled-in constraint leaves only one concrete type, as in `Factory[U8]`, a method that declares `A: U8` is still accepted.
+Filling in a trait's type argument doesn't make its method need a concrete type argument. Below, `Factory[Make val]` still accepts `Make val` for `A`, so `Fresh` can't implement it. If the filled-in constraint leaves only one concrete type, as in `Factory[U8]`, a local method that declares `A: U8` is still accepted.
 
 Before:
 
