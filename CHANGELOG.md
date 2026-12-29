@@ -794,6 +794,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix valid values rejected for a type parameter with another type parameter in its union constraint ([PR #9379](https://github.com/ponylang/ponyc/pull/9379))
 - Fix wrong capabilities for a type parameter with an `&` in its constraint ([PR #9360](https://github.com/ponylang/ponyc/pull/9360))
 - Fix a `Bool box` field not being accepted as a condition in a `fun box` ([PR #9385](https://github.com/ponylang/ponyc/pull/9385))
+- Fix `match` and `as` rejecting tuples with a bare lambda ([PR #9397](https://github.com/ponylang/ponyc/pull/9397))
 
 ### Added
 
