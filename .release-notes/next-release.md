@@ -23761,3 +23761,7 @@ In release builds, `ponyc` moves a newly allocated object to the stack when no o
 
 `ponyc` now moves such an object to the stack for direct calls when it can inspect the called method and verify that the method keeps no reference to the object. In a `\noalloc\` method, these calls now link without a heap allocation error.
 
+## Stop printing tuples the program doesn't contain in viewpoint subtype errors
+
+Previously, when a subtype or constraint check failed on a viewpoint involving `this` or a type parameter with a capability set (such as `Cell[A #read] box->A #read` against `val->A #read`), `ponyc` printed a tuple with one element per capability that did not appear in the program and reported that it was not a pairwise subtype. `ponyc` now reports the first failing instantiation directly against the original types.
+
