@@ -1009,10 +1009,9 @@ else()
 
     include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/PonyGlob.cmake)
 
-    # Every binary that add_pony_binary builds rebuilds when a source under
-    # tools/lib/ changes. A new shared library needs no change here or in any
-    # tool's CMakeLists.txt.
-    pony_prereq_glob(TOOLS_LIB_SOURCES "tools/lib/*.pony")
+    # Without a list of the packages each tool imports, a change to any
+    # shared source must invalidate every tool and tool test.
+    pony_prereq_glob(TOOL_SHARED_SOURCES "tools/lib/*.pony" "packages/*.pony")
 
     # Helper for compiling Pony binaries with the just-built ponyc (the tools and
     # the pony-*-tests). See cmake/PonyBinary.cmake.
@@ -1240,10 +1239,14 @@ else()
             FIXTURES_REQUIRED ${_tool_test}-binary)
     endforeach()
 
+    get_property(_tool_inputs GLOBAL PROPERTY PONY_BINARY_INPUTS_FILE_pony-lint)
+    get_property(_test_inputs GLOBAL PROPERTY PONY_BINARY_INPUTS_FILE_pony-mutate-tests)
     add_test(NAME pony-binary-current-check
         COMMAND ${CMAKE_COMMAND}
             -DWORKDIR=${PONY_OUTPUT_DIR}
             -DSOURCE_DIR=${CMAKE_SOURCE_DIR}
+            -DTOOL_INPUTS=${_tool_inputs}
+            -DTEST_INPUTS=${_test_inputs}
             -P ${CMAKE_SOURCE_DIR}/cmake/RunPonyBinaryCurrentCheck.cmake)
 
     # Compile-then-run ci-core tests. Each compiles Pony sources with the freshly

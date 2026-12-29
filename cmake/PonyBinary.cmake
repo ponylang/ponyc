@@ -14,8 +14,8 @@
 # cmake -P wrapper (BuildPonyBinary.cmake), so the flags are not baked in at
 # configure time.
 #
-# Rebuilds when a watched .pony source or a shared tool library source under
-# tools/lib (TOOLS_LIB_SOURCES) changes, when ponyc, ponyc-compiler, ponylink or
+# Rebuilds when a watched .pony source or a .pony file under tools/lib or
+# packages changes, when ponyc, ponyc-compiler, ponylink or
 # BuildPonyBinary.cmake changes, or when a reconfigure changes the ponyc
 # arguments or the list of inputs. Fails at configure time when a WATCH
 # directory gives no .pony file that the build can track.
@@ -71,7 +71,7 @@ function(add_pony_binary _target)
         list(APPEND _inputs ${_found})
     endforeach()
     list(APPEND _inputs
-        ${TOOLS_LIB_SOURCES}
+        ${TOOL_SHARED_SOURCES}
         ${CMAKE_SOURCE_DIR}/cmake/BuildPonyBinary.cmake
         $<TARGET_FILE:ponyc>
         $<TARGET_FILE:ponyc-compiler>
