@@ -27,11 +27,19 @@
 #define PONY_MD_NOALLOC_METHODS "pony.noalloc.methods"
 
 // Global variable metadata. Marks a table that mark_virtual_call in
-// src/libponyc/codegen/gencall.c builds. The first operand is the name that
-// calls with PONY_ATTR_VIRTUAL_CALL have. The others are the names of the
-// functions in the table, because LLVM can replace a function with an equal one
-// that has another name. Several modules can have a table with the same name.
+// src/libponyc/codegen/gencall.c builds for non-\noalloc\ targets. The first
+// operand is the name that calls with PONY_ATTR_VIRTUAL_CALL have. The others
+// are the names of the functions in the table, because LLVM can replace a
+// function with an equal one that has another name. Several modules can have a
+// table with the same name.
 #define PONY_MD_VIRTUAL_TARGETS "pony.virtual.targets"
+
+// Global variable metadata. Marks a ThinLTO-only table that mark_virtual_call
+// in src/libponyc/codegen/gencall.c builds for \noalloc\ concrete targets,
+// using the same operand layout as PONY_MD_VIRTUAL_TARGETS. keep_target_names
+// tracks its targets and prepare_noalloc_modules erases it before writing
+// bitcode.
+#define PONY_MD_NOALLOC_VIRTUAL_TARGETS "pony.noalloc.virtual.targets"
 
 // Global variable metadata. Marks the table that keep_target_names in
 // src/libponyc/codegen/genopt.cc builds for prepare_noalloc_modules in
@@ -50,11 +58,24 @@
 // into the vtables of its module.
 #define PONY_MD_CALL_TARGETS "pony.call.targets"
 
-// Function metadata. KeepNoAllocCalls (src/libponylto/noalloc_check.cc) puts it
-// on a version that it makes of a function with PONY_ATTR_VIRTUAL_TARGET. The
-// operand is that function. NoAllocCheck decides which of the two virtual calls
-// run.
+// Function metadata. KeepNoAllocCalls or ResolveCheckedCalls
+// (src/libponylto/noalloc_check.cc) puts it on a version that it makes of a
+// function with PONY_ATTR_VIRTUAL_TARGET. The operand is that function.
+// NoAllocCheck decides which of the two virtual calls run.
 #define PONY_MD_NOALLOC_VERSION "pony.noalloc.version"
+
+// Function metadata. KeepNoAllocCalls puts it on an internal checked copy of an
+// imported function so ResolveCheckedCalls can redirect uninlined direct calls
+// from checked code onto an exact definition for HeapToStack. The operand is
+// the original function. ResolveCheckedCalls removes it.
+#define PONY_MD_NOALLOC_CHECKED_COPY "pony.noalloc.checked_copy"
+
+// Function metadata. KeepNoAllocCalls puts it on an internal unchecked snapshot
+// of a local PONY_ATTR_HELD_CHECKED virtual target. The operand is that target.
+// NoAllocCheck keeps the checked target only if the unchecked body allocates
+// or still has a recorded call and the checked target passes with no recorded
+// calls; otherwise it reverts the target back to this snapshot.
+#define PONY_MD_NOALLOC_UNCHECKED "pony.noalloc.unchecked"
 
 // Call metadata. Marks a constructor call whose receiver the call site
 // created.

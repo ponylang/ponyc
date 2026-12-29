@@ -50,10 +50,10 @@ static void add_late_passes(ModulePassManager &PM, bool lower_gc_maps)
     LLVM_VERSION_STRING,
     [](PassBuilder &PB)
     {
-      // The vectorizer-start callbacks don't receive the LTO phase, and the
-      // ThinLTO and per-module pipelines also call them. Only the full-LTO
-      // pipeline calls the full-LTO early callbacks, and it calls them before
-      // the vectorizer-start callbacks. So this flag is set when this
+      // The CGSCC-optimizer-late and vectorizer-start callbacks don't receive
+      // the LTO phase, and the ThinLTO and per-module pipelines also call them.
+      // Only the full-LTO pipeline calls the full-LTO early callbacks, and it
+      // calls them before both callbacks. So this flag is set when this
       // PassBuilder builds a full-LTO pipeline, and nothing clears it. lld
       // makes a new PassBuilder for each pipeline it builds, so the flag can't
       // reach another pipeline.
@@ -102,10 +102,12 @@ static void add_late_passes(ModulePassManager &PM, bool lower_gc_maps)
         });
 
       PB.registerCGSCCOptimizerLateEPCallback(
-        [](CGSCCPassManager &PM, OptimizationLevel Level)
+        [full_lto](CGSCCPassManager &PM, OptimizationLevel Level)
         {
           if(Level != OptimizationLevel::O0)
           {
+            if(!*full_lto)
+              PM.addPass(pony::InlineHeldCheckedTargets());
             PM.addPass(createCGSCCToFunctionPassAdaptor(
               pony::SimplifyAllocatingFunctions()));
             PM.addPass(createCGSCCToFunctionPassAdaptor(
@@ -114,6 +116,15 @@ static void add_late_passes(ModulePassManager &PM, bool lower_gc_maps)
             PM.addPass(pony::CopyStackRoots());
             PM.addPass(pony::ReleaseNoAllocFunctions());
           }
+        });
+
+      PB.registerOptimizerEarlyEPCallback(
+        [](ModulePassManager &PM, OptimizationLevel Level,
+          ThinOrFullLTOPhase phase)
+        {
+          if(Level != OptimizationLevel::O0 &&
+            phase == ThinOrFullLTOPhase::ThinLTOPostLink)
+            PM.addPass(pony::ResolveCheckedCalls());
         });
 
       PB.registerFullLinkTimeOptimizationLastEPCallback(

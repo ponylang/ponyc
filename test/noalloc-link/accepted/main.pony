@@ -1,3 +1,7 @@
+use @snprintf[I32](str: Pointer[U8] tag, size: USize, fmt: Pointer[U8] tag,
+  ...)
+
+use "cross_thin"
 use "nested"
 use "nested_import"
 use "nested_op"
@@ -58,6 +62,102 @@ primitive NestedStart
 
 primitive CrossMainCaller
   fun \noalloc\ apply(n: U64): U64 => NestedStart(CrossOpJob, n)
+
+primitive SamePkgDetJob is CrossDetJob
+  fun job(b: CrossThinBox box): U64 =>
+    CrossDetRun(CrossDetOp1, CrossThinBox(b.n + 7))
+
+primitive SamePkgTwoHopJob is CrossTwoHopJob
+  fun job(op: CrossDetOp, b: CrossThinBox box): U64 =>
+    _fwd(op, b)
+
+  fun _fwd(op: CrossDetOp, b: CrossThinBox box): U64 =>
+    CrossDetRun(op, b)
+
+trait val LocalUnvVT
+  fun run(n: U64): U64
+
+primitive LocalUnvVT1 is LocalUnvVT
+  fun run(n: U64): U64 =>
+    CrossNoInlineCallee.take_tuple((CrossThinBox(n), 2))
+
+primitive LocalUnvVT2 is LocalUnvVT
+  fun run(n: U64): U64 => n + 2
+
+primitive LocalUnvVT3 is LocalUnvVT
+  fun run(n: U64): U64 => n + 3
+
+primitive LocalUnvVT4 is LocalUnvVT
+  fun run(n: U64): U64 => n + 4
+
+primitive LocalUnvVT5 is LocalUnvVT
+  fun run(n: U64): U64 => n + 5
+
+primitive CrossThinCalls
+  fun \noalloc\ noalloc_trait(n: U64): U64 =>
+    _call_noalloc_trait(CrossNoAllocOp1, n)
+
+  fun _call_noalloc_trait(op: CrossNoAllocOp, n: U64): U64 =>
+    op.run(CrossThinBox(n))
+
+  fun \noalloc\ mixed_trait(n: U64): U64 =>
+    _call_mixed_trait(CrossMixedNoAlloc, n)
+
+  fun _call_mixed_trait(op: CrossMixedOp, n: U64): U64 =>
+    op.run(CrossThinBox(n))
+
+  fun \noalloc\ det_import(n: U64): U64 =>
+    _det_mid(CrossDetJob1, n)
+
+  fun \noalloc\ det_samepkg(n: U64): U64 =>
+    _det_mid(SamePkgDetJob, n)
+
+  fun \noalloc\ det_noinline(n: U64): U64 =>
+    _det_mid(CrossDetNoInlineJob, n)
+
+  // Unchecked helper so pony_opt_module holds the \noalloc\ call.
+  fun _det_mid(j: CrossDetJob, n: U64): U64 =>
+    CrossDetStart(j, CrossThinBox(n))
+
+  fun \noalloc\ two_hop_import(n: U64): U64 =>
+    _two_hop_mid(CrossTwoHopJob1, CrossDetOp1, n)
+
+  fun \noalloc\ two_hop_samepkg(n: U64): U64 =>
+    _two_hop_mid(SamePkgTwoHopJob, CrossDetOp1, n)
+
+  fun _two_hop_mid(j: CrossTwoHopJob, op: CrossDetOp, n: U64): U64 =>
+    CrossTwoHopStart(j, op, CrossThinBox(n))
+
+  fun \noalloc\ bare_virtual(n: U64): U64 =>
+    _bare_mid(CrossBareOp1, n)
+
+  fun \noalloc\ bare_noinline(n: U64): U64 =>
+    _bare_mid(CrossBareNoInline, n) +
+      CrossBareUtil.take_tuple((CrossThinBox(n), 3))
+
+  fun _bare_mid(op: CrossBareOp, n: U64): U64 =>
+    op.run(CrossThinBox(n))
+
+  fun \noalloc\ noinline_tuple(n: U64): U64 =>
+    CrossNoInlineCallee.take_tuple((CrossThinBox(n), 3))
+
+  fun \noalloc\ noinline_scalar(n: U64): U64 =>
+    CrossNoInlineCallee.take_scalar(CrossThinBox(n), 4)
+
+  fun \noalloc\ noinline_two_hop(n: U64): U64 =>
+    CrossNoInlineCallee.take_two_hop((CrossThinBox(n), 5))
+
+  fun \noalloc\ noinline_virtual(n: U64): U64 =>
+    _noinline_virtual_mid(CrossNoInlineImpl1, n)
+
+  fun _noinline_virtual_mid(op: CrossNoInlineTrait, n: U64): U64 =>
+    op.run(CrossThinBox(n))
+
+  fun \noalloc\ local_unv_vt(v: LocalUnvVT, n: U64): U64 =>
+    _local_unv_mid(v, n)
+
+  fun _local_unv_mid(v: LocalUnvVT, n: U64): U64 =>
+    v.run(n)
 
 // With this many implementers, a call through the trait goes through the
 // vtable.
@@ -444,6 +544,97 @@ actor Main
       PassedCalls.give_one(n + 2).string() + " " +
       PassedCalls.keep(Keeper, n).string() + " " +
       PassedCalls.next(Keeper, n).string())
+    // Exercise all implementers so calls go through vtables.
+    var cross_sink: U64 = 0
+    for op in
+      [as CrossNoAllocOp:
+        CrossNoAllocOp1; CrossNoAllocOp2; CrossNoAllocOp3
+        CrossNoAllocOp4; CrossNoAllocOp5].values()
+    do
+      cross_sink = cross_sink + op.run(CrossThinBox(1))
+    end
+    for op in
+      [as CrossMixedOp:
+        CrossMixedNoAlloc; CrossMixedPlain1; CrossMixedPlain2
+        CrossMixedPlain3; CrossMixedPlain4].values()
+    do
+      cross_sink = cross_sink + op.run(CrossThinBox(1))
+    end
+    for op in
+      [as CrossDetOp:
+        CrossDetOp1; CrossDetOp2; CrossDetOp3
+        CrossDetOp4; CrossDetOp5].values()
+    do
+      cross_sink = cross_sink + CrossDetRun(op, CrossThinBox(1))
+    end
+    for j in
+      [as CrossDetJob:
+        CrossDetJob1; CrossDetJob2; CrossDetJob3; CrossDetJob4
+        CrossDetJob5; CrossDetNoInlineJob; SamePkgDetJob].values()
+    do
+      cross_sink = cross_sink + CrossDetStart(j, CrossThinBox(1))
+    end
+    for j in
+      [as CrossTwoHopJob:
+        CrossTwoHopJob1; CrossTwoHopJob2; CrossTwoHopJob3
+        CrossTwoHopJob4; CrossTwoHopJob5; SamePkgTwoHopJob].values()
+    do
+      cross_sink =
+        cross_sink + CrossTwoHopStart(j, CrossDetOp1, CrossThinBox(1))
+    end
+    for op in
+      [as CrossBareOp:
+        CrossBareOp1; CrossBareOp2; CrossBareOp3; CrossBareOp4
+        CrossBareOp5; CrossBareNoInline].values()
+    do
+      cross_sink = cross_sink + op.run(CrossThinBox(1))
+    end
+    for op in
+      [as CrossNoInlineTrait:
+        CrossNoInlineImpl1; CrossNoInlineImpl2; CrossNoInlineImpl3
+        CrossNoInlineImpl4; CrossNoInlineImpl5].values()
+    do
+      cross_sink = cross_sink + op.run(CrossThinBox(1))
+    end
+    var unv_sum: U64 = 0
+    for v in
+      [as LocalUnvVT:
+        LocalUnvVT1; LocalUnvVT2; LocalUnvVT3
+        LocalUnvVT4; LocalUnvVT5].values()
+    do
+      unv_sum = unv_sum + CrossThinCalls.local_unv_vt(v, n)
+    end
+    let bare_buf = Array[U8].init(0, 64)
+    let bare_len =
+      @snprintf(bare_buf.cpointer(), bare_buf.size(), "%p".cstring(),
+        addressof CrossBareOp1.run)
+    let bare_n =
+      if bare_len > 0 then bare_len.usize().min(bare_buf.size() - 1) else 0 end
+    let bare_main_str = recover trn String(bare_n) end
+    var bi: USize = 0
+    while bi < bare_n do
+      try bare_main_str.push(bare_buf(bi)?) end
+      bi = bi + 1
+    end
+    let bare_addr_same =
+      (bare_n > 0) and ((consume bare_main_str) == CrossBareUtil.addr_str())
+    env.out.print("cross_thin " +
+      CrossThinCalls.noalloc_trait(n).string() + " " +
+      CrossThinCalls.mixed_trait(n).string() + " " +
+      CrossThinCalls.det_import(n).string() + " " +
+      CrossThinCalls.det_samepkg(n).string() + " " +
+      CrossThinCalls.det_noinline(n).string() + " " +
+      CrossThinCalls.two_hop_import(n).string() + " " +
+      CrossThinCalls.two_hop_samepkg(n).string() + " " +
+      CrossThinCalls.bare_virtual(n).string() + " " +
+      CrossThinCalls.bare_noinline(n).string() + " " +
+      bare_addr_same.string() + " " +
+      CrossThinCalls.noinline_tuple(n).string() + " " +
+      CrossThinCalls.noinline_scalar(n).string() + " " +
+      CrossThinCalls.noinline_two_hop(n).string() + " " +
+      CrossThinCalls.noinline_virtual(n).string() + " " +
+      unv_sum.string() + " " +
+      (cross_sink > 0).string())
 
   be \noalloc\ bump(n: U64) =>
     _count = n

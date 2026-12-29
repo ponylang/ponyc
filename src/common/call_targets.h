@@ -1,11 +1,29 @@
 #ifndef PONY_COMMON_CALL_TARGETS_H
 #define PONY_COMMON_CALL_TARGETS_H
 
+#include <llvm/ADT/STLExtras.h>
 #include <llvm/IR/DataLayout.h>
 #include <llvm/IR/DerivedTypes.h>
 #include <llvm/IR/InstrTypes.h>
 
 namespace pony {
+
+inline bool type_contains_pointer(const llvm::Type* type)
+{
+  if(type->isPointerTy())
+    return true;
+
+  if(const auto* vec = llvm::dyn_cast<llvm::VectorType>(type))
+    return vec->getElementType()->isPointerTy();
+
+  if(const auto* arr = llvm::dyn_cast<llvm::ArrayType>(type))
+    return type_contains_pointer(arr->getElementType());
+
+  if(const auto* st = llvm::dyn_cast<llvm::StructType>(type))
+    return llvm::any_of(st->elements(), type_contains_pointer);
+
+  return false;
+}
 
 // Whether LLVM can take a value of one type for a value of the other when it
 // merges functions. It compares the elements of structs, which are our tuples.

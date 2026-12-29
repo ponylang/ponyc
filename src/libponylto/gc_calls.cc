@@ -159,7 +159,11 @@ static bool can_allocate(Function* root, bool early,
             return true;
           continue;
         }
-        if(callee->isDeclaration())
+        // isInterposable() returns true for Attribute::NoIPA (set on held
+        // local virtual targets until NoAllocCheck settles them, so callers do
+        // not drop GC frames before a target may revert) while returning false
+        // for available_externally ThinLTO imports.
+        if(callee->isDeclaration() || callee->isInterposable())
           return true;
         work.push_back(callee);
       }
@@ -225,7 +229,7 @@ attributes_to_drop_on_redirect(CallInst& call, Function& collecting,
 static bool optimize_pair(Function &collecting, Function* ordinary, bool early,
   SmallPtrSetImpl<Function*>& allocation_free)
 {
-  if(ordinary->isDeclaration() ||
+  if(ordinary->isDeclaration() || ordinary->isInterposable() ||
     ordinary->arg_size() + 1 != collecting.arg_size() ||
     (ordinary->getReturnType() != collecting.getReturnType() &&
       !collecting.getReturnType()->isVoidTy()) ||
@@ -236,6 +240,7 @@ static bool optimize_pair(Function &collecting, Function* ordinary, bool early,
     same_params &= param.getType() ==
       collecting.getArg(param.getArgNo())->getType();
   if(!same_params || collecting.isDeclaration() ||
+    collecting.isInterposable() ||
     !collecting.getArg(ordinary->arg_size())->getType()->isPointerTy())
     return false;
   if(can_allocate(ordinary, early, allocation_free))

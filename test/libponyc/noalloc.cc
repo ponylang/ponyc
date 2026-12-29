@@ -1,9 +1,12 @@
 #include <gtest/gtest.h>
 #include <platform.h>
 #include <lto_attributes.h>
+#include <lto_metadata.h>
+#include <new_object_checks.h>
 
 #include <codegen/genopt.h>
 #include <codegen/gensplit.h>
+#include <gc_calls.h>
 #include <heap_to_stack.h>
 #include <noalloc_check.h>
 #include <noalloc_records.h>
@@ -5470,6 +5473,28 @@ protected:
     ctx.setDiagnosticHandlerCallBack(nullptr, nullptr);
   }
 
+  template <typename Pass> void run_cgscc(Pass pass = Pass())
+  {
+    errors.clear();
+    ctx.setDiagnosticHandlerCallBack(noalloc_diag_handler, &errors);
+    llvm::PassBuilder PB;
+    llvm::LoopAnalysisManager LAM;
+    llvm::FunctionAnalysisManager FAM;
+    llvm::CGSCCAnalysisManager CGAM;
+    llvm::ModuleAnalysisManager MAM;
+    PB.registerModuleAnalyses(MAM);
+    PB.registerCGSCCAnalyses(CGAM);
+    PB.registerFunctionAnalyses(FAM);
+    PB.registerLoopAnalyses(LAM);
+    PB.crossRegisterProxies(LAM, FAM, CGAM, MAM);
+    llvm::CGSCCPassManager CGPM;
+    CGPM.addPass(std::move(pass));
+    llvm::ModulePassManager MPM;
+    MPM.addPass(llvm::createModuleToPostOrderCGSCCPassAdaptor(std::move(CGPM)));
+    MPM.run(*module, MAM);
+    ctx.setDiagnosticHandlerCallBack(nullptr, nullptr);
+  }
+
   // Whether each call to `callee` in `caller` is marked noinline. Fails if
   // there is none.
   bool kept(const char* caller, const char* callee)
@@ -5680,15 +5705,21 @@ TEST_F(NoAllocIRTest, KeepsTheBodyOfAnImportedFunction)
   for(const char* name : {"imported", "from_marked"})
   {
     SCOPED_TRACE(name);
-    // The address is still the one of the original.
-    EXPECT_TRUE(module->getFunction(name)->isDeclaration());
-    auto copy = module->getFunction(std::string(name) + ".noalloc_copy");
+    // Bare method keeps its original symbol and body; direct/checked calls use
+    // the internal copy.
+    auto* orig = module->getFunction(name);
+    ASSERT_NE(nullptr, orig);
+    EXPECT_TRUE(orig->hasAvailableExternallyLinkage());
+    EXPECT_FALSE(orig->isDeclaration());
+    auto* copy = module->getFunction(std::string(name) + ".noalloc_copy");
     ASSERT_NE(nullptr, copy);
     EXPECT_TRUE(copy->hasInternalLinkage());
-    EXPECT_FALSE(copy->hasAddressTaken());
+    EXPECT_NE(nullptr, copy->getMetadata(PONY_MD_NOALLOC_CHECKED_COPY));
+    EXPECT_FALSE(copy->hasFnAttribute(PONY_ATTR_CHECKED_ONLY));
   }
 
   EXPECT_EQ(2u, module->getFunction("imported")->getNumUses());
+  EXPECT_FALSE(kept("method", "imported.noalloc_copy"));
 
   // The address of an ordinary method doesn't matter. The table keeps pointing
   // to a function with a body, so LTO can still inline a call through it.
@@ -5699,6 +5730,7 @@ TEST_F(NoAllocIRTest, KeepsTheBodyOfAnImportedFunction)
   EXPECT_FALSE(module->getFunction("unrelated")->isDeclaration());
 
   run<llvm::EliminateAvailableExternallyPass>();
+  EXPECT_TRUE(module->getFunction("imported")->isDeclaration());
   EXPECT_FALSE(
     module->getFunction("imported.noalloc_copy")->isDeclaration());
 }
@@ -6257,11 +6289,22 @@ TEST_F(NoAllocIRTest, ChecksACopyOfAHelperThatKeepsItsCalls)
   run<pony::KeepNoAllocCalls>();
   EXPECT_FALSE(llvm::verifyModule(*module, &llvm::errs()));
 
-  EXPECT_TRUE(kept("target", "method"));
+  // Non-noinline local virtual target @target keeps its checked body under
+  // PONY_ATTR_HELD_CHECKED while its unchecked snapshot keeps @method noinline.
+  auto* target = module->getFunction("target");
+  ASSERT_NE(nullptr, target);
+  EXPECT_TRUE(target->hasFnAttribute(PONY_ATTR_HELD_CHECKED));
+  EXPECT_TRUE(target->hasFnAttribute(llvm::Attribute::NoInline));
+  EXPECT_TRUE(target->hasFnAttribute(llvm::Attribute::NoDuplicate));
+  EXPECT_TRUE(target->hasFnAttribute(llvm::Attribute::NoIPA));
+  EXPECT_FALSE(kept("target", "method"));
+  EXPECT_TRUE(kept("target.noalloc_unchecked", "method"));
   EXPECT_FALSE(kept("checked", "target.noalloc_copy"));
   EXPECT_FALSE(kept("target.noalloc_copy", "method"));
   EXPECT_FALSE(module->getFunction("target.noalloc_copy")
     ->hasFnAttribute("pony.virtual_target"));
+  EXPECT_TRUE(module->getFunction("target.noalloc_copy")
+    ->hasFnAttribute(PONY_ATTR_CHECKED_ONLY));
   EXPECT_FALSE(kept("checked", "helper.noalloc_copy"));
   EXPECT_FALSE(kept("helper.noalloc_copy", "next.noalloc_copy"));
   EXPECT_FALSE(kept("helper.noalloc_copy", "plain"));
@@ -6278,8 +6321,9 @@ TEST_F(NoAllocIRTest, ChecksACopyOfAHelperThatKeepsItsCalls)
 
 TEST_F(NoAllocIRTest, MakesAVersionOfAVirtualTargetThatKeepsItsCalls)
 {
-  // @target calls @method, directly and through @helper, and it calls itself.
-  // @other doesn't reach @method. The module of @imported checks that one.
+  // @target (non-noinline) holds its checked body under PONY_ATTR_HELD_CHECKED
+  // and snapshots @target.noalloc_unchecked. @noinline_target (user noinline)
+  // keeps @noinline_target.noalloc_version. @other doesn't reach @method.
   parse(
     "define void @method(ptr %fn) #0 {\n"
     "  call void %fn() \"pony.recorded_call\"=\"m\"\n"
@@ -6295,6 +6339,19 @@ TEST_F(NoAllocIRTest, MakesAVersionOfAVirtualTargetThatKeepsItsCalls)
     "  call void @target(ptr %fn)\n"
     "  ret void\n"
     "}\n"
+    "define void @target_attrs(ptr %fn) #6 {\n"
+    "  call void @method(ptr %fn) \"pony.noalloc\"\n"
+    "  ret void\n"
+    "}\n"
+    "define void @call_target_attrs(ptr %fn) #0 {\n"
+    "  call void @target_attrs(ptr %fn) alwaysinline\n"
+    "  ret void\n"
+    "}\n"
+    "define void @noinline_target(ptr %fn) #5 {\n"
+    "  call void @method(ptr %fn) \"pony.noalloc\"\n"
+    "  call void @helper(ptr %fn)\n"
+    "  ret void\n"
+    "}\n"
     "define void @other(ptr %fn) #3 { ret void }\n"
     "define available_externally void @imported(ptr %fn) unnamed_addr #4 {\n"
     "  call void @method(ptr %fn) \"pony.noalloc\"\n"
@@ -6307,30 +6364,62 @@ TEST_F(NoAllocIRTest, MakesAVersionOfAVirtualTargetThatKeepsItsCalls)
     "attributes #3 = { \"pony.virtual_target\"=\"other\" "
       "\"pony.generated\" }\n"
     "attributes #4 = { \"pony.virtual_target\"=\"imported\" "
-      "\"pony.generated\" }\n");
+      "\"pony.generated\" }\n"
+    "attributes #5 = { noinline \"pony.virtual_target\"=\"noinline_target\" "
+      "\"pony.generated\" }\n"
+    "attributes #6 = { alwaysinline noduplicate noipa "
+      "\"pony.virtual_target\"=\"target_attrs\" \"pony.generated\" }\n");
   run<pony::KeepNoAllocCalls>();
   EXPECT_FALSE(llvm::verifyModule(*module, &llvm::errs()));
 
   EXPECT_EQ(nullptr, module->getFunction("other.noalloc_version"));
+  EXPECT_EQ(nullptr, module->getFunction("other.noalloc_unchecked"));
   EXPECT_EQ(nullptr, module->getFunction("imported.noalloc_version"));
+  EXPECT_EQ(nullptr, module->getFunction("target.noalloc_version"));
 
-  auto version = module->getFunction("target.noalloc_version");
+  auto* target = module->getFunction("target");
+  ASSERT_NE(nullptr, target);
+  EXPECT_TRUE(target->hasFnAttribute(PONY_ATTR_HELD_CHECKED));
+  EXPECT_TRUE(target->hasFnAttribute(llvm::Attribute::NoInline));
+  EXPECT_TRUE(target->hasFnAttribute(llvm::Attribute::NoDuplicate));
+  EXPECT_TRUE(target->hasFnAttribute(llvm::Attribute::NoIPA));
+  EXPECT_FALSE(kept("target", "method"));
+  EXPECT_FALSE(kept("target", "helper.noalloc_copy"));
+  EXPECT_FALSE(kept("target", "target.noalloc_copy"));
+  EXPECT_FALSE(kept("helper.noalloc_copy", "method"));
+
+  auto* target_attrs = module->getFunction("target_attrs");
+  ASSERT_NE(nullptr, target_attrs);
+  EXPECT_EQ("adi",
+    target_attrs->getFnAttribute(PONY_ATTR_HELD_CHECKED).getValueAsString());
+  EXPECT_FALSE(target_attrs->hasFnAttribute(llvm::Attribute::AlwaysInline));
+  EXPECT_TRUE(target_attrs->hasFnAttribute(llvm::Attribute::NoInline));
+  EXPECT_TRUE(target_attrs->hasFnAttribute(llvm::Attribute::NoDuplicate));
+  EXPECT_TRUE(target_attrs->hasFnAttribute(llvm::Attribute::NoIPA));
+  EXPECT_FALSE(kept("call_target_attrs", "target_attrs.noalloc_copy"));
+
+  auto* unchecked = module->getFunction("target.noalloc_unchecked");
+  ASSERT_NE(nullptr, unchecked);
+  EXPECT_TRUE(unchecked->hasInternalLinkage());
+  EXPECT_FALSE(unchecked->hasFnAttribute("pony.virtual_target"));
+  EXPECT_NE(nullptr, unchecked->getMetadata(PONY_MD_NOALLOC_UNCHECKED));
+  EXPECT_TRUE(kept("target.noalloc_unchecked", "method"));
+  EXPECT_FALSE(kept("target.noalloc_unchecked", "target.noalloc_unchecked"));
+  EXPECT_TRUE(kept("helper", "method"));
+
+  auto* version = module->getFunction("noinline_target.noalloc_version");
   ASSERT_NE(nullptr, version);
   EXPECT_TRUE(version->hasInternalLinkage());
   EXPECT_FALSE(version->hasFnAttribute("pony.virtual_target"));
-  EXPECT_FALSE(kept("target.noalloc_version", "method"));
-  EXPECT_FALSE(kept("target.noalloc_version", "helper.noalloc_copy"));
-  EXPECT_FALSE(kept("target.noalloc_version", "target.noalloc_copy"));
-  EXPECT_FALSE(kept("helper.noalloc_copy", "method"));
+  EXPECT_NE(nullptr, version->getMetadata(PONY_MD_NOALLOC_VERSION));
+  EXPECT_FALSE(kept("noinline_target.noalloc_version", "method"));
+  EXPECT_FALSE(kept("noinline_target.noalloc_version", "helper.noalloc_copy"));
+  EXPECT_TRUE(kept("noinline_target", "method"));
 
-  // The original's calls are marked as if it had no version.
-  EXPECT_TRUE(kept("target", "method"));
-  EXPECT_TRUE(kept("helper", "method"));
-  EXPECT_FALSE(kept("target", "target"));
-
-  // LTO doesn't delete the version.
+  // LTO doesn't delete the unchecked snapshot or version.
   run<llvm::GlobalDCEPass>();
-  EXPECT_NE(nullptr, module->getFunction("target.noalloc_version"));
+  EXPECT_NE(nullptr, module->getFunction("target.noalloc_unchecked"));
+  EXPECT_NE(nullptr, module->getFunction("noinline_target.noalloc_version"));
 }
 
 TEST_F(NoAllocIRTest, UsesAVersionOnlyIfItCannotAllocate)
@@ -6865,9 +6954,14 @@ TEST_F(NoAllocIRTest, KeepsTargetReachingNoAllocCallsInVersionsAndCallers)
     "  call void @foo_param(ptr %b) #4\n"
     "  ret void\n"
     "}\n"
+    "define void @start_noinline(ptr %j, ptr %arg) #10 {\n"
+    "  call void %j(ptr %arg, ptr null) \"pony.recorded_call\"=\"m_job\"\n"
+    "  ret void\n"
+    "}\n"
     "define void @foo_const() #0 {\n"
     "  %s = call ptr @prim_create(ptr @job_inst)\n"
     "  call void @start(ptr %s, ptr null) #4\n"
+    "  call void @start_noinline(ptr %s, ptr null) \"pony.noalloc\"\n"
     "  call void @hop_run(ptr @mid_impl, ptr null) #4\n"
     "  call void @rec_run(ptr @rec_target) #4\n"
     "  call void @clean_run(ptr @clean_target, i64 7) #4\n"
@@ -6907,6 +7001,7 @@ TEST_F(NoAllocIRTest, KeepsTargetReachingNoAllocCallsInVersionsAndCallers)
       "\"pony.generated\" }\n"
     "attributes #9 = { \"pony.virtual_target\"=\"clean_target\" "
       "\"pony.generated\" }\n"
+    "attributes #10 = { noinline \"pony.noalloc\" \"pony.generated\" }\n"
     "!pony.call.targets = !{!0, !1, !2, !3, !4, !5, !6, !7}\n"
     "!0 = !{!\"m_job\", !\"other\", !\"Other\"}\n"
     "!1 = !{!\"m_job\", !\"target1\", !\"Target1\"}\n"
@@ -6982,17 +7077,19 @@ TEST_F(NoAllocIRTest, KeepsTargetReachingNoAllocCallsInVersionsAndCallers)
 
   EXPECT_EQ((std::multiset<std::string>{
     "imp_run", "mid_run", "other_noalloc", "start"}),
-    kept_calls("target1.noalloc_version"));
-  auto t1_starts = calls_to("target1.noalloc_version", "start");
+    kept_calls("target1"));
+  auto t1_starts = calls_to("target1", "start");
   ASSERT_EQ(2u, t1_starts.size());
   EXPECT_TRUE(t1_starts[0]->isNoInline());
+  EXPECT_TRUE(t1_starts[0]->hasFnAttr(PONY_ATTR_TARGET_REACH_NOINLINE));
   EXPECT_FALSE(t1_starts[1]->isNoInline());
+  EXPECT_NE(nullptr, module->getFunction("target1.noalloc_unchecked"));
 
   EXPECT_EQ((std::multiset<std::string>{"start"}),
-    kept_calls("target2.noalloc_version"));
+    kept_calls("target2"));
+  EXPECT_NE(nullptr, module->getFunction("target2.noalloc_unchecked"));
 
-  EXPECT_TRUE(has_call_to("target1.noalloc_version",
-    "shared_helper.noalloc_copy"));
+  EXPECT_TRUE(has_call_to("target1", "shared_helper.noalloc_copy"));
   EXPECT_TRUE(has_call_to("foo_param", "shared_helper.noalloc_copy"));
   EXPECT_TRUE(has_call_to("foo_box", "shared_helper.noalloc_alloc_copy"));
   EXPECT_TRUE(has_call_to("foo_const", "fwd_helper.noalloc_copy"));
@@ -7004,8 +7101,12 @@ TEST_F(NoAllocIRTest, KeepsTargetReachingNoAllocCallsInVersionsAndCallers)
   EXPECT_EQ((std::multiset<std::string>{"start"}),
     kept_calls("fwd_helper.noalloc_copy"));
 
-  EXPECT_EQ((std::multiset<std::string>{"hop_run", "rec_run", "start"}),
+  EXPECT_EQ((std::multiset<std::string>{"hop_run", "rec_run", "start",
+    "start_noinline"}),
     kept_calls("foo_const"));
+  auto sn_calls = calls_to("foo_const", "start_noinline");
+  ASSERT_EQ(1u, sn_calls.size());
+  EXPECT_FALSE(sn_calls[0]->hasFnAttr(PONY_ATTR_TARGET_REACH_NOINLINE));
   EXPECT_EQ((std::multiset<std::string>{"start"}), kept_calls("foo_param"));
   EXPECT_EQ((std::multiset<std::string>{"start"}), kept_calls("foo_select"));
   EXPECT_EQ(std::multiset<std::string>{}, kept_calls("foo_box"));
@@ -7049,8 +7150,10 @@ TEST_F(NoAllocIRTest, KeepsTargetReachingNoAllocCallsInVersionsAndCallers)
   auto foo_starts = calls_to("foo", "start");
   ASSERT_EQ(2u, foo_starts.size());
   EXPECT_TRUE(foo_starts[0]->isNoInline());
+  EXPECT_TRUE(foo_starts[0]->hasFnAttr(PONY_ATTR_TARGET_REACH_NOINLINE));
   EXPECT_FALSE(foo_starts[1]->isNoInline());
-  EXPECT_EQ(std::multiset<std::string>{}, kept_calls("target.noalloc_version"));
+  EXPECT_EQ(std::multiset<std::string>{}, kept_calls("target"));
+  EXPECT_NE(nullptr, module->getFunction("target.noalloc_unchecked"));
 
   // Multi-pass upgrade: @early_noalloc binds to @inner_helper.noalloc_copy on
   // pass 1, then upgrades to @inner_helper.noalloc_alloc_copy after
@@ -7188,12 +7291,15 @@ TEST_F(NoAllocIRTest, KeepsTargetReachingNoAllocIndirectCalls)
     return calls;
   };
 
-  auto tv_calls = calls_in("target.noalloc_version");
+  auto tv_calls = calls_in("target");
   ASSERT_EQ(4u, tv_calls.size());
   EXPECT_TRUE(tv_calls[0]->isNoInline());
+  EXPECT_TRUE(tv_calls[0]->hasFnAttr(PONY_ATTR_TARGET_REACH_NOINLINE));
   EXPECT_TRUE(tv_calls[1]->isNoInline());
+  EXPECT_TRUE(tv_calls[1]->hasFnAttr(PONY_ATTR_TARGET_REACH_NOINLINE));
   EXPECT_FALSE(tv_calls[2]->isNoInline());
   EXPECT_FALSE(tv_calls[3]->isNoInline());
+  EXPECT_NE(nullptr, module->getFunction("target.noalloc_unchecked"));
 
   auto foo_calls = calls_in("foo");
   ASSERT_EQ(5u, foo_calls.size());
@@ -7424,10 +7530,13 @@ TEST_F(NoAllocIRTest, ImportedVirtualTargetLocalizedOrDetached)
     "$imp_rec_on_the_way = comdat any\n"
     "$imp_vt_direct = comdat any\n"
     "$imp_self_rec = comdat any\n"
-    "@vtable = private constant [8 x ptr] "
+    "$imp_user_noinline = comdat any\n"
+    "$imp_user_noinline_direct = comdat any\n"
+    "@vtable = private constant [10 x ptr] "
       "[ptr @imp_indirect, ptr @imp_on_the_way, ptr @imp_ffi, "
       "ptr @imp_vt_direct, ptr @local_target, ptr @imp_clean_on_the_way, "
-      "ptr @imp_self_rec, ptr @imp_rec_on_the_way]\n"
+      "ptr @imp_self_rec, ptr @imp_rec_on_the_way, ptr @imp_user_noinline, "
+      "ptr @imp_user_noinline_direct]\n"
     "define available_externally void @imp_noalloc(ptr %f) unnamed_addr #0 {\n"
     "  call void %f() \"pony.recorded_call\"=\"m\"\n"
     "  ret void\n"
@@ -7472,6 +7581,22 @@ TEST_F(NoAllocIRTest, ImportedVirtualTargetLocalizedOrDetached)
     "  call void @imp_self_rec(ptr %f, ptr %ctx)\n"
     "  ret void\n"
     "}\n"
+    "define available_externally void @imp_user_noinline(ptr %f, ptr %ctx) "
+      "unnamed_addr #12 comdat !custom !0 {\n"
+    "  %p = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+    "  call void @imp_noalloc(ptr %f) #5\n"
+    "  ret void\n"
+    "}\n"
+    "define available_externally void @imp_user_noinline_direct("
+      "ptr %f, ptr %ctx) unnamed_addr #13 comdat {\n"
+    "  %p = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+    "  call void @imp_noalloc(ptr %f) #5\n"
+    "  ret void\n"
+    "}\n"
+    "define void @unchecked_noinline_caller(ptr %f, ptr %ctx) #1 {\n"
+    "  call void @imp_user_noinline_direct(ptr %f, ptr %ctx)\n"
+    "  ret void\n"
+    "}\n"
     "define void @local_target(ptr %f, ptr %ctx) #8 {\n"
     "  call void @imp_helper(ptr %f)\n"
     "  call void @imp_vt_direct(ptr %f, ptr %ctx)\n"
@@ -7484,6 +7609,7 @@ TEST_F(NoAllocIRTest, ImportedVirtualTargetLocalizedOrDetached)
     "  call void @imp_noalloc(ptr %f) #5\n"
     "  call void @imp_direct() \"pony.recorded_call\"=\"m\"\n"
     "  call void @imp_on_the_way(ptr %f, ptr %ctx)\n"
+    "  call void @imp_user_noinline_direct(ptr %f, ptr %ctx)\n"
     "  call void @imp_ffi()\n"
     "  ret void\n"
     "}\n"
@@ -7507,6 +7633,11 @@ TEST_F(NoAllocIRTest, ImportedVirtualTargetLocalizedOrDetached)
       "\"pony.generated\" }\n"
     "attributes #11 = { \"pony.virtual_target\"=\"imp_rec_on_the_way\" "
       "\"pony.generated\" }\n"
+    "attributes #12 = { noinline \"pony.virtual_target\"=\"imp_user_noinline\" "
+      "\"pony.generated\" }\n"
+    "attributes #13 = { noinline "
+      "\"pony.virtual_target\"=\"imp_user_noinline_direct\" "
+      "\"pony.generated\" }\n"
     "!0 = !{!\"tag\"}\n");
   run<pony::KeepNoAllocCalls>();
   EXPECT_FALSE(llvm::verifyModule(*module, &llvm::errs()));
@@ -7521,16 +7652,24 @@ TEST_F(NoAllocIRTest, ImportedVirtualTargetLocalizedOrDetached)
   EXPECT_TRUE(imp_direct->hasInternalLinkage());
   EXPECT_FALSE(imp_direct->hasFnAttribute("pony.virtual_target"));
 
+  // Non-noinline imported targets on the way are held with
+  // PONY_ATTR_HELD_CHECKED + NoInline + NoDuplicate + NoIPA so CGSCC can inline
+  // them into checked code without leaking into unchecked callers.
   auto* imp_on_the_way = module->getFunction("imp_on_the_way");
   ASSERT_NE(nullptr, imp_on_the_way);
-  EXPECT_TRUE(imp_on_the_way->isDeclaration());
-  EXPECT_TRUE(imp_on_the_way->hasExternalLinkage());
-  EXPECT_EQ(nullptr, imp_on_the_way->getComdat());
-  EXPECT_EQ(nullptr, imp_on_the_way->getMetadata("custom"));
+  EXPECT_TRUE(imp_on_the_way->hasAvailableExternallyLinkage());
+  EXPECT_FALSE(imp_on_the_way->isDeclaration());
+  EXPECT_TRUE(imp_on_the_way->hasFnAttribute(PONY_ATTR_HELD_CHECKED));
+  EXPECT_TRUE(imp_on_the_way->hasFnAttribute(llvm::Attribute::NoInline));
+  EXPECT_TRUE(imp_on_the_way->hasFnAttribute(llvm::Attribute::NoDuplicate));
+  EXPECT_TRUE(imp_on_the_way->hasFnAttribute(llvm::Attribute::NoIPA));
 
   auto* imp_copy = module->getFunction("imp_on_the_way.noalloc_copy");
   ASSERT_NE(nullptr, imp_copy);
   EXPECT_FALSE(imp_copy->isDeclaration());
+  EXPECT_TRUE(imp_copy->hasFnAttribute(PONY_ATTR_CHECKED_ONLY));
+  EXPECT_FALSE(imp_copy->hasFnAttribute(PONY_ATTR_HELD_CHECKED));
+  EXPECT_FALSE(imp_copy->hasFnAttribute(llvm::Attribute::NoInline));
 
   bool method_calls_copy = false;
   for(auto& block : *module->getFunction("method"))
@@ -7545,18 +7684,85 @@ TEST_F(NoAllocIRTest, ImportedVirtualTargetLocalizedOrDetached)
       if(auto* call = llvm::dyn_cast<llvm::CallBase>(&inst))
         EXPECT_FALSE(call->isNoInline());
 
+  // User-noinline imported target is detached and gets a checked-only copy.
+  auto* imp_user_noinline = module->getFunction("imp_user_noinline");
+  ASSERT_NE(nullptr, imp_user_noinline);
+  EXPECT_TRUE(imp_user_noinline->isDeclaration());
+  EXPECT_TRUE(imp_user_noinline->hasExternalLinkage());
+  EXPECT_EQ(nullptr, imp_user_noinline->getComdat());
+  EXPECT_EQ(nullptr, imp_user_noinline->getMetadata("custom"));
+
+  auto* imp_on_the_way_fallback =
+    module->getFunction("imp_on_the_way.noalloc_checked_copy");
+  ASSERT_NE(nullptr, imp_on_the_way_fallback);
+  EXPECT_TRUE(imp_on_the_way_fallback->hasInternalLinkage());
+  EXPECT_TRUE(imp_on_the_way_fallback->hasFnAttribute(PONY_ATTR_CHECKED_ONLY));
+
+  auto* imp_user_copy =
+    module->getFunction("imp_user_noinline.noalloc_checked_copy");
+  ASSERT_NE(nullptr, imp_user_copy);
+  EXPECT_TRUE(imp_user_copy->hasInternalLinkage());
+  EXPECT_TRUE(imp_user_copy->hasFnAttribute(PONY_ATTR_CHECKED_ONLY));
+  EXPECT_NE(nullptr, imp_user_copy->getMetadata(PONY_MD_NOALLOC_CHECKED_COPY));
+
+  // User-noinline imported target with direct callers splits into a fresh
+  // external declaration and .noalloc_direct for unchecked callers, while
+  // rebinding .noalloc_checked_copy's metadata to the fresh declaration.
+  auto* imp_und_decl = module->getFunction("imp_user_noinline_direct");
+  ASSERT_NE(nullptr, imp_und_decl);
+  EXPECT_TRUE(imp_und_decl->isDeclaration());
+  EXPECT_TRUE(imp_und_decl->hasExternalLinkage());
+  EXPECT_EQ(imp_und_decl,
+    module->getNamedGlobal("vtable")->getInitializer()->getOperand(9));
+
+  auto* imp_und_direct =
+    module->getFunction("imp_user_noinline_direct.noalloc_direct");
+  ASSERT_NE(nullptr, imp_und_direct);
+  EXPECT_TRUE(imp_und_direct->hasInternalLinkage());
+
+  auto* imp_und_copy =
+    module->getFunction("imp_user_noinline_direct.noalloc_checked_copy");
+  ASSERT_NE(nullptr, imp_und_copy);
+  llvm::MDNode* und_md =
+    imp_und_copy->getMetadata(PONY_MD_NOALLOC_CHECKED_COPY);
+  ASSERT_NE(nullptr, und_md);
+  auto* und_target =
+    llvm::dyn_cast<llvm::ValueAsMetadata>(und_md->getOperand(0));
+  ASSERT_NE(nullptr, und_target);
+  EXPECT_EQ(imp_und_decl, und_target->getValue());
+
+  bool unchecked_calls_und_direct = false;
+  for(auto& inst : llvm::instructions(
+    *module->getFunction("unchecked_noinline_caller")))
+    if(auto* call = llvm::dyn_cast<llvm::CallBase>(&inst))
+      if(call->getCalledFunction() == imp_und_direct)
+        unchecked_calls_und_direct = true;
+  EXPECT_TRUE(unchecked_calls_und_direct);
+
+  bool method_calls_und_copy = false;
+  for(auto& inst : llvm::instructions(*module->getFunction("method")))
+    if(auto* call = llvm::dyn_cast<llvm::CallBase>(&inst))
+      if(call->getCalledFunction() == imp_und_copy)
+        method_calls_und_copy = true;
+  EXPECT_TRUE(method_calls_und_copy);
+  EXPECT_EQ(nullptr,
+    module->getFunction("imp_user_noinline_direct.noalloc_copy"));
+
+  // Clean imported targets on the way are also held so 2-hop specialization
+  // through them stays inlineable in checked code.
   auto* imp_clean = module->getFunction("imp_clean_on_the_way");
   ASSERT_NE(nullptr, imp_clean);
-  EXPECT_FALSE(imp_clean->isDeclaration());
-  EXPECT_TRUE(imp_clean->hasInternalLinkage());
+  EXPECT_TRUE(imp_clean->hasAvailableExternallyLinkage());
   EXPECT_EQ(nullptr, imp_clean->getComdat());
-  EXPECT_FALSE(imp_clean->hasFnAttribute("pony.virtual_target"));
+  EXPECT_TRUE(imp_clean->hasFnAttribute(PONY_ATTR_HELD_CHECKED));
+  EXPECT_FALSE(kept("imp_clean_on_the_way", "imp_noalloc"));
+  EXPECT_NE(nullptr,
+    module->getFunction("imp_clean_on_the_way.noalloc_checked_copy"));
 
   auto* imp_rec = module->getFunction("imp_rec_on_the_way");
   ASSERT_NE(nullptr, imp_rec);
-  EXPECT_TRUE(imp_rec->isDeclaration());
-  EXPECT_TRUE(imp_rec->hasExternalLinkage());
-  EXPECT_EQ(nullptr, imp_rec->getComdat());
+  EXPECT_TRUE(imp_rec->hasAvailableExternallyLinkage());
+  EXPECT_TRUE(imp_rec->hasFnAttribute(PONY_ATTR_HELD_CHECKED));
 
   auto* imp_helper = module->getFunction("imp_helper");
   ASSERT_NE(nullptr, imp_helper);
@@ -7565,12 +7771,11 @@ TEST_F(NoAllocIRTest, ImportedVirtualTargetLocalizedOrDetached)
 
   auto* imp_vt_decl = module->getFunction("imp_vt_direct");
   ASSERT_NE(nullptr, imp_vt_decl);
-  EXPECT_TRUE(imp_vt_decl->isDeclaration());
-  EXPECT_TRUE(imp_vt_decl->hasExternalLinkage());
+  EXPECT_TRUE(imp_vt_decl->hasAvailableExternallyLinkage());
   EXPECT_TRUE(imp_vt_decl->hasHiddenVisibility());
   EXPECT_TRUE(imp_vt_decl->isDSOLocal());
-  EXPECT_EQ(nullptr, imp_vt_decl->getComdat());
   EXPECT_TRUE(imp_vt_decl->hasFnAttribute("pony.virtual_target"));
+  EXPECT_TRUE(imp_vt_decl->hasFnAttribute(PONY_ATTR_HELD_CHECKED));
   EXPECT_EQ(imp_vt_decl,
     module->getNamedGlobal("vtable")->getInitializer()->getOperand(3));
 
@@ -7578,7 +7783,6 @@ TEST_F(NoAllocIRTest, ImportedVirtualTargetLocalizedOrDetached)
   ASSERT_NE(nullptr, imp_vt_direct);
   EXPECT_FALSE(imp_vt_direct->isDeclaration());
   EXPECT_TRUE(imp_vt_direct->hasInternalLinkage());
-  EXPECT_EQ(nullptr, imp_vt_direct->getComdat());
   EXPECT_FALSE(imp_vt_direct->hasFnAttribute("pony.virtual_target"));
 
   bool vt_direct_keeps_noalloc = false;
@@ -7590,24 +7794,27 @@ TEST_F(NoAllocIRTest, ImportedVirtualTargetLocalizedOrDetached)
             vt_direct_keeps_noalloc = call->isNoInline();
   EXPECT_TRUE(vt_direct_keeps_noalloc);
 
-  bool local_calls_direct = false;
-  for(auto& block : *module->getFunction("local_target"))
+  bool local_unchecked_calls_direct = false;
+  for(auto& block : *module->getFunction("local_target.noalloc_unchecked"))
     for(auto& inst : block)
       if(auto* call = llvm::dyn_cast<llvm::CallBase>(&inst))
         if(call->getCalledFunction() == imp_vt_direct)
-          local_calls_direct = true;
-  EXPECT_TRUE(local_calls_direct);
+          local_unchecked_calls_direct = true;
+  EXPECT_TRUE(local_unchecked_calls_direct);
 
   auto* imp_self_rec = module->getFunction("imp_self_rec");
   ASSERT_NE(nullptr, imp_self_rec);
-  EXPECT_TRUE(imp_self_rec->isDeclaration());
-  EXPECT_TRUE(imp_self_rec->hasExternalLinkage());
-  EXPECT_EQ(nullptr, imp_self_rec->getComdat());
+  EXPECT_TRUE(imp_self_rec->hasAvailableExternallyLinkage());
+  EXPECT_TRUE(imp_self_rec->hasFnAttribute(PONY_ATTR_HELD_CHECKED));
   EXPECT_EQ(nullptr, module->getFunction("imp_self_rec.noalloc_direct"));
 
   auto* imp_noalloc = module->getFunction("imp_noalloc");
   ASSERT_NE(nullptr, imp_noalloc);
   EXPECT_TRUE(imp_noalloc->hasAvailableExternallyLinkage());
+  auto* imp_noalloc_copy =
+    module->getFunction("imp_noalloc.noalloc_checked_copy");
+  ASSERT_NE(nullptr, imp_noalloc_copy);
+  EXPECT_TRUE(imp_noalloc_copy->hasFnAttribute(PONY_ATTR_CHECKED_ONLY));
 
   auto* imp_ffi = module->getFunction("imp_ffi");
   ASSERT_NE(nullptr, imp_ffi);
@@ -7634,6 +7841,1014 @@ TEST_F(NoAllocIRTest, ImportedVirtualTargetLocalizedOrDetached)
   ASSERT_NE(nullptr, imp_target);
   EXPECT_TRUE(imp_target->hasInternalLinkage());
   EXPECT_FALSE(imp_target->hasFnAttribute("pony.virtual_target"));
+}
+
+TEST_F(NoAllocIRTest, KeepNoAllocCallsStructuralUnboxWrapper)
+{
+  parse(
+    "@vtable = private constant [3 x ptr] "
+      "[ptr @merged_unbox, ptr @non_wrapper, ptr @mixed_wrapper]\n"
+    "define void @caller(ptr %fn) #0 {\n"
+    "  call void %fn(ptr null) \"pony.noalloc\"\n"
+    "  ret void\n"
+    "}\n"
+    "define void @merged_unbox(ptr %x) #1 {\n"
+    "  call void @imp_noalloc_target(ptr %x) #0\n"
+    "  ret void\n"
+    "}\n"
+    "define void @non_wrapper(ptr %x) #1 {\n"
+    "  call void @imp_unrelated(ptr %x)\n"
+    "  ret void\n"
+    "}\n"
+    "define void @mixed_wrapper(ptr %x) #1 {\n"
+    "  call void @imp_noalloc_target(ptr %x) #0\n"
+    "  call void @imp_from_mixed(ptr %x)\n"
+    "  ret void\n"
+    "}\n"
+    "define available_externally void @imp_noalloc_target(ptr %x) "
+      "unnamed_addr #0 {\n"
+    "  call void @imp_helper_from_unbox()\n"
+    "  ret void\n"
+    "}\n"
+    "define available_externally void @imp_helper_from_unbox() "
+      "unnamed_addr #1 { ret void }\n"
+    "define available_externally void @imp_unrelated(ptr %x) "
+      "unnamed_addr #1 { ret void }\n"
+    "define available_externally void @imp_from_mixed(ptr %x) "
+      "unnamed_addr #1 { ret void }\n"
+    "attributes #0 = { \"pony.noalloc\" \"pony.generated\" }\n"
+    "attributes #1 = { \"pony.generated\" }\n");
+  run<pony::KeepNoAllocCalls>();
+  EXPECT_FALSE(llvm::verifyModule(*module, &llvm::errs()));
+
+  EXPECT_TRUE(
+    module->getFunction("imp_helper_from_unbox")->hasInternalLinkage());
+  EXPECT_TRUE(
+    module->getFunction("imp_unrelated")->hasAvailableExternallyLinkage());
+  EXPECT_TRUE(
+    module->getFunction("imp_from_mixed")->hasAvailableExternallyLinkage());
+}
+
+TEST_F(NoAllocIRTest, KeepNoAllocCallsEmptyToKeepAndSelectiveWiring)
+{
+  // Part 1: When no function in `seen` allocates, no checked copies are
+  // created for imported \noalloc\ functions.
+  parse(
+    "define void @clean_caller(ptr %p) #0 {\n"
+    "  call void @imp_ptr(ptr %p) \"pony.noalloc\"\n"
+    "  ret void\n"
+    "}\n"
+    "define available_externally void @imp_ptr(ptr %p) unnamed_addr #1 {\n"
+    "  ret void\n"
+    "}\n"
+    "attributes #0 = { \"pony.noalloc\" \"pony.generated\" }\n"
+    "attributes #1 = { noinline \"pony.noalloc\" \"pony.generated\" }\n");
+  run<pony::KeepNoAllocCalls>();
+  EXPECT_FALSE(llvm::verifyModule(*module, &llvm::errs()));
+  EXPECT_EQ(nullptr, module->getFunction("imp_ptr.noalloc_checked_copy"));
+
+  // Part 2: With an allocating caller and empty to_keep, pointer/tuple
+  // imported \noalloc\ functions get checked copies (with self-calls remapped)
+  // while scalar-only ones do not; only allocating callers and checked copies
+  // pre-wire noinline calls.
+  parse(
+    "declare ptr @pony_alloc_small(ptr, i32)\n"
+    "define i64 @alloc_caller(ptr %ctx) #0 {\n"
+    "  %b = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+    "  %t0 = insertvalue {ptr, i64} poison, ptr %b, 0\n"
+    "  %t1 = insertvalue {ptr, i64} %t0, i64 1, 1\n"
+    "  %a = call i64 @imp_tup({ptr, i64} %t1) \"pony.noalloc\"\n"
+    "  %c = call i64 @imp_inline_ptr(ptr %b) \"pony.noalloc\"\n"
+    "  %d = call i64 @imp_scalar(i64 5) \"pony.noalloc\"\n"
+    "  %s = add i64 %a, %c\n"
+    "  %r = add i64 %s, %d\n"
+    "  ret i64 %r\n"
+    "}\n"
+    "define i64 @non_alloc_caller({ptr, i64} %t) #0 {\n"
+    "  %a = call i64 @imp_tup({ptr, i64} %t) \"pony.noalloc\"\n"
+    "  ret i64 %a\n"
+    "}\n"
+    "define available_externally i64 @imp_tup({ptr, i64} %t) "
+      "unnamed_addr #1 {\n"
+    "  %p = extractvalue {ptr, i64} %t, 0\n"
+    "  %r = call i64 @imp_rec(ptr %p, i64 1) \"pony.noalloc\"\n"
+    "  ret i64 %r\n"
+    "}\n"
+    "define available_externally i64 @imp_rec(ptr %p, i64 %n) "
+      "unnamed_addr #1 {\n"
+    "  %c = icmp eq i64 %n, 0\n"
+    "  br i1 %c, label %done, label %rec\n"
+    "rec:\n"
+    "  %m = sub i64 %n, 1\n"
+    "  %r = call i64 @imp_rec(ptr %p, i64 %m) \"pony.noalloc\"\n"
+    "  ret i64 %r\n"
+    "done:\n"
+    "  ret i64 0\n"
+    "}\n"
+    "define available_externally i64 @imp_inline_ptr(ptr %p) "
+      "unnamed_addr #0 {\n"
+    "  ret i64 1\n"
+    "}\n"
+    "define available_externally i64 @imp_scalar(i64 %n) unnamed_addr #1 {\n"
+    "  ret i64 %n\n"
+    "}\n"
+    "attributes #0 = { \"pony.noalloc\" \"pony.generated\" }\n"
+    "attributes #1 = { noinline \"pony.noalloc\" \"pony.generated\" }\n");
+  run<pony::KeepNoAllocCalls>();
+  EXPECT_FALSE(llvm::verifyModule(*module, &llvm::errs()));
+
+  auto calls_named = [&](const char* caller, const char* callee)
+  {
+    llvm::Function* fn = module->getFunction(caller);
+    EXPECT_NE(nullptr, fn) << caller;
+    if(fn == nullptr)
+      return false;
+    for(auto& inst : llvm::instructions(*fn))
+      if(auto* cb = llvm::dyn_cast<llvm::CallBase>(&inst))
+        if(auto* c = cb->getCalledFunction())
+          if(c->getName() == callee)
+            return true;
+    return false;
+  };
+
+  EXPECT_NE(nullptr, module->getFunction("imp_tup.noalloc_checked_copy"));
+  EXPECT_NE(nullptr, module->getFunction("imp_rec.noalloc_checked_copy"));
+  EXPECT_NE(nullptr,
+    module->getFunction("imp_inline_ptr.noalloc_checked_copy"));
+  EXPECT_EQ(nullptr, module->getFunction("imp_scalar.noalloc_checked_copy"));
+
+  // Allocating caller and 2-hop checked copy wire noinline calls; non-noinline
+  // callee and non-allocating caller stay on original symbols.
+  EXPECT_TRUE(calls_named("alloc_caller", "imp_tup.noalloc_checked_copy"));
+  EXPECT_TRUE(calls_named("alloc_caller", "imp_inline_ptr"));
+  EXPECT_TRUE(calls_named("non_alloc_caller", "imp_tup"));
+  EXPECT_TRUE(calls_named("imp_tup.noalloc_checked_copy",
+    "imp_rec.noalloc_checked_copy"));
+  EXPECT_TRUE(calls_named("imp_rec.noalloc_checked_copy",
+    "imp_rec.noalloc_checked_copy"));
+}
+
+TEST_F(NoAllocIRTest, KeepNoAllocCallsCloneBeforeRedirectAndLocalAllocFlow)
+{
+  parse(
+    "declare ptr @pony_alloc_small(ptr, i32)\n"
+    "@vtable = private constant [4 x ptr] "
+      "[ptr @vt_local, ptr @vt_noinline, ptr @vt_imp, ptr @vt_imp2]\n"
+    "define void @start(ptr %fn, ptr %p) #0 {\n"
+    "  call void %fn(ptr %p) \"pony.recorded_call\"=\"m_vt\"\n"
+    "  ret void\n"
+    "}\n"
+    "define void @shared(ptr %fn, ptr %p) #1 {\n"
+    "  call void @start(ptr %fn, ptr %p) #5\n"
+    "  ret void\n"
+    "}\n"
+    "define void @mid_helper(ptr %fn, ptr %p) #1 {\n"
+    "  call void @vt_local(ptr %fn, ptr %p)\n"
+    "  ret void\n"
+    "}\n"
+    "define void @vt_local(ptr %fn, ptr %p) #2 {\n"
+    "  %tmp = call ptr @pony_alloc_small(ptr null, i32 0)\n"
+    "  call void @shared(ptr %fn, ptr %p)\n"
+    "  ret void\n"
+    "}\n"
+    "define void @vt_noinline(ptr %fn, ptr %p) #3 {\n"
+    "  call void @vt_local(ptr %fn, ptr %p)\n"
+    "  call void @vt_noinline(ptr %fn, ptr %p)\n"
+    "  ret void\n"
+    "}\n"
+    "define available_externally void @vt_imp2(ptr %fn, ptr %p, ptr %ctx) "
+      "unnamed_addr #6 {\n"
+    "  %y = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+    "  call void @vt_local(ptr %fn, ptr %p)\n"
+    "  ret void\n"
+    "}\n"
+    "define available_externally void @vt_imp(ptr %fn, ptr %p, ptr %ctx) "
+      "unnamed_addr #4 {\n"
+    "  %x = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+    "  call void @vt_imp2(ptr %fn, ptr %p, ptr %ctx)\n"
+    "  ret void\n"
+    "}\n"
+    "define void @checked_caller(ptr %fn, ptr %ctx) #0 {\n"
+    "  %b = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+    "  call void @vt_local(ptr %fn, ptr %b)\n"
+    "  call void @vt_noinline(ptr %fn, ptr %b)\n"
+    "  call void @mid_helper(ptr %fn, ptr %b)\n"
+    "  ret void\n"
+    "}\n"
+    "define void @clean_checked_caller(ptr %fn, ptr %p) #0 {\n"
+    "  call void @vt_noinline(ptr %fn, ptr %p)\n"
+    "  ret void\n"
+    "}\n"
+    "define void @unchecked_caller(ptr %fn, ptr %p, ptr %ctx) #1 {\n"
+    "  call void @vt_imp(ptr %fn, ptr %p, ptr %ctx)\n"
+    "  call void @mid_helper(ptr %fn, ptr %p)\n"
+    "  ret void\n"
+    "}\n"
+    "attributes #0 = { \"pony.noalloc\" \"pony.generated\" }\n"
+    "attributes #1 = { \"pony.generated\" }\n"
+    "attributes #2 = { \"pony.virtual_target\"=\"vt_local\" "
+      "\"pony.generated\" }\n"
+    "attributes #3 = { noinline \"pony.virtual_target\"=\"vt_noinline\" "
+      "\"pony.generated\" }\n"
+    "attributes #4 = { \"pony.virtual_target\"=\"vt_imp\" "
+      "\"pony.generated\" }\n"
+    "attributes #5 = { \"pony.noalloc\" }\n"
+    "attributes #6 = { \"pony.virtual_target\"=\"vt_imp2\" "
+      "\"pony.generated\" }\n"
+    "!pony.call.targets = !{!0}\n"
+    "!0 = !{!\"m_vt\", !\"vt_local\", !\"VTLocal\"}\n");
+  run<pony::KeepNoAllocCalls>();
+  EXPECT_FALSE(llvm::verifyModule(*module, &llvm::errs()));
+
+  auto calls_named = [&](const char* caller, const char* callee)
+  {
+    llvm::Function* fn = module->getFunction(caller);
+    EXPECT_NE(nullptr, fn) << caller;
+    if(fn == nullptr)
+      return false;
+    for(auto& inst : llvm::instructions(*fn))
+      if(auto* cb = llvm::dyn_cast<llvm::CallBase>(&inst))
+        if(auto* c = cb->getCalledFunction())
+          if(c->getName() == callee)
+            return true;
+    return false;
+  };
+
+  EXPECT_TRUE(
+    calls_named("vt_noinline.noalloc_version", "vt_local.noalloc_copy"));
+  EXPECT_TRUE(calls_named("vt_noinline.noalloc_version",
+    "vt_noinline.noalloc_version"));
+  EXPECT_TRUE(calls_named("vt_noinline", "vt_local.noalloc_unchecked"));
+  EXPECT_TRUE(
+    calls_named("clean_checked_caller", "vt_noinline.noalloc_version"));
+  EXPECT_EQ(nullptr, module->getFunction("vt_noinline.noalloc_copy"));
+  EXPECT_TRUE(
+    calls_named("checked_caller", "vt_noinline.noalloc_alloc_copy"));
+
+  // Helper cloned for checked_caller before redirecting unchecked callers.
+  EXPECT_TRUE(calls_named("mid_helper.noalloc_alloc_copy",
+    "vt_local.noalloc_alloc_copy"));
+  EXPECT_TRUE(calls_named("mid_helper", "vt_local.noalloc_unchecked"));
+
+  // 2-hop imported->imported->local unchecked direct call chain.
+  EXPECT_TRUE(calls_named("unchecked_caller", "vt_imp.noalloc_direct"));
+  EXPECT_TRUE(calls_named("vt_imp.noalloc_direct", "vt_imp2.noalloc_direct"));
+  EXPECT_TRUE(
+    calls_named("vt_imp2.noalloc_direct", "vt_local.noalloc_unchecked"));
+
+  // @vt_local takes an opaque %p parameter, so LocalAllocFlow must keep it on
+  // the clean @shared.noalloc_copy rather than tainting it via @checked_caller.
+  EXPECT_TRUE(calls_named("vt_local", "shared.noalloc_copy"));
+  EXPECT_FALSE(calls_named("vt_local", "shared.noalloc_alloc_copy"));
+}
+
+TEST_F(NoAllocIRTest, InlineHeldCheckedTargetsInlinesAndReleasesTargetReach)
+{
+  parse(
+    "declare ptr @pony_alloc_small(ptr, i32)\n"
+    "declare void @llvm.memcpy.p0.p0.i64(ptr, ptr, i64, i1)\n"
+    "@keep_checked_only = constant [1 x ptr] [ptr @checked_only_caller]\n"
+    "define ptr @id_ret(ptr returned %p) #1 { ret ptr %p }\n"
+    "define {ptr, i1} @new_ctor(ptr %p) #1 {\n"
+    "  %r0 = insertvalue {ptr, i1} poison, ptr %p, 0\n"
+    "  %r1 = insertvalue {ptr, i1} %r0, i1 true, 1\n"
+    "  ret {ptr, i1} %r1\n"
+    "}\n"
+    "define i64 @held_local(ptr %p) #2 { ret i64 11 }\n"
+    "define available_externally i64 @held_imp(ptr %p) unnamed_addr #3 {\n"
+    "  ret i64 22\n"
+    "}\n"
+    "define void @tr_callee(ptr %p) #0 { ret void }\n"
+    "define void @tr_tup({ptr, i64} %t) #0 { ret void }\n"
+    "define void @tr_held_inline(ptr %p) #7 { ret void }\n"
+    "define void @tr_user_noinline(ptr %p) #8 { ret void }\n"
+    "define void @held_two_hop(ptr %p) #2 {\n"
+    "  call void @tr_callee(ptr %p) #6\n"
+    "  ret void\n"
+    "}\n"
+    "define i64 @mut_a(i64 %n) #2 {\n"
+    "  %c = icmp eq i64 %n, 0\n"
+    "  br i1 %c, label %done, label %rec\n"
+    "rec:\n"
+    "  %m = sub i64 %n, 1\n"
+    "  %r = call i64 @mut_b(i64 %m)\n"
+    "  ret i64 %r\n"
+    "done:\n"
+    "  ret i64 1\n"
+    "}\n"
+    "define i64 @mut_b(i64 %n) #2 {\n"
+    "  %r = call i64 @mut_c(i64 %n)\n"
+    "  ret i64 %r\n"
+    "}\n"
+    "define i64 @mut_c(i64 %n) #2 {\n"
+    "  %r = call i64 @mut_a(i64 %n)\n"
+    "  ret i64 %r\n"
+    "}\n"
+    "define void @non_viable(ptr %addr) #2 {\n"
+    "  indirectbr ptr %addr, [label %a, label %b]\n"
+    "a:\n"
+    "  ret void\n"
+    "b:\n"
+    "  ret void\n"
+    "}\n"
+    "define i64 @checked_fn(ptr %ctx, ptr %addr) #0 {\n"
+    "  call void @non_viable(ptr %addr)\n"
+    "  %b = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+    "  %slot = alloca ptr\n"
+    "  store ptr %b, ptr %slot\n"
+    "  %dst = alloca ptr\n"
+    "  call void @llvm.memcpy.p0.p0.i64(ptr %dst, ptr %slot, i64 8, i1 false)\n"
+    "  %copied = load ptr, ptr %dst\n"
+    "  %loaded = load ptr, ptr %slot\n"
+    "  %ret = call ptr @id_ret(ptr %loaded)\n"
+    "  %ctor = call {ptr, i1} @new_ctor(ptr %b), !pony.newcall !1\n"
+    "  %cptr = extractvalue {ptr, i1} %ctor, 0\n"
+    "  %t0 = insertvalue {ptr, i64} poison, ptr %cptr, 0\n"
+    "  %t1 = insertvalue {ptr, i64} %t0, i64 3, 1\n"
+    "  call void @tr_callee(ptr %copied) #6\n"
+    "  call void @tr_callee(ptr %ret) #6\n"
+    "  call void @tr_tup({ptr, i64} %t1) #6\n"
+    "  call void @tr_held_inline(ptr %b) #6\n"
+    "  call void @tr_user_noinline(ptr %b) #6\n"
+    "  call void @held_two_hop(ptr %b)\n"
+    "  %x = call i64 @held_local(ptr %b)\n"
+    "  %y = call i64 @held_imp(ptr %b)\n"
+    "  %s = add i64 %x, %y\n"
+    "  ret i64 %s\n"
+    "}\n"
+    "define internal i64 @checked_only_caller(ptr %p) #5 {\n"
+    "  %x = call i64 @held_local(ptr %p)\n"
+    "  ret i64 %x\n"
+    "}\n"
+    "define i64 @standalone_version(ptr %arg) #1 !pony.noalloc.version !0 {\n"
+    "  call void @held_two_hop(ptr %arg)\n"
+    "  %x = call i64 @held_local(ptr %arg)\n"
+    "  ret i64 %x\n"
+    "}\n"
+    "define i64 @unchecked_fn(ptr %p) #1 {\n"
+    "  %x = call i64 @held_local(ptr %p)\n"
+    "  ret i64 %x\n"
+    "}\n"
+    "define i64 @unversioned_vt(ptr %p) #4 {\n"
+    "  %x = call i64 @held_local(ptr %p)\n"
+    "  ret i64 %x\n"
+    "}\n"
+    "define available_externally i64 @imp_noalloc_caller(ptr %p) #0 {\n"
+    "  %x = call i64 @held_local(ptr %p)\n"
+    "  ret i64 %x\n"
+    "}\n"
+    "attributes #0 = { \"pony.noalloc\" \"pony.generated\" }\n"
+    "attributes #1 = { \"pony.generated\" }\n"
+    "attributes #2 = { noinline noduplicate noipa \"pony.held_checked\"=\"\" "
+      "\"pony.virtual_target\"=\"held_local\" \"pony.generated\" }\n"
+    "attributes #3 = { noinline noduplicate noipa \"pony.held_checked\"=\"\" "
+      "\"pony.virtual_target\"=\"held_imp\" \"pony.generated\" }\n"
+    "attributes #4 = { \"pony.virtual_target\"=\"unversioned_vt\" "
+      "\"pony.generated\" }\n"
+    "attributes #5 = { \"pony.checked_only\" \"pony.generated\" }\n"
+    "attributes #6 = { noinline \"pony.target_reach_noinline\" "
+      "\"pony.noalloc\" }\n"
+    "attributes #7 = { noinline \"pony.held_inline\"=\"\" "
+      "\"pony.noalloc\" \"pony.generated\" }\n"
+    "attributes #8 = { noinline \"pony.noalloc\" \"pony.generated\" }\n"
+    "!0 = !{ptr @unversioned_vt}\n"
+    "!1 = !{}\n");
+  run_cgscc<pony::InlineHeldCheckedTargets>();
+  EXPECT_FALSE(llvm::verifyModule(*module, &llvm::errs()));
+
+  auto has_call = [&](const char* caller, const char* callee)
+  {
+    for(auto& inst : llvm::instructions(*module->getFunction(caller)))
+      if(auto* cb = llvm::dyn_cast<llvm::CallBase>(&inst))
+        if(auto* c = cb->getCalledFunction())
+          if(c->getName() == callee)
+            return true;
+    return false;
+  };
+
+  EXPECT_TRUE(has_call("checked_fn", "non_viable"));
+  EXPECT_FALSE(has_call("checked_fn", "held_local"));
+  EXPECT_FALSE(has_call("checked_fn", "held_imp"));
+  EXPECT_FALSE(has_call("checked_fn", "held_two_hop"));
+  EXPECT_FALSE(has_call("checked_fn", "tr_callee"));
+  EXPECT_FALSE(has_call("checked_fn", "tr_tup"));
+  EXPECT_FALSE(has_call("checked_fn", "tr_held_inline"));
+  EXPECT_TRUE(has_call("checked_fn", "tr_user_noinline"));
+  EXPECT_TRUE(kept("checked_fn", "tr_user_noinline"));
+  bool user_noinline_kept_attr = false;
+  for(auto& inst : llvm::instructions(*module->getFunction("checked_fn")))
+    if(auto* cb = llvm::dyn_cast<llvm::CallBase>(&inst))
+      if(auto* c = cb->getCalledFunction())
+        if(c->getName() == "tr_user_noinline")
+          user_noinline_kept_attr =
+            cb->hasFnAttr(PONY_ATTR_TARGET_REACH_NOINLINE);
+  EXPECT_TRUE(user_noinline_kept_attr);
+  auto* checked_fn = module->getFunction("checked_fn");
+  EXPECT_FALSE(checked_fn->hasFnAttribute(llvm::Attribute::NoInline));
+  EXPECT_FALSE(checked_fn->hasFnAttribute(llvm::Attribute::NoDuplicate));
+  EXPECT_FALSE(checked_fn->hasFnAttribute(llvm::Attribute::NoIPA));
+
+  EXPECT_FALSE(has_call("checked_only_caller", "held_local"));
+  EXPECT_FALSE(has_call("standalone_version", "held_local"));
+  EXPECT_FALSE(has_call("standalone_version", "held_two_hop"));
+  EXPECT_TRUE(has_call("standalone_version", "tr_callee"));
+  EXPECT_TRUE(kept("standalone_version", "tr_callee"));
+
+  EXPECT_TRUE(has_call("unchecked_fn", "held_local"));
+  EXPECT_TRUE(has_call("unversioned_vt", "held_local"));
+  EXPECT_TRUE(has_call("imp_noalloc_caller", "held_local"));
+
+  // 3-node mutual recursion inlines once and stops on UR.InlinedInternalEdges.
+  EXPECT_FALSE(has_call("mut_a", "mut_b"));
+  EXPECT_TRUE(has_call("mut_a", "mut_a") || has_call("mut_a", "mut_c"));
+}
+
+TEST_F(NoAllocIRTest, ResolveCheckedCallsRedirectsPromotesAndCleansUp)
+{
+  parse(
+    "declare ptr @pony_alloc_small(ptr, i32)\n"
+    "@llvm.compiler.used = appending global [7 x ptr] "
+      "[ptr @imp_noinline.copy, ptr @imp_bare.copy, ptr @imp_hop1.copy, "
+      "ptr @dead.copy, ptr @local_held.noalloc_unchecked, "
+      "ptr @held_uninlined.noalloc_unchecked, ptr @pre_vt.noalloc_version], "
+      "section \"llvm.metadata\"\n"
+    "@keep_decl = constant [1 x ptr] [ptr @imp_held_decl]\n"
+    "@ext_table = constant [1 x ptr] [ptr @addr_taken_helper]\n"
+    "declare i64 @imp_noinline({ptr, i64}) #2\n"
+    "declare i64 @imp_bare(ptr) #3\n"
+    "declare i64 @imp_hop1(ptr) #2\n"
+    "declare void @imp_held_decl() #7\n"
+    "define internal i64 @imp_noinline.copy({ptr, i64} %t) #4 "
+      "!pony.noalloc.checked_copy !0 {\n"
+    "  %p = extractvalue {ptr, i64} %t, 0\n"
+    "  %v = load i64, ptr %p\n"
+    "  %k = extractvalue {ptr, i64} %t, 1\n"
+    "  %r = add i64 %v, %k\n"
+    "  ret i64 %r\n"
+    "}\n"
+    "define internal i64 @imp_bare.copy(ptr %p) #4 "
+      "!pony.noalloc.checked_copy !1 {\n"
+    "  %v = load i64, ptr %p\n"
+    "  ret i64 %v\n"
+    "}\n"
+    "define internal i64 @imp_bare.copy.specialized.1(ptr %p) #4 "
+      "!pony.noalloc.checked_copy !1 {\n"
+    "  ret i64 999\n"
+    "}\n"
+    "define internal i64 @imp_hop1.copy(ptr %p) #4 "
+      "!pony.noalloc.checked_copy !4 {\n"
+    "  %v = call i64 @imp_bare(ptr %p)\n"
+    "  ret i64 %v\n"
+    "}\n"
+    "define internal void @dead.copy() #4 !pony.noalloc.checked_copy !2 {\n"
+    "  ret void\n"
+    "}\n"
+    "define internal i64 @shared_helper(ptr %p) #1 {\n"
+    "  %r = call i64 @imp_bare(ptr %p)\n"
+    "  ret i64 %r\n"
+    "}\n"
+    "define internal i64 @addr_taken_helper(ptr %p) #1 {\n"
+    "  %r = call i64 @imp_bare(ptr %p)\n"
+    "  ret i64 %r\n"
+    "}\n"
+    "define internal i64 @clean_helper({ptr, i64} %t) #1 {\n"
+    "  %r = call i64 @imp_noinline({ptr, i64} %t) \"pony.noalloc\"\n"
+    "  ret i64 %r\n"
+    "}\n"
+    "define internal i64 @mid_shared({ptr, i64} %t) #1 {\n"
+    "  %r = call i64 @imp_noinline({ptr, i64} %t) \"pony.noalloc\"\n"
+    "  ret i64 %r\n"
+    "}\n"
+    "define i64 @local_noalloc_mid({ptr, i64} %t) #2 {\n"
+    "  %r = call i64 @mid_shared({ptr, i64} %t)\n"
+    "  ret i64 %r\n"
+    "}\n"
+    "define i64 @local_held(ptr %p) #6 {\n"
+    "  ret i64 1\n"
+    "}\n"
+    "define internal i64 @local_held.noalloc_unchecked(ptr %p, ptr %fn) #1 "
+      "!pony.noalloc.unchecked !3 {\n"
+    "  %r = call i64 @shared_helper(ptr %p)\n"
+    "  %t0 = insertvalue {ptr, i64} poison, ptr %p, 0\n"
+    "  %t1 = insertvalue {ptr, i64} %t0, i64 1, 1\n"
+    "  %m = call i64 @mid_shared({ptr, i64} %t1)\n"
+    "  %c = call i64 @clean_helper({ptr, i64} %t1)\n"
+    "  %ind = call i64 %fn(ptr %p)\n"
+    "  %s0 = add i64 %r, %m\n"
+    "  %s1 = add i64 %s0, %c\n"
+    "  %s2 = add i64 %s1, %ind\n"
+    "  ret i64 %s2\n"
+    "}\n"
+    "define i64 @held_uninlined(ptr %p) #11 {\n"
+    "  %v = load i64, ptr %p\n"
+    "  ret i64 %v\n"
+    "}\n"
+    "define internal i64 @held_uninlined.noalloc_unchecked(ptr %p) #1 "
+      "!pony.noalloc.unchecked !5 {\n"
+    "  ret i64 0\n"
+    "}\n"
+    "define i64 @pre_vt(ptr %p) #12 {\n"
+    "  %v = load i64, ptr %p\n"
+    "  ret i64 %v\n"
+    "}\n"
+    "define internal i64 @pre_vt.noalloc_version(ptr %p) #1 "
+      "!pony.noalloc.version !6 {\n"
+    "  %v = load i64, ptr %p\n"
+    "  ret i64 %v\n"
+    "}\n"
+    "define i64 @unv_vt(ptr %ctx, i64 %n) #5 {\n"
+    "  %c = icmp eq i64 %n, 0\n"
+    "  br i1 %c, label %base, label %rec\n"
+    "rec:\n"
+    "  %m = sub i64 %n, 1\n"
+    "  %rr = call i64 @unv_vt(ptr %ctx, i64 %m)\n"
+    "  ret i64 %rr\n"
+    "base:\n"
+    "  %p = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+    "  store i64 5, ptr %p\n"
+    "  %r = call i64 @imp_bare(ptr %p)\n"
+    "  ret i64 %r\n"
+    "}\n"
+    "define i64 @unv_vt_via_noalloc(ptr %ctx) #8 {\n"
+    "  %p = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+    "  store i64 6, ptr %p\n"
+    "  %t0 = insertvalue {ptr, i64} poison, ptr %p, 0\n"
+    "  %t1 = insertvalue {ptr, i64} %t0, i64 2, 1\n"
+    "  %r = call i64 @local_noalloc_mid({ptr, i64} %t1) \"pony.noalloc\"\n"
+    "  ret i64 %r\n"
+    "}\n"
+    "define i64 @unv_vt_clean({ptr, i64} %t) #9 {\n"
+    "  %r = call i64 @imp_noinline({ptr, i64} %t) \"pony.noalloc\"\n"
+    "  ret i64 %r\n"
+    "}\n"
+    "define i64 @hop_alloc_root(ptr %ctx) #0 {\n"
+    "  %p = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+    "  store i64 7, ptr %p\n"
+    "  %a = call i64 @imp_hop1(ptr %p) \"pony.noalloc\"\n"
+    "  %b = call i64 @held_uninlined(ptr %p)\n"
+    "  %c = call i64 @pre_vt(ptr %p)\n"
+    "  %s0 = add i64 %a, %b\n"
+    "  %s1 = add i64 %s0, %c\n"
+    "  ret i64 %s1\n"
+    "}\n"
+    "define i64 @alloc_root(ptr %ctx) #0 {\n"
+    "  %p = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+    "  store i64 3, ptr %p\n"
+    "  %t0 = insertvalue {ptr, i64} poison, ptr %p, 0\n"
+    "  %t1 = insertvalue {ptr, i64} %t0, i64 4, 1\n"
+    "  %a = call i64 @imp_noinline({ptr, i64} %t1) \"pony.noalloc\"\n"
+    "  %b = call i64 @shared_helper(ptr %p)\n"
+    "  %c = call i64 @addr_taken_helper(ptr %p)\n"
+    "  %d = call i64 @local_noalloc_mid({ptr, i64} %t1) \"pony.noalloc\"\n"
+    "  %s0 = add i64 %a, %b\n"
+    "  %s1 = add i64 %s0, %c\n"
+    "  %s2 = add i64 %s1, %d\n"
+    "  ret i64 %s2\n"
+    "}\n"
+    "define i64 @target_reach_root(ptr %ctx) #0 {\n"
+    "  %p = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+    "  store i64 3, ptr %p\n"
+    "  %t0 = insertvalue {ptr, i64} poison, ptr %p, 0\n"
+    "  %t1 = insertvalue {ptr, i64} %t0, i64 4, 1\n"
+    "  %e = call i64 @imp_noinline({ptr, i64} %t1) #10\n"
+    "  ret i64 %e\n"
+    "}\n"
+    "define i64 @no_alloc_root({ptr, i64} %t) #0 {\n"
+    "  %r = call i64 @clean_helper({ptr, i64} %t)\n"
+    "  ret i64 %r\n"
+    "}\n"
+    "attributes #0 = { \"pony.noalloc\" \"pony.generated\" }\n"
+    "attributes #1 = { \"pony.generated\" }\n"
+    "attributes #2 = { noinline \"pony.noalloc\" \"pony.generated\" }\n"
+    "attributes #3 = { noinline \"pony.generated\" }\n"
+    "attributes #4 = { noinline \"pony.checked_only\" \"pony.generated\" }\n"
+    "attributes #5 = { \"pony.virtual_target\"=\"unv_vt\" "
+      "\"pony.generated\" }\n"
+    "attributes #6 = { noinline noduplicate noipa \"pony.held_checked\"=\"a\" "
+      "\"pony.virtual_target\"=\"local_held\" \"pony.generated\" }\n"
+    "attributes #7 = { noinline noduplicate noipa \"pony.held_checked\"=\"di\" "
+      "\"pony.virtual_target\"=\"imp_held_decl\" \"pony.generated\" }\n"
+    "attributes #8 = { \"pony.virtual_target\"=\"unv_vt_via_noalloc\" "
+      "\"pony.generated\" }\n"
+    "attributes #9 = { \"pony.virtual_target\"=\"unv_vt_clean\" "
+      "\"pony.generated\" }\n"
+    "attributes #10 = { noinline \"pony.target_reach_noinline\" "
+      "\"pony.noalloc\" }\n"
+    "attributes #11 = { noinline noduplicate noipa \"pony.held_checked\"=\"\" "
+      "\"pony.virtual_target\"=\"held_uninlined\" \"pony.generated\" }\n"
+    "attributes #12 = { noinline \"pony.virtual_target\"=\"pre_vt\" "
+      "\"pony.generated\" }\n"
+    "!0 = !{ptr @imp_noinline}\n"
+    "!1 = !{ptr @imp_bare}\n"
+    "!2 = !{null}\n"
+    "!3 = !{ptr @local_held}\n"
+    "!4 = !{ptr @imp_hop1}\n"
+    "!5 = !{ptr @held_uninlined}\n"
+    "!6 = !{ptr @pre_vt}\n");
+  run<pony::ResolveCheckedCalls>();
+  EXPECT_FALSE(llvm::verifyModule(*module, &llvm::errs()));
+
+  auto has_alloc = [&](const char* name)
+  {
+    for(auto& inst : llvm::instructions(*module->getFunction(name)))
+      if(pony::RemoveNativeStoreChecksOfNewObjects::is_heap_allocation(&inst))
+        return true;
+    return false;
+  };
+
+  auto calls_named = [&](const char* caller, const char* callee)
+  {
+    llvm::Function* fn = module->getFunction(caller);
+    EXPECT_NE(nullptr, fn) << caller;
+    if(fn == nullptr)
+      return false;
+    for(auto& inst : llvm::instructions(*fn))
+      if(auto* cb = llvm::dyn_cast<llvm::CallBase>(&inst))
+        if(auto* c = cb->getCalledFunction())
+          if(c->getName() == callee)
+            return true;
+    return false;
+  };
+
+  auto* unv_ver = module->getFunction("unv_vt.noalloc_version");
+  ASSERT_NE(nullptr, unv_ver);
+  EXPECT_FALSE(has_alloc("unv_vt.noalloc_version"));
+  EXPECT_TRUE(calls_named("unv_vt.noalloc_version", "unv_vt.noalloc_version"));
+  EXPECT_TRUE(has_alloc("unv_vt"));
+
+  EXPECT_NE(nullptr, module->getFunction("unv_vt_via_noalloc.noalloc_version"));
+  EXPECT_FALSE(has_alloc("unv_vt_via_noalloc.noalloc_version"));
+  EXPECT_TRUE(has_alloc("unv_vt_via_noalloc"));
+  EXPECT_EQ(nullptr, module->getFunction("unv_vt_clean.noalloc_version"));
+
+  EXPECT_FALSE(has_alloc("alloc_root"));
+  EXPECT_TRUE(calls_named("alloc_root", "imp_noinline.copy"));
+  EXPECT_TRUE(calls_named("alloc_root", "shared_helper.noalloc_priv"));
+  EXPECT_TRUE(calls_named("shared_helper.noalloc_priv", "imp_bare.copy"));
+  EXPECT_TRUE(calls_named("shared_helper", "imp_bare"));
+  EXPECT_TRUE(calls_named("alloc_root", "addr_taken_helper.noalloc_priv"));
+  EXPECT_TRUE(calls_named("addr_taken_helper.noalloc_priv", "imp_bare.copy"));
+  EXPECT_TRUE(calls_named("addr_taken_helper", "imp_bare"));
+  EXPECT_TRUE(calls_named("local_noalloc_mid", "mid_shared.noalloc_priv"));
+  EXPECT_TRUE(calls_named("mid_shared.noalloc_priv", "imp_noinline.copy"));
+  EXPECT_TRUE(calls_named("mid_shared", "imp_noinline"));
+
+  // Multi-hop checked copy, lazy local held fallback, and pre-existing
+  // .noalloc_version all promote @hop_alloc_root without picking the
+  // specialized clone.
+  EXPECT_FALSE(has_alloc("hop_alloc_root"));
+  EXPECT_TRUE(calls_named("hop_alloc_root", "imp_hop1.copy"));
+  EXPECT_TRUE(calls_named("imp_hop1.copy", "imp_bare.copy"));
+  EXPECT_FALSE(calls_named("imp_hop1.copy", "imp_bare.copy.specialized.1"));
+  EXPECT_EQ(nullptr, module->getFunction("imp_bare.copy.specialized.1"));
+  auto* held_fb = module->getFunction("held_uninlined.noalloc_checked_copy");
+  ASSERT_NE(nullptr, held_fb);
+  EXPECT_FALSE(held_fb->hasFnAttribute(llvm::Attribute::NoIPA));
+  EXPECT_FALSE(held_fb->hasFnAttribute(PONY_ATTR_VIRTUAL_TARGET));
+  EXPECT_TRUE(
+    calls_named("hop_alloc_root", "held_uninlined.noalloc_checked_copy"));
+  EXPECT_TRUE(
+    module->getFunction("held_uninlined")->hasFnAttribute(
+      PONY_ATTR_HELD_NOIPA));
+  EXPECT_TRUE(calls_named("hop_alloc_root", "pre_vt.noalloc_version"));
+  EXPECT_EQ(nullptr, module->getFunction("pre_vt.noalloc_version.1"));
+  EXPECT_NE(nullptr,
+    module->getFunction("pre_vt.noalloc_version")->getMetadata(
+      PONY_MD_NOALLOC_VERSION));
+
+  EXPECT_TRUE(has_alloc("target_reach_root"));
+  EXPECT_TRUE(calls_named("target_reach_root", "imp_noinline"));
+  EXPECT_TRUE(kept("target_reach_root", "imp_noinline"));
+  for(auto& inst :
+    llvm::instructions(*module->getFunction("target_reach_root")))
+    if(auto* cb = llvm::dyn_cast<llvm::CallBase>(&inst))
+      EXPECT_FALSE(cb->hasFnAttr(PONY_ATTR_TARGET_REACH_NOINLINE));
+
+  EXPECT_EQ(nullptr, module->getFunction("clean_helper.noalloc_priv"));
+  EXPECT_TRUE(calls_named("clean_helper", "imp_noinline"));
+  EXPECT_TRUE(calls_named("no_alloc_root", "clean_helper"));
+
+  EXPECT_EQ(nullptr, module->getFunction("dead.copy"));
+  auto* noinline_copy = module->getFunction("imp_noinline.copy");
+  ASSERT_NE(nullptr, noinline_copy);
+  EXPECT_EQ(nullptr, noinline_copy->getMetadata(PONY_MD_NOALLOC_CHECKED_COPY));
+  EXPECT_FALSE(noinline_copy->hasFnAttribute(PONY_ATTR_CHECKED_ONLY));
+
+  auto* imp_decl = module->getFunction("imp_held_decl");
+  ASSERT_NE(nullptr, imp_decl);
+  EXPECT_FALSE(imp_decl->hasFnAttribute(PONY_ATTR_HELD_CHECKED));
+  EXPECT_FALSE(imp_decl->hasFnAttribute(PONY_ATTR_HELD_NOIPA));
+  EXPECT_FALSE(imp_decl->hasFnAttribute(llvm::Attribute::NoInline));
+  EXPECT_TRUE(imp_decl->hasFnAttribute(llvm::Attribute::NoDuplicate));
+  EXPECT_TRUE(imp_decl->hasFnAttribute(llvm::Attribute::NoIPA));
+
+  auto* local_held = module->getFunction("local_held");
+  ASSERT_NE(nullptr, local_held);
+  EXPECT_FALSE(local_held->hasFnAttribute(llvm::Attribute::NoInline));
+  EXPECT_FALSE(local_held->hasFnAttribute(llvm::Attribute::NoDuplicate));
+  EXPECT_TRUE(local_held->hasFnAttribute(llvm::Attribute::AlwaysInline));
+  EXPECT_TRUE(local_held->hasFnAttribute(llvm::Attribute::NoIPA));
+  EXPECT_FALSE(local_held->hasFnAttribute(PONY_ATTR_HELD_CHECKED));
+  EXPECT_TRUE(local_held->hasFnAttribute(PONY_ATTR_HELD_NOIPA));
+
+  // Minimal module with only an orphaned PONY_ATTR_TARGET_REACH_NOINLINE call
+  // (no copies, versions, or held targets) still strips the temporary marker.
+  parse(
+    "declare void @ext_noalloc()\n"
+    "define void @orphan_root() #0 {\n"
+    "  call void @ext_noalloc() #1\n"
+    "  ret void\n"
+    "}\n"
+    "attributes #0 = { \"pony.noalloc\" \"pony.generated\" }\n"
+    "attributes #1 = { noinline \"pony.target_reach_noinline\" "
+      "\"pony.noalloc\" }\n");
+  run<pony::ResolveCheckedCalls>();
+  EXPECT_FALSE(llvm::verifyModule(*module, &llvm::errs()));
+  EXPECT_TRUE(kept("orphan_root", "ext_noalloc"));
+  for(auto& inst : llvm::instructions(*module->getFunction("orphan_root")))
+    if(auto* cb = llvm::dyn_cast<llvm::CallBase>(&inst))
+      EXPECT_FALSE(cb->hasFnAttr(PONY_ATTR_TARGET_REACH_NOINLINE));
+}
+
+TEST_F(NoAllocIRTest, NoAllocCheckUncheckedFixpointAndOptimizeGcCallsNoIPA)
+{
+  // Part 1: OptimizeGcCalls must skip NoIPA on ordinary, transitive callee, or
+  // collecting copy, while still optimizing across clean available_externally
+  // ThinLTO imports.
+  parse(
+    "@pairs = private constant [8 x ptr] "
+      "[ptr @ord_noipa, ptr @col_ord_noipa, "
+      " ptr @ord_calls_noipa, ptr @col_calls_noipa, "
+      " ptr @ord_col_noipa, ptr @col_noipa, "
+      " ptr @ord_calls_avail, ptr @col_calls_avail], !pony.gc.pairs !0\n"
+    "@llvm.compiler.used = appending global [1 x ptr] [ptr @pairs], "
+      "section \"llvm.metadata\"\n"
+    "define void @ord_noipa(ptr %x) #0 { ret void }\n"
+    "define void @col_ord_noipa(ptr %x, ptr %frame) #1 { ret void }\n"
+    "define void @callee_noipa() #0 { ret void }\n"
+    "define void @ord_calls_noipa(ptr %x) #1 {\n"
+    "  call void @callee_noipa()\n"
+    "  ret void\n"
+    "}\n"
+    "define void @col_calls_noipa(ptr %x, ptr %frame) #1 { ret void }\n"
+    "define void @ord_col_noipa(ptr %x) #1 { ret void }\n"
+    "define void @col_noipa(ptr %x, ptr %frame) #0 { ret void }\n"
+    "define available_externally void @avail_clean() #1 { ret void }\n"
+    "define void @ord_calls_avail(ptr %x) #1 {\n"
+    "  call void @avail_clean()\n"
+    "  ret void\n"
+    "}\n"
+    "define void @col_calls_avail(ptr %x, ptr %frame) #1 { ret void }\n"
+    "define void @caller(ptr %x, ptr %frame) #1 {\n"
+    "  call void @col_ord_noipa(ptr %x, ptr %frame)\n"
+    "  call void @col_calls_noipa(ptr %x, ptr %frame)\n"
+    "  call void @col_noipa(ptr %x, ptr %frame)\n"
+    "  call void @col_calls_avail(ptr %x, ptr %frame)\n"
+    "  ret void\n"
+    "}\n"
+    "attributes #0 = { noipa \"pony.held_noipa\"=\"\" \"pony.generated\" }\n"
+    "attributes #1 = { \"pony.generated\" }\n"
+    "!0 = !{}\n");
+  run<pony::OptimizeGcCalls>(pony::OptimizeGcCalls(true));
+  EXPECT_FALSE(llvm::verifyModule(*module, &llvm::errs()));
+  auto caller_calls = [&](const char* callee)
+  {
+    for(auto& inst : llvm::instructions(*module->getFunction("caller")))
+      if(auto* cb = llvm::dyn_cast<llvm::CallBase>(&inst))
+        if(auto* c = cb->getCalledFunction())
+          if(c->getName() == callee)
+            return true;
+    return false;
+  };
+  EXPECT_TRUE(caller_calls("col_ord_noipa"));
+  EXPECT_TRUE(caller_calls("col_calls_noipa"));
+  EXPECT_TRUE(caller_calls("col_noipa"));
+  EXPECT_TRUE(caller_calls("ord_calls_avail"));
+
+  // Part 2: Monotonic 2-iteration fixpoint settlement of local held targets
+  // before .noalloc_version settlement, all keep/revert clauses, symbol
+  // attribute preservation on revert, and ignoring specialized clones.
+  parse(
+    "$c_t1 = comdat any\n"
+    "declare ptr @pony_alloc_small(ptr, i32)\n"
+    "@vtable = constant [10 x ptr] "
+      "[ptr @t_keep, ptr @t_keep_noipa, ptr @t_keep_rec, "
+      " ptr @t1, ptr @t_iter1, ptr @t_iter2, ptr @t_ver_dep, "
+      " ptr @t_both_clean, ptr @t_rec_only, ptr @t_ver]\n"
+    "@llvm.compiler.used = appending global [10 x ptr] "
+      "[ptr @u_keep, ptr @u_keep_noipa, ptr @u_keep_rec, "
+      " ptr @u1, ptr @u_iter1, ptr @u_iter2, ptr @v_dep, "
+      " ptr @u_both_clean, ptr @u_rec_only, ptr @v_fail], "
+      "section \"llvm.metadata\"\n"
+    "define void @t_keep(ptr %ctx) #0 { ret void }\n"
+    "define internal void @u_keep(ptr %ctx) #3 !pony.noalloc.unchecked !0 {\n"
+    "  %p = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+    "  ret void\n"
+    "}\n"
+    "define internal void @u_keep.specialized.1(ptr %ctx) #3 "
+      "!pony.noalloc.unchecked !0 {\n"
+    "  ret void\n"
+    "}\n"
+    "define void @t_keep_noipa(ptr %ctx) #4 { ret void }\n"
+    "define internal void @u_keep_noipa(ptr %ctx) #3 "
+      "!pony.noalloc.unchecked !1 {\n"
+    "  %p = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+    "  ret void\n"
+    "}\n"
+    "define void @t_keep_rec(ptr %fn, ptr %ctx) #6 { ret void }\n"
+    "define internal void @u_keep_rec(ptr %fn, ptr %ctx) #3 "
+      "!pony.noalloc.unchecked !5 {\n"
+    "  call void %fn() \"pony.recorded_call\"=\"n\"\n"
+    "  ret void\n"
+    "}\n"
+    "define dso_local hidden void @t1(ptr %fn, ptr %ctx) unnamed_addr "
+      "#1 comdat($c_t1) {\n"
+    "  %p = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+    "  ret void\n"
+    "}\n"
+    "define internal void @u1(ptr %fn, ptr %ctx) #3 "
+      "!pony.noalloc.unchecked !2 {\n"
+    "  %p = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+    "  call void %fn() \"pony.recorded_call\"=\"n\"\n"
+    "  ret void\n"
+    "}\n"
+    "define void @t_iter1(ptr %ctx) #8 {\n"
+    "  %p = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+    "  ret void\n"
+    "}\n"
+    "define internal void @u_iter1(ptr %ctx) #3 !pony.noalloc.unchecked !9 {\n"
+    "  ret void\n"
+    "}\n"
+    "define void @t_iter2(ptr %ctx) #2 { ret void }\n"
+    "define internal void @u_iter2(ptr %ctx) #3 !pony.noalloc.unchecked !3 {\n"
+    "  call void @t_iter1(ptr %ctx)\n"
+    "  ret void\n"
+    "}\n"
+    "define void @t_ver_dep(ptr %ctx) #5 {\n"
+    "  call void @t_iter1(ptr %ctx)\n"
+    "  ret void\n"
+    "}\n"
+    "define internal void @v_dep(ptr %ctx) #3 !pony.noalloc.version !4 {\n"
+    "  ret void\n"
+    "}\n"
+    "define void @t_both_clean(ptr %ctx) #9 { ret void }\n"
+    "define internal void @u_both_clean(ptr %ctx) #3 "
+      "!pony.noalloc.unchecked !10 {\n"
+    "  call void @clean_marker()\n"
+    "  ret void\n"
+    "}\n"
+    "define void @clean_marker() #3 { ret void }\n"
+    "define void @t_rec_only(ptr %fn, ptr %ctx) #10 {\n"
+    "  call void %fn() \"pony.recorded_call\"=\"n\"\n"
+    "  ret void\n"
+    "}\n"
+    "define internal void @u_rec_only(ptr %fn, ptr %ctx) #3 "
+      "!pony.noalloc.unchecked !11 {\n"
+    "  %p = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+    "  ret void\n"
+    "}\n"
+    "define void @t_ver(ptr %fn, ptr %ctx) #11 {\n"
+    "  %p = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+    "  ret void\n"
+    "}\n"
+    "define internal void @v_fail(ptr %fn, ptr %ctx) #3 "
+      "!pony.noalloc.version !12 {\n"
+    "  call void @t1(ptr %fn, ptr %ctx) \"pony.recorded_call\"=\"m\"\n"
+    "  ret void\n"
+    "}\n"
+    "define void @direct_user(ptr %fn, ptr %ctx) #3 {\n"
+    "  call void @t1(ptr %fn, ptr %ctx)\n"
+    "  ret void\n"
+    "}\n"
+    "define void @check_keep(ptr %fn, ptr %ctx) #7 {\n"
+    "  call void @t_keep(ptr %ctx) \"pony.recorded_call\"=\"k\"\n"
+    "  call void @t_keep_rec(ptr %fn, ptr %ctx) \"pony.recorded_call\"=\"k\"\n"
+    "  ret void\n"
+    "}\n"
+    "attributes #0 = { noipa \"pony.held_noipa\"=\"\" "
+      "\"pony.virtual_target\"=\"t_keep\" \"pony.generated\" }\n"
+    "attributes #1 = { noipa \"pony.held_noipa\"=\"\" "
+      "\"pony.virtual_target\"=\"t1\" \"pony.generated\" }\n"
+    "attributes #2 = { noipa \"pony.held_noipa\"=\"\" "
+      "\"pony.virtual_target\"=\"t_iter2\" \"pony.generated\" }\n"
+    "attributes #3 = { \"pony.generated\" }\n"
+    "attributes #4 = { noipa \"pony.held_noipa\"=\"noipa\" "
+      "\"pony.virtual_target\"=\"t_keep_noipa\" \"pony.generated\" }\n"
+    "attributes #5 = { noinline \"pony.virtual_target\"=\"t_ver_dep\" "
+      "\"pony.generated\" }\n"
+    "attributes #6 = { noipa \"pony.held_noipa\"=\"\" "
+      "\"pony.virtual_target\"=\"t_keep_rec\" \"pony.generated\" }\n"
+    "attributes #7 = { \"pony.noalloc\" \"pony.generated\" }\n"
+    "attributes #8 = { noipa \"pony.held_noipa\"=\"\" "
+      "\"pony.virtual_target\"=\"t_iter1\" \"pony.generated\" }\n"
+    "attributes #9 = { noipa \"pony.held_noipa\"=\"\" "
+      "\"pony.virtual_target\"=\"t_both_clean\" \"pony.generated\" }\n"
+    "attributes #10 = { noipa \"pony.held_noipa\"=\"\" "
+      "\"pony.virtual_target\"=\"t_rec_only\" \"pony.generated\" }\n"
+    "attributes #11 = { noinline \"pony.virtual_target\"=\"t_ver\" "
+      "\"pony.generated\" }\n"
+    "!pony.call.targets = !{!6, !7, !8}\n"
+    "!0 = !{ptr @t_keep}\n"
+    "!1 = !{ptr @t_keep_noipa}\n"
+    "!2 = !{ptr @t1}\n"
+    "!3 = !{ptr @t_iter2}\n"
+    "!4 = !{ptr @t_ver_dep}\n"
+    "!5 = !{ptr @t_keep_rec}\n"
+    "!6 = !{!\"k\", !\"t_keep\", !\"TKeep\", !\"t_keep_rec\", !\"TKeepRec\"}\n"
+    "!7 = !{!\"m\", !\"t1\", !\"T1\"}\n"
+    "!8 = !{!\"n\", !\"t_ver\", !\"TVer\"}\n"
+    "!9 = !{ptr @t_iter1}\n"
+    "!10 = !{ptr @t_both_clean}\n"
+    "!11 = !{ptr @t_rec_only}\n"
+    "!12 = !{ptr @t_ver}\n");
+  run<pony::NoAllocCheck>();
+  EXPECT_FALSE(llvm::verifyModule(*module, &llvm::errs()));
+  EXPECT_TRUE(errors.empty());
+  EXPECT_TRUE(pony::noalloc_errors().empty());
+
+  auto calls_in = [&](const char* caller, const char* callee)
+  {
+    llvm::Function* fn = module->getFunction(caller);
+    EXPECT_NE(nullptr, fn) << caller;
+    if(fn == nullptr)
+      return false;
+    for(auto& inst : llvm::instructions(*fn))
+      if(auto* cb = llvm::dyn_cast<llvm::CallBase>(&inst))
+        if(auto* c = cb->getCalledFunction())
+          if(c->getName() == callee)
+            return true;
+    return false;
+  };
+
+  auto has_alloc = [&](const char* name)
+  {
+    llvm::Function* fn = module->getFunction(name);
+    EXPECT_NE(nullptr, fn) << name;
+    if(fn == nullptr)
+      return false;
+    for(auto& inst : llvm::instructions(*fn))
+      if(pony::RemoveNativeStoreChecksOfNewObjects::is_heap_allocation(&inst))
+        return true;
+    return false;
+  };
+
+  auto* t_keep = module->getFunction("t_keep");
+  ASSERT_NE(nullptr, t_keep);
+  EXPECT_TRUE(t_keep->hasExternalLinkage());
+  EXPECT_TRUE(t_keep->hasFnAttribute(PONY_ATTR_VIRTUAL_TARGET));
+  EXPECT_FALSE(t_keep->hasFnAttribute(llvm::Attribute::NoIPA));
+  EXPECT_FALSE(t_keep->hasFnAttribute(PONY_ATTR_HELD_NOIPA));
+  EXPECT_EQ(nullptr, module->getFunction("u_keep"));
+  EXPECT_EQ(nullptr, module->getFunction("u_keep.specialized.1"));
+
+  auto* t_keep_noipa = module->getFunction("t_keep_noipa");
+  ASSERT_NE(nullptr, t_keep_noipa);
+  EXPECT_TRUE(t_keep_noipa->hasFnAttribute(llvm::Attribute::NoIPA));
+  EXPECT_FALSE(t_keep_noipa->hasFnAttribute(PONY_ATTR_HELD_NOIPA));
+
+  auto* t_keep_rec = module->getFunction("t_keep_rec");
+  ASSERT_NE(nullptr, t_keep_rec);
+  EXPECT_FALSE(t_keep_rec->hasFnAttribute(PONY_ATTR_HELD_NOIPA));
+  EXPECT_EQ(nullptr, module->getFunction("u_keep_rec"));
+
+  auto* t1 = module->getFunction("t1");
+  ASSERT_NE(nullptr, t1);
+  EXPECT_TRUE(t1->hasExternalLinkage());
+  EXPECT_TRUE(t1->hasHiddenVisibility());
+  EXPECT_TRUE(t1->isDSOLocal());
+  EXPECT_TRUE(t1->hasGlobalUnnamedAddr());
+  ASSERT_NE(nullptr, t1->getComdat());
+  EXPECT_EQ("c_t1", t1->getComdat()->getName());
+  EXPECT_TRUE(t1->hasFnAttribute(PONY_ATTR_VIRTUAL_TARGET));
+  EXPECT_EQ(t1,
+    module->getNamedGlobal("vtable")->getInitializer()->getOperand(3));
+  EXPECT_EQ(nullptr, module->getFunction("t1.checked"));
+  EXPECT_EQ(nullptr, module->getFunction("u1"));
+  bool t1_has_recorded = false;
+  for(auto& inst : llvm::instructions(*t1))
+    if(auto* cb = llvm::dyn_cast<llvm::CallBase>(&inst))
+      if(cb->hasFnAttr(PONY_ATTR_RECORDED_CALL))
+        t1_has_recorded = true;
+  EXPECT_TRUE(t1_has_recorded);
+  EXPECT_TRUE(calls_in("direct_user", "t1"));
+
+  // Iteration 1 reverted @t_iter1 to clean @u_iter1; iteration 2 then saw
+  // @u_iter2 was clean and reverted @t_iter2 (now calling @t_iter1); Phase 2
+  // then saw @t_ver_dep was clean and discarded @v_dep.
+  EXPECT_FALSE(has_alloc("t_iter1"));
+  EXPECT_TRUE(calls_in("t_iter2", "t_iter1"));
+  EXPECT_EQ(nullptr, module->getFunction("t_iter2.checked"));
+  EXPECT_EQ(nullptr, module->getFunction("u_iter2"));
+  EXPECT_EQ(nullptr, module->getFunction("t_ver_dep.direct"));
+  EXPECT_EQ(nullptr, module->getFunction("v_dep"));
+
+  // Clean-unchecked/clean-target and allocating-unchecked/recorded-call-target
+  // both reverted onto their unchecked snapshots.
+  EXPECT_TRUE(calls_in("t_both_clean", "clean_marker"));
+  EXPECT_TRUE(has_alloc("t_rec_only"));
+
+  EXPECT_EQ(nullptr, module->getFunction("v_fail"));
+  EXPECT_TRUE(has_alloc("t_ver"));
 }
 
 TEST_F(NoAllocLTOTest, ThinLTOSplitSummaryForcesImportsAndVirtualEdges)
@@ -7667,6 +8882,70 @@ TEST_F(NoAllocLTOTest, ThinLTOSplitSummaryForcesImportsAndVirtualEdges)
     "primitive CrossNoInline\n"
     "  fun \\noalloc, noinline\\ apply(n: U64): U64 => _inner(n)\n"
     "  fun \\noinline\\ _inner(n: U64): U64 => n + 20\n"
+    "  fun \\noalloc, noinline\\ @scalar_bare(n: U64): U64 => n + 30\n"
+    "\n"
+    "trait val CrossNoAllocTrait\n"
+    "  fun \\noalloc\\ get(n: U64): U64\n"
+    "\n"
+    "primitive CrossNoAllocImpl1 is CrossNoAllocTrait\n"
+    "  fun \\noalloc\\ get(n: U64): U64 => n + 101\n"
+    "primitive CrossNoAllocImpl2 is CrossNoAllocTrait\n"
+    "  fun \\noalloc\\ get(n: U64): U64 => n + 102\n"
+    "primitive CrossNoAllocImpl3 is CrossNoAllocTrait\n"
+    "  fun \\noalloc\\ get(n: U64): U64 => n + 103\n"
+    "primitive CrossNoAllocMergedBefore\n"
+    "  fun \\noalloc, noinline\\ peer(n: U64): U64 =>\n"
+    "    if (n and 1) == 0 then\n"
+    "      (n * 3) + 105\n"
+    "    else\n"
+    "      (n * 5) xor 17\n"
+    "    end\n"
+    "\n"
+    "primitive CrossNoAllocImpl4 is CrossNoAllocTrait\n"
+    "  fun \\noalloc\\ get(n: U64): U64 => n + 104\n"
+    "primitive CrossNoAllocImpl5 is CrossNoAllocTrait\n"
+    "  fun \\noalloc, noinline\\ get(n: U64): U64 =>\n"
+    "    if (n and 1) == 0 then\n"
+    "      (n * 3) + 105\n"
+    "    else\n"
+    "      (n * 5) xor 17\n"
+    "    end\n"
+    "\n"
+    "primitive CrossNoAllocMergedAfter\n"
+    "  fun \\noalloc, noinline\\ peer(n: U64): U64 =>\n"
+    "    if (n and 1) == 0 then\n"
+    "      (n * 3) + 105\n"
+    "    else\n"
+    "      (n * 5) xor 17\n"
+    "    end\n"
+    "\n"
+    "trait val CrossMixedTrait\n"
+    "  fun mix(n: U64): U64\n"
+    "\n"
+    "primitive CrossMixedNoAlloc is CrossMixedTrait\n"
+    "  fun \\noalloc\\ mix(n: U64): U64 => n + 201\n"
+    "primitive CrossMixedPlain1 is CrossMixedTrait\n"
+    "  fun mix(n: U64): U64 => CrossBox(n + 202).n\n"
+    "primitive CrossMixedPlain2 is CrossMixedTrait\n"
+    "  fun mix(n: U64): U64 => n + 203\n"
+    "primitive CrossMixedPlain3 is CrossMixedTrait\n"
+    "  fun mix(n: U64): U64 => n + 204\n"
+    "primitive CrossMixedPlain4 is CrossMixedTrait\n"
+    "  fun mix(n: U64): U64 => n + 205\n"
+    "\n"
+    "trait val CrossScalarBareTrait\n"
+    "  fun \\noalloc\\ @get(n: U64): U64\n"
+    "\n"
+    "primitive CrossScalarBare1 is CrossScalarBareTrait\n"
+    "  fun \\noalloc, noinline\\ @get(n: U64): U64 => n + 301\n"
+    "primitive CrossScalarBare2 is CrossScalarBareTrait\n"
+    "  fun \\noalloc, noinline\\ @get(n: U64): U64 => n + 302\n"
+    "primitive CrossScalarBare3 is CrossScalarBareTrait\n"
+    "  fun \\noalloc, noinline\\ @get(n: U64): U64 => n + 303\n"
+    "primitive CrossScalarBare4 is CrossScalarBareTrait\n"
+    "  fun \\noalloc, noinline\\ @get(n: U64): U64 => n + 304\n"
+    "primitive CrossScalarBare5 is CrossScalarBareTrait\n"
+    "  fun \\noalloc, noinline\\ @get(n: U64): U64 => n + 305\n"
     "\n"
     "interface NeedsFFIIface\n"
     "  fun ref m(): U64\n"
@@ -7682,13 +8961,30 @@ TEST_F(NoAllocLTOTest, ThinLTOSplitSummaryForcesImportsAndVirtualEdges)
     "use \"callees\"\n"
     "\n"
     "primitive Caller\n"
-    "  fun \\noalloc\\ run_all(op: CrossOp, n: U64): U64 =>\n"
+    "  fun \\noalloc\\ run_all(op: CrossOp, nt: CrossNoAllocTrait,\n"
+    "    mt: CrossMixedTrait, st: CrossScalarBareTrait, n: U64): U64\n"
+    "  =>\n"
     "    _run(op, n) + CrossWrapper.run_op(op, n) + CrossNoAlloc(n) +\n"
-    "      CrossNoInline(n)\n"
+    "      CrossNoInline(n) + CrossNoInline.scalar_bare(n) +\n"
+    "      _run_noalloc_trait(nt, n) + _run_mixed(mt, n) +\n"
+    "      _run_scalar_bare(st, n)\n"
     "\n"
     "  fun \\noinline\\ _run(op: CrossOp, n: U64): U64 =>\n"
     "    let a = op.run(n) + CrossTarget1.run(n)\n"
     "    op.run(a)\n"
+    "\n"
+    "  fun \\noinline\\ _run_noalloc_trait(\n"
+    "    nt: CrossNoAllocTrait, n: U64): U64\n"
+    "  =>\n"
+    "    nt.get(n)\n"
+    "\n"
+    "  fun \\noinline\\ _run_mixed(mt: CrossMixedTrait, n: U64): U64 =>\n"
+    "    mt.mix(n)\n"
+    "\n"
+    "  fun \\noinline\\ _run_scalar_bare(\n"
+    "    st: CrossScalarBareTrait, n: U64): U64\n"
+    "  =>\n"
+    "    st.get(n)\n"
     "\n"
     "  fun \\noalloc\\ reach_ffi(x: NeedsFFIIface ref): U64 =>\n"
     "    _reach_ffi(x)\n"
@@ -7706,9 +9002,29 @@ TEST_F(NoAllocLTOTest, ThinLTOSplitSummaryForcesImportsAndVirtualEdges)
     "      CrossTarget1; CrossTarget2; CrossTarget3\n"
     "      CrossTarget4; CrossTarget5\n"
     "    ]\n"
+    "    let nts: Array[CrossNoAllocTrait] = [\n"
+    "      CrossNoAllocImpl1; CrossNoAllocImpl2; CrossNoAllocImpl3\n"
+    "      CrossNoAllocImpl4; CrossNoAllocImpl5\n"
+    "    ]\n"
+    "    let mts: Array[CrossMixedTrait] = [\n"
+    "      CrossMixedNoAlloc; CrossMixedPlain1; CrossMixedPlain2\n"
+    "      CrossMixedPlain3; CrossMixedPlain4\n"
+    "    ]\n"
+    "    let sts: Array[CrossScalarBareTrait] = [\n"
+    "      CrossScalarBare1; CrossScalarBare2; CrossScalarBare3\n"
+    "      CrossScalarBare4; CrossScalarBare5\n"
+    "    ]\n"
     "    for op in ops.values() do\n"
-    "      Caller.run_all(op, 1)\n"
+    "      for nt in nts.values() do\n"
+    "        for mt in mts.values() do\n"
+    "          for st in sts.values() do\n"
+    "            Caller.run_all(op, nt, mt, st, 1)\n"
+    "          end\n"
+    "        end\n"
+    "      end\n"
     "    end\n"
+    "    CrossNoAllocMergedBefore.peer(1)\n"
+    "    CrossNoAllocMergedAfter.peer(1)\n"
     "    Caller.reach_ffi(NeedsFFIOk)";
 
   add_module("callees", callees);
@@ -7744,13 +9060,26 @@ TEST_F(NoAllocLTOTest, ThinLTOSplitSummaryForcesImportsAndVirtualEdges)
 
   bool checked_noalloc = false;
   bool checked_noinline = false;
+  bool checked_scalar_bare = false;
+  bool checked_scalar_bare_vt = false;
   bool checked_inner = false;
   bool checked_target = false;
+  bool checked_noalloc_target = false;
+  bool checked_noalloc_trait_edges = false;
+  bool checked_mixed_edges = false;
+  bool checked_scalar_bare_edges = false;
   bool checked_caller_edges = false;
   bool checked_same_mod_edges = false;
   bool checked_needs_ffi = false;
   llvm::GlobalValue::GUID target1_guid = 0;
   llvm::GlobalValue::GUID target2_guid = 0;
+  llvm::GlobalValue::GUID noalloc_impl1_guid = 0;
+  llvm::GlobalValue::GUID noalloc_merged_guid = 0;
+  llvm::GlobalValue::GUID scalar_bare1_guid = 0;
+  llvm::GlobalValue::GUID mixed_noalloc_guid = 0;
+  llvm::GlobalValue::GUID mixed_plain1_guid = 0;
+  bool checked_noalloc_merged = false;
+  unsigned multi_block_merged_defs = 0;
 
   // Collect target GUIDs across all bitcode files first because module order
   // is arbitrary.
@@ -7769,10 +9098,34 @@ TEST_F(NoAllocLTOTest, ThinLTOSplitSummaryForcesImportsAndVirtualEdges)
         target1_guid = fn.getGUID();
       else if(fn.getName().contains("CrossTarget2$box_run_"))
         target2_guid = fn.getGUID();
+      else if(fn.getName().contains("CrossNoAllocImpl1$box_get_"))
+        noalloc_impl1_guid = fn.getGUID();
+      else if(fn.getName().contains("CrossScalarBare1$get"))
+        scalar_bare1_guid = fn.getGUID();
+      else if(fn.getName().contains("CrossNoAllocMergedBefore$box_peer_") ||
+        fn.getName().contains("CrossNoAllocImpl5$box_get_") ||
+        fn.getName().contains("CrossNoAllocMergedAfter$box_peer_"))
+      {
+        if(fn.size() > 1)
+        {
+          multi_block_merged_defs++;
+          noalloc_merged_guid = fn.getGUID();
+        }
+      }
+      else if(fn.getName().contains("CrossMixedNoAlloc$box_mix_"))
+        mixed_noalloc_guid = fn.getGUID();
+      else if(fn.getName().contains("CrossMixedPlain1$box_mix_"))
+        mixed_plain1_guid = fn.getGUID();
     }
   }
   ASSERT_NE(0u, target1_guid);
   ASSERT_NE(0u, target2_guid);
+  ASSERT_NE(0u, noalloc_impl1_guid);
+  ASSERT_NE(0u, noalloc_merged_guid);
+  ASSERT_NE(0u, scalar_bare1_guid);
+  ASSERT_EQ(1u, multi_block_merged_defs);
+  ASSERT_NE(0u, mixed_noalloc_guid);
+  ASSERT_NE(0u, mixed_plain1_guid);
 
   for(size_t i = 0; i < guard.count; i++)
   {
@@ -7815,10 +9168,34 @@ TEST_F(NoAllocLTOTest, ThinLTOSplitSummaryForcesImportsAndVirtualEdges)
       return edges;
     };
 
+    for(llvm::GlobalVariable& gv : (*mod_or_err)->globals())
+      EXPECT_EQ(nullptr, gv.getMetadata(PONY_MD_NOALLOC_VIRTUAL_TARGETS));
+
+    if(llvm::NamedMDNode* lists =
+      (*mod_or_err)->getNamedMetadata(PONY_MD_CALL_TARGETS))
+    {
+      for(const llvm::MDNode* node : lists->operands())
+      {
+        for(unsigned k = 1; k < node->getNumOperands(); k += 2)
+        {
+          llvm::StringRef sym =
+            llvm::cast<llvm::MDString>(node->getOperand(k))->getString();
+          EXPECT_FALSE(sym.contains("CrossNoAllocImpl1")) << sym.str();
+          EXPECT_FALSE(sym.contains("CrossMixedNoAlloc")) << sym.str();
+        }
+      }
+    }
+
     for(llvm::Function& fn : **mod_or_err)
     {
       if(fn.isDeclaration())
         continue;
+
+      for(llvm::Instruction& inst : llvm::instructions(fn))
+      {
+        if(auto* cb = llvm::dyn_cast<llvm::CallBase>(&inst))
+          EXPECT_FALSE(cb->hasFnAttr(PONY_ATTR_NOALLOC_VIRTUAL_CALL));
+      }
 
       llvm::StringRef name = fn.getName();
 
@@ -7832,14 +9209,28 @@ TEST_F(NoAllocLTOTest, ThinLTOSplitSummaryForcesImportsAndVirtualEdges)
       else if(name.contains("CrossNoInline") && name.contains("_apply_"))
       {
         checked_noinline = true;
+        EXPECT_TRUE(summary_always_inline(fn)) << name.str();
+        EXPECT_TRUE(fn.hasFnAttribute(llvm::Attribute::NoInline))
+          << name.str();
+      }
+      else if(name.contains("CrossNoInline") && name.contains("scalar_bare"))
+      {
+        checked_scalar_bare = true;
         EXPECT_FALSE(summary_always_inline(fn)) << name.str();
         EXPECT_TRUE(fn.hasFnAttribute(llvm::Attribute::NoInline))
           << name.str();
       }
-      else if(name.contains("CrossNoInline") && name.contains("__inner_"))
+      else if(name.contains("CrossScalarBare1$get"))
+      {
+        checked_scalar_bare_vt = true;
+        EXPECT_FALSE(summary_always_inline(fn)) << name.str();
+        EXPECT_TRUE(fn.hasFnAttribute(llvm::Attribute::NoInline))
+          << name.str();
+      }
+      else if(name.contains("CrossNoInline$box__inner_"))
       {
         checked_inner = true;
-        EXPECT_FALSE(summary_always_inline(fn)) << name.str();
+        EXPECT_TRUE(summary_always_inline(fn)) << name.str();
       }
       else if(name.contains("CrossTarget1$box_run_"))
       {
@@ -7848,11 +9239,50 @@ TEST_F(NoAllocLTOTest, ThinLTOSplitSummaryForcesImportsAndVirtualEdges)
         EXPECT_FALSE(fn.hasFnAttribute(llvm::Attribute::AlwaysInline))
           << name.str();
       }
+      else if(name.contains("CrossNoAllocImpl1$box_get_"))
+      {
+        checked_noalloc_target = true;
+        EXPECT_TRUE(summary_always_inline(fn)) << name.str();
+        EXPECT_FALSE(fn.hasFnAttribute(PONY_ATTR_VIRTUAL_TARGET))
+          << name.str();
+      }
+      else if(fn.getGUID() == noalloc_merged_guid)
+      {
+        checked_noalloc_merged = true;
+        EXPECT_TRUE(summary_always_inline(fn)) << name.str();
+      }
       else if(name.contains("NeedsFFIPrim") && name.contains("_m_"))
       {
         checked_needs_ffi = true;
         EXPECT_TRUE(fn.hasFnAttribute(PONY_ATTR_NEEDS_FFI)) << name.str();
         EXPECT_FALSE(summary_always_inline(fn)) << name.str();
+      }
+      else if(name.contains("Caller$box__run_noalloc_trait_"))
+      {
+        checked_noalloc_trait_edges = true;
+        EXPECT_EQ(1u, count_edges(fn, noalloc_impl1_guid));
+        EXPECT_EQ(1u, count_edges(fn, noalloc_merged_guid));
+        bool has_noalloc_indirect = false;
+        for(llvm::Instruction& inst : llvm::instructions(fn))
+        {
+          if(auto* cb = llvm::dyn_cast<llvm::CallBase>(&inst))
+          {
+            if(cb->isIndirectCall() && cb->hasFnAttr(PONY_ATTR_NOALLOC))
+              has_noalloc_indirect = true;
+          }
+        }
+        EXPECT_TRUE(has_noalloc_indirect);
+      }
+      else if(name.contains("Caller$box__run_mixed_"))
+      {
+        checked_mixed_edges = true;
+        EXPECT_EQ(1u, count_edges(fn, mixed_noalloc_guid));
+        EXPECT_EQ(1u, count_edges(fn, mixed_plain1_guid));
+      }
+      else if(name.contains("Caller$box__run_scalar_bare_"))
+      {
+        checked_scalar_bare_edges = true;
+        EXPECT_EQ(0u, count_edges(fn, scalar_bare1_guid));
       }
       else if(name.contains("Caller$box__run_"))
       {
@@ -7870,8 +9300,15 @@ TEST_F(NoAllocLTOTest, ThinLTOSplitSummaryForcesImportsAndVirtualEdges)
 
   EXPECT_TRUE(checked_noalloc);
   EXPECT_TRUE(checked_noinline);
+  EXPECT_TRUE(checked_scalar_bare);
+  EXPECT_TRUE(checked_scalar_bare_vt);
   EXPECT_TRUE(checked_inner);
   EXPECT_TRUE(checked_target);
+  EXPECT_TRUE(checked_noalloc_target);
+  EXPECT_TRUE(checked_noalloc_merged);
+  EXPECT_TRUE(checked_noalloc_trait_edges);
+  EXPECT_TRUE(checked_mixed_edges);
+  EXPECT_TRUE(checked_scalar_bare_edges);
   EXPECT_TRUE(checked_caller_edges);
   EXPECT_TRUE(checked_same_mod_edges);
   EXPECT_TRUE(checked_needs_ffi);

@@ -61,6 +61,7 @@ typedef StringMap<GlobalVariable*> target_tables_t;
 struct NoAllocModule
 {
   target_tables_t tables;
+  target_tables_t noalloc_tables;
   // The table that keep_target_names in genopt.cc made.
   GlobalVariable* target_names = nullptr;
   function_set_t seen;
@@ -83,8 +84,10 @@ struct NoAllocModule
 // and returns the functions that need an import along with virtual-call edges
 // for module summaries. The check of a \noalloc\ method needs the body of every
 // function that the method can reach through direct calls or virtual calls
-// devirtualized during LTO. A function that it can run through a vtable gets
-// PONY_ATTR_VIRTUAL_TARGET, and its own module checks it.
+// devirtualized during LTO. A non-\noalloc\ function that it can run through a
+// vtable gets PONY_ATTR_VIRTUAL_TARGET, and its own module checks it; \noalloc\
+// virtual targets are imported through PONY_MD_NOALLOC_VIRTUAL_TARGETS without
+// adding PONY_ATTR_VIRTUAL_TARGET or PONY_MD_CALL_TARGETS entries.
 //
 // If nothing that such a call can run has anything to find even now, the call
 // gets PONY_ATTR_NOALLOC. Otherwise LTO can still remove the call or the
@@ -110,6 +113,10 @@ static NoAllocPrep prepare_noalloc_modules(compile_t* c)
     {
       if(MDNode* node = global.getMetadata(PONY_MD_VIRTUAL_TARGETS))
         state.tables[cast<MDString>(node->getOperand(0))->getString()] =
+          &global;
+
+      if(MDNode* node = global.getMetadata(PONY_MD_NOALLOC_VIRTUAL_TARGETS))
+        state.noalloc_tables[cast<MDString>(node->getOperand(0))->getString()] =
           &global;
 
       if(MDNode* node = global.getMetadata(PONY_MD_TARGET_NAMES))
@@ -153,9 +160,10 @@ static NoAllocPrep prepare_noalloc_modules(compile_t* c)
   // codegen gave the name, and what the vtables of its module have for it. That
   // can be an equal function that LLVM put there, or one that unboxes the
   // receiver and calls the first one.
-  auto targets_for = [&](GlobalVariable* table, unsigned i)
+  auto targets_for = [&](GlobalVariable* table, unsigned i,
+    const char* md_kind)
   {
-    MDNode* node = table->getMetadata(PONY_MD_VIRTUAL_TARGETS);
+    MDNode* node = table->getMetadata(md_kind);
     StringRef name = cast<MDString>(node->getOperand(i + 1))->getString();
     SmallSetVector<Function*, 2> targets;
 
@@ -169,6 +177,17 @@ static NoAllocPrep prepare_noalloc_modules(compile_t* c)
 
     pony_assert(!targets.empty());
     return targets;
+  };
+
+  auto is_scalar_only_noinline_noalloc = [](const Function* callee,
+    const Module* mod) -> bool
+  {
+    return (callee->getParent() != mod) &&
+      callee->hasFnAttribute(PONY_ATTR_NOALLOC) &&
+      callee->hasFnAttribute(Attribute::NoInline) &&
+      none_of(callee->args(), [](const Argument& a) {
+        return pony::type_contains_pointer(a.getType());
+      });
   };
 
   auto look_at = [&](Module* mod, NoAllocModule& state, Function* f)
@@ -190,16 +209,16 @@ static NoAllocPrep prepare_noalloc_modules(compile_t* c)
 
       if(callee != nullptr)
       {
-        bool unimported_noalloc = (callee->getParent() != mod) &&
-          callee->hasFnAttribute(PONY_ATTR_NOALLOC) &&
-          callee->hasFnAttribute(Attribute::NoInline);
+        bool scalar_only_noinline_noalloc =
+          is_scalar_only_noinline_noalloc(callee, mod);
 
-        // A \noalloc\ function is checked in its own module. Import it unless
-        // it is \noinline\ so ThinLTO can import its direct and virtual callees
-        // into this module and inline it when needed.
+        // Import cross-module generated callees, including \noinline\ \noalloc\
+        // ones with pointer-containing parameters so ThinLTO has their bodies
+        // for FunctionAttrs and HeapToStack.
         if((callee->getParent() != mod) &&
           callee->hasFnAttribute(PONY_ATTR_GENERATED) &&
-          !callee->hasFnAttribute(PONY_ATTR_NEEDS_FFI) && !unimported_noalloc)
+          !callee->hasFnAttribute(PONY_ATTR_NEEDS_FFI) &&
+          !scalar_only_noinline_noalloc)
           prep.imports.insert(callee);
 
         if(!callee->hasFnAttribute(PONY_ATTR_NEEDS_FFI) &&
@@ -212,7 +231,7 @@ static NoAllocPrep prepare_noalloc_modules(compile_t* c)
             suspects.insert(f);
         }
 
-        if(!unimported_noalloc)
+        if(!scalar_only_noinline_noalloc)
           state.add(callee);
         continue;
       }
@@ -221,11 +240,46 @@ static NoAllocPrep prepare_noalloc_modules(compile_t* c)
         !call->hasFnAttr(PONY_ATTR_VIRTUAL_CALL))
         suspects.insert(f);
 
-      // LTO can find out what this call runs and inline it here. Codegen builds
-      // no PONY_MD_VIRTUAL_TARGETS table for a PONY_ATTR_NOALLOC virtual call,
-      // so this branch adds no synthetic summary edges.
-      if(call->isIndirectCall() && call->hasFnAttr(PONY_ATTR_NOALLOC))
+      bool has_noalloc_virtual =
+        call->hasFnAttr(PONY_ATTR_NOALLOC_VIRTUAL_CALL);
+      bool has_virtual = call->hasFnAttr(PONY_ATTR_VIRTUAL_CALL);
+
+      if(has_noalloc_virtual || has_virtual)
       {
+        StringRef name = has_noalloc_virtual ?
+          call->getFnAttr(PONY_ATTR_NOALLOC_VIRTUAL_CALL).getValueAsString() :
+          call->getFnAttr(PONY_ATTR_VIRTUAL_CALL).getValueAsString();
+
+        if(GlobalVariable* noalloc_table =
+          modules[f->getParent()].noalloc_tables.lookup(name))
+        {
+          for(Use& use : noalloc_table->getInitializer()->operands())
+          {
+            for(Function* target : targets_for(noalloc_table,
+              use.getOperandNo(), PONY_MD_NOALLOC_VIRTUAL_TARGETS))
+            {
+              callers[target].insert(f);
+
+              if(is_scalar_only_noinline_noalloc(target, mod))
+                continue;
+
+              if((target->getParent() != mod) &&
+                target->hasFnAttribute(PONY_ATTR_GENERATED) &&
+                !target->hasFnAttribute(PONY_ATTR_NEEDS_FFI))
+              {
+                prep.imports.insert(target);
+                prep.virtual_edges[f].insert(target);
+              }
+
+              state.add(target);
+            }
+          }
+        }
+      }
+      else if(call->isIndirectCall() && call->hasFnAttr(PONY_ATTR_NOALLOC))
+      {
+        // Indirect PONY_ATTR_NOALLOC calls without a virtual-target table
+        // (such as genident/genreference).
         FunctionType* type = call->getFunctionType();
         auto& same_type = state.noalloc_callers[type];
 
@@ -245,7 +299,7 @@ static NoAllocPrep prepare_noalloc_modules(compile_t* c)
         same_type.insert(f);
       }
 
-      if(!call->hasFnAttr(PONY_ATTR_VIRTUAL_CALL))
+      if(!has_virtual)
         continue;
 
       GlobalVariable* table = modules[f->getParent()].tables.lookup(
@@ -255,7 +309,8 @@ static NoAllocPrep prepare_noalloc_modules(compile_t* c)
 
       for(Use& use : table->getInitializer()->operands())
       {
-        for(Function* target : targets_for(table, use.getOperandNo()))
+        for(Function* target : targets_for(table, use.getOperandNo(),
+          PONY_MD_VIRTUAL_TARGETS))
         {
           target->addFnAttr(PONY_ATTR_VIRTUAL_TARGET, target->getName());
           modules[target->getParent()].add(target);
@@ -264,25 +319,17 @@ static NoAllocPrep prepare_noalloc_modules(compile_t* c)
           // ThinLTO imports functions only through call edges in the module
           // summary, not through descriptor references. Compare against `mod`
           // rather than `f->getParent()` so another module importing `f`
-          // transitively imports `target` from `f->getParent()` too. Skip
-          // cross-module \noinline\ \noalloc\ targets, which cannot be inlined
-          // into `mod` and are checked in their own module.
-          bool unimported_noalloc = (target->getParent() != mod) &&
-            target->hasFnAttribute(PONY_ATTR_NOALLOC) &&
-            target->hasFnAttribute(Attribute::NoInline);
-
+          // transitively imports `target` from `f->getParent()` too.
           if((target->getParent() != mod) &&
             target->hasFnAttribute(PONY_ATTR_GENERATED) &&
-            !target->hasFnAttribute(PONY_ATTR_NEEDS_FFI) &&
-            !unimported_noalloc)
+            !target->hasFnAttribute(PONY_ATTR_NEEDS_FFI))
           {
             prep.imports.insert(target);
             prep.virtual_edges[f].insert(target);
           }
 
-          // LTO can inline this one here too.
-          if(!unimported_noalloc)
-            state.add(target);
+          // LTO can inline or inspect this one here too.
+          state.add(target);
         }
       }
     }
@@ -322,7 +369,8 @@ static NoAllocPrep prepare_noalloc_modules(compile_t* c)
   auto has_suspect = [&](GlobalVariable* table)
   {
     return any_of(table->getInitializer()->operands(), [&](Use& use) {
-      return any_of(targets_for(table, use.getOperandNo()),
+      return any_of(
+        targets_for(table, use.getOperandNo(), PONY_MD_VIRTUAL_TARGETS),
         [&](Function* target) { return suspects.contains(target); }); });
   };
 
@@ -347,6 +395,9 @@ static NoAllocPrep prepare_noalloc_modules(compile_t* c)
     if(entry.second.target_names != nullptr)
       tables.insert(entry.second.target_names);
 
+    for(auto& table : entry.second.noalloc_tables)
+      tables.insert(table.second);
+
     for(auto& table : entry.second.tables)
     {
       tables.insert(table.second);
@@ -357,7 +408,8 @@ static NoAllocPrep prepare_noalloc_modules(compile_t* c)
       {
         unsigned i = use.getOperandNo();
 
-        for(Function* target : targets_for(table.second, i))
+        for(Function* target : targets_for(table.second, i,
+          PONY_MD_VIRTUAL_TARGETS))
         {
           list.push_back(MDString::get(context, target->getName()));
           list.push_back(node->getOperand(i + 1));
@@ -365,6 +417,20 @@ static NoAllocPrep prepare_noalloc_modules(compile_t* c)
       }
 
       lists->addOperand(MDNode::get(context, list));
+    }
+
+    // mark_virtual_call always adds a PONY_MD_NOALLOC_VIRTUAL_TARGETS table in
+    // the same module before attaching PONY_ATTR_NOALLOC_VIRTUAL_CALL.
+    if(!entry.second.noalloc_tables.empty())
+    {
+      for(Function& f : *entry.first)
+      {
+        for(Instruction& inst : instructions(f))
+        {
+          if(auto* call = dyn_cast<CallBase>(&inst))
+            call->removeFnAttr(PONY_ATTR_NOALLOC_VIRTUAL_CALL);
+        }
+      }
     }
 
     removeFromUsedLists(*entry.first, [&](Constant* value) {

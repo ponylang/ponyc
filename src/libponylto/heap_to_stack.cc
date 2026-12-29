@@ -1893,32 +1893,15 @@ static bool runOnInstruction(IRBuilder<> &builder, Instruction *inst,
   return true;
 }
 
-PreservedAnalyses HeapToStack::run(LazyCallGraph::SCC &C,
-  CGSCCAnalysisManager &AM, LazyCallGraph &CG, CGSCCUpdateResult &UR)
+struct CGSCCUpdateContext
 {
-  auto &FAM =
-    AM.getResult<FunctionAnalysisManagerCGSCCProxy>(C, CG).getManager();
+  LazyCallGraph &CG;
+  CGSCCAnalysisManager &AM;
+  CGSCCUpdateResult &UR;
+};
 
-  bool changed = false;
-
-  SmallVector<Function*, 4> functions;
-  for(LazyCallGraph::Node &N : C)
-    functions.push_back(&N.getFunction());
-
-  for(Function *fp : functions)
-  {
-    if(fp->isDeclaration())
-      continue;
-
-    if(runOnFunction(*fp, FAM, CG, AM, UR))
-      changed = true;
-  }
-
-  return changed ? PreservedAnalyses::none() : PreservedAnalyses::all();
-}
-
-bool HeapToStack::runOnFunction(Function &f, FunctionAnalysisManager &FAM,
-  LazyCallGraph &CG, CGSCCAnalysisManager &AM, CGSCCUpdateResult &UR)
+static bool runHeapToStackOnFunctionImpl(Function &f,
+  FunctionAnalysisManager &FAM, CGSCCUpdateContext *cgscc)
 {
   bool changed = false;
   bool restart;
@@ -1944,14 +1927,17 @@ bool HeapToStack::runOnFunction(Function &f, FunctionAnalysisManager &FAM,
 
           FAM.invalidate(f, PreservedAnalyses::none());
 
-          auto *FN = CG.lookup(f);
-          if(FN)
+          if(cgscc != nullptr)
           {
-            auto *FC = CG.lookupSCC(*FN);
-            if(FC)
+            auto *FN = cgscc->CG.lookup(f);
+            if(FN)
             {
-              updateCGAndAnalysisManagerForCGSCCPass(
-                CG, *FC, *FN, AM, UR, FAM);
+              auto *FC = cgscc->CG.lookupSCC(*FN);
+              if(FC)
+              {
+                updateCGAndAnalysisManagerForCGSCCPass(
+                  cgscc->CG, *FC, *FN, cgscc->AM, cgscc->UR, FAM);
+              }
             }
           }
 
@@ -1967,6 +1953,39 @@ bool HeapToStack::runOnFunction(Function &f, FunctionAnalysisManager &FAM,
   } while(restart);
 
   return changed;
+}
+
+bool runHeapToStackOnFunction(Function &f, FunctionAnalysisManager &FAM)
+{
+  if(f.isDeclaration())
+    return false;
+
+  return runHeapToStackOnFunctionImpl(f, FAM, nullptr);
+}
+
+PreservedAnalyses HeapToStack::run(LazyCallGraph::SCC &C,
+  CGSCCAnalysisManager &AM, LazyCallGraph &CG, CGSCCUpdateResult &UR)
+{
+  auto &FAM =
+    AM.getResult<FunctionAnalysisManagerCGSCCProxy>(C, CG).getManager();
+
+  bool changed = false;
+  CGSCCUpdateContext cgscc{CG, AM, UR};
+
+  SmallVector<Function*, 4> functions;
+  for(LazyCallGraph::Node &N : C)
+    functions.push_back(&N.getFunction());
+
+  for(Function *fp : functions)
+  {
+    if(fp->isDeclaration())
+      continue;
+
+    if(runHeapToStackOnFunctionImpl(*fp, FAM, &cgscc))
+      changed = true;
+  }
+
+  return changed ? PreservedAnalyses::none() : PreservedAnalyses::all();
 }
 
 } // namespace pony
