@@ -72,8 +72,20 @@ deferred_reification_t* lookup_try_default(pass_opt_t* opt, ast_t* from,
 // first true one, then the default method if no guard is true. For a method
 // outside a method group, the list holds only that method. The method ASTs
 // stay valid after `fun` is freed. Free the list with astlist_free.
+//
+// `lookup_reachable_methods_ex` also reports via `*indeterminate` whether any
+// guard evaluated to indeterminate. When `stop_on_indeterminate` is true,
+// evaluation stops before the first indeterminate guard (omitting it and all
+// later declarations, including the default method); `indeterminate` must then
+// be non-NULL. When `stop_on_indeterminate` is false, indeterminate
+// specializations are included as non-excluded declarations and evaluation
+// continues.
 astlist_t* lookup_reachable_methods(pass_opt_t* opt,
   deferred_reification_t* fun, ast_t* typeargs);
+
+astlist_t* lookup_reachable_methods_ex(pass_opt_t* opt,
+  deferred_reification_t* fun, ast_t* typeargs, bool stop_on_indeterminate,
+  bool* indeterminate);
 
 // A type that a call runs a method on. If `view` isn't NULL, it's an arrow, and
 // the type is `type` as the left side of that arrow sees it. called_on_type
@@ -227,11 +239,11 @@ bool lookup_is_bare(ast_t* type, const char* name);
 bool lookup_mixes_kinds(ast_t* type, const char* name);
 
 // Whether `typeargs`, all the method type arguments of a call, meet the
-// constraints of `method`. Doesn't check that a type argument is concrete where
-// it has to be. True when `typeargs` is NULL. `receiver` is what `this` stands
-// for in a constraint: one member of a union or an intersection, or the type
-// parameter whose constraint has the method. `this_cap` is what lookup_this_cap
-// gives for the whole receiver.
+// constraints and constructability requirements of `method`. True when
+// `typeargs` is NULL. `receiver` is what `this` stands for in a constraint:
+// one member of a union or an intersection, or the type parameter whose
+// constraint has the method. `this_cap` is what lookup_this_cap gives for the
+// whole receiver.
 bool lookup_typeargs_fit(pass_opt_t* opt, ast_t* from, ast_t* receiver,
   token_id this_cap, deferred_reification_t* method, ast_t* typeargs);
 

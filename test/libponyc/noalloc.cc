@@ -1956,8 +1956,8 @@ TEST_F(NoAllocVirtualCallTest,
 TEST_F(NoAllocVirtualCallTest,
   NoAllocCallsIsectWithNoAllocMethodThatNeedsConcrete)
 {
-  // A's method needs a concrete type argument and doesn't get one. The object's
-  // own method is still a subtype of it, so it's noalloc.
+  // A's method requires a concrete type argument, so a non-concrete type
+  // argument (`Make val`) cannot use A to guarantee that the call is 'noalloc'.
   const char* src =
     "interface val Make\n"
     "  new val create()\n"
@@ -1978,7 +1978,205 @@ TEST_F(NoAllocVirtualCallTest,
     "actor Main\n"
     "  new create(env: Env) => None";
 
-  TEST_COMPILE(src);
+  DO(test_expected_error_with_frame(src, "expr",
+    "a 'noalloc' method cannot make a virtual call to a non-'noalloc' method",
+    "this method doesn't accept the type arguments of the call"));
+
+  // With a concrete type argument that satisfies Make, A's 'noalloc' method
+  // applies and the call is accepted.
+  TearDown();
+  SetUp();
+
+  const char* ok_src =
+    "interface val Make\n"
+    "  new val create()\n"
+    "\n"
+    "primitive ConcreteMake is Make\n"
+    "  new create() => None\n"
+    "\n"
+    "trait A\n"
+    "  fun \\noalloc\\ box f[T: Make val](): U32\n"
+    "  fun box one(): U32\n"
+    "\n"
+    "trait B\n"
+    "  fun box f[T: Any val](): (U32 | None)\n"
+    "  fun box two(): U32\n"
+    "\n"
+    "primitive Caller\n"
+    "  fun \\noalloc\\ run(x: (A box & B box)): None =>\n"
+    "    x.f[ConcreteMake]()\n"
+    "    None\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) => None";
+
+  TEST_COMPILE(ok_src);
+}
+
+TEST_F(NoAllocVirtualCallTest, NoAllocCallIndeterminateGuardPropagation)
+{
+  const char* primary =
+    "a 'noalloc' method cannot make a virtual call to a non-'noalloc' method";
+  const char* indet_frame =
+    "could not determine which specialization of this method runs";
+  const char* not_noalloc_frame =
+    "this method is not marked 'noalloc'";
+
+  const std::string header =
+    "primitive P1\n"
+    "class W[X]\n"
+    "interface LoopI\n"
+    "  fun f(): LoopI\n"
+    "class GrowBare[X]\n"
+    "  fun f(): GrowBare[W[X]] => GrowBare[W[X]]\n"
+    "trait tag OtherI\n"
+    "trait tag IndetNoAlloc\n"
+    "  fun \\noalloc\\ tag m[T: Any val]() iftype T <: LoopI val\n"
+    "  fun \\noalloc\\ tag m[T: Any val]()\n"
+    "trait tag GoodNoAlloc\n"
+    "  fun \\noalloc\\ tag m[T: Any val]()\n"
+    "trait tag BadNoAlloc\n"
+    "  fun tag m[T: Any val]()\n"
+    "trait tag FailBeforeIndet\n"
+    "  fun tag m[T: Any val, U: Any val]() iftype U <: OtherI val\n"
+    "  fun \\noalloc\\ tag m[T: Any val, U: Any val]() iftype T <: LoopI val\n"
+    "  fun tag m[T: Any val, U: Any val]()\n"
+    "trait tag CompoundGuards\n"
+    "  fun \\noalloc\\ tag and_false[T: Any val]()\n"
+    "    iftype T <: LoopI val and T <: P1 val\n"
+    "  fun \\noalloc\\ tag and_false[T: Any val]()\n"
+    "  fun \\noalloc\\ tag or_true[T: Any val]()\n"
+    "    iftype T <: LoopI val or T <: Any val\n"
+    "  fun \\noalloc\\ tag or_true[T: Any val]()\n"
+    "  fun \\noalloc\\ tag and_undecided[T: Any val, U: Any val]()\n"
+    "    iftype T <: LoopI val and U <: OtherI val\n"
+    "  fun \\noalloc\\ tag and_undecided[T: Any val, U: Any val]()\n";
+
+  // 1) A checked member whose specialization guard finishes as indeterminate
+  // cannot pass even when every declaration in the method group is 'noalloc'.
+  {
+    std::string src = header +
+      "primitive Caller\n"
+      "  fun \\noalloc\\ run(x: IndetNoAlloc) =>\n"
+      "    x.m[GrowBare[P1] val]()\n"
+      "actor Main\n"
+      "  new create(env: Env) => None";
+    DO(test_expected_error_with_frame(src.c_str(), "expr", primary,
+      indet_frame));
+  }
+
+  // 2) A passing sibling member in an intersection lets the enclosing
+  // 'noalloc' check finish as pass in either `&` order.
+  for(const char* recv : {"(IndetNoAlloc & GoodNoAlloc)",
+    "(GoodNoAlloc & IndetNoAlloc)"})
+  {
+    SCOPED_TRACE(recv);
+    TearDown();
+    SetUp();
+    std::string src = header +
+      "primitive Caller\n"
+      "  fun \\noalloc\\ run(x: " + recv + ") =>\n"
+      "    x.m[GrowBare[P1] val]()\n"
+      "actor Main\n"
+      "  new create(env: Env) => None";
+    TEST_COMPILE(src.c_str());
+  }
+
+  // 3) A reachable non-'noalloc' specialization preceding the indeterminate
+  // guard reports the concrete failure (not indeterminate).
+  {
+    TearDown();
+    SetUp();
+    std::string src = header +
+      "primitive Caller\n"
+      "  fun \\noalloc\\ run[U: Any val](x: FailBeforeIndet) =>\n"
+      "    x.m[GrowBare[P1] val, U]()\n"
+      "actor Main\n"
+      "  new create(env: Env) => None";
+    DO(test_expected_error_with_frame(src.c_str(), "expr", primary,
+      not_noalloc_frame));
+  }
+
+  // 4) Union 3-valued precedence: INDETERMINATE with OK reports indeterminate,
+  // while FAIL dominates INDETERMINATE in either union order.
+  for(const char* recv : {"(IndetNoAlloc | GoodNoAlloc)",
+    "(GoodNoAlloc | IndetNoAlloc)"})
+  {
+    SCOPED_TRACE(recv);
+    TearDown();
+    SetUp();
+    std::string src = header +
+      "primitive Caller\n"
+      "  fun \\noalloc\\ run(x: " + recv + ") =>\n"
+      "    x.m[GrowBare[P1] val]()\n"
+      "actor Main\n"
+      "  new create(env: Env) => None";
+    DO(test_expected_error_with_frame(src.c_str(), "expr", primary,
+      indet_frame));
+  }
+
+  for(const char* recv : {"(IndetNoAlloc | BadNoAlloc)",
+    "(BadNoAlloc | IndetNoAlloc)"})
+  {
+    SCOPED_TRACE(recv);
+    TearDown();
+    SetUp();
+    std::string src = header +
+      "primitive Caller\n"
+      "  fun \\noalloc\\ run(x: " + recv + ") =>\n"
+      "    x.m[GrowBare[P1] val]()\n"
+      "actor Main\n"
+      "  new create(env: Env) => None";
+    DO(test_expected_error_with_frame(src.c_str(), "expr", primary,
+      not_noalloc_frame));
+  }
+
+  // 5) Intersection 3-valued precedence: INDETERMINATE dominates FAIL in
+  // either `&` order when no member is OK.
+  for(const char* recv : {"(IndetNoAlloc & BadNoAlloc)",
+    "(BadNoAlloc & IndetNoAlloc)"})
+  {
+    SCOPED_TRACE(recv);
+    TearDown();
+    SetUp();
+    std::string src = header +
+      "primitive Caller\n"
+      "  fun \\noalloc\\ run(x: " + recv + ") =>\n"
+      "    x.m[GrowBare[P1] val]()\n"
+      "actor Main\n"
+      "  new create(env: Env) => None";
+    DO(test_expected_error_with_frame(src.c_str(), "expr", primary,
+      indet_frame));
+  }
+
+  // 6) Compound `and`/`or` guards: controlling outcomes (`false` for `and`,
+  // `true` for `or`) override indeterminate, while indeterminate dominates
+  // undecided.
+  {
+    TearDown();
+    SetUp();
+    std::string src = header +
+      "primitive Caller\n"
+      "  fun \\noalloc\\ run(x: CompoundGuards) =>\n"
+      "    x.and_false[GrowBare[P1] val]()\n"
+      "    x.or_true[GrowBare[P1] val]()\n"
+      "actor Main\n"
+      "  new create(env: Env) => None";
+    TEST_COMPILE(src.c_str());
+  }
+
+  {
+    TearDown();
+    SetUp();
+    std::string src = header +
+      "primitive Caller\n"
+      "  fun \\noalloc\\ run[U: Any val](x: CompoundGuards) =>\n"
+      "    x.and_undecided[GrowBare[P1] val, U]()\n"
+      "actor Main\n"
+      "  new create(env: Env) => None";
+    DO(test_expected_error_with_frame(src.c_str(), "expr", primary,
+      indet_frame));
+  }
 }
 
 // A program with the call `body` in a noalloc method that has the type

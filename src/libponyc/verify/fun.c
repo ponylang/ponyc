@@ -104,7 +104,9 @@ static bool verify_runtime_override_receiver(pass_opt_t* opt, ast_t* ast,
     return false;
   }
 
-  astlist_t* methods = lookup_reachable_methods(opt, method_def, typeargs);
+  bool indeterminate = false;
+  astlist_t* methods = lookup_reachable_methods_ex(opt, method_def, typeargs,
+    true, &indeterminate);
   deferred_reify_free(method_def);
   bool ok = true;
 
@@ -132,6 +134,14 @@ static bool verify_runtime_override_receiver(pass_opt_t* opt, ast_t* ast,
       *visited = astlist_push(*visited, method_ast);
       ok = verify_calls_runtime_override(opt, method_ast, visited);
     }
+  }
+
+  if(ok && indeterminate)
+  {
+    ast_error(opt->check.errors, ast,
+      "could not determine which specialization of '%s' runs in "
+      "runtime_override_defaults", name);
+    ok = false;
   }
 
   astlist_free(methods);
@@ -760,11 +770,17 @@ static bool is_call_to_method(pass_opt_t* opt, ast_t* ast, ast_t* method)
   if(method_def == NULL)
     return false;
 
-  astlist_t* methods = lookup_reachable_methods(opt, method_def, typeargs);
+  bool indeterminate = false;
+  astlist_t* methods = lookup_reachable_methods_ex(opt, method_def, typeargs,
+    true, &indeterminate);
   deferred_reify_free(method_def);
   bool only_method;
 
-  if(receiver_passes_own_typeparams(opt, receiver_type) &&
+  if(indeterminate)
+  {
+    only_method = false;
+  }
+  else if(receiver_passes_own_typeparams(opt, receiver_type) &&
     passes_own_typeparams(ast_childidx(method, 2), typeargs))
   {
     // The guards take the receiver's type arguments and the method's type
