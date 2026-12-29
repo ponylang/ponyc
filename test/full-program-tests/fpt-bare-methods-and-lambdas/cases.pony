@@ -389,7 +389,7 @@ class BM10Main
     let pair: @{((U32, (BM10T1 & BM10T2))): U32} =
       @{(p: (U32, BM10T2)): U32 => p._1}
     let boxed: @{((BM10Box ref | BM10Box box)): U32} =
-      @{(b: BM10Box box): U32 => b.n}
+      @{(b: (BM10Box box | BM10Box ref)): U32 => b.n}
     sink.print("equivalent: " + pair((3, BM10C)).string() + " " +
       boxed(BM10Box).string())
 
@@ -2693,3 +2693,55 @@ actor BM35Main
     let result: String = _result + ", " + isos.string() + " iso, " +
       vals.string() + " val, " + tags.string() + " tag"
     _runner.done(_slot, result == "50 ref, 50 iso, 50 val, 50 tag", result)
+
+class val BM36C
+  let n: U32 = 7
+
+// `BM36C box` and `(BM36C val | BM36C box)` are subtypes of each other, but not
+// statically equivalent. So these are two different types.
+type BM36Box is @{(BM36C box): U32}
+type BM36Union is @{((BM36C val | BM36C box)): U32}
+type BM36BoxResult is @{(): BM36C box}
+type BM36UnionResult is @{(): (BM36C val | BM36C box)}
+
+primitive BM36P
+  fun @boxed(x: BM36C box): U32 => x.n
+  fun @unioned(x: (BM36C val | BM36C box)): U32 => x.n + 1
+
+actor BM36Main
+  new create(runner: _Runner, idx: USize) =>
+    let box': BM36Box = @{(x: BM36C box): U32 => x.n}
+    let union: BM36Union = @{(x: (BM36C val | BM36C box)): U32 => x.n + 1}
+    let result: String = which((box', 1)) + ", " + which((union, 2)) + ", " +
+      which((union, "")) + ", " + which((BM36P~boxed(), 1)) + ", " +
+      which((BM36P~unioned(), 2)) + ", " +
+      by_result((@{(): BM36C box => BM36C}, 1)) + ", " +
+      by_result((@{(): (BM36C val | BM36C box) => BM36C}, 1)) + ", " +
+      generic[BM36C]((union, 1)) + ", " + generic[BM36C]((box', 1))
+    runner.done(idx,
+      result == ("box 7, union 8, other 8, box 7, union 8, box, union, " +
+        "generic 8, box 7"), result)
+
+  fun by_result(x: ((BM36BoxResult, U8) | (BM36UnionResult, U8))): String =>
+    match \exhaustive\ x
+    | (let _: BM36BoxResult, _) => "box"
+    | (let _: BM36UnionResult, _) => "union"
+    end
+
+  fun generic[A: BM36C #read](x: ((BM36Box, U8) | (BM36Union, U8))): String =>
+    match x
+    | (let f: @{((A | BM36C box)): U32}, _) => "generic " + f(BM36C).string()
+    | (let f: BM36Box, _) => "box " + f(BM36C).string()
+    else
+      "neither"
+    end
+
+  fun which(
+    x: ((BM36Box, U8) | (BM36Union, U8) | (BM36Union, String)))
+    : String
+  =>
+    match \exhaustive\ x
+    | (let f: BM36Box, _) => "box " + f(BM36C).string()
+    | (let f: BM36Union, let n: U8) => "union " + f(BM36C).string()
+    | (let f: BM36Union, _) => "other " + f(BM36C).string()
+    end

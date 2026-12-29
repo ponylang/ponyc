@@ -25,6 +25,7 @@
 #include "../pkg/buildflagset.h"
 #include "../plugin/plugin.h"
 #include "../type/reify.h"
+#include "../type/cap.h"
 #include "../type/typealias.h"
 #include "../type/typeparam.h"
 #include "../../libponyrt/mem/pool.h"
@@ -594,7 +595,11 @@ static void fold_declared_type(ast_t* type, ast_t* typed, pass_opt_t* options)
 // `ast` as types of values. A union with a redundant member can be stored
 // differently from the type that it is equal to. A call of one method can run
 // another one whose types are equal, so both have to store their values the
-// same way.
+// same way. The signatures of a bare type and a bare lambda stay as they are,
+// because folding would make two types look the same that aren't, such as
+// `@{(C box)}` and `@{((C val | C box))}`. They don't need it: only statically
+// equivalent signatures fit each other, and type_use_storage gives those types
+// one form.
 static void fold_declared_types(ast_t* ast, pass_opt_t* options)
 {
   switch(ast_id(ast))
@@ -616,7 +621,8 @@ static void fold_declared_types(ast_t* ast, pass_opt_t* options)
     case TK_ACTOR:
     case TK_TRAIT:
     case TK_INTERFACE:
-      fold_declared_types(ast_childidx(ast, 4), options);
+      if(!is_bare_def(ast))
+        fold_declared_types(ast_childidx(ast, 4), options);
       break;
 
     case TK_NEW:

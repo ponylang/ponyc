@@ -60,15 +60,12 @@
 #define L2 "@{(y: U32): U32 => y}"
 #define L3 "@{(z: U32): U32 => z}"
 
-// Two bare lambdas that both fit FIT_TYPE. A T1 box and a BX fit each other,
-// but they aren't statically equivalent, so branches with these two lambdas
-// don't combine on their own. A program that uses them starts with FIT_TYPES.
-#define FIT_TYPES \
-  "trait val T1\n" \
-  "type BX is (T1 val | T1 box)\n"
-#define FIT_TYPE "@{(T1 box): U32}"
-#define F1 "@{(x: T1 box): U32 => 0}"
-#define F2 "@{(x: BX): U32 => 0}"
+// FIT_VALUE is an iftype whose branches have different bare lambda types. Both
+// fit FIT_TYPE, because T is a U32 in the then branch, but they don't combine
+// on their own. A program that uses them has a type parameter `T: Any val`.
+#define FIT_TYPE "@{(T): U32}"
+#define FIT_VALUE \
+  "(iftype T <: U32 then @{(x: U32): U32 => x} else @{(x: T): U32 => 0} end)"
 
 #define MAIN_CALLS_F \
   "actor Main\n" \
@@ -1311,55 +1308,53 @@ TEST_F(UnionMemberTest, BareLambdaBranchesWithDifferentSignaturesOfEachForm)
 
 TEST_F(UnionMemberTest, BareLambdaBranchesThatFitDeclaredType)
 {
-  // A T2 box and a BX fit each other, but they aren't statically equivalent. So
-  // the branches don't combine on their own.
   const char* src =
-    "trait val T1\n"
-    "trait val T2 is T1\n"
-    "type BX is (T2 val | T2 box)\n"
-    "class val C is T2\n"
     "primitive P\n"
-    "  fun f(c: Bool): U32 =>\n"
-    "    let g: @{(T2 box): U32} =\n"
-    "      if c then @{(x: T2 box): U32 => 0} "
-    "else @{(x: BX): U32 => 0} end\n"
-    "    g(C)\n"
-    MAIN_CALLS_F;
+    "  fun f[T: Any val](k: T): U32 =>\n"
+    "    let g: " FIT_TYPE " = " FIT_VALUE "\n"
+    "    g(k)\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    P.f[U32](1)\n"
+    "    P.f[U8](1)\n";
 
   TEST_COMPILE(src);
 }
 
 
-TEST_F(UnionMemberTest, BareLambdaBranchesThatFitDeclaredResultType)
+TEST_F(UnionMemberTest, BareLambdaBranchesThatFitEachOtherButNotTheSameType)
 {
-  const char* src =
-    "trait val T1\n"
-    "trait val T2 is T1\n"
-    "type BX is (T2 val | T2 box)\n"
-    "primitive P\n"
-    "  fun f(c: Bool): @{(T2 box): U32} =>\n"
-    "    if c then @{(x: T2 box): U32 => 0} "
-    "else @{(x: BX): U32 => 0} end\n"
-    MAIN_CALLS_F;
+  // A T1 box and a (T1 val | T1 box) are subtypes of each other, but they don't
+  // admit the same capabilities. So only one branch fits the declared type.
+  for(const char* type : {"T1 box", "(T1 val | T1 box)"})
+  {
+    for(const char* value : {
+      "if c then p else q end",
+      "match c | true => p else q end",
+      "while c do p else q end",
+      "while c do if c then break q end; p else p end",
+      "repeat if c then break q end; p until true end",
+      "try if c then error end; p else q end"})
+    {
+      std::string src = std::string(
+        "trait val T1\n"
+        "primitive P\n"
+        "  fun f(c: Bool, p: @{(T1 box): U32},\n"
+        "    q: @{((T1 val | T1 box)): U32})\n"
+        "  =>\n"
+        "    let g: @{(") + type + "): U32} =\n"
+        "      " + value + "\n"
+        MAIN;
+      std::string expected = std::string("the branches don't all fit @{(") +
+        type + "): U32} val, the type that the expression's value goes to";
 
-  TEST_COMPILE(src);
-}
-
-
-TEST_F(UnionMemberTest, BareLambdaBranchesThatFitParameterType)
-{
-  const char* src =
-    "trait val T1\n"
-    "trait val T2 is T1\n"
-    "type BX is (T2 val | T2 box)\n"
-    "primitive P\n"
-    "  fun g(h: @{(T2 box): U32}) => None\n"
-    "  fun f(c: Bool) =>\n"
-    "    g(if c then @{(x: T2 box): U32 => 0} "
-    "else @{(x: BX): U32 => 0} end)\n"
-    MAIN_CALLS_F;
-
-  TEST_COMPILE(src);
+      SCOPED_TRACE(src);
+      TearDown();
+      SetUp();
+      TEST_ERRORS_1(src.c_str(), BARE_LAMBDAS_DIFFER);
+      EXPECT_TRUE(has_info(expected.c_str()));
+    }
+  }
 }
 
 
@@ -1419,36 +1414,34 @@ TEST_F(UnionMemberTest, BareLambdaTypeBranchesThatWouldNeedConversion)
 }
 
 
-// Each of these values doesn't go to the FIT_TYPE that the enclosing
+// Each of these FIT_VALUEs doesn't go to the FIT_TYPE that the enclosing
 // expression's value goes to. So it has no expected type, although each branch
 // fits FIT_TYPE.
 #define NO_EXPECTED_TYPE_TEST(name, expr) \
   TEST_F(UnionMemberTest, BareLambdaBranchesDontTakeTheTypeAround##name) \
   { \
     const char* src = \
-      FIT_TYPES \
       "primitive P\n" \
-      "  fun f(c: Bool, d: Bool, p: " FIT_TYPE ", k: T1 val) =>\n" \
+      "  fun f[T: Any val](c: Bool, p: " FIT_TYPE ", k: T) =>\n" \
       "    let g: " FIT_TYPE " = " expr "\n" \
       MAIN; \
     TEST_ERRORS_1(src, BARE_LAMBDAS_DIFFER); \
   }
 
-NO_EXPECTED_TYPE_TEST(ACall, "(if c then " F1 " else " F2 " end)(k)")
+NO_EXPECTED_TYPE_TEST(ACall, FIT_VALUE "(k)")
 
 NO_EXPECTED_TYPE_TEST(ACallOnAnEnclosingExpression,
-  "(if c then (if d then " F1 " else " F2 " end) else " F1 " end)(k)")
+  "(if c then " FIT_VALUE " else p end)(k)")
 
 TEST_F(UnionMemberTest,
   BareLambdaBranchesDontTakeTheTypeAroundACallOnALoopItBreaksFrom)
 {
   // The loop's type is the one of p, so the call has an error of its own.
   const char* src =
-    FIT_TYPES
     "primitive P\n"
-    "  fun f(c: Bool, d: Bool, p: " FIT_TYPE ", k: T1 val) =>\n"
+    "  fun f[T: Any val](c: Bool, p: " FIT_TYPE ", k: T) =>\n"
     "    let g: " FIT_TYPE " =\n"
-    "      (while c do break (if d then " F1 " else " F2 " end)\n"
+    "      (while c do break " FIT_VALUE "\n"
     "        else p end)(k)\n"
     MAIN;
 
@@ -1457,24 +1450,22 @@ TEST_F(UnionMemberTest,
 }
 
 NO_EXPECTED_TYPE_TEST(AMatchItIsTheOperandOf,
-  "match (if c then " F1 " else " F2 " end) | let q: " FIT_TYPE " => q "
-  "else p end")
+  "match " FIT_VALUE " | let q: " FIT_TYPE " => q else p end")
 
 NO_EXPECTED_TYPE_TEST(AMatchItIsAPatternOf,
-  "match k | (if c then " F1 " else " F2 " end) => p else p end")
+  "match k | " FIT_VALUE " => p else p end")
 
 NO_EXPECTED_TYPE_TEST(AnIfItIsTheConditionOf,
-  "if (if c then " F1 " else " F2 " end) then p else p end")
+  "if " FIT_VALUE " then p else p end")
 
 NO_EXPECTED_TYPE_TEST(AWhileItIsTheConditionOf,
-  "while (if c then " F1 " else " F2 " end) do p else p end")
+  "while " FIT_VALUE " do p else p end")
 
 NO_EXPECTED_TYPE_TEST(ARepeatItIsTheConditionOf,
-  "repeat p until (if c then " F1 " else " F2 " end) end")
+  "repeat p until " FIT_VALUE " end")
 
 NO_EXPECTED_TYPE_TEST(AMatchItIsAGuardOf,
-  "match k | let q: T1 val if (if c then " F1 " else " F2 " end) "
-  "=> p else p end")
+  "match k | let q: T if " FIT_VALUE " => p else p end")
 
 
 TEST_F(UnionMemberTest, BreakValueThatFailsToCombineIsOneError)
@@ -1502,8 +1493,10 @@ TEST_F(UnionMemberTest, BareLambdaBranchesWithPrivateMethodThatDontFit)
     "@{_m(y: U32): U32 => y} end\n"
     MAIN;
 
-  TEST_ERROR_WITH_INFOS(src, "bare lambdas with a private method",
-    EXPECTED_TYPE_INFO("@{(U32): U32} val"), NULL);
+  TEST_ERRORS_1(src, "bare lambdas with a private method");
+
+  // No bare lambda type fits them, so the declared type isn't the reason.
+  DO(check_no_frame_contains(0, "don't all fit"));
 }
 
 
@@ -1563,9 +1556,7 @@ TEST_F(UnionMemberTest, BareLambdaBranchesDifferMessageListsTheTypes)
 }
 
 
-// The context of each of these values expects a FIT_TYPE.
-#define FIT_VALUE "(if c then " F1 " else " F2 " end)"
-
+// The context of each FIT_VALUE expects a FIT_TYPE.
 TEST_F(UnionMemberTest, BareLambdaBranchesThatFitTheExpectedTypeOfEachContext)
 {
   const char* bodies[] = {
@@ -1590,9 +1581,8 @@ TEST_F(UnionMemberTest, BareLambdaBranchesThatFitTheExpectedTypeOfEachContext)
     SCOPED_TRACE(bodies[i]);
     char src[2048];
     snprintf(src, sizeof(src),
-      FIT_TYPES
-      "class D\n"
-      "  var _g: " FIT_TYPE " = " F1 "\n"
+      "class D[T: Any val]\n"
+      "  var _g: " FIT_TYPE " = @{(x: T): U32 => 1}\n"
       "  fun ref take(h: " FIT_TYPE ") => None\n"
       "  fun ref result(c: Bool): " FIT_TYPE " => " FIT_VALUE "\n"
       "  fun ref early(c: Bool): " FIT_TYPE " =>\n"
@@ -1600,15 +1590,15 @@ TEST_F(UnionMemberTest, BareLambdaBranchesThatFitTheExpectedTypeOfEachContext)
       "    _g\n"
       "  fun ref loop(c: Bool): " FIT_TYPE " =>\n"
       "    while c do break " FIT_VALUE " else _g end\n"
-      "  fun ref default(\n"
-      "    h: " FIT_TYPE " = ifdef linux then " F1 " else " F2 " end)\n"
-      "  =>\n"
+      "  fun ref default(h: " FIT_TYPE " =\n"
+      "    " FIT_VALUE ") =>\n"
       "    None\n"
       "  fun ref f(c: Bool) =>\n"
       "    %s\n"
       "actor Main\n"
       "  new create(env: Env) =>\n"
-      "    D.f(true)\n",
+      "    D[U32].f(true)\n"
+      "    D[U8].f(true)\n",
       bodies[i]);
 
     TEST_COMPILE(src);

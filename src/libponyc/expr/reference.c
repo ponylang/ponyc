@@ -1661,9 +1661,11 @@ static bool has_methods_of(addressof_check_t* c, ast_t* member, ast_t* type)
 
 typedef bool (*signature_type_check_t)(ast_t* a, ast_t* b, pass_opt_t* opt);
 
+// same_type and can_be_same_type have the rule of bare_methods_match in
+// type/subtype.c.
 static bool same_type(ast_t* a, ast_t* b, pass_opt_t* opt)
 {
-  return is_eqtype(a, b, NULL, opt);
+  return is_eqtype_exact(a, b, NULL, opt);
 }
 
 // False only if `a` and `b` are different types for all type arguments. If one
@@ -1672,8 +1674,7 @@ static bool can_be_same_type(ast_t* a, ast_t* b, pass_opt_t* opt)
 {
   bool stopped = false;
   return type_mentions_typeparam(a) || type_mentions_typeparam(b) ||
-    (!subtype_never_related(a, b, is_subtype_noting_guard, &stopped, opt) &&
-    !subtype_never_related(b, a, is_subtype_noting_guard, &stopped, opt));
+    is_eqtype_exact_noting_guard(a, b, &stopped, opt) || stopped;
 }
 
 // Whether the result types and the types of each parameter of `def`, a method,

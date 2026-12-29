@@ -31,3 +31,9 @@ EXPORT_SYMBOL void* addressof_signature_bare(void* fn)
 {
   return ((void* (*)(void))fn)();
 }
+
+EXPORT_SYMBOL uint64_t addressof_signature_word(uint64_t (*fn)(uint64_t),
+  uint64_t n)
+{
+  return fn(n);
+}

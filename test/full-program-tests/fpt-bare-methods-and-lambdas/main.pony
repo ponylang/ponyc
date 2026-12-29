@@ -56,7 +56,7 @@ actor _Runner
     _idx = _idx + 1
     if not _launch() then
       _finished = true
-      let expected: USize = 35
+      let expected: USize = 36
       if _idx != expected then
         _failed = true
         _log(
@@ -175,6 +175,9 @@ actor _Runner
     | 34 =>
       _start("match-takes-object-beside-bare-lambda-after-collection")
       BM35Main(this, _idx)
+    | 35 =>
+      _start("match-tells-box-from-union-with-val-in-bare-lambda")
+      BM36Main(this, _idx)
     else
       return false
     end

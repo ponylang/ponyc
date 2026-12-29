@@ -699,8 +699,8 @@ static ast_t* bare_method(pass_opt_t* opt, ast_t* from, ast_t* type)
 // statically equivalent parameter types and result types. A bare lambda is
 // called through a C function pointer, so its type stands for exactly one
 // signature. Statically equivalent types have one representation. That isn't
-// guaranteed for two types that only fit each other, such as `C box` and an
-// alias of `(C val | C box)`.
+// guaranteed for two types that only fit each other, such as `C box` and
+// `(C val | C box)`.
 static bool same_bare_signature(pass_opt_t* opt, ast_t* a, ast_t* b)
 {
   AST_GET_CHILDREN(a, a_cap, a_id, a_typeparams, a_params, a_result);
@@ -816,19 +816,18 @@ static bare_branches_t combine_same_signature(pass_opt_t* opt, ast_t* control,
 }
 
 // The type in `types`, a union of types to choose from (see is_one_of_types),
-// that all of the branches `branches` of `control` fit. NULL if they fit none,
-// or if they fit two that aren't equivalent. Sets `*fits` to whether they fit
-// any.
-static ast_t* only_fit(pass_opt_t* opt, ast_t* control, ast_t* branches,
-  ast_t* types, bool* fits)
+// that all of the branches of `control` fit. NULL if they fit none, or if they
+// fit two that aren't equivalent. It's always NULL if `control` isn't an iftype
+// (see combine_as_expected_type). Sets `*fits` to whether they fit any.
+static ast_t* only_fit(pass_opt_t* opt, ast_t* control, ast_t* types,
+  bool* fits)
 {
   ast_t* result = NULL;
   *fits = false;
 
   for(ast_t* t = ast_child(types); t != NULL; t = ast_sibling(t))
   {
-    if(!is_subtype(branches, t, NULL, opt) &&
-      !iftype_fits(opt, control, t, CONTROL_FIT_NORMAL, NULL))
+    if(!iftype_fits(opt, control, t, CONTROL_FIT_NORMAL, NULL))
       continue;
 
     *fits = true;
@@ -842,13 +841,13 @@ static ast_t* only_fit(pass_opt_t* opt, ast_t* control, ast_t* branches,
   return result;
 }
 
-// Whether the branches of `control`, whose types are the members of
-// `branches`, all fit the type that the context of `control` expects. If they
-// do, sets the type of `control` to that type. If the context expects a type
-// and the result is false, `expected_name` is that type's printed form, and
-// `why_not` is a format for it that says why the branches don't get that type.
+// Whether the branches of `control`, which have different signatures, all fit
+// the type that the context of `control` expects. If they do, sets the type of
+// `control` to that type. If the context expects a type and the result is
+// false, `expected_name` is that type's printed form, and `why_not` is a format
+// for it that says why the branches don't get that type.
 static bool combine_as_expected_type(pass_opt_t* opt, ast_t* control,
-  ast_t* branches, const char** expected_name, const char** why_not)
+  const char** expected_name, const char** why_not)
 {
   *expected_name = NULL;
   *why_not = "the branches don't all fit %s, the type that the expression's "
@@ -867,7 +866,7 @@ static bool combine_as_expected_type(pass_opt_t* opt, ast_t* control,
     if(is_one_of_types(expected))
     {
       bool fits;
-      chosen = only_fit(opt, control, branches, expected, &fits);
+      chosen = only_fit(opt, control, expected, &fits);
       *why_not = fits ?
         "the branches all fit more than one of the types in %s, the types "
         "that the expression's value can go to, and these aren't equivalent" :
@@ -875,30 +874,15 @@ static bool combine_as_expected_type(pass_opt_t* opt, ast_t* control,
         "expression's value can go to";
     }
 
-    if(chosen == NULL)
-    {
-      // There's no type to combine the branches as.
-    } else if(is_subtype(branches, chosen, NULL, opt)) {
-      // The value takes the ephemeral form, as the value of one bare lambda
-      // does.
-      ast_t* type = consume_type(chosen, TK_NONE, true, NULL, opt);
-
-      if((type == NULL) || (type == chosen))
-        type = ast_dup(chosen);
-
-      ast_settype(control, type);
-      ok = true;
-    } else if(ast_id(control) == TK_IFTYPE_SET) {
-      // The then branch of an iftype can fit only with the narrowings of the
-      // iftype's condition.
-      ok = control_retype_to_fit(opt, control, chosen, CONTROL_FIT_NORMAL,
-        NULL);
-    }
+    // Outside of an iftype, bare lambdas with different signatures never fit
+    // the same type. In an iftype, the then branch has the narrowings of the
+    // condition.
+    ok = (chosen != NULL) && (ast_id(control) == TK_IFTYPE_SET) &&
+      control_retype_to_fit(opt, control, chosen, CONTROL_FIT_NORMAL, NULL);
 
     if(ok)
       iftype_mark_declared_target(control);
-
-    if(!ok)
+    else
       *expected_name = ast_print_type(expected, opt->strtab);
   }
 
@@ -929,13 +913,10 @@ bool control_combine_bare_branches(pass_opt_t* opt, ast_t* control)
   const char* expected = NULL;
   const char* why_not = NULL;
 
-  if((result == BARE_BRANCHES_DIFFER) || (result == BARE_BRANCHES_PRIVATE))
-  {
-    ok = combine_as_expected_type(opt, control, branches, &expected,
-      &why_not);
-  }
+  if(result == BARE_BRANCHES_DIFFER)
+    ok = combine_as_expected_type(opt, control, &expected, &why_not);
 
-  if(!ok && (result == BARE_BRANCHES_PRIVATE))
+  if(result == BARE_BRANCHES_PRIVATE)
   {
     ast_error(opt->check.errors, control,
       "the branches of this expression are bare lambdas with a private "

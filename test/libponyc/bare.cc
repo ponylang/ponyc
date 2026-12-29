@@ -2902,13 +2902,16 @@ TEST_F(BareTest, BareReceiver_IsoValue)
   "trait val T1\n" \
   "trait val T2 is T1\n" \
   "class C\n" \
+  "type ValOrBox is (C val | C box)\n" \
   "interface val Fn[A: Any val]\n" \
+  "  fun apply(x: A)\n" \
+  "interface val OtherFn[A: Any val]\n" \
   "  fun apply(x: A)\n"
 
 TEST_F(BareTest, BareLambdaTypes_EquivalentSignatures)
 {
-  // In each pair, every parameter type and the result type is a subtype of the
-  // matching type in the other signature, and the reverse.
+  // In each pair, every parameter type and the result type is statically
+  // equivalent to the matching type in the other signature.
   const char* pairs[][2] =
   {
     {"@{(U32): U32}", "@{(U32): U32}"},
@@ -2918,7 +2921,10 @@ TEST_F(BareTest, BareLambdaTypes_EquivalentSignatures)
     {"@{(T2): None}", "@{((T1 & T2)): None}"},
     {"@{(): T2}", "@{(): (T1 & T2)}"},
     {"@{((U32, T2)): None}", "@{((U32, (T1 & T2))): None}"},
-    {"@{(C box): None}", "@{((C ref | C box)): None}"},
+    {"@{((C val | C box)): None}", "@{((C box | C val)): None}"},
+    {"@{((C val | C box)): None}", "@{(ValOrBox): None}"},
+    {"@{(): ValOrBox}", "@{(): (C val | C box)}"},
+    {"@{(Fn[C val]): None}", "@{(OtherFn[C val]): None}"},
     {"@{(@{(T2): None}): None}", "@{(@{((T1 & T2)): None}): None}"}
   };
 
@@ -2999,6 +3005,63 @@ TEST_F(BareTest, BareLambdaTypes_OtherSignatures)
 }
 
 
+TEST_F(BareTest, BareLambdaTypes_SubtypesOfEachOtherWithOtherSignatures)
+{
+  // The types in a pair have different capabilities, so they aren't the same
+  // type, though each is a subtype of the other.
+  const char* pairs[][2] =
+  {
+    {"@{(C box)}", "@{((C ref | C box))}"},
+    {"@{(C box)}", "@{(ValOrBox)}"},
+    {"@{(C tag)}", "@{((C ref | C tag))}"},
+    {"@{((C ref | C box))}", "@{((C val | C box))}"},
+    {"@{(): C box}", "@{(): (C val | C box)}"},
+    {"@{(U8, C box): U8}", "@{(U8, (C val | C box)): U8}"},
+    {"@{((C box, U8))}", "@{(((C val | C box), U8))}"},
+    {"@{(@{(C box)})}", "@{(@{((C val | C box))})}"},
+    {"@{(Array[C box] val)}", "@{(Array[(C val | C box)] val)}"}
+  };
+
+  for(size_t i = 0; i < (sizeof(pairs) / sizeof(pairs[0])); i++)
+  {
+    const auto& pair = pairs[i];
+    std::string src = std::string(
+      SIGNATURE_TYPES
+      "type First is ") + pair[0] + "\n"
+      "type Second is " + pair[1] + "\n"
+      "actor Main\n"
+      "  new create(env: Env) => None\n"
+      "  fun z(first: First, second: Second,\n"
+      "    plain_first: " + (pair[0] + 1) + " val,\n"
+      "    plain_second: " + (pair[1] + 1) + " val) => None\n";
+
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_COMPILE(src.c_str());
+
+    // The last two have the difference in a bare lambda type and in a type
+    // argument, where it matters for an ordinary lambda type too.
+    bool plain_fits = i < 7;
+    ast_t* plain_first = type_of("plain_first");
+    ast_t* plain_second = type_of("plain_second");
+    EXPECT_EQ(plain_fits,
+      is_subtype(plain_first, plain_second, NULL, &opt));
+    EXPECT_EQ(plain_fits,
+      is_subtype(plain_second, plain_first, NULL, &opt));
+
+    ast_t* first = type_of("first");
+    ast_t* second = type_of("second");
+    EXPECT_FALSE(is_subtype(first, second, NULL, &opt));
+    EXPECT_FALSE(is_subtype(second, first, NULL, &opt));
+    EXPECT_FALSE(is_subtype_constraint(first, second, NULL, &opt));
+    EXPECT_FALSE(is_subtype_constraint(second, first, NULL, &opt));
+    EXPECT_FALSE(is_subtype_ignore_cap(first, second, NULL, &opt));
+    EXPECT_FALSE(is_subtype_ignore_cap(second, first, NULL, &opt));
+  }
+}
+
+
 #define OTHER_SIGNATURE \
   "two bare lambda types must have the same parameter types and result type"
 
@@ -3039,16 +3102,31 @@ TEST_F(BareTest, BareLambda_OtherSignatureIsAnError)
     {"@{(x: U32): U32 => x}", "@{(U32): (U32 | None)}",
       "None val is not a subtype of U32 val"},
     {"@{(x: (U32 | None)): U32 => 0}", "@{(U32): U32}",
-      "None val^ is not a subtype of U32 val^"},
+      "the parameter types U32 val and (U32 val | None val) aren't the same"},
     {"P~narrow()", "@{(U32): (U32 | None)}",
       "None val is not a subtype of U32 val"},
+    // Each type is a subtype of the other, but they aren't the same.
+    {"@{(x: C box): U32 => 0}", "@{((C val | C box)): U32}",
+      "the parameter types C box and (C val | C box) aren't the same"},
+    {"@{(x: C box): U32 => 0}", "@{((C val | C box)): U32}",
+      "the capabilities in (C val | C box) and C box aren't the same, though "
+      "each is a subtype of the other"},
+    {"@{(): C box => C}", "@{(): (C val | C box)}",
+      "the result types (C val | C box) and C box aren't the same"},
+    {"@{(): C box => C}", "@{(): (C val | C box)}",
+      "the capabilities in (C val | C box) and C box aren't the same, though "
+      "each is a subtype of the other"},
+    {"P~boxed()", "@{((C val | C box)): U32}",
+      "the parameter types C box and (C val | C box) aren't the same"},
   };
 
   for(const auto& c : cases)
   {
     std::string src = std::string(
+      "class C\n"
       "primitive P\n"
       "  fun @narrow(x: U32): U32 => x\n"
+      "  fun @boxed(x: C box): U32 => 0\n"
       "actor Main\n"
       "  new create(env: Env) =>\n"
       "    let f: ") + c.expected + " = " + c.expr + "\n";
@@ -3058,7 +3136,28 @@ TEST_F(BareTest, BareLambda_OtherSignatureIsAnError)
       c.why);
     TEST_ERROR_FRAME(src.c_str(), "right side must be a subtype of left side",
       OTHER_SIGNATURE);
+
+    // A signature has no constraint.
+    DO(check_no_frame_contains(0, "constraint"));
   }
+}
+
+// Without its capability, ponyc can't tell whether an I1[U8] is an I2[U8].
+TEST_F(BareTest, BareLambda_OtherCapabilityOfATypeWithoutAnswer)
+{
+  const char* src =
+    "interface I1[A]\n"
+    "  fun f(): I1[Array[A]] box\n"
+    "interface I2[A]\n"
+    "  fun f(): I2[Array[A]] box\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n"
+    "  fun z(g: @{((I1[U8] val | I1[U8] box))}) =>\n"
+    "    let h: @{(I2[U8] box)} = g\n";
+
+  TEST_ERROR_FRAME(src, "right side must be a subtype of left side",
+    "the capabilities in (I1[U8 val] val | I1[U8 val] box) and I2[U8 val] box "
+    "aren't the same");
 }
 
 
@@ -3073,6 +3172,17 @@ TEST_F(BareTest, BareLambda_OtherSignatureFromAddressof)
     "  new create(env: Env) =>\n"
     "    let c: C box = C\n"
     "    @take(addressof c.m)\n",
+    "argument not a assignable to parameter", OTHER_SIGNATURE);
+
+  // Each parameter type is a subtype of the other, but they aren't the same.
+  TEST_ERROR_FRAME(
+    "use @take[None](f: @{((C val | C box)): None})\n"
+    "class C\n"
+    "primitive P\n"
+    "  fun @boxed(x: C box): None => None\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    @take(addressof P.boxed)\n",
     "argument not a assignable to parameter", OTHER_SIGNATURE);
 }
 
@@ -3159,10 +3269,10 @@ TEST_F(BareTest, BareLambda_EquivalentSignatureInAnotherForm)
   // A bare lambda with the result type None returns nothing, and one with the
   // union R[None] does the same.
   TEST_COMPILE(
-    "type R[A] is (A | None box)\n"
+    "type R[A] is (A | None)\n"
     "actor Main\n"
     "  new create(env: Env) =>\n"
-    "    let f: @{(): R[None]} = @{(): None box => None}\n");
+    "    let f: @{(): R[None]} = @{(): None => None}\n");
 
   // Q[(U32, (U8 | None))] is a union of two tuples. It's stored in place, like
   // the tuple that it is equivalent to.
@@ -3191,11 +3301,15 @@ TEST_F(BareTest, BareLambda_EquivalentSignatureInAnotherForm)
 TEST_F(BareTest, BareLambda_UnionOfOneMachineWordIsPassedAsTheWord)
 {
   // P[U32] is (U32 | U32 box), and each member is the machine word U32.
+  // W[U32] is (U32 | U32).
   const char* bodies[] =
   {
-    "let f: @{(U32): P[U32]} = @{(n: U32): U32 box => n}",
-    "let f: @{(P[U32]): None} = @{(n: U32 box): None => None}",
-    "let f: @{(U8, P[U32]): None} = @{(a: U8, n: U32 box): None => None}",
+    "let f: @{(U32): P[U32]} = @{(n: U32): (U32 box | U32) => n}",
+    "let f: @{(P[U32]): None} = @{(n: (U32 box | U32)): None => None}",
+    "let f: @{(U8, P[U32]): None} =\n"
+    "      @{(a: U8, n: (U32 box | U32)): None => None}",
+    "let f: @{(U32): W[U32]} = @{(n: U32): U32 => n}",
+    "let f: @{(W[U32]): None} = @{(n: U32): None => None}",
     NULL
   };
 
@@ -3203,6 +3317,7 @@ TEST_F(BareTest, BareLambda_UnionOfOneMachineWordIsPassedAsTheWord)
   {
     std::string src = std::string(
       "type P[A] is (A | U32 box)\n"
+      "type W[A] is (A | U32)\n"
       "actor Main\n"
       "  new create(env: Env) =>\n"
       "    ") + bodies[i] + "\n";

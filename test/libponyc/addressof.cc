@@ -516,6 +516,8 @@ TEST_F(AddressofTest, BareLambdasWithDifferentSignatures)
     {"@{(U8): U8}", "@{(U8): (U8 | None)}", "apply"},
     {"@{(U8)}", "@{(U8): U8}", "apply"},
     {"@{(C ref)}", "@{(C box)}", "apply"},
+    {"@{(C box)}", "@{((C val | C box))}", "apply"},
+    {"@{((C val | C box))}", "@{(C box)}", "apply"},
     {"@{(U8, C ref)}", "@{(U8, C box)}", "apply"},
     {"B2", "@{f(U8): U8}", "f"},
     {"@{f(U8): U8}", "B2", "f"},
@@ -533,6 +535,7 @@ TEST_F(AddressofTest, BareLambdasWithDifferentSignatures)
   {
     {"@{f(U8): U8}", "@{f(U8): U8}", "f"},
     {"@{(C iso): C iso^}", "@{(C iso): C iso^}", "apply"},
+    {"@{((C val | U8))}", "@{((U8 | C val))}", "apply"},
     {"@{(Q): Q}", "@{(Q): Q}", "apply"},
 
     // Only U8 satisfies the constraint of Q.
@@ -565,20 +568,21 @@ TEST_F(AddressofTest, BareLambdasWithDifferentSignatures)
   }
 
   // An iftype rules one out, whatever the type argument for Q is.
-  auto nested = [this](const char* other)
+  auto nested = [this](const char* first, const char* other)
   {
     return program(std::string("primitive G\n"
       "  fun g[Q: Any val, P](b: P) => None\n"
       "  fun g[Q: Any val, P](b: P)\n"
-      "    iftype P <: @{(Q): U8} or P <: ") + other + "\n"
+      "    iftype P <: ") + first + " or P <: " + other + "\n"
       "  =>\n"
-      "    iftype P <: @{(Q): U8} then @sink(addressof b.apply) end\n"
+      "    iftype P <: " + first + " then @sink(addressof b.apply) end\n"
       "actor Main\n"
       "  new create(env: Env) => None\n");
   };
 
-  DO(compiles(nested("@{(Q): Any val}")));
-  DO(compiles(nested("@{(Q, Q): U8}")));
+  DO(compiles(nested("@{(Q): U8}", "@{(Q): Any val}")));
+  DO(compiles(nested("@{(Q): U8}", "@{(Q, Q): U8}")));
+  DO(compiles(nested("@{(Q, C box): U8}", "@{(Q, (C val | C box)): U8}")));
 }
 
 

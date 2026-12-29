@@ -1056,6 +1056,19 @@ TEST_F(LambdaTest, InferInATupleFromUnionOfTuples)
       "(n, @{(x: (U8 | U16)) => U8(1)})", NULL},
     {"(U8, @{(U8): U8})", "(U8, @{((U8 | U16)): U16})",
       "(n, @{(x: U8) => U8(1)})", NULL},
+    {"(U8, @{(P box): U8})", "(U8, @{((P val | P box)): U16})",
+      "(n, @{(x: P box) => U8(1)})", NULL},
+    {"(U8, @{(P box): U16})", "(U8, @{((P val | P box)): U8})",
+      "(n, @{(x: (P val | P box)) => U8(1)})", NULL},
+    // Two types that fit each other aren't one type in a bare lambda.
+    {"(U8, @{(P box): U8})", "(None, @{((P val | P box)): U8})",
+      "(n, @{(x) => U8(1)})", no_type},
+    {"(U8, @{(P box): U8})", "(U8, @{((P val | P box)): U16})",
+      "(n, @{(x): U8 => U8(1)})", no_type},
+    {"(U8, @{(P box): U8})", "(None, @{((P box | P box)): U8})",
+      "(n, @{(x) => U8(1)})", NULL},
+    {"(U8, {(P box): U8} val)", "(None, {((P val | P box)): U8} val)",
+      "(n, {(x) => n})", NULL},
     // A type counts for a parameter without a name too.
     {"(U8, {(U8): U8} val)", "(None, {(U16): U8} val)",
       "(n, {(_: U8): U8 => n})", NULL},
@@ -1293,18 +1306,15 @@ TEST_F(LambdaTest, InferViewedCapabilityInATupleFromUnionOfTuples)
 }
 
 
-// The branches all fit one of the types.
 TEST_F(LambdaTest, BareBranchesInATupleFromUnionOfTuples)
 {
-  // A B box and a BX fit each other, but they aren't statically equivalent, so
-  // the branches don't combine on their own.
+  // A B box and a BX fit each other, but they aren't statically equivalent. So
+  // the branches don't combine, and no type fits both.
   for(const char* type : {
     "((U8, @{(B box): U8}) | (None, @{(U8): U8}))",
     "((None, @{(U8): U8}) | (U8, @{(B box): U8}))",
-    // Both types fit, and they are equivalent.
     "((U8, @{(B box): U8}) | (None, @{(BX): U8}))",
     "((None, @{(BX): U8}) | (U8, @{(B box): U8}))",
-    // Only the bare lambda type fits.
     "((U8, @{(B box): U8}) | (None, Pointer[None]))",
     "((None, Pointer[None]) | (U8, @{(B box): U8}))"})
   {
@@ -1320,13 +1330,21 @@ TEST_F(LambdaTest, BareBranchesInATupleFromUnionOfTuples)
     SCOPED_TRACE(src);
     TearDown();
     SetUp();
-    DO(test_compile(src.c_str(), "expr"));
+    TEST_ERRORS_1(src.c_str(),
+      "the branches of this expression have different bare lambda types");
   }
 
-  // The then branch only fits where T is a U32.
+  // All of the branches fit one of the types. The then branch only does where T
+  // is a U32.
   for(const char* type : {
     "((U8, @{(T): U32}) | (None, @{(Bool): U32}))",
-    "((None, @{(Bool): U32}) | (U8, @{(T): U32}))"})
+    "((None, @{(Bool): U32}) | (U8, @{(T): U32}))",
+    // Both types fit, and they are equivalent.
+    "((U8, @{(T): U32}) | (None, @{((T | T)): U32}))",
+    "((None, @{((T | T)): U32}) | (U8, @{(T): U32}))",
+    // Only the bare lambda type fits.
+    "((U8, @{(T): U32}) | (None, Pointer[None]))",
+    "((None, Pointer[None]) | (U8, @{(T): U32}))"})
   {
     std::string src =
       "primitive P\n"
@@ -1388,28 +1406,24 @@ TEST_F(LambdaTest, BareBranchesThatFitSeveralOfTheTypesInTheTuples)
 }
 
 
-// The branches fit the bare type, and not the two pointer types. A B box and a
-// BX fit each other, but they aren't statically equivalent, so the branches
-// don't combine on their own.
+// The branches fit the bare type, and not the two pointer types. A T and a U32
+// aren't statically equivalent, so the branches don't combine on their own.
 TEST_F(LambdaTest, BareBranchesFitOneOfThreeTypes)
 {
   std::vector<std::string> tuples = {
     "(Bool, Pointer[None] ref)",
     "(None, Pointer[None] val)",
-    "(U8, @{(B box): U8})"};
+    "(U8, @{(T): U32})"};
 
   do
   {
     std::string src =
-      "trait val A\n"
-      "trait val B is A\n"
-      "type BX is (B val | B box)\n"
       "primitive P\n"
-      "  fun f(c: Bool, n: U8) =>\n"
+      "  fun f[T: Any val](n: U8) =>\n"
       "    let t: (" + tuples[0] + " | " + tuples[1] + " | " + tuples[2] +
       ") =\n"
-      "      (n, if c then @{(x: B box): U8 => 0} else\n"
-      "        @{(x: BX): U8 => 0} end)\n";
+      "      (n, iftype T <: U32 then @{(x: U32): U32 => x} else\n"
+      "        @{(x: T): U32 => 7} end)\n";
     SCOPED_TRACE(src);
     TearDown();
     SetUp();

@@ -839,9 +839,7 @@ static ast_t* called_receiver_type(pass_opt_t* opt, ast_t* lhs, ast_t* type)
   return (ast_id(lhs) == TK_FUNAPP) ? alias(type, opt) : type;
 }
 
-// Marks an argument that has_own_type is true for. The type of a marked `if`
-// can still depend on the parameter that it's for, so use arg_has_own_type to
-// check an argument.
+// Marks an argument that has_own_type is true for.
 #define OWN_TYPE_ANNOTATION "ponyint_own_type"
 
 static bool args_safe_to_recover(pass_opt_t* opt, ast_t* positional,
@@ -994,46 +992,12 @@ static bool methods_agree_on_count(pass_opt_t* opt, ast_t* call,
   return true;
 }
 
-static bool gives_value_of_if(ast_t* expr)
-{
-  switch(ast_id(expr))
-  {
-    case TK_IF:
-      return true;
-
-    case TK_SEQ:
-      return gives_value_of_if(ast_childlast(expr));
-
-    case TK_RECOVER:
-      return gives_value_of_if(ast_childidx(expr, 1));
-
-    default:
-      return false;
-  }
-}
-
 // Whether `arg` has a type that args_type_safe can rely on without depending on
 // which parameter `arg` is checked against.
 static bool arg_has_own_type(pass_opt_t* opt, ast_t* arg)
 {
-  ast_t* type = ast_type(arg);
-
-  if((type == NULL) ||
-    !ast_has_annotation(arg, OWN_TYPE_ANNOTATION, opt->strtab))
-    return false;
-
-  if(is_typecheck_error(type) || !gives_value_of_if(arg))
-    return true;
-
-  // An `if` whose branches are bare lambdas can take the type of the parameter
-  // (control_combine_bare_branches). That's a bare type, and nothing shows
-  // whether an `if` with such a type got it that way. The type of an `if` with
-  // struct branches can depend on the parameter too: the constructor calls in
-  // its branches are recovered for the type of the parameter
-  // (control_value_type_ok). This function returns true for that `if`, because
-  // args_type_safe checks its branches without constructor recovery
-  // (newref_recovered = false).
-  return !is_bare(type, opt);
+  return (ast_type(arg) != NULL) &&
+    ast_has_annotation(arg, OWN_TYPE_ANNOTATION, opt->strtab);
 }
 
 typedef enum arg_fit_t
@@ -5929,12 +5893,12 @@ static ast_result_t constructor_path_infer(pass_opt_t* opt, ast_t* ast,
 // args_type_safe can rely on without depending on the parameter that its
 // context expects. False when that isn't certain. An expression that uses
 // antecedent_type (pass/expr.c), or that control_retype_to_fit can change,
-// can't be here, except an `if`: arg_has_own_type checks its type later. If the
-// `if` has struct branches whose constructor calls are recovered for the type
-// of the parameter (control_value_type_ok), args_type_safe checks its branches
-// without constructor recovery (newref_recovered = false). With any other
-// expression whose type depends on the parameter, a named argument can go to
-// the wrong parameter without an error.
+// can't be here, except an `if`. If the `if` has struct branches whose
+// constructor calls are recovered for the type of the parameter
+// (control_value_type_ok), args_type_safe checks its branches without
+// constructor recovery (newref_recovered = false). With any other expression
+// whose type depends on the parameter, a named argument can go to the wrong
+// parameter without an error.
 static bool has_own_type(ast_t* expr)
 {
   switch(ast_id(expr))
@@ -5964,7 +5928,6 @@ static bool has_own_type(ast_t* expr)
     case TK_SEQ:
       return (ast_childcount(expr) == 1) && has_own_type(ast_child(expr));
 
-    // See arg_has_own_type for branches that are bare lambdas or structs.
     case TK_IF:
       return has_own_type(ast_childidx(expr, 1)) &&
         has_own_type(ast_childidx(expr, 2));

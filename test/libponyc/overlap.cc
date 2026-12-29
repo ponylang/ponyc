@@ -1068,6 +1068,8 @@ TEST_F(OverlapTest, TwoBareTypes)
     "  fun z[A](plain: @{(): None}, same: @{(): None}, u8: @{(U8): None},\n"
     "    result: @{(): U8}, a: @{(A): None},\n"
     "    c_ref: @{(C ref): None}, c_box: @{(C box): None},\n"
+    "    c_union: @{((C val | C box)): None},\n"
+    "    a_union: @{((A | C box)): None},\n"
     "    eph: @{(): C iso^}, no_eph: @{(): C iso},\n"
     "    in_eph: @{({(): C iso^}): None}, in_no_eph: @{({(): C iso}): None},\n"
     "    a_eph: @{(A): C iso^}, a_no_eph: @{(A): C iso},\n"
@@ -1079,6 +1081,14 @@ TEST_F(OverlapTest, TwoBareTypes)
   OVERLAP_BOTH(NO, "plain", "u8");
   OVERLAP_BOTH(NO, "plain", "result");
   OVERLAP_BOTH(NO, "c_ref", "c_box");
+
+  // These are subtypes of each other, but not statically equivalent.
+  OVERLAP_BOTH(NO, "c_box", "c_union");
+
+  // A can be C box or C val.
+  OVERLAP_BOTH(MAYBE, "a_union", "c_box");
+  OVERLAP_BOTH(MAYBE, "a_union", "c_union");
+
   OVERLAP_BOTH(NO, "arg_eph", "arg_no_eph");
 
   // A can be U8.

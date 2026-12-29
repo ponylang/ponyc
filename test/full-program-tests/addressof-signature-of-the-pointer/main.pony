@@ -6,6 +6,8 @@ use @addressof_signature_number[U64](self: Any tag, ...)
 use @addressof_signature_object[(U64 | (C box, U64) | None)](self: Any tag,
   ...)
 use @addressof_signature_bare[(U64 | None)](fn: @{(): (U64 | None)})
+use @addressof_signature_word[U64](
+  fn: @{((U64 | U64 box)): (U64 | U64 box)}, n: U64)
 
 // C calls each function pointer with the signature in its type. The method that
 // runs has another one: it returns a number or a tuple where the pointer returns
@@ -75,6 +77,10 @@ class Holder
   =>
     Take.number(@addressof_signature_object(x, addressof x.get))
 
+// Each type in the signature is the machine word U64.
+primitive Word
+  fun @add(x: (U64 | U64 box)): (U64 box | U64) => x + 60
+
 primitive Take
   fun number(x: (U64 | (C box, U64) | None)): U64 =>
     match x
@@ -139,6 +145,10 @@ actor Main
       Take.intersection_member[K val, String, String](both)
       Take.intersection_member[K val, String, String](Wide[U8])
       Take.intersection[K val, String, String](both)
+      @addressof_signature_word(addressof Word.add, 1)
+      @addressof_signature_word(Word~add(), 2)
+      @addressof_signature_word(
+        @{(x: (U64 box | U64)): (U64 | U64 box) => x + 60}, 3)
     ]
 
     for n in results.values() do

@@ -22124,7 +22124,6 @@ static const char* const this_and_expected_types =
   "primitive B\n"
   "trait val T1\n"
   "trait val T2 is T1\n"
-  "type BX is (T2 val | T2 box)\n"
   "class val P\n"
   "  new val create() => None\n"
   "  fun get(): U8 => 3\n"
@@ -22145,7 +22144,8 @@ static const char* const this_and_expected_types =
   "class C\n"
   "  var x: U8\n"
   "  new create(z: (A | B), b: Bool, v: P,\n"
-  "    p: @{(T2 box): U32}, q: @{(BX): U32}, o: (U8 | None)) ?\n"
+  "    p: @{(T2 box): U32}, q: @{((T2 box | T2 box)): U32},\n"
+  "    o: (U8 | None)) ?\n"
   "  =>\n"
   "    if b then error end\n"
   "    $\n"
@@ -22165,15 +22165,7 @@ static std::string expected_type_program(const char* statement)
 TEST_F(VerifyTest, ArgumentsThatNeedTheTypeOfTheParameterGetItAfterThis)
 {
   for(const char* statement : {
-    // Branches with different bare types combine as the expected type.
-    "this.run_bare(SETS_X, if b then p else q end)",
-    "this.run_bare(SETS_X, match b | true => p else q end)",
-    "S.d(this).bare = (SETS_X; if b then p else q end)",
-    "S.d(this).bare = match z | A => x = 1; p | B => x = 2; q end",
-
     // The value of a `break` goes to the loop, from any place in its body.
-    "this.run_bare(SETS_X, while b do if b then break if b then p else q end "
-      "end; p else p end)",
     "this.many((SETS_X; while b do let l = [if b then break [U8(1)] else "
       "U8(2) end]; [U8(3); None] else [None] end))",
 
@@ -22307,18 +22299,62 @@ TEST_F(VerifyTest, ThisAsAnArgumentUsesItsFullTypeForRecovery)
   TEST_COMPILE(replace_all(src, "$", "let t: C tag = this; r.reg(t)").c_str());
 }
 
+TEST_F(VerifyTest, EquivalentBareBranchesAfterThis)
+{
+  // These branches combine without the expected type.
+  for(const char* statement : {
+    "this.run_bare(SETS_X, if b then p else q end)",
+    "this.run_bare(SETS_X, match b | true => p else q end)",
+    "S.d(this).bare = (SETS_X; if b then p else q end)",
+    "S.d(this).bare = match z | A => x = 1; p | B => x = 2; q end",
+    "this.run_bare(SETS_X, while b do if b then break if b then p else q end "
+      "end; p else p end)"})
+  {
+    SCOPED_TRACE(statement);
+    TearDown();
+    SetUp();
+    TEST_COMPILE(expected_type_program(statement).c_str());
+  }
+}
+
 TEST_F(VerifyTest, IftypeAfterThisTakesTheTypeOfTheParameter)
 {
-  const char* src =
-    "class G[A: Any #read]\n"
-    "  var x: U8\n"
-    "  new create(z: Bool, p: Pointer[U8] val, q: Pointer[A] val) =>\n"
-    "    this.take(\n"
-    "      match z | true => x = 1; U8(1) | false => x = 2; U8(2) end,\n"
-    "      iftype A <: U8 then p else q end)\n"
-    "  fun box take(n: U8, v: Pointer[A] val) => None";
+  // SETS_X and IFTYPE stand for the expressions below.
+  struct { const char* type; const char* statement; } cases[] = {
+    {"Pointer[$] val", "this.take(SETS_X, IFTYPE)"},
+    {"@{($): U32}", "this.take(SETS_X, IFTYPE)"},
+    {"@{($): U32}", "this.take(SETS_X, match z | true => IFTYPE else q end)"},
+    {"@{($): U32}", "this.take(SETS_X, while z do break IFTYPE else q end)"},
+    {"@{($): U32}",
+      "this.take(SETS_X, while z do if z then break IFTYPE end; q else q end)"},
+    {"@{($): U32}", "D[A].d(this).bare = (SETS_X; IFTYPE)"},
+    {"@{($): U32}",
+      "D[A].d(this).bare = match z | true => x = 1; IFTYPE | false => x = 2; q "
+      "end"}
+  };
 
-  TEST_COMPILE(src);
+  for(const auto& c : cases)
+  {
+    std::string statement = replace_all(replace_all(c.statement, "SETS_X",
+      "match z | true => x = 1; U8(1) | false => x = 2; U8(2) end"),
+      "IFTYPE", "iftype A <: U8 then p else q end");
+    std::string src = std::string(
+      "class D[A: Any #read]\n"
+      "  var bare: ") + replace_all(c.type, "$", "A") + "\n"
+      "  new create(b: " + replace_all(c.type, "$", "A") + ") => bare = b\n"
+      "  new d(g: G[A]) => bare = g.f()\n"
+      "class G[A: Any #read]\n"
+      "  var x: U8\n"
+      "  new create(z: Bool, p: " + replace_all(c.type, "$", "U8") + ", q: " +
+      replace_all(c.type, "$", "A") + ") =>\n"
+      "    " + statement + "\n"
+      "  fun box f(): " + replace_all(c.type, "$", "A") + " => f()\n"
+      "  fun box take(n: U8, v: " + replace_all(c.type, "$", "A") + ") => None";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_COMPILE(src.c_str());
+  }
 }
 
 TEST_F(VerifyTest, ArgumentTypedBeforeThisIsStillInsideItsRecover)

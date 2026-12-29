@@ -23,10 +23,11 @@ bool expr_iftype(pass_opt_t* opt, ast_t* ast);
  * - If the branches have the same method name, and statically equivalent
  *   parameter and result types, the type is the bare lambda type of the first
  *   branch's signature. A signature whose method name is private has no bare
- *   lambda type, and the next rules apply to it.
- * - Otherwise, if every branch fits the type that the expression's context
- *   expects, such as the declared type of the local that takes the value, the
- *   type is that type.
+ *   lambda type, so those branches can't combine.
+ * - Otherwise, if `control` is an iftype and every branch, with the narrowings
+ *   of its condition, fits the type that the expression's context expects, such
+ *   as the declared type of the local that takes the value, the type is that
+ *   type.
  * - Otherwise the branches can't combine. Returns false with an error
  *   reported.
  * Also returns false, with an error reported, if the new type fails a pass.

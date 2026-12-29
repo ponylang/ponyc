@@ -6058,8 +6058,8 @@ static overlap_t overlap_step(query_t* q, ast_t* a, ast_t* b)
       return OVERLAP_MAYBE;
 
     // A value has two bare types only if one is a subtype of the other. That
-    // holds only while subtype.c's bare_methods_match needs each signature to
-    // be a subtype of the other one.
+    // holds only while subtype.c's bare_methods_match needs the two signatures
+    // to be statically equivalent.
     pairs_t p;
     pairs_init(&p);
     pairs_add(&p, REL_SUB, a, b);
