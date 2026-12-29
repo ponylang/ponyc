@@ -794,10 +794,13 @@ static bool typeargs_fit(ast_t* ref, bool this_can_be_ref, pass_opt_t* opt)
 {
   ast_t* typeparams = ast_childidx((ast_t*)ast_data(ref), 1);
   ast_t* typeargs = ast_childidx(ref, (ast_id(ref) == TK_NOMINAL) ? 2 : 1);
-  bool saved = opt->check.comparing_methods;
-  opt->check.comparing_methods = saved || this_can_be_ref;
+  bool saved_comparing = opt->check.comparing_methods;
+  bool saved_isect = opt->check.isect_allow_this_ref;
+  opt->check.comparing_methods = saved_comparing || this_can_be_ref;
+  opt->check.isect_allow_this_ref = saved_isect || this_can_be_ref;
   bool ok = check_constraints(NULL, typeparams, typeargs, false, opt);
-  opt->check.comparing_methods = saved;
+  opt->check.comparing_methods = saved_comparing;
+  opt->check.isect_allow_this_ref = saved_isect;
   return ok;
 }
 
@@ -805,7 +808,8 @@ static bool typeargs_fit(ast_t* ref, bool this_can_be_ref, pass_opt_t* opt)
 // has a type argument outside its constraint only if `this` is a ref. Returns
 // NULL if there is none. An intersection type inside `type` is checked on its
 // own.
-static ast_t* fails_for_ref_this(ast_t* type, pass_opt_t* opt)
+static ast_t* fails_for_ref_this_rec(ast_t* type, astlist_t** seen,
+  pass_opt_t* opt)
 {
   if(ast_id(type) == TK_ISECTTYPE)
     return NULL;
@@ -814,16 +818,63 @@ static ast_t* fails_for_ref_this(ast_t* type, pass_opt_t* opt)
     typeargs_fit(type, false, opt) && !typeargs_fit(type, true, opt))
     return type;
 
+  if(ast_id(type) == TK_NOMINAL)
+  {
+    ast_t* def = (ast_t*)ast_data(type);
+
+    if(viewpoint_entity_has_this_never_ref(def) &&
+      (astlist_find(*seen, def) == NULL))
+    {
+      *seen = astlist_push(*seen, def);
+      ast_t* found = fails_for_ref_this_rec(ast_childidx(def, 1), seen, opt);
+
+      if(found != NULL)
+        return found;
+
+      ast_t* members = ast_childidx(def, 4);
+
+      for(ast_t* m = ast_child(members); m != NULL; m = ast_sibling(m))
+      {
+        if((ast_id(m) == TK_FUN) || (ast_id(m) == TK_BE) ||
+          (ast_id(m) == TK_NEW))
+        {
+          found = fails_for_ref_this_rec(ast_childidx(m, 2), seen, opt);
+
+          if(found != NULL)
+            return found;
+
+          found = fails_for_ref_this_rec(ast_childidx(m, 3), seen, opt);
+
+          if(found != NULL)
+            return found;
+
+          found = fails_for_ref_this_rec(ast_childidx(m, 4), seen, opt);
+
+          if(found != NULL)
+            return found;
+        }
+      }
+    }
+  }
+
   for(ast_t* child = ast_child(type); child != NULL;
     child = ast_sibling(child))
   {
-    ast_t* found = fails_for_ref_this(child, opt);
+    ast_t* found = fails_for_ref_this_rec(child, seen, opt);
 
     if(found != NULL)
       return found;
   }
 
   return NULL;
+}
+
+static ast_t* fails_for_ref_this(ast_t* type, pass_opt_t* opt)
+{
+  astlist_t* seen = NULL;
+  ast_t* found = fails_for_ref_this_rec(type, &seen, opt);
+  astlist_free(seen);
+  return found;
 }
 
 static bool check_isect(isect_check_t* check, ast_t* isect)
@@ -855,8 +906,12 @@ static bool check_isect(isect_check_t* check, ast_t* isect)
 
     // An intersection type is normalized for each capability of `this`, ref in
     // a primitive too. So its members have to be valid with a ref.
-    if(!check->skip_ref_this && !viewpoint_this_can_be_ref(opt) &&
-      type_contains_thistype(m))
+    bool entity_never_ref =
+      viewpoint_entity_has_this_never_ref(opt->check.frame->type);
+
+    if(!check->skip_ref_this &&
+      ((!viewpoint_this_can_be_ref(opt) && type_contains_thistype(m)) ||
+        entity_never_ref))
     {
       ast_t* fails = fails_for_ref_this(m, opt);
 
@@ -1076,8 +1131,10 @@ static bool rel_propagate_ref(rel_walk_ctx_t* ctx, ast_t* node, bool is_alias,
 
   for(ast_t* arg = ast_child(args); arg != NULL; arg = ast_sibling(arg), j++)
   {
+    bool this_never_ref = !viewpoint_this_can_be_ref(ctx->check->opt) ||
+      viewpoint_entity_has_this_never_ref(ctx->check->opt->check.frame->type);
     bool arg_used = !is_alias || (t == NULL) ||
-      (!con_ref && st.in_rel && !viewpoint_this_can_be_ref(ctx->check->opt)) ||
+      (!con_ref && st.in_rel && this_never_ref) ||
       ((j < t->param_count) && t->param_used[j]);
 
     if(!arg_used)

@@ -1526,10 +1526,11 @@ static void replace_this_in_constraints(ast_t* type, ast_t* store, ast_t* with,
 // A `this` in a type argument, an intersection member or the constraint of a
 // type parameter binds to the receiver of the method where it's written, not to
 // the receiver of the compared methods, so the two vary independently. Check
-// each capability that `this` can have, replaced the same way on both sides.
-// Keep ref even in a primitive's method: the assumption stack matches any
-// `this` with any other, so a nested check where `this` can be ref can match
-// the assumption for this check.
+// `sub <: super` with `this` replaced by the same capability on both sides for
+// each capability `this` can have in the current context (`{val, box}` in a
+// primitive's `fun box` body, or `{ref, val, box}` otherwise).
+// `CACHE_MODE_THIS_CAN_BE_REF` is part of the assumption stack tag, so checks
+// with different ranges do not share assumptions.
 //
 // `missing_method` is NULL if `sub` is a nominal type, and otherwise it's for
 // is_isect_sub_interface.
@@ -1538,6 +1539,7 @@ static bool is_sub_for_each_this_cap(ast_t* sub, ast_t* super,
   pass_opt_t* opt)
 {
   static const token_id caps[] = {TK_REF, TK_VAL, TK_BOX};
+  bool skip_ref = !viewpoint_this_can_be_ref(opt);
 
   parts_check_t check = parts_check_start();
 
@@ -1551,6 +1553,8 @@ static bool is_sub_for_each_this_cap(ast_t* sub, ast_t* super,
 
   for(size_t i = 0; i < (sizeof(caps) / sizeof(caps[0])); i++)
   {
+    if(skip_ref && (caps[i] == TK_REF))
+      continue;
     subtype_temp_typeparam_enter();
     ast_t* with = ast_from(sub, caps[i]);
     ast_t* r_sub = viewpoint_replacethis(sub, with, true, opt);
@@ -9363,6 +9367,7 @@ subtype_isolated_state_t subtype_isolate_begin(pass_opt_t* opt)
   saved.second_comparisons = second_comparisons;
   saved.stopped_a_part = stopped_a_part;
   saved.comparing_methods = opt->check.comparing_methods;
+  saved.isect_allow_this_ref = opt->check.isect_allow_this_ref;
   guard_typeargs_limit_t no_checks = {0, 0};
   saved.typeargs_limit = guard_typeargs_limit_swap(no_checks);
   saved.work_end = work_end;
@@ -9383,6 +9388,7 @@ subtype_isolated_state_t subtype_isolate_begin(pass_opt_t* opt)
   current_run = CHECK_RUN_FIRST;
   short_checks = false;
   opt->check.comparing_methods = false;
+  opt->check.isect_allow_this_ref = false;
   work_end = SIZE_MAX;
   return saved;
 }
@@ -9418,6 +9424,7 @@ void subtype_isolate_end(subtype_isolated_state_t saved, pass_opt_t* opt)
   second_comparisons = saved.second_comparisons;
   stopped_a_part = saved.stopped_a_part;
   opt->check.comparing_methods = saved.comparing_methods;
+  opt->check.isect_allow_this_ref = saved.isect_allow_this_ref;
   guard_typeargs_limit_swap(saved.typeargs_limit);
   work_end = saved.work_end;
 }
@@ -9527,11 +9534,12 @@ static bool pre_boundary_local_refutes(ast_t* sub, ast_t* super,
 }
 
 // The bits of is_part_sub_part's cache mode: the check kind, whether
-// ephemerality is ignored, whether unshown_is_no is set, whether `this` can be
-// ref, and whether is_subtype_exact_dontcare is running. The cache mode is also
-// the tag of each subtype assumption, apart from the structure assumptions
-// below.
-#define CACHE_MODE_CHECK_CAP 0x0f
+// isect_allow_this_ref is set, whether ephemerality is ignored, whether
+// unshown_is_no is set, whether `this` can be ref, and whether
+// is_subtype_exact_dontcare is running. The cache mode is also the tag of each
+// subtype assumption, apart from the structure assumptions below.
+#define CACHE_MODE_CHECK_CAP 0x07
+#define CACHE_MODE_ISECT_ALLOW_THIS_REF 0x08
 #define CACHE_MODE_IGNORE_EPH 0x10
 #define CACHE_MODE_UNSHOWN_IS_NO 0x20
 #define CACHE_MODE_THIS_CAN_BE_REF 0x40
@@ -9569,6 +9577,8 @@ static uint8_t get_cache_mode(check_cap_t check_cap, pass_opt_t* opt)
   // The cast on the whole expression keeps gcc 10's -Wconversion from reporting
   // the int that | produces.
   return (uint8_t)((uint8_t)check_cap |
+    (((opt != NULL) && opt->check.isect_allow_this_ref) ?
+      CACHE_MODE_ISECT_ALLOW_THIS_REF : 0) |
     (ignore_eph ? CACHE_MODE_IGNORE_EPH : 0) |
     (dontcare_exact ? CACHE_MODE_DONTCARE_EXACT : 0) |
     (unshown_is_no ? CACHE_MODE_UNSHOWN_IS_NO : 0) |
@@ -10970,8 +10980,9 @@ static bool is_part_sub_part(ast_t* sub, ast_t* super, check_cap_t check_cap,
     structural = is_capless_assumption(sub, super);
     tag = structural ?
       (ASSUME_TAG_CAPLESS | (cache_mode &
-        (CACHE_MODE_THIS_CAN_BE_REF | CACHE_MODE_DONTCARE_EXACT |
-          CACHE_MODE_IGNORE_EPH | CACHE_MODE_UNSHOWN_IS_NO))) :
+        (CACHE_MODE_ISECT_ALLOW_THIS_REF | CACHE_MODE_THIS_CAN_BE_REF |
+          CACHE_MODE_DONTCARE_EXACT | CACHE_MODE_IGNORE_EPH |
+          CACHE_MODE_UNSHOWN_IS_NO))) :
       cache_mode;
 
     // A call that mentions temporary type parameters doesn't use refuted pairs.

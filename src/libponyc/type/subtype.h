@@ -251,6 +251,7 @@ typedef struct subtype_isolated_state_t
   size_t second_comparisons;
   bool stopped_a_part;
   bool comparing_methods;
+  bool isect_allow_this_ref;
   guard_typeargs_limit_t typeargs_limit;
   size_t work_end;
 } subtype_isolated_state_t;

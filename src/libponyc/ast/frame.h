@@ -63,6 +63,9 @@ typedef struct typecheck_t
   // compiler checks the type arguments inside an intersection type. `this` can
   // be a ref in a primitive then.
   bool comparing_methods;
+  // True while checking type arguments inside an intersection type. Enclosing
+  // `AST_FLAG_THIS_NEVER_REF` type parameters can be ref then.
+  bool isect_allow_this_ref;
 
   /// True once the compiler couldn't decide which capabilities a type
   /// parameter's constraint allows (see CAPSET_CAP_UNDECIDED).

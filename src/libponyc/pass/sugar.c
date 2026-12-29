@@ -4,6 +4,7 @@
 #include "../ast/printbuf.h"
 #include "../pass/scope.h"
 #include "../pass/syntax.h"
+#include "../pass/traits.h"
 #include "../pkg/ifdef.h"
 #include "../pkg/package.h"
 #include "../pkg/program.h"
@@ -1410,6 +1411,7 @@ typedef struct lambdatype_t
   bool is_addressof;
   bool has_thistype;
   bool is_fun_box;
+  bool this_never_ref;
 } lambdatype_t;
 
 
@@ -1587,6 +1589,37 @@ static void read_lambdatype(pass_opt_t* opt, ast_t* ast, lambdatype_t* lt)
     }
   }
 
+  bool this_never_ref = false;
+
+  if(has_thistype && is_fun_box && (entity != NULL) &&
+    (ast_id(entity) == TK_PRIMITIVE))
+  {
+    // Exclude `ref` only for a lambda type in a method declared directly on
+    // `entity` (not on an object literal or trait), outside the method's
+    // specialization guard and with no intervening regular lambda binding
+    // `this->`.
+    if((method_entity(method) == entity) &&
+      !method_written_in_trait(entity, method))
+    {
+      bool in_lambda = false;
+      ast_t* child = ast;
+
+      for(ast_t* p = ast_parent(ast); (p != NULL) && (p != method);
+        p = ast_parent(p))
+      {
+        if((ast_id(p) == TK_LAMBDA) && (ast_id(child) != TK_LAMBDACAPTURES))
+        {
+          in_lambda = true;
+          break;
+        }
+
+        child = p;
+      }
+
+      this_never_ref = !in_lambda && (child != ast_childidx(method, 5));
+    }
+  }
+
   if(all_params != NULL)
     ponyint_pool_free_size(drop_count * sizeof(ast_t*), all_params);
 
@@ -1610,6 +1643,7 @@ static void read_lambdatype(pass_opt_t* opt, ast_t* ast, lambdatype_t* lt)
   lt->is_addressof = is_addressof;
   lt->has_thistype = has_thistype;
   lt->is_fun_box = is_fun_box;
+  lt->this_never_ref = this_never_ref;
 }
 
 
@@ -1766,6 +1800,9 @@ static void declare_lambdatype(pass_opt_t* opt, lambdatype_t* lt)
           NODE(TK_CAP_READ)
           NONE)
         NONE));
+
+    if(lt->this_never_ref)
+      ast_setflag(this_param, AST_FLAG_THIS_NEVER_REF);
 
     ast_append(interface_t_params, this_param);
     ast_setid(interface_t_params, TK_TYPEPARAMS);
