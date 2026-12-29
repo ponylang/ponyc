@@ -2041,7 +2041,8 @@ static ast_t* combine_param_type(pass_opt_t* opt, ast_t* type)
   ast_t* combined = type_intersect_all(opt, ISECT_OF_PARAMS, members, count);
   ponyint_pool_free_size(size, members);
 
-  if((combined != NULL) && (ast_id(combined) != TK_NOMINAL))
+  if((combined != NULL) && (ast_id(combined) != TK_NOMINAL) &&
+    (ast_id(combined) != TK_TYPEALIASREF) && (ast_id(combined) != TK_ARROW))
   {
     ast_free_unattached(combined);
     return NULL;
