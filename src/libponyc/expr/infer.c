@@ -12,6 +12,7 @@
 #include "../type/guard.h"
 #include "../type/reify.h"
 #include "../type/subtype.h"
+#include "../type/type_assume.h"
 #include "../type/typealias.h"
 #include "../type/typeparam.h"
 #include "../type/viewpoint.h"
@@ -38,6 +39,9 @@ typedef enum
   REC_PINNED,
   REC_CONFLICT
 } record_state_t;
+
+#define NOT_INFERRED_ERROR \
+  "could not infer the type arguments of '%s%s%s' from this call's arguments"
 
 // A type that an argument gives for a type parameter.
 typedef struct evidence_t
@@ -1366,11 +1370,199 @@ static void settle_nested(infer_record_t* rec, pass_opt_t* opt)
   rec->pinned.arg = first->arg;
 }
 
+// A check that has no answer (see is_subtype_noting_guard), and the answer that
+// the current resolution uses for it.
+typedef struct question_t
+{
+  // NULL if the check is whether `type` is a subtype of `super`. Otherwise it's
+  // whether `type` meets `super`, the constraint of this type parameter.
+  ast_t* typeparam;
+
+  ast_t* type;
+  ast_t* super;
+  bool answer;
+
+  // The question before this one.
+  struct question_t* next;
+} question_t;
+
+// Whether a `^` or `!` can have an effect on `type`. This is true for a
+// viewpoint, even if it has none.
+static bool type_tracks_eph(ast_t* type)
+{
+  switch(ast_id(type))
+  {
+    case TK_UNIONTYPE:
+    case TK_ISECTTYPE:
+    case TK_TUPLETYPE:
+      for(ast_t* c = ast_child(type); c != NULL; c = ast_sibling(c))
+      {
+        if(type_tracks_eph(c))
+          return true;
+      }
+
+      return false;
+
+    case TK_NOMINAL:
+    case TK_TYPEPARAMREF:
+      return cap_tracks_eph(type_cap(type));
+
+    case TK_TYPEALIASREF:
+    {
+      ast_t* unfolded = typealias_unfold(type);
+      bool tracks = (unfolded == NULL) || type_tracks_eph(unfolded);
+      ast_free_unattached(unfolded);
+      return tracks;
+    }
+
+    default: {}
+  }
+
+  return true;
+}
+
+// Removes each `^` and `!` in `type` that has no effect, as in `U8 val^`, but
+// not in type arguments or in a viewpoint.
+static void remove_idle_eph(ast_t* type)
+{
+  switch(ast_id(type))
+  {
+    case TK_UNIONTYPE:
+    case TK_ISECTTYPE:
+    case TK_TUPLETYPE:
+      for(ast_t* c = ast_child(type); c != NULL; c = ast_sibling(c))
+        remove_idle_eph(c);
+      break;
+
+    case TK_NOMINAL:
+    case TK_TYPEPARAMREF:
+    case TK_TYPEALIASREF:
+      if((type_eph(type) != TK_NONE) && !type_tracks_eph(type))
+        ast_setid(ast_sibling(type_cap_pos(type)), TK_NONE);
+      break;
+
+    default: {}
+  }
+}
+
+// The question in `questions` for this check, or NULL. For the check of a
+// constraint, the type and the constraint have to match. `typeparam` can be a
+// copy. An argument is checked as an ephemeral value and as its alias. That's
+// one question if the types only differ in a `^` that has no effect.
+static question_t* find_question(question_t* questions, ast_t* typeparam,
+  ast_t* type, ast_t* super)
+{
+  if(questions == NULL)
+    return NULL;
+
+  type = ast_dup(type);
+  super = ast_dup(super);
+  remove_idle_eph(type);
+  remove_idle_eph(super);
+  question_t* q = questions;
+
+  while((q != NULL) && (((q->typeparam != NULL) != (typeparam != NULL)) ||
+    !type_assume_same(q->type, type, true) ||
+    !type_assume_same(q->super, super, true)))
+    q = q->next;
+
+  ast_free_unattached(type);
+  ast_free_unattached(super);
+  return q;
+}
+
+// Adds a question to `questions`, with the answer "no".
+static void add_question(question_t** questions, ast_t* typeparam, ast_t* type,
+  ast_t* super)
+{
+  question_t* q = POOL_ALLOC(question_t);
+  q->typeparam = typeparam;
+  q->type = ast_dup(type);
+  q->super = ast_dup(super);
+  remove_idle_eph(q->type);
+  remove_idle_eph(q->super);
+  q->answer = false;
+  q->next = *questions;
+  *questions = q;
+}
+
+static void free_newest_question(question_t** questions)
+{
+  question_t* q = *questions;
+  *questions = q->next;
+  ast_free_unattached(q->type);
+  ast_free_unattached(q->super);
+  POOL_FREE(question_t, q);
+}
+
+static void free_questions(question_t** questions)
+{
+  while(*questions != NULL)
+    free_newest_question(questions);
+}
+
+// Changes the newest "no" to "yes" and removes the questions after it, because
+// they can depend on it. Returns false if there is no "no", and then
+// `questions` is empty: the resolutions so far used every combination.
+static bool next_answers(question_t** questions)
+{
+  while((*questions != NULL) && (*questions)->answer)
+    free_newest_question(questions);
+
+  if(*questions == NULL)
+    return false;
+
+  (*questions)->answer = true;
+  return true;
+}
+
+// Adds to `frame` why `question` has no answer. `error_at` is where to report
+// that, except for the check of a constraint.
+static void explain_question(question_t* question, ast_t* error_at,
+  errorframe_t* frame, pass_opt_t* opt)
+{
+  const char* type = ast_print_type(question->type, opt->strtab);
+
+  if(question->typeparam != NULL)
+  {
+    ast_error_frame(frame, ast_childidx(question->typeparam, 1),
+      "ponyc can't tell whether %s is inside the constraint of '%s'", type,
+      ast_name(ast_child(question->typeparam)));
+    is_subtype_constraint(question->type, question->super, frame, opt);
+  } else {
+    ast_error_frame(frame, error_at,
+      "ponyc can't tell whether %s is a subtype of %s", type,
+      ast_print_type(question->super, opt->strtab));
+    is_subtype(question->type, question->super, frame, opt);
+  }
+}
+
+// Whether `sub` is a subtype of `super`. If that has no answer, returns the one
+// in `questions`. If it isn't there, adds it with "no" and returns false.
+static bool is_subtype_answered(ast_t* sub, ast_t* super,
+  question_t** questions, pass_opt_t* opt)
+{
+  question_t* question = find_question(*questions, NULL, sub, super);
+
+  if(question != NULL)
+    return question->answer;
+
+  bool stopped;
+  bool ok = is_subtype_noting_guard(sub, super, &stopped, opt);
+
+  if(stopped)
+    add_question(questions, NULL, sub, super);
+
+  return ok;
+}
+
 // Whether the type of `e`'s argument fits a parameter of type `type`.
-static bool accepts_evidence(ast_t* type, evidence_t* e, pass_opt_t* opt)
+static bool accepts_evidence(ast_t* type, evidence_t* e,
+  question_t** questions, pass_opt_t* opt)
 {
   ast_t* wp = consume_type(type, TK_NONE, false, NULL, opt);
-  bool fits = (wp != NULL) && is_subtype(ast_type(e->arg), wp, NULL, opt);
+  bool fits = (wp != NULL) &&
+    is_subtype_answered(ast_type(e->arg), wp, questions, opt);
 
   if((wp != NULL) && (wp != type))
     ast_free_unattached(wp);
@@ -1380,10 +1572,11 @@ static bool accepts_evidence(ast_t* type, evidence_t* e, pass_opt_t* opt)
 
 // Two types that each accept every argument are in conflict if neither is
 // narrower than the other and they aren't the same type.
-static bool evidence_conflicts(evidence_t* a, evidence_t* b, pass_opt_t* opt)
+static bool evidence_conflicts(evidence_t* a, evidence_t* b,
+  question_t** questions, pass_opt_t* opt)
 {
-  return (is_subtype(a->type, b->type, NULL, opt) ==
-    is_subtype(b->type, a->type, NULL, opt)) &&
+  return (is_subtype_answered(a->type, b->type, questions, opt) ==
+    is_subtype_answered(b->type, a->type, questions, opt)) &&
     !guard_equivalent_types_merge_as_written(a->type, b->type, opt);
 }
 
@@ -1413,7 +1606,8 @@ static ast_t* viewpoints_to_wider(ast_t* type, wider_t wider, bool only_varying,
 
 // The narrowest type in `list` that every argument fits, or NULL if there is
 // none. Sets accepts_all for each type in `list`.
-static evidence_t* narrowest_fit(evidence_t* list, pass_opt_t* opt)
+static evidence_t* narrowest_fit(evidence_t* list, question_t** questions,
+  pass_opt_t* opt)
 {
   evidence_t* best = NULL;
 
@@ -1422,11 +1616,12 @@ static evidence_t* narrowest_fit(evidence_t* list, pass_opt_t* opt)
     e->accepts_all = true;
 
     for(evidence_t* o = list; e->accepts_all && (o != NULL); o = o->next)
-      e->accepts_all = (o == e) || accepts_evidence(e->type, o, opt);
+      e->accepts_all = (o == e) ||
+        accepts_evidence(e->type, o, questions, opt);
 
     if(e->accepts_all && ((best == NULL) ||
-      (is_subtype(e->type, best->type, NULL, opt) &&
-      !is_subtype(best->type, e->type, NULL, opt))))
+      (is_subtype_answered(e->type, best->type, questions, opt) &&
+      !is_subtype_answered(best->type, e->type, questions, opt))))
       best = e;
   }
 
@@ -1437,7 +1632,7 @@ static evidence_t* narrowest_fit(evidence_t* list, pass_opt_t* opt)
 // at a wider type. If one of those fits every argument, they replace the types
 // in rec->direct.
 static evidence_t* narrowest_wider_fit(infer_record_t* rec, wider_t wider,
-  pass_opt_t* opt)
+  question_t** questions, pass_opt_t* opt)
 {
   evidence_t* list = NULL;
   evidence_t** end = &list;
@@ -1454,7 +1649,7 @@ static evidence_t* narrowest_wider_fit(infer_record_t* rec, wider_t wider,
   }
 
   alias_memo_free(plain);
-  evidence_t* best = narrowest_fit(list, opt);
+  evidence_t* best = narrowest_fit(list, questions, opt);
 
   if(best != NULL)
   {
@@ -1470,15 +1665,16 @@ static evidence_t* narrowest_wider_fit(infer_record_t* rec, wider_t wider,
 // Binds the type parameter to the narrowest of the given types that every
 // argument fits. It's a conflict if there is none, or if there are several and
 // they aren't the same type.
-static void settle_direct(infer_record_t* rec, pass_opt_t* opt)
+static void settle_direct(infer_record_t* rec, question_t** questions,
+  pass_opt_t* opt)
 {
-  evidence_t* best = narrowest_fit(rec->direct, opt);
+  evidence_t* best = narrowest_fit(rec->direct, questions, opt);
 
   // Two elements of tuples with different siblings can each be an iso^ for some
   // type arguments and a val for others, but not for the same ones. Neither
   // argument then fits the other's type, but both fit a val.
   for(int i = 0; (i < WIDER_COUNT) && (best == NULL); i++)
-    best = narrowest_wider_fit(rec, (wider_t)i, opt);
+    best = narrowest_wider_fit(rec, (wider_t)i, questions, opt);
 
   if(best == NULL)
   {
@@ -1490,8 +1686,8 @@ static void settle_direct(infer_record_t* rec, pass_opt_t* opt)
     {
       for(evidence_t* o = e->next; o != NULL; o = o->next)
       {
-        if(!accepts_evidence(e->type, o, opt) &&
-          !accepts_evidence(o->type, e, opt))
+        if(!accepts_evidence(e->type, o, questions, opt) &&
+          !accepts_evidence(o->type, e, questions, opt))
         {
           set_conflict(rec, e, o, false);
           return;
@@ -1507,7 +1703,8 @@ static void settle_direct(infer_record_t* rec, pass_opt_t* opt)
 
   for(evidence_t* e = rec->direct; e != NULL; e = e->next)
   {
-    if(e->accepts_all && (e != best) && evidence_conflicts(best, e, opt))
+    if(e->accepts_all && (e != best) &&
+      evidence_conflicts(best, e, questions, opt))
     {
       set_conflict(rec, best, e, true);
       return;
@@ -1522,14 +1719,14 @@ static void settle_direct(infer_record_t* rec, pass_opt_t* opt)
 // Sets the state of each record from its evidence. Types from nested positions
 // are exact, so they win over types from direct positions.
 static void settle_records(infer_record_t* records, size_t count,
-  pass_opt_t* opt)
+  question_t** questions, pass_opt_t* opt)
 {
   for(size_t i = 0; i < count; i++)
   {
     if(records[i].nested != NULL)
       settle_nested(&records[i], opt);
     else if(records[i].direct != NULL)
-      settle_direct(&records[i], opt);
+      settle_direct(&records[i], questions, opt);
   }
 }
 
@@ -2305,24 +2502,52 @@ static ast_t* viewpoints_to_wider(ast_t* type, wider_t wider, bool only_varying,
 }
 
 // Whether `typearg` satisfies `typeparam`'s constraint with `typeargs` for
+// `typeparams`. `questions` is as for is_subtype_answered.
+static bool meets_constraint_answered(ast_t* typeparam, ast_t* typearg,
+  ast_t* typeparams, ast_t* typeargs, question_t** questions, pass_opt_t* opt)
+{
+  ast_t* constraint = reify(ast_childidx(typeparam, 1), typeparams, typeargs,
+    opt, true);
+  question_t* question = find_question(*questions, typeparam, typearg,
+    constraint);
+  bool ok;
+
+  if(question != NULL)
+  {
+    ok = question->answer;
+  } else {
+    bool stopped;
+    ok = typearg_meets_constraint_noting_guard(typeparam, typearg, typeparams,
+      typeargs, &stopped, opt);
+
+    if(stopped)
+      add_question(questions, typeparam, typearg, constraint);
+  }
+
+  ast_free_unattached(constraint);
+  return ok;
+}
+
+// Whether `typearg` satisfies `typeparam`'s constraint with `typeargs` for
 // `typeparams`, and is concrete if it has to be.
 static bool typearg_is_valid(ast_t* typeparam, ast_t* typearg,
-  ast_t* typeparams, ast_t* typeargs, pass_opt_t* opt)
+  ast_t* typeparams, ast_t* typeargs, question_t** questions, pass_opt_t* opt)
 {
   // The constraint comes first because it rejects what can't be a type
   // argument, such as the type of a method that isn't called. is_concrete
   // asserts on that.
-  return typearg_meets_constraint(typeparam, typearg, typeparams, typeargs,
-    NULL, opt) && typearg_concrete_if_required(typeparam, typearg, opt);
+  return meets_constraint_answered(typeparam, typearg, typeparams, typeargs,
+    questions, opt) && typearg_concrete_if_required(typeparam, typearg, opt);
 }
 
 // Whether `typearg` is valid as the type argument after the decided `typeargs`.
 static bool candidate_is_valid(ast_t* typeparam, ast_t* typearg,
-  ast_t* typeparams, ast_t* typeargs, pass_opt_t* opt)
+  ast_t* typeparams, ast_t* typeargs, question_t** questions, pass_opt_t* opt)
 {
   ast_t* trial = ast_dup(typeargs);
   ast_append(trial, ast_dup(typearg));
-  bool ok = typearg_is_valid(typeparam, typearg, typeparams, trial, opt);
+  bool ok = typearg_is_valid(typeparam, typearg, typeparams, trial, questions,
+    opt);
   ast_free_unattached(trial);
   return ok;
 }
@@ -2331,7 +2556,8 @@ static bool candidate_is_valid(ast_t* typeparam, ast_t* typearg,
 // `arg` can be passed as that and it can be the type argument for the type
 // parameter. Otherwise returns NULL.
 static ast_t* widen_viewpoints(ast_t* type, bool look, ast_t* typeparam,
-  ast_t* typeparams, ast_t* typeargs, ast_t* arg, pass_opt_t* opt)
+  ast_t* typeparams, ast_t* typeargs, ast_t* arg, question_t** questions,
+  pass_opt_t* opt)
 {
   bool changed = false;
   alias_memo_t* plain = NULL;
@@ -2357,8 +2583,10 @@ static ast_t* widen_viewpoints(ast_t* type, bool look, ast_t* typeparam,
 
     ast_t* wp = consume_type(wider, TK_NONE, false, NULL, opt);
 
-    if((wp != NULL) && is_subtype(ast_type(arg), wp, NULL, opt) &&
-      candidate_is_valid(typeparam, wider, typeparams, typeargs, opt))
+    if((wp != NULL) &&
+      is_subtype_answered(ast_type(arg), wp, questions, opt) &&
+      candidate_is_valid(typeparam, wider, typeparams, typeargs, questions,
+        opt))
       result = wider;
     else
       ast_free_unattached(wider);
@@ -2378,7 +2606,8 @@ static ast_t* widen_viewpoints(ast_t* type, bool look, ast_t* typeparam,
 // `A = String box`, and so does `[A: String #read]` called with a
 // `(String ref | String val)`, because A needs a concrete type.
 static ast_t* widen_direct_cap(ast_t* type, ast_t* typeparam,
-  ast_t* typeparams, ast_t* typeargs, ast_t* arg, pass_opt_t* opt)
+  ast_t* typeparams, ast_t* typeargs, ast_t* arg, question_t** questions,
+  pass_opt_t* opt)
 {
   ast_t* constraint = ast_childidx(typeparam, 1);
   ast_t* arg_type = ast_type(arg);
@@ -2391,13 +2620,13 @@ static ast_t* widen_direct_cap(ast_t* type, ast_t* typeparam,
     ast_childcount(typeargs) + 1) != NULL)
     return NULL;
 
-  if(candidate_is_valid(typeparam, type, typeparams, typeargs, opt))
+  if(candidate_is_valid(typeparam, type, typeparams, typeargs, questions, opt))
     return NULL;
 
   // First try each viewpoint at a wider type, which keeps the capabilities of
   // the type's other members.
   ast_t* upper = widen_viewpoints(type, false, typeparam, typeparams, typeargs,
-    arg, opt);
+    arg, questions, opt);
 
   if(upper != NULL)
     return upper;
@@ -2419,8 +2648,10 @@ static ast_t* widen_direct_cap(ast_t* type, ast_t* typeparam,
     // The call checks an argument against the parameter's ephemeral form,
     // so an iso^ argument fits box, but a trn local doesn't fit trn.
     ast_t* wp = consume_type(candidate, TK_NONE, false, NULL, opt);
-    bool fit = (wp != NULL) && is_subtype(arg_type, wp, NULL, opt) &&
-      candidate_is_valid(typeparam, candidate, typeparams, typeargs, opt);
+    bool fit = (wp != NULL) &&
+      is_subtype_answered(arg_type, wp, questions, opt) &&
+      candidate_is_valid(typeparam, candidate, typeparams, typeargs, questions,
+        opt);
 
     if(wp != NULL)
       ast_free_unattached(wp);
@@ -2439,7 +2670,7 @@ static ast_t* widen_direct_cap(ast_t* type, ast_t* typeparam,
   // capability applies to a tuple.
   if(fit_count == 0)
     return widen_viewpoints(type, true, typeparam, typeparams, typeargs, arg,
-      opt);
+      questions, opt);
 
   ast_t* result = NULL;
 
@@ -2513,6 +2744,10 @@ typedef struct
   // ways: the call recovers a constructor call, each branch of a control-flow
   // expression fits by itself, or a literal takes the type of another branch.
   bool loose;
+
+  // The checks without an answer. `records` and the resolution have to use the
+  // same list.
+  question_t** questions;
 } infer_call_t;
 
 // Appends to `trial`, which holds type arguments for the first of
@@ -2634,7 +2869,8 @@ static bool arg_fits_trial(infer_call_t* call, ast_t* typeparam, ast_t* trial,
 
   ast_t* wp = required_trial_type(call, trial, param_type, narrow_from,
     narrow_stop, opt);
-  bool fits = (wp != NULL) && is_subtype(arg_type, wp, NULL, opt);
+  bool fits = (wp != NULL) &&
+    is_subtype_answered(arg_type, wp, call->questions, opt);
   ast_free_unattached(wp);
   return fits;
 }
@@ -2699,13 +2935,16 @@ static bool newref_fits_trial(infer_call_t* call, ast_t* typeparam,
 }
 
 // Whether `expr`, which has a type that isn't a literal type, fits
-// `param_type`. `as` is as for expr_fits_trial, and the other parameters are as
-// for arg_fits_trial_leaving.
+// `param_type`. If there is an error in `expr` already, it does. `as` is as for
+// expr_fits_trial, and the other parameters are as for arg_fits_trial_leaving.
 static bool value_fits_trial(infer_call_t* call, ast_t* typeparam, ast_t* trial,
   ast_t* param_type, ast_t* expr, ast_t* outer, ast_t* narrow_from,
   ast_t* narrow_stop, fits_as_t as, pass_opt_t* opt)
 {
   ast_t* type = ast_type(expr);
+
+  if(is_typecheck_error(type))
+    return true;
 
   if(as == FITS_AS_ALIAS)
   {
@@ -2937,7 +3176,7 @@ static fit_t inferred_fit(infer_call_t* call, infer_record_t* rec,
   if(trial_covers_type(ast_childidx(rec->typeparam, 1), call->all_typeparams,
     trial))
     fit = typearg_is_valid(rec->typeparam, inferred, call->all_typeparams,
-      trial, opt) ? FIT_YES : FIT_NO;
+      trial, call->questions, opt) ? FIT_YES : FIT_NO;
 
   ast_free_unattached(trial);
   return fit;
@@ -2966,7 +3205,6 @@ static bool default_fits_args(infer_call_t* call, infer_record_t* rec,
   // Arguments fit as their aliases and as their own types, which differ for
   // an iso^ or trn^ argument. A constructor call can also fit only after it's
   // recovered.
-  bool alias_ok = true;
   bool own_ok = true;
   ast_t* param = ast_child(call->params);
   ast_t* arg = ast_child(call->positional);
@@ -2986,35 +3224,34 @@ static bool default_fits_args(infer_call_t* call, infer_record_t* rec,
     if(is_type_literal(arg_type))
       continue;
 
+    // Only the argument's own type counts if its alias is the same type, or if
+    // the parameter type names a type parameter that is inferred later, with
+    // the method call, or not at all.
+    bool alias_counts = type_tracks_eph(arg_type) &&
+      ((call->other_typeparams == NULL) ||
+      !type_mentions_typeparams(param_type, call->other_typeparams)) &&
+      trial_covers_type(param_type, call->all_typeparams, trial);
+
+    // If the alias of an iso^ or trn^ argument doesn't fit the default, use the
+    // inferred type if it is known to be a valid type argument. The argument's
+    // own type then doesn't matter, and checking it could have no answer.
+    if(alias_counts && !typed_arg_fits_trial(call, typeparam, trial, param_type,
+      arg, FITS_AS_ALIAS, opt) &&
+      (inferred_fit(call, rec, typeargs, opt) == FIT_YES))
+    {
+      own_ok = false;
+      break;
+    }
+
     if(!typed_arg_fits_trial(call, typeparam, trial, param_type, arg,
       FITS_AS_IS, opt))
-    {
       own_ok = default_may_recover(call, rec, typeargs, opt) &&
         typed_arg_fits_trial(call, typeparam, trial, param_type, arg,
           FITS_AS_RECOVERED, opt);
-      continue;
-    }
-
-    // Only the argument's own type counts if the parameter type names a type
-    // parameter that is inferred later, with the method call, or not at all.
-    if(((call->other_typeparams != NULL) &&
-      type_mentions_typeparams(param_type, call->other_typeparams)) ||
-      !trial_covers_type(param_type, call->all_typeparams, trial))
-      continue;
-
-    if(!typed_arg_fits_trial(call, typeparam, trial, param_type, arg,
-      FITS_AS_ALIAS, opt))
-      alias_ok = false;
   }
 
   ast_free_unattached(trial);
-
-  if(!own_ok || alias_ok)
-    return own_ok;
-
-  // If an iso^ or trn^ argument fits the default, but its alias doesn't, use
-  // the inferred type if it is known to be a valid type argument.
-  return inferred_fit(call, rec, typeargs, opt) != FIT_YES;
+  return own_ok;
 }
 
 // Whether the type argument for `rec` in the last resolution is its default.
@@ -3083,7 +3320,7 @@ static bool reject_invalid_default(infer_call_t* call, ast_t* typeargs,
     infer_record_t* rec = &call->records[i];
     rec->default_violates = rec->default_kept &&
       !typearg_is_valid(rec->typeparam, typearg, call->typeparams, typeargs,
-        opt);
+        call->questions, opt);
   }
 
   infer_record_t* rejected = NULL;
@@ -3203,6 +3440,19 @@ static bool reject_default_for_literal(infer_call_t* call, ast_t* typeargs,
 
   rejected->default_rejected = true;
   return true;
+}
+
+// Reports the first argument that jumps away with no value. Returns false if
+// there is none.
+static bool report_jumping_arg(pass_opt_t* opt, ast_t* positional)
+{
+  for(ast_t* arg = ast_child(positional); arg != NULL; arg = ast_sibling(arg))
+  {
+    if(jumps_away_no_value(opt, arg, "an argument"))
+      return true;
+  }
+
+  return false;
 }
 
 // Resolves the type arguments from the records: default-first, in declaration
@@ -3326,23 +3576,12 @@ report_unbound_label:
       // method with no type parameters gives. Add no inference message.
       if(has_untyped)
       {
-        ast_t* untyped = ast_child(positional);
-
-        while(untyped != NULL)
-        {
-          if(jumps_away_no_value(opt, untyped, "an argument"))
-            break;
-
-          untyped = ast_sibling(untyped);
-        }
-
+        report_jumping_arg(opt, positional);
         ast_free_unattached(typeargs);
         return NULL;
       }
 
-      ast_error(opt->check.errors, error_at,
-        "could not infer the type arguments of '%s%s%s' from this call's "
-        "arguments",
+      ast_error(opt->check.errors, error_at, NOT_INFERRED_ERROR,
         (names->package != NULL) ? names->package : "",
         (names->package != NULL) ? "." : "",
         names->owner);
@@ -3367,7 +3606,7 @@ report_unbound_label:
     if(!resolved_is_owned && (rec->state == REC_BOUND) &&
       (rec->bound.arg != NULL))
       ta = widen_direct_cap(resolved, tp_node, typeparams, typeargs,
-        rec->bound.arg, opt);
+        rec->bound.arg, call->questions, opt);
 
     if(ta == NULL)
       ta = ast_dup(resolved);
@@ -3506,7 +3745,8 @@ static fit_t typearg_fits_call(infer_call_t* call, ast_t* typeparam,
 // are. These are the checks that the call runs later, so they give the same
 // answer for code that never runs and for intersections that no type satisfies.
 // check_constraints accepts a type argument outside its constraint in code that
-// never runs only if it reports errors, so this throws the errors away.
+// never runs only if it reports errors, so this throws the errors away. If the
+// check of a constraint has no answer, this uses the one in `call->questions`.
 static bool typeargs_are_valid(infer_call_t* call, ast_t* typeargs,
   ast_t* error_at, pass_opt_t* opt)
 {
@@ -3517,7 +3757,24 @@ static bool typeargs_are_valid(infer_call_t* call, ast_t* typeargs,
     check_constraints(error_at, call->typeparams, typeargs, true, opt);
   errors_free(opt->check.errors);
   opt->check.errors = errors;
-  return ok;
+
+  if(ok ||
+    (typeargs_fault(call->typeparams, typeargs, opt) != TYPEARG_UNDECIDED))
+    return ok;
+
+  bool valid = true;
+  ast_t* typearg = ast_child(typeargs);
+
+  for(ast_t* typeparam = ast_child(call->typeparams); valid &&
+    (typeparam != NULL); typeparam = ast_sibling(typeparam))
+  {
+    valid = (typearg_fault(typeparam, typearg, call->typeparams, typeargs, NULL,
+      opt) != TYPEARG_UNDECIDED) || meets_constraint_answered(typeparam,
+      typearg, call->typeparams, typeargs, call->questions, opt);
+    typearg = ast_sibling(typearg);
+  }
+
+  return valid;
 }
 
 // Whether the call accepts the type arguments `typeargs`. Skips what is the
@@ -3588,6 +3845,21 @@ static ast_t* resolve_loosely(pass_opt_t* opt, infer_call_t* call,
   return typeargs;
 }
 
+// Resolves the type arguments, and again with the loose rule for defaults if
+// that can keep one more.
+static ast_t* resolve_call(pass_opt_t* opt, infer_call_t* call,
+  bool has_untyped, ast_t* error_at, const infer_names_t* names)
+{
+  call->loose = false;
+  ast_t* typeargs = resolve_defaults(opt, call, has_untyped, error_at, names);
+
+  if((typeargs != NULL) && !names->strict && drops_default(call))
+    typeargs = resolve_loosely(opt, call, typeargs, has_untyped, error_at,
+      names);
+
+  return typeargs;
+}
+
 // Collects the evidence that the arguments give for the type parameters: a
 // record for each of `typeparams`, then for each of `other_typeparams`, `count`
 // in total. Sets `has_untyped` if an argument that could give evidence has no
@@ -3595,7 +3867,7 @@ static ast_t* resolve_loosely(pass_opt_t* opt, infer_call_t* call,
 // result with free_records.
 static infer_record_t* record_args(pass_opt_t* opt, ast_t* typeparams,
   ast_t* other_typeparams, ast_t* params, ast_t* positional, size_t count,
-  bool* has_untyped)
+  bool* has_untyped, question_t** questions)
 {
   size_t tp_count = ast_childcount(typeparams);
   size_t alloc_size = count * sizeof(infer_record_t);
@@ -3758,8 +4030,173 @@ static infer_record_t* record_args(pass_opt_t* opt, ast_t* typeparams,
     arg = ast_sibling(arg);
   }
 
-  settle_records(records, count, opt);
+  settle_records(records, count, questions, opt);
   return records;
+}
+
+// Collects the evidence and resolves the type arguments, with the current
+// answers. If a check has no answer and isn't in `call->questions`, this adds
+// it.
+static ast_t* resolve_with_answers(pass_opt_t* opt, infer_call_t* call,
+  bool has_untyped, ast_t* error_at, const infer_names_t* names)
+{
+  free_records(call->records, call->count);
+  call->records = record_args(opt, call->typeparams, call->other_typeparams,
+    call->params, call->positional, call->count, &has_untyped, call->questions);
+  return resolve_call(opt, call, has_untyped, error_at, names);
+}
+
+// The index of the first type argument that differs in the two lists. If there
+// is none, returns the number of type arguments.
+static size_t first_difference(ast_t* typeargs, ast_t* others, pass_opt_t* opt)
+{
+  size_t i = 0;
+  ast_t* other = ast_child(others);
+
+  for(ast_t* typearg = ast_child(typeargs); (typearg != NULL) &&
+    is_eqtype_exact(typearg, other, NULL, opt); typearg = ast_sibling(typearg))
+  {
+    other = ast_sibling(other);
+    i++;
+  }
+
+  return i;
+}
+
+// Reports that ponyc can't tell what the type arguments are. `question` is the
+// check whose answer changed last. `yes` and `no` are the type arguments with
+// each answer, or NULL for none. Both are NULL if there are too many
+// combinations of answers.
+static void report_undecided(pass_opt_t* opt, infer_call_t* call,
+  ast_t* error_at, const infer_names_t* names, question_t* question,
+  ast_t* yes, ast_t* no)
+{
+  errorframe_t frame = NULL;
+  ast_error_frame(&frame, error_at, NOT_INFERRED_ERROR,
+    (names->package != NULL) ? names->package : "",
+    (names->package != NULL) ? "." : "",
+    names->owner);
+
+  ast_t* arg = NULL;
+  size_t i = ((yes != NULL) && (no != NULL)) ?
+    first_difference(yes, no, opt) : call->count;
+
+  if(i < ast_childcount(call->typeparams))
+  {
+    infer_record_t* rec = &call->records[i];
+
+    if(rec->state == REC_BOUND)
+      arg = rec->bound.arg;
+    else if(rec->state == REC_PINNED)
+      arg = rec->pinned.arg;
+
+    ast_error_frame(&frame, (arg != NULL) ? arg : error_at,
+      "ponyc can't tell whether to use %s or %s for '%s'",
+      ast_print_type(ast_childidx(yes, i), opt->strtab),
+      ast_print_type(ast_childidx(no, i), opt->strtab),
+      ast_name(ast_child(rec->typeparam)));
+  }
+
+  explain_question(question, (arg != NULL) ? arg : error_at, &frame, opt);
+  errorframe_report(&frame, opt->check.errors);
+  report_typeargs_hint(opt, error_at, "write the type arguments explicitly",
+    names);
+}
+
+// Whether `call->typeparams` accept `typeargs` at `error_at`. If a check has no
+// answer, this is true. Unlike typeargs_are_valid, this doesn't look at the
+// other members of the call's receiver.
+static bool typeparams_may_accept(infer_call_t* call, ast_t* typeargs,
+  ast_t* error_at, pass_opt_t* opt)
+{
+  if(typeargs_fault(call->typeparams, typeargs, opt) == TYPEARG_UNDECIDED)
+    return true;
+
+  // As in typeargs_are_valid.
+  errors_t* errors = opt->check.errors;
+  opt->check.errors = errors_alloc();
+  bool ok = check_constraints(error_at, call->typeparams, typeargs, true, opt);
+  errors_free(opt->check.errors);
+  opt->check.errors = errors;
+  return ok;
+}
+
+// Whether two results of resolve_with_answers are the same for the call. Type
+// arguments that aren't valid whatever the missing answers are count as none.
+static bool same_result(infer_call_t* call, ast_t* typeargs, ast_t* others,
+  ast_t* error_at, pass_opt_t* opt)
+{
+  ast_t* lists[] = {typeargs, others};
+  bool valid[2];
+
+  for(size_t i = 0; i < 2; i++)
+  {
+    valid[i] = (lists[i] != NULL) &&
+      typeparams_may_accept(call, lists[i], error_at, opt);
+  }
+
+  return (valid[0] == valid[1]) && (!valid[0] ||
+    (first_difference(typeargs, others, opt) == ast_childcount(typeargs)));
+}
+
+// The most combinations of answers to try for one call.
+#define MAX_COMBINATIONS 64
+
+// Resolves the type arguments with each combination of answers to the checks
+// that have none. If the result is always the same, returns it. The type
+// arguments can still have a fault then. If there are none, reports why and
+// returns NULL. If the results differ, or there are too many combinations, sets
+// `*undecided`, reports that, and returns NULL.
+static ast_t* resolve_decided(pass_opt_t* opt, infer_call_t* call,
+  bool has_untyped, ast_t* error_at, const infer_names_t* names,
+  bool* undecided)
+{
+  errors_t* errors = opt->check.errors;
+  opt->check.errors = errors_alloc();
+  ast_t* typeargs = resolve_call(opt, call, has_untyped, error_at, names);
+  ast_t* others = NULL;
+  question_t* question = NULL;
+  *undecided = false;
+
+  for(size_t i = 1; !*undecided && next_answers(call->questions); i++)
+  {
+    question = *call->questions;
+
+    if(i == MAX_COMBINATIONS)
+    {
+      ast_free_unattached(typeargs);
+      ast_free_unattached(others);
+      typeargs = NULL;
+      others = NULL;
+      *undecided = true;
+      break;
+    }
+
+    ast_free_unattached(others);
+    others = resolve_with_answers(opt, call, has_untyped, error_at, names);
+    *undecided = !same_result(call, typeargs, others, error_at, opt);
+  }
+
+  errors_free(opt->check.errors);
+  opt->check.errors = errors;
+
+  if(*undecided)
+  {
+    // If an argument has no type and doesn't jump away, there is an error for
+    // it already.
+    if(!report_jumping_arg(opt, call->positional) && !has_untyped)
+      report_undecided(opt, call, error_at, names, question, others, typeargs);
+
+    ast_free_unattached(typeargs);
+    typeargs = NULL;
+  } else if(typeargs == NULL) {
+    // Again, for the errors.
+    typeargs = resolve_with_answers(opt, call, has_untyped, error_at, names);
+    pony_assert(typeargs == NULL);
+  }
+
+  ast_free_unattached(others);
+  return typeargs;
 }
 
 // Whether an argument for a parameter of type `p_type` may determine a type
@@ -3845,10 +4282,17 @@ static bool visit_waiting_args(pass_opt_t* opt, infer_record_t* records,
 ast_t* infer_typeargs(pass_opt_t* opt, ast_t* typeparams,
   ast_t* other_typeparams, ast_t* params, ast_t* positional,
   ast_t* namedargs, ast_t* error_at, const infer_names_t* names,
-  bool visit_args)
+  bool visit_args, bool* undecided)
 {
   pony_assert(ast_id(typeparams) == TK_TYPEPARAMS);
   pony_assert(ast_child(typeparams) != NULL);
+
+  bool ignored;
+
+  if(undecided == NULL)
+    undecided = &ignored;
+
+  *undecided = false;
 
   // `typeparams`, then `other_typeparams`.
   ast_t* all_typeparams = ast_dup(typeparams);
@@ -3862,8 +4306,9 @@ ast_t* infer_typeargs(pass_opt_t* opt, ast_t* typeparams,
 
   size_t count = ast_childcount(all_typeparams);
   bool has_untyped = false;
+  question_t* questions = NULL;
   infer_record_t* records = record_args(opt, typeparams, other_typeparams,
-    params, positional, count, &has_untyped);
+    params, positional, count, &has_untyped, &questions);
 
   if(visit_args)
   {
@@ -3872,6 +4317,7 @@ ast_t* infer_typeargs(pass_opt_t* opt, ast_t* typeparams,
     if(!visit_waiting_args(opt, records, typeparams, params, positional,
       namedargs, &visited, &has_untyped))
     {
+      free_questions(&questions);
       free_records(records, count);
       ast_free_unattached(all_typeparams);
       return NULL;
@@ -3879,9 +4325,10 @@ ast_t* infer_typeargs(pass_opt_t* opt, ast_t* typeparams,
 
     if(visited)
     {
+      free_questions(&questions);
       free_records(records, count);
       records = record_args(opt, typeparams, other_typeparams, params,
-        positional, count, &has_untyped);
+        positional, count, &has_untyped, &questions);
     }
   }
 
@@ -3911,13 +4358,11 @@ ast_t* infer_typeargs(pass_opt_t* opt, ast_t* typeparams,
   call.params = params;
   call.positional = positional;
   call.dep_cache = dep_cache;
-  ast_t* typeargs = resolve_defaults(opt, &call, has_untyped, error_at, names);
-
-  if((typeargs != NULL) && !names->strict && drops_default(&call))
-    typeargs = resolve_loosely(opt, &call, typeargs, has_untyped, error_at,
-      names);
-
-  free_records(records, count);
+  call.questions = &questions;
+  ast_t* typeargs = resolve_decided(opt, &call, has_untyped, error_at, names,
+    undecided);
+  free_questions(&questions);
+  free_records(call.records, count);
   ast_free_unattached(all_typeparams);
   if(dep_cache != NULL)
     ponyint_pool_free_size(arg_count * sizeof(bool), dep_cache);

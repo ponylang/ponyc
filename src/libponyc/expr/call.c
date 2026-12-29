@@ -230,6 +230,18 @@ static bool call_infers_typeargs(pass_opt_t* opt, ast_t* lhs)
   return bindable;
 }
 
+// The members without type arguments whose errors to report.
+typedef enum report_members_t
+{
+  REPORT_ALL,
+
+  // The ones that have none because a check has no answer.
+  REPORT_UNDECIDED,
+
+  // The ones that have none whatever the missing answers are.
+  REPORT_DECIDED
+} report_members_t;
+
 // How to work out the type arguments of a call on a receiver with several
 // members.
 typedef struct member_typeargs_t
@@ -240,6 +252,7 @@ typedef struct member_typeargs_t
   // Whether to infer type arguments from the arguments, and not use defaults.
   ast_t* positional;
   const infer_names_t* names;
+  report_members_t report;
   // The type arguments of two members that aren't the same type.
   ast_t* conflict[2];
 } member_typeargs_t;
@@ -302,7 +315,8 @@ static void return_named_args(ast_t* call, ast_t* params)
 // The names of the arguments can stand for other parameters in the method of
 // another member.
 static ast_t* infer_from_args(pass_opt_t* opt, ast_t* typeparams,
-  ast_t* params, ast_t* call, const infer_names_t* names, bool visit_args)
+  ast_t* params, ast_t* call, const infer_names_t* names, bool visit_args,
+  bool* undecided)
 {
   bool lent = ast_id(ast_childidx(call, 2)) == TK_NAMEDARGS;
 
@@ -311,7 +325,7 @@ static ast_t* infer_from_args(pass_opt_t* opt, ast_t* typeparams,
 
   ast_t* typeargs = infer_typeargs(opt, typeparams, NULL, params,
     ast_childidx(call, 1), lent ? NULL : ast_childidx(call, 2), call, names,
-    visit_args);
+    visit_args, undecided);
 
   if(lent)
     return_named_args(call, params);
@@ -328,24 +342,29 @@ static ast_t* infer_from_shared(pass_opt_t* opt, ast_t* typeparams,
   ast_t* params, ast_t* call, const infer_names_t* names, bool visit_args)
 {
   if(ast_id(ast_childidx(call, 2)) != TK_NAMEDARGS)
-    return infer_from_args(opt, typeparams, params, call, names, visit_args);
+    return infer_from_args(opt, typeparams, params, call, names, visit_args,
+      NULL);
 
   errors_t* errors = opt->check.errors;
   opt->check.errors = errors_alloc();
   ast_t* typeargs = infer_from_args(opt, typeparams, params, call, names,
-    false);
+    false, NULL);
   errors_free(opt->check.errors);
   opt->check.errors = errors;
 
   if((typeargs != NULL) || report_disputed_name(opt, call))
     return typeargs;
 
-  return infer_from_args(opt, typeparams, params, call, names, visit_args);
+  return infer_from_args(opt, typeparams, params, call, names, visit_args,
+    NULL);
 }
 
-static ast_t* typeargs_of_method(pass_opt_t* opt, member_typeargs_t* m,
-  deferred_reification_t* method)
+// The type arguments for `method`, or NULL. Sets `*undecided` to whether it's
+// NULL because a check has no answer.
+static ast_t* find_typeargs_of_method(pass_opt_t* opt, member_typeargs_t* m,
+  deferred_reification_t* method, bool* undecided)
 {
+  *undecided = false;
   ast_t* own = deferred_reify_own_def(method, NULL, opt);
   ast_t* typeparams = ast_childidx(own, 2);
   ast_t* params = ast_childidx(own, 3);
@@ -355,7 +374,7 @@ static ast_t* typeargs_of_method(pass_opt_t* opt, member_typeargs_t* m,
   if((m->positional != NULL) && has_bindable_param(params, typeparams))
   {
     typeargs = infer_from_args(opt, typeparams, params, m->call, m->names,
-      false);
+      false, undecided);
     ok = typeargs != NULL;
   } else {
     typeargs = (m->written != NULL) ? ast_dup(m->written) :
@@ -363,7 +382,13 @@ static ast_t* typeargs_of_method(pass_opt_t* opt, member_typeargs_t* m,
     ok = add_default_typeargs(opt, typeparams, typeargs);
   }
 
-  ok = ok && check_constraints(m->call, typeparams, typeargs, true, opt);
+  if(ok && !check_constraints(m->call, typeparams, typeargs, true, opt))
+  {
+    ok = false;
+    *undecided = typeargs_fault(typeparams, typeargs, opt) ==
+      TYPEARG_UNDECIDED;
+  }
+
   ast_free_unattached(own);
 
   if(!ok)
@@ -375,21 +400,48 @@ static ast_t* typeargs_of_method(pass_opt_t* opt, member_typeargs_t* m,
   return typeargs;
 }
 
+// find_typeargs_of_method, but reports only the errors that `m->report`
+// selects.
+static ast_t* typeargs_of_method(pass_opt_t* opt, member_typeargs_t* m,
+  deferred_reification_t* method, bool* undecided)
+{
+  if(m->report != REPORT_ALL)
+  {
+    errors_t* errors = opt->check.errors;
+    opt->check.errors = errors_alloc();
+    ast_t* typeargs = find_typeargs_of_method(opt, m, method, undecided);
+    errors_free(opt->check.errors);
+    opt->check.errors = errors;
+
+    if((typeargs != NULL) || (*undecided != (m->report == REPORT_UNDECIDED)))
+      return typeargs;
+  }
+
+  return find_typeargs_of_method(opt, m, method, undecided);
+}
+
 // The type arguments that all members of `method` agree on, or NULL. Each
 // member of a union has to have some. A member of an intersection that has none
-// doesn't count if another one has. The caller owns the result.
+// doesn't count if another one has, unless it has none because a check has no
+// answer: then the result is NULL. Sets `*undecided` to whether it's NULL for
+// that reason. If a member of a union definitely has none, `*undecided` is
+// false, even if a check for another one has no answer. The caller owns the
+// result.
 static ast_t* typeargs_of_members(pass_opt_t* opt, member_typeargs_t* m,
-  deferred_reification_t* method)
+  deferred_reification_t* method, bool* undecided)
 {
-  ast_t* typeargs = typeargs_of_method(opt, m, method);
+  ast_t* typeargs = typeargs_of_method(opt, m, method, undecided);
 
   for(deferred_other_t* o = method->others; o != NULL; o = o->next)
   {
+    bool in_union = o->members_of == TK_UNIONTYPE;
+
     // The union can be a member of an intersection with the others after it.
-    if((typeargs == NULL) && (o->members_of == TK_UNIONTYPE))
+    if(in_union && (typeargs == NULL) && !*undecided)
       continue;
 
-    ast_t* other = typeargs_of_members(opt, m, o->method);
+    bool other_undecided;
+    ast_t* other = typeargs_of_members(opt, m, o->method, &other_undecided);
 
     if(m->conflict[0] != NULL)
     {
@@ -397,16 +449,19 @@ static ast_t* typeargs_of_members(pass_opt_t* opt, member_typeargs_t* m,
       return NULL;
     }
 
-    if(other == NULL)
-    {
-      if(o->members_of == TK_UNIONTYPE)
-      {
-        ast_free_unattached(typeargs);
-        typeargs = NULL;
-      }
+    bool none = in_union && (other == NULL) && !other_undecided;
 
+    if(none || *undecided || other_undecided)
+    {
+      ast_free_unattached(typeargs);
+      ast_free_unattached(other);
+      typeargs = NULL;
+      *undecided = !none;
       continue;
     }
+
+    if(other == NULL)
+      continue;
 
     if(typeargs == NULL)
     {
@@ -438,16 +493,73 @@ static ast_t* typeargs_of_members(pass_opt_t* opt, member_typeargs_t* m,
   return typeargs;
 }
 
+// Whether each argument that `call` passes by position has a type.
+static bool args_have_types(ast_t* call)
+{
+  for(ast_t* arg = ast_child(ast_childidx(call, 1)); arg != NULL;
+    arg = ast_sibling(arg))
+  {
+    if((ast_id(arg) != TK_NONE) &&
+      ((ast_type(arg) == NULL) || is_typecheck_error(ast_type(arg))))
+      return false;
+  }
+
+  return true;
+}
+
+// Whether inferring type arguments for the signature that the members of the
+// receiver share fails only because a check has no answer. False if an argument
+// has no type yet.
+static bool shared_is_undecided(pass_opt_t* opt, ast_t* typeparams,
+  ast_t* params, ast_t* call, const infer_names_t* names)
+{
+  if(!args_have_types(call))
+    return false;
+
+  errors_t* errors = opt->check.errors;
+  opt->check.errors = errors_alloc();
+  bool undecided;
+  ast_free_unattached(infer_from_args(opt, typeparams, params, call, names,
+    false, &undecided));
+  errors_free(opt->check.errors);
+  opt->check.errors = errors;
+  return undecided;
+}
+
 // typeargs_of_members, without errors.
 static ast_t* try_typeargs_of_members(pass_opt_t* opt, member_typeargs_t* m,
+  deferred_reification_t* method, bool* undecided)
+{
+  errors_t* errors = opt->check.errors;
+  opt->check.errors = errors_alloc();
+  ast_t* typeargs = typeargs_of_members(opt, m, method, undecided);
+  errors_free(opt->check.errors);
+  opt->check.errors = errors;
+  return typeargs;
+}
+
+// Whether a member of the intersection that `method` is from has type arguments
+// of its own. Members that are unions or intersections don't count.
+static bool any_member_has_typeargs(pass_opt_t* opt, member_typeargs_t* m,
   deferred_reification_t* method)
 {
   errors_t* errors = opt->check.errors;
   opt->check.errors = errors_alloc();
-  ast_t* typeargs = typeargs_of_members(opt, m, method);
+  bool undecided;
+  ast_t* typeargs = find_typeargs_of_method(opt, m, method, &undecided);
+
+  for(deferred_other_t* o = method->others; (typeargs == NULL) && (o != NULL);
+    o = o->next)
+  {
+    if(o->method->others == NULL)
+      typeargs = find_typeargs_of_method(opt, m, o->method, &undecided);
+  }
+
   errors_free(opt->check.errors);
   opt->check.errors = errors;
-  return typeargs;
+  bool found = typeargs != NULL;
+  ast_free_unattached(typeargs);
+  return found;
 }
 
 bool find_members_typeargs(pass_opt_t* opt, ast_t* call, ast_t* lhs,
@@ -472,25 +584,35 @@ bool find_members_typeargs(pass_opt_t* opt, ast_t* call, ast_t* lhs,
   bool disputed = (positional != NULL) &&
     (ast_id(ast_childidx(call, 2)) == TK_NAMEDARGS);
 
-  member_typeargs_t m = {call, written, positional, names, {NULL, NULL}};
-  *typeargs = try_typeargs_of_members(opt, &m, method);
+  member_typeargs_t m = {call, written, positional, names, REPORT_ALL,
+    {NULL, NULL}};
+  bool undecided;
+  *typeargs = try_typeargs_of_members(opt, &m, method, &undecided);
 
-  if((*typeargs == NULL) && (m.conflict[0] == NULL) && visit_args && !disputed)
+  if((*typeargs == NULL) && !undecided && (m.conflict[0] == NULL) &&
+    visit_args && !disputed)
   {
     // An argument without a type can be what's missing. Visiting it reports its
     // errors, so do that only once.
     AST_GET_CHILDREN(ast_type(lhs), cap, typeparams, params);
-    ast_t* joined = infer_from_args(opt, typeparams, params, call, names,
-      true);
 
-    if(joined == NULL)
+    // At least one member has no type arguments whatever the missing answers
+    // are, or needs the type of an argument that has none yet. An error about a
+    // missing answer would hide that.
+    if(!shared_is_undecided(opt, typeparams, params, call, names))
     {
-      deferred_reify_free(method);
-      return false;
-    }
+      ast_t* joined = infer_from_args(opt, typeparams, params, call, names,
+        true, NULL);
 
-    ast_free_unattached(joined);
-    *typeargs = try_typeargs_of_members(opt, &m, method);
+      if(joined == NULL)
+      {
+        deferred_reify_free(method);
+        return false;
+      }
+
+      ast_free_unattached(joined);
+      *typeargs = try_typeargs_of_members(opt, &m, method, &undecided);
+    }
   }
 
   if(m.conflict[0] != NULL)
@@ -507,7 +629,19 @@ bool find_members_typeargs(pass_opt_t* opt, ast_t* call, ast_t* lhs,
   } else if((*typeargs == NULL) &&
     !(disputed && report_disputed_name(opt, call))) {
     // Again, for the errors.
-    typeargs_of_members(opt, &m, method);
+    m.report = undecided ? REPORT_UNDECIDED : REPORT_DECIDED;
+    typeargs_of_members(opt, &m, method, &undecided);
+
+    // If the type arguments come from the arguments and one of those has no
+    // type, the error can be about that.
+    if((m.report == REPORT_UNDECIDED) &&
+      ((positional == NULL) || args_have_types(call)) &&
+      (ast_id(ast_type(ast_child(lhs))) == TK_ISECTTYPE) &&
+      any_member_has_typeargs(opt, &m, method))
+      ast_error_continue(opt->check.errors, call, "to use the '%s' method of "
+        "another member of %s, first assign the receiver to a variable that "
+        "has the type of that member", ast_name(ast_childidx(lhs, 1)),
+        ast_print_type(ast_type(ast_child(lhs)), opt->strtab));
   }
 
   deferred_reify_free(method);
@@ -5923,7 +6057,7 @@ static ast_result_t constructor_path_infer(pass_opt_t* opt, ast_t* ast,
   names->owner = ast_name(owner);
 
   ast_t* inferred = infer_typeargs(opt, class_typeparams, other_tp, params,
-    positional, namedargs, typeref, names, true);
+    positional, namedargs, typeref, names, true, NULL);
 
   if(inferred == NULL)
     return constructor_path_failed(opt, ast, typeref, class_typeparams);

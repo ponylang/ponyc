@@ -3,6 +3,7 @@
 
 #include "util.h"
 
+#include <algorithm>
 #include <string>
 #include <vector>
 
@@ -10818,5 +10819,599 @@ TEST_F(TypeArgInferenceTest, IftypeArgumentWithDeclaredTypeIsEvidence)
   {
     SCOPED_TRACE(call);
     check_default_row(std::string(prelude) + call, NULL);
+  }
+}
+
+// Whether a U8 is a Nested[None] has no answer, because comparing their methods
+// never ends. The same goes for an E and a Nested[None], a V tag and an
+// NT[None], a V iso and an NTIso[None], a CV ref and an NR[None], and a CV val
+// and an NV[None].
+static const char* const undecided_types =
+  "interface val Nested[T: Any #any]\n"
+  "  fun add(y: U8): Nested[Nested[T]]\n"
+  "interface tag NT[T: Any #any]\n"
+  "  fun tag go(y: U8): NT[NT[T]]\n"
+  "interface iso NTIso[T: Any #any]\n"
+  "  fun tag go(y: U8): NT[NT[T]]\n"
+  "interface ref NR[T: Any #any]\n"
+  "  fun ref back(y: U8): NR[NR[T]]\n"
+  "interface val NV[T: Any #any]\n"
+  "  fun box go(y: U8): NV[NV[T]]\n"
+  "class V\n"
+  "  new iso create() => None\n"
+  "  fun tag go(y: U8): V tag => this\n"
+  "class CV\n"
+  "  new create() => None\n"
+  "  fun ref back(y: U8): CV => this\n"
+  "  fun box go(y: U8): CV val => recover CV end\n"
+  "interface val Eats[T: Any val]\n"
+  "  fun eat(a: T): None\n"
+  "primitive EatsE\n"
+  "  fun eat(a: E): None => None\n"
+  "primitive EatsAny\n"
+  "  fun eat(a: Any val): None => None\n"
+  "primitive E\n"
+  "  fun add(y: U8): E => E\n"
+  "  fun eat(a: String): None => None\n";
+
+TEST_F(TypeArgInferenceTest, UndecidedCheck)
+{
+  const char* prelude =
+    "class W[X: Any val = Nested[None]]\n"
+    "  new create(x: X) => None\n"
+    "interface tag Makes[T: Any #any]\n"
+    "  new tag create()\n"
+    "  fun tag go(y: U8): Makes[Makes[T]]\n"
+    "interface tag Abstract\n"
+    "  new tag create()\n"
+    "  fun tag go(y: U8): Abstract\n"
+    "class Made is Makes[None]\n"
+    "  new tag create() => None\n"
+    "  fun tag go(y: U8): (Abstract & Makes[Makes[None]]) => go(y)\n"
+    "interface val EatsE2[T: Any #any]\n"
+    "  fun mul(y: U8): EatsE2[EatsE2[T]]\n"
+    "  fun eat(a: E): None\n"
+    "primitive MayEatE2\n"
+    "  fun mul(y: U8): MayEatE2 => MayEatE2\n"
+    "  fun eat(a: E): None => None\n"
+    "class K[A: V #any]\n"
+    "  let a: A\n"
+    "  new create(a': A) => a = consume a'\n"
+    "primitive P\n";
+
+  // `info` is the part of the error that names two types: the type argument if
+  // the check without an answer passes, and the one if it fails.
+  const struct { const char* method; const char* call; const char* info;
+    const char* error; } rows[] =
+  {
+    {"fun f[X: Any val = Nested[None]](x: X) => None", "f(u)",
+      "use Nested[None val] val or U8 val for 'X'", NULL},
+    {"fun f[X: Any val = (Nested[None] | String)](x: X) => None", "f(u)",
+      "use (Nested[None val] val | String val) or U8 val for 'X'", NULL},
+    {"fun f[X: Any val = Nested[None]](x: X, y: X) => None", "f(u, u)",
+      "use Nested[None val] val or U8 val for 'X'", NULL},
+    {"fun f[X: Any val = Nested[None]](x: X) => None",
+      "f(if true then u else U8(2) end)",
+      "use Nested[None val] val or U8 val for 'X'", NULL},
+    {"fun f[X: Any val = Nested[None]](x: X) => None",
+      "f(if true then u else 2 end)",
+      "use Nested[None val] val or U8 val for 'X'", NULL},
+    {"fun f[X: Any val = Nested[None]](x: (X, U8)) => None", "f((u, u))",
+      "use Nested[None val] val or U8 val for 'X'", NULL},
+    {"fun f[X: Any val = Nested[None]](x: X) => None", "this~f(u)",
+      "use Nested[None val] val or U8 val for 'X'", NULL},
+    {"fun f(w: W) => None", "W(u)",
+      "use Nested[None val] val or U8 val for 'X'", NULL},
+
+    // The default names another type parameter.
+    {"fun f[X: Any val, Y: Any val = Nested[X]](x: X, y: Y) => None",
+      "f(None, u)", "use Nested[None val] val or U8 val for 'Y'", NULL},
+
+    // Written type arguments, and an argument that fits for certain.
+    {"fun f[X: Any val = Nested[None]](x: X) => None", "f[U8](u)", NULL, NULL},
+    {"fun f[X: Any val = Nested[None]](x: X) => None", "f[Nested[None]](u)",
+      NULL, "argument not assignable to parameter"},
+    {"fun f[X: Any val = (Nested[None] | String)](x: X): Array[X] => [x]",
+      "let a: Array[(Nested[None] | String)] = f(\"s\")", NULL, NULL},
+
+    // Something else rules out the default: the argument, another argument
+    // before or after it, the constraint, or an argument with a literal.
+    {"fun f[X: Any val = Nested[None]](x: X): X => x",
+      "let s: String = f(\"s\")", NULL, NULL},
+    {"fun f[X: Any val = Nested[None]](x: X, y: Array[X]): X => x",
+      "let r: U8 = f(u, Array[U8])", NULL, NULL},
+    {"fun f[X: Any val = Nested[None]](x: Array[X], y: X): X => y",
+      "let r: U8 = f(Array[U8], u)", NULL, NULL},
+    {"fun f[X: U8 = Nested[None]](x: X): X => x", "let r: U8 = f(u)", NULL,
+      NULL},
+    {"fun f[X: Any val = Nested[None]](x: X, y: (Array[X], U8)): X => x",
+      "let r: U8 = f(u, (Array[U8], 1))", NULL, NULL},
+
+    // The default may be outside the constraint.
+    {"fun f[X: (Nested[None] | String) = (U8 | String)](x: X) => None",
+      "f(\"s\")", "use (U8 val | String val) or String val for 'X'", NULL},
+
+    // Y isn't valid, whatever X is.
+    {"fun f[X: Any val = Nested[None], Y: String](x: X, y: Y) => None",
+      "f(u, u)", NULL, "type argument is outside its constraint"},
+
+    // Whether the default is inside the constraint has no answer. But the
+    // constraint needs a concrete type, and the default isn't one.
+    {"fun f[X: Makes[None] = Abstract](x: X): X => x",
+      "let r: Made tag = f(Made)", NULL, NULL},
+
+    // The default of X rules out the default of A, but the argument with the
+    // literal then rules out the default of X.
+    {"fun f[A: Eats[X] = (EatsE | EatsAny), X: Any val = Nested[None]]"
+      "(a: A, x: X, y: (Array[X], U8)) => None",
+      "f(EatsE, E, (Array[E], 1))",
+      "use EatsE val or (EatsE val | EatsAny val) for 'A'", NULL},
+
+    // Whether each argument fits its default has no answer. A gets its default
+    // only if the first argument fits it and the second one doesn't.
+    {"fun f[A: Eats[X] = EatsE2[None], X: Any val = Nested[None]]"
+      "(a: A, x: X, y: (Array[X], U8)) => None",
+      "f(MayEatE2, E, (Array[E], 1))",
+      "use EatsE2[None val] val or MayEatE2 val for 'A'", NULL},
+
+    // If the value next to the literal doesn't fit the default of X, that rules
+    // out the default of A.
+    {"fun f[A: Any val = (String | None), "
+      "X: Any val = (Nested[None] | Eats[A])](a: A, y: (X, U8)): A => a",
+      "f(\"s\", (E, 1))",
+      "use (String val | None val) or String val for 'A'", NULL},
+
+    // A V iso^ fits the default as a V iso. Its alias, a V tag, only fits if
+    // it's an NT[None].
+    {"fun f[X: Any #any = (NT[None] | V iso)](x: X) => None", "f(V)",
+      "use (NT[None val] tag | V iso) or V iso for 'X'", NULL},
+    {"fun f[X: Any #any = (NT[None] | V iso)](x: X) => None", "f[V iso](V)",
+      NULL, NULL},
+    {"fun f[X: Any #any = (NT[None] | V iso)](x: X) => None",
+      "f[(NT[None] | V iso)](V)", NULL, NULL},
+
+    // The argument has the type of the default.
+    {"fun f[X: Any #any = (NT[None] | V iso)](x: X) => None",
+      "let w: (NT[None] | V iso) = V\n    f(consume w)", NULL, NULL},
+
+    // A V iso is outside the constraint, so the default stays.
+    {"fun f[X: Any #share = (NT[None] | V val)](x: X): X => x",
+      "let r: (NT[None] | V val) = f(V)", NULL, NULL},
+
+    // A V iso may be inside the constraint.
+    {"fun f[X: (NTIso[None] | V val) = V val](x: X) => None", "f(V)",
+      "use V iso or V val for 'X'", NULL},
+
+    // A recovered CV fits the default, but a CV ref may be inside the
+    // constraint.
+    {"fun f[X: (NR[None] | CV val) = CV val](x: X) => None", "f(CV)",
+      "use CV ref or CV val for 'X'", NULL},
+
+    // The default may be outside the constraint, and a recovered CV fits it.
+    {"fun f[X: (NV[None] | CV tag) = CV val](x: X) => None", "f(CV)",
+      "use CV val or CV tag for 'X'", NULL},
+
+    // Whether the default of Y is inside its constraint has no answer. If it
+    // is, the call keeps the default of X.
+    {"fun f[X: Any #share = CV val, Y: (Nested[None] | String) = U8](x: X) =>"
+      " None", "f(CV)", "use CV val or CV tag for 'X'", NULL},
+
+    // The argument has a name.
+    {"fun f[X: Any val = Nested[None]](x: X) => None", "f(where x = E)",
+      "use Nested[None val] val or E val for 'X'", NULL},
+
+    // The default of X stays. Only Y depends on the check.
+    {"fun f[X: Any #share = CV val, Y: (NR[None] | CV box)](x: X, y: Y) =>"
+      " None", "f(CV, CV)", "use CV ref or CV box for 'Y'", NULL},
+
+    // A recovered CV may fit the default.
+    {"fun f[X: Any #share = NV[None]](x: X) => None", "f(CV)",
+      "use NV[None val] val or CV tag for 'X'", NULL},
+
+    // There is no default. If a CV ref is outside the constraint, X is a
+    // CV box.
+    {"fun f[X: (NR[None] | CV box)](x: X) => None", "f(CV)",
+      "use CV ref or CV box for 'X'", NULL},
+
+    // The same for the bound of a viewpoint.
+    {"fun f[X: (NT[None] | String tag)](x: X) => None\n"
+      "  fun h[A: V #any](k: K[A] box) => f(k.a)", "None",
+      "use A tag or K[A #any] box->A #any for 'X'", NULL},
+
+    // Y is outside its constraint, but that's no error in a branch that never
+    // runs. X still depends on the check.
+    {"fun f[X: Any val = Nested[None], Y: Array[String]](x: X, y: Y) => None\n"
+      "  fun h[T: U8](t: Array[T]) => iftype T <: String then f(E, t) end",
+      "None", "use Nested[None val] val or E val for 'X'", NULL},
+
+    // The error for the argument comes first.
+    {"fun f[X: Any val = Nested[None]](x: X, y: U8) => None", "f(u, return)",
+      NULL, "an argument can't be an expression that jumps away with no value"},
+    {"fun f[X: Any val = Nested[None]](x: X, y: X) => None",
+      "f(u, None.foo())", NULL, "couldn't find 'foo' in 'None'"}
+  };
+
+  for(const auto& row : rows)
+  {
+    std::string src = std::string(undecided_types) + prelude + "  " +
+      row.method + "\n  fun g(u: U8) =>\n    " + row.call;
+    SCOPED_TRACE(src);
+
+    if(row.info == NULL)
+    {
+      DO(check_default_row(src, row.error));
+      continue;
+    }
+
+    std::string error = "could not infer the type arguments of '";
+    error += (row.call[0] == 'W') ? "W" : "f";
+    error += "' from this call's arguments";
+    std::string info = std::string("ponyc can't tell whether to ") + row.info;
+    TearDown();
+    SetUp();
+    DO(test_expected_error_with_frame(src.c_str(), "expr", error.c_str(),
+      info.c_str()));
+  }
+}
+
+TEST_F(TypeArgInferenceTest, UndecidedCheck_Reason)
+{
+  const char* error =
+    "could not infer the type arguments of 'f' from this call's arguments";
+
+  const struct { const char* method; const char* call; const char* info; }
+    rows[] =
+  {
+    {"fun f[X: Any val = Nested[None]](x: X) => None", "f(E)",
+      "E val is not a subtype of Nested["},
+    {"fun f[X: Any #any = (NT[None] | V iso)](x: X) => None", "f(V)",
+      "V tag is not a subtype of NT["},
+    {"fun f[X: (NTIso[None] | V val) = V val](x: X) => None", "f(V)",
+      "ponyc can't tell whether V iso is inside the constraint of 'X'"},
+
+    // Only an ephemeral V iso can be an NTIso[None].
+    {"fun f[X: (NTIso[None] | V val) = NTIso[None]](x: X) => None", "f(V)",
+      "ponyc can't tell whether V iso^ is a subtype of NTIso[None val] iso"},
+
+    // Another argument decides X.
+    {"fun f[X: Any val = Nested[None], Y: Any val = Nested[String]]"
+      "(x: X, xs: Array[X], y: Y) => None", "f(E, Array[E], E)",
+      "ponyc can't tell whether E val is a subtype of Nested[String val] val"},
+
+    // If an E isn't a Nested[None], only the union accepts both arguments.
+    {"fun f[X: Any val](x: X, y: X) => None\n"
+      "  fun h(n: Nested[None], m: (E | Nested[None])) => f(n, m)", "None",
+      "ponyc can't tell whether (E val | Nested[None val] val) is a subtype of "
+      "Nested[None val] val"}
+  };
+
+  for(const auto& row : rows)
+  {
+    std::string src = std::string(undecided_types) + "primitive P\n  " +
+      row.method + "\n  fun g() =>\n    " + row.call;
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    DO(test_expected_error_with_frame(src.c_str(), "expr", error, row.info));
+    DO(check_frame_contains(0, "comparing their methods never ends"));
+  }
+}
+
+TEST_F(TypeArgInferenceTest, UndecidedCheck_ReceiverWithMembers)
+{
+  const char* undecided =
+    "could not infer the type arguments of 'f' from this call's arguments";
+
+  const struct { const char* a; const char* b; const char* receiver;
+    const char* call; const char* error; } rows[] =
+  {
+    // Without an answer for A, the type arguments from B don't count either.
+    {"[X: Any val = Nested[None]]", "[X: Any val = Any val]", "(A & B)", "f(u)",
+      undecided},
+    {"[X: Any val = Nested[None]]", "[X: Any val = Any val]", "(B & A)", "f(u)",
+      undecided},
+    {"[X: Any val = Nested[None]]", "[X: Any val = Any val]", "(A | B)", "f(u)",
+      undecided},
+    {"[X: Any val = Nested[None]]", "[X: Any val = Any val]", "(B | A)", "f(u)",
+      undecided},
+
+    // A default may be outside its constraint, and the call has no argument.
+    {"[X: (Nested[None] | String) = U8]", "[X: Any val = U8]", "(A & B)",
+      "none()", "type argument is outside its constraint"},
+    {"[X: (Nested[None] | String) = U8]", "[X: Any val = U8]", "(B & A)",
+      "none()", "type argument is outside its constraint"},
+
+    // A doesn't count, because a U8 is outside its constraint.
+    {"[X: String = Nested[None]]", "[X: Any val]", "(A & B)", "f(u)", NULL},
+    {"[X: String = Nested[None]]", "[X: Any val]", "(B & A)", "f(u)", NULL}
+  };
+
+  for(const auto& row : rows)
+  {
+    std::string src = std::string(undecided_types) +
+      "interface val A\n  fun f" + row.a + "(x: X): None\n"
+      "  fun none" + row.a + "(): None\n"
+      "  fun only_a(): None\n"
+      "interface val B\n  fun f" + row.b + "(x: X): None\n"
+      "  fun none" + row.b + "(): None\n"
+      "  fun only_b(): None\n"
+      "primitive P\n  fun g(r: " + row.receiver + ", u: U8) =>\n    r." +
+      row.call;
+    SCOPED_TRACE(src);
+    check_default_row(src, row.error);
+  }
+}
+
+TEST_F(TypeArgInferenceTest, UndecidedCheck_ReasonOnAnIntersection)
+{
+  std::string src = std::string(undecided_types) +
+    "interface val A\n"
+    "  fun f[X: (Nested[None] | String)](x: X): None\n"
+    "interface val B\n"
+    "  fun f[X: Any val](x: X): None\n"
+    "primitive P\n"
+    "  fun g(r: (A & B), e: E) => r.f[E](e)";
+
+  DO(test_expected_error_with_frame(src.c_str(), "expr",
+    "type argument is outside its constraint",
+    "to use the 'f' method of another member of (A val & B val), first "
+    "assign the receiver to a variable that has the type of that member"));
+
+  // There is no such variable for the member of a union, and no other method to
+  // use if the argument is outside the constraint of the other one too.
+  const struct { const char* b; const char* receiver; } rows[] =
+  {
+    {"fun f[X: Any val](x: X): String", "(A | B)"},
+    {"fun f[X: String](x: X): String", "(A & B)"}
+  };
+
+  for(const auto& row : rows)
+  {
+    src = std::string(undecided_types) +
+      "interface val A\n"
+      "  fun f[X: Any val = Nested[None]](x: X): None\n"
+      "interface val B\n"
+      "  " + row.b + "\n"
+      "primitive P\n"
+      "  fun g(r: " + row.receiver + ", e: E) => r.f(e)";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+
+    DO(test_expected_error_with_frame(src.c_str(), "expr",
+      "could not infer the type arguments of 'f' from this call's arguments",
+      "ponyc can't tell whether E val is a subtype of Nested[None val] val"));
+    DO(check_no_frame_contains(0, "first assign the receiver"));
+  }
+}
+
+TEST_F(TypeArgInferenceTest, UndecidedCheck_TooMany)
+{
+  // Each default needs its own check without an answer. The constraints rule
+  // out all of the defaults, so the type arguments don't depend on those
+  // checks. But 7 checks have more combinations of answers than we try. An
+  // argument that is an ephemeral value doesn't need two checks.
+  struct { int count; const char* arg; const char* error; } rows[] =
+  {
+    {6, "e", NULL},
+    {6, "E", NULL},
+    {6, "make()", NULL},
+    {7, "e",
+      "could not infer the type arguments of 'f' from this call's arguments"}
+  };
+
+  for(auto& row : rows)
+  {
+    std::string src = undecided_types;
+    std::string typeparams;
+    std::string params;
+    std::string args;
+
+    for(int i = 0; i < row.count; i++)
+    {
+      std::string n = std::to_string(i);
+      std::string comma = (i > 0) ? ", " : "";
+      src += "primitive T" + n + "\n";
+      typeparams += comma + "X" + n + ": E = Nested[T" + n + "]";
+      params += comma + "x" + n + ": X" + n;
+      args += comma + row.arg;
+    }
+
+    src += "primitive P\n  fun f[" + typeparams + "](" + params +
+      ") => None\n  fun make(): AliasOfE^ => E\n"
+      "  fun g(e: E) => f(" + args + ")\n"
+      "type AliasOfE is E";
+    SCOPED_TRACE(src);
+    DO(check_default_row(src, row.error));
+  }
+}
+
+TEST_F(TypeArgInferenceTest, UndecidedCheck_AnswerThatDoesNotMatter)
+{
+  // The alias of a V iso^ doesn't fit any of these defaults, and a V iso is
+  // inside the constraint. So each type argument is a V iso, whether or not the
+  // V iso^ fits the default. There are seven, because that would be too many
+  // checks without an answer.
+  std::string src = std::string(undecided_types) +
+    "primitive P\n"
+    "  fun f[A: Any iso = NTIso[U8], B: Any iso = NTIso[U16],\n"
+    "    C: Any iso = NTIso[U32], D: Any iso = NTIso[U64],\n"
+    "    F: Any iso = NTIso[I8], G: Any iso = NTIso[I16],\n"
+    "    H: Any iso = NTIso[I32]]\n"
+    "    (a: A, b: B, c: C, d: D, f': F, g': G, h: H)\n"
+    "  =>\n"
+    "    None\n";
+
+  std::string inferred = src + "  fun g() => f(V, V, V, V, V, V, V)";
+  std::string written = src + "  fun g() =>\n    f[V iso, V iso, V iso, V iso, "
+    "V iso, V iso, V iso](V, V, V, V, V, V, V)";
+  TEST_EQUIV(inferred.c_str(), written.c_str());
+}
+
+TEST_F(TypeArgInferenceTest, UndecidedCheck_Constructor)
+{
+  // The class and its constructor both have type parameters.
+  std::string src = std::string(undecided_types) +
+    "class D[X: Any val = Nested[None]]\n"
+    "  new create[Y: Any val = Nested[String]](x: X, y: Y) => None\n"
+    "primitive P\n"
+    "  fun g(e: E) => D(e, e)";
+
+  DO(test_expected_error_with_frame(src.c_str(), "expr",
+    "could not infer the type arguments of 'D' from this call's arguments",
+    "ponyc can't tell whether to use Nested[None val] val or E val for 'X'"));
+}
+
+TEST_F(TypeArgInferenceTest, UndecidedCheck_OtherErrorInTheCall)
+{
+  // There is an error whether or not the argument fits the default of X.
+  const struct { const char* method; const char* call; const char* error; }
+    rows[] =
+  {
+    {"fun f[X: Any val = Nested[None], Y: Any val](x: X) => None", "f(E)",
+      "could not infer the type arguments of 'f' from this call's arguments"},
+    {"fun f[X: Any val, Y: String](x: X, y: X, z: Y) => None\n"
+      "  fun h(n: Nested[None]) => f(E, n, E)", "None",
+      "the arguments give conflicting types for type parameter 'X'"},
+    {"fun f[X: Any val = Nested[None], Y: Any val](x: X, y: Y, z: Y) => None",
+      "f(E, U8(1), \"\")",
+      "the arguments give conflicting types for type parameter 'Y'"},
+    {"fun f[X: Any iso = V iso](x: X) => None",
+      "f(while true do if true then break U8(\"a\") end; V else V end)",
+      "argument not assignable to parameter"},
+    {"fun f[X: Any val = Nested[None]](x: X, y: U8) => None", "f(E, None)",
+      "could not infer the type arguments of 'f' from this call's arguments"}
+  };
+
+  for(const auto& row : rows)
+  {
+    std::string src = std::string(undecided_types) + "primitive P\n  " +
+      row.method + "\n  fun g() =>\n    " + row.call;
+    SCOPED_TRACE(src);
+    DO(check_default_row(src, row.error));
+  }
+}
+
+TEST_F(TypeArgInferenceTest, UndecidedCheck_PointsAtTheArgument)
+{
+  std::string src = std::string(undecided_types) +
+    "primitive P\n"
+    "  fun f[X: Any val, Y: Any val = Nested[None]](x: X, y: Y) => None\n"
+    "  fun g(e: E, second: E) =>\n"
+    "    f(\n"
+    "      e,\n"
+    "      second)";
+  size_t line = (size_t)std::count(src.begin(), src.end(), '\n') + 1;
+
+  DO(test_expected_error_with_frame(src.c_str(), "expr",
+    "could not infer the type arguments of 'f' from this call's arguments",
+    "ponyc can't tell whether to use Nested[None val] val or E val for 'Y'"));
+  DO(check_frame_at_line(0, line,
+    "ponyc can't tell whether to use Nested[None val] val or E val for 'Y'",
+    "second)"));
+}
+
+TEST_F(TypeArgInferenceTest, UndecidedCheck_ArgumentThatWaits)
+{
+  // The type of the second argument depends on X. If the inference fails, the
+  // array literal has no element type either.
+  std::string src = std::string(undecided_types) +
+    "primitive P\n"
+    "  fun f[X: (NR[None] | CV val) = CV val](x: X, y: Array[X]) => None\n"
+    "  fun g() => f(CV, [])";
+
+  TEST_ERRORS_2(src.c_str(),
+    "could not infer the type arguments of 'f' from this call's arguments",
+    "an empty array literal must specify the element type or it must be "
+    "inferable from context");
+  DO(check_frame_contains(0, "use CV ref or CV val for 'X'"));
+}
+
+TEST_F(TypeArgInferenceTest, UndecidedCheck_ReceiverWithDifferentSignatures)
+{
+  const char* undecided =
+    "could not infer the type arguments of 'f' from this call's arguments";
+
+  const struct { const char* a; const char* b; const char* receiver;
+    const char* call; const char* error; } rows[] =
+  {
+    // The call writes the type argument.
+    {"fun f[X: (Nested[None] | String)](x: X): None",
+      "fun f[X: Any val](x: X): None", "(A & B)", "f[U8](u)",
+      "type argument is outside its constraint"},
+    {"fun f[X: (Nested[None] | String)](x: X): None",
+      "fun f[X: Any val](x: X): None", "(B & A)", "f[U8](u)",
+      "type argument is outside its constraint"},
+
+    // If a U8 is a Nested[None], A has type arguments. If not, the arguments
+    // give conflicting types.
+    {"fun f[X: Any val](x: X, y: X): None",
+      "fun f[X: Any val = Any val](x: X, y: Any val): None", "(A & B)",
+      "f(u, n)", undecided},
+    {"fun f[X: Any val](x: X, y: X): None",
+      "fun f[X: Any val = Any val](x: X, y: Any val): None", "(B & A)",
+      "f(u, n)", undecided},
+
+    // X can be a CV ref or a CV val if only one of them is inside the
+    // constraint.
+    {"fun f[X: (NR[None] | NV[None])](x: X): None",
+      "fun f[X: Any #any](x: X): None", "(A & B)", "f(recover iso CV end)",
+      undecided},
+
+    // A doesn't count: one of its type arguments is definitely not valid. It's
+    // a type outside its constraint, a struct, or a type that isn't concrete.
+    {"fun f[X: Any val = Nested[None], Y: String](x: X, y: Y): None",
+      "fun f[X: Any val, Y: Any val](x: X, y: Y): None", "(A & B)", "f(u, u)",
+      NULL},
+    {"fun f[X: Any val = Nested[None], Y: String](x: X, y: Y): None",
+      "fun f[X: Any val, Y: Any val](x: X, y: Y): None", "(B & A)", "f(u, u)",
+      NULL},
+    {"fun f[X, Y: (Nested[None] | String)](x: X, y: Y): None",
+      "fun f[X: Any val = None, Y: Any val = U16](x: S, y: U8): None",
+      "(A & B)", "f(s, u)", NULL},
+    {"fun f[X: (Nested[None] | String) = U8, Y: String = U8](): None",
+      "fun f[X: Any val = U8, Y: Any val = U8](): None", "(A & B)", "f()",
+      NULL},
+    {"fun f[X: String = U8, Y: (Nested[None] | String) = U8](): None",
+      "fun f[X: Any val = U8, Y: Any val = U8](): None", "(A & B)", "f()",
+      NULL},
+    {"fun f[X: Makes[None] = Abstract](): None",
+      "fun f[X: Any tag = Abstract](): None", "(A & B)", "f()", NULL},
+
+    // Without an answer for A, B still has no type arguments, so the union has
+    // none.
+    {"fun f[X: Any val = Nested[None]](x: X): None",
+      "fun f[X: String](x: X): String", "(A | B)", "f(u)",
+      "type argument is outside its constraint"},
+    {"fun f[X: Any val = Nested[None]](x: X): None",
+      "fun f[X: String](x: X): String", "(B | A)", "f(u)",
+      "type argument is outside its constraint"},
+    {"fun f[X: Any val = Nested[None]](x: X): None",
+      "fun f[X: String](x: X): String", "(C | A | B)", "f(u)",
+      "type argument is outside its constraint"},
+
+    // The error is about B, and not about A, which doesn't count.
+    {"fun f[X: String](x: X): None", "fun f[X: Any val = Nested[None]](x: X):"
+      " None", "(A & B)", "f(u)", undecided}
+  };
+
+  for(const auto& row : rows)
+  {
+    std::string src = std::string(undecided_types) +
+      "interface tag Makes[T: Any #any]\n"
+      "  new tag create()\n"
+      "  fun tag go(y: U8): Makes[Makes[T]]\n"
+      "interface tag Abstract\n"
+      "  new tag create()\n"
+      "  fun tag go(y: U8): Abstract\n"
+      "struct S\n"
+      "interface val A\n  " + row.a + "\n  fun only_a(): None\n"
+      "interface val B\n  " + row.b + "\n  fun only_b(): None\n"
+      "interface val C\n  fun f[X: Any val = U8](x: X): U16\n"
+      "  fun only_c(): None"
+      "\nprimitive P\n  fun g(r: " + row.receiver +
+      ", u: U8, n: Nested[None], s: S) =>\n    r." + row.call;
+    SCOPED_TRACE(src);
+    check_default_row(src, row.error);
   }
 }

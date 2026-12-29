@@ -373,6 +373,13 @@ bool typearg_meets_constraint(ast_t* typeparam, ast_t* typearg,
   ast_t* typeparams, ast_t* typeargs, errorframe_t* errorf, pass_opt_t* opt);
 
 /**
+ * Like typearg_meets_constraint, without error frames. Sets `*guard_stopped` as
+ * is_subtype_constraint_noting_guard does.
+ */
+bool typearg_meets_constraint_noting_guard(ast_t* typeparam, ast_t* typearg,
+  ast_t* typeparams, ast_t* typeargs, bool* guard_stopped, pass_opt_t* opt);
+
+/**
  * Whether each of `typeargs` satisfies the constraint of its type parameter, as
  * for typearg_meets_constraint. Both lists must have the same length. This
  * doesn't check that a type argument is concrete where it has to be.
@@ -410,6 +417,12 @@ typedef enum
   TYPEARG_BARE,
   TYPEARG_STRUCT,
   TYPEARG_OUTSIDE_CONSTRAINT,
+
+  // ponyc can't tell whether it's inside the constraint. If typearg_fault
+  // returns this or TYPEARG_OUTSIDE_CONSTRAINT, that doesn't say whether the
+  // type argument is concrete.
+  TYPEARG_UNDECIDED,
+
   TYPEARG_NOT_CONCRETE
 } typearg_fault_t;
 
@@ -421,6 +434,17 @@ typedef enum
  */
 typearg_fault_t typearg_fault(ast_t* typeparam, ast_t* typearg,
   ast_t* typeparams, ast_t* typeargs, errorframe_t* errorf, pass_opt_t* opt);
+
+/**
+ * Why `typeargs` can't be the type arguments for `typeparams`: the first fault
+ * that typearg_fault finds. TYPEARG_UNDECIDED is only the result if there is no
+ * other fault, and each type argument is concrete where it has to be. With
+ * another fault, the type arguments aren't valid, whatever the missing answer
+ * is. This doesn't look for the unsatisfiable intersection that
+ * check_constraints rejects. Both lists must have the same length.
+ */
+typearg_fault_t typeargs_fault(ast_t* typeparams, ast_t* typeargs,
+  pass_opt_t* opt);
 
 /**
  * Whether `typeargs` can be the type arguments for `typeparams`.

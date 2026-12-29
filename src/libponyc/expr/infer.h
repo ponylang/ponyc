@@ -65,12 +65,15 @@ typedef struct infer_names_t
 // turn out to need no type, and then it is used for the inference. Pass true
 // only while the expr pass visits the call, and only if the arguments are the
 // call's own nodes, not copies.
+// undecided: NULL, or set to whether this fails because ponyc can't tell what
+// the type arguments are: a check has no answer and they depend on it, or there
+// are too many checks without an answer.
 // Returns a TK_TYPEARGS node on success. Returns NULL on failure, and then at
 // least one error has been reported.
 ast_t* infer_typeargs(pass_opt_t* opt, ast_t* typeparams,
   ast_t* other_typeparams, ast_t* params, ast_t* positional,
   ast_t* namedargs, ast_t* error_at, const infer_names_t* names,
-  bool visit_args);
+  bool visit_args, bool* undecided);
 
 // True when an argument for a parameter of this type can give one of
 // `typeparams` a type argument: the type is one of them, a named type with one
