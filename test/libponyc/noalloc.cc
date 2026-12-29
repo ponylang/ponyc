@@ -7,6 +7,7 @@
 #include <heap_to_stack.h>
 #include <noalloc_check.h>
 #include <noalloc_records.h>
+#include <type/subtype.h>
 
 #include "util.h"
 
@@ -257,6 +258,325 @@ TEST_F(NoAllocOpaqueCallTest, NoAllocCallsNonNoAllocBareTraitMethodError)
 
   TEST_ERRORS_1(src,
     "a 'noalloc' method cannot make a virtual call to a non-'noalloc' method");
+}
+
+// A call that isn't allowed in a noalloc method, and its error.
+struct opaque_call_t
+{
+  const char* call;
+  const char* error;
+};
+
+static const opaque_call_t opaque_calls[] = {
+  {"@pony_os_errno()", "a 'noalloc' method cannot contain an FFI call"},
+  {"b()", "a 'noalloc' method cannot call a bare lambda"},
+  {"a.go()", "a 'noalloc' method cannot call a behaviour, because calling one "
+    "sends a message"},
+  {"t.f()", "a 'noalloc' method cannot make a virtual call to a "
+    "non-'noalloc' method"},
+  {"(t + t)", "a 'noalloc' method cannot make a virtual call to a "
+    "non-'noalloc' method"},
+  {"match k | t => None end", "a 'noalloc' method cannot make a virtual call "
+    "to a non-'noalloc' method"}};
+
+// A program with `method`, in which CALL stands for `call`.
+static std::string opaque_call_program(std::string method, const char* call)
+{
+  method.replace(method.find("CALL"), 4, call);
+
+  return "use @pony_os_errno[I32]()\n"
+    "actor Act\n"
+    "  be go() => None\n"
+    "class K\n"
+    "interface T\n"
+    "  fun f(): U8\n"
+    "  fun add(that: T box): U8\n"
+    "  fun eq(that: K box): Bool\n"
+    "class C[Z: Any val]\n"
+    "  let a: Act = Act\n"
+    "  let b: @{(): U8} = @{(): U8 => 1}\n" + method + "\n"
+    "actor Main\n"
+    "  new create(env: Env) => None";
+}
+
+#define NOALLOC_M "  fun \\noalloc\\ m"
+#define OPAQUE_PARAMS "(t: T box, k: K box): U8 =>\n    "
+
+// An object literal with a noalloc method that makes the call.
+#define NOALLOC_LITERAL \
+  "object fun \\noalloc\\ x(t: T box, k: K box, a: Act, b: @{(): U8}) => " \
+  "CALL end"
+
+class NoAllocDeadCodeTest : public PassTest,
+  public ::testing::WithParamInterface<const char*>
+{};
+
+TEST_P(NoAllocDeadCodeTest, AllowsCall)
+{
+  for(auto& c : opaque_calls)
+  {
+    std::string src = opaque_call_program(GetParam(), c.call);
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    DO(test_compile(src.c_str(), "expr"));
+  }
+}
+
+INSTANTIATE_TEST_SUITE_P(Branches, NoAllocDeadCodeTest,
+  ::testing::Values(
+    NOALLOC_M OPAQUE_PARAMS "ifdef \"no\" then CALL end; 1",
+    NOALLOC_M OPAQUE_PARAMS "ifdef not \"no\" then 1 else CALL; 2 end",
+    NOALLOC_M OPAQUE_PARAMS
+      "ifdef \"no\" then ifdef \"no2\" then None else CALL end end; 1",
+    NOALLOC_M OPAQUE_PARAMS
+      "ifdef \"no\" then 1 elseif \"no2\" then CALL; 2 else 3 end",
+    NOALLOC_M "[A: U8 val]" OPAQUE_PARAMS
+      "iftype A <: String then CALL end; 1",
+    NOALLOC_M "[A: U8 val]" OPAQUE_PARAMS
+      "iftype A <: U8 then 1 else CALL; 2 end",
+    NOALLOC_M "[A: U8 val]" OPAQUE_PARAMS
+      "iftype A <: String then 1 elseif A <: U8 then 2 else CALL; 3 end",
+    NOALLOC_M "[A: Any val]" OPAQUE_PARAMS
+      "iftype A <: U8 then iftype A <: String then CALL end end; 1",
+    NOALLOC_M "[A: Any val]" OPAQUE_PARAMS
+      "iftype A <: U8 then iftype A <: U8 then 1 else CALL; 2 end else 3 end",
+    NOALLOC_M "[A: Any val, B: U8 val]" OPAQUE_PARAMS
+      "iftype (A, B) <: (U8, String) then CALL end; 1",
+    NOALLOC_M OPAQUE_PARAMS
+      "iftype Z <: U8 then iftype Z <: String then CALL end end; 1",
+    NOALLOC_M "[A: U8 val]" OPAQUE_PARAMS
+      "iftype A <: String then if k is t then CALL end end; 1",
+    // The condition of the inner iftype and of the elseif is undecided.
+    NOALLOC_M "[A: U8 val, B: Any val]" OPAQUE_PARAMS
+      "iftype A <: String then iftype B <: U8 then CALL end end; 1",
+    NOALLOC_M "[A: U8 val, B: Any val]" OPAQUE_PARAMS
+      "iftype A <: U8 then 1 elseif B <: U8 then CALL; 2 else 3 end",
+    NOALLOC_M OPAQUE_PARAMS "repeat return 1 until CALL; true end",
+    // A capture is evaluated in the method around the literal.
+    NOALLOC_M OPAQUE_PARAMS
+      "ifdef \"no\" then {()(y = CALL) => None } end; 1"));
+
+// A guard narrows its type parameter in the specialization.
+TEST_F(NoAllocOpaqueCallTest, NoAllocBranchThatGuardRulesOut)
+{
+  for(auto& c : opaque_calls)
+  {
+    std::string src = opaque_call_program(
+      NOALLOC_M "[A: Any val](t: T box, k: K box): U8 iftype A <: U8 =>\n"
+      "    iftype A <: U8 then 1 else CALL; 2 end\n"
+      NOALLOC_M "[A: Any val](t: T box, k: K box): U8 => 3", c.call);
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    DO(test_compile(src.c_str(), "expr"));
+  }
+}
+
+class NoAllocCheckedCodeTest : public PassTest,
+  public ::testing::WithParamInterface<const char*>
+{};
+
+TEST_P(NoAllocCheckedCodeTest, RejectsCall)
+{
+  for(auto& c : opaque_calls)
+  {
+    std::string src = opaque_call_program(GetParam(), c.call);
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_ERRORS_1(src.c_str(), c.error);
+  }
+}
+
+INSTANTIATE_TEST_SUITE_P(Branches, NoAllocCheckedCodeTest,
+  ::testing::Values(
+    NOALLOC_M OPAQUE_PARAMS "ifdef not \"no\" then CALL end; 1",
+    NOALLOC_M OPAQUE_PARAMS "ifdef \"no\" then 1 else CALL; 2 end",
+    NOALLOC_M OPAQUE_PARAMS "if false then CALL end; 1",
+    NOALLOC_M "[A: Any val]" OPAQUE_PARAMS
+      "iftype A <: U8 then CALL end; 1",
+    NOALLOC_M "[A: Any val]" OPAQUE_PARAMS
+      "iftype A <: U8 then 1 else CALL; 2 end",
+    NOALLOC_M "[A: U8 val]" OPAQUE_PARAMS
+      "iftype A <: U8 then CALL end; 1",
+    NOALLOC_M "[A: U8 val]" OPAQUE_PARAMS
+      "iftype A <: String then 1 else CALL; 2 end",
+    // A can be the whole union.
+    NOALLOC_M "[A: (U8 | U16)]" OPAQUE_PARAMS
+      "iftype A <: U8 then 1 elseif A <: U16 then 2 else CALL; 3 end",
+    NOALLOC_M "[A: Any val, B: A]" OPAQUE_PARAMS
+      "iftype B <: U8 then 1 else CALL; 2 end",
+    NOALLOC_M "[A: Any val, B: Any val]" OPAQUE_PARAMS
+      "iftype (A, B) <: (U8, U8) then 1 else CALL; 2 end",
+    NOALLOC_M OPAQUE_PARAMS "iftype Z <: U8 then CALL end; 1",
+    // The condition is indeterminate, because no type meets the constraint.
+    NOALLOC_M "[A: (U8 val & String val)]" OPAQUE_PARAMS
+      "iftype A <: U8 then CALL; 1 else 2 end",
+    NOALLOC_M "[A: (U8 val & String val)]" OPAQUE_PARAMS
+      "iftype A <: U8 then 1 else CALL; 2 end",
+    NOALLOC_M OPAQUE_PARAMS "repeat CALL; return 1 until true end",
+    NOALLOC_M OPAQUE_PARAMS
+      "repeat if k is t then break end; return 1 until true else CALL; 2 end",
+    NOALLOC_M OPAQUE_PARAMS "repeat None until CALL; true end; 1",
+    NOALLOC_M OPAQUE_PARAMS
+      "repeat if k is t then continue end; return 1 until CALL; true end; 1"));
+
+// The rules for the enclosing code don't apply to the methods of a literal. If
+// the literal is a primitive, its _init runs, even if the literal is in dead
+// code.
+INSTANTIATE_TEST_SUITE_P(Literals, NoAllocCheckedCodeTest,
+  ::testing::Values(
+    NOALLOC_M OPAQUE_PARAMS NOALLOC_LITERAL "; 1",
+    NOALLOC_M OPAQUE_PARAMS "ifdef \"no\" then " NOALLOC_LITERAL " end; 1",
+    NOALLOC_M "[A: U8 val]" OPAQUE_PARAMS
+      "iftype A <: String then " NOALLOC_LITERAL " end; 1",
+    NOALLOC_M "[A: U8 val]" OPAQUE_PARAMS
+      "iftype A <: U8 then 1 else " NOALLOC_LITERAL "; 2 end",
+    NOALLOC_M OPAQUE_PARAMS
+      "repeat return 1 until " NOALLOC_LITERAL "; true end",
+    NOALLOC_M "(x: Any tag = " NOALLOC_LITERAL "): U8 => 1"));
+
+TEST_F(NoAllocOpaqueCallTest, NoAllocCallInIfdefDebug)
+{
+  for(auto& c : opaque_calls)
+  {
+    std::string src = opaque_call_program(
+      NOALLOC_M OPAQUE_PARAMS "ifdef debug then CALL end; 1", c.call);
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    opt.release = true;
+    DO(test_compile(src.c_str(), "expr"));
+
+    TearDown();
+    SetUp();
+    opt.release = false;
+    TEST_ERRORS_1(src.c_str(), c.error);
+  }
+}
+
+TEST_F(NoAllocOpaqueCallTest, AllowedCallsInIftypeTakeLittleWork)
+{
+  // Only a call that would be an error needs the condition of the iftype.
+  size_t work[2];
+
+  for(bool noalloc : {false, true})
+  {
+    std::string type = "None";
+    std::string calls;
+
+    for(int i = 0; i < 20; i++)
+    {
+      type = "(" + type + " | C" + std::to_string(i) + ")";
+      calls += "      N.n()\n";
+    }
+
+    std::string src =
+      "primitive N\n"
+      "  fun \\noalloc\\ n() => None\n"
+      "  fun " + std::string(noalloc ? "\\noalloc\\ " : "") +
+      "m[A: Any val]() =>\n"
+      "    iftype A <: " + type + " then\n" + calls + "    end\n";
+
+    for(int i = 0; i < 20; i++)
+      src += "class val C" + std::to_string(i) + "\n";
+
+    src +=
+      "actor Main\n"
+      "  new create(env: Env) => None";
+
+    TearDown();
+    SetUp();
+    subtype_count_work(true);
+    size_t before = subtype_work_count();
+    test_compile(src.c_str(), "expr");
+    work[noalloc] = subtype_work_count() - before;
+    subtype_count_work(false);
+    ASSERT_FALSE(HasFatalFailure());
+  }
+
+  ASSERT_LT(work[true], work[false] + (work[false] / 10));
+}
+
+TEST_F(NoAllocOpaqueCallTest, NoAllocMatchReportsErrorInDefaultArgumentOfEq)
+{
+  // The match comes first, so its check is the first to look up eq.
+  const char* types[][2] =
+  {
+    {"C", "class val C"},
+    {"T", "trait val T"},
+    {"(C | D)",
+      "class val D\n"
+      "  fun \\noalloc\\ eq(that: (C | D)): Bool => true\n"
+      "class val C"}
+  };
+
+  for(auto& t : types)
+  {
+    std::string type = t[0];
+    std::string src =
+      "primitive P\n"
+      "  fun \\noalloc\\ m(x: " + type + ", y: " + type + "): U8 =>\n"
+      "    match x | y => 1 else 2 end\n" +
+      std::string(t[1]) + "\n"
+      "  fun \\noalloc\\ eq(that: " + type + " = \"s\"): Bool => true\n"
+      "actor Main\n"
+      "  new create(env: Env) => None";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_ERRORS_1(src.c_str(),
+      "default argument is not a subtype of the parameter type");
+  }
+}
+
+// The field initializers are part of each constructor.
+TEST_F(NoAllocOpaqueCallTest, NoAllocConstructorWithBranchInField)
+{
+  for(bool runs : {false, true})
+  {
+    SCOPED_TRACE(runs);
+    TearDown();
+    SetUp();
+    std::string src = std::string(
+      "use @pony_os_errno[I32]()\n"
+      "class C[A: U8 val]\n"
+      "  let x: I32 = iftype A <: ") + (runs ? "U8" : "String") +
+      " then @pony_os_errno() else 0 end\n"
+      "  new \\noalloc\\ create() => None\n"
+      "actor Main\n"
+      "  new create(env: Env) => None";
+
+    if(runs)
+    {
+      TEST_ERRORS_1(src.c_str(),
+        "a 'noalloc' method cannot contain an FFI call");
+    } else {
+      DO(test_compile(src.c_str(), "expr"));
+    }
+  }
+}
+
+// A default argument runs as part of a call that leaves out the argument.
+TEST_F(NoAllocOpaqueCallTest, NoAllocWithOpaqueCallInDefaultArgument)
+{
+  const char* src =
+    "use @pony_os_errno[I32]()\n"
+    "interface T\n"
+    "  fun f(): U8\n"
+    "primitive Make is T\n"
+    "  fun f(): U8 => 1\n"
+    "  fun apply(): T box => Make\n"
+    "class C\n"
+    "  fun \\noalloc\\ ffi(x: I32 = @pony_os_errno()): I32 => x\n"
+    "  fun \\noalloc\\ virtual(x: U8 = Make().f()): U8 => x\n"
+    "actor Act\n"
+    "  be \\noalloc\\ ffi(x: I32 = @pony_os_errno()) => None\n"
+    "actor Main\n"
+    "  new create(env: Env) => None";
+
+  DO(test_compile(src, "expr"));
 }
 
 // --- Conformance tests ---
@@ -4981,6 +5301,32 @@ TEST_F(NoAllocLTOTest, OmittedDefaultThatAllocatesForOtherCallers)
     "    Other(C)\n    Other(D)");
   TEST_COMPILE(src.c_str());
   EXPECT_FALSE(run_noalloc_check()) << errors_text();
+}
+
+TEST_F(NoAllocLTOTest, DefaultWithFFICall)
+{
+  // The FFI call is an error only if a `\noalloc\` method leaves out the
+  // argument. Main.create leaves it out too, but it isn't `\noalloc\`.
+  for(const char* arg : {"", "1"})
+  {
+    SCOPED_TRACE(arg);
+    TearDown();
+    SetUp();
+    opt.release = true;
+    std::string src = std::string(
+      "use @pony_os_errno[I32]()\n"
+      "primitive P\n"
+      "  fun \\noalloc\\ f(x: I32 = @pony_os_errno()): I32 => x\n"
+      "  fun \\noalloc\\ quiet(): I32 => f(") + arg + ")\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    P.quiet()\n"
+      "    P.f()";
+    TEST_COMPILE(src.c_str());
+    bool left_out = arg[0] == '\0';
+    EXPECT_EQ(left_out, run_noalloc_check()) << errors_text();
+    EXPECT_EQ(left_out, all_errors_report("an FFI call")) << errors_text();
+  }
 }
 
 TEST_F(NoAllocLTOTest, ExtraDefaultThatAllocates)

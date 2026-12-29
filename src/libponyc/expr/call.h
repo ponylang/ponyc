@@ -39,6 +39,20 @@ bool check_method_typeargs(pass_opt_t* opt, ast_t* method, ast_t* typeargs);
 
 bool method_check_type_params(pass_opt_t* opt, ast_t** astp);
 
+// Whether the rules for a 'noalloc' method apply to `ast`: the method around it
+// is 'noalloc', and `ast` isn't in one of these places:
+// - A default argument of that method. It runs as part of a call that leaves
+//   out the argument.
+// - A branch that an ifdef doesn't take in this build.
+// - The then branch of an iftype whose condition is IFTYPE_FALSE, or the else
+//   branch of one whose condition is IFTYPE_TRUE (guard_eval_iftype).
+// - A condition of a repeat that nothing reaches.
+// Code in a method of an object literal belongs to that method, also if the
+// literal is in such a place: a literal that is a primitive can have an _init,
+// which always runs. Call this only in the expr pass, which replaces each ifdef
+// by an if.
+bool in_noalloc_code(pass_opt_t* opt, ast_t* ast);
+
 // In a 'noalloc' method, checks that a match can compare a value with
 // `pattern`, a part of a pattern that visit_value_patterns gives. The rule for
 // the eq method is the one for a call of it.

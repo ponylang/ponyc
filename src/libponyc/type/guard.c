@@ -5387,6 +5387,19 @@ iftype_eval_t guard_eval(ast_t* guard, ast_t* narrowing_owner,
   return res;
 }
 
+iftype_eval_t guard_eval_iftype(ast_t* iftype, pass_opt_t* opt)
+{
+  pony_assert(ast_id(iftype) == TK_IFTYPE);
+  AST_GET_CHILDREN(iftype, sub, super);
+
+  ast_t* clause = ast_from(iftype, TK_IFTYPEGUARD);
+  ast_append(clause, typeparam_write_parents(sub, iftype));
+  ast_append(clause, typeparam_write_parents(super, iftype));
+  iftype_eval_t res = guard_eval(clause, NULL, opt);
+  ast_free_unattached(clause);
+  return res;
+}
+
 static ast_t* find_last_surviving_narrowing(ast_t* surviving_guard,
   ast_t* root)
 {

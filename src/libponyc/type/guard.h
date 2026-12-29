@@ -150,6 +150,14 @@ iftype_eval_t guard_eval(ast_t* guard, ast_t* narrowing_owner,
   pass_opt_t* opt);
 
 /**
+ * Evaluate the condition of `iftype`, a TK_IFTYPE, as guard_eval evaluates a
+ * clause of a guard. The narrowings that `iftype` itself makes don't count,
+ * because with them conditions that can be false would hold. The narrowings of
+ * the iftypes and the guard around `iftype` do count.
+ */
+iftype_eval_t guard_eval_iftype(ast_t* iftype, pass_opt_t* opt);
+
+/**
  * Simplify the guard on `method` in place and return its four-valued
  * evaluation result.
  * - IFTYPE_TRUE: removes the guard and rewrites references to its narrowings.
