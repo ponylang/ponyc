@@ -822,6 +822,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix slow compilation of type aliases whose default type arguments repeat ([PR #9493](https://github.com/ponylang/ponyc/pull/9493))
 - Fix duplicate pony-lint diagnostics for field initializers ([PR #9504](https://github.com/ponylang/ponyc/pull/9504))
 - Fix wrong errors for code that a `\noalloc\` method doesn't run ([PR #9503](https://github.com/ponylang/ponyc/pull/9503))
+- Fix viewpoint-adapted types keeping named receiver types on the left side ([PR #9509](https://github.com/ponylang/ponyc/pull/9509))
 
 ### Added
 
