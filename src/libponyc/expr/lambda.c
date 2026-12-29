@@ -762,11 +762,12 @@ static token_id viewed_lambda_cap(ast_t* expected, ast_t* fn, token_id cap,
 // Adds each method that a lambda for a value of type `expected` could implement
 // to `fun_defs`, and the capability that the lambda needs for it to `obj_caps`.
 // `ast` is the part of `expected` to look in. `viewed` is whether it's in a
-// viewpoint-adapted type. If `expected` is NULL, the capabilities are the ones
-// that the interfaces have themselves.
+// viewpoint-adapted type.
 static void find_possible_fun_defs(pass_opt_t* opt, ast_t* ast,
   ast_t* expected, bool viewed, astlist_t** fun_defs, astlist_t** obj_caps)
 {
+  pony_assert(expected != NULL);
+
   switch(ast_id(ast))
   {
     case TK_NOMINAL:
@@ -807,7 +808,7 @@ static void find_possible_fun_defs(pass_opt_t* opt, ast_t* ast,
       // node outside any tree, and the method definition.
       token_id cap = type_cap(ast);
 
-      if(viewed && (expected != NULL))
+      if(viewed)
         cap = viewed_lambda_cap(expected, ast, cap, opt);
 
       ast_t* obj_cap = ast_from(type_cap_pos(ast), cap);
@@ -874,7 +875,7 @@ static void find_possible_fun_defs(pass_opt_t* opt, ast_t* ast,
     {
       // In a union of types to choose from, each is a type for the lambda on
       // its own.
-      bool one_of = (expected != NULL) && is_one_of_types(ast);
+      bool one_of = is_one_of_types(ast);
 
       for(ast_t* c = ast_child(ast); c != NULL; c = ast_sibling(c))
       {
@@ -933,10 +934,11 @@ static bool can_omit_params(ast_t* params, ast_t* def_params)
   return true;
 }
 
-// Whether `lambda` can be a type with the method `def` and the capability
-// `def_cap`, by the capabilities that the lambda has and the number of its
-// parameters.
-static bool can_have_def(ast_t* lambda, ast_t* def, ast_t* def_cap)
+// Whether `lambda` (with effective object capability `effective_obj_cap`) can
+// be a type with the method `def` and the capability `def_cap`, by the
+// capabilities that the lambda has and the number of its parameters.
+static bool can_have_def(ast_t* lambda, token_id effective_obj_cap,
+  ast_t* def, ast_t* def_cap)
 {
   AST_GET_CHILDREN(lambda, receiver_cap, name, t_params, params, captures,
     ret_type, raises, body, obj_cap);
@@ -948,10 +950,11 @@ static bool can_have_def(ast_t* lambda, ast_t* def, ast_t* def_cap)
       TK_NONE))
     return false;
 
-  // If the lambda has an object cap, it must be a subcap of the def's. The
-  // lambda is a new object, so an iso one can also be a val, for example.
-  if((ast_id(obj_cap) != TK_NONE) &&
-    !is_cap_sub_cap(ast_id(obj_cap), TK_EPHEMERAL, ast_id(def_cap), TK_NONE))
+  // If the lambda has an object cap, its effective capability must be a subcap
+  // of the def's. The lambda is a new object, so an iso one can also be a val,
+  // for example.
+  if((effective_obj_cap != TK_NONE) &&
+    !is_cap_sub_cap(effective_obj_cap, TK_EPHEMERAL, ast_id(def_cap), TK_NONE))
     return false;
 
   return (ast_childcount(params) == ast_childcount(def_params)) ||
@@ -1329,6 +1332,9 @@ static void free_fun_defs(astlist_t* fun_defs)
 }
 
 
+static token_id lambda_effective_cap(pass_opt_t* opt, ast_t* lambda);
+
+
 bool expr_lambda(pass_opt_t* opt, ast_t** astp)
 {
   pony_assert(astp != NULL);
@@ -1386,8 +1392,7 @@ bool expr_lambda(pass_opt_t* opt, ast_t** astp)
   astlist_t* possible_fun_defs = NULL;
   astlist_t* possible_obj_caps = NULL;
   if(!is_typecheck_error(antecedent_type))
-    find_possible_fun_defs(opt, antecedent_type,
-      (ast_id(obj_cap) == TK_NONE) ? antecedent_type : NULL, false,
+    find_possible_fun_defs(opt, antecedent_type, antecedent_type, false,
       &possible_fun_defs,
       &possible_obj_caps);
 
@@ -1402,6 +1407,7 @@ bool expr_lambda(pass_opt_t* opt, ast_t** astp)
   // remaining possibilities.
   if(astlist_length(possible_fun_defs) > 1)
   {
+    token_id effective_obj_cap = lambda_effective_cap(opt, ast);
     astlist_t* fitting_fun_defs = NULL;
     astlist_t* fitting_obj_caps = NULL;
     astlist_t* obj_cap_cursor = possible_obj_caps;
@@ -1414,7 +1420,7 @@ bool expr_lambda(pass_opt_t* opt, ast_t** astp)
       if(is_typecheck_error(fun_def))
       {
         ast_free_unattached(def_obj_cap);
-      } else if(!can_have_def(ast, fun_def, def_obj_cap)) {
+      } else if(!can_have_def(ast, effective_obj_cap, fun_def, def_obj_cap)) {
         ast_free_unattached(fun_def);
         ast_free_unattached(def_obj_cap);
       } else {
@@ -2410,6 +2416,8 @@ static bool capture_from_nested_body(pass_opt_t* opt, capture_scan_t* scan,
   return ok;
 }
 
+// Keep in sync with lambda_expr_captures_outer: changes to implicit capture
+// rules here also affect whether a box/tag lambda becomes a val primitive.
 static bool capture_from_expr(pass_opt_t* opt, capture_scan_t* scan,
   ast_t* ast, ast_t* capture, ast_t** last_capture)
 {
@@ -3423,6 +3431,154 @@ static bool literal_becomes_primitive(bool has_fields, bool has_behaviours,
   return !has_fields && !has_behaviours &&
     ((cap_id == TK_NONE) || (cap_id == TK_TAG) || (cap_id == TK_BOX) ||
       (cap_id == TK_VAL));
+}
+
+// Mirrors capture_by_name / capture_from_expr before expr_object lowers the
+// lambda and runs PASS_SCOPE. If the two walks diverge, union inference
+// misclassifies whether a box/tag lambda becomes a val primitive via
+// literal_becomes_primitive.
+static bool lambda_name_captures_outer(pass_opt_t* opt, ast_t* lambda,
+  ast_t* site, const char* name, bool reference)
+{
+  if(is_name_dontcare(name) || (name == stringtab(opt->strtab, "create")))
+    return false;
+
+  if(literal_declares_at(site, ast_parent(lambda), name))
+    return false;
+
+  ast_t* refdef = ast_get(lambda, name);
+
+  if(refdef == NULL)
+    return false;
+
+  if(reference && is_comparable_name(opt, name) &&
+    !is_comparable_variable(opt, lambda, refdef, name))
+    return false;
+
+  return is_capturable_def(refdef) &&
+    (capture_def_unreachable(opt, refdef) == NULL);
+}
+
+static bool lambda_expr_captures_outer(pass_opt_t* opt, ast_t* lambda,
+  ast_t* ast)
+{
+  switch(ast_id(ast))
+  {
+    case TK_REFERENCE:
+    {
+      ast_t* bound = (ast_t*)ast_data(ast);
+
+      if((bound != NULL) && is_written_binding(bound))
+        return false;
+
+      return lambda_name_captures_outer(opt, lambda, ast,
+        ast_name(ast_child(ast)), true);
+    }
+
+    case TK_BARELAMBDA:
+      return false;
+
+    case TK_LAMBDA:
+    {
+      ast_t* cap_list = ast_childidx(ast, 4);
+
+      if(ast_id(cap_list) == TK_LAMBDACAPTURES)
+      {
+        for(ast_t* c = ast_child(cap_list); c != NULL; c = ast_sibling(c))
+        {
+          ast_t* val = ast_childidx(c, 2);
+
+          if(ast_id(val) == TK_NONE)
+          {
+            if(lambda_name_captures_outer(opt, lambda, c,
+              ast_name(ast_child(c)), false))
+              return true;
+          } else if(lambda_expr_captures_outer(opt, lambda, val)) {
+            return true;
+          }
+        }
+      }
+
+      return lambda_expr_captures_outer(opt, lambda, ast_childidx(ast, 7));
+    }
+
+    case TK_OBJECT:
+    {
+      for(ast_t* m = ast_child(ast_childidx(ast, 2)); m != NULL;
+        m = ast_sibling(m))
+      {
+        switch(ast_id(m))
+        {
+          case TK_FVAR:
+          case TK_FLET:
+          case TK_EMBED:
+            if(lambda_expr_captures_outer(opt, lambda, ast_childidx(m, 2)))
+              return true;
+
+            break;
+
+          case TK_FUN:
+          case TK_BE:
+            if((ast_id(ast_child(m)) != TK_AT) &&
+              lambda_expr_captures_outer(opt, lambda, ast_childidx(m, 7)))
+              return true;
+
+            break;
+
+          default: {}
+        }
+      }
+
+      return false;
+    }
+
+    case TK_IFDEF:
+      for(ast_t* p = ast_childidx(ast, 1); p != NULL; p = ast_sibling(p))
+      {
+        if(lambda_expr_captures_outer(opt, lambda, p))
+          return true;
+      }
+
+      return false;
+
+    default:
+      for(ast_t* p = ast_child(ast); p != NULL; p = ast_sibling(p))
+      {
+        if(lambda_expr_captures_outer(opt, lambda, p))
+          return true;
+      }
+
+      return false;
+  }
+}
+
+static bool lambda_has_captures(pass_opt_t* opt, ast_t* lambda)
+{
+  ast_t* captures = ast_childidx(lambda, 4);
+
+  if(ast_id(captures) == TK_LAMBDACAPTURES)
+  {
+    for(ast_t* c = ast_child(captures); c != NULL; c = ast_sibling(c))
+    {
+      if(!is_name_dontcare(ast_name(ast_child(c))))
+        return true;
+    }
+  }
+
+  return lambda_expr_captures_outer(opt, lambda, ast_childidx(lambda, 7));
+}
+
+static token_id lambda_effective_cap(pass_opt_t* opt, ast_t* lambda)
+{
+  ast_t* obj_cap = ast_childidx(lambda, 8);
+  token_id cap_id = ast_id(obj_cap);
+
+  if((cap_id != TK_NONE) && (cap_id != TK_VAL) &&
+    literal_becomes_primitive(false, false, cap_id) &&
+    !lambda_has_captures(opt, lambda))
+    return TK_VAL;
+
+  return cap_id;
 }
 
 static bool names_enclosing_this(ast_t* ast)

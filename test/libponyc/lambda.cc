@@ -467,6 +467,123 @@ TEST_F(LambdaTest, WrittenCapabilityStaysWithViewpointAdaptedType)
 }
 
 
+TEST_F(LambdaTest, WrittenCapabilityFiltersUnionWithViewpoint)
+{
+  // Union inference compares a lambda's effective capability against each
+  // candidate's viewpoint-adapted capability. Capture-free box and tag
+  // lambdas become primitives with val capability.
+  static const struct
+  {
+    const char* a;
+    const char* b;
+    const char* lambda;
+  } cases[] =
+  {
+    // ref does not fit this->ref in fun box (which requires trn).
+    {"this->{(U8): U8} ref", "{(U16): U16} ref",
+      "{(x) => let z: U16 = x; z} ref"},
+    // Non-this viewpoint origin (val->ref is val, which ref does not fit).
+    {"val->{(U8): U8} ref", "{(U16): U16} ref",
+      "{(x) => let z: U16 = x; z} ref"},
+    // Capture-free box and tag lambdas become val, fitting this->box.
+    {"this->{(U8): U8} box", "{(U16): U16} ref",
+      "{(x) => let z: U8 = x; z} box"},
+    {"this->{(U8): U8} box", "{(U16): U16} ref",
+      "{(x) => let z: U8 = x; z} tag"},
+    // Dontcare capture creates no field, so the lambda still becomes val.
+    {"this->{(U8): U8} box", "{(U16): U16} ref",
+      "{(x)(_ = y) => let z: U8 = x; z} box"},
+    // Shadowing local does not capture outer y, so it still becomes val.
+    {"this->{(U8): U8} box", "{(U16): U16} ref",
+      "{(x) => let y: U8 = x; y} box"},
+    // Build-flag name in ifdef does not capture outer debug.
+    {"this->{(U8): U8} box", "{(U16): U16} ref",
+      "{(x) => ifdef debug then None end; let z: U8 = x; z} box"},
+    // Explicit non-dontcare capture keeps box/tag, dropping this->box.
+    {"this->{(U8): U8} box", "{(U16): U16} box",
+      "{(x)(y) => let z: U16 = x; y} box"},
+    {"this->{(U8): U8} box", "{(U16): U16} tag",
+      "{(x)(y) => let z: U16 = x; y} tag"},
+    // Implicit free-variable capture keeps box, dropping this->box.
+    {"this->{(U8): U8} box", "{(U16): U16} box",
+      "{(x) => let z: U16 = x; y} box"},
+    // Nested lambda implicit and explicit captures force outer capture of y.
+    {"this->{(U8): U8} box", "{(U16): U16} box",
+      "{(x) => {() => y}; let z: U16 = x; z} box"},
+    {"this->{(U8): U8} box", "{(U16): U16} box",
+      "{(x) => {()(y) => None}; let z: U16 = x; z} box"},
+    {"this->{(U8): U8} box", "{(U16): U16} box",
+      "{(x) => {()(a = y) => None}; let z: U16 = x; z} box"},
+    // Nested object literal capturing y in field init or method body.
+    {"this->{(U8): U8} box", "{(U16): U16} box",
+      "{(x) => object let a: U16 = y end; let z: U16 = x; z} box"},
+    {"this->{(U8): U8} box", "{(U16): U16} box",
+      "{(x) => object fun m() => y end; let z: U16 = x; z} box"},
+    // Capture-free box lambda becomes val and matches a plain val candidate.
+    {"{(U8): U8} val", "{(U16): U16} ref",
+      "{(x) => let z: U8 = x; z} box"}
+  };
+
+  for(const auto& c : cases)
+  {
+    for(int order = 0; order < 2; order++)
+    {
+      std::string src =
+        "class C\n"
+        "  fun box f() =>\n"
+        "    let y: U16 = 1\n"
+        "    let debug: U16 = 1\n"
+        "    let l: (" + std::string(order ? c.b : c.a) + " | " +
+        (order ? c.a : c.b) + ") = " + c.lambda + "\n";
+      SCOPED_TRACE(src);
+      TearDown();
+      SetUp();
+      DO(test_compile(src.c_str(), "expr"));
+    }
+  }
+
+  // trn fits both this->ref and ref in fun box, and capture-free box/tag
+  // lambdas become val so they fit both box and val; all stay ambiguous.
+  static const struct
+  {
+    const char* a;
+    const char* b;
+    const char* lambda;
+  } ambiguous[] =
+  {
+    {"this->{(U8): U8} ref", "{(U16): U16} ref", "{(x) => x} trn"},
+    {"{(U8): U8} box", "{(U16): U16} val", "{(x) => x} box"},
+    {"{(U8): U8} box", "{(U16): U16} val", "{(x) => x} tag"}
+  };
+
+  for(const auto& c : ambiguous)
+  {
+    for(int order = 0; order < 2; order++)
+    {
+      std::string src =
+        "class C\n"
+        "  fun box f() =>\n"
+        "    let l: (" + std::string(order ? c.b : c.a) + " | " +
+        (order ? c.a : c.b) + ") = " + c.lambda + "\n";
+      const char* errs[] = {
+        "a lambda parameter must specify a type or be inferable from context",
+        NULL
+      };
+      const char* frame0[] = {
+        "this lambda interface is inferred, but it's not the only one",
+        "this lambda interface is inferred, but it's not the only one",
+        NULL
+      };
+      const char** frames[] = {frame0, NULL};
+      SCOPED_TRACE(src);
+      TearDown();
+      SetUp();
+      DO(test_expected_error_frames(src.c_str(), "expr", errs, frames));
+    }
+  }
+}
+
+
 TEST_F(LambdaTest, InferFromLambdaCaptureType)
 {
   const char* src =
@@ -1842,11 +1959,14 @@ TEST_F(LambdaTest, WrittenCapabilityChoosesTheLambdaTypes)
 
   for(const auto& c : caps)
   {
+    // Capture a val variable so box keeps box capability instead of becoming
+    // an anonymous primitive (val).
     auto program = [&](const std::string& a, const std::string& b)
     {
       return "primitive P\n"
         "  fun f() =>\n"
-        "    let l: ({(U8): U8} " + a + " | " + b + ") = {(x) => x} " +
+        "    let n: U8 = 1\n"
+        "    let l: ({(U8): U8} " + a + " | " + b + ") = {(x)(n) => x} " +
         c.written + "\n";
     };
 
