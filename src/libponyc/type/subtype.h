@@ -497,6 +497,12 @@ bool is_constructable_in(ast_t* typeparam, ast_t* lambda_type, pass_opt_t* opt);
 // reduced to one type isn't constructable.
 bool is_constructable_constraint(ast_t* type);
 
+// If `type`, the type before the dot in `T.f`, is written as a union or is an
+// alias that stands for one, that union as it is written. The union can also be
+// a type argument of the alias. A union of one type with itself counts too,
+// although an unfold of the alias gives only that type. NULL if there is none.
+ast_t* receiver_written_union(ast_t* type);
+
 // Whether is_constructable_constraint(type) is true if `typeparam`, a type
 // parameter that `type` can name, is constructable, and false if it isn't.
 bool constructable_depends_on(ast_t* type, ast_t* typeparam);

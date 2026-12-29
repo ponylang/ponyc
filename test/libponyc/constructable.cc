@@ -1976,6 +1976,157 @@ TEST_F(ConstructableTest, RedundantUnionOfConstructableParamIsConcrete)
 }
 
 
+// The type before the dot can't be a union, even one that comes down to a
+// single type. A type argument that the alias doesn't use, or a union in a type
+// argument of a class, doesn't make it one.
+TEST_F(ConstructableTest, RedundantUnionCantBeAReceiver)
+{
+  static const struct { const char* type; bool ok; } receivers[] =
+  {
+    {"Same", false},
+    {"OfSame", false},
+    {"OfPlain", false},
+    {"Nested", false},
+    {"Covered", false},
+    {"Id[(C | C)]", false},
+    {"Id[Id[Same]]", false},
+    {"Twice[C]", false},
+    {"Either[C, C]", false},
+    {"Second[C, (C | C)]", false},
+    {"Second[C, Second[C, Same]]", false},
+    {"InClass[(C | C)]", false},
+    {"Defaulted[C]", false},
+    {"Defaulted[Same, (C | C)]", false},
+    {"DefaultedTwice[C]", false},
+    {"DefaultId[C]", false},
+    {"Through", false},
+    {"WithCap", false},
+
+    {"C", true},
+    {"Plain", true},
+    {"Id[C]", true},
+    {"Id[Id[Plain]]", true},
+    {"Second[(C | C), C]", true},
+    {"Second[Same, Id[C]]", true},
+    {"Defaulted[C, C]", true},
+    {"Defaulted[Same, C]", true},
+    {"DefaultPlain[C]", true},
+    {"G[(C | C)]", true},
+    {"OfG[Same]", true}
+  };
+
+  for(const auto& r : receivers)
+  {
+    std::string t = std::string("    ") + r.type;
+
+    std::vector<std::string> decls = {
+      "class val C\n"
+      "  new val create() => None\n"
+      "  fun apply(): U64 => 1\n"
+      "  fun fn(): U64 => 1\n"
+      "  fun @code(): U64 => 1\n",
+      "class val G[A: Any val]\n"
+      "  new val create() => None\n"
+      "  fun apply(): U64 => 1\n"
+      "  fun fn(): U64 => 1\n"
+      "  fun @code(): U64 => 1\n",
+      "type Same is (C | C)\n",
+      "type OfSame is Same\n",
+      "type Plain is C\n",
+      "type OfPlain is (Plain | C)\n",
+      "type Nested is (C | (C | C))\n",
+      "interface val CreateAndFn\n"
+      "  new val create()\n"
+      "  fun fn(): U64\n",
+      "type Covered is (C | CreateAndFn)\n",
+      "type Id[X: Any val] is X\n",
+      "type Twice[X: Any val] is (X | X)\n",
+      "type Either[X: Any val, Y: Any val] is (X | Y)\n",
+      "type Second[X: Any val, Y: Any val] is Y\n",
+      "type InClass[X: Any val] is Id[X]\n",
+      "type OfG[X: Any val] is G[X]\n",
+      "type Defaulted[X: Any val, Y: Any val = (X | X)] is Y\n",
+      "type DefaultedTwice[X: Any val, Y: Any val = (X | X),\n"
+      "  Z: Any val = Y] is Z\n",
+      "type DefaultId[X: Any val, Y: Any val = Id[(X | X)]] is Y\n",
+      "type DefaultPlain[X: Any val, Y: Any val = X] is Y\n",
+      "type Through is val->(C | C)\n",
+      "type WithCap is Id[Same] val\n",
+      std::string(MAIN) +
+        t + ".create()\n" +
+        t + "()\n" +
+        t + "\n" +
+        t + ".fn()\n" +
+        t + ".code()\n" +
+        t + "~code()\n" +
+        "    @take(addressof" + t + ".code)\n"
+    };
+
+    for(auto& src : both_orders(decls))
+    {
+      std::string program = "use @take[None](f: @{(): U64} val)\n" + src;
+      SCOPED_TRACE(program);
+      TearDown();
+      SetUp();
+
+      if(r.ok)
+      {
+        DO(test_compile(program.c_str(), "expr"));
+      } else {
+        // An operand of addressof that has an error gets a second one.
+        const char* err = "it stands for a union type";
+        const char* errs[] = {err, err, err, err, err, err, err,
+          "can only take the address of a local, field or method", NULL};
+        DO(test_expected_errors(program.c_str(), "expr", errs));
+      }
+    }
+  }
+}
+
+// A generic type can have a union as its type argument, and use its type
+// parameter as a receiver.
+TEST_F(ConstructableTest, TypeParameterThatIsARedundantUnionIsAReceiver)
+{
+  TEST_COMPILE(
+    MAKE
+    IMPL
+    "type Same is (Impl | Impl)\n"
+    "type Id[X: Any val] is X\n"
+    "class Gen[A: Make val]\n"
+    "  fun f() =>\n"
+    "    A.create()\n"
+    "    Id[A].create()\n"
+    MAIN
+    "    Gen[Same].f()\n"
+    "    Gen[(Impl | Impl)].f()\n");
+}
+
+// Each alias uses the one before it twice.
+TEST_F(ConstructableTest, DoublingAliasIsAReceiver)
+{
+  std::string src =
+    CLASS_C
+    "type A0[X: Any val] is X\n"
+    "type D0[X: Any val, Y: Any val = X] is Y\n";
+
+  for(int i = 1; i <= 24; i++)
+  {
+    std::string n = std::to_string(i);
+    std::string a = "A" + std::to_string(i - 1);
+    std::string d = "D" + std::to_string(i - 1);
+    src += "type A" + n + "[X: Any val] is " + a + "[" + a + "[X]]\n";
+    src += "type D" + n + "[X: Any val, Y: Any val = " + d + "[" + d +
+      "[X]]] is Y\n";
+  }
+
+  src += MAIN
+    "    A24[C].create()\n"
+    "    D24[C].create()\n";
+
+  DO(test_compile(src.c_str(), "expr"));
+}
+
+
 TEST_F(ConstructableTest, RedundantUnionConstraintIsOneTypeOtherwise)
 {
   // Literal inference and named arguments use the member that is left, also
