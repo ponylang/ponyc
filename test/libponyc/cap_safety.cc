@@ -753,14 +753,13 @@ TEST_F(CapSafetyTest, ReceiverErrorThroughTypeParameterViewpoint)
     "  new create(env: Env) => None\n";
 
   const char* errs[] = { "receiver type is not a subtype of target type", NULL };
-  // Z is #read, so the check is made once for each capability Z can have.
+  // Z is #read, so the check stops at the first failing capability Z can have.
   const char* frame0[] = {
     "receiver type: Y #read->Z #read",
     "target type: Z ref",
     "Z box is not a subtype of Z ref",
-    "Z val is not a subtype of Z ref",
-    "Z box is not a subtype of Z ref",
-    "is not a pairwise subtype of",
+    "Y #read->Z #read is not a subtype of Z ref ^: "
+      "Y #read->Z ref is not a subtype of Z ref",
     NULL
   };
   const char** frames[] = { frame0, NULL };
@@ -1047,7 +1046,8 @@ TEST_F(CapSafetyTest, TypeParamFieldReadThroughBoxAsResultNamesTypeParam)
     "function body type: C[T #read] box->T #read",
     "T box is not a subtype of T ref: when the type argument is ref, box is "
       "not a subcap of ref",
-    "is not a pairwise subtype of (T ref, T val, T box)",
+    "C[T #read] box->T #read is not a subtype of T #read: "
+      "C[T ref] box->T ref is not a subtype of T ref",
     NULL
   };
   const char** frames[] = { frame0, NULL };
