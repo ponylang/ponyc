@@ -772,7 +772,15 @@ TEST_F(UnionReceiverTest, TypeParameterWithACapabilityForEachMember)
     {"A: (C ref | D val | F box)", "A",
       "iftype A <: (C ref | D val) then x.m() else 0 end", NULL},
     {"A: (C ref | D val | NeedsRef box)", "A",
-      "iftype A <: (C ref | D val) then x.m() else 0 end", call}
+      "iftype A <: (C ref | D val) then x.m() else 0 end", NULL},
+    {"A: (C ref | D val | NeedsRef box)", "A",
+      "iftype A <: (D val | NeedsRef box) then x.m() else 0 end", call},
+
+    // Open has no m, so the condition decides.
+    {"A: (Open val | C #read | D #read)", "A",
+      "iftype A <: (C ref | D box) then x.m() else 0 end", NULL},
+    {"A: (C #read | D #read | Open val)", "A",
+      "iftype A <: (C ref | D box) then x.m() else 0 end", NULL}
   };
 
   for(const auto& c : calls)
@@ -812,4 +820,84 @@ TEST_F(UnionReceiverTest, TypeParameterWithACapabilityForEachMember)
     else
       fails(src, f.error);
   }
+}
+
+
+// An `iftype` can leave some of the capabilities in a set. The method has to
+// accept a receiver with each one that is left.
+TEST_F(UnionReceiverTest, TypeParameterWithSomeCapabilitiesOfASet)
+{
+  const char* type = "receiver type is not a subtype of target type";
+
+  auto src = [](const char* params, const char* subject, const char* condition,
+    const char* method)
+  {
+    return std::string(
+      "class C\n"
+      "  fun b(): U32 => 1\n"
+      "  fun ref r(): U32 => 1\n"
+      "  fun val v(): U32 => 1\n"
+      "  fun iso i(): U32 => 1\n"
+      "class D\n"
+      "  fun b(): U32 => 1\n"
+      "  fun ref r(): U32 => 1\n"
+      "actor Main\n"
+      "  new create(env: Env) => None\n"
+      "primitive P[") + params + "]\n"
+      "  fun g(): " + subject + " => g()\n"
+      "  fun f() => iftype " + subject + " <: " + condition + " then g()." +
+      method + "() end\n";
+  };
+
+  const struct { const char* condition; const char* method;
+    const char* error; } cases[] =
+  {
+    {"(C iso^ | C box)", "b", NULL},
+    {"(C iso^ | C ref)", "r", NULL},
+    {"(C iso^ | C val)", "v", NULL},
+    {"(C trn^ | C ref)", "r", NULL},
+    {"(C trn^ | C val)", "v", NULL},
+    {"(C iso^ | C box)", "r", type},
+    {"(C iso^ | C box)", "v", type},
+    {"(C iso^ | C ref)", "v", type},
+    {"(C iso^ | C val)", "r", type},
+    {"(C iso^ | C box)", "i", type},
+    {"(C iso^ | C tag)", "b", type}
+  };
+
+  for(const auto& c : cases)
+  {
+    // The capabilities of B count, not the ones of the A in its constraint.
+    std::string srcs[] =
+    {
+      src("A: C #any*", "A", c.condition, c.method),
+      src("A: C #any*, B: A", "B", c.condition, c.method)
+    };
+
+    for(const std::string& s : srcs)
+    {
+      if(c.error == NULL)
+        compiles(s);
+      else
+        fails(s, c.error);
+    }
+  }
+
+  const char* two = "A: (C #any* | D #any*)";
+  DO(compiles(src(two, "A", "(C iso^ | D box)", "b")));
+  DO(compiles(src(two, "A", "(C iso^ | D ref)", "r")));
+  DO(fails(src(two, "A", "(C iso^ | D box)", "r"), type));
+
+  // `y` is an A!, so it can be a box.
+  DO(fails("class C\n"
+    "  fun val v(): U32 => 1\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n"
+    "primitive P[A: C #any*]\n"
+    "  fun g(): A => g()\n"
+    "  fun f() =>\n"
+    "    iftype A <: (C trn^ | C val) then let y = g(); y.v() end\n", type));
+
+  // Without the `iftype`, each capability is left.
+  DO(fails(src("A: C #any*", "A", "C #any*", "b"), type));
 }
