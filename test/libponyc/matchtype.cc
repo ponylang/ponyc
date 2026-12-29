@@ -18860,3 +18860,509 @@ TEST_F(MatchTypeTest, MutableCaptureOfValTupleBesideUniqueInterfaceRejected)
     TEST_COMPILE(src.c_str());
   }
 }
+
+static ast_t* make_compound(token_id id, std::initializer_list<ast_t*> members)
+{
+  ast_t* t = ast_from(*members.begin(), id);
+  for(ast_t* m : members)
+    ast_append(t, ast_dup(m));
+  return t;
+}
+
+static bool type_contains_tuple_member(ast_t* type)
+{
+  if(ast_id(type) == TK_TUPLETYPE)
+    return true;
+
+  if(ast_id(type) == TK_UNIONTYPE)
+  {
+    for(ast_t* c = ast_child(type); c != NULL; c = ast_sibling(c))
+    {
+      if(type_contains_tuple_member(c))
+        return true;
+    }
+  }
+
+  return false;
+}
+
+static bool type_contains_top_type(ast_t* type, pass_opt_t* opt)
+{
+  if(is_top_type(type, true, opt))
+    return true;
+
+  if((ast_id(type) == TK_UNIONTYPE) || (ast_id(type) == TK_ISECTTYPE))
+  {
+    for(ast_t* c = ast_child(type); c != NULL; c = ast_sibling(c))
+    {
+      if(type_contains_top_type(c, opt))
+        return true;
+    }
+  }
+
+  return false;
+}
+
+static bool non_tuple_member_accepts(ast_t* operand, ast_t* pattern,
+  bool consumed_pattern, pass_opt_t* opt)
+{
+  if(ast_id(operand) == TK_TUPLETYPE)
+    return false;
+
+  if(ast_id(operand) == TK_UNIONTYPE)
+  {
+    for(ast_t* c = ast_child(operand); c != NULL; c = ast_sibling(c))
+    {
+      if(non_tuple_member_accepts(c, pattern, consumed_pattern, opt))
+        return true;
+    }
+
+    return false;
+  }
+
+  matchtype_t r = consumed_pattern ?
+    is_matchtype_with_consumed_pattern(operand, pattern, NULL, opt) :
+    is_matchtype(operand, pattern, NULL, opt);
+  return r == MATCHTYPE_ACCEPT;
+}
+
+static bool non_top_pattern_member_accepts(ast_t* operand, ast_t* pattern,
+  bool consumed_pattern, pass_opt_t* opt)
+{
+  if(is_top_type(pattern, true, opt))
+    return false;
+
+  if(ast_id(pattern) == TK_UNIONTYPE)
+  {
+    for(ast_t* c = ast_child(pattern); c != NULL; c = ast_sibling(c))
+    {
+      if(non_top_pattern_member_accepts(operand, c, consumed_pattern, opt))
+        return true;
+    }
+
+    return false;
+  }
+
+  matchtype_t r = consumed_pattern ?
+    is_matchtype_with_consumed_pattern(operand, pattern, NULL, opt) :
+    is_matchtype(operand, pattern, NULL, opt);
+  return r == MATCHTYPE_ACCEPT;
+}
+
+// Per rule 3 of is_extractable() in matchtype.h, matching a tuple against a
+// nominal pattern returns MATCHTYPE_REJECT, so is_extractable() rejects a
+// match that succeeds only because a tuple member matches a top type (such as
+// Any).
+static bool is_tuple_only_top_exception(ast_t* operand, ast_t* pattern,
+  bool consumed_pattern, pass_opt_t* opt)
+{
+  return type_contains_tuple_member(operand) &&
+    type_contains_top_type(pattern, opt) &&
+    !non_tuple_member_accepts(operand, pattern, consumed_pattern, opt) &&
+    !non_top_pattern_member_accepts(operand, pattern, consumed_pattern, opt);
+}
+
+static ast_t* find_first_ast_id(ast_t* ast, token_id id)
+{
+  if(ast == NULL)
+    return NULL;
+
+  if(ast_id(ast) == id)
+    return ast;
+
+  for(ast_t* child = ast_child(ast); child != NULL; child = ast_sibling(child))
+  {
+    ast_t* found = find_first_ast_id(child, id);
+    if(found != NULL)
+      return found;
+  }
+
+  return NULL;
+}
+
+static void assert_extractable_accepts(ast_t* operand, ast_t* pattern,
+  const char* label, pass_opt_t* opt)
+{
+  match_indet_t indet = {false, NULL, NULL};
+  matchtype_t ext = is_extractable(operand, pattern, &indet, opt);
+  bool was_indet = indet.set;
+  match_indet_clear(&indet);
+
+  ASSERT_EQ(MATCHTYPE_ACCEPT, ext)
+    << label << " accepted but is_extractable returned " << ext
+    << " for operand=" << ast_print_type(operand, opt->strtab)
+    << " pattern=" << ast_print_type(pattern, opt->strtab);
+  ASSERT_FALSE(was_indet)
+    << "is_extractable stopped indeterminate for operand="
+    << ast_print_type(operand, opt->strtab)
+    << " pattern=" << ast_print_type(pattern, opt->strtab);
+}
+
+// Verify that is_extractable() accepts every match accepted by is_matchtype()
+// and is_matchtype_with_consumed_pattern(), without stopping indeterminate
+// (ponylang/ponyc#7996).
+TEST_F(MatchTypeTest, ExtractableAcceptsEveryAcceptedMatch)
+{
+  const char* src =
+    "trait T1\n"
+    "  fun f()\n"
+    "trait T2\n"
+    "  fun g()\n"
+    "interface I1\n"
+    "  fun f()\n"
+    "class C1 is T1\n"
+    "  fun f() => None\n"
+    "class C2 is T2\n"
+    "  fun g() => None\n"
+    "class C12 is (T1 & T2)\n"
+    "  fun f() => None\n"
+    "  fun g() => None\n"
+    "class C3\n"
+    "class \\nosupertype\\ NoSup\n"
+    "primitive Base\n"
+    "  fun defs(\n"
+    "    c1_iso: C1 iso, c1_trn: C1 trn, c1_ref: C1 ref,\n"
+    "    c1_val: C1 val, c1_box: C1 box, c1_tag: C1 tag,\n"
+    "    c2_iso: C2 iso, c2_trn: C2 trn, c2_ref: C2 ref,\n"
+    "    c2_val: C2 val, c2_box: C2 box, c2_tag: C2 tag,\n"
+    "    c12_iso: C12 iso, c12_trn: C12 trn, c12_ref: C12 ref,\n"
+    "    c12_val: C12 val, c12_box: C12 box, c12_tag: C12 tag,\n"
+    "    c3_iso: C3 iso, c3_trn: C3 trn, c3_ref: C3 ref,\n"
+    "    c3_val: C3 val, c3_box: C3 box, c3_tag: C3 tag,\n"
+    "    t1_iso: T1 iso, t1_trn: T1 trn, t1_ref: T1 ref,\n"
+    "    t1_val: T1 val, t1_box: T1 box, t1_tag: T1 tag,\n"
+    "    t2_iso: T2 iso, t2_trn: T2 trn, t2_ref: T2 ref,\n"
+    "    t2_val: T2 val, t2_box: T2 box, t2_tag: T2 tag,\n"
+    "    i1_iso: I1 iso, i1_trn: I1 trn, i1_ref: I1 ref,\n"
+    "    i1_val: I1 val, i1_box: I1 box, i1_tag: I1 tag,\n"
+    "    any_iso: Any iso, any_trn: Any trn, any_ref: Any ref,\n"
+    "    any_val: Any val, any_box: Any box, any_tag: Any tag,\n"
+    "    ns_iso: NoSup iso, ns_trn: NoSup trn, ns_ref: NoSup ref,\n"
+    "    ns_val: NoSup val, ns_box: NoSup box, ns_tag: NoSup tag)\n"
+    "  =>\n"
+    "    None\n";
+
+  TEST_COMPILE(src);
+
+  static const char* const caps[] = {"iso", "trn", "ref", "val", "box", "tag"};
+  static const char* const noms[] = {
+    "c1", "c2", "c12", "c3", "t1", "t2", "i1", "any", "ns"
+  };
+
+  auto base = [&](const char* nom, const char* cap) -> ast_t* {
+    std::string name = std::string(nom) + "_" + cap;
+    return type_of(name.c_str());
+  };
+
+  struct AstOwner
+  {
+    std::vector<ast_t*> nodes;
+    ast_t* add(ast_t* t)
+    {
+      nodes.push_back(t);
+      return t;
+    }
+    ~AstOwner()
+    {
+      for(ast_t* t : nodes)
+        ast_free_unattached(t);
+    }
+  };
+
+  AstOwner owned;
+  std::vector<ast_t*> operands;
+  std::vector<ast_t*> patterns;
+
+  for(const char* nom : noms)
+    for(const char* cap : caps)
+      operands.push_back(base(nom, cap));
+
+  static const char* const union_pairs[][2] = {
+    {"c1", "c2"}, {"c1", "c12"}, {"c1", "t1"}, {"c1", "i1"},
+    {"t1", "t2"}, {"t1", "i1"}, {"t1", "any"}, {"c3", "any"},
+    {"c1", "ns"}
+  };
+
+  for(const auto& pair : union_pairs)
+  {
+    for(size_t i = 0; i < 6; i++)
+    {
+      for(size_t j = i; j < 6; j++)
+      {
+        operands.push_back(owned.add(make_compound(TK_UNIONTYPE,
+          {base(pair[0], caps[i]), base(pair[1], caps[j])})));
+        if(i != j)
+        {
+          operands.push_back(owned.add(make_compound(TK_UNIONTYPE,
+            {base(pair[0], caps[j]), base(pair[1], caps[i])})));
+        }
+      }
+    }
+  }
+
+  static const char* const cap_triples[][3] = {
+    {"iso", "trn", "box"}, {"iso", "ref", "val"}, {"iso", "val", "tag"},
+    {"trn", "ref", "box"}, {"ref", "val", "box"}, {"val", "box", "tag"},
+    {"iso", "box", "tag"}, {"trn", "val", "tag"}
+  };
+
+  for(const auto& ct : cap_triples)
+  {
+    operands.push_back(owned.add(make_compound(TK_UNIONTYPE,
+      {base("c1", ct[0]), base("c2", ct[1]), base("t1", ct[2])})));
+    operands.push_back(owned.add(make_compound(TK_UNIONTYPE,
+      {base("t1", ct[0]), base("t2", ct[1]), base("c12", ct[2])})));
+    operands.push_back(owned.add(make_compound(TK_UNIONTYPE,
+      {base("c1", ct[0]), base("i1", ct[1]), base("any", ct[2])})));
+  }
+
+  for(const char* cap : caps)
+  {
+    ast_t* t1_t2 = owned.add(make_compound(TK_ISECTTYPE,
+      {base("t1", cap), base("t2", cap)}));
+    ast_t* t1_i1 = owned.add(make_compound(TK_ISECTTYPE,
+      {base("t1", cap), base("i1", cap)}));
+    ast_t* t2_any = owned.add(make_compound(TK_ISECTTYPE,
+      {base("t2", cap), base("any", cap)}));
+    operands.push_back(t1_t2);
+    operands.push_back(t1_i1);
+    operands.push_back(t2_any);
+
+    for(const char* ocap : caps)
+    {
+      operands.push_back(owned.add(make_compound(TK_UNIONTYPE,
+        {t1_t2, base("c1", ocap)})));
+      operands.push_back(owned.add(make_compound(TK_UNIONTYPE,
+        {t1_t2, base("c3", ocap)})));
+      operands.push_back(owned.add(make_compound(TK_UNIONTYPE,
+        {t1_i1, base("c2", ocap)})));
+    }
+  }
+
+  for(const char* cap1 : caps)
+  {
+    for(const char* cap2 : caps)
+    {
+      ast_t* tup = owned.add(make_compound(TK_TUPLETYPE,
+        {base("c1", cap1), base("c2", cap2)}));
+      operands.push_back(tup);
+
+      if(strcmp(cap1, cap2) == 0)
+      {
+        operands.push_back(owned.add(make_compound(TK_UNIONTYPE,
+          {tup, base("c1", cap1)})));
+        operands.push_back(owned.add(make_compound(TK_UNIONTYPE,
+          {tup, base("any", cap1)})));
+        operands.push_back(owned.add(make_compound(TK_UNIONTYPE,
+          {tup, base("ns", cap1)})));
+      }
+    }
+
+    ast_t* u_elem = owned.add(make_compound(TK_UNIONTYPE,
+      {base("c1", cap1), base("c2", "val")}));
+    operands.push_back(owned.add(make_compound(TK_TUPLETYPE,
+      {u_elem, base("c3", cap1)})));
+  }
+
+  // Mixed-cap (tuple | nominal) unions where the tuple elements differ in
+  // capability from the nominal member.
+  operands.push_back(owned.add(make_compound(TK_UNIONTYPE,
+    {owned.add(make_compound(TK_TUPLETYPE,
+      {base("c1", "iso"), base("c2", "tag")})),
+     base("any", "iso")})));
+  operands.push_back(owned.add(make_compound(TK_UNIONTYPE,
+    {owned.add(make_compound(TK_TUPLETYPE,
+      {base("c1", "tag"), base("c2", "box")})),
+     base("c1", "ref")})));
+  operands.push_back(owned.add(make_compound(TK_UNIONTYPE,
+    {owned.add(make_compound(TK_TUPLETYPE,
+      {base("c1", "iso"), base("c2", "val")})),
+     owned.add(make_compound(TK_TUPLETYPE,
+      {base("c2", "box"), base("c1", "ref")}))})));
+  operands.push_back(owned.add(make_compound(TK_UNIONTYPE,
+    {owned.add(make_compound(TK_TUPLETYPE,
+      {base("c1", "val"), base("c2", "val")})),
+     owned.add(make_compound(TK_TUPLETYPE,
+      {base("t1", "box"), base("t2", "box")}))})));
+
+  ast_t* dc = owned.add(ast_from(base("c1", "val"), TK_DONTCARETYPE));
+
+  for(const char* nom : {"c1", "c2", "c12", "c3", "t1", "t2", "i1", "any"})
+    for(const char* cap : caps)
+      patterns.push_back(base(nom, cap));
+
+  for(const char* cap : caps)
+  {
+    patterns.push_back(owned.add(make_compound(TK_TUPLETYPE,
+      {base("c1", cap), dc})));
+    patterns.push_back(owned.add(make_compound(TK_TUPLETYPE,
+      {dc, base("c2", cap)})));
+    patterns.push_back(owned.add(make_compound(TK_TUPLETYPE,
+      {base("t1", cap), base("c2", cap)})));
+    patterns.push_back(owned.add(make_compound(TK_TUPLETYPE,
+      {base("c1", cap), base("c1", cap)})));
+    patterns.push_back(owned.add(make_compound(TK_UNIONTYPE,
+      {base("c1", cap), base("c2", cap)})));
+    patterns.push_back(owned.add(make_compound(TK_UNIONTYPE,
+      {base("t1", cap), base("c3", cap)})));
+    patterns.push_back(owned.add(make_compound(TK_UNIONTYPE,
+      {base("any", cap), base("c3", cap)})));
+    patterns.push_back(owned.add(make_compound(TK_ISECTTYPE,
+      {base("t1", cap), base("t2", cap)})));
+  }
+
+  patterns.push_back(owned.add(make_compound(TK_TUPLETYPE,
+    {base("c1", "iso"), base("c1", "val")})));
+  patterns.push_back(owned.add(make_compound(TK_TUPLETYPE,
+    {base("c1", "ref"), base("c1", "box")})));
+  patterns.push_back(owned.add(make_compound(TK_UNIONTYPE,
+    {base("c1", "iso"), base("c2", "val")})));
+  patterns.push_back(owned.add(make_compound(TK_UNIONTYPE,
+    {base("c1", "ref"), base("c2", "box")})));
+
+  size_t accepted_consumed = 0;
+  size_t accepted_direct = 0;
+
+  for(ast_t* op : operands)
+  {
+    AstOwner iter_owned;
+    ast_t* consumed_op = consume_type(op, TK_NONE, true, NULL, &opt);
+    if((consumed_op != NULL) && (consumed_op != op))
+      iter_owned.add(consumed_op);
+
+    ast_t* aliased_op = alias(op, &opt);
+    if((aliased_op != NULL) && (aliased_op != op))
+      iter_owned.add(aliased_op);
+
+    ast_t* forms[3] = {op, consumed_op, aliased_op};
+
+    for(size_t fi = 0; fi < 3; fi++)
+    {
+      ast_t* form = forms[fi];
+      if((form == NULL) || ((fi > 0) && (form == op)))
+        continue;
+
+      for(ast_t* pat : patterns)
+      {
+        if((is_matchtype_with_consumed_pattern(form, pat, NULL, &opt) ==
+          MATCHTYPE_ACCEPT) &&
+          !is_tuple_only_top_exception(form, pat, true, &opt))
+        {
+          accepted_consumed++;
+          DO(assert_extractable_accepts(form, pat,
+            "consumed-pattern match", &opt));
+        }
+
+        if((is_matchtype(form, pat, NULL, &opt) == MATCHTYPE_ACCEPT) &&
+          !is_tuple_only_top_exception(form, pat, false, &opt))
+        {
+          accepted_direct++;
+          DO(assert_extractable_accepts(form, pat, "direct match", &opt));
+        }
+      }
+    }
+  }
+
+  EXPECT_GT(accepted_consumed, 1000u);
+  EXPECT_GT(accepted_direct, 1000u);
+}
+
+// Verify that is_extractable() accepts every match accepted by the expr pass,
+// without stopping indeterminate (ponylang/ponyc#7996).
+TEST_F(MatchTypeTest, ExtractableAcceptsEveryAcceptedExprMatch)
+{
+  const char* preamble =
+    "trait T1\n"
+    "  fun f()\n"
+    "trait T2\n"
+    "  fun g()\n"
+    "interface I1\n"
+    "  fun f()\n"
+    "class C1 is T1\n"
+    "  fun f() => None\n"
+    "class C2 is T2\n"
+    "  fun g() => None\n"
+    "class C12 is (T1 & T2)\n"
+    "  fun f() => None\n"
+    "  fun g() => None\n"
+    "class C3\n"
+    "primitive P\n";
+
+  static const char* const operand_types[] = {
+    "(C1 iso | C2 val)",
+    "(C1 trn | C2 box)",
+    "(C1 ref | C2 box)",
+    "(C1 val | C2 tag)",
+    "(T1 iso | T2 box)",
+    "(I1 iso | C2 box)",
+    "(T1 ref | C2 val | C3 box)",
+    "((T1 iso & T2 iso) | C3 val)",
+    "((T1 box & T2 box) | C1 ref)",
+    "(C1 iso, C2 val)",
+    "((C1 ref | C2 val), C3 box)",
+    "((C1 val, C2 val) | C1 ref)",
+    "((C1 iso, C2 tag) | Any iso)"
+  };
+
+  static const char* const patterns[] = {
+    "let y: C1 iso",
+    "let y: C1 trn",
+    "let y: C1 ref",
+    "let y: C1 val",
+    "let y: C1 box",
+    "let y: C1 tag",
+    "let y: T1 box",
+    "let y: (C1 ref | C2 val)",
+    "let y: (T1 box & T2 box)",
+    "(let a: C1 ref, let b: C2 box)",
+    "(let a: C1 iso, _)",
+    "(let a: C1 val, _)"
+  };
+
+  size_t accepted = 0;
+
+  for(const char* op_ty : operand_types)
+  {
+    for(const char* pat_str : patterns)
+    {
+      for(bool do_consume : {true, false})
+      {
+        std::string expr_op = do_consume ? "consume x" : "x";
+        std::string src = std::string(preamble) +
+          "  fun m(x: " + op_ty + ") =>\n"
+          "    match " + expr_op + "\n"
+          "    | " + pat_str + " => None\n"
+          "    else None\n"
+          "    end\n";
+
+        SCOPED_TRACE(std::string(op_ty) + " [" + expr_op + "] | " + pat_str);
+        TearDown();
+        SetUp();
+        DO(test_compile_or_error(src.c_str(), "expr"));
+
+        if(program == NULL)
+          continue;
+
+        ast_t* match_ast = find_first_ast_id(ast_child(program), TK_MATCH);
+        ASSERT_NE((ast_t*)NULL, match_ast);
+
+        ast_t* op_node = ast_child(match_ast);
+        ast_t* cases_node = ast_sibling(op_node);
+        ast_t* case_node = ast_child(cases_node);
+
+        ast_t* op_type = ast_type(op_node);
+        ast_t* pat_type = ast_type(case_node);
+        ASSERT_NE((ast_t*)NULL, op_type);
+        ASSERT_NE((ast_t*)NULL, pat_type);
+
+        if(is_tuple_only_top_exception(op_type, pat_type, true, &opt))
+          continue;
+
+        accepted++;
+        DO(assert_extractable_accepts(op_type, pat_type, "expr pass", &opt));
+      }
+    }
+  }
+
+  EXPECT_GE(accepted, 20u);
+}
