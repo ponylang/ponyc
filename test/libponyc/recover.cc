@@ -7291,6 +7291,7 @@ TEST_F(RecoverTest, CantAutoRecover_NonCollapsingOrInvalidIntersectionTarget)
   {
     const char* src;
     const char* err;
+    const char* err2;
   } cases[] = {
     {"trait T1\n"
       "trait T2\n"
@@ -7298,7 +7299,8 @@ TEST_F(RecoverTest, CantAutoRecover_NonCollapsingOrInvalidIntersectionTarget)
       "  new ref create() => None\n"
       "primitive P\n"
       "  fun f(): (T1 val & T2 val) => Foo\n",
-      "function body isn't the result type"},
+      "function body isn't the result type",
+      nullptr},
     {"interface I1\n"
       "  fun tag m(): U8\n"
       "interface I2\n"
@@ -7308,7 +7310,8 @@ TEST_F(RecoverTest, CantAutoRecover_NonCollapsingOrInvalidIntersectionTarget)
       "  fun tag m(): U8 => 0\n"
       "primitive P\n"
       "  fun f(): (I1 val & I2 val) => Foo\n",
-      "function body isn't the result type"},
+      "function body isn't the result type",
+      nullptr},
     // The compiler rejects a non-collapsing intersection with `this->` inside
     // a primitive fun box under an unsatisfiable iftype without crashing.
     {"trait T1[X]\n"
@@ -7322,7 +7325,8 @@ TEST_F(RecoverTest, CantAutoRecover_NonCollapsingOrInvalidIntersectionTarget)
       "    (T1[this->B ref] val & T2[this->B ref] val)\n"
       "  =>\n"
       "    iftype A <: B iso then Foo[this->B ref] else y end\n",
-      "function body isn't the result type"},
+      "function body isn't the result type",
+      nullptr},
     // Inside primitive fun box, value-type intersection keeps `this->` as
     // `{ref, val, box}` before intersection collapse so `T^->(this->SubI ref)`
     // stays non-uniform `{iso^, val}` instead of collapsing to `SubI val`.
@@ -7334,6 +7338,7 @@ TEST_F(RecoverTest, CantAutoRecover_NonCollapsingOrInvalidIntersectionTarget)
       "primitive P\n"
       "  fun box f[T: Boxed iso](): (T^->(this->SubI ref) & SuperI val) =>\n"
       "    Foo\n",
+      "can't be members of the same intersection type",
       "function body isn't the result type"},
     // Memoized non-intersection simplification of `Id[T^->(this->SubI ref)]`
     // in primitive fun box must not leak into an enclosing intersection.
@@ -7349,6 +7354,7 @@ TEST_F(RecoverTest, CantAutoRecover_NonCollapsingOrInvalidIntersectionTarget)
       "      (Id[T^->(this->SubI ref)] & SuperI val))\n"
       "  =>\n"
       "    Foo\n",
+      "can't be members of the same intersection type",
       "function body isn't the result type"},
   };
 
@@ -7357,7 +7363,13 @@ TEST_F(RecoverTest, CantAutoRecover_NonCollapsingOrInvalidIntersectionTarget)
     SCOPED_TRACE(c.src);
     TearDown();
     SetUp();
-    TEST_ERRORS_1(c.src, c.err);
+
+    if(c.err2 != nullptr)
+    {
+      TEST_ERRORS_2(c.src, c.err, c.err2);
+    } else {
+      TEST_ERRORS_1(c.src, c.err);
+    }
   }
 
   // Earlier checks reject mismatched-ephemerality intersections; test via API.
