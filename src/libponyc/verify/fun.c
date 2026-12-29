@@ -1017,11 +1017,9 @@ bool verify_methodgroup(pass_opt_t* opt, ast_t* ast)
 
   // A later specialization is unreachable when the earlier guards together
   // hold for every type that its guard holds for. An inherited specialization
-  // is checked only if one of the earlier ones is local. The traits pass drops
-  // a specialization that the guards of its own trait cover, or marks it
-  // AST_FLAG_COVERED_SHARED. An inherited one that only another trait's guards
-  // cover isn't reported, unless a local one comes before it and the guards
-  // cover it as written. One with AST_FLAG_NEVER_HOLDS is never reported.
+  // is checked only if an earlier specialization is local; inherited-only
+  // shadowing is handled during trait simplification, and multi-trait
+  // specialization conflicts are rejected there.
   ast_t* entity = opt->check.frame->type;
   size_t spec_count = ast_childcount(ast) - 1;
 
@@ -1040,15 +1038,22 @@ bool verify_methodgroup(pass_opt_t* opt, ast_t* ast)
     if(ast_checkflag(later, AST_FLAG_CANT_RUN))
       continue;
 
+    // A trailing inherited IFTYPE_TRUE specialization stands in for the
+    // overridden unguarded default, so earlier guards covering it are allowed.
+    if(ast_checkflag(default_method, AST_FLAG_OVERRIDDEN_DEFAULT) &&
+      (ast_sibling(later) == NULL) && !program_is_local_method(entity, later) &&
+      (guard_eval(ast_childidx(later, 5), later, opt) == IFTYPE_TRUE))
+      continue;
+
     bool some_local = program_is_local_method(entity, later);
     size_t count = 0;
 
     for(ast_t* earlier = ast_sibling(default_method); earlier != later;
       earlier = ast_sibling(earlier))
     {
-      // The guards before this specialization cover it. If it counted here, a
-      // later inherited one that only it covers as written would be reported as
-      // unreachable.
+      // Covered specializations are already implied by earlier non-covered
+      // guards; excluding them keeps diagnostics from pointing to an
+      // unreachable guard in shadowing or indeterminate errors.
       if(ast_checkflag(earlier, AST_FLAG_COVERED_SHARED))
         continue;
 
@@ -1068,23 +1073,9 @@ bool verify_methodgroup(pass_opt_t* opt, ast_t* ast)
     size_t which = 0;
     bool together = false;
 
-    // An inherited specialization is an error only when the guards as written
-    // show that it can't run. The traits pass sets AST_FLAG_COVERED_SHARED
-    // only by comparing the guards of one trait. If the entity's own guard or
-    // another trait's covers this one, and only GUARD_TYPEARGS_SHARED finds
-    // that, it isn't marked and isn't an error.
-    guard_typeargs_t typeargs = program_is_local_method(entity, later) ?
-      GUARD_TYPEARGS_SHARED : GUARD_TYPEARGS_SEPARATE;
     guard_rel_t rel = guard_set_shadows_3val(e_guards, e_owners, e_tps, count,
-      l_guard, later, ast_childidx(later, 2), typeargs, &which, &together,
-      opt);
-
-    // It is safe to accept an unreachable specialization. So when only the
-    // check with GUARD_TYPEARGS_SHARED stops, that isn't an error.
-    if((rel == GUARD_REL_INDETERMINATE) && (typeargs == GUARD_TYPEARGS_SHARED))
-      rel = guard_set_shadows_3val(e_guards, e_owners, e_tps, count, l_guard,
-        later, ast_childidx(later, 2), GUARD_TYPEARGS_SEPARATE, &which,
-        &together, opt);
+      l_guard, later, ast_childidx(later, 2), GUARD_TYPEARGS_SHARED, &which,
+      &together, opt);
 
     if((rel == GUARD_REL_YES) && together)
     {

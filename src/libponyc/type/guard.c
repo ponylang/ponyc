@@ -1303,6 +1303,31 @@ static bool active_aliases_has(astlist_t* active, ast_t* alias_ref)
   return false;
 }
 
+static ast_t* guard_capset_tp_target(ast_t* def)
+{
+  if(def == NULL)
+    return NULL;
+
+  if(typeparam_origin(def) != NULL)
+    def = unwrap_narrowed_typeparam(def);
+
+  if(def == NULL)
+    return NULL;
+
+  return typeparam_is_temporary(def) ? def : typeparam_root(def);
+}
+
+static ast_t* guard_capset_tp_constraint(ast_t* tp)
+{
+  if(tp == NULL)
+    return NULL;
+
+  if(!typeparam_is_temporary(tp))
+    return typeparam_declared_constraint(tp);
+
+  return ast_childidx(tp, 1);
+}
+
 // Enumerate possible (cap, eph) pairs for `type` into `caps`/`ephs`/`count`,
 // sharing `memo` across intersection and arrow subtrees so alias DAGs stay
 // linear. Set `*hit_cycle = true` when an active alias cycle is hit so
@@ -1400,8 +1425,7 @@ static bool guard_possible_caps_rec(ast_t* type, token_id* caps,
 
       if(declared_only)
       {
-        ast_t* def = unwrap_narrowed_typeparam((ast_t*)ast_data(type));
-        ast_t* root = (def != NULL) ? typeparam_root(def) : NULL;
+        ast_t* root = guard_capset_tp_target((ast_t*)ast_data(type));
 
         if(root == NULL)
           return false;
@@ -3276,9 +3300,10 @@ static void collect_conjunction_atoms_rec(ast_t* type, bool is_r_side,
   {
     bool declared_only = (search != NULL) && search->declared_only;
     ast_t* def = declared_only ?
-      unwrap_narrowed_typeparam((ast_t*)ast_data(type)) :
+      guard_capset_tp_target((ast_t*)ast_data(type)) :
       (ast_t*)ast_data(type);
-    ast_t* root = (def != NULL) ? typeparam_root(def) : NULL;
+    ast_t* root = declared_only ? def :
+      ((def != NULL) ? typeparam_root(def) : NULL);
     size_t hit_d = (root != NULL) ?
       alias_visit_depth(tp_visit, root, tp_depth) : SIZE_MAX;
 
@@ -3306,7 +3331,7 @@ static void collect_conjunction_atoms_rec(ast_t* type, bool is_r_side,
 
       if(declared_only)
       {
-        ast_t* decl = typeparam_declared_constraint(def);
+        ast_t* decl = guard_capset_tp_constraint(def);
 
         if((decl != NULL) && (ast_id(decl) != TK_NONE) &&
           !is_own_constraint(decl, root))
@@ -5898,42 +5923,6 @@ static bool typeparamref_same_modifiers(ast_t* a, ast_t* b)
   return same && cap_series_equal(a, b);
 }
 
-static bool subj_same_typeparamref(ast_t* a, ast_t* a_tps, ast_t* b,
-  ast_t* b_tps)
-{
-  if((a_tps == NULL) && (b_tps == NULL))
-  {
-    switch(typeparam_method_refs_compare(a, b))
-    {
-      case TYPEPARAM_MATCH_SAME:
-        return typeparamref_same_modifiers(a, b);
-
-      case TYPEPARAM_MATCH_DIFFERENT:
-        return false;
-
-      case TYPEPARAM_MATCH_NEITHER_METHOD:
-        break;
-    }
-  }
-
-  ast_t* a_root = typeparam_root((ast_t*)ast_data(a));
-  ast_t* b_root = typeparam_root((ast_t*)ast_data(b));
-  int a_idx = (a_tps != NULL) ? typeparam_root_index(a_tps, a_root) : -1;
-  int b_idx = (b_tps != NULL) ? typeparam_root_index(b_tps, b_root) : -1;
-
-  if((a_idx >= 0) || (b_idx >= 0))
-  {
-    if(a_idx != b_idx)
-      return false;
-
-    return typeparamref_same_modifiers(a, b);
-  }
-
-  return (a_root != NULL) && (a_root == b_root) &&
-    (type_start_cap(a) == type_start_cap(b)) &&
-    typeparamref_same_modifiers(a, b);
-}
-
 static bool subj_open_alias_mentions_open_param(ast_t* node, ast_t* typeparams,
   ast_t* typeargs)
 {
@@ -6241,7 +6230,7 @@ typedef struct guard_shared_t
 } guard_shared_t;
 
 // How two types are compared. A `!` or a `^` on a type parameter never counts
-// if it makes no difference for the capability. In all but the first two modes,
+// if it makes no difference for the capability. In all but AGREE_MERGE,
 // generic lambda types also have to be the same for a call
 // (guard_counts_lambda_calls).
 typedef enum
@@ -6276,9 +6265,16 @@ typedef enum
 // same ones. That's so if one of the two types is used for both.
 static bool guard_counts_lambda_calls(guard_agree_mode_t mode)
 {
-  return (mode == AGREE_EQUIVALENT) || (mode == AGREE_MERGE_EQUIVALENT) ||
-    (mode == AGREE_NARROWED);
+  return (mode == AGREE_SAME) || (mode == AGREE_EQUIVALENT) ||
+    (mode == AGREE_MERGE_EQUIVALENT) || (mode == AGREE_NARROWED);
 }
+
+typedef struct guard_coupled_pair_t
+{
+  ast_t* a_tp;
+  ast_t* b_tp;
+  const struct guard_coupled_pair_t* outer;
+} guard_coupled_pair_t;
 
 // What two types are compared under.
 typedef struct guard_agree_t
@@ -6294,10 +6290,16 @@ typedef struct guard_agree_t
   guard_shared_t* shared;
 
   guard_agree_mode_t mode;
+
+  const guard_coupled_pair_t* coupled;
+  bool require_coupled;
 } guard_agree_t;
 
 static guard_rel_t guard_types_agree_rec(ast_t* a, ast_t* b,
   const guard_agree_t* with, pass_opt_t* opt);
+
+static guard_rel_t guard_typeparamref_caps_agree_3val(ast_t* a, ast_t* a_tp,
+  ast_t* b, ast_t* b_tp, const guard_agree_t* with, pass_opt_t* opt);
 
 // Whether two type parameter references name the same type parameter. One of a
 // lambda type matches only the one at the same position of the lambda type that
@@ -6306,14 +6308,17 @@ static guard_rel_t guard_types_agree_rec(ast_t* a, ast_t* b,
 // which one is meant then, so the result is undecided, unless no pair of lambda
 // types has both at the same position.
 static guard_rel_t guard_typeparamrefs_agree(ast_t* a, ast_t* b,
-  const guard_agree_t* with)
+  const guard_agree_t* with, bool semantic_caps, pass_opt_t* opt)
 {
   ast_t* a_root = typeparam_root((ast_t*)ast_data(a));
   ast_t* b_root = typeparam_root((ast_t*)ast_data(b));
+  bool use_cap_3val = semantic_caps && (with->mode == AGREE_SAME);
+  pony_assert(!use_cap_3val || (opt != NULL));
 
   size_t a_count = 0;
   size_t b_count = 0;
   bool possible = false;
+  guard_rel_t binder_cap_rel = GUARD_REL_NO;
 
   for(const guard_binders_t* binders = with->binders; binders != NULL;
     binders = binders->outer)
@@ -6328,32 +6333,107 @@ static guard_rel_t guard_typeparamrefs_agree(ast_t* a, ast_t* b,
       b_count++;
 
     if((a_index >= 0) && (a_index == b_index))
+    {
       possible = true;
+
+      if(use_cap_3val)
+      {
+        ast_t* matched_a = ast_childidx(binders->a_tps, (size_t)a_index);
+        ast_t* matched_b = ast_childidx(binders->b_tps, (size_t)b_index);
+        binder_cap_rel = guard_rel_or(binder_cap_rel,
+          guard_typeparamref_caps_agree_3val(a, matched_a, b, matched_b, with,
+            opt));
+      }
+    }
   }
 
-  if(with->mode == AGREE_EQUIVALENT)
+  if((a_count > 0) || (b_count > 0))
   {
-    if((a_count == 0) && (b_count == 0))
-      return (a_root == b_root) ? GUARD_REL_YES : GUARD_REL_NO;
+    if(with->mode == AGREE_EQUIVALENT)
+    {
+      if(!possible)
+        return GUARD_REL_NO;
 
-    if(!possible)
+      return ((a_count > 1) || (b_count > 1)) ?
+        GUARD_REL_INDETERMINATE : GUARD_REL_YES;
+    }
+
+    if(use_cap_3val)
+    {
+      if(!possible || (binder_cap_rel == GUARD_REL_NO))
+        return GUARD_REL_NO;
+
+      return ((a_count > 1) || (b_count > 1)) ?
+        GUARD_REL_INDETERMINATE : binder_cap_rel;
+    }
+
+    if(!possible || !typeparamref_same_modifiers(a, b))
       return GUARD_REL_NO;
 
     return ((a_count > 1) || (b_count > 1)) ?
       GUARD_REL_INDETERMINATE : GUARD_REL_YES;
   }
 
-  if((a_count == 0) && (b_count == 0))
-    return subj_same_typeparamref(a, with->a_tps, b, with->b_tps) ?
-      GUARD_REL_YES : GUARD_REL_NO;
+  if(with->mode == AGREE_EQUIVALENT)
+    return (a_root == b_root) ? GUARD_REL_YES : GUARD_REL_NO;
 
-  if(!possible || !typeparamref_same_modifiers(a, b))
-    return GUARD_REL_NO;
+  ast_t* a_tp = NULL;
+  ast_t* b_tp = NULL;
+  bool same_enclosing = false;
 
-  return ((a_count > 1) || (b_count > 1)) ?
-    GUARD_REL_INDETERMINATE : GUARD_REL_YES;
+  if((with->a_tps == NULL) && (with->b_tps == NULL))
+  {
+    switch(typeparam_method_refs_compare(a, b))
+    {
+      case TYPEPARAM_MATCH_SAME:
+        a_tp = guard_capset_tp_target((ast_t*)ast_data(a));
+        b_tp = guard_capset_tp_target((ast_t*)ast_data(b));
+        break;
+
+      case TYPEPARAM_MATCH_DIFFERENT:
+        return GUARD_REL_NO;
+
+      case TYPEPARAM_MATCH_NEITHER_METHOD:
+        break;
+    }
+  }
+
+  if(a_tp == NULL)
+  {
+    int a_idx = (with->a_tps != NULL) ?
+      typeparam_root_index(with->a_tps, a_root) : -1;
+    int b_idx = (with->b_tps != NULL) ?
+      typeparam_root_index(with->b_tps, b_root) : -1;
+
+    if((a_idx >= 0) || (b_idx >= 0))
+    {
+      if(a_idx != b_idx)
+        return GUARD_REL_NO;
+
+      a_tp = ast_childidx(with->a_tps, (size_t)a_idx);
+      b_tp = ast_childidx(with->b_tps, (size_t)b_idx);
+    } else {
+      if((a_root == NULL) || (a_root != b_root))
+        return GUARD_REL_NO;
+
+      a_tp = a_root;
+      b_tp = b_root;
+      same_enclosing = true;
+    }
+  }
+
+  if(!use_cap_3val)
+  {
+    if(same_enclosing && (type_start_cap(a) != type_start_cap(b)))
+      return GUARD_REL_NO;
+
+    return typeparamref_same_modifiers(a, b) ? GUARD_REL_YES : GUARD_REL_NO;
+  }
+
+  return guard_typeparamref_caps_agree_3val(a, a_tp, b, b_tp, with, opt);
 }
 
+static bool guard_ref_allows_explicit_canon(ast_t* ref);
 static bool guard_same_tree(ast_t* a, ast_t* b, const guard_agree_t* with);
 
 typedef struct same_tree_env_t
@@ -6378,7 +6458,22 @@ static bool guard_same_tree(ast_t* a, ast_t* b, const guard_agree_t* with)
   {
     case TK_TYPEPARAMREF:
       if(with != NULL)
-        return guard_typeparamrefs_agree(a, b, with) == GUARD_REL_YES;
+      {
+        if(with->mode == AGREE_SAME)
+        {
+          ast_t* a_def = (ast_t*)ast_data(a);
+          ast_t* b_def = (ast_t*)ast_data(b);
+
+          if((a_def == NULL) || (a_def != b_def) ||
+            (guard_ref_allows_explicit_canon(a) !=
+            guard_ref_allows_explicit_canon(b)) ||
+            (is_cap_star(type_start_cap(a)) != is_cap_star(type_start_cap(b))))
+            return false;
+        }
+
+        return guard_typeparamrefs_agree(a, b, with, false, NULL) ==
+          GUARD_REL_YES;
+      }
 
       return (typeparam_root((ast_t*)ast_data(a)) ==
           typeparam_root((ast_t*)ast_data(b))) &&
@@ -8325,7 +8420,7 @@ static guard_rel_t guard_one_is_strict(astlist_t* members_a,
   memset(&shared, 0, sizeof(guard_shared_t));
   shared.work = with->shared->work;
   guard_agree_t swapped = {with->b_tps, with->a_tps, NULL, NULL, &shared,
-    with->mode};
+    with->mode, NULL, with->require_coupled};
   guard_rel_t strict = GUARD_REL_NO;
 
   for(astlist_t* m = members_a; (m != NULL) && (strict != GUARD_REL_YES);
@@ -8830,6 +8925,676 @@ static bool agree_type(ast_t* a, ast_t* b, void* env)
   return r != GUARD_REL_NO;
 }
 
+static void guard_tp_capset_bounds(ast_t* tp, capset_t* out_certain,
+  capset_t* out_possible, bool* out_sat_indet, pass_opt_t* opt);
+
+typedef struct
+{
+  bool is_explicit;
+  token_id conv_cap;
+  token_id conv_eph;
+  token_id f_eph;
+  token_id f_none;
+  token_id f_aliased;
+} guard_cap_state_t;
+
+static bool guard_ref_allows_explicit_canon(ast_t* ref)
+{
+  ast_t* def = (ast_t*)ast_data(ref);
+
+  if((def == NULL) || is_alias_body_typeparam(ref, def))
+    return false;
+
+  return typeparam_explicit_cap_canon_root(ref) != NULL;
+}
+
+static bool guard_cap_state_for_capset(ast_t* ref, bool can_canon, capset_t cs,
+  guard_cap_state_t* out)
+{
+  if(cap_series_has_conversion(ref))
+  {
+    int aliases = 0;
+    bool eph = false;
+
+    if(can_canon && (cs != CAPSET_NONE) &&
+      ((cs & (capset_t)(cs - 1)) == 0) &&
+      typeparam_explicit_cap_canon_plan(ref, cs, &aliases, &eph, NULL))
+    {
+      out->is_explicit = false;
+      out->conv_cap = TK_NONE;
+      out->conv_eph = TK_NONE;
+
+      if(eph)
+      {
+        out->f_eph = TK_EPHEMERAL;
+        out->f_none = TK_EPHEMERAL;
+        out->f_aliased = TK_ALIASED;
+      } else if(aliases == 0) {
+        out->f_eph = TK_EPHEMERAL;
+        out->f_none = TK_NONE;
+        out->f_aliased = TK_ALIASED;
+      } else if(aliases == 1) {
+        out->f_eph = TK_NONE;
+        out->f_none = TK_ALIASED;
+        out->f_aliased = TK_ALIASED;
+      } else {
+        out->f_eph = TK_ALIASED;
+        out->f_none = TK_ALIASED;
+        out->f_aliased = TK_ALIASED;
+      }
+
+      return true;
+    }
+
+    out->is_explicit = true;
+    out->f_eph = TK_NONE;
+    out->f_none = TK_NONE;
+    out->f_aliased = TK_NONE;
+    return cap_series_last_conversion_resolved(ref, &out->conv_cap,
+      &out->conv_eph);
+  }
+
+  out->is_explicit = false;
+  out->conv_cap = TK_NONE;
+  out->conv_eph = TK_NONE;
+  cap_series_eph_triple(ref, NULL, &out->f_eph, &out->f_none, &out->f_aliased);
+  return true;
+}
+
+static void guard_cap_collapse_state(guard_cap_state_t* state, capset_t cs)
+{
+  if(state->is_explicit || (cs == CAPSET_NONE))
+    return;
+
+  if((cs & (CAPSET_ISO | CAPSET_TRN)) == 0)
+    state->f_none = TK_NONE;
+
+  if((cs & (CAPSET_ISO_EPH | CAPSET_TRN_EPH)) == 0)
+    state->f_eph = TK_EPHEMERAL;
+
+  state->f_aliased = TK_ALIASED;
+}
+
+static bool guard_cap_eval_one(ast_t* a, bool a_canon, capset_t cs_a,
+  ast_t* b, bool b_canon, capset_t cs_b)
+{
+  guard_cap_state_t sa;
+  guard_cap_state_t sb;
+
+  if(!guard_cap_state_for_capset(a, a_canon, cs_a, &sa) ||
+    !guard_cap_state_for_capset(b, b_canon, cs_b, &sb))
+    return false;
+
+  guard_cap_collapse_state(&sa, cs_a);
+  guard_cap_collapse_state(&sb, cs_b);
+
+  if(sa.is_explicit || sb.is_explicit)
+    return sa.is_explicit && sb.is_explicit &&
+      (sa.conv_cap == sb.conv_cap) && (sa.conv_eph == sb.conv_eph);
+
+  return (sa.f_eph == sb.f_eph) && (sa.f_none == sb.f_none) &&
+    (sa.f_aliased == sb.f_aliased);
+}
+
+#define GUARD_CAP_REPS_MAX 13
+
+static void guard_cap_rep_add(capset_t* reps, size_t* count, capset_t cs)
+{
+  for(size_t i = 0; i < *count; i++)
+  {
+    if(reps[i] == cs)
+      return;
+  }
+
+  pony_assert(*count < GUARD_CAP_REPS_MAX);
+  reps[(*count)++] = cs;
+}
+
+// Collect one representative capset per subset class of `[certain, possible]`
+// that `guard_cap_eval_one` distinguishes: empty (also achievable when
+// `sat_indet`), single-bit, and multi-bit by whether `iso|trn` and `iso^|trn^`
+// are present (at most 1 + 8 + 4 = 13 representatives).
+static size_t guard_cap_collect_reps(capset_t certain, capset_t possible,
+  bool sat_indet, capset_t reps[GUARD_CAP_REPS_MAX])
+{
+  size_t count = 0;
+
+  if(sat_indet || (certain == CAPSET_NONE))
+    guard_cap_rep_add(reps, &count, CAPSET_NONE);
+
+  for(unsigned i = 0; i < 8; i++)
+  {
+    capset_t bit = (capset_t)(1u << i);
+
+    if(((possible & bit) != 0) && ((certain & (capset_t)(~bit)) == 0))
+      guard_cap_rep_add(reps, &count, bit);
+  }
+
+  const capset_t drop_masks[4] = {
+    CAPSET_NONE,
+    CAPSET_ISO | CAPSET_TRN,
+    CAPSET_ISO_EPH | CAPSET_TRN_EPH,
+    CAPSET_ISO | CAPSET_TRN | CAPSET_ISO_EPH | CAPSET_TRN_EPH
+  };
+
+  for(size_t i = 0; i < 4; i++)
+  {
+    capset_t cand = possible & (capset_t)(~drop_masks[i]);
+
+    if(((certain & (capset_t)(~cand)) == 0) &&
+      ((cand & (capset_t)(cand - 1)) != 0))
+      guard_cap_rep_add(reps, &count, cand);
+  }
+
+  return count;
+}
+
+// Whether `a_tp` and `b_tp` have structurally agreeing declared constraints,
+// forcing them to have the same exact capset.
+static bool guard_tp_constraints_coupled(ast_t* a_tp, ast_t* b_tp,
+  const guard_agree_t* with, pass_opt_t* opt)
+{
+  if(a_tp == b_tp)
+    return true;
+
+  if((a_tp == NULL) || (b_tp == NULL) || (with == NULL) || (opt == NULL))
+    return false;
+
+  for(const guard_coupled_pair_t* p = with->coupled; p != NULL; p = p->outer)
+  {
+    if((p->a_tp == a_tp) && (p->b_tp == b_tp))
+      return true;
+  }
+
+  ast_t* ca = guard_capset_tp_constraint(a_tp);
+  ast_t* cb = guard_capset_tp_constraint(b_tp);
+  bool a_un = (ca == NULL) || (ast_id(ca) == TK_NONE) ||
+    is_own_constraint(ca, a_tp);
+  bool b_un = (cb == NULL) || (ast_id(cb) == TK_NONE) ||
+    is_own_constraint(cb, b_tp);
+
+  if(a_un || b_un)
+    return a_un == b_un;
+
+  guard_coupled_pair_t pair = {a_tp, b_tp, with->coupled};
+  guard_shared_t local_shared = guard_shared_start();
+
+  if(with->require_coupled)
+    local_shared.work = with->shared->work;
+
+  guard_agree_t inner = *with;
+  inner.aliases = NULL;
+  inner.shared = &local_shared;
+  inner.coupled = &pair;
+  inner.require_coupled = true;
+
+  guard_rel_t res = guard_types_agree_rec(ca, cb, &inner, opt);
+
+  if(with->require_coupled)
+    with->shared->work = local_shared.work;
+
+  guard_shared_end(&local_shared);
+  return res == GUARD_REL_YES;
+}
+
+static guard_rel_t guard_typeparamref_caps_agree_3val(ast_t* a, ast_t* a_tp,
+  ast_t* b, ast_t* b_tp, const guard_agree_t* with, pass_opt_t* opt)
+{
+  bool a_canon = guard_ref_allows_explicit_canon(a);
+  bool b_canon = guard_ref_allows_explicit_canon(b);
+  bool same_series = (a_canon == b_canon) &&
+    (is_cap_star(type_start_cap(a)) == is_cap_star(type_start_cap(b))) &&
+    cap_series_equal(a, b) && (type_eph(a) == type_eph(b));
+  bool coupled = (a_tp == b_tp);
+
+  if(!coupled && (with != NULL) && with->require_coupled)
+  {
+    coupled = guard_tp_constraints_coupled(a_tp, b_tp, with, opt);
+
+    if(!coupled)
+      return GUARD_REL_NO;
+  }
+
+  if(coupled && same_series)
+    return GUARD_REL_YES;
+
+  if(cap_series_ends_in_view(a) || cap_series_ends_in_chain(a) ||
+    cap_series_ends_in_view(b) || cap_series_ends_in_chain(b))
+    return (cap_series_equal(a, b) && (type_eph(a) == type_eph(b))) ?
+      GUARD_REL_YES : GUARD_REL_NO;
+
+  capset_t a_certain = CAPSET_ANY;
+  capset_t a_possible = CAPSET_ANY;
+  bool a_sat_indet = false;
+  guard_tp_capset_bounds(a_tp, &a_certain, &a_possible, &a_sat_indet, opt);
+
+  capset_t b_certain = a_certain;
+  capset_t b_possible = a_possible;
+  bool b_sat_indet = a_sat_indet;
+
+  if(a_tp != b_tp)
+    guard_tp_capset_bounds(b_tp, &b_certain, &b_possible, &b_sat_indet, opt);
+
+  if((a_certain == a_possible) && !a_sat_indet &&
+    (b_certain == b_possible) && !b_sat_indet)
+    return guard_cap_eval_one(a, a_canon, a_certain, b, b_canon, b_certain) ?
+      GUARD_REL_YES : GUARD_REL_NO;
+
+  if(!coupled)
+  {
+    bool can_agree = false;
+    bool can_differ = false;
+    capset_t reps_a[GUARD_CAP_REPS_MAX];
+    capset_t reps_b[GUARD_CAP_REPS_MAX];
+    size_t na = guard_cap_collect_reps(a_certain, a_possible, a_sat_indet,
+      reps_a);
+    size_t nb = guard_cap_collect_reps(b_certain, b_possible, b_sat_indet,
+      reps_b);
+
+    for(size_t i = 0; i < na; i++)
+    {
+      for(size_t j = 0; j < nb; j++)
+      {
+        if(guard_cap_eval_one(a, a_canon, reps_a[i], b, b_canon, reps_b[j]))
+          can_agree = true;
+        else
+          can_differ = true;
+      }
+    }
+
+    if(can_agree && !can_differ)
+      return GUARD_REL_YES;
+
+    if(!can_agree && can_differ)
+      return GUARD_REL_NO;
+
+    coupled = guard_tp_constraints_coupled(a_tp, b_tp, with, opt);
+
+    if(!coupled)
+      return GUARD_REL_INDETERMINATE;
+
+    if(same_series)
+      return GUARD_REL_YES;
+  }
+
+  capset_t c_certain = a_certain | b_certain;
+  capset_t c_possible = a_possible & b_possible;
+  bool c_sat_indet = a_sat_indet && b_sat_indet;
+
+  if((c_certain & (capset_t)(~c_possible)) != 0)
+    c_possible |= c_certain;
+
+  if((c_certain == c_possible) && !c_sat_indet)
+    return guard_cap_eval_one(a, a_canon, c_certain, b, b_canon, c_certain) ?
+      GUARD_REL_YES : GUARD_REL_NO;
+
+  bool can_agree = false;
+  bool can_differ = false;
+  capset_t reps[GUARD_CAP_REPS_MAX];
+  size_t n = guard_cap_collect_reps(c_certain, c_possible, c_sat_indet, reps);
+
+  for(size_t i = 0; i < n; i++)
+  {
+    if(guard_cap_eval_one(a, a_canon, reps[i], b, b_canon, reps[i]))
+      can_agree = true;
+    else
+      can_differ = true;
+  }
+
+  if(can_agree && !can_differ)
+    return GUARD_REL_YES;
+
+  if(!can_agree && can_differ)
+    return GUARD_REL_NO;
+
+  return GUARD_REL_INDETERMINATE;
+}
+
+static bool guard_is_scoped_tp(ast_t* def, ast_t* tps,
+  const guard_binders_t* binders, bool use_a)
+{
+  if((tps != NULL) && is_direct_child_of(def, tps))
+    return true;
+
+  for(const guard_binders_t* b = binders; b != NULL; b = b->outer)
+  {
+    ast_t* list = use_a ? b->a_tps : b->b_tps;
+
+    if((list != NULL) && is_direct_child_of(def, list))
+      return true;
+  }
+
+  return false;
+}
+
+static bool guard_refresh_scoped_tp_caps(ast_t* ast, ast_t* tps,
+  const guard_binders_t* binders, bool use_a)
+{
+  if(ast == NULL)
+    return false;
+
+  switch(ast_id(ast))
+  {
+    case TK_CAPENTRY:
+    case TK_VIEWMODS:
+    case TK_VIEWCTX:
+      return false;
+
+    case TK_TYPEPARAMREF:
+    {
+      ast_t* def = (ast_t*)ast_data(ast);
+
+      if((def != NULL) && guard_is_scoped_tp(def, tps, binders, use_a))
+      {
+        token_id old_start = type_start_cap(ast);
+        token_id old_cap = type_cap(ast);
+        token_id old_eph = type_eph(ast);
+        typeparam_set_cap(ast);
+        return (type_start_cap(ast) != old_start) ||
+          (type_cap(ast) != old_cap) || (type_eph(ast) != old_eph);
+      }
+
+      return false;
+    }
+
+    default:
+      break;
+  }
+
+  bool changed = false;
+
+  for(ast_t* child = ast_child(ast); child != NULL; child = ast_sibling(child))
+  {
+    if(guard_refresh_scoped_tp_caps(child, tps, binders, use_a))
+      changed = true;
+  }
+
+  return changed;
+}
+
+static ast_t* guard_reduce_arrow_for_agree_rec(ast_t* arrow, ast_t* tps,
+  const guard_binders_t* binders, bool use_a, bool in_typeargs, size_t* work,
+  bool* exhausted, pass_opt_t* opt)
+{
+  if(*work == 0)
+  {
+    if(exhausted != NULL)
+      *exhausted = true;
+
+    return NULL;
+  }
+
+  (*work)--;
+
+  ast_t* copy = ast_dup(arrow);
+  bool refreshed = ((tps != NULL) || (binders != NULL)) &&
+    guard_refresh_scoped_tp_caps(copy, tps, binders, use_a);
+
+  bool child_reduced = false;
+
+  if(viewpoint_recorded_type(copy) == NULL)
+  {
+    ast_t* lhs_child = ast_child(copy);
+
+    if(ast_id(lhs_child) == TK_ARROW)
+    {
+      ast_t* red_lhs = guard_reduce_arrow_for_agree_rec(lhs_child, tps, binders,
+        use_a, in_typeargs, work, exhausted, opt);
+
+      if(red_lhs != NULL)
+      {
+        ast_replace(&lhs_child, red_lhs);
+        child_reduced = true;
+      }
+    }
+
+    ast_t* rhs_child = ast_childidx(copy, 1);
+
+    if(ast_id(rhs_child) == TK_ARROW)
+    {
+      ast_t* red_rhs = guard_reduce_arrow_for_agree_rec(rhs_child, tps, binders,
+        use_a, in_typeargs, work, exhausted, opt);
+
+      if(red_rhs != NULL)
+      {
+        ast_replace(&rhs_child, red_rhs);
+        child_reduced = true;
+      }
+    }
+  }
+
+  ast_t* reduced = NULL;
+
+  if(viewpoint_can_reduce_arrow(copy))
+  {
+    ast_t* left = ast_child(copy);
+    bool left_alias = ast_id(left) == TK_TYPEALIASREF;
+    ast_t* origin = left_alias ? typealias_unfold(left) : left;
+
+    if(origin != NULL)
+    {
+      if(left_alias && ((tps != NULL) || (binders != NULL)))
+        guard_refresh_scoped_tp_caps(origin, tps, binders, use_a);
+
+      reduced = viewpoint_reduce(copy, origin, in_typeargs, opt);
+
+      if(left_alias)
+        ast_free_unattached(origin);
+    }
+  }
+
+  // When viewpoint_reduce keeps the same operands and modifiers and no scoped
+  // type parameter changed capability, keep the original arrow so its view
+  // context stays intact for viewpoint_arrow_same_marks.
+  bool only_ctx_changed = !refreshed && !child_reduced &&
+    (ast_arrow_view_ctx(copy) != NULL) &&
+    (viewpoint_recorded_type(copy) == NULL) &&
+    (reduced != NULL) && (ast_id(reduced) == TK_ARROW) &&
+    (viewpoint_recorded_type(reduced) == NULL) &&
+    arrow_mods_equal(reduced, copy) &&
+    type_same_tree(ast_child(reduced), ast_child(copy)) &&
+    type_same_tree(ast_childidx(reduced, 1), ast_childidx(copy, 1));
+
+  if((reduced != NULL) && (only_ctx_changed || type_same_tree(reduced, copy)))
+  {
+    ast_free_unattached(reduced);
+    reduced = NULL;
+  }
+
+  if(reduced != NULL)
+  {
+    ast_free_unattached(copy);
+
+    if(type_same_tree(reduced, arrow))
+    {
+      ast_free_unattached(reduced);
+      return NULL;
+    }
+
+    return reduced;
+  }
+
+  if(child_reduced && !type_same_tree(copy, arrow))
+    return copy;
+
+  ast_free_unattached(copy);
+  return NULL;
+}
+
+static ast_t* guard_reduce_arrow_for_agree(ast_t* arrow, ast_t* tps,
+  const guard_binders_t* binders, bool use_a, size_t* work, bool* exhausted,
+  pass_opt_t* opt)
+{
+  return guard_reduce_arrow_for_agree_rec(arrow, tps, binders, use_a,
+    viewpoint_in_typeargs(arrow), work, exhausted, opt);
+}
+
+static void guard_reduce_arrows_in_place(ast_t** astp, ast_t* tps,
+  bool* changed, size_t* work, bool* exhausted, pass_opt_t* opt)
+{
+  if(*astp == NULL)
+    return;
+
+  switch(ast_id(*astp))
+  {
+    case TK_CAPENTRY:
+    case TK_VIEWMODS:
+    case TK_VIEWCTX:
+      return;
+
+    case TK_ARROW:
+      if(viewpoint_recorded_type(*astp) == NULL)
+      {
+        ast_t* lhs = ast_child(*astp);
+        ast_t* rhs = ast_childidx(*astp, 1);
+        guard_reduce_arrows_in_place(&lhs, tps, changed, work, exhausted, opt);
+        guard_reduce_arrows_in_place(&rhs, tps, changed, work, exhausted, opt);
+      }
+      break;
+
+    default:
+      for(ast_t* child = ast_child(*astp); child != NULL;
+        child = ast_sibling(child))
+        guard_reduce_arrows_in_place(&child, tps, changed, work, exhausted,
+          opt);
+      break;
+  }
+
+  while(ast_id(*astp) == TK_ARROW)
+  {
+    ast_t* reduced = guard_reduce_arrow_for_agree(*astp, tps, NULL, true, work,
+      exhausted, opt);
+
+    if(reduced == NULL)
+      break;
+
+    ast_replace(astp, reduced);
+    *changed = true;
+
+    if(ast_id(*astp) != TK_ARROW)
+    {
+      guard_reduce_arrows_in_place(astp, tps, changed, work, exhausted, opt);
+      break;
+    }
+  }
+}
+
+static bool guard_tree_mentions_any_tp(ast_t* node, astlist_t* tps)
+{
+  if((node == NULL) || (tps == NULL))
+    return false;
+
+  switch(ast_id(node))
+  {
+    case TK_CAPENTRY:
+    case TK_VIEWMODS:
+    case TK_VIEWCTX:
+      return false;
+
+    case TK_TYPEPARAMREF:
+    {
+      ast_t* def = (ast_t*)ast_data(node);
+
+      if(def == NULL)
+        return false;
+
+      ast_t* root = typeparam_root(def);
+
+      for(astlist_t* p = tps; p != NULL; p = astlist_next(p))
+      {
+        ast_t* tp = astlist_data(p);
+
+        if((tp == def) || ((root != NULL) && (typeparam_root(tp) == root)))
+          return true;
+      }
+
+      return false;
+    }
+
+    default:
+      break;
+  }
+
+  for(ast_t* child = ast_child(node); child != NULL; child = ast_sibling(child))
+  {
+    if(guard_tree_mentions_any_tp(child, tps))
+      return true;
+  }
+
+  return false;
+}
+
+static ast_t* guard_dup_tps_for_agree(ast_t* tps, ast_t* owner,
+  astlist_t** out_exhausted_tps, pass_opt_t* opt)
+{
+  if((tps == NULL) || (ast_id(tps) != TK_TYPEPARAMS) ||
+    (ast_childcount(tps) == 0))
+    return NULL;
+
+  ast_t* dup = ast_dup(tps);
+  guard_strip_method_narrowings(dup, owner);
+
+  size_t count = ast_childcount(dup);
+  rebind_method_tp_pass1(dup, tps, dup, count);
+
+  // Anchor each temporary TK_TYPEPARAM to its lasting root so
+  // `lasting_typeparam` (reify.c) never caches a raw temporary pointer in
+  // `program_typeparam_copies`.
+  for(ast_t* tp = ast_child(dup), *orig = ast_child(tps);
+    (tp != NULL) && (orig != NULL);
+    tp = ast_sibling(tp), orig = ast_sibling(orig))
+    ast_setdata(tp, typeparam_root(orig));
+
+  size_t work = GUARD_WORK_LIMIT;
+  astlist_t* exhausted_tps = NULL;
+
+  for(size_t iter = 0; iter < count; iter++)
+  {
+    bool changed = false;
+
+    for(ast_t* tp = ast_child(dup); tp != NULL; tp = ast_sibling(tp))
+    {
+      ast_t* constraint = ast_childidx(tp, 1);
+      bool tp_exhausted = false;
+      guard_reduce_arrows_in_place(&constraint, dup, &changed, &work,
+        &tp_exhausted, opt);
+
+      if(tp_exhausted && (astlist_find(exhausted_tps, tp) == NULL))
+        exhausted_tps = astlist_push(exhausted_tps, tp);
+    }
+
+    if(!changed || (work == 0))
+      break;
+  }
+
+  if(exhausted_tps != NULL)
+  {
+    bool grew = true;
+
+    while(grew)
+    {
+      grew = false;
+
+      for(ast_t* tp = ast_child(dup); tp != NULL; tp = ast_sibling(tp))
+      {
+        if((astlist_find(exhausted_tps, tp) == NULL) &&
+          guard_tree_mentions_any_tp(ast_childidx(tp, 1), exhausted_tps))
+        {
+          exhausted_tps = astlist_push(exhausted_tps, tp);
+          grew = true;
+        }
+      }
+    }
+  }
+
+  if(out_exhausted_tps != NULL)
+    *out_exhausted_tps = exhausted_tps;
+  else
+    astlist_free(exhausted_tps);
+
+  return dup;
+}
+
 // Whether two types are the same under normalized structural type agreement
 // (see "Pony compares compile-time type structure under normalized structural
 // type agreement" in design/PONY_LANGUAGE_DESIGN.md).
@@ -8842,6 +9607,35 @@ static guard_rel_t guard_types_agree_rec(ast_t* a, ast_t* b,
   // A viewpoint that can be opened compares by the type that it gives.
   if(viewpoint_can_open(a) || viewpoint_can_open(b))
     return guard_aliases_agree(a, b, with, opt);
+
+  if(with->mode == AGREE_SAME)
+  {
+    bool arrow_exhausted = false;
+    ast_t* red_a = (ast_id(a) == TK_ARROW) ?
+      guard_reduce_arrow_for_agree(a, with->a_tps, with->binders, true,
+        &with->shared->work, &arrow_exhausted, opt) : NULL;
+    ast_t* red_b = (ast_id(b) == TK_ARROW) ?
+      guard_reduce_arrow_for_agree(b, with->b_tps, with->binders, false,
+        &with->shared->work, &arrow_exhausted, opt) : NULL;
+
+    if((red_a != NULL) || (red_b != NULL))
+    {
+      guard_rel_t res = guard_types_agree_rec(
+        (red_a != NULL) ? red_a : a,
+        (red_b != NULL) ? red_b : b, with, opt);
+
+      if(red_a != NULL)
+        ast_free_unattached(red_a);
+
+      if(red_b != NULL)
+        ast_free_unattached(red_b);
+
+      return res;
+    }
+
+    if(arrow_exhausted)
+      return GUARD_REL_INDETERMINATE;
+  }
 
   bool drop_views = with->mode == AGREE_EQUIVALENT;
   bool equivalent = false;
@@ -8919,7 +9713,7 @@ static guard_rel_t guard_types_agree_rec(ast_t* a, ast_t* b,
         (equivalent || is_eqtype(a, b, NULL, opt)))
         return GUARD_REL_YES;
 
-      return guard_typeparamrefs_agree(a, b, with);
+      return guard_typeparamrefs_agree(a, b, with, true, opt);
 
     case TK_NOMINAL:
     {
@@ -8965,14 +9759,15 @@ static guard_rel_t guard_types_agree_rec(ast_t* a, ast_t* b,
 
       // guard_children_agree would also walk the record and the view context,
       // which the marks compare above.
-      guard_rel_t res = guard_rel_and(env.total,
-        guard_types_agree_rec(ast_child(a), ast_child(b), with, opt));
+      guard_rel_t lhs = guard_types_agree_rec(ast_child(a), ast_child(b), with,
+        opt);
 
-      if(res == GUARD_REL_NO)
-        return res;
+      if(lhs == GUARD_REL_NO)
+        return GUARD_REL_NO;
 
-      return guard_rel_and(res, guard_types_agree_rec(ast_childidx(a, 1),
-        ast_childidx(b, 1), with, opt));
+      guard_rel_t rhs = guard_types_agree_rec(ast_childidx(a, 1),
+        ast_childidx(b, 1), with, opt);
+      return guard_rel_and(env.total, guard_rel_and(lhs, rhs));
     }
 
     case TK_TUPLETYPE:
@@ -8993,7 +9788,8 @@ static guard_rel_t guard_types_agree(ast_t* a, ast_t* a_tps, ast_t* b,
   ast_t* b_tps, pass_opt_t* opt)
 {
   guard_shared_t shared = guard_shared_start();
-  guard_agree_t with = {a_tps, b_tps, NULL, NULL, &shared, AGREE_SAME};
+  guard_agree_t with = {a_tps, b_tps, NULL, NULL, &shared, AGREE_SAME, NULL,
+    false};
   guard_rel_t res = guard_types_agree_rec(a, b, &with, opt);
   guard_shared_end(&shared);
   return res;
@@ -9009,7 +9805,7 @@ static guard_rel_t guard_types_agree_in(ast_t* a, ast_t* b,
   if(mode == AGREE_MERGE_EQUIVALENT)
     shared.work *= 4;
 
-  guard_agree_t with = {NULL, NULL, NULL, NULL, &shared, mode};
+  guard_agree_t with = {NULL, NULL, NULL, NULL, &shared, mode, NULL, false};
   guard_rel_t res = guard_types_agree_rec(a, b, &with, opt);
   guard_shared_end(&shared);
   return res;
@@ -11855,7 +12651,8 @@ guard_rel_t guard_same_types_3val(ast_t* a, ast_t* a_owner, ast_t* a_tps,
 }
 
 static guard_rel_t guard_matches_clause(ast_t* ca, ast_t* a_owner,
-  ast_t* a_tps, ast_t* cb, ast_t* b_owner, ast_t* b_tps, pass_opt_t* opt)
+  ast_t* orig_a_tps, ast_t* a_tps, ast_t* cb, ast_t* b_owner,
+  ast_t* orig_b_tps, ast_t* b_tps, pass_opt_t* opt)
 {
   pony_assert(ast_id(ca) == TK_IFTYPEGUARD);
   pony_assert(ast_id(cb) == TK_IFTYPEGUARD);
@@ -11869,6 +12666,20 @@ static guard_rel_t guard_matches_clause(ast_t* ca, ast_t* a_owner,
   guard_strip_method_narrowings(a_sup, a_owner);
   guard_strip_method_narrowings(b_sub, b_owner);
   guard_strip_method_narrowings(b_sup, b_owner);
+
+  if((orig_a_tps != NULL) && (a_tps != NULL) && (a_tps != orig_a_tps))
+  {
+    size_t n = ast_childcount(a_tps);
+    rebind_method_tp_pass1(a_sub, orig_a_tps, a_tps, n);
+    rebind_method_tp_pass1(a_sup, orig_a_tps, a_tps, n);
+  }
+
+  if((orig_b_tps != NULL) && (b_tps != NULL) && (b_tps != orig_b_tps))
+  {
+    size_t n = ast_childcount(b_tps);
+    rebind_method_tp_pass1(b_sub, orig_b_tps, b_tps, n);
+    rebind_method_tp_pass1(b_sup, orig_b_tps, b_tps, n);
+  }
 
   guard_rel_t subj = guard_types_agree(a_sub, a_tps, b_sub, b_tps, opt);
 
@@ -11911,8 +12722,9 @@ static ast_t* guard_next_clause(ast_t* guard, ast_t* cur)
 
 // Clause-set matching (see "Conflicting inherited method definitions require a
 // local declaration" in design/PONY_LANGUAGE_DESIGN.md).
-static guard_rel_t guard_matches_rec(ast_t* a, ast_t* a_owner, ast_t* a_tps,
-  ast_t* b, ast_t* b_owner, ast_t* b_tps, pass_opt_t* opt)
+static guard_rel_t guard_matches_rec(ast_t* a, ast_t* a_owner,
+  ast_t* orig_a_tps, ast_t* a_tps, ast_t* b, ast_t* b_owner,
+  ast_t* orig_b_tps, ast_t* b_tps, pass_opt_t* opt)
 {
   if((a == NULL) || (b == NULL))
     return GUARD_REL_NO;
@@ -11921,7 +12733,8 @@ static guard_rel_t guard_matches_rec(ast_t* a, ast_t* a_owner, ast_t* a_tps,
   token_id bid = ast_id(b);
 
   if((aid == TK_IFTYPEGUARD) && (bid == TK_IFTYPEGUARD))
-    return guard_matches_clause(a, a_owner, a_tps, b, b_owner, b_tps, opt);
+    return guard_matches_clause(a, a_owner, orig_a_tps, a_tps, b, b_owner,
+      orig_b_tps, b_tps, opt);
 
   bool mixed_and_or =
     ((aid == TK_IFTYPEGUARD_AND) && (bid == TK_IFTYPEGUARD_OR)) ||
@@ -11937,8 +12750,8 @@ static guard_rel_t guard_matches_rec(ast_t* a, ast_t* a_owner, ast_t* a_tps,
       for(ast_t* cb = guard_first_clause(b); cb != NULL;
         cb = guard_next_clause(b, cb))
       {
-        guard_rel_t r = guard_matches_clause(ca, a_owner, a_tps, cb, b_owner,
-          b_tps, opt);
+        guard_rel_t r = guard_matches_clause(ca, a_owner, orig_a_tps, a_tps,
+          cb, b_owner, orig_b_tps, b_tps, opt);
 
         if(r == GUARD_REL_NO)
           return GUARD_REL_NO;
@@ -11962,8 +12775,8 @@ static guard_rel_t guard_matches_rec(ast_t* a, ast_t* a_owner, ast_t* a_tps,
     for(ast_t* cb = guard_first_clause(b); cb != NULL;
       cb = guard_next_clause(b, cb))
     {
-      guard_rel_t r = guard_matches_clause(ca, a_owner, a_tps, cb, b_owner,
-        b_tps, opt);
+      guard_rel_t r = guard_matches_clause(ca, a_owner, orig_a_tps, a_tps, cb,
+        b_owner, orig_b_tps, b_tps, opt);
 
       if(r == GUARD_REL_YES)
       {
@@ -11993,8 +12806,8 @@ static guard_rel_t guard_matches_rec(ast_t* a, ast_t* a_owner, ast_t* a_tps,
     for(ast_t* ca = guard_first_clause(a); ca != NULL;
       ca = guard_next_clause(a, ca))
     {
-      guard_rel_t r = guard_matches_clause(ca, a_owner, a_tps, cb, b_owner,
-        b_tps, opt);
+      guard_rel_t r = guard_matches_clause(ca, a_owner, orig_a_tps, a_tps, cb,
+        b_owner, orig_b_tps, b_tps, opt);
 
       if(r == GUARD_REL_YES)
       {
@@ -12027,10 +12840,84 @@ guard_rel_t guard_matches_3val(ast_t* a, ast_t* a_owner, ast_t* a_tps,
 
   bool saved_comparing = opt->check.comparing_methods;
   opt->check.comparing_methods = true;
+  subtype_temp_typeparam_enter();
 
-  guard_rel_t res = guard_matches_rec(a, a_owner, a_tps, b, b_owner, b_tps,
-    opt);
+  astlist_t* a_exh = NULL;
+  astlist_t* b_exh = NULL;
+  ast_t* a_tps_dup = guard_dup_tps_for_agree(a_tps, a_owner, &a_exh, opt);
+  ast_t* b_tps_dup = guard_dup_tps_for_agree(b_tps, b_owner, &b_exh, opt);
 
+  guard_rel_t res = guard_matches_rec(a, a_owner, a_tps,
+    (a_tps_dup != NULL) ? a_tps_dup : a_tps, b, b_owner, b_tps,
+    (b_tps_dup != NULL) ? b_tps_dup : b_tps, opt);
+
+  if((res == GUARD_REL_NO) &&
+    (guard_tree_mentions_any_tp(a, a_exh) ||
+    guard_tree_mentions_any_tp(b, b_exh)))
+    res = GUARD_REL_INDETERMINATE;
+
+  astlist_free(a_exh);
+  astlist_free(b_exh);
+
+  if(a_tps_dup != NULL)
+    ast_free_unattached(a_tps_dup);
+
+  if(b_tps_dup != NULL)
+    ast_free_unattached(b_tps_dup);
+
+  subtype_temp_typeparam_leave();
+  opt->check.comparing_methods = saved_comparing;
+  return res;
+}
+
+guard_rel_t guard_types_agree_3val(ast_t* a, ast_t* a_owner, ast_t* a_tps,
+  ast_t* b, ast_t* b_owner, ast_t* b_tps, pass_opt_t* opt)
+{
+  if((a_tps != NULL) && (b_tps != NULL) &&
+    (ast_childcount(a_tps) != ast_childcount(b_tps)))
+    return GUARD_REL_NO;
+
+  bool saved_comparing = opt->check.comparing_methods;
+  opt->check.comparing_methods = true;
+  subtype_temp_typeparam_enter();
+
+  ast_t* a_dup = ast_dup(a);
+  ast_t* b_dup = ast_dup(b);
+  guard_strip_method_narrowings(a_dup, a_owner);
+  guard_strip_method_narrowings(b_dup, b_owner);
+
+  astlist_t* a_exh = NULL;
+  astlist_t* b_exh = NULL;
+  ast_t* a_tps_dup = guard_dup_tps_for_agree(a_tps, a_owner, &a_exh, opt);
+  ast_t* b_tps_dup = guard_dup_tps_for_agree(b_tps, b_owner, &b_exh, opt);
+
+  if(a_tps_dup != NULL)
+    rebind_method_tp_pass1(a_dup, a_tps, a_tps_dup, ast_childcount(a_tps_dup));
+
+  if(b_tps_dup != NULL)
+    rebind_method_tp_pass1(b_dup, b_tps, b_tps_dup, ast_childcount(b_tps_dup));
+
+  guard_rel_t res = guard_types_agree(a_dup,
+    (a_tps_dup != NULL) ? a_tps_dup : a_tps, b_dup,
+    (b_tps_dup != NULL) ? b_tps_dup : b_tps, opt);
+
+  if((res == GUARD_REL_NO) &&
+    (guard_tree_mentions_any_tp(a_dup, a_exh) ||
+    guard_tree_mentions_any_tp(b_dup, b_exh)))
+    res = GUARD_REL_INDETERMINATE;
+
+  astlist_free(a_exh);
+  astlist_free(b_exh);
+
+  if(a_tps_dup != NULL)
+    ast_free_unattached(a_tps_dup);
+
+  if(b_tps_dup != NULL)
+    ast_free_unattached(b_tps_dup);
+
+  ast_free_unattached(a_dup);
+  ast_free_unattached(b_dup);
+  subtype_temp_typeparam_leave();
   opt->check.comparing_methods = saved_comparing;
   return res;
 }
@@ -13120,8 +14007,7 @@ static void collect_forward_tps_in_type(ast_t* type, ast_vec_t* worklist,
   {
     case TK_TYPEPARAMREF:
     {
-      ast_t* def = unwrap_narrowed_typeparam((ast_t*)ast_data(type));
-      ast_t* root = (def != NULL) ? typeparam_root(def) : NULL;
+      ast_t* root = guard_capset_tp_target((ast_t*)ast_data(type));
 
       if((root != NULL) && !ast_vec_has(visited, root))
       {
@@ -13266,7 +14152,7 @@ bool guard_component_unsatisfiable(ast_t* tp, pass_opt_t* opt)
 
 static capset_t guard_constraint_exact_capset_ctx(ast_t* tp,
   size_t* min_cycle_depth, exact_capset_ctx_t* ctx, capset_status_t* status,
-  pass_opt_t* opt);
+  capset_t* out_exact_bits, capset_t* out_undecided_bits, pass_opt_t* opt);
 
 static capset_t resolve_declared_exact_capset(ast_t* root,
   size_t* min_cycle_depth, exact_capset_ctx_t* ctx, capset_status_t* status,
@@ -13274,8 +14160,9 @@ static capset_t resolve_declared_exact_capset(ast_t* root,
 {
   capset_t cached = CAPSET_NONE;
   *status = CAPSET_DECIDED;
+  bool is_temp = typeparam_is_temporary(root);
 
-  if(program_get_typeparam_canon(root, &cached))
+  if(!is_temp && program_get_typeparam_canon(root, &cached))
   {
     *status = program_typeparam_canon_status(root);
     return cached;
@@ -13313,13 +14200,13 @@ static capset_t resolve_declared_exact_capset(ast_t* root,
   size_t my_depth = (ctx != NULL) ? ctx->tp_stack.count : 0;
   size_t sub_min = SIZE_MAX;
   cached = guard_constraint_exact_capset_ctx(root, &sub_min, ctx, status,
-    opt);
+    NULL, NULL, opt);
 
   if(!exact_capset_ctx_over_limit(ctx))
   {
     if(sub_min == SIZE_MAX)
     {
-      if((ctx != NULL) && ctx->cache_deps)
+      if(!is_temp && (ctx != NULL) && ctx->cache_deps)
         program_set_typeparam_canon(root, cached, *status);
       else
         exact_capset_ctx_put(ctx, root, cached, *status, SIZE_MAX, 0);
@@ -13365,7 +14252,8 @@ static bool forward_graph_has_unsat(ast_t* start_tp, size_t* min_cycle_depth,
     ast_t* cur = worklist.items[idx++];
     capset_t cached = CAPSET_NONE;
 
-    if(program_get_typeparam_canon(cur, &cached))
+    if(!typeparam_is_temporary(cur) &&
+      program_get_typeparam_canon(cur, &cached))
     {
       if(cached == CAPSET_NONE)
       {
@@ -13397,7 +14285,7 @@ static bool forward_graph_has_unsat(ast_t* start_tp, size_t* min_cycle_depth,
       continue;
     }
 
-    ast_t* decl = typeparam_declared_constraint(cur);
+    ast_t* decl = guard_capset_tp_constraint(cur);
 
     if((decl == NULL) || (ast_id(decl) == TK_NONE) ||
       is_own_constraint(decl, cur))
@@ -13482,8 +14370,7 @@ static bool is_pure_unmodified_cycle_rec(ast_t* type,
       if(!cap_series_empty(type) || (type_eph(type) != TK_NONE))
         return false;
 
-      ast_t* def = unwrap_narrowed_typeparam((ast_t*)ast_data(type));
-      ast_t* root = (def != NULL) ? typeparam_root(def) : NULL;
+      ast_t* root = guard_capset_tp_target((ast_t*)ast_data(type));
 
       if(root == NULL)
         return false;
@@ -13500,7 +14387,7 @@ static bool is_pure_unmodified_cycle_rec(ast_t* type,
         return true;
       }
 
-      ast_t* decl = typeparam_declared_constraint(def);
+      ast_t* decl = guard_capset_tp_constraint(root);
 
       if((decl == NULL) || (ast_id(decl) == TK_NONE) ||
         is_own_constraint(decl, root))
@@ -13537,14 +14424,20 @@ static bool is_pure_unmodified_cycle(ast_t* tp, ast_t* constraint)
 
 static capset_t guard_constraint_exact_capset_ctx(ast_t* tp,
   size_t* min_cycle_depth, exact_capset_ctx_t* ctx, capset_status_t* status,
-  pass_opt_t* opt)
+  capset_t* out_exact_bits, capset_t* out_undecided_bits, pass_opt_t* opt)
 {
   *status = CAPSET_DECIDED;
+
+  if(out_exact_bits != NULL)
+    *out_exact_bits = CAPSET_ANY;
+
+  if(out_undecided_bits != NULL)
+    *out_undecided_bits = CAPSET_NONE;
 
   if(tp == NULL)
     return CAPSET_ANY;
 
-  tp = typeparam_root(unwrap_narrowed_typeparam(tp));
+  tp = guard_capset_tp_target(tp);
 
   if(tp == NULL)
     return CAPSET_ANY;
@@ -13555,10 +14448,17 @@ static capset_t guard_constraint_exact_capset_ctx(ast_t* tp,
       *min_cycle_depth = 0;
 
     *status = CAPSET_SAT_UNDECIDED | CAPSET_CAP_UNDECIDED;
+
+    if(out_exact_bits != NULL)
+      *out_exact_bits = CAPSET_NONE;
+
+    if(out_undecided_bits != NULL)
+      *out_undecided_bits = CAPSET_ANY_STAR;
+
     return CAPSET_ANY_STAR;
   }
 
-  ast_t* constraint = typeparam_declared_constraint(tp);
+  ast_t* constraint = guard_capset_tp_constraint(tp);
 
   if((constraint == NULL) || (ast_id(constraint) == TK_NONE) ||
     is_own_constraint(constraint, tp))
@@ -13614,7 +14514,9 @@ static capset_t guard_constraint_exact_capset_ctx(ast_t* tp,
         *min_cycle_depth = 0;
 
       *status = CAPSET_SAT_UNDECIDED | CAPSET_CAP_UNDECIDED;
-      exact = CAPSET_ANY_STAR;
+      exact = CAPSET_NONE;
+      undecided = CAPSET_ANY_STAR;
+      sat_undecided = true;
       goto done;
     }
 
@@ -13659,21 +14561,23 @@ static capset_t guard_constraint_exact_capset_ctx(ast_t* tp,
       *min_cycle_depth = 0;
 
     *status = CAPSET_SAT_UNDECIDED | CAPSET_CAP_UNDECIDED;
-    exact = CAPSET_ANY_STAR;
+    exact = CAPSET_NONE;
+    undecided = CAPSET_ANY_STAR;
+    sat_undecided = true;
     goto done;
   }
 
   if(is_plain_typeparamref(constraint))
   {
-    ast_t* target_def = unwrap_narrowed_typeparam((ast_t*)ast_data(constraint));
-    ast_t* target_root = (target_def != NULL) ? typeparam_root(target_def) :
-      NULL;
+    ast_t* target_root = guard_capset_tp_target((ast_t*)ast_data(constraint));
+    bool target_temp = (target_root != NULL) &&
+      typeparam_is_temporary(target_root);
     capset_t cached = CAPSET_NONE;
     capset_status_t target_status = CAPSET_DECIDED;
     size_t memo_min = SIZE_MAX;
     bool known = false;
 
-    if((target_root != NULL) &&
+    if((target_root != NULL) && !target_temp &&
       program_get_typeparam_canon(target_root, &cached))
     {
       target_status = program_typeparam_canon_status(target_root);
@@ -13683,7 +14587,8 @@ static capset_t guard_constraint_exact_capset_ctx(ast_t* tp,
         &memo_min);
     }
 
-    if(known)
+    if(known && ((out_exact_bits == NULL) ||
+      (target_status == CAPSET_DECIDED)))
     {
       if((min_cycle_depth != NULL) && (memo_min < *min_cycle_depth))
         *min_cycle_depth = memo_min;
@@ -13713,8 +14618,8 @@ static capset_t guard_constraint_exact_capset_ctx(ast_t* tp,
       if(sat_undecided)
         *status |= CAPSET_SAT_UNDECIDED;
 
-      sat_undecided = false;
-      exact = CAPSET_ANY_STAR;
+      exact = CAPSET_NONE;
+      undecided = CAPSET_ANY_STAR;
     } else if(complete && (count == 0)) {
       exact = CAPSET_NONE;
     } else if(complete && (count == 1)) {
@@ -13759,6 +14664,12 @@ static capset_t guard_constraint_exact_capset_ctx(ast_t* tp,
   }
 
 done:
+  if(out_exact_bits != NULL)
+    *out_exact_bits = exact;
+
+  if(out_undecided_bits != NULL)
+    *out_undecided_bits = undecided;
+
   // Without a capability that is possible, no type argument is, whatever the
   // rest of the graph allows.
   if((undecided != CAPSET_NONE) || (sat_undecided && (exact != CAPSET_NONE)))
@@ -13792,6 +14703,53 @@ done:
   return exact;
 }
 
+static void guard_tp_capset_bounds(ast_t* tp, capset_t* out_certain,
+  capset_t* out_possible, bool* out_sat_indet, pass_opt_t* opt)
+{
+  *out_certain = CAPSET_ANY;
+  *out_possible = CAPSET_ANY;
+  *out_sat_indet = false;
+
+  if(tp == NULL)
+    return;
+
+  ast_t* target = guard_capset_tp_target(tp);
+
+  if(target == NULL)
+    return;
+
+  capset_t cached = CAPSET_NONE;
+
+  if(!typeparam_is_temporary(target) &&
+    program_get_typeparam_canon(target, &cached) &&
+    (program_typeparam_canon_status(target) == CAPSET_DECIDED))
+  {
+    *out_certain = cached;
+    *out_possible = cached;
+    return;
+  }
+
+  bool saved_undecided = (opt != NULL) ? opt->check.undecided_caps : false;
+  unfold_scope_begin();
+  exact_capset_ctx_t ctx;
+  exact_capset_ctx_init(&ctx, false);
+  size_t min_cycle_depth = SIZE_MAX;
+  capset_status_t status = CAPSET_DECIDED;
+  capset_t exact_bits = CAPSET_NONE;
+  capset_t undecided_bits = CAPSET_NONE;
+  guard_constraint_exact_capset_ctx(target, &min_cycle_depth, &ctx, &status,
+    &exact_bits, &undecided_bits, opt);
+  exact_capset_ctx_free(&ctx);
+  unfold_scope_end();
+
+  if(opt != NULL)
+    opt->check.undecided_caps = saved_undecided;
+
+  *out_certain = exact_bits;
+  *out_possible = exact_bits | undecided_bits;
+  *out_sat_indet = (status & CAPSET_SAT_UNDECIDED) != 0;
+}
+
 capset_t guard_constraint_exact_capset(ast_t* tp, pass_opt_t* opt,
   bool cache_deps, capset_status_t* status)
 {
@@ -13800,7 +14758,7 @@ capset_t guard_constraint_exact_capset(ast_t* tp, pass_opt_t* opt,
   exact_capset_ctx_init(&ctx, cache_deps);
   size_t min_cycle_depth = SIZE_MAX;
   capset_t exact = guard_constraint_exact_capset_ctx(tp, &min_cycle_depth,
-    &ctx, status, opt);
+    &ctx, status, NULL, NULL, opt);
 
   if((opt != NULL) && ((*status & CAPSET_CAP_UNDECIDED) != 0))
     opt->check.undecided_caps = true;
