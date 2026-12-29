@@ -2698,10 +2698,11 @@ TEST_F(ReachTest, SubtypeCheckThatTakesTooManyStepsIsAnError)
 
 TEST_F(ReachTest, SubtypeCheckHasTheSameAnswerInAnyOrder)
 {
-  // Builder[No, ...] goes through 1,024 types, which is more than the limit.
-  // Half of them are also in the check of Builder[Yes, No, ...], and it doesn't
-  // matter whether the program uses that one first.
-  const size_t count = 10;
+  // Builder[No, ...] goes through 2,048 types, and that takes more checks than
+  // SUBTYPE_LONG_RUN_CHECKS. Half of them are also in the check of
+  // Builder[Yes, No, ...], and it doesn't matter whether the program uses that
+  // one first.
+  const size_t count = 11;
   std::string params;
   std::string all_no;
   std::string one_yes;
@@ -2744,8 +2745,8 @@ TEST_F(ReachTest, SubtypeCheckHasTheSameAnswerInAnyOrder)
     "    let s: Step = Other\n";
 
   const char* errs[] = {"cannot decide whether Builder[No val, No val, No val, "
-    "No val, No val, No val, No val, No val, No val, No val] is a subtype of "
-    "Step", NULL};
+    "No val, No val, No val, No val, No val, No val, No val, No val] is a "
+    "subtype of Step", NULL};
 
   for(const std::string& body : {yes_first + no_first, no_first + yes_first})
   {

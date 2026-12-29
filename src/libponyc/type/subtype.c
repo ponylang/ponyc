@@ -9,6 +9,7 @@
 #include "reify.h"
 #include "subtype_cache.h"
 #include "type_assume.h"
+#include "type_growth.h"
 #include "typealias.h"
 #include "typeparam.h"
 #include "viewpoint.h"
@@ -375,10 +376,10 @@ static bool is_sub_cap_and_eph(ast_t* sub, ast_t* super, check_cap_t check_cap,
   return false;
 }
 
-// Whether the second run of a check is in progress (see run_whole_check).
-static __pony_thread_local bool second_run = false;
+// Which run of a check is in progress (see run_whole_check).
+static __pony_thread_local check_run_t current_run = CHECK_RUN_FIRST;
 
-// Whether a check has only the second run (see is_eqtype_short).
+// Whether a check has only the short run (see is_eqtype_short).
 static __pony_thread_local bool short_checks = false;
 
 // How deep the check in progress is: 1 for each call of is_part_sub_part, and
@@ -431,7 +432,7 @@ static void stops_restore(stops_t stops)
 
 // A check whose parts all have to hold. A part without an answer doesn't end
 // the check, because a later part can definitely fail, and then the check
-// definitely fails. The second run of a check (see run_whole_check) ends at the
+// definitely fails. The short run of a check (see run_whole_check) ends at the
 // first part that fails.
 typedef struct
 {
@@ -449,7 +450,7 @@ static parts_check_t parts_check_start(void)
 
 // Adds the result of the part that was checked since the last call, or since
 // the start. Returns false if the check ends here: the part definitely failed,
-// or it failed without an answer in the second run. After that, a caller can
+// or it failed without an answer in the short run. After that, a caller can
 // still check parts that never stop, for their errors.
 static bool parts_check_add(parts_check_t* check, bool ok)
 {
@@ -466,7 +467,7 @@ static bool parts_check_add(parts_check_t* check, bool ok)
       return false;
     }
 
-    if(second_run)
+    if(current_run == CHECK_RUN_SHORT)
       return false;
   }
 
@@ -7474,7 +7475,7 @@ static bool caps_decide_bound(ast_t* type)
 // capabilities are. Checking that first can avoid expensive ast_dup operations
 // in the viewpoint functions. If this check has no answer, the capabilities can
 // still make the full check fail, so the caller goes on with that. In the
-// second run, no answer counts as a failure.
+// short run, no answer counts as a failure.
 static bool fails_without_caps(ast_t* sub, ast_t* super, errorframe_t* errorf,
   pass_opt_t* opt)
 {
@@ -7486,7 +7487,7 @@ static bool fails_without_caps(ast_t* sub, ast_t* super, errorframe_t* errorf,
   if(is_x_sub_x(sub, super, CHECK_CAP_IGNORE, errorf, opt))
     return false;
 
-  if(second_run || !stopped_since(before))
+  if((current_run == CHECK_RUN_SHORT) || !stopped_since(before))
     return true;
 
   stops_restore(before);
@@ -8960,6 +8961,10 @@ static __pony_thread_local bool top_level_active = false;
 static __pony_thread_local bool needs_too_much = false;
 static __pony_thread_local size_t extra_checks = 0;
 
+// Whether the first run stopped at a limit that the long run raises or doesn't
+// have (see run_whole_check).
+static __pony_thread_local bool long_run_can_help = false;
+
 // Whether the recursion-divergence guard has stopped a part of the check in
 // progress, even if the check didn't need that part in the end. A stop on a
 // chain that goes into a non-monotone check boundary doesn't count.
@@ -9120,10 +9125,11 @@ subtype_isolated_state_t subtype_isolate_begin(pass_opt_t* opt)
   saved.rechecks = rechecks;
   saved.in_provides_retry = in_provides_retry;
   saved.top_level_active = top_level_active;
-  saved.second_run = second_run;
+  saved.current_run = current_run;
   saved.short_checks = short_checks;
   saved.needs_too_much = needs_too_much;
   saved.extra_checks = extra_checks;
+  saved.long_run_can_help = long_run_can_help;
   saved.second_comparisons = second_comparisons;
   saved.stopped_a_part = stopped_a_part;
   saved.comparing_methods = opt->check.comparing_methods;
@@ -9144,7 +9150,7 @@ subtype_isolated_state_t subtype_isolate_begin(pass_opt_t* opt)
   dontcare_exact = false;
   in_provides_retry = false;
   top_level_active = false;
-  second_run = false;
+  current_run = CHECK_RUN_FIRST;
   short_checks = false;
   opt->check.comparing_methods = false;
   work_end = SIZE_MAX;
@@ -9174,10 +9180,11 @@ void subtype_isolate_end(subtype_isolated_state_t saved, pass_opt_t* opt)
   rechecks = saved.rechecks;
   in_provides_retry = saved.in_provides_retry;
   top_level_active = saved.top_level_active;
-  second_run = saved.second_run;
+  current_run = saved.current_run;
   short_checks = saved.short_checks;
   needs_too_much = saved.needs_too_much;
   extra_checks = saved.extra_checks;
+  long_run_can_help = saved.long_run_can_help;
   second_comparisons = saved.second_comparisons;
   stopped_a_part = saved.stopped_a_part;
   opt->check.comparing_methods = saved.comparing_methods;
@@ -9315,8 +9322,13 @@ static bool pre_boundary_local_refutes(ast_t* sub, ast_t* super,
 #define REFUTED_TAG_EXPANSIVE 0x800
 
 // Added to the cache mode to tag a kept answer of a check that had only the
-// second run (see short_checks).
+// short run (see short_checks).
 #define KEPT_TAG_SHORT 0x1000
+
+// Added to the tag of a kept answer that can depend on the long run, which a
+// check with a limit on its work doesn't have (see run_whole_check).
+#define KEPT_TAG_LIMITED 0x2000
+#define KEPT_TAG_UNLIMITED 0x4000
 
 static uint8_t get_cache_mode(check_cap_t check_cap, pass_opt_t* opt)
 {
@@ -10049,12 +10061,13 @@ static bool has_only_entities(ast_t* type)
 }
 
 // How many times the types of a pair can grow before the recursion-divergence
-// guard stops. In a finite chain, a type argument can move from each type
-// parameter to the next one and grow on the way, so types with more parameters
-// can grow more often. The bounds of type parameters count too, and in some
-// chains that end, those grow SUBTYPE_GROWTH_LIMIT times. So the types can grow
-// one time more than that until a part stops. After that, the check mostly
-// fails, and each step can take many times longer than the one before it.
+// guard stops. The long run has no such limit. In a finite chain, a type
+// argument can move from each type parameter to the next one and grow on the
+// way, so types with more parameters can grow more often. The bounds of type
+// parameters count too, and in some chains that end, those grow
+// SUBTYPE_GROWTH_LIMIT times. So the types can grow one time more than that
+// until a part stops. After that, the check mostly fails, and each step can
+// take many times longer than the one before it.
 static size_t growth_limit(ast_t* sub, ast_t* super)
 {
   size_t limit = SUBTYPE_GROWTH_LIMIT + (stopped_a_part ? 0 : 1);
@@ -10093,15 +10106,19 @@ static bool guard_stops_pair(ast_t* sub, ast_t* super)
   if(overlap_out_of_budget())
     return true;
 
+  bool long_run = current_run == CHECK_RUN_LONG;
+  size_t extra_limit = long_run ? SUBTYPE_LONG_RUN_CHECKS :
+    SUBTYPE_EXTRA_CHECKS;
+
   // After a part without an answer, the check mostly goes on to find a part
   // that definitely fails, and that can take exponentially long.
-  bool counted = stopped_a_part && !second_run;
+  bool counted = stopped_a_part && (current_run != CHECK_RUN_SHORT);
 
   if(counted)
   {
     extra_checks++;
 
-    if(extra_checks > SUBTYPE_EXTRA_CHECKS)
+    if(extra_checks > extra_limit)
       needs_too_much = true;
   }
 
@@ -10121,13 +10138,22 @@ static bool guard_stops_pair(ast_t* sub, ast_t* super)
   if(different < (needs_too_much ? 1 : SUBTYPE_GROWTH_LIMIT))
     return false;
 
-  if(second_run || needs_too_much || (growth >= growth_limit(sub, super)))
+  if((current_run == CHECK_RUN_SHORT) || needs_too_much)
     return true;
+
+  if(!long_run && (growth >= growth_limit(sub, super)))
+  {
+    long_run_can_help = true;
+    return true;
+  }
 
   if(!counted)
     extra_checks++;
 
-  needs_too_much = (extra_checks > SUBTYPE_EXTRA_CHECKS) ||
+  if(extra_checks > extra_limit)
+    long_run_can_help = true;
+
+  needs_too_much = (extra_checks > extra_limit) ||
     (different > SUBTYPE_CHAIN_LIMIT) || (size > SUBTYPE_SIZE_LIMIT) ||
     ((check_depth + nesting) > SUBTYPE_DEPTH_LIMIT) ||
     (type_assume_extra_narrowed(sub, super) > SUBTYPE_NARROWED_LIMIT);
@@ -10139,9 +10165,9 @@ static bool is_part_sub_part(ast_t* sub, ast_t* super, check_cap_t check_cap,
 
 // One run of a check that the caller asked for.
 static bool run_check(ast_t* sub, ast_t* super, check_cap_t check_cap,
-  bool second, errorframe_t* errorf, pass_opt_t* opt)
+  check_run_t run, errorframe_t* errorf, pass_opt_t* opt)
 {
-  second_run = second;
+  current_run = run;
   needs_too_much = false;
   extra_checks = 0;
   second_comparisons = 0;
@@ -10149,22 +10175,67 @@ static bool run_check(ast_t* sub, ast_t* super, check_cap_t check_cap,
   run_parts = 0;
   subtype_cache_clear();
   bool ok = is_part_sub_part(sub, super, check_cap, false, errorf, opt);
-  second_run = false;
+  current_run = CHECK_RUN_FIRST;
   return ok;
+}
+
+// The long run of a check (see run_whole_check), if it can help. `before` is
+// from before the check. Returns whether there's an answer, and sets `*ok` to
+// it. Otherwise, the stops and unshown_count are as they were.
+static PONY_NOINLINE bool run_long_check(ast_t* sub, ast_t* super,
+  check_cap_t check_cap, stops_t before, bool* ok, pass_opt_t* opt)
+{
+  if(!long_run_can_help || (work_end != SIZE_MAX) ||
+    types_might_grow_forever(sub, super))
+    return false;
+
+  stops_t after = stops_now();
+  size_t unshown = unshown_count;
+  guard_typeargs_limit_t none = {0, 0};
+  guard_typeargs_limit_t typeargs = guard_typeargs_limit_swap(none);
+  stops_restore(before);
+  bool fits = run_check(sub, super, check_cap, CHECK_RUN_LONG, NULL, opt);
+  guard_typeargs_limit_swap(typeargs);
+
+  if(!fits && stopped_since(before))
+  {
+    stops_restore(after);
+    unshown_count = unshown;
+    return false;
+  }
+
+  *ok = fits;
+  return true;
 }
 
 // Check two types, not as a part of another check.
 //
-// A check without an answer runs a second time, and then the guard stops each
-// pair that is inside SUBTYPE_GROWTH_LIMIT others, whether the types grow or
-// not. That can still give an answer. The first run can go past a pair that is
-// a subtype through its provides list, and stop further on. It can also go over
-// a limit, or get to an iftype guard that the second run stops before. The
-// second run ends at the first part that fails, because going on takes
-// exponentially long for some types.
+// A check without an answer has a short run, in which the guard stops each pair
+// that is inside SUBTYPE_GROWTH_LIMIT others, whether the types grow or not.
+// That can still give an answer. The first run can go past a pair that is a
+// subtype through its provides list, and stop further on. It can also go over a
+// limit, or get to an iftype guard that the short run stops before. The short
+// run ends at the first part that fails, because going on takes exponentially
+// long for some types.
 //
-// The errors come from a run of their own, which repeats the last one. The
-// others can use everything that they have already found out.
+// If there's still no answer, the check has a long run, for types that grow
+// often but not forever, and for checks that go through many types. The long
+// run is the first run again, with a higher limit on the checks and none on the
+// growth. A check has it only if one of those two limits stopped its first run.
+// The first run keeps its lower limits. With higher ones, a part without an
+// answer could use up the checks before the check gets to a part that
+// definitely fails.
+//
+// Types that might grow forever have no long run. It would go up to its limits
+// for each of them, and a part that grows forever would use up the limit on the
+// checks, so the answer would depend on the order of the methods. That can
+// still happen in each run with a part that is too deep. A check with a limit
+// on its work (see subtype_limit_work) has no long run either, because that can
+// take a lot more work than the others.
+//
+// The errors come from a run of their own, which repeats the one that gave the
+// answer, or the short run if there's no answer. The runs that don't report
+// errors can use everything that they have already found out.
 static PONY_NOINLINE bool run_whole_check(ast_t* sub, ast_t* super,
   check_cap_t check_cap, errorframe_t* errorf, pass_opt_t* opt)
 {
@@ -10172,13 +10243,16 @@ static PONY_NOINLINE bool run_whole_check(ast_t* sub, ast_t* super,
     (check_depth == 0) && (super != NULL);
   int tag = get_cache_mode(check_cap, opt) |
     (short_checks ? KEPT_TAG_SHORT : 0);
+  int long_run_tag = tag | ((work_end == SIZE_MAX) ? KEPT_TAG_UNLIMITED :
+    KEPT_TAG_LIMITED);
 
   subtype_kept_t kept = {false, false, false};
 
   if(can_keep && subtype_kept_has_defs(sub, super) &&
     !type_mentions_temp_typeparam(sub) &&
     !type_mentions_temp_typeparam(super) &&
-    subtype_kept_get(sub, super, tag, &kept))
+    (subtype_kept_get(sub, super, tag, &kept) ||
+      subtype_kept_get(sub, super, long_run_tag, &kept)))
   {
     if(kept.expansive)
       subtype_record_expansive_stop();
@@ -10197,15 +10271,21 @@ static PONY_NOINLINE bool run_whole_check(ast_t* sub, ast_t* super,
   top_level_active = true;
   check_temp_depth = temp_typeparam_depth;
   check_unfold_users++;
-  bool second = short_checks;
-  bool ok = run_check(sub, super, check_cap, second, NULL, opt);
+  long_run_can_help = false;
+  check_run_t run = short_checks ? CHECK_RUN_SHORT : CHECK_RUN_FIRST;
+  bool ok = run_check(sub, super, check_cap, run, NULL, opt);
   size_t parts = run_parts;
 
-  if(!ok && !second && stopped_since(before))
+  if(!ok && !short_checks && stopped_since(before))
   {
     stops_restore(before);
-    second = true;
-    ok = run_check(sub, super, check_cap, true, NULL, opt);
+    run = CHECK_RUN_SHORT;
+    ok = run_check(sub, super, check_cap, run, NULL, opt);
+
+    if(!ok && stopped_since(before) &&
+      run_long_check(sub, super, check_cap, before, &ok, opt))
+      run = CHECK_RUN_LONG;
+
     parts += run_parts;
   }
 
@@ -10214,7 +10294,7 @@ static PONY_NOINLINE bool run_whole_check(ast_t* sub, ast_t* super,
     stops_t after = stops_now();
     stops_restore(before);
     methods_looked_at = 0;
-    run_check(sub, super, check_cap, second, errorf, opt);
+    run_check(sub, super, check_cap, run, errorf, opt);
     stops_restore(after);
   }
 
@@ -10224,7 +10304,7 @@ static PONY_NOINLINE bool run_whole_check(ast_t* sub, ast_t* super,
     kept.ok = ok;
     kept.expansive = !ok && (expansive_guard_stops != before.expansive);
     kept.other = !ok && (non_monotone_guard_stops != before.non_monotone);
-    subtype_kept_add(sub, super, tag, kept);
+    subtype_kept_add(sub, super, long_run_can_help ? long_run_tag : tag, kept);
   }
 
   check_unfolds_done();
@@ -10749,8 +10829,8 @@ static bool is_part_sub_part(ast_t* sub, ast_t* super, check_cap_t check_cap,
     // A chain that only moves type arguments around, such as a rotation, is
     // finite, and it has to go on until it closes. So the first run of a check
     // stops when the types have grown growth_limit times, or when the check
-    // goes over a limit (SUBTYPE_EXTRA_CHECKS). The second run stops earlier
-    // (see run_whole_check).
+    // goes over a limit (SUBTYPE_EXTRA_CHECKS). The short run stops earlier,
+    // and the long run later (see run_whole_check).
     //
     // Returning true would be unsound, so the guard's answer is `false`, unless
     // the growing type is a subtype through the types it lists after `is`

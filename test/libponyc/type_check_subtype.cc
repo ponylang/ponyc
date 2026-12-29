@@ -6,6 +6,7 @@
 #include <type/alias.h>
 #include <type/assemble.h>
 #include <type/cap.h>
+#include <type/guard.h>
 #include <type/type_assume.h>
 #include <type/typeparam.h>
 #include "ponyassert.h"
@@ -6487,6 +6488,444 @@ TEST_F(SubTypeTest, CheckThatIsTooLongAndHasAnIftypeGuardUsesTheProvidesList)
   ASSERT_TRUE(is_subtype(type_of("c"), type_of("i"), NULL, &opt));
 }
 
+// Each step moves the type arguments of Shift on by one place and wraps them,
+// so after five steps the first ones are gone. But steps of `two` after steps
+// of `one` make the types grow again.
+static const char* const shift_types =
+  "class Wrap[X]\n"
+  "interface Steps\n"
+  "  fun one(): Steps\n"
+  "  fun two(): Steps\n"
+  "class Shift[A, B, C, D, E]\n"
+  "  fun one(): Shift[U8, Wrap[A], Wrap[B], Wrap[C], Wrap[D]] => one()\n"
+  "  fun two(): Shift[U8, Wrap[Wrap[A]], Wrap[Wrap[B]], Wrap[Wrap[C]],\n"
+  "    Wrap[Wrap[D]]] => two()\n"
+  "interface Test\n"
+  "  fun z(a: Shift[U8, U8, U8, U8, U8], b: Steps)\n";
+
+TEST_F(SubTypeTest, TypesThatGrowOftenButNotForeverAreCompared)
+{
+  TEST_COMPILE(shift_types);
+  ASSERT_DECIDED(true, "a", "b");
+}
+
+// The interface Step, and the class Many, which isn't a subtype of it. The
+// method `last` is only wrong for the type whose arguments are all Bad. The
+// check first goes through the 1,024 types that have a Fine at the end. Sets
+// `start` to the type to check.
+static std::string many_types(std::string* start)
+{
+  const int count = 11;
+  std::string params, any;
+  *start = "Many[";
+
+  for(int i = 0; i < count; i++)
+  {
+    std::string p = "P" + std::to_string(i);
+    params += ((i == 0) ? "" : ", ") + p;
+    any += ((i == 0) ? "" : " | ") + p;
+    *start += (i == (count - 1)) ? "Bad]" : "Fine, ";
+  }
+
+  std::string step = "interface Step\n";
+  std::string type = "class Many[" + params + "]\n";
+
+  for(int n = 0; n < count; n++)
+  {
+    int changed = (n + count - 1) % count;
+    std::string name = "  fun set" + std::to_string(changed) + "(): ";
+    std::string next = "Many[";
+
+    for(int i = 0; i < count; i++)
+      next += std::string((i == 0) ? "" : ", ") + ((i != changed) ?
+        ("P" + std::to_string(i)) : (i == (count - 1)) ? "Fine" : "Bad");
+
+    step += name + "Step\n";
+    type += name + next + "] => set" + std::to_string(changed) + "()\n";
+  }
+
+  return "primitive Fine\nprimitive Bad\n" +
+    step + "  fun last(x: Fine)\n" +
+    type + "  fun last(x: (" + any + ")) => None\n";
+}
+
+TEST_F(SubTypeTest, AThousandCombinationsOfTypeArgumentsAreCompared)
+{
+  // Each method sets one of the ten type arguments to Yes, so there are 1,024
+  // types.
+  const int count = 10;
+  std::string params, all_no, step, type;
+
+  for(int i = 0; i < count; i++)
+  {
+    std::string comma = (i == 0) ? "" : ", ";
+    params += comma + "P" + std::to_string(i);
+    all_no += comma + "No";
+  }
+
+  for(int n = 0; n < count; n++)
+  {
+    std::string name = "  fun set" + std::to_string(n) + "()";
+    step += name + ": Step\n";
+    type += name + ": Builder[";
+
+    for(int i = 0; i < count; i++)
+      type += std::string((i == 0) ? "" : ", ") +
+        ((i == n) ? "Yes" : ("P" + std::to_string(i)));
+
+    type += "] => set" + std::to_string(n) + "()\n";
+  }
+
+  std::string src = "primitive Yes\nprimitive No\ninterface Step\n" + step +
+    "class Builder[" + params + "]\n" + type +
+    "interface Test\n"
+    "  fun z(a: Builder[" + all_no + "], b: Step)\n";
+
+  TEST_COMPILE(src.c_str());
+  ASSERT_DECIDED(true, "a", "b");
+}
+
+TEST_F(SubTypeTest, WrongMethodAfterMoreThanAThousandTypesIsADefiniteNo)
+{
+  std::string start;
+  std::string src = many_types(&start) +
+    "interface Test\n"
+    "  fun z(a: " + start + ", b: Step)\n";
+
+  TEST_COMPILE(src.c_str());
+  ASSERT_DECIDED(false, "a", "b");
+}
+
+// The types of Grow never stop growing. Each step can wrap either type
+// argument, so the number of chains doubles with each step.
+static const char* const grow_types =
+  "class Wrap[X]\n"
+  "interface Loop\n"
+  "  fun left(): Loop\n"
+  "  fun right(): Loop\n"
+  "class Grow[A, B]\n"
+  "  fun left(): Grow[Wrap[A], B] => left()\n"
+  "  fun right(): Grow[A, Wrap[B]] => right()\n";
+
+// Here, the bound of B gets larger at each step.
+static const char* const grow_bound_types =
+  "interface val Get[A: Any val]\n"
+  "  fun get(): A\n"
+  "interface Loops[A: Any val]\n"
+  "  fun left[B: Any val](): Any box\n"
+  "  fun left[B: Any val](): Loops[B] box iftype B <: Get[A] val\n"
+  "  fun right[B: Any val](): Any box\n"
+  "  fun right[B: Any val](): Loops[B] box iftype B <: Get[A] val\n"
+  "type Loop is Loops[U8]\n"
+  "class Grow[A: Any val, X: Any val]\n"
+  "  fun left[B: Any val](): Any box => None\n"
+  "  fun left[B: Any val](): Grow[B, X] box iftype B <: Get[A] val =>\n"
+  "    left[B]()\n"
+  "  fun right[B: Any val](): Any box => None\n"
+  "  fun right[B: Any val](): Grow[B, X] box iftype B <: Get[A] val =>\n"
+  "    right[B]()\n";
+
+TEST_F(SubTypeTest, TypesThatGrowForeverGiveTheSameAnswerInAnyOrder)
+{
+  // Only the long run could find out that Many isn't a subtype of Step. But it
+  // would only get to that if the types of Grow didn't use up its limit first.
+  std::string start;
+  std::string step = many_types(&start);
+  std::string many = "  fun many(): ";
+  std::string grow = "  fun grow(): ";
+
+  for(int i = 0; i < 4; i++)
+  {
+    SCOPED_TRACE(i);
+    bool many_first = (i % 2) == 0;
+    std::string types = step + ((i < 2) ? grow_types : grow_bound_types);
+    TearDown();
+    SetUp();
+    std::string sub_many = many + start + " => many()\n";
+    std::string sub_grow = grow + "Grow[U8, U8] => grow()\n";
+    std::string src = types +
+      "interface BothI\n" +
+      (many_first ? (many + "Step\n" + grow + "Loop\n") :
+        (grow + "Loop\n" + many + "Step\n")) +
+      "class Both\n" +
+      (many_first ? (sub_many + sub_grow) : (sub_grow + sub_many)) +
+      "interface Test\n"
+      "  fun z(a: Both, b: BothI)\n";
+
+    TEST_COMPILE(src.c_str());
+
+    bool stopped = false;
+    ASSERT_FALSE(is_subtype_noting_guard(type_of("a"), type_of("b"), &stopped,
+      &opt));
+    ASSERT_TRUE(stopped);
+  }
+}
+
+TEST_F(SubTypeTest, ACheckWithALimitOnItsWorkHasNoLongRun)
+{
+  // Shift needs a long run.
+  TEST_COMPILE(shift_types);
+
+  subtype_work_limit_t outer = subtype_limit_work(100000000);
+  bool stopped = false;
+  bool ok = is_subtype_noting_guard(type_of("a"), type_of("b"), &stopped,
+    &opt);
+  bool spent = subtype_unlimit_work(outer);
+
+  ASSERT_FALSE(ok);
+  ASSERT_TRUE(stopped);
+  ASSERT_FALSE(spent);
+}
+
+// The work of a check without an answer. With `limited`, it has no long run.
+static size_t undecided_work(ast_t* sub, ast_t* super, bool limited,
+  pass_opt_t* opt)
+{
+  size_t before = subtype_work_count();
+  subtype_work_limit_t outer = {0, false};
+
+  if(limited)
+    outer = subtype_limit_work(1000000000);
+  else
+    subtype_count_work(true);
+
+  bool stopped = false;
+  EXPECT_FALSE(is_subtype_noting_guard(sub, super, &stopped, opt));
+  EXPECT_TRUE(stopped);
+
+  if(limited)
+    EXPECT_FALSE(subtype_unlimit_work(outer));
+  else
+    subtype_count_work(false);
+
+  return subtype_work_count() - before;
+}
+
+// Whether a NoAnswer is a HasM has no answer, and types that grow aren't the
+// reason. To find that out takes a search for type arguments.
+static const char* const no_answer_types =
+  "class val Dog\n"
+  "class val Egg\n"
+  "interface HasM\n"
+  "  fun box m[M: Any val, X: (M & Egg val)](): (U8 | String)\n"
+  "  fun box m[M: Any val, X: (M & Egg val)](): U8 iftype M <: Dog val\n"
+  "class NoAnswer\n"
+  "  fun box m[M: Any val, X: (M & Egg val)](): (U8 | String) => 0\n";
+
+TEST_F(SubTypeTest, LongRunWithoutAnAnswerLeavesNothingBehind)
+{
+  // The short run ends at the result. The long run gets past that, and has no
+  // answer for the parameter. A check with a limit on its work has no long run,
+  // and everything has to be the same after both.
+  std::string src = std::string(shift_types) + no_answer_types +
+    "interface FI\n"
+    "  fun f(x: NoAnswer): Steps\n"
+    "class F\n"
+    "  fun f(x: HasM): Shift[U8, U8, U8, U8, U8] => f(x)\n"
+    "interface Test2\n"
+    "  fun y(c: F, d: FI)\n";
+
+  TEST_COMPILE(src.c_str());
+  ASSERT_GT(undecided_work(type_of("c"), type_of("d"), false, &opt),
+    undecided_work(type_of("c"), type_of("d"), true, &opt));
+
+  bool expansive[2] = {false, false};
+  bool other[2] = {false, false};
+  size_t unshown[2];
+  guard_typeargs_limit_t after[2];
+
+  for(int i = 0; i < 2; i++)
+  {
+    bool limited = (i == 0);
+    subtype_work_limit_t work = {0, false};
+    guard_typeargs_limit_t outer = guard_typeargs_limit_swap({0, 1});
+    size_t before = subtype_unshown_count();
+
+    if(limited)
+      work = subtype_limit_work(100000000);
+
+    bool ok = is_subtype_noting_stops(type_of("c"), type_of("d"),
+      &expansive[i], &other[i], &opt);
+
+    if(limited)
+      subtype_unlimit_work(work);
+
+    unshown[i] = subtype_unshown_count() - before;
+    after[i] = guard_typeargs_limit_swap(outer);
+    ASSERT_FALSE(ok);
+  }
+
+  ASSERT_GT(after[0].checks, 0u);
+  ASSERT_EQ(after[0].checks, after[1].checks);
+  ASSERT_EQ(1u, after[1].searches);
+  ASSERT_EQ(unshown[0], unshown[1]);
+  ASSERT_EQ(expansive[0], expansive[1]);
+  ASSERT_EQ(other[0], other[1]);
+}
+
+TEST_F(SubTypeTest, LongRunFindsADefiniteNoAfterAPartWithoutAnAnswer)
+{
+  // The result has no answer. Only the long run finds out that the parameter
+  // doesn't fit.
+  std::string start;
+  std::string types = many_types(&start);
+  std::string src = types + no_answer_types +
+    "interface FI\n"
+    "  fun f(x: " + start + "): HasM\n"
+    "class F\n"
+    "  fun f(x: Step): NoAnswer => f(x)\n"
+    "interface Test\n"
+    "  fun z(a: F, b: FI)\n";
+
+  TEST_COMPILE(src.c_str());
+  ASSERT_DECIDED(false, "a", "b");
+}
+
+TEST_F(SubTypeTest, LongRunStopsAtVeryLargeTypes)
+{
+  // Like Shift, but four steps of `two` make a tuple with 2,401 elements.
+  const char* src =
+    "interface Steps\n"
+    "  fun one(): Steps\n"
+    "  fun two(): Steps\n"
+    "class Big[A, B, C, D, E]\n"
+    "  fun one(): Big[U8, (A, A), (B, B), (C, C), (D, D)] => one()\n"
+    "  fun two(): Big[U8, (A, A, A, A, A, A, A), (B, B, B, B, B, B, B),\n"
+    "    (C, C, C, C, C, C, C), (D, D, D, D, D, D, D)] => two()\n"
+    "interface Test\n"
+    "  fun z(a: Big[U8, U8, U8, U8, U8], b: Steps)\n";
+
+  TEST_COMPILE(src);
+
+  ASSERT_GT(undecided_work(type_of("a"), type_of("b"), false, &opt),
+    undecided_work(type_of("a"), type_of("b"), true, &opt));
+}
+
+// Each step puts 17 type arguments in another order, and it takes 210 steps to
+// get back to the first one. That's too deep, and nothing grows. Sets `args` to
+// the type arguments to start with.
+static std::string permuted_types(std::string* args)
+{
+  std::string params = "[";
+  std::string rotated = "[";
+  std::string src;
+  *args = "[";
+
+  for(int i = 0; i < 17; i++)
+  {
+    std::string comma = (i == 0) ? "" : ", ";
+    params += comma + "A" + std::to_string(i);
+    *args += comma + "Q" + std::to_string(i);
+    src += "primitive Q" + std::to_string(i) + "\n";
+  }
+
+  for(int i : {1, 0, 3, 4, 2, 6, 7, 8, 9, 5, 11, 12, 13, 14, 15, 16, 10})
+    rotated += std::string((i == 1) ? "" : ", ") + "A" + std::to_string(i);
+
+  *args += "]";
+  return src +
+    "interface TurnI" + params + "]\n"
+    "  fun turn(): TurnI" + rotated + "]\n"
+    "class Turn" + params + "]\n"
+    "  fun turn(): Turn" + rotated + "] => turn()\n";
+}
+
+TEST_F(SubTypeTest, TypesThatGrowForeverTakeNoLongRun)
+{
+  std::string src = std::string(grow_types) +
+    "interface Test\n"
+    "  fun z(a: Grow[U8, U8], b: Loop)\n";
+
+  TEST_COMPILE(src.c_str());
+
+  size_t work = undecided_work(type_of("a"), type_of("b"), true, &opt);
+  ASSERT_EQ(work, undecided_work(type_of("a"), type_of("b"), false, &opt));
+}
+
+TEST_F(SubTypeTest, LongRunOverALimitDoesntTakeExponentiallyLong)
+{
+  // The types of Long stop growing, but only after a chain that is too deep for
+  // the long run too. Each level gets to the next one in two ways, and the last
+  // one to Long.
+  const size_t levels = 20;
+  std::string src =
+    "class Wrap[X]\n"
+    "interface LongI\n"
+    "  fun s1(): LongI\n"
+    "  fun s2(): LongI\n"
+    "  fun s3(): LongI\n"
+    "class Long[A0, A1, A2, A3, A4, A5]\n";
+
+  for(size_t n = 1; n <= 3; n++)
+  {
+    std::string name = "s" + std::to_string(n) + "()";
+    src += "  fun " + name + ": Long[U8";
+
+    for(int i = 0; i < 5; i++)
+      src += ", " + nested_type("Wrap", n, ("A" + std::to_string(i)).c_str());
+
+    src += "] => " + name + "\n";
+  }
+
+  for(size_t i = 0; i <= levels; i++)
+  {
+    std::string n = std::to_string(i);
+    std::string next = std::to_string(i + 1);
+    std::string next_i = (i == levels) ? "LongI" : ("Level" + next);
+    std::string next_c = (i == levels) ? "Long[U8, U8, U8, U8, U8, U8]" :
+      ("AtLevel" + next);
+
+    src += "interface TakesI" + n + "\n"
+      "  fun give" + n + "(): " + next_i + "\n"
+      "interface TakesC" + n + "\n"
+      "  fun give" + n + "(): " + next_c + "\n"
+      "interface Level" + n + "\n"
+      "  fun level" + n + "(p: TakesC" + n + "): " + next_i + "\n"
+      "class AtLevel" + n + "\n"
+      "  fun level" + n + "(p: TakesI" + n + "): " + next_c + " =>\n"
+      "    level" + n + "(p)\n";
+  }
+
+  src += "interface Test\n"
+    "  fun z(a: AtLevel0, b: Level0)\n";
+
+  TEST_COMPILE(src.c_str());
+  size_t work = undecided_work(type_of("a"), type_of("b"), false, &opt);
+  ASSERT_GT(work, undecided_work(type_of("a"), type_of("b"), true, &opt));
+  ASSERT_LT(work, 20000000u);
+}
+
+TEST_F(SubTypeTest, ChainThatIsTooDeepTakesNoLongRun)
+{
+  std::string args;
+  std::string types = permuted_types(&args);
+  std::string src = std::string(shift_types) + types +
+    "interface Test2\n"
+    "  fun y(c: Turn" + args + ", d: TurnI" + args + ")\n";
+
+  TEST_COMPILE(src.c_str());
+
+  size_t work = undecided_work(type_of("c"), type_of("d"), true, &opt);
+  ASSERT_EQ(work, undecided_work(type_of("c"), type_of("d"), false, &opt));
+
+  // Shift has a long run, and that makes no difference for the next check.
+  ASSERT_DECIDED(true, "a", "b");
+  ASSERT_EQ(work, undecided_work(type_of("c"), type_of("d"), false, &opt));
+}
+
+TEST_F(SubTypeTest, ErrorOfAWrongMethodAfterMoreThanAThousandTypes)
+{
+  std::string start;
+  std::string src = many_types(&start) +
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let b: Step = " + start + "\n";
+
+  const char* errs[] = {"right side must be a subtype of left side", NULL};
+  DO(test_expected_errors(src.c_str(), "expr", errs));
+  DO(check_no_frame_contains(0, "recursion-divergence guard"));
+}
+
 TEST_F(SubTypeTest, CapabilityChangeOfAViewpointIsNoGrowth)
 {
   // A step makes one of the arrows ephemeral or an alias, and the guard ignores
@@ -6709,6 +7148,35 @@ TEST_F(SubTypeTest, AnswerOfCheckThatRunsOutOfWorkIsNotKept)
   ASSERT_FALSE(limited);
   ASSERT_TRUE(spent);
   ASSERT_TRUE(ok);
+}
+
+TEST_F(SubTypeTest, KeptAnswerSaysWhetherTheCheckHadALongRun)
+{
+  // Without a limit on its work, the check has a long run and an answer. It
+  // doesn't matter which check comes first.
+  TEST_COMPILE(shift_types);
+
+  for(bool limited_first : {true, false})
+  {
+    SCOPED_TRACE(limited_first);
+    subtype_kept_start(0);
+
+    for(bool limited : {limited_first, !limited_first})
+    {
+      subtype_work_limit_t outer = {0, false};
+
+      if(limited)
+        outer = subtype_limit_work(100000000);
+
+      bool ok = is_subtype(type_of("a"), type_of("b"), NULL, &opt);
+      EXPECT_EQ(!limited, ok);
+
+      if(limited)
+        EXPECT_FALSE(subtype_unlimit_work(outer));
+    }
+
+    subtype_kept_stop();
+  }
 }
 
 TEST_F(SubTypeTest, KeptAnswersAreTheSameAnswers)
