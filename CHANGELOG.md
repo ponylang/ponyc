@@ -6,6 +6,7 @@ All notable changes to the Pony compiler and standard library will be documented
 
 ### Fixed
 
+- Fix capability recovery and capability checks for viewpoint-adapted and intersection types ([PR #9454](https://github.com/ponylang/ponyc/pull/9454))
 - Fix order-dependent checking of inherited `iftype` specializations ([PR #9428](https://github.com/ponylang/ponyc/pull/9428))
 - Fix a crash when you read a field through a `tag` ([PR #9361](https://github.com/ponylang/ponyc/pull/9361))
 - Fix valid programs rejected because of a capability on a type parameter that stands for a tuple ([PR #9242](https://github.com/ponylang/ponyc/pull/9242))
@@ -834,6 +835,7 @@ All notable changes to the Pony compiler and standard library will be documented
 
 ### Changed
 
+- Keep non-sendable tag-lub viewpoints unchanged under default recover and strip viewpoint origins under explicit recover ([PR #9454](https://github.com/ponylang/ponyc/pull/9454))
 - Reject mismatched inherited `iftype` specializations and shadowing or undecidable local specializations ([PR #9428](https://github.com/ponylang/ponyc/pull/9428))
 - Reject tuples, viewpoints and ephemeral types as constraints in a type alias's lambda type ([PR #9242](https://github.com/ponylang/ponyc/pull/9242))
 - Reject a capability on a tuple through a type alias ([PR #9242](https://github.com/ponylang/ponyc/pull/9242))

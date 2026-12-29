@@ -1,3 +1,33 @@
+## Fix capability recovery and capability checks for viewpoint-adapted and intersection types
+
+`ponyc` now evaluates linked capabilities across both sides of a viewpoint together instead of combining impossible pairs when `this` or related type parameters appear on both sides. It also omits `ref` for `this` inside primitive methods, where `this` is never `ref`, and recovers intersections containing viewpoints under the same rules as bare viewpoints.
+
+Valid `recover` blocks and capability checks that previously failed on viewpoint-adapted types, intersections containing viewpoints, and intersections inside tuples now compile.
+
+## Keep non-sendable tag-lub viewpoints unchanged under default recover and strip viewpoint origins under explicit recover
+
+Default `recover` (without an explicit capability) now leaves a non-sendable viewpoint whose combined capability is `tag` unchanged, even when the viewpoint carries a whole-type `!` or `^` modifier. Previously, `ponyc` stripped such a modified viewpoint to `tag`, which allowed a tuple containing it alongside a mutable value to recover to `(A tag, C iso^)`.
+
+```pony
+class C
+type TrnView[X: C #any] is trn->X
+
+// Rejected now
+primitive Bad
+  fun f[A: C #any](s: {(): (TrnView[A]!, C ref)} val): (A tag, C iso^) =>
+    recover s() end
+
+// Write instead
+primitive Good
+  fun f[A: C #any](s: {(): (TrnView[A]!, C ref)} val): (A tag, C iso^) =>
+    recover
+      (let a: A tag, let c) = s()
+      (a, c)
+    end
+```
+
+Explicit `recover <cap>` on a viewpoint that is sendable for every instantiation now strips the enclosing viewpoint origin and yields the requested capability directly (for example, `recover iso` on an `iso->A` value produces `A iso` instead of `iso->A`).
+
 ## Fix order-dependent checking of inherited `iftype` specializations
 
 When a type inherits `iftype` method specializations from multiple traits or interfaces, `ponyc` now checks them identically regardless of their order in the `is` list. Previously, `ponyc` could accept or reject a type depending on `is` order.
