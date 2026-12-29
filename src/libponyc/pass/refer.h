@@ -58,7 +58,8 @@ bool refer_qualify(pass_opt_t* opt, ast_t* ast);
  * every one if `outermost` is NULL. ast_get doesn't find these until the expr
  * pass has turned the literal into a class.
  */
-bool literal_declares_at(ast_t* site, ast_t* outermost, const char* name);
+bool literal_declares_at(pass_opt_t* opt, ast_t* site, ast_t* outermost,
+  const char* name);
 
 /** Add an Info line to the last error if name would be visible at from, but a
  * field initialiser, a lambda capture value or a sub-expression that declares
