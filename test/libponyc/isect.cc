@@ -3,8 +3,13 @@
 
 #include <type/guard.h>
 #include <type/isect.h>
+#include <type/typealias.h>
 
 #include "util.h"
+
+#include <map>
+#include <set>
+#include <string>
 
 
 // Every member of an intersection type must be a trait or an interface, and
@@ -2930,6 +2935,102 @@ TEST_F(IsectTest, IsectTypesValidAtCutoffReportsNoErrors)
 
   ASSERT_FALSE(isect_types_valid(b_type, &opt));
   ASSERT_EQ(errors_get_count(opt.check.errors), (size_t)0);
+}
+
+// Each check makes its own copies of the type parameters of the lambda types. A
+// later copy can get the address of an earlier one that had another constraint,
+// and an unfold from the earlier check isn't right for it. In Good, X is a val
+// or a box, and W[X]! is X->I1 iso. In Bad, X can be a ref too, and W[X]! keeps
+// the !, so the intersection isn't valid.
+TEST_F(IsectTest, ChecksInOneUnfoldScopeDontShareLambdaTypeParameters)
+{
+  const char* src =
+    "interface I1\n"
+    "  fun i1()\n"
+    "interface I2\n"
+    "  fun i2()\n"
+    "interface Mk\n"
+    "  new create()\n"
+    "type W[A: Mk #any] is A->I1 iso\n"
+    "type Good[Z] is (None |\n"
+    "  {[X: (Mk #any & (Mk val | Mk box))]((W[X]! & X->I2 iso)):\n"
+    "    Good[Z]} val)\n"
+    "type Bad[Z] is (None |\n"
+    "  {[X: Mk #read]((W[X]! & X->I2 iso)): Bad[Z]} val)\n"
+    "class C\n"
+    "  fun f(a: Good[U8], b: Bad[U8]) => None\n" MAIN;
+
+  // The expr pass reports Bad.
+  DO(test_compile(src, "traits"));
+  ast_t* good = type_of("a");
+  ast_t* bad = type_of("b");
+  ASSERT_NE(good, (void*)NULL);
+  ASSERT_NE(bad, (void*)NULL);
+
+  // An address comes back after a few checks. Each type has a series of checks,
+  // so that an address comes back for the other type too.
+  size_t wrong = 0;
+  unfold_scope_begin();
+
+  for(size_t i = 0; i < 200; i++)
+  {
+    bool is_good = ((i / 40) % 2) == 0;
+
+    if(isect_types_valid(is_good ? good : bad, &opt) != is_good)
+      wrong++;
+  }
+
+  unfold_scope_end();
+  EXPECT_EQ(wrong, (size_t)0);
+}
+
+// Adds the viewpoints that a walk visits to a map. The key is the constraint of
+// the type parameter on the left side.
+static bool collect_viewpoints(ast_t* node, pass_opt_t* opt, void* ctx)
+{
+  if((ast_id(node) == TK_ARROW) && (ast_id(ast_child(node)) == TK_TYPEPARAMREF))
+  {
+    ast_t* def = (ast_t*)ast_data(ast_child(node));
+    std::string constraint = ast_print_type(ast_childidx(def, 1), opt->strtab);
+    (*(std::map<std::string, std::set<std::string>>*)ctx)[constraint].insert(
+      ast_print_type(node, opt->strtab));
+  }
+
+  return true;
+}
+
+// As in ChecksInOneUnfoldScopeDontShareLambdaTypeParameters, for walks through
+// aliases. W[X]! is the same for each X that has the same constraint.
+TEST_F(IsectTest, WalksInOneUnfoldScopeDontShareLambdaTypeParameters)
+{
+  const char* src =
+    "interface I1\n"
+    "  fun i1()\n"
+    "interface Mk\n"
+    "  new create()\n"
+    "type W[A: Mk #any] is A->I1 iso\n"
+    "type Some[Z] is (None |\n"
+    "  {[X: (Mk #any & (Mk val | Mk box))](W[X]!): Some[Z]} val)\n"
+    "type Each[Z] is (None | {[X: Mk #read](W[X]!): Each[Z]} val)\n"
+    "class C\n"
+    "  fun f(a: Some[U8], b: Each[U8]) => None\n" MAIN;
+
+  DO(test_compile(src, "traits"));
+  ast_t* types[] = {type_of("a"), type_of("b")};
+  std::map<std::string, std::set<std::string>> found;
+  unfold_scope_begin();
+
+  for(size_t i = 0; i < 200; i++)
+  {
+    ASSERT_TRUE(walk_alias_descendants(types[(i / 40) % 2], NULL, &opt,
+      collect_viewpoints, &found));
+  }
+
+  unfold_scope_end();
+  std::map<std::string, std::set<std::string>> expected = {
+    {"(Mk #any & (Mk val | Mk box))", {"X #read->I1 iso"}},
+    {"Mk #read", {"(X #read->I1 iso)!"}}};
+  EXPECT_EQ(found, expected);
 }
 
 // Deep non-lambda recursive aliases with `&` compile without stack overflow
