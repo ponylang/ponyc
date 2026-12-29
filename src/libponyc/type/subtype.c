@@ -36,8 +36,9 @@ typedef enum
 // pure recursion-divergence stops (#1216); non_monotone_guard_stops tracks
 // non-monotone check boundaries, cross-floor growth stops, indeterminate iftype
 // specialization guards, intersections whose unions give too many choices (see
-// DISTRIBUTE_MAX), and pairs of guarded methods that ponyc can't show to be, or
-// never to be, chosen for the same types.
+// DISTRIBUTE_MAX), constraints that are too large for
+// typeparam_combine_constraint_caps, and pairs of guarded methods that ponyc
+// can't show to be, or never to be, chosen for the same types.
 static __pony_thread_local size_t expansive_guard_stops = 0;
 static __pony_thread_local size_t non_monotone_guard_stops = 0;
 
@@ -116,6 +117,32 @@ static bool is_x_sub_x_noting_stops(ast_t* sub, ast_t* super,
   check_cap_t check_cap, bool* exp_stopped, bool* nm_stopped, pass_opt_t* opt);
 static bool is_fun_sub_fun_noting_guard(ast_t* sub, ast_t* super,
   bool defaults, bool* exp_stopped, bool* nm_stopped, pass_opt_t* opt);
+
+typedef enum
+{
+  // There can be a type argument that fits.
+  FITS_SOME,
+
+  // No type argument fits.
+  FITS_NONE,
+
+  // ponyc can't tell.
+  FITS_UNKNOWN
+} fits_t;
+
+// What constraint_fits has replaced by its constraint so far.
+typedef struct
+{
+  // The type parameters around the part that it looks at now.
+  astlist_t* typeparams;
+
+  // How often it has replaced one.
+  size_t steps;
+} fits_walk_t;
+
+// Whether a type argument fits the constraint, an intersection.
+static fits_t constraint_fits(ast_t* constraint, fits_walk_t* walk,
+  pass_opt_t* opt);
 
 typedef struct simplified_methodgroup_t
 {
@@ -960,6 +987,53 @@ static bool is_reified_fun_sub_fun(ast_t* sub, ast_t* super,
   }
 
   return check.ok;
+}
+
+bool method_always_fits(ast_t* method)
+{
+  for(ast_t* tp = ast_child(ast_childidx(method, 2)); tp != NULL;
+    tp = ast_sibling(tp))
+  {
+    ast_t* constraint = ast_childidx(tp, 1);
+
+    if((ast_id(constraint) != TK_NONE) && (ast_id(constraint) != TK_NOMINAL) &&
+      !is_own_constraint(constraint, tp))
+      return false;
+  }
+
+  return true;
+}
+
+// Whether some type arguments fit the type parameters of `method`. Without any,
+// nothing can call it.
+static fits_t method_fits(ast_t* method, pass_opt_t* opt)
+{
+  if(method_always_fits(method))
+    return FITS_SOME;
+
+  fits_t result = FITS_SOME;
+  unfold_scope_begin();
+
+  for(ast_t* tp = ast_child(ast_childidx(method, 2));
+    (tp != NULL) && (result != FITS_NONE); tp = ast_sibling(tp))
+  {
+    ast_t* constraint = ast_childidx(tp, 1);
+
+    if((ast_id(constraint) == TK_NONE) || is_own_constraint(constraint, tp))
+      continue;
+
+    ast_t* isect = ast_from(constraint, TK_ISECTTYPE);
+    ast_append(isect, ast_dup(constraint));
+    fits_walk_t walk = {NULL, 0};
+    fits_t fits = constraint_fits(isect, &walk, opt);
+    ast_free_unattached(isect);
+
+    if(fits != FITS_SOME)
+      result = fits;
+  }
+
+  unfold_scope_end();
+  return result;
 }
 
 // Reify a method with the type parameters of another method that has the same
@@ -3185,9 +3259,12 @@ static operand_size_t operand_size(ast_t* type, bool repeats,
 
     // If no type argument has a union or an intersection in it, the alias's
     // body is at least as large as the unfolded type, and there's no copy to
-    // make. A constraint has no viewpoint, so no union is hidden in one.
+    // make. A constraint has no viewpoint, so no union is hidden in one. The
+    // body of a recursive alias can have `type` in it again, so measuring a
+    // type argument that names one might never end. Unfolding ends, because the
+    // alias can only name itself inside another type.
     AST_GET_CHILDREN(type, id_node, typeargs);
-    bool one_each = true;
+    bool one_each = !typealias_names_recursive(typeargs);
 
     for(ast_t* arg = ast_child(typeargs); one_each && (arg != NULL);
       arg = ast_sibling(arg))
@@ -3358,6 +3435,23 @@ static ast_t* simplify(ast_t* type, alias_forms_t* forms)
   return only;
 }
 
+// simplify for a whole type.
+static ast_t* simplified(ast_t* type)
+{
+  alias_forms_t forms = {alias_memo_create(), NULL};
+  ast_t* types = simplify(type, &forms);
+  alias_memo_free(forms.memo);
+
+  while(forms.trees != NULL)
+  {
+    ast_t* form;
+    forms.trees = astlist_pop(forms.trees, &form);
+    ast_free_unattached(form);
+  }
+
+  return types;
+}
+
 // Whether no value can have both the types `a` and `b`, which simplify made.
 // False if it can't tell.
 static bool operands_rule_out(ast_t* a, ast_t* b, pass_opt_t* opt)
@@ -3424,17 +3518,53 @@ static void drop_impossible_members(ast_t* isect, pass_opt_t* opt)
   astlist_free(impossible);
 }
 
+// The intersection that is being compared as a constraint, with the
+// capabilities of its members combined. It can also be a choice from the unions
+// of one. is_isect_sub_x gets it again as `sub` for each member of a union in
+// `super`, and doesn't have to combine them again.
+//
+// The answer has to be the same as if it did, because it can be kept for
+// another check. That is also true for an intersection that is a member of this
+// one, maybe through an alias, if this one isn't `uncertain`: a type argument
+// can fit this one, so it can fit the member, and the member has no other
+// capabilities than those that all members allow. It isn't true for a member of
+// a union, because no type argument has to fit that.
 typedef struct
 {
+  ast_t* type;
+
+  // Whether ponyc can't tell if a type argument fits, or can't combine the
+  // capabilities. Then the result can be true, but not false.
+  bool uncertain;
+} combined_constraint_t;
+
+static __pony_thread_local combined_constraint_t combined_constraint =
+  {NULL, false};
+
+typedef struct
+{
+  // NULL with `find_possible`.
   ast_t* super;
   check_cap_t check_cap;
   pass_opt_t* opt;
 
-  // The result for the choices that a value can have.
+  // The result for the choices that count.
   parts_check_t check;
 
-  // Whether a value can have any of the choices.
+  // Whether to combine the capabilities of the types in each choice.
+  bool combine_caps;
+
+  // Whether to end at the first possible choice, without a comparison.
+  bool find_possible;
+
+  // Whether any of the choices counts.
   bool possible;
+
+  // With `find_possible`, whether it can't tell if one of the choices counts.
+  bool unknown;
+
+  // With `find_possible`, the walk that this is a part of. NULL starts one.
+  fits_walk_t* walk;
 
   // Whether a check of two types in the intersection so far stopped without an
   // answer. A value that has both might not exist then.
@@ -3459,13 +3589,63 @@ static bool any_member_sub_x(ast_t* sub, ast_t* super, check_cap_t check_cap,
   return false;
 }
 
+// constraint_fits for a choice of one member from each union. This only checks
+// what a tuple in it needs, and check_choices checks the rest.
+static fits_t choice_fits(ast_t* isect, fits_walk_t* walk, pass_opt_t* opt);
+
 // Checks, for each choice of one operand from every union in `types`, that
 // `isect` with the chosen types added is a subtype of `d->super`. A choice that
-// no value can have doesn't count. Returns false if the check ends here.
+// no value can have doesn't count. With `d->combine_caps`, a choice without a
+// common capability doesn't count either. With `d->find_possible`, this only
+// looks for a choice that counts. Returns false if the check ends here.
 static bool check_choices(distribute_t* d, ast_t* isect, astlist_t* types)
 {
   if(types == NULL)
   {
+    ast_t* combined = NULL;
+    combine_caps_t caps = d->combine_caps ?
+      typeparam_combine_constraint_caps(isect, &combined) : COMBINE_CAPS_SAME;
+
+    if(caps == COMBINE_CAPS_IMPOSSIBLE)
+      return true;
+
+    fits_walk_t start = {NULL, 0};
+    fits_t fits = d->combine_caps ?
+      choice_fits((combined != NULL) ? combined : isect,
+        (d->walk != NULL) ? d->walk : &start, d->opt) : FITS_SOME;
+
+    if(fits == FITS_NONE)
+    {
+      ast_free_unattached(combined);
+      return true;
+    }
+
+    bool uncertain = d->stopped || (fits == FITS_UNKNOWN) ||
+      (caps == COMBINE_CAPS_TOO_LARGE);
+
+    if(d->find_possible)
+    {
+      ast_free_unattached(combined);
+
+      if(uncertain)
+        d->unknown = true;
+      else
+        d->possible = true;
+
+      return uncertain;
+    }
+
+    if(combined != NULL)
+      isect = combined;
+
+    combined_constraint_t outer = combined_constraint;
+
+    if(d->combine_caps)
+    {
+      combined_constraint.type = isect;
+      combined_constraint.uncertain = uncertain;
+    }
+
     d->possible = true;
     stops_t before = stops_now();
 
@@ -3477,9 +3657,11 @@ static bool check_choices(distribute_t* d, ast_t* isect, astlist_t* types)
 
     if(ok)
       stops_restore(before);
-    else if(d->stopped)
+    else if(uncertain)
       subtype_record_no_answer(false);
 
+    combined_constraint = outer;
+    ast_free_unattached(combined);
     return parts_check_add(&d->check, ok);
   }
 
@@ -3606,13 +3788,30 @@ static bool add_possible_choice(ast_t* type, ast_t* isect, bool unions,
 // Whether `sub` isn't a subtype of `super` because of one choice, the first one
 // that add_possible_choice finds. False if that doesn't show it.
 static bool one_choice_fails(ast_t* sub, ast_t* super, check_cap_t check_cap,
-  pass_opt_t* opt)
+  bool combine_caps, pass_opt_t* opt)
 {
   stops_t stops = stops_now();
   ast_t* isect = ast_from(sub, TK_ISECTTYPE);
   bool fails = add_possible_choice(sub, isect, false, opt) &&
-    add_possible_choice(sub, isect, true, opt) &&
-    !isect_members_sub_x(isect, super, check_cap, NULL, opt) &&
+    add_possible_choice(sub, isect, true, opt);
+
+  if(fails && combine_caps)
+  {
+    ast_t* combined;
+    combine_caps_t caps = typeparam_combine_constraint_caps(isect, &combined);
+    fails = (caps == COMBINE_CAPS_SAME) || (caps == COMBINE_CAPS_CHANGED);
+
+    if(combined != NULL)
+    {
+      ast_free_unattached(isect);
+      isect = combined;
+    }
+
+    fits_walk_t walk = {NULL, 0};
+    fails = fails && (choice_fits(isect, &walk, opt) == FITS_SOME);
+  }
+
+  fails = fails && !isect_members_sub_x(isect, super, check_cap, NULL, opt) &&
     !stopped_since(stops);
   stops_restore(stops);
   ast_free_unattached(isect);
@@ -3620,15 +3819,22 @@ static bool one_choice_fails(ast_t* sub, ast_t* super, check_cap_t check_cap,
 }
 
 // Whether `sub`, an intersection with unions in it, is a subtype of `super` for
-// each choice of one member from every union. False if no value can have the
-// type `sub`. False without an answer over one of the limits above. Sets
-// `*checked` to whether it went through the choices.
+// each choice of one member from every union. False without an answer over one
+// of the limits above. Sets `*checked` to whether it went through the choices.
 //
-// values_of in type/typeparam.c does this for the type of a value that goes out
-// of an iftype. A choice that only one of the two leaves out makes a value fit
-// a type on one side of the iftype and not on the other.
+// With `combine_caps`, `sub` is a constraint. Then
+// typeparam_combine_constraint_caps limits the types of each choice, and a
+// choice without a common capability doesn't count. If no type argument fits
+// `sub`, the result is true. Without `combine_caps`, it is false if no value
+// can have the type `sub`.
+//
+// Without `combine_caps`, values_of in type/typeparam.c has to leave out the
+// same choices, for the type of a value that goes out of an iftype. A choice
+// that only one of the two leaves out makes a value fit a type on one side of
+// the iftype and not on the other. A value is never compared with
+// `combine_caps`.
 static bool distributed_isect_sub_x(ast_t* sub, ast_t* super,
-  check_cap_t check_cap, bool* checked, pass_opt_t* opt)
+  check_cap_t check_cap, bool combine_caps, bool* checked, pass_opt_t* opt)
 {
   *checked = false;
   alias_memo_t* sizes = NULL;
@@ -3642,7 +3848,7 @@ static bool distributed_isect_sub_x(ast_t* sub, ast_t* super,
   // a wide union fail, and most of them for any choice. If there can be too many
   // choices, the answer must not depend on which one is first.
   if((size.choices <= DISTRIBUTE_MAX) &&
-    one_choice_fails(sub, super, check_cap, opt))
+    one_choice_fails(sub, super, check_cap, combine_caps, opt))
   {
     *checked = true;
     return false;
@@ -3661,16 +3867,7 @@ static bool distributed_isect_sub_x(ast_t* sub, ast_t* super,
     return false;
   }
 
-  alias_forms_t forms = {alias_memo_create(), NULL};
-  ast_t* types = simplify(sub, &forms);
-  alias_memo_free(forms.memo);
-
-  while(forms.trees != NULL)
-  {
-    ast_t* form;
-    forms.trees = astlist_pop(forms.trees, &form);
-    ast_free_unattached(form);
-  }
+  ast_t* types = simplified(sub);
 
   if(drop)
   {
@@ -3690,18 +3887,174 @@ static bool distributed_isect_sub_x(ast_t* sub, ast_t* super,
   }
 
   *checked = true;
-  distribute_t d = {super, check_cap, opt, parts_check_start(), false, false};
+  distribute_t d = {super, check_cap, opt, parts_check_start(), combine_caps,
+    false, false, false, NULL, false};
   ast_t* isect = ast_from(sub, TK_ISECTTYPE);
   astlist_t* list = astlist_push(NULL, types);
   check_choices(&d, isect, list);
   astlist_free(list);
   ast_free_unattached(isect);
   ast_free_unattached(types);
-  return d.check.ok && d.possible;
+  // No type argument fits a constraint without a possible choice.
+  return d.check.ok && (d.possible || combine_caps);
 }
 
-static bool is_isect_sub_x(ast_t* sub, ast_t* super, check_cap_t check_cap,
-  errorframe_t* errorf, pass_opt_t* opt)
+// The constraint of `type`, a type parameter that can be a tuple, or NULL if it
+// doesn't say more than that any type fits. The caller frees it.
+static ast_t* typeparam_tuple_bound(ast_t* type, pass_opt_t* opt)
+{
+  ast_t* def = (ast_t*)ast_data(type);
+  ast_t* constraint = ast_childidx(def, 1);
+
+  // A single type isn't a tuple.
+  if((ast_id(constraint) == TK_NONE) || (ast_id(constraint) == TK_NOMINAL) ||
+    is_own_constraint(constraint, def) || !type_can_be_tuple(type, opt))
+    return NULL;
+
+  // The members of the intersection next to `type` have its capability too.
+  return cap_series_empty(type) ? ast_dup(constraint) :
+    typeparam_upper(type, opt);
+}
+
+static fits_t choice_fits(ast_t* isect, fits_walk_t* walk, pass_opt_t* opt)
+{
+  // A type argument for a type parameter can put a tuple in its constraint.
+  for(ast_t* m = ast_child(isect); m != NULL; m = ast_sibling(m))
+  {
+    ast_t* bound = (ast_id(m) == TK_TYPEPARAMREF) ?
+      typeparam_tuple_bound(m, opt) : NULL;
+
+    if(bound == NULL)
+      continue;
+
+    ast_t* root = typeparam_root((ast_t*)ast_data(m));
+
+    // Type parameters that name each other don't say what fits them.
+    if(astlist_find(walk->typeparams, root) != NULL)
+    {
+      ast_free_unattached(bound);
+      continue;
+    }
+
+    fits_t result = FITS_UNKNOWN;
+
+    if(walk->steps < DISTRIBUTE_MAX)
+    {
+      ast_t* with_bound = ast_from(isect, TK_ISECTTYPE);
+
+      for(ast_t* c = ast_child(isect); c != NULL; c = ast_sibling(c))
+        ast_append(with_bound, ast_dup((c == m) ? bound : c));
+
+      ast_t* ignored;
+      walk->steps++;
+      walk->typeparams = astlist_push(walk->typeparams, root);
+      result = constraint_fits(with_bound, walk, opt);
+      walk->typeparams = astlist_pop(walk->typeparams, &ignored);
+      ast_free_unattached(with_bound);
+    }
+
+    ast_free_unattached(bound);
+    return result;
+  }
+
+  // A type argument for a tuple is a tuple too. It only fits another type than
+  // a tuple if that has no methods and each of its elements fits.
+  ast_t* tuple = ast_child(isect);
+
+  while((tuple != NULL) && (ast_id(tuple) != TK_TUPLETYPE))
+    tuple = ast_sibling(tuple);
+
+  if(tuple == NULL)
+    return FITS_SOME;
+
+  size_t count = ast_childcount(tuple);
+
+  for(ast_t* m = ast_child(isect); m != NULL; m = ast_sibling(m))
+  {
+    if((ast_id(m) == TK_TUPLETYPE) ? (ast_childcount(m) != count) :
+      ((ast_id(m) == TK_NOMINAL) && !is_top_type(m, true, opt)))
+      return FITS_NONE;
+  }
+
+  fits_t result = FITS_SOME;
+
+  for(size_t i = 0; (i < count) && (result != FITS_NONE); i++)
+  {
+    // The same elements as before have the same answer.
+    bool repeats = i > 0;
+
+    for(ast_t* m = ast_child(isect); repeats && (m != NULL);
+      m = ast_sibling(m))
+    {
+      repeats = (ast_id(m) != TK_TUPLETYPE) ||
+        type_same_tree(ast_childidx(m, i - 1), ast_childidx(m, i));
+    }
+
+    if(repeats)
+      continue;
+
+    ast_t* element = ast_from(isect, TK_ISECTTYPE);
+
+    for(ast_t* m = ast_child(isect); m != NULL; m = ast_sibling(m))
+    {
+      if(ast_id(m) == TK_TUPLETYPE)
+        ast_append(element, ast_dup(ast_childidx(m, i)));
+      else if(ast_id(m) == TK_NOMINAL)
+        ast_append(element, ast_dup(m));
+    }
+
+    fits_t fits = constraint_fits(element, walk, opt);
+    ast_free_unattached(element);
+
+    if(fits != FITS_SOME)
+      result = fits;
+  }
+
+  return result;
+}
+
+static fits_t constraint_fits(ast_t* constraint, fits_walk_t* walk,
+  pass_opt_t* opt)
+{
+  ast_t* combined;
+  combine_caps_t caps = typeparam_combine_constraint_caps(constraint,
+    &combined);
+
+  if(caps == COMBINE_CAPS_IMPOSSIBLE)
+    return FITS_NONE;
+
+  if(combined != NULL)
+    constraint = combined;
+
+  alias_memo_t* sizes = NULL;
+  operand_size_t size = operand_size(constraint, true, &sizes);
+  alias_memo_free(sizes);
+  fits_t result = FITS_UNKNOWN;
+
+  if((caps != COMBINE_CAPS_TOO_LARGE) && (size.choices <= DISTRIBUTE_MAX))
+  {
+    ast_t* types = simplified(constraint);
+    distribute_t d = {NULL, CHECK_CAP_EQ, opt, parts_check_start(), true, true,
+      false, false, walk, false};
+    ast_t* isect = ast_from(constraint, TK_ISECTTYPE);
+    astlist_t* list = astlist_push(NULL, types);
+    check_choices(&d, isect, list);
+    astlist_free(list);
+    ast_free_unattached(isect);
+    ast_free_unattached(types);
+    result = d.possible ? FITS_SOME : (d.unknown ? FITS_UNKNOWN : FITS_NONE);
+  }
+
+  ast_free_unattached(combined);
+  return result;
+}
+
+// Whether a member of `sub`, some of them together, or each choice from its
+// unions is a subtype of `super`. With `combine_caps`, a choice only has the
+// capabilities that all of its types allow.
+static bool isect_parts_sub_x(ast_t* sub, ast_t* super,
+  check_cap_t check_cap, bool combine_caps, errorframe_t* errorf,
+  pass_opt_t* opt)
 {
   // These check the parts of `super`, or what it stands for, one by one.
   if((ast_id(super) == TK_ISECTTYPE) || (ast_id(super) == TK_TYPEALIASREF))
@@ -3719,7 +4072,8 @@ static bool is_isect_sub_x(ast_t* sub, ast_t* super, check_cap_t check_cap,
       return true;
 
     if(!stopped_since(stops) &&
-      distributed_isect_sub_x(sub, super, check_cap, &checked, opt))
+      distributed_isect_sub_x(sub, super, check_cap, combine_caps, &checked,
+      opt))
     {
       stops_restore(stops);
       return true;
@@ -3755,7 +4109,8 @@ static bool is_isect_sub_x(ast_t* sub, ast_t* super, check_cap_t check_cap,
   // If the members gave no answer, one of them can be a type that takes as much
   // work again for each choice. Then this gives no answer either.
   if(!checked && !stopped_since(stops) &&
-    distributed_isect_sub_x(sub, super, check_cap, &checked, opt))
+    distributed_isect_sub_x(sub, super, check_cap, combine_caps, &checked,
+      opt))
   {
     stops_restore(stops);
     return errorframe_discard_if(true, &why);
@@ -3765,6 +4120,67 @@ static bool is_isect_sub_x(ast_t* sub, ast_t* super, check_cap_t check_cap,
     errorframe_append(errorf, &why);
 
   return false;
+}
+
+static bool is_isect_sub_x(ast_t* sub, ast_t* super, check_cap_t check_cap,
+  errorframe_t* errorf, pass_opt_t* opt)
+{
+  // Only a constraint says which type arguments are allowed, so only then can
+  // the capabilities of the members be combined. An intersection or an alias as
+  // `super` comes back here with what is in it.
+  if((check_cap != CHECK_CAP_EQ) || (ast_id(super) == TK_ISECTTYPE) ||
+    (ast_id(super) == TK_TYPEALIASREF))
+    return isect_parts_sub_x(sub, super, check_cap, false, errorf, opt);
+
+  bool ok;
+
+  combined_constraint_t outer = combined_constraint;
+
+  if((outer.type != NULL) && ((sub == outer.type) ||
+    (!outer.uncertain && (ast_parent(sub) == outer.type))))
+  {
+    combined_constraint.type = sub;
+    ok = isect_parts_sub_x(sub, super, check_cap, true, errorf, opt);
+    combined_constraint = outer;
+
+    if(!ok && outer.uncertain)
+      subtype_record_no_answer(false);
+
+    return ok;
+  }
+
+  ast_t* combined;
+  typeparam_combine_constraint_caps(sub, &combined);
+
+  // No type argument fits `sub`. If this were false, a generic class could be a
+  // subtype of an interface when some of its instantiations are not.
+  fits_walk_t walk = {NULL, 0};
+  fits_t fits = constraint_fits((combined != NULL) ? combined : sub, &walk,
+    opt);
+
+  if(fits == FITS_NONE)
+  {
+    ast_free_unattached(combined);
+    return true;
+  }
+
+  // A type argument for the constraint `(T #any & Any #share)` is a T, and it's
+  // a val or a tag. So it fits `T #share`, although neither member does alone.
+  combined_constraint.type = (combined != NULL) ? combined : sub;
+  combined_constraint.uncertain = (fits == FITS_UNKNOWN);
+  ok = is_isect_sub_x(combined_constraint.type, super, check_cap, NULL, opt);
+  combined_constraint = outer;
+  ast_free_unattached(combined);
+
+  // The error shows the constraint as the program has it.
+  if(!ok && (errorf != NULL))
+  {
+    stops_t stops = stops_now();
+    isect_parts_sub_x(sub, super, check_cap, false, errorf, opt);
+    stops_restore(stops);
+  }
+
+  return ok;
 }
 
 // type/overlap.c's tuple_elementwise gives NO for tuples with different
@@ -5389,10 +5805,10 @@ static PONY_NOINLINE void check_group_methods(group_check_t* c,
   }
 }
 
-// Whether the subtype's methods agree with the part of the supertype's group
-// that is compared. The result is in `c->fails`.
-static void check_simplified_methodgroup_sub(group_check_t* c,
-  errorframe_t* errorf, pass_opt_t* opt)
+// check_simplified_methodgroup_sub without the rule for a method that nothing
+// can call.
+static void check_group_parts(group_check_t* c, errorframe_t* errorf,
+  pass_opt_t* opt)
 {
   memset(&c->fails, 0, sizeof(group_fails_t));
 
@@ -5412,6 +5828,67 @@ static void check_simplified_methodgroup_sub(group_check_t* c,
 
   if(c->super_g->indeterminate || c->sub_g->indeterminate)
     c->fails.undecided = true;
+}
+
+// Changes `c->fails` if nothing can call the supertype's method, or if that
+// isn't known.
+//
+// If nothing can call it, only the requirements that don't depend on its types
+// count: check_method_structural_requirements without the constraints. A
+// generic class can be a subtype of an interface, and with some of its type
+// arguments, nothing can call one of the interface's methods. Then this has to
+// be a yes too. type/overlap.c's method_shape_ok and method_check, and
+// class_method_matches_iface_header, don't give NO for the other rules if this
+// can apply.
+static PONY_NOINLINE void group_fails_if_callable(group_check_t* c,
+  pass_opt_t* opt)
+{
+  bool structural = false;
+  bool ignored = false;
+  check_method_structural_requirements(c->sub_g->raw_default,
+    c->super_g->raw_default, NULL, false, &structural, &ignored, NULL, opt);
+
+  if(structural)
+    return;
+
+  bool saved_comparing = opt->check.comparing_methods;
+  opt->check.comparing_methods = true;
+  stops_t before = stops_now();
+  fits_t fits = method_fits(c->super_g->raw_default, opt);
+  stops_restore(before);
+  opt->check.comparing_methods = saved_comparing;
+
+  if(fits == FITS_NONE)
+  {
+    memset(&c->fails, 0, sizeof(group_fails_t));
+  }
+  else if((fits == FITS_UNKNOWN) && c->fails.definite)
+  {
+    c->fails.definite = false;
+    c->fails.undecided = true;
+  }
+}
+
+static bool group_check_fails(const group_check_t* c)
+{
+  return c->fails.definite || c->fails.expansive || c->fails.undecided;
+}
+
+// Whether the subtype's methods agree with the part of the supertype's group
+// that is compared. The result is in `c->fails`.
+static void check_simplified_methodgroup_sub(group_check_t* c,
+  errorframe_t* errorf, pass_opt_t* opt)
+{
+  errorframe_t why = NULL;
+  check_group_parts(c, (errorf != NULL) ? &why : NULL, opt);
+
+  if(group_check_fails(c))
+    group_fails_if_callable(c, opt);
+
+  if(!group_check_fails(c))
+    errorframe_discard_if(true, &why);
+  else if(errorf != NULL)
+    errorframe_append(errorf, &why);
 }
 
 // Whether the type has several methods of this name, with iftype guards.
@@ -6565,6 +7042,21 @@ static void arrow_pair_eph_val_error_note(errorframe_t* errorf, ast_t* sub,
   viewpoint_siblings_note(errorf, sub, super, opt);
 }
 
+// Whether `type` is a type parameter whose bound can depend on capabilities,
+// apart from its own. A value can't have a member of the constraint that is an
+// intersection without a common capability, or a tuple with such an element.
+static bool caps_decide_bound(ast_t* type)
+{
+  while(ast_id(type) == TK_ARROW)
+    type = ast_childidx(type, 1);
+
+  if(ast_id(type) != TK_TYPEPARAMREF)
+    return false;
+
+  ast_t* constraint = typeparam_constraint(type);
+  return (constraint != NULL) && (ast_id(constraint) != TK_NOMINAL);
+}
+
 // Whether `sub` definitely isn't a subtype of `super`, whatever their
 // capabilities are. Checking that first can avoid expensive ast_dup operations
 // in the viewpoint functions. If this check has no answer, the capabilities can
@@ -6573,6 +7065,9 @@ static void arrow_pair_eph_val_error_note(errorframe_t* errorf, ast_t* sub,
 static bool fails_without_caps(ast_t* sub, ast_t* super, errorframe_t* errorf,
   pass_opt_t* opt)
 {
+  if(caps_decide_bound(sub) || caps_decide_bound(super))
+    return false;
+
   stops_t before = stops_now();
 
   if(is_x_sub_x(sub, super, CHECK_CAP_IGNORE, errorf, opt))
@@ -10107,7 +10602,17 @@ static bool is_x_sub_x_impl(ast_t* sub, ast_t* super, check_cap_t check_cap,
       ast_t* unfolded = counted_unfold(sub);
       if(unfolded == NULL)
         return false;
+
+      // See combined_constraint.
+      combined_constraint_t outer = combined_constraint;
+
+      if((check_cap == CHECK_CAP_EQ) && (outer.type != NULL) &&
+        !outer.uncertain && (ast_parent(sub) == outer.type) &&
+        (ast_id(unfolded) == TK_ISECTTYPE))
+        combined_constraint.type = unfolded;
+
       bool ok = is_x_sub_x(unfolded, super, check_cap, errorf, opt);
+      combined_constraint = outer;
       ast_free_unattached(unfolded);
       return ok;
     }
@@ -11855,11 +12360,9 @@ static bool class_method_matches_iface_header(ast_t* class_m, ast_t* iface_m)
   if(!method_receiver_compatible(class_m, iface_m))
     return false;
 
-  if((ast_id(ast_childidx(class_m, 6)) == TK_QUESTION) &&
-    (ast_id(ast_childidx(iface_m, 6)) != TK_QUESTION))
-    return false;
-
-  return true;
+  return (ast_id(ast_childidx(class_m, 6)) != TK_QUESTION) ||
+    (ast_id(ast_childidx(iface_m, 6)) == TK_QUESTION) ||
+    !method_always_fits(iface_m);
 }
 
 static bool class_member_has_matching_method(ast_t* class_member,

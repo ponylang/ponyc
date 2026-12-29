@@ -244,6 +244,13 @@ ast_t* typealias_unfold_nested_keep_recursive(ast_t* typealiasref);
 bool typealias_is_recursive(ast_t* def);
 
 /**
+ * Whether `type` has a reference to a recursive alias in it. This doesn't look
+ * at what other aliases name. The restriction of typealias_is_recursive holds
+ * here too.
+ */
+bool typealias_names_recursive(ast_t* type);
+
+/**
  * Whether `def` is the interface that the sugar pass makes for a lambda type.
  */
 bool is_lambda_type_def(ast_t* def);

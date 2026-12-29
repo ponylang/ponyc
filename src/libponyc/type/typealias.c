@@ -1120,6 +1120,21 @@ bool typealias_is_recursive(ast_t* def)
   return find_recursive(def);
 }
 
+bool typealias_names_recursive(ast_t* type)
+{
+  if((ast_id(type) == TK_TYPEALIASREF) &&
+    typealias_is_recursive((ast_t*)ast_data(type)))
+    return true;
+
+  for(ast_t* child = ast_child(type); child != NULL; child = ast_sibling(child))
+  {
+    if(typealias_names_recursive(child))
+      return true;
+  }
+
+  return false;
+}
+
 // Whether an unfold that keeps recursive aliases stops at `type`.
 static bool is_recursive_ref(ast_t* type)
 {

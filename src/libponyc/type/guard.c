@@ -4404,8 +4404,12 @@ static bool refute_pair(ast_t* l, ast_t* r, refute_cap_t cap_mode,
 
   // An intersection without a union in it subtypes a tuple, concrete nominal,
   // or trait only when at least one intersection member individually subtypes
-  // it. With a union, a constraint can leave only some of the union's members
-  // (see distributed_isect_sub_x in type/subtype.c).
+  // it. This rule doesn't hold for a constraint whose members have different
+  // capabilities, such as `(T #any & Any #share)` (see is_isect_sub_x in
+  // type/subtype.c). `l` is a type and not a constraint, and all members of an
+  // intersection type have the same capability (see type/isect.c). With a
+  // union, a constraint can leave only some of the union's members (see
+  // distributed_isect_sub_x in type/subtype.c).
   if((ast_id(l) == TK_ISECTTYPE) && !isect_has_union_part(l))
   {
     bool per_member_only = (ast_id(r) == TK_TUPLETYPE);
@@ -8245,22 +8249,6 @@ static guard_rel_t guard_members_agree(astlist_t* members_a,
   return res;
 }
 
-// Whether `type` names a recursive alias.
-static bool guard_names_recursive(ast_t* type)
-{
-  if((ast_id(type) == TK_TYPEALIASREF) &&
-    typealias_is_recursive((ast_t*)ast_data(type)))
-    return true;
-
-  for(ast_t* child = ast_child(type); child != NULL; child = ast_sibling(child))
-  {
-    if(guard_names_recursive(child))
-      return true;
-  }
-
-  return false;
-}
-
 // Whether one of `opened`, the aliases and viewpoints that were opened, can
 // lead to a recursive alias. A viewpoint counts as one that does: in a type
 // argument, only a viewpoint of a recursive alias stays as written. An alias
@@ -8272,7 +8260,7 @@ static bool guard_opens_recursive(astlist_t* opened, guard_agree_mode_t mode)
     ast_t* type = astlist_data(opened);
 
     if((ast_id(type) == TK_ARROW) ||
-      (!guard_keeps_recursive(mode) && guard_names_recursive(type)))
+      (!guard_keeps_recursive(mode) && typealias_names_recursive(type)))
       return true;
   }
 

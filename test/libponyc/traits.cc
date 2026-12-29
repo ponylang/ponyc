@@ -16214,14 +16214,14 @@ TEST_F(TraitsTest, ExplicitCapSingleDeclInheritanceAndSymmetricMerges)
 
 TEST_F(TraitsTest, OverrideOfViewpointOfTypeParamWithoutCapability)
 {
-  // Nothing can call f, but an override still needs a parameter that can take
-  // what the trait's method takes.
+  // The type argument Bar ref decides that nothing can call f. So each type is
+  // valid for the parameter of an override.
   struct { const char* view; const char* type; bool ok; } cases[] = {
     {"box->A", "Any tag", true},
     {"box->A", "box->A", true},
-    {"box->A", "Foo", false},
+    {"box->A", "Foo", true},
     {"A->Foo", "Foo box", true},
-    {"A->Foo", "Bar box", false}};
+    {"A->Foo", "Bar box", true}};
 
   for(auto& c : cases)
   {

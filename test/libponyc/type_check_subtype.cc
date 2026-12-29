@@ -7,6 +7,7 @@
 #include <type/assemble.h>
 #include <type/cap.h>
 #include <type/type_assume.h>
+#include <type/typeparam.h>
 #include "ponyassert.h"
 #include "util.h"
 
@@ -890,6 +891,13 @@ TEST_F(SubTypeTest, IsSubTypeIntersectNoEligibleMember)
     typeexpr_of(TK_ISECTTYPE, {"b1", "b2"})};
   const char* supers[] = {"any", "empty", "empty_tag", "empty_val"};
 
+  // No type argument fits two different classes or structs. As a constraint,
+  // such an intersection is a subtype of every constraint.
+  auto none_fits = [&](ast_t* sub)
+  {
+    return (sub != isects[0]) && (sub != isects[5]);
+  };
+
   for(ast_t* sub : isects)
   {
     for(const char* super : supers)
@@ -897,7 +905,8 @@ TEST_F(SubTypeTest, IsSubTypeIntersectNoEligibleMember)
       SCOPED_TRACE(std::string(ast_print_type(sub, opt.strtab)) + " <: " +
         super);
       ASSERT_FALSE(is_subtype(sub, type_of(super), NULL, &opt));
-      ASSERT_FALSE(is_subtype_constraint(sub, type_of(super), NULL, &opt));
+      ASSERT_EQ(none_fits(sub),
+        is_subtype_constraint(sub, type_of(super), NULL, &opt));
       ASSERT_FALSE(is_subtype_ignore_cap(sub, type_of(super), NULL, &opt));
     }
   }
@@ -909,7 +918,7 @@ TEST_F(SubTypeTest, IsSubTypeIntersectNoEligibleMember)
   {
     SCOPED_TRACE(std::string(ast_print_type(sub, opt.strtab)) +
       " <: Any #any");
-    ASSERT_FALSE(is_subtype_constraint(sub, any_any, NULL, &opt));
+    ASSERT_EQ(none_fits(sub), is_subtype_constraint(sub, any_any, NULL, &opt));
   }
 
   // The members on their own aren't subtypes either.
@@ -982,6 +991,8 @@ TEST_F(SubTypeTest, IsSubTypeIntersectIneligibleMemberCapNotCounted)
   // A program can't write an intersection type with these members, but an
   // iftype condition can narrow a type parameter's bound to one.
   // The struct or nosupertype member's `ref` doesn't make T's `box` a `ref`.
+  // No type argument fits both members. So as a constraint, the intersection is
+  // a subtype of every constraint.
   for(ast_t* sub : {typeexpr_of(TK_ISECTTYPE, {"s", "t"}),
     typeexpr_of(TK_ISECTTYPE, {"t", "s"}),
     typeexpr_of(TK_ISECTTYPE, {"n", "t"}),
@@ -989,7 +1000,7 @@ TEST_F(SubTypeTest, IsSubTypeIntersectIneligibleMemberCapNotCounted)
   {
     SCOPED_TRACE(ast_print_type(sub, opt.strtab));
     ASSERT_FALSE(is_subtype(sub, type_of("ir"), NULL, &opt));
-    ASSERT_FALSE(is_subtype_constraint(sub, type_of("ir"), NULL, &opt));
+    ASSERT_TRUE(is_subtype_constraint(sub, type_of("ir"), NULL, &opt));
     ASSERT_TRUE(is_subtype(sub, type_of("ir_box"), NULL, &opt));
     ASSERT_TRUE(is_subtype_ignore_cap(sub, type_of("ir"), NULL, &opt));
   }
@@ -1000,7 +1011,7 @@ TEST_F(SubTypeTest, IsSubTypeIntersectIneligibleMemberCapNotCounted)
   {
     SCOPED_TRACE(ast_print_type(sub, opt.strtab));
     ASSERT_FALSE(is_subtype(sub, type_of("iv"), NULL, &opt));
-    ASSERT_FALSE(is_subtype_constraint(sub, type_of("iv"), NULL, &opt));
+    ASSERT_TRUE(is_subtype_constraint(sub, type_of("iv"), NULL, &opt));
     ASSERT_TRUE(is_subtype(sub, type_of("iv_box"), NULL, &opt));
     ASSERT_TRUE(is_subtype_ignore_cap(sub, type_of("iv"), NULL, &opt));
   }
@@ -1011,6 +1022,8 @@ TEST_F(SubTypeTest, IsSubTypeIntersectIneligibleMemberIsNeutral)
 {
   // For each X and E below, (X & E) and (E & X) are subtypes of an interface
   // exactly when E is: X can't be a subtype of these interfaces on its own.
+  // As a constraint, they are subtypes of every interface, because no type
+  // argument fits both X and E.
   const char* ineligible[] = {"N1 ref", "N1 iso", "S1 ref", "S1 trn",
     "S1 val", "NM ref", "SM ref", "@{(U32): U32}"};
   const char* eligible[] = {"T box", "C ref", "C iso", "(T1 box & T2 box)",
@@ -1098,7 +1111,8 @@ TEST_F(SubTypeTest, IsSubTypeIntersectIneligibleMemberIsNeutral)
               typeexpr_of(TK_ISECTTYPE, {base.c_str(), xname.c_str()});
             bool actual = checks[c](sub, type_of(super), NULL, &opt);
 
-            EXPECT_EQ(expected, actual) << check_names[c] << ": (" <<
+            EXPECT_EQ(expected || (checks[c] == is_subtype_constraint), actual)
+              << check_names[c] << ": (" <<
               (order[0] == 'x' ? ineligible[x] : eligible[e]) << " & " <<
               (order[0] == 'x' ? eligible[e] : ineligible[x]) << ") <: " <<
               super;
@@ -1130,13 +1144,15 @@ TEST_F(SubTypeTest, IsSubTypeIntersectIneligibleMemberProvidesNoMethod)
   TEST_COMPILE(src);
 
   // A program can't write an intersection type with these members, but an
-  // iftype condition can narrow a type parameter's bound to one.
+  // iftype condition can narrow a type parameter's bound to one. No type
+  // argument fits both members. So as a constraint, it is a subtype of every
+  // constraint.
   for(ast_t* sub : {typeexpr_of(TK_ISECTTYPE, {"n", "c"}),
     typeexpr_of(TK_ISECTTYPE, {"s", "c"})})
   {
     SCOPED_TRACE(ast_print_type(sub, opt.strtab));
     ASSERT_FALSE(is_subtype(sub, type_of("ir"), NULL, &opt));
-    ASSERT_FALSE(is_subtype_constraint(sub, type_of("ir"), NULL, &opt));
+    ASSERT_TRUE(is_subtype_constraint(sub, type_of("ir"), NULL, &opt));
     ASSERT_FALSE(is_subtype_ignore_cap(sub, type_of("ir"), NULL, &opt));
   }
 }
@@ -1145,8 +1161,9 @@ TEST_F(SubTypeTest, IsSubTypeIntersectIneligibleMemberProvidesNoMethod)
 TEST_F(SubTypeTest, IsSubTypeIntersectIneligibleMemberWithCombinedMethods)
 {
   // In NFB's and FBN's upper bounds, HasFoo and HasBar together provide I's
-  // methods, so only the aggregate structural check can make them subtypes of
-  // I.
+  // methods, so only the aggregate structural check can make values of them
+  // subtypes of I. As constraints, they are subtypes of every constraint,
+  // because no type argument fits N1, HasFoo and HasBar.
   const char* src =
     "class \\nosupertype\\ N1\n"
     "struct S1\n"
@@ -1184,13 +1201,15 @@ TEST_F(SubTypeTest, IsSubTypeIntersectIneligibleMemberWithCombinedMethods)
       &opt));
   }
 
-  // SM's `ref` doesn't make the `box` members a `ref`.
+  // SM's `ref` doesn't make the `box` members a `ref`. No type argument fits
+  // all three. So as a constraint, s_fb is a subtype of every constraint.
   ASSERT_TRUE(is_subtype(s_fb, type_of("i_box"), NULL, &opt));
   ASSERT_TRUE(is_subtype_constraint(s_fb, type_of("i_box"), NULL, &opt));
   ASSERT_FALSE(is_subtype(s_fb, type_of("i"), NULL, &opt));
-  ASSERT_FALSE(is_subtype_constraint(s_fb, type_of("i"), NULL, &opt));
+  ASSERT_TRUE(is_subtype_constraint(s_fb, type_of("i"), NULL, &opt));
 
-  // C alone is a subtype of Empty.
+  // C alone is a subtype of Empty. As a constraint, nsc is a subtype of every
+  // constraint.
   ASSERT_TRUE(is_subtype(nsc, type_of("empty"), NULL, &opt));
   ASSERT_TRUE(is_subtype_constraint(nsc, type_of("empty"), NULL, &opt));
   ASSERT_TRUE(is_subtype_ignore_cap(nsc, type_of("empty"), NULL, &opt));
@@ -1200,7 +1219,8 @@ TEST_F(SubTypeTest, IsSubTypeIntersectIneligibleMemberWithCombinedMethods)
 TEST_F(SubTypeTest, IsSubTypeIntersectNonNominalMemberSatisfiesInterface)
 {
   // TC and E are subtypes of Empty on their own, so an upper bound that
-  // combines either with N1 is one too.
+  // combines either with N1 is one too. As constraints, both are subtypes of
+  // every constraint, because no type argument fits.
   const char* src =
     "class \\nosupertype\\ N1\n"
     "class C\n"
@@ -1535,13 +1555,18 @@ TEST_F(SubTypeTest, IsSubTypeIntersectSameGenericCap)
 }
 
 
-TEST_F(SubTypeTest, IsSubTypeIntersectMixedCapsRejectedInEitherOrder)
+TEST_F(SubTypeTest, IsSubTypeIntersectMixedCapsInEitherOrder)
 {
   // The members of an intersection must have a lowest capability. T's
   // capability is #alias, and neither #alias nor box is a subcap of the
   // other. Neither val nor ref is a subcap of the other. So neither
   // intersection is a subtype of I, in either order, though the members
   // provide I's methods.
+  //
+  // A constraint check is different. A type argument for `(T #alias & B box)`
+  // must fit both members, so it can only be a box, and then it fits I box. No
+  // type argument fits both A ref and Bv val, so the intersection of those is a
+  // subtype of every constraint.
   const char* src =
     ISECT_PROVIDERS
     "trait Bv\n"
@@ -1554,7 +1579,6 @@ TEST_F(SubTypeTest, IsSubTypeIntersectMixedCapsRejectedInEitherOrder)
 
   TEST_COMPILE(src);
 
-  // No capability is both ref and val, so a constraint can't combine them.
   for(ast_t* sub : {constraint_of("t_b"), constraint_of("b_t"),
     typeexpr_of(TK_ISECTTYPE, {"a", "bv"}),
     typeexpr_of(TK_ISECTTYPE, {"bv", "a"})})
@@ -1565,9 +1589,38 @@ TEST_F(SubTypeTest, IsSubTypeIntersectMixedCapsRejectedInEitherOrder)
         super);
       ASSERT_TRUE(is_subtype_ignore_cap(sub, type_of(super), NULL, &opt));
       ASSERT_FALSE(is_subtype(sub, type_of(super), NULL, &opt));
-      ASSERT_FALSE(is_subtype_constraint(sub, type_of(super), NULL, &opt));
+
+      bool only_box = (sub == constraint_of("t_b")) ||
+        (sub == constraint_of("b_t"));
+      ASSERT_EQ(!only_box || (strcmp(super, "i_box") == 0),
+        is_subtype_constraint(sub, type_of(super), NULL, &opt));
     }
   }
+}
+
+
+TEST_F(SubTypeTest, CombiningCapsKeepsThoseOfANarrowedTypeParameter)
+{
+  // In the iftype, the bound of A has a C and a D that are only a val, although
+  // their own constraints allow more.
+  const char* src =
+    "trait T\n"
+    "trait U\n"
+
+    "primitive P\n"
+    "  fun z[C: T #any, D: U #read, A: (C & D)](a: A, t: T val) =>\n"
+    "    iftype A <: Any val then\n"
+    "      let a2: A = a\n"
+    "    end";
+
+  TEST_COMPILE(src);
+
+  ast_t* bound = typeparam_upper(type_of("a2"), &opt);
+  ASSERT_ID(TK_ISECTTYPE, bound);
+  ast_t* c_and_d = ast_child(bound);
+  ASSERT_ID(TK_ISECTTYPE, c_and_d);
+  ASSERT_TRUE(is_subtype_constraint(c_and_d, type_of("t"), NULL, &opt));
+  ast_free_unattached(bound);
 }
 
 
@@ -1594,7 +1647,9 @@ TEST_F(SubTypeTest, IsSubTypeIntersectUsesLowestCap)
   type_set_start_cap(ast_childidx(constraint_of("ab_q"), 1), TK_BOX);
 
   // In ab_q, AB's members join the other members, so A's ref is the
-  // lowest.
+  // lowest. A constraint needs the exact capability, and no type argument is
+  // both a ref and a box. So as constraints, these are subtypes of every
+  // constraint.
   for(const char* sub : {"a_bb", "bb_a", "ab_q"})
   {
     SCOPED_TRACE(sub);
@@ -1602,7 +1657,7 @@ TEST_F(SubTypeTest, IsSubTypeIntersectUsesLowestCap)
     ASSERT_TRUE(is_subtype_constraint(constraint_of(sub), type_of("i"), NULL,
       &opt));
     ASSERT_TRUE(is_subtype(constraint_of(sub), type_of("i_box"), NULL, &opt));
-    ASSERT_FALSE(is_subtype_constraint(constraint_of(sub), type_of("i_box"),
+    ASSERT_TRUE(is_subtype_constraint(constraint_of(sub), type_of("i_box"),
       NULL, &opt));
   }
 }
@@ -1862,9 +1917,10 @@ TEST_F(SubTypeTest, IsSubTypeIntersectNonBareMemberBareInterface)
   ast_t* bd = typeexpr_of(TK_ISECTTYPE, {"bare", "d"});
 
   // P and D aren't bare, so neither can be a subtype of a bare interface,
-  // even though P has a bare `apply`.
+  // even though P has a bare `apply`. No type argument fits both. So as a
+  // constraint, PD's bound is a subtype of every constraint.
   ASSERT_FALSE(is_subtype(type_of("pd"), type_of("bare"), NULL, &opt));
-  ASSERT_FALSE(is_subtype_constraint(type_of("pd"), type_of("bare"), NULL,
+  ASSERT_TRUE(is_subtype_constraint(type_of("pd"), type_of("bare"), NULL,
     &opt));
   ASSERT_FALSE(is_subtype_ignore_cap(type_of("pd"), type_of("bare"), NULL,
     &opt));

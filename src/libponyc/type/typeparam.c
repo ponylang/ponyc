@@ -1904,12 +1904,23 @@ static bool apply_eph_to_arrow_bound(ast_t** arrowp, eph_map_t m,
   return true;
 }
 
+// Whether a value of `type`, a member of a union or an element of a tuple in a
+// constraint, can have one of the capabilities in `tcap`. A value can't have an
+// intersection as its type if the members have no capability in common.
+static bool can_have_cap(ast_t* type, token_id tcap, eph_map_t chain_map,
+  visited_node_t* visited, constraint_mask_memo_t* memo)
+{
+  cap_eph_mask_t mask = cap_eph_mask_apply_chain(
+    cap_constraint_mask_walk(type, memo, visited, NULL), chain_map);
+  return cap_mask_narrow_by_cap(mask, tcap) != 0;
+}
+
 // Whether apply_cap changes nothing in `type`, apart from replacing aliases by
 // their types, when no type parameter on the way changes the ephemerality. It's
 // also false for a type parameter or a viewpoint, even if apply_cap changes
 // nothing there. It has to agree with apply_cap and apply_cap_to_single.
 static bool apply_cap_keeps(ast_t* type, token_id tcap, token_id outer_eph,
-  bool is_lower, constraint_mask_memo_t* memo)
+  bool is_lower, visited_node_t* visited, constraint_mask_memo_t* memo)
 {
   switch(ast_id(type))
   {
@@ -1918,7 +1929,12 @@ static bool apply_cap_keeps(ast_t* type, token_id tcap, token_id outer_eph,
       for(ast_t* child = ast_child(type); child != NULL;
         child = ast_sibling(child))
       {
-        if(!apply_cap_keeps(child, tcap, outer_eph, is_lower, memo))
+        // apply_cap takes such a member out of a union.
+        if((ast_id(type) == TK_UNIONTYPE) && !is_lower &&
+          !can_have_cap(child, tcap, eph_map_identity(), visited, memo))
+          return false;
+
+        if(!apply_cap_keeps(child, tcap, outer_eph, is_lower, visited, memo))
           return false;
       }
 
@@ -1942,7 +1958,8 @@ static bool apply_cap_keeps(ast_t* type, token_id tcap, token_id outer_eph,
       for(ast_t* child = ast_child(type); child != NULL;
         child = ast_sibling(child))
       {
-        if(!apply_cap_keeps(child, TK_CAP_ANY, outer_eph, false, memo))
+        if(!can_have_cap(child, tcap, eph_map_identity(), visited, memo) ||
+          !apply_cap_keeps(child, TK_CAP_ANY, outer_eph, false, visited, memo))
           return false;
       }
 
@@ -1959,7 +1976,7 @@ static bool apply_cap_keeps(ast_t* type, token_id tcap, token_id outer_eph,
 
       ast_t* unfolded = typealias_unfold_nested(type);
       bool keeps = (unfolded != NULL) &&
-        apply_cap_keeps(unfolded, tcap, outer_eph, is_lower, memo);
+        apply_cap_keeps(unfolded, tcap, outer_eph, is_lower, visited, memo);
       ast_free_unattached(unfolded);
       alias_memo_add(kept, type, (const void*)(uintptr_t)keeps);
       return keeps;
@@ -2007,8 +2024,9 @@ static bool apply_cap(ast_t** typep, token_id tcap, eph_map_t chain_map,
           } else {
             ast_free_unattached(orig);
           }
-        } else if(!apply_cap(&child, tcap, chain_map, outer_eph, false,
-          visited, memo, opt)) {
+        } else if(!can_have_cap(child, tcap, chain_map, visited, memo) ||
+          !apply_cap(&child, tcap, chain_map, outer_eph, false, visited, memo,
+            opt)) {
           ast_remove(child);
         }
 
@@ -2036,7 +2054,7 @@ static bool apply_cap(ast_t** typep, token_id tcap, eph_map_t chain_map,
       // exponentially larger than they are, so keep the alias if it can stay.
       if(memo->nested && eph_map_is_identity(chain_map) &&
         ((tcap == memo->nested_cap) || (tcap == TK_CAP_ANY)) &&
-        apply_cap_keeps(type, tcap, outer_eph, is_lower, memo))
+        apply_cap_keeps(type, tcap, outer_eph, is_lower, visited, memo))
         return true;
 
       ast_t* unfolded = typealias_unfold(type);
@@ -2065,8 +2083,9 @@ static bool apply_cap(ast_t** typep, token_id tcap, eph_map_t chain_map,
       for(ast_t* child = ast_child(type); child != NULL;
         child = ast_sibling(child))
       {
-        if(!apply_cap(&child, TK_CAP_ANY, chain_map, outer_eph, false, visited,
-          memo, opt))
+        if(!can_have_cap(child, tcap, chain_map, visited, memo) ||
+          !apply_cap(&child, TK_CAP_ANY, chain_map, outer_eph, false, visited,
+            memo, opt))
           return false;
       }
 
@@ -4391,10 +4410,10 @@ static values_t values_either(values_t l, values_t r)
 
 // The values in both `l` and `r`, with the `&` applied to each pair of union
 // members. Leaves out a pair that no value can have. Frees both.
-// distributed_isect_sub_x in type/subtype.c leaves pairs out too. It can't call
-// could_overlap, which calls the subtype check and can't run inside itself. A
-// pair that only one of them leaves out makes a value fit a type on one side of
-// the iftype and not on the other.
+// distributed_isect_sub_x in type/subtype.c, without `combine_caps`, leaves out
+// pairs too. That function can't call could_overlap, which calls the subtype
+// check and can't run inside itself. A pair that only one of them leaves out
+// makes a value fit a type on one side of the iftype and not on the other.
 static values_t values_both(values_t l, values_t r, pass_opt_t* opt)
 {
   if(l.kind == VALUES_TOO_MANY)
@@ -6075,6 +6094,28 @@ static capset_t permitted_capset_walk(ast_t* type,
       return acc;
     }
 
+    // A type argument can put a tuple in a constraint. As in
+    // cap_constraint_mask_walk, it has every capability that an element has.
+    case TK_TUPLETYPE:
+    {
+      capset_t set = CAPSET_NONE;
+
+      for(ast_t* child = ast_child(type); child != NULL;
+        child = ast_sibling(child))
+      {
+        capset_t child_set = permitted_capset_walk(child, memo, visited,
+          min_cycle_depth, declared_only);
+
+        // No type fits the element, so none fits the tuple.
+        if(child_set == CAPSET_NONE)
+          return CAPSET_NONE;
+
+        set |= child_set;
+      }
+
+      return set;
+    }
+
     case TK_NOMINAL:
     {
       if(!cap_series_empty(type) && cap_series_ends_in_view(type))
@@ -6185,6 +6226,316 @@ static capset_t permitted_capset_walk(ast_t* type,
     default:
       return CAPSET_ANY_STAR;
   }
+}
+
+// The capabilities, with their ephemerality, that a type argument for the
+// constraint `type` can have.
+static capset_t constraint_capset(ast_t* type, permitted_capset_memo_t* memo)
+{
+  // If no type argument fits one member of a union, permitted_capset_walk
+  // allows every capability for the union. This leaves the member out.
+  if(ast_id(type) == TK_UNIONTYPE)
+  {
+    capset_t set = CAPSET_NONE;
+
+    for(ast_t* child = ast_child(type); child != NULL;
+      child = ast_sibling(child))
+      set |= constraint_capset(child, memo);
+
+    return set;
+  }
+
+  if((ast_id(type) == TK_ISECTTYPE) &&
+    !ast_checkflag(type, AST_FLAG_MODIFIED_SUBJECT))
+  {
+    capset_t set = CAPSET_ANY_STAR;
+
+    for(ast_t* child = ast_child(type); child != NULL;
+      child = ast_sibling(child))
+      set &= constraint_capset(child, memo);
+
+    return set;
+  }
+
+  capset_t set = permitted_capset_walk(type, memo, NULL, NULL, false);
+
+  // That is for the type parameter's constraint. The reference can have fewer
+  // capabilities, such as in the bound of another type parameter that an iftype
+  // narrows.
+  if((ast_id(type) == TK_TYPEPARAMREF) && cap_series_empty(type) &&
+    (type_start_cap(type) != TK_NONE))
+    set &= capset_of(type_start_cap(type), type_eph(type));
+
+  return set;
+}
+
+// The most types that limit_constraint_caps visits.
+#define LIMIT_CAPS_MAX 1024
+
+typedef enum
+{
+  LIMIT_CAPS_KEPT,
+
+  // No type argument fits.
+  LIMIT_CAPS_NOTHING,
+
+  // Each type argument that fits the rest of the constraint fits this too.
+  LIMIT_CAPS_REDUNDANT
+} limit_caps_result_t;
+
+typedef struct
+{
+  permitted_capset_memo_t memo;
+
+  // Copies of the aliases that a type argument has to fit where the walk is.
+  // Aliases that use each other more than once stand for a very large type, but
+  // an intersection only needs each of them once.
+  astlist_t* seen;
+
+  // How many types were visited.
+  size_t work;
+
+  // Whether a capability changed, or a type was taken out.
+  bool changed;
+} limit_caps_t;
+
+// limit_constraint_caps for a type parameter or a type with a definition, whose
+// own capabilities are `own`.
+static void limit_member_caps(ast_t* type, capset_t own, capset_t set,
+  limit_caps_t* state)
+{
+  capset_t left = (capset_t)(own & set);
+  token_id cap;
+  token_id eph;
+
+  if(!capset_name(left, &cap, &eph))
+  {
+    cap = capset_cover(left);
+    eph = TK_NONE;
+  }
+
+  capset_t limited = capset_of(cap, eph);
+
+  if((limited == own) || ((limited & ~own) != 0) ||
+    cap_series_ends_in_view(type))
+    return;
+
+  if(ast_id(type) == TK_NOMINAL)
+  {
+    type_clear_changes(type);
+    type_set_eph(type, TK_NONE);
+    type_set_start_cap(type, cap);
+    type_set_eph(type, eph);
+    state->changed = true;
+    return;
+  }
+
+  // Recorded changes, such as a `!`, apply to each capability of the set.
+  // Different start capabilities can give the same result, so `left` doesn't
+  // determine the start: if `A!` is a tag, `A` can be an iso.
+  if(!cap_series_empty(type) || (eph != TK_NONE) || (type_eph(type) != TK_NONE))
+    return;
+
+  type_set_start_cap(type, cap);
+  state->changed = true;
+}
+
+static bool seen_alias(limit_caps_t* state, ast_t* alias)
+{
+  for(astlist_t* l = state->seen; l != NULL; l = astlist_next(l))
+  {
+    if(type_same_tree((ast_t*)astlist_data(l), alias))
+      return true;
+  }
+
+  return false;
+}
+
+// Forgets the aliases that were added after `seen`.
+static void forget_aliases(limit_caps_t* state, astlist_t* seen)
+{
+  while(state->seen != seen)
+  {
+    ast_t* alias;
+    state->seen = astlist_pop(state->seen, &alias);
+    ast_free_unattached(alias);
+  }
+}
+
+// Limits each member of a constraint to the capabilities in `set`, and takes
+// out the members of a union that have none of them. A member can keep more
+// than `set` allows, but never gets more than it had. Changes `*typep`, which
+// must be the caller's own copy. The result means nothing if `state->work` is
+// over LIMIT_CAPS_MAX afterwards.
+static limit_caps_result_t limit_constraint_caps(ast_t** typep, capset_t set,
+  limit_caps_t* state)
+{
+  if(++state->work > LIMIT_CAPS_MAX)
+    return LIMIT_CAPS_KEPT;
+
+  ast_t* type = *typep;
+
+  if((ast_id(type) == TK_TYPEALIASREF) && seen_alias(state, type))
+    return LIMIT_CAPS_REDUNDANT;
+
+  if((ast_id(type) == TK_ISECTTYPE) &&
+    ast_checkflag(type, AST_FLAG_MODIFIED_SUBJECT))
+    return LIMIT_CAPS_KEPT;
+
+  capset_t own = constraint_capset(type, &state->memo);
+
+  if((own & set) == CAPSET_NONE)
+    return LIMIT_CAPS_NOTHING;
+
+  switch(ast_id(type))
+  {
+    case TK_ISECTTYPE:
+    {
+      // Each member of an intersection limits the other ones.
+      set &= own;
+      ast_t* child = ast_child(type);
+
+      while(child != NULL)
+      {
+        ast_t* next = ast_sibling(child);
+
+        switch(limit_constraint_caps(&child, set, state))
+        {
+          case LIMIT_CAPS_KEPT: break;
+          case LIMIT_CAPS_NOTHING: return LIMIT_CAPS_NOTHING;
+          case LIMIT_CAPS_REDUNDANT: ast_remove(child); break;
+        }
+
+        child = next;
+      }
+
+      return (ast_child(type) != NULL) ? LIMIT_CAPS_KEPT :
+        LIMIT_CAPS_REDUNDANT;
+    }
+
+    case TK_UNIONTYPE:
+    {
+      astlist_t* seen = state->seen;
+      ast_t* child = ast_child(type);
+
+      while(child != NULL)
+      {
+        ast_t* next = ast_sibling(child);
+        limit_caps_result_t result = limit_constraint_caps(&child, set, state);
+        forget_aliases(state, seen);
+
+        if(result == LIMIT_CAPS_REDUNDANT)
+          return LIMIT_CAPS_REDUNDANT;
+
+        if(result == LIMIT_CAPS_NOTHING)
+        {
+          ast_remove(child);
+          state->changed = true;
+        }
+
+        child = next;
+      }
+
+      return (ast_child(type) != NULL) ? LIMIT_CAPS_KEPT : LIMIT_CAPS_NOTHING;
+    }
+
+    case TK_TYPEALIASREF:
+    {
+      ast_t* unfolded = typealias_unfold_nested(type);
+
+      if(unfolded == NULL)
+        return LIMIT_CAPS_KEPT;
+
+      state->seen = astlist_push(state->seen, ast_dup(type));
+
+      // Keep the alias if nothing in it changes.
+      bool changed = state->changed;
+      state->changed = false;
+      limit_caps_result_t result = limit_constraint_caps(&unfolded, set, state);
+
+      if((result == LIMIT_CAPS_KEPT) && state->changed)
+        ast_replace(typep, unfolded);
+      else
+        ast_free_unattached(unfolded);
+
+      state->changed |= changed;
+      return result;
+    }
+
+    case TK_NOMINAL:
+    case TK_TYPEPARAMREF:
+      limit_member_caps(type, own, set, state);
+      return LIMIT_CAPS_KEPT;
+
+    case TK_TUPLETYPE:
+    {
+      // A tuple only fits the other members if each element does. The aliases
+      // that were seen are for the tuple and not for an element.
+      astlist_t* seen = state->seen;
+      limit_caps_result_t result = LIMIT_CAPS_KEPT;
+      ast_t* child = ast_child(type);
+
+      while((child != NULL) && (result != LIMIT_CAPS_NOTHING))
+      {
+        // An element that is the same as the one before it, also after that one
+        // was limited, has nothing to limit. Aliases can stand for a tuple with
+        // very many equal elements.
+        ast_t* next = ast_sibling(child);
+        ast_t* before = ast_previous(child);
+
+        if((before == NULL) || !type_same_tree(before, child))
+        {
+          state->seen = NULL;
+          result = limit_constraint_caps(&child, set, state);
+          forget_aliases(state, NULL);
+        }
+
+        child = next;
+      }
+
+      state->seen = seen;
+      return (result == LIMIT_CAPS_NOTHING) ? LIMIT_CAPS_NOTHING :
+        LIMIT_CAPS_KEPT;
+    }
+
+    default:
+      return LIMIT_CAPS_KEPT;
+  }
+}
+
+combine_caps_t typeparam_combine_constraint_caps(ast_t* constraint,
+  ast_t** combined)
+{
+  pony_assert(ast_id(constraint) == TK_ISECTTYPE);
+  *combined = NULL;
+
+  unfold_scope_begin();
+  limit_caps_t state;
+  permitted_capset_memo_init(&state.memo);
+  state.seen = NULL;
+  state.work = 0;
+  state.changed = false;
+  ast_t* limited = ast_dup(constraint);
+  limit_caps_result_t result = limit_constraint_caps(&limited, CAPSET_ANY_STAR,
+    &state);
+  forget_aliases(&state, NULL);
+  permitted_capset_memo_destroy(&state.memo);
+  unfold_scope_end();
+
+  if((state.work <= LIMIT_CAPS_MAX) && (result == LIMIT_CAPS_KEPT) &&
+    state.changed)
+  {
+    *combined = limited;
+    return COMBINE_CAPS_CHANGED;
+  }
+
+  ast_free_unattached(limited);
+
+  if(state.work > LIMIT_CAPS_MAX)
+    return COMBINE_CAPS_TOO_LARGE;
+
+  return (result == LIMIT_CAPS_NOTHING) ? COMBINE_CAPS_IMPOSSIBLE :
+    COMBINE_CAPS_SAME;
 }
 
 static capset_t typeparam_permitted_capset_ex(ast_t* typeparam,
