@@ -1437,14 +1437,17 @@ ast_t* fold_as_value(ast_t* type, pass_opt_t* opt)
   return type;
 }
 
-bool is_bool_value(ast_t* type)
+static bool is_bool_value_seen(ast_t* type, astlist_t* seen)
 {
+  if(type == NULL)
+    return false;
+
   switch(ast_id(type))
   {
     case TK_TYPEALIASREF:
     {
       ast_t* unfolded = typealias_unfold(type);
-      bool result = (unfolded != NULL) && is_bool_value(unfolded);
+      bool result = (unfolded != NULL) && is_bool_value_seen(unfolded, seen);
       ast_free_unattached(unfolded);
       return result;
     }
@@ -1452,18 +1455,51 @@ bool is_bool_value(ast_t* type)
     case TK_UNIONTYPE:
       for(ast_t* c = ast_child(type); c != NULL; c = ast_sibling(c))
       {
-        if(!is_bool_value(c))
+        if(!is_bool_value_seen(c, seen))
           return false;
       }
 
       return true;
 
+    case TK_ISECTTYPE:
+      for(ast_t* c = ast_child(type); c != NULL; c = ast_sibling(c))
+      {
+        if(is_bool_value_seen(c, seen))
+          return true;
+      }
+
+      return false;
+
     case TK_ARROW:
-      return is_bool_value(ast_childidx(type, 1));
+      return is_bool_value_seen(ast_childidx(type, 1), seen);
+
+    case TK_TYPEPARAMREF:
+    {
+      ast_t* root = typeparam_root((ast_t*)ast_data(type));
+
+      if(astlist_find(seen, root) != NULL)
+        return false;
+
+      ast_t* constraint = typeparam_constraint(type);
+
+      if(constraint == NULL)
+        return false;
+
+      seen = astlist_push(seen, root);
+      bool result = is_bool_value_seen(constraint, seen);
+      ast_t* popped;
+      astlist_pop(seen, &popped);
+      return result;
+    }
 
     default:
       return is_bool(type);
   }
+}
+
+bool is_bool_value(ast_t* type)
+{
+  return is_bool_value_seen(type, NULL);
 }
 
 bool folds_as_value(ast_t* type, pass_opt_t* opt)

@@ -13356,3 +13356,161 @@ TEST_F(BadPonyTest, BoolFieldAsAConditionInABoxMethod)
     TEST_ERRORS_1(src.c_str(), "condition must be a Bool");
   }
 }
+
+TEST_F(BadPonyTest, BoolTypeParamAsACondition)
+{
+  const char* const bodies[] =
+  {
+    "if b then 1 else 2 end",
+    "if (if c then b else true end) then 1 else 2 end",
+    "while b do 1 else 2 end",
+    "repeat 1 until b end",
+    "match U8(1) | 1 if b => 1 else 2 end",
+    "match U8(1) | Eq[A](b) => 1 else 2 end"
+  };
+
+  const char* const decls =
+    "interface val I\n"
+    "  fun eq(that: Bool): Bool\n"
+    "interface val J\n"
+    "class Eq[A: Bool val]\n"
+    "  let _r: A\n"
+    "  new create(r: A) => _r = r\n"
+    "  fun eq(x: U8): A => _r\n";
+
+  // fun g defaults to box, so _b is read through this->.
+  struct { const char* constraint; const char* arg; } cases[] =
+  {
+    {"Bool val", "Bool"},
+    {"Bool box", "Bool box"},
+    {"(Bool val & I val)", "Bool"},
+    {"(I val & Bool val)", "Bool"}
+  };
+
+  for(const auto& c : cases)
+  {
+    for(const char* body : bodies)
+    {
+      // Eq[A] requires A: Bool val.
+      if((strcmp(c.constraint, "Bool box") == 0) &&
+        (strstr(body, "Eq[A]") != NULL))
+        continue;
+
+      std::string src = std::string(decls) +
+        "class K[A: " + c.constraint + "]\n"
+        "  let _b: A\n"
+        "  new create(b: A) => _b = b\n"
+        "  fun f(b: A, c: Bool): U8 =>\n"
+        "    " + body + "\n"
+        "  fun g(): U8 =>\n"
+        "    if _b then 1 else 2 end\n"
+        "actor Main\n"
+        "  new create(env: Env) =>\n"
+        "    K[" + c.arg + "](true).f(true, true)\n"
+        "    K[" + c.arg + "](true).g()\n";
+      SCOPED_TRACE(src);
+      TearDown();
+      SetUp();
+      DO(test_compile(src.c_str(), "ir"));
+    }
+  }
+
+  const char* const extra_ok[] =
+  {
+    "primitive P\n"
+    "  fun f[B: Bool val, A: B](x: A): U8 =>\n"
+    "    if x then 1 else 2 end\n"
+    "actor Main\n"
+    "  new create(env: Env) => P.f[Bool, Bool](true)\n",
+
+    "primitive P\n"
+    "  fun f[B: Bool val, A: B box](x: A): U8 =>\n"
+    "    if x then 1 else 2 end\n"
+    "actor Main\n"
+    "  new create(env: Env) => P.f[Bool, Bool box](true)\n",
+
+    "interface val I\n"
+    "  fun eq(that: Bool): Bool\n"
+    "primitive P\n"
+    "  fun f[B: Bool val, A: (B & I val)](x: A): U8 =>\n"
+    "    if x then 1 else 2 end\n"
+    "actor Main\n"
+    "  new create(env: Env) => P.f[Bool, Bool](true)\n",
+
+    "primitive P\n"
+    "  fun f[A](x: A): U8 =>\n"
+    "    iftype A <: Bool then\n"
+    "      if x then 1 else 2 end\n"
+    "    else\n"
+    "      3\n"
+    "    end\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    P.f[Bool](true)\n"
+    "    P.f[U8](1)\n",
+
+    "primitive P\n"
+    "  fun f[A: (Bool | U8)](x: A): U8 =>\n"
+    "    iftype A <: Bool then\n"
+    "      if x then 1 else 2 end\n"
+    "    else\n"
+    "      3\n"
+    "    end\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    P.f[Bool](true)\n"
+    "    P.f[U8](1)\n"
+  };
+
+  for(const char* src : extra_ok)
+  {
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    DO(test_compile(src, "ir"));
+  }
+
+  const char* const bad[] =
+  {
+    "primitive P\n"
+    "  fun f[A](x: A): U8 => if x then 1 else 2 end\n",
+
+    "primitive P\n"
+    "  fun f[A: (Bool | None)](x: A): U8 => if x then 1 else 2 end\n",
+
+    "primitive P\n"
+    "  fun f[A: Any](x: A): U8 => if x then 1 else 2 end\n",
+
+    "interface val I\n"
+    "interface val J\n"
+    "primitive P\n"
+    "  fun f[A: (I val & J val)](x: A): U8 => if x then 1 else 2 end\n",
+
+    "primitive P\n"
+    "  fun f[A: B, B: A](x: A): U8 => if x then 1 else 2 end\n",
+
+    "primitive P\n"
+    "  fun f[A, B](x: A): U8 =>\n"
+    "    iftype A <: B then\n"
+    "      iftype B <: A then\n"
+    "        if x then 1 else 2 end\n"
+    "      else 3 end\n"
+    "    else 3 end\n",
+
+    "primitive P\n"
+    "  fun f[A](x: A): U8 =>\n"
+    "    iftype A <: (Bool | U8) then\n"
+    "      if x then 1 else 2 end\n"
+    "    else\n"
+    "      3\n"
+    "    end\n"
+  };
+
+  for(const char* src : bad)
+  {
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_ERRORS_1(src, "condition must be a Bool");
+  }
+}

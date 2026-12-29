@@ -1778,26 +1778,40 @@ TEST_F(IsectCallTest, PatternWhoseEqReturnsBoolInOneMember)
   // Any object of an intersection follows EqBool's `eq`, so it returns a Bool.
   std::string prelude = "interface val EqBool\n  fun eq(x: U8): Bool\n"
     "interface val EqBoth\n  fun eq(x: U8): (Bool | Bool box)\n"
+    "interface val EqBox\n  fun eq(x: U8): this->Bool box\n"
+    "interface val EqA[A: Bool val]\n  fun eq(x: U8): A\n"
+    "interface val EqUnion[A: Bool val]\n  fun eq(x: U8): (A | Bool)\n"
     "interface val EqT[T: Any val]\n  fun eq(x: U8): T\n"
     "interface val EqString\n  fun eq(x: U8): String\n"
     "interface val EqBig\n  fun eq(x: U16): Bool\n"
     "interface val EqBigT[T: Any val]\n  fun eq(x: U16): T\n"
     "primitive Good\n  fun eq(x: U8): Bool => x == 1\n"
     "actor Main\n"
-    "  new create(env: Env) => g[Bool](Good)\n"
-    "  fun g[T: Any val](x: ";
+    "  new create(env: Env) => g[Bool, Bool](Good)\n"
+    "  fun g[T: Any val, A: Bool val](x: ";
   const char* match = "): Bool =>\n"
     "    match U8(1) | x => true else false end\n";
 
   std::vector<std::string> ok = in_each_order({"EqBool", "EqT[T]"}, " & ");
 
-  // A value of `(Bool | Bool box)` is a Bool too.
-  for(const std::string& type : in_each_order({"EqBoth", "EqT[T]"}, " & "))
-    ok.push_back(type);
+  // A value of `(Bool | Bool box)`, `this->Bool box`, `A: Bool val`, or
+  // `(A | Bool)` is a Bool too.
+  for(const char* eq_if : {"EqBoth", "EqBox", "EqA[A]", "EqUnion[A]"})
+  {
+    for(const std::string& type : in_each_order({eq_if, "EqT[T]"}, " & "))
+      ok.push_back(type);
+  }
 
   for(const std::string& type : in_each_order({"Good", "(EqBool & EqT[T])"},
     " | "))
     ok.push_back(type);
+
+  for(const char* eq_if : {"EqBoth", "EqBox", "EqA[A]", "EqUnion[A]"})
+  {
+    for(const std::string& type : in_each_order({"Good",
+      std::string("(") + eq_if + " & EqString)"}, " | "))
+      ok.push_back(type);
+  }
 
   for(const std::string& type : ok)
   {
@@ -1812,14 +1826,17 @@ TEST_F(IsectCallTest, PatternWhoseEqReturnsBoolInOneMember)
   std::vector<std::string> no_object = in_each_order({"EqBool", "EqString"},
     " & ");
 
-  for(const std::string& type : in_each_order({"EqBoth", "EqString"}, " & "))
-    no_object.push_back(type);
+  for(const char* eq_if : {"EqBoth", "EqBox", "EqA[A]", "EqUnion[A]"})
+  {
+    for(const std::string& type : in_each_order({eq_if, "EqString"}, " & "))
+      no_object.push_back(type);
+  }
 
   for(const std::string& type : no_object)
   {
     std::string src = prelude + "Good, y: (" + type + ")): Bool =>\n"
       "    match U8(1) | y => true else false end\n";
-    src.replace(src.find("g[Bool](Good)"), 13, "None");
+    src.replace(src.find("g[Bool, Bool](Good)"), 19, "None");
     SCOPED_TRACE(src);
     TearDown();
     SetUp();
@@ -1833,6 +1850,8 @@ TEST_F(IsectCallTest, PatternWhoseEqReturnsBoolInOneMember)
     {{"Good", "(EqString & EqT[T])"}, " | ",
       "return types that can't be combined"},
     {{"EqBool", "EqT[T]"}, " | ", "eq must return Bool when pattern matching"},
+    {{"EqA[A]", "EqString"}, " | ",
+      "eq must return Bool when pattern matching"},
     // The results are fine here, so the error is about the parameters.
     {{"EqBool", "(EqBig & EqBigT[T])"}, " | ",
       "take types that can't be combined"}
@@ -1843,7 +1862,7 @@ TEST_F(IsectCallTest, PatternWhoseEqReturnsBoolInOneMember)
     for(const std::string& type : in_each_order(b.members, b.op))
     {
       std::string src = prelude + type + match;
-      src.replace(src.find("g[Bool](Good)"), 13, "None");
+      src.replace(src.find("g[Bool, Bool](Good)"), 19, "None");
       SCOPED_TRACE(src);
       TearDown();
       SetUp();
