@@ -3837,7 +3837,8 @@ static bool views_through_ref(ast_t* l_type, pass_opt_t* opt)
   if((ast_id(right) == TK_TYPEPARAMREF) && !declared_single_ref(right, opt))
     return false;
 
-  if(ephemeral_arrow_downgrade(l_type, opt) == VIEWPOINT_DOWNGRADE_NEVER)
+  if(viewpoint_ephemeral_arrow_downgrade(l_type, opt) ==
+    VIEWPOINT_DOWNGRADE_NEVER)
     return true;
 
   ast_t* left = ast_child(l_type);
