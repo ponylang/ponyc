@@ -47,6 +47,10 @@ class \nodoc\ iso _DefaultValueSourceTest is UnitTest
           "with x = f(), y = g() do x end")
         ("a: U8 = if \\likely, foo\\ b then 1 else 2 end, c: U8)",
           "if \\likely, foo\\ b then 1 else 2 end")
+        ("a: U8 = if \\likely /* \\ */\\ b then 1 else 2 end)",
+          "if \\likely /* \\ */\\ b then 1 else 2 end")
+        ("a: U8 = if \\hint'('\\\\')\\ b then 1 else 2 end)",
+          "if \\hint'('\\\\')\\ b then 1 else 2 end")
         ("a: U8 = while b do 1 else 2 end, c: U8)",
           "while b do 1 else 2 end")
         ("a: U8 = B' + x_' + n1', b: U8)", "B' + x_' + n1'")

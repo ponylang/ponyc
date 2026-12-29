@@ -83,6 +83,9 @@ primitive WorkspaceMethods
   fun inlay_hint(): WorkspaceInlayHintMethods =>
     WorkspaceInlayHintMethods
 
+  fun semantic_tokens_refresh(): String val =>
+    "workspace/semanticTokens/refresh"
+
   fun symbol(): String val =>
     "workspace/symbol"
 
@@ -117,6 +120,9 @@ primitive TextDocumentMethods
 
   fun declaration(): String val =>
     "textDocument/declaration"
+
+  fun semantic_tokens_full(): String val =>
+    "textDocument/semanticTokens/full"
 
   fun definition(): String val =>
     "textDocument/definition"

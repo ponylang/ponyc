@@ -47,6 +47,9 @@ actor \nodoc\ Main is TestList
     _TypeDefinitionIntegrationTests.make().tests(test)
     _DocumentHighlightIntegrationTests.make().tests(test)
     _DocumentSymbolIntegrationTests.make().tests(test)
+    test(_SemanticTokensTest)
+    test(_SemanticLegendTest)
+    test(_EmptyTokensTest)
     _InlayHintIntegrationTests.make().tests(test)
     _ReferencesIntegrationTests.make().tests(test)
     _RenameIntegrationTests.make().tests(test)
@@ -80,6 +83,24 @@ class \nodoc\ iso _InitializeTest is UnitTest
         end,
         {(h: TestHelper, harness: TestHarness ref): Bool =>
           let res = h.assert_eq[USize](1, harness.sent.size())
+          try
+            let response = harness.sent(0)? as ResponseMessage
+            let caps = JSONNav(response.result)("capabilities")
+            let tokens = caps("semanticTokensProvider")
+            h.assert_true(tokens("full").as_bool()?)
+            let types = tokens("legend")("tokenTypes").as_array()?
+            let expected =
+              [ "modifier"; "type"; "typeParameter"; "method"; "property"
+                "parameter"; "variable" ]
+            h.assert_eq[USize](expected.size(), types.size())
+            for (i, kind) in expected.pairs() do
+              h.assert_eq[String](kind, types(i)? as String)
+            end
+            h.assert_eq[USize](
+              0, tokens("legend")("tokenModifiers").as_array()?.size())
+          else
+            h.fail("Missing semantic token provider or legend")
+          end
           h.complete(true)
           res}
         where

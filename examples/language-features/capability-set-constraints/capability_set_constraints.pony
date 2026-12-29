@@ -13,6 +13,10 @@ Type parameters whose constraints have a capability set without a type, and an
 * `Broadcast` sends a value to two mailboxes. The condition
   `iftype A <: #share` is true when `A` is a `val` or a `tag`, whatever its type
   is. Only one actor can have an `iso`, so that goes to the first mailbox.
+
+Open this file with `pony-lsp` in an editor that supports the semantic token
+types `modifier` and `method`. In `new iso create`, `pony-lsp` reports `iso` as
+a modifier and `create` as a method. The editor theme determines their colors.
 """
 class \nosupertype\ Secret
   """

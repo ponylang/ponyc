@@ -16,6 +16,7 @@ primitive \nodoc\ _AwaitingCompilationTests is TestList
     None
 
   fun tag tests(test: PonyTest) =>
+    test(_ExpectedPackages)
     let text = _AwaitingSource()
     let bad = _AwaitingSource("fun bad() => missing")
     let added = _AwaitingSource("fun added(): U8 => 1")
@@ -183,6 +184,81 @@ primitive \nodoc\ _AwaitingCompilationTests is TestList
         _step({(c) => c.save("a/main.pony", added) }, [])
         _step({(c) => c.open("a/main%2Epony") }, [])
         _step({(c) => c.finish() }, ["compile a"])
+      ])
+
+    _test(
+      test,
+      "tokens/refresh_batch",
+      [ _step({(c) => c.open("a/main.pony") }, ["compile a"])
+        _step({(c) => c.open("c/main.pony") }, [])
+        _step({(c) => c.open("b/main.pony") }, [])
+        _step({(c) => c.tokens("b/main.pony") }, [])
+        _step({(c) => c.tokens("c/main.pony") }, [])
+        _step({(c) => c.symbols("c/main.pony") }, [])
+        _step({(c) => c.finish() }, ["compile c"])
+        _step(
+          {(c) => c.finish() },
+          ["compile b"; "tokens 2 [1,6,6,0,0]"; "symbols c: Main.create"])
+        _step(
+          {(c) => c.finish() },
+          ["refresh"; "tokens 1 [2,6,6,0,0]"])
+      ] where refresh = true)
+    _test(
+      test,
+      "tokens/dropped_last",
+      [ _step({(c) => c.open("a/main.pony") }, ["compile a"])
+        _step({(c) => c.save("c/main.pony", text) }, [])
+        _step({(c) => c.finish() }, ["compile c"])
+        _step({(c) => c.set_folders(["a"]) }, [])
+        _step({(c) => c.finish() }, ["refresh"])
+      ] where refresh = true)
+    _test(
+      test,
+      "tokens/deleted_file",
+      [ _step({(c) => c.open("a/main.pony") }, ["compile a"])
+        _step({(c) => c.finish() }, [])
+        _step({(c) => c.delete("a/main.pony") }, [])
+        _step(
+          {(c) => c.save("a/extra.pony", "primitive Extra\n") },
+          ["compile a"])
+        _step({(c) => c.finish() }, [])
+        _step({(c) => c.tokens("a/main.pony") }, ["tokens 1 null"])
+        _step({(c) => c.symbols("a/main.pony") }, ["symbols a:"])
+        _step({(c) => c.save("a/main.pony", text) }, ["compile a"])
+        _step({(c) => c.finish() }, [])
+        _step({(c) => c.tokens("a/main.pony") }, ["tokens 3 [1,6,6,0,0]"])
+        _step({(c) => c.symbols("a/main.pony") }, ["symbols a: Main.create"])
+      ])
+    _test(
+      test,
+      "tokens/two_files",
+      [ _step({(c) => c.write("a/extra.pony", "primitive Extra\n") }, [])
+        _step({(c) => c.open("a/main.pony") }, ["compile a"])
+        _step({(c) => c.open("a/extra.pony") }, [])
+        _step({(c) => c.tokens("a/main.pony") }, [])
+        _step({(c) => c.tokens("a/extra.pony") }, [])
+        _step(
+          {(c) => c.finish() },
+          ["tokens 1 [1,6,6,0,0]"; "tokens 2 []"])
+      ])
+    let mixed =
+      "actor Main\r  new create(env: Env) => None\r\n  fun more() => None\n"
+    _test(
+      test,
+      "tokens/open_save_failure",
+      [ _step({(c) => c.open("a/main.pony") }, ["compile a"])
+        _step({(c) => c.tokens("a/main.pony") }, [])
+        _step({(c) => c.tokens("a/main.pony") }, [])
+        _step(
+          {(c) => c.finish() },
+          ["tokens 1 [1,6,6,0,0]"; "tokens 2 [1,6,6,0,0]"])
+        _step({(c) => c.save("a/main.pony", mixed) }, ["compile a"])
+        _step({(c) => c.tokens("a/main.pony") }, [])
+        _step({(c) => c.finish() }, ["tokens 3 [1,6,6,0,0,1,6,4,0,0]"])
+        _step({(c) => c.save("a/main.pony", bad) }, ["compile a"])
+        _step({(c) => c.tokens("a/main.pony") }, [])
+        _step({(c) => c.finish() }, ["errors a/main.pony"; "tokens 4 null"])
+        _step({(c) => c.tokens("a/main.pony") }, ["tokens 5 null"])
       ])
 
     _test(
@@ -818,12 +894,15 @@ primitive \nodoc\ _AwaitingCompilationTests is TestList
     _test(
       test,
       "errors/deleted_program",
-      [ _step({(c) => c.write("c/main.pony", bad) }, [])
-        _step({(c) => c.open("c/main.pony") }, ["compile c"])
+      [ _step({(c) => c.open("c/main.pony") }, ["compile c"])
+        _step({(c) => c.finish() }, [])
+        _step({(c) => c.save("c/main.pony", bad) }, ["compile c"])
         _step({(c) => c.finish() }, ["errors c/main.pony"])
+        _step({(c) => c.tokens("c/main.pony") }, ["tokens 1 null"])
         _step({(c) => c.delete("c") }, [])
         _step({(c) => c.save("a/main.pony", text) }, ["compile a"])
         _step({(c) => c.finish() }, ["no errors c/main.pony"])
+        _step({(c) => c.tokens("c/main.pony") }, ["tokens 2 null"])
       ])
     _test(
       test,
@@ -838,9 +917,10 @@ primitive \nodoc\ _AwaitingCompilationTests is TestList
   fun tag _test(
     test: PonyTest,
     name: String,
-    steps: Array[_AwaitingStep] val)
+    steps: Array[_AwaitingStep] val,
+    refresh: Bool = false)
   =>
-    test(WsTest(_AwaitingCompilationTest(name, steps)))
+    test(WsTest(_AwaitingCompilationTest(name, steps, refresh)))
 
   fun tag _step(
     action: {(_AwaitingClient ref)} val,
@@ -870,8 +950,14 @@ class \nodoc\ iso _AwaitingCompilationTest is WsUnitTest
   """
   let _name: String
   let _steps: Array[_AwaitingStep] val
+  let _refresh: Bool
 
-  new iso create(name': String, steps: Array[_AwaitingStep] val) =>
+  new iso create(
+    name': String,
+    steps: Array[_AwaitingStep] val,
+    refresh: Bool)
+  =>
+    _refresh = refresh
     _name = name'
     _steps = steps
 
@@ -889,7 +975,7 @@ class \nodoc\ iso _AwaitingCompilationTest is WsUnitTest
     h.long_test(60_000_000_000)
     let root = dir.canonical()?
     let folders = ws.WorkspaceFolders(FileAuth(h.env.root), [root.path])
-    _AwaitingClient(h, root, folders, _steps)
+    _AwaitingClient(h, root, folders, _steps, _refresh)
 
 actor \nodoc\ _AwaitingClient is (Channel & RequestSender & LspCompiler)
   """
@@ -914,17 +1000,30 @@ actor \nodoc\ _AwaitingClient is (Channel & RequestSender & LspCompiler)
     h: TestHelper,
     root: FilePath,
     folders: ws.WorkspaceFolders,
-    steps: Array[_AwaitingStep] val)
+    steps: Array[_AwaitingStep] val,
+    refresh: Bool = false)
   =>
     _h = h
     _root = root
     _steps = steps
+    let tokens' = JSONObject
+      .update("requests", JSONObject.update("full", true))
+      .update("formats", JSONArray.push("relative"))
+      .update("tokenTypes", JSONArray.push("method"))
+      .update("tokenModifiers", JSONArray)
     let client =
       JSONObject.update(
         "capabilities",
-        JSONObject.update(
-          "textDocument",
-          JSONObject.update("publishDiagnostics", JSONObject)))
+        JSONObject
+          .update(
+            "workspace",
+            JSONObject.update(
+              "semanticTokens", JSONObject.update("refreshSupport", refresh)))
+          .update(
+            "textDocument",
+            JSONObject
+              .update("publishDiagnostics", JSONObject)
+              .update("semanticTokens", tokens')))
     _manager =
       ws.WorkspaceManager(
         FileAuth(h.env.root), this, this, Client.from(client), this)
@@ -995,6 +1094,13 @@ actor \nodoc\ _AwaitingClient is (Channel & RequestSender & LspCompiler)
   fun ref close(file: String) =>
     _manager.did_close(
       _uri(file), Notification(Methods.text_document().did_close(), None))
+
+  fun ref tokens(file: String) =>
+    let id = _requests.size().i64() + 1
+    _requests(id) = "tokens"
+    _manager.semantic_tokens(
+      _uri(file),
+      RequestMessage(id, Methods.text_document().semantic_tokens_full()))
 
   fun ref symbols(file: String) =>
     let id = _requests.size().i64() + 1
@@ -1069,6 +1175,20 @@ actor \nodoc\ _AwaitingClient is (Channel & RequestSender & LspCompiler)
         _seen.clear()
         _step = _step + 1
         _start_step()
+      | let id: I64 if _requests.get_or_else(id, "") == "tokens" =>
+        let label: String = "tokens " + id.string() + " "
+        _requests(id) = "answered"
+        _h.assert_true(response.err is None)
+        match response.result
+        | None => _seen.push(label + "null")
+        else
+          try
+            let data = JSONNav(response.result)("data").as_array()?
+            _seen.push(label + data.print())
+          else
+            _h.fail("missing token data")
+          end
+        end
       | let id: I64 =>
         _seen.push(
           "symbols " + _requests.get_or_else(id, "?") + ":" +
@@ -1150,4 +1270,38 @@ actor \nodoc\ _AwaitingClient is (Channel & RequestSender & LspCompiler)
     params: (JSONObject | JSONArray | None),
     notify: (ResponseNotify | None) = None)
   =>
-    None
+    if method == "workspace/semanticTokens/refresh" then
+      _seen.push("refresh")
+    end
+
+class \nodoc\ iso _ExpectedPackages is UnitTest
+  fun name(): String => "compile_queue/expected"
+
+  fun apply(h: TestHelper) =>
+    let queue: ws.CompileQueue = ws.CompileQueue
+    queue.opened(Path.join("first", "main.pony"))
+    queue.opened(Path.join("second", "main.pony"))
+    queue.start_next(FileAuth(h.env.root))
+    queue.outdated("changed")
+    queue.saved(Path.join("removed", "main.pony"), None)
+    queue.remove("removed", ["failed"].values())
+
+    let pending = ["first"; "second"; "changed"; "failed"]
+    let batch = queue.expected()
+    h.assert_eq[USize](pending.size(), batch.size())
+    for dir in pending.values() do
+      h.assert_true(queue.is_expected(dir), dir)
+      h.assert_true(queue.is_expected(dir, batch), dir)
+    end
+    h.assert_false(queue.is_expected("removed"))
+    h.assert_false(queue.is_expected("removed", batch))
+
+    queue.finished()
+    queue.failed("first", Array[String].values())
+    for dir in pending.values() do
+      queue.remove(dir, Array[String].values())
+    end
+    h.assert_eq[USize](0, queue.expected().size())
+    for dir in pending.values() do
+      h.assert_false(queue.is_expected(dir), dir)
+    end

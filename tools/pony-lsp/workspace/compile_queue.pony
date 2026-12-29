@@ -269,10 +269,31 @@ class ref CompileQueue
       false
     end
 
-  fun is_expected(dir: String): Bool =>
+  fun expected(): Set[String] =>
+    """
+    Return the packages that are compiling or waiting for compilation.
+    Use one snapshot for a batch of requests.
+    """
+    let dirs = Set[String]
+    match _compiling
+    | let dir: String => dirs.set(dir)
+    end
+    for (path, _) in _awaiting.values() do dirs.set(Path.dir(path)) end
+    for (dir, _) in _outdated.values() do dirs.set(dir) end
+    for dir in _rechecks.values() do dirs.set(dir) end
+    dirs
+
+  fun is_expected(
+    dir: String,
+    snapshot: (Set[String] box | None) = None)
+    : Bool
+  =>
     """
     Return whether the package in `dir` is being compiled or will be.
     """
+    match snapshot
+    | let dirs: Set[String] box => return dirs.contains(dir)
+    end
     is_compiling(dir) or _is_awaiting(dir) or
       _outdated.contains((dir, true), {(a, b) => a._1 == b._1 }) or
       try _find_recheck(dir)?; true else false end

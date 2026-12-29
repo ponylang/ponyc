@@ -277,6 +277,22 @@ primitive SourceScanner
     after a backslash.
     """
     var i = start + 1
+    if quote == '\\' then
+      // A comment or character literal can contain a backslash.
+      while src(i)? != quote do
+        let c = src(i)?
+        if (c == '/') and is_comment(src, i) then
+          i = skip_comment(src, i)?
+        elseif is_in_name(c) then
+          i = skip_name(src, i)
+        elseif c == '\'' then
+          i = skip_quoted(src, i, c)?
+        else
+          i = i + 1
+        end
+      end
+      return i + 1
+    end
     while src(i)? != quote do
       i = i + if src(i)? == '\\' then 2 else 1 end
     end

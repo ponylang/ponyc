@@ -12,6 +12,7 @@ For user documentation — installation and editor configuration — see the [po
 | **Feature** | **Description** |
 | ------- | ----------- |
 | **[Diagnostics][spec-diagnostics]** (push, pull, refresh and change notifications) | Ponyc errors and related information is reported as LSP diagnostics. |
+| **[Semantic Tokens][spec-tokens]** | Full-document highlighting uses the compiled file. Save changes to update it. The server classifies types, type parameters, methods, fields, parameters and local variables. It reports capabilities as `modifier`, or as `keyword` if the editor only supports that category for them. |
 | **[Hover][spec-hover]** | Additional information is shown for: entities, methods, fields, local variables and references. |
 | **[Signature Help][spec-signature-help]** | Parameter hints are shown when the cursor is inside a call expression, with the active parameter highlighted. Includes the method's docstring when present. Requires the file to be saved — signature help is not available while the file has unsaved edits. |
 | **[Go To Definition][spec-definition]** | For most language constructs, you can go from a reference to its definition. |
@@ -29,6 +30,7 @@ For user documentation — installation and editor configuration — see the [po
 | **[Call Hierarchy][spec-call-hierarchy]** | Navigate the call hierarchy of Pony methods. `prepareCallHierarchy` identifies the method under the cursor; `incomingCalls` returns all callers across the workspace with their call sites; `outgoingCalls` returns all callees with their call sites within the caller. A caller can also be a type, if the initializer of a field has the call. |
 
 [spec-diagnostics]: https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification/#pull-diagnostics
+[spec-tokens]: https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification/#textDocument_semanticTokens
 [spec-hover]: https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification/#hover-request-leftwards_arrow_with_hook
 [spec-signature-help]: https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification/#textDocument_signatureHelp
 [spec-definition]: https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification/#goto-definition-request-leftwards_arrow_with_hook

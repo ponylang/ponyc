@@ -9,15 +9,17 @@ class ref SkipUnwrittenTypes is ASTVisitor
   of the declaration that they come from, such as the return type of a called
   method.
   """
+  let _columns: (Columns | None)
   let _visitor: ASTVisitor ref
   // How many skipped nodes the visit is inside of.
   var _depth: USize = 0
 
-  new ref create(visitor: ASTVisitor ref) =>
+  new ref create(visitor: ASTVisitor ref, columns: (Columns | None) = None) =>
+    _columns = columns
     _visitor = visitor
 
   fun ref visit(ast: AST box): VisitResult =>
-    if (_depth > 0) or UnwrittenType(ast) then
+    if (_depth > 0) or UnwrittenType(ast, _columns) then
       _depth = _depth + 1
       Continue
     else
@@ -36,7 +38,7 @@ primitive UnwrittenType
   """
   Tells types that the compiler added from those in the source.
   """
-  fun apply(ast: AST box): Bool =>
+  fun apply(ast: AST box, columns: (Columns | None) = None): Bool =>
     """
     Return whether `ast` is one of these:
 
@@ -44,7 +46,7 @@ primitive UnwrittenType
     - the type of a captured variable or of a parameter of a lambda, if none is
       written there
     - the return type of a constructor or a behavior
-    - a list of inferred type arguments, or that of an array literal
+    - inferred type arguments or copies on a compiler-generated type
     - a type argument that is the default of its type parameter
     - the package of a type name
     - the copies of type parameters in an `iftype` condition or guard
@@ -53,8 +55,8 @@ primitive UnwrittenType
     | let parent: AST =>
       if ast.id() == TokenIds.tk_typeargs() then
         // The compiler sets the data of a list that it inferred.
-        return
-          (not ast.data[None]().is_null()) or _is_array_literal(ast, parent)
+        return (not ast.data[None]().is_null()) or
+          _is_synthetic_reference(parent, ast)
       end
       match parent.id()
       | TokenIds.tk_iftype() | TokenIds.tk_iftypeguard() =>
@@ -65,7 +67,7 @@ primitive UnwrittenType
         (ast.sibling_idx() == 1) and
           (@ast_checkflag(parent.raw, 0x400000) != 0)
       | TokenIds.tk_fvar() | TokenIds.tk_param() =>
-        (ast.sibling_idx() == 1) and _is_untyped(parent)
+        (ast.sibling_idx() == 1) and _is_untyped(parent, columns)
       | TokenIds.tk_new() | TokenIds.tk_be() =>
         ast.sibling_idx() == 4
       | TokenIds.tk_nominal() =>
@@ -80,7 +82,7 @@ primitive UnwrittenType
       false
     end
 
-  fun _is_untyped(variable: AST box): Bool =>
+  fun _is_untyped(variable: AST box, cached: (Columns | None)): Bool =>
     """
     Return whether `variable` is a captured variable or a parameter of a lambda
     without a written type. Its type is a copy of one that is written somewhere
@@ -95,7 +97,16 @@ primitive UnwrittenType
       then
         return false
       end
-      let columns = Columns(variable)
+      let columns =
+        match cached
+        | let current: Columns
+          if current.source.cpointer() ==
+            (variable.source_contents() as String box).cpointer()
+        =>
+          current
+        else
+          Columns(variable)
+        end
       let name_end =
         SourceScanner.skip_name(
           columns.source, columns.index(variable(0)?.position()))
@@ -117,18 +128,16 @@ primitive UnwrittenType
       false
     end
 
-  fun _is_array_literal(type_args: AST box, parent: AST box): Bool =>
-    """
-    Return whether `type_args` is a part of the `Array[A]` that the compiler
-    makes for an array literal. All of it is at the position of the literal. If
-    it's written, only the list and its parent are at the same position, which
-    is the one of the `[`.
-    """
+  fun _is_synthetic_reference(parent: AST box, args: AST box): Bool =>
+    // The type of an object literal copies the surrounding type parameters.
+    // An array literal also has the name and arguments at one position, but
+    // its element type can be written.
     try
-      let name = parent(1)?
-      (name.id() == TokenIds.tk_id()) and
-        (name.position() == type_args.position()) and
-        (parent.position() == type_args.position())
+      ((parent.id() == TokenIds.tk_typeref()) or
+        (parent.id() == TokenIds.tk_nominal())) and
+        (parent.position() == args.position()) and
+        (parent(1)?.position() == args.position()) and
+        DocumentSymbols.is_synthetic_entity(parent.definitions()(0)?)
     else
       false
     end

@@ -122,8 +122,7 @@ class ModuleState
 
   fun ref ensure_document(document_path: String): DocumentState =>
     """
-    Returns the document state in a tuple together with a boolean,
-    denoting whether this documents needs compilation.
+    Return the document state. Create it if necessary.
     """
     match \exhaustive\ get_document(document_path)
     | let d: DocumentState => d
@@ -140,13 +139,9 @@ class ModuleState
       _module.update(run_id, result)
       _channel.log("Updating module " + result.path)
       _channel.log(debug())
-      // for each open document, update the
-      // document state if we have a module for it
+      // A file can disappear from disk while it is open in the editor.
       for (doc_path, doc_state) in _documents.pairs() do
-        match \exhaustive\ result.find_file(doc_path)
-        | let f: SourceFile val => doc_state.update(run_id, f)
-        | None => _channel.log("No file found for " + doc_path)
-        end
+        doc_state.update(run_id, result.find_file(doc_path))
       end
     end
 
@@ -182,17 +177,21 @@ class DocumentState
     _document_symbols = _document_symbols.empty()
     _compiler_run_id = 0
 
-  fun ref update(run_id: USize, file': SourceFile val) =>
-    if run_id >= _compiler_run_id then
-      _compiler_run_id = run_id
-      // clear out diagnostics
-      _file.update(run_id, file')
-      _position_index =
-        FromCompilerRun[PositionIndex val]
-          .create(run_id, file'.create_position_index())
-      _document_symbols =
-        FromCompilerRun[Array[DocumentSymbol]]
-          .create(run_id, DocumentSymbols.from_file(file', _channel))
+  fun ref update(run_id: USize, file': (SourceFile val | None)) =>
+    """
+    Update the compiled data for this document. Clear it if the file is
+    absent from this run. Ignore results from earlier runs.
+    """
+    if run_id < _compiler_run_id then return end
+    _compiler_run_id = run_id
+    _file.update(run_id, file')
+    match \exhaustive\ file'
+    | let f: SourceFile val =>
+      _position_index.update(run_id, f.create_position_index())
+      _document_symbols.update(run_id, DocumentSymbols.from_file(f, _channel))
+    | None =>
+      _position_index.update(run_id, None)
+      _document_symbols.update(run_id, None)
     end
 
   fun ref add_diagnostic(run_id: USize, diagnostic: Diagnostic) =>
