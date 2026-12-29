@@ -4243,43 +4243,65 @@ static bool check_noalloc_bare_call(pass_opt_t* opt, ast_t* ast,
   return true;
 }
 
-static bool calls_only_noalloc(pass_opt_t* opt, ast_t* ast, ast_t* lhs,
-  ast_t* type, ast_t* self, bool keep_self, token_id this_cap,
-  const char* name, ast_t* typeargs);
+typedef enum
+{
+  NOALLOC_OK,
+  NOALLOC_FAIL,
+  NOALLOC_INDETERMINATE
+} noalloc_check_t;
 
-// Whether every method a call on a receiver of `type` can run is a 'noalloc'
-// function. Each member of a union is checked on its own. Reports an error at
-// `ast` for the first method that is not. `self` is what `this` stands for in
-// a method of `type`, before `this_cap` replaces its capability. `this_cap` is
-// what lookup_this_cap gives for the whole receiver. With `keep_self`, `self`
-// stays the same for the members of `type`. If `type` comes from the constraint
-// of a type parameter, `self` is the receiver's reference to the outermost one,
+// Checks whether every method a call on a receiver of `type` can run is a
+// 'noalloc' function, returning NOALLOC_OK, NOALLOC_FAIL, or
+// NOALLOC_INDETERMINATE. For unions and per-method checks, NOALLOC_FAIL takes
+// precedence over NOALLOC_INDETERMINATE; for intersections, precedence is
+// NOALLOC_OK, then NOALLOC_INDETERMINATE, then NOALLOC_FAIL. When
+// `report_errors` is true, reports an error at `ast` for the selected failing
+// or indeterminate member. `self` is what `this` stands for in a method of
+// `type`, before `this_cap` replaces its capability. `this_cap` is what
+// lookup_this_cap gives for the whole receiver. With `keep_self`, `self` stays
+// the same for the members of `type`. If `type` comes from the constraint of a
+// type parameter, `self` is the receiver's reference to the outermost one,
 // such as `A` or `B->A`, so it has to stay.
-static bool check_noalloc_receiver(pass_opt_t* opt, ast_t* ast, ast_t* lhs,
-  ast_t* type, ast_t* self, bool keep_self, token_id this_cap,
-  const char* name, ast_t* typeargs)
+static noalloc_check_t check_noalloc_receiver(pass_opt_t* opt, ast_t* ast,
+  ast_t* lhs, ast_t* type, ast_t* self, bool keep_self, token_id this_cap,
+  const char* name, ast_t* typeargs, bool report_errors)
 {
   switch(ast_id(type))
   {
     case TK_UNIONTYPE:
     {
+      ast_t* first_indet = NULL;
+
       for(ast_t* member = ast_child(type); member != NULL;
         member = ast_sibling(member))
       {
-        if(!check_noalloc_receiver(opt, ast, lhs, member,
-          keep_self ? self : member, keep_self, this_cap, name, typeargs))
-          return false;
+        noalloc_check_t r = check_noalloc_receiver(opt, ast, lhs, member,
+          keep_self ? self : member, keep_self, this_cap, name, typeargs,
+          false);
+
+        if(r == NOALLOC_FAIL)
+          return report_errors ? check_noalloc_receiver(opt, ast, lhs, member,
+            keep_self ? self : member, keep_self, this_cap, name, typeargs,
+            true) : NOALLOC_FAIL;
+
+        if((r == NOALLOC_INDETERMINATE) && (first_indet == NULL))
+          first_indet = member;
       }
 
-      return true;
+      if(first_indet != NULL)
+        return report_errors ? check_noalloc_receiver(opt, ast, lhs,
+          first_indet, keep_self ? self : first_indet, keep_self, this_cap,
+          name, typeargs, true) : NOALLOC_INDETERMINATE;
+
+      return NOALLOC_OK;
     }
 
     case TK_ISECTTYPE:
     {
       // A receiver satisfies every member, so one member whose methods are
-      // all noalloc is enough. Try each member that has the method with its
-      // errors set aside, then report the first one's if none passes.
-      ast_t* first = NULL;
+      // all noalloc is enough. Prefer OK > INDETERMINATE > FAIL.
+      ast_t* first_indet = NULL;
+      ast_t* first_fail = NULL;
 
       for(ast_t* member = ast_child(type); member != NULL;
         member = ast_sibling(member))
@@ -4287,36 +4309,48 @@ static bool check_noalloc_receiver(pass_opt_t* opt, ast_t* ast, ast_t* lhs,
         if(!lookup_has_method(member, name))
           continue;
 
-        if(first == NULL)
-          first = member;
+        noalloc_check_t r = check_noalloc_receiver(opt, ast, lhs, member,
+          keep_self ? self : member, keep_self, this_cap, name, typeargs,
+          false);
 
-        if(calls_only_noalloc(opt, ast, lhs, member,
-          keep_self ? self : member, keep_self, this_cap, name, typeargs))
-          return true;
+        if(r == NOALLOC_OK)
+          return NOALLOC_OK;
+
+        if(r == NOALLOC_INDETERMINATE)
+        {
+          if(first_indet == NULL)
+            first_indet = member;
+        } else if(first_fail == NULL) {
+          first_fail = member;
+        }
       }
 
-      if(first != NULL)
-        return check_noalloc_receiver(opt, ast, lhs, first,
-          keep_self ? self : first, keep_self, this_cap, name, typeargs);
+      ast_t* report = (first_indet != NULL) ? first_indet : first_fail;
+
+      if(report != NULL)
+        return report_errors ? check_noalloc_receiver(opt, ast, lhs, report,
+          keep_self ? self : report, keep_self, this_cap, name, typeargs,
+          true) : ((first_indet != NULL) ? NOALLOC_INDETERMINATE :
+          NOALLOC_FAIL);
 
       break;
     }
 
     case TK_ARROW:
       return check_noalloc_receiver(opt, ast, lhs, ast_childidx(type, 1),
-        self, keep_self, this_cap, name, typeargs);
+        self, keep_self, this_cap, name, typeargs, report_errors);
 
     case TK_TYPEALIASREF:
     {
       ast_t* unfolded = typealias_unfold(type);
 
       if(unfolded == NULL)
-        return true;
+        return NOALLOC_OK;
 
-      bool ok = check_noalloc_receiver(opt, ast, lhs, unfolded, self,
-        keep_self, this_cap, name, typeargs);
+      noalloc_check_t r = check_noalloc_receiver(opt, ast, lhs, unfolded, self,
+        keep_self, this_cap, name, typeargs, report_errors);
       ast_free_unattached(unfolded);
-      return ok;
+      return r;
     }
 
     case TK_TYPEPARAMREF:
@@ -4325,7 +4359,7 @@ static bool check_noalloc_receiver(pass_opt_t* opt, ast_t* ast, ast_t* lhs,
 
       if(constraint != NULL)
         return check_noalloc_receiver(opt, ast, lhs, constraint, self, true,
-          this_cap, name, typeargs);
+          this_cap, name, typeargs, report_errors);
 
       break;
     }
@@ -4333,30 +4367,36 @@ static bool check_noalloc_receiver(pass_opt_t* opt, ast_t* ast, ast_t* lhs,
     default: {}
   }
 
-  // Errors that this reports can be set aside, so it can't be what checks the
-  // default arguments.
+  // `report_errors` can be false, so this can't be what checks the default
+  // arguments.
   deferred_reification_t* callee = lookup_call_skip_defaults(opt, lhs, type,
     name, NULL, false, true);
 
   if(callee == NULL)
-    return true;
+    return NOALLOC_OK;
 
   // The method of an intersection's member is only noalloc for the type
   // arguments that it accepts. The object can run a method that isn't noalloc
   // for others.
   if(!lookup_typeargs_fit(opt, lhs, self, this_cap, callee, typeargs))
   {
-    ast_error(opt->check.errors, ast,
-      "a 'noalloc' method cannot make a virtual call to a non-'noalloc' "
-      "method");
-    ast_error_continue(opt->check.errors, callee->ast,
-      "this method doesn't accept the type arguments of the call");
+    if(report_errors)
+    {
+      ast_error(opt->check.errors, ast,
+        "a 'noalloc' method cannot make a virtual call to a non-'noalloc' "
+        "method");
+      ast_error_continue(opt->check.errors, callee->ast,
+        "this method doesn't accept the type arguments of the call");
+    }
+
     deferred_reify_free(callee);
-    return false;
+    return NOALLOC_FAIL;
   }
 
-  astlist_t* methods = lookup_reachable_methods(opt, callee, typeargs);
-  bool ok = true;
+  bool indeterminate = false;
+  astlist_t* methods = lookup_reachable_methods_ex(opt, callee, typeargs, true,
+    &indeterminate);
+  noalloc_check_t res = NOALLOC_OK;
 
   for(astlist_t* p = methods; p != NULL; p = astlist_next(p))
   {
@@ -4364,39 +4404,46 @@ static bool check_noalloc_receiver(pass_opt_t* opt, ast_t* ast, ast_t* lhs,
 
     if(ast_id(method) == TK_BE)
     {
-      ok = noalloc_behaviour_call_error(opt, ast);
+      if(report_errors)
+        noalloc_behaviour_call_error(opt, ast);
+
+      res = NOALLOC_FAIL;
       break;
     }
 
     if(!ast_has_annotation(method, "noalloc", opt->strtab))
     {
-      ast_error(opt->check.errors, ast,
-        "a 'noalloc' method cannot make a virtual call to a non-'noalloc' "
-        "method");
-      ast_error_continue(opt->check.errors, method,
-        "this method is not marked 'noalloc'");
-      ok = false;
+      if(report_errors)
+      {
+        ast_error(opt->check.errors, ast,
+          "a 'noalloc' method cannot make a virtual call to a non-'noalloc' "
+          "method");
+        ast_error_continue(opt->check.errors, method,
+          "this method is not marked 'noalloc'");
+      }
+
+      res = NOALLOC_FAIL;
       break;
     }
   }
 
+  if((res == NOALLOC_OK) && indeterminate)
+  {
+    if(report_errors)
+    {
+      ast_error(opt->check.errors, ast,
+        "a 'noalloc' method cannot make a virtual call to a non-'noalloc' "
+        "method");
+      ast_error_continue(opt->check.errors, callee->ast,
+        "could not determine which specialization of this method runs");
+    }
+
+    res = NOALLOC_INDETERMINATE;
+  }
+
   astlist_free(methods);
   deferred_reify_free(callee);
-  return ok;
-}
-
-// As check_noalloc_receiver, but doesn't report errors.
-static bool calls_only_noalloc(pass_opt_t* opt, ast_t* ast, ast_t* lhs,
-  ast_t* type, ast_t* self, bool keep_self, token_id this_cap,
-  const char* name, ast_t* typeargs)
-{
-  errors_t* saved_errors = opt->check.errors;
-  opt->check.errors = errors_alloc();
-  bool ok = check_noalloc_receiver(opt, ast, lhs, type, self, keep_self,
-    this_cap, name, typeargs);
-  errors_free(opt->check.errors);
-  opt->check.errors = saved_errors;
-  return ok;
+  return res;
 }
 
 // A call to check with guard_check_possible_types. The fields are as for
@@ -4424,10 +4471,15 @@ static guard_property_t check_noalloc_type(const guard_possible_type_t* type,
     return GUARD_PROPERTY_UNKNOWN;
 
   bool concrete = is_concrete_nominal(type->type);
+  noalloc_check_t r = check_noalloc_receiver(opt, call->ast, call->lhs,
+    type->type, type->self, true, call->this_cap, call->name, call->typeargs,
+    false);
 
-  if(!calls_only_noalloc(opt, call->ast, call->lhs, type->type, type->self,
-    true, call->this_cap, call->name, call->typeargs))
+  if(r == NOALLOC_FAIL)
     return concrete ? GUARD_PROPERTY_NEVER : GUARD_PROPERTY_FAILS;
+
+  if(r == NOALLOC_INDETERMINATE)
+    return GUARD_PROPERTY_INDETERMINATE;
 
   return concrete ? GUARD_PROPERTY_HOLDS : GUARD_PROPERTY_PRESUMED;
 }
@@ -4442,7 +4494,7 @@ static void noalloc_type_failed(const guard_possible_type_t* type, void* arg,
 {
   noalloc_call_t* call = (noalloc_call_t*)arg;
   check_noalloc_receiver(opt, call->ast, call->lhs, type->type, type->self,
-    true, call->this_cap, call->name, call->typeargs);
+    true, call->this_cap, call->name, call->typeargs, true);
 }
 
 // Whether the method that `call` finds is a behaviour. The type of the call has
@@ -4528,7 +4580,7 @@ static bool check_noalloc_method(pass_opt_t* opt, ast_t* ast, ast_t* lhs,
         return noalloc_behaviour_call_error(opt, ast);
 
       if(check_noalloc_receiver(opt, ast, lhs, r_type, r_type, false,
-        call.this_cap, call.name, call.typeargs))
+        call.this_cap, call.name, call.typeargs, true) == NOALLOC_OK)
       {
         ast_error(opt->check.errors, ast,
           "a 'noalloc' method cannot make a virtual call to a non-'noalloc' "

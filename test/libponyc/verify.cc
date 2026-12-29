@@ -48420,3 +48420,137 @@ TEST_F(VerifyTest, EqOfPatternWhileFieldIsConsumed)
     }
   }
 }
+
+TEST_F(VerifyTest, CallOnIndeterminateGuardChecksNonExcludedDeclarations)
+{
+  // Consumed-field checks do not stop at an indeterminate guard and still
+  // inspect non-excluded declarations after it.
+  const char* src =
+    "primitive P1\n"
+    "class W[X]\n"
+    "interface LoopI\n"
+    "  fun f(): LoopI\n"
+    "class GrowBare[X]\n"
+    "  fun f(): GrowBare[W[X]] => GrowBare[W[X]]\n"
+    "class K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "class H\n"
+    "  let c: C\n"
+    "  new create(c': C) => c = c'\n"
+    "  fun ref m[T: Any val]() iftype T <: LoopI val => None\n"
+    "  fun ref m[T: Any val]() => c.a = K\n"
+    "class C\n"
+    "  var a: K iso = K\n"
+    "  fun ref one() =>\n"
+    "    let h = H(this)\n"
+    "    a = (Sink(consume a); h.m[GrowBare[P1] val](); K)\n";
+
+  DO(test_expected_error_with_frame(src, "verify",
+    "can't call 'm' while 'a' is consumed",
+    "this uses field 'a', which the compiler can't tell apart from the "
+    "consumed field"));
+
+  // Even when every declaration in the method group is safe, an indeterminate
+  // guard must reject the call in both unsubstituted and substituted runs.
+  TearDown();
+  SetUp();
+
+  const char* safe_src =
+    "primitive P1\n"
+    "class W[X]\n"
+    "interface LoopI\n"
+    "  fun f(): LoopI\n"
+    "class GrowBare[X]\n"
+    "  fun f(): GrowBare[W[X]] => GrowBare[W[X]]\n"
+    "class K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "class H\n"
+    "  new create() => None\n"
+    "  fun m[T: Any val]() iftype T <: LoopI val => None\n"
+    "  fun m[T: Any val]() => None\n"
+    "class C\n"
+    "  var a: K iso = K\n"
+    "  fun ref one() =>\n"
+    "    a = (Sink(consume a); H.m[GrowBare[P1] val](); K)\n";
+
+  const char* safe_errs[] = {
+    "can't call 'm' while 'a' is consumed, because the compiler can't tell "
+    "which method runs",
+    NULL
+  };
+  DO(test_expected_errors(safe_src, "verify", safe_errs));
+}
+
+TEST_F(VerifyTest, OmittedDefaultWithIndeterminateGuardRejected)
+{
+  // When the unguarded method omits a default argument, an earlier undecided
+  // specialization has a default, and a later specialization has an
+  // indeterminate guard, omitting the argument must be rejected.
+  const char* src =
+    "primitive P1\n"
+    "class W[X]\n"
+    "interface LoopI\n"
+    "  fun f(): LoopI\n"
+    "class GrowBare[X]\n"
+    "  fun f(): GrowBare[W[X]] => GrowBare[W[X]]\n"
+    "trait tag OtherI\n"
+    "primitive H\n"
+    "  fun m[T: Any val, U: Any val](n: U8 = 0): U8 iftype U <: OtherI val =>\n"
+    "    n\n"
+    "  fun m[T: Any val, U: Any val](n: U8 = 1): U8 iftype T <: LoopI val =>\n"
+    "    n\n"
+    "  fun m[T: Any val, U: Any val](n: U8): U8 => n\n"
+    "class C\n"
+    "  fun f[U: Any val](): U8 => H.m[GrowBare[P1] val, U]()\n";
+
+  const char* errs[] = {
+    "not enough arguments",
+    NULL
+  };
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(VerifyTest, PartialMethodRecursiveCallWithIndeterminateGuardAccepted)
+{
+  // A partial method whose only error source is a call to its own method group
+  // with an indeterminate guard must not be falsely rejected as non-partial.
+  const char* src =
+    "primitive P1\n"
+    "class W[X]\n"
+    "interface LoopI\n"
+    "  fun f(): LoopI\n"
+    "class GrowBare[X]\n"
+    "  fun f(): GrowBare[W[X]] => GrowBare[W[X]]\n"
+    "class C\n"
+    "  fun m[T: Any val](): None iftype T <: LoopI val ? => error\n"
+    "  fun m[T: Any val](): None ? => m[GrowBare[P1] val]()?\n";
+
+  DO(test_compile(src, "verify"));
+}
+
+TEST_F(VerifyTest, RuntimeOverrideDefaultsIndeterminateGuardRejected)
+{
+  const char* src =
+    "primitive P1\n"
+    "class W[X]\n"
+    "interface LoopI\n"
+    "  fun f(): LoopI\n"
+    "class GrowBare[X]\n"
+    "  fun f(): GrowBare[W[X]] => GrowBare[W[X]]\n"
+    "primitive Helper\n"
+    "  fun m[T: Any val]() iftype T <: LoopI val => None\n"
+    "  fun m[T: Any val]() => None\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n"
+    "  fun @runtime_override_defaults(rto: RuntimeOptions) =>\n"
+    "    Helper.m[GrowBare[P1] val]()\n";
+
+  const char* errs[] = {
+    "could not determine which specialization of 'm' runs in "
+    "runtime_override_defaults",
+    NULL
+  };
+  DO(test_expected_errors(src, "verify", errs));
+}

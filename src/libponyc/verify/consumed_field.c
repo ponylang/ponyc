@@ -982,6 +982,12 @@ static bool check_call_on_type(consumed_field_t* f, pass_opt_t* opt,
 
       if(in != NULL)
       {
+        bool indeterminate = false;
+        ast_t* group = ast_parent(method->ast);
+
+        if((group != NULL) && (ast_id(group) == TK_METHODGROUP))
+          astlist_free(lookup_reachable_methods_ex(opt, method, typeargs, true,
+            &indeterminate));
         ast_t* r_typeargs = ast_dup(typeargs);
         bool lost_viewpoint = in->lost_viewpoint;
 
@@ -992,10 +998,16 @@ static bool check_call_on_type(consumed_field_t* f, pass_opt_t* opt,
           lost_viewpoint, param);
         ast_free_unattached(r_typeargs);
         deferred_reify_free(method);
+
+        if(ok && indeterminate)
+          ok = found_error(f, method_ref, CONSUMED_FIELD_UNKNOWN_METHOD);
+
         return ok;
       }
 
-      astlist_t* methods = lookup_reachable_methods(opt, method, typeargs);
+      bool indeterminate = false;
+      astlist_t* methods = lookup_reachable_methods_ex(opt, method, typeargs,
+        false, &indeterminate);
       deferred_reify_free(method);
       bool ok = true;
 
@@ -1003,6 +1015,10 @@ static bool check_call_on_type(consumed_field_t* f, pass_opt_t* opt,
         ok = check_method(f, opt, NULL, method_ref, astlist_data(p), param);
 
       astlist_free(methods);
+
+      if(ok && indeterminate)
+        ok = found_error(f, method_ref, CONSUMED_FIELD_UNKNOWN_METHOD);
+
       return ok;
     }
   }

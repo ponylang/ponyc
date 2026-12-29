@@ -575,8 +575,10 @@ static int check_named_method_send(pass_opt_t* opt, ast_t* type,
     return FINAL_MAY_SEND;
   }
 
-  astlist_t* methods = lookup_reachable_methods(opt, method_ref, typeargs);
-  int r = FINAL_NO_SEND;
+  bool indeterminate = false;
+  astlist_t* methods = lookup_reachable_methods_ex(opt, method_ref, typeargs,
+    false, &indeterminate);
+  int r = indeterminate ? FINAL_MAY_SEND : FINAL_NO_SEND;
 
   for(astlist_t* p = methods; p != NULL; p = astlist_next(p))
   {

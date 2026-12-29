@@ -843,8 +843,24 @@ typedef enum
 {
   GUARD_FALSE,
   GUARD_TRUE,
-  GUARD_UNDECIDED
+  GUARD_UNDECIDED,
+  GUARD_INDETERMINATE
 } guard_result_t;
+
+static guard_result_t combine_guard_result(guard_result_t cur,
+  guard_result_t next, guard_result_t decides)
+{
+  if((cur == decides) || (next == decides))
+    return decides;
+
+  if((cur == GUARD_INDETERMINATE) || (next == GUARD_INDETERMINATE))
+    return GUARD_INDETERMINATE;
+
+  if((cur == GUARD_UNDECIDED) || (next == GUARD_UNDECIDED))
+    return GUARD_UNDECIDED;
+
+  return cur;
+}
 
 // About the most work (see subtype_work_count) that one lookup does for the
 // clauses that guard_run_t limits. Guards that name each other through an
@@ -1008,8 +1024,8 @@ static guard_result_t evaluate_known_clause(deferred_reification_t* fun,
 
     if(is_subtype_constraint_noting_guard(r_sub, r_super, &stopped, opt))
       result = GUARD_TRUE;
-    else if(!stopped)
-      result = GUARD_FALSE;
+    else
+      result = stopped ? GUARD_INDETERMINATE : GUARD_FALSE;
   }
 
   if(limited && unlimit_run(run, outer, before))
@@ -1048,6 +1064,7 @@ static guard_result_t evaluate_open_clauses(ast_t* guard, guard_run_t* run,
   {
     case IFTYPE_TRUE: return GUARD_TRUE;
     case IFTYPE_FALSE: return GUARD_FALSE;
+    case IFTYPE_INDETERMINATE: return GUARD_INDETERMINATE;
     default: return GUARD_UNDECIDED;
   }
 }
@@ -1091,8 +1108,8 @@ static guard_result_t lookup_evaluate_guard(deferred_reification_t* fun,
 
     if(!receiver_only)
       receiver_result = GUARD_UNDECIDED;
-    else if((r == decides) || (r == GUARD_UNDECIDED))
-      receiver_result = r;
+    else
+      receiver_result = combine_guard_result(receiver_result, r, decides);
 
     if(open != NULL)
     {
@@ -1101,23 +1118,21 @@ static guard_result_t lookup_evaluate_guard(deferred_reification_t* fun,
           TK_IFTYPEGUARD_AND);
 
       ast_append(open_clauses, open);
-    } else if((r == decides) ||
-      ((r == GUARD_UNDECIDED) && (result != decides))) {
-      result = r;
+    } else {
+      result = combine_guard_result(result, r, decides);
     }
   }
 
   if((open_clauses != NULL) && (result != decides))
   {
     guard_result_t r = evaluate_open_clauses(open_clauses, run, opt);
-
-    if((r == decides) || (r == GUARD_UNDECIDED))
-      result = r;
+    result = combine_guard_result(result, r, decides);
   }
 
   ast_free_unattached(open_clauses);
 
-  if(receiver_result == GUARD_UNDECIDED)
+  if((receiver_result == GUARD_UNDECIDED) ||
+    (receiver_result == GUARD_INDETERMINATE))
     run->past_receiver = true;
 
   return result;
@@ -1150,10 +1165,10 @@ static bool this_is_exact(ast_t* receiver, ast_t* this_type, pass_opt_t* opt)
 
 // The specialization a call selects, if every guard before it is false and
 // its own guard is true before full instantiation. NULL when the default
-// method is selected or a guard is undecided: an undecided specialization can
-// run, so the call takes the default method's signature, which every
-// specialization's signature satisfies. `this_open` and `object` are as in
-// lookup_memo_t.
+// method is selected or a guard is undecided or indeterminate: such a
+// specialization can run, so the call takes the default method's signature,
+// which every specialization's signature satisfies. `this_open` and `object`
+// are as in lookup_memo_t.
 static ast_t* lookup_select_specialization(ast_t* default_method,
   ast_t* typeparams, ast_t* typeargs, ast_t* m_typeargs, ast_t* thistype,
   bool this_open, ast_t* object, ast_t* from, pass_opt_t* opt)
@@ -1190,7 +1205,7 @@ static ast_t* lookup_select_specialization(ast_t* default_method,
       opt);
     deferred_reify_free(spec_fun);
 
-    if(r == GUARD_UNDECIDED)
+    if((r == GUARD_UNDECIDED) || (r == GUARD_INDETERMINATE))
     {
       lookup_saw_undecided_guard = true;
       break;
@@ -2300,13 +2315,12 @@ static bool receiver_can_be_any(found_methods_t* found, ast_t* type,
 // The method type arguments of a call that uses `method`: the first `written`
 // of `typeargs`, with the method's own defaults for the rest. With `all`,
 // `written` is all of them, so the method's defaults don't count. NULL if the
-// method doesn't accept them. Without `concrete`, it accepts a type argument
-// that has to be concrete and isn't. When `receiver` isn't NULL, it's what
-// `this` stands for, with `this_cap` as for set_thistype. The caller frees the
-// result.
+// method doesn't accept them (including constructability requirements). When
+// `receiver` isn't NULL, it's what `this` stands for, with `this_cap` as for
+// set_thistype. The caller frees the result.
 static ast_t* typeargs_for_method(deferred_reification_t* method,
   ast_t* receiver, token_id this_cap, ast_t* typeargs, size_t written,
-  bool all, bool concrete, ast_t* from, pass_opt_t* opt)
+  bool all, ast_t* from, pass_opt_t* opt)
 {
   // A constraint can mention `this`, which is the receiver of the call. A union
   // around the intersection compares its members' methods with `this` as each
@@ -2341,8 +2355,7 @@ static ast_t* typeargs_for_method(deferred_reification_t* method,
     bool ok = (all ?
         (ast_childcount(typeparams) == written) :
         reify_defaults(typeparams, result, false, opt)) &&
-      (concrete ? check_constraints(NULL, typeparams, result, false, opt) :
-        typeargs_meet_constraints(typeparams, result, opt));
+      check_constraints(NULL, typeparams, result, false, opt);
 
     if(!ok)
     {
@@ -2359,14 +2372,14 @@ static ast_t* typeargs_for_method(deferred_reification_t* method,
 // when the call has none, and then only a method without type parameters
 // accepts them. The other arguments are those of typeargs_for_method.
 static bool accepts_typeargs(deferred_reification_t* method, ast_t* receiver,
-  token_id this_cap, ast_t* typeargs, size_t written, bool all, bool concrete,
-  ast_t* from, pass_opt_t* opt)
+  token_id this_cap, ast_t* typeargs, size_t written, bool all, ast_t* from,
+  pass_opt_t* opt)
 {
   if(typeargs == NULL)
     return ast_id(ast_childidx(method->ast, 2)) == TK_NONE;
 
   ast_t* own = typeargs_for_method(method, receiver, this_cap, typeargs,
-    written, all, concrete, from, opt);
+    written, all, from, opt);
   bool ok = own != NULL;
   ast_free_unattached(own);
   return ok;
@@ -2394,7 +2407,7 @@ static bool call_can_use(found_methods_t* found, deferred_reification_t* method,
 
   // A chain has all of the call's type arguments, defaults included.
   return accepts_typeargs(method, found->receiver, found->this_cap,
-    found->typeargs, found->written, for_chain, true, from, opt);
+    found->typeargs, found->written, for_chain, from, opt);
 }
 
 static bool is_in_typeparam(view_stack_t* views)
@@ -3014,7 +3027,7 @@ static bool joined_accept_typeargs(deferred_reification_t* method,
     (ast_id(method->ast) == TK_NEW))
   {
     if(!accepts_typeargs(method, memo->typeparam, memo->this_cap,
-      memo->typeargs, memo->written, false, true, from, opt))
+      memo->typeargs, memo->written, false, from, opt))
       return false;
   }
 
@@ -3732,11 +3745,17 @@ static deferred_reification_t* lookup_type(pass_opt_t* opt, ast_t* from,
     allow_private, skip_defaults, found);
 }
 
-// As lookup_reachable_methods. If `for_call` is true, a guard that takes too much
-// work is undecided, as it is for the type of the call.
+// As lookup_reachable_methods_ex. If `for_call` is true, a guard that takes too
+// much work is undecided, as it is for the type of the call.
 static astlist_t* reachable_methods(pass_opt_t* opt,
-  deferred_reification_t* fun, ast_t* typeargs, bool for_call)
+  deferred_reification_t* fun, ast_t* typeargs, bool for_call,
+  bool stop_on_indeterminate, bool* indeterminate)
 {
+  pony_assert(!stop_on_indeterminate || (indeterminate != NULL));
+
+  if(indeterminate != NULL)
+    *indeterminate = false;
+
   ast_t* group = ast_parent(fun->ast);
 
   if((group == NULL) || (ast_id(group) != TK_METHODGROUP))
@@ -3761,6 +3780,15 @@ static astlist_t* reachable_methods(pass_opt_t* opt,
     if(r == GUARD_FALSE)
       continue;
 
+    if(r == GUARD_INDETERMINATE)
+    {
+      if(indeterminate != NULL)
+        *indeterminate = true;
+
+      if(stop_on_indeterminate)
+        return astlist_reverse(list);
+    }
+
     list = astlist_push(list, spec);
 
     if(r == GUARD_TRUE)
@@ -3772,10 +3800,18 @@ static astlist_t* reachable_methods(pass_opt_t* opt,
   return astlist_reverse(list);
 }
 
+astlist_t* lookup_reachable_methods_ex(pass_opt_t* opt,
+  deferred_reification_t* fun, ast_t* typeargs, bool stop_on_indeterminate,
+  bool* indeterminate)
+{
+  return reachable_methods(opt, fun, typeargs, false, stop_on_indeterminate,
+    indeterminate);
+}
+
 astlist_t* lookup_reachable_methods(pass_opt_t* opt,
   deferred_reification_t* fun, ast_t* typeargs)
 {
-  return reachable_methods(opt, fun, typeargs, false);
+  return reachable_methods(opt, fun, typeargs, false, false, NULL);
 }
 
 static found_method_t* find_methods(pass_opt_t* opt, ast_t* from, ast_t* type,
@@ -4656,7 +4692,7 @@ bool lookup_typeargs_fit(pass_opt_t* opt, ast_t* from, ast_t* receiver,
   token_id this_cap, deferred_reification_t* method, ast_t* typeargs)
 {
   return (typeargs == NULL) || accepts_typeargs(method, receiver, this_cap,
-    typeargs, ast_childcount(typeargs), true, false, from, opt);
+    typeargs, ast_childcount(typeargs), true, from, opt);
 }
 
 // How a call can get an argument that it omits.
@@ -4858,21 +4894,26 @@ static omitted_result_t omitted_default_of_specs(omitted_query_t* q,
     ast_childcount(ast_childidx(method->ast, 2))))
     typeargs = NULL;
 
-  astlist_t* methods = reachable_methods(q->opt, method, typeargs, true);
+  bool indeterminate = false;
+  astlist_t* methods = reachable_methods(q->opt, method, typeargs, true, true,
+    &indeterminate);
   omitted_result_t result = unguarded;
 
-  for(astlist_t* m = methods; m != NULL; m = astlist_next(m))
+  if(!indeterminate)
   {
-    omitted_result_t spec = omitted_default_of_method(q, astlist_data(m));
+    for(astlist_t* m = methods; m != NULL; m = astlist_next(m))
+    {
+      omitted_result_t spec = omitted_default_of_method(q, astlist_data(m));
 
-    if((m != methods) && (spec.kind != OMITTED_NONE) &&
-      (spec.kind != result.kind))
-      spec = unguarded;
+      if((m != methods) && (spec.kind != OMITTED_NONE) &&
+        (spec.kind != result.kind))
+        spec = unguarded;
 
-    result = spec;
+      result = spec;
 
-    if(result.kind == OMITTED_NONE)
-      break;
+      if(result.kind == OMITTED_NONE)
+        break;
+    }
   }
 
   astlist_free(methods);
@@ -4906,7 +4947,7 @@ static omitted_result_t omitted_default_of_nominal(omitted_query_t* q,
   bool usable = !q->in_isect || !q->only_usable ||
     (receiver_may_run(q->receiver, method, q->from, &memo, q->opt) &&
     accepts_typeargs(method, self, q->this_cap, q->typeargs, written, true,
-      true, q->from, q->opt));
+      q->from, q->opt));
 
   if(usable)
   {

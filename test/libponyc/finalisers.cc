@@ -4381,3 +4381,58 @@ TEST_F(FinalisersTest, LongCheckOfMethodTypeArgumentRulesOutSpecialization)
 
   TEST_COMPILE(src.c_str());
 }
+
+TEST_F(FinalisersTest, IndeterminateGuardInCalledMethodRejected)
+{
+  // Even when neither the specialization nor the default method sends a
+  // message, an indeterminate guard must prevent _final from accepting the
+  // call.
+  const char* src =
+    "primitive P1\n"
+    "class W[X]\n"
+    "interface LoopI\n"
+    "  fun f(): LoopI\n"
+    "class GrowBare[X]\n"
+    "  fun f(): GrowBare[W[X]] => GrowBare[W[X]]\n"
+    "class H\n"
+    "  new create() => None\n"
+    "  fun m[T: Any val]() iftype T <: LoopI val => None\n"
+    "  fun m[T: Any val]() => None\n"
+    "class C\n"
+    "  new create() => None\n"
+    "  fun _final() => H.m[GrowBare[P1] val]()\n"
+    "actor Main\n"
+    "  new create(env: Env) => C\n";
+
+  DO(test_expected_error_with_frame(src, "final",
+    "_final cannot create actors or send messages",
+    "a message might be sent here"));
+
+  // A non-excluded declaration after an indeterminate guard is still inspected
+  // and reports its definite send.
+  TearDown();
+  SetUp();
+
+  const char* sends_src =
+    "primitive P1\n"
+    "class W[X]\n"
+    "interface LoopI\n"
+    "  fun f(): LoopI\n"
+    "class GrowBare[X]\n"
+    "  fun f(): GrowBare[W[X]] => GrowBare[W[X]]\n"
+    "actor Pinger\n"
+    "  new create() => None\n"
+    "class H\n"
+    "  new create() => None\n"
+    "  fun m[T: Any val]() iftype T <: LoopI val => None\n"
+    "  fun m[T: Any val]() => Pinger\n"
+    "class C\n"
+    "  new create() => None\n"
+    "  fun _final() => H.m[GrowBare[P1] val]()\n"
+    "actor Main\n"
+    "  new create(env: Env) => C\n";
+
+  DO(test_expected_error_with_frame(sends_src, "final",
+    "_final cannot create actors or send messages",
+    "a message can be sent here"));
+}
