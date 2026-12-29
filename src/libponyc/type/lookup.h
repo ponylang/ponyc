@@ -249,7 +249,9 @@ typedef enum
 
 // How a call of `name` on `type` at `from` can get the argument that it omits
 // for the parameter at `index`. Every member of a union needs a default
-// argument there, or no such parameter. In an intersection, one member is
+// argument there, or no such parameter. In a method group, each method that the
+// call can run needs one, all of the same kind. A guard that takes too much work
+// to check doesn't rule out a method. In an intersection, one member is
 // enough, because an object satisfies all of them. `typeargs` is all the method
 // type arguments of the call, or NULL. A member of an intersection doesn't
 // count if the receiver or `typeargs` can't be used with its method. If that is

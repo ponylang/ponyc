@@ -2,6 +2,7 @@
 #include <platform.h>
 
 #include <ast/ast.h>
+#include <type/subtype.h>
 
 #include "util.h"
 
@@ -896,6 +897,143 @@ TEST_F(DefaultArgsTest, DefaultArgumentThatOnlyTheCallsSpecializationHas)
   std::string on_this = src +
     "  fun a(x: C ref): String => x.g[Cell[Foo ref] ref]()\n";
   TEST_ERRORS_1(on_this.c_str(), "not enough arguments");
+}
+
+// With `Any val`, the second guard always holds, so the call can't run the
+// unguarded method. Only the defaults of the specializations count. With `Baz`,
+// it can.
+TEST_F(DefaultArgsTest, DefaultArgumentOfEachMethodThatCanRun)
+{
+  const char* callee = "SourceLoc = L.loc()";
+  const char* loc = "SourceLoc = __loc";
+  const char* none = "SourceLoc";
+
+  const struct { const char* first; const char* second; const char* guard;
+    bool ok; } cases[] =
+  {
+    {callee, callee, "Any val", true},
+    {loc, loc, "Any val", true},
+    {callee, loc, "Any val", false},
+    {loc, callee, "Any val", false},
+    {none, callee, "Any val", false},
+    {callee, none, "Any val", false},
+    {callee, callee, "Baz", false}
+  };
+
+  const char* calls[] = {"(k: K[A]) => k.f()", "(k: (K[A] & N)) => k.f()",
+    "(k: K[A]) => (k~f())()", "(k: M) => k.f[A]()"};
+
+  for(const auto& c : cases)
+  {
+    for(const char* call : calls)
+    {
+      std::string src = "";
+
+      for(const char* params : {"K[A: Any val]\n  fun f",
+        "M\n  fun f[A: Any val]"})
+      {
+        std::string name = params;
+        std::string method = name.substr(name.find('\n') + 1);
+        src += "trait " + name + "(l: SourceLoc): None => None\n" +
+          method + "(l: " + c.first + "): None iftype A <: Bar => None\n" +
+          method + "(l: " + c.second + "): None iftype A <: " + c.guard +
+          " => None\n";
+      }
+
+      src += std::string(
+        "trait val Bar\n"
+        "trait val Baz\n"
+        "interface N\n"
+        "primitive L\n"
+        "  fun loc(l: SourceLoc = __loc): SourceLoc => l\n"
+        "primitive P[A: Any val]\n"
+        "  fun apply") + call;
+
+      SCOPED_TRACE(src);
+      TearDown();
+      SetUp();
+      add_source_loc_to_builtin();
+
+      if(c.ok)
+        DO(test_compile(src.c_str(), "expr"));
+      else
+        TEST_ERRORS_1(src.c_str(), "not enough arguments");
+    }
+  }
+}
+
+TEST_F(DefaultArgsTest, ErrorNamesTheMethodThatCanRunWithoutADefault)
+{
+  const char* src =
+    "class val K[A: Any val]\n"
+    "  new val create() => None\n"
+    "  fun f(x: U8): U8 => x\n"
+    "  fun f(y: U8): U8 iftype A <: U8 => y\n"
+    "  fun f(z: U8 = 2): U8 iftype A <: Any val => z\n"
+    "primitive P[A: Any val]\n"
+    "  fun apply(): U8 => K[A].f()";
+
+  TEST_ERRORS_1(src, "not enough arguments");
+  errormsg_t* info = errors_get_first(opt.check.errors)->frame;
+  ASSERT_NE((void*)NULL, info);
+  ASSERT_STREQ("definition is here", info->msg);
+  ASSERT_EQ((size_t)4, info->line);
+}
+
+TEST_F(DefaultArgsTest, SubtypeNeedsTheDefaultOfEachMethodThatCanRun)
+{
+  // A call on a K[A] can omit the argument, so each subtype needs a default.
+  const char* classes =
+    "trait K[A: Any val]\n"
+    "  fun f(x: U8): U8 => x\n"
+    "  fun f(x: U8 = 1): U8 iftype A <: U8 => x\n"
+    "  fun f(x: U8 = 2): U8 iftype A <: Any val => x\n"
+    "class X[A: Any val] is K[A]\n"
+    "  new create() => None\n"
+    "primitive P[A: Any val]\n"
+    "  fun g(): U8 => let k: K[A] = X[A]; k.f()\n";
+
+  std::string src = classes;
+  TEST_COMPILE(src.c_str());
+
+  TearDown();
+  SetUp();
+  size_t at = src.find("primitive P");
+  src.insert(at, "  fun f(x: U8 = 3): U8 => x\n");
+  TEST_COMPILE(src.c_str());
+
+  TearDown();
+  SetUp();
+  src = classes;
+  src.insert(at, "  fun f(x: U8): U8 => x\n");
+  TEST_ERRORS_1(src.c_str(), "type does not implement its provides list");
+}
+
+TEST_F(DefaultArgsTest, GuardsThatTakeTooMuchWorkDontHideAMissingDefault)
+{
+  // Without a limit on the work, the check of the omitted argument takes about
+  // a minute.
+  const char* src =
+    "interface box I[A: Any #any]\n"
+    "  fun box f0[M: Any #any](x: U8): Any val\n"
+    "  fun box f0[M: Any #any](x: U8 = 1): U8 iftype A <: I[M] #any\n"
+    "  fun box f1[M: Any #any](x: U8): Any val\n"
+    "  fun box f1[M: Any #any](x: U8 = 1): U8 iftype M <: I[A] #any\n"
+    "class K[A: Any #any]\n"
+    "  new create() => None\n"
+    "  fun box f0[M: Any #any](x: U8): Any val => None\n"
+    "  fun box f0[M: Any #any](x: U8 = 1): U8 iftype A <: I[M] #any => 1\n"
+    "  fun box f1[M: Any #any](x: U8): Any val => None\n"
+    "  fun box f1[M: Any #any](x: U8 = 1): U8 iftype M <: I[A] #any => 1\n"
+    "primitive G\n"
+    "  fun a() =>\n"
+    "    let x: Any val = K[K[String] ref].f0[K[K[U8] ref] ref]()";
+
+  size_t before = subtype_work_count();
+  const char* errs[] = {"not enough arguments", NULL};
+  DO(test_expected_errors(src, "expr", errs));
+  size_t work = subtype_work_count() - before;
+  ASSERT_LT(work, (size_t)1000000);
 }
 
 TEST_F(DefaultArgsTest, UndecidedSpecializationCannotOmitItsOwnDefault)
