@@ -18,6 +18,7 @@
 #include "../type/reify.h"
 #include "../type/sanitise.h"
 #include "../type/lookup.h"
+#include "../type/overlap.h"
 #include "../type/typeparam.h"
 #include "../type/typealias.h"
 #include "../type/guard.h"
@@ -1625,40 +1626,6 @@ static bool address_has_types_from(addressof_check_t* c, ast_t* receiver,
   return ok;
 }
 
-// Whether the class `member` has every method of `type`, a trait or an
-// interface, by name. The method that `c` is about has to take the arguments
-// that `type`'s takes.
-static bool has_methods_of(addressof_check_t* c, ast_t* member, ast_t* type)
-{
-  ast_t* members = ast_childidx((ast_t*)ast_data(type), 4);
-
-  for(ast_t* m = ast_child(members); m != NULL; m = ast_sibling(m))
-  {
-    if(((ast_id(m) == TK_FUN) || (ast_id(m) == TK_BE) ||
-      (ast_id(m) == TK_NEW)) &&
-      !lookup_has_method(member, ast_name(ast_childidx(m, 1))))
-      return false;
-  }
-
-  if(!lookup_has_method(type, c->name))
-    return true;
-
-  deferred_reification_t* sub = lookup_try(c->opt, c->expr, member, c->name,
-    true);
-  deferred_reification_t* super = lookup_try(c->opt, c->expr, type, c->name,
-    true);
-  bool has = (sub == NULL) || (super == NULL) ||
-    method_arity_compatible(sub->ast, super->ast, NULL);
-
-  if(sub != NULL)
-    deferred_reify_free(sub);
-
-  if(super != NULL)
-    deferred_reify_free(super);
-
-  return has;
-}
-
 typedef bool (*signature_type_check_t)(ast_t* a, ast_t* b, pass_opt_t* opt);
 
 // same_type and can_be_same_type have the rule of bare_methods_match in
@@ -1743,27 +1710,23 @@ static bool bare_types_can_be_same(addressof_check_t* c, ast_t* a, ast_t* b)
 static bool object_can_have_nominal(addressof_check_t* c, ast_t* member,
   ast_t* type, ast_t* receiver)
 {
-  bool stopped = false;
-  bool open = type_mentions_typeparam(member) || type_mentions_typeparam(type);
-
   // A bare lambda can have two bare lambda types only if they are equivalent.
   // It also has a capability set without a type, such as `#share`.
   if(is_bare_nominal(member))
   {
-    if(open)
+    if(type_mentions_typeparam(member) || type_mentions_typeparam(type))
       return is_bare_cap_set(type) ||
         (is_bare_nominal(type) && bare_types_can_be_same(c, member, type));
 
+    bool stopped = false;
     return !subtype_never_related(member, type,
       is_subtype_ignore_cap_noting_guard, &stopped, c->opt);
   }
 
-  bool same = ast_data(member) == ast_data(type);
-
   // An object with both types is an instance of the concrete one.
   if(is_abstract_type(member))
   {
-    if(same || is_abstract_type(type))
+    if(is_abstract_type(type))
       return true;
 
     deferred_reification_t* def = lookup_has_method(type, c->name) ?
@@ -1777,17 +1740,7 @@ static bool object_can_have_nominal(addressof_check_t* c, ast_t* member,
     return !has_types;
   }
 
-  if(!same && !is_abstract_type(type))
-    return false;
-
-  if(!open)
-    return !subtype_never_related(member, type,
-      is_subtype_ignore_cap_noting_guard, &stopped, c->opt);
-
-  // A subtype check can fail here and still pass for some type argument. The
-  // names of the methods and the number of parameters don't depend on the type
-  // arguments.
-  return same || has_methods_of(c, member, type);
+  return could_overlap(member, type, c->opt) != OVERLAP_NO;
 }
 
 // False if no object with the nominal type `member` can also have the type
@@ -1818,8 +1771,11 @@ static bool object_can_have_type(addressof_check_t* c, ast_t* member,
       return object_can_have_type(c, member, ast_childidx(type, 1), receiver);
 
     case TK_TYPEPARAMREF:
-      return object_can_have_type(c, member,
-        ast_childidx((ast_t*)ast_data(type), 1), receiver);
+    {
+      ast_t* constraint = typeparam_constraint(type);
+      return (constraint == NULL) ||
+        object_can_have_type(c, member, constraint, receiver);
+    }
 
     case TK_TYPEALIASREF:
     {
@@ -1864,7 +1820,10 @@ static bool objects_take_count(addressof_check_t* c, ast_t* type)
       return objects_take_count(c, ast_childidx(type, 1));
 
     case TK_TYPEPARAMREF:
-      return objects_take_count(c, ast_childidx((ast_t*)ast_data(type), 1));
+    {
+      ast_t* constraint = typeparam_constraint(type);
+      return (constraint != NULL) && objects_take_count(c, constraint);
+    }
 
     case TK_TYPEALIASREF:
     {
@@ -1911,6 +1870,11 @@ typedef struct arity_pos_t
   // NULL.
   ast_t* param;
 
+  // There is a viewpoint, or another type parameter with a `!` or a `^`, around
+  // this in the constraint of `param`. An object here can have another
+  // capability than the one that this is written with.
+  bool changes_cap;
+
   // The innermost member of a union that this is in, or NULL.
   const union_member_pos_t* member;
 
@@ -1925,6 +1889,11 @@ typedef struct arity_pos_t
 static bool object_can_be_at(addressof_check_t* c, ast_t* type,
   const arity_pos_t* pos)
 {
+  // The subtype check for a bare lambda doesn't know the `Any` in `#share`.
+  if(!pos->changes_cap && !is_bare_nominal(type) &&
+    !typeparam_can_be((ast_t*)ast_data(pos->param), type, c->opt))
+    return false;
+
   for(const union_member_pos_t* m = pos->member; m != NULL; m = m->outer)
   {
     if(!object_can_have_type(c, type, m->type, pos->receiver))
@@ -1976,14 +1945,21 @@ static bool members_take_call(addressof_check_t* c, ast_t* type,
     }
 
     case TK_ARROW:
+      if(pos.param != NULL)
+        pos.changes_cap = true;
+
       return members_take_call(c, ast_childidx(type, 1), pos);
 
     case TK_TYPEPARAMREF:
+    {
       if(pos.param == NULL)
         pos.param = type;
+      else if(!cap_series_empty(type) || (type_eph(type) != TK_NONE))
+        pos.changes_cap = true;
 
-      return members_take_call(c,
-        ast_childidx((ast_t*)ast_data(type), 1), pos);
+      ast_t* constraint = typeparam_constraint(type);
+      return (constraint == NULL) || members_take_call(c, constraint, pos);
+    }
 
     case TK_TYPEALIASREF:
     {
@@ -2034,7 +2010,7 @@ static bool members_take_call(addressof_check_t* c, ast_t* type,
 
 static bool check_addressof_members(addressof_check_t* c, ast_t* type)
 {
-  arity_pos_t pos = {type, NULL, NULL, false};
+  arity_pos_t pos = {type, NULL, false, NULL, false};
 
   if(members_take_call(c, type, pos))
     return true;
