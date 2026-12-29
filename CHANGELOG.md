@@ -817,6 +817,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix unsafe captures of a type parameter that can be a union ([PR #9468](https://github.com/ponylang/ponyc/pull/9468))
 - Fix the written type of a lambda's `_` parameter being ignored ([PR #9469](https://github.com/ponylang/ponyc/pull/9469))
 - Fix valid actor literals rejected when a field initialiser consumes a variable next to a local with the same name ([PR #9471](https://github.com/ponylang/ponyc/pull/9471))
+- Fix objects created in a loop having the same `digestof` in release builds ([PR #9478](https://github.com/ponylang/ponyc/pull/9478))
 
 ### Added
 
