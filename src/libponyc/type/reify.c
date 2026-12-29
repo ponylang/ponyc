@@ -5261,9 +5261,15 @@ static void disallowed_ephemeral_frame(ast_t* part, capset_t which,
   note_star_typeparam(errorf, part, part);
 }
 
-bool typearg_meets_constraint(ast_t* typeparam, ast_t* typearg,
-  ast_t* typeparams, ast_t* typeargs, errorframe_t* errorf, pass_opt_t* opt)
+// typearg_meets_constraint, or typearg_meets_constraint_noting_guard if
+// `guard_stopped` isn't NULL.
+static bool meets_constraint(ast_t* typeparam, ast_t* typearg,
+  ast_t* typeparams, ast_t* typeargs, errorframe_t* errorf, bool* guard_stopped,
+  pass_opt_t* opt)
 {
+  if(guard_stopped != NULL)
+    *guard_stopped = false;
+
   // Generic code relies on a concrete constraint capability for aliasing and
   // sendability, which capability subtyping doesn't keep: trn is a subtype
   // of box, but trn! is box, not trn. So the check is is_subtype_constraint
@@ -5285,9 +5291,26 @@ bool typearg_meets_constraint(ast_t* typeparam, ast_t* typearg,
 
   ast_t* r_constraint = reify(ast_childidx(typeparam, 1), typeparams,
     typeargs, opt, true);
-  bool ok = is_subtype_constraint(typearg, r_constraint, errorf, opt);
+  bool ok = (guard_stopped != NULL) ?
+    is_subtype_constraint_noting_guard(typearg, r_constraint, guard_stopped,
+      opt) :
+    is_subtype_constraint(typearg, r_constraint, errorf, opt);
   ast_free_unattached(r_constraint);
   return ok;
+}
+
+bool typearg_meets_constraint(ast_t* typeparam, ast_t* typearg,
+  ast_t* typeparams, ast_t* typeargs, errorframe_t* errorf, pass_opt_t* opt)
+{
+  return meets_constraint(typeparam, typearg, typeparams, typeargs, errorf,
+    NULL, opt);
+}
+
+bool typearg_meets_constraint_noting_guard(ast_t* typeparam, ast_t* typearg,
+  ast_t* typeparams, ast_t* typeargs, bool* guard_stopped, pass_opt_t* opt)
+{
+  return meets_constraint(typeparam, typearg, typeparams, typeargs, NULL,
+    guard_stopped, opt);
 }
 
 bool typeargs_meet_constraints(ast_t* typeparams, ast_t* typeargs,
@@ -5469,14 +5492,49 @@ typearg_fault_t typearg_fault(ast_t* typeparam, ast_t* typearg,
     !names_replaced_typeparam(ast_childidx(typeparam, 1), typeparams, typeargs))
     return TYPEARG_OK;
 
-  if(!typearg_meets_constraint(typeparam, typearg, typeparams, typeargs,
-    errorf, opt))
-    return TYPEARG_OUTSIDE_CONSTRAINT;
+  bool stopped;
+  bool ok = typearg_meets_constraint_noting_guard(typeparam, typearg,
+    typeparams, typeargs, &stopped, opt);
+
+  if(!ok)
+  {
+    if(errorf != NULL)
+      typearg_meets_constraint(typeparam, typearg, typeparams, typeargs, errorf,
+        opt);
+
+    return stopped ? TYPEARG_UNDECIDED : TYPEARG_OUTSIDE_CONSTRAINT;
+  }
 
   if(!typearg_concrete_if_required(typeparam, typearg, opt))
     return TYPEARG_NOT_CONCRETE;
 
   return TYPEARG_OK;
+}
+
+typearg_fault_t typeargs_fault(ast_t* typeparams, ast_t* typeargs,
+  pass_opt_t* opt)
+{
+  typearg_fault_t result = TYPEARG_OK;
+  ast_t* typearg = ast_child(typeargs);
+
+  for(ast_t* typeparam = ast_child(typeparams); typeparam != NULL;
+    typeparam = ast_sibling(typeparam), typearg = ast_sibling(typearg))
+  {
+    typearg_fault_t fault = typearg_fault(typeparam, typearg, typeparams,
+      typeargs, NULL, opt);
+
+    if((fault == TYPEARG_UNDECIDED) &&
+      !typearg_concrete_if_required(typeparam, typearg, opt))
+      fault = TYPEARG_NOT_CONCRETE;
+
+    if((fault != TYPEARG_OK) && (fault != TYPEARG_UNDECIDED))
+      return fault;
+
+    if(fault == TYPEARG_UNDECIDED)
+      result = fault;
+  }
+
+  return result;
 }
 
 // Whether `def` is the class, primitive or actor made for a lambda, an object
@@ -5588,7 +5646,7 @@ bool check_constraints(ast_t* orig, ast_t* typeparams, ast_t* typeargs,
       }
     }
 
-    if(fault == TYPEARG_OUTSIDE_CONSTRAINT)
+    if((fault == TYPEARG_OUTSIDE_CONSTRAINT) || (fault == TYPEARG_UNDECIDED))
     {
       if(!report_errors)
         return false;
