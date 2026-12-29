@@ -796,9 +796,9 @@ TEST_F(LambdaTest, InferForPartialLambdaFromPartialLambdaType)
 }
 
 
-// A type that the lambda can't be, by the name of its method, by a capability
-// or by the number of type parameters, doesn't count, also if it's the only one
-// with as many parameters as the lambda.
+// A type that the lambda can't be, by the name of its method, by a capability,
+// by a written parameter type, or by the number of type parameters, doesn't
+// count, also if it's the only one with as many parameters as the lambda.
 TEST_F(LambdaTest, InferFromUnionWithATypeThatTheLambdaCantBe)
 {
   static const struct { const char* a; const char* b; const char* lambda; }
@@ -812,8 +812,7 @@ TEST_F(LambdaTest, InferFromUnionWithATypeThatTheLambdaCantBe)
       "{ref(x, y: U8 = 1) => x + y}"},
     {"{[X: Any val](U16, U8): U16} val", "{(U8): U8} val",
       "{(x, y: U8 = 1) => x + y}"},
-    // The lambda can be both, but only one has as many parameters.
-    {"{(U16): U16} val", "{(U8, U8): U8} val", "{(x, y: U8 = 1) => x + y}"}
+    {"{(U16): U16} val", "{(U8, U8): U8} val", "{(x: U8, y: U8 = 1) => x + y}"}
   };
 
   for(const auto& c : cases)
@@ -842,6 +841,101 @@ TEST_F(LambdaTest, InferFromUnionWithATypeThatTheLambdaCantBe)
     "  fun f() =>\n"
     "    let l: ({foo(U8): U8 ?} val | {(U8): U8} val) = {(x) ? => error}\n",
     "right side must be a subtype of left side");
+}
+
+
+// When a lambda or partial application with trailing default parameters matches
+// candidates with different parameter counts, exact parameter count does not
+// break ties between them.
+TEST_F(LambdaTest, InferFromUnionDoesNotPreferExactParamCount)
+{
+  // Both candidates match and agree on omitted types.
+  for(int order = 0; order < 2; order++)
+  {
+    std::string a = "{(U8): U8} val";
+    std::string b = "{(U8, U8): U8} val";
+    std::string src = "primitive P\n"
+      "  fun f() =>\n"
+      "    let l: (" + (order ? b : a) + " | " + (order ? a : b) + ") =\n"
+      "      {(x, y: U8 = 1) => x + y}\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    DO(test_compile(src.c_str(), "expr"));
+  }
+
+  // Omitted parameter type disagrees across arities.
+  for(int order = 0; order < 2; order++)
+  {
+    std::string a = "{(U16): U16} val";
+    std::string b = "{(U8, U8): U8} val";
+    std::string src = "primitive P\n"
+      "  fun f() =>\n"
+      "    let l: (" + (order ? b : a) + " | " + (order ? a : b) + ") =\n"
+      "      {(x, y: U8 = 1) => x + y}\n";
+    const char* errs[] = {
+      "a lambda parameter must specify a type or be inferable from context",
+      NULL
+    };
+    const char* frame0[] = {
+      "this lambda interface is inferred, but it's not the only one",
+      "this lambda interface is inferred, but it's not the only one",
+      NULL
+    };
+    const char** frames[] = {frame0, NULL};
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    DO(test_expected_error_frames(src.c_str(), "expr", errs, frames));
+  }
+
+  // Omitted return type disagrees across arities; defaults to None and fails.
+  for(int order = 0; order < 2; order++)
+  {
+    std::string a = "{(U8): U16} val";
+    std::string b = "{(U8, U8): U8} val";
+    std::string src = "primitive P\n"
+      "  fun f() =>\n"
+      "    let l: (" + (order ? b : a) + " | " + (order ? a : b) + ") =\n"
+      "      {(x: U8, y: U8 = 1) => x + y}\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_ERRORS_1(src.c_str(), "right side must be a subtype of left side");
+  }
+
+  // Capturing partial application with a trailing callee default: compiles when
+  // object capabilities match across arities, and fails subtyping otherwise.
+  for(int order = 0; order < 2; order++)
+  {
+    std::string a = "{(U8): U8} val";
+    std::string b_ok = "{(U8, U8): U8} val";
+    std::string b_bad = "{(U8, U8): U8} iso";
+    std::string prelude =
+      "class val C\n"
+      "  let _n: U8 = 1\n"
+      "  fun f(x: U8, y: U8 = 1): U8 => x + y + _n\n"
+      "primitive P\n"
+      "  fun g(c: C) =>\n"
+      "    let l: (";
+    {
+      std::string ok_src = prelude + (order ? b_ok : a) + " | " +
+        (order ? a : b_ok) + ") = c~f()\n";
+      SCOPED_TRACE(ok_src);
+      TearDown();
+      SetUp();
+      DO(test_compile(ok_src.c_str(), "expr"));
+    }
+    {
+      std::string bad_src = prelude + (order ? b_bad : a) + " | " +
+        (order ? a : b_bad) + ") = c~f()\n";
+      SCOPED_TRACE(bad_src);
+      TearDown();
+      SetUp();
+      TEST_ERRORS_1(bad_src.c_str(),
+        "right side must be a subtype of left side");
+    }
+  }
 }
 
 

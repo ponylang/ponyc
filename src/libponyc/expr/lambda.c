@@ -992,12 +992,6 @@ static bool has_typeparam_count(const lambda_shape_t* shape, ast_t* def)
     ast_childcount(ast_childidx(def, 2));
 }
 
-static bool has_param_count(const lambda_shape_t* shape, ast_t* def)
-{
-  return ast_childcount(ast_childidx(shape->lambda, 3)) ==
-    ast_childcount(ast_childidx(def, 3));
-}
-
 static bool has_lambda_type(ast_t* type)
 {
   if((ast_id(type) == TK_LAMBDATYPE) || (ast_id(type) == TK_BARELAMBDATYPE))
@@ -1446,7 +1440,6 @@ bool expr_lambda(pass_opt_t* opt, ast_t** astp)
       takes_written_types);
     prefer_defs(&shape, &fitting_fun_defs, &fitting_obj_caps,
       has_typeparam_count);
-    prefer_defs(&shape, &fitting_fun_defs, &fitting_obj_caps, has_param_count);
     ast_free_unattached(shape.written);
 
     astlist_t* new_fun_defs = NULL;
