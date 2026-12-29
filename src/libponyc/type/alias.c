@@ -1769,9 +1769,71 @@ static ast_t* consume_type_rule(ast_t* type, token_id cap, eph_rule_t rule,
   return NULL;
 }
 
+// Whether `type` is a recursive alias, or a union, a tuple or another alias with
+// one that isn't inside a type argument. `seen` has the aliases without one.
+static bool has_recursive_alias_rec(ast_t* type, alias_memo_t** seen)
+{
+  switch(ast_id(type))
+  {
+    case TK_UNIONTYPE:
+    case TK_TUPLETYPE:
+      for(ast_t* c = ast_child(type); c != NULL; c = ast_sibling(c))
+      {
+        if(has_recursive_alias_rec(c, seen))
+          return true;
+      }
+
+      return false;
+
+    case TK_TYPEALIASREF:
+    {
+      if(typealias_is_recursive((ast_t*)ast_data(type)))
+        return true;
+
+      const void* ignored;
+
+      if(alias_memo_get(*seen, type, &ignored))
+        return false;
+
+      ast_t* unfolded = typealias_unfold_nested_keep_recursive(type);
+      bool found = (unfolded != NULL) &&
+        has_recursive_alias_rec(unfolded, seen);
+      ast_free_unattached(unfolded);
+      alias_memo_add(seen, type, NULL);
+      return found;
+    }
+
+    default:
+      return false;
+  }
+}
+
+static bool has_recursive_alias(ast_t* type)
+{
+  alias_memo_t* seen = NULL;
+  bool found = has_recursive_alias_rec(type, &seen);
+  alias_memo_free(seen);
+  return found;
+}
+
 static ast_t* consume_whole_type(ast_t* type, token_id cap, eph_rule_t rule,
   ast_t* pos, pass_opt_t* opt, refused_cap_t* refused)
 {
+  // A recursive alias isn't the same type as what it names when types merge (see
+  // guard_types_merge), so it stays if there is nothing to change. That is so if
+  // an alias of the value has the same type: a `^` only matters for what can be
+  // iso or trn. Callers free the result for a union, a tuple or an alias, so
+  // this gives them a copy.
+  if(((cap == TK_NONE) || (cap == TK_ALIASED)) && has_recursive_alias(type))
+  {
+    ast_t* aliased = alias(type, opt);
+
+    if(aliased == type)
+      return ast_dup(type);
+
+    ast_free_unattached(aliased);
+  }
+
   elements_t elements = elements_start();
   ast_t* consumed = consume_type_rule(type, cap, rule, &elements, pos, opt,
     refused);

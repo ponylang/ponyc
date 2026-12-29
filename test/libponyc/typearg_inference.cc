@@ -10389,6 +10389,50 @@ TEST_F(TypeArgInferenceTest, EqualTuplesBesideAViewpointOfTheirRecursiveAlias)
   }
 }
 
+TEST_F(TypeArgInferenceTest, EqualTuplesBesideARecursiveAlias)
+{
+  // Joining W and H doesn't open R, so each type still has R as it is written.
+  const char* tests[][2] =
+  {
+    {"x: (W | H | R), y: (C | R)", NULL},
+    {"x: Array[(W | H | R)], y: Array[(C | R)]", NULL},
+    {"x: Array[(R | H | W)], y: Array[(C | R)]", NULL},
+    {"x: {(U16): (W | H | R)} val, y: {(U16): (C | R)} val", NULL},
+    {"x: {((W | H | R)): U8} val, y: {((R | C)): U8} val", NULL},
+    {"x: ({(U16): (W | H | R)} val, U8), y: ({(U16): (C | R)} val, U8)", NULL},
+    // R isn't the same type as what it names.
+    {"x: (W | H | R), y: (C | Array[R] | None)",
+      "the arguments give conflicting types for type parameter 'N'"}
+  };
+
+  for(auto test : tests)
+  {
+    TearDown();
+    SetUp();
+
+    std::string src = std::string(
+      "interface val WF\n"
+      "  fun area(width: U32, height: U32): U32\n"
+      "interface val HF\n"
+      "  fun area(height: U32, width: U32): U32\n"
+      "type W is (WF, U8)\n"
+      "type H is (HF, U8)\n"
+      "type C is ((WF | HF), U8)\n"
+      "type R is (Array[R] | None)\n"
+      "actor Main\n"
+      "  new create(env: Env) => None\n"
+      "primitive P\n"
+      "  fun same[N](a: N, b: N) => None\n"
+      "  fun f(") + test[0] + ") => same(x, y)\n";
+    SCOPED_TRACE(src);
+
+    if(test[1] == NULL)
+      TEST_COMPILE(src.c_str());
+    else
+      TEST_ERRORS_1(src.c_str(), test[1]);
+  }
+}
+
 TEST_F(TypeArgInferenceTest, EqualTuplesInAGenericLambdaType)
 {
   // Each alias has the one below it twice, and all of them name T.
