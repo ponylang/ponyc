@@ -838,6 +838,9 @@ else()
         set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -Wno-unknown-warning-option")
     endif()
     set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -std=gnu++11 -Werror -fno-rtti ${PONY_PIC_FLAG} -fexceptions")
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -Wunused-function")
+    endif()
     if(CMAKE_C_COMPILER_ID STREQUAL "GNU")
         # GCC prints a note for each struct whose layout an earlier GCC
         # version changed. A note is not a warning, so -Werror does not stop
