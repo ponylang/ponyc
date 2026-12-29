@@ -11529,6 +11529,8 @@ TEST_F(TypeArgInferenceTest, UndecidedCheck_MemberThatTheReceiverCantUse)
     {"String ref", "(B iso & A iso)", "r.f(e)", NULL},
     {"String ref", "AB", "r.f[E](e)", NULL},
     {"String ref", "AB", "r.f(e)", NULL},
+    {"Array[X]", "(A iso & B iso)", "r.f[E](e)", NULL},
+    {"Array[X]", "(B iso & A iso)", "r.f[E](e)", NULL},
     {"String val", "(A box & B box)", "r.f[E](e)", NULL},
     {"String val", "(A box & B box)", "r.f(e)", NULL},
 
@@ -11538,7 +11540,6 @@ TEST_F(TypeArgInferenceTest, UndecidedCheck_MemberThatTheReceiverCantUse)
 
     {"U8", "(A iso & B iso)", "r.f[E](e)", undecided},
     {"U8", "(A iso & B iso)", "r.f(e)", undecided},
-    {"Array[X]", "(A iso & B iso)", "r.f[E](e)", undecided},
     {"String ref", "(A ref & B ref)", "r.f[E](e)", undecided},
     {"String ref", "(A iso & B iso)", "r.f[E](e); 1", undecided},
     {"String ref", "(A iso & B iso)", "r.f(e); 1", undecided},
@@ -11559,6 +11560,105 @@ TEST_F(TypeArgInferenceTest, UndecidedCheck_MemberThatTheReceiverCantUse)
       "    " + row.call;
     SCOPED_TRACE(src);
     DO(check_default_row(src, row.error));
+  }
+}
+
+// An iso can only use a ref method if the arguments are sendable. In a recover,
+// that also goes for a receiver from outside of it. The arguments have no types
+// yet when ponyc checks written type arguments.
+TEST_F(TypeArgInferenceTest, UndecidedCheck_MemberThatTheArgumentsRuleOut)
+{
+  const char* undecided = "type argument is outside its constraint";
+  const char* ab_iso = "(A iso & B iso)";
+  const char* ab_ref = "(A ref & B ref)";
+  const struct { const char* receiver; const char* call; const char* error; }
+    rows[] =
+  {
+    {ab_iso, "r.f[E](e, k)", NULL},
+    {ab_iso, "r.f(e, k)", NULL},
+    {"(B iso & A iso)", "r.f[E](e, k)", NULL},
+    {"AB", "r.f[E](e, k)", NULL},
+    {"(A trn & B trn)", "r.f[E](e, k)", NULL},
+    {"(D iso | (A iso & B iso))", "r.f[E](e, k)", NULL},
+    {"((B iso & A iso) | D iso)", "r.f[E](e, k)", NULL},
+    {ab_iso, "r.f[E](e where k = k)", NULL},
+    {ab_iso, "r.f[E](where k = k, x = e)", NULL},
+    {ab_iso, "r.f[E](e, if true then v else k end)", NULL},
+    {ab_iso, "r.>f[E](e, k); 1", NULL},
+    {ab_iso, "r~f[E](e, k)()", NULL},
+    {ab_iso, "r~f[E](e)(k)", NULL},
+    {ab_iso, "r.f[E, U8](e, k)", NULL},
+    {ab_ref, "recover let n: K ref = K; r.f[E](e, n) end", NULL},
+
+    {ab_iso, "r.f[E](e, v)", undecided},
+    {ab_iso, "r.f(e, v)", undecided},
+    {"(B iso & A iso)", "r.f[E](e, v)", undecided},
+    {"(D iso | (A iso & B iso))", "r.f[E](e, v)", undecided},
+    {ab_iso, "r.f[E](e where k = v)", undecided},
+    {ab_iso, "r.f[E, U8](e, v)", undecided},
+    {ab_iso, "r.>f[E](e, v); 1", undecided},
+    {ab_ref, "r.f[E](e, k)", undecided},
+    {ab_ref, "recover r.f[E](e, v) end", undecided}
+  };
+
+  for(const auto& row : rows)
+  {
+    std::string src = std::string(undecided_types) +
+      "class K\n"
+      "interface A\n"
+      "  fun ref f[X: (Nested[None] | String), Y: Any val = U8]\n"
+      "    (x: X, k: K box): U8\n"
+      "interface B\n"
+      "  fun tag f[X: Any val, Y: Any val = U8](x: X, k: K box): U8\n"
+      "interface D\n"
+      "  fun tag f[X: Any val, Y: Any val = U8](x: X, k: K box): U8\n"
+      "  fun tag only_d()\n"
+      "type AB is (A iso & B iso)\n"
+      "primitive P\n"
+      "  fun g(r: " + row.receiver + ", e: E, k: K ref, v: K val): U8 =>\n"
+      "    " + row.call;
+    SCOPED_TRACE(src);
+    DO(check_default_row(src, row.error));
+  }
+}
+
+// Only the constraint in A has a check without an answer.
+TEST_F(TypeArgInferenceTest, UndecidedCheck_DefaultsAndCapsOfTheMembers)
+{
+  const char* undecided = "type argument is outside its constraint";
+  const struct { const char* a; const char* b; const char* k;
+    const char* error; } rows[] =
+  {
+    {"fun ref f[X: @, Y: Any #any = K ref]", "fun tag f[X: Any val, "
+      "Y: Any #any = K ref]", "k", NULL},
+
+    // A counts with its own default, but not with the one of B.
+    {"fun ref f[X: @, Y: Any #any = U8]", "fun tag f[X: Any val, "
+      "Y: Any #any = K ref]", "v", undecided},
+
+    // Here the arguments rule out B.
+    {"fun tag f[X: @, Y: Any #any = K ref]", "fun ref f[X: Any val, "
+      "Y: Any #any = K ref]", "k", undecided}
+  };
+
+  for(const auto& row : rows)
+  {
+    for(const char* receiver : {"(A iso & B iso)", "(B iso & A iso)"})
+    {
+      std::string a = row.a;
+      a.replace(a.find('@'), 1, "(Nested[None] | String)");
+      std::string src = std::string(undecided_types) +
+        "class K\n"
+        "interface A\n"
+        "  " + a + "(x: X, k: K box): Y\n"
+        "interface B\n"
+        "  " + row.b + "(x: X, k: K box): Y\n"
+        "primitive P\n"
+        "  fun g(r: " + receiver + ", e: E, k: K ref, v: K val): K ref =>\n"
+        "    r.f[E](e, " + row.k + ")";
+      SCOPED_TRACE(src);
+      DO(check_default_row(src, row.error));
+    }
   }
 }
 

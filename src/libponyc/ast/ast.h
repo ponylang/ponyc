@@ -52,6 +52,7 @@ enum
   // On a type: some field may be unset.
   // On a TK_THIS, the bit is AST_FLAG_ASSUMED_COMPLETE.
   // On a TK_IFTYPE_SET, the bit is AST_FLAG_IFTYPE_TAKEN_BRANCH.
+  // On a TK_TYPEARGS, the bit is AST_FLAG_TYPEARGS_UNDECIDED.
   AST_FLAG_INCOMPLETE   = 0x200000,
   // On a TK_THIS only (disjoint from types): the expr pass typed it as if every
   // field had a value, before the code that runs earlier had types. The flow
@@ -64,6 +65,12 @@ enum
   // codegen use the taken branch's type and value instead of the iftype's
   // overall type.
   AST_FLAG_IFTYPE_TAKEN_BRANCH = AST_FLAG_INCOMPLETE,
+  // On a TK_TYPEARGS only (disjoint from types, TK_THIS and TK_IFTYPE_SET): the
+  // type arguments that a call writes for a method, if ponyc can't tell whether
+  // a member of the receiver accepts them. The arguments of the call can still
+  // show that the member doesn't count. settle_members in expr/call.c checks
+  // that and clears the flag.
+  AST_FLAG_TYPEARGS_UNDECIDED = AST_FLAG_INCOMPLETE,
   // On TK_USE: import the referenced module.
   // On child 0 of a TK_METHODGROUP, the bit is AST_FLAG_OVERRIDDEN_DEFAULT.
   // On TK_VAR and TK_LET, the bit is AST_FLAG_INFERRED_TYPE.
