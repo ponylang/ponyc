@@ -1838,3 +1838,147 @@ TEST_F(IsectTest, RecursiveAliasWithAClassInTheIntersection)
 
 #undef IN_KEPT_VIEWS
 #undef KEPT_VIEWS
+
+// The type arguments of the lambda type repeat every 3 and every 5 steps, so it
+// takes 15 steps until the first ones of both groups are the same pair again.
+#define ROTATED(name, lambda) \
+  "type " name "[A: Any #any, B: Any #any, C: Any #any, D: Any #any,\n" \
+  "  E: Any #any, F: Any #any, G: Any #any, H: Any #any] is\n" \
+  "  (None | ((A | D) & I3 ref) | " lambda ")\n"
+
+#define NEXT "[B, C, A, E, F, G, H, D]"
+
+#define USE_ROTATED(aliases, use) \
+  "interface I1\n" \
+  "  fun i1()\n" \
+  "interface I2\n" \
+  "  fun i2()\n" \
+  "interface I3\n" \
+  "  fun i3()\n" \
+  aliases \
+  "class X\n" \
+  "  fun f(x: " use ") => None\n" MAIN
+
+#define MEET_IN_NO_STEP \
+  "R[Any ref, Any ref, I1 ref, Any ref, Any ref, Any ref, Any ref, Any ref]"
+#define MEET_IN_FIRST_STEP \
+  "R[I1 ref, Any ref, Any ref, I2 ref, Any ref, Any ref, Any ref, Any ref]"
+#define MEET_IN_LAST_STEP \
+  "R[Any ref, Any ref, I1 ref, Any ref, Any ref, Any ref, Any ref, I2 ref]"
+
+TEST_F(IsectTest, AliasLambdaThatRepeatsAfterManySteps)
+{
+#define R ROTATED("R", "{(U8): Array[R" NEXT "]}")
+  VALID(USE_ROTATED(R, MEET_IN_NO_STEP));
+  INVALID(USE_ROTATED(R, MEET_IN_FIRST_STEP),
+    KIND("(I1 ref | I2 ref)", "a union type"));
+  INVALID(USE_ROTATED(R, MEET_IN_LAST_STEP),
+    KIND("(I1 ref | I2 ref)", "a union type"));
+#undef R
+}
+
+TEST_F(IsectTest, AliasLambdaInALambdaThatRepeatsAfterManySteps)
+{
+#define R ROTATED("R", "{(U8): {(U16): Array[R" NEXT "]}}")
+  VALID(USE_ROTATED(R, MEET_IN_NO_STEP));
+  INVALID(USE_ROTATED(R, MEET_IN_LAST_STEP),
+    KIND("(I1 ref | I2 ref)", "a union type"));
+#undef R
+}
+
+TEST_F(IsectTest, AliasLambdasOfTwoAliasesThatRepeatAfterManySteps)
+{
+#define R \
+  ROTATED("R", "{(U8): Array[Q" NEXT "]}") \
+  "type Q[A: Any #any, B: Any #any, C: Any #any, D: Any #any,\n" \
+  "  E: Any #any, F: Any #any, G: Any #any, H: Any #any] is\n" \
+  "  (None | {(U16): Array[R[A, B, C, D, E, F, G, H]]})\n"
+  VALID(USE_ROTATED(R, MEET_IN_NO_STEP));
+  INVALID(USE_ROTATED(R, MEET_IN_LAST_STEP),
+    KIND("(I1 ref | I2 ref)", "a union type"));
+#undef R
+}
+
+TEST_F(IsectTest, AliasGenericLambdaThatRepeatsAfterManySteps)
+{
+#define R ROTATED("R", "{[Y: Any val](Y): Array[R" NEXT "]}")
+  VALID(USE_ROTATED(R, MEET_IN_NO_STEP));
+  INVALID(USE_ROTATED(R, MEET_IN_LAST_STEP),
+    KIND("(I1 ref | I2 ref)", "a union type"));
+#undef R
+}
+
+#undef MEET_IN_LAST_STEP
+#undef MEET_IN_FIRST_STEP
+#undef MEET_IN_NO_STEP
+#undef USE_ROTATED
+#undef NEXT
+#undef ROTATED
+
+// W is only large in the first step, and G gets larger with each step. The pair
+// is 2 steps after the second use of R, and 14 steps after the first one.
+TEST_F(IsectTest, AliasLambdaUsedAgainWithALaterStep)
+{
+#define TWO_USES(first, second) \
+  "interface I1\n" \
+  "  fun i1()\n" \
+  "interface I2\n" \
+  "  fun i2()\n" \
+  "interface I3\n" \
+  "  fun i3()\n" \
+  "type R[W: Any val, G: Any val, A: Any #any, B: Any #any, C: Any #any,\n" \
+  "  D: Any #any, E: Any #any, F: Any #any, H: Any #any, I: Any #any] is\n" \
+  "  (None | ((A | D) & I3 ref) |\n" \
+  "    {(G, W): Array[R[U8, Array[G] val, B, C, A, E, F, H, I, D]]})\n" \
+  "type Array4[A: Any val] is Array[Array[Array[Array[A] val] val] val] val\n" \
+  "type T is (None | Array[R[" first "]] | Array[R[" second "]])\n" \
+  "class X\n" \
+  "  fun f(x: T) => None\n" MAIN
+
+#define STEP_0 \
+  "(U8, U8, U8, U8, U8, U8, U8, U8, U8, U8, U8, U8, U8), U8, " \
+  "Any ref, Any ref, I1 ref, Any ref, Any ref, Any ref, Any ref, I2 ref"
+#define STEP_12 \
+  "U8, Array4[Array4[Array4[U8]]], " \
+  "Any ref, Any ref, I1 ref, Any ref, Any ref, I2 ref, Any ref, Any ref"
+
+  INVALID(TWO_USES(STEP_0, STEP_12),
+    KIND("(I1 ref | I2 ref)", "a union type"));
+  INVALID(TWO_USES(STEP_12, STEP_0),
+    KIND("(I1 ref | I2 ref)", "a union type"));
+#undef STEP_12
+#undef STEP_0
+#undef TWO_USES
+}
+
+// The type arguments of R can get into all 720 orders. That's too many to check
+// each one, but it isn't an error.
+TEST_F(IsectTest, AliasLambdaWithTooManyStepsIsValid)
+{
+  VALID(
+    "interface I1\n"
+    "  fun i1()\n"
+    "interface I2\n"
+    "  fun i2()\n"
+    "type R[A: Any val, B: Any val, C: Any val, D: Any val, E: Any val,\n"
+    "  F: Any val] is\n"
+    "  (None | (I1 & I2) |\n"
+    "    {(Array[R[B, A, C, D, E, F]]): Array[R[B, C, D, E, F, A]]})\n"
+    "class X\n"
+    "  fun f(x: R[U8, U16, U32, U64, I8, I16]) => None\n" MAIN);
+}
+
+// Each step has a new type parameter as the type argument, so the check has to
+// stop.
+TEST_F(IsectTest, AliasLambdaWithANewTypeParameterInEachStep)
+{
+  VALID(
+    "interface I1\n"
+    "  fun i1()\n"
+    "interface I2\n"
+    "  fun i2()\n"
+    "type R[A: Any val] is\n"
+    "  (None | (I1 & I2) | {[B: A](B): Array[R[B]]})\n"
+    "class X\n"
+    "  fun f(x: R[U8]) => None\n" MAIN);
+}
