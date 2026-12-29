@@ -4019,6 +4019,11 @@ bool expr_object(pass_opt_t* opt, ast_t** astp)
 
   ast_setflag(def, AST_FLAG_OBJECT_LITERAL);
 
+  // The literal's methods are checked with their own guards and iftypes, which
+  // don't include the ones around the literal.
+  if(in_unsatisfiable_specialization(opt, ast))
+    ast_setflag(def, AST_FLAG_LITERAL_NEVER_RUNS);
+
   // A bare lambda, `__loc` and a partial application have no `create`. Their
   // constructor has a name that a program can't write, so it can't clash with a
   // name in the file. A hygienic id would shift the numbers in the names of the

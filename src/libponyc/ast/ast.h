@@ -77,6 +77,8 @@ enum
   // On a TK_IFTYPE_SET, the bit is AST_FLAG_IFTYPE_DECLARED_TARGET.
   // On a TK_PARAM, the bit is AST_FLAG_TYPES_DIFFER.
   // On TK_WHILE and TK_REPEAT, the bit is AST_FLAG_BREAK_ERROR.
+  // On the definition of a literal's anonymous type, the bit is
+  // AST_FLAG_LITERAL_NEVER_RUNS.
   AST_FLAG_IMPORT       = 0x400000,
   // On child 0 of a TK_METHODGROUP only (disjoint from TK_USE): an unguarded
   // default retained only for its static signature because an inherited
@@ -140,6 +142,10 @@ enum
   AST_FLAG_TYPES_DIFFER = AST_FLAG_IMPORT,
   // A break of this loop has an error, so its value isn't in the loop's type.
   AST_FLAG_BREAK_ERROR = AST_FLAG_IMPORT,
+  // On the definition of the anonymous type of an object literal or a lambda
+  // only (disjoint from type expressions): no types satisfy the guard and the
+  // iftypes around the literal, so nothing creates it.
+  AST_FLAG_LITERAL_NEVER_RUNS = AST_FLAG_IMPORT,
 
   // Loop part has a reachable break without a value.
   // On a type argument, the bit is AST_FLAG_DEFAULT_TYPEARG.
