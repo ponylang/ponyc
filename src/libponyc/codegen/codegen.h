@@ -374,6 +374,10 @@ typedef struct compile_t
   // The pairs of types for which bare_types_related in gentrace.c is
   // BARE_UNDECIDED. gentrace_holder_bodies frees the list.
   struct undecided_bare_t* undecided_bare;
+
+  // Whether the type that genmatch.c matches has a bare type in it. If not, no
+  // element of a tuple can be a bare value.
+  bool match_bare;
 } compile_t;
 
 // Gives the runtime functions in c->module the attributes that the runtime

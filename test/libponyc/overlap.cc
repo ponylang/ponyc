@@ -1056,6 +1056,43 @@ TEST_F(OverlapTest, BareTypeAndPointer)
   OVERLAP_BOTH(NO, "bare_a", "ptr_u8");
 }
 
+// One value has two bare types only if one is a subtype of the other for some
+// type arguments.
+TEST_F(OverlapTest, TwoBareTypes)
+{
+  const char* src =
+    "class C\n"
+    "class G[A: Any #any*]\n"
+
+    "interface Test\n"
+    "  fun z[A](plain: @{(): None}, same: @{(): None}, u8: @{(U8): None},\n"
+    "    result: @{(): U8}, a: @{(A): None},\n"
+    "    c_ref: @{(C ref): None}, c_box: @{(C box): None},\n"
+    "    eph: @{(): C iso^}, no_eph: @{(): C iso},\n"
+    "    in_eph: @{({(): C iso^}): None}, in_no_eph: @{({(): C iso}): None},\n"
+    "    a_eph: @{(A): C iso^}, a_no_eph: @{(A): C iso},\n"
+    "    arg_eph: @{(G[C iso^]): None}, arg_no_eph: @{(G[C iso]): None})";
+
+  TEST_COMPILE(src);
+
+  OVERLAP_BOTH(MAYBE, "plain", "same");
+  OVERLAP_BOTH(NO, "plain", "u8");
+  OVERLAP_BOTH(NO, "plain", "result");
+  OVERLAP_BOTH(NO, "c_ref", "c_box");
+  OVERLAP_BOTH(NO, "arg_eph", "arg_no_eph");
+
+  // A can be U8.
+  OVERLAP_BOTH(MAYBE, "a", "u8");
+  OVERLAP_BOTH(NO, "a", "plain");
+
+  OVERLAP_BOTH(NO, "eph", "no_eph");
+  OVERLAP_BOTH(NO, "in_eph", "in_no_eph");
+
+  // No value has both types, but the check doesn't compare a ^ in a signature
+  // with a type parameter.
+  OVERLAP_BOTH(MAYBE, "a_eph", "a_no_eph");
+}
+
 // A class against an interface whose method it lacks or can't match in
 // shape.
 TEST_F(OverlapTest, MethodShapeMismatch)

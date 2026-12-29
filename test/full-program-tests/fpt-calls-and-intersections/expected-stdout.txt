@@ -97,3 +97,4 @@ number-union-parameters-of-two-traits: 5
 number-union-parameters-of-two-traits: true
 number-union-parameters-of-two-traits: 1.5
 number-union-parameters-of-two-traits: 7
+tuple-with-nosupertype-in-a-union-and-any: tuple 3

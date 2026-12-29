@@ -56,7 +56,7 @@ actor _Runner
     _idx = _idx + 1
     if not _launch() then
       _finished = true
-      let expected: USize = 33
+      let expected: USize = 35
       if _idx != expected then
         _failed = true
         _log(
@@ -169,6 +169,12 @@ actor _Runner
     | 32 =>
       _start("union-of-tuples-stored-in-place-method-signatures")
       BM33Main(this, _idx)
+    | 33 =>
+      _start("match-tuples-with-bare-lambda")
+      BM34Main(this, _idx)
+    | 34 =>
+      _start("match-takes-object-beside-bare-lambda-after-collection")
+      BM35Main(this, _idx)
     else
       return false
     end

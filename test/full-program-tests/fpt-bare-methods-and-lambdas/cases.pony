@@ -1,3 +1,5 @@
+use @pony_ctx[Pointer[None]]()
+use @pony_triggergc[None](ctx: Pointer[None])
 use @pony_exitcode[None](code: I32)
 use @pony_get_exitcode[I32]()
 
@@ -2212,3 +2214,482 @@ class BM33Main
     try sink.print(numbers(0)?._1.number_bm33().string()) end
     let exp: String = "77\n77\n78\n3\n79\n5\n80\n6\n"
     sink.finish(exp, runner, idx)
+
+// match and as on tuples with a bare lambda. A bare lambda has no descriptor,
+// so the descriptor of its tuple shows which type it has. Each check has its
+// own class in the signatures, so that no check makes a tuple type reachable
+// for another one.
+class val BM34P[A]
+  new val create() => None
+
+type BM34Get[A] is @{(BM34P[A]): U32}
+type BM34Add[A] is @{(BM34P[A], U8): U32}
+
+class val BM34Two
+class val BM34Nested
+class val BM34Second
+class val BM34Ignored
+class val BM34Sizes
+class val BM34Others
+class val BM34Pointer
+class val BM34As
+class val BM34AsUnion
+class val BM34One
+class val BM34Eq
+class val BM34Generic
+class val BM34Args
+class val BM34Whole
+class val BM34Other
+class val BM34Deep
+class val BM34Inner
+class val BM34Eph
+
+interface val BM34Named
+  fun name_bm34(): String
+
+class val BM34Name
+  fun name_bm34(): String => "name"
+
+struct BM34Point
+  var x: U32 = 5
+
+primitive BM34IsSeven
+  fun eq(f: BM34Get[BM34Eq]): Bool => f(BM34P[BM34Eq]) == 7
+
+primitive BM34IsWhole
+  fun eq(o: (BM34Get[BM34Whole], U8)): Bool => o._1(BM34P[BM34Whole]) == 7
+
+// The tuple that it takes is stored in another way than those in the match.
+primitive BM34IsOther
+  fun eq(o: (BM34Get[BM34Other], (U8 | String))): Bool =>
+    (o._1(BM34P[BM34Other]) == 7) and
+      (match \exhaustive\ o._2
+      | let n: U8 => n == 1
+      | let s: String => s == "s"
+      end)
+
+primitive BM34IsDeep
+  fun eq(o: (BM34Get[BM34Deep], U8)): Bool => o._1(BM34P[BM34Deep]) == 7
+
+class val BM34Is
+  let _n: U8
+  new val create(n: U8) => _n = n
+  fun eq(o: U8): Bool => _n == o
+
+// They differ only in a ^, so one match can't tell them apart.
+type BM34Shared is @{(BM34P[BM34Eph]): String iso}
+type BM34Unique is @{(BM34P[BM34Eph]): String iso^}
+
+trait BM34T1
+  fun f_bm34(): ((@{(BM34Name): U32}, U8) | U16)
+trait BM34T2
+  fun f_bm34(): ((@{(BM34Point): U32}, U8) | U16)
+class BM34Both is (BM34T1 & BM34T2)
+  fun f_bm34(): U16 => 9
+
+primitive BM34Pick[T: (Any val & Stringable val)]
+  fun apply(
+    x: ((@{(BM34P[BM34Generic], T): T}, U8) | (@{(BM34P[BM34Generic]): T}, U8)
+      | None),
+    v: T): String
+  =>
+    let p = BM34P[BM34Generic]
+    match \exhaustive\ x
+    | (let f: @{(BM34P[BM34Generic]): T}, _) => "none " + f(p).string()
+    | (let f: @{(BM34P[BM34Generic], T): T}, _) => "one " + f(p, v).string()
+    | None => "None"
+    end
+
+// Whether the case can match depends on the type argument.
+primitive BM34IfU8[T: Any val]
+  fun apply(x: (@{(BM34P[BM34Args], T): U32}, U8)): String =>
+    match x
+    | (let f: @{(BM34P[BM34Args], U8): U32}, _) =>
+      "u8 " + f(BM34P[BM34Args], 3).string()
+    else
+      "else"
+    end
+
+  fun nested(x: ((@{(BM34P[BM34Args], T): U32}, U8), U8)): String =>
+    match x
+    | ((let f: @{(BM34P[BM34Args], U8): U32}, _), 1) =>
+      "u8 " + f(BM34P[BM34Args], 4).string()
+    else
+      "else"
+    end
+
+class BM34Main
+  new create(runner: _Runner, idx: USize) =>
+    let sink = _LineSink
+
+    sink.print(two((@{(p: BM34P[BM34Two]): U32 => 7}, 1)))
+    sink.print(two((@{(p: BM34P[BM34Two], n: U8): U32 => n.u32() + 100}, 2)))
+
+    sink.print(nested(((@{(p: BM34P[BM34Nested]): U32 => 7}, 3), "n")))
+    sink.print(nested(((@{(p: BM34P[BM34Nested], n: U8): U32 => n.u32()}, 4),
+      "n")))
+    sink.print(nested(None))
+
+    sink.print(second((1, @{(p: BM34P[BM34Second]): U32 => 7})))
+    sink.print(second((1, @{(p: BM34P[BM34Second], n: U8): U32 => 8})))
+
+    sink.print(ignored((@{(p: BM34P[BM34Ignored]): U32 => 7}, 1)))
+    sink.print(ignored((@{(p: BM34P[BM34Ignored], n: U8): U32 => 8}, 2)))
+
+    let sized: BM34Get[BM34Sizes] = @{(p: BM34P[BM34Sizes]): U32 => 7}
+    let sized': BM34Add[BM34Sizes] =
+      @{(p: BM34P[BM34Sizes], n: U8): U32 => 8}
+    sink.print(sizes((sized, 1)))
+    sink.print(sizes(("s", 2, sized)))
+    sink.print(sizes(("s", 3, sized')))
+    sink.print(sizes(None))
+
+    sink.print(others((@{(p: BM34P[BM34Others]): U32 => 7}, 1)))
+    sink.print(others(("text", 2)))
+    sink.print(others((BM34Name, 3)))
+    sink.print(others((BM34Point, 4)))
+    sink.print(others(None))
+
+    sink.print(pointer((@{(p: BM34P[BM34Pointer]): U32 => 7}, 1)))
+    sink.print(pointer((Pointer[None], 2)))
+    sink.print(pointer((USize(3), 3)))
+
+    sink.print(cast((@{(p: BM34P[BM34As]): U32 => 7}, 1)))
+    sink.print(cast((@{(p: BM34P[BM34As], n: U8): U32 => 8}, 1)))
+    sink.print(cast_union((@{(p: BM34P[BM34AsUnion], n: U8): U32 => 8}, 1)))
+    sink.print(cast_union("text"))
+
+    sink.print(one((@{(p: BM34P[BM34One]): U32 => 7}, 9)))
+    sink.print(one((@{(p: BM34P[BM34One]): U32 => 7}, 8)))
+
+    sink.print(equal((@{(p: BM34P[BM34Eq]): U32 => 7}, 1)))
+    sink.print(equal((@{(p: BM34P[BM34Eq]): U32 => 8}, 1)))
+    sink.print(equal((@{(p: BM34P[BM34Eq], n: U8): U32 => 7}, 1)))
+
+    sink.print(BM34Pick[U32](
+      (@{(p: BM34P[BM34Generic], x: U32): U32 => x + 1}, 0), 41))
+    sink.print(BM34Pick[U32]((@{(p: BM34P[BM34Generic]): U32 => 9}, 0), 41))
+    sink.print(BM34Pick[U32](None, 41))
+
+    let to_u8 = @{(p: BM34P[BM34Args], n: U8): U32 => n.u32()}
+    let to_u16 = @{(p: BM34P[BM34Args], n: U16): U32 => n.u32()}
+    sink.print(BM34IfU8[U8]((to_u8, 1)))
+    sink.print(BM34IfU8[U16]((to_u16, 1)))
+    sink.print(BM34IfU8[U8].nested(((to_u8, 1), 1)))
+    sink.print(BM34IfU8[U16].nested(((to_u16, 1), 1)))
+
+    sink.print(whole((@{(p: BM34P[BM34Whole]): U32 => 7}, 1)))
+    sink.print(whole((@{(p: BM34P[BM34Whole]): U32 => 8}, 1)))
+    sink.print(whole((@{(p: BM34P[BM34Whole], n: U8): U32 => 7}, 1)))
+    sink.print(whole((BM34Name, 1)))
+
+    sink.print(other((@{(p: BM34P[BM34Other]): U32 => 7}, 1)))
+    sink.print(other((@{(p: BM34P[BM34Other]): U32 => 7}, "s")))
+    sink.print(other((@{(p: BM34P[BM34Other], n: U8): U32 => 7}, 1)))
+
+    sink.print(deep((1, (@{(p: BM34P[BM34Deep]): U32 => 7}, 1))))
+    sink.print(deep((1, (@{(p: BM34P[BM34Deep], n: U8): U32 => 7}, 1))))
+    sink.print(deep((1, (BM34Name, 1))))
+
+    sink.print(inner((1, @{(p: BM34P[BM34Inner]): U32 => 7}), "a"))
+    sink.print(inner((1, BM34Name), "a"))
+    sink.print(inner((2, BM34Name), None))
+
+    sink.print(shared((@{(p: BM34P[BM34Eph]): String iso => "a".clone()}, 1)))
+    sink.print(shared(None))
+    sink.print(unique((@{(p: BM34P[BM34Eph]): String iso^ => "b".clone()}, 2)))
+    sink.print(unique(None))
+
+    // No value is in both tuples, so the call returns a U16.
+    let both: (BM34T1 & BM34T2) = BM34Both
+    let number: U16 = both.f_bm34()
+    sink.print(number.string())
+
+    let exp: String =
+      "get 7 1\nadd 102 2\n" +
+      "get 7 n\nadd 4 n\nNone\n" +
+      "get\nadd\n" +
+      "get 1\nadd 2\n" +
+      "two 7\nget 7\nadd 8\nNone\n" +
+      "get 7\ntext\nname\n5\nNone\n" +
+      "get 7\nnull true\nnumber 3\n" +
+      "get 7\nerror\nadd\nerror\n" +
+      "nine\n7 8\n" +
+      "seven\nget\nadd\n" +
+      "one 42\nnone 9\nNone\n" +
+      "u8 3\nelse\nu8 4\nelse\n" +
+      "whole\nelse\nelse\nelse\n" +
+      "other\nother\nelse\n" +
+      "deep\nelse\nelse\n" +
+      "get 7\nis name\nname\n" +
+      "shared 1\nNone\nunique b 2\nNone\n" +
+      "9\n"
+    sink.finish(exp, runner, idx)
+
+  fun tag two(x: ((BM34Get[BM34Two], U8) | (BM34Add[BM34Two], U8))): String =>
+    let p = BM34P[BM34Two]
+    match \exhaustive\ x
+    | (let f: BM34Get[BM34Two], let n: U8) =>
+      "get " + f(p).string() + " " + n.string()
+    | (let f: BM34Add[BM34Two], let n: U8) =>
+      "add " + f(p, n).string() + " " + n.string()
+    end
+
+  fun tag nested(
+    x: (((BM34Get[BM34Nested], U8), String)
+      | ((BM34Add[BM34Nested], U8), String) | None))
+    : String
+  =>
+    let p = BM34P[BM34Nested]
+    match \exhaustive\ x
+    | ((let f: BM34Add[BM34Nested], let n: U8), let s: String) =>
+      "add " + f(p, n).string() + " " + s
+    | ((let f: BM34Get[BM34Nested], _), let s: String) =>
+      "get " + f(p).string() + " " + s
+    | None => "None"
+    end
+
+  fun tag second(x: ((U8, BM34Get[BM34Second]) | (U8, BM34Add[BM34Second])))
+    : String
+  =>
+    match \exhaustive\ x
+    | (_, let f: BM34Add[BM34Second]) => "add"
+    | (_, let f: BM34Get[BM34Second]) => "get"
+    end
+
+  fun tag ignored(
+    x: ((BM34Get[BM34Ignored], U8) | (BM34Add[BM34Ignored], U8)))
+    : String
+  =>
+    match \exhaustive\ x
+    | (let _: BM34Add[BM34Ignored], let n: U8) => "add " + n.string()
+    | (let _: BM34Get[BM34Ignored], let n: U8) => "get " + n.string()
+    end
+
+  fun tag sizes(
+    x: ((BM34Get[BM34Sizes], U8) | (String, U8, BM34Get[BM34Sizes])
+      | (String, U8, BM34Add[BM34Sizes]) | None))
+    : String
+  =>
+    let p = BM34P[BM34Sizes]
+    match \exhaustive\ x
+    | (let f: BM34Get[BM34Sizes], _) => "two " + f(p).string()
+    | (_, _, let f: BM34Add[BM34Sizes]) => "add " + f(p, 1).string()
+    | (_, _, let f: BM34Get[BM34Sizes]) => "get " + f(p).string()
+    | None => "None"
+    end
+
+  fun tag others(
+    x: ((BM34Get[BM34Others], U8) | (String, U8) | (BM34Named, U8)
+      | (BM34Point, U8) | None))
+    : String
+  =>
+    match \exhaustive\ x
+    | (let s: String, _) => s
+    | (let n: BM34Named, _) => n.name_bm34()
+    | (let p: BM34Point, _) => p.x.string()
+    | (let f: BM34Get[BM34Others], _) =>
+      "get " + f(BM34P[BM34Others]).string()
+    | None => "None"
+    end
+
+  fun tag pointer(
+    x: ((Pointer[None] tag, U8) | (BM34Get[BM34Pointer], U8) | (USize, U8)))
+    : String
+  =>
+    match \exhaustive\ x
+    | (let f: BM34Get[BM34Pointer], _) =>
+      "get " + f(BM34P[BM34Pointer]).string()
+    | (let p: Pointer[None] tag, _) => "null " + p.is_null().string()
+    | (let n: USize, _) => "number " + n.string()
+    end
+
+  fun tag cast(x: ((BM34Get[BM34As], U8) | (BM34Add[BM34As], U8))): String =>
+    try
+      "get " + (x as (BM34Get[BM34As], U8))._1(BM34P[BM34As]).string()
+    else
+      "error"
+    end
+
+  fun tag cast_union(
+    x: ((BM34Get[BM34AsUnion], U8) | (BM34Add[BM34AsUnion], U8) | String))
+    : String
+  =>
+    try
+      match \exhaustive\
+        x as ((BM34Get[BM34AsUnion], U8) | (BM34Add[BM34AsUnion], U8))
+      | (let f: BM34Get[BM34AsUnion], _) => "get"
+      | (let f: BM34Add[BM34AsUnion], _) => "add"
+      end
+    else
+      "error"
+    end
+
+  fun tag one(x: (BM34Get[BM34One], U8)): String =>
+    match \exhaustive\ x
+    | (_, 9) => "nine"
+    | (let f: BM34Get[BM34One], let n: U8) =>
+      f(BM34P[BM34One]).string() + " " + n.string()
+    end
+
+  fun tag equal(x: ((BM34Get[BM34Eq], U8) | (BM34Add[BM34Eq], U8))): String =>
+    match \exhaustive\ x
+    | (BM34IsSeven, _) => "seven"
+    | (let f: BM34Get[BM34Eq], _) => "get"
+    | (let f: BM34Add[BM34Eq], _) => "add"
+    end
+
+  fun tag whole(
+    x: ((BM34Get[BM34Whole], U8) | (BM34Add[BM34Whole], U8) | (BM34Named, U8)))
+    : String
+  =>
+    match x | BM34IsWhole => "whole" else "else" end
+
+  fun tag other(
+    x: ((BM34Get[BM34Other], U8) | (BM34Get[BM34Other], String)
+      | (BM34Add[BM34Other], U8)))
+    : String
+  =>
+    match x | BM34IsOther => "other" else "else" end
+
+  fun tag deep(
+    x: ((U8, (BM34Get[BM34Deep], U8)) | (U8, (BM34Add[BM34Deep], U8))
+      | (U8, (BM34Named, U8))))
+    : String
+  =>
+    match x | (_, BM34IsDeep) => "deep" else "else" end
+
+  // The match inside the first pattern has no bare type, and the element after
+  // it can be a bare lambda.
+  fun tag inner(
+    x: ((U8, BM34Get[BM34Inner]) | (U8, BM34Named)),
+    y: (String | None))
+    : String
+  =>
+    match \exhaustive\ x
+    | (BM34Is(match y | let s: String => 1 | None => 5 end),
+      let n: BM34Named) => "is " + n.name_bm34()
+    | (_, let n: BM34Named) => n.name_bm34()
+    | (_, let f: BM34Get[BM34Inner]) =>
+      "get " + f(BM34P[BM34Inner]).string()
+    end
+
+  fun tag shared(x: ((BM34Shared, U8) | None)): String =>
+    match \exhaustive\ x
+    | (let f: BM34Shared, let n: U8) => "shared " + n.string()
+    | None => "None"
+    end
+
+  fun tag unique(x: ((BM34Unique, U8) | None)): String =>
+    match \exhaustive\ x
+    | (let f: BM34Unique, let n: U8) =>
+      "unique " + f(BM34P[BM34Eph]) + " " + n.string()
+    | None => "None"
+    end
+
+// The bare lambda in a tuple shows the capability of the object beside it. The
+// collector follows the ref, iso and val objects, and not the tag ones, and a
+// match can take them out as what they are.
+type BM35Get is @{(BM35Held): U32}
+type BM35Add is @{(BM35Held, U8): U32}
+type BM35Local is ((BM35Get, BM35Held tag) | (BM35Add, BM35Held ref))
+type BM35Sent is
+  ( (BM35Get, BM35Held tag) | (BM35Add, BM35Held iso)
+  | ((BM35Get, U8), BM35Held val) )
+
+class BM35Name
+  let _name: String
+  new create(name: String) => _name = name
+  fun apply(): String => _name
+
+class BM35Held
+  let _name: BM35Name
+  new create(name': String) => _name = BM35Name(name')
+  fun name(): String => _name()
+
+primitive BM35Junk
+  // New objects can take the memory of one that was freed too early.
+  fun apply() =>
+    let junk = Array[BM35Held]
+    while junk.size() < 1000 do junk.push(BM35Held("junk")) end
+
+// Gets objects that another actor made.
+actor BM35Receiver
+  let _main: BM35Main
+  let _values: Array[BM35Sent] = _values.create()
+
+  new create(main: BM35Main) => _main = main
+  be take(x: BM35Sent) => _values.push(consume x)
+
+  be collect(n: USize) =>
+    @pony_triggergc(@pony_ctx())
+    if n > 0 then collect(n - 1) else check() end
+
+  fun ref check() =>
+    var isos: USize = 0
+    var vals: USize = 0
+    var tags: USize = 0
+    BM35Junk()
+
+    while _values.size() > 0 do
+      try
+        match \exhaustive\ _values.pop()?
+        | (let f: BM35Add, let held: BM35Held iso) =>
+          if held.name() == "iso" then isos = isos + 1 end
+        | ((let f: BM35Get, _), let held: BM35Held val) =>
+          if held.name() == "val" then vals = vals + 1 end
+        | (let f: BM35Get, _) => tags = tags + 1
+        end
+      end
+    end
+    _main.received(isos, vals, tags)
+
+actor BM35Main
+  let _runner: _Runner
+  let _slot: USize
+  let _locals: Array[BM35Local] = _locals.create()
+  var _result: String = ""
+
+  new create(runner: _Runner, idx: USize) =>
+    _runner = runner
+    _slot = idx
+    let get: BM35Get = @{(h: BM35Held): U32 => 7}
+    let add: BM35Add = @{(h: BM35Held, n: U8): U32 => 8}
+    let receiver = BM35Receiver(this)
+    var i: USize = 0
+
+    while i < 50 do
+      _locals.push((add, BM35Held("ref " + i.string())))
+      _locals.push((get, BM35Held("tag")))
+      receiver.take((add, recover BM35Held("iso") end))
+      receiver.take(((get, 1), recover BM35Held("val") end))
+      receiver.take((get, BM35Held("tag")))
+      i = i + 1
+    end
+    collect(3, receiver)
+
+  be collect(n: USize, receiver: BM35Receiver) =>
+    @pony_triggergc(@pony_ctx())
+    if n > 0 then
+      collect(n - 1, receiver)
+    else
+      check()
+      receiver.collect(3)
+    end
+
+  fun ref check() =>
+    var refs: USize = 0
+    BM35Junk()
+
+    for x in _locals.values() do
+      match x
+      | (let f: BM35Add, let held: BM35Held ref) =>
+        if held.name() == ("ref " + refs.string()) then refs = refs + 1 end
+      end
+    end
+    _result = refs.string() + " ref"
+
+  be received(isos: USize, vals: USize, tags: USize) =>
+    let result: String = _result + ", " + isos.string() + " iso, " +
+      vals.string() + " val, " + tags.string() + " tag"
+    _runner.done(_slot, result == "50 ref, 50 iso, 50 val, 50 tag", result)

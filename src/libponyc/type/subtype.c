@@ -5604,6 +5604,10 @@ static PONY_NOINLINE void group_defaults_error(group_check_t* c,
 // through it has all the arguments then. takes_written_types in expr/lambda.c
 // has the same rule for parameters. A change here needs the same change there,
 // or the inference of a bare lambda can wrongly rule out a type.
+//
+// overlap_step in type/overlap.c relies on this rule too. If a type could be a
+// subtype of two bare types that aren't subtypes of each other, could_overlap
+// would wrongly say that two types never overlap.
 static PONY_NOINLINE bool bare_methods_match(simplified_methodgroup_t* sub_g,
   simplified_methodgroup_t* super_g, bool sig_ok, bool* sig_exp, bool* sig_nm,
   pass_opt_t* opt)
@@ -11957,6 +11961,11 @@ bool is_bare(ast_t* type, pass_opt_t* opt)
   bool ok = is_bare_rec(type, &seen);
   alias_memo_free(seen);
   return ok;
+}
+
+bool is_directly_bare(ast_t* type, pass_opt_t* opt)
+{
+  return type_union_member(type, opt) == UNION_MEMBER_BARE;
 }
 
 const char* bare_lambda_method(ast_t* type, pass_opt_t* opt)

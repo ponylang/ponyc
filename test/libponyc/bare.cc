@@ -486,7 +486,320 @@ TEST_F(BareTest, BareType_Match)
     "    | (let _: U8, _) => None\n"
     "    end";
 
-  TEST_ERROR(src, "a match operand cannot have a bare type");
+  TEST_COMPILE(src);
+}
+
+
+// A value that is bare itself has no descriptor to test. As an element of a
+// tuple, it can be captured with its own type, but not compared with a value.
+TEST_F(BareTest, MatchOnBareValue)
+{
+  auto program = [](const char* expr)
+  {
+    return std::string(
+      "type Fn is @{(): U8}\n"
+      "type Pair is ((Fn, U8) | (@{(U8): U8}, U8))\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    let f: Fn = @{(): U8 => 1}\n"
+      "    let p: Pair = (f, 1)\n"
+      "    ") + expr + "\n";
+  };
+
+  struct { const char* expr; const char* errs[3]; } cases[] =
+  {
+    {"match f | let n: U8 => None end",
+      {"this pattern can never match",
+        "a match operand cannot have a bare type", NULL}},
+    {"match p | let g: Fn => None end",
+      {"a match pattern cannot have a bare type", NULL}},
+    {"match p | (let g: Fn) => None end",
+      {"a match pattern cannot have a bare type", NULL}},
+    {"try p as Fn end",
+      {"a match pattern cannot have a bare type", NULL}},
+    {"match p | (f, let n: U8) => None end",
+      {"a match pattern cannot compare an element with a value of a bare type",
+        NULL}},
+    {"match p | (let g: Any val, let n: U8) => None end",
+      {"this pattern can never match", NULL}},
+    {"match p | (let g: @{(): U16}, let n: U8) => None end",
+      {"this pattern can never match", NULL}}
+  };
+
+  for(size_t i = 0; i < (sizeof(cases) / sizeof(cases[0])); i++)
+  {
+    SCOPED_TRACE(cases[i].expr);
+    TearDown();
+    SetUp();
+    DO(test_expected_errors(program(cases[i].expr).c_str(), "ir",
+      cases[i].errs));
+  }
+}
+
+
+// Each union has a C as a ref and a C as a tag, and the bare type in the tuple
+// decides which one a value has. If the check can't rule out that one value has
+// both bare types, the C can't be a ref.
+TEST_F(BareTest, MatchCapabilityBesideBareType)
+{
+  auto program = [](const char* first, const char* second)
+  {
+    return std::string(
+      "class C\n"
+      "class G[A: Any #any]\n"
+      "type Fn[A: Any #any] is @{(A): None}\n"
+      "class Test[T: Any val]\n"
+      "  fun f(x: ((") + first + ", C tag) | (" + second + ", C ref))) =>\n"
+      "    match x\n"
+      "    | (let g: " + second + ", let c: C ref) => None\n"
+      "    end\n"
+      "actor Main\n"
+      "  new create(env: Env) => None\n";
+  };
+
+  struct { const char* first; const char* second; bool ok; } cases[] =
+  {
+    {"@{(): None}", "@{(U8): None}", true},
+    {"@{(): None}", "@{(): U8}", true},
+    {"@{(C ref): None}", "@{(C box): None}", true},
+    {"Fn[C ref]", "Fn[C box]", true},
+    {"@{(G[C iso]): None}", "@{(G[C val]): None}", true},
+    {"@{(T): None}", "@{(): None}", true},
+
+    {"@{(U8): None}", "@{(U8): None}", false},
+    {"@{(T): None}", "@{(U8): None}", false},
+
+    // No value has both types, but the check doesn't compare a ^ in a signature
+    // with a type parameter.
+    {"@{(T): C iso}", "@{(T): C iso^}", false}
+  };
+
+  for(size_t i = 0; i < (sizeof(cases) / sizeof(cases[0])); i++)
+  {
+    std::string src = program(cases[i].first, cases[i].second);
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+
+    if(cases[i].ok)
+    {
+      TEST_COMPILE(src.c_str());
+    } else {
+      TEST_ERROR(src.c_str(), "this capture violates capabilities, because "
+        "the match would need to differentiate by capability at runtime "
+        "instead of matching on type alone");
+    }
+  }
+}
+
+
+// The type checker can tell each pair of bare types apart, but the descriptor
+// of a stored tuple doesn't show which one the value has. The garbage collector
+// could then trace a C ref as a C tag, and a match could take the wrong case.
+TEST_F(BareTest, MatchBareTypesThatLookTheSame)
+{
+  auto program = [](const char* made, const char* value, const char* operand,
+    const char* match)
+  {
+    return std::string(
+      "class X\n"
+      "class C\n"
+      "interface val MakesIso\n"
+      "  fun f(): X iso\n"
+      "interface val MakesEph\n"
+      "  fun f(): X iso^\n"
+      // MakesIso is a subtype of MakesEph only if a ^ makes no difference.
+      "interface val Choose[A: Any val]\n"
+      "  fun number(): String iftype A <: MakesEph\n"
+      "  fun number(): U8 iftype A <: Any val\n"
+      "  fun number(): (U8 | String)\n"
+      "interface val HasU8\n"
+      "  fun number(): U8\n"
+      "interface val HasString\n"
+      "  fun number(): String\n"
+      "type Eph is @{(): X iso^}\n"
+      "type TakesEph is @{(MakesEph): U8}\n"
+      "type TakesChoose is @{(Choose[MakesIso]): U8}\n"
+      "type Wide is @{(Choose[MakesIso]): X iso^}\n"
+      "type Narrow is @{(Choose[MakesIso]): X iso}\n"
+      "type Stored is ((Wide, C) | (Narrow, C))\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    let made: ") + made + " = " + value + "\n"
+      "    f(made)\n"
+      "  fun f(x: (" + operand + ")) =>\n"
+      "    " + match + "\n";
+  };
+
+  struct
+  {
+    const char* made;
+    const char* value;
+    const char* operand;
+    const char* match;
+    const char* types[2];
+  } cases[] =
+  {
+    {"(Eph, C)", "(@{(): X iso^ => X}, C)",
+      "(@{(): X iso}, C tag) | (@{(): X iso^}, C ref)",
+      "match x | (let g: @{(): X iso^}, let c: C ref) => None end",
+      {"@{(): X iso^}", "@{(): X iso}"}},
+    {"(Eph, C)", "(@{(): X iso^ => X}, C)",
+      "(@{(): X iso}, C tag) | (@{(): X iso^}, C ref) | None",
+      "try x as (@{(): X iso^}, C ref) end",
+      {"@{(): X iso^}", "@{(): X iso}"}},
+    {"(U8, (Eph, C))", "(1, (@{(): X iso^ => X}, C))",
+      "(U8, (@{(): X iso}, C tag)) | (U8, (@{(): X iso^}, C ref))",
+      "match x | (_, (let g: @{(): X iso^}, let c: C ref)) => None end",
+      {"@{(): X iso^}", "@{(): X iso}"}},
+    {"(TakesEph, C)", "(@{(m: MakesEph): U8 => 1}, C)",
+      "(@{(MakesIso): U8}, C tag) | (@{(MakesEph): U8}, C ref)",
+      "match x | (let g: @{(MakesEph): U8}, let c: C ref) => None end",
+      {"@{(MakesEph): U8}", "@{(MakesIso): U8}"}},
+
+    // The pattern takes both types.
+    {"(Eph, C)", "(@{(): X iso^ => X}, C)",
+      "(@{(): X iso}, C) | (@{(): X iso^}, C) | None",
+      "match x | let t: ((@{(): X iso}, C) | (@{(): X iso^}, C)) => None end",
+      {"@{(): X iso^}", "@{(): X iso}"}},
+    {"(Eph, C)", "(@{(): X iso^ => X}, C)",
+      "(@{(): X iso}, C) | (@{(): X iso^}, C) | None",
+      "try x as ((@{(): X iso}, C) | (@{(): X iso^}, C)) end",
+      {"@{(): X iso^}", "@{(): X iso}"}},
+
+    // Neither of the two types in the match has a guard.
+    {"(TakesChoose, C)", "(@{(h: HasU8): U8 => 1}, C)",
+      "(@{(HasU8): U8}, C ref) | (@{(HasString): U8}, C tag)",
+      "match x | (let g: @{(HasU8): U8}, let c: C ref) => None end",
+      {"@{(Choose[MakesIso]): U8}", "@{(HasString): U8}"}},
+
+    // The value is a Narrow, but it's stored as a Wide.
+    {"Stored", "(@{(h: HasU8): X iso => recover X end}, C)",
+      "(@{(Choose[MakesIso]): X iso^}, C ref) | (@{(HasU8): X iso}, C ref)",
+      "match x | (let g: @{(Choose[MakesIso]): X iso^}, let c: C ref) => None "
+      "end",
+      {"@{(Choose[MakesIso]): X iso^}", "@{(HasU8): X iso}"}},
+    {"Stored", "(@{(h: HasU8): X iso => recover X end}, C)",
+      "(@{(Choose[MakesIso]): X iso^}, C ref) | (@{(HasU8): X iso}, C ref)",
+      "match x | (let g: @{(HasU8): X iso}, let c: C ref) => None end",
+      {"@{(Choose[MakesIso]): X iso^}", "@{(HasU8): X iso}"}}
+  };
+
+  for(size_t i = 0; i < (sizeof(cases) / sizeof(cases[0])); i++)
+  {
+    std::string src = program(cases[i].made, cases[i].value, cases[i].operand,
+      cases[i].match);
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    const char* errs[] = {"this pattern has a bare lambda type that looks the "
+      "same as another one when the program runs", NULL};
+    DO(test_expected_errors(src.c_str(), "ir", errs));
+
+    std::string has = std::string("a value can have this type: ") +
+      cases[i].types[0] + " val";
+    std::string looks_like = std::string("it looks the same as this type: ") +
+      cases[i].types[1] + " val";
+    EXPECT_TRUE(has_info(has.c_str()));
+    EXPECT_TRUE(has_info(looks_like.c_str()));
+  }
+}
+
+
+// The check whether one of the two bare types is a subtype of the other stops
+// at a limit without an answer, so ponyc doesn't know which one a value has. C
+// functions make the values, because a program that makes them itself is an
+// error.
+TEST_F(BareTest, MatchBareTypesThatCantBeCompared)
+{
+  const char* src =
+    "use @get_two[Two]()\n"
+    "use @get_three[Three]()\n"
+    "class W[A]\n"
+    "interface GrowTwo[A]\n"
+    "  fun f(): GrowTwo[W[A]]\n"
+    "interface GrowThree[A]\n"
+    "  fun f(): GrowThree[W[A]]\n"
+    "type Two is @{(GrowTwo[U8]): None}\n"
+    "type Three is @{(GrowThree[U8]): None}\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    f((@get_two(), 1))\n"
+    "    let z: (Three, U16) = (@get_three(), 1)\n"
+    "  fun f(x: ((Two, U8) | None)) =>\n"
+    "    match x\n"
+    "    | (let g: Two, let n: U8) => None\n"
+    "    end\n";
+
+  const char* errs[] = {"the compiler can't decide whether this pattern can "
+    "match a value that reaches it", NULL};
+  DO(test_expected_errors(src, "ir", errs));
+  EXPECT_TRUE(has_info("the check that stopped compared this type: "
+    "@{(GrowThree[U8]): None} val"));
+  EXPECT_TRUE(has_info("with this type: Two"));
+}
+
+
+// `this` is complete in the first argument only because the match in the second
+// one is exhaustive and sets `code` in each case.
+TEST_F(BareTest, ExhaustiveMatchOnBareElementCompletesThis)
+{
+  const char* src =
+    "type Get is @{(): U32}\n"
+    "type Add is @{(U8): U32}\n"
+    "class Gallery\n"
+    "  fun ref on_fn(f: {(): U8} val) => None\n"
+    "primitive Galleries\n"
+    "  fun of(paint: Paint ref): Gallery => Gallery\n"
+    "class Paint\n"
+    "  var code: U8\n"
+    "  new create(z: ((Get, U8) | (Add, U8)), flag: Bool, other: Paint)\n"
+    "  =>\n"
+    "    Galleries.of(if flag then this else other end).on_fn(match z\n"
+    "      | (let g: Get, _) => code = 1; {() => 3}\n"
+    "      | (let a: Add, _) => code = 2; {() => 4} end)\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  TEST_COMPILE(src);
+}
+
+
+// The two bare types are the same type for some type arguments, so a value can
+// be in both unions as a tuple.
+TEST_F(BareTest, IntersectUnionsWithBareTypesThatTypeArgumentsCanMakeEqual)
+{
+  const char* ephemeral =
+    "trait T1[A: Any #any]\n"
+    "  fun f(): ((@{(): A}, U8) | None)\n"
+    "trait T2[A: Any #any]\n"
+    "  fun f(): ((@{(): A^}, U8) | None)\n"
+    "class Gen[A: Any #any]\n"
+    "  fun go(k: (T1[A] & T2[A])) =>\n"
+    "    let r: None = k.f()";
+
+  TEST_ERROR_FRAME(ephemeral, "can't use 'f' of (T1[A #any] ref & T2[A #any] "
+    "ref): the 'f' methods return types that can't be combined into one type",
+    "this returns ((@{(): A^}[A #any] val, U8 val) | None val)");
+
+  const char* guard =
+    "interface val Choose[A: Any val]\n"
+    "  fun number(): String iftype A <: Env\n"
+    "  fun number(): U8 iftype A <: Any val\n"
+    "  fun number(): (U8 | String)\n"
+    "interface val HasU8\n"
+    "  fun number(): U8\n"
+    "trait T1[A: Any val]\n"
+    "  fun f(): ((@{(Choose[A]): U32}, U8) | None)\n"
+    "trait T2\n"
+    "  fun f(): ((@{(HasU8): U32}, U8) | None)\n"
+    "class Gen[A: Any val]\n"
+    "  fun go(k: (T1[A] & T2)) =>\n"
+    "    let r: None = k.f()";
+
+  TEST_ERROR_FRAME(guard, "can't use 'f' of (T1[A val] ref & T2 ref): the 'f' "
+    "methods return types that can't be combined into one type",
+    "this returns ((@{(HasU8): U32} val, U8 val) | None val)");
 }
 
 
