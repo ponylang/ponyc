@@ -1102,8 +1102,8 @@ static bool visit_before_type(pass_opt_t* opt, ast_t** node, ast_t* argument,
 
         if(ok && body_stopped)
         {
-          // `repeat_in_unreached_cond` in `expr_break` requires `body` to
-          // finish the expr pass before `cond` is visited.
+          // `repeat_in_unreached_cond` requires `body` to finish the expr pass
+          // before `cond` is visited.
           *stopped = true;
         }
         else if(ok)

@@ -527,7 +527,11 @@ bool ast_under_method_guard(ast_t* method, ast_t* ast);
  * dispose clause of a TK_DISPOSING_BLOCK. `jump` is a TK_BREAK, TK_CONTINUE
  * or TK_RETURN. `from` is `jump` or a block that an earlier call returned.
  * Returns NULL when no further block lies between `from` and the jump's
- * target: the loop for a break or a continue, the method for a return.
+ * target: the loop for a break or a continue, the method for a return. Also
+ * returns NULL when leaving a statically unreachable `repeat` `until`
+ * condition, because jumps inside that condition do not run cleanup clauses
+ * outside the `repeat` loop. Whether that condition is unreachable is final
+ * after the expr pass visits the `repeat` loop's body.
  */
 ast_t* ast_jump_next_cleanup(ast_t* jump, ast_t* from);
 
