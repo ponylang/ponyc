@@ -559,3 +559,82 @@ primitive IR21Run
     iftype A <: IR21C then
       out.exit("iftype-true", 1)
     end
+
+class IR22E
+  new iso create() => None
+
+trait IR22T[P: IR22E #read]
+  fun f[X: P](): U8 => 0
+  fun f[X: P](): U8 iftype P <: IR22E box and X <: IR22E val
+
+interface IR22J
+  fun f[X: IR22E #read](): U8
+
+class IR22Both is IR22T[IR22E box]
+  fun f[X: IR22E #read](): U8 => 7
+
+// This isn't an IR22J. Its method can't take the type argument of the call on
+// the intersection, which would select the specialization without a body.
+class IR22OnlyT[P: IR22E #read] is IR22T[P]
+
+trait IR22Base[P: IR22E #read]
+  fun f[X: P](): (U8 | U16) => U8(0)
+  fun f[X: P](): U16 iftype P <: IR22E val => U16(1)
+  fun f[X: P](): U8 iftype X <: IR22E #read => U8(2)
+
+// With an iso type argument, neither guard holds. So the call selects the
+// default method, and its result isn't one that IR22AnyJ's method can have.
+trait IR22Derived[P: IR22E #read] is IR22Base[P]
+
+interface IR22AnyJ
+  fun f[X: IR22E #any](): U8
+
+class IR22BothDerived is IR22Derived[IR22E box]
+  fun f[X: IR22E #any](): U8 => 8
+
+class IR22OnlyDerived[P: IR22E #read] is IR22Derived[P]
+
+// Calls with one type argument on two intersections. Each class is in one of
+// them. When `A` is an iso, `val->A!` is a val, which isn't in the constraint
+// tag. But the calls are valid, so the classes need their methods.
+trait IR22Shared
+  fun f[X: IR22E tag](): U8
+
+interface IR22Left
+  fun f[X: IR22E tag](): U8
+  fun left(): U8
+
+interface IR22Right
+  fun f[X: IR22E tag](): U8
+  fun right(): U8
+
+class IR22InLeft is IR22Shared
+  fun f[X: IR22E tag](): U8 => 3
+  fun left(): U8 => 30
+
+class IR22InRight is IR22Shared
+  fun f[X: IR22E tag](): U8 => 4
+  fun right(): U8 => 40
+
+primitive IR22Run
+  fun apply(out: _SyncOut) =>
+    let only: IR22T[IR22E box] = IR22OnlyT[IR22E box]
+    let both: (IR22T[IR22E box] & IR22J) = IR22Both
+    out.push("iftype-guard-for-type-outside-intersection",
+      only.f[IR22E box]().string() + ", " + both.f[IR22E val]().string())
+
+    let only_derived: IR22Derived[IR22E box] = IR22OnlyDerived[IR22E box]
+    let both_derived: (IR22Derived[IR22E box] & IR22AnyJ) = IR22BothDerived
+    out.push("iftype-guard-for-type-outside-intersection",
+      only_derived.f[IR22E box]().string() + ", " +
+      both_derived.f[IR22E iso]().string())
+
+    out.push("type-argument-for-two-intersections",
+      from_left[IR22E iso](IR22InLeft).string() + ", " +
+      from_right[IR22E iso](IR22InRight).string())
+
+  fun from_left[A: IR22E iso](x: (IR22Shared & IR22Left)): U8 =>
+    x.f[val->A!]()
+
+  fun from_right[A: IR22E iso](x: (IR22Shared & IR22Right)): U8 =>
+    x.f[val->A!]()

@@ -490,9 +490,9 @@ TEST_F(ReachTest, IsectHasSubtypes)
   ASSERT_TRUE(found);
 }
 
-// Reaching a method on an intersection type reaches it on each member that has
-// the method. T1 and T2 have foo, and Other doesn't.
-TEST_F(ReachTest, IsectMethodReachedOnMembersThatHaveIt)
+// Reaching a method on an intersection reaches it on the types that implement
+// each member. Half implements only one, so the call can't run its method.
+TEST_F(ReachTest, IsectMethodReachedOnlyOnItsSubtypes)
 {
   const char* src =
     "trait T1\n"
@@ -508,12 +508,15 @@ TEST_F(ReachTest, IsectMethodReachedOnMembersThatHaveIt)
     "  fun foo() => None\n"
     "  fun bar() => None\n"
 
+    "class Half is T1\n"
+    "  fun foo() => None\n"
+
     "actor Main\n"
     "  new create(env: Env) =>\n"
     "    let x: (T1 & T2 & Other) = C\n"
-    "    let t1: T1 = C\n"
-    "    let t2: T2 = C\n"
-    "    let other: Other = C\n"
+    "    let c: C ref = C\n"
+    "    let half: Half ref = Half\n"
+    "    let t1: T1 = half\n"
     "    x.foo()";
 
   TEST_COMPILE(src, "reach");
@@ -536,9 +539,9 @@ TEST_F(ReachTest, IsectMethodReachedOnMembersThatHaveIt)
   };
 
   ASSERT_TRUE(foo_reached("x"));
-  ASSERT_TRUE(foo_reached("t1"));
-  ASSERT_TRUE(foo_reached("t2"));
-  ASSERT_FALSE(foo_reached("other"));
+  ASSERT_TRUE(foo_reached("c"));
+  ASSERT_FALSE(foo_reached("half"));
+  ASSERT_FALSE(foo_reached("t1"));
 }
 
 // No member's method fits the others, so the union's method takes what they all
@@ -2024,7 +2027,8 @@ TEST_F(ReachTest, TraitsReachedWhileAddingAType)
       methods += "  fun val f" + n + "(): " + result + " => " +
         (((i % 8) == 0) ? "P" + trait : "None") + "\n";
       other_methods += "  fun val f" + n + "(): Any val => None\n";
-      calls += "    d.f" + n + "()\n";
+      calls += "    let d" + n + ": " + trait + " = d\n    d" + n + ".f" + n +
+        "()\n";
     }
 
     // Reach goes over a body from its end, and over the newest method's body

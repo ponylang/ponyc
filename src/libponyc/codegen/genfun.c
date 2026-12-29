@@ -1227,9 +1227,8 @@ static bool can_forward_value(reach_type_t* from, reach_type_t* to)
 
 // Whether genfun_forward can make a method of t with the signature of m that
 // calls m2, which is what reach_runs_for gives for t's own method. m2 is NULL
-// when t's own method takes another number of type arguments, when reach left
-// it out because it can't take m's, or when it can't run without the arguments
-// that m omits.
+// when t's own method takes another number of type arguments, or when it can't
+// run without the arguments that m omits.
 static bool can_forward(reach_type_t* t, reach_method_t* m,
   reach_method_t* m2)
 {
@@ -1277,11 +1276,8 @@ static bool genfun_forward(compile_t* c, reach_type_t* t,
     m->cap == TK_AT);
   c->frame->is_partial = c_m->is_partial;
 
-  // Reach gives a method of an intersection to each member that has a method
-  // with its name, and from there to types that don't implement the other
-  // members. So m can be for a call that never has a t as its receiver, and t's
-  // own method can't always take that call. A method that reach_never_runs
-  // accepts can never run either.
+  // The call can never run t's own method, because that can't take the call or
+  // because reach_never_runs accepts it.
   if(c_m->traps_only)
   {
     codegen_debugloc(c, m->fun->ast);

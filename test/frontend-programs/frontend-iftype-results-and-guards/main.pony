@@ -23,4 +23,5 @@ actor Main
     IR19Run(out)
     IR20Run(out)
     IR21Run(out)
+    IR22Run(out)
     collector.sync_done(out.into_val())

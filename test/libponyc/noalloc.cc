@@ -3623,8 +3623,8 @@ TEST_F(NoAllocLTOTest, NoAllocClassConstructorCalledThroughIntersection)
 
 TEST_F(NoAllocLTOTest, NoAllocOfBareMethodWithOtherParameterCount)
 {
-  // The method that the intersection gives C has the parameters of I's method.
-  // C's own method takes one less, so C's method for the call is only a trap.
+  // The call in g has the parameters of I's method. C's method takes one less,
+  // so C isn't an (I & T), and the call can't run it.
   const char* src =
     "trait T\n"
     "  fun \\noalloc\\ @m(a: U32): U32\n"
@@ -3815,11 +3815,11 @@ TEST_F(NoAllocLTOTest, NoAllocOfBareMethodForTypeWithNoAllocMethod)
 }
 #endif
 
-TEST_F(NoAllocLTOTest, NoAllocOfBareMethodThatOnlyTraps)
+TEST_F(NoAllocLTOTest, NoAllocOfBareMethodOutsideTheIntersection)
 {
   // N isn't a J (N.@m takes (U32, U32) rather than U8), so N is not a
-  // possible target of the call in g. N's forwarding method for (T & I)'s U8
-  // signature also only traps and makes no box.
+  // possible target of the call in g. N isn't a (T & I) either, so it gets no
+  // method for that U8 signature.
   const char* src =
     "trait T\n"
     "  fun \\noalloc\\ @m(a: U8): (String | U128)\n"
@@ -8813,8 +8813,9 @@ TEST_F(NoAllocLTOTest, NoAllocIfdefExcludedLiteralInAnyCallOrder)
 TEST_F(NoAllocLTOTest, NoAllocIfdefExcludedLiteralFinaliserWithAllocatingEmbed)
 {
   // A build with no \noalloc\ annotations must attach zero PONY_ATTR_NOALLOC
-  // attributes, even when it has ifdef-excluded literals and trapping
-  // forwarding wrappers.
+  // attributes, even when it has ifdef-excluded literals. TrapClass implements
+  // only one member of the intersection in Calls.both, so it gets no method for
+  // the call there.
   const char* src =
     "use @pony_os_errno[I32]()\n"
     "\n"
@@ -8858,7 +8859,7 @@ TEST_F(NoAllocLTOTest, NoAllocIfdefExcludedLiteralFinaliserWithAllocatingEmbed)
 
   opt.release = true;
   TEST_COMPILE(src);
-  EXPECT_TRUE(runtime_function_is_called_from("llvm.trap", "TrapClass$m_"));
+  EXPECT_FALSE(runtime_function_is_called_from("llvm.trap", "TrapClass$m_"));
 
   auto* mod = llvm::unwrap(compile->module);
   for(auto& fn : *mod)
@@ -9575,9 +9576,9 @@ TEST_F(NoAllocLTOTest, NoAllocMembersGuaranteeEdgeCases)
 TEST_F(NoAllocLTOTest, NoAllocVirtualCallSkipsIncompatibleBareTargets)
 {
   // Concrete classes whose parameter or result types are incompatible with an
-  // interface's bare method are excluded from virtual-call analysis, and
-  // distinct machine-word forwarding wrappers (bare U32 vs U128, tuple
-  // (U32, U32) vs (U32, I32)) emit llvm.trap().
+  // interface's bare method are excluded from virtual-call analysis. They
+  // implement only one member of the intersection in `both`, so they also get no
+  // method for the call there.
   {
     SCOPED_TRACE("bare void vs U128");
     const char* src =
@@ -9671,7 +9672,7 @@ TEST_F(NoAllocLTOTest, NoAllocVirtualCallSkipsIncompatibleBareTargets)
 
     opt.release = true;
     TEST_COMPILE(src);
-    EXPECT_TRUE(runtime_function_is_called_from("llvm.trap", "Big$m_"));
+    EXPECT_FALSE(runtime_function_is_called_from("llvm.trap", "Big$m_"));
     EXPECT_FALSE(run_noalloc_check()) << errors_text();
   }
 
@@ -9765,7 +9766,7 @@ TEST_F(NoAllocLTOTest, NoAllocVirtualCallSkipsIncompatibleBareTargets)
 
     opt.release = true;
     TEST_COMPILE(src);
-    EXPECT_TRUE(runtime_function_is_called_from("llvm.trap", "UI$m_"));
+    EXPECT_FALSE(runtime_function_is_called_from("llvm.trap", "UI$m_"));
     EXPECT_FALSE(run_noalloc_check()) << errors_text();
   }
 
@@ -12390,8 +12391,8 @@ TEST_F(NoAllocLTOTest, NoAllocBareCallSoundnessGuards)
       EXPECT_EQ(mod->getFunction("C$m_2TQW_v"), nullptr)
         << "Top arm was wrongly dropped to narrow to (U128, U64) for "
         << variant << " " << type;
-      EXPECT_NE(mod->getFunction("C$m_2Too_v"), nullptr)
-        << "Expected pointer-element tuple wrapper C$m_2Too_v for "
+      EXPECT_NE(mod->getFunction("C$m_2ToW_v"), nullptr)
+        << "Expected pointer-element tuple method C$m_2ToW_v for "
         << variant << " " << type;
     }
   }
@@ -13721,7 +13722,7 @@ TEST_P(NoAllocTargetTest, NoAllocGeneratedForwardingMethodCases)
   {
     bool generic = (e_decl[7] == '[');
     std::string e_use = generic ? "E[String iso]" : "E";
-    SCOPED_TRACE(std::string("trapping forwarding wrapper ") + e_use);
+    SCOPED_TRACE(std::string("unmet method constraint ") + e_use);
     std::string src =
       "trait val V1\n"
       "trait val V2\n"
@@ -13766,7 +13767,7 @@ TEST_P(NoAllocTargetTest, NoAllocGeneratedForwardingMethodCases)
   {
     bool generic = (d_decl[7] == '[');
     std::string d_use = generic ? "D[String iso]" : "D";
-    SCOPED_TRACE(std::string("incompatible return forwarding trap ") + d_use);
+    SCOPED_TRACE(std::string("incompatible return ") + d_use);
     std::string src =
       "trait T\n"
       "  fun \\noalloc\\ m(): (U8 | U32)\n"

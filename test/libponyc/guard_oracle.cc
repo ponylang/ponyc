@@ -1968,9 +1968,9 @@ class UnmetConstraintTest : public GuardOracleBase,
   public testing::WithParamInterface<unmet_constraint_program_t>
 {};
 
-// In a generic call on an intersection, reach also adds the method of a member
-// whose constraints the type arguments don't meet. A guard that never holds for
-// type arguments that meet the constraints can hold for ones that don't.
+// In each program, the call on the intersection has a type argument that the
+// method of one member can't take. A guard on that method never holds for type
+// arguments that meet the constraints, and it holds for this one.
 TEST_P(UnmetConstraintTest, ProgramCompiles)
 {
   DO(test_compile(GetParam().src, "reach"));
