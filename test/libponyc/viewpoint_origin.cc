@@ -1406,3 +1406,123 @@ TEST_F(ViewpointOriginTest, ConstructorCallOnAUnionRejected)
   DO(expect_errors_at(src, {
     {5, "can't call a constructor on a type union: (S ref | S val)"}}));
 }
+
+
+TEST_F(ViewpointOriginTest, SingleCapStarOriginCompactsViewpoint)
+{
+  // Single-(cap, eph) capability-set origin compacts N->C ref (#9432).
+  static const struct
+  {
+    const char* capset;
+    const char* bound;
+    const char* expected;
+  } cases[] =
+  {
+    {"#any*", "C iso^", "C iso^"},
+    {"#send*", "C iso^", "C iso^"},
+    {"#any*", "C trn^", "C trn^"},
+    {"#any*", "C val", "C val"},
+    {"#read", "C val", "C val"}
+  };
+
+  for(const auto& c : cases)
+  {
+    std::string src =
+      "class C\n"
+      "class Box[X: Any #any*]\n"
+      "trait L[B: C " + std::string(c.capset) + ", A: Any #any*]\n"
+      "  fun k[N: (B & C " + std::string(c.capset) + ")](): U8\n"
+      "  fun k[N: (B & C " + std::string(c.capset) + ")](): U8\n"
+      "    iftype B <: " + std::string(c.bound) +
+      " and A <: Box[N->C ref] val\n"
+      "trait R[B: C " + std::string(c.capset) + ", A: Any #any*]\n"
+      "  fun k[N: (B & C " + std::string(c.capset) + ")](): U8\n"
+      "  fun k[N: (B & C " + std::string(c.capset) + ")](): U8\n"
+      "    iftype B <: " + std::string(c.bound) +
+      " and A <: Box[" + std::string(c.expected) + "] val\n"
+      "trait Both[A: Any #any*] is (L[" + std::string(c.bound) + ", A] & R[" +
+      std::string(c.bound) + ", A])\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    DO(test_compile(src.c_str(), "verify"));
+  }
+
+  // A capability-set origin narrowed to {ref} simplifies N->T to T.
+  {
+    const char* src =
+      "class C\n"
+      "class Box[X: Any #any*]\n"
+      "trait L[B: C #any*, T: Any #any*, A: Any #any*]\n"
+      "  fun k[N: (B & C #any*)](): U8\n"
+      "  fun k[N: (B & C #any*)](): U8\n"
+      "    iftype B <: C ref and A <: Box[N->T] val\n"
+      "trait R[B: C #any*, T: Any #any*, A: Any #any*]\n"
+      "  fun k[N: (B & C #any*)](): U8\n"
+      "  fun k[N: (B & C #any*)](): U8\n"
+      "    iftype B <: C ref and A <: Box[T] val\n"
+      "trait Both[T: Any #any*, A: Any #any*] is\n"
+      "  (L[C ref, T, A] & R[C ref, T, A])\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    DO(test_compile(src, "verify"));
+  }
+
+  // Negative: when a capability-set origin admits more than one (cap, eph)
+  // pair, N->C ref does not compact and N->T does not simplify to T.
+  static const char* non_compacting[] =
+  {
+    // Both C iso and C iso^ remain possible.
+    "class C\n"
+    "class Box[X: Any #any*]\n"
+    "trait L[B: C #any*, A: Any #any*]\n"
+    "  fun k[N: (B & C #any*)](): U8\n"
+    "  fun k[N: (B & C #any*)](): U8\n"
+    "    iftype B <: (C iso | C iso^) and A <: Box[N->C ref] val\n"
+    "trait R[B: C #any*, A: Any #any*]\n"
+    "  fun k[N: (B & C #any*)](): U8\n"
+    "  fun k[N: (B & C #any*)](): U8\n"
+    "    iftype B <: (C iso | C iso^) and A <: Box[C iso^] val\n"
+    "trait Both[A: Any #any*] is\n"
+    "  (L[(C iso | C iso^), A] & R[(C iso | C iso^), A])\n",
+    // Both C iso^ and C val remain possible.
+    "class C\n"
+    "class Box[X: Any #any*]\n"
+    "trait L[B: C #send*, A: Any #any*]\n"
+    "  fun k[N: (B & C #send*)](): U8\n"
+    "  fun k[N: (B & C #send*)](): U8\n"
+    "    iftype B <: (C iso^ | C val) and A <: Box[N->C ref] val\n"
+    "trait R[B: C #send*, A: Any #any*]\n"
+    "  fun k[N: (B & C #send*)](): U8\n"
+    "  fun k[N: (B & C #send*)](): U8\n"
+    "    iftype B <: (C iso^ | C val) and A <: Box[C iso^] val\n"
+    "trait Both[A: Any #any*] is\n"
+    "  (L[(C iso^ | C val), A] & R[(C iso^ | C val), A])\n",
+    // Both C ref and C val remain possible, so N->T does not simplify to T.
+    "class C\n"
+    "class Box[X: Any #any*]\n"
+    "trait L[B: C #any*, T: Any #any*, A: Any #any*]\n"
+    "  fun k[N: (B & C #any*)](): U8\n"
+    "  fun k[N: (B & C #any*)](): U8\n"
+    "    iftype B <: (C ref | C val) and A <: Box[N->T] val\n"
+    "trait R[B: C #any*, T: Any #any*, A: Any #any*]\n"
+    "  fun k[N: (B & C #any*)](): U8\n"
+    "  fun k[N: (B & C #any*)](): U8\n"
+    "    iftype B <: (C ref | C val) and A <: Box[T] val\n"
+    "trait Both[T: Any #any*, A: Any #any*] is\n"
+    "  (L[(C ref | C val), T, A] & R[(C ref | C val), T, A])\n"
+  };
+
+  for(const char* src : non_compacting)
+  {
+    const char* errs[] = {
+      "provided types have different iftype specializations of method 'k'",
+      NULL
+    };
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    DO(test_expected_errors(src, "verify", errs));
+  }
+}

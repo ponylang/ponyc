@@ -3012,7 +3012,7 @@ static bool view_compacts(ast_t* l_type, ast_t* r_type, pass_opt_t* opt)
     case TK_NOMINAL:
     case TK_TYPEPARAMREF:
     case TK_ARROW:
-      if(side_is_view(l_type))
+      if(side_is_view(l_type) || is_cap_set(type_cap(l_type)))
       {
         token_id caps[CAP_SPLIT_MAX];
         token_id ephs[CAP_SPLIT_MAX];
@@ -3021,8 +3021,7 @@ static bool view_compacts(ast_t* l_type, ast_t* r_type, pass_opt_t* opt)
           (count == 1);
       }
 
-      // Don't compact through an unknown refcap.
-      return !is_cap_set(type_cap(l_type));
+      return true;
 
     case TK_THISTYPE:
       return false;
@@ -3037,8 +3036,15 @@ static bool view_compacts(ast_t* l_type, ast_t* r_type, pass_opt_t* opt)
 static bool view_is_ref(ast_t* l_type, pass_opt_t* opt)
 {
   if(!side_is_view(l_type))
-    return ((ast_id(l_type) == TK_NOMINAL) ||
-      (ast_id(l_type) == TK_TYPEPARAMREF)) && (type_cap(l_type) == TK_REF);
+  {
+    if((ast_id(l_type) != TK_NOMINAL) && (ast_id(l_type) != TK_TYPEPARAMREF))
+      return false;
+
+    token_id cap = type_cap(l_type);
+
+    if(!is_cap_set(cap))
+      return cap == TK_REF;
+  }
 
   token_id caps[CAP_SPLIT_MAX];
   token_id ephs[CAP_SPLIT_MAX];
