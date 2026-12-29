@@ -11554,6 +11554,11 @@ TEST_F(CapSeriesTest, ExplicitCapWithUndecidedConstraint)
      "  fun f[X: Any #any](x: (X val | None)) => None\n"
      "class C[A: RefOrUndecided]\n"
      "  fun f() => P.f[A](None)", "val", "A"},
+    // The constraint names another type parameter.
+    {"class C[A: Any #any, B: (Impl val & GrowTwo[Foo[A]] val)]\n"
+     "  fun f(x: B val) => None", "val", "B"},
+    {"class C[A: Any #any, B: (K ref | (Impl val & GrowTwo[Foo[A]] val))]\n"
+     "  fun f(x: B ref) => None", "ref", "B"},
   };
 
   for(size_t i = 0; i < (sizeof(cases) / sizeof(cases[0])); i++)
@@ -11635,6 +11640,176 @@ TEST_F(CapSeriesTest, UndecidedConstraintThatDoesNotMatter)
   }
 }
 
+
+// `A ref` is the same type as `A` only if every type argument is a `ref`. So
+// nothing may fit the `&`, whatever the other type parameters are.
+TEST_F(CapSeriesTest, ExplicitCapWithClassAndOpenTraitInConstraint)
+{
+  static const char* const decls =
+    "interface Has[X]\n"
+    "  fun item(): X\n"
+    "trait Tr[X]\n"
+    "  fun tr(): X\n"
+    "class Other\n"
+    "class Empty\n"
+    "class Item\n"
+    "  fun item(): U8 => 0\n"
+    "class RefItem\n"
+    "  fun ref item(): U8 => 0\n"
+    "class GenItem[X]\n"
+    "  fun item(): X => item()\n"
+    "class ImplTr is Tr[U8]\n"
+    "  fun tr(): U8 => 0\n"
+    "type AnyHas[X] is Has[X] val\n";
+
+  static const struct
+  {
+    const char* typeparams;
+    bool always_ref;
+  } cases[] =
+  {
+    // The class has no such method.
+    {"D: Any val, A: ((Empty val & Has[D] val) | Other ref)", true},
+    {"D: Any val, A: ((Empty val & AnyHas[D]) | Other ref)", true},
+    {"D: Any val, E: Has[D] val, A: ((Empty val & E) | Other ref)", true},
+    {"A: ((Empty val & Has[A] val) | Other ref)", true},
+    // The method needs another receiver.
+    {"D: Any val, A: ((RefItem val & Has[D] val) | Other ref)", true},
+    // D can be a U8.
+    {"D: Any val, A: ((Item val & Has[D] val) | Other ref)", false},
+    {"D: Any val, A: ((ImplTr val & Tr[D] val) | Other ref)", false},
+    {"D: Any val, A: ((GenItem[D] val & Has[U8] val) | Other ref)", false},
+    {"D: Any val, A: ((GenItem[D] val & Has[D] val) | Other ref)", false},
+    // D can't be a U8.
+    {"D: String val, A: ((Item val & Has[D] val) | Other ref)", true},
+    {"D: String val, A: ((ImplTr val & Tr[D] val) | Other ref)", true}
+  };
+
+  for(const auto& c : cases)
+  {
+    SCOPED_TRACE(c.typeparams);
+    TearDown();
+    SetUp();
+    std::string src = std::string(decls) + "class C[" + c.typeparams + "]\n"
+      "  fun f(x: A ref): A => x";
+
+    if(c.always_ref)
+      TEST_COMPILE(src.c_str());
+    else
+      TEST_ERRORS_1(src.c_str(), "function body isn't the result type");
+  }
+}
+
+// Definitions in which C0 is a T0[Dog val] only if the guard of T0 never holds.
+// Each of the `count` guards holds only if the next one never does, and the last
+// one never holds.
+static std::string nested_guards(size_t count)
+{
+  std::string src =
+    "interface Named\n"
+    "  fun name(): U8\n"
+    "class val Dog\n"
+    "  new val create() => None\n"
+    "  fun name(): U8 => 1\n";
+
+  for(size_t i = 0; i < count; i++)
+  {
+    std::string n = std::to_string(i);
+    std::string next = std::to_string(i + 1);
+    bool last = (i + 1) == count;
+
+    // A Sink[Dog val] takes a Dog, and the last Puts takes any Named.
+    src += "interface val Puts" + n + "\n"
+      "  fun box put(t: " + (last ? "Named" : "Dog") + " val)\n" +
+      (last ? "" : "  fun box next(): T" + next + "[Dog val] val\n") +
+      "class val Sink" + n + "[X: Named val]\n"
+      "  fun box put(t: X) => None\n" +
+      (last ? "" : "  fun box next(): C" + next + " val => C" + next + "\n") +
+      "interface val T" + n + "[Z: Named val]\n"
+      "  fun f[M: Z, N: Any val](): (U8 | String)\n"
+      "  fun f[M: Z, N: Any val](): U8 iftype N <: Sink" + n + "[M] val and "
+        "N <: Puts" + n + " val\n"
+      "primitive C" + n + "\n"
+      "  fun f[M: Dog val, N: Any val](): (U8 | String) => \"s\"\n";
+  }
+
+  return src;
+}
+
+// To decide whether a K can be a HasA[D], ponyc compares each Sink with its
+// Puts, each inside the comparison before it.
+TEST_F(CapSeriesTest, ExplicitCapWithNestedGuardsInConstraint)
+{
+  const char* user =
+    "class Other\n"
+    "interface HasA[X: Any val]\n"
+    "  fun a(): X\n"
+    "  fun b(): T0[Dog val] val\n"
+    "class K\n"
+    "  fun a(): U8 => 0\n"
+    "  fun b(): C0 val => C0\n"
+    "class P[D: Any val, A: ((K val & HasA[D] val) | Other ref)]\n"
+    "  fun f(x: A ref): A => x\n";
+
+  // With an even count, the guard of T0 holds for some types, so K is no HasA[D]
+  // and each A is a ref.
+  for(size_t count = 1; count <= 5; count++)
+  {
+    SCOPED_TRACE(count);
+    TearDown();
+    SetUp();
+    std::string src = nested_guards(count) + user;
+
+    if((count % 2) == 0)
+      TEST_COMPILE(src.c_str());
+    else
+      TEST_ERRORS_1(src.c_str(), "function body isn't the result type");
+  }
+
+  // All these comparisons together have one limit on their depth.
+  TearDown();
+  SetUp();
+  std::string src = nested_guards(50) + user;
+  TEST_ERRORS_1(src.c_str(), "can't apply capability 'ref' to type parameter "
+    "'A' because ponyc can't tell which capabilities its constraint allows");
+}
+
+TEST_F(CapSeriesTest, NestedGuardsAtDepthLimitInEachOrder)
+{
+  const char* t0 = "  fun a(): T0[Dog val] val\n";
+  const char* t0_or_c0 = "  fun a(): (T0[Dog val] val | C0 val)\n";
+  const char* t2 = "  fun b(): T2[Dog val] val\n";
+  auto accepts = [&](size_t count, std::string methods)
+  {
+    TearDown();
+    SetUp();
+    std::string src = nested_guards(count) +
+      "interface I\n" + methods +
+      "class K\n"
+      "  fun a(): C0 val => C0\n"
+      "  fun b(): C2 val => C2\n"
+      "class P\n"
+      "  fun f(x: K val): I val => x\n";
+    test_compile_or_error(src.c_str(), "expr");
+    return program != NULL;
+  };
+
+  // With an odd count, each C is a T. The check of T0 goes two guards deeper than
+  // the one of T2, so there is a count for which only T0 reaches the limit. The
+  // C0 in the union makes that result unimportant. T2 has an answer, also when
+  // the check of T0 has looked at the same guards before.
+  size_t count = 3;
+
+  while(accepts(count, t0))
+  {
+    count += 2;
+    ASSERT_LT(count, (size_t)100);
+  }
+
+  ASSERT_TRUE(accepts(count, t2));
+  ASSERT_TRUE(accepts(count, std::string(t2) + t0_or_c0));
+  ASSERT_TRUE(accepts(count, std::string(t0_or_c0) + t2));
+}
 
 TEST_F(CapSeriesTest, ExplicitCapWithConstraintOverWorkLimit)
 {

@@ -54,20 +54,21 @@ typedef enum
  * the check stopped before it found one. It stops at the guard on expansive
  * cycles, at the subtype check's guard on a pair that it was given, at the
  * limit on how many types it records for one type parameter before it leaves
- * out a recursive one, at the depth limit on nested calls, at a work limit
- * that a test sets, and at the work budget, which is a fixed number of counted
- * operations. It also stops when it can't key a definition, because two
- * definitions have the same key or an anonymous definition's method is no
- * longer in its type. A correct compiler gives neither of these two. The
- * budget counts the check's own work and a fixed number of operations for each
- * part it gives to the subtype check, not the work of the subtype check.
+ * out a recursive one, at the depth limit on the check's nested steps, at a
+ * work limit that a test sets, and at the work budget, which is a fixed number
+ * of counted operations. It also stops when it can't key a definition, because
+ * two definitions have the same key or an anonymous definition's method is no
+ * longer in its type. A correct compiler gives neither of these two. The budget
+ * counts the check's own work and a fixed number of operations for each part it
+ * gives to the subtype check. Of the work of the subtype check, it only counts
+ * that of the calls inside this one (see below).
  *
- * If the check finds no proof, it can run a second time, with a new budget.
- * The second run leaves out the recursive types, those in which a type
- * parameter occurs in a type that it must be equal to, as in `A = (U8 |
- * Wrap[A])`. They can lead to more proofs, but also to a limit. The result is
- * OVERLAP_NO if either run proves it, and otherwise the result of the first
- * run.
+ * If the check finds no proof, it can run a second time. Outside another call,
+ * the second run has a new budget. It leaves out the recursive types, those in
+ * which a type parameter occurs in a type that it must be equal to, as in `A =
+ * (U8 | Wrap[A])`. They can lead to more proofs, but also to a limit. The
+ * result is OVERLAP_NO if either run proves it, and otherwise the result of the
+ * first run.
  *
  * An `iftype` or a guard narrows a type parameter. If one of the two types
  * names the narrowed type parameter, its constraint holds for the type
@@ -124,7 +125,9 @@ typedef enum
  * OVERLAP_INDETERMINATE from OVERLAP_MAYBE, so that the error can say that
  * the check stopped before it decided.
  *
- * A call can't run inside another call on the same thread.
+ * A call can run inside another call on the same thread, through the subtype
+ * check. It uses up the budget of that call, and its steps count toward the
+ * depth limit of that call.
  */
 overlap_t could_overlap(ast_t* a, ast_t* b, pass_opt_t* opt);
 

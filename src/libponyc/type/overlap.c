@@ -101,7 +101,8 @@ static bool is_unify(rel_t rel)
 //
 // The engine gives subtype.c only a pair that holds no type parameter and that
 // the rules that compare no types don't decide (see closed_sub), and counts the
-// pair's size and CLOSED_PAIR_COST, not subtype.c's work. So one query gives
+// pair's size and CLOSED_PAIR_COST. It doesn't count subtype.c's work, except
+// for calls of could_overlap that subtype.c gets to. So one query gives
 // subtype.c at most about OVERLAP_BUDGET / CLOSED_PAIR_COST pairs, and a union
 // of more classes than that against an interface whose methods they have with
 // other types in their signatures stops at the budget. The budget doesn't bound
@@ -139,8 +140,9 @@ static bool is_unify(rel_t rel)
 // query that gives subtype.c a few pairs stays far below the budget.
 #define CLOSED_PAIR_COST 1000
 
-// The most calls of relate, open_walk, occurs_walk and flatten_isect that one
-// query has in progress at once. Each of them goes down one level of a type,
+// The most calls of relate, open_walk, occurs_walk and flatten_isect that a
+// query has in progress at once, with those of the queries that it runs inside
+// (see could_overlap). Each of them goes down one level of a type,
 // of an alias or of a binding, and calls itself or the others for the next
 // level. A query that needs more stops with OVERLAP_INDETERMINATE, like one
 // that reaches the budget. A relation step in progress holds several nested
@@ -164,10 +166,13 @@ static bool is_unify(rel_t rel)
 #define OVERLAP_MAX_DEPTH 128
 
 // The counts of one call of could_overlap, and the limit of its query in
-// progress. A call resets the counts when it starts, so a call can't run
-// inside another on the same thread. Each query of the call sets active_limit
-// and clears limit_hit. work_limit stays until a test changes it.
+// progress. A call resets the counts when it starts, unless it runs inside
+// another call on the same thread. Then it adds to the counts of that one, and
+// has the same limit. Each other query sets active_limit, and each query clears
+// limit_hit. work_limit stays until a test changes it. depth_count has the calls
+// that count toward OVERLAP_MAX_DEPTH.
 static __pony_thread_local bool query_running = false;
+static __pony_thread_local size_t depth_count = 0;
 static __pony_thread_local size_t step_count = 0;
 static __pony_thread_local size_t validation_count = 0;
 static __pony_thread_local size_t occurs_visit_count = 0;
@@ -964,10 +969,6 @@ struct query_t
   overlap_closed_t* closed_results;
   overlap_provided_t* provided;
 
-  // The calls of relate, open_walk, occurs_walk and flatten_isect in
-  // progress (see OVERLAP_MAX_DEPTH).
-  size_t depth;
-
   // The alternatives of disjunctions in progress (see any_of).
   size_t alternatives;
 
@@ -992,15 +993,15 @@ struct query_t
 
 // Starts a call that counts toward OVERLAP_MAX_DEPTH. At the limit, the query
 // stops, and the caller returns at once without the call.
-static bool depth_enter(query_t* q)
+static bool depth_enter(void)
 {
-  if(q->depth == OVERLAP_MAX_DEPTH)
+  if(depth_count == OVERLAP_MAX_DEPTH)
   {
     limit_hit = true;
     return false;
   }
 
-  q->depth++;
+  depth_count++;
   return true;
 }
 
@@ -2434,11 +2435,11 @@ static bool open_walk_impl(query_t* q, ast_t* t, unfold_set_t* seen)
 
 static bool open_walk(query_t* q, ast_t* t, unfold_set_t* seen)
 {
-  if(!depth_enter(q))
+  if(!depth_enter())
     return true;
 
   bool open = open_walk_impl(q, t, seen);
-  q->depth--;
+  depth_count--;
   return open;
 }
 
@@ -3923,11 +3924,11 @@ static occ_t occurs_walk_impl(query_t* q, node_t* root, ast_t* t,
 static occ_t occurs_walk(query_t* q, node_t* root, ast_t* t, uint8_t bits,
   overlap_occ_t** seen)
 {
-  if(!depth_enter(q))
+  if(!depth_enter())
     return OCC_UNKNOWN;
 
   occ_t r = occurs_walk_impl(q, root, t, bits, seen);
-  q->depth--;
+  depth_count--;
   return r;
 }
 
@@ -5362,11 +5363,11 @@ static bool flatten_isect_impl(query_t* q, ast_t* t, isect_members_t* m)
 
 static bool flatten_isect(query_t* q, ast_t* t, isect_members_t* m)
 {
-  if(!depth_enter(q))
+  if(!depth_enter())
     return false;
 
   bool ok = flatten_isect_impl(q, t, m);
-  q->depth--;
+  depth_count--;
   return ok;
 }
 
@@ -6778,11 +6779,11 @@ static overlap_t relate(query_t* q, rel_t rel, ast_t* a, ast_t* b)
     if((na == NULL) || (nb == NULL))
       return OVERLAP_MAYBE;
 
-    if(!depth_enter(q))
+    if(!depth_enter())
       return OVERLAP_INDETERMINATE;
 
     overlap_t r = dispatch(q, rel, na, nb);
-    q->depth--;
+    depth_count--;
     return r;
   }
 
@@ -6875,7 +6876,7 @@ static overlap_t relate(query_t* q, rel_t rel, ast_t* a, ast_t* b)
     }
   }
 
-  if(!depth_enter(q))
+  if(!depth_enter())
     return OVERLAP_INDETERMINATE;
 
   stack_push(ctx, rel, derived, a, b, size, bucket);
@@ -6901,27 +6902,26 @@ static overlap_t relate(query_t* q, rel_t rel, ast_t* a, ast_t* b)
     r = unify_caps(q, a, b, r);
 
   stack_pop(q, hash, r);
-  q->depth--;
+  depth_count--;
   return r;
 }
 
-// Starts the counts of a call. The caller must clear query_running when it
-// ends.
-static void query_begin(void)
-{
-  pony_assert(!query_running);
-  query_running = true;
-  counts_clear();
-}
-
-// Runs a query with a budget of its own. Sets *differs to whether it did
-// something that an acyclic query wouldn't.
+// Runs a query with a budget of its own, or, if it runs `inside` another one,
+// with what that one has left. Sets *differs to whether it did something that an
+// acyclic query wouldn't.
 static overlap_t run_query(ast_t* a, ast_t* b, pass_opt_t* opt,
-  bool acyclic, bool* differs)
+  bool acyclic, bool inside, bool* differs)
 {
   limit_hit = false;
-  active_limit = counts_total() + (((work_limit != 0) &&
-    (work_limit < OVERLAP_BUDGET)) ? work_limit : OVERLAP_BUDGET);
+
+  if(!inside)
+    active_limit = counts_total() + (((work_limit != 0) &&
+      (work_limit < OVERLAP_BUDGET)) ? work_limit : OVERLAP_BUDGET);
+
+#ifndef PONY_NDEBUG
+  size_t depth = depth_count;
+#endif
+
   query_t q;
   memset(&q, 0, sizeof(query_t));
   q.opt = opt;
@@ -6953,17 +6953,17 @@ static overlap_t run_query(ast_t* a, ast_t* b, pass_opt_t* opt,
   if(limit_hit)
     r = OVERLAP_INDETERMINATE;
 
-  pony_assert(q.depth == 0);
+  pony_assert(depth_count == depth);
   *differs = q.differs;
   query_free(&q);
   return r;
 }
 
-overlap_t could_overlap(ast_t* a, ast_t* b, pass_opt_t* opt)
+// Runs the one or two queries of a call. See run_query for `inside`.
+static overlap_t run_queries(ast_t* a, ast_t* b, pass_opt_t* opt, bool inside)
 {
-  query_begin();
   bool differs;
-  overlap_t r = run_query(a, b, opt, false, &differs);
+  overlap_t r = run_query(a, b, opt, false, inside, &differs);
 
   // The steps that an acyclic query leaves out can give more proofs, but they
   // can also hide one. They can use up a limit before the query reaches the
@@ -6974,13 +6974,36 @@ overlap_t could_overlap(ast_t* a, ast_t* b, pass_opt_t* opt)
   {
     bool hit = limit_hit;
 
-    if(run_query(a, b, opt, true, &differs) == OVERLAP_NO)
+    if(run_query(a, b, opt, true, inside, &differs) == OVERLAP_NO)
       r = OVERLAP_NO;
 
     // A MAYBE comes from a first run that no limit stopped.
     limit_hit = hit || (limit_hit && (r == OVERLAP_INDETERMINATE));
   }
 
+  return r;
+}
+
+overlap_t could_overlap(ast_t* a, ast_t* b, pass_opt_t* opt)
+{
+  // A check in subtype.c that a query starts can simplify an `iftype` guard,
+  // and guard.c calls could_overlap for that.
+  if(query_running)
+  {
+    bool outer_hit = limit_hit;
+    overlap_t r = run_queries(a, b, opt, true);
+
+    // With more budget and depth left, the same pair can have an answer.
+    if((r == OVERLAP_INDETERMINATE) && limit_hit)
+      subtype_note_context_stop();
+
+    limit_hit = outer_hit;
+    return r;
+  }
+
+  query_running = true;
+  counts_clear();
+  overlap_t r = run_queries(a, b, opt, false);
   query_running = false;
   return r;
 }

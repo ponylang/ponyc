@@ -5834,7 +5834,8 @@ TEST_F(SubTypeTest, InterfaceMethodGuardsInOppositeDirections)
 TEST_F(SubTypeTest, InterfaceMethodGuardsRelatedThroughATypeParam)
 {
   const char* src =
-    "class NoG\n"
+    "class TagG\n"
+    "  fun box g(): String tag => \"\"\n"
     "interface HasG\n"
     "  fun box g(): Any val\n"
     "interface Gives[X: Any val]\n"
@@ -5847,12 +5848,12 @@ TEST_F(SubTypeTest, InterfaceMethodGuardsRelatedThroughATypeParam)
     "  fun box m[A: Any val, B: Any val](): U8 iftype A <: HasG val\n"
     "class C\n"
     "  fun box m[A: Any val, B: Any val](): (U8 | String) => 0\n"
-    "  fun box m[A: Any val, B: Any val](): (U8 | String) iftype A <: NoG val\n"
+    "  fun box m[A: Any val, B: Any val](): (U8 | String) iftype A <: TagG val\n"
     "    => 0\n"
     "  fun box m[A: Any val, B: Any val](): U8 iftype A <: HasG val => 1\n"
     "interface CLike\n"
     "  fun box m[A: Any val, B: Any val](): (U8 | String)\n"
-    "  fun box m[A: Any val, B: Any val](): (U8 | String) iftype A <: NoG val\n"
+    "  fun box m[A: Any val, B: Any val](): (U8 | String) iftype A <: TagG val\n"
     "  fun box m[A: Any val, B: Any val](): U8 iftype A <: HasG val\n"
     "interface I\n"
     "  fun box f[N: OnlyGives val, M: N](): (U8 | String)\n"

@@ -7416,6 +7416,7 @@ TEST_F(TraitsTest, InheritedIftypeRefuteIntersectionLHS)
 {
   const char* src =
     "primitive P\n"
+    "  fun a(x: U8) => None\n"
     "trait val SomeTrait\n"
     "interface val I1[X: Any val]\n"
     "  fun a(x: X)\n"
@@ -8284,6 +8285,70 @@ TEST_F(TraitsTest, InheritedIftypeIncomparableCapIntersectionTypeargRejected)
     NULL
   };
   DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(TraitsTest, IftypeWithUnsatisfiableMemberInUnionConstraint)
+{
+  // No type is both a class here and a Has, whatever D is. The guards decide for
+  // A if it can still be another member of its constraint.
+  static const struct
+  {
+    const char* constraint;
+    bool satisfiable;
+  } cases[] =
+  {
+    {"((C1 val & Has[D] val) | C2 ref)", true},
+    {"((C1 val & Has[U8] val) | C2 ref)", true},
+    {"(C2 ref | (C1 val & Has[D] val))", true},
+    {"((C1 val & Has[D] val) | C2 ref | (C3 val & Has[D] val))", true},
+    {"Or[D]", true},
+    {"(C1 val & Has[D] val)", false},
+    {"((C1 val & Has[D] val) | (C3 val & Has[D] val))", false},
+    {"((C1 val & Has[U8] val) | (C3 val & Has[U8] val))", false}
+  };
+
+  for(const auto& c : cases)
+  {
+    SCOPED_TRACE(c.constraint);
+    std::string defs = std::string(
+      "interface Has[X]\n"
+      "  fun item(): X\n"
+      "class C1\n"
+      "class C2\n"
+      "class C3\n"
+      "type Or[D: Any val] is ((C1 val & Has[D] val) | C2 ref)\n"
+      "class Box[T]\n"
+      "  fun f(): U8 => 0\n"
+      "  fun f(): U8 iftype T <: U8 val => 1\n"
+      "trait Tr[T: Any #any]\n"
+      "  fun f(): U8 => 0\n"
+      "  fun f(): U8 iftype T <: C2 ref => 1\n"
+      "class K[D: Any val, A: ") + c.constraint + "]";
+
+    TearDown();
+    SetUp();
+    std::string arg = defs + "\n  fun f(x: Box[A]) => None\n";
+
+    if(c.satisfiable)
+    {
+      TEST_COMPILE(arg.c_str());
+    } else {
+      TEST_ERRORS_1(arg.c_str(),
+        "unsatisfiable or mixed-capability intersection");
+    }
+
+    TearDown();
+    SetUp();
+    std::string inherit = defs + " is Tr[A]\n";
+
+    if(c.satisfiable)
+    {
+      TEST_COMPILE(inherit.c_str());
+    } else {
+      TEST_ERRORS_1(inherit.c_str(),
+        "cannot decide iftype specialization guard for inherited method 'f'");
+    }
+  }
 }
 
 TEST_F(TraitsTest, InheritedIftypeMultiConcreteIntersectionConstraintRejected)
@@ -10156,11 +10221,12 @@ TEST_F(TraitsTest, GuardWithAConstraintThatNamesItselfCanBeCompared)
   }
 }
 
-// A Step is a Guarded, because no type is both a NoG and a GivesG. ponyc
+// A Step is a Guarded, because no type is both a TagG and a GivesG. ponyc
 // doesn't find that, and it finds no type arguments that show the opposite. So
 // it can't tell whether a Step is a Guarded.
 #define UNSHOWN_TYPES \
-  "class NoG\n" \
+  "class TagG\n" \
+  "  fun box g(): String tag => \"\"\n" \
   "interface HasG\n" \
   "  fun box g(): Any val\n" \
   "interface GivesG[X: Any val]\n" \
@@ -10171,7 +10237,7 @@ TEST_F(TraitsTest, GuardWithAConstraintThatNamesItselfCanBeCompared)
   "class Step\n" \
   "  fun box m[M: Any val, G: Any val](): (U8 | String) => 0\n" \
   "  fun box m[M: Any val, G: Any val](): (U8 | String)\n" \
-  "    iftype M <: NoG val => \"\"\n" \
+  "    iftype M <: TagG val => \"\"\n" \
   "  fun box m[M: Any val, G: Any val](): U8 iftype M <: HasG val => 1\n"
 
 // A check that compares an I1 with an I2 never ends, so it stops.
@@ -10222,7 +10288,7 @@ TEST_F(TraitsTest, InheritedGuardWithoutAProofThatAlsoStopsIsAnError)
     "class NoProof\n"
     "  fun box m[M: Any val, G: Any val](): (U8 | String) => 0\n"
     "  fun box m[M: Any val, G: Any val](): (U8 | String)\n"
-    "    iftype M <: NoG val => \"\"\n"
+    "    iftype M <: TagG val => \"\"\n"
     "  fun box m[M: Any val, G: Any val](): U8 iftype M <: HasG val => 1\n"
     "  fun box next(): I1[Array[U8] ref] val => next()\n"
     "class GivesUp\n"
@@ -10274,7 +10340,7 @@ TEST_F(TraitsTest, ShadowingWithoutAProofThatAlsoStopsIsAnError)
     "class Both\n"
     "  fun box m[M: Any val, G: Any val](): (U8 | String) => 0\n"
     "  fun box m[M: Any val, G: Any val](): (U8 | String)\n"
-    "    iftype M <: NoG val => \"\"\n"
+    "    iftype M <: TagG val => \"\"\n"
     "  fun box m[M: Any val, G: Any val](): U8 iftype M <: HasG val => 1\n"
     "  fun box get(): U8 => 0\n"
     "  fun box next(): I2[Array[U8] ref] val => next()\n"
@@ -10414,7 +10480,7 @@ TEST_F(TraitsTest, OwnGuardThatMatchesAMaybeShadowedOneIsAnError)
     "interface IStep\n"
     "  fun box extra(): U8\n"
     "  fun box m[M: Any val, G: Any val](): (U8 | String)\n"
-    "  fun box m[M: Any val, G: Any val](): (U8 | String) iftype M <: NoG val\n"
+    "  fun box m[M: Any val, G: Any val](): (U8 | String) iftype M <: TagG val\n"
     "  fun box m[M: Any val, G: Any val](): U8 iftype M <: HasG val\n"
     "class C\n"
     "  fun box extra(): U8 => 0\n"
@@ -10446,7 +10512,7 @@ TEST_F(TraitsTest, InheritedGuardWithoutAProofInAClassThatStopsIsUndecided)
     "class B\n"
     "  fun box m[M: Any val, G: Any val](): (U8 | String) => 0\n"
     "  fun box m[M: Any val, G: Any val](): (U8 | String)\n"
-    "    iftype M <: NoG val => \"\"\n"
+    "    iftype M <: TagG val => \"\"\n"
     "  fun box m[M: Any val, G: Any val](): U8 iftype M <: HasG val => 1\n"
     "  fun box next(): I2[Array[U8] ref] val => next()\n"
     "trait T[A]\n"
@@ -10607,7 +10673,7 @@ TEST_F(TraitsTest, OwnUnguardedMethodAndAGuardThatMayAlwaysHoldIsAnError)
     "  fun box extra(): U8\n"
     "  fun box m[M: Any val, G: Any val](): (U8 | String)\n"
     "  fun box m[M: Any val, G: Any val](): (U8 | String)\n"
-    "    iftype M <: NoG val\n"
+    "    iftype M <: TagG val\n"
     "  fun box m[M: Any val, G: Any val](): U8 iftype M <: HasG val\n"
     "class C\n"
     "  fun box extra(): U8 => 0\n"
@@ -10634,7 +10700,7 @@ TEST_F(TraitsTest, OwnUnguardedMethodAndAGuardThatCanFailIsNoError)
     "  fun box extra(): U8\n"
     "  fun box m[M: Any val, G: Any val](): (U8 | String)\n"
     "  fun box m[M: Any val, G: Any val](): (U8 | String)\n"
-    "    iftype M <: NoG val\n"
+    "    iftype M <: TagG val\n"
     "  fun box m[M: Any val, G: Any val](): U8 iftype M <: HasG val\n"
     "class C\n"
     "  fun box extra(): U8 => 0\n"
@@ -10669,7 +10735,7 @@ TEST_F(TraitsTest, OwnGuardThatEqualsOneThatMayAlwaysHoldIsAnError)
     "  fun box extra(): U8\n"
     "  fun box m[M: Any val, G: Any val](): (U8 | String)\n"
     "  fun box m[M: Any val, G: Any val](): (U8 | String)\n"
-    "    iftype M <: NoG val\n"
+    "    iftype M <: TagG val\n"
     "  fun box m[M: Any val, G: Any val](): U8 iftype M <: HasG val\n"
     "class C\n"
     "  fun box extra(): U8 => 0\n"

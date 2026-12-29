@@ -1252,21 +1252,20 @@ TEST_F(ViewpointContextTest, DependencyWalkersSeeContext)
 }
 
 // A guard clause whose two sides are closed is decided by one subtype check.
-// `Holder[U8] ref` isn't a subtype of the interface `HasFoo`, but the rules for
-// open clauses don't refute a class against an interface, so a view context
-// that names a type parameter leaves the clause undecided.
+// `HasBar` isn't a subtype of `HasFoo`, but the rules for open clauses don't
+// refute an interface against another one, so a view context that names a type
+// parameter leaves the clause undecided.
 TEST_F(ViewpointContextTest, ClosedCheckNeedsClosedContext)
 {
   const char* src =
-    "class Holder[X: Any #any]\n"
-    "  var x: X\n"
-    "  new create(x': X) => x = consume x'\n"
+    "interface HasBar\n"
+    "  fun bar(): U8\n"
 
     "interface HasFoo\n"
     "  fun foo(): U8\n"
 
     "primitive P\n"
-    "  fun f[B: Any #any](b: B, h: Holder[U8] ref, hf: HasFoo ref) => None";
+    "  fun f[B: Any #any](b: B, h: HasBar ref, hf: HasFoo ref) => None";
 
   TEST_COMPILE(src);
 

@@ -2896,7 +2896,8 @@ static const char* undecided_guard_types =
   "  fun box get(): HasG val\n"
   "interface Lacks\n"
   "  fun box other(): U8\n"
-  "class NoG\n"
+  "class TagG\n"
+  "  fun box g(): String tag => \"\"\n"
   "class Box[T: Any val]\n"
   "  let _t: T\n"
   "  new create(t: T) => _t = t\n"
@@ -2910,7 +2911,7 @@ static const char* undecided_guard_types =
 // type satisfies both that last guard and Target's.
 static const char* const undecided_guards[][4] =
 {
-  {"Any val", "GivesG[G] val", "HasG val", "NoG val"},
+  {"Any val", "GivesG[G] val", "HasG val", "TagG val"},
   {"HasG val", "Box[G] val", "GetsG val", "Box[Lacks val] val"},
   {"Any val", "Box[GivesG[G] val] val", "GetsG val", "Box[Lacks val] val"}
 };
@@ -3051,7 +3052,7 @@ static const char* const impls_decided_by_constraints[][2] =
   {
     "interface val HasG\n"
     "  fun box g(): Any val\n"
-    "class val NoG\n"
+    "class val TagG\n"
     "  new val create() => None\n"
     "class val HG\n"
     "  new val create() => None\n"
@@ -3062,7 +3063,7 @@ static const char* const impls_decided_by_constraints[][2] =
     "class val Impl\n"
     "  new val create() => None\n"
     "  fun box m[M: Any val, G: HasG](): (U8 | String) => 0\n"
-    "  fun box m[M: Any val, G: HasG](): (U8 | String) iftype M <: NoG => 1\n"
+    "  fun box m[M: Any val, G: HasG](): (U8 | String) iftype M <: TagG => 1\n"
     "  fun box m[M: Any val, G: HasG](): U8 iftype M <: HasG => 7\n"
     "interface val Target[X: Any val]\n"
     "  fun box m[M: Any val, G: X](): (U8 | String)\n"
@@ -3172,25 +3173,6 @@ static const char* const undecided_subtypes[][2] =
     "  fun f[M: Any val, N: Any val, X: (M & E val)](): (U8 | String) => 0\n",
     "T"
   },
-  // M is a Dog, and a Sink[Dog] isn't a PutsAny.
-  {
-    "interface Named\n"
-    "  fun name(): U8\n"
-    "class val Dog\n"
-    "  new val create() => None\n"
-    "  fun name(): U8 => 1\n"
-    "interface val PutsAny\n"
-    "  fun box put(t: Named val)\n"
-    "class val Sink[X: Named val]\n"
-    "  fun box put(t: X) => None\n"
-    "interface val T[P: Named val]\n"
-    "  fun f[M: P, N: Any val](): (U8 | String)\n"
-    "  fun f[M: P, N: Any val](): U8 iftype N <: Sink[M] val and N <: "
-      "PutsAny val\n"
-    "primitive C\n"
-    "  fun f[M: Dog val, N: Any val](): (U8 | String) => \"s\"\n",
-    "T[Dog val]"
-  },
   // Whether nothing can call f depends on whether a Text is a Compared. That
   // depends on itself.
   {
@@ -3274,13 +3256,14 @@ static const char* const undecided_subtypes[][2] =
     "  fun box g(): Any val\n"
     "interface GivesG[X: Any val]\n"
     "  fun box g(): X\n"
-    "class NoG\n"
+    "class TagG\n"
+    "  fun box g(): String tag => \"\"\n"
     "interface Target\n"
     "  fun box m[M: Any val, G: Any val](): (U8 | String)\n"
     "  fun box m[M: Any val, G: Any val](): U8 iftype M <: GivesG[G] val\n"
     "interface J2\n"
     "  fun box m[M: Any val, G: Any val](): (U8 | String)\n"
-    "  fun box m[M: Any val, G: Any val](): (U8 | String) iftype M <: NoG val\n"
+    "  fun box m[M: Any val, G: Any val](): (U8 | String) iftype M <: TagG val\n"
     "  fun box m[M: Any val, G: Any val](): U8 iftype M <: HasG val\n"
     "interface val T\n"
     "  fun f[B: J2 val, A: Array[B] val, N: Any val](): (U8 | String)\n"
@@ -3328,13 +3311,14 @@ static const char* const undecided_subtypes[][2] =
     "  fun box g(): Any val\n"
     "interface GivesG[X: Any val]\n"
     "  fun box g(): X\n"
-    "class NoG\n"
+    "class TagG\n"
+    "  fun box g(): String tag => \"\"\n"
     "interface Target\n"
     "  fun box m[M: Any val, G: Any val](): (U8 | String)\n"
     "  fun box m[M: Any val, G: Any val](): U8 iftype M <: GivesG[G] val\n"
     "interface J2\n"
     "  fun box m[M: Any val, G: Any val](): (U8 | String)\n"
-    "  fun box m[M: Any val, G: Any val](): (U8 | String) iftype M <: NoG val\n"
+    "  fun box m[M: Any val, G: Any val](): (U8 | String) iftype M <: TagG val\n"
     "  fun box m[M: Any val, G: Any val](): U8 iftype M <: HasG val\n"
     "actor Other\n"
     "  be go() => None\n"
@@ -3380,6 +3364,55 @@ static std::string subtype_question(const std::string& types, const char* sub,
     "actor Main\n"
     "  new create(env: Env) =>\n"
     "    Q.g[" + sub + "]()\n";
+}
+
+TEST_F(ReachTest, GuardWithAClassAndAnInterfaceItNeverFitsIsDecided)
+{
+  // C is a T[Dog val] if the method with the guard is never chosen. M is a Dog,
+  // so that depends on whether a Sink[Dog] is a PutsAny.
+  static const struct
+  {
+    const char* puts;
+    bool never;
+  } cases[] =
+  {
+    {"Named", true},
+    {"Dog", false}
+  };
+
+  for(const auto& c : cases)
+  {
+    SCOPED_TRACE(c.puts);
+    TearDown();
+    SetUp();
+    std::string src = std::string(
+      "interface Named\n"
+      "  fun name(): U8\n"
+      "class val Dog\n"
+      "  new val create() => None\n"
+      "  fun name(): U8 => 1\n"
+      "interface val PutsAny\n"
+      "  fun box put(t: ") + c.puts + " val)\n"
+      "class val Sink[X: Named val]\n"
+      "  fun box put(t: X) => None\n"
+      "interface val T[P: Named val]\n"
+      "  fun f[M: P, N: Any val](): (U8 | String)\n"
+      "  fun f[M: P, N: Any val](): U8 iftype N <: Sink[M] val and N <: "
+        "PutsAny val\n"
+      "primitive C\n"
+      "  fun f[M: Dog val, N: Any val](): (U8 | String) => \"s\"\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    let x: T[Dog val] = C\n";
+
+    if(c.never)
+    {
+      DO(test_compile(src.c_str(), "reach"));
+    } else {
+      const char* errs[] = {"right side must be a subtype of left side", NULL};
+      DO(test_expected_errors(src.c_str(), "reach", errs));
+    }
+  }
 }
 
 TEST_F(ReachTest, TypeParametersThatNameEachOtherHaveNoAnswer)

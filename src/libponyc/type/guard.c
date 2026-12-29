@@ -4,6 +4,7 @@
 #include "cap.h"
 #include "isect.h"
 #include "lookup.h"
+#include "overlap.h"
 #include "reify.h"
 #include "subtype.h"
 #include "type_assume.h"
@@ -2440,6 +2441,24 @@ static bool never_related(ast_t* sub, ast_t* super, subtype_check_t* check,
   return never;
 }
 
+// Whether no value of the class `conc` has the trait or interface type `abs`,
+// whatever the type arguments are. This ignores the types' own capabilities,
+// and sets `indet` when a stop decides the check.
+static bool class_never_fits(ast_t* conc, ast_t* abs, bool* indet,
+  pass_opt_t* opt)
+{
+  if(is_type_closed(conc, opt) && is_type_closed(abs, opt))
+    return never_related(conc, abs, is_subtype_ignore_cap_noting_guard, indet,
+      opt);
+
+  overlap_t result = could_overlap(conc, abs, opt);
+
+  if(result == OVERLAP_INDETERMINATE)
+    *indet = true;
+
+  return result == OVERLAP_NO;
+}
+
 typedef struct atom_cap_info_t
 {
   capset_t capset;
@@ -2617,19 +2636,11 @@ static bool atom_pair_unsatisfiable(ast_t* a, bool a_from_r_tp,
     caps_value_intersection_empty(a, b, opt))
     return true;
 
-  bool cap_stripped = false;
-
   while(ast_id(a) == TK_ARROW)
-  {
     a = ast_childidx(a, 1);
-    cap_stripped = true;
-  }
 
   while(ast_id(b) == TK_ARROW)
-  {
     b = ast_childidx(b, 1);
-    cap_stripped = true;
-  }
 
   if((ast_id(a) != TK_NOMINAL) || (ast_id(b) != TK_NOMINAL))
     return false;
@@ -2665,9 +2676,7 @@ static bool atom_pair_unsatisfiable(ast_t* a, bool a_from_r_tp,
         !entity_provides_def(conc_def, abs_def))
         return true;
 
-      return !cap_stripped && is_type_closed(conc, opt) &&
-        is_type_closed(abs, opt) && never_related(conc, abs,
-          is_subtype_ignore_cap_noting_guard, indet, opt);
+      return class_never_fits(conc, abs, indet, opt);
     }
 
     if(is_bare_cap_set(abs))
@@ -2683,9 +2692,7 @@ static bool atom_pair_unsatisfiable(ast_t* a, bool a_from_r_tp,
       // the class isn't checked against it. That check can stop, and the
       // comparison of two guards would then be undecided even when another
       // bound shows that they differ.
-      return !abs_from_r_tp && !cap_stripped && is_type_closed(conc, opt) &&
-        is_type_closed(abs, opt) && never_related(conc, abs,
-          is_subtype_ignore_cap_noting_guard, indet, opt);
+      return !abs_from_r_tp && class_never_fits(conc, abs, indet, opt);
     }
   }
 
@@ -12499,6 +12506,7 @@ typedef struct unsat_todo_t
 {
   ast_t* type;
   ast_t* constraint;
+  bool in_bound;
 
   // The type parameters whose constraints the alias is in.
   astlist_t* roots;
@@ -12509,10 +12517,10 @@ typedef struct unsat_todo_t
 // One check for an unsatisfiable intersection.
 typedef struct unsat_check_t
 {
-  // The references to aliases and type parameters found so far: the ones that
-  // have to fit the constraint, and the others.
-  alias_memo_t* constrained;
-  alias_memo_t* unconstrained;
+  // The references to aliases and type parameters found so far. The first index
+  // is whether the reference has to fit the constraint, and the second one is
+  // whether it is in the constraint of a type parameter.
+  alias_memo_t* found[2][2];
 
   // An alias can lead to thousands of references to itself with other type
   // arguments. They are kept here, because following each one from the one
@@ -12530,10 +12538,10 @@ typedef struct unsat_check_t
 // parameter can miss an intersection if it stopped at a type parameter that was
 // still being checked. A type parameter that `iftype` narrowed counts as a
 // different one.
-static bool first_look(ast_t* type, ast_t* constraint, unsat_check_t* check)
+static bool first_look(ast_t* type, ast_t* constraint, bool in_bound,
+  unsat_check_t* check)
 {
-  alias_memo_t** memo = (constraint != NULL) ? &check->constrained :
-    &check->unconstrained;
+  alias_memo_t** memo = &check->found[constraint != NULL][in_bound];
   const void* ignored;
 
   if(alias_memo_get(*memo, type, &ignored))
@@ -12622,9 +12630,12 @@ static bool bound_has_tuple(ast_t* type, astlist_t* roots)
 }
 
 // Whether `type` has an unsatisfiable intersection outside the aliases that it
-// refers to. Adds those to `check->todo`.
+// refers to. Adds those to `check->todo`. `in_bound` is whether `type` is the
+// constraint of a type parameter or a part of it, but not of a type argument in
+// it. In a union there, an unsatisfiable member doesn't count if another one can
+// be satisfied: a type argument can still be that one.
 static bool type_has_unsatisfiable_isect_rec(ast_t* type, ast_t* constraint,
-  astlist_t* roots, unsat_check_t* check, pass_opt_t* opt)
+  bool in_bound, astlist_t* roots, unsat_check_t* check, pass_opt_t* opt)
 {
   if((type == NULL) || subtype_work_spent())
     return false;
@@ -12648,7 +12659,8 @@ static bool type_has_unsatisfiable_isect_rec(ast_t* type, ast_t* constraint,
       for(ast_t* child = ast_child(type); child != NULL;
         child = ast_sibling(child))
       {
-        if(type_has_unsatisfiable_isect_rec(child, NULL, roots, check, opt))
+        if(type_has_unsatisfiable_isect_rec(child, NULL, in_bound, roots, check,
+          opt))
           return true;
       }
 
@@ -12657,15 +12669,25 @@ static bool type_has_unsatisfiable_isect_rec(ast_t* type, ast_t* constraint,
 
     case TK_UNIONTYPE:
     {
+      bool possible = false;
+
       for(ast_t* child = ast_child(type); child != NULL;
         child = ast_sibling(child))
       {
-        if(type_has_unsatisfiable_isect_rec(child, constraint, roots, check,
-          opt))
+        bool indet = false;
+
+        if(in_bound && conjunction_unsatisfiable(child, false, NULL, false,
+          &check->conj, &indet, opt))
+          continue;
+
+        possible = true;
+
+        if(type_has_unsatisfiable_isect_rec(child, constraint, in_bound, roots,
+          check, opt))
           return true;
       }
 
-      return false;
+      return !possible;
     }
 
     case TK_TUPLETYPE:
@@ -12673,7 +12695,8 @@ static bool type_has_unsatisfiable_isect_rec(ast_t* type, ast_t* constraint,
       for(ast_t* child = ast_child(type); child != NULL;
         child = ast_sibling(child))
       {
-        if(type_has_unsatisfiable_isect_rec(child, NULL, roots, check, opt))
+        if(type_has_unsatisfiable_isect_rec(child, NULL, in_bound, roots, check,
+          opt))
           return true;
       }
 
@@ -12683,8 +12706,9 @@ static bool type_has_unsatisfiable_isect_rec(ast_t* type, ast_t* constraint,
     case TK_ARROW:
     {
       AST_GET_CHILDREN(type, left, right);
-      return type_has_unsatisfiable_isect_rec(left, NULL, roots, check, opt) ||
-        type_has_unsatisfiable_isect_rec(right, NULL, roots, check, opt);
+      return type_has_unsatisfiable_isect_rec(left, NULL, false, roots, check,
+        opt) || type_has_unsatisfiable_isect_rec(right, NULL, false, roots,
+        check, opt);
     }
 
     case TK_NOMINAL:
@@ -12694,7 +12718,7 @@ static bool type_has_unsatisfiable_isect_rec(ast_t* type, ast_t* constraint,
       for(ast_t* arg = ast_child(typeargs); arg != NULL;
         arg = ast_sibling(arg))
       {
-        if(type_has_unsatisfiable_isect_rec(arg, NULL, roots, check, opt))
+        if(type_has_unsatisfiable_isect_rec(arg, NULL, false, roots, check, opt))
           return true;
       }
 
@@ -12705,7 +12729,7 @@ static bool type_has_unsatisfiable_isect_rec(ast_t* type, ast_t* constraint,
     {
       // This also ends the check of an alias that names itself in the type
       // argument of a named type.
-      if(!first_look(type, constraint, check))
+      if(!first_look(type, constraint, in_bound, check))
         return false;
 
       ast_t* unfolded = typealias_unfold(type);
@@ -12716,6 +12740,7 @@ static bool type_has_unsatisfiable_isect_rec(ast_t* type, ast_t* constraint,
       unsat_todo_t* todo = POOL_ALLOC(unsat_todo_t);
       todo->type = unfolded;
       todo->constraint = constraint;
+      todo->in_bound = in_bound;
       todo->roots = NULL;
 
       for(astlist_t* r = roots; r != NULL; r = astlist_next(r))
@@ -12732,7 +12757,7 @@ static bool type_has_unsatisfiable_isect_rec(ast_t* type, ast_t* constraint,
       ast_t* root = (def != NULL) ? typeparam_root(def) : NULL;
 
       if((root == NULL) || (astlist_find(roots, root) != NULL) ||
-        !first_look(type, constraint, check))
+        !first_look(type, constraint, in_bound, check))
         return false;
 
       bool u_owned = false;
@@ -12747,7 +12772,8 @@ static bool type_has_unsatisfiable_isect_rec(ast_t* type, ast_t* constraint,
       // with a tuple that no type satisfies. Then nothing can call the method,
       // but the type that has the method is still valid.
       bool res = !bound_has_tuple(upper, roots) &&
-        type_has_unsatisfiable_isect_rec(upper, constraint, roots, check, opt);
+        type_has_unsatisfiable_isect_rec(upper, constraint, true, roots, check,
+          opt);
       astlist_pop(roots, &root);
 
       if(u_owned)
@@ -12770,12 +12796,11 @@ bool guard_type_has_unsatisfiable_isect(ast_t* type, ast_t* constraint,
   unrefuted_init(&unrefuted);
   refute_cycle_t outside = refute_from_outside(&unrefuted);
   unsat_check_t check;
-  check.constrained = NULL;
-  check.unconstrained = NULL;
+  memset(check.found, 0, sizeof(check.found));
   check.todo = NULL;
   conj_search_init(&check.conj, REFUTE_CAP_VALUE_INHABITED, &outside);
-  bool res = type_has_unsatisfiable_isect_rec(type, constraint, NULL, &check,
-    opt);
+  bool res = type_has_unsatisfiable_isect_rec(type, constraint, false, NULL,
+    &check, opt);
 
   while(check.todo != NULL)
   {
@@ -12784,15 +12809,19 @@ bool guard_type_has_unsatisfiable_isect(ast_t* type, ast_t* constraint,
 
     if(!res)
       res = type_has_unsatisfiable_isect_rec(todo->type, todo->constraint,
-        todo->roots, &check, opt);
+        todo->in_bound, todo->roots, &check, opt);
 
     ast_free_unattached(todo->type);
     astlist_free(todo->roots);
     POOL_FREE(unsat_todo_t, todo);
   }
 
-  alias_memo_free(check.constrained);
-  alias_memo_free(check.unconstrained);
+  for(size_t i = 0; i < 2; i++)
+  {
+    for(size_t j = 0; j < 2; j++)
+      alias_memo_free(check.found[i][j]);
+  }
+
   conj_search_free(&check.conj);
   unrefuted_free(&unrefuted);
   opt->check.comparing_methods = saved_comparing;
