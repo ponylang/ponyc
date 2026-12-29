@@ -1565,10 +1565,10 @@ static bool calleeDoesNotCaptureArg(const Function *root_callee,
 }
 
 // Whether the call only reads memory and returns nothing, or returns a number
-// that doesn't depend on the address in this argument. In a loop, two objects that share a
-// stack slot have the same address, so a digestof or an identity comparison in
-// the callee would give the same result for both. Whether the address is null
-// is the same for each object.
+// that doesn't depend on the address in this argument. In a loop, two objects
+// that share a stack slot have the same address, so a digestof or an identity
+// comparison in the callee would give the same result for both. Whether the
+// address is null is the same for each object.
 static bool readsWithoutUsingAddress(const CallBase &call, unsigned arg_i)
 {
   if(!call.onlyReadsMemory())
