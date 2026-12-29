@@ -106,7 +106,8 @@ ast_t* recover_outer_value(pass_opt_t* opt, ast_t* ast, ast_t* type);
 bool loses_cap_when_aliased(pass_opt_t* opt, ast_t* type);
 
 // Whether no types can satisfy the method's specialization guard together
-// with the conditions of the iftypes whose then branches hold `ast`.
+// with the conditions of the iftypes whose then branches hold `ast`. Also true
+// for all code in a literal that is itself at such a place.
 bool in_unsatisfiable_specialization(pass_opt_t* opt, ast_t* ast);
 
 // Whether the method being checked is a `_final` on a class or trait, where

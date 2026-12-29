@@ -10941,6 +10941,105 @@ TEST_F(VerifyTest, AutoConsumeSatisfiableSpecializationRejected)
   EXPECT_EQ((size_t)30, e->line);
 }
 
+TEST_F(VerifyTest, AutoConsumeInLiteralThatNeverRunsAllowed)
+{
+  // If no types satisfy the guard and the iftypes around a literal, the
+  // literal's methods can't run either.
+  const char* src =
+    "class C[A: String val]\n"
+    "  fun f(): Any => None\n"
+    "  fun f(): Any iftype A <: U8 =>\n"
+    "    {(x: String iso): (String iso^, String iso^) => (x, x)}\n"
+    "class D[A: String val]\n"
+    "  fun f(): Any => None\n"
+    "  fun f(): Any iftype A <: U8 or A <: U16 =>\n"
+    "    object\n"
+    "      fun g(x: String iso): (String iso^, String iso^) => (x, x)\n"
+    "      fun h(c: Bool, x: String iso): (String iso^, String iso^) =>\n"
+    "        if c then return (x, x) end\n"
+    "        (x, x)\n"
+    "    end\n"
+    "class E[A: String val]\n"
+    "  fun f(): Any =>\n"
+    "    iftype A <: U8 then\n"
+    "      {(x: String iso): (String iso^, String iso^) => (x, x)}\n"
+    "    end\n"
+    "class F[A: Any val]\n"
+    "  fun f(): Any => None\n"
+    "  fun f(): Any iftype A <: U8 =>\n"
+    "    iftype A <: String then\n"
+    "      {(x: String iso): (String iso^, String iso^) => (x, x)}\n"
+    "    end\n"
+    "class G[A: String val]\n"
+    "  fun f(): Any => None\n"
+    "  fun f(): Any iftype A <: U8 =>\n"
+    "    {(): Any =>\n"
+    "      object\n"
+    "        fun g(x: String iso): (String iso^, String iso^) => (x, x)\n"
+    "      end}\n"
+    "class H[A: String val]\n"
+    "  fun f(): Any => None\n"
+    "  fun f(): Any iftype A <: U8 =>\n"
+    "    let l: {(String iso): (String iso^, String iso^)} = {(x) => (x, x)}\n"
+    "    l\n"
+    "class I[A: String val]\n"
+    "  fun f(l: Any = None): Any => l\n"
+    "  fun f(l: Any =\n"
+    "    {(x: String iso): (String iso^, String iso^) => (x, x)}): Any\n"
+    "    iftype A <: U8\n"
+    "  =>\n"
+    "    l\n"
+    "class J[A: String val]\n"
+    "  let l: Any = iftype A <: U8 then\n"
+    "    {(x: String iso): (String iso^, String iso^) => (x, x)}\n"
+    "  end";
+
+  DO(test_compile(src, "verify"));
+}
+
+TEST_F(VerifyTest, AutoConsumeInLiteralThatCanRunRejected)
+{
+  // The guard of D.f can hold. In E and F, the literal is outside the branch
+  // or the method that can't run. In G, the guarded g and its lambda can't run,
+  // but h can.
+  const char* src =
+    "class D[A: Any val]\n"
+    "  fun f(): Any => None\n"
+    "  fun f(): Any iftype A <: U8 =>\n"
+    "    {(x: String iso): (String iso^, String iso^) => (x, x)}\n"
+    "class E[A: String val]\n"
+    "  fun f(): Any =>\n"
+    "    iftype A <: U8 then None else\n"
+    "      {(x: String iso): (String iso^, String iso^) => (x, x)}\n"
+    "    end\n"
+    "class F[A: String val]\n"
+    "  fun f(): Any =>\n"
+    "    {(x: String iso): (String iso^, String iso^) => (x, x)}\n"
+    "  fun f(): Any iftype A <: U8 => None\n"
+    "class G[A: String val]\n"
+    "  fun f(): Any =>\n"
+    "    object\n"
+    "      fun g(): Any => None\n"
+    "      fun g(): Any iftype A <: U8 =>\n"
+    "        {(x: String iso): (String iso^, String iso^) => (x, x)}\n"
+    "      fun h(x: String iso): (String iso^, String iso^) => (x, x)\n"
+    "    end";
+
+  const char* err = "can't use a consumed local or field in an expression";
+  const char* errs[] = {err, err, err, err, NULL};
+  DO(test_expected_errors(src, "verify", errs));
+
+  size_t lines[] = {4, 8, 12, 20};
+  errormsg_t* e = errors_get_first(opt.check.errors);
+
+  for(size_t i = 0; i < 4; i++)
+  {
+    ASSERT_NE((void*)NULL, e);
+    EXPECT_EQ(lines[i], e->line);
+    e = e->next;
+  }
+}
+
 TEST_F(VerifyTest, AutoConsumeUnionWithIsoMemberRejected)
 {
   const char* src =

@@ -1384,6 +1384,12 @@ static bool guard_unsatisfiable_at(pass_opt_t* opt, ast_t* ast, ast_t* guard)
 
 bool in_unsatisfiable_specialization(pass_opt_t* opt, ast_t* ast)
 {
+  ast_t* type = opt->check.frame->type;
+
+  if((type != NULL) && ast_checkflag(type, AST_FLAG_OBJECT_LITERAL) &&
+    ast_checkflag(type, AST_FLAG_LITERAL_NEVER_RUNS))
+    return true;
+
   ast_t* method = opt->check.frame->method;
   return (method != NULL) &&
     guard_unsatisfiable_at(opt, ast, ast_childidx(method, 5));
@@ -1392,10 +1398,10 @@ bool in_unsatisfiable_specialization(pass_opt_t* opt, ast_t* ast)
 // Sets the type of a reference to a local or parameter. When the reference is
 // a result of the method, it gets its consumed type. In a function, it also
 // gets AST_FLAG_AUTO_CONSUMED when its type loses capability when aliased,
-// unless no types can satisfy the method's specialization guard and the
-// enclosing iftypes. `declared` is the type of the local or parameter as
-// written, and `type` is the type at this reference, after any iftype
-// narrowing or recover adjustment. Takes `type` when nothing owns it.
+// unless in_unsatisfiable_specialization is true for the reference. `declared`
+// is the type of the local or parameter as written, and `type` is the type at
+// this reference, after any iftype narrowing or recover adjustment. Takes
+// `type` when nothing owns it.
 static bool set_reference_type(pass_opt_t* opt, ast_t* ast, ast_t* declared,
   ast_t* type)
 {

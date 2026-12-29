@@ -2929,6 +2929,46 @@ TEST_F(IftypeTest, WithInAnIftypeThatNoTypeReaches)
   DO(test_expected_errors((before + "I" + after).c_str(), "verify", errs));
 }
 
+TEST_F(IftypeTest, WithInALiteralThatNoTypeReaches)
+{
+  // As in WithInAnIftypeThatNoTypeReaches, with the block in a lambda or an
+  // object literal.
+  const std::string before =
+    "class Dd\n"
+    "  fun tag dispose() => None\n"
+    "primitive O\n"
+    "  fun mk(): Dd iso^ => recover iso Dd end\n"
+    "class C[A: ";
+  const std::string lambda =
+    " val]\n"
+    "  fun f(): Any => None\n"
+    "  fun f(): Any iftype A <: U8 =>\n"
+    "    {() => with d = O.mk() do None end}\n";
+  const std::string object =
+    " val]\n"
+    "  fun f(): Any =>\n"
+    "    iftype A <: U8 then\n"
+    "      object\n"
+    "        fun g() => with d = O.mk() do None end\n"
+    "      end\n"
+    "    end\n";
+
+  for(const std::string& literal : {lambda, object})
+  {
+    SCOPED_TRACE(literal);
+    TearDown();
+    SetUp();
+    DO(test_compile((before + "String" + literal).c_str(), "verify"));
+
+    TearDown();
+    SetUp();
+    const char* errs[] = {
+      "the initialiser of a with block can't be iso or trn", NULL};
+    DO(test_expected_errors((before + "Any" + literal).c_str(), "verify",
+      errs));
+  }
+}
+
 TEST_F(IftypeTest, NestedIftype_ImplicitReturn)
 {
   // Nested iftype where the outer then-branch body is another iftype
