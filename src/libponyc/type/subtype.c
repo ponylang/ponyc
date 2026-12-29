@@ -2109,9 +2109,9 @@ static bool is_isect_member_eligible(ast_t* member, bool super_bare,
   return is_bare(member, opt) == super_bare;
 }
 
-// The capability of a type, for the aggregate check. `found` is set when the
-// type has an eligible nominal type in it. `uniform` is set when every value
-// of the type has `cap` and `eph`.
+// The capability of a type, for the aggregate check. `found` is set when every
+// value of the type has an eligible nominal type. `uniform` is set when every
+// value of the type has `cap` and `eph`.
 typedef struct isect_cap_t
 {
   bool found;
@@ -2222,8 +2222,8 @@ static isect_cap_t isect_member_cap(ast_t* type, check_cap_t check_cap,
 
     case TK_UNIONTYPE:
     {
-      // A value can have any member's type, so every member must have the
-      // same capability.
+      // A value can have any member's type, so every member must be eligible
+      // and have the same capability.
       result.uniform = true;
       bool first = true;
 
@@ -2236,7 +2236,7 @@ static isect_cap_t isect_member_cap(ast_t* type, check_cap_t check_cap,
 
         isect_cap_t c = isect_member_cap(child, check_cap, super_bare, path,
           memo, opt);
-        result.found |= c.found;
+        result.found = c.found && (first || result.found);
 
         if(!c.found || !c.uniform)
         {

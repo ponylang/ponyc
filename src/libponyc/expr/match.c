@@ -3330,6 +3330,44 @@ static capcheck_t operand_ephemeral_cap_overlapping(pass_opt_t* opt,
   return CAPCHECK_FAIL;
 }
 
+// Checks the bound of an operand that is a type parameter, or a viewpoint on
+// one. `whole` is the result for the operand itself, which didn't pass. Each
+// value of the operand is a value of its bound, so the operand passes if the
+// bound does. The check of the operand itself doesn't look at the types that it
+// can be.
+//
+// box->A with A: (C iso | None) is a C tag or a None. In (A | C tag), the C tag
+// takes the C tag, and A takes the None.
+static capcheck_t bound_ephemeral_cap(pass_opt_t* opt, ast_t* match_type,
+  ast_t* capture_type, ast_t* root_match_type, capcheck_t whole, bool is_as)
+{
+  bool limited = false;
+  ast_t* bound = matchtype_bound(match_type, &limited, opt);
+
+  if(bound == NULL)
+    return capcheck_under(whole, limited);
+
+  capcheck_t result = capture_ephemeral_cap(opt, bound, capture_type,
+    root_match_type, is_as);
+  ast_free_unattached(bound);
+  return (result == CAPCHECK_FAIL) ? whole : result;
+}
+
+// Whether `type` is a nominal type or an intersection of nominal types.
+static bool only_nominals(ast_t* type)
+{
+  if(ast_id(type) != TK_ISECTTYPE)
+    return ast_id(type) == TK_NOMINAL;
+
+  for(ast_t* child = ast_child(type); child != NULL; child = ast_sibling(child))
+  {
+    if(!only_nominals(child))
+      return false;
+  }
+
+  return true;
+}
+
 // Checks an operand against each member of the bound of a type parameter that
 // is captured. `whole` is the result for the whole types, which didn't pass. A
 // value captured as a type parameter is a value of at least one member of its
@@ -3338,21 +3376,18 @@ static capcheck_t operand_ephemeral_cap_overlapping(pass_opt_t* opt,
 // operand while only another one needs an ephemeral operand.
 //
 // This doesn't compare the capabilities of a member that needs no ephemeral
-// operand. The check before this one compares them, except in two cases, which
-// keep `whole`:
-// - It compares an operand that is a type parameter as a whole. With
-//   [A: (Y val | Y ref), B: (A | X iso)] and an A captured as B, it doesn't see
-//   that a Y val could be captured as a Y ref.
-// - It leaves a bound that allows any type to the type arguments. With
-//   [B: (#read | X iso)] and a Y val captured as B, B can be Y ref.
+// operand. The match check that runs before the ephemeral check does. It denies
+// an A captured as B with [A: (Y val | Y ref), B: (A | X iso)], because a Y val
+// could be captured as a Y ref. But it leaves a bound that allows any type to
+// the type arguments: with [B: (#read | X iso)] and a Y val captured as B, B
+// can be Y ref. Such a bound keeps `whole`.
 static capcheck_t split_ephemeral_cap(pass_opt_t* opt, ast_t* match_type,
   ast_t* capture_type, capcheck_t whole, bool is_as)
 {
   ast_t* param = viewpoint_right_end(capture_type);
 
   // The members of a type parameter can't be split again, so this ends.
-  if((ast_id(match_type) != TK_NOMINAL) ||
-    (ast_id(param) != TK_TYPEPARAMREF) ||
+  if(!only_nominals(match_type) || (ast_id(param) != TK_TYPEPARAMREF) ||
     typeparam_bound_allows_any_type(param))
     return whole;
 
@@ -3380,8 +3415,9 @@ static capcheck_t split_ephemeral_cap(pass_opt_t* opt, ast_t* match_type,
 
 // `root_match_type` is the operand, or the part of it that a nested check
 // started from, such as a tuple element. `match_type` is that type, a union
-// member of it after unfolding aliases or, for a tuple, one combination of the
-// types in its elements.
+// member of it after unfolding aliases, a type from the bound of a type
+// parameter in it or, for a tuple, one combination of the types in its
+// elements.
 static capcheck_t operand_ephemeral_cap(pass_opt_t* opt, ast_t* match_type,
   ast_t* capture_type, ast_t* root_match_type, bool is_as)
 {
@@ -3427,6 +3463,12 @@ static capcheck_t operand_ephemeral_cap(pass_opt_t* opt, ast_t* match_type,
   if(result == CAPCHECK_PASS)
     return result;
 
+  result = bound_ephemeral_cap(opt, match_type, capture_type, root_match_type,
+    result, is_as);
+
+  if(result == CAPCHECK_PASS)
+    return result;
+
   return split_ephemeral_cap(opt, match_type, capture_type, result, is_as);
 }
 
@@ -3458,17 +3500,16 @@ static member_check_t check_ephemeral_member(ast_t* operand, ast_t* member,
 #define MAX_CAPTURED_TUPLE_COMBINATIONS 256
 
 // Checks each member of the operand, with its aliases of unions written out,
-// against the union `captures`. An operand that is a type parameter is checked
-// as a whole. A member of `captures` that fails for a type of the operand
-// doesn't count if another member of `captures` that passes covers it (see
-// matchtype_check_members): the value is then bound with what the covering
-// member allows.
+// against the union `captures`. A member of `captures` that fails for a type of
+// the operand doesn't count if another member of `captures` that passes covers
+// it (see matchtype_check_members): the value is then bound with what the
+// covering member allows.
 //
 // A tuple is checked as a whole first. If it doesn't pass, each combination of
 // the types in its elements is checked by itself, because different members of
-// `captures` can cover the failing member for different combinations. If a
-// viewpoint doesn't pass as a whole and the constraint of its type parameter is
-// a union, each member of that union is checked by itself.
+// `captures` can cover the failing member for different combinations. A type
+// parameter, or a viewpoint on one, that doesn't pass as a whole is checked by
+// its bound (see bound_ephemeral_cap).
 //
 // The caller writes out the aliases of unions in `captures`. `root_match_type`
 // is as operand_ephemeral_cap takes it. If `failed` isn't NULL, a failure sets
@@ -3512,34 +3553,9 @@ static capcheck_t union_ephemeral_cap(pass_opt_t* opt, ast_t* match_type,
 
   capcheck_t result = (whole == MEMBER_INDET) ? CAPCHECK_INDET : CAPCHECK_FAIL;
 
-  // box->A with A: (C iso | None) is a C tag or a None. In (A | C tag), the
-  // C tag takes the C tag, and A takes the None.
-  if(ast_id(match_type) == TK_ARROW)
-  {
-    ast_t* upper = viewpoint_upper(match_type, opt);
-
-    if((upper != NULL) && (ast_id(upper) == TK_TYPEPARAMREF))
-    {
-      ast_t* bound = typeparam_upper(upper, opt);
-      ast_free_unattached(upper);
-      upper = bound;
-    }
-
-    if((upper != NULL) && (ast_id(upper) == TK_UNIONTYPE))
-    {
-      capcheck_t parts = union_ephemeral_cap(opt, upper, captures,
-        root_match_type, is_as, NULL);
-
-      if(parts != CAPCHECK_FAIL)
-        result = parts;
-    }
-
-    ast_free_unattached(upper);
-    return result;
-  }
-
   if(ast_id(match_type) != TK_TUPLETYPE)
-    return result;
+    return bound_ephemeral_cap(opt, match_type, captures, root_match_type,
+      result, is_as);
 
   ast_t* tuples = expand_type_alternatives(match_type,
     MAX_CAPTURED_TUPLE_COMBINATIONS, opt);
