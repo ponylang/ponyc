@@ -2597,18 +2597,7 @@ static void append_members(ast_t* members, ast_t* type)
 
 bool type_includes(ast_t* super, ast_t* sub, bool* no_answer, pass_opt_t* opt)
 {
-  // Ignoring each ^ can select another method of a type with iftype guards, so
-  // the check that keeps each ^ has to count too.
-  bool stopped = false;
-  bool plain_stopped = false;
-  *no_answer = false;
-
-  if(is_subtype_ignore_cap_and_eph_noting_guard(sub, super, &stopped, opt) ||
-    is_subtype_ignore_cap_noting_guard(sub, super, &plain_stopped, opt))
-    return true;
-
-  *no_answer = stopped || plain_stopped;
-  return false;
+  return is_subtype_ignore_cap_and_eph_noting_guard(sub, super, no_answer, opt);
 }
 
 // The tuple in `members`, a union, that includes every other member, or NULL if

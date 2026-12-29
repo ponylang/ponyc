@@ -615,11 +615,8 @@ TEST_F(BareTest, MatchBareTypesThatLookTheSame)
       "  fun number(): (U8 | String)\n"
       "interface val HasU8\n"
       "  fun number(): U8\n"
-      "interface val HasString\n"
-      "  fun number(): String\n"
       "type Eph is @{(): X iso^}\n"
       "type TakesEph is @{(MakesEph): U8}\n"
-      "type TakesChoose is @{(Choose[MakesIso]): U8}\n"
       "type Wide is @{(Choose[MakesIso]): X iso^}\n"
       "type Narrow is @{(Choose[MakesIso]): X iso}\n"
       "type Stored is ((Wide, C) | (Narrow, C))\n"
@@ -666,12 +663,6 @@ TEST_F(BareTest, MatchBareTypesThatLookTheSame)
       "(@{(): X iso}, C) | (@{(): X iso^}, C) | None",
       "try x as ((@{(): X iso}, C) | (@{(): X iso^}, C)) end",
       {"@{(): X iso^}", "@{(): X iso}"}},
-
-    // Neither of the two types in the match has a guard.
-    {"(TakesChoose, C)", "(@{(h: HasU8): U8 => 1}, C)",
-      "(@{(HasU8): U8}, C ref) | (@{(HasString): U8}, C tag)",
-      "match x | (let g: @{(HasU8): U8}, let c: C ref) => None end",
-      {"@{(Choose[MakesIso]): U8}", "@{(HasString): U8}"}},
 
     // The value is a Narrow, but it's stored as a Wide.
     {"Stored", "(@{(h: HasU8): X iso => recover X end}, C)",

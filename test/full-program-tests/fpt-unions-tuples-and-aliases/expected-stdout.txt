@@ -133,3 +133,5 @@ stated-union-as-an-implied-type-argument: tuple-box 1000, 2, 3
 stated-union-as-an-implied-type-argument: interface 1003, 1004, 6
 stated-union-as-an-implied-type-argument: chain 1000, 5
 stated-union-as-an-implied-type-argument: conditions 5
+union-of-tuples-with-iftype-guard-about-ephemerality: true, true, true
+union-of-tuples-with-iftype-guard-about-ephemerality: U8 6, String 4

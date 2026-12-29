@@ -69,18 +69,6 @@ enum
 void cap_aliasing(token_id* cap, token_id* eph);
 
 /**
- * Whether is_cap_sub_cap and is_cap_sub_cap_bound treat iso and trn, and each
- * capability set that has one of them, as ephemeral on both sides, so a ^ makes
- * no difference. It makes one to is_cap_sub_cap_constraint, which compares type
- * arguments and the signatures of bare types. For a bare signature,
- * exact_signature_type in subtype.c gives both types a ^ first. Returns the
- * earlier value. This is only for is_subtype_ignore_cap_and_eph_noting_guard.
- */
-bool cap_set_ignore_eph(bool ignore);
-
-bool cap_ignores_eph(void);
-
-/**
  * Every possible instantiation of sub is a subtype of every possible
  * instantiation of super.
  */
@@ -130,6 +118,17 @@ bool is_cap_sub_cap_constraint(token_id sub, token_id subalias, token_id super,
  */
 bool is_cap_sub_cap_bound(token_id sub, token_id subalias, token_id super,
   token_id supalias);
+
+/**
+ * Like is_cap_sub_cap and is_cap_sub_cap_bound, but each iso or trn, and each
+ * capability set that has one of them, counts as ephemeral, so a ^ makes no
+ * difference.
+ */
+bool is_cap_sub_cap_ignore_eph(token_id sub, token_id subalias, token_id super,
+  token_id supalias);
+
+bool is_cap_sub_cap_bound_ignore_eph(token_id sub, token_id subalias,
+  token_id super, token_id supalias);
 
 /**
  * Every possible instantiation of the left side is locally compatible with

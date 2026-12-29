@@ -43,6 +43,36 @@ typedef enum
 static __pony_thread_local size_t expansive_guard_stops = 0;
 static __pony_thread_local size_t non_monotone_guard_stops = 0;
 
+// Whether this check ignores each ^. That's only for
+// is_subtype_ignore_cap_and_eph_noting_guard. A check that another part of the
+// compiler starts during that one compares each ^, for example a check that
+// decides an iftype guard.
+static __pony_thread_local bool ignore_eph = false;
+
+// Returns the earlier value.
+static bool set_ignore_eph(bool ignore)
+{
+  bool before = ignore_eph;
+  ignore_eph = ignore;
+  return before;
+}
+
+static bool cap_fits(token_id sub, token_id subalias, token_id super,
+  token_id supalias)
+{
+  return ignore_eph ?
+    is_cap_sub_cap_ignore_eph(sub, subalias, super, supalias) :
+    is_cap_sub_cap(sub, subalias, super, supalias);
+}
+
+static bool cap_fits_bound(token_id sub, token_id subalias, token_id super,
+  token_id supalias)
+{
+  return ignore_eph ?
+    is_cap_sub_cap_bound_ignore_eph(sub, subalias, super, supalias) :
+    is_cap_sub_cap_bound(sub, subalias, super, supalias);
+}
+
 // See subtype_set_unshown_is_no.
 static __pony_thread_local bool unshown_is_no = false;
 
@@ -119,8 +149,12 @@ static bool is_x_sub_x(ast_t* sub, ast_t* super, check_cap_t check_cap,
   errorframe_t* errorf, pass_opt_t* opt);
 static bool check_x_sub_x(ast_t* sub, ast_t* super, check_cap_t check_cap,
   bool replaces_this, errorframe_t* errorf, pass_opt_t* opt);
+static bool is_x_eq_x(ast_t* a, ast_t* b, check_cap_t check_cap,
+  errorframe_t* errorf, pass_opt_t* opt);
 static bool is_x_sub_x_noting_stops(ast_t* sub, ast_t* super,
   check_cap_t check_cap, bool* exp_stopped, bool* nm_stopped, pass_opt_t* opt);
+static bool is_x_sub_x_noting_guard(ast_t* sub, ast_t* super,
+  check_cap_t check_cap, bool* guard_stopped, pass_opt_t* opt);
 static bool is_fun_sub_fun_noting_guard(ast_t* sub, ast_t* super,
   bool defaults, bool exact, bool* exp_stopped, bool* nm_stopped,
   pass_opt_t* opt);
@@ -304,7 +338,7 @@ static bool is_sub_cap_and_eph(ast_t* sub, ast_t* super, check_cap_t check_cap,
 
     case CHECK_CAP_SUB:
     {
-      if(is_cap_sub_cap(sub_cap, sub_eph, super_cap, super_eph))
+      if(cap_fits(sub_cap, sub_eph, super_cap, super_eph))
         return true;
 
       if(errorf != NULL)
@@ -350,7 +384,7 @@ static bool is_sub_cap_and_eph(ast_t* sub, ast_t* super, check_cap_t check_cap,
 
     case CHECK_CAP_BOUND:
     {
-      if(is_cap_sub_cap_bound(sub_cap, sub_eph, super_cap, super_eph))
+      if(cap_fits_bound(sub_cap, sub_eph, super_cap, super_eph))
         return true;
 
       if(errorf != NULL)
@@ -474,7 +508,7 @@ static bool parts_check_add(parts_check_t* check, bool ok)
 static void explain_different_types(ast_t* a, ast_t* b,
   errorframe_t* errorf, pass_opt_t* opt)
 {
-  if(is_eqtype(a, b, errorf, opt))
+  if(is_x_eq_x(a, b, CHECK_CAP_SUB, errorf, opt))
   {
     ast_error_frame(errorf, a,
       "the capabilities in %s and %s aren't the same, though each is a subtype "
@@ -487,6 +521,10 @@ static void explain_different_types(ast_t* a, ast_t* b,
   viewpoint_alias_target_note(errorf, b, a, opt);
 }
 
+// Whether the type arguments of two uses of one definition are equal. This
+// always compares each ^. If a method of an argument has a ^ that the method of
+// the other one doesn't have, different iftype guards can hold, and then the
+// two uses have different methods.
 static bool is_eq_typeargs(ast_t* a, ast_t* b, errorframe_t* errorf,
   pass_opt_t* opt)
 {
@@ -501,13 +539,14 @@ static bool is_eq_typeargs(ast_t* a, ast_t* b, errorframe_t* errorf,
   size_t saved_exp = expansive_guard_stops;
   size_t saved_nm = non_monotone_guard_stops;
   bool saved_poisoned = subtype_cache_subtree_poisoned_get();
+  bool saved_ignore = set_ignore_eph(false);
 
   while((a_arg != NULL) && (b_arg != NULL))
   {
     size_t elem_exp = expansive_guard_stops;
     size_t elem_nm = non_monotone_guard_stops;
 
-    if(!is_eqtype_exact(a_arg, b_arg, NULL, opt))
+    if(!is_x_eq_x(a_arg, b_arg, CHECK_CAP_EQ, NULL, opt))
     {
       ret = false;
 
@@ -522,6 +561,8 @@ static bool is_eq_typeargs(ast_t* a, ast_t* b, errorframe_t* errorf,
     a_arg = ast_sibling(a_arg);
     b_arg = ast_sibling(b_arg);
   }
+
+  set_ignore_eph(saved_ignore);
 
   // Make sure we had the same number of typeargs.
   bool count_mismatch = (a_arg != NULL) || (b_arg != NULL);
@@ -705,13 +746,13 @@ static PONY_FORCEINLINE bool is_subtype_inline(ast_t* sub, ast_t* super,
 }
 
 // A parameter type or a result type for an exact comparison of two signatures.
-// Usually that's the type itself. In the mode that cap_set_ignore_eph sets, a
-// `^` makes no difference outside of type arguments, but CHECK_CAP_EQ still
-// compares it. So in that mode, this gives the types of both signatures a `^`.
-// NULL if the type can't have one. The caller has to call ast_free_unattached.
+// Usually that's the type itself. With ignore_eph, a `^` makes no difference
+// outside of type arguments, but CHECK_CAP_EQ still compares it. So then this
+// gives the types of both signatures a `^`. NULL if the type can't have one.
+// The caller has to call ast_free_unattached.
 static ast_t* exact_signature_type(ast_t* type, pass_opt_t* opt)
 {
-  return cap_ignores_eph() ? consume_type(type, TK_NONE, true, NULL, opt) :
+  return ignore_eph ? consume_type(type, TK_NONE, true, NULL, opt) :
     type;
 }
 
@@ -765,20 +806,28 @@ static bool is_result_subtype(ast_t* sub, ast_t* super, bool exact,
   return ok;
 }
 
-bool method_receiver_compatible(ast_t* sub, ast_t* super)
+static bool receiver_fits(ast_t* sub, ast_t* super)
 {
   token_id sub_cap = ast_id(ast_child(sub));
   token_id super_cap = ast_id(ast_child(super));
 
   // Covariant receiver.
   if(ast_id(sub) == TK_NEW)
-    return is_cap_sub_cap(sub_cap, TK_NONE, super_cap, TK_NONE);
+    return cap_fits(sub_cap, TK_NONE, super_cap, TK_NONE);
 
   pony_assert((sub_cap == TK_AT) == (super_cap == TK_AT));
 
   // Contravariant receiver. A bare method has none.
   return (sub_cap == TK_AT) ||
-    is_cap_sub_cap(super_cap, TK_NONE, sub_cap, TK_NONE);
+    cap_fits(super_cap, TK_NONE, sub_cap, TK_NONE);
+}
+
+bool method_receiver_compatible(ast_t* sub, ast_t* super)
+{
+  bool saved = set_ignore_eph(false);
+  bool ok = receiver_fits(sub, super);
+  set_ignore_eph(saved);
+  return ok;
 }
 
 // check_fun_result, check_fun_constraints and check_fun_params compare one part
@@ -799,7 +848,7 @@ static PONY_NOINLINE bool check_fun_result(ast_t* sub, ast_t* super,
   {
     case TK_NEW:
     {
-      if(!method_receiver_compatible(sub, super))
+      if(!receiver_fits(sub, super))
       {
         if(errorf != NULL)
         {
@@ -834,7 +883,7 @@ static PONY_NOINLINE bool check_fun_result(ast_t* sub, ast_t* super,
     case TK_FUN:
     case TK_BE:
     {
-      if(!method_receiver_compatible(sub, super))
+      if(!receiver_fits(sub, super))
       {
         if(errorf != NULL)
         {
@@ -2078,8 +2127,8 @@ static bool isect_same_cap(token_id cap, token_id eph, token_id other_cap,
 {
   // A generic capability isn't a subcap of itself.
   return ((cap == other_cap) && (eph == other_eph)) ||
-    (is_cap_sub_cap(cap, eph, other_cap, other_eph) &&
-      is_cap_sub_cap(other_cap, other_eph, cap, eph));
+    (cap_fits(cap, eph, other_cap, other_eph) &&
+      cap_fits(other_cap, other_eph, cap, eph));
 }
 
 // The capability of the member whose capability is the same as, or a subcap
@@ -2098,7 +2147,7 @@ static bool isect_lowest_cap(token_id* caps, token_id* ephs, size_t count,
     {
       if(j != i)
         lowest = isect_same_cap(caps[i], ephs[i], caps[j], ephs[j]) ||
-          is_cap_sub_cap(caps[i], ephs[i], caps[j], ephs[j]);
+          cap_fits(caps[i], ephs[i], caps[j], ephs[j]);
     }
 
     if(!lowest)
@@ -2261,13 +2310,13 @@ static bool isect_cap_passes(token_id cap, token_id eph, token_id super_cap,
   switch(check_cap)
   {
     case CHECK_CAP_SUB:
-      return is_cap_sub_cap(cap, eph, super_cap, super_eph);
+      return cap_fits(cap, eph, super_cap, super_eph);
 
     case CHECK_CAP_EQ:
       return is_cap_sub_cap_constraint(cap, eph, super_cap, super_eph);
 
     case CHECK_CAP_BOUND:
-      return is_cap_sub_cap_bound(cap, eph, super_cap, super_eph);
+      return cap_fits_bound(cap, eph, super_cap, super_eph);
 
     case CHECK_CAP_IGNORE:
       return true;
@@ -4591,7 +4640,8 @@ static bool super_tps_narrower(ast_t* sub_tps, ast_t* super_tps,
     ast_t* super_c = ast_childidx(super_tp, 1);
 
     bool stopped = false;
-    bool ok = is_subtype_constraint_noting_guard(sub_c, super_c, &stopped, opt);
+    bool ok = is_x_sub_x_noting_guard(sub_c, super_c, CHECK_CAP_EQ, &stopped,
+      opt);
     ast_free_unattached(sub_c);
 
     if(!ok)
@@ -4868,7 +4918,7 @@ static void check_method_structural_requirements(ast_t* sub_m, ast_t* super_m,
   {
     if(tsub == TK_NEW)
     {
-      if(!is_cap_sub_cap(ast_id(sub_cap), TK_NONE, ast_id(super_cap), TK_NONE))
+      if(!cap_fits(ast_id(sub_cap), TK_NONE, ast_id(super_cap), TK_NONE))
       {
         if(errorf != NULL)
           ast_error_frame(errorf, sub_m,
@@ -4881,7 +4931,7 @@ static void check_method_structural_requirements(ast_t* sub_m, ast_t* super_m,
     }
     else if((tsub == TK_FUN) || (tsub == TK_BE))
     {
-      if(!is_cap_sub_cap(ast_id(super_cap), TK_NONE, ast_id(sub_cap), TK_NONE))
+      if(!cap_fits(ast_id(super_cap), TK_NONE, ast_id(sub_cap), TK_NONE))
       {
         if(errorf != NULL)
           ast_error_frame(errorf, sub_m,
@@ -4907,7 +4957,7 @@ static void check_method_structural_requirements(ast_t* sub_m, ast_t* super_m,
       ast_t* sub_c = ast_childidx(sub_tp, 1);
       ast_t* super_c = ast_childidx(super_tp, 1);
       bool stopped = false;
-      bool ok = is_subtype_constraint_noting_guard(super_c, sub_c, &stopped,
+      bool ok = is_x_sub_x_noting_guard(super_c, sub_c, CHECK_CAP_EQ, &stopped,
         opt);
 
       if(!ok)
@@ -5432,7 +5482,8 @@ static bool method_pair_fails_for_typeargs(void* context, ast_t* tps,
   bool stopped = false;
   bool fails = !type_has_typeparamref(r_sub) &&
     !type_has_typeparamref(r_super) &&
-    !is_subtype_noting_guard(r_sub, r_super, &stopped, opt) && !stopped;
+    !is_x_sub_x_noting_guard(r_sub, r_super, CHECK_CAP_SUB, &stopped, opt) &&
+    !stopped;
 
   ast_free_unattached(sub_result);
   ast_free_unattached(super_result);
@@ -6355,7 +6406,7 @@ static bool signature_fails_without_methods(ast_t* sub, ast_t* super,
   pass_opt_t* opt)
 {
   if(!method_shape_compatible(sub, super, true, NULL) ||
-    !method_receiver_compatible(sub, super) ||
+    !receiver_fits(sub, super) ||
     !method_defaults_compatible(sub, super, NULL))
     return true;
 
@@ -6506,8 +6557,9 @@ static bool is_nominal_sub_structural_members(ast_t* sub, ast_t* super,
   return members_check_end(m, sub, super, undecided_reported, errorf, opt);
 }
 
-// Whether the type arguments of two uses of the same interface are equal.
-// `exp_stopped` and `nm_stopped` are as in is_x_sub_x_noting_stops.
+// Whether the type arguments of two uses of the same interface are equal. Like
+// is_eq_typeargs, this always compares each ^. `exp_stopped` and `nm_stopped`
+// are as in is_x_sub_x_noting_stops.
 static PONY_NOINLINE bool interface_typeargs_equal(ast_t* sub, ast_t* super,
   bool* exp_stopped, bool* nm_stopped, pass_opt_t* opt)
 {
@@ -6518,6 +6570,7 @@ static PONY_NOINLINE bool interface_typeargs_equal(ast_t* sub, ast_t* super,
     return false;
 
   bool same = true;
+  bool saved_ignore = set_ignore_eph(false);
   ast_t* a = ast_child(sub_args);
   ast_t* b = ast_child(super_args);
 
@@ -6553,6 +6606,7 @@ static PONY_NOINLINE bool interface_typeargs_equal(ast_t* sub, ast_t* super,
     b = ast_sibling(b);
   }
 
+  set_ignore_eph(saved_ignore);
   return same;
 }
 
@@ -7530,7 +7584,7 @@ static bool is_x_sub_bound(ast_t* sub, ast_t* super, check_cap_t check_cap,
     !viewpoint_typeparam_bounds(super, sub))
     return is_x_sub_x(sub, super, check_cap, errorf, opt);
 
-  if(is_cap_sub_cap(type_cap(sub), type_eph(sub), type_cap(super),
+  if(cap_fits(type_cap(sub), type_eph(sub), type_cap(super),
     type_eph(super)))
     return true;
 
@@ -7794,7 +7848,7 @@ static bool is_same_typeparam_sub_cap(ast_t* sub, ast_t* super,
     (!star || (check_cap == CHECK_CAP_EQ)))
   {
     if((check_cap == CHECK_CAP_BOUND) &&
-      same_typeparam_caps_fit(sub, super, is_cap_sub_cap_bound, NULL, NULL))
+      same_typeparam_caps_fit(sub, super, cap_fits_bound, NULL, NULL))
       return true;
 
     token_id k;
@@ -7841,8 +7895,8 @@ static bool is_same_typeparam_sub_cap(ast_t* sub, ast_t* super,
     case CHECK_CAP_EQ:
       cmp = is_cap_sub_cap_constraint;
       break;
-    case CHECK_CAP_BOUND: cmp = is_cap_sub_cap_bound; break;
-    default: cmp = is_cap_sub_cap; break;
+    case CHECK_CAP_BOUND: cmp = cap_fits_bound; break;
+    default: cmp = cap_fits; break;
   }
 
   cap_series_failure_t fail;
@@ -8404,7 +8458,7 @@ static bool is_same_arrow_sub_arrow(ast_t* sub, ast_t* super,
     arrow_mods_apply_pair(sub, &sub_cap, &sub_eph);
     arrow_mods_apply_pair(super, &super_cap, &super_eph);
 
-    if(!is_cap_sub_cap(sub_cap, sub_eph, super_cap, super_eph))
+    if(!cap_fits(sub_cap, sub_eph, super_cap, super_eph))
       return false;
   }
 
@@ -9109,7 +9163,7 @@ subtype_isolated_state_t subtype_isolate_begin(pass_opt_t* opt)
   saved.min_match_idx = subtype_cache_min_match_idx_get();
   saved.subtree_poisoned = subtype_cache_subtree_poisoned_get();
   saved.dontcare_exact = dontcare_exact;
-  saved.ignore_eph = cap_set_ignore_eph(false);
+  saved.ignore_eph = set_ignore_eph(false);
   saved.unshown_is_no = subtype_set_unshown_is_no(false);
   saved.unshown_count = unshown_count;
   saved.recheck_depth = recheck_depth;
@@ -9164,7 +9218,7 @@ void subtype_isolate_end(subtype_isolated_state_t saved, pass_opt_t* opt)
   subtype_cache_min_match_idx_set(saved.min_match_idx);
   subtype_cache_subtree_poisoned_set(saved.subtree_poisoned);
   dontcare_exact = saved.dontcare_exact;
-  cap_set_ignore_eph(saved.ignore_eph);
+  set_ignore_eph(saved.ignore_eph);
   subtype_set_unshown_is_no(saved.unshown_is_no);
   unshown_count = saved.unshown_count;
   recheck_depth = saved.recheck_depth;
@@ -9328,7 +9382,7 @@ static uint8_t get_cache_mode(check_cap_t check_cap, pass_opt_t* opt)
   // The cast on the whole expression keeps gcc 10's -Wconversion from reporting
   // the int that | produces.
   return (uint8_t)((uint8_t)check_cap |
-    (cap_ignores_eph() ? CACHE_MODE_IGNORE_EPH : 0) |
+    (ignore_eph ? CACHE_MODE_IGNORE_EPH : 0) |
     (dontcare_exact ? CACHE_MODE_DONTCARE_EXACT : 0) |
     (unshown_is_no ? CACHE_MODE_UNSHOWN_IS_NO : 0) |
     (viewpoint_this_can_be_ref(opt) ? CACHE_MODE_THIS_CAN_BE_REF : 0));
@@ -11201,7 +11255,10 @@ void subtype_count_work(bool on)
 bool is_subtype(ast_t* sub, ast_t* super, errorframe_t* errorf,
   pass_opt_t* opt)
 {
-  return is_subtype_inline(sub, super, errorf, opt);
+  bool saved = set_ignore_eph(false);
+  bool ok = is_subtype_inline(sub, super, errorf, opt);
+  set_ignore_eph(saved);
+  return ok;
 }
 
 static bool is_x_sub_x_noting_stops(ast_t* sub, ast_t* super,
@@ -11246,37 +11303,68 @@ static bool is_fun_sub_fun_noting_guard(ast_t* sub, ast_t* super,
   return ok;
 }
 
+// These three are for a check that another part of the compiler starts. It
+// compares each ^, whatever checks are in progress.
+static bool start_x_sub_x(ast_t* sub, ast_t* super, check_cap_t check_cap,
+  errorframe_t* errorf, pass_opt_t* opt)
+{
+  bool saved = set_ignore_eph(false);
+  bool ok = is_x_sub_x(sub, super, check_cap, errorf, opt);
+  set_ignore_eph(saved);
+  return ok;
+}
+
+static bool start_x_sub_x_noting_stops(ast_t* sub, ast_t* super,
+  check_cap_t check_cap, bool* exp_stopped, bool* nm_stopped, pass_opt_t* opt)
+{
+  bool saved = set_ignore_eph(false);
+  bool ok = is_x_sub_x_noting_stops(sub, super, check_cap, exp_stopped,
+    nm_stopped, opt);
+  set_ignore_eph(saved);
+  return ok;
+}
+
+static bool start_x_sub_x_noting_guard(ast_t* sub, ast_t* super,
+  check_cap_t check_cap, bool* guard_stopped, pass_opt_t* opt)
+{
+  bool saved = set_ignore_eph(false);
+  bool ok = is_x_sub_x_noting_guard(sub, super, check_cap, guard_stopped, opt);
+  set_ignore_eph(saved);
+  return ok;
+}
+
 bool is_subtype_noting_guard(ast_t* sub, ast_t* super, bool* guard_stopped,
   pass_opt_t* opt)
 {
-  return is_x_sub_x_noting_guard(sub, super, CHECK_CAP_SUB, guard_stopped,
+  return start_x_sub_x_noting_guard(sub, super, CHECK_CAP_SUB, guard_stopped,
     opt);
 }
 
 bool is_subtype_noting_stops(ast_t* sub, ast_t* super, bool* expansive,
   bool* other, pass_opt_t* opt)
 {
-  return is_x_sub_x_noting_stops(sub, super, CHECK_CAP_SUB, expansive, other,
-    opt);
+  return start_x_sub_x_noting_stops(sub, super, CHECK_CAP_SUB, expansive,
+    other, opt);
 }
 
 bool is_subtype_constraint_noting_guard(ast_t* sub, ast_t* super,
   bool* guard_stopped, pass_opt_t* opt)
 {
-  return is_x_sub_x_noting_guard(sub, super, CHECK_CAP_EQ, guard_stopped, opt);
+  return start_x_sub_x_noting_guard(sub, super, CHECK_CAP_EQ, guard_stopped,
+    opt);
 }
 
 bool is_subtype_constraint_noting_stops(ast_t* sub, ast_t* super,
   bool* expansive_stopped, bool* non_monotone_stopped, pass_opt_t* opt)
 {
-  return is_x_sub_x_noting_stops(sub, super, CHECK_CAP_EQ,
+  return start_x_sub_x_noting_stops(sub, super, CHECK_CAP_EQ,
     expansive_stopped, non_monotone_stopped, opt);
 }
 
 bool is_subtype_ignore_cap_noting_guard(ast_t* sub, ast_t* super,
   bool* guard_stopped, pass_opt_t* opt)
 {
-  return is_x_sub_x_noting_guard(sub, super, CHECK_CAP_IGNORE, guard_stopped,
+  return start_x_sub_x_noting_guard(sub, super, CHECK_CAP_IGNORE, guard_stopped,
     opt);
 }
 
@@ -11284,9 +11372,10 @@ bool is_subtype_ignore_cap_and_eph_noting_guard(ast_t* sub, ast_t* super,
   bool* guard_stopped, pass_opt_t* opt)
 {
   pony_assert(!top_level_active);
-  bool saved = cap_set_ignore_eph(true);
-  bool ok = is_subtype_ignore_cap_noting_guard(sub, super, guard_stopped, opt);
-  cap_set_ignore_eph(saved);
+  bool saved = set_ignore_eph(true);
+  bool ok = is_x_sub_x_noting_guard(sub, super, CHECK_CAP_IGNORE,
+    guard_stopped, opt);
+  set_ignore_eph(saved);
   return ok;
 }
 
@@ -11294,7 +11383,7 @@ bool is_subtype_exact_dontcare(ast_t* sub, ast_t* super, pass_opt_t* opt)
 {
   bool saved = dontcare_exact;
   dontcare_exact = true;
-  bool result = is_x_sub_x(sub, super, CHECK_CAP_SUB, NULL, opt);
+  bool result = start_x_sub_x(sub, super, CHECK_CAP_SUB, NULL, opt);
   dontcare_exact = saved;
   return result;
 }
@@ -11302,25 +11391,31 @@ bool is_subtype_exact_dontcare(ast_t* sub, ast_t* super, pass_opt_t* opt)
 bool is_subtype_constraint(ast_t* sub, ast_t* super, errorframe_t* errorf,
   pass_opt_t* opt)
 {
-  return is_x_sub_x(sub, super, CHECK_CAP_EQ, errorf, opt);
+  return start_x_sub_x(sub, super, CHECK_CAP_EQ, errorf, opt);
 }
 
 bool is_subtype_ignore_cap(ast_t* sub, ast_t* super, errorframe_t* errorf,
   pass_opt_t* opt)
 {
-  return is_x_sub_x(sub, super, CHECK_CAP_IGNORE, errorf, opt);
+  return start_x_sub_x(sub, super, CHECK_CAP_IGNORE, errorf, opt);
 }
 
 bool is_subtype_fun(ast_t* sub, ast_t* super, errorframe_t* errorf,
   pass_opt_t* opt)
 {
-  return is_fun_sub_fun(sub, super, true, true, false, errorf, opt);
+  bool saved = set_ignore_eph(false);
+  bool ok = is_fun_sub_fun(sub, super, true, true, false, errorf, opt);
+  set_ignore_eph(saved);
+  return ok;
 }
 
 bool is_subtype_fun_for_call(ast_t* sub, ast_t* super,
   errorframe_t* errorf, pass_opt_t* opt)
 {
-  return is_fun_sub_fun(sub, super, false, false, false, errorf, opt);
+  bool saved = set_ignore_eph(false);
+  bool ok = is_fun_sub_fun(sub, super, false, false, false, errorf, opt);
+  set_ignore_eph(saved);
+  return ok;
 }
 
 bool is_eqtype_short(ast_t* a, ast_t* b, pass_opt_t* opt)
@@ -11407,12 +11502,18 @@ static bool is_x_eq_x(ast_t* a, ast_t* b, check_cap_t check_cap,
 
 bool is_eqtype(ast_t* a, ast_t* b, errorframe_t* errorf, pass_opt_t* opt)
 {
-  return is_x_eq_x(a, b, CHECK_CAP_SUB, errorf, opt);
+  bool saved = set_ignore_eph(false);
+  bool ok = is_x_eq_x(a, b, CHECK_CAP_SUB, errorf, opt);
+  set_ignore_eph(saved);
+  return ok;
 }
 
 bool is_eqtype_exact(ast_t* a, ast_t* b, errorframe_t* errorf, pass_opt_t* opt)
 {
-  return is_x_eq_x(a, b, CHECK_CAP_EQ, errorf, opt);
+  bool saved = set_ignore_eph(false);
+  bool ok = is_x_eq_x(a, b, CHECK_CAP_EQ, errorf, opt);
+  set_ignore_eph(saved);
+  return ok;
 }
 
 bool is_eqtype_exact_noting_guard(ast_t* a, ast_t* b, bool* guard_stopped,
@@ -11429,7 +11530,10 @@ bool is_sub_provides(ast_t* type, ast_t* provides, errorframe_t* errorf,
   pass_opt_t* opt)
 {
   pony_assert(ast_id(type) == TK_NOMINAL);
-  return is_nominal_sub_structural(type, provides, errorf, opt);
+  bool saved = set_ignore_eph(false);
+  bool ok = is_nominal_sub_structural(type, provides, errorf, opt);
+  set_ignore_eph(saved);
+  return ok;
 }
 
 bool is_literal(ast_t* type, const char* name)
@@ -11952,7 +12056,8 @@ static bool guarantees_concrete(ast_t* type, concrete_search_t* search,
 
       for(ast_t* m = ast_sibling(first); m != NULL; m = ast_sibling(m))
       {
-        if(!parts_check_add(&check, is_eqtype(first, m, NULL, opt)))
+        if(!parts_check_add(&check,
+          is_x_eq_x(first, m, CHECK_CAP_SUB, NULL, opt)))
           return false;
       }
 
@@ -12070,7 +12175,9 @@ static bool constraint_guarantees_concrete(ast_t* type, ast_t* siblings,
   pass_opt_t* opt)
 {
   concrete_search_t search = {siblings, NULL, false};
+  bool saved = set_ignore_eph(false);
   bool ok = guarantees_concrete(type, &search, NULL, opt);
+  set_ignore_eph(saved);
   alias_memo_free(search.rejected);
   return ok;
 }
