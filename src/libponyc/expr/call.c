@@ -1517,6 +1517,67 @@ static void drop_argorder_in_order(ast_t* argorder)
   ast_setid(argorder, TK_NONE);
 }
 
+// Keep the source locations for tools. A name written after 'where' can
+// refer to several parameters. An assignment supplies 'value' by name but
+// has no written name that a tool can edit.
+// _NamedArguments in tools/pony-lsp/workspace/_named_arguments.pony
+// matches these names. A mismatch can omit a label or edit a parameter
+// of a method that the call cannot run.
+#define ARGUMENT_NAME "ponyint_argument_name"
+#define UPDATE_VALUE "ponyint_update_value"
+#define ARGUMENT_PARAMETER "ponyint_argument_parameter"
+
+static void mark_argument(pass_opt_t* opt, ast_t* arg, const char* mark,
+  ast_t* at)
+{
+  ast_add_internal_annotation(arg, mark, opt->strtab);
+  ast_setpos(ast_childlast(ast_annotation(arg)), ast_source(at), ast_line(at),
+    ast_pos(at));
+}
+
+static ast_t* argument_name(ast_t* arg)
+{
+  ast_t* annotation = ast_annotation(arg);
+
+  if(annotation != NULL)
+  {
+    for(ast_t* id = ast_child(annotation); id != NULL; id = ast_sibling(id))
+    {
+      if((strcmp(ast_name(id), ARGUMENT_NAME) == 0) ||
+        (strcmp(ast_name(id), UPDATE_VALUE) == 0))
+        return id;
+    }
+  }
+
+  return NULL;
+}
+
+static bool needs_parameters(pass_opt_t* opt, ast_t* positional)
+{
+  for(ast_t* arg = ast_child(positional); arg != NULL; arg = ast_sibling(arg))
+  {
+    if((argument_name(arg) != NULL) &&
+      !ast_has_annotation(arg, ARGUMENT_PARAMETER, opt->strtab))
+      return true;
+  }
+
+  return false;
+}
+
+// A method with fewer parameters can still be part of an intersection.
+// Use the declaration's position, since the compiler copies methods.
+static void mark_parameters(pass_opt_t* opt, ast_t* arg, astlist_t* methods,
+  size_t index)
+{
+  for(astlist_t* m = methods; m != NULL; m = astlist_next(m))
+  {
+    ast_t* param = ast_childidx(ast_childidx(astlist_data(m), 3), index);
+
+    if(param != NULL)
+      mark_argument(opt, arg, ARGUMENT_PARAMETER, ast_child(param));
+  }
+}
+
 // Moves the named arguments to their positions. `methods` are the methods that
 // the call gets its signature from (see called_methods). They all have to have
 // the same parameter for a name.
@@ -1634,6 +1695,8 @@ static bool apply_named_args(pass_opt_t* opt, ast_t* params, ast_t* positional,
     ast_t* arg = ast_pop(popped);  // Expression
     ast_replace(&arg_replace, arg);
 
+    mark_argument(opt, arg, (ast_id(popped) == TK_UPDATEARG) ?
+      UPDATE_VALUE : ARGUMENT_NAME, popped_id);
     ast_free(popped_id);
     ast_free(popped);
     namedarg = ast_child(namedargs);
@@ -3788,8 +3851,11 @@ static bool method_application(pass_opt_t* opt, ast_t* ast,
   if(bare && !methods_agree_on_count(opt, ast, false))
     return false;
 
-  astlist_t* called = (partial || (ast_id(namedargs) == TK_NAMEDARGS)) ?
-    called_methods(opt, ast) : NULL;
+  // Inference can put the arguments in order before the type arguments
+  // rule out members. Only now do we know which parameters the names refer to.
+  bool named = (ast_id(namedargs) == TK_NAMEDARGS) ||
+    ((method_ref_typeargs(lhs) != NULL) && needs_parameters(opt, positional));
+  astlist_t* called = (partial || named) ? called_methods(opt, ast) : NULL;
 
   if(!extend_positional_args(opt, params, positional) ||
     !apply_named_args(opt, params, positional, namedargs, called) ||
@@ -3800,9 +3866,20 @@ static bool method_application(pass_opt_t* opt, ast_t* ast,
   }
 
   if(partial)
+  {
     *methods = called;
-  else
+  } else if(called != NULL) {
+    size_t index = 0;
+
+    for(ast_t* arg = ast_child(positional); arg != NULL;
+      arg = ast_sibling(arg), index++)
+    {
+      if(argument_name(arg) != NULL)
+        mark_parameters(opt, arg, called, index);
+    }
+
     astlist_free(called);
+  }
 
   switch(ast_id(lhs))
   {
@@ -5515,6 +5592,8 @@ static bool build_partial_application(pass_opt_t* opt, ast_t** astp,
             NONE
             NODE(TK_REFERENCE, ID(target_p_name)))));
 
+      // A later call can pass the omitted parameter by name.
+      mark_parameters(opt, target_arg, methods, slot_idx);
       ast_append(lambda_call_args, target_arg);
       ast_setid(lambda_call_args, TK_POSITIONALARGS);
     }
@@ -5537,6 +5616,14 @@ static bool build_partial_application(pass_opt_t* opt, ast_t** astp,
         NODE(TK_SEQ,
           NODE(TK_REFERENCE,
             NICE_ID(field_name, ast_nice_name(ast_child(target_param))))));
+
+      ast_t* label = argument_name(given_arg);
+
+      if(label != NULL)
+      {
+        mark_argument(opt, target_arg, ast_name(label), label);
+        mark_parameters(opt, target_arg, methods, slot_idx);
+      }
 
       ast_append(lambda_call_args, target_arg);
       ast_setid(lambda_call_args, TK_POSITIONALARGS);

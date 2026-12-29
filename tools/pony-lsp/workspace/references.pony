@@ -4,23 +4,22 @@ use "pony_compiler"
 
 primitive References
   """
-  Collects reference locations for a given AST node across all modules in the
-  workspace, by walking every module AST and finding all nodes that resolve to
-  the same definition.
+  Finds occurrences of a symbol across the workspace.
   """
   fun collect(
-    node: AST box,
+    node: _NameAtCursor,
     modules: Map[String, ModuleState] box,
     include_declaration: Bool,
     paths: ClientPaths box): Array[LspLocation]
   =>
     """
-    Walk all module ASTs across all modules and return the source locations of
-    all nodes that resolve to the same definition as `node`. Pass
-    `include_declaration = false` to exclude the definition site itself.
+    Return the source locations of the symbol at `node`. A named argument
+    refers to its parameter. Pass `include_declaration = false` to exclude
+    declarations. A capture without an initializer still counts as a read.
     """
     match \exhaustive\ _ResolveASTTarget(node)
     | let target: _ReferenceTarget =>
+      target.join_bindings({(v) => _WorkspaceWalk(modules, v) }, false)
       target.join_versions({(visitor) => _WorkspaceWalk(modules, visitor) })
       collect_target(target, modules, include_declaration, paths, false)
     | None => []
@@ -34,16 +33,14 @@ primitive References
     only_names: Bool): Array[LspLocation]
   =>
     """
-    Return the source locations of all nodes that refer to `target`, which has
-    all of its declarations already. Pass `only_names = true` to exclude the
-    calls of a method that don't have its name.
+    Return the occurrences of `target` with all its declarations known.
+    Pass `only_names = true` to exclude calls that omit the method name.
     """
     let collector = _ReferenceCollector(target, paths, only_names)
     if not include_declaration then
-      // Pre-populate the deduplication set with the declaration's key so that
-      // the declaration site and any sub-nodes that produce the same span
-      // are all blocked from appearing in the results.
+      // A shorthand capture reads the outer name where it declares the field.
       for declaration in target.declarations.values() do
+        if target.is_capture_read(declaration) then continue end
         try
           let decl_file = declaration.source_file() as String val
           (let decl_start, _) = _NameRange(declaration)
@@ -66,6 +63,7 @@ class ref _ReferenceCollector is ASTVisitor
   given target, across all modules.
   """
   let _target: _ReferenceTarget
+  let _has_parameter: Bool
   let _paths: ClientPaths box
   let _only_names: Bool
   let _results: Array[LspLocation] ref
@@ -77,6 +75,7 @@ class ref _ReferenceCollector is ASTVisitor
     only_names: Bool)
   =>
     _target = target
+    _has_parameter = target.has_parameter()
     _paths = paths
     _only_names = only_names
     _results = Array[LspLocation].create()
@@ -97,6 +96,12 @@ class ref _ReferenceCollector is ASTVisitor
       return Continue
     end
 
+    if _has_parameter and (ast.id() == TokenIds.tk_call()) then
+      for arg in _target.named_arguments(ast).values() do
+        _add(ast, arg.first, arg.last)
+      end
+    end
+
     if _target.matches(ast) then
       // The compiler adds some declarations, and they have no name in the
       // source.
@@ -108,31 +113,30 @@ class ref _ReferenceCollector is ASTVisitor
       end
       let hl_node = ASTIdentifier.identifier_node(ast)
       (let start_pos, let end_pos) = _NameRange(ast)
-      let file: String val =
-        try
-          hl_node.source_file() as String val
-        else
-          return Continue
-        end
-      // Deduplicate using the node's own source file (not the walking module's
-      // file): a grafted node retains its original source, so this key is
-      // stable across packages. Pre-excluded keys (declaration site) are in
-      // _seen; file is included because modules across modules share line
-      // numbers.
-      let key: String val =
-        recover val
-          file + ":" + start_pos.line().string() +
-          ":" + start_pos.column().string()
-        end
-      if not _seen.contains(key) then
-        _seen.set(key)
-        _results.push(
-          LspLocation(
-            _paths.to_uri(file),
-            Columns(hl_node).range(start_pos, end_pos)))
-      end
+      _add(hl_node, start_pos, end_pos)
     end
     Continue
+
+  fun ref _add(hl_node: AST box, start_pos: Position, end_pos: Position) =>
+    let file: String val =
+      try
+        hl_node.source_file() as String val
+      else
+        return
+      end
+    // A grafted node retains its original source file across packages.
+    let key: String val =
+      recover val
+        file + ":" + start_pos.line().string() +
+        ":" + start_pos.column().string()
+      end
+    if not _seen.contains(key) then
+      _seen.set(key)
+      _results.push(
+        LspLocation(
+          _paths.to_uri(file),
+          Columns(hl_node).range(start_pos, end_pos)))
+    end
 
   fun ref locations(): Array[LspLocation] =>
     _results

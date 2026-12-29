@@ -44,6 +44,13 @@ primitive \nodoc\ _RenameIntegrationTests is TestList
     test(_RenameSharedCallTest.create(server))
     test(_RenameNextToCompilerCodeTest.create(server))
     test(_RenameUnnamedCallsTest.create(server))
+    test(_RenameBindingsTest.create(server))
+    test(_RenameCapturesTest.create(server))
+    test(_RenameReceiverTest.create(server))
+    test(_RenamePartialTest.create(server))
+    test(_RenameSelectedTest.create(server))
+    test(_RenameInferredTest.create(server))
+    test(_RenameQualifiedTest.create(server))
 
 class \nodoc\ iso _RenameFieldTest is UnitTest
   """
@@ -1706,3 +1713,369 @@ class \nodoc\ iso _PrepareRenameStdlibTest is UnitTest
       _server,
       "rename/renameable.pony",
       [_PrepareRenameErrorChecker(16, 14, ErrorCodes.request_failed())])
+
+class \nodoc\ iso _RenameBindingsTest is UnitTest
+  let _server: _LspTestServer
+
+  new iso create(server: _LspTestServer) =>
+    _server = server
+
+  fun name(): String => "rename/integration/bindings"
+
+  fun apply(h: TestHelper) =>
+    let file = "bindings.pony"
+    let by: Array[(String, I64, I64, I64, I64)] val =
+      [ (file, 3, 12, 3, 14)
+        (file, 4, 10, 4, 12)
+        (file, 9, 16, 9, 18)
+        (file, 10, 26, 10, 28)
+        (file, 13, 16, 13, 18)
+        (file, 42, 32, 42, 34) ]
+    let shared: Array[(String, I64, I64, I64, I64)] val =
+      [ (file, 32, 19, 32, 25)
+        (file, 35, 11, 35, 17)
+        (file, 35, 32, 35, 38)
+        (file, 38, 11, 38, 17)
+        (file, 38, 32, 38, 38) ]
+    _RunLspChecks(
+      h,
+      _server,
+      "rename/bindings.pony",
+      [ _RenameChecker(3, 12, "factor", by)
+        _RenameChecker(10, 27, "factor", by)
+        _RenameChecker(42, 32, "factor", by)
+        _PrepareRenameChecker(10, 27, 10, 26, 10, 28)
+        _RefsChecker(9, 16, by)
+        _DocHighlightChecker(
+          3,
+          12,
+          [ (3, 12, 3, 14, 3)
+            (4, 10, 4, 12, 2)
+            (9, 16, 9, 18, 2)
+            (10, 26, 10, 28, 2)
+            (13, 16, 13, 18, 2)
+            (42, 32, 42, 34, 2) ])
+        _RenameChecker(
+          12,
+          18,
+          "offset",
+          [ (file, 3, 21, 3, 25)
+            (file, 4, 16, 4, 20)
+            (file, 9, 24, 9, 28)
+            (file, 10, 16, 10, 20)
+            (file, 12, 18, 12, 22) ])
+        _RenameChecker(
+          1,
+          6,
+          "_value",
+          [ (file, 1, 6, 1, 8)
+            (file, 4, 5, 4, 7)
+            (file, 17, 8, 17, 10)
+            (file, 17, 15, 17, 17)
+            (file, 20, 13, 20, 15) ])
+        _RefsChecker(
+          17,
+          15,
+          [ (file, 4, 5, 4, 7)
+            (file, 17, 8, 17, 10)
+            (file, 17, 15, 17, 17)
+            (file, 20, 13, 20, 15) ]
+          where include_declaration = false)
+        _DocHighlightChecker(
+          1,
+          6,
+          [ (1, 6, 1, 8, 3)
+            (4, 5, 4, 7, 2)
+            (17, 8, 17, 10, 2)
+            (17, 15, 17, 17, 2)
+            (20, 13, 20, 15, 2) ])
+        _RenameChecker(
+          24,
+          31,
+          "input",
+          [ (file, 22, 13, 22, 16)
+            (file, 23, 16, 23, 19)
+            (file, 24, 18, 24, 21)
+            (file, 24, 31, 24, 34)
+            (file, 29, 40, 29, 43) ])
+        _RenameChecker(35, 11, "size", shared)
+        _RenameChecker(32, 19, "size", shared)
+        _RefsChecker(32, 19, shared)
+        _RefsChecker(
+          38,
+          11,
+          [ (file, 32, 19, 32, 25)
+            (file, 38, 11, 38, 17)
+            (file, 38, 32, 38, 38) ])
+        _DocHighlightChecker(
+          32,
+          19,
+          [ (32, 19, 32, 25, 2)
+            (35, 11, 35, 17, 3)
+            (35, 32, 35, 38, 2)
+            (38, 11, 38, 17, 3)
+            (38, 32, 38, 38, 2) ]) ])
+
+class \nodoc\ iso _RenameCapturesTest is UnitTest
+  let _server: _LspTestServer
+
+  new iso create(server: _LspTestServer) =>
+    _server = server
+
+  fun name(): String => "rename/integration/captures"
+
+  fun apply(h: TestHelper) =>
+    let file = "captures.pony"
+    let shared: Array[(String, I64, I64, I64, I64)] val =
+      [ (file, 20, 11, 20, 17)
+        (file, 20, 32, 20, 38)
+        (file, 22, 11, 22, 17)
+        (file, 22, 32, 22, 38)
+        (file, 26, 12, 26, 18) ]
+    _RunLspChecks(
+      h,
+      _server,
+      "rename/captures.pony",
+      [ _RefsChecker(
+          4,
+          34,
+          [ (file, 4, 18, 4, 24)
+            (file, 4, 34, 4, 40) ]
+          where include_declaration = false)
+        _RenameChecker(
+          12,
+          15,
+          "key",
+          [ (file, 10, 17, 10, 22)
+            (file, 12, 15, 12, 20) ])
+        _RenameChecker(
+          16,
+          28,
+          "input",
+          [ (file, 15, 14, 15, 15)
+            (file, 16, 24, 16, 25)
+            (file, 16, 28, 16, 29) ])
+        _RenameChecker(22, 11, "size", shared)
+        _RenameChecker(26, 12, "size", shared)
+        _RenameChecker(
+          30,
+          14,
+          "value",
+          [ (file, 29, 14, 29, 17)
+            (file, 29, 32, 29, 35)
+            (file, 30, 14, 30, 17)
+            (file, 30, 47, 30, 50) ])
+        _RenameChecker(
+          34,
+          49,
+          "last",
+          [ (file, 33, 29, 33, 30)
+            (file, 33, 45, 33, 46)
+            (file, 34, 49, 34, 50) ])
+        _PrepareRenameChecker(34, 49, 34, 49, 34, 50)
+        _DocHighlightChecker(
+          34,
+          49,
+          [ (33, 29, 33, 30, 3)
+            (33, 45, 33, 46, 2)
+            (34, 49, 34, 50, 2) ])
+        _RenameChecker(
+          42,
+          8,
+          "item",
+          [ (file, 42, 8, 42, 13)
+            (file, 44, 16, 44, 21)
+            (file, 44, 39, 44, 44) ])
+        _RenameChecker(
+          43,
+          8,
+          "item",
+          [ (file, 43, 8, 43, 14)
+            (file, 44, 23, 44, 29)
+            (file, 44, 47, 44, 53) ])
+        _RenameChecker(
+          49,
+          10,
+          "item",
+          [ (file, 49, 10, 49, 15)
+            (file, 50, 18, 50, 23)
+            (file, 50, 33, 50, 38) ])
+        _RenameErrorChecker(
+          37,
+          9,
+          "text",
+          ErrorCodes.request_failed(),
+          "a parameter that has to have the same name is outside the workspace")
+      ])
+
+class \nodoc\ iso _RenameReceiverTest is UnitTest
+  let _server: _LspTestServer
+
+  new iso create(server: _LspTestServer) =>
+    _server = server
+
+  fun name(): String => "rename/integration/receiver"
+
+  fun apply(h: TestHelper) =>
+    _RunLspChecks(
+      h,
+      _server,
+      "rename/receiver.pony",
+      [ _RenameChecker(
+          2,
+          20,
+          "second",
+          [ ("receiver.pony", 2, 20, 2, 21)
+            ("receiver.pony", 2, 40, 2, 41)
+            ("partial.pony", 3, 12, 3, 13) ])
+        _RenameChecker(
+          8,
+          10,
+          "item",
+          [ ("receiver.pony", 8, 10, 8, 11)
+            ("receiver.pony", 8, 26, 8, 27) ])
+        _RenameChecker(
+          5,
+          39,
+          "item",
+          [ ("receiver.pony", 4, 14, 4, 20)
+            ("receiver.pony", 5, 38, 5, 44) ])
+        _RefsChecker(
+          13,
+          34,
+          [("receiver.pony", 13, 33, 13, 38)]
+          where include_declaration = false)
+        _DocHighlightChecker(
+          13,
+          34,
+          [ (10, 29, 10, 34, 3)
+            (13, 33, 13, 38, 2) ])
+        _RenameErrorChecker(
+          13,
+          34,
+          "item",
+          ErrorCodes.request_failed(),
+          "assignment requires a parameter named 'value'") ])
+
+class \nodoc\ iso _RenamePartialTest is UnitTest
+  let _server: _LspTestServer
+
+  new iso create(server: _LspTestServer) =>
+    _server = server
+
+  fun name(): String => "rename/integration/partial"
+
+  fun apply(h: TestHelper) =>
+    _RunLspChecks(
+      h,
+      _server,
+      "rename/partial.pony",
+      [ _RenameChecker(
+          3,
+          12,
+          "second",
+          [ ("receiver.pony", 2, 20, 2, 21)
+            ("receiver.pony", 2, 40, 2, 41)
+            ("partial.pony", 3, 12, 3, 13) ])
+        _DocHighlightChecker(3, 12, [(3, 12, 3, 13, 2)]) ])
+
+class \nodoc\ iso _RenameSelectedTest is UnitTest
+  let _server: _LspTestServer
+
+  new iso create(server: _LspTestServer) =>
+    _server = server
+
+  fun name(): String => "rename/integration/selected"
+
+  fun apply(h: TestHelper) =>
+    let file = "selected.pony"
+    _RunLspChecks(
+      h,
+      _server,
+      "rename/selected.pony",
+      [ _RenameChecker(
+          1,
+          15,
+          "second",
+          [ (file, 1, 15, 1, 16)
+            (file, 8, 16, 8, 17)
+            (file, 10, 14, 10, 15) ])
+        _RenameChecker(20, 25, "item", [(file, 20, 25, 20, 26)])
+        _RenameChecker(
+          37,
+          24,
+          "item",
+          [ (file, 16, 24, 16, 25)
+            (file, 24, 24, 24, 25)
+            (file, 28, 24, 28, 25)
+            (file, 37, 24, 37, 25) ])
+        _RenameErrorChecker(
+          40,
+          31,
+          "item",
+          ErrorCodes.request_failed(),
+          "assignment requires a parameter named 'value'")
+        _PrepareRenameErrorChecker(40, 31, ErrorCodes.request_failed())
+        _PrepareRenameChecker(46, 49, 46, 49, 46, 54)
+        _RenameChecker(
+          46,
+          49,
+          "item",
+          [ (file, 45, 29, 45, 34)
+            (file, 46, 49, 46, 54) ]) ])
+
+class \nodoc\ iso _RenameInferredTest is UnitTest
+  let _server: _LspTestServer
+
+  new iso create(server: _LspTestServer) =>
+    _server = server
+
+  fun name(): String => "rename/integration/inferred"
+
+  fun apply(h: TestHelper) =>
+    let file = "inferred.pony"
+    _RunLspChecks(
+      h,
+      _server,
+      "rename/inferred.pony",
+      [ _RenameChecker(
+          9,
+          30,
+          "input",
+          [ (file, 9, 30, 9, 31)
+            (file, 16, 24, 16, 25)
+            (file, 17, 32, 17, 33) ])
+        _RenameChecker(
+          18,
+          12,
+          "other",
+          [ (file, 9, 37, 9, 38)
+            (file, 16, 31, 16, 32)
+            (file, 18, 12, 18, 13) ])
+        _RefsChecker(12, 31, [(file, 12, 31, 12, 32)]) ])
+
+class \nodoc\ iso _RenameQualifiedTest is UnitTest
+  let _server: _LspTestServer
+
+  new iso create(server: _LspTestServer) =>
+    _server = server
+
+  fun name(): String => "rename/integration/qualified"
+
+  fun apply(h: TestHelper) =>
+    let file = "qualified.pony"
+    let data: Array[(String, I64, I64, I64, I64)] val =
+      [ (file, 1, 25, 1, 29)
+        (file, 3, 31, 3, 35) ]
+    let count: Array[(String, I64, I64, I64, I64)] val =
+      [ (file, 4, 22, 4, 27)
+        (file, 7, 22, 7, 27) ]
+    _RunLspChecks(
+      h,
+      _server,
+      "rename/qualified.pony",
+      [ _RenameChecker(1, 25, "item", data)
+        _RenameChecker(3, 31, "item", data)
+        _SigHelpChecker(3, 38, "process", 0, None, "data: A")
+        _RenameChecker(4, 22, "size", count)
+        _RenameChecker(7, 22, "size", count) ])

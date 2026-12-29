@@ -191,6 +191,7 @@ primitive SignatureHelp
       let inner = callee(0)?
       match inner.id()
       | TokenIds.tk_funref() | TokenIds.tk_beref()
+      | TokenIds.tk_funchain() | TokenIds.tk_bechain()
       | TokenIds.tk_newref() | TokenIds.tk_newberef() => return inner
       end
     end

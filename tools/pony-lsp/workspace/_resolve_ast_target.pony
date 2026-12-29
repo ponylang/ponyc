@@ -4,15 +4,25 @@ use "pony_compiler"
 
 primitive _ResolveASTTarget
   """
-  Validates that `node` is referenceable and resolves it to its definition.
-
-  Returns the definition, or `None` if:
+  Resolves a name to a target. A shared argument name can refer to several
+  parameter declarations. For an AST node the result is `None` if:
   - the node is a literal (tk_true/false/int/float/string)
   - the node is a synthetic newref inside a same-position tk_call
     (desugared type-literal expressions such as `None`)
   - the node is a reference, and its definition can't be found
   """
-  fun apply(node: AST box): (_ReferenceTarget | None) =>
+  fun apply(name: _NameAtCursor): (_ReferenceTarget | None) =>
+    """
+    A query from a shared label starts with every parameter it supplies.
+    A query from one declaration stays with that parameter.
+    """
+    match \exhaustive\ name
+    | let arg: _NamedArgument =>
+      _ReferenceTarget(arg.parameter) .> _add_declarations(arg.parameters)
+    | let node: AST box => _resolve(node)
+    end
+
+  fun _resolve(node: AST box): (_ReferenceTarget | None) =>
     """
     Return the definition that `node` is or refers to, or None if it has none.
     """
@@ -96,6 +106,7 @@ class ref _ReferenceTarget
   have the same name are declarations too. See `join_same_named`.
   """
   let declarations: Array[AST] = Array[AST]
+  let _capture_reads: Array[AST] = Array[AST]
 
   new ref create(definition: AST box) =>
     var method = _written(AST(definition.raw, definition.strtab))
@@ -168,6 +179,61 @@ class ref _ReferenceTarget
     let node = ASTIdentifier.identifier_node(definition)
     if node.id() == TokenIds.tk_id() then node.nice_name() else "" end
 
+  fun ref join_bindings(visit: {(ASTVisitor ref)} box, rename: Bool): Bool =>
+    """
+    Join a capture without an initializer to the variable or field it captures.
+    For rename, also join parameters that share a name at a call or across
+    versions of a method. A lambda can capture one of those parameters.
+    Return false if an assignment requires the name of a parameter.
+    """
+    try
+      let decl = declarations(0)?
+      match decl.id()
+      | TokenIds.tk_let() | TokenIds.tk_var() | TokenIds.tk_param()
+      | TokenIds.tk_fvar() | TokenIds.tk_flet() | TokenIds.tk_embed()
+      | TokenIds.tk_match_capture() => None
+      else
+        return true
+      end
+      let groups = _BindingGroups(_name(decl), rename, _capture_reads)
+      visit(SkipUnwrittenTypes(groups))
+      _join_groups(groups.groups)
+      for param in groups.fixed.values() do
+        if is_declaration(param) then return false end
+      end
+    end
+    true
+
+  fun is_capture_read(decl: AST box): Bool =>
+    """
+    Return whether the declaration also reads the variable it captures.
+    """
+    for field in _capture_reads.values() do
+      if _is_copy(field, decl) then return true end
+    end
+    false
+
+  fun has_parameter(): Bool =>
+    for declaration in declarations.values() do
+      if declaration.id() == TokenIds.tk_param() then return true end
+    end
+    false
+
+  fun named_arguments(call: AST box): Array[_NamedArgument] =>
+    """
+    Return the names in the call that refer to a parameter of this target.
+    """
+    let result = Array[_NamedArgument]
+    for arg in _NamedArguments(call).values() do
+      for param in arg.parameters.values() do
+        if is_declaration(param) then
+          result.push(arg)
+          break
+        end
+      end
+    end
+    result
+
   fun ref join_versions(visit: {(ASTVisitor ref)} box) =>
     """
     Add the versions of a specialized method that are written in other types.
@@ -211,23 +277,27 @@ class ref _ReferenceTarget
       end
       _WorkspaceWalk(modules, _SharedCallCollector(this, name, groups))
     end
-    var count: USize = 0
-    while count < declarations.size() do
-      count = declarations.size()
-      for group in groups.values() do _join(group) end
+    _join_groups(groups)
+
+  fun ref _join_groups(groups: Array[Array[AST]]) =>
+    // The iterator visits declarations added during the loop. Each can
+    // link the target to another group. Once we add a group, clear it so
+    // we don't add it again for every member of a wide union.
+    for current in declarations.values() do
+      for group in groups.values() do
+        for member in group.values() do
+          if _is_copy(current, member) then
+            _add_declarations(group)
+            group.clear()
+            break
+          end
+        end
+      end
     end
 
-  fun ref _join(group: Array[AST]) =>
-    """
-    Add all methods in `group` if one of them is a declaration already.
-    """
-    for method in group.values() do
-      if is_declaration(method) then
-        for other in group.values() do
-          if not is_declaration(other) then declarations.push(other) end
-        end
-        return
-      end
+  fun ref _add_declarations(group: Array[AST]) =>
+    for member in group.values() do
+      if not is_declaration(member) then declarations.push(member) end
     end
 
   fun tag _methods_named(name: String, entity: AST): Array[AST] =>
@@ -367,3 +437,87 @@ class ref _VersionJoiner is ASTVisitor
         break
       end
     end
+
+class ref _BindingGroups is ASTVisitor
+  let groups: Array[Array[AST]] = Array[Array[AST]]
+  let _name: String
+  let _rename: Bool
+  let _reads: Array[AST]
+  let fixed: Array[AST] = Array[AST]
+
+  new create(name: String, rename: Bool, reads: Array[AST]) =>
+    _name = name
+    _rename = rename
+    _reads = reads
+
+  fun ref visit(ast: AST box): VisitResult =>
+    // Matches NAMED_CAPTURE_ANNOTATION in src/libponyc/expr/lambda.h.
+    // If the strings differ, rename misses uses of the captured name in
+    // the literal.
+    if
+      (ast.id() == TokenIds.tk_seq()) and
+      ast.has_annotation("ponyint_named_capture")
+    then
+      try
+        let source = ast(0)?
+        let id = ASTIdentifier.identifier_node(source)
+        if (id.id() == TokenIds.tk_id()) and (id.nice_name() == _name) then
+          let field = _capture_field(ast)?
+          _reads.push(field)
+          groups.push([field; source.definitions()(0)?])
+        end
+      end
+    elseif _rename and (ast.id() == TokenIds.tk_call()) then
+      let required = if _name == "value" then fixed end
+      for arg in _NamedArguments(ast where fixed = required).values() do
+        if arg.parameters.size() > 1 then
+          try
+            if arg.parameter(0)?.nice_name() == _name then
+              groups.push(arg.parameters)
+            end
+          end
+        end
+      end
+    elseif _rename and TokenIds.is_entity(ast.id()) then
+      try
+        for member in ast(4)?.children() do
+          if member.id() == TokenIds.tk_methodgroup() then
+            _join_parameters(member)
+          end
+        end
+      end
+    end
+    Continue
+
+  fun _capture_field(init: AST box): AST ? =>
+    match FieldInitializer.field_of(init)
+    | let field: AST => return field
+    end
+    // An implicit capture goes straight to the constructor. The field and
+    // the argument both have the position of the first use.
+    let args = init.parent() as AST
+    if args.id() != TokenIds.tk_positionalargs() then error end
+    let literal = Literals.type_of((args.parent() as AST)(0)?) as AST
+    for field in Members(literal).values() do
+      if
+        FieldInitializer.is_field(field) and
+        (field.position() == init.position()) and
+        (field(0)?.nice_name() == _name)
+      then
+        return field
+      end
+    end
+    error
+
+  fun ref _join_parameters(member: AST) =>
+    // A specialization must use the same parameter names as the default,
+    // even when no call in the workspace uses a named argument.
+    let params = Array[AST]
+    for method in Members.versions(member).values() do
+      try
+        for param in method(3)?.children() do
+          if param(0)?.nice_name() == _name then params.push(param) end
+        end
+      end
+    end
+    if params.size() > 1 then groups.push(params) end

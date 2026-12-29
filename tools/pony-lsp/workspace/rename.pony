@@ -10,7 +10,7 @@ primitive Rename
   modules in the workspace.
   """
   fun collect(
-    node: AST box,
+    node: _NameAtCursor,
     modules: Map[String, ModuleState] box,
     new_name: String,
     workspace_folders: WorkspaceFolders,
@@ -63,18 +63,18 @@ primitive Rename
     JSONObject.update("changes", changes)
 
   fun target_of(
-    node: AST box,
+    node: _NameAtCursor,
     modules: Map[String, ModuleState] box,
     workspace_folders: WorkspaceFolders): (_ReferenceTarget | String val)
   =>
     """
-    Return the symbol at `node` with all of its declarations, or an error
-    message if it cannot be renamed: if there is no name at `node`, if the
-    declaration can't be found, or if a declaration has no name in the source or
-    is outside the workspace. For a method, the methods that have to have the
-    same name are declarations too.
+    Return the symbol at `node` with all its declarations, including methods
+    or parameters that must share its name. Return an error if the name or
+    declaration is missing, if a declaration is outside the workspace or has
+    no written name, or if assignment syntax requires the name `value`.
     """
-    if not _NameRange.is_written(node) then
+    match node
+    | let ast: AST box if not _NameRange.is_written(ast) =>
       return "Cannot rename: there is no name at this position"
     end
     let target =
@@ -85,9 +85,10 @@ primitive Rename
     if not target.is_declared() then
       return "Cannot rename: the declaration can't be found"
     end
-    // The declarations after these are of methods that have to have the same
-    // name.
     let own = target.declarations.size()
+    if not target.join_bindings({(v) => _WorkspaceWalk(modules, v) }, true) then
+      return "Cannot rename: assignment requires a parameter named 'value'"
+    end
     target.join_same_named(modules)
     // Reject renames of symbols that aren't in the source of the workspace.
     for (i, declaration) in target.declarations.pairs() do
@@ -101,6 +102,9 @@ primitive Rename
         return
           if i < own then
             "Cannot rename: symbol is defined outside the workspace"
+          elseif declaration.id() == TokenIds.tk_param() then
+            "Cannot rename: a parameter that has to have the same name is " +
+              "outside the workspace"
           else
             "Cannot rename: a method that has to have the same name is " +
               "outside the workspace"
@@ -110,6 +114,9 @@ primitive Rename
         return
           if i < own then
             "Cannot rename: the compiler added this symbol"
+          elseif declaration.id() == TokenIds.tk_param() then
+            "Cannot rename: the compiler added a parameter that has to have " +
+              "the same name"
           else
             "Cannot rename: the compiler added a method that has to have the " +
               "same name"
