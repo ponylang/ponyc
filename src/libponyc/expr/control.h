@@ -249,6 +249,14 @@ bool control_or_newref_fits(pass_opt_t* opt, ast_t* value, ast_t* target,
 bool iftype_used_declared_target(ast_t* value);
 
 /**
+ * Whether `value`, an iftype (possibly in sequences), or an iftype in any
+ * nested non-jumping branch of it, got a type that isn't valid because its call
+ * had no type argument for the parameter yet. iftype_used_declared_target is
+ * true for it too.
+ */
+bool iftype_waits_for_typearg(ast_t* value);
+
+/**
  * Whether `type`, the type that a value goes to, is an intersection that a
  * value can't have: it isn't valid, or it can't be consumed. The parameter of a
  * call on a union has such a type if the types that the union's members take
@@ -260,7 +268,8 @@ bool param_types_dont_combine(pass_opt_t* opt, ast_t* type, ast_t* consumed);
 /**
  * Record that `ast` (when it is a `TK_IFTYPE_SET`) had no valid type of its
  * own, but its branches fit its declared target, or each of the types that the
- * members of a union take.
+ * members of a union take, or it waits for a type argument
+ * (iftype_waits_for_typearg).
  */
 void iftype_mark_declared_target(ast_t* ast);
 
@@ -323,10 +332,13 @@ bool value_type_safe(pass_opt_t* opt, ast_t* value, ast_t* type,
  * If the value is an argument of a call on a union whose members take types
  * that can't be combined, there is no such type. If the value fits each of
  * those types in the branch, the type is then written with each narrowing as
- * its parent, although that isn't a valid type. In every other case without
- * such a type, if the result is used, returns NULL, and reports an error if
- * `report` is set. An unused result can't carry the value anywhere, so then
- * the type is also written with each narrowing as its parent.
+ * its parent, although that isn't a valid type. It's also written that way,
+ * without a check that the value fits, for an argument whose parameter names a
+ * type parameter that the call has no type argument for yet
+ * (iftype_waits_for_typearg), unless the type is over a limit. In every other
+ * case without such a type, if the result is used, returns NULL, and reports an
+ * error if `report` is set. An unused result can't carry the value anywhere, so
+ * then the type is also written with each narrowing as its parent.
  */
 ast_t* iftype_write_branch_type(pass_opt_t* opt, ast_t* type,
   ast_t* owner, ast_t* value, ast_t* result, bool report);
@@ -338,7 +350,8 @@ ast_t* iftype_write_branch_type(pass_opt_t* opt, ast_t* type,
  * `allow_declared` is false, uses neither the declared target nor the types
  * that the members of a union take (use for subexpression or trial checks).
  * When `used_declared` is non-NULL, sets `*used_declared` to true if any step
- * uses one of these (never clears it).
+ * uses one of these or waits for a type argument (never clears it). When it is
+ * NULL, a step that would have to wait gives NULL.
  */
 ast_t* iftype_write_leaving(pass_opt_t* opt, ast_t* type, ast_t* from,
   ast_t* stop, ast_t* value, ast_t* result, bool allow_declared, bool report,

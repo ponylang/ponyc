@@ -10606,3 +10606,217 @@ TEST_F(TypeArgInferenceTest, IftypeArgumentLiteralsAndDefaults)
     check_default_row(row.src, row.error);
   }
 }
+
+TEST_F(TypeArgInferenceTest, IftypeArgumentWaitsForTypeArgument)
+{
+  // Only[A] is valid only where the condition holds, so the iftype has no type
+  // before the call has a type argument for X.
+  const char* prelude =
+    "interface val Small\n"
+    "  fun small() => None\n"
+    "class val Only[T: Small]\n"
+    "  new val create() => None\n"
+    "class val Fits[T: Small]\n"
+    "  new val create() => None\n"
+    "  fun small() => None\n"
+    "interface val Tiny\n"
+    "  fun tiny() => None\n"
+    "class val OnlyTiny[T: Tiny]\n"
+    "  new val create() => None\n"
+    "class val W[X: Any val]\n"
+    "  new val create(x: X, y: X) => None\n"
+    "primitive M1\n"
+    "  fun f[X: Any val = Any val](x: X) => None\n"
+    "  fun two[X: Any val](x: X, y: X) => None\n"
+    "primitive M2\n"
+    "  fun f[X: Any val = Any val](x: X) => None\n"
+    "  fun two[X: Any val](x: X, y: X) => None\n"
+    "trait val T1\n"
+    "  fun t[X: Any val = Any val](x: X) => None\n"
+    "trait val T2\n"
+    "  fun t[X: Any val = Any val](x: X) => None\n"
+    "class C[A: Any val]\n";
+
+  const struct { const char* method; const char* call; const char* error; }
+    rows[] =
+  {
+    // The default gives X, and each branch fits it.
+    {"fun f[X: Any val = Any val](x: X) => None",
+      "f(iftype A <: Small then Only[A] else U8(0) end)",
+      NULL},
+
+    // X is the default, not a type that joins the branches.
+    {"fun f[X: Any val = Any val](x: X): Array[X] => Array[X]",
+      "let r: Array[Any val] = f(iftype A <: Small then Only[A] else U8(0) "
+      "end)",
+      NULL},
+
+    // Two arguments wait, a branch jumps away, or a branch is a tuple with a
+    // literal in it.
+    {"fun f[X: Any val = Any val](x: X, y: X) => None",
+      "f(iftype A <: Small then Only[A] else U8(0) end, iftype A <: Small "
+      "then Only[A] else U8(0) end)",
+      NULL},
+    {"fun f[X: Any val = Any val](x: X) => None",
+      "f(iftype A <: Small then Only[A] else return end)",
+      NULL},
+    {"fun f[X = (Any val, U8)](x: X) => None",
+      "f(iftype A <: Small then (Only[A], 1) else (U8(0), 2) end)",
+      NULL},
+
+    // A literal in another branch takes its type from its siblings.
+    {"fun f[X: Any val = Any val](x: X, y: X) => None",
+      "f(iftype A <: Small then Only[A] elseif A <: U8 then 1 else U8(0) "
+      "end, U8(0))",
+      NULL},
+    {"fun f[X: Any val = Any val](x: X) => None",
+      "f(iftype A <: Small then Only[A] elseif A <: U8 then 300 else U8(0) "
+      "end)",
+      "Literal value is out of range for type (U8)"},
+
+    // Another argument gives X, before or after the iftype.
+    {"fun f[X: Any val](x: X, y: X) => None",
+      "f(iftype A <: Small then Only[A] else U8(0) end, v)",
+      NULL},
+    {"fun f[X: Any val](x: X, y: X) => None",
+      "f(v, iftype A <: Small then Only[A] else U8(0) end)",
+      NULL},
+
+    // A branch doesn't fit the type that X gets.
+    {"fun f[X: Any val](x: X, y: X) => None",
+      "f(iftype A <: Small then Only[A] else U8(0) end, U8(1))",
+      "argument not assignable to parameter"},
+    {"fun f[X: Any val = U8](x: X) => None",
+      "f(iftype A <: Small then Only[A] else U8(0) end)",
+      "argument not assignable to parameter"},
+
+    // Nothing gives X.
+    {"fun f[X: Any val](x: X) => None",
+      "f(iftype A <: Small then Only[A] else U8(0) end)",
+      "could not infer the type arguments of 'f' from this call's arguments"},
+
+    // X is only a part of the parameter's type.
+    {"fun f[X: Any val = Any val](x: (X | None)) => None",
+      "f(iftype A <: Small then Only[A] else U8(0) end)",
+      NULL},
+
+    // One branch fits the part of the parameter's type that doesn't name X, and
+    // another one waits.
+    {"fun f[X: Any val = Any val](x: (X | Small)) => None",
+      "f(iftype A <: Small then Fits[A] elseif A <: Tiny then OnlyTiny[A] "
+      "else U8(0) end)",
+      NULL},
+
+    // The type of the other parameter has X in it.
+    {"fun f[X: Any val](x: X, y: Array[X]) => None",
+      "f(iftype A <: Small then Only[A] else U8(0) end, Array[Any val])",
+      NULL},
+    {"fun f[X: Any val](x: X, y: Array[X]) => None",
+      "f(iftype A <: Small then Only[A] else U8(0) end, Array[U8])",
+      "argument not assignable to parameter"},
+
+    // A constructor, and a receiver that is a union or an intersection.
+    {"fun f(x: W[Any val]) => None",
+      "f(W(iftype A <: Small then Only[A] else U8(0) end, v))", NULL},
+    {"fun f(x: Any val) => None",
+      "f(W(iftype A <: Small then Only[A] else U8(0) end, U8(1)))",
+      "argument not assignable to parameter"},
+    {"fun f(m: (M1 | M2)) => None",
+      "(if true then M1 else M2 end).f("
+      "iftype A <: Small then Only[A] else U8(0) end)", NULL},
+
+    {"fun f(m: (M1 | M2)) => None",
+      "(if true then M1 else M2 end).two(iftype A <: Small then Only[A] else "
+      "U8(0) end, U8(1))",
+      "argument not assignable to parameter"},
+    {"fun f(m: (T1 & T2)) => m.t(iftype A <: Small then Only[A] else U8(0) "
+      "end)",
+      "None",
+      NULL},
+
+    // The iftype is in a branch of another one, or at the end of a sequence.
+    // The whole argument waits then too.
+    {"fun f[X: Any val](x: X) => None",
+      "f(iftype A <: String then U8(1) else iftype A <: Small then Only[A] "
+      "else U8(0) end end)",
+      "could not infer the type arguments of 'f' from this call's arguments"},
+    {"fun f[X: Any val](x: X) => None",
+      "f((None; iftype A <: Small then Only[A] else U8(0) end))",
+      "could not infer the type arguments of 'f' from this call's arguments"},
+    {"fun f[X: Any val = Any val](x: X) => None",
+      "f(iftype A <: String then U8(1) else iftype A <: Small then Only[A] "
+      "else U8(0) end end)",
+      NULL},
+    {"fun f[X: Any val = Any val](x: X) => None",
+      "f((None; iftype A <: Small then Only[A] else U8(0) end))",
+      NULL},
+
+    // A named argument and a partial application.
+    {"fun f[X: Any val = Any val](x: X) => None",
+      "f(where x = iftype A <: Small then Only[A] else U8(0) end)",
+      NULL},
+    {"fun f[X: Any val = Any val](x: X) => None",
+      "this~f(iftype A <: Small then Only[A] else U8(0) end)",
+      NULL},
+
+    // An argument doesn't wait for an iftype in an if, a tuple or a recover.
+    {"fun f[X: Any val = Any val](x: X) => None",
+      "f(recover val iftype A <: Small then Only[A] else U8(0) end end)",
+      "this value is used outside the iftype"},
+    {"fun f[X: Any val = Any val](x: X) => None",
+      "f(if true then iftype A <: Small then Only[A] else U8(0) end else "
+      "U8(1) end)",
+      "this value is used outside the iftype"},
+    {"fun f[X: Any val = Any val](x: X) => None",
+      "f((iftype A <: Small then Only[A] else U8(0) end, U8(1)))",
+      "this value is used outside the iftype"}
+  };
+
+  for(const auto& row : rows)
+  {
+    std::string src = std::string(prelude) + "  " + row.method +
+      "\n  fun g(v: Any val) =>\n    " + row.call;
+    SCOPED_TRACE(src);
+    check_default_row(src, row.error);
+  }
+}
+
+TEST_F(TypeArgInferenceTest, IftypeArgumentWithDeclaredTypeIsEvidence)
+{
+  // Marker is the part of the parameter's type that doesn't name X. Only[A]
+  // fits it, so the iftype has a type, such as (Marker | Array[U8]). That rules
+  // out the default of X.
+  const char* prelude =
+    "interface val Small\n"
+    "  fun small() => None\n"
+    "interface val Marker\n"
+    "  fun mark() => None\n"
+    "class val Only[T: Small]\n"
+    "  new val create() => None\n"
+    "  fun mark() => None\n"
+    "primitive M1\n"
+    "  fun f[X: Any val = Any val](x: (Array[X] | Marker), y: X) => None\n"
+    "primitive M2\n"
+    "  fun f[X: Any val = Any val](x: (Array[X] | Marker), y: X) => None\n"
+    "class W[X: Any val = Any val]\n"
+    "  new create(x: (Array[X] | Marker), y: X) => None\n"
+    "primitive L\n"
+    "  fun f[X: Any val = Any val](x: (X | Marker), y: X) => None\n"
+    "class C[A: Any val]\n"
+    "  fun g(r: Array[U8], m: (M1 | M2)) =>\n    ";
+
+  const char* calls[] =
+  {
+    "M1.f(iftype A <: Small then Only[A] else r end, U8(1))",
+    "m.f(iftype A <: Small then Only[A] else r end, U8(1))",
+    "W(iftype A <: Small then Only[A] else r end, U8(1))",
+    "M1~f(iftype A <: Small then Only[A] else r end, U8(1))",
+    "L.f(iftype A <: Small then Only[A] else 3 end, U8(1))"
+  };
+
+  for(const char* call : calls)
+  {
+    SCOPED_TRACE(call);
+    check_default_row(std::string(prelude) + call, NULL);
+  }
+}

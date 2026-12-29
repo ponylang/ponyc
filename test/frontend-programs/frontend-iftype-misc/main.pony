@@ -28,4 +28,5 @@ actor Main
     IM24Run(env, out)
     IM25Run(out)
     IM26Run(out)
+    IM27Run(out)
     collector.sync_done(out.into_val())

@@ -947,3 +947,60 @@ primitive IM26Run
   fun apply(out: _SyncOut) =>
     out.push("iftype-value-that-stays-inside-the-branch", IM26P.f[IM26Baz](IM26Baz))
     out.push("iftype-value-that-stays-inside-the-branch", IM26P.g[IM26Baz](IM26Baz, true))
+
+interface val IM27Small
+  fun small(): String
+
+class val IM27Only[T: IM27Small]
+  let _t: T
+  new val create(t: T) => _t = t
+  fun tell(): String => "only " + _t.small()
+
+primitive IM27K is IM27Small
+  fun small(): String => "k"
+
+primitive IM27Show
+  fun apply[X: Any val = Any val](x: X): String =>
+    iftype X <: U8 then
+      "X is U8"
+    else
+      match x
+      | let k: IM27Only[IM27K] => k.tell()
+      | let u: U8 => "u8 " + u.string()
+      | let u: U16 => "u16 " + u.string()
+      else
+        "other"
+      end
+    end
+
+  fun two[X: Any val](x: X, y: X): String =>
+    apply[X](x) + ", " + apply[X](y)
+
+class IM27Cell[X: Any val]
+  let x: X
+  new create(y: X, x': X) => x = x'
+
+// Each iftype has no valid type before its call has a type argument for X.
+primitive IM27P
+  fun f[A: Any val](a: A, v: Any val): String =>
+    let bound =
+      IM27Show~apply(iftype A <: IM27Small then IM27Only[A](a) else U8(3) end)
+    "; ".join(
+      [ IM27Show(iftype A <: IM27Small then IM27Only[A](a) else U8(1) end)
+        IM27Show.two(
+          iftype A <: IM27Small then IM27Only[A](a)
+          elseif A <: U16 then a
+          else U8(2) end, v)
+        bound()
+        IM27Show(IM27Cell(v,
+          iftype A <: IM27Small then IM27Only[A](a) else U8(4) end).x)
+      ].values())
+
+primitive IM27Run
+  fun apply(out: _SyncOut) =>
+    out.push("iftype-argument-without-type-argument",
+      IM27P.f[IM27K](IM27K, U8(9)))
+    out.push("iftype-argument-without-type-argument",
+      IM27P.f[U16](5, U8(9)))
+    out.push("iftype-argument-without-type-argument",
+      IM27P.f[None](None, U8(9)))
