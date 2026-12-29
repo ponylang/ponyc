@@ -1,4 +1,5 @@
 #include "expr.h"
+#include "flatten.h"
 #include "traits.h"
 #include "../pkg/ifdef.h"
 #include "../pkg/program.h"
@@ -1097,6 +1098,11 @@ static bool fold_union(pass_opt_t* opt, ast_t** astp, fold_use_t use)
 {
   ast_t* ast = *astp;
   bool changed = false;
+  bool saved_isect = opt->check.in_isect_norm;
+
+  if(!saved_isect && (use == FOLD_EXACT) &&
+    viewpoint_entity_has_restricted_this(opt) && type_in_value_isect(ast))
+    opt->check.in_isect_norm = true;
 
   // The members that are left, and the definition of each one.
   size_t count = ast_childcount(ast);
@@ -1170,6 +1176,7 @@ static bool fold_union(pass_opt_t* opt, ast_t** astp, fold_use_t use)
     // can make another one redundant. A joined tuple can be joined with one
     // that its parts couldn't be joined with.
     fold_union(opt, astp, use);
+    opt->check.in_isect_norm = saved_isect;
     return true;
   }
 
@@ -1186,6 +1193,7 @@ static bool fold_union(pass_opt_t* opt, ast_t** astp, fold_use_t use)
     changed = true;
   }
 
+  opt->check.in_isect_norm = saved_isect;
   return changed;
 }
 
@@ -1209,6 +1217,7 @@ typedef struct value_fold_t
 {
   ast_t* ref;
   size_t hash;
+  bool in_isect_norm;
   ast_t* folded;
 } value_fold_t;
 
@@ -1219,7 +1228,8 @@ static size_t value_fold_hash(value_fold_t* f)
 
 static bool value_fold_cmp(value_fold_t* a, value_fold_t* b)
 {
-  return (a->hash == b->hash) && type_same_tree(a->ref, b->ref);
+  return (a->hash == b->hash) && (a->in_isect_norm == b->in_isect_norm) &&
+    type_same_tree(a->ref, b->ref);
 }
 
 static void value_fold_free(value_fold_t* f)
@@ -1260,8 +1270,24 @@ static bool fold_value_type(ast_t** astp, fold_search_t* folds, pass_opt_t* opt)
 
   switch(ast_id(*astp))
   {
-    case TK_UNIONTYPE:
     case TK_ISECTTYPE:
+    {
+      bool saved_isect = opt->check.in_isect_norm;
+      opt->check.in_isect_norm = true;
+
+      for(ast_t* child = ast_child(*astp); child != NULL; child = next)
+      {
+        next = ast_sibling(child);
+
+        if(fold_value_type(&child, folds, opt))
+          changed = true;
+      }
+
+      opt->check.in_isect_norm = saved_isect;
+      return changed;
+    }
+
+    case TK_UNIONTYPE:
     case TK_TUPLETYPE:
       for(ast_t* child = ast_child(*astp); child != NULL; child = next)
       {
@@ -1314,7 +1340,8 @@ static bool fold_value_alias(ast_t** astp, fold_search_t* folds,
     return false;
   }
 
-  value_fold_t key = {*astp, type_tree_hash(*astp), NULL};
+  size_t hash = type_tree_hash(*astp) * 31 + (size_t)opt->check.in_isect_norm;
+  value_fold_t key = {*astp, hash, opt->check.in_isect_norm, NULL};
   size_t index = HASHMAP_UNKNOWN;
   value_fold_t* known = value_folds_get(&folds->done, &key, &index);
 
@@ -1745,6 +1772,9 @@ static ast_result_t expr_node(ast_t** astp, pass_opt_t* options)
       break;
     case TK_ISECTTYPE:
       r = check_isect_types(options, ast);
+      break;
+    case TK_ARROW:
+      flatten_re_reduce_arrow(options, astp);
       break;
     case TK_FVAR:
     case TK_FLET:

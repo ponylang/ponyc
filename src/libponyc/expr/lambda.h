@@ -103,9 +103,9 @@ void unname_enclosing_this(ast_t* ast, ast_t* param);
  * type `type`, when the capture has no written type. NULL if the literal's
  * class, which is outside the iftypes around `scope`, can't name the type, or
  * if it's too large. `*too_large` is then as for typeparam_write_outside, and
- * `too_large` can be NULL. The result can also be an error type. A `this` in it
- * is marked as an enclosing method's (mark_enclosing_this). The caller owns the
- * type.
+ * `too_large` can be NULL. The result can also be an error type. The caller
+ * marks any enclosing `this` (mark_enclosing_this) when moving the type into
+ * the literal's class. The caller owns the type.
  */
 ast_t* captured_value_type(pass_opt_t* opt, ast_t* type, ast_t* scope,
   const char** too_large);

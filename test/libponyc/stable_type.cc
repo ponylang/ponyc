@@ -1843,15 +1843,33 @@ TEST_F(StableTypeTest, IncompatibleArrowArrowThisRefBoxRejected)
   DO(test_expected_errors(src, "verify", errs));
 }
 
-TEST_F(StableTypeTest, PrimitiveArrowArrowThisRefBoxAccepted)
+TEST_F(StableTypeTest, PrimitiveArrowArrowThisRefBoxRejected)
 {
-  // A primitive's `this` is val or box, and both members then have the
-  // capability of `this`.
+  // Value-type intersection normalization checks `this` over {ref, val, box}
+  // even in a primitive; at `this = ref`, `this->A ref` and `this->B box`
+  // have different capabilities.
   const char* src =
     "trait A\n"
     "trait B\n"
     "primitive P\n"
     "  fun box check_isect(x: (this->A ref & this->B box)): B box =>\n"
+    "    x\n";
+
+  const char* errs[] = {
+    "this->A ref and this->B box can't be members of the same intersection "
+    "type",
+    NULL
+  };
+  DO(test_expected_errors(src, "verify", errs));
+}
+
+TEST_F(StableTypeTest, PrimitiveArrowArrowThisRefRefAccepted)
+{
+  const char* src =
+    "trait A\n"
+    "trait B\n"
+    "primitive P\n"
+    "  fun box check_isect(x: (this->A ref & this->B ref)): B box =>\n"
     "    x\n";
 
   TEST_COMPILE(src);

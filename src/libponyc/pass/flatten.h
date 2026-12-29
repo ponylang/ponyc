@@ -59,6 +59,19 @@ bool flatten_leads_to_itself(ast_t* def, ast_t* type);
  */
 bool flatten_leads_to_typeparam(ast_t* typeparam, ast_t* type);
 
+/**
+ * Re-reduce a TK_ARROW whose viewpoint spine contains `this` after
+ * PASS_TRAITS, once iftype narrowings, guard-solver constraint checks, and
+ * primitive `this` ranges are available.
+ */
+void flatten_re_reduce_arrow(pass_opt_t* opt, ast_t** astp);
+
+/**
+ * Re-reduce TK_ARROW nodes whose viewpoint spines contain `this` inside the
+ * type subtree `*astp` after PASS_TRAITS.
+ */
+void flatten_re_reduce_arrows_in_tree(pass_opt_t* opt, ast_t** astp);
+
 PONY_EXTERN_C_END
 
 #endif

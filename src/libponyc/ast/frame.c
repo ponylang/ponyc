@@ -101,6 +101,7 @@ bool frame_push(typecheck_t* t, ast_t* ast)
       t->frame->method = ast;
       // The method of an object literal can be in the body of another method.
       t->frame->method_body = NULL;
+      t->frame->method_guard = NULL;
       break;
 
     case TK_TYPEARGS:
@@ -178,6 +179,9 @@ bool frame_push(typecheck_t* t, ast_t* ast)
           } else if(result == ast) {
             pop = push_frame(t);
             t->frame->method_type = ast;
+          } else if((guard == ast) && (ast_id(ast) != TK_NONE)) {
+            pop = push_frame(t);
+            t->frame->method_guard = ast;
           } else if(body == ast) {
             pop = push_frame(t);
             t->frame->method_body = ast;

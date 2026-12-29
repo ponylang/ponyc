@@ -21,4 +21,5 @@ actor Main
     AL17Run(out)
     AL18Run(out)
     AL19Run(out)
+    AL20Run(out)
     collector.sync_done(out.into_val())

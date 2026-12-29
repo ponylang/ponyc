@@ -82,6 +82,29 @@ typedef struct
 void subtype_cache_clear(void);
 
 /**
+ * Saved intra-call cache state returned by subtype_cache_swap and restored by
+ * subtype_cache_restore.
+ */
+typedef struct subtype_cache_saved_t
+{
+  void* map;
+  int min_match_idx;
+  bool subtree_poisoned;
+} subtype_cache_saved_t;
+
+/**
+ * Save the active intra-call cache and start an empty one for an isolated
+ * nested subtype check, without discarding the caller's memoized entries.
+ */
+subtype_cache_saved_t subtype_cache_swap(void);
+
+/**
+ * Discard the isolated nested cache and restore the cache saved by
+ * subtype_cache_swap.
+ */
+void subtype_cache_restore(subtype_cache_saved_t saved);
+
+/**
  * Look up a cached result for (sub, super, mode).
  *
  * Returns true on hit, with the cached value written to *out. Returns

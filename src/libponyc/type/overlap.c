@@ -1874,6 +1874,11 @@ static int cmp_tree(overlap_keys_t* keys, ast_t* a, ast_t* b, size_t compared)
       c = (c < 0) ? -1 : ((c > 0) ? 1 : 0);
       break;
 
+    case TK_THISTYPE:
+      c = (ast_checkflag(a, AST_FLAG_ENCLOSING_THIS) ? 1 : 0) -
+        (ast_checkflag(b, AST_FLAG_ENCLOSING_THIS) ? 1 : 0);
+      break;
+
     case TK_CAPENTRY:
       c = lexint_cmp(ast_int(a), ast_int(b));
       c = (c < 0) ? -1 : ((c > 0) ? 1 : 0);

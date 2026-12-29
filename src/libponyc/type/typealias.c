@@ -752,6 +752,12 @@ bool type_same_tree_hooked(ast_t* a, ast_t* b, const type_tree_hook_t* hook)
       break;
     }
 
+    case TK_THISTYPE:
+      if(ast_checkflag(a, AST_FLAG_ENCLOSING_THIS) !=
+        ast_checkflag(b, AST_FLAG_ENCLOSING_THIS))
+        return false;
+      break;
+
     case TK_CAPENTRY:
       // A recorded capability change keeps its value in the node itself.
       if(!cap_entry_same(a, b))
@@ -920,6 +926,11 @@ size_t type_tree_hash_hooked(ast_t* ast, const type_tree_hook_t* hook)
     case TK_NOMINAL:
     case TK_TYPEALIASREF:
       h ^= ponyint_hash_ptr(ast_data(ast));
+      break;
+
+    case TK_THISTYPE:
+      if(ast_checkflag(ast, AST_FLAG_ENCLOSING_THIS))
+        h ^= 1;
       break;
 
     case TK_CAPENTRY:
@@ -2322,6 +2333,86 @@ ast_t* typealias_body(ast_t* def)
   return (ast_id(provides) == TK_PROVIDES) ? ast_child(provides) : NULL;
 }
 
+bool type_in_constraint_position(ast_t* node)
+{
+  if(node == NULL)
+    return false;
+
+  ast_t* child = node;
+
+  for(ast_t* parent = ast_parent(node); parent != NULL;
+    child = parent, parent = ast_parent(parent))
+  {
+    switch(ast_id(parent))
+    {
+      case TK_ISECTTYPE:
+      case TK_UNIONTYPE:
+      case TK_TUPLETYPE:
+      case TK_ARROW:
+        break;
+
+      case TK_PROVIDES:
+      {
+        ast_t* def = ast_parent(parent);
+        return (def == NULL) || (ast_id(def) != TK_TYPE);
+      }
+
+      case TK_TYPEPARAM:
+        return ast_childidx(parent, 1) == child;
+
+      case TK_IFTYPE:
+      case TK_IFTYPEGUARD:
+      {
+        ast_t* right = ast_childidx(parent, 1);
+        ast_t* written = iftype_written_right(parent);
+        return (child == right) || (child == written);
+      }
+
+      default:
+        return false;
+    }
+  }
+
+  return false;
+}
+
+bool type_is_value_isect(ast_t* node)
+{
+  return (node != NULL) && (ast_id(node) == TK_ISECTTYPE) &&
+    !type_in_constraint_position(node);
+}
+
+bool type_in_value_isect(ast_t* node)
+{
+  for(ast_t* p = ast_parent(node); p != NULL; p = ast_parent(p))
+  {
+    switch(ast_id(p))
+    {
+      case TK_ISECTTYPE:
+        if(type_is_value_isect(p))
+          return true;
+        break;
+
+      case TK_TYPEALIASREF:
+        if(typealias_contains_isect(p))
+          return true;
+        break;
+
+      case TK_PRIMITIVE:
+      case TK_CLASS:
+      case TK_ACTOR:
+      case TK_STRUCT:
+      case TK_TRAIT:
+      case TK_INTERFACE:
+        return false;
+
+      default: {}
+    }
+  }
+
+  return false;
+}
+
 bool typealias_param_in(ast_t* type)
 {
   if(ast_id(type) == TK_TYPEPARAMREF)
@@ -3291,8 +3382,9 @@ static bool typealias_graph_has(ast_t* def, alias_question_t question)
   bool check_cap = (question == ALIAS_HAS_BODY_CAP);
   bool check_arrow = (question == ALIAS_HAS_ARROW) ||
     (question == ALIAS_HAS_CAP_REACHABLE_ARROW);
+  bool check_isect = (question == ALIAS_HAS_ISECT);
   bool walk_nested = (question == ALIAS_HAS_BODY_CAP) ||
-    (question == ALIAS_HAS_ARROW);
+    (question == ALIAS_HAS_ARROW) || (question == ALIAS_HAS_ISECT);
 
   cap_walk_def_map_t visited;
   cap_walk_def_map_init(&visited, 16);
@@ -3408,8 +3500,19 @@ static bool typealias_graph_has(ast_t* def, alias_question_t question)
         break;
       }
 
-      case TK_UNIONTYPE:
       case TK_ISECTTYPE:
+        if(check_isect && type_is_value_isect(type))
+        {
+          found_owner = owner;
+          break;
+        }
+
+        for(ast_t* child = ast_child(type); child != NULL;
+          child = ast_sibling(child))
+          cap_walk_push_item(&work, &work_count, &work_cap, child, owner);
+        break;
+
+      case TK_UNIONTYPE:
       case TK_TUPLETYPE:
         for(ast_t* child = ast_child(type); child != NULL;
           child = ast_sibling(child))
@@ -3456,6 +3559,14 @@ bool typealias_body_has_arrow(ast_t* def)
 bool typealias_body_has_cap_reachable_arrow(ast_t* def)
 {
   return typealias_graph_has(def, ALIAS_HAS_CAP_REACHABLE_ARROW);
+}
+
+bool typealias_contains_isect(ast_t* ref)
+{
+  if((ref == NULL) || (ast_id(ref) != TK_TYPEALIASREF))
+    return false;
+
+  return typealias_graph_has((ast_t*)ast_data(ref), ALIAS_HAS_ISECT);
 }
 
 static bool type_has_direct_typealiasref(ast_t* node)

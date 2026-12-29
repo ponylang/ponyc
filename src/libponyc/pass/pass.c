@@ -460,32 +460,53 @@ static bool check_aliases(ast_t* program, pass_opt_t* options)
 }
 
 
-// Fold the unions in the signature of `method`, which its type gets from a
-// trait or interface. The types aren't checked here, because they're checked
-// there.
+// Re-reduce arrows containing `this` and fold unions in the signature of
+// `method`, which its type gets from a trait or interface. The types aren't
+// checked here, because they're checked there.
 static void fold_provided_signature(ast_t* method, pass_opt_t* options)
 {
+  bool pop = frame_push(&options->check, method);
+
   for(ast_t* typeparam = ast_child(ast_childidx(method, 2)); typeparam != NULL;
     typeparam = ast_sibling(typeparam))
   {
     ast_t* constraint = ast_childidx(typeparam, 1);
+    flatten_re_reduce_arrows_in_tree(options, &constraint);
     fold_unions(&constraint, options);
     ast_t* defarg = ast_childidx(typeparam, 2);
+    flatten_re_reduce_arrows_in_tree(options, &defarg);
     fold_unions(&defarg, options);
   }
 
-  for(ast_t* param = ast_child(ast_childidx(method, 3)); param != NULL;
+  ast_t* params = ast_childidx(method, 3);
+  bool pop_params = frame_push(&options->check, params);
+
+  for(ast_t* param = ast_child(params); param != NULL;
     param = ast_sibling(param))
   {
     ast_t* type = ast_childidx(param, 1);
+    flatten_re_reduce_arrows_in_tree(options, &type);
     fold_unions(&type, options);
     ast_settype(param, type);
   }
 
+  if(pop_params)
+    frame_pop(&options->check);
+
   ast_t* result = ast_childidx(method, 4);
 
   if(ast_id(result) != TK_NONE)
+  {
+    bool pop_res = frame_push(&options->check, result);
+    flatten_re_reduce_arrows_in_tree(options, &result);
     fold_unions(&result, options);
+
+    if(pop_res)
+      frame_pop(&options->check);
+  }
+
+  if(pop)
+    frame_pop(&options->check);
 }
 
 // Check the types in the signatures and fields under `ast`. This folds the

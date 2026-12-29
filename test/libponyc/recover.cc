@@ -6816,6 +6816,14 @@ TEST_F(RecoverTest, Recover_CorrelatedViewpoints)
     "    make: {(): T^} val)\n"
     "  =>\n"
     "    let r_prim = recover (make()).f end\n"
+    "  fun box prim_default_kept[\n"
+    "    A: (Cell iso | Cell trn),\n"
+    "    T: Boxed[this->A] trn](\n"
+    "    make: {(): T^} val)\n"
+    "  =>\n"
+    "    let r_prim_kept = recover (make()).f end\n"
+    "    let r_prim_pair: (T^->this->A, Cell iso) =\n"
+    "      recover ((make()).f, Cell) end\n"
     "class Holder\n"
     "  fun box corr_this_in_ctx(\n"
     "    make: {(): Pair[this->Cell ref, this->Cell ref] iso^} val): Cell val\n"
@@ -6831,6 +6839,11 @@ TEST_F(RecoverTest, Recover_CorrelatedViewpoints)
     "      val)\n"
     "  =>\n"
     "    let r_nested_this = recover (make()).p._1.f end\n"
+    "  fun box corr_nested_this_ctx_kept(\n"
+    "    make: {(): Pair[Boxed[this->Cell iso] ref, this->Cell ref] trn^}\n"
+    "      val)\n"
+    "  =>\n"
+    "    let r_nested_kept = recover (make()).p._1.f end\n"
     "  fun box enclosing_this_correlates_inside_object(\n"
     "    make: {(): Pair[this->Cell ref, this->Cell ref] iso^} val)\n"
     "  =>\n"
@@ -6840,8 +6853,14 @@ TEST_F(RecoverTest, Recover_CorrelatedViewpoints)
     "    end\n";
 
   TEST_COMPILE(ok);
-  ASSERT_EQ(TK_ARROW, ast_id(type_of("r_prim")));
-  ASSERT_EQ(TK_ARROW, ast_id(type_of("r_nested_this")));
+  ASSERT_EQ(TK_NOMINAL, ast_id(type_of("r_prim")));
+  ASSERT_EQ(TK_VAL, type_cap(type_of("r_prim")));
+  ASSERT_EQ(TK_ARROW, ast_id(type_of("r_prim_kept")));
+  ASSERT_TRUE(type_contains_thistype(type_of("r_prim_kept")));
+  ASSERT_EQ(TK_NOMINAL, ast_id(type_of("r_nested_this")));
+  ASSERT_EQ(TK_VAL, type_cap(type_of("r_nested_this")));
+  ASSERT_EQ(TK_ARROW, ast_id(type_of("r_nested_kept")));
+  ASSERT_TRUE(type_contains_thistype(type_of("r_nested_kept")));
 
   const char* bad_cases[] = {
     "class Boxed[X]\n"

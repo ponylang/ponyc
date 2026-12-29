@@ -855,3 +855,72 @@ primitive AL19Run
       r.run_partial().string() + " " + v.run_partial().string() + " " +
         b.run_partial().string() + " " + r.h("abc").string() + " " +
         r.run_lambda().string())
+
+interface AL20Mix[A]
+  fun box apply(x: this->A): this->A
+
+class AL20Holder
+  fun box mk_t_share[T: Any #share](): {(this->T): this->T} val =>
+    {(x) => x} val
+
+  fun box mk_iso_alias(): {(this->String iso!): this->String iso!} val =>
+    {(x) => x} val
+
+  fun box mk_val_nested():
+    {(val->this->String ref): val->this->String ref} val
+  =>
+    {(x) => x} val
+
+  fun box mk_this_val_param[T: Any #read]():
+    {(this->val->T): this->val->T} val
+  =>
+    {(x) => x} val
+
+  fun box mk_iftype_val[T: Any #read](): Any val =>
+    iftype T <: Any val then
+      let f: {(this->T): this->T} val = {(x) => x} val
+      f
+    else
+      None
+    end
+
+  fun box mk_varying(): {(this->String ref): this->String ref} val =>
+    {(x) => x} val
+
+  fun box mk_val_iso():
+    {(val->this->String iso): val->this->String iso} val
+  =>
+    {(x) => x} val
+
+primitive AL20Run
+  fun _run_mix[T: Any #share](x: T): T =>
+    let f: AL20Mix[T] val = {tag(a) => a} val
+    f(x)
+
+  fun apply(out: _SyncOut) =>
+    let r: AL20Holder ref = AL20Holder
+    let v: AL20Holder val = recover AL20Holder end
+    let b: AL20Holder box = r
+
+    out.push("invariant-this-viewpoint", "t_share=" +
+      (r.mk_t_share[String val]() is v.mk_t_share[String val]()).string())
+    out.push("invariant-this-viewpoint", "iso_alias=" +
+      (r.mk_iso_alias() is v.mk_iso_alias()).string())
+    out.push("invariant-this-viewpoint", "val_nested=" +
+      (r.mk_val_nested() is v.mk_val_nested()).string())
+    out.push("invariant-this-viewpoint", "this_val_param=" +
+      (r.mk_this_val_param[String ref]() is v.mk_this_val_param[String ref]())
+        .string())
+    out.push("invariant-this-viewpoint", "iftype_val=" +
+      (r.mk_iftype_val[String val]() is v.mk_iftype_val[String val]()).string())
+    out.push("invariant-this-viewpoint", "varying=" +
+      (r.mk_varying() is v.mk_varying()).string())
+    out.push("invariant-this-viewpoint", "val_iso=" +
+      (r.mk_val_iso() is b.mk_val_iso()).string())
+
+    let f_val: AL20Mix[String val] val = {tag(x) => x} val
+    let f_iso_alias: AL20Mix[String iso!] val = {tag(x) => x} val
+    let s_tag: String tag = "ok"
+    out.push("invariant-this-viewpoint", "smi=" +
+      _run_mix[String val]("hi") + "," + f_val("lo") + "," +
+      (f_iso_alias(s_tag) is s_tag).string())

@@ -187,10 +187,12 @@ static void scratch_append_u8(uint8_t v)
 //   - TK_ISO / TK_TRN (bare cap nodes under TK_ARROW): append
 //     ast_bare_cap_eph(node) so `iso` and `iso^` (and `trn` and `trn^`) stay
 //     distinct.
-//   - All other nodes (other cap leaves, TK_THISTYPE, TK_DONTCARETYPE,
-//     TK_FUNTYPE, TK_INFERTYPE, TK_ERRORTYPE, TK_NONE, etc.): id only.
-//     None of these nodes have subtype-relevant children, so the token
-//     id alone identifies them.
+//   - TK_THISTYPE: append a byte for AST_FLAG_ENCLOSING_THIS so own and
+//     enclosing `this` bindings stay distinct.
+//   - All other nodes (other cap leaves, TK_DONTCARETYPE, TK_FUNTYPE,
+//     TK_INFERTYPE, TK_ERRORTYPE, TK_NONE, etc.): id only. None of
+//     these nodes have subtype-relevant children, so the token id alone
+//     identifies them.
 //   - NULL nodes: a dedicated tag value (FP_NULL) so a missing
 //     subtree never hashes the same as TK_NONE or any other token.
 //
@@ -313,12 +315,16 @@ static void fingerprint_node(ast_t* node)
       scratch_append_u32((uint32_t)ast_bare_cap_eph(node));
       return;
 
+    case TK_THISTYPE:
+      scratch_append_u8(ast_checkflag(node, AST_FLAG_ENCLOSING_THIS) ? 1 : 0);
+      return;
+
     default:
       // Leaves with no further structure relevant to the subtype
-      // answer: other cap leaves under TK_ARROW, TK_THISTYPE,
-      // TK_DONTCARETYPE, TK_FUNTYPE, TK_INFERTYPE, TK_ERRORTYPE, the
-      // implicit TK_NONE used as a sentinel for missing optional
-      // children. The id alone distinguishes them.
+      // answer: other cap leaves under TK_ARROW, TK_DONTCARETYPE,
+      // TK_FUNTYPE, TK_INFERTYPE, TK_ERRORTYPE, the implicit TK_NONE
+      // used as a sentinel for missing optional children. The id alone
+      // distinguishes them.
       return;
   }
 }
@@ -396,6 +402,45 @@ void subtype_cache_clear(void)
   // here.
   subtype_cache_map_destroy(&cache);
   subtype_cache_map_init(&cache, 16);
+}
+
+
+subtype_cache_saved_t subtype_cache_swap(void)
+{
+  subtype_cache_saved_t saved = { NULL, min_match_idx, subtree_poisoned };
+  min_match_idx = INT_MAX;
+  subtree_poisoned = false;
+
+  if(cache_initialized && (subtype_cache_map_size(&cache) > 0))
+  {
+    subtype_cache_map_t* copy = POOL_ALLOC(subtype_cache_map_t);
+    *copy = cache;
+    memset(&cache, 0, sizeof(cache));
+    cache_initialized = false;
+    saved.map = copy;
+  }
+
+  return saved;
+}
+
+
+void subtype_cache_restore(subtype_cache_saved_t saved)
+{
+  if(saved.map != NULL)
+  {
+    if(cache_initialized)
+      subtype_cache_map_destroy(&cache);
+
+    subtype_cache_map_t* copy = (subtype_cache_map_t*)saved.map;
+    cache = *copy;
+    cache_initialized = true;
+    POOL_FREE(subtype_cache_map_t, copy);
+  } else {
+    subtype_cache_clear();
+  }
+
+  min_match_idx = saved.min_match_idx;
+  subtree_poisoned = saved.subtree_poisoned;
 }
 
 

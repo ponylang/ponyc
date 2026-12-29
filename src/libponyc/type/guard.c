@@ -12640,12 +12640,14 @@ static void keep_connected_clauses(guard_parts_t* parts, ast_vec_t* params,
 // connected to those type parameters count.
 static bool clauses_never_hold(ast_t* guard, ast_t* owner, ast_t** subs,
   ast_t** sups, size_t count, ast_t* tps, bool related,
-  ast_vec_t* about, pass_opt_t* opt)
+  ast_vec_t* about, bool* out_indet, pass_opt_t* opt)
 {
   size_t alt_count = guard_alt_count(guard);
   bool never = true;
+  bool any_indet = false;
 
-  for(size_t i = 0; never && (i < alt_count); i++)
+  for(size_t i = 0; (never || ((out_indet != NULL) && any_indet)) &&
+    (i < alt_count); i++)
   {
     ast_t* alt = guard_alt(guard, i);
     guard_parts_t parts;
@@ -12662,13 +12664,40 @@ static bool clauses_never_hold(ast_t* guard, ast_t* owner, ast_t** subs,
       keep_connected_clauses(&parts, about, tps);
 
     size_t total = parts.subs.count;
-    never = (total > 0) &&
-      ((guard_conjunction_unsatisfiable(parts.subs.items, parts.sups.items,
-        total, opt) == GUARD_REL_YES) ||
-      (related && parts_rule_each_other_out(parts.subs.items, parts.sups.items,
-        total, tps, true, opt)));
+    bool alt_never = false;
+    bool alt_indet = false;
+
+    if(total > 0)
+    {
+      guard_rel_t rel = guard_conjunction_unsatisfiable(parts.subs.items,
+        parts.sups.items, total, opt);
+
+      if((rel == GUARD_REL_YES) ||
+        (related && parts_rule_each_other_out(parts.subs.items,
+          parts.sups.items, total, tps, true, opt)))
+        alt_never = true;
+      else if(rel == GUARD_REL_INDETERMINATE)
+        alt_indet = true;
+    }
+
     guard_parts_free(&parts);
+
+    if(!alt_never)
+    {
+      never = false;
+
+      if(alt_indet)
+      {
+        any_indet = true;
+      } else {
+        any_indet = false;
+        break;
+      }
+    }
   }
+
+  if(!never && any_indet && (out_indet != NULL))
+    *out_indet = true;
 
   return never;
 }
@@ -12688,10 +12717,11 @@ bool guard_with_clauses_unsatisfiable(ast_t* guard, ast_t** subs,
     tps = ast_childidx(method, 2);
 
   return clauses_never_hold(guard, NULL, subs, sups, count, tps, related, NULL,
-    opt);
+    NULL, opt);
 }
 
-bool guard_never_runs(ast_t* at, ast_t* a, ast_t* b, pass_opt_t* opt)
+bool guard_never_runs_ex(ast_t* at, ast_t* a, ast_t* b, bool* out_indet,
+  pass_opt_t* opt)
 {
   ast_t* method = ast_parent(at);
   ast_t* part = at;
@@ -12733,17 +12763,22 @@ bool guard_never_runs(ast_t* at, ast_t* a, ast_t* b, pass_opt_t* opt)
     collect_typeparams(b, &about);
 
   bool never = clauses_never_hold(guard, NULL, subs.items, sups.items,
-    subs.count, ast_childidx(method, 2), true, &about, opt);
+    subs.count, ast_childidx(method, 2), true, &about, out_indet, opt);
   ast_vec_free(&about);
   ast_vec_free(&subs);
   ast_vec_free(&sups);
   return never;
 }
 
+bool guard_never_runs(ast_t* at, ast_t* a, ast_t* b, pass_opt_t* opt)
+{
+  return guard_never_runs_ex(at, a, b, NULL, opt);
+}
+
 bool guard_never_holds(ast_t* method, pass_opt_t* opt)
 {
   return clauses_never_hold(ast_childidx(method, 5), method, NULL, NULL, 0,
-    ast_childidx(method, 2), true, NULL, opt);
+    ast_childidx(method, 2), true, NULL, NULL, opt);
 }
 
 static bool guard_has_same_tree(astlist_t* list, ast_t* type)
@@ -18622,13 +18657,19 @@ static bool constraint_unsatisfiable_ex(ast_t* constraint, bool declared_only,
   return unsat;
 }
 
-bool guard_constraint_unsatisfiable(ast_t* constraint, pass_opt_t* opt)
+bool guard_constraint_unsatisfiable_ex(ast_t* constraint, bool* out_indet,
+  pass_opt_t* opt)
 {
   unfold_scope_begin();
   bool unsat = constraint_unsatisfiable_ex(constraint, false, NULL, NULL, NULL,
-    NULL, NULL, opt);
+    NULL, out_indet, opt);
   unfold_scope_end();
   return unsat;
+}
+
+bool guard_constraint_unsatisfiable(ast_t* constraint, pass_opt_t* opt)
+{
+  return guard_constraint_unsatisfiable_ex(constraint, NULL, opt);
 }
 
 static void collect_forward_tps_in_type(ast_t* type, ast_vec_t* worklist,

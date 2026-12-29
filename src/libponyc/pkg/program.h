@@ -348,6 +348,10 @@ typedef enum alias_question_t
   // outside nominal type arguments and lifted lambda interfaces, contains a
   // TK_ARROW.
   ALIAS_HAS_CAP_REACHABLE_ARROW,
+  // Whether the alias definition's body, or any type alias or
+  // alias-parameterized lambda interface reachable from it, contains a
+  // value-type TK_ISECTTYPE (excluding constraint `&`).
+  ALIAS_HAS_ISECT,
   ALIAS_QUESTION_COUNT
 } alias_question_t;
 

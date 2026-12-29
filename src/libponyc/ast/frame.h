@@ -19,6 +19,7 @@ typedef struct typecheck_frame_t
   ast_t* method_body;
   ast_t* method_params;
   ast_t* method_type;
+  ast_t* method_guard;
   ast_t* ffi_type;
   ast_t* local_type;
   ast_t* as_type;
@@ -59,13 +60,14 @@ typedef struct typecheck_t
   // nested check then turned that result into AST_ERROR or false. The expr
   // pass stops on every later node of the same program.
   bool expr_fatal;
-  // True while subtyping compares the members of two types, and while the
-  // compiler checks the type arguments inside an intersection type. `this` can
-  // be a ref in a primitive then.
+  // When true, an unmarked TK_THISTYPE uses {ref, val, box} even inside a
+  // primitive, while AST_FLAG_ENCLOSING_THIS and AST_FLAG_THIS_NEVER_REF keep
+  // the enclosing method's range.
   bool comparing_methods;
-  // True while checking type arguments inside an intersection type. Enclosing
-  // `AST_FLAG_THIS_NEVER_REF` type parameters can be ref then.
-  bool isect_allow_this_ref;
+  // True inside value-type intersection normalization or checking: every
+  // `this` binding (own, AST_FLAG_ENCLOSING_THIS, and AST_FLAG_THIS_NEVER_REF)
+  // uses {ref, val, box} regardless of the enclosing entity.
+  bool in_isect_norm;
 
   /// True once the compiler couldn't decide which capabilities a type
   /// parameter's constraint allows (see CAPSET_CAP_UNDECIDED).

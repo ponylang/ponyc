@@ -7092,10 +7092,7 @@ static void write_parts_outside(ast_t** astp, write_ctx_t* ctx, bool top)
 
       if(written != NULL)
       {
-        // A `this` in the narrowing is the receiver of the method around the
-        // iftype, also when the text goes into a literal.
         ast_setflag_tree(written, AST_FLAG_SYNTHESIZED);
-        mark_enclosing_this(written);
       }
       else
       {
@@ -9343,6 +9340,20 @@ ast_t* typeparam_write_for_literal(pass_opt_t* opt, ast_t* type,
   ast_t* scope, const char** too_large)
 {
   ast_t* current = typeparam_current(opt, type, scope);
+
+  if(viewpoint_may_simplify_in_scope(opt) || (current != type))
+  {
+    ast_t* simplified = viewpoint_simplify_in_type(current, opt);
+
+    if(simplified != current)
+    {
+      if(current != type)
+        ast_free_unattached(current);
+
+      current = simplified;
+    }
+  }
+
   ast_t* r = write_for_literal(opt, current, scope, true, too_large);
 
   if(current != type)

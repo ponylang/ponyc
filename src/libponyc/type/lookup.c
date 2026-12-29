@@ -976,11 +976,14 @@ static bool unlimit_run(guard_run_t* run, subtype_work_limit_t outer,
 static ast_t* reify_guard_type(deferred_reification_t* fun, ast_t* type,
   ast_t* spec, pass_opt_t* opt)
 {
+  bool in_constraint = type_in_constraint_position(type);
   ast_t* copy = ast_dup(type);
 
   // The guard's own narrowings would make it hold.
   guard_strip_method_narrowings(copy, spec);
-  ast_t* r_type = deferred_reify_keep_isects(fun, copy, opt);
+  ast_t* r_type = in_constraint ?
+    deferred_reify_constraint(fun, copy, opt) :
+    deferred_reify_keep_isects(fun, copy, opt);
   ast_free_unattached(copy);
   return r_type;
 }

@@ -1444,10 +1444,12 @@ static void settle_caps(ast_t* type)
 }
 
 // `seen` has the type parameters whose constraints were looked at already.
-static bool depends_on_this_seen(ast_t* type, astlist_t** seen)
+static bool depends_on_this_binding_seen(ast_t* type, bool match_binding,
+  bool is_enclosing, astlist_t** seen)
 {
   if(ast_id(type) == TK_THISTYPE)
-    return true;
+    return !match_binding ||
+      ((ast_checkflag(type, AST_FLAG_ENCLOSING_THIS) != 0) == is_enclosing);
 
   if(ast_id(type) == TK_TYPEPARAMREF)
   {
@@ -1458,16 +1460,25 @@ static bool depends_on_this_seen(ast_t* type, astlist_t** seen)
       return false;
 
     *seen = astlist_push(*seen, def);
-    return depends_on_this_seen(ast_childidx(def, 1), seen);
+    return depends_on_this_binding_seen(ast_childidx(def, 1), match_binding,
+      is_enclosing, seen);
   }
 
   for(ast_t* child = ast_child(type); child != NULL; child = ast_sibling(child))
   {
-    if(depends_on_this_seen(child, seen))
+    if(depends_on_this_binding_seen(child, match_binding, is_enclosing, seen))
       return true;
   }
 
   return false;
+}
+
+static bool depends_on_this_binding(ast_t* type, bool is_enclosing)
+{
+  astlist_t* seen = NULL;
+  bool depends = depends_on_this_binding_seen(type, true, is_enclosing, &seen);
+  astlist_free(seen);
+  return depends;
 }
 
 // Whether `type` depends on the `this` of the method that it's written in: it
@@ -1475,22 +1486,22 @@ static bool depends_on_this_seen(ast_t* type, astlist_t** seen)
 static bool depends_on_this(ast_t* type)
 {
   astlist_t* seen = NULL;
-  bool depends = depends_on_this_seen(type, &seen);
+  bool depends = depends_on_this_binding_seen(type, false, false, &seen);
   astlist_free(seen);
   return depends;
 }
 
-// Makes each type parameter in `type` whose constraint depends on `this` refer
-// to a copy with the capability `with` in its place, which is added to `store`.
+// Makes each type parameter in `type` whose constraint depends on the selected
+// `this` binding refer to a copy with `with` in its place, added to `store`.
 // The copy is a narrowing of the original, so it's still the same parameter.
 static void replace_this_in_constraints(ast_t* type, ast_t* store, ast_t* with,
-  pass_opt_t* opt)
+  bool is_enclosing, pass_opt_t* opt)
 {
   if(ast_id(type) == TK_TYPEPARAMREF)
   {
     ast_t* def = (ast_t*)ast_data(type);
 
-    if(!depends_on_this(type))
+    if(!depends_on_this_binding(type, is_enclosing))
       return;
 
     ast_t* copy = ast_child(store);
@@ -1500,8 +1511,8 @@ static void replace_this_in_constraints(ast_t* type, ast_t* store, ast_t* with,
 
     if(copy == NULL)
     {
-      ast_t* constraint = viewpoint_replacethis(ast_childidx(def, 1), with,
-        true, opt);
+      ast_t* constraint = viewpoint_replacethis_binding(ast_childidx(def, 1),
+        with, is_enclosing, true, opt);
       settle_caps(constraint);
 
       BUILD(param, def,
@@ -1511,7 +1522,8 @@ static void replace_this_in_constraints(ast_t* type, ast_t* store, ast_t* with,
           NONE));
       ast_setdata(param, def);
       copy = ast_append(store, param);
-      replace_this_in_constraints(ast_childidx(copy, 1), store, with, opt);
+      replace_this_in_constraints(ast_childidx(copy, 1), store, with,
+        is_enclosing, opt);
     }
 
     ast_setdata(type, copy);
@@ -1520,17 +1532,15 @@ static void replace_this_in_constraints(ast_t* type, ast_t* store, ast_t* with,
   }
 
   for(ast_t* child = ast_child(type); child != NULL; child = ast_sibling(child))
-    replace_this_in_constraints(child, store, with, opt);
+    replace_this_in_constraints(child, store, with, is_enclosing, opt);
 }
 
 // A `this` in a type argument, an intersection member or the constraint of a
 // type parameter binds to the receiver of the method where it's written, not to
-// the receiver of the compared methods, so the two vary independently. Check
-// `sub <: super` with `this` replaced by the same capability on both sides for
-// each capability `this` can have in the current context (`{val, box}` in a
-// primitive's `fun box` body, or `{ref, val, box}` otherwise).
-// `CACHE_MODE_THIS_CAN_BE_REF` is part of the assumption stack tag, so checks
-// with different ranges do not share assumptions.
+// the receiver of the compared methods, so the two vary independently. Split
+// one `this` binding at a time over its active capability range; assumption
+// tags include the `this`-range bits so `{val, box}` and `{ref, val, box}`
+// checks stay separate.
 //
 // `missing_method` is NULL if `sub` is a nominal type, and otherwise it's for
 // is_isect_sub_interface.
@@ -1538,8 +1548,16 @@ static bool is_sub_for_each_this_cap(ast_t* sub, ast_t* super,
   check_cap_t check_cap, bool* missing_method, errorframe_t* errorf,
   pass_opt_t* opt)
 {
-  static const token_id caps[] = {TK_REF, TK_VAL, TK_BOX};
-  bool skip_ref = !viewpoint_this_can_be_ref(opt);
+  bool is_enclosing = depends_on_this_binding(sub, true) ||
+    depends_on_this_binding(super, true);
+  token_id caps[3];
+  size_t cap_count = 0;
+
+  if(viewpoint_this_binding_can_be_ref(is_enclosing, opt))
+    caps[cap_count++] = TK_REF;
+
+  caps[cap_count++] = TK_VAL;
+  caps[cap_count++] = TK_BOX;
 
   parts_check_t check = parts_check_start();
 
@@ -1551,18 +1569,18 @@ static bool is_sub_for_each_this_cap(ast_t* sub, ast_t* super,
     (ast_id((ast_t*)ast_data(super)) == TK_INTERFACE) &&
     (ast_id((ast_t*)ast_data(sub)) != TK_STRUCT);
 
-  for(size_t i = 0; i < (sizeof(caps) / sizeof(caps[0])); i++)
+  for(size_t i = 0; i < cap_count; i++)
   {
-    if(skip_ref && (caps[i] == TK_REF))
-      continue;
     subtype_temp_typeparam_enter();
     ast_t* with = ast_from(sub, caps[i]);
-    ast_t* r_sub = viewpoint_replacethis(sub, with, true, opt);
-    ast_t* r_super = viewpoint_replacethis(super, with, true, opt);
+    ast_t* r_sub = viewpoint_replacethis_binding(sub, with, is_enclosing,
+      true, opt);
+    ast_t* r_super = viewpoint_replacethis_binding(super, with, is_enclosing,
+      true, opt);
 
     ast_t* store = ast_from(sub, TK_TYPEPARAMS);
-    replace_this_in_constraints(r_sub, store, with, opt);
-    replace_this_in_constraints(r_super, store, with, opt);
+    replace_this_in_constraints(r_sub, store, with, is_enclosing, opt);
+    replace_this_in_constraints(r_super, store, with, is_enclosing, opt);
     ast_free_unattached(with);
     settle_caps(r_sub);
     settle_caps(r_super);
@@ -9349,8 +9367,6 @@ subtype_isolated_state_t subtype_isolate_begin(pass_opt_t* opt)
   saved.temp_typeparam_depth = temp_typeparam_depth;
   saved.check_temp_depth = check_temp_depth;
   saved.run_parts = run_parts;
-  saved.min_match_idx = subtype_cache_min_match_idx_get();
-  saved.subtree_poisoned = subtype_cache_subtree_poisoned_get();
   saved.dontcare_exact = dontcare_exact;
   saved.ignore_eph = set_ignore_eph(false);
   saved.unshown_is_no = subtype_set_unshown_is_no(false);
@@ -9367,12 +9383,13 @@ subtype_isolated_state_t subtype_isolate_begin(pass_opt_t* opt)
   saved.second_comparisons = second_comparisons;
   saved.stopped_a_part = stopped_a_part;
   saved.comparing_methods = opt->check.comparing_methods;
-  saved.isect_allow_this_ref = opt->check.isect_allow_this_ref;
+  saved.in_isect_norm = opt->check.in_isect_norm;
   guard_typeargs_limit_t no_checks = {0, 0};
   saved.typeargs_limit = guard_typeargs_limit_swap(no_checks);
+  saved.counting_work = counting_work;
   saved.work_end = work_end;
 
-  subtype_cache_clear();
+  saved.cache = subtype_cache_swap();
   non_monotone_floor = 0;
   expansive_guard_stops = 0;
   non_monotone_guard_stops = 0;
@@ -9380,22 +9397,21 @@ subtype_isolated_state_t subtype_isolate_begin(pass_opt_t* opt)
   method_comparisons = 0;
   recheck_depth = 0;
   temp_typeparam_depth = 0;
-  subtype_cache_min_match_idx_set(INT_MAX);
-  subtype_cache_subtree_poisoned_set(false);
   dontcare_exact = false;
   in_provides_retry = false;
   top_level_active = false;
   current_run = CHECK_RUN_FIRST;
   short_checks = false;
   opt->check.comparing_methods = false;
-  opt->check.isect_allow_this_ref = false;
+  opt->check.in_isect_norm = false;
+  counting_work = false;
   work_end = SIZE_MAX;
   return saved;
 }
 
 void subtype_isolate_end(subtype_isolated_state_t saved, pass_opt_t* opt)
 {
-  subtype_cache_clear();
+  subtype_cache_restore(saved.cache);
   type_assume_restore_state(TYPE_ASSUME_SUBTYPE, saved.assume);
 
   non_monotone_floor = saved.non_monotone_floor;
@@ -9406,8 +9422,6 @@ void subtype_isolate_end(subtype_isolated_state_t saved, pass_opt_t* opt)
   temp_typeparam_depth = saved.temp_typeparam_depth;
   check_temp_depth = saved.check_temp_depth;
   run_parts = saved.run_parts;
-  subtype_cache_min_match_idx_set(saved.min_match_idx);
-  subtype_cache_subtree_poisoned_set(saved.subtree_poisoned);
   dontcare_exact = saved.dontcare_exact;
   set_ignore_eph(saved.ignore_eph);
   subtype_set_unshown_is_no(saved.unshown_is_no);
@@ -9424,8 +9438,9 @@ void subtype_isolate_end(subtype_isolated_state_t saved, pass_opt_t* opt)
   second_comparisons = saved.second_comparisons;
   stopped_a_part = saved.stopped_a_part;
   opt->check.comparing_methods = saved.comparing_methods;
-  opt->check.isect_allow_this_ref = saved.isect_allow_this_ref;
+  opt->check.in_isect_norm = saved.in_isect_norm;
   guard_typeargs_limit_swap(saved.typeargs_limit);
+  counting_work = saved.counting_work;
   work_end = saved.work_end;
 }
 
@@ -9533,13 +9548,10 @@ static bool pre_boundary_local_refutes(ast_t* sub, ast_t* super,
   return false;
 }
 
-// The bits of is_part_sub_part's cache mode: the check kind, whether
-// isect_allow_this_ref is set, whether ephemerality is ignored, whether
-// unshown_is_no is set, whether `this` can be ref, and whether
-// is_subtype_exact_dontcare is running. The cache mode is also the tag of each
-// subtype assumption, apart from the structure assumptions below.
-#define CACHE_MODE_CHECK_CAP 0x07
-#define CACHE_MODE_ISECT_ALLOW_THIS_REF 0x08
+// The bits of is_part_sub_part's cache mode. The cache mode is also the tag of
+// each subtype assumption, apart from the structure assumptions below.
+#define CACHE_MODE_CHECK_CAP 0x03
+#define CACHE_MODE_IN_ISECT_NORM 0x04
 #define CACHE_MODE_IGNORE_EPH 0x10
 #define CACHE_MODE_UNSHOWN_IS_NO 0x20
 #define CACHE_MODE_THIS_CAN_BE_REF 0x40
@@ -9577,12 +9589,12 @@ static uint8_t get_cache_mode(check_cap_t check_cap, pass_opt_t* opt)
   // The cast on the whole expression keeps gcc 10's -Wconversion from reporting
   // the int that | produces.
   return (uint8_t)((uint8_t)check_cap |
-    (((opt != NULL) && opt->check.isect_allow_this_ref) ?
-      CACHE_MODE_ISECT_ALLOW_THIS_REF : 0) |
     (ignore_eph ? CACHE_MODE_IGNORE_EPH : 0) |
     (dontcare_exact ? CACHE_MODE_DONTCARE_EXACT : 0) |
     (unshown_is_no ? CACHE_MODE_UNSHOWN_IS_NO : 0) |
-    (viewpoint_this_can_be_ref(opt) ? CACHE_MODE_THIS_CAN_BE_REF : 0));
+    (viewpoint_this_can_be_ref(opt) ? CACHE_MODE_THIS_CAN_BE_REF : 0) |
+    (((opt != NULL) && opt->check.in_isect_norm) ?
+      CACHE_MODE_IN_ISECT_NORM : 0));
 }
 
 // Whether the subtype check of two nominal types is a capability comparison
@@ -10980,7 +10992,7 @@ static bool is_part_sub_part(ast_t* sub, ast_t* super, check_cap_t check_cap,
     structural = is_capless_assumption(sub, super);
     tag = structural ?
       (ASSUME_TAG_CAPLESS | (cache_mode &
-        (CACHE_MODE_ISECT_ALLOW_THIS_REF | CACHE_MODE_THIS_CAN_BE_REF |
+        (CACHE_MODE_THIS_CAN_BE_REF | CACHE_MODE_IN_ISECT_NORM |
           CACHE_MODE_DONTCARE_EXACT | CACHE_MODE_IGNORE_EPH |
           CACHE_MODE_UNSHOWN_IS_NO))) :
       cache_mode;

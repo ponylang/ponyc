@@ -594,6 +594,13 @@ bool guard_with_clauses_unsatisfiable(ast_t* guard, ast_t** subs,
 bool guard_never_runs(ast_t* at, ast_t* a, ast_t* b, pass_opt_t* opt);
 
 /**
+ * Like guard_never_runs, and sets *out_indet to true if an indeterminate guard
+ * check prevented proving unsatisfiability.
+ */
+bool guard_never_runs_ex(ast_t* at, ast_t* a, ast_t* b, bool* out_indet,
+  pass_opt_t* opt);
+
+/**
  * Whether no type satisfies the guard of `method`, a specialization of a type's
  * method. Always uses the constraints and what a clause says about another
  * type parameter, so it can be true for a guard that guard_eval finds
@@ -696,6 +703,13 @@ void guard_conj_free(guard_conj_t* conj);
  * Return true if no concrete type can satisfy `constraint`.
  */
 bool guard_constraint_unsatisfiable(ast_t* constraint, pass_opt_t* opt);
+
+/**
+ * Like guard_constraint_unsatisfiable, and sets *out_indet to true if an
+ * indeterminate check prevented deciding satisfiability.
+ */
+bool guard_constraint_unsatisfiable_ex(ast_t* constraint, bool* out_indet,
+  pass_opt_t* opt);
 
 /**
  * Return true if the constraints keep bare types out of the type argument for
