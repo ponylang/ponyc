@@ -5489,10 +5489,10 @@ TEST_F(AliasTest, MatchOnTypeParameterWithFewRepeatsTakesLittleWork)
 {
   // These aliases don't repeat enough for a flat type. To split A4 into its
   // alternatives, the compiler would have to combine two sides that have 256
-  // each. That is over the limit of 256, so it has to stop before it does.
+  // each. That is over the limit of 256, so it has to stop.
   const char* src =
-    "class val C1 is T3\n"
-    "class val C2 is T3\n"
+    "trait val C1 is T3\n"
+    "trait val C2 is T3\n"
     "trait val T3\n"
     "type A0 is ((C1 | C2) & T3)\n"
     "type A1 is (A0 & A0)\n"

@@ -556,7 +556,8 @@ typedef enum
   // Replaces it by the alternatives of its upper bound. For a viewpoint, each
   // alternative is seen through that viewpoint. A tuple stays whole.
   // `max_alternatives` limits only the combinations that an intersection gives,
-  // and BOUND_MAX_MEMBERS limits the members of a union.
+  // and BOUND_MAX_MEMBERS limits the members of a union. A combination with two
+  // different concrete types is left out, because no value has it.
   PARAMS_BOUND,
   // Replaces it as PARAMS_BOUND does, but the two values of Bool are separate
   // alternatives, and each alternative is an intersection.
@@ -573,10 +574,32 @@ typedef enum
 // double the number at each step.
 #define BOUND_MAX_MEMBERS 1024
 
+// Whether `a` and `b` are different concrete types, or intersections with a
+// different concrete type in each. No value has both types then.
+static bool have_distinct_concrete(ast_t* a, ast_t* b)
+{
+  if(ast_id(a) == TK_ISECTTYPE)
+  {
+    for(ast_t* child = ast_child(a); child != NULL; child = ast_sibling(child))
+    {
+      if(have_distinct_concrete(child, b))
+        return true;
+    }
+
+    return false;
+  }
+
+  if(ast_id(b) == TK_ISECTTYPE)
+    return have_distinct_concrete(b, a);
+
+  return is_distinct_concrete_nominal(a, b);
+}
+
 // expand_type_alternatives, but `params` says what a type parameter gives. An
-// intersection in the bound of a type parameter gives combinations too.
+// intersection in the bound of a type parameter gives combinations too. Sets
+// `*left_out` if it leaves out a combination. `left_out` can be NULL.
 static ast_t* expand_alternatives(ast_t* type, size_t max_alternatives,
-  params_t params, pass_opt_t* opt)
+  params_t params, bool* left_out, pass_opt_t* opt)
 {
   switch(ast_id(type))
   {
@@ -589,7 +612,7 @@ static ast_t* expand_alternatives(ast_t* type, size_t max_alternatives,
         child = ast_sibling(child))
       {
         ast_t* child_alts = expand_alternatives(child, max_alternatives,
-          params, opt);
+          params, left_out, opt);
 
         if(child_alts == NULL)
         {
@@ -628,13 +651,14 @@ static ast_t* expand_alternatives(ast_t* type, size_t max_alternatives,
       // Start with a single empty tuple or intersection.
       ast_t* result = ast_from(type, TK_UNIONTYPE);
       ast_append(result, ast_from(type, ast_id(type)));
+      bool skipped = false;
 
       for(ast_t* child = ast_child(type);
         child != NULL;
         child = ast_sibling(child))
       {
         ast_t* child_alts = expand_alternatives(child, max_alternatives,
-          params, opt);
+          params, left_out, opt);
 
         if(child_alts == NULL)
         {
@@ -642,26 +666,31 @@ static ast_t* expand_alternatives(ast_t* type, size_t max_alternatives,
           return NULL;
         }
 
-        // Check this before combining them: two sides within the limit can give
-        // up to the square of the limit.
-        if((ast_childcount(result) * ast_childcount(child_alts)) >
-          max_alternatives)
-        {
-          ast_free_unattached(result);
-          ast_free_unattached(child_alts);
-          return NULL;
-        }
-
+        // The first member has nothing to combine with yet. A later one can
+        // still rule out most of its alternatives.
+        size_t limit = (child == ast_child(type)) ?
+          ast_childcount(child_alts) : max_alternatives;
         ast_t* new_result = ast_from(type, TK_UNIONTYPE);
+        size_t count = 0;
 
         for(ast_t* partial = ast_child(result);
-          partial != NULL;
+          (partial != NULL) && (count <= limit);
           partial = ast_sibling(partial))
         {
           for(ast_t* alt = ast_child(child_alts);
             alt != NULL;
             alt = ast_sibling(alt))
           {
+            if((ast_id(type) == TK_ISECTTYPE) &&
+              have_distinct_concrete(partial, alt))
+            {
+              skipped = true;
+              continue;
+            }
+
+            if(++count > limit)
+              break;
+
             ast_t* combined = ast_dup(partial);
 
             // Keep intersections flat.
@@ -682,7 +711,24 @@ static ast_t* expand_alternatives(ast_t* type, size_t max_alternatives,
         ast_free_unattached(result);
         ast_free_unattached(child_alts);
         result = new_result;
+
+        if(count > limit)
+        {
+          ast_free_unattached(result);
+          return NULL;
+        }
+
+        // No value has a type like (C & D). Keep it whole: if there were no
+        // alternatives, any cases would cover it.
+        if(count == 0)
+        {
+          ast_free_unattached(result);
+          return single_alternative(type);
+        }
       }
+
+      if(skipped && (left_out != NULL))
+        *left_out = true;
 
       return result;
     }
@@ -701,7 +747,7 @@ static ast_t* expand_alternatives(ast_t* type, size_t max_alternatives,
         return single_alternative(type);
 
       ast_t* alts = expand_alternatives(bound, max_alternatives,
-        params, opt);
+        params, left_out, opt);
       ast_free_unattached(bound);
 
       if(alts == NULL)
@@ -726,7 +772,7 @@ static ast_t* expand_alternatives(ast_t* type, size_t max_alternatives,
         return single_alternative(type);
 
       ast_t* result = expand_alternatives(unfolded, max_alternatives,
-        params, opt);
+        params, left_out, opt);
       ast_free_unattached(unfolded);
       return result;
     }
@@ -739,19 +785,23 @@ static ast_t* expand_alternatives(ast_t* type, size_t max_alternatives,
 ast_t* expand_type_alternatives(ast_t* type, size_t max_alternatives,
   pass_opt_t* opt)
 {
-  return expand_alternatives(type, max_alternatives, PARAMS_WHOLE, opt);
+  return expand_alternatives(type, max_alternatives, PARAMS_WHOLE, NULL,
+    opt);
 }
 
 bool split_type_members(ast_t* type, ast_t** members, pass_opt_t* opt)
 {
   *members = NULL;
+  bool left_out = false;
   ast_t* alts = expand_alternatives(type, BOUND_MAX_COMBINATIONS,
-    PARAMS_BOUND, opt);
+    PARAMS_BOUND, &left_out, opt);
 
   if(alts == NULL)
     return false;
 
-  if(ast_childcount(alts) > 1)
+  // With (C | D) & (C | E), only C is left. A check of C can pass where one of
+  // the whole type fails.
+  if((ast_childcount(alts) > 1) || left_out)
     *members = alts;
   else
     ast_free_unattached(alts);
@@ -802,7 +852,7 @@ static bool cases_cover_bound(ast_t* type, ast_t* bound, ast_t* cases_type,
   }
 
   ast_t* alts = expand_alternatives(bound, 256,
-    params_for_cases(cases_type), opt);
+    params_for_cases(cases_type), NULL, opt);
 
   if(alts == NULL)
     return false;
@@ -825,7 +875,8 @@ static bool cases_cover_bound(ast_t* type, ast_t* bound, ast_t* cases_type,
 static bool cases_cover_alternatives(ast_t* type, ast_t* cases_type,
   params_t params, pass_opt_t* opt)
 {
-  ast_t* alternatives = expand_alternatives(type, 256, params, opt);
+  ast_t* alternatives = expand_alternatives(type, 256, params, NULL,
+    opt);
 
   if(alternatives == NULL)
     return false;
