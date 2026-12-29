@@ -316,25 +316,27 @@ TEST_F(BreakResultTest, BareLambdaUnionBreakInWhileCondition)
   // The break's value is the loop's, so its branches can have different types
   // that both fit the type of f.
   const char* src =
-    "trait val T1\n"
-    "type BX is (T1 val | T1 box)\n"
-    "actor Main\n"
-    "  new create(env: Env) =>\n"
+    "primitive P\n"
+    "  fun run[T: Any val]() =>\n"
     "    var c: Bool = true\n"
-    "    let f: @{(T1 box): U32} =\n"
+    "    let f: @{(T): U32} =\n"
     "      while\n"
     "        if c then\n"
-    "          break if c then @{(x: T1 box): U32 => 0}\n"
-    "          else @{(x: BX): U32 => 0} end\n"
+    "          break iftype T <: U32 then @{(x: U32): U32 => x}\n"
+    "          else @{(x: T): U32 => 0} end\n"
     "        else\n"
     "          false\n"
     "        end\n"
     "      do\n"
-    "        @{(x: T1 box): U32 => 0}\n"
+    "        @{(x: T): U32 => 0}\n"
     "      else\n"
-    "        @{(x: T1 box): U32 => 0}\n"
+    "        @{(x: T): U32 => 0}\n"
     "      end\n"
-    "    None\n";
+    "    None\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    P.run[U32]()\n"
+    "    P.run[U8]()\n";
 
   TEST_COMPILE(src);
 }
@@ -343,23 +345,25 @@ TEST_F(BreakResultTest, BareLambdaUnionBreakInRepeatCondition)
 {
   // As in the condition of a while loop.
   const char* src =
-    "trait val T1\n"
-    "type BX is (T1 val | T1 box)\n"
-    "actor Main\n"
-    "  new create(env: Env) =>\n"
+    "primitive P\n"
+    "  fun run[T: Any val]() =>\n"
     "    var c: Bool = true\n"
-    "    let f: @{(T1 box): U32} =\n"
+    "    let f: @{(T): U32} =\n"
     "      repeat\n"
-    "        @{(x: T1 box): U32 => 0}\n"
+    "        @{(x: T): U32 => 0}\n"
     "      until\n"
     "        if c then\n"
-    "          break if c then @{(x: T1 box): U32 => 0}\n"
-    "          else @{(x: BX): U32 => 0} end\n"
+    "          break iftype T <: U32 then @{(x: U32): U32 => x}\n"
+    "          else @{(x: T): U32 => 0} end\n"
     "        else\n"
     "          true\n"
     "        end\n"
     "      end\n"
-    "    None\n";
+    "    None\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    P.run[U32]()\n"
+    "    P.run[U8]()\n";
 
   TEST_COMPILE(src);
 }
@@ -368,24 +372,26 @@ TEST_F(BreakResultTest, BareLambdaUnionBreakInElseOfInnerLoop)
 {
   // A break in a loop's else clause gives the value of the loop around it.
   const char* src =
-    "trait val T1\n"
-    "type BX is (T1 val | T1 box)\n"
-    "actor Main\n"
-    "  new create(env: Env) =>\n"
+    "primitive P\n"
+    "  fun run[T: Any val]() =>\n"
     "    var c: Bool = true\n"
-    "    let f: @{(T1 box): U32} =\n"
+    "    let f: @{(T): U32} =\n"
     "      while c do\n"
     "        while c do\n"
     "          c = false\n"
     "        else\n"
-    "          break if c then @{(x: T1 box): U32 => 0}\n"
-    "          else @{(x: BX): U32 => 0} end\n"
+    "          break iftype T <: U32 then @{(x: U32): U32 => x}\n"
+    "          else @{(x: T): U32 => 0} end\n"
     "        end\n"
-    "        @{(x: T1 box): U32 => 0}\n"
+    "        @{(x: T): U32 => 0}\n"
     "      else\n"
-    "        @{(x: T1 box): U32 => 0}\n"
+    "        @{(x: T): U32 => 0}\n"
     "      end\n"
-    "    None\n";
+    "    None\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    P.run[U32]()\n"
+    "    P.run[U8]()\n";
 
   TEST_COMPILE(src);
 }

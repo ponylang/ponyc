@@ -893,10 +893,13 @@ static void find_possible_fun_defs(pass_opt_t* opt, ast_t* ast,
 
 // Replaces `type` with its union with `other`, or with the more specific one
 // (see type_join). Returns false if they aren't equivalent, or if there is no
-// such type.
-static bool join_type(pass_opt_t* opt, ast_t* type, ast_t* other)
+// such type. In the signature of a bare lambda, they have to be statically
+// equivalent: the rule is that of bare_methods_match in type/subtype.c.
+static bool join_type(pass_opt_t* opt, bool bare, ast_t* type, ast_t* other)
 {
-  ast_t* joined = is_eqtype(type, other, NULL, opt) ?
+  bool same = bare ? is_eqtype_exact(type, other, NULL, opt) :
+    is_eqtype(type, other, NULL, opt);
+  ast_t* joined = same ?
     type_join(opt, TK_UNIONTYPE, false, type, other) : NULL;
 
   if(joined == NULL)
@@ -1051,8 +1054,9 @@ static ast_t* written_param_types(pass_opt_t* opt, ast_t* lambda)
   return NULL;
 }
 
-// Whether each parameter with a written type takes the arguments of `def`. A
-// bare lambda has to have the same types. Also true if that can't be decided.
+// Whether each parameter with a written type takes the arguments of `def`. In a
+// bare lambda, the types have to be statically equivalent. Also true if that
+// can't be decided.
 static bool takes_written_types(const lambda_shape_t* shape, ast_t* def)
 {
   if(shape->written == NULL)
@@ -1070,17 +1074,22 @@ static bool takes_written_types(const lambda_shape_t* shape, ast_t* def)
       // These are the rules for parameters in type/subtype.c: the one in
       // check_fun_params, and for bare types the one in bare_methods_match. If
       // they differ, this can rule out a type that the lambda can have.
-      ast_t* arg = consume_type(ast_childidx(p, 1), TK_NONE, false, NULL,
-        shape->opt);
-      ast_t* param = consume_type(type, TK_NONE, false, NULL, shape->opt);
+      ast_t* arg = ast_childidx(p, 1);
       bool stopped = false;
-      ok = (arg == NULL) || (param == NULL) ||
-        ((is_subtype_noting_guard(arg, param, &stopped, shape->opt) ||
-          stopped) && (!bare ||
-          is_subtype_noting_guard(param, arg, &stopped, shape->opt) ||
-          stopped));
-      ast_free_unattached(arg);
-      ast_free_unattached(param);
+
+      if(bare)
+      {
+        ok = is_eqtype_exact_noting_guard(arg, type, &stopped, shape->opt);
+      } else {
+        arg = consume_type(arg, TK_NONE, false, NULL, shape->opt);
+        ast_t* param = consume_type(type, TK_NONE, false, NULL, shape->opt);
+        ok = (arg == NULL) || (param == NULL) ||
+          is_subtype_noting_guard(arg, param, &stopped, shape->opt);
+        ast_free_unattached(arg);
+        ast_free_unattached(param);
+      }
+
+      ok = ok || stopped;
     }
 
     type = ast_sibling(type);
@@ -1193,9 +1202,10 @@ static ast_t* join_fun_defs(pass_opt_t* opt, ast_t* lambda, ast_t* def_args,
     !typeparams_agree(opt, def_args, ast_childidx(a, 2), ast_childidx(b, 2)))
     return NULL;
 
+  bool bare = (ast_id(lambda) == TK_BARELAMBDA);
   ast_t* joined = ast_dup(a);
   bool ok = (ast_id(ret_type) != TK_NONE) ||
-    join_type(opt, ast_childidx(joined, 4), ast_childidx(b, 4));
+    join_type(opt, bare, ast_childidx(joined, 4), ast_childidx(b, 4));
   ast_t* a_param = ast_child(ast_childidx(joined, 3));
   ast_t* b_param = ast_child(ast_childidx(b, 3));
 
@@ -1204,7 +1214,10 @@ static ast_t* join_fun_defs(pass_opt_t* opt, ast_t* lambda, ast_t* def_args,
   {
     // can_omit_params accepts only defs that have a parameter for this one.
     if(infers_param_type(param))
-      ok = join_type(opt, ast_childidx(a_param, 1), ast_childidx(b_param, 1));
+    {
+      ok = join_type(opt, bare, ast_childidx(a_param, 1),
+        ast_childidx(b_param, 1));
+    }
 
     a_param = (a_param != NULL) ? ast_sibling(a_param) : NULL;
     b_param = (b_param != NULL) ? ast_sibling(b_param) : NULL;

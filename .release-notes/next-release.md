@@ -117,7 +117,7 @@ actor Main
 - If the capabilities are different, write the capability, as in `{(x) => x + n} val`. For a partial application, assign it to a `let` with the lambda type first, and use that in the tuple.
 - For an array literal, write the element type, as in `[as U8: 1; 2]`. A number doesn't rule out a type, so `[2.5]` is an error if one tuple has an `Array[F64]` and another one has an `Array[U16]`.
 - If one tuple has a type that needs an immutable array, such as `Array[U8] val` or `Any val`, and another one has an array type that a mutable array fits, such as `Array[U8] ref` or `ReadSeq[U8]`, the array is a `ref` now. The same goes for `Any val` in one tuple and `Any ref` in another. Write `recover val [as U8: 1; 2] end` for the `val` one.
-- For an `if` or another control expression whose branches are different bare lambdas, `ponyc` uses the type that they all fit. If they fit several different ones, assign the value to a `let` with the type that you want first, and use that in the tuple. If there's no type that they all fit, it's an error.
+- For an `iftype` whose branches have different bare lambda types, `ponyc` uses the type that they all fit. If they fit several different ones, assign the value to a `let` with the type that you want first, and use that in the tuple. If there's no type that they all fit, it's an error. An `if` or another control expression whose branches have different bare lambda types is always an error.
 
 If parameter types differ only in the names of their methods' parameters, the lambda's parameter gets the union of them. A named argument that they don't agree on is an error. Pass the argument by position, or write the parameter's type.
 
@@ -9931,7 +9931,7 @@ let f = if c then @{(n: U32): U32 => n + 1} else @{(n: U32): U32 => n + 2} end
 
 When the branches are bare lambdas with the same signature, the value now has the bare lambda type of that signature, here `@{(U32): U32}`. Both programs compile and run. A branch can also be a variable that holds a bare lambda or has a bare lambda type.
 
-When the branches have different bare lambda types and every branch fits the declared type of the variable, parameter or result that takes the value, the value has that type. That includes a parameter of an FFI function. If nothing declares a type that every branch fits and the program uses the value, the compiler now reports "the branches of this expression have different bare lambda types":
+The branches of an `iftype` can have different bare lambda types that fit one type, because the condition narrows the type parameter in the `then` branch. If every branch fits the declared type of the variable, parameter or result that takes the value, the value has that type. That includes a parameter of an FFI function. In every other case where the branches have different bare lambda types and the program uses the value, the compiler now reports "the branches of this expression have different bare lambda types":
 
 ```pony
 // Error: the branches of this expression have different bare lambda types
@@ -13315,9 +13315,9 @@ actor Main
     end
 ```
 
-This program compiled, then crashed. It is now a compile error. Each parameter type and the result type must now be equivalent to the matching type in the other signature: each is a subtype of the other. The rule also applies to a bare function used as a bare lambda type, for example with `P~f()`, and to a function pointer from `addressof` that you pass to a C function. The receiver of a method in `addressof` counts as its first parameter.
+This program compiled, then crashed. It is now a compile error. Each parameter type and the result type must now match the one in the other signature: each has to be a subtype of the other, and both have to allow the same capabilities. For example, `(A | B)` matches `(B | A)`, but `C box` doesn't match `(C val | C box)`. The rule also applies to a bare function used as a bare lambda type, for example with `P~f()`, and to a function pointer from `addressof` that you pass to a C function. The receiver of a method in `addressof` counts as its first parameter.
 
-Signatures that worked before because both types are passed as pointers are also rejected. That includes types that differ only in capability, such as `C box` and `C ref`, or in the `^` of a result type, such as `String iso` and `String iso^`.
+Signatures that worked before because both types are passed as pointers are also rejected. That includes types that differ only in capability, such as `C box` and `C ref`, or in the `^` of a type, such as `String iso` and `String iso^`.
 
 Before:
 
@@ -16965,19 +16965,6 @@ Choose the element in each branch:
     let first: Paint tag = if flag then this else other end
 ```
 
-One unusual kind of valid code can stop compiling. In it, the right operand of an `and` or `or` that isn't `Bool`'s sets the last field, in or after an argument that is or has an array literal, a lambda, a partial application, an `iftype`, or a control expression with bare lambda branches. The receiver of the same call has `this` as the value of an `if` or another control expression, in a tuple, as the operand of a `match`, as the receiver of a `.>` call to a `tag` method whose result is used, or to infer a type. Here `mask` is a `U8`, and `mix_all` is a `fun ref` that takes an array:
-
-```pony
-    (if flag then this else other end).mix_all([mask and (code = 1; U8(3))])
-```
-
-Set the field in an earlier statement:
-
-```pony
-    let m = mask and (code = 1; U8(3))
-    (if flag then this else other end).mix_all([m])
-```
-
 ## Fix compiler crash when an `iftype` condition rules out a type parameter's capability
 
 ponyc could crash if an `iftype` condition was an intersection and you used a value of the type parameter in the branch:
@@ -18891,7 +18878,7 @@ A condition on `A!` that uses `A` as a type argument on its right side, such as 
 
 In a constructor, the arguments of a call run before the call uses its receiver, and earlier arguments run before later ones. When an expression uses `this` as a `ref` and an argument sets the last unset field, `ponyc` rejected the call in these cases:
 
-- An argument that takes its type from the parameter sets the last field, such as an array literal, a lambda whose capture sets the field, a partial application, an `iftype`, or an `if` or `match` with bare lambda branches.
+- An argument that takes its type from the parameter sets the last field, such as an array literal, a lambda whose capture sets the field, a partial application, or an `iftype`.
 - A later argument sets the last field after an argument that takes its type from the parameter, such as a lambda.
 - A generic call passes `this` after an argument that takes its type from the parameter, or after a named argument written in another order.
 

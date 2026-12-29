@@ -643,13 +643,13 @@ static ast_t* ffi_param_type(pass_opt_t* opt, ast_t* call, ast_t* args,
 
 // The type that the context of `ast` expects for the value of `ast`. An
 // argument of an FFI call only has one if `ffi_args` is true. If the type of an
-// expression depends on this, has_own_type or arg_has_own_type (expr/call.c)
-// must be false for it, or a named argument can go to the wrong parameter
-// without an error. The exception is an `if` with struct branches whose
-// constructor calls control_value_type_ok recovers for the expected type:
-// args_type_safe checks its branches without constructor recovery
-// (newref_recovered = false). visit_before_type (expr/infer.c) must stop at
-// such an expression too, or a valid argument in a constructor can be an error.
+// expression depends on this, has_own_type (expr/call.c) must be false for it,
+// or a named argument can go to the wrong parameter without an error. The
+// exception is an `if` with struct branches whose constructor calls
+// control_value_type_ok recovers for the expected type: args_type_safe checks
+// its branches without constructor recovery (newref_recovered = false).
+// visit_before_type (expr/infer.c) must stop at such an expression too, or a
+// valid argument in a constructor can be an error.
 static ast_t* antecedent_type(pass_opt_t* opt, ast_t* ast, bool* is_recovered,
   ast_t** out_owner, bool ffi_args, ast_t* context_of,
   antecedent_call_target_t* call_target)

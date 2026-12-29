@@ -71,9 +71,10 @@ void cap_aliasing(token_id* cap, token_id* eph);
 /**
  * Whether is_cap_sub_cap and is_cap_sub_cap_bound treat iso and trn, and each
  * capability set that has one of them, as ephemeral on both sides, so a ^ makes
- * no difference. It makes one to is_cap_sub_cap_constraint, which also compares
- * type arguments. Returns the earlier value. This is only for
- * is_subtype_ignore_cap_and_eph_noting_guard.
+ * no difference. It makes one to is_cap_sub_cap_constraint, which compares type
+ * arguments and the signatures of bare types. For a bare signature,
+ * exact_signature_type in subtype.c gives both types a ^ first. Returns the
+ * earlier value. This is only for is_subtype_ignore_cap_and_eph_noting_guard.
  */
 bool cap_set_ignore_eph(bool ignore);
 

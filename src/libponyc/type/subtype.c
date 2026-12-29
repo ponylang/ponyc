@@ -116,7 +116,8 @@ static bool check_x_sub_x(ast_t* sub, ast_t* super, check_cap_t check_cap,
 static bool is_x_sub_x_noting_stops(ast_t* sub, ast_t* super,
   check_cap_t check_cap, bool* exp_stopped, bool* nm_stopped, pass_opt_t* opt);
 static bool is_fun_sub_fun_noting_guard(ast_t* sub, ast_t* super,
-  bool defaults, bool* exp_stopped, bool* nm_stopped, pass_opt_t* opt);
+  bool defaults, bool exact, bool* exp_stopped, bool* nm_stopped,
+  pass_opt_t* opt);
 
 typedef enum
 {
@@ -468,9 +469,9 @@ static bool parts_check_add(parts_check_t* check, bool ok)
   return true;
 }
 
-// Say why `a` and `b`, which is_eqtype_exact is false for, aren't the same type
-// argument.
-static void explain_different_typeargs(ast_t* a, ast_t* b,
+// Say why `a` and `b`, two types that aren't statically equivalent, aren't the
+// same.
+static void explain_different_types(ast_t* a, ast_t* b,
   errorframe_t* errorf, pass_opt_t* opt)
 {
   if(is_eqtype(a, b, errorf, opt))
@@ -511,7 +512,7 @@ static bool is_eq_typeargs(ast_t* a, ast_t* b, errorframe_t* errorf,
       ret = false;
 
       if(errorf != NULL)
-        explain_different_typeargs(a_arg, b_arg, errorf, opt);
+        explain_different_types(a_arg, b_arg, errorf, opt);
 
       if((expansive_guard_stops == elem_exp) &&
         (non_monotone_guard_stops == elem_nm))
@@ -703,14 +704,65 @@ static PONY_FORCEINLINE bool is_subtype_inline(ast_t* sub, ast_t* super,
   return ok;
 }
 
-// Whether `sub`, the type of a result, is a subtype of `super`. A type is a
-// subtype of itself, and a check of that can compare the methods of recursive
-// interfaces.
-static bool is_result_subtype(ast_t* sub, ast_t* super, errorframe_t* errorf,
+// A parameter type or a result type for an exact comparison of two signatures.
+// Usually that's the type itself. In the mode that cap_set_ignore_eph sets, a
+// `^` makes no difference outside of type arguments, but CHECK_CAP_EQ still
+// compares it. So in that mode, this gives the types of both signatures a `^`.
+// NULL if the type can't have one. The caller has to call ast_free_unattached.
+static ast_t* exact_signature_type(ast_t* type, pass_opt_t* opt)
+{
+  return cap_ignores_eph() ? consume_type(type, TK_NONE, true, NULL, opt) :
+    type;
+}
+
+// One direction of an exact comparison of two types from exact_signature_type.
+// The error frames of CHECK_CAP_EQ name a constraint, and a signature has none.
+static bool is_exact_sub(ast_t* sub, ast_t* super, errorframe_t* errorf,
   pass_opt_t* opt)
 {
-  return type_same_tree(sub, super) ||
-    is_subtype_inline(sub, super, errorf, opt);
+  stops_t before = stops_now();
+  bool ok = is_x_sub_x(sub, super, CHECK_CAP_EQ, NULL, opt);
+
+  if(!ok && (errorf != NULL))
+  {
+    bool definite = !stopped_since(before);
+    stops_t after = stops_now();
+    explain_different_types(sub, super, errorf, opt);
+
+    // Only the comparison without capabilities has no answer, so the frames so
+    // far don't have the reason.
+    if(definite && stopped_since(after))
+    {
+      ast_error_frame(errorf, sub,
+        "the capabilities in %s and %s aren't the same",
+        ast_print_type(sub, opt->strtab), ast_print_type(super, opt->strtab));
+    }
+
+    stops_restore(after);
+  }
+
+  return ok;
+}
+
+// Whether `sub`, the type of a result, is a subtype of `super`. With `exact`,
+// this is one direction of whether they are statically equivalent. A type is a
+// subtype of itself, and a check of that can compare the methods of recursive
+// interfaces.
+static bool is_result_subtype(ast_t* sub, ast_t* super, bool exact,
+  errorframe_t* errorf, pass_opt_t* opt)
+{
+  if(type_same_tree(sub, super))
+    return true;
+
+  if(!exact)
+    return is_subtype_inline(sub, super, errorf, opt);
+
+  ast_t* a = exact_signature_type(sub, opt);
+  ast_t* b = exact_signature_type(super, opt);
+  bool ok = (a != NULL) && (b != NULL) && is_exact_sub(a, b, errorf, opt);
+  ast_free_unattached(a);
+  ast_free_unattached(b);
+  return ok;
 }
 
 bool method_receiver_compatible(ast_t* sub, ast_t* super)
@@ -736,9 +788,9 @@ bool method_receiver_compatible(ast_t* sub, ast_t* super)
 // that the other two take.
 //
 // This one also compares the receivers. method_pair_fails_for_typeargs has the
-// same rule for the result.
+// same rule for the result, without `exact`.
 static PONY_NOINLINE bool check_fun_result(ast_t* sub, ast_t* super,
-  parts_check_t* check, errorframe_t* errorf, pass_opt_t* opt)
+  bool exact, parts_check_t* check, errorframe_t* errorf, pass_opt_t* opt)
 {
   ast_t* sub_result = ast_childidx(sub, 4);
   ast_t* super_result = ast_childidx(super, 4);
@@ -763,7 +815,7 @@ static PONY_NOINLINE bool check_fun_result(ast_t* sub, ast_t* super,
       // Covariant result. See the coupling note on the TK_FUN/TK_BE
       // covariant-result branch below about divergence on recursive
       // generic interfaces and the divergence guard.
-      if(!is_result_subtype(sub_result, super_result, errorf, opt))
+      if(!is_result_subtype(sub_result, super_result, exact, errorf, opt))
       {
         if(errorf != NULL)
         {
@@ -808,11 +860,12 @@ static PONY_NOINLINE bool check_fun_result(ast_t* sub, ast_t* super,
       // type arguments). Termination relies on the recursion-divergence
       // guard. If you change how any of these four
       // recursions work, revisit guard_stops_pair. See ponylang/ponyc#1216.
-      if(!is_result_subtype(sub_result, super_result, errorf, opt))
+      if(!is_result_subtype(sub_result, super_result, exact, errorf, opt))
       {
         if(errorf != NULL)
         {
-          ast_error_frame(errorf, sub,
+          ast_error_frame(errorf, sub, exact ?
+            "the result types %s and %s aren't the same" :
             "method result %s is not a subtype of %s",
             ast_print_type(sub_result, opt->strtab),
             ast_print_type(super_result, opt->strtab));
@@ -883,22 +936,30 @@ static PONY_NOINLINE bool check_fun_constraints(ast_t* sub, ast_t* super,
 }
 
 static PONY_NOINLINE bool check_fun_params(ast_t* sub, ast_t* super,
-  parts_check_t* check, errorframe_t* errorf, pass_opt_t* opt)
+  bool exact, parts_check_t* check, errorframe_t* errorf, pass_opt_t* opt)
 {
-  // Contravariant parameters. takes_written_types in expr/lambda.c uses the
-  // same rule for the types that a lambda can have. A change here needs the
-  // same change there, or the inference of a lambda can wrongly rule out a
-  // type.
+  // Contravariant parameters, unless `exact`. takes_written_types in
+  // expr/lambda.c uses the same rule for the types that a lambda can have. A
+  // change here needs the same change there, or the inference of a lambda can
+  // wrongly rule out a type.
   ast_t* sub_param = ast_child(ast_childidx(sub, 3));
   ast_t* super_param = ast_child(ast_childidx(super, 3));
 
   while((sub_param != NULL) && (super_param != NULL))
   {
-    // observational: must pass K^ to argument of type K
-    ast_t* sub_type = consume_type(ast_childidx(sub_param, 1), TK_NONE,
-      false, NULL, opt);
-    ast_t* super_type = consume_type(ast_childidx(super_param, 1), TK_NONE,
-      false, NULL, opt);
+    ast_t* sub_type = ast_childidx(sub_param, 1);
+    ast_t* super_type = ast_childidx(super_param, 1);
+
+    if(exact)
+    {
+      sub_type = exact_signature_type(sub_type, opt);
+      super_type = exact_signature_type(super_type, opt);
+    } else {
+      // observational: must pass K^ to argument of type K
+      sub_type = consume_type(sub_type, TK_NONE, false, NULL, opt);
+      super_type = consume_type(super_type, TK_NONE, false, NULL, opt);
+    }
+
     if (sub_type == NULL || super_type == NULL)
     {
       // invalid function types
@@ -913,11 +974,14 @@ static PONY_NOINLINE bool check_fun_params(ast_t* sub, ast_t* super,
     // check_fun_result about divergence on recursive generic interfaces and the
     // divergence guard.
     if(!type_same_tree(super_type, sub_type) &&
-      !is_x_sub_x(super_type, sub_type, CHECK_CAP_SUB, errorf, opt))
+      !(exact ? is_exact_sub(super_type, sub_type, errorf, opt) :
+        is_x_sub_x(super_type, sub_type, CHECK_CAP_SUB, errorf, opt)))
     {
       if(errorf != NULL)
       {
-        ast_error_frame(errorf, sub, "parameter %s is not a supertype of %s",
+        ast_error_frame(errorf, sub, exact ?
+          "the parameter types %s and %s aren't the same" :
+          "parameter %s is not a supertype of %s",
           ast_print_type(sub_type, opt->strtab),
           ast_print_type(super_type, opt->strtab));
       }
@@ -944,13 +1008,13 @@ static PONY_NOINLINE bool check_fun_params(ast_t* sub, ast_t* super,
 // type argument where `super` doesn't. method_pair_fails_for_typeargs has the
 // same rules for `?` and `noalloc`.
 static bool is_reified_fun_sub_fun(ast_t* sub, ast_t* super,
-  bool check_concrete, errorframe_t* errorf, pass_opt_t* opt)
+  bool check_concrete, bool exact, errorframe_t* errorf, pass_opt_t* opt)
 {
   parts_check_t check = parts_check_start();
 
-  if(!check_fun_result(sub, super, &check, errorf, opt) ||
+  if(!check_fun_result(sub, super, exact, &check, errorf, opt) ||
     !check_fun_constraints(sub, super, check_concrete, &check, errorf, opt) ||
-    !check_fun_params(sub, super, &check, errorf, opt))
+    !check_fun_params(sub, super, exact, &check, errorf, opt))
     return false;
 
   // Covariant throws. type/overlap.c's method_shape_ok gives NO by this rule,
@@ -1234,9 +1298,11 @@ bool method_defaults_compatible(ast_t* sub, ast_t* super, errorframe_t* errorf)
 }
 
 // Without `concrete`, `sub` can need a concrete type argument where `super`
-// doesn't. Without `defaults`, default arguments don't matter.
+// doesn't. Without `defaults`, default arguments don't matter. With `exact`,
+// this is one direction of whether the parameter types and the result types are
+// statically equivalent. They are if both directions succeed.
 static bool is_fun_sub_fun(ast_t* sub, ast_t* super, bool concrete,
-  bool defaults, errorframe_t* errorf, pass_opt_t* opt)
+  bool defaults, bool exact, errorframe_t* errorf, pass_opt_t* opt)
 {
   if(!method_shape_compatible(sub, super, true, errorf) ||
     (defaults && !method_defaults_compatible(sub, super, errorf)))
@@ -1253,7 +1319,8 @@ static bool is_fun_sub_fun(ast_t* sub, ast_t* super, bool concrete,
   // The signature of `super` can have capabilities from before a type argument
   // changed a constraint. Reify gives both the ones that the constraints have.
   ast_t* r_super = reify_with_super_typeparams(super, super, NULL, opt);
-  bool ok = is_reified_fun_sub_fun(r_sub, r_super, concrete, errorf, opt);
+  bool ok = is_reified_fun_sub_fun(r_sub, r_super, concrete, exact, errorf,
+    opt);
 
   opt->check.comparing_methods = saved_comparing;
 
@@ -5017,7 +5084,7 @@ static guard_rel_t fun_overrides_under_bounds(group_method_t* sub,
   // check with `errorf`, so that one only makes the messages of the full
   // comparison.
   bool ok = (errorf == NULL) &&
-    is_reified_fun_sub_fun(n_sub, n_super, true, NULL, opt);
+    is_reified_fun_sub_fun(n_sub, n_super, true, false, NULL, opt);
 
   bool stopped = !ok && ((expansive_guard_stops != saved_exp) ||
     (non_monotone_guard_stops != saved_nm));
@@ -5035,7 +5102,7 @@ static guard_rel_t fun_overrides_under_bounds(group_method_t* sub,
       expansive_guard_stops = saved_exp;
       non_monotone_guard_stops = saved_nm;
       subtype_cache_subtree_poisoned_set(saved_poisoned);
-      ok = is_reified_fun_sub_fun(n_sub, n_super, true, errorf, opt);
+      ok = is_reified_fun_sub_fun(n_sub, n_super, true, false, errorf, opt);
     }
   }
 
@@ -5557,12 +5624,12 @@ static guard_rel_t group_methods_compatible(simplified_methodgroup_t* sub_g,
 }
 
 // Report that the unguarded methods of two types don't match.
-static PONY_NOINLINE void group_defaults_error(group_check_t* c,
-  bool bare_differs, bool unshown, errorframe_t* errorf, pass_opt_t* opt)
+static PONY_NOINLINE void group_defaults_error(group_check_t* c, bool bare,
+  bool unshown, errorframe_t* errorf, pass_opt_t* opt)
 {
   ast_t* at = c->sub_g->effective_default_src;
 
-  if(bare_differs)
+  if(bare)
   {
     ast_error_frame(errorf, at,
       "%s is not a subtype of %s: two bare lambda types must have the "
@@ -5599,11 +5666,19 @@ static PONY_NOINLINE void group_defaults_error(group_check_t* c,
 // stops then.
 //
 // A value of a bare type is a C function pointer. Nothing can convert the
-// arguments or the result of a call to it, so each signature has to be a
-// subtype of the other. The supertype can leave out default arguments: a call
-// through it has all the arguments then. takes_written_types in expr/lambda.c
-// has the same rule for parameters. A change here needs the same change there,
-// or the inference of a bare lambda can wrongly rule out a type.
+// arguments or the result of a call to it, so the parameter types and the
+// result types have to be statically equivalent. The supertype can leave out
+// default arguments: a call through it has all the arguments then.
+//
+// These have the same rule, and need the same change if it changes:
+// - takes_written_types and join_type in expr/lambda.c. Otherwise the inference
+//   of a bare lambda can wrongly rule out a type, or choose one of two
+//   different types.
+// - same_bare_signature in expr/control.c. combine_as_expected_type relies on
+//   branches that fit one bare type having the same signature. Otherwise valid
+//   branches can be an error.
+// - same_type and can_be_same_type in expr/reference.c. Otherwise `addressof`
+//   can accept a bare lambda with another signature, or reject a valid one.
 //
 // overlap_step in type/overlap.c relies on this rule too. If a type could be a
 // subtype of two bare types that aren't subtypes of each other, could_overlap
@@ -5615,7 +5690,7 @@ static PONY_NOINLINE bool bare_methods_match(simplified_methodgroup_t* sub_g,
   bool back_exp = false;
   bool back_nm = false;
   bool back_ok = is_fun_sub_fun_noting_guard(super_g->effective_default,
-    sub_g->effective_default, false, &back_exp, &back_nm, opt);
+    sub_g->effective_default, false, true, &back_exp, &back_nm, opt);
 
   if(back_ok || (!sig_ok && (back_exp || back_nm)))
     return true;
@@ -5646,11 +5721,11 @@ static void check_group_defaults(group_check_t* c, errorframe_t* errorf,
   {
     bool sig_exp = false;
     bool sig_nm = false;
+    bool bare = is_bare(c->super, opt);
     bool sig_ok = is_fun_sub_fun_noting_guard(sub_g->effective_default,
-      super_g->effective_default, true, &sig_exp, &sig_nm, opt);
+      super_g->effective_default, true, bare, &sig_exp, &sig_nm, opt);
 
-    bool bare_differs = (sig_ok || sig_exp || sig_nm) &&
-      is_bare(c->super, opt) &&
+    bool bare_differs = (sig_ok || sig_exp || sig_nm) && bare &&
       !bare_methods_match(sub_g, super_g, sig_ok, &sig_exp, &sig_nm, opt);
 
     bool sig_stopped = sig_exp || sig_nm;
@@ -5663,13 +5738,13 @@ static void check_group_defaults(group_check_t* c, errorframe_t* errorf,
       {
         if(bare_differs)
           is_fun_sub_fun(super_g->effective_default,
-            sub_g->effective_default, true, false, errorf, opt);
+            sub_g->effective_default, true, false, true, errorf, opt);
         else
           is_fun_sub_fun(sub_g->effective_default,
-            super_g->effective_default, true, true, errorf, opt);
+            super_g->effective_default, true, true, bare, errorf, opt);
 
         if(!sig_stopped)
-          group_defaults_error(c, bare_differs, unshown, errorf, opt);
+          group_defaults_error(c, bare, unshown, errorf, opt);
       }
 
       if(sig_nm)
@@ -10739,12 +10814,13 @@ static bool is_x_sub_x_noting_guard(ast_t* sub, ast_t* super,
 }
 
 static bool is_fun_sub_fun_noting_guard(ast_t* sub, ast_t* super,
-  bool defaults, bool* exp_stopped, bool* nm_stopped, pass_opt_t* opt)
+  bool defaults, bool exact, bool* exp_stopped, bool* nm_stopped,
+  pass_opt_t* opt)
 {
   size_t saved_exp = expansive_guard_stops;
   size_t saved_nm = non_monotone_guard_stops;
   bool saved_poisoned = subtype_cache_subtree_poisoned_get();
-  bool ok = is_fun_sub_fun(sub, super, true, defaults, NULL, opt);
+  bool ok = is_fun_sub_fun(sub, super, true, defaults, exact, NULL, opt);
   *exp_stopped = !ok && (expansive_guard_stops != saved_exp);
   *nm_stopped = !ok && (non_monotone_guard_stops != saved_nm);
   expansive_guard_stops = saved_exp;
@@ -10821,13 +10897,13 @@ bool is_subtype_ignore_cap(ast_t* sub, ast_t* super, errorframe_t* errorf,
 bool is_subtype_fun(ast_t* sub, ast_t* super, errorframe_t* errorf,
   pass_opt_t* opt)
 {
-  return is_fun_sub_fun(sub, super, true, true, errorf, opt);
+  return is_fun_sub_fun(sub, super, true, true, false, errorf, opt);
 }
 
 bool is_subtype_fun_for_call(ast_t* sub, ast_t* super,
   errorframe_t* errorf, pass_opt_t* opt)
 {
-  return is_fun_sub_fun(sub, super, false, false, errorf, opt);
+  return is_fun_sub_fun(sub, super, false, false, false, errorf, opt);
 }
 
 bool is_eqtype_short(ast_t* a, ast_t* b, pass_opt_t* opt)
