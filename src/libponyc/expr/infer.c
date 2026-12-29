@@ -2967,6 +2967,60 @@ static bool parts_fit_trial(infer_call_t* call, ast_t* typeparam, ast_t* trial,
   bool allow_direct_iftype, fits_as_t as, const lit_siblings_t* siblings,
   pass_opt_t* opt);
 
+typedef struct branch_trial_ctx_t
+{
+  infer_call_t* call;
+  ast_t* typeparam;
+  ast_t* trial;
+  ast_t* param_type;
+  ast_t* narrow_from;
+  ast_t* narrow_stop;
+  fits_as_t as;
+} branch_trial_ctx_t;
+
+static bool branch_fits_trial(pass_opt_t* opt, ast_t* branch,
+  ast_t* then_branch, ast_t* outer, void* raw_ctx)
+{
+  branch_trial_ctx_t* ctx = (branch_trial_ctx_t*)raw_ctx;
+  ast_t* type = ast_type(branch);
+
+  // Only typed parts count here. If `branch` has one next to a literal, false
+  // makes control_check_branches look at the branches of `branch`.
+  if(is_type_literal(type))
+    return ast_type(type) == NULL;
+
+  if(then_branch == NULL)
+  {
+    then_branch = ctx->narrow_from;
+
+    if(outer == NULL)
+      outer = then_branch;
+  }
+
+  return value_fits_trial(ctx->call, ctx->typeparam, ctx->trial,
+    ctx->param_type, branch, outer, then_branch, ctx->narrow_stop, ctx->as,
+    opt);
+}
+
+// Whether `expr` is a control-flow expression and each of its typed branches
+// fits `param_type` by itself. Always false without the loose rule for
+// defaults. This isn't for an element of a tuple, because the call recovers no
+// constructor call there. The other parameters are as for value_fits_trial.
+static bool branches_fit_trial(infer_call_t* call, ast_t* typeparam,
+  ast_t* trial, ast_t* param_type, ast_t* expr, ast_t* narrow_from,
+  ast_t* narrow_stop, fits_as_t as, pass_opt_t* opt)
+{
+  branch_trial_ctx_t ctx = {call, typeparam, trial, param_type, narrow_from,
+    narrow_stop, as};
+
+  // The type of a match holds all its cases as one branch.
+  if(ast_id(expr) == TK_CASES)
+    expr = ast_parent(expr);
+
+  return call->loose &&
+    control_check_branches(opt, expr, branch_fits_trial, &ctx);
+}
+
 // Whether `expr`, an argument or a part of one, fits `param_type` with the type
 // arguments in `trial`. Its type can be a literal type, even when only a part
 // of it is a literal. The same parts count as in arg_fits_trial, except that a
@@ -2979,10 +3033,11 @@ static bool parts_fit_trial(infer_call_t* call, ast_t* typeparam, ast_t* trial,
 // `then` branch. Literal expressions and typed expressions inside any other
 // `iftype` below `narrow_from` (or `narrow_stop` when `narrow_from` is NULL)
 // are checked to fit the expected type at that boundary after leaving those
-// `iftype` branches. `as` applies to `expr`, and when `allow_direct_iftype` is
-// true, to the branches of an `iftype` at `expr`. Any other typed part has to
-// fit as its own type. `siblings` are the types that the call gives a literal
-// in `expr` if `param_type` gives it none, or NULL to use no such types.
+// `iftype` branches. `as` applies to `expr`. FITS_AS_RECOVERED also applies to
+// each typed branch of `expr` (see branches_fit_trial). An element of a tuple
+// has to fit as its own type. `siblings` are the types that the call gives a
+// literal in `expr` if `param_type` gives it none, or NULL to use no such
+// types.
 static bool expr_fits_trial(infer_call_t* call, ast_t* typeparam, ast_t* trial,
   ast_t* param_type, ast_t* expr, ast_t* narrow_from, ast_t* narrow_stop,
   bool allow_direct_iftype, fits_as_t as, const lit_siblings_t* siblings,
@@ -3034,9 +3089,13 @@ static bool parts_fit_trial(infer_call_t* call, ast_t* typeparam, ast_t* trial,
     return true;
   }
 
+  // FITS_AS_IS can mean an element of a tuple, and branches_fit_trial isn't for
+  // those.
   if(!is_type_literal(type))
     return value_fits_trial(call, typeparam, trial, param_type, expr, outer,
-      narrow_from, narrow_stop, as, opt);
+        narrow_from, narrow_stop, as, opt) ||
+      ((as == FITS_AS_RECOVERED) && branches_fit_trial(call, typeparam, trial,
+        param_type, expr, narrow_from, narrow_stop, as, opt));
 
   if(ast_id(param_type) == TK_TYPEALIASREF)
   {
@@ -3047,7 +3106,7 @@ static bool parts_fit_trial(infer_call_t* call, ast_t* typeparam, ast_t* trial,
 
     bool fits = !type_mentions_one_typeparam(unfolded, typeparam) ||
       parts_fit_trial(call, typeparam, trial, unfolded, expr, narrow_from,
-        narrow_stop, false, FITS_AS_IS, siblings, opt);
+        narrow_stop, false, as, siblings, opt);
     ast_free_unattached(unfolded);
     return fits;
   }
@@ -3059,15 +3118,17 @@ static bool parts_fit_trial(infer_call_t* call, ast_t* typeparam, ast_t* trial,
     for(ast_t* p = ast_child(type); p != NULL; p = ast_sibling(p))
     {
       if(!expr_fits_trial(call, typeparam, trial, param_type,
-        (ast_t*)ast_data(p), narrow_from, narrow_stop, false, FITS_AS_IS,
-        siblings, opt))
+        (ast_t*)ast_data(p), narrow_from, narrow_stop, false, as, siblings,
+        opt))
         return false;
     }
 
     ast_t* other_type = ast_type(type);
     return (other_type == NULL) || arg_fits_trial_leaving(call, typeparam,
-      trial, param_type, expr, other_type, outer, narrow_from, narrow_stop,
-      opt);
+        trial, param_type, expr, other_type, outer, narrow_from, narrow_stop,
+        opt) ||
+      ((as == FITS_AS_RECOVERED) && branches_fit_trial(call, typeparam, trial,
+        param_type, expr, narrow_from, narrow_stop, as, opt));
   }
 
   if((ast_id(param_type) == TK_TUPLETYPE) && (ast_id(expr) == TK_TUPLE) &&
@@ -3111,37 +3172,16 @@ static bool parts_fit_trial(infer_call_t* call, ast_t* typeparam, ast_t* trial,
   return fits;
 }
 
-typedef struct typed_fit_ctx_t
-{
-  infer_call_t* call;
-  ast_t* typeparam;
-  ast_t* trial;
-  ast_t* param_type;
-  ast_t* arg;
-  fits_as_t as;
-} typed_fit_ctx_t;
-
-static bool typed_branch_fits_trial(pass_opt_t* opt, ast_t* branch,
-  ast_t* then_branch, ast_t* outer, void* raw_ctx)
-{
-  typed_fit_ctx_t* ctx = (typed_fit_ctx_t*)raw_ctx;
-  return value_fits_trial(ctx->call, ctx->typeparam, ctx->trial,
-    ctx->param_type, branch, outer, then_branch, ctx->arg, ctx->as, opt);
-}
-
 // Whether the typed argument `arg` fits `param_type` with the type arguments in
 // `trial`. With the loose rule for defaults, a control-flow expression also
 // fits if each of its branches does.
 static bool typed_arg_fits_trial(infer_call_t* call, ast_t* typeparam,
   ast_t* trial, ast_t* param_type, ast_t* arg, fits_as_t as, pass_opt_t* opt)
 {
-  if(value_fits_trial(call, typeparam, trial, param_type, arg, NULL, NULL,
-    NULL, as, opt))
-    return true;
-
-  typed_fit_ctx_t ctx = {call, typeparam, trial, param_type, arg, as};
-  return call->loose &&
-    control_check_branches(opt, arg, typed_branch_fits_trial, &ctx);
+  return value_fits_trial(call, typeparam, trial, param_type, arg, NULL, NULL,
+      NULL, as, opt) ||
+    branches_fit_trial(call, typeparam, trial, param_type, arg, NULL, arg, as,
+      opt);
 }
 
 typedef enum fit_t
@@ -3351,8 +3391,8 @@ static bool reject_invalid_default(infer_call_t* call, ast_t* typeargs,
 
 // Whether an argument with a literal type doesn't fit the type argument for
 // `typeparam` in `trial`, which has a type argument, or a TK_NONE, for each of
-// all_typeparams. `as` is for the typed branches of an `iftype` argument with a
-// literal type. `siblings` is as for expr_fits_trial.
+// all_typeparams. `as` is for the typed branches of an argument with a literal
+// type. `siblings` is as for expr_fits_trial.
 static bool literal_arg_misfits(infer_call_t* call, ast_t* typeparam,
   ast_t* trial, fits_as_t as, const lit_siblings_t* siblings, pass_opt_t* opt)
 {
@@ -3493,10 +3533,18 @@ static ast_t* resolve_typeargs(pass_opt_t* opt, infer_call_t* call,
 
       if(reified_default != NULL)
       {
-        // Postcondition: the reified default must not mention any type
-        // parameter from position i onward.
-        const char* dangling_name = find_dangling_default_ref(
-          reified_default, typeparams, i);
+        // The default must not depend on any type parameter from position i
+        // onward. In a call inside the same generic, `typeargs` can have those
+        // type parameters in it, so the default as written has to name one too.
+        // That isn't enough by itself, because reifying can remove the type
+        // parameter, as in `B = B->A`.
+        const char* dangling_name = find_dangling_default_ref(defarg,
+          typeparams, i);
+
+        if(dangling_name != NULL)
+          dangling_name = find_dangling_default_ref(reified_default, typeparams,
+            i);
+
         if(dangling_name != NULL)
         {
           if(rec->state == REC_BOUND || rec->state == REC_PINNED)
@@ -3686,12 +3734,10 @@ static fit_t typearg_fits_call(infer_call_t* call, ast_t* typeparam,
   fit_t fit = FIT_YES;
   lit_siblings_t whole = {NULL, NULL, true, false};
 
-  // The call can still accept a literal that misfits here. This check doesn't
-  // recover every constructor call next to a literal, and `whole` makes it
-  // stricter than the call.
+  // Like the call, `whole` also checks a typed element of a tuple.
   if(literal_arg_misfits(call, typeparam, trial, FITS_AS_RECOVERED, &whole,
     opt))
-    fit = FIT_UNKNOWN;
+    return FIT_NO;
 
   ast_t* param = ast_child(call->params);
   ast_t* arg = ast_child(call->positional);
