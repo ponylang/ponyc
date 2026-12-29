@@ -621,6 +621,20 @@ TEST_F(CodegenTraceErrorsTest, UndecidedBareLambdaBesidePrimitiveOrActor)
     // The first two types differ only in the element that holds the U8, and
     // only the second can hold a U8.
     {"(Two, Any iso, C iso) | (Two, U8, C iso) | (Three, U8, C val)", false},
+    // A U8 or a P can't be a ref, but it can be a box. A tuple with one can't
+    // be an Any ref.
+    {"(Three, Any ref) | (Two, (U8, C tag))", true},
+    {"(Three, Any ref, C iso) | (Two, U8, C val)", true},
+    {"(Three, T ref, C iso) | (Two, P, C val)", true},
+    {"(Three, T box, C iso) | (Two, P, C val)", false},
+    {"(Three, (Any ref & M ref)) | (Two, (U8, C tag))", true},
+    {"(Three, (Any ref & M ref), C iso) | (Two, U8, C val)", true},
+    {"(Three, (Any box & M box), C iso) | (Two, U8, C val)", false},
+    {"(Three, (T ref | P box), C iso) | (Two, P, C val)", false},
+    {"(Three, (T ref | T iso), C iso) | (Two, P, C val)", true},
+    {"(Three, (Any ref | M ref), C iso) | (Two, U8, C val)", true},
+    // Any value can be an Any tag.
+    {"(Three, Any tag, C iso) | (Two, U8, C val)", false},
     // If the lambda fits both types, the trace takes the C as a ref too.
     {"(Three, Any ref) | (Two, (U8, C val))", false},
     // A tuple of two classes can be an Any iso.
@@ -633,9 +647,11 @@ TEST_F(CodegenTraceErrorsTest, UndecidedBareLambdaBesidePrimitiveOrActor)
     {"(Three, Any val, C iso) | (Two, Main, C val)", true},
     // A U8 can be an Any val.
     {"(Three, Any val, C iso) | (Two, U8, C val)", false},
-    // An actor can be an Any ref in its own methods.
+    // An actor can be an Any ref or an Any box in its own methods.
     {"(Three, Any ref) | (Two, (Main, C tag))", false},
-    {"(Three, Any ref, C iso) | (Two, Main, C val)", false}};
+    {"(Three, Any ref, C iso) | (Two, Main, C val)", false},
+    {"(Three, Any box, C iso) | (Two, Main, C val)", false},
+    {"(Three, Any tag, C iso) | (Two, Main, C val)", false}};
 
   for(auto& t : tests)
   {
