@@ -269,11 +269,20 @@ void subtype_isolate_end(subtype_isolated_state_t saved, pass_opt_t* opt);
 
 /**
  * Enter/leave a scope in which temporary unattached TK_TYPEPARAM copies may
- * appear in subtype queries, preventing them from entering intra-call
- * memoization tables.
+ * appear in subtype queries and alias unfolds. The tables of a subtype check
+ * don't keep answers for them, and leaving drops the unfolds that name them
+ * (unfold_scope_begin in typealias.h). Enter before a type names a copy. After
+ * a copy is freed, another type parameter can get its address, so leave before
+ * anything makes a new one.
  */
 void subtype_temp_typeparam_enter(void);
 void subtype_temp_typeparam_leave(void);
+
+/**
+ * Whether `type` names a type parameter that typeparam_is_temporary is true
+ * for.
+ */
+bool type_mentions_temp_typeparam(ast_t* type);
 
 bool is_subtype_ignore_cap(ast_t* sub, ast_t* super, errorframe_t* errorf,
   pass_opt_t* opt);

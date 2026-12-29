@@ -153,9 +153,8 @@ typedef struct isect_check_t
   // (verified or cutoff) for this check, or NULL.
   struct lambda_state_map_t* checked_roots;
 
-  // Copies of method type parameters, kept alive until the end of the check so
-  // pool addresses are not reused while an enclosing unfold memo still
-  // references them.
+  // Copies of method type parameters. The memos of the check hold references to
+  // them, so they live until its end.
   astlist_t* typeparams;
 
   // Set when an alias-lambda BFS hits the cutoff while reporting errors.
@@ -2208,6 +2207,7 @@ static bool walk_with_memos(isect_check_t* check, ast_t* type, amp_t amp)
 {
   alias_memo_t* walked[RULES_COUNT][AMP_MEANINGS][2];
   memset(walked, 0, sizeof(walked));
+  subtype_temp_typeparam_enter();
   bool ok = run_walk_in(check, walked, type, amp);
   free_walked_table(walked);
 
@@ -2224,6 +2224,8 @@ static bool walk_with_memos(isect_check_t* check, ast_t* type, amp_t amp)
     POOL_FREE(lambda_state_map_t, check->checked_roots);
     check->checked_roots = NULL;
   }
+
+  subtype_temp_typeparam_leave();
 
   while(check->typeparams != NULL)
   {

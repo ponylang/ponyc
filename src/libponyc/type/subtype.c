@@ -1551,6 +1551,7 @@ static bool is_sub_for_each_this_cap(ast_t* sub, ast_t* super,
 
   for(size_t i = 0; i < (sizeof(caps) / sizeof(caps[0])); i++)
   {
+    subtype_temp_typeparam_enter();
     ast_t* with = ast_from(sub, caps[i]);
     ast_t* r_sub = viewpoint_replacethis(sub, with, true, opt);
     ast_t* r_super = viewpoint_replacethis(super, with, true, opt);
@@ -1561,7 +1562,6 @@ static bool is_sub_for_each_this_cap(ast_t* sub, ast_t* super,
     ast_free_unattached(with);
     settle_caps(r_sub);
     settle_caps(r_super);
-    subtype_temp_typeparam_enter();
     bool ok;
 
     if(own_check)
@@ -4725,11 +4725,15 @@ static void simplify_reified_methodgroup(ast_t* raw, ast_t* typeparams,
       opt);
     pony_assert(r_spec != NULL);
 
+    // The next specialization's type parameters can get the addresses of these,
+    // so each specialization has its own regions.
+    subtype_temp_typeparam_enter();
     ast_t* r_spec_tps = guard_dup_rebound_typeparams(ast_childidx(r_spec, 2));
     iftype_eval_t e = IFTYPE_INDETERMINATE;
     rechecks = 0;
     ast_t* simp_guard = guard_simplify_copy(ast_childidx(r_spec, 5), m,
       r_spec_tps, super_canonical_tps, &e, opt);
+    subtype_temp_typeparam_leave();
 
     if((e == IFTYPE_UNDECIDED) && (rechecks > 0))
       out->unshown_guard = true;
@@ -4772,6 +4776,7 @@ static void simplify_reified_methodgroup(ast_t* raw, ast_t* typeparams,
     // PASS_EXPR.
     bool shadowed = false;
     bool shadow_indet = false;
+    subtype_temp_typeparam_enter();
 
     if(!identity_sub || super_tps_narrower(r_spec_tps, super_canonical_tps,
       opt))
@@ -4798,6 +4803,8 @@ static void simplify_reified_methodgroup(ast_t* raw, ast_t* typeparams,
         shadow_indet = (rel == GUARD_REL_INDETERMINATE);
       }
     }
+
+    subtype_temp_typeparam_leave();
 
     if(shadowed)
     {
@@ -5599,6 +5606,7 @@ static guard_rel_t group_methods_compatible(simplified_methodgroup_t* sub_g,
       if((super_alt != NULL) && (g != *super_alt))
         continue;
 
+      subtype_temp_typeparam_enter();
       guard_conj_t* conj = guard_conj_make(guard_alt(s.guard, h), s.tps,
         guard_alt(t.guard, g), t.tps, dst_tps, opt);
       guard_rel_t ok = guard_conj_unsatisfiable(conj, opt);
@@ -5662,6 +5670,8 @@ static guard_rel_t group_methods_compatible(simplified_methodgroup_t* sub_g,
       // types that satisfy both guards, even if ponyc finds no such types.
       if(differ && (errorf != NULL) && (bounds != NULL))
         fun_overrides_under_bounds(&s, &t, bounds, &expansive, errorf, opt);
+
+      subtype_temp_typeparam_leave();
 
       if(bounds != NULL)
         guard_bounds_free(bounds);
@@ -9032,7 +9042,7 @@ static __pony_thread_local size_t temp_typeparam_depth = 0;
 // so the check can record answers for types that name it.
 static __pony_thread_local size_t check_temp_depth = 0;
 
-static bool type_mentions_temp_typeparam(ast_t* type)
+bool type_mentions_temp_typeparam(ast_t* type)
 {
   if(type == NULL)
     return false;
@@ -9239,12 +9249,14 @@ void subtype_isolate_end(subtype_isolated_state_t saved, pass_opt_t* opt)
 void subtype_temp_typeparam_enter(void)
 {
   temp_typeparam_depth++;
+  unfold_temp_typeparam_enter();
 }
 
 void subtype_temp_typeparam_leave(void)
 {
   pony_assert(temp_typeparam_depth > 0);
   temp_typeparam_depth--;
+  unfold_temp_typeparam_leave();
 }
 
 static bool pre_boundary_local_refutes(ast_t* sub, ast_t* super,
@@ -10469,6 +10481,7 @@ static bool is_x_sub_x_for_each_clause(ast_t* guard, astlist_t* iftypes,
   for(ast_t* clause = ast_child(guard); clause != NULL;
     clause = ast_sibling(clause))
   {
+    subtype_temp_typeparam_enter();
     guard_bounds_t* bounds = guard_clause_bounds(clause, iftypes, opt);
     ast_t* c_sub = ast_dup(sub);
     ast_t* c_super = ast_dup(super);
@@ -10482,12 +10495,9 @@ static bool is_x_sub_x_for_each_clause(ast_t* guard, astlist_t* iftypes,
     bool ok = find_or_guard(c_sub, c_super, NULL) != guard;
 
     if(ok)
-    {
-      subtype_temp_typeparam_enter();
       ok = is_x_sub_x(c_sub, c_super, check_cap, NULL, opt);
-      subtype_temp_typeparam_leave();
-    }
 
+    subtype_temp_typeparam_leave();
     ast_free_unattached(c_sub);
     ast_free_unattached(c_super);
     guard_bounds_free(bounds);

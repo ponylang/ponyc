@@ -207,7 +207,9 @@ bool alias_repeats_often(size_t visits, size_t count);
  * Between unfold_scope_begin and unfold_scope_end, this thread keeps the result
  * of each unfold. If the same typealias_unfold function gets the same reference
  * again, it returns a copy of that result, unless alias_keeping_elements() has
- * a different value.
+ * a different value. A result for a reference that names a temporary type
+ * parameter is only kept in a region between subtype_temp_typeparam_enter and
+ * subtype_temp_typeparam_leave (subtype.h), until the region ends.
  *
  * Use a scope in code that builds a new type from the expansion of an alias.
  * Begin it before the unfold, and end it after going through the result.
@@ -217,6 +219,13 @@ bool alias_repeats_often(size_t visits, size_t count);
  */
 void unfold_scope_begin();
 void unfold_scope_end();
+
+/**
+ * The part of subtype_temp_typeparam_enter and subtype_temp_typeparam_leave
+ * (subtype.h) for the results that a scope keeps. Call those instead.
+ */
+void unfold_temp_typeparam_enter();
+void unfold_temp_typeparam_leave();
 
 /**
  * Like typealias_unfold, but stops at a reference to a recursive alias. With

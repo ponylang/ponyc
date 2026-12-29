@@ -928,6 +928,11 @@ typedef struct unfold_memo_entry_t
   uint64_t canon_gen;
   size_t hash;
   ast_t* unfolded;
+
+  // If `ref` names a temporary type parameter: the value of temp_depth when
+  // this was recorded, and the entry before this one in temp_entries.
+  size_t temp_depth;
+  struct unfold_memo_entry_t* older_temp;
 } unfold_memo_entry_t;
 
 static size_t unfold_memo_hash(unfold_memo_entry_t* e)
@@ -959,6 +964,17 @@ DEFINE_HASHMAP(unfold_memo_map, unfold_memo_map_t, unfold_memo_entry_t,
   unfold_memo_hash, unfold_memo_cmp, unfold_memo_free);
 
 static __pony_thread_local unfold_memo_map_t unfold_memo;
+
+// How many regions with temporary type parameters are open on this thread
+// (unfold_temp_typeparam_enter). The count in subtype.c isn't always the same:
+// subtype_isolate_begin sets that one to 0, and a scope stays open then.
+static __pony_thread_local size_t temp_depth;
+
+// The entries of unfold_memo that name a temporary type parameter, newest
+// first. An entry must not outlive its region: another type parameter can get
+// the same address after that, and the entry would match it. A region drops its
+// entries when it ends, so the ones with the highest temp_depth come first.
+static __pony_thread_local unfold_memo_entry_t* temp_entries;
 
 static __pony_thread_local size_t unfold_count;
 
@@ -1683,6 +1699,7 @@ static void unfold_leave()
   {
     unfold_defs_destroy(&unfolding);
     unfold_memo_map_destroy(&unfold_memo);
+    temp_entries = NULL;
   }
 }
 
@@ -1696,6 +1713,25 @@ void unfold_scope_end()
 {
   unfold_leave();
   unfold_scopes--;
+}
+
+void unfold_temp_typeparam_enter()
+{
+  temp_depth++;
+}
+
+void unfold_temp_typeparam_leave()
+{
+  pony_assert(temp_depth > 0);
+  temp_depth--;
+
+  while((temp_entries != NULL) && (temp_entries->temp_depth > temp_depth))
+  {
+    unfold_memo_entry_t* e = temp_entries;
+    temp_entries = e->older_temp;
+    unfold_memo_map_remove(&unfold_memo, e);
+    unfold_memo_free(e);
+  }
 }
 
 // A call of unfold_alias that hasn't returned yet.
@@ -1927,8 +1963,12 @@ static ast_t* unfold_alias(ast_t* typealiasref, unfold_mode_t mode, bool flat)
 
   // Recorded before the position stamps, which belong to this reference. With
   // no scope open, the memo ends with the outermost unfold, so that one isn't
-  // recorded.
-  if(!retry_reduced && (unfold_depth > 1) &&
+  // recorded. Nothing would drop a result that names a temporary type parameter
+  // outside its region.
+  bool names_temp = type_mentions_temp_typeparam(typealiasref);
+  bool can_drop = !names_temp || (temp_depth > 0);
+
+  if(!retry_reduced && (unfold_depth > 1) && can_drop &&
     (program_cap_canon_gen(canon_anchor) == key.canon_gen) &&
     (program_is_cap_canon_suppressed(canon_anchor) == key.canon_suppressed))
   {
@@ -1942,7 +1982,16 @@ static ast_t* unfold_alias(ast_t* typealiasref, unfold_mode_t mode, bool flat)
     e->canon_gen = key.canon_gen;
     e->hash = key.hash;
     e->unfolded = (r_alias != NULL) ? ast_dup(r_alias) : NULL;
+    e->temp_depth = 0;
+    e->older_temp = NULL;
     unfold_memo_map_put(&unfold_memo, e);
+
+    if(names_temp)
+    {
+      e->temp_depth = temp_depth;
+      e->older_temp = temp_entries;
+      temp_entries = e;
+    }
   }
 
   unfold_leave();
@@ -3146,13 +3195,21 @@ static size_t seen_defs_count(astlist_t* seen_defs, ast_t* def)
 // The most types that walk_alias_descendants visits before it reports an error.
 enum { WALK_ALIAS_WORK_LIMIT = 16384 };
 
+// The references to aliases that a walk has visited. They can name type
+// parameters of `copies`, so those live until the walk ends.
+typedef struct walk_refs_t
+{
+  alias_memo_t* memo;
+  astlist_t* copies;
+} walk_refs_t;
+
 static bool walk_alias_descendants_rec(ast_t* type, pass_opt_t* opt,
   alias_descendant_fn fn, void* ctx, astlist_t* seen_defs,
-  alias_memo_t** seen_alias_refs, size_t* steps, bool* over_limit);
+  walk_refs_t* seen_alias_refs, size_t* steps, bool* over_limit);
 
 static bool walk_body_arrows(ast_t* body, ast_t* def_tps, ast_t* typeargs,
   ast_t* m_tps, ast_t* r_tps, pass_opt_t* opt, alias_descendant_fn fn,
-  void* ctx, astlist_t* seen_defs, alias_memo_t** seen_alias_refs,
+  void* ctx, astlist_t* seen_defs, walk_refs_t* seen_alias_refs,
   size_t* steps, bool* over_limit);
 
 // Walk arrows in an alias's body or lifted alias-lambda method signature
@@ -3162,7 +3219,7 @@ static bool walk_body_arrows(ast_t* body, ast_t* def_tps, ast_t* typeargs,
 static bool walk_body_alias_typeargs(ast_t* alias_ref, ast_t* def_tps,
   ast_t* typeargs, ast_t* m_tps, ast_t* r_tps, pass_opt_t* opt,
   alias_descendant_fn fn, void* ctx, astlist_t* seen_defs,
-  alias_memo_t** seen_alias_refs, size_t* steps, bool* over_limit)
+  walk_refs_t* seen_alias_refs, size_t* steps, bool* over_limit)
 {
   for(ast_t* arg = ast_child(ast_childidx(alias_ref, 1)); arg != NULL;
     arg = ast_sibling(arg))
@@ -3178,7 +3235,7 @@ static bool walk_body_alias_typeargs(ast_t* alias_ref, ast_t* def_tps,
 static bool walk_body_arrow_operand(ast_t* side, ast_t* def_tps,
   ast_t* typeargs, ast_t* m_tps, ast_t* r_tps, pass_opt_t* opt,
   alias_descendant_fn fn, void* ctx, astlist_t* seen_defs,
-  alias_memo_t** seen_alias_refs, size_t* steps, bool* over_limit)
+  walk_refs_t* seen_alias_refs, size_t* steps, bool* over_limit)
 {
   if(side == NULL)
     return true;
@@ -3232,7 +3289,7 @@ static bool walk_body_arrow_operand(ast_t* side, ast_t* def_tps,
 
 static bool walk_body_arrows(ast_t* body, ast_t* def_tps, ast_t* typeargs,
   ast_t* m_tps, ast_t* r_tps, pass_opt_t* opt, alias_descendant_fn fn,
-  void* ctx, astlist_t* seen_defs, alias_memo_t** seen_alias_refs,
+  void* ctx, astlist_t* seen_defs, walk_refs_t* seen_alias_refs,
   size_t* steps, bool* over_limit)
 {
   if(body == NULL)
@@ -3318,7 +3375,7 @@ static bool walk_body_arrows(ast_t* body, ast_t* def_tps, ast_t* typeargs,
 // time.
 static bool walk_growing_args(const alias_growth_t* growth, ast_t* type,
   ast_t* def_tps, ast_t* typeargs, pass_opt_t* opt, alias_descendant_fn fn,
-  void* ctx, astlist_t* seen_defs, alias_memo_t** seen_alias_refs,
+  void* ctx, astlist_t* seen_defs, walk_refs_t* seen_alias_refs,
   size_t* steps, bool* over_limit)
 {
   if(ast_id(type) == TK_TYPEALIASREF)
@@ -3364,7 +3421,7 @@ static bool walk_growing_args(const alias_growth_t* growth, ast_t* type,
 
 static bool walk_alias_descendants_rec(ast_t* type, pass_opt_t* opt,
   alias_descendant_fn fn, void* ctx, astlist_t* seen_defs,
-  alias_memo_t** seen_alias_refs, size_t* steps, bool* over_limit)
+  walk_refs_t* seen_alias_refs, size_t* steps, bool* over_limit)
 {
   if(type == NULL)
     return true;
@@ -3379,10 +3436,10 @@ static bool walk_alias_descendants_rec(ast_t* type, pass_opt_t* opt,
   {
     const void* ignored;
 
-    if(alias_memo_get(*seen_alias_refs, type, &ignored))
+    if(alias_memo_get(seen_alias_refs->memo, type, &ignored))
       return true;
 
-    alias_memo_add(seen_alias_refs, type, NULL);
+    alias_memo_add(&seen_alias_refs->memo, type, NULL);
   }
 
   if(!fn(type, opt, ctx))
@@ -3442,10 +3499,10 @@ static bool walk_alias_descendants_rec(ast_t* type, pass_opt_t* opt,
 
         const void* ignored;
 
-        if(alias_memo_get(*seen_alias_refs, type, &ignored))
+        if(alias_memo_get(seen_alias_refs->memo, type, &ignored))
           return true;
 
-        alias_memo_add(seen_alias_refs, type, NULL);
+        alias_memo_add(&seen_alias_refs->memo, type, NULL);
 
         astlist_t* next_defs = astlist_push(seen_defs, def);
         ast_t* members = ast_childidx(def, 4);
@@ -3467,6 +3524,9 @@ static bool walk_alias_descendants_rec(ast_t* type, pass_opt_t* opt,
 
             if(r_tps != NULL)
             {
+              seen_alias_refs->copies = astlist_push(seen_alias_refs->copies,
+                r_tps);
+
               for(ast_t* rtp = ast_child(r_tps); rtp != NULL;
                 rtp = ast_sibling(rtp))
                 ast_setdata(rtp, rtp);
@@ -3552,8 +3612,6 @@ static bool walk_alias_descendants_rec(ast_t* type, pass_opt_t* opt,
               }
             }
           }
-
-          ast_free_unattached(r_tps);
         }
 
         ast_t* popped = NULL;
@@ -3624,9 +3682,9 @@ static bool walk_alias_descendants_rec(ast_t* type, pass_opt_t* opt,
           ast_setid(ast_childidx(stripped, 3), TK_NONE);
           const void* ignored = NULL;
 
-          if(!alias_memo_get(*seen_alias_refs, stripped, &ignored))
+          if(!alias_memo_get(seen_alias_refs->memo, stripped, &ignored))
           {
-            alias_memo_add(seen_alias_refs, stripped, NULL);
+            alias_memo_add(&seen_alias_refs->memo, stripped, NULL);
 
             if((body != NULL) && type_has_direct_typealiasref(body))
             {
@@ -3726,14 +3784,23 @@ static bool walk_alias_descendants_rec(ast_t* type, pass_opt_t* opt,
 bool walk_alias_descendants(ast_t* type, ast_t* outer_alias_ref,
   pass_opt_t* opt, alias_descendant_fn fn, void* ctx)
 {
-  alias_memo_t* seen_aliases = NULL;
+  walk_refs_t seen_aliases = {NULL, NULL};
   size_t steps = 0;
   bool over_limit = false;
   unfold_scope_begin();
+  subtype_temp_typeparam_enter();
   bool ok = walk_alias_descendants_rec(type, opt, fn, ctx,
     NULL, &seen_aliases, &steps, &over_limit);
+  subtype_temp_typeparam_leave();
   unfold_scope_end();
-  alias_memo_free(seen_aliases);
+  alias_memo_free(seen_aliases.memo);
+
+  while(seen_aliases.copies != NULL)
+  {
+    ast_t* copy = NULL;
+    seen_aliases.copies = astlist_pop(seen_aliases.copies, &copy);
+    ast_free_unattached(copy);
+  }
 
   if(over_limit && (opt != NULL) && (outer_alias_ref != NULL))
   {
