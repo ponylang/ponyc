@@ -6221,7 +6221,7 @@ typedef struct guard_shared_t
   // with each level of aliases.
   type_pairs_t known;
 
-  // For AGREE_MERGE_EQUIVALENT, the type that each union becomes when its
+  // If guard_joins_tuples, the type that each union becomes when its
   // equivalent tuples are joined, or NULL if it stays as it is. `joined_types`
   // has those types. The comparison of two lambda types starts with an empty
   // one, because the type parameters in these types can be its own.
@@ -6243,13 +6243,14 @@ typedef enum
   AGREE_MERGE,
 
   // As AGREE_SAME, for two types that are subtypes of each other. Viewpoints,
-  // and the capabilities of type parameters, don't count.
+  // and the capabilities of type parameters, don't count. A union of equivalent
+  // tuples is the same as the tuple that they join to (see
+  // type_join_equivalent_tuples).
   AGREE_EQUIVALENT,
 
   // As AGREE_MERGE, for two types that are subtypes of each other. Viewpoints
   // don't count in two parts that are equivalent, and neither does a `!` or a
-  // `^` that a viewpoint makes irrelevant. A union of equivalent tuples is the
-  // same as the tuple that they join to (see type_join_equivalent_tuples).
+  // `^` that a viewpoint makes irrelevant. It joins tuples too.
   AGREE_MERGE_EQUIVALENT,
 
   // As AGREE_MERGE, but a type parameter in the first type, or a viewpoint
@@ -8035,6 +8036,14 @@ static bool guard_alias_opens(ast_t* alias, guard_agree_mode_t mode)
   return (mode == AGREE_EQUIVALENT) || subj_open_alias_can_unfold(alias);
 }
 
+// What `alias` names, if guard_alias_opens. The caller frees it.
+static ast_t* guard_open_alias(ast_t* alias, guard_agree_mode_t mode)
+{
+  return guard_keeps_recursive(mode) ?
+    typealias_unfold_nested_keep_recursive(alias) :
+    typealias_unfold_nested(alias);
+}
+
 // Collect the members of a union or intersection, through aliases, each of them
 // once. Aliases can name the same alias in more than one way, so without
 // `seen`, the number of members can double with each level.
@@ -8065,9 +8074,7 @@ static void guard_collect_members(ast_t* node, token_id kind,
     if(view)
       unfolded = viewpoint_open(node, NULL);
     else
-      unfolded = guard_keeps_recursive(mode) ?
-        typealias_unfold_nested_keep_recursive(node) :
-        typealias_unfold_nested(node);
+      unfolded = guard_open_alias(node, mode);
 
     if(unfolded != NULL)
     {
@@ -8620,13 +8627,26 @@ static bool guard_can_stand_for(ast_t* a, ast_t* b)
   }
 }
 
+// Set while guard_join_tuples joins tuples. The join compares the tuples with
+// guard_equivalent_types_merge.
+static __pony_thread_local bool guard_joining = false;
+
+// Whether a comparison in `mode` joins the equivalent tuples in a union. One
+// that a join makes doesn't, because with a recursive alias, that could need the
+// same join again. guard_join_tuples repeats the join instead.
+static bool guard_joins_tuples(guard_agree_mode_t mode)
+{
+  return (mode == AGREE_MERGE_EQUIVALENT) ||
+    ((mode == AGREE_EQUIVALENT) && !guard_joining);
+}
+
 // `type`, a union, with the members of the unions and with the tuples that its
 // aliases name. NULL if it doesn't have two tuples with the same number of
 // elements, so that there is nothing to join. The caller frees the result.
 static ast_t* guard_open_tuples(ast_t* type, guard_agree_mode_t mode)
 {
   // type_join_equivalent_tuples can open the aliases itself, but it would also
-  // open recursive ones, and those are compared as they are written.
+  // open a recursive one with a tuple when `mode` compares that as written.
   astlist_t* members = NULL;
   astlist_t* owned = NULL;
   astlist_t* seen = NULL;
@@ -8640,7 +8660,7 @@ static ast_t* guard_open_tuples(ast_t* type, guard_agree_mode_t mode)
     // A member can still be an alias, if it names a type that isn't a union.
     ast_t* member = astlist_data(m);
     ast_t* unfolded = guard_is_open_alias(member, mode) ?
-      typealias_unfold_nested_keep_recursive(member) : NULL;
+      guard_open_alias(member, mode) : NULL;
 
     if(unfolded == NULL)
       unfolded = ast_dup(member);
@@ -8690,7 +8710,10 @@ static ast_t* guard_join_tuples(ast_t* type, const guard_agree_t* with,
   // with. Each time, there are fewer tuples.
   while(open != NULL)
   {
+    bool outer = guard_joining;
+    guard_joining = true;
     ast_t* next = type_join_equivalent_tuples(opt, true, true, open);
+    guard_joining = outer;
     ast_free_unattached(open);
 
     if(next == NULL)
@@ -8754,8 +8777,8 @@ static bool guard_same_members(ast_t* a, ast_t* b, const guard_agree_t* with)
   return same;
 }
 
-// guard_types_agree_rec for AGREE_MERGE_EQUIVALENT, for two types of which at
-// least one is a union. This joins the equivalent tuples in each before it
+// guard_types_agree_rec if guard_joins_tuples, for two types of which at least
+// one is a union. This joins the equivalent tuples in each before it
 // compares them. A tuple keeps the aliases in it as they are written. So an
 // element `(W | H)`, where W and H are aliases for equivalent tuples, can be the
 // same type as the tuple that those join to.
@@ -8882,7 +8905,7 @@ static guard_rel_t guard_types_agree_rec(ast_t* a, ast_t* b,
   if(alias)
     return guard_aliases_agree(a, b, with, opt);
 
-  if((with->mode == AGREE_MERGE_EQUIVALENT) &&
+  if(guard_joins_tuples(with->mode) &&
     ((ast_id(a) == TK_UNIONTYPE) || (ast_id(b) == TK_UNIONTYPE)))
     return guard_unions_agree(a, b, with, opt);
 
