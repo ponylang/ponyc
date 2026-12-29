@@ -828,6 +828,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Make `_final`, `\noalloc\`, and consumed-field receiver checks order-independent and enforce a 1024-combination limit ([PR #9517](https://github.com/ponylang/ponyc/pull/9517))
 - Enforce constructability in `\noalloc\` checks and reject indeterminate `iftype` specialization guards ([PR #9522](https://github.com/ponylang/ponyc/pull/9522))
 - Fix ephemeral iso^ and trn^ viewpoint origins keeping named receiver types ([PR #9525](https://github.com/ponylang/ponyc/pull/9525))
+- Fix automatic constructor recovery for intersections, unions, and viewpoints ([PR #9526](https://github.com/ponylang/ponyc/pull/9526))
 
 ### Added
 
