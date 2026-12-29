@@ -6114,11 +6114,26 @@ static bool group_fails_for_receiver(group_check_t* c, ast_t* this_cap,
   return fails;
 }
 
+// Whether a guard in `group` has a `this->` in it.
+static bool group_guards_have_this(simplified_methodgroup_t* group)
+{
+  for(size_t i = 0; i < group->spec_count; i++)
+  {
+    if(type_contains_thistype(group_method(group, i).guard))
+      return true;
+  }
+
+  return false;
+}
+
 // Whether some receiver shows that the subtype's methods don't agree with the
 // supertype's. A guard with `this` in it can hold for one receiver and not for
 // another, so comparing the guards of a method pair can leave the pair without
 // an answer that each receiver has. False if no such receiver was found, and
-// always for methods with type parameters.
+// always for methods with type parameters. Without a `this` in a guard, a
+// receiver can't show more than the comparison of the groups did. Comparing the
+// types again would then only multiply the time with each nested check that has
+// no answer.
 static PONY_NOINLINE bool group_fails_for_some_receiver(group_check_t* c,
   errorframe_t* errorf, pass_opt_t* opt)
 {
@@ -6127,7 +6142,8 @@ static PONY_NOINLINE bool group_fails_for_some_receiver(group_check_t* c,
 
   if((ast_id(ast_child(super)) != TK_BOX) ||
     (ast_id(ast_childidx(sub, 2)) != TK_NONE) ||
-    (ast_id(ast_childidx(super, 2)) != TK_NONE))
+    (ast_id(ast_childidx(super, 2)) != TK_NONE) ||
+    (!group_guards_have_this(c->sub_g) && !group_guards_have_this(c->super_g)))
     return false;
 
   static const token_id caps[] = {TK_REF, TK_VAL, TK_BOX};
