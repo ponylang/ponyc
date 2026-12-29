@@ -825,6 +825,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix viewpoint-adapted types keeping named receiver types on the left side ([PR #9509](https://github.com/ponylang/ponyc/pull/9509))
 - Fix `--thin-lto` rejecting valid `\noalloc\` calls across packages ([PR #9511](https://github.com/ponylang/ponyc/pull/9511))
 - Add semantic highlighting and fix references and stale symbols in pony-lsp ([PR #9519](https://github.com/ponylang/ponyc/pull/9519))
+- Make `_final`, `\noalloc\`, and consumed-field receiver checks order-independent and enforce a 1024-combination limit ([PR #9517](https://github.com/ponylang/ponyc/pull/9517))
 
 ### Added
 
@@ -1032,6 +1033,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Reject inherited methods that disagree on whether a type parameter is constructable ([PR #9455](https://github.com/ponylang/ponyc/pull/9455))
 - Reject a union of one type with itself as the receiver of a constructor or a function ([PR #9472](https://github.com/ponylang/ponyc/pull/9472))
 - Check each branch of an `iftype` argument in a call on an `iso` ([PR #9505](https://github.com/ponylang/ponyc/pull/9505))
+- Make `_final`, `\noalloc\`, and consumed-field receiver checks order-independent and enforce a 1024-combination limit ([PR #9517](https://github.com/ponylang/ponyc/pull/9517))
 
 ## [0.78.2] - 2026-11-12
 
