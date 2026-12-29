@@ -1634,6 +1634,22 @@ static bool branch_types_fit_unrecovered(pass_opt_t* opt, ast_t* control,
     &ctx);
 }
 
+static ast_t* post_recovery_type(pass_opt_t* opt, ast_t* control,
+  ast_t* target, bool* recovered_any);
+
+// Whether the type that `control` forms from its branches passes `check`. The
+// type that it has can be the declared type that the branches fit, which says
+// less about them.
+static bool own_type_passes(pass_opt_t* opt, ast_t* control,
+  value_type_check_t check, ast_t* context)
+{
+  bool recovered_any;
+  ast_t* own = post_recovery_type(opt, control, NULL, &recovered_any);
+  bool ok = (own != NULL) && check(context, own, opt);
+  ast_free_unattached(own);
+  return ok;
+}
+
 bool value_type_safe(pass_opt_t* opt, ast_t* value, ast_t* type,
   bool newref_recovered, value_type_check_t check, ast_t* context)
 {
@@ -1643,10 +1659,12 @@ bool value_type_safe(pass_opt_t* opt, ast_t* value, ast_t* type,
     return check(context, type, opt);
 
   // If the branches of an argument can't combine into a type, `type` is the
-  // parameter's, which says nothing about the branches.
+  // parameter's, which says nothing about the branches. Their union can leave
+  // one out, because a B ref and a B tag make a B tag.
   if(check(context, type, opt) && (newref_recovered ||
     (!iftype_used_declared_target(control) &&
-    branch_types_fit_unrecovered(opt, control, type, NULL))))
+    branch_types_fit_unrecovered(opt, control, type, NULL) &&
+    own_type_passes(opt, control, check, context))))
     return true;
 
   return branch_types_pass(opt, control, check, context);
@@ -2115,7 +2133,8 @@ static bool collect_post_recovery_branch(pass_opt_t* opt, ast_t* branch,
     return false;
 
   ast_t* value = branch_value(branch);
-  ast_t* recovered = recovered_newref_type(ctx->target, value, opt);
+  ast_t* recovered = (ctx->target != NULL) ?
+    recovered_newref_type(ctx->target, value, opt) : NULL;
   ast_t* inside = (recovered != NULL) ? recovered : branch_type;
   ast_t* outside = type_at_outer(opt, inside, value, ctx->control);
 
@@ -2135,10 +2154,11 @@ static bool collect_post_recovery_branch(pass_opt_t* opt, ast_t* branch,
 // Computes the type that `control` has after replacing recoverable
 // constructor-call leaves with their recovered types under `target`: the union
 // of the types that its values have outside of `control` and the iftypes in
-// it. Sets `*recovered_any` when at least one leaf recovered. Ignores a branch
-// that has no type because an error is already reported. Returns NULL if no
-// branch produces a value or if any other branch has no such type. The caller
-// frees the result with ast_free_unattached.
+// it. If `target` is NULL, no leaf recovers. Sets `*recovered_any` when at
+// least one leaf recovered. Ignores a branch that has no type because an error
+// is already reported. Returns NULL if no branch produces a value or if any
+// other branch has no such type. The caller frees the result with
+// ast_free_unattached.
 static ast_t* post_recovery_type(pass_opt_t* opt, ast_t* control,
   ast_t* target, bool* recovered_any)
 {

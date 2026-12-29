@@ -4955,7 +4955,25 @@ TEST_F(RecoverTest, IsoReceiverCallChecksEachBranchOfAnIftype)
     {"h.one(iftype X <: U8 then (if c then r else r end) else p end)", false},
     {"h.take[U8](1, iftype X <: U8 then r else p end)", false},
     {"t.one(iftype X <: U8 then g else p end)", true},
-    {"t.one(iftype X <: U8 then r else p end)", false}
+    {"t.one(iftype X <: U8 then r else p end)", false},
+
+    // Outside of the iftype, only the else branch fits the parameter, so the
+    // iftype gets the type of the parameter for a class too.
+    {"h.of[X](iftype X <: U8 then p else gx end)", true},
+    {"h.of[X](iftype X <: U8 then p else recover B[X] end end)", true},
+    {"h.of[X](iftype X <: U8 then p else rx end)", false},
+    {"h.of[X](iftype X <: U8 then r else px end)", false},
+    {"h.of[X](iftype X <: U8 then p else B[X] end)", false},
+    {"h.of[X](iftype X <: U8 then p elseif X <: U16 then px else rx end)",
+      false},
+    {"h.of[X](iftype X <: U8 then p else (if c then rx else rx end) end)",
+      false},
+    {"h.pair[X](iftype X <: U8 then (p, 1) else (px, 1) end)", true},
+    {"h.pair[X](iftype X <: U8 then (p, 1) else (rx, 1) end)", false},
+    {"t.of[X](iftype X <: U8 then p else rx end)", false},
+
+    // The type of the iftype is a B[X] tag without the parameter.
+    {"h.of[X](iftype X <: U8 then gx else rx end)", true}
   };
 
   for(const char* kind : {"class", "struct"})
@@ -4968,9 +4986,10 @@ TEST_F(RecoverTest, IsoReceiverCallChecksEachBranchOfAnIftype)
         "  fun ref one(y: B[U8] tag) => None\n"
         "  fun ref of[A](y: B[A] tag) => None\n"
         "  fun ref take[A](x: A, y: B[A] tag) => None\n"
+        "  fun ref pair[A](y: (B[A] tag, U8)) => None\n"
         "primitive P[X]\n"
         "  fun f(h: H iso, t: H trn, r: B[U8] ref, p: B[U8] val, g: B[U8] tag,\n"
-        "    px: B[X] val, c: Bool)\n"
+        "    px: B[X] val, rx: B[X] ref, gx: B[X] tag, c: Bool)\n"
         "  =>\n"
         "    " + c.call + "\n";
       SCOPED_TRACE(src);
@@ -4986,6 +5005,41 @@ TEST_F(RecoverTest, IsoReceiverCallChecksEachBranchOfAnIftype)
       }
     }
   }
+}
+
+TEST_F(RecoverTest, IsoReceiverCallChecksBranchesThatCantCombine)
+{
+  // A B[X] ref and a B[X] tag combine into a B[X] tag. A struct can't be in a
+  // union with a B[U8], so there each branch has to be safe by itself.
+#define CALL(kind) \
+    kind " B[T]\n" \
+    "  new create() => None\n" \
+    "class H[X]\n" \
+    "  fun ref one(y: B[X] tag) => None\n" \
+    "primitive P[X]\n" \
+    "  fun f(h: H[X] iso, p: B[U8] val, g: B[X] tag, r: B[X] ref) =>\n" \
+    "    h.one(iftype X <: U8 then p elseif X <: U16 then g else r end)\n"
+
+  TEST_COMPILE(CALL("class"));
+  TEST_ERRORS_1(CALL("struct"),
+    "receiver type is not a subtype of target type");
+#undef CALL
+}
+
+TEST_F(RecoverTest, AutoRecoverConstructorChecksEachBranchOfAnIftype)
+{
+#define CALL(arg) \
+    "class B[T]\n" \
+    "  new create() => None\n" \
+    "class K[X]\n" \
+    "  new create(y: B[X] tag) => None\n" \
+    "primitive P[X]\n" \
+    "  fun f(r: B[U8] ref, p: B[U8] val, q: B[X] val) =>\n" \
+    "    let k: K[X] iso = K[X](iftype X <: U8 then " arg " else q end)\n"
+
+  TEST_COMPILE(CALL("p"));
+  TEST_ERRORS_1(CALL("r"), "right side must be a subtype of left side");
+#undef CALL
 }
 
 TEST_F(RecoverTest, CantAutoRecover_IsoReceiverCallWithRecoveredBranch)
