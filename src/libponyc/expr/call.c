@@ -4393,6 +4393,32 @@ static noalloc_check_t check_noalloc_receiver(pass_opt_t* opt, ast_t* ast,
     return NOALLOC_FAIL;
   }
 
+  // Method kind is invariant across a method group. Settle `be` and `new`
+  // immediately without evaluating `iftype` specialization guards.
+  if(ast_id(callee->ast) == TK_BE)
+  {
+    if(report_errors)
+      noalloc_behaviour_call_error(opt, ast);
+
+    deferred_reify_free(callee);
+    return NOALLOC_FAIL;
+  }
+
+  if(ast_id(callee->ast) == TK_NEW)
+  {
+    if(report_errors)
+    {
+      ast_error(opt->check.errors, ast,
+        "a 'noalloc' method cannot make a virtual call to a non-'noalloc' "
+        "method");
+      ast_error_continue(opt->check.errors, callee->ast,
+        "this method is a constructor, not a 'noalloc' function");
+    }
+
+    deferred_reify_free(callee);
+    return NOALLOC_FAIL;
+  }
+
   bool indeterminate = false;
   astlist_t* methods = lookup_reachable_methods_ex(opt, callee, typeargs, true,
     &indeterminate);
@@ -4401,15 +4427,6 @@ static noalloc_check_t check_noalloc_receiver(pass_opt_t* opt, ast_t* ast,
   for(astlist_t* p = methods; p != NULL; p = astlist_next(p))
   {
     ast_t* method = astlist_data(p);
-
-    if(ast_id(method) == TK_BE)
-    {
-      if(report_errors)
-        noalloc_behaviour_call_error(opt, ast);
-
-      res = NOALLOC_FAIL;
-      break;
-    }
 
     if(!ast_has_annotation(method, "noalloc", opt->strtab))
     {
@@ -4515,11 +4532,12 @@ static bool finds_behaviour(pass_opt_t* opt, ast_t* call, ast_t* lhs)
 }
 
 // In a 'noalloc' method, checks that a call on a receiver of `r_type` doesn't
-// run a behaviour, or a method that isn't 'noalloc'. If the receiver can have
-// only one concrete type, only a behaviour is an error here. In a release
-// build, a check of the generated code reports an allocation or anything else
-// that 'noalloc' forbids. `lhs` is the reference to the method, or the pattern
-// that a match calls eq on. `behaviour` is what finds_behaviour gives.
+// run a behaviour, or a method that isn't a 'noalloc' function. If the
+// receiver can have only one concrete type, only a behaviour is an error here.
+// In a release build, a check of the generated code reports an allocation or
+// anything else that 'noalloc' forbids. `lhs` is the reference to the method,
+// or the pattern that a match calls eq on. `behaviour` is what finds_behaviour
+// gives.
 static bool check_noalloc_method(pass_opt_t* opt, ast_t* ast, ast_t* lhs,
   ast_t* r_type, const char* name, ast_t* typeargs, bool behaviour)
 {
@@ -4751,17 +4769,8 @@ static bool method_call(pass_opt_t* opt, ast_t* ast)
   if(!check_noalloc_bare_call(opt, ast, lhs, type))
     return false;
 
-  // Only check fun and be calls — constructors on interfaces/traits are
-  // already prohibited by the language.
-  ast_t* r_type = NULL;
-  ast_t* effective_r = NULL;
-
-  if((ast_id(lhs) == TK_FUNREF) || (ast_id(lhs) == TK_BEREF))
-  {
-    r_type = method_receiver_type(lhs);
-    effective_r = method_ref_effective_receiver_type(lhs, r_type, opt);
-  }
-
+  ast_t* r_type = method_receiver_type(lhs);
+  ast_t* effective_r = method_ref_effective_receiver_type(lhs, r_type, opt);
   bool noalloc_ok = check_noalloc_method_call(opt, ast, lhs, effective_r);
 
   if(effective_r != r_type)
