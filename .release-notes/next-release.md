@@ -2644,6 +2644,8 @@ If you need one of the types in the condition after the `iftype`, declare that t
 
 The same limit applies to a value that a lambda, an object literal or a partial application in the branch captures. In a lambda, write the type of the capture, as in `{()(x: A = x) => ...}`. In an object literal that isn't an actor, use a field with a type, as in `let x: A = x`. Otherwise, assign the value to a variable that you declare before the `iftype`, and put the literal after the `iftype`.
 
+When a type alias containing a lambda type expands past the compiler's complexity limit in type arguments or type parameter constraints that can affect an intersection type, `ponyc` reports "type alias expansion is too complex to check its intersection types". Type aliases containing a lambda type still compile when their growing or permuting type arguments and type parameter constraints stay outside intersection types and viewpoints that can reach an intersection type.
+
 In the `http_client` package, the `Version` type alias is now `(HTTP10 | HTTP11)`. It holds the same two values as before.
 
 ## Fix `_final` methods that could send a message through a type parameter
