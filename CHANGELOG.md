@@ -830,6 +830,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix ephemeral iso^ and trn^ viewpoint origins keeping named receiver types ([PR #9525](https://github.com/ponylang/ponyc/pull/9525))
 - Fix automatic constructor recovery for intersections, unions, and viewpoints ([PR #9526](https://github.com/ponylang/ponyc/pull/9526))
 - Reject constructor calls on non-concrete receivers in `\noalloc\` methods before code generation ([PR #9537](https://github.com/ponylang/ponyc/pull/9537))
+- Fix 'this->' viewpoints in lambdas inside non-box methods and field initialisers ([PR #9536](https://github.com/ponylang/ponyc/pull/9536))
 
 ### Added
 
