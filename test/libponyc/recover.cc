@@ -6040,6 +6040,75 @@ TEST_F(RecoverTest, CanRecover_StructBranchesForAJoinedParameter)
   }
 }
 
+TEST_F(RecoverTest, CanRecover_StructBranchesForJoinedAlias)
+{
+  const struct
+  {
+    const char* kind;
+    const char* v;
+    const char* w;
+    const char* arg;
+  } rows[] =
+  {
+    {"struct", "AliasB[A]", "B[U8] box", "if c then B[U8] else p end"},
+    {"struct", "AliasB[A]", "B[U8] box",
+      "match c | true => B[U8] else p end"},
+    {"struct", "AliasB[A]", "B[U8] box",
+      "iftype Z <: U8 then B[U8] else p end"},
+    {"class", "AliasB[A]", "B[U8] box", "if c then B[U8] else p end"}
+  };
+
+  for(const auto& row : rows)
+  {
+    for(const char* u : {"(V | W)", "(W | V)"})
+    {
+      for(const char* typearg : {"", "[U8]"})
+      {
+        std::string src = std::string(row.kind) +
+          " B[T]\n"
+          "  new create() => None\n"
+          "type AliasB[T] is B[T] val\n"
+          "primitive V\n"
+          "  fun f[A](x: A, y: " + std::string(row.v) + ") => None\n"
+          "primitive W\n"
+          "  fun f[A](x: A, y: " + std::string(row.w) + ") => None\n"
+          "primitive P\n"
+          "  fun g[Z: Any val](u: " + u + ", c: Bool, p: B[U8] val) =>\n"
+          "    u.f" + typearg + "(U8(1), " + row.arg + ")\n"
+          "actor Main\n"
+          "  new create(env: Env) =>\n"
+          "    P.g[U8](V, true, recover B[U8] end)\n";
+        SCOPED_TRACE(src);
+        TearDown();
+        SetUp();
+        TEST_COMPILE_IR(src.c_str());
+      }
+    }
+  }
+
+  // Negative: an unrecoverable struct constructor still fails with an alias
+  // combined target.
+  {
+    const char* src =
+      "class R\n"
+      "struct B[T]\n"
+      "  new create() => None\n"
+      "  new keep(r: R) => None\n"
+      "type AliasB[T] is B[T] val\n"
+      "primitive V\n"
+      "  fun f[A](x: A, y: AliasB[A]) => None\n"
+      "primitive W\n"
+      "  fun f[A](x: A, y: B[U8] box) => None\n"
+      "primitive P\n"
+      "  fun g(u: (V | W), c: Bool, p: B[U8] val, r: R) =>\n"
+      "    u.f[U8](U8(1), if c then B[U8].keep(r) else p end)\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_ERRORS_1(src, "a struct can't be a member of a union type");
+  }
+}
+
 TEST_F(RecoverTest, CanRecover_StructBranchesForAnyFormOfJoinedCall)
 {
   for(const char* call : {
