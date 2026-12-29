@@ -545,6 +545,10 @@ token_id viewpoint_receiver_cap(ast_t* type, pass_opt_t* opt);
  */
 ast_t* viewpoint_lower(ast_t* type, pass_opt_t* opt);
 
+// Maximum linked type-parameter correlation split steps per capability-listing
+// call before combining arrow sides independently.
+#define VIEWPOINT_POSSIBLE_CAPS_SPLIT_MAX 256
+
 /**
  * Adds each capability a value of `type` can have, with its ephemerality,
  * to `caps` and `ephs`, skipping pairs already in them, and updates
@@ -552,8 +556,13 @@ ast_t* viewpoint_lower(ast_t* type, pass_opt_t* opt);
  * the capabilities can't be listed, including when a viewpoint in `type`
  * can't be read through.
  *
- * `this` is ref, val or box: a this-> binds to the receiver of a box method,
- * and a call on an iso or trn receiver dispatches it as one of those.
+ * `this` is val or box, plus ref when viewpoint_this_can_be_ref(opt) is true:
+ * a this-> binds to the receiver of a box method, and a call on an iso or trn
+ * receiver dispatches it as one of those. Shared `this` across an arrow's left
+ * side, right side, and view context is correlated. Linked type parameters
+ * across those positions are correlated up to
+ * VIEWPOINT_POSSIBLE_CAPS_SPLIT_MAX steps; beyond that limit, the sides are
+ * combined independently (giving a superset).
  */
 bool viewpoint_possible_caps(ast_t* type, token_id* caps, token_id* ephs,
   int* count, pass_opt_t* opt);
@@ -576,15 +585,20 @@ bool viewpoint_readable_caps(ast_t* type, token_id* caps, token_id* ephs,
   int* count, pass_opt_t* opt);
 
 /**
- * As viewpoint_possible_caps, but a type parameter in `type` has each
- * capability in the set that is written on it.
+ * As viewpoint_possible_caps, except a type parameter in `type` has each
+ * capability in the set written on it, `this` is always ref, val, or box,
+ * and linked type parameters across arrow sides and view contexts are
+ * combined independently.
  */
 bool viewpoint_written_caps(ast_t* type, token_id* caps, token_id* ephs,
   int* count, pass_opt_t* opt);
 
 /**
  * Like viewpoint_possible_caps, with `this` having the capabilities in
- * `this_cap`, a capability or capability set, in place of ref, val or box.
+ * `this_cap`, a capability or capability set, in place of the default
+ * capabilities for `this`. Shared `this` correlation applies for `TK_CAP_READ`
+ * and concrete `this_cap`; other capability sets combine sides independently
+ * (giving a superset).
  */
 bool viewpoint_possible_caps_this(ast_t* type, token_id this_cap,
   token_id* caps, token_id* ephs, int* count, pass_opt_t* opt);

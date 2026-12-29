@@ -4921,6 +4921,14 @@ TEST_F(TypeParamsTest, ValueThatFitsEveryElementOfAUnionConstraint)
     "fun f[A: C iso](): None =>\n"
     "    iftype A <: (D box | C #send) then\n"
     "      let h: (H[A, C iso] | None) = None\n"
+    "    end",
+    // The A! of a C trn^ is a C trn, so only (C trn^, C trn) enters the inner
+    // branch, where both box->A! and B! are C box.
+    "fun f[A: C #any*, B: A!](): None =>\n"
+    "    iftype A <: (C trn^ | C ref) then\n"
+    "      iftype B <: C trn then\n"
+    "        let h: (H[box->A!, B!] | None) = None\n"
+    "      end\n"
     "    end"
   };
 
@@ -4997,10 +5005,11 @@ TEST_F(TypeParamsTest, ValueThatDoesntFitEveryElementOfAUnionConstraint)
       assign},
     {"fun f[A: (C ref | C iso | C tag)](s: C val): None =>\n"
       "    iftype A <: (C #send | C tag) then let a: A = s end", assign},
-    // The A! of a C trn^ is a C trn, and B can be that.
-    {"fun f[A: C #any*, B: A!](): None =>\n"
+    // B can be C trn^ when A is C trn^, and then B! is C trn while box->A! is
+    // C box.
+    {"fun f[A: C #any*, B: A](): None =>\n"
       "    iftype A <: (C trn^ | C ref) then\n"
-      "      iftype B <: C trn then\n"
+      "      iftype B <: C trn^ then\n"
       "        let h: (H[box->A!, B!] | None) = None\n"
       "      end\n"
       "    end", outside},

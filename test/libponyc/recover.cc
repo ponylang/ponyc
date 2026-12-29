@@ -5795,11 +5795,6 @@ TEST_F(RecoverTest, CanRecover_ViewpointToCapabilityThatFitsTheValue)
     // Only the first element changes.
     "fun f[A: C ref](s: {(): (trn->A, C iso^)} val): (A trn^, C trn^) =>\n"
     "    recover trn s() end",
-
-    // A viewpoint with a ! as a whole becomes a tag, which is safe beside the
-    // iso.
-    "fun f[A: C #any](s: {(): (TrnView[A]!, C ref)} val): (A tag, C iso^) =>\n"
-    "    recover s() end",
   };
 
   for(const char* method : methods)
@@ -5853,10 +5848,12 @@ TEST_F(RecoverTest, CantRecover_ViewpointToCapabilityThatDoesntFitTheValue)
       body},
 
     // The elements can be the same object, so only one of them can become a
-    // trn, and the box->A can be a box that aliases the iso.
+    // trn, and a non-sendable viewpoint kept unchanged can alias the iso.
     {"fun f[A: C ref](s: {(): (trn->A, C ref)} val): (A trn^, C trn^) =>\n"
       "    recover trn s() end", recover},
     {"fun f[A: C #any](s: {(): (box->A, C ref)} val): (box->A, C iso^) =>\n"
+      "    recover s() end", recover},
+    {"fun f[A: C #any](s: {(): (TrnView[A]!, C ref)} val): (A tag, C iso^) =>\n"
       "    recover s() end", recover},
   };
 
@@ -5984,5 +5981,958 @@ TEST_F(RecoverTest, CantRecover_StructBranchesForAJoinedParameter)
     TearDown();
     SetUp();
     TEST_ERRORS_1(src.c_str(), struct_error);
+  }
+}
+
+TEST_F(RecoverTest, Recover_ExplicitStripsSendableViewpoint)
+{
+  const char* src =
+    "class Cell\n"
+    "class Boxed\n"
+    "  var cell: Cell iso = recover Cell end\n"
+    "  var ro: Cell val = recover Cell end\n"
+    "type IsoView[T: Boxed #any*] is T->Cell iso\n"
+    "class Inv[X: Any #any*]\n"
+    "  new create() => None\n"
+    "primitive Helper\n"
+    "  fun inv[X: Any #any*](x: X): Inv[X] => Inv[X]\n"
+    "primitive P\n"
+    "  fun strip_iso_mixed[T: Boxed #any*](make: {(): T} val) =>\n"
+    "    iftype T <: (Boxed iso^ | Boxed iso) then\n"
+    "      let r_mixed = recover iso make().cell end\n"
+    "      let r_mixed_kept = recover make().cell end\n"
+    "      let exact: Inv[Cell iso!] =\n"
+    "        Helper.inv(recover iso make().cell end)\n"
+    "      let exact_kept: Inv[IsoView[T]!] =\n"
+    "        Helper.inv(recover make().cell end)\n"
+    "    end\n"
+    "  fun strip_iso_trn[T: Boxed #any](make: {(): T} val) =>\n"
+    "    iftype T <: (Boxed iso | Boxed trn) then\n"
+    "      let r_trn_iso = recover iso make().cell end\n"
+    "      let r_trn_tag = recover tag make().cell end\n"
+    "      let r_trn_kept = recover make().cell end\n"
+    "    end\n"
+    "  fun strip_val[A: Cell iso](s: {(): val->A} val) =>\n"
+    "    let r_val = recover val s() end\n"
+    "    let r_val_kept = recover s() end\n"
+    "  fun strip_iso_ephemeral[T: Boxed #any*](make: {(): T} val) =>\n"
+    "    iftype T <: Boxed iso^ then\n"
+    "      let r_e_iso = recover iso make().cell end\n"
+    "      let r_e_trn: Cell trn = recover trn make().cell end\n"
+    "      let r_e_ref: Cell ref = recover ref make().cell end\n"
+    "      let r_e_val = recover val make().cell end\n"
+    "      let r_e_box: Cell box = recover box make().cell end\n"
+    "      let r_e_tag: Cell tag = recover tag make().cell end\n"
+    "      let exact_e_iso: Inv[Cell iso] =\n"
+    "        Helper.inv(recover iso make().cell end)\n"
+    "      let exact_e_val: Inv[Cell val] =\n"
+    "        Helper.inv(recover val make().cell end)\n"
+    "      let r_e_tup: (Cell iso, Cell iso) =\n"
+    "        recover iso\n"
+    "          let c: Cell ref = Cell\n"
+    "          (make().cell, c)\n"
+    "        end\n"
+    "    end\n"
+    "  fun default_keeps_aliased_iso(x: Cell iso!) =>\n"
+    "    let r_iso_aliased = recover x end\n"
+    "    let exact_iso_aliased: Inv[Cell iso!] = Helper.inv(recover x end)\n";
+
+  TEST_COMPILE(src);
+  ASSERT_EQ(TK_NOMINAL, ast_id(type_of("r_mixed")));
+  ASSERT_EQ(TK_ARROW, ast_id(type_of("r_mixed_kept")));
+  ASSERT_EQ(TK_NOMINAL, ast_id(type_of("r_trn_iso")));
+  ASSERT_EQ(TK_NOMINAL, ast_id(type_of("r_trn_tag")));
+  ASSERT_EQ(TK_ARROW, ast_id(type_of("r_trn_kept")));
+  ASSERT_EQ(TK_TYPEPARAMREF, ast_id(type_of("r_val")));
+  ASSERT_EQ(TK_ARROW, ast_id(type_of("r_val_kept")));
+  ASSERT_EQ(TK_NOMINAL, ast_id(type_of("r_e_iso")));
+  ASSERT_EQ(TK_ISO, type_cap(type_of("r_e_iso")));
+  ASSERT_EQ(TK_NOMINAL, ast_id(type_of("r_e_val")));
+  ASSERT_EQ(TK_VAL, type_cap(type_of("r_e_val")));
+  ASSERT_EQ(TK_NOMINAL, ast_id(type_of("r_iso_aliased")));
+  ASSERT_EQ(TK_ISO, type_cap(type_of("r_iso_aliased")));
+  ASSERT_EQ(TK_ALIASED, type_eph(type_of("r_iso_aliased")));
+}
+
+TEST_F(RecoverTest, CantRecover_ExplicitSendableViewpointRejectsInvalidCases)
+{
+  // Default recover keeps a sendable viewpoint unchanged rather than stripping
+  // its origin, so T->Cell iso (which can be Cell iso^ when T is Boxed iso^)
+  // does not match Inv[Cell iso!].
+  const char* default_keeps =
+    "class Cell\n"
+    "class Boxed\n"
+    "  var cell: Cell iso = recover Cell end\n"
+    "class Inv[X: Any #any*]\n"
+    "  new create() => None\n"
+    "primitive Helper\n"
+    "  fun inv[X: Any #any*](x: X): Inv[X] => Inv[X]\n"
+    "primitive P\n"
+    "  fun f[T: Boxed #any*](make: {(): T} val) =>\n"
+    "    iftype T <: (Boxed iso^ | Boxed iso) then\n"
+    "      let exact: Inv[Cell iso!] = Helper.inv(recover make().cell end)\n"
+    "    end\n";
+
+  TEST_ERRORS_1(default_keeps,
+    "right side must be a subtype of left side");
+
+  // When T can be box, T->Cell iso can be tag and cannot recover to iso.
+  const char* maybe_tag =
+    "class Cell\n"
+    "class Boxed\n"
+    "  var cell: Cell iso = recover Cell end\n"
+    "primitive P\n"
+    "  fun f[T: Boxed #any](make: {(): T} val): Cell iso =>\n"
+    "    iftype T <: (Boxed iso | Boxed box) then\n"
+    "      recover iso make().cell end\n"
+    "    else\n"
+    "      recover Cell end\n"
+    "    end\n";
+
+  TearDown();
+  SetUp();
+  TEST_ERRORS_1(maybe_tag, "can't recover to this capability");
+
+  // Non-ephemeral iso cannot recover to val.
+  const char* aliased_iso_to_val =
+    "class Cell\n"
+    "class Boxed\n"
+    "  var cell: Cell iso = recover Cell end\n"
+    "primitive P\n"
+    "  fun f[T: Boxed #any](make: {(): T} val): Cell val =>\n"
+    "    iftype T <: (Boxed iso | Boxed trn) then\n"
+    "      recover val make().cell end\n"
+    "    else\n"
+    "      recover Cell end\n"
+    "    end\n";
+
+  TearDown();
+  SetUp();
+  TEST_ERRORS_1(aliased_iso_to_val, "can't recover to this capability");
+}
+
+TEST_F(RecoverTest, Recover_DefaultKeepsAliasedNonSendableTagLubViewpoint)
+{
+  const char* ok =
+    "class C\n"
+    "class Inv[X]\n"
+    "  new create() => None\n"
+    "type TrnView[X: C #any] is trn->X\n"
+    "primitive Helper\n"
+    "  fun inv[X](x: X): Inv[X] => Inv[X]\n"
+    "primitive P\n"
+    "  fun standalone[A: C #any](s: {(): TrnView[A]!} val) =>\n"
+    "    let r = recover s() end\n"
+    "    let exact: Inv[TrnView[A]!] = Helper.inv(r)\n"
+    "  fun beside_sendable[A: C #any](s: {(): (TrnView[A]!, U8)} val):\n"
+    "    (TrnView[A]!, U8)\n"
+    "  =>\n"
+    "    recover s() end\n"
+    "  fun two_kept[A: C #any, B: C #any](\n"
+    "    s: {(): (TrnView[A]!, TrnView[B]!)} val):\n"
+    "    (TrnView[A]!, TrnView[B]!)\n"
+    "  =>\n"
+    "    recover s() end\n"
+    "  fun explicit_tag[A: C #any](s: {(): (TrnView[A]!, C ref)} val):\n"
+    "    (A tag, C tag)\n"
+    "  =>\n"
+    "    recover tag s() end\n";
+
+  TEST_COMPILE(ok);
+
+  const char* bad_methods[] = {
+    // Lifted mutable element before a kept non-sendable viewpoint.
+    "fun f[A: C #any](s: {(): (C ref, TrnView[A]!)} val): (C iso^, A tag) =>\n"
+    "    recover s() end",
+    // Kept non-sendable viewpoint beside a lifted readable element.
+    "fun f[A: C #any](s: {(): (TrnView[A]!, C box)} val):\n"
+    "    (TrnView[A]!, C val)\n"
+    "  =>\n"
+    "    recover s() end",
+  };
+
+  for(const char* method : bad_methods)
+  {
+    SCOPED_TRACE(method);
+    TearDown();
+    SetUp();
+    TEST_ERRORS_1(viewpoint_recover_program(method).c_str(),
+      "can't recover to this capability");
+  }
+}
+
+TEST_F(RecoverTest, Recover_IntersectionAsSingleTupleElement)
+{
+  const char* ok =
+    "trait I1\n"
+    "trait I2\n"
+    "trait I3\n"
+    "trait I4\n"
+    "class Impl is (I1 & I2 & I3 & I4)\n"
+    "class Cell\n"
+    "class Boxed\n"
+    "primitive P\n"
+    "  fun single_isect(): ((I1 iso^ & I2 iso^), U8) =>\n"
+    "    recover\n"
+    "      let x: (I1 ref & I2 ref) = Impl\n"
+    "      (x, U8(1))\n"
+    "    end\n"
+    "  fun reversed_order(): (U8, (I1 iso^ & I2 iso^)) =>\n"
+    "    recover\n"
+    "      let x: (I1 ref & I2 ref) = Impl\n"
+    "      (U8(1), x)\n"
+    "    end\n"
+    "  fun explicit_iso(z: Cell iso): ((I1 iso^ & I2 iso^), Cell iso^) =>\n"
+    "    recover iso\n"
+    "      let x: (I1 ref & I2 ref) = Impl\n"
+    "      (x, consume z)\n"
+    "    end\n"
+    "  fun nested_isect(): (((I1 iso^ & I2 iso^) & I3 iso^), U8) =>\n"
+    "    recover\n"
+    "      let x: ((I1 ref & I2 ref) & I3 ref) = Impl\n"
+    "      (x, U8(1))\n"
+    "    end\n"
+    "  fun beside_sendable_isect(y: (I1 val & I2 val)):\n"
+    "    ((I1 iso^ & I2 iso^), (I1 val & I2 val))\n"
+    "  =>\n"
+    "    recover\n"
+    "      let x: (I1 ref & I2 ref) = Impl\n"
+    "      (x, y)\n"
+    "    end\n"
+    "  fun two_readable_isects(): ((I1 val & I2 val), (I3 val & I4 val)) =>\n"
+    "    recover\n"
+    "      let x: (I1 box & I2 box) = Impl\n"
+    "      let y: (I3 box & I4 box) = Impl\n"
+    "      (x, y)\n"
+    "    end\n"
+    "  fun viewpoint_isect_tuple[T: Boxed ref](\n"
+    "    s: {(): ((T->I1 ref & T->I2 ref), U8)} val):\n"
+    "    ((I1 iso^ & I2 iso^), U8)\n"
+    "  =>\n"
+    "    recover s() end\n";
+
+  TEST_COMPILE(ok);
+
+  const char* bad_cases[] = {
+    // Mutable intersection beside another mutable element.
+    "trait I1\n"
+    "trait I2\n"
+    "class Impl is (I1 & I2)\n"
+    "class Cell\n"
+    "primitive P\n"
+    "  fun f() =>\n"
+    "    recover\n"
+    "      let x: (I1 ref & I2 ref) = Impl\n"
+    "      let y: Cell ref = Cell\n"
+    "      (x, y)\n"
+    "    end\n",
+    // Two mutable intersections in one tuple.
+    "trait I1\n"
+    "trait I2\n"
+    "trait I3\n"
+    "trait I4\n"
+    "class Impl is (I1 & I2 & I3 & I4)\n"
+    "primitive P\n"
+    "  fun f() =>\n"
+    "    recover\n"
+    "      let x: (I1 ref & I2 ref) = Impl\n"
+    "      let y: (I3 ref & I4 ref) = Impl\n"
+    "      (x, y)\n"
+    "    end\n",
+    // Readable intersection beside mutable element.
+    "trait I1\n"
+    "trait I2\n"
+    "class Impl is (I1 & I2)\n"
+    "class Cell\n"
+    "primitive P\n"
+    "  fun f() =>\n"
+    "    recover\n"
+    "      let x: (I1 box & I2 box) = Impl\n"
+    "      let y: Cell ref = Cell\n"
+    "      (x, y)\n"
+    "    end\n",
+    // Viewpoint intersection beside mutable element.
+    "trait I1\n"
+    "trait I2\n"
+    "class Cell\n"
+    "class Boxed\n"
+    "primitive P\n"
+    "  fun f[T: Boxed ref](\n"
+    "    s: {(): ((T->I1 ref & T->I2 ref), Cell ref)} val)\n"
+    "  =>\n"
+    "    recover s() end\n",
+  };
+
+  for(const char* src : bad_cases)
+  {
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_ERRORS_1(src, "can't recover to this capability");
+  }
+}
+
+TEST_F(RecoverTest, Recover_ViewpointIntersectionUniformRecovery)
+{
+  const char* ok =
+    "trait I1\n"
+    "trait I2\n"
+    "trait I3\n"
+    "trait I4\n"
+    "class Cell\n"
+    "class Impl is (I1 & I2 & I3 & I4)\n"
+    "class Boxed\n"
+    "  var both_iso: (I1 iso & I2 iso) = recover Impl end\n"
+    "  var both_trn: (I1 trn & I2 trn) = recover trn Impl end\n"
+    "type IsoI1[T: Boxed #any*] is T->I1 iso\n"
+    "type IsoI2[T: Boxed #any*] is T->I2 iso\n"
+    "type ViewI1[T: Boxed #read] is T->I1 ref\n"
+    "type BothView[T: Boxed #read] is T->(I1 ref & I2 ref)\n"
+    "type ReadBox is Boxed box\n"
+    "type OrigView[X: Boxed #read, A: I1 #any] is X->A\n"
+    "class Inv[X: Any #any*]\n"
+    "  new create() => None\n"
+    "primitive Helper\n"
+    "  fun inv[X: Any #any*](x: X): Inv[X] => Inv[X]\n"
+    "primitive P\n"
+    "  fun strip_sendable_isect_mixed[T: Boxed #any*](make: {(): T} val) =>\n"
+    "    iftype T <: (Boxed iso^ | Boxed iso) then\n"
+    "      let r_isect_stripped = recover iso make().both_iso end\n"
+    "      let r_isect_kept = recover make().both_iso end\n"
+    "      let exact: Inv[(I1 iso! & I2 iso!)] =\n"
+    "        Helper.inv(recover iso make().both_iso end)\n"
+    "      let exact_kept: Inv[(IsoI1[T]! & IsoI2[T]!)] =\n"
+    "        Helper.inv(recover make().both_iso end)\n"
+    "    end\n"
+    "  fun strip_sendable_isect[T: Boxed #any](make: {(): T} val) =>\n"
+    "    iftype T <: (Boxed iso | Boxed trn) then\n"
+    "      let r_isect_trn = recover iso make().both_iso end\n"
+    "      let r_isect_trn_kept = recover make().both_iso end\n"
+    "    end\n"
+    "  fun combined_lub[T: Boxed #any](make: {(): T} val) =>\n"
+    "    iftype T <: (Boxed ref | Boxed trn) then\n"
+    "      let r: (I1 val & I2 val) =\n"
+    "        recover let b = make().both_trn; b end\n"
+    "      let bx: (I1 box & I2 box) =\n"
+    "        recover box let y = make().both_trn; y end\n"
+    "      let t: (I1 tag & I2 tag) =\n"
+    "        recover tag let y = make().both_trn; y end\n"
+    "    end\n"
+    "  fun combined_lub_in_tuple[T: Boxed #any](make: {(): T} val):\n"
+    "    ((I1 val & I2 val), Cell val)\n"
+    "  =>\n"
+    "    iftype T <: (Boxed ref | Boxed trn) then\n"
+    "      recover\n"
+    "        let b = make().both_trn\n"
+    "        let c: Cell box = Cell\n"
+    "        (b, c)\n"
+    "      end\n"
+    "    else\n"
+    "      recover (recover_dummy(), Cell) end\n"
+    "    end\n"
+    "  fun aliased_viewpoint_isect[T: Boxed #read](\n"
+    "    s: {(): (ViewI1[T] & T->I2 ref)} val): (I1 val & I2 val)\n"
+    "  =>\n"
+    "    recover s() end\n"
+    "  fun aliased_isect_member_first[T: Boxed #read](\n"
+    "    s: {(): (BothView[T] & BothView[T] & T->I3 ref)} val)\n"
+    "  =>\n"
+    "    let r_open_isect: ((I1 val & I2 val) & (I1 val & I2 val) & I3 val) =\n"
+    "      recover s() end\n"
+    "  fun aliased_isect_member_second[T: Boxed #read](\n"
+    "    s: {(): (T->I3 ref & BothView[T])} val)\n"
+    "  =>\n"
+    "    let r_prefix_open: (I3 val & (I1 val & I2 val)) = recover s() end\n"
+    "  fun mixed_non_viewpoint_isect[T: Boxed ref](\n"
+    "    s: {(): (I1 ref & T->I2 ref)} val): (I1 iso^ & I2 iso^)\n"
+    "  =>\n"
+    "    recover s() end\n"
+    "  fun mixed_non_viewpoint_isect_box[T: Boxed box](\n"
+    "    s: {(): (I1 box & T->I2 ref)} val): (I1 val & I2 val)\n"
+    "  =>\n"
+    "    recover s() end\n"
+    "  fun keep_unchanged_aliased_arrow[A: I1 #any](\n"
+    "    s: {(): OrigView[ReadBox, A]} val)\n"
+    "  =>\n"
+    "    let r_open_kept = recover s() end\n"
+    "    let exact_open_kept: Inv[OrigView[ReadBox, A]] =\n"
+    "      Helper.inv(recover s() end)\n"
+    "  fun recover_dummy(): (I1 val & I2 val) => Dummy\n"
+    "primitive Dummy is (I1 & I2)\n";
+
+  TEST_COMPILE(ok);
+  ast_t* stripped = type_of("r_isect_stripped");
+  ASSERT_EQ(TK_ISECTTYPE, ast_id(stripped));
+  ASSERT_EQ(TK_NOMINAL, ast_id(ast_child(stripped)));
+  ast_t* kept = type_of("r_isect_kept");
+  ASSERT_EQ(TK_ISECTTYPE, ast_id(kept));
+  ASSERT_EQ(TK_ARROW, ast_id(ast_child(kept)));
+  ast_t* stripped_trn = type_of("r_isect_trn");
+  ASSERT_EQ(TK_ISECTTYPE, ast_id(stripped_trn));
+  ASSERT_EQ(TK_NOMINAL, ast_id(ast_child(stripped_trn)));
+  ast_t* kept_trn = type_of("r_isect_trn_kept");
+  ASSERT_EQ(TK_ISECTTYPE, ast_id(kept_trn));
+  ASSERT_EQ(TK_ARROW, ast_id(ast_child(kept_trn)));
+  ast_t* open_kept = type_of("r_open_kept");
+  ASSERT_EQ(TK_ARROW, ast_id(open_kept));
+  ASSERT_EQ(TK_NOMINAL, ast_id(ast_child(open_kept)));
+
+  const char* bad_cases[] = {
+    "trait I1\n"
+    "trait I2\n"
+    "class Impl is (I1 & I2)\n"
+    "class Boxed\n"
+    "  var both_trn: (I1 trn & I2 trn) = recover trn Impl end\n"
+    "primitive P\n"
+    "  fun f[T: Boxed #any](make: {(): T} val) =>\n"
+    "    iftype T <: (Boxed ref | Boxed trn) then\n"
+    "      recover iso let b = make().both_trn; b end\n"
+    "    end\n",
+    "trait I1\n"
+    "trait I2\n"
+    "class Cell\n"
+    "class Impl is (I1 & I2)\n"
+    "class Boxed\n"
+    "  var both_trn: (I1 trn & I2 trn) = recover trn Impl end\n"
+    "primitive P\n"
+    "  fun f[T: Boxed #any](make: {(): T} val) =>\n"
+    "    iftype T <: (Boxed ref | Boxed trn) then\n"
+    "      recover\n"
+    "        let b = make().both_trn\n"
+    "        let c: Cell ref = Cell\n"
+    "        (b, c)\n"
+    "      end\n"
+    "    end\n",
+    // Non-sendable viewpoint intersection with LUB tag beside a lifted mutable.
+    "trait I1\n"
+    "trait I2\n"
+    "class Cell\n"
+    "class Impl is (I1 & I2)\n"
+    "class Boxed\n"
+    "  var both_trn: (I1 trn & I2 trn) = recover trn Impl end\n"
+    "primitive P\n"
+    "  fun f[T: Boxed #any](make: {(): T} val) =>\n"
+    "    iftype T <: (Boxed iso | Boxed ref) then\n"
+    "      recover\n"
+    "        let b = make().both_trn\n"
+    "        let c: Cell ref = Cell\n"
+    "        (b, c)\n"
+    "      end\n"
+    "    end\n",
+    "trait I1\n"
+    "trait I2\n"
+    "class Boxed\n"
+    "primitive P\n"
+    "  fun f[T: Boxed box](s: {(): (I1 box & T->I2 ref)} val) =>\n"
+    "    recover iso s() end\n",
+  };
+
+  for(const char* src : bad_cases)
+  {
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_ERRORS_1(src, "can't recover to this capability");
+  }
+}
+
+TEST_F(RecoverTest, Recover_TupleTargetLiftChecks)
+{
+  const char* ok =
+    "class Boxed\n"
+    "primitive P\n"
+    "  // Recoveries that do not lift to iso^ or trn^ succeed for a\n"
+    "  // tuple-capable viewpoint target.\n"
+    "  fun non_unique_recoveries[A: Any ref](s: {(): trn->A} val) =>\n"
+    "    let r_val: A val = recover val s() end\n"
+    "    let r_box: A box = recover box s() end\n"
+    "    let r_tag: A tag = recover tag s() end\n"
+    "    let r_ref: A ref = recover ref s() end\n"
+    "  fun dead_tuple_target[T: Boxed #read, A: Any ref](\n"
+    "    s: {(): T->A} val)\n"
+    "  =>\n"
+    "    iftype T <: Boxed iso then\n"
+    "      let r: A iso = recover iso s() end\n"
+    "    end\n"
+    "  fun dead_direct_tuple_target[A: Any ref](s: {(): A} val) =>\n"
+    "    iftype A <: Any val then\n"
+    "      let r: A iso = recover iso s() end\n"
+    "    end\n"
+    "  fun dead_direct_linked_tuple_target[A: Any ref, B: A](\n"
+    "    s: {(): B} val)\n"
+    "  =>\n"
+    "    iftype A <: Any val then\n"
+    "      let r: B iso = recover iso s() end\n"
+    "    end\n";
+
+  TEST_COMPILE(ok);
+
+  const char* bad_cases[] = {
+    // Lifting trn->A or direct A to iso^ or trn^ fails when A can instantiate
+    // to a tuple.
+    "primitive P\n"
+    "  fun f[A: Any ref](s: {(): trn->A} val) =>\n"
+    "    recover s() end\n",
+    "primitive P\n"
+    "  fun f[A: Any ref](s: {(): trn->A} val) =>\n"
+    "    recover iso s() end\n",
+    "primitive P\n"
+    "  fun f[A: Any ref](s: {(): trn->A} val) =>\n"
+    "    recover trn s() end\n",
+    "primitive P\n"
+    "  fun f[A: Any ref](s: {(): A} val) =>\n"
+    "    recover s() end\n",
+    "primitive P\n"
+    "  fun f[A: Any ref](s: {(): A} val) =>\n"
+    "    recover iso s() end\n",
+    "primitive P\n"
+    "  fun f[A: Any ref](s: {(): A} val) =>\n"
+    "    recover trn s() end\n",
+    "primitive P\n"
+    "  fun f[A: Any trn](s: {(): A} val) =>\n"
+    "    recover iso s() end\n",
+    "primitive P\n"
+    "  fun f[A: Any trn](s: {(): A} val) =>\n"
+    "    recover trn s() end\n",
+  };
+
+  for(const char* src : bad_cases)
+  {
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_ERRORS_1(src, "can't recover to this capability");
+  }
+}
+
+TEST_F(RecoverTest, Recover_CorrelatedViewpoints)
+{
+  const char* ok =
+    "class Cell\n"
+    "class Boxed[X]\n"
+    "  var f: X\n"
+    "  new create(f': X) => f = consume f'\n"
+    "  fun box aliased(): this->X! => f\n"
+    "  fun box eph(): this->X^ ? => error\n"
+    "class Pair[X, Y]\n"
+    "  var p: (X, Y)\n"
+    "  new create(p': (X, Y)) => p = consume p'\n"
+    "type AliasTo[X] is X\n"
+    "primitive P\n"
+    "  // Correlated T^->T gives iso^->iso = iso^ and ref->ref = ref (LUB\n"
+    "  // ref; uncorrelated includes ref->iso = iso, LUB tag).\n"
+    "  fun corr_self_iso[T: Boxed[T] #any](make: {(): T^} val) =>\n"
+    "    iftype T <: (Boxed[T] iso | Boxed[T] ref) then\n"
+    "      let r: T iso = recover iso (make()).f end\n"
+    "    end\n"
+    "  // Correlated T^->T over (iso | box) gives iso^ and box (LUB box;\n"
+    "  // uncorrelated includes box->iso = tag).\n"
+    "  fun corr_self_val[T: Boxed[T] #any](make: {(): T^} val) =>\n"
+    "    iftype T <: (Boxed[T] iso | Boxed[T] box) then\n"
+    "      let r: T val = recover val (make()).f end\n"
+    "    end\n"
+    "  fun corr_declared_link[T: Boxed[A] #any, A: T](make: {(): T^} val) =>\n"
+    "    iftype T <: (Boxed[A] iso | Boxed[A] ref) then\n"
+    "      let r: A iso = recover iso (make()).f end\n"
+    "    end\n"
+    "  fun corr_iftype_link[T: Boxed[A] #any, A: Any #any](\n"
+    "    make: {(): T^} val)\n"
+    "  =>\n"
+    "    iftype T <: (Boxed[A] iso | Boxed[A] box) then\n"
+    "      iftype A <: T then\n"
+    "        let r: A val = recover val (make()).f end\n"
+    "      end\n"
+    "    end\n"
+    "  fun corr_sibling_only[T: Pair[Cell ref, T] #any](\n"
+    "    make: {(): T^} val)\n"
+    "  =>\n"
+    "    iftype T <: (Pair[Cell ref, T] iso | Pair[Cell ref, T] ref) then\n"
+    "      let r: Cell iso = recover iso (make()).p._1 end\n"
+    "    end\n"
+    "  fun corr_right_and_sibling[A: Cell #any, B: A](\n"
+    "    make: {(): Pair[A, B] iso^} val)\n"
+    "  =>\n"
+    "    iftype A <: (Cell ref | Cell val) then\n"
+    "      let r: A val = recover val let x = (make()).p._1; x end\n"
+    "    end\n"
+    "  fun corr_diff_start_cap[T: Boxed[T] #any](make: {(): T^} val) =>\n"
+    "    iftype T <: Boxed[T] #read then\n"
+    "      let r: T val = recover val (make()).f end\n"
+    "    end\n"
+    "  fun corr_through_alias[T: Boxed[AliasTo[T]] #any](\n"
+    "    make: {(): T^} val)\n"
+    "  =>\n"
+    "    iftype T <: (Boxed[AliasTo[T]] iso | Boxed[AliasTo[T]] box) then\n"
+    "      let r: T val = recover val (make()).f end\n"
+    "    end\n"
+    "  fun corr_aliased[T: Boxed[T] #any](make: {(): T^} val) =>\n"
+    "    iftype T <: (Boxed[T] trn | Boxed[T] ref) then\n"
+    "      let r: T val = recover val let y = (make()).f; y end\n"
+    "    end\n"
+    "  // T->A! with A narrowed to iso has A! = tag, so only tag succeeds.\n"
+    "  fun corr_aliased_narrowed_tag[T: Boxed[A] #any, A: T](\n"
+    "    make: {(): T} val)\n"
+    "  =>\n"
+    "    iftype T <: (Boxed[A] iso | Boxed[A] ref) then\n"
+    "      iftype A <: Boxed[A] iso then\n"
+    "        let r: A tag = recover tag (make()).aliased() end\n"
+    "      end\n"
+    "    end\n"
+    "  fun corr_self_aliased_tag[T: Boxed[T] #any](\n"
+    "    make: {(): T^} val)\n"
+    "  =>\n"
+    "    iftype T <: (Boxed[T] iso | Boxed[T] ref) then\n"
+    "      let r: T tag = recover tag (make()).aliased() end\n"
+    "    end\n"
+    "  // T^->A^ with T in (iso | ref) and A narrowed to iso: paired with the\n"
+    "  // val-narrowed negative case below so empty splits cannot pass.\n"
+    "  fun corr_ephemeral_narrowed[T: Boxed[A] #any, A: T](\n"
+    "    make: {(): T^} val) ?\n"
+    "  =>\n"
+    "    iftype T <: (Boxed[A] iso | Boxed[A] ref) then\n"
+    "      iftype A <: Boxed[A] iso then\n"
+    "        let r_iso: A iso = recover iso (make()).eph()? end\n"
+    "        let r_val: A val = recover val (make()).eph()? end\n"
+    "      end\n"
+    "    end\n"
+    "  // Wider T from outer scope precedes narrowed T inside iftype.\n"
+    "  fun corr_wider_left_narrower_right[T: Boxed[T] #any](\n"
+    "    make: {(): T^} val)\n"
+    "  =>\n"
+    "    let outer_mk = make\n"
+    "    iftype T <: (Boxed[T] iso | Boxed[T] box) then\n"
+    "      let r: T val = recover val (outer_mk()).f end\n"
+    "    end\n"
+    "primitive Prim\n"
+    "  // In a primitive fun box, `this` is {val, box}, never ref.\n"
+    "  fun box prim_val[T: Boxed[this->Cell ref] iso](\n"
+    "    make: {(): T^} val): Cell val\n"
+    "  =>\n"
+    "    recover val let x = (make()).f; x end\n"
+    "  fun box prim_default[T: Boxed[this->Cell ref] trn](\n"
+    "    make: {(): T^} val)\n"
+    "  =>\n"
+    "    let r_prim = recover (make()).f end\n"
+    "class Holder\n"
+    "  fun box corr_this_in_ctx(\n"
+    "    make: {(): Pair[this->Cell ref, this->Cell ref] iso^} val): Cell val\n"
+    "  =>\n"
+    "    recover val let x = (make()).p._1; let y = x; y end\n"
+    "  fun box corr_this_alias_in_ctx(\n"
+    "    make: {(): Pair[AliasTo[this->Cell ref], AliasTo[this->Cell ref]]\n"
+    "      iso^} val): Cell val\n"
+    "  =>\n"
+    "    recover val let x = (make()).p._1; let y = x; y end\n"
+    "  fun box corr_nested_this_ctx(\n"
+    "    make: {(): Pair[Boxed[this->Cell ref] ref, this->Cell ref] trn^}\n"
+    "      val)\n"
+    "  =>\n"
+    "    let r_nested_this = recover (make()).p._1.f end\n"
+    "  fun box enclosing_this_correlates_inside_object(\n"
+    "    make: {(): Pair[this->Cell ref, this->Cell ref] iso^} val)\n"
+    "  =>\n"
+    "    object\n"
+    "      fun box inner(): Cell val =>\n"
+    "        recover val let x = (make()).p._1; let y = x; y end\n"
+    "    end\n";
+
+  TEST_COMPILE(ok);
+  ASSERT_EQ(TK_ARROW, ast_id(type_of("r_prim")));
+  ASSERT_EQ(TK_ARROW, ast_id(type_of("r_nested_this")));
+
+  const char* bad_cases[] = {
+    "class Boxed[X]\n"
+    "  var f: X\n"
+    "  new create(f': X) => f = consume f'\n"
+    "primitive P\n"
+    "  fun f[T: Boxed[A] #any, A: Boxed[A] #any](make: {(): T^} val) =>\n"
+    "    iftype T <: (Boxed[A] iso | Boxed[A] box) then\n"
+    "      iftype A <: (Boxed[A] iso | Boxed[A] box) then\n"
+    "        let r: A val = recover val (make()).f end\n"
+    "      end\n"
+    "    end\n",
+    "class Boxed[X]\n"
+    "  var f: X\n"
+    "  new create(f': X) => f = consume f'\n"
+    "primitive P\n"
+    "  fun f[T: Boxed[A] #any, A: Boxed[A] #any](make: {(): T^} val) =>\n"
+    "    iftype T <: (Boxed[A] iso | Boxed[A] ref) then\n"
+    "      iftype A <: (Boxed[A] iso | Boxed[A] ref) then\n"
+    "        let r: A iso = recover iso (make()).f end\n"
+    "      end\n"
+    "    end\n",
+    // Aliased (T^->T)! with (iso | box) can be non-ephemeral iso, so recover
+    // val fails.
+    "class Boxed[X]\n"
+    "  var f: X\n"
+    "  new create(f': X) => f = consume f'\n"
+    "primitive P\n"
+    "  fun f[T: Boxed[T] #any](make: {(): T^} val) =>\n"
+    "    iftype T <: (Boxed[T] iso | Boxed[T] box) then\n"
+    "      let r: T val = recover val let y = (make()).f; y end\n"
+    "    end\n",
+    // Non-sendable sibling Cell ref beside T (which can be ref) prevents
+    // lifting both elements in one tuple under default recover.
+    "class Cell\n"
+    "class Pair[X, Y]\n"
+    "  var p: (X, Y)\n"
+    "  new create(p': (X, Y)) => p = consume p'\n"
+    "primitive P\n"
+    "  fun f[T: Pair[T, Cell ref] #any](make: {(): T^} val) =>\n"
+    "    iftype T <: (Pair[T, Cell ref] iso | Pair[T, Cell ref] ref) then\n"
+    "      let r: (T iso, Cell iso) = recover (make()).p end\n"
+    "    end\n",
+    // T->A! with A narrowed to Boxed iso has A! = tag; recover iso fails.
+    "class Boxed[X]\n"
+    "  var f: X\n"
+    "  new create(f': X) => f = consume f'\n"
+    "  fun box aliased(): this->X! => f\n"
+    "primitive P\n"
+    "  fun f[T: Boxed[A] #any, A: T](make: {(): T} val) =>\n"
+    "    iftype T <: (Boxed[A] iso | Boxed[A] ref) then\n"
+    "      iftype A <: Boxed[A] iso then\n"
+    "        recover iso (make()).aliased() end\n"
+    "      end\n"
+    "    end\n",
+    // T^->T! with T in (iso | ref) can be iso^->iso! = tag; recover iso fails.
+    "class Boxed[X]\n"
+    "  var f: X\n"
+    "  new create(f': X) => f = consume f'\n"
+    "  fun box aliased(): this->X! => f\n"
+    "primitive P\n"
+    "  fun f[T: Boxed[T] #any](make: {(): T^} val) =>\n"
+    "    iftype T <: (Boxed[T] iso | Boxed[T] ref) then\n"
+    "      recover iso (make()).aliased() end\n"
+    "    end\n",
+    // T->A^ with A narrowed to Boxed val has A^ = val (not empty); recover
+    // iso must fail.
+    "class Boxed[X]\n"
+    "  var f: X\n"
+    "  new create(f': X) => f = consume f'\n"
+    "  fun box eph(): this->X^ ? => error\n"
+    "primitive P\n"
+    "  fun f[T: Boxed[A] #any, A: T](make: {(): T} val) ? =>\n"
+    "    iftype T <: (Boxed[A] val | Boxed[A] ref) then\n"
+    "      iftype A <: Boxed[A] val then\n"
+    "        recover iso (make()).eph()? end\n"
+    "      end\n"
+    "    end\n",
+    // Enclosing `this` and an object literal's own `this` vary independently.
+    "class Cell\n"
+    "class Pair[X, Y]\n"
+    "  var p: (X, Y)\n"
+    "  new create(p': (X, Y)) => p = consume p'\n"
+    "interface val Maker[X]\n"
+    "  fun box apply[Y](): Pair[X, Y] iso^\n"
+    "class Holder\n"
+    "  fun box f(mk: Maker[this->Cell ref]) =>\n"
+    "    object\n"
+    "      fun box inner(): Cell val =>\n"
+    "        recover val let x = mk[this->Cell ref]().p._1; let y = x; y end\n"
+    "    end\n",
+  };
+
+  for(const char* src : bad_cases)
+  {
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_ERRORS_1(src, "can't recover to this capability");
+  }
+}
+
+TEST_F(RecoverTest, Recover_ZeroInstantiationsViewpoint)
+{
+  const char* ok =
+    "trait I1\n"
+    "trait I2\n"
+    "class Cell\n"
+    "class Boxed\n"
+    "class Other\n"
+    "class Wrap[X]\n"
+    "primitive P\n"
+    "  fun dead_single[T: Boxed #read](s: {(): T->Cell ref} val) =>\n"
+    "    iftype T <: Boxed iso then\n"
+    "      let r1: Cell iso = recover iso s() end\n"
+    "      let r2: (T->Cell ref, Cell iso) = recover (s(), Cell) end\n"
+    "      let r3: (Cell iso, Cell iso) = recover iso (s(), Cell) end\n"
+    "    end\n"
+    "  fun dead_isect[T: Boxed #read](\n"
+    "    s: {(): (T->I1 ref & T->I2 ref)} val)\n"
+    "  =>\n"
+    "    iftype T <: Boxed iso then\n"
+    "      let r: (I1 iso & I2 iso) = recover iso s() end\n"
+    "    end\n"
+    "  // Unsatisfiable declared constraints give zero instantiations without\n"
+    "  // an enclosing iftype.\n"
+    "  fun declared_unsat_direct[U: (Boxed #read & Other #read)](\n"
+    "    s: {(): U->Cell ref} val)\n"
+    "  =>\n"
+    "    let r: Cell iso = recover iso s() end\n"
+    "  fun declared_unsat_typearg[T: Boxed #read,\n"
+    "    U: (Boxed #read & Other #read)](s: {(): T->Wrap[U] ref} val)\n"
+    "  =>\n"
+    "    let r: Wrap[U] iso = recover iso s() end\n"
+    "  // Nested iftypes on linked T and A are mutually unsatisfiable.\n"
+    "  fun empty_joint_split[T: Boxed #read, A: T](\n"
+    "    s: {(): T->A} val)\n"
+    "  =>\n"
+    "    iftype T <: Boxed val then\n"
+    "      iftype A <: Boxed ref then\n"
+    "        let r: A iso = recover iso s() end\n"
+    "      end\n"
+    "    end\n";
+
+  TEST_COMPILE(ok);
+
+  // An unrelated unsatisfiable iftype on U does not make T->Cell ref vacuous.
+  const char* disconnected_dead =
+    "class Cell\n"
+    "class Boxed\n"
+    "primitive P\n"
+    "  fun f[T: Boxed #read, U: Boxed #read](s: {(): T->Cell ref} val) =>\n"
+    "    iftype U <: Boxed iso then\n"
+    "      let r: Cell iso^ = recover iso s() end\n"
+    "    end\n";
+
+  TearDown();
+  SetUp();
+  TEST_ERRORS_1(disconnected_dead, "can't recover to this capability");
+
+  // Even in a dead branch, an unconstrained type parameter B that allows bare
+  // types cannot be given capability iso.
+  const char* dead_bare_typeparam =
+    "class Boxed\n"
+    "primitive P\n"
+    "  fun f[T: Boxed #read, B](s: {(): T->B} val) =>\n"
+    "    iftype T <: Boxed iso then\n"
+    "      recover iso s() end\n"
+    "    end\n";
+
+  TearDown();
+  SetUp();
+  TEST_ERRORS_1(dead_bare_typeparam,
+    "because its constraint allows bare types");
+
+  // Even in a dead branch, a bare lambda nominal cannot recover to iso.
+  const char* dead_bare_nominal =
+    "class Boxed\n"
+    "primitive P\n"
+    "  fun f[T: Boxed #read](s: {(): T->@{()}} val) =>\n"
+    "    iftype T <: Boxed iso then\n"
+    "      recover iso s() end\n"
+    "    end\n";
+
+  TearDown();
+  SetUp();
+  TEST_ERRORS_1(dead_bare_nominal, "can't recover to this capability");
+}
+
+TEST_F(RecoverTest, Recover_UnchangedRecursiveTypeAliasPreserved)
+{
+  const char* src =
+    "class Cell\n"
+    "class Boxed\n"
+    "type RecKeep is (None | Array[RecKeep] val)\n"
+    "type RecRef is (None | Array[RecRef] ref)\n"
+    "type RecIso is (Cell iso | Array[RecIso] iso)\n"
+    "primitive P\n"
+    "  fun keep_direct(x: RecKeep) =>\n"
+    "    let r_direct = recover val x end\n"
+    "  fun keep_box_view(s: {(): box->RecKeep} val) =>\n"
+    "    let r_box_view = recover val s() end\n"
+    "  fun keep_aliased_rec_iso(x: RecIso!) =>\n"
+    "    let r_rec_iso = recover x end\n"
+    "  fun unfold_changed(s: {(): RecRef} val) =>\n"
+    "    let r_changed = recover val s() end\n"
+    "  fun array_of_viewpoint(s: {(): Array[box->RecRef] ref} val) =>\n"
+    "    let r_arr: Array[box->RecRef] val = recover val s() end\n";
+
+  TEST_COMPILE(src);
+  ASSERT_EQ(TK_TYPEALIASREF, ast_id(type_of("r_direct")));
+  ASSERT_EQ(TK_TYPEALIASREF, ast_id(type_of("r_box_view")));
+  ASSERT_EQ(TK_TYPEALIASREF, ast_id(type_of("r_rec_iso")));
+  ASSERT_EQ(TK_UNIONTYPE, ast_id(type_of("r_changed")));
+}
+
+TEST_F(RecoverTest, Recover_ViewpointOverDagAliasInBoundedTime)
+{
+  for(const char* op : {"|", "&"})
+  {
+    std::string src =
+      "trait T1\n"
+      "trait T2\n"
+      "class Boxed\n"
+      "type A0 is (T1 ref " + std::string(op) + " T2 ref)\n";
+
+    for(int i = 1; i <= 40; i++)
+    {
+      std::string prev = "A" + std::to_string(i - 1);
+      src += "type A" + std::to_string(i) + " is (" + prev + " " + op + " " +
+        prev + ")\n";
+    }
+
+    src +=
+      "primitive P\n"
+      "  fun f[T: Boxed #read](s: {(): T->A40} val) =>\n"
+      "    let r = recover val s() end\n";
+
+    SCOPED_TRACE(op);
+    TearDown();
+    SetUp();
+    TEST_COMPILE(src.c_str());
+  }
+
+  // 40-level intersection DAG wrapping viewpoints inside an outer
+  // intersection so the alias is not flattened at top level before recovery.
+  {
+    std::string src =
+      "trait T1\n"
+      "trait T2\n"
+      "trait T3\n"
+      "class Boxed\n"
+      "type B0[T: Boxed #read] is (T->T1 ref & T->T2 ref)\n";
+
+    for(int i = 1; i <= 40; i++)
+    {
+      std::string prev = "B" + std::to_string(i - 1) + "[T]";
+      src += "type B" + std::to_string(i) + "[T: Boxed #read] is (" +
+        prev + " & " + prev + ")\n";
+    }
+
+    src +=
+      "primitive P\n"
+      "  fun f[T: Boxed #read](s: {(): (T->T3 ref & B40[T])} val) =>\n"
+      "    let r = recover val s() end\n";
+
+    SCOPED_TRACE("B40_isect_dag");
+    TearDown();
+    SetUp();
+    TEST_COMPILE(src.c_str());
+  }
+
+  {
+    std::string src =
+      "trait T1\n"
+      "trait T2\n"
+      "class Boxed\n"
+      "type C0[T: Boxed #read] is (T->T1 ref | T->T2 ref)\n";
+
+    for(int i = 1; i <= 40; i++)
+    {
+      std::string prev = "C" + std::to_string(i - 1) + "[T]";
+      src += "type C" + std::to_string(i) + "[T: Boxed #read] is (" +
+        prev + " | " + prev + ")\n";
+    }
+
+    src +=
+      "primitive P\n"
+      "  fun f[T: Boxed #read](s: {(): C40[T]} val) =>\n"
+      "    let r = recover val s() end\n";
+
+    SCOPED_TRACE("C40_union_dag");
+    TearDown();
+    SetUp();
+    TEST_COMPILE(src.c_str());
   }
 }

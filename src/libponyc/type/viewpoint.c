@@ -4232,10 +4232,23 @@ typedef enum
   POSSIBLE_CAPS_DECLARED
 } possible_caps_mode_t;
 
+typedef struct possible_caps_cache_t
+{
+  token_id initial_this_cap;
+  // Indexed by [with_mods ? 1 : 0][this_slot], where this_slot is:
+  // 0 = initial_this_cap, 1 = TK_REF, 2 = TK_VAL, 3 = TK_BOX.
+  alias_memo_t* slots[2][4];
+} possible_caps_cache_t;
+
 static bool arrow_possible_caps(ast_t* arrow, token_id this_cap,
   const cap_member_t* start, bool with_mods, possible_caps_mode_t mode,
   const viewpoint_case_t* vcase, token_id* caps, token_id* ephs, int* count,
-  pass_opt_t* opt);
+  int* split_budget, possible_caps_cache_t* cache, pass_opt_t* opt);
+
+static bool possible_caps_rec(ast_t* type, token_id this_cap,
+  const cap_member_t* start, bool with_mods, possible_caps_mode_t mode,
+  const viewpoint_case_t* vcase, token_id* caps, token_id* ephs, int* count,
+  int* split_budget, possible_caps_cache_t* cache, pass_opt_t* opt);
 
 static bool possible_caps_impl(ast_t* type, token_id this_cap,
   const cap_member_t* start, bool with_mods, possible_caps_mode_t mode,
@@ -4601,7 +4614,7 @@ static ast_t* listed_join(ast_t* arrow, bool upper,
   token_id ephs[CAP_SPLIT_MAX];
   int count = 0;
 
-  if(!arrow_possible_caps(arrow, TK_CAP_READ, NULL, true, POSSIBLE_CAPS_EXACT,
+  if(!possible_caps_impl(arrow, TK_CAP_READ, NULL, true, POSSIBLE_CAPS_EXACT,
     vcase, caps, ephs, &count, opt))
     return NULL;
 
@@ -5708,8 +5721,7 @@ static int ref_starts(ast_t* ref, cap_member_t* members)
     (allowed[0].cap != cap))
     return 0;
 
-  members[0].cap = cap;
-  members[0].eph = type_start_eph(ref);
+  members[0] = allowed[0];
   return 1;
 }
 
@@ -5722,6 +5734,15 @@ typedef struct pair_split_t
   // The type parameters that the subtype and the supertype end in, or NULL.
   ast_t* sub_end;
   ast_t* super_end;
+
+  // Enforce capability agreement when two refs share a typeparam_root with
+  // different start capabilities.
+  bool match_same_root;
+
+  // Maximum number of split steps to take, or 0 for unlimited.
+  size_t split_limit;
+  size_t split_count;
+  bool split_exceeded;
 
   pass_opt_t* opt;
   ast_t* r_a;
@@ -5788,24 +5809,28 @@ static bool same_root(ast_t* a, ast_t* b)
     typeparam_root((ast_t*)ast_data(b)));
 }
 
-// Whether the type argument for `a` can have a capability in `a_caps` when the
-// one for `b` has one in `b_caps`. Sets *linked to whether the two depend on
-// each other.
+// Checks whether `a` and `b` are linked (when `!check_fit`), or whether the
+// type argument for `a` can have a capability in `a_caps` when the one for `b`
+// has one in `b_caps` (when `check_fit`).
 //
 // With `Y: X`, X's type argument can be a union, and Y's a part of it. Each
 // type in Y's has the same capability as the type in X's that it's a part of,
 // but X's can have other types too. So the two depend on each other only where
 // a Y has to be an X. If X's type argument is always one concrete type, it sets
 // the capability of each type parameter that X bounds.
-static bool caps_fit(pair_split_t* s, ast_t* a, capset_t a_caps, ast_t* b,
-  capset_t b_caps, bool* linked)
+static bool check_refs_link(pair_split_t* s, ast_t* a, capset_t a_caps,
+  ast_t* b, capset_t b_caps, bool check_fit)
 {
-  *linked = false;
+  if(s->match_same_root && same_root(a, b))
+    return !check_fit || ((a_caps & b_caps) != CAPSET_NONE);
+
+  bool linked = false;
   bool ok = true;
   astlist_t* defs = NULL;
   add_bounds(a, &defs);
 
-  for(astlist_t* p = defs; p != NULL; p = astlist_next(p))
+  for(astlist_t* p = defs; (check_fit || !linked) && (p != NULL);
+    p = astlist_next(p))
   {
     ast_t* def = astlist_data(p);
 
@@ -5813,7 +5838,11 @@ static bool caps_fit(pair_split_t* s, ast_t* a, capset_t a_caps, ast_t* b,
       (def_ref_caps_given(b, def, CAPSET_ANY_STAR) == CAPSET_NONE))
       continue;
 
-    *linked = true;
+    linked = true;
+
+    if(!check_fit)
+      break;
+
     cap_member_t members[CAP_MEMBERS_MAX];
     int count = capset_members(CAPSET_ANY_STAR, members);
     bool found = false;
@@ -5830,8 +5859,8 @@ static bool caps_fit(pair_split_t* s, ast_t* a, capset_t a_caps, ast_t* b,
 
   astlist_free(defs);
 
-  if(*linked)
-    return ok;
+  if(linked)
+    return !check_fit || ok;
 
   if(same_root(a, s->super_end) && same_root(b, s->sub_end))
   {
@@ -5842,11 +5871,74 @@ static bool caps_fit(pair_split_t* s, ast_t* a, capset_t a_caps, ast_t* b,
     a_caps = b_caps;
     b_caps = caps;
   } else if(!same_root(a, s->sub_end) || !same_root(b, s->super_end)) {
-    return true;
+    return check_fit;
   }
 
-  *linked = ref_caps_given(a, b, CAPSET_ANY_STAR) != CAPSET_NONE;
-  return !*linked || ((ref_caps_given(a, b, b_caps) & a_caps) != CAPSET_NONE);
+  linked = ref_caps_given(a, b, CAPSET_ANY_STAR) != CAPSET_NONE;
+
+  if(!check_fit)
+    return linked;
+
+  return !linked || ((ref_caps_given(a, b, b_caps) & a_caps) != CAPSET_NONE);
+}
+
+static bool caps_fit(pair_split_t* s, ast_t* a, capset_t a_caps, ast_t* b,
+  capset_t b_caps)
+{
+  return check_refs_link(s, a, a_caps, b, b_caps, true);
+}
+
+static bool ref_list_contains_same(astlist_t* list, ast_t* ref)
+{
+  for(astlist_t* p = list; p != NULL; p = astlist_next(p))
+  {
+    ast_t* existing = astlist_data(p);
+
+    if(same_root(existing, ref) &&
+      (type_start_cap(existing) == type_start_cap(ref)))
+      return true;
+  }
+
+  return false;
+}
+
+static void ref_list_add_narrowest(astlist_t** list, ast_t* ref)
+{
+  capset_t new_set = typeparam_capset((ast_t*)ast_data(ref));
+
+  for(astlist_t* p = *list; p != NULL; p = astlist_next(p))
+  {
+    ast_t* existing = astlist_data(p);
+
+    if(!same_root(existing, ref) ||
+      (type_start_cap(existing) != type_start_cap(ref)))
+      continue;
+
+    capset_t old_set = typeparam_capset((ast_t*)ast_data(existing));
+
+    if((new_set != old_set) && ((new_set & old_set) == new_set))
+    {
+      astlist_t* rebuilt = NULL;
+
+      for(astlist_t* q = *list; q != NULL; q = astlist_next(q))
+      {
+        ast_t* item = astlist_data(q);
+        rebuilt = astlist_push(rebuilt, (item == existing) ? ref : item);
+      }
+
+      astlist_free(*list);
+      *list = rebuilt;
+    }
+
+    return;
+  }
+
+  *list = astlist_push(*list, ref);
+}
+
+static bool refs_linked(pair_split_t* s, ast_t* a, ast_t* b)
+{
+  return check_refs_link(s, a, CAPSET_NONE, b, CAPSET_NONE, false);
 }
 
 static void find_refs(ast_t* type, astlist_t** refs);
@@ -5864,15 +5956,8 @@ static void find_refs(ast_t* type, astlist_t** refs)
   {
     cap_member_t members[CAP_MEMBERS_MAX];
 
-    if(ref_starts(type, members) == 0)
+    if((ref_starts(type, members) == 0) || ref_list_contains_same(*refs, type))
       return;
-
-    for(astlist_t* p = *refs; p != NULL; p = astlist_next(p))
-    {
-      if(same_root(astlist_data(p), type) &&
-        (type_start_cap(astlist_data(p)) == type_start_cap(type)))
-        return;
-    }
 
     *refs = astlist_push(*refs, type);
     return;
@@ -5899,15 +5984,22 @@ static void add_linked(pair_split_t* s, astlist_t* refs)
     {
       ast_t* ref = astlist_data(p);
       bool known = false;
+
+      if(s->match_same_root)
+      {
+        known = ref_list_contains_same(s->refs, ref);
+      } else {
+        for(astlist_t* q = s->refs; !known && (q != NULL); q = astlist_next(q))
+          known = same_root(ref, astlist_data(q));
+      }
+
+      if(known)
+        continue;
+
       bool linked = false;
 
-      for(astlist_t* q = s->refs; !known && (q != NULL); q = astlist_next(q))
-        known = same_root(ref, astlist_data(q));
-
-      for(astlist_t* q = s->refs; !known && !linked && (q != NULL);
-        q = astlist_next(q))
-        caps_fit(s, ref, CAPSET_ANY_STAR, astlist_data(q), CAPSET_ANY_STAR,
-          &linked);
+      for(astlist_t* q = s->refs; !linked && (q != NULL); q = astlist_next(q))
+        linked = refs_linked(s, ref, astlist_data(q));
 
       if(linked)
       {
@@ -5923,6 +6015,9 @@ static void add_linked(pair_split_t* s, astlist_t* refs)
 static void split_pair(pair_split_t* s, astlist_t* refs, split_choice_t* prev,
   ast_t* a, ast_t* b)
 {
+  if(s->split_exceeded)
+    return;
+
   if(refs == NULL)
   {
     ast_append(s->r_a, ast_dup(a));
@@ -5937,7 +6032,7 @@ static void split_pair(pair_split_t* s, astlist_t* refs, split_choice_t* prev,
   cap_member_t members[CAP_MEMBERS_MAX];
   int count = ref_starts(ref, members);
 
-  for(int i = 0; i < count; i++)
+  for(int i = 0; !s->split_exceeded && (i < count); i++)
   {
     if((type_start_cap(ref) == TK_CAP_READ) && (members[i].cap == TK_REF) &&
       is_this_never_ref(ref))
@@ -5947,14 +6042,18 @@ static void split_pair(pair_split_t* s, astlist_t* refs, split_choice_t* prev,
     bool fits = true;
 
     for(split_choice_t* p = prev; fits && (p != NULL); p = p->prev)
-    {
-      bool linked;
-      fits = caps_fit(s, ref, choice.caps, p->ref, p->caps, &linked);
-    }
+      fits = caps_fit(s, ref, choice.caps, p->ref, p->caps);
 
     if(!fits)
       continue;
 
+    if((s->split_limit > 0) && (s->split_count >= s->split_limit))
+    {
+      s->split_exceeded = true;
+      return;
+    }
+
+    s->split_count++;
     ast_t* r_a = replace_typeparam(a, ref, s->opt, members[i]);
     ast_t* r_b = (b != NULL) ? replace_typeparam(b, ref, s->opt, members[i]) :
       NULL;
@@ -5984,7 +6083,7 @@ bool viewpoint_reifytypeparam_pair(ast_t* a, ast_t* b, ast_t* typeparamref,
   if(ref_starts(typeparamref, members) == 0)
     return false;
 
-  pair_split_t s = {NULL, NULL, NULL, opt, NULL, NULL};
+  pair_split_t s = {NULL, NULL, NULL, false, 0, 0, false, opt, NULL, NULL};
   s.refs = astlist_push(NULL, typeparamref);
 
   if(sub != NULL)
@@ -6266,12 +6365,561 @@ bool viewpoint_caps_without_steps(ast_t* a, ast_t* b, token_id* caps,
       caps, ephs, count, opt);
 }
 
+static bool type_contains_thistype_seen(ast_t* type, alias_memo_t** seen);
+
+typedef struct this_ctx_env_t
+{
+  alias_memo_t** seen;
+  bool found;
+} this_ctx_env_t;
+
+static void this_in_ctx(ast_t** typep, void* env)
+{
+  this_ctx_env_t* e = (this_ctx_env_t*)env;
+
+  if(!e->found && type_contains_thistype_seen(*typep, e->seen))
+    e->found = true;
+}
+
+static bool arrow_ctx_contains_thistype_seen(ast_t* arrow, alias_memo_t** seen)
+{
+  this_ctx_env_t env = {seen, false};
+  viewpoint_ctx_each_type(arrow, this_in_ctx, &env);
+  return env.found;
+}
+
+static bool type_contains_thistype_seen(ast_t* type, alias_memo_t** seen)
+{
+  if(type == NULL)
+    return false;
+
+  switch(ast_id(type))
+  {
+    case TK_THISTYPE:
+      return true;
+
+    case TK_ARROW:
+    {
+      AST_GET_CHILDREN(type, left, right);
+      return type_contains_thistype_seen(left, seen) ||
+        type_contains_thistype_seen(right, seen) ||
+        arrow_ctx_contains_thistype_seen(type, seen);
+    }
+
+    case TK_UNIONTYPE:
+    case TK_ISECTTYPE:
+    case TK_TUPLETYPE:
+      for(ast_t* child = ast_child(type); child != NULL;
+        child = ast_sibling(child))
+      {
+        if(type_contains_thistype_seen(child, seen))
+          return true;
+      }
+      return false;
+
+    case TK_TYPEALIASREF:
+    {
+      const void* cached = NULL;
+
+      if(alias_memo_get(*seen, type, &cached))
+        return cached != NULL;
+
+      alias_memo_add(seen, type, NULL);
+      ast_t* unfolded = typealias_unfold_nested(type);
+
+      if(unfolded == NULL)
+        return false;
+
+      bool found = type_contains_thistype_seen(unfolded, seen);
+      ast_free_unattached(unfolded);
+
+      if(found)
+        alias_memo_add(seen, type, (const void*)1);
+
+      return found;
+    }
+
+    default:
+      return false;
+  }
+}
+
+static bool type_has_view_ctx_seen(ast_t* type, alias_memo_t** seen)
+{
+  if(type == NULL)
+    return false;
+
+  switch(ast_id(type))
+  {
+    case TK_ARROW:
+    {
+      if(ast_arrow_view_ctx(type) != NULL)
+        return true;
+
+      AST_GET_CHILDREN(type, left, right);
+      return type_has_view_ctx_seen(left, seen) ||
+        type_has_view_ctx_seen(right, seen);
+    }
+
+    case TK_UNIONTYPE:
+    case TK_ISECTTYPE:
+    case TK_TUPLETYPE:
+      for(ast_t* child = ast_child(type); child != NULL;
+        child = ast_sibling(child))
+      {
+        if(type_has_view_ctx_seen(child, seen))
+          return true;
+      }
+      return false;
+
+    case TK_TYPEALIASREF:
+    {
+      const void* cached = NULL;
+
+      if(alias_memo_get(*seen, type, &cached))
+        return cached != NULL;
+
+      alias_memo_add(seen, type, NULL);
+      ast_t* unfolded = typealias_unfold_nested(type);
+
+      if(unfolded == NULL)
+        return false;
+
+      bool found = type_has_view_ctx_seen(unfolded, seen);
+      ast_free_unattached(unfolded);
+
+      if(found)
+        alias_memo_add(seen, type, (const void*)1);
+
+      return found;
+    }
+
+    default:
+      return false;
+  }
+}
+
+static bool type_has_view_ctx(ast_t* type)
+{
+  alias_memo_t* seen = NULL;
+  bool found = type_has_view_ctx_seen(type, &seen);
+  alias_memo_free(seen);
+  return found;
+}
+
+static bool token_is_simple_non_this(ast_t* type)
+{
+  switch(ast_id(type))
+  {
+    case TK_ISO:
+    case TK_TRN:
+    case TK_REF:
+    case TK_VAL:
+    case TK_BOX:
+    case TK_TAG:
+    case TK_NOMINAL:
+      return true;
+
+    default:
+      return false;
+  }
+}
+
+typedef struct collect_cap_refs_env_t
+{
+  astlist_t** refs;
+  astlist_t** owned;
+  alias_memo_t** seen;
+} collect_cap_refs_env_t;
+
+static void collect_cap_refs(ast_t* type, astlist_t** refs, astlist_t** owned,
+  alias_memo_t** seen);
+
+static void collect_cap_refs_in_ctx(ast_t** typep, void* env)
+{
+  collect_cap_refs_env_t* e = (collect_cap_refs_env_t*)env;
+  collect_cap_refs(*typep, e->refs, e->owned, e->seen);
+}
+
+static void collect_cap_refs(ast_t* type, astlist_t** refs, astlist_t** owned,
+  alias_memo_t** seen)
+{
+  if(type == NULL)
+    return;
+
+  switch(ast_id(type))
+  {
+    case TK_TYPEPARAMREF:
+    {
+      cap_member_t members[CAP_MEMBERS_MAX];
+
+      if(ref_starts(type, members) == 0)
+        return;
+
+      ref_list_add_narrowest(refs, type);
+      return;
+    }
+
+    case TK_ARROW:
+    {
+      AST_GET_CHILDREN(type, left, right);
+      collect_cap_refs(left, refs, owned, seen);
+      collect_cap_refs(right, refs, owned, seen);
+      collect_cap_refs_env_t env = {refs, owned, seen};
+      viewpoint_ctx_each_type(type, collect_cap_refs_in_ctx, &env);
+      return;
+    }
+
+    case TK_UNIONTYPE:
+    case TK_ISECTTYPE:
+    case TK_TUPLETYPE:
+      for(ast_t* child = ast_child(type); child != NULL;
+        child = ast_sibling(child))
+        collect_cap_refs(child, refs, owned, seen);
+      return;
+
+    case TK_TYPEALIASREF:
+    {
+      const void* ignored = NULL;
+
+      if(alias_memo_get(*seen, type, &ignored))
+        return;
+
+      alias_memo_add(seen, type, NULL);
+      ast_t* unfolded = typealias_unfold_nested(type);
+
+      if(unfolded == NULL)
+        return;
+
+      *owned = astlist_push(*owned, unfolded);
+      collect_cap_refs(unfolded, refs, owned, seen);
+      return;
+    }
+
+    default:
+      return;
+  }
+}
+
+static void free_owned_asts(astlist_t* owned)
+{
+  for(astlist_t* p = owned; p != NULL; p = astlist_next(p))
+    ast_free_unattached(astlist_data(p));
+
+  astlist_free(owned);
+}
+
+static ast_t* arrow_without_outer_mods(ast_t* arrow, bool with_mods)
+{
+  if(with_mods || arrow_mods_empty(arrow))
+    return arrow;
+
+  ast_t* copy = ast_dup(arrow);
+  ast_remove(arrow_mods(copy));
+  return copy;
+}
+
+static bool arrow_possible_caps_split_this(ast_t* arrow,
+  const cap_member_t* start, bool with_mods, possible_caps_mode_t mode,
+  const viewpoint_case_t* vcase, token_id* caps, token_id* ephs, int* count,
+  int* split_budget, possible_caps_cache_t* cache, pass_opt_t* opt)
+{
+  token_id this_caps[3];
+  int this_count = 0;
+
+  if((mode == POSSIBLE_CAPS_DECLARED) || (mode == POSSIBLE_CAPS_WRITTEN) ||
+    viewpoint_this_can_be_ref(opt))
+    this_caps[this_count++] = TK_REF;
+
+  this_caps[this_count++] = TK_VAL;
+  this_caps[this_count++] = TK_BOX;
+
+  for(int i = 0; i < this_count; i++)
+  {
+    if(!arrow_possible_caps(arrow, this_caps[i], start, with_mods, mode,
+      vcase, caps, ephs, count, split_budget, cache, opt))
+      return false;
+  }
+
+  return true;
+}
+
+static bool arrow_possible_caps_split_typeparams(ast_t* arrow,
+  token_id this_cap, bool with_mods, possible_caps_mode_t mode,
+  token_id* caps, token_id* ephs, int* count, int* split_budget,
+  possible_caps_cache_t* cache, bool* handled, pass_opt_t* opt)
+{
+  *handled = false;
+
+  if(*split_budget <= 0)
+    return false;
+
+  AST_GET_CHILDREN(arrow, left, right);
+  bool has_ctx = ast_arrow_view_ctx(arrow) != NULL;
+
+  if(!has_ctx &&
+    (token_is_simple_non_this(left) || (ast_id(left) == TK_THISTYPE) ||
+    token_is_simple_non_this(right) || (ast_id(right) == TK_THISTYPE)))
+    return false;
+
+  astlist_t* l_refs = NULL;
+  astlist_t* owned = NULL;
+  alias_memo_t* l_seen = NULL;
+  collect_cap_refs(left, &l_refs, &owned, &l_seen);
+  alias_memo_free(l_seen);
+
+  if((l_refs == NULL) && !has_ctx)
+  {
+    free_owned_asts(owned);
+    return false;
+  }
+
+  astlist_t* r_refs = NULL;
+  alias_memo_t* r_seen = NULL;
+  collect_cap_refs(right, &r_refs, &owned, &r_seen);
+  alias_memo_free(r_seen);
+
+  astlist_t* ctx_refs = NULL;
+
+  if(has_ctx)
+  {
+    alias_memo_t* ctx_seen = NULL;
+    collect_cap_refs_env_t ctx_env = {&ctx_refs, &owned, &ctx_seen};
+    viewpoint_ctx_each_type(arrow, collect_cap_refs_in_ctx, &ctx_env);
+    alias_memo_free(ctx_seen);
+  }
+
+  if(((l_refs == NULL) && ((r_refs == NULL) || (ctx_refs == NULL))) ||
+    ((r_refs == NULL) && (ctx_refs == NULL)))
+  {
+    astlist_free(l_refs);
+    astlist_free(r_refs);
+    astlist_free(ctx_refs);
+    free_owned_asts(owned);
+    return false;
+  }
+
+  astlist_t* all_refs = NULL;
+
+  for(astlist_t* p = l_refs; p != NULL; p = astlist_next(p))
+    ref_list_add_narrowest(&all_refs, astlist_data(p));
+
+  for(astlist_t* p = r_refs; p != NULL; p = astlist_next(p))
+    ref_list_add_narrowest(&all_refs, astlist_data(p));
+
+  for(astlist_t* p = ctx_refs; p != NULL; p = astlist_next(p))
+    ref_list_add_narrowest(&all_refs, astlist_data(p));
+
+  bool ok = false;
+  astlist_t* visited_seeds = NULL;
+
+  for(astlist_t* seed = all_refs; !*handled && (seed != NULL);
+    seed = astlist_next(seed))
+  {
+    ast_t* seed_ref = astlist_data(seed);
+
+    if(!ref_list_contains_same(l_refs, seed_ref) &&
+      !ref_list_contains_same(ctx_refs, seed_ref))
+      continue;
+
+    if(ref_list_contains_same(visited_seeds, seed_ref))
+      continue;
+
+    pair_split_t s = {
+      NULL, NULL, NULL, true, (size_t)*split_budget, 0, false, opt, NULL, NULL
+    };
+    s.refs = astlist_push(NULL, seed_ref);
+    add_linked(&s, all_refs);
+
+    bool reaches_left = false;
+    bool reaches_right = false;
+    bool reaches_ctx = false;
+    bool can_split = false;
+
+    for(astlist_t* p = s.refs; p != NULL; p = astlist_next(p))
+    {
+      ast_t* ref = astlist_data(p);
+      visited_seeds = astlist_push(visited_seeds, ref);
+
+      if(ref_list_contains_same(l_refs, ref))
+        reaches_left = true;
+
+      if(ref_list_contains_same(r_refs, ref))
+        reaches_right = true;
+
+      if(ref_list_contains_same(ctx_refs, ref))
+        reaches_ctx = true;
+
+      if(is_cap_set(type_start_cap(ref)))
+        can_split = true;
+    }
+
+    bool bridges = (reaches_left && (reaches_right || reaches_ctx)) ||
+      (reaches_right && reaches_ctx);
+
+    if(!bridges || !can_split)
+    {
+      astlist_free(s.refs);
+      continue;
+    }
+
+    ast_t* work_arrow = arrow_without_outer_mods(arrow, with_mods);
+    s.r_a = ast_from(work_arrow, TK_TUPLETYPE);
+    split_pair(&s, s.refs, NULL, work_arrow, NULL);
+    astlist_free(s.refs);
+
+    if(s.split_exceeded)
+    {
+      ast_free_unattached(s.r_a);
+
+      if(work_arrow != arrow)
+        ast_free_unattached(work_arrow);
+
+      *split_budget = 0;
+      break;
+    }
+
+    if((int)s.split_count >= *split_budget)
+      *split_budget = 0;
+    else
+      *split_budget -= (int)s.split_count;
+
+    if(ast_child(s.r_a) == NULL)
+    {
+      ast_free_unattached(s.r_a);
+
+      if(work_arrow != arrow)
+        ast_free_unattached(work_arrow);
+
+      *handled = true;
+      ok = true;
+      break;
+    }
+
+    bool made_progress = true;
+
+    for(ast_t* one = ast_child(s.r_a); one != NULL; one = ast_sibling(one))
+    {
+      if(type_same_tree(one, work_arrow))
+      {
+        made_progress = false;
+        break;
+      }
+    }
+
+    if(!made_progress)
+    {
+      ast_free_unattached(s.r_a);
+
+      if(work_arrow != arrow)
+        ast_free_unattached(work_arrow);
+
+      if(*split_budget <= 0)
+        break;
+
+      continue;
+    }
+
+    *handled = true;
+    ok = true;
+
+    for(ast_t* one = ast_child(s.r_a); ok && (one != NULL);
+      one = ast_sibling(one))
+    {
+      // Outer mods were already removed on work_arrow when !with_mods; keep
+      // any inner arrow's own mods active.
+      ok = possible_caps_rec(one, this_cap, NULL, true, mode, NULL,
+        caps, ephs, count, split_budget, cache, opt);
+    }
+
+    ast_free_unattached(s.r_a);
+
+    if(work_arrow != arrow)
+      ast_free_unattached(work_arrow);
+  }
+
+  astlist_free(visited_seeds);
+  astlist_free(all_refs);
+  astlist_free(l_refs);
+  astlist_free(r_refs);
+  astlist_free(ctx_refs);
+  free_owned_asts(owned);
+  return ok;
+}
+
 static bool arrow_possible_caps(ast_t* arrow, token_id this_cap,
   const cap_member_t* start, bool with_mods, possible_caps_mode_t mode,
   const viewpoint_case_t* vcase, token_id* caps, token_id* ephs, int* count,
-  pass_opt_t* opt)
+  int* split_budget, possible_caps_cache_t* cache, pass_opt_t* opt)
 {
   AST_GET_CHILDREN(arrow, left, right);
+
+  if(this_cap == TK_CAP_READ)
+  {
+    alias_memo_t* seen = NULL;
+    bool l_this = !token_is_simple_non_this(left) &&
+      type_contains_thistype_seen(left, &seen);
+    bool c_this = (ast_arrow_view_ctx(arrow) != NULL) &&
+      arrow_ctx_contains_thistype_seen(arrow, &seen);
+
+    if(l_this || c_this)
+    {
+      bool r_this = !token_is_simple_non_this(right) &&
+        type_contains_thistype_seen(right, &seen);
+
+      if((l_this && (r_this || c_this)) || (r_this && c_this))
+      {
+        alias_memo_free(seen);
+        return arrow_possible_caps_split_this(arrow, start, with_mods, mode,
+          vcase, caps, ephs, count, split_budget, cache, opt);
+      }
+    }
+
+    alias_memo_free(seen);
+  } else if((this_cap != TK_NONE) && !is_cap_set(this_cap) && (start == NULL) &&
+    (vcase == NULL) && ((mode == POSSIBLE_CAPS_EXACT) ||
+      (mode == POSSIBLE_CAPS_SKIP_UNREADABLE)) &&
+    type_has_view_ctx(arrow)) {
+    alias_memo_t* seen = NULL;
+    bool has_this = type_contains_thistype_seen(arrow, &seen);
+    alias_memo_free(seen);
+
+    if(has_this)
+    {
+      ast_t* work_arrow = arrow_without_outer_mods(arrow, with_mods);
+      ast_t* cap_ast = ast_from(work_arrow, this_cap);
+      ast_t* inst = viewpoint_replacethis(work_arrow, cap_ast, true, opt);
+      ast_free_unattached(cap_ast);
+      bool changed = !type_same_tree(inst, work_arrow);
+
+      if(work_arrow != arrow)
+        ast_free_unattached(work_arrow);
+
+      if(changed)
+      {
+        // Outer mods were already removed on work_arrow when !with_mods; keep
+        // any inner arrow's own mods active.
+        bool ok = possible_caps_rec(inst, this_cap, NULL, true, mode, NULL,
+          caps, ephs, count, split_budget, cache, opt);
+        ast_free_unattached(inst);
+        return ok;
+      }
+
+      ast_free_unattached(inst);
+    }
+  }
+
+  if((start == NULL) && (vcase == NULL) &&
+    ((mode == POSSIBLE_CAPS_EXACT) || (mode == POSSIBLE_CAPS_SKIP_UNREADABLE)))
+  {
+    bool handled = false;
+    bool ok = arrow_possible_caps_split_typeparams(arrow, this_cap, with_mods,
+      mode, caps, ephs, count, split_budget, cache, &handled, opt);
+
+    if(handled)
+      return ok;
+  }
+
   token_id l_caps[CAP_SPLIT_MAX];
   token_id l_ephs[CAP_SPLIT_MAX];
   token_id r_caps[CAP_SPLIT_MAX];
@@ -6279,10 +6927,10 @@ static bool arrow_possible_caps(ast_t* arrow, token_id this_cap,
   int l_count = 0;
   int r_count = 0;
 
-  if(!possible_caps_impl(left, this_cap, NULL, true, mode, vcase,
-      l_caps, l_ephs, &l_count, opt) ||
-    !possible_caps_impl(right, this_cap, start, true, mode, vcase,
-      r_caps, r_ephs, &r_count, opt))
+  if(!possible_caps_rec(left, this_cap, NULL, true, mode, vcase,
+      l_caps, l_ephs, &l_count, split_budget, cache, opt) ||
+    !possible_caps_rec(right, this_cap, start, true, mode, vcase,
+      r_caps, r_ephs, &r_count, split_budget, cache, opt))
     return false;
 
   if(caps_have_pair_ephemeral_isolated(l_caps, l_ephs, l_count))
@@ -6374,12 +7022,110 @@ static ast_t* declared_ref(ast_t* ref)
   return copy;
 }
 
+#define CAP_MEMO_BIT_OK ((uintptr_t)1 << 0)
+#define CAP_MEMO_BIT_FAIL ((uintptr_t)1 << 1)
+#define CAP_MEMO_PAIR_SHIFT 2
+
+static int cap_token_index(token_id cap)
+{
+  switch(cap)
+  {
+    case TK_ISO: return 0;
+    case TK_TRN: return 1;
+    case TK_REF: return 2;
+    case TK_VAL: return 3;
+    case TK_BOX: return 4;
+    case TK_TAG: return 5;
+    default: return -1;
+  }
+}
+
+static int eph_token_index(token_id eph)
+{
+  switch(eph)
+  {
+    case TK_NONE: return 0;
+    case TK_EPHEMERAL: return 1;
+    case TK_ALIASED: return 2;
+    default: return -1;
+  }
+}
+
+static bool encode_cap_pairs(const token_id* caps, const token_id* ephs,
+  int count, uintptr_t* bits)
+{
+  uintptr_t mask = CAP_MEMO_BIT_OK;
+
+  for(int i = 0; i < count; i++)
+  {
+    int ci = cap_token_index(caps[i]);
+    int ei = eph_token_index(ephs[i]);
+
+    if((ci < 0) || (ei < 0))
+      return false;
+
+    mask |= (uintptr_t)1 << (CAP_MEMO_PAIR_SHIFT + (ci * 3) + ei);
+  }
+
+  *bits = mask;
+  return true;
+}
+
+static bool decode_cap_pairs(uintptr_t bits, token_id* caps, token_id* ephs,
+  int* count)
+{
+  if((bits & CAP_MEMO_BIT_OK) == 0)
+    return false;
+
+  static const token_id cap_tokens[6] =
+    {TK_ISO, TK_TRN, TK_REF, TK_VAL, TK_BOX, TK_TAG};
+  static const token_id eph_tokens[3] =
+    {TK_NONE, TK_EPHEMERAL, TK_ALIASED};
+
+  for(int ci = 0; ci < 6; ci++)
+  {
+    for(int ei = 0; ei < 3; ei++)
+    {
+      uintptr_t bit = (uintptr_t)1 << (CAP_MEMO_PAIR_SHIFT + (ci * 3) + ei);
+
+      if(((bits & bit) != 0) &&
+        !add_cap_pair(cap_tokens[ci], eph_tokens[ei], caps, ephs, count))
+        return false;
+    }
+  }
+
+  return true;
+}
+
+static alias_memo_t** possible_caps_cache_slot(possible_caps_cache_t* cache,
+  token_id this_cap, bool with_mods)
+{
+  if(cache == NULL)
+    return NULL;
+
+  int slot = -1;
+
+  if(this_cap == cache->initial_this_cap)
+    slot = 0;
+  else if(this_cap == TK_REF)
+    slot = 1;
+  else if(this_cap == TK_VAL)
+    slot = 2;
+  else if(this_cap == TK_BOX)
+    slot = 3;
+
+  if(slot < 0)
+    return NULL;
+
+  return &cache->slots[with_mods ? 1 : 0][slot];
+}
+
 // If `start` isn't NULL, the target of `type` starts from it rather than from
 // each capability that its start can stand for.
-static bool possible_caps_impl(ast_t* type, token_id this_cap,
+static bool possible_caps_rec(ast_t* type, token_id this_cap,
   const cap_member_t* start, bool with_mods, possible_caps_mode_t mode,
   const viewpoint_case_t* vcase, token_id* caps, token_id* ephs, int* count,
-  pass_opt_t* opt)
+  int* split_budget, possible_caps_cache_t* cache, pass_opt_t* opt)
 {
   cap_member_t members[CAP_MEMBERS_MAX];
 
@@ -6396,9 +7142,15 @@ static bool possible_caps_impl(ast_t* type, token_id this_cap,
     case TK_THISTYPE:
     {
       int n = cap_members(this_cap, TK_NONE, members);
+      bool skip_ref = (this_cap == TK_CAP_READ) &&
+        (mode != POSSIBLE_CAPS_DECLARED) && (mode != POSSIBLE_CAPS_WRITTEN) &&
+        !viewpoint_this_can_be_ref(opt);
 
       for(int i = 0; i < n; i++)
       {
+        if(skip_ref && (members[i].cap == TK_REF))
+          continue;
+
         if(!add_cap_pair(members[i].cap, members[i].eph, caps, ephs, count))
           return false;
       }
@@ -6460,8 +7212,8 @@ static bool possible_caps_impl(ast_t* type, token_id this_cap,
           if(starts[i].eph == TK_NONE)
             starts[i].eph = start_eph;
 
-          if(!possible_caps_impl(type, this_cap, &starts[i], true, mode, vcase,
-            caps, ephs, count, opt))
+          if(!possible_caps_rec(type, this_cap, &starts[i], true, mode, vcase,
+            caps, ephs, count, split_budget, cache, opt))
             return false;
         }
 
@@ -6491,8 +7243,8 @@ static bool possible_caps_impl(ast_t* type, token_id this_cap,
       for(ast_t* child = ast_child(type); child != NULL;
         child = ast_sibling(child))
       {
-        if(!possible_caps_impl(child, this_cap, start, true, mode, vcase,
-          caps, ephs, count, opt))
+        if(!possible_caps_rec(child, this_cap, start, true, mode, vcase,
+          caps, ephs, count, split_budget, cache, opt))
           return false;
       }
 
@@ -6501,25 +7253,96 @@ static bool possible_caps_impl(ast_t* type, token_id this_cap,
 
     case TK_TYPEALIASREF:
     {
+      alias_memo_t** slot = (start == NULL) ?
+        possible_caps_cache_slot(cache, this_cap, with_mods) : NULL;
+
+      if(slot != NULL)
+      {
+        const void* cached = NULL;
+
+        if(alias_memo_get(*slot, type, &cached))
+          return decode_cap_pairs((uintptr_t)cached, caps, ephs, count);
+
+        alias_memo_add(slot, type, (const void*)CAP_MEMO_BIT_FAIL);
+        ast_t* unfolded = typealias_unfold_nested(type);
+
+        if(unfolded == NULL)
+          return false;
+
+        token_id local_caps[CAP_SPLIT_MAX];
+        token_id local_ephs[CAP_SPLIT_MAX];
+        int local_count = 0;
+        bool ok = possible_caps_rec(unfolded, this_cap, NULL, with_mods, mode,
+          vcase, local_caps, local_ephs, &local_count, split_budget, cache,
+          opt);
+        ast_free_unattached(unfolded);
+
+        if(!ok)
+          return false;
+
+        uintptr_t bits = CAP_MEMO_BIT_FAIL;
+        bool encoded = encode_cap_pairs(local_caps, local_ephs, local_count,
+          &bits);
+        pony_assert(encoded);
+
+        if(!encoded)
+          return false;
+
+        alias_memo_put(*slot, type, (const void*)bits);
+
+        for(int i = 0; i < local_count; i++)
+        {
+          if(!add_cap_pair(local_caps[i], local_ephs[i], caps, ephs, count))
+            return false;
+        }
+
+        return true;
+      }
+
       ast_t* unfolded = typealias_unfold(type);
 
       if(unfolded == NULL)
         return false;
 
-      bool ok = possible_caps_impl(unfolded, this_cap, start, with_mods,
-        mode, vcase, caps, ephs, count, opt);
+      bool ok = possible_caps_rec(unfolded, this_cap, start, with_mods,
+        mode, vcase, caps, ephs, count, split_budget, cache, opt);
       ast_free_unattached(unfolded);
       return ok;
     }
 
     case TK_ARROW:
       return arrow_possible_caps(type, this_cap, start, with_mods,
-        mode, vcase, caps, ephs, count, opt);
+        mode, vcase, caps, ephs, count, split_budget, cache, opt);
 
     default: {}
   }
 
   return false;
+}
+
+static bool possible_caps_impl(ast_t* type, token_id this_cap,
+  const cap_member_t* start, bool with_mods, possible_caps_mode_t mode,
+  const viewpoint_case_t* vcase, token_id* caps, token_id* ephs, int* count,
+  pass_opt_t* opt)
+{
+  if((vcase != NULL) && (vcase->count == 0))
+    vcase = NULL;
+
+  int split_budget = VIEWPOINT_POSSIBLE_CAPS_SPLIT_MAX;
+  possible_caps_cache_t cache;
+  memset(&cache, 0, sizeof(cache));
+  cache.initial_this_cap = this_cap;
+
+  bool ok = possible_caps_rec(type, this_cap, start, with_mods, mode, vcase,
+    caps, ephs, count, &split_budget, &cache, opt);
+
+  for(int m = 0; m < 2; m++)
+  {
+    for(int t = 0; t < 4; t++)
+      alias_memo_free(cache.slots[m][t]);
+  }
+
+  return ok;
 }
 
 // Whether an arrow's recorded steps leave every capability that the arrow

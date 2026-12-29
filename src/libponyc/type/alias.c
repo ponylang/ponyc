@@ -168,58 +168,216 @@ static ast_t* finalize_converted_typeparamref(ast_t* type, token_id cap,
   return type;
 }
 
+static bool recover_cap_from_lub(token_id lub_cap, token_id lub_eph,
+  token_id rcap, token_id* out_cap, token_id* out_eph, recovery_t* lift_kind)
+{
+  cap_aliasing(&lub_cap, &lub_eph);
+  token_id target = rcap;
+
+  switch(lub_cap)
+  {
+    case TK_REF:
+    case TK_TRN:
+      if(target == TK_NONE)
+        target = TK_ISO;
+
+      switch(target)
+      {
+        case TK_ISO:
+        case TK_TRN:
+          *out_cap = target;
+          *out_eph = TK_EPHEMERAL;
+          *lift_kind = RECOVERY_LIFTED_MUTABLE;
+          return true;
+
+        case TK_VAL:
+          *out_cap = target;
+          *out_eph = TK_NONE;
+          *lift_kind = RECOVERY_LIFTED_IMMUTABLE;
+          return true;
+
+        case TK_REF:
+        case TK_BOX:
+        case TK_TAG:
+          *out_cap = target;
+          *out_eph = TK_NONE;
+          *lift_kind = RECOVERY_NONE;
+          return true;
+
+        default:
+          return false;
+      }
+
+    case TK_BOX:
+      if(target == TK_NONE)
+        target = TK_VAL;
+
+      switch(target)
+      {
+        case TK_VAL:
+          *out_cap = target;
+          *out_eph = TK_NONE;
+          *lift_kind = RECOVERY_LIFTED_IMMUTABLE;
+          return true;
+
+        case TK_BOX:
+        case TK_TAG:
+          *out_cap = target;
+          *out_eph = TK_NONE;
+          *lift_kind = RECOVERY_NONE;
+          return true;
+
+        default:
+          return false;
+      }
+
+    case TK_ISO:
+      if(target == TK_NONE)
+        target = TK_ISO;
+
+      if(lub_eph == TK_EPHEMERAL)
+      {
+        switch(target)
+        {
+          case TK_ISO:
+          case TK_TRN:
+            *out_cap = target;
+            *out_eph = TK_EPHEMERAL;
+            *lift_kind = RECOVERY_NONE;
+            return true;
+
+          case TK_REF:
+          case TK_VAL:
+          case TK_BOX:
+          case TK_TAG:
+            *out_cap = target;
+            *out_eph = TK_NONE;
+            *lift_kind = RECOVERY_NONE;
+            return true;
+
+          default:
+            return false;
+        }
+      }
+
+      if((target == TK_ISO) || (target == TK_TAG))
+      {
+        *out_cap = target;
+        *out_eph = TK_NONE;
+        *lift_kind = RECOVERY_NONE;
+        return true;
+      }
+
+      return false;
+
+    case TK_VAL:
+      if(target == TK_NONE)
+        target = TK_VAL;
+
+      if((target == TK_VAL) || (target == TK_BOX) || (target == TK_TAG))
+      {
+        *out_cap = target;
+        *out_eph = TK_NONE;
+        *lift_kind = RECOVERY_NONE;
+        return true;
+      }
+
+      return false;
+
+    case TK_TAG:
+      if(target == TK_NONE)
+        target = TK_TAG;
+
+      if(target == TK_TAG)
+      {
+        *out_cap = target;
+        *out_eph = TK_NONE;
+        *lift_kind = RECOVERY_NONE;
+        return true;
+      }
+
+      return false;
+
+    default:
+      return false;
+  }
+}
+
+static bool typeparam_is_unsatisfiable(ast_t* ref, pass_opt_t* opt)
+{
+  if(opt == NULL)
+    return false;
+
+  ast_t* def = (ast_t*)ast_data(ref);
+
+  if(def == NULL)
+    return false;
+
+  if(guard_component_unsatisfiable(def, opt))
+    return true;
+
+  if(def == typeparam_root(def))
+    return false;
+
+  ast_t* con = ast_childidx(def, 1);
+  return (con != NULL) && (ast_id(con) != TK_NONE) &&
+    guard_constraint_unsatisfiable(con, opt);
+}
+
+static bool typeparam_rejects_tuple_lift(ast_t* type, ast_t* pos,
+  pass_opt_t* opt)
+{
+  if(!type_can_be_tuple(type, opt))
+    return false;
+
+  if(typeparam_is_unsatisfiable(type, opt))
+    return false;
+
+  if((opt != NULL) && (pos != NULL) && guard_never_runs(pos, type, NULL, opt))
+    return false;
+
+  return true;
+}
+
 static ast_t* recover_single(ast_t* type, token_id rcap,
-  recovery_t* tuple_elem_recover, ast_t* pos, pass_opt_t* opt,
-  bool check_refused, refused_cap_t* refused)
+  recovery_t* tuple_elem_recover, bool check_tuple_target, ast_t* pos,
+  pass_opt_t* opt, bool check_refused, refused_cap_t* refused)
 {
   token_id tcap = type_cap(type);
+  token_id teph = type_eph(type);
   token_id written_rcap = rcap;
   bool rec_eph = false;
 
-  // An aliased type has its alias's capability: trn! is box, and iso! is tag.
-  if(type_eph(type) == TK_ALIASED)
-  {
-    token_id teph = TK_ALIASED;
+  if(teph == TK_ALIASED)
     cap_aliasing(&tcap, &teph);
-  }
 
   switch(tcap)
   {
     case TK_ISO:
-    {
       if(rcap == TK_NONE)
         rcap = TK_ISO;
 
-      // If ephemeral, any rcap is acceptable. Otherwise, only iso or tag is.
-      // This is because the iso may have come from outside the recover
-      // expression.
-      if((type_eph(type) != TK_EPHEMERAL) && (rcap != TK_ISO) &&
-        (rcap != TK_TAG))
+      // Ephemeral iso can recover to any capability; non-ephemeral iso may
+      // have come from outside the recover expression so only iso or tag is
+      // allowed.
+      if((teph != TK_EPHEMERAL) && (rcap != TK_ISO) && (rcap != TK_TAG))
         return NULL;
       break;
-    }
 
     case TK_TRN:
     case TK_REF:
-      // These recover as iso, so any rcap is acceptable. We also set the rcap
-      // as ephemeral to allow direct recovery to iso or trn.
+      // These recover as iso, so any rcap is acceptable. Set ephemeral to
+      // allow direct recovery to iso or trn.
       if(rcap == TK_NONE)
         rcap = TK_ISO;
 
       // Lifting `ref` or `trn` to `iso^` or `trn^` on a type parameter that
       // can instantiate to a tuple is unsound because tuple elements may alias
       // each other.
-      if((ast_id(type) == TK_TYPEPARAMREF) &&
+      if(check_tuple_target && (ast_id(type) == TK_TYPEPARAMREF) &&
         ((rcap == TK_ISO) || (rcap == TK_TRN)) &&
-        type_can_be_tuple(type, opt))
-      {
-        ast_t* def = (ast_t*)ast_data(type);
-        ast_t* con = (def != NULL) ? ast_childidx(def, 1) : NULL;
-
-        if((opt == NULL) || (con == NULL) || (ast_id(con) == TK_NONE) ||
-          !guard_constraint_unsatisfiable(con, opt))
-          return NULL;
-      }
+        typeparam_rejects_tuple_lift(type, pos, opt))
+        return NULL;
 
       // A trn recovered as trn^ counts as a lift too: another element can
       // hold it.
@@ -248,7 +406,6 @@ static ast_t* recover_single(ast_t* type, token_id rcap,
     case TK_VAL:
     case TK_BOX:
     case TK_CAP_READ:
-      // These recover as val, so mutable rcaps are not acceptable.
       if(rcap == TK_NONE)
         rcap = TK_VAL;
 
@@ -1988,12 +2145,702 @@ bool is_binding_type_maybe_unique_only(ast_t* type, pass_opt_t* opt)
   return true;
 }
 
+enum
+{
+  RECOVER_CHECK_TUPLE = 1 << 0,
+  RECOVER_CHECK_ISECT_VP = 1 << 1,
+  RECOVER_CHECK_REFUSED = 1 << 2
+};
+
 static ast_t* recover_type_inner(ast_t* type, token_id cap, ast_t* pos,
-  pass_opt_t* opt, recovery_t* tuple_elem_recover, bool check_refused,
+  pass_opt_t* opt, recovery_t* tuple_elem_recover, unsigned flags,
   refused_cap_t* refused);
 
+typedef struct unsat_ctx_env_t
+{
+  alias_memo_t** seen;
+  astlist_t** checked_defs;
+  bool* has_typeparam;
+  pass_opt_t* opt;
+  bool found;
+} unsat_ctx_env_t;
+
+static bool type_has_unsatisfiable_component_walk(ast_t* type,
+  alias_memo_t** seen, astlist_t** checked_defs, bool* has_typeparam,
+  pass_opt_t* opt);
+
+static void unsat_in_ctx(ast_t** typep, void* env)
+{
+  unsat_ctx_env_t* e = (unsat_ctx_env_t*)env;
+
+  if(!e->found && type_has_unsatisfiable_component_walk(*typep, e->seen,
+    e->checked_defs, e->has_typeparam, e->opt))
+    e->found = true;
+}
+
+static bool type_has_unsatisfiable_component_walk(ast_t* type,
+  alias_memo_t** seen, astlist_t** checked_defs, bool* has_typeparam,
+  pass_opt_t* opt)
+{
+  if(type == NULL)
+    return false;
+
+  switch(ast_id(type))
+  {
+    case TK_TYPEPARAMREF:
+    {
+      *has_typeparam = true;
+      ast_t* def = (ast_t*)ast_data(type);
+
+      if(def == NULL)
+        return false;
+
+      if(astlist_find(*checked_defs, def) != NULL)
+        return false;
+
+      *checked_defs = astlist_push(*checked_defs, def);
+      return typeparam_is_unsatisfiable(type, opt);
+    }
+
+    case TK_NOMINAL:
+    {
+      ast_t* typeargs = ast_childidx(type, 2);
+
+      if((typeargs != NULL) && (ast_id(typeargs) == TK_TYPEARGS))
+      {
+        for(ast_t* child = ast_child(typeargs); child != NULL;
+          child = ast_sibling(child))
+        {
+          if(type_has_unsatisfiable_component_walk(child, seen, checked_defs,
+            has_typeparam, opt))
+            return true;
+        }
+      }
+
+      return false;
+    }
+
+    case TK_ARROW:
+    {
+      AST_GET_CHILDREN(type, left, right);
+
+      if(type_has_unsatisfiable_component_walk(left, seen, checked_defs,
+        has_typeparam, opt) ||
+        type_has_unsatisfiable_component_walk(right, seen, checked_defs,
+        has_typeparam, opt))
+        return true;
+
+      unsat_ctx_env_t env = {seen, checked_defs, has_typeparam, opt, false};
+      viewpoint_ctx_each_type(type, unsat_in_ctx, &env);
+      return env.found;
+    }
+
+    case TK_UNIONTYPE:
+    case TK_ISECTTYPE:
+    case TK_TUPLETYPE:
+      for(ast_t* child = ast_child(type); child != NULL;
+        child = ast_sibling(child))
+      {
+        if(type_has_unsatisfiable_component_walk(child, seen, checked_defs,
+          has_typeparam, opt))
+          return true;
+      }
+
+      return false;
+
+    case TK_TYPEALIASREF:
+    {
+      const void* ignored;
+
+      if(alias_memo_get(*seen, type, &ignored))
+        return false;
+
+      alias_memo_add(seen, type, NULL);
+      ast_t* unfolded = typealias_unfold_nested(type);
+
+      if(unfolded == NULL)
+        return false;
+
+      bool found = type_has_unsatisfiable_component_walk(unfolded, seen,
+        checked_defs, has_typeparam, opt);
+      ast_free_unattached(unfolded);
+      return found;
+    }
+
+    default:
+      return false;
+  }
+}
+
+static bool viewpoint_has_zero_instantiations(ast_t* type, ast_t* pos,
+  pass_opt_t* opt)
+{
+  if(opt == NULL)
+    return false;
+
+  alias_memo_t* seen = NULL;
+  astlist_t* checked_defs = NULL;
+  bool has_typeparam = false;
+  bool found = type_has_unsatisfiable_component_walk(type, &seen,
+    &checked_defs, &has_typeparam, opt);
+  alias_memo_free(seen);
+  astlist_free(checked_defs);
+
+  if(found)
+    return true;
+
+  return has_typeparam && (pos != NULL) &&
+    guard_never_runs(pos, type, NULL, opt);
+}
+
+static void free_owned_asts(astlist_t* owned)
+{
+  for(astlist_t* p = owned; p != NULL; p = astlist_next(p))
+    ast_free_unattached(astlist_data(p));
+
+  astlist_free(owned);
+}
+
+static ast_t* finish_unfolded_recover(ast_t* alias, ast_t* unfolded,
+  ast_t* result)
+{
+  if((result != NULL) && typealias_is_recursive((ast_t*)ast_data(alias)) &&
+    type_same_tree(result, unfolded))
+  {
+    if(result != unfolded)
+      ast_free_unattached(result);
+
+    ast_free_unattached(unfolded);
+    return ast_dup(alias);
+  }
+
+  if(result != unfolded)
+    ast_free_unattached(unfolded);
+
+  return result;
+}
+
+static ast_t* open_viewpoint_if_needed(ast_t* arrow, pass_opt_t* opt)
+{
+  ast_t* opened = viewpoint_unfold_spine_aliases(arrow, opt);
+
+  if(opened != NULL)
+    return opened;
+
+  if(!viewpoint_can_open(arrow))
+    return NULL;
+
+  opened = viewpoint_open(arrow, opt);
+
+  if((opened != NULL) && type_same_tree(opened, arrow))
+  {
+    ast_free_unattached(opened);
+    return NULL;
+  }
+
+  return opened;
+}
+
+static ast_t* open_isect_viewpoints_walk(ast_t* type, alias_memo_t** seen,
+  astlist_t** owned, bool* failed, pass_opt_t* opt)
+{
+  switch(ast_id(type))
+  {
+    case TK_ARROW:
+      return open_viewpoint_if_needed(type, opt);
+
+    case TK_ISECTTYPE:
+    case TK_UNIONTYPE:
+    {
+      ast_t* rebuilt = NULL;
+
+      for(ast_t* child = ast_child(type); child != NULL;
+        child = ast_sibling(child))
+      {
+        ast_t* member = open_isect_viewpoints_walk(child, seen, owned, failed,
+          opt);
+
+        if(*failed)
+        {
+          ast_free_unattached(rebuilt);
+          return NULL;
+        }
+
+        if(member != NULL)
+        {
+          if(rebuilt == NULL)
+          {
+            rebuilt = ast_from(type, ast_id(type));
+
+            for(ast_t* prev = ast_child(type); prev != child;
+              prev = ast_sibling(prev))
+              ast_append(rebuilt, ast_dup(prev));
+          }
+
+          ast_append(rebuilt, member);
+        } else if(rebuilt != NULL) {
+          ast_append(rebuilt, ast_dup(child));
+        }
+      }
+
+      return rebuilt;
+    }
+
+    case TK_TYPEALIASREF:
+    {
+      const void* cached = NULL;
+
+      if(alias_memo_get(*seen, type, &cached))
+        return (cached != NULL) ? ast_dup((ast_t*)cached) : NULL;
+
+      alias_memo_add(seen, type, NULL);
+      ast_t* unfolded = typealias_unfold(type);
+
+      if(unfolded == NULL)
+      {
+        *failed = true;
+        return NULL;
+      }
+
+      ast_t* opened = open_isect_viewpoints_walk(unfolded, seen, owned, failed,
+        opt);
+      ast_free_unattached(unfolded);
+
+      if(*failed || (opened == NULL))
+        return NULL;
+
+      *owned = astlist_push(*owned, opened);
+      alias_memo_add(seen, type, opened);
+      return ast_dup(opened);
+    }
+
+    default:
+      return NULL;
+  }
+}
+
+static ast_t* open_isect_viewpoints(ast_t* isect, pass_opt_t* opt)
+{
+  alias_memo_t* seen = NULL;
+  astlist_t* owned = NULL;
+  bool failed = false;
+  ast_t* opened = open_isect_viewpoints_walk(isect, &seen, &owned, &failed,
+    opt);
+  alias_memo_free(seen);
+  free_owned_asts(owned);
+
+  if(failed)
+  {
+    ast_free_unattached(opened);
+    return NULL;
+  }
+
+  return opened;
+}
+
+static bool isect_has_viewpoint_walk(ast_t* type, alias_memo_t** seen)
+{
+  switch(ast_id(type))
+  {
+    case TK_ARROW:
+      return true;
+
+    case TK_ISECTTYPE:
+    case TK_UNIONTYPE:
+      for(ast_t* child = ast_child(type); child != NULL;
+        child = ast_sibling(child))
+      {
+        if(isect_has_viewpoint_walk(child, seen))
+          return true;
+      }
+
+      return false;
+
+    case TK_TYPEALIASREF:
+    {
+      const void* ignored;
+
+      if(alias_memo_get(*seen, type, &ignored))
+        return false;
+
+      alias_memo_add(seen, type, NULL);
+      ast_t* unfolded = typealias_unfold_nested(type);
+
+      if(unfolded == NULL)
+        return false;
+
+      bool found = isect_has_viewpoint_walk(unfolded, seen);
+      ast_free_unattached(unfolded);
+      return found;
+    }
+
+    default:
+      return false;
+  }
+}
+
+static bool isect_has_viewpoint(ast_t* type)
+{
+  alias_memo_t* seen = NULL;
+  bool found = isect_has_viewpoint_walk(type, &seen);
+  alias_memo_free(seen);
+  return found;
+}
+
+enum
+{
+  RECOVER_APPLY_IN_TUPLE = 1 << 0,
+  RECOVER_APPLY_CHECK_TUPLE = 1 << 1,
+  RECOVER_APPLY_MAY_OPEN = 1 << 2
+};
+
+typedef struct recover_apply_ctx_t
+{
+  token_id out_cap;
+  token_id out_eph;
+  token_id written_rcap;
+  // Indexed by (in_tuple ? 2 : 0) | (check_tuple_target ? 1 : 0).
+  alias_memo_t* memos[4];
+  astlist_t* memo_owned;
+  ast_t* pos;
+  pass_opt_t* opt;
+  bool check_refused;
+  refused_cap_t* refused;
+} recover_apply_ctx_t;
+
+static ast_t* strip_and_apply_recover_cap_inner(ast_t* type, unsigned flags,
+  recover_apply_ctx_t* ctx)
+{
+  bool in_tuple = (flags & RECOVER_APPLY_IN_TUPLE) != 0;
+  bool check_tuple_target = (flags & RECOVER_APPLY_CHECK_TUPLE) != 0;
+  bool may_open = (flags & RECOVER_APPLY_MAY_OPEN) != 0;
+  unsigned child_flags = flags | RECOVER_APPLY_MAY_OPEN;
+
+  switch(ast_id(type))
+  {
+    case TK_ARROW:
+    {
+      if(may_open)
+      {
+        ast_t* opened = open_viewpoint_if_needed(type, ctx->opt);
+
+        if(opened != NULL)
+        {
+          ast_t* result = strip_and_apply_recover_cap_inner(opened,
+            child_flags, ctx);
+
+          if(result != opened)
+            ast_free_unattached(opened);
+
+          return result;
+        }
+      }
+
+      ast_t* target = viewpoint_right_end(type);
+
+      if((target == NULL) || (target == type))
+        return NULL;
+
+      return strip_and_apply_recover_cap_inner(target, child_flags, ctx);
+    }
+
+    case TK_ISECTTYPE:
+    {
+      unsigned member_flags = child_flags;
+
+      if(check_tuple_target && !type_can_be_tuple(type, ctx->opt))
+        member_flags &= ~(unsigned)RECOVER_APPLY_CHECK_TUPLE;
+
+      ast_t* r_type = ast_from(type, TK_ISECTTYPE);
+
+      for(ast_t* child = ast_child(type); child != NULL;
+        child = ast_sibling(child))
+      {
+        ast_t* member = strip_and_apply_recover_cap_inner(child, member_flags,
+          ctx);
+
+        if(member == NULL)
+        {
+          ast_free_unattached(r_type);
+          return NULL;
+        }
+
+        ast_append(r_type, member);
+      }
+
+      return r_type;
+    }
+
+    case TK_TUPLETYPE:
+    {
+      if(check_tuple_target)
+        return NULL;
+
+      unsigned elem_flags = RECOVER_APPLY_IN_TUPLE | RECOVER_APPLY_MAY_OPEN;
+      ast_t* r_type = ast_from(type, TK_TUPLETYPE);
+
+      for(ast_t* child = ast_child(type); child != NULL;
+        child = ast_sibling(child))
+      {
+        ast_t* elem = strip_and_apply_recover_cap_inner(child, elem_flags, ctx);
+
+        if(elem == NULL)
+        {
+          ast_free_unattached(r_type);
+          return NULL;
+        }
+
+        ast_append(r_type, elem);
+      }
+
+      return r_type;
+    }
+
+    case TK_UNIONTYPE:
+    {
+      ast_t* r_type = ast_from(type, TK_UNIONTYPE);
+
+      for(ast_t* child = ast_child(type); child != NULL;
+        child = ast_sibling(child))
+      {
+        ast_t* member = strip_and_apply_recover_cap_inner(child, child_flags,
+          ctx);
+
+        if(member == NULL)
+        {
+          ast_free_unattached(r_type);
+          return NULL;
+        }
+
+        ast_append(r_type, member);
+      }
+
+      return r_type;
+    }
+
+    case TK_TYPEALIASREF:
+    {
+      int key = (in_tuple ? 2 : 0) | (check_tuple_target ? 1 : 0);
+      const void* cached = NULL;
+
+      if(alias_memo_get(ctx->memos[key], type, &cached))
+        return (cached != NULL) ? ast_dup((ast_t*)cached) : NULL;
+
+      alias_memo_add(&ctx->memos[key], type, NULL);
+      ast_t* unfolded = typealias_unfold(type);
+
+      if(unfolded == NULL)
+        return NULL;
+
+      ast_t* result = strip_and_apply_recover_cap_inner(unfolded, child_flags,
+        ctx);
+      result = finish_unfolded_recover(type, unfolded, result);
+
+      if(result == NULL)
+        return NULL;
+
+      ctx->memo_owned = astlist_push(ctx->memo_owned, result);
+      alias_memo_add(&ctx->memos[key], type, result);
+      return ast_dup(result);
+    }
+
+    case TK_NOMINAL:
+    {
+      if(is_bare_nominal(type) && !cap_compatible_with_bare(ctx->out_cap))
+        return NULL;
+
+      ast_t* r_type = ast_dup(type);
+      ast_t* use_pos = (ctx->pos != NULL) ? ctx->pos : type;
+      type_convert(r_type, CAPENTRY_RECOVER, ctx->out_cap, ctx->written_rcap,
+        in_tuple ? TK_TUPLETYPE : TK_NONE, type_eph(r_type), use_pos);
+      type_set_eph(r_type,
+        (is_bare_nominal(r_type) || !cap_tracks_eph(ctx->out_cap)) ? TK_NONE :
+        ctx->out_eph);
+      return r_type;
+    }
+
+    case TK_TYPEPARAMREF:
+    {
+      if(check_tuple_target &&
+        typeparam_rejects_tuple_lift(type, ctx->pos, ctx->opt))
+        return NULL;
+
+      ast_t* r_type = ast_dup(type);
+      ast_t* use_pos = (ctx->pos != NULL) ? ctx->pos : type;
+      type_convert(r_type, CAPENTRY_RECOVER, ctx->out_cap, ctx->written_rcap,
+        in_tuple ? TK_TUPLETYPE : TK_NONE, type_eph(r_type), use_pos);
+      type_set_eph(r_type,
+        cap_tracks_eph(ctx->out_cap) ? ctx->out_eph : TK_NONE);
+      return finalize_converted_typeparamref(r_type, ctx->out_cap, use_pos,
+        ctx->opt, ctx->check_refused, ctx->refused);
+    }
+
+    default:
+      return NULL;
+  }
+}
+
+static ast_t* strip_and_apply_recover_cap(ast_t* type, token_id out_cap,
+  token_id out_eph, token_id written_rcap, unsigned apply_flags, ast_t* pos,
+  pass_opt_t* opt, bool check_refused, refused_cap_t* refused)
+{
+  recover_apply_ctx_t ctx = {
+    out_cap, out_eph, written_rcap,
+    {NULL, NULL, NULL, NULL}, NULL,
+    pos, opt, check_refused, refused
+  };
+
+  unfold_scope_begin();
+  ast_t* result = strip_and_apply_recover_cap_inner(type, apply_flags, &ctx);
+  unfold_scope_end();
+
+  for(int i = 0; i < 4; i++)
+    alias_memo_free(ctx.memos[i]);
+
+  free_owned_asts(ctx.memo_owned);
+  return result;
+}
+
+static ast_t* recover_viewpoint_group(ast_t* type, token_id cap, ast_t* pos,
+  pass_opt_t* opt, recovery_t* tuple_elem_recover, unsigned flags,
+  refused_cap_t* refused)
+{
+  bool check_tuple_target = (flags & RECOVER_CHECK_TUPLE) != 0;
+  bool check_refused = (flags & RECOVER_CHECK_REFUSED) != 0;
+  ast_t* opened = (ast_id(type) == TK_ARROW) ?
+    open_viewpoint_if_needed(type, opt) :
+    ((ast_id(type) == TK_ISECTTYPE) ? open_isect_viewpoints(type, opt) : NULL);
+
+  if(opened != NULL)
+  {
+    ast_t* result = recover_type_inner(opened, cap, pos, opt,
+      tuple_elem_recover, flags | RECOVER_CHECK_ISECT_VP, refused);
+
+    if((cap == TK_NONE) && (result != NULL) && type_same_tree(result, opened))
+    {
+      if(result != opened)
+        ast_free_unattached(result);
+
+      ast_free_unattached(opened);
+      return ast_dup(type);
+    }
+
+    if((cap != TK_NONE) && (result != NULL) && (ast_id(type) == TK_ARROW))
+    {
+      ast_t* target = viewpoint_right_end(type);
+
+      if((target != NULL) && (ast_id(target) == TK_TYPEALIASREF) &&
+        typealias_is_recursive((ast_t*)ast_data(target)))
+      {
+        ast_t* target_unfolded = typealias_unfold(target);
+
+        if(target_unfolded != NULL)
+        {
+          bool same = type_same_tree(result, target_unfolded);
+          ast_free_unattached(target_unfolded);
+
+          if(same)
+          {
+            if(result != opened)
+              ast_free_unattached(result);
+
+            ast_free_unattached(opened);
+            return ast_dup(target);
+          }
+        }
+      }
+    }
+
+    if(result != opened)
+      ast_free_unattached(opened);
+
+    return result;
+  }
+
+  token_id caps[CAP_SPLIT_MAX];
+  token_id ephs[CAP_SPLIT_MAX];
+  int count = 0;
+  bool zero_inst = viewpoint_has_zero_instantiations(type, pos, opt);
+
+  if(!zero_inst)
+  {
+    if(!viewpoint_possible_caps(type, caps, ephs, &count, opt))
+      return NULL;
+
+    if(count == 0)
+      zero_inst = true;
+  }
+
+  unsigned apply_flags = (tuple_elem_recover != NULL) ?
+    RECOVER_APPLY_IN_TUPLE : 0;
+
+  if(zero_inst)
+  {
+    if(cap == TK_NONE)
+      return ast_dup(type);
+
+    token_id out_eph = ((cap == TK_ISO) || (cap == TK_TRN)) ?
+      TK_EPHEMERAL : TK_NONE;
+    return strip_and_apply_recover_cap(type, cap, out_eph, cap, apply_flags,
+      pos, opt, check_refused, refused);
+  }
+
+  token_id lub_cap = TK_NONE;
+  token_id lub_eph = TK_NONE;
+  bool is_sendable = true;
+
+  for(int i = 0; i < count; i++)
+  {
+    token_id c = caps[i];
+    token_id e = ephs[i];
+    cap_aliasing(&c, &e);
+
+    if(!cap_sendable(c))
+      is_sendable = false;
+
+    if(i == 0)
+    {
+      lub_cap = c;
+      lub_eph = e;
+    } else {
+      cap_lub(&lub_cap, &lub_eph, c, e);
+    }
+  }
+
+  if((cap == TK_NONE) && is_sendable)
+    return ast_dup(type);
+
+  if((cap == TK_NONE) && !is_sendable && (lub_cap == TK_TAG))
+  {
+    if((tuple_elem_recover != NULL) &&
+      !tuple_elem_add(tuple_elem_recover, RECOVERY_KEPT_MUTABLE))
+      return NULL;
+
+    return ast_dup(type);
+  }
+
+  token_id out_cap = TK_NONE;
+  token_id out_eph = TK_NONE;
+  recovery_t lift_kind = RECOVERY_NONE;
+
+  if(!recover_cap_from_lub(lub_cap, lub_eph, cap, &out_cap, &out_eph,
+    &lift_kind))
+    return NULL;
+
+  if((tuple_elem_recover != NULL) && (lift_kind != RECOVERY_NONE) &&
+    !tuple_elem_add(tuple_elem_recover, lift_kind))
+    return NULL;
+
+  if(check_tuple_target && ((lub_cap == TK_REF) || (lub_cap == TK_TRN)) &&
+    ((out_cap == TK_ISO) || (out_cap == TK_TRN)))
+    apply_flags |= RECOVER_APPLY_CHECK_TUPLE;
+
+  return strip_and_apply_recover_cap(type, out_cap, out_eph, cap, apply_flags,
+    pos, opt, check_refused, refused);
+}
+
 static ast_t* recover_complex(ast_t* type, token_id cap, ast_t* pos,
-  pass_opt_t* opt, recovery_t* tuple_elem_recover, bool check_refused,
+  pass_opt_t* opt, recovery_t* tuple_elem_recover, unsigned flags,
   refused_cap_t* refused)
 {
   switch(ast_id(type))
@@ -2008,14 +2855,13 @@ static ast_t* recover_complex(ast_t* type, token_id cap, ast_t* pos,
       break;
   }
 
-  // recover each element
   ast_t* r_type = ast_from(type, ast_id(type));
   ast_t* child = ast_child(type);
 
   while(child != NULL)
   {
     ast_t* r_right = recover_type_inner(child, cap, pos, opt,
-      tuple_elem_recover, check_refused, refused);
+      tuple_elem_recover, flags, refused);
 
     if(r_right == NULL)
     {
@@ -2031,31 +2877,91 @@ static ast_t* recover_complex(ast_t* type, token_id cap, ast_t* pos,
 }
 
 static ast_t* recover_type_inner(ast_t* type, token_id cap, ast_t* pos,
-  pass_opt_t* opt, recovery_t* tuple_elem_recover, bool check_refused,
+  pass_opt_t* opt, recovery_t* tuple_elem_recover, unsigned flags,
   refused_cap_t* refused)
 {
   switch(ast_id(type))
   {
     case TK_UNIONTYPE:
-    case TK_ISECTTYPE:
       return recover_complex(type, cap, pos, opt, tuple_elem_recover,
-        check_refused, refused);
+        flags | RECOVER_CHECK_ISECT_VP, refused);
+
+    case TK_ISECTTYPE:
+    {
+      if(((flags & RECOVER_CHECK_ISECT_VP) != 0) && isect_has_viewpoint(type))
+        return recover_viewpoint_group(type, cap, pos, opt, tuple_elem_recover,
+          flags, refused);
+
+      unsigned member_flags = flags & ~(unsigned)RECOVER_CHECK_ISECT_VP;
+
+      if(((flags & RECOVER_CHECK_TUPLE) != 0) && !type_can_be_tuple(type, opt))
+        member_flags &= ~(unsigned)RECOVER_CHECK_TUPLE;
+
+      if(tuple_elem_recover == NULL)
+        return recover_complex(type, cap, pos, opt, NULL, member_flags,
+          refused);
+
+      // Members of one intersection describe a single value, so they share one
+      // tuple-element recovery state instead of counting once per member.
+      ast_t* r_type = ast_from(type, TK_ISECTTYPE);
+      recovery_t isect_recover = RECOVERY_NONE;
+
+      for(ast_t* child = ast_child(type); child != NULL;
+        child = ast_sibling(child))
+      {
+        recovery_t m_recover = RECOVERY_NONE;
+        ast_t* r_member = recover_type_inner(child, cap, pos, opt, &m_recover,
+          member_flags, refused);
+
+        if(r_member == NULL)
+        {
+          ast_free_unattached(r_type);
+          return NULL;
+        }
+
+        if(m_recover != RECOVERY_NONE)
+        {
+          if(isect_recover == RECOVERY_NONE)
+            isect_recover = m_recover;
+          else if(isect_recover != m_recover)
+          {
+            ast_free_unattached(r_member);
+            ast_free_unattached(r_type);
+            return NULL;
+          }
+        }
+
+        ast_append(r_type, r_member);
+      }
+
+      if((isect_recover != RECOVERY_NONE) &&
+        !tuple_elem_add(tuple_elem_recover, isect_recover))
+      {
+        ast_free_unattached(r_type);
+        return NULL;
+      }
+
+      return r_type;
+    }
 
     case TK_TUPLETYPE:
     {
+      unsigned elem_flags = flags | RECOVER_CHECK_ISECT_VP;
+
       if(tuple_elem_recover)
         return recover_complex(type, cap, pos, opt, tuple_elem_recover,
-          check_refused, refused);
+          elem_flags, refused);
 
       recovery_t elem_recover = RECOVERY_NONE;
-      return recover_complex(type, cap, pos, opt, &elem_recover,
-        check_refused, refused);
+      return recover_complex(type, cap, pos, opt, &elem_recover, elem_flags,
+        refused);
     }
 
     case TK_NOMINAL:
     case TK_TYPEPARAMREF:
-      return recover_single(type, cap, tuple_elem_recover, pos, opt,
-        check_refused, refused);
+      return recover_single(type, cap, tuple_elem_recover,
+        (flags & RECOVER_CHECK_TUPLE) != 0, pos, opt,
+        (flags & RECOVER_CHECK_REFUSED) != 0, refused);
 
     case TK_TYPEALIASREF:
     {
@@ -2065,64 +2971,13 @@ static ast_t* recover_type_inner(ast_t* type, token_id cap, ast_t* pos,
         return NULL;
 
       ast_t* result = recover_type_inner(unfolded, cap, pos, opt,
-        tuple_elem_recover, check_refused, refused);
-
-      if(result != unfolded)
-        ast_free_unattached(unfolded);
-
-      return result;
+        tuple_elem_recover, flags, refused);
+      return finish_unfolded_recover(type, unfolded, result);
     }
 
     case TK_ARROW:
-    {
-      // The value has the capability of the whole arrow, not that of the right
-      // side: val->(A iso) is a val, but an iso can't recover to a val. So the
-      // arrow is recovered as its target with the least upper bound of the
-      // capabilities it can have. The tuple recover rule treats this element
-      // as that capability.
-      ast_t* bound = viewpoint_arrow_lub_target(type, CAPENTRY_NEED,
-        (pos != NULL) ? pos : type, opt);
-
-      if(bound == NULL)
-        return NULL;
-
-      // A bare recover and a recover iso don't change a sendable value. Its
-      // bound can be a tag, if it is an iso or a val. A bare recover doesn't
-      // change any other arrow with a tag as its bound either, unless it has
-      // whole-type steps.
-      bool is_sendable = sendable(type, opt);
-      bool keep = ((cap == TK_NONE) || (cap == TK_ISO)) && is_sendable;
-
-      if((cap == TK_NONE) && !is_sendable && arrow_mods_empty(type) &&
-        (type_cap(bound) == TK_TAG))
-      {
-        ast_free_unattached(bound);
-
-        // It can be a ref or a box, so it can alias an object that a lifted
-        // element holds.
-        if((tuple_elem_recover != NULL) &&
-          !tuple_elem_add(tuple_elem_recover, RECOVERY_KEPT_MUTABLE))
-          return NULL;
-
-        return ast_dup(type);
-      }
-
-      // A kept sendable element is safe beside a lifted one.
-      ast_t* r_bound = recover_type_inner(bound, cap, pos, opt,
-        keep ? NULL : tuple_elem_recover, !keep && check_refused,
-        keep ? NULL : refused);
-
-      if(r_bound != bound)
-        ast_free_unattached(bound);
-
-      if((r_bound != NULL) && keep)
-      {
-        ast_free_unattached(r_bound);
-        return ast_dup(type);
-      }
-
-      return r_bound;
-    }
+      return recover_viewpoint_group(type, cap, pos, opt, tuple_elem_recover,
+        flags, refused);
 
     case TK_FUNTYPE:
     case TK_INFERTYPE:
@@ -2142,7 +2997,9 @@ ast_t* recover_type_checked(ast_t* type, token_id cap, ast_t* pos,
 {
   refused_cap_clear(refused);
 
-  return recover_type_inner(type, cap, pos, opt, NULL, true, refused);
+  return recover_type_inner(type, cap, pos, opt, NULL,
+    RECOVER_CHECK_TUPLE | RECOVER_CHECK_ISECT_VP | RECOVER_CHECK_REFUSED,
+    refused);
 }
 
 ast_t* recover_type(ast_t* type, token_id cap, ast_t* pos, pass_opt_t* opt)
