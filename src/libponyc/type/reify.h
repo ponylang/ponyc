@@ -5,6 +5,7 @@
 #include "../ast/ast.h"
 #include "../pass/pass.h"
 #include "assemble.h"
+#include "typealias.h"
 
 PONY_EXTERN_C_BEGIN
 
@@ -74,16 +75,63 @@ ast_t* reify_typeparamref_typearg(ast_t* ref, ast_t* typearg, pass_opt_t* opt);
  */
 bool keeps_not_constructable(ast_t* type);
 
+/**
+ * Reifies `ast` by substituting `typeargs` for `typeparams`, clearing
+ * AST_FLAG_ISECT_CHECKED on reified intersections and alias references.
+ */
 ast_t* reify(ast_t* ast, ast_t* typeparams, ast_t* typeargs, pass_opt_t* opt,
   bool duplicate);
 
 /**
  * Like reify, but leaves TK_ARROW nodes at the top level and inside unions,
  * tuples, intersections, alias type arguments, and arrow right-hand sides
- * unreduced so an enclosing viewpoint can adapt them top-down.
+ * unreduced so an enclosing viewpoint can adapt them top-down. Clears
+ * AST_FLAG_ISECT_CHECKED as reify does.
  */
 ast_t* reify_defer_arrows(ast_t* ast, ast_t* typeparams, ast_t* typeargs,
   pass_opt_t* opt, bool duplicate);
+
+/**
+ * Like reify, but preserves AST_FLAG_ISECT_CHECKED stamps and keeps TK_ARROW
+ * nodes unreduced (except inside unused alias type arguments and modified
+ * type-parameter substitutions). Whenever a subtree containing an arrow, alias,
+ * or intersection is about to change under a capability or modifier during
+ * substitution, or is dropped as a structurally different duplicate member
+ * during flattening, records a copy of it into `*prechecks`. Pop entries with
+ * typealias_precheck_pop or free them with typealias_precheck_free. `prechecks`
+ * must be non-NULL (`*prechecks` may start as NULL).
+ */
+ast_t* reify_defer_isect_arrows(ast_t* ast, ast_t* typeparams, ast_t* typeargs,
+  pass_opt_t* opt, bool duplicate, typealias_precheck_t** prechecks);
+
+/**
+ * Reduces reducible TK_ARROW nodes in `*astp`, including inside nominal type
+ * arguments, while leaving arrows deferred under unreduced outer viewpoints
+ * and in unresolved or modifying alias type arguments. `in_typeargs` is
+ * whether `*astp` is, or will be, inside a list of type arguments (which keeps
+ * viewpoints over recursive aliases unreduced).
+ */
+void reify_reduce_all_arrows(ast_t** astp, bool in_typeargs, pass_opt_t* opt);
+
+/**
+ * Whether `type` is a TK_ARROW or contains one anywhere in its subtree.
+ */
+bool reify_has_any_arrow(ast_t* type);
+
+/**
+ * Whether any non-recorded-step TK_ARROW reachable through viewpoint
+ * right-hand sides, unions, intersections, tuples, or alias type arguments in
+ * `type` has an arrow on its left-hand side.
+ */
+bool reify_needs_arrow_left_reduction(ast_t* type);
+
+/**
+ * Reduces arrows (as reify_reduce_all_arrows does) on the left-hand side of
+ * each non-recorded-step TK_ARROW reachable through viewpoint right-hand
+ * sides, unions, intersections, tuples, or alias type arguments in `type`,
+ * mutating `type` in place.
+ */
+void reify_reduce_arrow_lefts(ast_t* type, pass_opt_t* opt);
 
 /**
  * Whether two types are written the same: same tokens, names and

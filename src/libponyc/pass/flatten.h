@@ -22,11 +22,9 @@ ast_result_t pre_pass_flatten(ast_t** astp, pass_opt_t* options);
 ast_result_t pass_flatten(ast_t** astp, pass_opt_t* options);
 
 /**
- * Check the constraints of the types that the flatten pass removed from the
- * tree when it reduced a viewpoint type: alias references, and the types in
- * their type arguments that don't stay in the result. The expr pass checks
- * the constraints of the types that stay in the tree. Run this just before
- * the expr pass. Returns false if a type argument is outside its constraint.
+ * Run the deferred constraint, refused-capability, and intersection checks
+ * recorded when the flatten pass reduced viewpoints. Run this just before the
+ * expr pass. Returns false if any check reports an error.
  */
 bool flatten_check_deferred_types(pass_opt_t* opt);
 
@@ -34,13 +32,13 @@ bool flatten_check_deferred_types(pass_opt_t* opt);
  * Take the types waiting for flatten_check_deferred_types, leaving none. The
  * caller owns the result and passes it to flatten_restore_deferred_types.
  */
-ast_t* flatten_take_deferred_types(pass_opt_t* opt);
+deferred_types_t* flatten_take_deferred_types(pass_opt_t* opt);
 
 /**
  * Put back the types that flatten_take_deferred_types took, followed by the
  * types recorded since then.
  */
-void flatten_restore_deferred_types(pass_opt_t* opt, ast_t* outer);
+void flatten_restore_deferred_types(pass_opt_t* opt, deferred_types_t* outer);
 
 /**
  * Drop the types waiting for flatten_check_deferred_types.

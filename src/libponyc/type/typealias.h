@@ -63,6 +63,39 @@ alias_paths_t alias_paths_without(alias_paths_t paths, int avoid);
 alias_paths_t alias_paths_with(alias_paths_t paths, int need);
 
 /**
+ * Checks whether `arg` in `typeargs` belongs to a parameterized type alias
+ * within its type parameter count. When true, writes that parameter's paths to
+ * `*paths_out` and, if `ref_modified` is non-NULL, sets `*ref_modified` to
+ * whether the parent TK_TYPEALIASREF has a capability or `^`/`!` modifier
+ * (false for TK_TYPEREF and TK_QUALIFY). Otherwise sets `*ref_modified` (if
+ * non-NULL) to false and returns false.
+ */
+bool typealias_typearg_paths(ast_t* typeargs, ast_t* arg,
+  alias_paths_t* paths_out, bool* ref_modified);
+
+/**
+ * How a type alias's type argument affects arrow deferral for arrows inside it:
+ * - TYPEALIAS_ARROW_PASS_THROUGH: keep any enclosing deferral state unchanged.
+ * - TYPEALIAS_ARROW_DEFER: defer arrows until the alias modifies this argument.
+ * - TYPEALIAS_ARROW_RESET: no path is modified in the alias body and all
+ *   non-left paths enter nominal types (or none exist), blocking outer alias
+ *   modification.
+ */
+typedef enum
+{
+  TYPEALIAS_ARROW_PASS_THROUGH,
+  TYPEALIAS_ARROW_DEFER,
+  TYPEALIAS_ARROW_RESET
+} typealias_arrow_defer_t;
+
+/**
+ * Classifies how an alias type argument with `paths` and `ref_modified` affects
+ * arrow deferral for arrows inside that argument.
+ */
+typealias_arrow_defer_t typealias_typearg_arrow_defer(alias_paths_t paths,
+  bool ref_modified);
+
+/**
  * Unfold a TK_TYPEALIASREF until its head is no longer an alias.
  * Applies a capability, and a `^` or `!` written with it, to the alias
  * definition, reifies it with the stored type arguments, applies a `^` or `!`
@@ -160,13 +193,54 @@ ast_t* typealias_flatten(ast_t* type);
 ast_t* typealias_unfold_keep_isects(ast_t* typealiasref);
 
 /**
+ * What an `&` means inside a recorded intersection precheck subtree.
+ */
+typedef enum
+{
+  // Inherit the enclosing intersection check's `&` meaning.
+  TYPEALIAS_PRECHECK_INHERIT,
+  // An `&` is an intersection type (e.g., inside a nominal or arrow left).
+  TYPEALIAS_PRECHECK_TYPE,
+  // An `&` combines constraints (e.g., a type parameter constraint).
+  TYPEALIAS_PRECHECK_CONSTRAINT
+} typealias_precheck_amp_t;
+
+/**
+ * Singly linked list node holding a subtree recorded before an unfold or
+ * reification drops or reduces arrows or duplicate members.
+ */
+typedef struct typealias_precheck_t
+{
+  ast_t* type;
+  typealias_precheck_amp_t amp;
+  struct typealias_precheck_t* next;
+} typealias_precheck_t;
+
+/**
+ * Like typealias_unfold_keep_isects, but leaves TK_ARROW nodes unreduced so
+ * callers can inspect them before and after viewing. Records a copy of each
+ * affected subtree into `*prechecks_out` (or sets it to NULL if none) whenever
+ * a capability override removes an arrow, a capability, modifier, or
+ * recorded-step arrow forces reduction, or deduplication drops a member. Pop
+ * entries with typealias_precheck_pop or free the list with
+ * typealias_precheck_free. `prechecks_out` must be non-NULL. The caller frees
+ * the result with ast_free_unattached. May not be called during an unfold.
+ */
+ast_t* typealias_unfold_keep_isects_defer_arrows(ast_t* typealiasref,
+  typealias_precheck_t** prechecks_out);
+
+/**
  * reify, for a type, a parameter list or a type parameter list in the interface
- * for a lambda type that an alias's body has. Keeps intersections as
- * typealias_unfold_keep_isects does. The caller frees the result. May not be
- * called during an unfold.
+ * for a lambda type that an alias's body has. Keeps intersections and
+ * AST_FLAG_ISECT_CHECKED stamps, and defers TK_ARROW reductions as
+ * reify_defer_isect_arrows does, recording affected subtrees before reduction
+ * or duplicate dropping into `*prechecks_out` (or NULL if none). Pop entries
+ * with typealias_precheck_pop or free the list with typealias_precheck_free.
+ * `prechecks_out` must be non-NULL. The caller frees the result with
+ * ast_free_unattached. May not be called during an unfold.
  */
 ast_t* typealias_reify_keep_isects(ast_t* ast, ast_t* typeparams,
-  ast_t* typeargs, pass_opt_t* opt);
+  ast_t* typeargs, pass_opt_t* opt, typealias_precheck_t** prechecks_out);
 
 /**
  * viewpoint_reduce for `arrow`, outside a type argument. Keeps intersections as
@@ -176,10 +250,38 @@ ast_t* typealias_reify_keep_isects(ast_t* ast, ast_t* typeparams,
 ast_t* typealias_view_keep_isects(ast_t* arrow, pass_opt_t* opt);
 
 /**
+ * Like reify_reduce_all_arrows, while keeping single-member intersections as
+ * typealias_unfold_keep_isects does. `in_typeargs` is whether `*astp` is, or
+ * will be, inside a list of type arguments. May not be called during an unfold.
+ */
+void typealias_reduce_all_arrows_keep_isects(ast_t** astp, bool in_typeargs,
+  pass_opt_t* opt);
+
+/**
  * Whether one of the functions that keep intersections is running on this
  * thread.
  */
 bool typealias_keeping_isects();
+
+/**
+ * Pushes a copy of `type` with `amp_kind` onto the precheck list `*prechecks`.
+ * `prechecks` must be non-NULL.
+ */
+void typealias_record_isect_precheck(typealias_precheck_t** prechecks,
+  ast_t* type, typealias_precheck_amp_t amp_kind);
+
+/**
+ * Pops the next recorded precheck subtree from `*prechecks`, writing its `&`
+ * meaning to `*amp_out` (if non-NULL). Returns an unattached AST node owned by
+ * the caller, or NULL when `*prechecks` is NULL.
+ */
+ast_t* typealias_precheck_pop(typealias_precheck_t** prechecks,
+  typealias_precheck_amp_t* amp_out);
+
+/**
+ * Frees all remaining nodes and owned subtrees in `prechecks` (may be NULL).
+ */
+void typealias_precheck_free(typealias_precheck_t* prechecks);
 
 /**
  * Like typealias_unfold, but leaves TK_ARROW nodes at the top level and
@@ -278,11 +380,19 @@ ast_t* typealias_nominal_def(ast_t* type);
 ast_t* typealias_body(ast_t* def);
 
 /**
- * Whether `type` names a type parameter of a type alias. That is so only in the
- * alias itself: where a program uses the alias, its type arguments take the
- * place of its type parameters.
+ * Whether `type` names a type parameter of a TK_TYPE alias definition
+ * (excluding parameters lifted onto an alias-owned lambda interface). That is
+ * so only in the alias itself: where a program uses the alias, its type
+ * arguments take the place of its type parameters.
  */
 bool typealias_param_in(ast_t* type);
+
+/**
+ * Whether `type` contains a reference to an alias type parameter (either on a
+ * TK_TYPE definition or lifted onto an alias-owned lambda interface with
+ * AST_FLAG_ALIAS_TYPEPARAM).
+ */
+bool typealias_param_or_lifted_in(ast_t* type);
 
 /**
  * The body of a type alias definition, or, while the body is a viewpoint, the

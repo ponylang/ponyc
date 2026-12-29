@@ -48,7 +48,16 @@ enum
   // copy of the body.
   AST_FLAG_BODY_BOUND = AST_FLAG_DONE_2,
   AST_FLAG_ERROR_2      = 0x80000,
-  AST_FLAG_JUMPS_AWAY   = 0x100000, // Jumps away (control flow) without a value.
+  // On expressions/statements: jumps away (control flow) without a value.
+  // On a TK_ISECTTYPE or TK_TYPEALIASREF, the bit is AST_FLAG_ISECT_CHECKED.
+  AST_FLAG_JUMPS_AWAY   = 0x100000,
+  // On a TK_ISECTTYPE or TK_TYPEALIASREF only (disjoint from expressions and
+  // statements): a deferred check on the pre-reduction arrow already covers
+  // this intersection or alias reference. Error-reporting intersection checks
+  // skip it to avoid duplicate errors; error-free validity queries still check
+  // it. `ast_dup` preserves the flag; `reify` and `reify_defer_arrows` clear
+  // it on template nodes, while `reify_defer_isect_arrows` preserves it.
+  AST_FLAG_ISECT_CHECKED = AST_FLAG_JUMPS_AWAY,
   // On a type: some field may be unset.
   // On a TK_THIS, the bit is AST_FLAG_ASSUMED_COMPLETE.
   // On a TK_IFTYPE_SET, the bit is AST_FLAG_IFTYPE_TAKEN_BRANCH.
