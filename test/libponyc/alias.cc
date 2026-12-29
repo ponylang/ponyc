@@ -3597,10 +3597,23 @@ TEST_F(AliasTest, RepeatedAliasesInRecoverInBoundedTime)
 
 TEST_F(AliasTest, RecoverTupleWithMutableMemberFromRepeatedAlias)
 {
-  // P names T1 ref twice, and M gets both copies through P. They have to stay
-  // in the intersection, because `recover` allows only one mutable type in a
-  // tuple.
-  const char* src =
+  // All members of M describe one object, so M counts as a single mutable
+  // tuple element despite four repeated `T1 ref` members.
+  const char* ok_src =
+    "trait T1\n"
+    "class C is T1\n"
+    "type P is (T1 ref & T1 ref)\n"
+    "type M is (P & P)\n"
+    "class X\n"
+    "  fun f(): (M iso^, U8) =>\n"
+    "    recover\n"
+    "      let x: M = C\n"
+    "      (consume x, U8(1))\n"
+    "    end\n";
+
+  DO(test_compile(ok_src, "expr"));
+
+  const char* bad_src =
     "trait T1\n"
     "class C is T1\n"
     "type P is (T1 ref & T1 ref)\n"
@@ -3609,11 +3622,14 @@ TEST_F(AliasTest, RecoverTupleWithMutableMemberFromRepeatedAlias)
     "  fun f() =>\n"
     "    let y = recover\n"
     "      let x: M = C\n"
-    "      (consume x, U8(1))\n"
+    "      let z: C ref = C\n"
+    "      (consume x, z)\n"
     "    end\n";
 
   const char* errs[] = {"can't recover to this capability", NULL};
-  DO(test_expected_errors(src, "expr", errs));
+  TearDown();
+  SetUp();
+  DO(test_expected_errors(bad_src, "expr", errs));
 }
 
 
@@ -8656,4 +8672,527 @@ TEST_F(AliasTest, IntersectionWithARecursiveAliasAsItsOwnTypeArgument)
     SetUp();
     DO(test_compile(src.c_str(), "verify"));
   }
+}
+
+TEST_F(AliasTest, IftypeLeavingThisViewpointSubtypesAndPrimitiveCaps)
+{
+  // A `this->` type leaving an iftype into the same method remains the
+  // method's own `this`, so return subtyping terminates and primitive
+  // `fun box` excludes `ref` (`this` is only val or box).
+  const char* src =
+    "class Cell\n"
+    "class Boxed[X]\n"
+    "  var f: X\n"
+    "  new create(f': X) => f = consume f'\n"
+    "interface I[R: Any #any*]\n"
+    "  fun box get(): R\n"
+    "class Holder\n"
+    "  fun box f[X: Any #any](x: X): (I[this->Cell ref] ref | None) =>\n"
+    "    iftype X <: I[this->Cell ref] ref then x else None end\n"
+    "primitive Prim\n"
+    "  fun box g[X: Any #any](x: X): (Cell val | None) =>\n"
+    "    let y =\n"
+    "      iftype X <: I[Boxed[this->Cell ref] iso^] val then x else None end\n"
+    "    match y\n"
+    "    | let i: I[Boxed[this->Cell ref] iso^] val =>\n"
+    "      recover val let c = i.get().f; let d = c; d end\n"
+    "    else\n"
+    "      None\n"
+    "    end\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(AliasTest, ViewpointPossibleCapsThisReplacesCtx)
+{
+  const char* src =
+    "class Cell\n"
+    "class Pair[X, Y]\n"
+    "  var p: (X, Y)\n"
+    "  new create(p': (X, Y)) => p = consume p'\n"
+    "class Holder\n"
+    "  fun box f(make: {(): Pair[Cell ref, this->Cell ref] iso^} val) =>\n"
+    "    let elem = (make()).p._1\n"
+    "    None\n";
+
+  TEST_COMPILE(src);
+
+  ast_t* elem_type = type_of("elem");
+  ASSERT_NE((void*)NULL, elem_type);
+  ASSERT_EQ(TK_ARROW, ast_id(elem_type));
+  ASSERT_NE((void*)NULL, ast_arrow_view_ctx(elem_type));
+
+  // When this = ref, sibling is Cell ref (always non-sendable), so iso^
+  // downgrades to val and val->Cell ref is only val (never iso^).
+  token_id ref_caps[CAP_SPLIT_MAX];
+  token_id ref_ephs[CAP_SPLIT_MAX];
+  int ref_count = 0;
+  ASSERT_TRUE(viewpoint_possible_caps_this(elem_type, TK_REF, ref_caps,
+    ref_ephs, &ref_count, &opt));
+  ASSERT_EQ(1, ref_count);
+  ASSERT_EQ(TK_VAL, ref_caps[0]);
+
+  // When this = val, sibling is Cell val (sendable), so iso^ is not downgraded
+  // and the aliased local's capability is only iso (not val).
+  token_id val_caps[CAP_SPLIT_MAX];
+  token_id val_ephs[CAP_SPLIT_MAX];
+  int val_count = 0;
+  ASSERT_TRUE(viewpoint_possible_caps_this(elem_type, TK_VAL, val_caps,
+    val_ephs, &val_count, &opt));
+  ASSERT_EQ(1, val_count);
+  ASSERT_EQ(TK_ISO, val_caps[0]);
+  ASSERT_EQ(TK_NONE, val_ephs[0]);
+
+  // With `this` on both sides and a non-sendable tuple sibling (Cell ref),
+  // trn^ downgrades to val when `this` is ref, leaving only val and box.
+  const char* split_src =
+    "class Cell\n"
+    "class Pair[X, Y]\n"
+    "  var p: (X, Y)\n"
+    "  new create(p': (X, Y)) => p = consume p'\n"
+    "class Holder\n"
+    "  fun box f(\n"
+    "    make: {(): this->Pair[this->Cell ref, Cell ref] trn^} val)\n"
+    "  =>\n"
+    "    let elem2 = (make()).p._1\n"
+    "    None\n";
+
+  TearDown();
+  SetUp();
+  TEST_COMPILE(split_src);
+
+  ast_t* elem2_type = type_of("elem2");
+  ASSERT_NE((void*)NULL, elem2_type);
+  ASSERT_EQ(TK_ARROW, ast_id(elem2_type));
+  ASSERT_NE((void*)NULL, ast_arrow_view_ctx(elem2_type));
+
+  token_id split_caps[CAP_SPLIT_MAX];
+  token_id split_ephs[CAP_SPLIT_MAX];
+  int split_count = 0;
+  ASSERT_TRUE(viewpoint_possible_caps(elem2_type, split_caps, split_ephs,
+    &split_count, &opt));
+  ASSERT_GT(split_count, 0);
+
+  for(int i = 0; i < split_count; i++)
+  {
+    ASSERT_TRUE((split_caps[i] == TK_VAL) || (split_caps[i] == TK_BOX))
+      << "unexpected cap " << split_caps[i];
+  }
+}
+
+TEST_F(AliasTest, ViewpointEmptyJointSplitAndRecoverWithNullPos)
+{
+  const char* src =
+    "class Boxed\n"
+    "primitive P\n"
+    "  fun f[T: Boxed #read, A: T](s: {(): T->A} val) =>\n"
+    "    iftype T <: (Boxed val | Boxed box) then\n"
+    "      iftype A <: Boxed ref then\n"
+    "        let dead_arrow: T->A = s()\n"
+    "        None\n"
+    "      end\n"
+    "    end\n";
+
+  TEST_COMPILE(src);
+
+  ast_t* arrow = type_of("dead_arrow");
+  ASSERT_NE((void*)NULL, arrow);
+  ASSERT_EQ(TK_ARROW, ast_id(arrow));
+
+  token_id caps[CAP_SPLIT_MAX];
+  token_id ephs[CAP_SPLIT_MAX];
+  int count = 0;
+  ASSERT_TRUE(viewpoint_possible_caps(arrow, caps, ephs, &count, &opt));
+  ASSERT_EQ(0, count);
+
+  ast_t* recovered = recover_type(arrow, TK_ISO, NULL, &opt);
+  ASSERT_NE((void*)NULL, recovered);
+  ASSERT_EQ(TK_TYPEPARAMREF, ast_id(recovered));
+  ASSERT_EQ(TK_ISO, type_cap(recovered));
+  ast_free_unattached(recovered);
+}
+
+TEST_F(AliasTest, RecoverUnionAndOpenableArrowsInsideIntersection)
+{
+  const char* src =
+    "trait I1\n"
+    "trait I2\n"
+    "trait I3\n"
+    "trait I4\n"
+    "class Boxed\n"
+    "type ReadBox is Boxed box\n"
+    "type RecKeep is (None | Array[RecKeep] val)\n"
+    "primitive P\n"
+    "  fun f[T: Boxed #read, A: I1 ref, B: I2 box, C: I1 #any](\n"
+    "    ta: trn->A, tb: trn->B, t: T, i12: (I1 ref & I2 ref),\n"
+    "    v3: T->I3 box, v4: T->I4 box, rb: ReadBox, c: C,\n"
+    "    arr_rec: Array[box->RecKeep] val, n: U8)\n"
+    "  =>\n"
+    "    None\n";
+
+  TEST_COMPILE(src);
+
+  ast_t* ta = type_of("ta");
+  ast_t* tb = type_of("tb");
+  ast_t* t = type_of("t");
+  ast_t* i12 = type_of("i12");
+  ast_t* v3 = type_of("v3");
+  ast_t* v4 = type_of("v4");
+  ast_t* rb = type_of("rb");
+  ast_t* c = type_of("c");
+  ast_t* arr_rec = type_of("arr_rec");
+  ast_t* n = type_of("n");
+
+  // 1. Build (((trn->A | trn->B) & (trn->B | trn->A)), U8): trn->A lifts to
+  // iso^ on its own while trn->B lifts to val, so recovering the intersection
+  // as a whole yields val on every branch.
+  ast_t* u1 = ast_from(ta, TK_UNIONTYPE);
+  ast_append(u1, ast_dup(ta));
+  ast_append(u1, ast_dup(tb));
+  ast_t* u2 = ast_from(tb, TK_UNIONTYPE);
+  ast_append(u2, ast_dup(tb));
+  ast_append(u2, ast_dup(ta));
+  ast_t* isect = ast_from(ta, TK_ISECTTYPE);
+  ast_append(isect, u1);
+  ast_append(isect, u2);
+  ast_t* tup = ast_from(ta, TK_TUPLETYPE);
+  ast_append(tup, isect);
+  ast_append(tup, ast_dup(n));
+
+  ast_t* recovered = recover_type(tup, TK_NONE, ta, &opt);
+  ASSERT_NE((void*)NULL, recovered);
+  ast_t* r_isect = ast_child(recovered);
+  ASSERT_EQ(TK_ISECTTYPE, ast_id(r_isect));
+  ast_t* r_u1 = ast_child(r_isect);
+  ASSERT_EQ(TK_UNIONTYPE, ast_id(r_u1));
+  ASSERT_EQ(TK_TYPEPARAMREF, ast_id(ast_child(r_u1)));
+  ASSERT_EQ(TK_VAL, type_cap(ast_child(r_u1)));
+  ast_free_unattached(recovered);
+  ast_free_unattached(tup);
+
+  // 2. Build an un-opened TK_ARROW T->(I1 ref & I2 ref) inside a union and as
+  // the second member of an intersection so opening runs after an unchanged
+  // prefix member.
+  ast_t* unopened = ast_from(t, TK_ARROW);
+  ast_append(unopened, ast_dup(t));
+  ast_append(unopened, ast_dup(i12));
+  ASSERT_EQ(TK_ARROW, ast_id(unopened));
+
+  ast_t* open_u = ast_from(unopened, TK_UNIONTYPE);
+  ast_append(open_u, ast_dup(unopened));
+  ast_append(open_u, ast_dup(v3));
+  ast_t* open_isect = ast_from(unopened, TK_ISECTTYPE);
+  ast_append(open_isect, open_u);
+  ast_append(open_isect, ast_dup(v4));
+
+  ast_t* r_open = recover_type(open_isect, TK_VAL, t, &opt);
+  ASSERT_NE((void*)NULL, r_open);
+  ASSERT_EQ(TK_ISECTTYPE, ast_id(r_open));
+  ast_t* r_open_u = ast_child(r_open);
+  ASSERT_EQ(TK_UNIONTYPE, ast_id(r_open_u));
+  ASSERT_EQ(TK_ISECTTYPE, ast_id(ast_child(r_open_u)));
+  ast_free_unattached(r_open);
+  ast_free_unattached(open_isect);
+
+  ast_t* prefix_isect = ast_from(v3, TK_ISECTTYPE);
+  ast_append(prefix_isect, ast_dup(v3));
+  ast_append(prefix_isect, ast_dup(unopened));
+  ast_t* r_prefix = recover_type(prefix_isect, TK_VAL, t, &opt);
+  ASSERT_NE((void*)NULL, r_prefix);
+  ASSERT_EQ(TK_ISECTTYPE, ast_id(r_prefix));
+  ASSERT_EQ(TK_NOMINAL, ast_id(ast_child(r_prefix)));
+  ASSERT_EQ(TK_ISECTTYPE, ast_id(ast_childidx(r_prefix, 1)));
+  ast_free_unattached(r_prefix);
+  ast_free_unattached(prefix_isect);
+  ast_free_unattached(unopened);
+
+  // 3. Default recover on an openable alias-left arrow ReadBox->C whose
+  // opened form is unchanged preserves the original TK_TYPEALIASREF left side.
+  ast_t* alias_arrow = ast_from(rb, TK_ARROW);
+  ast_append(alias_arrow, ast_dup(rb));
+  ast_append(alias_arrow, ast_dup(c));
+  ASSERT_EQ(TK_TYPEALIASREF, ast_id(ast_child(alias_arrow)));
+
+  ast_t* r_kept = recover_type(alias_arrow, TK_NONE, rb, &opt);
+  ASSERT_NE((void*)NULL, r_kept);
+  ASSERT_EQ(TK_ARROW, ast_id(r_kept));
+  ASSERT_EQ(TK_TYPEALIASREF, ast_id(ast_child(r_kept)));
+  ast_free_unattached(r_kept);
+  ast_free_unattached(alias_arrow);
+
+  // 4. Explicit recover val on an un-opened box->RecKeep preserves the
+  // recursive alias RecKeep without unfolding it.
+  ast_t* rec_arrow = ast_child(ast_childidx(arr_rec, 2));
+  ASSERT_NE((void*)NULL, rec_arrow);
+  ASSERT_EQ(TK_ARROW, ast_id(rec_arrow));
+  ast_t* r_rec = recover_type(rec_arrow, TK_VAL, rec_arrow, &opt);
+  ASSERT_NE((void*)NULL, r_rec);
+  ASSERT_EQ(TK_TYPEALIASREF, ast_id(r_rec));
+  ast_free_unattached(r_rec);
+}
+
+TEST_F(AliasTest, RecoverUncompactedBareNominalAndTupleIsectBranches)
+{
+  const char* src =
+    "class Boxed\n"
+    "class Other\n"
+    "class Cell\n"
+    "trait I1\n"
+    "trait I2\n"
+    "primitive P\n"
+    "  fun f[U: (Boxed #read & Other #read), A: Any ref](\n"
+    "    u: U, bare: @{()}, a: A, c: Cell ref, i1: I1 ref, i2: I2 box,\n"
+    "    n: U8)\n"
+    "  =>\n"
+    "    None\n";
+
+  TEST_COMPILE(src);
+
+  ast_t* u_type = type_of("u");
+  ast_t* bare_type = type_of("bare");
+  ast_t* a_type = type_of("a");
+  ast_t* c_type = type_of("c");
+  ast_t* i1_type = type_of("i1");
+  ast_t* i2_type = type_of("i2");
+  ast_t* n_type = type_of("n");
+
+  // 1. Recovering U->@{()} to iso fails even when U is unsatisfiable.
+  ast_t* bare_arrow = ast_from(u_type, TK_ARROW);
+  ast_append(bare_arrow, ast_dup(u_type));
+  ast_append(bare_arrow, ast_dup(bare_type));
+  ast_t* bad_bare = recover_type(bare_arrow, TK_ISO, NULL, &opt);
+  ASSERT_EQ((void*)NULL, bad_bare);
+  ast_t* ok_bare = recover_type(bare_arrow, TK_VAL, NULL, &opt);
+  ASSERT_NE((void*)NULL, ok_bare);
+  ast_free_unattached(ok_bare);
+  ast_free_unattached(bare_arrow);
+
+  // 2. A alone can instantiate to a tuple so iso lift fails, whereas
+  // (A & Cell ref) cannot instantiate to a tuple and lifts to iso.
+  ast_t* bad_a = recover_type(a_type, TK_ISO, a_type, &opt);
+  ASSERT_EQ((void*)NULL, bad_a);
+  ast_t* narrow_isect = ast_from(a_type, TK_ISECTTYPE);
+  ast_append(narrow_isect, ast_dup(a_type));
+  ast_append(narrow_isect, ast_dup(c_type));
+  ast_t* ok_narrow = recover_type(narrow_isect, TK_ISO, a_type, &opt);
+  ASSERT_NE((void*)NULL, ok_narrow);
+  ast_free_unattached(ok_narrow);
+  ast_free_unattached(narrow_isect);
+
+  // 3. (trn->A & trn->Cell ref) cannot instantiate to a tuple, so it lifts
+  // to iso.
+  ast_t* trn_a = ast_from(a_type, TK_ARROW);
+  ast_append(trn_a, ast_from(a_type, TK_TRN));
+  ast_append(trn_a, ast_dup(a_type));
+  ast_t* trn_c = ast_from(c_type, TK_ARROW);
+  ast_append(trn_c, ast_from(c_type, TK_TRN));
+  ast_append(trn_c, ast_dup(c_type));
+  ast_t* vp_isect = ast_from(a_type, TK_ISECTTYPE);
+  ast_append(vp_isect, trn_a);
+  ast_append(vp_isect, trn_c);
+  ast_t* ok_vp = recover_type(vp_isect, TK_ISO, a_type, &opt);
+  ASSERT_NE((void*)NULL, ok_vp);
+  ast_free_unattached(ok_vp);
+  ast_free_unattached(vp_isect);
+
+  // 4. A tuple element intersection mixing mutable lift (I1 ref) and
+  // immutable lift (I2 box) cannot be recovered under default recover.
+  ast_t* mixed_isect = ast_from(i1_type, TK_ISECTTYPE);
+  ast_append(mixed_isect, ast_dup(i1_type));
+  ast_append(mixed_isect, ast_dup(i2_type));
+  ast_t* mixed_tuple = ast_from(i1_type, TK_TUPLETYPE);
+  ast_append(mixed_tuple, mixed_isect);
+  ast_append(mixed_tuple, ast_dup(n_type));
+  ast_t* bad_mixed = recover_type(mixed_tuple, TK_NONE, i1_type, &opt);
+  ASSERT_EQ((void*)NULL, bad_mixed);
+  ast_free_unattached(mixed_tuple);
+
+  // 5. Un-opened tuple target under an arrow: lifting trn->(Cell ref, Cell ref)
+  // to iso fails when tuple targets are checked, while an unsatisfiable
+  // U->(Cell ref, Cell ref) skips the tuple-target lift check and recovers
+  // each element to iso^.
+  ast_t* pair_ref = ast_from(c_type, TK_TUPLETYPE);
+  ast_append(pair_ref, ast_dup(c_type));
+  ast_append(pair_ref, ast_dup(c_type));
+  ast_t* trn_pair = ast_from(c_type, TK_ARROW);
+  ast_append(trn_pair, ast_from(c_type, TK_TRN));
+  ast_append(trn_pair, ast_dup(pair_ref));
+  ast_t* bad_tup = recover_type(trn_pair, TK_ISO, c_type, &opt);
+  ASSERT_EQ((void*)NULL, bad_tup);
+  ast_free_unattached(trn_pair);
+
+  ast_t* unsat_pair = ast_from(u_type, TK_ARROW);
+  ast_append(unsat_pair, ast_dup(u_type));
+  ast_append(unsat_pair, pair_ref);
+  ast_t* ok_tup = recover_type(unsat_pair, TK_ISO, u_type, &opt);
+  ASSERT_NE((void*)NULL, ok_tup);
+  ASSERT_EQ(TK_TUPLETYPE, ast_id(ok_tup));
+  ASSERT_EQ(TK_ISO, type_cap(ast_child(ok_tup)));
+  ASSERT_EQ(TK_ISO, type_cap(ast_childidx(ok_tup, 1)));
+  ast_free_unattached(ok_tup);
+  ast_free_unattached(unsat_pair);
+}
+
+TEST_F(AliasTest, RecoverZeroInstantiationsFromUnsatViewCtxAndAlias)
+{
+  const char* src =
+    "class Cell\n"
+    "class Boxed\n"
+    "class Other\n"
+    "class Wrap[X]\n"
+    "class Pair[X, Y]\n"
+    "  var p: (X, Y)\n"
+    "  new create(p': (X, Y)) => p = consume p'\n"
+    "type UnsatAlias[U: (Boxed #read & Other #read)] is Wrap[U] ref\n"
+    "primitive P\n"
+    "  fun f[U: (Boxed #read & Other #read), X: Any #any,\n"
+    "    T: Pair[Cell ref, X] #any](make: {(): T^} val, u: U,\n"
+    "    ua: UnsatAlias[U])\n"
+    "  =>\n"
+    "    iftype T <: (Pair[Cell ref, X] iso | Pair[Cell ref, X] box) then\n"
+    "      let elem = (make()).p._1\n"
+    "      None\n"
+    "    end\n";
+
+  TEST_COMPILE(src);
+
+  ast_t* elem = type_of("elem");
+  ast_t* u_type = type_of("u");
+  ast_t* ua_type = type_of("ua");
+  ASSERT_NE((void*)NULL, elem);
+  ASSERT_EQ(TK_ARROW, ast_id(elem));
+  ASSERT_NE((void*)NULL, ast_arrow_view_ctx(elem));
+  ASSERT_EQ(TK_TYPEALIASREF, ast_id(ua_type));
+
+  // Control: with satisfiable X in the view context, recover iso fails.
+  ASSERT_EQ((void*)NULL, recover_type(elem, TK_ISO, NULL, &opt));
+
+  // Replace the sibling inside view_ctx with U (unsatisfiable) while T and
+  // Cell ref stay satisfiable: recover iso succeeds.
+  ast_t* with_u = ast_dup(elem);
+  ast_t* seg = ast_childidx(ast_arrow_view_ctx(with_u), 1);
+  ast_t* sibs = ast_childidx(seg, 1);
+  ast_t* sib = ast_child(sibs);
+  ast_replace(&sib, ast_dup(u_type));
+  ast_t* r_u = recover_type(with_u, TK_ISO, NULL, &opt);
+  ASSERT_NE((void*)NULL, r_u);
+  ASSERT_EQ(TK_NOMINAL, ast_id(r_u));
+  ASSERT_EQ(TK_ISO, type_cap(r_u));
+  ast_free_unattached(r_u);
+  ast_free_unattached(with_u);
+
+  // Replace the sibling inside view_ctx with UnsatAlias[U] (a TK_TYPEALIASREF
+  // wrapping U): recover iso succeeds.
+  ast_t* with_ua = ast_dup(elem);
+  seg = ast_childidx(ast_arrow_view_ctx(with_ua), 1);
+  sibs = ast_childidx(seg, 1);
+  sib = ast_child(sibs);
+  ast_replace(&sib, ast_dup(ua_type));
+  ast_t* r_ua = recover_type(with_ua, TK_ISO, NULL, &opt);
+  ASSERT_NE((void*)NULL, r_ua);
+  ASSERT_EQ(TK_NOMINAL, ast_id(r_ua));
+  ASSERT_EQ(TK_ISO, type_cap(r_ua));
+  ast_free_unattached(r_ua);
+  ast_free_unattached(with_ua);
+}
+
+TEST_F(AliasTest, ViewpointPossibleCapsOverDagAliasInBoundedTime)
+{
+  std::string src =
+    "trait T1\n"
+    "trait T2\n"
+    "class Boxed\n"
+    "type B0[T: Boxed #read] is (T->T1 ref & T->T2 ref)\n";
+
+  for(int i = 1; i <= 40; i++)
+  {
+    std::string prev = "B" + std::to_string(i - 1) + "[T]";
+    src += "type B" + std::to_string(i) + "[T: Boxed #read] is (" +
+      prev + " & " + prev + ")\n";
+  }
+
+  src +=
+    "primitive P\n"
+    "  fun f[T: Boxed #read](x: B40[T]) => None\n";
+
+  TEST_COMPILE(src.c_str());
+
+  ast_t* x_type = type_of("x");
+  ASSERT_NE((void*)NULL, x_type);
+  ASSERT_EQ(TK_TYPEALIASREF, ast_id(x_type));
+
+  token_id caps[CAP_SPLIT_MAX];
+  token_id ephs[CAP_SPLIT_MAX];
+  int count = 0;
+  ASSERT_TRUE(viewpoint_possible_caps(x_type, caps, ephs, &count, &opt));
+  ASSERT_EQ(3, count);
+}
+
+TEST_F(AliasTest, ViewpointCorrelationSplitBudgetExhaustionFallback)
+{
+  // Use 3 capabilities (iso | trn | box) so VIEWPOINT_POSSIBLE_CAPS_SPLIT_MAX
+  // is not divisible by the per-copy split count, exercising mid-split abort
+  // as well as budget exhaustion on subsequent copies.
+  const char* src =
+    "class Boxed[X]\n"
+    "  var f: X\n"
+    "  new create(f': X) => f = consume f'\n"
+    "primitive P\n"
+    "  fun f[K: Boxed[K] #any](mk: {(): K^} val) =>\n"
+    "    iftype K <: (Boxed[K] iso | Boxed[K] trn | Boxed[K] box) then\n"
+    "      let corr_k = (mk()).f\n"
+    "      None\n"
+    "    end\n";
+
+  TEST_COMPILE(src);
+
+  ast_t* corr_k = type_of("corr_k");
+  ASSERT_NE((void*)NULL, corr_k);
+  ASSERT_EQ(TK_ARROW, ast_id(corr_k));
+
+  // Small union stays within VIEWPOINT_POSSIBLE_CAPS_SPLIT_MAX: each K^->K
+  // correlates (iso^, trn^, box), excluding TK_TAG.
+  ast_t* u_small = ast_from(corr_k, TK_UNIONTYPE);
+
+  for(int i = 0; i < 4; i++)
+    ast_append(u_small, ast_dup(corr_k));
+
+  token_id small_caps[CAP_SPLIT_MAX];
+  token_id small_ephs[CAP_SPLIT_MAX];
+  int small_count = 0;
+  ASSERT_TRUE(viewpoint_possible_caps(u_small, small_caps, small_ephs,
+    &small_count, &opt));
+  bool small_has_tag = false;
+
+  for(int i = 0; i < small_count; i++)
+  {
+    if(small_caps[i] == TK_TAG)
+      small_has_tag = true;
+  }
+
+  ASSERT_FALSE(small_has_tag);
+  ast_free_unattached(u_small);
+
+  // Large union exceeds VIEWPOINT_POSSIBLE_CAPS_SPLIT_MAX: trailing copies
+  // fall back to uncorrelated caps (box->iso = tag).
+  ast_t* u_big = ast_from(corr_k, TK_UNIONTYPE);
+
+  for(int i = 0; i < (VIEWPOINT_POSSIBLE_CAPS_SPLIT_MAX / 3) + 2; i++)
+    ast_append(u_big, ast_dup(corr_k));
+
+  token_id big_caps[CAP_SPLIT_MAX];
+  token_id big_ephs[CAP_SPLIT_MAX];
+  int big_count = 0;
+  ASSERT_TRUE(viewpoint_possible_caps(u_big, big_caps, big_ephs,
+    &big_count, &opt));
+  bool big_has_tag = false;
+
+  for(int i = 0; i < big_count; i++)
+  {
+    if(big_caps[i] == TK_TAG)
+      big_has_tag = true;
+  }
+
+  ASSERT_TRUE(big_has_tag);
+  ast_free_unattached(u_big);
 }

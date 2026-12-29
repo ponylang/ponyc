@@ -7115,7 +7115,6 @@ TEST_F(MatchTypeTest, CantCoverMemberThatNeedsEphemeralOperand)
     {"[T]", "T", "(Foo box | Foo iso)", false, NULL},
     {"[T]", "(None | T)", "(Foo box | Foo iso)", false, NULL},
     {"[T]", "OrU16[T]", "(Foo box | Foo iso)", false, NULL},
-    {"[T]", "this->T", "(Foo box | Foo iso)", false, NULL},
 
     // T needs an ephemeral operand itself, so it doesn't cover itself.
     {"[T]", "Foo iso", "(T | U8)", false, NULL}
@@ -7127,6 +7126,33 @@ TEST_F(MatchTypeTest, CantCoverMemberThatNeedsEphemeralOperand)
     SCOPED_TRACE(src);
     DO(test_expected_error_with_frame(src.c_str(), "expr",
       "this capture is unsound", "capture type:"));
+
+    errors_free(opt.check.errors);
+    opt.check.errors = errors_alloc();
+  }
+
+  // In a class method, `this` can be ref, so consuming `this->T` satisfies
+  // the ephemeral check.
+  const char* class_this[3] = {"[T]", "this->T", "(Foo box | Foo iso)"};
+  {
+    std::string src = viewpoint_program(class_this, false, NULL);
+    SCOPED_TRACE(src);
+    DO(test_expected_error_with_frame(src.c_str(), "expr",
+      "this capture is unsound", "capture type:"));
+
+    errors_free(opt.check.errors);
+    opt.check.errors = errors_alloc();
+  }
+
+  // In a primitive method, `this` is never ref, so consuming `this->T` still
+  // cannot produce a Foo iso.
+  const coverage_case_t prim_this =
+    {"[T]", "this->T", "(Foo box | Foo iso)", false, NULL};
+  {
+    std::string src = coverage_program(prim_this);
+    SCOPED_TRACE(src);
+    DO(test_expected_error_with_frame(src.c_str(), "expr",
+      "this capture violates capabilities", "capture type:"));
 
     errors_free(opt.check.errors);
     opt.check.errors = errors_alloc();
