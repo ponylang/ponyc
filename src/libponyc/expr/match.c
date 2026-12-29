@@ -1475,7 +1475,7 @@ bool expr_match(pass_opt_t* opt, ast_t* ast)
     return false;
   }
 
-  if(is_bare(expr_type, opt))
+  if(is_directly_bare(expr_type, opt))
   {
     ast_error(opt->check.errors, expr,
       "a match operand cannot have a bare type");
@@ -1755,7 +1755,9 @@ static bool check_eq_counts(pass_opt_t* opt, ast_t* pattern, ast_t* type)
   return ok;
 }
 
-static ast_t* make_pattern_type(pass_opt_t* opt, ast_t* pattern)
+// `element` is true if the pattern is an element of a tuple. Only there can a
+// capture have a bare type: the descriptor of the tuple has the bare type.
+static ast_t* make_pattern_type(pass_opt_t* opt, ast_t* pattern, bool element)
 {
   if(ast_id(pattern) == TK_NONE)
   {
@@ -1776,9 +1778,14 @@ static ast_t* make_pattern_type(pass_opt_t* opt, ast_t* pattern)
   if(is_typecheck_error(pattern_type))
     return NULL;
 
-  if(is_bare(pattern_type, opt))
+  ast_t* unwrapped = pattern_unwrap_seq(pattern);
+  bool capture = (ast_id(unwrapped) == TK_MATCH_CAPTURE) ||
+    (ast_id(unwrapped) == TK_MATCH_DONTCARE);
+
+  if(is_directly_bare(pattern_type, opt) && !(element && capture))
   {
-    ast_error(opt->check.errors, pattern,
+    ast_error(opt->check.errors, pattern, element ?
+      "a match pattern cannot compare an element with a value of a bare type" :
       "a match pattern cannot have a bare type");
     ast_error_continue(opt->check.errors, pattern_type,
       "type is %s", ast_print_type(pattern_type, opt->strtab));
@@ -1798,7 +1805,7 @@ static ast_t* make_pattern_type(pass_opt_t* opt, ast_t* pattern)
 
       // Treat a one element tuple as a normal expression.
       if(ast_sibling(pattern_child) == NULL)
-        return make_pattern_type(opt, pattern_child);
+        return make_pattern_type(opt, pattern_child, element);
 
       // Check every element pairwise.
       ast_t* tuple_type = ast_from(pattern, TK_TUPLETYPE);
@@ -1806,7 +1813,7 @@ static ast_t* make_pattern_type(pass_opt_t* opt, ast_t* pattern)
 
       while(pattern_child != NULL)
       {
-        ast_t* child_type = make_pattern_type(opt, pattern_child);
+        ast_t* child_type = make_pattern_type(opt, pattern_child, true);
 
         if(child_type != NULL)
           ast_append(tuple_type, child_type);
@@ -1828,10 +1835,8 @@ static ast_t* make_pattern_type(pass_opt_t* opt, ast_t* pattern)
     case TK_SEQ:
     {
       // A sequence with one element may be a capture.
-      ast_t* element = pattern_unwrap_seq(pattern);
-
-      if(element != pattern)
-        return make_pattern_type(opt, element);
+      if(unwrapped != pattern)
+        return make_pattern_type(opt, unwrapped, element);
 
       // Treat this like other nodes.
       break;
@@ -4179,7 +4184,7 @@ static bool check_capture_tuple_layout(pass_opt_t* opt, ast_t* pattern,
   }
 
   // A value pattern binds the value as the parameter of its eq.
-  ast_t* param_type = make_pattern_type(opt, pattern);
+  ast_t* param_type = make_pattern_type(opt, pattern, false);
 
   if(param_type == NULL)
     return true;
@@ -4235,7 +4240,7 @@ bool expr_case(pass_opt_t* opt, ast_t* ast)
   if(!coerce_literals(&pattern, match_type, opt))
     return false;
 
-  ast_t* pattern_type = make_pattern_type(opt, pattern);
+  ast_t* pattern_type = make_pattern_type(opt, pattern, false);
 
   if(pattern_type == NULL)
     return false;
@@ -4418,7 +4423,8 @@ bool match_is_exhaustive_query(pass_opt_t* opt, ast_t* match)
 
   ast_t* expr_type = ast_type(expr);
 
-  if(!match_query_type_ok(expr_type, false) || is_bare(expr_type, opt))
+  if(!match_query_type_ok(expr_type, false) ||
+    is_directly_bare(expr_type, opt))
     return false;
 
   for(ast_t* c = ast_child(cases); c != NULL; c = ast_sibling(c))
@@ -4446,7 +4452,8 @@ bool match_is_exhaustive_query(pass_opt_t* opt, ast_t* match)
 
     ast_t* case_type = ast_type(case_expr);
 
-    if(!match_query_type_ok(case_type, true) || is_bare(case_type, opt))
+    if(!match_query_type_ok(case_type, true) ||
+      is_directly_bare(case_type, opt))
       return false;
   }
 

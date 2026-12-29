@@ -725,8 +725,11 @@ LLVMValueRef gendesc_isstruct(compile_t* c, LLVMValueRef desc, ast_t* type)
   return (result != NULL) ? result : LLVMConstInt(c->i1, 0, false);
 }
 
-LLVMValueRef gendesc_tuple_field_is_bare(compile_t* c, LLVMValueRef desc,
-  size_t cardinality, size_t index)
+// A test of whether desc is the descriptor of a reachable tuple type with
+// `cardinality` elements and a bare type at `index`. If `type` isn't NULL, the
+// bare type has to be a subtype of `type`. NULL if there is no such tuple type.
+static LLVMValueRef test_bare_field(compile_t* c, LLVMValueRef desc,
+  size_t cardinality, size_t index, ast_t* type)
 {
   LLVMValueRef result = NULL;
   size_t i = HASHMAP_BEGIN;
@@ -743,14 +746,32 @@ LLVMValueRef gendesc_tuple_field_is_bare(compile_t* c, LLVMValueRef desc,
     if(c_t->desc == NULL)
       continue;
 
+    // If the check stops without an answer, the case that needs it is an error
+    // (see check_bare_elements in genmatch.c).
+    bool stopped;
+
+    if((type != NULL) && !is_subtype_ignore_cap_noting_guard(
+      t->fields[index].type->ast, type, &stopped, c->opt))
+      continue;
+
     LLVMValueRef test = LLVMBuildICmp(c->builder, LLVMIntEQ, desc,
       codegen_resolve_global(c, c_t->desc), "");
-
-    if(result == NULL)
-      result = test;
-    else
-      result = LLVMBuildOr(c->builder, result, test, "");
+    result = (result == NULL) ? test :
+      LLVMBuildOr(c->builder, result, test, "");
   }
 
   return result;
+}
+
+LLVMValueRef gendesc_tuple_field_is_bare(compile_t* c, LLVMValueRef desc,
+  size_t cardinality, size_t index)
+{
+  return test_bare_field(c, desc, cardinality, index, NULL);
+}
+
+LLVMValueRef gendesc_tuple_field_has_bare_type(compile_t* c, LLVMValueRef desc,
+  size_t cardinality, size_t index, ast_t* type)
+{
+  LLVMValueRef test = test_bare_field(c, desc, cardinality, index, type);
+  return (test != NULL) ? test : LLVMConstInt(c->i1, 0, false);
 }

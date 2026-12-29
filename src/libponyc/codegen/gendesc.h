@@ -115,6 +115,16 @@ LLVMValueRef gendesc_isstruct(compile_t* c, LLVMValueRef desc, ast_t* type);
 LLVMValueRef gendesc_tuple_field_is_bare(compile_t* c, LLVMValueRef desc,
   size_t cardinality, size_t index);
 
+/**
+ * Return a test of whether desc is the descriptor of a tuple type that has
+ * `cardinality` elements, and that has the bare type `type` or a subtype of it
+ * at element `index`. The test is a constant false if no reachable tuple type
+ * is like that. If the compiler can't decide whether a tuple type has such an
+ * element, that tuple type doesn't pass the test.
+ */
+LLVMValueRef gendesc_tuple_field_has_bare_type(compile_t* c, LLVMValueRef desc,
+  size_t cardinality, size_t index, ast_t* type);
+
 PONY_EXTERN_C_END
 
 #endif

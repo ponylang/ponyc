@@ -11,12 +11,14 @@
 #include "genoperator.h"
 #include "genopt.h"
 #include "genreference.h"
+#include "gentrace.h"
 #include "../expr/match.h"
 #include "../expr/operator.h"
 #include "../pass/expr.h"
 #include "../pass/traits.h"
 #include "../type/subtype.h"
 #include "../type/matchtype.h"
+#include "../type/overlap.h"
 #include "../type/alias.h"
 #include "../type/cap.h"
 #include "../type/typealias.h"
@@ -552,6 +554,44 @@ static void check_cardinality(compile_t* c, LLVMValueRef desc, size_t size,
   LLVMPositionBuilderAtEnd(c->builder, continue_block);
 }
 
+// Tests element `index` of a tuple with `size` elements and the descriptor
+// `desc`, if the pattern has a bare type there or the element can be a bare
+// value. A bare value has no descriptor, so the tuple's descriptor shows its
+// type. `type` is the type that the element has to have, or NULL if the pattern
+// has a tuple there.
+//
+// Returns true for a bare type, because the element needs no other test. For
+// another type, the code after this runs only if the element isn't bare, so it
+// can read the element as an object.
+static bool check_bare_element(compile_t* c, LLVMValueRef desc, size_t size,
+  size_t index, ast_t* type, LLVMBasicBlockRef next_block,
+  match_weight_t weight)
+{
+  bool bare = (type != NULL) && is_directly_bare(type, c->opt);
+
+  // Each value that gets here matches, or no value has a bare type here.
+  if((next_block == NULL) || (!bare && !c->match_bare))
+    return bare;
+
+  LLVMValueRef test = bare ?
+    gendesc_tuple_field_has_bare_type(c, desc, size, index, type) :
+    gendesc_tuple_field_is_bare(c, desc, size, index);
+
+  // No reachable tuple has a bare value there.
+  if(test == NULL)
+    return false;
+
+  LLVMBasicBlockRef continue_block = codegen_block(c, "pattern_continue");
+  LLVMValueRef br = LLVMBuildCondBr(c->builder, test,
+    bare ? continue_block : next_block, bare ? next_block : continue_block);
+
+  if(bare)
+    make_branchweights(c, br, weight);
+
+  LLVMPositionBuilderAtEnd(c->builder, continue_block);
+  return bare;
+}
+
 static bool check_tuple(compile_t* c, LLVMValueRef ptr, LLVMValueRef desc,
   ast_t* pattern_type, LLVMBasicBlockRef next_block, match_weight_t weight)
 {
@@ -564,6 +604,12 @@ static bool check_tuple(compile_t* c, LLVMValueRef ptr, LLVMValueRef desc,
 
   for(int i = 0; pattern_child != NULL; i++)
   {
+    if(check_bare_element(c, desc, size, i, pattern_child, next_block, weight))
+    {
+      pattern_child = ast_sibling(pattern_child);
+      continue;
+    }
+
     // Get the field offset and field descriptor from the tuple descriptor.
     LLVMValueRef field_info = gendesc_fieldinfo(c, desc, i);
     LLVMValueRef field_ptr = gendesc_fieldptr(c, ptr, field_info);
@@ -868,9 +914,26 @@ static LLVMValueRef box_field_with_descriptor(compile_t* c,
   return object;
 }
 
+// Matches the bare value at `ptr`, an element of a tuple, that has the type
+// `type`.
+static match_result_t match_bare_element(compile_t* c, LLVMValueRef ptr,
+  ast_t* pattern, ast_t* type, LLVMBasicBlockRef next_block)
+{
+  if(ast_id(pattern) == TK_MATCH_DONTCARE)
+    return MATCH_OK;
+
+  LLVMValueRef value = LLVMBuildLoad2(c->builder, c->ptr, ptr, "");
+
+  if(ast_id(pattern) == TK_MATCH_CAPTURE)
+    return (gen_assign_value(c, pattern, value, type) != NULL) ?
+      MATCH_OK : MATCH_ERR;
+
+  return check_value(c, pattern, type, type, value, next_block);
+}
+
 static match_result_t dynamic_tuple_element(compile_t* c, LLVMValueRef ptr,
   LLVMValueRef desc, ast_t* pattern, match_prefix_t* prefix, ast_t** slotp,
-  LLVMBasicBlockRef next_block, int elem)
+  LLVMBasicBlockRef next_block, size_t size, int elem)
 {
   ast_t* leaf_type = NULL;
 
@@ -922,9 +985,21 @@ static match_result_t dynamic_tuple_element(compile_t* c, LLVMValueRef ptr,
       break;
   }
 
+  bool bare = check_bare_element(c, desc, size, elem, leaf_type, next_block,
+    case_weight(c, pattern));
+
   // Get the field offset and field descriptor from the tuple descriptor.
   LLVMValueRef field_info = gendesc_fieldinfo(c, desc, elem);
   LLVMValueRef field_ptr = gendesc_fieldptr(c, ptr, field_info);
+
+  if(bare)
+  {
+    match_result_t res = match_bare_element(c, field_ptr, pattern, leaf_type,
+      next_block);
+    ast_free_unattached(leaf_type);
+    return res;
+  }
+
   LLVMValueRef field_desc = gendesc_fielddesc(c, field_info);
 
   // If we have a null descriptor, load the object.
@@ -1013,7 +1088,7 @@ static match_result_t dynamic_tuple_ptr(compile_t* c, LLVMValueRef ptr,
     ast_t* pattern_expr = unwrap_pattern(pattern_child);
     ast_t* elem_slot = (prefix != NULL) ? ast_childidx(*slotp, i) : NULL;
     match_result_t res = dynamic_tuple_element(c, ptr, desc, pattern_expr,
-      prefix, (prefix != NULL) ? &elem_slot : NULL, next_block, i);
+      prefix, (prefix != NULL) ? &elem_slot : NULL, next_block, size, i);
 
     if(res != MATCH_OK)
       return res;
@@ -1060,6 +1135,14 @@ static LLVMValueRef load_tuple_elements(compile_t* c, LLVMValueRef ptr,
     LLVMTypeRef elem_type = LLVMStructGetTypeAtIndex(tuple_type, i);
     LLVMValueRef field_info = gendesc_fieldinfo(c, desc, i);
     LLVMValueRef field_ptr = gendesc_fieldptr(c, ptr, field_info);
+
+    if(t->fields[i].type->bare_method != NULL)
+    {
+      LLVMValueRef bare = LLVMBuildLoad2(c->builder, elem_type, field_ptr, "");
+      result = LLVMBuildInsertValue(c->builder, result, bare, i, "");
+      continue;
+    }
+
     LLVMValueRef field_desc = gendesc_fielddesc(c, field_info);
 
     // A field without a descriptor is a pointer to an object.
@@ -1521,18 +1604,18 @@ static match_result_t static_tuple(compile_t* c, LLVMValueRef value,
   return res;
 }
 
-// Whether a value of `type` is always a value of `pattern_type`. A value that's
-// neither an object nor a tuple can't be tested at run time, so if the check
-// has no answer for one, this sets *stopped. It keeps the first such pair in
-// `undecided`.
+// Whether a value of `type` is always a value of `pattern_type`. A bare value,
+// or one that's neither an object nor a tuple, can't be tested at run time, so
+// if the check has no answer for one, this sets *stopped. It keeps the first
+// such pair in `undecided`.
 static bool is_static_subtype(compile_t* c, LLVMValueRef value, ast_t* type,
   ast_t* pattern_type, match_indet_t* undecided, bool* stopped)
 {
   bool is_sub = is_subtype_ignore_cap_noting_guard(type, pattern_type, stopped,
     c->opt);
   LLVMTypeKind kind = LLVMGetTypeKind(LLVMTypeOf(value));
-  *stopped = *stopped && !is_sub && (kind != LLVMPointerTypeKind) &&
-    (kind != LLVMStructTypeKind);
+  *stopped = *stopped && !is_sub && (is_directly_bare(type, c->opt) ||
+    ((kind != LLVMPointerTypeKind) && (kind != LLVMStructTypeKind)));
 
   if(*stopped && !undecided->set)
   {
@@ -1545,16 +1628,16 @@ static bool is_static_subtype(compile_t* c, LLVMValueRef value, ast_t* type,
 }
 
 // Whether `value`, of the type `t`, can match `pattern_type`, a type that `t`
-// isn't a subtype of. A struct has no descriptor to read. A value that's stored
-// in place has the type `t`, but a tuple can still match another tuple, or one
-// in a union, element by element.
+// isn't a subtype of. A struct or a bare value has no descriptor to read. A
+// value that's stored in place has the type `t`, but a tuple can still match
+// another tuple, or one in a union, element by element.
 static bool can_match_dynamically(compile_t* c, LLVMValueRef value,
   reach_type_t* t, ast_t* pattern_type)
 {
   if(t == NULL)
     return true;
 
-  if(t->underlying == TK_STRUCT)
+  if((t->underlying == TK_STRUCT) || (t->bare_method != NULL))
     return false;
 
   if(LLVMTypeOf(value) == c->ptr)
@@ -1794,6 +1877,196 @@ static bool case_body(compile_t* c, ast_t* match, bool polls_branches,
   return true;
 }
 
+// Adds to `parts` a copy of each member of `type` that isn't a union, or with
+// `size` > 0, a copy of element `index` of each member that's a tuple with
+// `size` elements. The capability that a viewpoint gives a member is left out.
+static void add_parts(ast_t* parts, ast_t* type, size_t size, size_t index)
+{
+  switch(ast_id(type))
+  {
+    case TK_UNIONTYPE:
+      for(ast_t* m = ast_child(type); m != NULL; m = ast_sibling(m))
+        add_parts(parts, m, size, index);
+      break;
+
+    case TK_ARROW:
+      add_parts(parts, ast_childidx(type, 1), size, index);
+      break;
+
+    case TK_TYPEALIASREF:
+    {
+      ast_t* unfolded = typealias_unfold(type);
+      pony_assert(unfolded != NULL);
+      add_parts(parts, unfolded, size, index);
+      ast_free_unattached(unfolded);
+      break;
+    }
+
+    default:
+      if(size == 0)
+        ast_append(parts, ast_dup(type));
+      else if((ast_id(type) == TK_TUPLETYPE) && (ast_childcount(type) == size))
+        ast_append(parts, ast_dup(ast_childidx(type, index)));
+      break;
+  }
+}
+
+// A case that check_bare_elements looks at, with its reified types.
+typedef struct bare_case_t
+{
+  ast_t* the_case;
+  ast_t* match_type;
+  ast_t* pattern_type;
+} bare_case_t;
+
+// Reports that a case can't be generated: a value of the match type can have
+// the bare type `boxed`, and its descriptor doesn't show whether it has the
+// type `other` instead. `stopped` is true if the check of the two types stopped
+// without an answer. A case can have more than one such pair.
+// codegen_hold_report keeps the same one on each host.
+static void report_unclear_bare(compile_t* c, const bare_case_t* bc,
+  ast_t* boxed, ast_t* other, bool stopped)
+{
+  // A reachable type doesn't have the capability that the type was written
+  // with, and a bare type is always a val.
+  boxed = ast_dup(boxed);
+  type_replace_cap(boxed, TK_VAL);
+
+  if(stopped)
+  {
+    match_indet_t indet = {true, boxed, other};
+    report_undecided_case(c, bc->the_case, bc->match_type, bc->pattern_type,
+      &indet);
+  } else {
+    ast_t* pattern = ast_child(bc->the_case);
+    errorframe_t frame = case_error(c, bc->the_case, bc->match_type,
+      bc->pattern_type, "this pattern has a bare lambda type that looks the "
+      "same as another one when the program runs");
+    ast_error_frame(&frame, pattern, "a value can have this type: %s",
+      ast_print_type(boxed, c->opt->strtab));
+    ast_error_frame(&frame, pattern, "it looks the same as this type: %s",
+      ast_print_type(other, c->opt->strtab));
+    ast_error_frame(&frame, pattern, "a '^' in the signature of a bare lambda "
+      "makes no difference when the program runs, unless it's in a type "
+      "argument. The same is true for an iftype guard that depends on such a "
+      "'^'. To compile this, change the types so that the pattern and the "
+      "value that is matched use only one of these two types");
+    hold_case_error(c, bc->the_case, bc->match_type, bc->pattern_type, &frame);
+  }
+
+  ast_free_unattached(boxed);
+}
+
+// Checks element `index` of the tuples with `size` elements in the match type,
+// where the pattern has the bare type `pattern`. The types of the element in
+// the match type are the children of `operands`.
+//
+// The descriptor of a tuple shows the bare type that the tuple was boxed with.
+// That isn't always the type of the value: a union of tuples whose bare types
+// differ only in a ^ that isn't in a type argument is stored as one of them.
+// The garbage collector doesn't tell such types apart either, so it can trace
+// the other elements with the capabilities of another member of the match type.
+// The type checker does tell them apart, so it doesn't compare those
+// capabilities with the pattern's.
+//
+// TODO(#8086): when the names of reachable types have each ^, a descriptor
+// shows the type of the value. Then only the error for a pair without an answer
+// is still needed here, until ponyc can compare all types.
+static bool check_bare_types(compile_t* c, const bare_case_t* bc,
+  ast_t* operands, size_t size, size_t index, ast_t* pattern)
+{
+  bool ok = true;
+  size_t i = HASHMAP_BEGIN;
+  reach_type_t* t;
+
+  while((t = reach_types_next(&c->reach->types, &i)) != NULL)
+  {
+    if((t->underlying != TK_TUPLETYPE) || (t->field_count != size) ||
+      (t->fields[index].type->bare_method == NULL))
+      continue;
+
+    ast_t* boxed = t->fields[index].type->ast;
+    bool stopped;
+    bool fits = is_subtype_ignore_cap_noting_guard(boxed, pattern, &stopped,
+      c->opt);
+
+    if(!fits && !stopped &&
+      !gentrace_bare_element_may_be(c, t, index, pattern, &stopped))
+      continue;
+
+    bool reaches = false;
+
+    for(ast_t* o = ast_child(operands); !reaches && (o != NULL);
+      o = ast_sibling(o))
+    {
+      bool o_stopped = false;
+      reaches = is_directly_bare(o, c->opt) &&
+        (is_subtype_ignore_cap_noting_guard(boxed, o, &o_stopped, c->opt) ||
+        o_stopped);
+    }
+
+    if(!reaches)
+      continue;
+
+    if(!fits)
+    {
+      report_unclear_bare(c, bc, boxed, pattern, stopped);
+      ok = false;
+      continue;
+    }
+
+    for(ast_t* o = ast_child(operands); o != NULL; o = ast_sibling(o))
+    {
+      if(is_directly_bare(o, c->opt) &&
+        gentrace_bare_element_may_be(c, t, index, o, &stopped) &&
+        (could_overlap(o, pattern, c->opt) == OVERLAP_NO))
+      {
+        report_unclear_bare(c, bc, boxed, o, stopped);
+        ok = false;
+      }
+    }
+  }
+
+  return ok;
+}
+
+// Whether a descriptor shows if a value of `operand` has each bare type in the
+// tuples of `pattern`. If not, this reports errors.
+static bool check_bare_elements(compile_t* c, const bare_case_t* bc,
+  ast_t* operand, ast_t* pattern)
+{
+  ast_t* tuples = ast_from(pattern, TK_UNIONTYPE);
+  add_parts(tuples, pattern, 0, 0);
+  bool ok = true;
+
+  for(ast_t* p = ast_child(tuples); p != NULL; p = ast_sibling(p))
+  {
+    if(ast_id(p) != TK_TUPLETYPE)
+      continue;
+
+    size_t size = ast_childcount(p);
+    size_t index = 0;
+
+    for(ast_t* e = ast_child(p); e != NULL; e = ast_sibling(e))
+    {
+      if(is_bare(e, c->opt))
+      {
+        ast_t* operands = ast_from(operand, TK_UNIONTYPE);
+        add_parts(operands, operand, size, index);
+        ok = (is_directly_bare(e, c->opt) ?
+          check_bare_types(c, bc, operands, size, index, e) :
+          check_bare_elements(c, bc, operands, e)) && ok;
+        ast_free_unattached(operands);
+      }
+
+      index++;
+    }
+  }
+
+  ast_free_unattached(tuples);
+  return ok;
+}
+
 LLVMValueRef gen_match(compile_t* c, ast_t* ast)
 {
   bool needed = is_result_needed(ast, c->opt);
@@ -1880,6 +2153,7 @@ LLVMValueRef gen_match(compile_t* c, ast_t* ast)
   if(ast_id(else_expr) != TK_NONE)
     else_block = codegen_block(c, "match_else");
 
+  bool match_bare = is_bare(checked_type, c->opt);
   match_left_t left;
   match_left_init(&left, checked_type);
 
@@ -1926,6 +2200,12 @@ LLVMValueRef gen_match(compile_t* c, ast_t* ast)
       left_out = true;
     }
 
+    if(!failed && (full_match != MATCHTYPE_REJECT))
+    {
+      bare_case_t bc = {the_case, checked_type, full_pattern_type};
+      failed = !check_bare_elements(c, &bc, checked_type, full_pattern_type);
+    }
+
     match_indet_clear(&indet);
     has_error = has_error || failed;
 
@@ -1947,9 +2227,13 @@ LLVMValueRef gen_match(compile_t* c, ast_t* ast)
     // Check the pattern incrementally left to right. A case with the error
     // above is generated as never matching, so that code generation can go
     // on to report other errors before it stops.
+    // An eq in the pattern can have a match in its arguments.
+    bool outer_bare = c->match_bare;
+    c->match_bare = match_bare;
     match_result_t res = failed ? match_never(c, next_block) :
       static_match(c, match_value, match_type, pattern, prefixp, slotp,
         &indet, next_block);
+    c->match_bare = outer_bare;
 
     // Another part of the pattern can still rule out a match, so an undecided
     // part is an error only if none does.

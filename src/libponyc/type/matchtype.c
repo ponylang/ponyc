@@ -4576,15 +4576,12 @@ static matchtype_t is_entity_match_trait(ast_t* operand, ast_t* pattern,
 static matchtype_t is_trait_match_trait(ast_t* operand, ast_t* pattern,
   errorframe_t* errorf, bool report_reject, pass_opt_t* opt)
 {
-  if(is_bare(operand, opt) != is_bare(pattern, opt))
-  {
-    if(report_reject)
-      note_not_subtype(errorf, operand, pattern, operand, pattern, opt);
+  if(!is_bare(operand, opt) && !is_bare(pattern, opt))
+    return check_nominal_cap(operand, pattern, errorf, opt);
 
-    return MATCHTYPE_REJECT;
-  }
-
-  return check_nominal_cap(operand, pattern, errorf, opt);
+  // A bare type overlaps another type only if that one is bare too and one of
+  // the two is a subtype of the other.
+  return is_entity_match_trait(operand, pattern, errorf, report_reject, opt);
 }
 
 static matchtype_t is_nominal_match_trait(ast_t* operand, ast_t* pattern,

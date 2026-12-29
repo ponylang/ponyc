@@ -542,7 +542,20 @@ bool is_known(ast_t* type);
  */
 ast_t* concrete_type(ast_t* type);
 
+/**
+ * Whether `type` is a bare type, or has one as a member of a union or an
+ * intersection or as an element of a tuple. Type arguments don't count. See
+ * is_directly_bare.
+ */
 bool is_bare(ast_t* type, pass_opt_t* opt);
+
+/**
+ * Whether a value of `type` is itself a bare value, which has no object header
+ * that identifies its type at runtime. A bare type is found directly, through a
+ * type alias, or on the right side of `->`. A tuple with a bare type as an
+ * element isn't one.
+ */
+bool is_directly_bare(ast_t* type, pass_opt_t* opt);
 
 // The name of the method of the bare lambda with the type `type`. NULL if
 // `type` isn't bare, or if it's only a bare lambda type, which doesn't say

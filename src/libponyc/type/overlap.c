@@ -6038,13 +6038,25 @@ static overlap_t overlap_step(query_t* q, ast_t* a, ast_t* b)
       return relate(q, REL_SUB, b, a);
 
     // Two traits or interfaces give MAYBE without comparing their methods,
-    // unless one is bare and the other isn't. That NO holds only while
-    // subtype.c's can_provide_methods and nominal_provides_trait make no type a
-    // subtype of two such types.
-    if(is_bare(a, q->opt) != is_bare(b, q->opt))
+    // unless one of them is bare. A bare one and one that isn't give NO. That
+    // holds only while subtype.c's can_provide_methods and
+    // nominal_provides_trait make no type a subtype of two such types.
+    bool bare = is_bare(a, q->opt);
+
+    if(bare != is_bare(b, q->opt))
       return OVERLAP_NO;
 
-    return OVERLAP_MAYBE;
+    if(!bare)
+      return OVERLAP_MAYBE;
+
+    // A value has two bare types only if one is a subtype of the other. That
+    // holds only while subtype.c's bare_methods_match needs each signature to
+    // be a subtype of the other one.
+    pairs_t p;
+    pairs_init(&p);
+    pairs_add(&p, REL_SUB, a, b);
+    pairs_add(&p, REL_SUB, b, a);
+    return any_pairs(q, &p);
   }
 
   return OVERLAP_MAYBE;

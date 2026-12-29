@@ -2444,6 +2444,20 @@ static bare_relation_t may_be_held_as_bare(compile_t* c, reach_type_t* tuple,
   return result;
 }
 
+bool gentrace_bare_element_may_be(compile_t* c, reach_type_t* tuple,
+  size_t index, ast_t* type, bool* stopped)
+{
+  ast_t* unfolded;
+  type = unfold_alias(type, &unfolded);
+  bare_relation_t related = may_be_held_as_bare(c, tuple, index, type, NULL);
+
+  if(unfolded != NULL)
+    ast_free_unattached(unfolded);
+
+  *stopped = related == BARE_UNDECIDED;
+  return related != BARE_UNRELATED;
+}
+
 // Whether element `index` of a tuple of `arity` elements, whose descriptor is
 // desc, matches the bare type `type`. A bare value has no descriptor, so the
 // descriptor of its tuple decides.

@@ -53,6 +53,15 @@ void gentrace(compile_t* c, LLVMValueRef ctx, LLVMValueRef value,
 void gentrace_send(compile_t* c, LLVMValueRef ctx, LLVMValueRef value,
   ast_t* holder);
 
+/** Whether a trace takes element `index` of a tuple with the descriptor of
+ * `tuple` for one with the bare type `type`. That can be true for two types
+ * that aren't subtypes of each other: they can differ in a ^ in their
+ * signatures. If the check stops before it decides, this returns true and sets
+ * *stopped to true. Otherwise it sets *stopped to false.
+ */
+bool gentrace_bare_element_may_be(compile_t* c, reach_type_t* tuple,
+  size_t index, ast_t* type, bool* stopped);
+
 /** Emits the bodies of the generated trace functions: the holder trace
  * functions, the functions that trace a value with one mode, the walks over a
  * tuple's elements, and the tests of whether a tuple matches a tuple type.

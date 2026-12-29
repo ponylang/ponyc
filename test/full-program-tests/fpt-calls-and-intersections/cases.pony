@@ -1292,3 +1292,26 @@ primitive CI30Run
     x.element((None, 1))
 
   fun later(out: _SyncOut) => CI30C.hop(out)
+
+class val CI31A
+class \nosupertype\ val CI31B
+
+trait CI31T1
+  fun f(): (((CI31A | CI31B), U8) | U16)
+trait CI31T2
+  fun f(): Any val
+
+class CI31C is (CI31T1 & CI31T2)
+  fun f(): ((CI31A, U8) | U16) => (CI31A, 3)
+
+// A tuple with a CI31A is an Any val, and a tuple with a CI31B isn't. So the
+// call can return a tuple, although its type in CI31T1 isn't a subtype of
+// Any val.
+primitive CI31Run
+  fun apply(out: _SyncOut) =>
+    let c: (CI31T1 & CI31T2) = CI31C
+    out.push("tuple-with-nosupertype-in-a-union-and-any",
+      match c.f()
+      | (let a: CI31A, let n: U8) => "tuple " + n.string()
+      | let n: U16 => "number " + n.string()
+      end)

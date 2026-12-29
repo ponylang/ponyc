@@ -98,10 +98,10 @@ matchtype_t is_extractable(ast_t* operand, ast_t* pattern,
 // TODO(#8086): remove with the probes in gentrace.c, which use this.
 /**
  * The result of is_extractable() with subtype checks instead of could_overlap.
- * Two nominal types that aren't both traits or interfaces give REJECT when
- * neither is a subtype of the other, ignoring their own capabilities, and also
- * when that check stops before it decides. The caller isn't told of a stop, so
- * it must call is_extractable() too.
+ * Two nominal types give REJECT when neither is a subtype of the other,
+ * ignoring their own capabilities, unless both are traits or interfaces that
+ * aren't bare. They also give REJECT when that check stops before it decides.
+ * The caller isn't told of a stop, so it must call is_extractable() too.
  */
 matchtype_t is_extractable_subtype_only(ast_t* operand, ast_t* pattern,
   pass_opt_t* opt);

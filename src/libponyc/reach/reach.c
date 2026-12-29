@@ -18,6 +18,7 @@
 #include "../type/assemble.h"
 #include "../type/cap.h"
 #include "../type/lookup.h"
+#include "../type/overlap.h"
 #include "../type/reify.h"
 #include "../type/subtype.h"
 #include "../type/subtype_cache.h"
@@ -1236,11 +1237,10 @@ static ast_t* meet_types_ex(ast_t* a, ast_t* b, meet_ctx_t* ctx)
 
   if(ast_id(a) == TK_TUPLETYPE)
   {
-    // During call narrowing, a tuple whose union element contains a struct or
-    // \nosupertype\ arm is not a subtype of a top type (`Any val` or an empty
-    // interface), yet still overlaps it on the union's remaining arms.
-    if(!(ctx->call_narrowing && is_top_type(b, true, opt)) &&
-      !is_subtype_ignore_cap(a, b, NULL, opt))
+    // A tuple whose union element contains a struct or \nosupertype\ arm is not
+    // a subtype of a top type (`Any val` or an empty interface), yet still
+    // overlaps it on the union's remaining arms.
+    if(!is_top_type(b, true, opt) && !is_subtype_ignore_cap(a, b, NULL, opt))
       return NULL;
 
     ast_t* tuple = ast_from(a, TK_TUPLETYPE);
@@ -1277,25 +1277,18 @@ static ast_t* meet_types_leaf(ast_t* a, ast_t* b, meet_ctx_t* ctx)
   if(is_machine_word(a) || is_machine_word(b))
     return NULL;
 
-  if(is_concrete(a) && is_concrete(b))
-  {
-    ast_t* a_type = concrete_type(a);
-    ast_t* b_type = concrete_type(b);
-    bool same_def = ast_data(a_type) == ast_data(b_type);
-    ast_free_unattached(a_type);
-    ast_free_unattached(b_type);
-
-    if(!same_def)
-      return NULL;
-  }
+  if(could_overlap(a, b, opt) == OVERLAP_NO)
+    return NULL;
 
   return is_concrete(b) ? meet_caps(b, a) : meet_caps(a, b);
 }
 
 // A type that can hold every value that is both an `a` and a `b`, or NULL when
-// it's certain that there are none. A subtype check on recursive generic types
-// can fail for a type that is a subtype. So when both are passed as a pointer,
-// they only have nothing in common if they're different concrete types.
+// it's certain that there are none. A failed subtype check doesn't show that,
+// because the check can stop early on recursive generic types. So this uses
+// could_overlap, like the expression pass does for the type of a call. If this
+// keeps a type that the expression pass left out, the call can return a pointer
+// where its type is a number.
 static ast_t* meet_types(ast_t* a, ast_t* b, pass_opt_t* opt)
 {
   meet_ctx_t ctx = {meet_types_leaf, false, 0, 0, false, opt};

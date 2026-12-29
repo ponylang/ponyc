@@ -2241,3 +2241,86 @@ TEST_F(IsectCallTest, NamedArgumentsThatCompleteThisRunInTheWrittenOrder)
     }
   }
 }
+
+// The value that the call returns is in both unions, and nothing has both types
+// of the first element. So the call returns what else the unions have in
+// common, and code generation has to agree with the type checker about that.
+TEST_F(IsectCallTest, UnionResultsWhoseTuplesHaveNothingInCommon)
+{
+  const char* elements[][2] =
+  {
+    {"@{(): U32}", "@{(U8): U32}"},
+    {"@{(): U32}", "Named"},
+    {"@{(): U32}", "Pointer[None] tag"},
+    {"@{(): U32}", "C"},
+    {"Pointer[None] tag", "Named"},
+    {"S", "Named"},
+    {"C", "Named"},
+    {"C val", "Tr"},
+    {"C", "D"}
+  };
+
+  struct { const char* type; const char* value; } results[] =
+  {
+    {"None", "None"},
+    {"U16", "5"},
+    {"F64", "5"},
+    {"Bool", "true"},
+    {"(U8, U16)", "(1, 2)"},
+    {"(U16 | None)", "None"}
+  };
+
+  for(auto& e : elements)
+  {
+    for(auto& r : results)
+    {
+      std::string src = std::string(
+        "interface val Named\n  fun nm(): String\n"
+        "trait val Tr\n  fun tr(): String\n"
+        "class C\n"
+        "class D\n"
+        "struct S\n"
+        "trait T1\n  fun f(): ((") + e[0] + ", U8) | " + r.type + ")\n"
+        "trait T2\n  fun f(): ((" + e[1] + ", U8) | " + r.type + ")\n"
+        "class K is (T1 & T2)\n"
+        "  fun f(): " + r.type + " => " + r.value + "\n"
+        "actor Main\n"
+        "  new create(env: Env) =>\n"
+        "    let k: (T1 & T2) = K\n"
+        "    let result: " + r.type + " = k.f()\n";
+      SCOPED_TRACE(src);
+      TearDown();
+      SetUp();
+      DO(test_compile(src.c_str(), "ir"));
+    }
+  }
+}
+
+// The argument has to fit the parameters of both classes. No value has both
+// types of the first element, so the literal can only be the U16.
+TEST_F(IsectCallTest, LiteralArgumentWhereTuplesHaveNothingInCommon)
+{
+  const char* elements[][2] =
+  {
+    {"@{(): U32}", "@{(U8): U32}"},
+    {"@{(): U32}", "Named"},
+    {"C", "Named"}
+  };
+
+  for(auto& e : elements)
+  {
+    std::string src = std::string(
+      "interface val Named\n  fun nm(): String\n"
+      "class C\n"
+      "class K1\n  fun f(x: ((") + e[0] + ", U8) | U16 | None)) => None\n"
+      "class K2\n  fun f(x: ((" + e[1] + ", U8) | U16)) => None\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    let k: (K1 | K2) = K1\n"
+      "    k.f(5)\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    DO(test_compile(src.c_str(), "ir"));
+  }
+}
