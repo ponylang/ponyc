@@ -7615,7 +7615,6 @@ TEST_F(MatchTypeTest, ErrorFramesNameTheDeniedMemberOfNestedOperandUnion)
     "the match type allows for more than one possibility",
     "pattern type: ((A #any, (T1 box | T2 val)) | U32 val)",
     "matching A #any with A #any ^ could violate capabilities",
-    "this would be possible if the subcap were more ephemeral",
     "matching E ref with T2 val^ could violate capabilities",
     "matching (C ref | E ref) with (T1 box^ | T2 val^) could violate "
     "capabilities",
@@ -8647,7 +8646,7 @@ TEST_F(MatchTypeTest, CantCaptureAliasedIsoTupleDirectlyAsAnyVal)
   ASSERT_TRUE(saw_eph_hint);
 }
 
-TEST_F(MatchTypeTest, CantCaptureNonLastIsoTupleElementAsAnyValHasNoEphHint)
+TEST_F(MatchTypeTest, CantCaptureNonLastIsoTupleElementAsAnyValHasEphHint)
 {
   const char* src =
     "class Foo\n"
@@ -8657,17 +8656,24 @@ TEST_F(MatchTypeTest, CantCaptureNonLastIsoTupleElementAsAnyValHasNoEphHint)
     "    | let x: Any val => None\n"
     "    end";
 
-  const char* errs[] = {"this capture violates capabilities", NULL};
-  DO(test_expected_errors(src, "expr", errs));
+  DO(test_expected_error_with_frame(src, "expr",
+    "this capture violates capabilities", "subcap were more ephemeral"));
+}
 
-  errormsg_t* e = errors_get_first(opt.check.errors);
-  ASSERT_NE(e, nullptr);
+TEST_F(MatchTypeTest, ViewpointOperandErrorNamesTheCaseAConsumeDoesNotFix)
+{
+  // `w` can be an iso, which a consume fixes, or a val, which it doesn't.
+  const char* src =
+    "class C\n"
+    "class Holder\n"
+    "  fun box f(w: this->C iso) =>\n"
+    "    match w\n"
+    "    | let y: C iso => None\n"
+    "    end";
 
-  for(errormsg_t* f = e->frame; f != NULL; f = f->frame)
-  {
-    ASSERT_EQ(strstr(f->msg, "subcap were more ephemeral"), nullptr)
-      << f->msg;
-  }
+  DO(test_expected_error_with_frame(src, "expr",
+    "this capture violates capabilities",
+    "matching C val with C iso^ could violate capabilities"));
 }
 
 TEST_F(MatchTypeTest, CantCastAliasedIsoTupleDirectlyAsAnyVal)
@@ -13739,9 +13745,6 @@ TEST_F(MatchTypeTest, MatchNonEphemeralTypeParamAgainstSameTypeParamRejected)
     "primitive P\n"
     "  fun f[A: Foo trn](x: A) => match x | let y: A => None end\n",
     "primitive P\n"
-    "  fun f[A: Foo #send](h: Holder[A] ref) =>\n"
-    "    match h.item | let y: A => None end\n",
-    "primitive P\n"
     "  fun f[A: Foo #any](x: A): A^ ? => x as A^\n",
     "primitive P\n"
     "  fun f[A: Foo #any*](x: A!) => match x | let y: A! => None end\n",
@@ -13759,9 +13762,12 @@ TEST_F(MatchTypeTest, MatchNonEphemeralTypeParamAgainstSameTypeParamRejected)
   }
 
   // Operands where consuming does not recover the required capability (such as
-  // non-ephemeral trn matched against iso, or already-aliased operands) must
-  // not emit the consume hint.
+  // non-ephemeral trn matched against iso, or already-aliased operands), and a
+  // field, which can't be consumed here, must not emit the consume hint.
   const char* rejected_no_hint[] = {
+    "primitive P\n"
+    "  fun f[A: Foo #send](h: Holder[A] ref) =>\n"
+    "    match h.item | let y: A => None end\n",
     "trait T\n"
     "class C is T\n"
     "primitive P\n"

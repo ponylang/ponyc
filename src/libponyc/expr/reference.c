@@ -233,6 +233,7 @@ bool expr_param(pass_opt_t* opt, ast_t* ast)
     {
       ast_error_frame(&err2, init,
         "default argument is not a subtype of the parameter type");
+      suggest_consume(opt, init, type, &err);
       errorframe_append(&err2, &err);
       errorframe_report(&err2, opt->check.errors);
       ok = false;
@@ -2849,6 +2850,7 @@ static bool check_return_type(pass_opt_t* opt, ast_t* ast)
         ast_print_type(type, opt->strtab));
       ast_error_frame(&frame, body_type, "function body type: %s",
         ast_print_type(body_type, opt->strtab));
+      suggest_consume(opt, body, type, &info);
       errorframe_append(&frame, &info);
       errorframe_report(&frame, opt->check.errors);
     }

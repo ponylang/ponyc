@@ -235,6 +235,34 @@ bool control_check_branches(pass_opt_t* opt, ast_t* value, branch_check_t check,
   void* ctx);
 
 /**
+ * The note for a value that doesn't fit, but would if it were consumed.
+ */
+#define EPHEMERAL_CAP_HINT \
+  "this would be possible if the subcap were more ephemeral. " \
+  "Perhaps you meant to consume this variable"
+
+/**
+ * The type that `value` would have if it consumed each variable that its value
+ * comes from: `value` itself, an element of a tuple, the operand of a recover,
+ * the receiver of a method chain, or the value of a branch or a `break`. A
+ * field counts only if the assignment around it gives it a new value, because
+ * nothing else can consume a field. NULL if there is no such variable. If
+ * `target` isn't NULL, a branch that is a constructor call has the type that
+ * automatic recovery gives it for `target` (recovered_newref_type). The caller
+ * frees the result with ast_free_unattached.
+ */
+ast_t* consumed_value_type(pass_opt_t* opt, ast_t* value, ast_t* target);
+
+/**
+ * Adds EPHEMERAL_CAP_HINT to `errorf` if `value`, which doesn't fit `target`,
+ * would fit with its consumed_value_type. Adds nothing for an iftype. The
+ * caller must already have checked its branches with control_or_newref_fits or
+ * control_retype_to_fit, which add the note to the branches that need it.
+ */
+void suggest_consume(pass_opt_t* opt, ast_t* value, ast_t* target,
+  errorframe_t* errorf);
+
+/**
  * Whether `value` fits `target` through automatic constructor recovery
  * (recovered_newref_type) or control-flow branch retyping
  * (control_retype_to_fit with CONTROL_FIT_NORMAL). On success, discards

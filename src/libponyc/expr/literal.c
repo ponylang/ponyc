@@ -1575,6 +1575,7 @@ static bool coerce_literal_to_type(ast_t** astp, ast_t* target_type,
           ast_error_frame(&frame, receiver,
             "the literals in this operator have the type %s",
             ast_print_type(operand_type, opt->strtab));
+          suggest_consume(opt, arg, operand_type, &info);
           errorframe_append(&frame, &info);
           errorframe_report(&frame, opt->check.errors);
           ast_free_unattached(operand_type);

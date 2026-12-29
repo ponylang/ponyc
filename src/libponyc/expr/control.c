@@ -2,6 +2,7 @@
 #include "control.h"
 #include "ffi.h"
 #include "infer.h"
+#include "lambda.h"
 #include "literal.h"
 #include "operator.h"
 #include "../ast/astbuild.h"
@@ -10,6 +11,7 @@
 #include "../ast/token.h"
 #include "../pass/pass.h"
 #include "../pass/expr.h"
+#include "../pass/refer.h"
 #include "../pass/sugar.h"
 #include "../pkg/ifdef.h"
 #include "../type/assemble.h"
@@ -1232,6 +1234,13 @@ static bool branch_check_fit(pass_opt_t* opt, ast_t* branch, ast_t* target,
         ast_print_type((outside != NULL) ? outside : branch_type,
           opt->strtab),
         ast_print_type(target, opt->strtab));
+      ast_t* consumed = consumed_value_type(opt, value, NULL);
+
+      if((consumed != NULL) &&
+        branch_value_fits(opt, value, consumed, target, fit, outer, NULL))
+        ast_error_frame(&info, value, EPHEMERAL_CAP_HINT);
+
+      ast_free_unattached(consumed);
       errorframe_append(errorf, &info);
 
       if(outside != branch_type)
@@ -1398,6 +1407,244 @@ bool control_check_branches(pass_opt_t* opt, ast_t* value, branch_check_t check,
   check_branches_ctx_t check_ctx = {check, value_outer(control, NULL), NULL,
     ctx};
   return for_each_control_branch(opt, control, check_branches_cb, &check_ctx);
+}
+
+static ast_t* consumed_control_type(pass_opt_t* opt, ast_t* control,
+  ast_t* target);
+
+// Whether `a` and `b` are the same variable or field.
+static bool same_variable(ast_t* a, ast_t* b)
+{
+  if(ast_id(a) != ast_id(b))
+    return false;
+
+  switch(ast_id(a))
+  {
+    case TK_THIS:
+      return true;
+
+    case TK_VARREF:
+    case TK_LETREF:
+    case TK_PARAMREF:
+      return ast_data(a) == ast_data(b);
+
+    case TK_FVARREF:
+    case TK_FLETREF:
+    case TK_EMBEDREF:
+      return (ast_name(ast_childidx(a, 1)) == ast_name(ast_childidx(b, 1))) &&
+        same_variable(ast_child(a), ast_child(b));
+
+    default:
+      return false;
+  }
+}
+
+// Whether an assignment to `left` gives `field` a new value.
+static bool assigns_field(ast_t* left, ast_t* field)
+{
+  if(ast_id(left) == TK_SEQ)
+    return (ast_childcount(left) == 1) && assigns_field(ast_child(left), field);
+
+  if(ast_id(left) != TK_TUPLE)
+    return same_variable(left, field);
+
+  for(ast_t* elem = ast_child(left); elem != NULL; elem = ast_sibling(elem))
+  {
+    if(assigns_field(elem, field))
+      return true;
+  }
+
+  return false;
+}
+
+// Whether a consume of `field`, a reference to a field, would pair with an
+// assignment. This leaves out a consume on the left side of the assignment.
+static bool can_consume_field(pass_opt_t* opt, ast_t* field)
+{
+  ast_t* assign = ast_parent(field);
+
+  while((assign != NULL) && !refer_can_pair_field_consume(opt, assign))
+    assign = ast_parent(assign);
+
+  if(assign == NULL)
+    return false;
+
+  ast_t* left = ast_child(assign);
+  return !ast_is_within(field, left) && assigns_field(left, field);
+}
+
+// The type of `var`, a reference to a local or a parameter, if it's consumed.
+static ast_t* consumed_variable_type(pass_opt_t* opt, ast_t* var)
+{
+  ast_t* type = ast_type(var);
+  ast_t* declared = ast_type((ast_t*)ast_data(var));
+  ast_t* unaliased = NULL;
+
+  // alias_if_code_follows can already have aliased the type of `var`. A consume
+  // wouldn't leave an alias. This doesn't use `declared` itself, because an
+  // iftype can narrow the type of `var`.
+  if((declared != NULL) && !is_typecheck_error(declared) &&
+    !is_eqtype(type, declared, NULL, opt))
+  {
+    ast_t* aliased = alias_keep_ephemeral(declared, opt);
+
+    if((aliased != NULL) && is_eqtype(type, aliased, NULL, opt))
+    {
+      unaliased = consume_type(type, TK_ALIASED, false, NULL, opt);
+
+      // This also changes a member that is declared with a !, such as the iso!
+      // in (C iso | D iso!), which a consume doesn't change.
+      if((unaliased != NULL) && !is_eqtype(unaliased, declared, NULL, opt))
+      {
+        if(unaliased != type)
+          ast_free_unattached(unaliased);
+
+        unaliased = NULL;
+      }
+    }
+
+    if(aliased != declared)
+      ast_free_unattached(aliased);
+  }
+
+  ast_t* consumed = consume_type((unaliased != NULL) ? unaliased : type,
+    TK_NONE, false, NULL, opt);
+
+  if((unaliased != consumed) && (unaliased != type))
+    ast_free_unattached(unaliased);
+
+  return consumed;
+}
+
+ast_t* consumed_value_type(pass_opt_t* opt, ast_t* value, ast_t* target)
+{
+  value = branch_value(value);
+
+  if(value == NULL)
+    return NULL;
+
+  ast_t* type = ast_type(value);
+
+  if((type == NULL) || is_typecheck_error(type) || is_type_literal(type))
+    return NULL;
+
+  switch(ast_id(value))
+  {
+    case TK_THIS:
+    {
+      // `this` only has the type of an alias if alias_if_code_follows gave it
+      // one, and a consume wouldn't leave an alias. This makes an iso! an iso,
+      // and an iso an iso^, which consume_type rejects.
+      ast_t* unaliased = consume_type(type, TK_ALIASED, false, NULL, opt);
+      ast_t* consumed = (unaliased != NULL) ?
+        consume_type(unaliased, TK_NONE, false, NULL, opt) : NULL;
+
+      if(consumed == NULL)
+        return unaliased;
+
+      if((unaliased != consumed) && (unaliased != type))
+        ast_free_unattached(unaliased);
+
+      return consumed;
+    }
+
+    case TK_VARREF:
+    case TK_LETREF:
+    case TK_PARAMREF:
+      if((literal_field_for_decl(opt, (ast_t*)ast_data(value)) != NULL) &&
+        ((ast_id(value) != TK_VARREF) || !can_consume_field(opt, value)))
+        return NULL;
+
+      return consumed_variable_type(opt, value);
+
+    case TK_FVARREF:
+    {
+      if(!can_consume_field(opt, value))
+        return NULL;
+
+      AST_GET_CHILDREN(value, origin, field);
+      return viewpoint_extract(ast_type(origin), ast_type(field), opt);
+    }
+
+    case TK_TUPLE:
+    {
+      if(ast_id(type) != TK_TUPLETYPE)
+        return NULL;
+
+      ast_t* tuple = ast_from(type, TK_TUPLETYPE);
+      ast_t* elem_type = ast_child(type);
+      bool changed = false;
+
+      for(ast_t* elem = ast_child(value); elem != NULL;
+        elem = ast_sibling(elem))
+      {
+        ast_t* consumed = consumed_value_type(opt, elem, NULL);
+
+        if(consumed != NULL)
+        {
+          // As in expr_tuple, only the last element isn't aliased.
+          ast_t* aliased = (ast_sibling(elem) != NULL) ?
+            alias_keep_ephemeral(consumed, opt) : consumed;
+
+          if(aliased != consumed)
+            ast_free_unattached(consumed);
+
+          consumed = aliased;
+          changed = true;
+        }
+
+        ast_append(tuple, (consumed != NULL) ? consumed : elem_type);
+        elem_type = ast_sibling(elem_type);
+      }
+
+      if(changed)
+        return tuple;
+
+      ast_free_unattached(tuple);
+      return NULL;
+    }
+
+    case TK_RECOVER:
+    {
+      AST_GET_CHILDREN(value, cap, body);
+      ast_t* consumed = consumed_value_type(opt, body, NULL);
+
+      if(consumed == NULL)
+        return NULL;
+
+      ast_t* recovered = recover_type(consumed, ast_id(cap), value, opt);
+
+      if(recovered != consumed)
+        ast_free_unattached(consumed);
+
+      return recovered;
+    }
+
+    case TK_CALL:
+      return consumed_chain_type(opt, value);
+
+    default:
+    {
+      ast_t* control = control_of_value(value, opt);
+      return (control != NULL) ? consumed_control_type(opt, control, target) :
+        NULL;
+    }
+  }
+}
+
+void suggest_consume(pass_opt_t* opt, ast_t* value, ast_t* target,
+  errorframe_t* errorf)
+{
+  // branch_check_fit adds the note to the branches of an iftype.
+  if(iftype_of_value(value) != NULL)
+    return;
+
+  ast_t* consumed = consumed_value_type(opt, value, target);
+
+  if((consumed != NULL) && is_subtype(consumed, target, NULL, opt))
+    ast_error_frame(errorf, value, EPHEMERAL_CAP_HINT);
+
+  ast_free_unattached(consumed);
 }
 
 bool control_or_newref_fits(pass_opt_t* opt, ast_t* value, ast_t* target,
@@ -2094,8 +2341,10 @@ typedef struct post_recovery_ctx_t
 {
   ast_t* control;
   ast_t* target;
+  bool consume;
   ast_t* result;
   bool recovered_any;
+  bool consumed_any;
 } post_recovery_ctx_t;
 
 static bool collect_post_recovery_branch(pass_opt_t* opt, ast_t* branch,
@@ -2121,17 +2370,24 @@ static bool collect_post_recovery_branch(pass_opt_t* opt, ast_t* branch,
   ast_t* value = branch_value(branch);
   ast_t* recovered = (ctx->target != NULL) ?
     recovered_newref_type(ctx->target, value, opt) : NULL;
-  ast_t* inside = (recovered != NULL) ? recovered : branch_type;
+  ast_t* consumed = ctx->consume ?
+    consumed_value_type(opt, value, NULL) : NULL;
+  pony_assert((recovered == NULL) || (consumed == NULL));
+  ast_t* changed = (recovered != NULL) ? recovered : consumed;
+  ast_t* inside = (changed != NULL) ? changed : branch_type;
   ast_t* outside = type_at_outer(opt, inside, value, ctx->control);
 
-  if(outside != recovered)
-    ast_free_unattached(recovered);
+  if(outside != changed)
+    ast_free_unattached(changed);
 
   if(outside == NULL)
     return false;
 
   if(recovered != NULL)
     ctx->recovered_any = true;
+
+  if(consumed != NULL)
+    ctx->consumed_any = true;
 
   ctx->result = type_union_owned(opt, ctx->result, outside);
   return true;
@@ -2148,7 +2404,7 @@ static bool collect_post_recovery_branch(pass_opt_t* opt, ast_t* branch,
 static ast_t* post_recovery_type(pass_opt_t* opt, ast_t* control,
   ast_t* target, bool* recovered_any)
 {
-  post_recovery_ctx_t ctx = { control, target, NULL, false };
+  post_recovery_ctx_t ctx = { control, target, false, NULL, false, false };
 
   if(!for_each_control_branch(opt, control, collect_post_recovery_branch,
     &ctx))
@@ -2159,6 +2415,20 @@ static ast_t* post_recovery_type(pass_opt_t* opt, ast_t* control,
 
   *recovered_any = ctx.recovered_any;
   return ctx.result;
+}
+
+// consumed_value_type for the control-flow expression `control`.
+static ast_t* consumed_control_type(pass_opt_t* opt, ast_t* control,
+  ast_t* target)
+{
+  post_recovery_ctx_t ctx = { control, target, true, NULL, false, false };
+
+  if(for_each_control_branch(opt, control, collect_post_recovery_branch,
+    &ctx) && ctx.consumed_any)
+    return ctx.result;
+
+  ast_free_unattached(ctx.result);
+  return NULL;
 }
 
 // The type that `control` has after a `recover` lifts each member of `type`,
@@ -3645,8 +3915,6 @@ bool expr_return(pass_opt_t* opt, ast_t* ast)
         if(!narrowed_ok)
           narrowed_ok = control_or_newref_fits(opt, body, narrowed, &info);
 
-        ast_free_unattached(narrowed);
-
         if(!narrowed_ok)
         {
           errorframe_t frame = NULL;
@@ -3657,10 +3925,13 @@ bool expr_return(pass_opt_t* opt, ast_t* ast)
             ast_print_type(type, opt->strtab));
           ast_error_frame(&frame, body_type, "returned value type: %s",
             ast_print_type(body_type, opt->strtab));
+          suggest_consume(opt, body, narrowed, &info);
           errorframe_append(&frame, &info);
           errorframe_report(&frame, opt->check.errors);
           ok = false;
         }
+
+        ast_free_unattached(narrowed);
       }
     }
   }

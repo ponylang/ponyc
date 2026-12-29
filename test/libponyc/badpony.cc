@@ -3958,34 +3958,28 @@ TEST_F(BadPonyTest, MatchIsectNonEphemeralRejected)
     "type AliasI2Iso is I2 iso\n"
     "type IsectI2 is (I2 iso & I3 iso)\n"
     "class Holder\n"
-    "  fun get_iso(): (I1 iso & I2 iso) ? => error\n"
-    "  fun get_trn(): (I1 trn & I2 trn) ? => error\n"
-    "  fun get_view(): (I1 iso & IsoI2) ? => error\n"
-    "  fun get_arrow[B: Con iso](): (I1 iso & B->I2 ref) ? => error\n"
-    "  fun get_alias(): (I1 iso & AliasI2Iso) ? => error\n"
-    "  fun get_isect(): (I1 iso & IsectI2) ? => error\n"
-    "  fun box bad_iso() ? =>\n"
-    "    match get_iso()?\n"
+    "  fun box bad_iso(x: (I1 iso & I2 iso)) =>\n"
+    "    match x\n"
     "    | let y: this->I2 iso => None\n"
     "    end\n"
-    "  fun box bad_trn() ? =>\n"
-    "    match get_trn()?\n"
+    "  fun box bad_trn(x: (I1 trn & I2 trn)) =>\n"
+    "    match x\n"
     "    | let y: this->I2 trn => None\n"
     "    end\n"
-    "  fun box bad_view() ? =>\n"
-    "    match get_view()?\n"
+    "  fun box bad_view(x: (I1 iso & IsoI2)) =>\n"
+    "    match x\n"
     "    | let y: this->I2 iso => None\n"
     "    end\n"
-    "  fun box bad_arrow[B: Con iso]() ? =>\n"
-    "    match get_arrow[B]()?\n"
+    "  fun box bad_arrow[B: Con iso](x: (I1 iso & B->I2 ref)) =>\n"
+    "    match x\n"
     "    | let y: this->I2 iso => None\n"
     "    end\n"
-    "  fun box bad_alias() ? =>\n"
-    "    match get_alias()?\n"
+    "  fun box bad_alias(x: (I1 iso & AliasI2Iso)) =>\n"
+    "    match x\n"
     "    | let y: this->I2 iso => None\n"
     "    end\n"
-    "  fun box bad_isect() ? =>\n"
-    "    match get_isect()?\n"
+    "  fun box bad_isect(x: (I1 iso & IsectI2)) =>\n"
+    "    match x\n"
     "    | let y: this->I2 iso => None\n"
     "    end\n"
     "actor Main\n"
@@ -5744,6 +5738,7 @@ TEST_F(BadPonyTest, MatchDisjointIsoArmDoesNotSuggestConsume)
 
   TEST_ERRORS_1(src, "this capture violates capabilities");
   ASSERT_FALSE(error_frame_has(&opt, "consume the match expression"));
+  ASSERT_FALSE(error_frame_has(&opt, "Perhaps you meant to consume"));
 }
 
 // The error tells you to consume the operand only when that makes the capture
@@ -5807,6 +5802,14 @@ TEST_F(BadPonyTest, MatchCaptureSuggestsConsumeOnlyIfItHelps)
     "    match consume x\n"
     "    | (let y: this->Inner iso, let z: Inner tag) => None\n"
     "    end",
+
+    // A consume helps `z`, but not `y`.
+    "class Inner\n"
+    "class Holder\n"
+    "  fun box bad[A](x: ((Inner iso | Inner val), Inner iso)) =>\n"
+    "    match x\n"
+    "    | (let y: A, let z: Inner iso) => None\n"
+    "    end",
     NULL
   };
 
@@ -5815,19 +5818,13 @@ TEST_F(BadPonyTest, MatchCaptureSuggestsConsumeOnlyIfItHelps)
     SCOPED_TRACE(no_consume_helps[i]);
     TEST_ERRORS_1(no_consume_helps[i], "this capture violates capabilities");
     ASSERT_FALSE(error_frame_has(&opt, "consume the match expression"));
+    ASSERT_FALSE(error_frame_has(&opt, "Perhaps you meant to consume"));
     TearDown();
     SetUp();
   }
 
-  // The type doesn't show whether a consume helps.
-  const char* not_known_cap[] = {
-    "class Inner\n"
-    "class Holder\n"
-    "  fun box bad(x: Inner iso) =>\n"
-    "    match (x, U32(1))\n"
-    "    | (let y: this->Inner iso, let z: U32) => None\n"
-    "    end",
-
+  // The operand is already consumed.
+  const char* already_consumed[] = {
     "class Inner\n"
     "class Holder\n"
     "  fun box bad(x: Inner iso!) =>\n"
@@ -5837,10 +5834,10 @@ TEST_F(BadPonyTest, MatchCaptureSuggestsConsumeOnlyIfItHelps)
     NULL
   };
 
-  for(size_t i = 0; not_known_cap[i] != NULL; i++)
+  for(size_t i = 0; already_consumed[i] != NULL; i++)
   {
-    SCOPED_TRACE(not_known_cap[i]);
-    TEST_ERRORS_1(not_known_cap[i], "this capture violates capabilities");
+    SCOPED_TRACE(already_consumed[i]);
+    TEST_ERRORS_1(already_consumed[i], "this capture violates capabilities");
     ASSERT_FALSE(error_frame_has(&opt, "Perhaps you meant to consume"));
     TearDown();
     SetUp();

@@ -315,9 +315,6 @@ static bool is_sub_cap_and_eph(ast_t* sub, ast_t* super, check_cap_t check_cap,
           cap_print(sub_cap), cap_print(sub_eph),
           cap_print(super_cap), cap_print(super_eph));
 
-        if(is_cap_sub_cap(sub_cap, TK_EPHEMERAL, super_cap, super_eph))
-          ast_error_frame(errorf, type_cap_pos(sub), EPHEMERAL_CAP_HINT);
-
         const char* generic = NULL;
         switch(super_cap)
         {
@@ -363,9 +360,6 @@ static bool is_sub_cap_and_eph(ast_t* sub, ast_t* super, check_cap_t check_cap,
           ast_print_type(sub, opt->strtab), ast_print_type(super, opt->strtab),
           cap_print(sub_cap), cap_print(sub_eph),
           cap_print(super_cap), cap_print(super_eph));
-
-        if(is_cap_sub_cap_bound(sub_cap, TK_EPHEMERAL, super_cap, super_eph))
-          ast_error_frame(errorf, type_cap_pos(sub), EPHEMERAL_CAP_HINT);
       }
 
       return false;
@@ -2604,9 +2598,6 @@ static void isect_cap_error(ast_t* sub, ast_t* super, token_id cap,
     "%s is not a subtype of %s: %s%s is not a subcap of %s%s", sub_str,
     ast_print_type(super, opt->strtab), cap_print(cap), cap_print(eph),
     cap_print(super_cap), cap_print(super_eph));
-
-  if(isect_cap_passes(cap, TK_EPHEMERAL, super_cap, super_eph, check_cap))
-    ast_error_frame(errorf, sub, EPHEMERAL_CAP_HINT);
 }
 
 // Says what no member of the intersection `sub` provides for `method`, after

@@ -71,6 +71,10 @@ void drop_default_args(ast_t* method_ref);
 // The receiver of `call` when `call` is a method chain (x.>m()), or NULL.
 ast_t* chain_receiver(ast_t* call);
 
+// The consumed_value_type of `call`, a method chain, or NULL if `call` isn't a
+// method chain.
+ast_t* consumed_chain_type(pass_opt_t* opt, ast_t* call);
+
 /**
  * Returns `dest_type` normalized to a single TK_NOMINAL with a single concrete
  * capability for constructor recovery, or NULL if `dest_type` does not qualify.
