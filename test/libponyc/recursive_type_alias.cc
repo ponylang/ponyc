@@ -3776,3 +3776,432 @@ TEST_F(RecursiveTypeAliasTest, PassesItselfAndTheErrorShowsTheModifier)
   DO(test_expected_errors(src, "verify", errs));
   DO(check_no_frame_contains(0, "ref->"));
 }
+
+// An interface passing itself a type argument that an alias ignores reaches a
+// fixed point instead of growing forever in subtype checks (#9294).
+TEST_F(RecursiveTypeAliasTest, InterfacePassesItselfIgnoredAliasTypeArg)
+{
+  const char* cases[] =
+  {
+    // Non-recursive alias ignoring X (#9294).
+    "type D[X, Y] is (Y | None)\n"
+    "interface I[X]\n"
+    "  fun f(): I[D[X, U8]]\n"
+    "interface J\n"
+    "  fun f(): J\n"
+    "primitive P\n"
+    "  fun g(x: I[U8]): J => x\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n",
+
+    // Recursive alias ignoring X.
+    "type A1[X] is (None | Array[A1[X]])\n"
+    "interface I[X]\n"
+    "  fun f(): I[A1[X]]\n"
+    "interface J\n"
+    "  fun f(): J\n"
+    "primitive P\n"
+    "  fun g(x: I[U8]): J => x\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n",
+
+    // Wrapped unused type argument.
+    "type D[X, Y] is (Y | None)\n"
+    "interface I[X]\n"
+    "  fun f(): I[D[Array[X], U8]]\n"
+    "interface J\n"
+    "  fun f(): J\n"
+    "primitive P\n"
+    "  fun g(x: I[U8]): J => x\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n",
+
+    // Mutually recursive interfaces passing ignored alias type arguments.
+    "type D[X, Y] is (Y | None)\n"
+    "interface I[X]\n"
+    "  fun f(): K[D[X, U8]]\n"
+    "interface K[X]\n"
+    "  fun f(): I[X]\n"
+    "interface J\n"
+    "  fun f(): J\n"
+    "primitive P\n"
+    "  fun g(x: I[U8]): J => x\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n",
+
+    // Concrete nominal constraint on unused parameter.
+    "type D[X: U8, Y] is U8\n"
+    "interface I[X: U8]\n"
+    "  fun f(): I[D[X, U8]]\n"
+    "interface J\n"
+    "  fun f(): J\n"
+    "primitive P\n"
+    "  fun g(x: I[U8]): J => x\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n",
+
+    // Omitted default unused type argument (AST_FLAG_DEFAULT_TYPEARG set).
+    "type D[Y, X = Y] is (U8 | None)\n"
+    "interface I[T]\n"
+    "  fun f(): I[D[T]]\n"
+    "interface J\n"
+    "  fun f(): J\n"
+    "primitive P\n"
+    "  fun g(x: I[U8]): J => x\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n",
+
+    // Lambda type inside a type alias passing ignored alias type arguments.
+    "type D[X, Y] is U8\n"
+    "type Fn[A] is {(): (A | Fn[D[A, U8]])}\n"
+    "interface I\n"
+    "  fun apply(): (U8 | I)\n"
+    "primitive P\n"
+    "  fun g(x: Fn[U8]): I => x\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n"
+  };
+
+  for(const char* src : cases)
+  {
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    DO(test_compile(src, "reach"));
+  }
+}
+
+// A class or generic method passing itself a recursive alias that ignores its
+// type argument reaches a fixed point in reachability analysis (#9294).
+TEST_F(RecursiveTypeAliasTest, ClassAndMethodPassIgnoredRecursiveAliasTypeArg)
+{
+  const char* cases[] =
+  {
+    // Class passing itself a recursive alias that ignores X (#9294).
+    "type A1[X] is (None | Array[A1[X]])\n"
+    "class Node[X]\n"
+    "  let next: (None | Node[A1[X]]) = None\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    Node[String]\n",
+
+    // Generic method passing itself a recursive alias that ignores X.
+    "type A1[X] is (None | Array[A1[X]])\n"
+    "primitive P\n"
+    "  fun f[X](b: Bool) =>\n"
+    "    if b then f[A1[X]](false) end\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    P.f[String](true)\n",
+
+    // Wrapped unused type argument in a class field.
+    "type A1[X] is (None | Array[A1[X]])\n"
+    "class Node[X]\n"
+    "  let next: (None | Node[A1[Array[X]]]) = None\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    Node[String]\n",
+
+    // Interoperability between written Node[A1[String]] and reified field type.
+    "type A1[X] is (None | Array[A1[X]])\n"
+    "class Node[X]\n"
+    "  var next: (None | Node[A1[X]]) = None\n"
+    "  fun ref set(n: Node[A1[X]]) => next = n\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let n1: Node[String] ref = Node[String]\n"
+    "    let n2: Node[A1[String]] ref = Node[A1[String]]\n"
+    "    n1.set(n2)\n"
+  };
+
+  for(const char* src : cases)
+  {
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    DO(test_compile(src, "reach"));
+  }
+}
+
+// Constructable and linked constraints on unused alias parameters stay valid
+// across reification, including lambda captures and self-recursion.
+TEST_F(RecursiveTypeAliasTest, IgnoredAliasArgConstructableOrLinkedConstraint)
+{
+  const char* cases[] =
+  {
+    // Constructable constraint on recursive alias reified in PASS_EXPR and
+    // captured in a lambda (which re-checks constraints on the reified type).
+    "interface val Make\n"
+    "  new val create()\n"
+    "class val Impl\n"
+    "  new val create() => None\n"
+    "type R[X: Make val] is (None | Array[R[X]])\n"
+    "class Holder[P: Make val]\n"
+    "  fun foo(): R[P] => None\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let x = Holder[Impl].foo()\n"
+    "    let f = {() => x }\n"
+    "    f()\n",
+
+    // Constructable constraint on self-recursive interface via non-recursive
+    // concrete alias (peels inner D[Impl, U8] -> Impl).
+    "interface val Make\n"
+    "  new val create()\n"
+    "class val Impl\n"
+    "  new val create() => None\n"
+    "type D[X: Make val, Y] is Impl\n"
+    "interface I[X: Make val]\n"
+    "  fun f(): I[D[X, U8]]\n"
+    "interface J\n"
+    "  fun f(): J\n"
+    "primitive P\n"
+    "  fun g(x: I[Impl]): J => x\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n",
+
+    // Linked constraint X: Y where inner and outer sibling args differ:
+    // D[D[String, String], U8] must not peel String into D[String, U8].
+    "type D[X: Y, Y] is U8\n"
+    "class Holder[T: U8]\n"
+    "  fun make(): D[T, U8] => 0\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let x = Holder[D[String, String]].make()\n"
+    "    let f = {() => x }\n"
+    "    f()\n",
+
+    // Linked constraint on recursive alias reified in PASS_EXPR and captured
+    // in a lambda (exercises both directions of typealias_param_is_linked).
+    "type R[X: Y, Y] is (None | Array[R[X, Y]])\n"
+    "class Holder[A: B, B]\n"
+    "  fun foo(): R[A, B] => None\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let x = Holder[U8, U8].foo()\n"
+    "    let f = {() => x }\n"
+    "    f()\n",
+
+    // Reverse linked constraint: unused X is unconstrained while used Y
+    // depends on X.
+    "class Box[T]\n"
+    "type D[X, Y: Box[X]] is (Y | None)\n"
+    "class Holder[A, B: Box[A]]\n"
+    "  fun foo(): D[A, B] => None\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let x = Holder[U8, Box[U8]].foo()\n"
+    "    let f = {() => x }\n"
+    "    f()\n",
+
+    // Linked constraint on self-recursive interface with matching sibling Y.
+    "type D[X: (Y | None), Y] is (Y | None)\n"
+    "interface I[X: (Y | None), Y]\n"
+    "  fun f(): I[D[X, Y], Y]\n"
+    "interface J\n"
+    "  fun f(): J\n"
+    "primitive P\n"
+    "  fun g(x: I[None, U8]): J => x\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n",
+
+    // Self-referential constraint on an unlinked unused parameter (X: Box[X])
+    // must not be replaced by None.
+    "interface Box[T]\n"
+    "class C is Box[C]\n"
+    "type D[X: Box[X], Y] is (Y | None)\n"
+    "class Holder[P: Box[P]]\n"
+    "  fun foo(): D[P, U8] => None\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let x = Holder[C].foo()\n"
+    "    let f = {() => x }\n"
+    "    f()\n",
+
+    // Wrapped inner alias inside a compound arg exercises recursive
+    // find_same_alias_arg traversal.
+    "type D[X: (Y | None), Y] is (Y | None)\n"
+    "interface I[X: (Y | None), Y]\n"
+    "  fun f(): I[D[(X | None), Y], Y]\n"
+    "interface J\n"
+    "  fun f(): J\n"
+    "primitive P\n"
+    "  fun g(x: I[None, U8]): J => x\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n"
+  };
+
+  for(const char* src : cases)
+  {
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    DO(test_compile(src, "reach"));
+  }
+}
+
+// Unused alias type arguments are still validated in PASS_TRAITS, PASS_FLATTEN,
+// and PASS_EXPR, and genuinely growing used arguments are still rejected.
+TEST_F(RecursiveTypeAliasTest, IgnoredAliasArgStillChecksErrors)
+{
+  {
+    // Constructable constraint violation in a copied trait method is still
+    // rejected.
+    const char* src =
+      "interface Bar\n"
+      "  new create()\n"
+      "type D[X: Bar, Y] is (Y | None)\n"
+      "trait T[P: Bar]\n"
+      "  fun foo(): D[P, U8] => 0\n"
+      "class C is T[Bar]\n"
+      "actor Main\n"
+      "  new create(env: Env) => None\n";
+
+    SCOPED_TRACE(src);
+    const char* errs[] = {
+      "a constructable constraint can only be fulfilled by a concrete "
+      "type argument",
+      NULL};
+    DO(test_expected_errors(src, "verify", errs));
+  }
+
+  {
+    // Invalid viewpoint in an unconstrained unused arg of a copied trait method
+    // is still rejected (isolates PASS_TRAITS guard).
+    const char* src =
+      "class Foo\n"
+      "type D[X, Y] is (Y | None)\n"
+      "trait T[P]\n"
+      "  fun foo(): D[P->U8, U8] => 0\n"
+      "class C is T[Foo tag]\n"
+      "actor Main\n"
+      "  new create(env: Env) => None\n";
+
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    const char* errs[] = {"can't be a viewpoint", NULL};
+    DO(test_expected_errors(src, "verify", errs));
+  }
+
+  {
+    // Invalid viewpoint in alias body's unused arg inside a method body is
+    // still rejected (isolates TK_TYPE guard after PASS_TRAITS).
+    const char* src =
+      "class Foo\n"
+      "type D[X, Y] is (Y | None)\n"
+      "type Bad[A] is D[A->U8, U8]\n"
+      "class C\n"
+      "  fun f() =>\n"
+      "    let x: Bad[Foo tag] = None\n"
+      "actor Main\n"
+      "  new create(env: Env) => None\n";
+
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    const char* errs[] = {"can't be a viewpoint", NULL};
+    DO(test_expected_errors(src, "verify", errs));
+  }
+
+  {
+    // Invalid viewpoint in a lambda type inside an alias is still rejected.
+    const char* src =
+      "class Foo\n"
+      "type D[X, Y] is (Y | None)\n"
+      "type Bad[A] is {(): D[A->U8, U8]}\n"
+      "class C\n"
+      "  fun f() =>\n"
+      "    let x: (Bad[Foo tag] | None) = None\n"
+      "actor Main\n"
+      "  new create(env: Env) => None\n";
+
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    const char* errs[] = {"can't be a viewpoint", NULL};
+    DO(test_expected_errors(src, "verify", errs));
+  }
+
+  {
+    // Invalid viewpoint in an alias default type argument is still rejected
+    // (isolates reify_alias_default / reify_default).
+    const char* src =
+      "class Foo\n"
+      "type D[X, Y] is (Y | None)\n"
+      "type Outer[A, B = D[A->U8, U8]] is B\n"
+      "class C\n"
+      "  fun f() =>\n"
+      "    let x: Outer[Foo tag] = None\n"
+      "actor Main\n"
+      "  new create(env: Env) => None\n";
+
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    const char* errs[] = {"can't be a viewpoint", NULL};
+    DO(test_expected_errors(src, "verify", errs));
+  }
+
+  {
+    // Invalid viewpoint in a class default type argument is still rejected
+    // (isolates reify_default with non-TK_TYPE parent after PASS_TRAITS).
+    const char* src =
+      "class Foo\n"
+      "type D[X, Y] is (Y | None)\n"
+      "class Outer[A, B = D[A->U8, U8]]\n"
+      "class C\n"
+      "  fun f() =>\n"
+      "    let x: (Outer[Foo tag] | None) = None\n"
+      "actor Main\n"
+      "  new create(env: Env) => None\n";
+
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    const char* errs[] = {"can't be a viewpoint", NULL};
+    DO(test_expected_errors(src, "verify", errs));
+  }
+
+  {
+    // Refused capability in an unused alias arg inside a lambda type of an
+    // alias is still rejected inside a deferred lambda literal (PASS_EXPR).
+    const char* src =
+      "type D[X, Y] is (Y | None)\n"
+      "type Bad[A] is {(): D[A ref, U8]}\n"
+      "class C[T]\n"
+      "  fun f() =>\n"
+      "    let g = {() =>\n"
+      "      let x: (Bad[T] | None) = None\n"
+      "      x\n"
+      "    }\n"
+      "actor Main\n"
+      "  new create(env: Env) => None\n";
+
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    const char* errs[] = {"can't apply capability 'ref'", NULL};
+    DO(test_expected_errors(src, "verify", errs));
+  }
+
+  {
+    // Genuinely growing used alias type argument is still rejected.
+    const char* src =
+      "type Keep[X] is (Array[X] | None)\n"
+      "interface I[X]\n"
+      "  fun f(): I[Keep[X]]\n"
+      "interface J\n"
+      "  fun f(): J\n"
+      "primitive P\n"
+      "  fun g(x: I[U8]): J => x\n"
+      "actor Main\n"
+      "  new create(env: Env) => None\n";
+
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    const char* errs[] = {"function body isn't the result type", NULL};
+    DO(test_expected_errors(src, "verify", errs));
+  }
+}

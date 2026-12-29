@@ -301,7 +301,8 @@ void program_set_alias_growth(ast_t* def, alias_param_growth_t* params,
 
 /**
  * NULL until PASS_TYPEALIAS_RECURSION accepts the program's aliases. Also NULL
- * if `def` has no type parameters, or if no type argument would get larger.
+ * if `def` has no type parameters, or if no type argument would get larger and
+ * `def` has no unused type parameters.
  */
 const alias_growth_t* program_alias_growth(ast_t* def);
 

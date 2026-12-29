@@ -764,7 +764,8 @@ TEST_F(ReachTest, InfinitelyRecursiveGenericTypeArgumentDoubles)
   DO(test_expected_errors(src, "reach", errs));
 }
 
-// The alias doesn't use the type argument that doubles in size.
+// The alias doesn't use the type argument that doubles in size, so reification
+// replaces it and the remaining linear Array[A] growth hits the depth limit.
 TEST_F(ReachTest, InfinitelyRecursiveGenericTypeDoublesInAnUnusedTypeArgument)
 {
   const char* src =
@@ -776,7 +777,7 @@ TEST_F(ReachTest, InfinitelyRecursiveGenericTypeDoublesInAnUnusedTypeArgument)
     "  new create(env: Env) =>\n"
     "    Wrap[U8]";
 
-  const char* errs[] = {"grew too large", NULL};
+  const char* errs[] = {"maximum type instantiation depth", NULL};
   DO(test_expected_errors(src, "reach", errs));
 }
 
