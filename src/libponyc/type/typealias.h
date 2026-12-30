@@ -63,6 +63,33 @@ alias_paths_t alias_paths_without(alias_paths_t paths, int avoid);
 alias_paths_t alias_paths_with(alias_paths_t paths, int need);
 
 /**
+ * Whether any path in `paths` enters a value-type position (crosses a nominal
+ * type argument or an arrow left-hand side).
+ */
+bool alias_paths_enter_type(alias_paths_t paths);
+
+/**
+ * Whether `ast` is a type expression node.
+ */
+bool typealias_is_type_node(ast_t* ast);
+
+/**
+ * Whether `node` lies inside an AST_FLAG_SYNTHESIZED type expression.
+ */
+bool typealias_in_synthesized_type(ast_t* node);
+
+/**
+ * Returns the nearest enclosing entity definition (actor, class, struct,
+ * primitive, trait, or interface) for `node`, or NULL if none.
+ */
+ast_t* typealias_enclosing_entity(ast_t* node);
+
+/**
+ * Whether `type` is inside the constraint of a type alias's type parameter.
+ */
+bool typealias_in_alias_constraint(ast_t* type);
+
+/**
  * Checks whether `arg` in `typeargs` belongs to a parameterized type alias
  * within its type parameter count. When true, writes that parameter's paths to
  * `*paths_out` and, if `ref_modified` is non-NULL, sets `*ref_modified` to
@@ -94,6 +121,11 @@ typedef enum
  */
 typealias_arrow_defer_t typealias_typearg_arrow_defer(alias_paths_t paths,
   bool ref_modified);
+
+/**
+ * Whether `ast` or any descendant is a TK_ERRORTYPE node.
+ */
+bool type_has_errortype(ast_t* ast);
 
 /**
  * Unfold a TK_TYPEALIASREF until its head is no longer an alias.
@@ -128,11 +160,14 @@ typealias_arrow_defer_t typealias_typearg_arrow_defer(alias_paths_t paths,
  * (definition and type arguments) and aborts
  * with a source-positioned compiler-internal-error if a cycle is
  * detected. This can also be called before PASS_TYPEALIAS_RECURSION has
- * accepted the aliases of the program. Until then, an alias-only cycle in the
- * program can cause that internal error (#8780), and the result is never flat,
- * because two members with the same name can still be different types.
+ * accepted the aliases of the program. Until then, typealias_unfold returns
+ * NULL on an alias-only cycle instead of causing that internal error, and the
+ * result is never flat, because two members with the same name can still be
+ * different types.
  *
- * Returns a newly allocated AST node, or NULL if reification fails.
+ * Returns a newly allocated AST node, or NULL if reification fails, if
+ * unfolding hits an alias with AST_FLAG_DEFAULT_DEFERRED, or if an alias-only
+ * cycle is observed before PASS_TYPEALIAS_RECURSION completes.
  * Caller must free a non-NULL result with ast_free_unattached.
  */
 ast_t* typealias_unfold(ast_t* typealiasref);
@@ -212,6 +247,7 @@ typedef enum
 typedef struct typealias_precheck_t
 {
   ast_t* type;
+  ast_t* owned_temps;
   typealias_precheck_amp_t amp;
   bool only_in_nominal;
   struct typealias_precheck_t* next;
@@ -279,11 +315,14 @@ void typealias_record_isect_precheck(typealias_precheck_t** prechecks,
 
 /**
  * Pops the next recorded precheck subtree from `*prechecks`, writing its `&`
- * meaning to `*amp_out` (if non-NULL). Returns an unattached AST node owned by
- * the caller, or NULL when `*prechecks` is NULL.
+ * meaning to `*amp_out` (if non-NULL), its nominal-only flag to
+ * `*only_in_nominal_out` (if non-NULL), and its owned temporary type parameters
+ * to `*owned_temps_out` (if non-NULL; otherwise freed). Returns an unattached
+ * AST node owned by the caller, or NULL when `*prechecks` is NULL.
  */
 ast_t* typealias_precheck_pop(typealias_precheck_t** prechecks,
-  typealias_precheck_amp_t* amp_out, bool* only_in_nominal_out);
+  typealias_precheck_amp_t* amp_out, bool* only_in_nominal_out,
+  ast_t** owned_temps_out);
 
 /**
  * Frees all remaining nodes and owned subtrees in `prechecks` (may be NULL).
@@ -457,14 +496,15 @@ void typealias_record_renames(ast_t* def);
 
 /**
  * The position of the type parameter a recorded renaming alias renames, or
- * SIZE_MAX if `def` is not a renaming or isn't recorded.
+ * SIZE_MAX if `def` is not a renaming, isn't recorded, or has step prechecks.
  */
 size_t typealias_renamed_param(ast_t* def);
 
 /**
  * The position of the type argument an unmodified reference to a renaming
- * alias stands for, or SIZE_MAX if the alias isn't a recorded renaming or the
- * reference has a capability or `^`/`!`.
+ * alias stands for, or SIZE_MAX if the alias isn't a recorded renaming, the
+ * reference has a capability or `^`/`!`, or the renamed argument is still a
+ * deferred default.
  */
 size_t typealias_ref_renames(ast_t* typealiasref);
 

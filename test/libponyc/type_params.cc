@@ -12192,3 +12192,2217 @@ TEST_F(TypeParamsTest, OverrideOfIntersectionConstraintErrorShowsBoth)
   ASSERT_TRUE(first_error_has_frame("no element of (T #any & Any #read) is a "
     "subtype of T #share"));
 }
+
+TEST_F(TypeParamsTest, ViewpointSimplifiedDefault_TypeRefValidAndConstraintError)
+{
+  // Generic type reference where viewpoint simplification eliminates B,
+  // compiled to IR with an explicit check on the resolved default type.
+  TEST_COMPILE_IR(
+    "class C[A: Any val, B: String #read = B->A]\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let c: C[String val] = C[String val]\n"
+    "    let exact: C[String val, String val] = c\n");
+
+  // Constraint mismatch on simplified default reports a constraint error, not
+  // a missing type argument.
+  TearDown();
+  SetUp();
+  TEST_ERRORS_1(
+    "class C[A: Any val, B: String #read = B->A]\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n"
+    "  fun f(c: C[U8]) => None\n",
+    "type argument is outside its constraint");
+
+  // Closed type alias as earlier argument.
+  TearDown();
+  SetUp();
+  TEST_COMPILE(
+    "type ValStr is String val\n"
+    "class C[A: Any val, B: String #read = B->A]\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let c: C[ValStr] = C[ValStr]\n"
+    "    let exact: C[String val, String val] = c\n");
+
+  // Alias constraint on B.
+  TearDown();
+  SetUp();
+  TEST_COMPILE(
+    "type StrVal is String val\n"
+    "class C[A: Any #any, B: StrVal = B->A]\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let c: C[String ref] = C[String ref]\n"
+    "    let exact: C[String ref, String val] = c\n");
+
+  // Capability and alias modifiers clearing `^` on alias and union constraints.
+  TearDown();
+  SetUp();
+  TEST_COMPILE(
+    "class C\n"
+    "class Box[T: Any #any]\n"
+    "type Hat is String iso^\n"
+    "type HatVal is C val^\n"
+    "type HatRef is String ref^\n"
+    "type HatRefAlias is HatRef!\n"
+    "type Id[X: Any #any] is X\n"
+    "type Bang[Y: Any #any] is Y!\n"
+    "class C1[A: Any #any, B: Hat val = B->A]\n"
+    "class C2[A: Any #any, B: Hat! = B->A]\n"
+    "class C3[A: Any #any, B: HatRefAlias! = B->A]\n"
+    "class C4[A: Any #any, B: Bang[Id[C val^]] = B->A]\n"
+    "class C5[A: Any val, B: Bang[HatVal] = B->A]\n"
+    "class C6[A: Any val, B: Bang[(C val^ | String val^)] = D->A, D: C #read = C val]\n"
+    "class C7[A: Any val, B: Bang[Box[String val^] val] = B->A]\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let c1: C1[String ref] = C1[String ref]\n"
+    "    let e1: C1[String ref, String val] = c1\n"
+    "    let c2: C2[String iso] = C2[String iso]\n"
+    "    let e2: C2[String iso, String iso] = c2\n"
+    "    let c3: C3[String ref] = C3[String ref]\n"
+    "    let e3: C3[String ref, String ref] = c3\n"
+    "    let c4: C4[C ref] = C4[C ref]\n"
+    "    let e4: C4[C ref, C val] = c4\n"
+    "    let c5: C5[C val] = C5[C val]\n"
+    "    let e5: C5[C val, C val] = c5\n"
+    "    let c6: C6[C val] = C6[C val]\n"
+    "    let e6: C6[C val, C val, C val] = c6\n"
+    "    let c7: C7[Box[String val^] val] = C7[Box[String val^] val]\n"
+    "    let e7: C7[Box[String val^] val, Box[String val^] val] = c7\n");
+
+  // Outer non-deferred arrow over an inner deferred arrow, and transitive
+  // dependent constraint specialization (live and dead iftype branches).
+  TearDown();
+  SetUp();
+  TEST_COMPILE(
+    "interface I1\n"
+    "interface I2\n"
+    "class MyVal\n"
+    "  new create() => None\n"
+    "class Box[T: Any #any]\n"
+    "class K1[X: MyVal #read, B: MyVal #read = X->(B->MyVal val)]\n"
+    "  new create() => None\n"
+    "class K2[X: MyVal #read,\n"
+    "  B: Box[(I1 val & I2 val)] #read = Box[X->(B->(I1 val & I2 val))]]\n"
+    "  new create() => None\n"
+    "class Trans[A: MyVal #read, B: A = A, D: B = D->MyVal val]\n"
+    "  new create() => None\n"
+    "primitive P\n"
+    "  fun nested[X: MyVal #read]() =>\n"
+    "    let a: K1[X, MyVal val] = K1[X].create()\n"
+    "    let b: K2[X, Box[(I1 val & I2 val)]] = K2[X].create()\n"
+    "  fun trans[X: MyVal #read]() =>\n"
+    "    iftype X <: MyVal val then\n"
+    "      let t: Trans[X, MyVal val, MyVal val] = Trans[X].create()\n"
+    "    end\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    P.nested[MyVal ref]()\n"
+    "    P.trans[MyVal val]()\n"
+    "    P.trans[MyVal ref]()\n");
+
+  // Non-dangling default containing a deferred alias reference (valid and
+  // dangling).
+  TearDown();
+  SetUp();
+  TEST_COMPILE(
+    "type IsoStr[A: Any iso, B: String #read = B->String val] is String iso\n"
+    "class K[A: Any iso, D: Any #any = IsoStr[A]!]\n"
+    "  new create() => None\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let k: K[String iso] = K[String iso].create()\n"
+    "    let exact: K[String iso, String tag] = k\n");
+
+  TearDown();
+  SetUp();
+  TEST_ERRORS_1(
+    "type IsoStr[A: Any iso, B: String #read = B->String val] is String iso\n"
+    "class K[A: Any iso, D: Any #any = IsoStr[A]!]\n"
+    "  new create() => None\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let k: K[String iso] = K[String iso].create()\n"
+    "    let bad: K[String iso, String iso] = k\n",
+    "right side must be a subtype of left side");
+
+  TearDown();
+  SetUp();
+  TEST_ERROR_WITH_NOTE(
+    "type BadInner[A: Any #any, B: String #read = B->A] is B\n"
+    "class K[A: Any #any, D: Any #any = BadInner[A]]\n"
+    "  new create() => None\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    K[String ref].create()\n",
+    "not enough type arguments",
+    "default refers to type parameter B");
+
+  // Zero-written-arg deferred default and non-dangling prefix default followed
+  // by a deferred default.
+  TearDown();
+  SetUp();
+  opt.check_tree = true;
+  TEST_COMPILE_IR(
+    "class C[B: String #read = B->String val]\n"
+    "class P[A: Any val = String val, B: String #read = B->A]\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let c: C = C\n"
+    "    let ec: C[String val] = c\n"
+    "    let p: P = P\n"
+    "    let ep: P[String val, String val] = p\n");
+
+  // Deferred default followed by a parameter with no default.
+  TearDown();
+  SetUp();
+  TEST_ERRORS_1(
+    "class C[A: Any val, B: String #read = B->A, D: Any val]\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n"
+    "  fun f(c: C[String val]) => None\n",
+    "not enough type arguments");
+
+  // Dependent constraints on later type parameters specialize against earlier
+  // type arguments (`B: A = B->String ref` and `B: A = B->A`).
+  TearDown();
+  SetUp();
+  TEST_COMPILE_IR(
+    "class C1[A: String #read, B: A = B->String ref]\n"
+    "class C2[A: String #read, B: A = B->A]\n"
+    "type Alias1[A: String #read, B: A = B->String ref] is B\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let c1: C1[String val] = C1[String val]\n"
+    "    let e1: C1[String val, String val] = c1\n"
+    "    let c2: C2[String ref] = C2[String ref]\n"
+    "    let e2: C2[String ref, String ref] = c2\n"
+    "    let a1: Alias1[String val] = \"ok\"\n"
+    "    let ea1: String val = a1\n");
+
+  TearDown();
+  SetUp();
+  TEST_ERROR_WITH_NOTE(
+    "class C1[A: String #read, B: A = B->String ref]\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n"
+    "  fun f[T: String #read](c: C1[T]) => None\n",
+    "not enough type arguments",
+    "default refers to type parameter B");
+
+  // Later-sibling arrow-left defaults and transitive later-sibling constraints.
+  TearDown();
+  SetUp();
+  TEST_COMPILE_IR(
+    "class C1[A: Any #any, B: String #read = D->A, D: String val = String val]\n"
+    "class C2[A: Any #any, B: String #read = D->A, D: E = String val, E: String val = String val]\n"
+    "class C3[A: Any #any, B: D = B->A, D: String val = String val]\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let c1: C1[String ref] = C1[String ref]\n"
+    "    let e1: C1[String ref, String val, String val] = c1\n"
+    "    let c2: C2[String ref] = C2[String ref]\n"
+    "    let e2: C2[String ref, String val, String val, String val] = c2\n"
+    "    let c3: C3[String ref] = C3[String ref]\n"
+    "    let e3: C3[String ref, String val, String val] = c3\n");
+
+  TearDown();
+  SetUp();
+  TEST_ERROR_WITH_NOTE(
+    "class C[A: Any #any, B: String #read = D->A, D: String #read = String val]\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n"
+    "  fun f(c: C[String ref]) => None\n",
+    "not enough type arguments",
+    "default refers to type parameter D");
+
+  // Forward-declared generic class after Main.
+  TearDown();
+  SetUp();
+  TEST_COMPILE(
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let c: C[String val] = C[String val]\n"
+    "class C[A: Any val, B: String #read = B->A]\n");
+
+  // Deferred default inside another type parameter constraint and
+  // forward-declared D.
+  TearDown();
+  SetUp();
+  TEST_COMPILE(
+    "class K[X: C[String val]]\n"
+    "class UseD[T: D[C[String val] val]]\n"
+    "class D[X: C[String val] val, Y: X = Y->C[String val] val]\n"
+    "class C[A: Any val, B: String #read = B->A]\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n");
+
+  // Forward-referencing sibling constraint.
+  TearDown();
+  SetUp();
+  TEST_COMPILE(
+    "class Box[T: Any #any]\n"
+    "type ValRec is (None | Box[ValRec] val)\n"
+    "type H[P: Any #any, Q: String #read = Q->String val] is Box[P] val\n"
+    "class D[A: Any val, B: String #read = B->String val]\n"
+    "type C[A: B, E: D[A], B: H[ValRec]] is E\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n");
+
+  // Default referencing an enclosing type parameter on the arrow RHS (called
+  // from inside Outer so E is not substituted before default resolution).
+  TearDown();
+  SetUp();
+  TEST_COMPILE(
+    "class Box[T: Any #any]\n"
+    "class Outer[E: String val]\n"
+    "  fun f[B: String #read = B->(E->String ref)](): Box[B] => Box[B]\n"
+    "  fun g(): Box[String val] => f()\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let b: Box[String val] = Outer[String val].g()\n");
+
+  TearDown();
+  SetUp();
+  TEST_ERROR_WITH_NOTE(
+    "class Box[T: Any #any]\n"
+    "class OuterBad[E: String #read]\n"
+    "  fun f[B: String #read = B->(E->String ref)](): Box[B] => Box[B]\n"
+    "  fun g() => f()\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n",
+    "not enough type arguments",
+    "default refers to type parameter B");
+
+  // Renaming alias default eliminates unused later parameter after
+  // normalization.
+  TearDown();
+  SetUp();
+  TEST_COMPILE_IR(
+    "type Pick[X: Any #any, Y: Any #any] is X\n"
+    "class C[A: Any val, B: String #read = Pick[A, B]]\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let c: C[String val] = C[String val]\n"
+    "    let exact: C[String val, String val] = c\n");
+
+  // Nested viewpoint `A->(B->A)` and alias-typed default `Id[B->A]`.
+  TearDown();
+  SetUp();
+  TEST_COMPILE(
+    "type Id[X: Any #any] is X\n"
+    "class C[A: String val, B: String #read = A->(B->A)]\n"
+    "type MyAlias[A: Any val, B: String #read = Id[B->A]] is B\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let c: C[String val] = C[String val]\n"
+    "    let s: MyAlias[String val] = \"ok\"\n"
+    "    let es: String val = s\n");
+
+  // Trait inheritance with viewpoint-simplified default.
+  TearDown();
+  SetUp();
+  TEST_COMPILE(
+    "trait T[A: Any val, B: String #read = B->A]\n"
+    "class K is T[String val]\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let k: K = K\n"
+    "    let t: T[String val, String val] = k\n");
+
+  // `this->String val` inside `fun box` simplifies, while `this->String ref`
+  // stays dangling.
+  TearDown();
+  SetUp();
+  TEST_COMPILE_IR(
+    "class C[A: Any #any, B: String #read = B->A]\n"
+    "primitive P\n"
+    "  fun box f(): C[this->String val] => C[this->String val]\n"
+    "class Foo\n"
+    "  fun box g(): C[this->String val] => C[this->String val]\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let a: C[String val, String val] = P.f()\n"
+    "    let b: C[String val, String val] = Foo.g()\n");
+
+  TearDown();
+  SetUp();
+  TEST_ERROR_WITH_NOTE(
+    "class C[A: Any #any, B: String #read = B->A]\n"
+    "class Foo\n"
+    "  fun box f(): C[this->String ref] => C[this->String ref]\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n",
+    "not enough type arguments",
+    "default refers to type parameter B");
+
+  // Object literal and lambda catch-up passes preserve capabilities and
+  // modifiers on nested deferred aliases.
+  TearDown();
+  SetUp();
+  TEST_COMPILE_IR(
+    "type ValStr is String val\n"
+    "class C[A: Any val, B: String #read = B->A]\n"
+    "type MyWrap[A: Any val, B: String #read = B->A] is C[A, B]\n"
+    "type RefStr[A: Any val, B: String #read = B->A] is String ref\n"
+    "type IsoStr[A: Any val, B: String #read = B->A] is String iso\n"
+    "class CapWrap[X: Any #any, Y: Any #any = X val]\n"
+    "  new create() => None\n"
+    "class ModWrap[X: Any #any, Y: Any #any = X!]\n"
+    "  new create() => None\n"
+    "interface I\n"
+    "  fun f(): C[ValStr]\n"
+    "  fun g(): MyWrap[ValStr]\n"
+    "  fun h(): CapWrap[RefStr[String val], String val]\n"
+    "  fun m(): ModWrap[IsoStr[String val], String tag]\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let o: I val = object is I\n"
+    "      fun f(): C[ValStr] => C[ValStr]\n"
+    "      fun g(): MyWrap[ValStr] => C[ValStr]\n"
+    "      fun h(): CapWrap[RefStr[String val]] => CapWrap[RefStr[String val]]\n"
+    "      fun m(): ModWrap[IsoStr[String val]] => ModWrap[IsoStr[String val]]\n"
+    "    end\n"
+    "    let lam = {(): ModWrap[IsoStr[String val], String tag] =>\n"
+    "      ModWrap[IsoStr[String val]]\n"
+    "    }\n"
+    "    let o2 = object\n"
+    "      fun foo[X: {(MyWrap[ValStr])} val,\n"
+    "        Y: {(MyWrap[ValStr])} val](x: X, y: Y) =>\n"
+    "        None\n"
+    "    end\n"
+    "    o2.foo({(x: C[String val, String val]) => None},\n"
+    "      {(x: C[String val, String val]) => None})\n");
+
+  // Object literal iftype with a nested deferred default that depends on a
+  // sibling narrowing in the same tuple condition.
+  TearDown();
+  SetUp();
+  TEST_COMPILE(
+    "class C[A: Any #any, B: String #read = B->A]\n"
+    "type Two[X: Any #any, Y: Any #any] is (X, Y)\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let o = object\n"
+    "      fun f[T: String #read, U: Any #any]() =>\n"
+    "        iftype (T, U) <: Two[String val, C[T->String ref]] then None end\n"
+    "    end\n");
+
+  // Capability on a default derived from a deferred alias must not drop in
+  // object literals.
+  TearDown();
+  SetUp();
+  TEST_ERRORS_1(
+    "type RefStr[A: Any val, B: String #read = B->A] is String ref\n"
+    "class Wrap[X: Any #any, Y: Any #any = X val]\n"
+    "  new create() => None\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let o = object\n"
+    "      fun f(w: Wrap[RefStr[String val], String ref]): Wrap[RefStr[String val]] => w\n"
+    "    end\n",
+    "function body isn't the result type");
+
+  // Cross-package private type inside a viewpoint-simplified default,
+  // instantiated from both the defining package and an importing package.
+  TearDown();
+  SetUp();
+  add_module("other",
+    "class _Secret\n"
+    "  new create() => None\n"
+    "class Boxed[A: Any val, B: _Secret #read = B->A]\n"
+    "  new create() => None\n"
+    "class Boxed2[A: U8, B: _Secret #read = B->(A->_Secret val)]\n"
+    "  new create() => None\n"
+    "primitive Maker\n"
+    "  fun make(): Boxed[_Secret val] => Boxed[_Secret val]\n");
+  TEST_COMPILE(
+    "use \"other\"\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let b = Maker.make()\n"
+    "    let b2: Boxed2[U8] = Boxed2[U8]\n");
+}
+
+TEST_F(TypeParamsTest, ViewpointSimplifiedDefault_ChainedAndNested)
+{
+  // Chained defaults: D = B and D = D->B.
+  TEST_COMPILE_IR(
+    "class C1[A: Any val, B: String #read = B->A, D: String #read = B]\n"
+    "class C2[A: Any val, B: String #read = B->A, D: String #read = D->B]\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let c1: C1[String val] = C1[String val]\n"
+    "    let e1: C1[String val, String val, String val] = c1\n"
+    "    let c2: C2[String val] = C2[String val]\n"
+    "    let e2: C2[String val, String val, String val] = c2\n");
+
+  // Deeply nested waiting generics across a multi-pass chain (must complete
+  // linearly).
+  TearDown();
+  SetUp();
+  TEST_COMPILE(
+    "interface Base\n"
+    "  new val create()\n"
+    "class val N[A: Base val, B: Base #read = B->A] is Base\n"
+    "  new val create() => None\n"
+    "class val S0[A: Any #any, B: String #read = B->String val] is Base\n"
+    "  new val create() => None\n"
+    "type T1 is S0[String val] val\n"
+    "class val S1[A: Any #any, B: String #read = B->String val] is Base\n"
+    "  new val create() => None\n"
+    "type T2 is S1[T1] val\n"
+    "class val S2[A: Any #any, B: String #read = B->String val] is Base\n"
+    "  new val create() => None\n"
+    "type T3 is S2[T2] val\n"
+    "class val S3[A: Any #any, B: String #read = B->String val] is Base\n"
+    "  new val create() => None\n"
+    "type T4 is S3[T3] val\n"
+    "class val S4[A: Any #any, B: String #read = B->String val] is Base\n"
+    "  new val create() => None\n"
+    "type T5 is S4[T4] val\n"
+    "class val S5[A: Any #any, B: String #read = B->String val] is Base\n"
+    "  new val create() => None\n"
+    "type T6 is S5[T5] val\n"
+    "class val S6[A: Any #any, B: String #read = B->String val] is Base\n"
+    "  new val create() => None\n"
+    "type T7 is S6[T6] val\n"
+    "class val S7[A: Any #any, B: String #read = B->String val] is Base\n"
+    "  new val create() => None\n"
+    "type T8 is S7[T7] val\n"
+    "class val S8[A: Any #any, B: String #read = B->String val] is Base\n"
+    "  new val create() => None\n"
+    "type T9 is S8[T8] val\n"
+    "class val S9[A: Any #any, B: String #read = B->String val] is Base\n"
+    "  new val create() => None\n"
+    "type T10 is S9[T9] val\n"
+    "class Trigger\n"
+    "  fun f(x: N[N[N[N[N[N[N[N[T10] val] val] val] val] val] val] val] val) =>\n"
+    "    None\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n");
+
+  // Nested Outer[Inner[ValStr]] and forward-declared Outer with nested alias.
+  TearDown();
+  SetUp();
+  TEST_COMPILE(
+    "type ValStr is String val\n"
+    "class Inner[A: Any val, B: String #read = B->A]\n"
+    "class Outer[A: Any #any, B: String #read = B->String val]\n"
+    "type MyAlias[A: Any val, B: String #read = B->A] is B\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let o: Outer[Inner[ValStr]] = Outer[Inner[ValStr]]\n"
+    "    let f: FwdOuter[ValStr] = FwdOuter[ValStr]\n"
+    "class FwdOuter[A: Any val, B: String #read = B->MyAlias[ValStr]]\n");
+
+  // Strict left-to-right error order: Y fails before Z.
+  TearDown();
+  SetUp();
+  TEST_ERROR_WITH_NOTE(
+    "class Outer[X: Any #any, Y: String #read = Y->X, Z: String #read = Z->X]\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n"
+    "  fun f(o: Outer[String ref]) => None\n",
+    "not enough type arguments",
+    "default refers to type parameter Y");
+}
+
+TEST_F(TypeParamsTest, ViewpointSimplifiedDefault_AliasesAndRecursion)
+{
+  // Non-recursive alias and reverse declaration-ordered alias chain.
+  TEST_COMPILE_IR(
+    "type ValStr is String val\n"
+    "type MyAlias[A: Any val, B: String #read = B->A] is B\n"
+    "type Alias3 is MyAlias[Alias2]\n"
+    "type Alias2 is MyAlias[Alias1]\n"
+    "type Alias1 is MyAlias[ValStr]\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let s: Alias3 = \"ok\"\n"
+    "    let exact: String val = s\n");
+
+  // DAG-shaped alias chain completes linearly without exponential blowup.
+  TearDown();
+  SetUp();
+  {
+    std::string src =
+      "interface DagIfc\n"
+      "  new create()\n"
+      "class Pair[X: Any val, Y: Any val] is DagIfc\n"
+      "  new create() => None\n"
+      "type D0 is String val\n";
+
+    for(int i = 1; i <= 25; i++)
+    {
+      std::string prev = "D" + std::to_string(i - 1);
+      src += "type D" + std::to_string(i) + " is Pair[" + prev + ", " + prev +
+        "] val\n";
+    }
+
+    src +=
+      "type Pick[A: Any val, B: DagIfc #read = B->A] is B\n"
+      "type Top is Pick[D25]\n"
+      "actor Main\n"
+      "  new create(env: Env) => None\n";
+    TEST_COMPILE(src.c_str());
+  }
+
+  // Deep parameterized diamond alias DAG completes without exponential
+  // unfolding.
+  {
+    TearDown();
+    SetUp();
+    std::string src =
+      "class Holder[A: Any #any, B: String #read = B->A]\n"
+      "type P18[X: String val] is (X | Holder[X->String ref])\n";
+
+    for(int i = 17; i >= 0; i--)
+    {
+      src += "type P" + std::to_string(i) + "[X: String val] is (P" +
+        std::to_string(i + 1) + "[X] | P" + std::to_string(i + 1) + "[X])\n";
+    }
+
+    src +=
+      "class Use[A: Any #any, B: (P0[String val] & String val) = B->A]\n"
+      "actor Main\n"
+      "  new create(env: Env) => None\n"
+      "  fun f(u: Use[String ref]) =>\n"
+      "    let exact: Use[String ref, String val] = u\n"
+      "    None\n";
+    TEST_COMPILE(src.c_str());
+  }
+
+  // Renaming alias whose body renames its deferred default slot `B`.
+  TearDown();
+  SetUp();
+  TEST_COMPILE_IR(
+    "type PickSecond[A: Any #any, B: String #read = B->A] is B\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let s: PickSecond[String val] = \"ok\"\n"
+    "    let exact: String val = s\n");
+
+  TearDown();
+  SetUp();
+  TEST_ERROR_WITH_NOTE(
+    "type PickSecond[A: Any #any, B: String #read = B->A] is B\n"
+    "type Bad is PickSecond[String ref]\n",
+    "not enough type arguments",
+    "default refers to type parameter B");
+
+  // Deferred modifier on an alias whose body holds a deferred default waiting
+  // on a recursive alias preserves `!` and alias intersection prechecks.
+  TearDown();
+  SetUp();
+  TEST_COMPILE_IR(
+    "class C\n"
+    "class Box[T: Any #any]\n"
+    "type Rec is (String val | Box[Rec] val)\n"
+    "type Wrap[A: Any #any, B: (Rec & String #read) = B->String ref] is A\n"
+    "type Mid is (Wrap[C iso] | Rec)\n"
+    "type AliasedMid is Mid!\n"
+    "type First[A: Any #any, B: Any #any] is A\n"
+    "class FirstC[A: Any val, B: String #read = First[B->A, A]]\n"
+    "type UseFirst is FirstC[String val]\n"
+    "type Maker[A: Any val, B: String #read = B->A] is {(): B}\n"
+    "type UseMaker is Maker[String val]\n"
+    "type MakerP[A: Any val, B: String #read = B->A] is {[T: Any val](T): B}\n"
+    "type UseMakerP is MakerP[String val]\n"
+    "type MakerBox[A: Any val, B: String #read = B->A] is Box[{(): B}]\n"
+    "type UseMakerBox is MakerBox[String val]\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n"
+    "  fun f(x: AliasedMid, u: UseFirst, m: UseMaker, mp: UseMakerP,\n"
+    "    mb: UseMakerBox)\n"
+    "  =>\n"
+    "    let y: (C tag | Rec) = x\n"
+    "    let eu: FirstC[String val, String val] = u\n"
+    "    None\n");
+
+  TearDown();
+  SetUp();
+  TEST_ERRORS_1(
+    "class C\n"
+    "class Box[T: Any #any]\n"
+    "type Rec is (String val | Box[Rec] val)\n"
+    "type Wrap[A: Any #any, B: (Rec & String #read) = B->String ref] is A\n"
+    "type Mid is (Wrap[C iso] | Rec)\n"
+    "type AliasedMid is Mid!\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n"
+    "  fun f(x: AliasedMid) =>\n"
+    "    let y: (C iso | Rec) = consume x\n",
+    "right side must be a subtype of left side");
+
+  TearDown();
+  SetUp();
+  TEST_ERRORS_1(
+    "class C\n"
+    "class Box[T: Any #any]\n"
+    "type Both[A: Any #any, B: Any #any] is (A & B)\n"
+    "type AliasOf[Y: Any #any] is Y!\n"
+    "type Rec is (String val | Box[Rec] val)\n"
+    "type W[A: Any #any, B: (Rec & String #read) = B->String ref] is A\n"
+    "type Bad[X: Any #any] is (AliasOf[X->Both[C, C]] | W[U8])\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n"
+    "  fun f(x: Bad[C box]) => None\n",
+    "C box is a class, so it can't be a member of an intersection type");
+
+  TearDown();
+  SetUp();
+  TEST_ERRORS_1(
+    "class C\n"
+    "class Box[T: Any #any]\n"
+    "type Both[A: Any #any, B: Any #any] is (A & B)\n"
+    "type AliasOf[Y: Any #any] is Y!\n"
+    "type Rec is (String val | Box[Rec] val)\n"
+    "type W[A: Any #any, B: (Rec & String #read) = B->String ref] is A\n"
+    "type Bad[X: Any #any] is (Box[AliasOf[X->Both[C, C]]] | W[U8])\n"
+    "type Ok[X: Any #any] is (Bad[X], U8)\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n"
+    "  fun f[T: Any #any, U: Any #any]() =>\n"
+    "    iftype (T, U) <: Ok[C box] then None end\n",
+    "C box is a class, so it can't be a member of an intersection type");
+
+  // Alias-lambda interface (valid and dangling error) and non-generic lambda
+  // interface.
+  TearDown();
+  SetUp();
+  TEST_COMPILE(
+    "type ValStr is String val\n"
+    "class C[A: Any val, B: String #read = B->A]\n"
+    "type MyFn[T: Any #any] is {(C[ValStr]): T} val\n"
+    "type H[A: Any val, B: String #read = B->A] is B\n"
+    "type Early is {(): H[String val]} val\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n");
+
+  TearDown();
+  SetUp();
+  TEST_ERROR_WITH_NOTE(
+    "class C[A: Any #any, B: String #read = B->A]\n"
+    "type BadFn[T: Any #any] is {(C[String ref]): T} val\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n",
+    "not enough type arguments",
+    "default refers to type parameter B");
+
+  // Recursive aliases with deferred defaults, mutual recursion, renaming
+  // aliases, deferred modifiers, and `Rec!` / `Rec^`.
+  TearDown();
+  SetUp();
+  TEST_COMPILE_IR(
+    "class Box[T: Any #any]\n"
+    "type ValStr is String val\n"
+    "type StrVal is String val\n"
+    "type ValRec is (None | Box[ValRec] val)\n"
+    "type Rec1[A: Any val, B: StrVal = B->String ref] is (None | Box[Rec1[A]] val)\n"
+    "type Rec2[A: Any #any, B: String ref = B->String ref] is (None | Box[Rec2[A]])\n"
+    "type H[A: Any #any, B: U8 = B->U8] is Box[B] val\n"
+    "type AcycRec is (None | H[AcycRec])\n"
+    "type BaseRec is (Box[BaseRec] | H[BaseRec])\n"
+    "type GenRec[X: Any #any] is (None | Box[GenRec[X]] | H[GenRec[X]])\n"
+    "type MutR[A: Any val, B: String #read = B->String val] is (None | Box[MutS[A]])\n"
+    "type MutS[A: Any val, B: String #read = B->String val] is (None | Box[MutR[A]])\n"
+    "type PickB[A: Any #any, B: String #read = B->String val] is A\n"
+    "type RenRec[X: Any #any] is (None | Box[RenRec[PickB[X]]])\n"
+    "type ModRec[X: Any #any] is (None | Box[ModRec[PickB[X!]]])\n"
+    "type BangUse is Rec1[ValStr]!\n"
+    "type HatUse is Rec1[ValStr]^\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let a: Rec1[ValStr] = None\n"
+    "    let b: Rec2[ValRec] = None\n"
+    "    let c: AcycRec = None\n"
+    "    let d: GenRec[U8] = None\n"
+    "    let e: MutR[ValStr] = None\n"
+    "    let f: RenRec[U8] = None\n"
+    "    let g: ModRec[U8] = None\n"
+    "    let h: BangUse = None\n"
+    "    let i: HatUse = None\n");
+
+  // Negative expansive renaming alias.
+  TearDown();
+  SetUp();
+  TEST_ERRORS_1(
+    "class Box[T: Any #any]\n"
+    "type PickB[A: Any #any, B: String #read = B->String val] is A\n"
+    "type BadRen[X: Any #any] is (None | Box[BadRen[PickB[Box[X]]]])\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n",
+    "type alias 'BadRen' can't be infinitely recursive: its type arguments "
+    "grow at each level of the recursion");
+
+  // Modified-alias constraint (`Bang[X]!` intersected with `None val`).
+  TearDown();
+  SetUp();
+  TEST_COMPILE(
+    "class Box[T: Any #any]\n"
+    "type Rec is (None | Box[Rec])\n"
+    "type Bang[X: Any #any] is X!\n"
+    "type D[X: Any #any, Y: Any #any = Bang[X]!] is Y\n"
+    "type C[A: Any #any, B: (D[Rec] & None val) = B->A] is B\n"
+    "type Use is C[None]\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let u: Use = None\n");
+
+  // Outer deferred alias depending on a waiting inner deferred alias (direct,
+  // indirect through Wrap, and wrapped in a nominal `Box[Y->X]` in a cycle).
+  TearDown();
+  SetUp();
+  TEST_COMPILE(
+    "class Box[T: Any #any]\n"
+    "type Use1 is Outer[Inner[U8]]\n"
+    "type Use2 is Outer[Wrap[U8]]\n"
+    "type Wrap[X: Any #any] is Inner[X]\n"
+    "type Rec is (U8 | Box[Inner[U8]] val | D[U8])\n"
+    "type Inner[A: Any #any, B: (Rec & String #read) = B->String ref] is String val\n"
+    "type Outer[A: Any #any, B: String #read = B->A] is Box[B] val\n"
+    "type D[A: Any #any, B: String #read = B->String val] is String val\n"
+    "type Rec2[X: Any #any] is (None | Box[Rec2[X]])\n"
+    "type Mid[X: Any val, Y: (None | Box[Rec2[U8]] val) = Y->X] is Y\n"
+    "type NomWrap[X: Any #any, Y: Any ref = Box[Y->X]] is (None | Y)\n"
+    "type CycleA is (Mid[None] | Box[CycleB] ref)\n"
+    "type CycleB is NomWrap[CycleA]\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n");
+
+  // Capability on a trailing default (`Z = X val`) must not drop when `X` is a
+  // deferred alias waiting on a recursive constraint.
+  TearDown();
+  SetUp();
+  TEST_ERRORS_1(
+    "class Mut\n"
+    "  fun ref mutate() => None\n"
+    "class Box[T: Any #any]\n"
+    "type Rec is (Box[Rec] val | D[U8])\n"
+    "type D[A: Any #any, B: String #read = B->String val] is String val\n"
+    "type RefMut[A: Any #any, B: (Rec & String #read) = B->String ref] is Mut ref\n"
+    "type Outer[X: Any #any, Y: String #read = Y->String val, Z: Any #any = X val] is Z\n"
+    "type Use is Outer[RefMut[U8]]\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let m: Use = recover val Mut end\n"
+    "    m.mutate()\n",
+    "receiver type is not a subtype of target type");
+
+  // Renaming wrapper over a deferred alias must preserve waiting behavior.
+  TearDown();
+  SetUp();
+  TEST_ERROR_WITH_NOTE(
+    "class Box[T: Any #any]\n"
+    "type Rec is (Box[C[U8]] val | Wrap[D[U8]])\n"
+    "type Pick[A: Any #any, B: (Rec & String #read) = B->String ref] is A\n"
+    "type Wrap[T: Any #any] is Pick[T]\n"
+    "type C[A: Any #any, B: (Rec & String #read) = B->String ref] is B\n"
+    "type D[A: Any #any, B: String #read = B->String val] is String ref\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n",
+    "not enough type arguments",
+    "default refers to type parameter B");
+}
+
+TEST_F(TypeParamsTest, ViewpointSimplifiedDefault_SiblingAndSoundness)
+{
+  // Sibling deferred alias waiting inside recursive union (valid).
+  TEST_COMPILE(
+    "class Box[T: Any #any]\n"
+    "type Rec is (Box[C[U8]] val | D[U8])\n"
+    "type C[A: Any #any, B: (Rec & String #read) = B->String ref] is Box[B] val\n"
+    "type D[A: Any #any, B: String #read = B->String val] is String val\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n");
+
+  // Sibling soundness rejection when D resolves to String ref.
+  TearDown();
+  SetUp();
+  TEST_ERROR_WITH_NOTE(
+    "class Box[T: Any #any]\n"
+    "type Rec is (Box[C[U8]] val | D[U8])\n"
+    "type C[A: Any #any, B: (Rec & String #read) = B->String ref] is Box[B] val\n"
+    "type D[A: Any #any, B: String #read = B->String val] is String ref\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n",
+    "not enough type arguments",
+    "default refers to type parameter B");
+
+  // Waiting parameter inside a nominal type argument of a constraint does not
+  // block resolution.
+  TearDown();
+  SetUp();
+  TEST_COMPILE(
+    "class Box[T: Any #any]\n"
+    "interface val SelfIfc[T: Any #any]\n"
+    "  new val create()\n"
+    "class val SelfImpl\n"
+    "  new val create() => None\n"
+    "type Rec is (U8 | C[U8, U8] | D[U8])\n"
+    "type C[X: Rec, A: Any #any, B: SelfIfc[X] val = B->SelfImpl ref] is Box[B] val\n"
+    "type D[A: Any #any, B: String #read = B->String val] is Box[B] val\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n");
+
+  // Argument-substituted chained alias `Id[D[U8]]` / `Wrap[D[U8]]`.
+  TearDown();
+  SetUp();
+  TEST_COMPILE(
+    "class Box[T: Any #any]\n"
+    "type Id[T: Any #any] is T\n"
+    "type Wrap[T: Any #any] is Id[T]\n"
+    "type Rec is (Box[C[U8]] val | Wrap[D[U8]])\n"
+    "type C[A: Any #any, B: (Rec & String #read) = B->String ref] is Box[B] val\n"
+    "type D[A: Any #any, B: String #read = B->String val] is String val\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n");
+
+  // Modified union alias containing a waiting deferred alias is rejected as
+  // dangling.
+  TearDown();
+  SetUp();
+  TEST_ERROR_WITH_NOTE(
+    "class Box[T: Any #any]\n"
+    "type Alias4[T: Any #any] is (String iso^ | T)\n"
+    "type Alias5[T: Any #any] is Alias4[T]!\n"
+    "type Rec is (Box[C[U8]] val | Alias5[D[U8]])\n"
+    "type C[A: Any #any, B: (Rec & String #read) = B->String ref] is B\n"
+    "type D[A: Any #any, B: String #read = B->String val] is String ref\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n",
+    "not enough type arguments",
+    "default refers to type parameter B");
+
+  // Nested same-definition recursive wrapper over a waiting deferred alias.
+  TearDown();
+  SetUp();
+  TEST_ERROR_WITH_NOTE(
+    "class Box[T: Any #any]\n"
+    "type RecWrap[T: Any #any] is (Box[RecWrap[T]] val | T)\n"
+    "type Rec is (Box[C[U8]] val | D[U8])\n"
+    "type C[A: Any #any, B: (RecWrap[RecWrap[D[U8]]] & String #read) = B->String ref] is B\n"
+    "type D[A: Any #any, B: String #read = B->String val] is String ref\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n",
+    "not enough type arguments",
+    "default refers to type parameter B");
+
+  // Alias-cleared `^` constraints produce dangling-default errors without
+  // spurious constraint errors.
+  TearDown();
+  SetUp();
+  TEST_ERROR_WITH_NOTE(
+    "type Hat is String iso^\n"
+    "type Wrap[X: Any #any*] is (X! | X ref)\n"
+    "type C[A: Any #any, B: (Wrap[Hat] & String #any) = B->A] is B\n"
+    "type U is C[String ref]\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n",
+    "not enough type arguments",
+    "default refers to type parameter B");
+
+  TearDown();
+  SetUp();
+  TEST_ERROR_WITH_NOTE(
+    "class Box[T: Any #any]\n"
+    "type Rec is (None | Box[Rec])\n"
+    "type Wrap[X: Any #any*] is (X val | X ref)\n"
+    "type C[A: Any #any, B: (Wrap[Rec^] & String #read) = B->A] is B\n"
+    "type U is C[String ref]\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n",
+    "not enough type arguments",
+    "default refers to type parameter B");
+
+  // Cyclic deferred alias in a recursive union is rejected as dangling.
+  TearDown();
+  SetUp();
+  TEST_ERROR_WITH_NOTE(
+    "class Box[T: Any #any]\n"
+    "type Rec is (Box[U8] | D[U8])\n"
+    "type D[A: Any #any, B: (Rec & String #read) = B->String ref] is B\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n",
+    "not enough type arguments",
+    "default refers to type parameter B");
+}
+
+TEST_F(TypeParamsTest, ViewpointSimplifiedDefault_IllegalExpansiveAliasesNoHang)
+{
+  struct IllegalCase
+  {
+    const char* src;
+    const char* error;
+  };
+
+  const IllegalCase cases[] = {
+    // Forward-declared expansive alias in a capset constraint.
+    {
+      "class Box[T: Any #any]\n"
+      "type C[A: Any #any, B: A #read = B->String ref] is B\n"
+      "type U is C[Grow[U8]]\n"
+      "type Grow[X: Any #any] is Grow[Box[X]]\n",
+      "type alias 'Grow' can't be infinitely recursive"
+    },
+
+    // Expansive alias passed in an earlier typearg to a dependent constraint
+    // (both directly and while waiting on a recursive alias).
+    {
+      "type Use[A: Any #any, B: A = B->String ref] is B\n"
+      "type Trigger is Use[Grow[String ref]]\n"
+      "type Grow[X: Any ref] is Grow[Array[X] ref]\n",
+      "type alias 'Grow' can't be infinitely recursive"
+    },
+
+    {
+      "class C\n"
+      "type Rec is (C ref | Array[Rec] ref)\n"
+      "type RefDefault[A: Any ref, X: Any ref, B: Any ref = B->A,\n"
+      "  D: Any #any = Grow[Array[X] ref]] is D\n"
+      "type Grow[X: Any ref] is RefDefault[Rec, X]\n"
+      "type Use[A: Any #any, B: A = B->String ref] is B\n"
+      "type Trigger is Use[Grow[C ref]]\n",
+      "type alias 'Grow' can't be infinitely recursive"
+    },
+
+    // Expansive alias in union and intersection defaults.
+    {
+      "class Box[T: Any #any]\n"
+      "type C[A: Any, B: String #read = (A | B->String val)] is B\n"
+      "type U is C[Grow[U8]]\n"
+      "type Grow[X: Any] is Grow[Box[X]]\n",
+      "type alias 'Grow' can't be infinitely recursive"
+    },
+
+    {
+      "class Box[T: Any #any]\n"
+      "type C[A: Any, B: String #read = (A & B->String val)] is B\n"
+      "type U is C[Grow[U8]]\n"
+      "type Grow[X: Any] is Grow[Box[X]]\n",
+      "type alias 'Grow' can't be infinitely recursive"
+    },
+
+    // Expansive or cyclic alias used as a type parameter constraint.
+    {
+      "class Box[T: Any #any]\n"
+      "type Grow[X: Any] is Grow[Box[X]]\n"
+      "type C[A: Any, B: Grow[U8] = B->A] is Box[B]\n"
+      "type Use is C[String val]\n",
+      "type alias 'Grow' can't be infinitely recursive"
+    },
+
+    {
+      "class Box[T: Any #any]\n"
+      "type Grow[X: Any] is Grow[Box[X]]\n"
+      "type Wrap is (U8 | Grow[U8])\n"
+      "type C[A: Any, B: Wrap = B->A] is Box[B]\n"
+      "type Use is C[String val]\n",
+      "type alias 'Grow' can't be infinitely recursive"
+    },
+
+    {
+      "class Box[T: Any #any]\n"
+      "type Bad is Bad\n"
+      "type C[A: Any, B: Bad = B->A] is Box[B]\n"
+      "type Use is C[String val]\n",
+      "type alias 'Bad' can't be infinitely recursive"
+    },
+
+    // Forward-declared expansive alias reached through a lambda interface.
+    {
+      "class Box[T: Any #any]\n"
+      "type Early is {(): Grow[U8]} val\n"
+      "type C1[A: Any, B: String #read = B->A] is B\n"
+      "type Trigger is C1[Early]\n"
+      "type Boom is C1[Grow[U8]]\n"
+      "type Grow[X: Any] is Grow[Box[X]]\n",
+      "type alias 'Grow' can't be infinitely recursive"
+    },
+
+    // Chained and union expansive aliases hidden behind deferred defaults.
+    {
+      "type Helper[A: Any val, B: Any #read = Bad->A] is B\n"
+      "type Bad is Helper[U8]\n",
+      "type alias 'Bad' can't be infinitely recursive"
+    },
+
+    {
+      "class Box[T: Any #any]\n"
+      "type H[A: Any, B: String #read = B->A] is A\n"
+      "type Grow[X: Any] is H[Grow[Box[X]] val]\n"
+      "type C[A: Any, B: String #read = B->A] is B\n"
+      "type U is C[Grow[U8]]\n",
+      "type alias 'Grow' can't be infinitely recursive"
+    },
+
+    {
+      "class Box[T: Any #any]\n"
+      "type H[A: Any, B: String #read = B->A] is A\n"
+      "type Grow[X: Any] is (None | H[Grow[Box[X]]])\n"
+      "type C[A: Any, B: String #read = B->A] is B\n"
+      "type U is C[Grow[U8]]\n",
+      "type alias 'Grow' can't be infinitely recursive"
+    },
+
+    // Alias-only cycles hidden behind deferred defaults.
+    {
+      "type H[A: Any, B: String #read = B->A] is A\n"
+      "type Bad is H[Bad]\n",
+      "type alias 'Bad' can't be infinitely recursive"
+    },
+
+    {
+      "type H[A: Any, B: String ref = B->A] is A\n"
+      "type Bad is H[Bad]\n",
+      "type alias 'Bad' can't be infinitely recursive"
+    },
+
+    {
+      "class Box[T: Any #any]\n"
+      "type H[A: Any, B: String ref = (B->Box[U8])->A] is B\n"
+      "type Wrap[X: Any] is H[X]\n"
+      "type Bad is Wrap[Bad]\n"
+      "primitive P\n"
+      "  fun f[T: Any, U: Any]() =>\n"
+      "    iftype (T, U) <: Bad then None end\n",
+      "the supertype in an iftype condition can't use a type alias that is "
+      "infinitely recursive"
+    }
+  };
+
+  for(const IllegalCase& c : cases)
+  {
+    SCOPED_TRACE(c.src);
+    TearDown();
+    SetUp();
+    TEST_ERRORS_1(c.src, c.error);
+  }
+}
+
+TEST_F(TypeParamsTest, ViewpointSimplifiedDefault_IftypeAndGuardEarlyResolution)
+{
+  // Expression-position alias.
+  TEST_COMPILE(
+    "type ValStr is String val\n"
+    "class C[A: Any val, B: String #read = B->A]\n"
+    "  new create() => None\n"
+    "type MyAlias[A: Any val, B: String #read = B->A] is C[A, B]\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    MyAlias[ValStr].create()\n");
+
+  TearDown();
+  SetUp();
+  TEST_ERROR_WITH_NOTE(
+    "class C[A: Any, B: String #read = B->A]\n"
+    "  new create() => None\n"
+    "type MyAlias[A: Any, B: String #read = B->A] is C[A, B]\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    MyAlias[String ref].create()\n",
+    "not enough type arguments",
+    "default refers to type parameter B");
+
+  // iftype subject aliases.
+  TearDown();
+  SetUp();
+  TEST_COMPILE(
+    "type MySubj[A: String ref, B: String ref = B->A] is B\n"
+    "type Alias1[A: String ref] is MySubj[A]\n"
+    "type SubAlias[A: String #any, B: String #read = B->(A->String ref)] is A\n"
+    "type DeferSubj[X: Any #any, B: String #read = B->String val] is X\n"
+    "type PlainSubj[X: Any #any] is X\n"
+    "type PairSubj[A: String ref, B: Any #any, D: String ref = D->A] is (B, D)\n"
+    "primitive P\n"
+    "  fun f[X: String ref, Y: Any #any, T: String #any]() =>\n"
+    "    iftype MySubj[X] <: String ref then None end\n"
+    "    iftype Alias1[X] <: String ref then None end\n"
+    "    iftype (DeferSubj[X], PlainSubj[Y]) <: (String ref, U8) then None end\n"
+    "    iftype PairSubj[X, Y] <: (U8, String ref) then None end\n"
+    "    iftype T! <: String val then\n"
+    "      iftype SubAlias[T] <: String val then None end\n"
+    "    end\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n");
+
+  TearDown();
+  SetUp();
+  TEST_ERROR_WITH_NOTE(
+    "type BadSubj[A: Any #any, B: String #read = B->A] is B\n"
+    "primitive P\n"
+    "  fun f[X: Any #any]() =>\n"
+    "    iftype BadSubj[String ref] <: String val then None end\n",
+    "not enough type arguments",
+    "default refers to type parameter B");
+
+  TearDown();
+  SetUp();
+  TEST_ERROR_WITH_NOTE(
+    "type DeferBad[X: Any #any, B: String #read = B->X] is X\n"
+    "primitive P\n"
+    "  fun f[X: Any #any, Y: Any #any]() =>\n"
+    "    iftype (DeferBad[X], Y) <: (String val, U8) then None end\n",
+    "not enough type arguments",
+    "default refers to type parameter B");
+
+  TearDown();
+  SetUp();
+  TEST_ERROR_WITH_NOTE(
+    "type BadPairSubj[A: Any #any, B: String #read = B->A] is (A, B)\n"
+    "primitive P\n"
+    "  fun f[X: Any #any]() =>\n"
+    "    iftype BadPairSubj[String ref] <: (String ref, String val) then None end\n",
+    "not enough type arguments",
+    "default refers to type parameter B");
+
+  // Early alias resolution inside object literals and lambdas.
+  TearDown();
+  SetUp();
+  TEST_COMPILE(
+    "class Box[T: Any #any]\n"
+    "type DeferSubj[X: Any #any, B: String #read = B->String val] is X\n"
+    "type DeferSubjB[X: String ref, B: String ref = B->X] is B\n"
+    "type DeferPair[A: Any val, B: String #read = B->A] is (A, Box[B])\n"
+    "type DeferInner[A: Any val, B: String #read = B->A] is Box[B]\n"
+    "type DeferOuter[X: Any #any, B: String #read = B->String val] is (X, Box[B])\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let o = object\n"
+    "      fun f[X: String ref, Y: Any #any]() =>\n"
+    "        iftype DeferSubj[X] <: String ref then None end\n"
+    "        iftype DeferSubjB[X] <: String ref then None end\n"
+    "        iftype (X, Y) <: DeferPair[String val] then None end\n"
+    "        iftype (X, Y) <: DeferOuter[DeferInner[String val]] then None end\n"
+    "    end\n"
+    "    let lam = {[X: String ref, Y: Any #any]() =>\n"
+    "      iftype DeferSubj[X] <: String ref then None end\n"
+    "      iftype DeferSubjB[X] <: String ref then None end\n"
+    "      iftype (X, Y) <: DeferPair[String val] then None end\n"
+    "      iftype (X, Y) <: DeferOuter[DeferInner[String val]] then None end\n"
+    "    }\n");
+
+  TearDown();
+  SetUp();
+  TEST_ERROR_WITH_NOTE(
+    "type DeferBad[X: Any #any, B: String #read = B->X] is X\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let o = object\n"
+    "      fun f[X: Any #any]() =>\n"
+    "        iftype DeferBad[X] <: String val then None end\n"
+    "    end\n",
+    "not enough type arguments",
+    "default refers to type parameter B");
+
+  TearDown();
+  SetUp();
+  TEST_ERROR_WITH_NOTE(
+    "type DeferBadB[X: Any #any, B: String #read = B->X] is B\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let o = object\n"
+    "      fun f[X: Any #any]() =>\n"
+    "        iftype DeferBadB[X] <: String val then None end\n"
+    "    end\n",
+    "not enough type arguments",
+    "default refers to type parameter B");
+
+  TearDown();
+  SetUp();
+  TEST_ERROR_WITH_NOTE(
+    "type DeferBadB[X: Any #any, B: String #read = B->X] is B\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let lam = {[X: Any #any]() =>\n"
+    "      iftype DeferBadB[X] <: String val then None end\n"
+    "    }\n",
+    "not enough type arguments",
+    "default refers to type parameter B");
+
+  TearDown();
+  SetUp();
+  TEST_ERROR_WITH_NOTE(
+    "class Box[T: Any #any]\n"
+    "type DeferBadPair[A: Any #any, B: String #read = B->A] is (A, Box[B])\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let lam = {[X: Any #any, Y: Any #any]() =>\n"
+    "      iftype (X, Y) <: DeferBadPair[String ref] then None end\n"
+    "    }\n",
+    "not enough type arguments",
+    "default refers to type parameter B");
+
+  // Nested deferred defaults inside alias type arguments and compound bodies,
+  // plus a deep diamond renaming-alias chain on a tuple iftype RHS (must
+  // complete linearly).
+  TearDown();
+  SetUp();
+  TEST_COMPILE(
+    "class Box[T: Any #any]\n"
+    "type Id[A: Any val, B: String #read = B->A] is Box[B]\n"
+    "type MyPair[A: Any val, B: String #read = B->A] is (A, Box[B])\n"
+    "type PairTup[X: Any #any] is (X, (X | U8))\n"
+    "type R0[X: Any #any] is R1[R1[X]]\n"
+    "type R1[X: Any #any] is R2[R2[X]]\n"
+    "type R2[X: Any #any] is R3[R3[X]]\n"
+    "type R3[X: Any #any] is R4[R4[X]]\n"
+    "type R4[X: Any #any] is R5[R5[X]]\n"
+    "type R5[X: Any #any] is R6[R6[X]]\n"
+    "type R6[X: Any #any] is R7[R7[X]]\n"
+    "type R7[X: Any #any] is R8[R8[X]]\n"
+    "type R8[X: Any #any] is R9[R9[X]]\n"
+    "type R9[X: Any #any] is R10[R10[X]]\n"
+    "type R10[X: Any #any] is R11[R11[X]]\n"
+    "type R11[X: Any #any] is R12[R12[X]]\n"
+    "type R12[X: Any #any] is R13[R13[X]]\n"
+    "type R13[X: Any #any] is R14[R14[X]]\n"
+    "type R14[X: Any #any] is R15[R15[X]]\n"
+    "type R15[X: Any #any] is R16[R16[X]]\n"
+    "type R16[X: Any #any] is R17[R17[X]]\n"
+    "type R17[X: Any #any] is R18[R18[X]]\n"
+    "type R18[X: Any #any] is R19[R19[X]]\n"
+    "type R19[X: Any #any] is R20[R20[X]]\n"
+    "type R20[X: Any #any] is X\n"
+    "primitive P\n"
+    "  fun f[X: Any #any, Y: Any #any]() =>\n"
+    "    iftype (X, Y) <: PairTup[Id[String val]] then None end\n"
+    "    iftype (X, Y) <: R0[MyPair[String val]] then None end\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n");
+
+  // iftype tuple right-hand side aliases.
+  TearDown();
+  SetUp();
+  TEST_COMPILE(
+    "class Box[T: Any #any]\n"
+    "type ValStr is String val\n"
+    "type StrVal is String val\n"
+    "type MyPair[A: Any #any, B: StrVal = B->A] is (A, Box[B])\n"
+    "type Outer is MyPair[String val]\n"
+    "type Id[T: Any #any] is T\n"
+    "type Wrap[U: Any #any] is Id[U]\n"
+    "type BangPair is MyPair[String val]!\n"
+    "type BangWrap[T: Any #any] is T!\n"
+    "type MyRefPair[A: Any #any, B: String ref = B->A] is (A, Box[B])\n"
+    "type ValAlias[A: Any val, B: String #read = B->A] is Box[B]\n"
+    "type TupWrap[X: Any #any] is (X, String val)\n"
+    "type ValDef[A: String val, B: String #read = B->(A->String ref)] is Box[B]\n"
+    "type DupTup[X: Any #any] is (X, X)\n"
+    "primitive P\n"
+    "  fun f[X: Any #any, Y: Any #any, T: String val]() =>\n"
+    "    iftype (X, Y) <: MyPair[String val] then None end\n"
+    "    iftype (X, Y) <: MyPair[ValStr] then None end\n"
+    "    iftype (X, Y) <: Outer then None end\n"
+    "    iftype (X, Y) <: Wrap[MyPair[String val]] then None end\n"
+    "    iftype (X, Y) <: Id[Id[MyPair[String val]]] then None end\n"
+    "    iftype (X, Y) <: BangPair! then None end\n"
+    "    iftype (X, Y) <: BangWrap[MyPair[String val]!] then None end\n"
+    "    let lam = {() =>\n"
+    "      iftype (X, Y) <: DupTup[ValDef[T]]! then None end\n"
+    "    }\n"
+    "    let obj = object\n"
+    "      fun g[A: Any #any, B: Any #any]() =>\n"
+    "        iftype (A, B) <: TupWrap[ValAlias[String val]]! then None end\n"
+    "    end\n"
+    "  fun g[X: String ref, Y: Any #any, Z: Any #any]()\n"
+    "    iftype (Y, Z) <: MyRefPair[X] => None\n"
+    "  fun g[X: String ref, Y: Any #any, Z: Any #any]() => None\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n");
+
+  // `!` on a tuple alias wrapping a deferred `String iso` alias inside an
+  // object literal must narrow to `String tag`, not `String iso`.
+  TearDown();
+  SetUp();
+  TEST_ERRORS_1(
+    "type IsoStr[A: Any iso, B: String #read = B->String val] is String iso\n"
+    "type Tup[X: Any #any] is (X, String val)\n"
+    "type BangWrap[X: Any #any] is X!\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let o = object\n"
+    "      fun f[T: Any #any, U: Any #any](t: T) =>\n"
+    "        iftype (T, U) <: BangWrap[Tup[IsoStr[String iso]]!] then\n"
+    "          let s: String iso = consume t\n"
+    "        end\n"
+    "    end\n",
+    "right side must be a subtype of left side");
+
+  // Sibling waiting in iftype right-hand side.
+  TearDown();
+  SetUp();
+  TEST_COMPILE(
+    "class Box[T: Any #any]\n"
+    "type Rec is (Box[C[U8]] val | D[U8])\n"
+    "type C[A: Any #any, B: (Rec & String #read) = B->String ref] is (A, Box[B])\n"
+    "type D[A: Any #any, B: String #read = B->String val] is String val\n"
+    "primitive P\n"
+    "  fun f[X: Any #any, Y: Any #any]() =>\n"
+    "    iftype (X, Y) <: C[U8] then None end\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n");
+
+  // Cyclic deferred alias in iftype right-hand side rejects cleanly.
+  TearDown();
+  SetUp();
+  TEST_ERROR_WITH_NOTE(
+    "class Box[T: Any #any]\n"
+    "type Rec is (Box[U8] | D[U8])\n"
+    "type D[A: Any #any, B: (Rec & String #read) = B->String ref] is (A, Box[B])\n"
+    "primitive P\n"
+    "  fun f[X: Any #any]() =>\n"
+    "    iftype X <: D[U8] then None end\n",
+    "not enough type arguments",
+    "default refers to type parameter B");
+
+  TearDown();
+  SetUp();
+  TEST_ERRORS_1(
+    "class Box[T: Any #any]\n"
+    "type Rec is (Box[U8] | D[U8])\n"
+    "type D[A: Any #any, B: (Rec & String #read) = B->String ref] is (A, Box[B])\n"
+    "primitive P\n"
+    "  fun f[X: Any #any, Y: Any #any]() =>\n"
+    "    iftype (X, Y) <: D[U8] then None end\n",
+    "iftype subtype is a tuple but supertype isn't");
+
+  // Nested modified tuple alias error reports the dangling default.
+  TearDown();
+  SetUp();
+  TEST_ERROR_WITH_NOTE(
+    "class Box[T: Any #any]\n"
+    "type BadPair[A: Any #any, B: String #read = B->String ref] is (A, Box[B])\n"
+    "type BangBad is BadPair[String val]!\n"
+    "primitive P\n"
+    "  fun f[X: Any #any, Y: Any #any]() =>\n"
+    "    iftype (X, Y) <: BangBad! then None end\n",
+    "not enough type arguments",
+    "default refers to type parameter B");
+
+  // Early tuple-alias resolution resolves nested deferred nominal defaults
+  // (both valid and dangling).
+  TearDown();
+  SetUp();
+  TEST_COMPILE(
+    "class C[A: Any #any, B: String #read = B->A]\n"
+    "type PairNom is (U8, C[String val])\n"
+    "primitive P\n"
+    "  fun f[X: Any #any, Y: Any #any](y: Y) =>\n"
+    "    iftype (X, Y) <: PairNom then\n"
+    "      let c: C[String val, String val] = y\n"
+    "    end\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n");
+
+  TearDown();
+  SetUp();
+  TEST_ERROR_WITH_NOTE(
+    "class C[A: Any #any, B: String #read = B->A]\n"
+    "type BadPairNom is (U8, C[String ref])\n"
+    "primitive P\n"
+    "  fun f[X: Any #any, Y: Any #any]() =>\n"
+    "    iftype (X, Y) <: BadPairNom then None end\n",
+    "not enough type arguments",
+    "default refers to type parameter B");
+
+  // Self-referencing viewpoint nested inside an unreduced outer viewpoint
+  // over a recursive alias still simplifies when the inner viewpoint removes
+  // the self-reference.
+  TearDown();
+  SetUp();
+  TEST_COMPILE(
+    "interface CtorIfc\n"
+    "  new create()\n"
+    "class Box[T: Any #any] is CtorIfc\n"
+    "  new create() => None\n"
+    "type Rec[X: Any #any] is (X | Array[Rec[X]])\n"
+    "class C[A: String #read, B: CtorIfc #read = Box[A->Rec[B->String val]]]\n"
+    "class Use[T: String #read]\n"
+    "  fun f(c: C[T]): C[T, Box[T->Rec[String val]]] => c\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n");
+}
+
+TEST_F(TypeParamsTest, ViewpointSimplifiedDefault_NarrowedConstraints)
+{
+  TEST_COMPILE_IR(
+    "interface CtorIfc\n"
+    "  new create()\n"
+    "class ValCls is CtorIfc\n"
+    "  new create() => None\n"
+    "class Box[T: Any #any] is CtorIfc\n"
+    "  new create() => None\n"
+    "trait T1[T: Any #any]\n"
+    "trait T2[T: Any #any]\n"
+    "class C[A: Any #any, B: String #read = B->A]\n"
+    "type ValRec is (None | Box[ValRec] val)\n"
+    "type H[A: Any val, B: String #read = B->String val] is Box[B] val\n"
+    "type MyBoxAlias[A: Any #any, B: String #read = B->A] is Box[B]\n"
+    "type MyBoxVal[A: Any #any, B: String #read = B->A] is Box[B] val\n"
+    "type MyT1Val[A: Any #any, B: String #read = B->A] is T1[B] val\n"
+    "type MyT2Val[A: Any #any, B: String #read = B->A] is T2[B] val\n"
+    "type MyUnionAlias[A: Any #any, T: Any #any, B: String #read = B->A] is (Box[B] | T)\n"
+    "type Tup[T: Any #any] is (ValCls val, T)\n"
+    "class C2[A: CtorIfc #read, B: String #read = B->(A->String ref), D: String #read = D->B]\n"
+    "type IdDef[T: CtorIfc #read, U: ValCls #read = U->(T->ValCls ref)] is U\n"
+    "primitive P\n"
+    "  fun f1[X: CtorIfc #any]() =>\n"
+    "    iftype X! <: ValCls val then\n"
+    "      let c: C[X->String ref] = C[X->String ref]\n"
+    "      let exact: C[String val, String val] = c\n"
+    "    end\n"
+    "  fun f2[X: CtorIfc #read](c: C[X->String ref]): C[X->String ref]\n"
+    "    iftype X! <: ValCls val\n"
+    "  =>\n"
+    "    let local_c: C[X->String ref] = C[X->String ref]\n"
+    "    local_c\n"
+    "  fun f2[X: CtorIfc #read](c: C[X->String ref, String val]): C[X->String ref, String val] => c\n"
+    "  fun f2_or[X: CtorIfc val]()\n"
+    "    iftype X <: ValCls val or X <: MyBoxVal[X->String ref] => None\n"
+    "  fun f2_or[X: CtorIfc val]() => None\n"
+    "  fun f2_nested[X: CtorIfc #any, Y: CtorIfc #any]() =>\n"
+    "    iftype X! <: ValCls val then\n"
+    "      let outer_c: C[X->String ref] = C[X->String ref]\n"
+    "      iftype Y! <: ValCls val then\n"
+    "        let inner_c: C[Y->String ref] = C[Y->String ref]\n"
+    "      end\n"
+    "    end\n"
+    "  fun f3[X: CtorIfc #any, Y: X]() =>\n"
+    "    iftype X <: ValCls val then\n"
+    "      let c: C[Y->String ref] = C[Y->String ref]\n"
+    "    end\n"
+    "  fun f4[X: CtorIfc #any]() =>\n"
+    "    iftype X <: H[ValRec] then\n"
+    "      let c: C[X->String ref] = C[X->String ref]\n"
+    "    end\n"
+    "  fun f5[X: CtorIfc #read](c: C[X->String ref]) iftype X <: H[ValRec] => None\n"
+    "  fun f5[X: CtorIfc #read](c: C[X->String ref, String val]) => None\n"
+    "  fun f6[X: CtorIfc #any, Y: CtorIfc #any]() =>\n"
+    "    iftype (X!, Y) <: (ValCls val, C[X->String ref]) then None end\n"
+    "    iftype (X!, Y) <: (ValCls val, MyBoxAlias[X->String ref]) then None end\n"
+    "    iftype (X!, Y) <: Tup[C[X->String ref]] then None end\n"
+    "  fun f7[X: CtorIfc #any, Y: CtorIfc #any]()\n"
+    "    iftype X! <: ValCls val and Y <: C[X->String ref] => None\n"
+    "  fun f7[X: CtorIfc #any, Y: CtorIfc #any]() => None\n"
+    "  fun f8[X: CtorIfc #any, Y: CtorIfc #any]()\n"
+    "    iftype X! <: ValCls val and Y <: MyBoxAlias[X->String ref] => None\n"
+    "  fun f8[X: CtorIfc #any, Y: CtorIfc #any]() => None\n"
+    "  fun f9[X: CtorIfc #any, Y: CtorIfc #any]()\n"
+    "    iftype Y! <: MyBoxAlias[X->String ref] and X! <: ValCls val => None\n"
+    "  fun f9[X: CtorIfc #any, Y: CtorIfc #any]() => None\n"
+    "  fun f10[X: CtorIfc #any, Y: CtorIfc #any, Z: CtorIfc #any]()\n"
+    "    iftype X! <: ValCls val and Y <: MyBoxVal[X->String ref] and\n"
+    "      Z <: MyBoxVal[Y->String ref]\n"
+    "  => None\n"
+    "  fun f10[X: CtorIfc #any, Y: CtorIfc #any, Z: CtorIfc #any]() => None\n"
+    "  fun f11[X: CtorIfc #any, Y: CtorIfc #any, Z: CtorIfc #any]()\n"
+    "    iftype Z <: MyBoxVal[Y->String ref] and Y <: MyBoxVal[X->String ref] and\n"
+    "      X! <: ValCls val\n"
+    "  => None\n"
+    "  fun f11[X: CtorIfc #any, Y: CtorIfc #any, Z: CtorIfc #any]() => None\n"
+    "  fun f12[X: CtorIfc #any, Y: CtorIfc #any, Z: CtorIfc #any]() =>\n"
+    "    iftype (X!, Y, Z) <: (ValCls val, MyBoxVal[X->String ref], MyBoxVal[Y->String ref])\n"
+    "    then None end\n"
+    "  fun f13[X: CtorIfc val]() =>\n"
+    "    iftype X <: MyBoxVal[X->String ref] then None end\n"
+    "    iftype X! <: MyBoxVal[X->String ref] then None end\n"
+    "  fun f14[X: CtorIfc #any, Y: CtorIfc val]()\n"
+    "    iftype X <: Y and Y <: MyBoxVal[X->String ref] => None\n"
+    "  fun f14[X: CtorIfc #any, Y: CtorIfc val]() => None\n"
+    "  fun f15[X: CtorIfc #any, Y: CtorIfc val]()\n"
+    "    iftype X! <: Y and Y <: MyBoxVal[X->String ref] => None\n"
+    "  fun f15[X: CtorIfc #any, Y: CtorIfc val]() => None\n"
+    "  fun f16[X: CtorIfc #any]()\n"
+    "    iftype X <: ValCls val and X <: MyBoxVal[X->String ref] => None\n"
+    "  fun f16[X: CtorIfc #any]() => None\n"
+    "  fun f17[X: CtorIfc #any]()\n"
+    "    iftype X! <: ValCls val and X <: MyBoxVal[X->String ref] => None\n"
+    "  fun f17[X: CtorIfc #any]() => None\n"
+    "  fun f18[X: CtorIfc #any, Y: X]() =>\n"
+    "    iftype (X, Y) <: (ValCls val, MyBoxVal[Y->String ref]) then None end\n"
+    "  fun f19[X: CtorIfc #any]() =>\n"
+    "    iftype X <: (ValCls val & MyBoxVal[X->String ref]) then None end\n"
+    "    iftype X <: (ValCls val^ & MyBoxVal[X->String ref]) then None end\n"
+    "    iftype X! <: (ValCls val & MyBoxVal[X->String ref]) then None end\n"
+    "  fun f20[X: CtorIfc #read]() =>\n"
+    "    iftype X <: (MyT1Val[X->String val] & MyT2Val[X->String ref]) then None end\n"
+    "    iftype X <: (MyT2Val[X->String ref] & MyT1Val[X->String val]) then None end\n"
+    "  fun f21[X: CtorIfc #any, Y: CtorIfc #any, Z: CtorIfc #any]()\n"
+    "    iftype X! <: (Y & ValCls val) and Y <: MyBoxVal[X->String ref] and\n"
+    "      Z <: MyBoxVal[Y->String ref]\n"
+    "  => None\n"
+    "  fun f21[X: CtorIfc #any, Y: CtorIfc #any, Z: CtorIfc #any]() => None\n"
+    "  fun f22[X: CtorIfc #any, Y: CtorIfc #any, Z: CtorIfc #any]()\n"
+    "    iftype X! <: (Y & ValCls val) and Z <: MyBoxVal[Y->String ref] and\n"
+    "      Y <: MyBoxVal[X->String ref]\n"
+    "  => None\n"
+    "  fun f22[X: CtorIfc #any, Y: CtorIfc #any, Z: CtorIfc #any]() => None\n"
+    "  fun f23[X: CtorIfc #any, Y: CtorIfc #any]()\n"
+    "    iftype X! <: (Y & ValCls val) and Y <: MyBoxVal[X->String ref]\n"
+    "  =>\n"
+    "    None\n"
+    "  fun f23[X: CtorIfc #any, Y: CtorIfc #any]() => None\n"
+    "  fun f24[X: CtorIfc #any, Y: CtorIfc #any, Z: Y]() =>\n"
+    "    iftype (X!, Y) <: (ValCls val, MyUnionAlias[X->String ref, Z]) then None end\n"
+    "  fun f25[X: CtorIfc #any, Y: CtorIfc #any]()\n"
+    "    iftype Y! <: ValCls val and X <: MyBoxAlias[Y->String ref] and X! <: CtorIfc #any\n"
+    "  => None\n"
+    "  fun f25[X: CtorIfc #any, Y: CtorIfc #any]() => None\n"
+    "  fun f26[X: CtorIfc #any, Y: CtorIfc #any]() =>\n"
+    "    iftype (X!, Y) <: (ValCls val, C2[X]) then None end\n"
+    "    iftype (X!, Y) <: (ValCls val, C2[IdDef[X]]) then None end\n"
+    "  fun f27[W: CtorIfc #any, Y: CtorIfc #any, X: CtorIfc #any, Z: CtorIfc #any]()\n"
+    "    iftype W! <: ValCls val and Y <: MyBoxVal[W->String ref] and\n"
+    "      X! <: Y and Z <: MyBoxVal[X->String ref]\n"
+    "  => None\n"
+    "  fun f27[W: CtorIfc #any, Y: CtorIfc #any, X: CtorIfc #any, Z: CtorIfc #any]() => None\n"
+    "  fun f28[X: String #read, Y: Any #any]()\n"
+    "    iftype X! <: (Y & String val) and Y! <: MyUnionAlias[X->String ref, X]\n"
+    "  => None\n"
+    "  fun f28[X: String #read, Y: Any #any]() => None\n"
+    "  fun f29[X: String #any]() =>\n"
+    "    iftype X^ <: (String val^ & MyBoxVal[X->String ref]) then None end\n"
+    "  fun f30[X: String #any]()\n"
+    "    iftype X! <: MyBoxVal[X->String ref] and X! <: String val => None\n"
+    "  fun f30[X: String #any]() => None\n"
+    "  fun f31[X: String #any]()\n"
+    "    iftype X! <: String val and X! <: MyBoxVal[X->String ref] and\n"
+    "      X! <: Any #read => None\n"
+    "  fun f31[X: String #any]() => None\n"
+    "  fun f32[U: MyBoxVal[String val]]() iftype U! <: MyBoxVal[U->String ref]\n"
+    "  => None\n"
+    "  fun f32[U: MyBoxVal[String val]]() => None\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    P.f1[ValCls val]()\n"
+    "    P.f2[ValCls val](C[String val])\n"
+    "    P.f2_nested[ValCls val, ValCls val]()\n");
+
+  // Soundness rejections on narrowed constraints, modified upper-bound
+  // preservation (`!`/`^`), iftype bodies, and guarded method signatures.
+  const char* bad_narrowings[] = {
+    // Union narrowing with ref member.
+    "class Box[T: Any #any]\n"
+    "type C[A: Any #any, B: String #read = B->A] is Box[B] ref\n"
+    "type D[A: Any #any, B: String #read = B->A] is Box[B] val\n"
+    "primitive P\n"
+    "  fun f[Z: Any #any, Y: Any #any, X: Any #any]()\n"
+    "    iftype Z <: D[Y->String ref] and Y <: (U8 | C[X->String ref]) and\n"
+    "      X! <: String val\n"
+    "  => None\n",
+
+    // Deferred sibling inside a union bound on a modified narrowing.
+    "class Box[T: Any #any]\n"
+    "type MyRefAlias[A: Any #any, B: String #read = B->A] is Box[B] ref\n"
+    "primitive P\n"
+    "  fun f[X: Any #any, Y: Any #any]()\n"
+    "    iftype X! <: (Y | String val) and Y <: (String iso | MyRefAlias[X->String ref])\n"
+    "  => None\n",
+
+    // Unconstrained self-referencing narrowing must reject as dangling.
+    "class Box[T: Any #any]\n"
+    "type MyRefAlias[A: Any #any, B: String #read = B->A] is Box[B] ref\n"
+    "primitive P\n"
+    "  fun g[X: Any #any]() =>\n"
+    "    iftype X <: MyRefAlias[X->String ref] then None end\n",
+
+    // Union with deferred member must never narrow X to String val.
+    "class Box[T: Any #any]\n"
+    "type MyRefAlias[A: Any #any, B: String #read = B->A] is Box[B] ref\n"
+    "primitive P\n"
+    "  fun g[X: Any #any]() =>\n"
+    "    iftype X <: (String val | MyRefAlias[X->String ref]) then None end\n",
+
+    // Ephemeral ref conjunct with deferred sibling must reject as dangling.
+    "class Box[T: Any #any]\n"
+    "type MyRefAlias[A: Any #any, B: String #read = B->A] is Box[B] ref\n"
+    "primitive P\n"
+    "  fun g[X: Any #any]() =>\n"
+    "    iftype X <: (String ref^ & MyRefAlias[X->String ref]) then None end\n",
+
+    // Modified `!` upper bound preserves `!` inversion (`X! <: String box`
+    // allows `String ref`, so `X->String ref` does not simplify).
+    "class Box[T: Any #any]\n"
+    "type MyBoxVal[A: Any #any, B: String #read = B->A] is Box[B] val\n"
+    "primitive P\n"
+    "  fun g[X: String #any]() =>\n"
+    "    iftype X! <: (String box & MyBoxVal[X->String ref]) then None end\n",
+
+    // Modified `^` upper bound preserves `^` inversion (`X^ <: String iso^`
+    // leaves `X` as `iso`, so `X->String ref` does not simplify).
+    "class Box[T: Any #any]\n"
+    "type MyBoxVal[A: Any #any, B: String #read = B->A] is Box[B] val\n"
+    "primitive P\n"
+    "  fun g[X: String #any]() =>\n"
+    "    iftype X^ <: (String iso^ & MyBoxVal[X->String ref]) then None end\n",
+
+    // Dangling deferred default inside an iftype body.
+    "class Holder[A: Any #any, B: String #read = B->A]\n"
+    "primitive P\n"
+    "  fun g[X: String #any]() =>\n"
+    "    iftype X! <: String box then\n"
+    "      let h: (Holder[X->String ref] | None) = None\n"
+    "    end\n",
+
+    // Dangling deferred default inside a guarded method's param, return type,
+    // body, typeparams (a method's own guard does not narrow its type
+    // parameters), and `or` guard.
+    "class Holder[A: Any #any, B: String #read = B->A]\n"
+    "class K[T: String #any]\n"
+    "  fun f(x: Holder[T->String ref]) iftype T! <: String box => None\n"
+    "  fun f(x: Holder[String val]) => None\n",
+
+    "class Holder[A: Any #any, B: String #read = B->A]\n"
+    "class K[T: String #any]\n"
+    "  fun f(): (Holder[T->String ref] | None) iftype T! <: String box => None\n"
+    "  fun f(): (Holder[String val] | None) => None\n",
+
+    "class Holder[A: Any #any, B: String #read = B->A]\n"
+    "class K[T: String #any]\n"
+    "  fun f() iftype T! <: String box =>\n"
+    "    let h: (Holder[T->String ref] | None) = None\n"
+    "  fun f() => None\n",
+
+    "class Holder[A: Any #any, B: String #read = B->A]\n"
+    "class K[T: String #any]\n"
+    "  fun f[U: Any #any = Holder[T->String ref]]() iftype T! <: String val => None\n"
+    "  fun f[U: Any #any = Holder[String val]]() => None\n",
+
+    "class Box[T: Any #any]\n"
+    "type MyBoxVal[A: Any #any, B: String #read = B->A] is Box[B] val\n"
+    "primitive P\n"
+    "  fun f[X: String #any]()\n"
+    "    iftype X <: String val or X <: MyBoxVal[X->String ref] => None\n"
+    "  fun f[X: String #any]() => None\n"
+  };
+
+  for(const char* src : bad_narrowings)
+  {
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_ERROR_WITH_NOTE(src, "not enough type arguments",
+      "default refers to type parameter B");
+  }
+
+  // Direct self-referencing modified narrowing is rejected as a cyclic
+  // constraint rather than a dangling default.
+  TearDown();
+  SetUp();
+  TEST_ERRORS_1(
+    "class Box[T: Any #any]\n"
+    "type MyUnionAlias[A: Any #any, T: Any #any, B: String #read = B->A] is (Box[B] | T)\n"
+    "primitive P\n"
+    "  fun g[X: String #read, Y: Any #any]() =>\n"
+    "    iftype (X!, Y!) <: (String val, MyUnionAlias[X->String ref, Y]) then None end\n",
+    "type parameter 'Y' can't appear directly in its own constraint");
+}
+
+TEST_F(TypeParamsTest, ViewpointSimplifiedDefault_SelfReferentialGenericConstraints)
+{
+  TEST_COMPILE(
+    "class Box[T: Any #any]\n"
+    "interface val SelfIfc[T: Any #any]\n"
+    "  new val create()\n"
+    "class val SelfImpl\n"
+    "  new val create() => None\n"
+    "class SelfC[A: Any #any, B: SelfIfc[SelfC[A]] val = B->SelfImpl ref]\n"
+    "type SelfBoxVal[P: Any #any, Q: String #read = Q->String val] is Box[Q] val\n"
+    "class SelfK[A: SelfBoxVal[SelfK[Box[String val] val] val], B: A = B->Box[String val] ref]\n"
+    "type SelfFn[T: Any #any] is {(SelfK[Box[String val] val]): T} val\n"
+    "primitive Helper\n"
+    "  fun g[X: Any val]() =>\n"
+    "    iftype X <: Box[SelfC[X]] val then None end\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let a: SelfC[U8] = SelfC[U8]\n"
+    "    let b: SelfK[Box[String val] val] = SelfK[Box[String val] val]\n");
+
+  // Mutually waiting cyclic generic constraint rejects as dangling.
+  TearDown();
+  SetUp();
+  TEST_ERROR_WITH_NOTE(
+    "class Box[T: Any #any]\n"
+    "type MyWrap[P: Any #any, Q: String #read = Q->P] is Box[Q]\n"
+    "class SelfBad[A: Any #any, B: MyWrap[B] = B->String ref]\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n"
+    "  fun f(b: SelfBad[U8]) => None\n",
+    "not enough type arguments",
+    "default refers to type parameter Q");
+}
+
+TEST_F(TypeParamsTest, ViewpointSimplifiedDefault_InvalidConstraintsAndNegatives)
+{
+  // Self-references on generic types: caller B inside Box[B] val succeeds,
+  // Box[B] ref rejects as dangling.
+  TEST_COMPILE(
+    "interface CtorIfc\n"
+    "  new create()\n"
+    "class Box[T: Any #any] is CtorIfc\n"
+    "  new create() => None\n"
+    "class C[A: Any val, B: CtorIfc #read = B->A]\n"
+    "  fun ok(): (C[Box[B] val, Box[B] val] | None) =>\n"
+    "    let x: (C[Box[B] val] | None) = None\n"
+    "    x\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n");
+
+  TearDown();
+  SetUp();
+  TEST_ERROR_WITH_NOTE(
+    "interface CtorIfc\n"
+    "  new create()\n"
+    "class Box[T: Any #any] is CtorIfc\n"
+    "  new create() => None\n"
+    "class C[A: Any #any, B: CtorIfc #read = B->A]\n"
+    "  fun bad(): (C[Box[B] ref] | None) => None\n",
+    "not enough type arguments",
+    "default refers to type parameter B");
+
+  // Reified method constraints where B's constraint depends on Foo's type
+  // parameter X (viewpoint, tuple, and ephemeral `^`).
+  TearDown();
+  SetUp();
+  TEST_COMPILE_IR(
+    "class Foo[X: Any #any*]\n"
+    "  fun f_view[A: Any val, B: (X | String val) = D->A, D: String val = String val]() => None\n"
+    "  fun f_tup[A: X, B: X = D->A, D: String val = String val]() => None\n"
+    "  fun f_eph[A: X, B: X = D->A, D: String ref = String ref]() => None\n"
+    "class Bar\n"
+    "  fun box g() =>\n"
+    "    Foo[this->String ref].f_view[String val]()\n"
+    "    Foo[(U8, U8)].f_tup[(U8, U8)]()\n"
+    "    Foo[String iso^].f_eph[String iso^]()\n"
+    "actor Main\n"
+    "  new create(env: Env) => Bar.g()\n");
+
+  // Invalid constraints with deferred defaults report real constraint or
+  // recursion errors without crashing or emitting spurious dangling errors.
+  struct InvalidConstraintCase
+  {
+    const char* src;
+    const char* error;
+  };
+
+  const InvalidConstraintCase invalid_constraints[] = {
+    {
+      "type Tup is (U8, U8)\n"
+      "class C[A: Any, B: Tup = B->A]\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    let c: C[String ref] = C[String ref]\n",
+      "tuple types can't be used as type constraints"
+    },
+
+    {
+      "class C[A: Any, B: (String ref & String val) = B->A]\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    let c: C[String ref] = C[String ref]\n",
+      "type parameter constraint has no valid capability"
+    },
+
+    {
+      "type HatIso is String iso^\n"
+      "class MyBad[A: Any, B: HatIso = B->A]\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    let c: MyBad[String ref] = MyBad[String ref]\n",
+      "can't use an ephemeral (^) type in a type parameter constraint"
+    },
+
+    {
+      "type HatVal is String val^\n"
+      "class MyBad[A: Any, B: HatVal = B->A]\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    let c: MyBad[String ref] = MyBad[String ref]\n",
+      "can't use an ephemeral (^) type in a type parameter constraint"
+    },
+
+    {
+      "type Hat is String iso^\n"
+      "type ConsumeHat is Hat^\n"
+      "class MyBad[A: Any, B: ConsumeHat = B->A]\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    let c: MyBad[String ref] = MyBad[String ref]\n",
+      "can't use an ephemeral (^) type in a type parameter constraint"
+    },
+
+    {
+      "type Tup is (U8, U8)\n"
+      "class C[A: Tup, B: A = B->String val]\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    let c: C[String val] = C[String val]\n",
+      "tuple types can't be used as type constraints"
+    },
+
+    {
+      "class MyBad[A: (String ref & String val), B: String #read = B->A]\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    let c: MyBad[String val] = MyBad[String val]\n",
+      "type parameter constraint has no valid capability"
+    },
+
+    {
+      "type Bad is Bad\n"
+      "type C[A: Any, B: String #read = B->A] is B\n"
+      "type U is C[Bad->String val]\n",
+      "type alias 'Bad' can't be infinitely recursive"
+    },
+
+    {
+      "type Bad is Bad\n"
+      "type Wrap is Bad->String val\n"
+      "type C[A: Any, B: String #read = B->A] is B\n"
+      "type U is C[Wrap]\n",
+      "type alias 'Bad' can't be infinitely recursive"
+    },
+
+    {
+      "class Box[T: Any #any]\n"
+      "type RecWrap[T: Any] is (Box[RecWrap[T]] | T)\n"
+      "type C[A: Any, B: RecWrap[(U8, U8)] = B->A] is B\n"
+      "type U is C[String ref]\n",
+      "tuple types can't be used as type constraints"
+    },
+
+    {
+      "type Tup is (U8, U8)\n"
+      "type BadSubj[A: Any, B: Tup = B->A] is B\n"
+      "primitive P\n"
+      "  fun f[X: Any]() =>\n"
+      "    iftype BadSubj[X] <: String val then None end\n",
+      "the subtype in an iftype condition must be a type parameter"
+    },
+
+    {
+      "type Tup is (U32, U32)\n"
+      "type Bad[A: Any #any, B: Tup = B->A] is B\n"
+      "class Use\n"
+      "  fun f(x: box->Bad[String ref]) => None\n",
+      "tuple types can't be used as type constraints"
+    },
+
+    {
+      "type Tup is (U32, U32)\n"
+      "type Bad[A: Any #any, B: Tup = B->A] is B\n"
+      "class Use\n"
+      "  fun f(x: Bad[String ref]!) => None\n",
+      "tuple types can't be used as type constraints"
+    },
+
+    {
+      "type Tup is (U32, U32)\n"
+      "type Bad[A: Any #any, B: Tup = B->A] is B\n"
+      "class Use\n"
+      "  fun f(x: Bad[String ref] val) => None\n",
+      "tuple types can't be used as type constraints"
+    },
+
+    {
+      "type Tup is (U32, U32)\n"
+      "type Bad[A: Any #any, B: Tup = B->A] is B\n"
+      "class Use is Bad[String ref]\n",
+      "tuple types can't be used as type constraints"
+    },
+
+    {
+      "type View[X: String #read] is X->String ref\n"
+      "class C[X: String #read, A: Any #any, B: View[X] = B->A]\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    let c: C[String val, String ref] = C[String val, String ref]\n",
+      "arrow types can't be used as type constraints"
+    },
+
+    {
+      "type Hat[X: Any #any] is X^\n"
+      "class C[A: Any #any, B: Hat[String val] = B->A]\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    let c: C[String ref] = C[String ref]\n",
+      "can't use an ephemeral (^) type in a type parameter constraint"
+    },
+
+    {
+      "type View[X: Any #any] is box->X\n"
+      "class C[A: Any #any, B: View[String ref] = B->A]\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    let c: C[String ref] = C[String ref]\n",
+      "arrow types can't be used as type constraints"
+    }
+  };
+
+  for(const InvalidConstraintCase& c : invalid_constraints)
+  {
+    SCOPED_TRACE(c.src);
+    TearDown();
+    SetUp();
+    TEST_ERROR(c.src);
+    ASSERT_GT(errors_get_count(opt.check.errors), 0U);
+    bool found_expected = false;
+
+    for(errormsg_t* e = errors_get_first(opt.check.errors); e != NULL;
+      e = e->next)
+    {
+      EXPECT_EQ(strstr(e->msg, "not enough type arguments"), nullptr)
+        << "unexpected dangling-default error: " << e->msg;
+      EXPECT_EQ(strstr(e->msg, "<type error>"), nullptr)
+        << "unexpected <type error> in diagnostic: " << e->msg;
+
+      for(errormsg_t* f = e->frame; f != NULL; f = f->frame)
+      {
+        EXPECT_EQ(strstr(f->msg, "<type error>"), nullptr)
+          << "unexpected <type error> in frame: " << f->msg;
+      }
+
+      if(strstr(e->msg, c.error) != NULL)
+        found_expected = true;
+    }
+
+    EXPECT_TRUE(found_expected) << "expected error not found: " << c.error;
+  }
+
+  // Negative controls: unreduced viewpoints and non-arrow-left dangling refs.
+  struct DanglingCase
+  {
+    const char* src;
+    const char* param;
+  };
+
+  const DanglingCase dangling_cases[] = {
+    {
+      "class C[A: Any #any, B: String #read = B->A]\n"
+      "actor Main\n"
+      "  new create(env: Env) => None\n"
+      "  fun f(c: C[String ref]) => None\n",
+      "default refers to type parameter B"
+    },
+
+    {
+      "type MyAlias[A: Any #any, B: String #read = B->A] is B\n"
+      "type Use is MyAlias[String ref]\n",
+      "default refers to type parameter B"
+    },
+
+    {
+      "class Box[T: Any #any]\n"
+      "type Rec[A: Any #any, B: String #read = B->A] is (None | Box[Rec[A]])\n"
+      "type Use is Rec[String ref]\n",
+      "default refers to type parameter B"
+    },
+
+    {
+      "class C[A: Any val, B: String #read = (B->A, B)]\n"
+      "actor Main\n"
+      "  new create(env: Env) => None\n"
+      "  fun f(c: C[String val]) => None\n",
+      "default refers to type parameter B"
+    },
+
+    {
+      "class C[A: Any val, B: String #read = B->D, D: String val = String val]\n"
+      "actor Main\n"
+      "  new create(env: Env) => None\n"
+      "  fun f(c: C[String val]) => None\n",
+      "default refers to type parameter D"
+    },
+
+    {
+      "class C[A: Any val, B: String #read = D, D: String val = String val]\n"
+      "actor Main\n"
+      "  new create(env: Env) => None\n"
+      "  fun f(c: C[String val]) => None\n",
+      "default refers to type parameter D"
+    },
+
+    {
+      "class C[A: Any val, B: String #read = B->B]\n"
+      "actor Main\n"
+      "  new create(env: Env) => None\n"
+      "  fun f(c: C[String val]) => None\n",
+      "default refers to type parameter B"
+    },
+
+    {
+      "type Drop[X: Any #any] is String val\n"
+      "class C[A: Any val, B: String #read = Drop[B]]\n"
+      "actor Main\n"
+      "  new create(env: Env) => None\n"
+      "  fun f(c: C[String val]) => None\n",
+      "default refers to type parameter B"
+    }
+  };
+
+  auto check_no_type_error = [](errors_t* errs, const char* required_frame)
+  {
+    bool found_frame = (required_frame == NULL);
+
+    for(errormsg_t* e = errors_get_first(errs); e != NULL; e = e->next)
+    {
+      EXPECT_EQ(strstr(e->msg, "<type error>"), nullptr)
+        << "unexpected <type error> in diagnostic: " << e->msg;
+
+      for(errormsg_t* f = e->frame; f != NULL; f = f->frame)
+      {
+        EXPECT_EQ(strstr(f->msg, "<type error>"), nullptr)
+          << "unexpected <type error> in frame: " << f->msg;
+
+        if((required_frame != NULL) &&
+          (strstr(f->msg, required_frame) != NULL))
+          found_frame = true;
+      }
+    }
+
+    EXPECT_TRUE(found_frame)
+      << "expected error frame containing: " << required_frame;
+  };
+
+  for(const DanglingCase& c : dangling_cases)
+  {
+    SCOPED_TRACE(c.src);
+    TearDown();
+    SetUp();
+    TEST_ERROR_WITH_NOTE(c.src, "not enough type arguments", c.param);
+    check_no_type_error(opt.check.errors, NULL);
+  }
+
+  // Bare typeref whose defaults leave a dangling parameter is rejected.
+  TearDown();
+  SetUp();
+  {
+    const char* errs[] = {"not enough type arguments", NULL};
+    const char* frame_strs[] = {
+      "definition is here",
+      "type arguments are inferred only from the arguments of a constructor call",
+      NULL
+    };
+    const char** frames[] = {frame_strs, NULL};
+    DO(test_expected_error_frames(
+      "class Bad[A: Any #any = String ref, B: String #read = B->A]\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    Bad\n",
+      "expr", errs, frames));
+  }
+
+  // Uninhabited specialized constraints (direct, transitive, and inside an
+  // iftype branch) produce a constraint error without `<type error>` in the
+  // diagnostic.
+  const char* uninhabited_cases[] = {
+    "class C[A: String #read, B: (A & Any ref) = B->String ref]\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n"
+    "  fun f(c: C[String val]) => None\n",
+
+    "class C[A: String #read, B: D = B->String ref,\n"
+    "  D: (A & Any ref) = String ref]\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n"
+    "  fun f(c: C[String val]) => None\n",
+
+    "class C[A: String #read, B: (A & Any ref) = B->String ref]\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n"
+    "  fun f[T: Any #any]() =>\n"
+    "    iftype T <: U8 then\n"
+    "      let p: (C[String val] | None) = None\n"
+    "    end\n"
+  };
+
+  for(const char* src : uninhabited_cases)
+  {
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_ERRORS_1(src, "type argument is outside its constraint");
+    check_no_type_error(opt.check.errors, "argument: String");
+    check_no_type_error(opt.check.errors, "constraint:");
+  }
+
+  // Cyclic dependency between an alias body and a viewpoint-simplified default
+  // terminates with a compile error rather than recursing infinitely.
+  TearDown();
+  SetUp();
+  TEST_ERROR_WITH_NOTE(
+    "class Box[T: Any #any]\n"
+    "type Bad[A: Any #any] is (None | Box[Helper[A]] val)\n"
+    "type Helper[X: Any #any, Y: Any #read = Y->Bad[X]] is (X, Y)\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n"
+    "  fun f(x: Bad[U8]) => None\n",
+    "not enough type arguments",
+    "default type argument is cyclic");
+
+  // A dead nested iftype branch containing a viewpoint-simplified default
+  // compiles.
+  TearDown();
+  SetUp();
+  TEST_COMPILE(
+    "class C[A: String #read, B: A = B->String ref]\n"
+    "primitive P\n"
+    "  fun f[X: String #read]() =>\n"
+    "    iftype X <: String val then\n"
+    "      iftype X <: String ref then\n"
+    "        let p: (C[X] | None) = None\n"
+    "      end\n"
+    "    end\n"
+    "actor Main\n"
+    "  new create(env: Env) => P.f[String val]()\n");
+
+  // A parameter retained only inside an ephemeral arrow's viewpoint context
+  // remains dangling and is rejected.
+  TearDown();
+  SetUp();
+  TEST_ERROR_WITH_NOTE(
+    "class Foo\n"
+    "class C[A: Any #any, B: Any #read = Foo iso^ -> (A, B -> Foo box)]\n"
+    "class Use[T: Any #any]\n"
+    "  fun test(x: C[T]) => None\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let u = Use[String ref]\n",
+    "not enough type arguments",
+    "default refers to type parameter B");
+
+  // Alias defaults simplified through viewpoints or folded unions compile when
+  // instantiated in expressions, including deeply nested default DAGs.
+  TearDown();
+  SetUp();
+  TEST_COMPILE(
+    "class Box[T: Any #any]\n"
+    "type GoodWrap is String val\n"
+    "class Inner[A: Any #any = U8, B: String #read = B->GoodWrap]\n"
+    "type Outer[X: Any #any, Y: Any #any = Box[box->Inner[U8]]] is Y\n"
+    "type OuterUnion[X: Any #any,\n"
+    "  Y: Any #any = (Inner[U8] | Inner[U8])] is Y\n"
+    "type Id[T: Any #any] is T\n"
+    "type D0[A: Any ref, B: Any ref = B->Id[A]] is B\n"
+    "type D1[A: Any ref, B: Any #any = (D0[A], D0[A])] is B\n"
+    "type D2[A: Any ref, B: Any #any = (D1[A], D1[A])] is B\n"
+    "type D3[A: Any ref, B: Any #any = (D2[A], D2[A])] is B\n"
+    "type D4[A: Any ref, B: Any #any = (D3[A], D3[A])] is B\n"
+    "type D5[A: Any ref, B: Any #any = (D4[A], D4[A])] is B\n"
+    "type D6[A: Any ref, B: Any #any = (D5[A], D5[A])] is B\n"
+    "type D7[A: Any ref, B: Any #any = (D6[A], D6[A])] is B\n"
+    "type D8[A: Any ref, B: Any #any = (D7[A], D7[A])] is B\n"
+    "type D9[A: Any ref, B: Any #any = (D8[A], D8[A])] is B\n"
+    "type D10[A: Any ref, B: Any #any = (D9[A], D9[A])] is B\n"
+    "type D11[A: Any ref, B: Any #any = (D10[A], D10[A])] is B\n"
+    "type D12[A: Any ref, B: Any #any = (D11[A], D11[A])] is B\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let f = {(): (Outer[U8] | OuterUnion[U8] | D12[String ref] | None)\n"
+    "      => None}\n");
+}

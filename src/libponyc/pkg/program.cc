@@ -2,6 +2,8 @@
 #include "package.h"
 #include "../ast/stringtab.h"
 #include "../codegen/genopt.h"
+#include "../type/cap.h"
+#include "../type/typealias.h"
 #include "../type/written_type.h"
 #include "../../libponyrt/mem/pool.h"
 #include "ponyassert.h"
@@ -220,6 +222,7 @@ typedef struct alias_step_prechecks_entry_t
 {
   ast_t* def;
   alias_step_precheck_t* head;
+  size_t count;
 } alias_step_prechecks_entry_t;
 
 static size_t alias_step_prechecks_hash(alias_step_prechecks_entry_t* e)
@@ -241,6 +244,10 @@ static void alias_step_prechecks_free(alias_step_prechecks_entry_t* e)
   {
     alias_step_precheck_t* next = p->next;
     ast_free_unattached(p->type);
+
+    if(p->owned_temps != NULL)
+      ast_free_unattached(p->owned_temps);
+
     POOL_FREE(alias_step_precheck_t, p);
     p = next;
   }
@@ -253,6 +260,49 @@ DECLARE_HASHMAP(alias_step_prechecks_map, alias_step_prechecks_map_t,
 DEFINE_HASHMAP(alias_step_prechecks_map, alias_step_prechecks_map_t,
   alias_step_prechecks_entry_t, alias_step_prechecks_hash,
   alias_step_prechecks_cmp, alias_step_prechecks_free);
+
+typedef struct tp_default_prechecks_entry_t
+{
+  ast_t* tp;
+  typeparam_default_precheck_t* head;
+  size_t count;
+} tp_default_prechecks_entry_t;
+
+static size_t tp_default_prechecks_hash(tp_default_prechecks_entry_t* e)
+{
+  return ponyint_hash_ptr(e->tp);
+}
+
+static bool tp_default_prechecks_cmp(tp_default_prechecks_entry_t* a,
+  tp_default_prechecks_entry_t* b)
+{
+  return a->tp == b->tp;
+}
+
+static void tp_default_prechecks_free(tp_default_prechecks_entry_t* e)
+{
+  typeparam_default_precheck_t* p = e->head;
+
+  while(p != NULL)
+  {
+    typeparam_default_precheck_t* next = p->next;
+    ast_free_unattached(p->type);
+
+    if(p->owned_temps != NULL)
+      ast_free_unattached(p->owned_temps);
+
+    POOL_FREE(typeparam_default_precheck_t, p);
+    p = next;
+  }
+
+  POOL_FREE(tp_default_prechecks_entry_t, e);
+}
+
+DECLARE_HASHMAP(tp_default_prechecks_map, tp_default_prechecks_map_t,
+  tp_default_prechecks_entry_t);
+DEFINE_HASHMAP(tp_default_prechecks_map, tp_default_prechecks_map_t,
+  tp_default_prechecks_entry_t, tp_default_prechecks_hash,
+  tp_default_prechecks_cmp, tp_default_prechecks_free);
 
 // Whether a type alias definition renames one of its type parameters, as
 // typealias.c records it.
@@ -545,11 +595,17 @@ typedef struct program_t
   alias_growth_map_t alias_growth;
   alias_renames_map_t alias_renames;
   alias_step_prechecks_map_t alias_step_prechecks;
+  tp_default_prechecks_map_t tp_default_prechecks;
+  pending_default_precheck_t* pending_default_prechecks;
+  pending_default_precheck_t* pending_default_prechecks_tail;
   bool aliases_resolved;
   bool aliases_checked;
+  bool has_deferred_defaults;
+  bool has_type_errortype;
   bool recording_alias_answers;
   alias_answer_map_t alias_answers[ALIAS_QUESTION_COUNT];
   ast_ptr_map_t alias_written_bodies;
+  ast_ptr_set_t early_checked_aliases;
 
   // The copies of type parameters (reify.c).
   alpha_typeparam_t* alpha_typeparams;
@@ -631,14 +687,20 @@ program_t* program_create()
   alias_growth_map_init(&p->alias_growth, 1);
   alias_renames_map_init(&p->alias_renames, 16);
   alias_step_prechecks_map_init(&p->alias_step_prechecks, 16);
+  tp_default_prechecks_map_init(&p->tp_default_prechecks, 8);
+  p->pending_default_prechecks = NULL;
+  p->pending_default_prechecks_tail = NULL;
   p->aliases_resolved = false;
   p->aliases_checked = false;
+  p->has_deferred_defaults = false;
+  p->has_type_errortype = false;
   p->recording_alias_answers = false;
 
   for(size_t i = 0; i < ALIAS_QUESTION_COUNT; i++)
     alias_answer_map_init(&p->alias_answers[i], 16);
 
   ast_ptr_map_init(&p->alias_written_bodies, 16);
+  ast_ptr_set_init(&p->early_checked_aliases, 16);
 
   p->alpha_typeparams = NULL;
   alpha_origin_map_init(&p->alpha_origins, 16);
@@ -690,6 +752,21 @@ void program_free(program_t* program)
   alias_growth_map_destroy(&program->alias_growth);
   alias_renames_map_destroy(&program->alias_renames);
   alias_step_prechecks_map_destroy(&program->alias_step_prechecks);
+  tp_default_prechecks_map_destroy(&program->tp_default_prechecks);
+
+  while(program->pending_default_prechecks != NULL)
+  {
+    pending_default_precheck_t* next = program->pending_default_prechecks->next;
+    ast_free_unattached(program->pending_default_prechecks->type);
+
+    if(program->pending_default_prechecks->owned_temps != NULL)
+      ast_free_unattached(program->pending_default_prechecks->owned_temps);
+
+    POOL_FREE(pending_default_precheck_t, program->pending_default_prechecks);
+    program->pending_default_prechecks = next;
+  }
+
+  program->pending_default_prechecks_tail = NULL;
 
   for(size_t i = 0; i < ALIAS_QUESTION_COUNT; i++)
     alias_answer_map_destroy(&program->alias_answers[i]);
@@ -701,6 +778,7 @@ void program_free(program_t* program)
     ast_free_unattached(wb->val);
 
   ast_ptr_map_destroy(&program->alias_written_bodies);
+  ast_ptr_set_destroy(&program->early_checked_aliases);
 
   ast_ptr_map_destroy(&program->effective_decls);
   typeparam_canon_map_destroy(&program->typeparam_canon);
@@ -1832,9 +1910,64 @@ void program_set_aliases_checked(ast_t* ast)
 }
 
 
+void program_clear_aliases_checked(ast_t* ast)
+{
+  program_of(ast)->aliases_checked = false;
+}
+
+
 bool program_aliases_checked(ast_t* ast)
 {
   return program_of(ast)->aliases_checked;
+}
+
+
+void program_set_has_deferred_defaults(ast_t* ast)
+{
+  ast_t* program = ast_nearest(ast, TK_PROGRAM);
+
+  if(program != NULL)
+    ((program_t*)ast_data(program))->has_deferred_defaults = true;
+}
+
+
+void program_clear_has_deferred_defaults(ast_t* ast)
+{
+  ast_t* program = ast_nearest(ast, TK_PROGRAM);
+
+  if(program != NULL)
+    ((program_t*)ast_data(program))->has_deferred_defaults = false;
+}
+
+
+bool program_has_deferred_defaults(ast_t* ast)
+{
+  ast_t* program = ast_nearest(ast, TK_PROGRAM);
+
+  if(program == NULL)
+    return true;
+
+  return ((program_t*)ast_data(program))->has_deferred_defaults;
+}
+
+
+void program_set_has_type_errortype(ast_t* ast)
+{
+  ast_t* program = ast_nearest(ast, TK_PROGRAM);
+
+  if(program != NULL)
+    ((program_t*)ast_data(program))->has_type_errortype = true;
+}
+
+
+bool program_has_type_errortype(ast_t* ast)
+{
+  ast_t* program = ast_nearest(ast, TK_PROGRAM);
+
+  if(program == NULL)
+    return true;
+
+  return ((program_t*)ast_data(program))->has_type_errortype;
 }
 
 
@@ -1888,15 +2021,233 @@ void program_alias_body_changed(ast_t* def)
 
   alias_paths_map_destroy(&p->alias_paths);
   alias_paths_map_init(&p->alias_paths, 16);
+  ast_ptr_set_destroy(&p->early_checked_aliases);
+  ast_ptr_set_init(&p->early_checked_aliases, 16);
 }
 
 
-void program_add_alias_step_precheck(ast_t* def, ast_t* type, uint16_t paths)
+void program_set_alias_early_checked(ast_t* def)
 {
+  if(def == NULL)
+    return;
+
+  program_t* p = program_of(def);
+
+  if(p == NULL)
+    return;
+
+  ast_ptr_entry_t key;
+  key.node = def;
+  size_t i = HASHMAP_UNKNOWN;
+
+  if(ast_ptr_set_get(&p->early_checked_aliases, &key, &i) == NULL)
+  {
+    ast_ptr_entry_t* e = POOL_ALLOC(ast_ptr_entry_t);
+    e->node = def;
+    ast_ptr_set_putindex(&p->early_checked_aliases, e, i);
+  }
+}
+
+
+bool program_alias_early_checked(ast_t* def)
+{
+  if(def == NULL)
+    return false;
+
+  program_t* p = program_of(def);
+
+  if(p == NULL)
+    return false;
+
+  ast_ptr_entry_t key;
+  key.node = def;
+  size_t i = HASHMAP_UNKNOWN;
+  return ast_ptr_set_get(&p->early_checked_aliases, &key, &i) != NULL;
+}
+
+
+static size_t precheck_temp_index(ast_t* tp, ast_t* temps)
+{
+  if((tp == NULL) || (temps == NULL))
+    return SIZE_MAX;
+
+  size_t idx = 0;
+
+  for(ast_t* c = ast_child(temps); c != NULL; c = ast_sibling(c), idx++)
+  {
+    if(c == tp)
+      return idx;
+  }
+
+  return SIZE_MAX;
+}
+
+typedef struct precheck_eq_env_t
+{
+  ast_t* a_temps;
+  ast_t* b_temps;
+} precheck_eq_env_t;
+
+static bool precheck_temp_same(ast_t* a, ast_t* b, bool* result, void* env)
+{
+  precheck_eq_env_t* e = (precheck_eq_env_t*)env;
+  ast_t* da = (ast_t*)ast_data(a);
+  ast_t* db = (ast_t*)ast_data(b);
+  size_t ia = precheck_temp_index(da, e->a_temps);
+  size_t ib = precheck_temp_index(db, e->b_temps);
+
+  if((ia == SIZE_MAX) && (ib == SIZE_MAX))
+    return false;
+
+  if((ia != ib) ||
+    (type_starts_with_pending_capset(a) != type_starts_with_pending_capset(b)))
+  {
+    *result = false;
+    return true;
+  }
+
+  // Compare capability, ephemerality, and any recorded cap-series children
+  // beyond child 0 (TK_ID), since hook->same replaces normal child recursion.
+  type_tree_hook_t hook = {precheck_temp_same, NULL, env};
+  ast_t* ca = ast_sibling(ast_child(a));
+  ast_t* cb = ast_sibling(ast_child(b));
+
+  while((ca != NULL) && (cb != NULL))
+  {
+    if(!type_same_tree_hooked(ca, cb, &hook))
+    {
+      *result = false;
+      return true;
+    }
+
+    ca = ast_sibling(ca);
+    cb = ast_sibling(cb);
+  }
+
+  *result = (ca == NULL) && (cb == NULL);
+  return true;
+}
+
+static bool precheck_flags_equal(ast_t* a, ast_t* b)
+{
+  if((a == NULL) || (b == NULL))
+    return a == b;
+
+  token_id id = ast_id(a);
+
+  if(id != ast_id(b))
+    return false;
+
+  if(((id == TK_ISECTTYPE) || (id == TK_TYPEALIASREF)) &&
+    (ast_checkflag(a, AST_FLAG_ISECT_CHECKED) !=
+      ast_checkflag(b, AST_FLAG_ISECT_CHECKED)))
+    return false;
+
+  if((id == TK_ARROW) &&
+    (ast_checkflag(a, AST_FLAG_RECORDED_STEPS) !=
+      ast_checkflag(b, AST_FLAG_RECORDED_STEPS)))
+    return false;
+
+  if((id == TK_TYPEPARAMREF) &&
+    (ast_checkflag(ast_childidx(a, 1), AST_FLAG_WRITTEN_CAP) !=
+      ast_checkflag(ast_childidx(b, 1), AST_FLAG_WRITTEN_CAP)))
+    return false;
+
+  ast_t* ca = ast_child(a);
+  ast_t* cb = ast_child(b);
+
+  while((ca != NULL) && (cb != NULL))
+  {
+    if(!precheck_flags_equal(ca, cb))
+      return false;
+
+    ca = ast_sibling(ca);
+    cb = ast_sibling(cb);
+  }
+
+  return (ca == NULL) && (cb == NULL);
+}
+
+static bool precheck_ast_equal(ast_t* a, ast_t* a_temps, ast_t* b,
+  ast_t* b_temps)
+{
+  if((a == NULL) || (b == NULL))
+    return a == b;
+
+  precheck_eq_env_t env = {a_temps, b_temps};
+  type_tree_hook_t hook = {precheck_temp_same, NULL, &env};
+  return type_same_tree_hooked(a, b, &hook) && precheck_flags_equal(a, b);
+}
+
+static bool same_default_arg_context(ast_t* a, ast_t* b)
+{
+  if(a == b)
+    return true;
+
+  if((a == NULL) || (b == NULL))
+    return false;
+
+  ast_t* pa = ast_parent(a);
+  ast_t* pb = ast_parent(b);
+
+  if((pa == NULL) || (pb == NULL) || (ast_id(pa) != TK_TYPEARGS) ||
+    (ast_id(pb) != TK_TYPEARGS) || (ast_index(a) != ast_index(b)))
+    return false;
+
+  ast_t* ra = ast_parent(pa);
+  ast_t* rb = ast_parent(pb);
+
+  if((ra == NULL) || (rb == NULL) || (ast_id(ra) != ast_id(rb)) ||
+    (ast_data(ra) != ast_data(rb)))
+    return false;
+
+  token_id rid = ast_id(ra);
+
+  if((rid == TK_NOMINAL) || (rid == TK_TYPEALIASREF))
+  {
+    size_t cap_idx = (rid == TK_NOMINAL) ? 3 : 2;
+
+    if(!type_same_tree(ast_childidx(ra, cap_idx), ast_childidx(rb, cap_idx)) ||
+      !type_same_tree(ast_childidx(ra, cap_idx + 1),
+        ast_childidx(rb, cap_idx + 1)))
+      return false;
+  }
+
+  ast_t* ga = ast_parent(ra);
+  ast_t* gb = ast_parent(rb);
+
+  if((ga == NULL) || (ga != gb))
+    return false;
+
+  token_id gid = ast_id(ga);
+  return (gid == TK_TUPLETYPE) || (gid == TK_UNIONTYPE) ||
+    (gid == TK_ISECTTYPE);
+}
+
+
+void program_clear_alias_paths(ast_t* anchor)
+{
+  if(anchor == NULL)
+    return;
+
+  program_t* p = program_of(anchor);
+  alias_paths_map_destroy(&p->alias_paths);
+  alias_paths_map_init(&p->alias_paths, 16);
+}
+
+
+alias_step_precheck_t* program_add_alias_step_precheck_owned(ast_t* def,
+  ast_t* type, ast_t* owned_temps, ast_t* method, uint16_t paths,
+  bool in_constraint, bool clear_paths, bool* changed_out)
+{
+  if(changed_out != NULL)
+    *changed_out = false;
+
   program_t* p = program_of(def);
   alias_step_prechecks_entry_t key;
   key.def = def;
   key.head = NULL;
+  key.count = 0;
   size_t i = HASHMAP_UNKNOWN;
   alias_step_prechecks_entry_t* e = alias_step_prechecks_map_get(
     &p->alias_step_prechecks, &key, &i);
@@ -1906,17 +2257,207 @@ void program_add_alias_step_precheck(ast_t* def, ast_t* type, uint16_t paths)
     e = POOL_ALLOC(alias_step_prechecks_entry_t);
     e->def = def;
     e->head = NULL;
+    e->count = 0;
     alias_step_prechecks_map_putindex(&p->alias_step_prechecks, e, i);
   }
 
+  for(alias_step_precheck_t* cur = e->head; cur != NULL; cur = cur->next)
+  {
+    if((cur->method == method) && (cur->in_constraint == in_constraint) &&
+      precheck_ast_equal(cur->owned_temps, cur->owned_temps, owned_temps,
+        owned_temps) &&
+      precheck_ast_equal(cur->type, cur->owned_temps, type, owned_temps))
+    {
+      ast_free_unattached(type);
+      ast_free_unattached(owned_temps);
+
+      if((cur->paths | paths) != cur->paths)
+      {
+        cur->paths |= paths;
+
+        if(changed_out != NULL)
+          *changed_out = true;
+
+        if(clear_paths && (ast_id(def) == TK_TYPE))
+          program_clear_alias_paths(def);
+      }
+
+      return cur;
+    }
+  }
+
   alias_step_precheck_t* node = POOL_ALLOC(alias_step_precheck_t);
-  node->type = ast_dup(type);
+  node->type = type;
+  node->owned_temps = owned_temps;
+  node->method = method;
   node->paths = paths;
+  node->in_constraint = in_constraint;
   node->next = e->head;
   e->head = node;
+  e->count++;
 
-  alias_paths_map_destroy(&p->alias_paths);
-  alias_paths_map_init(&p->alias_paths, 16);
+  if(changed_out != NULL)
+    *changed_out = true;
+
+  if(clear_paths && (ast_id(def) == TK_TYPE))
+    program_clear_alias_paths(def);
+
+  return node;
+}
+
+
+void program_update_alias_step_precheck_paths(ast_t* def,
+  alias_step_precheck_t* sp, uint16_t paths, bool clear_paths)
+{
+  sp->paths |= paths;
+
+  if(clear_paths && (ast_id(def) == TK_TYPE))
+    program_clear_alias_paths(def);
+}
+
+
+void program_add_alias_step_precheck(ast_t* def, ast_t* type, uint16_t paths)
+{
+  program_add_alias_step_precheck_owned(def, ast_dup(type), NULL, NULL, paths,
+    false, true, NULL);
+}
+
+
+void program_add_typeparam_default_precheck_owned(ast_t* tp, ast_t* arg,
+  ast_t* type, ast_t* owned_temps, const typeparam_default_precheck_t* parent,
+  uint16_t frozen_paths, bool paths_frozen)
+{
+  program_t* p = program_of(tp);
+  tp_default_prechecks_entry_t key;
+  key.tp = tp;
+  key.head = NULL;
+  key.count = 0;
+  size_t i = HASHMAP_UNKNOWN;
+  tp_default_prechecks_entry_t* e = tp_default_prechecks_map_get(
+    &p->tp_default_prechecks, &key, &i);
+
+  if(e == NULL)
+  {
+    e = POOL_ALLOC(tp_default_prechecks_entry_t);
+    e->tp = tp;
+    e->head = NULL;
+    e->count = 0;
+    tp_default_prechecks_map_putindex(&p->tp_default_prechecks, e, i);
+  }
+
+  for(typeparam_default_precheck_t* cur = e->head; cur != NULL; cur = cur->next)
+  {
+    bool same_ctx = paths_frozen ?
+      (cur->paths_frozen && (cur->frozen_paths == frozen_paths)) :
+      (!cur->paths_frozen && same_default_arg_context(cur->arg, arg));
+
+    if((cur->parent == parent) && same_ctx &&
+      precheck_ast_equal(cur->owned_temps, cur->owned_temps, owned_temps,
+        owned_temps) &&
+      precheck_ast_equal(cur->type, cur->owned_temps, type, owned_temps))
+    {
+      ast_free_unattached(type);
+      ast_free_unattached(owned_temps);
+      return;
+    }
+  }
+
+  typeparam_default_precheck_t* node = POOL_ALLOC(typeparam_default_precheck_t);
+  node->owner_tp = tp;
+  node->arg = paths_frozen ? NULL : arg;
+  node->type = type;
+  node->owned_temps = owned_temps;
+  node->frozen_paths = frozen_paths;
+  node->paths_frozen = paths_frozen;
+  node->parent = parent;
+  node->next = e->head;
+  e->head = node;
+  e->count++;
+}
+
+
+const typeparam_default_precheck_t* program_typeparam_default_prechecks(
+  ast_t* tp)
+{
+  if(tp == NULL)
+    return NULL;
+
+  program_t* p = program_of(tp);
+  tp_default_prechecks_entry_t key;
+  key.tp = tp;
+  key.head = NULL;
+  key.count = 0;
+  size_t i = HASHMAP_UNKNOWN;
+  tp_default_prechecks_entry_t* e = tp_default_prechecks_map_get(
+    &p->tp_default_prechecks, &key, &i);
+  return (e == NULL) ? NULL : e->head;
+}
+
+
+void program_for_each_typeparam_default_precheck(ast_t* anchor,
+  typeparam_default_precheck_fn fn, void* ctx)
+{
+  if((anchor == NULL) || (fn == NULL))
+    return;
+
+  program_t* p = program_of(anchor);
+  size_t i = HASHMAP_BEGIN;
+  tp_default_prechecks_entry_t* e;
+
+  while((e = tp_default_prechecks_map_next(&p->tp_default_prechecks, &i)) !=
+    NULL)
+  {
+    for(typeparam_default_precheck_t* cur = e->head; cur != NULL;
+      cur = cur->next)
+      fn(cur, ctx);
+  }
+}
+
+
+void program_add_pending_default_precheck(ast_t* anchor, ast_t* owner,
+  ast_t* arg, ast_t* type, ast_t* owned_temps,
+  const typeparam_default_precheck_t* src_precheck)
+{
+  pony_assert(program_last_pass_done(anchor) < PASS_TYPEALIAS_RECURSION);
+  program_t* p = program_of(anchor);
+  pending_default_precheck_t* node = POOL_ALLOC(pending_default_precheck_t);
+  node->owner = owner;
+  node->arg = arg;
+  node->type = type;
+  node->owned_temps = owned_temps;
+  node->src_precheck = src_precheck;
+  node->next = NULL;
+
+  if(p->pending_default_prechecks_tail == NULL)
+    p->pending_default_prechecks = node;
+  else
+    p->pending_default_prechecks_tail->next = node;
+
+  p->pending_default_prechecks_tail = node;
+}
+
+
+bool program_has_pending_default_prechecks(ast_t* anchor)
+{
+  if(anchor == NULL)
+    return false;
+
+  program_t* p = program_of(anchor);
+  return p->pending_default_prechecks != NULL;
+}
+
+
+pending_default_precheck_t* program_take_pending_default_prechecks(
+  ast_t* anchor)
+{
+  if(anchor == NULL)
+    return NULL;
+
+  program_t* p = program_of(anchor);
+  pending_default_precheck_t* head = p->pending_default_prechecks;
+  p->pending_default_prechecks = NULL;
+  p->pending_default_prechecks_tail = NULL;
+  return head;
 }
 
 
@@ -1980,6 +2521,17 @@ ast_t* program_alias_written_body(ast_t* def)
   size_t i = HASHMAP_UNKNOWN;
   ast_ptr_pair_t* e = ast_ptr_map_get(&p->alias_written_bodies, &key, &i);
   return (e == NULL) ? NULL : e->val;
+}
+
+
+void program_reset_alias_recursion_caches(ast_t* def)
+{
+  program_alias_body_changed(def);
+  program_t* p = program_of(def);
+  alias_growth_map_destroy(&p->alias_growth);
+  alias_growth_map_init(&p->alias_growth, 1);
+  alias_renames_map_destroy(&p->alias_renames);
+  alias_renames_map_init(&p->alias_renames, 16);
 }
 
 

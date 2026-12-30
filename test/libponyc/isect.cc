@@ -4532,6 +4532,842 @@ TEST_F(IsectTest, ViewedAliasInDefinitionsDefaultsQualifyAndRecordedSteps)
     "  fun f(x: val->BothUse[WithDef[NeedVal[C ref]]]) => None\n" MAIN,
     "type argument is outside its constraint");
 
+  // Viewpoint-simplified defaults: alias and intersection checks across type
+  // references, aliases, calls, and constraints.
+  INVALID(DEF_DEFS
+    "class Box[T: Any #any]\n"
+    "type Wrap[A: Any #any, B: Box[C val] #read = Box[B->Both[A, A]]] is B\n"
+    "class User\n  fun f(x: Wrap[C val]) => None\n" MAIN,
+    KIND("C val", "a class"));
+  INVALID(DEF_DEFS
+    "class Box[T: Any #any]\n"
+    "type Wrap[A: Any #any, B: Box[C val] #read = Box[B->Both[A, A]]] is B\n"
+    "type Use is Wrap[C val]\n"
+    "class User\n  fun f(x: Use) => None\n" MAIN,
+    KIND("C val", "a class"));
+  VALID(DEF_DEFS
+    "class Box[T: Any #any]\n"
+    "type Wrap[A: Any #any, B: Box[C val] #read = Box[B->Both[A, A]]] is B\n"
+    "type UnusedAlias is Wrap[C val]\n" MAIN);
+  VALID(DEF_DEFS
+    "class Box[T: Any #any]\n"
+    "type Wrap[A: Any #any, B: Box[C val] #read = Box[B->Both[A, A]]] is B\n"
+    "class User\n  fun f(x: Unused[Wrap[C val]]) => None\n" MAIN);
+  VALID(DEF_DEFS
+    "class Box[T: Any #any]\n"
+    "type Wrap[A: Any #any, B: Box[C val] #read = Box[B->Both[A, A]]] is B\n"
+    "type Use is Unused[Wrap[C val]]\n"
+    "class User\n  fun f(x: Use) => None\n" MAIN);
+  INVALID(DEF_DEFS
+    "type Rec is (None | Array[Rec] val)\n"
+    "class GenC[T: Any #any]\n"
+    "class Box[T: Any #any]\n"
+    "type Wrap[A: Any #any, B: Box[A] #read = Box[B->Both[A, A]]] is B\n"
+    "type Use is Wrap[GenC[Rec] val]\n"
+    "class User\n  fun f(x: Use) => None\n" MAIN,
+    KIND("GenC[Rec] val", "a class"));
+  INVALID(DEF_DEFS
+    "class Box[T: Any #any]\n"
+    "type Outer[X: Any #any] is Box[X]\n"
+    "type Wrap[A: Any #any, B: A = B->Both[A, A]] is B\n"
+    "type Use is Outer[Wrap[C val]]\n"
+    "class Foo[T: Use]\n" MAIN,
+    KIND("C val", "a class"));
+  INVALID(DEF_DEFS
+    "class Box[T: Any #any]\n"
+    "class Maker[T: Any #any]\n"
+    "  new create() => None\n"
+    "type Wrap[A: Any #any, B: Box[A] #read = Box[B->Both[A, A]]] is Maker[B]\n"
+    "actor Main\n  new create(env: Env) =>\n"
+    "    Wrap[C val].create()\n",
+    KIND("C val", "a class"));
+  VALID(DEF_DEFS
+    "class Box[T: Any #any]\n"
+    "class Maker[T: Any #any]\n"
+    "  new create() => None\n"
+    "type Wrap[A: Any #any, B: Box[A] #read = Box[B->Both[A, A]]] is Maker[B]\n"
+    "actor Main\n  new create(env: Env) =>\n"
+    "    let m: Maker[Box[I1 val]] = Wrap[I1 val].create()\n");
+  INVALID(DEF_DEFS
+    "class Box[T: Any #any]\n"
+    "type Fn[A: Any #any] is\n"
+    "  {[X: Any #any, B: Box[A] #read = Box[B->Both[A, A]]](X)}\n"
+    "class User\n  fun f(fn: Fn[C val]) => None\n" MAIN,
+    KIND("C val", "a class"));
+  INVALID(DEF_DEFS
+    "class Box[T: Any #any]\n"
+    "type Fn[A: Any #any] is\n"
+    "  {[X: C #read, B: Any #any = Box[X->Both[A, A]]](X)}\n"
+    "class User\n  fun f(fn: Fn[C val]) => None\n" MAIN,
+    KIND("C val", "a class"));
+  VALID(DEF_DEFS
+    "class Box[T: Any #any]\n"
+    "type Fn[A: Any #any] is\n"
+    "  {[X: Any #any, B: Box[A] #read = Box[B->Both[A, A]]](X)}\n"
+    "class User\n  fun f(fn: Fn[I1 val]) =>\n"
+    "    fn.apply[U8](0)\n"
+    "    fn(U8(0))\n" MAIN);
+  VALID(DEF_DEFS
+    "trait Base\n  fun i1() => None\n"
+    "class Impl is Base\n"
+    "trait NeedsI1[X: I1 #read]\n"
+    "trait T2\n"
+    "class Box[T: Any #any]\n"
+    "class Wrap[A: Any #any, B: Box[A] #read = Box[B->A]]\n"
+    "class User\n"
+    "  fun box f(x: Wrap[(NeedsI1[this->Impl] val & T2 val)]) => None\n" MAIN);
+  INVALID(DEF_DEFS
+    "class Pair[X: Any #any, Y: Any #any]\n"
+    "type Wrap[A: C #read,\n"
+    "  B: Pair[U8, C box] #read = Pair[B->U8, A->Both[C, C]]] is B\n"
+    "class User\n  fun f(x: Wrap[C box]) => None\n" MAIN,
+    KIND("C ref", "a class"));
+  INVALID(DEF_DEFS
+    "class CtorC\n  new create() => None\n"
+    "type Wrap[A: CtorC #read, B: CtorC #read = Both[A, A]->(B->CtorC val)]\n"
+    "  is B\n"
+    "class User\n  fun f(x: Wrap[CtorC val]) => None\n" MAIN,
+    KIND("CtorC val", "a class"));
+  INVALID(DEF_DEFS
+    "class CtorC\n  new create() => None\n"
+    "type Wrap[A: CtorC #read, B: CtorC #read = Both[A, A]->(B->CtorC val)]\n"
+    "  is B\n"
+    "type Use is Wrap[CtorC val]\n"
+    "class User\n  fun f(x: Use) => None\n" MAIN,
+    KIND("CtorC val", "a class"));
+  VALID(DEF_DEFS
+    "class CtorC\n  new create() => None\n"
+    "type Wrap[A: CtorC #read, B: CtorC #read = Both[A, A]->(B->CtorC val)]\n"
+    "  is B\n"
+    "type UnusedAlias is Wrap[CtorC val]\n" MAIN);
+  INVALID(DEF_DEFS
+    "class CtorC\n  new create() => None\n"
+    "type Wrap[A: CtorC #read, B: CtorC #read = B->(Both[A, A]->CtorC val)]\n"
+    "  is B\n"
+    "class User\n  fun f(x: Wrap[CtorC val]) => None\n" MAIN,
+    KIND("CtorC val", "a class"));
+  INVALID(DEF_DEFS
+    "class CtorC\n  new create() => None\n"
+    "type Wrap[A: CtorC #read, B: CtorC #read = B->(Both[A, A]->CtorC val)]\n"
+    "  is B\n"
+    "type Use is Wrap[CtorC val]\n"
+    "class User\n  fun f(x: Use) => None\n" MAIN,
+    KIND("CtorC val", "a class"));
+  VALID(DEF_DEFS
+    "class Box[T: Any #any]\n"
+    "type Wrap[A: Any #any, B: Box[A] #read = Box[B->Both[A, A]]] is B\n"
+    "type Use is Wrap[I1 val]\n"
+    "class User\n"
+    "  fun f(x: Use): Box[I1 val] => x\n" MAIN);
+  VALID(DEF_DEFS
+    "class Box[T: Any #any]\n"
+    "class Wrap[A: Any #any,\n"
+    "  B: Box[(I1 val & I2 val)] #read = Box[B->Both[I1 val, I2 val]]]\n"
+    "class User\n"
+    "  fun f(x: Wrap[U8]) =>\n"
+    "    let exact: Wrap[U8, Box[(I1 val & I2 val)]] = x\n"
+    "    None\n" MAIN);
+
+  // Call-site defaults on method calls, union receivers, and dropped
+  // viewpoint left sides.
+  VALID(DEF_DEFS
+    "primitive P\n"
+    "  fun f[A: Any #any = Id[String val]]() => None\n"
+    "primitive P2\n"
+    "  fun f[A: Any #any = Id[String val]]() => None\n"
+    "class User\n"
+    "  fun g(u: (P | P2)) =>\n"
+    "    P.f()\n"
+    "    u.f()\n" MAIN);
+  INVALID(DEF_DEFS
+    "class CtorC\n  new create() => None\n"
+    "type Fn[A: CtorC #read] is\n"
+    "  {[B: CtorC #read = Both[A, A]->(B->CtorC val)]()}\n"
+    "class User\n"
+    "  fun g(fn: Fn[CtorC val]) => fn()\n" MAIN,
+    KIND("CtorC val", "a class"));
+
+  // Overriding a viewpoint-simplified intersection default via a call argument
+  // (direct and after a rejected loose inference trial) succeeds, and taking
+  // the default succeeds with the expected type.
+  VALID(DEF_DEFS
+    "interface CtorIfc\n  new create()\n"
+    "class Box[T: Any #any] is CtorIfc\n  new create() => None\n"
+    "class Ok is CtorIfc\n  new create() => None\n"
+    "primitive P\n"
+    "  fun f[A: Any #any,\n"
+    "    B: CtorIfc #read = Box[B->Both[I1 val, I2 val]]](x: A, y: B)\n"
+    "    => None\n"
+    "class User\n"
+    "  fun g() =>\n"
+    "    P.f(recover val C end, Ok)\n" MAIN);
+  VALID(DEF_DEFS
+    "interface CtorIfc\n  new create()\n"
+    "class Box[T: Any #any] is CtorIfc\n  new create() => None\n"
+    "primitive P\n"
+    "  fun f[A: Any val = C val,\n"
+    "    B: CtorIfc #read = Box[B->Both[I1 val, I2 val]] val](x: A, y: B)\n"
+    "    => None\n"
+    "class User\n"
+    "  fun g(b: Box[C val] ref) =>\n"
+    "    P.f(recover val C end, b)\n" MAIN);
+  VALID(DEF_DEFS
+    "interface CtorIfc\n  new create()\n"
+    "class Box[T: Any #any] is CtorIfc\n  new create() => None\n"
+    "primitive P\n"
+    "  fun f[A: Any #any,\n"
+    "    B: CtorIfc #read = Box[B->Both[I1 val, I2 val]]](x: A): B ?\n"
+    "    => error\n"
+    "class User\n"
+    "  fun g() ? =>\n"
+    "    let b: Box[(I1 val & I2 val)] = P.f(recover val C end)?\n" MAIN);
+
+  // Alias defaults, alias-owned lambda interfaces, and alias constraints.
+  INVALID(DEF_DEFS
+    "class Box[T: Any #any]\n"
+    "type Wrap[A: Any val, B: Box[A] ref = Box[B->Both[A, A]] ref] is B\n"
+    "type Outer[Z: Any val, W: Any #any = Wrap[Z]] is W\n"
+    "class User\n  fun f(x: Outer[C val]) => None\n" MAIN,
+    KIND("C val", "a class"));
+  VALID(DEF_DEFS
+    "class Box[T: Any #any]\n"
+    "type Wrap[A: Any val, B: Box[A] ref = Box[B->Both[A, A]] ref] is B\n"
+    "type Outer[Z: Any val, W: Any #any = Wrap[Z]] is W\n"
+    "class User\n  fun f(x: Outer[I1 val]): Box[I1 val] ref => x\n" MAIN);
+  VALID(DEF_DEFS
+    "class Box[T: Any #any]\n"
+    "type Wrap[A: Any val, B: Box[A] ref = Box[B->Both[A, A]] ref] is B\n"
+    "type Outer[Z: Any val, W: Any #any = Wrap[Z]] is W\n"
+    "class User\n  fun f(x: Outer[C val, U8]): U8 => x\n" MAIN);
+  VALID(DEF_DEFS
+    "class Box[T: Any #any]\n"
+    "type Wrap[A: Any val, B: Box[A] ref = Box[B->Both[A, A]] ref] is B\n"
+    "type OuterUnused[Z: Any val, W: Any #any = Wrap[C val]] is Z\n"
+    "class User\n  fun f(x: OuterUnused[U8]): U8 => x\n" MAIN);
+  INVALID(DEF_DEFS
+    "class Box[T: Any #any]\n"
+    "type Wrap[A: Any val, B: Box[A] ref = Box[B->Both[A, A]] ref] is B\n"
+    "type OuterUsed[W: Any #any = Wrap[C val]] is W\n"
+    "class User\n  fun f(x: OuterUsed) => None\n" MAIN,
+    KIND("C val", "a class"));
+  VALID(DEF_DEFS
+    "class Box[T: Any #any]\n"
+    "type Wrap[A: Any val, B: Box[A] ref = Box[B->Both[A, A]] ref] is B\n"
+    "type OuterValid[W: Any #any = Wrap[I1 val]] is W\n"
+    "class User\n  fun f(x: OuterValid): Box[I1 val] ref => x\n" MAIN);
+  INVALID(DEF_DEFS
+    "class Box[T: Any #any]\n"
+    "type Wrap[A: Any val, B: Box[A] ref = Box[B->Both[A, A]] ref] is B\n"
+    "type Fn[Z: Any val] is {(): Wrap[Z]}\n"
+    "class User\n  fun f(x: Fn[C val]) => None\n" MAIN,
+    KIND("C val", "a class"));
+  VALID(DEF_DEFS
+    "class Box[T: Any #any]\n"
+    "type Wrap[A: Any val, B: Box[A] ref = Box[B->Both[A, A]] ref] is B\n"
+    "type Fn[Z: Any val] is {(): Wrap[Z]}\n"
+    "class User\n  fun f(x: Fn[I1 val]) => None\n" MAIN);
+  INVALID(DEF_DEFS
+    "class Box[T: Any #any]\n"
+    "type Wrap[A: Any val, B: Box[A] ref = Box[B->Both[A, A]] ref] is B\n"
+    "type FnBad[Z: Any val] is {(): Wrap[C val]}\n" MAIN,
+    KIND("C val", "a class"));
+  INVALID(DEF_DEFS
+    "class Box[T: Any #any]\n"
+    "type Wrap[A: Any val, B: Box[A] ref = Box[B->Both[A, A]] ref] is B\n"
+    "type OuterC[Z: C val, W: Wrap[Z]] is W\n"
+    "class User\n  fun f(x: OuterC[C val, Box[C val] ref]) => None\n" MAIN,
+    KIND("Z val", "a type parameter"));
+
+  // Unused alias default slot skips intersection checking.
+  VALID(DEF_DEFS
+    "class Box[T: Any #any]\n"
+    "type UnusedDef[A: Any val, B: Box[A] #read = Box[B->Both[A, A]]] is A\n"
+    "class User\n  fun f(x: UnusedDef[C val]) => None\n" MAIN);
+
+  // Guarded method narrowing with an invalid pre-reduction default
+  // intersection reports one error.
+  INVALID(DEF_DEFS
+    "class Box[T: Any #any]\n"
+    "type Wrap[A: Any val, B: Box[A] ref = Box[B->Both[A, A]] ref] is B\n"
+    "class User[X: Any #any, Y: Any #any]\n"
+    "  fun f() => None\n"
+    "  fun f() iftype X! <: C val and Y <: Wrap[X] => None\n" MAIN,
+    KIND("X val", "a type parameter"));
+  INVALID(DEF_DEFS
+    "class Box[T: Any #any]\n"
+    "type Wrap[A: Any val, B: Box[A] ref = Box[B->Both[A, A]] ref] is B\n"
+    "class User[X: Any #any, Y: Any #any]\n"
+    "  fun f() => None\n"
+    "  fun f() iftype X! <: U8 and Y <: Wrap[C val] => None\n" MAIN,
+    KIND("C val", "a class"));
+
+  // Constructive recursive alias through a viewpoint-simplified default.
+  VALID(DEF_DEFS
+    "class Box[T: Any #any]\n"
+    "type Wrap[A: Any #any, B: Box[A] ref = Box[B->A] ref] is B\n"
+    "type Rec is (None | Wrap[Rec])\n"
+    "class User\n  fun f(x: Rec) => None\n" MAIN);
+
+  // Outer non-self viewpoint wrapping an inner viewpoint inside a nominal
+  // type argument alongside a self-referencing viewpoint.
+  INVALID(DEF_DEFS
+    "class Box[T: Any #any]\n"
+    "class Pair[X: Any #any, Y: Any #any]\n"
+    "class CtorC\n  new create() => None\n"
+    "type Wrap[A: CtorC #read,\n"
+    "  B: Pair[Box[CtorC val] val, U8] #read =\n"
+    "    Pair[A->Box[A->Both[A, A]], B->U8]] is B\n"
+    "class User\n  fun f(x: Wrap[CtorC val]) => None\n" MAIN,
+    KIND("CtorC val", "a class"));
+
+  // Self-referencing default whose constraint names a later sibling type
+  // parameter.
+  INVALID(DEF_DEFS
+    "class Box[T: Any #any]\n"
+    "type Wrap[A: Any val, B: D = Box[B->Both[A, A]] val,\n"
+    "  D: Box[A] #read = Box[A] val] is B\n"
+    "class User\n  fun f(x: Wrap[C val]) => None\n" MAIN,
+    KIND("C val", "a class"));
+  VALID(DEF_DEFS
+    "class Box[T: Any #any]\n"
+    "type Wrap[A: Any val, B: D = Box[B->Both[A, A]] val,\n"
+    "  D: Box[A] #read = Box[A] val] is B\n"
+    "class User\n  fun f(x: Wrap[I1 val]) => None\n" MAIN);
+
+  // Self-referencing viewpoint nested inside a viewpoint-left intersection or
+  // alias, and outer viewpoints with self- or non-self-referencing left sides.
+  INVALID(DEF_DEFS
+    "class CtorC\n  new create() => None\n"
+    "type ViewU8[L: Any #any] is L->U8\n"
+    "type Wrap[A: CtorC #read, B: U8 = ViewU8[Both[B->A, A]]] is B\n"
+    "class User\n  fun f(x: Wrap[CtorC val]) => None\n" MAIN,
+    KIND("CtorC val", "a class"));
+  INVALID(DEF_DEFS
+    "class CtorC\n  new create() => None\n"
+    "type ViewU8[L: Any #any] is L->U8\n"
+    "type Wrap[A: CtorC #read, B: U8 = ViewU8[Both[B->A, A]]] is B\n"
+    "type Use is Wrap[CtorC val]\n"
+    "class User\n  fun f(x: Use) => None\n" MAIN,
+    KIND("CtorC val", "a class"));
+  INVALID(DEF_DEFS
+    "class CtorC\n  new create() => None\n"
+    "class Box[T: Any #any]\n"
+    "type Fn[A: CtorC #read] is\n"
+    "  {[X: Any #any, B: Box[A] #read = Box[((B->A) & A)]](X)}\n"
+    "class User\n"
+    "  fun g(fn: Fn[CtorC val]) => None\n" MAIN,
+    KIND("CtorC val", "a class"));
+  INVALID(DEF_DEFS
+    "class CtorC\n  new create() => None\n"
+    "class Box[T: Any #any]\n"
+    "type Wrap[A: CtorC #read,\n"
+    "  B: Box[CtorC val] #read = Box[((B->A) & A)]] is B\n"
+    "class User\n  fun f(x: Wrap[CtorC val]) => None\n" MAIN,
+    KIND("CtorC val", "a class"));
+  INVALID(DEF_DEFS
+    "class CtorC\n  new create() => None\n"
+    "type ViewU8[L: Any #any] is L->U8\n"
+    "type Wrap[A: CtorC #read, B: U8 = ViewU8[((B->A) & A)]] is B\n"
+    "class User\n  fun f(x: Wrap[CtorC val]) => None\n" MAIN,
+    KIND("CtorC val", "a class"));
+  INVALID(DEF_DEFS
+    "class CtorC\n  new create() => None\n"
+    "type ViewU8[L: Any #any] is L->U8\n"
+    "type Wrap[A: CtorC #read, B: U8 = ViewU8[((B->A) & A)]] is B\n"
+    "type Use is Wrap[CtorC val]\n"
+    "class User\n  fun f(x: Use) => None\n" MAIN,
+    KIND("CtorC val", "a class"));
+  INVALID(DEF_DEFS
+    "class CtorC\n  new create() => None\n"
+    "type ViewC[L: Any #any] is L->CtorC val\n"
+    "type Wrap[A: CtorC #read,\n"
+    "  B: CtorC #read = ViewC[B->Both[A, A]]] is B\n"
+    "class User\n  fun f(x: Wrap[CtorC val]) => None\n" MAIN,
+    KIND("CtorC val", "a class"));
+  INVALID(DEF_DEFS
+    "class CtorC\n  new create() => None\n"
+    "type ViewCB[L: Any #any, R: Any #any] is L->R\n"
+    "type Wrap[A: C #read,\n"
+    "  B: CtorC #read = ViewCB[A->Both[C, C], B->CtorC val]] is B\n"
+    "class User\n  fun f(x: Wrap[C box]) => None\n" MAIN,
+    KIND("C ref", "a class"));
+
+  // Use-before-definition alias chain with nested viewpoint-simplified
+  // defaults.
+  INVALID(DEF_DEFS
+    "class Box[T: Any #any]\n"
+    "type Use is Wrap[C val]\n"
+    "type Wrap[A: Any val, B: Box[A] #read = Box[B->Both[A, A]]] is Inner[B]\n"
+    "type Inner[X: Any #any, Y: Box[X] ref = Box[Y->X] ref] is Y\n"
+    "class User\n  fun f(x: Use) => None\n" MAIN,
+    KIND("C val", "a class"));
+
+  // Alias in expression position rejects an invalid intersection on a dropped
+  // viewpoint left side.
+  INVALID(DEF_DEFS
+    "class CtorC\n  new create() => None\n"
+    "class Maker[T: Any #any]\n  new create() => None\n"
+    "type Wrap[A: CtorC #read,\n"
+    "  B: CtorC #read = Both[A, A]->(B->CtorC val)] is Maker[B]\n"
+    "actor Main\n  new create(env: Env) =>\n"
+    "    Wrap[CtorC val].create()\n",
+    KIND("CtorC val", "a class"));
+
+  // Constraint `&` in a viewpoint-simplified default is accepted in constraint
+  // position while still rejecting invalid intersections inside nominal type
+  // arguments or in value position.
+  VALID(DEF_DEFS
+    "interface Tag[T: Any #any]\n"
+    "type Wrap[A: Any #any, D: Any #any = (A & Tag[E->A] val),\n"
+    "  E: C #read = C val] is D\n"
+    "class Foo[T: Wrap[C val]]\n" MAIN);
+  INVALID(DEF_DEFS
+    "interface Tag[T: Any #any]\n"
+    "type Wrap[A: Any #any, D: Any #any = (A & Tag[E->Both[A, A]] val),\n"
+    "  E: C #read = C val] is D\n"
+    "class Foo[T: Wrap[C val]]\n" MAIN,
+    KIND("C val", "a class"));
+  INVALID(DEF_DEFS
+    "interface Tag[T: Any #any]\n"
+    "type Wrap[A: Any #any, D: Any #any = (A & Tag[E->A] val),\n"
+    "  E: C #read = C val] is D\n"
+    "class User\n  fun f(x: Wrap[C val]) => None\n" MAIN,
+    KIND("C val", "a class"));
+
+  // Early alias resolution during name resolution for iftype tuple supertypes
+  // and subjects preserves pre-reduction intersection checks until alias paths
+  // are finalized.
+  VALID(DEF_DEFS
+    "class Box[T: Any #any]\n"
+    "type Wrap[A: Any #any, B: Box[A] #read = Box[B->Id[A]]] is B\n"
+    "type Pair is (Wrap[U8 val], U8)\n"
+    "class Foo[X: Any #any, Y: Any #any]\n"
+    "  fun f() =>\n"
+    "    iftype (X, Y) <: Pair then None end\n" MAIN);
+  INVALID(DEF_DEFS
+    "class Box[T: Any #any]\n"
+    "type Wrap[A: Any #any, B: Box[A] #read = Box[B->Both[A, A]]] is B\n"
+    "type BadPair is (Wrap[C val], U8)\n"
+    "class Foo[X: Any #any, Y: Any #any]\n"
+    "  fun f() =>\n"
+    "    iftype (X, Y) <: BadPair then None end\n" MAIN,
+    KIND("C val", "a class"));
+  VALID(DEF_DEFS
+    "type Sub[X: Any #any, B: C ref = B->Id[X]] is B\n"
+    "class Foo[T: C ref]\n"
+    "  fun f() =>\n"
+    "    iftype Sub[T] <: I1 ref then None end\n" MAIN);
+
+  // Multi-slot alias defaults where an earlier slot resolves while a later slot
+  // waits still check the earlier slot's pre-reduction intersections.
+  VALID(DEF_DEFS
+    "class Box[T: Any #any]\n"
+    "type Later[X: Any val, Y: Box[X] ref = Box[Y->X] ref] is Y\n"
+    "type Two[A: Any val, B: Box[A] #read = Box[B->Id[A]],\n"
+    "  D: Box[A] ref = Later[A]] is (B, D)\n"
+    "type Use is Two[U8 val]\n"
+    "class User\n  fun f(x: Use): (Box[U8 val], Box[U8 val] ref) => x\n" MAIN);
+  INVALID(DEF_DEFS
+    "class Box[T: Any #any]\n"
+    "type Later[X: Any val, Y: Box[X] ref = Box[Y->X] ref] is Y\n"
+    "type Two[A: Any val, B: Box[A] #read = Box[B->Both[A, A]],\n"
+    "  D: Box[A] ref = Later[A]] is (B, D)\n"
+    "type Use is Two[C val]\n"
+    "class User\n  fun f(x: Use) => None\n" MAIN,
+    KIND("C val", "a class"));
+
+  // Arrow-left intersections dropped by viewpoint simplification inside alias
+  // defaults and alias-owned lambda interfaces are checked at instantiations.
+  INVALID(DEF_DEFS
+    "class Box[T: Any #any]\n"
+    "type View[L: Any #any, R: Any #any] is L->R\n"
+    "type Wrap[A: Any val, B: U8 = View[Box[Both[A, A]], B->U8]] is B\n"
+    "type Outer[Z: Any val, W: Any #any = Wrap[Z]] is W\n"
+    "class User\n  fun f(x: Outer[C val]) => None\n" MAIN,
+    KIND("C val", "a class"));
+  VALID(DEF_DEFS
+    "class Box[T: Any #any]\n"
+    "type View[L: Any #any, R: Any #any] is L->R\n"
+    "type Wrap[A: Any val, B: U8 = View[Box[Both[A, A]], B->U8]] is B\n"
+    "type Outer[Z: Any val, W: Any #any = Wrap[Z]] is W\n"
+    "class User\n  fun f(x: Outer[I1 val]): U8 => x\n" MAIN);
+  VALID(DEF_DEFS
+    "class Box[T: Any #any]\n"
+    "type View[L: Any #any, R: Any #any] is L->R\n"
+    "type Wrap[A: Any val, B: U8 = View[Box[Both[A, A]], B->U8]] is B\n"
+    "type Outer[Z: Any val, W: Any #any = Wrap[Z]] is W\n"
+    "class User\n  fun f(x: Outer[C val, U8]): U8 => x\n" MAIN);
+  VALID(DEF_DEFS
+    "class Box[T: Any #any]\n"
+    "type View[L: Any #any, R: Any #any] is L->R\n"
+    "type Wrap[A: Any val, B: U8 = View[Box[Both[A, A]], B->U8]] is B\n"
+    "type OuterUnused[Z: Any val, W: Any #any = Wrap[C val]] is Z\n"
+    "class User\n  fun f(x: OuterUnused[U8]): U8 => x\n" MAIN);
+  VALID(DEF_DEFS
+    "class Box[T: Any #any]\n"
+    "type View[L: Any #any, R: Any #any] is L->R\n"
+    "type Wrap[A: Any val, B: U8 = View[Box[Both[A, A]], B->U8]] is B\n"
+    "type MidBox[Y: Any val, M: Any #any = Box[Wrap[Y]]] is M\n"
+    "type Outer3Unused[Z: Any val, W: Any #any = Unused[MidBox[Z]]] is W\n"
+    "class User\n  fun f(x: Outer3Unused[C val]): C => x\n" MAIN);
+  VALID(DEF_DEFS
+    "class Box[T: Any #any]\n"
+    "type View[L: Any #any, R: Any #any] is L->R\n"
+    "type Wrap[A: Any val, B: U8 = View[Box[Both[A, A]], B->U8]] is B\n"
+    "type OuterUnusedWrap[Z: Any val, W: Any #any = Unused[Wrap[Z]]] is W\n"
+    "class User\n  fun f(x: OuterUnusedWrap[C val]): C => x\n" MAIN);
+  INVALID(DEF_DEFS
+    "class Box[T: Any #any]\n"
+    "type View[L: Any #any, R: Any #any] is L->R\n"
+    "type Wrap[A: Any val, B: U8 = View[Box[Both[A, A]], B->U8]] is B\n"
+    "type Outer[Z: Any val, W: Any #any = Wrap[Z]] is W\n"
+    "type Outer2[Y: Any val, V: Any #any = Outer[Y]] is V\n"
+    "class User\n  fun f(x: Outer2[C val]) => None\n" MAIN,
+    KIND("C val", "a class"));
+  VALID(DEF_DEFS
+    "class Box[T: Any #any]\n"
+    "type View[L: Any #any, R: Any #any] is L->R\n"
+    "type Wrap[A: Any val, B: U8 = View[Box[Both[A, A]], B->U8]] is B\n"
+    "type Outer[Z: Any val, W: Any #any = Wrap[Z]] is W\n"
+    "type Outer2[Y: Any val, V: Any #any = Outer[Y]] is V\n"
+    "class User\n  fun f(x: Outer2[I1 val]): U8 => x\n" MAIN);
+  INVALID(DEF_DEFS
+    "class Box[T: Any #any]\n"
+    "type View[L: Any #any, R: Any #any] is L->R\n"
+    "type Wrap[A: Any val, B: U8 = View[Box[Both[A, A]], B->U8]] is B\n"
+    "type Outer[Z: Any val, W: Any #any = Wrap[Z]] is W\n"
+    "type UseOuter is Outer[C val]\n"
+    "class User\n  fun f(x: UseOuter) => None\n" MAIN,
+    KIND("C val", "a class"));
+  VALID(DEF_DEFS
+    "class Box[T: Any #any]\n"
+    "type View[L: Any #any, R: Any #any] is L->R\n"
+    "type Wrap[A: Any val, B: U8 = View[Box[Both[A, A]], B->U8]] is B\n"
+    "type Fn[Z: Any val] is {(): Wrap[Z]}\n" MAIN);
+  INVALID(DEF_DEFS
+    "class Box[T: Any #any]\n"
+    "type View[L: Any #any, R: Any #any] is L->R\n"
+    "type Wrap[A: Any val, B: U8 = View[Box[Both[A, A]], B->U8]] is B\n"
+    "type Fn[Z: Any val] is {(): Wrap[Z]}\n"
+    "class User\n  fun f(x: Fn[C val]) => None\n" MAIN,
+    KIND("C val", "a class"));
+  VALID(DEF_DEFS
+    "class Box[T: Any #any]\n"
+    "type View[L: Any #any, R: Any #any] is L->R\n"
+    "type Wrap[A: Any val, B: U8 = View[Box[Both[A, A]], B->U8]] is B\n"
+    "type Fn[Z: Any val] is {(): Wrap[Z]}\n"
+    "class User\n  fun f(x: Fn[I1 val]) => None\n" MAIN);
+  VALID(DEF_DEFS
+    "class Box[T: Any #any]\n"
+    "type View[L: Any #any, R: Any #any] is L->R\n"
+    "type Wrap[A: Any val, B: U8 = View[Box[Both[A, A]], B->U8]] is B\n"
+    "type FnUnused[Z: Any val] is {(): Unused[Wrap[Z]]}\n"
+    "class User\n  fun f(x: FnUnused[C val]) => None\n" MAIN);
+  INVALID(DEF_DEFS
+    "class Box[T: Any #any]\n"
+    "type View[L: Any #any, R: Any #any] is L->R\n"
+    "type WrapB[A: Any val, B: U8 = B->View[Box[(B & Both[A, A])], U8]] is B\n"
+    "type OuterB[Z: Any val, W: Any #any = WrapB[Z]] is W\n"
+    "class User\n  fun f(x: OuterB[C val]) => None\n" MAIN,
+    KIND("B val", "a type parameter"));
+  INVALID(DEF_DEFS
+    "class Box[T: Any #any]\n"
+    "type View[L: Any #any, R: Any #any] is L->R\n"
+    "type WrapB[A: Any val, B: U8 = B->View[Box[(B & Both[A, A])], U8]] is B\n"
+    "type FnB[Z: Any val] is {(): WrapB[Z]}\n"
+    "class User\n  fun f(x: FnB[C val]) => None\n" MAIN,
+    KIND("B val", "a type parameter"));
+
+  // Parameterized alias bodies, nested default chains, sibling intersections
+  // alongside valid propagated defaults, capability mismatches in defaults,
+  // modified alias/viewpoint contexts, detached narrowing constraints, and
+  // alias-lambda constraint prechecks.
+  INVALID(DEF_DEFS
+    "class Box[T: Any #any]\n"
+    "type View[L: Any #any, R: Any #any] is L->R\n"
+    "type WrapB[A: Any val, B: U8 = B->View[Box[(B & Both[A, A])], U8]] is B\n"
+    "type ParamBody[Z: Any val] is WrapB[Z]\n"
+    "class User\n  fun f(x: ParamBody[C val]) => None\n" MAIN,
+    KIND("B val", "a type parameter"));
+  INVALID(DEF_DEFS
+    "class Box[T: Any #any]\n"
+    "type View[L: Any #any, R: Any #any] is L->R\n"
+    "type WrapA[A: Any val, B: U8 = B->View[Box[Both[A, A]], U8]] is B\n"
+    "type OuterW[Z: Any val, W: U8 = WrapA[W->Z]] is W\n"
+    "class User\n  fun f(x: OuterW[C val]) => None\n" MAIN,
+    KIND("C val", "a class"));
+  VALID(DEF_DEFS
+    "class Box[T: Any #any]\n"
+    "type View[L: Any #any, R: Any #any] is L->R\n"
+    "type WrapA[A: Any val, B: U8 = B->View[Box[Both[A, A]], U8]] is B\n"
+    "type OuterW[Z: Any val, W: U8 = WrapA[W->Z]] is W\n"
+    "class User\n  fun f(x: OuterW[I1 val]): U8 => x\n" MAIN);
+  INVALID(DEF_DEFS
+    "class Box[T: Any #any]\n"
+    "type GoodWrap[A: Any val, B: Box[A] ref = Box[B->Id[A]] ref] is B\n"
+    "type Outer[Z: Any val, W: Any #any = (GoodWrap[Z], (Z & I1 val))] is W\n"
+    "class User\n  fun f(x: Outer[C val]) => None\n" MAIN,
+    KIND("C val", "a class"));
+  INVALID(DEF_DEFS
+    "class Box[T: Any #any]\n"
+    "type GoodWrap[A: Any val, B: Box[A] ref = Box[B->Id[A]] ref] is B\n"
+    "type Outer[Z: Any val, W: Any #any = (GoodWrap[Z], Both[Z, Z])] is W\n"
+    "type UseOuter is Outer[C val]\n"
+    "class User\n  fun f(x: UseOuter) => None\n" MAIN,
+    KIND("C val", "a class"));
+  INVALID(DEF_DEFS
+    "interface CtorIfc\n  new create()\n"
+    "class Box[T: Any #any] is CtorIfc\n  new create() => None\n"
+    "type BoxCap[A: Any #any,\n"
+    "  B: CtorIfc box = Box[B->Both[I1 iso, I2 ref]] box] is B\n"
+    "class User\n  fun f(x: BoxCap[U8]) => None\n" MAIN,
+    CAPS("I1 tag", "I2 box"));
+  INVALID(DEF_DEFS
+    "interface CtorIfc\n  new create()\n"
+    "class Box[T: Any #any] is CtorIfc\n  new create() => None\n"
+    "type BoxCap[A: Any #any,\n"
+    "  B: CtorIfc box = Box[B->Both[I1 iso, I2 ref]] box] is B\n"
+    "type UseBoxCap is BoxCap[U8]\n"
+    "class User\n  fun f(x: UseBoxCap) => None\n" MAIN,
+    CAPS("I1 tag", "I2 box"));
+  INVALID(DEF_DEFS
+    "interface CtorIfc\n  new create()\n"
+    "class Box[T: Any #any] is CtorIfc\n  new create() => None\n"
+    "type BoxCap[A: Any #any,\n"
+    "  B: CtorIfc box = Box[B->Both[I1 iso, I2 ref]] box] is B\n"
+    "type OuterCap[Z: Any #any, W: Any #any = BoxCap[Z]] is W\n"
+    "class User\n  fun f(x: OuterCap[U8]) => None\n" MAIN,
+    CAPS("I1 tag", "I2 box"));
+  INVALID(DEF_DEFS
+    "interface CtorIfc\n  new create()\n"
+    "class Box[T: Any #any] is CtorIfc\n  new create() => None\n"
+    "type BoxCap[A: Any #any,\n"
+    "  B: CtorIfc box = Box[B->Both[I1 iso, I2 ref]] box] is B\n"
+    "type FnCap[Z: Any #any] is {(): BoxCap[Z]}\n"
+    "class User\n  fun f(x: FnCap[U8]) => None\n" MAIN,
+    CAPS("I1 tag", "I2 box"));
+  VALID(DEF_DEFS
+    "interface CtorIfc\n  new create()\n"
+    "class Box[T: Any #any] is CtorIfc\n  new create() => None\n"
+    "type BoxCap[A: Any #any,\n"
+    "  B: CtorIfc val = Box[B->Both[I1 iso, I2 ref]] val] is B\n"
+    "type UseBoxCap is BoxCap[U8]\n"
+    "class User\n  fun f(x: UseBoxCap) => None\n" MAIN);
+  INVALID(DEF_DEFS
+    "type H[A: Any #any, B: Any #any = (E->A & I1 val),\n"
+    "  E: C ref = C ref] is B\n"
+    "type UseH is H[I2 ref]\n"
+    "class User\n  fun f(x: UseH) => None\n" MAIN,
+    CAPS("I2 ref", "I1 val"));
+  VALID(DEF_DEFS
+    "type HVal[A: Any #any, B: Any #any = (E->A & I1 val),\n"
+    "  E: C ref = C ref] is B val\n"
+    "type H[A: Any #any, B: Any #any = (E->A & I1 val),\n"
+    "  E: C ref = C ref] is B\n"
+    "type UseH is H[I2 ref]\n"
+    "type FnVal[Z: Any #any] is {(): H[Z] val}\n"
+    "class User\n"
+    "  fun f(a: HVal[I2 ref], b: H[I2 ref] val, c: val->H[I2 ref],\n"
+    "    d: UseH val, e: val->UseH, g: FnVal[I2 ref]) => None\n" MAIN);
+  INVALID(DEF_DEFS
+    "type H[A: Any #any, B: Any #any = (E->A & I1 val),\n"
+    "  E: C ref = C ref] is B\n"
+    "class User\n  fun f(x: box->H[I2 ref]) => None\n" MAIN,
+    CAPS("I2 box", "I1 val"));
+  INVALID(DEF_DEFS
+    "type H[A: Any #any, B: Any #any = (E->A & I1 val),\n"
+    "  E: C ref = C ref] is B\n"
+    "type FnBox[Z: Any #any] is {(): box->H[Z]}\n"
+    "class User\n  fun f(x: FnBox[I2 ref]) => None\n" MAIN,
+    CAPS("I2 box", "I1 val"));
+  INVALID(DEF_DEFS
+    "type H[A: Any #any, B: Any #any = (E->A & I1 val),\n"
+    "  E: C ref = C ref] is B\n"
+    "type OuterH[Z: Any #any, W: Any #any = H[Z]] is W\n"
+    "type UseOuterH is OuterH[I2 ref]\n"
+    "class User\n  fun f(x: box->UseOuterH) => None\n" MAIN,
+    CAPS("I2 box", "I1 val"));
+  INVALID(DEF_DEFS
+    "type H[A: Any #any, B: Any #any = (E->A & I1 val),\n"
+    "  E: C ref = C ref] is B\n"
+    "type OuterH[Z: Any #any, W: Any #any = H[Z]] is W\n"
+    "class User\n  fun f(x: box->OuterH[I2 ref]) => None\n" MAIN,
+    CAPS("I2 box", "I1 val"));
+  INVALID(DEF_DEFS
+    "class Box[T: Any #any]\n"
+    "type View[L: Any #any, R: Any #any] is L->R\n"
+    "type HKind[A: Any #any,\n"
+    "  B: Any #any = (E->View[Box[Both[A, A]], I2 ref] & I1 val),\n"
+    "  E: C ref = C ref] is B\n"
+    "class User\n  fun f(x: HKind[C val] val) => None\n" MAIN,
+    KIND("C val", "a class"));
+
+  // Union flattening inside a nested default does not silence an invalid
+  // sibling intersection.
+  INVALID(DEF_DEFS
+    "class Box[T: Any #any]\n"
+    "class Pair[A: Any #any, B: Any #any]\n"
+    "type GoodWrap[A: Any val, B: Box[A] ref = Box[B->Id[A]] ref] is B\n"
+    "type Outer[X: Any val, Y: Any val,\n"
+    "  W: Any #any = (X | Y | GoodWrap[U8] | Pair[U8, Both[X, X]])] is W\n"
+    "class User\n  fun f(x: Outer[C val, C val]) => None\n" MAIN,
+    KIND("C val", "a class"));
+
+  // An invalid default reached through a renaming alias is still reported.
+  INVALID(DEF_DEFS
+    "class Box[T: Any #any]\n"
+    "type View[L: Any #any, R: Any #any] is L->R\n"
+    "type WrapId[A: Any val,\n"
+    "  B: U8 = B->View[Box[Both[A, A]], U8]] is B->A\n"
+    "type Ren[A: Any val] is WrapId[A]\n"
+    "type UseRen[Z: Any val] is Ren[Z]\n"
+    "class User\n  fun f(x: UseRen[C val]) => None\n" MAIN,
+    KIND("C val", "a class"));
+
+  // Expression-position alias instantiation reports invalid defaults, accepts
+  // overridden or unused defaults, and applies capability modifiers to
+  // defaults.
+  INVALID(DEF_DEFS
+    "class Box[T: Any #any]\n"
+    "type View[L: Any #any, R: Any #any] is L->R\n"
+    "type ExprWrap[A: Any val,\n"
+    "  B: U8 = View[Box[Both[A, A]], B->U8]] is Box[B]\n"
+    "class User\n  fun f() => ExprWrap[C val].create()\n" MAIN,
+    KIND("C val", "a class"));
+  VALID(DEF_DEFS
+    "class Box[T: Any #any]\n"
+    "type View[L: Any #any, R: Any #any] is L->R\n"
+    "type ExprWrap[A: Any val,\n"
+    "  B: U8 = View[Box[Both[A, A]], B->U8]] is Box[B]\n"
+    "class User\n  fun f() => ExprWrap[C val, U8].create()\n" MAIN);
+  VALID(DEF_DEFS
+    "class Box[T: Any #any]\n"
+    "type View[L: Any #any, R: Any #any] is L->R\n"
+    "type ExprUnused[A: Any val,\n"
+    "  B: U8 = View[Box[Both[A, A]], B->U8]] is Box[U8]\n"
+    "class User\n  fun f() => ExprUnused[C val].create()\n" MAIN);
+  VALID(DEF_DEFS
+    "class Box[T: Any #any]\n"
+    "type ExprMod[A: Any #any, B: Any #any = (E->A & I1 val),\n"
+    "  E: C ref = C ref] is Box[B val]\n"
+    "class User\n  fun f() => ExprMod[I2 ref].create()\n" MAIN);
+  INVALID(DEF_DEFS
+    "class Box[T: Any #any]\n"
+    "type ExprModBad[A: Any #any, B: Any #any = (E->A & I1 val),\n"
+    "  E: C ref = C ref] is Box[box->B]\n"
+    "class User\n  fun f() => ExprModBad[I2 ref].create()\n" MAIN,
+    CAPS("I2 box", "I1 val"));
+
+  // Unfolding a tuple alias on an iftype right-hand side still reports invalid
+  // defaults on attached definitions it reaches.
+  INVALID(DEF_DEFS
+    "class Box[T: Any #any]\n"
+    "type Wrap[A: Any val, B: Box[A] #read = Box[B->Both[A, A]] val] is B\n"
+    "type MyTuple[T: Wrap[C val] = Box[C val] val] is (U8, U8)\n"
+    "class User[A: Any #any, B: Any #any]\n"
+    "  fun f() =>\n"
+    "    iftype (A, B) <: MyTuple then None end\n" MAIN,
+    KIND("C val", "a class"));
+
+  // Two references to the same alias with different capabilities each check
+  // their own invalid intersection.
+  INVALID(DEF_DEFS
+    "interface CtorIfc\n  new create()\n"
+    "class Box[T: Any #any] is CtorIfc\n  new create() => None\n"
+    "type LeftView[X: CtorIfc #read,\n"
+    "  B: CtorIfc #read = Box[X->Both[I1 iso, I2 ref]] val] is B\n"
+    "type BothViews[X: CtorIfc #read] is (LeftView[X val] | LeftView[X box])\n"
+    "class User\n  fun f(x: BothViews[Box[U8] box]) => None\n" MAIN,
+    CAPS("I1 tag", "I2 box"));
+
+  // An alias parameter used only inside a default's sibling constraint is
+  // still checked for invalid intersections.
+  INVALID(DEF_DEFS
+    "interface CtorIfc\n  new create()\n"
+    "class Box[T: Any #any] is CtorIfc\n  new create() => None\n"
+    "type View[L: Any #any, R: Any #any] is L->R\n"
+    "type Inner[A: CtorIfc #read,\n"
+    "  B: U8 = E->View[Box[E->Both[I1 iso, I2 ref]], U8],\n"
+    "  E: A = A] is B\n"
+    "type Outer[Z: CtorIfc #read] is Inner[Z]\n"
+    "class User\n  fun f(x: Outer[Box[U8] box]) => None\n" MAIN,
+    CAPS("I1 tag", "I2 box"));
+  VALID(DEF_DEFS
+    "interface CtorIfc\n  new create()\n"
+    "class Box[T: Any #any] is CtorIfc\n  new create() => None\n"
+    "type View[L: Any #any, R: Any #any] is L->R\n"
+    "type Inner[A: CtorIfc #read,\n"
+    "  B: U8 = E->View[Box[E->Both[I1 iso, I2 ref]], U8],\n"
+    "  E: A = A] is B\n"
+    "type Outer[Z: CtorIfc #read] is Inner[Z]\n"
+    "class User\n  fun f(x: Outer[Box[U8] val]): U8 => x\n" MAIN);
+
+  // Non-arrow intersection collapse inside a default type argument is checked.
+  INVALID(DEF_DEFS
+    "type Dup[A: Any val, B: Any #any = (A & A)] is B\n"
+    "class User\n  fun f(x: Dup[C val]) => None\n" MAIN,
+    KIND("C val", "a class"));
+
+  // Earlier sibling nominal argument already checked unmodified does not
+  // duplicate diagnostics when copied into a later simplified default.
+  INVALID(DEF_DEFS
+    "class Box[T: Any #any]\n"
+    "type UseSib[A: Any val, B: Any val = B->A] is (A, B)\n"
+    "class User\n  fun f(x: UseSib[Box[Both[C, C]] val]) => None\n" MAIN,
+    KIND("C ref", "a class"));
+  VALID(DEF_DEFS
+    "interface Tag[T: Any #any]\n"
+    "type H[X: Any #any, Y: Any #any = (X & Tag[E->X] val),\n"
+    "  E: C ref = C ref] is Y\n"
+    "class User[A: I1 val, B: I1 val]\n"
+    "  fun f() =>\n"
+    "    iftype (A, B) <: (H[B], H[A]) then None end\n" MAIN);
+  INVALID(DEF_DEFS
+    "interface Tag[T: Any #any]\n"
+    "type HGood[X: Any #any, Y: Any #any = (X & Tag[E->X] val),\n"
+    "  E: C ref = C ref] is Y\n"
+    "type HBad[X: Any #any,\n"
+    "  Y: Any #any = (X & Tag[E->Both[C val, C val]] val),\n"
+    "  E: C ref = C ref] is Y\n"
+    "class User[A: I1 val, B: I1 val]\n"
+    "  fun f() =>\n"
+    "    iftype (A, B) <: (HBad[B], HGood[A]) then None end\n" MAIN,
+    KIND("C val", "a class"));
+  VALID(DEF_DEFS
+    "interface Tag[T: Any #any]\n"
+    "type ConWrap[A: Any #any, D: Any #any = (A & Tag[E->A] val),\n"
+    "  E: C ref = C ref] is D\n"
+    "type FnCon[Z: Any #any] is {[M: ConWrap[Z]](M)}\n"
+    "class User\n  fun f(x: FnCon[C val]) => None\n" MAIN);
+  INVALID(DEF_DEFS
+    "interface Tag[T: Any #any]\n"
+    "type ConWrap[A: Any #any, D: Any #any = (A & Tag[E->Both[A, A]] val),\n"
+    "  E: C ref = C ref] is D\n"
+    "type FnCon[Z: Any #any] is {[M: ConWrap[Z]](M)}\n"
+    "class User\n  fun f(x: FnCon[C val]) => None\n" MAIN,
+    KIND("C val", "a class"));
+
+  // Non-dangling earlier default substituted onto a viewpoint left side in an
+  // alias body and at a direct use site.
+  INVALID(DEF_DEFS
+    "class Box[T: Any #any]\n"
+    "type Alias[A: Any val, X: Any #any = Box[Both[A, A]],\n"
+    "  B: Any #any = X->String val] is B\n"
+    "class User\n  fun f(x: Alias[C val]) => None\n" MAIN,
+    KIND("C val", "a class"));
+  INVALID(DEF_DEFS
+    "class Box[T: Any #any]\n"
+    "type Alias[A: Any val, X: Any #any = Box[Both[A, A]],\n"
+    "  B: Any #any = X->String val] is B\n"
+    "type UseAlias is Alias[C val]\n"
+    "class User\n  fun f(x: UseAlias) => None\n" MAIN,
+    KIND("C val", "a class"));
+  VALID(DEF_DEFS
+    "class Box[T: Any #any]\n"
+    "type Alias[A: Any val, X: Any #any = Box[Both[A, A]],\n"
+    "  B: Any #any = X->String val] is B\n"
+    "class User\n  fun f(x: Alias[I1 val]): String val => x\n" MAIN);
+
   // TK_QUALIFY: used alias type argument, unused alias type argument,
   // concrete constraint on modifying alias, and non-polymorphic alias with
   // generic apply().

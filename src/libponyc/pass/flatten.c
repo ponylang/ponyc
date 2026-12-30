@@ -266,8 +266,10 @@ static bool* used_typeargs(ast_t* ref, size_t* count)
       ALIAS_PATH_NOMINAL) != 0;
   }
 
-  // A default can name only the type parameters before it, so going backwards
-  // marks a type parameter before its own default is looked at.
+  // A valid default depends only on the type parameters before it (any
+  // reference to itself or a later parameter is eliminated by viewpoint
+  // simplification or an unused type argument of a renaming alias), so going
+  // backwards marks a type parameter before its own default is looked at.
   for(size_t i = *count; i > 0; i--)
   {
     if(used[i - 1] && ast_checkflag(ast_childidx(typeargs, i - 1),
@@ -428,6 +430,9 @@ static bool origin_is_readable(ast_t* type, pass_opt_t* opt)
 // Check that `origin` can be a viewpoint. Errors are at `at`.
 static bool check_origin(pass_opt_t* opt, ast_t* origin, ast_t* at)
 {
+  if(ast_id(origin) == TK_ERRORTYPE)
+    return false;
+
   ast_t* param = NULL;
 
   if(!origin_is_concrete(origin, &param, opt))
@@ -1038,26 +1043,6 @@ static void report_written_error(pass_opt_t* opt, written_error_t* e)
       "the capability is applied here" : "the constraint is here");
 }
 
-static bool is_type_node(ast_t* ast)
-{
-  switch(ast_id(ast))
-  {
-    case TK_NOMINAL:
-    case TK_TYPEPARAMREF:
-    case TK_TYPEALIASREF:
-    case TK_UNIONTYPE:
-    case TK_ISECTTYPE:
-    case TK_TUPLETYPE:
-    case TK_ARROW:
-      return true;
-
-    default:
-      return false;
-  }
-}
-
-// Whether the names pass still has to resolve a name in `type`, as for a type
-// in the body of a lambda. The passes visit such a type again later.
 static bool has_unresolved_name(ast_t* type)
 {
   if((ast_id(type) == TK_NOMINAL) && (ast_data(type) == NULL))
@@ -1066,7 +1051,7 @@ static bool has_unresolved_name(ast_t* type)
   for(ast_t* child = ast_child(type); child != NULL;
     child = ast_sibling(child))
   {
-    if((is_type_node(child) || (ast_id(child) == TK_TYPEARGS)) &&
+    if((typealias_is_type_node(child) || (ast_id(child) == TK_TYPEARGS)) &&
       has_unresolved_name(child))
       return true;
   }
@@ -1078,7 +1063,8 @@ static bool has_unresolved_name(ast_t* type)
 static bool in_built_type(ast_t* type)
 {
   for(ast_t* p = type; (p != NULL) &&
-    (is_type_node(p) || (ast_id(p) == TK_TYPEARGS)); p = ast_parent(p))
+    (typealias_is_type_node(p) || (ast_id(p) == TK_TYPEARGS));
+    p = ast_parent(p))
   {
     if(ast_checkflag(p, AST_FLAG_SYNTHESIZED | AST_FLAG_BUILT_TYPE))
       return true;
@@ -1102,7 +1088,7 @@ static bool is_written_constraint(ast_t* constraint, ast_t* typeparam)
 // `ast` is flattened yet.
 static bool check_if_written_type(pass_opt_t* opt, ast_t* ast)
 {
-  if(!is_type_node(ast) || in_built_type(ast) ||
+  if(!typealias_is_type_node(ast) || in_built_type(ast) ||
     is_addressof_type(opt->check.frame->type, opt))
     return true;
 
@@ -1111,11 +1097,11 @@ static bool check_if_written_type(pass_opt_t* opt, ast_t* ast)
 
   if(parent != NULL)
   {
-    if(is_type_node(parent))
+    if(typealias_is_type_node(parent))
       return true;
 
     if((ast_id(parent) == TK_TYPEARGS) && (ast_parent(parent) != NULL) &&
-      is_type_node(ast_parent(parent)))
+      typealias_is_type_node(ast_parent(parent)))
       return true;
 
     // The names pass put these here in place of what the program wrote, to give
@@ -1888,9 +1874,466 @@ static bool check_written_caps(pass_opt_t* opt, ast_t* subject, ast_t* right)
   return false;
 }
 
-// Check and finish the narrowings that `ast`, an iftype or a guard, makes.
-static bool finish_narrowings(pass_opt_t* opt, ast_t* ast)
+typedef struct narrowing_snapshot_t
 {
+  ast_t* def;
+  ast_t* constraint;
+} narrowing_snapshot_t;
+
+static bool has_modified_subject(ast_t* type)
+{
+  if(type == NULL)
+    return false;
+
+  if((ast_id(type) == TK_ISECTTYPE) &&
+    ast_checkflag(type, AST_FLAG_MODIFIED_SUBJECT))
+    return true;
+
+  for(ast_t* c = ast_child(type); c != NULL; c = ast_sibling(c))
+  {
+    if(has_modified_subject(c))
+      return true;
+  }
+
+  return false;
+}
+
+static bool is_self_typeparamref(ast_t* type, ast_t* tp)
+{
+  return (type != NULL) && (ast_id(type) == TK_TYPEPARAMREF) &&
+    (typeparam_root((ast_t*)ast_data(type)) == typeparam_root(tp));
+}
+
+// Return a sound upper bound for `other` by dropping deferred defaults and
+// unfinished modified narrowings from `c`, or NULL if `c` contributes no bound
+// without them.
+static ast_t* strip_deferred_from_constraint(ast_t* c, ast_t* other)
+{
+  if((c == NULL) || is_self_typeparamref(c, other))
+    return NULL;
+
+  if((ast_id(c) == TK_ISECTTYPE) &&
+    ast_checkflag(c, AST_FLAG_MODIFIED_SUBJECT))
+  {
+    if(ast_childcount(c) == 2)
+      return strip_deferred_from_constraint(ast_child(c), other);
+
+    return NULL;
+  }
+
+  if(ast_id(c) == TK_ISECTTYPE)
+  {
+    ast_t* r = ast_from(c, TK_ISECTTYPE);
+
+    for(ast_t* child = ast_child(c); child != NULL; child = ast_sibling(child))
+    {
+      ast_t* stripped = strip_deferred_from_constraint(child, other);
+
+      if(stripped != NULL)
+        ast_append(r, stripped);
+    }
+
+    size_t count = ast_childcount(r);
+
+    if(count == 0)
+    {
+      ast_free_unattached(r);
+      return NULL;
+    }
+
+    if(count == 1)
+    {
+      ast_t* only = ast_pop(r);
+      ast_free_unattached(r);
+      return only;
+    }
+
+    return r;
+  }
+
+  if(!reify_has_deferred_default(c) && !has_modified_subject(c))
+    return ast_dup(c);
+
+  return NULL;
+}
+
+static ast_t* upper_bound_without_deferred(ast_t* other, ast_t* ast)
+{
+  ast_t* p = typeparam_parent(other);
+
+  while((p != NULL) && typeparam_narrowed_by(p, ast) &&
+    (reify_has_deferred_default(ast_childidx(p, 1)) ||
+      (typeparam_modified_narrowing(p) != NULL)))
+    p = typeparam_parent(p);
+
+  ast_t* base = ast_childidx((p != NULL) ? p : typeparam_root(other), 1);
+  ast_t* stripped = strip_deferred_from_constraint(ast_childidx(other, 1),
+    other);
+  ast_t* ub;
+
+  if(stripped == NULL)
+  {
+    ub = ast_dup(base);
+  } else if((ast_id(base) == TK_NONE) || is_self_typeparamref(base, other)) {
+    ub = stripped;
+  } else {
+    ub = ast_from(other, TK_ISECTTYPE);
+    ast_append(ub, ast_dup(base));
+    ast_append(ub, stripped);
+  }
+
+  ast_setflag_tree(ub, AST_FLAG_SYNTHESIZED);
+  return ub;
+}
+
+static ast_t* strip_modified_right(ast_t* right, ast_t* other)
+{
+  if((right != NULL) && (ast_id(right) == TK_ISECTTYPE) &&
+    ast_checkflag(right, AST_FLAG_MODIFIED_SUBJECT) &&
+    (ast_childcount(right) == 1))
+  {
+    ast_t* inner = strip_modified_right(ast_child(right), other);
+
+    if(inner == NULL)
+      return NULL;
+
+    ast_t* wrap = ast_from(right, TK_ISECTTYPE);
+    ast_setflag(wrap, AST_FLAG_MODIFIED_SUBJECT);
+
+    if(ast_checkflag(right, AST_FLAG_ALIASED_SUBJECT))
+      ast_setflag(wrap, AST_FLAG_ALIASED_SUBJECT);
+
+    ast_append(wrap, inner);
+    return wrap;
+  }
+
+  return strip_deferred_from_constraint(right, other);
+}
+
+
+static void finish_narrowing_silent(pass_opt_t* opt, ast_t* def)
+{
+  errors_t* saved_errors = opt->check.errors;
+  opt->check.errors = errors_alloc();
+  finish_narrowing(opt, def, true);
+  errors_free(opt->check.errors);
+  opt->check.errors = saved_errors;
+}
+
+// Swap `swap_defs[0..swap_count-1]` to sound upper bounds free of deferred
+// defaults and unfinished modified narrowings, preserving non-deferred
+// conjuncts and `!`/`^` subject markers across every modified-subject clause.
+static void swap_deferred_to_upper_bounds(pass_opt_t* opt, ast_t* ast,
+  ast_t** swap_defs, ast_t** swap_origs, ast_t** swap_ubs, size_t swap_count)
+{
+  for(size_t i = 0; i < swap_count; i++)
+    swap_ubs[i] = upper_bound_without_deferred(swap_defs[i], ast);
+
+  for(size_t i = 0; i < swap_count; i++)
+  {
+    ast_t* orig = ast_childidx(swap_defs[i], 1);
+    swap_origs[i] = orig;
+    ast_swap(orig, swap_ubs[i]);
+  }
+
+  for(size_t i = 0; i < swap_count; i++)
+  {
+    size_t mod_count = 0;
+
+    for(ast_t* n = swap_origs[i]; (n != NULL) && (ast_id(n) == TK_ISECTTYPE);
+      n = ast_child(n))
+    {
+      if(ast_checkflag(n, AST_FLAG_MODIFIED_SUBJECT) &&
+        (ast_childcount(n) == 2))
+        mod_count++;
+    }
+
+    if(mod_count == 0)
+      continue;
+
+    ast_t** mod_nodes = (ast_t**)ponyint_pool_alloc_size(
+      mod_count * sizeof(ast_t*));
+    size_t mod_idx = 0;
+
+    for(ast_t* n = swap_origs[i]; (n != NULL) && (ast_id(n) == TK_ISECTTYPE);
+      n = ast_child(n))
+    {
+      if(ast_checkflag(n, AST_FLAG_MODIFIED_SUBJECT) &&
+        (ast_childcount(n) == 2))
+        mod_nodes[mod_idx++] = n;
+    }
+
+    for(size_t m = mod_count; m > 0; m--)
+    {
+      ast_t* mod_node = mod_nodes[m - 1];
+      ast_t* stripped_right = strip_modified_right(ast_childidx(mod_node, 1),
+        swap_defs[i]);
+
+      if(stripped_right == NULL)
+        continue;
+
+      ast_t* current_ub = ast_childidx(swap_defs[i], 1);
+      ast_t* mod_copy = typeparam_narrowed_constraint(ast_dup(current_ub),
+        stripped_right, true);
+
+      if(ast_data(mod_node) != NULL)
+        ast_setdata(mod_copy, ast_data(mod_node));
+
+      ast_replace(&current_ub, mod_copy);
+      finish_narrowing_silent(opt, swap_defs[i]);
+      ast_setflag_tree(ast_childidx(swap_defs[i], 1), AST_FLAG_SYNTHESIZED);
+    }
+
+    ponyint_pool_free_size(mod_count * sizeof(ast_t*), mod_nodes);
+  }
+}
+
+static void restore_upper_bound_swaps(ast_t** swap_defs, ast_t** swap_origs,
+  size_t swap_count)
+{
+  for(size_t i = 0; i < swap_count; i++)
+  {
+    ast_t* tmp_ub = ast_childidx(swap_defs[i], 1);
+    ast_swap(tmp_ub, swap_origs[i]);
+    ast_free_unattached(tmp_ub);
+  }
+}
+
+static void restore_narrowing_snapshots(narrowing_snapshot_t* snaps,
+  size_t count)
+{
+  for(size_t i = count; i > 0; i--)
+  {
+    ast_t* constraint = ast_childidx(snaps[i - 1].def, 1);
+    ast_replace(&constraint, snaps[i - 1].constraint);
+  }
+}
+
+static bool has_non_body_deferred_default(ast_t* ast)
+{
+  bool is_iftype = (ast_id(ast) == TK_IFTYPE);
+  size_t idx = 0;
+
+  for(ast_t* child = ast_child(ast); child != NULL;
+    child = ast_sibling(child), idx++)
+  {
+    if(is_iftype && (idx == 2))
+      continue;
+
+    if(reify_has_deferred_default(child))
+      return true;
+  }
+
+  return false;
+}
+
+// Resolve deferred defaults in the narrowing constraints and written
+// condition/guard clauses of `ast` (an iftype or a guard).
+static bool resolve_narrowing_deferred_defaults(pass_opt_t* opt, ast_t* ast)
+{
+  size_t n_narrowings = 0;
+
+  for(ast_t* def = next_narrowing(ast, NULL); def != NULL;
+    def = next_narrowing(ast, def))
+    n_narrowings++;
+
+  narrowing_snapshot_t* snaps = (n_narrowings > 0) ?
+    (narrowing_snapshot_t*)ponyint_pool_alloc_size(
+      n_narrowings * sizeof(narrowing_snapshot_t)) : NULL;
+  size_t snap_count = 0;
+
+  ast_t** narrowing_roots = (n_narrowings > 0) ?
+    (ast_t**)ponyint_pool_alloc_size(n_narrowings * sizeof(ast_t*)) : NULL;
+  ast_t** swap_defs = (n_narrowings > 0) ?
+    (ast_t**)ponyint_pool_alloc_size(n_narrowings * sizeof(ast_t*)) : NULL;
+  ast_t** swap_origs = (n_narrowings > 0) ?
+    (ast_t**)ponyint_pool_alloc_size(n_narrowings * sizeof(ast_t*)) : NULL;
+  ast_t** swap_ubs = (n_narrowings > 0) ?
+    (ast_t**)ponyint_pool_alloc_size(n_narrowings * sizeof(ast_t*)) : NULL;
+
+  bool ok = true;
+
+  while(ok)
+  {
+    bool progress = true;
+
+    while(progress && ok)
+    {
+      progress = false;
+
+      if(n_narrowings > 0)
+      {
+        size_t idx = 0;
+
+        for(ast_t* def = next_narrowing(ast, NULL); def != NULL;
+          def = next_narrowing(ast, def))
+          narrowing_roots[idx++] = ast_childidx(def, 1);
+
+        // Suppress errors while tentative narrowing finishes are active; stale
+        // over-approximations are discarded when any sibling resolves.
+        reify_deferred_flags_t flags = REIFY_DEFERRED_SKIP_NARROWINGS |
+          REIFY_DEFERRED_ALLOW_WAIT |
+          ((snap_count > 0) ? REIFY_DEFERRED_NO_ERRORS : REIFY_DEFERRED_NONE);
+        reify_deferred_stats_t stats = {false, false, false};
+
+        if(!reify_resolve_deferred_defaults_list(narrowing_roots, n_narrowings,
+          flags, &stats, opt))
+        {
+          ok = false;
+          break;
+        }
+
+        if(stats.changed)
+        {
+          if(snap_count > 0)
+          {
+            restore_narrowing_snapshots(snaps, snap_count);
+            snap_count = 0;
+          }
+
+          progress = true;
+          continue;
+        }
+      }
+
+      bool has_ready_modified = false;
+
+      for(ast_t* def = next_narrowing(ast, NULL); def != NULL;
+        def = next_narrowing(ast, def))
+      {
+        if((typeparam_modified_narrowing(def) != NULL) &&
+          !reify_has_deferred_default(ast_childidx(def, 1)))
+        {
+          has_ready_modified = true;
+          break;
+        }
+      }
+
+      if(has_ready_modified)
+      {
+        // Temporarily replace deferred sibling narrowings with sound upper
+        // bounds so finish_narrowing never reads an unresolved default.
+        size_t swap_count = 0;
+
+        for(ast_t* other = next_narrowing(ast, NULL); other != NULL;
+          other = next_narrowing(ast, other))
+        {
+          if(reify_has_deferred_default(ast_childidx(other, 1)))
+            swap_defs[swap_count++] = other;
+        }
+
+        if(swap_count > 0)
+          swap_deferred_to_upper_bounds(opt, ast, swap_defs, swap_origs,
+            swap_ubs, swap_count);
+
+        for(ast_t* def = next_narrowing(ast, NULL); def != NULL;
+          def = next_narrowing(ast, def))
+        {
+          if((typeparam_modified_narrowing(def) == NULL) ||
+            reify_has_deferred_default(ast_childidx(def, 1)))
+            continue;
+
+          pony_assert(snap_count < n_narrowings);
+          snaps[snap_count].def = def;
+          snaps[snap_count].constraint = ast_dup(ast_childidx(def, 1));
+          snap_count++;
+
+          finish_narrowing_silent(opt, def);
+          progress = true;
+        }
+
+        if(swap_count > 0)
+          restore_upper_bound_swaps(swap_defs, swap_origs, swap_count);
+      }
+    }
+
+    if(!ok)
+      break;
+
+    size_t swap_count = 0;
+
+    for(ast_t* other = next_narrowing(ast, NULL); other != NULL;
+      other = next_narrowing(ast, other))
+    {
+      if(reify_has_deferred_default(ast_childidx(other, 1)))
+        swap_defs[swap_count++] = other;
+    }
+
+    if(swap_count == 0)
+      break;
+
+    swap_deferred_to_upper_bounds(opt, ast, swap_defs, swap_origs, swap_ubs,
+      swap_count);
+
+    // Copied narrowing constraints are detached from TK_PROGRAM, so their own
+    // default prechecks are skipped, but prechecks on attached definitions
+    // they reach are kept. The written condition/guard clauses are checked
+    // while attached below.
+    reify_deferred_stats_t ub_stats = {false, false, false};
+    reify_resolve_deferred_defaults_list(swap_origs, swap_count,
+      REIFY_DEFERRED_STOP_ON_CHANGE | REIFY_DEFERRED_NO_ERRORS,
+      &ub_stats, opt);
+
+    if(!ub_stats.changed)
+    {
+      reify_resolve_deferred_defaults_list(swap_origs, swap_count,
+        REIFY_DEFERRED_NONE, NULL, opt);
+      ok = false;
+    }
+
+    restore_upper_bound_swaps(swap_defs, swap_origs, swap_count);
+
+    if(ok)
+    {
+      restore_narrowing_snapshots(snaps, snap_count);
+      snap_count = 0;
+    }
+  }
+
+  // Resolve deferred defaults in the written condition/guard clauses while
+  // tentative narrowing finishes remain active.
+  if(ok)
+  {
+    bool is_iftype = (ast_id(ast) == TK_IFTYPE);
+    size_t idx = 0;
+
+    for(ast_t* child = ast_child(ast); child != NULL;
+      child = ast_sibling(child), idx++)
+    {
+      if(is_iftype && (idx == 2))
+        continue;
+
+      if(!reify_resolve_deferred_defaults_fixpoint(child, REIFY_DEFERRED_NONE,
+        opt))
+      {
+        ok = false;
+        break;
+      }
+    }
+  }
+
+  // Restore original constraints so check_narrowings validates every clause.
+  restore_narrowing_snapshots(snaps, snap_count);
+
+  if(n_narrowings > 0)
+  {
+    ponyint_pool_free_size(n_narrowings * sizeof(narrowing_snapshot_t), snaps);
+    ponyint_pool_free_size(n_narrowings * sizeof(ast_t*), narrowing_roots);
+    ponyint_pool_free_size(n_narrowings * sizeof(ast_t*), swap_defs);
+    ponyint_pool_free_size(n_narrowings * sizeof(ast_t*), swap_origs);
+    ponyint_pool_free_size(n_narrowings * sizeof(ast_t*), swap_ubs);
+  }
+
+  return ok;
+}
+
+// Check and finish the narrowings that `ast`, an iftype or a guard, makes.
+static ast_result_t finish_narrowings(pass_opt_t* opt, ast_t* ast)
+{
+  if(program_has_deferred_defaults(ast) && has_non_body_deferred_default(ast) &&
+    !resolve_narrowing_deferred_defaults(opt, ast))
+    return AST_FATAL;
+
   keep_outer_dependents(ast);
   bool use_right = check_narrowings(opt, ast);
   bool ok = use_right;
@@ -1909,7 +2352,7 @@ static bool finish_narrowings(pass_opt_t* opt, ast_t* ast)
     def = next_narrowing(ast, def))
     ok = finish_narrowing(opt, def, use_right) && ok;
 
-  return ok;
+  return ok ? AST_OK : AST_ERROR;
 }
 
 static bool is_alias_lambda_constraint_param(ast_t* ast, pass_opt_t* opt)
@@ -2096,17 +2539,22 @@ typedef enum
 
   // Run check_viewed_alias_isects on an unreduced copy of a flattened
   // viewpoint with an alias outside nominal types on its right side.
-  DEFER_VIEWED_ARROW
+  DEFER_VIEWED_ARROW,
+
+  // Run isect_check_default_precheck on a pre-reduction default type argument.
+  DEFER_DEFAULT_PRECHECK
 } deferred_kind_t;
 
 typedef struct deferred_type_t
 {
   deferred_kind_t kind;
   ast_t* type;
+  ast_t* owned_temps;
   ast_t* place;
   ast_t* entity;
   isect_amp_t amp;
   bool in_alias_constraint;
+  bool before_view;
   struct deferred_type_t* next;
 } deferred_type_t;
 
@@ -2140,10 +2588,31 @@ static void defer_type_at(pass_opt_t* opt, deferred_kind_t kind, ast_t* copy,
   deferred_type_t* entry = POOL_ALLOC(deferred_type_t);
   entry->kind = kind;
   entry->type = copy;
+  entry->owned_temps = NULL;
   entry->place = place;
   entry->entity = opt->check.frame->type;
   entry->amp = amp;
   entry->in_alias_constraint = in_alias_constraint;
+  entry->before_view = false;
+  entry->next = NULL;
+  defer_append(opt, entry);
+}
+
+void flatten_defer_default_precheck(pass_opt_t* opt, ast_t* pre_reduce,
+  ast_t* owned_temps, ast_t* owner, bool in_alias_constraint, bool before_view,
+  isect_amp_t amp)
+{
+  deferred_type_t* entry = POOL_ALLOC(deferred_type_t);
+  entry->kind = DEFER_DEFAULT_PRECHECK;
+  entry->type = pre_reduce;
+  entry->owned_temps = owned_temps;
+  entry->place = (owner != NULL) ? place_of(owner) : NULL;
+  ast_t* entity = (owner != NULL) ? typealias_enclosing_entity(owner) : NULL;
+  entry->entity = (entity != NULL) ? entity :
+    ((opt->check.frame != NULL) ? opt->check.frame->type : NULL);
+  entry->amp = amp;
+  entry->in_alias_constraint = in_alias_constraint;
+  entry->before_view = before_view;
   entry->next = NULL;
   defer_append(opt, entry);
 }
@@ -2193,21 +2662,6 @@ static void defer_whole_no_isects(pass_opt_t* opt, ast_t* type)
   defer_type(opt, DEFER_WHOLE_NO_ISECTS, type);
 }
 
-// Whether `type` is in the constraint of an alias's type parameter.
-static bool in_alias_constraint(ast_t* type)
-{
-  ast_t* child = type;
-
-  for(ast_t* p = ast_parent(type); p != NULL; child = p, p = ast_parent(p))
-  {
-    if(ast_id(p) == TK_TYPEPARAM)
-      return (child == ast_childidx(p, 1)) &&
-        (ast_id(ast_parent(ast_parent(p))) == TK_TYPE);
-  }
-
-  return false;
-}
-
 static void defer_ref_only(pass_opt_t* opt, ast_t* ref)
 {
   defer_type(opt, DEFER_REF_ONLY, ref);
@@ -2229,18 +2683,6 @@ static bool in_unused_alias_typearg(ast_t* type)
   return false;
 }
 
-static bool in_synthesized_type(ast_t* type)
-{
-  for(ast_t* p = type; (p != NULL) &&
-    (is_type_node(p) || (ast_id(p) == TK_TYPEARGS)); p = ast_parent(p))
-  {
-    if(ast_checkflag(p, AST_FLAG_SYNTHESIZED))
-      return true;
-  }
-
-  return false;
-}
-
 // Whether `left` is in a default or built type argument and matches an earlier
 // sibling in that type argument list (where constraints and refused caps are
 // checked). When returning true, sets `*needs_isect_check` to true if no
@@ -2251,7 +2693,7 @@ static bool left_copied_from_earlier_arg(ast_t* left, bool* needs_isect_check)
   ast_t* cur = left;
 
   for(ast_t* p = ast_parent(cur);
-    (p != NULL) && (is_type_node(p) || (ast_id(p) == TK_TYPEARGS));
+    (p != NULL) && (typealias_is_type_node(p) || (ast_id(p) == TK_TYPEARGS));
     cur = p, p = ast_parent(cur))
   {
     if((ast_id(p) != TK_TYPEARGS) ||
@@ -2294,7 +2736,7 @@ static void defer_arrow_left(pass_opt_t* opt, ast_t* left, bool skip_isects)
     case TK_TUPLETYPE:
     case TK_ARROW:
     {
-      if(in_synthesized_type(left))
+      if(typealias_in_synthesized_type(left))
         break;
 
       bool needs_isect_check = false;
@@ -2529,6 +2971,12 @@ bool flatten_check_deferred_types(pass_opt_t* opt)
           entry->in_alias_constraint, entry->amp);
         break;
 
+      case DEFER_DEFAULT_PRECHECK:
+        entry_ok = isect_check_default_precheck(opt, entry->type,
+          entry->owned_temps, entry->type, entry->in_alias_constraint,
+          entry->before_view, entry->amp);
+        break;
+
       case DEFER_ISECTS_ONLY:
         entry_ok = check_isects_only(opt, entry->type);
         break;
@@ -2551,6 +2999,10 @@ bool flatten_check_deferred_types(pass_opt_t* opt)
       ok = false;
 
     ast_free(entry->type);
+
+    if(entry->owned_temps != NULL)
+      ast_free(entry->owned_temps);
+
     POOL_FREE(deferred_type_t, entry);
     entry = next;
   }
@@ -2599,6 +3051,10 @@ void flatten_discard_deferred_types(pass_opt_t* opt)
   {
     deferred_type_t* next = entry->next;
     ast_free(entry->type);
+
+    if(entry->owned_temps != NULL)
+      ast_free(entry->owned_temps);
+
     POOL_FREE(deferred_type_t, entry);
     entry = next;
   }
@@ -3014,6 +3470,9 @@ static void copy_arrow_flags(ast_t* dst, ast_t* src)
 
   if(ast_checkflag(src, AST_FLAG_DEFAULT_TYPEARG))
     ast_setflag(dst, AST_FLAG_DEFAULT_TYPEARG);
+
+  if(ast_checkflag(src, AST_FLAG_BUILT_TYPE))
+    ast_setflag(dst, AST_FLAG_BUILT_TYPE);
 }
 
 static ast_t* reduce_written_arrow(pass_opt_t* opt, ast_t* arrow,
@@ -3127,6 +3586,11 @@ void flatten_re_reduce_arrows_in_tree(pass_opt_t* opt, ast_t** astp)
 
 static ast_result_t flatten_arrow(pass_opt_t* opt, ast_t** astp)
 {
+  if((program_has_type_errortype(*astp) ||
+      (errors_get_count(opt->check.errors) > 0)) &&
+    type_has_errortype(*astp))
+    return AST_ERROR;
+
   AST_GET_CHILDREN(*astp, left, right);
 
   // Flattening the left side can leave a type that can't be a viewpoint. If the
@@ -3194,7 +3658,7 @@ static ast_result_t flatten_arrow(pass_opt_t* opt, ast_t** astp)
         ast_arrow_mark_provenance(copy);
       }
 
-      bool alias_constraint = in_alias_constraint(*astp);
+      bool alias_constraint = typealias_in_alias_constraint(*astp);
       isect_mark_viewed_arrow_result(copy, r_ast, alias_constraint, amp);
       defer_type_at(opt, DEFER_VIEWED_ARROW, copy, place_of(*astp),
         alias_constraint, amp);
@@ -3548,8 +4012,22 @@ ast_result_t pre_pass_flatten(ast_t** astp, pass_opt_t* options)
       break;
 
     case TK_IFTYPE:
-      ok = finish_narrowings(options, ast);
+    {
+      ast_result_t r = finish_narrowings(options, ast);
+
+      if(r == AST_FATAL)
+        return AST_FATAL;
+
+      ok = (r == AST_OK);
+
+      if(program_has_deferred_defaults(ast) &&
+        reify_has_deferred_default_outside_narrowings(ast_childidx(ast, 2)) &&
+        !reify_resolve_deferred_defaults_fixpoint(ast_childidx(ast, 2),
+          REIFY_DEFERRED_SKIP_NARROWINGS, options))
+        return AST_FATAL;
+
       break;
+    }
 
     case TK_FUN:
     case TK_BE:
@@ -3558,7 +4036,32 @@ ast_result_t pre_pass_flatten(ast_t** astp, pass_opt_t* options)
       ast_t* guard = ast_childidx(ast, 5);
 
       if(ast_id(guard) != TK_NONE)
-        ok = finish_narrowings(options, guard);
+      {
+        ast_result_t r = finish_narrowings(options, guard);
+
+        if(r == AST_FATAL)
+          return AST_FATAL;
+
+        ok = (r == AST_OK);
+
+        if(program_has_deferred_defaults(ast))
+        {
+          // Guard narrowings apply to params (3), result (4), and body (7),
+          // not to the method's own typeparams (2; outside_own_guard in
+          // names.c).
+          size_t children[] = {3, 4, 7};
+
+          for(size_t i = 0; i < 3; i++)
+          {
+            ast_t* child = ast_childidx(ast, children[i]);
+
+            if(reify_has_deferred_default_outside_narrowings(child) &&
+              !reify_resolve_deferred_defaults_fixpoint(child,
+                REIFY_DEFERRED_SKIP_NARROWINGS, options))
+              return AST_FATAL;
+          }
+        }
+      }
 
       break;
     }

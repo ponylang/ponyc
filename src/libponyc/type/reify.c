@@ -1,23 +1,40 @@
 #include "reify.h"
 #include "../pkg/program.h"
 #include "../pass/expr.h"
+#include "../pass/flatten.h"
+#include "../pass/names.h"
 #include "../pass/traits.h"
+#include "../pass/typealias_recursion.h"
 #include "isect.h"
 #include "subtype.h"
 #include "typealias.h"
 #include "typeparam.h"
 #include "type_assume.h"
 #include "viewpoint.h"
+#include "written_type.h"
 #include "assemble.h"
 #include "alias.h"
+#include "../ast/frame.h"
 #include "../ast/token.h"
 #include "../ast/astbuild.h"
 #include "../pkg/package.h"
+#include "../../libponyrt/ds/fun.h"
+#include "../../libponyrt/ds/hash.h"
 #include "../../libponyrt/mem/pool.h"
 #include "ponyassert.h"
 #include <string.h>
 #include "cap.h"
 #include "guard.h"
+
+typedef enum
+{
+  REIFY_NONREC_OFF,
+  REIFY_NONREC_CHECK_ALIASES,
+  REIFY_NONREC_EARLY
+} reify_nonrec_mode_t;
+
+static void reify_reduce_arrow_lefts_impl(ast_t* type,
+  reify_nonrec_mode_t nonrec_mode, pass_opt_t* opt);
 
 static ast_t* find_typearg(ast_t* ast, ast_t* typeparams, ast_t* typeargs)
 {
@@ -93,30 +110,63 @@ static bool type_has_deferred_arrow(ast_t* ast)
   return false;
 }
 
+static bool arrow_ready_for_nonrec(ast_t* ast, bool in_typeargs,
+  reify_nonrec_mode_t nonrec_mode, pass_opt_t* opt)
+{
+  if(nonrec_mode == REIFY_NONREC_CHECK_ALIASES)
+    return viewpoint_typeparams_have_caps(ast) && names_resolved(ast) &&
+      !viewpoint_waits_for_aliases(ast);
+
+  if(nonrec_mode == REIFY_NONREC_EARLY)
+    return viewpoint_typeparams_have_caps(ast) && names_resolved(ast) &&
+      (find_illegal_alias(opt, ast) == NULL);
+
+  return viewpoint_can_reduce_arrow_in(ast, in_typeargs);
+}
+
+// Non-NULL while tracking whether reifying a default simplified an arrow or an
+// intersection.
+static __pony_thread_local bool* reify_default_simplified_flag = NULL;
+// True while building a pre-reduction default AST so flatten_substituted keeps
+// TK_ISECTTYPE nodes intact.
+static __pony_thread_local bool reify_no_flatten_isects = false;
+// True while reifying a default whose prechecks will be committed, so
+// reify_ast_impl keeps AST_FLAG_ISECT_CHECKED on inner default type arguments
+// that a committed precheck covers.
+static __pony_thread_local bool reify_preserve_default_stamps = false;
+
 // Reduces the viewpoint `*astp`. `in_typeargs` is whether it is, or is going to
 // be, in a list of type arguments.
-static void reify_arrow(ast_t** astp, bool in_typeargs, pass_opt_t* opt)
+static void reify_arrow(ast_t** astp, bool in_typeargs,
+  reify_nonrec_mode_t nonrec_mode, pass_opt_t* opt)
 {
   ast_t* ast = *astp;
   pony_assert(ast_id(ast) == TK_ARROW);
 
-  if(!viewpoint_can_reduce_arrow_in(ast, in_typeargs))
+  if(!arrow_ready_for_nonrec(ast, in_typeargs, nonrec_mode, opt))
     return;
 
   ast_t* right = ast_childidx(ast, 1);
 
   if(viewpoint_recorded_type(ast) == NULL)
-    reify_reduce_arrow_lefts(right, opt);
+    reify_reduce_arrow_lefts_impl(right, nonrec_mode, opt);
 
   ast_t* r_type = viewpoint_reduce(ast, ast_child(ast), in_typeargs, opt);
 
   if(r_type != NULL)
+  {
+    if(reify_default_simplified_flag != NULL)
+      *reify_default_simplified_flag = true;
+
     ast_replace(astp, r_type);
+  }
 }
 
-static bool is_alias_typeargs(ast_t* ast, bool* alias_resolved)
+static bool is_alias_typeargs(ast_t* ast, bool* alias_resolved,
+  reify_nonrec_mode_t nonrec_mode)
 {
-  if((ast_id(ast) != TK_TYPEARGS) || (ast_parent(ast) == NULL) ||
+  if((nonrec_mode != REIFY_NONREC_OFF) ||
+    (ast_id(ast) != TK_TYPEARGS) || (ast_parent(ast) == NULL) ||
     (ast_id(ast_parent(ast)) != TK_TYPEALIASREF))
   {
     *alias_resolved = false;
@@ -145,7 +195,7 @@ static typealias_arrow_defer_t alias_typearg_defer_action(ast_t* typeargs,
 }
 
 static void reduce_deferred_arrows(ast_t** astp, bool in_typeargs,
-  pass_opt_t* opt)
+  reify_nonrec_mode_t nonrec_mode, pass_opt_t* opt)
 {
   ast_t* ast = *astp;
 
@@ -156,8 +206,8 @@ static void reduce_deferred_arrows(ast_t** astp, bool in_typeargs,
       return;
 
     ast_t* left = ast_child(ast);
-    reduce_deferred_arrows(&left, in_typeargs, opt);
-    reify_arrow(astp, in_typeargs, opt);
+    reduce_deferred_arrows(&left, in_typeargs, nonrec_mode, opt);
+    reify_arrow(astp, in_typeargs, nonrec_mode, opt);
     return;
   }
 
@@ -165,7 +215,7 @@ static void reduce_deferred_arrows(ast_t** astp, bool in_typeargs,
     return;
 
   bool alias_resolved = false;
-  bool check_alias_args = is_alias_typeargs(ast, &alias_resolved);
+  bool check_alias_args = is_alias_typeargs(ast, &alias_resolved, nonrec_mode);
 
   if(ast_id(ast) == TK_TYPEARGS)
     in_typeargs = true;
@@ -179,7 +229,7 @@ static void reduce_deferred_arrows(ast_t** astp, bool in_typeargs,
     if(!check_alias_args ||
       (alias_typearg_defer_action(ast, child, alias_resolved) !=
         TYPEALIAS_ARROW_DEFER))
-      reduce_deferred_arrows(&child, in_typeargs, opt);
+      reduce_deferred_arrows(&child, in_typeargs, nonrec_mode, opt);
 
     if(was_arrow)
       child = typeexpr_hoist_same_kind_child(child);
@@ -188,8 +238,109 @@ static void reduce_deferred_arrows(ast_t** astp, bool in_typeargs,
   }
 }
 
+
+typedef struct reify_temp_reduce_t
+{
+  ast_t* const* temps;
+  size_t pos;
+  size_t count;
+} reify_temp_reduce_t;
+
+static bool tree_has_temp(ast_t* ast, const reify_temp_reduce_t* temp_reduce)
+{
+  if((ast == NULL) || (temp_reduce == NULL))
+    return false;
+
+  if(ast_id(ast) == TK_TYPEPARAMREF)
+  {
+    ast_t* ref_def = (ast_t*)ast_data(ast);
+
+    if(ref_def != NULL)
+    {
+      ast_t* root = typeparam_root(ref_def);
+
+      for(size_t j = temp_reduce->pos; j < temp_reduce->count; j++)
+      {
+        if(root == temp_reduce->temps[j])
+          return true;
+      }
+    }
+  }
+
+  for(ast_t* c = ast_child(ast); c != NULL; c = ast_sibling(c))
+  {
+    if(tree_has_temp(c, temp_reduce))
+      return true;
+  }
+
+  return false;
+}
+
+static bool arrow_tree_has_temp_left(ast_t* ast,
+  const reify_temp_reduce_t* temp_reduce)
+{
+  if((ast == NULL) || (temp_reduce == NULL))
+    return false;
+
+  if((ast_id(ast) == TK_ARROW) && tree_has_temp(ast_child(ast), temp_reduce))
+    return true;
+
+  for(ast_t* c = ast_child(ast); c != NULL; c = ast_sibling(c))
+  {
+    if(arrow_tree_has_temp_left(c, temp_reduce))
+      return true;
+  }
+
+  return false;
+}
+
+static bool arrow_has_alias_or_isect(ast_t* type)
+{
+  switch(ast_id(type))
+  {
+    case TK_TYPEALIASREF:
+    case TK_ISECTTYPE:
+      return true;
+
+    case TK_UNIONTYPE:
+    case TK_TUPLETYPE:
+    case TK_ARROW:
+      for(ast_t* child = ast_child(type); child != NULL;
+        child = ast_sibling(child))
+      {
+        if(arrow_has_alias_or_isect(child))
+          return true;
+      }
+
+      return false;
+
+    default:
+      return false;
+  }
+}
+
+static bool arrow_deferred_for_isect(ast_t* arrow, bool defer_alias_arrows,
+  const reify_temp_reduce_t* temp_reduce)
+{
+  return defer_alias_arrows && arrow_has_alias_or_isect(arrow) &&
+    !arrow_tree_has_temp_left(arrow, temp_reduce);
+}
+
+static void reduce_or_defer_arrow(ast_t** astp, bool in_typeargs,
+  bool defer_alias_arrows, const reify_temp_reduce_t* temp_reduce,
+  reify_nonrec_mode_t nonrec_mode, pass_opt_t* opt)
+{
+  if(!arrow_deferred_for_isect(*astp, defer_alias_arrows, temp_reduce))
+    reify_arrow(astp, in_typeargs, nonrec_mode, opt);
+}
+
+static void flatten_substituted(ast_t** astp, ast_t** before, size_t count,
+  typealias_precheck_t** prechecks, bool nonrec_check);
+
 static void reify_reduce_all_arrows_impl(ast_t** astp, bool in_typeargs,
-  bool defer_structural, pass_opt_t* opt)
+  bool defer_structural, bool defer_alias_arrows,
+  const reify_temp_reduce_t* temp_reduce, reify_nonrec_mode_t nonrec_mode,
+  pass_opt_t* opt)
 {
   ast_t* ast = *astp;
 
@@ -198,18 +349,27 @@ static void reify_reduce_all_arrows_impl(ast_t** astp, bool in_typeargs,
     ast_t* left = ast_child(ast);
 
     if(viewpoint_recorded_type(ast) == NULL)
-      reify_reduce_all_arrows_impl(&left, in_typeargs, false, opt);
+      reify_reduce_all_arrows_impl(&left, in_typeargs, false,
+        defer_alias_arrows, temp_reduce, nonrec_mode, opt);
 
     if(!defer_structural)
     {
-      reify_arrow(astp, in_typeargs, opt);
+      reduce_or_defer_arrow(astp, in_typeargs, defer_alias_arrows, temp_reduce,
+        nonrec_mode, opt);
       ast = *astp;
     }
 
     if(ast_id(ast) == TK_ARROW)
     {
       ast_t* new_right = ast_childidx(ast, 1);
-      reify_reduce_all_arrows_impl(&new_right, in_typeargs, true, opt);
+      bool reduce_inner_temp = arrow_tree_has_temp_left(new_right, temp_reduce);
+      reify_reduce_all_arrows_impl(&new_right, in_typeargs,
+        !reduce_inner_temp, defer_alias_arrows, temp_reduce, nonrec_mode, opt);
+
+      if(reduce_inner_temp && !defer_structural)
+        reduce_or_defer_arrow(astp, in_typeargs, defer_alias_arrows,
+          temp_reduce, nonrec_mode, opt);
+
       return;
     }
   }
@@ -224,7 +384,38 @@ static void reify_reduce_all_arrows_impl(ast_t** astp, bool in_typeargs,
 
   bool child_defer = defer_structural && viewpoint_defers_arrow_container(ast);
   bool alias_resolved = false;
-  bool check_alias_args = is_alias_typeargs(ast, &alias_resolved);
+  bool check_alias_args = is_alias_typeargs(ast, &alias_resolved, nonrec_mode);
+
+  bool is_compound = !typealias_keeping_isects() &&
+    ((ast_id(ast) == TK_UNIONTYPE) || (ast_id(ast) == TK_ISECTTYPE));
+  bool has_arrow_child = false;
+
+  if(is_compound)
+  {
+    for(ast_t* c = ast_child(ast); c != NULL; c = ast_sibling(c))
+    {
+      if(ast_id(c) == TK_ARROW)
+      {
+        has_arrow_child = true;
+        break;
+      }
+    }
+  }
+
+  ast_t* before_stack[8];
+  ast_t** before = NULL;
+  size_t before_count = 0;
+
+  if(has_arrow_child)
+  {
+    before_count = ast_childcount(ast);
+    before = (before_count <= 8) ? before_stack :
+      (ast_t**)ponyint_pool_alloc_size(before_count * sizeof(ast_t*));
+    size_t idx = 0;
+
+    for(ast_t* c = ast_child(ast); c != NULL; c = ast_sibling(c), idx++)
+      before[idx] = c;
+  }
 
   ast_t* child = ast_child(ast);
 
@@ -244,18 +435,29 @@ static void reify_reduce_all_arrows_impl(ast_t** astp, bool in_typeargs,
     }
 
     bool was_arrow = (ast_id(child) == TK_ARROW);
-    reify_reduce_all_arrows_impl(&child, child_in_typeargs, arg_defer, opt);
+    reify_reduce_all_arrows_impl(&child, child_in_typeargs, arg_defer,
+      defer_alias_arrows, temp_reduce, nonrec_mode, opt);
 
-    if(was_arrow)
+    if(was_arrow && (before == NULL))
       child = typeexpr_hoist_same_kind_child(child);
 
     child = ast_sibling(child);
+  }
+
+  if(before != NULL)
+  {
+    flatten_substituted(astp, before, before_count, NULL,
+      nonrec_mode == REIFY_NONREC_CHECK_ALIASES);
+
+    if(before != before_stack)
+      ponyint_pool_free_size(before_count * sizeof(ast_t*), before);
   }
 }
 
 void reify_reduce_all_arrows(ast_t** astp, bool in_typeargs, pass_opt_t* opt)
 {
-  reify_reduce_all_arrows_impl(astp, in_typeargs, false, opt);
+  reify_reduce_all_arrows_impl(astp, in_typeargs, false, false, NULL,
+    REIFY_NONREC_OFF, opt);
 }
 
 bool reify_has_any_arrow(ast_t* type)
@@ -317,7 +519,8 @@ bool reify_needs_arrow_left_reduction(ast_t* type)
   }
 }
 
-void reify_reduce_arrow_lefts(ast_t* type, pass_opt_t* opt)
+static void reify_reduce_arrow_lefts_impl(ast_t* type,
+  reify_nonrec_mode_t nonrec_mode, pass_opt_t* opt)
 {
   if(type == NULL)
     return;
@@ -329,16 +532,17 @@ void reify_reduce_arrow_lefts(ast_t* type, pass_opt_t* opt)
       AST_GET_CHILDREN(type, left, right);
 
       if((viewpoint_recorded_type(type) == NULL) && reify_has_any_arrow(left))
-        reify_reduce_all_arrows(&left, false, opt);
+        reify_reduce_all_arrows_impl(&left, false, false, false, NULL,
+          nonrec_mode, opt);
 
-      reify_reduce_arrow_lefts(right, opt);
+      reify_reduce_arrow_lefts_impl(right, nonrec_mode, opt);
       return;
     }
 
     case TK_TYPEALIASREF:
       for(ast_t* arg = ast_child(ast_childidx(type, 1)); arg != NULL;
         arg = ast_sibling(arg))
-        reify_reduce_arrow_lefts(arg, opt);
+        reify_reduce_arrow_lefts_impl(arg, nonrec_mode, opt);
       return;
 
     case TK_UNIONTYPE:
@@ -346,12 +550,17 @@ void reify_reduce_arrow_lefts(ast_t* type, pass_opt_t* opt)
     case TK_TUPLETYPE:
       for(ast_t* child = ast_child(type); child != NULL;
         child = ast_sibling(child))
-        reify_reduce_arrow_lefts(child, opt);
+        reify_reduce_arrow_lefts_impl(child, nonrec_mode, opt);
       return;
 
     default:
       return;
   }
+}
+
+void reify_reduce_arrow_lefts(ast_t* type, pass_opt_t* opt)
+{
+  reify_reduce_arrow_lefts_impl(type, REIFY_NONREC_OFF, opt);
 }
 
 enum { PENDING_CAPSET_WORK_LIMIT = 4096 };
@@ -530,6 +739,7 @@ static ast_t* apply_pending_capset_to_type_rec(ast_t* type,
       {
         *hit_cycle = true;
       } else if((ctx->steps <= PENDING_CAPSET_WORK_LIMIT) &&
+        !viewpoint_waits_for_aliases(type) &&
         type_has_cap_reachable_arrow(type)) {
         ast_t* unfolded = typealias_unfold_nested(type);
 
@@ -568,7 +778,8 @@ static ast_t* apply_pending_capset_to_type_rec(ast_t* type,
 
       ast_t* r = ast_dup(type);
 
-      if(is_bare(r, ctx->opt) && cap_compatible_with_bare(ctx->cap))
+      if(!viewpoint_waits_for_aliases(r) && is_bare(r, ctx->opt) &&
+        cap_compatible_with_bare(ctx->cap))
       {
         type_replace_cap_eph(r, TK_VAL, TK_NONE);
       } else {
@@ -884,36 +1095,6 @@ bool reify_gets_not_constructable(ast_t* ref, ast_t* typearg)
     (ast_checkflag(ref, AST_FLAG_NOT_CONSTRUCTABLE) || !is_constructable(def));
 }
 
-// Whether `type` has a type alias or intersection outside nominal type
-// arguments. Deferring reduction of such arrows during default-argument
-// reification keeps them intact until PASS_FLATTEN or expr_nominal checks
-// viewed alias intersections, matching top-level PASS_NAME_RESOLUTION before
-// PASS_TYPEALIAS_RECURSION.
-static bool arrow_has_alias_or_isect(ast_t* type)
-{
-  switch(ast_id(type))
-  {
-    case TK_TYPEALIASREF:
-    case TK_ISECTTYPE:
-      return true;
-
-    case TK_UNIONTYPE:
-    case TK_TUPLETYPE:
-    case TK_ARROW:
-      for(ast_t* child = ast_child(type); child != NULL;
-        child = ast_sibling(child))
-      {
-        if(arrow_has_alias_or_isect(child))
-          return true;
-      }
-
-      return false;
-
-    default:
-      return false;
-  }
-}
-
 typedef enum
 {
   REIFY_ARROWS_REDUCE,
@@ -923,7 +1104,8 @@ typedef enum
 
 static void reify_typeparamref(pass_opt_t* opt, ast_t** astp, ast_t* typeparams,
   ast_t* typeargs, reify_arrow_mode_t arrow_mode, bool defer_alias_arrows,
-  typealias_precheck_t** prechecks, bool in_typeargs)
+  reify_nonrec_mode_t nonrec_mode, typealias_precheck_t** prechecks,
+  bool in_typeargs)
 {
   ast_t* ast = *astp;
   pony_assert(ast_id(ast) == TK_TYPEPARAMREF);
@@ -942,11 +1124,12 @@ static void reify_typeparamref(pass_opt_t* opt, ast_t** astp, ast_t* typeparams,
     reify_has_any_arrow(typearg))
   {
     reduced = ast_dup(typearg);
-    reify_reduce_all_arrows(&reduced, arg_in_typeargs, opt);
+    reify_reduce_all_arrows_impl(&reduced, arg_in_typeargs, false, false, NULL,
+      nonrec_mode, opt);
     typearg = reduced;
   } else if(needs_reduce && type_has_deferred_arrow(typearg)) {
     reduced = ast_dup(typearg);
-    reduce_deferred_arrows(&reduced, arg_in_typeargs, opt);
+    reduce_deferred_arrows(&reduced, arg_in_typeargs, nonrec_mode, opt);
     typearg = reduced;
   }
 
@@ -986,6 +1169,25 @@ static void reify_reference(ast_t** astp, ast_t* typeparams, ast_t* typeargs)
 }
 
 
+static int find_typeparam_index(ast_t* ref, ast_t* typeparams)
+{
+  ast_t* ref_def = (ast_t*)ast_data(ref);
+
+  if(ref_def == NULL)
+    return -1;
+
+  ast_t* ref_root = typeparam_root(ref_def);
+  int i = 0;
+
+  for(ast_t* tp = ast_child(typeparams); tp != NULL; tp = ast_sibling(tp), i++)
+  {
+    if(typeparam_root(tp) == ref_root)
+      return i;
+  }
+
+  return -1;
+}
+
 const char* find_dangling_default_ref(ast_t* ast, ast_t* typeparams,
   size_t pos)
 {
@@ -994,21 +1196,10 @@ const char* find_dangling_default_ref(ast_t* ast, ast_t* typeparams,
 
   if(ast_id(ast) == TK_TYPEPARAMREF)
   {
-    ast_t* ref_def = typeparam_root((ast_t*)ast_data(ast));
-    ast_t* tp = ast_child(typeparams);
-    size_t j = 0;
+    int idx = find_typeparam_index(ast, typeparams);
 
-    while(tp != NULL)
-    {
-      if(j >= pos)
-      {
-        ast_t* tp_root = typeparam_root(tp);
-        if(ref_def == tp_root)
-          return ast_name(ast_child(tp));
-      }
-      tp = ast_sibling(tp);
-      j++;
-    }
+    if((idx >= 0) && ((size_t)idx >= pos))
+      return ast_name(ast_child(ast_childidx(typeparams, (size_t)idx)));
   }
 
   for(ast_t* child = ast_child(ast); child != NULL; child = ast_sibling(child))
@@ -1046,41 +1237,129 @@ static bool default_is_not_constructable(ast_t* typeparam, ast_t* reified,
 
 static ast_t* reify_impl(ast_t* ast, ast_t* typeparams, ast_t* typeargs,
   reify_arrow_mode_t arrow_mode, bool defer_alias_arrows,
+  const reify_temp_reduce_t* temp_reduce, reify_nonrec_mode_t nonrec_mode,
   typealias_precheck_t** prechecks, bool in_typeargs, bool canonicalize_unused,
   bool root_in_constraint, pass_opt_t* opt, bool duplicate);
 
+void reify_mark_copied_arrows(ast_t* type)
+{
+  if(type == NULL)
+    return;
+
+  if(ast_id(type) == TK_ARROW)
+    ast_arrow_mark_provenance(type);
+
+  for(ast_t* child = ast_child(type); child != NULL; child = ast_sibling(child))
+    reify_mark_copied_arrows(child);
+}
+
+bool reify_has_deferred_default(ast_t* ast)
+{
+  if(ast == NULL)
+    return false;
+
+  if(((ast_id(ast) == TK_TYPEARGS) || (ast_id(ast) == TK_NONE)) &&
+    ast_checkflag(ast, AST_FLAG_DEFAULT_DEFERRED))
+    return true;
+
+  for(ast_t* child = ast_child(ast); child != NULL; child = ast_sibling(child))
+  {
+    if(reify_has_deferred_default(child))
+      return true;
+  }
+
+  return false;
+}
+
+bool reify_has_deferred_default_outside_narrowings(ast_t* ast)
+{
+  if(ast == NULL)
+    return false;
+
+  token_id id = ast_id(ast);
+
+  if(id == TK_IFTYPE)
+    return false;
+
+  if(((id == TK_TYPEARGS) || (id == TK_NONE)) &&
+    ast_checkflag(ast, AST_FLAG_DEFAULT_DEFERRED))
+    return true;
+
+  bool skip_guarded = ((id == TK_FUN) || (id == TK_BE) || (id == TK_NEW)) &&
+    (ast_id(ast_childidx(ast, 5)) != TK_NONE);
+  size_t idx = 0;
+
+  for(ast_t* child = ast_child(ast); child != NULL;
+    child = ast_sibling(child), idx++)
+  {
+    if(skip_guarded && ((idx == 3) || (idx == 4) || (idx == 5) || (idx == 7)))
+      continue;
+
+    if(reify_has_deferred_default_outside_narrowings(child))
+      return true;
+  }
+
+  return false;
+}
+
+static bool has_deferred_child(ast_t* ast)
+{
+  if(ast == NULL)
+    return false;
+
+  for(ast_t* child = ast_child(ast); child != NULL; child = ast_sibling(child))
+  {
+    if(reify_has_deferred_default(child))
+      return true;
+  }
+
+  return false;
+}
+
+static ast_t* next_wider_typeparam(ast_t* def)
+{
+  ast_t* parent = typeparam_parent(def);
+
+  if(parent != NULL)
+    return parent;
+
+  ast_t* original = (ast_t*)ast_data(def);
+  return (original != def) ? original : NULL;
+}
+
 // Reifies `defarg`, a reference to an alias that is the default of an alias's
 // type parameter. AST_FLAG_NOT_CONSTRUCTABLE only stays on a type in a place
-// where it counts, so this does it in the type arguments of an alias.
+// where it counts, so this does it in the type arguments of an alias. Never
+// mutates or consumes `defarg`.
 static ast_t* reify_alias_default(ast_t* defarg, ast_t* typeparams,
-  ast_t* typeargs, bool defer_alias_arrows, pass_opt_t* opt)
+  ast_t* typeargs, reify_arrow_mode_t arrow_mode, bool defer_alias_arrows,
+  const reify_temp_reduce_t* temp_reduce, reify_nonrec_mode_t nonrec_mode,
+  pass_opt_t* opt)
 {
   ast_t* ref = ast_from(defarg, TK_TYPEALIASREF);
   ast_t* args = ast_from(defarg, TK_TYPEARGS);
   ast_add(ref, args);
-  ast_add(args, defarg);
-  reify_impl(args, typeparams, typeargs, REIFY_ARROWS_REDUCE,
-    defer_alias_arrows, NULL, true, false, false, opt, false);
+  ast_add(args, ast_dup(defarg));
+  reify_impl(args, typeparams, typeargs, arrow_mode, defer_alias_arrows,
+    temp_reduce, nonrec_mode, NULL, true, false, false, opt, false);
   ast_t* reified = ast_pop(args);
+  ast_set_scope(reified, NULL);
   ast_free(ref);
   return reified;
 }
 
-static ast_t* reify_default_impl(ast_t* typeparam, ast_t* typeparams,
-  ast_t* typeargs_so_far, bool defer_alias_arrows, pass_opt_t* opt)
+static ast_t* reify_default_raw(ast_t* typeparam, ast_t* defarg,
+  ast_t* typeparams, ast_t* typeargs_so_far, reify_arrow_mode_t arrow_mode,
+  bool defer_alias_arrows, const reify_temp_reduce_t* temp_reduce,
+  reify_nonrec_mode_t nonrec_mode, pass_opt_t* opt)
 {
-  ast_t* defarg = ast_childidx(typeparam, 2);
-
-  if(ast_id(defarg) == TK_NONE)
-    return NULL;
-
   if(is_alias_typeparam(typeparam) && (ast_id(defarg) == TK_TYPEALIASREF))
-    return reify_alias_default(defarg, typeparams, typeargs_so_far,
-      defer_alias_arrows, opt);
+    return reify_alias_default(defarg, typeparams, typeargs_so_far, arrow_mode,
+      defer_alias_arrows, temp_reduce, nonrec_mode, opt);
 
-  ast_t* reified = reify_impl(defarg, typeparams, typeargs_so_far,
-    REIFY_ARROWS_REDUCE, defer_alias_arrows, NULL, true, false, false, opt,
-    true);
+  ast_t* reified = reify_impl(defarg, typeparams, typeargs_so_far, arrow_mode,
+    defer_alias_arrows, temp_reduce, nonrec_mode, NULL, true, false, false,
+    opt, true);
 
   if(default_is_not_constructable(typeparam, reified, typeparams,
     typeargs_so_far))
@@ -1089,13 +1368,2074 @@ static ast_t* reify_default_impl(ast_t* typeparam, ast_t* typeparams,
   return reified;
 }
 
-// Reify a type parameter's default against the type arguments decided so far.
-// Sibling references in the default must already be TK_TYPEPARAMREF nodes
-// (via resolve_default_typeargs) so that reify() can substitute them.
-ast_t* reify_default(ast_t* typeparam, ast_t* typeparams,
-  ast_t* typeargs_so_far, pass_opt_t* opt)
+static const char* find_dangling_outside_eliminable_pos(ast_t* ast,
+  ast_t* typeparams, size_t pos)
 {
-  return reify_default_impl(typeparam, typeparams, typeargs_so_far, false, opt);
+  if(ast == NULL)
+    return NULL;
+
+  if(ast_id(ast) == TK_ARROW)
+  {
+    ast_t* left = ast_child(ast);
+
+    for(ast_t* rest = ast_sibling(left); rest != NULL; rest = ast_sibling(rest))
+    {
+      const char* name = find_dangling_outside_eliminable_pos(rest, typeparams,
+        pos);
+
+      if(name != NULL)
+        return name;
+    }
+
+    return NULL;
+  }
+
+  if(ast_id(ast) == TK_TYPEALIASREF)
+    return NULL;
+
+  if(ast_id(ast) == TK_TYPEPARAMREF)
+  {
+    int idx = find_typeparam_index(ast, typeparams);
+
+    if((idx >= 0) && ((size_t)idx >= pos))
+      return ast_name(ast_child(ast_childidx(typeparams, (size_t)idx)));
+  }
+
+  for(ast_t* child = ast_child(ast); child != NULL; child = ast_sibling(child))
+  {
+    const char* name = find_dangling_outside_eliminable_pos(child, typeparams,
+      pos);
+
+    if(name != NULL)
+      return name;
+  }
+
+  return NULL;
+}
+
+static const char* find_dangling_temp_ref(ast_t* ast, ast_t* const* temps,
+  ast_t* typeparams, size_t pos, size_t count)
+{
+  if(ast == NULL)
+    return NULL;
+
+  if(ast_id(ast) == TK_TYPEPARAMREF)
+  {
+    ast_t* ref_def = (ast_t*)ast_data(ast);
+
+    if(ref_def != NULL)
+    {
+      ast_t* root = typeparam_root(ref_def);
+
+      for(size_t j = pos; j < count; j++)
+      {
+        if(root == temps[j])
+          return ast_name(ast_child(ast_childidx(typeparams, j)));
+      }
+    }
+  }
+
+  for(ast_t* child = ast_child(ast); child != NULL; child = ast_sibling(child))
+  {
+    const char* name = find_dangling_temp_ref(child, temps, typeparams, pos,
+      count);
+
+    if(name != NULL)
+      return name;
+  }
+
+  return NULL;
+}
+
+static bool tree_has_waiting_alias(ast_t* ast)
+{
+  if(ast == NULL)
+    return false;
+
+  if((ast_id(ast) == TK_TYPEALIASREF) && viewpoint_waits_for_aliases(ast))
+    return true;
+
+  for(ast_t* child = ast_child(ast); child != NULL; child = ast_sibling(child))
+  {
+    if(tree_has_waiting_alias(child))
+      return true;
+  }
+
+  return false;
+}
+
+static bool tree_has_typealiasref(ast_t* ast)
+{
+  if(ast == NULL)
+    return false;
+
+  if(ast_id(ast) == TK_TYPEALIASREF)
+    return true;
+
+  for(ast_t* child = ast_child(ast); child != NULL; child = ast_sibling(child))
+  {
+    if(tree_has_typealiasref(child))
+      return true;
+  }
+
+  return false;
+}
+
+static void ast_stack_push(ast_t*** stack, size_t* len, size_t* cap,
+  ast_t* node)
+{
+  if(*len == *cap)
+  {
+    size_t new_cap = (*cap == 0) ? 16 : (*cap * 2);
+    ast_t** grown = (ast_t**)ponyint_pool_alloc_size(new_cap * sizeof(ast_t*));
+
+    if(*stack != NULL)
+    {
+      memcpy(grown, *stack, *len * sizeof(ast_t*));
+      ponyint_pool_free_size(*cap * sizeof(ast_t*), *stack);
+    }
+
+    *stack = grown;
+    *cap = new_cap;
+  }
+
+  (*stack)[(*len)++] = node;
+}
+
+static size_t deferred_ptr_hash(ast_t* ast)
+{
+  return ponyint_hash_ptr(ast);
+}
+
+static bool deferred_ptr_cmp(ast_t* a, ast_t* b)
+{
+  return a == b;
+}
+
+DECLARE_HASHMAP(deferred_node_set, deferred_node_set_t, ast_t);
+DEFINE_HASHMAP(deferred_node_set, deferred_node_set_t, ast_t,
+  deferred_ptr_hash, deferred_ptr_cmp, NULL);
+
+static bool deferred_set_contains(deferred_node_set_t* set, ast_t* node)
+{
+  size_t idx = HASHMAP_UNKNOWN;
+  return deferred_node_set_get(set, node, &idx) != NULL;
+}
+
+static void deferred_set_add(deferred_node_set_t* set, ast_t* node)
+{
+  size_t idx = HASHMAP_UNKNOWN;
+
+  if(deferred_node_set_get(set, node, &idx) == NULL)
+    deferred_node_set_putindex(set, node, idx);
+}
+
+// Distinct readiness states for a type parameter's constraint before cap
+// computation. Ordered by priority: INVALID > WAITING > HIT_DEFERRED > READY.
+typedef enum
+{
+  CONSTRAINT_READY = 0,
+  CONSTRAINT_HIT_DEFERRED = 1,
+  CONSTRAINT_WAITING = 2,
+  CONSTRAINT_INVALID = 3
+} constraint_ready_t;
+
+static constraint_ready_t combine_constraint_ready(constraint_ready_t a,
+  constraint_ready_t b)
+{
+  return (a > b) ? a : b;
+}
+
+typedef struct constraint_check_ctx_t
+{
+  deferred_node_set_t seen_defs;
+  deferred_node_set_t seen_tps;
+  bool has_unfinished_narrowing;
+  reify_nonrec_mode_t nonrec_mode;
+  ast_t* subst_typeparams;
+  size_t subst_prefix_len;
+  deferred_node_set_t* modified_aliases;
+  written_types_t* live_written;
+  pass_opt_t* opt;
+} constraint_check_ctx_t;
+
+static void constraint_check_ctx_init(constraint_check_ctx_t* cc,
+  reify_nonrec_mode_t nonrec_mode, ast_t* subst_typeparams,
+  size_t subst_prefix_len, deferred_node_set_t* modified_aliases,
+  written_types_t* live_written, pass_opt_t* opt)
+{
+  memset(cc, 0, sizeof(constraint_check_ctx_t));
+  deferred_node_set_init(&cc->seen_defs, 16);
+  deferred_node_set_init(&cc->seen_tps, 16);
+  cc->nonrec_mode = nonrec_mode;
+  cc->subst_typeparams = subst_typeparams;
+  cc->subst_prefix_len = subst_prefix_len;
+  cc->modified_aliases = modified_aliases;
+  cc->live_written = live_written;
+  cc->opt = opt;
+}
+
+static void constraint_check_ctx_destroy(constraint_check_ctx_t* cc)
+{
+  deferred_node_set_destroy(&cc->seen_defs);
+  deferred_node_set_destroy(&cc->seen_tps);
+}
+
+static constraint_ready_t orig_typeparam_constraint_ready(ast_t* def,
+  constraint_check_ctx_t* cc, bool use_subst_prefix);
+
+static constraint_ready_t constraint_walk_check(ast_t* c,
+  constraint_check_ctx_t* cc, bool use_subst_prefix)
+{
+  if(c == NULL)
+    return CONSTRAINT_READY;
+
+  switch(ast_id(c))
+  {
+    case TK_ISECTTYPE:
+    {
+      if(ast_checkflag(c, AST_FLAG_MODIFIED_SUBJECT) &&
+        (ast_childcount(c) == 2))
+        return constraint_walk_check(ast_child(c), cc, use_subst_prefix);
+
+      constraint_ready_t ready = CONSTRAINT_READY;
+
+      for(ast_t* child = ast_child(c);
+        (child != NULL) && (ready != CONSTRAINT_INVALID);
+        child = ast_sibling(child))
+      {
+        ready = combine_constraint_ready(ready,
+          constraint_walk_check(child, cc, use_subst_prefix));
+      }
+
+      return ready;
+    }
+
+    case TK_UNIONTYPE:
+    case TK_TUPLETYPE:
+    {
+      constraint_ready_t ready = CONSTRAINT_READY;
+
+      for(ast_t* child = ast_child(c);
+        (child != NULL) && (ready != CONSTRAINT_INVALID);
+        child = ast_sibling(child))
+      {
+        ready = combine_constraint_ready(ready,
+          constraint_walk_check(child, cc, use_subst_prefix));
+      }
+
+      return ready;
+    }
+
+    case TK_TYPEALIASREF:
+    {
+      ast_t* typeargs = ast_childidx(c, 1);
+
+      if(ast_checkflag(typeargs, AST_FLAG_DEFAULT_DEFERRED))
+        return CONSTRAINT_HIT_DEFERRED;
+
+      ast_t* def = (ast_t*)ast_data(c);
+      ast_t* body = ((def != NULL) && (ast_id(def) == TK_TYPE)) ?
+        typealias_body(def) : NULL;
+
+      if((def != NULL) && (cc->modified_aliases != NULL) &&
+        deferred_set_contains(cc->modified_aliases, def))
+        return CONSTRAINT_HIT_DEFERRED;
+
+      if(((cc->nonrec_mode == REIFY_NONREC_CHECK_ALIASES) &&
+          viewpoint_waits_for_aliases(c)) ||
+        ((body != NULL) && !names_resolved(body)))
+        return CONSTRAINT_WAITING;
+
+      constraint_ready_t ready = CONSTRAINT_READY;
+
+      for(ast_t* arg = ast_child(typeargs);
+        (arg != NULL) && (ready != CONSTRAINT_INVALID);
+        arg = ast_sibling(arg))
+      {
+        ready = combine_constraint_ready(ready,
+          constraint_walk_check(arg, cc, use_subst_prefix));
+      }
+
+      if((ready != CONSTRAINT_INVALID) && (def != NULL) && (body != NULL) &&
+        !deferred_set_contains(&cc->seen_defs, def))
+      {
+        deferred_set_add(&cc->seen_defs, def);
+        ready = combine_constraint_ready(ready,
+          constraint_walk_check(body, cc, false));
+      }
+
+      return ready;
+    }
+
+    case TK_ARROW:
+    {
+      ast_t* recorded = viewpoint_recorded_type(c);
+
+      if(recorded != NULL)
+        return constraint_walk_check(recorded, cc, use_subst_prefix);
+
+      return constraint_walk_check(ast_childidx(c, 1), cc, use_subst_prefix);
+    }
+
+    case TK_LAMBDATYPE:
+    case TK_BARELAMBDATYPE:
+      return CONSTRAINT_WAITING;
+
+    case TK_NOMINAL:
+      return (ast_data(c) == NULL) ? CONSTRAINT_WAITING : CONSTRAINT_READY;
+
+    case TK_TYPEPARAMREF:
+    {
+      if(!type_starts_with_pending_capset(c))
+      {
+        ast_t* tp_def = (ast_t*)ast_data(c);
+
+        if(tp_def != NULL)
+        {
+          if(use_subst_prefix && (cc->subst_typeparams != NULL))
+          {
+            int idx = find_typeparam_index(c, cc->subst_typeparams);
+
+            if((idx >= 0) && ((size_t)idx < cc->subst_prefix_len))
+              return CONSTRAINT_READY;
+          }
+
+          return orig_typeparam_constraint_ready(tp_def, cc, use_subst_prefix);
+        }
+      }
+
+      return CONSTRAINT_READY;
+    }
+
+    default:
+      return CONSTRAINT_READY;
+  }
+}
+
+static constraint_ready_t orig_typeparam_constraint_ready(ast_t* def,
+  constraint_check_ctx_t* cc, bool use_subst_prefix)
+{
+  constraint_ready_t ready = CONSTRAINT_READY;
+
+  for(ast_t* tp = def; (tp != NULL) && (ready != CONSTRAINT_INVALID);
+    tp = next_wider_typeparam(tp))
+  {
+    if(deferred_set_contains(&cc->seen_tps, tp))
+      continue;
+
+    deferred_set_add(&cc->seen_tps, tp);
+
+    if(typeparam_modified_narrowing(tp) != NULL)
+      cc->has_unfinished_narrowing = true;
+
+    ast_t* c = ast_childidx(tp, 1);
+
+    if(ast_id(c) == TK_NONE)
+      continue;
+
+    if(!names_resolved(c) ||
+      ((cc->nonrec_mode == REIFY_NONREC_CHECK_ALIASES) &&
+        viewpoint_waits_for_aliases(c)))
+    {
+      ready = combine_constraint_ready(ready, CONSTRAINT_WAITING);
+      continue;
+    }
+
+    constraint_ready_t walk_ready = constraint_walk_check(c, cc,
+      use_subst_prefix);
+
+    if((walk_ready == CONSTRAINT_READY) &&
+      !ast_checkflag(c, AST_FLAG_SYNTHESIZED))
+    {
+      bool post_recursion =
+        (program_last_pass_done(c) >= PASS_TYPEALIAS_RECURSION);
+      bool valid = post_recursion ? written_type_can_be_constraint(c) :
+        written_type_can_be_constraint_live(c, cc->live_written);
+
+      if(!valid)
+        walk_ready = CONSTRAINT_INVALID;
+    }
+
+    ready = combine_constraint_ready(ready, walk_ready);
+  }
+
+  return ready;
+}
+
+static bool types_hit_deferred_alias_impl(ast_t* const* roots,
+  size_t root_count, ast_t* const* seed_defs, size_t seed_count,
+  reify_nonrec_mode_t nonrec_mode, deferred_node_set_t* modified_aliases)
+{
+  if((roots == NULL) || (root_count == 0))
+    return false;
+
+  deferred_node_set_t seen_defs;
+  deferred_node_set_init(&seen_defs, 16);
+
+  for(size_t i = 0; i < seed_count; i++)
+  {
+    if(seed_defs[i] != NULL)
+      deferred_set_add(&seen_defs, seed_defs[i]);
+  }
+
+  size_t stack_cap = (root_count > 32) ? root_count : 32;
+  size_t stack_len = 0;
+  ast_t** stack = (ast_t**)ponyint_pool_alloc_size(stack_cap * sizeof(ast_t*));
+
+  for(size_t i = 0; i < root_count; i++)
+  {
+    if(roots[i] != NULL)
+      stack[stack_len++] = roots[i];
+  }
+
+  bool hit = false;
+
+  while((stack_len > 0) && !hit)
+  {
+    ast_t* node = stack[--stack_len];
+
+    if(node == NULL)
+      continue;
+
+    token_id id = ast_id(node);
+
+    if(((id == TK_TYPEARGS) || (id == TK_NONE)) &&
+      ast_checkflag(node, AST_FLAG_DEFAULT_DEFERRED))
+    {
+      hit = true;
+      break;
+    }
+
+    switch(id)
+    {
+      case TK_ARROW:
+      {
+        AST_GET_CHILDREN(node, left, right);
+        ast_stack_push(&stack, &stack_len, &stack_cap, right);
+        ast_stack_push(&stack, &stack_len, &stack_cap, left);
+        break;
+      }
+
+      case TK_NOMINAL:
+      {
+        ast_t* ta = ast_childidx(node, 2);
+
+        if(ta != NULL)
+          ast_stack_push(&stack, &stack_len, &stack_cap, ta);
+
+        ast_t* def = (ast_t*)ast_data(node);
+
+        if((def != NULL) && is_lambda_type_def(def))
+        {
+          if((modified_aliases != NULL) &&
+            deferred_set_contains(modified_aliases, def))
+          {
+            hit = true;
+            break;
+          }
+
+          if(!deferred_set_contains(&seen_defs, def))
+          {
+            deferred_set_add(&seen_defs, def);
+            ast_t* members = ast_childidx(def, 4);
+
+            for(ast_t* m = ast_child(members); m != NULL; m = ast_sibling(m))
+            {
+              ast_stack_push(&stack, &stack_len, &stack_cap,
+                ast_childidx(m, 2));
+              ast_stack_push(&stack, &stack_len, &stack_cap,
+                ast_childidx(m, 3));
+              ast_stack_push(&stack, &stack_len, &stack_cap,
+                ast_childidx(m, 4));
+            }
+          }
+        }
+        break;
+      }
+
+      case TK_UNIONTYPE:
+      case TK_ISECTTYPE:
+      case TK_TUPLETYPE:
+      case TK_TYPEARGS:
+      case TK_TYPEPARAMS:
+      case TK_TYPEPARAM:
+      case TK_PARAMS:
+      case TK_PARAM:
+        for(ast_t* child = ast_child(node); child != NULL;
+          child = ast_sibling(child))
+          ast_stack_push(&stack, &stack_len, &stack_cap, child);
+        break;
+
+      case TK_TYPEALIASREF:
+      {
+        ast_t* ta = ast_childidx(node, 1);
+
+        if((ta != NULL) && ast_checkflag(ta, AST_FLAG_DEFAULT_DEFERRED))
+        {
+          hit = true;
+          break;
+        }
+
+        if(ta != NULL)
+          ast_stack_push(&stack, &stack_len, &stack_cap, ta);
+
+        if((nonrec_mode == REIFY_NONREC_CHECK_ALIASES) &&
+          viewpoint_waits_for_aliases(node))
+          break;
+
+        ast_t* def = (ast_t*)ast_data(node);
+
+        if((def != NULL) && (ast_id(def) == TK_TYPE))
+        {
+          if((modified_aliases != NULL) &&
+            deferred_set_contains(modified_aliases, def))
+          {
+            hit = true;
+            break;
+          }
+
+          if(!deferred_set_contains(&seen_defs, def))
+          {
+            deferred_set_add(&seen_defs, def);
+            ast_t* body = typealias_body(def);
+
+            if(body != NULL)
+              ast_stack_push(&stack, &stack_len, &stack_cap, body);
+          }
+        }
+        break;
+      }
+
+      default:
+        break;
+    }
+  }
+
+  ponyint_pool_free_size(stack_cap * sizeof(ast_t*), stack);
+  deferred_node_set_destroy(&seen_defs);
+  return hit;
+}
+
+static bool type_hits_deferred_alias_impl(ast_t* root,
+  reify_nonrec_mode_t nonrec_mode, deferred_node_set_t* modified_aliases)
+{
+  if(root == NULL)
+    return false;
+
+  return types_hit_deferred_alias_impl(&root, 1, NULL, 0, nonrec_mode,
+    modified_aliases);
+}
+
+bool reify_type_hits_deferred_alias(ast_t* type)
+{
+  return type_hits_deferred_alias_impl(type, REIFY_NONREC_OFF, NULL);
+}
+
+bool reify_alias_defs_hit_deferred(ast_t* const* defs, size_t count)
+{
+  if((defs == NULL) || (count == 0))
+    return false;
+
+  for(size_t i = 0; i < count; i++)
+  {
+    if(reify_has_deferred_default(defs[i]))
+      return true;
+  }
+
+  ast_t** bodies = (ast_t**)ponyint_pool_alloc_size(count * sizeof(ast_t*));
+
+  for(size_t i = 0; i < count; i++)
+    bodies[i] = ast_childidx(defs[i], 3);
+
+  bool hit = types_hit_deferred_alias_impl(bodies, count, defs, count,
+    REIFY_NONREC_OFF, NULL);
+  ponyint_pool_free_size(count * sizeof(ast_t*), bodies);
+  return hit;
+}
+
+static bool tree_references_earlier_param(ast_t* tree, ast_t* typeparams,
+  size_t pos)
+{
+  if(tree == NULL)
+    return false;
+
+  if(ast_id(tree) == TK_TYPEPARAMREF)
+  {
+    int idx = find_typeparam_index(tree, typeparams);
+
+    if((idx >= 0) && ((size_t)idx < pos))
+      return true;
+  }
+
+  for(ast_t* c = ast_child(tree); c != NULL; c = ast_sibling(c))
+  {
+    if(tree_references_earlier_param(c, typeparams, pos))
+      return true;
+  }
+
+  return false;
+}
+
+static void mark_referenced_typeparams(ast_t* tree, ast_t* typeparams,
+  bool* referenced, size_t min_idx, size_t count, bool* changed_out)
+{
+  if(tree == NULL)
+    return;
+
+  if(ast_id(tree) == TK_TYPEPARAMREF)
+  {
+    int idx = find_typeparam_index(tree, typeparams);
+
+    if((idx >= 0) && ((size_t)idx >= min_idx) && ((size_t)idx < count) &&
+      !referenced[idx])
+    {
+      referenced[idx] = true;
+
+      if(changed_out != NULL)
+        *changed_out = true;
+    }
+  }
+
+  for(ast_t* c = ast_child(tree); c != NULL; c = ast_sibling(c))
+    mark_referenced_typeparams(c, typeparams, referenced, min_idx, count,
+      changed_out);
+}
+
+static constraint_ready_t check_typeparamrefs_in_tree(ast_t* tree,
+  ast_t* skip_typeparams, constraint_check_ctx_t* cc)
+{
+  if(tree == NULL)
+    return CONSTRAINT_READY;
+
+  constraint_ready_t ready = CONSTRAINT_READY;
+
+  if((ast_id(tree) == TK_TYPEPARAMREF) &&
+    !type_starts_with_pending_capset(tree))
+  {
+    if((skip_typeparams == NULL) ||
+      (find_typeparam_index(tree, skip_typeparams) < 0))
+    {
+      ast_t* tp_def = (ast_t*)ast_data(tree);
+
+      if(tp_def != NULL)
+        ready = combine_constraint_ready(ready,
+          orig_typeparam_constraint_ready(tp_def, cc, false));
+    }
+  }
+
+  for(ast_t* c = ast_child(tree); c != NULL; c = ast_sibling(c))
+  {
+    ready = combine_constraint_ready(ready,
+      check_typeparamrefs_in_tree(c, skip_typeparams, cc));
+  }
+
+  return ready;
+}
+
+static void rewrite_temp_typeparam_refs(ast_t* tree, ast_t* typeparams,
+  ast_t* const* temps, size_t pos, size_t count)
+{
+  if(tree == NULL)
+    return;
+
+  if(ast_id(tree) == TK_TYPEPARAMREF)
+  {
+    int idx = find_typeparam_index(tree, typeparams);
+
+    if((idx >= 0) && ((size_t)idx >= pos) && ((size_t)idx < count))
+      ast_setdata(tree, temps[idx]);
+  }
+
+  for(ast_t* c = ast_child(tree); c != NULL; c = ast_sibling(c))
+    rewrite_temp_typeparam_refs(c, typeparams, temps, pos, count);
+}
+
+static bool is_written_capset_ref(ast_t* ref)
+{
+  return type_starts_with_pending_capset(ref) ||
+    (ast_checkflag(ast_childidx(ref, 1), AST_FLAG_WRITTEN_CAP) &&
+      is_cap_set(type_start_cap(ref)));
+}
+
+static void populate_typeparam_caps_in_tree(ast_t* tree,
+  ast_t* skip_typeparams, bool refresh, bool* missing_cap_out)
+{
+  if(tree == NULL)
+    return;
+
+  if((ast_id(tree) == TK_TYPEPARAMREF) && !is_written_capset_ref(tree))
+  {
+    if((skip_typeparams == NULL) ||
+      (find_typeparam_index(tree, skip_typeparams) < 0))
+    {
+      if(refresh || (type_start_cap(tree) == TK_NONE))
+      {
+        if(refresh)
+          type_set_start_cap(tree, TK_NONE);
+
+        typeparam_set_cap(tree);
+
+        if(type_start_cap(tree) == TK_NONE)
+        {
+          ast_t* def = (ast_t*)ast_data(tree);
+
+          // A narrowed constraint in an iftype or guard branch can be legally
+          // uninhabited; walk up wider narrowings to find the tightest valid
+          // enclosing capability before falling back to the declared parameter.
+          for(ast_t* cur = (def != NULL) ? next_wider_typeparam(def) : NULL;
+            cur != NULL; cur = next_wider_typeparam(cur))
+          {
+            ast_setdata(tree, cur);
+            typeparam_set_cap(tree);
+
+            if(type_start_cap(tree) != TK_NONE)
+              break;
+          }
+
+          ast_setdata(tree, def);
+
+          if((missing_cap_out != NULL) && (type_start_cap(tree) == TK_NONE))
+            *missing_cap_out = true;
+        }
+      }
+    }
+  }
+
+  for(ast_t* c = ast_child(tree); c != NULL; c = ast_sibling(c))
+    populate_typeparam_caps_in_tree(c, skip_typeparams, refresh,
+      missing_cap_out);
+}
+
+typedef enum
+{
+  REIFY_DEFAULT_OK,
+  REIFY_DEFAULT_NONE,
+  REIFY_DEFAULT_WAITED,
+  REIFY_DEFAULT_DANGLING,
+  REIFY_DEFAULT_INVALID_CONSTRAINT
+} reify_default_status_t;
+
+typedef struct reify_default_opts_t
+{
+  bool defer_alias_arrows;
+  bool check_written_constraints;
+  bool defer_in_narrowings;
+  bool allow_wait_deferred;
+  reify_nonrec_mode_t nonrec_mode;
+  deferred_node_set_t* modified_aliases;
+  written_types_t* live_written;
+  ast_t* owner_typeargs;
+} reify_default_opts_t;
+
+typedef struct reify_precheck_item_t
+{
+  ast_t* pre_reduce;
+  ast_t* owned_temps;
+  const typeparam_default_precheck_t* src_precheck;
+  size_t slot_index;
+  struct reify_precheck_item_t* next;
+} reify_precheck_item_t;
+
+static void free_reify_prechecks(reify_precheck_item_t* head)
+{
+  while(head != NULL)
+  {
+    reify_precheck_item_t* next = head->next;
+    ast_free_unattached(head->pre_reduce);
+    ast_free_unattached(head->owned_temps);
+    POOL_FREE(reify_precheck_item_t, head);
+    head = next;
+  }
+}
+
+static void append_reify_precheck(reify_precheck_item_t** head,
+  reify_precheck_item_t** tail, ast_t* pre_reduce, ast_t* owned_temps,
+  const typeparam_default_precheck_t* src_precheck, size_t slot_index)
+{
+  reify_precheck_item_t* item = POOL_ALLOC(reify_precheck_item_t);
+  item->pre_reduce = pre_reduce;
+  item->owned_temps = owned_temps;
+  item->src_precheck = src_precheck;
+  item->slot_index = slot_index;
+  item->next = NULL;
+
+  if(*tail == NULL)
+    *head = item;
+  else
+    (*tail)->next = item;
+
+  *tail = item;
+}
+
+static bool is_inside_alias_body(ast_t* node);
+
+static ast_t* enclosing_alias_default_tp(ast_t* node)
+{
+  ast_t* child = node;
+
+  for(ast_t* p = ast_parent(node); p != NULL; child = p, p = ast_parent(p))
+  {
+    if((ast_id(p) == TK_TYPEPARAM) && (child == ast_childidx(p, 2)) &&
+      (ast_parent(p) != NULL) && (ast_parent(ast_parent(p)) != NULL) &&
+      (ast_id(ast_parent(ast_parent(p))) == TK_TYPE))
+      return p;
+  }
+
+  return NULL;
+}
+
+static ast_t* enclosing_alias_lambda_iface(ast_t* node, pass_opt_t* opt)
+{
+  if((node == NULL) || (opt == NULL))
+    return NULL;
+
+  ast_t* entity = typealias_enclosing_entity(node);
+  return ((entity != NULL) && is_alias_lambda_type(entity, opt)) ?
+    entity : NULL;
+}
+
+static alias_paths_t alias_paths_to_subtree(ast_t* root, ast_t* node)
+{
+  if((root == NULL) || (node == NULL))
+    return 0;
+
+  size_t cap = 16;
+  size_t len = 0;
+  ast_t** chain = (ast_t**)ponyint_pool_alloc_size(cap * sizeof(ast_t*));
+  ast_t* p = node;
+
+  for(; (p != NULL) && (p != root); p = ast_parent(p))
+    ast_stack_push(&chain, &len, &cap, p);
+
+  if(p != root)
+  {
+    ponyint_pool_free_size(cap * sizeof(ast_t*), chain);
+    return 0;
+  }
+
+  alias_paths_t at = 1;
+
+  for(size_t k = len; k > 0; k--)
+  {
+    ast_t* cur = chain[k - 1];
+    ast_t* next = (k >= 2) ? chain[k - 2] : NULL;
+
+    switch(ast_id(cur))
+    {
+      case TK_NOMINAL:
+        if(next == ast_childidx(cur, 2))
+          at = alias_paths_cross(at, ALIAS_PATH_NOMINAL);
+        break;
+
+      case TK_TUPLETYPE:
+        at = alias_paths_cross(at, ALIAS_PATH_TUPLE);
+        break;
+
+      case TK_ARROW:
+        if((next != NULL) && (next == ast_child(cur)))
+          at = alias_paths_cross(at, ALIAS_PATH_ARROW_LEFT);
+        else if((next != NULL) && (next == ast_childidx(cur, 1)))
+          at = alias_paths_cross(at, ALIAS_PATH_MODIFIED);
+        break;
+
+      case TK_TYPEALIASREF:
+        if((next == ast_childidx(cur, 1)) && (k >= 3))
+        {
+          ast_t* def = (ast_t*)ast_data(cur);
+
+          if((def != NULL) && (ast_id(def) == TK_TYPE))
+          {
+            if((ast_id(ast_childidx(cur, 2)) != TK_NONE) ||
+              (ast_id(ast_childidx(cur, 3)) != TK_NONE))
+              at = alias_paths_cross(at, ALIAS_PATH_MODIFIED);
+
+            size_t idx = ast_index(chain[k - 3]);
+            alias_paths_t inner = typealias_param_paths(def, idx);
+            at = alias_paths_compose(at, inner);
+          }
+        }
+        break;
+
+      default: {}
+    }
+  }
+
+  ponyint_pool_free_size(cap * sizeof(ast_t*), chain);
+  return at;
+}
+
+static bool needs_defer_default_isect(ast_t* owner, pass_opt_t* opt)
+{
+  if(owner == NULL)
+    return false;
+
+  ast_t* program = ast_nearest(owner, TK_PROGRAM);
+
+  if(program == NULL)
+    return (opt != NULL) && (opt->program_pass <= PASS_TRAITS);
+
+  if(program_last_pass_done(program) < PASS_TRAITS)
+    return true;
+
+  ast_t* entity = typealias_enclosing_entity(owner);
+  return (entity != NULL) &&
+    ((pass_id)ast_checkflag(entity, AST_FLAG_PASS_MASK) < PASS_TRAITS);
+}
+
+static void rebind_temp_refs(ast_t* node, ast_t* const* old_temps,
+  ast_t* const* new_temps, size_t pos, size_t count)
+{
+  if(node == NULL)
+    return;
+
+  if(ast_id(node) == TK_TYPEPARAMREF)
+  {
+    ast_t* def = (ast_t*)ast_data(node);
+
+    for(size_t j = pos; j < count; j++)
+    {
+      if((old_temps[j] != NULL) && (def == old_temps[j]))
+      {
+        ast_setdata(node, new_temps[j]);
+        break;
+      }
+    }
+  }
+
+  if(ast_type(node) != NULL)
+    rebind_temp_refs(ast_type(node), old_temps, new_temps, pos, count);
+
+  for(ast_t* c = ast_child(node); c != NULL; c = ast_sibling(c))
+    rebind_temp_refs(c, old_temps, new_temps, pos, count);
+}
+
+static ast_t* clone_owned_temps(ast_t* copy, ast_t* extra,
+  ast_t* const* temps, size_t pos, size_t count)
+{
+  if(temps == NULL)
+    return NULL;
+
+  reify_temp_reduce_t tr = {temps, pos, count};
+
+  if(!tree_has_temp(copy, &tr) &&
+    ((extra == NULL) || !tree_has_temp(extra, &tr)))
+    return NULL;
+
+  ast_t* owned = ast_from(copy, TK_TYPEPARAMS);
+  ast_set_scope(owned, NULL);
+  ast_t** clones = (ast_t**)ponyint_pool_alloc_size(count * sizeof(ast_t*));
+  memset(clones, 0, count * sizeof(ast_t*));
+
+  for(size_t j = pos; j < count; j++)
+  {
+    if(temps[j] != NULL)
+    {
+      clones[j] = ast_dup(temps[j]);
+      ast_setdata(clones[j], clones[j]);
+      ast_append(owned, clones[j]);
+    }
+  }
+
+  for(size_t j = pos; j < count; j++)
+  {
+    if(clones[j] != NULL)
+      rebind_temp_refs(clones[j], temps, clones, pos, count);
+  }
+
+  rebind_temp_refs(copy, temps, clones, pos, count);
+
+  if(extra != NULL)
+    rebind_temp_refs(extra, temps, clones, pos, count);
+
+  ponyint_pool_free_size(count * sizeof(ast_t*), clones);
+  return owned;
+}
+
+static bool tree_has_alias_or_isect(ast_t* node)
+{
+  if(node == NULL)
+    return false;
+
+  token_id id = ast_id(node);
+
+  if((id == TK_TYPEALIASREF) || (id == TK_ISECTTYPE))
+    return true;
+
+  for(ast_t* c = ast_child(node); c != NULL; c = ast_sibling(c))
+  {
+    if(tree_has_alias_or_isect(c))
+      return true;
+  }
+
+  return false;
+}
+
+static ast_t* build_pre_reduce_subst_args(ast_t* subst_args,
+  ast_t* owner_typeargs, size_t pos, bool* owned_out)
+{
+  *owned_out = false;
+
+  if((owner_typeargs == NULL) || (ast_id(owner_typeargs) != TK_TYPEARGS) ||
+    !program_aliases_checked(owner_typeargs) ||
+    is_inside_alias_body(owner_typeargs) ||
+    (enclosing_alias_default_tp(owner_typeargs) != NULL))
+    return subst_args;
+
+  ast_t* copy = NULL;
+  ast_t* arg_copy = NULL;
+  ast_t* sib = ast_child(owner_typeargs);
+  size_t j = 0;
+
+  for(; (sib != NULL) && (j < pos); sib = ast_sibling(sib), j++)
+  {
+    alias_paths_t paths = 0;
+
+    if(typealias_typearg_paths(owner_typeargs, sib, &paths, NULL) &&
+      (paths == 0))
+    {
+      if(arg_copy != NULL)
+        arg_copy = ast_sibling(arg_copy);
+      continue;
+    }
+
+    if(copy == NULL)
+    {
+      copy = ast_dup(subst_args);
+      *owned_out = true;
+      arg_copy = ast_childidx(copy, j);
+    }
+
+    if(arg_copy != NULL)
+    {
+      isect_stamp_nominal_isects_checked(arg_copy);
+      arg_copy = ast_sibling(arg_copy);
+    }
+  }
+
+  return (copy != NULL) ? copy : subst_args;
+}
+
+static void maybe_record_default_precheck(ast_t* typeparam, ast_t* defarg,
+  ast_t* typeparams, ast_t* subst_args, ast_t* reified, size_t pos,
+  const reify_default_opts_t* opts, ast_t* const* temps, size_t count,
+  bool simplified, reify_precheck_item_t** prechecks_head,
+  reify_precheck_item_t** prechecks_tail, pass_opt_t* opt)
+{
+  if(!simplified || (prechecks_head == NULL))
+    return;
+
+  if(!tree_has_alias_or_isect(defarg) &&
+    !tree_has_alias_or_isect(subst_args))
+    return;
+
+  bool pre_args_owned = false;
+  ast_t* pre_args = build_pre_reduce_subst_args(subst_args,
+    opts->owner_typeargs, pos, &pre_args_owned);
+  bool prev_no_flatten = reify_no_flatten_isects;
+  reify_no_flatten_isects = true;
+  ast_t* pre_reduce = reify_default_raw(typeparam, defarg, typeparams,
+    pre_args, REIFY_ARROWS_DEFER_ALL, true, NULL, opts->nonrec_mode, opt);
+  reify_no_flatten_isects = prev_no_flatten;
+
+  if(pre_args_owned)
+    ast_free_unattached(pre_args);
+
+  if(!type_same_tree(reified, pre_reduce))
+  {
+    ast_t* owned_temps = (temps != NULL) ?
+      clone_owned_temps(pre_reduce, NULL, temps, pos, count) : NULL;
+    append_reify_precheck(prechecks_head, prechecks_tail, pre_reduce,
+      owned_temps, NULL, pos);
+  } else {
+    ast_free_unattached(pre_reduce);
+  }
+}
+
+static void propagate_typeparam_default_prechecks(ast_t* typeparam,
+  ast_t* typeparams, ast_t* subst_args, size_t pos,
+  const reify_default_opts_t* opts, ast_t* const* temps, size_t count,
+  reify_precheck_item_t** out_head, reify_precheck_item_t** out_tail,
+  pass_opt_t* opt)
+{
+  const typeparam_default_precheck_t* stored =
+    program_typeparam_default_prechecks(typeparam);
+
+  if((stored == NULL) || (out_head == NULL))
+    return;
+
+  for(const typeparam_default_precheck_t* p = stored; p != NULL; p = p->next)
+  {
+    ast_t* r_base = reify_default_raw(typeparam, p->type, typeparams,
+      subst_args, REIFY_ARROWS_DEFER_ALL, true, NULL, opts->nonrec_mode, opt);
+    ast_t* r_temps = NULL;
+
+    if(p->owned_temps != NULL)
+    {
+      r_temps = reify_impl(p->owned_temps, typeparams, subst_args,
+        REIFY_ARROWS_DEFER_ALL, true, NULL, opts->nonrec_mode, NULL, false,
+        false, false, opt, true);
+
+      for(ast_t* c = ast_child(r_temps); c != NULL; c = ast_sibling(c))
+        ast_setdata(c, c);
+
+      guard_rebind_method_typeparams(r_temps, p->owned_temps, r_temps);
+      guard_rebind_method_typeparams(r_base, p->owned_temps, r_temps);
+    }
+
+    ast_t* outer_temps = clone_owned_temps(r_base, r_temps, temps, pos, count);
+
+    if((outer_temps != NULL) && (r_temps != NULL))
+    {
+      ast_t* c;
+
+      while((c = ast_pop(outer_temps)) != NULL)
+        ast_append(r_temps, c);
+
+      ast_free_unattached(outer_temps);
+      outer_temps = r_temps;
+    } else if(r_temps != NULL) {
+      outer_temps = r_temps;
+    }
+
+    append_reify_precheck(out_head, out_tail, r_base, outer_temps, p, pos);
+  }
+}
+
+static alias_paths_t default_precheck_chain_paths(
+  const typeparam_default_precheck_t* src)
+{
+  alias_paths_t paths = 1;
+
+  for(const typeparam_default_precheck_t* p = src;
+    (p != NULL) && (paths != 0); p = p->parent)
+  {
+    alias_paths_t step = p->paths_frozen ? p->frozen_paths :
+      alias_paths_to_subtree(p->owner_tp, p->arg);
+    paths = alias_paths_compose(paths, step);
+  }
+
+  return paths;
+}
+
+static void freeze_tp_default_precheck_cb(typeparam_default_precheck_t* entry,
+  void* ctx)
+{
+  (void)ctx;
+
+  if(entry->paths_frozen)
+    return;
+
+  entry->frozen_paths = alias_paths_to_subtree(entry->owner_tp, entry->arg);
+  entry->paths_frozen = true;
+  entry->arg = NULL;
+}
+
+void reify_freeze_typeparam_default_prechecks(ast_t* anchor)
+{
+  program_for_each_typeparam_default_precheck(anchor,
+    freeze_tp_default_precheck_cb, NULL);
+}
+
+static void clear_isect_checked_tree(ast_t* node)
+{
+  if(node == NULL)
+    return;
+
+  if((ast_id(node) == TK_ISECTTYPE) || (ast_id(node) == TK_TYPEALIASREF))
+    ast_clearflag(node, AST_FLAG_ISECT_CHECKED);
+
+  for(ast_t* c = ast_child(node); c != NULL; c = ast_sibling(c))
+    clear_isect_checked_tree(c);
+}
+
+static bool is_in_subtree(ast_t* node, ast_t* root)
+{
+  if((node == NULL) || (root == NULL))
+    return false;
+
+  for(ast_t* p = node; p != NULL; p = ast_parent(p))
+  {
+    if(p == root)
+      return true;
+  }
+
+  return false;
+}
+
+static void lambda_precheck_location(ast_t* iface, ast_t* arg,
+  ast_t** method_out, ast_t** root_out, bool* in_constraint_out);
+
+static bool commit_default_prechecks(ast_t* owner_typeargs,
+  reify_precheck_item_t* prechecks, bool report_errors, pass_opt_t* opt)
+{
+  if(prechecks == NULL)
+    return true;
+
+  if((opt != NULL) && (opt->speculative_clause != NULL) &&
+    is_in_subtree(owner_typeargs, ast_childidx(opt->speculative_clause, 1)))
+  {
+    if((owner_typeargs != NULL) && (ast_id(owner_typeargs) == TK_TYPEARGS))
+    {
+      for(reify_precheck_item_t* it = prechecks; it != NULL; it = it->next)
+        clear_isect_checked_tree(ast_childidx(owner_typeargs, it->slot_index));
+    }
+
+    free_reify_prechecks(prechecks);
+    return true;
+  }
+
+  bool in_alias_body = (owner_typeargs != NULL) &&
+    is_inside_alias_body(owner_typeargs);
+  ast_t* owner_alias = in_alias_body ?
+    ast_nearest(owner_typeargs, TK_TYPE) : NULL;
+  ast_t* owner_default_tp = (!in_alias_body && (owner_typeargs != NULL)) ?
+    enclosing_alias_default_tp(owner_typeargs) : NULL;
+  ast_t* owner_iface = (!in_alias_body && (owner_default_tp == NULL)) ?
+    enclosing_alias_lambda_iface(owner_typeargs, opt) : NULL;
+  bool has_args = (owner_typeargs != NULL) &&
+    (ast_id(owner_typeargs) == TK_TYPEARGS);
+  bool ok = true;
+
+  while(prechecks != NULL)
+  {
+    reify_precheck_item_t* item = prechecks;
+    prechecks = item->next;
+    ast_t* arg = has_args ?
+      ast_childidx(owner_typeargs, item->slot_index) : NULL;
+
+    if(owner_alias != NULL)
+    {
+      clear_isect_checked_tree(arg);
+      program_add_pending_default_precheck(owner_alias, owner_alias, arg,
+        item->pre_reduce, item->owned_temps, item->src_precheck);
+      POOL_FREE(reify_precheck_item_t, item);
+      continue;
+    }
+
+    if(owner_default_tp != NULL)
+    {
+      alias_paths_t step_paths = alias_paths_to_subtree(owner_default_tp, arg);
+      bool step_before_view = (step_paths == 0) ||
+        (!alias_paths_enter_type(step_paths) &&
+          (alias_paths_without(step_paths, ALIAS_PATH_MODIFIED) == 0));
+
+      if(step_before_view)
+        clear_isect_checked_tree(arg);
+      else if((arg != NULL) && (item->src_precheck == NULL))
+        isect_mark_default_precheck_result(arg, ISECT_AMP_TYPE);
+
+      bool frozen =
+        (program_last_pass_done(owner_default_tp) >= PASS_TYPEALIAS_RECURSION);
+      alias_paths_t frozen_paths = frozen ? step_paths : 0;
+      program_add_typeparam_default_precheck_owned(owner_default_tp, arg,
+        item->pre_reduce, item->owned_temps, item->src_precheck,
+        frozen_paths, frozen);
+      POOL_FREE(reify_precheck_item_t, item);
+      continue;
+    }
+
+    if(owner_iface != NULL)
+    {
+      if(program_last_pass_done(owner_iface) < PASS_TYPEALIAS_RECURSION)
+      {
+        clear_isect_checked_tree(arg);
+        program_add_pending_default_precheck(owner_iface, owner_iface, arg,
+          item->pre_reduce, item->owned_temps, item->src_precheck);
+        POOL_FREE(reify_precheck_item_t, item);
+        continue;
+      }
+
+      if(isect_precheck_mentions_enclosing_alias_param(item->pre_reduce,
+        item->owned_temps))
+      {
+        alias_paths_t inner_paths = default_precheck_chain_paths(
+          item->src_precheck);
+        ast_t* method = NULL;
+        ast_t* root = NULL;
+        bool in_constraint = false;
+        lambda_precheck_location(owner_iface, arg, &method, &root,
+          &in_constraint);
+        alias_paths_t outer_paths = alias_paths_to_subtree(root, arg);
+        alias_paths_t paths = alias_paths_compose(outer_paths, inner_paths);
+
+        if(paths != 0)
+        {
+          bool enters_type = alias_paths_enter_type(paths);
+          bool before_view = !enters_type &&
+            (alias_paths_without(paths, ALIAS_PATH_MODIFIED) == 0);
+          isect_amp_t amp = (in_constraint && !enters_type) ?
+            ISECT_AMP_CONSTRAINT : ISECT_AMP_TYPE;
+
+          program_add_alias_step_precheck_owned(owner_iface, item->pre_reduce,
+            item->owned_temps, method, paths, in_constraint, false, NULL);
+
+          if(before_view)
+            clear_isect_checked_tree(arg);
+          else if((arg != NULL) && (item->src_precheck == NULL))
+            isect_mark_default_precheck_result(arg, amp);
+        } else {
+          clear_isect_checked_tree(arg);
+          ast_free_unattached(item->pre_reduce);
+          ast_free_unattached(item->owned_temps);
+        }
+
+        POOL_FREE(reify_precheck_item_t, item);
+        continue;
+      }
+    }
+
+    alias_paths_t inner_paths = default_precheck_chain_paths(
+      item->src_precheck);
+
+    if(inner_paths == 0)
+    {
+      clear_isect_checked_tree(arg);
+      ast_free_unattached(item->pre_reduce);
+      ast_free_unattached(item->owned_temps);
+      POOL_FREE(reify_precheck_item_t, item);
+      continue;
+    }
+
+    isect_amp_t amp = ISECT_AMP_TYPE;
+    bool in_alias_con = false;
+    bool before_view = false;
+    bool defer = needs_defer_default_isect(owner_typeargs, opt);
+
+    if(arg != NULL)
+    {
+      if(!isect_default_precheck_context(opt, arg, item->pre_reduce,
+          item->owned_temps, &amp, &in_alias_con, &before_view))
+      {
+        clear_isect_checked_tree(arg);
+        ast_free_unattached(item->pre_reduce);
+        ast_free_unattached(item->owned_temps);
+        POOL_FREE(reify_precheck_item_t, item);
+        continue;
+      }
+
+      bool outer_before_view = before_view;
+
+      if(alias_paths_enter_type(inner_paths))
+      {
+        amp = ISECT_AMP_TYPE;
+        before_view = false;
+      } else if(alias_paths_without(inner_paths, ALIAS_PATH_MODIFIED) == 0) {
+        before_view = true;
+      }
+
+      if(outer_before_view || (!defer && !report_errors))
+        clear_isect_checked_tree(arg);
+      else if(!before_view && (item->src_precheck == NULL))
+        isect_mark_default_precheck_result(arg, amp);
+    }
+
+    if(defer)
+    {
+      flatten_defer_default_precheck(opt, item->pre_reduce, item->owned_temps,
+        owner_typeargs, in_alias_con, before_view, amp);
+      POOL_FREE(reify_precheck_item_t, item);
+      continue;
+    }
+
+    ast_t* at = report_errors ?
+      ((arg != NULL) ? arg : owner_typeargs) : NULL;
+
+    if(ok && !isect_check_default_precheck(opt, item->pre_reduce,
+      item->owned_temps, at, in_alias_con, before_view, amp))
+      ok = false;
+
+    ast_free_unattached(item->pre_reduce);
+    ast_free_unattached(item->owned_temps);
+    POOL_FREE(reify_precheck_item_t, item);
+  }
+
+  return ok;
+}
+
+static void lambda_precheck_location(ast_t* iface, ast_t* arg,
+  ast_t** method_out, ast_t** root_out, bool* in_constraint_out)
+{
+  *method_out = NULL;
+  *root_out = iface;
+  *in_constraint_out = false;
+  ast_t* child = arg;
+
+  for(ast_t* p = ast_parent(arg); (p != NULL) && (p != iface);
+    child = p, p = ast_parent(p))
+  {
+    token_id id = ast_id(p);
+
+    if((id == TK_TYPEPARAM) && (child == ast_childidx(p, 1)))
+    {
+      *in_constraint_out = true;
+      *root_out = p;
+    } else if((id == TK_FUN) || (id == TK_BE) || (id == TK_NEW)) {
+      *method_out = p;
+
+      if(!*in_constraint_out)
+        *root_out = p;
+
+      return;
+    }
+  }
+}
+
+void reify_finalize_pending_default_prechecks(pass_opt_t* opt, ast_t* anchor)
+{
+  pending_default_precheck_t* head =
+    program_take_pending_default_prechecks(anchor);
+
+  if(head == NULL)
+    return;
+
+  size_t count = 0;
+
+  for(pending_default_precheck_t* p = head; p != NULL; p = p->next)
+    count++;
+
+  pending_default_precheck_t** items =
+    (pending_default_precheck_t**)ponyint_pool_alloc_size(
+      count * sizeof(pending_default_precheck_t*));
+  alias_step_precheck_t** promoted =
+    (alias_step_precheck_t**)ponyint_pool_alloc_size(
+      count * sizeof(alias_step_precheck_t*));
+  memset(promoted, 0, count * sizeof(alias_step_precheck_t*));
+
+  size_t idx = 0;
+
+  for(pending_default_precheck_t* p = head; p != NULL; p = p->next)
+    items[idx++] = p;
+
+  bool changed = true;
+
+  while(changed)
+  {
+    changed = false;
+
+    for(size_t i = 0; i < count; i++)
+    {
+      pending_default_precheck_t* it = items[i];
+
+      if((ast_id(it->owner) != TK_TYPE) ||
+        ((promoted[i] == NULL) && (it->type == NULL)))
+        continue;
+
+      alias_paths_t inner_paths = default_precheck_chain_paths(
+        it->src_precheck);
+
+      if(inner_paths == 0)
+        continue;
+
+      alias_paths_t outer_paths = alias_paths_to_subtree(
+        ast_childidx(it->owner, 3), it->arg);
+      alias_paths_t paths = alias_paths_compose(outer_paths, inner_paths);
+
+      if(paths == 0)
+        continue;
+
+      if(promoted[i] == NULL)
+      {
+        bool step_changed = false;
+        promoted[i] = program_add_alias_step_precheck_owned(it->owner,
+          it->type, it->owned_temps, NULL, paths, false, false, &step_changed);
+        it->type = NULL;
+        it->owned_temps = NULL;
+
+        if(step_changed)
+          changed = true;
+      } else if((promoted[i]->paths | paths) != promoted[i]->paths) {
+        program_update_alias_step_precheck_paths(it->owner, promoted[i],
+          paths, false);
+        changed = true;
+      }
+    }
+
+    if(changed)
+      program_clear_alias_paths(anchor);
+  }
+
+  for(size_t i = 0; i < count; i++)
+  {
+    pending_default_precheck_t* it = items[i];
+
+    if(ast_id(it->owner) != TK_INTERFACE)
+      continue;
+
+    alias_paths_t inner_paths = default_precheck_chain_paths(
+      it->src_precheck);
+
+    if(inner_paths == 0)
+      continue;
+
+    ast_t* method = NULL;
+    ast_t* root = NULL;
+    bool in_constraint = false;
+    lambda_precheck_location(it->owner, it->arg, &method, &root,
+      &in_constraint);
+    alias_paths_t outer_paths = alias_paths_to_subtree(root, it->arg);
+    alias_paths_t paths = alias_paths_compose(outer_paths, inner_paths);
+
+    if(paths == 0)
+      continue;
+
+    bool enters_type = alias_paths_enter_type(paths);
+    bool before_view = !enters_type &&
+      (alias_paths_without(paths, ALIAS_PATH_MODIFIED) == 0);
+    isect_amp_t amp = (in_constraint && !enters_type) ?
+      ISECT_AMP_CONSTRAINT : ISECT_AMP_TYPE;
+
+    if(isect_precheck_mentions_enclosing_alias_param(it->type,
+      it->owned_temps))
+    {
+      program_add_alias_step_precheck_owned(it->owner, it->type,
+        it->owned_temps, method, paths, in_constraint, false, NULL);
+    } else {
+      flatten_defer_default_precheck(opt, it->type, it->owned_temps, it->arg,
+        false, before_view, amp);
+    }
+
+    if(!before_view && (it->src_precheck == NULL))
+      isect_mark_default_precheck_result(it->arg, amp);
+
+    it->type = NULL;
+    it->owned_temps = NULL;
+  }
+
+  for(size_t i = 0; i < count; i++)
+  {
+    ast_free_unattached(items[i]->type);
+    ast_free_unattached(items[i]->owned_temps);
+    POOL_FREE(pending_default_precheck_t, items[i]);
+  }
+
+  ponyint_pool_free_size(count * sizeof(alias_step_precheck_t*), promoted);
+  ponyint_pool_free_size(count * sizeof(pending_default_precheck_t*), items);
+}
+
+static bool tree_references_any_marked(ast_t* tree, ast_t* typeparams,
+  const bool* marked, size_t min_idx, size_t count)
+{
+  if(tree == NULL)
+    return false;
+
+  if(ast_id(tree) == TK_TYPEPARAMREF)
+  {
+    int idx = find_typeparam_index(tree, typeparams);
+
+    if((idx >= 0) && ((size_t)idx >= min_idx) && ((size_t)idx < count) &&
+      marked[(size_t)idx])
+      return true;
+  }
+
+  for(ast_t* c = ast_child(tree); c != NULL; c = ast_sibling(c))
+  {
+    if(tree_references_any_marked(c, typeparams, marked, min_idx, count))
+      return true;
+  }
+
+  return false;
+}
+
+static reify_default_status_t reify_default_with_temps(ast_t* typeparam,
+  ast_t* defarg, ast_t* typeparams, ast_t* typeargs_so_far, size_t pos,
+  const reify_default_opts_t* opts, ast_t** out_reified,
+  const char** dangling_out, reify_precheck_item_t** prechecks_head,
+  reify_precheck_item_t** prechecks_tail, pass_opt_t* opt)
+{
+  *out_reified = NULL;
+
+  if(dangling_out != NULL)
+    *dangling_out = NULL;
+
+  size_t count = ast_childcount(typeparams);
+  ast_t** tp_nodes = (ast_t**)ponyint_pool_alloc_size(count * sizeof(ast_t*));
+  {
+    size_t idx = 0;
+
+    for(ast_t* tp = ast_child(typeparams); tp != NULL;
+      tp = ast_sibling(tp), idx++)
+      tp_nodes[idx] = tp;
+  }
+
+  bool* referenced = (bool*)ponyint_pool_alloc_size(count * sizeof(bool));
+  bool* expanded = (bool*)ponyint_pool_alloc_size(count * sizeof(bool));
+  memset(referenced, 0, count * sizeof(bool));
+  memset(expanded, 0, count * sizeof(bool));
+  mark_referenced_typeparams(defarg, typeparams, referenced, 0, count, NULL);
+
+  bool progress = true;
+
+  while(progress)
+  {
+    progress = false;
+
+    for(size_t j = pos; j < count; j++)
+    {
+      if(referenced[j] && !expanded[j])
+      {
+        expanded[j] = true;
+        mark_referenced_typeparams(ast_childidx(tp_nodes[j], 1), typeparams,
+          referenced, 0, count, &progress);
+      }
+    }
+  }
+
+  ponyint_pool_free_size(count * sizeof(bool), expanded);
+
+  constraint_ready_t ready = CONSTRAINT_READY;
+  constraint_ready_t tp_ready = CONSTRAINT_READY;
+  constraint_ready_t defarg_ready = CONSTRAINT_READY;
+  bool has_unfinished_narrowing = false;
+
+  if(opts->check_written_constraints)
+  {
+    constraint_check_ctx_t cc;
+    constraint_check_ctx_init(&cc, opts->nonrec_mode, typeparams, pos,
+      opts->modified_aliases, opts->live_written, opt);
+
+    for(size_t j = pos; j < count; j++)
+    {
+      if(referenced[j])
+        tp_ready = combine_constraint_ready(tp_ready,
+          orig_typeparam_constraint_ready(tp_nodes[j], &cc, true));
+    }
+
+    ready = tp_ready;
+
+    size_t m = 0;
+
+    for(ast_t* arg = ast_child(typeargs_so_far); (arg != NULL) && (m < pos);
+      arg = ast_sibling(arg), m++)
+    {
+      if(referenced[m])
+      {
+        ready = combine_constraint_ready(ready,
+          check_typeparamrefs_in_tree(arg, NULL, &cc));
+
+        if(!names_resolved(arg))
+          ready = combine_constraint_ready(ready, CONSTRAINT_WAITING);
+        else
+          ready = combine_constraint_ready(ready,
+            constraint_walk_check(arg, &cc, false));
+      }
+    }
+
+    defarg_ready = check_typeparamrefs_in_tree(defarg, typeparams, &cc);
+    ready = combine_constraint_ready(ready, defarg_ready);
+
+    has_unfinished_narrowing = cc.has_unfinished_narrowing;
+    constraint_check_ctx_destroy(&cc);
+
+    if((opts->defer_in_narrowings && has_unfinished_narrowing) ||
+      (opts->allow_wait_deferred && (ready == CONSTRAINT_HIT_DEFERRED)) ||
+      ((opts->nonrec_mode == REIFY_NONREC_CHECK_ALIASES) &&
+        (ready == CONSTRAINT_WAITING)))
+    {
+      ponyint_pool_free_size(count * sizeof(bool), referenced);
+      ponyint_pool_free_size(count * sizeof(ast_t*), tp_nodes);
+      return REIFY_DEFAULT_WAITED;
+    }
+  }
+
+  subtype_temp_typeparam_enter();
+
+  ast_t** temps = (ast_t**)ponyint_pool_alloc_size(count * sizeof(ast_t*));
+  bool* specialized_temp = (bool*)ponyint_pool_alloc_size(
+    count * sizeof(bool));
+  memset(temps, 0, count * sizeof(ast_t*));
+  memset(specialized_temp, 0, count * sizeof(bool));
+
+  for(size_t j = pos; j < count; j++)
+  {
+    ast_t* tp_j = tp_nodes[j];
+    bool dup_child[3] = {true, true, false};
+    temps[j] = ast_dup_partial(tp_j, dup_child, true, false, false);
+    ast_setdata(temps[j], temps[j]);
+
+    if(is_alias_typeparam(tp_j))
+      ast_setflag(temps[j], AST_FLAG_ALIAS_TYPEPARAM);
+  }
+
+  ast_t* subst_args = ast_from(typeparams, TK_TYPEARGS);
+  size_t m = 0;
+
+  for(ast_t* arg = ast_child(typeargs_so_far); (arg != NULL) && (m < pos);
+    arg = ast_sibling(arg), m++)
+    ast_append(subst_args, ast_dup(arg));
+
+  for(size_t j = pos; j < count; j++)
+  {
+    ast_t* tp_j = tp_nodes[j];
+    ast_t* id = ast_child(tp_j);
+    BUILD(ref, tp_j, NODE(TK_TYPEPARAMREF, TREE(id) NONE NONE));
+    ast_setdata(ref, temps[j]);
+    ast_append(subst_args, ref);
+  }
+
+  bool declared_missing_cap = false;
+
+  if(!opts->check_written_constraints || (ready == CONSTRAINT_READY))
+  {
+    size_t idx = 0;
+
+    for(ast_t* arg = ast_child(subst_args); (arg != NULL) && (idx < pos);
+      arg = ast_sibling(arg), idx++)
+    {
+      if(referenced[idx])
+        populate_typeparam_caps_in_tree(arg, NULL,
+          opts->check_written_constraints, &declared_missing_cap);
+    }
+  }
+
+  reify_arrow_mode_t arrow_mode = (opts->nonrec_mode != REIFY_NONREC_OFF) ?
+    REIFY_ARROWS_DEFER_ALL : REIFY_ARROWS_REDUCE;
+
+  for(size_t j = pos; j < count; j++)
+  {
+    ast_t* c = ast_childidx(temps[j], 1);
+
+    if(referenced[j] && tree_references_earlier_param(c, typeparams, pos))
+    {
+      specialized_temp[j] = true;
+      ast_t* specialized = reify_impl(c, typeparams, subst_args, arrow_mode,
+        false, NULL, opts->nonrec_mode, NULL, false, false, true, opt, true);
+
+      if(opts->nonrec_mode != REIFY_NONREC_OFF)
+        reify_reduce_all_arrows_impl(&specialized, false, false, false, NULL,
+          opts->nonrec_mode, opt);
+
+      ast_replace(&c, specialized);
+
+      if(ast_type(temps[j]) != NULL)
+        ast_settype(temps[j], NULL);
+    } else {
+      rewrite_temp_typeparam_refs(c, typeparams, temps, pos, count);
+
+      if(ast_type(temps[j]) != NULL)
+        rewrite_temp_typeparam_refs(ast_type(temps[j]), typeparams, temps, pos,
+          count);
+    }
+  }
+
+  // Propagate specialization transitively across later sibling constraints so
+  // a sibling constrained by a specialized sibling also falls back to its
+  // declared capability instead of injecting TK_ERRORTYPE.
+  bool spec_progress = true;
+
+  while(spec_progress)
+  {
+    spec_progress = false;
+
+    for(size_t j = pos; j < count; j++)
+    {
+      if(referenced[j] && !specialized_temp[j] &&
+        tree_references_any_marked(ast_childidx(tp_nodes[j], 1), typeparams,
+          specialized_temp, pos, count))
+      {
+        specialized_temp[j] = true;
+        spec_progress = true;
+      }
+    }
+  }
+
+  ast_t* defarg_copy = ast_dup(defarg);
+  bool temps_caps_ready = !opts->check_written_constraints ||
+    (ready == CONSTRAINT_READY);
+
+  if(!temps_caps_ready && (tp_ready == CONSTRAINT_READY) &&
+    (ready != CONSTRAINT_INVALID))
+  {
+    constraint_check_ctx_t cc;
+    constraint_check_ctx_init(&cc, opts->nonrec_mode, typeparams, pos,
+      opts->modified_aliases, opts->live_written, opt);
+    temps_caps_ready = true;
+
+    for(size_t j = pos; j < count; j++)
+    {
+      if(referenced[j] && specialized_temp[j] &&
+        (constraint_walk_check(ast_childidx(temps[j], 1), &cc, false) !=
+          CONSTRAINT_READY))
+      {
+        temps_caps_ready = false;
+        break;
+      }
+    }
+
+    constraint_check_ctx_destroy(&cc);
+  }
+
+  if(temps_caps_ready)
+  {
+    for(size_t j = pos; j < count; j++)
+    {
+      if(referenced[j])
+        populate_typeparam_caps_in_tree(ast_childidx(temps[j], 1), NULL,
+          opts->check_written_constraints,
+          specialized_temp[j] ? NULL : &declared_missing_cap);
+    }
+
+    size_t idx = 0;
+
+    for(ast_t* arg = ast_child(subst_args); arg != NULL;
+      arg = ast_sibling(arg), idx++)
+    {
+      if((idx < pos) && referenced[idx] &&
+        (!opts->check_written_constraints || (ready == CONSTRAINT_READY)))
+      {
+        populate_typeparam_caps_in_tree(arg, NULL, false, NULL);
+      } else if((idx >= pos) && (idx < count) && referenced[idx]) {
+        bool cap_missing = false;
+        populate_typeparam_caps_in_tree(arg, NULL, true, &cap_missing);
+
+        if(cap_missing)
+        {
+          if(specialized_temp[idx])
+          {
+            // Specialization made the constraint uninhabited, though the
+            // declared constraint may be valid. Fall back to the declared cap
+            // (a sound upper bound) so constraint checking reports the
+            // mismatch instead of injecting TK_ERRORTYPE.
+            ast_t* tp_j = tp_nodes[idx];
+            ast_t* saved_def = (ast_t*)ast_data(arg);
+            ast_setdata(arg, tp_j);
+            type_set_start_cap(arg, TK_NONE);
+            typeparam_set_cap(arg);
+            ast_setdata(arg, saved_def);
+
+            if(type_start_cap(arg) == TK_NONE)
+              declared_missing_cap = true;
+          } else {
+            declared_missing_cap = true;
+          }
+        }
+      }
+    }
+
+    if(!opts->check_written_constraints || (defarg_ready == CONSTRAINT_READY))
+      populate_typeparam_caps_in_tree(defarg_copy, typeparams,
+        opts->check_written_constraints, &declared_missing_cap);
+
+    if(opts->check_written_constraints && (ready == CONSTRAINT_READY) &&
+      declared_missing_cap)
+      ready = CONSTRAINT_INVALID;
+  }
+
+  ast_t* reified = NULL;
+  const char* dangling = NULL;
+  bool has_waiting_alias = false;
+  bool hits_deferred = false;
+  reify_temp_reduce_t temp_reduce = {temps, pos, count};
+  const reify_temp_reduce_t* tr = opts->defer_alias_arrows ?
+    &temp_reduce : NULL;
+
+  bool simplified = false;
+  bool* saved_simplified_flag = reify_default_simplified_flag;
+  bool saved_preserve_stamps = reify_preserve_default_stamps;
+  reify_default_simplified_flag = &simplified;
+  reify_preserve_default_stamps = (prechecks_head != NULL);
+
+  reified = reify_default_raw(typeparam, defarg_copy, typeparams,
+    subst_args, arrow_mode, opts->defer_alias_arrows, tr,
+    opts->nonrec_mode, opt);
+
+  if((opts->nonrec_mode != REIFY_NONREC_OFF) ||
+    arrow_tree_has_temp_left(reified, &temp_reduce))
+    reify_reduce_all_arrows_impl(&reified, true, false,
+      opts->defer_alias_arrows, &temp_reduce, opts->nonrec_mode, opt);
+
+  reify_preserve_default_stamps = saved_preserve_stamps;
+  reify_default_simplified_flag = saved_simplified_flag;
+
+  dangling = find_dangling_temp_ref(reified, temps, typeparams, pos, count);
+  bool reified_deferred = (dangling == NULL) &&
+    reify_has_deferred_default(reified);
+  bool wait_reified_deferred = reified_deferred &&
+    (opts->allow_wait_deferred ||
+      (opts->nonrec_mode == REIFY_NONREC_CHECK_ALIASES));
+  has_waiting_alias = (opts->nonrec_mode == REIFY_NONREC_CHECK_ALIASES) &&
+    (tree_has_waiting_alias(reified) ||
+      ((dangling != NULL) && tree_has_typealiasref(reified)));
+  hits_deferred = (dangling != NULL) && opts->allow_wait_deferred &&
+    type_hits_deferred_alias_impl(reified, opts->nonrec_mode,
+      opts->modified_aliases);
+
+  if(dangling != NULL)
+  {
+    for(size_t j = pos; j < count; j++)
+    {
+      if(!referenced[j])
+        continue;
+
+      ast_t* tc = ast_childidx(temps[j], 1);
+
+      if((opts->nonrec_mode == REIFY_NONREC_CHECK_ALIASES) &&
+        !has_waiting_alias && tree_has_waiting_alias(tc))
+        has_waiting_alias = true;
+
+      if(opts->allow_wait_deferred && !hits_deferred &&
+        type_hits_deferred_alias_impl(tc, opts->nonrec_mode,
+          opts->modified_aliases))
+        hits_deferred = true;
+    }
+  }
+
+  if((dangling == NULL) && !wait_reified_deferred && (prechecks_head != NULL))
+  {
+    maybe_record_default_precheck(typeparam, defarg_copy, typeparams,
+      subst_args, reified, pos, opts, temps, count, simplified,
+      prechecks_head, prechecks_tail, opt);
+    propagate_typeparam_default_prechecks(typeparam, typeparams, subst_args,
+      pos, opts, temps, count, prechecks_head, prechecks_tail, opt);
+  }
+
+  subtype_temp_typeparam_leave();
+
+  ast_free_unattached(defarg_copy);
+  ast_free_unattached(subst_args);
+
+  for(size_t j = pos; j < count; j++)
+    ast_free_unattached(temps[j]);
+
+  ponyint_pool_free_size(count * sizeof(bool), specialized_temp);
+  ponyint_pool_free_size(count * sizeof(ast_t*), temps);
+  ponyint_pool_free_size(count * sizeof(bool), referenced);
+  ponyint_pool_free_size(count * sizeof(ast_t*), tp_nodes);
+
+  if(wait_reified_deferred)
+  {
+    ast_free_unattached(reified);
+    return REIFY_DEFAULT_WAITED;
+  }
+
+  if(dangling != NULL)
+  {
+    ast_free_unattached(reified);
+
+    if(((opts->nonrec_mode == REIFY_NONREC_CHECK_ALIASES) &&
+        (has_waiting_alias || (ready != CONSTRAINT_READY))) ||
+      (opts->allow_wait_deferred && (ready == CONSTRAINT_WAITING)) ||
+      hits_deferred)
+      return REIFY_DEFAULT_WAITED;
+
+    if(opts->check_written_constraints && (ready == CONSTRAINT_INVALID))
+      return REIFY_DEFAULT_INVALID_CONSTRAINT;
+
+    if(dangling_out != NULL)
+      *dangling_out = dangling;
+
+    return REIFY_DEFAULT_DANGLING;
+  }
+
+  *out_reified = reified;
+  return REIFY_DEFAULT_OK;
+}
+
+static reify_default_status_t reify_default_impl(ast_t* typeparam,
+  ast_t* typeparams, ast_t* typeargs_so_far, size_t pos,
+  const reify_default_opts_t* opts, ast_t** out_reified,
+  const char** dangling_out, reify_precheck_item_t** prechecks_head,
+  reify_precheck_item_t** prechecks_tail, pass_opt_t* opt)
+{
+  *out_reified = NULL;
+
+  if(dangling_out != NULL)
+    *dangling_out = NULL;
+
+  ast_t* defarg = ast_childidx(typeparam, 2);
+
+  if(ast_id(defarg) == TK_NONE)
+    return REIFY_DEFAULT_NONE;
+
+  if(find_dangling_default_ref(defarg, typeparams, pos) == NULL)
+  {
+    ast_t* reified;
+    bool simplified = false;
+    bool* saved_simplified_flag = reify_default_simplified_flag;
+    bool saved_preserve_stamps = reify_preserve_default_stamps;
+    reify_default_simplified_flag = &simplified;
+    reify_preserve_default_stamps = (prechecks_head != NULL);
+
+    if(opts->nonrec_mode == REIFY_NONREC_OFF)
+    {
+      reified = reify_default_raw(typeparam, defarg, typeparams,
+        typeargs_so_far, REIFY_ARROWS_REDUCE, opts->defer_alias_arrows, NULL,
+        REIFY_NONREC_OFF, opt);
+    } else {
+      reified = reify_default_raw(typeparam, defarg, typeparams,
+        typeargs_so_far, REIFY_ARROWS_DEFER_ALL, opts->defer_alias_arrows, NULL,
+        opts->nonrec_mode, opt);
+      reify_reduce_all_arrows_impl(&reified, true, false,
+        opts->defer_alias_arrows, NULL, opts->nonrec_mode, opt);
+    }
+
+    reify_preserve_default_stamps = saved_preserve_stamps;
+    reify_default_simplified_flag = saved_simplified_flag;
+
+    if(prechecks_head != NULL)
+    {
+      maybe_record_default_precheck(typeparam, defarg, typeparams,
+        typeargs_so_far, reified, pos, opts, NULL, 0, simplified,
+        prechecks_head, prechecks_tail, opt);
+      propagate_typeparam_default_prechecks(typeparam, typeparams,
+        typeargs_so_far, pos, opts, NULL, 0, prechecks_head, prechecks_tail,
+        opt);
+    }
+
+    *out_reified = reified;
+    return REIFY_DEFAULT_OK;
+  }
+
+  return reify_default_with_temps(typeparam, defarg, typeparams,
+    typeargs_so_far, pos, opts, out_reified, dangling_out, prechecks_head,
+    prechecks_tail, opt);
+}
+
+ast_t* reify_default(ast_t* typeparam, ast_t* typeparams,
+  ast_t* typeargs_so_far, size_t pos, pass_opt_t* opt,
+  const char** dangling_out)
+{
+  reify_default_opts_t opts = {
+    .nonrec_mode = REIFY_NONREC_OFF
+  };
+  ast_t* reified = NULL;
+  reify_default_impl(typeparam, typeparams, typeargs_so_far, pos, &opts,
+    &reified, dangling_out, NULL, NULL, opt);
+  return reified;
+}
+
+bool reify_check_default_isects(ast_t* typeparam, ast_t* typeparams,
+  ast_t* typeargs_so_far, size_t pos, ast_t* owner, pass_opt_t* opt)
+{
+  ast_t* defarg = ast_childidx(typeparam, 2);
+
+  if(ast_id(defarg) == TK_NONE)
+    return true;
+
+  bool has_stored = program_typeparam_default_prechecks(typeparam) != NULL;
+
+  if(!has_stored && !tree_has_alias_or_isect(defarg) &&
+    !tree_has_alias_or_isect(typeargs_so_far))
+    return true;
+
+  reify_default_opts_t opts = {
+    .nonrec_mode = REIFY_NONREC_OFF
+  };
+  ast_t* reified = NULL;
+  reify_precheck_item_t* prechecks = NULL;
+  reify_precheck_item_t* prechecks_tail = NULL;
+  reify_default_status_t status = reify_default_impl(typeparam, typeparams,
+    typeargs_so_far, pos, &opts, &reified, NULL, &prechecks, &prechecks_tail,
+    opt);
+  ast_free_unattached(reified);
+
+  if(status != REIFY_DEFAULT_OK)
+  {
+    free_reify_prechecks(prechecks);
+    return true;
+  }
+
+  return commit_default_prechecks(owner, prechecks, true, opt);
 }
 
 bool defaults_supply_all_typeargs(ast_t* typeparams, pass_opt_t* opt)
@@ -1106,8 +3446,8 @@ bool defaults_supply_all_typeargs(ast_t* typeparams, pass_opt_t* opt)
   return ok;
 }
 
-static bool reify_defaults_impl(ast_t* typeparams, ast_t* typeargs,
-  bool errors, bool defer_alias_arrows, pass_opt_t* opt)
+static bool check_default_typearg_arity(ast_t* typeparams, ast_t* typeargs,
+  bool errors, size_t* arg_count_out, bool* complete_out, pass_opt_t* opt)
 {
   pony_assert(
     (ast_id(typeparams) == TK_TYPEPARAMS) ||
@@ -1120,34 +3460,65 @@ static bool reify_defaults_impl(ast_t* typeparams, ast_t* typeargs,
 
   size_t param_count = ast_childcount(typeparams);
   size_t arg_count = ast_childcount(typeargs);
+  *arg_count_out = arg_count;
+  *complete_out = (param_count == arg_count);
 
-  if(param_count == arg_count)
+  if(param_count >= arg_count)
     return true;
 
-  if(param_count < arg_count)
+  if(errors)
   {
-    if(errors)
-    {
-      ast_error(opt->check.errors, typeargs, "too many type arguments");
-      ast_error_continue(opt->check.errors, typeparams, "definition is here");
-    }
-
-    return false;
+    ast_error(opt->check.errors, typeargs, "too many type arguments");
+    ast_error_continue(opt->check.errors, typeparams, "definition is here");
   }
 
-  // Pick up default type arguments if they exist.
-  ast_setid(typeargs, TK_TYPEARGS);
+  return false;
+}
+
+static bool reify_defaults_impl(ast_t* typeparams, ast_t* typeargs,
+  bool errors, bool defer_alias_arrows, pass_opt_t* opt)
+{
+  size_t arg_count = 0;
+  bool complete = false;
+
+  if(!check_default_typearg_arity(typeparams, typeargs, errors, &arg_count,
+    &complete, opt))
+    return false;
+
+  if(complete)
+    return true;
+
   ast_t* typeparam = ast_childidx(typeparams, arg_count);
+  reify_default_opts_t opts = {
+    .defer_alias_arrows = defer_alias_arrows,
+    .nonrec_mode = REIFY_NONREC_OFF,
+    .owner_typeargs = typeargs
+  };
+  bool track_prechecks = errors ||
+    is_inside_alias_body(typeargs) ||
+    (enclosing_alias_default_tp(typeargs) != NULL) ||
+    (enclosing_alias_lambda_iface(typeargs, opt) != NULL);
+  reify_precheck_item_t* prechecks = NULL;
+  reify_precheck_item_t* prechecks_tail = NULL;
 
   while(typeparam != NULL)
   {
     ast_t* defarg = ast_childidx(typeparam, 2);
 
-    const char* dangling = find_dangling_default_ref(defarg, typeparams,
-      arg_count);
+    if(ast_id(defarg) == TK_NONE)
+      break;
 
-    if(dangling != NULL)
+    const char* dangling = NULL;
+    ast_t* reified = NULL;
+    reify_default_status_t status = reify_default_impl(typeparam, typeparams,
+      typeargs, arg_count, &opts, &reified, &dangling,
+      track_prechecks ? &prechecks : NULL,
+      track_prechecks ? &prechecks_tail : NULL, opt);
+
+    if(status == REIFY_DEFAULT_DANGLING)
     {
+      free_reify_prechecks(prechecks);
+
       if(errors)
       {
         ast_error(opt->check.errors, typeargs, "not enough type arguments");
@@ -1158,12 +3529,10 @@ static bool reify_defaults_impl(ast_t* typeparams, ast_t* typeargs,
       return false;
     }
 
-    ast_t* reified = reify_default_impl(typeparam, typeparams, typeargs,
-      defer_alias_arrows, opt);
-
     if(reified == NULL)
       break;
 
+    ast_setid(typeargs, TK_TYPEARGS);
     ast_append(typeargs, reified);
     typeparam = ast_sibling(typeparam);
     arg_count++;
@@ -1171,6 +3540,8 @@ static bool reify_defaults_impl(ast_t* typeparams, ast_t* typeargs,
 
   if(typeparam != NULL)
   {
+    free_reify_prechecks(prechecks);
+
     if(errors)
     {
       ast_error(opt->check.errors, typeargs, "not enough type arguments");
@@ -1180,7 +3551,7 @@ static bool reify_defaults_impl(ast_t* typeparams, ast_t* typeargs,
     return false;
   }
 
-  return true;
+  return commit_default_prechecks(typeargs, prechecks, errors, opt);
 }
 
 bool reify_defaults(ast_t* typeparams, ast_t* typeargs, bool errors,
@@ -1193,6 +3564,1818 @@ bool reify_defaults_defer_arrows(ast_t* typeparams, ast_t* typeargs,
   bool errors, pass_opt_t* opt)
 {
   return reify_defaults_impl(typeparams, typeargs, errors, true, opt);
+}
+
+bool reify_defaults_deferred(ast_t* typeparams, ast_t* typeargs, bool errors,
+  bool defer_alias_arrows, pass_opt_t* opt)
+{
+  size_t arg_count = 0;
+  bool complete = false;
+
+  if(!check_default_typearg_arity(typeparams, typeargs, errors, &arg_count,
+    &complete, opt))
+    return false;
+
+  if(complete)
+    return true;
+
+  bool prog_has_deferred = program_has_deferred_defaults(typeparams);
+  bool args_deferred = prog_has_deferred &&
+    reify_has_deferred_default(typeargs);
+  bool args_has_alias_or_isect = tree_has_alias_or_isect(typeargs);
+  ast_t* typeparam = ast_childidx(typeparams, arg_count);
+
+  while(typeparam != NULL)
+  {
+    ast_t* defarg = ast_childidx(typeparam, 2);
+
+    if(ast_id(defarg) == TK_NONE)
+    {
+      if(errors)
+      {
+        ast_error(opt->check.errors, typeargs, "not enough type arguments");
+        ast_error_continue(opt->check.errors, typeparams, "definition is here");
+      }
+
+      return false;
+    }
+
+    bool defarg_deferred = (prog_has_deferred &&
+      reify_has_deferred_default(defarg)) ||
+      (program_typeparam_default_prechecks(typeparam) != NULL);
+    bool defer_for_precheck = false;
+
+    if((find_dangling_default_ref(defarg, typeparams, arg_count) == NULL) &&
+      !args_deferred && !defarg_deferred)
+    {
+      bool simplified = false;
+      bool* saved_simplified_flag = reify_default_simplified_flag;
+      reify_default_simplified_flag = &simplified;
+      ast_t* reified = reify_default_raw(typeparam, defarg, typeparams,
+        typeargs, REIFY_ARROWS_REDUCE, defer_alias_arrows, NULL,
+        REIFY_NONREC_OFF, opt);
+      reify_default_simplified_flag = saved_simplified_flag;
+
+      if(simplified &&
+        (args_has_alias_or_isect || tree_has_alias_or_isect(defarg)))
+      {
+        ast_free_unattached(reified);
+        defer_for_precheck = true;
+      } else {
+        if(prog_has_deferred && reify_has_deferred_default(reified))
+          args_deferred = true;
+
+        if(!args_has_alias_or_isect && tree_has_alias_or_isect(reified))
+          args_has_alias_or_isect = true;
+
+        ast_setid(typeargs, TK_TYPEARGS);
+        ast_append(typeargs, reified);
+        typeparam = ast_sibling(typeparam);
+        arg_count++;
+        continue;
+      }
+    }
+
+    if(!defer_for_precheck)
+    {
+      const char* outside = find_dangling_outside_eliminable_pos(defarg,
+        typeparams, arg_count);
+
+      if(outside != NULL)
+      {
+        if(errors)
+        {
+          ast_error(opt->check.errors, typeargs, "not enough type arguments");
+          ast_error_continue(opt->check.errors, defarg,
+            "default refers to type parameter %s", outside);
+        }
+
+        return false;
+      }
+    }
+
+    for(ast_t* rest = ast_sibling(typeparam); rest != NULL;
+      rest = ast_sibling(rest))
+    {
+      if(ast_id(ast_childidx(rest, 2)) == TK_NONE)
+      {
+        if(errors)
+        {
+          ast_error(opt->check.errors, typeargs, "not enough type arguments");
+          ast_error_continue(opt->check.errors, typeparams,
+            "definition is here");
+        }
+
+        return false;
+      }
+    }
+
+    ast_setflag(typeargs, AST_FLAG_DEFAULT_DEFERRED);
+    program_set_has_deferred_defaults(typeparams);
+    return true;
+  }
+
+  return true;
+}
+
+typedef struct deferred_ctx_t
+{
+  deferred_node_set_t done;
+  deferred_node_set_t visiting;
+  deferred_node_set_t checked_tps;
+  deferred_node_set_t expanding_tps;
+  deferred_node_set_t modified_aliases;
+  bool track_modified_aliases;
+  ast_t*** waiting_nodes;
+  size_t* waiting_count;
+  size_t* waiting_cap;
+  deferred_node_set_t* waiting_set;
+  written_types_t* live_written;
+  reify_nonrec_mode_t nonrec_mode;
+  reify_deferred_flags_t flags;
+  bool changed;
+  bool alias_body_changed;
+  bool waited;
+  pass_opt_t* opt;
+} deferred_ctx_t;
+
+static void deferred_ctx_init(deferred_ctx_t* ctx,
+  reify_nonrec_mode_t nonrec_mode, reify_deferred_flags_t flags,
+  pass_opt_t* opt)
+{
+  memset(ctx, 0, sizeof(deferred_ctx_t));
+  deferred_node_set_init(&ctx->done, 32);
+  deferred_node_set_init(&ctx->visiting, 32);
+  deferred_node_set_init(&ctx->checked_tps, 16);
+  deferred_node_set_init(&ctx->expanding_tps, 16);
+  ctx->track_modified_aliases =
+    (flags & REIFY_DEFERRED_WAVE_ALIAS_BODY) != 0;
+
+  if(ctx->track_modified_aliases)
+    deferred_node_set_init(&ctx->modified_aliases, 16);
+
+  ctx->nonrec_mode = nonrec_mode;
+  ctx->flags = flags;
+  ctx->opt = opt;
+}
+
+static void deferred_ctx_destroy(deferred_ctx_t* ctx)
+{
+  deferred_node_set_destroy(&ctx->done);
+  deferred_node_set_destroy(&ctx->visiting);
+  deferred_node_set_destroy(&ctx->checked_tps);
+  deferred_node_set_destroy(&ctx->expanding_tps);
+
+  if(ctx->track_modified_aliases)
+    deferred_node_set_destroy(&ctx->modified_aliases);
+
+  if(ctx->live_written != NULL)
+    written_types_free(ctx->live_written);
+}
+
+static bool deferred_ctx_should_stop(const deferred_ctx_t* ctx)
+{
+  return ((ctx->flags & REIFY_DEFERRED_STOP_ON_CHANGE) != 0) && ctx->changed;
+}
+
+static bool deferred_done_contains(deferred_ctx_t* ctx, ast_t* node)
+{
+  return deferred_set_contains(&ctx->done, node);
+}
+
+static void deferred_done_add(deferred_ctx_t* ctx, ast_t* node)
+{
+  deferred_set_add(&ctx->done, node);
+}
+
+static bool deferred_visiting_contains(deferred_ctx_t* ctx, ast_t* node)
+{
+  return deferred_set_contains(&ctx->visiting, node);
+}
+
+static void deferred_visiting_add(deferred_ctx_t* ctx, ast_t* node)
+{
+  deferred_set_add(&ctx->visiting, node);
+}
+
+static void deferred_visiting_remove(deferred_ctx_t* ctx, ast_t* node)
+{
+  deferred_node_set_remove(&ctx->visiting, node);
+}
+
+static void push_clean_ancestor_frames(ast_t* node, pass_opt_t* opt,
+  size_t* pushed_out)
+{
+  ast_t* stack_buf[32];
+  ast_t** ancs = stack_buf;
+  size_t cap = 32;
+  size_t count = 0;
+  bool heap = false;
+
+  for(ast_t* p = ast_parent(node); (p != NULL) && (ast_id(p) != TK_PROGRAM);
+    p = ast_parent(p))
+  {
+    if(count == cap)
+    {
+      if(!heap)
+      {
+        ast_t** grown = (ast_t**)ponyint_pool_alloc_size(
+          cap * 2 * sizeof(ast_t*));
+        memcpy(grown, ancs, count * sizeof(ast_t*));
+        ancs = grown;
+        cap *= 2;
+        heap = true;
+      } else {
+        ast_stack_push(&ancs, &count, &cap, p);
+        continue;
+      }
+    }
+
+    ancs[count++] = p;
+  }
+
+  size_t pushed = 0;
+
+  if(frame_push(&opt->check, NULL))
+    pushed++;
+
+  for(size_t i = count; i > 0; i--)
+  {
+    if(frame_push(&opt->check, ancs[i - 1]))
+      pushed++;
+  }
+
+  if(heap)
+    ponyint_pool_free_size(cap * sizeof(ast_t*), ancs);
+
+  *pushed_out = pushed;
+}
+
+static void pop_clean_frames(pass_opt_t* opt, size_t pushed)
+{
+  while(pushed-- > 0)
+    frame_pop(&opt->check);
+}
+
+static bool resolve_deferred_walk(ast_t* node, deferred_ctx_t* ctx);
+
+static bool is_inside_alias_body(ast_t* node)
+{
+  for(ast_t* p = ast_parent(node); p != NULL; p = ast_parent(p))
+  {
+    if(ast_id(p) == TK_PROVIDES)
+    {
+      ast_t* owner = ast_parent(p);
+      return (owner != NULL) && (ast_id(owner) == TK_TYPE);
+    }
+  }
+
+  return false;
+}
+
+static ast_t* enclosing_alias_or_lambda_def(ast_t* node)
+{
+  for(ast_t* p = ast_parent(node); p != NULL; p = ast_parent(p))
+  {
+    token_id id = ast_id(p);
+
+    if(id == TK_TYPE)
+      return p;
+
+    if((id == TK_INTERFACE) && is_lambda_type_def(p))
+      return p;
+  }
+
+  return NULL;
+}
+
+static bool reified_hits_expanding_tps(ast_t* node, ast_t* cur_tps,
+  deferred_ctx_t* ctx)
+{
+  if(node == NULL)
+    return false;
+
+  token_id id = ast_id(node);
+
+  if((id == TK_NOMINAL) || (id == TK_TYPEALIASREF))
+  {
+    ast_t* args = ast_childidx(node, (id == TK_NOMINAL) ? 2 : 1);
+
+    if((args != NULL) && ast_checkflag(args, AST_FLAG_DEFAULT_DEFERRED))
+    {
+      ast_t* def = (ast_t*)ast_data(node);
+
+      if(def != NULL)
+      {
+        ast_t* def_tps = ast_childidx(def, 1);
+
+        if((def_tps == cur_tps) ||
+          ((ctx != NULL) && deferred_set_contains(&ctx->expanding_tps,
+            def_tps)))
+          return true;
+      }
+    }
+  }
+
+  for(ast_t* c = ast_child(node); c != NULL; c = ast_sibling(c))
+  {
+    if(reified_hits_expanding_tps(c, cur_tps, ctx))
+      return true;
+  }
+
+  return false;
+}
+
+static bool reify_check_deferred_defaults(ast_t* typeparams, ast_t* typeargs,
+  reify_nonrec_mode_t nonrec_mode, reify_deferred_flags_t flags,
+  deferred_ctx_t* ctx, bool* changed_out, bool* waited_out,
+  bool* had_invalid_out, pass_opt_t* opt)
+{
+  bool defer_in_narrowings = (flags & REIFY_DEFERRED_SKIP_NARROWINGS) != 0;
+  bool allow_wait_deferred = (flags & REIFY_DEFERRED_ALLOW_WAIT) != 0;
+  bool errors = (flags & REIFY_DEFERRED_NO_ERRORS) == 0;
+  size_t param_count = ast_childcount(typeparams);
+  size_t k = ast_childcount(typeargs);
+
+  if(k >= param_count)
+  {
+    ast_clearflag(typeargs, AST_FLAG_DEFAULT_DEFERRED);
+    return true;
+  }
+
+  if((ctx != NULL) && deferred_set_contains(&ctx->expanding_tps, typeparams))
+  {
+    if(errors)
+    {
+      ast_error(opt->check.errors, typeargs, "not enough type arguments");
+      ast_error_continue(opt->check.errors, typeparams,
+        "default type argument is cyclic");
+      ast_clearflag(typeargs, AST_FLAG_DEFAULT_DEFERRED);
+    }
+
+    return false;
+  }
+
+  ast_t* prefix = ast_from(typeargs, TK_TYPEARGS);
+
+  for(ast_t* arg = ast_child(typeargs); arg != NULL; arg = ast_sibling(arg))
+    ast_append(prefix, ast_dup(arg));
+
+  bool* slot_invalid = (bool*)ponyint_pool_alloc_size(
+    param_count * sizeof(bool));
+  memset(slot_invalid, 0, param_count * sizeof(bool));
+  bool any_invalid = false;
+  reify_precheck_item_t* prechecks = NULL;
+  reify_precheck_item_t* prechecks_tail = NULL;
+  bool prefix_has_deferred = allow_wait_deferred &&
+    reify_has_deferred_default(prefix);
+
+  for(size_t i = k; i < param_count; i++)
+  {
+    ast_t* tp = ast_childidx(typeparams, i);
+    ast_t* defarg = ast_childidx(tp, 2);
+
+    if(ast_id(defarg) == TK_NONE)
+    {
+      if(errors)
+      {
+        ast_error(opt->check.errors, typeargs, "not enough type arguments");
+        ast_error_continue(opt->check.errors, typeparams, "definition is here");
+        ast_clearflag(typeargs, AST_FLAG_DEFAULT_DEFERRED);
+      }
+
+      free_reify_prechecks(prechecks);
+      ponyint_pool_free_size(param_count * sizeof(bool), slot_invalid);
+      ast_free_unattached(prefix);
+      return false;
+    }
+
+    if(allow_wait_deferred &&
+      (prefix_has_deferred || reify_has_deferred_default(defarg)))
+    {
+      if(waited_out != NULL)
+        *waited_out = true;
+
+      if(ctx != NULL)
+        ctx->waited = true;
+
+      free_reify_prechecks(prechecks);
+      ponyint_pool_free_size(param_count * sizeof(bool), slot_invalid);
+      ast_free_unattached(prefix);
+      return true;
+    }
+
+    const char* dangling = NULL;
+    ast_t* reified = NULL;
+
+    if((ctx != NULL) && (ctx->live_written == NULL) &&
+      (program_last_pass_done(typeparams) < PASS_TYPEALIAS_RECURSION))
+      ctx->live_written = written_types_create_live();
+
+    reify_default_opts_t def_opts = {
+      .defer_alias_arrows = true,
+      .check_written_constraints = true,
+      .defer_in_narrowings = defer_in_narrowings,
+      .allow_wait_deferred = allow_wait_deferred,
+      .nonrec_mode = nonrec_mode,
+      .modified_aliases = ((ctx != NULL) && ctx->track_modified_aliases) ?
+        &ctx->modified_aliases : NULL,
+      .live_written = (ctx != NULL) ? ctx->live_written : NULL,
+      .owner_typeargs = typeargs
+    };
+    reify_default_status_t status = reify_default_impl(tp, typeparams, prefix,
+      i, &def_opts, &reified, &dangling, &prechecks, &prechecks_tail, opt);
+
+    if(status == REIFY_DEFAULT_WAITED)
+    {
+      if(waited_out != NULL)
+        *waited_out = true;
+
+      if(ctx != NULL)
+        ctx->waited = true;
+
+      free_reify_prechecks(prechecks);
+      ponyint_pool_free_size(param_count * sizeof(bool), slot_invalid);
+      ast_free_unattached(prefix);
+      return true;
+    }
+
+    if(status == REIFY_DEFAULT_DANGLING)
+    {
+      if(errors)
+      {
+        ast_error(opt->check.errors, typeargs, "not enough type arguments");
+        ast_error_continue(opt->check.errors, defarg,
+          "default refers to type parameter %s", dangling);
+        ast_clearflag(typeargs, AST_FLAG_DEFAULT_DEFERRED);
+      }
+
+      free_reify_prechecks(prechecks);
+      ponyint_pool_free_size(param_count * sizeof(bool), slot_invalid);
+      ast_free_unattached(prefix);
+      return false;
+    }
+
+    if(status == REIFY_DEFAULT_INVALID_CONSTRAINT)
+    {
+      any_invalid = true;
+      slot_invalid[i] = true;
+      // Pre-PASS_EXPR type walks skip TK_ERRORTYPE checks unless this program
+      // flag is set; use `typeparams` because `typeargs` may be detached.
+      program_set_has_type_errortype(typeparams);
+      ast_t* err_type = ast_from(typeargs, TK_ERRORTYPE);
+      ast_append(prefix, err_type);
+      continue;
+    }
+
+    if(reified_hits_expanding_tps(reified, typeparams, ctx))
+    {
+      ast_free_unattached(reified);
+      free_reify_prechecks(prechecks);
+      ponyint_pool_free_size(param_count * sizeof(bool), slot_invalid);
+      ast_free_unattached(prefix);
+
+      if(allow_wait_deferred)
+      {
+        if(waited_out != NULL)
+          *waited_out = true;
+
+        if(ctx != NULL)
+          ctx->waited = true;
+
+        return true;
+      }
+
+      if(errors)
+      {
+        ast_error(opt->check.errors, typeargs, "not enough type arguments");
+        ast_error_continue(opt->check.errors, defarg,
+          "default type argument is cyclic");
+        ast_clearflag(typeargs, AST_FLAG_DEFAULT_DEFERRED);
+      }
+
+      return false;
+    }
+
+    if(allow_wait_deferred && !prefix_has_deferred &&
+      reify_has_deferred_default(reified))
+      prefix_has_deferred = true;
+
+    ast_append(prefix, reified);
+  }
+
+  ast_t* parent = ast_parent(typeargs);
+  bool is_alias_ref = (parent != NULL) && (ast_id(parent) == TK_TYPEALIASREF);
+  bool is_nominal = (parent != NULL) && (ast_id(parent) == TK_NOMINAL);
+  bool synth = ast_checkflag(typeargs, AST_FLAG_SYNTHESIZED) ||
+    ((parent != NULL) && ast_checkflag(parent, AST_FLAG_SYNTHESIZED));
+
+  ast_setid(typeargs, TK_TYPEARGS);
+  size_t idx = 0;
+
+  while(idx < k)
+  {
+    ast_t* drop = ast_pop(prefix);
+    ast_free_unattached(drop);
+    idx++;
+  }
+
+  for(size_t i = k; i < param_count; i++)
+  {
+    ast_t* arg = ast_pop(prefix);
+
+    if(is_alias_ref)
+      ast_setflag(arg, AST_FLAG_DEFAULT_TYPEARG);
+    else if(is_nominal)
+      ast_setflag(arg, AST_FLAG_BUILT_TYPE);
+
+    if(synth)
+      ast_setflag_tree(arg, AST_FLAG_SYNTHESIZED);
+
+    if(!slot_invalid[i])
+      reify_mark_copied_arrows(arg);
+
+    ast_resetpass(arg, PASS_NAME_RESOLUTION);
+    ast_append(typeargs, arg);
+  }
+
+  ast_clearflag(typeargs, AST_FLAG_DEFAULT_DEFERRED);
+  ponyint_pool_free_size(param_count * sizeof(bool), slot_invalid);
+  ast_free_unattached(prefix);
+
+  bool prechecks_ok = true;
+
+  if(ast_nearest(typeargs, TK_PROGRAM) != NULL)
+  {
+    prechecks_ok = commit_default_prechecks(typeargs, prechecks, errors, opt);
+  } else {
+    for(ast_t* arg = ast_childidx(typeargs, k); arg != NULL;
+      arg = ast_sibling(arg))
+      clear_isect_checked_tree(arg);
+
+    free_reify_prechecks(prechecks);
+  }
+
+  if(!prechecks_ok && errors)
+    return false;
+
+  ast_t* owner_def = enclosing_alias_or_lambda_def(typeargs);
+  bool alias_def_changed = (owner_def != NULL);
+
+  if(changed_out != NULL)
+    *changed_out = true;
+
+  if(ctx != NULL)
+  {
+    ctx->changed = true;
+
+    if(alias_def_changed)
+    {
+      ctx->alias_body_changed = true;
+
+      if(ctx->track_modified_aliases)
+        deferred_set_add(&ctx->modified_aliases, owner_def);
+
+      if(ctx->live_written != NULL)
+      {
+        written_types_free(ctx->live_written);
+        ctx->live_written = NULL;
+      }
+    }
+  }
+
+  if(had_invalid_out != NULL)
+    *had_invalid_out = any_invalid;
+
+  bool wave_resets = (ctx != NULL) &&
+    (ctx->track_modified_aliases ||
+      (ctx->nonrec_mode == REIFY_NONREC_CHECK_ALIASES));
+
+  if(alias_def_changed && !wave_resets && program_aliases_resolved(typeparams))
+    program_alias_body_changed(typeparams);
+
+  if((ctx != NULL) && deferred_ctx_should_stop(ctx))
+    return true;
+
+  if((ctx != NULL) && (nonrec_mode != REIFY_NONREC_EARLY))
+  {
+    deferred_set_add(&ctx->expanding_tps, typeparams);
+    bool walk_ok = true;
+
+    for(ast_t* arg = ast_childidx(typeargs, k); arg != NULL;
+      arg = ast_sibling(arg))
+    {
+      if(!resolve_deferred_walk(arg, ctx))
+      {
+        walk_ok = false;
+        break;
+      }
+
+      if(deferred_ctx_should_stop(ctx))
+        break;
+    }
+
+    deferred_node_set_remove(&ctx->expanding_tps, typeparams);
+
+    if(!walk_ok)
+      return false;
+  }
+
+  return true;
+}
+
+typedef struct alias_graph_frame_t
+{
+  ast_t* def;
+  ast_t** deps;
+  size_t dep_count;
+  size_t dep_cap;
+  size_t dep_idx;
+} alias_graph_frame_t;
+
+static void collect_direct_alias_deps(ast_t* node, ast_t*** deps,
+  size_t* count, size_t* cap)
+{
+  if(node == NULL)
+    return;
+
+  if(ast_id(node) == TK_TYPEALIASREF)
+  {
+    ast_t* def = (ast_t*)ast_data(node);
+
+    if((def != NULL) && (ast_id(def) == TK_TYPE))
+      ast_stack_push(deps, count, cap, def);
+  }
+
+  for(ast_t* c = ast_child(node); c != NULL; c = ast_sibling(c))
+    collect_direct_alias_deps(c, deps, count, cap);
+}
+
+static bool visit_early_alias_names(ast_t* alias_def, pass_opt_t* opt);
+
+static bool resolve_early_tree(ast_t* tree, bool in_body_step,
+  bool* any_alias_resolved, bool* nested_failed, deferred_ctx_t* ctx,
+  pass_opt_t* opt);
+
+static bool resolve_alias_graph_impl(ast_t* root_def, bool early_names,
+  bool* any_alias_resolved, bool* nested_failed, deferred_ctx_t* ctx,
+  pass_opt_t* opt)
+{
+  if((root_def == NULL) || (ast_id(root_def) != TK_TYPE) ||
+    (!early_names && deferred_ctx_should_stop(ctx)))
+    return true;
+
+  if(deferred_done_contains(ctx, root_def) ||
+    deferred_visiting_contains(ctx, root_def))
+    return true;
+
+  size_t stack_cap = 16;
+  size_t stack_len = 0;
+  alias_graph_frame_t* stack = (alias_graph_frame_t*)ponyint_pool_alloc_size(
+    stack_cap * sizeof(alias_graph_frame_t));
+
+  bool ok = early_names ? visit_early_alias_names(root_def, opt) : true;
+
+  if(ok)
+  {
+    alias_graph_frame_t f;
+    memset(&f, 0, sizeof(f));
+    f.def = root_def;
+    deferred_visiting_add(ctx, root_def);
+    collect_direct_alias_deps(ast_childidx(root_def, 1), &f.deps, &f.dep_count,
+      &f.dep_cap);
+    collect_direct_alias_deps(ast_childidx(root_def, 3), &f.deps, &f.dep_count,
+      &f.dep_cap);
+    stack[stack_len++] = f;
+  }
+
+  while((stack_len > 0) && ok &&
+    (early_names || !deferred_ctx_should_stop(ctx)))
+  {
+    alias_graph_frame_t* top = &stack[stack_len - 1];
+
+    if(top->dep_idx < top->dep_count)
+    {
+      ast_t* dep = top->deps[top->dep_idx++];
+
+      if(deferred_done_contains(ctx, dep) ||
+        deferred_visiting_contains(ctx, dep))
+        continue;
+
+      if(!early_names && program_aliases_checked(dep) &&
+        !reify_has_deferred_default(dep))
+      {
+        deferred_done_add(ctx, dep);
+        continue;
+      }
+
+      if(early_names)
+      {
+        ok = visit_early_alias_names(dep, opt);
+
+        if(!ok)
+          break;
+      }
+
+      if(stack_len == stack_cap)
+      {
+        size_t new_cap = stack_cap * 2;
+        alias_graph_frame_t* grown =
+          (alias_graph_frame_t*)ponyint_pool_alloc_size(
+            new_cap * sizeof(alias_graph_frame_t));
+        memcpy(grown, stack, stack_len * sizeof(alias_graph_frame_t));
+        ponyint_pool_free_size(stack_cap * sizeof(alias_graph_frame_t), stack);
+        stack = grown;
+        stack_cap = new_cap;
+      }
+
+      alias_graph_frame_t f;
+      memset(&f, 0, sizeof(f));
+      f.def = dep;
+      deferred_visiting_add(ctx, dep);
+      collect_direct_alias_deps(ast_childidx(dep, 1), &f.deps, &f.dep_count,
+        &f.dep_cap);
+      collect_direct_alias_deps(ast_childidx(dep, 3), &f.deps, &f.dep_count,
+        &f.dep_cap);
+      stack[stack_len++] = f;
+      continue;
+    }
+
+    ast_t* def = top->def;
+
+    if(reify_has_deferred_default(def))
+    {
+      size_t pushed = 0;
+      push_clean_ancestor_frames(def, opt, &pushed);
+      ast_t* tps = ast_childidx(def, 1);
+      ast_t* body = ast_childidx(def, 3);
+
+      if(early_names)
+      {
+        if(ast_id(tps) == TK_TYPEPARAMS)
+          ok = resolve_early_tree(tps, true, any_alias_resolved, nested_failed,
+            ctx, opt);
+
+        if(ok && (ast_id(body) == TK_PROVIDES))
+          ok = resolve_early_tree(body, true, any_alias_resolved, nested_failed,
+            ctx, opt);
+      } else {
+        ok = resolve_deferred_walk(tps, ctx);
+
+        if(ok && !deferred_ctx_should_stop(ctx))
+          ok = resolve_deferred_walk(body, ctx);
+      }
+
+      pop_clean_frames(opt, pushed);
+    }
+
+    if(top->deps != NULL)
+      ponyint_pool_free_size(top->dep_cap * sizeof(ast_t*), top->deps);
+
+    stack_len--;
+    deferred_visiting_remove(ctx, def);
+
+    if(!ok)
+      break;
+
+    if(early_names || !deferred_ctx_should_stop(ctx))
+      deferred_done_add(ctx, def);
+  }
+
+  while(stack_len > 0)
+  {
+    alias_graph_frame_t* top = &stack[--stack_len];
+
+    if(top->deps != NULL)
+      ponyint_pool_free_size(top->dep_cap * sizeof(ast_t*), top->deps);
+
+    deferred_visiting_remove(ctx, top->def);
+  }
+
+  ponyint_pool_free_size(stack_cap * sizeof(alias_graph_frame_t), stack);
+  return ok;
+}
+
+static bool resolve_deferred_target(ast_t* target, deferred_ctx_t* ctx)
+{
+  if((target == NULL) || deferred_ctx_should_stop(ctx))
+    return true;
+
+  if(ast_id(target) == TK_TYPE)
+  {
+    if(program_aliases_checked(target) && !reify_has_deferred_default(target))
+      return true;
+
+    return resolve_alias_graph_impl(target, false, NULL, NULL, ctx, ctx->opt);
+  }
+
+  if(deferred_done_contains(ctx, target))
+    return true;
+
+  size_t pushed = 0;
+  push_clean_ancestor_frames(target, ctx->opt, &pushed);
+  bool ok = resolve_deferred_walk(target, ctx);
+  pop_clean_frames(ctx->opt, pushed);
+  return ok;
+}
+
+static bool resolve_reachable_tps_impl(ast_t* tree, bool early_names,
+  bool in_body_step, bool* any_alias_resolved, bool* nested_failed,
+  deferred_ctx_t* ctx, pass_opt_t* opt)
+{
+  if((tree == NULL) || (!early_names && deferred_ctx_should_stop(ctx)))
+    return true;
+
+  if(ast_id(tree) == TK_TYPEPARAMREF)
+  {
+    ast_t* tp_start = (ast_t*)ast_data(tree);
+
+    for(ast_t* tp = tp_start; tp != NULL; tp = next_wider_typeparam(tp))
+    {
+      if(deferred_done_contains(ctx, tp) ||
+        deferred_visiting_contains(ctx, tp))
+        continue;
+
+      ast_t* constraint = ast_childidx(tp, 1);
+
+      if(ast_id(constraint) == TK_NONE)
+        continue;
+
+      deferred_visiting_add(ctx, tp);
+      size_t pushed = 0;
+      push_clean_ancestor_frames(tp, opt, &pushed);
+      bool ok = true;
+
+      if(early_names)
+      {
+        ast_t* c = ast_childidx(tp, 1);
+        ok = (ast_visit(&c, pre_pass_names, pass_names, opt,
+          PASS_NAME_RESOLUTION) == AST_OK);
+
+        if(ok)
+          ok = resolve_early_tree(ast_childidx(tp, 1), in_body_step,
+            any_alias_resolved, nested_failed, ctx, opt);
+      } else {
+        ok = resolve_deferred_walk(ast_childidx(tp, 1), ctx);
+      }
+
+      pop_clean_frames(opt, pushed);
+      deferred_visiting_remove(ctx, tp);
+
+      if(!ok)
+        return false;
+
+      if(early_names || !deferred_ctx_should_stop(ctx))
+        deferred_done_add(ctx, tp);
+
+      if(!early_names && deferred_ctx_should_stop(ctx))
+        return true;
+    }
+  }
+
+  for(ast_t* c = ast_child(tree); c != NULL; c = ast_sibling(c))
+  {
+    if(!resolve_reachable_tps_impl(c, early_names, in_body_step,
+      any_alias_resolved, nested_failed, ctx, opt))
+      return false;
+
+    if(!early_names && deferred_ctx_should_stop(ctx))
+      return true;
+  }
+
+  return true;
+}
+
+static bool resolve_deferred_walk(ast_t* node, deferred_ctx_t* ctx)
+{
+  if((node == NULL) || deferred_ctx_should_stop(ctx))
+    return true;
+
+  if(ast_checkflag(node, AST_FLAG_PRESERVE))
+    return true;
+
+  token_id id = ast_id(node);
+  bool defer_in_narrowings =
+    (ctx->flags & REIFY_DEFERRED_SKIP_NARROWINGS) != 0;
+
+  if(defer_in_narrowings && (id == TK_IFTYPE))
+    return true;
+
+  if(id == TK_TYPE)
+    return resolve_deferred_target(node, ctx);
+
+  if(((id == TK_NOMINAL) || (id == TK_TYPEALIASREF)) &&
+    (ctx->waiting_set != NULL) && deferred_set_contains(ctx->waiting_set, node))
+    return true;
+
+  bool track_guard = (id == TK_TYPEPARAMS) || (id == TK_TYPEPARAM);
+
+  if(track_guard)
+  {
+    if(deferred_done_contains(ctx, node) ||
+      deferred_visiting_contains(ctx, node))
+      return true;
+
+    deferred_visiting_add(ctx, node);
+  }
+
+  bool pop = frame_push(&ctx->opt->check, node);
+  bool ok = true;
+
+  if(id == TK_TYPEALIASREF)
+  {
+    ast_t* def = (ast_t*)ast_data(node);
+
+    if((def != NULL) && (ast_id(def) == TK_TYPE) &&
+      !deferred_done_contains(ctx, def))
+    {
+      if(!program_aliases_checked(def) || reify_has_deferred_default(def))
+        ok = resolve_deferred_target(def, ctx);
+      else
+        deferred_done_add(ctx, def);
+    }
+  }
+
+  bool skip_guarded_method = defer_in_narrowings &&
+    ((id == TK_FUN) || (id == TK_BE) || (id == TK_NEW)) &&
+    (ast_id(ast_childidx(node, 5)) != TK_NONE);
+
+  size_t child_idx = 0;
+
+  for(ast_t* child = ast_child(node);
+    ok && !deferred_ctx_should_stop(ctx) && (child != NULL);
+    child = ast_sibling(child), child_idx++)
+  {
+    // A method's own guard does not narrow its typeparams (child_idx == 2;
+    // see outside_own_guard in names.c), so resolve them before PASS_FLATTEN.
+    if(skip_guarded_method && ((child_idx == 3) || (child_idx == 4) ||
+      (child_idx == 5) || (child_idx == 7)))
+      continue;
+
+    ok = resolve_deferred_walk(child, ctx);
+  }
+
+  if(ok && !deferred_ctx_should_stop(ctx) &&
+    ((id == TK_NOMINAL) || (id == TK_TYPEALIASREF)))
+  {
+    ast_t* def = (ast_t*)ast_data(node);
+    ast_t* typeargs = ast_childidx(node, (id == TK_NOMINAL) ? 2 : 1);
+
+    if((def != NULL) && (typeargs != NULL) &&
+      ast_checkflag(typeargs, AST_FLAG_DEFAULT_DEFERRED))
+    {
+      if(has_deferred_child(typeargs) &&
+        ((ctx->flags & (REIFY_DEFERRED_ALLOW_WAIT |
+          REIFY_DEFERRED_NO_ERRORS)) != 0))
+      {
+        // A deferred child did not resolve in this pass; leave the outer node
+        // deferred so capability and modifier reification does not run on it.
+        ctx->waited = true;
+      } else if(deferred_visiting_contains(ctx, node)) {
+        ctx->waited = true;
+      } else {
+        deferred_visiting_add(ctx, node);
+        ast_t* def_typeparams = ast_childidx(def, 1);
+
+        if(ast_id(def_typeparams) == TK_TYPEPARAMS)
+          ok = resolve_deferred_target(def_typeparams, ctx);
+
+        if(ok && !deferred_ctx_should_stop(ctx))
+          ok = resolve_reachable_tps_impl(typeargs, false, false, NULL, NULL,
+            ctx, ctx->opt);
+
+        if(ok && !deferred_ctx_should_stop(ctx) &&
+          (ast_id(def_typeparams) == TK_TYPEPARAMS) &&
+          !deferred_set_contains(&ctx->checked_tps, def_typeparams))
+        {
+          deferred_set_add(&ctx->checked_tps, def_typeparams);
+          ok = resolve_reachable_tps_impl(def_typeparams, false, false, NULL,
+            NULL, ctx, ctx->opt);
+        }
+
+        deferred_visiting_remove(ctx, node);
+
+        if(ok && !deferred_ctx_should_stop(ctx) &&
+          ast_checkflag(typeargs, AST_FLAG_DEFAULT_DEFERRED) &&
+          (ast_id(def_typeparams) == TK_TYPEPARAMS))
+        {
+          bool resolved_ok = reify_check_deferred_defaults(def_typeparams,
+            typeargs, ctx->nonrec_mode, ctx->flags, ctx, NULL, NULL, NULL,
+            ctx->opt);
+
+          if((ctx->flags & REIFY_DEFERRED_NO_ERRORS) == 0)
+            ok = resolved_ok;
+        }
+      }
+
+      if(ok && (ctx->waiting_nodes != NULL) &&
+        ast_checkflag(typeargs, AST_FLAG_DEFAULT_DEFERRED) &&
+        !deferred_set_contains(ctx->waiting_set, node))
+      {
+        deferred_set_add(ctx->waiting_set, node);
+        ast_stack_push(ctx->waiting_nodes, ctx->waiting_count,
+          ctx->waiting_cap, node);
+      }
+    }
+  }
+
+  if(pop)
+    frame_pop(&ctx->opt->check);
+
+  if(track_guard)
+  {
+    deferred_visiting_remove(ctx, node);
+
+    if(ok && !deferred_ctx_should_stop(ctx))
+      deferred_done_add(ctx, node);
+  }
+
+  return ok;
+}
+
+static bool reify_resolve_deferred_defaults_list_impl(ast_t** roots,
+  size_t count, reify_deferred_flags_t flags, bool push_ancestors,
+  ast_t*** waiting_nodes, size_t* waiting_count, size_t* waiting_cap,
+  reify_deferred_stats_t* stats, pass_opt_t* opt)
+{
+  reify_nonrec_mode_t nonrec_mode =
+    ((flags & REIFY_DEFERRED_NONREC_ALIASES) != 0) ?
+    REIFY_NONREC_CHECK_ALIASES : REIFY_NONREC_OFF;
+  deferred_ctx_t ctx;
+  deferred_ctx_init(&ctx, nonrec_mode, flags, opt);
+  deferred_node_set_t waiting_set;
+
+  if(waiting_nodes != NULL)
+  {
+    deferred_node_set_init(&waiting_set, 16);
+    ctx.waiting_nodes = waiting_nodes;
+    ctx.waiting_count = waiting_count;
+    ctx.waiting_cap = waiting_cap;
+    ctx.waiting_set = &waiting_set;
+  }
+
+  bool ok = true;
+
+  for(size_t i = 0; ok && !deferred_ctx_should_stop(&ctx) && (i < count); i++)
+  {
+    if(push_ancestors)
+    {
+      size_t pushed = 0;
+      push_clean_ancestor_frames(roots[i], opt, &pushed);
+      ok = resolve_deferred_walk(roots[i], &ctx);
+      pop_clean_frames(opt, pushed);
+    } else {
+      ok = resolve_deferred_walk(roots[i], &ctx);
+    }
+  }
+
+  if(stats != NULL)
+  {
+    stats->changed = ctx.changed;
+    stats->waited = ctx.waited;
+    stats->alias_body_changed = ctx.alias_body_changed;
+  }
+
+  if(waiting_nodes != NULL)
+    deferred_node_set_destroy(&waiting_set);
+
+  deferred_ctx_destroy(&ctx);
+  return ok;
+}
+
+bool reify_resolve_deferred_defaults_list(ast_t** roots, size_t count,
+  reify_deferred_flags_t flags, reify_deferred_stats_t* stats, pass_opt_t* opt)
+{
+  return reify_resolve_deferred_defaults_list_impl(roots, count, flags, false,
+    NULL, NULL, NULL, stats, opt);
+}
+
+static bool reify_resolve_deferred_defaults_list_fixpoint_impl(ast_t** roots,
+  size_t count, reify_deferred_flags_t flags, bool* changed_out,
+  pass_opt_t* opt)
+{
+  if(changed_out != NULL)
+    *changed_out = false;
+
+  bool stop_on_change = (flags & REIFY_DEFERRED_STOP_ON_CHANGE) != 0;
+  ast_t** work = NULL;
+  size_t work_count = 0;
+  size_t work_cap = 0;
+  bool use_worklist = false;
+
+  while(true)
+  {
+    reify_deferred_stats_t stats = {false, false, false};
+    ast_t** next_work = NULL;
+    size_t next_count = 0;
+    size_t next_cap = 0;
+    bool collect = !stop_on_change;
+
+    bool ok = reify_resolve_deferred_defaults_list_impl(
+      use_worklist ? work : roots,
+      use_worklist ? work_count : count,
+      flags | REIFY_DEFERRED_ALLOW_WAIT,
+      use_worklist,
+      collect ? &next_work : NULL,
+      collect ? &next_count : NULL,
+      collect ? &next_cap : NULL,
+      &stats, opt);
+
+    if(stats.changed && (changed_out != NULL))
+      *changed_out = true;
+
+    if(!ok)
+    {
+      if(next_work != NULL)
+        ponyint_pool_free_size(next_cap * sizeof(ast_t*), next_work);
+      if(work != NULL)
+        ponyint_pool_free_size(work_cap * sizeof(ast_t*), work);
+      return false;
+    }
+
+    if(work != NULL)
+      ponyint_pool_free_size(work_cap * sizeof(ast_t*), work);
+
+    work = next_work;
+    work_count = next_count;
+    work_cap = next_cap;
+
+    if(!stats.waited && !stop_on_change)
+    {
+      if(work != NULL)
+        ponyint_pool_free_size(work_cap * sizeof(ast_t*), work);
+      return true;
+    }
+
+    if(collect && (work_count > 0))
+      use_worklist = true;
+
+    if(stats.changed)
+      continue;
+
+    reify_deferred_stats_t final_stats = {false, false, false};
+    ok = reify_resolve_deferred_defaults_list_impl(
+      use_worklist ? work : roots,
+      use_worklist ? work_count : count,
+      flags & (reify_deferred_flags_t)~REIFY_DEFERRED_ALLOW_WAIT,
+      use_worklist, NULL, NULL, NULL, &final_stats, opt);
+
+    if(final_stats.changed && (changed_out != NULL))
+      *changed_out = true;
+
+    if(work != NULL)
+      ponyint_pool_free_size(work_cap * sizeof(ast_t*), work);
+
+    return ok;
+  }
+}
+
+bool reify_resolve_deferred_defaults_fixpoint(ast_t* ast,
+  reify_deferred_flags_t flags, pass_opt_t* opt)
+{
+  return reify_resolve_deferred_defaults_list_fixpoint_impl(&ast, 1, flags,
+    NULL, opt);
+}
+
+static bool resolve_early_alias_defaults_impl(ast_t* alias_ref,
+  bool* can_unfold, bool* had_invalid_out, bool* any_alias_resolved_out,
+  deferred_ctx_t* ctx, pass_opt_t* opt);
+
+static bool resolve_early_def_typeparams(ast_t* def_tps, bool in_body_step,
+  bool* any_alias_resolved, bool* nested_failed, deferred_ctx_t* ctx,
+  pass_opt_t* opt)
+{
+  if((def_tps == NULL) || (ast_id(def_tps) != TK_TYPEPARAMS) ||
+    deferred_done_contains(ctx, def_tps) ||
+    deferred_visiting_contains(ctx, def_tps))
+    return true;
+
+  deferred_visiting_add(ctx, def_tps);
+  size_t pushed = 0;
+  push_clean_ancestor_frames(def_tps, opt, &pushed);
+
+  ast_t* visit_tps = def_tps;
+  bool ok = (ast_visit(&visit_tps, pre_pass_names, pass_names, opt,
+    PASS_NAME_RESOLUTION) == AST_OK);
+
+  if(ok)
+    ok = resolve_early_tree(visit_tps, in_body_step, any_alias_resolved,
+      nested_failed, ctx, opt);
+
+  pop_clean_frames(opt, pushed);
+  deferred_visiting_remove(ctx, def_tps);
+
+  if(ok)
+    deferred_done_add(ctx, def_tps);
+
+  return ok;
+}
+
+static bool visit_early_alias_names(ast_t* alias_def, pass_opt_t* opt)
+{
+  size_t pushed = 0;
+  push_clean_ancestor_frames(alias_def, opt, &pushed);
+
+  ast_t* tps = ast_childidx(alias_def, 1);
+  ast_t* provides = ast_childidx(alias_def, 3);
+  bool ok = true;
+
+  if(ast_id(tps) == TK_TYPEPARAMS)
+  {
+    if(ast_visit(&tps, pre_pass_names, pass_names, opt,
+      PASS_NAME_RESOLUTION) != AST_OK)
+      ok = false;
+  }
+
+  if(ok && (ast_id(provides) == TK_PROVIDES))
+  {
+    if(ast_visit(&provides, pre_pass_names, pass_names, opt,
+      PASS_NAME_RESOLUTION) != AST_OK)
+      ok = false;
+  }
+
+  pop_clean_frames(opt, pushed);
+  return ok;
+}
+
+static bool resolve_early_tree(ast_t* tree, bool in_body_step,
+  bool* any_alias_resolved, bool* nested_failed, deferred_ctx_t* ctx,
+  pass_opt_t* opt)
+{
+  if(tree == NULL)
+    return true;
+
+  token_id id = ast_id(tree);
+
+  for(ast_t* c = ast_child(tree); c != NULL; c = ast_sibling(c))
+  {
+    if(!resolve_early_tree(c, in_body_step, any_alias_resolved, nested_failed,
+      ctx, opt))
+      return false;
+  }
+
+  if(id == TK_TYPEPARAMREF)
+  {
+    return resolve_reachable_tps_impl(tree, true, in_body_step,
+      any_alias_resolved, nested_failed, ctx, opt);
+  }
+
+  if(id == TK_TYPEALIASREF)
+  {
+    ast_t* def = (ast_t*)ast_data(tree);
+
+    if(ast_checkflag(ast_childidx(tree, 1), AST_FLAG_DEFAULT_DEFERRED))
+    {
+      bool child_can_unfold = false;
+      bool child_invalid = false;
+
+      if(!resolve_early_alias_defaults_impl(tree, &child_can_unfold,
+        &child_invalid, any_alias_resolved, ctx, opt))
+        return false;
+
+      if(child_invalid || (!in_body_step && !child_can_unfold))
+        *nested_failed = true;
+    }
+
+    if((def != NULL) && (ast_id(def) == TK_TYPE))
+    {
+      if(!resolve_alias_graph_impl(def, true, any_alias_resolved, nested_failed,
+        ctx, opt))
+        return false;
+    }
+  } else if(id == TK_NOMINAL) {
+    ast_t* def = (ast_t*)ast_data(tree);
+    ast_t* typeargs = ast_childidx(tree, 2);
+
+    if((def != NULL) && ast_checkflag(typeargs, AST_FLAG_DEFAULT_DEFERRED))
+    {
+      ast_t* def_tps = ast_childidx(def, 1);
+
+      if(ast_id(def_tps) == TK_TYPEPARAMS)
+      {
+        if(!resolve_early_def_typeparams(def_tps, in_body_step,
+          any_alias_resolved, nested_failed, ctx, opt))
+          return false;
+
+        if(!has_deferred_child(typeargs) &&
+          !reify_has_deferred_default(def_tps) &&
+          (find_illegal_alias(opt, typeargs) == NULL) &&
+          (find_illegal_alias(opt, def_tps) == NULL))
+        {
+          bool resolved_here = false;
+          bool had_invalid = false;
+
+          if(!reify_check_deferred_defaults(def_tps, typeargs,
+            REIFY_NONREC_EARLY,
+            REIFY_DEFERRED_ALLOW_WAIT | (ctx->flags & REIFY_DEFERRED_NO_ERRORS),
+            ctx, &resolved_here, NULL, &had_invalid, opt))
+          {
+            if((ctx->flags & REIFY_DEFERRED_NO_ERRORS) == 0)
+              return false;
+          }
+
+          if(resolved_here &&
+            (enclosing_alias_or_lambda_def(typeargs) != NULL))
+            *any_alias_resolved = true;
+
+          if(had_invalid ||
+            (!in_body_step &&
+              ast_checkflag(typeargs, AST_FLAG_DEFAULT_DEFERRED)))
+            *nested_failed = true;
+        } else if(!in_body_step) {
+          *nested_failed = true;
+        }
+      }
+    }
+  }
+
+  return true;
+}
+
+static bool resolve_early_alias_defaults_impl(ast_t* alias_ref,
+  bool* can_unfold, bool* had_invalid_out, bool* any_alias_resolved_out,
+  deferred_ctx_t* ctx, pass_opt_t* opt)
+{
+  *can_unfold = false;
+
+  if(had_invalid_out != NULL)
+    *had_invalid_out = false;
+
+  if(deferred_visiting_contains(ctx, alias_ref))
+    return true;
+
+  ast_t* typeargs = ast_childidx(alias_ref, 1);
+
+  if(!ast_checkflag(typeargs, AST_FLAG_DEFAULT_DEFERRED))
+  {
+    *can_unfold = true;
+    return true;
+  }
+
+  ast_t* def = (ast_t*)ast_data(alias_ref);
+
+  if((def == NULL) || (ast_id(def) != TK_TYPE))
+    return true;
+
+  ast_t* def_tps = ast_childidx(def, 1);
+
+  if(ast_id(def_tps) != TK_TYPEPARAMS)
+    return true;
+
+  deferred_visiting_add(ctx, alias_ref);
+  bool any_alias_resolved = false;
+  bool nested_failed = false;
+
+  bool ok = resolve_early_tree(typeargs, false, &any_alias_resolved,
+    &nested_failed, ctx, opt);
+
+  if(ok)
+    ok = resolve_early_def_typeparams(def_tps, false, &any_alias_resolved,
+      &nested_failed, ctx, opt);
+
+  if(!ok)
+  {
+    deferred_visiting_remove(ctx, alias_ref);
+    return false;
+  }
+
+  if(any_alias_resolved && (any_alias_resolved_out != NULL))
+    *any_alias_resolved_out = true;
+
+  if(nested_failed || has_deferred_child(typeargs) ||
+    reify_has_deferred_default(def_tps))
+  {
+    deferred_visiting_remove(ctx, alias_ref);
+    return true;
+  }
+
+  if((find_illegal_alias(opt, alias_ref) != NULL) ||
+    (find_illegal_alias(opt, def_tps) != NULL))
+  {
+    deferred_visiting_remove(ctx, alias_ref);
+    return true;
+  }
+
+  bool resolved_here = false;
+  bool had_invalid = false;
+  ok = reify_check_deferred_defaults(def_tps, typeargs, REIFY_NONREC_EARLY,
+    REIFY_DEFERRED_ALLOW_WAIT | (ctx->flags & REIFY_DEFERRED_NO_ERRORS), ctx,
+    &resolved_here, NULL, &had_invalid, opt);
+
+  if(!ok && ((ctx->flags & REIFY_DEFERRED_NO_ERRORS) != 0))
+    ok = true;
+
+  if(resolved_here && (enclosing_alias_or_lambda_def(typeargs) != NULL) &&
+    (any_alias_resolved_out != NULL))
+    *any_alias_resolved_out = true;
+
+  deferred_visiting_remove(ctx, alias_ref);
+
+  if(had_invalid_out != NULL)
+    *had_invalid_out = had_invalid;
+
+  if(!ok)
+    return false;
+
+  if(had_invalid || ast_checkflag(typeargs, AST_FLAG_DEFAULT_DEFERRED))
+    return true;
+
+  *can_unfold = true;
+  return true;
+}
+
+static ast_t* early_alias_anchor(ast_t* alias_ref)
+{
+  ast_t* def = (ast_t*)ast_data(alias_ref);
+  return (def != NULL) ? def : alias_ref;
+}
+
+bool reify_resolve_early_alias_defaults(ast_t* alias_ref, bool* can_unfold,
+  pass_opt_t* opt)
+{
+  ast_t* anchor = early_alias_anchor(alias_ref);
+
+  if(program_aliases_checked(anchor))
+  {
+    ast_t* typeargs = ast_childidx(alias_ref, 1);
+
+    if(!reify_has_deferred_default(alias_ref))
+    {
+      *can_unfold = true;
+      return true;
+    }
+
+    bool ok = reify_resolve_deferred_defaults_fixpoint(alias_ref,
+      REIFY_DEFERRED_NONE, opt);
+    *can_unfold = ok && !ast_checkflag(typeargs, AST_FLAG_DEFAULT_DEFERRED);
+    return ok;
+  }
+
+  deferred_ctx_t ctx;
+  deferred_ctx_init(&ctx, REIFY_NONREC_EARLY, REIFY_DEFERRED_ALLOW_WAIT, opt);
+  bool any_alias_resolved = false;
+  bool ok = resolve_early_alias_defaults_impl(alias_ref, can_unfold, NULL,
+    &any_alias_resolved, &ctx, opt);
+  deferred_ctx_destroy(&ctx);
+
+  if(any_alias_resolved)
+    program_reset_alias_recursion_caches(anchor);
+
+  return ok;
+}
+
+static ast_t* unwrap_recorded_steps_arrow(ast_t* type)
+{
+  while((type != NULL) && (ast_id(type) == TK_ARROW) &&
+    (viewpoint_recorded_type(type) != NULL))
+    type = viewpoint_recorded_type(type);
+
+  return type;
+}
+
+typedef struct early_head_done_entry_t
+{
+  ast_t* def;
+  ast_t* param;
+} early_head_done_entry_t;
+
+static size_t early_head_done_hash(early_head_done_entry_t* e)
+{
+  return ponyint_hash_ptr(e->def);
+}
+
+static bool early_head_done_cmp(early_head_done_entry_t* a,
+  early_head_done_entry_t* b)
+{
+  return a->def == b->def;
+}
+
+static void early_head_done_free(early_head_done_entry_t* e)
+{
+  POOL_FREE(early_head_done_entry_t, e);
+}
+
+DECLARE_HASHMAP(early_head_done_map, early_head_done_map_t,
+  early_head_done_entry_t);
+DEFINE_HASHMAP(early_head_done_map, early_head_done_map_t,
+  early_head_done_entry_t, early_head_done_hash, early_head_done_cmp,
+  early_head_done_free);
+
+typedef struct early_head_frame_t
+{
+  ast_t* ref;
+  ast_t* enclosing_def;
+  ast_t* def;
+  bool entered;
+} early_head_frame_t;
+
+bool reify_resolve_early_alias_chain(ast_t* alias_ref, bool* can_unfold,
+  bool* changed, pass_opt_t* opt)
+{
+  *can_unfold = true;
+
+  if(changed != NULL)
+    *changed = false;
+
+  ast_t* anchor = early_alias_anchor(alias_ref);
+
+  if(!program_has_deferred_defaults(anchor))
+    return true;
+
+  if(program_aliases_checked(anchor))
+  {
+    ast_t* typeargs = ast_childidx(alias_ref, 1);
+
+    if(!reify_has_deferred_default(alias_ref))
+      return true;
+
+    bool local_changed = false;
+
+    if(ast_checkflag(typeargs, AST_FLAG_DEFAULT_DEFERRED))
+    {
+      if(!reify_resolve_deferred_defaults_list_fixpoint_impl(&alias_ref, 1,
+        REIFY_DEFERRED_NONE, &local_changed, opt))
+      {
+        *can_unfold = false;
+        return false;
+      }
+    } else if(reify_has_deferred_default(typeargs)) {
+      reify_resolve_deferred_defaults_list_fixpoint_impl(&typeargs, 1,
+        REIFY_DEFERRED_NO_ERRORS, &local_changed, opt);
+    }
+
+    if(changed != NULL)
+      *changed = local_changed;
+
+    *can_unfold = !ast_checkflag(typeargs, AST_FLAG_DEFAULT_DEFERRED);
+    return true;
+  }
+
+  deferred_ctx_t early_ctx;
+  deferred_ctx_init(&early_ctx, REIFY_NONREC_EARLY, REIFY_DEFERRED_ALLOW_WAIT,
+    opt);
+
+  deferred_node_set_t visiting;
+  deferred_node_set_init(&visiting, 16);
+
+  early_head_done_map_t done_heads;
+  early_head_done_map_init(&done_heads, 16);
+
+  size_t stack_cap = 16;
+  size_t stack_len = 0;
+  early_head_frame_t* stack = (early_head_frame_t*)ponyint_pool_alloc_size(
+    stack_cap * sizeof(early_head_frame_t));
+
+  stack[stack_len++] = (early_head_frame_t){alias_ref, NULL, NULL, false};
+
+  bool ok = true;
+  bool local_changed = false;
+  bool any_alias_resolved = false;
+  ast_t* inner_param = NULL;
+
+  while((stack_len > 0) && ok && *can_unfold)
+  {
+    early_head_frame_t* top = &stack[stack_len - 1];
+
+    if(!top->entered)
+    {
+      ast_t* typeargs = ast_childidx(top->ref, 1);
+
+      if(ast_checkflag(typeargs, AST_FLAG_DEFAULT_DEFERRED))
+      {
+        bool ref_can_unfold = false;
+
+        if(!resolve_early_alias_defaults_impl(top->ref, &ref_can_unfold, NULL,
+          &any_alias_resolved, &early_ctx, opt))
+        {
+          *can_unfold = false;
+          ok = false;
+          break;
+        }
+
+        if(!ast_checkflag(typeargs, AST_FLAG_DEFAULT_DEFERRED))
+        {
+          local_changed = true;
+
+          if(enclosing_alias_or_lambda_def(typeargs) != NULL)
+            any_alias_resolved = true;
+        }
+
+        if(!ref_can_unfold)
+        {
+          *can_unfold = false;
+          break;
+        }
+      } else if(reify_has_deferred_default(typeargs)) {
+        // Resolve nested deferred defaults in typeargs without reporting
+        // errors: a nested node may depend on an iftype narrowing not yet
+        // established.
+        bool nested_failed = false;
+        bool prev_changed = early_ctx.changed;
+        early_ctx.changed = false;
+        reify_deferred_flags_t saved_flags = early_ctx.flags;
+        early_ctx.flags |= REIFY_DEFERRED_NO_ERRORS;
+        bool tree_ok = resolve_early_tree(typeargs, true, &any_alias_resolved,
+          &nested_failed, &early_ctx, opt);
+        early_ctx.flags = saved_flags;
+        bool step_changed = early_ctx.changed;
+        early_ctx.changed = prev_changed || step_changed;
+
+        if(!tree_ok)
+        {
+          *can_unfold = false;
+          ok = false;
+          break;
+        }
+
+        if(step_changed || !reify_has_deferred_default(typeargs))
+        {
+          local_changed = true;
+
+          if(enclosing_alias_or_lambda_def(typeargs) != NULL)
+            any_alias_resolved = true;
+        }
+      }
+
+      ast_t* def = (ast_t*)ast_data(top->ref);
+
+      if((def == NULL) || (ast_id(def) != TK_TYPE))
+      {
+        inner_param = NULL;
+        stack_len--;
+        continue;
+      }
+
+      early_head_done_entry_t dkey = {def, NULL};
+      size_t didx = HASHMAP_UNKNOWN;
+      early_head_done_entry_t* done_e = early_head_done_map_get(&done_heads,
+        &dkey, &didx);
+
+      if(done_e != NULL)
+      {
+        inner_param = done_e->param;
+        top->def = def;
+        top->entered = true;
+        continue;
+      }
+
+      if(ast_visit_scope(&def, pre_pass_names, pass_names, opt,
+        PASS_NAME_RESOLUTION) != AST_OK)
+      {
+        *can_unfold = false;
+        ok = false;
+        break;
+      }
+
+      size_t vidx = HASHMAP_UNKNOWN;
+
+      if(deferred_node_set_get(&visiting, def, &vidx) != NULL)
+      {
+        inner_param = NULL;
+        stack_len--;
+        continue;
+      }
+
+      deferred_node_set_putindex(&visiting, def, vidx);
+      top->def = def;
+      top->entered = true;
+
+      ast_t* body = unwrap_recorded_steps_arrow(typealias_body(def));
+
+      if(body != NULL)
+      {
+        if(ast_id(body) == TK_TYPEALIASREF)
+        {
+          if(stack_len == stack_cap)
+          {
+            size_t new_cap = stack_cap * 2;
+            early_head_frame_t* grown =
+              (early_head_frame_t*)ponyint_pool_alloc_size(
+                new_cap * sizeof(early_head_frame_t));
+            memcpy(grown, stack, stack_len * sizeof(early_head_frame_t));
+            ponyint_pool_free_size(stack_cap * sizeof(early_head_frame_t),
+              stack);
+            stack = grown;
+            stack_cap = new_cap;
+          }
+
+          stack[stack_len++] = (early_head_frame_t){body, def, NULL, false};
+          continue;
+        }
+
+        if(ast_id(body) == TK_TYPEPARAMREF)
+        {
+          inner_param = body;
+        } else {
+          if(reify_has_deferred_default(body))
+          {
+            bool nested_failed = false;
+
+            if(!resolve_early_tree(body, true, &any_alias_resolved,
+              &nested_failed, &early_ctx, opt))
+            {
+              *can_unfold = false;
+              ok = false;
+              break;
+            }
+
+            if(!reify_has_deferred_default(body))
+            {
+              local_changed = true;
+              any_alias_resolved = true;
+            }
+
+            if(nested_failed || reify_has_deferred_default(body))
+            {
+              *can_unfold = false;
+              break;
+            }
+          }
+
+          inner_param = NULL;
+        }
+      } else {
+        inner_param = NULL;
+      }
+
+      continue;
+    }
+
+    ast_t* ref = top->ref;
+    ast_t* enclosing_def = top->enclosing_def;
+    ast_t* def = top->def;
+
+    if(deferred_set_contains(&visiting, def))
+    {
+      deferred_node_set_remove(&visiting, def);
+      early_head_done_entry_t dkey = {def, NULL};
+      size_t didx = HASHMAP_UNKNOWN;
+
+      if(early_head_done_map_get(&done_heads, &dkey, &didx) == NULL)
+      {
+        early_head_done_entry_t* de = POOL_ALLOC(early_head_done_entry_t);
+        de->def = def;
+        de->param = inner_param;
+        early_head_done_map_putindex(&done_heads, de, didx);
+      }
+    }
+
+    stack_len--;
+
+    if(inner_param == NULL)
+      continue;
+
+    ast_t* def_tps = ast_childidx(def, 1);
+    ast_t* typeargs = ast_childidx(ref, 1);
+
+    if(ast_id(def_tps) != TK_TYPEPARAMS)
+    {
+      inner_param = NULL;
+      continue;
+    }
+
+    size_t idx = typealias_typeparam_index(def_tps, inner_param);
+
+    if(idx >= ast_childcount(typeargs))
+    {
+      inner_param = NULL;
+      continue;
+    }
+
+    ast_t* arg = unwrap_recorded_steps_arrow(ast_childidx(typeargs, idx));
+
+    if(arg == NULL)
+    {
+      inner_param = NULL;
+      continue;
+    }
+
+    if(ast_id(arg) == TK_TYPEALIASREF)
+    {
+      inner_param = NULL;
+      stack[stack_len++] = (early_head_frame_t){arg, enclosing_def, NULL,
+        false};
+    } else if((ast_id(arg) == TK_TYPEPARAMREF) && (enclosing_def != NULL)) {
+      ast_t* enc_tps = ast_childidx(enclosing_def, 1);
+      inner_param = ((ast_id(enc_tps) == TK_TYPEPARAMS) &&
+        (typealias_typeparam_index(enc_tps, arg) != SIZE_MAX)) ? arg : NULL;
+    } else {
+      inner_param = NULL;
+    }
+  }
+
+  ponyint_pool_free_size(stack_cap * sizeof(early_head_frame_t), stack);
+  early_head_done_map_destroy(&done_heads);
+  deferred_node_set_destroy(&visiting);
+  deferred_ctx_destroy(&early_ctx);
+
+  if(any_alias_resolved)
+    program_reset_alias_recursion_caches(anchor);
+
+  if(changed != NULL)
+    *changed = local_changed;
+
+  return ok;
 }
 
 static bool written_same_type(ast_t* a, ast_t* b, void* env)
@@ -1288,9 +5471,10 @@ bool type_written_same(ast_t* a, ast_t* b)
 // type_written_same compares an alias reference nested inside a member. The
 // answer is the same as with the unfold: that unfold contains the union being
 // built, so it can't be the same type as one of the union's members.
-static ast_t* unfold_member(ast_t* member)
+static ast_t* unfold_member(ast_t* member, bool nonrec_check)
 {
-  if((ast_id(member) != TK_TYPEALIASREF) || typealias_unfolding(member))
+  if((ast_id(member) != TK_TYPEALIASREF) || typealias_unfolding(member) ||
+    (nonrec_check && viewpoint_waits_for_aliases(member)))
     return NULL;
 
   return typealias_unfold_nested(member);
@@ -1310,11 +5494,11 @@ typedef struct member_t
   bool subst;
 } member_t;
 
-static ast_t* compared_type(member_t* m)
+static ast_t* compared_type(member_t* m, bool nonrec_check)
 {
   if(m->compared == NULL)
   {
-    ast_t* unfolded = unfold_member(m->type);
+    ast_t* unfolded = unfold_member(m->type, nonrec_check);
     m->compared = (unfolded != NULL) ? unfolded : m->type;
   }
 
@@ -1329,13 +5513,22 @@ static bool is_alias(member_t* m)
 // The unfold of an alias is flat only if aliases repeat often. With `nested`,
 // the result is flat for every alias. One member_t always gets the same
 // `nested`.
-static ast_t* flat_type(member_t* m, bool nested)
+static ast_t* flat_type(member_t* m, bool nested, bool nonrec_check)
 {
   if(m->flat == NULL)
   {
+    ast_t* compared = compared_type(m, nonrec_check);
+
+    if(nonrec_check && (viewpoint_waits_for_aliases(m->type) ||
+      viewpoint_waits_for_aliases(compared)))
+    {
+      m->flat = compared;
+      return m->flat;
+    }
+
     ast_t* flat = (is_alias(m) && !nested) ? typealias_unfold(m->type) :
-      typealias_flatten(compared_type(m));
-    m->flat = (flat != NULL) ? flat : compared_type(m);
+      typealias_flatten(compared);
+    m->flat = (flat != NULL) ? flat : compared;
   }
 
   return m->flat;
@@ -1351,13 +5544,14 @@ static void free_compared(member_t* m)
 }
 
 static bool same_member(member_t* a, member_t* b, bool nested,
-  alias_memo_t** same);
+  bool nonrec_check, alias_memo_t** same);
 
 // Whether two elements of tuples, or two members of unions or intersections in
 // them, are the same type. `same` has the pairs of aliases that the comparison
 // has come to. If one of those pairs differs, the whole comparison ends with
 // false, so a pair that repeats doesn't need another look.
-static bool same_element(ast_t* a, ast_t* b, alias_memo_t** same)
+static bool same_element(ast_t* a, ast_t* b, bool nonrec_check,
+  alias_memo_t** same)
 {
   if(type_written_same(a, b))
     return true;
@@ -1390,20 +5584,21 @@ static bool same_element(ast_t* a, ast_t* b, alias_memo_t** same)
 
   member_t ma = {a, NULL, NULL, false};
   member_t mb = {b, NULL, NULL, false};
-  bool ok = same_member(&ma, &mb, true, same);
+  bool ok = same_member(&ma, &mb, true, nonrec_check, same);
   free_compared(&ma);
   free_compared(&mb);
   return ok;
 }
 
-static bool same_elements(ast_t* a, ast_t* b, alias_memo_t** same)
+static bool same_elements(ast_t* a, ast_t* b, bool nonrec_check,
+  alias_memo_t** same)
 {
   ast_t* ca = ast_child(a);
   ast_t* cb = ast_child(b);
 
   while((ca != NULL) && (cb != NULL))
   {
-    if(!same_element(ca, cb, same))
+    if(!same_element(ca, cb, nonrec_check, same))
       return false;
 
     ca = ast_sibling(ca);
@@ -1423,10 +5618,10 @@ static bool same_elements(ast_t* a, ast_t* b, alias_memo_t** same)
 // whether this is for same_element. Then unions and intersections are always
 // compared as flat types.
 static bool same_member(member_t* a, member_t* b, bool nested,
-  alias_memo_t** same)
+  bool nonrec_check, alias_memo_t** same)
 {
-  ast_t* ca = compared_type(a);
-  ast_t* cb = compared_type(b);
+  ast_t* ca = compared_type(a, nonrec_check);
+  ast_t* cb = compared_type(b, nonrec_check);
 
   if(type_written_same(ca, cb))
     return true;
@@ -1435,23 +5630,25 @@ static bool same_member(member_t* a, member_t* b, bool nested,
     return false;
 
   if(ast_id(ca) == TK_TUPLETYPE)
-    return same_elements(ca, cb, same);
+    return same_elements(ca, cb, nonrec_check, same);
 
   if((ast_id(ca) != TK_UNIONTYPE) && (ast_id(ca) != TK_ISECTTYPE))
     return false;
 
   if(nested)
-    return same_elements(flat_type(a, true), flat_type(b, true), same);
+    return same_elements(flat_type(a, true, nonrec_check),
+      flat_type(b, true, nonrec_check), nonrec_check, same);
 
   return (is_alias(a) != is_alias(b)) &&
     typealias_unfolds_flat(is_alias(a) ? a->type : b->type) &&
-    type_written_same(flat_type(a, false), flat_type(b, false));
+    type_written_same(flat_type(a, false, nonrec_check),
+      flat_type(b, false, nonrec_check));
 }
 
-static bool same_members(member_t* a, member_t* b)
+static bool same_members(member_t* a, member_t* b, bool nonrec_check)
 {
   alias_memo_t* same = NULL;
-  bool ok = same_member(a, b, false, &same);
+  bool ok = same_member(a, b, false, nonrec_check, &same);
   alias_memo_free(same);
   return ok;
 }
@@ -1470,13 +5667,14 @@ static bool is_substituted(ast_t* member, ast_t** before, size_t index,
 // of the two is a substituted type argument. `kept` has the members of `to`.
 static void append_member(ast_t* to, ast_t* m, bool m_subst, member_t* kept,
   size_t* count, typealias_precheck_t** prechecks,
-  typealias_precheck_amp_t precheck_amp)
+  typealias_precheck_amp_t precheck_amp, bool nonrec_check)
 {
   member_t member = {m, NULL, NULL, m_subst};
 
   for(size_t i = 0; i < *count; i++)
   {
-    if((m_subst || kept[i].subst) && same_members(&member, &kept[i]))
+    if((m_subst || kept[i].subst) &&
+      same_members(&member, &kept[i], nonrec_check))
     {
       if((prechecks != NULL) && !type_same_tree(m, kept[i].type) &&
         isect_has_alias_isect_or_arrow(m))
@@ -1493,7 +5691,8 @@ static void append_member(ast_t* to, ast_t* m, bool m_subst, member_t* kept,
 
 // Whether two members of `ast` are the same type and one of them is a
 // substituted type argument.
-static bool has_substituted_repeat(ast_t* ast, ast_t** before, size_t count)
+static bool has_substituted_repeat(ast_t* ast, ast_t** before, size_t count,
+  bool nonrec_check)
 {
   size_t size = ast_childcount(ast) * sizeof(member_t);
   member_t* members = (member_t*)ponyint_pool_alloc_size(size);
@@ -1508,7 +5707,7 @@ static bool has_substituted_repeat(ast_t* ast, ast_t** before, size_t count)
 
     for(size_t i = 0; (i < n) && !found; i++)
       found = (member.subst || members[i].subst) &&
-        same_members(&members[n], &members[i]);
+        same_members(&members[n], &members[i], nonrec_check);
 
     n++;
   }
@@ -1533,9 +5732,13 @@ static bool has_substituted_repeat(ast_t* ast, ast_t** before, size_t count)
 // that an alias body keeps for a capability (flatten_arrow) is reduced here,
 // where the flatten pass would have reduced and flattened it.
 static void flatten_substituted(ast_t** astp, ast_t** before, size_t count,
-  typealias_precheck_t** prechecks)
+  typealias_precheck_t** prechecks, bool nonrec_check)
 {
   ast_t* ast = *astp;
+
+  if((ast_id(ast) == TK_ISECTTYPE) && reify_no_flatten_isects)
+    return;
+
   bool changes = false;
   size_t index = 0;
 
@@ -1548,8 +5751,11 @@ static void flatten_substituted(ast_t** astp, ast_t** before, size_t count,
     }
   }
 
-  if(!changes && !has_substituted_repeat(ast, before, count))
+  if(!changes && !has_substituted_repeat(ast, before, count, nonrec_check))
     return;
+
+  if((ast_id(ast) == TK_ISECTTYPE) && (reify_default_simplified_flag != NULL))
+    *reify_default_simplified_flag = true;
 
   typealias_precheck_amp_t precheck_amp = (prechecks != NULL) ?
     isect_precheck_amp_kind(ast) : TYPEALIAS_PRECHECK_INHERIT;
@@ -1576,9 +5782,11 @@ static void flatten_substituted(ast_t** astp, ast_t** before, size_t count,
     if(m_subst && (ast_id(m) == ast_id(ast)))
     {
       for(ast_t* c = ast_child(m); c != NULL; c = ast_sibling(c))
-        append_member(flat, c, true, kept, &n, prechecks, precheck_amp);
+        append_member(flat, c, true, kept, &n, prechecks, precheck_amp,
+          nonrec_check);
     } else {
-      append_member(flat, m, m_subst, kept, &n, prechecks, precheck_amp);
+      append_member(flat, m, m_subst, kept, &n, prechecks, precheck_amp,
+        nonrec_check);
     }
   }
 
@@ -1602,7 +5810,20 @@ static void flatten_substituted(ast_t** astp, ast_t** before, size_t count,
     flat = only;
   }
 
+  bool was_default_arg = ast_checkflag(ast, AST_FLAG_DEFAULT_TYPEARG);
+  bool was_built = ast_checkflag(ast, AST_FLAG_BUILT_TYPE);
+  bool was_synthesized = ast_checkflag(ast, AST_FLAG_SYNTHESIZED);
+
   ast_replace(astp, flat);
+
+  if(was_default_arg)
+    ast_setflag(*astp, AST_FLAG_DEFAULT_TYPEARG);
+
+  if(was_built)
+    ast_setflag(*astp, AST_FLAG_BUILT_TYPE);
+
+  if(was_synthesized)
+    ast_setflag(*astp, AST_FLAG_SYNTHESIZED);
 
   if(one_of_union && keeps_not_constructable(*astp))
     ast_setflag(*astp, AST_FLAG_NOT_CONSTRUCTABLE);
@@ -1634,6 +5855,7 @@ static bool has_substituted_typeparam(ast_t* ast, ast_t* typeparams,
 static bool renamed_by(ast_t* ast, ast_t* typeparams, ast_t* typeargs)
 {
   return (ast_id(ast) == TK_TYPEALIASREF) &&
+    !ast_checkflag(ast_childidx(ast, 1), AST_FLAG_DEFAULT_DEFERRED) &&
     (typealias_ref_renames(ast) != SIZE_MAX) &&
     has_substituted_typeparam(ast_childidx(ast, 1), typeparams, typeargs);
 }
@@ -1748,6 +5970,7 @@ static void replace_unused_alias_arg(ast_t** argp, ast_t* replacement)
 
 static void reify_ast_impl(ast_t** astp, ast_t* typeparams, ast_t* typeargs,
   reify_arrow_mode_t arrow_mode, bool defer_alias_arrows,
+  const reify_temp_reduce_t* temp_reduce, reify_nonrec_mode_t nonrec_mode,
   typealias_precheck_t** prechecks, bool in_typeargs, bool canonicalize_unused,
   bool in_constraint_isect, bool restricted_this, pass_opt_t* opt);
 
@@ -1756,6 +5979,8 @@ typedef struct reify_env_t
   ast_t* typeparams;
   ast_t* typeargs;
   bool defer_alias_arrows;
+  const reify_temp_reduce_t* temp_reduce;
+  reify_nonrec_mode_t nonrec_mode;
   bool canonicalize_unused;
   bool restricted_this;
   pass_opt_t* opt;
@@ -1766,8 +5991,10 @@ typedef struct reify_env_t
 static void reify_ctx_type(ast_t** typep, void* env)
 {
   reify_env_t* e = (reify_env_t*)env;
-  reify_ast_impl(typep, e->typeparams, e->typeargs,
-    REIFY_ARROWS_DEFER_STRUCTURAL, e->defer_alias_arrows, NULL, false,
+  reify_arrow_mode_t mode = (e->nonrec_mode != REIFY_NONREC_OFF) ?
+    REIFY_ARROWS_DEFER_ALL : REIFY_ARROWS_DEFER_STRUCTURAL;
+  reify_ast_impl(typep, e->typeparams, e->typeargs, mode,
+    e->defer_alias_arrows, e->temp_reduce, e->nonrec_mode, NULL, false,
     e->canonicalize_unused, false, e->restricted_this, e->opt);
 }
 
@@ -1994,6 +6221,7 @@ static bool same_written_constraint(ast_t* a, ast_t* b)
 
 static void reify_ast_impl(ast_t** astp, ast_t* typeparams, ast_t* typeargs,
   reify_arrow_mode_t arrow_mode, bool defer_alias_arrows,
+  const reify_temp_reduce_t* temp_reduce, reify_nonrec_mode_t nonrec_mode,
   typealias_precheck_t** prechecks, bool in_typeargs, bool canonicalize_unused,
   bool in_constraint_isect, bool restricted_this, pass_opt_t* opt)
 {
@@ -2048,8 +6276,8 @@ static void reify_ast_impl(ast_t** astp, ast_t* typeparams, ast_t* typeargs,
     reify_arrow_mode_t left_mode = (arrow_mode == REIFY_ARROWS_DEFER_ALL) ?
       REIFY_ARROWS_DEFER_ALL : REIFY_ARROWS_REDUCE;
     reify_ast_impl(&left, typeparams, typeargs, left_mode, defer_alias_arrows,
-      prechecks, false, canonicalize_unused, in_constraint_isect,
-      restricted_this, opt);
+      temp_reduce, nonrec_mode, prechecks, false, canonicalize_unused,
+      in_constraint_isect, restricted_this, opt);
 
     // A left side that reification replaced, by substitution or by rebuilding
     // an inner arrow, is the compiler's, and so is what an alias stands for
@@ -2064,11 +6292,11 @@ static void reify_ast_impl(ast_t** astp, ast_t* typeparams, ast_t* typeargs,
     reify_arrow_mode_t right_mode = (arrow_mode == REIFY_ARROWS_DEFER_ALL) ?
       REIFY_ARROWS_DEFER_ALL : REIFY_ARROWS_DEFER_STRUCTURAL;
     reify_ast_impl(&right, typeparams, typeargs, right_mode, defer_alias_arrows,
-      prechecks, in_typeargs, canonicalize_unused, in_constraint_isect,
-      restricted_this, opt);
+      temp_reduce, nonrec_mode, prechecks, in_typeargs, canonicalize_unused,
+      in_constraint_isect, restricted_this, opt);
 
-    reify_env_t env = {typeparams, typeargs, defer_alias_arrows,
-      canonicalize_unused, restricted_this, opt};
+    reify_env_t env = {typeparams, typeargs, defer_alias_arrows, temp_reduce,
+      nonrec_mode, canonicalize_unused, restricted_this, opt};
     viewpoint_ctx_each_type(ast, reify_ctx_type, &env);
   } else {
     reify_arrow_mode_t child_mode = REIFY_ARROWS_REDUCE;
@@ -2143,7 +6371,8 @@ static void reify_ast_impl(ast_t** astp, ast_t* typeparams, ast_t* typeargs,
       reify_arrow_mode_t arg_mode = child_mode;
       typealias_precheck_t** arg_prechecks = prechecks;
 
-      if((arrow_mode == REIFY_ARROWS_DEFER_ALL) && (alias_def != NULL) &&
+      if((nonrec_mode == REIFY_NONREC_OFF) &&
+        (arrow_mode == REIFY_ARROWS_DEFER_ALL) && (alias_def != NULL) &&
         (idx < alias_param_count) &&
         (typealias_param_paths(alias_def, idx) == 0))
       {
@@ -2180,8 +6409,8 @@ static void reify_ast_impl(ast_t** astp, ast_t* typeparams, ast_t* typeargs,
       }
 
       reify_ast_impl(&child, typeparams, typeargs, arg_mode, defer_alias_arrows,
-        arg_prechecks, child_in_typeargs, canonicalize_unused,
-        child_in_constraint, restricted_this, opt);
+        temp_reduce, nonrec_mode, arg_prechecks, child_in_typeargs,
+        canonicalize_unused, child_in_constraint, restricted_this, opt);
       child = ast_sibling(child);
       idx++;
     }
@@ -2273,13 +6502,15 @@ static void reify_ast_impl(ast_t** astp, ast_t* typeparams, ast_t* typeargs,
     reify_arrow_mode_t type_mode = (arrow_mode == REIFY_ARROWS_DEFER_ALL) ?
       REIFY_ARROWS_DEFER_ALL : REIFY_ARROWS_REDUCE;
     reify_ast_impl(&type, typeparams, typeargs, type_mode, defer_alias_arrows,
-      prechecks, false, canonicalize_unused, false, restricted_this, opt);
+      temp_reduce, nonrec_mode, prechecks, false, canonicalize_unused, false,
+      restricted_this, opt);
   }
 
   // A reified copy can land in a different type context (such as a primitive
   // inheriting a trait method), so clear any prior check stamp on template
-  // nodes unless keeping stamps for intersection precheck reification.
-  if((arrow_mode != REIFY_ARROWS_DEFER_ALL) &&
+  // nodes unless reifying for an intersection precheck or reifying a default
+  // whose prechecks will be committed.
+  if((arrow_mode != REIFY_ARROWS_DEFER_ALL) && !reify_preserve_default_stamps &&
     ((ast_id(ast) == TK_ISECTTYPE) || (ast_id(ast) == TK_TYPEALIASREF)))
     ast_clearflag(ast, AST_FLAG_ISECT_CHECKED);
 
@@ -2287,13 +6518,15 @@ static void reify_ast_impl(ast_t** astp, ast_t* typeparams, ast_t* typeargs,
   {
     case TK_TYPEPARAMREF:
       reify_typeparamref(opt, astp, typeparams, typeargs, arrow_mode,
-        defer_alias_arrows, prechecks, in_typeargs);
+        defer_alias_arrows, nonrec_mode, prechecks, in_typeargs);
       break;
 
     case TK_ARROW:
-      if((arrow_mode == REIFY_ARROWS_REDUCE) &&
-        (!defer_alias_arrows || !arrow_has_alias_or_isect(ast)))
-        reify_arrow(astp, in_typeargs || viewpoint_in_typeargs(ast), opt);
+      if(arrow_mode == REIFY_ARROWS_REDUCE)
+      {
+        reduce_or_defer_arrow(astp, in_typeargs || viewpoint_in_typeargs(ast),
+          defer_alias_arrows, temp_reduce, nonrec_mode, opt);
+      }
       break;
 
     case TK_REFERENCE:
@@ -2304,7 +6537,8 @@ static void reify_ast_impl(ast_t** astp, ast_t* typeparams, ast_t* typeargs,
     case TK_ISECTTYPE:
       // With no member a type parameter or a viewpoint, none was replaced.
       if(before != NULL)
-        flatten_substituted(astp, before, count, prechecks);
+        flatten_substituted(astp, before, count, prechecks,
+          nonrec_mode == REIFY_NONREC_CHECK_ALIASES);
       break;
 
     case TK_TYPEALIASREF:
@@ -2330,6 +6564,7 @@ static void reify_ast_impl(ast_t** astp, ast_t* typeparams, ast_t* typeargs,
 
 static ast_t* reify_impl(ast_t* ast, ast_t* typeparams, ast_t* typeargs,
   reify_arrow_mode_t arrow_mode, bool defer_alias_arrows,
+  const reify_temp_reduce_t* temp_reduce, reify_nonrec_mode_t nonrec_mode,
   typealias_precheck_t** prechecks, bool in_typeargs, bool canonicalize_unused,
   bool root_in_constraint, pass_opt_t* opt, bool duplicate)
 {
@@ -2353,8 +6588,8 @@ static ast_t* reify_impl(ast_t* ast, ast_t* typeparams, ast_t* typeargs,
     r_ast = ast;
 
   reify_ast_impl(&r_ast, typeparams, typeargs, arrow_mode, defer_alias_arrows,
-    prechecks, in_typeargs, canonicalize_unused, in_constraint,
-    restricted_this, opt);
+    temp_reduce, nonrec_mode, prechecks, in_typeargs, canonicalize_unused,
+    in_constraint, restricted_this, opt);
   return r_ast;
 }
 
@@ -2362,29 +6597,28 @@ ast_t* reify(ast_t* ast, ast_t* typeparams, ast_t* typeargs, pass_opt_t* opt,
   bool duplicate)
 {
   return reify_impl(ast, typeparams, typeargs, REIFY_ARROWS_REDUCE, false, NULL,
-    false, true, false, opt, duplicate);
+    REIFY_NONREC_OFF, NULL, false, true, false, opt, duplicate);
 }
 
 ast_t* reify_keep_unused(ast_t* ast, ast_t* typeparams, ast_t* typeargs,
   pass_opt_t* opt, bool duplicate)
 {
   return reify_impl(ast, typeparams, typeargs, REIFY_ARROWS_REDUCE, false, NULL,
-    false, false, false, opt, duplicate);
+    REIFY_NONREC_OFF, NULL, false, false, false, opt, duplicate);
 }
 
 ast_t* reify_defer_arrows(ast_t* ast, ast_t* typeparams, ast_t* typeargs,
   pass_opt_t* opt, bool duplicate)
 {
   return reify_impl(ast, typeparams, typeargs, REIFY_ARROWS_DEFER_STRUCTURAL,
-    false, NULL, false, false, false, opt, duplicate);
+    false, NULL, REIFY_NONREC_OFF, NULL, false, false, false, opt, duplicate);
 }
 
 ast_t* reify_defer_isect_arrows(ast_t* ast, ast_t* typeparams, ast_t* typeargs,
   pass_opt_t* opt, bool duplicate, typealias_precheck_t** prechecks)
 {
-  pony_assert(prechecks != NULL);
   return reify_impl(ast, typeparams, typeargs, REIFY_ARROWS_DEFER_ALL, false,
-    prechecks, false, false, false, opt, duplicate);
+    NULL, REIFY_NONREC_OFF, prechecks, false, false, false, opt, duplicate);
 }
 
 // Point the references to `root` in `ast` at `alpha`.
@@ -3164,8 +7398,8 @@ static ast_t* reify_type(ast_t* r_ast, ast_t* typeparams, ast_t* typeargs,
 
   if(typeparams != NULL)
     r_ast = reify_impl(r_ast, (apart != NULL) ? apart : typeparams, typeargs,
-      REIFY_ARROWS_REDUCE, false, NULL, false, true, in_constraint, opt,
-      false);
+      REIFY_ARROWS_REDUCE, false, NULL, REIFY_NONREC_OFF, NULL, false, true,
+      in_constraint, opt, false);
 
   ast_free_unattached(apart);
   return r_ast;
@@ -3550,7 +7784,7 @@ static bool use_narrowed_typeargs(ast_t** astp, pass_opt_t* opt)
   if(ast_id(ast) == TK_UNIONTYPE)
   {
     // The type argument can repeat a member, or be a union itself.
-    flatten_substituted(astp, before, count, NULL);
+    flatten_substituted(astp, before, count, NULL, false);
   } else {
     ast_t* replacement = union_of_viewed_isects(ast, opt);
 
@@ -3585,8 +7819,8 @@ static ast_t* deferred_reify_keep_isects_impl(deferred_reification_t* deferred,
 
   if(deferred->method_typeparams != NULL)
     r_ast = reify_impl(r_ast, deferred->method_typeparams,
-      deferred->method_typeargs, REIFY_ARROWS_REDUCE, false, NULL, false, true,
-      in_constraint, opt, false);
+      deferred->method_typeargs, REIFY_ARROWS_REDUCE, false, NULL,
+      REIFY_NONREC_OFF, NULL, false, true, in_constraint, opt, false);
 
   return r_ast;
 }

@@ -8,6 +8,7 @@
 #include "../type/assemble.h"
 #include "../type/cap.h"
 #include "../type/isect.h"
+#include "../type/reify.h"
 #include "../type/subtype.h"
 #include "../type/typealias.h"
 #include "../type/typeparam.h"
@@ -777,8 +778,9 @@ static bool scan_base_case(base_search_t* s, ast_t* node, alias_paths_t at,
       if((target != NULL) && (target->scc_id != s->scc_id) &&
         (ast_id(typeargs) == TK_TYPEARGS))
       {
-        size_t count = ast_childcount(typeargs);
+        size_t count = ast_childcount(ast_childidx(def, 1));
         bool* bound = (bool*)ponyint_pool_alloc_size(count * sizeof(bool));
+        memset(bound, 0, count * sizeof(bool));
         bool any = false;
         size_t i = 0;
 
@@ -1257,7 +1259,12 @@ static bool check_regular_recursion(pass_opt_t* opt, alias_graph_t* g,
 
       for(const alias_step_precheck_t* p =
         program_alias_step_prechecks(members[i]->def); p != NULL; p = p->next)
+      {
         collect_param_edges(&pg, p->type, i);
+
+        if(p->owned_temps != NULL)
+          collect_param_edges(&pg, p->owned_temps, i);
+      }
     }
 
     size_t* component = (size_t*)ponyint_pool_alloc_size(
@@ -1690,7 +1697,12 @@ static bool find_growing_cycles(param_graph_t* pg, size_t param_count,
 
     for(const alias_step_precheck_t* p =
       program_alias_step_prechecks(pg->g->nodes[i].def); p != NULL; p = p->next)
+    {
       collect_param_edges(pg, p->type, i);
+
+      if(p->owned_temps != NULL)
+        collect_param_edges(pg, p->owned_temps, i);
+    }
   }
 
   size_t* component = (size_t*)ponyint_pool_alloc_size(
@@ -1911,10 +1923,16 @@ static void free_graph(alias_graph_t* g)
 // If the names pass recorded steps for `type`, because it couldn't look into an
 // alias yet, and that's possible now, the type with those steps. Otherwise
 // NULL.
-static ast_t* resolve_steps(ast_t* type, pass_opt_t* opt)
+static ast_t* resolve_steps(ast_t* type, bool has_deferred, pass_opt_t* opt)
 {
   if(ast_id(type) == TK_ARROW)
   {
+    if(viewpoint_recorded_type(type) == NULL)
+      return NULL;
+
+    if(has_deferred && reify_type_hits_deferred_alias(type))
+      return NULL;
+
     ast_t* result = viewpoint_only_steps(type, opt);
 
     // An `Id[X]!` with another `!` is still an `Id[X]!`. Resolve that one too,
@@ -1929,6 +1947,9 @@ static ast_t* resolve_steps(ast_t* type, pass_opt_t* opt)
 
   if((ast_id(type) != TK_TYPEALIASREF) ||
     !ast_checkflag(type, AST_FLAG_DEFERRED_MODIFIER))
+    return NULL;
+
+  if(has_deferred && reify_type_hits_deferred_alias(type))
     return NULL;
 
   cap_eph_op_t op = (ast_id(ast_childidx(type, 3)) == TK_ALIASED) ?
@@ -1957,7 +1978,7 @@ static ast_t* resolve_steps(ast_t* type, pass_opt_t* opt)
 // recursive one and isn't a renaming, or if it's a renaming with a capability.
 // Returns whether `*astp` changed.
 static bool resolve_recorded_steps(ast_t** astp, ast_t* alias_def,
-  alias_paths_t at, pass_opt_t* opt)
+  alias_paths_t at, bool has_deferred, pass_opt_t* opt)
 {
   bool changed = false;
 
@@ -1971,7 +1992,8 @@ static bool resolve_recorded_steps(ast_t** astp, ast_t* alias_def,
       for(ast_t* arg = ast_child(ast_childidx(*astp, 1)); arg != NULL;
         arg = ast_sibling(arg), i++)
       {
-        if(resolve_recorded_steps(&arg, alias_def, arg_paths(def, i, at), opt))
+        if(resolve_recorded_steps(&arg, alias_def, arg_paths(def, i, at),
+          has_deferred, opt))
           changed = true;
       }
       break;
@@ -1982,7 +2004,7 @@ static bool resolve_recorded_steps(ast_t** astp, ast_t* alias_def,
       ast_t* typeargs = ast_childidx(*astp, 2);
 
       if(resolve_recorded_steps(&typeargs, alias_def,
-        alias_paths_cross(at, ALIAS_PATH_NOMINAL), opt))
+        alias_paths_cross(at, ALIAS_PATH_NOMINAL), has_deferred, opt))
         changed = true;
       break;
     }
@@ -1993,10 +2015,10 @@ static bool resolve_recorded_steps(ast_t** astp, ast_t* alias_def,
       ast_t* right = ast_sibling(left);
 
       if(resolve_recorded_steps(&left, alias_def,
-        alias_paths_cross(at, ALIAS_PATH_ARROW_LEFT), opt))
+        alias_paths_cross(at, ALIAS_PATH_ARROW_LEFT), has_deferred, opt))
         changed = true;
 
-      if(resolve_recorded_steps(&right, alias_def, at, opt))
+      if(resolve_recorded_steps(&right, alias_def, at, has_deferred, opt))
         changed = true;
       break;
     }
@@ -2009,7 +2031,8 @@ static bool resolve_recorded_steps(ast_t** astp, ast_t* alias_def,
       for(ast_t* child = ast_child(*astp); child != NULL;
         child = ast_sibling(child))
       {
-        if(resolve_recorded_steps(&child, alias_def, child_at, opt))
+        if(resolve_recorded_steps(&child, alias_def, child_at, has_deferred,
+          opt))
           changed = true;
       }
       break;
@@ -2019,7 +2042,7 @@ static bool resolve_recorded_steps(ast_t** astp, ast_t* alias_def,
   bool recorded = false;
   ast_t* result;
 
-  while((result = resolve_steps(*astp, opt)) != NULL)
+  while((result = resolve_steps(*astp, has_deferred, opt)) != NULL)
   {
     if(!recorded && (at != 0))
     {
@@ -2050,7 +2073,7 @@ static bool resolve_recorded_steps(ast_t** astp, ast_t* alias_def,
 // aliases, so each new definition comes from the old ones. With the new ones, a
 // definition could get larger with each alias that it goes through.
 static void resolve_steps_in_bodies(pass_opt_t* opt, ast_t** alias_defs,
-  size_t alias_count)
+  size_t alias_count, bool has_deferred)
 {
   size_t size = alias_count * sizeof(ast_t*);
   ast_t** bodies = (ast_t**)ponyint_pool_alloc_size(size);
@@ -2059,7 +2082,7 @@ static void resolve_steps_in_bodies(pass_opt_t* opt, ast_t** alias_defs,
   {
     bodies[i] = ast_dup(ast_childidx(alias_defs[i], 3));
 
-    if(!resolve_recorded_steps(&bodies[i], alias_defs[i], 1, opt))
+    if(!resolve_recorded_steps(&bodies[i], alias_defs[i], 1, has_deferred, opt))
     {
       ast_free_unattached(bodies[i]);
       bodies[i] = NULL;
@@ -2088,7 +2111,8 @@ static void resolve_steps_in_bodies(pass_opt_t* opt, ast_t** alias_defs,
 // each alias that one of them refers to.
 // `whole_program` is whether `alias_defs` has all aliases of the program.
 static bool check_aliases(pass_opt_t* opt, ast_t** alias_defs,
-  size_t alias_count, bool whole_program)
+  size_t alias_count, bool whole_program, bool resolve_steps,
+  bool has_deferred)
 {
   alias_graph_t g;
   g.count = alias_count;
@@ -2123,6 +2147,9 @@ static bool check_aliases(pass_opt_t* opt, ast_t** alias_defs,
     alias_index_put(&g.index, &g.nodes[i]);
   }
   g.add_edge_gen = 0;
+
+  if(whole_program && resolve_steps && (alias_count > 0))
+    reify_finalize_pending_default_prechecks(opt, alias_defs[0]);
 
   // Compute reference-graph edges, classifying each by whether
   // it's reached through a constructor (productive recursion) or not.
@@ -2160,6 +2187,18 @@ static bool check_aliases(pass_opt_t* opt, ast_t** alias_defs,
         &g.nodes[i].non_constructive_edges,
         &g.nodes[i].non_constructive_edge_count,
         &g.nodes[i].non_constructive_edge_cap);
+
+      if(p->owned_temps != NULL)
+      {
+        collect_edges(&g, p->owned_temps, p->paths,
+          &g.nodes[i].all_edges, &g.nodes[i].all_edge_count,
+          &g.nodes[i].all_edge_cap,
+          &g.nodes[i].constructive_edges, &g.nodes[i].constructive_edge_count,
+          &g.nodes[i].constructive_edge_cap,
+          &g.nodes[i].non_constructive_edges,
+          &g.nodes[i].non_constructive_edge_count,
+          &g.nodes[i].non_constructive_edge_cap);
+      }
     }
   }
 
@@ -2194,7 +2233,8 @@ static bool check_aliases(pass_opt_t* opt, ast_t** alias_defs,
   for(size_t i = 0; i < g.count; i++)
     typealias_record_renames(g.nodes[i].def);
 
-  resolve_steps_in_bodies(opt, alias_defs, alias_count);
+  if(resolve_steps)
+    resolve_steps_in_bodies(opt, alias_defs, alias_count, has_deferred);
 
   bool groups_ok = check_groups(opt, &g);
 
@@ -2226,6 +2266,46 @@ static void keep_written_defs(ast_t* ast)
       case TK_INTERFACE:
         if(typealias_has_alias_typeparam(child))
           program_keep_written_def(child);
+        break;
+
+      default: {}
+    }
+  }
+}
+
+static void collect_lambda_ifaces(ast_t* ast, ast_t*** out, size_t* count,
+  size_t* cap)
+{
+  for(ast_t* child = ast_child(ast); child != NULL; child = ast_sibling(child))
+  {
+    switch(ast_id(child))
+    {
+      case TK_MODULE:
+      case TK_FILE:
+        collect_lambda_ifaces(child, out, count, cap);
+        break;
+
+      case TK_INTERFACE:
+        if(is_lambda_type_def(child))
+        {
+          if(*count == *cap)
+          {
+            size_t new_cap = (*cap == 0) ? 16 : (*cap * 2);
+            ast_t** grown = (ast_t**)ponyint_pool_alloc_size(
+              new_cap * sizeof(ast_t*));
+
+            if(*out != NULL)
+            {
+              memcpy(grown, *out, *count * sizeof(ast_t*));
+              ponyint_pool_free_size(*cap * sizeof(ast_t*), *out);
+            }
+
+            *out = grown;
+            *cap = new_cap;
+          }
+
+          (*out)[(*count)++] = child;
+        }
         break;
 
       default: {}
@@ -2271,17 +2351,180 @@ ast_result_t pass_typealias_recursion(ast_t** astp, pass_opt_t* opt)
 
   // An answer about an alias from an earlier pass can be wrong.
   program_set_aliases_resolved(ast);
-  program_alias_body_changed(ast);
-  bool ok = check_aliases(opt, alias_defs, alias_count, true);
-  ponyint_pool_free_size(alias_cap * sizeof(ast_t*), alias_defs);
+  program_reset_alias_recursion_caches(ast);
 
-  if(ok)
+  bool has_deferred = program_has_deferred_defaults(ast);
+  size_t deferred_cap = 0;
+  ast_t** deferred_roots = NULL;
+  size_t deferred_count = 0;
+
+  if(has_deferred)
   {
-    program_set_aliases_checked(ast);
-    keep_written_defs(ast);
+    ast_t** lambda_ifaces = NULL;
+    size_t iface_count = 0;
+    size_t iface_cap = 0;
+    collect_lambda_ifaces(ast, &lambda_ifaces, &iface_count, &iface_cap);
+    deferred_cap = alias_count + iface_count;
+    deferred_roots = (ast_t**)ponyint_pool_alloc_size(
+      deferred_cap * sizeof(ast_t*));
+
+    for(size_t i = 0; i < alias_count; i++)
+    {
+      if(reify_has_deferred_default(alias_defs[i]))
+        deferred_roots[deferred_count++] = alias_defs[i];
+    }
+
+    for(size_t i = 0; i < iface_count; i++)
+    {
+      if(reify_has_deferred_default(lambda_ifaces[i]))
+        deferred_roots[deferred_count++] = lambda_ifaces[i];
+    }
+
+    if(lambda_ifaces != NULL)
+      ponyint_pool_free_size(iface_cap * sizeof(ast_t*), lambda_ifaces);
+
+    bool step_changed = (deferred_count > 0);
+
+    while(step_changed)
+    {
+      reify_deferred_stats_t stats = {false, false, false};
+
+      if(!reify_resolve_deferred_defaults_list(deferred_roots, deferred_count,
+        REIFY_DEFERRED_NONREC_ALIASES | REIFY_DEFERRED_ALLOW_WAIT, &stats, opt))
+      {
+        ponyint_pool_free_size(deferred_cap * sizeof(ast_t*), deferred_roots);
+        ponyint_pool_free_size(alias_cap * sizeof(ast_t*), alias_defs);
+        return AST_FATAL;
+      }
+
+      size_t remaining = 0;
+
+      for(size_t i = 0; i < deferred_count; i++)
+      {
+        if(reify_has_deferred_default(deferred_roots[i]))
+          deferred_roots[remaining++] = deferred_roots[i];
+      }
+
+      deferred_count = remaining;
+      step_changed = stats.changed && (deferred_count > 0);
+
+      if(stats.alias_body_changed)
+        program_reset_alias_recursion_caches(ast);
+    }
   }
 
-  return ok ? AST_OK : AST_FATAL;
+  bool ok = check_aliases(opt, alias_defs, alias_count, true,
+    deferred_count == 0, deferred_count > 0);
+
+  if(!ok)
+  {
+    if(deferred_roots != NULL)
+      ponyint_pool_free_size(deferred_cap * sizeof(ast_t*), deferred_roots);
+
+    ponyint_pool_free_size(alias_cap * sizeof(ast_t*), alias_defs);
+    return AST_FATAL;
+  }
+
+  program_set_aliases_checked(ast);
+
+  if(!has_deferred)
+  {
+    reify_freeze_typeparam_default_prechecks(ast);
+    ponyint_pool_free_size(alias_cap * sizeof(ast_t*), alias_defs);
+    keep_written_defs(ast);
+    return AST_OK;
+  }
+
+  bool needed_deferred_pass = (deferred_count > 0);
+  bool steps_resolved = !needed_deferred_pass;
+  bool allow_wait = true;
+
+  // Re-validate every alias after each wave of alias-body or lambda-interface
+  // changes so program_aliases_checked holds only when every alias passed
+  // check_aliases in its current form.
+  while(deferred_count > 0)
+  {
+    reify_deferred_stats_t stats = {false, false, false};
+    reify_deferred_flags_t flags = REIFY_DEFERRED_WAVE_ALIAS_BODY |
+      (allow_wait ? REIFY_DEFERRED_ALLOW_WAIT : REIFY_DEFERRED_NONE);
+
+    if(!reify_resolve_deferred_defaults_list(deferred_roots, deferred_count,
+      flags, &stats, opt))
+    {
+      program_clear_aliases_checked(ast);
+      ponyint_pool_free_size(deferred_cap * sizeof(ast_t*), deferred_roots);
+      ponyint_pool_free_size(alias_cap * sizeof(ast_t*), alias_defs);
+      return AST_FATAL;
+    }
+
+    size_t remaining = 0;
+
+    for(size_t i = 0; i < deferred_count; i++)
+    {
+      if(reify_has_deferred_default(deferred_roots[i]))
+        deferred_roots[remaining++] = deferred_roots[i];
+    }
+
+    deferred_count = remaining;
+
+    if(!stats.changed)
+    {
+      if(allow_wait && (stats.waited || (deferred_count > 0)))
+      {
+        allow_wait = false;
+        continue;
+      }
+
+      break;
+    }
+
+    if(stats.alias_body_changed)
+    {
+      bool resolve_final_steps = (deferred_count == 0);
+      program_clear_aliases_checked(ast);
+      program_reset_alias_recursion_caches(ast);
+      ok = check_aliases(opt, alias_defs, alias_count, true,
+        resolve_final_steps, deferred_count > 0);
+
+      if(!ok)
+      {
+        ponyint_pool_free_size(deferred_cap * sizeof(ast_t*), deferred_roots);
+        ponyint_pool_free_size(alias_cap * sizeof(ast_t*), alias_defs);
+        return AST_FATAL;
+      }
+
+      program_set_aliases_checked(ast);
+
+      if(resolve_final_steps)
+        steps_resolved = true;
+    }
+
+    allow_wait = true;
+  }
+
+  if(needed_deferred_pass && !steps_resolved)
+  {
+    program_clear_aliases_checked(ast);
+    program_reset_alias_recursion_caches(ast);
+    ok = check_aliases(opt, alias_defs, alias_count, true, true,
+      deferred_count > 0);
+
+    if(!ok)
+    {
+      ponyint_pool_free_size(deferred_cap * sizeof(ast_t*), deferred_roots);
+      ponyint_pool_free_size(alias_cap * sizeof(ast_t*), alias_defs);
+      return AST_FATAL;
+    }
+
+    program_set_aliases_checked(ast);
+  }
+
+  reify_freeze_typeparam_default_prechecks(ast);
+  ponyint_pool_free_size(deferred_cap * sizeof(ast_t*), deferred_roots);
+  ponyint_pool_free_size(alias_cap * sizeof(ast_t*), alias_defs);
+
+  keep_written_defs(ast);
+  return AST_OK;
 }
 
 
@@ -2502,7 +2745,8 @@ static bool refers_to_illegal(pass_opt_t* opt, ast_t* ref)
 {
   ast_t* def = (ast_t*)ast_data(ref);
 
-  if(ast_checkflag(def, AST_FLAG_RECURSION_CHECKED))
+  if(ast_checkflag(def, AST_FLAG_RECURSION_CHECKED) ||
+    program_alias_early_checked(def))
     return false;
 
   early_search_t s;
@@ -2526,15 +2770,29 @@ static bool refers_to_illegal(pass_opt_t* opt, ast_t* ref)
 
   if(resolved)
   {
-    // The pass itself reports the errors.
+    bool any_deferred = (s.count > 0) &&
+      program_has_deferred_defaults(s.defs[0]) &&
+      reify_alias_defs_hit_deferred(s.defs, s.count);
+    bool any_pending = (s.count > 0) &&
+      program_has_pending_default_prechecks(s.defs[0]);
+
+    // The pass itself reports the errors. Skip step resolution while any alias
+    // in the set still has deferred defaults or pending default prechecks so
+    // alias bodies are not mutated before whole-program finalization.
     errors_t* errors = opt->check.errors;
     opt->check.errors = errors_alloc();
-    illegal = !check_aliases(opt, s.defs, s.count, false);
+    illegal = !check_aliases(opt, s.defs, s.count, false,
+      !any_deferred && !any_pending, any_deferred);
     errors_free(opt->check.errors);
     opt->check.errors = errors;
 
     for(size_t i = 0; !illegal && (i < s.count); i++)
-      ast_setflag(s.defs[i], AST_FLAG_RECURSION_CHECKED);
+    {
+      if(!any_deferred)
+        ast_setflag(s.defs[i], AST_FLAG_RECURSION_CHECKED);
+      else
+        program_set_alias_early_checked(s.defs[i]);
+    }
   } else {
     // The check needs the whole body of each alias, and it records what it
     // finds for the later passes. So look only for a cycle that is already
@@ -2549,6 +2807,9 @@ static bool refers_to_illegal(pass_opt_t* opt, ast_t* ref)
 
 ast_t* find_illegal_alias(pass_opt_t* opt, ast_t* type)
 {
+  if(type == NULL)
+    return NULL;
+
   if((ast_id(type) == TK_TYPEALIASREF) && refers_to_illegal(opt, type))
     return type;
 

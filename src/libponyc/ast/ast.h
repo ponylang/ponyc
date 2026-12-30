@@ -52,11 +52,15 @@ enum
   // On a TK_ISECTTYPE or TK_TYPEALIASREF, the bit is AST_FLAG_ISECT_CHECKED.
   AST_FLAG_JUMPS_AWAY   = 0x100000,
   // On a TK_ISECTTYPE or TK_TYPEALIASREF only (disjoint from expressions and
-  // statements): a deferred check on the pre-reduction arrow already covers
-  // this intersection or alias reference. Error-reporting intersection checks
+  // statements): an error-reporting pre-reduction check already covers this
+  // intersection or alias reference. Such a check runs for a viewed arrow, an
+  // unmodified default type argument, or an already-checked sibling nominal
+  // type argument, and covers all intersection rules including capability
+  // checks after viewpoint adaptation. Error-reporting intersection checks
   // skip it to avoid duplicate errors; error-free validity queries still check
-  // it. `ast_dup` preserves the flag; `reify` and `reify_defer_arrows` clear
-  // it on template nodes, while `reify_defer_isect_arrows` preserves it.
+  // it. `ast_dup` preserves the flag. Reification clears it on template nodes
+  // except when reifying for an intersection precheck or a default whose
+  // prechecks will be committed.
   AST_FLAG_ISECT_CHECKED = AST_FLAG_JUMPS_AWAY,
   // On a type: some field may be unset.
   // On a TK_THIS, the bit is AST_FLAG_ASSUMED_COMPLETE.
@@ -213,7 +217,15 @@ enum
   // with the type arguments that the copy has.
   // On a TK_ISECTTYPE, the bit is AST_FLAG_MODIFIED_SUBJECT.
   // On a TK_IFTYPE_SET, the bit is AST_FLAG_IFTYPE_WAITS.
+  // On a TK_TYPEARGS or the typeargs TK_NONE child of TK_NOMINAL /
+  // TK_TYPEALIASREF, the bit is AST_FLAG_DEFAULT_DEFERRED.
   AST_FLAG_ONLY_DEFAULT = 0x2000000,
+  // On a TK_TYPEARGS or the typeargs TK_NONE child of TK_NOMINAL or
+  // TK_TYPEALIASREF: one or more trailing default type arguments were deferred
+  // during PASS_NAME_RESOLUTION. While set, the node holds only the resolved
+  // leading arguments (staying TK_NONE when none were resolved). Resolved to
+  // full arity and cleared before PASS_FLATTEN checks the node.
+  AST_FLAG_DEFAULT_DEFERRED = AST_FLAG_ONLY_DEFAULT,
   // On a TK_ISECTTYPE in a narrowed type parameter's constraint only (disjoint
   // from arguments): the subject of the iftype or of a clause of the method
   // guard has a `!` or a `^`, or is a type argument with a converted

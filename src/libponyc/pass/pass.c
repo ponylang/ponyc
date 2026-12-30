@@ -725,8 +725,13 @@ static bool ast_passes_run(ast_t** astp, pass_opt_t* options, pass_id last)
   if(is_program)
     program_pass_succeeded(*astp, options, PASS_IMPORT);
 
-  if(!visit_pass(astp, options, last, &r, PASS_NAME_RESOLUTION,
-    pre_pass_names, pass_names))
+  bool prev_in_names = options->in_names_pass;
+  options->in_names_pass = true;
+  bool names_ok = visit_pass(astp, options, last, &r, PASS_NAME_RESOLUTION,
+    pre_pass_names, pass_names);
+  options->in_names_pass = prev_in_names;
+
+  if(!names_ok)
     return r;
 
   if(is_program)
@@ -739,12 +744,24 @@ static bool ast_passes_run(ast_t** astp, pass_opt_t* options, pass_id last)
   if(is_program)
     program_pass_succeeded(*astp, options, PASS_TYPEALIAS_RECURSION);
 
+  if((last >= PASS_FLATTEN) && (options->limit >= PASS_FLATTEN) &&
+    ((pass_id)ast_checkflag(*astp, AST_FLAG_PASS_MASK) < PASS_FLATTEN) &&
+    program_has_deferred_defaults(*astp) &&
+    !reify_resolve_deferred_defaults_fixpoint(*astp,
+      REIFY_DEFERRED_SKIP_NARROWINGS, options))
+    return false;
+
   if(!visit_pass(astp, options, last, &r, PASS_FLATTEN, pre_pass_flatten,
     pass_flatten))
     return r;
 
   if(is_program)
+  {
+    // Only a full-program pass clears this flag, so sibling and outer
+    // PASS_FLATTEN runs still resolve deferred defaults.
+    program_clear_has_deferred_defaults(*astp);
     program_pass_succeeded(*astp, options, PASS_FLATTEN);
+  }
 
   bool prev_in_traits = options->in_traits_pass;
   bool needs_traits =
@@ -928,7 +945,8 @@ static bool ast_passes(ast_t** astp, pass_opt_t* options, pass_id last)
 
   if(nested)
     outer = flatten_take_deferred_types(options);
-  else if((pass_id)ast_checkflag(*astp, AST_FLAG_PASS_MASK) < PASS_FLATTEN)
+  else if((pass_id)ast_checkflag(*astp, AST_FLAG_PASS_MASK) <
+    PASS_NAME_RESOLUTION)
     flatten_discard_deferred_types(options);
 
   bool is_program = ast_id(*astp) == TK_PROGRAM;

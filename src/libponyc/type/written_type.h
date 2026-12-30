@@ -83,7 +83,21 @@ typedef struct written_types_t written_types_t;
 /** The results of the checks in one program. */
 written_types_t* written_types_create();
 
+/** A written_types_t configured to read live AST definitions before
+ * PASS_TYPEALIAS_RECURSION saves written copies.
+ */
+written_types_t* written_types_create_live();
+
 void written_types_free(written_types_t* types);
+
+/** Whether `type` is valid as a type parameter constraint based on live AST
+ * definitions (used before PASS_TYPEALIAS_RECURSION saves written copies).
+ * Reuses `live_types` (created by written_types_create_live) when non-NULL;
+ * otherwise allocates a transient cache for the call. Returns true if the
+ * check exceeds its entry limit.
+ */
+bool written_type_can_be_constraint_live(ast_t* type,
+  written_types_t* live_types);
 
 PONY_EXTERN_C_END
 

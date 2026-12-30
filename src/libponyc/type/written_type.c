@@ -185,6 +185,8 @@ struct written_types_t
   bool over_limit;
   // A check went over the limit, so the program has an error.
   bool has_limit_error;
+  // Use live definitions when program_written_def has not been saved yet.
+  bool use_live_defs;
 };
 
 // The type parameters of the definition that a type is in, and the facts of
@@ -210,6 +212,7 @@ written_types_t* written_types_create()
   types->walks = 0;
   types->over_limit = false;
   types->has_limit_error = false;
+  types->use_live_defs = false;
   return types;
 }
 
@@ -329,14 +332,20 @@ static facts_t* args_dup(const facts_t* args, size_t count)
   return copy;
 }
 
+static ast_t* written_def_of(written_types_t* types, ast_t* def)
+{
+  ast_t* written = program_written_def(def);
+  return (written != NULL) ? written : (types->use_live_defs ? def : NULL);
+}
+
 // The definition of a type alias reference, or NULL if there's no copy of it as
-// written.
-static ast_t* alias_def(ast_t* ref)
+// written (unless live-definition mode is enabled).
+static ast_t* alias_def(written_types_t* types, ast_t* ref)
 {
   ast_t* def = (ast_t*)ast_data(ref);
 
   if((def == NULL) || (ast_id(def) != TK_TYPE) ||
-    (program_written_def(def) == NULL))
+    (written_def_of(types, def) == NULL))
     return NULL;
 
   return def;
@@ -420,8 +429,11 @@ static facts_t facts_of_part(written_types_t* types, ast_t* def, size_t part,
   return e->facts;
 }
 
-// The type arguments that the default of type parameter `i` can use: the ones
-// before it.
+// The type arguments that the default of type parameter `i` can substitute
+// directly: the ones before it. Any reference to itself or a later parameter
+// is eliminated during default resolution (on a viewpoint's left side or in
+// an unused type argument of a renaming alias) and does not contribute to the
+// result's written constraint facts.
 static facts_t* args_before(const facts_t* args, size_t count, size_t i)
 {
   facts_t* before = args_dup(args, count);
@@ -429,12 +441,14 @@ static facts_t* args_before(const facts_t* args, size_t count, size_t i)
   return before;
 }
 
-// The facts of each type argument of a reference to `def`. A default can name
-// the type parameters before it. `reader` is as for facts_of_part.
+// The facts of each type argument of a reference to `def`. A valid default
+// depends only on the type parameters before it; references to itself or later
+// parameters are eliminated during resolution. `reader` is as for
+// facts_of_part.
 static facts_t* args_of(written_types_t* types, ast_t* def, ast_t* typeargs,
   const env_t* env, entry_t* reader, size_t* count)
 {
-  ast_t* written = ast_childidx(program_written_def(def), 1);
+  ast_t* written = ast_childidx(written_def_of(types, def), 1);
   *count = ast_childcount(written);
   facts_t* args = args_alloc(*count);
 
@@ -500,7 +514,7 @@ static facts_t operand_facts(written_types_t* types, ast_t* ref,
   if(ast_id(ref) == TK_TYPEPARAMREF)
     return param_facts(ref, env);
 
-  ast_t* def = alias_def(ref);
+  ast_t* def = alias_def(types, ref);
 
   if(def == NULL)
     return 0;
@@ -524,6 +538,11 @@ static facts_t facts_of(written_types_t* types, ast_t* type, const env_t* env,
     case TK_UNIONTYPE:
     case TK_ISECTTYPE:
     {
+      if((ast_id(type) == TK_ISECTTYPE) &&
+        ast_checkflag(type, AST_FLAG_MODIFIED_SUBJECT) &&
+        (ast_childcount(type) == 2))
+        return facts_of(types, ast_child(type), env, reader);
+
       facts_t facts = 0;
 
       for(ast_t* child = ast_child(type); child != NULL;
@@ -577,9 +596,12 @@ static env_t entry_env(ast_t* def, const facts_t* args, size_t count)
 
 // The type of an entry for a body or a default, as the program wrote it. It can
 // be NULL for a body.
-static ast_t* entry_type(entry_t* e)
+static ast_t* entry_type(written_types_t* types, entry_t* e)
 {
-  ast_t* written = program_written_def(e->def);
+  ast_t* written = written_def_of(types, e->def);
+
+  if(written == NULL)
+    return NULL;
 
   if(e->part == PART_BODY)
     return typealias_body(written);
@@ -603,7 +625,7 @@ static void settle(written_types_t* types)
     if(types->over_limit)
       continue;
 
-    ast_t* type = entry_type(e);
+    ast_t* type = entry_type(types, e);
 
     if(type == NULL)
       continue;
@@ -805,7 +827,7 @@ static bool check_type(walk_t* w, ast_t* type, const env_t* env)
       if(!check_cap(w, type, env))
         return false;
 
-      ast_t* def = alias_def(type);
+      ast_t* def = alias_def(w->types, type);
       return (def == NULL) || visit_alias(w, type, def, typeargs, env);
     }
 
@@ -895,7 +917,7 @@ static bool check_part(walk_t* w, entry_t* e)
   if(e->part == PART_LAMBDA)
     return check_lambda(w, program_written_def(e->def), &env);
 
-  ast_t* type = entry_type(e);
+  ast_t* type = entry_type(w->types, e);
   return (type == NULL) || check_type(w, type, &env);
 }
 
@@ -1209,4 +1231,33 @@ bool written_type_has_arrow(ast_t* type)
 bool written_type_can_be_constraint(ast_t* type)
 {
   return (whole_type_facts(type) & NOT_IN_CONSTRAINT) == 0;
+}
+
+written_types_t* written_types_create_live()
+{
+  written_types_t* types = written_types_create();
+  types->use_live_defs = true;
+  return types;
+}
+
+bool written_type_can_be_constraint_live(ast_t* type,
+  written_types_t* live_types)
+{
+  written_types_t* types = (live_types != NULL) ? live_types :
+    written_types_create_live();
+
+  if(types->has_limit_error)
+    return true;
+
+  types->walks++;
+  env_t env = declared_env(type);
+  facts_t facts = complete_facts(types, type, &env);
+  bool ok = types->over_limit || ((facts & NOT_IN_CONSTRAINT) == 0);
+
+  if(live_types != NULL)
+    start_over(types);
+  else
+    written_types_free(types);
+
+  return ok;
 }

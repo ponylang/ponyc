@@ -47,8 +47,28 @@ typedef struct deferred_other_t
   struct deferred_other_t* next;
 } deferred_other_t;
 
+/**
+ * Reify the default type argument of `typeparam` (at index `pos` in
+ * `typeparams`) against `typeargs_so_far`. Sibling references in the default
+ * must already be TK_TYPEPARAMREF nodes. Sets `*dangling_out` (if non-NULL) to
+ * NULL unless a reference to a parameter at index `>= pos` remains after
+ * reification and viewpoint simplification, in which case it sets
+ * `*dangling_out` to that parameter's name and returns NULL. Returns NULL if
+ * `typeparam` has no default.
+ */
 ast_t* reify_default(ast_t* typeparam, ast_t* typeparams,
-  ast_t* typeargs_so_far, pass_opt_t* opt);
+  ast_t* typeargs_so_far, size_t pos, pass_opt_t* opt,
+  const char** dangling_out);
+
+/**
+ * Checks intersection types in the pre-reduction default type argument of
+ * `typeparam` (at index `pos` in `typeparams`) against `typeargs_so_far`.
+ * Uses `owner` (if non-NULL) for error reporting and guard reachability;
+ * suppresses error reporting when `owner == NULL`. Returns false if a
+ * simplified default contained an invalid intersection type before reduction.
+ */
+bool reify_check_default_isects(ast_t* typeparam, ast_t* typeparams,
+  ast_t* typeargs_so_far, size_t pos, ast_t* owner, pass_opt_t* opt);
 
 const char* find_dangling_default_ref(ast_t* ast, ast_t* typeparams,
   size_t pos);
@@ -61,6 +81,134 @@ bool reify_defaults(ast_t* typeparams, ast_t* typeargs, bool errors,
 // check viewed alias intersections.
 bool reify_defaults_defer_arrows(ast_t* typeparams, ast_t* typeargs,
   bool errors, pass_opt_t* opt);
+
+/**
+ * Mark copied TK_ARROW nodes in `type` so the flatten pass skips
+ * written-left-side checks on them.
+ */
+void reify_mark_copied_arrows(ast_t* type);
+
+/**
+ * Return true if `ast` or any descendant is a TK_TYPEARGS or TK_NONE node with
+ * AST_FLAG_DEFAULT_DEFERRED set.
+ */
+bool reify_has_deferred_default(ast_t* ast);
+
+/**
+ * Like reify_has_deferred_default, but does not descend into TK_IFTYPE nodes
+ * or guarded method params, result, guard, or body.
+ */
+bool reify_has_deferred_default_outside_narrowings(ast_t* ast);
+
+/**
+ * Return true if `type` or any type alias body or lambda-type interface
+ * reachable from it contains an AST_FLAG_DEFAULT_DEFERRED node.
+ */
+bool reify_type_hits_deferred_alias(ast_t* type);
+
+/**
+ * Return true if any alias definition in `defs[0..count-1]`, or any type alias
+ * body or lambda-type interface reachable from their bodies, contains an
+ * AST_FLAG_DEFAULT_DEFERRED node.
+ */
+bool reify_alias_defs_hit_deferred(ast_t* const* defs, size_t count);
+
+/**
+ * Like reify_defaults, for PASS_NAME_RESOLUTION. Defers a default (and
+ * trailing defaults) when it depends on a deferred argument or default, has
+ * recorded default prechecks, simplifies a viewpoint in the presence of an
+ * alias or intersection, or names an unresolved parameter on a TK_ARROW
+ * left-hand side or inside an alias type argument. When deferring, leaves only
+ * the resolved leading arguments on `typeargs` (staying TK_NONE when none were
+ * resolved) with AST_FLAG_DEFAULT_DEFERRED set. When `defer_alias_arrows` is
+ * true, non-deferred defaults keep viewpoints with aliases or intersections
+ * unreduced for later passes.
+ */
+bool reify_defaults_deferred(ast_t* typeparams, ast_t* typeargs, bool errors,
+  bool defer_alias_arrows, pass_opt_t* opt);
+
+typedef enum
+{
+  REIFY_DEFERRED_NONE = 0,
+  // Restrict alias unfolding and viewpoint reduction to non-recursive aliases
+  // while alias recursion has not yet been checked.
+  REIFY_DEFERRED_NONREC_ALIASES = 1 << 0,
+  // Skip TK_IFTYPE nodes and guarded method params, result, guard, and body
+  // (a method's own guard does not narrow its typeparams), and wait on
+  // unfinished modified narrowings.
+  REIFY_DEFERRED_SKIP_NARROWINGS = 1 << 1,
+  // Wait on unready dependencies instead of reporting an error.
+  REIFY_DEFERRED_ALLOW_WAIT = 1 << 2,
+  // Stop immediately after the first deferred default resolves.
+  REIFY_DEFERRED_STOP_ON_CHANGE = 1 << 3,
+  // Batch independent alias-body and lambda-interface changes into one wave:
+  // record each modified TK_TYPE or lambda-type TK_INTERFACE so dependent
+  // resolutions wait for the next re-validated wave.
+  REIFY_DEFERRED_WAVE_ALIAS_BODY = 1 << 4,
+  // Suppress diagnostics and failure returns on unresolved nodes, and skip
+  // outer nodes whose children remain deferred.
+  REIFY_DEFERRED_NO_ERRORS = 1 << 5
+} reify_deferred_flags_t;
+
+typedef struct reify_deferred_stats_t
+{
+  bool changed;
+  bool waited;
+  bool alias_body_changed;
+} reify_deferred_stats_t;
+
+/**
+ * Repeatedly resolves AST_FLAG_DEFAULT_DEFERRED nodes inside `ast` until no
+ * more progress can be made, then reports errors for any remaining unresolved
+ * nodes (unless REIFY_DEFERRED_NO_ERRORS is set). Returns false on a reported
+ * error.
+ */
+bool reify_resolve_deferred_defaults_fixpoint(ast_t* ast,
+  reify_deferred_flags_t flags, pass_opt_t* opt);
+
+/**
+ * Resolve AST_FLAG_DEFAULT_DEFERRED nodes across `roots[0..count-1]` in a
+ * single pass according to `flags`. Populates `*stats` (if non-NULL) and
+ * returns false on a reported error.
+ */
+bool reify_resolve_deferred_defaults_list(ast_t** roots, size_t count,
+  reify_deferred_flags_t flags, reify_deferred_stats_t* stats, pass_opt_t* opt);
+
+/**
+ * Resolve a TK_TYPEALIASREF's own AST_FLAG_DEFAULT_DEFERRED defaults during
+ * PASS_NAME_RESOLUTION. Sets `*can_unfold` to true when `alias_ref` is ready
+ * to unfold (its own defaults are resolved with no remaining deferred
+ * dependencies, invalid-constraint substitutions, or illegal aliases). Returns
+ * false on a reported compile error.
+ */
+bool reify_resolve_early_alias_defaults(ast_t* alias_ref, bool* can_unfold,
+  pass_opt_t* opt);
+
+/**
+ * Resolve AST_FLAG_DEFAULT_DEFERRED defaults on `alias_ref` and best-effort
+ * error-suppressed defaults inside its type arguments during
+ * PASS_NAME_RESOLUTION. Before program_aliases_checked holds, also walks
+ * chained and renaming aliases at the head of `alias_ref`'s body (including
+ * union, intersection, and tuple bodies). Sets `*changed` (if non-NULL) if any
+ * node resolved, and `*can_unfold` to true if the reference chain is clear of
+ * blocking deferred defaults. Returns false on a reported compile error.
+ */
+bool reify_resolve_early_alias_chain(ast_t* alias_ref, bool* can_unfold,
+  bool* changed, pass_opt_t* opt);
+
+/**
+ * Finalizes pending pre-reduction default type argument intersection prechecks
+ * recorded inside type alias bodies and alias-owned lambda interfaces once
+ * alias parameter paths are complete. Call in PASS_TYPEALIAS_RECURSION before
+ * building the alias reference graph and resolving recorded steps.
+ */
+void reify_finalize_pending_default_prechecks(pass_opt_t* opt, ast_t* anchor);
+
+/**
+ * Freezes computed alias paths on every recorded typeparam_default_precheck_t
+ * and clears its AST pointer before PASS_FLATTEN mutates alias defaults.
+ */
+void reify_freeze_typeparam_default_prechecks(ast_t* anchor);
 
 // Whether default type arguments supply every type parameter when no type
 // arguments are written. Reports no errors.
@@ -128,9 +276,9 @@ ast_t* reify_defer_arrows(ast_t* ast, ast_t* typeparams, ast_t* typeargs,
  * type-parameter substitutions). Whenever a subtree containing an arrow, alias,
  * or intersection is about to change under a capability or modifier during
  * substitution, or is dropped as a structurally different duplicate member
- * during flattening, records a copy of it into `*prechecks`. Pop entries with
- * typealias_precheck_pop or free them with typealias_precheck_free. `prechecks`
- * must be non-NULL (`*prechecks` may start as NULL).
+ * during flattening, records a copy of it into `*prechecks` when `prechecks`
+ * is non-NULL. Pop entries with typealias_precheck_pop or free them with
+ * typealias_precheck_free (`*prechecks` may start as NULL).
  */
 ast_t* reify_defer_isect_arrows(ast_t* ast, ast_t* typeparams, ast_t* typeargs,
   pass_opt_t* opt, bool duplicate, typealias_precheck_t** prechecks);

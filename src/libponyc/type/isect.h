@@ -102,6 +102,60 @@ bool check_viewed_alias_isects(pass_opt_t* opt, ast_t* arrow,
   bool in_alias_constraint, isect_amp_t amp);
 
 /**
+ * Whether `node` mentions a type alias parameter (or lifted alias-lambda
+ * parameter) that is not in `owned_temps` (a TK_TYPEPARAMS list of temporary
+ * default parameters, or NULL).
+ */
+bool isect_precheck_mentions_enclosing_alias_param(ast_t* node,
+  ast_t* owned_temps);
+
+/**
+ * Computes whether a pre-reduction default type argument at `arg` (a resolved
+ * child of a TK_TYPEARGS) needs an intersection check at this site.
+ *
+ * Writes what `&` means at `arg`'s position to `*amp`, and whether `arg` lies
+ * inside a type alias's type parameter constraint to `*in_alias_constraint`.
+ * Sets `*before_view` to true when an enclosing capability modifier or
+ * viewpoint adapts `arg`'s capabilities, so this precheck checks only kind
+ * rules and leaves `arg` unstamped for the enclosing check.
+ *
+ * Returns false when `arg` is checked elsewhere (an alias body, alias default,
+ * unused alias type argument, copied iftype/guard narrowing constraint,
+ * addressof type, or alias-owned lambda referencing an enclosing alias
+ * parameter).
+ */
+bool isect_default_precheck_context(pass_opt_t* opt, ast_t* arg,
+  ast_t* pre_reduce, ast_t* owned_temps, isect_amp_t* amp,
+  bool* in_alias_constraint, bool* before_view);
+
+/**
+ * Checks intersection types in `pre_reduce`, the pre-viewpoint-reduction AST
+ * of a default type argument, with `owned_temps` holding any temporary type
+ * parameters referenced by `pre_reduce` (or NULL). Reports errors at `at` (or
+ * suppresses errors when `at == NULL`), using `amp` for what `&` means at the
+ * root of `pre_reduce`. When `before_view` is true, checks only kind rules;
+ * capability compatibility is checked on the enclosing capability modifier or
+ * viewpoint.
+ */
+bool isect_check_default_precheck(pass_opt_t* opt, ast_t* pre_reduce,
+  ast_t* owned_temps, ast_t* at, bool in_alias_constraint, bool before_view,
+  isect_amp_t amp);
+
+/**
+ * Stamps nodes in `reified` with AST_FLAG_ISECT_CHECKED at `amp` after a
+ * pre-reduction default check has covered `reified`.
+ */
+void isect_mark_default_precheck_result(ast_t* reified, isect_amp_t amp);
+
+/**
+ * Stamps TK_ISECTTYPE and TK_TYPEALIASREF nodes inside TK_NOMINAL type
+ * arguments of `type` with AST_FLAG_ISECT_CHECKED. Used on copies of earlier
+ * sibling arguments already checked unmodified so a default precheck does not
+ * duplicate their diagnostics.
+ */
+void isect_stamp_nominal_isects_checked(ast_t* type);
+
+/**
  * Checks the intersection types in the signature of `type`, a nominal type in a
  * provides list, if it is a lambda type from an alias. The flatten pass puts
  * the expansion of an alias in the list, so there is no alias reference to
