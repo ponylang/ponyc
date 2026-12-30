@@ -1,5 +1,6 @@
 #include "gc_calls.h"
 #include "../libponyrt/gc/map_format.h"
+#include "../common/lto_attributes.h"
 #include "../common/lto_metadata.h"
 
 #include <llvm/BinaryFormat/ELF.h>
@@ -154,8 +155,7 @@ namespace pony {
 static bool lower_gc_maps(Module& module, ModuleAnalysisManager& mam,
   const SmallPtrSetImpl<Function*>& collecting)
 {
-  if(collecting.empty() ||
-    module.getTargetTriple().getArch() != Triple::x86_64 ||
+  if(module.getTargetTriple().getArch() != Triple::x86_64 ||
     !module.getTargetTriple().isOSLinux() ||
     module.getDataLayout().getPointerSize() != sizeof(uint64_t))
     return false;
@@ -191,9 +191,17 @@ static bool lower_gc_maps(Module& module, ModuleAnalysisManager& mam,
     if(!scalar_result(call->getType()) ||
       !scalar_result(call->getFunction()->getReturnType()))
       continue;
-    if(!collecting.contains(callee) || callee->isDeclaration() ||
-      call->hasStructRetAttr() ||
-      call->hasOperandBundles() || call->isMustTailCall() || call->arg_empty())
+    // Cross-package collecting copies keep external linkage and stay in
+    // PONY_MD_GC_PAIRS in their defining module until LowerGcMaps runs, so IPO
+    // adds no caller-derived parameter attributes, and they never dereference
+    // their parent parameter.
+    if(callee == nullptr ||
+      !(callee->isDeclaration()
+        ? callee->hasFnAttribute(PONY_ATTR_GC_COLLECTING)
+        : collecting.contains(callee)) ||
+      callee->isInterposable() || callee->hasFnAttribute(Attribute::NoIPA) ||
+      call->hasStructRetAttr() || call->hasOperandBundles() ||
+      call->isMustTailCall() || call->arg_empty())
       continue;
     MDNode* layout = call->getMetadata(PONY_MD_GC_FRAME);
     auto* trace = mdconst::dyn_extract_or_null<Function>(layout->getOperand(0));

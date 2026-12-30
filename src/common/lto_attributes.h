@@ -32,12 +32,24 @@
 // function that NoAllocCheck checks.
 #define PONY_ATTR_NEEDS_FFI "pony.needs_ffi"
 
-// Marks a collecting copy or collecting dispatch. Its trailing parameter is
-// the caller's GC frame pointer. HeapToStack checks this attribute when
-// verifying that a local GC frame alloca does not escape, and OptimizeGcCalls
-// (src/libponylto/gc_calls.cc) checks it on cross-package declarations so
-// external collecting copies are not treated as non-collecting.
+// Marks a collecting copy or collecting dispatch (including cross-package
+// declarations). Its trailing parameter is the caller's GC frame pointer.
 #define PONY_ATTR_GC_COLLECTING "pony.gc.collecting"
+
+// Marks a non-collecting function proved allocation-free across all per-package
+// modules before ThinLTO, without reaching any unredirected collecting call.
+// Set on exact definitions that are local or uniquely defined across modules,
+// and copied onto matching-type, non-interposable, non-noipa cross-module
+// declarations. Read only on non-interposable, non-noipa declarations.
+#define PONY_ATTR_GC_ALLOC_FREE "pony.gc.alloc_free"
+
+// Marks a PONY_ATTR_GC_COLLECTING function proved unable to start a collection
+// across all per-package modules before ThinLTO. Set on exact definitions that
+// are local or uniquely defined across modules, and copied onto matching-type,
+// non-interposable, non-noipa cross-module declarations. Read only on
+// non-interposable, non-noipa declarations without call-site
+// PONY_ATTR_GC_NEEDS_POLL.
+#define PONY_ATTR_GC_COLLECT_FREE "pony.gc.collect_free"
 
 // Call-site attribute. Marks a GC frame record call: the non-side-effecting
 // identity inline asm that caller_frame (src/libponyc/codegen/gengc.c) wraps a
@@ -47,8 +59,8 @@
 
 // Marks a call to a recursive collecting copy, or to a dispatch that calls at
 // least one, whose caller doesn't poll after the call, because the copy or the
-// dispatch does. OptimizeGcCalls (src/libponylto/gc_calls.cc) must not send a
-// marked call to the ordinary method, which doesn't poll.
+// dispatch does. GC call redirection (src/common/gc_call_redirect.h) must not
+// send a marked call to the ordinary method, which doesn't poll.
 //
 // Every recursive collecting copy also carries the attribute on the function
 // itself so codegen can mark calls inside a collecting dispatch without

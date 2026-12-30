@@ -1528,7 +1528,8 @@ void gengc_exit_poll(compile_t* c, LLVMValueRef value, ast_t* expr,
   if((f->gc_tail_call != NULL) && (expr != NULL) &&
     tail_position(c, f->gc_tail_call, expr, returned_name(c)))
   {
-    // This keeps OptimizeGcCalls from sending the call to an ordinary method.
+    // This keeps GC call redirection from sending the call to an ordinary
+    // method.
     mark_call(c, f->gc_tail_result, f->gc_tail_dispatch,
       PONY_ATTR_GC_NEEDS_POLL);
     return;

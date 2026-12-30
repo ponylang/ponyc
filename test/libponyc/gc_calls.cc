@@ -1,17 +1,35 @@
 #include <gtest/gtest.h>
 
+#include <functional>
+#include <string>
+#include <vector>
+
+#include <codegen/gensplit.h>
+
 #include "llvm_config_begin.h"
 #include <gc_calls.h>
 #include <lto_attributes.h>
 #include <lto_metadata.h>
+#include <llvm/Analysis/ModuleSummaryAnalysis.h>
+#include <llvm/Analysis/ProfileSummaryInfo.h>
 #include <llvm/AsmParser/Parser.h>
+#include <llvm/Bitcode/BitcodeWriter.h>
 #include <llvm/IR/Constants.h>
 #include <llvm/IR/Instructions.h>
 #include <llvm/IR/Module.h>
-#include <llvm/Passes/PassBuilder.h>
-#include <llvm/Transforms/IPO/DeadArgumentElimination.h>
 #include <llvm/IR/Verifier.h>
+#include <llvm/LTO/LTO.h>
+#include <llvm/MC/TargetRegistry.h>
+#include <llvm/Passes/PassBuilder.h>
+#include <llvm/Support/Caching.h>
 #include <llvm/Support/SourceMgr.h>
+#include <llvm/Support/TargetSelect.h>
+#include <llvm/Support/Threading.h>
+#include <llvm/Support/raw_ostream.h>
+#include <llvm/Target/TargetMachine.h>
+#include <llvm/TargetParser/Host.h>
+#include <llvm/Transforms/IPO/DeadArgumentElimination.h>
+#include <llvm/Transforms/Utils/AssignGUID.h>
 #include "llvm_config_end.h"
 
 namespace
@@ -3227,5 +3245,1584 @@ TEST_F(GcCalls, CanCollectRedirectsNonCollectingCopiesAndRejectsCollectingPaths)
       "!0 = !{}\n", early, ""));
     EXPECT_EQ(module->getFunction("d_gc"), callee_of_caller());
   }
+}
+
+TEST_F(GcCalls, LowerGcMapsHandlesDeclaredCollectingCopies)
+{
+  struct DeclCase
+  {
+    const char* name;
+    const char* target;
+    bool expect_mapped;
+  };
+  const DeclCase cases[] = {
+    {"declared_collecting_mapped",
+      "declare i64 @collect(ptr, ptr) \"" PONY_ATTR_GC_COLLECTING "\"\n",
+      true},
+    {"declared_collecting_align_skipped",
+      "declare i64 @collect(ptr, ptr align 8) \"" PONY_ATTR_GC_COLLECTING
+      "\"\n", false},
+    {"declared_collecting_deref_skipped",
+      "declare i64 @collect(ptr, ptr dereferenceable(8)) \""
+      PONY_ATTR_GC_COLLECTING "\"\n", false},
+    {"declared_collecting_deref_or_null_skipped",
+      "declare i64 @collect(ptr, ptr dereferenceable_or_null(8)) \""
+      PONY_ATTR_GC_COLLECTING "\"\n", false},
+    {"declared_collecting_extern_weak_skipped",
+      "declare extern_weak i64 @collect(ptr, ptr) \"" PONY_ATTR_GC_COLLECTING
+      "\"\n", false},
+    {"declared_collecting_noipa_skipped",
+      "declare i64 @collect(ptr, ptr) noipa \"" PONY_ATTR_GC_COLLECTING
+      "\"\n", false},
+    {"declared_plain_skipped",
+      "declare i64 @collect(ptr, ptr)\n", false},
+    {"declared_plain_paired_skipped",
+      "declare i64 @ord(ptr)\n"
+      "declare i64 @collect(ptr, ptr)\n"
+      "@pairs = private constant [2 x ptr] [ptr @ord, ptr @collect], !"
+        PONY_MD_GC_PAIRS " !0\n!0 = !{}\n", false},
+    {"defined_weak_paired_skipped",
+      "define i64 @ord(ptr %r) { ret i64 0 }\n"
+      "define weak i64 @collect(ptr %r, ptr %p) \"" PONY_ATTR_GC_COLLECTING
+      "\" { ret i64 0 }\n"
+      "@pairs = private constant [2 x ptr] [ptr @ord, ptr @collect], !"
+        PONY_MD_GC_PAIRS " !0\n!0 = !{}\n", false},
+    {"defined_noipa_paired_skipped",
+      "define i64 @ord(ptr %r) { ret i64 0 }\n"
+      "define i64 @collect(ptr %r, ptr %p) noipa \"" PONY_ATTR_GC_COLLECTING
+      "\" { ret i64 0 }\n"
+      "@pairs = private constant [2 x ptr] [ptr @ord, ptr @collect], !"
+        PONY_MD_GC_PAIRS " !0\n!0 = !{}\n", false},
+    {"defined_private_unpaired_skipped",
+      "define private i64 @collect(ptr %r, ptr %p) \"" PONY_ATTR_GC_COLLECTING
+      "\" { ret i64 0 }\n", false},
+  };
+  for(const DeclCase& c : cases)
+  {
+    SCOPED_TRACE(c.name);
+    // Omit the default PONY_MD_GC_PAIRS table so unpaired cases mirror a
+    // ThinLTO caller package that defines no collecting copies of its own.
+    ASSERT_NO_FATAL_FAILURE(parse(
+      std::string("target triple = \"x86_64-unknown-linux-gnu\"\n"
+      "%F = type { ptr, ptr, ptr }\n"
+      "!1 = !{ptr @trace, i32 3}\n"
+      "declare void @trace(ptr, ptr)\n") + c.target +
+      "define void @caller(ptr %parent, ptr %root) {\n"
+      "  %frame = alloca %F\n"
+      "  %t = getelementptr %F, ptr %frame, i32 0, i32 1\n"
+      "  %r = getelementptr %F, ptr %frame, i32 0, i32 2\n"
+      "  store ptr %parent, ptr %frame\n"
+      "  store ptr @trace, ptr %t\n"
+      "  store ptr %root, ptr %r\n"
+      "  %id = call ptr asm \"\", \"=r,0\"(ptr %frame) \""
+        PONY_ATTR_GC_RECORD "\"\n"
+      "  %x = call i64 @collect(ptr %root, ptr %id), !"
+        PONY_MD_GC_FRAME " !1\n"
+      "  ret void\n"
+      "}\n", ""));
+    Analyses analyses;
+    pony::LowerGcMaps().run(*module, analyses.modules);
+    ASSERT_FALSE(llvm::verifyModule(*module, &llvm::errs()));
+    auto* caller = module->getFunction("caller");
+    EXPECT_EQ(c.expect_mapped, caller->hasGC());
+    auto* target = module->getFunction("collect");
+    llvm::CallInst* call = nullptr;
+    for(auto* user : target->users())
+      if(auto* inst = llvm::dyn_cast<llvm::CallInst>(user))
+        call = inst;
+    ASSERT_NE(nullptr, call);
+    EXPECT_EQ(c.expect_mapped, call->getOperandBundle("deopt").has_value());
+    EXPECT_EQ(c.expect_mapped, call->hasFnAttr("statepoint-id"));
+  }
+
+  {
+    SCOPED_TRACE("indirect_call_skipped");
+    ASSERT_NO_FATAL_FAILURE(parse(
+      "target triple = \"x86_64-unknown-linux-gnu\"\n"
+      "%F = type { ptr, ptr, ptr }\n"
+      "!1 = !{ptr @trace, i32 3}\n"
+      "declare void @trace(ptr, ptr)\n"
+      "define void @caller(ptr %parent, ptr %root, ptr %fn) {\n"
+      "  %frame = alloca %F\n"
+      "  %t = getelementptr %F, ptr %frame, i32 0, i32 1\n"
+      "  %r = getelementptr %F, ptr %frame, i32 0, i32 2\n"
+      "  store ptr %parent, ptr %frame\n"
+      "  store ptr @trace, ptr %t\n"
+      "  store ptr %root, ptr %r\n"
+      "  %id = call ptr asm \"\", \"=r,0\"(ptr %frame) \""
+        PONY_ATTR_GC_RECORD "\"\n"
+      "  %x = call i64 %fn(ptr %root, ptr %id), !" PONY_MD_GC_FRAME " !1\n"
+      "  ret void\n"
+      "}\n", ""));
+    Analyses analyses;
+    pony::LowerGcMaps().run(*module, analyses.modules);
+    ASSERT_FALSE(llvm::verifyModule(*module, &llvm::errs()));
+    EXPECT_FALSE(module->getFunction("caller")->hasGC());
+  }
+}
+
+TEST_F(GcCalls, OptimizeGcCallsRespectsCrossModuleFreeAttributes)
+{
+  struct AttrCase
+  {
+    const char* name;
+    const char* defs;
+    bool expect_redirect;
+  };
+  const AttrCase cases[] = {
+    {"alloc_free_decl_redirects",
+      "declare ptr @helper(ptr) \"" PONY_ATTR_GC_ALLOC_FREE "\"\n"
+      "declare ptr @ponyint_gc_poll(ptr, ptr)\n"
+      "define ptr @work(ptr %ctx) {\n"
+      "  %r = call ptr @helper(ptr %ctx)\n"
+      "  ret ptr %r\n"
+      "}\n"
+      "define ptr @collect(ptr %ctx, ptr %parent) {\n"
+      "  %t = call ptr @ponyint_gc_poll(ptr %ctx, ptr %parent)\n"
+      "  %r = call ptr @helper(ptr %ctx)\n"
+      "  ret ptr %r\n"
+      "}\n"
+      "define ptr @caller(ptr %ctx) {\n"
+      "  %r = call ptr @collect(ptr %ctx, ptr null)\n"
+      "  ret ptr %r\n"
+      "}\n", true},
+    {"plain_decl_stays",
+      "declare ptr @helper(ptr)\n"
+      "declare ptr @ponyint_gc_poll(ptr, ptr)\n"
+      "define ptr @work(ptr %ctx) {\n"
+      "  %r = call ptr @helper(ptr %ctx)\n"
+      "  ret ptr %r\n"
+      "}\n"
+      "define ptr @collect(ptr %ctx, ptr %parent) {\n"
+      "  %t = call ptr @ponyint_gc_poll(ptr %ctx, ptr %parent)\n"
+      "  %r = call ptr @helper(ptr %ctx)\n"
+      "  ret ptr %r\n"
+      "}\n"
+      "define ptr @caller(ptr %ctx) {\n"
+      "  %r = call ptr @collect(ptr %ctx, ptr null)\n"
+      "  ret ptr %r\n"
+      "}\n", false},
+    {"alloc_free_noipa_decl_stays",
+      "declare ptr @helper(ptr) noipa \"" PONY_ATTR_GC_ALLOC_FREE "\"\n"
+      "declare ptr @ponyint_gc_poll(ptr, ptr)\n"
+      "define ptr @work(ptr %ctx) {\n"
+      "  %r = call ptr @helper(ptr %ctx)\n"
+      "  ret ptr %r\n"
+      "}\n"
+      "define ptr @collect(ptr %ctx, ptr %parent) {\n"
+      "  %t = call ptr @ponyint_gc_poll(ptr %ctx, ptr %parent)\n"
+      "  %r = call ptr @helper(ptr %ctx)\n"
+      "  ret ptr %r\n"
+      "}\n"
+      "define ptr @caller(ptr %ctx) {\n"
+      "  %r = call ptr @collect(ptr %ctx, ptr null)\n"
+      "  ret ptr %r\n"
+      "}\n", false},
+    {"alloc_free_extern_weak_decl_stays",
+      "declare extern_weak ptr @helper(ptr) \"" PONY_ATTR_GC_ALLOC_FREE "\"\n"
+      "declare ptr @ponyint_gc_poll(ptr, ptr)\n"
+      "define ptr @work(ptr %ctx) {\n"
+      "  %r = call ptr @helper(ptr %ctx)\n"
+      "  ret ptr %r\n"
+      "}\n"
+      "define ptr @collect(ptr %ctx, ptr %parent) {\n"
+      "  %t = call ptr @ponyint_gc_poll(ptr %ctx, ptr %parent)\n"
+      "  %r = call ptr @helper(ptr %ctx)\n"
+      "  ret ptr %r\n"
+      "}\n"
+      "define ptr @caller(ptr %ctx) {\n"
+      "  %r = call ptr @collect(ptr %ctx, ptr null)\n"
+      "  ret ptr %r\n"
+      "}\n", false},
+    {"alloc_free_ignored_on_allocating_def",
+      "declare ptr @pony_alloc_small(ptr, i32)\n"
+      "declare ptr @ponyint_gc_poll(ptr, ptr)\n"
+      "define ptr @helper(ptr %ctx) \"" PONY_ATTR_GC_ALLOC_FREE "\" {\n"
+      "  %p = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+      "  ret ptr %p\n"
+      "}\n"
+      "define ptr @work(ptr %ctx) {\n"
+      "  %r = call ptr @helper(ptr %ctx)\n"
+      "  ret ptr %r\n"
+      "}\n"
+      "define ptr @collect(ptr %ctx, ptr %parent) {\n"
+      "  %t = call ptr @ponyint_gc_poll(ptr %ctx, ptr %parent)\n"
+      "  %r = call ptr @helper(ptr %ctx)\n"
+      "  ret ptr %r\n"
+      "}\n"
+      "define ptr @caller(ptr %ctx) {\n"
+      "  %r = call ptr @collect(ptr %ctx, ptr null)\n"
+      "  ret ptr %r\n"
+      "}\n", false},
+    {"collect_free_decl_redirects",
+      "declare ptr @pony_alloc_small(ptr, i32)\n"
+      "declare ptr @ext_gc(ptr, ptr) \"" PONY_ATTR_GC_COLLECTING "\" \""
+        PONY_ATTR_GC_COLLECT_FREE "\"\n"
+      "define ptr @work(ptr %ctx) {\n"
+      "  %p = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+      "  ret ptr %p\n"
+      "}\n"
+      "define ptr @collect(ptr %ctx, ptr %parent) {\n"
+      "  %r = call ptr @ext_gc(ptr %ctx, ptr %parent), !"
+        PONY_MD_GC_FRAME " !0\n"
+      "  ret ptr %r\n"
+      "}\n"
+      "define ptr @caller(ptr %ctx) {\n"
+      "  %r = call ptr @collect(ptr %ctx, ptr null)\n"
+      "  ret ptr %r\n"
+      "}\n", true},
+    {"collect_free_needs_poll_call_site_stays",
+      "declare ptr @pony_alloc_small(ptr, i32)\n"
+      "declare ptr @ext_gc(ptr, ptr) \"" PONY_ATTR_GC_COLLECTING "\" \""
+        PONY_ATTR_GC_COLLECT_FREE "\"\n"
+      "define ptr @work(ptr %ctx) {\n"
+      "  %p = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+      "  ret ptr %p\n"
+      "}\n"
+      "define ptr @collect(ptr %ctx, ptr %parent) {\n"
+      "  %r = call ptr @ext_gc(ptr %ctx, ptr %parent) \""
+        PONY_ATTR_GC_NEEDS_POLL "\"\n"
+      "  ret ptr %r\n"
+      "}\n"
+      "define ptr @caller(ptr %ctx) {\n"
+      "  %r = call ptr @collect(ptr %ctx, ptr null)\n"
+      "  ret ptr %r\n"
+      "}\n", false},
+    {"collect_free_overrides_fn_level_needs_poll",
+      "declare ptr @pony_alloc_small(ptr, i32)\n"
+      "declare ptr @ext_gc(ptr, ptr) \"" PONY_ATTR_GC_COLLECTING "\" \""
+        PONY_ATTR_GC_NEEDS_POLL "\" \"" PONY_ATTR_GC_COLLECT_FREE "\"\n"
+      "define ptr @work(ptr %ctx) {\n"
+      "  %p = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+      "  ret ptr %p\n"
+      "}\n"
+      "define ptr @collect(ptr %ctx, ptr %parent) {\n"
+      "  %r = call ptr @ext_gc(ptr %ctx, ptr %parent), !"
+        PONY_MD_GC_FRAME " !0\n"
+      "  ret ptr %r\n"
+      "}\n"
+      "define ptr @caller(ptr %ctx) {\n"
+      "  %r = call ptr @collect(ptr %ctx, ptr null)\n"
+      "  ret ptr %r\n"
+      "}\n", true},
+    {"collect_free_extern_weak_decl_stays",
+      "declare ptr @pony_alloc_small(ptr, i32)\n"
+      "declare extern_weak ptr @ext_gc(ptr, ptr) \"" PONY_ATTR_GC_COLLECTING
+      "\" \"" PONY_ATTR_GC_COLLECT_FREE "\"\n"
+      "define ptr @work(ptr %ctx) {\n"
+      "  %p = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+      "  ret ptr %p\n"
+      "}\n"
+      "define ptr @collect(ptr %ctx, ptr %parent) {\n"
+      "  %r = call ptr @ext_gc(ptr %ctx, ptr %parent)\n"
+      "  ret ptr %r\n"
+      "}\n"
+      "define ptr @caller(ptr %ctx) {\n"
+      "  %r = call ptr @collect(ptr %ctx, ptr null)\n"
+      "  ret ptr %r\n"
+      "}\n", false},
+    {"collect_free_noipa_decl_stays",
+      "declare ptr @pony_alloc_small(ptr, i32)\n"
+      "declare ptr @ext_gc(ptr, ptr) noipa \"" PONY_ATTR_GC_COLLECTING "\" \""
+        PONY_ATTR_GC_COLLECT_FREE "\"\n"
+      "define ptr @work(ptr %ctx) {\n"
+      "  %p = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+      "  ret ptr %p\n"
+      "}\n"
+      "define ptr @collect(ptr %ctx, ptr %parent) {\n"
+      "  %r = call ptr @ext_gc(ptr %ctx, ptr %parent)\n"
+      "  ret ptr %r\n"
+      "}\n"
+      "define ptr @caller(ptr %ctx) {\n"
+      "  %r = call ptr @collect(ptr %ctx, ptr null)\n"
+      "  ret ptr %r\n"
+      "}\n", false},
+    {"collect_free_ignored_on_polling_def",
+      "declare ptr @pony_alloc_small(ptr, i32)\n"
+      "declare ptr @ponyint_gc_poll(ptr, ptr)\n"
+      "define ptr @ext_gc(ptr %ctx, ptr %parent) \""
+        PONY_ATTR_GC_COLLECTING "\" \"" PONY_ATTR_GC_COLLECT_FREE "\" {\n"
+      "  %t = call ptr @ponyint_gc_poll(ptr %ctx, ptr %parent)\n"
+      "  ret ptr %ctx\n"
+      "}\n"
+      "define ptr @work(ptr %ctx) {\n"
+      "  %p = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+      "  ret ptr %p\n"
+      "}\n"
+      "define ptr @collect(ptr %ctx, ptr %parent) {\n"
+      "  %r = call ptr @ext_gc(ptr %ctx, ptr %parent)\n"
+      "  ret ptr %r\n"
+      "}\n"
+      "define ptr @caller(ptr %ctx) {\n"
+      "  %r = call ptr @collect(ptr %ctx, ptr null)\n"
+      "  ret ptr %r\n"
+      "}\n", false},
+  };
+  for(bool early : {false, true})
+  {
+    for(const AttrCase& c : cases)
+    {
+      SCOPED_TRACE(c.name);
+      SCOPED_TRACE(early ? "early" : "late");
+      ASSERT_NO_FATAL_FAILURE(optimize_module(c.defs, early));
+      EXPECT_EQ(module->getFunction(c.expect_redirect ? "work" : "collect"),
+        callee_of_caller());
+    }
+  }
+}
+
+TEST_F(GcCalls, GenSplitPrepareRedirectsCrossPackageAndStampsAttributes)
+{
+  auto parse_mod = [&](const std::string& ir) -> std::unique_ptr<llvm::Module>
+  {
+    llvm::SMDiagnostic diag;
+    auto m = llvm::parseAssemblyString(ir, diag, ctx);
+    EXPECT_NE(nullptr, m) << diag.getMessage().str();
+    return m;
+  };
+  auto run_prepare = [&](std::vector<llvm::Module*> mods)
+  {
+    std::vector<LLVMModuleRef> raw;
+    for(llvm::Module* m : mods)
+    {
+      ASSERT_NE(nullptr, m);
+      raw.push_back(llvm::wrap(m));
+    }
+    gensplit_prepare_gc_modules(raw.data(), raw.size());
+    for(llvm::Module* m : mods)
+      ASSERT_FALSE(llvm::verifyModule(*m, &llvm::errs()));
+  };
+  auto call_in = [](llvm::Module& m, const char* fn_name) -> llvm::CallInst*
+  {
+    auto* f = m.getFunction(fn_name);
+    if(f == nullptr)
+      return nullptr;
+    for(auto& bb : *f)
+      for(auto& inst : bb)
+        if(auto* call = llvm::dyn_cast<llvm::CallInst>(&inst))
+          if(!call->isInlineAsm())
+            return call;
+    return nullptr;
+  };
+
+  // Cross-module decls use CallingConv::C (codegen_resolve_function) while
+  // calls and definitions use fastcc.
+  {
+    SCOPED_TRACE("cross_pkg_alloc_free_and_dead_frame");
+    auto caller_mod = parse_mod(
+      "%F = type { ptr, ptr, ptr }\n"
+      "declare hidden i1 @fib_gc(ptr, i64, ptr) \"" PONY_ATTR_GC_COLLECTING
+      "\"\n"
+      "define private void @trace(ptr %ctx, ptr %f) { ret void }\n"
+      "define fastcc i1 @caller(ptr %this, i64 %n, ptr %root) {\n"
+      "  %frame = alloca %F, align 8\n"
+      "  %t = getelementptr %F, ptr %frame, i32 0, i32 1\n"
+      "  %r = getelementptr %F, ptr %frame, i32 0, i32 2\n"
+      "  store ptr null, ptr %frame\n"
+      "  store ptr @trace, ptr %t\n"
+      "  store ptr %root, ptr %r\n"
+      "  %rec = call ptr asm \"\", \"=r,0\"(ptr %frame) \""
+        PONY_ATTR_GC_RECORD "\"\n"
+      "  %res = call fastcc i1 @fib_gc(ptr %this, i64 %n, ptr %rec), !"
+        PONY_MD_GC_FRAME " !1\n"
+      "  ret i1 %res\n"
+      "}\n"
+      "!1 = !{ptr @trace, i32 3}\n");
+    auto callee_mod = parse_mod(
+      "declare ptr @ponyint_gc_poll(ptr, ptr)\n"
+      "define hidden fastcc zeroext i1 @fib(ptr %this, i64 %n) \""
+        PONY_ATTR_GENERATED "\" {\n"
+      "  %z = icmp eq i64 %n, 0\n"
+      "  ret i1 %z\n"
+      "}\n"
+      "define hidden fastcc i1 @fib_gc(ptr %this, i64 %n, ptr %p) \""
+        PONY_ATTR_GC_COLLECTING "\" \"" PONY_ATTR_GENERATED "\" {\n"
+      "  %t = call ptr @ponyint_gc_poll(ptr null, ptr %p)\n"
+      "  %z = icmp eq i64 %n, 0\n"
+      "  ret i1 %z\n"
+      "}\n"
+      "@pairs = private constant [2 x ptr] [ptr @fib, ptr @fib_gc], !"
+        PONY_MD_GC_PAIRS " !0\n"
+      "!0 = !{}\n");
+    ASSERT_NO_FATAL_FAILURE(run_prepare({caller_mod.get(), callee_mod.get()}));
+    auto* call = call_in(*caller_mod, "caller");
+    ASSERT_NE(nullptr, call);
+    auto* fib_decl = caller_mod->getFunction("fib");
+    ASSERT_NE(nullptr, fib_decl);
+    EXPECT_EQ(fib_decl, call->getCalledFunction());
+    EXPECT_EQ(llvm::CallingConv::Fast, call->getCallingConv());
+    EXPECT_TRUE(fib_decl->hasRetAttribute(llvm::Attribute::ZExt));
+    EXPECT_FALSE(fib_decl->hasFnAttribute(PONY_ATTR_GENERATED));
+    EXPECT_TRUE(fib_decl->hasFnAttribute(PONY_ATTR_GC_ALLOC_FREE));
+    EXPECT_TRUE(caller_mod->getFunction("caller")->hasFnAttribute(
+      PONY_ATTR_GC_ALLOC_FREE));
+    EXPECT_FALSE(fib_decl->hasFnAttribute(PONY_ATTR_GC_COLLECT_FREE));
+    EXPECT_FALSE(callee_mod->getFunction("fib")->hasFnAttribute(
+      PONY_ATTR_GC_COLLECT_FREE));
+    EXPECT_FALSE(callee_mod->getFunction("fib_gc")->hasFnAttribute(
+      PONY_ATTR_GC_COLLECT_FREE));
+    EXPECT_FALSE(caller_mod->getFunction("fib_gc")->hasFnAttribute(
+      PONY_ATTR_GC_COLLECT_FREE));
+    EXPECT_EQ(nullptr, caller_mod->getFunction("trace"));
+    for(auto& inst : caller_mod->getFunction("caller")->getEntryBlock())
+      EXPECT_FALSE(llvm::isa<llvm::AllocaInst>(&inst));
+  }
+
+  {
+    SCOPED_TRACE("preexisting_ordinary_decl_ccc");
+    auto caller_mod = parse_mod(
+      "declare hidden i64 @work(i64)\n"
+      "declare hidden i64 @work_gc(i64, ptr) \"" PONY_ATTR_GC_COLLECTING "\"\n"
+      "define fastcc i64 @caller(i64 %n) {\n"
+      "  %r = call fastcc i64 @work_gc(i64 %n, ptr null)\n"
+      "  ret i64 %r\n"
+      "}\n");
+    auto callee_mod = parse_mod(
+      "declare ptr @ponyint_gc_poll(ptr, ptr)\n"
+      "define hidden fastcc i64 @work(i64 %n) { ret i64 %n }\n"
+      "define hidden fastcc i64 @work_gc(i64 %n, ptr %p) \""
+        PONY_ATTR_GC_COLLECTING "\" {\n"
+      "  %t = call ptr @ponyint_gc_poll(ptr null, ptr %p)\n"
+      "  ret i64 %n\n"
+      "}\n"
+      "@pairs = private constant [2 x ptr] [ptr @work, ptr @work_gc], !"
+        PONY_MD_GC_PAIRS " !0\n"
+      "!0 = !{}\n");
+    ASSERT_NO_FATAL_FAILURE(run_prepare({caller_mod.get(), callee_mod.get()}));
+    auto* call = call_in(*caller_mod, "caller");
+    ASSERT_NE(nullptr, call);
+    EXPECT_EQ(caller_mod->getFunction("work"), call->getCalledFunction());
+    EXPECT_EQ(llvm::CallingConv::Fast, call->getCallingConv());
+  }
+
+  {
+    SCOPED_TRACE("cross_pkg_collect_free_and_3mod_fixpoint");
+    auto mod_c = parse_mod(
+      "declare ptr @b_gc(ptr, ptr) \"" PONY_ATTR_GC_COLLECTING "\"\n"
+      "define ptr @caller(ptr %ctx) {\n"
+      "  %r = call ptr @b_gc(ptr %ctx, ptr null)\n"
+      "  ret ptr %r\n"
+      "}\n");
+    auto mod_b = parse_mod(
+      "declare ptr @pony_alloc_small(ptr, i32)\n"
+      "declare ptr @a_gc(ptr, ptr) \"" PONY_ATTR_GC_COLLECTING "\"\n"
+      "define ptr @b_ord(ptr %ctx) {\n"
+      "  %p = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+      "  ret ptr %p\n"
+      "}\n"
+      "define ptr @b_gc(ptr %ctx, ptr %p) \"" PONY_ATTR_GC_COLLECTING "\" {\n"
+      "  %r = call ptr @a_gc(ptr %ctx, ptr %p)\n"
+      "  %q = call ptr @pony_alloc_small(ptr %r, i32 0)\n"
+      "  ret ptr %q\n"
+      "}\n"
+      "@pairs = private constant [2 x ptr] [ptr @b_ord, ptr @b_gc], !"
+        PONY_MD_GC_PAIRS " !0\n"
+      "!0 = !{}\n");
+    auto mod_a = parse_mod(
+      "declare ptr @ponyint_gc_poll(ptr, ptr)\n"
+      "define ptr @a_ord(ptr %ctx) { ret ptr %ctx }\n"
+      "define ptr @a_gc(ptr %ctx, ptr %p) \"" PONY_ATTR_GC_COLLECTING "\" {\n"
+      "  %t = call ptr @ponyint_gc_poll(ptr %ctx, ptr %p)\n"
+      "  ret ptr %ctx\n"
+      "}\n"
+      "@pairs = private constant [2 x ptr] [ptr @a_ord, ptr @a_gc], !"
+        PONY_MD_GC_PAIRS " !0\n"
+      "!0 = !{}\n");
+    ASSERT_NO_FATAL_FAILURE(run_prepare(
+      {mod_c.get(), mod_b.get(), mod_a.get()}));
+    auto* call_c = call_in(*mod_c, "caller");
+    ASSERT_NE(nullptr, call_c);
+    EXPECT_EQ(mod_c->getFunction("b_ord"), call_c->getCalledFunction());
+    EXPECT_TRUE(mod_b->getFunction("b_gc")->hasFnAttribute(
+      PONY_ATTR_GC_COLLECT_FREE));
+    EXPECT_TRUE(mod_c->getFunction("b_gc")->hasFnAttribute(
+      PONY_ATTR_GC_COLLECT_FREE));
+    EXPECT_FALSE(mod_a->getFunction("a_ord")->hasFnAttribute(
+      PONY_ATTR_GC_COLLECT_FREE));
+    EXPECT_FALSE(mod_a->getFunction("a_gc")->hasFnAttribute(
+      PONY_ATTR_GC_COLLECT_FREE));
+    EXPECT_FALSE(mod_b->getFunction("a_gc")->hasFnAttribute(
+      PONY_ATTR_GC_COLLECT_FREE));
+  }
+
+  {
+    SCOPED_TRACE("cross_module_definitions_traversal");
+    auto mod_a = parse_mod(
+      "declare ptr @pony_alloc_small(ptr, i32)\n"
+      "declare ptr @ponyint_gc_poll(ptr, ptr)\n"
+      "declare ptr @ext_pure(ptr)\n"
+      "declare ptr @ext_alloc(ptr)\n"
+      "declare ptr @ext_unred_gc(ptr, ptr)\n"
+      "declare ptr @ext_weak(ptr)\n"
+      "declare ptr @ext_nonpoll_gc(ptr, ptr) \"" PONY_ATTR_GC_COLLECTING "\"\n"
+      "declare ptr @ext_polls_plain(ptr)\n"
+      "declare i32 @ext_pure_badtype(ptr)\n"
+      "declare i32 @ext_nonpoll_badtype(ptr)\n"
+      "define ptr @ord_pure(ptr %x) {\n"
+      "  %r = call ptr @ext_pure(ptr %x)\n"
+      "  ret ptr %r\n"
+      "}\n"
+      "define ptr @gc_pure(ptr %x, ptr %p) \"" PONY_ATTR_GC_COLLECTING "\" {\n"
+      "  %t = call ptr @ponyint_gc_poll(ptr %x, ptr %p)\n"
+      "  %r = call ptr @ext_pure(ptr %x)\n"
+      "  ret ptr %r\n"
+      "}\n"
+      "define ptr @ord_alloc(ptr %x) {\n"
+      "  %r = call ptr @ext_alloc(ptr %x)\n"
+      "  ret ptr %r\n"
+      "}\n"
+      "define ptr @gc_alloc(ptr %x, ptr %p) \"" PONY_ATTR_GC_COLLECTING "\" {\n"
+      "  %t = call ptr @ponyint_gc_poll(ptr %x, ptr %p)\n"
+      "  %r = call ptr @ext_alloc(ptr %x)\n"
+      "  ret ptr %r\n"
+      "}\n"
+      "define ptr @ord_unred(ptr %x) {\n"
+      "  %r = call ptr @ext_unred_gc(ptr poison, ptr null)\n"
+      "  ret ptr %r\n"
+      "}\n"
+      "define ptr @ord_weak(ptr %x) {\n"
+      "  %r = call ptr @ext_weak(ptr %x)\n"
+      "  ret ptr %r\n"
+      "}\n"
+      "define ptr @gc_weak(ptr %x, ptr %p) \"" PONY_ATTR_GC_COLLECTING "\" {\n"
+      "  %t = call ptr @ponyint_gc_poll(ptr %x, ptr %p)\n"
+      "  %r = call ptr @ext_weak(ptr %x)\n"
+      "  ret ptr %r\n"
+      "}\n"
+      "define ptr @c_ord_nonpoll(ptr %x) {\n"
+      "  %p = call ptr @pony_alloc_small(ptr %x, i32 0)\n"
+      "  ret ptr %p\n"
+      "}\n"
+      "define ptr @c_gc_nonpoll(ptr %x, ptr %p) \"" PONY_ATTR_GC_COLLECTING
+      "\" {\n"
+      "  %r = call ptr @ext_nonpoll_gc(ptr %x, ptr %p)\n"
+      "  ret ptr %r\n"
+      "}\n"
+      "define ptr @c_ord_polls(ptr %x) {\n"
+      "  %p = call ptr @pony_alloc_small(ptr %x, i32 0)\n"
+      "  ret ptr %p\n"
+      "}\n"
+      "define ptr @c_gc_polls(ptr %x, ptr %p) \"" PONY_ATTR_GC_COLLECTING
+      "\" {\n"
+      "  %r = call ptr @ext_polls_plain(ptr %x)\n"
+      "  ret ptr %r\n"
+      "}\n"
+      "define ptr @c_ord_weak(ptr %x) {\n"
+      "  %p = call ptr @pony_alloc_small(ptr %x, i32 0)\n"
+      "  ret ptr %p\n"
+      "}\n"
+      "define ptr @c_gc_weak(ptr %x, ptr %p) \"" PONY_ATTR_GC_COLLECTING
+      "\" {\n"
+      "  %r = call ptr @ext_weak(ptr %x)\n"
+      "  ret ptr %r\n"
+      "}\n"
+      "define ptr @call_pure(ptr %x) {\n"
+      "  %r = call ptr @gc_pure(ptr %x, ptr null)\n"
+      "  ret ptr %r\n"
+      "}\n"
+      "define ptr @call_alloc(ptr %x) {\n"
+      "  %r = call ptr @gc_alloc(ptr %x, ptr null)\n"
+      "  ret ptr %r\n"
+      "}\n"
+      "define ptr @call_weak(ptr %x) {\n"
+      "  %r = call ptr @gc_weak(ptr %x, ptr null)\n"
+      "  ret ptr %r\n"
+      "}\n"
+      "define ptr @call_c_nonpoll(ptr %x) {\n"
+      "  %r = call ptr @c_gc_nonpoll(ptr %x, ptr null)\n"
+      "  ret ptr %r\n"
+      "}\n"
+      "define ptr @call_c_polls(ptr %x) {\n"
+      "  %r = call ptr @c_gc_polls(ptr %x, ptr null)\n"
+      "  ret ptr %r\n"
+      "}\n"
+      "define ptr @call_c_weak(ptr %x) {\n"
+      "  %r = call ptr @c_gc_weak(ptr %x, ptr null)\n"
+      "  ret ptr %r\n"
+      "}\n"
+      "define i32 @ord_badtype(ptr %x) {\n"
+      "  %r = call i32 @ext_pure_badtype(ptr %x)\n"
+      "  ret i32 %r\n"
+      "}\n"
+      "define i32 @gc_badtype(ptr %x, ptr %p) \"" PONY_ATTR_GC_COLLECTING
+      "\" {\n"
+      "  %t = call ptr @ponyint_gc_poll(ptr %x, ptr %p)\n"
+      "  %r = call i32 @ext_pure_badtype(ptr %x)\n"
+      "  ret i32 %r\n"
+      "}\n"
+      "define i32 @call_badtype(ptr %x) {\n"
+      "  %r = call i32 @gc_badtype(ptr %x, ptr null)\n"
+      "  ret i32 %r\n"
+      "}\n"
+      "define ptr @c_ord_badtype(ptr %x) {\n"
+      "  %p = call ptr @pony_alloc_small(ptr %x, i32 0)\n"
+      "  ret ptr %p\n"
+      "}\n"
+      "define ptr @c_gc_badtype(ptr %x, ptr %p) \"" PONY_ATTR_GC_COLLECTING
+      "\" {\n"
+      "  %r = call i32 @ext_nonpoll_badtype(ptr %x)\n"
+      "  ret ptr %x\n"
+      "}\n"
+      "define ptr @call_c_badtype(ptr %x) {\n"
+      "  %r = call ptr @c_gc_badtype(ptr %x, ptr null)\n"
+      "  ret ptr %r\n"
+      "}\n"
+      "@pairs = private constant [16 x ptr] ["
+      " ptr @ord_pure, ptr @gc_pure,"
+      " ptr @ord_alloc, ptr @gc_alloc,"
+      " ptr @ord_weak, ptr @gc_weak,"
+      " ptr @c_ord_nonpoll, ptr @c_gc_nonpoll,"
+      " ptr @c_ord_polls, ptr @c_gc_polls,"
+      " ptr @c_ord_weak, ptr @c_gc_weak,"
+      " ptr @ord_badtype, ptr @gc_badtype,"
+      " ptr @c_ord_badtype, ptr @c_gc_badtype], !" PONY_MD_GC_PAIRS " !0\n"
+      "!0 = !{}\n");
+    auto mod_b = parse_mod(
+      "declare ptr @pony_alloc_small(ptr, i32)\n"
+      "declare ptr @ponyint_gc_poll(ptr, ptr)\n"
+      "define ptr @ext_pure(ptr %x) { ret ptr %x }\n"
+      "define ptr @ext_pure_badtype(ptr %x) { ret ptr %x }\n"
+      "define ptr @ext_nonpoll_badtype(ptr %x) { ret ptr %x }\n"
+      "define ptr @ext_alloc(ptr %x) {\n"
+      "  %p = call ptr @pony_alloc_small(ptr %x, i32 0)\n"
+      "  ret ptr %p\n"
+      "}\n"
+      "define ptr @ext_unred_ord(ptr %x) {\n"
+      "  %p = call ptr @pony_alloc_small(ptr %x, i32 0)\n"
+      "  ret ptr %p\n"
+      "}\n"
+      "define ptr @ext_unred_gc(ptr %x, ptr %p) \"" PONY_ATTR_GC_COLLECTING
+      "\" { ret ptr null }\n"
+      "define weak ptr @ext_weak(ptr %x) { ret ptr %x }\n"
+      "define ptr @ext_nonpoll_gc(ptr %x, ptr %p) \"" PONY_ATTR_GC_COLLECTING
+      "\" {\n"
+      "  %q = call ptr @pony_alloc_small(ptr %x, i32 0)\n"
+      "  ret ptr %q\n"
+      "}\n"
+      "define ptr @ext_polls_plain(ptr %x) {\n"
+      "  %t = call ptr @ponyint_gc_poll(ptr %x, ptr null)\n"
+      "  ret ptr %x\n"
+      "}\n"
+      "@pairs = private constant [2 x ptr] ["
+      " ptr @ext_unred_ord, ptr @ext_unred_gc], !" PONY_MD_GC_PAIRS " !0\n"
+      "!0 = !{}\n");
+    ASSERT_NO_FATAL_FAILURE(run_prepare({mod_a.get(), mod_b.get()}));
+    EXPECT_EQ(mod_a->getFunction("ord_pure"),
+      call_in(*mod_a, "call_pure")->getCalledFunction());
+    EXPECT_TRUE(mod_a->getFunction("ord_pure")->hasFnAttribute(
+      PONY_ATTR_GC_ALLOC_FREE));
+    EXPECT_EQ(mod_a->getFunction("gc_alloc"),
+      call_in(*mod_a, "call_alloc")->getCalledFunction());
+    EXPECT_FALSE(mod_a->getFunction("ord_alloc")->hasFnAttribute(
+      PONY_ATTR_GC_ALLOC_FREE));
+    EXPECT_EQ(mod_a->getFunction("ext_unred_gc"),
+      call_in(*mod_a, "ord_unred")->getCalledFunction());
+    EXPECT_FALSE(mod_a->getFunction("ord_unred")->hasFnAttribute(
+      PONY_ATTR_GC_ALLOC_FREE));
+    EXPECT_EQ(mod_a->getFunction("gc_weak"),
+      call_in(*mod_a, "call_weak")->getCalledFunction());
+    EXPECT_FALSE(mod_a->getFunction("ord_weak")->hasFnAttribute(
+      PONY_ATTR_GC_ALLOC_FREE));
+    EXPECT_EQ(mod_a->getFunction("c_ord_nonpoll"),
+      call_in(*mod_a, "call_c_nonpoll")->getCalledFunction());
+    EXPECT_TRUE(mod_a->getFunction("c_gc_nonpoll")->hasFnAttribute(
+      PONY_ATTR_GC_COLLECT_FREE));
+    EXPECT_EQ(mod_a->getFunction("c_gc_polls"),
+      call_in(*mod_a, "call_c_polls")->getCalledFunction());
+    EXPECT_FALSE(mod_a->getFunction("c_gc_polls")->hasFnAttribute(
+      PONY_ATTR_GC_COLLECT_FREE));
+    EXPECT_EQ(mod_a->getFunction("c_gc_weak"),
+      call_in(*mod_a, "call_c_weak")->getCalledFunction());
+    EXPECT_FALSE(mod_a->getFunction("c_gc_weak")->hasFnAttribute(
+      PONY_ATTR_GC_COLLECT_FREE));
+    EXPECT_EQ(mod_a->getFunction("gc_badtype"),
+      call_in(*mod_a, "call_badtype")->getCalledFunction());
+    EXPECT_FALSE(mod_a->getFunction("ord_badtype")->hasFnAttribute(
+      PONY_ATTR_GC_ALLOC_FREE));
+    EXPECT_EQ(mod_a->getFunction("c_gc_badtype"),
+      call_in(*mod_a, "call_c_badtype")->getCalledFunction());
+    EXPECT_FALSE(mod_a->getFunction("c_gc_badtype")->hasFnAttribute(
+      PONY_ATTR_GC_COLLECT_FREE));
+  }
+
+  {
+    SCOPED_TRACE("cross_pkg_ub_attr_stripping_and_read_param_guard");
+    // fwd precedes unused_ord in @pairs so mod_a's new fwd decl exists before
+    // unused_ord strips noundef.
+    auto mod_a = parse_mod(
+      "declare ptr @fwd_gc(ptr, ptr, ptr) \"" PONY_ATTR_GC_COLLECTING "\"\n"
+      "declare ptr @unused_gc(ptr, ptr, ptr) \"" PONY_ATTR_GC_COLLECTING "\"\n"
+      "declare ptr @used_gc(ptr, ptr) \"" PONY_ATTR_GC_COLLECTING "\"\n"
+      "define ptr @caller_fwd(ptr %a, ptr %b) {\n"
+      "  %r = call ptr @fwd_gc(ptr %a, ptr %b, ptr null)\n"
+      "  ret ptr %r\n"
+      "}\n"
+      "define ptr @caller_unused(ptr %x) {\n"
+      "  %r = call ptr @unused_gc(ptr poison, ptr %x, ptr null)\n"
+      "  ret ptr %r\n"
+      "}\n"
+      "define ptr @caller_used() {\n"
+      "  %r = call ptr @used_gc(ptr poison, ptr null)\n"
+      "  ret ptr %r\n"
+      "}\n");
+    auto mod_b = parse_mod(
+      "declare ptr @ponyint_gc_poll(ptr, ptr)\n"
+      "define ptr @fwd(ptr noundef %a, ptr %b) { ret ptr %b }\n"
+      "define ptr @fwd_gc(ptr %a, ptr %b, ptr %p) \""
+        PONY_ATTR_GC_COLLECTING "\" {\n"
+      "  %t = call ptr @ponyint_gc_poll(ptr %a, ptr %p)\n"
+      "  ret ptr %b\n"
+      "}\n"
+      "define ptr @unused_ord(ptr dereferenceable(8) noundef %a, ptr %b) {\n"
+      "  %r = call ptr @fwd(ptr noundef %a, ptr %b)\n"
+      "  ret ptr %r\n"
+      "}\n"
+      "define ptr @unused_gc(ptr %a, ptr %b, ptr %p) \""
+        PONY_ATTR_GC_COLLECTING "\" {\n"
+      "  %t = call ptr @ponyint_gc_poll(ptr null, ptr %p)\n"
+      "  ret ptr %b\n"
+      "}\n"
+      "define ptr @used_ord(ptr %a) { ret ptr %a }\n"
+      "define ptr @used_gc(ptr %a, ptr %p) \"" PONY_ATTR_GC_COLLECTING "\" {\n"
+      "  %t = call ptr @ponyint_gc_poll(ptr null, ptr %p)\n"
+      "  ret ptr null\n"
+      "}\n"
+      "@pairs = private constant [6 x ptr] [ptr @fwd, ptr @fwd_gc,"
+      " ptr @unused_ord, ptr @unused_gc,"
+      " ptr @used_ord, ptr @used_gc], !" PONY_MD_GC_PAIRS " !0\n"
+      "!0 = !{}\n");
+    auto mod_c = parse_mod(
+      "declare ptr @unused_ord(ptr dereferenceable(8) noundef, ptr)\n"
+      "declare ptr @fwd(ptr noundef, ptr)\n");
+    ASSERT_NO_FATAL_FAILURE(run_prepare(
+      {mod_a.get(), mod_b.get(), mod_c.get()}));
+    auto* call_u = call_in(*mod_a, "caller_unused");
+    ASSERT_NE(nullptr, call_u);
+    auto* ord_a = mod_a->getFunction("unused_ord");
+    ASSERT_NE(nullptr, ord_a);
+    EXPECT_EQ(ord_a, call_u->getCalledFunction());
+    EXPECT_FALSE(ord_a->hasParamAttribute(0, llvm::Attribute::NoUndef));
+    EXPECT_FALSE(ord_a->hasParamAttribute(0, llvm::Attribute::Dereferenceable));
+    auto* fwd_a = mod_a->getFunction("fwd");
+    ASSERT_NE(nullptr, fwd_a);
+    EXPECT_FALSE(fwd_a->hasParamAttribute(0, llvm::Attribute::NoUndef));
+    EXPECT_FALSE(mod_b->getFunction("unused_ord")->hasParamAttribute(
+      0, llvm::Attribute::NoUndef));
+    EXPECT_FALSE(mod_b->getFunction("fwd")->hasParamAttribute(
+      0, llvm::Attribute::NoUndef));
+    EXPECT_FALSE(mod_c->getFunction("unused_ord")->hasParamAttribute(
+      0, llvm::Attribute::NoUndef));
+    EXPECT_FALSE(mod_c->getFunction("unused_ord")->hasParamAttribute(
+      0, llvm::Attribute::Dereferenceable));
+    EXPECT_FALSE(mod_c->getFunction("fwd")->hasParamAttribute(
+      0, llvm::Attribute::NoUndef));
+    auto* call_used = call_in(*mod_a, "caller_used");
+    ASSERT_NE(nullptr, call_used);
+    EXPECT_EQ(mod_a->getFunction("used_gc"), call_used->getCalledFunction());
+  }
+
+  {
+    SCOPED_TRACE("local_linkage_and_decl_guards");
+    auto mod_a = parse_mod(
+      "@ord_gv = global i64 0\n"
+      "define internal i64 @ord_local(i64 %n) { ret i64 %n }\n"
+      "declare i64 @loc_ord(i64)\n"
+      "declare i64 @loc_ord_gc(i64, ptr) \"" PONY_ATTR_GC_COLLECTING "\"\n"
+      "declare i64 @priv_gc(i64, ptr) \"" PONY_ATTR_GC_COLLECTING "\"\n"
+      "declare i64 @ord_local_gc(i64, ptr) \"" PONY_ATTR_GC_COLLECTING "\"\n"
+      "declare i64 @ord_gv_gc(i64, ptr) \"" PONY_ATTR_GC_COLLECTING "\"\n"
+      "declare extern_weak i64 @ew_gc(i64, ptr) \"" PONY_ATTR_GC_COLLECTING
+      "\"\n"
+      "declare i64 @noipa_gc(i64, ptr) noipa \"" PONY_ATTR_GC_COLLECTING "\"\n"
+      "declare i32 @badtype_gc(i64, ptr) \"" PONY_ATTR_GC_COLLECTING "\"\n"
+      "declare i64 @badcc_gc(i64, ptr) \"" PONY_ATTR_GC_COLLECTING "\"\n"
+      "declare extern_weak i64 @ew_ord(i64)\n"
+      "declare i64 @ew_ord_gc(i64, ptr) \"" PONY_ATTR_GC_COLLECTING "\"\n"
+      "declare i32 @badtype_ord(i64)\n"
+      "declare i64 @badtype_ord_gc(i64, ptr) \"" PONY_ATTR_GC_COLLECTING "\"\n"
+      "define i64 @c1(i64 %n) {\n"
+      "  %r = call i64 @loc_ord_gc(i64 %n, ptr null)\n"
+      "  ret i64 %r\n"
+      "}\n"
+      "define i64 @c2(i64 %n) {\n"
+      "  %r = call i64 @priv_gc(i64 %n, ptr null)\n"
+      "  ret i64 %r\n"
+      "}\n"
+      "define i64 @c3(i64 %n) {\n"
+      "  %r = call i64 @ord_local_gc(i64 %n, ptr null)\n"
+      "  ret i64 %r\n"
+      "}\n"
+      "define i64 @c4(i64 %n) {\n"
+      "  %r = call i64 @ord_gv_gc(i64 %n, ptr null)\n"
+      "  ret i64 %r\n"
+      "}\n"
+      "define i64 @c5(i64 %n) {\n"
+      "  %r = call i64 @ew_gc(i64 %n, ptr null)\n"
+      "  ret i64 %r\n"
+      "}\n"
+      "define i64 @c6(i64 %n) {\n"
+      "  %r = call i64 @noipa_gc(i64 %n, ptr null)\n"
+      "  ret i64 %r\n"
+      "}\n"
+      "define i32 @c7(i64 %n) {\n"
+      "  %r = call i32 @badtype_gc(i64 %n, ptr null)\n"
+      "  ret i32 %r\n"
+      "}\n"
+      "define i64 @c8(i64 %n) {\n"
+      "  %r = call i64 @badcc_gc(i64 %n, ptr null)\n"
+      "  ret i64 %r\n"
+      "}\n"
+      "define i64 @c9(i64 %n) {\n"
+      "  %r = call i64 @ew_ord_gc(i64 %n, ptr null)\n"
+      "  ret i64 %r\n"
+      "}\n"
+      "define i64 @c10(i64 %n) {\n"
+      "  %r = call i64 @badtype_ord_gc(i64 %n, ptr null)\n"
+      "  ret i64 %r\n"
+      "}\n");
+    auto mod_b = parse_mod(
+      "define internal i64 @loc_ord(i64 %n) { ret i64 %n }\n"
+      "define i64 @loc_ord_gc(i64 %n, ptr %p) \"" PONY_ATTR_GC_COLLECTING
+      "\" { ret i64 %n }\n"
+      "define i64 @priv_ord(i64 %n) { ret i64 %n }\n"
+      "define private i64 @priv_gc(i64 %n, ptr %p) \"" PONY_ATTR_GC_COLLECTING
+      "\" { ret i64 %n }\n"
+      "define i64 @ord_local(i64 %n) { ret i64 %n }\n"
+      "define i64 @ord_local_gc(i64 %n, ptr %p) \"" PONY_ATTR_GC_COLLECTING
+      "\" { ret i64 %n }\n"
+      "define i64 @ord_gv(i64 %n) { ret i64 %n }\n"
+      "define i64 @ord_gv_gc(i64 %n, ptr %p) \"" PONY_ATTR_GC_COLLECTING
+      "\" { ret i64 %n }\n"
+      "define i64 @ew_ord_ok(i64 %n) { ret i64 %n }\n"
+      "define i64 @ew_gc(i64 %n, ptr %p) \"" PONY_ATTR_GC_COLLECTING
+      "\" { ret i64 %n }\n"
+      "define i64 @noipa_ord_ok(i64 %n) { ret i64 %n }\n"
+      "define i64 @noipa_gc(i64 %n, ptr %p) \"" PONY_ATTR_GC_COLLECTING
+      "\" { ret i64 %n }\n"
+      "define i64 @badtype_ord_ok(i64 %n) { ret i64 %n }\n"
+      "define i64 @badtype_gc(i64 %n, ptr %p) \"" PONY_ATTR_GC_COLLECTING
+      "\" { ret i64 %n }\n"
+      "define fastcc i64 @badcc_ord(i64 %n) { ret i64 %n }\n"
+      "define fastcc i64 @badcc_gc(i64 %n, ptr %p) \"" PONY_ATTR_GC_COLLECTING
+      "\" { ret i64 %n }\n"
+      "define i64 @ew_ord(i64 %n) { ret i64 %n }\n"
+      "define i64 @ew_ord_gc(i64 %n, ptr %p) \"" PONY_ATTR_GC_COLLECTING
+      "\" { ret i64 %n }\n"
+      "define i64 @badtype_ord(i64 %n) { ret i64 %n }\n"
+      "define i64 @badtype_ord_gc(i64 %n, ptr %p) \"" PONY_ATTR_GC_COLLECTING
+      "\" { ret i64 %n }\n"
+      "@pairs = private constant [20 x ptr] ["
+      " ptr @loc_ord, ptr @loc_ord_gc,"
+      " ptr @priv_ord, ptr @priv_gc,"
+      " ptr @ord_local, ptr @ord_local_gc,"
+      " ptr @ord_gv, ptr @ord_gv_gc,"
+      " ptr @ew_ord_ok, ptr @ew_gc,"
+      " ptr @noipa_ord_ok, ptr @noipa_gc,"
+      " ptr @badtype_ord_ok, ptr @badtype_gc,"
+      " ptr @badcc_ord, ptr @badcc_gc,"
+      " ptr @ew_ord, ptr @ew_ord_gc,"
+      " ptr @badtype_ord, ptr @badtype_ord_gc], !" PONY_MD_GC_PAIRS " !0\n"
+      "!0 = !{}\n");
+    ASSERT_NO_FATAL_FAILURE(run_prepare({mod_a.get(), mod_b.get()}));
+    EXPECT_EQ(mod_a->getFunction("loc_ord_gc"),
+      call_in(*mod_a, "c1")->getCalledFunction());
+    EXPECT_EQ(mod_a->getFunction("priv_gc"),
+      call_in(*mod_a, "c2")->getCalledFunction());
+    EXPECT_EQ(mod_a->getFunction("ord_local_gc"),
+      call_in(*mod_a, "c3")->getCalledFunction());
+    EXPECT_EQ(mod_a->getFunction("ord_gv_gc"),
+      call_in(*mod_a, "c4")->getCalledFunction());
+    EXPECT_EQ(nullptr, mod_a->getFunction("ord_gv.1"));
+    EXPECT_EQ(mod_a->getFunction("ew_gc"),
+      call_in(*mod_a, "c5")->getCalledFunction());
+    EXPECT_EQ(mod_a->getFunction("noipa_gc"),
+      call_in(*mod_a, "c6")->getCalledFunction());
+    EXPECT_EQ(mod_a->getFunction("badtype_gc"),
+      call_in(*mod_a, "c7")->getCalledFunction());
+    EXPECT_EQ(mod_a->getFunction("badcc_gc"),
+      call_in(*mod_a, "c8")->getCalledFunction());
+    EXPECT_EQ(mod_a->getFunction("ew_ord_gc"),
+      call_in(*mod_a, "c9")->getCalledFunction());
+    EXPECT_EQ(mod_a->getFunction("badtype_ord_gc"),
+      call_in(*mod_a, "c10")->getCalledFunction());
+    EXPECT_TRUE(mod_b->getFunction("loc_ord")->hasFnAttribute(
+      PONY_ATTR_GC_ALLOC_FREE));
+    EXPECT_FALSE(mod_a->getFunction("loc_ord")->hasFnAttribute(
+      PONY_ATTR_GC_ALLOC_FREE));
+    EXPECT_TRUE(mod_b->getFunction("priv_gc")->hasFnAttribute(
+      PONY_ATTR_GC_COLLECT_FREE));
+    EXPECT_FALSE(mod_a->getFunction("priv_gc")->hasFnAttribute(
+      PONY_ATTR_GC_COLLECT_FREE));
+  }
+
+  {
+    SCOPED_TRACE("stamping_exclusions");
+    // Pure dup_fn and dup_gc appear in mod_a first so failing to mark
+    // duplicate definitions ambiguous would stamp mod_a's definitions and
+    // mod_c's declarations. reaches_unredirected is in @pairs with a caller so
+    // redirection analysis runs on it without stamping PONY_ATTR_GC_ALLOC_FREE.
+    auto mod_a = parse_mod(
+      "declare ptr @weak_fn(ptr)\n"
+      "declare ptr @avail_fn(ptr)\n"
+      "declare ptr @noipa_def(ptr)\n"
+      "declare ptr @odr_fn(ptr)\n"
+      "declare ptr @weak_gc(ptr, ptr) \"" PONY_ATTR_GC_COLLECTING "\"\n"
+      "declare ptr @avail_gc(ptr, ptr) \"" PONY_ATTR_GC_COLLECTING "\"\n"
+      "declare ptr @noipa_def_gc(ptr, ptr) \"" PONY_ATTR_GC_COLLECTING "\"\n"
+      "declare ptr @odr_gc(ptr, ptr) \"" PONY_ATTR_GC_COLLECTING "\"\n"
+      "declare extern_weak ptr @valid_pure(ptr)\n"
+      "declare ptr @valid_pure_noipa(ptr) noipa\n"
+      "declare i32 @valid_pure_badtype(ptr)\n"
+      "declare extern_weak ptr @valid_nonpoll_gc(ptr, ptr) \""
+        PONY_ATTR_GC_COLLECTING "\"\n"
+      "declare ptr @valid_nonpoll_noipa_gc(ptr, ptr) noipa \""
+        PONY_ATTR_GC_COLLECTING "\"\n"
+      "declare i32 @valid_nonpoll_badtype_gc(ptr, ptr) \""
+        PONY_ATTR_GC_COLLECTING "\"\n"
+      "define ptr @dup_fn(ptr %ctx) { ret ptr %ctx }\n"
+      "define ptr @dup_gc(ptr %ctx, ptr %p) \"" PONY_ATTR_GC_COLLECTING
+      "\" { ret ptr %ctx }\n");
+    auto mod_b = parse_mod(
+      "declare ptr @ponyint_gc_poll(ptr, ptr)\n"
+      "define weak ptr @weak_fn(ptr %ctx) { ret ptr %ctx }\n"
+      "define available_externally ptr @avail_fn(ptr %ctx) { ret ptr %ctx }\n"
+      "define ptr @noipa_def(ptr %ctx) noipa { ret ptr %ctx }\n"
+      "define linkonce_odr ptr @odr_fn(ptr %ctx) { ret ptr %ctx }\n"
+      "define weak ptr @weak_gc(ptr %ctx, ptr %p) \"" PONY_ATTR_GC_COLLECTING
+      "\" { ret ptr %ctx }\n"
+      "define available_externally ptr @avail_gc(ptr %ctx, ptr %p) \""
+        PONY_ATTR_GC_COLLECTING "\" { ret ptr %ctx }\n"
+      "define ptr @noipa_def_gc(ptr %ctx, ptr %p) noipa \""
+        PONY_ATTR_GC_COLLECTING "\" { ret ptr %ctx }\n"
+      "define linkonce_odr ptr @odr_gc(ptr %ctx, ptr %p) \""
+        PONY_ATTR_GC_COLLECTING "\" { ret ptr %ctx }\n"
+      "define ptr @dup_fn(ptr %ctx) {\n"
+      "  %p = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+      "  ret ptr %p\n"
+      "}\n"
+      "define ptr @dup_gc(ptr %ctx, ptr %p) \"" PONY_ATTR_GC_COLLECTING
+      "\" {\n"
+      "  %t = call ptr @ponyint_gc_poll(ptr %ctx, ptr %p)\n"
+      "  ret ptr %ctx\n"
+      "}\n"
+      "define ptr @pony_alloc_small(ptr %ctx, i32 %i) { ret ptr %ctx }\n"
+      "define ptr @valid_pure(ptr %ctx) { ret ptr %ctx }\n"
+      "define ptr @valid_pure_noipa(ptr %ctx) { ret ptr %ctx }\n"
+      "define ptr @valid_pure_badtype(ptr %ctx) { ret ptr %ctx }\n"
+      "define ptr @valid_nonpoll_gc(ptr %ctx, ptr %p) \""
+        PONY_ATTR_GC_COLLECTING "\" { ret ptr %ctx }\n"
+      "define ptr @valid_nonpoll_noipa_gc(ptr %ctx, ptr %p) \""
+        PONY_ATTR_GC_COLLECTING "\" { ret ptr %ctx }\n"
+      "define ptr @valid_nonpoll_badtype_gc(ptr %ctx, ptr %p) \""
+        PONY_ATTR_GC_COLLECTING "\" { ret ptr %ctx }\n"
+      "define ptr @a_ord(ptr %ctx) {\n"
+      "  %p = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+      "  ret ptr %p\n"
+      "}\n"
+      "define ptr @a_gc(ptr %ctx, ptr %p) \"" PONY_ATTR_GC_COLLECTING
+      "\" { ret ptr null }\n"
+      "define ptr @reaches_unredirected(ptr %ctx) {\n"
+      "  %r = call ptr @a_gc(ptr poison, ptr null)\n"
+      "  ret ptr %r\n"
+      "}\n"
+      "define ptr @reaches_unredirected_gc(ptr %ctx, ptr %p) \""
+        PONY_ATTR_GC_COLLECTING "\" {\n"
+      "  %t = call ptr @ponyint_gc_poll(ptr %ctx, ptr %p)\n"
+      "  %r = call ptr @a_gc(ptr poison, ptr null)\n"
+      "  ret ptr %r\n"
+      "}\n"
+      "define ptr @cache_seed_caller(ptr %ctx) {\n"
+      "  %r = call ptr @reaches_unredirected_gc(ptr %ctx, ptr null)\n"
+      "  ret ptr %r\n"
+      "}\n"
+      "@pairs = private constant [4 x ptr] ["
+      " ptr @a_ord, ptr @a_gc,"
+      " ptr @reaches_unredirected, ptr @reaches_unredirected_gc], !"
+        PONY_MD_GC_PAIRS " !0\n"
+      "!0 = !{}\n");
+    auto mod_c = parse_mod(
+      "declare ptr @dup_fn(ptr)\n"
+      "declare ptr @dup_gc(ptr, ptr) \"" PONY_ATTR_GC_COLLECTING "\"\n");
+    ASSERT_NO_FATAL_FAILURE(run_prepare(
+      {mod_a.get(), mod_b.get(), mod_c.get()}));
+    EXPECT_FALSE(mod_b->getFunction("weak_fn")->hasFnAttribute(
+      PONY_ATTR_GC_ALLOC_FREE));
+    EXPECT_FALSE(mod_a->getFunction("weak_fn")->hasFnAttribute(
+      PONY_ATTR_GC_ALLOC_FREE));
+    EXPECT_FALSE(mod_b->getFunction("avail_fn")->hasFnAttribute(
+      PONY_ATTR_GC_ALLOC_FREE));
+    EXPECT_FALSE(mod_a->getFunction("avail_fn")->hasFnAttribute(
+      PONY_ATTR_GC_ALLOC_FREE));
+    EXPECT_FALSE(mod_b->getFunction("noipa_def")->hasFnAttribute(
+      PONY_ATTR_GC_ALLOC_FREE));
+    EXPECT_FALSE(mod_a->getFunction("noipa_def")->hasFnAttribute(
+      PONY_ATTR_GC_ALLOC_FREE));
+    EXPECT_FALSE(mod_b->getFunction("odr_fn")->hasFnAttribute(
+      PONY_ATTR_GC_ALLOC_FREE));
+    EXPECT_FALSE(mod_a->getFunction("odr_fn")->hasFnAttribute(
+      PONY_ATTR_GC_ALLOC_FREE));
+    EXPECT_FALSE(mod_b->getFunction("weak_gc")->hasFnAttribute(
+      PONY_ATTR_GC_COLLECT_FREE));
+    EXPECT_FALSE(mod_a->getFunction("weak_gc")->hasFnAttribute(
+      PONY_ATTR_GC_COLLECT_FREE));
+    EXPECT_FALSE(mod_b->getFunction("avail_gc")->hasFnAttribute(
+      PONY_ATTR_GC_COLLECT_FREE));
+    EXPECT_FALSE(mod_a->getFunction("avail_gc")->hasFnAttribute(
+      PONY_ATTR_GC_COLLECT_FREE));
+    EXPECT_FALSE(mod_b->getFunction("noipa_def_gc")->hasFnAttribute(
+      PONY_ATTR_GC_COLLECT_FREE));
+    EXPECT_FALSE(mod_a->getFunction("noipa_def_gc")->hasFnAttribute(
+      PONY_ATTR_GC_COLLECT_FREE));
+    EXPECT_FALSE(mod_b->getFunction("odr_gc")->hasFnAttribute(
+      PONY_ATTR_GC_COLLECT_FREE));
+    EXPECT_FALSE(mod_a->getFunction("odr_gc")->hasFnAttribute(
+      PONY_ATTR_GC_COLLECT_FREE));
+    EXPECT_FALSE(mod_a->getFunction("dup_fn")->hasFnAttribute(
+      PONY_ATTR_GC_ALLOC_FREE));
+    EXPECT_FALSE(mod_b->getFunction("dup_fn")->hasFnAttribute(
+      PONY_ATTR_GC_ALLOC_FREE));
+    EXPECT_FALSE(mod_c->getFunction("dup_fn")->hasFnAttribute(
+      PONY_ATTR_GC_ALLOC_FREE));
+    EXPECT_FALSE(mod_a->getFunction("dup_gc")->hasFnAttribute(
+      PONY_ATTR_GC_COLLECT_FREE));
+    EXPECT_FALSE(mod_b->getFunction("dup_gc")->hasFnAttribute(
+      PONY_ATTR_GC_COLLECT_FREE));
+    EXPECT_FALSE(mod_c->getFunction("dup_gc")->hasFnAttribute(
+      PONY_ATTR_GC_COLLECT_FREE));
+    EXPECT_FALSE(mod_b->getFunction("pony_alloc_small")->hasFnAttribute(
+      PONY_ATTR_GC_ALLOC_FREE));
+    EXPECT_EQ(mod_b->getFunction("a_gc"),
+      call_in(*mod_b, "reaches_unredirected")->getCalledFunction());
+    EXPECT_EQ(mod_b->getFunction("reaches_unredirected"),
+      call_in(*mod_b, "cache_seed_caller")->getCalledFunction());
+    EXPECT_FALSE(mod_b->getFunction("reaches_unredirected")->hasFnAttribute(
+      PONY_ATTR_GC_ALLOC_FREE));
+    EXPECT_FALSE(mod_b->getFunction("a_gc")->hasFnAttribute(
+      PONY_ATTR_GC_ALLOC_FREE));
+    EXPECT_TRUE(mod_b->getFunction("a_gc")->hasFnAttribute(
+      PONY_ATTR_GC_COLLECT_FREE));
+    EXPECT_TRUE(mod_b->getFunction("valid_pure")->hasFnAttribute(
+      PONY_ATTR_GC_ALLOC_FREE));
+    EXPECT_FALSE(mod_a->getFunction("valid_pure")->hasFnAttribute(
+      PONY_ATTR_GC_ALLOC_FREE));
+    EXPECT_TRUE(mod_b->getFunction("valid_pure_noipa")->hasFnAttribute(
+      PONY_ATTR_GC_ALLOC_FREE));
+    EXPECT_FALSE(mod_a->getFunction("valid_pure_noipa")->hasFnAttribute(
+      PONY_ATTR_GC_ALLOC_FREE));
+    EXPECT_TRUE(mod_b->getFunction("valid_pure_badtype")->hasFnAttribute(
+      PONY_ATTR_GC_ALLOC_FREE));
+    EXPECT_FALSE(mod_a->getFunction("valid_pure_badtype")->hasFnAttribute(
+      PONY_ATTR_GC_ALLOC_FREE));
+    EXPECT_FALSE(mod_b->getFunction("valid_nonpoll_gc")->hasFnAttribute(
+      PONY_ATTR_GC_ALLOC_FREE));
+    EXPECT_TRUE(mod_b->getFunction("valid_nonpoll_gc")->hasFnAttribute(
+      PONY_ATTR_GC_COLLECT_FREE));
+    EXPECT_FALSE(mod_a->getFunction("valid_nonpoll_gc")->hasFnAttribute(
+      PONY_ATTR_GC_COLLECT_FREE));
+    EXPECT_TRUE(mod_b->getFunction("valid_nonpoll_noipa_gc")->hasFnAttribute(
+      PONY_ATTR_GC_COLLECT_FREE));
+    EXPECT_FALSE(mod_a->getFunction("valid_nonpoll_noipa_gc")->hasFnAttribute(
+      PONY_ATTR_GC_COLLECT_FREE));
+    EXPECT_TRUE(mod_b->getFunction("valid_nonpoll_badtype_gc")->hasFnAttribute(
+      PONY_ATTR_GC_COLLECT_FREE));
+    EXPECT_FALSE(mod_a->getFunction("valid_nonpoll_badtype_gc")->hasFnAttribute(
+      PONY_ATTR_GC_COLLECT_FREE));
+  }
+
+  {
+    SCOPED_TRACE("non_exact_and_duplicate_same_module_callees");
+    auto mod_a = parse_mod(
+      "declare ptr @pony_alloc_small(ptr, i32)\n"
+      "declare ptr @ponyint_gc_poll(ptr, ptr)\n"
+      "define available_externally ptr @avail_alloc(ptr %x) { ret ptr %x }\n"
+      "define linkonce_odr ptr @odr_alloc(ptr %x) { ret ptr %x }\n"
+      "define ptr @dup_alloc(ptr %x) { ret ptr %x }\n"
+      "define available_externally ptr @avail_poll(ptr %x) { ret ptr %x }\n"
+      "define available_externally ptr @avail_ext(ptr %x) { ret ptr %x }\n"
+      "define linkonce_odr ptr @odr_poll(ptr %x) { ret ptr %x }\n"
+      "define ptr @dup_poll(ptr %x) { ret ptr %x }\n"
+      "define ptr @a_ord_avail(ptr %x) {\n"
+      "  %r = call ptr @avail_alloc(ptr %x)\n"
+      "  ret ptr %r\n"
+      "}\n"
+      "define ptr @a_gc_avail(ptr %x, ptr %p) \"" PONY_ATTR_GC_COLLECTING
+      "\" {\n"
+      "  %t = call ptr @ponyint_gc_poll(ptr %x, ptr %p)\n"
+      "  %r = call ptr @avail_alloc(ptr %x)\n"
+      "  ret ptr %r\n"
+      "}\n"
+      "define ptr @a_ord_odr(ptr %x) {\n"
+      "  %r = call ptr @odr_alloc(ptr %x)\n"
+      "  ret ptr %r\n"
+      "}\n"
+      "define ptr @a_gc_odr(ptr %x, ptr %p) \"" PONY_ATTR_GC_COLLECTING "\" {\n"
+      "  %t = call ptr @ponyint_gc_poll(ptr %x, ptr %p)\n"
+      "  %r = call ptr @odr_alloc(ptr %x)\n"
+      "  ret ptr %r\n"
+      "}\n"
+      "define ptr @a_ord_dup(ptr %x) {\n"
+      "  %r = call ptr @dup_alloc(ptr %x)\n"
+      "  ret ptr %r\n"
+      "}\n"
+      "define ptr @a_gc_dup(ptr %x, ptr %p) \"" PONY_ATTR_GC_COLLECTING "\" {\n"
+      "  %t = call ptr @ponyint_gc_poll(ptr %x, ptr %p)\n"
+      "  %r = call ptr @dup_alloc(ptr %x)\n"
+      "  ret ptr %r\n"
+      "}\n"
+      "define ptr @c_ord_avail(ptr %x) {\n"
+      "  %p = call ptr @pony_alloc_small(ptr %x, i32 0)\n"
+      "  ret ptr %p\n"
+      "}\n"
+      "define ptr @c_gc_avail(ptr %x, ptr %p) \"" PONY_ATTR_GC_COLLECTING
+      "\" {\n"
+      "  %r = call ptr @avail_poll(ptr %x)\n"
+      "  ret ptr %r\n"
+      "}\n"
+      "define ptr @c_ord_avail_ext(ptr %x) {\n"
+      "  %p = call ptr @pony_alloc_small(ptr %x, i32 0)\n"
+      "  ret ptr %p\n"
+      "}\n"
+      "define ptr @c_gc_avail_ext(ptr %x, ptr %p) \"" PONY_ATTR_GC_COLLECTING
+      "\" {\n"
+      "  %r = call ptr @avail_ext(ptr %x)\n"
+      "  ret ptr %r\n"
+      "}\n"
+      "define ptr @c_ord_odr(ptr %x) {\n"
+      "  %p = call ptr @pony_alloc_small(ptr %x, i32 0)\n"
+      "  ret ptr %p\n"
+      "}\n"
+      "define ptr @c_gc_odr(ptr %x, ptr %p) \"" PONY_ATTR_GC_COLLECTING "\" {\n"
+      "  %r = call ptr @odr_poll(ptr %x)\n"
+      "  ret ptr %r\n"
+      "}\n"
+      "define ptr @c_ord_dup(ptr %x) {\n"
+      "  %p = call ptr @pony_alloc_small(ptr %x, i32 0)\n"
+      "  ret ptr %p\n"
+      "}\n"
+      "define ptr @c_gc_dup(ptr %x, ptr %p) \"" PONY_ATTR_GC_COLLECTING "\" {\n"
+      "  %r = call ptr @dup_poll(ptr %x)\n"
+      "  ret ptr %r\n"
+      "}\n"
+      "define ptr @call_a_avail(ptr %x) {\n"
+      "  %r = call ptr @a_gc_avail(ptr %x, ptr null)\n"
+      "  ret ptr %r\n"
+      "}\n"
+      "define ptr @call_a_odr(ptr %x) {\n"
+      "  %r = call ptr @a_gc_odr(ptr %x, ptr null)\n"
+      "  ret ptr %r\n"
+      "}\n"
+      "define ptr @call_a_dup(ptr %x) {\n"
+      "  %r = call ptr @a_gc_dup(ptr %x, ptr null)\n"
+      "  ret ptr %r\n"
+      "}\n"
+      "define ptr @call_c_avail(ptr %x) {\n"
+      "  %r = call ptr @c_gc_avail(ptr %x, ptr null)\n"
+      "  ret ptr %r\n"
+      "}\n"
+      "define ptr @call_c_avail_ext(ptr %x) {\n"
+      "  %r = call ptr @c_gc_avail_ext(ptr %x, ptr null)\n"
+      "  ret ptr %r\n"
+      "}\n"
+      "define ptr @call_c_odr(ptr %x) {\n"
+      "  %r = call ptr @c_gc_odr(ptr %x, ptr null)\n"
+      "  ret ptr %r\n"
+      "}\n"
+      "define ptr @call_c_dup(ptr %x) {\n"
+      "  %r = call ptr @c_gc_dup(ptr %x, ptr null)\n"
+      "  ret ptr %r\n"
+      "}\n"
+      "@pairs = private constant [14 x ptr] ["
+      " ptr @a_ord_avail, ptr @a_gc_avail,"
+      " ptr @a_ord_odr, ptr @a_gc_odr,"
+      " ptr @a_ord_dup, ptr @a_gc_dup,"
+      " ptr @c_ord_avail, ptr @c_gc_avail,"
+      " ptr @c_ord_avail_ext, ptr @c_gc_avail_ext,"
+      " ptr @c_ord_odr, ptr @c_gc_odr,"
+      " ptr @c_ord_dup, ptr @c_gc_dup], !" PONY_MD_GC_PAIRS " !0\n"
+      "!0 = !{}\n");
+    auto mod_b = parse_mod(
+      "declare ptr @pony_alloc_small(ptr, i32)\n"
+      "declare ptr @ponyint_gc_poll(ptr, ptr)\n"
+      "define ptr @avail_alloc(ptr %x) {\n"
+      "  %p = call ptr @pony_alloc_small(ptr %x, i32 0)\n"
+      "  ret ptr %p\n"
+      "}\n"
+      "define linkonce_odr ptr @odr_alloc(ptr %x) {\n"
+      "  %p = call ptr @pony_alloc_small(ptr %x, i32 0)\n"
+      "  ret ptr %p\n"
+      "}\n"
+      "define ptr @dup_alloc(ptr %x) {\n"
+      "  %p = call ptr @pony_alloc_small(ptr %x, i32 0)\n"
+      "  ret ptr %p\n"
+      "}\n"
+      "define ptr @avail_poll(ptr %x) {\n"
+      "  %t = call ptr @ponyint_gc_poll(ptr %x, ptr null)\n"
+      "  ret ptr %x\n"
+      "}\n"
+      "define linkonce_odr ptr @odr_poll(ptr %x) {\n"
+      "  %t = call ptr @ponyint_gc_poll(ptr %x, ptr null)\n"
+      "  ret ptr %x\n"
+      "}\n"
+      "define ptr @dup_poll(ptr %x) {\n"
+      "  %t = call ptr @ponyint_gc_poll(ptr %x, ptr null)\n"
+      "  ret ptr %x\n"
+      "}\n");
+    ASSERT_NO_FATAL_FAILURE(run_prepare({mod_a.get(), mod_b.get()}));
+    EXPECT_EQ(mod_a->getFunction("a_gc_avail"),
+      call_in(*mod_a, "call_a_avail")->getCalledFunction());
+    EXPECT_FALSE(mod_a->getFunction("a_ord_avail")->hasFnAttribute(
+      PONY_ATTR_GC_ALLOC_FREE));
+    EXPECT_EQ(mod_a->getFunction("a_gc_odr"),
+      call_in(*mod_a, "call_a_odr")->getCalledFunction());
+    EXPECT_FALSE(mod_a->getFunction("a_ord_odr")->hasFnAttribute(
+      PONY_ATTR_GC_ALLOC_FREE));
+    EXPECT_EQ(mod_a->getFunction("a_gc_dup"),
+      call_in(*mod_a, "call_a_dup")->getCalledFunction());
+    EXPECT_FALSE(mod_a->getFunction("a_ord_dup")->hasFnAttribute(
+      PONY_ATTR_GC_ALLOC_FREE));
+    EXPECT_EQ(mod_a->getFunction("c_gc_avail"),
+      call_in(*mod_a, "call_c_avail")->getCalledFunction());
+    EXPECT_FALSE(mod_a->getFunction("c_gc_avail")->hasFnAttribute(
+      PONY_ATTR_GC_COLLECT_FREE));
+    EXPECT_EQ(mod_a->getFunction("c_gc_avail_ext"),
+      call_in(*mod_a, "call_c_avail_ext")->getCalledFunction());
+    EXPECT_FALSE(mod_a->getFunction("c_gc_avail_ext")->hasFnAttribute(
+      PONY_ATTR_GC_COLLECT_FREE));
+    EXPECT_EQ(mod_a->getFunction("c_gc_odr"),
+      call_in(*mod_a, "call_c_odr")->getCalledFunction());
+    EXPECT_FALSE(mod_a->getFunction("c_gc_odr")->hasFnAttribute(
+      PONY_ATTR_GC_COLLECT_FREE));
+    EXPECT_EQ(mod_a->getFunction("c_gc_dup"),
+      call_in(*mod_a, "call_c_dup")->getCalledFunction());
+    EXPECT_FALSE(mod_a->getFunction("c_gc_dup")->hasFnAttribute(
+      PONY_ATTR_GC_COLLECT_FREE));
+  }
+
+  {
+    SCOPED_TRACE("early_abi_heap_store_exemption");
+    auto mod_a = parse_mod(
+      "declare void @abi_gc(ptr, i64, ptr) \"" PONY_ATTR_GC_COLLECTING "\"\n"
+      "declare void @non_abi_gc(ptr, i64, ptr) \"" PONY_ATTR_GC_COLLECTING
+      "\"\n"
+      "declare void @non_abi_ord(ptr, i64)\n"
+      "define void @call_abi(ptr %p, i64 %n) {\n"
+      "  call void @abi_gc(ptr %p, i64 %n, ptr null)\n"
+      "  ret void\n"
+      "}\n"
+      "define void @call_non_abi(ptr %p, i64 %n) {\n"
+      "  call void @non_abi_gc(ptr %p, i64 %n, ptr null)\n"
+      "  ret void\n"
+      "}\n");
+    auto mod_b = parse_mod(
+      "declare ptr @ponyint_gc_poll(ptr, ptr)\n"
+      "define void @abi_ord(ptr %p, i64 %n) !" PONY_MD_ABI " !0 {\n"
+      "  store i64 %n, ptr %p\n"
+      "  ret void\n"
+      "}\n"
+      "define void @abi_gc(ptr %p, i64 %n, ptr %f) \""
+        PONY_ATTR_GC_COLLECTING "\" !" PONY_MD_ABI " !0 {\n"
+      "  %t = call ptr @ponyint_gc_poll(ptr %p, ptr %f)\n"
+      "  store i64 %n, ptr %p\n"
+      "  ret void\n"
+      "}\n"
+      "define void @non_abi_ord(ptr %p, i64 %n) {\n"
+      "  store i64 %n, ptr %p\n"
+      "  ret void\n"
+      "}\n"
+      "define void @non_abi_gc(ptr %p, i64 %n, ptr %f) \""
+        PONY_ATTR_GC_COLLECTING "\" {\n"
+      "  %t = call ptr @ponyint_gc_poll(ptr %p, ptr %f)\n"
+      "  store i64 %n, ptr %p\n"
+      "  ret void\n"
+      "}\n"
+      "@pairs = private constant [4 x ptr] ["
+      " ptr @abi_ord, ptr @abi_gc,"
+      " ptr @non_abi_ord, ptr @non_abi_gc], !" PONY_MD_GC_PAIRS " !0\n"
+      "!0 = !{}\n");
+    ASSERT_NO_FATAL_FAILURE(run_prepare({mod_a.get(), mod_b.get()}));
+    auto* abi_decl = mod_a->getFunction("abi_ord");
+    ASSERT_NE(nullptr, abi_decl);
+    EXPECT_EQ(abi_decl, call_in(*mod_a, "call_abi")->getCalledFunction());
+    EXPECT_TRUE(mod_b->getFunction("abi_ord")->hasFnAttribute(
+      PONY_ATTR_GC_ALLOC_FREE));
+    EXPECT_TRUE(abi_decl->hasFnAttribute(PONY_ATTR_GC_ALLOC_FREE));
+    EXPECT_EQ(mod_a->getFunction("non_abi_gc"),
+      call_in(*mod_a, "call_non_abi")->getCalledFunction());
+    EXPECT_FALSE(mod_b->getFunction("non_abi_ord")->hasFnAttribute(
+      PONY_ATTR_GC_ALLOC_FREE));
+    EXPECT_FALSE(mod_a->getFunction("non_abi_ord")->hasFnAttribute(
+      PONY_ATTR_GC_ALLOC_FREE));
+  }
+
+  {
+    SCOPED_TRACE("duplicate_forwarding_callee_blocks_poison_redirect");
+    auto mod_a = parse_mod(
+      "declare ptr @ord_gc(ptr, ptr, ptr) \"" PONY_ATTR_GC_COLLECTING "\"\n"
+      "define ptr @caller(ptr %y) {\n"
+      "  %r = call ptr @ord_gc(ptr poison, ptr %y, ptr null)\n"
+      "  ret ptr %r\n"
+      "}\n");
+    auto mod_b = parse_mod(
+      "define ptr @fwd(ptr noundef %a, ptr %b) { ret ptr %b }\n"
+      "define ptr @ord(ptr noundef %a, ptr %b) {\n"
+      "  %r = call ptr @fwd(ptr noundef %a, ptr %b)\n"
+      "  ret ptr %r\n"
+      "}\n"
+      "define ptr @ord_gc(ptr %a, ptr %b, ptr %p) \"" PONY_ATTR_GC_COLLECTING
+      "\" { ret ptr %b }\n"
+      "@pairs = private constant [2 x ptr] [ptr @ord, ptr @ord_gc], !"
+        PONY_MD_GC_PAIRS " !0\n"
+      "!0 = !{}\n");
+    auto mod_c = parse_mod(
+      "define ptr @fwd(ptr noundef %a, ptr %b) { ret ptr %a }\n");
+    ASSERT_NO_FATAL_FAILURE(run_prepare(
+      {mod_a.get(), mod_b.get(), mod_c.get()}));
+    EXPECT_EQ(mod_a->getFunction("ord_gc"),
+      call_in(*mod_a, "caller")->getCalledFunction());
+    EXPECT_TRUE(mod_b->getFunction("fwd")->hasParamAttribute(
+      0, llvm::Attribute::NoUndef));
+    EXPECT_TRUE(mod_c->getFunction("fwd")->hasParamAttribute(
+      0, llvm::Attribute::NoUndef));
+  }
+}
+
+TEST_F(GcCalls, ThinLtoCrossPackageRedirectAndNativeFrameMap)
+{
+  llvm::InitializeNativeTarget();
+  const llvm::Triple triple(llvm::sys::getProcessTriple());
+  std::string error;
+  const llvm::Target* target = llvm::TargetRegistry::lookupTarget(triple,
+    error);
+  ASSERT_NE(nullptr, target) << error;
+  std::unique_ptr<llvm::TargetMachine> machine(target->createTargetMachine(
+    triple, "", "", llvm::TargetOptions(), std::nullopt));
+  ASSERT_NE(nullptr, machine);
+
+  // local_ord allocates a non-escaping object so only post-HeapToStack
+  // OptimizeGcCalls can redirect local_gc via ext_pure's
+  // PONY_ATTR_GC_ALLOC_FREE stamp.
+  const char* caller_ir =
+    "%F = type { ptr, ptr, ptr }\n"
+    "declare ptr @pony_ctx()\n"
+    "declare ptr @pony_alloc_small(ptr, i32)\n"
+    "declare ptr @ponyint_gc_poll(ptr, ptr)\n"
+    "declare i64 @callee_pure_gc(i64, ptr) \"" PONY_ATTR_GC_COLLECTING "\"\n"
+    "declare i64 @callee_poll_gc(ptr, ptr) \"" PONY_ATTR_GC_COLLECTING "\"\n"
+    "declare i64 @ext_pure(i64)\n"
+    "define private void @trace(ptr %ctx, ptr %f) { ret void }\n"
+    "define i64 @caller_pure(i64 %n) {\n"
+    "  %r = call i64 @callee_pure_gc(i64 %n, ptr null)\n"
+    "  ret i64 %r\n"
+    "}\n"
+    "define i64 @caller_polls(ptr %parent, ptr %root) {\n"
+    "  %frame = alloca %F, align 8\n"
+    "  %t = getelementptr %F, ptr %frame, i32 0, i32 1\n"
+    "  %r = getelementptr %F, ptr %frame, i32 0, i32 2\n"
+    "  store ptr %parent, ptr %frame\n"
+    "  store ptr @trace, ptr %t\n"
+    "  store ptr %root, ptr %r\n"
+    "  %rec = call ptr asm \"\", \"=r,0\"(ptr %frame) \""
+      PONY_ATTR_GC_RECORD "\"\n"
+    "  %res = call i64 @callee_poll_gc(ptr %root, ptr %rec), !"
+      PONY_MD_GC_FRAME " !1\n"
+    "  ret i64 %res\n"
+    "}\n"
+    "define i64 @local_ord(ptr %ctx, i64 %n) noinline {\n"
+    "  %obj = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+    "  store i64 %n, ptr %obj, align 8\n"
+    "  %v = load i64, ptr %obj, align 8\n"
+    "  %r = call i64 @ext_pure(i64 %v)\n"
+    "  ret i64 %r\n"
+    "}\n"
+    "define i64 @local_gc(ptr %ctx, i64 %n, ptr %p) noinline \""
+      PONY_ATTR_GC_COLLECTING "\" {\n"
+    "  %t = call ptr @ponyint_gc_poll(ptr %ctx, ptr %p)\n"
+    "  %obj = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+    "  store i64 %n, ptr %obj, align 8\n"
+    "  %v = load i64, ptr %obj, align 8\n"
+    "  %r = call i64 @ext_pure(i64 %v)\n"
+    "  ret i64 %r\n"
+    "}\n"
+    "define i64 @caller_same_pkg(ptr %ctx, i64 %n) {\n"
+    "  %r = call i64 @local_gc(ptr %ctx, i64 %n, ptr null)\n"
+    "  ret i64 %r\n"
+    "}\n"
+    "@local_pairs = private constant [2 x ptr] [ptr @local_ord, ptr @local_gc],"
+    " !" PONY_MD_GC_PAIRS " !0\n"
+    "@llvm.compiler.used = appending global [1 x ptr] [ptr @local_pairs],"
+    " section \"llvm.metadata\"\n"
+    "!0 = !{}\n"
+    "!1 = !{ptr @trace, i32 3}\n"
+    "!llvm.module.flags = !{!2}\n"
+    "!2 = !{i32 7, !\"" PONY_MODULE_FLAG_MIDBEHAVIOR_GC "\", i32 1}\n";
+
+  const char* callee_ir =
+    "declare ptr @pony_alloc_small(ptr, i32)\n"
+    "declare ptr @ponyint_gc_poll(ptr, ptr)\n"
+    "declare void @sink(ptr)\n"
+    "define i64 @callee_pure(i64 %n) noinline {\n"
+    "  %r = add i64 %n, 1\n"
+    "  ret i64 %r\n"
+    "}\n"
+    "define i64 @callee_pure_gc(i64 %n, ptr %p) noinline \""
+      PONY_ATTR_GC_COLLECTING "\" {\n"
+    "  %t = call ptr @ponyint_gc_poll(ptr null, ptr %p)\n"
+    "  %r = add i64 %n, 1\n"
+    "  ret i64 %r\n"
+    "}\n"
+    "define i64 @callee_poll(ptr %ctx) noinline {\n"
+    "  %p = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+    "  call void @sink(ptr %p)\n"
+    "  ret i64 7\n"
+    "}\n"
+    "define i64 @callee_poll_gc(ptr %ctx, ptr %parent) noinline \""
+      PONY_ATTR_GC_COLLECTING "\" {\n"
+    "  %t = call ptr @ponyint_gc_poll(ptr %ctx, ptr %parent)\n"
+    "  %p = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+    "  call void @sink(ptr %p)\n"
+    "  ret i64 7\n"
+    "}\n"
+    "define i64 @ext_pure(i64 %n) noinline {\n"
+    "  %r = mul i64 %n, 3\n"
+    "  ret i64 %r\n"
+    "}\n"
+    "@callee_pairs = private constant [4 x ptr] ["
+    " ptr @callee_pure, ptr @callee_pure_gc,"
+    " ptr @callee_poll, ptr @callee_poll_gc], !" PONY_MD_GC_PAIRS " !0\n"
+    "@llvm.compiler.used = appending global [1 x ptr] [ptr @callee_pairs],"
+    " section \"llvm.metadata\"\n"
+    "!0 = !{}\n"
+    "!llvm.module.flags = !{!1}\n"
+    "!1 = !{i32 7, !\"" PONY_MODULE_FLAG_MIDBEHAVIOR_GC "\", i32 1}\n";
+
+  llvm::SMDiagnostic diag;
+  auto m0 = llvm::parseAssemblyString(caller_ir, diag, ctx);
+  ASSERT_NE(nullptr, m0) << diag.getMessage().str();
+  auto m1 = llvm::parseAssemblyString(callee_ir, diag, ctx);
+  ASSERT_NE(nullptr, m1) << diag.getMessage().str();
+  std::vector<llvm::Module*> mods{m0.get(), m1.get()};
+  for(llvm::Module* m : mods)
+  {
+    m->setTargetTriple(triple);
+    m->setDataLayout(machine->createDataLayout());
+  }
+  LLVMModuleRef raw[2] = {llvm::wrap(m0.get()), llvm::wrap(m1.get())};
+  gensplit_prepare_gc_modules(raw, 2);
+  ASSERT_FALSE(llvm::verifyModule(*m0, &llvm::errs()));
+  ASSERT_FALSE(llvm::verifyModule(*m1, &llvm::errs()));
+
+  auto* pre_same_call = llvm::dyn_cast<llvm::CallInst>(
+    &m0->getFunction("caller_same_pkg")->getEntryBlock().front());
+  ASSERT_NE(nullptr, pre_same_call);
+  EXPECT_EQ(m0->getFunction("local_gc"), pre_same_call->getCalledFunction());
+  EXPECT_FALSE(m0->getFunction("callee_poll_gc")->hasFnAttribute(
+    PONY_ATTR_GC_COLLECT_FREE));
+  EXPECT_FALSE(m1->getFunction("callee_poll_gc")->hasFnAttribute(
+    PONY_ATTR_GC_COLLECT_FREE));
+
+  std::vector<std::string> names{"caller_mod", "callee_mod"};
+  std::vector<std::string> bitcode;
+  for(size_t i = 0; i < mods.size(); i++)
+  {
+    mods[i]->setSourceFileName(names[i]);
+    llvm::AssignGUIDPass::runOnModule(*mods[i]);
+    llvm::ProfileSummaryInfo profile(*mods[i]);
+    llvm::ModuleSummaryIndex index =
+      llvm::buildModuleSummaryIndex(*mods[i], nullptr, &profile);
+    std::string text;
+    llvm::raw_string_ostream out(text);
+    llvm::WriteBitcodeToFile(*mods[i], out, false, &index, true);
+    bitcode.push_back(std::move(text));
+  }
+
+  bool checked_caller_mod = false;
+  llvm::lto::Config config;
+  config.OptLevel = 3;
+  config.PostOptModuleHook = [&](unsigned, const llvm::Module& optimized)
+  {
+    if(const auto* caller_pure = optimized.getFunction("caller_pure"))
+    {
+      if(!caller_pure->isDeclaration())
+      {
+        checked_caller_mod = true;
+        bool saw_pure_ord = false;
+        for(const auto& bb : *caller_pure)
+          for(const auto& inst : bb)
+            if(const auto* call = llvm::dyn_cast<llvm::CallBase>(&inst))
+              if(const auto* callee = call->getCalledFunction())
+              {
+                EXPECT_NE("callee_pure_gc", callee->getName());
+                if(callee->getName() == "callee_pure")
+                  saw_pure_ord = true;
+              }
+        EXPECT_TRUE(saw_pure_ord);
+
+        const auto* caller_same = optimized.getFunction("caller_same_pkg");
+        EXPECT_NE(nullptr, caller_same);
+        if(caller_same != nullptr)
+        {
+          bool saw_local_ord = false;
+          for(const auto& bb : *caller_same)
+            for(const auto& inst : bb)
+              if(const auto* call = llvm::dyn_cast<llvm::CallBase>(&inst))
+                if(const auto* callee = call->getCalledFunction())
+                {
+                  EXPECT_NE("local_gc", callee->getName());
+                  if(callee->getName() == "local_ord")
+                    saw_local_ord = true;
+                }
+          EXPECT_TRUE(saw_local_ord);
+        }
+
+        if(triple.getArch() == llvm::Triple::x86_64 && triple.isOSLinux() &&
+          optimized.getDataLayout().getPointerSize() == sizeof(uint64_t))
+        {
+          const auto* caller_polls = optimized.getFunction("caller_polls");
+          EXPECT_NE(nullptr, caller_polls);
+          if(caller_polls != nullptr)
+          {
+            EXPECT_TRUE(caller_polls->hasGC());
+            bool saw_mapped_poll = false;
+            for(const auto& bb : *caller_polls)
+              for(const auto& inst : bb)
+                if(const auto* call = llvm::dyn_cast<llvm::CallBase>(&inst))
+                  if(const auto* callee = call->getCalledFunction())
+                    if(callee->getName() == "callee_poll_gc" &&
+                      call->getOperandBundle("deopt").has_value())
+                      saw_mapped_poll = true;
+            EXPECT_TRUE(saw_mapped_poll);
+          }
+        }
+      }
+    }
+    return false;
+  };
+  llvm::lto::LTO lto(std::move(config),
+    llvm::lto::createInProcessThinBackend(
+      llvm::heavyweight_hardware_concurrency(1)));
+  for(size_t i = 0; i < bitcode.size(); i++)
+  {
+    auto input = llvm::lto::InputFile::create(
+      llvm::MemoryBufferRef(bitcode[i], names[i]));
+    ASSERT_TRUE(bool(input)) << llvm::toString(input.takeError());
+    std::vector<llvm::lto::SymbolResolution> resolutions;
+    for(const llvm::lto::InputFile::Symbol& symbol : (*input)->symbols())
+    {
+      llvm::lto::SymbolResolution resolution;
+      resolution.Prevailing = !symbol.isUndefined();
+      resolution.VisibleToRegularObj = true;
+      resolutions.push_back(resolution);
+    }
+    llvm::Error added = lto.add(std::move(*input), resolutions);
+    ASSERT_FALSE(bool(added)) << llvm::toString(std::move(added));
+  }
+  llvm::Error ran = lto.run([](unsigned, const llvm::Twine&)
+    -> llvm::Expected<std::unique_ptr<llvm::CachedFileStream>>
+    {
+      return std::make_unique<llvm::CachedFileStream>(
+        std::make_unique<llvm::raw_null_ostream>());
+    });
+  ASSERT_FALSE(bool(ran)) << llvm::toString(std::move(ran));
+  EXPECT_TRUE(checked_caller_mod);
 }
 }

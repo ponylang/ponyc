@@ -3,6 +3,7 @@
 #include <pkg/package.h>
 
 #include <algorithm>
+#include <filesystem>
 #include <fstream>
 #include <functional>
 #include <optional>
@@ -9151,6 +9152,161 @@ TEST_F(CodegenOptimisationTest, RedirectNonCollectingCopyDropsFrameSetup)
     EXPECT_EQ(0u, allocas);
     EXPECT_TRUE(calls_ordinary);
   }, RootCopies::made, Modules::all, prepare));
+}
+
+TEST_F(CodegenOptimisationTest, ThinLtoSplitEmitsRedirectedCrossPackageGcCall)
+{
+  const char* summer =
+    "primitive Summer\n"
+    "  fun \\noinline\\ fib(n: U64): U64 =>\n"
+    "    if n < 2 then n else fib(n - 1) + fib(n - 2) end\n";
+  const char* src =
+    "use \"summer\"\n"
+    "class _Box\n"
+    "  var x: U64 = 0\n"
+    "actor Main\n"
+    "  var saved: (_Box | None) = None\n"
+    "  var out: U64 = 0\n"
+    "  new create(env: Env) => run(5)\n"
+    "  be run(n: U64) =>\n"
+    "    let keep: _Box = _Box\n"
+    "    out = Summer.fib(n)\n"
+    "    saved = keep\n";
+
+  add_module("summer", summer);
+
+  struct CleanupGuard
+  {
+    std::string dir;
+    const char** files = nullptr;
+    size_t count = 0;
+
+    ~CleanupGuard()
+    {
+      if(files != nullptr)
+        cleanup_bc_files(files, count);
+      if(!dir.empty())
+      {
+        std::error_code ec;
+        std::filesystem::remove_all(dir, ec);
+        EXPECT_FALSE(ec) << ec.message();
+      }
+    }
+  } guard{make_test_dir(testing::TempDir() + "ponyc_thinlto_gc_split")};
+
+  opt.release = true;
+  opt.fat_lto = false;
+  opt.output = guard.dir.c_str();
+  TEST_COMPILE(src);
+  ASSERT_TRUE(pony_specific_opt(compile));
+  ASSERT_GT(compile->per_module_count, 1u);
+
+  bool saw_pre_gc_call = false;
+  bool saw_pre_trace_store = false;
+  bool saw_pre_gc_record = false;
+  bool saw_pre_gc_frame = false;
+  for(size_t i = 0; i < compile->per_module_count; i++)
+  {
+    llvm::Module& pre = *llvm::unwrap(compile->per_module_states[i].module);
+    for(auto& fn : pre)
+    {
+      if(!fn.isDeclaration() && fn.getName().starts_with("Main$tag_run") &&
+        !fn.getName().ends_with("__send"))
+      {
+        for(auto& bb : fn)
+        {
+          for(auto& inst : bb)
+          {
+            if(auto* store = llvm::dyn_cast<llvm::StoreInst>(&inst))
+              if(auto* val_fn =
+                llvm::dyn_cast<llvm::Function>(store->getValueOperand()))
+                if(val_fn->getName().starts_with("gc_trace_frame"))
+                  saw_pre_trace_store = true;
+            if(auto* call = llvm::dyn_cast<llvm::CallBase>(&inst))
+            {
+              if(pony::isGcRecord(*call))
+                saw_pre_gc_record = true;
+              if(call->getMetadata(PONY_MD_GC_FRAME) != nullptr)
+                saw_pre_gc_frame = true;
+              if(auto* callee = call->getCalledFunction())
+                if(callee->getName().starts_with("summer$Summer$val_fib_") &&
+                  callee->getName().ends_with(".gc"))
+                  saw_pre_gc_call = true;
+            }
+          }
+        }
+      }
+    }
+  }
+  EXPECT_TRUE(saw_pre_gc_call);
+  EXPECT_TRUE(saw_pre_trace_store);
+  if(target_is_linux(opt.triple) && target_is_x86(opt.triple) &&
+    !target_is_ilp32(opt.triple))
+  {
+    EXPECT_TRUE(saw_pre_gc_record);
+    EXPECT_TRUE(saw_pre_gc_frame);
+  }
+
+  ASSERT_TRUE(split_and_emit_bitcode(compile, &guard.files, &guard.count));
+  ASSERT_EQ(compile->per_module_count, guard.count);
+
+  bool checked_main = false;
+  bool checked_summer = false;
+  for(size_t i = 0; i < guard.count; i++)
+  {
+    auto buf = llvm::MemoryBuffer::getFile(guard.files[i]);
+    ASSERT_TRUE(bool(buf)) << guard.files[i];
+    llvm::LLVMContext bc_ctx;
+    auto parsed = llvm::parseBitcodeFile(buf.get()->getMemBufferRef(), bc_ctx);
+    ASSERT_TRUE(bool(parsed)) << llvm::toString(parsed.takeError());
+    llvm::Module& m = **parsed;
+    ASSERT_FALSE(llvm::verifyModule(m, &llvm::errs())) << guard.files[i];
+
+    for(auto& fn : m)
+    {
+      if(!fn.isDeclaration() && fn.getName().starts_with("Main$tag_run") &&
+        !fn.getName().ends_with("__send"))
+      {
+        checked_main = true;
+        bool saw_fib = false;
+        for(auto& bb : fn)
+        {
+          for(auto& inst : bb)
+          {
+            if(auto* store = llvm::dyn_cast<llvm::StoreInst>(&inst))
+              if(auto* val_fn =
+                llvm::dyn_cast<llvm::Function>(store->getValueOperand()))
+                EXPECT_FALSE(val_fn->getName().starts_with("gc_trace_frame"));
+            if(auto* call = llvm::dyn_cast<llvm::CallBase>(&inst))
+            {
+              EXPECT_FALSE(pony::isGcRecord(*call));
+              EXPECT_EQ(nullptr, call->getMetadata(PONY_MD_GC_FRAME));
+              if(auto* callee = call->getCalledFunction())
+              {
+                EXPECT_FALSE(callee->getName().ends_with(".gc"))
+                  << callee->getName().str();
+                if(callee->getName().starts_with("summer$Summer$val_fib_"))
+                {
+                  saw_fib = true;
+                  EXPECT_TRUE(callee->hasFnAttribute(PONY_ATTR_GC_ALLOC_FREE));
+                }
+              }
+            }
+          }
+        }
+        EXPECT_TRUE(saw_fib);
+      }
+      if(!fn.isDeclaration() &&
+        fn.getName().starts_with("summer$Summer$val_fib_") &&
+        !fn.getName().ends_with(".gc"))
+      {
+        checked_summer = true;
+        EXPECT_TRUE(fn.hasFnAttribute(PONY_ATTR_GC_ALLOC_FREE));
+      }
+    }
+  }
+  EXPECT_TRUE(checked_main);
+  EXPECT_TRUE(checked_summer);
 }
 
 // The stack slots in `fn` that a volatile store of the type descriptor named
