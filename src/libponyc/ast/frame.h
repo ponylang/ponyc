@@ -68,6 +68,9 @@ typedef struct typecheck_t
   // `this` binding (own, AST_FLAG_ENCLOSING_THIS, and AST_FLAG_THIS_NEVER_REF)
   // uses {ref, val, box} regardless of the enclosing entity.
   bool in_isect_norm;
+  // True during is_subtype_value, and cleared for nested checks that must not
+  // use value rules. Read via subtype_uses_value_rules.
+  bool checking_value;
 
   /// True once the compiler couldn't decide which capabilities a type
   /// parameter's constraint allows (see CAPSET_CAP_UNDECIDED).

@@ -66,6 +66,20 @@ bool is_sub_cap_and_ephemeral(ast_t* sub, ast_t* super);
 bool is_subtype(ast_t* sub, ast_t* super, errorframe_t* errorf,
   pass_opt_t* opt);
 
+/**
+ * Whether a value of the type `sub` can go where a `super` is expected: into a
+ * variable, a field, an array or a parameter, or out of a method as its result.
+ *
+ * Returns true whenever is_subtype returns true, and also when the value-only
+ * constraint rules prove the value fits. Populates `errorf` from is_subtype.
+ *
+ * Only use this to accept such a value, or for a diagnostic hint about one. No
+ * other check may rely on the result (see subtype_uses_value_rules). The
+ * receiver of a call uses is_subtype.
+ */
+bool is_subtype_value(ast_t* sub, ast_t* super, errorframe_t* errorf,
+  pass_opt_t* opt);
+
 bool is_subtype_exact_dontcare(ast_t* sub, ast_t* super, pass_opt_t* opt);
 
 /**
@@ -148,6 +162,23 @@ typedef struct subtype_non_monotone_state_t
  * call, the pair can be remembered as one without an answer.
  */
 void subtype_note_context_stop(void);
+
+/**
+ * Whether the current check can use the unions in the bounds of type
+ * parameters, and limit the members of an `&` in a bound to the capabilities
+ * that they share. True only during is_subtype_value. Even there, it's false
+ * while the methods of two types are compared, while a type argument is checked
+ * against its constraint, in is_subtype_exact_dontcare, and in a check that
+ * subtype_isolate_begin starts.
+ *
+ * If a comparison of methods could use these rules, a class could fit one
+ * interface, and that interface could fit a second one, when the class doesn't
+ * fit the second one. Reach and code generation compare the class with the
+ * second interface, and a call would run the method of another class. The same
+ * goes for each result that a comparison of methods relies on, such as whether
+ * a type argument fits its constraint.
+ */
+bool subtype_uses_value_rules(pass_opt_t* opt);
 
 /**
  * Establish a non-monotone check boundary at the current assumption stack
@@ -252,6 +283,7 @@ typedef struct subtype_isolated_state_t
   bool stopped_a_part;
   bool comparing_methods;
   bool in_isect_norm;
+  bool checking_value;
   guard_typeargs_limit_t typeargs_limit;
   bool counting_work;
   size_t work_end;

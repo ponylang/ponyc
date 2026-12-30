@@ -10663,6 +10663,973 @@ TEST_F(TypeParamsTest, ValueCantHaveEachPartOfItsConstraint)
   }
 }
 
+// The value of a type parameter can only have some of the types of a union in
+// its constraint. The union can be in the constraint of another type parameter,
+// and an `&` can be inside it.
+TEST_F(TypeParamsTest, ValueHasTheTypesLeftOfAUnionInItsConstraint)
+{
+  static const struct { const char* params; const char* value;
+    const char* result; const char* args; } cases[] =
+  {
+    // D isn't a T2. Without `args`, the body isn't the result type.
+    {"A: (C val | D val), X: (A & T2 val)", "X", "C val", "C val, C val"},
+    {"A: (C val | D val), X: (T2 val & A)", "X", "C val", "C val, C val"},
+    {"A: (D val | C val), X: (A & T2 val)", "X", "C val", "C val, C val"},
+    {"A: (C val | D val), X: (A & T2 val)", "X", "(U8 | C val)",
+      "C val, C val"},
+    {"A: (C val | D val), B: (A | E val), X: (B & T1 val)", "X", "A",
+      "C val, C val, C val"},
+    {"A: (C val | D val), B: T2 val, X: (A & B)", "X", "C val",
+      "C val, C val, C val"},
+    {"A: (C ref | D ref | C box), X: (A & T2 #any)", "X", "C box",
+      "C ref, C ref"},
+    {"A: ((C val | D val) & Any #any), X: (A & T2 val)", "X", "C val",
+      "C val, C val"},
+
+    // The union is further away.
+    {"A: (C val | D val), B: A, X: (B & T2 val)", "X", "C val",
+      "C val, C val, C val"},
+    {"A: (C val | D val), B: (A | D val), X: (B & T2 val)", "X", "C val",
+      "C val, C val, C val"},
+    {"A: (C val | D val), B: (A & T1 val), X: (T2 val & B)", "X", "C val",
+      "C val, C val, C val"},
+    {"A: (C val | D val), X: ((A | D val) & T2 val)", "X", "C val",
+      "C val, C val"},
+    {"A: (C val | D val), X: (OrD[A] & T2 val)", "X", "C val",
+      "C val, C val"},
+    {"A: OrD[C val], X: (A & T2 val)", "X", "C val", "C val, C val"},
+    {"A: (C val | D val), B: (C val | E val), X: (A & B)", "X", "C val",
+      "C val, C val, C val"},
+
+    // The members of the `&` allow only a val.
+    {"A: ((T1 #any & Any val) | T2 ref)", "A", "(T1 val | T2 ref)", "C val"},
+    {"A: (T2 ref | (Any val & T1 #any))", "A", "(T1 val | T2 ref)", "D val"},
+    {"A: ((T1 #any & (T2 #any & Any val)) | T3 ref)", "A",
+      "((T1 val & T2 val) | T3 ref)", "C val"},
+    {"A: ((T1 #any & AnyVal) | T2 ref)", "A", "(T1 val | T2 ref)", "C val"},
+    {"A: ((T1 #any & (Any val | T2 val)) | T2 ref)", "A",
+      "(T1 val | T2 ref)", "C ref"},
+    {"A: ((T1 #any & Any val) | T2 ref), X: A", "X", "(T1 val | T2 ref)",
+      "C val, C val"},
+    {"A: ((Any val & ValOrBox) | T3 ref)", "A", "(T1 val | T2 val | T3 ref)",
+      "C val"},
+    {"A: ((T1 #any & Any #read) | T2 tag)", "A", "(T1 box | T2 tag)",
+      "C box"},
+
+    {"A: (C val | D val), X: (A & T1 val)", "X", "C val", NULL},
+    {"A: (C val | D val | T2 val), X: (A & T2 val)", "X", "C val", NULL},
+    {"A: (C ref | D ref), X: (A & T2 ref)", "X", "C val", NULL},
+    {"A: (C val | D val), X: ((A & T2 val) | D val)", "X", "C val", NULL},
+    {"A: ((T1 #any & Any #read) | T2 ref)", "A", "(T1 val | T2 ref)", NULL},
+    {"A: ((T1 #any & Any val) | T2 ref)", "A", "(T1 ref | T2 ref)", NULL},
+
+    // A B can be a tuple, so the compiler doesn't limit it to a val.
+    {"B: Any #any, A: ((B & Any val) | T2 ref)", "A", "(B val | T2 ref)", NULL},
+
+    {"A: ((T1 #any & (Any val | T2 box)) | T2 ref)", "A",
+      "(T1 val | T2 ref)", NULL}
+  };
+
+  for(const auto& c : cases)
+  {
+    std::string src =
+      "trait T1\n"
+      "trait T2\n"
+      "trait T3\n"
+      "class C is (T1 & T2)\n"
+      "class D is T1\n"
+      "class E is T2\n"
+      "type OrD[Y: Any #any] is (Y | D val)\n"
+      "type AnyVal is Any val\n"
+      "type ValOrBox is (T1 val | T2 box)\n"
+      "primitive P\n"
+      "  fun f[" + std::string(c.params) + "](x: " + c.value + "): " +
+        c.result + " => x\n"
+      "primitive Q[" + c.params + "]\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n" +
+      ((c.args != NULL) ? ("    Q[" + std::string(c.args) + "]\n") : "") +
+      "    None\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+
+    if(c.args != NULL)
+      TEST_COMPILE(src.c_str());
+    else
+      TEST_ERRORS_1(src.c_str(), "function body isn't the result type");
+  }
+}
+
+// No type argument fits X, because an A that is a val is a C, and neither C nor
+// D is a T3. The method is still valid.
+TEST_F(TypeParamsTest, ValueThatNoTypeArgumentAllowsKeepsItsTypes)
+{
+  const char* src =
+    "trait T2\n"
+    "trait T3\n"
+    "class C is T2\n"
+    "class D\n"
+    "primitive P\n"
+    "  fun f[A: (T2 box | C val), X: ((A | D val) & T3 val)](x: X): A => x\n";
+  TEST_COMPILE(src);
+}
+
+// Each type parameter has the one before it twice in its constraint, so the
+// bounds of the last one written out are very large.
+TEST_F(TypeParamsTest, UnionsInTheConstraintsOfManyTypeParametersBoundedTime)
+{
+  std::string params = "A0: (C val | D val)";
+
+  for(int i = 1; i < 40; i++)
+  {
+    std::string b = "A" + std::to_string(i - 1);
+    params += ", A" + std::to_string(i) + ": ((" + b + " | D val) & (" + b +
+      " | E val))";
+  }
+
+  std::string src =
+    "trait T1\n"
+    "trait T2\n"
+    "class C is (T1 & T2)\n"
+    "class D is T1\n"
+    "class E is T1\n"
+    "primitive P\n"
+    "  fun f[" + params + ", X: (A39 & T2 val)](x: X): T2 val => x\n"
+    "  fun g[" + params + ", X: (A39 & T2 val)](x: X): D val => x\n";
+  TEST_ERRORS_1(src.c_str(), "function body isn't the result type");
+
+  // A long chain in which each type parameter has the one before it once. The
+  // compiler uses the bounds for the first one, and the second one has too many
+  // types for that.
+  for(int count : {32, 80})
+  {
+    params = "A0: (C val | D val)";
+
+    for(int i = 1; i < count; i++)
+      params += ", A" + std::to_string(i) + ": (A" + std::to_string(i - 1) +
+        " & T1 val)";
+
+    params += ", X: (A" + std::to_string(count - 1) + " & T2 val)";
+    src =
+      "trait T1\n"
+      "trait T2\n"
+      "class C is (T1 & T2)\n"
+      "class D is T1\n"
+      "primitive P\n"
+      "  fun f[" + params + "](x: X): " + ((count == 32) ? "C" : "T2") +
+        " val => x\n"
+      "  fun g[" + params + "](x: X): D val => x\n";
+    SCOPED_TRACE(count);
+    TearDown();
+    SetUp();
+    TEST_ERRORS_1(src.c_str(), "function body isn't the result type");
+  }
+}
+
+// A comparison of the methods of two types uses less of the constraints of type
+// parameters than a check of a value does. If it used the same, a class could
+// fit an interface that fits another one, and not fit that one.
+TEST_F(TypeParamsTest, OverrideDoesntUseWhatOnlyCountsForAValue)
+{
+  // The method in the trait and the one in the class.
+  static const struct { const char* super; const char* sub; } cases[] =
+  {
+    // Each X in the trait's method is a C val.
+    {"[A: (C val | D val), X: (A & T2 val)]()",
+      "[A: (C val | D val), X: (C val | E val)]()"},
+    {"[A: (C val | D val), B: A, X: (B & T2 val)]()",
+      "[A: (C val | D val), B: A, X: (C val | E val)]()"},
+    {"[A: (C val | D val), X: (A! & T2 val)]()",
+      "[A: (C val | D val), X: (C val | E val)]()"},
+    {"[A: (C val | D val), X: (A & T2 val)](x: X)",
+      "[A: (C val | D val), X: (A & T2 val)](x: C val)"},
+
+    // Each A is a T1 val or a T2 ref.
+    {"[A: ((T1 #any & Any val) | T2 ref)](x: A)",
+      "[A: ((T1 #any & Any val) | T2 ref)](x: (T1 val | T2 ref))"}
+  };
+
+  for(const auto& c : cases)
+  {
+    std::string src =
+      "trait T1\n"
+      "trait T2\n"
+      "class C is (T1 & T2)\n"
+      "class D is T1\n"
+      "class E is T2\n"
+      "trait Base\n"
+      "  fun f" + std::string(c.super) + ": None\n"
+      "class K is Base\n"
+      "  fun f" + c.sub + ": None => None\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_ERRORS_1(src.c_str(), "type does not implement its provides list");
+  }
+}
+
+// A method comparison inside a value check does not use the value-only
+// constraint rules.
+TEST_F(TypeParamsTest, MethodsOfAValueDontUseWhatOnlyCountsForTheValue)
+{
+  static const char* const bodies[] =
+  {
+    "interface Base[X: Any val]\n"
+      "  fun f(x: X): None\n"
+      "class K\n"
+      "  fun f(x: C val): None => None\n"
+      "primitive P\n"
+      "  fun g[A: (C val | D val), X: (A & T2 val)](k: K): Base[X] => k\n",
+    "interface Base\n"
+      "  fun f(): C val\n"
+      "interface K[X: Any val]\n"
+      "  fun f(): X\n"
+      "primitive P\n"
+      "  fun g[A: (C val | D val), X: (A & T2 val)](k: K[X]): Base => k\n",
+    "interface Base[X]\n"
+      "  fun f(x: X): None\n"
+      "class K\n"
+      "  fun f(x: (T1 val | T2 ref)): None => None\n"
+      "primitive P\n"
+      "  fun g[A: ((T1 #any & Any val) | T2 ref)](k: K): Base[A] => k\n",
+    "interface Base\n"
+      "  fun f(): (T1 val | T2 ref)\n"
+      "interface K[X: Any #any]\n"
+      "  fun f(): X\n"
+      "primitive P\n"
+      "  fun g[A: ((T1 #any & Any val) | T2 ref)](k: K[A]): Base => k\n"
+  };
+
+  for(const char* body : bodies)
+  {
+    std::string src =
+      "trait T1\n"
+      "trait T2\n"
+      "class C is (T1 & T2)\n"
+      "class D is T1\n" + std::string(body);
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_ERRORS_1(src.c_str(), "function body isn't the result type");
+  }
+}
+
+// The value of a B is a C val, because a D isn't a T2. A comparison of methods
+// doesn't use that, so the compiler has to keep B in Small's union.
+TEST_F(TypeParamsTest, UnionKeepsAMemberThatOnlyFitsBecauseOfAConstraint)
+{
+  const char* src =
+    "trait T1\n"
+    "trait T2\n"
+    "class C is (T1 & T2)\n"
+    "class D is T1\n"
+    "interface val Small\n"
+    "  fun f[A: (C #any | D #any), B: (A & T2 val), X: (B | C #share)]()\n"
+    "interface val Large\n"
+    "  fun f[A: (C #any | D #any), B: (A & T2 val), X: B]()\n"
+    "primitive P\n"
+    "  fun f(x: Small): Large => x\n";
+  TEST_COMPILE(src);
+}
+
+// The value of an A is a (T1 val | T3 ref), because Any val only allows a val.
+// A comparison of methods doesn't use that, so the compiler has to keep both
+// tuples.
+TEST_F(TypeParamsTest, UnionKeepsATupleThatOnlyFitsBecauseOfAnIntersection)
+{
+  static const struct { const char* small; const char* large; } cases[] =
+  {
+    {"(x: A): (A, U8)", "(x: A): ((A, U8) | ((T1 val | T3 ref), U8))"},
+    {"(x: ((A, U8) | ((T1 val | T3 ref), U8)))", "(x: (A, U8))"}
+  };
+
+  for(const auto& c : cases)
+  {
+    std::string src =
+      "trait T1\n"
+      "trait T3\n"
+      "interface val Small\n"
+      "  fun f[A: ((T1 #any & Any val) | T3 ref)]" + std::string(c.small) + "\n"
+      "interface val Large\n"
+      "  fun f[A: ((T1 #any & Any val) | T3 ref)]" + c.large + "\n"
+      "primitive P\n"
+      "  fun f(x: Small): Large => x\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_COMPILE(src.c_str());
+  }
+}
+
+// An X is a D or a RotI, and T2 rules out the D, so it's a RotJ. The bound of A
+// has a DivI, whose method gives a DivI with larger type arguments each time.
+// The compiler stops a comparison of that with a DivJ at a limit. That can't
+// change the answer for the RotI.
+TEST_F(TypeParamsTest, ValueFitsWithoutTheUnionInItsConstraint)
+{
+  std::string types =
+    "trait val T2\n"
+    "class val D\n"
+    "class val E\n";
+
+  for(const char* n : {"DivI", "DivJ"})
+  {
+    std::string params;
+    std::string args;
+
+    for(int i = 0; i < 8; i++)
+    {
+      std::string a = "A" + std::to_string(i);
+      std::string comma = (i > 0) ? ", " : "";
+      params += comma + a + ": Any val";
+      args += comma + "(" + a + ", " + a + ")";
+    }
+
+    types += "interface val " + std::string(n) + "[" + params + "]\n"
+      "  fun d(): " + n + "[" + args + "]\n";
+  }
+
+  for(const char* n : {"RotI", "RotJ"})
+    types += "interface val " + std::string(n) +
+      "[A0: Any val, A1: Any val, A2: Any val, A3: Any val, A4: Any val]\n"
+      "  fun r(): " + n + "[A1, A2, A3, A4, A0]\n";
+
+  std::string div = "[U8, U8, U8, U8, U8, U8, U8, U8]";
+  std::string rot = "[U8, U16, U32, U64, I8]";
+  std::string src = types +
+    "primitive P\n"
+    "  fun f[A: (E | DivI" + div + "), X: (T2 & A & (D | RotI" + rot + "))]\n"
+    "    (x: X): (DivJ" + div + " | RotJ" + rot + ")\n"
+    "  => x\n";
+  TEST_COMPILE(src.c_str());
+}
+
+// The check of Foo[Foo[Y]] as a value uses the union in the constraint of S,
+// and the check of the same types as the result of g doesn't. Neither one can
+// use the other's answer, or the order of the members would change the result.
+TEST_F(TypeParamsTest, OrderOfValueAndMethodChecksWithAUnionInAConstraint)
+{
+  const char* header =
+    "trait val T1\n"
+    "trait val T2\n"
+    "class val C is (T1 & T2)\n"
+    "class val D is T1\n"
+    "class val Foo[X: Any val]\n"
+    "interface val Ret[Y: Any val]\n"
+    "  fun g(): Foo[Foo[Y]]\n"
+    "interface val Ret2[Y: Any val]\n"
+    "  fun g(): Foo[Foo[Y]]\n"
+    "type ValueFirst[Y: Any val] is (Foo[Foo[Y]], Ret[Y])\n"
+    "type ValueFirst2[Y: Any val] is (Foo[Foo[Y]], Ret2[Y])\n"
+    "type MethodFirst[Y: Any val] is (Ret[Y], Foo[Foo[Y]])\n"
+    "type MethodFirst2[Y: Any val] is (Ret2[Y], Foo[Foo[Y]])\n"
+    "type UnionMethodFirst[Y: Any val] is\n"
+    "  ((Ret2[Y], Any val) | (Any val, Foo[Foo[Y]]))\n"
+    "type UnionValueFirst[Y: Any val] is\n"
+    "  ((Any val, Foo[Foo[Y]]) | (Ret2[Y], Any val))\n";
+  const struct { const char* sub; const char* super; bool allowed; } cases[] =
+  {
+    {"ValueFirst[(A | C)]", "ValueFirst2[C]", false},
+    {"MethodFirst[(A | C)]", "MethodFirst2[C]", false},
+    {"ValueFirst[C]", "ValueFirst2[(A | C)]", false},
+    {"MethodFirst[C]", "MethodFirst2[(A | C)]", false},
+    {"MethodFirst[C]", "UnionMethodFirst[(A | C)]", true},
+    {"MethodFirst[C]", "UnionValueFirst[(A | C)]", true},
+    {"MethodFirst[(A | C)]", "UnionMethodFirst[C]", true},
+    {"MethodFirst[(A | C)]", "UnionValueFirst[C]", true}
+  };
+
+  // A primitive's methods can't have a `ref` receiver, and a class's can.
+  for(const char* kind : {"class", "primitive"})
+  {
+    for(const auto& c : cases)
+    {
+      std::string src = std::string(header) + kind + " P\n"
+        "  fun f[S: (C val | D val), A: (S & T2 val)](x: " + c.sub + "): " +
+        c.super + " => x\n";
+      SCOPED_TRACE(src);
+      TearDown();
+      SetUp();
+
+      if(c.allowed)
+      {
+        TEST_COMPILE(src.c_str());
+      } else {
+        TEST_ERRORS_1(src.c_str(), "function body isn't the result type");
+      }
+    }
+  }
+}
+
+// The value is an iso or a trn, so a program can't keep it and give it away.
+TEST_F(TypeParamsTest, ValueWithAUnionInItsConstraintKeepsItsAliasingRules)
+{
+  const char* assign = "right side must be a subtype of left side";
+  const char* result = "function body isn't the result type";
+  const struct { const char* params; const char* body; const char* error; }
+    cases[] =
+  {
+    {"A: (C iso | D iso), X: (A & T2 iso)", "(x: X): C iso^ => consume x",
+      NULL},
+    {"A: (C iso | D iso), X: (A & T2 iso)", "(x: X): C tag => x", NULL},
+    {"A: (C iso | D iso), X: (A & T2 iso)",
+      "(x: X): C iso^ =>\n    let c: C iso = x\n    consume x", assign},
+    {"A: (C trn | D trn), X: (A & T2 trn)", "(x: X): C trn^ => consume x",
+      NULL},
+    {"A: (C trn | D trn), X: (A & T2 trn)", "(x: X): C box => x", NULL},
+    {"A: (C trn | D trn), X: (A & T2 trn)",
+      "(x: X): C trn^ =>\n    let c: C trn = x\n    consume x", assign},
+    {"A: (C iso | D iso), X: (A & T2 iso)", "(x: X!): C tag => x", NULL},
+    {"A: (C iso | D iso), X: (A & T2 iso)", "(x: X!): C box => x", result},
+
+    // The members of the `&` allow only an iso.
+    {"A: ((T1 #any & Any iso) | T2 val)",
+      "(x: A): (T1 iso^ | T2 val) => consume x", NULL},
+    {"A: ((T1 #any & Any iso) | T2 val)",
+      "(x: A): (T1 iso^ | T2 val) =>\n    let a: (T1 iso | T2 val) = x\n"
+      "    consume x", assign}
+  };
+
+  for(const auto& c : cases)
+  {
+    std::string src =
+      "trait T1\n"
+      "trait T2\n"
+      "class C is (T1 & T2)\n"
+      "class D is T1\n"
+      "primitive P\n"
+      "  fun f[" + std::string(c.params) + "]" + c.body + "\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+
+    if(c.error == NULL)
+    {
+      DO(test_compile(src.c_str(), "expr"));
+    } else {
+      const char* errs[] = {c.error, NULL};
+      DO(test_expected_errors(src.c_str(), "expr", errs));
+    }
+  }
+}
+
+// Each value fits only because of a union in a constraint.
+TEST_F(TypeParamsTest, ValueWithAUnionInItsConstraintFitsWhereverItGoes)
+{
+  static const char* const bodies[] =
+  {
+    "  fun f[A: (C val | D val), X: (A & T2 val)](x: X): C val => x\n",
+    "  fun f[A: (C val | D val), X: (A & T2 val)](x: X): C val =>\n"
+      "    if true then return x end\n"
+      "    x\n",
+    "  fun f[A: (C val | D val), X: (A & T2 val)](x: X) =>\n"
+      "    let c: C val = x\n"
+      "    var d: C val = c\n"
+      "    d = x\n",
+    "  fun f[A: (C val | D val), X: (A & T2 val)](x: X) =>\n"
+      "    g(x)\n"
+      "    g(where c = x)\n"
+      "    this~g(x)\n"
+      "  fun g(c: C val) => None\n",
+    "  fun f[A: (C val | D val), X: (A & T2 val)](x: X) =>\n"
+      "    [as C val: x]\n",
+    "  fun f[A: (C val | D val), X: (A & T2 val)](x: X): C val =>\n"
+      "    if true then x else C end\n",
+    "  fun f[A: (C val | D val), X: (A & T2 val)](x: X): {(): C val} =>\n"
+      "    {()(x): C val => x }\n",
+    "  fun f[A: (C val | D val), X: (A & T2 val)](c: C val = P.make[X]())"
+        " =>\n"
+      "    None\n"
+      "  fun make[Y: Any val](): Y => make[Y]()\n",
+    "  fun f[A: (C val | D val), X: (A & T2 val)](x: X): {box()} =>\n"
+      "    this~g(x)\n"
+      "  fun g(c: C val) => None\n",
+    "  fun f[A: (C ref | D ref), X: (A & T2 ref)](r: R[A, X]):\n"
+      "    {box(): (X | C box)}\n"
+      "  =>\n"
+      "    r~ret()\n",
+    "  fun f[A: (C ref | D ref), X: (A & T2 ref)](r: R[A, X]):\n"
+      "    {box((X | C box))}\n"
+      "  =>\n"
+      "    r~arg()\n",
+    "  fun f[A: (U8 | C val), X: A](x: X): U8 =>\n"
+      "    1 + (iftype X <: Real[U8] val then x else 0 end)\n",
+    "  fun f[A: (C val | D val), X: (A & T2 val), Y: Any val](x: X) =>\n"
+      "    @thing(x)\n"
+      "    @thing(iftype Y <: U8 then x else x end)\n",
+    "  fun f[A: (C val | D val), X: (A & T2 val), Y: Any val](x: X, y: Y): Y\n"
+      "  =>\n"
+      "    iftype Y <: C val then return x end\n"
+      "    y\n",
+
+    // The compiler recovers these constructor calls.
+    "  fun f[A: (C val | D val), X: (A & T2 val)](): Foo[C val] iso^ =>\n"
+      "    Foo[(X | C val)]\n",
+    "  fun f[A: (C val | D val), X: (A & T2 val)](): Foo[C val] iso^ =>\n"
+      "    if true then return Foo[(X | C val)] end\n"
+      "    Foo[C val]\n",
+    "  fun f[A: (C val | D val), X: (A & T2 val)](\n"
+      "    a: Foo[C val] iso = Foo[(X | C val)]) => None\n",
+    "  fun f[A: (C val | D val), X: (A & T2 val)]() =>\n"
+      "    [as Foo[C val] iso: Foo[(X | C val)]]\n",
+
+    "  fun f[A: (C val | D val), X: Any val](x: X): C val ? =>\n"
+      "    iftype X <: (A & T2 val) then\n"
+      "      let c: C val = x\n"
+      "      c\n"
+      "    else error end\n",
+    "  fun f[X: Any #any](x: X): (T1 val | T2 ref) ? =>\n"
+      "    iftype X <: ((T1 #any & Any val) | T2 ref) then\n"
+      "      let c: (T1 val | T2 ref) = consume x\n"
+      "      consume c\n"
+      "    else error end\n",
+    "  fun f[X: ((T1 #any & Any val) | T2 ref)](x: X): (T1 val | T2 ref) ? "
+        "=>\n"
+      "    iftype X <: T1 #any then\n"
+      "      let c: (T1 val | T2 ref) = consume x\n"
+      "      consume c\n"
+      "    else error end\n"
+  };
+
+  for(const char* body : bodies)
+  {
+    std::string src =
+      "use @thing[None](c: C val)\n"
+      "trait T1\n"
+      "trait T2\n"
+      "class C is (T1 & T2)\n"
+      "class D is T1\n"
+      "class Foo[Y: Any #any]\n"
+      "  new create() => None\n"
+      "class R[A: (C ref | D ref), X: (A & T2 ref)]\n"
+      "  fun box ret(): (this->X | C box) => C\n"
+      "  fun box arg(f: (this->X | C box)) => None\n"
+      "primitive P\n" + std::string(body) +
+      "actor Main\n"
+      "  new create(env: Env) => None\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    DO(test_compile(src.c_str(), "verify"));
+  }
+}
+
+// A DD isn't a Large, so it looks as if an X can only be a CC. But a DD is a
+// Small, and a Small is a Large, so step can call bad with a DD.
+TEST_F(TypeParamsTest, InterfaceDoesntRuleOutATypeInTheConstraintOfAnother)
+{
+  const char* src =
+    "trait val T1\n"
+    "trait val T2\n"
+    "class val C is (T1 & T2)\n"
+    "class val D is T1\n"
+    "class val E\n"
+    "interface val Small\n"
+    "  fun f[A: (C | D), X: ((C | D) & T2)](): None\n"
+    "interface val Large\n"
+    "  fun f[A: (C | D), X: (A & T2)](): None\n"
+    "class val CC\n"
+    "  fun f[A: (C | D), X: (C | D)](): None => None\n"
+    "class val DD\n"
+    "  fun f[A: (C | D), X: (C | E)](): None => None\n"
+    "primitive P\n"
+    "  fun bad[A: (CC | DD), X: (A & Large)](x: X): CC => x\n"
+    "  fun step[Y: (DD & Small)](y: Y): CC => bad[DD, Y](y)\n";
+  TEST_ERRORS_1(src, "function body isn't the result type");
+}
+
+// The hint has to use the same check as the assignment or FFI call.
+TEST_F(TypeParamsTest, ConsumeHintForAValueWithAUnionInItsConstraint)
+{
+  static const struct { const char* body; const char* error; } cases[] =
+  {
+    {"    let c: C iso = x\n", "right side must be a subtype of left side"},
+    {"    @thing(x)\n", "argument not a assignable to parameter"}
+  };
+
+  for(const auto& c : cases)
+  {
+    std::string src =
+      "use @thing[None](c: C iso)\n"
+      "trait T1\n"
+      "trait T2\n"
+      "class C is (T1 & T2)\n"
+      "class D is T1\n"
+      "primitive P\n"
+      "  fun f[A: (C iso | D iso), X: (A & T2 iso)](x: X) =>\n" +
+      std::string(c.body);
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_ERRORS_1(src.c_str(), c.error);
+    ASSERT_TRUE(
+      first_error_has_frame("Perhaps you meant to consume this variable"));
+  }
+}
+
+// In the second pass of is_subtype_value, an intersection that already fits
+// without type-parameter bounds still succeeds when paired with another part
+// that requires the bounds.
+TEST_F(TypeParamsTest, ValueWithPlainAndBoundedIntersectionsInTuple)
+{
+  const char* src_iface =
+    "interface val I\n"
+    "  fun foo(): None\n"
+    "trait val E\n"
+    "trait val F\n"
+    "class val C is (E & F)\n"
+    "  fun foo(): None => None\n"
+    "class val D is (E & F)\n"
+    "trait val T1\n"
+    "trait val T2\n"
+    "class val G is (T1 & T2)\n"
+    "class val H is T1\n"
+    "primitive P\n"
+    "  fun f[A: (E | F), X: ((C | D) & I & A), B: (G | H), Y: (B & T2)]\n"
+    "    (x: (X, Y)): (C, G)\n"
+    "  => x\n";
+  TEST_COMPILE(src_iface);
+
+  TearDown();
+  SetUp();
+
+  const char* src_uninh =
+    "trait val T1\n"
+    "trait val T2\n"
+    "class val C is (T1 & T2)\n"
+    "class val D is T1\n"
+    "class val E is T2\n"
+    "primitive P\n"
+    "  fun f[A0: (D | E), A: (A0 & T2), X: ((C | D) & T2 & A),\n"
+    "    B: (C | D), Y: (B & T2)](x: (X, Y)): (C, C)\n"
+    "  => x\n";
+  TEST_COMPILE(src_uninh);
+}
+
+// These checks aren't about where a value goes. If one of them used the unions,
+// a class could fit an interface that fits another one, and not fit that one. A
+// call would then run the method of another class.
+TEST_F(TypeParamsTest, OnlyAValueUsesAUnionInTheConstraintOfATypeParameter)
+{
+  static const struct { const char* code; const char* error; } cases[] =
+  {
+    {"class Foo[Y: (C val | E val)]\n"
+      "interface I\n"
+      "  fun f[A: (C val | D val), X: (A & T2 val)](): Foo[X]\n",
+      "type argument is outside its constraint"},
+    {"trait Foo[Y: (C val | E val)]\n"
+      "class K[A: (C val | D val), X: (A & T2 val)] is Foo[X]\n",
+      "type argument is outside its constraint"},
+    {"primitive P\n"
+      "  fun f[A: (C val | D val), X: (A & T2 val)](x: X) => g[X](x)\n"
+      "  fun g[Y: (C val | E val)](y: Y) => None\n",
+      "type argument is outside its constraint"},
+    {"class Q\n"
+      "  fun f[A: (C val | D val), X: (A & T2 val), B: Any #any](x: X): C val"
+        " => x\n"
+      "  fun f[A: (C val | D val), X: (A & T2 val), B: Any #any](x: X): X\n"
+      "    iftype B <: U8 => x\n",
+      "specialization return type is not a subtype of the default return type"},
+    {"class Q\n"
+      "  fun f[A: ((T1 #any & Any val) | T2 ref), B: Any #any](a: A):\n"
+      "    (T1 val | T2 ref)\n"
+      "  => consume a\n"
+      "  fun f[A: ((T1 #any & Any val) | T2 ref), B: Any #any](a: A): A\n"
+      "    iftype B <: U8 => consume a\n",
+      "specialization return type is not a subtype of the default return type"},
+
+    {"primitive P\n"
+      "  fun f[A: (C val | D val), X: (A & T2 val)](x: X): U8 =>\n"
+      "    match x\n"
+      "    | let c: C val => 1\n"
+      "    else 2 end\n", NULL},
+    {"primitive P\n"
+      "  fun f[A: (C val | D val), X: (A & T2 val)](x: X): C val ? =>\n"
+      "    x as C val\n", NULL}
+  };
+
+  for(const auto& c : cases)
+  {
+    std::string src =
+      "trait T1\n"
+      "trait T2\n"
+      "class C is (T1 & T2)\n"
+      "class D is T1\n"
+      "class E is T2\n" + std::string(c.code) +
+      "actor Main\n"
+      "  new create(env: Env) => None\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+
+    if(c.error != NULL)
+    {
+      TEST_ERRORS_1(src.c_str(), c.error);
+    } else {
+      DO(test_compile(src.c_str(), "verify"));
+    }
+  }
+}
+
+// The types in an `&` beside a type parameter don't count for the limit of the
+// types in constraints, but the `&` has limits for its own types and for the
+// choices. A check over a limit has the answer that it has without the
+// constraints.
+TEST_F(TypeParamsTest, UnionsInConstraintsAreUsedUpToTheLimits)
+{
+  static const struct
+  {
+    // How many traits are in the `&`, and in a union in it.
+    int traits;
+    int beside;
+
+    // How many types are in the constraint of A, how many type parameters like
+    // A there are, and whether the constraint is an alias.
+    int in_constraint;
+    int params;
+    bool alias;
+
+    bool ok;
+  } cases[] =
+  {
+    {254, 0, 2, 1, false, true},
+    {255, 0, 2, 1, false, false},
+    {0, 63, 2, 1, false, true},
+    {0, 64, 2, 1, false, false},
+    {0, 0, 64, 1, false, true},
+    {0, 0, 65, 1, false, false},
+    {0, 0, 64, 1, true, true},
+    {0, 0, 65, 1, true, false},
+    {0, 0, 2, 7, false, true},
+    {0, 0, 2, 8, false, false}
+  };
+
+  for(const auto& c : cases)
+  {
+    std::string types = "trait T2\n";
+    std::string provides = "T2";
+    std::string isect = "T2 val";
+
+    for(int i = 0; i < c.traits; i++)
+    {
+      std::string s = "S" + std::to_string(i);
+      types += "trait " + s + "\n";
+      provides += " & " + s;
+      isect += " & " + s + " val";
+    }
+
+    if(c.beside > 0)
+    {
+      isect += " & (T2 val";
+
+      for(int i = 0; i < c.beside; i++)
+      {
+        std::string u = "B" + std::to_string(i);
+        types += "trait " + u + "\n";
+        isect += " | " + u + " val";
+      }
+
+      isect += ")";
+    }
+
+    types += "class C is (" + provides + ")\n";
+    std::string constraint = "(C val";
+
+    for(int i = 1; i < c.in_constraint; i++)
+    {
+      std::string d = "D" + std::to_string(i);
+      types += "class " + d + "\n";
+      constraint += " | " + d + " val";
+    }
+
+    constraint += ")";
+
+    if(c.alias)
+    {
+      types += "type All is " + constraint + "\n";
+      constraint = "All";
+    }
+
+    std::string params;
+
+    for(int p = 0; p < c.params; p++)
+    {
+      std::string a = "A" + std::to_string(p);
+      isect += " & " + a;
+      params += a + ": " + constraint + ", ";
+    }
+
+    std::string src = types +
+      "primitive P\n"
+      "  fun f[" + params + "X: (" + isect + ")](x: X): C val => x\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+
+    if(c.ok)
+    {
+      TEST_COMPILE(src.c_str());
+    } else {
+      TEST_ERRORS_1(src.c_str(), "function body isn't the result type");
+    }
+  }
+}
+
+// The constraint of each type parameter leads to an alias for many types.
+TEST_F(TypeParamsTest, UnionInALargeAliasInAChainOfConstraintsBoundedTime)
+{
+  std::string types = "trait T1\ntrait T2\n";
+  std::string provides = "T1";
+  std::string big = "(C val | D val)";
+
+  for(int i = 0; i < 300; i++)
+  {
+    std::string s = "S" + std::to_string(i);
+    types += "trait " + s + "\n";
+    provides += " & " + s;
+    big += " & " + s + " val";
+  }
+
+  types += "class C is (T2 & " + provides + ")\n"
+    "class D is (" + provides + ")\n"
+    "type Big is (" + big + ")\n";
+  std::string params = "A0: Big";
+
+  for(int i = 1; i < 12; i++)
+    params += ", A" + std::to_string(i) + ": (A" + std::to_string(i - 1) +
+      " & T1 val)";
+
+  std::string src = types +
+    "primitive P\n"
+    "  fun f[" + params + ", X: (A11 & T2 val)](x: X): T2 val => x\n"
+    "  fun g[" + params + ", X: (A11 & T2 val)](x: X): C val => x\n";
+  TEST_ERRORS_1(src.c_str(), "function body isn't the result type");
+}
+
+// An alias in an `&` only gets the capabilities that the `&` allows if it
+// doesn't stand for too many types.
+TEST_F(TypeParamsTest, ValueHasTheCapabilitiesOfAnAliasUpToALimit)
+{
+  for(int traits : {255, 256})
+  {
+    std::string types = "trait T1\ntrait T3\n";
+    std::string alias = "type W is (T1 val";
+
+    for(int i = 0; i < traits; i++)
+    {
+      std::string s = "S" + std::to_string(i);
+      types += "trait " + s + "\n";
+      alias += " | " + s + " ref";
+    }
+
+    std::string src = types + alias + ")\n"
+      "primitive P\n"
+      "  fun f[A: ((Any val & W) | T3 ref)](x: A): (T1 val | T3 ref) => x\n";
+    SCOPED_TRACE(traits);
+    TearDown();
+    SetUp();
+
+    if(traits == 255)
+    {
+      TEST_COMPILE(src.c_str());
+    } else {
+      TEST_ERRORS_1(src.c_str(), "function body isn't the result type");
+    }
+
+    // With a non-#any outer capability (#read), the large-alias fallback keeps
+    // WB (whose members all fit #read) at 256 traits but still unfolds WT
+    // (whose tag members do not fit #read).
+    std::string alias_box = "type WB is (T1 val";
+    std::string alias_tag = "type WT is (T1 val";
+
+    for(int i = 0; i < traits; i++)
+    {
+      std::string s = "S" + std::to_string(i);
+      alias_box += " | " + s + " box";
+      alias_tag += " | " + s + " tag";
+    }
+
+    std::string src_box = types + alias_box + ")\n"
+      "primitive P\n"
+      "  fun f[B: ((Any val & WB) | T3 ref), A: (B & Any #read)](x: A):\n"
+      "    (T3 ref | T1 val)\n"
+      "  => x\n";
+    SCOPED_TRACE(src_box);
+    TearDown();
+    SetUp();
+
+    if(traits == 255)
+    {
+      TEST_COMPILE(src_box.c_str());
+    } else {
+      TEST_ERRORS_1(src_box.c_str(), "function body isn't the result type");
+    }
+
+    std::string src_tag = types + alias_tag + ")\n"
+      "primitive P\n"
+      "  fun f[B: ((Any val & WT) | T3 ref), A: (B & Any #read)](x: A):\n"
+      "    (T3 ref | T1 val)\n"
+      "  => x\n";
+    SCOPED_TRACE(src_tag);
+    TearDown();
+    SetUp();
+    TEST_COMPILE(src_tag.c_str());
+  }
+}
+
+// Each alias has the one before it twice, so the last one stands for a type
+// with more than a billion members.
+TEST_F(TypeParamsTest, ValueWithRepeatedAliasesInAnIntersectionBoundedTime)
+{
+  // The second type in each alias, the member of the union in the constraint,
+  // the result type, and whether the check compiles. X30 has only ref.
+  static const struct
+  {
+    const char* second;
+    const char* member;
+    const char* result;
+    bool ok;
+  } cases[] =
+  {
+    {"E ref", "(T2 #any & X30)", "(T2 ref | U val)", true},
+    {"E box", "(T2 #any & X30)", "(T2 ref | U val)", true},
+    {"E box", "X30", "(T val | U val)", false}
+  };
+
+  for(const auto& c : cases)
+  {
+    std::string src =
+      "trait T\n"
+      "trait T2\n"
+      "trait U\n"
+      "trait E\n"
+      "type X0 is T ref\n";
+
+    for(int i = 1; i <= 30; i++)
+    {
+      std::string last = "X" + std::to_string(i - 1);
+      src += "type X" + std::to_string(i) + " is (" + last + " & (" + last +
+        " | " + c.second + "))\n";
+    }
+
+    src +=
+      "primitive P\n"
+      "  fun f[A: (" + std::string(c.member) + " | U val)](x: A):\n"
+      "    " + std::string(c.result) + "\n"
+      "  =>\n"
+      "    x\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+
+    if(c.ok)
+      TEST_COMPILE(src.c_str());
+    else
+      TEST_ERRORS_1(src.c_str(), "function body isn't the result type");
+  }
+}
+
 // A pattern can match an interface if nothing can call the method that doesn't
 // fit. The compiler doesn't know that for D.
 TEST_F(TypeParamsTest, MatchOnInterfaceWithAMethodThatMayBeUncallable)

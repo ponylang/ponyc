@@ -115,5 +115,9 @@ type-parameter-with-a-capability-per-member: tag 1 22 22 22
 type-parameter-with-a-capability-per-member: val 40 21 40 21
 type-parameter-with-a-capability-per-member: nar 11 20 0 11
 type-parameter-with-a-capability-per-member: isect 11 20 11 20
+value-with-a-union-in-its-constraint: 3
+value-with-a-union-in-its-constraint: 4
+value-with-a-union-in-its-constraint: 15
+value-with-a-union-in-its-constraint: 21
 generic-call-on-intersection-with-member-that-cannot-take-type-argument: any argument
 capability-on-alias-in-message: 5

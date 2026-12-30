@@ -1183,3 +1183,52 @@ primitive IG45Depth[X]
         1
       end
     end
+
+// The value of an A can only have some of the types in its constraint. In
+// `_in_bound` and `_as_argument`, it's an IG47C, because an IG47D isn't an
+// IG47T2. In `_in_union`, an A that is an IG47T1 is a val.
+primitive IG47Run
+  fun apply(out: _SyncOut) =>
+    out.push("value-with-a-union-in-its-constraint",
+      _in_bound[IG47C, IG47C](IG47C(3)).string())
+    out.push("value-with-a-union-in-its-constraint",
+      _as_argument[IG47C, IG47C](IG47C(4)).string())
+    out.push("value-with-a-union-in-its-constraint",
+      _in_union[IG47C val](IG47C(5)).string())
+    out.push("value-with-a-union-in-its-constraint",
+      _in_union[IG47E ref](IG47E).string())
+
+  fun _in_bound[S: (IG47C | IG47D), A: (S & IG47T2 val)](a: A): U8 =>
+    let c: IG47C = a
+    c.n
+
+  fun _as_argument[S: (IG47C | IG47D), A: (S & IG47T2 val)](a: A): U8 =>
+    _n(a)
+
+  fun _n(c: IG47C): U8 => c.n
+
+  fun _in_union[A: ((IG47T1 #any & Any val) | IG47E ref)](a: A): U8 =>
+    let x: (IG47T1 val | IG47E ref) = a
+    match x
+    | let t: IG47T1 val => t.num()
+    | let e: IG47E ref => e.inc()
+    end
+
+trait IG47T1
+  fun num(): U8
+trait IG47T2
+
+class val IG47C is (IG47T1 & IG47T2)
+  let n: U8
+  new val create(n': U8) => n = n'
+  fun num(): U8 => n + 10
+
+class val IG47D is IG47T1
+  let _s: String = "D"
+  fun num(): U8 => _s.size().u8()
+
+class IG47E
+  var _n: U8 = 20
+  fun ref inc(): U8 =>
+    _n = _n + 1
+    _n

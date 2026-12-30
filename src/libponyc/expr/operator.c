@@ -1573,19 +1573,19 @@ bool expr_assign(pass_opt_t* opt, ast_t* ast)
   bool fits = false;
 
   if((recovered_left_type != NULL) &&
-    is_subtype(recovered_left_type, wl_type, NULL, opt))
+    is_subtype_value(recovered_left_type, wl_type, NULL, opt))
   {
     r_type = recovered_left_type;
     fits = true;
   } else {
-    fits = is_subtype(r_type, wl_type, &info, opt);
+    fits = is_subtype_value(r_type, wl_type, &info, opt);
   }
 
   if(!fits && assume_complete_this(opt, right))
   {
     errorframe_discard(&info);
     r_type = ast_type(right);
-    fits = is_subtype(r_type, wl_type, &info, opt);
+    fits = is_subtype_value(r_type, wl_type, &info, opt);
   }
 
   if(fits && !is_inferred_local &&
