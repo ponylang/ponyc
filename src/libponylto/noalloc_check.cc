@@ -38,8 +38,8 @@ namespace {
 // that they call, such as ponyint_pagemap_get_chunk. ponyint_gc_native_store
 // and ponyint_gc_native_alias can set an actor flag, and ponyint_assert_fail
 // runs only when a runtime assertion fails, before the program aborts.
-// can_allocate in gc_calls.cc keeps a shorter list because its rule also counts
-// memory writes, such as the flag.
+// can_allocate in src/common/gc_call_redirect.h keeps a shorter list because
+// its rule also counts memory writes, such as the flag.
 static const char* const codegen_non_alloc_names[] = {
   "pony_ctx",
   "ponyint_assert_fail",

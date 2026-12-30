@@ -17,6 +17,14 @@ void cleanup_bc_files(const char** files, size_t count);
 // runtime bitcode adds unnamed private aliases.
 void gensplit_name_local_values(LLVMModuleRef module, size_t index);
 
+// Prepares per-package modules before release ThinLTO bitcode emission.
+// Across all modules, redirects calls from collecting copies to their ordinary
+// methods when the ordinary method cannot allocate or the collecting copy
+// cannot start a collection, and cleans up dead GC frames. Also adds
+// PONY_ATTR_GC_ALLOC_FREE and PONY_ATTR_GC_COLLECT_FREE to eligible
+// definitions and cross-module declarations (see src/common/lto_attributes.h).
+void gensplit_prepare_gc_modules(LLVMModuleRef* modules, size_t count);
+
 PONY_EXTERN_C_END
 
 #endif

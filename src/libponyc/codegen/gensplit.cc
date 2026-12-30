@@ -24,6 +24,7 @@
 #include <llvm/Transforms/Utils/ModuleUtils.h>
 
 #include "../../common/call_targets.h"
+#include "../../common/gc_call_redirect.h"
 
 #include "llvm_config_end.h"
 
@@ -595,6 +596,88 @@ static bool write_module_bitcode(compile_t* c, Module& mod,
   return true;
 }
 
+void gensplit_prepare_gc_modules(LLVMModuleRef* raw_modules, size_t count)
+{
+  SmallVector<Module*, 16> modules;
+  modules.reserve(count);
+  for(size_t i = 0; i < count; i++)
+    modules.push_back(unwrap(raw_modules[i]));
+
+  pony::gc_redirect::DefinitionTable definitions;
+  StringMap<SmallVector<Function*, 4>> decls_by_name;
+  SmallVector<std::pair<Function*, Function*>, 32> all_pairs;
+  SmallPtrSet<const Function*, 32> collecting_fns;
+
+  for(Module* mod : modules)
+  {
+    for(Function& f : *mod)
+    {
+      if(f.getName().empty())
+        continue;
+      if(f.isDeclaration())
+        decls_by_name[f.getName()].push_back(&f);
+      else
+        definitions.record(f);
+    }
+
+    pony::gc_redirect::collect_gc_pairs(*mod, all_pairs, &collecting_fns);
+  }
+
+  if(all_pairs.empty())
+    return;
+
+  DenseMap<Module*, SmallVector<WeakTrackingVH, 8>> dead_frame_seeds;
+  pony::gc_redirect::CrossModuleContext ctx{definitions, decls_by_name};
+  pony::gc_redirect::optimize_gc_pairs(all_pairs, /*early=*/true,
+    [&](Module* mod, Value* seed) { dead_frame_seeds[mod].push_back(seed); },
+    &ctx);
+
+  for(Module* mod : modules)
+  {
+    auto it = dead_frame_seeds.find(mod);
+    if(it != dead_frame_seeds.end())
+      pony::gc_redirect::cleanup_dead_gc_frames(*mod, it->second);
+  }
+
+  // Stamp attributes after cleanup_dead_gc_frames so dead pony.gc.record
+  // inline-asm calls (which have getCalledFunction() == nullptr) do not make
+  // can_allocate return true. Reject collecting calls in can_allocate so a
+  // later ThinLTO redirect of an unredirected collecting call cannot introduce
+  // an allocation into a PONY_ATTR_GC_ALLOC_FREE function.
+  SmallPtrSet<Function*, 32> allocation_free;
+  SmallPtrSet<Function*, 32> collection_free;
+  for(Module* mod : modules)
+  {
+    for(Function& f : *mod)
+    {
+      if(!pony::gc_redirect::is_exact_known_def(&f, &definitions))
+        continue;
+      if(!pony::gc_redirect::can_allocate(&f, /*early=*/true, allocation_free,
+        &definitions, &collecting_fns))
+        f.addFnAttr(PONY_ATTR_GC_ALLOC_FREE);
+      if(f.hasFnAttribute(PONY_ATTR_GC_COLLECTING) &&
+        !pony::gc_redirect::can_collect(&f, collection_free, &definitions))
+        f.addFnAttr(PONY_ATTR_GC_COLLECT_FREE);
+    }
+  }
+
+  for(Module* mod : modules)
+  {
+    for(Function& decl : *mod)
+    {
+      if(!decl.isDeclaration() || decl.getName().empty())
+        continue;
+      Function* def = definitions.lookup_unique(decl.getName());
+      if(def == nullptr || !pony::gc_redirect::is_matching_decl(&decl, def))
+        continue;
+      if(def->hasFnAttribute(PONY_ATTR_GC_ALLOC_FREE))
+        decl.addFnAttr(PONY_ATTR_GC_ALLOC_FREE);
+      if(def->hasFnAttribute(PONY_ATTR_GC_COLLECT_FREE))
+        decl.addFnAttr(PONY_ATTR_GC_COLLECT_FREE);
+    }
+  }
+}
+
 void gensplit_name_local_values(LLVMModuleRef module, size_t index)
 {
   Module& mod = *unwrap(module);
@@ -622,6 +705,15 @@ static bool emit_per_module_bitcode(compile_t* c, const char*** out_files,
 
   const char** files = (const char**)ponyint_pool_alloc_size(
     count * sizeof(const char*));
+
+  if(!c->opt->fat_lto && c->opt->release && count > 1)
+  {
+    SmallVector<LLVMModuleRef, 16> raw_modules;
+    raw_modules.reserve(count);
+    for(size_t i = 0; i < count; i++)
+      raw_modules.push_back(c->per_module_states[i].module);
+    gensplit_prepare_gc_modules(raw_modules.data(), raw_modules.size());
+  }
 
   NoAllocPrep prep;
 
