@@ -857,6 +857,319 @@ def test_detect_ssl():
         shutil.rmtree(tmpdir)
 
 
+def test_parse_netsh_dynamic_ports():
+    default_out = (
+        "\r\nProtocol tcp Dynamic Port Range\r\n"
+        "---------------------------------\r\n"
+        "Start Port      : 49152\r\n"
+        "Number of Ports : 16384\r\n\r\n"
+    )
+    wide_out = (
+        "Protocol tcp Dynamic Port Range\r\n"
+        "Start Port      : 10000\r\n"
+        "Number of Ports : 55535\r\n"
+    )
+    prefixed_out = (
+        "Excluded Number of Ports : 10\r\n"
+        "Number of Ports : 55535\r\n"
+    )
+    check("parse_netsh: reads default 16384",
+          o._parse_netsh_dynamic_ports(default_out) == 16384)
+    check("parse_netsh: reads widened 55535",
+          o._parse_netsh_dynamic_ports(wide_out) == 55535)
+    check("parse_netsh: ignores prefixed label on earlier line",
+          o._parse_netsh_dynamic_ports(prefixed_out) == 55535)
+    check("parse_netsh: rejects value split across newline",
+          o._parse_netsh_dynamic_ports("Number of Ports :\r\n16384\r\n") is None)
+    check("parse_netsh: rejects trailing non-digits",
+          o._parse_netsh_dynamic_ports("Number of Ports : 16384abc\r\n") is None)
+    check("parse_netsh: rejects zero",
+          o._parse_netsh_dynamic_ports("Number of Ports : 0\r\n") is None)
+    check("parse_netsh: accepts lower bound 1",
+          o._parse_netsh_dynamic_ports("Number of Ports : 1\r\n") == 1)
+    check("parse_netsh: accepts upper bound 65535",
+          o._parse_netsh_dynamic_ports("Number of Ports : 65535\r\n") == 65535)
+    check("parse_netsh: rejects above 65535",
+          o._parse_netsh_dynamic_ports("Number of Ports : 65536\r\n") is None)
+    check("parse_netsh: None when field missing",
+          o._parse_netsh_dynamic_ports("Start Port : 49152\r\n") is None)
+    check("parse_netsh: None on empty string",
+          o._parse_netsh_dynamic_ports("") is None)
+
+
+def test_probe_windows_dynamic_ports():
+    import subprocess as sp
+
+    class _FakeCompleted:
+        def __init__(self, returncode, stdout):
+            self.returncode = returncode
+            self.stdout = stdout
+
+    def make_runner(responses):
+        def fake_run(cmd, **_kwargs):
+            family = cmd[2]
+            resp = responses[family]
+            if isinstance(resp, Exception):
+                raise resp
+            return resp
+        return fake_run
+
+    logs = []
+    run_both = make_runner({
+        "ipv4": _FakeCompleted(0, b"Number of Ports : 55535\r\n"),
+        "ipv6": _FakeCompleted(0, b"Number of Ports : 16384\r\n"),
+    })
+    check("probe_windows_dynamic_ports: takes min across ipv4 and ipv6",
+          o.probe_windows_dynamic_ports(run=run_both, log=logs.append) == 16384
+          and len(logs) == 0)
+
+    logs.clear()
+    run_bytes = make_runner({
+        "ipv4": _FakeCompleted(0, b"\xff\xfe\r\nNumber of Ports : 20000\r\n"),
+        "ipv6": _FakeCompleted(0, b"Number of Ports : 55535\r\n"),
+    })
+    check("probe_windows_dynamic_ports: decodes non-UTF8 bytes",
+          o.probe_windows_dynamic_ports(run=run_bytes, log=logs.append) == 20000
+          and len(logs) == 0)
+
+    logs.clear()
+    run_one_wide = make_runner({
+        "ipv4": _FakeCompleted(1, b""),
+        "ipv6": _FakeCompleted(0, b"Number of Ports : 55535\r\n"),
+    })
+    check("probe_windows_dynamic_ports: caps widened surviving family at default on failure",
+          o.probe_windows_dynamic_ports(run=run_one_wide, log=logs.append)
+          == o.WINDOWS_DEFAULT_DYNAMIC_PORTS
+          and len(logs) == 1)
+
+    logs.clear()
+    run_one_narrow = make_runner({
+        "ipv4": _FakeCompleted(1, b""),
+        "ipv6": _FakeCompleted(0, b"Number of Ports : 8000\r\n"),
+    })
+    check("probe_windows_dynamic_ports: keeps surviving family narrower than default",
+          o.probe_windows_dynamic_ports(run=run_one_narrow, log=logs.append) == 8000
+          and len(logs) == 1)
+
+    logs.clear()
+    run_unparseable_one = make_runner({
+        "ipv4": _FakeCompleted(0, b"Anzahl von Ports : 55535\r\n"),
+        "ipv6": _FakeCompleted(0, b"Number of Ports : 8000\r\n"),
+    })
+    check("probe_windows_dynamic_ports: warns on unparseable family and keeps min",
+          o.probe_windows_dynamic_ports(run=run_unparseable_one, log=logs.append) == 8000
+          and len(logs) == 1)
+
+    logs.clear()
+    run_unparseable_both = make_runner({
+        "ipv4": _FakeCompleted(0, b"Start Port : 49152\r\n"),
+        "ipv6": _FakeCompleted(0, b"Number of Ports : 99999\r\n"),
+    })
+    check("probe_windows_dynamic_ports: falls back to default when both unparseable",
+          o.probe_windows_dynamic_ports(run=run_unparseable_both, log=logs.append)
+          == o.WINDOWS_DEFAULT_DYNAMIC_PORTS
+          and len(logs) == 3)
+
+    logs.clear()
+    run_fail = make_runner({
+        "ipv4": OSError("missing netsh"),
+        "ipv6": sp.TimeoutExpired(["netsh"], 10),
+    })
+    check("probe_windows_dynamic_ports: falls back to default when both fail",
+          o.probe_windows_dynamic_ports(run=run_fail, log=logs.append)
+          == o.WINDOWS_DEFAULT_DYNAMIC_PORTS
+          and len(logs) == 3)
+
+
+def test_windows_port_budget_and_cap():
+    check("windows_port_budget: 16384 -> 12288",
+          o._windows_port_budget(16384) == 12288)
+    check("windows_port_budget: 55535 -> 41651",
+          o._windows_port_budget(55535) == 41651)
+    check("windows_port_budget: clamps low counts up to MIN_CONNECTIONS",
+          o._windows_port_budget(100) == o.MIN_CONNECTIONS)
+
+    check("effective_max_connections: non-Windows preserves None",
+          o._effective_max_connections(None, None) is None)
+    check("effective_max_connections: non-Windows preserves explicit cap",
+          o._effective_max_connections(25000, None) == 25000)
+    check("effective_max_connections: Windows caps unset max to budget",
+          o._effective_max_connections(None, 12288) == 12288)
+    check("effective_max_connections: Windows lowers larger cap to budget",
+          o._effective_max_connections(20000, 12288) == 12288)
+    check("effective_max_connections: Windows keeps smaller explicit cap",
+          o._effective_max_connections(1000, 12288) == 1000)
+
+
+def test_connections_used():
+    cfg = {"workload": {"connections": 1000}}
+    clean = o.RunResult(
+        "pass", 0, None,
+        "RESULT connections=800 spawned=800 completed=800 failed=0 "
+        "verified=800 mismatched=0\nPASS\n", "")
+    partial = o.RunResult(
+        "fail", 1, None,
+        "RESULT connections=1000 spawned=900 completed=756 failed=144 "
+        "verified=756 mismatched=0\nFAIL\n", "")
+    completed_only = o.RunResult(
+        "pass", 0, None,
+        "RESULT connections=1000 completed=450\n", "")
+    zero_result = o.RunResult(
+        "fail", 1, None,
+        "RESULT connections=1000 spawned=0 completed=0 failed=0 "
+        "verified=0 mismatched=0\n", "")
+    crashed = o.RunResult("fail", None, "SIGSEGV", "", "")
+    check("connections_used: clean RESULT uses spawned/completed over config",
+          o._connections_used(cfg, clean) == 800)
+    check("connections_used: partial failure uses max(spawned, completed)",
+          o._connections_used(cfg, partial) == 900)
+    check("connections_used: uses completed when spawned is absent",
+          o._connections_used(cfg, completed_only) == 450)
+    check("connections_used: zero RESULT counts fall back to configured count",
+          o._connections_used(cfg, zero_result) == 1000)
+    check("connections_used: missing RESULT falls back to configured count",
+          o._connections_used(cfg, crashed) == 1000)
+
+
+def test_windows_port_budget_pacer():
+    for args in ((0, 125.0), (-1, 125.0), (1000, 0.0), (1000, -5.0)):
+        try:
+            o._WindowsPortBudget(*args)
+            check("port_budget: rejects invalid args %r" % (args,), False)
+        except ValueError:
+            check("port_budget: rejects invalid args %r" % (args,), True)
+
+    def make_pacer(budget, tw=125.0, start=0.0):
+        now = [start]
+        sleeps = []
+
+        def fake_sleep(dt):
+            sleeps.append(dt)
+            now[0] += dt
+
+        pacer = o._WindowsPortBudget(
+            budget, time_wait_seconds=tw,
+            poll=lambda: now[0], sleep=fake_sleep, log=lambda _msg: None)
+        return pacer, now, sleeps
+
+    pacer, now, sleeps = make_pacer(1000)
+    pacer.record(0)
+    check("port_budget: record(0) leaves empty window unblocked",
+          pacer.wait_for_capacity(2000) and sleeps == [])
+
+    pacer, now, sleeps = make_pacer(1000)
+    pacer.record(600)
+    check("port_budget: exact fit does not sleep",
+          pacer.wait_for_capacity(400) and sleeps == [])
+    pacer.record(-500)
+    now[0] = 10.0
+    ok = pacer.wait_for_capacity(401)
+    check("port_budget: off-by-one sleeps exact wait (negative record ignored)",
+          ok and len(sleeps) == 1 and abs(sleeps[0] - 115.0) < 1e-9
+          and abs(now[0] - 125.0) < 1e-9)
+
+    logs_evict = []
+    now_ev = [0.0]
+    sleeps_ev = []
+    pacer = o._WindowsPortBudget(
+        1000, time_wait_seconds=125.0,
+        poll=lambda: now_ev[0],
+        sleep=lambda dt: (sleeps_ev.append(dt), now_ev.__setitem__(0, now_ev[0] + dt)),
+        log=logs_evict.append)
+    pacer.record(1000)
+    now_ev[0] = 125.0
+    check("port_budget: entry at exact expiry evicted without sleep or log",
+          pacer.wait_for_capacity(1000, deadline=125.0)
+          and sleeps_ev == [] and logs_evict == [])
+
+    # Float64 boundary: (3.651 + 124.99) - 3.641 == 124.99999999999999 < 125.0,
+    # so elapsed-time eviction would spin; expiry-timestamp eviction finishes in
+    # one sleep and frees the budget for follow-up calls.
+    pacer, now, sleeps = make_pacer(1000, tw=125.0, start=3.641)
+    pacer.record(1000)
+    now[0] = 3.651
+    ok1 = pacer.wait_for_capacity(100)
+    pacer.record(100)
+    ok2 = pacer.wait_for_capacity(900, deadline=now[0])
+    check("port_budget: float64 boundary evicts in one sleep without spin",
+          ok1 and ok2 and len(sleeps) == 1 and now[0] >= 3.641 + 125.0)
+
+    pacer, now, sleeps = make_pacer(1000, tw=100.0, start=0.0)
+    pacer.record(300)  # expires at 100
+    now[0] = 20.0
+    pacer.record(400)  # expires at 120
+    now[0] = 40.0
+    pacer.record(300)  # expires at 140 (in_window=1000)
+    now[0] = 50.0
+    # Need 600 -> must free at least 600 -> both 300 (100) and 400 (120) must expire.
+    ok = pacer.wait_for_capacity(600)
+    check("port_budget: multi-entry eviction sleeps once to target expiry",
+          ok and len(sleeps) == 1 and abs(sleeps[0] - 70.0) < 1e-9
+          and abs(now[0] - 120.0) < 1e-9)
+    # Only (140, 300) should remain at t=120: 700 fits immediately, 701 waits to 140.
+    check("port_budget: multi-entry eviction removes all expired entries",
+          pacer.wait_for_capacity(700, deadline=120.0) and len(sleeps) == 1)
+    check("port_budget: multi-entry eviction keeps unexpired entries",
+          pacer.wait_for_capacity(701) and len(sleeps) == 2
+          and abs(sleeps[1] - 20.0) < 1e-9 and abs(now[0] - 140.0) < 1e-9)
+
+    pacer, now, sleeps = make_pacer(1000, tw=100.0, start=0.0)
+    pacer.record(300)  # expires at 100
+    now[0] = 20.0
+    pacer.record(400)  # expires at 120
+    now[0] = 40.0
+    pacer.record(300)  # expires at 140
+    now[0] = 120.0
+    check("port_budget: single _evict pass clears multiple expired entries",
+          pacer.wait_for_capacity(700, deadline=120.0) and sleeps == [])
+
+    pacer, now, sleeps = make_pacer(10000, tw=100.0, start=35.0)
+    pacer.record(4000)  # expires at 135
+    now[0] = 75.0
+    pacer.record(6000)  # expires at 175
+    now[0] = 80.0
+    # Need 5000 -> entry 0 (135) frees 4000 (not enough), entry 1 (175) >= deadline 160.
+    ok = pacer.wait_for_capacity(5000, deadline=160.0)
+    check("port_budget: multi-entry deadline returns False with zero sleep",
+          (not ok) and sleeps == [] and now[0] == 80.0)
+
+    pacer, now, sleeps = make_pacer(1000, tw=100.0, start=0.0)
+    pacer.record(1000)  # expires at 100
+    now[0] = 50.0
+    check("port_budget: target_expires == deadline returns False without sleep",
+          (not pacer.wait_for_capacity(1, deadline=100.0)) and sleeps == [])
+    check("port_budget: target_expires < deadline sleeps and returns True",
+          pacer.wait_for_capacity(1, deadline=101.0)
+          and len(sleeps) == 1 and abs(now[0] - 100.0) < 1e-9)
+
+    now_e = [10.0]
+    sleeps_e = []
+
+    def early_sleep(dt):
+        sleeps_e.append(dt)
+        now_e[0] += dt / 2.0 if len(sleeps_e) == 1 else dt
+
+    pacer_e = o._WindowsPortBudget(
+        1000, time_wait_seconds=100.0,
+        poll=lambda: now_e[0], sleep=early_sleep, log=lambda _msg: None)
+    pacer_e.record(1000)  # expires at 110
+    now_e[0] = 20.0
+    ok = pacer_e.wait_for_capacity(100)
+    check("port_budget: early wakeup retries until expiry",
+          ok and len(sleeps_e) == 2 and abs(now_e[0] - 110.0) < 1e-9)
+
+    pacer, now, sleeps = make_pacer(1000, tw=100.0, start=0.0)
+    check("port_budget: needed > budget on empty window returns True",
+          pacer.wait_for_capacity(2000) and sleeps == [])
+    pacer.record(500)  # expires at 100
+    now[0] = 10.0
+    pacer.record(400)  # expires at 110
+    now[0] = 20.0
+    ok = pacer.wait_for_capacity(2000)
+    check("port_budget: needed > budget drains full window without hang",
+          ok and len(sleeps) == 1 and abs(now[0] - 110.0) < 1e-9)
+
+
 def main():
     for fn in (test_resolve_config_deterministic, test_clamp_run,
                test_memory_budget, test_memory_budget_trims,
@@ -871,7 +1184,10 @@ def main():
                test_parse_done, test_is_progress, test_classify_outcome,
                test_is_failure, test_watch_for_progress, test_run_once,
                test_run_under_lldb, test_rlimit_as_supported,
-               test_detect_ssl):
+               test_detect_ssl, test_parse_netsh_dynamic_ports,
+               test_probe_windows_dynamic_ports,
+               test_windows_port_budget_and_cap, test_connections_used,
+               test_windows_port_budget_pacer):
         fn()
     if FAILURES:
         print("\n%d failure(s): %s" % (len(FAILURES), ", ".join(FAILURES)))

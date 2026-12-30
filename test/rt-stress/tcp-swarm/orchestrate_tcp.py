@@ -19,6 +19,7 @@ the optional lldb crash-backtrace wrapper -- is ported from ponyc's tcp-swarm
 orchestrator.
 """
 import argparse
+import collections
 import json
 import os
 import random
@@ -69,6 +70,14 @@ DEFAULT_TIMEOUT_SECONDS = 6000
 # exposed -- confirm with a raised-cap run if you want the budget to be a tight bound.
 DEFAULT_MEM_LIMIT_MB = 14336
 
+# Windows tracks client ephemeral ports per local address across TIME_WAIT
+# (default 120s) and defaults to 16384 dynamic ports per address family.
+# Headroom leaves ports for OS/background sockets, excluded ranges, and
+# listeners; the window adds a 5s margin above default TIME_WAIT.
+WINDOWS_DEFAULT_DYNAMIC_PORTS = 16384
+WINDOWS_PORT_HEADROOM = 0.75
+WINDOWS_TIME_WAIT_SECONDS = 125.0
+
 
 def info(message):
     print(message, flush=True)
@@ -91,8 +100,9 @@ def die(message):
 # magnitudes are bucketed small/medium/large at 25/50/25, then uniform within the
 # bucket.
 
-# The default profile: Linux and Windows, whose loopback has no shared buffer pool, so
-# the full lever ranges run as drawn.
+# The default profile: Linux runs the full lever ranges as drawn; Windows draws
+# from this profile and applies a post-draw connections cap to fit its active
+# dynamic TCP port range.
 DEFAULT_PROFILE = {
     "write_shapes": ["write", "writev"],
     # writev buffer counts (writev only). 2048 exceeds POSIX IOV_MAX (1024): drawn with
@@ -357,9 +367,9 @@ def resolve_config(master_seed, max_threads, max_connections=None,
     after it would remap across hosts.
 
     max_connections, if set, caps the drawn connection count after the draw (no rng
-    consumed, so within-host seed stability holds). Windows CI passes a small value
-    because Windows opens TCP connections very slowly -- ~5.5/s, so 10k connections
-    is ~30 min and 100k would never finish inside the job's time budget.
+    consumed, so within-host seed stability holds). On Windows, capping each seed
+    keeps individual runs inside the ephemeral port pool and spreads coverage across
+    more seeds inside the TIME_WAIT window.
 
     profile names the host workload profile the draw pulls every list from (see
     WORKLOAD_PROFILES); main() selects it from the platform. The profiles are fully
@@ -399,8 +409,8 @@ def resolve_config(master_seed, max_threads, max_connections=None,
     # stable). Keeps connections and payload; trims messages, then connections.
     workload["connections"], workload["messages"] = clamp_run(
         workload["connections"], workload["messages"], payload)
-    # Hard connection cap (Windows, where opens are slow). Applied after the ceiling
-    # clamp; only lowers connections, so both ceilings still hold. No rng consumed.
+    # Hard connection cap. Applied after the ceiling clamp; only lowers
+    # connections, so both ceilings still hold. No rng consumed.
     if max_connections is not None:
         workload["connections"] = min(workload["connections"], max_connections)
 
@@ -672,6 +682,156 @@ def run_under_lldb(binary, lldb, config, timeout, mem_limit_bytes,
     return RunResult("pass" if code == 0 else "fail", code, None, stdout, stderr)
 
 
+_NETSH_PORTS_RE = re.compile(
+    r"^[ \t]*Number of Ports[ \t]*:[ \t]*(\d+)[ \t]*\r?$",
+    re.IGNORECASE | re.MULTILINE,
+)
+
+
+def _parse_netsh_dynamic_ports(output):
+    """Parse the dynamic port count from `netsh int <family> show dynamicport tcp`
+    output, or return None if missing or out of range (1..65535)."""
+    match = _NETSH_PORTS_RE.search(output)
+    if match is None:
+        return None
+    count = int(match.group(1))
+    if not (1 <= count <= 65535):
+        return None
+    return count
+
+
+def probe_windows_dynamic_ports(run=subprocess.run, log=info):
+    """Return the active Windows dynamic TCP port count across IPv4 and IPv6.
+    Takes the minimum across both families, substituting
+    WINDOWS_DEFAULT_DYNAMIC_PORTS for any family whose `netsh` output cannot be
+    read so an unprobed family is never over-committed."""
+    counts = []
+    parsed_any = False
+    for family in ("ipv4", "ipv6"):
+        cmd = ["netsh", "int", family, "show", "dynamicport", "tcp"]
+        try:
+            result = run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                         timeout=10)
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            log("warning: could not probe Windows %s dynamic ports (%s)"
+                % (family, exc))
+            counts.append(WINDOWS_DEFAULT_DYNAMIC_PORTS)
+            continue
+        if result.returncode != 0:
+            log("warning: netsh %s dynamicport probe exited with status %d"
+                % (family, result.returncode))
+            counts.append(WINDOWS_DEFAULT_DYNAMIC_PORTS)
+            continue
+        count = _parse_netsh_dynamic_ports(_decode(result.stdout))
+        if count is None:
+            log("warning: could not parse Windows %s dynamic port count"
+                % family)
+            counts.append(WINDOWS_DEFAULT_DYNAMIC_PORTS)
+            continue
+        parsed_any = True
+        counts.append(count)
+    if not parsed_any:
+        log("warning: falling back to %d Windows dynamic ports"
+            % WINDOWS_DEFAULT_DYNAMIC_PORTS)
+    return min(counts)
+
+
+def _windows_port_budget(dynamic_ports):
+    """Usable per-window connection budget derived from the host's dynamic port
+    count, never below MIN_CONNECTIONS."""
+    return max(MIN_CONNECTIONS, int(dynamic_ports * WINDOWS_PORT_HEADROOM))
+
+
+def _effective_max_connections(max_connections, port_budget):
+    """Return the lower of `max_connections` and `port_budget`, ignoring `None`."""
+    if port_budget is None:
+        return max_connections
+    if max_connections is None:
+        return port_budget
+    return min(max_connections, port_budget)
+
+
+def _connections_used(config, result):
+    """Client connections a finished seed consumed for TIME_WAIT accounting.
+    Returns `max(spawned, completed)` from `RESULT` when positive, or the
+    configured connection count otherwise."""
+    parsed = parse_result(result.stdout)
+    used = max(parsed.get("spawned", 0), parsed.get("completed", 0))
+    return used if used > 0 else config["workload"]["connections"]
+
+
+class _WindowsPortBudget:
+    """Sliding-window pacer for Windows TCP TIME_WAIT ephemeral ports.
+
+    Holds each finished seed's connection count for `time_wait_seconds`. Before
+    starting the next seed, blocks until enough older entries expire for the
+    next seed to fit inside `port_budget` (or returns False without sleeping if
+    waiting would reach a deadline).
+    """
+
+    def __init__(self, port_budget, time_wait_seconds=WINDOWS_TIME_WAIT_SECONDS,
+                 poll=time.monotonic, sleep=time.sleep, log=info):
+        if port_budget <= 0:
+            raise ValueError("port_budget must be positive (got %r)"
+                             % (port_budget,))
+        if time_wait_seconds <= 0:
+            raise ValueError("time_wait_seconds must be positive (got %r)"
+                             % (time_wait_seconds,))
+        self.port_budget = port_budget
+        self.time_wait_seconds = time_wait_seconds
+        self._poll = poll
+        self._sleep = sleep
+        self._log = log
+        self._window = collections.deque()
+
+    def _evict(self, now):
+        while self._window and (self._window[0][0] <= now):
+            self._window.popleft()
+
+    def wait_for_capacity(self, needed, deadline=None):
+        """Wait until `needed` connections fit in `port_budget`, or return False
+        without sleeping if waiting would reach or pass `deadline`."""
+        now = self._poll()
+        self._evict(now)
+        in_window = sum(conns for _, conns in self._window)
+        if (not self._window) or ((in_window + needed) <= self.port_budget):
+            return True
+
+        freed = 0
+        target_expires = self._window[-1][0]
+        for expires_at, conns in self._window:
+            freed += conns
+            target_expires = expires_at
+            if (in_window - freed + needed) <= self.port_budget:
+                break
+
+        wait = max(0.0, target_expires - now)
+        if (deadline is not None) and (target_expires >= deadline):
+            self._log(
+                "stopping soak: waiting %.1fs for Windows TIME_WAIT ports "
+                "(%d/%d in window, next=%d) reaches or exceeds remaining time "
+                "budget"
+                % (wait, in_window, self.port_budget, needed))
+            return False
+
+        self._log(
+            "waiting %.1fs for Windows TIME_WAIT ports to clear "
+            "(%d/%d in window, next=%d)"
+            % (wait, in_window, self.port_budget, needed))
+        while now < target_expires:
+            self._sleep(target_expires - now)
+            now = self._poll()
+        self._evict(now)
+        return True
+
+    def record(self, connections):
+        """Record `connections` consumed by a finished seed; ignores
+        non-positive counts."""
+        if connections > 0:
+            self._window.append(
+                (self._poll() + self.time_wait_seconds, connections))
+
+
 def probe_max_threads(binary):
     """The runtime's physical core count -- the ceiling --ponymaxthreads is checked
     against. Ask for an impossible count and parse the number the runtime rejects
@@ -853,9 +1013,10 @@ def main():
     selector.add_argument("--seeds", default=None,
                           help="run this comma-separated list of seeds")
     selector.add_argument("--replay", type=int, default=None,
-                          help="reproduce this seed's WORKLOAD exactly; note "
+                          help="reproduce this seed's WORKLOAD; note "
                                "--ponymaxthreads is re-drawn against the local "
-                               "core count, so the runtime backdrop can differ "
+                               "core count and Windows caps connections to its "
+                               "dynamic port budget, so replays can differ "
                                "across hosts")
     selector.add_argument("--budget-seconds", type=int, default=None,
                           help="run seeds from --start until this many seconds "
@@ -870,8 +1031,9 @@ def main():
                              "point is stopped (outcome 'incomplete'), not failed")
     parser.add_argument("--mem-limit-mb", type=int, default=DEFAULT_MEM_LIMIT_MB)
     parser.add_argument("--max-connections", type=int, default=None,
-                        help="cap each seed's drawn connection count (Windows CI "
-                             "passes a small value -- Windows opens sockets slowly)")
+                        help="cap each seed's drawn connection count (e.g. to "
+                             "increase seed diversity inside Windows's TIME_WAIT "
+                             "port window)")
     args = parser.parse_args()
     validate_args(args.no_progress_seconds, args.timeout_seconds,
                   args.mem_limit_mb, args.max_connections)
@@ -895,21 +1057,49 @@ def main():
     # machine driving loopback -- so it can't be forgotten by a missed CI flag.
     profile = "macos" if sys.platform == "darwin" else "default"
 
-    def run_seed(seed):
-        config = resolve_config(seed, max_threads, args.max_connections, profile)
+    if sys.platform == "win32":
+        dynamic_ports = probe_windows_dynamic_ports()
+        port_budget_cap = _windows_port_budget(dynamic_ports)
+        port_pacer = _WindowsPortBudget(port_budget_cap)
+        effective_max_conns = _effective_max_connections(
+            args.max_connections, port_budget_cap)
+        info("Windows dynamic TCP ports: %d (per-window budget: %d, "
+             "per-seed cap: %d)"
+             % (dynamic_ports, port_budget_cap, effective_max_conns))
+        if (args.max_connections is not None) and (
+                args.max_connections > port_budget_cap):
+            info("clamping --max-connections from %d to Windows port budget %d"
+                 % (args.max_connections, port_budget_cap))
+    else:
+        port_budget_cap = None
+        port_pacer = None
+        effective_max_conns = _effective_max_connections(
+            args.max_connections, port_budget_cap)
+
+    def run_seed(seed, deadline=None):
+        config = resolve_config(seed, max_threads, effective_max_conns, profile)
+        if port_pacer is not None:
+            if not port_pacer.wait_for_capacity(
+                    config["workload"]["connections"], deadline=deadline):
+                return False
         result = execute(binary, config, args.out,
                          args.timeout_seconds, mem_limit_bytes,
                          args.no_progress_seconds, args.lldb)
+        if port_pacer is not None:
+            port_pacer.record(_connections_used(config, result))
         if _is_failure(result.outcome):
             failures.append(seed)
+        return True
 
     if args.budget_seconds is not None:
         if args.budget_seconds <= 0:
             die("--budget-seconds must be positive (got %d)" % args.budget_seconds)
         start_time = time.monotonic()
+        deadline = start_time + args.budget_seconds
         seed = args.start
-        while (time.monotonic() - start_time) < args.budget_seconds:
-            run_seed(seed)
+        while time.monotonic() < deadline:
+            if not run_seed(seed, deadline=deadline):
+                break
             seed += 1
     else:
         for seed in resolve_seeds(args):
