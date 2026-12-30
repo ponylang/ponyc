@@ -310,6 +310,9 @@ bool type_has_typeparamref(ast_t* type);
 /**
  * If the upper bounds of a typeparamref is a subtype of a type T, then every
  * possible binding of the typeparamref is a subtype of T.
+ *
+ * The bound can be narrower where subtype_uses_value_rules is true, so don't
+ * keep it for another check.
  */
 ast_t* typeparam_upper(ast_t* typeparamref, pass_opt_t* opt);
 
@@ -343,7 +346,10 @@ combine_caps_t typeparam_combine_constraint_caps(ast_t* constraint,
 
 /**
  * Like typeparam_upper, but a union, intersection or tuple can keep the type
- * aliases that are in the constraint. The bound itself is never an alias.
+ * aliases that are in the constraint. The bound itself is never an alias. Where
+ * subtype_uses_value_rules is true, the bound for a large alias (over the
+ * narrowing size limit) can also allow capabilities that the one from
+ * typeparam_upper doesn't.
  *
  * Use this for a walk that records its answer for each alias. The aliases stand
  * for a type that can be exponentially larger than they are, and

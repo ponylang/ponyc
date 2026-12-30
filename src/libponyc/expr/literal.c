@@ -1571,7 +1571,7 @@ static bool coerce_literal_to_type(ast_t** astp, ast_t* target_type,
 
         // The argument can be an array, or a `recover` with another type or
         // capability. The branches of an iftype can fit when its type doesn't.
-        if(!is_subtype(ast_type(arg), operand_type, &info, opt) &&
+        if(!is_subtype_value(ast_type(arg), operand_type, &info, opt) &&
           !control_retype_to_fit(opt, arg, operand_type, CONTROL_FIT_NORMAL,
             &info))
         {
@@ -2089,6 +2089,8 @@ static bool literal_can_coerce(ast_t* literal_expr, ast_t* target_type,
         {
           outside = number_type(recv_outside);
 
+          // Keep plain is_subtype here: literal_can_coerce also serves
+          // call-site type-argument inference (literal_fits_type_impl).
           if((arg_outside != NULL) &&
             !is_subtype(arg_outside, outside, NULL, opt))
           {

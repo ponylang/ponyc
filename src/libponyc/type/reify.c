@@ -6008,10 +6008,15 @@ static bool meets_constraint(ast_t* typeparam, ast_t* typearg,
 
   ast_t* r_constraint = reify(ast_childidx(typeparam, 1), typeparams,
     typeargs, opt, true);
+  // Method comparisons rely on constraint checks, so disable value rules even
+  // when called from a value check.
+  bool saved = opt->check.checking_value;
+  opt->check.checking_value = false;
   bool ok = (guard_stopped != NULL) ?
     is_subtype_constraint_noting_guard(typearg, r_constraint, guard_stopped,
       opt) :
     is_subtype_constraint(typearg, r_constraint, errorf, opt);
+  opt->check.checking_value = saved;
   ast_free_unattached(r_constraint);
   return ok;
 }

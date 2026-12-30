@@ -3264,48 +3264,74 @@ static bool isect_members_sub_x(ast_t* sub, ast_t* super,
 
 // If there are more choices than that, some can be impossible. This is the most
 // types that an intersection can have for a search for those, which compares
-// each type with all the others.
+// each type with all the others. It's also the most types that one can have if
+// with_bounds adds to it.
 #define DISTRIBUTE_TYPES_MAX 256
+
+// The most types in the constraints of the type parameters in one intersection
+// for with_bounds. The check can start again for each type parameter in a
+// long chain of them, so this has to be small.
+#define BOUNDS_MAX 64
+
+// The most choices to check for an intersection with the bounds that
+// with_bounds adds. Each choice has the type parameters and the members of
+// their bounds.
+#define BOUNDS_CHOICES_MAX 128
+
+// Whether `type` is a union, or an intersection or an alias with one in it.
+// This doesn't look into tuples, type arguments or the constraints of type
+// parameters.
+static bool has_union(ast_t* type)
+{
+  switch(ast_id(type))
+  {
+    case TK_UNIONTYPE:
+      return true;
+
+    case TK_ISECTTYPE:
+      for(ast_t* c = ast_child(type); c != NULL; c = ast_sibling(c))
+      {
+        if(has_union(c))
+          return true;
+      }
+
+      return false;
+
+    case TK_TYPEALIASREF:
+    {
+      ast_t* unfolded = count_unfolded(typealias_unfold(type));
+      bool r = (unfolded != NULL) && has_union(unfolded);
+      ast_free_unattached(unfolded);
+      return r;
+    }
+
+    default: {}
+  }
+
+  return false;
+}
 
 bool isect_has_union_part(ast_t* type)
 {
   pony_assert(ast_id(type) == TK_ISECTTYPE);
+  return has_union(type);
+}
 
-  for(ast_t* child = ast_child(type); child != NULL;
-    child = ast_sibling(child))
-  {
-    switch(ast_id(child))
-    {
-      case TK_UNIONTYPE:
-        return true;
+// Whether no value can have both the type `a` and the type `b`, because `a` is
+// a class, a primitive, an actor or a struct, and `b` is another one or a trait
+// that `a` doesn't provide. A type parameter `b` stands for its constraint.
+// This doesn't compare methods.
+static bool name_rules_out(ast_t* a, ast_t* b)
+{
+  if(ast_id(b) == TK_TYPEPARAMREF)
+    b = typeparam_constraint(b);
 
-      case TK_ISECTTYPE:
-        if(isect_has_union_part(child))
-          return true;
-        break;
+  if((b == NULL) || (ast_id(a) != TK_NOMINAL) || !is_known(a))
+    return false;
 
-      case TK_TYPEALIASREF:
-      {
-        ast_t* unfolded = count_unfolded(typealias_unfold(child));
-
-        if(unfolded == NULL)
-          break;
-
-        bool r = (ast_id(unfolded) == TK_UNIONTYPE) ||
-          ((ast_id(unfolded) == TK_ISECTTYPE) &&
-            isect_has_union_part(unfolded));
-        ast_free_unattached(unfolded);
-
-        if(r)
-          return true;
-        break;
-      }
-
-      default: {}
-    }
-  }
-
-  return false;
+  return is_distinct_concrete_nominal(a, b) ||
+    ((ast_id(b) == TK_NOMINAL) && is_entity(b, TK_TRAIT) &&
+      !entity_provides_def((ast_t*)ast_data(a), (ast_t*)ast_data(b)));
 }
 
 // Whether no value can have both the type `a` and the type `b`, because `a` is
@@ -3322,11 +3348,7 @@ static bool concrete_rules_out(ast_t* a, ast_t* b, bool* stopped,
   if((b == NULL) || (ast_id(a) != TK_NOMINAL) || !is_known(a))
     return false;
 
-  if(is_distinct_concrete_nominal(a, b))
-    return true;
-
-  if((ast_id(b) == TK_NOMINAL) && is_entity(b, TK_TRAIT) &&
-    !entity_provides_def((ast_t*)ast_data(a), (ast_t*)ast_data(b)))
+  if(name_rules_out(a, b))
     return true;
 
   // Some type arguments can make `a` a subtype of `b`.
@@ -3606,14 +3628,15 @@ static ast_t* simplified(ast_t* type)
 }
 
 // Whether no value can have both the types `a` and `b`, which simplify made.
-// False if it can't tell.
-static bool operands_rule_out(ast_t* a, ast_t* b, pass_opt_t* opt)
+// False if it can't tell. When `by_name` is true, only type names rule out a
+// concrete type (never interfaces).
+static bool operands_rule_out(ast_t* a, ast_t* b, bool by_name, pass_opt_t* opt)
 {
   if(ast_id(a) == TK_ISECTTYPE)
   {
     for(ast_t* c = ast_child(a); c != NULL; c = ast_sibling(c))
     {
-      if(operands_rule_out(c, b, opt))
+      if(operands_rule_out(c, b, by_name, opt))
         return true;
     }
 
@@ -3624,7 +3647,7 @@ static bool operands_rule_out(ast_t* a, ast_t* b, pass_opt_t* opt)
   {
     for(ast_t* c = ast_child(a); c != NULL; c = ast_sibling(c))
     {
-      if(!operands_rule_out(c, b, opt))
+      if(!operands_rule_out(c, b, by_name, opt))
         return false;
     }
 
@@ -3632,7 +3655,10 @@ static bool operands_rule_out(ast_t* a, ast_t* b, pass_opt_t* opt)
   }
 
   if((ast_id(b) == TK_ISECTTYPE) || (ast_id(b) == TK_UNIONTYPE))
-    return operands_rule_out(b, a, opt);
+    return operands_rule_out(b, a, by_name, opt);
+
+  if(by_name)
+    return name_rules_out(a, b) || name_rules_out(b, a);
 
   bool ignored = false;
   return concrete_rules_out(a, b, &ignored, opt) ||
@@ -3641,7 +3667,7 @@ static bool operands_rule_out(ast_t* a, ast_t* b, pass_opt_t* opt)
 
 // Removes each member of a union in `isect`, which simplify made, that another
 // operand of `isect` rules out.
-static void drop_impossible_members(ast_t* isect, pass_opt_t* opt)
+static void drop_impossible_members(ast_t* isect, bool by_name, pass_opt_t* opt)
 {
   // The members that others are compared with are the same ones for every
   // order, because nothing is removed before the end.
@@ -3658,7 +3684,7 @@ static void drop_impossible_members(ast_t* isect, pass_opt_t* opt)
 
       for(ast_t* other = ast_child(isect); possible && (other != NULL);
         other = ast_sibling(other))
-        possible = (other == u) || !operands_rule_out(m, other, opt);
+        possible = (other == u) || !operands_rule_out(m, other, by_name, opt);
 
       if(!possible)
         impossible = astlist_push(impossible, m);
@@ -3722,6 +3748,9 @@ typedef struct
   // Whether a check of two types in the intersection so far stopped without an
   // answer. A value that has both might not exist then.
   bool stopped;
+
+  // Whether only name_rules_out makes a choice impossible.
+  bool by_name;
 } distribute_t;
 
 // Whether a member of the intersection `sub` is a subtype of `super` by itself.
@@ -3859,7 +3888,9 @@ static bool check_choices(distribute_t* d, ast_t* isect, astlist_t* types)
   for(ast_t* m = ast_child(isect); possible && (m != NULL);
     m = ast_sibling(m))
   {
-    possible = !concrete_rules_out(m, type, &d->stopped, d->opt) &&
+    possible = d->by_name ?
+      !name_rules_out(m, type) && !name_rules_out(type, m) :
+      !concrete_rules_out(m, type, &d->stopped, d->opt) &&
       !concrete_rules_out(type, m, &d->stopped, d->opt);
   }
 
@@ -3879,7 +3910,7 @@ static bool check_choices(distribute_t* d, ast_t* isect, astlist_t* types)
 // with the types in `isect` can have. False if one of the types can't be
 // added, or if it can't tell.
 static bool add_possible_choice(ast_t* type, ast_t* isect, bool unions,
-  pass_opt_t* opt)
+  bool by_name, pass_opt_t* opt)
 {
   switch(ast_id(type))
   {
@@ -3891,8 +3922,8 @@ static bool add_possible_choice(ast_t* type, ast_t* isect, bool unions,
       {
         size_t count = ast_childcount(isect);
 
-        if(add_possible_choice(c, isect, false, opt) &&
-          add_possible_choice(c, isect, true, opt))
+        if(add_possible_choice(c, isect, false, by_name, opt) &&
+          add_possible_choice(c, isect, true, by_name, opt))
           return true;
 
         while(ast_childcount(isect) > count)
@@ -3904,7 +3935,7 @@ static bool add_possible_choice(ast_t* type, ast_t* isect, bool unions,
     case TK_ISECTTYPE:
       for(ast_t* c = ast_child(type); c != NULL; c = ast_sibling(c))
       {
-        if(!add_possible_choice(c, isect, unions, opt))
+        if(!add_possible_choice(c, isect, unions, by_name, opt))
           return false;
       }
 
@@ -3914,7 +3945,7 @@ static bool add_possible_choice(ast_t* type, ast_t* isect, bool unions,
     {
       ast_t* unfolded = counted_unfold(type);
       bool ok = (unfolded != NULL) &&
-        add_possible_choice(unfolded, isect, unions, opt);
+        add_possible_choice(unfolded, isect, unions, by_name, opt);
       ast_free_unattached(unfolded);
       return ok;
     }
@@ -3929,8 +3960,9 @@ static bool add_possible_choice(ast_t* type, ast_t* isect, bool unions,
   {
     bool stopped = false;
 
-    if(concrete_rules_out(m, type, &stopped, opt) ||
-      concrete_rules_out(type, m, &stopped, opt) || stopped)
+    if(by_name ? (name_rules_out(m, type) || name_rules_out(type, m)) :
+      (concrete_rules_out(m, type, &stopped, opt) ||
+        concrete_rules_out(type, m, &stopped, opt) || stopped))
       return false;
   }
 
@@ -3941,12 +3973,12 @@ static bool add_possible_choice(ast_t* type, ast_t* isect, bool unions,
 // Whether `sub` isn't a subtype of `super` because of one choice, the first one
 // that add_possible_choice finds. False if that doesn't show it.
 static bool one_choice_fails(ast_t* sub, ast_t* super, check_cap_t check_cap,
-  bool combine_caps, pass_opt_t* opt)
+  bool combine_caps, bool by_name, pass_opt_t* opt)
 {
   stops_t stops = stops_now();
   ast_t* isect = ast_from(sub, TK_ISECTTYPE);
-  bool fails = add_possible_choice(sub, isect, false, opt) &&
-    add_possible_choice(sub, isect, true, opt);
+  bool fails = add_possible_choice(sub, isect, false, by_name, opt) &&
+    add_possible_choice(sub, isect, true, by_name, opt);
 
   if(fails && combine_caps)
   {
@@ -3971,28 +4003,220 @@ static bool one_choice_fails(ast_t* sub, ast_t* super, check_cap_t check_cap,
   return fails;
 }
 
-// Whether `sub`, an intersection with unions in it, is a subtype of `super` for
-// each choice of one member from every union. False without an answer over one
-// of the limits above. Sets `*checked` to whether it went through the choices.
-//
-// With `combine_caps`, `sub` is a constraint. Then
-// typeparam_combine_constraint_caps limits the types of each choice, and a
-// choice without a common capability doesn't count. If no type argument fits
-// `sub`, the result is true. Without `combine_caps`, it is false if no value
-// can have the type `sub`.
-//
-// Without `combine_caps`, values_both in type/typeparam.c has to leave out each
-// choice that this does, for the type of a value that goes out of an iftype.
-// Otherwise the value fits a type inside the iftype and not outside. A value is
-// never compared with `combine_caps`.
-static bool distributed_isect_sub_x(ast_t* sub, ast_t* super,
-  check_cap_t check_cap, bool combine_caps, bool* checked, pass_opt_t* opt)
+// Subtracts from `*left` (clamped at 0) the number of types in the constraints
+// of the type parameters in `type`. Counts written constraints rather than
+// upper bounds, because building upper bounds takes time. `path` holds the
+// enclosing type parameters; when NULL, `type` is outside any constraint and
+// doesn't count.
+static void count_bounds(ast_t* type, const isect_path_t* path, size_t* left)
 {
-  *checked = false;
+  if(*left == 0)
+    return;
+
+  switch(ast_id(type))
+  {
+    case TK_UNIONTYPE:
+    case TK_ISECTTYPE:
+      for(ast_t* c = ast_child(type); c != NULL; c = ast_sibling(c))
+        count_bounds(c, path, left);
+
+      return;
+
+    case TK_TYPEALIASREF:
+    {
+      if(!type_has_typeparamref(type))
+      {
+        if(path != NULL)
+        {
+          alias_memo_t* sizes = NULL;
+          size_t types = operand_size(type, true, &sizes).types;
+          alias_memo_free(sizes);
+          *left -= (types < *left) ? types : *left;
+        }
+
+        return;
+      }
+
+      ast_t* unfolded = counted_unfold(type);
+
+      if(unfolded != NULL)
+        count_bounds(unfolded, path, left);
+
+      ast_free_unattached(unfolded);
+      return;
+    }
+
+    case TK_TYPEPARAMREF:
+    {
+      ast_t* def = typeparam_root((ast_t*)ast_data(type));
+      ast_t* constraint = typeparam_constraint(type);
+
+      if(path != NULL)
+        (*left)--;
+
+      if((constraint == NULL) || isect_path_has(path, def))
+        return;
+
+      isect_path_t here = {def, path};
+      count_bounds(constraint, &here, left);
+      return;
+    }
+
+    default: {}
+  }
+
+  if(path != NULL)
+    (*left)--;
+}
+
+// Whether `isect` has one member of each union in `bound` and all members of
+// each intersection in it, written the same. Then each value of `isect` fits
+// `bound`.
+static bool isect_has_bound(ast_t* isect, ast_t* bound)
+{
+  switch(ast_id(bound))
+  {
+    case TK_TYPEALIASREF:
+    {
+      if(isect_has_member(isect, bound))
+        return true;
+
+      ast_t* unfolded = counted_unfold(bound);
+      bool r = (unfolded != NULL) && isect_has_bound(isect, unfolded);
+      ast_free_unattached(unfolded);
+      return r;
+    }
+
+    case TK_UNIONTYPE:
+      for(ast_t* c = ast_child(bound); c != NULL; c = ast_sibling(c))
+      {
+        if(isect_has_bound(isect, c))
+          return true;
+      }
+
+      return false;
+
+    case TK_ISECTTYPE:
+      for(ast_t* c = ast_child(bound); c != NULL; c = ast_sibling(c))
+      {
+        if(!isect_has_bound(isect, c))
+          return false;
+      }
+
+      return true;
+
+    default: {}
+  }
+
+  return isect_has_member(isect, bound);
+}
+
+// `type`, a part of an intersection, with `& B` added to each type parameter
+// with an upper bound B that has a union in it. Type parameters in B get theirs
+// too.
+// `isect` is the intersection that `type` is a member of, or NULL. B isn't
+// added if `isect` already has it (see isect_has_bound). Otherwise, the check
+// of a choice, which has the type parameter and a member of B, would add B
+// again.
+// `path` has the type parameters that `type` is in a bound of. Returns NULL if
+// there is nothing to add. The caller frees the result.
+static ast_t* with_bounds(ast_t* type, ast_t* isect, check_cap_t check_cap,
+  const isect_path_t* path, pass_opt_t* opt)
+{
+  switch(ast_id(type))
+  {
+    case TK_UNIONTYPE:
+    case TK_ISECTTYPE:
+    {
+      ast_t* result = NULL;
+      size_t index = 0;
+
+      for(ast_t* c = ast_child(type); c != NULL; c = ast_sibling(c), index++)
+      {
+        ast_t* with = with_bounds(c,
+          (ast_id(type) == TK_ISECTTYPE) ? type : NULL, check_cap, path, opt);
+
+        if(with == NULL)
+          continue;
+
+        if(result == NULL)
+          result = ast_dup(type);
+
+        ast_t* old = ast_childidx(result, index);
+        ast_replace(&old, with);
+      }
+
+      return result;
+    }
+
+    case TK_TYPEALIASREF:
+    {
+      if(!type_has_typeparamref(type))
+        return NULL;
+
+      ast_t* unfolded = counted_unfold(type);
+
+      if(unfolded == NULL)
+        return NULL;
+
+      ast_t* result = with_bounds(unfolded, isect, check_cap, path, opt);
+      ast_free_unattached(unfolded);
+      return result;
+    }
+
+    case TK_TYPEPARAMREF:
+    {
+      ast_t* def = typeparam_root((ast_t*)ast_data(type));
+
+      if(isect_path_has(path, def))
+        return NULL;
+
+      bool owned;
+      ast_t* upper = upper_bound_for_check(type, check_cap, &owned, opt);
+
+      if(upper == NULL)
+        return NULL;
+
+      isect_path_t here = {def, path};
+      bool met = (isect != NULL) && isect_has_bound(isect, upper);
+      ast_t* with = met ? NULL :
+        with_bounds(upper, NULL, check_cap, &here, opt);
+      ast_t* bound = (with != NULL) ? with : upper;
+      ast_t* result = NULL;
+
+      if(!met && has_union(bound))
+      {
+        result = ast_from(type, TK_ISECTTYPE);
+        ast_append(result, ast_dup(type));
+        ast_append(result, ast_dup(bound));
+      }
+
+      ast_free_unattached(with);
+
+      if(owned)
+        ast_free_unattached(upper);
+
+      return result;
+    }
+
+    default:
+      return NULL;
+  }
+}
+
+// distributed_isect_sub_x without adding the bounds of the type parameters in
+// `sub`. `by_name` is true when those bounds were added. Then only type names
+// can show that a choice is impossible: even when a class isn't a subtype of an
+// interface I, a value of that class can still reach I through an intermediate
+// interface J (class <: J <: I).
+static bool choices_sub_x(ast_t* sub, ast_t* super, check_cap_t check_cap,
+  bool combine_caps, bool by_name, bool* checked, pass_opt_t* opt)
+{
   alias_memo_t* sizes = NULL;
   operand_size_t size = operand_size(sub, true, &sizes);
   alias_memo_free(sizes);
 
+  // Without a union, the check of the members is enough.
   if(size.choices < 2)
     return false;
 
@@ -4000,7 +4224,7 @@ static bool distributed_isect_sub_x(ast_t* sub, ast_t* super,
   // a wide union fail, and most of them for any choice. If there can be too many
   // choices, the answer must not depend on which one is first.
   if((size.choices <= DISTRIBUTE_MAX) &&
-    one_choice_fails(sub, super, check_cap, combine_caps, opt))
+    one_choice_fails(sub, super, check_cap, combine_caps, by_name, opt))
   {
     *checked = true;
     return false;
@@ -4012,6 +4236,7 @@ static bool distributed_isect_sub_x(ast_t* sub, ast_t* super,
 
   // Whether to look for impossible members first.
   bool drop = size.choices > DISTRIBUTE_MAX;
+  pony_assert(!by_name || !drop);
 
   if(drop && (size.types > DISTRIBUTE_TYPES_MAX))
   {
@@ -4024,7 +4249,7 @@ static bool distributed_isect_sub_x(ast_t* sub, ast_t* super,
   if(drop)
   {
     if(ast_id(types) == TK_ISECTTYPE)
-      drop_impossible_members(types, opt);
+      drop_impossible_members(types, by_name, opt);
 
     alias_memo_t* no_aliases = NULL;
     size = operand_size(types, true, &no_aliases);
@@ -4040,7 +4265,7 @@ static bool distributed_isect_sub_x(ast_t* sub, ast_t* super,
 
   *checked = true;
   distribute_t d = {super, check_cap, opt, parts_check_start(), combine_caps,
-    false, false, false, NULL, false};
+    false, false, false, NULL, false, by_name};
   ast_t* isect = ast_from(sub, TK_ISECTTYPE);
   astlist_t* list = astlist_push(NULL, types);
   check_choices(&d, isect, list);
@@ -4049,6 +4274,95 @@ static bool distributed_isect_sub_x(ast_t* sub, ast_t* super,
   ast_free_unattached(types);
   // No type argument fits a constraint without a possible choice.
   return d.check.ok && (d.possible || combine_caps);
+}
+
+// Whether `sub`, an intersection with unions in it, is a subtype of `super` for
+// each choice of one member from every union. False without an answer if there
+// are more than DISTRIBUTE_MAX choices, unless `sub` has at most
+// DISTRIBUTE_TYPES_MAX types and enough of the choices are impossible. Over a
+// limit for the bounds of the type parameters in `sub`, the answer is the one
+// without them. Sets `*checked` to whether it went through the choices.
+//
+// With `combine_caps`, `sub` is a constraint. Then
+// typeparam_combine_constraint_caps limits the types of each choice, and a
+// choice without a common capability doesn't count. If no type argument fits
+// `sub`, the result is true. Without `combine_caps`, it is false if no value
+// can have the type `sub`.
+//
+// Without `combine_caps`, values_both in type/typeparam.c should leave out each
+// choice that this does, for the type of a value that goes out of an iftype.
+// Otherwise the value fits a type inside the iftype and not outside (see the
+// TODO at values_both). A value is never compared with `combine_caps`.
+static bool distributed_isect_sub_x(ast_t* sub, ast_t* super,
+  check_cap_t check_cap, bool combine_caps, bool* checked, pass_opt_t* opt)
+{
+  pony_assert(BOUNDS_CHOICES_MAX <= DISTRIBUTE_MAX);
+  *checked = false;
+
+  // A k <: B
+  // (A k & B & T3) <: T4
+  // ---
+  // (A k & T3) <: T4
+  //
+  // Over a limit, this leaves the bounds out, so they never take away an answer
+  // that the check has without them.
+  ast_t* bounded = NULL;
+
+  if(subtype_uses_value_rules(opt) && type_has_typeparamref(sub))
+  {
+    alias_memo_t* sizes = NULL;
+    bool small = operand_size(sub, true, &sizes).types <= DISTRIBUTE_TYPES_MAX;
+    alias_memo_free(sizes);
+    size_t left = small ? (BOUNDS_MAX + 1) : 0;
+    count_bounds(sub, NULL, &left);
+
+    if(left > 0)
+      bounded = with_bounds(sub, NULL, check_cap, NULL, opt);
+  }
+
+  if(bounded != NULL)
+  {
+    alias_memo_t* sizes = NULL;
+
+    if(operand_size(bounded, true, &sizes).choices > BOUNDS_CHOICES_MAX)
+    {
+      ast_free_unattached(bounded);
+      bounded = NULL;
+    }
+
+    alias_memo_free(sizes);
+  }
+
+  if(bounded == NULL)
+    return choices_sub_x(sub, super, check_cap, combine_caps, false, checked,
+      opt);
+
+  // Check `sub` without type-parameter bounds first so `by_name` or an
+  // uninhabited bounded intersection never rejects a subtype that already holds
+  // on `sub` alone (including inside a compound check during is_subtype_value).
+  stops_t before = stops_now();
+  bool sub_checked = false;
+
+  if(choices_sub_x(sub, super, check_cap, combine_caps, false, &sub_checked,
+    opt))
+  {
+    ast_free_unattached(bounded);
+    *checked = sub_checked;
+    return true;
+  }
+
+  stops_t after_sub = stops_now();
+  stops_restore(before);
+  bool bounded_checked = false;
+  bool ok = choices_sub_x(bounded, super, check_cap, combine_caps, true,
+    &bounded_checked, opt);
+  ast_free_unattached(bounded);
+
+  if(!ok && !stopped_since(before))
+    stops_restore(after_sub);
+
+  *checked = sub_checked || bounded_checked;
+  return ok;
 }
 
 // The constraint of `type`, a type parameter that can be a tuple, or NULL if it
@@ -4187,7 +4501,7 @@ static fits_t constraint_fits(ast_t* constraint, fits_walk_t* walk,
   {
     ast_t* types = simplified(constraint);
     distribute_t d = {NULL, CHECK_CAP_EQ, opt, parts_check_start(), true, true,
-      false, false, walk, false};
+      false, false, walk, false, false};
     ast_t* isect = ast_from(constraint, TK_ISECTTYPE);
     astlist_t* list = astlist_push(NULL, types);
     check_choices(&d, isect, list);
@@ -4202,8 +4516,9 @@ static fits_t constraint_fits(ast_t* constraint, fits_walk_t* walk,
 }
 
 // Whether a member of `sub`, some of them together, or each choice from its
-// unions is a subtype of `super`. With `combine_caps`, a choice only has the
-// capabilities that all of its types allow.
+// unions is a subtype of `super`. For a value, the choices are also from the
+// unions in the bounds of its type parameters. With `combine_caps`, a choice
+// only has the capabilities that all of its types allow.
 static bool isect_parts_sub_x(ast_t* sub, ast_t* super,
   check_cap_t check_cap, bool combine_caps, errorframe_t* errorf,
   pass_opt_t* opt)
@@ -9538,6 +9853,7 @@ subtype_isolated_state_t subtype_isolate_begin(pass_opt_t* opt)
   saved.stopped_a_part = stopped_a_part;
   saved.comparing_methods = opt->check.comparing_methods;
   saved.in_isect_norm = opt->check.in_isect_norm;
+  saved.checking_value = opt->check.checking_value;
   guard_typeargs_limit_t no_checks = {0, 0};
   saved.typeargs_limit = guard_typeargs_limit_swap(no_checks);
   saved.counting_work = counting_work;
@@ -9558,6 +9874,7 @@ subtype_isolated_state_t subtype_isolate_begin(pass_opt_t* opt)
   short_checks = false;
   opt->check.comparing_methods = false;
   opt->check.in_isect_norm = false;
+  opt->check.checking_value = false;
   counting_work = false;
   work_end = SIZE_MAX;
   return saved;
@@ -9593,6 +9910,7 @@ void subtype_isolate_end(subtype_isolated_state_t saved, pass_opt_t* opt)
   stopped_a_part = saved.stopped_a_part;
   opt->check.comparing_methods = saved.comparing_methods;
   opt->check.in_isect_norm = saved.in_isect_norm;
+  opt->check.checking_value = saved.checking_value;
   guard_typeargs_limit_swap(saved.typeargs_limit);
   counting_work = saved.counting_work;
   work_end = saved.work_end;
@@ -9706,6 +10024,9 @@ static bool pre_boundary_local_refutes(ast_t* sub, ast_t* super,
 // each subtype assumption, apart from the structure assumptions below.
 #define CACHE_MODE_CHECK_CAP 0x03
 #define CACHE_MODE_IN_ISECT_NORM 0x04
+// Whether subtype_uses_value_rules is true and one of the types has a type
+// parameter.
+#define CACHE_MODE_VALUE_RULES 0x08
 #define CACHE_MODE_IGNORE_EPH 0x10
 #define CACHE_MODE_UNSHOWN_IS_NO 0x20
 #define CACHE_MODE_THIS_CAN_BE_REF 0x40
@@ -9736,9 +10057,22 @@ static bool pre_boundary_local_refutes(ast_t* sub, ast_t* super,
 #define KEPT_TAG_LIMITED 0x2000
 #define KEPT_TAG_UNLIMITED 0x4000
 
-static uint8_t get_cache_mode(check_cap_t check_cap, pass_opt_t* opt)
+bool subtype_uses_value_rules(pass_opt_t* opt)
+{
+  return (opt != NULL) && opt->check.checking_value &&
+    !opt->check.comparing_methods && !dontcare_exact;
+}
+
+static uint8_t get_cache_mode(ast_t* sub, ast_t* super, check_cap_t check_cap,
+  pass_opt_t* opt)
 {
   pony_assert((uint8_t)check_cap <= CACHE_MODE_CHECK_CAP);
+
+  // The type arguments of two types are compared in both directions, so a type
+  // parameter in `super` counts too.
+  bool value_rules = subtype_uses_value_rules(opt) &&
+    (type_has_typeparamref(sub) ||
+      ((super != NULL) && type_has_typeparamref(super)));
 
   // The cast on the whole expression keeps gcc 10's -Wconversion from reporting
   // the int that | produces.
@@ -9748,7 +10082,8 @@ static uint8_t get_cache_mode(check_cap_t check_cap, pass_opt_t* opt)
     (unshown_is_no ? CACHE_MODE_UNSHOWN_IS_NO : 0) |
     (viewpoint_this_can_be_ref(opt) ? CACHE_MODE_THIS_CAN_BE_REF : 0) |
     (((opt != NULL) && opt->check.in_isect_norm) ?
-      CACHE_MODE_IN_ISECT_NORM : 0));
+      CACHE_MODE_IN_ISECT_NORM : 0) |
+    (value_rules ? CACHE_MODE_VALUE_RULES : 0));
 }
 
 // Whether the subtype check of two nominal types is a capability comparison
@@ -10652,7 +10987,7 @@ static PONY_NOINLINE bool run_whole_check(ast_t* sub, ast_t* super,
 {
   bool can_keep = subtype_kept_active() && (errorf == NULL) &&
     (check_depth == 0) && (super != NULL);
-  int tag = get_cache_mode(check_cap, opt) |
+  int tag = get_cache_mode(sub, super, check_cap, opt) |
     (short_checks ? KEPT_TAG_SHORT : 0);
   int long_run_tag = tag | ((work_end == SIZE_MAX) ? KEPT_TAG_UNLIMITED :
     KEPT_TAG_LIMITED);
@@ -11015,7 +11350,7 @@ static bool is_part_sub_part(ast_t* sub, ast_t* super, check_cap_t check_cap,
 
   // Where `this` can't be ref, a `this->` type has fewer cases, so a cached
   // result depends on whether `this` can be ref.
-  uint8_t cache_mode = get_cache_mode(check_cap, opt);
+  uint8_t cache_mode = get_cache_mode(sub, super, check_cap, opt);
 
   // Co-inductive cycle protection at recurrence-prone pairs. Cycles
   // form at:
@@ -11029,13 +11364,13 @@ static bool is_part_sub_part(ast_t* sub, ast_t* super, check_cap_t check_cap,
   //     so a method's types can need the same check again.
   // Other compound shapes (union/tuple/arrow, and an intersection against
   // anything else) decompose to per-child is_x_sub_x calls in the impl. An
-  // intersection with unions in it also does that for each choice of their
-  // members (distributed_isect_sub_x), and for pairs of its members. So any
-  // cycle they could form must pass through one of the shapes above;
-  // gating only on those catches the cycles without paying the wrapper cost
-  // on every structural decomposition. Pushing on every pair would
-  // incorrectly treat ordinary structural subtype recursion that happens to
-  // revisit the same shape as a cycle.
+  // intersection with unions in it, or in the bounds of its type parameters,
+  // also does that for each choice of their members (distributed_isect_sub_x),
+  // and for pairs of its members. So any cycle they could form must pass
+  // through one of the shapes above; gating only on those catches the cycles
+  // without paying the wrapper cost on every structural decomposition. Pushing
+  // on every pair would incorrectly treat ordinary structural subtype recursion
+  // that happens to revisit the same shape as a cycle.
   bool isect_iface = (ast_id(sub) == TK_ISECTTYPE) &&
     (ast_id(super) == TK_NOMINAL) &&
     (ast_id((ast_t*)ast_data(super)) == TK_INTERFACE);
@@ -11151,7 +11486,7 @@ static bool is_part_sub_part(ast_t* sub, ast_t* super, check_cap_t check_cap,
       (ASSUME_TAG_CAPLESS | (cache_mode &
         (CACHE_MODE_THIS_CAN_BE_REF | CACHE_MODE_IN_ISECT_NORM |
           CACHE_MODE_DONTCARE_EXACT | CACHE_MODE_IGNORE_EPH |
-          CACHE_MODE_UNSHOWN_IS_NO))) :
+          CACHE_MODE_UNSHOWN_IS_NO | CACHE_MODE_VALUE_RULES))) :
       cache_mode;
 
     // A call that mentions temporary type parameters doesn't use refuted pairs.
@@ -11623,6 +11958,34 @@ bool is_subtype(ast_t* sub, ast_t* super, errorframe_t* errorf,
   bool saved = set_ignore_eph(false);
   bool ok = is_subtype_inline(sub, super, errorf, opt);
   set_ignore_eph(saved);
+  return ok;
+}
+
+bool is_subtype_value(ast_t* sub, ast_t* super, errorframe_t* errorf,
+  pass_opt_t* opt)
+{
+  pony_assert(!opt->check.checking_value);
+  errorframe_t why = NULL;
+  bool ok = is_subtype(sub, super, (errorf != NULL) ? &why : NULL, opt);
+
+  // Run value rules only after plain is_subtype fails: they can hit a work
+  // limit, or prove `sub` uninhabited (making distributed_isect_sub_x return
+  // false), which must not reject a valid uncallable method.
+  if(!ok &&
+    (type_has_typeparamref(sub) ||
+      ((super != NULL) && type_has_typeparamref(super))))
+  {
+    bool saved = opt->check.checking_value;
+    opt->check.checking_value = true;
+    ok = is_subtype(sub, super, NULL, opt);
+    opt->check.checking_value = saved;
+  }
+
+  if(ok)
+    errorframe_discard(&why);
+  else if(errorf != NULL)
+    errorframe_append(errorf, &why);
+
   return ok;
 }
 

@@ -821,18 +821,28 @@ DECLARE_HASHMAP(mask_tp_map, mask_tp_map_t, mask_tp_entry_t);
 DEFINE_HASHMAP(mask_tp_map, mask_tp_map_t, mask_tp_entry_t, mask_tp_hash,
   mask_tp_cmp, mask_tp_free);
 
+// What apply_cap_keeps found for aliases with one set of arguments.
+typedef struct kept_aliases_t
+{
+  token_id cap;
+  bool is_lower;
+  bool each_isect;
+  alias_memo_t* memo;
+  struct kept_aliases_t* next;
+} kept_aliases_t;
+
 typedef struct constraint_mask_memo_t
 {
   alias_memo_t* alias_memo;
   mask_tp_map_t tp_memo;
   bool tp_memo_init;
-  // Whether apply_cap leaves an alias in place if the capability `nested_cap`
-  // changes nothing in it. `kept` has what apply_cap_keeps found for aliases:
-  // first for a lower bound, then for an upper bound, then for an upper bound
-  // with any capability.
+  // Whether apply_cap can leave an alias in place.
   bool nested;
-  token_id nested_cap;
-  alias_memo_t* kept[3];
+  // A capability set with at least the capabilities that this place in the type
+  // would have without isect_members_cap.
+  token_id wide_cap;
+  kept_aliases_t* kept;
+  alias_memo_t* alias_sizes;
   // Whether cap_constraint_mask_walk gives an intersection without a common
   // capability what cap_isect_unmet gives.
   bool unmet;
@@ -887,11 +897,16 @@ static void constraint_mask_memo_destroy(constraint_mask_memo_t* memo)
     memo->tp_memo_init = false;
   }
 
-  for(size_t i = 0; i < 3; i++)
+  while(memo->kept != NULL)
   {
-    alias_memo_free(memo->kept[i]);
-    memo->kept[i] = NULL;
+    kept_aliases_t* kept = memo->kept;
+    memo->kept = kept->next;
+    alias_memo_free(kept->memo);
+    POOL_FREE(kept_aliases_t, kept);
   }
+
+  alias_memo_free(memo->alias_sizes);
+  memo->alias_sizes = NULL;
 }
 
 static ast_t* typeparam_constraint_with_eph(ast_t* def, eph_map_t* chain_map,
@@ -2626,6 +2641,16 @@ static bool apply_eph_to_arrow_bound(ast_t** arrowp, eph_map_t m,
   return true;
 }
 
+// The capabilities in `tcap` that a value of `type`, a part of a constraint,
+// can have, without their ephemerality.
+static capset_t possible_caps(ast_t* type, token_id tcap, eph_map_t chain_map,
+  visited_node_t* visited, constraint_mask_memo_t* memo)
+{
+  cap_eph_mask_t mask = cap_eph_mask_apply_chain(
+    cap_constraint_mask_walk(type, memo, visited, NULL), chain_map);
+  return cap_eph_mask_to_plain_capset(cap_mask_narrow_by_cap(mask, tcap));
+}
+
 // Whether a value of `type`, a member of a union or an element of a tuple in a
 // constraint, can have one of the capabilities in `tcap`. A value can't have an
 // intersection as its type if the members have no capability in common.
@@ -2637,17 +2662,118 @@ static bool can_have_cap(ast_t* type, token_id tcap, eph_map_t chain_map,
   return cap_mask_narrow_by_cap(mask, tcap) != 0;
 }
 
-// Whether apply_cap changes nothing in `type`, apart from replacing aliases by
-// their types, when no type parameter on the way changes the ephemerality. It's
-// also false for a type parameter or a viewpoint, even if apply_cap changes
-// nothing there. It has to agree with apply_cap and apply_cap_to_single.
-static bool apply_cap_keeps(ast_t* type, token_id tcap, token_id outer_eph,
-  bool is_lower, visited_node_t* visited, constraint_mask_memo_t* memo)
+// The part of `tcap` to apply to the members of the intersection `type`. A type
+// argument has a capability that all of them allow. So if one member allows
+// more, this is the smallest capability set with the common ones.
+//
+// Returns `tcap` unchanged when subtype_uses_value_rules is false, when `type`
+// carries AST_FLAG_MODIFIED_SUBJECT (an iftype subject whose members need not
+// share a capability), when `tcap` is ephemeral (`is_cap_star`, which
+// `possible_caps` drops), or when the type argument can be a tuple (whose
+// elements can have different capabilities).
+static token_id isect_members_cap(ast_t* type, token_id tcap,
+  eph_map_t chain_map, visited_node_t* visited, constraint_mask_memo_t* memo,
+  pass_opt_t* opt)
+{
+  if(ast_checkflag(type, AST_FLAG_MODIFIED_SUBJECT) || is_cap_star(tcap) ||
+    !subtype_uses_value_rules(opt))
+    return tcap;
+
+  capset_t common = possible_caps(type, tcap, chain_map, visited, memo);
+
+  if(common == CAPSET_NONE)
+    return tcap;
+
+  for(ast_t* child = ast_child(type); child != NULL;
+    child = ast_sibling(child))
+  {
+    if((possible_caps(child, tcap, chain_map, visited, memo) & ~common) != 0)
+      return type_can_be_tuple(type, opt) ? tcap : capset_cover(common);
+  }
+
+  return tcap;
+}
+
+static alias_memo_t** kept_aliases(constraint_mask_memo_t* memo, token_id cap,
+  bool is_lower, bool each_isect)
+{
+  for(kept_aliases_t* k = memo->kept; k != NULL; k = k->next)
+  {
+    if((k->cap == cap) && (k->is_lower == is_lower) &&
+      (k->each_isect == each_isect))
+      return &k->memo;
+  }
+
+  kept_aliases_t* k = POOL_ALLOC(kept_aliases_t);
+  *k = (kept_aliases_t){cap, is_lower, each_isect, NULL, memo->kept};
+  memo->kept = k;
+  return &k->memo;
+}
+
+// The most types that an alias can stand for if isect_members_cap changes
+// something in it. Aliases that use each other more than once can stand for
+// very many, and the bound then has all of them.
+#define NARROWED_ALIAS_TYPES_MAX 256
+
+// How many types there are in `type` once each alias in it is unfolded, or
+// NARROWED_ALIAS_TYPES_MAX + 1 if there are more than NARROWED_ALIAS_TYPES_MAX.
+static size_t alias_types(ast_t* type, constraint_mask_memo_t* memo)
 {
   switch(ast_id(type))
   {
     case TK_UNIONTYPE:
     case TK_ISECTTYPE:
+    case TK_TUPLETYPE:
+    {
+      size_t count = 0;
+
+      for(ast_t* child = ast_child(type);
+        (child != NULL) && (count <= NARROWED_ALIAS_TYPES_MAX);
+        child = ast_sibling(child))
+        count += alias_types(child, memo);
+
+      return (count > NARROWED_ALIAS_TYPES_MAX) ?
+        (NARROWED_ALIAS_TYPES_MAX + 1) : count;
+    }
+
+    case TK_TYPEALIASREF:
+    {
+      const void* known;
+
+      if(alias_memo_get(memo->alias_sizes, type, &known))
+        return (size_t)(uintptr_t)known;
+
+      ast_t* unfolded = typealias_unfold_nested(type);
+      size_t count = (unfolded != NULL) ? alias_types(unfolded, memo) : 1;
+      ast_free_unattached(unfolded);
+      alias_memo_add(&memo->alias_sizes, type, (const void*)(uintptr_t)count);
+      return count;
+    }
+
+    default: {}
+  }
+
+  return 1;
+}
+
+// Whether apply_cap changes nothing in `type`, apart from replacing aliases by
+// their types, when no type parameter on the way changes the ephemerality. It's
+// also false for a type parameter or a viewpoint, even if apply_cap changes
+// nothing there. It has to agree with apply_cap and apply_cap_to_single, but
+// without `each_isect`, it ignores what isect_members_cap changes.
+static bool apply_cap_keeps(ast_t* type, token_id tcap, token_id outer_eph,
+  bool is_lower, bool each_isect, visited_node_t* visited,
+  constraint_mask_memo_t* memo, pass_opt_t* opt)
+{
+  switch(ast_id(type))
+  {
+    case TK_UNIONTYPE:
+    case TK_ISECTTYPE:
+      if((ast_id(type) == TK_ISECTTYPE) && !is_lower && each_isect &&
+        (isect_members_cap(type, tcap, eph_map_identity(), visited, memo,
+          opt) != tcap))
+        return false;
+
       for(ast_t* child = ast_child(type); child != NULL;
         child = ast_sibling(child))
       {
@@ -2656,7 +2782,8 @@ static bool apply_cap_keeps(ast_t* type, token_id tcap, token_id outer_eph,
           !can_have_cap(child, tcap, eph_map_identity(), visited, memo))
           return false;
 
-        if(!apply_cap_keeps(child, tcap, outer_eph, is_lower, visited, memo))
+        if(!apply_cap_keeps(child, tcap, outer_eph, is_lower, each_isect,
+          visited, memo, opt))
           return false;
       }
 
@@ -2681,7 +2808,8 @@ static bool apply_cap_keeps(ast_t* type, token_id tcap, token_id outer_eph,
         child = ast_sibling(child))
       {
         if(!can_have_cap(child, tcap, eph_map_identity(), visited, memo) ||
-          !apply_cap_keeps(child, TK_CAP_ANY, outer_eph, false, visited, memo))
+          !apply_cap_keeps(child, TK_CAP_ANY, outer_eph, false, each_isect,
+            visited, memo, opt))
           return false;
       }
 
@@ -2689,8 +2817,7 @@ static bool apply_cap_keeps(ast_t* type, token_id tcap, token_id outer_eph,
 
     case TK_TYPEALIASREF:
     {
-      alias_memo_t** kept =
-        &memo->kept[is_lower ? 0 : ((tcap == TK_CAP_ANY) ? 2 : 1)];
+      alias_memo_t** kept = kept_aliases(memo, tcap, is_lower, each_isect);
       const void* known;
 
       if(alias_memo_get(*kept, type, &known))
@@ -2698,7 +2825,8 @@ static bool apply_cap_keeps(ast_t* type, token_id tcap, token_id outer_eph,
 
       ast_t* unfolded = typealias_unfold_nested(type);
       bool keeps = (unfolded != NULL) &&
-        apply_cap_keeps(unfolded, tcap, outer_eph, is_lower, visited, memo);
+        apply_cap_keeps(unfolded, tcap, outer_eph, is_lower, each_isect,
+          visited, memo, opt);
       ast_free_unattached(unfolded);
       alias_memo_add(kept, type, (const void*)(uintptr_t)keeps);
       return keeps;
@@ -2759,6 +2887,9 @@ static bool apply_cap(ast_t** typep, token_id tcap, eph_map_t chain_map,
     }
 
     case TK_ISECTTYPE:
+      if(!is_lower)
+        tcap = isect_members_cap(type, tcap, chain_map, visited, memo, opt);
+
       return apply_cap_isect(type, tcap, chain_map, outer_eph, is_lower,
         visited, memo, opt);
 
@@ -2773,11 +2904,21 @@ static bool apply_cap(ast_t** typep, token_id tcap, eph_map_t chain_map,
     case TK_TYPEALIASREF:
     {
       // Aliases that use each other more than once stand for a type that is
-      // exponentially larger than they are, so keep the alias if it can stay.
-      if(memo->nested && eph_map_is_identity(chain_map) &&
-        ((tcap == memo->nested_cap) || (tcap == TK_CAP_ANY)) &&
-        apply_cap_keeps(type, tcap, outer_eph, is_lower, visited, memo))
-        return true;
+      // exponentially larger than they are, so keep the alias if it can stay. A
+      // large one also stays if only isect_members_cap changes something in it.
+      // The bound is then wider, but still a bound.
+      if(memo->nested && eph_map_is_identity(chain_map))
+      {
+        if(apply_cap_keeps(type, tcap, outer_eph, is_lower, true, visited, memo,
+          opt))
+          return true;
+
+        if(!is_lower && subtype_uses_value_rules(opt) &&
+          (alias_types(type, memo) > NARROWED_ALIAS_TYPES_MAX) &&
+          apply_cap_keeps(type, memo->wide_cap, outer_eph, false, false,
+            visited, memo, opt))
+          return true;
+      }
 
       ast_t* unfolded = typealias_unfold(type);
 
@@ -2799,19 +2940,25 @@ static bool apply_cap(ast_t** typep, token_id tcap, eph_map_t chain_map,
     // or which an arrow has for one of its viewing capabilities. So these keep
     // all the capabilities in them.
     case TK_TUPLETYPE:
+    {
       if(is_lower)
         return false;
 
-      for(ast_t* child = ast_child(type); child != NULL;
+      token_id wide_cap = memo->wide_cap;
+      memo->wide_cap = TK_CAP_ANY;
+      bool ok = true;
+
+      for(ast_t* child = ast_child(type); ok && (child != NULL);
         child = ast_sibling(child))
       {
-        if(!can_have_cap(child, tcap, chain_map, visited, memo) ||
-          !apply_cap(&child, TK_CAP_ANY, chain_map, outer_eph, false, visited,
-            memo, opt))
-          return false;
+        ok = can_have_cap(child, tcap, chain_map, visited, memo) &&
+          apply_cap(&child, TK_CAP_ANY, chain_map, outer_eph, false, visited,
+            memo, opt);
       }
 
-      return true;
+      memo->wide_cap = wide_cap;
+      return ok;
+    }
 
     case TK_ARROW:
       if(is_lower)
@@ -2999,7 +3146,7 @@ static ast_t* constraint_cap(ast_t* typeparamref, bool is_lower, bool nested,
   constraint_mask_memo_t memo;
   constraint_mask_memo_empty(&memo);
   memo.nested = nested && !has_series;
-  memo.nested_cap = tcap;
+  memo.wide_cap = tcap;
 
   ast_t* r_constraint = ast_dup(constraint);
   bool ok = apply_cap(&r_constraint, tcap, chain_map, outer_eph, is_lower,
@@ -5402,9 +5549,11 @@ static values_t values_either(values_t l, values_t r)
 // The values in both `l` and `r`, with the `&` applied to each pair of types.
 // Leaves out a pair that no value can have. Frees both.
 // distributed_isect_sub_x in type/subtype.c, without `combine_caps`, leaves out
-// pairs too. This has to leave out each of those. Otherwise a value fits a type
+// pairs too. This should leave out each of those. Otherwise a value fits a type
 // inside the iftype and not outside. This also leaves out a pair of types that
 // can't have the same capability in the condition.
+// TODO(#9223): this keeps some pairs that distributed_isect_sub_x leaves out
+// because of a union in the constraint of a type parameter.
 static values_t values_both(values_t l, values_t r, pass_opt_t* opt)
 {
   if(l.kind == VALUES_TOO_MANY)
