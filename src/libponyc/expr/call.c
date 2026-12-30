@@ -2679,6 +2679,7 @@ static bool seen_alias_contains(astlist_t* seen, ast_t* alias_ref)
 typedef struct newref_memo_t
 {
   alias_memo_t* map[4];
+  alias_memo_t* indet[4];
   alias_memo_t* tuple_valid[4];
   astlist_t* owned;
 } newref_memo_t;
@@ -2697,6 +2698,7 @@ static void newref_memo_free(newref_memo_t* memo)
   for(int i = 0; i < 4; i++)
   {
     alias_memo_free(memo->map[i]);
+    alias_memo_free(memo->indet[i]);
     alias_memo_free(memo->tuple_valid[i]);
   }
 
@@ -2793,8 +2795,78 @@ static bool unsat_tp_filter(ast_t* ref, void* env)
   return unsat_rel != GUARD_REL_NO;
 }
 
-static ast_t* collapse_isect_members(ast_t* flat, pass_opt_t* opt)
+static bool newref_winner_can_lift(ast_t* winner)
 {
+  switch(ast_id(winner))
+  {
+    case TK_TUPLETYPE:
+      return false;
+
+    case TK_NOMINAL:
+    {
+      if(cap_series_ends_in_view(winner))
+        return true;
+
+      token_id cap = type_cap(winner);
+      return (cap == TK_ISO) || (cap == TK_TRN) || (cap == TK_VAL);
+    }
+
+    case TK_TYPEPARAMREF:
+    {
+      token_id cap = TK_NONE;
+
+      if(typeparam_has_explicit_concrete_cap(winner, &cap, NULL))
+        return (cap == TK_ISO) || (cap == TK_TRN) || (cap == TK_VAL);
+
+      return true;
+    }
+
+    default:
+      return true;
+  }
+}
+
+// Whether a multi-member union or intersection could possibly collapse to one
+// lifting target if indeterminate subtype checks were resolved: true iff some
+// lifting-eligible member `winner` is not definitely ruled out from dropping
+// any other member.
+static bool compound_could_collapse_to_one(token_id t, ast_t* compound,
+  pass_opt_t* opt)
+{
+  for(ast_t* winner = ast_child(compound); winner != NULL;
+    winner = ast_sibling(winner))
+  {
+    if(!newref_winner_can_lift(winner))
+      continue;
+
+    bool all_possible = true;
+
+    for(ast_t* other = ast_child(compound); all_possible && (other != NULL);
+      other = ast_sibling(other))
+    {
+      if(other == winner)
+        continue;
+
+      bool indet = false;
+
+      if(!typeexpr_drops_member_noting_indeterminate(t, other, winner,
+        &indet, opt) && !indet)
+        all_possible = false;
+    }
+
+    if(all_possible)
+      return true;
+  }
+
+  return false;
+}
+
+static ast_t* collapse_isect_members(ast_t* flat, bool* out_indeterminate,
+  pass_opt_t* opt)
+{
+  if(out_indeterminate != NULL)
+    *out_indeterminate = false;
+
   size_t count = ast_childcount(flat);
 
   // Use isect_types_valid_outside_typeargs rather than type_intersect_all
@@ -2813,6 +2885,8 @@ static ast_t* collapse_isect_members(ast_t* flat, pass_opt_t* opt)
     child = ast_sibling(child);
   }
 
+  bool isect_indet = false;
+
   for(size_t i = 0; i < count; i++)
   {
     for(size_t j = i + 1; (j < count) && (members[i] != NULL); j++)
@@ -2820,14 +2894,21 @@ static ast_t* collapse_isect_members(ast_t* flat, pass_opt_t* opt)
       if(members[j] == NULL)
         continue;
 
-      if(typeexpr_drops_member(TK_ISECTTYPE, members[j], members[i], opt))
+      bool indet_ji = false;
+      bool indet_ij = false;
+
+      if(typeexpr_drops_member_noting_indeterminate(TK_ISECTTYPE, members[j],
+        members[i], (out_indeterminate != NULL) ? &indet_ji : NULL, opt))
       {
         ast_remove(members[j]);
         members[j] = NULL;
-      } else if(typeexpr_drops_member(TK_ISECTTYPE, members[i], members[j],
-        opt)) {
+      } else if(typeexpr_drops_member_noting_indeterminate(TK_ISECTTYPE,
+        members[i], members[j],
+        (out_indeterminate != NULL) ? &indet_ij : NULL, opt)) {
         ast_remove(members[i]);
         members[i] = NULL;
+      } else if(indet_ji || indet_ij) {
+        isect_indet = true;
       }
     }
   }
@@ -2836,6 +2917,9 @@ static ast_t* collapse_isect_members(ast_t* flat, pass_opt_t* opt)
 
   if(ast_childcount(flat) == 1)
     return ast_pop(flat);
+
+  if((out_indeterminate != NULL) && isect_indet)
+    *out_indeterminate = true;
 
   return ast_dup(flat);
 }
@@ -2849,7 +2933,7 @@ static ast_t* collapse_isect_members(ast_t* flat, pass_opt_t* opt)
 // otherwise returns a new AST.
 static ast_t* normalize_newref_target(ast_t* type, bool in_compound,
   astlist_t* seen_aliases, newref_memo_t* memo, bool* hit_cycle,
-  pass_opt_t* opt);
+  bool* out_indeterminate, pass_opt_t* opt);
 
 // Validates tuple elements (and nested tuple aliases) via
 // normalize_newref_target without expanding tuple-alias DAGs into duplicated
@@ -2920,7 +3004,7 @@ static bool newref_tuple_valid(ast_t* type, bool in_compound,
     case TK_ARROW:
     {
       ast_t* norm = normalize_newref_target(type, in_compound, seen_aliases,
-        memo, hit_cycle, opt);
+        memo, hit_cycle, NULL, opt);
 
       if(norm == NULL)
         return false;
@@ -2936,7 +3020,7 @@ static bool newref_tuple_valid(ast_t* type, bool in_compound,
 
 static ast_t* normalize_newref_target(ast_t* type, bool in_compound,
   astlist_t* seen_aliases, newref_memo_t* memo, bool* hit_cycle,
-  pass_opt_t* opt)
+  bool* out_indeterminate, pass_opt_t* opt)
 {
   if(type == NULL)
     return NULL;
@@ -2958,6 +3042,13 @@ static ast_t* normalize_newref_target(ast_t* type, bool in_compound,
 
       if(alias_memo_get(memo->map[slot], type, &cached))
       {
+        const void* cached_indet = NULL;
+
+        if((out_indeterminate != NULL) &&
+          alias_memo_get(memo->indet[slot], type, &cached_indet) &&
+          (cached_indet == &newref_memo_ok))
+          *out_indeterminate = true;
+
         if(cached == &newref_memo_null)
           return NULL;
 
@@ -2967,6 +3058,7 @@ static ast_t* normalize_newref_target(ast_t* type, bool in_compound,
       }
 
       bool local_cycle = false;
+      bool alias_indet = false;
       ast_t* res = NULL;
       ast_t* unfolded = typealias_unfold_nested(type);
 
@@ -2995,7 +3087,7 @@ static ast_t* normalize_newref_target(ast_t* type, bool in_compound,
           res = ast_dup(type);
       } else {
         res = normalize_newref_target(unfolded, in_compound, seen_aliases,
-          memo, &local_cycle, opt);
+          memo, &local_cycle, &alias_indet, opt);
       }
 
       ast_t* popped;
@@ -3008,15 +3100,24 @@ static ast_t* normalize_newref_target(ast_t* type, bool in_compound,
       ast_free_unattached(unfolded);
 
     cache_alias:
+      if(alias_indet && (out_indeterminate != NULL))
+        *out_indeterminate = true;
+
       if(local_cycle)
       {
         *hit_cycle = true;
-      } else if(res == NULL) {
-        alias_memo_add(&memo->map[slot], type, &newref_memo_null);
       } else {
-        ast_t* copy = ast_dup(res);
-        memo->owned = astlist_push(memo->owned, copy);
-        alias_memo_add(&memo->map[slot], type, copy);
+        alias_memo_add(&memo->indet[slot], type,
+          alias_indet ? &newref_memo_ok : &newref_memo_null);
+
+        if(res == NULL)
+        {
+          alias_memo_add(&memo->map[slot], type, &newref_memo_null);
+        } else {
+          ast_t* copy = ast_dup(res);
+          memo->owned = astlist_push(memo->owned, copy);
+          alias_memo_add(&memo->map[slot], type, copy);
+        }
       }
 
       return res;
@@ -3089,7 +3190,7 @@ static ast_t* normalize_newref_target(ast_t* type, bool in_compound,
       if(opened != NULL)
       {
         ast_t* res = normalize_newref_target(opened, in_compound, seen_aliases,
-          memo, hit_cycle, opt);
+          memo, hit_cycle, out_indeterminate, opt);
 
         if(res != NULL)
           ast_set_scope(res, scope);
@@ -3134,12 +3235,14 @@ static ast_t* normalize_newref_target(ast_t* type, bool in_compound,
       ast_t* u = ast_from(type, TK_UNIONTYPE);
       ast_set_scope(u, scope);
       bool child_in_compound = in_compound || (ast_childcount(type) > 1);
+      bool local_indet = false;
 
       for(ast_t* child = ast_child(type); child != NULL;
         child = ast_sibling(child))
       {
         ast_t* norm = normalize_newref_target(child, child_in_compound,
-          seen_aliases, memo, hit_cycle, opt);
+          seen_aliases, memo, hit_cycle,
+          (out_indeterminate != NULL) ? &local_indet : NULL, opt);
 
         if(norm == NULL)
         {
@@ -3160,6 +3263,9 @@ static ast_t* normalize_newref_target(ast_t* type, bool in_compound,
 
       if(ast_childcount(u) == 1)
       {
+        if((out_indeterminate != NULL) && local_indet)
+          *out_indeterminate = true;
+
         ast_t* only = ast_pop(u);
         ast_set_scope(only, scope);
         ast_free_unattached(u);
@@ -3173,7 +3279,12 @@ static ast_t* normalize_newref_target(ast_t* type, bool in_compound,
         return NULL;
       }
 
-      ast_t* folded = fold_as_value(u, opt);
+      bool fold_indet = false;
+      ast_t* folded = fold_as_value_noting_indeterminate(u,
+        (out_indeterminate != NULL) ? &fold_indet : NULL, opt);
+
+      if(fold_indet)
+        local_indet = true;
 
       if(folded != u)
       {
@@ -3185,7 +3296,7 @@ static ast_t* normalize_newref_target(ast_t* type, bool in_compound,
       if(ast_id(u) != TK_UNIONTYPE)
       {
         ast_t* res = normalize_newref_target(u, in_compound, seen_aliases,
-          memo, hit_cycle, opt);
+          memo, hit_cycle, out_indeterminate, opt);
 
         if(res != NULL)
           ast_set_scope(res, scope);
@@ -3193,6 +3304,10 @@ static ast_t* normalize_newref_target(ast_t* type, bool in_compound,
         ast_free_unattached(u);
         return res;
       }
+
+      if((out_indeterminate != NULL) && local_indet &&
+        compound_could_collapse_to_one(TK_UNIONTYPE, u, opt))
+        *out_indeterminate = true;
 
       return u;
     }
@@ -3202,6 +3317,7 @@ static ast_t* normalize_newref_target(ast_t* type, bool in_compound,
       ast_t* flat = ast_from(type, TK_ISECTTYPE);
       ast_set_scope(flat, scope);
       bool child_in_compound = in_compound || (ast_childcount(type) > 1);
+      bool local_indet = false;
 
       // Value-type intersections keep primitive `fun box` `this->` as
       // `{ref, val, box}` until the intersection validates and collapses.
@@ -3217,7 +3333,8 @@ static ast_t* normalize_newref_target(ast_t* type, bool in_compound,
         child = ast_sibling(child))
       {
         ast_t* norm = normalize_newref_target(child, child_in_compound,
-          seen_aliases, memo, hit_cycle, opt);
+          seen_aliases, memo, hit_cycle,
+          (out_indeterminate != NULL) ? &local_indet : NULL, opt);
 
         if(norm == NULL)
         {
@@ -3241,10 +3358,23 @@ static ast_t* normalize_newref_target(ast_t* type, bool in_compound,
         type_has_viewpoint_declared_unsat(flat, true, opt))
         valid = false;
 
+      bool still_indet = false;
+
       if(valid)
       {
+        bool isect_indet = false;
         collapsed = (ast_childcount(flat) == 1) ?
-          ast_pop(flat) : collapse_isect_members(flat, opt);
+          ast_pop(flat) :
+          collapse_isect_members(flat,
+            (out_indeterminate != NULL) ? &isect_indet : NULL, opt);
+
+        if(isect_indet)
+          local_indet = true;
+
+        if((collapsed != NULL) && (ast_id(collapsed) == TK_ISECTTYPE) &&
+          (out_indeterminate != NULL) && local_indet)
+          still_indet = compound_could_collapse_to_one(TK_ISECTTYPE, collapsed,
+            opt);
       }
 
       if(opt != NULL)
@@ -3260,7 +3390,7 @@ static ast_t* normalize_newref_target(ast_t* type, bool in_compound,
       if(ast_id(collapsed) != TK_ISECTTYPE)
       {
         ast_t* res = normalize_newref_target(collapsed, in_compound,
-          seen_aliases, memo, hit_cycle, opt);
+          seen_aliases, memo, hit_cycle, out_indeterminate, opt);
 
         if(res != NULL)
           ast_set_scope(res, scope);
@@ -3268,6 +3398,9 @@ static ast_t* normalize_newref_target(ast_t* type, bool in_compound,
         ast_free_unattached(collapsed);
         return res;
       }
+
+      if(still_indet)
+        *out_indeterminate = true;
 
       return collapsed;
     }
@@ -3308,17 +3441,22 @@ static ast_t* newref_target_cb(ast_t* decl_type,
     return NULL;
 
   newref_memo_t memo = {
-    {NULL, NULL, NULL, NULL}, {NULL, NULL, NULL, NULL}, NULL
+    {NULL, NULL, NULL, NULL}, {NULL, NULL, NULL, NULL},
+    {NULL, NULL, NULL, NULL}, NULL
   };
   bool hit_cycle = false;
+  bool norm_indet = false;
   ast_t* norm = normalize_newref_target(decl_type, false, NULL, &memo,
-    &hit_cycle, opt);
+    &hit_cycle, &norm_indet, opt);
   newref_memo_free(&memo);
 
   if((norm == NULL) ||
     ((ast_id(norm) != TK_NOMINAL) && (ast_id(norm) != TK_TYPEPARAMREF)) ||
     cap_series_ends_in_view(norm))
   {
+    if(norm_indet)
+      cb->indeterminate = true;
+
     ast_free_unattached(norm);
     return NULL;
   }
@@ -3632,6 +3770,9 @@ bool newref_target_may_be_indeterminate(ast_t* target)
 
     case TK_UNIONTYPE:
     case TK_ISECTTYPE:
+      if(ast_childcount(target) > 1)
+        return true;
+
       for(ast_t* child = ast_child(target); child != NULL;
         child = ast_sibling(child))
       {

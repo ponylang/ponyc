@@ -83,6 +83,14 @@ bool is_subtype_value(ast_t* sub, ast_t* super, errorframe_t* errorf,
 bool is_subtype_exact_dontcare(ast_t* sub, ast_t* super, pass_opt_t* opt);
 
 /**
+ * Like is_subtype_exact_dontcare, and sets *guard_stopped to true when the
+ * result is false because a guard or indeterminate sub-check stopped the check
+ * (see is_subtype_noting_guard). `guard_stopped` must be non-NULL.
+ */
+bool is_subtype_exact_dontcare_noting_guard(ast_t* sub, ast_t* super,
+  bool* guard_stopped, pass_opt_t* opt);
+
+/**
  * Whether sub is a subtype of super. Sets *guard_stopped to true when the
  * result is false because the recursion-divergence guard (ponylang/ponyc#1216),
  * a non-monotone check boundary, or an indeterminate iftype specialization

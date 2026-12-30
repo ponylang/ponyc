@@ -12116,6 +12116,18 @@ bool is_subtype_exact_dontcare(ast_t* sub, ast_t* super, pass_opt_t* opt)
   return result;
 }
 
+bool is_subtype_exact_dontcare_noting_guard(ast_t* sub, ast_t* super,
+  bool* guard_stopped, pass_opt_t* opt)
+{
+  pony_assert(guard_stopped != NULL);
+  bool saved = dontcare_exact;
+  dontcare_exact = true;
+  bool result = start_x_sub_x_noting_guard(sub, super, CHECK_CAP_SUB,
+    guard_stopped, opt);
+  dontcare_exact = saved;
+  return result;
+}
+
 bool is_subtype_constraint(ast_t* sub, ast_t* super, errorframe_t* errorf,
   pass_opt_t* opt)
 {
