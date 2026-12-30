@@ -27,4 +27,12 @@
 // (ponyint_gc_native_store in src/libponyrt/sched/scheduler.c).
 #define PONY_GC_NATIVE_STORE_NAME "ponyint_gc_native_store"
 
+// Loads the current actor from a scheduler context for mid-behavior GC polls
+// (ponyint_gc_actor in src/libponyrt/gc/marklocal.c).
+#define PONY_GC_ACTOR_NAME "ponyint_gc_actor"
+
+// Switches ctx->current to another actor (ponyint_become in
+// src/libponyrt/actor/actor.c).
+#define PONY_BECOME_NAME "ponyint_become"
+
 #endif

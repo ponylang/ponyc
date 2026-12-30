@@ -144,7 +144,7 @@ protected:
 
   bool poll(pony_trace_fn trace = nullptr, void* frame = nullptr)
   {
-    pony_ctx_t* marking = ponyint_gc_poll(ctx, nullptr);
+    pony_ctx_t* marking = ponyint_gc_poll(ctx, nullptr, ponyint_gc_actor(ctx));
     if(marking == nullptr)
       return false;
     if(trace != nullptr)
@@ -246,7 +246,7 @@ TEST_F(LocalGc, KeepsNoReferenceToAStackRootAfterItsCollection)
     node();
     Node copy{&counted_type, child};
     actor.heap.next_gc = 0;
-    pony_ctx_t* marking = ponyint_gc_poll(ctx, nullptr);
+    pony_ctx_t* marking = ponyint_gc_poll(ctx, nullptr, ponyint_gc_actor(ctx));
     ASSERT_NE(nullptr, marking);
     pony_traceknown(marking, &copy, &counted_type, PONY_TRACE_MUTABLE);
     ASSERT_TRUE(ponyint_gc_finish(marking));
@@ -307,7 +307,7 @@ TEST_F(LocalGc, PollCollectsTheRunningActor)
   node();
   size_t used = actor.heap.used;
   other.heap.next_gc = 0;
-  pony_ctx_t* marking = ponyint_gc_poll(ctx, nullptr);
+  pony_ctx_t* marking = ponyint_gc_poll(ctx, nullptr, ponyint_gc_actor(ctx));
   bool collected = marking != nullptr && ponyint_gc_finish(marking);
   ctx->current = &actor;
   EXPECT_TRUE(collected);
@@ -345,7 +345,7 @@ TEST_F(LocalGc, MissingNativeFrameRefusesWithoutSweeping)
 #ifdef PLATFORM_IS_WINDOWS
   SetLastError(ERROR_INVALID_HANDLE);
 #endif
-  pony_ctx_t* mark = ponyint_gc_poll(ctx, token);
+  pony_ctx_t* mark = ponyint_gc_poll(ctx, token, ponyint_gc_actor(ctx));
   ASSERT_NE(nullptr, mark);
   trace_frame(mark, root);
   bool collected = ponyint_gc_finish(mark);
@@ -371,7 +371,7 @@ extern "C" bool gc_test_poll(pony_ctx_t* ctx, gc_frame_t* token,
   uintptr_t address)
 {
   expected_address = address;
-  pony_ctx_t* marking = ponyint_gc_poll(ctx, token);
+  pony_ctx_t* marking = ponyint_gc_poll(ctx, token, ponyint_gc_actor(ctx));
   EXPECT_NE(nullptr, marking);
   return marking != nullptr && ponyint_gc_finish(marking);
 }
@@ -498,7 +498,7 @@ TEST_F(LocalGc, ConstantsAreNotTraced)
   visit_count = 0;
 
   actor.heap.next_gc = 0;
-  pony_ctx_t* marking = ponyint_gc_poll(ctx, nullptr);
+  pony_ctx_t* marking = ponyint_gc_poll(ctx, nullptr, ponyint_gc_actor(ctx));
   ASSERT_NE(nullptr, marking);
   pony_traceknown(marking, const_cast<Node*>(&constant_node), &counted_type,
     PONY_TRACE_MUTABLE);
@@ -515,7 +515,7 @@ TEST_F(LocalGc, RoutedObjectOutsideHeapsIsTraced)
   visit_count = 0;
 
   actor.heap.next_gc = 0;
-  pony_ctx_t* marking = ponyint_gc_poll(ctx, nullptr);
+  pony_ctx_t* marking = ponyint_gc_poll(ctx, nullptr, ponyint_gc_actor(ctx));
   ASSERT_NE(nullptr, marking);
   pony_traceknown_routed(marking, &writable_routed_node, &counted_routed_type,
     PONY_TRACE_MUTABLE);
@@ -536,7 +536,7 @@ TEST_F(LocalGc, UnownedCycleIsTracedOnce)
   // A mark runs only when the actor's heap holds something.
   node();
   actor.heap.next_gc = 0;
-  pony_ctx_t* marking = ponyint_gc_poll(ctx, nullptr);
+  pony_ctx_t* marking = ponyint_gc_poll(ctx, nullptr, ponyint_gc_actor(ctx));
   ASSERT_NE(nullptr, marking);
   pony_traceknown(marking, first, &cycle_type, PONY_TRACE_MUTABLE);
   ASSERT_TRUE(ponyint_gc_finish(marking));
@@ -562,7 +562,7 @@ TEST_F(LocalGc, ShallowAndReadableNeighboursHaveIndependentChildren)
     ponyint_pagemap_get(opaque->child, &owner));
 
   actor.heap.next_gc = 0;
-  pony_ctx_t* marking = ponyint_gc_poll(ctx, nullptr);
+  pony_ctx_t* marking = ponyint_gc_poll(ctx, nullptr, ponyint_gc_actor(ctx));
   ASSERT_NE(nullptr, marking);
   pony_trace(marking, opaque);
   pony_traceunknown(marking, readable, PONY_TRACE_MUTABLE);
@@ -605,7 +605,7 @@ TEST_F(LocalGc, AlternateDescriptorsAtOneAddressKeepTheirOwnChildren)
   for(bool reverse : {false, true})
   {
     actor.heap.next_gc = 0;
-    pony_ctx_t* marking = ponyint_gc_poll(ctx, nullptr);
+    pony_ctx_t* marking = ponyint_gc_poll(ctx, nullptr, ponyint_gc_actor(ctx));
     ASSERT_NE(nullptr, marking);
     for(unsigned i = 0; i < 3; i++)
       pony_traceknown(marking, root, &types[reverse ? 2 - i : i],
@@ -1092,7 +1092,7 @@ TEST_P(FinaliserBoundary, UnrelatedConstructorDoesNotClearFinaliserWait)
     unrelated->type = &node_type;
     unrelated->child = nullptr;
     ponyint_gc_final_ready(ctx, unrelated);
-    pony_ctx_t* marking = ponyint_gc_poll(ctx, nullptr);
+    pony_ctx_t* marking = ponyint_gc_poll(ctx, nullptr, ponyint_gc_actor(ctx));
     EXPECT_EQ(nullptr, marking);
     if(marking != nullptr)
       EXPECT_FALSE(ponyint_gc_finish(marking));
@@ -1131,7 +1131,7 @@ TEST_F(LocalGc, SharedFinaliserWithFieldsRequiresAReadableRoot)
   unrelated->type = &node_type;
   unrelated->child = nullptr;
   ponyint_gc_final_ready(ctx, unrelated);
-  EXPECT_EQ(nullptr, ponyint_gc_poll(ctx, nullptr));
+  EXPECT_EQ(nullptr, ponyint_gc_poll(ctx, nullptr, ponyint_gc_actor(ctx)));
   pony_triggergc(ctx);
   resource->child->child = unrelated;
   ASSERT_TRUE(poll(trace_frame, resource));
@@ -1163,7 +1163,7 @@ TEST_F(LocalGc, BoundaryCollectsAfterALocalCollection)
 {
   node();
   actor_type.dispatch = [](pony_ctx_t* ctx, pony_actor_t*, pony_msg_t*) {
-    pony_ctx_t* marking = ponyint_gc_poll(ctx, nullptr);
+    pony_ctx_t* marking = ponyint_gc_poll(ctx, nullptr, ponyint_gc_actor(ctx));
     if(marking != nullptr)
       ponyint_gc_finish(marking);
   };
@@ -1235,7 +1235,7 @@ TEST_F(LocalGc, ReceivedObjectCanDeferAnUnreachableFinaliser)
 
   pony_triggergc(ctx);
   EXPECT_FALSE(poll());
-  EXPECT_EQ(nullptr, ponyint_gc_poll(ctx, nullptr));
+  EXPECT_EQ(nullptr, ponyint_gc_poll(ctx, nullptr, ponyint_gc_actor(ctx)));
   EXPECT_EQ(0u, finalised);
   ponyint_heap_final(&actor.heap);
   EXPECT_EQ(1u, finalised);
@@ -1481,7 +1481,8 @@ TEST_F(LocalGc, TupleWalkRunsOncePerMark)
       tuple_walks = 0;
 
       actor.heap.next_gc = 0;
-      pony_ctx_t* marking = ponyint_gc_poll(ctx, nullptr);
+      pony_ctx_t* marking =
+        ponyint_gc_poll(ctx, nullptr, ponyint_gc_actor(ctx));
       ASSERT_NE(nullptr, marking);
       if(plain_first)
         pony_traceunknown(marking, box, PONY_TRACE_OPAQUE);
@@ -1528,7 +1529,7 @@ TEST_F(LocalGc, TupleWalkKeepsTheElement)
     box->child = child;
 
     actor.heap.next_gc = 0;
-    pony_ctx_t* marking = ponyint_gc_poll(ctx, nullptr);
+    pony_ctx_t* marking = ponyint_gc_poll(ctx, nullptr, ponyint_gc_actor(ctx));
     ASSERT_NE(nullptr, marking);
     ponyint_trace_tuple(marking, box, walk_node);
     ASSERT_TRUE(ponyint_gc_finish(marking));
@@ -1555,7 +1556,7 @@ TEST_F(LocalGc, TraceBoxKeepsTheBox)
   box->child = nullptr;
 
   actor.heap.next_gc = 0;
-  pony_ctx_t* marking = ponyint_gc_poll(ctx, nullptr);
+  pony_ctx_t* marking = ponyint_gc_poll(ctx, nullptr, ponyint_gc_actor(ctx));
   ASSERT_NE(nullptr, marking);
   EXPECT_TRUE(ponyint_trace_box(marking, box,
     reinterpret_cast<void*>(walk_node)));
@@ -1579,7 +1580,7 @@ TEST_F(LocalGc, TraceBoxVisitsEachPairOncePerMark)
   {
     SCOPED_TRACE("mark " + std::to_string(mark));
     actor.heap.next_gc = 0;
-    pony_ctx_t* marking = ponyint_gc_poll(ctx, nullptr);
+    pony_ctx_t* marking = ponyint_gc_poll(ctx, nullptr, ponyint_gc_actor(ctx));
     ASSERT_NE(nullptr, marking);
     EXPECT_TRUE(ponyint_trace_box(marking, box,
       reinterpret_cast<void*>(walk_node)));
@@ -1590,4 +1591,13 @@ TEST_F(LocalGc, TraceBoxVisitsEachPairOncePerMark)
       reinterpret_cast<void*>(walk_node)));
     ASSERT_TRUE(ponyint_gc_finish(marking));
   }
+}
+
+TEST_F(LocalGc, GcActorReturnsCurrentActor)
+{
+  EXPECT_EQ(&actor, ponyint_gc_actor(ctx));
+  pony_actor_t other{};
+  ctx->current = &other;
+  EXPECT_EQ(&other, ponyint_gc_actor(ctx));
+  ctx->current = &actor;
 }

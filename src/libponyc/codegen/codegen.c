@@ -176,9 +176,12 @@ void codegen_set_runtime_attrs(compile_t* c)
 
   // Function-level attributes.
   LLVM_DECLARE_ATTRIBUTEREF(nounwind_attr, nounwind, 0);
+  LLVM_DECLARE_ATTRIBUTEREF(willreturn_attr, willreturn, 0);
   LLVM_DECLARE_ATTRIBUTEREF(inacc_or_arg_mem_attr, memory,
     LLVM_MEMORYEFFECTS_ARG(LLVM_MEMORYEFFECTS_READWRITE) |
     LLVM_MEMORYEFFECTS_INACCESSIBLEMEM(LLVM_MEMORYEFFECTS_READWRITE));
+  LLVM_DECLARE_ATTRIBUTEREF(argmem_read_attr, memory,
+    LLVM_MEMORYEFFECTS_ARG(LLVM_MEMORYEFFECTS_READ));
   LLVM_DECLARE_ATTRIBUTEREF(memory_readnone, memory, LLVM_MEMORYEFFECTS_NONE);
 
   // Parameter-level attributes.
@@ -207,6 +210,7 @@ void codegen_set_runtime_attrs(compile_t* c)
   if(fn != NULL)
   {
     LLVMAddAttributeAtIndex(fn, LLVMAttributeFunctionIndex, nounwind_attr);
+    LLVMAddAttributeAtIndex(fn, LLVMAttributeFunctionIndex, willreturn_attr);
     // pony_ctx reads a thread-local that the runtime sets when a thread
     // starts, so memory(none) is not true of its body. The attribute lets LLVM
     // merge or move the pony_ctx calls in a function. Merging or moving them
@@ -216,6 +220,16 @@ void codegen_set_runtime_attrs(compile_t* c)
     // RuntimeMemoryAttributesCoverTheRuntimeCode
     // (test/libponyc/codegen_optimisation.cc) lets pony_ctx read it.
     LLVMAddAttributeAtIndex(fn, LLVMAttributeFunctionIndex, memory_readnone);
+  }
+
+  fn = LLVMGetNamedFunction(c->module, PONY_GC_ACTOR_NAME);
+  if(fn != NULL)
+  {
+    LLVMAddAttributeAtIndex(fn, LLVMAttributeFunctionIndex, nounwind_attr);
+    LLVMAddAttributeAtIndex(fn, LLVMAttributeFunctionIndex, willreturn_attr);
+    // ponyint_gc_actor reads only ctx->current through its argument and writes
+    // no memory.
+    LLVMAddAttributeAtIndex(fn, LLVMAttributeFunctionIndex, argmem_read_attr);
   }
 
   fn = LLVMGetNamedFunction(c->module, "pony_create");
@@ -426,7 +440,7 @@ void codegen_set_runtime_attrs(compile_t* c)
     LLVMAddAttributeAtIndex(fn, LLVMAttributeFunctionIndex, nounwind_attr);
   }
 
-  fn = LLVMGetNamedFunction(c->module, "ponyint_become");
+  fn = LLVMGetNamedFunction(c->module, PONY_BECOME_NAME);
   if(fn != NULL)
   {
     LLVMAddAttributeAtIndex(fn, LLVMAttributeFunctionIndex, nounwind_attr);
@@ -467,7 +481,10 @@ static void init_runtime_decls(compile_t* c)
 
   params[0] = c->ptr;
   params[1] = c->ptr;
-  type = LLVMFunctionType(c->ptr, params, 2, false);
+  params[2] = c->ptr;
+  type = LLVMFunctionType(c->ptr, params, 1, false);
+  LLVMAddFunction(c->module, PONY_GC_ACTOR_NAME, type);
+  type = LLVMFunctionType(c->ptr, params, 3, false);
   LLVMAddFunction(c->module, "ponyint_gc_poll", type);
   type = LLVMFunctionType(c->i1, params, 1, false);
   LLVMAddFunction(c->module, "ponyint_gc_finish", type);
@@ -650,7 +667,7 @@ static void init_runtime_decls(compile_t* c)
   params[0] = c->ptr;
   params[1] = c->ptr;
   type = LLVMFunctionType(c->void_type, params, 2, false);
-  value = LLVMAddFunction(c->module, "ponyint_become", type);
+  value = LLVMAddFunction(c->module, PONY_BECOME_NAME, type);
 
   // i1 pony_start(i32*, i8*)
   // This prototype and the call emitted in genexe.cc must match libponyrt's

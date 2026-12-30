@@ -45,7 +45,7 @@ namespace
 // analysis finds that it doesn't write the heap fields that the heap test
 // reads.
 static const char* const declarations = R"(
-  declare ptr @ponyint_gc_poll(ptr, ptr)
+  declare ptr @ponyint_gc_poll(ptr, ptr, ptr)
   declare i1 @ponyint_gc_finish(ptr)
   declare ptr @begin_mark(ptr, ptr)
   declare void @gc_finish_roots(ptr, ptr captures(none)) cold noinline
@@ -65,13 +65,12 @@ static const char* const rooted =
 static const char* const rootless =
   "%finished = call i1 @ponyint_gc_finish(ptr %marking)";
 
-// A poll as it looks after the full-LTO inliner has inlined ponyint_gc_poll:
-// the heap test loads the current actor from the scheduler context %ctx,
-// compares two of the actor's fields, and branches to the rest of the poll when
-// the first is greater. The field offsets stand in for the runtime's, which the
-// pass doesn't read. The rest of the poll calls @begin_mark and, when that
-// returns a context, makes `ending`. The poll starts in block `name`, after
-// `phis`, and ends with a branch to `resume`.
+// A poll with an inlined heap test: it loads the current actor from the
+// scheduler context %ctx, compares two of the actor's fields, and branches to
+// the rest of the poll when the first is greater. The field offsets stand in
+// for the runtime's, which the pass doesn't read. The rest of the poll calls
+// @begin_mark and, when that returns a context, makes `ending`. The poll starts
+// in block `name`, after `phis`, and ends with a branch to `resume`.
 static std::string inlined_poll(const std::string& name,
   const std::string& phis, const std::string& resume, const std::string& ending)
 {
@@ -402,7 +401,7 @@ TEST_F(UnswitchPolledLoopsTest, ChangesNothingWithoutTheRuntimePoll)
       br label %header
     header:
       %i = phi i64 [ 0, %entry ], [ %i.next, %latch ]
-      %marking = call ptr @ponyint_gc_poll(ptr %ctx, ptr null)
+      %marking = call ptr @ponyint_gc_poll(ptr %ctx, ptr null, ptr null)
       %idle = icmp eq ptr %marking, null
       br i1 %idle, label %body, label %finish
     finish:
@@ -1530,7 +1529,7 @@ TEST_F(UnswitchPolledLoopsTest, ChangesNothingWithAnInlinedAndACalledPoll)
   std::string ir = std::string(declarations) + R"(
     define i64 @f(ptr %ctx, ptr %a, i64 %n, ptr %root) {
     entry:
-      %early = call ptr @ponyint_gc_poll(ptr %ctx, ptr null)
+      %early = call ptr @ponyint_gc_poll(ptr %ctx, ptr null, ptr null)
       %early.idle = icmp eq ptr %early, null
       br i1 %early.idle, label %start, label %early.finish
     early.finish:

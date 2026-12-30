@@ -108,6 +108,15 @@ inline bool is_allocation_function(const llvm::Function* callee)
 
 namespace detail {
 
+inline bool is_non_alloc_gc_helper(const llvm::Function* callee)
+{
+  return callee->getName() == "ponyint_assert_fail" ||
+    callee->getName() == "pony_ctx" ||
+    callee->getName() == PONY_GC_ACTOR_NAME ||
+    callee->hasFnAttribute(PONY_ATTR_GC_ACTOR_COPY) ||
+    callee->hasFnAttribute(PONY_ATTR_PONY_CTX_COPY);
+}
+
 // LLVM's isInterposable() checks Attribute::NoIPA only on definitions, not on
 // declarations. De-refinable definitions without noipa (available_externally,
 // linkonce_odr, weak_odr, nobuiltin) return false from both isInterposable()
@@ -999,8 +1008,7 @@ inline bool can_allocate(llvm::Function* root, bool early,
         // actor flag, so they count here. NoAllocCheck
         // (src/libponylto/noalloc_check.cc) skips them because they don't
         // allocate.
-        if(callee->getName() == "ponyint_assert_fail" ||
-          callee->getName() == "pony_ctx")
+        if(detail::is_non_alloc_gc_helper(callee))
           continue;
         if(is_allocation_function(callee))
           return true;
@@ -1091,6 +1099,8 @@ inline bool can_collect(llvm::Function* root,
         if(is_gc_poll(callee) || is_gc_collection_end(callee) ||
           is_gc_begin_mark(callee))
           return true;
+        if(detail::is_non_alloc_gc_helper(callee))
+          continue;
         if(callee->isIntrinsic())
           continue;
         if(detail::is_interposable_or_noipa(callee))

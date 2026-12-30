@@ -1387,7 +1387,10 @@ uint32_t ponyint_actor_live_asio_events(pony_actor_t* actor)
   return (set != NULL) ? (uint32_t)ponyint_asio_eventset_size(set) : 0;
 }
 
-void ponyint_become(pony_ctx_t* ctx, pony_actor_t* actor)
+// InlineGcActor (src/libponylto/gc_actor.cc) matches calls to ponyint_become
+// by name so it never hoists ponyint_gc_actor across an actor switch. Keep
+// PONY_NOINLINE and the symbol name in sync with KeepGcActor and InlineGcActor.
+PONY_NOINLINE void ponyint_become(pony_ctx_t* ctx, pony_actor_t* actor)
 {
   ctx->current = actor;
 }

@@ -1,5 +1,6 @@
 #include "align_stack_objects.h"
 #include "copy_stack_roots.h"
+#include "gc_actor.h"
 #include "gc_calls.h"
 #include "heap_to_stack.h"
 #include "inline_remaining_alloc.h"
@@ -65,25 +66,33 @@ static void add_late_passes(ModulePassManager &PM, bool lower_gc_maps)
           if(Level != OptimizationLevel::O0)
           {
             PM.addPass(pony::KeepNoAllocCalls());
-            // Full LTO at O1 stops before InlineNativeStoreChecks. ThinLTO
-            // has the same condition below, so that both modes do the same.
+            // Full LTO at O1 skips the vectorizer-start passes
+            // (InlineNativeStoreChecks and InlineGcActor). ThinLTO has the
+            // same condition below, so that both modes do the same.
             if(Level != OptimizationLevel::O1)
+            {
               PM.addPass(pony::KeepNativeStoreChecks());
+              PM.addPass(pony::KeepGcActor());
+            }
             PM.addPass(pony::OptimizeGcCalls(true));
           }
         });
       // The full-LTO pipeline doesn't unswitch loops. ThinLTO's post-link
-      // pipeline already unswitches loops. It doesn't apply the call rule. It
-      // relies on the rule above codegen_set_runtime_attrs
-      // (src/libponyc/codegen/codegen.c): the memory attribute of an
-      // allocation function must allow its write to the actor's heap.
-      // The full-LTO pipeline calls no vectorizer-start callback at O0 or O1,
-      // so this adds UnswitchPolledLoops only at O2 and above.
+      // pipeline already unswitches loops, except when KeepGcActor held a
+      // loop-contained ponyint_gc_actor call past CGSCC; InlineGcActor runs
+      // UnswitchPolledLoops on those functions in ThinLTO. ThinLTO's own
+      // unswitching doesn't apply the call rule. It relies on the rule above
+      // codegen_set_runtime_attrs (src/libponyc/codegen/codegen.c): the memory
+      // attribute of an allocation function must allow its write to the actor's
+      // heap. The full-LTO pipeline calls no vectorizer-start callback at O0 or
+      // O1, so this adds UnswitchPolledLoops only at O2 and above.
       PB.registerVectorizerStartEPCallback(
-        [full_lto](FunctionPassManager &PM, OptimizationLevel)
+        [full_lto](FunctionPassManager &PM, OptimizationLevel Level)
         {
           // Both post-link pipelines call this after the inliner has finished.
           PM.addPass(pony::InlineNativeStoreChecks());
+          if(Level != OptimizationLevel::O0 && Level != OptimizationLevel::O1)
+            PM.addPass(pony::InlineGcActor(!*full_lto));
           if(*full_lto)
             PM.addPass(pony::UnswitchPolledLoops());
         });
@@ -96,7 +105,10 @@ static void add_late_passes(ModulePassManager &PM, bool lower_gc_maps)
           {
             PM.addPass(pony::KeepNoAllocCalls(true));
             if(Level != OptimizationLevel::O1)
+            {
               PM.addPass(pony::KeepNativeStoreChecks());
+              PM.addPass(pony::KeepGcActor());
+            }
             PM.addPass(pony::OptimizeGcCalls(true));
           }
         });

@@ -623,8 +623,8 @@ TEST_F(GcCalls, CallRewriteDeclinesWhenTheOrdinaryCanAllocate)
     {
       SCOPED_TRACE(std::string(early ? "early\n" : "late\n") + work);
       ASSERT_NO_FATAL_FAILURE(optimize_with_caller(
-        std::string("declare ptr @ponyint_gc_poll(ptr, ptr)\n") + work,
-        "%poll = call ptr @ponyint_gc_poll(ptr null, ptr %parent)\n"
+        std::string("declare ptr @ponyint_gc_poll(ptr, ptr, ptr)\n") + work,
+        "%poll = call ptr @ponyint_gc_poll(ptr null, ptr %parent, ptr null)\n"
         "  %r = call ptr @work(ptr %a, ptr %b)\n  ret ptr %r",
         "ptr %x, ptr %y", early));
       EXPECT_EQ(module->getFunction("collect"), callee_of_caller());
@@ -661,10 +661,10 @@ TEST_F(GcCalls, CallRewriteAllowsAPonyStoreOnlyEarly)
   {
     SCOPED_TRACE(early ? "early" : "late");
     ASSERT_NO_FATAL_FAILURE(optimize_with_caller(
-      "declare ptr @ponyint_gc_poll(ptr, ptr)\n"
+      "declare ptr @ponyint_gc_poll(ptr, ptr, ptr)\n"
       "define ptr @work(ptr %a, ptr %b) !" PONY_MD_ABI " !0 {\n"
       "  store ptr %a, ptr %b\n  ret ptr %a\n}",
-      "%poll = call ptr @ponyint_gc_poll(ptr null, ptr %parent)\n"
+      "%poll = call ptr @ponyint_gc_poll(ptr null, ptr %parent, ptr null)\n"
       "  %r = call ptr @work(ptr %a, ptr %b)\n  ret ptr %r",
       "ptr %x, ptr %y", early));
     EXPECT_EQ(module->getFunction(early ? "work" : "collect"),
@@ -686,10 +686,10 @@ TEST_F(GcCalls, CallRewriteAllowsAPonyMemoryIntrinsicOnlyEarly)
     {
       SCOPED_TRACE(std::string(early ? "early\n" : "late\n") + intrinsic);
       ASSERT_NO_FATAL_FAILURE(optimize_with_caller(
-        std::string("declare ptr @ponyint_gc_poll(ptr, ptr)\n"
+        std::string("declare ptr @ponyint_gc_poll(ptr, ptr, ptr)\n"
         "define ptr @work(ptr %a, ptr %b) !" PONY_MD_ABI " !0 {\n"
         "  ") + intrinsic + "\n  ret ptr %a\n}",
-        "%poll = call ptr @ponyint_gc_poll(ptr null, ptr %parent)\n"
+        "%poll = call ptr @ponyint_gc_poll(ptr null, ptr %parent, ptr null)\n"
         "  %r = call ptr @work(ptr %a, ptr %b)\n  ret ptr %r",
         "ptr %x, ptr %y", early));
       EXPECT_EQ(module->getFunction(early ? "work" : "collect"),
@@ -706,10 +706,10 @@ TEST_F(GcCalls, CallRewriteDeclinesAMemoryIntrinsicOutsidePonyCode)
     {
       SCOPED_TRACE(std::string(early ? "early\n" : "late\n") + intrinsic);
       ASSERT_NO_FATAL_FAILURE(optimize_with_caller(
-        std::string("declare ptr @ponyint_gc_poll(ptr, ptr)\n"
+        std::string("declare ptr @ponyint_gc_poll(ptr, ptr, ptr)\n"
         "define ptr @work(ptr %a, ptr %b) {\n  ") + intrinsic +
         "\n  ret ptr %a\n}",
-        "%poll = call ptr @ponyint_gc_poll(ptr null, ptr %parent)\n"
+        "%poll = call ptr @ponyint_gc_poll(ptr null, ptr %parent, ptr null)\n"
         "  %r = call ptr @work(ptr %a, ptr %b)\n  ret ptr %r",
         "ptr %x, ptr %y", early));
       EXPECT_EQ(module->getFunction("collect"), callee_of_caller());
@@ -736,12 +736,12 @@ TEST_F(GcCalls, CallRewriteDeclinesOtherWritesNextToAMemoryIntrinsic)
       {
         SCOPED_TRACE((early ? "early\n" : "late\n") + body);
         ASSERT_NO_FATAL_FAILURE(optimize_with_caller(
-          "declare ptr @ponyint_gc_poll(ptr, ptr)\n"
+          "declare ptr @ponyint_gc_poll(ptr, ptr, ptr)\n"
           "declare void @ponyint_gc_native_store(ptr)\n"
           "declare ptr @pony_alloc_small(ptr, i32)\n"
           "define ptr @work(ptr %a, ptr %b) !" PONY_MD_ABI " !0 {\n  " + body +
           "\n  ret ptr %a\n}",
-          "%poll = call ptr @ponyint_gc_poll(ptr null, ptr %parent)\n"
+          "%poll = call ptr @ponyint_gc_poll(ptr null, ptr %parent, ptr null)\n"
           "  %r = call ptr @work(ptr %a, ptr %b)\n  ret ptr %r",
           "ptr %x, ptr %y", early));
         EXPECT_EQ(module->getFunction("collect"), callee_of_caller());
@@ -756,13 +756,82 @@ TEST_F(GcCalls, CallRewriteAllowsAMemoryIntrinsicThatWritesToTheStack)
   {
     SCOPED_TRACE(early ? "early" : "late");
     ASSERT_NO_FATAL_FAILURE(optimize_with_caller(
-      "declare ptr @ponyint_gc_poll(ptr, ptr)\n"
+      "declare ptr @ponyint_gc_poll(ptr, ptr, ptr)\n"
       "define ptr @work(ptr %a, ptr %b) {\n"
       "  %slot = alloca i64\n"
       "  call void @llvm.memcpy.p0.p0.i64(ptr %slot, ptr %a, i64 8,"
       " i1 false)\n"
       "  %p = load ptr, ptr %slot\n  ret ptr %p\n}",
-      "%poll = call ptr @ponyint_gc_poll(ptr null, ptr %parent)\n"
+      "%poll = call ptr @ponyint_gc_poll(ptr null, ptr %parent, ptr null)\n"
+      "  %r = call ptr @work(ptr %a, ptr %b)\n  ret ptr %r",
+      "ptr %x, ptr %y", early));
+    EXPECT_EQ(module->getFunction("work"), callee_of_caller());
+  }
+}
+
+TEST_F(GcCalls, CallRewriteAllowsGcActorCall)
+{
+  for(bool early : {false, true})
+  {
+    SCOPED_TRACE(early ? "early" : "late");
+    ASSERT_NO_FATAL_FAILURE(optimize_with_caller(
+      "declare ptr @ponyint_gc_actor(ptr)\n"
+      "declare ptr @ponyint_gc_poll(ptr, ptr, ptr)\n"
+      "define ptr @work(ptr %a, ptr %b) {\n"
+      "  %actor = call ptr @ponyint_gc_actor(ptr %a)\n"
+      "  ret ptr %actor\n}",
+      "%poll = call ptr @ponyint_gc_poll(ptr null, ptr %parent, ptr null)\n"
+      "  %r = call ptr @work(ptr %a, ptr %b)\n  ret ptr %r",
+      "ptr %x, ptr %y", early));
+    EXPECT_EQ(module->getFunction("work"), callee_of_caller());
+  }
+}
+
+TEST_F(GcCalls, CallRewriteAllowsNoIpaGcActorAndCopies)
+{
+  const char* defs =
+    "declare ptr @pony_alloc(ptr, i64) \"" PONY_ATTR_GC_COLLECT_FREE "\"\n"
+    "declare ptr @pony_ctx()\n"
+    "declare void @ponyint_assert_fail()\n"
+    "declare ptr @ponyint_gc_poll(ptr, ptr, ptr)\n"
+    "define internal ptr @ponyint_gc_actor(ptr %c) noipa { ret ptr %c }\n"
+    "define internal ptr @actor_clone(ptr %c) noipa \""
+    PONY_ATTR_GC_ACTOR_COPY "\" { ret ptr %c }\n"
+    "define internal ptr @ctx_clone() noipa \""
+    PONY_ATTR_PONY_CTX_COPY "\" { ret ptr null }\n";
+
+  // can_allocate allows noipa ponyint_gc_actor and KeepGcActor copies.
+  for(bool early : {false, true})
+  {
+    SCOPED_TRACE(early ? "can_allocate/early" : "can_allocate/late");
+    ASSERT_NO_FATAL_FAILURE(optimize_with_caller(
+      std::string(defs) +
+      "define ptr @work(ptr %a, ptr %b) {\n"
+      "  %c = call ptr @ctx_clone()\n"
+      "  %a1 = call ptr @ponyint_gc_actor(ptr %c)\n"
+      "  %a2 = call ptr @actor_clone(ptr %a1)\n"
+      "  ret ptr %a2\n}",
+      "%poll = call ptr @ponyint_gc_poll(ptr null, ptr %parent, ptr null)\n"
+      "  %r = call ptr @work(ptr %a, ptr %b)\n  ret ptr %r",
+      "ptr %x, ptr %y", early));
+    EXPECT_EQ(module->getFunction("work"), callee_of_caller());
+  }
+
+  // can_collect allows noipa ponyint_gc_actor, KeepGcActor copies, pony_ctx,
+  // and ponyint_assert_fail even when @work allocates.
+  for(bool early : {false, true})
+  {
+    SCOPED_TRACE(early ? "can_collect/early" : "can_collect/late");
+    ASSERT_NO_FATAL_FAILURE(optimize_with_caller(
+      std::string(defs) +
+      "define ptr @work(ptr %a, ptr %b) {\n"
+      "  %p = call ptr @pony_alloc(ptr %a, i64 16)\n"
+      "  ret ptr %p\n}",
+      "%c1 = call ptr @pony_ctx()\n"
+      "  %c2 = call ptr @ctx_clone()\n"
+      "  %a1 = call ptr @ponyint_gc_actor(ptr %c1)\n"
+      "  %a2 = call ptr @actor_clone(ptr %c2)\n"
+      "  call void @ponyint_assert_fail()\n"
       "  %r = call ptr @work(ptr %a, ptr %b)\n  ret ptr %r",
       "ptr %x, ptr %y", early));
     EXPECT_EQ(module->getFunction("work"), callee_of_caller());
@@ -804,10 +873,10 @@ TEST_F(GcCalls, PurePrefixCannotClearInheritedCollectionDebt)
   ASSERT_NO_FATAL_FAILURE(optimize_module(R"(
     define ptr @id(ptr %x) { ret ptr %x }
     define ptr @id_gc(ptr %x, ptr %parent) { ret ptr %x }
-    declare ptr @ponyint_gc_poll(ptr, ptr)
+    declare ptr @ponyint_gc_poll(ptr, ptr, ptr)
     define ptr @work(ptr %ctx, ptr %parent) {
       %frame = call ptr @id_gc(ptr %parent, ptr %parent)
-      %p = call ptr @ponyint_gc_poll(ptr %ctx, ptr %frame)
+      %p = call ptr @ponyint_gc_poll(ptr %ctx, ptr %frame, ptr null)
       ret ptr %p
     }
   )", false, "ptr @id, ptr @id_gc"));
@@ -2029,7 +2098,7 @@ TEST_F(GcCalls, CanAllocateFollowsMergeFunctionsThunksAndMergedCalls)
       "  ret %tA %r\n"
       "}\n"
       "define fastcc %tA @collect(ptr %p, ptr %parent) {\n"
-      "  %poll = call ptr @ponyint_gc_poll(ptr null, ptr %parent)\n"
+      "  %poll = call ptr @ponyint_gc_poll(ptr null, ptr %parent, ptr null)\n"
       "  %r = call fastcc %tA @work(ptr %p)\n"
       "  ret %tA %r\n"
       "}\n"
@@ -2045,7 +2114,7 @@ TEST_F(GcCalls, CanAllocateFollowsMergeFunctionsThunksAndMergedCalls)
       "  ret ptr %r\n"
       "}\n"
       "define fastcc ptr @collect(ptr %p, ptr %parent) {\n"
-      "  %poll = call ptr @ponyint_gc_poll(ptr null, ptr %parent)\n"
+      "  %poll = call ptr @ponyint_gc_poll(ptr null, ptr %parent, ptr null)\n"
       "  ret ptr %p\n"
       "}\n"
       "define fastcc ptr @caller(ptr %p) {\n"
@@ -2060,7 +2129,7 @@ TEST_F(GcCalls, CanAllocateFollowsMergeFunctionsThunksAndMergedCalls)
       "  ret ptr %r\n"
       "}\n"
       "define fastcc ptr @collect(ptr %p, ptr %parent) {\n"
-      "  %poll = call ptr @ponyint_gc_poll(ptr null, ptr %parent)\n"
+      "  %poll = call ptr @ponyint_gc_poll(ptr null, ptr %parent, ptr null)\n"
       "  ret ptr %p\n"
       "}\n"
       "define fastcc ptr @caller(ptr %p) {\n"
@@ -2077,7 +2146,7 @@ TEST_F(GcCalls, CanAllocateFollowsMergeFunctionsThunksAndMergedCalls)
       "  ret ptr %q\n"
       "}\n"
       "define fastcc ptr @collect(ptr %p, ptr %parent) {\n"
-      "  %poll = call ptr @ponyint_gc_poll(ptr null, ptr %parent)\n"
+      "  %poll = call ptr @ponyint_gc_poll(ptr null, ptr %parent, ptr null)\n"
       "  ret ptr %p\n"
       "}\n"
       "define fastcc ptr @caller(ptr %p) {\n"
@@ -2099,7 +2168,7 @@ TEST_F(GcCalls, CanAllocateFollowsMergeFunctionsThunksAndMergedCalls)
       "  ret i64 %v\n"
       "}\n"
       "define fastcc i64 @collect(i64 %n, ptr %parent) {\n"
-      "  %poll = call ptr @ponyint_gc_poll(ptr null, ptr %parent)\n"
+      "  %poll = call ptr @ponyint_gc_poll(ptr null, ptr %parent, ptr null)\n"
       "  ret i64 %n\n"
       "}\n"
       "define fastcc i64 @caller(i64 %n) {\n"
@@ -2119,7 +2188,7 @@ TEST_F(GcCalls, CanAllocateFollowsMergeFunctionsThunksAndMergedCalls)
       "  ret ptr %r\n"
       "}\n"
       "define fastcc ptr @collect(ptr %ctx, ptr %parent) {\n"
-      "  %poll = call ptr @ponyint_gc_poll(ptr null, ptr %parent)\n"
+      "  %poll = call ptr @ponyint_gc_poll(ptr null, ptr %parent, ptr null)\n"
       "  ret ptr %ctx\n"
       "}\n"
       "define fastcc ptr @caller(ptr %ctx) {\n"
@@ -2133,7 +2202,7 @@ TEST_F(GcCalls, CanAllocateFollowsMergeFunctionsThunksAndMergedCalls)
       "  ret ptr %r\n"
       "}\n"
       "define fastcc ptr @collect(ptr %fn, ptr %parent) {\n"
-      "  %poll = call ptr @ponyint_gc_poll(ptr null, ptr %parent)\n"
+      "  %poll = call ptr @ponyint_gc_poll(ptr null, ptr %parent, ptr null)\n"
       "  ret ptr %fn\n"
       "}\n"
       "define fastcc ptr @caller(ptr %fn) {\n"
@@ -2150,7 +2219,7 @@ TEST_F(GcCalls, CanAllocateFollowsMergeFunctionsThunksAndMergedCalls)
       "  ret %tA %r\n"
       "}\n"
       "define fastcc %tA @collect(ptr %parent) {\n"
-      "  %poll = call ptr @ponyint_gc_poll(ptr null, ptr %parent)\n"
+      "  %poll = call ptr @ponyint_gc_poll(ptr null, ptr %parent, ptr null)\n"
       "  ret %tA zeroinitializer\n"
       "}\n"
       "define fastcc %tA @caller() {\n"
@@ -2165,7 +2234,7 @@ TEST_F(GcCalls, CanAllocateFollowsMergeFunctionsThunksAndMergedCalls)
       "  ret ptr %r\n"
       "}\n"
       "define fastcc ptr @collect(ptr %parent) {\n"
-      "  %poll = call ptr @ponyint_gc_poll(ptr null, ptr %parent)\n"
+      "  %poll = call ptr @ponyint_gc_poll(ptr null, ptr %parent, ptr null)\n"
       "  ret ptr null\n"
       "}\n"
       "define fastcc ptr @caller() {\n"
@@ -2180,7 +2249,7 @@ TEST_F(GcCalls, CanAllocateFollowsMergeFunctionsThunksAndMergedCalls)
       "  ret i64 %r\n"
       "}\n"
       "define fastcc i64 @collect(ptr %parent) {\n"
-      "  %poll = call ptr @ponyint_gc_poll(ptr null, ptr %parent)\n"
+      "  %poll = call ptr @ponyint_gc_poll(ptr null, ptr %parent, ptr null)\n"
       "  ret i64 0\n"
       "}\n"
       "define fastcc i64 @caller() {\n"
@@ -2195,7 +2264,7 @@ TEST_F(GcCalls, CanAllocateFollowsMergeFunctionsThunksAndMergedCalls)
       "  ret ptr addrspace(1) %r\n"
       "}\n"
       "define fastcc ptr addrspace(1) @collect(ptr %parent) {\n"
-      "  %poll = call ptr @ponyint_gc_poll(ptr null, ptr %parent)\n"
+      "  %poll = call ptr @ponyint_gc_poll(ptr null, ptr %parent, ptr null)\n"
       "  ret ptr addrspace(1) null\n"
       "}\n"
       "define fastcc ptr addrspace(1) @caller() {\n"
@@ -2212,7 +2281,7 @@ TEST_F(GcCalls, CanAllocateFollowsMergeFunctionsThunksAndMergedCalls)
       "  ret %tA %r\n"
       "}\n"
       "define fastcc %tA @collect(ptr %parent) {\n"
-      "  %poll = call ptr @ponyint_gc_poll(ptr null, ptr %parent)\n"
+      "  %poll = call ptr @ponyint_gc_poll(ptr null, ptr %parent, ptr null)\n"
       "  ret %tA zeroinitializer\n"
       "}\n"
       "define fastcc %tA @caller() {\n"
@@ -2227,7 +2296,7 @@ TEST_F(GcCalls, CanAllocateFollowsMergeFunctionsThunksAndMergedCalls)
       "  ret i64 %r\n"
       "}\n"
       "define fastcc i64 @collect(i64 %a, ptr %parent) {\n"
-      "  %poll = call ptr @ponyint_gc_poll(ptr null, ptr %parent)\n"
+      "  %poll = call ptr @ponyint_gc_poll(ptr null, ptr %parent, ptr null)\n"
       "  ret i64 %a\n"
       "}\n"
       "define fastcc i64 @caller(i64 %a) {\n"
@@ -2242,7 +2311,7 @@ TEST_F(GcCalls, CanAllocateFollowsMergeFunctionsThunksAndMergedCalls)
       "  ret ptr %r\n"
       "}\n"
       "define fastcc ptr @collect(ptr %parent) {\n"
-      "  %poll = call ptr @ponyint_gc_poll(ptr null, ptr %parent)\n"
+      "  %poll = call ptr @ponyint_gc_poll(ptr null, ptr %parent, ptr null)\n"
       "  ret ptr null\n"
       "}\n"
       "define fastcc ptr @caller() {\n"
@@ -2257,7 +2326,7 @@ TEST_F(GcCalls, CanAllocateFollowsMergeFunctionsThunksAndMergedCalls)
       "  ret ptr %r\n"
       "}\n"
       "define ptr @collect(ptr %a, ptr %parent) {\n"
-      "  %poll = call ptr @ponyint_gc_poll(ptr null, ptr %parent)\n"
+      "  %poll = call ptr @ponyint_gc_poll(ptr null, ptr %parent, ptr null)\n"
       "  ret ptr %a\n"
       "}\n"
       "define ptr @caller(ptr %a) {\n"
@@ -2272,7 +2341,7 @@ TEST_F(GcCalls, CanAllocateFollowsMergeFunctionsThunksAndMergedCalls)
       "  ret i64 %r\n"
       "}\n"
       "define fastcc i64 @collect(i64 %x, ptr %parent) {\n"
-      "  %poll = call ptr @ponyint_gc_poll(ptr null, ptr %parent)\n"
+      "  %poll = call ptr @ponyint_gc_poll(ptr null, ptr %parent, ptr null)\n"
       "  ret i64 %x\n"
       "}\n"
       "define fastcc i64 @caller(i64 %x) {\n"
@@ -2287,7 +2356,7 @@ TEST_F(GcCalls, CanAllocateFollowsMergeFunctionsThunksAndMergedCalls)
       "  ret ptr %r\n"
       "}\n"
       "define fastcc ptr @collect(ptr %p, ptr %parent) {\n"
-      "  %poll = call ptr @ponyint_gc_poll(ptr null, ptr %parent)\n"
+      "  %poll = call ptr @ponyint_gc_poll(ptr null, ptr %parent, ptr null)\n"
       "  ret ptr %p\n"
       "}\n"
       "define fastcc ptr @caller(ptr %p) {\n"
@@ -2304,7 +2373,7 @@ TEST_F(GcCalls, CanAllocateFollowsMergeFunctionsThunksAndMergedCalls)
       "  ret %tA %r\n"
       "}\n"
       "define fastcc %tA @collect(ptr %parent) {\n"
-      "  %poll = call ptr @ponyint_gc_poll(ptr null, ptr %parent)\n"
+      "  %poll = call ptr @ponyint_gc_poll(ptr null, ptr %parent, ptr null)\n"
       "  ret %tA zeroinitializer\n"
       "}\n"
       "define fastcc %tA @caller() {\n"
@@ -2319,7 +2388,7 @@ TEST_F(GcCalls, CanAllocateFollowsMergeFunctionsThunksAndMergedCalls)
       "  ret [3 x i64] %r\n"
       "}\n"
       "define fastcc [3 x i64] @collect(ptr %parent) {\n"
-      "  %poll = call ptr @ponyint_gc_poll(ptr null, ptr %parent)\n"
+      "  %poll = call ptr @ponyint_gc_poll(ptr null, ptr %parent, ptr null)\n"
       "  ret [3 x i64] zeroinitializer\n"
       "}\n"
       "define fastcc [3 x i64] @caller() {\n"
@@ -2334,7 +2403,7 @@ TEST_F(GcCalls, CanAllocateFollowsMergeFunctionsThunksAndMergedCalls)
       "  ret <4 x i64> %r\n"
       "}\n"
       "define fastcc <4 x i64> @collect(ptr %parent) {\n"
-      "  %poll = call ptr @ponyint_gc_poll(ptr null, ptr %parent)\n"
+      "  %poll = call ptr @ponyint_gc_poll(ptr null, ptr %parent, ptr null)\n"
       "  ret <4 x i64> zeroinitializer\n"
       "}\n"
       "define fastcc <4 x i64> @caller() {\n"
@@ -2350,7 +2419,7 @@ TEST_F(GcCalls, CanAllocateFollowsMergeFunctionsThunksAndMergedCalls)
       SCOPED_TRACE(early ? "early" : "late");
       ASSERT_NO_FATAL_FAILURE(optimize_module(
         std::string(c.datalayout) +
-        "declare ptr @ponyint_gc_poll(ptr, ptr)\n" + c.defs, early));
+        "declare ptr @ponyint_gc_poll(ptr, ptr, ptr)\n" + c.defs, early));
       EXPECT_EQ(module->getFunction(c.expect_redirect ? "work" : "collect"),
         callee_of_caller());
     }
@@ -2737,13 +2806,13 @@ TEST_F(GcCalls, CanCollectRedirectsNonCollectingCopiesAndRejectsCollectingPaths)
       "}\n", true},
     {"direct_poll_stays",
       "declare ptr @pony_alloc_small(ptr, i32)\n"
-      "declare ptr @ponyint_gc_poll(ptr, ptr)\n"
+      "declare ptr @ponyint_gc_poll(ptr, ptr, ptr)\n"
       "define ptr @work(ptr %ctx) {\n"
       "  %p = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
       "  ret ptr %p\n"
       "}\n"
       "define ptr @collect(ptr %ctx, ptr %parent) {\n"
-      "  %t = call ptr @ponyint_gc_poll(ptr %ctx, ptr %parent)\n"
+      "  %t = call ptr @ponyint_gc_poll(ptr %ctx, ptr %parent, ptr null)\n"
       "  %p = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
       "  ret ptr %p\n"
       "}\n"
@@ -2994,7 +3063,7 @@ TEST_F(GcCalls, CanCollectRedirectsNonCollectingCopiesAndRejectsCollectingPaths)
     {"invoke_poll_stays",
       "declare i32 @__gxx_personality_v0(...)\n"
       "declare ptr @pony_alloc_small(ptr, i32)\n"
-      "declare ptr @ponyint_gc_poll(ptr, ptr)\n"
+      "declare ptr @ponyint_gc_poll(ptr, ptr, ptr)\n"
       "define ptr @work(ptr %ctx) {\n"
       "  %p = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
       "  ret ptr %p\n"
@@ -3002,7 +3071,7 @@ TEST_F(GcCalls, CanCollectRedirectsNonCollectingCopiesAndRejectsCollectingPaths)
       "define ptr @collect(ptr %ctx, ptr %parent)"
       " personality ptr @__gxx_personality_v0 {\n"
       "entry:\n"
-      "  %t = invoke ptr @ponyint_gc_poll(ptr %ctx, ptr %parent)\n"
+      "  %t = invoke ptr @ponyint_gc_poll(ptr %ctx, ptr %parent, ptr null)\n"
       "    to label %ok unwind label %lpad\n"
       "ok:\n"
       "  ret ptr %t\n"
@@ -3031,9 +3100,9 @@ TEST_F(GcCalls, CanCollectRedirectsNonCollectingCopiesAndRejectsCollectingPaths)
       "}\n", false},
     {"transitive_poll_stays",
       "declare ptr @pony_alloc_small(ptr, i32)\n"
-      "declare ptr @ponyint_gc_poll(ptr, ptr)\n"
+      "declare ptr @ponyint_gc_poll(ptr, ptr, ptr)\n"
       "define ptr @helper(ptr %ctx, ptr %parent) {\n"
-      "  %t = call ptr @ponyint_gc_poll(ptr %ctx, ptr %parent)\n"
+      "  %t = call ptr @ponyint_gc_poll(ptr %ctx, ptr %parent, ptr null)\n"
       "  ret ptr %ctx\n"
       "}\n"
       "define ptr @work(ptr %ctx) {\n"
@@ -3101,7 +3170,7 @@ TEST_F(GcCalls, CanCollectRedirectsNonCollectingCopiesAndRejectsCollectingPaths)
     // inside a_gc leaves a_gc non-collecting, so caller redirects to a_ord.
     ASSERT_NO_FATAL_FAILURE(optimize_module(
       "declare ptr @pony_alloc_small(ptr, i32)\n"
-      "declare ptr @ponyint_gc_poll(ptr, ptr)\n"
+      "declare ptr @ponyint_gc_poll(ptr, ptr, ptr)\n"
       "define ptr @a_ord(ptr %ctx) {\n"
       "  %p = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
       "  %r = call ptr @b_ord(ptr %p)\n"
@@ -3114,7 +3183,7 @@ TEST_F(GcCalls, CanCollectRedirectsNonCollectingCopiesAndRejectsCollectingPaths)
       "}\n"
       "define ptr @b_ord(ptr %p) { ret ptr %p }\n"
       "define ptr @b_gc(ptr %p, ptr %parent) {\n"
-      "  %t = call ptr @ponyint_gc_poll(ptr null, ptr %parent)\n"
+      "  %t = call ptr @ponyint_gc_poll(ptr null, ptr %parent, ptr null)\n"
       "  ret ptr %p\n"
       "}\n"
       "define ptr @caller(ptr %ctx) {\n"
@@ -3128,7 +3197,7 @@ TEST_F(GcCalls, CanCollectRedirectsNonCollectingCopiesAndRejectsCollectingPaths)
 
     ASSERT_NO_FATAL_FAILURE(optimize_module(
       "declare ptr @pony_alloc_small(ptr, i32)\n"
-      "declare ptr @ponyint_gc_poll(ptr, ptr)\n"
+      "declare ptr @ponyint_gc_poll(ptr, ptr, ptr)\n"
       "define ptr @a_ord(ptr %ctx) {\n"
       "  %p = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
       "  %r = call ptr @b_ord(ptr %p)\n"
@@ -3142,7 +3211,7 @@ TEST_F(GcCalls, CanCollectRedirectsNonCollectingCopiesAndRejectsCollectingPaths)
       "}\n"
       "define ptr @b_ord(ptr %p) { ret ptr %p }\n"
       "define ptr @b_gc(ptr %p, ptr %parent) {\n"
-      "  %t = call ptr @ponyint_gc_poll(ptr null, ptr %parent)\n"
+      "  %t = call ptr @ponyint_gc_poll(ptr null, ptr %parent, ptr null)\n"
       "  ret ptr %p\n"
       "}\n"
       "define ptr @caller(ptr %ctx) {\n"
@@ -3160,7 +3229,7 @@ TEST_F(GcCalls, CanCollectRedirectsNonCollectingCopiesAndRejectsCollectingPaths)
     // caller on d_gc.
     ASSERT_NO_FATAL_FAILURE(optimize_module(
       "declare ptr @pony_alloc_small(ptr, i32)\n"
-      "declare ptr @ponyint_gc_poll(ptr, ptr)\n"
+      "declare ptr @ponyint_gc_poll(ptr, ptr, ptr)\n"
       "define ptr @a_ord(ptr %ctx) {\n"
       "  %p = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
       "  ret ptr %p\n"
@@ -3175,7 +3244,7 @@ TEST_F(GcCalls, CanCollectRedirectsNonCollectingCopiesAndRejectsCollectingPaths)
       "  ret ptr %r\n"
       "}\n"
       "define ptr @c_gc(ptr %ctx, ptr %parent) {\n"
-      "  %t = call ptr @ponyint_gc_poll(ptr %ctx, ptr %parent)\n"
+      "  %t = call ptr @ponyint_gc_poll(ptr %ctx, ptr %parent, ptr null)\n"
       "  ret ptr %ctx\n"
       "}\n"
       "define ptr @c_caller() {\n"
@@ -3187,7 +3256,7 @@ TEST_F(GcCalls, CanCollectRedirectsNonCollectingCopiesAndRejectsCollectingPaths)
       "  ret ptr %r\n"
       "}\n"
       "define ptr @d_gc(ptr %ctx, ptr %parent) {\n"
-      "  %t = call ptr @ponyint_gc_poll(ptr %ctx, ptr %parent)\n"
+      "  %t = call ptr @ponyint_gc_poll(ptr %ctx, ptr %parent, ptr null)\n"
       "  ret ptr %ctx\n"
       "}\n"
       "define ptr @caller(ptr %ctx) {\n"
@@ -3206,9 +3275,9 @@ TEST_F(GcCalls, CanCollectRedirectsNonCollectingCopiesAndRejectsCollectingPaths)
     // caller on d_gc.
     ASSERT_NO_FATAL_FAILURE(optimize_module(
       "declare ptr @pony_alloc_small(ptr, i32)\n"
-      "declare ptr @ponyint_gc_poll(ptr, ptr)\n"
+      "declare ptr @ponyint_gc_poll(ptr, ptr, ptr)\n"
       "define ptr @a_ord(ptr %ctx) {\n"
-      "  %t = call ptr @ponyint_gc_poll(ptr %ctx, ptr null)\n"
+      "  %t = call ptr @ponyint_gc_poll(ptr %ctx, ptr null, ptr null)\n"
       "  ret ptr %ctx\n"
       "}\n"
       "define ptr @a_gc(ptr %ctx, ptr %parent) { ret ptr %ctx }\n"
@@ -3373,13 +3442,13 @@ TEST_F(GcCalls, OptimizeGcCallsRespectsCrossModuleFreeAttributes)
   const AttrCase cases[] = {
     {"alloc_free_decl_redirects",
       "declare ptr @helper(ptr) \"" PONY_ATTR_GC_ALLOC_FREE "\"\n"
-      "declare ptr @ponyint_gc_poll(ptr, ptr)\n"
+      "declare ptr @ponyint_gc_poll(ptr, ptr, ptr)\n"
       "define ptr @work(ptr %ctx) {\n"
       "  %r = call ptr @helper(ptr %ctx)\n"
       "  ret ptr %r\n"
       "}\n"
       "define ptr @collect(ptr %ctx, ptr %parent) {\n"
-      "  %t = call ptr @ponyint_gc_poll(ptr %ctx, ptr %parent)\n"
+      "  %t = call ptr @ponyint_gc_poll(ptr %ctx, ptr %parent, ptr null)\n"
       "  %r = call ptr @helper(ptr %ctx)\n"
       "  ret ptr %r\n"
       "}\n"
@@ -3389,13 +3458,13 @@ TEST_F(GcCalls, OptimizeGcCallsRespectsCrossModuleFreeAttributes)
       "}\n", true},
     {"plain_decl_stays",
       "declare ptr @helper(ptr)\n"
-      "declare ptr @ponyint_gc_poll(ptr, ptr)\n"
+      "declare ptr @ponyint_gc_poll(ptr, ptr, ptr)\n"
       "define ptr @work(ptr %ctx) {\n"
       "  %r = call ptr @helper(ptr %ctx)\n"
       "  ret ptr %r\n"
       "}\n"
       "define ptr @collect(ptr %ctx, ptr %parent) {\n"
-      "  %t = call ptr @ponyint_gc_poll(ptr %ctx, ptr %parent)\n"
+      "  %t = call ptr @ponyint_gc_poll(ptr %ctx, ptr %parent, ptr null)\n"
       "  %r = call ptr @helper(ptr %ctx)\n"
       "  ret ptr %r\n"
       "}\n"
@@ -3405,13 +3474,13 @@ TEST_F(GcCalls, OptimizeGcCallsRespectsCrossModuleFreeAttributes)
       "}\n", false},
     {"alloc_free_noipa_decl_stays",
       "declare ptr @helper(ptr) noipa \"" PONY_ATTR_GC_ALLOC_FREE "\"\n"
-      "declare ptr @ponyint_gc_poll(ptr, ptr)\n"
+      "declare ptr @ponyint_gc_poll(ptr, ptr, ptr)\n"
       "define ptr @work(ptr %ctx) {\n"
       "  %r = call ptr @helper(ptr %ctx)\n"
       "  ret ptr %r\n"
       "}\n"
       "define ptr @collect(ptr %ctx, ptr %parent) {\n"
-      "  %t = call ptr @ponyint_gc_poll(ptr %ctx, ptr %parent)\n"
+      "  %t = call ptr @ponyint_gc_poll(ptr %ctx, ptr %parent, ptr null)\n"
       "  %r = call ptr @helper(ptr %ctx)\n"
       "  ret ptr %r\n"
       "}\n"
@@ -3421,13 +3490,13 @@ TEST_F(GcCalls, OptimizeGcCallsRespectsCrossModuleFreeAttributes)
       "}\n", false},
     {"alloc_free_extern_weak_decl_stays",
       "declare extern_weak ptr @helper(ptr) \"" PONY_ATTR_GC_ALLOC_FREE "\"\n"
-      "declare ptr @ponyint_gc_poll(ptr, ptr)\n"
+      "declare ptr @ponyint_gc_poll(ptr, ptr, ptr)\n"
       "define ptr @work(ptr %ctx) {\n"
       "  %r = call ptr @helper(ptr %ctx)\n"
       "  ret ptr %r\n"
       "}\n"
       "define ptr @collect(ptr %ctx, ptr %parent) {\n"
-      "  %t = call ptr @ponyint_gc_poll(ptr %ctx, ptr %parent)\n"
+      "  %t = call ptr @ponyint_gc_poll(ptr %ctx, ptr %parent, ptr null)\n"
       "  %r = call ptr @helper(ptr %ctx)\n"
       "  ret ptr %r\n"
       "}\n"
@@ -3437,7 +3506,7 @@ TEST_F(GcCalls, OptimizeGcCallsRespectsCrossModuleFreeAttributes)
       "}\n", false},
     {"alloc_free_ignored_on_allocating_def",
       "declare ptr @pony_alloc_small(ptr, i32)\n"
-      "declare ptr @ponyint_gc_poll(ptr, ptr)\n"
+      "declare ptr @ponyint_gc_poll(ptr, ptr, ptr)\n"
       "define ptr @helper(ptr %ctx) \"" PONY_ATTR_GC_ALLOC_FREE "\" {\n"
       "  %p = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
       "  ret ptr %p\n"
@@ -3447,7 +3516,7 @@ TEST_F(GcCalls, OptimizeGcCallsRespectsCrossModuleFreeAttributes)
       "  ret ptr %r\n"
       "}\n"
       "define ptr @collect(ptr %ctx, ptr %parent) {\n"
-      "  %t = call ptr @ponyint_gc_poll(ptr %ctx, ptr %parent)\n"
+      "  %t = call ptr @ponyint_gc_poll(ptr %ctx, ptr %parent, ptr null)\n"
       "  %r = call ptr @helper(ptr %ctx)\n"
       "  ret ptr %r\n"
       "}\n"
@@ -3540,10 +3609,10 @@ TEST_F(GcCalls, OptimizeGcCallsRespectsCrossModuleFreeAttributes)
       "}\n", false},
     {"collect_free_ignored_on_polling_def",
       "declare ptr @pony_alloc_small(ptr, i32)\n"
-      "declare ptr @ponyint_gc_poll(ptr, ptr)\n"
+      "declare ptr @ponyint_gc_poll(ptr, ptr, ptr)\n"
       "define ptr @ext_gc(ptr %ctx, ptr %parent) \""
         PONY_ATTR_GC_COLLECTING "\" \"" PONY_ATTR_GC_COLLECT_FREE "\" {\n"
-      "  %t = call ptr @ponyint_gc_poll(ptr %ctx, ptr %parent)\n"
+      "  %t = call ptr @ponyint_gc_poll(ptr %ctx, ptr %parent, ptr null)\n"
       "  ret ptr %ctx\n"
       "}\n"
       "define ptr @work(ptr %ctx) {\n"
@@ -3630,7 +3699,7 @@ TEST_F(GcCalls, GenSplitPrepareRedirectsCrossPackageAndStampsAttributes)
       "}\n"
       "!1 = !{ptr @trace, i32 3}\n");
     auto callee_mod = parse_mod(
-      "declare ptr @ponyint_gc_poll(ptr, ptr)\n"
+      "declare ptr @ponyint_gc_poll(ptr, ptr, ptr)\n"
       "define hidden fastcc zeroext i1 @fib(ptr %this, i64 %n) \""
         PONY_ATTR_GENERATED "\" {\n"
       "  %z = icmp eq i64 %n, 0\n"
@@ -3638,7 +3707,7 @@ TEST_F(GcCalls, GenSplitPrepareRedirectsCrossPackageAndStampsAttributes)
       "}\n"
       "define hidden fastcc i1 @fib_gc(ptr %this, i64 %n, ptr %p) \""
         PONY_ATTR_GC_COLLECTING "\" \"" PONY_ATTR_GENERATED "\" {\n"
-      "  %t = call ptr @ponyint_gc_poll(ptr null, ptr %p)\n"
+      "  %t = call ptr @ponyint_gc_poll(ptr null, ptr %p, ptr null)\n"
       "  %z = icmp eq i64 %n, 0\n"
       "  ret i1 %z\n"
       "}\n"
@@ -3679,11 +3748,11 @@ TEST_F(GcCalls, GenSplitPrepareRedirectsCrossPackageAndStampsAttributes)
       "  ret i64 %r\n"
       "}\n");
     auto callee_mod = parse_mod(
-      "declare ptr @ponyint_gc_poll(ptr, ptr)\n"
+      "declare ptr @ponyint_gc_poll(ptr, ptr, ptr)\n"
       "define hidden fastcc i64 @work(i64 %n) { ret i64 %n }\n"
       "define hidden fastcc i64 @work_gc(i64 %n, ptr %p) \""
         PONY_ATTR_GC_COLLECTING "\" {\n"
-      "  %t = call ptr @ponyint_gc_poll(ptr null, ptr %p)\n"
+      "  %t = call ptr @ponyint_gc_poll(ptr null, ptr %p, ptr null)\n"
       "  ret i64 %n\n"
       "}\n"
       "@pairs = private constant [2 x ptr] [ptr @work, ptr @work_gc], !"
@@ -3720,10 +3789,10 @@ TEST_F(GcCalls, GenSplitPrepareRedirectsCrossPackageAndStampsAttributes)
         PONY_MD_GC_PAIRS " !0\n"
       "!0 = !{}\n");
     auto mod_a = parse_mod(
-      "declare ptr @ponyint_gc_poll(ptr, ptr)\n"
+      "declare ptr @ponyint_gc_poll(ptr, ptr, ptr)\n"
       "define ptr @a_ord(ptr %ctx) { ret ptr %ctx }\n"
       "define ptr @a_gc(ptr %ctx, ptr %p) \"" PONY_ATTR_GC_COLLECTING "\" {\n"
-      "  %t = call ptr @ponyint_gc_poll(ptr %ctx, ptr %p)\n"
+      "  %t = call ptr @ponyint_gc_poll(ptr %ctx, ptr %p, ptr null)\n"
       "  ret ptr %ctx\n"
       "}\n"
       "@pairs = private constant [2 x ptr] [ptr @a_ord, ptr @a_gc], !"
@@ -3750,7 +3819,7 @@ TEST_F(GcCalls, GenSplitPrepareRedirectsCrossPackageAndStampsAttributes)
     SCOPED_TRACE("cross_module_definitions_traversal");
     auto mod_a = parse_mod(
       "declare ptr @pony_alloc_small(ptr, i32)\n"
-      "declare ptr @ponyint_gc_poll(ptr, ptr)\n"
+      "declare ptr @ponyint_gc_poll(ptr, ptr, ptr)\n"
       "declare ptr @ext_pure(ptr)\n"
       "declare ptr @ext_alloc(ptr)\n"
       "declare ptr @ext_unred_gc(ptr, ptr)\n"
@@ -3764,7 +3833,7 @@ TEST_F(GcCalls, GenSplitPrepareRedirectsCrossPackageAndStampsAttributes)
       "  ret ptr %r\n"
       "}\n"
       "define ptr @gc_pure(ptr %x, ptr %p) \"" PONY_ATTR_GC_COLLECTING "\" {\n"
-      "  %t = call ptr @ponyint_gc_poll(ptr %x, ptr %p)\n"
+      "  %t = call ptr @ponyint_gc_poll(ptr %x, ptr %p, ptr null)\n"
       "  %r = call ptr @ext_pure(ptr %x)\n"
       "  ret ptr %r\n"
       "}\n"
@@ -3773,7 +3842,7 @@ TEST_F(GcCalls, GenSplitPrepareRedirectsCrossPackageAndStampsAttributes)
       "  ret ptr %r\n"
       "}\n"
       "define ptr @gc_alloc(ptr %x, ptr %p) \"" PONY_ATTR_GC_COLLECTING "\" {\n"
-      "  %t = call ptr @ponyint_gc_poll(ptr %x, ptr %p)\n"
+      "  %t = call ptr @ponyint_gc_poll(ptr %x, ptr %p, ptr null)\n"
       "  %r = call ptr @ext_alloc(ptr %x)\n"
       "  ret ptr %r\n"
       "}\n"
@@ -3786,7 +3855,7 @@ TEST_F(GcCalls, GenSplitPrepareRedirectsCrossPackageAndStampsAttributes)
       "  ret ptr %r\n"
       "}\n"
       "define ptr @gc_weak(ptr %x, ptr %p) \"" PONY_ATTR_GC_COLLECTING "\" {\n"
-      "  %t = call ptr @ponyint_gc_poll(ptr %x, ptr %p)\n"
+      "  %t = call ptr @ponyint_gc_poll(ptr %x, ptr %p, ptr null)\n"
       "  %r = call ptr @ext_weak(ptr %x)\n"
       "  ret ptr %r\n"
       "}\n"
@@ -3847,7 +3916,7 @@ TEST_F(GcCalls, GenSplitPrepareRedirectsCrossPackageAndStampsAttributes)
       "}\n"
       "define i32 @gc_badtype(ptr %x, ptr %p) \"" PONY_ATTR_GC_COLLECTING
       "\" {\n"
-      "  %t = call ptr @ponyint_gc_poll(ptr %x, ptr %p)\n"
+      "  %t = call ptr @ponyint_gc_poll(ptr %x, ptr %p, ptr null)\n"
       "  %r = call i32 @ext_pure_badtype(ptr %x)\n"
       "  ret i32 %r\n"
       "}\n"
@@ -3880,7 +3949,7 @@ TEST_F(GcCalls, GenSplitPrepareRedirectsCrossPackageAndStampsAttributes)
       "!0 = !{}\n");
     auto mod_b = parse_mod(
       "declare ptr @pony_alloc_small(ptr, i32)\n"
-      "declare ptr @ponyint_gc_poll(ptr, ptr)\n"
+      "declare ptr @ponyint_gc_poll(ptr, ptr, ptr)\n"
       "define ptr @ext_pure(ptr %x) { ret ptr %x }\n"
       "define ptr @ext_pure_badtype(ptr %x) { ret ptr %x }\n"
       "define ptr @ext_nonpoll_badtype(ptr %x) { ret ptr %x }\n"
@@ -3901,7 +3970,7 @@ TEST_F(GcCalls, GenSplitPrepareRedirectsCrossPackageAndStampsAttributes)
       "  ret ptr %q\n"
       "}\n"
       "define ptr @ext_polls_plain(ptr %x) {\n"
-      "  %t = call ptr @ponyint_gc_poll(ptr %x, ptr null)\n"
+      "  %t = call ptr @ponyint_gc_poll(ptr %x, ptr null, ptr null)\n"
       "  ret ptr %x\n"
       "}\n"
       "@pairs = private constant [2 x ptr] ["
@@ -3967,11 +4036,11 @@ TEST_F(GcCalls, GenSplitPrepareRedirectsCrossPackageAndStampsAttributes)
       "  ret ptr %r\n"
       "}\n");
     auto mod_b = parse_mod(
-      "declare ptr @ponyint_gc_poll(ptr, ptr)\n"
+      "declare ptr @ponyint_gc_poll(ptr, ptr, ptr)\n"
       "define ptr @fwd(ptr noundef %a, ptr %b) { ret ptr %b }\n"
       "define ptr @fwd_gc(ptr %a, ptr %b, ptr %p) \""
         PONY_ATTR_GC_COLLECTING "\" {\n"
-      "  %t = call ptr @ponyint_gc_poll(ptr %a, ptr %p)\n"
+      "  %t = call ptr @ponyint_gc_poll(ptr %a, ptr %p, ptr null)\n"
       "  ret ptr %b\n"
       "}\n"
       "define ptr @unused_ord(ptr dereferenceable(8) noundef %a, ptr %b) {\n"
@@ -3980,12 +4049,12 @@ TEST_F(GcCalls, GenSplitPrepareRedirectsCrossPackageAndStampsAttributes)
       "}\n"
       "define ptr @unused_gc(ptr %a, ptr %b, ptr %p) \""
         PONY_ATTR_GC_COLLECTING "\" {\n"
-      "  %t = call ptr @ponyint_gc_poll(ptr null, ptr %p)\n"
+      "  %t = call ptr @ponyint_gc_poll(ptr null, ptr %p, ptr null)\n"
       "  ret ptr %b\n"
       "}\n"
       "define ptr @used_ord(ptr %a) { ret ptr %a }\n"
       "define ptr @used_gc(ptr %a, ptr %p) \"" PONY_ATTR_GC_COLLECTING "\" {\n"
-      "  %t = call ptr @ponyint_gc_poll(ptr null, ptr %p)\n"
+      "  %t = call ptr @ponyint_gc_poll(ptr null, ptr %p, ptr null)\n"
       "  ret ptr null\n"
       "}\n"
       "@pairs = private constant [6 x ptr] [ptr @fwd, ptr @fwd_gc,"
@@ -4184,7 +4253,7 @@ TEST_F(GcCalls, GenSplitPrepareRedirectsCrossPackageAndStampsAttributes)
       "define ptr @dup_gc(ptr %ctx, ptr %p) \"" PONY_ATTR_GC_COLLECTING
       "\" { ret ptr %ctx }\n");
     auto mod_b = parse_mod(
-      "declare ptr @ponyint_gc_poll(ptr, ptr)\n"
+      "declare ptr @ponyint_gc_poll(ptr, ptr, ptr)\n"
       "define weak ptr @weak_fn(ptr %ctx) { ret ptr %ctx }\n"
       "define available_externally ptr @avail_fn(ptr %ctx) { ret ptr %ctx }\n"
       "define ptr @noipa_def(ptr %ctx) noipa { ret ptr %ctx }\n"
@@ -4203,7 +4272,7 @@ TEST_F(GcCalls, GenSplitPrepareRedirectsCrossPackageAndStampsAttributes)
       "}\n"
       "define ptr @dup_gc(ptr %ctx, ptr %p) \"" PONY_ATTR_GC_COLLECTING
       "\" {\n"
-      "  %t = call ptr @ponyint_gc_poll(ptr %ctx, ptr %p)\n"
+      "  %t = call ptr @ponyint_gc_poll(ptr %ctx, ptr %p, ptr null)\n"
       "  ret ptr %ctx\n"
       "}\n"
       "define ptr @pony_alloc_small(ptr %ctx, i32 %i) { ret ptr %ctx }\n"
@@ -4228,7 +4297,7 @@ TEST_F(GcCalls, GenSplitPrepareRedirectsCrossPackageAndStampsAttributes)
       "}\n"
       "define ptr @reaches_unredirected_gc(ptr %ctx, ptr %p) \""
         PONY_ATTR_GC_COLLECTING "\" {\n"
-      "  %t = call ptr @ponyint_gc_poll(ptr %ctx, ptr %p)\n"
+      "  %t = call ptr @ponyint_gc_poll(ptr %ctx, ptr %p, ptr null)\n"
       "  %r = call ptr @a_gc(ptr poison, ptr null)\n"
       "  ret ptr %r\n"
       "}\n"
@@ -4334,7 +4403,7 @@ TEST_F(GcCalls, GenSplitPrepareRedirectsCrossPackageAndStampsAttributes)
     SCOPED_TRACE("non_exact_and_duplicate_same_module_callees");
     auto mod_a = parse_mod(
       "declare ptr @pony_alloc_small(ptr, i32)\n"
-      "declare ptr @ponyint_gc_poll(ptr, ptr)\n"
+      "declare ptr @ponyint_gc_poll(ptr, ptr, ptr)\n"
       "define available_externally ptr @avail_alloc(ptr %x) { ret ptr %x }\n"
       "define linkonce_odr ptr @odr_alloc(ptr %x) { ret ptr %x }\n"
       "define ptr @dup_alloc(ptr %x) { ret ptr %x }\n"
@@ -4348,7 +4417,7 @@ TEST_F(GcCalls, GenSplitPrepareRedirectsCrossPackageAndStampsAttributes)
       "}\n"
       "define ptr @a_gc_avail(ptr %x, ptr %p) \"" PONY_ATTR_GC_COLLECTING
       "\" {\n"
-      "  %t = call ptr @ponyint_gc_poll(ptr %x, ptr %p)\n"
+      "  %t = call ptr @ponyint_gc_poll(ptr %x, ptr %p, ptr null)\n"
       "  %r = call ptr @avail_alloc(ptr %x)\n"
       "  ret ptr %r\n"
       "}\n"
@@ -4357,7 +4426,7 @@ TEST_F(GcCalls, GenSplitPrepareRedirectsCrossPackageAndStampsAttributes)
       "  ret ptr %r\n"
       "}\n"
       "define ptr @a_gc_odr(ptr %x, ptr %p) \"" PONY_ATTR_GC_COLLECTING "\" {\n"
-      "  %t = call ptr @ponyint_gc_poll(ptr %x, ptr %p)\n"
+      "  %t = call ptr @ponyint_gc_poll(ptr %x, ptr %p, ptr null)\n"
       "  %r = call ptr @odr_alloc(ptr %x)\n"
       "  ret ptr %r\n"
       "}\n"
@@ -4366,7 +4435,7 @@ TEST_F(GcCalls, GenSplitPrepareRedirectsCrossPackageAndStampsAttributes)
       "  ret ptr %r\n"
       "}\n"
       "define ptr @a_gc_dup(ptr %x, ptr %p) \"" PONY_ATTR_GC_COLLECTING "\" {\n"
-      "  %t = call ptr @ponyint_gc_poll(ptr %x, ptr %p)\n"
+      "  %t = call ptr @ponyint_gc_poll(ptr %x, ptr %p, ptr null)\n"
       "  %r = call ptr @dup_alloc(ptr %x)\n"
       "  ret ptr %r\n"
       "}\n"
@@ -4443,7 +4512,7 @@ TEST_F(GcCalls, GenSplitPrepareRedirectsCrossPackageAndStampsAttributes)
       "!0 = !{}\n");
     auto mod_b = parse_mod(
       "declare ptr @pony_alloc_small(ptr, i32)\n"
-      "declare ptr @ponyint_gc_poll(ptr, ptr)\n"
+      "declare ptr @ponyint_gc_poll(ptr, ptr, ptr)\n"
       "define ptr @avail_alloc(ptr %x) {\n"
       "  %p = call ptr @pony_alloc_small(ptr %x, i32 0)\n"
       "  ret ptr %p\n"
@@ -4457,15 +4526,15 @@ TEST_F(GcCalls, GenSplitPrepareRedirectsCrossPackageAndStampsAttributes)
       "  ret ptr %p\n"
       "}\n"
       "define ptr @avail_poll(ptr %x) {\n"
-      "  %t = call ptr @ponyint_gc_poll(ptr %x, ptr null)\n"
+      "  %t = call ptr @ponyint_gc_poll(ptr %x, ptr null, ptr null)\n"
       "  ret ptr %x\n"
       "}\n"
       "define linkonce_odr ptr @odr_poll(ptr %x) {\n"
-      "  %t = call ptr @ponyint_gc_poll(ptr %x, ptr null)\n"
+      "  %t = call ptr @ponyint_gc_poll(ptr %x, ptr null, ptr null)\n"
       "  ret ptr %x\n"
       "}\n"
       "define ptr @dup_poll(ptr %x) {\n"
-      "  %t = call ptr @ponyint_gc_poll(ptr %x, ptr null)\n"
+      "  %t = call ptr @ponyint_gc_poll(ptr %x, ptr null, ptr null)\n"
       "  ret ptr %x\n"
       "}\n");
     ASSERT_NO_FATAL_FAILURE(run_prepare({mod_a.get(), mod_b.get()}));
@@ -4515,14 +4584,14 @@ TEST_F(GcCalls, GenSplitPrepareRedirectsCrossPackageAndStampsAttributes)
       "  ret void\n"
       "}\n");
     auto mod_b = parse_mod(
-      "declare ptr @ponyint_gc_poll(ptr, ptr)\n"
+      "declare ptr @ponyint_gc_poll(ptr, ptr, ptr)\n"
       "define void @abi_ord(ptr %p, i64 %n) !" PONY_MD_ABI " !0 {\n"
       "  store i64 %n, ptr %p\n"
       "  ret void\n"
       "}\n"
       "define void @abi_gc(ptr %p, i64 %n, ptr %f) \""
         PONY_ATTR_GC_COLLECTING "\" !" PONY_MD_ABI " !0 {\n"
-      "  %t = call ptr @ponyint_gc_poll(ptr %p, ptr %f)\n"
+      "  %t = call ptr @ponyint_gc_poll(ptr %p, ptr %f, ptr null)\n"
       "  store i64 %n, ptr %p\n"
       "  ret void\n"
       "}\n"
@@ -4532,7 +4601,7 @@ TEST_F(GcCalls, GenSplitPrepareRedirectsCrossPackageAndStampsAttributes)
       "}\n"
       "define void @non_abi_gc(ptr %p, i64 %n, ptr %f) \""
         PONY_ATTR_GC_COLLECTING "\" {\n"
-      "  %t = call ptr @ponyint_gc_poll(ptr %p, ptr %f)\n"
+      "  %t = call ptr @ponyint_gc_poll(ptr %p, ptr %f, ptr null)\n"
       "  store i64 %n, ptr %p\n"
       "  ret void\n"
       "}\n"
@@ -4606,7 +4675,7 @@ TEST_F(GcCalls, ThinLtoCrossPackageRedirectAndNativeFrameMap)
     "%F = type { ptr, ptr, ptr }\n"
     "declare ptr @pony_ctx()\n"
     "declare ptr @pony_alloc_small(ptr, i32)\n"
-    "declare ptr @ponyint_gc_poll(ptr, ptr)\n"
+    "declare ptr @ponyint_gc_poll(ptr, ptr, ptr)\n"
     "declare i64 @callee_pure_gc(i64, ptr) \"" PONY_ATTR_GC_COLLECTING "\"\n"
     "declare i64 @callee_poll_gc(ptr, ptr) \"" PONY_ATTR_GC_COLLECTING "\"\n"
     "declare i64 @ext_pure(i64)\n"
@@ -4637,7 +4706,7 @@ TEST_F(GcCalls, ThinLtoCrossPackageRedirectAndNativeFrameMap)
     "}\n"
     "define i64 @local_gc(ptr %ctx, i64 %n, ptr %p) noinline \""
       PONY_ATTR_GC_COLLECTING "\" {\n"
-    "  %t = call ptr @ponyint_gc_poll(ptr %ctx, ptr %p)\n"
+    "  %t = call ptr @ponyint_gc_poll(ptr %ctx, ptr %p, ptr null)\n"
     "  %obj = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
     "  store i64 %n, ptr %obj, align 8\n"
     "  %v = load i64, ptr %obj, align 8\n"
@@ -4659,7 +4728,7 @@ TEST_F(GcCalls, ThinLtoCrossPackageRedirectAndNativeFrameMap)
 
   const char* callee_ir =
     "declare ptr @pony_alloc_small(ptr, i32)\n"
-    "declare ptr @ponyint_gc_poll(ptr, ptr)\n"
+    "declare ptr @ponyint_gc_poll(ptr, ptr, ptr)\n"
     "declare void @sink(ptr)\n"
     "define i64 @callee_pure(i64 %n) noinline {\n"
     "  %r = add i64 %n, 1\n"
@@ -4667,7 +4736,7 @@ TEST_F(GcCalls, ThinLtoCrossPackageRedirectAndNativeFrameMap)
     "}\n"
     "define i64 @callee_pure_gc(i64 %n, ptr %p) noinline \""
       PONY_ATTR_GC_COLLECTING "\" {\n"
-    "  %t = call ptr @ponyint_gc_poll(ptr null, ptr %p)\n"
+    "  %t = call ptr @ponyint_gc_poll(ptr null, ptr %p, ptr null)\n"
     "  %r = add i64 %n, 1\n"
     "  ret i64 %r\n"
     "}\n"
@@ -4678,7 +4747,7 @@ TEST_F(GcCalls, ThinLtoCrossPackageRedirectAndNativeFrameMap)
     "}\n"
     "define i64 @callee_poll_gc(ptr %ctx, ptr %parent) noinline \""
       PONY_ATTR_GC_COLLECTING "\" {\n"
-    "  %t = call ptr @ponyint_gc_poll(ptr %ctx, ptr %parent)\n"
+    "  %t = call ptr @ponyint_gc_poll(ptr %ctx, ptr %parent, ptr null)\n"
     "  %p = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
     "  call void @sink(ptr %p)\n"
     "  ret i64 7\n"
@@ -5116,7 +5185,7 @@ TEST_F(GcCalls, DeadFrameCleanupSharesTraceAcrossPartialAndFullRedirect)
     return
       "%F = type { ptr, ptr, ptr }\n"
       "declare ptr @pony_alloc_small(ptr, i32)\n"
-      "declare ptr @ponyint_gc_poll(ptr, ptr)\n"
+      "declare ptr @ponyint_gc_poll(ptr, ptr, ptr)\n"
       "declare void @trace_obj(ptr, ptr)\n"
       "define private void @gc_trace_frame(ptr %ctx, ptr %f) unnamed_addr {\n"
       "  %slot = getelementptr inbounds %F, ptr %f, i32 0, i32 2\n"
@@ -5126,13 +5195,14 @@ TEST_F(GcCalls, DeadFrameCleanupSharesTraceAcrossPartialAndFullRedirect)
       "}\n"
       "define i64 @first(ptr %x) { ret i64 0 }\n"
       "define i64 @first_gc(ptr %x, ptr %p) \"" PONY_ATTR_GC_COLLECTING "\" {\n"
-      "  %t = call ptr @ponyint_gc_poll(ptr %x, ptr %p)\n"
+      "  %t = call ptr @ponyint_gc_poll(ptr %x, ptr %p, ptr null)\n"
       "  ret i64 0\n"
       "}\n"
       "define i64 @second(ptr %x) {\n" + second_body + "}\n"
       "define i64 @second_gc(ptr %x, ptr %p) \"" PONY_ATTR_GC_COLLECTING
       "\" {\n"
-      "  %t = call ptr @ponyint_gc_poll(ptr %x, ptr %p)\n" + second_body +
+      "  %t = call ptr @ponyint_gc_poll(ptr %x, ptr %p, ptr null)\n" +
+      second_body +
       "}\n"
       "define i64 @caller(ptr %parent, ptr %r) {\n"
       "  %f1 = alloca %F\n"

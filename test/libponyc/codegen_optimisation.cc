@@ -2217,7 +2217,7 @@ TEST_F(CodegenOptimisationTest, HeapToStackTupleAllocaSlot)
     "declare void @llvm.lifetime.end.p0(ptr)\n"
     "declare void @llvm.memcpy.p0.p0.i64(ptr, ptr, i64, i1)\n"
     "declare void @sink_i64(i64)\n"
-    "declare ptr @ponyint_gc_poll(ptr, ptr)\n"
+    "declare ptr @ponyint_gc_poll(ptr, ptr, ptr)\n"
     "declare ptr @poll_slow(ptr, ptr)\n"
     "declare void @gc_finish_roots(ptr, ptr captures(none))"
     " \"pony.gc.finish_roots\"\n"
@@ -2577,7 +2577,7 @@ TEST_F(CodegenOptimisationTest, HeapToStackTupleAllocaSlot)
     "  %root = call ptr asm sideeffect \"\", \"=r,0\"(ptr %slot),"
     " !pony.gc.borrow !0\n"
     "  store ptr %root, ptr %frame\n"
-    "  %poll = call ptr @ponyint_gc_poll(ptr %c, ptr %frame)\n"
+    "  %poll = call ptr @ponyint_gc_poll(ptr %c, ptr %frame, ptr null)\n"
     "  ret void\n"
     "}\n"
     "define void @slot_borrow_chained_gc_frame() {\n"
@@ -2591,7 +2591,7 @@ TEST_F(CodegenOptimisationTest, HeapToStackTupleAllocaSlot)
     " !pony.gc.borrow !0\n"
     "  store ptr %root, ptr %outer\n"
     "  store ptr %outer, ptr %inner\n"
-    "  %poll = call ptr @ponyint_gc_poll(ptr %c, ptr %inner)\n"
+    "  %poll = call ptr @ponyint_gc_poll(ptr %c, ptr %inner, ptr null)\n"
     "  ret void\n"
     "}\n"
     "define void @slot_borrow_begins_collection() {\n"
@@ -4680,7 +4680,7 @@ TEST_F(CodegenOptimisationTest,
   // exact memory effects. The reason for each narrow attribute is at its
   // declaration.
   const std::set<std::string> narrow = {"pony_gc_send", "pony_gc_recv",
-    "ponyint_become", "pony_chain", "memcmp", "pony_ctx"};
+    "ponyint_become", "ponyint_gc_actor", "pony_chain", "memcmp", "pony_ctx"};
   auto is_runtime = [](const std::string& name)
   {
     return (name.rfind("pony_", 0) == 0) || (name.rfind("ponyint_", 0) == 0);
@@ -4723,8 +4723,18 @@ TEST_F(CodegenOptimisationTest,
     expect_effects(module, "pony_gc_send", arg_or_inaccessible);
     expect_effects(module, "pony_gc_recv", arg_or_inaccessible);
     expect_effects(module, "ponyint_become", arg_or_inaccessible);
+    expect_effects(module, "ponyint_gc_actor",
+      llvm::MemoryEffects::argMemOnly(llvm::ModRefInfo::Ref));
     expect_effects(module, "pony_chain", llvm::MemoryEffects::argMemOnly());
     expect_effects(module, "pony_ctx", llvm::MemoryEffects::none());
+    for(const char* name : {"ponyint_gc_actor", "pony_ctx"})
+    {
+      auto* fn = module.getFunction(name);
+      if(fn == nullptr)
+        continue;
+      EXPECT_TRUE(fn->doesNotThrow()) << name;
+      EXPECT_TRUE(fn->willReturn()) << name;
+    }
   };
 
   // Each of these functions except pony_get_exitcode writes memory that is
@@ -4777,7 +4787,7 @@ TEST_F(CodegenOptimisationTest,
   TEST_COMPILE(src);
   auto* module = llvm::unwrap(compile->module);
   DO(expect_declared(*module, {"pony_gc_send", "pony_gc_recv",
-    "ponyint_become", "memcmp", "pony_ctx"}));
+    "ponyint_become", "ponyint_gc_actor", "memcmp", "pony_ctx"}));
 
   check_declarations(*module, Walk::before_optimise);
   check_unknown(*module);
@@ -4787,7 +4797,8 @@ TEST_F(CodegenOptimisationTest,
 
   DO(optimise());
   DO(expect_declared(*module, {"pony_gc_send", "pony_gc_recv",
-    "ponyint_become", "pony_chain", "pony_ctx", "pony_send_next"}));
+    "ponyint_become", "ponyint_gc_actor", "pony_chain", "pony_ctx",
+    "pony_send_next"}));
   check_declarations(*module, Walk::after_optimise);
   check_unknown(*module);
   check_narrow(*module);
@@ -4880,7 +4891,7 @@ TEST_F(CodegenOptimisationTest, RuntimeMemoryAttributesCoverTheRuntimeCode)
   // The loop skips a function that isn't declared, has no memory attribute, or
   // has no definition in the runtime. This fails if it skipped one of these.
   EXPECT_EQ((std::set<std::string>{"pony_chain", "pony_ctx", "pony_gc_recv",
-    "pony_gc_send", "ponyint_become"}), compared);
+    "pony_gc_send", "ponyint_become", "ponyint_gc_actor"}), compared);
 #endif
 }
 
@@ -10257,17 +10268,22 @@ static void link_ir(llvm::Module& module, const std::string& ir)
   ASSERT_FALSE(llvm::Linker::linkModules(module, std::move(*linked)));
 }
 
-// Stands in for the runtime's ponyint_gc_poll, which the module of a post-link
-// test only declares: a heap test on loads from the context, then a call that
-// stands in for the rest of the poll.
+// Stands in for the runtime's ponyint_gc_actor and ponyint_gc_poll, which the
+// module of a post-link test only declares: ponyint_gc_actor loads the current
+// actor from the context, and ponyint_gc_poll runs a heap test on that actor
+// before calling a stand-in for the rest of the poll.
 static void define_stand_in_poll(llvm::Module& module)
 {
   std::string ir = R"(
     declare ptr @begin_mark_stand_in(ptr, ptr)
-    define ptr @ponyint_gc_poll(ptr %ctx, ptr %frame) {
+    define ptr @ponyint_gc_actor(ptr %ctx) {
     entry:
       %current = getelementptr inbounds i8, ptr %ctx, i64 8
       %actor = load ptr, ptr %current
+      ret ptr %actor
+    }
+    define ptr @ponyint_gc_poll(ptr %ctx, ptr %frame, ptr %actor) {
+    entry:
       %used.field = getelementptr inbounds i8, ptr %actor, i64 )" +
     std::to_string(stand_in_used) + R"(
       %used = load i64, ptr %used.field
@@ -10695,9 +10711,9 @@ static bool entered_when_no_collection_is_due(llvm::Loop* loop,
 // Checks the result of a post-link pipeline on a function `fn` with a loop
 // that polls. In full LTO, `fn` has a copy of a loop without its poll, with
 // runtime unrolling turned off, which runs when the heap test `test` finds
-// that no collection is due. ThinLTO's pipeline doesn't run
-// UnswitchPolledLoops and turns off runtime unrolling on no loop of `fn`.
-// Neither leaves the pass's tag.
+// that no collection is due. When `ponyint_gc_actor` is already outside the
+// loop, ThinLTO's pipeline doesn't run UnswitchPolledLoops and turns off
+// runtime unrolling on no loop of `fn`. Neither leaves the pass's tag.
 static void expect_copy_only_in_full_lto(llvm::Module& module, bool full_lto,
   bool unswitched, llvm::Function* fn, const HeapTest& test)
 {
@@ -11307,10 +11323,13 @@ TEST_F(CodegenOptimisationTest, PostLinkInlinesAStampedPollWithNoBuiltins)
     auto prepare = [&](llvm::Module& module)
     {
       define_stand_in_poll(module);
-      llvm::Function* poll = module.getFunction("ponyint_gc_poll");
-      ASSERT_NE(nullptr, poll);
-      poll->addFnAttr("no-builtin-malloc");
-      poll->addFnAttr("no-builtins");
+      for(const char* name : {"ponyint_gc_poll", "ponyint_gc_actor"})
+      {
+        llvm::Function* fn = module.getFunction(name);
+        ASSERT_NE(nullptr, fn) << name;
+        fn->addFnAttr("no-builtin-malloc");
+        fn->addFnAttr("no-builtins");
+      }
       if(stamped)
         stamp_target_attrs(module, compile);
     };
@@ -11319,6 +11338,8 @@ TEST_F(CodegenOptimisationTest, PostLinkInlinesAStampedPollWithNoBuiltins)
       llvm::Function* fn = function_with_polled_loop(module, "Main$");
       if(stamped)
       {
+        ASSERT_NE(nullptr, fn);
+        EXPECT_EQ(0u, count_calls(*fn, "ponyint_gc_actor"));
         expect_copy_only_in_full_lto(module, lto == Lto::full, unswitched, fn,
           stand_in_heap_test);
         return;
@@ -11388,6 +11409,11 @@ TEST_F(CodegenOptimisationTest, RuntimePollMarkersStayNoInline)
   ASSERT_NE(nullptr, finish);
   EXPECT_FALSE(finish->isDeclaration());
   EXPECT_TRUE(finish->hasFnAttribute(llvm::Attribute::NoInline));
+
+  auto* become = runtime->getFunction("ponyint_become");
+  ASSERT_NE(nullptr, become);
+  EXPECT_FALSE(become->isDeclaration());
+  EXPECT_TRUE(become->hasFnAttribute(llvm::Attribute::NoInline));
 
   auto* poll = runtime->getFunction("ponyint_gc_poll");
   ASSERT_NE(nullptr, poll);
@@ -11537,6 +11563,120 @@ TEST_F(CodegenOptimisationTest, PostLinkWorksWithTheRealRuntimePoll)
     };
     DO(post_link(src.c_str(), inspect, RootCopies::made, Modules::all,
       prepare));
+  }
+  {
+    SCOPED_TRACE("hoists_real_runtime_gc_actor");
+    TearDown();
+    SetUp();
+    set_builtin(nullptr);
+    const char* src =
+      "use @opaque_step[USize](i: USize)\n"
+      "class Helper\n"
+      "  fun ref work(n: USize): USize =>\n"
+      "    var total: USize = 0\n"
+      "    var i: USize = 0\n"
+      "    while i < n do\n"
+      "      total = total + @opaque_step(i)\n"
+      "      i = i + 1\n"
+      "    end\n"
+      "    total\n"
+      "  fun \\noinline\\ ref rec(n: USize, acc: USize): USize =>\n"
+      "    if n == 0 then acc else rec(n - 1, acc + @opaque_step(n)) end\n"
+      "actor Main\n"
+      "  var out: USize = 0\n"
+      "  new create(env: Env) => run(100)\n"
+      "  be run(n: USize) =>\n"
+      "    let h = Helper\n"
+      "    var i: USize = 0\n"
+      "    while i < n do\n"
+      "      let w = h.work(n)\n"
+      "      out = out + @opaque_step(i) + w\n"
+      "      i = i + 1\n"
+      "    end\n"
+      "    let r = h.rec(n, 0)\n"
+      "    out = out + r\n";
+    auto inspect = [&](llvm::Module& module, Lto)
+    {
+      const llvm::DataLayout& dl = module.getDataLayout();
+      auto check_hoisted = [&](llvm::Function& fn, size_t min_checked)
+      {
+        EXPECT_EQ(0u, count_calls(fn, "ponyint_gc_actor"))
+          << fn.getName().str();
+        EXPECT_EQ(0u, count_calls(fn, "ponyint_gc_poll")) << fn.getName().str();
+        EXPECT_EQ(0u, count_calls(fn, "pony_ctx")) << fn.getName().str();
+        llvm::DominatorTree dom(fn);
+        llvm::LoopInfo loops(dom);
+        size_t checked = 0;
+        for(llvm::Loop* loop : loops.getLoopsInPreorder())
+        {
+          for(llvm::BasicBlock* block : loop->blocks())
+          {
+            if(loops.getLoopFor(block) != loop)
+              continue;
+            auto* br = llvm::dyn_cast<llvm::CondBrInst>(block->getTerminator());
+            if(br == nullptr)
+              continue;
+            auto* cmp = llvm::dyn_cast<llvm::ICmpInst>(br->getCondition());
+            if(cmp == nullptr)
+              continue;
+            const llvm::Value* actor = nullptr;
+            bool matched =
+              loads_field(cmp->getOperand(0), runtime_poll.heap_test.first,
+                &actor, dl) &&
+              loads_field(cmp->getOperand(1), runtime_poll.heap_test.second,
+                &actor, dl);
+            if(!matched)
+            {
+              actor = nullptr;
+              matched =
+                loads_field(cmp->getOperand(1), runtime_poll.heap_test.first,
+                  &actor, dl) &&
+                loads_field(cmp->getOperand(0), runtime_poll.heap_test.second,
+                  &actor, dl);
+            }
+            if(matched)
+            {
+              checked++;
+              auto* actor_load = llvm::dyn_cast_or_null<llvm::LoadInst>(actor);
+              ASSERT_NE(nullptr, actor_load) << fn.getName().str();
+              EXPECT_EQ(nullptr, loops.getLoopFor(actor_load->getParent()))
+                << "real runtime actor load inside loop in "
+                << fn.getName().str();
+            }
+          }
+        }
+        EXPECT_GE(checked, min_checked) << fn.getName().str();
+      };
+      llvm::Function* run_be = nullptr;
+      llvm::Function* work_gc = nullptr;
+      llvm::Function* rec_gc = nullptr;
+      for(auto& fn : module)
+      {
+        if(fn.isDeclaration())
+          continue;
+        llvm::StringRef name = fn.getName();
+        if(name.starts_with("Main$tag_run_"))
+          run_be = &fn;
+        else if(name.starts_with("Helper$ref_work_") &&
+          name.ends_with("_.gc"))
+          work_gc = &fn;
+        else if(name.starts_with("Helper$ref_rec_") && name.ends_with("_.gc"))
+          rec_gc = &fn;
+      }
+      ASSERT_NE(nullptr, run_be);
+      ASSERT_NE(nullptr, rec_gc);
+      if(work_gc != nullptr)
+      {
+        check_hoisted(*run_be, 1);
+        check_hoisted(*work_gc, 1);
+      }
+      else
+      {
+        check_hoisted(*run_be, 2);
+      }
+      check_hoisted(*rec_gc, 1);
+    };
+    DO(post_link(src, inspect, RootCopies::made, Modules::all, prepare));
   }
 #endif
 }
@@ -11814,4 +11954,445 @@ TEST_F(CodegenOptimisationTest, HeapToStackEmptyTypedArrayIterator)
   set_builtin(nullptr);
   DO(post_link(src, [](llvm::Module&, Lto) {}, RootCopies::made,
     Modules::all));
+}
+
+TEST_F(CodegenOptimisationTest, PollsCacheCurrentActorOnceInEntryBlock)
+{
+  const char* src =
+    "interface Visitor\n"
+    "  fun ref step(n: U64, w: Walker): Array[U64]\n"
+    "class Deep\n"
+    "  fun \\noinline\\ ref step(n: U64, w: Walker): Array[U64] =>\n"
+    "    var i: U64 = 0\n"
+    "    while i < 4 do i = i + 1 end\n"
+    "    Array[U64]\n"
+    "    if n > 0 then w.walk(n - 1, this) else Array[U64] end\n"
+    "class Loops\n"
+    "  fun ref step(n: U64, w: Walker): Array[U64] =>\n"
+    "    var i: U64 = 0\n"
+    "    while i < n do i = i + 1 end\n"
+    "    Array[U64]\n"
+    "  fun ref no_poll(): U64 => 1\n"
+    "class Flat\n"
+    "  fun ref step(n: U64, w: Walker): Array[U64] => Array[U64]\n"
+    "class Walker\n"
+    "  fun ref walk(n: U64, v: Visitor): Array[U64] =>\n"
+    "    Array[U64]\n"
+    "    v.step(n, this)\n"
+    "actor Main\n"
+    "  var out: U64 = 0\n"
+    "  new create(env: Env) => work(3)\n"
+    "  be work(n: U64) =>\n"
+    "    var i: U64 = 0\n"
+    "    while i < n do out = out + i; i = i + 1 end\n"
+    "    var j: U64 = 0\n"
+    "    while j < n do out = out + j; j = j + 1 end\n"
+    "    out = out + Loops.no_poll()\n"
+    "    let v: Visitor =\n"
+    "      if n > 5 then Deep elseif n > 2 then Loops else Flat end\n"
+    "    Walker.walk(n, v)\n";
+
+  TEST_COMPILE(src);
+  auto* module = llvm::unwrap(compile->module);
+
+  auto check_cached = [](llvm::Function& fn, size_t min_polls,
+    bool check_no_synthetic_poll_loc)
+  {
+    llvm::CallBase* actor_call = nullptr;
+    size_t actor_calls = 0;
+    size_t poll_calls = 0;
+    for(auto& block : fn)
+    {
+      for(auto& inst : block)
+      {
+        auto* call = llvm::dyn_cast<llvm::CallBase>(&inst);
+        if(call == nullptr || call->getCalledFunction() == nullptr)
+          continue;
+        llvm::StringRef name = call->getCalledFunction()->getName();
+        if(name == "ponyint_gc_actor")
+        {
+          actor_calls++;
+          actor_call = call;
+        }
+        else if(name == "ponyint_gc_poll")
+        {
+          poll_calls++;
+        }
+      }
+    }
+    EXPECT_EQ(1u, actor_calls) << fn.getName().str();
+    EXPECT_GE(poll_calls, min_polls) << fn.getName().str();
+    ASSERT_NE(nullptr, actor_call) << fn.getName().str();
+    EXPECT_EQ(&fn.getEntryBlock(), actor_call->getParent())
+      << fn.getName().str();
+    ASSERT_EQ(1u, actor_call->arg_size());
+    llvm::Value* ctx = actor_call->getArgOperand(0);
+    auto* ctx_call = llvm::dyn_cast<llvm::CallBase>(ctx);
+    ASSERT_NE(nullptr, ctx_call) << fn.getName().str();
+    ASSERT_NE(nullptr, ctx_call->getCalledFunction());
+    EXPECT_EQ("pony_ctx", ctx_call->getCalledFunction()->getName());
+    EXPECT_EQ(actor_call, ctx_call->getNextNode()) << fn.getName().str();
+    ASSERT_NE(nullptr, fn.getSubprogram()) << fn.getName().str();
+    const llvm::DebugLoc& dl = actor_call->getDebugLoc();
+    EXPECT_TRUE(bool(dl)) << fn.getName().str();
+    if(dl)
+    {
+      EXPECT_EQ(0u, dl.getLine());
+      EXPECT_EQ(fn.getSubprogram(), dl.getScope());
+    }
+    llvm::SmallVector<llvm::DebugLoc, 4> poll_locs;
+    for(auto& block : fn)
+    {
+      for(auto& inst : block)
+      {
+        auto* call = llvm::dyn_cast<llvm::CallBase>(&inst);
+        if(call == nullptr || call->getCalledFunction() == nullptr ||
+          call->getCalledFunction()->getName() != "ponyint_gc_poll")
+          continue;
+        ASSERT_EQ(3u, call->arg_size());
+        EXPECT_EQ(ctx, call->getArgOperand(0)) << fn.getName().str();
+        EXPECT_EQ(actor_call, call->getArgOperand(2)) << fn.getName().str();
+        poll_locs.push_back(call->getDebugLoc());
+      }
+    }
+    if(check_no_synthetic_poll_loc)
+    {
+      // The first poll triggers gc_actor() and the second hits the cache;
+      // neither may inherit gc_actor's synthetic line-0 entry location.
+      ASSERT_GE(poll_locs.size(), 2u) << fn.getName().str();
+      for(const llvm::DebugLoc& loc : poll_locs)
+        EXPECT_FALSE(bool(loc) && loc.getLine() == 0u) << fn.getName().str();
+    }
+  };
+
+  llvm::Function* work_be = nullptr;
+  llvm::Function* rec_gc = nullptr;
+  llvm::Function* tail_dispatch = nullptr;
+  llvm::Function* no_poll = nullptr;
+  for(auto& fn : *module)
+  {
+    if(fn.isDeclaration())
+      continue;
+    llvm::StringRef name = fn.getName();
+    if(name.starts_with("Main$tag_work_"))
+      work_be = &fn;
+    else if(name.starts_with("Deep$ref_step_") && name.ends_with("_.gc"))
+      rec_gc = &fn;
+    else if(name.find(".gc.tail_dispatch") != llvm::StringRef::npos)
+      tail_dispatch = &fn;
+    else if(name.starts_with("Loops$ref_no_poll_"))
+      no_poll = &fn;
+  }
+
+  ASSERT_NE(nullptr, work_be);
+  ASSERT_NE(nullptr, rec_gc);
+  ASSERT_NE(nullptr, no_poll);
+  check_cached(*work_be, 2, true);
+  check_cached(*rec_gc, 2, false);
+  if(!is_i386(opt.triple))
+  {
+    ASSERT_NE(nullptr, tail_dispatch);
+    EXPECT_TRUE(tail_dispatch->hasFnAttribute(PONY_ATTR_GC_TAIL_DISPATCH));
+    EXPECT_EQ(nullptr, tail_dispatch->getSubprogram());
+    // .gc.tail_dispatch executes at most one poll per call and zero on
+    // recursive arms, so ponyint_gc_actor is emitted locally per poll block
+    // rather than in the entry block.
+    size_t dispatch_actors = 0;
+    size_t dispatch_polls = 0;
+    for(auto& block : *tail_dispatch)
+    {
+      for(auto& inst : block)
+      {
+        auto* call = llvm::dyn_cast<llvm::CallBase>(&inst);
+        if(call == nullptr || call->getCalledFunction() == nullptr)
+          continue;
+        llvm::StringRef name = call->getCalledFunction()->getName();
+        if(name == "ponyint_gc_actor")
+        {
+          dispatch_actors++;
+          EXPECT_NE(&tail_dispatch->getEntryBlock(), call->getParent());
+          EXPECT_FALSE(bool(call->getDebugLoc()));
+        }
+        else if(name == "ponyint_gc_poll")
+        {
+          dispatch_polls++;
+          ASSERT_EQ(3u, call->arg_size());
+          auto* actor = llvm::dyn_cast<llvm::CallBase>(call->getArgOperand(2));
+          ASSERT_NE(nullptr, actor);
+          EXPECT_EQ(call->getParent(), actor->getParent());
+        }
+      }
+    }
+    EXPECT_EQ(2u, dispatch_polls);
+    EXPECT_EQ(dispatch_polls, dispatch_actors);
+  }
+  EXPECT_EQ(0u, count_calls(*no_poll, "ponyint_gc_actor"));
+}
+
+TEST_F(CodegenOptimisationTest, PostLinkHoistsCurrentActorLoadOutOfPolledLoops)
+{
+  const char* src =
+    "use @opaque_step[U64](i: U64)\n"
+    "class Helper\n"
+    "  fun \\noinline\\ ref work(n: U64): U64 =>\n"
+    "    var total: U64 = 0\n"
+    "    var i: U64 = 0\n"
+    "    while i < n do\n"
+    "      total = total + @opaque_step(i)\n"
+    "      i = i + 1\n"
+    "    end\n"
+    "    total\n"
+    "  fun ref inline_work(n: U64): U64 =>\n"
+    "    var total: U64 = 0\n"
+    "    var i: U64 = 0\n"
+    "    while i < n do\n"
+    "      total = total + @opaque_step(i)\n"
+    "      i = i + 1\n"
+    "    end\n"
+    "    total\n"
+    "  fun \\noinline\\ ref rec(n: U64, acc: U64): U64 =>\n"
+    "    if n == 0 then acc else rec(n - 1, acc + @opaque_step(n)) end\n"
+    "actor Main\n"
+    "  var out: U64 = 0\n"
+    "  new create(env: Env) => run(100)\n"
+    "  be run(n: U64) =>\n"
+    "    let h = Helper\n"
+    "    var i: U64 = 0\n"
+    "    while i < n do\n"
+    "      let w = h.work(8)\n"
+    "      let iw = h.inline_work(n)\n"
+    "      out = out + @opaque_step(i) + w + iw\n"
+    "      i = i + 1\n"
+    "    end\n"
+    "    let r = h.rec(n, 0)\n"
+    "    out = out + r\n";
+
+  auto check_loop_uses_hoisted_actor = [](llvm::Function& fn,
+    const llvm::DataLayout& dl, size_t min_polled_loops)
+  {
+    EXPECT_EQ(0u, count_calls(fn, "ponyint_gc_actor")) << fn.getName().str();
+    EXPECT_EQ(0u, count_calls(fn, "ponyint_gc_poll")) << fn.getName().str();
+    llvm::DominatorTree dom(fn);
+    llvm::LoopInfo loops(dom);
+    size_t polled_loops = 0;
+    size_t heap_tests_checked = 0;
+    for(llvm::Loop* loop : loops.getLoopsInPreorder())
+    {
+      bool has_poll = false;
+      for(llvm::BasicBlock* block : loop->blocks())
+      {
+        if(loops.getLoopFor(block) != loop)
+          continue;
+        for(llvm::Instruction& inst : *block)
+        {
+          auto* call = llvm::dyn_cast<llvm::CallBase>(&inst);
+          if(call != nullptr && call->getCalledFunction() != nullptr &&
+            call->getCalledFunction()->getName() == "begin_mark_stand_in")
+            has_poll = true;
+        }
+        auto* br = llvm::dyn_cast<llvm::CondBrInst>(block->getTerminator());
+        if(br == nullptr)
+          continue;
+        auto* cmp = llvm::dyn_cast<llvm::ICmpInst>(br->getCondition());
+        if(cmp == nullptr)
+          continue;
+        const llvm::Value* actor = nullptr;
+        bool matched =
+          loads_field(cmp->getOperand(0), stand_in_used, &actor, dl) &&
+          loads_field(cmp->getOperand(1), stand_in_next, &actor, dl);
+        if(!matched)
+        {
+          actor = nullptr;
+          matched =
+            loads_field(cmp->getOperand(1), stand_in_used, &actor, dl) &&
+            loads_field(cmp->getOperand(0), stand_in_next, &actor, dl);
+        }
+        if(matched)
+        {
+          heap_tests_checked++;
+          auto* actor_load = llvm::dyn_cast_or_null<llvm::LoadInst>(actor);
+          ASSERT_NE(nullptr, actor_load) << fn.getName().str();
+          EXPECT_EQ(nullptr, loops.getLoopFor(actor_load->getParent()))
+            << "actor load remained inside polled loop in "
+            << fn.getName().str();
+        }
+      }
+      if(has_poll)
+        polled_loops++;
+    }
+    EXPECT_GE(polled_loops, min_polled_loops) << fn.getName().str();
+    EXPECT_GE(heap_tests_checked, min_polled_loops) << fn.getName().str();
+  };
+
+  auto inspect = [&](llvm::Module& module, Lto)
+  {
+    llvm::Function* run_be = nullptr;
+    llvm::Function* work_gc = nullptr;
+    llvm::Function* rec_gc = nullptr;
+    for(auto& fn : module)
+    {
+      if(fn.isDeclaration())
+        continue;
+      llvm::StringRef name = fn.getName();
+      if(name.starts_with("Main$tag_run_"))
+        run_be = &fn;
+      else if(name.starts_with("Helper$ref_work_") && name.ends_with("_.gc"))
+        work_gc = &fn;
+      else if(name.starts_with("Helper$ref_rec_") && name.ends_with("_.gc"))
+        rec_gc = &fn;
+    }
+    ASSERT_NE(nullptr, run_be);
+    ASSERT_NE(nullptr, work_gc);
+    ASSERT_NE(nullptr, rec_gc);
+    // Main.run has both its own outer loop and the inlined inner loop of
+    // Helper.inline_work.
+    check_loop_uses_hoisted_actor(*run_be, module.getDataLayout(), 2);
+    check_loop_uses_hoisted_actor(*work_gc, module.getDataLayout(), 1);
+    check_loop_uses_hoisted_actor(*rec_gc, module.getDataLayout(), 1);
+  };
+
+  for(auto linkage : {llvm::GlobalValue::ExternalLinkage,
+    llvm::GlobalValue::AvailableExternallyLinkage})
+  {
+    SCOPED_TRACE(linkage == llvm::GlobalValue::ExternalLinkage ?
+      "defined" : "imported");
+    auto prepare = [&](llvm::Module& module)
+    {
+      ASSERT_NO_FATAL_FAILURE(define_stand_in_poll(module));
+      auto* actor_fn = module.getFunction("ponyint_gc_actor");
+      ASSERT_NE(nullptr, actor_fn);
+      actor_fn->setLinkage(linkage);
+    };
+    DO(post_link(src, inspect, RootCopies::made, Modules::all, prepare));
+  }
+}
+
+TEST_F(CodegenOptimisationTest, PostLinkUnswitchesHoistedLoopsInThinLTO)
+{
+  set_builtin(nullptr);
+  const char* src =
+    "use @pony_exitcode[None](code: I32)\n"
+    "class Helper\n"
+    "  fun ref inline_sum(n: U64): U64 =>\n"
+    "    var s: U64 = 0\n"
+    "    var i: U64 = 0\n"
+    "    while i < n do\n"
+    "      s = s + (i xor (s >> 3))\n"
+    "      i = i + 1\n"
+    "    end\n"
+    "    s\n"
+    "  fun \\noinline\\ ref rec_sum(n: U64, acc: U64) =>\n"
+    "    if n == 0 then\n"
+    "      @pony_exitcode(acc.i32())\n"
+    "    else\n"
+    "      rec_sum(n - 1, acc + (n xor (acc >> 3)))\n"
+    "    end\n"
+    "actor Main\n"
+    "  new create(env: Env) => run(env.args.size().u64())\n"
+    "  be run(n: U64) =>\n"
+    "    let h = Helper\n"
+    "    var s: U64 = 0\n"
+    "    var i: U64 = 0\n"
+    "    while i < n do\n"
+    "      s = s + h.inline_sum(n)\n"
+    "      i = i + 1\n"
+    "    end\n"
+    "    h.rec_sum(n, s)\n";
+
+  auto inspect = [&](llvm::Module& module, Lto)
+  {
+    llvm::Function* run_be = nullptr;
+    llvm::Function* rec_gc = nullptr;
+    for(auto& fn : module)
+    {
+      if(fn.isDeclaration())
+        continue;
+      llvm::StringRef name = fn.getName();
+      if(name.starts_with("Main$tag_run_"))
+        run_be = &fn;
+      else if(name.starts_with("Helper$ref_rec_sum_") && name.ends_with("_.gc"))
+        rec_gc = &fn;
+    }
+    ASSERT_NE(nullptr, run_be);
+    ASSERT_NE(nullptr, rec_gc);
+    // LTO unswitches the loop in Main.run; InlineGcActor hoists
+    // ponyint_gc_actor out of the TailCallElim loop in Helper.rec_sum_.gc, so
+    // ThinLTO unswitches it via UnswitchPolledLoops too.
+    EXPECT_EQ(0u, count_calls(*run_be, "ponyint_gc_actor"));
+    EXPECT_EQ(0u, count_calls(*rec_gc, "ponyint_gc_actor"));
+    {
+      llvm::DominatorTree dom(*run_be);
+      llvm::LoopInfo info(dom);
+      bool has_unswitched = false;
+      for(llvm::Loop* loop : info.getLoopsInPreorder())
+      {
+        PolledLoop facts = polled_loop_facts(loop, info);
+        if(!facts.polls() && entered_when_no_collection_is_due(loop,
+          stand_in_heap_test, module.getDataLayout()))
+          has_unswitched = true;
+      }
+      EXPECT_TRUE(has_unswitched) << run_be->getName().str();
+    }
+    {
+      EXPECT_FALSE(polled_loop_tag_left(module));
+      llvm::DominatorTree dom(*rec_gc);
+      llvm::LoopInfo info(dom);
+      size_t polling = 0;
+      size_t unpolled_copies = 0;
+      for(llvm::Loop* loop : info.getLoopsInPreorder())
+      {
+        PolledLoop facts = polled_loop_facts(loop, info);
+        if(facts.polls())
+        {
+          polling++;
+          continue;
+        }
+        if(!facts.runtime_unroll_disabled)
+          continue;
+        bool guarded = entered_when_no_collection_is_due(loop,
+          stand_in_heap_test, module.getDataLayout());
+        if(!guarded)
+        {
+          // ThinLTO can keep a zero-trip guard block between the heap test and
+          // the unpolled loop entry.
+          llvm::BasicBlock* pre = loop->getLoopPredecessor();
+          llvm::BasicBlock* parent =
+            pre == nullptr ? nullptr : pre->getSinglePredecessor();
+          if(parent != nullptr)
+          {
+            auto* br = llvm::dyn_cast<llvm::CondBrInst>(
+              parent->getTerminator());
+            auto* cmp = br == nullptr ? nullptr :
+              llvm::dyn_cast<llvm::ICmpInst>(br->getCondition());
+            if(cmp != nullptr)
+            {
+              llvm::CmpInst::Predicate pred = br->getSuccessor(0) == pre ?
+                cmp->getPredicate() : cmp->getInversePredicate();
+              guarded = is_no_collection_compare(cmp, pred,
+                stand_in_heap_test, module.getDataLayout());
+            }
+          }
+        }
+        if(guarded)
+          unpolled_copies++;
+      }
+      EXPECT_EQ(1u, polling) << rec_gc->getName().str();
+      EXPECT_EQ(1u, unpolled_copies) << rec_gc->getName().str();
+    }
+  };
+
+  for(auto linkage : {llvm::GlobalValue::ExternalLinkage,
+    llvm::GlobalValue::AvailableExternallyLinkage})
+  {
+    SCOPED_TRACE(linkage == llvm::GlobalValue::ExternalLinkage ?
+      "defined" : "imported");
+    auto prepare = [&](llvm::Module& module)
+    {
+      ASSERT_NO_FATAL_FAILURE(define_stand_in_poll(module));
+      auto* actor_fn = module.getFunction("ponyint_gc_actor");
+      ASSERT_NE(nullptr, actor_fn);
+      actor_fn->setLinkage(linkage);
+    };
+    DO(post_link(src, inspect, RootCopies::made, Modules::all, prepare));
+  }
 }

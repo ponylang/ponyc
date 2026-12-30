@@ -49,6 +49,7 @@ namespace {
 static const char* const codegen_non_alloc_names[] = {
   "pony_ctx",
   "ponyint_assert_fail",
+  PONY_GC_ACTOR_NAME,
   PONY_GC_NATIVE_STORE_NAME,
   "ponyint_gc_native_alias",
   "ponyint_pagemap_get_chunk",
@@ -133,16 +134,20 @@ static const char* const sanitizer_prefixes[] = {
   "__ubsan_",
 };
 
-static bool is_codegen_non_alloc_function(StringRef name)
+static bool is_codegen_non_alloc_function(const Function& fn)
 {
-  return is_contained(codegen_non_alloc_names, name);
+  return is_contained(codegen_non_alloc_names, fn.getName()) ||
+    fn.hasFnAttribute(PONY_ATTR_GC_ACTOR_COPY) ||
+    fn.hasFnAttribute(PONY_ATTR_PONY_CTX_COPY);
 }
 
-static bool is_non_alloc_function(StringRef name)
+static bool is_non_alloc_function(const Function& fn)
 {
-  if(is_codegen_non_alloc_function(name) || is_contained(non_alloc_names, name))
+  if(is_codegen_non_alloc_function(fn) ||
+    is_contained(non_alloc_names, fn.getName()))
     return true;
 
+  StringRef name = fn.getName();
   for(const char* prefix : sanitizer_prefixes)
   {
     if(name.starts_with(prefix))
@@ -306,7 +311,7 @@ static const char* disallowed_callee_description(const Function& callee)
   if(pony::isAllocationFunction(&callee))
     return user_facing_name(callee.getName());
 
-  if(is_non_alloc_function(callee.getName()) || callee.isIntrinsic())
+  if(is_non_alloc_function(callee) || callee.isIntrinsic())
     return nullptr;
 
   // A C function. With ThinLTO, a declaration can also be a Pony function of
@@ -520,7 +525,7 @@ bool Checker::check_call(CallBase& call, FunctionCalls& out,
     return true;
   }
 
-  if(is_non_alloc_function(callee->getName()) || callee->isIntrinsic())
+  if(is_non_alloc_function(*callee) || callee->isIntrinsic())
     return false;
 
   out.functions.push_back(callee);
@@ -2260,7 +2265,7 @@ PreservedAnalyses KeepNoAllocCalls::run(Module &M, ModuleAnalysisManager &)
       {
         if(seen.insert(callee).second)
           work.push_back(callee);
-      } else if(!is_codegen_non_alloc_function(callee->getName())) {
+      } else if(!is_codegen_non_alloc_function(*callee)) {
         CB->setIsNoInline();
         changed = true;
       }

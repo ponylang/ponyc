@@ -442,6 +442,12 @@ bool Polls::remove(Function& f, ArrayRef<Instruction*> polls)
       if(isa<Instruction>(frame) || isa<Constant>(frame))
         pending_seeds.push_back(frame);
     }
+    if(cb->arg_size() >= 3)
+    {
+      Value* actor = cb->getArgOperand(2);
+      if(isa<Instruction>(actor) || isa<Constant>(actor))
+        pending_seeds.push_back(actor);
+    }
     replaceAndRecursivelySimplify(call,
       ConstantPointerNull::get(cast<PointerType>(call->getType())));
     call->eraseFromParent();
