@@ -1395,8 +1395,8 @@ static bool detach_imported_virtual_targets(
 // onto local copies so LTO can inline their \noalloc\ calls without affecting
 // unchecked callers. For helpers in `split_helpers`, keeps separate copies for
 // call sites that may pass a locally allocated object and those that do not,
-// so a caller that passes a local object does not keep the helper's \noalloc\
-// call inlineable for callers that do not.
+// so a caller that passes a local object does not keep the helper's
+// \noalloc\ call inlineable for callers that do not.
 static bool clone_helpers_for_checked(const CallsToKeep& to_keep,
   const SmallPtrSetImpl<Function*>& split_helpers,
   SmallSetVector<Function*, 32>& checked, LocalAllocFlow& flow,

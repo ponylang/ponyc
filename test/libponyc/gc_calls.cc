@@ -4,8 +4,6 @@
 #include <string>
 #include <vector>
 
-#include <codegen/gensplit.h>
-
 #include "llvm_config_begin.h"
 #include <gc_calls.h>
 #include <lto_attributes.h>
@@ -32,6 +30,10 @@
 #include <llvm/Transforms/IPO/MergeFunctions.h>
 #include <llvm/Transforms/Utils/AssignGUID.h>
 #include "llvm_config_end.h"
+
+// On OpenBSD, gensplit.h brings in FREAD and FWRITE macros that conflict
+// with enum names in LLVM's RuntimeLibcalls.h.
+#include <codegen/gensplit.h>
 
 namespace
 {

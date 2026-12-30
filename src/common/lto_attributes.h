@@ -150,8 +150,8 @@
 // call skipped after a recorded call (after a recorded call, marked direct
 // calls still qualifying for the hold, marked recorded calls resolved to
 // \noalloc\ targets, and marked PONY_ATTR_NOALLOC indirect calls are skipped),
-// and every reachable recorded call, indirect call that can run a \noalloc\
-// function, and non-skipped marked call resolves to a generated
+// and every reachable recorded call, indirect call that can run a
+// \noalloc\ function, and non-skipped marked call resolves to a generated
 // non-PONY_ATTR_NEEDS_FFI target (an inlineable definition for non-skipped
 // marked calls). InlineHeldCheckedTargets strips both attributes from a marked
 // direct call when the callee no longer qualifies for the hold — user-noinline,
@@ -164,9 +164,10 @@
 // budget and history if the callee is a defined PONY_ATTR_HELD_CHECKED target
 // or a non-noinline generated definition except PONY_ATTR_NEEDS_FFI.
 // ResolveCheckedCalls strips both attributes from remaining marked direct
-// calls when the callee no longer qualifies for the hold or is a \noalloc\
-// function with a checked copy exposing no calls NoAllocCheck records or
-// rejects, then removes any remaining PONY_ATTR_TARGET_REACH_NOINLINE marker.
+// calls when the callee no longer qualifies for the hold or is a
+// \noalloc\ function with a checked copy exposing no calls NoAllocCheck
+// records or rejects, then removes any remaining
+// PONY_ATTR_TARGET_REACH_NOINLINE marker.
 #define PONY_ATTR_TARGET_REACH_NOINLINE "pony.target_reach_noinline"
 
 #endif

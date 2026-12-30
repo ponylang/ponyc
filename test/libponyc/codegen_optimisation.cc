@@ -9103,14 +9103,25 @@ TEST_F(CodegenOptimisationTest, RedirectNonCollectingCopyDropsFrameSetup)
           if(pony::isGcPoll(call->getCalledFunction()))
             copy_polls++;
     EXPECT_EQ(0u, copy_polls);
-    bool calls_copy = false;
+    llvm::CallBase* call_copy = nullptr;
     for(auto& block : *run)
       for(auto& inst : block)
         if(auto* call = llvm::dyn_cast<llvm::CallBase>(&inst))
           if(call->getCalledFunction() == copy)
-            calls_copy = true;
-    EXPECT_TRUE(calls_copy);
-    EXPECT_GE(count_records(*run), 1u);
+            call_copy = call;
+    ASSERT_NE(nullptr, call_copy);
+    ASSERT_GT(call_copy->arg_size(), 0u);
+    // Only targets that support native frame maps wrap the frame pointer.
+    auto* frame = call_copy->getArgOperand(call_copy->arg_size() - 1);
+    if(target_is_linux(opt.triple) && target_is_x86(opt.triple) &&
+      !target_is_ilp32(opt.triple))
+    {
+      auto* record = llvm::dyn_cast<llvm::CallBase>(frame);
+      ASSERT_NE(nullptr, record);
+      ASSERT_TRUE(pony::isGcRecord(*record));
+      frame = record->getArgOperand(0);
+    }
+    EXPECT_TRUE(llvm::isa<llvm::AllocaInst>(frame));
   };
   DO(post_link(src, [&](llvm::Module& m, Lto)
   {
