@@ -9,7 +9,6 @@
 #include <llvm/IR/IRBuilder.h>
 #include <llvm/IR/Dominators.h>
 #include <llvm/IR/DebugInfo.h>
-#include <llvm/IR/InlineAsm.h>
 #include <llvm/IR/InstIterator.h>
 #include <llvm/IR/InstrTypes.h>
 #include <llvm/IR/IntrinsicInst.h>
@@ -846,20 +845,6 @@ static bool handleTailCall(CallBase &cb, SmallVectorImpl<CallInst*> *tail)
   return true;
 }
 
-// Whether `call` is the non-side-effecting identity inline asm that
-// caller_frame (src/libponyc/codegen/gengc.c) wraps a GC frame pointer in.
-static bool isGcRecordIdentity(const CallBase &call)
-{
-  if((call.arg_size() != 1) || !call.getType()->isPointerTy() ||
-    (call.getType() != call.getArgOperand(0)->getType()))
-    return false;
-
-  auto *identity = dyn_cast<InlineAsm>(call.getCalledOperand());
-  return (identity != nullptr) && !identity->hasSideEffects() &&
-    identity->getAsmString().empty() &&
-    (identity->getConstraintString() == "=r,0");
-}
-
 static bool isGcCollectingCall(const CallBase &call)
 {
   if(call.getMetadata(PONY_MD_GC_FRAME) != nullptr)
@@ -976,7 +961,7 @@ static bool isWriteOnlyGcFrame(AllocaInst *root_frame,
         if(!cb->isArgOperand(&u))
           return false;
 
-        if(isGcRecordIdentity(*cb))
+        if(pony::isGcRecord(*cb))
         {
           if(seen_vals.insert(cb).second)
             ptrs.push_back(cb);

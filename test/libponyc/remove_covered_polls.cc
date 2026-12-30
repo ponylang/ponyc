@@ -767,3 +767,153 @@ TEST_F(RemoveCoveredPollsTest, LatePassesKeepThePollOfALoopThatAllocates)
     EXPECT_EQ(1u, polls());
   }
 }
+
+TEST_F(RemoveCoveredPollsTest, GcRecordKeepsTheCover)
+{
+  auto check = [&](const char* attr, unsigned expected_polls)
+  {
+    ASSERT_NO_FATAL_FAILURE(run(
+      "define void @f(ptr %ctx, ptr %p) {\n" + poll("a") +
+      "  %rec = call ptr asm \"\", \"=r,0\"(ptr %p)" + std::string(attr) +
+      "\n" + poll("b") +
+      "  call void @unknown()\n"
+      "  ret void\n}\n"));
+    EXPECT_EQ(expected_polls, polls());
+  };
+  check(" \"" PONY_ATTR_GC_RECORD "\"", 1u);
+  check("", 2u);
+}
+
+TEST_F(RemoveCoveredPollsTest, RemovingCoveredPollCleansUpDeadFrameRecord)
+{
+  ASSERT_NO_FATAL_FAILURE(run(
+    "%F = type { ptr, ptr, ptr }\n"
+    "define private void @trace_live(ptr %ctx, ptr %f) { ret void }\n"
+    "define private void @trace1(ptr %ctx, ptr %f) { ret void }\n"
+    "define private void @trace2(ptr %ctx, ptr %f) { ret void }\n"
+    "define private void @trace3(ptr %ctx, ptr %f) { ret void }\n"
+    "define private void @trace_outer(ptr %ctx, ptr %f) { ret void }\n"
+    "define private void @trace_inner(ptr %ctx, ptr %f) { ret void }\n"
+    "define private void @trace_phi(ptr %ctx, ptr %f) { ret void }\n"
+    "define void @f(ptr %ctx, ptr %root, i1 %c) {\n"
+    "entry:\n"
+    "  %live = alloca %F, align 8\n"
+    "  %tl = getelementptr %F, ptr %live, i32 0, i32 1\n"
+    "  %rl = getelementptr %F, ptr %live, i32 0, i32 2\n"
+    "  store ptr null, ptr %live\n"
+    "  store ptr @trace_live, ptr %tl\n"
+    "  store ptr %root, ptr %rl\n"
+    "  %f1 = alloca %F, align 8\n"
+    "  %t1 = getelementptr %F, ptr %f1, i32 0, i32 1\n"
+    "  %r1 = getelementptr %F, ptr %f1, i32 0, i32 2\n"
+    "  store ptr null, ptr %f1\n"
+    "  store ptr @trace1, ptr %t1\n"
+    "  store ptr %root, ptr %r1\n"
+    "  %f2 = alloca %F, align 8\n"
+    "  %t2 = getelementptr %F, ptr %f2, i32 0, i32 1\n"
+    "  %r2 = getelementptr %F, ptr %f2, i32 0, i32 2\n"
+    "  store ptr null, ptr %f2\n"
+    "  store ptr @trace2, ptr %t2\n"
+    "  store ptr %root, ptr %r2\n"
+    "  %f3 = alloca %F, align 8\n"
+    "  %t3 = getelementptr %F, ptr %f3, i32 0, i32 1\n"
+    "  store ptr @trace3, ptr %t3\n"
+    "  %outer = alloca %F, align 8\n"
+    "  %to = getelementptr %F, ptr %outer, i32 0, i32 1\n"
+    "  store ptr null, ptr %outer\n"
+    "  store ptr @trace_outer, ptr %to\n"
+    "  %inner = alloca %F, align 8\n"
+    "  %fphi = alloca %F, align 8\n"
+    "  %tphi = getelementptr %F, ptr %fphi, i32 0, i32 1\n"
+    "  store ptr null, ptr %fphi\n"
+    "  store ptr @trace_phi, ptr %tphi\n"
+    "  %first = call ptr @ponyint_gc_poll(ptr %ctx, ptr %live)\n"
+    "  %rec1 = call ptr asm \"\", \"=r,0\"(ptr %f1) \""
+      PONY_ATTR_GC_RECORD "\"\n"
+    "  %p1 = call ptr @ponyint_gc_poll(ptr %ctx, ptr %rec1)\n"
+    "  %sel3 = select i1 %c, ptr %f3, ptr %f3\n"
+    "  store ptr null, ptr %sel3\n"
+    "  %p3 = call ptr @ponyint_gc_poll(ptr %ctx, ptr %sel3)\n" +
+    heap_test("second", "second.mark", "second.end") +
+    "second.mark:\n"
+    "  %rec2 = call ptr asm \"\", \"=r,0\"(ptr %f2) \""
+      PONY_ATTR_GC_RECORD "\"\n"
+    "  %m2 = call ptr @begin_mark(ptr %ctx, ptr %rec2)\n"
+    "  %ti = getelementptr %F, ptr %inner, i32 0, i32 1\n"
+    "  store ptr %outer, ptr %inner\n"
+    "  store ptr @trace_inner, ptr %ti\n"
+    "  %m3 = call ptr @begin_mark(ptr %ctx, ptr %inner)\n"
+    "  %idle2 = icmp eq ptr %m2, null\n"
+    "  br i1 %idle2, label %second.end, label %second.finish\n"
+    "second.finish:\n"
+    "  %done2 = call i1 @ponyint_gc_finish(ptr %m2)\n"
+    "  %done3 = call i1 @ponyint_gc_finish(ptr %m3)\n"
+    "  br label %second.end\n"
+    "second.end:\n"
+    "  %phi_dead = phi ptr [ null, %second ], [ %fphi, %second.mark ], "
+      "[ null, %second.finish ]\n"
+    "  ret void\n"
+    "}\n"));
+  EXPECT_EQ(1u, polls());
+  EXPECT_NE(nullptr, module->getFunction("trace_live"));
+  EXPECT_EQ(nullptr, module->getFunction("trace1"));
+  EXPECT_EQ(nullptr, module->getFunction("trace2"));
+  EXPECT_EQ(nullptr, module->getFunction("trace3"));
+  EXPECT_EQ(nullptr, module->getFunction("trace_outer"));
+  EXPECT_EQ(nullptr, module->getFunction("trace_inner"));
+  EXPECT_EQ(nullptr, module->getFunction("trace_phi"));
+  auto* f = module->getFunction("f");
+  ASSERT_NE(nullptr, f);
+  unsigned allocas = 0;
+  unsigned stores = 0;
+  for(auto& bb : *f)
+  {
+    for(auto& inst : bb)
+    {
+      allocas += llvm::isa<llvm::AllocaInst>(&inst);
+      stores += llvm::isa<llvm::StoreInst>(&inst);
+      if(auto* call = llvm::dyn_cast<llvm::CallInst>(&inst))
+        EXPECT_FALSE(call->isInlineAsm());
+    }
+  }
+  EXPECT_EQ(1u, allocas);
+  EXPECT_EQ(3u, stores);
+}
+
+TEST_F(RemoveCoveredPollsTest, FoldingBranchIntoPollingLoopPhiCleansUpFrame)
+{
+  ASSERT_NO_FATAL_FAILURE(run(
+    "%F = type { ptr, ptr }\n"
+    "define private void @trace_live(ptr %ctx, ptr %f) { ret void }\n"
+    "define private void @trace_loop(ptr %ctx, ptr %f) { ret void }\n"
+    "define void @f(ptr %ctx, i1 %c) {\n"
+    "entry:\n"
+    "  %live = alloca %F, align 8\n"
+    "  %tl = getelementptr %F, ptr %live, i32 0, i32 1\n"
+    "  store ptr null, ptr %live\n"
+    "  store ptr @trace_live, ptr %tl\n"
+    "  %loop_outer = alloca %F, align 8\n"
+    "  %to = getelementptr %F, ptr %loop_outer, i32 0, i32 1\n"
+    "  store ptr null, ptr %loop_outer\n"
+    "  store ptr @trace_loop, ptr %to\n"
+    "  %first = call ptr @ponyint_gc_poll(ptr %ctx, ptr %live)\n" +
+    heap_test("choose", "polling", "done") +
+    "polling:\n"
+    "  %lf = phi ptr [ %loop_outer, %choose ], [ %lf, %polling ]\n"
+    "  %m = call ptr @begin_mark(ptr %ctx, ptr %lf)\n"
+    "  %fin = call i1 @ponyint_gc_finish(ptr %m)\n"
+    "  br i1 %c, label %polling, label %done\n"
+    "done:\n"
+    "  ret void\n"
+    "}\n"));
+  EXPECT_EQ(1u, polls());
+  EXPECT_NE(nullptr, module->getFunction("trace_live"));
+  EXPECT_EQ(nullptr, module->getFunction("trace_loop"));
+  unsigned allocas = 0;
+  for(auto& bb : *module->getFunction("f"))
+  {
+    for(auto& inst : bb)
+      allocas += llvm::isa<llvm::AllocaInst>(&inst);
+  }
+  EXPECT_EQ(1u, allocas);
+}
