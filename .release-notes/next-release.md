@@ -331,7 +331,7 @@ If the other tuple has an immutable array type, such as `Array[Foo] val`, `ponyc
 
 ## Use the parameter types that you write to choose a lambda's type from a union
 
-If you write the type of a lambda's parameter, `ponyc` now uses it to choose between the lambda types in a union. It doesn't do that for a parameter whose type has a lambda type in it that names a type parameter of the same lambda. This program gave an error, and it compiles now:
+If you write the type of a lambda's parameter, `ponyc` now uses it to choose between the lambda types in a union. This program gave an error, and it compiles now:
 
 ```pony
 actor Main
@@ -339,7 +339,7 @@ actor Main
     let f: ({(U8): String} val | {(String): U8} val) = {(x: U8) => x.string()}
 ```
 
-If you leave something out, such as the result type or the capability, the lambda gets it from the chosen type. In a union with `Any`, those can be different from before, and the program can stop compiling. Write the result type or the capability that you want.
+If you leave something out, such as the result type or the capability, the lambda gets it from the chosen type. When `ponyc` couldn't choose before, for example in a union with `Any`, those can be different now. The program can stop compiling, or the lambda can return another value, such as its last expression instead of `None`. Write the result type or the capability that you want.
 
 Before:
 

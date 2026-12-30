@@ -1288,20 +1288,6 @@ static bool has_typeparam_count(const lambda_shape_t* shape, ast_t* def)
     ast_childcount(ast_childidx(def, 2));
 }
 
-static bool has_lambda_type(ast_t* type)
-{
-  if((ast_id(type) == TK_LAMBDATYPE) || (ast_id(type) == TK_BARELAMBDATYPE))
-    return true;
-
-  for(ast_t* c = ast_child(type); c != NULL; c = ast_sibling(c))
-  {
-    if(has_lambda_type(c))
-      return true;
-  }
-
-  return false;
-}
-
 // Whether `type`, which no pass has processed yet, names one of `t_params`.
 static bool names_own_typeparam(ast_t* type, ast_t* t_params)
 {
@@ -1353,37 +1339,6 @@ static ast_t* resolve_written_type(pass_opt_t* opt, ast_t* written)
   return NULL;
 }
 
-// The types that the parameters of `lambda` have in the source, as a
-// TK_TUPLETYPE. It has a TK_NONE for each one that is left out, and for one
-// that names a type parameter of the lambda. The caller frees it. NULL if a
-// type isn't valid.
-static ast_t* written_param_types(pass_opt_t* opt, ast_t* lambda)
-{
-  AST_GET_CHILDREN(lambda, receiver_cap, name, t_params, params);
-  ast_t* types = ast_from(params, TK_TUPLETYPE);
-
-  for(ast_t* p = ast_child(params); p != NULL; p = ast_sibling(p))
-  {
-    ast_t* written = ast_childidx(p, 1);
-    ast_t* type;
-
-    if((ast_id(written) == TK_NONE) || names_own_typeparam(written, t_params))
-      type = ast_from(p, TK_NONE);
-    else
-      type = resolve_written_type(opt, written);
-
-    if(type == NULL)
-    {
-      ast_free_unattached(types);
-      return NULL;
-    }
-
-    ast_append(types, type);
-  }
-
-  return types;
-}
-
 // Sets `*type` to the type of `param` in the source if it names a type
 // parameter of `lambda`. Those don't have a definition yet, so it names the
 // ones of `def` at the same place instead. The caller frees it. Sets NULL if
@@ -1397,9 +1352,7 @@ static bool written_type_for_def(pass_opt_t* opt, ast_t* lambda,
   ast_t* t_params = ast_childidx(lambda, 2);
   ast_t* def_t_params = ast_childidx(def, 2);
 
-  // The interface of a lambda type can't refer to the type parameters of
-  // another method.
-  if((ast_id(written) == TK_NONE) || has_lambda_type(written) ||
+  if((ast_id(written) == TK_NONE) ||
     !names_own_typeparam(written, t_params) ||
     (ast_childcount(t_params) != ast_childcount(def_t_params)))
     return true;
@@ -1417,6 +1370,61 @@ static bool written_type_for_def(pass_opt_t* opt, ast_t* lambda,
   *type = resolve_written_type(opt, written);
   ast_unscope(param);
   return *type != NULL;
+}
+
+// Whether the type of `param` in the source is valid for one of `defs`. See
+// written_type_for_def.
+static bool valid_for_a_def(pass_opt_t* opt, ast_t* lambda, ast_t* param,
+  astlist_t* defs)
+{
+  for(astlist_t* d = defs; d != NULL; d = astlist_next(d))
+  {
+    ast_t* type = NULL;
+
+    if(written_type_for_def(opt, lambda, param, astlist_data(d), &type))
+    {
+      ast_free_unattached(type);
+      return true;
+    }
+  }
+
+  return false;
+}
+
+// The types that the parameters of `lambda` have in the source, as a
+// TK_TUPLETYPE. It has a TK_NONE for each one that is left out, and for one
+// that names a type parameter of the lambda. If the latter isn't valid for any
+// of `defs`, it can't choose between them, and has a TK_DONTCARETYPE. The caller
+// frees the result. NULL if a type isn't valid.
+static ast_t* written_param_types(pass_opt_t* opt, ast_t* lambda,
+  astlist_t* defs)
+{
+  AST_GET_CHILDREN(lambda, receiver_cap, name, t_params, params);
+  ast_t* types = ast_from(params, TK_TUPLETYPE);
+
+  for(ast_t* p = ast_child(params); p != NULL; p = ast_sibling(p))
+  {
+    ast_t* written = ast_childidx(p, 1);
+    ast_t* type;
+
+    if(ast_id(written) == TK_NONE)
+      type = ast_from(p, TK_NONE);
+    else if(names_own_typeparam(written, t_params))
+      type = ast_from(p, valid_for_a_def(opt, lambda, p, defs) ? TK_NONE :
+        TK_DONTCARETYPE);
+    else
+      type = resolve_written_type(opt, written);
+
+    if(type == NULL)
+    {
+      ast_free_unattached(types);
+      return NULL;
+    }
+
+    ast_append(types, type);
+  }
+
+  return types;
 }
 
 // Whether each parameter with a written type takes the arguments of `def`. In a
@@ -1444,7 +1452,7 @@ static bool takes_written_types(const lambda_shape_t* shape, ast_t* def)
       shape->lambda, own_param, def, &type))
       return false;
 
-    if(type != NULL)
+    if((type != NULL) && (ast_id(type) != TK_DONTCARETYPE))
     {
       // These are the rules for parameters in type/subtype.c: the one in
       // check_fun_params, and for bare types the one in bare_methods_match. If
@@ -1864,19 +1872,20 @@ bool expr_lambda(pass_opt_t* opt, ast_t** astp)
 
     // The types of a partial application are the ones of the method that it
     // applies, and aren't written in the source.
-    lambda_shape_t shape = {opt, ast,
-      (!is_partial_app && (astlist_length(fitting_fun_defs) > 1)) ?
-      written_param_types(opt, ast) : NULL};
+    lambda_shape_t shape = {opt, ast, NULL};
+    prefer_defs(&shape, &fitting_fun_defs, &fitting_obj_caps, has_method_name);
+    prefer_defs(&shape, &fitting_fun_defs, &fitting_obj_caps, is_as_partial);
+    prefer_defs(&shape, &fitting_fun_defs, &fitting_obj_caps,
+      has_typeparam_count);
+
+    if(!is_partial_app && (astlist_length(fitting_fun_defs) > 1))
+      shape.written = written_param_types(opt, ast, fitting_fun_defs);
 
     // Candidate filtering, reification, and signature joining compare each
     // interface's own `this->` over {ref, val, box} while keeping any
     // enclosing `this->` at the enclosing method's range.
     bool saved_comparing = opt->check.comparing_methods;
     opt->check.comparing_methods = true;
-    prefer_defs(&shape, &fitting_fun_defs, &fitting_obj_caps, has_method_name);
-    prefer_defs(&shape, &fitting_fun_defs, &fitting_obj_caps, is_as_partial);
-    prefer_defs(&shape, &fitting_fun_defs, &fitting_obj_caps,
-      has_typeparam_count);
     prefer_defs(&shape, &fitting_fun_defs, &fitting_obj_caps,
       takes_written_types);
     ast_free_unattached(shape.written);
