@@ -173,7 +173,7 @@ primitive DefinitionResolver
       let num_modules = module_defs.size()
       Iter[AST](module_defs.values())
         .filter_map[AST](
-          {(mod: AST) => mod.child() })
+          {(mod: AST): AST ? => mod.child() as AST })
         .collect(Array[AST](num_modules))
     | TokenIds.tk_nominal() if @is_bare_cap_set(ast.raw) =>
       // a capability set without a type, such as the `#send` in `[A: #send]`.

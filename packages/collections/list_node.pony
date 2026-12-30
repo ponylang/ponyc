@@ -28,7 +28,7 @@ class ListNode[A]
     My node has the item value: My Node item
     My node has the updated item value: My updated Node item
     Popped the item from the ListNode
-    The ListNode has no (None) item.
+    The ListNode has no item.
 
   ```pony
     use "collections"
@@ -52,22 +52,34 @@ class ListNode[A]
         try
           my_list_node.pop()?
           env.out.print("Popped the item from the ListNode")
-          my_list_node.apply()? // This will error as the item is now None
+          my_list_node.apply()? // This will error as the item is gone
         else
-          env.out.print("The ListNode has no (None) item.")
+          env.out.print("The ListNode has no item.")
         end
   ```
   """
-  var _item: (A | None)
+  var _item: (A | _None)
   var _list: (List[A] | None) = None
   var _prev: (ListNode[A] | None) = None
   var _next: (ListNode[A] | None) = None
 
-  new create(item: (A | None) = None) =>
+  new create(item: A) =>
     """
-    Create a node. Initially, it is not in any list.
+    Create a node that contains `item`. Initially, the node is not in any list.
     """
     _item = consume item
+
+  new empty() =>
+    """
+    Create a node without an item. Initially, the node is not in any list.
+
+    ```pony
+    let node = ListNode[String].empty()
+    try node.update("a")? end
+    node.apply()? // "a"
+    ```
+    """
+    _item = _None
 
   fun apply(): this->A ? =>
     """
@@ -75,10 +87,10 @@ class ListNode[A]
     """
     _item as this->A
 
-  fun ref update(value: (A | None)): A^ ? =>
+  fun ref update(value: A): A^ ? =>
     """
-    Replace the item and return the previous one. Raise an error if we have no
-    previous value.
+    Replace the item and return the previous one. If the node has no item,
+    `update` stores `value` and raises an error.
     """
     (_item = consume value) as A^
 
@@ -86,7 +98,7 @@ class ListNode[A]
     """
     Remove the item from the node, if we have one, otherwise raise an error.
     """
-    (_item = None) as A^
+    (_item = _None) as A^
 
   fun ref prepend(that: ListNode[A]): Bool =>
     """
@@ -221,3 +233,9 @@ class ListNode[A]
     remove()
     _list = list
     this
+
+primitive \nosupertype\ _None
+  """
+  Marks a node that has no item. It has no supertypes, so it is never an `A`. A
+  cast of `_item` to `A` fails only if the node has no item.
+  """

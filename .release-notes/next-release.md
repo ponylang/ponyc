@@ -864,7 +864,7 @@ If you already have an `Iter[String iso^]`, make the values `val` with `map` fir
 
 You can also use the values that you get back from these methods only as a `tag`, as before.
 
-`dedup` and `unique` now take a `HashFunction[A!]`, where it was a `HashFunction[A]`. `maybe`, `repeat_value` and `intersperse` have a type parameter for the type of the value. `repeat_value` and `intersperse` don't accept an `iso` or a `trn`, because they give you the same value more than once. `maybe` still can't create an `Iter` of an `iso^` or a `trn^`. The parameter of `next_or` has the type `A!`, and the method returns an `(A | A!)`. You can use that result only as a `tag` if the iterator gives you `iso^` values.
+`dedup` and `unique` now take a `HashFunction[A!]`, where it was a `HashFunction[A]`. `repeat_value` and `intersperse` have a type parameter for the type of the value. They don't accept an `iso` or a `trn`, because they give you the same value more than once. The parameter of `next_or` has the type `A!`, and the method returns an `(A | A!)`. You can use that result only as a `tag` if the iterator gives you `iso^` values.
 
 Nothing changes for an `Iter` of a `ref`, `val`, `box` or `tag`. But generic code that calls these methods has to work for each type argument that it allows. If `A` can be an `iso` or a `trn`, `repeat_value` and `intersperse` are errors, and `next_or` doesn't return an `A`. Constrain `A` to types that have no `iso` or `trn`:
 
@@ -2003,10 +2003,6 @@ primitive P
 You can also use another type argument. The same rule holds for `as`, and for a pattern type that depends on the receiver, such as `this->A`.
 
 To find out whether a value can reach the case, `ponyc` works out what the earlier cases leave. For a `match` on a large tuple where many cases each test other elements, that can be too much work. You then get the error even if no value can reach the case, and it says that the match has too many combinations of types. Split the `match` into smaller ones.
-
-`List[Any ref]` from `collections` gives this error. It compiled before, but reading an item through a `ref` list always failed. Reading through a `box` list or a `ReadSeq` worked, and those programs don't compile now either. Use a list of a class or a union of classes instead, or an `Array[Any ref]`.
-
-`Iter` from `itertools` gives it too, for `filter`, `take_while`, `skip_while`, `step_by`, `dedup`, `unique`, `maybe`, and `filter_map_stateful` with `Any ref`, `Any box`, or `Any tag`. Those iterators lost items, never ended, or crashed. Use `Any val`, or a union of classes.
 
 You only see this error when you build a program that uses the method with such a type. `ponyc --pass=expr`, `pony-lsp` and `pony-lint` don't show it. If you write a library, compile a program that uses each generic method.
 

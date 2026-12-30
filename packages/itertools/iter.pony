@@ -19,28 +19,61 @@ class Iter[A: #any*] is Iterator[A]
   fun ref next(): A ? =>
     _iter.next()?
 
-  new maybe[B: (A & #any) = A](value: (B | None)) =>
+  new empty() =>
     """
-    Return an iterator with `value` as its only item, or without items if
-    `value` is `None`. An `Iter` of an `iso^` or a `trn^` can't be created with
-    this constructor.
+    Create an iterator without items.
+
+    #### Example
+
+    ```pony
+    Iter[I64].empty().count()
+    ```
+    `0`
+    """
+    _iter = _EmptyIter[A]
+
+  new once(value: _Alias[A^]) =>
+    """
+    Create an iterator with `value` as its only item.
+
+    If `A` is an `iso^` or a `trn^`, `value` is an `iso` or a `trn`. For every
+    other `A`, it's an `A`.
+
+    #### Example
+
+    ```pony
+    Iter[I64].once(7)
+    ```
+    `7`
+    """
+    _iter = _OnceIter[A](consume value)
+
+  new maybe[B: (A & #share) = A](value: (B | None)) =>
+    """
+    Create an iterator with `value` as its only item. If `value` is `None` and
+    `None` isn't a `B`, the iterator has no items. `None` is a `B` if `B` is a
+    union with `None`, or an interface that `None` implements, such as
+    `Stringable val`.
+
+    `B` is `A` unless you write it. It has to be a `val` or a `tag`, and it has
+    to be a valid type argument for a type parameter with the constraint `A`. An
+    `Iter[Stringable]` doesn't accept `maybe[U8]`, because `Stringable` is a
+    `box` and `U8` is a `val`. Where you can't use `maybe`, use `once` or
+    `empty`.
+
+    #### Example
+
+    ```pony
+    let x: (I64 | None) = 7
+    Iter[I64].maybe(x)
+    ```
+    `7`
     """
     _iter =
-      object is Iterator[A]
-        var _value: (B | _None) =
-          match \exhaustive\ consume value
-          | let b: B => consume b
-          | None => _None
-          end
-
-        fun ref has_next(): Bool => _value isnt _None
-
-        fun ref next(): A ? =>
-          if not has_next() then error end
-          match _value = _None
-          | let b: B => consume b
-          else error
-          end
+      match value
+      | let b: B => _OnceIter[B](b)
+      else
+        _EmptyIter[A]
       end
 
   new chain(outer_iterator: Iterator[Iterator[A]]) =>
@@ -201,12 +234,11 @@ class Iter[A: #any*] is Iterator[A]
           end
       end)
 
-  fun ref filter_map_stateful[B: #any*](f: {ref(A!): (B^ | None) ?})
-    : Iter[B]^
-  =>
+  fun ref filter_map_stateful[B: #any*](f: {ref(A!): B^ ?}): Iter[B]^ =>
     """
     Allows stateful modification to the stream of elements from an iterator,
-    similar to `filter_map`.
+    similar to `filter_map`. If `f` raises an error for an element, the iterator
+    skips that element.
     """
     Iter[B](
       object is Iterator[B]
@@ -217,11 +249,10 @@ class Iter[A: #any*] is Iterator[A]
           | _None =>
             try
               while _iter.has_next() do
-                match \exhaustive\ f(_iter.next()?)?
-                | let b: _Alias[B^] =>
-                  _next = consume b
+                let a: A! = _iter.next()?
+                try
+                  _next = f(consume a)?
                   return
-                | None => None
                 end
               end
             end
@@ -285,13 +316,13 @@ class Iter[A: #any*] is Iterator[A]
 
     ```pony
     Iter[I64]([2; 4; 6].values())
-      .any({(I64) => (x % 2) == 1 })
+      .any({(x) => (x % 2) == 1 })
     ```
     `false`
 
     ```pony
     Iter[I64]([2; 3; 4].values())
-      .any({(I64) => (x % 2) == 1 })
+      .any({(x) => (x % 2) == 1 })
     ```
     `true`
     """
@@ -524,22 +555,20 @@ class Iter[A: #any*] is Iterator[A]
     end
     error
 
-  fun ref filter_map[B: #any*](f: {(A!): (B^ | None) ?} box): Iter[B]^ =>
+  fun ref filter_map[B: #any*](f: {(A!): B^ ?} box): Iter[B]^ =>
     """
-    Return an iterator which applies `f` to each element. If `None` is
-    returned, then the iterator will try again by applying `f` to the next
-    element. Otherwise, the value of type `B` is returned.
+    Return an iterator over the results of `f` for each element. If `f` raises
+    an error for an element, the iterator skips that element.
 
     #### Example
     ```pony
-    Iter[I64]([as I64: 1; -2; 4; 7; -5])
+    Iter[I64]([as I64: 1; -2; 4; 7; -5].values())
       .filter_map[USize](
-        {(i: I64): (USize | None) => if i >= 0 then i.usize() end })
+        {(i: I64): USize ? => if i >= 0 then i.usize() else error end })
     ```
     `1 4 7`
-    ```
     """
-    filter_map_stateful[B]({(a: A!): (B^ | None) ? => f(consume a)? })
+    filter_map_stateful[B]({(a: A!): B^ ? => f(consume a)? })
 
   fun ref flat_map[B: #any*](f: {(A!): Iterator[B] ?} box): Iter[B]^ =>
     """
@@ -549,7 +578,7 @@ class Iter[A: #any*] is Iterator[A]
     #### Example
 
     ```pony
-    Iter[String](["alpha"; "beta"; "gamma"])
+    Iter[String](["alpha"; "beta"; "gamma"].values())
       .flat_map[U8]({(s: String): Iterator[U8] => s.values() })
     ```
     `a l p h a b e t a g a m m a`
@@ -1187,8 +1216,26 @@ class Iter[A: #any*] is Iterator[A]
           (_i1.next()?, _i2.next()?, _i3.next()?, _i4.next()?, _i5.next()?)
       end)
 
-primitive _None
+primitive \nosupertype\ _None
+  """
+  Marks a field that holds no element. `_None` has no supertypes, so it is never
+  an element, whatever the element type is. A match on the element type fails
+  only if the field holds no element.
+  """
 
 class _EmptyIter[A: #any*]
   fun ref has_next(): Bool => false
   fun ref next(): A ? => error
+
+class _OnceIter[A: #any*]
+  var _value: (_Alias[A^] | _None)
+
+  new create(value: _Alias[A^]) => _value = consume value
+
+  fun ref has_next(): Bool => _value isnt _None
+
+  fun ref next(): A ? =>
+    match _value = _None
+    | let a: _Alias[A^] => consume a
+    else error
+    end

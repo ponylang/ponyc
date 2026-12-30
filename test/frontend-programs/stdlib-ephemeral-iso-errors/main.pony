@@ -1,5 +1,5 @@
 // Collections and itertools APIs reject `iso`/`trn` elements where the element
-// must be aliasable, ephemeral type arguments where `#any` is required, and
+// must be aliasable, `Iter.maybe` for elements that aren't `val` or `tag`, and
 // filter predicates whose parameter takes `iso` instead of the aliased element.
 use "collections"
 use "itertools"
@@ -27,6 +27,9 @@ primitive P
     let kept =
       Iter[C iso^](Source)
         .filter({(c: C iso): Bool => counter.count(consume c); true })
+
+  fun _maybe_rejects_mutable() =>
+    Iter[Stringable ref].maybe(None)
 
 actor Main
   new create(env: Env) => None
