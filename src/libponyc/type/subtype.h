@@ -5,6 +5,7 @@
 #include "../ast/ast.h"
 #include "../ast/error.h"
 #include "../pass/pass.h"
+#include "subtype_cache.h"
 #include "type_assume.h"
 
 PONY_EXTERN_C_BEGIN
@@ -225,6 +226,7 @@ typedef struct
 typedef struct subtype_isolated_state_t
 {
   type_assume_saved_t assume;
+  subtype_cache_saved_t cache;
   size_t non_monotone_floor;
   size_t expansive_guard_stops;
   size_t non_monotone_guard_stops;
@@ -233,8 +235,6 @@ typedef struct subtype_isolated_state_t
   size_t temp_typeparam_depth;
   size_t check_temp_depth;
   size_t run_parts;
-  int min_match_idx;
-  bool subtree_poisoned;
   bool dontcare_exact;
   bool ignore_eph;
   bool unshown_is_no;
@@ -251,8 +251,9 @@ typedef struct subtype_isolated_state_t
   size_t second_comparisons;
   bool stopped_a_part;
   bool comparing_methods;
-  bool isect_allow_this_ref;
+  bool in_isect_norm;
   guard_typeargs_limit_t typeargs_limit;
+  bool counting_work;
   size_t work_end;
 } subtype_isolated_state_t;
 

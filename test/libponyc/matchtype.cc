@@ -15015,7 +15015,8 @@ TEST_F(MatchTypeTest, TypeParamOperandPreservesIdentityInPatternIntersection)
     "    tw: this->W, z: Z, xu: (X | A val), xuc: (X | C val),\n"
     "    t1: T1 box, t2: T2 box, t1t: T1 tag, t2t: T2 tag, t1a: T1Box,\n"
     "    u23: (T2 box | T3 box), twt: this->WTag, tx: this->X,\n"
-    "    twb: this->WBox)\n"
+    "    twb: this->WBox, bwt: box->WTag, bxa: box->Xa, btza: box->Za,\n"
+    "    btzb: box->Zb, btzbc: box->Zbc, btw1: box->AliasT[Za])\n"
     "  => None\n"
     "  fun box identity_reject[X: (A #read | B val), Z: (X | A val),\n"
     "    Xa: (A #share | B val), Za: (Xa & T1 tag), Zb: (Xa | A val),\n"
@@ -15025,7 +15026,8 @@ TEST_F(MatchTypeTest, TypeParamOperandPreservesIdentityInPatternIntersection)
     "    tw1: this->AliasT[Za], ra: Ra, u: U, tw: this->W, z: Z,\n"
     "    xu: (X | A val), t1: T1 box, t2: T2 box, t1t: T1 tag, t2t: T2 tag,\n"
     "    t1a: T1Box, u23: (T2 box | T3 box), twt: this->WTag, tx: this->X,\n"
-    "    twb: this->WBox)\n"
+    "    twb: this->WBox, bwt: box->WTag, bxa: box->Xa, btza: box->Za,\n"
+    "    btzb: box->Zb, btw1: box->AliasT[Za])\n"
     "  => None\n"
     "  fun box arrow_cover[A2: Con #read, X1: C ref, X2: (C ref | B ref),\n"
     "    X3: (A ref | B ref)](\n"
@@ -15091,15 +15093,27 @@ TEST_F(MatchTypeTest, TypeParamOperandPreservesIdentityInPatternIntersection)
   ast_t* ir_twt = ast_type(ast_childidx(id_params, 19));
   ast_t* ir_tx = ast_type(ast_childidx(id_params, 20));
   ast_t* ir_twb = ast_type(ast_childidx(id_params, 21));
-  ASSERT_EQ(TK_ARROW, ast_id(ir_xa));
-  ASSERT_EQ(TK_ARROW, ast_id(ir_tza));
-  ASSERT_EQ(TK_ARROW, ast_id(ir_tzb));
-  ASSERT_EQ(TK_ARROW, ast_id(ir_tzbc));
-  ASSERT_EQ(TK_ARROW, ast_id(ir_tw1));
+  ast_t* ir_bwt = ast_type(ast_childidx(id_params, 22));
+  ast_t* ir_bxa = ast_type(ast_childidx(id_params, 23));
+  ast_t* ir_btza = ast_type(ast_childidx(id_params, 24));
+  ast_t* ir_btzb = ast_type(ast_childidx(id_params, 25));
+  ast_t* ir_btzbc = ast_type(ast_childidx(id_params, 26));
+  ast_t* ir_btw1 = ast_type(ast_childidx(id_params, 27));
+  ASSERT_EQ(TK_TYPEPARAMREF, ast_id(ir_xa));
+  ASSERT_EQ(TK_TYPEPARAMREF, ast_id(ir_tza));
+  ASSERT_EQ(TK_TYPEPARAMREF, ast_id(ir_tzb));
+  ASSERT_EQ(TK_TYPEPARAMREF, ast_id(ir_tzbc));
+  ASSERT_EQ(TK_TYPEPARAMREF, ast_id(ir_tw1));
+  ASSERT_EQ(TK_ARROW, ast_id(ir_bxa));
+  ASSERT_EQ(TK_ARROW, ast_id(ir_btza));
+  ASSERT_EQ(TK_ARROW, ast_id(ir_btzb));
+  ASSERT_EQ(TK_ARROW, ast_id(ir_btzbc));
+  ASSERT_EQ(TK_ARROW, ast_id(ir_btw1));
   ASSERT_EQ(TK_ARROW, ast_id(ir_tw));
-  ASSERT_EQ(TK_ARROW, ast_id(ir_twt));
+  ASSERT_EQ(TK_TYPEPARAMREF, ast_id(ir_twt));
   ASSERT_EQ(TK_ARROW, ast_id(ir_tx));
   ASSERT_EQ(TK_ARROW, ast_id(ir_twb));
+  ASSERT_EQ(TK_ARROW, ast_id(ir_bwt));
   ASSERT_EQ(TK_UNIONTYPE, ast_id(ir_xu));
   ASSERT_EQ(TK_TYPEALIASREF, ast_id(ir_t1a));
 
@@ -15124,6 +15138,11 @@ TEST_F(MatchTypeTest, TypeParamOperandPreservesIdentityInPatternIntersection)
   ast_t* rj_twt = ast_type(ast_childidx(rej_params, 16));
   ast_t* rj_tx = ast_type(ast_childidx(rej_params, 17));
   ast_t* rj_twb = ast_type(ast_childidx(rej_params, 18));
+  ast_t* rj_bwt = ast_type(ast_childidx(rej_params, 19));
+  ast_t* rj_bxa = ast_type(ast_childidx(rej_params, 20));
+  ast_t* rj_btza = ast_type(ast_childidx(rej_params, 21));
+  ast_t* rj_btzb = ast_type(ast_childidx(rej_params, 22));
+  ast_t* rj_btw1 = ast_type(ast_childidx(rej_params, 23));
 
   auto check_isect = [&](ast_t* op, std::vector<ast_t*> members,
     matchtype_t expected)
@@ -15149,6 +15168,9 @@ TEST_F(MatchTypeTest, TypeParamOperandPreservesIdentityInPatternIntersection)
   check_isect(ir_xa, {ir_xa, ir_t1t, ir_t2t}, MATCHTYPE_ACCEPT);
   check_isect(ir_xa, {ir_tza, ir_t2t}, MATCHTYPE_ACCEPT);
   check_isect(ir_xa, {ir_tw1, ir_t2t}, MATCHTYPE_ACCEPT);
+  check_isect(ir_bxa, {ir_bxa, ir_t1t, ir_t2t}, MATCHTYPE_ACCEPT);
+  check_isect(ir_bxa, {ir_btza, ir_t2t}, MATCHTYPE_ACCEPT);
+  check_isect(ir_bxa, {ir_btw1, ir_t2t}, MATCHTYPE_ACCEPT);
   check_isect(ir_x, {ir_ra, ir_t2}, MATCHTYPE_ACCEPT);
   check_isect(ir_x, {ir_xu, ir_t1, ir_t2}, MATCHTYPE_ACCEPT);
   // X can be a (C ref | C val), and then Z can be only the C ref.
@@ -15157,10 +15179,12 @@ TEST_F(MatchTypeTest, TypeParamOperandPreservesIdentityInPatternIntersection)
   check_isect(ir_x, {ir_x, ir_t1a, ir_u}, MATCHTYPE_ACCEPT);
   // Xa can be a (C val | C tag), and Zb only the C val.
   check_isect(ir_xa, {ir_tzb, ir_t1t, ir_t2t}, MATCHTYPE_DENY_CAP);
+  check_isect(ir_bxa, {ir_btzb, ir_t1t, ir_t2t}, MATCHTYPE_DENY_CAP);
   // With this = ref, X = C ref, and W = T2 val, X vs this->W is C ref vs
   // T2 val, which violates capabilities.
   check_isect(ir_x, {ir_x, ir_t1a, ir_tw}, MATCHTYPE_DENY_CAP);
   check_isect(ir_x, {ir_x, ir_t1a, ir_twt}, MATCHTYPE_ACCEPT);
+  check_isect(ir_x, {ir_x, ir_t1a, ir_bwt}, MATCHTYPE_ACCEPT);
   check_isect(ir_tx, {ir_tx, ir_t1a, ir_twb}, MATCHTYPE_ACCEPT);
 
   // Union-constrained type parameters and viewpoints stay intact (no union
@@ -15168,11 +15192,16 @@ TEST_F(MatchTypeTest, TypeParamOperandPreservesIdentityInPatternIntersection)
   check_isect(ir_x, {ir_zc, ir_t1, ir_t2}, MATCHTYPE_DENY_CAP);
   check_isect(ir_x, {ir_xuc, ir_t1, ir_t2}, MATCHTYPE_ACCEPT);
   check_isect(ir_xa, {ir_tzbc, ir_t1t, ir_t2t}, MATCHTYPE_DENY_CAP);
+  check_isect(ir_bxa, {ir_btzbc, ir_t1t, ir_t2t}, MATCHTYPE_DENY_CAP);
 
   check_isect(rj_xa, {rj_xa, rj_t1t, rj_t2t}, MATCHTYPE_REJECT);
   check_isect(rj_xa, {rj_tza, rj_t2t}, MATCHTYPE_REJECT);
   check_isect(rj_xa, {rj_tzb, rj_t1t, rj_t2t}, MATCHTYPE_REJECT);
   check_isect(rj_xa, {rj_tw1, rj_t2t}, MATCHTYPE_REJECT);
+  check_isect(rj_bxa, {rj_bxa, rj_t1t, rj_t2t}, MATCHTYPE_REJECT);
+  check_isect(rj_bxa, {rj_btza, rj_t2t}, MATCHTYPE_REJECT);
+  check_isect(rj_bxa, {rj_btzb, rj_t1t, rj_t2t}, MATCHTYPE_REJECT);
+  check_isect(rj_bxa, {rj_btw1, rj_t2t}, MATCHTYPE_REJECT);
   check_isect(rj_x, {rj_ra, rj_t2}, MATCHTYPE_REJECT);
   check_isect(rj_x, {rj_xu, rj_t1, rj_t2}, MATCHTYPE_REJECT);
   check_isect(rj_x, {rj_z, rj_t1, rj_t2}, MATCHTYPE_REJECT);
@@ -15180,6 +15209,7 @@ TEST_F(MatchTypeTest, TypeParamOperandPreservesIdentityInPatternIntersection)
   check_isect(rj_x, {rj_x, rj_t1a, rj_u}, MATCHTYPE_REJECT);
   check_isect(rj_x, {rj_x, rj_t1a, rj_tw}, MATCHTYPE_REJECT);
   check_isect(rj_x, {rj_x, rj_t1a, rj_twt}, MATCHTYPE_REJECT);
+  check_isect(rj_x, {rj_x, rj_t1a, rj_bwt}, MATCHTYPE_REJECT);
   check_isect(rj_tx, {rj_tx, rj_t1a, rj_twb}, MATCHTYPE_REJECT);
 
   // Arrow operands keep their arrow identity for union-member coverage in

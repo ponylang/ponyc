@@ -1,6 +1,8 @@
 #include <gtest/gtest.h>
 #include <platform.h>
+#include <type/subtype.h>
 #include <type/subtype_cache.h>
+#include <type/viewpoint.h>
 #include <type/type_assume.h>
 #include <type/typealias.h>
 #include <type/cap.h>
@@ -519,4 +521,129 @@ TEST_F(SubtypeCacheTest, ArrowViewModsDistinguishes)
   ast_free_unattached(consumed);
   ast_free_unattached(aliased);
   ast_free_unattached(t_arrow);
+}
+
+
+TEST_F(SubtypeCacheTest, ThisTypeEnclosingFlagDistinguishes)
+{
+  TEST_COMPILE(TEST_SRC);
+
+  ast_t* t_u32 = type_of("t_u32");
+  ast_t* own_this = ast_from(t_u32, TK_THISTYPE);
+  ast_t* enc_this = ast_from(t_u32, TK_THISTYPE);
+  ast_setflag(enc_this, AST_FLAG_ENCLOSING_THIS);
+
+  subtype_cache_clear();
+  subtype_cache_insert(own_this, own_this, 0, true, CACHE_UNCONDITIONAL);
+
+  subtype_cache_value_t out;
+  ASSERT_TRUE(subtype_cache_lookup(own_this, own_this, 0, &out));
+  ASSERT_FALSE(subtype_cache_lookup(enc_this, enc_this, 0, &out));
+  ASSERT_FALSE(subtype_cache_lookup(own_this, enc_this, 0, &out));
+
+  ASSERT_TRUE(type_assume_same(own_this, own_this, true));
+  ASSERT_TRUE(type_assume_same(enc_this, enc_this, true));
+  ASSERT_FALSE(type_assume_same(own_this, enc_this, true));
+
+  ast_free_unattached(enc_this);
+  ast_free_unattached(own_this);
+}
+
+
+TEST_F(SubtypeCacheTest, SwapAndRestoreIsolatesCacheAndAccumulators)
+{
+  TEST_COMPILE(TEST_SRC);
+
+  ast_t* t_u32 = type_of("t_u32");
+  ast_t* t_str = type_of("t_str");
+
+  subtype_cache_clear();
+  subtype_cache_min_match_idx_set(2);
+  subtype_cache_subtree_poisoned_set(true);
+
+  subtype_cache_saved_t saved_empty = subtype_cache_swap();
+  ASSERT_EQ(INT_MAX, subtype_cache_min_match_idx_get());
+  ASSERT_FALSE(subtype_cache_subtree_poisoned_get());
+  subtype_cache_insert(t_u32, t_str, 0, true, CACHE_UNCONDITIONAL);
+  subtype_cache_restore(saved_empty);
+
+  ASSERT_EQ(2, subtype_cache_min_match_idx_get());
+  ASSERT_TRUE(subtype_cache_subtree_poisoned_get());
+  subtype_cache_value_t out;
+  ASSERT_FALSE(subtype_cache_lookup(t_u32, t_str, 0, &out));
+
+  subtype_cache_clear();
+  subtype_cache_insert(t_u32, t_u32, 0, true, CACHE_UNCONDITIONAL);
+  subtype_cache_min_match_idx_set(1);
+  subtype_cache_subtree_poisoned_set(true);
+
+  subtype_cache_saved_t saved1 = subtype_cache_swap();
+  ASSERT_FALSE(subtype_cache_lookup(t_u32, t_u32, 0, &out));
+  ASSERT_EQ(INT_MAX, subtype_cache_min_match_idx_get());
+  ASSERT_FALSE(subtype_cache_subtree_poisoned_get());
+  subtype_cache_insert(t_str, t_str, 0, false, CACHE_UNCONDITIONAL);
+  subtype_cache_min_match_idx_set(0);
+
+  subtype_cache_saved_t saved2 = subtype_cache_swap();
+  ASSERT_FALSE(subtype_cache_lookup(t_str, t_str, 0, &out));
+  subtype_cache_restore(saved2);
+
+  ASSERT_TRUE(subtype_cache_lookup(t_str, t_str, 0, &out));
+  ASSERT_FALSE(out.result);
+  ASSERT_EQ(0, subtype_cache_min_match_idx_get());
+
+  subtype_cache_restore(saved1);
+  ASSERT_TRUE(subtype_cache_lookup(t_u32, t_u32, 0, &out));
+  ASSERT_TRUE(out.result);
+  ASSERT_FALSE(subtype_cache_lookup(t_str, t_str, 0, &out));
+  ASSERT_EQ(1, subtype_cache_min_match_idx_get());
+  ASSERT_TRUE(subtype_cache_subtree_poisoned_get());
+}
+
+
+TEST_F(SubtypeCacheTest, InIsectNormModeDistinguishes)
+{
+  const char* src =
+    "class Boxed\n"
+    "interface val TakeVal\n"
+    "  fun take(x: String val)\n"
+    "interface val TakeT[A: #any*]\n"
+    "  fun take(x: A)\n"
+    "primitive Prim\n"
+    "  fun box f[T: Boxed trn](\n"
+    "    tv: TakeVal val,\n"
+    "    g: TakeT[T^->this->String ref] val)\n"
+    "  =>\n"
+    "    None\n";
+
+  TEST_COMPILE(src);
+
+  ast_t* sub = ast_dup(type_of("g"));
+  mark_enclosing_this(sub);
+  ast_t* super = type_of("tv");
+  ASSERT_EQ(TK_NOMINAL, ast_id(sub));
+  ASSERT_TRUE(type_contains_thistype(sub)) << ast_print_type(sub, opt.strtab);
+
+  ast_t* prim = lookup_type("Prim");
+  bool pop = frame_push(&opt.check, prim);
+  bool saved_comparing = opt.check.comparing_methods;
+  bool saved_isect = opt.check.in_isect_norm;
+  opt.check.comparing_methods = true;
+  subtype_kept_start(0);
+
+  opt.check.in_isect_norm = false;
+  EXPECT_TRUE(is_subtype(sub, super, NULL, &opt));
+
+  opt.check.in_isect_norm = true;
+  EXPECT_FALSE(is_subtype(sub, super, NULL, &opt))
+    << "sub=" << ast_print_type(sub, opt.strtab);
+
+  subtype_kept_stop();
+  opt.check.comparing_methods = saved_comparing;
+  opt.check.in_isect_norm = saved_isect;
+
+  if(pop)
+    frame_pop(&opt.check);
+
+  ast_free_unattached(sub);
 }

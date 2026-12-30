@@ -462,6 +462,20 @@ static ast_t* final_underlying_type(ast_t* type)
 static ast_t* held_type(pass_opt_t* opt, ast_t* type, ast_t* ast)
 {
   ast_t* current = typeparam_current(opt, type, ast);
+
+  if(viewpoint_may_simplify_in_scope(opt) || (current != type))
+  {
+    ast_t* simplified = viewpoint_simplify_in_type(current, opt);
+
+    if(simplified != current)
+    {
+      if(current != type)
+        ast_free_unattached(current);
+
+      current = simplified;
+    }
+  }
+
   ast_t* held = fold_as_held(current, opt);
 
   if((held != current) && (current != type))

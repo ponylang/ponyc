@@ -2879,6 +2879,252 @@ static void keep_alias_viewpoint(ast_t* arrow)
   program_add_alias_viewpoint(def, ast_dup(arrow), in_params, default_of);
 }
 
+// Whether `arrow` sits in a context where an entity's own `this->` must use
+// the full {ref, val, box} range even inside a primitive: method signatures or
+// guards (excluding method bodies and parameter default arguments), or
+// non-capture/non-field-initializer positions of nested object or lambda
+// literals.
+static bool arrow_uses_own_full_this_range(ast_t* arrow)
+{
+  bool in_field_init = false;
+  bool in_def_arg = false;
+
+  for(ast_t* p = ast_parent(arrow), *child = arrow; p != NULL;
+    child = p, p = ast_parent(p))
+  {
+    switch(ast_id(p))
+    {
+      case TK_PARAM:
+        if(child == ast_childidx(p, 2))
+          in_def_arg = true;
+        break;
+
+      case TK_FLET:
+      case TK_FVAR:
+      case TK_EMBED:
+        if(child == ast_childidx(p, 2))
+          in_field_init = true;
+        break;
+
+      case TK_LAMBDA:
+      case TK_BARELAMBDA:
+        if(child != ast_childidx(p, 4))
+          return true;
+
+        in_field_init = false;
+        in_def_arg = false;
+        break;
+
+      case TK_OBJECT:
+        if(!in_field_init)
+          return true;
+
+        in_field_init = false;
+        in_def_arg = false;
+        break;
+
+      case TK_FUN:
+      case TK_NEW:
+      case TK_BE:
+        if((child != ast_childidx(p, 7)) && !in_def_arg)
+          return true;
+
+        in_field_init = false;
+        in_def_arg = false;
+        break;
+
+      case TK_PRIMITIVE:
+      case TK_CLASS:
+      case TK_ACTOR:
+      case TK_STRUCT:
+      case TK_TRAIT:
+      case TK_INTERFACE:
+        return false;
+
+      default: {}
+    }
+  }
+
+  return false;
+}
+
+static bool arrow_has_typeparam(ast_t* type);
+
+static void arrow_ctx_has_typeparam(ast_t** typep, void* env)
+{
+  bool* found = (bool*)env;
+
+  if(!*found && arrow_has_typeparam(*typep))
+    *found = true;
+}
+
+static bool arrow_has_typeparam(ast_t* type)
+{
+  if(type == NULL)
+    return false;
+
+  switch(ast_id(type))
+  {
+    case TK_TYPEPARAMREF:
+      return true;
+
+    case TK_ARROW:
+    {
+      if(arrow_has_typeparam(ast_child(type)) ||
+        arrow_has_typeparam(ast_childidx(type, 1)))
+        return true;
+
+      if(ast_arrow_view_ctx(type) != NULL)
+      {
+        bool found = false;
+        viewpoint_ctx_each_type(type, arrow_ctx_has_typeparam, &found);
+        return found;
+      }
+
+      return false;
+    }
+
+    case TK_NOMINAL:
+      return arrow_has_typeparam(ast_childidx(type, 2));
+
+    case TK_UNIONTYPE:
+    case TK_ISECTTYPE:
+    case TK_TUPLETYPE:
+    case TK_TYPEARGS:
+      for(ast_t* child = ast_child(type); child != NULL;
+        child = ast_sibling(child))
+      {
+        if(arrow_has_typeparam(child))
+          return true;
+      }
+      return false;
+
+    case TK_TYPEALIASREF:
+      return true;
+
+    default:
+      return false;
+  }
+}
+
+static void copy_arrow_flags(ast_t* dst, ast_t* src)
+{
+  if(ast_checkflag(src, AST_FLAG_SYNTHESIZED))
+    ast_setflag_tree(dst, AST_FLAG_SYNTHESIZED);
+
+  if(ast_checkflag(src, AST_FLAG_DEFAULT_TYPEARG))
+    ast_setflag(dst, AST_FLAG_DEFAULT_TYPEARG);
+}
+
+static ast_t* reduce_written_arrow(pass_opt_t* opt, ast_t* arrow,
+  bool resolve_steps, bool in_isect, bool own_full)
+{
+  bool saved_comparing = opt->check.comparing_methods;
+  bool saved_isect = opt->check.in_isect_norm;
+
+  if(in_isect)
+    opt->check.in_isect_norm = true;
+
+  if(own_full)
+    opt->check.comparing_methods = true;
+
+  bool in_typeargs = viewpoint_in_typeargs(arrow);
+  ast_t* r_ast = resolve_steps ?
+    viewpoint_reduce_resolve_steps(arrow, in_typeargs, opt) :
+    viewpoint_reduce(arrow, ast_child(arrow), in_typeargs, opt);
+
+  opt->check.comparing_methods = saved_comparing;
+  opt->check.in_isect_norm = saved_isect;
+
+  if(r_ast == NULL)
+    return NULL;
+
+  copy_arrow_flags(r_ast, arrow);
+  return r_ast;
+}
+
+void flatten_re_reduce_arrow(pass_opt_t* opt, ast_t** astp)
+{
+  if(!viewpoint_spine_contains_any_this(*astp))
+    return;
+
+  bool has_tp = arrow_has_typeparam(*astp);
+
+  if(!has_tp && viewpoint_this_can_be_ref(opt))
+    return;
+
+  if(in_enclosing_arrow_or_alias(*astp) || in_constraint_viewpoint(*astp) ||
+    !viewpoint_can_reduce_arrow(*astp))
+    return;
+
+  bool in_isect = viewpoint_entity_has_restricted_this(opt) &&
+    type_in_value_isect(*astp);
+  bool own_full = !viewpoint_this_can_be_ref(opt) &&
+    arrow_uses_own_full_this_range(*astp);
+
+  if(!has_tp && (in_isect || own_full))
+    return;
+
+  ast_t* left = ast_child(*astp);
+  ast_t* right = ast_sibling(left);
+
+  if((ast_id(left) == TK_THISTYPE) &&
+    ((ast_id(right) == TK_TYPEPARAMREF) || (ast_id(right) == TK_NOMINAL)) &&
+    arrow_mods_empty(*astp) && (ast_arrow_view_ctx(*astp) == NULL))
+  {
+    bool saved_comparing = opt->check.comparing_methods;
+    bool saved_isect = opt->check.in_isect_norm;
+
+    if(in_isect)
+      opt->check.in_isect_norm = true;
+
+    if(own_full)
+      opt->check.comparing_methods = true;
+
+    ast_t* simp = viewpoint_simplify_in_type(*astp, opt);
+    opt->check.comparing_methods = saved_comparing;
+    opt->check.in_isect_norm = saved_isect;
+
+    if(simp == *astp)
+      return;
+
+    copy_arrow_flags(simp, *astp);
+    ast_replace(astp, simp);
+    return;
+  }
+
+  ast_t* r_ast = reduce_written_arrow(opt, *astp, false, in_isect, own_full);
+
+  if(r_ast == NULL)
+    return;
+
+  if(type_same_tree(r_ast, *astp))
+  {
+    ast_free_unattached(r_ast);
+    return;
+  }
+
+  ast_replace(astp, r_ast);
+}
+
+void flatten_re_reduce_arrows_in_tree(pass_opt_t* opt, ast_t** astp)
+{
+  if((astp == NULL) || (*astp == NULL))
+    return;
+
+  ast_t* child = ast_child(*astp);
+
+  while(child != NULL)
+  {
+    ast_t* next = ast_sibling(child);
+    flatten_re_reduce_arrows_in_tree(opt, &child);
+    child = next;
+  }
+
+  if(ast_id(*astp) == TK_ARROW)
+    flatten_re_reduce_arrow(opt, astp);
+}
+
 static ast_result_t flatten_arrow(pass_opt_t* opt, ast_t** astp)
 {
   AST_GET_CHILDREN(*astp, left, right);
@@ -2914,17 +3160,14 @@ static ast_result_t flatten_arrow(pass_opt_t* opt, ast_t** astp)
   if(typealias_param_in(*astp) || arrow_in_alias_lambda_interface(*astp))
     keep_alias_viewpoint(*astp);
 
-  bool in_typeargs = viewpoint_in_typeargs(*astp);
-  ast_t* r_ast = viewpoint_reduce_resolve_steps(*astp, in_typeargs, opt);
+  bool has_this = viewpoint_spine_contains_any_this(*astp);
+  bool in_isect = has_this && type_in_value_isect(*astp);
+  bool own_full = has_this && !viewpoint_this_can_be_ref(opt) &&
+    arrow_uses_own_full_this_range(*astp);
+  ast_t* r_ast = reduce_written_arrow(opt, *astp, true, in_isect, own_full);
 
   if(r_ast == NULL)
     return AST_ERROR;
-
-  if(ast_checkflag(*astp, AST_FLAG_SYNTHESIZED))
-    ast_setflag_tree(r_ast, AST_FLAG_SYNTHESIZED);
-
-  if(ast_checkflag(*astp, AST_FLAG_DEFAULT_TYPEARG))
-    ast_setflag(r_ast, AST_FLAG_DEFAULT_TYPEARG);
 
   if(!((ast_id(r_ast) == TK_ARROW) && type_same_tree(ast_child(r_ast), left)))
     defer_arrow_left(opt, left, false);
@@ -2957,7 +3200,6 @@ static ast_result_t flatten_arrow(pass_opt_t* opt, ast_t** astp)
         alias_constraint, amp);
     }
   }
-
   ast_replace(astp, r_ast);
   return AST_OK;
 }

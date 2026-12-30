@@ -6816,6 +6816,14 @@ TEST_F(RecoverTest, Recover_CorrelatedViewpoints)
     "    make: {(): T^} val)\n"
     "  =>\n"
     "    let r_prim = recover (make()).f end\n"
+    "  fun box prim_default_kept[\n"
+    "    A: (Cell iso | Cell trn),\n"
+    "    T: Boxed[this->A] trn](\n"
+    "    make: {(): T^} val)\n"
+    "  =>\n"
+    "    let r_prim_kept = recover (make()).f end\n"
+    "    let r_prim_pair: (T^->this->A, Cell iso) =\n"
+    "      recover ((make()).f, Cell) end\n"
     "class Holder\n"
     "  fun box corr_this_in_ctx(\n"
     "    make: {(): Pair[this->Cell ref, this->Cell ref] iso^} val): Cell val\n"
@@ -6831,6 +6839,11 @@ TEST_F(RecoverTest, Recover_CorrelatedViewpoints)
     "      val)\n"
     "  =>\n"
     "    let r_nested_this = recover (make()).p._1.f end\n"
+    "  fun box corr_nested_this_ctx_kept(\n"
+    "    make: {(): Pair[Boxed[this->Cell iso] ref, this->Cell ref] trn^}\n"
+    "      val)\n"
+    "  =>\n"
+    "    let r_nested_kept = recover (make()).p._1.f end\n"
     "  fun box enclosing_this_correlates_inside_object(\n"
     "    make: {(): Pair[this->Cell ref, this->Cell ref] iso^} val)\n"
     "  =>\n"
@@ -6840,8 +6853,14 @@ TEST_F(RecoverTest, Recover_CorrelatedViewpoints)
     "    end\n";
 
   TEST_COMPILE(ok);
-  ASSERT_EQ(TK_ARROW, ast_id(type_of("r_prim")));
-  ASSERT_EQ(TK_ARROW, ast_id(type_of("r_nested_this")));
+  ASSERT_EQ(TK_NOMINAL, ast_id(type_of("r_prim")));
+  ASSERT_EQ(TK_VAL, type_cap(type_of("r_prim")));
+  ASSERT_EQ(TK_ARROW, ast_id(type_of("r_prim_kept")));
+  ASSERT_TRUE(type_contains_thistype(type_of("r_prim_kept")));
+  ASSERT_EQ(TK_NOMINAL, ast_id(type_of("r_nested_this")));
+  ASSERT_EQ(TK_VAL, type_cap(type_of("r_nested_this")));
+  ASSERT_EQ(TK_ARROW, ast_id(type_of("r_nested_kept")));
+  ASSERT_TRUE(type_contains_thistype(type_of("r_nested_kept")));
 
   const char* bad_cases[] = {
     "class Boxed[X]\n"
@@ -7272,6 +7291,7 @@ TEST_F(RecoverTest, CantAutoRecover_NonCollapsingOrInvalidIntersectionTarget)
   {
     const char* src;
     const char* err;
+    const char* err2;
   } cases[] = {
     {"trait T1\n"
       "trait T2\n"
@@ -7279,7 +7299,8 @@ TEST_F(RecoverTest, CantAutoRecover_NonCollapsingOrInvalidIntersectionTarget)
       "  new ref create() => None\n"
       "primitive P\n"
       "  fun f(): (T1 val & T2 val) => Foo\n",
-      "function body isn't the result type"},
+      "function body isn't the result type",
+      nullptr},
     {"interface I1\n"
       "  fun tag m(): U8\n"
       "interface I2\n"
@@ -7289,7 +7310,8 @@ TEST_F(RecoverTest, CantAutoRecover_NonCollapsingOrInvalidIntersectionTarget)
       "  fun tag m(): U8 => 0\n"
       "primitive P\n"
       "  fun f(): (I1 val & I2 val) => Foo\n",
-      "function body isn't the result type"},
+      "function body isn't the result type",
+      nullptr},
     // The compiler rejects a non-collapsing intersection with `this->` inside
     // a primitive fun box under an unsatisfiable iftype without crashing.
     {"trait T1[X]\n"
@@ -7303,7 +7325,8 @@ TEST_F(RecoverTest, CantAutoRecover_NonCollapsingOrInvalidIntersectionTarget)
       "    (T1[this->B ref] val & T2[this->B ref] val)\n"
       "  =>\n"
       "    iftype A <: B iso then Foo[this->B ref] else y end\n",
-      "function body isn't the result type"},
+      "function body isn't the result type",
+      nullptr},
     // Inside primitive fun box, value-type intersection keeps `this->` as
     // `{ref, val, box}` before intersection collapse so `T^->(this->SubI ref)`
     // stays non-uniform `{iso^, val}` instead of collapsing to `SubI val`.
@@ -7315,6 +7338,7 @@ TEST_F(RecoverTest, CantAutoRecover_NonCollapsingOrInvalidIntersectionTarget)
       "primitive P\n"
       "  fun box f[T: Boxed iso](): (T^->(this->SubI ref) & SuperI val) =>\n"
       "    Foo\n",
+      "can't be members of the same intersection type",
       "function body isn't the result type"},
     // Memoized non-intersection simplification of `Id[T^->(this->SubI ref)]`
     // in primitive fun box must not leak into an enclosing intersection.
@@ -7330,6 +7354,7 @@ TEST_F(RecoverTest, CantAutoRecover_NonCollapsingOrInvalidIntersectionTarget)
       "      (Id[T^->(this->SubI ref)] & SuperI val))\n"
       "  =>\n"
       "    Foo\n",
+      "can't be members of the same intersection type",
       "function body isn't the result type"},
   };
 
@@ -7338,7 +7363,13 @@ TEST_F(RecoverTest, CantAutoRecover_NonCollapsingOrInvalidIntersectionTarget)
     SCOPED_TRACE(c.src);
     TearDown();
     SetUp();
-    TEST_ERRORS_1(c.src, c.err);
+
+    if(c.err2 != nullptr)
+    {
+      TEST_ERRORS_2(c.src, c.err, c.err2);
+    } else {
+      TEST_ERRORS_1(c.src, c.err);
+    }
   }
 
   // Earlier checks reject mismatched-ephemerality intersections; test via API.

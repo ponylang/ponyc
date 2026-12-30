@@ -314,8 +314,11 @@ bool type_assume_same(ast_t* query, ast_t* stored, bool caps)
     case TK_CAP_ANY:
     case TK_CAP_SEND_STAR:
     case TK_CAP_ANY_STAR:
-    case TK_THISTYPE:
       return true;
+
+    case TK_THISTYPE:
+      return ast_checkflag(query, AST_FLAG_ENCLOSING_THIS) ==
+        ast_checkflag(stored, AST_FLAG_ENCLOSING_THIS);
 
     default:
       return false;
@@ -393,6 +396,8 @@ static uint64_t type_key_with(ast_t* type, type_assume_hash_ref_t* hash_ref,
     key = add_key(key, (uintptr_t)ast_data(type));
   else if(id == TK_TYPEPARAMREF)
     key = add_key(key, hash_ref(type, arg));
+  else if(id == TK_THISTYPE)
+    key = add_key(key, ast_checkflag(type, AST_FLAG_ENCLOSING_THIS) ? 1 : 0);
 
   for(ast_t* part = next_part(type, NULL); part != NULL;
     part = next_part(type, part))

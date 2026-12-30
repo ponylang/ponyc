@@ -5760,6 +5760,7 @@ static ast_t* partial_field_type(pass_opt_t* opt, ast_t* type, ast_t* ast,
     return NULL;
   }
 
+  mark_enclosing_this(field);
   name_enclosing_this(opt, field, receivers->outer);
   return field;
 }

@@ -74,6 +74,14 @@ tuple-assign-evaluation-order: after restore: restored
 tuple-assign-evaluation-order: -- earlier target initializes constructor field --
 tuple-assign-evaluation-order: ctor f=10
 partial-default-this-and-lambda-this: 1 1 1 3 2
+invariant-this-viewpoint: t_share=true
+invariant-this-viewpoint: iso_alias=true
+invariant-this-viewpoint: val_nested=true
+invariant-this-viewpoint: this_val_param=true
+invariant-this-viewpoint: iftype_val=true
+invariant-this-viewpoint: varying=false
+invariant-this-viewpoint: val_iso=false
+invariant-this-viewpoint: smi=hi,lo,true
 array-infer-from-values-interface-type-alias-element: foobarfoobarbaz
 lambda-type-this-viewpoint: 1
 partial-application-constructor-cap: 42

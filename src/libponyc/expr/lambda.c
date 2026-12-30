@@ -235,6 +235,20 @@ static ast_t* captured_through_this(pass_opt_t* opt, ast_t* type)
   return ast_dup(type);
 }
 
+static void simplify_this_viewpoints(ast_t** typep, pass_opt_t* opt)
+{
+  if(!viewpoint_may_simplify_in_scope(opt))
+    return;
+
+  ast_t* simplified = viewpoint_simplify_in_type(*typep, opt);
+
+  if(simplified != *typep)
+  {
+    ast_free_unattached(*typep);
+    *typep = simplified;
+  }
+}
+
 // The type that a literal's class gives to a captured value of type `type`,
 // which is one that the class can name. The caller owns the result.
 static ast_t* captured_alias(pass_opt_t* opt, ast_t* type)
@@ -248,9 +262,6 @@ static ast_t* captured_alias(pass_opt_t* opt, ast_t* type)
 
   if(a_type != seen)
     ast_free_unattached(seen);
-
-  if(a_type != NULL)
-    mark_enclosing_this(a_type);
 
   return a_type;
 }
@@ -266,6 +277,10 @@ ast_t* captured_value_type(pass_opt_t* opt, ast_t* type, ast_t* scope,
   // The field is in the literal's class, outside every iftype.
   ast_t* written = typeparam_write_for_literal(opt, a_type, scope, too_large);
   ast_free_unattached(a_type);
+
+  if((written != NULL) && !is_typecheck_error(written))
+    simplify_this_viewpoints(&written, opt);
+
   return written;
 }
 
@@ -348,6 +363,9 @@ static ast_t* capture_type(pass_opt_t* opt, ast_t* capture, ast_t* def,
             return NULL;
         }
 
+        if(!is_typecheck_error(adapted))
+          simplify_this_viewpoints(&adapted, opt);
+
         ast_t* result = captured_alias(opt, adapted);
         ast_free_unattached(adapted);
         return result;
@@ -376,6 +394,8 @@ static ast_t* capture_type(pass_opt_t* opt, ast_t* capture, ast_t* def,
 
       if(written == NULL)
         return capture_type_unwritable(opt, capture, type, too_large);
+
+      simplify_this_viewpoints(&written, opt);
 
       ast_t* result = captured_alias(opt, written);
       ast_free_unattached(written);
@@ -748,8 +768,9 @@ static token_id viewed_lambda_cap(ast_t* expected, ast_t* fn, token_id cap,
 // to `fun_defs`, and the capability that the lambda needs for it to `obj_caps`.
 // `ast` is the part of `expected` to look in. `viewed` is whether it's in a
 // viewpoint-adapted type.
-static void find_possible_fun_defs(pass_opt_t* opt, ast_t* ast,
-  ast_t* expected, bool viewed, astlist_t** fun_defs, astlist_t** obj_caps)
+static void find_possible_fun_defs(pass_opt_t* opt, ast_t* lambda,
+  ast_t* ast, ast_t* expected, bool viewed, astlist_t** fun_defs,
+  astlist_t** obj_caps)
 {
   pony_assert(expected != NULL);
 
@@ -784,8 +805,26 @@ static void find_possible_fun_defs(pass_opt_t* opt, ast_t* ast,
         // A `this` in a type argument is that of the method around the lambda.
         // One that the interface's method has itself is the lambda's own.
         typeargs = ast_dup(typeargs);
+
+        if(opt->check.frame->iftype_body != NULL)
+        {
+          for(ast_t* arg = ast_child(typeargs); arg != NULL;
+            arg = ast_sibling(arg))
+          {
+            ast_t* narrowed = typeparam_current(opt, arg, lambda);
+
+            if(narrowed != arg)
+              ast_replace(&arg, narrowed);
+          }
+        }
+
+        simplify_this_viewpoints(&typeargs, opt);
+
         mark_enclosing_this(typeargs);
+        bool saved_comparing = opt->check.comparing_methods;
+        opt->check.comparing_methods = true;
         fun_def = reify_method_def(fun_def, typeparams, typeargs, opt);
+        opt->check.comparing_methods = saved_comparing;
         ast_free_unattached(typeargs);
       }
 
@@ -804,7 +843,7 @@ static void find_possible_fun_defs(pass_opt_t* opt, ast_t* ast,
     }
 
     case TK_ARROW:
-      find_possible_fun_defs(opt, ast_childidx(ast, 1), expected, true,
+      find_possible_fun_defs(opt, lambda, ast_childidx(ast, 1), expected, true,
         fun_defs, obj_caps);
       break;
 
@@ -813,8 +852,8 @@ static void find_possible_fun_defs(pass_opt_t* opt, ast_t* ast,
       ast_t* constraint = typeparam_constraint(ast);
 
       if(constraint != NULL)
-        find_possible_fun_defs(opt, constraint, expected, viewed, fun_defs,
-          obj_caps);
+        find_possible_fun_defs(opt, lambda, constraint, expected, viewed,
+          fun_defs, obj_caps);
 
       break;
     }
@@ -831,7 +870,7 @@ static void find_possible_fun_defs(pass_opt_t* opt, ast_t* ast,
         // freshly allocated by reify_method_def.
         astlist_t* local_fun_defs = NULL;
         astlist_t* local_obj_caps = NULL;
-        find_possible_fun_defs(opt, unfolded, expected, viewed,
+        find_possible_fun_defs(opt, lambda, unfolded, expected, viewed,
           &local_fun_defs,
           &local_obj_caps);
 
@@ -864,8 +903,8 @@ static void find_possible_fun_defs(pass_opt_t* opt, ast_t* ast,
 
       for(ast_t* c = ast_child(ast); c != NULL; c = ast_sibling(c))
       {
-        find_possible_fun_defs(opt, c, one_of ? c : expected, viewed, fun_defs,
-          obj_caps);
+        find_possible_fun_defs(opt, lambda, c, one_of ? c : expected, viewed,
+          fun_defs, obj_caps);
       }
 
       break;
@@ -1508,7 +1547,7 @@ bool expr_lambda(pass_opt_t* opt, ast_t** astp)
   astlist_t* possible_fun_defs = NULL;
   astlist_t* possible_obj_caps = NULL;
   if(!is_typecheck_error(antecedent_type))
-    find_possible_fun_defs(opt, antecedent_type, antecedent_type, false,
+    find_possible_fun_defs(opt, ast, antecedent_type, antecedent_type, false,
       &possible_fun_defs,
       &possible_obj_caps);
 
@@ -1555,6 +1594,12 @@ bool expr_lambda(pass_opt_t* opt, ast_t** astp)
     lambda_shape_t shape = {opt, ast,
       (!is_partial_app && (astlist_length(fitting_fun_defs) > 1)) ?
       written_param_types(opt, ast) : NULL};
+
+    // Candidate filtering, reification, and signature joining compare each
+    // interface's own `this->` over {ref, val, box} while keeping any
+    // enclosing `this->` at the enclosing method's range.
+    bool saved_comparing = opt->check.comparing_methods;
+    opt->check.comparing_methods = true;
     prefer_defs(&shape, &fitting_fun_defs, &fitting_obj_caps, has_method_name);
     prefer_defs(&shape, &fitting_fun_defs, &fitting_obj_caps, is_as_partial);
     prefer_defs(&shape, &fitting_fun_defs, &fitting_obj_caps,
@@ -1632,6 +1677,8 @@ bool expr_lambda(pass_opt_t* opt, ast_t** astp)
       new_fun_defs = astlist_push(new_fun_defs, fun_def);
       new_obj_caps = astlist_push(new_obj_caps, def_obj_cap);
     }
+
+    opt->check.comparing_methods = saved_comparing;
 
     astlist_free(fitting_fun_defs);
     astlist_free(fitting_obj_caps);
@@ -2571,6 +2618,7 @@ static bool capture_by_name(pass_opt_t* opt, capture_scan_t* scan,
     return false;
 
   type = sanitise_type(type, opt);
+  mark_enclosing_this(type);
 
   const char* field_name =
     renamed ? module_hygienic_id(&opt->check, opt) : name;
@@ -3111,6 +3159,9 @@ static bool add_consuming_capture(pass_opt_t* opt, ast_t* literal,
   ast_t* seen = captured_through_this(opt, written);
   ast_free_unattached(written);
   written = seen;
+
+  simplify_this_viewpoints(&written, opt);
+
   mark_enclosing_this(written);
   widen_trn_to_val(opt, &written, consume);
 
@@ -4276,6 +4327,10 @@ bool expr_object(pass_opt_t* opt, ast_t** astp)
       {
         if(is_partial_app)
         {
+          if(ast_has_annotation(member, INFERRED_CAPTURE_ANNOTATION,
+            opt->strtab))
+            mark_enclosing_this(ast_childidx(member, 1));
+
           add_field_to_object(opt, member, class_members, create_params,
             create_body, call_args);
           has_fields = true;
@@ -4296,7 +4351,13 @@ bool expr_object(pass_opt_t* opt, ast_t** astp)
         {
           // The field keeps its initialiser, which the sugar pass moves into
           // the actor's constructors, as for a named actor.
-          ast_append(class_members, ast_dup_closed(member));
+          ast_t* copied = ast_dup_closed(member);
+
+          if(ast_has_annotation(copied, INFERRED_CAPTURE_ANNOTATION,
+            opt->strtab))
+            mark_enclosing_this(ast_childidx(copied, 1));
+
+          ast_append(class_members, copied);
           has_fields = true;
           break;
         }
@@ -4348,6 +4409,10 @@ bool expr_object(pass_opt_t* opt, ast_t** astp)
 
         if(!is_dontcare)
         {
+          if(ast_has_annotation(member, INFERRED_CAPTURE_ANNOTATION,
+            opt->strtab))
+            mark_enclosing_this(ast_childidx(member, 1));
+
           BUILD(arg, member,
             NODE(TK_SEQ,
               NODE(TK_CONSUME,

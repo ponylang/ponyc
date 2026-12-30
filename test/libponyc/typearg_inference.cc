@@ -4825,7 +4825,7 @@ TEST_F(TypeArgInferenceTest, InheritedMethod_LambdaCaptureErrorUsesSourceName)
 
   const char* errs[] = {"argument not assignable to parameter", NULL};
   const char* frame0[] = {
-    "argument type is this->R val",
+    "argument type is R val",
     "parameter type requires U8 val^",
     "Any val is not a subtype of U8 val^",
     NULL

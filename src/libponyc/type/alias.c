@@ -1612,7 +1612,7 @@ static bool type_can_be_mutable(ast_t* type, pass_opt_t* opt)
       return true;
 
     case TK_THISTYPE:
-      return viewpoint_this_can_be_ref(opt);
+      return viewpoint_this_node_can_be_ref(type, opt);
 
     case TK_NOMINAL:
     case TK_TYPEPARAMREF:

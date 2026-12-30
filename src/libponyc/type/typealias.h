@@ -290,6 +290,34 @@ ast_t* typealias_precheck_pop(typealias_precheck_t** prechecks,
 void typealias_precheck_free(typealias_precheck_t* prechecks);
 
 /**
+ * Whether `node` sits in a constraint `&` position (directly or through
+ * TK_ISECTTYPE, TK_UNIONTYPE, TK_TUPLETYPE, or TK_ARROW under a TK_TYPEPARAM
+ * constraint, a non-alias TK_PROVIDES, or a TK_IFTYPE / TK_IFTYPEGUARD
+ * right-hand side).
+ */
+bool type_in_constraint_position(ast_t* node);
+
+/**
+ * Whether `node` is a value-type TK_ISECTTYPE (excluding constraint `&`
+ * positions).
+ */
+bool type_is_value_isect(ast_t* node);
+
+/**
+ * Whether `node` sits inside a value-type intersection (directly or as a type
+ * argument of a type alias whose body contains a value-type intersection).
+ */
+bool type_in_value_isect(ast_t* node);
+
+/**
+ * Whether `ref`, a TK_TYPEALIASREF, expands to a body containing a value-type
+ * TK_ISECTTYPE (directly, through nested aliases or their type arguments, or
+ * inside an alias-owned lambda interface). Does not inspect `ref`'s own
+ * type arguments.
+ */
+bool typealias_contains_isect(ast_t* ref);
+
+/**
  * Like typealias_unfold, but leaves TK_ARROW nodes at the top level and
  * inside unions, tuples, intersections, alias type arguments, and arrow
  * right-hand sides unreduced (when no bare `!`/`^` modifier applies) so an
@@ -456,11 +484,13 @@ ast_t* typealias_unrename(ast_t* typealiasref);
  * Whether two types are the same tree: the same tokens, names, definitions,
  * recorded capabilities and ephemeral flag on each arrow, and every child,
  * including a nominal type's package name and the extra children that mark a
- * private nominal type in an alias. AST_FLAG_NOT_CONSTRUCTABLE has to be on the
- * same types, because it makes another lambda type. Unlike type_written_same,
- * an ephemeral val, box or tag differs from the plain one. Where the trees are
- * in the program doesn't matter, except for names that the names pass hasn't
- * resolved yet: those are the same only in the same file.
+ * private nominal type in an alias. AST_FLAG_NOT_CONSTRUCTABLE and
+ * AST_FLAG_ENCLOSING_THIS have to be on the same types (the former
+ * distinguishes lambda types; the latter distinguishes enclosing from own
+ * `this`). Unlike type_written_same, an ephemeral val, box or tag differs from
+ * the plain one. Where the trees are in the program doesn't matter, except for
+ * names that the names pass hasn't resolved yet: those are the same only in
+ * the same file.
  */
 bool type_same_tree(ast_t* a, ast_t* b);
 
