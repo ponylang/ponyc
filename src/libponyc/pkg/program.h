@@ -383,6 +383,24 @@ void program_set_alias_written_body(ast_t* def, ast_t* body);
  */
 ast_t* program_alias_written_body(ast_t* def);
 
+/** Pre-resolution recorded-step subtree saved when an alias body simplifies a
+ * recorded-step type, so intersection checking can still inspect any dropped
+ * arrow left side or intersection. `paths` is the alias_paths_t bitmask of
+ * paths from the alias body root to the subtree.
+ */
+typedef struct alias_step_precheck_t
+{
+  ast_t* type;
+  uint16_t paths;
+  struct alias_step_precheck_t* next;
+} alias_step_precheck_t;
+
+/** Duplicates `type` and records it as a step precheck for the type alias
+ * definition `def`. The program owns the copy and frees it on program_free.
+ */
+void program_add_alias_step_precheck(ast_t* def, ast_t* type, uint16_t paths);
+const alias_step_precheck_t* program_alias_step_prechecks(ast_t* def);
+
 /** One set of copies of the type parameters of a method or a type (reify.c).
  * `typeargs` refers to each copy in turn. If `reusable` is false, don't use the
  * set for another check: its capabilities can be wrong.

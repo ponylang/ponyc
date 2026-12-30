@@ -213,6 +213,7 @@ typedef struct typealias_precheck_t
 {
   ast_t* type;
   typealias_precheck_amp_t amp;
+  bool only_in_nominal;
   struct typealias_precheck_t* next;
 } typealias_precheck_t;
 
@@ -282,7 +283,7 @@ void typealias_record_isect_precheck(typealias_precheck_t** prechecks,
  * the caller, or NULL when `*prechecks` is NULL.
  */
 ast_t* typealias_precheck_pop(typealias_precheck_t** prechecks,
-  typealias_precheck_amp_t* amp_out);
+  typealias_precheck_amp_t* amp_out, bool* only_in_nominal_out);
 
 /**
  * Frees all remaining nodes and owned subtrees in `prechecks` (may be NULL).

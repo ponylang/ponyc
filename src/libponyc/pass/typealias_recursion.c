@@ -7,6 +7,7 @@
 #include "../type/alias.h"
 #include "../type/assemble.h"
 #include "../type/cap.h"
+#include "../type/isect.h"
 #include "../type/subtype.h"
 #include "../type/typealias.h"
 #include "../type/typeparam.h"
@@ -1251,7 +1252,13 @@ static bool check_regular_recursion(pass_opt_t* opt, alias_graph_t* g,
   if(param_count > 0)
   {
     for(size_t i = 0; i < count; i++)
+    {
       collect_param_edges(&pg, typealias_body(members[i]->def), i);
+
+      for(const alias_step_precheck_t* p =
+        program_alias_step_prechecks(members[i]->def); p != NULL; p = p->next)
+        collect_param_edges(&pg, p->type, i);
+    }
 
     size_t* component = (size_t*)ponyint_pool_alloc_size(
       param_count * sizeof(size_t));
@@ -1680,6 +1687,10 @@ static bool find_growing_cycles(param_graph_t* pg, size_t param_count,
 
     if(body != NULL)
       collect_param_edges(pg, body, i);
+
+    for(const alias_step_precheck_t* p =
+      program_alias_step_prechecks(pg->g->nodes[i].def); p != NULL; p = p->next)
+      collect_param_edges(pg, p->type, i);
   }
 
   size_t* component = (size_t*)ponyint_pool_alloc_size(
@@ -1945,23 +1956,83 @@ static ast_t* resolve_steps(ast_t* type, pass_opt_t* opt)
 // that a recursive alias passes it on. A step stays if the alias leads to a
 // recursive one and isn't a renaming, or if it's a renaming with a capability.
 // Returns whether `*astp` changed.
-static bool resolve_recorded_steps(ast_t** astp, pass_opt_t* opt)
+static bool resolve_recorded_steps(ast_t** astp, ast_t* alias_def,
+  alias_paths_t at, pass_opt_t* opt)
 {
   bool changed = false;
-  ast_t* child = ast_child(*astp);
 
-  while(child != NULL)
+  switch(ast_id(*astp))
   {
-    if(resolve_recorded_steps(&child, opt))
-      changed = true;
+    case TK_TYPEALIASREF:
+    {
+      ast_t* def = (ast_t*)ast_data(*astp);
+      size_t i = 0;
 
-    child = ast_sibling(child);
+      for(ast_t* arg = ast_child(ast_childidx(*astp, 1)); arg != NULL;
+        arg = ast_sibling(arg), i++)
+      {
+        if(resolve_recorded_steps(&arg, alias_def, arg_paths(def, i, at), opt))
+          changed = true;
+      }
+      break;
+    }
+
+    case TK_NOMINAL:
+    {
+      ast_t* typeargs = ast_childidx(*astp, 2);
+
+      if(resolve_recorded_steps(&typeargs, alias_def,
+        alias_paths_cross(at, ALIAS_PATH_NOMINAL), opt))
+        changed = true;
+      break;
+    }
+
+    case TK_ARROW:
+    {
+      ast_t* left = ast_child(*astp);
+      ast_t* right = ast_sibling(left);
+
+      if(resolve_recorded_steps(&left, alias_def,
+        alias_paths_cross(at, ALIAS_PATH_ARROW_LEFT), opt))
+        changed = true;
+
+      if(resolve_recorded_steps(&right, alias_def, at, opt))
+        changed = true;
+      break;
+    }
+
+    default:
+    {
+      alias_paths_t child_at = (ast_id(*astp) == TK_TUPLETYPE) ?
+        alias_paths_cross(at, ALIAS_PATH_TUPLE) : at;
+
+      for(ast_t* child = ast_child(*astp); child != NULL;
+        child = ast_sibling(child))
+      {
+        if(resolve_recorded_steps(&child, alias_def, child_at, opt))
+          changed = true;
+      }
+      break;
+    }
   }
 
+  bool recorded = false;
   ast_t* result;
 
   while((result = resolve_steps(*astp, opt)) != NULL)
   {
+    if(!recorded && (at != 0))
+    {
+      ast_t* recorded_type = (ast_id(*astp) == TK_ARROW) ?
+        viewpoint_recorded_type(*astp) : NULL;
+      ast_t* inner = (recorded_type != NULL) ? recorded_type : *astp;
+
+      if(isect_has_alias_isect_or_arrow(inner))
+        program_add_alias_step_precheck(alias_def, *astp, at);
+
+      recorded = true;
+    }
+
     if(ast_checkflag(*astp, AST_FLAG_DEFAULT_TYPEARG))
       ast_setflag(result, AST_FLAG_DEFAULT_TYPEARG);
 
@@ -1988,7 +2059,7 @@ static void resolve_steps_in_bodies(pass_opt_t* opt, ast_t** alias_defs,
   {
     bodies[i] = ast_dup(ast_childidx(alias_defs[i], 3));
 
-    if(!resolve_recorded_steps(&bodies[i], opt))
+    if(!resolve_recorded_steps(&bodies[i], alias_defs[i], 1, opt))
     {
       ast_free_unattached(bodies[i]);
       bodies[i] = NULL;
@@ -2077,6 +2148,19 @@ static bool check_aliases(pass_opt_t* opt, ast_t** alias_defs,
       &g.nodes[i].non_constructive_edges,
       &g.nodes[i].non_constructive_edge_count,
       &g.nodes[i].non_constructive_edge_cap);
+
+    for(const alias_step_precheck_t* p =
+      program_alias_step_prechecks(g.nodes[i].def); p != NULL; p = p->next)
+    {
+      collect_edges(&g, p->type, p->paths,
+        &g.nodes[i].all_edges, &g.nodes[i].all_edge_count,
+        &g.nodes[i].all_edge_cap,
+        &g.nodes[i].constructive_edges, &g.nodes[i].constructive_edge_count,
+        &g.nodes[i].constructive_edge_cap,
+        &g.nodes[i].non_constructive_edges,
+        &g.nodes[i].non_constructive_edge_count,
+        &g.nodes[i].non_constructive_edge_cap);
+    }
   }
 
   // Tarjan's SCC over the reference graph.

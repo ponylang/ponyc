@@ -216,6 +216,44 @@ DECLARE_HASHMAP(alias_paths_map, alias_paths_map_t, alias_paths_entry_t);
 DEFINE_HASHMAP(alias_paths_map, alias_paths_map_t, alias_paths_entry_t,
   alias_paths_hash, alias_paths_cmp, alias_paths_free);
 
+typedef struct alias_step_prechecks_entry_t
+{
+  ast_t* def;
+  alias_step_precheck_t* head;
+} alias_step_prechecks_entry_t;
+
+static size_t alias_step_prechecks_hash(alias_step_prechecks_entry_t* e)
+{
+  return ponyint_hash_ptr(e->def);
+}
+
+static bool alias_step_prechecks_cmp(alias_step_prechecks_entry_t* a,
+  alias_step_prechecks_entry_t* b)
+{
+  return a->def == b->def;
+}
+
+static void alias_step_prechecks_free(alias_step_prechecks_entry_t* e)
+{
+  alias_step_precheck_t* p = e->head;
+
+  while(p != NULL)
+  {
+    alias_step_precheck_t* next = p->next;
+    ast_free_unattached(p->type);
+    POOL_FREE(alias_step_precheck_t, p);
+    p = next;
+  }
+
+  POOL_FREE(alias_step_prechecks_entry_t, e);
+}
+
+DECLARE_HASHMAP(alias_step_prechecks_map, alias_step_prechecks_map_t,
+  alias_step_prechecks_entry_t);
+DEFINE_HASHMAP(alias_step_prechecks_map, alias_step_prechecks_map_t,
+  alias_step_prechecks_entry_t, alias_step_prechecks_hash,
+  alias_step_prechecks_cmp, alias_step_prechecks_free);
+
 // Whether a type alias definition renames one of its type parameters, as
 // typealias.c records it.
 typedef struct alias_renames_entry_t
@@ -506,6 +544,7 @@ typedef struct program_t
   alias_paths_map_t alias_paths;
   alias_growth_map_t alias_growth;
   alias_renames_map_t alias_renames;
+  alias_step_prechecks_map_t alias_step_prechecks;
   bool aliases_resolved;
   bool aliases_checked;
   bool recording_alias_answers;
@@ -591,6 +630,7 @@ program_t* program_create()
   alias_paths_map_init(&p->alias_paths, 16);
   alias_growth_map_init(&p->alias_growth, 1);
   alias_renames_map_init(&p->alias_renames, 16);
+  alias_step_prechecks_map_init(&p->alias_step_prechecks, 16);
   p->aliases_resolved = false;
   p->aliases_checked = false;
   p->recording_alias_answers = false;
@@ -649,6 +689,7 @@ void program_free(program_t* program)
   alias_paths_map_destroy(&program->alias_paths);
   alias_growth_map_destroy(&program->alias_growth);
   alias_renames_map_destroy(&program->alias_renames);
+  alias_step_prechecks_map_destroy(&program->alias_step_prechecks);
 
   for(size_t i = 0; i < ALIAS_QUESTION_COUNT; i++)
     alias_answer_map_destroy(&program->alias_answers[i]);
@@ -1844,6 +1885,58 @@ void program_alias_body_changed(ast_t* def)
     alias_answer_map_destroy(&p->alias_answers[i]);
     alias_answer_map_init(&p->alias_answers[i], 16);
   }
+
+  alias_paths_map_destroy(&p->alias_paths);
+  alias_paths_map_init(&p->alias_paths, 16);
+}
+
+
+void program_add_alias_step_precheck(ast_t* def, ast_t* type, uint16_t paths)
+{
+  program_t* p = program_of(def);
+  alias_step_prechecks_entry_t key;
+  key.def = def;
+  key.head = NULL;
+  size_t i = HASHMAP_UNKNOWN;
+  alias_step_prechecks_entry_t* e = alias_step_prechecks_map_get(
+    &p->alias_step_prechecks, &key, &i);
+
+  if(e == NULL)
+  {
+    e = POOL_ALLOC(alias_step_prechecks_entry_t);
+    e->def = def;
+    e->head = NULL;
+    alias_step_prechecks_map_putindex(&p->alias_step_prechecks, e, i);
+  }
+
+  alias_step_precheck_t* node = POOL_ALLOC(alias_step_precheck_t);
+  node->type = ast_dup(type);
+  node->paths = paths;
+  node->next = e->head;
+  e->head = node;
+
+  alias_paths_map_destroy(&p->alias_paths);
+  alias_paths_map_init(&p->alias_paths, 16);
+}
+
+
+const alias_step_precheck_t* program_alias_step_prechecks(ast_t* def)
+{
+  if(def == NULL)
+    return NULL;
+
+  program_t* p = program_of(def);
+
+  if(p == NULL)
+    return NULL;
+
+  alias_step_prechecks_entry_t key;
+  key.def = def;
+  key.head = NULL;
+  size_t i = HASHMAP_UNKNOWN;
+  alias_step_prechecks_entry_t* e = alias_step_prechecks_map_get(
+    &p->alias_step_prechecks, &key, &i);
+  return (e == NULL) ? NULL : e->head;
 }
 
 

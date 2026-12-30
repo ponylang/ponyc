@@ -168,6 +168,8 @@ typedef enum unfold_mode_t
 
 static ast_t* unfold_one(ast_t* typealiasref, unfold_mode_t mode,
   typealias_precheck_t** prechecks);
+static void record_isect_precheck_owned_ex(typealias_precheck_t** prechecks,
+  ast_t* owned, typealias_precheck_amp_t amp_kind, bool only_in_nominal);
 static void record_isect_precheck_owned(typealias_precheck_t** prechecks,
   ast_t* owned, typealias_precheck_amp_t amp_kind);
 static token_id bare_modifier(ast_t* typealiasref);
@@ -570,6 +572,66 @@ static __pony_thread_local bool using_written_bodies;
 // The result has one list of members, also if the flatten pass hasn't visited
 // the body and (A & B & C) is still ((A & B) & C). A nested intersection would
 // count as one member.
+static void record_alias_step_prechecks(ast_t* def, ast_t* typeparams,
+  ast_t* typeargs, bool grows, typealias_precheck_t** prechecks)
+{
+  const alias_step_precheck_t* steps = program_alias_step_prechecks(def);
+
+  if(steps == NULL)
+    return;
+
+  bool has_params = (ast_id(typeparams) == TK_TYPEPARAMS) &&
+    (ast_id(typeargs) == TK_TYPEARGS);
+
+  for(const alias_step_precheck_t* p = steps; p != NULL; p = p->next)
+  {
+    bool only_in_nominal =
+      (alias_paths_without(p->paths, ALIAS_PATH_NOMINAL) == 0);
+    bool enters_type = (alias_paths_without(p->paths,
+      ALIAS_PATH_NOMINAL | ALIAS_PATH_ARROW_LEFT) != p->paths);
+    typealias_precheck_amp_t step_amp = enters_type ?
+      TYPEALIAS_PRECHECK_TYPE : TYPEALIAS_PRECHECK_INHERIT;
+    ast_t* base = ast_dup(p->type);
+
+    if(grows)
+      replace_growing_args(program_alias_growth(def), &base);
+
+    ast_t* step_type;
+
+    if(has_params)
+    {
+      typealias_precheck_t* nested = NULL;
+      step_type = reify_defer_isect_arrows(base, typeparams, typeargs, NULL,
+        true, &nested);
+      ast_free_unattached(base);
+
+      if(step_type == NULL)
+      {
+        typealias_precheck_free(nested);
+        continue;
+      }
+
+      typealias_precheck_amp_t n_amp;
+      bool n_nom;
+      ast_t* n_type;
+
+      while((n_type = typealias_precheck_pop(&nested, &n_amp, &n_nom)) != NULL)
+      {
+        if(enters_type && (n_amp == TYPEALIAS_PRECHECK_INHERIT))
+          n_amp = TYPEALIAS_PRECHECK_TYPE;
+
+        record_isect_precheck_owned_ex(prechecks, n_type, n_amp,
+          only_in_nominal || n_nom);
+      }
+    } else {
+      step_type = base;
+    }
+
+    record_isect_precheck_owned_ex(prechecks, step_type, step_amp,
+      only_in_nominal);
+  }
+}
+
 static ast_t* unfold_one(ast_t* typealiasref, unfold_mode_t mode,
   typealias_precheck_t** prechecks)
 {
@@ -619,12 +681,17 @@ static ast_t* unfold_one(ast_t* typealiasref, unfold_mode_t mode,
   ast_t* r_alias;
 
   if(mode == UNFOLD_DEFER_ISECT_ARROWS)
+  {
+    if(prechecks != NULL)
+      record_alias_step_prechecks(def, typeparams, typeargs, grows, prechecks);
+
     r_alias = reify_defer_isect_arrows(body, typeparams, typeargs, NULL, true,
       prechecks);
-  else if(mode == UNFOLD_DEFER_ARROWS)
+  } else if(mode == UNFOLD_DEFER_ARROWS) {
     r_alias = reify_defer_arrows(body, typeparams, typeargs, NULL, true);
-  else
+  } else {
     r_alias = reify(body, typeparams, typeargs, NULL, true);
+  }
 
   if(body != alias_body)
     ast_free_unattached(body);
@@ -2230,8 +2297,8 @@ bool typealias_keeping_isects()
 }
 
 // Takes ownership of unattached `owned`.
-static void record_isect_precheck_owned(typealias_precheck_t** prechecks,
-  ast_t* owned, typealias_precheck_amp_t amp_kind)
+static void record_isect_precheck_owned_ex(typealias_precheck_t** prechecks,
+  ast_t* owned, typealias_precheck_amp_t amp_kind, bool only_in_nominal)
 {
   pony_assert(prechecks != NULL);
 
@@ -2241,8 +2308,15 @@ static void record_isect_precheck_owned(typealias_precheck_t** prechecks,
   typealias_precheck_t* node = POOL_ALLOC(typealias_precheck_t);
   node->type = owned;
   node->amp = amp_kind;
+  node->only_in_nominal = only_in_nominal;
   node->next = *prechecks;
   *prechecks = node;
+}
+
+static void record_isect_precheck_owned(typealias_precheck_t** prechecks,
+  ast_t* owned, typealias_precheck_amp_t amp_kind)
+{
+  record_isect_precheck_owned_ex(prechecks, owned, amp_kind, false);
 }
 
 void typealias_record_isect_precheck(typealias_precheck_t** prechecks,
@@ -2257,7 +2331,7 @@ void typealias_record_isect_precheck(typealias_precheck_t** prechecks,
 }
 
 ast_t* typealias_precheck_pop(typealias_precheck_t** prechecks,
-  typealias_precheck_amp_t* amp_out)
+  typealias_precheck_amp_t* amp_out, bool* only_in_nominal_out)
 {
   if((prechecks == NULL) || (*prechecks == NULL))
     return NULL;
@@ -2267,6 +2341,9 @@ ast_t* typealias_precheck_pop(typealias_precheck_t** prechecks,
 
   if(amp_out != NULL)
     *amp_out = node->amp;
+
+  if(only_in_nominal_out != NULL)
+    *only_in_nominal_out = node->only_in_nominal;
 
   ast_t* type = node->type;
   POOL_FREE(typealias_precheck_t, node);
@@ -3141,6 +3218,10 @@ alias_paths_t typealias_param_paths(ast_t* def, size_t index)
 
     if(body != NULL)
       collect_refs(&nodes, &pending, n, body);
+
+    for(const alias_step_precheck_t* p = program_alias_step_prechecks(n->def);
+      p != NULL; p = p->next)
+      collect_refs(&nodes, &pending, n, p->type);
   }
 
   // Walk each body once, the aliases found last first, so that most paths
@@ -3156,9 +3237,17 @@ alias_paths_t typealias_param_paths(ast_t* def, size_t index)
   {
     paths_node_t* n = pending.nodes[--pending.count];
     n->queued = false;
+    bool node_changed = walk_paths(&nodes, typealias_body(n->def), 1,
+      ast_childidx(n->def, 1), n->paths);
 
-    if(walk_paths(&nodes, typealias_body(n->def), 1, ast_childidx(n->def, 1),
-      n->paths))
+    for(const alias_step_precheck_t* p = program_alias_step_prechecks(n->def);
+      p != NULL; p = p->next)
+    {
+      node_changed |= walk_paths(&nodes, p->type, p->paths,
+        ast_childidx(n->def, 1), n->paths);
+    }
+
+    if(node_changed)
     {
       for(size_t i = 0; i < n->user_count; i++)
       {

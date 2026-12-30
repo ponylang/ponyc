@@ -1338,6 +1338,10 @@ static rel_def_t* relevance_for(isect_check_t* check, ast_t* def)
 
       if(body != NULL)
         rel_discover_ast(check, body, &list, &count, &cap);
+
+      for(const alias_step_precheck_t* p = program_alias_step_prechecks(d);
+        p != NULL; p = p->next)
+        rel_discover_ast(check, p->type, &list, &count, &cap);
     } else {
       for(ast_t* m = ast_child(ast_childidx(d, 4)); m != NULL;
         m = ast_sibling(m))
@@ -1378,6 +1382,25 @@ static rel_def_t* relevance_for(isect_check_t* check, ast_t* def)
           rel_walk_state_t con_st = {false, false, false, false,
             ISECT_AMP_CONSTRAINT};
           rel_walk_ast(&ctx, body, con_st);
+        }
+
+        for(const alias_step_precheck_t* p = program_alias_step_prechecks(d);
+          p != NULL; p = p->next)
+        {
+          bool only_in_nominal =
+            (alias_paths_without(p->paths, ALIAS_PATH_NOMINAL) == 0);
+          bool enters_type = (alias_paths_without(p->paths,
+            ALIAS_PATH_NOMINAL | ALIAS_PATH_ARROW_LEFT) != p->paths);
+          rel_walk_ctx_t ctx = {check, rd, typeparams, NULL, 0, NULL, REL_TYPE,
+            &changed, NULL};
+          rel_walk_state_t type_st = {false, false, only_in_nominal, true,
+            ISECT_AMP_TYPE};
+          rel_walk_ast(&ctx, p->type, type_st);
+
+          ctx.mode = REL_CON;
+          rel_walk_state_t con_st = {false, false, only_in_nominal, false,
+            enters_type ? ISECT_AMP_TYPE : ISECT_AMP_CONSTRAINT};
+          rel_walk_ast(&ctx, p->type, con_st);
         }
       } else {
         for(ast_t* m = ast_child(ast_childidx(d, 4)); m != NULL;
@@ -2220,10 +2243,17 @@ static void enqueue_prechecks(walk_queue_t* q, typealias_precheck_t* prechecks,
 
   size_t skip = skip_typeargs ? 1 : 0;
   typealias_precheck_amp_t kind;
+  bool only_in_nominal;
   ast_t* type;
 
-  while((type = typealias_precheck_pop(&prechecks, &kind)) != NULL)
+  while((type = typealias_precheck_pop(&prechecks, &kind,
+    &only_in_nominal)) != NULL)
   {
+    if(skip_typeargs && only_in_nominal)
+    {
+      ast_free_unattached(type);
+      continue;
+    }
     isect_amp_t pre_amp;
 
     switch(kind)

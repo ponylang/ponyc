@@ -4966,5 +4966,157 @@ TEST_F(IsectTest, ViewedAliasInDefinitionsDefaultsQualifyAndRecordedSteps)
   VALID(DEF_DEFS
     "type Bad is (I1 val & (Both[C val, C val] | I1 val))\n" MAIN);
 
+  // Recorded-step reductions in alias bodies keep pre-resolution types for
+  // intersection checking.
+  INVALID(DEF_DEFS
+    "type UseLeft[A: Any #any] is A->I1 val\n"
+    "type Bad is AliasOf[UseLeft[Holder[Both[C, C]] ref]^]\n"
+    "class User\n  fun f(x: Bad) => None\n" MAIN,
+    KIND("C ref", "a class"));
+  INVALID(DEF_DEFS
+    "type UseLeft[A: Any #any] is A->I1 val\n"
+    "type Mid is AliasOf[UseLeft[Holder[Both[C, C]] ref]^]\n"
+    "type Outer is Mid\n"
+    "class User\n  fun f(x: Outer) => None\n" MAIN,
+    KIND("C ref", "a class"));
+  INVALID(DEF_DEFS
+    "type UseLeft[A: Any #any] is A->I1 val\n"
+    "type Mid[T: Any #any] is AliasOf[UseLeft[Holder[T] ref]^]\n"
+    "type Outer[T: Any #any] is Mid[T]\n"
+    "class User\n  fun f(x: Outer[Both[C, C]]) => None\n" MAIN,
+    KIND("C ref", "a class"));
+  INVALID(DEF_DEFS
+    "type UseLeft[A: Any #any] is A->I1 val\n"
+    "type Mid is AliasOf[UseLeft[Holder[Both[C, C]] ref]^]\n"
+    "type Outer is Id[Mid]\n"
+    "class User\n  fun f(x: val->Outer) => None\n" MAIN,
+    KIND("C ref", "a class"));
+  INVALID(DEF_DEFS
+    "type UseLeft[A: Any #any] is A->I1 val\n"
+    "type Bad is AliasOf[UseLeft[Holder[Both[C, C]] ref]^]\n"
+    "class User\n  fun f(x: val->Bad) => None\n" MAIN,
+    KIND("C ref", "a class"));
+  INVALID(DEF_DEFS
+    "type UseLeft[A: Any #any] is A->I1 val\n"
+    "type Bad is AliasOf[UseLeft[Holder[Both[C, C]] ref]^]\n"
+    "class User\n  fun f(x: Bad val) => None\n" MAIN,
+    KIND("C ref", "a class"));
+  INVALID(DEF_DEFS
+    "type UseLeft[A: Any #any] is A->I1 val\n"
+    "type Bad is AliasOf[UseLeft[Holder[Both[C, C]] ref]^]\n"
+    "class User\n  fun f(x: Bad!) => None\n" MAIN,
+    KIND("C ref", "a class"));
+  INVALID(DEF_DEFS
+    "type UseLeft[A: Any #any] is A->I1 val\n"
+    "type Bad[T: Any #any] is AliasOf[UseLeft[Holder[T] ref]^]\n"
+    "class User\n  fun f(x: Bad[Both[C, C]]) => None\n" MAIN,
+    KIND("C ref", "a class"));
+  INVALID(DEF_DEFS
+    "type UseLeft[A: Any #any] is A->I1 val\n"
+    "type Box[X: Any #any] is Holder[X]\n"
+    "type Bad is Box[AliasOf[UseLeft[Holder[Both[C, C]] ref]^]]\n"
+    "class User[T: Bad]\n  fun f(x: T) => None\n" MAIN,
+    KIND("C ref", "a class"));
+  INVALID(DEF_DEFS
+    "type UseLeft[A: Any #any] is A->I1 val\n"
+    "type R is (None | Array[R] | AliasOf[UseLeft[Holder[Both[C, C]] ref]^])\n"
+    "class User\n  fun f(x: R) => None\n" MAIN,
+    KIND("C ref", "a class"));
+  INVALID(DEF_DEFS
+    "type UseLeft[A: Any #any] is A->I1 val\n"
+    "type Two is (AliasOf[UseLeft[Holder[Both[C, C]] ref]^] |\n"
+    "  AliasOf[UseLeft[Holder[I1 val] ref]^])\n"
+    "class User\n  fun f(x: Two) => None\n" MAIN,
+    KIND("C ref", "a class"));
+  INVALID(DEF_DEFS
+    "type CapRef is (C ref & I1 ref)\n"
+    "type ConNomBad is Holder[AliasOf[CapRef^]] ref\n"
+    "class User[T: ConNomBad]\n  fun f(x: T) => None\n" MAIN,
+    KIND("C ref^", "a class"));
+  INVALID(DEF_DEFS
+    "type UseLeft[A: Any #any] is A->I1 val\n"
+    "type Mid[T: Any #any] is AliasOf[UseLeft[Holder[T] ref]^]\n"
+    "type Inner[T: Any #any] is Mid[T]\n"
+    "class Trigger\n"
+    "  fun f(x: AliasOf[Inner[I1 val]]) => None\n"
+    "type Outer is Inner[AliasOf[UseLeft[Holder[Both[C, C]] ref]^]]\n"
+    "class User\n  fun f(x: Outer) => None\n" MAIN,
+    KIND("C ref", "a class"));
+  INVALID(DEF_DEFS
+    "type UseLeft[A: Any #any] is A->I1 val\n"
+    "type R[X: Any #any] is ((I1 val & I2 val) |\n"
+    "  AliasOf[UseLeft[Array[R[Holder[X]]] ref]^])\n"
+    "class User\n  fun f(x: AliasOf[R[I1 val]]) => None\n" MAIN,
+    "its type arguments grow at each level of the recursion");
+  INVALID(DEF_DEFS
+    "type UseLeft[A: Any #any] is A->I1 val\n"
+    "type Inner[T: Any #any] is AliasOf[UseLeft[Holder[T] ref]^]\n"
+    "class Trigger\n"
+    "  fun f(x: AliasOf[Inner[I1 val]]) => None\n"
+    "type R[X: Any #any] is ((I1 val & I2 val) | Inner[Array[R[Holder[X]]]])\n"
+    "class User\n  fun f(x: R[Both[C, C]]) => None\n" MAIN,
+    "its type arguments grow at each level of the recursion");
+  INVALID(DEF_DEFS
+    "type UseLeft[X: Any #any] is X->I1 val\n"
+    "type R[A: Any #any, B: Any #any] is (None | Array[R[B, A]] | Holder[A])\n"
+    "type Outer is R[I1 val, AliasOf[UseLeft[Holder[Both[C, C]] ref]^]]\n"
+    "class User\n  fun f(x: Outer) => None\n" MAIN,
+    KIND("C ref", "a class"));
+  INVALID(DEF_DEFS
+    "type R[A: Any #any, B: Any #any] is (None | Array[R[B, A]] | Holder[A])\n"
+    "type S[X: Any #any] is (None | R[I1 val, Array[S[Holder[X]]]])\n"
+    "class User\n  fun f(x: S[I1 val]) => None\n" MAIN,
+    "its type arguments grow at each level of the recursion");
+  VALID(DEF_DEFS
+    "type UseLeft[A: Any #any] is A->I1 val\n"
+    "type Inner[T: Any #any] is AliasOf[Drop[T, UseLeft[Holder[I1 val] ref]]^]\n"
+    "type Outer is Inner[AliasOf[Both[C, C]^]]\n"
+    "class User\n  fun f(x: Outer) => None\n" MAIN);
+  VALID(DEF_DEFS
+    "type ConOk is AliasOf[Cap^]\n"
+    "class User[T: ConOk]\n  fun f(x: T) => None\n" MAIN);
+  {
+    TearDown();
+    SetUp();
+    const char* src = DEF_DEFS
+      "type UseLeft[A: Any #any] is A->I1 val\n"
+      "type OnlyNom is Holder[AliasOf[UseLeft[Holder[Both[C, C]] ref]^]]\n"
+      "type TopBad is AliasOf[Both[C, C]^]\n"
+      "class User\n"
+      "  fun f(a: OnlyNom, b: TopBad) => None\n" MAIN;
+    DO(test_compile(src, "typealias_recursion"));
+    ast_t* user = lookup_type("User");
+    ASSERT_NE(user, (void*)NULL);
+    ast_t* f = lookup_member("User", "f");
+    ASSERT_NE(f, (void*)NULL);
+    ast_t* params = ast_childidx(f, 3);
+    ast_t* only_nom = ast_childidx(ast_childidx(params, 0), 1);
+    ast_t* top_bad = ast_childidx(ast_childidx(params, 1), 1);
+    ASSERT_FALSE(isect_types_valid(only_nom, &opt));
+    ASSERT_TRUE(isect_types_valid_outside_typeargs(only_nom, &opt));
+    ASSERT_FALSE(isect_types_valid_outside_typeargs(top_bad, &opt));
+    ASSERT_EQ(errors_get_count(opt.check.errors), (size_t)0);
+  }
+  VALID(DEF_DEFS
+    "type UseLeft[A: Any #any] is A->I1 val\n"
+    "type Bad is AliasOf[UseLeft[Holder[Both[C, C]] ref]^]\n" MAIN);
+  VALID(DEF_DEFS
+    "type UseLeft[A: Any #any] is A->I1 val\n"
+    "type Bad[T: Any #any] is AliasOf[UseLeft[Holder[T] ref]^]\n"
+    "class User\n  fun f(x: Bad[I1 val]) => None\n" MAIN);
+  VALID(DEF_DEFS
+    "type UseLeft[A: Any #any] is A->I1 val\n"
+    "type Ok is Drop[AliasOf[UseLeft[Holder[Both[C, C]] ref]^], I1 val]\n"
+    "class User\n  fun f(x: Ok) => None\n" MAIN);
+  VALID(DEF_DEFS
+    "type Ok is AliasOf[Both[I1 ref, I2 box]^]\n"
+    "class User\n"
+    "  fun f(x: Ok val) => None\n"
+    "  fun g(x: val->Ok) => None\n" MAIN);
+  VALID(DEF_DEFS
+    "type R[X: Any #any*] is (None | (I1 val & I2 val) |\n"
+    "  Array[R[AliasOf[X^]]])\n"
+    "class User\n  fun f(x: R[C iso^]) => None\n" MAIN);
+
 #undef DEF_DEFS
 }
