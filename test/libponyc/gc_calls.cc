@@ -29,6 +29,7 @@
 #include <llvm/Target/TargetMachine.h>
 #include <llvm/TargetParser/Host.h>
 #include <llvm/Transforms/IPO/DeadArgumentElimination.h>
+#include <llvm/Transforms/IPO/MergeFunctions.h>
 #include <llvm/Transforms/Utils/AssignGUID.h>
 #include "llvm_config_end.h"
 
@@ -4824,5 +4825,370 @@ TEST_F(GcCalls, ThinLtoCrossPackageRedirectAndNativeFrameMap)
     });
   ASSERT_FALSE(bool(ran)) << llvm::toString(std::move(ran));
   EXPECT_TRUE(checked_caller_mod);
+}
+
+TEST_F(GcCalls, LowerGcMapsSharesTraceAndDeduplicatesLayouts)
+{
+  auto count_compiler_used_refs = [](llvm::Module& m, llvm::Function* target)
+  {
+    size_t count = 0;
+    auto* used = m.getGlobalVariable("llvm.compiler.used");
+    if(used == nullptr || !used->hasInitializer())
+      return count;
+    auto* arr = llvm::dyn_cast<llvm::ConstantArray>(used->getInitializer());
+    if(arr == nullptr)
+      return count;
+    for(unsigned i = 0; i < arr->getNumOperands(); i++)
+    {
+      if(arr->getOperand(i)->stripPointerCasts() == target)
+        count++;
+    }
+    return count;
+  };
+
+  {
+    SCOPED_TRACE("shared_trace_same_and_cross_function");
+    ASSERT_NO_FATAL_FAILURE(parse(
+      "target triple = \"x86_64-unknown-linux-gnu\"\n"
+      "%F = type { ptr, ptr, ptr }\n"
+      "!1 = !{ptr @gc_trace_frame, i32 3}\n"
+      "declare void @trace_obj(ptr, ptr)\n"
+      "declare i64 @collect(ptr, ptr) \"" PONY_ATTR_GC_COLLECTING "\"\n"
+      "define private void @gc_trace_frame(ptr %ctx, ptr %f) unnamed_addr {\n"
+      "  %slot = getelementptr inbounds %F, ptr %f, i32 0, i32 2\n"
+      "  %v = load ptr, ptr %slot\n"
+      "  call void @trace_obj(ptr %ctx, ptr %v)\n"
+      "  ret void\n"
+      "}\n"
+      "define void @caller1(ptr %parent, ptr %r1, ptr %r2) {\n"
+      "  %f1 = alloca %F\n"
+      "  %t1 = getelementptr %F, ptr %f1, i32 0, i32 1\n"
+      "  %p1 = getelementptr %F, ptr %f1, i32 0, i32 2\n"
+      "  store ptr %parent, ptr %f1\n"
+      "  store ptr @gc_trace_frame, ptr %t1\n"
+      "  store ptr %r1, ptr %p1\n"
+      "  %id1 = call ptr asm \"\", \"=r,0\"(ptr %f1) \""
+        PONY_ATTR_GC_RECORD "\"\n"
+      "  %x1 = call i64 @collect(ptr %r1, ptr %id1), !"
+        PONY_MD_GC_FRAME " !1\n"
+      "  %f2 = alloca %F\n"
+      "  %t2 = getelementptr %F, ptr %f2, i32 0, i32 1\n"
+      "  %p2 = getelementptr %F, ptr %f2, i32 0, i32 2\n"
+      "  store ptr %parent, ptr %f2\n"
+      "  store ptr @gc_trace_frame, ptr %t2\n"
+      "  store ptr %r2, ptr %p2\n"
+      "  %id2 = call ptr asm \"\", \"=r,0\"(ptr %f2) \""
+        PONY_ATTR_GC_RECORD "\"\n"
+      "  %x2 = call i64 @collect(ptr %r2, ptr %id2), !"
+        PONY_MD_GC_FRAME " !1\n"
+      "  ret void\n"
+      "}\n"
+      "define void @caller2(ptr %parent, ptr %r) {\n"
+      "  %f = alloca %F\n"
+      "  %t = getelementptr %F, ptr %f, i32 0, i32 1\n"
+      "  %p = getelementptr %F, ptr %f, i32 0, i32 2\n"
+      "  store ptr %parent, ptr %f\n"
+      "  store ptr @gc_trace_frame, ptr %t\n"
+      "  store ptr %r, ptr %p\n"
+      "  %id = call ptr asm \"\", \"=r,0\"(ptr %f) \""
+        PONY_ATTR_GC_RECORD "\"\n"
+      "  %x = call i64 @collect(ptr %r, ptr %id), !"
+        PONY_MD_GC_FRAME " !1\n"
+      "  ret void\n"
+      "}\n", ""));
+    Analyses analyses;
+    pony::LowerGcMaps().run(*module, analyses.modules);
+    ASSERT_FALSE(llvm::verifyModule(*module, &llvm::errs()));
+
+    EXPECT_TRUE(module->getFunction("caller1")->hasGC());
+    EXPECT_TRUE(module->getFunction("caller2")->hasGC());
+    auto* layouts = module->getNamedMetadata("pony.gc.layouts");
+    ASSERT_NE(nullptr, layouts);
+    EXPECT_EQ(1u, layouts->getNumOperands());
+    auto* trace = module->getFunction("gc_trace_frame");
+    ASSERT_NE(nullptr, trace);
+    EXPECT_EQ(1u, count_compiler_used_refs(*module, trace));
+
+    size_t mapped_calls = 0;
+    for(auto* user : module->getFunction("collect")->users())
+    {
+      if(auto* call = llvm::dyn_cast<llvm::CallInst>(user))
+      {
+        EXPECT_TRUE(call->getOperandBundle("deopt").has_value());
+        EXPECT_EQ("1", call->getFnAttr("statepoint-id").getValueAsString());
+        mapped_calls++;
+      }
+    }
+    EXPECT_EQ(3u, mapped_calls);
+  }
+
+  {
+    SCOPED_TRACE("merge_functions_rauw_distinct_mdtuples");
+    ASSERT_NO_FATAL_FAILURE(parse(
+      "target triple = \"x86_64-unknown-linux-gnu\"\n"
+      "%F = type { ptr, ptr, ptr }\n"
+      "!1 = !{ptr @gc_trace_frame, i32 3}\n"
+      "!2 = !{ptr @gc_trace_frame.1, i32 3}\n"
+      "declare void @trace_obj(ptr, ptr)\n"
+      "declare i64 @collect(ptr, ptr) \"" PONY_ATTR_GC_COLLECTING "\"\n"
+      "define private void @gc_trace_frame(ptr %ctx, ptr %f) unnamed_addr {\n"
+      "  %slot = getelementptr inbounds %F, ptr %f, i32 0, i32 2\n"
+      "  %v = load ptr, ptr %slot\n"
+      "  call void @trace_obj(ptr %ctx, ptr %v)\n"
+      "  call void @trace_obj(ptr %ctx, ptr %v)\n"
+      "  ret void\n"
+      "}\n"
+      "define private void @gc_trace_frame.1("
+      "ptr %ctx, ptr %f) unnamed_addr {\n"
+      "  %slot = getelementptr inbounds %F, ptr %f, i32 0, i32 2\n"
+      "  %v = load ptr, ptr %slot\n"
+      "  call void @trace_obj(ptr %ctx, ptr %v)\n"
+      "  call void @trace_obj(ptr %ctx, ptr %v)\n"
+      "  ret void\n"
+      "}\n"
+      "define void @caller(ptr %parent, ptr %r1, ptr %r2) {\n"
+      "  %f1 = alloca %F\n"
+      "  %t1 = getelementptr %F, ptr %f1, i32 0, i32 1\n"
+      "  %p1 = getelementptr %F, ptr %f1, i32 0, i32 2\n"
+      "  store ptr %parent, ptr %f1\n"
+      "  store ptr @gc_trace_frame, ptr %t1\n"
+      "  store ptr %r1, ptr %p1\n"
+      "  %id1 = call ptr asm \"\", \"=r,0\"(ptr %f1) \""
+        PONY_ATTR_GC_RECORD "\"\n"
+      "  %x1 = call i64 @collect(ptr %r1, ptr %id1), !"
+        PONY_MD_GC_FRAME " !1\n"
+      "  %f2 = alloca %F\n"
+      "  %t2 = getelementptr %F, ptr %f2, i32 0, i32 1\n"
+      "  %p2 = getelementptr %F, ptr %f2, i32 0, i32 2\n"
+      "  store ptr %parent, ptr %f2\n"
+      "  store ptr @gc_trace_frame.1, ptr %t2\n"
+      "  store ptr %r2, ptr %p2\n"
+      "  %id2 = call ptr asm \"\", \"=r,0\"(ptr %f2) \""
+        PONY_ATTR_GC_RECORD "\"\n"
+      "  %x2 = call i64 @collect(ptr %r2, ptr %id2), !"
+        PONY_MD_GC_FRAME " !2\n"
+      "  ret void\n"
+      "}\n", ""));
+
+    Analyses analyses;
+    llvm::MergeFunctionsPass().run(*module, analyses.modules);
+    ASSERT_FALSE(llvm::verifyModule(*module, &llvm::errs()));
+
+    llvm::Function* survivor = nullptr;
+    size_t trace_defs = 0;
+    for(auto& fn : *module)
+    {
+      if(!fn.isDeclaration() && fn.getName().starts_with("gc_trace_frame"))
+      {
+        survivor = &fn;
+        trace_defs++;
+      }
+    }
+    ASSERT_EQ(1u, trace_defs);
+    ASSERT_NE(nullptr, survivor);
+
+    llvm::SmallVector<llvm::MDNode*, 2> frame_mds;
+    for(auto& bb : *module->getFunction("caller"))
+      for(auto& inst : bb)
+        if(auto* call = llvm::dyn_cast<llvm::CallInst>(&inst))
+          if(auto* md = call->getMetadata(PONY_MD_GC_FRAME))
+            frame_mds.push_back(md);
+    ASSERT_EQ(2u, frame_mds.size());
+    EXPECT_NE(frame_mds[0], frame_mds[1]);
+    EXPECT_EQ(survivor,
+      llvm::mdconst::dyn_extract_or_null<llvm::Function>(
+        frame_mds[0]->getOperand(0)));
+    EXPECT_EQ(survivor,
+      llvm::mdconst::dyn_extract_or_null<llvm::Function>(
+        frame_mds[1]->getOperand(0)));
+
+    pony::LowerGcMaps().run(*module, analyses.modules);
+    ASSERT_FALSE(llvm::verifyModule(*module, &llvm::errs()));
+    EXPECT_TRUE(module->getFunction("caller")->hasGC());
+    auto* layouts = module->getNamedMetadata("pony.gc.layouts");
+    ASSERT_NE(nullptr, layouts);
+    EXPECT_EQ(1u, layouts->getNumOperands());
+    EXPECT_EQ(1u, count_compiler_used_refs(*module, survivor));
+
+    size_t mapped_calls = 0;
+    for(auto* user : module->getFunction("collect")->users())
+    {
+      if(auto* call = llvm::dyn_cast<llvm::CallInst>(user))
+      {
+        EXPECT_TRUE(call->getOperandBundle("deopt").has_value());
+        EXPECT_EQ("1", call->getFnAttr("statepoint-id").getValueAsString());
+        mapped_calls++;
+      }
+    }
+    EXPECT_EQ(2u, mapped_calls);
+  }
+
+  {
+    SCOPED_TRACE("distinct_layouts_and_preexisting_metadata");
+    ASSERT_NO_FATAL_FAILURE(parse(
+      "target triple = \"x86_64-unknown-linux-gnu\"\n"
+      "%F1 = type { ptr, ptr, ptr }\n"
+      "%F2 = type { ptr, ptr, ptr, ptr }\n"
+      "!pony.gc.layouts = !{!1}\n"
+      "!1 = !{ptr @gc_trace_frame, i32 3}\n"
+      "!2 = !{ptr @gc_trace_frame, i32 4}\n"
+      "!3 = !{ptr @gc_trace_frame.other, i32 3}\n"
+      "declare void @trace_obj(ptr, ptr)\n"
+      "declare i64 @collect(ptr, ptr) \"" PONY_ATTR_GC_COLLECTING "\"\n"
+      "define private void @gc_trace_frame(ptr %ctx, ptr %f) unnamed_addr {\n"
+      "  ret void\n"
+      "}\n"
+      "define private void @gc_trace_frame.other("
+      "ptr %ctx, ptr %f) unnamed_addr {\n"
+      "  ret void\n"
+      "}\n"
+      "define void @caller(ptr %parent, ptr %r1, ptr %r2) {\n"
+      "  %f1 = alloca %F1\n"
+      "  %t1 = getelementptr %F1, ptr %f1, i32 0, i32 1\n"
+      "  %p1 = getelementptr %F1, ptr %f1, i32 0, i32 2\n"
+      "  store ptr %parent, ptr %f1\n"
+      "  store ptr @gc_trace_frame, ptr %t1\n"
+      "  store ptr %r1, ptr %p1\n"
+      "  %id1 = call ptr asm \"\", \"=r,0\"(ptr %f1) \""
+        PONY_ATTR_GC_RECORD "\"\n"
+      "  %x1 = call i64 @collect(ptr %r1, ptr %id1), !"
+        PONY_MD_GC_FRAME " !1\n"
+      "  %f2 = alloca %F2\n"
+      "  %t2 = getelementptr %F2, ptr %f2, i32 0, i32 1\n"
+      "  %p2a = getelementptr %F2, ptr %f2, i32 0, i32 2\n"
+      "  %p2b = getelementptr %F2, ptr %f2, i32 0, i32 3\n"
+      "  store ptr %parent, ptr %f2\n"
+      "  store ptr @gc_trace_frame, ptr %t2\n"
+      "  store ptr %r1, ptr %p2a\n"
+      "  store ptr %r2, ptr %p2b\n"
+      "  %id2 = call ptr asm \"\", \"=r,0\"(ptr %f2) \""
+        PONY_ATTR_GC_RECORD "\"\n"
+      "  %x2 = call i64 @collect(ptr %r1, ptr %id2), !"
+        PONY_MD_GC_FRAME " !2\n"
+      "  %f3 = alloca %F1\n"
+      "  %t3 = getelementptr %F1, ptr %f3, i32 0, i32 1\n"
+      "  %p3 = getelementptr %F1, ptr %f3, i32 0, i32 2\n"
+      "  store ptr %parent, ptr %f3\n"
+      "  store ptr @gc_trace_frame.other, ptr %t3\n"
+      "  store ptr %r2, ptr %p3\n"
+      "  %id3 = call ptr asm \"\", \"=r,0\"(ptr %f3) \""
+        PONY_ATTR_GC_RECORD "\"\n"
+      "  %x3 = call i64 @collect(ptr %r2, ptr %id3), !"
+        PONY_MD_GC_FRAME " !3\n"
+      "  ret void\n"
+      "}\n", ""));
+    Analyses analyses;
+    pony::LowerGcMaps().run(*module, analyses.modules);
+    ASSERT_FALSE(llvm::verifyModule(*module, &llvm::errs()));
+
+    auto* layouts = module->getNamedMetadata("pony.gc.layouts");
+    ASSERT_NE(nullptr, layouts);
+    EXPECT_EQ(3u, layouts->getNumOperands());
+    EXPECT_EQ(1u, count_compiler_used_refs(*module,
+      module->getFunction("gc_trace_frame")));
+    EXPECT_EQ(1u, count_compiler_used_refs(*module,
+      module->getFunction("gc_trace_frame.other")));
+
+    llvm::SmallVector<std::string, 3> ids;
+    for(auto& bb : *module->getFunction("caller"))
+      for(auto& inst : bb)
+        if(auto* call = llvm::dyn_cast<llvm::CallInst>(&inst))
+          if(call->getCalledFunction() == module->getFunction("collect"))
+          {
+            EXPECT_TRUE(call->getOperandBundle("deopt").has_value());
+            ids.push_back(
+              call->getFnAttr("statepoint-id").getValueAsString().str());
+          }
+    ASSERT_EQ(3u, ids.size());
+    EXPECT_EQ("1", ids[0]);
+    EXPECT_EQ("2", ids[1]);
+    EXPECT_EQ("3", ids[2]);
+  }
+}
+
+TEST_F(GcCalls, DeadFrameCleanupSharesTraceAcrossPartialAndFullRedirect)
+{
+  auto build_ir = [](bool second_allocates) -> std::string
+  {
+    std::string second_body = second_allocates
+      ? "  %q = call ptr @pony_alloc_small(ptr %x, i32 0)\n  ret i64 1\n"
+      : "  ret i64 1\n";
+    return
+      "%F = type { ptr, ptr, ptr }\n"
+      "declare ptr @pony_alloc_small(ptr, i32)\n"
+      "declare ptr @ponyint_gc_poll(ptr, ptr)\n"
+      "declare void @trace_obj(ptr, ptr)\n"
+      "define private void @gc_trace_frame(ptr %ctx, ptr %f) unnamed_addr {\n"
+      "  %slot = getelementptr inbounds %F, ptr %f, i32 0, i32 2\n"
+      "  %v = load ptr, ptr %slot\n"
+      "  call void @trace_obj(ptr %ctx, ptr %v)\n"
+      "  ret void\n"
+      "}\n"
+      "define i64 @first(ptr %x) { ret i64 0 }\n"
+      "define i64 @first_gc(ptr %x, ptr %p) \"" PONY_ATTR_GC_COLLECTING "\" {\n"
+      "  %t = call ptr @ponyint_gc_poll(ptr %x, ptr %p)\n"
+      "  ret i64 0\n"
+      "}\n"
+      "define i64 @second(ptr %x) {\n" + second_body + "}\n"
+      "define i64 @second_gc(ptr %x, ptr %p) \"" PONY_ATTR_GC_COLLECTING
+      "\" {\n"
+      "  %t = call ptr @ponyint_gc_poll(ptr %x, ptr %p)\n" + second_body +
+      "}\n"
+      "define i64 @caller(ptr %parent, ptr %r) {\n"
+      "  %f1 = alloca %F\n"
+      "  %t1 = getelementptr %F, ptr %f1, i32 0, i32 1\n"
+      "  %p1 = getelementptr %F, ptr %f1, i32 0, i32 2\n"
+      "  store ptr %parent, ptr %f1\n"
+      "  store ptr @gc_trace_frame, ptr %t1\n"
+      "  store ptr %r, ptr %p1\n"
+      "  %a = call i64 @first_gc(ptr %r, ptr %f1)\n"
+      "  %f2 = alloca %F\n"
+      "  %t2 = getelementptr %F, ptr %f2, i32 0, i32 1\n"
+      "  %p2 = getelementptr %F, ptr %f2, i32 0, i32 2\n"
+      "  store ptr %parent, ptr %f2\n"
+      "  store ptr @gc_trace_frame, ptr %t2\n"
+      "  store ptr %r, ptr %p2\n"
+      "  %b = call i64 @second_gc(ptr %r, ptr %f2)\n"
+      "  %s = add i64 %a, %b\n"
+      "  ret i64 %s\n"
+      "}\n"
+      "@pairs = private constant [4 x ptr] ["
+      " ptr @first, ptr @first_gc, ptr @second, ptr @second_gc], !"
+        PONY_MD_GC_PAIRS " !0\n"
+      "!0 = !{}\n";
+  };
+
+  {
+    SCOPED_TRACE("partial_redirect_keeps_shared_trace");
+    ASSERT_NO_FATAL_FAILURE(parse(build_ir(true), ""));
+    Analyses analyses;
+    pony::OptimizeGcCalls(true).run(*module, analyses.modules);
+    ASSERT_FALSE(llvm::verifyModule(*module, &llvm::errs()));
+    auto* trace = module->getFunction("gc_trace_frame");
+    ASSERT_NE(nullptr, trace);
+    EXPECT_EQ(1u, trace->getNumUses());
+    bool called_first = false;
+    bool called_second_gc = false;
+    for(auto& bb : *module->getFunction("caller"))
+      for(auto& inst : bb)
+        if(auto* call = llvm::dyn_cast<llvm::CallBase>(&inst))
+          if(auto* callee = call->getCalledFunction())
+          {
+            EXPECT_NE("first_gc", callee->getName());
+            called_first |= (callee->getName() == "first");
+            called_second_gc |= (callee->getName() == "second_gc");
+          }
+    EXPECT_TRUE(called_first);
+    EXPECT_TRUE(called_second_gc);
+  }
+
+  {
+    SCOPED_TRACE("full_redirect_erases_shared_trace");
+    ASSERT_NO_FATAL_FAILURE(parse(build_ir(false), ""));
+    Analyses analyses;
+    pony::OptimizeGcCalls(true).run(*module, analyses.modules);
+    ASSERT_FALSE(llvm::verifyModule(*module, &llvm::errs()));
+    EXPECT_EQ(nullptr, module->getFunction("gc_trace_frame"));
+  }
 }
 }

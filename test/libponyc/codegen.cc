@@ -3,6 +3,7 @@
 
 #include <codegen/gencontrol.h>
 #include <codegen/gendesc.h>
+#include <codegen/gentrace.h>
 #include <codegen/gentype.h>
 #include "../../src/libponyrt/gc/embedflags.h"
 
@@ -12295,4 +12296,514 @@ TEST_F(CodegenTest, RecursiveAliasesSyntaxTree)
   auto* module = llvm::unwrap(compile->module);
   ASSERT_NE(find_defined_function_with_prefix(*module, "H$Trace"), nullptr);
   ASSERT_TRUE(pony_specific_opt(compile));
+}
+
+TEST_F(CodegenTest, GcHelpersShareIdenticalRootsAndSeparateDistinctOnes)
+{
+  auto count_helpers = [](llvm::Module& m, llvm::StringRef prefix)
+  {
+    std::vector<llvm::Function*> found;
+    for(auto& fn : m)
+    {
+      if(!fn.isDeclaration() && fn.getName().starts_with(prefix))
+        found.push_back(&fn);
+    }
+    return found;
+  };
+  auto find_helpers_in = [](llvm::Function& fn, llvm::StringRef prefix,
+    bool is_call, std::set<llvm::Function*>& uniq) -> size_t
+  {
+    size_t count = 0;
+    for(auto& bb : fn)
+    {
+      for(auto& inst : bb)
+      {
+        if(!is_call)
+        {
+          if(auto* store = llvm::dyn_cast<llvm::StoreInst>(&inst))
+            if(auto* v =
+              llvm::dyn_cast<llvm::Function>(store->getValueOperand()))
+              if(v->getName().starts_with(prefix))
+              {
+                uniq.insert(v);
+                count++;
+              }
+        }
+        else if(auto* call = llvm::dyn_cast<llvm::CallBase>(&inst))
+        {
+          if(auto* v = call->getCalledFunction())
+            if(v->getName().starts_with(prefix))
+            {
+              uniq.insert(v);
+              count++;
+            }
+        }
+      }
+    }
+    return count;
+  };
+  auto find_helper_in = [&](llvm::Module& m, const char* fn_prefix,
+    llvm::StringRef helper_prefix, bool is_call) -> llvm::Function*
+  {
+    auto* fn = find_defined_function_with_prefix(m, fn_prefix);
+    if(fn == nullptr)
+      return nullptr;
+    std::set<llvm::Function*> uniq;
+    find_helpers_in(*fn, helper_prefix, is_call, uniq);
+    return (uniq.size() == 1u) ? *uniq.begin() : nullptr;
+  };
+
+  {
+    SCOPED_TRACE("identical_roots_share_helpers");
+    const char* src =
+      "class Foo\n"
+      "  var x: U64 = 0\n"
+      "  var last: (Foo | None) = None\n"
+      "  fun ref work(n: U64): U64 =>\n"
+      "    var i: U64 = 0\n"
+      "    while i < n do\n"
+      "      let t: Foo = Foo\n"
+      "      last = t\n"
+      "      i = i + 1\n"
+      "    end\n"
+      "    x\n"
+      "class Bar\n"
+      "  let y: U64 = 1\n"
+      "actor Main\n"
+      "  var out: U64 = 0\n"
+      "  new create(env: Env) => run()\n"
+      "  be run() =>\n"
+      "    let a: Foo = Foo\n"
+      "    let b: Foo = Foo\n"
+      "    let s: Bar val = recover val Bar end\n"
+      "    a.work(1)\n"
+      "    a.work(2)\n"
+      "    a.work(3)\n"
+      "    var j: U64 = 0\n"
+      "    while j < 2 do\n"
+      "      out = out + a.x + b.x + s.y\n"
+      "      j = j + 1\n"
+      "    end\n"
+      "    while j < 4 do\n"
+      "      out = out + a.x + b.x + s.y\n"
+      "      j = j + 1\n"
+      "    end\n"
+      "    while j < 6 do\n"
+      "      out = out + a.x + b.x + s.y\n"
+      "      j = j + 1\n"
+      "    end\n";
+
+    opt.release = false;
+    TEST_COMPILE(src);
+    auto* m = llvm::unwrap(compile->module);
+
+    auto traces = count_helpers(*m, "gc_trace_frame");
+    auto finishes = count_helpers(*m, "gc_finish_roots");
+    for(auto* fn : traces)
+    {
+      EXPECT_TRUE(fn->hasPrivateLinkage());
+      EXPECT_EQ(llvm::GlobalValue::UnnamedAddr::Global, fn->getUnnamedAddr());
+    }
+    for(auto* fn : finishes)
+    {
+      EXPECT_TRUE(fn->hasPrivateLinkage());
+      EXPECT_EQ(llvm::GlobalValue::UnnamedAddr::Global, fn->getUnnamedAddr());
+    }
+
+    auto* run = find_defined_function_with_prefix(*m, "Main$tag_run_");
+    ASSERT_NE(run, nullptr);
+    std::set<llvm::Function*> run_traces;
+    std::set<llvm::Function*> run_finishes;
+    EXPECT_EQ(3u, find_helpers_in(*run, "gc_trace_frame", false, run_traces));
+    EXPECT_EQ(1u, run_traces.size());
+    EXPECT_EQ(3u,
+      find_helpers_in(*run, "gc_finish_roots", true, run_finishes));
+    EXPECT_EQ(1u, run_finishes.size());
+  }
+
+  {
+    SCOPED_TRACE("reordered_union_and_kind_separation");
+    const char* src =
+      "class Foo\n"
+      "  var x: U64 = 0\n"
+      "  fun ref work(n: U64): U64 =>\n"
+      "    var i: U64 = 0\n"
+      "    while i < n do i = i + 1 end\n"
+      "    x\n"
+      "class Bar\n"
+      "  var y: U64 = 0\n"
+      "actor Main\n"
+      "  var out: U64 = 0\n"
+      "  new create(env: Env) => a(true); b(false)\n"
+      "  be a(pick: Bool) =>\n"
+      "    let u: (Foo ref | Bar ref) = if pick then Foo else Bar end\n"
+      "    let f: Foo = Foo\n"
+      "    f.work(1)\n"
+      "    var i: U64 = 0\n"
+      "    while i < 2 do\n"
+      "      match u\n"
+      "      | let x: Foo => out = out + x.x + f.x\n"
+      "      | let y: Bar => out = out + y.y + f.x\n"
+      "      end\n"
+      "      i = i + 1\n"
+      "    end\n"
+      "  be b(pick: Bool) =>\n"
+      "    let u: (Bar ref | Foo ref) = if pick then Foo else Bar end\n"
+      "    let f: Foo = Foo\n"
+      "    f.work(1)\n"
+      "    var i: U64 = 0\n"
+      "    while i < 2 do\n"
+      "      match u\n"
+      "      | let x: Foo => out = out + x.x + f.x\n"
+      "      | let y: Bar => out = out + y.y + f.x\n"
+      "      end\n"
+      "      i = i + 1\n"
+      "    end\n";
+
+    opt.release = false;
+    TEST_COMPILE(src);
+    auto* m = llvm::unwrap(compile->module);
+    auto* trace_a = find_helper_in(*m, "Main$tag_a_", "gc_trace_frame", false);
+    auto* trace_b = find_helper_in(*m, "Main$tag_b_", "gc_trace_frame", false);
+    auto* finish_a = find_helper_in(*m, "Main$tag_a_", "gc_finish_roots", true);
+    auto* finish_b = find_helper_in(*m, "Main$tag_b_", "gc_finish_roots", true);
+    ASSERT_NE(nullptr, trace_a);
+    ASSERT_NE(nullptr, finish_a);
+    EXPECT_EQ(trace_a, trace_b);
+    EXPECT_EQ(finish_a, finish_b);
+    EXPECT_NE(trace_a, finish_a);
+  }
+
+  {
+    SCOPED_TRACE("distinct_order_caps_tuples_stored_and_element_order");
+    const char* src =
+      "primitive Work\n"
+      "  fun spin(n: U64): U64 =>\n"
+      "    var i: U64 = 0\n"
+      "    while i < n do i = i + 1 end\n"
+      "    i\n"
+      "class Foo\n"
+      "  var x: U64 = 0\n"
+      "class Bar\n"
+      "  var y: U64 = 0\n"
+      "actor Main\n"
+      "  var out: U64 = 0\n"
+      "  new create(env: Env) =>\n"
+      "    let f: Foo val = recover val Foo end\n"
+      "    let t: Foo tag = f\n"
+      "    order1(); order2()\n"
+      "    cap_ref(); cap_val(f); cap_tag(t)\n"
+      "    su1(true); su2(true)\n"
+      "    tup_bool(); tup_u8()\n"
+      "    tup_ord1(true); tup_ord2(true)\n"
+      "    _tup_diff1((None, Bar)); _tup_diff2((None, Bar))\n"
+      "    _tup_same1((Foo, Foo)); _tup_same2((Foo, Foo))\n"
+      "  be order1() =>\n"
+      "    let a: Foo ref = Foo\n"
+      "    let b: Bar ref = Bar\n"
+      "    Work.spin(1)\n"
+      "    var i: U64 = 0\n"
+      "    while i < 2 do out = out + a.x + b.y; i = i + 1 end\n"
+      "  be order2() =>\n"
+      "    let b: Bar ref = Bar\n"
+      "    let a: Foo ref = Foo\n"
+      "    Work.spin(1)\n"
+      "    var i: U64 = 0\n"
+      "    while i < 2 do out = out + a.x + b.y; i = i + 1 end\n"
+      "  be cap_ref() =>\n"
+      "    let a: Foo ref = Foo\n"
+      "    Work.spin(1)\n"
+      "    var i: U64 = 0\n"
+      "    while i < 2 do out = out + a.x; i = i + 1 end\n"
+      "  be cap_val(a: Foo val) =>\n"
+      "    Work.spin(1)\n"
+      "    var i: U64 = 0\n"
+      "    while i < 2 do out = out + a.x; i = i + 1 end\n"
+      "  be cap_tag(a: Foo tag) =>\n"
+      "    Work.spin(1)\n"
+      "    var i: U64 = 0\n"
+      "    while i < 2 do\n"
+      "      if a is a then out = out + 1 end\n"
+      "      i = i + 1\n"
+      "    end\n"
+      "  be su1(pick: Bool) =>\n"
+      "    let f0: Foo ref = Foo\n"
+      "    let t0: Foo tag = f0\n"
+      "    let x: ((None, Foo ref) | (U8, Foo tag)) =\n"
+      "      if pick then (None, f0) else (U8(1), t0) end\n"
+      "    Work.spin(1)\n"
+      "    match x\n"
+      "    | (None, let f: Foo ref) => out = out + f.x\n"
+      "    else out = out + 1\n"
+      "    end\n"
+      "  be su2(pick: Bool) =>\n"
+      "    let f0: Foo ref = Foo\n"
+      "    let t0: Foo tag = f0\n"
+      "    let x: ((None, Foo tag) | (U8, Foo ref)) =\n"
+      "      if pick then (None, t0) else (U8(1), f0) end\n"
+      "    Work.spin(1)\n"
+      "    match x\n"
+      "    | (let n: U8, let f: Foo ref) => out = out + f.x\n"
+      "    else out = out + 1\n"
+      "    end\n"
+      "  be tup_bool() =>\n"
+      "    let x: (Bool, Foo ref) = (true, Foo)\n"
+      "    Work.spin(1)\n"
+      "    Work.spin(2)\n"
+      "    var i: U64 = 0\n"
+      "    while i < 2 do out = out + x._2.x; i = i + 1 end\n"
+      "    while i < 4 do out = out + x._2.x; i = i + 1 end\n"
+      "  be tup_u8() =>\n"
+      "    let x: (U8, Foo ref) = (U8(1), Foo)\n"
+      "    Work.spin(1)\n"
+      "    var i: U64 = 0\n"
+      "    while i < 2 do out = out + x._2.x; i = i + 1 end\n"
+      "  be tup_ord1(pick: Bool) =>\n"
+      "    let x: ((None | U8 | Foo ref), Bar ref) =\n"
+      "      (if pick then Foo else U8(1) end, Bar)\n"
+      "    Work.spin(1)\n"
+      "    var i: U64 = 0\n"
+      "    while i < 2 do out = out + x._2.y; i = i + 1 end\n"
+      "  be tup_ord2(pick: Bool) =>\n"
+      "    let x: ((Foo ref | None | U8), Bar ref) =\n"
+      "      (if pick then Foo else U8(1) end, Bar)\n"
+      "    Work.spin(1)\n"
+      "    var i: U64 = 0\n"
+      "    while i < 2 do out = out + x._2.y; i = i + 1 end\n"
+      "  fun ref _tup_diff1(x: ((None | U8 | Foo ref), Bar ref)) => None\n"
+      "  fun ref _tup_diff2(x: ((Foo ref | None | U8), Bar ref)) => None\n"
+      "  fun ref _tup_same1(x: ((Foo ref | Bar ref), Foo ref)) => None\n"
+      "  fun ref _tup_same2(x: ((Bar ref | Foo ref), Foo ref)) => None\n";
+
+    opt.release = false;
+    TEST_COMPILE(src);
+    auto* m = llvm::unwrap(compile->module);
+    auto* t_order1 = find_helper_in(*m, "Main$tag_order1_", "gc_trace_frame",
+      false);
+    auto* t_order2 = find_helper_in(*m, "Main$tag_order2_", "gc_trace_frame",
+      false);
+    auto* f_order1 = find_helper_in(*m, "Main$tag_order1_", "gc_finish_roots",
+      true);
+    auto* f_order2 = find_helper_in(*m, "Main$tag_order2_", "gc_finish_roots",
+      true);
+    auto* t_ref = find_helper_in(*m, "Main$tag_cap_ref_", "gc_trace_frame",
+      false);
+    auto* t_val = find_helper_in(*m, "Main$tag_cap_val_", "gc_trace_frame",
+      false);
+    auto* t_tag = find_helper_in(*m, "Main$tag_cap_tag_", "gc_trace_frame",
+      false);
+    auto* f_ref = find_helper_in(*m, "Main$tag_cap_ref_", "gc_finish_roots",
+      true);
+    auto* f_val = find_helper_in(*m, "Main$tag_cap_val_", "gc_finish_roots",
+      true);
+    auto* f_tag = find_helper_in(*m, "Main$tag_cap_tag_", "gc_finish_roots",
+      true);
+    auto* t_su1 = find_helper_in(*m, "Main$tag_su1_", "gc_trace_frame", false);
+    auto* t_su2 = find_helper_in(*m, "Main$tag_su2_", "gc_trace_frame", false);
+    auto* t_tb = find_helper_in(*m, "Main$tag_tup_bool_", "gc_trace_frame",
+      false);
+    auto* t_tu = find_helper_in(*m, "Main$tag_tup_u8_", "gc_trace_frame",
+      false);
+    auto* f_tb = find_helper_in(*m, "Main$tag_tup_bool_", "gc_finish_roots",
+      true);
+    auto* f_tu = find_helper_in(*m, "Main$tag_tup_u8_", "gc_finish_roots",
+      true);
+    auto* t_to1 = find_helper_in(*m, "Main$tag_tup_ord1_", "gc_trace_frame",
+      false);
+    auto* t_to2 = find_helper_in(*m, "Main$tag_tup_ord2_", "gc_trace_frame",
+      false);
+    auto* f_to1 = find_helper_in(*m, "Main$tag_tup_ord1_", "gc_finish_roots",
+      true);
+    auto* f_to2 = find_helper_in(*m, "Main$tag_tup_ord2_", "gc_finish_roots",
+      true);
+
+    ASSERT_NE(nullptr, t_order1);
+    ASSERT_NE(nullptr, t_order2);
+    ASSERT_NE(nullptr, f_order1);
+    ASSERT_NE(nullptr, f_order2);
+    ASSERT_NE(nullptr, t_ref);
+    ASSERT_NE(nullptr, t_val);
+    ASSERT_NE(nullptr, t_tag);
+    ASSERT_NE(nullptr, f_ref);
+    ASSERT_NE(nullptr, f_val);
+    ASSERT_NE(nullptr, f_tag);
+    ASSERT_NE(nullptr, t_su1);
+    ASSERT_NE(nullptr, t_su2);
+    ASSERT_NE(nullptr, t_tb);
+    ASSERT_NE(nullptr, t_tu);
+    ASSERT_NE(nullptr, f_tb);
+    ASSERT_NE(nullptr, f_tu);
+    ASSERT_NE(nullptr, t_to1);
+    ASSERT_NE(nullptr, t_to2);
+    ASSERT_NE(nullptr, f_to1);
+    ASSERT_NE(nullptr, f_to2);
+
+    // All three capability helpers must have identical 1-root signatures.
+    EXPECT_EQ(2u, f_ref->arg_size());
+    EXPECT_EQ(2u, f_val->arg_size());
+    EXPECT_EQ(2u, f_tag->arg_size());
+
+    EXPECT_NE(t_order1, t_order2);
+    EXPECT_NE(f_order1, f_order2);
+    EXPECT_NE(t_order1, t_ref);
+    EXPECT_NE(f_order1, f_ref);
+    EXPECT_NE(t_ref, t_val);
+    EXPECT_NE(t_ref, t_tag);
+    EXPECT_NE(t_val, t_tag);
+    EXPECT_NE(f_ref, f_val);
+    EXPECT_NE(f_ref, f_tag);
+    EXPECT_NE(f_val, f_tag);
+    EXPECT_NE(t_su1, t_su2);
+    EXPECT_NE(t_tb, t_tu);
+    EXPECT_NE(f_tb, f_tu);
+    EXPECT_NE(t_to1, t_to2);
+    EXPECT_NE(f_to1, f_to2);
+
+    // Aggregate tuple root shares across repeated sites.
+    auto* tb_fn = find_defined_function_with_prefix(*m, "Main$tag_tup_bool_");
+    ASSERT_NE(nullptr, tb_fn);
+    std::set<llvm::Function*> tb_traces;
+    std::set<llvm::Function*> tb_finishes;
+    EXPECT_EQ(2u, find_helpers_in(*tb_fn, "gc_trace_frame", false, tb_traces));
+    EXPECT_EQ(1u, tb_traces.size());
+    EXPECT_EQ(2u,
+      find_helpers_in(*tb_fn, "gc_finish_roots", true, tb_finishes));
+    EXPECT_EQ(1u, tb_finishes.size());
+
+    // Direct check of gentrace_type_same/hash on plain tuples whose element
+    // union orders differ: non-associative order must not match, while
+    // order-invariant union elements must match with equal hashes.
+    reach_type_t* main_t = reach_type_name(compile->reach, "Main", &opt);
+    ASSERT_NE(nullptr, main_t);
+    reach_method_t* md1 = reach_method(main_t, TK_REF,
+      stringtab(opt.strtab, "_tup_diff1"), NULL, &opt);
+    reach_method_t* md2 = reach_method(main_t, TK_REF,
+      stringtab(opt.strtab, "_tup_diff2"), NULL, &opt);
+    reach_method_t* ms1 = reach_method(main_t, TK_REF,
+      stringtab(opt.strtab, "_tup_same1"), NULL, &opt);
+    reach_method_t* ms2 = reach_method(main_t, TK_REF,
+      stringtab(opt.strtab, "_tup_same2"), NULL, &opt);
+    ASSERT_NE(nullptr, md1);
+    ASSERT_NE(nullptr, md2);
+    ASSERT_NE(nullptr, ms1);
+    ASSERT_NE(nullptr, ms2);
+    EXPECT_FALSE(gentrace_type_same(compile, md1->params[0].ast,
+      md2->params[0].ast));
+    EXPECT_TRUE(gentrace_type_same(compile, ms1->params[0].ast,
+      ms2->params[0].ast));
+    EXPECT_EQ(gentrace_type_hash(compile, ms1->params[0].ast),
+      gentrace_type_hash(compile, ms2->params[0].ast));
+  }
+
+  {
+    SCOPED_TRACE("more_than_16_roots_pool_buffer");
+    const char* src =
+      "primitive Work\n"
+      "  fun spin(n: U64): U64 =>\n"
+      "    var i: U64 = 0\n"
+      "    while i < n do i = i + 1 end\n"
+      "    i\n"
+      "class Foo\n"
+      "  var x: U64 = 1\n"
+      "actor Main\n"
+      "  var out: U64 = 0\n"
+      "  new create(env: Env) => run()\n"
+      "  be run() =>\n"
+      "    let r0: Foo = Foo; let r1: Foo = Foo; let r2: Foo = Foo\n"
+      "    let r3: Foo = Foo; let r4: Foo = Foo; let r5: Foo = Foo\n"
+      "    let r6: Foo = Foo; let r7: Foo = Foo; let r8: Foo = Foo\n"
+      "    let r9: Foo = Foo; let r10: Foo = Foo; let r11: Foo = Foo\n"
+      "    let r12: Foo = Foo; let r13: Foo = Foo; let r14: Foo = Foo\n"
+      "    let r15: Foo = Foo; let r16: Foo = Foo\n"
+      "    Work.spin(1)\n"
+      "    Work.spin(2)\n"
+      "    var i: U64 = 0\n"
+      "    while i < 2 do\n"
+      "      out = out + r0.x + r1.x + r2.x + r3.x + r4.x + r5.x + r6.x +\n"
+      "        r7.x + r8.x + r9.x + r10.x + r11.x + r12.x + r13.x + r14.x +\n"
+      "        r15.x + r16.x\n"
+      "      i = i + 1\n"
+      "    end\n"
+      "    while i < 4 do\n"
+      "      out = out + r0.x + r1.x + r2.x + r3.x + r4.x + r5.x + r6.x +\n"
+      "        r7.x + r8.x + r9.x + r10.x + r11.x + r12.x + r13.x + r14.x +\n"
+      "        r15.x + r16.x\n"
+      "      i = i + 1\n"
+      "    end\n";
+
+    opt.release = false;
+    TEST_COMPILE(src);
+    auto* m = llvm::unwrap(compile->module);
+    auto* run = find_defined_function_with_prefix(*m, "Main$tag_run_");
+    ASSERT_NE(nullptr, run);
+    std::set<llvm::Function*> run_traces;
+    std::set<llvm::Function*> run_finishes;
+    EXPECT_EQ(2u, find_helpers_in(*run, "gc_trace_frame", false, run_traces));
+    EXPECT_EQ(1u, run_traces.size());
+    EXPECT_EQ(2u,
+      find_helpers_in(*run, "gc_finish_roots", true, run_finishes));
+    EXPECT_EQ(1u, run_finishes.size());
+    ASSERT_EQ(1u, run_finishes.size());
+    EXPECT_EQ(18u, (*run_finishes.begin())->arg_size());
+  }
+
+  {
+    SCOPED_TRACE("multi_module_isolation");
+    const char* other =
+      "class Shared\n"
+      "  var x: U64 = 0\n"
+      "  fun ref work(n: U64): U64 =>\n"
+      "    var i: U64 = 0\n"
+      "    while i < n do i = i + 1 end\n"
+      "    x\n"
+      "actor Other\n"
+      "  var out: U64 = 0\n"
+      "  be run() =>\n"
+      "    let a: Shared = Shared\n"
+      "    a.work(1)\n"
+      "    a.work(2)\n"
+      "    var i: U64 = 0\n"
+      "    while i < 2 do out = out + a.x; i = i + 1 end\n"
+      "    while i < 4 do out = out + a.x; i = i + 1 end\n";
+    const char* src =
+      "use \"other\"\n"
+      "actor Main\n"
+      "  var out: U64 = 0\n"
+      "  new create(env: Env) => run(); Other.run()\n"
+      "  be run() =>\n"
+      "    let a: Shared = Shared\n"
+      "    a.work(1)\n"
+      "    a.work(2)\n"
+      "    var i: U64 = 0\n"
+      "    while i < 2 do out = out + a.x; i = i + 1 end\n"
+      "    while i < 4 do out = out + a.x; i = i + 1 end\n";
+
+    add_module("other", other);
+    opt.release = false;
+    TEST_COMPILE(src);
+    ASSERT_GT(compile->per_module_count, 1u);
+
+    size_t modules_with_run = 0;
+    for(auto* m : program_modules(compile))
+    {
+      auto* run = find_defined_function_with_prefix(*m, "Main$tag_run_");
+      if(run == nullptr)
+        run = find_defined_function_with_prefix(*m, "other$Other$tag_run_");
+      if(run == nullptr)
+        continue;
+      modules_with_run++;
+      auto traces = count_helpers(*m, "gc_trace_frame");
+      auto finishes = count_helpers(*m, "gc_finish_roots");
+      EXPECT_EQ(1u, traces.size());
+      EXPECT_EQ(1u, finishes.size());
+      std::set<llvm::Function*> run_traces;
+      std::set<llvm::Function*> run_finishes;
+      EXPECT_EQ(2u, find_helpers_in(*run, "gc_trace_frame", false, run_traces));
+      EXPECT_EQ(1u, run_traces.size());
+      EXPECT_EQ(2u,
+        find_helpers_in(*run, "gc_finish_roots", true, run_finishes));
+      EXPECT_EQ(1u, run_finishes.size());
+    }
+    EXPECT_EQ(2u, modules_with_run);
+  }
 }

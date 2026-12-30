@@ -1817,9 +1817,6 @@ static bool contains_boxable(ast_t* type)
 static bool actor_handles_message(compile_t* c, reach_method_t* m,
   reach_type_t* sub, reach_method_t* m_sub, const char* method_name)
 {
-  // This also rejects a tuple parameter with a machine word in an element.
-  // gentrace_params_agree doesn't compare how a tuple's elements are traced,
-  // and member order can change how a union with a machine word is traced.
   if(has_boxed_param_mismatch(m, m_sub))
     return false;
 
