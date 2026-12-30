@@ -1352,8 +1352,8 @@ static LLVMValueRef next_virtual_target(compile_t* c, reach_type_t* t,
 
 // Adds a table of concrete virtual targets for a call to method m of a t to
 // the current module, unless the module already has it. `noalloc` selects
-// PONY_MD_NOALLOC_VIRTUAL_TARGETS (for ThinLTO summary imports of \noalloc\
-// targets) vs PONY_MD_VIRTUAL_TARGETS (for non-\noalloc\ targets that
+// PONY_MD_NOALLOC_VIRTUAL_TARGETS (for ThinLTO summary imports of
+// \noalloc\ targets) vs PONY_MD_VIRTUAL_TARGETS (for non-\noalloc\ targets that
 // NoAllocCheck inspects).
 static void add_virtual_targets(compile_t* c, reach_type_t* t,
   reach_method_t* m, const char* method_name, bool noalloc)

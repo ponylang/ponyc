@@ -86,9 +86,10 @@ struct NoAllocModule
 // for module summaries. The check of a \noalloc\ method needs the body of every
 // function that the method can reach through direct calls or virtual calls
 // devirtualized during LTO. A non-\noalloc\ function that it can run through a
-// vtable gets PONY_ATTR_VIRTUAL_TARGET, and its own module checks it; \noalloc\
-// virtual targets are imported through PONY_MD_NOALLOC_VIRTUAL_TARGETS without
-// adding PONY_ATTR_VIRTUAL_TARGET or PONY_MD_CALL_TARGETS entries.
+// vtable gets PONY_ATTR_VIRTUAL_TARGET, and its own module checks it.
+// ThinLTO imports \noalloc\ virtual targets through
+// PONY_MD_NOALLOC_VIRTUAL_TARGETS without adding PONY_ATTR_VIRTUAL_TARGET
+// or PONY_MD_CALL_TARGETS entries.
 //
 // If nothing that such a call can run has anything to find even now, the call
 // gets PONY_ATTR_NOALLOC. Otherwise LTO can still remove the call or the
@@ -213,9 +214,9 @@ static NoAllocPrep prepare_noalloc_modules(compile_t* c)
         bool scalar_only_noinline_noalloc =
           is_scalar_only_noinline_noalloc(callee, mod);
 
-        // Import cross-module generated callees, including \noinline\ \noalloc\
-        // ones with pointer-containing parameters so ThinLTO has their bodies
-        // for FunctionAttrs and HeapToStack.
+        // Import cross-module generated callees, including
+        // \noinline\ \noalloc\ ones with pointer-containing parameters so
+        // ThinLTO has their bodies for FunctionAttrs and HeapToStack.
         if((callee->getParent() != mod) &&
           callee->hasFnAttribute(PONY_ATTR_GENERATED) &&
           !callee->hasFnAttribute(PONY_ATTR_NEEDS_FFI) &&

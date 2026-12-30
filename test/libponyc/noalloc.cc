@@ -14631,9 +14631,8 @@ TEST_F(NoAllocLTOTest, NoAllocBareIntersectionDoesNotMarkUnrelatedSubtype)
     EXPECT_FALSE(run_noalloc_check()) << errors_text();
   }
 
-  // Negative control: a \noalloc\ caller calling I.@m via a non-\noalloc\
-  // helper must be rejected when NotT is reachable, even if both(x: (T & I))
-  // is also called.
+  // Reject a \noalloc\ caller calling I.@m via a non-\noalloc\ helper
+  // when NotT is reachable, even if both(x: (T & I)) is also called.
   {
     SCOPED_TRACE("negative control");
     const char* src =
@@ -15261,8 +15260,8 @@ TEST_F(NoAllocLTOTest, NoAllocUnionOfIntersections)
     EXPECT_FALSE(run_noalloc_check()) << errors_text();
   }
 
-  // When every union branch has an intersection member guaranteeing \noalloc\
-  // without boxing, a \noalloc\ caller passes in every member order.
+  // When every union branch has an intersection member guaranteeing
+  // \noalloc\ without boxing, a \noalloc\ caller passes in every member order.
   for(const char* type : {
     "((T1 & I) | (T2 & I))",
     "((I & T1) | (I & T2))",
@@ -16927,8 +16926,8 @@ TEST_F(NoAllocLTOTest, NoAllocReachableForwardingDoesNotTrap)
 #ifndef PLATFORM_IS_ILP32
 TEST_F(NoAllocLTOTest, NoAllocConvertsLikeRequiresBaseNoAlloc)
 {
-  // A call on a non-\noalloc\ intersection (I & J) must not inherit \noalloc\
-  // from an unrelated trait Key that shares I's signature on C.
+  // A call on a non-\noalloc\ intersection (I & J) must not inherit
+  // \noalloc\ from an unrelated trait Key that shares I's signature on C.
   const char* src =
     "interface Named\n"
     "  fun name(): String\n"
@@ -18019,8 +18018,8 @@ TEST_F(NoAllocLTOTest, NoAllocBareAddressofPreservesCheckedABI)
 
 TEST_F(NoAllocLTOTest, NoAllocBareForwardingDoesNotInheritInlinePolicy)
 {
-  // Forwarding wrappers must not inherit \noinline\, \inline\, or \inline(N)\
-  // from either intersection member's declaration in either member order.
+  // Forwarding wrappers must not inherit \noinline\, \inline\, or
+  // \inline(N)\ from either intersection member in either member order.
   for(const char* ann : {"noinline", "inline", "inline(100)"})
   {
     for(const char* type : {"(T & I)", "(I & T)"})

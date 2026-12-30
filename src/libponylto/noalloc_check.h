@@ -21,8 +21,8 @@ namespace pony {
 // localizes imported non-\noalloc\ Pony functions reachable from functions with
 // their own check, keeping their bodies for NoAllocCheck while keeping bare
 // method address uses on the original symbol and cloning an internal copy for
-// direct and uninlined checked calls. It keeps LTO from inlining a \noalloc\
-// function where nothing checks the result, if the function is from another
+// direct and uninlined checked calls. It keeps LTO from inlining a
+// \noalloc\ function where nothing checks the result, if it is from another
 // module or can run a call with PONY_ATTR_RECORDED_CALL. Inside checked
 // functions, it also marks with noinline and PONY_ATTR_TARGET_REACH_NOINLINE
 // any call that has no local-allocation argument and can run a non-noinline
@@ -52,8 +52,9 @@ private:
   bool hold;
 };
 
-// Inlines PONY_ATTR_HELD_CHECKED virtual targets into local \noalloc\
-// functions, PONY_MD_NOALLOC_VERSION copies, PONY_ATTR_HELD_CHECKED targets,
+// Inlines PONY_ATTR_HELD_CHECKED virtual targets into local
+// \noalloc\ functions, PONY_MD_NOALLOC_VERSION copies,
+// PONY_ATTR_HELD_CHECKED targets,
 // and PONY_ATTR_CHECKED_ONLY copies during CGSCC optimization (before
 // SimplifyAllocatingFunctions, HeapToStack, and before
 // EliminateAvailableExternallyPass drops imported bodies and descriptor
