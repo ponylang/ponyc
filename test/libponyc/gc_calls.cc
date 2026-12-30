@@ -1977,4 +1977,561 @@ TEST_F(GcCalls, DeadFrameCleanupHandlesMixedParentCyclesWritesAndConstFrames)
   EXPECT_EQ(1u, phis);
   EXPECT_EQ(1u, records);
 }
+
+TEST_F(GcCalls, CanAllocateFollowsMergeFunctionsThunksAndMergedCalls)
+{
+  struct MergeCase
+  {
+    const char* name;
+    const char* datalayout;
+    const char* defs;
+    bool expect_redirect;
+  };
+  const MergeCase cases[] = {
+    {"isomorphic_struct_rauw",
+      "target datalayout = \"p:64:64\"\n",
+      "%tA = type { [2 x ptr], <2 x i64> }\n"
+      "%tB = type { [2 x i64], <2 x ptr> }\n"
+      "define fastcc %tB @survivor(ptr %p) { ret %tB zeroinitializer }\n"
+      "define fastcc %tA @work(ptr %p) {\n"
+      "  %r = tail call fastcc %tA @survivor(ptr %p)\n"
+      "  ret %tA %r\n"
+      "}\n"
+      "define fastcc %tA @collect(ptr %p, ptr %parent) {\n"
+      "  %r = call fastcc %tA @work(ptr %p)\n"
+      "  ret %tA %r\n"
+      "}\n"
+      "define fastcc %tA @caller(ptr %p) {\n"
+      "  %r = call fastcc %tA @collect(ptr %p, ptr null)\n"
+      "  ret %tA %r\n"
+      "}\n", true},
+    {"ptr_int_64_rauw",
+      "target datalayout = \"p:64:64\"\n",
+      "define fastcc i64 @survivor(i64 %x) { ret i64 %x }\n"
+      "define fastcc ptr @work(ptr %p) {\n"
+      "  %r = tail call fastcc ptr @survivor(ptr %p)\n"
+      "  ret ptr %r\n"
+      "}\n"
+      "define fastcc ptr @collect(ptr %p, ptr %parent) { ret ptr %p }\n"
+      "define fastcc ptr @caller(ptr %p) {\n"
+      "  %r = call fastcc ptr @collect(ptr %p, ptr null)\n"
+      "  ret ptr %r\n"
+      "}\n", true},
+    {"ptr_int_32_rauw",
+      "target datalayout = \"p:32:32\"\n",
+      "define fastcc i32 @survivor(i32 %x) { ret i32 %x }\n"
+      "define fastcc ptr @work(ptr %p) {\n"
+      "  %r = tail call fastcc ptr @survivor(ptr %p)\n"
+      "  ret ptr %r\n"
+      "}\n"
+      "define fastcc ptr @collect(ptr %p, ptr %parent) { ret ptr %p }\n"
+      "define fastcc ptr @caller(ptr %p) {\n"
+      "  %r = call fastcc ptr @collect(ptr %p, ptr null)\n"
+      "  ret ptr %r\n"
+      "}\n", true},
+    {"write_thunk_inttoptr",
+      "target datalayout = \"p:64:64\"\n",
+      "define fastcc i64 @survivor(i64 %x) { ret i64 %x }\n"
+      "define fastcc ptr @work(ptr %p) {\n"
+      "  %i = ptrtoint ptr %p to i64\n"
+      "  %r = tail call fastcc i64 @survivor(i64 %i)\n"
+      "  %q = inttoptr i64 %r to ptr\n"
+      "  ret ptr %q\n"
+      "}\n"
+      "define fastcc ptr @collect(ptr %p, ptr %parent) { ret ptr %p }\n"
+      "define fastcc ptr @caller(ptr %p) {\n"
+      "  %r = call fastcc ptr @collect(ptr %p, ptr null)\n"
+      "  ret ptr %r\n"
+      "}\n", true},
+    {"direct_caller_merged_helper",
+      "target datalayout = \"p:64:64\"\n",
+      "%tA = type { i64, i64 }\n"
+      "%tB = type { i64, i64 }\n"
+      "define fastcc %tB @survivor(i64 %n) {\n"
+      "  %a = insertvalue %tB poison, i64 %n, 0\n"
+      "  %b = insertvalue %tB %a, i64 1, 1\n"
+      "  ret %tB %b\n"
+      "}\n"
+      "define fastcc i64 @work(i64 %n) {\n"
+      "  %r = call fastcc %tA @survivor(i64 %n)\n"
+      "  %v = extractvalue %tA %r, 0\n"
+      "  ret i64 %v\n"
+      "}\n"
+      "define fastcc i64 @collect(i64 %n, ptr %parent) { ret i64 %n }\n"
+      "define fastcc i64 @caller(i64 %n) {\n"
+      "  %r = call fastcc i64 @collect(i64 %n, ptr null)\n"
+      "  ret i64 %r\n"
+      "}\n", true},
+    {"allocating_survivor",
+      "target datalayout = \"p:64:64\"\n",
+      "declare ptr @pony_alloc_small(ptr, i32)\n"
+      "define fastcc i64 @survivor(ptr %ctx) {\n"
+      "  %p = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+      "  %i = ptrtoint ptr %p to i64\n"
+      "  ret i64 %i\n"
+      "}\n"
+      "define fastcc ptr @work(ptr %ctx) {\n"
+      "  %r = tail call fastcc ptr @survivor(ptr %ctx)\n"
+      "  ret ptr %r\n"
+      "}\n"
+      "define fastcc ptr @collect(ptr %ctx, ptr %parent) { ret ptr %ctx }\n"
+      "define fastcc ptr @caller(ptr %ctx) {\n"
+      "  %r = call fastcc ptr @collect(ptr %ctx, ptr null)\n"
+      "  ret ptr %r\n"
+      "}\n", false},
+    {"indirect_call",
+      "target datalayout = \"p:64:64\"\n",
+      "define fastcc ptr @work(ptr %fn) {\n"
+      "  %r = call fastcc ptr %fn()\n"
+      "  ret ptr %r\n"
+      "}\n"
+      "define fastcc ptr @collect(ptr %fn, ptr %parent) { ret ptr %fn }\n"
+      "define fastcc ptr @caller(ptr %fn) {\n"
+      "  %r = call fastcc ptr @collect(ptr %fn, ptr null)\n"
+      "  ret ptr %r\n"
+      "}\n", false},
+    {"mismatched_decl",
+      "target datalayout = \"p:64:64\"\n",
+      "%tA = type { i64 }\n"
+      "%tB = type { i64 }\n"
+      "declare fastcc %tB @survivor()\n"
+      "define fastcc %tA @work() {\n"
+      "  %r = call fastcc %tA @survivor()\n"
+      "  ret %tA %r\n"
+      "}\n"
+      "define fastcc %tA @collect(ptr %parent) { ret %tA zeroinitializer }\n"
+      "define fastcc %tA @caller() {\n"
+      "  %r = call fastcc %tA @collect(ptr null)\n"
+      "  ret %tA %r\n"
+      "}\n", false},
+    {"i8_vs_ptr",
+      "target datalayout = \"p:64:64\"\n",
+      "define fastcc i8 @survivor() { ret i8 0 }\n"
+      "define fastcc ptr @work() {\n"
+      "  %r = call fastcc ptr @survivor()\n"
+      "  ret ptr %r\n"
+      "}\n"
+      "define fastcc ptr @collect(ptr %parent) { ret ptr null }\n"
+      "define fastcc ptr @caller() {\n"
+      "  %r = call fastcc ptr @collect(ptr null)\n"
+      "  ret ptr %r\n"
+      "}\n", false},
+    {"i64_vs_double",
+      "target datalayout = \"p:64:64\"\n",
+      "define fastcc double @survivor() { ret double 0.0 }\n"
+      "define fastcc i64 @work() {\n"
+      "  %r = call fastcc i64 @survivor()\n"
+      "  ret i64 %r\n"
+      "}\n"
+      "define fastcc i64 @collect(ptr %parent) { ret i64 0 }\n"
+      "define fastcc i64 @caller() {\n"
+      "  %r = call fastcc i64 @collect(ptr null)\n"
+      "  ret i64 %r\n"
+      "}\n", false},
+    {"addrspace1_ptr_vs_i64",
+      "target datalayout = \"p:64:64\"\n",
+      "define fastcc i64 @survivor() { ret i64 0 }\n"
+      "define fastcc ptr addrspace(1) @work() {\n"
+      "  %r = call fastcc ptr addrspace(1) @survivor()\n"
+      "  ret ptr addrspace(1) %r\n"
+      "}\n"
+      "define fastcc ptr addrspace(1) @collect(ptr %parent) {\n"
+      "  ret ptr addrspace(1) null\n"
+      "}\n"
+      "define fastcc ptr addrspace(1) @caller() {\n"
+      "  %r = call fastcc ptr addrspace(1) @collect(ptr null)\n"
+      "  ret ptr addrspace(1) %r\n"
+      "}\n", false},
+    {"packed_vs_unpacked_struct",
+      "target datalayout = \"p:64:64\"\n",
+      "%tA = type <{ i64, i64 }>\n"
+      "%tB = type { i64, i64 }\n"
+      "define fastcc %tB @survivor() { ret %tB zeroinitializer }\n"
+      "define fastcc %tA @work() {\n"
+      "  %r = call fastcc %tA @survivor()\n"
+      "  ret %tA %r\n"
+      "}\n"
+      "define fastcc %tA @collect(ptr %parent) { ret %tA zeroinitializer }\n"
+      "define fastcc %tA @caller() {\n"
+      "  %r = call fastcc %tA @collect(ptr null)\n"
+      "  ret %tA %r\n"
+      "}\n", false},
+    {"wrong_arity",
+      "target datalayout = \"p:64:64\"\n",
+      "define fastcc i64 @survivor(i64 %a, i64 %b) { ret i64 %a }\n"
+      "define fastcc i64 @work(i64 %a) {\n"
+      "  %r = call fastcc i64 @survivor(i64 %a)\n"
+      "  ret i64 %r\n"
+      "}\n"
+      "define fastcc i64 @collect(i64 %a, ptr %parent) { ret i64 %a }\n"
+      "define fastcc i64 @caller(i64 %a) {\n"
+      "  %r = call fastcc i64 @collect(i64 %a, ptr null)\n"
+      "  ret i64 %r\n"
+      "}\n", false},
+    {"wrong_cc",
+      "target datalayout = \"p:64:64\"\n",
+      "define i64 @survivor() { ret i64 0 }\n"
+      "define fastcc ptr @work() {\n"
+      "  %r = call fastcc ptr @survivor()\n"
+      "  ret ptr %r\n"
+      "}\n"
+      "define fastcc ptr @collect(ptr %parent) { ret ptr null }\n"
+      "define fastcc ptr @caller() {\n"
+      "  %r = call fastcc ptr @collect(ptr null)\n"
+      "  ret ptr %r\n"
+      "}\n", false},
+    {"vararg",
+      "target datalayout = \"p:64:64\"\n",
+      "define i64 @survivor(i64 %a, ...) { ret i64 %a }\n"
+      "define ptr @work(ptr %a) {\n"
+      "  %r = call ptr (ptr, ...) @survivor(ptr %a)\n"
+      "  ret ptr %r\n"
+      "}\n"
+      "define ptr @collect(ptr %a, ptr %parent) { ret ptr %a }\n"
+      "define ptr @caller(ptr %a) {\n"
+      "  %r = call ptr @collect(ptr %a, ptr null)\n"
+      "  ret ptr %r\n"
+      "}\n", false},
+    {"arg_type_mismatch",
+      "target datalayout = \"p:64:64\"\n",
+      "define fastcc i64 @survivor(double %x) { ret i64 0 }\n"
+      "define fastcc i64 @work(i64 %x) {\n"
+      "  %r = call fastcc i64 @survivor(i64 %x)\n"
+      "  ret i64 %r\n"
+      "}\n"
+      "define fastcc i64 @collect(i64 %x, ptr %parent) { ret i64 %x }\n"
+      "define fastcc i64 @caller(i64 %x) {\n"
+      "  %r = call fastcc i64 @collect(i64 %x, ptr null)\n"
+      "  ret i64 %r\n"
+      "}\n", false},
+    {"weak_merged_survivor",
+      "target datalayout = \"p:64:64\"\n",
+      "define weak fastcc i64 @survivor(i64 %x) { ret i64 %x }\n"
+      "define fastcc ptr @work(ptr %p) {\n"
+      "  %r = tail call fastcc ptr @survivor(ptr %p)\n"
+      "  ret ptr %r\n"
+      "}\n"
+      "define fastcc ptr @collect(ptr %p, ptr %parent) { ret ptr %p }\n"
+      "define fastcc ptr @caller(ptr %p) {\n"
+      "  %r = call fastcc ptr @collect(ptr %p, ptr null)\n"
+      "  ret ptr %r\n"
+      "}\n", false},
+    {"struct_field_count_mismatch",
+      "target datalayout = \"p:64:64\"\n",
+      "%tA = type { i64 }\n"
+      "%tB = type { i64, i64 }\n"
+      "define fastcc %tB @survivor() { ret %tB zeroinitializer }\n"
+      "define fastcc %tA @work() {\n"
+      "  %r = call fastcc %tA @survivor()\n"
+      "  ret %tA %r\n"
+      "}\n"
+      "define fastcc %tA @collect(ptr %parent) { ret %tA zeroinitializer }\n"
+      "define fastcc %tA @caller() {\n"
+      "  %r = call fastcc %tA @collect(ptr null)\n"
+      "  ret %tA %r\n"
+      "}\n", false},
+    {"array_length_mismatch",
+      "target datalayout = \"p:64:64\"\n",
+      "define fastcc [2 x i64] @survivor() { ret [2 x i64] zeroinitializer }\n"
+      "define fastcc [3 x i64] @work() {\n"
+      "  %r = call fastcc [3 x i64] @survivor()\n"
+      "  ret [3 x i64] %r\n"
+      "}\n"
+      "define fastcc [3 x i64] @collect(ptr %parent) {\n"
+      "  ret [3 x i64] zeroinitializer\n"
+      "}\n"
+      "define fastcc [3 x i64] @caller() {\n"
+      "  %r = call fastcc [3 x i64] @collect(ptr null)\n"
+      "  ret [3 x i64] %r\n"
+      "}\n", false},
+    {"vector_count_mismatch",
+      "target datalayout = \"p:64:64\"\n",
+      "define fastcc <2 x i64> @survivor() { ret <2 x i64> zeroinitializer }\n"
+      "define fastcc <4 x i64> @work() {\n"
+      "  %r = call fastcc <4 x i64> @survivor()\n"
+      "  ret <4 x i64> %r\n"
+      "}\n"
+      "define fastcc <4 x i64> @collect(ptr %parent) {\n"
+      "  ret <4 x i64> zeroinitializer\n"
+      "}\n"
+      "define fastcc <4 x i64> @caller() {\n"
+      "  %r = call fastcc <4 x i64> @collect(ptr null)\n"
+      "  ret <4 x i64> %r\n"
+      "}\n", false},
+  };
+  for(bool early : {false, true})
+  {
+    for(const MergeCase& c : cases)
+    {
+      SCOPED_TRACE(c.name);
+      SCOPED_TRACE(early ? "early" : "late");
+      ASSERT_NO_FATAL_FAILURE(optimize_module(
+        std::string(c.datalayout) + c.defs, early));
+      EXPECT_EQ(module->getFunction(c.expect_redirect ? "work" : "collect"),
+        callee_of_caller());
+    }
+  }
+}
+
+TEST_F(GcCalls, OptimizePairHandlesCollectingUsedAsCalleeAndArg)
+{
+  for(bool early : {false, true})
+  {
+    SCOPED_TRACE(early ? "early" : "late");
+    ASSERT_NO_FATAL_FAILURE(optimize_module(R"(
+      define ptr @work(ptr %p) { ret ptr %p }
+      define ptr @collect(ptr %p, ptr %parent) { ret ptr %p }
+      define ptr @caller() {
+        %r = call ptr @collect(ptr @collect, ptr null)
+        ret ptr %r
+      }
+    )", early));
+    EXPECT_EQ(module->getFunction("work"), callee_of_caller());
+    auto* caller = module->getFunction("caller");
+    ASSERT_NE(nullptr, caller);
+    auto* call = llvm::dyn_cast<llvm::CallInst>(
+      &caller->getEntryBlock().front());
+    ASSERT_NE(nullptr, call);
+    EXPECT_EQ(module->getFunction("collect"), call->getArgOperand(0));
+  }
+}
+
+TEST_F(GcCalls, UnusedParamForwardedThroughMergeFunctionsThunkRedirects)
+{
+  ASSERT_NO_FATAL_FAILURE(optimize_module(R"(
+    target datalayout = "p:64:64"
+    %tA = type { i64, i64 }
+    %tB = type { i64, i64 }
+    define fastcc %tB @survivor(ptr noundef dereferenceable(8) %this, i64 %n)
+      !dbg !10 {
+      call void @llvm.dbg.value(metadata ptr %this, metadata !11,
+        metadata !DIExpression()), !dbg !12
+      %a = insertvalue %tB poison, i64 %n, 0
+      %b = insertvalue %tB %a, i64 3, 1
+      ret %tB %b
+    }
+    define fastcc %tA @work(ptr noundef dereferenceable(8) %this, i64 %n)
+      !dbg !20 {
+      call void @llvm.dbg.value(metadata ptr %this, metadata !21,
+        metadata !DIExpression()), !dbg !22
+      %r = tail call fastcc %tA @survivor(
+        ptr noundef dereferenceable(8) %this, i64 %n)
+      ret %tA %r
+    }
+    define fastcc %tA @collect(ptr %this, i64 %n, ptr %parent) {
+      %a = insertvalue %tA poison, i64 %n, 0
+      %b = insertvalue %tA %a, i64 3, 1
+      ret %tA %b
+    }
+    define fastcc %tA @caller(i64 %n) {
+      %r = call fastcc %tA @collect(ptr poison, i64 %n, ptr null)
+      ret %tA %r
+    }
+    declare void @llvm.dbg.value(metadata, metadata, metadata)
+    !llvm.dbg.cu = !{!2}
+    !llvm.module.flags = !{!5}
+    !2 = distinct !DICompileUnit(language: DW_LANG_C, file: !3,
+      emissionKind: FullDebug)
+    !3 = !DIFile(filename: "t.pony", directory: "")
+    !5 = !{i32 2, !"Debug Info Version", i32 3}
+    !10 = distinct !DISubprogram(name: "survivor", scope: !3, file: !3,
+      type: !14, unit: !2, spFlags: DISPFlagDefinition)
+    !14 = !DISubroutineType(types: !{})
+    !11 = !DILocalVariable(name: "this", arg: 1, scope: !10, file: !3,
+      type: !13)
+    !13 = !DIBasicType(name: "ptr", size: 64, encoding: DW_ATE_address)
+    !12 = !DILocation(line: 1, scope: !10)
+    !20 = distinct !DISubprogram(name: "work", scope: !3, file: !3,
+      type: !14, unit: !2, spFlags: DISPFlagDefinition)
+    !21 = !DILocalVariable(name: "this", arg: 1, scope: !20, file: !3,
+      type: !13)
+    !22 = !DILocation(line: 2, scope: !20)
+  )", true));
+  auto* work = module->getFunction("work");
+  auto* survivor = module->getFunction("survivor");
+  ASSERT_NE(nullptr, work);
+  ASSERT_NE(nullptr, survivor);
+  EXPECT_EQ(work, callee_of_caller());
+  EXPECT_FALSE(work->hasParamAttribute(0, llvm::Attribute::NoUndef));
+  EXPECT_FALSE(work->hasParamAttribute(0, llvm::Attribute::Dereferenceable));
+  auto* fwd = llvm::dyn_cast<llvm::CallInst>(&work->getEntryBlock().front());
+  ASSERT_NE(nullptr, fwd);
+  EXPECT_EQ(work->getArg(0), fwd->getArgOperand(0));
+  EXPECT_FALSE(work->getArg(0)->isUsedByMetadata());
+  EXPECT_FALSE(fwd->getAttributes().hasParamAttr(0, llvm::Attribute::NoUndef));
+  EXPECT_FALSE(
+    fwd->getAttributes().hasParamAttr(0, llvm::Attribute::Dereferenceable));
+  EXPECT_FALSE(survivor->hasParamAttribute(0, llvm::Attribute::NoUndef));
+  EXPECT_FALSE(
+    survivor->hasParamAttribute(0, llvm::Attribute::Dereferenceable));
+  EXPECT_FALSE(survivor->getArg(0)->isUsedByMetadata());
+
+  ASSERT_NO_FATAL_FAILURE(optimize_module(R"(
+    target datalayout = "p:64:64"
+    define fastcc i64 @survivor(i64 noundef %a, i64 %n) {
+      %done = icmp eq i64 %n, 0
+      br i1 %done, label %out, label %rec
+    rec:
+      %next = sub i64 %n, 1
+      %r = call fastcc i64 @survivor(i64 noundef %a, i64 %next)
+      ret i64 %r
+    out:
+      ret i64 %n
+    }
+    define fastcc i64 @work(ptr noundef %this, i64 %n) {
+      %i = ptrtoint ptr %this to i64
+      %r = tail call fastcc i64 @survivor(i64 noundef %i, i64 %n)
+      ret i64 %r
+    }
+    define fastcc i64 @collect(ptr %this, i64 %n, ptr %parent) { ret i64 %n }
+    define fastcc i64 @caller(ptr %p, i64 %n) {
+      %r = call fastcc i64 @collect(ptr %p, i64 %n, ptr null)
+      ret i64 %r
+    }
+  )", true));
+  work = module->getFunction("work");
+  survivor = module->getFunction("survivor");
+  EXPECT_EQ(work, callee_of_caller());
+  EXPECT_FALSE(work->hasParamAttribute(0, llvm::Attribute::NoUndef));
+  EXPECT_FALSE(survivor->hasParamAttribute(0, llvm::Attribute::NoUndef));
+  llvm::CallInst* work_fwd = nullptr;
+  for(auto& inst : work->getEntryBlock())
+    if(auto* call = llvm::dyn_cast<llvm::CallInst>(&inst))
+      work_fwd = call;
+  ASSERT_NE(nullptr, work_fwd);
+  EXPECT_FALSE(
+    work_fwd->getAttributes().hasParamAttr(0, llvm::Attribute::NoUndef));
+  llvm::CallInst* rec_call = nullptr;
+  for(auto& bb : *survivor)
+    for(auto& inst : bb)
+      if(auto* call = llvm::dyn_cast<llvm::CallInst>(&inst))
+        rec_call = call;
+  ASSERT_NE(nullptr, rec_call);
+  EXPECT_FALSE(
+    rec_call->getAttributes().hasParamAttr(0, llvm::Attribute::NoUndef));
+
+  struct RejectCase
+  {
+    const char* name;
+    const char* defs;
+  };
+  const RejectCase rejects[] = {
+    {"survivor_reads_param",
+      "define fastcc i64 @survivor(ptr noundef %this, i64 %n) {\n"
+      "  %v = load i64, ptr %this\n"
+      "  %r = add i64 %v, %n\n"
+      "  ret i64 %r\n"
+      "}\n"
+      "define fastcc i64 @work(ptr noundef %this, i64 %n) {\n"
+      "  %r = tail call fastcc i64 @survivor(ptr noundef %this, i64 %n)\n"
+      "  ret i64 %r\n"
+      "}\n"
+      "define fastcc i64 @collect(ptr %this, i64 %n, ptr %parent) {\n"
+      "  ret i64 %n\n"
+      "}\n"
+      "define fastcc i64 @caller(ptr %p, i64 %n) {\n"
+      "  %r = call fastcc i64 @collect(ptr %p, i64 %n, ptr null)\n"
+      "  ret i64 %r\n"
+      "}\n"},
+    {"byval_forwarded_param",
+      "define fastcc i64 @survivor(ptr byval(i64) %this, i64 %n) {\n"
+      "  ret i64 %n\n"
+      "}\n"
+      "define fastcc i64 @work(ptr noundef %this, i64 %n) {\n"
+      "  %r = tail call fastcc i64 @survivor(ptr byval(i64) %this, i64 %n)\n"
+      "  ret i64 %r\n"
+      "}\n"
+      "define fastcc i64 @collect(ptr %this, i64 %n, ptr %parent) {\n"
+      "  ret i64 %n\n"
+      "}\n"
+      "define fastcc i64 @caller(ptr %p, i64 %n) {\n"
+      "  %r = call fastcc i64 @collect(ptr %p, i64 %n, ptr null)\n"
+      "  ret i64 %r\n"
+      "}\n"},
+    {"byref_forwarded_param",
+      "define fastcc i64 @survivor(ptr byref(i64) %this, i64 %n) {\n"
+      "  ret i64 %n\n"
+      "}\n"
+      "define fastcc i64 @work(ptr noundef %this, i64 %n) {\n"
+      "  %r = tail call fastcc i64 @survivor(ptr byref(i64) %this, i64 %n)\n"
+      "  ret i64 %r\n"
+      "}\n"
+      "define fastcc i64 @collect(ptr %this, i64 %n, ptr %parent) {\n"
+      "  ret i64 %n\n"
+      "}\n"
+      "define fastcc i64 @caller(ptr %p, i64 %n) {\n"
+      "  %r = call fastcc i64 @collect(ptr %p, i64 %n, ptr null)\n"
+      "  ret i64 %r\n"
+      "}\n"},
+    {"root_byval_param",
+      "define fastcc i64 @work(ptr noundef byval(i64) %this, i64 %n) {\n"
+      "  ret i64 %n\n"
+      "}\n"
+      "define fastcc i64 @collect(ptr byval(i64) %this, i64 %n, ptr %p) {\n"
+      "  ret i64 %n\n"
+      "}\n"
+      "define fastcc i64 @caller(ptr %p, i64 %n) {\n"
+      "  %r = call fastcc i64 @collect(ptr byval(i64) %p, i64 %n, ptr null)\n"
+      "  ret i64 %r\n"
+      "}\n"},
+    {"musttail_forwarded_param",
+      "define fastcc i64 @survivor(ptr noundef %this, i64 %n) {\n"
+      "  ret i64 %n\n"
+      "}\n"
+      "define fastcc i64 @work(ptr noundef %this, i64 %n) {\n"
+      "  %r = musttail call fastcc i64 @survivor(ptr noundef %this, i64 %n)\n"
+      "  ret i64 %r\n"
+      "}\n"
+      "define fastcc i64 @collect(ptr %this, i64 %n, ptr %parent) {\n"
+      "  ret i64 %n\n"
+      "}\n"
+      "define fastcc i64 @caller(ptr %p, i64 %n) {\n"
+      "  %r = call fastcc i64 @collect(ptr %p, i64 %n, ptr null)\n"
+      "  ret i64 %r\n"
+      "}\n"},
+    {"available_externally_survivor",
+      "define available_externally fastcc i64 @survivor("
+      "ptr dereferenceable(8) %this, i64 %n) {\n"
+      "  ret i64 %n\n"
+      "}\n"
+      "define fastcc i64 @work(ptr noundef %this, i64 %n) {\n"
+      "  %r = tail call fastcc i64 @survivor("
+      "ptr dereferenceable(8) %this, i64 %n)\n"
+      "  ret i64 %r\n"
+      "}\n"
+      "define fastcc i64 @collect(ptr %this, i64 %n, ptr %parent) {\n"
+      "  ret i64 %n\n"
+      "}\n"
+      "define fastcc i64 @caller(ptr %p, i64 %n) {\n"
+      "  %r = call fastcc i64 @collect(ptr %p, i64 %n, ptr null)\n"
+      "  ret i64 %r\n"
+      "}\n"},
+    {"linkonce_odr_survivor",
+      "define linkonce_odr fastcc i64 @survivor("
+      "ptr dereferenceable(8) %this, i64 %n) {\n"
+      "  ret i64 %n\n"
+      "}\n"
+      "define fastcc i64 @work(ptr noundef %this, i64 %n) {\n"
+      "  %r = tail call fastcc i64 @survivor("
+      "ptr dereferenceable(8) %this, i64 %n)\n"
+      "  ret i64 %r\n"
+      "}\n"
+      "define fastcc i64 @collect(ptr %this, i64 %n, ptr %parent) {\n"
+      "  ret i64 %n\n"
+      "}\n"
+      "define fastcc i64 @caller(ptr %p, i64 %n) {\n"
+      "  %r = call fastcc i64 @collect(ptr %p, i64 %n, ptr null)\n"
+      "  ret i64 %r\n"
+      "}\n"},
+  };
+  for(const RejectCase& c : rejects)
+  {
+    SCOPED_TRACE(c.name);
+    ASSERT_NO_FATAL_FAILURE(optimize_module(c.defs, true));
+    EXPECT_EQ(module->getFunction("collect"), callee_of_caller());
+    EXPECT_TRUE(
+      module->getFunction("work")->hasParamAttribute(0,
+        llvm::Attribute::NoUndef));
+  }
+}
 }

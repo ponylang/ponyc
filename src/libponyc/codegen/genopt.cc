@@ -583,7 +583,8 @@ static void keep_gc_entry_pairs(Module &module)
     Attribute attr = collecting.getFnAttribute(PONY_ATTR_GC_ORIGINAL);
     if(!attr.isValid() || collecting.isDeclaration())
       continue;
-    if(Function* ordinary = module.getFunction(attr.getValueAsString()))
+    Function* ordinary = module.getFunction(attr.getValueAsString());
+    if((ordinary != nullptr) && !ordinary->isDeclaration())
     {
       entries.push_back(ordinary);
       entries.push_back(&collecting);
@@ -593,6 +594,11 @@ static void keep_gc_entry_pairs(Module &module)
   if(entries.empty())
     return;
 
+  // Runs after MergeFunctionsPass so PONY_ATTR_GC_ORIGINAL keeps collecting
+  // copies of different ordinary methods from merging, and so MergeFunctions
+  // cannot replace an ordinary method in the table with a survivor that has a
+  // different LLVM signature.
+  //
   // The table takes the address of both functions. That keeps LLVM from
   // changing either one in place to fit only its current callers, for example
   // by adding argument attributes derived from those callers, changing its
@@ -734,7 +740,6 @@ static bool pony_opt_module(compile_t* c, LLVMModuleRef module,
     {
       unwrap(module)->addModuleFlag(Module::Max,
         PONY_MODULE_FLAG_MIDBEHAVIOR_GC, 1u);
-      keep_gc_entry_pairs(*unwrap(module));
       prepare_noalloc_check(*unwrap(module));
       FunctionPassManager canon;
       canon.addPass(SROAPass(SROAOptions::ModifyCFG));
@@ -763,6 +768,9 @@ static bool pony_opt_module(compile_t* c, LLVMModuleRef module,
       MPM.addPass(createModuleToFunctionPassAdaptor(LintPass(false)));
 
     MPM.run(*unwrap(module), MAM);
+
+    if(c->opt->release)
+      keep_gc_entry_pairs(*unwrap(module));
 
     if(hold_calls)
       release_noalloc_calls(*unwrap(module));
