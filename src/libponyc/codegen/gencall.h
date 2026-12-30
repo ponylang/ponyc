@@ -36,7 +36,9 @@ bool gencall_is_concrete(reach_type_t* t);
 
 // The method of the concrete type sub that a collecting dispatch for the
 // abstract method m would call directly, or NULL if there is none. Doesn't
-// check whether that method gets a collecting copy.
+// check whether that method gets a collecting copy. Returns the instantiation
+// for m->cap rather than its head instantiation because `default_args` are
+// stored per capability.
 reach_method_t* gencall_gc_concrete(compile_t* c, reach_type_t* sub,
   reach_method_t* m);
 

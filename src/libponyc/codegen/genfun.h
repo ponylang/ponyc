@@ -66,6 +66,8 @@ typedef struct compile_method_t
   bool gc_recursive;
 } compile_method_t;
 
+// The collecting copy for m, or for its head instantiation if m is a
+// subordinate.
 LLVMValueRef genfun_gc_target(compile_t* c, reach_type_t* t, reach_method_t* m);
 
 // True if m returns `None`. Its collecting copy then returns nothing, so that a

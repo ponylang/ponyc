@@ -12407,3 +12407,489 @@ TEST_F(CodegenOptimisationTest, PostLinkUnswitchesHoistedLoopsInThinLTO)
     DO(post_link(src, inspect, RootCopies::made, Modules::all, prepare));
   }
 }
+
+TEST_F(CodegenOptimisationTest, FunTagCalledThroughNonTagReceiversGetsCopy)
+{
+  const char* src =
+    "class C\n"
+    "  fun tag churn(n: U64): U64 =>\n"
+    "    var total: U64 = 0\n"
+    "    var i: U64 = 0\n"
+    "    while i < n do\n"
+    "      Array[U64]\n"
+    "      total = total + i\n"
+    "      i = i + 1\n"
+    "    end\n"
+    "    total\n"
+    "primitive P\n"
+    "  fun tag churn(n: U64): U64 =>\n"
+    "    var total: U64 = 0\n"
+    "    var i: U64 = 0\n"
+    "    while i < n do\n"
+    "      Array[U64]\n"
+    "      total = total + i\n"
+    "      i = i + 1\n"
+    "    end\n"
+    "    total\n"
+    "actor Main\n"
+    "  var _sum: U64 = 0\n"
+    "  new create(env: Env) => run(3)\n"
+    "  fun tag self_churn(n: U64): U64 =>\n"
+    "    var total: U64 = 0\n"
+    "    var i: U64 = 0\n"
+    "    while i < n do\n"
+    "      Array[U64]\n"
+    "      total = total + i\n"
+    "      i = i + 1\n"
+    "    end\n"
+    "    total\n"
+    "  fun ref wrapper(c: C ref, n: U64): U64 =>\n"
+    "    Array[U64]\n"
+    "    c.churn(n)\n"
+    "  be run(n: U64) =>\n"
+    "    let c: C ref = C\n"
+    "    let v: C val = recover val C end\n"
+    "    let b: C box = c\n"
+    "    let t: C tag = c\n"
+    "    let r1 = c.churn(n)\n"
+    "    let r2 = v.churn(n)\n"
+    "    let r3 = b.churn(n)\n"
+    "    let r4 = t.churn(n)\n"
+    "    let r5 = this.self_churn(n)\n"
+    "    let r6 = P.churn(n)\n"
+    "    let r7 = wrapper(c, n)\n"
+    "    _sum = r1 + r2 + r3 + r4 + r5 + r6 + r7";
+
+  TEST_COMPILE(src);
+  EXPECT_TRUE(has_copy("C$tag_churn_"));
+  EXPECT_TRUE(has_copy("Main$tag_self_churn_"));
+  EXPECT_TRUE(has_copy("P$tag_churn_"));
+  EXPECT_TRUE(has_copy("Main$ref_wrapper_"));
+
+  for(auto& fn : *llvm::unwrap(compile->module))
+  {
+    llvm::StringRef name = fn.getName();
+    EXPECT_FALSE(name.contains("C$ref_churn_")) << name.str();
+    EXPECT_FALSE(name.contains("C$val_churn_")) << name.str();
+    EXPECT_FALSE(name.contains("C$box_churn_")) << name.str();
+    EXPECT_FALSE(name.contains("Main$ref_self_churn_")) << name.str();
+    EXPECT_FALSE(name.contains("P$val_churn_")) << name.str();
+  }
+
+  llvm::Function* run_fn = nullptr;
+  for(auto* fn : functions_named("Main$tag_run_", ""))
+    if(!fn->getName().ends_with("__send"))
+      run_fn = fn;
+  ASSERT_NE(nullptr, run_fn);
+  size_t c_gc_calls = 0;
+  size_t self_gc_calls = 0;
+  size_t p_gc_calls = 0;
+  size_t wrapper_gc_calls = 0;
+  size_t ordinary_calls = 0;
+  for(auto& block : *run_fn)
+  {
+    for(auto& inst : block)
+    {
+      auto* call = llvm::dyn_cast<llvm::CallBase>(&inst);
+      if(call == nullptr || call->getCalledFunction() == nullptr)
+        continue;
+      llvm::StringRef name = call->getCalledFunction()->getName();
+      if(name.starts_with("C$tag_churn_") && name.ends_with("_.gc"))
+        c_gc_calls++;
+      else if(name.starts_with("Main$tag_self_churn_") &&
+        name.ends_with("_.gc"))
+        self_gc_calls++;
+      else if(name.starts_with("P$tag_churn_") && name.ends_with("_.gc"))
+        p_gc_calls++;
+      else if(name.starts_with("Main$ref_wrapper_") && name.ends_with("_.gc"))
+        wrapper_gc_calls++;
+      else if(name.contains("_churn_") || name.contains("_self_churn_") ||
+        name.contains("_wrapper_"))
+        ordinary_calls++;
+    }
+  }
+  EXPECT_EQ(4u, c_gc_calls);
+  EXPECT_EQ(1u, self_gc_calls);
+  EXPECT_EQ(1u, p_gc_calls);
+  EXPECT_EQ(1u, wrapper_gc_calls);
+  EXPECT_EQ(0u, ordinary_calls);
+}
+
+TEST_F(CodegenOptimisationTest, FunTagDirectCallWithOmittedDefaultGetsCopy)
+{
+  const char* src =
+    "interface I\n"
+    "  fun tag churn(n: U64 = 4): U64\n"
+    "class C is I\n"
+    "  fun tag churn(n: U64 = 4): U64 =>\n"
+    "    var total: U64 = 0\n"
+    "    var i: U64 = 0\n"
+    "    while i < n do\n"
+    "      Array[U64]\n"
+    "      total = total + i\n"
+    "      i = i + 1\n"
+    "    end\n"
+    "    total\n"
+    "actor Main\n"
+    "  var _sum: U64 = 0\n"
+    "  new create(env: Env) => run()\n"
+    "  fun ref call_default[T: I ref](x: T): U64 =>\n"
+    "    Array[U64]\n"
+    "    x.churn()\n"
+    "  be run() =>\n"
+    "    let c: C ref = C\n"
+    "    let r0 = c.churn(2)\n"
+    "    let r1 = call_default[C](c)\n"
+    "    _sum = r0 + r1";
+
+  TEST_COMPILE(src);
+  EXPECT_TRUE(has_copy("C$tag_churn_"));
+  EXPECT_TRUE(functions_named("C$ref_churn_", ".gc").empty());
+  EXPECT_FALSE(functions_named("C$ref_churn$$d0", "").empty());
+
+  auto callers = functions_named("Main$ref_call_default_", ".gc");
+  ASSERT_EQ(1u, callers.size());
+  size_t default_calls = 0;
+  size_t gc_calls = 0;
+  for(auto& block : *callers[0])
+  {
+    for(auto& inst : block)
+    {
+      auto* call = llvm::dyn_cast<llvm::CallBase>(&inst);
+      if(call == nullptr || call->getCalledFunction() == nullptr)
+        continue;
+      llvm::StringRef name = call->getCalledFunction()->getName();
+      if(name.contains("churn$$d0"))
+        default_calls++;
+      else if(name.starts_with("C$tag_churn_") && name.ends_with("_.gc"))
+        gc_calls++;
+    }
+  }
+  EXPECT_EQ(1u, default_calls);
+  EXPECT_EQ(1u, gc_calls);
+}
+
+TEST_F(CodegenOptimisationTest, FunTagRecursionThroughNonTagReceivers)
+{
+  const char* src =
+    "interface IRec\n"
+    "  fun tag irec(n: U64): U64\n"
+    "class IOnly is IRec\n"
+    "  fun tag irec(n: U64): U64 =>\n"
+    "    if n == 0 then return 0 end\n"
+    "    Array[U64]\n"
+    "    irec(n - 1)\n"
+    "interface IRecTail\n"
+    "  fun tag tail_rec(other: IRecTail ref, n: U64): U64\n"
+    "class ITailOnly is IRecTail\n"
+    "  fun tag tail_rec(other: IRecTail ref, n: U64): U64 =>\n"
+    "    if n == 0 then return 0 end\n"
+    "    Array[U64]\n"
+    "    other.tail_rec(other, n - 1)\n"
+    "class SelfRef\n"
+    "  fun tag rec(other: SelfRef ref, n: U64): U64 =>\n"
+    "    if n == 0 then return 0 end\n"
+    "    Array[U64]\n"
+    "    other.rec(other, n - 1)\n"
+    "class Mutual\n"
+    "  fun ref a(n: U64): U64 =>\n"
+    "    if n == 0 then return 0 end\n"
+    "    Array[U64]\n"
+    "    b(this, n - 1)\n"
+    "  fun tag b(m: Mutual ref, n: U64): U64 =>\n"
+    "    if n == 0 then return 0 end\n"
+    "    Array[U64]\n"
+    "    m.a(n - 1)\n"
+    "actor Main\n"
+    "  var _sum: U64 = 0\n"
+    "  new create(env: Env) => run(3)\n"
+    "  be run(n: U64) =>\n"
+    "    let s: SelfRef ref = SelfRef\n"
+    "    let r1 = s.rec(s, n)\n"
+    "    let m: Mutual ref = Mutual\n"
+    "    let r2 = m.a(n)\n"
+    "    let i: IRec ref = IOnly\n"
+    "    let r3 = i.irec(n)\n"
+    "    let to: ITailOnly ref = ITailOnly\n"
+    "    let r4 = to.tail_rec(to, n)\n"
+    "    _sum = r1 + r2 + r3 + r4";
+
+  opt.release = true;
+  TEST_COMPILE(src);
+  EXPECT_TRUE(polls_at_entry("SelfRef$tag_rec_"));
+  EXPECT_TRUE(polls_at_entry("Mutual$ref_a_"));
+  EXPECT_TRUE(polls_at_entry("Mutual$tag_b_"));
+  EXPECT_TRUE(polls_at_entry("IOnly$tag_irec_"));
+  EXPECT_TRUE(polls_at_entry("ITailOnly$tag_tail_rec_"));
+  EXPECT_FALSE(functions_named("IRec$ref_irec_", ".gc.dispatch").empty());
+  EXPECT_FALSE(
+    functions_named("IRecTail$ref_tail_rec_", ".gc.tail_dispatch").empty());
+  EXPECT_TRUE(functions_named("SelfRef$ref_rec_", ".gc").empty());
+  EXPECT_TRUE(functions_named("Mutual$ref_b_", ".gc").empty());
+  EXPECT_TRUE(functions_named("ITailOnly$ref_tail_rec_", ".gc").empty());
+
+  auto has_gc_jump = [&](const char* fn_prefix, const char* callee_prefix,
+    const char* callee_suffix)
+  {
+    auto fns = functions_named(fn_prefix, ".gc");
+    if(fns.size() != 1)
+      return false;
+    for(auto& block : *fns[0])
+    {
+      for(auto& inst : block)
+      {
+        auto* call = llvm::dyn_cast<llvm::CallBase>(&inst);
+        if(call == nullptr || call->getCalledFunction() == nullptr)
+          continue;
+        llvm::StringRef name = call->getCalledFunction()->getName();
+        if(name.starts_with(callee_prefix) && name.ends_with(callee_suffix) &&
+          call->hasFnAttr(PONY_ATTR_GC_JUMP))
+          return true;
+      }
+    }
+    return false;
+  };
+  EXPECT_TRUE(has_gc_jump("SelfRef$tag_rec_", "SelfRef$tag_rec_", "_.gc"));
+  EXPECT_TRUE(has_gc_jump("Mutual$ref_a_", "Mutual$tag_b_", "_.gc"));
+  EXPECT_TRUE(has_gc_jump("Mutual$tag_b_", "Mutual$ref_a_", "_.gc"));
+  EXPECT_TRUE(has_gc_jump("ITailOnly$tag_tail_rec_",
+    "IRecTail$ref_tail_rec_", ".gc.tail_dispatch"));
+
+  auto tail_dispatches =
+    functions_named("IRecTail$ref_tail_rec_", ".gc.tail_dispatch");
+  ASSERT_EQ(1u, tail_dispatches.size());
+  bool found_tail_target = false;
+  for(auto& block : *tail_dispatches[0])
+  {
+    bool calls_target = false;
+    bool target_is_tail = false;
+    bool block_polls = false;
+    for(auto& inst : block)
+    {
+      if(is_poll(inst))
+        block_polls = true;
+      auto* call = llvm::dyn_cast<llvm::CallBase>(&inst);
+      if(call == nullptr || call->getCalledFunction() == nullptr)
+        continue;
+      llvm::StringRef name = call->getCalledFunction()->getName();
+      if(name.starts_with("ITailOnly$tag_tail_rec_") && name.ends_with("_.gc"))
+      {
+        calls_target = true;
+        if(auto* ci = llvm::dyn_cast<llvm::CallInst>(call))
+          target_is_tail = ci->isTailCall();
+      }
+    }
+    if(calls_target)
+    {
+      found_tail_target = true;
+      EXPECT_TRUE(target_is_tail);
+      EXPECT_FALSE(block_polls);
+    }
+  }
+  EXPECT_TRUE(found_tail_target);
+}
+
+TEST_F(CodegenOptimisationTest, FunTagThroughInterfaceAndUnionGetsDispatch)
+{
+  const char* src =
+    "interface ITag\n"
+    "  fun tag churn(n: U64): U64\n"
+    "interface IRef\n"
+    "  fun ref churn(n: U64): U64\n"
+    "interface IDefault\n"
+    "  fun tag churn(n: U64 = 4): U64\n"
+    "class C is (ITag & IRef & IDefault)\n"
+    "  fun tag churn(n: U64 = 4): U64 =>\n"
+    "    var total: U64 = 0\n"
+    "    var i: U64 = 0\n"
+    "    while i < n do\n"
+    "      Array[U64]\n"
+    "      total = total + i\n"
+    "      i = i + 1\n"
+    "    end\n"
+    "    total\n"
+    "class D is (ITag & IRef & IDefault)\n"
+    "  fun tag churn(n: U64 = 4): U64 =>\n"
+    "    var total: U64 = 0\n"
+    "    var i: U64 = 0\n"
+    "    while i < n do\n"
+    "      Array[U64]\n"
+    "      total = total + i\n"
+    "      i = i + 1\n"
+    "    end\n"
+    "    total\n"
+    "class E is IRef\n"
+    "  fun box churn(n: U64): U64 =>\n"
+    "    var total: U64 = 0\n"
+    "    var i: U64 = 0\n"
+    "    while i < n do\n"
+    "      Array[U64]\n"
+    "      total = total + i\n"
+    "      i = i + 1\n"
+    "    end\n"
+    "    total\n"
+    "actor Main\n"
+    "  var _sum: U64 = 0\n"
+    "  new create(env: Env) => run(3)\n"
+    "  fun ref wrap(x: ITag ref, n: U64): U64 =>\n"
+    "    Array[U64]\n"
+    "    x.churn(n)\n"
+    "  be run(n: U64) =>\n"
+    "    let c: C ref = C\n"
+    "    let d: D ref = D\n"
+    "    let e: E ref = E\n"
+    "    // Direct call on C makes C$ref/val/box_churn subordinates.\n"
+    "    let r0 = c.churn(n)\n"
+    "    let ir: ITag ref = if n > 1 then c else d end\n"
+    "    let iv: ITag val = recover val C end\n"
+    "    let ib: ITag box = ir\n"
+    "    let r1 = ir.churn(n)\n"
+    "    let r2 = iv.churn(n)\n"
+    "    let r3 = ib.churn(n)\n"
+    "    let iref: IRef ref = if n > 1 then c else e end\n"
+    "    let r4 = iref.churn(n)\n"
+    "    let u: (C ref | E ref) = if n > 1 then c else e end\n"
+    "    let r5 = u.churn(n)\n"
+    "    let id: IDefault ref = if n > 1 then c else d end\n"
+    "    let r6 = id.churn()\n"
+    "    let r7 = wrap(ir, n)\n"
+    "    _sum = r0 + r1 + r2 + r3 + r4 + r5 + r6 + r7";
+
+  TEST_COMPILE(src);
+  EXPECT_TRUE(has_copy("C$tag_churn_"));
+  EXPECT_TRUE(has_copy("Main$ref_wrap_"));
+  EXPECT_TRUE(functions_named("C$ref_churn_", ".gc").empty());
+  EXPECT_TRUE(functions_named("C$val_churn_", ".gc").empty());
+  EXPECT_TRUE(functions_named("C$box_churn_", ".gc").empty());
+
+  auto calls_c_tag_gc = [&](llvm::Function* fn)
+  {
+    for(auto& block : *fn)
+      for(auto& inst : block)
+        if(auto* call = llvm::dyn_cast<llvm::CallBase>(&inst))
+          if(call->getCalledFunction() != nullptr &&
+            call->getCalledFunction()->getName().starts_with("C$tag_churn_") &&
+            call->getCalledFunction()->getName().ends_with("_.gc"))
+            return true;
+    return false;
+  };
+  auto dispatch_calls_c_tag_gc = [&](const char* dispatch_part)
+  {
+    auto dispatches = functions_named(dispatch_part, ".gc.dispatch");
+    if(dispatches.empty())
+      return false;
+    for(auto* fn : dispatches)
+      if(calls_c_tag_gc(fn))
+        return true;
+    return false;
+  };
+  EXPECT_TRUE(dispatch_calls_c_tag_gc("ITag$ref_churn_"));
+  EXPECT_TRUE(dispatch_calls_c_tag_gc("ITag$val_churn_"));
+  EXPECT_TRUE(dispatch_calls_c_tag_gc("ITag$box_churn_"));
+  EXPECT_TRUE(dispatch_calls_c_tag_gc("IRef$ref_churn_"));
+  EXPECT_TRUE(dispatch_calls_c_tag_gc("IDefault$ref_churn$$p"));
+  auto all_dispatches = functions_named("churn", ".gc.dispatch");
+  // ITag ref/val/box, IRef ref, IDefault ref (omitting), and union (C | E) ref.
+  EXPECT_EQ(6u, all_dispatches.size());
+  for(auto* fn : all_dispatches)
+    EXPECT_TRUE(calls_c_tag_gc(fn)) << fn->getName().str();
+}
+
+TEST_F(CodegenOptimisationTest, FunTagThroughIntersectionGetsDispatch)
+{
+  const char* src =
+    "interface ITagAny\n"
+    "  fun tag work(n: U64): Any val\n"
+    "interface IRefU64\n"
+    "  fun ref work(n: U64): U64\n"
+    "class Impl is (ITagAny & IRefU64)\n"
+    "  fun tag work(n: U64): U64 =>\n"
+    "    var i: U64 = 0\n"
+    "    while i < n do\n"
+    "      Array[U64]\n"
+    "      i = i + 1\n"
+    "    end\n"
+    "    i\n"
+    "actor Main\n"
+    "  var _sum: U64 = 0\n"
+    "  new create(env: Env) => run(3)\n"
+    "  be run(n: U64) =>\n"
+    "    let imp: Impl ref = Impl\n"
+    "    let r0 = imp.work(n)\n"
+    "    let ab: (ITagAny ref & IRefU64 ref) = imp\n"
+    "    let ab_tag: (ITagAny tag & IRefU64 tag) = imp\n"
+    "    let r1 = ab.work(n)\n"
+    "    let r2 = ab_tag.work(n)\n"
+    "    _sum = r0 + r1 + (match r2 | let u: U64 => u else 0 end)";
+
+  TEST_COMPILE(src);
+  EXPECT_TRUE(has_copy("Impl$tag_work_"));
+  EXPECT_TRUE(functions_named("Impl$ref_work_", ".gc").empty());
+  auto dispatches = functions_named("_work_", ".gc.dispatch");
+  EXPECT_EQ(2u, dispatches.size());
+  for(auto* fn : dispatches)
+  {
+    bool calls_impl_gc = false;
+    for(auto& block : *fn)
+      for(auto& inst : block)
+        if(auto* call = llvm::dyn_cast<llvm::CallBase>(&inst))
+          if(call->getCalledFunction() != nullptr &&
+            call->getCalledFunction()->getName().starts_with(
+              "Impl$tag_work_") &&
+            call->getCalledFunction()->getName().ends_with("_.gc"))
+            calls_impl_gc = true;
+    EXPECT_TRUE(calls_impl_gc) << fn->getName().str();
+  }
+}
+
+TEST_F(CodegenOptimisationTest, FunTagSmallHelperAndDefaultInTailPosition)
+{
+  const char* src =
+    "trait val THelper\n"
+    "  fun tag add_default(x: U64, d: U64 = 1): U64 => x + d\n"
+    "primitive Helper is THelper\n"
+    "  fun tag add_default(x: U64, d: U64 = 1): U64 => x + d\n"
+    "actor Main\n"
+    "  var _sum: U64 = 0\n"
+    "  new create(env: Env) => run(3)\n"
+    "  fun tag inc(x: U64): U64 => x + 1\n"
+    "  fun ref sum_acc(n: U64): U64 =>\n"
+    "    if n == 0 then\n"
+    "      0\n"
+    "    else\n"
+    "      Array[U64]\n"
+    "      this.inc(sum_acc(n - 1))\n"
+    "    end\n"
+    "  fun ref sum_default[H: THelper val](h: H, n: U64): U64 =>\n"
+    "    if n == 0 then\n"
+    "      return 0\n"
+    "    end\n"
+    "    Array[U64]\n"
+    "    let r = sum_default[H](h, n - 1)\n"
+    "    h.add_default(r)\n"
+    "  be run(n: U64) =>\n"
+    "    let r1 = sum_acc(n)\n"
+    "    let r2 = sum_default[Helper](Helper, n)\n"
+    "    _sum = r1 + r2";
+
+  opt.release = true;
+  TEST_COMPILE(src);
+  // In release mode, both recursive calls stay ordinary self-calls so LLVM can
+  // turn the recursion into a loop instead of keeping a frame per depth.
+  auto self_gc_calls = [&](const char* prefix)
+  {
+    auto copies = functions_named(prefix, ".gc");
+    EXPECT_EQ(1u, copies.size()) << prefix;
+    if(copies.size() != 1)
+      return size_t(99);
+    size_t count = 0;
+    for(auto& block : *copies[0])
+      for(auto& inst : block)
+        if(auto* call = llvm::dyn_cast<llvm::CallBase>(&inst))
+          if(call->getCalledFunction() == copies[0])
+            count++;
+    return count;
+  };
+  EXPECT_EQ(0u, self_gc_calls("Main$ref_sum_acc_"));
+  EXPECT_EQ(0u, self_gc_calls("Main$ref_sum_default_"));
+}

@@ -19,13 +19,15 @@ bool gengc_noncapturing_ffi(compile_t* c, const char* name);
 bool gengc_borrowed_address(compile_t* c, ast_t* expr);
 void gengc_pointer_result(compile_t* c, ast_t* expr, LLVMValueRef value);
 
-// True if m gets a collecting copy: m is a `fun` that may allocate and isn't
-// excluded from collecting copies, and it has a loop, is recursive, or calls a
-// method that gets a collecting copy.
+// True if m (or its head instantiation, if m is a subordinate) gets a
+// collecting copy: it is a `fun` that may allocate and isn't excluded from
+// collecting copies, and it has a loop, is recursive, or calls a method that
+// gets a collecting copy.
 bool gengc_method_has_copy(compile_t* c, reach_type_t* t, reach_method_t* m);
 
-// True if m is in a cycle of recorded calls between methods that get
-// collecting copies. Valid once gengc_method_has_copy has returned true for m.
+// True if m (or its head instantiation, if m is a subordinate) is in a cycle
+// of recorded calls between methods that get collecting copies. Valid once
+// gengc_method_has_copy has returned true for m.
 bool gengc_method_recursive(reach_method_t* m);
 
 // True if the current method's reach data records a call to (t, m).

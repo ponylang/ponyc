@@ -372,7 +372,7 @@ static bool forwarding_traps(compile_t* c, reach_type_t* t,
 static void make_prototype(compile_t* c, reach_type_t* t,
   reach_method_name_t* n, reach_method_t* m)
 {
-  if(m->intrinsic)
+  if(m->intrinsic || (m->subordinate_of != NULL))
     return;
 
   // Behaviours and actor constructors also have handler functions.
@@ -776,6 +776,7 @@ bool genfun_gc_returns_nothing(reach_method_t* m)
 
 LLVMValueRef genfun_gc_target(compile_t* c, reach_type_t* t, reach_method_t* m)
 {
+  m = reach_method_canonical(m);
   compile_method_t* cm = (compile_method_t*)m->c_method;
   if(cm->gc_func == NULL)
   {
@@ -1446,7 +1447,7 @@ static bool genfun_forward(compile_t* c, reach_type_t* t,
 static bool genfun_method(compile_t* c, reach_type_t* t,
   reach_method_name_t* n, reach_method_t* m)
 {
-  if(m->intrinsic)
+  if(m->intrinsic || (m->subordinate_of != NULL))
   {
     if(m->internal && (n->name == c->str__final))
     {

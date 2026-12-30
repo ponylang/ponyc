@@ -415,4 +415,14 @@ foreach(mode debug release)
         COMMAND_ERROR_IS_FATAL ANY)
     check_behavior_sweeps("${trace}" _EmptyArrayClone _run TRUE)
     file(REMOVE "${trace}")
+    execute_process(
+        COMMAND "${dir}/midbehavior-gc${CMAKE_EXECUTABLE_SUFFIX}"
+            fun-tag --ponymaxthreads=1 --ponynoscale
+            --ponytracingcategories=actor_behavior,actor_gc
+        WORKING_DIRECTORY "${dir}"
+        COMMAND_ERROR_IS_FATAL ANY)
+    set(fun_tag_behaviors _ref _val _box _self_ref _primitive_val
+        _interface_ref _rec_ref)
+    check_behavior_sweeps("${trace}" _FunTag "${fun_tag_behaviors}" TRUE)
+    file(REMOVE "${trace}")
 endforeach()

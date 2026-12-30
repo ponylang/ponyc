@@ -50,6 +50,10 @@ collects.
 For an array: that an actor still collects during a behavior after it clones
 an empty array of objects.
 
+For `fun tag` methods: that an actor collects during a loop or recursion in a
+`fun tag` called through a `ref`, `val`, or `box` receiver on a class, actor
+`this`, primitive, or interface while keeping caller roots alive.
+
 Also checks objects with finalizers, objects sent to or received from other
 actors, and the children of a shared `val` that a message also carries as a
 `tag`. It also checks that an actor collects during a loop that calls the
