@@ -850,6 +850,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix capability-set bounds on type alias parameters in lambda types ([PR #9587](https://github.com/ponylang/ponyc/pull/9587))
 - Fix constructable type parameters in lambda types written through type aliases ([PR #9592](https://github.com/ponylang/ponyc/pull/9592))
 - Reject matching empty interfaces against unconstrained or bare capability-set type parameters that can be unsafe tuples ([PR #9547](https://github.com/ponylang/ponyc/pull/9547))
+- Fix viewpoint-simplified default type arguments ([PR #9600](https://github.com/ponylang/ponyc/pull/9600))
 
 ### Added
 
