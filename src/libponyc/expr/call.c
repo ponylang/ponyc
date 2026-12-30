@@ -2371,279 +2371,6 @@ static ast_t* make_explicit_typeparam_cap(ast_t* leaf, token_id cap,
   return copy;
 }
 
-typedef struct view_decl_unsat_ctx_t
-{
-  alias_memo_t** seen;
-  bool check_nominal_typeargs;
-  astlist_t** origins;
-  bool* saw_indet;
-  pass_opt_t* opt;
-  bool found;
-} view_decl_unsat_ctx_t;
-
-static bool type_has_viewpoint_declared_unsat_walk(ast_t* type,
-  bool in_viewpoint, bool check_nominal_typeargs, alias_memo_t* seen[2],
-  astlist_t** origins, bool* saw_indet, pass_opt_t* opt);
-
-static void view_decl_unsat_in_ctx(ast_t** typep, void* env)
-{
-  view_decl_unsat_ctx_t* ctx = (view_decl_unsat_ctx_t*)env;
-
-  if(((ctx->origins != NULL) || !ctx->found) &&
-    type_has_viewpoint_declared_unsat_walk(*typep, true,
-      ctx->check_nominal_typeargs, ctx->seen, ctx->origins, ctx->saw_indet,
-      ctx->opt))
-    ctx->found = true;
-}
-
-// Whether any viewpoint in `type` depends on a type parameter whose declared
-// constraints are unsatisfiable or undecided. When `saw_indet` is non-NULL,
-// sets `*saw_indet = true` and returns false for undecided parameters so
-// callers can distinguish definite unsatisfiability from indeterminacy. When
-// `check_nominal_typeargs` is false, skips viewpoints inside nominal type
-// arguments. When `origins` is non-NULL, collects every such type-parameter
-// definition instead of stopping on the first match.
-static bool type_has_viewpoint_declared_unsat_walk(ast_t* type,
-  bool in_viewpoint, bool check_nominal_typeargs, alias_memo_t* seen[2],
-  astlist_t** origins, bool* saw_indet, pass_opt_t* opt)
-{
-  if(type == NULL)
-    return false;
-
-  switch(ast_id(type))
-  {
-    case TK_TYPEPARAMREF:
-    {
-      if(!(in_viewpoint || cap_series_ends_in_view(type)))
-        return false;
-
-      guard_rel_t rel = type_has_declared_unsatisfiable_typeparam(type, opt);
-
-      if(rel == GUARD_REL_NO)
-        return false;
-
-      if((rel == GUARD_REL_INDETERMINATE) && (saw_indet != NULL))
-      {
-        *saw_indet = true;
-        return false;
-      }
-
-      if(origins != NULL)
-      {
-        ast_t* def = (ast_t*)ast_data(type);
-
-        if((def != NULL) && (astlist_find(*origins, def) == NULL))
-          *origins = astlist_push(*origins, def);
-      }
-
-      return true;
-    }
-
-    case TK_ARROW:
-    {
-      AST_GET_CHILDREN(type, left, right);
-      bool found = type_has_viewpoint_declared_unsat_walk(left, true,
-        check_nominal_typeargs, seen, origins, saw_indet, opt);
-
-      if(found && (origins == NULL))
-        return true;
-
-      if(type_has_viewpoint_declared_unsat_walk(right, true,
-        check_nominal_typeargs, seen, origins, saw_indet, opt))
-      {
-        found = true;
-
-        if(origins == NULL)
-          return true;
-      }
-
-      view_decl_unsat_ctx_t ctx = {
-        seen, check_nominal_typeargs, origins, saw_indet, opt, found
-      };
-      viewpoint_ctx_each_type(type, view_decl_unsat_in_ctx, &ctx);
-      return ctx.found;
-    }
-
-    case TK_NOMINAL:
-    {
-      if(!check_nominal_typeargs)
-        return false;
-
-      ast_t* typeargs = ast_childidx(type, 2);
-      bool found = false;
-
-      if((typeargs != NULL) && (ast_id(typeargs) == TK_TYPEARGS))
-      {
-        for(ast_t* child = ast_child(typeargs); child != NULL;
-          child = ast_sibling(child))
-        {
-          if(type_has_viewpoint_declared_unsat_walk(child, false, true, seen,
-            origins, saw_indet, opt))
-          {
-            found = true;
-
-            if(origins == NULL)
-              return true;
-          }
-        }
-      }
-
-      return found;
-    }
-
-    case TK_UNIONTYPE:
-    case TK_ISECTTYPE:
-    case TK_TUPLETYPE:
-    {
-      bool found = false;
-
-      for(ast_t* child = ast_child(type); child != NULL;
-        child = ast_sibling(child))
-      {
-        if(type_has_viewpoint_declared_unsat_walk(child, in_viewpoint,
-          check_nominal_typeargs, seen, origins, saw_indet, opt))
-        {
-          found = true;
-
-          if(origins == NULL)
-            return true;
-        }
-      }
-
-      return found;
-    }
-
-    case TK_TYPEALIASREF:
-    {
-      int slot = in_viewpoint ? 1 : 0;
-      const void* ignored;
-
-      if(alias_memo_get(seen[slot], type, &ignored))
-        return false;
-
-      alias_memo_add(&seen[slot], type, NULL);
-
-      ast_t* def = (ast_t*)ast_data(type);
-
-      if((def == NULL) || (ast_id(def) != TK_TYPE))
-        return false;
-
-      ast_t* typeargs = ast_childidx(type, 1);
-      bool found = false;
-
-      if((typeargs != NULL) && (ast_id(typeargs) == TK_TYPEARGS))
-      {
-        size_t idx = 0;
-
-        for(ast_t* arg = ast_child(typeargs); arg != NULL;
-          arg = ast_sibling(arg), idx++)
-        {
-          alias_paths_t paths = typealias_param_paths(def, idx);
-
-          if(paths == 0)
-            continue;
-
-          alias_paths_t check_paths = check_nominal_typeargs ?
-            paths : alias_paths_without(paths, ALIAS_PATH_NOMINAL);
-
-          if(check_paths == 0)
-            continue;
-
-          bool arg_in_view =
-            (alias_paths_with(check_paths, ALIAS_PATH_ARROW_LEFT) != 0) ||
-            (in_viewpoint &&
-              (alias_paths_without(paths, ALIAS_PATH_NOMINAL) != 0));
-
-          if(type_has_viewpoint_declared_unsat_walk(arg, arg_in_view,
-            check_nominal_typeargs, seen, origins, saw_indet, opt))
-          {
-            found = true;
-
-            if(origins == NULL)
-              return true;
-          }
-        }
-      }
-
-      bool body_has_arrow = check_nominal_typeargs ?
-        typealias_body_has_arrow(def) :
-        typealias_body_has_cap_reachable_arrow(def);
-
-      if(!body_has_arrow)
-        return found;
-
-      ast_t* unfolded = typealias_unfold_nested(type);
-
-      if(unfolded == NULL)
-        return found;
-
-      if(type_has_viewpoint_declared_unsat_walk(unfolded, in_viewpoint,
-        check_nominal_typeargs, seen, origins, saw_indet, opt))
-        found = true;
-
-      ast_free_unattached(unfolded);
-      return found;
-    }
-
-    default:
-      return false;
-  }
-}
-
-static bool type_has_viewpoint_declared_unsat_ex(ast_t* type,
-  bool check_nominal_typeargs, bool* saw_indet, pass_opt_t* opt)
-{
-  alias_memo_t* seen[2] = {NULL, NULL};
-  bool found = type_has_viewpoint_declared_unsat_walk(type, false,
-    check_nominal_typeargs, seen, NULL, saw_indet, opt);
-  alias_memo_free(seen[0]);
-  alias_memo_free(seen[1]);
-  return found;
-}
-
-static bool type_has_viewpoint_declared_unsat(ast_t* type,
-  bool check_nominal_typeargs, pass_opt_t* opt)
-{
-  return type_has_viewpoint_declared_unsat_ex(type, check_nominal_typeargs,
-    NULL, opt);
-}
-
-static bool erased_unsat_origin(ast_t* before_type, ast_t* after_type,
-  pass_opt_t* opt)
-{
-  alias_memo_t* before_seen[2] = {NULL, NULL};
-  astlist_t* before = NULL;
-  type_has_viewpoint_declared_unsat_walk(before_type, false, true, before_seen,
-    &before, NULL, opt);
-  alias_memo_free(before_seen[0]);
-  alias_memo_free(before_seen[1]);
-
-  if(before == NULL)
-    return false;
-
-  alias_memo_t* after_seen[2] = {NULL, NULL};
-  astlist_t* after = NULL;
-  type_has_viewpoint_declared_unsat_walk(after_type, false, true, after_seen,
-    &after, NULL, opt);
-  alias_memo_free(after_seen[0]);
-  alias_memo_free(after_seen[1]);
-
-  bool erased = false;
-
-  for(astlist_t* p = before; p != NULL; p = astlist_next(p))
-  {
-    if(astlist_find(after, astlist_data(p)) == NULL)
-    {
-      erased = true;
-      break;
-    }
-  }
-
-  astlist_free(before);
-  astlist_free(after);
-  return erased;
-}
-
 static bool compound_members_differ_beyond_cap(ast_t* compound)
 {
   ast_t* first = ast_child(compound);
@@ -2706,7 +2433,8 @@ static ast_t* collapse_unsat_cross_nominal(ast_t* compound, bool is_union,
       }
     }
 
-    if(dominates && !erased_unsat_origin(compound, cand, opt))
+    if(dominates && !viewpoint_erases_declared_unsat_origin(compound, cand,
+      opt))
       return ast_dup(cand);
   }
 
@@ -3148,7 +2876,7 @@ static ast_t* normalize_newref_target(ast_t* type, bool in_compound,
 
       if((in_compound || (ast_id(unfolded) == TK_UNIONTYPE) ||
           (ast_id(unfolded) == TK_ISECTTYPE)) &&
-        erased_unsat_origin(type, unfolded, opt))
+        viewpoint_erases_declared_unsat_origin(type, unfolded, opt))
       {
         ast_free_unattached(unfolded);
         goto cache_alias;
@@ -3351,7 +3079,7 @@ static ast_t* normalize_newref_target(ast_t* type, bool in_compound,
       }
 
       if(compound_members_differ_beyond_cap(u) &&
-        type_has_viewpoint_declared_unsat(u, true, opt))
+        viewpoint_type_has_declared_unsat(u, true, opt))
       {
         ast_t* collapsed = collapse_unsat_cross_nominal(u, true, opt);
 
@@ -3443,7 +3171,7 @@ static ast_t* normalize_newref_target(ast_t* type, bool in_compound,
 
       if(valid && (ast_childcount(flat) > 1) &&
         compound_members_differ_beyond_cap(flat) &&
-        type_has_viewpoint_declared_unsat(flat, true, opt))
+        viewpoint_type_has_declared_unsat(flat, true, opt))
       {
         if(isect_types_valid_outside_typeargs(flat, opt))
         {
@@ -3538,7 +3266,7 @@ static ast_t* newref_target_cb(ast_t* decl_type,
   pass_opt_t* opt = cb->opt;
   bool view_indet = false;
 
-  if(type_has_viewpoint_declared_unsat_ex(decl_type, false, &view_indet, opt))
+  if(viewpoint_type_has_declared_unsat_ex(decl_type, false, &view_indet, opt))
     return NULL;
 
   newref_memo_t memo = {

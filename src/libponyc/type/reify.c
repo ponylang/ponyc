@@ -3237,6 +3237,8 @@ static reify_default_status_t reify_default_with_temps(ast_t* typeparam,
   bool saved_preserve_stamps = reify_preserve_default_stamps;
   reify_default_simplified_flag = &simplified;
   reify_preserve_default_stamps = (prechecks_head != NULL);
+  viewpoint_default_temps_t default_temps_frame;
+  viewpoint_default_temps_push(&default_temps_frame, temps, pos, count);
 
   reified = reify_default_raw(typeparam, defarg_copy, typeparams,
     subst_args, arrow_mode, opts->defer_alias_arrows, tr,
@@ -3247,6 +3249,7 @@ static reify_default_status_t reify_default_with_temps(ast_t* typeparam,
     reify_reduce_all_arrows_impl(&reified, true, false,
       opts->defer_alias_arrows, &temp_reduce, opts->nonrec_mode, opt);
 
+  viewpoint_default_temps_pop(&default_temps_frame);
   reify_preserve_default_stamps = saved_preserve_stamps;
   reify_default_simplified_flag = saved_simplified_flag;
 
@@ -6344,7 +6347,7 @@ static void reify_ast_impl(ast_t** astp, ast_t* typeparams, ast_t* typeargs,
         if(canonicalize_unused && (prechecks == NULL) &&
           program_aliases_checked(alias_def) &&
           (program_last_pass_done(alias_def) >= PASS_TRAITS) &&
-          ((opt == NULL) || !opt->in_traits_pass))
+          ((opt == NULL) || (opt->traits_phase == TRAITS_PHASE_NONE)))
         {
           ast_t* tp_parent = ast_parent(typeparams);
 
@@ -9010,11 +9013,10 @@ static bool branches_cover(join_source_t* sources, join_item_t* items,
 static bool is_enough(ast_t* a, ast_t* b, size_t i, token_id kind,
   pass_opt_t* opt)
 {
-  if(i == 0)
-    return result_is_enough(a, b, kind, opt);
+  bool enough = (i == 0) ? result_is_enough(a, b, kind, opt) :
+    ((kind == TK_ISECTTYPE) ? takes_fewer(a, b, opt) : takes_fewer(b, a, opt));
 
-  return (kind == TK_ISECTTYPE) ? takes_fewer(a, b, opt) :
-    takes_fewer(b, a, opt);
+  return enough && !viewpoint_erases_declared_unsat_origin(b, a, opt);
 }
 
 // Makes the type of item `a` stand for item `b` and each item that `b` stands
@@ -9051,10 +9053,12 @@ static bool join_items(join_source_t* sources, join_item_t* items, size_t count,
       bool branches = (i == 0) && (kind == TK_ISECTTYPE);
 
       if(is_enough(type, other, i, kind, opt) || (branches &&
-        branches_cover(sources, items, count, a, b, signature, opt)))
+        branches_cover(sources, items, count, a, b, signature, opt) &&
+        !viewpoint_erases_declared_unsat_origin(other, type, opt)))
         joined = type;
       else if(is_enough(other, type, i, kind, opt) || (branches &&
-        branches_cover(sources, items, count, b, a, signature, opt)))
+        branches_cover(sources, items, count, b, a, signature, opt) &&
+        !viewpoint_erases_declared_unsat_origin(type, other, opt)))
         joined = other;
       else
         return false;
@@ -9090,8 +9094,9 @@ static bool covers_type(ast_t* type, ast_t* other, size_t i,
   // An argument that fits a C iso fits a C ref, which no type joins with it.
   // Two unions count as one with all their members, so a union that includes
   // another one isn't always enough.
-  return covers || ((kind == TK_ISECTTYPE) &&
-    is_enough(type, other, i, kind, opt));
+  return (covers &&
+      !viewpoint_erases_declared_unsat_origin(other, type, opt)) ||
+    ((kind == TK_ISECTTYPE) && is_enough(type, other, i, kind, opt));
 }
 
 // The first of the last run of others of `method` before `end` that are members

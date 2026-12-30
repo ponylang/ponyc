@@ -6,6 +6,7 @@
 #include "overlap.h"
 #include "subtype.h"
 #include "type_assume.h"
+#include "viewpoint.h"
 #include "cap.h"
 #include "../ast/token.h"
 #include "../ast/astbuild.h"
@@ -66,7 +67,7 @@ static bool drops_one_member(token_id t, ast_t* member, ast_t* other,
     return false;
   }
 
-  return true;
+  return !viewpoint_erases_declared_unsat_origin(member, other, opt);
 }
 
 bool typeexpr_drops_member_noting_indeterminate(token_id t, ast_t* member,
@@ -991,7 +992,8 @@ static ast_t* intersect_unions(pass_opt_t* opt, bool is_param, ast_t* a,
 {
   // Two members of one union can have no intersection, such as Array[I1] and
   // Array[I2]. That isn't a conflict if both unions are the same type.
-  if(types_are_equivalent(a, b, opt) && guard_types_merge(a, b, opt))
+  if(types_are_equivalent(a, b, opt) && guard_types_merge(a, b, opt) &&
+    !viewpoint_erases_declared_unsat_origin(b, a, opt))
     return ast_dup(a);
 
   astlist_t* a_members = NULL;
@@ -1196,12 +1198,17 @@ static bool stands_for(ast_t* a, ast_t* b, isect_use_t use, pass_opt_t* opt)
   if(type_same_tree(a, b) || guard_type_is_more_specific(a, b, NULL, opt))
     return true;
 
-  if(use != ISECT_OF_RESULTS)
-    return takes_fewer(a, b, opt) || ((use == ISECT_OF_EQ_PARAMS) ?
-      types_are_equivalent(a, b, opt) : guard_types_merge(a, b, opt));
+  bool stands;
 
-  return is_subtype_exact_dontcare(a, b, opt) &&
-    (!is_subtype_exact_dontcare(b, a, opt) || guard_types_merge(a, b, opt));
+  if(use != ISECT_OF_RESULTS)
+    stands = takes_fewer(a, b, opt) || ((use == ISECT_OF_EQ_PARAMS) ?
+      types_are_equivalent(a, b, opt) : guard_types_merge(a, b, opt));
+  else
+    stands = is_subtype_exact_dontcare(a, b, opt) &&
+      (!is_subtype_exact_dontcare(b, a, opt) ||
+        guard_types_merge(a, b, opt));
+
+  return stands && !viewpoint_erases_declared_unsat_origin(b, a, opt);
 }
 
 // The capability of `type`, if it is a single one and not an iso^ or a trn^. If
@@ -1324,7 +1331,8 @@ static bool decides_cap(ast_t* type, astlist_t* members, ast_t* concrete,
     ast_t* member = astlist_data(m);
     ast_t* narrow = with_cap_of(type,
       (concrete != NULL) ? concrete : nominal_below_views(member));
-    bool fits = is_subtype(narrow, member, NULL, opt);
+    bool fits = is_subtype(narrow, member, NULL, opt) &&
+      !viewpoint_erases_declared_unsat_origin(member, narrow, opt);
     ast_free_unattached(narrow);
 
     if(!fits)

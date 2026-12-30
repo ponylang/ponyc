@@ -335,6 +335,13 @@ typedef struct pass_timers_t pass_timers_t;
 typedef struct link_job_t link_job_t;
 typedef struct deferred_types_t deferred_types_t;
 
+typedef enum
+{
+  TRAITS_PHASE_NONE = 0,
+  TRAITS_PHASE_VISIT,
+  TRAITS_PHASE_SIMPLIFY,
+} traits_phase_t;
+
 /** Pass options.
  */
 typedef struct pass_opt_t
@@ -454,13 +461,21 @@ typedef struct pass_opt_t
   // viewpoint simplification or depend on deferred arguments remain deferred
   // until alias bodies and type parameter capabilities are ready.
   bool in_names_pass;
-  // True while pass_traits and inherited method-group simplification run, so
-  // signature clashes that depend on post-pass_traits state remain deferred.
-  bool in_traits_pass;
   // The TK_IFTYPE or TK_IFTYPEGUARD clause whose child 1 is a speculative copy
   // being unfolded, or NULL. Default prechecks owned under that child are
   // dropped rather than committed.
   ast_t* speculative_clause;
+
+  // Current phase of PASS_TRAITS:
+  // - TRAITS_PHASE_NONE: outside PASS_TRAITS.
+  // - TRAITS_PHASE_VISIT: walking entities in pass_traits before every entity
+  //   has finished pass_traits; guard queries cannot run and signature clashes
+  //   that depend on post-PASS_TRAITS state are deferred.
+  // - TRAITS_PHASE_SIMPLIFY: simplifying inherited method groups after all
+  //   entities have finished pass_traits; guard queries can run, while
+  //   signature clashes that depend on post-PASS_TRAITS state remain deferred
+  //   and exact-cap signature comparisons still apply.
+  traits_phase_t traits_phase;
 } pass_opt_t;
 
 #define MUTATE_OP_AOR  (1 << 0)
@@ -576,10 +591,27 @@ bool ast_passes_type(ast_t** astp, pass_opt_t* options, pass_id last_pass);
  */
 bool ast_passes_types(ast_t* first, pass_opt_t* options, pass_id last_pass);
 
-/** Do the part of the expr pass that checks the types in the signatures and
- * fields of `entity`, which has to have done the refer pass. Use this for a
- * class whose expr pass has to wait, so that other code can already read them.
- * Returns true on success, false on failure.
+/** Return the active pass options for the current thread, or NULL outside
+ * compiler pass execution. Callers outside pass execution that invoke
+ * `typealias_unfold` directly (or type queries that need guard checks inside
+ * alias unfolding) should bracket the call with pass_active_opt_push and
+ * pass_active_opt_pop, and pass `opt` explicitly where accepted.
+ */
+pass_opt_t* pass_active_opt(void);
+
+/** Set the active pass options for the current thread and return the previous
+ * value to pass to pass_active_opt_pop.
+ */
+pass_opt_t* pass_active_opt_push(pass_opt_t* options);
+
+/** Restore the previous active pass options returned by pass_active_opt_push.
+ */
+void pass_active_opt_pop(pass_opt_t* prev);
+
+/** Do the part of the expr pass that checks the types in the signatures,
+ * fields, and `provides` clauses of `entity`, which has to have done the refer
+ * pass. Use this for a class whose expr pass has to wait, so that other code
+ * can already read them. Returns true on success, false on failure.
  */
 bool ast_check_signatures(ast_t* entity, pass_opt_t* options);
 

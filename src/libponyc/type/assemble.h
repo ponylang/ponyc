@@ -69,7 +69,10 @@ ast_t* control_type_add_type(pass_opt_t* opt, ast_t* control_type,
  * type_join_equivalent_tuples joins those. If `member` or `other` is itself a
  * `t`, or an alias for one, this is true if each of the members that
  * guard_typeexpr_members gives for `member` is dropped for one of those it
- * gives for `other`.
+ * gives for `other`. A member is kept if dropping it for `other` would erase a
+ * viewpoint origin whose declared constraints are unsatisfiable or undecided,
+ * or an uninstantiated type-alias parameter (or a parameter depending on one)
+ * used as a viewpoint origin.
  */
 bool typeexpr_drops_member(token_id t, ast_t* member, ast_t* other,
   pass_opt_t* opt);
@@ -140,8 +143,11 @@ bool types_are_equivalent(ast_t* a, ast_t* b, pass_opt_t* opt);
  * large to find out whether one is more specific.
  *
  * If one is more specific (see guard_type_is_more_specific), such as Array[A]
- * and not Array[F64] in an `iftype A <: F64`, it's that one. The caller frees
- * the result.
+ * and not Array[F64] in an `iftype A <: F64`, it's that one, unless dropping
+ * the other would erase a viewpoint origin whose declared constraints are
+ * unsatisfiable or undecided, or an uninstantiated type-alias parameter (or a
+ * parameter depending on one) used as a viewpoint origin. The caller frees the
+ * result.
  *
  * With `is_param`, `a` and `b` are the types of a parameter of two methods. An
  * intersection of unions is less strict then: see intersect_unions.

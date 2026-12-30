@@ -1199,6 +1199,9 @@ typedef struct unfold_memo_entry_t
   bool written;
   bool elements;
   bool canon_suppressed;
+  bool in_unsat_check;
+  bool in_capset_solve;
+  bool can_query_guard;
   uint64_t canon_gen;
   size_t hash;
   ast_t* unfolded;
@@ -1220,6 +1223,9 @@ static bool unfold_memo_cmp(unfold_memo_entry_t* a, unfold_memo_entry_t* b)
     (a->flat == b->flat) && (a->isects == b->isects) &&
     (a->written == b->written) && (a->elements == b->elements) &&
     (a->canon_suppressed == b->canon_suppressed) &&
+    (a->in_unsat_check == b->in_unsat_check) &&
+    (a->in_capset_solve == b->in_capset_solve) &&
+    (a->can_query_guard == b->can_query_guard) &&
     (a->canon_gen == b->canon_gen) && type_same_tree(a->ref, b->ref);
 }
 
@@ -2118,11 +2124,15 @@ static ast_t* unfold_alias(ast_t* typealiasref, unfold_mode_t mode, bool flat,
   key.written = using_written_bodies;
   key.elements = alias_keeping_elements();
   key.canon_suppressed = program_is_cap_canon_suppressed(canon_anchor);
+  key.in_unsat_check = viewpoint_in_unsat_check();
+  key.in_capset_solve = guard_in_capset_solve();
+  key.can_query_guard = viewpoint_can_query_guard(pass_active_opt());
   key.canon_gen = program_cap_canon_gen(canon_anchor);
   key.hash = type_tree_hash(typealiasref) + ((size_t)mode * 2) + flat +
     (key.canon_suppressed ? 8 : 0) + (key.isects ? 16 : 0) +
     (key.elements ? 32 : 0) + (key.written ? 64 : 0) +
-    (size_t)(key.canon_gen * 67);
+    (key.in_unsat_check ? 128 : 0) + (key.in_capset_solve ? 256 : 0) +
+    (key.can_query_guard ? 512 : 0) + (size_t)(key.canon_gen * 67);
 
   if(mode != UNFOLD_DEFER_ISECT_ARROWS)
   {
@@ -2386,7 +2396,10 @@ static ast_t* unfold_alias(ast_t* typealiasref, unfold_mode_t mode, bool flat,
     (unfold_depth > 1) && can_drop &&
     (call.min_observed_chain >= chain) &&
     (program_cap_canon_gen(canon_anchor) == key.canon_gen) &&
-    (program_is_cap_canon_suppressed(canon_anchor) == key.canon_suppressed))
+    (program_is_cap_canon_suppressed(canon_anchor) == key.canon_suppressed) &&
+    (viewpoint_in_unsat_check() == key.in_unsat_check) &&
+    (guard_in_capset_solve() == key.in_capset_solve) &&
+    (viewpoint_can_query_guard(pass_active_opt()) == key.can_query_guard))
   {
     unfold_memo_entry_t* e = POOL_ALLOC(unfold_memo_entry_t);
     e->ref = ast_dup(typealiasref);
@@ -2396,6 +2409,9 @@ static ast_t* unfold_alias(ast_t* typealiasref, unfold_mode_t mode, bool flat,
     e->written = key.written;
     e->elements = key.elements;
     e->canon_suppressed = key.canon_suppressed;
+    e->in_unsat_check = key.in_unsat_check;
+    e->in_capset_solve = key.in_capset_solve;
+    e->can_query_guard = key.can_query_guard;
     e->canon_gen = key.canon_gen;
     e->hash = key.hash;
     e->unfolded = (r_alias != NULL) ? ast_dup(r_alias) : NULL;
@@ -3864,8 +3880,10 @@ static bool typealias_graph_has(ast_t* def, alias_question_t question)
   bool check_arrow = (question == ALIAS_HAS_ARROW) ||
     (question == ALIAS_HAS_CAP_REACHABLE_ARROW);
   bool check_isect = (question == ALIAS_HAS_ISECT);
+  bool check_lambda = (question == ALIAS_HAS_LAMBDA);
   bool walk_nested = (question == ALIAS_HAS_BODY_CAP) ||
-    (question == ALIAS_HAS_ARROW) || (question == ALIAS_HAS_ISECT);
+    (question == ALIAS_HAS_ARROW) || (question == ALIAS_HAS_ISECT) ||
+    check_lambda;
 
   cap_walk_def_map_t visited;
   cap_walk_def_map_init(&visited, 16);
@@ -3965,15 +3983,22 @@ static bool typealias_graph_has(ast_t* def, alias_question_t question)
       {
         if(walk_nested)
         {
+          ast_t* inner_def = (ast_t*)ast_data(type);
+
+          if(check_lambda && is_lambda_type_def(inner_def))
+          {
+            found_owner = owner;
+            break;
+          }
+
           ast_t* typeargs = ast_childidx(type, 2);
 
           for(ast_t* arg = ast_child(typeargs); arg != NULL;
             arg = ast_sibling(arg))
             cap_walk_push_item(&work, &work_count, &work_cap, arg, owner);
 
-          ast_t* inner_def = (ast_t*)ast_data(type);
-
-          if(typealias_has_alias_typeparam(inner_def) &&
+          if((typealias_has_alias_typeparam(inner_def) ||
+            (check_arrow && is_lambda_type_def(inner_def))) &&
             cap_walk_mark_visited(&visited, inner_def))
             push_alias_lambda_members(inner_def, owner, check_cap, &work,
               &work_count, &work_cap);
@@ -4040,6 +4065,11 @@ bool typealias_body_has_arrow(ast_t* def)
 bool typealias_body_has_cap_reachable_arrow(ast_t* def)
 {
   return typealias_graph_has(def, ALIAS_HAS_CAP_REACHABLE_ARROW);
+}
+
+bool typealias_body_has_lambda(ast_t* def)
+{
+  return typealias_graph_has(def, ALIAS_HAS_LAMBDA);
 }
 
 bool typealias_contains_isect(ast_t* ref)

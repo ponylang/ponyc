@@ -1,4 +1,5 @@
 #include "refer.h"
+#include "flatten.h"
 #include "sugar.h"
 #include "traits.h"
 #include "../ast/astbuild.h"
@@ -9,6 +10,7 @@
 #include "../pass/scope.h"
 #include "../pkg/package.h"
 #include "../type/typealias.h"
+#include "../type/viewpoint.h"
 #include "../../libponyrt/mem/pool.h"
 #include "ponyassert.h"
 #include <string.h>
@@ -272,7 +274,7 @@ static bool is_assigned_to(pass_opt_t *opt, ast_t* ast, bool check_result_needed
   }
 }
 
-bool refer_def_names_constructor(ast_t* def, ast_t* method)
+bool refer_def_names_constructor(ast_t* def, ast_t* method, pass_opt_t* opt)
 {
   if(def == NULL)
     return false;
@@ -340,28 +342,62 @@ bool refer_def_names_constructor(ast_t* def, ast_t* method)
         }
       }
 
-      if(typedefn == NULL)
-      {
-        if(unfolded != NULL)
-          ast_free_unattached(unfolded);
-        return false;
-      }
+      ast_t* arrow = NULL;
+      bool need_unfold = (ast_id(typeref) == TK_TYPEALIASREF) ||
+        ((ast_id(typeref) == TK_ARROW) && (opt != NULL) &&
+          viewpoint_arrow_origin_deferred_in_flatten(typeref));
+
+      if(need_unfold)
+        unfold_scope_begin();
 
       // For type aliases, unfold to get the concrete type definition.
       if(ast_id(typeref) == TK_TYPEALIASREF)
       {
         unfolded = typealias_unfold(typeref);
 
-        if((unfolded == NULL) || (ast_id(unfolded) != TK_NOMINAL) ||
-          (ast_data(unfolded) == NULL))
+        if(unfolded == NULL)
         {
-          if(unfolded != NULL)
-            ast_free_unattached(unfolded);
-
+          unfold_scope_end();
           return false;
         }
 
-        typedefn = (ast_t*)ast_data(unfolded);
+        if(ast_id(unfolded) == TK_NOMINAL)
+          typedefn = (ast_t*)ast_data(unfolded);
+        else if(ast_id(unfolded) == TK_ARROW)
+          arrow = unfolded;
+        else
+          typedefn = NULL;
+      }
+      else if(ast_id(typeref) == TK_ARROW)
+      {
+        arrow = typeref;
+      }
+
+      if(arrow != NULL)
+      {
+        bool deferred = (arrow == typeref) ? need_unfold :
+          ((opt != NULL) && viewpoint_arrow_origin_deferred_in_flatten(arrow));
+
+        if(deferred)
+        {
+          ast_t* tmp = flatten_re_reduce_deferred_copy(opt, typeref);
+          typedefn = (tmp != NULL) ? typealias_nominal_def(tmp) : NULL;
+          ast_free_unattached(tmp);
+        }
+        else
+        {
+          typedefn = NULL;
+        }
+      }
+
+      if(need_unfold)
+        unfold_scope_end();
+
+      if(typedefn == NULL)
+      {
+        if(unfolded != NULL)
+          ast_free_unattached(unfolded);
+        return false;
       }
 
       switch(ast_id(typedefn))
@@ -404,7 +440,7 @@ bool refer_def_names_constructor(ast_t* def, ast_t* method)
  * accepts ast's definition and that method, such as the right-side `a` in
  * `let a: Array[U8] = a.create()`.
  */
-static bool is_constructed_from(ast_t* ast)
+static bool is_constructed_from(ast_t* ast, pass_opt_t* opt)
 {
   ast_t* parent = ast_parent(ast);
 
@@ -424,7 +460,7 @@ static bool is_constructed_from(ast_t* ast)
     return false;
   }
 
-  return refer_def_names_constructor(def, right);
+  return refer_def_names_constructor(def, right, opt);
 }
 
 static ast_t* local_initialiser_rhs(ast_t* def)
@@ -906,7 +942,7 @@ bool refer_reference(pass_opt_t* opt, ast_t** astp)
       ast_t* init_rhs = local_initialiser_rhs(def);
 
       if((init_rhs != NULL) && ast_is_within(ast, init_rhs) &&
-        is_constructed_from(ast))
+        is_constructed_from(ast, opt))
       {
         ast_t* redecl = find_redecl_in_initialiser(opt, init_rhs, name, def);
 
@@ -2714,14 +2750,16 @@ ast_result_t pass_pre_refer(ast_t** astp, pass_opt_t* options)
 
 // Whether `receiver` is a local with a written type or a field of `this`, and
 // `method` names a constructor of that type.
-static bool receiver_names_constructor(ast_t* receiver, ast_t* method)
+static bool receiver_names_constructor(ast_t* receiver, ast_t* method,
+  pass_opt_t* opt)
 {
   switch(ast_id(receiver))
   {
     case TK_VARREF:
     case TK_LETREF:
     case TK_DOT:
-      return refer_def_names_constructor((ast_t*)ast_data(receiver), method);
+      return refer_def_names_constructor((ast_t*)ast_data(receiver), method,
+        opt);
 
     default:
       return false;
@@ -2738,14 +2776,14 @@ static bool parens_prevent_shorthand(pass_opt_t* opt, ast_t* ast,
   switch(ast_id(ast))
   {
     case TK_DOT:
-      return receiver_names_constructor(receiver, ast_childidx(ast, 1));
+      return receiver_names_constructor(receiver, ast_childidx(ast, 1), opt);
 
     case TK_CALL:
     case TK_QUALIFY:
     {
       // `(x)()` and `(x)[A]()` call `apply`.
       ast_t* apply = ast_from_string(ast, "apply", opt->strtab);
-      bool shorthand = receiver_names_constructor(receiver, apply);
+      bool shorthand = receiver_names_constructor(receiver, apply, opt);
       ast_free(apply);
       return shorthand;
     }
@@ -2809,7 +2847,7 @@ static void remove_receiver_parens(pass_opt_t* opt, ast_t* ast)
     ast_child(receiver) : receiver;
 
   if((ast_id(dot) == TK_DOT) &&
-    receiver_names_constructor(ast_child(dot), ast_childidx(dot, 1)))
+    receiver_names_constructor(ast_child(dot), ast_childidx(dot, 1), opt))
     add_parens(ast_child(dot));
 }
 

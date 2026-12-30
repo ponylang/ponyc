@@ -23,14 +23,16 @@ bool def_before_use(pass_opt_t* opt, ast_t* def, ast_t* use, const char* name);
  * through a type alias) with a constructor named `method`. It doesn't hold for
  * a type parameter, a viewpoint that doesn't simplify to one of those types,
  * or a local with no written type. The expr pass rejects a constructor call
- * on a trait or an interface.
+ * on a trait or an interface. When `opt` is non-NULL, viewpoints whose origin
+ * simplification was deferred past PASS_FLATTEN are re-reduced on a copy; pass
+ * NULL to skip deferred-viewpoint re-reduction.
  *
  * Codegen must not read a receiver that this rule accepts, because the
  * variable or field can be unassigned or consumed: receiver_has_no_effects in
  * codegen/gencall.c skips such a receiver when it is a local, or a field of
  * `this`, a local or a parameter.
  */
-bool refer_def_names_constructor(ast_t* def, ast_t* method);
+bool refer_def_names_constructor(ast_t* def, ast_t* method, pass_opt_t* opt);
 
 /** Whether `ref`, a reference to a local, is in the initialiser of that local.
  */

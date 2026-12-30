@@ -208,9 +208,13 @@ bool guard_types_merge(ast_t* a, ast_t* b, pass_opt_t* opt);
 /**
  * Whether two types that are subtypes of each other merge into one. Here,
  * unlike in guard_types_merge, a recursive alias is the same as what it names.
- * Viewpoints, and the capabilities and modifiers of type parameters, don't
- * count: where `A` is val, `this->A`, `A^` and `A` are the same. So are `A` and
- * what an iftype narrows it to.
+ * Viewpoints (except those whose origin has unsatisfiable or undecided
+ * declared constraints, or an uninstantiated type-alias parameter or parameter
+ * depending on one), and the capabilities and modifiers of type parameters,
+ * don't count: where `A` is val, `this->A`, `A^` and `A` are the same. So are
+ * `A` and what an iftype narrows it to. Types do not merge if merging them
+ * would erase an unsatisfiable, undecided, or alias-parameter viewpoint origin
+ * from either type.
  *
  * Two generic lambda types only merge if they take the same type arguments,
  * have defaults for the same ones, and let a call infer the same ones.
@@ -238,8 +242,11 @@ guard_rel_t guard_equivalent_types_merge_3val(ast_t* a, ast_t* b,
 /**
  * Whether two types that are subtypes of each other merge into one, as in
  * guard_types_merge, except that viewpoints don't count in two parts that are
- * equivalent: where `A` is val, `this->A` and `A` are the same. Two generic
- * lambda types only merge under the same conditions as in
+ * equivalent (unless a viewpoint's origin has unsatisfiable or undecided
+ * declared constraints, or an uninstantiated type-alias parameter or parameter
+ * depending on one): where `A` is val, `this->A` and `A` are the same. Types
+ * do not merge if merging them would erase such a viewpoint origin from either
+ * type. Two generic lambda types only merge under the same conditions as in
  * guard_equivalent_types_merge. Unlike there, a recursive alias merges only
  * with itself, and the capability of a type parameter counts. So does a `!` or
  * a `^` that changes it.
@@ -257,7 +264,10 @@ bool guard_equivalent_types_merge_as_written(ast_t* a, ast_t* b,
  * the same type arguments, have defaults for the same ones, and let a call
  * infer the same ones. False if `b` also has that relation to `a`, as two types
  * that merge do. So Two[A, A] is more specific than Two[A, F64], and that isn't
- * more specific than Two[F64, A].
+ * more specific than Two[F64, A]. Also false if replacing `b` with `a` would
+ * erase a viewpoint origin whose declared constraints are unsatisfiable or
+ * undecided, or an uninstantiated type-alias parameter (or a parameter
+ * depending on one) used as a viewpoint origin.
  *
  * This is a strict partial order. The two types have the same values in the
  * iftype, but outside of it, only `a` still names the type parameter. False if
@@ -765,6 +775,11 @@ void guard_constraint_capset_bounds(ast_t* tp, capset_t* out_certain,
  * `opt->check.undecided_caps`.
  */
 guard_rel_t guard_constraint_capset_unsat(ast_t* tp, pass_opt_t* opt);
+
+/**
+ * Whether a constraint-capset solve is currently active on this thread.
+ */
+bool guard_in_capset_solve(void);
 
 PONY_EXTERN_C_END
 
