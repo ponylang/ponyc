@@ -17355,6 +17355,23 @@ static guard_rel_t typeargs_satisfy_clause(typeargs_search_t* search,
   return res;
 }
 
+static bool typearg_has_cap_set(ast_t* type)
+{
+  if(type == NULL)
+    return false;
+
+  if(is_cap_set(ast_id(type)))
+    return true;
+
+  for(ast_t* child = ast_child(type); child != NULL; child = ast_sibling(child))
+  {
+    if(typearg_has_cap_set(child))
+      return true;
+  }
+
+  return false;
+}
+
 // Whether the condition at `index` holds for `args`. Sets `open` if that isn't
 // known yet, because it still names a type parameter.
 static bool typeargs_condition_holds(typeargs_search_t* search, size_t index,
@@ -17382,7 +17399,7 @@ static bool typeargs_condition_holds(typeargs_search_t* search, size_t index,
       *open = true;
     } else {
       typeargs_limit.checks++;
-      holds =
+      holds = !typearg_has_cap_set(arg) &&
         (typearg_fault(tp, arg, search->tps, args, NULL, opt) == TYPEARG_OK) &&
         isect_types_valid(arg, opt) &&
         !guard_type_has_unsatisfiable_isect(arg, bound, opt);

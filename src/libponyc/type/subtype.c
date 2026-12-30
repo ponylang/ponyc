@@ -840,11 +840,15 @@ static bool is_typeparam_constructable_sub(ast_t* sub, ast_t* sub_typeparam,
       ast_error_frame(errorf, typeparam_root(super_typeparam), "%s",
         why_not_constructable);
     } else {
+      ast_t* actual = ast_childidx(sub_typeparam, 1);
+      const char* actual_str =
+        ((actual != NULL) && (ast_id(actual) != TK_NONE)) ?
+        ast_print_type(actual, opt->strtab) : needs;
       ast_error_frame(errorf, sub,
         "type parameter %s needs a concrete type argument, because its "
         "constraint, %s, admits only a concrete type argument, but the "
         "supertype's method doesn't need one for this type parameter",
-        name, needs);
+        name, actual_str);
       ast_error_frame(errorf, typeparam_root(super_typeparam),
         "this type parameter's constraint doesn't guarantee a concrete type "
         "argument");
@@ -7110,6 +7114,44 @@ static bool sig_type_pair_fails(ast_t* sub, ast_t* super,
   return false;
 }
 
+static bool type_has_cap_set(ast_t* type)
+{
+  if(type == NULL)
+    return false;
+
+  if(is_cap_set(ast_id(type)))
+    return true;
+
+  for(ast_t* child = ast_child(type); child != NULL; child = ast_sibling(child))
+  {
+    if(type_has_cap_set(child))
+      return true;
+  }
+
+  return false;
+}
+
+static bool type_has_external_typeparam(ast_t* type, ast_t* allowed_tps)
+{
+  if(type == NULL)
+    return false;
+
+  if(ast_id(type) == TK_TYPEPARAMREF)
+  {
+    ast_t* def = (ast_t*)ast_data(type);
+    ast_t* root = (def != NULL) ? typeparam_root(def) : NULL;
+    return (root == NULL) || (typeparam_root_index(allowed_tps, root) < 0);
+  }
+
+  for(ast_t* child = ast_child(type); child != NULL; child = ast_sibling(child))
+  {
+    if(type_has_external_typeparam(child, allowed_tps))
+      return true;
+  }
+
+  return false;
+}
+
 // Whether the subtype's method doesn't override the supertype's for the type
 // arguments `args` of `tps`. Structural checks (`?`, `noalloc`, and
 // check_method_structural_requirements) have already run.
@@ -7120,6 +7162,15 @@ static bool sig_type_pair_fails(ast_t* sub, ast_t* super,
 static bool method_pair_fails_for_typeargs(void* context, ast_t* tps,
   ast_t* args, pass_opt_t* opt)
 {
+  // A capability set (e.g. from reducing an arrow like `V->C #read` in
+  // guard_conj_find_typeargs) is never a legal concrete type argument.
+  for(ast_t* arg = (args != NULL) ? ast_child(args) : NULL; arg != NULL;
+    arg = ast_sibling(arg))
+  {
+    if(type_has_cap_set(arg))
+      return false;
+  }
+
   method_pair_t* pair = (method_pair_t*)context;
   ast_t* r_sub = counted_reify(pair->sub_result, tps, args, opt);
   ast_t* r_super = counted_reify(pair->super_result, tps, args, opt);
@@ -7166,7 +7217,8 @@ static bool method_pair_fails_for_typeargs(void* context, ast_t* tps,
         ast_free_unattached(r_sub_c);
       }
 
-      if((tp_idx < pair->tp_count) && pair->tp_needs_concrete[tp_idx])
+      if((tp_idx < pair->tp_count) && pair->tp_needs_concrete[tp_idx] &&
+        !is_constructable(super_tp))
       {
         bool arg_stopped = false;
         bool saved_sr = sound_refutation;
@@ -7362,8 +7414,9 @@ static PONY_NOINLINE bool group_pair_fails_for_typeargs(
 // it is the number of the only alternative of `t`'s guard to check.
 static guard_rel_t group_methods_compatible(simplified_methodgroup_t* sub_g,
   size_t j, simplified_methodgroup_t* super_g, size_t i,
-  const size_t* super_alt, bool* search_undecided_out, bool* expansive_out,
-  bool* refutation_out, errorframe_t* errorf, pass_opt_t* opt)
+  const size_t* super_alt, bool pair_is_closed, bool* search_undecided_out,
+  bool* expansive_out, bool* refutation_out, errorframe_t* errorf,
+  pass_opt_t* opt)
 {
   group_method_t s = group_method(sub_g, j);
   group_method_t t = group_method(super_g, i);
@@ -7485,6 +7538,20 @@ static guard_rel_t group_methods_compatible(simplified_methodgroup_t* sub_g,
         ok = GUARD_REL_INDETERMINATE;
         search_undecided = true;
         unshown_count++;
+      }
+
+      // When both compared types are closed and the open-type signature check
+      // stopped only on sound_refutation imprecision (e.g. an F-bounded
+      // intersection method type parameter), concrete witness type arguments
+      // can still prove a definite failure.
+      if((ok == GUARD_REL_INDETERMINATE) && refutation && !search_undecided &&
+        !expansive && pair_is_closed &&
+        group_pair_fails_for_typeargs(sub_g, j, super_g, i, super_alts, conj,
+          dst_tps, false, false, opt))
+      {
+        ok = GUARD_REL_NO;
+        refutation = false;
+        differ = true;
       }
 
       if(ok == GUARD_REL_INDETERMINATE)
@@ -7675,7 +7742,52 @@ static void check_group_defaults(group_check_t* c, errorframe_t* errorf,
       }
 
       if(sig_ref)
-        fails->refutation_undecided = true;
+      {
+        bool incomplete = sub_g->indeterminate || super_g->indeterminate ||
+          sub_g->unshown_guard || super_g->unshown_guard;
+        bool struct_def = false;
+        bool struct_indet = false;
+        bool struct_ref = false;
+        check_method_structural_requirements(sub_g->effective_default,
+          super_g->effective_default, super_g->effective_default_src, false,
+          &struct_def, &struct_indet, &struct_ref, NULL, opt);
+
+        if(struct_def)
+        {
+          fails->definite = true;
+        } else if(incomplete) {
+          fails->undecided = true;
+        } else if(is_type_closed(c->sub, opt) && is_type_closed(c->super, opt))
+        {
+          ast_t* dst_tps = ast_childidx(super_g->effective_default, 2);
+
+          if(ast_id(dst_tps) != TK_TYPEPARAMS)
+            dst_tps = NULL;
+
+          bool shown = false;
+
+          if(dst_tps != NULL)
+          {
+            subtype_temp_typeparam_enter();
+            guard_conj_t* conj = guard_conj_make(NULL, NULL, NULL, NULL,
+              dst_tps, opt);
+            shown = group_pair_fails_for_typeargs(sub_g, sub_g->spec_count,
+              super_g, super_g->spec_count, 0, conj, dst_tps, true, bare, opt);
+            guard_conj_free(conj);
+            subtype_temp_typeparam_leave();
+          }
+
+          if(shown)
+            fails->definite = true;
+          else
+            fails->refutation_undecided = true;
+        } else {
+          fails->refutation_undecided = true;
+        }
+
+        if(fails->definite && (errorf != NULL))
+          group_defaults_error(c, bare, false, errorf, opt);
+      }
       else if(sig_search)
         fails->undecided = true;
       else if(sig_exp)
@@ -7704,6 +7816,11 @@ static void check_group_defaults(group_check_t* c, errorframe_t* errorf,
         if(struct_def)
         {
           fails->definite = true;
+        } else if(sub_g->indeterminate || super_g->indeterminate) {
+          fails->undecided = true;
+        } else if(!is_type_closed(c->sub, opt) ||
+          !is_type_closed(c->super, opt)) {
+          fails->refutation_undecided = true;
         } else {
           ast_t* dst_tps = ast_childidx(super_g->effective_default, 2);
 
@@ -7753,6 +7870,8 @@ static void check_group_method(group_check_t* c, size_t i,
   // could be the earlier method that covers a pair, so a pair that fails isn't
   // a definite failure.
   bool incomplete = super_g->indeterminate || sub_g->indeterminate;
+  bool pair_is_closed = is_type_closed(c->sub, opt) &&
+    is_type_closed(c->super, opt);
 
   for(size_t j = 0; j < sub_count; j++)
   {
@@ -7775,7 +7894,7 @@ static void check_group_method(group_check_t* c, size_t i,
     bool expansive = false;
     bool refutation = false;
     guard_rel_t rel = group_methods_compatible(sub_g, j, super_g, i,
-      super_alt, &search_undecided, &expansive, &refutation,
+      super_alt, pair_is_closed, &search_undecided, &expansive, &refutation,
       incomplete ? NULL : errorf, opt);
 
     if(rel == GUARD_REL_YES)
@@ -7889,6 +8008,53 @@ static void check_group_parts(group_check_t* c, errorframe_t* errorf,
 // be a yes too. type/overlap.c's method_shape_ok and method_check, and
 // class_method_matches_iface_header, don't give NO for the other rules if this
 // can apply.
+static bool all_typeargs_closed(void* context, ast_t* tps, ast_t* args,
+  pass_opt_t* opt)
+{
+  (void)context;
+  (void)tps;
+  (void)opt;
+
+  for(ast_t* arg = (args != NULL) ? ast_child(args) : NULL; arg != NULL;
+    arg = ast_sibling(arg))
+  {
+    if(type_has_typeparamref(arg) || type_contains_thistype(arg) ||
+      type_has_cap_set(arg))
+      return false;
+  }
+
+  return true;
+}
+
+// Whether closed concrete type arguments exist that satisfy every type
+// parameter constraint of `method` (without existentially instantiating any
+// free enclosing type parameter). Used when method_fits returns
+// FITS_SOME_UNCERTAIN (e.g. an F-bounded constraint like
+// `A: (Real[A] val & Number)`) to prove callability soundly before demoting a
+// definite failure in group_fails_if_callable.
+static bool method_has_concrete_typeargs(ast_t* method, pass_opt_t* opt)
+{
+  ast_t* tps = ast_childidx(method, 2);
+
+  if((tps == NULL) || (ast_id(tps) != TK_TYPEPARAMS) ||
+    (ast_childcount(tps) == 0) || type_contains_thistype(tps) ||
+    type_has_external_typeparam(tps, tps))
+    return false;
+
+  subtype_temp_typeparam_enter();
+  guard_conj_t* conj = guard_conj_make(NULL, NULL, NULL, NULL, tps, opt);
+  stops_t before = stops_now();
+  bool saved_sr = sound_refutation;
+  sound_refutation = false;
+  bool found = guard_conj_find_typeargs(conj, NULL, 0, tps,
+    all_typeargs_closed, NULL, opt);
+  sound_refutation = saved_sr;
+  stops_restore(before);
+  guard_conj_free(conj);
+  subtype_temp_typeparam_leave();
+  return found;
+}
+
 static PONY_NOINLINE void group_fails_if_callable(group_check_t* c,
   pass_opt_t* opt)
 {
@@ -7920,7 +8086,8 @@ static PONY_NOINLINE void group_fails_if_callable(group_check_t* c,
     c->fails.undecided = true;
   }
   else if(sound_refutation && (fits == FITS_SOME_UNCERTAIN) &&
-    c->fails.definite)
+    c->fails.definite && (!is_type_closed(c->super, opt) ||
+      !method_has_concrete_typeargs(c->super_g->raw_default, opt)))
   {
     c->fails.definite = false;
     c->fails.refutation_undecided = true;
@@ -15035,6 +15202,28 @@ typedef struct concrete_search_t
 static bool reference_guarantees_concrete(ast_t* type,
   concrete_search_t* search, seen_typeparam_t* seen, pass_opt_t* opt);
 
+// Whether no type argument can fit union member `m` as a constraint.
+static bool union_member_fits_none(ast_t* m, pass_opt_t* opt)
+{
+  if((ast_id(m) != TK_ISECTTYPE) && (ast_id(m) != TK_TUPLETYPE) &&
+    (ast_id(m) != TK_TYPEALIASREF))
+    return false;
+
+  ast_t* isect = ast_from(m, TK_ISECTTYPE);
+  ast_append(isect, ast_dup(m));
+  fits_walk_t walk = {NULL, 0};
+  stops_t before = stops_now();
+  bool saved_sr = sound_refutation;
+  sound_refutation = false;
+  unfold_scope_begin();
+  fits_t fits = constraint_fits(isect, BOUNDS_UNTRIED, false, &walk, opt);
+  unfold_scope_end();
+  sound_refutation = saved_sr;
+  stops_restore(before);
+  ast_free_unattached(isect);
+  return fits == FITS_NONE;
+}
+
 // Whether is_concrete holds for every type argument that fits the constraint
 // `type`, so that a constructable type parameter can take it. A capability set
 // or a union of types that differ admits a union of concrete types, which isn't
@@ -15106,9 +15295,22 @@ static bool guarantees_concrete(ast_t* type, concrete_search_t* search,
       bool all_concrete = true;
       bool any_stopped = false;
       bool all_plain_nominal = true;
+      ast_t* first_live = NULL;
+      size_t live_count = 0;
 
       for(ast_t* m = ast_child(type); m != NULL; m = ast_sibling(m))
       {
+        if(union_member_fits_none(m, opt))
+        {
+          all_plain_nominal = false;
+          continue;
+        }
+
+        if(first_live == NULL)
+          first_live = m;
+
+        live_count++;
+
         if(ast_id(m) != TK_NOMINAL)
           all_plain_nominal = false;
 
@@ -15141,13 +15343,24 @@ static bool guarantees_concrete(ast_t* type, concrete_search_t* search,
         return false;
       }
 
-      ast_t* first = ast_child(type);
+      if(first_live == NULL)
+      {
+        search->stopped = true;
+        return false;
+      }
+
+      if(live_count == 1)
+        return true;
+
       parts_check_t check = parts_check_start();
 
-      for(ast_t* m = ast_sibling(first); m != NULL; m = ast_sibling(m))
+      for(ast_t* m = ast_sibling(first_live); m != NULL; m = ast_sibling(m))
       {
+        if(union_member_fits_none(m, opt))
+          continue;
+
         if(!parts_check_add(&check,
-          is_x_eq_x(first, m, CHECK_CAP_SUB, NULL, opt)))
+          is_x_eq_x(first_live, m, CHECK_CAP_SUB, NULL, opt)))
         {
           if(!all_plain_nominal || stopped_since(check.start))
             search->stopped = true;

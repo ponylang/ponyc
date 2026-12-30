@@ -10983,8 +10983,8 @@ TEST_F(SubTypeTest, ClosedRefutationIsSoundForNarrowedSuperTypeparam)
     "interface val ITransitive\n"
     "  fun f[B: ((C val | D val) & T2 val), A: B](x: C val): A\n"
     "interface val IIntermAlias\n"
-    "  fun f[B: (CPlain iso | CPlain ref), A: (B! | CPlain tag)]\n"
-    "    (x: CPlain tag): A\n"
+    "  fun f[B: (CPlain iso | (D val & T2 val)),\n"
+    "    A: (B! | CPlain tag)](x: CPlain tag): A\n"
     "interface val ICapDepSub\n"
     "  fun f[Z: CPlain #read, Y: Z](z: Z): Y\n"
     "interface val ICapDepSubSame\n"
@@ -11020,8 +11020,8 @@ TEST_F(SubTypeTest, ClosedRefutationIsSoundForNarrowedSuperTypeparam)
     "class val STransitive\n"
     "  fun f[B: ((C val | D val) & T2 val), A: B](x: C val): C val => x\n"
     "class val SIntermAlias\n"
-    "  fun f[B: (CPlain iso | CPlain ref), A: (B! | CPlain tag)]\n"
-    "    (x: CPlain tag): CPlain tag\n"
+    "  fun f[B: (CPlain iso | (D val & T2 val)),\n"
+    "    A: (B! | CPlain tag)](x: CPlain tag): CPlain tag\n"
     "  => x\n"
     "class val SCapDepSub\n"
     "  fun f[Z: CPlain #read, Y: Z](z: Z): Z => z\n"
@@ -11344,12 +11344,13 @@ TEST_F(SubTypeTest, ClosedSoundRefutationEdgeCases)
     "class val SArrowDisjoint\n"
     "  fun f[V: Boxed #read](x: SArrowDisjointG val):\n"
     "    SArrowDisjointG val => x\n"
-    // Multi-member viewpoint-arrow intersection with distinct traits.
+    // Multi-member viewpoint-arrow intersection with distinct traits that is
+    // uninhabited for every V in Boxed #read.
     "interface val IArrowMultiG[P1: Any #any*, P2: Any #any]\n"
     "  fun f[X: (P1 & P2)](x: X): T3 val\n"
     "interface val IArrowMulti\n"
     "  fun f[V: Boxed #read](x: SArrowDisjointG val):\n"
-    "    IArrowMultiG[V->T1 ref, V->T2 ref] val\n"
+    "    IArrowMultiG[V->T1 ref, T2 iso] val\n"
     "class val SArrowMulti\n"
     "  fun f[V: Boxed #read](x: SArrowDisjointG val):\n"
     "    SArrowDisjointG val => x\n"
@@ -11376,10 +11377,10 @@ TEST_F(SubTypeTest, ClosedSoundRefutationEdgeCases)
     "  fun f[V: Boxed #read](x: SArrowNarrowG[V->CPlain ref] val):\n"
     "    SArrowNarrowG[V->CPlain ref] val => x\n"
     "interface val IAliasCoverNarrow\n"
-    "  fun f[B: T1 #any, A: (B! | CPlain box), X: (A & Any box)](x: X):\n"
+    "  fun f[B: T1 #any, A: (B! | C box), X: (A & Any box)](x: X):\n"
     "    T1 box\n"
     "class val SAliasCoverNarrow\n"
-    "  fun f[B: T1 #any, A: (B! | CPlain box), X: (A & Any box)](x: X): X\n"
+    "  fun f[B: T1 #any, A: (B! | C box), X: (A & Any box)](x: X): X\n"
     "  => x\n"
     // Recursive arrow with uninhabited branch under fails_without_caps.
     "interface val IRecArrow\n"
@@ -11458,13 +11459,12 @@ TEST_F(SubTypeTest, ClosedSoundRefutationEdgeCases)
     "  fun f[A: (C val & T1 val), B: (C val & T2 val),\n"
     "    X: ((A & B) | T3 val)](x: X): X => x\n"
     // Tuple + top-type arrow in choice_fits returns FITS_SOME_UNCERTAIN
-    // (same CAPSET_ANY_STAR on both members so limit_constraint_caps stays
-    // exact and only choice_fits's has_skipped_member triggers).
+    // (uninhabited for every V in Boxed #read with iso tuple).
     "interface val ITupleTopArrow\n"
-    "  fun f[V: Boxed #read, U: CPlain #any*, W: DPlain #any*]\n"
+    "  fun f[V: Boxed #read, U: CPlain iso, W: DPlain iso]\n"
     "    (x: SArrowDisjointG val): IArrowMultiG[(U, W), V->Any ref] val\n"
     "class val STupleTopArrow\n"
-    "  fun f[V: Boxed #read, U: CPlain #any*, W: DPlain #any*]\n"
+    "  fun f[V: Boxed #read, U: CPlain iso, W: DPlain iso]\n"
     "    (x: SArrowDisjointG val): SArrowDisjointG val\n"
     "  => x\n"
     // Negative control: Z: T1 #read, Y: Z stays definite false (no concrete
@@ -11481,10 +11481,10 @@ TEST_F(SubTypeTest, ClosedSoundRefutationEdgeCases)
     // and method_fits(f) returns FITS_SOME (no masking by
     // group_fails_if_callable).
     "interface val ILowerInsideImp\n"
-    "  fun f[B: (CPlain iso | DPlain ref),\n"
+    "  fun f[B: (CPlain iso | (DPlain val & T2 val)),\n"
     "    A: (B | CPlain val)](x: CPlain val): A val\n"
     "class val SLowerInsideImp\n"
-    "  fun f[B: (CPlain iso | DPlain ref),\n"
+    "  fun f[B: (CPlain iso | (DPlain val & T2 val)),\n"
     "    A: (B | CPlain val)](x: CPlain val): CPlain val => x\n"
     // Duplicate recursive alias in union stays expansive-only stop.
     "interface val RecExp[T: Any val]\n"
@@ -11654,11 +11654,27 @@ TEST_F(SubTypeTest, ClosedSoundRefutationEdgeCases)
   check("pi_s", "pi_i", false);
   check("av_s", "av_i", true);
   check("ab_s", "ab_i", true);
-  check("ui_s", "ui_i", true);
-  check("uu_s", "uu_i", true);
+  // Uninhabited union members (FITS_NONE) are skipped by guarantees_concrete.
+  check_true("ui_s", "ui_i");
+  check_true("uu_s", "uu_i");
   check("mt_s", "mt_i", true);
   check("md_s", "md_i", true);
-  check("ka_s", "ka_i", true);
+  // Concrete witness search proves ka_s </: ka_i (A = Any val, T = C ref);
+  // also verify directly that typeparam_upper_nested_ex flags speculative
+  // alias-keep rollback imprecision on A: Outer[T].
+  check("ka_s", "ka_i", false);
+  {
+    ast_t* ka_def = (ast_t*)ast_data(type_of("ka_i"));
+    ast_t* ka_f = ast_get(ka_def, stringtab(opt.strtab, "f"));
+    ast_t* a_param = ast_child(ast_childidx(ka_f, 3));
+    ast_t* a_type = ast_childidx(a_param, 1);
+    bool imp = false;
+    ast_t* ub = typeparam_upper_nested_ex(a_type, &imp, &opt);
+    bool has_ub = (ub != NULL);
+    ast_free_unattached(ub);
+    ASSERT_TRUE(has_ub);
+    ASSERT_TRUE(imp);
+  }
   check("au_s", "au_i", true);
   // Uninhabited (T1 ref & T2 box) constraint makes the method vacuous.
   check_true("vc_s", "vc_i");
@@ -12336,4 +12352,128 @@ TEST_F(SubTypeTest, ClosedSoundRefutationCapNarrowingAndTupleBounds)
   check_stopped("ln_s", "ln_i", false);
   check_stopped("sc_s", "sc_i", true);
   check_stopped("su_s", "su_i", false);
+}
+
+// Concrete witness search in check_group_defaults, group_methods_compatible,
+// and method_has_concrete_typeargs proves definite false for callable
+// F-bounded intersection constraints (such as Real[A] val & Number), while
+// keeping uncallable struct-constrained methods indeterminate.
+TEST_F(SubTypeTest, ClosedFBoundedWitnessRefutation)
+{
+  const char* src =
+    "interface val MyComp[A: MyComp[A] val]\n"
+    "  fun eq(that: A): Bool\n"
+    "interface val MyReal[A: MyReal[A] val] is MyComp[A]\n"
+    "  fun add(that: A): A\n"
+    "primitive MyU8 is MyReal[MyU8]\n"
+    "  fun eq(that: MyU8): Bool => true\n"
+    "  fun add(that: MyU8): MyU8 => this\n"
+    "primitive MyF64 is MyReal[MyF64]\n"
+    "  fun eq(that: MyF64): Bool => true\n"
+    "  fun add(that: MyF64): MyF64 => this\n"
+    "primitive MyNoReal\n"
+    "type MyNum is (MyU8 | MyF64)\n"
+    "interface val IScalesSpec\n"
+    "  fun f[A: (MyReal[A] val & MyNum)](a: A): (A | None)\n"
+    "  fun f[A: (MyReal[A] val & MyNum)](a: A): A iftype A <: MyF64\n"
+    "interface val IScalesPlain\n"
+    "  fun f[A: (MyReal[A] val & MyNum)](a: A): A\n"
+    "interface val IScalesUncallable\n"
+    "  fun f[A: (MyReal[A] val & MyNoReal)](a: A): A\n"
+    "primitive PScalesNone\n"
+    "  fun f[A: (MyReal[A] val & MyNum)](a: A): (A | None) => None\n"
+    "primitive PComparesNone\n"
+    "  fun f[A: MyComp[A] val](a: A): Bool => true\n"
+    "primitive PPlainNone\n"
+    "  fun f[A: (MyReal[A] val & MyNum)](a: A): None => None\n"
+    "primitive PUncallableNone\n"
+    "  fun f[A: (MyReal[A] val & MyNoReal)](a: A): None => None\n"
+    // Free enclosing type parameter V must not be existentially instantiated
+    // by witness refutation or method_has_concrete_typeargs.
+    "class Boxed\n"
+    "  new create() => None\n"
+    "class CPlain\n"
+    "  new create() => None\n"
+    "trait T1\n"
+    "trait T2\n"
+    "trait T3\n"
+    "class val C is T2\n"
+    "  new val create() => None\n"
+    "class val D\n"
+    "interface val IG[P1: Any #any*, P2: Any #any]\n"
+    "  fun f[X: (P1 & P2)](x: X): T3 val\n"
+    "class val SDisjoint\n"
+    "  fun f[X: Any #any](x: X): None => None\n"
+    "interface val IArrowUnion\n"
+    "  fun g[V: Boxed #read](x: SDisjoint val):\n"
+    "    (IG[V->T1 ref, T2 ref] val | IG[V->T1 ref, T2 val] val)\n"
+    "class val SArrowUnion\n"
+    "  fun g[V: Boxed #read](x: SDisjoint val): SDisjoint val => x\n"
+    // Multi-member arrow intersection with specializations covering every cap
+    // of V->CPlain ref (ref/val/box) must remain indeterminate rather than
+    // being falsely refuted.
+    "interface val ICapSetG[P: Any #any*]\n"
+    "  fun box f[X: (P & CPlain #any), W: ((C val | D val) & T2 val)](): U8\n"
+    "class val SCapSetG[P: Any #any*]\n"
+    "  fun box f[X: (P & CPlain #any), W: C val](): U8 => 3\n"
+    "interface val ICapSetWitnessA\n"
+    "  fun box g[V: Boxed #read](x: SCapSetG[V->CPlain ref] val):\n"
+    "    ICapSetG[V->CPlain ref] val\n"
+    "class val SCapSetWitnessA\n"
+    "  fun box g[V: Boxed #read](x: SCapSetG[V->CPlain ref] val):\n"
+    "    SCapSetG[V->CPlain ref] val => x\n"
+    "interface val ICapSetSpecG[P: Any #any*]\n"
+    "  fun box f[X: (P & CPlain #any)](): U8\n"
+    "class val SCapSetSpecG[P: Any #any*]\n"
+    "  fun box f[X: (P & CPlain #any)](): (U8 | None) => None\n"
+    "  fun box f[X: (P & CPlain #any)](): U8 iftype X <: CPlain ref => 1\n"
+    "  fun box f[X: (P & CPlain #any)](): U8 iftype X <: CPlain val => 2\n"
+    "  fun box f[X: (P & CPlain #any)](): U8 iftype X <: CPlain box => 3\n"
+    "interface val ICapSetWitnessB\n"
+    "  fun box g[V: Boxed #read](x: SCapSetSpecG[V->CPlain ref] val):\n"
+    "    ICapSetSpecG[V->CPlain ref] val\n"
+    "class val SCapSetWitnessB\n"
+    "  fun box g[V: Boxed #read](x: SCapSetSpecG[V->CPlain ref] val):\n"
+    "    SCapSetSpecG[V->CPlain ref] val => x\n"
+    "class Holder\n"
+    "  let s_none: PScalesNone val = PScalesNone\n"
+    "  let c_none: PComparesNone val = PComparesNone\n"
+    "  let p_none: PPlainNone val = PPlainNone\n"
+    "  let u_none: PUncallableNone val = PUncallableNone\n"
+    "  let au_s: SArrowUnion val = SArrowUnion\n"
+    "  let au_i: IArrowUnion val\n"
+    "  let ca_s: SCapSetWitnessA val = SCapSetWitnessA\n"
+    "  let ca_i: ICapSetWitnessA val\n"
+    "  let cb_s: SCapSetWitnessB val = SCapSetWitnessB\n"
+    "  let cb_i: ICapSetWitnessB val\n"
+    "  let i_spec: IScalesSpec val\n"
+    "  let i_plain: IScalesPlain val\n"
+    "  let i_uncall: IScalesUncallable val\n"
+    "  new create(s: IScalesSpec val, p: IScalesPlain val,\n"
+    "    u: IScalesUncallable val, au: IArrowUnion val,\n"
+    "    ca: ICapSetWitnessA val, cb: ICapSetWitnessB val)\n"
+    "  =>\n"
+    "    i_spec = s; i_plain = p; i_uncall = u\n"
+    "    au_i = au; ca_i = ca; cb_i = cb\n";
+
+  TEST_COMPILE(src);
+
+  auto check = [&](const char* sub, const char* sup, bool expect_stopped)
+  {
+    ASSERT_FALSE(is_subtype(type_of(sub), type_of(sup), NULL, &opt))
+      << sub << " <: " << sup;
+    bool stopped = false;
+    bool ok = is_subtype_noting_guard(type_of(sub), type_of(sup), &stopped,
+      &opt);
+    ASSERT_FALSE(ok) << sub << " <: " << sup;
+    ASSERT_EQ(expect_stopped, stopped) << sub << " <: " << sup;
+  };
+
+  check("s_none", "i_spec", false);
+  check("c_none", "i_spec", false);
+  check("p_none", "i_plain", false);
+  check("u_none", "i_uncall", true);
+  check("au_s", "au_i", true);
+  check("ca_s", "ca_i", true);
+  check("cb_s", "cb_i", true);
 }

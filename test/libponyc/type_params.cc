@@ -14492,7 +14492,9 @@ TEST_F(TypeParamsTest, ConstructableOverrideUsesOriginalSubtypeConstraint)
 
 // Generic class R[T] whose X: (T | C val) becomes concrete when T = C val
 // cannot be definitely refuted against Large's X: ((C val | D val) & T2 val)
-// in reachability (which would omit R[C val] from Large's vtable).
+// in reachability (which would omit R[C val] from Large's vtable); meanwhile a
+// union constraint whose other member is provably uninhabited (FITS_NONE) still
+// guarantees concrete so KeepsPart[Lone val] <: TakesPart[Lone val] compiles.
 TEST_F(TypeParamsTest, NarrowedConcreteIsectInReachIsIndeterminateNotSilent)
 {
   const char* src =
@@ -14516,6 +14518,26 @@ TEST_F(TypeParamsTest, NarrowedConcreteIsectInReachIsIndeterminateNotSilent)
   ASSERT_EQ(errors_get_count(opt.check.errors), (size_t)1);
   ASSERT_NE(nullptr, strstr(errors_get_first(opt.check.errors)->msg,
     "cannot decide whether R[C val] is a subtype of Large"));
+
+  TearDown();
+  SetUp();
+
+  const char* uninhab_union_ok_src =
+    "trait Named\n"
+    "class val Lone\n"
+    "  new val create() => None\n"
+    "interface TakesPart[C: Any #any]\n"
+    "  fun put[A: ((C iso & Named val) | C)](x: A): U8\n"
+    "class KeepsPart[C: Any #any]\n"
+    "  new create() => None\n"
+    "  fun put[A: C](x: C): U8 => 1\n"
+    "primitive P\n"
+    "  fun part[C: Any #any](x: KeepsPart[C]): TakesPart[C] => x\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let t: TakesPart[Lone val] = P.part[Lone val](KeepsPart[Lone val])\n"
+    "    t.put[Lone val](Lone)\n";
+  DO(test_compile(uninhab_union_ok_src, "reach"));
 }
 
 // Under CHECK_CAP_EQ, per-choice capability combination recovers precision
