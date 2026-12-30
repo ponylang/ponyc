@@ -14382,7 +14382,7 @@ static bool strict_subst_provides_ast(ast_t** astp, ast_t* typeparams,
         return true;
 
       if(!cap_series_empty(ast) || (type_eph(ast) != TK_NONE) ||
-        is_pending_alias_capset(ast))
+        type_starts_with_pending_capset(ast))
         return false;
 
       if(!consume_ast_node_budget(typearg, remaining_nodes))
