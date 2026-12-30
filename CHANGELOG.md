@@ -832,6 +832,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Reject constructor calls on non-concrete receivers in `\noalloc\` methods before code generation ([PR #9537](https://github.com/ponylang/ponyc/pull/9537))
 - Fix 'this->' viewpoints in lambdas inside non-box methods and field initialisers ([PR #9536](https://github.com/ponylang/ponyc/pull/9536))
 - Canonicalize ignored alias type arguments during reification ([PR #9538](https://github.com/ponylang/ponyc/pull/9538))
+- Fix 'this->' in primitive fun box methods checking 'this' as ref ([PR #9541](https://github.com/ponylang/ponyc/pull/9541))
 
 ### Added
 
