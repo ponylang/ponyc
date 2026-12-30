@@ -6108,7 +6108,8 @@ TEST_F(SubTypeTest, RecursiveSharedTypeargSiblingNotUsedAcrossRenaming)
     "interface val RecIf[E: Any #any]\n"
     "  fun box rec(): (RecIf[E] val | None)\n"
     "interface val Empty1\n"
-    "type RecBoth is (RecIf[(RecBoth | None)] val & Empty1 val)\n"
+    "type RecBoth[E: Any #any] is\n"
+    "  (RecIf[(RecBoth[E] | None)] val & Empty1 val)\n"
     "interface val Base\n"
     "  new val create()\n"
     "  fun box rec(): None\n"
@@ -6116,13 +6117,13 @@ TEST_F(SubTypeTest, RecursiveSharedTypeargSiblingNotUsedAcrossRenaming)
     "  new val create() => None\n"
     "  fun box rec(): None => None\n"
     "interface val T[P: Base, Q: Base, R: Any #any, A: Base]\n"
-    "  fun f[X: Base, M: (Base & RecBoth & R), N: (Base & RecBoth & R),\n"
+    "  fun f[X: Base, M: (Base & RecBoth[M] & R), N: (Base & RecBoth[N] & R),\n"
     "    B: Base](): (T[C1, C1, X, C1], T[M, N, Any val, B])\n"
     "  fun g(): (U64 | String)\n"
     "  fun g(): U64 iftype A <: P\n"
     "  fun g(): String iftype A <: Q\n"
     "class val K[P: Base, Q: Base, R: Any #any, A: Base]\n"
-    "  fun f[X: Base, M: (Base & RecBoth & R), N: (Base & RecBoth & R),\n"
+    "  fun f[X: Base, M: (Base & RecBoth[M] & R), N: (Base & RecBoth[N] & R),\n"
     "    B: Base](): (K[C1, C1, X, C1], K[M, N, Any val, B])\n"
     "  =>\n"
     "    (K[C1, C1, X, C1], K[M, N, Any val, B])\n"
@@ -7618,40 +7619,45 @@ TEST_F(SubTypeTest, GuardShadowingWorkLimitStopsAndPreservesCompletedYes)
   const char* src =
     "class C\n"
     "  fun ref mut_op() => None\n"
-    "  fun box rec(): None => None\n"
     "interface Mut\n"
     "  fun ref mut_op()\n"
-    "interface Empty\n"
-    "interface RecIf[E: Any #any]\n"
-    "  fun box rec(): (RecIf[E] box | None)\n"
-    "type RecDrop[P: Any #any] is\n"
-    "  (RecIf[(RecDrop[U8] | None)] box & Empty box)\n"
+    "interface val Empty\n"
+    "interface val RecIf[E: Any #any]\n"
+    "  fun box rec(): (RecIf[E] val | None)\n"
+    "type RecDrop[E: Any #any, P: Any #any] is\n"
+    "  (RecIf[(RecDrop[E, U8] | None)] val & Empty val)\n"
+    "interface val Base\n"
+    "  new val create()\n"
+    "  fun box rec(): None\n"
     "interface I[Y: C #read, Z: C #read, A: C #read]\n"
     "  fun f(): C box => C\n"
     "  fun f(): C ref iftype A <: Y => C\n"
     "  fun f(): C val iftype A <: Z => recover val C end\n"
+    "  fun f(): C box iftype A <: C box => C\n"
     "interface IControl[Y: C #read, A: C #read]\n"
     "  fun f(): C box => C\n"
     "  fun f(): C ref iftype A <: Y => C\n"
+    "  fun f(): C box iftype A <: C box => C\n"
     "class K[Y: C #read, A: C #read]\n"
     "  fun f(): C box => C\n"
     "  fun f(): C ref iftype A <: Y => C\n"
-    "interface IAlias[P: C #read, Q: C #read, A: C #read]\n"
-    "  fun f(): C box => C\n"
-    "  fun f(): C ref iftype A <: P => C\n"
-    "  fun f(): C val iftype A <: Q => recover val C end\n"
-    "class KAlias[P: C #read, A: C #read]\n"
-    "  fun f(): C box => C\n"
-    "  fun f(): C ref iftype A <: P => C\n"
+    "  fun f(): C box iftype A <: C box => C\n"
+    "interface IAlias[P: Base, Q: Base, A: Base]\n"
+    "  fun f(): (U8 | String)\n"
+    "  fun f(): U8 iftype A <: P\n"
+    "  fun f(): String iftype A <: Q\n"
+    "class KAlias[P: Base, A: Base]\n"
+    "  fun f(): (U8 | String) => U8(0)\n"
+    "  fun f(): U8 iftype A <: P => U8(1)\n"
     "interface Test\n"
-    "  fun z[Z: C #read, Y: Z, A: C #read, ZB: C box, YB: ZB, U: Any #any,\n"
-    "    M: (YB & RecDrop[U])](k: K[Y, A] box,\n"
+    "  fun z[Z: C #read, Y: Z, A: C #read, ZB: Base, YB: ZB, AB: Base,\n"
+    "    U: Any #any, M: (YB & RecDrop[M, U])](k: K[Y, A] box,\n"
     "    i: I[Y, Z, A] box, ic: IControl[Y, A] box,\n"
-    "    ka: KAlias[M, A] box, ia: IAlias[M, ZB, A] box)\n"
+    "    ka: KAlias[M, AB] box, ia: IAlias[M, ZB, AB] box)\n"
     "class GSplit[Z: C #read, A: Any #any]\n"
     "  fun m(): U8 => 0\n"
-    "  fun m(): U8 iftype A <: C ref => 1\n"
-    "  fun m(): U8 iftype A <: Z and Z <: Mut ref => 2\n"
+    "  fun m(): U8 iftype A <: Z => 1\n"
+    "  fun m(): U8 iftype A <: C ref and Z <: Mut ref => 2\n"
     "class GOr[A: Any #any]\n"
     "  fun m(): U8 => 0\n"
     "  fun m(): U8 iftype A <: U8 => 1\n"
@@ -7660,9 +7666,12 @@ TEST_F(SubTypeTest, GuardShadowingWorkLimitStopsAndPreservesCompletedYes)
 
   TEST_COMPILE(src);
 
-  // Measure work for the control check (without the covered spec) vs. the full
-  // check, then cap the budget just below full_work so exhaustion occurs
-  // inside guard shadowing rather than at subtype entry.
+  // Warm up caches, then measure control work (without the covered spec) vs.
+  // full work and cap the budget below full_work so exhaustion occurs inside
+  // guard shadowing rather than at subtype entry.
+  ASSERT_TRUE(is_subtype(type_of("k"), type_of("ic"), NULL, &opt));
+  ASSERT_TRUE(is_subtype(type_of("k"), type_of("i"), NULL, &opt));
+
   size_t before = subtype_work_count();
   subtype_work_limit_t lim = subtype_limit_work(100000);
   bool ok = is_subtype(type_of("k"), type_of("ic"), NULL, &opt);
@@ -7680,7 +7689,7 @@ TEST_F(SubTypeTest, GuardShadowingWorkLimitStopsAndPreservesCompletedYes)
   ASSERT_FALSE(spent);
   ASSERT_GT(full_work, prefix_work);
 
-  lim = subtype_limit_work(full_work - 1);
+  lim = subtype_limit_work((prefix_work + full_work) / 2);
   bool stopped = false;
   ok = is_subtype_noting_guard(type_of("k"), type_of("i"), &stopped, &opt);
   bool spent_now = subtype_work_spent();
@@ -7693,6 +7702,7 @@ TEST_F(SubTypeTest, GuardShadowingWorkLimitStopsAndPreservesCompletedYes)
   // Sweeping work budgets across guard_parts_cover_by_case setup with a
   // recursive intersection alias that drops an unused type argument stops
   // cleanly without crashing.
+  ASSERT_TRUE(is_subtype(type_of("ka"), type_of("ia"), NULL, &opt));
   before = subtype_work_count();
   lim = subtype_limit_work(100000);
   ok = is_subtype(type_of("ka"), type_of("ia"), NULL, &opt);
@@ -7729,6 +7739,9 @@ TEST_F(SubTypeTest, GuardShadowingWorkLimitStopsAndPreservesCompletedYes)
   ast_t* e_owners[1] = {spec1};
   ast_t* e_tps[1] = {ast_childidx(spec1, 2)};
 
+  ASSERT_EQ(GUARD_REL_YES, guard_set_shadows_3val(e_guards, e_owners, e_tps, 1,
+    ast_childidx(spec2, 5), spec2, ast_childidx(spec2, 2), NULL, NULL, &opt));
+
   before = subtype_work_count();
   lim = subtype_limit_work(100000);
   guard_rel_t rel = guard_set_shadows_3val(e_guards, e_owners, e_tps, 1,
@@ -7739,7 +7752,7 @@ TEST_F(SubTypeTest, GuardShadowingWorkLimitStopsAndPreservesCompletedYes)
   ASSERT_FALSE(spent);
   ASSERT_GT(case_work, 1u);
 
-  lim = subtype_limit_work(case_work - 1);
+  lim = subtype_limit_work(case_work / 2);
   size_t which = SIZE_MAX;
   bool together = true;
   rel = guard_set_shadows_3val(e_guards, e_owners, e_tps, 1,
