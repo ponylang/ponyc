@@ -1092,10 +1092,28 @@ bool reify_gets_not_constructable(ast_t* ref, ast_t* typearg)
       ast_checkflag(typearg, AST_FLAG_NOT_CONSTRUCTABLE)) &&
       keeps_not_constructable(ref);
 
+  if(!is_alias_typearg(ref))
+    return false;
+
   // With the flag, `ref` itself took the place of another type parameter or of
   // a union.
-  return is_alias_typearg(ref) &&
-    (ast_checkflag(ref, AST_FLAG_NOT_CONSTRUCTABLE) || !is_constructable(def));
+  if(ast_checkflag(ref, AST_FLAG_NOT_CONSTRUCTABLE))
+    return true;
+
+  // A copy of `def` that ponyc made is the same type parameter under a new
+  // name. Its own constraint says whether it's constructable, so it doesn't
+  // need the flag. That's also so if `def` is another copy with another
+  // constraint, as when two methods are compared.
+  if(ast_id(typearg) == TK_TYPEPARAMREF)
+  {
+    ast_t* arg_def = (ast_t*)ast_data(typearg);
+
+    if((program_alpha_origin(arg_def) != NULL) &&
+      (typeparam_source(arg_def) == typeparam_source(def)))
+      return false;
+  }
+
+  return !is_constructable(def);
 }
 
 typedef enum
@@ -7422,8 +7440,8 @@ static ast_t* reify_type(ast_t* r_ast, ast_t* typeparams, ast_t* typeargs,
 }
 
 // Fill in `r_ast`, a copy of a method, with the receiver's type arguments and
-// `thistype`. The result declares no type parameter that `other` mentions. Sets
-// `*renamed` if the result declares copies.
+// `thistype`. The result declares no type parameter that `typeargs`, `thistype`
+// or `other` mentions. Sets `*renamed` if the result declares copies.
 static ast_t* reify_receiver(ast_t* r_ast, ast_t* typeparams, ast_t* typeargs,
   ast_t* thistype, ast_t* other, bool* renamed, pass_opt_t* opt)
 {

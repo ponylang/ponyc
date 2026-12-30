@@ -9615,7 +9615,11 @@ TEST_F(TypeParamsTest, FieldOfTypeParameterWithSeveralClassesInTheConstraint)
     {"K[X, U8] ref", "K[U8, X] ref", false},
     {"(K[X, U8] ref & K[U8, X] ref)", "K[U8, U8] ref", false},
     {"K[X, U8] ref", "K[Y, U8] ref", false},
-    {"K[W, U8] ref", "K[H, U8] ref", false}
+    {"K[W, U8] ref", "K[H, U8] ref", false},
+    // G and GZ each put a generic lambda type inside a copy of itself. Only GZ
+    // uses its Z.
+    {"K[G[U8, U16], U8] ref", "K[G[U8, String], U8] ref", true},
+    {"K[GZ[U8, W], U8] ref", "K[GZ[U8, H], U8] ref", false}
   };
 
   for(const auto& c : cases)
@@ -9625,6 +9629,8 @@ TEST_F(TypeParamsTest, FieldOfTypeParameterWithSeveralClassesInTheConstraint)
       std::string first = order ? c.b : c.a;
       std::string second = order ? c.a : c.b;
       std::string src =
+        "type G[X, Z] is (None | {[Y](Y): Array[G[Y, Z]]} val)\n"
+        "type GZ[X, Z] is (None | {[Y](Y, Z): Array[GZ[Y, Z]]} val)\n"
         "interface val W\n"
         "  fun area(w: U8, h: U8): U8\n"
         "interface val H\n"

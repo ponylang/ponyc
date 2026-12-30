@@ -19826,3 +19826,387 @@ TEST_F(TraitsTest, InheritedSignatureWithDeferredNonSimpleViewpoint)
   SetUp();
   DO(test_expected_errors(prim_this_sig_clash, "traits", clash_errs));
 }
+
+// T3 inherits two specializations. It's an error if their guards are different,
+// or if ponyc can't tell whether they are. The guards name aliases that put a
+// generic lambda type inside a copy of itself.
+TEST_F(TraitsTest, InheritedIftypeGuardsWithGenericLambdaInsideItself)
+{
+  const char* different = "provided types have different iftype "
+    "specializations of method 'f', local unguarded method and specialization "
+    "required";
+  const char* undecided =
+    "cannot decide iftype specialization guard for inherited method 'f'";
+
+  const struct { const char* aliases; const char* a; const char* b;
+    const char* error; } rows[] =
+  {
+    // In the first of these, Z isn't used. In the second, the two unions for Z
+    // have the same members in another order. In the third, Z is used and is
+    // different.
+    {"type R[X, Z] is (None | {[Y](Y): Array[R[Y, Z]]})\n",
+      "R[U8, U16]", "R[U8, String]", NULL},
+    {"type R[X, Z] is (None | {[Y](Y, Z): Array[R[Y, Z]]})\n",
+      "R[U8, (U8 | U16)]", "R[U8, (U16 | U8)]", NULL},
+    {"type R[X, Z] is (None | {[Y](Y, Z): Array[R[Y, Z]]})\n",
+      "R[U8, U16]", "R[U8, String]", different},
+
+    // One of the two is opened by hand.
+    {"type R[X, Z] is (None | {[Y](Y): Array[R[Y, Z]]})\n", "R[U8, U16]",
+      "(None | {[Y](Y): Array[(None | {[W](W): Array[R[W, U16]]})]})", NULL},
+
+    // From the second lambda type on, X is the Y of the one around it.
+    {"type R[X] is (None | {[Y](X, Y): Array[R[Y]]})\n"
+      "type S[X] is (None | {[Y](X, Y): Array[S[Y]]})\n",
+      "R[U8]", "S[U8]", NULL},
+
+    // S has its two parameters in the other order.
+    {"type R[X] is (None | {[Y](X, Y): Array[R[Y]]})\n"
+      "type S[X] is (None | {[Y](Y, X): Array[S[Y]]})\n",
+      "{[Q](Q): R[Q]}", "{[Q](Q): S[Q]}", different},
+
+    // R passes the Y and the W of its lambda type on in the other order. In the
+    // second of these, S doesn't.
+    {"type R[A, B] is (None | {[Y, W](Y, W, A): Array[R[W, Y]]})\n"
+      "type S[A, B] is (None | {[Y, W](Y, W, A): Array[S[W, Y]]})\n",
+      "R[U8, U8]", "S[U8, U16]", NULL},
+    {"type R[A, B] is (None | {[Y, W](Y, W, A): Array[R[W, Y]]})\n"
+      "type S[A, B] is (None | {[Y, W](Y, W, A): Array[S[Y, W]]})\n",
+      "R[U8, U8]", "S[U8, U8]", different},
+
+    // The first difference is two lambda types further in: a Y and a W. Until
+    // then, both aliases have the Q in the same place.
+    {"type R[A, B] is (None | {[Y, W](A): Array[R[B, Y]]})\n"
+      "type S[A, B] is (None | {[Y, W](A): Array[S[B, W]]})\n",
+      "{[Q](Q): R[Q, Q]}", "{[Q](Q): S[Q, Q]}", different},
+
+    // F, a type parameter of the trait, only stands for itself. After two
+    // openings, the first R has a Y where S has the F. The second R and S have
+    // the same type parameters at each opening.
+    {"type R[A, B, Z] is "
+      "(None | {[Y: Mk val](A): Array[R[B, Y, Z]]})\n"
+      "type S[A, B, C, Z] is "
+      "(None | {[Y: Mk val](C): Array[S[B, Y, C, Z]]})\n",
+      "{[Q](Q): R[F, F, Q]}", "{[Q](Q): S[F, F, F, Q]}", different},
+    {"type R[A, B, Z] is "
+      "(None | {[Y: Mk val](A): Array[R[B, Y, Z]]})\n"
+      "type S[A, B, C, Z] is "
+      "(None | {[Y: Mk val](A): Array[S[B, Y, C, Z]]})\n",
+      "{[Q](Q): R[F, F, Q]}", "{[Q](Q): S[F, F, F, Q]}", NULL},
+
+    // F and G are both type parameters of the trait. R and S swap them at each
+    // opening. In the second lambda type, R has a G where S has an F.
+    {"type R[A, B, Z] is (None | {[Y](A, Y): Array[R[B, A, Z]]})\n"
+      "type S[A, B, C, Z] is (None | {[Y](C, Y): Array[S[B, A, C, Z]]})\n",
+      "{[Q](Q): R[F, G, Q]}", "{[Q](Q): S[F, G, F, Q]}", different},
+
+    // Each E names the one before it twice, so the work doubles at each E if
+    // what was found for the first one isn't used for the second.
+    {"type E0[X, Z] is Array[R[X, Z]]\n"
+      "type E1[X, Z] is (E0[X, Z], E0[X, Z])\n"
+      "type E2[X, Z] is (E1[X, Z], E1[X, Z])\n"
+      "type E3[X, Z] is (E2[X, Z], E2[X, Z])\n"
+      "type E4[X, Z] is (E3[X, Z], E3[X, Z])\n"
+      "type E5[X, Z] is (E4[X, Z], E4[X, Z])\n"
+      "type E6[X, Z] is (E5[X, Z], E5[X, Z])\n"
+      "type E7[X, Z] is (E6[X, Z], E6[X, Z])\n"
+      "type E8[X, Z] is (E7[X, Z], E7[X, Z])\n"
+      "type E9[X, Z] is (E8[X, Z], E8[X, Z])\n"
+      "type E10[X, Z] is (E9[X, Z], E9[X, Z])\n"
+      "type E11[X, Z] is (E10[X, Z], E10[X, Z])\n"
+      "type E12[X, Z] is (E11[X, Z], E11[X, Z])\n"
+      "type R[X, Z] is (None | {[Y](Y): E12[Y, Z]})\n",
+      "R[U8, U16]", "R[U8, String]", NULL},
+
+    // An alias that isn't recursive. Ph drops its type argument, so the inner
+    // lambda type can name Y and still be the same type as one that doesn't.
+    {"type Ph[Z] is U8\n"
+      "type L[X] is {[Y](Y, U8): X}\n",
+      "L[L[U8]]", "{[Y](Y, U8): {[Z](Z, Ph[Y]): U8}}", NULL},
+    {"type Ph[Z] is U8\n"
+      "type L[X] is {[Y](Y, U8): X}\n",
+      "L[L[U8]]", "{[Y](Y, U8): {[Z](Y, Ph[Y]): U8}}", different},
+
+    // K[Y] and J[V] are the same type if the V is that of the outer M, but not
+    // if it's that of the inner one.
+    {"type K[X] is (X | None)\n"
+      "type J[X] is (None | X)\n"
+      "type M[X] is {[V](U8): (J[V], X)}\n",
+      "{[Y](U8): (K[Y], {[Q](U8): (K[Y], U8)})}", "M[M[U8]]", different},
+    {"type K[X] is (X | None)\n"
+      "type J[X] is (None | X)\n"
+      "type M[X] is {[V](U8): (J[V], X)}\n",
+      "{[Y](U8): (K[Y], {[Q](U8): (K[Q], U8)})}", "M[M[U8]]", NULL},
+
+    // RA and RB differ only in their last element. QA and QB differ only
+    // because they lead to RA and RB. So QA and QB must not count as the same
+    // type in these unions, whichever member comes first.
+    {"type RA[X] is (None | (X, Array[QA[X]], U8))\n"
+      "type QA[X] is (None | (X, Array[RA[X]]))\n"
+      "type RB[X] is (None | (X, Array[QB[X]], U16))\n"
+      "type QB[X] is (None | (X, Array[RB[X]]))\n",
+      "{[Y](Y): (Array[RA[Y]] | Array[RB[Y]] | Array[QA[Y]])}",
+      "{[Y](Y): (Array[RB[Y]] | Array[RA[Y]] | Array[QB[Y]])}", different},
+    {"type RA[X] is (None | (X, Array[QA[X]], U8))\n"
+      "type QA[X] is (None | (X, Array[RA[X]]))\n"
+      "type RB[X] is (None | (X, Array[QB[X]], U16))\n"
+      "type QB[X] is (None | (X, Array[RB[X]]))\n",
+      "{[Y](Y): (Array[QA[Y]] | Array[RB[Y]] | Array[RA[Y]])}",
+      "{[Y](Y): (Array[QB[Y]] | Array[RA[Y]] | Array[RB[Y]])}", different},
+
+    // Two aliases lead to each other.
+    {"type R[X, Z] is (None | {[Y](Y): Array[S[Y, Z]]})\n"
+      "type S[X, Z] is (U8 | {[Y](Y, X): Array[R[Y, Z]]})\n",
+      "R[U8, U16]", "R[U8, String]", NULL},
+
+    // The constraints have to match too: R[W, Z] names only W, but the
+    // constraint of W names Y.
+    {"type R[X, Z] is "
+      "(None | {[Y: Any val, W: Array[Y] val](Y, W): Array[R[W, Z]]})\n",
+      "R[U8, U16]", "R[U8, String]", NULL},
+
+    // A type parameter with the constraint (X | X) is never constructable. One
+    // with the constraint X is if the type argument for X is: K is, and N
+    // isn't.
+    {"type R[X: Mk val] is (None | {[W: X, K: Mk val](W): Array[R[K]]})\n"
+      "type S[X: Mk val] is "
+      "(None | {[W: (X | X), K: Mk val](W): Array[S[K]]})\n",
+      "{[N: (Mk val | Mk val)](N): R[N]}",
+      "{[N: (Mk val | Mk val)](N): S[N]}", different},
+
+    // The Q of the first lambda type and the Y of a later one have different
+    // constraints, and so different capabilities. For a val, Q! is the same as
+    // Q, but for an iso, Y! isn't Y.
+    {"type R[A, B] is (None | {[Y: Any iso](A!): Array[R[B, Y]]})\n"
+      "type S[A, B] is (None | {[Y: Any iso](A): Array[S[B, Y]]})\n",
+      "{[Q: Any val](Q): R[Q, Q]}", "{[Q: Any val](Q): S[Q, Q]}", different},
+
+    // Two openings in, only the `!` or the viewpoint tells the Y of R from the
+    // Y of S.
+    {"type R[A, B] is (None | {[Y: Any iso](A): Array[R[B, Y!]]})\n"
+      "type S[A, B] is (None | {[Y: Any iso](A): Array[S[B, Y]]})\n",
+      "{[Q: Any iso, P: Any iso](Q): R[Q, P]}",
+      "{[Q: Any iso, P: Any iso](Q): S[Q, P]}", different},
+    {"type R[A, B] is (None | {[Y: Any ref](A): Array[R[B, box->Y]]})\n"
+      "type S[A, B] is (None | {[Y: Any ref](A): Array[S[B, Y]]})\n",
+      "{[Q: Any ref, P: Any ref](Q): R[Q, P]}",
+      "{[Q: Any ref, P: Any ref](Q): S[Q, P]}", different},
+
+    // Y is constructable, because the type argument for X is C. So is the W of
+    // L2[Y]. The W of L3[Y] never is, because its constraint is a union.
+    {"primitive C\n"
+      "type L2[V: Any val] is {[W: V](W): U8}\n"
+      "type L[X: Any val] is {[Y: X](L2[Y]): U8}\n",
+      "L[C]", "{[Y: C](L2[Y]): U8}", NULL},
+    {"primitive C\n"
+      "type L2[V: Any val] is {[W: V](W): U8}\n"
+      "type L3[V: Any val] is {[W: (V | V)](W): U8}\n"
+      "type L[X: Any val] is {[Y: X](L2[Y]): U8}\n",
+      "L[C]", "{[Y: C](L3[Y]): U8}", different},
+
+    // Each Y has the one before it as its constraint, so no two are the same,
+    // and the comparison doesn't end by itself.
+    {"type R[X: Any val, Z] is (None | {[Y: X](Y): Array[R[Y, Z]]})\n",
+      "R[U8, U16]", "R[U8, String]", undecided},
+
+    // The type argument for X gets larger each time.
+    {"type R[X, Z] is (None | {[Y](Y, X): Array[R[(X, Y), Z]]})\n",
+      "R[U8, U16]", "R[U8, String]", undecided}
+  };
+
+  for(const auto& row : rows)
+  {
+    for(bool swap : {false, true})
+    {
+      std::string src = std::string("trait val Mk\n"
+        "  new val create()\n") + row.aliases +
+        "trait T1[F: Mk val, G: Mk val]\n"
+        "  fun f[A: Any #any](): U8\n"
+        "  fun f[A: Any #any](): U8 iftype A <: " + (swap ? row.b : row.a) +
+        "\n"
+        "trait T2[F: Mk val, G: Mk val]\n"
+        "  fun f[A: Any #any](): U8\n"
+        "  fun f[A: Any #any](): U8 iftype A <: " + (swap ? row.a : row.b) +
+        "\n"
+        "trait T3[F: Mk val, G: Mk val] is (T1[F, G] & T2[F, G])\n";
+      SCOPED_TRACE(src);
+      TearDown();
+      SetUp();
+
+      if(row.error == NULL)
+      {
+        DO(test_compile(src.c_str(), "traits"));
+      } else {
+        const char* errs[] = {row.error, NULL};
+        DO(test_expected_errors(src.c_str(), "traits", errs));
+      }
+    }
+  }
+}
+
+TEST_F(TraitsTest, InheritedIftypeGuardsWithManyNestedGenericLambdas)
+{
+  // Each L and each M has the one before it more than once, inside new lambda
+  // types. The work multiplies at each level if what was found for the first
+  // one isn't used for the others. That's also so for M, where the two types
+  // differ, because only M uses its Z.
+  std::string aliases = "type L0[X, Z] is (X | None)\n"
+    "type M0[X, Z] is (X, Z)\n";
+
+  for(int i = 1; i <= 20; i++)
+  {
+    std::string n = std::to_string(i);
+    std::string before = std::to_string(i - 1);
+    aliases += "type L" + n + "[X, Z] is {[Y](Y): (L" + before + "[X, Z], L" +
+      before + "[Y, Z])}\n";
+    aliases += "type M" + n + "[X, Z] is {[Y](Y): (Array[(M" + before +
+      "[Y, Z], U8)] | Array[(M" + before + "[Y, Z], U16)])}\n";
+  }
+
+  for(bool same : {true, false})
+  {
+    std::string name = same ? "L20" : "M20";
+    std::string src = aliases +
+      "trait T1\n"
+      "  fun f[A: Any #any](): U8\n"
+      "  fun f[A: Any #any](): U8 iftype A <: " + name + "[U8, U16]\n"
+      "trait T2\n"
+      "  fun f[A: Any #any](): U8\n"
+      "  fun f[A: Any #any](): U8 iftype A <: " + name + "[U8, String]\n"
+      "trait T3 is (T1 & T2)\n";
+    SCOPED_TRACE(name);
+    TearDown();
+    SetUp();
+
+    if(same)
+    {
+      DO(test_compile(src.c_str(), "traits"));
+    } else {
+      const char* errs[] = {"provided types have different iftype "
+        "specializations of method 'f'", NULL};
+      DO(test_expected_errors(src.c_str(), "traits", errs));
+    }
+  }
+}
+
+TEST_F(TraitsTest, InheritedIftypeGuardsWithManyTypeParametersInAUnion)
+{
+  // The unions have the same members in the opposite order. The type parameters
+  // in them only differ at the end of a chain of constraints, so ponyc finds
+  // many pairs that differ and are hard to tell apart. Looking for a pair in
+  // those must not use up the work for comparing the types. It also must not
+  // stop ponyc from using what it found for types outside of the lambda type:
+  // each A and each B has the one before it twice.
+  const char* types[] = {"U8", "U16", "U32", "U64"};
+  std::string params;
+  std::string forward;
+  std::string backward;
+  std::string aliases = "type A0[X] is (X | None)\n"
+    "type B0[X] is (None | X)\n";
+
+  for(int i = 1; i <= 24; i++)
+  {
+    std::string n = std::to_string(i);
+    std::string before = std::to_string(i - 1);
+
+    for(const char* t : {"A", "B"})
+      aliases += "type " + (t + n) + "[X] is (" + (t + before) + "[X], " +
+        (t + before) + "[X])\n";
+  }
+
+  for(int i = 0; i < 16; i++)
+  {
+    std::string name = "Y" + std::to_string(i) + "N";
+    params += name + "0: K[" + types[i / 4] + ", " + types[i % 4] + "], ";
+
+    for(int j = 1; j <= 8; j++)
+      params += name + std::to_string(j) + ": K[" + name +
+        std::to_string(j - 1) + ", U8], ";
+
+    forward += "P[" + name + "8] | ";
+    backward = " | P[" + name + "8]" + backward;
+  }
+
+  std::string src = aliases +
+    "class val K[A, B]\n"
+    "class Two[X: Any #any, Y: Any #any]\n"
+    "type P[X] is Array[X]\n"
+    "trait T1\n"
+    "  fun f[A: Any #any](): U8\n"
+    "  fun f[A: Any #any](): U8 iftype A <:\n"
+    "    Two[{[" + params + "Q](Q, (" + forward + "None)): U8}, A24[U8]]\n"
+    "trait T2\n"
+    "  fun f[A: Any #any](): U8\n"
+    "  fun f[A: Any #any](): U8 iftype A <:\n"
+    "    Two[{[" + params + "Q](Q, (None" + backward + ")): U8}, B24[U8]]\n"
+    "trait T3 is (T1 & T2)\n";
+  DO(test_compile(src.c_str(), "traits"));
+}
+
+TEST_F(TraitsTest, InheritedIftypeGuardsWithAliasThatRotatesTypeParameters)
+{
+  // R and S get back to the first type arguments after 32 openings. The type
+  // parameters only differ at the end of a chain of constraints. All openings
+  // are inside the same generic lambda type, so comparing them doesn't have to
+  // look at the constraints.
+  const char* types[] = {"U8", "U16", "U32", "U64", "I8", "I16"};
+  std::string params;
+  std::string args;
+  std::string declared = "X0";
+  std::string rotated;
+
+  for(int i = 0; i < 32; i++)
+  {
+    std::string n = std::to_string(i);
+    std::string name = "Y" + n + "N";
+    params += name + "0: K[" + types[i / 6] + ", " + types[i % 6] + "], ";
+
+    for(int j = 1; j <= 8; j++)
+      params += name + std::to_string(j) + ": K[" + name +
+        std::to_string(j - 1) + ", U8], ";
+
+    args += ((i > 0) ? ", " : "") + name + "8";
+
+    if(i > 0)
+    {
+      declared += ", X" + n;
+      rotated += "X" + n + ", ";
+    }
+  }
+
+  std::string src = "class val K[A, B]\n";
+
+  for(std::string alias : {"R", "S"})
+    src += "type " + alias + "[" + declared + "] is (None | {(X0): Array[" +
+      alias + "[" + rotated + "X0]]})\n";
+
+  src +=
+    "trait T1\n"
+    "  fun f[A: Any #any](): U8\n"
+    "  fun f[A: Any #any](): U8 iftype A <:\n"
+    "    {[" + params + "Q](Q): R[" + args + "]}\n"
+    "trait T2\n"
+    "  fun f[A: Any #any](): U8\n"
+    "  fun f[A: Any #any](): U8 iftype A <:\n"
+    "    {[" + params + "Q](Q): S[" + args + "]}\n"
+    "trait T3 is (T1 & T2)\n";
+  DO(test_compile(src.c_str(), "traits"));
+}
+
+TEST_F(TraitsTest, InheritedIftypeConstraintsWithGenericLambdaInsideItself)
+{
+  // The constraints of the two methods are different, because the alias uses Z.
+  const char* src =
+    "type R[X, Z] is (None | {[Y](Y, Z): Array[R[Y, Z]]})\n"
+    "trait T1\n"
+    "  fun f[A: R[U8, U16]](): U8\n"
+    "  fun f[A: R[U8, U16]](): U8 iftype A <: None\n"
+    "trait T2\n"
+    "  fun f[A: R[U8, String]](): U8\n"
+    "  fun f[A: R[U8, String]](): U8 iftype A <: None\n"
+    "trait T3 is (T1 & T2)";
+
+  const char* errs[] = {"provided types have different iftype specializations "
+    "of method 'f', local unguarded method and specialization required", NULL};
+  DO(test_expected_errors(src, "traits", errs));
+}

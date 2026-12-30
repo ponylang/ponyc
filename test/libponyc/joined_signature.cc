@@ -1595,6 +1595,132 @@ TEST_F(JoinedSignatureTest, ResultThatIsALongChainOfAliasesOfATypeParameter)
   DO(test_compile(src.c_str(), "expr"));
 }
 
+TEST_F(JoinedSignatureTest, ResultsWithGenericLambdaInsideItself)
+{
+  // The two results have to be the same type. The aliases put a generic lambda
+  // type inside a copy of itself. W and H are subtypes of each other, but not
+  // the same type.
+  const char* prelude =
+    "interface val W\n  fun area(w: U8, h: U8): U8\n"
+    "interface val H\n  fun area(h: U8, w: U8): U8\n"
+    "type Ph[Z] is U8\n"
+    "type L[X] is {[Y](Y, U8): X}\n"
+    "type R[X, Z] is (None | {[Y](Y): Array[R[Y, Z]]})\n"
+    "type S[X, Z] is (None | {[Y](Y, Z): Array[S[Y, Z]]})\n"
+    "interface One[X: Any #any]\n  fun one(): X\n"
+    "primitive P\n  fun f(x: (One[Array[";
+
+  const struct { const char* a; const char* b; bool same; } rows[] =
+  {
+    {"L[L[U8]]", "{[Y](Y, U8): {[Z](Z, Ph[Y]): U8}}", true},
+    {"{[Y](Y, U8): L[L[Y]]}",
+      "{[Y](Y, U8): {[Z](Z, U8): {[V](V, Ph[Z]): Y}}}", true},
+    {"L[L[W]]", "{[Y](Y, U8): {[Z](Z, Ph[Y]): H}}", false},
+    {"R[U8, U16]", "R[U8, String]", true},
+    {"S[U8, W]", "S[U8, H]", false}
+  };
+
+  for(const auto& row : rows)
+  {
+    for(bool swap : {false, true})
+    {
+      std::string src = std::string(prelude) + (swap ? row.b : row.a) +
+        "]] & One[Array[" + (swap ? row.a : row.b) + "]])) => x.one()\n";
+      SCOPED_TRACE(src);
+      TearDown();
+      SetUp();
+
+      if(row.same)
+      {
+        DO(test_compile(src.c_str(), "expr"));
+      } else {
+        const char* errs[] = {
+          "return types that can't be combined into one type", NULL};
+        DO(test_expected_errors(src.c_str(), "expr", errs));
+      }
+    }
+  }
+}
+
+TEST_F(JoinedSignatureTest, TypeParameterReplacesTypeInsideNestedLambda)
+{
+  // In the iftype, A and C are equivalent, so the result with an A is used.
+  // `L[L[Y]]` is a generic lambda type inside a copy of itself.
+  const struct { const char* a; const char* c; bool ok; } rows[] =
+  {
+    {"(A, L[L[Y]])", "(C val, {[Z](Z, U8): {[W](W, Ph[Z]): Y}})", true},
+    {"(A, L[L[Y]])", "(C val, {[Z](Z, U8): {[W](W, Ph[Z]): Z}})", false},
+
+    // The union with an A is used, also inside another lambda type.
+    {"L[L[(Y, (A | C val))]]",
+      "{[Z](Z, U8): {[W](W, Ph[Z]): (Y, C val)}}", true},
+    {"L[L[(Y, (A | C val))]]",
+      "{[Z](Z, U8): {[W](W, Ph[Z]): (Z, C val)}}", false}
+  };
+
+  for(const auto& row : rows)
+  {
+    std::string a = std::string("Array[{[Y](Y, U8): ") + row.a + "}]";
+    std::string c = std::string("Array[{[Y](Y, U8): ") + row.c + "}]";
+
+    for(bool swap : {false, true})
+    {
+      std::string src = std::string(narrowed_types) +
+        "type Ph[Z] is U8\n"
+        "type L[X] is {[Y](Y, U8): X}\n"
+        "interface S[X: Any #any]\n  fun one(): X\n"
+        "primitive P\n  fun f[A: T[A] val](x: (S[" + (swap ? c : a) +
+        "] & S[" + (swap ? a : c) + "])): " + a + " ? =>\n"
+        "    let r = iftype A <: C val then x.one() else error end\n"
+        "    r\n";
+      SCOPED_TRACE(src);
+      TearDown();
+      SetUp();
+
+      if(row.ok)
+      {
+        DO(test_compile(src.c_str(), "expr"));
+      } else {
+        const char* errs[] = {
+          "return types that can't be combined into one type", NULL};
+        DO(test_expected_errors(src.c_str(), "expr", errs));
+      }
+    }
+  }
+}
+
+TEST_F(JoinedSignatureTest, TypeParameterReplacesTypeInsideManyNestedLambdas)
+{
+  // Each M has the one before it twice, inside a new generic lambda type. The
+  // work multiplies at each level if what was found for the first one isn't
+  // used for the second.
+  std::string aliases = "type M0[X, Z] is (X, Z)\n";
+
+  for(int i = 1; i <= 20; i++)
+  {
+    std::string before = "M" + std::to_string(i - 1);
+    aliases += "type M" + std::to_string(i) + "[X, Z] is {[Y](Y): (Array[(" +
+      before + "[Y, Z], U8)] | Array[(" + before + "[Y, Z], U16)])}\n";
+  }
+
+  std::string a = "Array[(M20[U8, A] | M20[U8, C val])]";
+  std::string c = "Array[M20[U8, C val]]";
+
+  for(bool swap : {false, true})
+  {
+    std::string src = std::string(narrowed_types) + aliases +
+      "interface S[X: Any #any]\n  fun one(): X\n"
+      "primitive P\n  fun f[A: T[A] val](x: (S[" + (swap ? c : a) +
+      "] & S[" + (swap ? a : c) + "])): " + a + " ? =>\n"
+      "    let r = iftype A <: C val then x.one() else error end\n"
+      "    r\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    DO(test_compile(src.c_str(), "expr"));
+  }
+}
+
 TEST_F(JoinedSignatureTest, ResultsThatAreLongChainsOfAliases)
 {
   // Each P and the Q with the same number are the same type. Comparing them

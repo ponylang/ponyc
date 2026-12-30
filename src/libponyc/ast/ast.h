@@ -311,12 +311,14 @@ enum
   // On a type only (disjoint from TK_SEQ, TK_TYPEPARAM and specializations): it
   // never makes a type parameter constructable, whatever type it is. A type
   // argument of an alias or a lambda type gets the flag if it took the place of
-  // a type parameter that isn't constructable, or of a union. The type in a
-  // constraint that the expansion of the alias makes from it has the flag too.
-  // So does a constraint that was a union and became one type. A type with the
-  // flag and the same one without it are different types. What merges or sorts
-  // types, or finds a stored answer about constructability, has to compare the
-  // flag. Subtyping doesn't depend on it.
+  // a type parameter that isn't constructable, or of a union. That isn't so for
+  // a reference to a copy of the same type parameter (program_alpha_origin). It
+  // gets the flag only if the old reference had it. The type in a constraint
+  // that the expansion of the alias makes from it has the flag too. So does a
+  // constraint that was a union and became one type. A type with the flag and
+  // the same one without it are different types. What merges or sorts types, or
+  // finds a stored answer about constructability, has to compare the flag.
+  // Subtyping doesn't depend on it.
   AST_FLAG_NOT_CONSTRUCTABLE = AST_FLAG_CONST_ARRAY,
   // On an inherited trailing IFTYPE_TRUE specialization in a TK_METHODGROUP
   // only (disjoint from TK_SEQ): earlier guards cover it, so it does not
