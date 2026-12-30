@@ -1,5 +1,7 @@
 #include "matchtype.h"
+#include "assemble.h"
 #include "cap.h"
+#include "reify.h"
 #include "subtype.h"
 #include "typealias.h"
 #include "typeparam.h"
@@ -78,8 +80,8 @@ enum
   // The pattern is in the constraint of a type parameter, or in a bound of a
   // viewpoint on one. The match with that type parameter or viewpoint checks
   // the tuples that it can be bound to (see typeparam_tuples_match). That
-  // covers the type parameters in the constraint, and one of those can allow a
-  // tuple that the whole constraint doesn't.
+  // covers non-tuple constraints; is_x_match_tuple clears this flag so type
+  // parameters nested inside a tuple still run their own tuple check.
   MODE_TUPLES_CHECKED = 1 << 7,
 
   // Set while walk_bound_choices runs. Calls of it inside share one limit (see
@@ -4726,6 +4728,115 @@ static bool arrow_base_may_hold_top_type(ast_t* type, pass_opt_t* opt)
   return r;
 }
 
+// Whether `type` may hold an empty interface whose capability can be `iso` or
+// `trn`. Unfolds aliases, type-parameter bounds, and viewpoint capabilities so
+// non-unique empty interfaces keep their pre-ponylang/ponyc#7068 behavior
+// (tracked in ponylang/ponyc#3956).
+static bool may_hold_unique_top_type_walk(ast_t* type, alias_memo_t** visited,
+  pass_opt_t* opt)
+{
+  switch(ast_id(type))
+  {
+    case TK_UNIONTYPE:
+    case TK_TUPLETYPE:
+      for(ast_t* child = ast_child(type); child != NULL;
+        child = ast_sibling(child))
+      {
+        if(may_hold_unique_top_type_walk(child, visited, opt))
+          return true;
+      }
+
+      return false;
+
+    case TK_ISECTTYPE:
+    {
+      bool has_unique = false;
+
+      for(ast_t* child = ast_child(type); child != NULL;
+        child = ast_sibling(child))
+      {
+        if(!may_hold_top_type(child, opt))
+          return false;
+
+        if(may_hold_unique_top_type_walk(child, visited, opt))
+          has_unique = true;
+      }
+
+      return has_unique;
+    }
+
+    case TK_ARROW:
+    {
+      if(!may_hold_top_type(ast_childidx(type, 1), opt))
+        return false;
+
+      token_id caps[CAP_SPLIT_MAX];
+      int count = 0;
+
+      if(!leaf_caps(type, caps, &count, opt) || (count == 0))
+        return true;
+
+      for(int i = 0; i < count; i++)
+      {
+        if(cap_has_iso_or_trn(caps[i]))
+          return true;
+      }
+
+      return false;
+    }
+
+    case TK_TYPEALIASREF:
+    {
+      const void* known;
+
+      if(alias_memo_get(*visited, type, &known))
+        return false;
+
+      alias_memo_add(visited, type, NULL);
+      ast_t* unfolded = typealias_unfold(type);
+
+      if(unfolded == NULL)
+        return false;
+
+      bool r = may_hold_unique_top_type_walk(unfolded, visited, opt);
+      ast_free_unattached(unfolded);
+      return r;
+    }
+
+    case TK_TYPEPARAMREF:
+    {
+      const void* known;
+
+      if(alias_memo_get(*visited, type, &known))
+        return false;
+
+      alias_memo_add(visited, type, NULL);
+      ast_t* upper = typeparam_upper(type, opt);
+
+      if(upper == NULL)
+        return cap_can_be_unique(type);
+
+      bool r = may_hold_unique_top_type_walk(upper, visited, opt);
+      ast_free_unattached(upper);
+      return r;
+    }
+
+    case TK_NOMINAL:
+      return is_top_type(type, true, opt) && cap_can_be_unique(type);
+
+    default:
+      return false;
+  }
+}
+
+static bool may_hold_unique_top_type(ast_t* type, pass_opt_t* opt)
+{
+  alias_memo_t* visited = NULL;
+  bool r = may_hold_unique_top_type_walk(type, &visited, opt);
+  alias_memo_free(visited);
+  return r;
+}
+
 static bool pattern_may_hold_tuple_walk(ast_t* type, alias_memo_t** visited,
   pass_opt_t* opt)
 {
@@ -4917,7 +5028,7 @@ static matchtype_t is_arrow_match_x(ast_t* operand, ast_t* pattern,
   return ok;
 }
 
-static matchtype_t is_x_match_tuple(ast_t* operand, ast_t* pattern,
+static matchtype_t is_x_match_tuple_impl(ast_t* operand, ast_t* pattern,
   errorframe_t* errorf, bool report_reject, pass_opt_t* opt)
 {
   switch(ast_id(operand))
@@ -4946,7 +5057,7 @@ static matchtype_t is_x_match_tuple(ast_t* operand, ast_t* pattern,
       ast_t* unfolded = typealias_unfold(operand);
       if(unfolded == NULL)
         return MATCHTYPE_REJECT;
-      matchtype_t ok = is_x_match_tuple(unfolded, pattern, errorf,
+      matchtype_t ok = is_x_match_tuple_impl(unfolded, pattern, errorf,
         report_reject, opt);
       ast_free_unattached(unfolded);
       return ok;
@@ -4957,6 +5068,20 @@ static matchtype_t is_x_match_tuple(ast_t* operand, ast_t* pattern,
 
   pony_assert(0);
   return MATCHTYPE_DENY_CAP;
+}
+
+static matchtype_t is_x_match_tuple(ast_t* operand, ast_t* pattern,
+  errorframe_t* errorf, bool report_reject, pass_opt_t* opt)
+{
+  // Clear MODE_TUPLES_CHECKED so type parameters nested inside a tuple bound
+  // (such as a tuple reified into an enclosing type parameter's constraint)
+  // run their own tuple check.
+  int saved = match_mode;
+  match_mode &= ~MODE_TUPLES_CHECKED;
+  matchtype_t ok = is_x_match_tuple_impl(operand, pattern, errorf,
+    report_reject, opt);
+  match_mode = saved;
+  return ok;
 }
 
 static bool has_typeparam_part_walk(ast_t* type, typeparam_part_t which,
@@ -5850,7 +5975,9 @@ static bool parts_give_tuple(ast_t* operand, ast_t* pattern, bool in_isect,
 }
 
 // Appends the empty interface `top` with the capabilities in `caps` to `tops`,
-// if `caps` isn't empty and no type in `tops` has the same ones.
+// if `caps` isn't empty and no type in `tops` has the same ones. Every member
+// of `tops` has `TK_ALIASED` cleared (preserving `TK_EPHEMERAL` when `top`'s
+// capability is unchanged).
 static void append_top(ast_t* tops, ast_t* top, capset_t caps)
 {
   token_id cap;
@@ -5871,7 +5998,7 @@ static void append_top(ast_t* tops, ast_t* top, capset_t caps)
       return;
   }
 
-  if(type_cap(top) == cap)
+  if((type_cap(top) == cap) && (type_eph(top) != TK_ALIASED))
   {
     ast_append(tops, ast_dup(top));
     return;
@@ -5880,129 +6007,280 @@ static void append_top(ast_t* tops, ast_t* top, capset_t caps)
   ast_t* copy = ast_dup(top);
   type_clear_changes(copy);
   ast_setid(ast_childidx(copy, 3), cap);
+  type_set_eph(copy, TK_NONE);
   ast_append(tops, copy);
 }
 
 static capset_t top_caps(ast_t* top)
 {
-  return (capset_t)(capset_of(type_cap(top), TK_NONE) & CAPSET_ANY);
+  // Pass TK_ALIASED so `#send!` / `#any!` narrow to `#share` / `#alias`, but
+  // never pass TK_EPHEMERAL because `capset_of(TK_ISO, TK_EPHEMERAL)` has no
+  // bits in CAPSET_ANY.
+  token_id eph = (type_eph(top) == TK_ALIASED) ? TK_ALIASED : TK_NONE;
+  return (capset_t)(capset_of(type_cap(top), eph) & CAPSET_ANY);
+}
+
+// Returns a union containing `Any #any` as a conservative top-type fallback.
+static ast_t* conservative_any_top(ast_t* from, pass_opt_t* opt)
+{
+  ast_t* tops = ast_from(from, TK_UNIONTYPE);
+  ast_t* any = type_builtin(opt, from, "Any");
+  append_top(tops, any, CAPSET_ANY);
+  ast_free_unattached(any);
+  return tops;
+}
+
+// Synthesizes an `Any` top type for an unconstrained or cyclic type parameter
+// reference `ref`, replaying any recorded capability changes on `ref`. Always
+// returns a non-NULL AST.
+static ast_t* synth_top_for_typeparam(ast_t* ref, pass_opt_t* opt)
+{
+  token_id cap = type_start_cap(ref);
+
+  if(cap == TK_NONE)
+    cap = TK_CAP_ANY;
+
+  ast_t* any = type_builtin(opt, ref, "Any");
+  ast_t* arg = set_start_cap_and_ephemeral(any, cap, TK_NONE);
+  ast_free_unattached(any);
+
+  ast_t* result = reify_typeparamref_typearg(ref, arg, opt);
+
+  if(result != arg)
+    ast_free_unattached(arg);
+
+  return (result != NULL) ? result : conservative_any_top(ref, opt);
+}
+
+// Returns the smallest named capability set in CAPSET_ANY that contains every
+// capability bit in `mask`.
+static capset_t enclosing_named_capset(capset_t mask)
+{
+  if(mask == 0)
+    return 0;
+
+  token_id cap;
+  token_id eph;
+
+  if(capset_name(mask, &cap, &eph))
+    return mask;
+
+  if((mask & ~CAPSET_SEND) == 0)
+    return CAPSET_SEND;
+
+  if((mask & ~CAPSET_READ) == 0)
+    return CAPSET_READ;
+
+  if((mask & ~CAPSET_ALIAS) == 0)
+    return CAPSET_ALIAS;
+
+  return CAPSET_ANY;
 }
 
 // Returns the empty interfaces that say which tuples fit `bound`, as the
 // members of a new union: a tuple fits if each of its elements fits the same
-// one of them. There are none if no tuple fits. Returns NULL if `bound` allows
-// any type.
+// one of them. There are none if no tuple fits.
 //
 // A tuple fits an empty interface if each element does. It fits an intersection
 // if it fits each member, so its elements have only the capabilities that all
 // the members allow: ((Any #read | C iso) & (Any #send | C ref)) allows only
 // tuples of val elements.
-static ast_t* tops_in_bound(ast_t* bound, pass_opt_t* opt)
+static ast_t* tops_in_bound(ast_t* bound, astlist_t* seen, size_t* steps,
+  pass_opt_t* opt)
 {
-  if(typeparam_bound_allows_any_type(bound))
-    return NULL;
-
-  ast_t* tops = ast_from(bound, TK_UNIONTYPE);
+  if((*steps)++ >= MAX_CHECK_STEPS)
+    return conservative_any_top(bound, opt);
 
   switch(ast_id(bound))
   {
     case TK_TYPEALIASREF:
+    {
+      ast_t* unfolded = typealias_unfold(bound);
+
+      if(unfolded == NULL)
+        return ast_from(bound, TK_UNIONTYPE);
+
+      ast_t* tops = tops_in_bound(unfolded, seen, steps, opt);
+      ast_free_unattached(unfolded);
+      return tops;
+    }
+
     case TK_TYPEPARAMREF:
     {
-      ast_t* opened = (ast_id(bound) == TK_TYPEPARAMREF) ?
-        typeparam_upper(bound, opt) : typealias_unfold(bound);
+      ast_t* root = typeparam_root((ast_t*)ast_data(bound));
 
-      if(opened == NULL)
+      if(astlist_find(seen, root) != NULL)
+      {
+        ast_t* synth = synth_top_for_typeparam(bound, opt);
+        ast_t* tops = tops_in_bound(synth, seen, steps, opt);
+        ast_free_unattached(synth);
         return tops;
+      }
 
-      ast_free_unattached(tops);
-      tops = tops_in_bound(opened, opt);
-      ast_free_unattached(opened);
+      seen = astlist_push(seen, root);
+      ast_t* opened = typeparam_upper(bound, opt);
+      ast_t* tops = NULL;
+
+      if(opened != NULL)
+      {
+        tops = tops_in_bound(opened, seen, steps, opt);
+        ast_free_unattached(opened);
+      } else if(typeparam_constraint(bound) == NULL) {
+        ast_t* synth = synth_top_for_typeparam(bound, opt);
+        tops = tops_in_bound(synth, seen, steps, opt);
+        ast_free_unattached(synth);
+      } else {
+        tops = ast_from(bound, TK_UNIONTYPE);
+      }
+
+      ast_t* popped;
+      astlist_pop(seen, &popped);
+      return tops;
+    }
+
+    case TK_ARROW:
+    {
+      ast_t* inner = tops_in_bound(viewpoint_right_end(bound), seen, steps,
+        opt);
+      ast_t* tops = ast_from(bound, TK_UNIONTYPE);
+
+      for(ast_t* top = ast_child(inner); top != NULL; top = ast_sibling(top))
+      {
+        ast_t* viewed = viewpoint_view_as(bound, top, opt);
+
+        if(viewed == NULL)
+        {
+          append_top(tops, top, CAPSET_ANY);
+          continue;
+        }
+
+        if(ast_id(viewed) == TK_ARROW)
+        {
+          token_id caps[CAP_SPLIT_MAX];
+          token_id ephs[CAP_SPLIT_MAX];
+          int count = 0;
+          capset_t mask = 0;
+
+          if(viewpoint_possible_caps(viewed, caps, ephs, &count, opt) &&
+            (count > 0))
+          {
+            for(int i = 0; i < count; i++)
+            {
+              token_id eph = (ephs[i] == TK_ALIASED) ? TK_ALIASED : TK_NONE;
+              mask = (capset_t)(mask | (capset_of(caps[i], eph) & CAPSET_ANY));
+            }
+          }
+
+          ast_free_unattached(viewed);
+          append_top(tops, top,
+            (mask != 0) ? enclosing_named_capset(mask) : CAPSET_ANY);
+          continue;
+        }
+
+        ast_t* found = tops_in_bound(viewed, seen, steps, opt);
+        ast_free_unattached(viewed);
+
+        for(ast_t* f = ast_child(found); f != NULL; f = ast_sibling(f))
+          append_top(tops, f, top_caps(f));
+
+        ast_free_unattached(found);
+
+        if((*steps >= MAX_CHECK_STEPS) && (ast_sibling(top) != NULL))
+        {
+          ast_free_unattached(tops);
+          ast_free_unattached(inner);
+          return conservative_any_top(bound, opt);
+        }
+      }
+
+      ast_free_unattached(inner);
       return tops;
     }
 
     case TK_UNIONTYPE:
+    {
+      ast_t* tops = ast_from(bound, TK_UNIONTYPE);
+
       for(ast_t* child = ast_child(bound); child != NULL;
         child = ast_sibling(child))
       {
-        ast_t* found = tops_in_bound(child, opt);
-
-        if(found == NULL)
-          continue;
+        ast_t* found = tops_in_bound(child, seen, steps, opt);
 
         for(ast_t* top = ast_child(found); top != NULL; top = ast_sibling(top))
           append_top(tops, top, top_caps(top));
 
         ast_free_unattached(found);
-      }
 
-      return tops;
-
-    case TK_ISECTTYPE:
-    {
-      ast_free_unattached(tops);
-      tops = NULL;
-
-      for(ast_t* child = ast_child(bound); child != NULL;
-        child = ast_sibling(child))
-      {
-        // A member that allows any type only limits the capability, and the
-        // bound of a type parameter already has the capabilities that all the
-        // members allow.
-        ast_t* found = tops_in_bound(child, opt);
-
-        if((found == NULL) || (tops == NULL))
+        if((*steps >= MAX_CHECK_STEPS) && (ast_sibling(child) != NULL))
         {
-          tops = (found == NULL) ? tops : found;
-          continue;
+          ast_free_unattached(tops);
+          return conservative_any_top(bound, opt);
         }
-
-        ast_t* both = ast_from(bound, TK_UNIONTYPE);
-
-        for(ast_t* a = ast_child(tops); a != NULL; a = ast_sibling(a))
-        {
-          for(ast_t* b = ast_child(found); b != NULL; b = ast_sibling(b))
-            append_top(both, a, (capset_t)(top_caps(a) & top_caps(b)));
-        }
-
-        ast_free_unattached(tops);
-        ast_free_unattached(found);
-        tops = both;
       }
 
       return tops;
     }
 
+    case TK_ISECTTYPE:
+    {
+      ast_t* tops = NULL;
+
+      for(ast_t* child = ast_child(bound); child != NULL;
+        child = ast_sibling(child))
+      {
+        ast_t* found = tops_in_bound(child, seen, steps, opt);
+
+        if(tops == NULL)
+        {
+          tops = found;
+        } else {
+          ast_t* both = ast_from(bound, TK_UNIONTYPE);
+
+          for(ast_t* a = ast_child(tops); a != NULL; a = ast_sibling(a))
+          {
+            for(ast_t* b = ast_child(found); b != NULL; b = ast_sibling(b))
+              append_top(both, a, (capset_t)(top_caps(a) & top_caps(b)));
+          }
+
+          ast_free_unattached(tops);
+          ast_free_unattached(found);
+          tops = both;
+        }
+
+        if((ast_child(tops) == NULL) || (*steps >= MAX_CHECK_STEPS))
+          break;
+      }
+
+      return (tops != NULL) ? tops : ast_from(bound, TK_UNIONTYPE);
+    }
+
     case TK_NOMINAL:
+    {
+      ast_t* tops = ast_from(bound, TK_UNIONTYPE);
+
       if(is_top_type(bound, true, opt))
-        ast_append(tops, ast_dup(bound));
+        append_top(tops, bound, top_caps(bound));
 
       return tops;
+    }
 
     default:
-      return tops;
+      return ast_from(bound, TK_UNIONTYPE);
   }
 }
 
-// Finds a tuple that fits `bound`, the bound of the type parameter in
-// `pattern`, and that can't safely be taken out of `operand`. Returns NULL if
-// there is none.
+// Finds a tuple that fits `param`, the type parameter in `pattern`, and that
+// can't safely be taken out of `operand`. Returns NULL if there is none.
 //
 // Each element of a tuple that fits an empty interface can have any capability
 // that the interface allows, whatever the others have. Two elements typed as
 // the interface stand for all such tuples.
-//
-// This leaves out each tuple that fits a bound that allows any type. Code
-// generation checks these for each type argument (see check_denied_case in
-// genmatch.c).
-static ast_t* unsafe_tuple_in_bound(ast_t* operand, ast_t* bound,
+static ast_t* unsafe_tuple_in_bound(ast_t* operand, ast_t* param,
   ast_t* pattern, pass_opt_t* opt)
 {
-  ast_t* tops = tops_in_bound(bound, opt);
+  size_t steps = 0;
+  ast_t* tops = tops_in_bound(param, NULL, &steps, opt);
   ast_t* unsafe = NULL;
-
-  if(tops == NULL)
-    return NULL;
 
   for(ast_t* top = ast_child(tops); (top != NULL) && (unsafe == NULL);
     top = ast_sibling(top))
@@ -6030,9 +6308,8 @@ static ast_t* unsafe_tuple_in_bound(ast_t* operand, ast_t* bound,
 }
 
 // Whether `operand` can be matched safely against each tuple that the type
-// parameter in `pattern` can be bound to, apart from those that
-// unsafe_tuple_in_bound leaves out. `pattern` can be a viewpoint on the type
-// parameter. Also true for any other pattern, and in MODE_TUPLES_CHECKED.
+// parameter in `pattern` can be bound to. `pattern` can be a viewpoint on the
+// type parameter. Also true for any other pattern, and in MODE_TUPLES_CHECKED.
 static bool typeparam_tuples_match(ast_t* operand, ast_t* pattern,
   errorframe_t* errorf, pass_opt_t* opt)
 {
@@ -6041,12 +6318,14 @@ static bool typeparam_tuples_match(ast_t* operand, ast_t* pattern,
   if(in_mode(MODE_TUPLES_CHECKED) || (ast_id(param) != TK_TYPEPARAMREF))
     return true;
 
-  ast_t* bound = typeparam_upper(param, opt);
-
-  if(bound == NULL)
+  if((pattern == param) && !may_hold_top_type(operand, opt))
     return true;
 
-  ast_t* tuple = unsafe_tuple_in_bound(operand, bound, pattern, opt);
+  if(typeparam_bound_allows_any_type(param) &&
+    !may_hold_unique_top_type(operand, opt))
+    return true;
+
+  ast_t* tuple = unsafe_tuple_in_bound(operand, param, pattern, opt);
 
   if((tuple != NULL) && (errorf != NULL))
   {
@@ -6059,7 +6338,6 @@ static bool typeparam_tuples_match(ast_t* operand, ast_t* pattern,
 
   bool ok = tuple == NULL;
   ast_free_unattached(tuple);
-  ast_free_unattached(bound);
   return ok;
 }
 
@@ -6075,29 +6353,32 @@ static matchtype_t match_typeparam_pattern(ast_t* operand, ast_t* pattern,
   ast_t* pattern_upper = typeparam_upper(pattern, opt);
 
   if(pattern_upper == NULL)
-    return (typeparam_constraint(pattern) == NULL) ? MATCHTYPE_ACCEPT :
-      MATCHTYPE_REJECT;
-
-  // A typeparam whose bound allows any type can match anything.
-  if(typeparam_bound_allows_any_type(pattern_upper))
   {
+    if(typeparam_constraint(pattern) != NULL)
+      return MATCHTYPE_REJECT;
+
+    ok = MATCHTYPE_ACCEPT;
+  } else if(typeparam_bound_allows_any_type(pattern_upper)) {
+    // A typeparam whose bound allows any type can match anything, except it
+    // still must not extract an unsafe tuple from an empty interface.
     ast_free_unattached(pattern_upper);
-    return MATCHTYPE_ACCEPT;
+    ok = MATCHTYPE_ACCEPT;
+  } else {
+    // Otherwise, match the constraint.
+    int saved = mode_enter(MODE_PARAM_PART | MODE_TUPLES_CHECKED);
+
+    if((ast_id(operand) == TK_TYPEPARAMREF) && match_has_viewpoint(operand) &&
+      every_cap_fits(operand, pattern, opt))
+      match_mode &= ~MODE_PARAM_PART;
+
+    // If a viewpoint changed the capabilities of `pattern`, is_x_match_arrow
+    // checks each type in the bound.
+    ok = is_x_match_bound(operand, pattern_upper,
+      cap_series_has_view(pattern) ? NULL : pattern, errorf, report_reject,
+      opt);
+    match_mode = saved;
+    ast_free_unattached(pattern_upper);
   }
-
-  // Otherwise, match the constraint.
-  int saved = mode_enter(MODE_PARAM_PART | MODE_TUPLES_CHECKED);
-
-  if((ast_id(operand) == TK_TYPEPARAMREF) && match_has_viewpoint(operand) &&
-    every_cap_fits(operand, pattern, opt))
-    match_mode &= ~MODE_PARAM_PART;
-
-  // If a viewpoint changed the capabilities of `pattern`, is_x_match_arrow
-  // checks each type in the bound.
-  ok = is_x_match_bound(operand, pattern_upper,
-    cap_series_has_view(pattern) ? NULL : pattern, errorf, report_reject, opt);
-  match_mode = saved;
-  ast_free_unattached(pattern_upper);
 
   if((ok == MATCHTYPE_ACCEPT) &&
     !typeparam_tuples_match(operand, pattern, errorf, opt))

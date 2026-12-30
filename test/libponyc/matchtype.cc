@@ -4736,7 +4736,23 @@ TEST_F(MatchTypeTest, CantTakeTypeParameterThatCanBeUnsafeTupleOutOfAnyIso)
 
     // The part of S that isn't T can hold a tuple.
     {"[T: Any iso, S: (T | Any iso)]", "S", "T"},
-    {"[R: Any iso, T: Any iso, S: (R | D iso)]", "S", "T"}
+    {"[R: Any iso, T: Any iso, S: (R | D iso)]", "S", "T"},
+
+    // Unconstrained and bare capability-set bounds can be unsafe tuples
+    // (ponylang/ponyc#7068).
+    {"[T]", "Any iso", "T"},
+    {"[T]", "Any trn", "T"},
+    {"[T]", "Any iso", "ref->T"},
+    {"[T]", "Any iso", "T!"},
+    {"[T: #send]", "Any iso", "T"},
+    {"[T: #send]", "Any iso", "ref->T"},
+    {"[T: #read]", "Any iso", "T"},
+    {"[T: #read]", "Any trn", "T"},
+    {"[T: #alias]", "Any iso", "T"},
+    {"[T: #any*]", "Any iso", "T!"},
+    {"[A, T: (A | None)]", "Any iso", "T"},
+    {"[A: B, B: A]", "Any iso", "A"},
+    {"[A: #send, T: (A! | A)]", "Any iso", "T"}
   };
 
   for(auto& c : cases)
@@ -4912,18 +4928,27 @@ TEST_F(MatchTypeTest, CanTakeTypeParameterThatCanOnlyBeSafeTupleOutOfAnyIso)
     // The operand can't hold a tuple.
     {"[T: Any #read]", "Named iso", "T"},
     {"[T: Any #read]", "C iso", "T"},
+    {"[A, T: (A | C iso)]", "C iso", "T"},
 
-    // The match is checked for each type argument instead.
-    {"[T]", "Any iso", "T"},
-    {"[T]", "Any iso", "ref->T"},
-    {"[T: #send]", "Any iso", "T"},
-    {"[T: #send]", "Any iso", "ref->T"},
+    // Unconstrained and bare capability-set bounds that only admit safe
+    // tuples (ponylang/ponyc#7068).
+    {"[T: #share]", "Any iso", "T"},
+    {"[T: #share]", "Any trn", "T"},
+    {"[T]", "Any iso", "box->T"},
+    {"[T: #send]", "Any iso", "box->T"},
+    {"[T: #send]", "Any iso", "T!"},
+    {"[A, T: (A & C iso)]", "Any iso", "T"},
+    {"[A: #send, B: #any, T: (B & A!)]", "Any iso", "T"},
+    {"[A: B, B: A]", "Any iso", "box->A"},
 
     // Each part of the operand is a T or can't hold a tuple.
     {"[T: Any iso, S: T]", "OrD[S]", "T"},
+    {"[A]", "(A | None)", "A"},
 
     // `box->T` is safe for each tuple and covers T.
-    {"[T: Any #read]", "Any iso", "(T | box->T)"}
+    {"[T: Any #read]", "Any iso", "(T | box->T)"},
+    {"[T]", "Any iso", "(T | box->T)"},
+    {"[T: #send]", "Any iso", "(T | box->T)"}
   };
 
   for(auto& c : cases)
@@ -4952,6 +4977,47 @@ TEST_F(MatchTypeTest, TypeParameterThatCanBeUnsafeTupleInOtherPatterns)
       "    match consume x\n"
       "    | (let a: T, _) => None\n"
       "    end", false},
+    // `as` casts allow #any*, #send*, and explicit ^ targets; unsafe tuples
+    // must still be rejected while safe #share / box-> targets remain accepted.
+    {"[T: #any*](x: Any iso) ? =>\n"
+      "    (consume x) as T", false},
+    {"[T: #send*](x: Any iso) ? =>\n"
+      "    (consume x) as T", false},
+    {"[T: Any iso](x: Any iso) ? =>\n"
+      "    (consume x) as T^", false},
+    {"[T: Any trn](x: Any trn) ? =>\n"
+      "    (consume x) as T^", false},
+    {"[T: #send](x: Any iso) ? =>\n"
+      "    (consume x) as T^", false},
+    {"[T: #share](x: Any iso) ? =>\n"
+      "    (consume x) as T^", true},
+    {"[T](x: Any iso) ? =>\n"
+      "    (consume x) as ref->T^", false},
+    {"[T](x: Any iso) ? =>\n"
+      "    (consume x) as box->T^", true},
+    {"[T: #send](x: Any iso) =>\n"
+      "    match consume x\n"
+      "    | let y: ref->T! => None\n"
+      "    end", true},
+    {"[T](x: Any iso) =>\n"
+      "    match consume x\n"
+      "    | let y: ref->T! => None\n"
+      "    end", false},
+    // Unique empty-interface intersections are rejected; non-unique empty
+    // interfaces (direct, aliased, bounded, or viewpoint-adapted to non-unique)
+    // stay allowed (tracked in ponylang/ponyc#3956).
+    {"[T](x: (Any iso & Empty iso)) =>\n"
+      "    match consume x\n"
+      "    | let y: T => None\n"
+      "    end", false},
+    {"[T](x: Any ref) ? =>\n"
+      "    x as T", true},
+    {"[T](x: MyAnyRef) ? =>\n"
+      "    x as T", true},
+    {"[A: Any ref, T](x: A) ? =>\n"
+      "    x as T", true},
+    {"[T](x: this->Any box) ? =>\n"
+      "    x as T", true},
     {"[T: Any val](x: Any iso) =>\n"
       "    match consume x\n"
       "    | (let a: T, let b: U8) => None\n"
@@ -5170,6 +5236,8 @@ TEST_F(MatchTypeTest, TypeParameterThatCanBeUnsafeTupleInOtherPatterns)
       "class D\n"
       "class Eq[X]\n"
       "  fun eq(x: X): Bool => true\n"
+      "interface Empty\n"
+      "type MyAnyRef is Any ref\n"
       "interface Named\n"
       "  fun name(): U8\n"
       "primitive P\n"
@@ -11534,10 +11602,10 @@ static std::string constraint_chain(size_t links, const char* cap,
   return params + "A" + std::to_string(links) + ": Any " + last;
 }
 
-// For `this->LoopI iso`, is_matchtype rejects the non-ephemeral capture
-// directly. For unconstrained B, capture_soundness_cap runs the whole-tuple
-// overlap check: at 16 links A1's chain stops through the union so position
-// 0's failure isn't definite; with one link fewer the whole check decides.
+// Both `this->LoopI iso` (`constraint_chain_src`) and unconstrained `B`
+// (`constraint_chain_cap_src`) are rejected directly by is_matchtype against
+// the non-ephemeral `Any iso` chain `A1` (unconstrained `B` can be an unsafe
+// tuple, ponylang/ponyc#7068).
 static std::string constraint_chain_src(size_t links)
 {
   return with_stop_prelude((
@@ -11571,9 +11639,10 @@ TEST_F(MatchTypeTest, TuplePatternStoppedWholeCheckMarksPositions)
   TearDown();
   SetUp();
 
+  // Unconstrained B can be an unsafe tuple from A1 (Any iso), so is_matchtype
+  // rejects it directly (ponylang/ponyc#7068).
   std::string cap_src = constraint_chain_cap_src(16);
-  DO(test_expected_error_with_frame(cap_src.c_str(), "expr", may_be_unsound,
-    stopped_advice));
+  DO(test_expected_errors(cap_src.c_str(), "expr", errs));
 }
 
 TEST_F(MatchTypeTest, TuplePatternDecidedWholeCheckLeavesDefiniteFailure)
@@ -11585,10 +11654,10 @@ TEST_F(MatchTypeTest, TuplePatternDecidedWholeCheckLeavesDefiniteFailure)
   TearDown();
   SetUp();
 
+  // Unconstrained B can be an unsafe tuple from A1 (Any iso), so is_matchtype
+  // rejects it directly (ponylang/ponyc#7068).
   std::string cap_src = constraint_chain_cap_src(15);
-  const char* cap_errs[] = {is_unsound, NULL};
-  DO(test_expected_errors(cap_src.c_str(), "expr", cap_errs));
-  EXPECT_FALSE(error_frame_has(&opt, stopped_advice));
+  DO(test_expected_errors(cap_src.c_str(), "expr", errs));
 }
 
 // A match on an intersection of empty interfaces, which can hold a tuple, or
@@ -11610,11 +11679,9 @@ static std::string isect_tuple_src(const std::string& params,
 }
 
 // A capture at position 0 needs an ephemeral operand, and the intersection
-// isn't ephemeral. For `this->A1` (`isect_own_src`), is_matchtype rejects the
-// capture directly. For `P[A1, U]` with a `#any` constraint chain
-// (`isect_own_cap_src`), capture_soundness_cap checks whether the non-ephemeral
-// intersection can reach position 0: at 16 links the overlap check stops
-// (`may_be_unsound`), and at 15 links it decides (`is_unsound`).
+// isn't ephemeral. Both `this->A1` (`isect_own_src`) and `P[A1, U]` with
+// unconstrained `U` (`isect_own_cap_src`, ponylang/ponyc#7068) are rejected
+// directly by is_matchtype.
 static std::string isect_own_src(size_t links, const char* pattern)
 {
   return isect_tuple_src(constraint_chain(links, "#send", "iso"),
@@ -11645,10 +11712,11 @@ TEST_F(MatchTypeTest, IsectProjectionStoppedOwnPositionNotDefinite)
   TearDown();
   SetUp();
 
+  // Unconstrained U can be an unsafe tuple from (Any iso & E iso), so
+  // is_matchtype rejects it directly (ponylang/ponyc#7068).
   std::string cap_src = isect_own_cap_src(16,
     "(let a: P[A1, U], let b: Any tag)");
-  DO(test_expected_error_with_frame(cap_src.c_str(), "expr", may_be_unsound,
-    stopped_advice));
+  DO(test_expected_errors(cap_src.c_str(), "expr", errs));
 }
 
 TEST_F(MatchTypeTest, IsectProjectionDecidedOwnPositionDefinite)
@@ -11662,9 +11730,7 @@ TEST_F(MatchTypeTest, IsectProjectionDecidedOwnPositionDefinite)
 
   std::string cap_src = isect_own_cap_src(15,
     "(let a: P[A1, U], let b: Any tag)");
-  const char* cap_errs[] = {is_unsound, NULL};
-  DO(test_expected_errors(cap_src.c_str(), "expr", cap_errs));
-  EXPECT_FALSE(error_frame_has(&opt, stopped_advice));
+  DO(test_expected_errors(cap_src.c_str(), "expr", errs));
 }
 
 TEST_F(MatchTypeTest, IsectProjectionCaptureStoppedOwnPositionNotDefinite)
@@ -11677,8 +11743,7 @@ TEST_F(MatchTypeTest, IsectProjectionCaptureStoppedOwnPositionNotDefinite)
   SetUp();
 
   std::string cap_src = isect_own_cap_src(16, "let t: T[P[A1, U], Any tag]");
-  DO(test_expected_error_with_frame(cap_src.c_str(), "expr", may_be_unsound,
-    stopped_advice));
+  DO(test_expected_errors(cap_src.c_str(), "expr", errs));
 }
 
 TEST_F(MatchTypeTest, IsectProjectionCaptureDecidedOwnPositionDefinite)
@@ -11691,9 +11756,7 @@ TEST_F(MatchTypeTest, IsectProjectionCaptureDecidedOwnPositionDefinite)
   SetUp();
 
   std::string cap_src = isect_own_cap_src(15, "let t: T[P[A1, U], Any tag]");
-  const char* cap_errs[] = {is_unsound, NULL};
-  DO(test_expected_errors(cap_src.c_str(), "expr", cap_errs));
-  EXPECT_FALSE(error_frame_has(&opt, stopped_advice));
+  DO(test_expected_errors(cap_src.c_str(), "expr", errs));
 }
 
 TEST_F(MatchTypeTest, IsectProjectionDisjointOwnPositionExempt)
@@ -11710,11 +11773,9 @@ TEST_F(MatchTypeTest, IsectProjectionDisjointOwnPositionExemptCapture)
   TEST_COMPILE(src.c_str());
 }
 
-// Position 1 needs an ephemeral operand and position 0 doesn't. For
-// viewpoint-adapted `this->LoopI iso`, element capability checking in
-// is_matchtype checks position 1 against non-ephemeral Any iso regardless of
-// position 0. For unconstrained B, capture_soundness_cap runs and marks
-// position 1 undecided when position 0's overlap check stops.
+// Position 1 needs an ephemeral operand and position 0 doesn't. Both
+// viewpoint-adapted `this->LoopI iso` and unconstrained `B` are rejected
+// directly by is_matchtype against `(Any iso & E iso)` (ponylang/ponyc#7068).
 static std::string isect_later_src(size_t links, const char* pattern)
 {
   return isect_tuple_src(constraint_chain(links, "#any", "tag") + ", B",
@@ -11731,9 +11792,10 @@ TEST_F(MatchTypeTest, IsectProjectionStoppedEarlierPositionMarksLater)
   TearDown();
   SetUp();
 
+  // Unconstrained B can be an unsafe tuple from (Any iso & E iso), so
+  // is_matchtype rejects it directly (ponylang/ponyc#7068).
   std::string cap_src = isect_later_src(16, "(let a: A1, let b: B)");
-  const char* cap_errs[] = {may_be_unsound, NULL};
-  DO(test_expected_errors(cap_src.c_str(), "expr", cap_errs));
+  DO(test_expected_errors(cap_src.c_str(), "expr", errs));
 }
 
 TEST_F(MatchTypeTest, IsectProjectionDecidedEarlierPositionLeavesLaterDefinite)
@@ -11747,8 +11809,7 @@ TEST_F(MatchTypeTest, IsectProjectionDecidedEarlierPositionLeavesLaterDefinite)
   SetUp();
 
   std::string cap_src = isect_later_src(15, "(let a: A1, let b: B)");
-  const char* cap_errs[] = {is_unsound, NULL};
-  DO(test_expected_errors(cap_src.c_str(), "expr", cap_errs));
+  DO(test_expected_errors(cap_src.c_str(), "expr", errs));
 }
 
 TEST_F(MatchTypeTest, IsectProjectionDisjointEarlierPositionExemptsLater)
@@ -11762,11 +11823,12 @@ TEST_F(MatchTypeTest, IsectProjectionDisjointEarlierPositionExemptsLater)
   TearDown();
   SetUp();
 
-  // For unconstrained X, capture_soundness_cap runs and position 0's disjoint
-  // N tag exempts position 1 from the non-ephemeral intersection.
+  // Unconstrained X can be an unsafe tuple from (Any iso & E iso), and under
+  // element capability safety N tag does not exempt sibling element X
+  // (ponylang/ponyc#7068).
   std::string cap_src = isect_tuple_src("X", "(A, B)", "(N tag, C iso^)",
     "(let a: N tag, let b: X)");
-  TEST_COMPILE(cap_src.c_str());
+  TEST_ERRORS_1(cap_src.c_str(), violates_caps);
 }
 
 TEST_F(MatchTypeTest, IsectProjectionCaptureStoppedEarlierPositionMarksLater)
@@ -11779,8 +11841,7 @@ TEST_F(MatchTypeTest, IsectProjectionCaptureStoppedEarlierPositionMarksLater)
   SetUp();
 
   std::string cap_src = isect_later_src(16, "let t: T[A1, B]");
-  const char* cap_errs[] = {may_be_unsound, NULL};
-  DO(test_expected_errors(cap_src.c_str(), "expr", cap_errs));
+  DO(test_expected_errors(cap_src.c_str(), "expr", errs));
 }
 
 TEST_F(MatchTypeTest,
@@ -11794,8 +11855,7 @@ TEST_F(MatchTypeTest,
   SetUp();
 
   std::string cap_src = isect_later_src(15, "let t: T[A1, B]");
-  const char* cap_errs[] = {is_unsound, NULL};
-  DO(test_expected_errors(cap_src.c_str(), "expr", cap_errs));
+  DO(test_expected_errors(cap_src.c_str(), "expr", errs));
 }
 
 TEST_F(MatchTypeTest, IsectProjectionCaptureDisjointEarlierPositionExemptsLater)
@@ -11809,11 +11869,12 @@ TEST_F(MatchTypeTest, IsectProjectionCaptureDisjointEarlierPositionExemptsLater)
   TearDown();
   SetUp();
 
-  // For unconstrained X, capture_soundness_cap runs and position 0's disjoint
-  // N tag exempts position 1 from the non-ephemeral intersection.
+  // Unconstrained X can be an unsafe tuple from (Any iso & E iso), and under
+  // element capability safety N tag does not exempt sibling element X
+  // (ponylang/ponyc#7068).
   std::string cap_src = isect_tuple_src("X", "(A, B)", "(N tag, C iso^)",
     "let t: T[N tag, X]");
-  TEST_COMPILE(cap_src.c_str());
+  TEST_ERRORS_1(cap_src.c_str(), violates_caps);
 }
 
 // Position 0 may match, which exempts nothing, so position 1 fails for the
@@ -14037,14 +14098,13 @@ TEST_F(MatchTypeTest, AsCastEphemeralTargetsRequireEphemeralOperand)
   TearDown();
   SetUp();
 
-  // Consuming the operand can make these safe.
+  // Consuming the operand can make these safe (A is a concrete class, not an
+  // empty interface, so T cannot extract an unsafe tuple from it).
   const char* unsound_cases[] = {
-    "interface I1\n"
-    "interface I2\n"
-    "class B\n"
+    "class A\n"
     "primitive P\n"
-    "  fun f[T](x: (I1 iso & I2 iso)): (T^, B tag) ? =>\n"
-    "    x as (T^, B tag)\n"
+    "  fun f[T](x: A iso): T^ ? =>\n"
+    "    x as T^\n"
   };
 
   for(const char* src : unsound_cases)
@@ -14056,6 +14116,14 @@ TEST_F(MatchTypeTest, AsCastEphemeralTargetsRequireEphemeralOperand)
 
   // Rejected by is_matchtype, or because no consume makes them safe.
   const char* cap_cases[] = {
+    // Unconstrained T can be an unsafe tuple even after consuming x (#7068).
+    "interface I1\n"
+    "interface I2\n"
+    "class B\n"
+    "primitive P\n"
+    "  fun f[T](x: (I1 iso & I2 iso)): (T^, B tag) ? =>\n"
+    "    x as (T^, B tag)\n",
+
     "class A\n"
     "type Eph[X: Any #any] is X^\n"
     "class C\n"
