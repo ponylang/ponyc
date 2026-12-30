@@ -1747,7 +1747,8 @@ TEST_F(EnclosingThisTest,
   ASSERT_TRUE(type_contains_thistype(type_of("r_lam")));
   ASSERT_EQ(TK_UNIONTYPE, ast_id(type_of("ng_res")));
 
-  // fold_value_alias memo cache distinguishes in_isect_norm.
+  // A fold keeps the results for an alias inside and outside an intersection
+  // apart.
   restart();
   const char* fold_alias_isect_cache_src =
     "trait T1\n"

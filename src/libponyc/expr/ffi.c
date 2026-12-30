@@ -11,6 +11,7 @@
 #include "../type/lookup.h"
 #include "../type/reify.h"
 #include "../type/typeparam.h"
+#include "../type/union_fold.h"
 #include "../type/viewpoint.h"
 #include "call.h"
 #include "ponyassert.h"
@@ -89,7 +90,7 @@ bool ffi_void_star_param(ast_t* param_type, ast_t* arg_type, pass_opt_t* opt)
   if((ast_childcount(type_args) != 1) || !is_none(ast_child(type_args)))
     return false;
 
-  ast_t* value = fold_as_value(arg_type, opt);
+  ast_t* value = fold_as_value(arg_type, NULL, opt);
   bool result = ffi_void_star_arg(value, opt);
 
   if(value != arg_type)

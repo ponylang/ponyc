@@ -14,6 +14,7 @@
 #include "../expr/literal.h"
 #include "../pass/names.h"
 #include "typeparam.h"
+#include "union_fold.h"
 #include "../pass/flatten.h"
 #include "../pass/expr.h"
 #include "../pkg/package.h"
@@ -710,6 +711,18 @@ static bool may_have_tuple(ast_t* type)
     (ast_id(type) == TK_TYPEALIASREF);
 }
 
+bool type_join_keeps_aliases(ast_t* type)
+{
+  ast_t* parent = ast_parent(type);
+
+  while((parent != NULL) && ((ast_id(parent) == TK_UNIONTYPE) ||
+    (ast_id(parent) == TK_ISECTTYPE) || (ast_id(parent) == TK_ARROW)))
+    parent = ast_parent(parent);
+
+  return (parent != NULL) && ((ast_id(parent) == TK_TUPLETYPE) ||
+    (ast_id(parent) == TK_TYPEARGS));
+}
+
 ast_t* type_join_equivalent_tuples(pass_opt_t* opt, bool exact,
   bool keep_aliases, ast_t* type)
 {
@@ -921,7 +934,7 @@ ast_t* type_union_unstated(pass_opt_t* opt, ast_t* l_type, ast_t* r_type)
   if((l_type == NULL) || (r_type == NULL))
     return joined;
 
-  ast_t* folded = fold_as_value(joined, opt);
+  ast_t* folded = fold_as_value(joined, NULL, opt);
 
   if(folded == joined)
     return joined;

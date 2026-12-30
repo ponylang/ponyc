@@ -10,6 +10,7 @@
 #include <type/guard.h>
 #include <type/type_assume.h>
 #include <type/typeparam.h>
+#include <type/union_fold.h>
 #include <type/viewpoint.h>
 #include "ponyassert.h"
 #include "util.h"
@@ -10759,27 +10760,27 @@ TEST_F(SubTypeTest, DropsOneMemberIndeterminateReverseSubtype)
     ASSERT_EQ(type_join(&opt, TK_ISECTTYPE, false, si_t, ti_t), (void*)NULL);
     ASSERT_EQ(type_join(&opt, TK_ISECTTYPE, false, st_t, tt_t), (void*)NULL);
 
-    // fold_as_value_noting_indeterminate on a parameterless alias and on
-    // ((IndetUnion | Any box), IndetUnion), where element 0 caches IndetUnion
-    // as indeterminate then collapses cleanly to Any box, so element 1 tests
-    // value_folds cache-hit propagation while outer indet is still false.
+    // fold_as_value on a parameterless alias and on
+    // ((IndetUnion | Any box), IndetUnion). Element 0 collapses to Any box, so
+    // only element 1 makes the tuple undecided.
     indet = false;
-    ast_t* folded_u = fold_as_value_noting_indeterminate(u_t, &indet, &opt);
+    ast_t* folded_u = fold_as_value(u_t, &indet, &opt);
     ASSERT_TRUE(indet);
     if(folded_u != u_t)
       ast_free_unattached(folded_u);
 
     indet = false;
-    ast_t* folded_ut = fold_as_value_noting_indeterminate(ut_t, &indet, &opt);
+    ast_t* folded_ut = fold_as_value(ut_t, &indet, &opt);
     ASSERT_TRUE(indet);
     if(folded_ut != ut_t)
       ast_free_unattached(folded_ut);
 
-    // (IndetUnion | Any box) is NOT pre-folded by FOLD_EXACT (val != box),
-    // and collapses to Any box under FOLD_VALUE without leaking indeterminacy.
+    // The expr pass keeps both members of (IndetUnion | Any box), because a
+    // constraint of Any box doesn't admit a val. As the type of a value, it's
+    // Any box, and that's decided.
     ASSERT_EQ(ast_id(ub_t), TK_UNIONTYPE);
     indet = false;
-    ast_t* folded_ub = fold_as_value_noting_indeterminate(ub_t, &indet, &opt);
+    ast_t* folded_ub = fold_as_value(ub_t, &indet, &opt);
     ASSERT_FALSE(indet);
     ASSERT_EQ(ast_id(folded_ub), TK_NOMINAL);
     if(folded_ub != ub_t)
@@ -10789,8 +10790,7 @@ TEST_F(SubTypeTest, DropsOneMemberIndeterminateReverseSubtype)
     // leaving 2 members (Any box | Foo tag), without leaking child indet.
     ASSERT_EQ(ast_id(ub_keep_t), TK_UNIONTYPE);
     indet = false;
-    ast_t* folded_ubk = fold_as_value_noting_indeterminate(ub_keep_t, &indet,
-      &opt);
+    ast_t* folded_ubk = fold_as_value(ub_keep_t, &indet, &opt);
     ASSERT_FALSE(indet);
     ASSERT_EQ(ast_id(folded_ubk), TK_UNIONTYPE);
     ASSERT_EQ(ast_childcount(folded_ubk), (size_t)2);
@@ -10801,21 +10801,18 @@ TEST_F(SubTypeTest, DropsOneMemberIndeterminateReverseSubtype)
     // indeterminacy must propagate.
     ASSERT_EQ(ast_id(ub_surv_t), TK_UNIONTYPE);
     indet = false;
-    ast_t* folded_ubs = fold_as_value_noting_indeterminate(ub_surv_t, &indet,
-      &opt);
+    ast_t* folded_ubs = fold_as_value(ub_surv_t, &indet, &opt);
     ASSERT_TRUE(indet);
     ASSERT_EQ(ast_id(folded_ubs), TK_UNIONTYPE);
     ASSERT_EQ(ast_childcount(folded_ubs), (size_t)2);
     if(folded_ubs != ub_surv_t)
       ast_free_unattached(folded_ubs);
 
-    // (IndetUnion | Impl[U8] iso^) is not pre-folded by FOLD_EXACT (iso^ !=
-    // val) and collapses to the single survivor IndetUnion under FOLD_VALUE,
-    // preserving IndetUnion's indeterminacy.
+    // The expr pass keeps both members of (IndetUnion | Impl[U8] iso^). As the
+    // type of a value, only IndetUnion is left, and that's undecided.
     ASSERT_EQ(ast_id(ub_one_t), TK_UNIONTYPE);
     indet = false;
-    ast_t* folded_ubo = fold_as_value_noting_indeterminate(ub_one_t, &indet,
-      &opt);
+    ast_t* folded_ubo = fold_as_value(ub_one_t, &indet, &opt);
     ASSERT_TRUE(indet);
     ASSERT_EQ(ast_id(folded_ubo), TK_TYPEALIASREF);
     if(folded_ubo != ub_one_t)
@@ -10826,8 +10823,7 @@ TEST_F(SubTypeTest, DropsOneMemberIndeterminateReverseSubtype)
     // TK_UNIONTYPE, preserving indeterminacy.
     ASSERT_EQ(ast_id(ub_one_u_t), TK_UNIONTYPE);
     indet = false;
-    ast_t* folded_ubou = fold_as_value_noting_indeterminate(ub_one_u_t, &indet,
-      &opt);
+    ast_t* folded_ubou = fold_as_value(ub_one_u_t, &indet, &opt);
     ASSERT_TRUE(indet);
     ASSERT_EQ(ast_id(folded_ubou), TK_UNIONTYPE);
     ASSERT_EQ(ast_childcount(folded_ubou), (size_t)2);
@@ -10839,8 +10835,7 @@ TEST_F(SubTypeTest, DropsOneMemberIndeterminateReverseSubtype)
     // with indet == false.
     ASSERT_EQ(ast_id(dropped_u_t), TK_UNIONTYPE);
     indet = false;
-    ast_t* folded_du = fold_as_value_noting_indeterminate(dropped_u_t, &indet,
-      &opt);
+    ast_t* folded_du = fold_as_value(dropped_u_t, &indet, &opt);
     ASSERT_FALSE(indet);
     ASSERT_EQ(ast_id(folded_du), TK_UNIONTYPE);
     ASSERT_EQ(ast_childcount(folded_du), (size_t)2);

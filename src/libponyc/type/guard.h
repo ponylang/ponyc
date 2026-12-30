@@ -40,6 +40,17 @@ guard_rel_t guard_rel_and(guard_rel_t a, guard_rel_t b);
 guard_rel_t guard_rel_or(guard_rel_t a, guard_rel_t b);
 
 /**
+ * The opposite answer. GUARD_REL_INDETERMINATE stays the same.
+ */
+guard_rel_t guard_rel_not(guard_rel_t a);
+
+/**
+ * Whether `sub` is a subtype of `super`. GUARD_REL_INDETERMINATE if the check
+ * stopped before it had an answer (is_subtype_noting_guard).
+ */
+guard_rel_t guard_is_subtype_3val(ast_t* sub, ast_t* super, pass_opt_t* opt);
+
+/**
  * Whether `type` holds no type parameter and no `this` viewpoint once its
  * aliases are unfolded. A type argument that an alias doesn't use, and a `this`
  * viewpoint that simplifies away, don't count.
@@ -255,6 +266,13 @@ guard_rel_t guard_equivalent_types_merge_3val(ast_t* a, ast_t* b,
  * do there.
  */
 bool guard_equivalent_types_merge_as_written(ast_t* a, ast_t* b,
+  pass_opt_t* opt);
+
+/**
+ * As guard_equivalent_types_merge_as_written, but GUARD_REL_INDETERMINATE if
+ * the comparison can't decide.
+ */
+guard_rel_t guard_equivalent_types_merge_as_written_3val(ast_t* a, ast_t* b,
   pass_opt_t* opt);
 
 /**

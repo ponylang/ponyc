@@ -598,26 +598,6 @@ static bool types_combine(pass_opt_t* opt, ast_t* type)
   return combine;
 }
 
-static guard_rel_t check_subtype(ast_t* sub, ast_t* super, pass_opt_t* opt)
-{
-  bool stopped = false;
-
-  if(is_subtype_noting_guard(sub, super, &stopped, opt))
-    return GUARD_REL_YES;
-
-  return stopped ? GUARD_REL_INDETERMINATE : GUARD_REL_NO;
-}
-
-static guard_rel_t negate(guard_rel_t rel)
-{
-  switch(rel)
-  {
-    case GUARD_REL_NO: return GUARD_REL_YES;
-    case GUARD_REL_YES: return GUARD_REL_NO;
-    default: return GUARD_REL_INDETERMINATE;
-  }
-}
-
 // Whether `candidate` accepts each of `elements` that has a type.
 static guard_rel_t accepts_elements(pass_opt_t* opt, ast_t* candidate,
   ast_t* elements)
@@ -637,7 +617,8 @@ static guard_rel_t accepts_elements(pass_opt_t* opt, ast_t* candidate,
     if(is_typecheck_error(elem_type) || is_type_literal(elem_type))
       continue;
 
-    answer = guard_rel_and(answer, check_subtype(elem_type, cursor_type, opt));
+    answer = guard_rel_and(answer,
+      guard_is_subtype_3val(elem_type, cursor_type, opt));
   }
 
   if(cursor_type != candidate)
@@ -795,17 +776,18 @@ static bool choose_element_type(pass_opt_t* opt, astlist_t* candidates,
       if((i == j) || (accepts[j] == GUARD_REL_NO))
         continue;
 
-      guard_rel_t strict_super = check_subtype(astlist_data(o), astlist_data(c),
-        opt);
+      guard_rel_t strict_super = guard_is_subtype_3val(astlist_data(o),
+        astlist_data(c), opt);
 
       if(strict_super != GUARD_REL_NO)
       {
         strict_super = guard_rel_and(strict_super,
-          negate(check_subtype(astlist_data(c), astlist_data(o), opt)));
+          guard_rel_not(guard_is_subtype_3val(astlist_data(c),
+          astlist_data(o), opt)));
       }
 
       stays = guard_rel_and(stays,
-        negate(guard_rel_and(accepts[j], strict_super)));
+        guard_rel_not(guard_rel_and(accepts[j], strict_super)));
     }
 
     if(stays == GUARD_REL_YES)
@@ -1415,21 +1397,15 @@ bool expr_array(pass_opt_t* opt, ast_t** astp)
 
   if(!told_type)
   {
-    ast_t* aliasable_type = fold_as_held(type, opt);
+    ast_t* aliased = alias_held(type, opt);
 
-    if(aliasable_type != type)
+    if(aliased != type)
       ast_free_unattached(type);
 
-    type = alias(aliasable_type, opt);
-
-    if(type == NULL)
-    {
-      ast_free_unattached(aliasable_type);
+    if(aliased == NULL)
       return false;
-    }
 
-    if(type != aliasable_type)
-      ast_free_unattached(aliasable_type);
+    type = aliased;
 
     if((ast_data(ast) == &recover_needs_inferred_type) &&
       !check_recover_not_needed(opt, ast, type))

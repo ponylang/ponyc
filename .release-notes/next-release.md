@@ -1,3 +1,98 @@
+## Fix capability checks on unions with redundant members
+
+A value of type `(C iso | C tag)` can only be used as a `C tag`, because every `C iso` is also a `C tag`. When `ponyc` checks what code can do with a value of a union type, it has to leave out a member that another member makes redundant in this way. Several checks didn't, so valid programs failed to compile:
+
+* Writing a value of a type such as `(C iso | C box)` into a field of an `iso` or `trn`, or passing it to a method or constructor that is recovered automatically. An alias of such a value has the type `(C tag | C box)`. Every `C box` is also a `C tag`, so the alias can only be used as a `C tag`, and that is safe to write.
+* Returning a local variable or parameter of a type such as `(C iso | C tag)` twice, in a tuple, or using a value of such a type to initialize a variable in a `with` block.
+* Using a type alias in a union when a member of the alias is redundant because of another member of the union. With `type R is (C ref | Array[R] tag)`, an `object val` couldn't capture a value of type `(R | C tag)`.
+* Writing a `^` or `!` after a type alias. With `type V is (C trn | C val)`, a parameter couldn't have the type `V^`, but it could have the type `(C trn^ | C val)`.
+* Calling a generic constructor with a local variable of type `(A | C val)` inside an `iftype A <: C iso^`. `ponyc` inferred the wrong type argument.
+
+## Reject types that are only ephemeral for some type arguments
+
+A parameter, field or local variable can't have an ephemeral type. `ponyc` leaves out an ephemeral member of a union there only if another member makes it redundant. It also left out members that are ephemeral for some type arguments and not for others. Now it leaves out only members that are always ephemeral. A viewpoint such as `this->C trn^` isn't always ephemeral either, so `ponyc` doesn't leave it out any more. Write the type without the `^`, or with a `!`:
+
+```pony
+// Before
+class H[A: C #any*, B: (C iso | C ref)]
+  fun f(x: (A | C tag), y: (B^ | C box)) => None
+
+// After
+class H[A: C #any*, B: (C iso | C ref)]
+  fun f(x: (A! | C tag), y: (B | C box)) => None
+```
+
+For the same reason, with `A: (C trn | C val)`, a value of type `(A^ | C val)` can't be written into an `iso` any more. An alias of it can be a `C trn`. First assign the value to a variable of the type that you use it as. In this example, `h` is a `H iso`, and `take` is a `fun ref` with a parameter of type `Any box`:
+
+```pony
+// Before
+fun get(x: A): (A^ | C val) => consume x
+fun f(h: H iso, x: A) => h.take(get(consume x))
+
+// After
+fun f(h: H iso, x: A) =>
+  let y: C val = consume x
+  h.take(y)
+```
+
+If `ponyc` can't decide whether a returned local variable or parameter keeps its capability when it's aliased, it now reports an error. This can happen, for example, with a generic type that has a method whose result is an ever larger type. Consume the variable yourself:
+
+```pony
+// Before
+fun f(x: GrowBare[U8] iso): (GrowBare[U8] iso^ | LoopI tag) =>
+  let u: (GrowBare[U8] iso | LoopI tag) = consume x
+  u
+
+// After
+fun f(x: GrowBare[U8] iso): (GrowBare[U8] iso^ | LoopI tag) =>
+  let u: (GrowBare[U8] iso | LoopI tag) = consume x
+  consume u
+```
+
+## Use all distinct types in a union to infer lambdas and array literals
+
+A lambda or an array literal can get the types that it leaves out from the type that it's assigned to or passed as. If that type is a union, `ponyc` used to leave out each member that has a supertype in the union. Now it only does that if the two members are the same type with different capabilities.
+
+An array literal can now get its element type from a member that has a supertype in the union. This compiles now:
+
+```pony
+let xs: (Array[U8] ref | Any box) = []
+```
+
+If more than one member gives an array literal an element type, `ponyc` now uses the most specific one. So `[]` is an `Array[U8]` for `(Array[U8] ref | ReadSeq[(U8 | None)] box)`. It used to be an `Array[(U8 | None)]`. If no member is the most specific one, write the type of the array:
+
+```pony
+// Before
+let xs: (Array[U8] ref | Array[U16] ref | ReadSeq[(U8 | U16)] box) = []
+
+// After
+let xs: (Array[U8] ref | Array[U16] ref | ReadSeq[(U8 | U16)] box) = Array[U8]
+```
+
+A lambda can only get its types from a union if all members that it fits give it the same types and capability. If they don't, a lambda without parameter types doesn't compile any more. **A lambda that leaves out only its result type still compiles, but its result is now `None`.** Write the types of the parameters and the result:
+
+```pony
+// Before: `f(3)` is 3
+let f: ({(U8): U8} val | {(U8): (U8 | None)} box) = {(x: U8) => x}
+
+// After
+let f: ({(U8): U8} val | {(U8): (U8 | None)} box) = {(x: U8): U8 => x}
+```
+
+## Keep all members of a type alias when inferring type arguments
+
+`ponyc` can infer a type argument from a value whose type is a type alias with type arguments or a capability. It used to leave out members of the alias that have a supertype in it. Now it uses all of them, as it does for a union that is written out. With `trait T`, `class C is T` and `type Or[X] is (X | T val)`, a value of type `Or[C val]` used to count as a `T val`. If two arguments don't agree any more, write the type argument:
+
+```pony
+fun pair[A](x: (A, Array[A])) => None
+
+// Before
+fun f(x: (Or[C val], Array[T val])) => pair(x)
+
+// After
+fun f(x: (Or[C val], Array[T val])) => pair[T val](x)
+```
+
 ## Add `TokenIds.tk_dispatchthis` and `TokenIds.tk_dispatchthis_kept` to `pony_compiler`
 
 `pony_compiler` has two new token IDs for the capability of `this` in a `fun box` call whose receiver's capability isn't known until a type parameter or the enclosing `this` is instantiated. `TokenIds.tk_dispatchthis()` prints as `this(R)`, and `TokenIds.tk_dispatchthis_kept()` prints as `this(.> R)` for `.>` chains and `~` partial applications. Each node's single child is the receiver type `R`. Both appear as child 0 of a `TokenIds.tk_arrow()` in `fun box` viewpoints, or as the `ast_type()` of a called method name for any non-bare function on such a receiver. `TokenIds.tk_dispatchthis()` also appears in the `ast_type()` of a `TokenIds.tk_case()`'s synthetic `eq` child (child 3, directly or inside a `TokenIds.tk_tupletype()` for tuple patterns). `AST.visit` and `PositionIndex` skip both nodes, and `AST.is_abstract()` returns `true` for both.

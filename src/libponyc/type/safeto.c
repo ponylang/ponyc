@@ -1,22 +1,12 @@
 #include "safeto.h"
+#include "alias.h"
 #include "cap.h"
 #include "../type/assemble.h"
 #include "typealias.h"
 #include "typeparam.h"
+#include "union_fold.h"
 #include "viewpoint.h"
-#include "../pass/expr.h"
 #include "ponyassert.h"
-
-static token_id alias_cap(token_id cap, token_id eph)
-{
-  if(eph == TK_EPHEMERAL)
-    eph = TK_NONE;
-  else if(eph == TK_NONE)
-    eph = TK_ALIASED;
-
-  cap_aliasing(&cap, &eph);
-  return cap;
-}
 
 // Whether the capability on `type`, a nominal type or a type parameter, is the
 // only one that it can have. If not, viewpoint_possible_caps lists them. The
@@ -28,104 +18,62 @@ static bool has_one_cap(ast_t* type)
     ((ast_id(type) != TK_TYPEPARAMREF) || !is_cap_set(type_cap(type)));
 }
 
-// `safe` has the aliases found safe to move so far.
-static bool all_safe_to_move(token_id cap, ast_t* type, direction direction,
-  bool alias_type, alias_memo_t** safe, pass_opt_t* opt)
+typedef struct safe_move_t
 {
+  // The capability of the receiver.
+  token_id cap;
+  direction direction;
+} safe_move_t;
+
+// A value_test_t: whether `type` is safe to move into or out of a field.
+static guard_rel_t is_safe_move(ast_t* type, void* env, pass_opt_t* opt)
+{
+  safe_move_t* move = (safe_move_t*)env;
+
   switch(ast_id(type))
   {
-    case TK_UNIONTYPE:
-    case TK_ISECTTYPE:
-    case TK_TUPLETYPE:
-    {
-      // Safe to write if every component is safe to write.
-      ast_t* child = ast_child(type);
-
-      while(child != NULL)
-      {
-        if(!all_safe_to_move(cap, child, direction, alias_type, safe, opt))
-          return false;
-
-        child = ast_sibling(child);
-      }
-
-      return true;
-    }
-
     case TK_NOMINAL:
     case TK_TYPEPARAMREF:
-    {
-      if(has_one_cap(type))
-      {
-        token_id c = alias_type ? alias_cap(type_cap(type), type_eph(type)) :
-          cap_single(type);
-        return cap_safetomove(cap, c, direction);
-      }
-    }
-    /* fall through */
-
     case TK_ARROW:
-    {
-      // Safe to move only if every capability the type can have is safe to
-      // move. A single bound isn't enough: box->(A #any) lower-bounds to A val,
-      // but is A box when A is ref.
-      token_id caps[CAP_SPLIT_MAX];
-      token_id ephs[CAP_SPLIT_MAX];
-      int count = 0;
+      break;
 
-      if(!viewpoint_possible_caps(type, caps, ephs,
-        &count, opt) || (count == 0))
-        return false;
-
-      for(int i = 0; i < count; i++)
-      {
-        token_id c = caps[i];
-        token_id e = ephs[i];
-
-        if(alias_type)
-          c = alias_cap(c, e);
-        else
-          cap_aliasing(&c, &e);
-
-        if(!cap_safetomove(cap, c, direction))
-          return false;
-      }
-
-      return true;
-    }
-
-    case TK_TYPEALIASREF:
-    {
-      const void* found;
-
-      if(alias_memo_get(*safe, type, &found))
-        return true;
-
-      ast_t* unfolded = typealias_unfold(type);
-      bool ok = (unfolded != NULL) &&
-        all_safe_to_move(cap, unfolded, direction, alias_type, safe, opt);
-      ast_free_unattached(unfolded);
-
-      if(ok)
-        alias_memo_add(safe, type, NULL);
-
-      return ok;
-    }
-
-    default: {}
+    default:
+      pony_assert(0);
+      return GUARD_REL_NO;
   }
 
-  pony_assert(0);
-  return false;
+  if((ast_id(type) != TK_ARROW) && has_one_cap(type))
+    return cap_safetomove(move->cap, cap_single(type), move->direction) ?
+      GUARD_REL_YES : GUARD_REL_NO;
+
+  // Safe to move only if every capability the type can have is safe to move. A
+  // single bound isn't enough: box->(A #any) lower-bounds to A val, but is A
+  // box when A is ref.
+  token_id caps[CAP_SPLIT_MAX];
+  token_id ephs[CAP_SPLIT_MAX];
+  int count = 0;
+
+  if(!viewpoint_possible_caps(type, caps, ephs, &count, opt) || (count == 0))
+    return GUARD_REL_NO;
+
+  for(int i = 0; i < count; i++)
+  {
+    cap_aliasing(&caps[i], &ephs[i]);
+
+    if(!cap_safetomove(move->cap, caps[i], move->direction))
+      return GUARD_REL_NO;
+  }
+
+  return GUARD_REL_YES;
 }
 
+// Whether a value of `type` is safe to move into or out of a field, through a
+// receiver with the capability `cap`. An undecided answer is no.
 static bool safe_field_move(token_id cap, ast_t* type, direction direction,
-  bool alias_type, pass_opt_t* opt)
+  pass_opt_t* opt)
 {
-  alias_memo_t* safe = NULL;
-  bool ok = all_safe_to_move(cap, type, direction, alias_type, &safe, opt);
-  alias_memo_free(safe);
-  return ok;
+  safe_move_t move = {cap, direction};
+  return value_all_hold(type, is_safe_move, &move, opt) == GUARD_REL_YES;
 }
 
 // The capability of a receiver of type `type`, or TK_NONE if no field can be
@@ -156,20 +104,19 @@ bool safe_to_move_field(ast_t* receiver_type, ast_t* field_type, ast_t* type,
   if(cap == TK_NONE)
     return false;
 
-  ast_t* value = (type != NULL) ? fold_as_value(type, opt) : NULL;
-  ast_t* field_value = fold_as_value(field_type, opt);
-
   // If the field type (without adaptation) is safe, then it's ok as well. So
   // iso.tag = ref should be allowed.
-  bool ok = ((value != NULL) &&
-    safe_field_move(cap, value, direction, direction == WRITE, opt)) ||
-    safe_field_move(cap, field_value, direction, false, opt);
+  if(safe_field_move(cap, field_type, direction, opt))
+    return true;
 
-  if(value != type)
-    ast_free_unattached(value);
+  if(type == NULL)
+    return false;
 
-  if(field_value != field_type)
-    ast_free_unattached(field_value);
+  ast_t* moved = (direction == WRITE) ? alias_held(type, opt) : type;
+  bool ok = (moved != NULL) && safe_field_move(cap, moved, direction, opt);
+
+  if(moved != type)
+    ast_free_unattached(moved);
 
   return ok;
 }
@@ -245,17 +192,15 @@ bool safe_to_move(ast_t* ast, ast_t* declared, ast_t* type,
 // can have. Only an iso or trn is recovered. A receiver with any other
 // capability is used as it is, so it doesn't matter what moves.
 static bool recovery_allows_move(token_id cap, ast_t* type,
-  direction direction, bool alias_type, pass_opt_t* opt)
+  direction direction, pass_opt_t* opt)
 {
   return ((cap != TK_ISO) && (cap != TK_TRN)) ||
-    safe_field_move(cap, type, direction, alias_type, opt);
+    safe_field_move(cap, type, direction, opt);
 }
 
 static bool receiver_allows_move(ast_t* receiver_type, ast_t* type,
-  direction direction, bool alias_type, pass_opt_t* opt)
+  direction direction, pass_opt_t* opt)
 {
-  pony_assert(!alias_type || (direction == WRITE));
-
   switch(ast_id(receiver_type))
   {
     case TK_ISECTTYPE:
@@ -264,7 +209,7 @@ static bool receiver_allows_move(ast_t* receiver_type, ast_t* type,
 
       while(child != NULL)
       {
-        if(receiver_allows_move(child, type, direction, alias_type, opt))
+        if(receiver_allows_move(child, type, direction, opt))
           return true;
 
         child = ast_sibling(child);
@@ -279,7 +224,7 @@ static bool receiver_allows_move(ast_t* receiver_type, ast_t* type,
 
       while(child != NULL)
       {
-        if(!receiver_allows_move(child, type, direction, alias_type, opt))
+        if(!receiver_allows_move(child, type, direction, opt))
           return false;
 
         child = ast_sibling(child);
@@ -303,8 +248,7 @@ static bool receiver_allows_move(ast_t* receiver_type, ast_t* type,
 
         for(int i = 0; i < count; i++)
         {
-          if(!recovery_allows_move(members[i].cap, type, direction, alias_type,
-            opt))
+          if(!recovery_allows_move(members[i].cap, type, direction, opt))
             return false;
         }
 
@@ -313,7 +257,7 @@ static bool receiver_allows_move(ast_t* receiver_type, ast_t* type,
 
       if(has_one_cap(receiver_type))
         return safe_field_move(cap_single(receiver_type), type, direction,
-          alias_type, opt);
+          opt);
       /* fall through */
 
     case TK_ARROW:
@@ -332,7 +276,7 @@ static bool receiver_allows_move(ast_t* receiver_type, ast_t* type,
         token_id e = ephs[i];
         cap_aliasing(&c, &e);
 
-        if(!recovery_allows_move(c, type, direction, alias_type, opt))
+        if(!recovery_allows_move(c, type, direction, opt))
           return false;
       }
 
@@ -350,8 +294,7 @@ static bool receiver_allows_move(ast_t* receiver_type, ast_t* type,
       if(unfolded == NULL)
         return false;
 
-      bool ok = receiver_allows_move(unfolded, type, direction, alias_type,
-        opt);
+      bool ok = receiver_allows_move(unfolded, type, direction, opt);
       ast_free_unattached(unfolded);
       return ok;
     }
@@ -427,23 +370,25 @@ bool safe_to_mutate(ast_t* ast)
 bool safe_to_autorecover(ast_t* receiver_type, ast_t* type, direction direction,
   bool alias_type, pass_opt_t* opt)
 {
-  ast_t* folded = fold_as_value(type, opt);
-  bool ok = receiver_allows_move(receiver_type, folded, direction, alias_type,
-    opt);
+  pony_assert(!alias_type || (direction == WRITE));
 
-  if(folded != type)
-    ast_free_unattached(folded);
+  ast_t* moved = alias_type ? alias_held(type, opt) : type;
+  bool ok = (moved != NULL) &&
+    receiver_allows_move(receiver_type, moved, direction, opt);
+
+  if(moved != type)
+    ast_free_unattached(moved);
 
   return ok;
 }
 
 bool safe_to_write_cap(token_id cap, ast_t* type, pass_opt_t* opt)
 {
-  ast_t* folded = fold_as_value(type, opt);
-  bool ok = safe_field_move(cap, folded, WRITE, true, opt);
+  ast_t* moved = alias_held(type, opt);
+  bool ok = (moved != NULL) && safe_field_move(cap, moved, WRITE, opt);
 
-  if(folded != type)
-    ast_free_unattached(folded);
+  if(moved != type)
+    ast_free_unattached(moved);
 
   return ok;
 }

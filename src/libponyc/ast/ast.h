@@ -92,7 +92,7 @@ enum
   // On a TK_SEQ, the bit is AST_FLAG_TYPE_FIELD_INIT.
   // On a TK_TYPEPARAM, the bit is AST_FLAG_THIS_NEVER_REF.
   // On a TK_THISTYPE, the bit is AST_FLAG_ENCLOSING_THIS.
-  // On a TK_TYPE, the bit is AST_FLAG_FOLDS_AS_VALUE.
+  // On a TK_TYPE, the bit is AST_FLAG_RELATED_MEMBERS.
   // On the capability of a TK_TYPEPARAMREF, the bit is AST_FLAG_WRITTEN_CAP.
   // On a TK_IFTYPE_SET, the bit is AST_FLAG_IFTYPE_DECLARED_TARGET.
   // On a TK_PARAM, the bit is AST_FLAG_TYPES_DIFFER.
@@ -142,9 +142,10 @@ enum
   // of the literal's own.
   AST_FLAG_ENCLOSING_THIS = AST_FLAG_IMPORT,
   // On a TK_TYPE only (disjoint from the nodes above). The alias has no type
-  // parameters, and folds_as_value is true for what a reference to it without a
-  // capability unfolds to.
-  AST_FLAG_FOLDS_AS_VALUE = AST_FLAG_IMPORT,
+  // parameters. What a reference to it without a capability, a `!` or a `^`
+  // unfolds to has a union with two members that are the same type, two
+  // equivalent tuples, or a member that is a strict subtype of another one.
+  AST_FLAG_RELATED_MEMBERS = AST_FLAG_IMPORT,
 
   // Set on the capability child of a TK_TYPEPARAMREF when an explicit
   // capability was written, distinguishing written capabilities from
@@ -247,7 +248,12 @@ enum
   // On a TK_TYPEPARAM, it's AST_FLAG_DEPENDENT_NARROWING.
   // On a TK_ARROW, it's AST_FLAG_RECORDED_STEPS.
   // On a TK_UNIONTYPE, it's AST_FLAG_EACH_CAP.
+  // On a TK_TYPE, it's AST_FLAG_NEVER_RELATED.
   AST_FLAG_MAY_BREAK_VALUE = 0x4000000,
+  // On a TK_TYPE only. In a union in what the alias stands for, no member is a
+  // subtype of another one, whatever type arguments, capability, `!` or `^` a
+  // reference to the alias has.
+  AST_FLAG_NEVER_RELATED = AST_FLAG_MAY_BREAK_VALUE,
   // On a TK_ISECTTYPE with AST_FLAG_MODIFIED_SUBJECT around the copy of a right
   // side: it records a `!` on the subject. Without this flag, it records a `^`.
   AST_FLAG_ALIASED_SUBJECT = AST_FLAG_MAY_BREAK_VALUE,
@@ -285,12 +291,17 @@ enum
   // On a desugared array literal's TK_SEQ: eligible for constant array codegen.
   // On a specialization in a TK_METHODGROUP, the bit is
   // AST_FLAG_COVERED_SHARED. On a TK_TYPEPARAM, it's AST_FLAG_NEVER_BARE.
-  // On a type, it's AST_FLAG_NOT_CONSTRUCTABLE.
+  // On a type, it's AST_FLAG_NOT_CONSTRUCTABLE. On a TK_TYPE, which defines a
+  // type alias, it's AST_FLAG_UNDECIDED_MEMBERS.
   AST_FLAG_CONST_ARRAY  = 0x10000000,
   // On a TK_TYPEPARAM of a literal's class only: the constraints around the
   // literal keep bare types out of its type arguments. See
   // typeparam_record_never_bare.
   AST_FLAG_NEVER_BARE = AST_FLAG_CONST_ARRAY,
+  // On a TK_TYPE only (disjoint from the nodes around this). As for
+  // AST_FLAG_RELATED_MEMBERS, but for members for which the compiler can't
+  // decide whether one is a subtype of the other.
+  AST_FLAG_UNDECIDED_MEMBERS = AST_FLAG_CONST_ARRAY,
   // On a type only (disjoint from TK_SEQ, TK_TYPEPARAM and specializations): it
   // never makes a type parameter constructable, whatever type it is. A type
   // argument of an alias or a lambda type gets the flag if it took the place of

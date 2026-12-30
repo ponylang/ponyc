@@ -320,8 +320,7 @@ static infer_ret_t infer_local_inner(pass_opt_t* opt, ast_t* left,
       }
 
       // Variable type is the alias of the inferred type
-      ast_t* held = fold_as_held(infer_type, opt);
-      ast_t* a_type = alias(held, opt);
+      ast_t* a_type = alias_held(infer_type, opt);
       set_local_type(left, a_type);
 
       // Store the inferred type in the type child, and flag the local so that
@@ -330,9 +329,6 @@ static infer_ret_t infer_local_inner(pass_opt_t* opt, ast_t* left,
       pony_assert(ast_id(speced_type) == TK_NONE);
       ast_replace(&speced_type, a_type);
       ast_setflag(left, AST_FLAG_INFERRED_TYPE);
-
-      if(held != infer_type)
-        ast_free_unattached(held);
 
       ast_free_unattached(infer_type);
       return INFER_OK;
@@ -919,7 +915,7 @@ void coerce_tuple_to_target_for_partial(pass_opt_t* opt, ast_t* expr,
     return;
 
   partial_widen_ctx_t partial;
-  partial.preserve_sendable = sendable(orig_type, opt);
+  partial.preserve_sendable = sendable_3val(orig_type, opt) != GUARD_REL_NO;
   partial.preserve_box = fits_box;
 
   if(!partial.preserve_sendable)
@@ -1418,7 +1414,7 @@ static bool with_initialiser_loses_cap(pass_opt_t* opt, ast_t* expr,
     ast_t* expr_type = ast_type(expr);
 
     if((expr_type != NULL) && !is_typecheck_error(expr_type) &&
-      loses_cap_when_aliased(opt, expr_type))
+      (loses_cap_when_aliased(opt, expr_type) != GUARD_REL_NO))
     {
       *offending = expr;
       return true;
@@ -1503,6 +1499,13 @@ bool expr_assign(pass_opt_t* opt, ast_t* ast)
         "initialiser element type: %s",
       ast_print_type(ast_type(with_bad), opt->strtab));
     viewpoint_binding_note(&frame, with_bad, ast_type(with_bad), opt);
+
+    if(loses_cap_when_aliased(opt, ast_type(with_bad)) ==
+      GUARD_REL_INDETERMINATE)
+      ast_error_frame(&frame, with_bad,
+        "ponyc can't tell whether an alias of a value of this type has the "
+        "same capability");
+
     errorframe_report(&frame, opt->check.errors);
     set_uninferred_locals_error(left);
     return false;

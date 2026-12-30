@@ -24,6 +24,7 @@
 #include "../type/reify.h"
 #include "../type/safeto.h"
 #include "../type/typeparam.h"
+#include "../type/union_fold.h"
 #include "../type/sanitise.h"
 #include "../type/subtype.h"
 #include "../type/typealias.h"
@@ -3094,8 +3095,7 @@ static ast_t* normalize_newref_target(ast_t* type, bool in_compound,
       }
 
       bool fold_indet = false;
-      ast_t* folded = fold_as_value_noting_indeterminate(u,
-        (out_indeterminate != NULL) ? &fold_indet : NULL, opt);
+      ast_t* folded = fold_as_value(u, &fold_indet, opt);
 
       if(fold_indet)
         local_indet = true;

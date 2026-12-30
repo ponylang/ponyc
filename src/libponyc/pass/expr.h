@@ -117,51 +117,6 @@ ast_t* find_antecedent_type_with_ffi(pass_opt_t* opt, ast_t* ast,
 void fold_unions(ast_t** astp, pass_opt_t* opt);
 
 /**
- * Remove the members of the unions in `*astp` that a value of the type doesn't
- * need, and join equivalent tuples (see folds_as_value). An alias that this
- * changes is replaced by its folded body. Returns whether that changed the
- * type.
- */
-bool fold_value(ast_t** astp, pass_opt_t* opt);
-
-/**
- * Whether `type` has members that a value of the type doesn't need, though a
- * constraint or a type argument does, or equivalent tuples that one tuple can
- * replace. A value of `(C ref | C box)` is a value of `C box`.
- */
-bool folds_as_value(ast_t* type, pass_opt_t* opt);
-
-/**
- * Return `type` as a value has it (see folds_as_value). Returns `type` itself
- * if that is the same, and otherwise a new tree that the caller frees.
- *
- * Use this to find out what code can do with a value. The result can lack
- * members of a type that the source states, and a type argument needs those. So
- * don't make it the type of an expression that has a stated type and whose type
- * can become a type argument.
- */
-ast_t* fold_as_value(ast_t* type, pass_opt_t* opt);
-
-/**
- * Like fold_as_value, and when `indeterminate` is non-NULL, initializes
- * `*indeterminate` to false on entry and sets `*indeterminate` to true if a
- * union could not be fully folded because a subtype check stopped as
- * indeterminate.
- */
-ast_t* fold_as_value_noting_indeterminate(ast_t* type, bool* indeterminate,
-  pass_opt_t* opt);
-
-/**
- * `type` without the ephemeral members that another member makes redundant:
- * `C val` for `(C iso^ | C val)`. A field, a parameter, a local, a capture or
- * an array element has this type if its stated type is `type`, or if it gets
- * its type from a value of `type`. Call this before an alias or a viewpoint
- * changes the members. Returns `type` itself if there is nothing to remove. The
- * caller frees another result with ast_free_unattached.
- */
-ast_t* fold_as_held(ast_t* type, pass_opt_t* opt);
-
-/**
  * Whether a value of `type` is a Bool, whatever its capability is. That is also
  * true for a `(Bool | Bool box)`, a `this->Bool box` (the type of a `Bool box`
  * field in a `fun box`), an intersection with a member for which this holds,

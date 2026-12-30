@@ -98,6 +98,7 @@ add_library(libponyc STATIC
     type/isect.c
     type/lookup.c
     type/matchtype.c
+    type/member_graph.c
     type/overlap.c
     type/reify.c
     type/safeto.c
@@ -110,6 +111,7 @@ add_library(libponyc STATIC
     type/type_pairs.c
     type/typealias.c
     type/typeparam.c
+    type/union_fold.c
     type/viewpoint.c
     type/written_type.c
     verify/consumed_field.c

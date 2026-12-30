@@ -8,6 +8,7 @@
 #include "typealias.h"
 #include "typeparam.h"
 #include "viewpoint.h"
+#include "union_fold.h"
 #include "../../libponyrt/ds/fun.h"
 #include "../../libponyrt/ds/hash.h"
 #include "../../libponyrt/mem/pool.h"
@@ -850,7 +851,7 @@ static void collect_members(ast_t* isect, ast_t* members, ast_t** last,
         }
 
         // A member is a value, so `(C ref | C box)` is `C box` here.
-        ast_t* folded = fold_as_value(to_fold, opt);
+        ast_t* folded = fold_as_value(to_fold, NULL, opt);
 
         if(folded == to_fold)
         {

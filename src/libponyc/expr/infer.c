@@ -15,6 +15,7 @@
 #include "../type/type_assume.h"
 #include "../type/typealias.h"
 #include "../type/typeparam.h"
+#include "../type/union_fold.h"
 #include "../type/viewpoint.h"
 #include "../../libponyrt/mem/pool.h"
 #include "ponyassert.h"
@@ -1993,7 +1994,7 @@ static void collect_evidence(infer_record_t* records, ast_t* typeparams,
   ast_t* none = ast_from(arg, TK_NONE);
   ast_t* arg_type = reify(ast_type(arg), none, none, opt, true);
   ast_free(none);
-  ast_t* held = fold_as_held(arg_type, opt);
+  ast_t* held = fold_as_held(arg_type, NULL, opt);
 
   if(held != arg_type)
   {
