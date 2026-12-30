@@ -4815,9 +4815,7 @@ static per_trait_status_t simplify_per_trait_member(ast_t* entity,
       }
       else if(rel == GUARD_REL_YES)
       {
-        if((e == IFTYPE_TRUE) &&
-          ((ast_id(ast_childidx(r_spec, 7)) != TK_NONE) ||
-            ast_checkflag(r_spec, AST_FLAG_AMBIGUOUS)))
+        if((e == IFTYPE_TRUE) && (ast_id(ast_childidx(r_spec, 7)) != TK_NONE))
           covered = true;
         else
           shadowed = true;

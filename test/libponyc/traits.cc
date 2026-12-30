@@ -14528,19 +14528,29 @@ TEST_F(ProvidedSpecializationsTest,
     "    end\n";
   DO(test_compile(ambiguous_reinherit_reach, "verify"));
 
-  for(const char* name : {"Mid", "Sub"})
-  {
-    ast_t* t = lookup_type(name);
-    ASSERT_NE((void*)NULL, t);
-    ast_t* group = ast_get(t, stringtab(opt.strtab, "f"));
-    ASSERT_NE((void*)NULL, group);
-    ASSERT_EQ(TK_METHODGROUP, ast_id(group));
-    ASSERT_EQ(4u, ast_childcount(group));
-    ASSERT_TRUE(ast_checkflag(ast_child(group), AST_FLAG_OVERRIDDEN_DEFAULT));
-    ast_t* last = ast_childlast(group);
-    ASSERT_TRUE(ast_checkflag(last, AST_FLAG_COVERED_SHARED));
-    ASSERT_TRUE(ast_checkflag(last, AST_FLAG_AMBIGUOUS));
-  }
+  // Mid merges two bodied covered IFTYPE_TRUE fallbacks into an ambiguous
+  // trailing fallback. Sub drops that bodyless covered fallback and clears
+  // AST_FLAG_OVERRIDDEN_DEFAULT on child 0, so both compile through verify
+  // and reach without an orphaned overridden default.
+  ast_t* mid = lookup_type("Mid");
+  ASSERT_NE((void*)NULL, mid);
+  ast_t* mid_group = ast_get(mid, stringtab(opt.strtab, "f"));
+  ASSERT_NE((void*)NULL, mid_group);
+  ASSERT_EQ(TK_METHODGROUP, ast_id(mid_group));
+  ASSERT_EQ(4u, ast_childcount(mid_group));
+  ASSERT_TRUE(ast_checkflag(ast_child(mid_group), AST_FLAG_OVERRIDDEN_DEFAULT));
+  ast_t* mid_last = ast_childlast(mid_group);
+  ASSERT_TRUE(ast_checkflag(mid_last, AST_FLAG_COVERED_SHARED));
+  ASSERT_TRUE(ast_checkflag(mid_last, AST_FLAG_AMBIGUOUS));
+
+  ast_t* sub = lookup_type("Sub");
+  ASSERT_NE((void*)NULL, sub);
+  ast_t* sub_group = ast_get(sub, stringtab(opt.strtab, "f"));
+  ASSERT_NE((void*)NULL, sub_group);
+  ASSERT_EQ(TK_METHODGROUP, ast_id(sub_group));
+  ASSERT_EQ(3u, ast_childcount(sub_group));
+  ASSERT_FALSE(ast_checkflag(ast_child(sub_group),
+    AST_FLAG_OVERRIDDEN_DEFAULT));
 
   TearDown();
   SetUp();
