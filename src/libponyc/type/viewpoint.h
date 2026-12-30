@@ -357,24 +357,34 @@ bool viewpoint_varies(ast_t* type, pass_opt_t* opt);
 /**
  * `arrow` with what the constraints of the types in it say now about its
  * downgrade and its `!` and `^` steps, for use where a type parameter in it no
- * longer has the constraint of an iftype. An arrow that always or never
- * downgrades no longer depends on its view context. The view context of one
+ * longer has the constraint of an iftype. Call a left origin preserved when it
+ * has unsatisfiable or undecided declared constraints or depends on an
+ * uninstantiated type-alias parameter. An arrow that never downgrades no
+ * longer depends on its view context. One that always downgrades drops its
+ * view context unless its left origin is preserved. The view context of one
  * whose downgrade is VIEWPOINT_DOWNGRADE_VARIES or
  * VIEWPOINT_DOWNGRADE_EXCEPT_ISO keeps only the types that can still decide it.
  * Without `open`, `arrow`, or an arrow in its right side, gets `val` for its
- * left side if it varies. An arrow in a left side can still vary. Pass `open`
- * only if the type at the right end keeps its type argument.
+ * left side if it varies, unless its left origin is preserved. When a left
+ * origin is preserved, any arrow that always downgrades (regardless of `open`),
+ * or any varying arrow without `open`, keeps its left side and forces its view
+ * context to TK_VIEWFORCED; its settled downgrade becomes
+ * VIEWPOINT_DOWNGRADE_ALWAYS, or remains VIEWPOINT_DOWNGRADE_EXCEPT_ISO or
+ * VIEWPOINT_DOWNGRADE_VARIES when the right side can hold `iso`. An arrow in a
+ * left side can still vary. Pass `open` only if the type at the right end
+ * keeps its type argument.
  *
  * Sets `*changed` if an arrow in it was rebuilt (because a side changed, an
- * arrow downgraded, or a non-recorded arrow whose right side does not lead to
- * a recursive alias normalized its left side to a bare capability). When the
- * right side leads to a recursive alias, a non-recorded arrow still normalizes
- * its left side (or strips an unmodified `ref` left side) in place without
- * setting `*changed`. The result might not be a supertype of `arrow` when
- * `*changed` is set, because an outer viewpoint or an alias doesn't keep the
- * order of capabilities: `iso^` is below `val`, but `box->iso^` is a tag and
- * `box->val` is a val. The caller owns the result, which is NULL when `arrow`
- * can't be read.
+ * arrow downgraded, an arrow forced its view context to TK_VIEWFORCED, or a
+ * non-recorded arrow whose right side does not lead to a recursive alias
+ * normalized its left side to a bare capability). When the right side leads to
+ * a recursive alias, a non-recorded arrow still normalizes its left side (or
+ * strips an unmodified `ref` left side) in place without setting `*changed`.
+ * The result might not be a supertype of `arrow` when `*changed` is set,
+ * because an outer viewpoint or an alias doesn't keep the order of
+ * capabilities: `iso^` is below `val`, but `box->iso^` is a tag and `box->val`
+ * is a val. The caller owns the result, which is NULL when `arrow` can't be
+ * read.
  */
 ast_t* viewpoint_settle(ast_t* arrow, bool open, bool* changed,
   pass_opt_t* opt);
@@ -541,8 +551,11 @@ bool viewpoint_in_typeargs(ast_t* type);
  * For an arrow that is not a recorded-steps viewpoint
  * (`viewpoint_recorded_type(arrow) == NULL`), `viewpoint_reduce` strips leading
  * unmodified viewpoints whose left side is `ref`, normalizes to `ref`, or has
- * declared capability `ref`. It then reduces newly exposed inner viewpoints,
- * keeping recursive recorded-steps viewpoints deferred. When an outer viewpoint
+ * declared capability `ref` (provided the left side has no type parameter
+ * outside nominal type arguments whose declared constraints are unsatisfiable
+ * or undecided, and no uninstantiated type-alias parameter or parameter
+ * depending on one). It then reduces newly exposed inner viewpoints, keeping
+ * recursive recorded-steps viewpoints deferred. When an outer viewpoint
  * remains, inner viewpoints on its right side get the same left-side
  * normalization and unmodified `ref` stripping.
  *
@@ -638,8 +651,13 @@ bool viewpoint_arrow_left_can_pass_mutable(ast_t* arrow, pass_opt_t* opt);
  * Returns the extracting viewpoint adaptation `l_type ▷ r_type` for
  * destructive field reads when `l_type` has capability `iso`, `trn`, `iso^`,
  * `trn^`, or `ref` (including through type aliases and concrete-cap type
- * parameters), and the consumed `l_type->r_type` for other origins. Returns a
- * newly allocated, unattached AST node, or NULL on failure.
+ * parameters), and the consumed `l_type->r_type` for other origins. Origins
+ * whose declared constraints are unsatisfiable or undecided, or that name an
+ * uninstantiated type-alias parameter (or a parameter depending on one), stay
+ * on the left of a viewpoint instead of simplifying away: `iso`/`trn` origins
+ * keep extracting capability adaptation, while `ref` origins fall back to
+ * consumed `l_type->r_type`. Returns a newly allocated, unattached AST node,
+ * or NULL on failure.
  */
 ast_t* viewpoint_extract(ast_t* l_type, ast_t* r_type, pass_opt_t* opt);
 
@@ -1027,6 +1045,105 @@ bool type_contains_any_this(ast_t* ast);
  * `viewpoint_reify_free(tuple, NULL)`.
  */
 ast_t* viewpoint_reifythis(ast_t* type, pass_opt_t* opt);
+
+/**
+ * Whether any viewpoint in `type` depends on a type parameter whose declared
+ * constraints are unsatisfiable or undecided. When `saw_indet` is non-NULL,
+ * initializes `*saw_indet` to false on entry, sets `*saw_indet` to true for
+ * undecided parameters without counting them as a match, and still returns
+ * true for definitely unsatisfiable parameters. When `check_nominal_typeargs`
+ * is false, skips viewpoints inside nominal type arguments and lambda
+ * interface signatures.
+ */
+bool viewpoint_type_has_declared_unsat_ex(ast_t* type,
+  bool check_nominal_typeargs, bool* saw_indet, pass_opt_t* opt);
+
+/**
+ * Like viewpoint_type_has_declared_unsat_ex with `saw_indet == NULL`.
+ */
+bool viewpoint_type_has_declared_unsat(ast_t* type,
+  bool check_nominal_typeargs, pass_opt_t* opt);
+
+/**
+ * Whether the left origin of `arrow` contains a type parameter (outside
+ * nominal type arguments and lambda interface signatures) whose declared
+ * constraints are unsatisfiable or undecided, or an uninstantiated type-alias
+ * parameter (or a parameter depending on one).
+ */
+bool viewpoint_arrow_origin_has_declared_unsat(ast_t* arrow, pass_opt_t* opt);
+
+/**
+ * Whether replacing `before_type` with `after_type` drops any tracked
+ * viewpoint origin: a type parameter with unsatisfiable or undecided declared
+ * constraints, or an uninstantiated type-alias parameter (or a parameter
+ * depending on one). Viewpoint positions are arrow sides, view contexts, and
+ * capability chains ending in a view; the search includes viewpoints inside
+ * nominal type arguments and lambda interface signatures. Returns true if any
+ * tracked origin in a viewpoint in `before_type` is absent from viewpoints in
+ * `after_type`, or appears in a viewpoint outside nominal type arguments and
+ * lambda interface signatures in `before_type` and does not appear outside
+ * them in `after_type`. Tracked origins that are method type parameters of a
+ * parameterized lambda interface, or recursion-limit, alias-unfold, or
+ * lambda-reification failures that can hide a tracked origin, are treated
+ * conservatively as erased unless the two types have the same AST tree.
+ */
+bool viewpoint_erases_declared_unsat_origin(ast_t* before_type,
+  ast_t* after_type, pass_opt_t* opt);
+
+/**
+ * Symmetric check of viewpoint_erases_declared_unsat_origin: returns true if
+ * `a` and `b` carry the same tracked viewpoint origins both overall and
+ * outside nominal type arguments and lambda interface signatures (using the
+ * same conservative rule for non-identical trees with method type parameters
+ * of parameterized lambdas or incomplete alias or lambda walks).
+ */
+bool viewpoint_same_declared_unsat_origins(ast_t* a, ast_t* b,
+  pass_opt_t* opt);
+
+/**
+ * Whether viewpoint simplification can query the guard solver under `opt` (the
+ * program and active entity have passed PASS_TRAITS and traits visit is not
+ * running).
+ */
+bool viewpoint_can_query_guard(pass_opt_t* opt);
+
+/**
+ * Whether a viewpoint unsatisfiability guard query is currently active on this
+ * thread.
+ */
+bool viewpoint_in_unsat_check(void);
+
+/**
+ * Whether any origin along the arrow spine of `arrow` contains a type
+ * parameter whose declared satisfiability check is deferred past PASS_FLATTEN.
+ */
+bool viewpoint_arrow_origin_deferred_in_flatten(ast_t* arrow);
+
+/**
+ * Active temporary type parameters created while resolving an omitted default
+ * type argument in reify_default_with_temps. While registered on this thread,
+ * viewpoint simplification treats these placeholders as satisfiable origins so
+ * viewpoint-simplified defaults can drop them before constraint checking.
+ */
+typedef struct viewpoint_default_temps_t
+{
+  ast_t* const* temps;
+  size_t pos;
+  size_t count;
+  struct viewpoint_default_temps_t* prev;
+} viewpoint_default_temps_t;
+
+/**
+ * Register `frame` (covering `temps[pos..count)`) on this thread until
+ * viewpoint_default_temps_pop is called.
+ */
+void viewpoint_default_temps_push(viewpoint_default_temps_t* frame,
+  ast_t* const* temps, size_t pos, size_t count);
+
+/**
+ * Restore the thread's active default-resolution temporary list before `frame`.
+ */
+void viewpoint_default_temps_pop(viewpoint_default_temps_t* frame);
 
 PONY_EXTERN_C_END
 

@@ -1,4 +1,5 @@
 #include "traits.h"
+#include "flatten.h"
 #include "../type/viewpoint.h"
 #include "mutation.h"
 #include "sugar.h"
@@ -946,6 +947,95 @@ static void narrow_signature(ast_t* method)
   narrow_signature_type(ast_childidx(method, 4), typeparams, guard);
 }
 
+// Returns NULL on failure or cycle; caller frees `*owned_out`, not the return
+// value.
+static ast_t* unfold_arrow_right_end(ast_t* type, ast_t** owned_out)
+{
+  *owned_out = NULL;
+  alias_memo_t* seen = NULL;
+  ast_t* base = type;
+
+  while(base != NULL)
+  {
+    if(ast_id(base) == TK_ARROW)
+      base = viewpoint_right_end(base);
+
+    if((base == NULL) || (ast_id(base) != TK_TYPEALIASREF))
+      break;
+
+    const void* ignored = NULL;
+
+    if(alias_memo_get(seen, base, &ignored))
+    {
+      base = NULL;
+      break;
+    }
+
+    alias_memo_add(&seen, base, NULL);
+    ast_t* next = typealias_unfold(base);
+    ast_free_unattached(*owned_out);
+    *owned_out = next;
+    base = next;
+  }
+
+  alias_memo_free(seen);
+  return base;
+}
+
+static bool arrow_right_end_is_none(ast_t* arrow)
+{
+  ast_t* owned = NULL;
+  ast_t* end = unfold_arrow_right_end(arrow, &owned);
+  bool ok = (end != NULL) && (ast_id(end) == TK_NOMINAL) && is_none(end);
+  ast_free_unattached(owned);
+  return ok;
+}
+
+static void maybe_sugar_deferred_none_return(ast_t* method, ast_t* reified,
+  bool checked, pass_opt_t* opt)
+{
+  if(checked || (reified == NULL) || (ast_id(method) != TK_FUN) ||
+    (ast_id(ast_childidx(reified, 7)) == TK_NONE))
+    return;
+
+  ast_t* reified_result = ast_childidx(reified, 4);
+
+  if(ast_id(reified_result) == TK_NOMINAL)
+  {
+    if(!is_none(reified_result))
+      return;
+  } else if(ast_id(reified_result) != TK_TYPEALIASREF) {
+    return;
+  }
+
+  ast_t* orig_result = ast_childidx(method, 4);
+
+  if(!flatten_type_may_have_deferred_arrow(orig_result))
+    return;
+
+  bool deferred_arrow_result = false;
+
+  if(ast_id(orig_result) == TK_ARROW)
+  {
+    deferred_arrow_result = arrow_right_end_is_none(orig_result);
+  } else if(ast_id(orig_result) == TK_TYPEALIASREF) {
+    ast_t* unfolded = typealias_unfold(orig_result);
+
+    if(unfolded != NULL)
+    {
+      deferred_arrow_result =
+        ((ast_id(unfolded) == TK_NOMINAL) && is_none(unfolded)) ||
+        ((ast_id(unfolded) == TK_ARROW) &&
+          viewpoint_arrow_origin_deferred_in_flatten(unfolded) &&
+          arrow_right_end_is_none(unfolded));
+      ast_free_unattached(unfolded);
+    }
+  }
+
+  if(deferred_arrow_result)
+    sugar_fun_body(reified, opt);
+}
+
 static ast_t* reify_provides_type(ast_t* entity, ast_t* method,
   ast_t* trait_ref, bool checked, pass_opt_t* opt)
 {
@@ -1009,11 +1099,14 @@ static ast_t* reify_provides_type(ast_t* entity, ast_t* method,
       if(provided && (reified != NULL))
         narrow_signature(reified);
 
+      maybe_sugar_deferred_none_return(method, reified, checked, opt);
       return reified;
     }
   }
 
-  return reify(copy, type_params, type_args, opt, false);
+  ast_t* reified = reify(copy, type_params, type_args, opt, false);
+  maybe_sugar_deferred_none_return(method, reified, checked, opt);
+  return reified;
 }
 
 
@@ -2106,6 +2199,87 @@ static void report_inherited_signature_clash(ast_t* loc, ast_t* method,
   }
 }
 
+typedef struct entity_frame_t
+{
+  bool pushed;
+  bool pop_mod;
+} entity_frame_t;
+
+// Push a module-only frame when `entity` has finished PASS_TRAITS so guard
+// queries read module and program pass state without setting `frame->type`
+// (which would restrict `this` on a TK_PRIMITIVE to `{val, box}`).
+static entity_frame_t push_entity_frame(ast_t* entity, pass_opt_t* opt)
+{
+  entity_frame_t f = {false, false};
+
+  if((pass_id)ast_checkflag(entity, AST_FLAG_PASS_MASK) < PASS_TRAITS)
+    return f;
+
+  ast_t* mod = ast_nearest(entity, TK_MODULE);
+  frame_push(&opt->check, NULL);
+  f.pushed = true;
+  f.pop_mod = (mod != NULL) && frame_push(&opt->check, mod);
+  return f;
+}
+
+static void pop_entity_frame(entity_frame_t f, pass_opt_t* opt)
+{
+  if(!f.pushed)
+    return;
+
+  if(f.pop_mod)
+    frame_pop(&opt->check);
+
+  frame_pop(&opt->check);
+}
+
+// `compare_nodes` (in `same_inherited_signature`) matches alias and lambda
+// definitions by identity and compares their type arguments directly, so only
+// `TK_ARROW` nodes written in the signature AST need inspection.
+static bool type_has_arrow(ast_t* ast)
+{
+  if(ast == NULL)
+    return false;
+
+  if(ast_id(ast) == TK_ARROW)
+    return true;
+
+  if(ast_id(ast) == TK_PARAM)
+    return type_has_arrow(ast_childidx(ast, 1));
+
+  for(ast_t* child = ast_child(ast); child != NULL; child = ast_sibling(child))
+  {
+    if(type_has_arrow(child))
+      return true;
+  }
+
+  return false;
+}
+
+static bool signature_can_match_after_arrow_reduce(ast_t* a, ast_t* b)
+{
+  if((ast_id(a) != ast_id(b)) ||
+    (ast_id(ast_child(a)) != ast_id(ast_child(b))) ||
+    (ast_id(ast_childidx(a, 6)) != ast_id(ast_childidx(b, 6))))
+    return false;
+
+  ast_t* a_tps = ast_childidx(a, 2);
+  ast_t* b_tps = ast_childidx(b, 2);
+
+  if(ast_childcount(a_tps) != ast_childcount(b_tps))
+    return false;
+
+  ast_t* a_params = ast_childidx(a, 3);
+  ast_t* b_params = ast_childidx(b, 3);
+
+  if(ast_childcount(a_params) != ast_childcount(b_params))
+    return false;
+
+  return type_has_arrow(a_tps) || type_has_arrow(b_tps) ||
+    type_has_arrow(a_params) || type_has_arrow(b_params) ||
+    type_has_arrow(ast_childidx(a, 4)) || type_has_arrow(ast_childidx(b, 4));
+}
+
 // The provided method must already be reified. `member` is the trait's method
 // that it's a copy of.
 static bool merge_inherited_method(ast_t* entity, ast_t* existing_method,
@@ -2134,8 +2308,9 @@ static bool merge_inherited_method(ast_t* entity, ast_t* existing_method,
   // During pass_traits, forward-declared traits and interfaces may not have
   // inherited constructors yet, so defer constructability checks until after
   // pass_traits.
-  bool check_constructable = !opt->in_traits_pass || use_semantic_guard_match;
-  signature_comparison_t sig_cmp = opt->in_traits_pass ?
+  bool in_traits = opt->traits_phase != TRAITS_PHASE_NONE;
+  bool check_constructable = !in_traits || use_semantic_guard_match;
+  signature_comparison_t sig_cmp = in_traits ?
     COMPARE_EXACT_CAP_CHANGES : COMPARE_INHERITED_SIGNATURE;
   bool same_signature = same_inherited_signature(existing_method, method,
     sig_cmp, check_constructable, opt);
@@ -2145,11 +2320,15 @@ static bool merge_inherited_method(ast_t* entity, ast_t* existing_method,
     annotation = unmatched_annotation(method, existing_method);
 
   bool deferred_tp_cap = !same_signature && (annotation == NULL) &&
-    opt->in_traits_pass &&
+    in_traits &&
     same_inherited_signature(existing_method, method,
       COMPARE_IGNORE_TYPEPARAM_CAP, check_constructable, opt);
+  bool deferred_arrow = !same_signature && !deferred_tp_cap &&
+    (annotation == NULL) && in_traits &&
+    signature_can_match_after_arrow_reduce(existing_method, method);
+  bool deferred_sig = deferred_tp_cap || deferred_arrow;
 
-  if((!same_signature && !deferred_tp_cap) || (annotation != NULL))
+  if((!same_signature && !deferred_sig) || (annotation != NULL))
   {
     // During pass_traits, defer clashes involving guarded methods or method
     // groups until post-PASS_TRAITS simplification resolves dead defaults.
@@ -2198,7 +2377,7 @@ static bool merge_inherited_method(ast_t* entity, ast_t* existing_method,
   bool deferred_constructable = !check_constructable &&
     (ast_id(t_params) == TK_TYPEPARAMS) && !same_single_written;
 
-  if(deferred_tp_cap || deferred_constructable ||
+  if(deferred_sig || deferred_constructable ||
     program_method_has_deferred_clash(entity, member))
     program_set_method_deferred_clash(entity, existing_method);
 
@@ -2220,7 +2399,7 @@ static bool merge_inherited_method(ast_t* entity, ast_t* existing_method,
     ast_checkflag(method, AST_FLAG_CANT_RUN) &&
     !ast_checkflag(existing_method, AST_FLAG_CANT_RUN))
   {
-    if(deferred_tp_cap)
+    if(deferred_sig)
       program_add_method_source(entity, existing_method, trait_ref, member,
         false);
 
@@ -4445,7 +4624,24 @@ static bool embed_fields(ast_t* entity, pass_opt_t* opt)
     {
       AST_GET_CHILDREN(member, f_id, f_type);
       ast_t* def = typealias_nominal_def(f_type);
-      pony_assert(def != NULL);
+
+      if(def == NULL)
+      {
+        ast_t* owned = NULL;
+        ast_t* base = unfold_arrow_right_end(f_type, &owned);
+
+        if((base != NULL) && (ast_id(base) == TK_NOMINAL))
+          def = (ast_t*)ast_data(base);
+
+        ast_free_unattached(owned);
+
+        if((def == NULL) ||
+          ((ast_id(def) != TK_CLASS) && (ast_id(def) != TK_STRUCT)))
+        {
+          member = ast_sibling(member);
+          continue;
+        }
+      }
 
       if(!embed_fields(def, opt))
         return false;
@@ -5339,6 +5535,7 @@ static bool check_deferred_constructable_clash(ast_t* entity, ast_t* method,
 
     if(!same_typeparams_constructable(first_tps, ast_childidx(s_tpl, 2)))
     {
+      entity_frame_t ef = push_entity_frame(entity, opt);
       program_push_suppress_cap_canon(entity);
       ast_t* first_r = reify_provides_type(entity, first_tpl, sources->entry,
         false, opt);
@@ -5354,6 +5551,7 @@ static bool check_deferred_constructable_clash(ast_t* entity, ast_t* method,
           constructable_only, opt);
       }
 
+      pop_entity_frame(ef, opt);
       ast_free_unattached(r);
       ast_free_unattached(first_r);
       return false;
@@ -5505,6 +5703,7 @@ simplify_status_t traits_simplify_member_if_needed(ast_t* entity,
   // decide where the local method goes, and so which method runs. So with a
   // local method, it's an error if a proof is missing for one of them.
   bool saved_allow = subtype_allow_recheck(local_decl == NULL);
+  entity_frame_t ef = push_entity_frame(entity, opt);
 
   for(ast_t* trait_ref = ast_child(provides);
     compute_ok && (trait_ref != NULL);
@@ -5580,6 +5779,7 @@ simplify_status_t traits_simplify_member_if_needed(ast_t* entity,
 
   if(!compute_ok)
   {
+    pop_entity_frame(ef, opt);
     subtype_temp_typeparam_leave();
     subtype_isolate_end(saved_iso, opt);
     bool frame_hit_in_progress = program_member_simplify_end(entity, name);
@@ -5639,6 +5839,8 @@ simplify_status_t traits_simplify_member_if_needed(ast_t* entity,
       }
     }
   }
+
+  pop_entity_frame(ef, opt);
 
   if(cur != NULL)
   {
@@ -5708,6 +5910,8 @@ simplify_status_t traits_simplify_member_if_needed(ast_t* entity,
     MERGE_TIER_COUNT
   };
 
+  entity_frame_t ef_merge = push_entity_frame(entity, opt);
+
   for(int tier = 0; ok && (tier < MERGE_TIER_COUNT); tier++)
   {
     for(size_t i = 0; ok && (i < prov_count); i++)
@@ -5737,6 +5941,8 @@ simplify_status_t traits_simplify_member_if_needed(ast_t* entity,
       }
     }
   }
+
+  pop_entity_frame(ef_merge, opt);
 
   // setup_one_method runs only after guard matching succeeds so an unattached
   // local_spec never leaks method_t* on error.
@@ -6514,6 +6720,8 @@ static bool check_multisource_agreement(ast_t* entity, ast_t* method,
   if(!need_reify && !program_method_has_deferred_clash(entity, method))
     return true;
 
+  cache_typeparams_if_needed(m_tps, opt);
+
   ast_t* first_r = NULL;
   method_source_t* first_s = sources;
   bool ok = true;
@@ -6971,6 +7179,7 @@ bool canonicalize_declared_caps(ast_t* ast, pass_opt_t* opt)
 
   for(size_t i = 0; i < count; i++)
   {
+    entity_frame_t ef = push_entity_frame(entities[i], opt);
     unfold_scope_begin();
 
     if(!canonicalize_entity_declared_caps(entities[i], &changed_sources,
@@ -6978,6 +7187,7 @@ bool canonicalize_declared_caps(ast_t* ast, pass_opt_t* opt)
       ok = false;
 
     unfold_scope_end();
+    pop_entity_frame(ef, opt);
   }
 
   canon_source_set_destroy(&failed_sources);

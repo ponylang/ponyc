@@ -669,8 +669,7 @@ bool typealias_has_body_cap(ast_t* def);
 
 /**
  * Return true if a TK_ARROW appears in `def`'s body or in any reachable type
- * alias or alias-parameterized lambda interface (including inside nominal
- * type arguments).
+ * alias or lambda interface (including inside nominal type arguments).
  */
 bool typealias_body_has_arrow(ast_t* def);
 
@@ -679,6 +678,12 @@ bool typealias_body_has_arrow(ast_t* def);
  * alias outside nominal type arguments and lifted lambda interfaces.
  */
 bool typealias_body_has_cap_reachable_arrow(ast_t* def);
+
+/**
+ * Return true if a lambda interface type appears in `def`'s body or in any
+ * reachable type alias (including inside nominal type arguments).
+ */
+bool typealias_body_has_lambda(ast_t* def);
 
 typedef bool (*alias_descendant_fn)(ast_t* node, pass_opt_t* opt, void* ctx);
 

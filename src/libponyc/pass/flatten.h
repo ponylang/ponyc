@@ -75,17 +75,47 @@ bool flatten_leads_to_itself(ast_t* def, ast_t* type);
 bool flatten_leads_to_typeparam(ast_t* typeparam, ast_t* type);
 
 /**
- * Re-reduce a TK_ARROW whose viewpoint spine contains `this` after
- * PASS_TRAITS, once iftype narrowings, guard-solver constraint checks, and
- * primitive `this` ranges are available.
+ * After PASS_TRAITS, re-reduce a TK_ARROW whose viewpoint spine contains
+ * `this` or an origin type parameter deferred past PASS_FLATTEN, once iftype
+ * narrowings, guard-solver constraint checks, and primitive `this` ranges are
+ * available.
  */
 void flatten_re_reduce_arrow(pass_opt_t* opt, ast_t** astp);
 
 /**
- * Re-reduce TK_ARROW nodes whose viewpoint spines contain `this` inside the
- * type subtree `*astp` after PASS_TRAITS.
+ * After PASS_TRAITS, re-reduce TK_ARROW nodes inside `*astp` whose viewpoint
+ * spine contains `this` or an origin type parameter deferred past
+ * PASS_FLATTEN.
  */
 void flatten_re_reduce_arrows_in_tree(pass_opt_t* opt, ast_t** astp);
+
+/**
+ * Return true if `type` is a `TK_ARROW` whose origin is deferred past
+ * PASS_FLATTEN, or a `TK_TYPEALIASREF` whose body has a cap-reachable arrow or
+ * whose type arguments may contain an arrow.
+ */
+bool flatten_type_may_have_deferred_arrow(ast_t* type);
+
+/**
+ * After PASS_TRAITS, return an unattached copy of `type` (unfolding an outer
+ * `TK_TYPEALIASREF`) without mutating `type`. If the copy is a `TK_ARROW`,
+ * re-reduce deferred `TK_ARROW` nodes inside it (using the full
+ * `{ref, val, box}` range for `this` when `type` is in a method signature or
+ * guard, excluding method bodies and parameter defaults, or in a nested object
+ * or lambda literal outside its field initializers and lambda captures). The
+ * caller frees the returned AST. Returns NULL if an outer alias cannot be
+ * unfolded.
+ */
+ast_t* flatten_re_reduce_deferred_copy(pass_opt_t* opt, ast_t* type);
+
+/**
+ * After canonicalize_declared_caps and before PASS_REFER, finish deferred
+ * `embed` field type checks and append implicit `None` returns for functions
+ * whose deferred return type reduces to `None`, without rewriting the written
+ * type nodes so PASS_EXPR validates them first. Returns false if a deferred
+ * `embed` field type check reports an error.
+ */
+bool flatten_finalize_deferred_arrows(ast_t* ast, pass_opt_t* opt);
 
 PONY_EXTERN_C_END
 

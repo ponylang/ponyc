@@ -3227,7 +3227,7 @@ static bool sc_walk_ctor_receiver(sc_ctx_t* ctx, ast_t* receiver,
     case TK_VARREF:
     case TK_LETREF:
       if(refer_def_names_constructor((ast_t*)ast_data(receiver),
-        ast_sibling(receiver)))
+        ast_sibling(receiver), ctx->opt))
         return true;
       break;
 
@@ -3235,7 +3235,7 @@ static bool sc_walk_ctor_receiver(sc_ctx_t* ctx, ast_t* receiver,
     case TK_FLETREF:
     case TK_EMBEDREF:
       if(refer_def_names_constructor((ast_t*)ast_data(receiver),
-        ast_sibling(receiver)))
+        ast_sibling(receiver), ctx->opt))
       {
         bool ok = sc_walk(ctx, ast_child(receiver), state);
 

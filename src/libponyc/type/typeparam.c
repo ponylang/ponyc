@@ -7844,6 +7844,7 @@ static ast_t* leaving_type(ast_t* original, write_ctx_t* ctx)
     !fits_when_written(original, type, supertype, ctx))
   {
     ast_t* wider = NULL;
+    bool rejected_unsat = false;
     ast_t* target = viewpoint_arrow_target(original);
 
     if(target != NULL)
@@ -7853,18 +7854,37 @@ static ast_t* leaving_type(ast_t* original, write_ctx_t* ctx)
       ast_free_unattached(box);
     }
 
-    if((wider != NULL) && !fits_when_written(original, wider, supertype, ctx))
+    if(wider != NULL)
     {
-      ast_free_unattached(wider);
-      wider = NULL;
+      bool erases = viewpoint_erases_declared_unsat_origin(original, wider,
+        ctx->opt);
+
+      if(erases || !fits_when_written(original, wider, supertype, ctx))
+      {
+        if(erases)
+          rejected_unsat = true;
+
+        ast_free_unattached(wider);
+        wider = NULL;
+      }
     }
 
     if(wider == NULL)
+    {
       wider = viewpoint_upper(original, ctx->opt);
+
+      if((wider != NULL) &&
+        viewpoint_erases_declared_unsat_origin(original, wider, ctx->opt))
+      {
+        rejected_unsat = true;
+        ast_free_unattached(wider);
+        wider = NULL;
+      }
+    }
 
     // An arrow that can't be read has no upper bound. It isn't a subtype of any
     // type, and neither is what it's written as with the same views.
-    if((wider != NULL) || changed)
+    if((wider != NULL) || changed || rejected_unsat)
     {
       ast_free_unattached(type);
       type = wider;
@@ -7907,9 +7927,24 @@ static void write_leaving_arrow(ast_t** astp, write_ctx_t* ctx)
     if(is_subtype(original, fixed, NULL, ctx->opt))
     {
       type = leaving_type(fixed, &attempt);
+
+      if((type != NULL) &&
+        viewpoint_erases_declared_unsat_origin(original, type, ctx->opt))
+      {
+        ast_free_unattached(type);
+        type = NULL;
+      }
     } else {
       type = viewpoint_upper(original, ctx->opt);
-      write_settled(&type, &attempt);
+
+      if((type != NULL) &&
+        viewpoint_erases_declared_unsat_origin(original, type, ctx->opt))
+      {
+        ast_free_unattached(type);
+        type = NULL;
+      } else if(type != NULL) {
+        write_settled(&type, &attempt);
+      }
     }
 
     ast_free_unattached(fixed);

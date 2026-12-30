@@ -531,11 +531,13 @@ static bool result_is_none(ast_t* result)
 }
 
 
-void sugar_fun_body(ast_t* ast, pass_opt_t* opt)
+void sugar_fun_body_with_result(ast_t* ast, ast_t* result, pass_opt_t* opt)
 {
   pony_assert(ast != NULL);
-  AST_GET_CHILDREN(ast, cap, id, typeparams, params, result, guard, can_error,
-    body);
+  pony_assert(result != NULL);
+  AST_GET_CHILDREN(ast, cap, id, typeparams, params, fn_result, guard,
+    can_error, body);
+  (void)fn_result;
 
   if(result_is_none(result) && (ast_id(body) != TK_NONE))
   {
@@ -552,6 +554,13 @@ void sugar_fun_body(ast_t* ast, pass_opt_t* opt)
   }
 
   sugar_docstring(ast);
+}
+
+
+void sugar_fun_body(ast_t* ast, pass_opt_t* opt)
+{
+  pony_assert(ast != NULL);
+  sugar_fun_body_with_result(ast, ast_childidx(ast, 4), opt);
 }
 
 

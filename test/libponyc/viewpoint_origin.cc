@@ -3,9 +3,11 @@
 #include <ast/error.h>
 #include <codegen/genname.h>
 #include <pass/flatten.h>
+#include <pkg/program.h>
 #include <type/alias.h>
 #include <type/assemble.h>
 #include <type/cap.h>
+#include <type/guard.h>
 #include <type/lookup.h>
 #include <type/reify.h>
 #include <type/subtype.h>
@@ -20,6 +22,11 @@
 #include <vector>
 
 #define TEST_COMPILE(src) DO(test_compile(src, "expr"))
+#define TEST_ERRORS_1(src, err) \
+  do { \
+    const char* _errs[] = {err, NULL}; \
+    DO(test_expected_errors(src, "verify", _errs)); \
+  } while(0)
 
 #define TAG_VIEW "a tag can't be a viewpoint"
 #define NOT_A_VIEWPOINT \
@@ -7676,4 +7683,2037 @@ TEST_F(ViewpointOriginTest, GuardAndTypeAssumeDistinguishBareEphemeralCap)
 
     TEST_COMPILE(ok_src.c_str());
   }
+}
+
+TEST_F(ViewpointOriginTest, UnsatisfiableAndUndecidedOriginsStayArrow)
+{
+  const char* src =
+    "class A\n"
+    "class B\n"
+    "trait TB\n"
+    "class Sat is TB\n"
+    "class Key\n"
+    "class Boxed\n"
+    "class Foo\n"
+    "class Sub[X]\n"
+    "class Box[X]\n"
+    "class W[X]\n"
+    "interface GrowTwo[X]\n"
+    "  fun f(): GrowTwo[W[X]]\n"
+    "interface GrowThree[X]\n"
+    "  fun f(): GrowThree[W[X]]\n"
+    "class Impl\n"
+    "  fun f(): GrowThree[W[U8]] => f()\n"
+    "type Through[L: Any #read] is L->String ref\n"
+    "type ThroughRef[L: Any #read] is L->Foo ref\n"
+    "primitive P\n"
+    "  fun unsat_ref[X: (A ref & B ref), R: Boxed ref](\n"
+    "    p_disjoint: X->String ref,\n"
+    "    p_through: Through[X->Boxed ref],\n"
+    "    p_through_tp: Through[X->R])\n"
+    "  =>\n"
+    "    None\n"
+    "  fun unsat_trait[X: (A ref & TB ref)](p_trait: X->String ref) => None\n"
+    "  fun unsat_mod[X: (A #read & B #read)](\n"
+    "    p_mod: X ref->String ref) => None\n"
+    "  fun unsat_comp[U: (Key val & Boxed val),\n"
+    "    V: (Key #read & Boxed #read)](\n"
+    "    p_val_ref: U->Foo ref,\n"
+    "    p_through_arrow: ThroughRef[U->Boxed val],\n"
+    "    p_read_val: V->Foo val,\n"
+    "    p_read_tag: V->Foo tag,\n"
+    "    p_nested_box: box->(U->Foo ref))\n"
+    "  =>\n"
+    "    None\n"
+    "  fun unsat_iftype[U: (Key #read & Boxed #read)]() =>\n"
+    "    iftype U <: Key val then\n"
+    "      let p_narrow: (U->Foo ref | None) = None\n"
+    "    end\n"
+    "  fun indet_ref[X: (Impl ref & GrowTwo[U8] ref),\n"
+    "    Y: (X & Impl ref)](p_indet_ref: Y->String ref)\n"
+    "  =>\n"
+    "    None\n"
+    "  fun indet_val[X: (Impl val & GrowTwo[U8] val),\n"
+    "    Y: (X & Impl val)](p_indet_val: Y->Foo ref)\n"
+    "  =>\n"
+    "    None\n"
+    "  fun sat_controls[T1: (Sat ref & TB ref),\n"
+    "    T2: (Sat val & TB val),\n"
+    "    T3: (Sat #read & TB #read),\n"
+    "    T4: Key val,\n"
+    "    U: (Key #read & Boxed #read),\n"
+    "    Z, T5: Box[Z] ref](\n"
+    "    ok_ref: T1->String ref,\n"
+    "    ok_val_ref: T2->Foo ref,\n"
+    "    ok_read_val: T3->Foo val,\n"
+    "    ok_param_nom: T5->String ref,\n"
+    "    ok_box_val: box->(T2->Foo ref),\n"
+    "    ok_box_ref: box->(T1->Foo ref),\n"
+    "    ok_through: Through[T1->Boxed ref],\n"
+    "    ok_outer_sat_inner_unsat: T4->Sub[U->Key ref] ref)\n"
+    "  =>\n"
+    "    None\n";
+
+  TEST_COMPILE(src);
+
+  auto unfold_with_opt = [&](ast_t* t) -> ast_t* {
+    pass_opt_t* saved_opt = pass_active_opt_push(&opt);
+    ast_t* u = typealias_unfold(t);
+    pass_active_opt_pop(saved_opt);
+    return u;
+  };
+
+  ASSERT_ID(TK_ARROW, type_of("p_disjoint"));
+  ast_t* through_unfolded = unfold_with_opt(type_of("p_through"));
+  ASSERT_NE((void*)NULL, through_unfolded);
+  ASSERT_ID(TK_ARROW, through_unfolded);
+  ASSERT_ID(TK_ARROW, ast_child(through_unfolded));
+  ast_free_unattached(through_unfolded);
+  ast_t* through_tp_unfolded = unfold_with_opt(type_of("p_through_tp"));
+  ASSERT_NE((void*)NULL, through_tp_unfolded);
+  ASSERT_ID(TK_ARROW, through_tp_unfolded);
+  ASSERT_ID(TK_ARROW, ast_child(through_tp_unfolded));
+  ast_free_unattached(through_tp_unfolded);
+  ast_t* through_arrow_unfolded = unfold_with_opt(type_of("p_through_arrow"));
+  ASSERT_NE((void*)NULL, through_arrow_unfolded);
+  ASSERT_ID(TK_ARROW, through_arrow_unfolded);
+  ASSERT_ID(TK_ARROW, ast_child(through_arrow_unfolded));
+  ast_free_unattached(through_arrow_unfolded);
+  ASSERT_ID(TK_ARROW, type_of("p_trait"));
+  ASSERT_ID(TK_ARROW, type_of("p_mod"));
+  ASSERT_ID(TK_ARROW, type_of("p_val_ref"));
+  ASSERT_ID(TK_ARROW, type_of("p_read_val"));
+  ASSERT_ID(TK_ARROW, type_of("p_read_tag"));
+  ASSERT_ID(TK_ARROW, type_of("p_nested_box"));
+  ASSERT_ID(TK_ARROW, type_of("p_indet_ref"));
+  ASSERT_ID(TK_ARROW, type_of("p_indet_val"));
+
+  ast_t* p_narrow = type_of("p_narrow");
+  ASSERT_ID(TK_UNIONTYPE, p_narrow);
+  bool saw_arrow = false;
+  for(ast_t* m = ast_child(p_narrow); m != NULL; m = ast_sibling(m))
+  {
+    if(ast_id(m) == TK_ARROW)
+      saw_arrow = true;
+  }
+  ASSERT_TRUE(saw_arrow);
+
+  ASSERT_ID(TK_NOMINAL, type_of("ok_ref"));
+  ASSERT_EQ(TK_REF, type_cap(type_of("ok_ref")));
+
+  ASSERT_ID(TK_NOMINAL, type_of("ok_val_ref"));
+  ASSERT_EQ(TK_VAL, type_cap(type_of("ok_val_ref")));
+
+  ASSERT_ID(TK_NOMINAL, type_of("ok_read_val"));
+  ASSERT_EQ(TK_VAL, type_cap(type_of("ok_read_val")));
+
+  ASSERT_ID(TK_NOMINAL, type_of("ok_param_nom"));
+  ASSERT_EQ(TK_REF, type_cap(type_of("ok_param_nom")));
+
+  ASSERT_ID(TK_NOMINAL, type_of("ok_box_val"));
+  ASSERT_EQ(TK_VAL, type_cap(type_of("ok_box_val")));
+
+  ASSERT_ID(TK_NOMINAL, type_of("ok_box_ref"));
+  ASSERT_EQ(TK_BOX, type_cap(type_of("ok_box_ref")));
+
+  ast_t* ok_through = unfold_with_opt(type_of("ok_through"));
+  ASSERT_NE((void*)NULL, ok_through);
+  ASSERT_ID(TK_NOMINAL, ok_through);
+  ASSERT_EQ(TK_REF, type_cap(ok_through));
+  ast_free_unattached(ok_through);
+
+  ast_t* outer_sat = type_of("ok_outer_sat_inner_unsat");
+  ASSERT_ID(TK_NOMINAL, outer_sat);
+  ASSERT_EQ(TK_VAL, type_cap(outer_sat));
+  ast_t* inner_arg = ast_child(ast_childidx(outer_sat, 2));
+  ASSERT_ID(TK_ARROW, inner_arg);
+}
+
+TEST_F(ViewpointOriginTest, GuardConstraintCapsetUnsatAndUndecidedStatus)
+{
+  const char* src =
+    "class Key\n"
+    "class Boxed\n"
+    "trait TB\n"
+    "class Sat is TB\n"
+    "class W[X]\n"
+    "interface GrowTwo[X]\n"
+    "  fun f(): GrowTwo[W[X]]\n"
+    "interface GrowThree[X]\n"
+    "  fun f(): GrowThree[W[X]]\n"
+    "class Impl\n"
+    "  fun f(): GrowThree[W[U8]] => f()\n"
+    "primitive P\n"
+    "  fun f_unsat[U: (Key val & Boxed val)](u: U) => None\n"
+    "  fun f_sat[T: (Sat val & TB val)](t: T) => None\n"
+    "  fun f_indet_single[A: (Impl #read & GrowTwo[U8] #read)](a: A) => None\n"
+    "  fun f_indet_chain[A: (Impl val & GrowTwo[U8] val), B: (A & Impl val)](\n"
+    "    b: B)\n"
+    "  =>\n"
+    "    None\n"
+    "  fun f_cap_undecided_sat[C: ((Impl ref & GrowTwo[U8] ref) | U8 val)](\n"
+    "    c: C)\n"
+    "  =>\n"
+    "    None\n";
+
+  TEST_COMPILE(src);
+
+  auto tp_of = [&](const char* param_name) -> ast_t* {
+    ast_t* ty = type_of(param_name);
+    EXPECT_NE((void*)NULL, ty);
+    EXPECT_EQ(TK_TYPEPARAMREF, ast_id(ty));
+    return (ast_t*)ast_data(ty);
+  };
+
+  ast_t* tp_u = tp_of("u");
+  ast_t* tp_t = tp_of("t");
+  ast_t* tp_a = tp_of("a");
+  ast_t* tp_b = tp_of("b");
+  ast_t* tp_c = tp_of("c");
+
+  uint8_t cached = 0;
+  EXPECT_TRUE(program_get_typeparam_canon(tp_u, &cached));
+  EXPECT_TRUE(program_get_typeparam_canon(tp_t, &cached));
+  EXPECT_TRUE(program_get_typeparam_canon(tp_a, &cached));
+  EXPECT_TRUE(program_get_typeparam_canon(tp_b, &cached));
+  EXPECT_TRUE(program_get_typeparam_canon(tp_c, &cached));
+
+  EXPECT_EQ(GUARD_REL_YES, guard_constraint_capset_unsat(tp_u, &opt));
+  EXPECT_EQ(GUARD_REL_NO, guard_constraint_capset_unsat(tp_t, &opt));
+  EXPECT_EQ(GUARD_REL_INDETERMINATE, guard_constraint_capset_unsat(tp_a, &opt));
+  EXPECT_EQ(GUARD_REL_INDETERMINATE, guard_constraint_capset_unsat(tp_b, &opt));
+  EXPECT_EQ(GUARD_REL_NO, guard_constraint_capset_unsat(tp_c, &opt));
+
+  capset_status_t st_u = CAPSET_DECIDED;
+  capset_status_t st_t = CAPSET_DECIDED;
+  capset_status_t st_a = CAPSET_DECIDED;
+  capset_status_t st_b = CAPSET_DECIDED;
+  capset_status_t st_c = CAPSET_DECIDED;
+  EXPECT_EQ(CAPSET_NONE,
+    guard_constraint_exact_capset(tp_u, &opt, false, &st_u));
+  EXPECT_EQ(0u, (unsigned)(st_u & CAPSET_SAT_UNDECIDED));
+
+  EXPECT_NE(CAPSET_NONE,
+    guard_constraint_exact_capset(tp_t, &opt, false, &st_t));
+  EXPECT_EQ(0u, (unsigned)(st_t & CAPSET_SAT_UNDECIDED));
+
+  guard_constraint_exact_capset(tp_a, &opt, false, &st_a);
+  EXPECT_NE(0u, (unsigned)(st_a & CAPSET_SAT_UNDECIDED));
+
+  guard_constraint_exact_capset(tp_b, &opt, false, &st_b);
+  EXPECT_NE(0u, (unsigned)(st_b & CAPSET_SAT_UNDECIDED));
+
+  guard_constraint_exact_capset(tp_c, &opt, false, &st_c);
+  EXPECT_NE(0u, (unsigned)(st_c & CAPSET_CAP_UNDECIDED));
+  EXPECT_EQ(0u, (unsigned)(st_c & CAPSET_SAT_UNDECIDED));
+}
+
+TEST_F(ViewpointOriginTest, ViewpointExtractPreservesUnsatAndUndecidedOrigins)
+{
+  const char* src =
+    "class Key\n"
+    "class Boxed\n"
+    "trait TB\n"
+    "class Sat is TB\n"
+    "class Holder\n"
+    "class Foo\n"
+    "interface I1\n"
+    "interface I2\n"
+    "class W[X]\n"
+    "interface GrowTwo[X]\n"
+    "  fun f(): GrowTwo[W[X]]\n"
+    "interface GrowThree[X]\n"
+    "  fun f(): GrowThree[W[X]]\n"
+    "class Impl\n"
+    "  fun f(): GrowThree[W[U8]] => f()\n"
+    "type AliasIso is Foo iso\n"
+    "primitive P\n"
+    "  fun unsat_origins[\n"
+    "    U1: (Key ref & Boxed ref),\n"
+    "    U2: (Key iso & Boxed iso),\n"
+    "    U3: (Key trn & Boxed trn),\n"
+    "    U4: (Key #read & Boxed #read),\n"
+    "    A: (Impl iso & GrowTwo[U8] iso),\n"
+    "    B: (A & Impl iso),\n"
+    "    T1: (Sat ref & TB ref),\n"
+    "    T2: (Sat iso & TB iso),\n"
+    "    RIso: Foo iso,\n"
+    "    RVal: Foo val,\n"
+    "    RTrn: Foo trn,\n"
+    "    RRef: Foo ref,\n"
+    "    RRead: Foo #read](\n"
+    "    u_ref: U1, u_iso: U2, u_trn: U3, b_indet: B,\n"
+    "    t_ref: T1, t_iso: T2,\n"
+    "    u_arrow_iso: U1->Holder iso,\n"
+    "    u_arrow_trn: U1->Holder trn,\n"
+    "    u_arrow_ref: U1->Holder ref,\n"
+    "    t_arrow_ref: T1->Holder ref,\n"
+    "    u_view_l: iso->U2,\n"
+    "    u_cap_view: box->U4,\n"
+    "    holder_iso: Holder iso,\n"
+    "    foo_val: Foo val,\n"
+    "    foo_val_eph: Foo val^,\n"
+    "    foo_iso_alias: Foo iso!,\n"
+    "    tp_iso: RIso,\n"
+    "    tp_val: RVal,\n"
+    "    tp_val_eph: RVal^,\n"
+    "    tp_trn: RTrn,\n"
+    "    tp_ref: RRef,\n"
+    "    tp_read: RRead,\n"
+    "    tp_view: box->RRead,\n"
+    "    isect_r: (I1 ref & I2 ref),\n"
+    "    union_r: (I1 ref | I2 ref),\n"
+    "    f_ref: Foo ref, f_iso: Foo iso, f_trn: Foo trn,\n"
+    "    f_tup: (Foo iso, Foo ref),\n"
+    "    f_alias: AliasIso,\n"
+    "    f_arrow: U1->Foo iso,\n"
+    "    f_arrow_trn: U1->Foo trn,\n"
+    "    f_arrow_val: U1->Foo val)\n"
+    "  =>\n"
+    "    None\n";
+
+  TEST_COMPILE(src);
+
+  ast_t* f_ref = type_of("f_ref");
+  ast_t* f_iso = type_of("f_iso");
+  ast_t* f_trn = type_of("f_trn");
+  ast_t* f_tup = type_of("f_tup");
+  ast_t* f_alias = type_of("f_alias");
+  ast_t* f_arrow = type_of("f_arrow");
+
+  ast_t* ex_u_ref = viewpoint_extract(type_of("u_ref"), f_ref, &opt);
+  ASSERT_NE((void*)NULL, ex_u_ref);
+  EXPECT_EQ(TK_ARROW, ast_id(ex_u_ref));
+  ast_free_unattached(ex_u_ref);
+
+  ast_t* ex_u_ref_iso = viewpoint_extract(type_of("u_ref"), f_iso, &opt);
+  ASSERT_NE((void*)NULL, ex_u_ref_iso);
+  EXPECT_EQ(TK_ARROW, ast_id(ex_u_ref_iso));
+  ast_t* up_u_ref_iso = viewpoint_upper(ex_u_ref_iso, &opt);
+  ASSERT_NE((void*)NULL, up_u_ref_iso);
+  EXPECT_EQ(TK_ISO, type_cap(up_u_ref_iso));
+  EXPECT_EQ(TK_EPHEMERAL, type_eph(up_u_ref_iso));
+  ast_free_unattached(up_u_ref_iso);
+  ast_free_unattached(ex_u_ref_iso);
+
+  ast_t* ex_u_iso = viewpoint_extract(type_of("u_iso"), f_iso, &opt);
+  ASSERT_NE((void*)NULL, ex_u_iso);
+  EXPECT_EQ(TK_ARROW, ast_id(ex_u_iso));
+  ast_t* up_u_iso = viewpoint_upper(ex_u_iso, &opt);
+  ASSERT_NE((void*)NULL, up_u_iso);
+  EXPECT_EQ(TK_ISO, type_cap(up_u_iso));
+  EXPECT_EQ(TK_EPHEMERAL, type_eph(up_u_iso));
+  ast_free_unattached(up_u_iso);
+  ast_free_unattached(ex_u_iso);
+
+  ast_t* ex_u_iso_ref = viewpoint_extract(type_of("u_iso"), f_ref, &opt);
+  ASSERT_NE((void*)NULL, ex_u_iso_ref);
+  EXPECT_EQ(TK_ARROW, ast_id(ex_u_iso_ref));
+  ast_t* up_u_iso_ref = viewpoint_upper(ex_u_iso_ref, &opt);
+  ASSERT_NE((void*)NULL, up_u_iso_ref);
+  EXPECT_EQ(TK_TAG, type_cap(up_u_iso_ref));
+  ast_free_unattached(up_u_iso_ref);
+  ast_free_unattached(ex_u_iso_ref);
+
+  ast_t* ex_indet_ref = viewpoint_extract(type_of("b_indet"), f_ref, &opt);
+  ASSERT_NE((void*)NULL, ex_indet_ref);
+  EXPECT_EQ(TK_ARROW, ast_id(ex_indet_ref));
+  ast_t* up_indet_ref = viewpoint_upper(ex_indet_ref, &opt);
+  ASSERT_NE((void*)NULL, up_indet_ref);
+  EXPECT_EQ(TK_TAG, type_cap(up_indet_ref));
+  ast_free_unattached(up_indet_ref);
+  ast_free_unattached(ex_indet_ref);
+
+  ast_t* ex_u_trn_ref = viewpoint_extract(type_of("u_trn"), f_ref, &opt);
+  ASSERT_NE((void*)NULL, ex_u_trn_ref);
+  EXPECT_EQ(TK_ARROW, ast_id(ex_u_trn_ref));
+  ast_t* up_u_trn_ref = viewpoint_upper(ex_u_trn_ref, &opt);
+  ASSERT_NE((void*)NULL, up_u_trn_ref);
+  EXPECT_EQ(TK_BOX, type_cap(up_u_trn_ref));
+  ast_free_unattached(up_u_trn_ref);
+  ast_free_unattached(ex_u_trn_ref);
+
+  ast_t* ex_u_trn = viewpoint_extract(type_of("u_trn"), f_trn, &opt);
+  ASSERT_NE((void*)NULL, ex_u_trn);
+  EXPECT_EQ(TK_ARROW, ast_id(ex_u_trn));
+  ast_t* up_u_trn = viewpoint_upper(ex_u_trn, &opt);
+  ASSERT_NE((void*)NULL, up_u_trn);
+  EXPECT_EQ(TK_VAL, type_cap(up_u_trn));
+  ast_free_unattached(up_u_trn);
+  ast_free_unattached(ex_u_trn);
+
+  ast_t* ex_indet = viewpoint_extract(type_of("b_indet"), f_iso, &opt);
+  ASSERT_NE((void*)NULL, ex_indet);
+  EXPECT_EQ(TK_ARROW, ast_id(ex_indet));
+  ast_free_unattached(ex_indet);
+
+  ast_t* ex_arr_iso = viewpoint_extract(type_of("u_arrow_iso"), f_trn, &opt);
+  ASSERT_NE((void*)NULL, ex_arr_iso);
+  EXPECT_EQ(TK_ARROW, ast_id(ex_arr_iso));
+  ast_t* up_arr_iso = viewpoint_upper(ex_arr_iso, &opt);
+  ASSERT_NE((void*)NULL, up_arr_iso);
+  EXPECT_EQ(TK_VAL, type_cap(up_arr_iso));
+  ast_free_unattached(up_arr_iso);
+  ast_free_unattached(ex_arr_iso);
+
+  ast_t* ex_arr_trn = viewpoint_extract(type_of("u_arrow_trn"), f_trn, &opt);
+  ASSERT_NE((void*)NULL, ex_arr_trn);
+  EXPECT_EQ(TK_ARROW, ast_id(ex_arr_trn));
+  ast_t* up_arr_trn = viewpoint_upper(ex_arr_trn, &opt);
+  ASSERT_NE((void*)NULL, up_arr_trn);
+  EXPECT_EQ(TK_VAL, type_cap(up_arr_trn));
+  ast_free_unattached(up_arr_trn);
+  ast_free_unattached(ex_arr_trn);
+
+  ast_t* ex_u_arr_ref = viewpoint_extract(type_of("u_arrow_ref"), f_iso, &opt);
+  ASSERT_NE((void*)NULL, ex_u_arr_ref);
+  EXPECT_EQ(TK_ARROW, ast_id(ex_u_arr_ref));
+  ast_free_unattached(ex_u_arr_ref);
+
+  ast_t* ex_t_arr_ref = viewpoint_extract(type_of("t_arrow_ref"), f_iso, &opt);
+  ASSERT_NE((void*)NULL, ex_t_arr_ref);
+  EXPECT_EQ(TK_NOMINAL, ast_id(ex_t_arr_ref));
+  EXPECT_EQ(TK_ISO, type_cap(ex_t_arr_ref));
+  EXPECT_EQ(TK_EPHEMERAL, type_eph(ex_t_arr_ref));
+  ast_free_unattached(ex_t_arr_ref);
+
+  ast_t* u_arrow_iso = type_of("u_arrow_iso");
+  ast_t* u_arrow_trn = type_of("u_arrow_trn");
+  ast_t* holder_iso = type_of("holder_iso");
+
+  ast_t* u_union_iso = ast_from(u_arrow_iso, TK_UNIONTYPE);
+  ast_append(u_union_iso, ast_dup(u_arrow_iso));
+  ast_append(u_union_iso, ast_dup(holder_iso));
+  ast_t* ex_union_iso = viewpoint_extract(u_union_iso, f_trn, &opt);
+  ASSERT_NE((void*)NULL, ex_union_iso);
+  EXPECT_EQ(TK_UNIONTYPE, ast_id(ex_union_iso));
+  EXPECT_TRUE(viewpoint_type_has_declared_unsat(ex_union_iso, false, &opt));
+  ast_t* ex_union_iso_first = ast_child(ex_union_iso);
+  ASSERT_ID(TK_ARROW, ex_union_iso_first);
+  ast_t* up_union_iso = viewpoint_upper(ex_union_iso_first, &opt);
+  ASSERT_NE((void*)NULL, up_union_iso);
+  EXPECT_EQ(TK_VAL, type_cap(up_union_iso));
+  ast_free_unattached(up_union_iso);
+  ast_free_unattached(ex_union_iso);
+
+  ast_t* ex_union_flat = viewpoint_extract(u_union_iso, type_of("union_r"),
+    &opt);
+  ASSERT_NE((void*)NULL, ex_union_flat);
+  EXPECT_EQ(TK_UNIONTYPE, ast_id(ex_union_flat));
+  EXPECT_TRUE(viewpoint_type_has_declared_unsat(ex_union_flat, false, &opt));
+  for(ast_t* m = ast_child(ex_union_flat); m != NULL; m = ast_sibling(m))
+    EXPECT_NE(TK_UNIONTYPE, ast_id(m));
+  ast_free_unattached(ex_union_flat);
+  ast_free_unattached(u_union_iso);
+
+  ast_t* u_union_mix = ast_from(u_arrow_trn, TK_UNIONTYPE);
+  ast_append(u_union_mix, ast_dup(u_arrow_trn));
+  ast_append(u_union_mix, ast_dup(holder_iso));
+  ast_t* ex_union_mix = viewpoint_extract(u_union_mix, f_trn, &opt);
+  ASSERT_NE((void*)NULL, ex_union_mix);
+  EXPECT_EQ(TK_UNIONTYPE, ast_id(ex_union_mix));
+  EXPECT_TRUE(viewpoint_type_has_declared_unsat(ex_union_mix, false, &opt));
+  ast_t* ex_union_mix_first = ast_child(ex_union_mix);
+  ASSERT_ID(TK_ARROW, ex_union_mix_first);
+  ast_t* up_union_mix = viewpoint_upper(ex_union_mix_first, &opt);
+  ASSERT_NE((void*)NULL, up_union_mix);
+  EXPECT_EQ(TK_VAL, type_cap(up_union_mix));
+  ast_free_unattached(up_union_mix);
+  ast_free_unattached(ex_union_mix);
+
+  ast_t* ex_union_mix_ref = viewpoint_extract(u_union_mix, f_ref, &opt);
+  ASSERT_NE((void*)NULL, ex_union_mix_ref);
+  EXPECT_EQ(TK_UNIONTYPE, ast_id(ex_union_mix_ref));
+  EXPECT_TRUE(viewpoint_type_has_declared_unsat(ex_union_mix_ref, false, &opt));
+  ast_free_unattached(ex_union_mix_ref);
+  ast_free_unattached(u_union_mix);
+
+  ast_t* u_isect_iso = ast_from(u_arrow_iso, TK_ISECTTYPE);
+  ast_append(u_isect_iso, ast_dup(u_arrow_iso));
+  ast_append(u_isect_iso, ast_dup(holder_iso));
+  ast_t* ex_isect = viewpoint_extract(u_isect_iso, f_trn, &opt);
+  ASSERT_NE((void*)NULL, ex_isect);
+  EXPECT_EQ(TK_ISECTTYPE, ast_id(ex_isect));
+  EXPECT_TRUE(viewpoint_type_has_declared_unsat(ex_isect, false, &opt));
+  ast_t* ex_isect_first = ast_child(ex_isect);
+  ASSERT_ID(TK_ARROW, ex_isect_first);
+  ast_t* up_isect = viewpoint_upper(ex_isect_first, &opt);
+  ASSERT_NE((void*)NULL, up_isect);
+  EXPECT_EQ(TK_VAL, type_cap(up_isect));
+  ast_free_unattached(up_isect);
+  ast_free_unattached(ex_isect);
+
+  ast_t* ex_isect_flat = viewpoint_extract(u_isect_iso, type_of("isect_r"),
+    &opt);
+  ASSERT_NE((void*)NULL, ex_isect_flat);
+  EXPECT_EQ(TK_ISECTTYPE, ast_id(ex_isect_flat));
+  EXPECT_TRUE(viewpoint_type_has_declared_unsat(ex_isect_flat, false, &opt));
+  for(ast_t* m = ast_child(ex_isect_flat); m != NULL; m = ast_sibling(m))
+    EXPECT_NE(TK_ISECTTYPE, ast_id(m));
+  ast_free_unattached(ex_isect_flat);
+  ast_free_unattached(u_isect_iso);
+
+  ast_t* ex_val = viewpoint_extract(type_of("foo_val"), f_ref, &opt);
+  ASSERT_NE((void*)NULL, ex_val);
+  EXPECT_EQ(TK_NOMINAL, ast_id(ex_val));
+  EXPECT_EQ(TK_VAL, type_cap(ex_val));
+  ast_free_unattached(ex_val);
+
+  ast_t* ex_tup = viewpoint_extract(type_of("u_iso"), f_tup, &opt);
+  ASSERT_NE((void*)NULL, ex_tup);
+  ASSERT_ID(TK_TUPLETYPE, ex_tup);
+  EXPECT_EQ(TK_ARROW, ast_id(ast_child(ex_tup)));
+  EXPECT_EQ(TK_ARROW, ast_id(ast_sibling(ast_child(ex_tup))));
+  ast_free_unattached(ex_tup);
+
+  ast_t* ex_alias = viewpoint_extract(type_of("u_iso"), f_alias, &opt);
+  ASSERT_NE((void*)NULL, ex_alias);
+  EXPECT_EQ(TK_ARROW, ast_id(ex_alias));
+  ast_free_unattached(ex_alias);
+
+  ast_t* ex_arrow = viewpoint_extract(type_of("u_iso"), f_arrow, &opt);
+  ASSERT_NE((void*)NULL, ex_arrow);
+  ASSERT_ID(TK_ARROW, ex_arrow);
+  EXPECT_TRUE(type_same_tree(ast_child(ex_arrow), type_of("u_iso")));
+  ast_free_unattached(ex_arrow);
+
+  ast_t* ex_u_val = viewpoint_extract(type_of("u_iso"), type_of("foo_val"),
+    &opt);
+  ASSERT_NE((void*)NULL, ex_u_val);
+  ASSERT_ID(TK_ARROW, ex_u_val);
+  EXPECT_TRUE(type_same_tree(ast_child(ex_u_val), type_of("u_iso")));
+  ast_t* up_u_val = viewpoint_upper(ex_u_val, &opt);
+  ASSERT_NE((void*)NULL, up_u_val);
+  EXPECT_EQ(TK_VAL, type_cap(up_u_val));
+  EXPECT_EQ(TK_NONE, type_eph(up_u_val));
+  ast_free_unattached(up_u_val);
+  ast_free_unattached(ex_u_val);
+
+  ast_t* ex_u_val_eph = viewpoint_extract(type_of("u_iso"),
+    type_of("foo_val_eph"), &opt);
+  ASSERT_NE((void*)NULL, ex_u_val_eph);
+  ASSERT_ID(TK_ARROW, ex_u_val_eph);
+  EXPECT_TRUE(type_same_tree(ast_child(ex_u_val_eph), type_of("u_iso")));
+  ast_t* up_u_val_eph = viewpoint_upper(ex_u_val_eph, &opt);
+  ASSERT_NE((void*)NULL, up_u_val_eph);
+  EXPECT_EQ(TK_VAL, type_cap(up_u_val_eph));
+  EXPECT_EQ(TK_NONE, type_eph(up_u_val_eph));
+  ast_free_unattached(up_u_val_eph);
+  ast_free_unattached(ex_u_val_eph);
+
+  ast_t* ex_u_iso_alias = viewpoint_extract(type_of("u_iso"),
+    type_of("foo_iso_alias"), &opt);
+  ASSERT_NE((void*)NULL, ex_u_iso_alias);
+  ASSERT_ID(TK_ARROW, ex_u_iso_alias);
+  EXPECT_TRUE(type_same_tree(ast_child(ex_u_iso_alias), type_of("u_iso")));
+  ast_t* up_u_iso_alias = viewpoint_upper(ex_u_iso_alias, &opt);
+  ASSERT_NE((void*)NULL, up_u_iso_alias);
+  EXPECT_EQ(TK_TAG, type_cap(up_u_iso_alias));
+  ast_free_unattached(up_u_iso_alias);
+  ast_free_unattached(ex_u_iso_alias);
+
+  ast_t* ex_t_ref = viewpoint_extract(type_of("t_ref"), f_ref, &opt);
+  ASSERT_NE((void*)NULL, ex_t_ref);
+  EXPECT_EQ(TK_NOMINAL, ast_id(ex_t_ref));
+  EXPECT_EQ(TK_REF, type_cap(ex_t_ref));
+  ast_free_unattached(ex_t_ref);
+
+  ast_t* ex_t_iso = viewpoint_extract(type_of("t_iso"), f_iso, &opt);
+  ASSERT_NE((void*)NULL, ex_t_iso);
+  EXPECT_EQ(TK_NOMINAL, ast_id(ex_t_iso));
+  EXPECT_EQ(TK_ISO, type_cap(ex_t_iso));
+  EXPECT_EQ(TK_EPHEMERAL, type_eph(ex_t_iso));
+  ast_free_unattached(ex_t_iso);
+
+  struct tp_extract_case_t
+  {
+    const char* name;
+    token_id cap;
+    token_id eph;
+  };
+
+  const tp_extract_case_t tp_cases[] = {
+    {"tp_iso", TK_ISO, TK_EPHEMERAL},
+    {"tp_val", TK_VAL, TK_NONE},
+    {"tp_val_eph", TK_VAL, TK_NONE},
+    {"tp_trn", TK_VAL, TK_NONE},
+    {"tp_ref", TK_TAG, TK_NONE},
+    {"tp_read", TK_TAG, TK_NONE},
+    {"tp_view", TK_TAG, TK_NONE},
+  };
+
+  for(const auto& c : tp_cases)
+  {
+    SCOPED_TRACE(c.name);
+    ast_t* ex = viewpoint_extract(type_of("u_iso"), type_of(c.name), &opt);
+    ASSERT_NE((void*)NULL, ex);
+    EXPECT_EQ(TK_ARROW, ast_id(ex));
+    EXPECT_TRUE(viewpoint_type_has_declared_unsat(ex, false, &opt));
+    ast_t* up = viewpoint_upper(ex, &opt);
+    ASSERT_NE((void*)NULL, up);
+    EXPECT_EQ(c.cap, type_cap(up));
+    EXPECT_EQ(c.eph, type_eph(up));
+    ast_free_unattached(up);
+    ast_free_unattached(ex);
+  }
+
+  ast_t* u_cap_view = viewpoint_upper(type_of("u_cap_view"), &opt);
+  ASSERT_NE((void*)NULL, u_cap_view);
+  ASSERT_ID(TK_TYPEPARAMREF, u_cap_view);
+  EXPECT_TRUE(cap_series_ends_in_view(u_cap_view));
+  EXPECT_TRUE(viewpoint_type_has_declared_unsat(u_cap_view, false, &opt));
+
+  // Exercise viewpoint_extract with cap_series_ends_in_view on l_type and
+  // r_type, plus TK_ARROW right-side trn and val cases.
+  ast_t* ex_l_cap_view = viewpoint_extract(u_cap_view, f_ref, &opt);
+  ASSERT_NE((void*)NULL, ex_l_cap_view);
+  EXPECT_EQ(TK_ARROW, ast_id(ex_l_cap_view));
+  EXPECT_TRUE(viewpoint_type_has_declared_unsat(ex_l_cap_view, false, &opt));
+  ast_free_unattached(ex_l_cap_view);
+
+  ast_t* r_cap_view = viewpoint_upper(type_of("tp_view"), &opt);
+  ASSERT_NE((void*)NULL, r_cap_view);
+  ASSERT_ID(TK_TYPEPARAMREF, r_cap_view);
+  EXPECT_TRUE(cap_series_ends_in_view(r_cap_view));
+  ast_t* ex_r_cap_view = viewpoint_extract(type_of("u_iso"), r_cap_view, &opt);
+  ASSERT_NE((void*)NULL, ex_r_cap_view);
+  EXPECT_EQ(TK_ARROW, ast_id(ex_r_cap_view));
+  EXPECT_TRUE(viewpoint_type_has_declared_unsat(ex_r_cap_view, false, &opt));
+  ast_t* up_r_cap_view = viewpoint_upper(ex_r_cap_view, &opt);
+  ASSERT_NE((void*)NULL, up_r_cap_view);
+  EXPECT_EQ(TK_TAG, type_cap(up_r_cap_view));
+  ast_free_unattached(up_r_cap_view);
+  ast_free_unattached(ex_r_cap_view);
+  ast_free_unattached(r_cap_view);
+  ast_free_unattached(u_cap_view);
+
+  for(const char* arr_name : {"f_arrow_trn", "f_arrow_val"})
+  {
+    SCOPED_TRACE(arr_name);
+    ast_t* ex = viewpoint_extract(type_of("u_iso"), type_of(arr_name), &opt);
+    ASSERT_NE((void*)NULL, ex);
+    ASSERT_ID(TK_ARROW, ex);
+    ast_t* up = viewpoint_upper(ex, &opt);
+    ASSERT_NE((void*)NULL, up);
+    EXPECT_EQ(TK_VAL, type_cap(up));
+    ast_free_unattached(up);
+    ast_free_unattached(ex);
+  }
+
+  ast_t* u_view_l = type_of("u_view_l");
+  ast_t* ex_l_view = viewpoint_extract(u_view_l, f_ref, &opt);
+  ASSERT_NE((void*)NULL, ex_l_view);
+  EXPECT_EQ(TK_ARROW, ast_id(ex_l_view));
+  EXPECT_TRUE(viewpoint_type_has_declared_unsat(ex_l_view, false, &opt));
+  ast_t* up_l_view = viewpoint_upper(ex_l_view, &opt);
+  ASSERT_NE((void*)NULL, up_l_view);
+  EXPECT_EQ(TK_TAG, type_cap(up_l_view));
+  ast_free_unattached(up_l_view);
+  ast_free_unattached(ex_l_view);
+
+  ast_t* ex_l_view_trn = viewpoint_extract(u_view_l, f_trn, &opt);
+  ASSERT_NE((void*)NULL, ex_l_view_trn);
+  EXPECT_EQ(TK_ARROW, ast_id(ex_l_view_trn));
+  EXPECT_TRUE(viewpoint_type_has_declared_unsat(ex_l_view_trn, false, &opt));
+  ast_t* up_l_view_trn = viewpoint_upper(ex_l_view_trn, &opt);
+  ASSERT_NE((void*)NULL, up_l_view_trn);
+  EXPECT_EQ(TK_VAL, type_cap(up_l_view_trn));
+  ast_free_unattached(up_l_view_trn);
+  ast_free_unattached(ex_l_view_trn);
+}
+
+TEST_F(ViewpointOriginTest,
+  ConcreteNominalOriginTypeArgAndIsectAndTopOriginPromotion)
+{
+  const char* src =
+    "class Key\n"
+    "class Boxed\n"
+    "trait TB\n"
+    "class Sat is TB\n"
+    "class Box[X]\n"
+    "class Rec\n"
+    "class Bar\n"
+    "class Foo\n"
+    "type EphBox[X] is Box[X] iso^\n"
+    "type EphTuple[L: #any*] is L->(Foo ref, Foo ref)\n"
+    "primitive P\n"
+    "  fun concrete_nom[T: (Sat val & TB val), U: (Key val & Boxed val)](\n"
+    "    p_sat: EphTuple[EphBox[T]],\n"
+    "    p_unsat: EphTuple[EphBox[U]])\n"
+    "  =>\n"
+    "    None\n"
+    "  fun isect_and_promo[T: (Sat val & TB val), U: (Key val & Boxed val)](\n"
+    "    u_any: U->Any ref,\n"
+    "    t_any: T->Any ref,\n"
+    "    foo_val: Foo val,\n"
+    "    lam_u: {(): U->Foo ref} val,\n"
+    "    lam_param: {(U->Foo ref)} val,\n"
+    "    lam_tp: {[Y: Box[U->Foo ref] val]()} val,\n"
+    "    lam_tp_default: {[Y: Any #any = U->Foo ref]()} val,\n"
+    "    any_val: Any val,\n"
+    "    hoisted: Box[(T->(Rec | U8) | String)],\n"
+    "    nom_then_top: (Box[U->Bar ref] val, U->Foo ref),\n"
+    "    nom_only: (Box[U->Bar ref] val, Any val),\n"
+    "    u_none: (U->Foo ref | None),\n"
+    "    f_none: (Foo val | None),\n"
+    "    u_tup_none: ((U->Foo ref, U8) | None),\n"
+    "    f_tup_none: ((Foo val, U8) | None),\n"
+    "    lam_def_none: ({[Y: Any #any]()} val | None),\n"
+    "    lam_def_u: ({[Y: Any #any = U->Foo ref]()} val | None))\n"
+    "  =>\n"
+    "    None\n"
+    "  fun join_fixed[T: Box[Foo val] val, S: (Sat val & TB val),\n"
+    "    U: (Key val & Boxed val)](\n"
+    "    a_u: Box[U->Foo ref] val,\n"
+    "    a_s: Box[S->Foo ref] val,\n"
+    "    b_t: T)\n"
+    "  =>\n"
+    "    iftype T <: Box[Foo val] val then\n"
+    "      let u_box: Box[U->Foo ref] val = a_u\n"
+    "      let s_box: Box[S->Foo ref] val = a_s\n"
+    "      let t_box: T = b_t\n"
+    "      let u_tup: (Box[U->Foo ref] val, U8) = (a_u, 1)\n"
+    "      let t_tup: (T, U8) = (b_t, 1)\n"
+    "    end\n";
+
+  TEST_COMPILE(src);
+
+  for(const char* name : {"p_sat", "p_unsat"})
+  {
+    SCOPED_TRACE(name);
+    pass_opt_t* saved_opt = pass_active_opt_push(&opt);
+    ast_t* unfolded = typealias_unfold(type_of(name));
+    pass_active_opt_pop(saved_opt);
+    ASSERT_NE((void*)NULL, unfolded);
+    ASSERT_ID(TK_TUPLETYPE, unfolded);
+    ast_t* e0 = ast_child(unfolded);
+    ast_t* e1 = ast_sibling(e0);
+    EXPECT_EQ(TK_NOMINAL, ast_id(e0));
+    EXPECT_EQ(TK_VAL, type_cap(e0));
+    EXPECT_EQ(TK_NOMINAL, ast_id(e1));
+    EXPECT_EQ(TK_VAL, type_cap(e1));
+    ast_free_unattached(unfolded);
+  }
+
+  ast_t* u_any = type_of("u_any");
+  ast_t* t_any = type_of("t_any");
+  ast_t* foo_val = type_of("foo_val");
+  EXPECT_FALSE(typeexpr_drops_member(TK_ISECTTYPE, u_any, foo_val, &opt));
+  ast_t* isect_u = type_isect(&opt, u_any, foo_val);
+  ASSERT_NE((void*)NULL, isect_u);
+  EXPECT_EQ(TK_ISECTTYPE, ast_id(isect_u));
+  ast_free_unattached(isect_u);
+
+  EXPECT_TRUE(typeexpr_drops_member(TK_ISECTTYPE, t_any, foo_val, &opt));
+  ast_t* isect_t = type_isect(&opt, t_any, foo_val);
+  ASSERT_NE((void*)NULL, isect_t);
+  EXPECT_EQ(TK_NOMINAL, ast_id(isect_t));
+  if((isect_t != t_any) && (isect_t != foo_val))
+    ast_free_unattached(isect_t);
+
+  EXPECT_TRUE(viewpoint_erases_declared_unsat_origin(
+    type_of("nom_then_top"), type_of("nom_only"), &opt));
+  EXPECT_TRUE(viewpoint_erases_declared_unsat_origin(
+    type_of("lam_u"), type_of("any_val"), &opt));
+  EXPECT_TRUE(viewpoint_erases_declared_unsat_origin(
+    type_of("lam_param"), type_of("any_val"), &opt));
+  EXPECT_TRUE(viewpoint_erases_declared_unsat_origin(
+    type_of("lam_tp"), type_of("any_val"), &opt));
+  EXPECT_TRUE(viewpoint_erases_declared_unsat_origin(
+    type_of("lam_tp_default"), type_of("any_val"), &opt));
+
+  ast_t* hoisted = type_of("hoisted");
+  ASSERT_ID(TK_NOMINAL, hoisted);
+  ast_t* hoisted_arg = ast_child(ast_childidx(hoisted, 2));
+  ASSERT_ID(TK_UNIONTYPE, hoisted_arg);
+  EXPECT_EQ(3u, ast_childcount(hoisted_arg));
+  for(ast_t* m = ast_child(hoisted_arg); m != NULL; m = ast_sibling(m))
+    EXPECT_NE(TK_UNIONTYPE, ast_id(m));
+
+  ast_t* joined_u = type_join(&opt, TK_UNIONTYPE, false,
+    type_of("t_box"), type_of("u_box"));
+  ASSERT_NE((void*)NULL, joined_u);
+  EXPECT_EQ(TK_UNIONTYPE, ast_id(joined_u));
+  EXPECT_TRUE(viewpoint_type_has_declared_unsat(joined_u, true, &opt));
+  ast_free_unattached(joined_u);
+
+  ast_t* joined_u_rev = type_join(&opt, TK_UNIONTYPE, false,
+    type_of("u_box"), type_of("t_box"));
+  ASSERT_NE((void*)NULL, joined_u_rev);
+  EXPECT_EQ(TK_UNIONTYPE, ast_id(joined_u_rev));
+  EXPECT_TRUE(viewpoint_type_has_declared_unsat(joined_u_rev, true, &opt));
+  ast_free_unattached(joined_u_rev);
+
+  ast_t* joined_s = type_join(&opt, TK_UNIONTYPE, false,
+    type_of("t_box"), type_of("s_box"));
+  ASSERT_NE((void*)NULL, joined_s);
+  EXPECT_EQ(TK_TYPEPARAMREF, ast_id(joined_s));
+  ast_free_unattached(joined_s);
+
+  ast_t* joined_tup = type_join(&opt, TK_UNIONTYPE, false,
+    type_of("t_tup"), type_of("u_tup"));
+  ASSERT_NE((void*)NULL, joined_tup);
+  EXPECT_TRUE(viewpoint_type_has_declared_unsat(joined_tup, true, &opt));
+  ast_free_unattached(joined_tup);
+
+  ast_t* joined_isect = type_join(&opt, TK_ISECTTYPE, false,
+    type_of("f_none"), type_of("u_none"));
+  ASSERT_NE((void*)NULL, joined_isect);
+  EXPECT_TRUE(viewpoint_type_has_declared_unsat(joined_isect, true, &opt));
+  ast_free_unattached(joined_isect);
+
+  ast_t* joined_tup_isect = type_join(&opt, TK_ISECTTYPE, false,
+    type_of("f_tup_none"), type_of("u_tup_none"));
+  ASSERT_NE((void*)NULL, joined_tup_isect);
+  EXPECT_TRUE(viewpoint_type_has_declared_unsat(joined_tup_isect, true, &opt));
+  ast_free_unattached(joined_tup_isect);
+
+  ast_t* joined_lam_isect = type_join(&opt, TK_ISECTTYPE, false,
+    type_of("lam_def_none"), type_of("lam_def_u"));
+  ASSERT_NE((void*)NULL, joined_lam_isect);
+  EXPECT_TRUE(viewpoint_type_has_declared_unsat(joined_lam_isect, true, &opt));
+  ast_free_unattached(joined_lam_isect);
+
+  ast_t* joined_lam_isect_rev = type_join(&opt, TK_ISECTTYPE, false,
+    type_of("lam_def_u"), type_of("lam_def_none"));
+  ASSERT_NE((void*)NULL, joined_lam_isect_rev);
+  EXPECT_TRUE(
+    viewpoint_type_has_declared_unsat(joined_lam_isect_rev, true, &opt));
+  ast_free_unattached(joined_lam_isect_rev);
+}
+
+TEST_F(ViewpointOriginTest, DeferredEmbedViewpointOrigin)
+{
+  const char* ok_src =
+    "trait TB\n"
+    "class A is TB\n"
+    "class Box[X]\n"
+    "class Foo\n"
+    "  new ref create() => None\n"
+    "type ViewFoo[X: A #read] is X->Foo ref\n"
+    "class EmbedSimple[X, T: Box[X] ref]\n"
+    "  embed f: T->Foo ref = Foo\n"
+    "class EmbedIsect[T: (A val & TB val)]\n"
+    "  embed f: T->Foo ref = Foo\n"
+    "class EmbedAlias[T: (A val & TB val)]\n"
+    "  embed f: ViewFoo[T] = Foo\n"
+    "class EmbedSelfCtor[T: (A val & TB val)]\n"
+    "  embed f: T->Foo ref = f.create()\n"
+    "class EmbedAliasSelfCtor[T: (A val & TB val)]\n"
+    "  embed f: ViewFoo[T] = f.create()\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    EmbedIsect[A val]\n"
+    "    EmbedAlias[A val]\n"
+    "    EmbedSelfCtor[A val]\n"
+    "    EmbedAliasSelfCtor[A val]\n";
+
+  DO(test_compile(ok_src, "ir"));
+
+  struct embed_err_t
+  {
+    const char* src;
+    const char* err;
+  };
+
+  const embed_err_t bad_cases[] = {
+    {
+      "class Key\n"
+      "class Boxed\n"
+      "class Foo\n"
+      "class C[U: (Key val & Boxed val)]\n"
+      "  embed f: U->Foo ref = Foo\n",
+      "embedded fields must be classes or structs"
+    },
+    {
+      "class Key\n"
+      "class Boxed\n"
+      "class Foo\n"
+      "type ViewFoo[X: Key #read] is X->Foo ref\n"
+      "class C[U: (Key val & Boxed val)]\n"
+      "  embed f: ViewFoo[U] = Foo\n",
+      "embedded fields must be classes or structs"
+    },
+    {
+      "trait TB\n"
+      "class A is TB\n"
+      "class Foo\n"
+      "class C[T: (A val & TB val)]\n"
+      "  embed f: T->Foo tag = Foo\n",
+      "embedded fields cannot be tag"
+    },
+    {
+      "trait TB\n"
+      "class A is TB\n"
+      "class Foo\n"
+      "type ViewTag[X: A #read] is X->Foo tag\n"
+      "class C[T: (A val & TB val)]\n"
+      "  embed f: ViewTag[T] = Foo\n",
+      "embedded fields cannot be tag"
+    },
+    {
+      "trait TB\n"
+      "class A is TB\n"
+      "class C[T: (A val & TB val)]\n"
+      "  embed f: T->TB ref = A\n",
+      "embedded fields must be classes or structs"
+    },
+    {
+      "trait TB\n"
+      "class A is TB\n"
+      "class Rec[T: (A val & TB val)]\n"
+      "  embed f: T->Rec[T] ref = Rec[T]\n",
+      "embedded fields can't be recursive"
+    },
+    {
+      "trait TB\n"
+      "class A is TB\n"
+      "type ViewRec[X: A #read, Y: (A val & TB val)] is X->RecAlias[Y] ref\n"
+      "class RecAlias[T: (A val & TB val)]\n"
+      "  embed f: ViewRec[T, T] = RecAlias[T]\n",
+      "embedded fields can't be recursive"
+    },
+    {
+      "trait TB\n"
+      "class A is TB\n"
+      "type ViewRec[X: A #read, Y: (A val & TB val)] is X->RecNested[Y] ref\n"
+      "class RecNested[T: (A val & TB val)]\n"
+      "  embed f: T->ViewRec[T, T] = RecNested[T]\n",
+      "embedded fields can't be recursive"
+    },
+    {
+      "trait TB\n"
+      "class A is TB\n"
+      "class Foo\n"
+      "class Bad[X: U8]\n"
+      "type Wrap[L: Any #read] is L->Foo val\n"
+      "class C[T: (A val & TB val)]\n"
+      "  embed f: Wrap[T->Bad[String] ref] = Foo\n",
+      "type argument is outside its constraint"
+    },
+  };
+
+  for(const auto& c : bad_cases)
+  {
+    SCOPED_TRACE(c.src);
+    TearDown();
+    SetUp();
+    TEST_ERRORS_1(c.src, c.err);
+  }
+}
+
+TEST_F(ViewpointOriginTest, DeferredNoneReturnAndConstructorRef)
+{
+  const char* ok_src =
+    "trait TB\n"
+    "class A is TB\n"
+    "class Box[X]\n"
+    "class Foo\n"
+    "  new ref create() => None\n"
+    "class FooVal\n"
+    "  new val create() => None\n"
+    "type AliasFoo is Foo ref\n"
+    "type AliasFoo2 is AliasFoo\n"
+    "type Id[X] is X\n"
+    "type ViewFoo[X: A #read] is X->FooVal ref\n"
+    "type ViewNone[X: A #read] is X->None\n"
+    "type AliasNone is None\n"
+    "type ViewNoneInner[X: A #read] is X->None\n"
+    "trait TNone[X: (A val & TB val)]\n"
+    "  fun f(): X->None =>\n"
+    "    let y: U32 = 1\n"
+    "trait TAliasNone[X: (A val & TB val)]\n"
+    "  fun f(): X->AliasNone =>\n"
+    "    let y: U32 = 1\n"
+    "trait TNestedAliasNone[X: (A val & TB val)]\n"
+    "  fun f(): X->ViewNoneInner[X] =>\n"
+    "    let y: U32 = 1\n"
+    "trait TNoneAlias[X: (A val & TB val)]\n"
+    "  fun f(): ViewNone[X] =>\n"
+    "    let y: U32 = 1\n"
+    "trait TNoneId[X: (A val & TB val)]\n"
+    "  fun f(): Id[X->None] =>\n"
+    "    let y: U32 = 1\n"
+    "trait TLeftBase[L: A #read]\n"
+    "  fun f(x: L->Foo ref): L->Foo ref => x\n"
+    "trait TOuterNone[L: Foo #read]\n"
+    "  fun f(): L->None =>\n"
+    "    let y: U32 = 1\n"
+    "trait TOuterNoneA[L: A #read]\n"
+    "  fun f(): L->None =>\n"
+    "    let y: U32 = 1\n"
+    "trait TArrowYErr[X: (A val & TB val), Y]\n"
+    "  fun f(): X->Y ? => error\n"
+    "class ImplNone is TNone[A val]\n"
+    "class ImplGeneric[Y: (A val & TB val)] is TNone[Y]\n"
+    "class ImplGenericSimple[Y: A val] is TNone[Y]\n"
+    "class ImplNoneAlias is TNoneAlias[A val]\n"
+    "class ImplAliasNone is TAliasNone[A val]\n"
+    "class ImplNestedAliasNone is TNestedAliasNone[A val]\n"
+    "class ImplNoneId is TNoneId[A val]\n"
+    "trait TNoneIdGroup[T: (A val & TB val), X: Any #any]\n"
+    "  fun f(): Id[T->None] =>\n"
+    "    let y: U8 = 1\n"
+    "  fun f(): Id[T->None] iftype X <: U8 =>\n"
+    "    let y: U8 = 2\n"
+    "class ImplNoneIdGroup is TNoneIdGroup[A val, U8]\n"
+    "class ImplLeft[T: (A ref & TB ref), X: A #read] is TLeftBase[T->X]\n"
+    "class COuterNone[B: (A val & TB val)] is TOuterNone[B->Foo ref]\n"
+    "class COuterSimple[B: (A ref & TB ref), X: A val] is TOuterNoneA[B->X]\n"
+    "class CArrowYErr is TArrowYErr[A val, None]\n"
+    "trait TrThis[X]\n"
+    "  fun box f(x: this->X): this->X => x\n"
+    "class CTrThis is TrThis[None]\n"
+    "class C[T: (A val & TB val)]\n"
+    "  let fld: T->FooVal ref = fld.create()\n"
+    "  let fld_alias: ViewFoo[T] = fld_alias.create()\n"
+    "  fun box f_this_t(): this->T->None =>\n"
+    "    let y: U8 = 1\n"
+    "  fun box f_t_this(): T->this->None =>\n"
+    "    let y: U8 = 1\n"
+    "  fun box local_ctor() =>\n"
+    "    let x: T->FooVal ref = x.create()\n"
+    "    let z: ViewFoo[T] = z.create()\n"
+    "    let w: this->T->FooVal val = w.create()\n"
+    "    let q: T->this->FooVal val = q.create()\n"
+    "class CRef[T: (A ref & TB ref)]\n"
+    "  fun box local_alias_ctor() =>\n"
+    "    let x: T->AliasFoo = x.create()\n"
+    "    let y: T->AliasFoo2 = y.create()\n"
+    "primitive P\n"
+    "  fun f_none_param[X, T: Box[X] ref](): T->None =>\n"
+    "    let y: U8 = 1\n"
+    "  fun f_none_isect[T: (A val & TB val)](): T->None =>\n"
+    "    let y: U8 = 1\n"
+    "  fun f_none_alias[T: (A val & TB val)](): ViewNone[T] =>\n"
+    "    let y: U8 = 1\n"
+    "  fun f_none_id[T: (A val & TB val)](): Id[T->None] =>\n"
+    "    let y: U8 = 1\n"
+    "  fun local_prim_this_ctor[T: (A ref & TB ref)]() =>\n"
+    "    let x: this->T->FooVal val = x.create()\n"
+    "  fun f_this_t[T: (A val & TB val)](): this->T->None =>\n"
+    "    let y: U8 = 1\n"
+    "  fun f_t_this[T: (A val & TB val)](): T->this->None =>\n"
+    "    let y: U8 = 1\n"
+    "  fun f_guarded[T: (A val & TB val), X](): T->None =>\n"
+    "    let y: U8 = 1\n"
+    "  fun f_guarded[T: (A val & TB val), X](): T->None iftype X <: U8 =>\n"
+    "    let y: U8 = 2\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    CTrThis.f(None)\n"
+    "    ImplNone.f()\n"
+    "    ImplGeneric[A val].f()\n"
+    "    ImplGenericSimple[A val].f()\n"
+    "    ImplNoneAlias.f()\n"
+    "    ImplAliasNone.f()\n"
+    "    ImplNestedAliasNone.f()\n"
+    "    ImplNoneId.f()\n"
+    "    ImplNoneIdGroup.f()\n"
+    "    ImplLeft[A ref, A val].f(Foo)\n"
+    "    COuterNone[A val].f()\n"
+    "    COuterSimple[A ref, A val].f()\n"
+    "    try CArrowYErr.f()? end\n"
+    "    C[A val].local_ctor()\n"
+    "    CRef[A ref].local_alias_ctor()\n"
+    "    P.local_prim_this_ctor[A ref]()\n";
+
+  DO(test_compile(ok_src, "ir"));
+
+  struct err_case_t
+  {
+    const char* src;
+    const char* err;
+  };
+
+  const err_case_t bad_cases[] = {
+    {
+      "class Key\n"
+      "class Boxed\n"
+      "trait TNoneU[U: (Key val & Boxed val)]\n"
+      "  fun f(): U->None =>\n"
+      "    let y: U32 = 1\n"
+      "class BadImplNoneU[U: (Key val & Boxed val)] is TNoneU[U]\n",
+      "function body isn't the result type"
+    },
+    {
+      "class Key\n"
+      "class Boxed\n"
+      "type ViewNone[L: Any #read] is L->None\n"
+      "trait TViewNoneU[U: (Key val & Boxed val)]\n"
+      "  fun f(): ViewNone[U] =>\n"
+      "    let y: U32 = 1\n"
+      "class BadImplViewNoneU[U: (Key val & Boxed val)] is TViewNoneU[U]\n",
+      "function body isn't the result type"
+    },
+    {
+      "class Key\n"
+      "class Boxed\n"
+      "primitive P\n"
+      "  fun f[U: (Key val & Boxed val)](): U->None =>\n"
+      "    let y: U8 = 1\n",
+      "function body isn't the result type"
+    },
+    {
+      "class Key\n"
+      "class Boxed\n"
+      "type Id[X] is X\n"
+      "primitive P\n"
+      "  fun f[U: (Key val & Boxed val)](): Id[U->None] =>\n"
+      "    let y: U8 = 1\n",
+      "function body isn't the result type"
+    },
+    {
+      "class Key\n"
+      "class Boxed\n"
+      "class C\n"
+      "  fun box f[U: (Key val & Boxed val)](): this->U->None =>\n"
+      "    let y: U8 = 1\n",
+      "function body isn't the result type"
+    },
+    {
+      "trait TParam[X]\n"
+      "  fun f(): X =>\n"
+      "    let y: U32 = 1\n"
+      "class ImplParam is TParam[None]\n",
+      "function body isn't the result type"
+    },
+    {
+      "trait TB\n"
+      "class A is TB\n"
+      "trait TArrowY[X: (A val & TB val), Y]\n"
+      "  fun f(): X->Y =>\n"
+      "    let y: U32 = 1\n"
+      "class CArrowY is TArrowY[A val, None]\n",
+      "function body isn't the result type"
+    },
+    {
+      "trait TB\n"
+      "class A is TB\n"
+      "class Bad[X: U8]\n"
+      "type WrapNone[L: Any #read] is L->None\n"
+      "primitive P\n"
+      "  fun f[T: (A val & TB val)](): WrapNone[T->Bad[String] ref] =>\n"
+      "    let y: U8 = 1\n",
+      "type argument is outside its constraint"
+    },
+    {
+      "class Key\n"
+      "class Boxed\n"
+      "class Foo\n"
+      "  new val create() => None\n"
+      "primitive P\n"
+      "  fun f[U: (Key val & Boxed val)]() =>\n"
+      "    let x: U->Foo ref = x.create()\n",
+      "can't use 'x' inside its own initialiser"
+    },
+    {
+      "trait TB\n"
+      "class A is TB\n"
+      "class Foo\n"
+      "  new val create() => None\n"
+      "primitive P\n"
+      "  fun f[T: (A val & TB val)]() =>\n"
+      "    let x: T->Foo ref = (x).create()\n",
+      "can't use 'x' inside its own initialiser"
+    },
+    {
+      "trait TB\n"
+      "class A is TB\n"
+      "class Foo\n"
+      "  new val create() => None\n"
+      "type ViewFoo[X: A #read] is X->Foo ref\n"
+      "primitive P\n"
+      "  fun f[T: (A val & TB val)]() =>\n"
+      "    let z: ViewFoo[T] = (z).create()\n",
+      "can't use 'z' inside its own initialiser"
+    },
+    {
+      "trait TB\n"
+      "class A is TB\n"
+      "class Foo\n"
+      "  new val create() => None\n"
+      "primitive P\n"
+      "  fun f[T: (A val & TB val)]() =>\n"
+      "    let x: T->Foo ref = (if true then let x: U8 = 1 end; x.create())\n",
+      "when a nested scope redeclares it"
+    },
+  };
+
+  for(const auto& c : bad_cases)
+  {
+    SCOPED_TRACE(c.src);
+    TearDown();
+    SetUp();
+    TEST_ERRORS_1(c.src, c.err);
+  }
+}
+
+TEST_F(ViewpointOriginTest, InferenceFieldStandsForAndMemoBypass)
+{
+  const char* ok_src =
+    "trait TB\n"
+    "class A is TB\n"
+    "class Key\n"
+    "class Boxed\n"
+    "class Foo is TB\n"
+    "class Box[X]\n"
+    "interface val HasFoo\n"
+    "  fun get(): Foo val\n"
+    "class ImplHas[X: Any #share]\n"
+    "  let _x: X\n"
+    "  new val create(x: X) => _x = x\n"
+    "  fun get(): X => _x\n"
+    "class K[X]\n"
+    "  let fld: X\n"
+    "  new ref create(x: X) => fld = consume x\n"
+    "type ViewFoo[X: A #read] is X->Foo ref\n"
+    "type Pair[X: A #read, Y: HasFoo #read] is (Y->Foo ref, ViewFoo[X])\n"
+    "type BothIsect[X] is (X & X)\n"
+    "type UnsatLam is {[M: (Key val & Boxed val)](M->Foo ref): None} val\n"
+    "trait MemoBase\n"
+    "  fun memo_sig[S: (ImplHas[ViewFoo[T]] val & HasFoo val),\n"
+    "    T: (A val & TB val)](p: Pair[T, S]) => None\n"
+    "  fun memo_sig[S: (ImplHas[ViewFoo[T]] val & HasFoo val),\n"
+    "    T: (A val & TB val)](p: (Foo val, Foo val))\n"
+    "    iftype S <: A val\n"
+    "  =>\n"
+    "    None\n"
+    "class MemoSub is MemoBase\n"
+    "primitive P\n"
+    "  fun diamond_capset[\n"
+    "    D: (A val & BothIsect[BothIsect[BothIsect[BothIsect[BothIsect[\n"
+    "      BothIsect[BothIsect[BothIsect[BothIsect[BothIsect[BothIsect[\n"
+    "      BothIsect[BothIsect[BothIsect[BothIsect[BothIsect[BothIsect[\n"
+    "      BothIsect[BothIsect[BothIsect[TB val]]]]]]]]]]]]]]]]]]]])]\n"
+    "    (d_x: D->Foo ref): Foo val\n"
+    "  =>\n"
+    "    d_x\n"
+    "  fun same[X](a: Box[X], b: Box[X]) => None\n"
+    "  fun infer_sat[T: (A val & TB val)](\n"
+    "    a: Box[Foo val], b: Box[T->Foo val])\n"
+    "  =>\n"
+    "    same(a, b)\n"
+    "  fun infer_same_unsat_lam(\n"
+    "    a: Box[UnsatLam],\n"
+    "    b: Box[UnsatLam])\n"
+    "  =>\n"
+    "    same(a, b)\n"
+    "  fun field_sat[S: (A val & TB val), T: K[S->Foo ref] ref](r: T) =>\n"
+    "    iftype T <: K[Foo val] ref then\n"
+    "      let v: Foo val = r.fld\n"
+    "    end\n"
+    "  fun memo_ok[S: (ImplHas[ViewFoo[T]] val & HasFoo val),\n"
+    "    T: (A val & TB val)](\n"
+    "    p: Pair[T, S]): Foo val\n"
+    "  =>\n"
+    "    let second = p._2\n"
+    "    second\n"
+    "  fun memo_iftype[S: ImplHas[ViewFoo[T]] val, T: (A val & TB val)](\n"
+    "    p: (S->Foo ref, ViewFoo[T]))\n"
+    "  =>\n"
+    "    iftype S <: HasFoo val then\n"
+    "      let narrowed_p: Pair[T, S] = p\n"
+    "      let narrowed_second = narrowed_p._2\n"
+    "      let check_val: Foo val = narrowed_second\n"
+    "    end\n";
+
+  TEST_COMPILE(ok_src);
+  ast_t* d_x_ty = type_of("d_x");
+  ASSERT_NE((void*)NULL, d_x_ty);
+  EXPECT_EQ(TK_NOMINAL, ast_id(d_x_ty));
+  EXPECT_EQ(TK_VAL, type_cap(d_x_ty));
+  ast_t* second_ty = type_of("second");
+  ASSERT_NE((void*)NULL, second_ty);
+  ASSERT_ID(TK_NOMINAL, second_ty);
+  EXPECT_EQ(TK_VAL, type_cap(second_ty));
+  ast_t* narrowed_second_ty = type_of("narrowed_second");
+  ASSERT_NE((void*)NULL, narrowed_second_ty);
+  ASSERT_ID(TK_NOMINAL, narrowed_second_ty);
+  EXPECT_EQ(TK_VAL, type_cap(narrowed_second_ty));
+
+  const char* infer_bad =
+    "class Key\n"
+    "class Boxed\n"
+    "class Foo\n"
+    "class Box[X]\n"
+    "primitive P\n"
+    "  fun same[X](a: Box[X], b: Box[X]) => None\n"
+    "  fun infer_unsat[U: (Key val & Boxed val)](\n"
+    "    a: Box[Foo val], b: Box[U->Foo val])\n"
+    "  =>\n"
+    "    same(a, b)\n";
+
+  TearDown();
+  SetUp();
+  TEST_ERRORS_1(infer_bad,
+    "the arguments give conflicting types for type parameter 'X'");
+
+  const char* infer_bad_sym =
+    "class Key\n"
+    "class Boxed\n"
+    "class Foo\n"
+    "class Box[X]\n"
+    "primitive P\n"
+    "  fun same[X](a: Box[X], b: Box[X]) => None\n"
+    "  fun infer_unsat_sym[U: (Key val & Boxed val)](\n"
+    "    a: Box[(U->Foo val, Foo val)], b: Box[(Foo val, U->Foo val)])\n"
+    "  =>\n"
+    "    same(a, b)\n";
+
+  TearDown();
+  SetUp();
+  TEST_ERRORS_1(infer_bad_sym,
+    "the arguments give conflicting types for type parameter 'X'");
+
+  const char* infer_bad_lam_lit =
+    "class Key\n"
+    "class Boxed\n"
+    "class Foo\n"
+    "class Box[X]\n"
+    "primitive P\n"
+    "  fun same[X](a: Box[X], b: Box[X]) => None\n"
+    "  fun infer_unsat_lam_lit(\n"
+    "    a: Box[{[M: (Key val & Boxed val)](M->Foo ref): None} val],\n"
+    "    b: Box[{[N: (Key val & Boxed val)](N->Foo ref): None} val])\n"
+    "  =>\n"
+    "    same(a, b)\n";
+
+  TearDown();
+  SetUp();
+  TEST_ERRORS_1(infer_bad_lam_lit,
+    "the arguments give conflicting types for type parameter 'X'");
+
+  const char* infer_bad_lam =
+    "class Key\n"
+    "class Boxed\n"
+    "class Foo\n"
+    "class Box[X]\n"
+    "primitive P\n"
+    "  fun same[X](a: Box[X], b: Box[X]) => None\n"
+    "  fun infer_unsat_lam[\n"
+    "    U: (Key val & Boxed val), V: (Key val & Boxed val)](\n"
+    "    a: Box[{[M: U](M->Foo ref): None} val],\n"
+    "    b: Box[{[M: V](M->Foo ref): None} val])\n"
+    "  =>\n"
+    "    same(a, b)\n";
+
+  TearDown();
+  SetUp();
+  TEST_ERRORS_1(infer_bad_lam,
+    "the arguments give conflicting types for type parameter 'X'");
+
+  const char* field_bad =
+    "class Key\n"
+    "class Boxed\n"
+    "class Foo\n"
+    "class Box[X]\n"
+    "class K[X]\n"
+    "  let fld: X\n"
+    "  new ref create(x: X) => fld = consume x\n"
+    "primitive P\n"
+    "  fun field_unsat[U: (Key val & Boxed val), F: Box[Foo val] val,\n"
+    "    R: K[Box[U->Foo ref] val] ref](r: R)\n"
+    "  =>\n"
+    "    iftype F <: Box[Foo val] val then\n"
+    "      iftype R <: K[F] ref then\n"
+    "        let v = r.fld\n"
+    "      end\n"
+    "    end\n";
+
+  TearDown();
+  SetUp();
+  TEST_ERRORS_1(field_bad, "and neither is more specific");
+}
+
+TEST_F(ViewpointOriginTest,
+  IsectMemberUnsatisfiableOrUndecidedViewpointUnionNotDropped)
+{
+  const char* cases[] = {
+    "class Key\n"
+    "class Boxed\n"
+    "class Foo\n"
+    "trait T\n"
+    "type UUnion[X: Key #read] is (X->Foo ref | Any val)\n"
+    "primitive P\n"
+    "  fun f[U: (Key val & Boxed val)](x: (UUnion[U] & T val)) => None\n",
+    "class Key\n"
+    "class Boxed\n"
+    "class Foo\n"
+    "primitive P\n"
+    "  fun f[U: (Key val & Boxed val)](\n"
+    "    x: ((U->Foo ref | Any val) & Foo val))\n"
+    "  =>\n"
+    "    None\n",
+    "class Key\n"
+    "class Boxed\n"
+    "class Foo\n"
+    "type AliasView[X: Key #read] is X->Foo ref\n"
+    "primitive P\n"
+    "  fun f[U: (Key val & Boxed val)](\n"
+    "    x: (((AliasView[U], U8) | Any val) & Foo val))\n"
+    "  =>\n"
+    "    None\n",
+    "class W[A]\n"
+    "interface GrowTwo[A]\n"
+    "  fun f(): GrowTwo[W[A]]\n"
+    "interface GrowThree[A]\n"
+    "  fun f(): GrowThree[W[A]]\n"
+    "class Impl\n"
+    "  fun f(): GrowThree[W[U8]] => f()\n"
+    "class Foo\n"
+    "primitive P\n"
+    "  fun f[A: (Impl val & GrowTwo[U8] val), B: (A & Impl val)](\n"
+    "    x: ((B->Foo ref | Any val) & Foo val))\n"
+    "  =>\n"
+    "    None\n",
+    "class Key\n"
+    "class Boxed\n"
+    "class Foo\n"
+    "type DropOrigin[X: Key #read] is X->Any ref\n"
+    "primitive P\n"
+    "  fun f[U: (Key val & Boxed val)](\n"
+    "    x: ((U->Foo ref | DropOrigin[U] val) & Foo val))\n"
+    "  =>\n"
+    "    None\n",
+    "class Key\n"
+    "class Boxed\n"
+    "class Foo\n"
+    "type Drop[X, Y] is X\n"
+    "primitive P\n"
+    "  fun f[U: (Key val & Boxed val)](\n"
+    "    x: ((U->Foo ref | Drop[Any val, U->Foo ref]) & Foo val))\n"
+    "  =>\n"
+    "    None\n",
+    "class Key\n"
+    "class Boxed\n"
+    "class Foo\n"
+    "type StripInner[X] is X val\n"
+    "primitive P\n"
+    "  fun f[U: (Key val & Boxed val)](\n"
+    "    x: ((U->Foo ref | StripInner[U->Any ref]) & Foo val))\n"
+    "  =>\n"
+    "    None\n",
+    "class Key\n"
+    "class Boxed\n"
+    "class Bar\n"
+    "class Foo\n"
+    "type AliasU[X: Key #read] is (X->Bar ref | Any val)\n"
+    "primitive P\n"
+    "  fun f[U: (Key val & Boxed val)](\n"
+    "    x: ((U->Foo ref | AliasU[U]) & Foo val))\n"
+    "  =>\n"
+    "    None\n",
+    "class Key\n"
+    "class Boxed\n"
+    "class Foo\n"
+    "type Id[X] is X\n"
+    "primitive P\n"
+    "  fun f[U: (Key val & Boxed val)](\n"
+    "    x: ((U->Foo ref | Id[U->Any ref] val) & Foo val))\n"
+    "  =>\n"
+    "    None\n",
+    "class Key\n"
+    "class Boxed\n"
+    "class Foo\n"
+    "primitive P\n"
+    "  fun f[A: Key val]() => None\n"
+    "  fun f[A: Key val]() iftype A <: Boxed val =>\n"
+    "    object\n"
+    "      fun g(x: ((A->Foo ref | Any val) & Foo val)) => None\n"
+    "    end\n",
+    "class Key\n"
+    "class Boxed\n"
+    "class Foo\n"
+    "trait T\n"
+    "  fun apply(): Foo val\n"
+    "type LamStrip[X] is {(): X val} val\n"
+    "primitive P\n"
+    "  fun f[U: (Key val & Boxed val)](\n"
+    "    x: (({(): U->Foo ref} val | LamStrip[U->Any ref]) & T val))\n"
+    "  =>\n"
+    "    None\n",
+    "class Key\n"
+    "class Boxed\n"
+    "class Foo\n"
+    "trait T\n"
+    "  fun apply(): Foo val\n"
+    "type Drop[A, B] is A\n"
+    "type LamDrop[X] is {(): Drop[Any val, X]} val\n"
+    "primitive P\n"
+    "  fun f[U: (Key val & Boxed val)](\n"
+    "    x: (({(): U->Foo ref} val | LamDrop[U->Foo ref]) & T val))\n"
+    "  =>\n"
+    "    None\n",
+    "class Key\n"
+    "class Boxed\n"
+    "class Foo\n"
+    "trait T\n"
+    "  fun apply(): Foo val\n"
+    "type LamUnused[X] is {(): Any val} val\n"
+    "primitive P\n"
+    "  fun f[U: (Key val & Boxed val)](\n"
+    "    x: (({(): U->Foo ref} val | LamUnused[U->Foo ref]) & T val))\n"
+    "  =>\n"
+    "    None\n",
+    "class Key\n"
+    "class Boxed\n"
+    "class Foo\n"
+    "type LamUse[X] is {(): X} val\n"
+    "primitive P\n"
+    "  fun f[U: (Key val & Boxed val)](\n"
+    "    x: ((LamUse[U->Foo ref] | Any val) & Foo val))\n"
+    "  =>\n"
+    "    None\n",
+    "class Key\n"
+    "class Boxed\n"
+    "class Foo\n"
+    "trait T\n"
+    "type NestedAliasLam[X: Key val] is {[M: X](): {(): M->Foo ref} val} val\n"
+    "primitive P\n"
+    "  fun f[U: (Key val & Boxed val)](\n"
+    "    x: ((NestedAliasLam[U] | Any val) & T val))\n"
+    "  =>\n"
+    "    None\n",
+    "class Key\n"
+    "class Boxed\n"
+    "class Foo\n"
+    "primitive P\n"
+    "  fun take_i[U: (Key val & Boxed val)](x: (U->Foo ref & Foo val)) =>\n"
+    "    None\n",
+  };
+
+  for(const char* src : cases)
+  {
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_ERRORS_1(src, "can't be a member of an intersection type");
+  }
+}
+
+TEST_F(ViewpointOriginTest, NonRegularRecursiveAliasesAndLambdaLocalOrigins)
+{
+  const char* src =
+    "trait TB\n"
+    "class A is TB\n"
+    "class Key\n"
+    "class Boxed\n"
+    "class A1\n"
+    "class B1\n"
+    "class Foo\n"
+    "class Box[X]\n"
+    "type RecLam[X] is ({(RecLam[Box[X]]): None} val | None)\n"
+    "type RecLamArr[X: Any #read, Y: Box[X] #read = Box[X] val] is\n"
+    "  ({(Y->Foo ref): RecLamArr[Box[X] val]} val | None)\n"
+    "type DeepP[X] is ({(DeepP[Box[X] val]): None} val | Box[X] val)\n"
+    "type Wrap[X: Key #read] is {[M: X](): M->Foo ref} val\n"
+    "type Wrap2[X: A1 #read] is {[M: X](): M->Foo ref} val\n"
+    "type WrapA[X] is\n"
+    "  {[M: (Key val & Boxed val)](): {[N: M](): (N->Foo ref, X)} val} val\n"
+    "type WrapB[X] is\n"
+    "  {[M: (A1 val & B1 val)](): {[N: M](): (N->Foo ref, X)} val} val\n"
+    "type NestedAliasLam[X: Key val] is {[M: X](): {(): M->Foo ref} val} val\n"
+    "primitive P\n"
+    "  fun rec_aliases[\n"
+    "    T: (A val & TB val), U: (Key val & Boxed val)](\n"
+    "    r_t: (RecLam[T->Foo ref] | Any val),\n"
+    "    r_u: (RecLam[U->Foo ref] | Any val),\n"
+    "    ra_t: (RecLamArr[T->Foo ref] | Any val),\n"
+    "    ra_u: (RecLamArr[U->Foo ref] | Any val),\n"
+    "    dp_u: (DeepP[DeepP[DeepP[U->Foo ref]]] | Any val),\n"
+    "    rec_u_only: RecLam[U->Foo ref],\n"
+    "    rec_arr_u_only: RecLamArr[U->Foo ref],\n"
+    "    wrap_a: WrapA[U8],\n"
+    "    wrap_a2: WrapA[U8],\n"
+    "    wrap_b: WrapB[U8],\n"
+    "    nested_alias_lam_u: NestedAliasLam[U],\n"
+    "    any_v: Any val)\n"
+    "  =>\n"
+    "    None\n"
+    "  fun lambda_origins[\n"
+    "    U: (Key val & Boxed val),\n"
+    "    V: (Key val & Boxed val),\n"
+    "    W: (A1 val & B1 val)](\n"
+    "    lam_two:\n"
+    "      {[M: (Key val & Boxed val), N: (A1 val & B1 val)]\n"
+    "        (M->Foo ref): N->Foo ref} val,\n"
+    "    lam_one:\n"
+    "      {[M: (Key val & Boxed val), N: (A1 val & B1 val)]\n"
+    "        (M->Foo ref): Any val} val,\n"
+    "    tup_two:\n"
+    "      ({[M: (Key val & Boxed val)](): M->Foo ref} val,\n"
+    "        {[N: (A1 val & B1 val)](): N->Foo ref} val),\n"
+    "    tup_one:\n"
+    "      ({[M: (Key val & Boxed val)](): M->Foo ref} val, Any val),\n"
+    "    lam_nested:\n"
+    "      {[M: (Key val & Boxed val)]():\n"
+    "        (M->Foo ref, {[N: (A1 val & B1 val)](): N->Foo ref} val)} val,\n"
+    "    lam_outer:\n"
+    "      {[M: (Key val & Boxed val)](): (M->Foo ref, Any val)} val,\n"
+    "    wraps_uv: (Wrap[U], Wrap[V]),\n"
+    "    wraps_uw: (Wrap[U], Wrap2[W]),\n"
+    "    wraps_u_only: (Wrap[U], Any val))\n"
+    "  =>\n"
+    "    None\n";
+
+  TEST_COMPILE(src);
+
+  ast_t* any_v = type_of("any_v");
+  EXPECT_EQ(TK_NOMINAL, ast_id(type_of("r_t")));
+  EXPECT_EQ(TK_NOMINAL, ast_id(type_of("ra_t")));
+  EXPECT_EQ(TK_UNIONTYPE, ast_id(type_of("r_u")));
+  EXPECT_EQ(2u, ast_childcount(type_of("r_u")));
+  EXPECT_EQ(TK_UNIONTYPE, ast_id(type_of("ra_u")));
+  EXPECT_EQ(2u, ast_childcount(type_of("ra_u")));
+  EXPECT_EQ(TK_UNIONTYPE, ast_id(type_of("dp_u")));
+  EXPECT_EQ(2u, ast_childcount(type_of("dp_u")));
+  EXPECT_TRUE(viewpoint_erases_declared_unsat_origin(
+    type_of("rec_u_only"), any_v, &opt));
+  EXPECT_TRUE(viewpoint_erases_declared_unsat_origin(
+    type_of("rec_arr_u_only"), any_v, &opt));
+  EXPECT_TRUE(viewpoint_erases_declared_unsat_origin(
+    type_of("wrap_a"), type_of("wrap_b"), &opt));
+  EXPECT_FALSE(viewpoint_erases_declared_unsat_origin(
+    type_of("wrap_a"), type_of("wrap_a2"), &opt));
+  EXPECT_FALSE(viewpoint_same_declared_unsat_origins(
+    type_of("wrap_a"), type_of("wrap_b"), &opt));
+  EXPECT_TRUE(viewpoint_same_declared_unsat_origins(
+    type_of("wrap_a"), type_of("wrap_a2"), &opt));
+  EXPECT_TRUE(viewpoint_erases_declared_unsat_origin(
+    type_of("nested_alias_lam_u"), any_v, &opt));
+
+  struct pair_case_t
+  {
+    const char* sub;
+    const char* super;
+  };
+
+  const pair_case_t pairs[] = {
+    {"lam_two", "lam_one"},
+    {"tup_two", "tup_one"},
+    {"lam_nested", "lam_outer"},
+    {"wraps_uv", "wraps_u_only"},
+    {"wraps_uw", "wraps_u_only"},
+  };
+
+  for(const auto& p : pairs)
+  {
+    SCOPED_TRACE(p.sub);
+    ast_t* sub_ty = type_of(p.sub);
+    ast_t* super_ty = type_of(p.super);
+    EXPECT_TRUE(viewpoint_erases_declared_unsat_origin(sub_ty, super_ty, &opt));
+    EXPECT_FALSE(viewpoint_same_declared_unsat_origins(sub_ty, super_ty, &opt));
+
+    ast_t* joined = type_join(&opt, TK_UNIONTYPE, false, sub_ty, super_ty);
+    ASSERT_NE((void*)NULL, joined);
+    EXPECT_EQ(TK_UNIONTYPE, ast_id(joined));
+    EXPECT_EQ(2u, ast_childcount(joined));
+    ast_free_unattached(joined);
+  }
+}
+
+TEST_F(ViewpointOriginTest, SettleUnsatOriginForcesViewContext)
+{
+  const char* src =
+    "class Key\n"
+    "class Boxed\n"
+    "class Foo\n"
+    "primitive P\n"
+    "  fun f[U: (Key iso & Boxed iso), A: Any #any, X: Foo #any,\n"
+    "    W: Foo #read](\n"
+    "    p_var: U^->(Foo ref, A),\n"
+    "    p_always: U^->(Foo ref, A),\n"
+    "    p_iso: U^->(X, A),\n"
+    "    p_leaf: U^->(W->X, A))\n"
+    "  =>\n"
+    "    iftype A <: (Foo ref | Foo val) then\n"
+    "      let e_var = p_var._1\n"
+    "      let e_iso = p_iso._1\n"
+    "      let e_leaf = p_leaf._1\n"
+    "    end\n"
+    "    iftype A <: Foo ref then\n"
+    "      let e_always = p_always._1\n"
+    "    end\n";
+
+  TEST_COMPILE(src);
+
+  struct settle_case_t
+  {
+    const char* name;
+    viewpoint_downgrade_t expected;
+    bool expect_leaf;
+  };
+
+  const settle_case_t cases[] = {
+    {"e_var", VIEWPOINT_DOWNGRADE_ALWAYS, false},
+    {"e_always", VIEWPOINT_DOWNGRADE_ALWAYS, false},
+    {"e_iso", VIEWPOINT_DOWNGRADE_EXCEPT_ISO, false},
+    {"e_leaf", VIEWPOINT_DOWNGRADE_VARIES, true},
+  };
+
+  for(const auto& c : cases)
+  {
+    SCOPED_TRACE(c.name);
+    ast_t* ty = type_of(c.name);
+    ASSERT_NE((void*)NULL, ty);
+    ASSERT_ID(TK_ARROW, ty);
+
+    bool changed = false;
+    ast_t* settled = viewpoint_settle(ty, false, &changed, &opt);
+    ASSERT_NE((void*)NULL, settled);
+    ASSERT_ID(TK_ARROW, settled);
+    EXPECT_TRUE(changed);
+    ast_t* ctx = ast_arrow_view_ctx(settled);
+    ASSERT_NE((void*)NULL, ctx);
+
+    if(c.expect_leaf)
+      EXPECT_NE(TK_NONE, ast_id(ast_child(ctx)));
+
+    ast_t* seg = ast_childidx(ctx, 1);
+    ASSERT_NE((void*)NULL, seg);
+    EXPECT_EQ(TK_VIEWFORCED, ast_id(ast_childidx(seg, 1)));
+    EXPECT_EQ(c.expected, viewpoint_arrow_downgrade(settled, &opt));
+    ast_free_unattached(settled);
+  }
+
+  bool open_always_changed = false;
+  ast_t* open_always = viewpoint_settle(type_of("e_always"), true,
+    &open_always_changed, &opt);
+  ASSERT_NE((void*)NULL, open_always);
+  ASSERT_ID(TK_ARROW, open_always);
+  EXPECT_TRUE(open_always_changed);
+  ast_t* open_always_ctx = ast_arrow_view_ctx(open_always);
+  ASSERT_NE((void*)NULL, open_always_ctx);
+  EXPECT_EQ(TK_VIEWFORCED,
+    ast_id(ast_childidx(ast_childidx(open_always_ctx, 1), 1)));
+  EXPECT_EQ(VIEWPOINT_DOWNGRADE_ALWAYS,
+    viewpoint_arrow_downgrade(open_always, &opt));
+  ast_free_unattached(open_always);
+
+  bool open_iso_changed = false;
+  ast_t* open_iso = viewpoint_settle(type_of("e_iso"), true,
+    &open_iso_changed, &opt);
+  ASSERT_NE((void*)NULL, open_iso);
+  ASSERT_ID(TK_ARROW, open_iso);
+  ast_t* open_iso_ctx = ast_arrow_view_ctx(open_iso);
+  ASSERT_NE((void*)NULL, open_iso_ctx);
+  EXPECT_NE(TK_VIEWFORCED,
+    ast_id(ast_childidx(ast_childidx(open_iso_ctx, 1), 1)));
+  EXPECT_EQ(VIEWPOINT_DOWNGRADE_VARIES,
+    viewpoint_arrow_downgrade(open_iso, &opt));
+  ast_free_unattached(open_iso);
+}
+
+TEST_F(ViewpointOriginTest, CapsetOverLimitSetsSatUndecidedAndBlocksSimplify)
+{
+  std::string decls =
+    "class Foo\n"
+    "  new ref create() => None\n";
+  std::string c_is;
+  std::string big;
+
+  for(int i = 0; i < 32; i++)
+  {
+    std::string ki = "K" + std::to_string(i);
+    decls += "trait val " + ki + "\n";
+
+    if(i < 30)
+    {
+      if(i > 0)
+        c_is += " & ";
+
+      c_is += ki;
+    }
+  }
+
+  decls += "class C is (" + c_is + ")\n";
+
+  for(int i = 0; i < 16; i++)
+  {
+    if(i > 0)
+      big += " & ";
+
+    big += "(K" + std::to_string(2 * i) + " | K" +
+      std::to_string(2 * i + 1) + ")";
+  }
+
+  std::string ok_src = decls +
+    "primitive P\n"
+    "  fun f[D: (C val & " + big + ")](d_tp: D, d_view: D->Foo ref) => None\n";
+
+  TEST_COMPILE(ok_src.c_str());
+
+  ast_t* d_tp = type_of("d_tp");
+  ASSERT_ID(TK_TYPEPARAMREF, d_tp);
+  capset_status_t st = CAPSET_DECIDED;
+  (void)guard_constraint_exact_capset((ast_t*)ast_data(d_tp), &opt, false,
+    &st);
+  EXPECT_NE(0u, (unsigned)(st & CAPSET_SAT_UNDECIDED));
+  EXPECT_EQ(GUARD_REL_INDETERMINATE,
+    guard_constraint_capset_unsat((ast_t*)ast_data(d_tp), &opt));
+  EXPECT_EQ(TK_ARROW, ast_id(type_of("d_view")));
+
+  std::string bad_src = decls +
+    "primitive P\n"
+    "  fun bad[D: (C val & " + big + ")](): D->Foo ref => Foo\n";
+
+  TearDown();
+  SetUp();
+  TEST_ERRORS_1(bad_src.c_str(), "function body isn't the result type");
+}
+
+TEST_F(ViewpointOriginTest, DeferredCompoundRightArrowSpineReReduced)
+{
+  const char* src =
+    "trait TB\n"
+    "class Good is TB\n"
+    "class Key\n"
+    "class Boxed\n"
+    "class Foo\n"
+    "class Box[X]\n"
+    "type Id[X] is X\n"
+    "type ViewFoo[X: Good #read] is X->Foo ref\n"
+    "type Rec is (None | Box[Rec])\n"
+    "primitive P\n"
+    "  fun f[\n"
+    "    V: (Good ref & TB ref),\n"
+    "    U: (Key ref & Boxed ref)](\n"
+    "    sat_rec: Box[box->(V->Rec | U8)],\n"
+    "    sat_foo: Box[box->(V->Foo ref | Rec)],\n"
+    "    sat_tup: Box[box->(V->Rec, U8)],\n"
+    "    sat_id: Box[box->(Id[V->Foo ref] | Rec)],\n"
+    "    sat_vf: Box[box->(ViewFoo[V] | Rec)],\n"
+    "    unsat_rec: Box[box->(U->Rec | U8)],\n"
+    "    unsat_foo: Box[box->(U->Foo ref | Rec)],\n"
+    "    unsat_id: Box[box->(Id[U->Foo ref] | Rec)])\n"
+    "  =>\n"
+    "    None\n";
+
+  TEST_COMPILE(src);
+
+  auto inner_first = [&](const char* name, token_id container_id) -> ast_t* {
+    ast_t* box = type_of(name);
+    EXPECT_EQ(TK_NOMINAL, ast_id(box));
+    ast_t* targ = ast_child(ast_childidx(box, 2));
+    EXPECT_EQ(TK_ARROW, ast_id(targ));
+    ast_t* right = ast_childidx(targ, 1);
+    EXPECT_EQ(container_id, ast_id(right));
+    return ast_child(right);
+  };
+
+  ast_t* sat_rec = inner_first("sat_rec", TK_UNIONTYPE);
+  ASSERT_ID(TK_TYPEALIASREF, sat_rec);
+
+  ast_t* sat_foo = inner_first("sat_foo", TK_UNIONTYPE);
+  ASSERT_ID(TK_NOMINAL, sat_foo);
+  EXPECT_EQ(TK_REF, type_cap(sat_foo));
+
+  ast_t* sat_tup = inner_first("sat_tup", TK_TUPLETYPE);
+  ASSERT_ID(TK_TYPEALIASREF, sat_tup);
+
+  ast_t* sat_id = inner_first("sat_id", TK_UNIONTYPE);
+  ASSERT_ID(TK_TYPEALIASREF, sat_id);
+  ast_t* sat_id_arg = ast_child(ast_childidx(sat_id, 1));
+  ASSERT_ID(TK_NOMINAL, sat_id_arg);
+  EXPECT_EQ(TK_REF, type_cap(sat_id_arg));
+
+  ast_t* sat_vf = inner_first("sat_vf", TK_UNIONTYPE);
+  ASSERT_ID(TK_TYPEALIASREF, sat_vf);
+  pass_opt_t* saved_opt = pass_active_opt_push(&opt);
+  ast_t* sat_vf_unfolded = typealias_unfold(sat_vf);
+  pass_active_opt_pop(saved_opt);
+  ASSERT_NE((void*)NULL, sat_vf_unfolded);
+  ASSERT_ID(TK_NOMINAL, sat_vf_unfolded);
+  EXPECT_EQ(TK_REF, type_cap(sat_vf_unfolded));
+  ast_free_unattached(sat_vf_unfolded);
+
+  EXPECT_EQ(TK_ARROW, ast_id(inner_first("unsat_rec", TK_UNIONTYPE)));
+  EXPECT_EQ(TK_ARROW, ast_id(inner_first("unsat_foo", TK_UNIONTYPE)));
+  ast_t* unsat_id = inner_first("unsat_id", TK_UNIONTYPE);
+  ASSERT_ID(TK_TYPEALIASREF, unsat_id);
+  EXPECT_EQ(TK_ARROW, ast_id(ast_child(ast_childidx(unsat_id, 1))));
+}
+
+TEST_F(ViewpointOriginTest, SelfUnfoldLambdaAliasArgsAndNonReboundOrigins)
+{
+  const char* src =
+    "trait IOk\n"
+    "class Key is IOk\n"
+    "class Boxed\n"
+    "interface IBad1\n"
+    "  fun m(): U8\n"
+    "interface IBad2\n"
+    "  fun m(): String\n"
+    "class Foo\n"
+    "class Box[X]\n"
+    "type BadLam is {[M: (Key val & Boxed val)](): M->Foo ref} val\n"
+    "type AliasOfBadLam is BadLam\n"
+    "type BadIsect is (IBad1 val & IBad2 val)\n"
+    "type DeepIsectLam[A, B: Any #read] is\n"
+    "  {[M: (B & Key #read)](): (M->Foo ref, A)} val\n"
+    "type SelfUnfold[X: Key #read] is\n"
+    "  ((Box[SelfUnfold[X]] val | Any val), X->Foo ref)\n"
+    "type RecLam[X] is ({(RecLam[Box[X]]): None} val | None)\n"
+    "type RecLamArr[X: Any #read, Y: Box[X] #read = Box[X] val] is\n"
+    "  ({(Y->Foo ref): RecLamArr[Box[X] val]} val | None)\n"
+    "type WithArrow[X: Any #read, Y: Foo #read] is (Box[X] val, Y->Foo ref)\n"
+    "primitive P\n"
+    "  fun same[T](a: Box[T] val, b: Box[T] val) => None\n"
+    "  fun f[U: (Key val & Boxed val)](\n"
+    "    self_u: SelfUnfold[U],\n"
+    "    deep_isect: (DeepIsectLam[DeepIsectLam[DeepIsectLam[\n"
+    "      DeepIsectLam[U8, (IBad1 val & IBad2 val)], IOk val],\n"
+    "      IOk val], IOk val] | Any val),\n"
+    "    deep_isect_alias: (DeepIsectLam[DeepIsectLam[DeepIsectLam[\n"
+    "      DeepIsectLam[U8, BadIsect], IOk val],\n"
+    "      IOk val], IOk val] | Any val),\n"
+    "    rec_lam_bad: (RecLam[BadLam] | Any val),\n"
+    "    rec_arr_bad: (RecLamArr[BadLam] | Any val),\n"
+    "    rec_arr_ok: (RecLamArr[Foo val] | Any val),\n"
+    "    wa_dir: (WithArrow[\n"
+    "      {[M: (Key val & Boxed val)](): M->Foo ref} val, Foo val]\n"
+    "      | Any val),\n"
+    "    wa_alias: (WithArrow[BadLam, Foo val] | Any val),\n"
+    "    wa_dir_only: WithArrow[\n"
+    "      {[M: (Key val & Boxed val)](): M->Foo ref} val, Foo val],\n"
+    "    wa_alias_only: WithArrow[BadLam, Foo val],\n"
+    "    box_bad: Box[BadLam] val,\n"
+    "    box_alias_bad: Box[AliasOfBadLam] val,\n"
+    "    box_u_lr: Box[(BadLam | None)] val,\n"
+    "    box_u_rl: Box[(None | BadLam)] val,\n"
+    "    u_lr: (BadLam | None),\n"
+    "    u_rl: (None | BadLam),\n"
+    "    lit_a: {[M: (Key val & Boxed val)](): M->Foo ref} val,\n"
+    "    lit_b: {[N: (Key val & Boxed val)](): N->Foo ref} val,\n"
+    "    any_v: Any val)\n"
+    "  =>\n"
+    "    same(box_bad, box_alias_bad)\n"
+    "    same(box_u_lr, box_u_rl)\n";
+
+  TEST_COMPILE(src);
+
+  ast_t* any_v = type_of("any_v");
+  pass_opt_t* saved_opt = pass_active_opt_push(&opt);
+  ast_t* self_unfolded = typealias_unfold(type_of("self_u"));
+  pass_active_opt_pop(saved_opt);
+  ASSERT_NE((void*)NULL, self_unfolded);
+  ASSERT_ID(TK_TUPLETYPE, self_unfolded);
+  ast_t* self_first = ast_child(self_unfolded);
+  EXPECT_EQ(TK_UNIONTYPE, ast_id(self_first));
+  EXPECT_EQ(2u, ast_childcount(self_first));
+  ast_free_unattached(self_unfolded);
+
+  EXPECT_EQ(TK_UNIONTYPE, ast_id(type_of("deep_isect")));
+  EXPECT_EQ(2u, ast_childcount(type_of("deep_isect")));
+  EXPECT_EQ(TK_UNIONTYPE, ast_id(type_of("deep_isect_alias")));
+  EXPECT_EQ(2u, ast_childcount(type_of("deep_isect_alias")));
+
+  EXPECT_EQ(TK_UNIONTYPE, ast_id(type_of("rec_lam_bad")));
+  EXPECT_EQ(2u, ast_childcount(type_of("rec_lam_bad")));
+  EXPECT_EQ(TK_UNIONTYPE, ast_id(type_of("rec_arr_bad")));
+  EXPECT_EQ(2u, ast_childcount(type_of("rec_arr_bad")));
+  EXPECT_EQ(TK_NOMINAL, ast_id(type_of("rec_arr_ok")));
+
+  EXPECT_EQ(TK_UNIONTYPE, ast_id(type_of("wa_dir")));
+  EXPECT_EQ(2u, ast_childcount(type_of("wa_dir")));
+  EXPECT_EQ(TK_UNIONTYPE, ast_id(type_of("wa_alias")));
+  EXPECT_EQ(2u, ast_childcount(type_of("wa_alias")));
+  EXPECT_TRUE(viewpoint_erases_declared_unsat_origin(
+    type_of("wa_dir_only"), any_v, &opt));
+  EXPECT_TRUE(viewpoint_erases_declared_unsat_origin(
+    type_of("wa_alias_only"), any_v, &opt));
+
+  EXPECT_TRUE(viewpoint_same_declared_unsat_origins(
+    type_of("box_bad"), type_of("box_alias_bad"), &opt));
+  EXPECT_FALSE(viewpoint_erases_declared_unsat_origin(
+    type_of("box_bad"), type_of("box_alias_bad"), &opt));
+  EXPECT_TRUE(viewpoint_same_declared_unsat_origins(
+    type_of("u_lr"), type_of("u_rl"), &opt));
+  EXPECT_FALSE(viewpoint_erases_declared_unsat_origin(
+    type_of("u_lr"), type_of("u_rl"), &opt));
+
+  EXPECT_FALSE(viewpoint_same_declared_unsat_origins(
+    type_of("lit_a"), type_of("lit_b"), &opt));
+  EXPECT_TRUE(viewpoint_erases_declared_unsat_origin(
+    type_of("lit_a"), type_of("lit_b"), &opt));
+}
+
+TEST_F(ViewpointOriginTest, DeclaredUnsatExIndetAndViewCtxOnlyOrigin)
+{
+  const char* src =
+    "trait TB\n"
+    "class Sat is TB\n"
+    "class Key\n"
+    "class Boxed\n"
+    "class Foo\n"
+    "class Bar\n"
+    "class W[X]\n"
+    "interface GrowTwo[X]\n"
+    "  fun f(): GrowTwo[W[X]]\n"
+    "interface GrowThree[X]\n"
+    "  fun f(): GrowThree[W[X]]\n"
+    "class Impl\n"
+    "  fun f(): GrowThree[W[U8]] => f()\n"
+    "primitive P\n"
+    "  fun f[\n"
+    "    T: (Sat iso & TB iso),\n"
+    "    U: (Key val & Boxed val),\n"
+    "    UR: (Key #read & Boxed #read),\n"
+    "    A: (Impl val & GrowTwo[U8] val),\n"
+    "    B: (A & Impl val)](\n"
+    "    sat_v: Foo val,\n"
+    "    indet_only: B->Foo ref,\n"
+    "    indet_then_unsat: (B->Foo ref, U->Foo ref),\n"
+    "    ctx_tup: T^->(Foo ref, UR->Bar ref))\n"
+    "  =>\n"
+    "    let ctx_elem = ctx_tup._1\n";
+
+  TEST_COMPILE(src);
+
+  bool saw_indet = true;
+  EXPECT_FALSE(viewpoint_type_has_declared_unsat_ex(
+    type_of("sat_v"), false, &saw_indet, &opt));
+  EXPECT_FALSE(saw_indet);
+
+  saw_indet = false;
+  EXPECT_FALSE(viewpoint_type_has_declared_unsat_ex(
+    type_of("indet_only"), false, &saw_indet, &opt));
+  EXPECT_TRUE(saw_indet);
+
+  saw_indet = false;
+  EXPECT_TRUE(viewpoint_type_has_declared_unsat_ex(
+    type_of("indet_then_unsat"), false, &saw_indet, &opt));
+  EXPECT_TRUE(saw_indet);
+
+  ast_t* ctx_elem = type_of("ctx_elem");
+  ASSERT_ID(TK_ARROW, ctx_elem);
+  EXPECT_NE((void*)NULL, ast_arrow_view_ctx(ctx_elem));
+  EXPECT_TRUE(viewpoint_type_has_declared_unsat(ctx_elem, false, &opt));
+  EXPECT_TRUE(viewpoint_erases_declared_unsat_origin(
+    ctx_elem, type_of("sat_v"), &opt));
+}
+
+TEST_F(ViewpointOriginTest,
+  ViewpointSimplifiedDefaultPreservesUnsatTypeArgOrigin)
+{
+  const char* src =
+    "class Key\n"
+    "class Boxed\n"
+    "class Foo\n"
+    "class Holder[A: Any #any, B: Foo #read = B->A]\n"
+    "primitive P\n"
+    "  fun f[U: (Key val & Boxed val)](h: Holder[U->Foo ref]) => None\n";
+
+  TEST_COMPILE(src);
+
+  ast_t* h = type_of("h");
+  ASSERT_ID(TK_NOMINAL, h);
+  ast_t* targs = ast_childidx(h, 2);
+  ASSERT_EQ(2u, ast_childcount(targs));
+  ast_t* arg0 = ast_child(targs);
+  ast_t* arg1 = ast_sibling(arg0);
+  ASSERT_ID(TK_ARROW, arg0);
+  ASSERT_ID(TK_ARROW, arg1);
+  EXPECT_TRUE(viewpoint_type_has_declared_unsat(arg1, false, &opt));
 }

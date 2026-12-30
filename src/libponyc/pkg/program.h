@@ -356,9 +356,9 @@ typedef enum alias_question_t
   // alias or alias-parameterized lambda interface reachable from it, contains
   // a capability on a type parameter or type alias reference.
   ALIAS_HAS_BODY_CAP,
-  // Whether the alias definition's body, or any type alias or
-  // alias-parameterized lambda interface reachable from it (including
-  // inside nominal type arguments), contains a TK_ARROW.
+  // Whether the alias definition's body, or any type alias or lambda interface
+  // reachable from it (including inside nominal type arguments), contains a
+  // TK_ARROW.
   ALIAS_HAS_ARROW,
   // Whether the alias definition's body, or any type alias reachable from it
   // outside nominal type arguments and lifted lambda interfaces, contains a
@@ -368,6 +368,10 @@ typedef enum alias_question_t
   // alias-parameterized lambda interface reachable from it, contains a
   // value-type TK_ISECTTYPE (excluding constraint `&`).
   ALIAS_HAS_ISECT,
+  // Whether the alias definition's body, or any type alias reachable from it
+  // (including inside nominal type arguments), contains a lambda interface
+  // type.
+  ALIAS_HAS_LAMBDA,
   ALIAS_QUESTION_COUNT
 } alias_question_t;
 

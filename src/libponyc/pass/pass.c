@@ -463,9 +463,9 @@ static bool check_aliases(ast_t* program, pass_opt_t* options)
 }
 
 
-// Re-reduce arrows containing `this` and fold unions in the signature of
-// `method`, which its type gets from a trait or interface. The types aren't
-// checked here, because they're checked there.
+// Re-reduce deferred arrows and fold unions in the signature of `method`,
+// which its type gets from a trait or interface. The types aren't checked
+// here, because they're checked there.
 static void fold_provided_signature(ast_t* method, pass_opt_t* options)
 {
   bool pop = frame_push(&options->check, method);
@@ -512,8 +512,8 @@ static void fold_provided_signature(ast_t* method, pass_opt_t* options)
     frame_pop(&options->check);
 }
 
-// Check the types in the signatures and fields under `ast`. This folds the
-// unions in them.
+// Check the types in the signatures, provides clauses, and fields under `ast`.
+// This re-reduces deferred arrows and folds the unions in them.
 static bool check_signature_types(ast_t* ast, pass_opt_t* options)
 {
   ast_t* last = NULL;
@@ -559,6 +559,7 @@ static bool check_signature_types(ast_t* ast, pass_opt_t* options)
     case TK_ACTOR:
     case TK_TRAIT:
     case TK_INTERFACE:
+    case TK_PROVIDES:
     case TK_MEMBERS:
     case TK_METHODGROUP:
     case TK_TYPEPARAMS:
@@ -667,6 +668,25 @@ static void fold_declared_types(ast_t* ast, pass_opt_t* options)
   }
 }
 
+static __pony_thread_local pass_opt_t* active_pass_opt = NULL;
+
+pass_opt_t* pass_active_opt(void)
+{
+  return active_pass_opt;
+}
+
+pass_opt_t* pass_active_opt_push(pass_opt_t* options)
+{
+  pass_opt_t* prev = active_pass_opt;
+  active_pass_opt = options;
+  return prev;
+}
+
+void pass_active_opt_pop(pass_opt_t* prev)
+{
+  active_pass_opt = prev;
+}
+
 static void record_pass_done(ast_t* program, pass_id pass)
 {
   if(pass > program_last_pass_done(program))
@@ -763,15 +783,17 @@ static bool ast_passes_run(ast_t** astp, pass_opt_t* options, pass_id last)
     program_pass_succeeded(*astp, options, PASS_FLATTEN);
   }
 
-  bool prev_in_traits = options->in_traits_pass;
+  traits_phase_t prev_traits_phase = options->traits_phase;
   bool needs_traits =
     ((pass_id)ast_checkflag(*astp, AST_FLAG_PASS_MASK) < PASS_TRAITS);
   ast_t* program = ast_nearest(*astp, TK_PROGRAM);
-  options->in_traits_pass = true;
+  options->traits_phase = TRAITS_PHASE_VISIT;
   program_push_suppress_cap_canon(program);
 
   bool traits_ok = visit_pass(astp, options, last, &r, PASS_TRAITS,
     pass_traits, NULL);
+
+  options->traits_phase = TRAITS_PHASE_SIMPLIFY;
 
   if(traits_ok && (last >= PASS_TRAITS) && (options->limit >= PASS_TRAITS) &&
     !simplify_inherited_methodgroups(*astp, options))
@@ -781,15 +803,20 @@ static bool ast_passes_run(ast_t** astp, pass_opt_t* options, pass_id last)
   }
 
   program_pop_suppress_cap_canon(program);
-  options->in_traits_pass = prev_in_traits;
+  options->traits_phase = prev_traits_phase;
 
   if(!traits_ok)
     return r;
 
-  if(needs_traits && !prev_in_traits && (last >= PASS_TRAITS) &&
-    (options->limit >= PASS_TRAITS) &&
-    !canonicalize_declared_caps(*astp, options))
-    return false;
+  if(needs_traits && (prev_traits_phase == TRAITS_PHASE_NONE) &&
+    (last >= PASS_TRAITS) && (options->limit >= PASS_TRAITS))
+  {
+    if(!canonicalize_declared_caps(*astp, options))
+      return false;
+
+    if(!flatten_finalize_deferred_arrows(*astp, options))
+      return false;
+  }
 
   if(is_program)
     program_pass_succeeded(*astp, options, PASS_TRAITS);
@@ -952,6 +979,7 @@ static bool ast_passes(ast_t** astp, pass_opt_t* options, pass_id last)
   bool is_program = ast_id(*astp) == TK_PROGRAM;
   pass_id done_before = is_program ? program_last_pass_done(*astp) : PASS_PARSE;
 
+  pass_opt_t* prev_active_opt = pass_active_opt_push(options);
   options->pass_run_depth++;
   bool r = ast_passes_run(astp, options, last);
   options->pass_run_depth--;
@@ -974,6 +1002,7 @@ static bool ast_passes(ast_t** astp, pass_opt_t* options, pass_id last)
     }
   }
 
+  pass_active_opt_pop(prev_active_opt);
   return r;
 }
 
@@ -988,8 +1017,13 @@ static bool ast_passes(ast_t** astp, pass_opt_t* options, pass_id last)
 // Front-end tools stop at limit <= PASS_FINALISER and never invoke clang.
 static bool c_pass(ast_t* program, pass_opt_t* options)
 {
-  return (options->limit < PASS_C) ||
-    (genexport_header(program, options) && gencshim(program, options));
+  if(options->limit < PASS_C)
+    return true;
+
+  pass_opt_t* saved_opt = pass_active_opt_push(options);
+  bool ok = genexport_header(program, options) && gencshim(program, options);
+  pass_active_opt_pop(saved_opt);
+  return ok;
 }
 
 
@@ -1044,16 +1078,22 @@ bool ast_passes_type(ast_t** astp, pass_opt_t* options, pass_id last_pass)
 
 bool ast_check_signatures(ast_t* entity, pass_opt_t* options)
 {
+  pass_opt_t* prev_active_opt = pass_active_opt_push(options);
   push_entity_frames(entity, options);
   bool ok = check_signature_types(entity, options);
   pop_entity_frames(options);
+  pass_active_opt_pop(prev_active_opt);
   return ok;
 }
 
 
 static bool passes_types(ast_t* first, pass_opt_t* options, pass_id last_pass)
 {
-  for(pass_id pass = PASS_SUGAR; pass <= last_pass; pass = pass_next(pass))
+  pass_opt_t* prev_active_opt = pass_active_opt_push(options);
+  bool all_ok = true;
+
+  for(pass_id pass = PASS_SUGAR; all_ok && (pass <= last_pass);
+    pass = pass_next(pass))
   {
     // Flatten leaves some checks for just before the expr pass. A run that ends
     // earlier hands them back, so do the ones for all of these types here.
@@ -1075,10 +1115,11 @@ static bool passes_types(ast_t* first, pass_opt_t* options, pass_id last_pass)
     options->program_pass = program_pass;
 
     if(!ok || !deferred_ok)
-      return false;
+      all_ok = false;
   }
 
-  return true;
+  pass_active_opt_pop(prev_active_opt);
+  return all_ok;
 }
 
 
@@ -1104,9 +1145,11 @@ bool generate_passes(ast_t* program, pass_opt_t* options)
   if(options->limit < PASS_REACH)
     return true;
 
+  pass_opt_t* saved_opt = pass_active_opt_push(options);
   program_record_alias_answers(program, true);
   bool ok = codegen(program, options);
   program_record_alias_answers(program, false);
+  pass_active_opt_pop(saved_opt);
   return ok;
 }
 
@@ -1123,8 +1166,8 @@ void ast_pass_record(ast_t* ast, pass_id pass)
 }
 
 
-ast_result_t ast_visit(ast_t** ast, ast_visit_t pre, ast_visit_t post,
-  pass_opt_t* options, pass_id pass)
+static ast_result_t ast_visit_rec(ast_t** ast, ast_visit_t pre,
+  ast_visit_t post, pass_opt_t* options, pass_id pass)
 {
   pony_assert(ast != NULL);
   pony_assert(*ast != NULL);
@@ -1188,7 +1231,7 @@ ast_result_t ast_visit(ast_t** ast, ast_visit_t pre, ast_visit_t post,
 
     while(child != NULL)
     {
-      switch(ast_visit(&child, pre, post, options, pass))
+      switch(ast_visit_rec(&child, pre, post, options, pass))
       {
         case AST_OK:
           break;
@@ -1248,6 +1291,16 @@ fatal:
     frame_pop(t);
 
   return AST_FATAL;
+}
+
+
+ast_result_t ast_visit(ast_t** ast, ast_visit_t pre, ast_visit_t post,
+  pass_opt_t* options, pass_id pass)
+{
+  pass_opt_t* saved_opt = pass_active_opt_push(options);
+  ast_result_t ret = ast_visit_rec(ast, pre, post, options, pass);
+  pass_active_opt_pop(saved_opt);
+  return ret;
 }
 
 

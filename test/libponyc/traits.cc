@@ -19271,11 +19271,11 @@ TEST_F(TraitsTest, ExplicitCapDeferredClashAndGuardedProvided)
   TearDown();
   SetUp();
   DO(test_compile(alias_guard_match_ok, "flatten"));
-  opt.in_traits_pass = true;
+  opt.traits_phase = TRAITS_PHASE_VISIT;
   program_push_suppress_cap_canon(program);
   ASSERT_EQ(AST_OK, ast_visit(&program, pass_traits, NULL, &opt, PASS_TRAITS));
   program_pop_suppress_cap_canon(program);
-  opt.in_traits_pass = false;
+  opt.traits_phase = TRAITS_PHASE_NONE;
   EXPECT_EQ(2u,
     ast_childcount(ast_get(lookup_type("GFnSub"), stringtab(opt.strtab, "f"))));
   EXPECT_EQ(2u,
@@ -19460,4 +19460,369 @@ TEST_F(TraitsTest, StructAsTraitTypeArgumentRejected)
   const char* errs[] = {"a struct cannot be used as a type argument", NULL};
   DO(test_expected_errors(src, "expr", errs));
   DO(check_error_line(0, 11));
+}
+
+TEST_F(TraitsTest, InheritedSignatureWithDeferredNonSimpleViewpoint)
+{
+  const char* ok_cases[] = {
+    "trait TB\n"
+    "class A is TB\n"
+    "class Foo\n"
+    "  new val create() => None\n"
+    "trait T1[T: (A val & TB val)]\n"
+    "  fun f(): T->Foo ref => Foo\n"
+    "trait T2\n"
+    "  fun f(): Foo val\n"
+    "trait Both[T: (A val & TB val)] is (T1[T] & T2)\n"
+    "class C[T: (A val & TB val)] is T1[T]\n"
+    "primitive Use\n"
+    "  fun call[T: (A val & TB val)](b: Both[T], c: C[T]): Foo val =>\n"
+    "    let x: Foo val = c.f()\n"
+    "    b.f()\n",
+    "class Box[X]\n"
+    "class Foo\n"
+    "  new ref create() => None\n"
+    "trait T1[X, T: Box[X] ref]\n"
+    "  fun f(): T->Foo ref => Foo\n"
+    "trait T2\n"
+    "  fun f(): Foo ref\n"
+    "trait Both[X, T: Box[X] ref] is (T2 & T1[X, T])\n"
+    "primitive Use\n"
+    "  fun call[X, T: Box[X] ref](b: Both[X, T]): Foo ref => b.f()\n",
+    "trait TB\n"
+    "class A is TB\n"
+    "class Foo\n"
+    "class Wrap[X]\n"
+    "trait T1[T: (A val & TB val)]\n"
+    "  fun f(): Wrap[T->Foo ref]\n"
+    "trait T2\n"
+    "  fun f(): Wrap[Foo val]\n"
+    "trait Both[T: (A val & TB val)] is (T1[T] & T2)\n",
+    "trait TB\n"
+    "class A is TB\n"
+    "class Foo\n"
+    "trait T1\n"
+    "  fun f[T: (A val & TB val)](): T->Foo ref\n"
+    "trait T2\n"
+    "  fun f[T: (A val & TB val)](): Foo val\n"
+    "trait Both is (T1 & T2)\n",
+    "trait TB\n"
+    "class A is TB\n"
+    "class Foo\n"
+    "class Box[X]\n"
+    "trait T1[T: (A val & TB val)]\n"
+    "  fun f(x: T->Foo ref)\n"
+    "  fun g[Y: Box[T->Foo ref] val]()\n"
+    "trait T2\n"
+    "  fun f(x: Foo val)\n"
+    "  fun g[Y: Box[Foo val] val]()\n"
+    "trait Both[T: (A val & TB val)] is (T1[T] & T2)\n",
+    "trait TB\n"
+    "class A is TB\n"
+    "class Foo\n"
+    "class Box[X: Any #any*]\n"
+    "trait T1[T: (A val & TB val), X: Any #any*]\n"
+    "  fun f(): U8 => 0\n"
+    "  fun f(): U8 iftype X <: Box[T->Foo ref] val => 1\n"
+    "trait T2[X: Any #any*]\n"
+    "  fun f(): U8\n"
+    "  fun f(): U8 iftype X <: Box[Foo val] val\n"
+    "trait Both[T: (A val & TB val), X: Any #any*] is (T1[T, X] & T2[X])\n",
+    "trait TB\n"
+    "class A is TB\n"
+    "class Foo\n"
+    "class Box[X: Any #any*]\n"
+    "trait T1[T: (A val & TB val), X: Any #any*]\n"
+    "  fun f(): U8 => 0\n"
+    "  fun f(): U8 iftype X <: Box[T->Foo ref] val => 1\n"
+    "class C[T: (A val & TB val), X: Any #any*] is T1[T, X]\n"
+    "  fun f(): U8 iftype X <: Box[Foo val] val => 2\n",
+    "trait TB\n"
+    "class A is TB\n"
+    "class Foo\n"
+    "class Box[X: Any #any*]\n"
+    "type Id[Z] is Z\n"
+    "trait T1[T: (A val & TB val), X: Any #any*]\n"
+    "  fun f(): U8 => 0\n"
+    "  fun f(): U8 iftype X <: Box[Id[T->Foo ref]] val => 1\n"
+    "trait T2[X: Any #any*]\n"
+    "  fun f(): U8\n"
+    "  fun f(): U8 iftype X <: Box[Foo val] val\n"
+    "trait Both[T: (A val & TB val), X: Any #any*] is (T1[T, X] & T2[X])\n",
+    "trait TB\n"
+    "class A is TB\n"
+    "class Foo\n"
+    "class Box[X: Any #any*]\n"
+    "type ViewFoo[L: A #read] is L->Foo ref\n"
+    "trait T1[T: (A val & TB val), X: Any #any*]\n"
+    "  fun f(): U8 => 0\n"
+    "  fun f(): U8 iftype X <: Box[ViewFoo[T]] val => 1\n"
+    "trait T2[X: Any #any*]\n"
+    "  fun f(): U8\n"
+    "  fun f(): U8 iftype X <: Box[Foo val] val\n"
+    "trait BothView[X: Any #any*] is (T1[A val, X] & T2[X])\n",
+    "trait TB\n"
+    "class A is TB\n"
+    "class Box\n"
+    "class Foo\n"
+    "  new iso create() => None\n"
+    "trait Base[L: Box #read]\n"
+    "  fun f(): L->Foo ref => Foo\n"
+    "class Sub[T: (A val & TB val)] is Base[T->Box ref]\n"
+    "primitive Use\n"
+    "  fun call[T: (A val & TB val)](s: Sub[T]): Foo val => s.f()\n",
+    "trait TB\n"
+    "class A is TB\n"
+    "class Foo\n"
+    "trait T1[B: A #read]\n"
+    "  fun f[V: B](): V->Foo ref\n"
+    "trait T2[B: (A ref & TB ref)]\n"
+    "  fun f[V: B](): Foo ref\n"
+    "trait Both[T: (A ref & TB ref)] is (T1[T] & T2[T])\n",
+  };
+
+  for(const char* src : ok_cases)
+  {
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_COMPILE(src);
+  }
+
+  const char* clash_cases[] = {
+    "class Key\n"
+    "class Boxed\n"
+    "class Foo\n"
+    "trait T1[U: (Key val & Boxed val)]\n"
+    "  fun f(): U->Foo ref\n"
+    "trait T2\n"
+    "  fun f(): Foo val\n"
+    "trait Both[U: (Key val & Boxed val)] is (T1[U] & T2)\n",
+    "class Key\n"
+    "class Boxed\n"
+    "class Foo\n"
+    "class Wrap[X]\n"
+    "trait T1[U: (Key val & Boxed val)]\n"
+    "  fun f(): Wrap[U->Foo ref]\n"
+    "trait T2\n"
+    "  fun f(): Wrap[Foo val]\n"
+    "trait Both[U: (Key val & Boxed val)] is (T1[U] & T2)\n",
+    "class Key\n"
+    "class Boxed\n"
+    "class Foo\n"
+    "trait T1\n"
+    "  fun f[U: (Key val & Boxed val)](): U->Foo ref\n"
+    "trait T2\n"
+    "  fun f[U: (Key val & Boxed val)](): Foo val\n"
+    "trait Both is (T1 & T2)\n",
+    "class W[X]\n"
+    "interface GrowTwo[X]\n"
+    "  fun f(): GrowTwo[W[X]]\n"
+    "interface GrowThree[X]\n"
+    "  fun f(): GrowThree[W[X]]\n"
+    "class Impl\n"
+    "  fun f(): GrowThree[W[U8]] => f()\n"
+    "class Foo\n"
+    "trait T1[A: (Impl val & GrowTwo[U8] val), B: (A & Impl val)]\n"
+    "  fun f(): B->Foo ref\n"
+    "trait T2\n"
+    "  fun f(): Foo val\n"
+    "trait Both[A: (Impl val & GrowTwo[U8] val), B: (A & Impl val)]\n"
+    "  is (T1[A, B] & T2)\n",
+  };
+
+  const char* clash_errs[] = {
+    "clashing definitions for method 'f' provided, "
+    "local disambiguation required",
+    NULL
+  };
+
+  for(const char* src : clash_cases)
+  {
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    DO(test_expected_errors(src, "traits", clash_errs));
+  }
+
+  const char* guard_clash =
+    "class Key\n"
+    "class Boxed\n"
+    "class Foo\n"
+    "class Box[X: Any #any*]\n"
+    "trait T1[U: (Key val & Boxed val), X: Any #any*]\n"
+    "  fun f(): U8 => 0\n"
+    "  fun f(): U8 iftype X <: Box[U->Foo ref] val => 1\n"
+    "trait T2[X: Any #any*]\n"
+    "  fun f(): U8\n"
+    "  fun f(): U8 iftype X <: Box[Foo val] val\n"
+    "trait Both[U: (Key val & Boxed val), X: Any #any*]\n"
+    "  is (T1[U, X] & T2[X])\n";
+
+  const char* guard_errs[] = {
+    "provided types have different iftype specializations of method 'f'",
+    NULL
+  };
+  TearDown();
+  SetUp();
+  DO(test_expected_errors(guard_clash, "traits", guard_errs));
+
+  const char* alias_guard_clash =
+    "class Key\n"
+    "class Boxed\n"
+    "class Foo\n"
+    "class Box[X: Any #any*]\n"
+    "type Id[Z] is Z\n"
+    "trait T1[U: (Key val & Boxed val), X: Any #any*]\n"
+    "  fun f(): U8 => 0\n"
+    "  fun f(): U8 iftype X <: Box[Id[U->Foo ref]] val => 1\n"
+    "trait T2[X: Any #any*]\n"
+    "  fun f(): U8\n"
+    "  fun f(): U8 iftype X <: Box[Foo val] val\n"
+    "trait Both[U: (Key val & Boxed val), X: Any #any*]\n"
+    "  is (T1[U, X] & T2[X])\n";
+
+  TearDown();
+  SetUp();
+  DO(test_expected_errors(alias_guard_clash, "traits", guard_errs));
+
+  const char* constructable_clash =
+    "trait TB\n"
+    "class A is TB\n"
+    "class Foo\n"
+    "interface val Make\n"
+    "  new val create()\n"
+    "trait T1[T: (A val & TB val), X: Any val]\n"
+    "  fun f[M: X](m: M): T->Foo ref\n"
+    "trait T2\n"
+    "  fun f[M: Make val](m: M): Foo val\n"
+    "trait Both[T: (A val & TB val)] is (T1[T, Make val] & T2)\n";
+
+  TearDown();
+  SetUp();
+  DO(test_expected_error_with_frame(constructable_clash, "traits",
+    "clashing definitions for method 'f' provided, "
+    "local disambiguation required",
+    "a method type parameter has a constructable constraint in one "
+    "definition and not the other"));
+
+  const char* cant_run_ok =
+    "trait TB\n"
+    "class A is TB\n"
+    "class Foo\n"
+    "  new val create() => None\n"
+    "trait T1[P: Any val]\n"
+    "  fun f[X: P](): Any val => Foo\n"
+    "  fun f[X: P](): Foo val iftype P <: U8 and X <: String => Foo\n"
+    "trait T2[T: (A val & TB val), P: Any val]\n"
+    "  fun f[X: P](): Any val => Foo\n"
+    "  fun f[X: P](): T->Foo ref iftype P <: U8 and X <: String => Foo\n"
+    "trait Both[T: (A val & TB val), P: Any val] is (T1[P] & T2[T, P])\n";
+
+  TearDown();
+  SetUp();
+  TEST_COMPILE(cant_run_ok);
+
+  const char* cant_run_clash =
+    "class Key\n"
+    "class Boxed\n"
+    "class Foo\n"
+    "  new val create() => None\n"
+    "trait T1[P: Any val]\n"
+    "  fun f[X: P](): Any val => Foo\n"
+    "  fun f[X: P](): Foo val iftype P <: U8 and X <: String => Foo\n"
+    "trait T2[U: (Key val & Boxed val), P: Any val]\n"
+    "  fun f[X: P](): Any val => Foo\n"
+    "  fun f[X: P](): U->Foo ref iftype P <: U8 and X <: String => Foo\n"
+    "trait Both[U: (Key val & Boxed val), P: Any val] is (T1[P] & T2[U, P])\n";
+
+  TearDown();
+  SetUp();
+  DO(test_expected_errors(cant_run_clash, "traits", clash_errs));
+
+  const char* asym_cant_run_ok_decls =
+    "trait TB\n"
+    "class A is TB\n"
+    "class C\n"
+    "class Foo\n"
+    "  new val create() => None\n"
+    "trait TRun[P: Any #any, Q: Any #any, D: Any #any]\n"
+    "  fun f[M: (P & Q)](): (U8 | Foo val)\n"
+    "  fun f[M: (P & Q)](): U8 iftype P <: Q => 1\n"
+    "  fun f[M: (P & Q)](): Foo val iftype D <: Any #any => Foo\n"
+    "trait TCantRun[T: (A val & TB val), P: Any #any, Q: Any #any,\n"
+    "  D: Any #any]\n"
+    "  fun f[M: (P & Q)](): (U8 | Foo val)\n"
+    "  fun f[M: (P & Q)](): U8 iftype P <: Q => 1\n"
+    "  fun f[M: (P & Q)](): T->Foo ref iftype M <: P => Foo\n";
+
+  for(const char* both : {
+    "trait Both[T: (A val & TB val), Z: C #read, W: C #read, D: Any #any]\n"
+    "  is (TRun[Z, W, D] & TCantRun[T, Z, W, D])\n",
+    "trait Both[T: (A val & TB val), Z: C #read, W: C #read, D: Any #any]\n"
+    "  is (TCantRun[T, Z, W, D] & TRun[Z, W, D])\n"})
+  {
+    std::string src = std::string(asym_cant_run_ok_decls) + both;
+    SCOPED_TRACE(both);
+    TearDown();
+    SetUp();
+    TEST_COMPILE(src.c_str());
+  }
+
+  const char* asym_cant_run_clash_decls =
+    "class Key\n"
+    "class Boxed\n"
+    "class C\n"
+    "class Foo\n"
+    "  new val create() => None\n"
+    "trait TRun[P: Any #any, Q: Any #any, D: Any #any]\n"
+    "  fun f[M: (P & Q)](): (U8 | Foo val)\n"
+    "  fun f[M: (P & Q)](): U8 iftype P <: Q => 1\n"
+    "  fun f[M: (P & Q)](): Foo val iftype D <: Any #any => Foo\n"
+    "trait TCantRun[U: (Key val & Boxed val), P: Any #any, Q: Any #any,\n"
+    "  D: Any #any]\n"
+    "  fun f[M: (P & Q)](): (U8 | Foo val)\n"
+    "  fun f[M: (P & Q)](): U8 iftype P <: Q => 1\n"
+    "  fun f[M: (P & Q)](): U->Foo ref iftype M <: P => Foo\n";
+
+  for(const char* both : {
+    "trait Both[U: (Key val & Boxed val), Z: C #read, W: C #read,\n"
+    "  D: Any #any] is (TRun[Z, W, D] & TCantRun[U, Z, W, D])\n",
+    "trait Both[U: (Key val & Boxed val), Z: C #read, W: C #read,\n"
+    "  D: Any #any] is (TCantRun[U, Z, W, D] & TRun[Z, W, D])\n"})
+  {
+    std::string src = std::string(asym_cant_run_clash_decls) + both;
+    SCOPED_TRACE(both);
+    TearDown();
+    SetUp();
+    DO(test_expected_errors(src.c_str(), "traits", clash_errs));
+  }
+
+  const char* prim_this_guard_clash =
+    "class Foo\n"
+    "class Box[X]\n"
+    "trait T1\n"
+    "  fun f[X: Any #any](): U8 => 0\n"
+    "  fun f[X: Any #any](): U8 iftype X <: Box[this->Foo ref] val => 1\n"
+    "trait T2\n"
+    "  fun f[X: Any #any](): U8 => 0\n"
+    "  fun f[X: Any #any](): U8 iftype X <: Box[this->Foo box] val => 2\n"
+    "primitive P is (T1 & T2)\n"
+    "  fun f[X: Any #any](): U8 => 0\n";
+
+  TearDown();
+  SetUp();
+  DO(test_expected_errors(prim_this_guard_clash, "traits", guard_errs));
+
+  const char* prim_this_sig_clash =
+    "class Foo\n"
+    "trait T1\n"
+    "  fun f(x: this->(box->Foo ref)) => None\n"
+    "trait T2\n"
+    "  fun f(x: this->Foo ref) => None\n"
+    "primitive P is (T1 & T2)\n";
+
+  TearDown();
+  SetUp();
+  DO(test_expected_errors(prim_this_sig_clash, "traits", clash_errs));
 }

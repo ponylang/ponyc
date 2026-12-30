@@ -3506,32 +3506,104 @@ static ast_t* reduce_written_arrow(pass_opt_t* opt, ast_t* arrow,
   return r_ast;
 }
 
-void flatten_re_reduce_arrow(pass_opt_t* opt, ast_t** astp)
+static bool in_enclosing_arrow_spine(ast_t* arrow)
 {
-  if(!viewpoint_spine_contains_any_this(*astp))
-    return;
+  ast_t* child = arrow;
+  ast_t* parent = ast_parent(child);
 
-  bool has_tp = arrow_has_typeparam(*astp);
+  while(parent != NULL)
+  {
+    switch(ast_id(parent))
+    {
+      case TK_ARROW:
+        return true;
 
-  if(!has_tp && viewpoint_this_can_be_ref(opt))
-    return;
+      case TK_UNIONTYPE:
+      case TK_ISECTTYPE:
+      case TK_TUPLETYPE:
+        child = parent;
+        parent = ast_parent(child);
+        continue;
 
-  if(in_enclosing_arrow_or_alias(*astp) || in_constraint_viewpoint(*astp) ||
-    !viewpoint_can_reduce_arrow(*astp))
-    return;
+      default:
+        return false;
+    }
+  }
 
-  bool in_isect = viewpoint_entity_has_restricted_this(opt) &&
-    type_in_value_isect(*astp);
-  bool own_full = !viewpoint_this_can_be_ref(opt) &&
-    arrow_uses_own_full_this_range(*astp);
+  return false;
+}
 
-  if(!has_tp && (in_isect || own_full))
-    return;
+static bool flatten_re_reduce_arrow_impl(pass_opt_t* opt, ast_t** astp);
+
+static bool flatten_re_reduce_left_arrows(pass_opt_t* opt, ast_t** astp)
+{
+  if((astp == NULL) || (*astp == NULL))
+    return false;
+
+  switch(ast_id(*astp))
+  {
+    case TK_ARROW:
+      return flatten_re_reduce_arrow_impl(opt, astp);
+
+    case TK_UNIONTYPE:
+    case TK_ISECTTYPE:
+    case TK_TUPLETYPE:
+    {
+      bool changed = false;
+      ast_t* child = ast_child(*astp);
+
+      while(child != NULL)
+      {
+        ast_t* next = ast_sibling(child);
+        ast_t* cur = child;
+
+        if(flatten_re_reduce_left_arrows(opt, &cur))
+          changed = true;
+
+        child = next;
+      }
+
+      return changed;
+    }
+
+    default:
+      return false;
+  }
+}
+
+static bool flatten_re_reduce_arrow_impl(pass_opt_t* opt, ast_t** astp)
+{
+  bool has_this = viewpoint_spine_contains_any_this(*astp);
+
+  if(!has_this && !viewpoint_arrow_origin_deferred_in_flatten(*astp))
+    return false;
 
   ast_t* left = ast_child(*astp);
+  bool left_changed = flatten_re_reduce_left_arrows(opt, &left);
+
+  if(left_changed)
+    has_this = viewpoint_spine_contains_any_this(*astp);
+
+  bool has_tp = has_this && arrow_has_typeparam(*astp);
+
+  if(!left_changed && has_this && !has_tp && viewpoint_this_can_be_ref(opt))
+    return false;
+
+  if(!viewpoint_can_reduce_arrow(*astp))
+    return left_changed;
+
+  bool in_isect = has_this && viewpoint_entity_has_restricted_this(opt) &&
+    type_in_value_isect(*astp);
+  bool own_full = has_this && !viewpoint_this_can_be_ref(opt) &&
+    arrow_uses_own_full_this_range(*astp);
+
+  if(!left_changed && has_this && !has_tp && (in_isect || own_full))
+    return false;
+
+  left = ast_child(*astp);
   ast_t* right = ast_sibling(left);
 
-  if((ast_id(left) == TK_THISTYPE) &&
+  if(has_this && (ast_id(left) == TK_THISTYPE) &&
     ((ast_id(right) == TK_TYPEPARAMREF) || (ast_id(right) == TK_NOMINAL)) &&
     arrow_mods_empty(*astp) && (ast_arrow_view_ctx(*astp) == NULL))
   {
@@ -3549,25 +3621,37 @@ void flatten_re_reduce_arrow(pass_opt_t* opt, ast_t** astp)
     opt->check.in_isect_norm = saved_isect;
 
     if(simp == *astp)
-      return;
+      return left_changed;
 
     copy_arrow_flags(simp, *astp);
     ast_replace(astp, simp);
-    return;
+    *astp = typeexpr_hoist_same_kind_child(*astp);
+    return true;
   }
 
   ast_t* r_ast = reduce_written_arrow(opt, *astp, false, in_isect, own_full);
 
   if(r_ast == NULL)
-    return;
+    return left_changed;
 
   if(type_same_tree(r_ast, *astp))
   {
     ast_free_unattached(r_ast);
-    return;
+    return left_changed;
   }
 
   ast_replace(astp, r_ast);
+  *astp = typeexpr_hoist_same_kind_child(*astp);
+  return true;
+}
+
+void flatten_re_reduce_arrow(pass_opt_t* opt, ast_t** astp)
+{
+  if(in_enclosing_arrow_spine(*astp) || in_enclosing_arrow_or_alias(*astp) ||
+    in_constraint_viewpoint(*astp))
+    return;
+
+  flatten_re_reduce_arrow_impl(opt, astp);
 }
 
 void flatten_re_reduce_arrows_in_tree(pass_opt_t* opt, ast_t** astp)
@@ -3586,6 +3670,237 @@ void flatten_re_reduce_arrows_in_tree(pass_opt_t* opt, ast_t** astp)
 
   if(ast_id(*astp) == TK_ARROW)
     flatten_re_reduce_arrow(opt, astp);
+}
+
+static bool check_embed_type_node(pass_opt_t* opt, ast_t* type, ast_t* error_at,
+  bool allow_deferred)
+{
+  bool ok = true;
+  ast_t* check_type = type;
+  ast_t* unfolded = NULL;
+
+  if(ast_id(type) == TK_TYPEALIASREF)
+  {
+    unfolded = typealias_unfold(type);
+    if(unfolded != NULL)
+      check_type = unfolded;
+    else
+      ok = false;
+  }
+
+  if(allow_deferred && ok && (ast_id(check_type) == TK_ARROW) &&
+    viewpoint_arrow_origin_deferred_in_flatten(check_type))
+  {
+    ast_free_unattached(unfolded);
+    return true;
+  }
+
+  if(ok &&
+    (ast_id(check_type) != TK_NOMINAL ||
+      is_pointer(check_type) || is_nullable_pointer(check_type)))
+    ok = false;
+
+  if(ok)
+  {
+    ast_t* def = (ast_t*)ast_data(check_type);
+
+    if(def == NULL)
+    {
+      ok = false;
+    } else {
+      switch(ast_id(def))
+      {
+        case TK_STRUCT:
+        case TK_CLASS:
+          break;
+
+        default:
+          ok = false;
+          break;
+      }
+    }
+  }
+
+  if(!ok)
+  {
+    ast_free_unattached(unfolded);
+    ast_error(opt->check.errors, error_at,
+      "embedded fields must be classes or structs");
+    return false;
+  }
+
+  if(cap_single(check_type) == TK_TAG)
+  {
+    ast_free_unattached(unfolded);
+    ast_error(opt->check.errors, error_at, "embedded fields cannot be tag");
+    return false;
+  }
+
+  ast_free_unattached(unfolded);
+  return true;
+}
+
+static bool check_embed_type(pass_opt_t* opt, ast_t* ast)
+{
+  AST_GET_CHILDREN(ast, id, type, init);
+  (void)id;
+  (void)init;
+  return check_embed_type_node(opt, type, type, true);
+}
+
+ast_t* flatten_re_reduce_deferred_copy(pass_opt_t* opt, ast_t* type)
+{
+  bool saved_comparing = opt->check.comparing_methods;
+
+  if(!viewpoint_this_can_be_ref(opt) && arrow_uses_own_full_this_range(type))
+    opt->check.comparing_methods = true;
+
+  ast_t* tmp = (ast_id(type) == TK_TYPEALIASREF) ?
+    typealias_unfold(type) : ast_dup(type);
+
+  if((tmp != NULL) && (ast_id(tmp) == TK_ARROW))
+    flatten_re_reduce_arrows_in_tree(opt, &tmp);
+
+  opt->check.comparing_methods = saved_comparing;
+  return tmp;
+}
+
+static bool type_may_have_arrow_arg(ast_t* type)
+{
+  if(type == NULL)
+    return false;
+
+  switch(ast_id(type))
+  {
+    case TK_ARROW:
+    case TK_TYPEALIASREF:
+      return true;
+
+    case TK_TYPEARGS:
+    case TK_UNIONTYPE:
+    case TK_ISECTTYPE:
+    case TK_TUPLETYPE:
+      for(ast_t* child = ast_child(type); child != NULL;
+        child = ast_sibling(child))
+      {
+        if(type_may_have_arrow_arg(child))
+          return true;
+      }
+
+      return false;
+
+    default:
+      return false;
+  }
+}
+
+bool flatten_type_may_have_deferred_arrow(ast_t* type)
+{
+  if(type == NULL)
+    return false;
+
+  if(ast_id(type) == TK_ARROW)
+    return viewpoint_arrow_origin_deferred_in_flatten(type);
+
+  if(ast_id(type) == TK_TYPEALIASREF)
+  {
+    ast_t* def = (ast_t*)ast_data(type);
+    return (def != NULL) && (ast_id(def) == TK_TYPE) &&
+      (typealias_body_has_cap_reachable_arrow(def) ||
+        type_may_have_arrow_arg(ast_childidx(type, 1)));
+  }
+
+  return false;
+}
+
+bool flatten_finalize_deferred_arrows(ast_t* ast, pass_opt_t* opt)
+{
+  if((ast == NULL) || ast_checkflag(ast, AST_FLAG_PRESERVE))
+    return true;
+
+  switch(ast_id(ast))
+  {
+    case TK_PROGRAM:
+    case TK_MODULE:
+    case TK_FILE:
+    case TK_PRIMITIVE:
+    case TK_STRUCT:
+    case TK_CLASS:
+    case TK_ACTOR:
+    case TK_TRAIT:
+    case TK_INTERFACE:
+    case TK_MEMBERS:
+    case TK_METHODGROUP:
+      break;
+
+    case TK_EMBED:
+    {
+      ast_t* type = ast_childidx(ast, 1);
+
+      if(!flatten_type_may_have_deferred_arrow(type))
+        return true;
+
+      unfold_scope_begin();
+      ast_t* tmp = flatten_re_reduce_deferred_copy(opt, type);
+
+      if(tmp == NULL)
+      {
+        bool ok = check_embed_type_node(opt, type, type, false);
+        unfold_scope_end();
+        return ok;
+      }
+
+      bool ok = check_embed_type_node(opt, tmp, type, false);
+      ast_free_unattached(tmp);
+      unfold_scope_end();
+      return ok;
+    }
+
+    case TK_FUN:
+    {
+      if(ast_id(ast_childidx(ast, 7)) == TK_NONE)
+        return true;
+
+      ast_t* result = ast_childidx(ast, 4);
+
+      if(flatten_type_may_have_deferred_arrow(result))
+      {
+        bool pop_fun = frame_push(&opt->check, ast);
+        unfold_scope_begin();
+        ast_t* tmp = flatten_re_reduce_deferred_copy(opt, result);
+
+        if(tmp != NULL)
+        {
+          sugar_fun_body_with_result(ast, tmp, opt);
+          ast_free_unattached(tmp);
+        }
+
+        unfold_scope_end();
+
+        if(pop_fun)
+          frame_pop(&opt->check);
+      }
+
+      return true;
+    }
+
+    default:
+      return true;
+  }
+
+  bool pop = frame_push(&opt->check, ast);
+  bool ok = true;
+
+  for(ast_t* child = ast_child(ast); child != NULL; child = ast_sibling(child))
+  {
+    if(!flatten_finalize_deferred_arrows(child, opt))
+      ok = false;
+  }
+
+  if(pop)
+    frame_pop(&opt->check);
+
+  return ok;
 }
 
 static ast_result_t flatten_arrow(pass_opt_t* opt, ast_t** astp)
@@ -4148,68 +4463,7 @@ ast_result_t pass_flatten(ast_t** astp, pass_opt_t* options)
     }
 
     case TK_EMBED:
-    {
-      // An embedded field must have a known, class type.
-      AST_GET_CHILDREN(ast, id, type, init);
-      bool ok = true;
-
-      // Unfold type aliases to check the underlying type.
-      ast_t* check_type = type;
-      ast_t* unfolded = NULL;
-
-      if(ast_id(type) == TK_TYPEALIASREF)
-      {
-        unfolded = typealias_unfold(type);
-        if(unfolded != NULL)
-          check_type = unfolded;
-        else
-          ok = false;
-      }
-
-      if(ok &&
-        (ast_id(check_type) != TK_NOMINAL ||
-          is_pointer(check_type) || is_nullable_pointer(check_type)))
-        ok = false;
-
-      if(ok)
-      {
-        ast_t* def = (ast_t*)ast_data(check_type);
-
-        if(def == NULL)
-        {
-          ok = false;
-        } else {
-          switch(ast_id(def))
-          {
-            case TK_STRUCT:
-            case TK_CLASS:
-              break;
-
-            default:
-              ok = false;
-              break;
-          }
-        }
-      }
-
-      if(!ok)
-      {
-        ast_free_unattached(unfolded);
-        ast_error(options->check.errors, type,
-          "embedded fields must be classes or structs");
-        return AST_ERROR;
-      }
-
-      if(cap_single(check_type) == TK_TAG)
-      {
-        ast_free_unattached(unfolded);
-        ast_error(options->check.errors, type, "embedded fields cannot be tag");
-        return AST_ERROR;
-      }
-
-      ast_free_unattached(unfolded);
-      return AST_OK;
-    }
+      return check_embed_type(options, ast) ? AST_OK : AST_ERROR;
 
     case TK_ACTOR:
     case TK_CLASS:

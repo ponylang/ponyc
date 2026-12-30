@@ -166,16 +166,16 @@ static bool verify_assign(pass_opt_t* opt, ast_t* ast)
 
 // Whether `ref`, a reference to a local, is the receiver of a constructor call,
 // and only names the type to construct.
-static bool names_constructed_type(ast_t* ref)
+static bool names_constructed_type(ast_t* ref, pass_opt_t* opt)
 {
   ast_t* parent = ast_parent(ref);
   return ((ast_id(parent) == TK_NEWREF) || (ast_id(parent) == TK_NEWBEREF)) &&
-    refer_def_names_constructor((ast_t*)ast_data(ref), ast_sibling(ref));
+    refer_def_names_constructor((ast_t*)ast_data(ref), ast_sibling(ref), opt);
 }
 
 static bool verify_local_ref(pass_opt_t* opt, ast_t* ast)
 {
-  if(!refer_in_own_initialiser(ast) || names_constructed_type(ast))
+  if(!refer_in_own_initialiser(ast) || names_constructed_type(ast, opt))
     return true;
 
   ast_error(opt->check.errors, ast,

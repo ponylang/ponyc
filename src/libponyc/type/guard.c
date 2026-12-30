@@ -14529,10 +14529,12 @@ static guard_rel_t guard_types_agree_rec(ast_t* a, ast_t* b,
 
   if(drop_views)
   {
-    while(ast_id(a) == TK_ARROW)
+    while((ast_id(a) == TK_ARROW) &&
+      !viewpoint_arrow_origin_has_declared_unsat(a, opt))
       a = ast_childidx(a, 1);
 
-    while(ast_id(b) == TK_ARROW)
+    while((ast_id(b) == TK_ARROW) &&
+      !viewpoint_arrow_origin_has_declared_unsat(b, opt))
       b = ast_childidx(b, 1);
   }
 
@@ -14707,15 +14709,23 @@ bool guard_equivalent_types_merge(ast_t* a, ast_t* b, pass_opt_t* opt)
 guard_rel_t guard_equivalent_types_merge_3val(ast_t* a, ast_t* b,
   pass_opt_t* opt)
 {
-  return guard_types_agree_in(a, b, AGREE_EQUIVALENT, opt);
+  guard_rel_t rel = guard_types_agree_in(a, b, AGREE_EQUIVALENT, opt);
+
+  if((rel == GUARD_REL_YES) &&
+    !viewpoint_same_declared_unsat_origins(a, b, opt))
+    return GUARD_REL_NO;
+
+  return rel;
 }
 
 bool guard_equivalent_types_merge_as_written(ast_t* a, ast_t* b,
   pass_opt_t* opt)
 {
   // The comparison gives up on a very large type, even with itself.
-  return type_same_tree(a, b) || (guard_types_agree_in(a, b,
-    AGREE_MERGE_EQUIVALENT, opt) == GUARD_REL_YES);
+  return type_same_tree(a, b) ||
+    ((guard_types_agree_in(a, b, AGREE_MERGE_EQUIVALENT, opt) ==
+      GUARD_REL_YES) &&
+      viewpoint_same_declared_unsat_origins(a, b, opt));
 }
 
 // Whether `type` names a type parameter with a lower bound, such as an A in an
@@ -14803,7 +14813,8 @@ bool guard_type_is_more_specific(ast_t* a, ast_t* b, bool* undecided,
   if((res == GUARD_REL_INDETERMINATE) && (undecided != NULL))
     *undecided = true;
 
-  return res == GUARD_REL_YES;
+  return (res == GUARD_REL_YES) &&
+    !viewpoint_erases_declared_unsat_origin(b, a, opt);
 }
 
 // The parts of one alternative of a guard: the clauses of an `and` guard, or
@@ -20167,11 +20178,7 @@ static capset_t guard_constraint_exact_capset_ctx(ast_t* tp,
       if(min_cycle_depth != NULL)
         *min_cycle_depth = 0;
 
-      *status = CAPSET_CAP_UNDECIDED;
-
-      if(sat_undecided)
-        *status |= CAPSET_SAT_UNDECIDED;
-
+      *status = CAPSET_CAP_UNDECIDED | CAPSET_SAT_UNDECIDED;
       exact = CAPSET_NONE;
       undecided = CAPSET_ANY_STAR;
     } else if(complete && (count == 0)) {
@@ -20234,7 +20241,7 @@ done:
     if(min_cycle_depth != NULL)
       *min_cycle_depth = 0;
 
-    if(sat_undecided)
+    if(sat_undecided || (exact == CAPSET_NONE))
       *status |= CAPSET_SAT_UNDECIDED;
 
     // With two capabilities that a type argument can have, there is no single
@@ -20258,6 +20265,13 @@ done:
     opt->check.comparing_methods = saved_comparing;
 
   return exact;
+}
+
+static __pony_thread_local unsigned capset_solve_depth = 0;
+
+bool guard_in_capset_solve(void)
+{
+  return capset_solve_depth > 0;
 }
 
 static void guard_tp_capset_bounds_ex(ast_t* tp, bool witness_only,
@@ -20287,6 +20301,14 @@ static void guard_tp_capset_bounds_ex(ast_t* tp, bool witness_only,
     return;
   }
 
+  if(capset_solve_depth > 0)
+  {
+    *out_certain = CAPSET_NONE;
+    *out_possible = CAPSET_ANY_STAR;
+    *out_sat_indet = true;
+    return;
+  }
+
   bool saved_undecided = (opt != NULL) ? opt->check.undecided_caps : false;
   unfold_scope_begin();
   exact_capset_ctx_t ctx;
@@ -20295,8 +20317,10 @@ static void guard_tp_capset_bounds_ex(ast_t* tp, bool witness_only,
   capset_status_t status = CAPSET_DECIDED;
   capset_t exact_bits = CAPSET_NONE;
   capset_t undecided_bits = CAPSET_NONE;
+  capset_solve_depth++;
   guard_constraint_exact_capset_ctx(target, &min_cycle_depth, &ctx, &status,
     &exact_bits, &undecided_bits, witness_only, opt);
+  capset_solve_depth--;
   exact_capset_ctx_free(&ctx);
   unfold_scope_end();
 
@@ -20317,6 +20341,21 @@ void guard_constraint_capset_bounds(ast_t* tp, capset_t* out_certain,
 
 guard_rel_t guard_constraint_capset_unsat(ast_t* tp, pass_opt_t* opt)
 {
+  if(tp != NULL)
+  {
+    ast_t* target = guard_capset_tp_target(tp);
+    capset_t cached = CAPSET_NONE;
+
+    if((target != NULL) && !typeparam_is_temporary(target) &&
+      program_get_typeparam_canon(target, &cached))
+    {
+      if((program_typeparam_canon_status(target) & CAPSET_SAT_UNDECIDED) != 0)
+        return GUARD_REL_INDETERMINATE;
+
+      return (cached == CAPSET_NONE) ? GUARD_REL_YES : GUARD_REL_NO;
+    }
+  }
+
   capset_t certain = CAPSET_NONE;
   capset_t possible = CAPSET_NONE;
   bool sat_indet = false;
@@ -20338,8 +20377,10 @@ capset_t guard_constraint_exact_capset(ast_t* tp, pass_opt_t* opt,
   exact_capset_ctx_t ctx;
   exact_capset_ctx_init(&ctx, cache_deps);
   size_t min_cycle_depth = SIZE_MAX;
+  capset_solve_depth++;
   capset_t exact = guard_constraint_exact_capset_ctx(tp, &min_cycle_depth,
     &ctx, status, NULL, NULL, false, opt);
+  capset_solve_depth--;
 
   if((opt != NULL) && ((*status & CAPSET_CAP_UNDECIDED) != 0))
     opt->check.undecided_caps = true;

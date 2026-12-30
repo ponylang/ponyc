@@ -23,9 +23,16 @@ void fun_defaults(ast_t* ast, pass_opt_t* opt);
  *
  * A second call changes nothing, unless the result type wasn't known to be None
  * at the first call. An alias is known to be None after name resolution, and a
- * viewpoint such as this->None once the flatten pass has reduced it.
+ * viewpoint such as `this->None` or a deferred `T->None` once the flatten pass
+ * or post-PASS_TRAITS reduction reduces it.
  */
 void sugar_fun_body(ast_t* ast, pass_opt_t* opt);
+
+/**
+ * Like sugar_fun_body, but inspects `result` instead of `ast`'s result child
+ * so callers can check a reduced copy without mutating `ast`'s return type.
+ */
+void sugar_fun_body_with_result(ast_t* ast, ast_t* result, pass_opt_t* opt);
 
 // The internal annotation on the object literal expand_location makes, and on
 // the type made from it.
