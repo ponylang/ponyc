@@ -848,6 +848,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix false complexity errors for recursive type aliases with lambda types and viewpoints ([PR #9585](https://github.com/ponylang/ponyc/pull/9585))
 - Fix non-capturing lambda identity with type aliases that discard `this->` ([PR #9586](https://github.com/ponylang/ponyc/pull/9586))
 - Fix capability-set bounds on type alias parameters in lambda types ([PR #9587](https://github.com/ponylang/ponyc/pull/9587))
+- Fix constructable type parameters in lambda types written through type aliases ([PR #9592](https://github.com/ponylang/ponyc/pull/9592))
 
 ### Added
 
