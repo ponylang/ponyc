@@ -861,6 +861,36 @@ static bool gets_not_constructable(ast_t* ref, ast_t* typearg)
     (ast_checkflag(ref, AST_FLAG_NOT_CONSTRUCTABLE) || !is_constructable(def));
 }
 
+// Whether `type` has a type alias or intersection outside nominal type
+// arguments. Deferring reduction of such arrows during default-argument
+// reification keeps them intact until PASS_FLATTEN or expr_nominal checks
+// viewed alias intersections, matching top-level PASS_NAME_RESOLUTION before
+// PASS_TYPEALIAS_RECURSION.
+static bool arrow_has_alias_or_isect(ast_t* type)
+{
+  switch(ast_id(type))
+  {
+    case TK_TYPEALIASREF:
+    case TK_ISECTTYPE:
+      return true;
+
+    case TK_UNIONTYPE:
+    case TK_TUPLETYPE:
+    case TK_ARROW:
+      for(ast_t* child = ast_child(type); child != NULL;
+        child = ast_sibling(child))
+      {
+        if(arrow_has_alias_or_isect(child))
+          return true;
+      }
+
+      return false;
+
+    default:
+      return false;
+  }
+}
+
 typedef enum
 {
   REIFY_ARROWS_REDUCE,
@@ -869,7 +899,7 @@ typedef enum
 } reify_arrow_mode_t;
 
 static void reify_typeparamref(pass_opt_t* opt, ast_t** astp, ast_t* typeparams,
-  ast_t* typeargs, reify_arrow_mode_t arrow_mode,
+  ast_t* typeargs, reify_arrow_mode_t arrow_mode, bool defer_alias_arrows,
   typealias_precheck_t** prechecks, bool in_typeargs)
 {
   ast_t* ast = *astp;
@@ -885,7 +915,8 @@ static void reify_typeparamref(pass_opt_t* opt, ast_t** astp, ast_t* typeparams,
   bool arg_in_typeargs = in_typeargs || viewpoint_in_typeargs(ast);
   ast_t* reduced = NULL;
 
-  if((arrow_mode == REIFY_ARROWS_REDUCE) && reify_has_any_arrow(typearg))
+  if((arrow_mode == REIFY_ARROWS_REDUCE) && !defer_alias_arrows &&
+    reify_has_any_arrow(typearg))
   {
     reduced = ast_dup(typearg);
     reify_reduce_all_arrows(&reduced, arg_in_typeargs, opt);
@@ -991,24 +1022,47 @@ static bool default_is_not_constructable(ast_t* typeparam, ast_t* reified,
 }
 
 static ast_t* reify_impl(ast_t* ast, ast_t* typeparams, ast_t* typeargs,
-  reify_arrow_mode_t arrow_mode, typealias_precheck_t** prechecks,
-  bool in_typeargs, bool canonicalize_unused, bool root_in_constraint,
-  pass_opt_t* opt, bool duplicate);
+  reify_arrow_mode_t arrow_mode, bool defer_alias_arrows,
+  typealias_precheck_t** prechecks, bool in_typeargs, bool canonicalize_unused,
+  bool root_in_constraint, pass_opt_t* opt, bool duplicate);
 
 // Reifies `defarg`, a reference to an alias that is the default of an alias's
 // type parameter. AST_FLAG_NOT_CONSTRUCTABLE only stays on a type in a place
 // where it counts, so this does it in the type arguments of an alias.
 static ast_t* reify_alias_default(ast_t* defarg, ast_t* typeparams,
-  ast_t* typeargs, pass_opt_t* opt)
+  ast_t* typeargs, bool defer_alias_arrows, pass_opt_t* opt)
 {
   ast_t* ref = ast_from(defarg, TK_TYPEALIASREF);
   ast_t* args = ast_from(defarg, TK_TYPEARGS);
   ast_add(ref, args);
   ast_add(args, defarg);
-  reify_impl(args, typeparams, typeargs, REIFY_ARROWS_REDUCE, NULL, true,
-    false, false, opt, false);
+  reify_impl(args, typeparams, typeargs, REIFY_ARROWS_REDUCE,
+    defer_alias_arrows, NULL, true, false, false, opt, false);
   ast_t* reified = ast_pop(args);
   ast_free(ref);
+  return reified;
+}
+
+static ast_t* reify_default_impl(ast_t* typeparam, ast_t* typeparams,
+  ast_t* typeargs_so_far, bool defer_alias_arrows, pass_opt_t* opt)
+{
+  ast_t* defarg = ast_childidx(typeparam, 2);
+
+  if(ast_id(defarg) == TK_NONE)
+    return NULL;
+
+  if(is_alias_typeparam(typeparam) && (ast_id(defarg) == TK_TYPEALIASREF))
+    return reify_alias_default(defarg, typeparams, typeargs_so_far,
+      defer_alias_arrows, opt);
+
+  ast_t* reified = reify_impl(defarg, typeparams, typeargs_so_far,
+    REIFY_ARROWS_REDUCE, defer_alias_arrows, NULL, true, false, false, opt,
+    true);
+
+  if(default_is_not_constructable(typeparam, reified, typeparams,
+    typeargs_so_far))
+    ast_setflag(reified, AST_FLAG_NOT_CONSTRUCTABLE);
+
   return reified;
 }
 
@@ -1018,22 +1072,7 @@ static ast_t* reify_alias_default(ast_t* defarg, ast_t* typeparams,
 ast_t* reify_default(ast_t* typeparam, ast_t* typeparams,
   ast_t* typeargs_so_far, pass_opt_t* opt)
 {
-  ast_t* defarg = ast_childidx(typeparam, 2);
-
-  if(ast_id(defarg) == TK_NONE)
-    return NULL;
-
-  if(is_alias_typeparam(typeparam) && (ast_id(defarg) == TK_TYPEALIASREF))
-    return reify_alias_default(defarg, typeparams, typeargs_so_far, opt);
-
-  ast_t* reified = reify_impl(defarg, typeparams, typeargs_so_far,
-    REIFY_ARROWS_REDUCE, NULL, true, false, false, opt, true);
-
-  if(default_is_not_constructable(typeparam, reified, typeparams,
-    typeargs_so_far))
-    ast_setflag(reified, AST_FLAG_NOT_CONSTRUCTABLE);
-
-  return reified;
+  return reify_default_impl(typeparam, typeparams, typeargs_so_far, false, opt);
 }
 
 bool defaults_supply_all_typeargs(ast_t* typeparams, pass_opt_t* opt)
@@ -1044,8 +1083,8 @@ bool defaults_supply_all_typeargs(ast_t* typeparams, pass_opt_t* opt)
   return ok;
 }
 
-bool reify_defaults(ast_t* typeparams, ast_t* typeargs, bool errors,
-  pass_opt_t* opt)
+static bool reify_defaults_impl(ast_t* typeparams, ast_t* typeargs,
+  bool errors, bool defer_alias_arrows, pass_opt_t* opt)
 {
   pony_assert(
     (ast_id(typeparams) == TK_TYPEPARAMS) ||
@@ -1096,7 +1135,8 @@ bool reify_defaults(ast_t* typeparams, ast_t* typeargs, bool errors,
       return false;
     }
 
-    ast_t* reified = reify_default(typeparam, typeparams, typeargs, opt);
+    ast_t* reified = reify_default_impl(typeparam, typeparams, typeargs,
+      defer_alias_arrows, opt);
 
     if(reified == NULL)
       break;
@@ -1118,6 +1158,18 @@ bool reify_defaults(ast_t* typeparams, ast_t* typeargs, bool errors,
   }
 
   return true;
+}
+
+bool reify_defaults(ast_t* typeparams, ast_t* typeargs, bool errors,
+  pass_opt_t* opt)
+{
+  return reify_defaults_impl(typeparams, typeargs, errors, false, opt);
+}
+
+bool reify_defaults_defer_arrows(ast_t* typeparams, ast_t* typeargs,
+  bool errors, pass_opt_t* opt)
+{
+  return reify_defaults_impl(typeparams, typeargs, errors, true, opt);
 }
 
 static bool written_same_type(ast_t* a, ast_t* b, void* env)
@@ -1672,14 +1724,15 @@ static void replace_unused_alias_arg(ast_t** argp, ast_t* replacement)
 }
 
 static void reify_ast_impl(ast_t** astp, ast_t* typeparams, ast_t* typeargs,
-  reify_arrow_mode_t arrow_mode, typealias_precheck_t** prechecks,
-  bool in_typeargs, bool canonicalize_unused, bool in_constraint_isect,
-  bool restricted_this, pass_opt_t* opt);
+  reify_arrow_mode_t arrow_mode, bool defer_alias_arrows,
+  typealias_precheck_t** prechecks, bool in_typeargs, bool canonicalize_unused,
+  bool in_constraint_isect, bool restricted_this, pass_opt_t* opt);
 
 typedef struct reify_env_t
 {
   ast_t* typeparams;
   ast_t* typeargs;
+  bool defer_alias_arrows;
   bool canonicalize_unused;
   bool restricted_this;
   pass_opt_t* opt;
@@ -1691,14 +1744,14 @@ static void reify_ctx_type(ast_t** typep, void* env)
 {
   reify_env_t* e = (reify_env_t*)env;
   reify_ast_impl(typep, e->typeparams, e->typeargs,
-    REIFY_ARROWS_DEFER_STRUCTURAL, NULL, false, e->canonicalize_unused, false,
-    e->restricted_this, e->opt);
+    REIFY_ARROWS_DEFER_STRUCTURAL, e->defer_alias_arrows, NULL, false,
+    e->canonicalize_unused, false, e->restricted_this, e->opt);
 }
 
 static void reify_ast_impl(ast_t** astp, ast_t* typeparams, ast_t* typeargs,
-  reify_arrow_mode_t arrow_mode, typealias_precheck_t** prechecks,
-  bool in_typeargs, bool canonicalize_unused, bool in_constraint_isect,
-  bool restricted_this, pass_opt_t* opt)
+  reify_arrow_mode_t arrow_mode, bool defer_alias_arrows,
+  typealias_precheck_t** prechecks, bool in_typeargs, bool canonicalize_unused,
+  bool in_constraint_isect, bool restricted_this, pass_opt_t* opt)
 {
   ast_t* ast = *astp;
   ast_t* child = ast_child(ast);
@@ -1750,8 +1803,9 @@ static void reify_ast_impl(ast_t** astp, ast_t* typeparams, ast_t* typeargs,
     ast_t* alias = (ast_id(left) == TK_TYPEALIASREF) ? ast_dup(left) : NULL;
     reify_arrow_mode_t left_mode = (arrow_mode == REIFY_ARROWS_DEFER_ALL) ?
       REIFY_ARROWS_DEFER_ALL : REIFY_ARROWS_REDUCE;
-    reify_ast_impl(&left, typeparams, typeargs, left_mode, prechecks, false,
-      canonicalize_unused, in_constraint_isect, restricted_this, opt);
+    reify_ast_impl(&left, typeparams, typeargs, left_mode, defer_alias_arrows,
+      prechecks, false, canonicalize_unused, in_constraint_isect,
+      restricted_this, opt);
 
     // A left side that reification replaced, by substitution or by rebuilding
     // an inner arrow, is the compiler's, and so is what an alias stands for
@@ -1765,12 +1819,12 @@ static void reify_ast_impl(ast_t** astp, ast_t* typeparams, ast_t* typeargs,
 
     reify_arrow_mode_t right_mode = (arrow_mode == REIFY_ARROWS_DEFER_ALL) ?
       REIFY_ARROWS_DEFER_ALL : REIFY_ARROWS_DEFER_STRUCTURAL;
-    reify_ast_impl(&right, typeparams, typeargs, right_mode, prechecks,
-      in_typeargs, canonicalize_unused, in_constraint_isect, restricted_this,
-      opt);
+    reify_ast_impl(&right, typeparams, typeargs, right_mode, defer_alias_arrows,
+      prechecks, in_typeargs, canonicalize_unused, in_constraint_isect,
+      restricted_this, opt);
 
-    reify_env_t env = {typeparams, typeargs, canonicalize_unused,
-      restricted_this, opt};
+    reify_env_t env = {typeparams, typeargs, defer_alias_arrows,
+      canonicalize_unused, restricted_this, opt};
     viewpoint_ctx_each_type(ast, reify_ctx_type, &env);
   } else {
     reify_arrow_mode_t child_mode = REIFY_ARROWS_REDUCE;
@@ -1881,9 +1935,9 @@ static void reify_ast_impl(ast_t** astp, ast_t* typeparams, ast_t* typeargs,
         peel_unused[idx] = linked ? PEEL_LINKED : PEEL_UNLINKED;
       }
 
-      reify_ast_impl(&child, typeparams, typeargs, arg_mode, arg_prechecks,
-        child_in_typeargs, canonicalize_unused, child_in_constraint,
-        restricted_this, opt);
+      reify_ast_impl(&child, typeparams, typeargs, arg_mode, defer_alias_arrows,
+        arg_prechecks, child_in_typeargs, canonicalize_unused,
+        child_in_constraint, restricted_this, opt);
       child = ast_sibling(child);
       idx++;
     }
@@ -1974,8 +2028,8 @@ static void reify_ast_impl(ast_t** astp, ast_t* typeparams, ast_t* typeargs,
   {
     reify_arrow_mode_t type_mode = (arrow_mode == REIFY_ARROWS_DEFER_ALL) ?
       REIFY_ARROWS_DEFER_ALL : REIFY_ARROWS_REDUCE;
-    reify_ast_impl(&type, typeparams, typeargs, type_mode, prechecks, false,
-      canonicalize_unused, false, restricted_this, opt);
+    reify_ast_impl(&type, typeparams, typeargs, type_mode, defer_alias_arrows,
+      prechecks, false, canonicalize_unused, false, restricted_this, opt);
   }
 
   // A reified copy can land in a different type context (such as a primitive
@@ -1989,11 +2043,12 @@ static void reify_ast_impl(ast_t** astp, ast_t* typeparams, ast_t* typeargs,
   {
     case TK_TYPEPARAMREF:
       reify_typeparamref(opt, astp, typeparams, typeargs, arrow_mode,
-        prechecks, in_typeargs);
+        defer_alias_arrows, prechecks, in_typeargs);
       break;
 
     case TK_ARROW:
-      if(arrow_mode == REIFY_ARROWS_REDUCE)
+      if((arrow_mode == REIFY_ARROWS_REDUCE) &&
+        (!defer_alias_arrows || !arrow_has_alias_or_isect(ast)))
         reify_arrow(astp, in_typeargs || viewpoint_in_typeargs(ast), opt);
       break;
 
@@ -2030,9 +2085,9 @@ static void reify_ast_impl(ast_t** astp, ast_t* typeparams, ast_t* typeargs,
 }
 
 static ast_t* reify_impl(ast_t* ast, ast_t* typeparams, ast_t* typeargs,
-  reify_arrow_mode_t arrow_mode, typealias_precheck_t** prechecks,
-  bool in_typeargs, bool canonicalize_unused, bool root_in_constraint,
-  pass_opt_t* opt, bool duplicate)
+  reify_arrow_mode_t arrow_mode, bool defer_alias_arrows,
+  typealias_precheck_t** prechecks, bool in_typeargs, bool canonicalize_unused,
+  bool root_in_constraint, pass_opt_t* opt, bool duplicate)
 {
   (void)opt;
   pony_assert(
@@ -2053,22 +2108,23 @@ static ast_t* reify_impl(ast_t* ast, ast_t* typeparams, ast_t* typeargs,
   else
     r_ast = ast;
 
-  reify_ast_impl(&r_ast, typeparams, typeargs, arrow_mode, prechecks,
-    in_typeargs, canonicalize_unused, in_constraint, restricted_this, opt);
+  reify_ast_impl(&r_ast, typeparams, typeargs, arrow_mode, defer_alias_arrows,
+    prechecks, in_typeargs, canonicalize_unused, in_constraint,
+    restricted_this, opt);
   return r_ast;
 }
 
 ast_t* reify(ast_t* ast, ast_t* typeparams, ast_t* typeargs, pass_opt_t* opt,
   bool duplicate)
 {
-  return reify_impl(ast, typeparams, typeargs, REIFY_ARROWS_REDUCE, NULL,
+  return reify_impl(ast, typeparams, typeargs, REIFY_ARROWS_REDUCE, false, NULL,
     false, true, false, opt, duplicate);
 }
 
 ast_t* reify_keep_unused(ast_t* ast, ast_t* typeparams, ast_t* typeargs,
   pass_opt_t* opt, bool duplicate)
 {
-  return reify_impl(ast, typeparams, typeargs, REIFY_ARROWS_REDUCE, NULL,
+  return reify_impl(ast, typeparams, typeargs, REIFY_ARROWS_REDUCE, false, NULL,
     false, false, false, opt, duplicate);
 }
 
@@ -2076,14 +2132,14 @@ ast_t* reify_defer_arrows(ast_t* ast, ast_t* typeparams, ast_t* typeargs,
   pass_opt_t* opt, bool duplicate)
 {
   return reify_impl(ast, typeparams, typeargs, REIFY_ARROWS_DEFER_STRUCTURAL,
-    NULL, false, false, false, opt, duplicate);
+    false, NULL, false, false, false, opt, duplicate);
 }
 
 ast_t* reify_defer_isect_arrows(ast_t* ast, ast_t* typeparams, ast_t* typeargs,
   pass_opt_t* opt, bool duplicate, typealias_precheck_t** prechecks)
 {
   pony_assert(prechecks != NULL);
-  return reify_impl(ast, typeparams, typeargs, REIFY_ARROWS_DEFER_ALL,
+  return reify_impl(ast, typeparams, typeargs, REIFY_ARROWS_DEFER_ALL, false,
     prechecks, false, false, false, opt, duplicate);
 }
 
@@ -2738,7 +2794,8 @@ static ast_t* reify_type(ast_t* r_ast, ast_t* typeparams, ast_t* typeargs,
 
   if(typeparams != NULL)
     r_ast = reify_impl(r_ast, (apart != NULL) ? apart : typeparams, typeargs,
-      REIFY_ARROWS_REDUCE, NULL, false, true, in_constraint, opt, false);
+      REIFY_ARROWS_REDUCE, false, NULL, false, true, in_constraint, opt,
+      false);
 
   ast_free_unattached(apart);
   return r_ast;
@@ -3154,7 +3211,7 @@ static ast_t* deferred_reify_keep_isects_impl(deferred_reification_t* deferred,
 
   if(deferred->method_typeparams != NULL)
     r_ast = reify_impl(r_ast, deferred->method_typeparams,
-      deferred->method_typeargs, REIFY_ARROWS_REDUCE, NULL, false, true,
+      deferred->method_typeargs, REIFY_ARROWS_REDUCE, false, NULL, false, true,
       in_constraint, opt, false);
 
   return r_ast;
