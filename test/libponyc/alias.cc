@@ -9400,3 +9400,343 @@ TEST_F(AliasTest, PendingAliasCapsetUpperBoundsInvalid)
     TEST_ERRORS_1(src, "type argument is outside its constraint");
   }
 }
+
+TEST_F(AliasTest, AliasLambdaConstructableFromAliasArgValid)
+{
+  const char* src =
+    "interface val Make\n"
+    "  new val create()\n"
+    "class val Impl\n"
+    "  new val create() => None\n"
+    "class K\n"
+    "class val Box[T: Any val]\n"
+    "interface I\n"
+    "type UI is (I ref | I val)\n"
+    "type AliasWrap[T: Any #any] is T\n"
+    "type Creator[Z: Any val] is {[Y: Z](): Y} val\n"
+    "type Wrap[V: Any val] is Creator[V]\n"
+    "type CompAlias[Z: Any val] is {[Y: AliasWrap[Z]](): Y} val\n"
+    "type CompUnion[Z: Any val] is {[Y: (Z | Z)](): Y} val\n"
+    "type L[X] is {[A: X #read](A): U8} val\n"
+    "type LVal[X: Any #any] is {[Y: X val](Y): U8} val\n"
+    "type Outer[Z: Any val] is {[W: Any val](): {[Y: Z](): Y} val} val\n"
+    "type OuterChain[Z: Any val] is {[W: Z](): {[Y: W](): Y} val} val\n"
+    "type OuterW[Z: Any val] is {[W: Any val](): {[Y: W](): Y} val} val\n"
+    "type Chain[Z: Any val] is {[Y: Z, W: Y](): W} val\n"
+    "type Forward[Z: Any val] is {[W: Y, Y: Z](): W} val\n"
+    "type RecSimp[X: Any val] is {[Z: (X | K val)](): RecSimp[Z]} val\n"
+    "interface val IRecSimp\n"
+    "  fun apply[Z: (K val | K val)](): IRecSimp\n"
+    "type RecGrow[Z: Any val] is {[Y: (Z | None)](): RecGrow[Box[Y]]} val\n"
+    "type RecGrowTarget is {[Y: (None | None)](): RecGrowTarget} val\n"
+    "type SibGrow[X: Any val] is {[A: Box[X], B: X](A, B)} val\n"
+    "primitive P\n"
+    "  fun primary() =>\n"
+    "    let f: Creator[Make val] = {[Y: Make val](): Y => Y.create() }\n"
+    "    f[Impl]()\n"
+    "    let g: {[Y: Make val](): Y} val = f\n"
+    "    let h: Creator[Make val] = g\n"
+    "    h[Impl]()\n"
+    "  fun wrapped() =>\n"
+    "    let f: Wrap[Make val] = {[Y: Make val](): Y => Y.create() }\n"
+    "    f[Impl]()\n"
+    "  fun compound_alias() =>\n"
+    "    let f: CompAlias[Make val] = {[Y: Make val](): Y => Y.create() }\n"
+    "    f[Impl]()\n"
+    "  fun compound_union(f: CompUnion[Make val]) =>\n"
+    "    f[Make val]()\n"
+    "  fun capset(): L[K] =>\n"
+    "    {[A: K #read](a: A): U8 => 1}\n"
+    "  fun non_constructable_arg(c: Creator[Any val]) =>\n"
+    "    c[Make val]()\n"
+    "  fun union_arg(c: Creator[(Make val | Impl val)]) =>\n"
+    "    c[Make val]()\n"
+    "  fun collapsed_union_arg(c: Creator[(Make val | Make val)]) =>\n"
+    "    c[Make val]()\n"
+    "  fun reverse_cache_order(c: Creator[(Make val | Make val)]) =>\n"
+    "    c[Make val]()\n"
+    "    let f: Creator[Make val] = {[Y: Make val](): Y => Y.create() }\n"
+    "    f[Impl]()\n"
+    "  fun lval_union(f: LVal[(I ref | I val)], g: LVal[UI], i: I val) =>\n"
+    "    f[I val](i)\n"
+    "    g[I val](i)\n"
+    "  fun nested_alias_param(): Outer[Make val] =>\n"
+    "    {[W: Any val](): {[Y: Make val](): Y} val => {[Y: Make val](): Y => Y.create() } }\n"
+    "  fun nested_alias_chain() =>\n"
+    "    let oc: OuterChain[Make val] =\n"
+    "      {[W: Make val](): {[Y: W](): Y} val => {[Y: W](): Y => Y.create() } }\n"
+    "    oc[Impl]()[Impl]()\n"
+    "  fun nested_non_alias_param(f: OuterW[Make val]) =>\n"
+    "    let inner = f[Make val]()\n"
+    "    inner[Make val]()\n"
+    "  fun chained() =>\n"
+    "    let c: Chain[Make val] = {[Y: Make val, W: Y](): W => W.create() }\n"
+    "    c[Impl, Impl]()\n"
+    "    let d: Forward[Make val] = {[W: Y, Y: Make val](): W => W.create() }\n"
+    "    d[Impl, Impl]()\n"
+    "  fun entity_collapsed_union(b: Box[(K val | K val)], k: (K val | K val)) =>\n"
+    "    let b2: Box[K val] = b\n"
+    "    let k2: K val = k\n"
+    "    None\n"
+    "  fun recursive_simplified_written(r: RecSimp[K val]): IRecSimp =>\n"
+    "    r\n"
+    "  fun recursive_growing_written(r: RecGrow[Any val]): RecGrowTarget =>\n"
+    "    r\n"
+    "  fun non_growing_sibling[Z: Make val](): SibGrow[Z] =>\n"
+    "    {[A: Box[Z], B: Z](a: A, b: B) => B.create() }\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(AliasTest, AliasLambdaConstructableFromAliasArgReach)
+{
+  const char* src =
+    "interface val Make\n"
+    "  new val create()\n"
+    "class val Impl\n"
+    "  new val create() => None\n"
+    "type Creator[Z: Any val] is {[Y: Z](): Y} val\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let f: Creator[Make val] = {[Y: Make val](): Y => Y.create() }\n"
+    "    let x: Impl = f[Impl]()\n"
+    "    None\n";
+
+  DO(test_compile(src, "ir"));
+}
+
+TEST_F(AliasTest, AliasLambdaConstructableFromAliasArgInvalid)
+{
+  const char* concrete_cases[] = {
+    // Calling Creator[Make val] with non-concrete Make val must fail.
+    "interface val Make\n"
+    "  new val create()\n"
+    "type Creator[Z: Any val] is {[Y: Z](): Y} val\n"
+    "primitive P\n"
+    "  fun bad(f: Creator[Make val]) => f[Make val]()\n",
+
+    // Calling CompAlias[Make val] with non-concrete Make val must fail.
+    "interface val Make\n"
+    "  new val create()\n"
+    "type AliasWrap[T: Any #any] is T\n"
+    "type CompAlias[Z: Any val] is {[Y: AliasWrap[Z]](): Y} val\n"
+    "primitive P\n"
+    "  fun bad(f: CompAlias[Make val]) => f[Make val]()\n",
+
+    // Reverse cache order: Creator[(Make val | Make val)] cached before
+    // Creator[Make val] must not weaken Creator[Make val].
+    "interface val Make\n"
+    "  new val create()\n"
+    "type Creator[Z: Any val] is {[Y: Z](): Y} val\n"
+    "primitive P\n"
+    "  fun ok(g: Creator[(Make val | Make val)]) => g[Make val]()\n"
+    "  fun bad(f: Creator[Make val]) => f[Make val]()\n",
+
+    // Calling L[Make] with non-concrete Make val must fail.
+    "interface val Make\n"
+    "  new val create()\n"
+    "type L[X] is {[A: X #read](A): U8} val\n"
+    "primitive P\n"
+    "  fun bad(f: L[Make], m: Make val) => f[Make val](m)\n",
+
+    // Nested Outer[Make val]: inner Y: Z requires concrete type argument.
+    "interface val Make\n"
+    "  new val create()\n"
+    "type Outer[Z: Any val] is {[W: Any val](): {[Y: Z](): Y} val} val\n"
+    "primitive P\n"
+    "  fun bad(f: Outer[Make val]) => f[Any val]()[Make val]()\n",
+
+    // Union join of Creator[(Make val | Make val)] and Creator[Make val] must
+    // keep the constructable branch instead of collapsing via type_same_tree.
+    "interface val Make\n"
+    "  new val create()\n"
+    "type Creator[Z: Any val] is {[Y: Z](): Y} val\n"
+    "primitive P\n"
+    "  fun bad(g: Creator[(Make val | Make val)], f: Creator[Make val]) =>\n"
+    "    (if false then g else f end)[Make val]()\n",
+
+    // Chained Chain[Make val] rejects non-concrete Make val.
+    "interface val Make\n"
+    "  new val create()\n"
+    "type Chain[Z: Any val] is {[Y: Z, W: Y](): W} val\n"
+    "primitive P\n"
+    "  fun bad(c: Chain[Make val]) => c[Make val, Make val]()\n",
+
+    // Forward-referenced Forward[Make val] rejects non-concrete Make val.
+    "interface val Make\n"
+    "  new val create()\n"
+    "type Forward[Z: Any val] is {[W: Y, Y: Z](): W} val\n"
+    "primitive P\n"
+    "  fun bad(d: Forward[Make val]) => d[Make val, Make val]()\n",
+  };
+
+  for(const char* src : concrete_cases)
+  {
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_ERRORS_1(src,
+      "a constructable constraint can only be fulfilled by a concrete type argument");
+  }
+
+  const char* subtype_cases[] = {
+    // Cannot drop concrete-arg requirement by upcasting Creator[Make val] to
+    // an equivalent non-constructable union constraint.
+    "interface val Make\n"
+    "  new val create()\n"
+    "type Creator[Z: Any val] is {[Y: Z](): Y} val\n"
+    "primitive P\n"
+    "  fun bad(f: Creator[Make val]): {[Y: (Make val | Make val)](): Y} val => f\n",
+
+    // Cannot drop concrete-arg requirement by upcasting Creator[Make val] to
+    // Creator[(Make val | Make val)] via interface reflexivity.
+    "interface val Make\n"
+    "  new val create()\n"
+    "type Creator[Z: Any val] is {[Y: Z](): Y} val\n"
+    "primitive P\n"
+    "  fun bad(f: Creator[Make val]): Creator[(Make val | Make val)] => f\n",
+
+    // Covariant nested alias lambda: Outer[Make val] must not upcast to
+    // Outer[(Make val | Make val)] via interface reflexivity.
+    "interface val Make\n"
+    "  new val create()\n"
+    "type Outer[Z: Any val] is {(): {[Y: Z](): Y} val} val\n"
+    "primitive P\n"
+    "  fun bad(f: Outer[Make val]): Outer[(Make val | Make val)] => f\n",
+
+    // Contravariant nested alias lambda: Contra[(Make val | Make val)] must
+    // not upcast to Contra[Make val] via interface reflexivity.
+    "interface val Make\n"
+    "  new val create()\n"
+    "type Contra[Z: Any val] is {({[Y: Z](): Y} val)} val\n"
+    "primitive P\n"
+    "  fun bad(f: Contra[(Make val | Make val)]): Contra[Make val] => f\n",
+
+    // Invariant generic class wrapping Creator: type_assume_same must not
+    // equate Creator[Make val] and Creator[(Make val | Make val)].
+    "interface val Make\n"
+    "  new val create()\n"
+    "type Creator[Z: Any val] is {[Y: Z](): Y} val\n"
+    "class Box[T: Any val]\n"
+    "  var _f: T\n"
+    "  new create(f: T) => _f = f\n"
+    "  fun ref get(): T => _f\n"
+    "primitive P\n"
+    "  fun bad(b: Box[Creator[Make val]]): Box[Creator[(Make val | Make val)]] => b\n",
+
+    // Generic interface wrapping Creator: syntactic reflexivity must not
+    // equate Creator[Make val] and Creator[(Make val | Make val)].
+    "interface val Make\n"
+    "  new val create()\n"
+    "type Creator[Z: Any val] is {[Y: Z](): Y} val\n"
+    "interface val Holder[T: Any val]\n"
+    "  fun apply(): T\n"
+    "primitive P\n"
+    "  fun bad(h: Holder[Creator[Make val]]): Holder[Creator[(Make val | Make val)]] => h\n",
+
+    // Structural result subtyping: type_same_tree must not equate
+    // Creator[Make val] and Creator[(Make val | Make val)].
+    "interface val Make\n"
+    "  new val create()\n"
+    "type Creator[Z: Any val] is {[Y: Z](): Y} val\n"
+    "interface val ProducerA\n"
+    "  fun apply(): Creator[Make val]\n"
+    "interface val ProducerB\n"
+    "  fun apply(): Creator[(Make val | Make val)]\n"
+    "primitive P\n"
+    "  fun bad(a: ProducerA): ProducerB => a\n",
+
+    // Coinductive recursion: type_assume must not equate Rec[(Make val | Make val)]
+    // with Rec[Make val].
+    "interface val Make\n"
+    "  new val create()\n"
+    "type Rec[Z: Any val] is {[Y: Z](): Rec[Make val]} val\n"
+    "type Target is {[Y: (Make val | Make val)](): Target} val\n"
+    "primitive P\n"
+    "  fun bad(f: Rec[(Make val | Make val)]): Target => f\n",
+
+    // Nested OuterChain[Make val]: cannot drop W's constructability.
+    "interface val Make\n"
+    "  new val create()\n"
+    "type OuterChain[Z: Any val] is {[W: Z](): {[Y: W](): Y} val} val\n"
+    "primitive P\n"
+    "  fun bad(oc: OuterChain[Make val]): {[W: (Make val | Make val)](): {[Y: W](): Y} val} val => oc\n",
+
+    // Chain[Make val]: cannot drop constructability by upcasting to union Y.
+    "interface val Make\n"
+    "  new val create()\n"
+    "type Chain[Z: Any val] is {[Y: Z, W: Y](): W} val\n"
+    "primitive P\n"
+    "  fun bad(c: Chain[Make val]): {[Y: (Make val | Make val), W: Y](): W} val => c\n",
+
+    // Forward[Make val]: cannot drop constructability by upcasting to union Y.
+    "interface val Make\n"
+    "  new val create()\n"
+    "type Forward[Z: Any val] is {[W: Y, Y: Z](): W} val\n"
+    "primitive P\n"
+    "  fun bad(d: Forward[Make val]): {[W: Y, Y: (Make val | Make val)](): W} val => d\n",
+
+    // Regression guard for #8106: a user-written trait's type arg does not make Y constructable.
+    "interface val Make\n"
+    "  new val create()\n"
+    "trait T[Z: Any val]\n"
+    "  fun box apply[Y: Z](): Y\n"
+    "primitive P\n"
+    "  fun bad(): T[Make val] => {[Y: Make val](): Y => Y.create() }\n",
+  };
+
+  for(const char* src : subtype_cases)
+  {
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_ERRORS_1(src, "function body isn't the result type");
+  }
+
+  const char* call_arg_cases[] = {
+    // Regression guard for #8106 via generic function: Creator[Make val] must
+    // not pass as Creator[T] where T is non-constructable.
+    "interface val Make\n"
+    "  new val create()\n"
+    "type Creator[Z: Any val] is {[Y: Z](): Y} val\n"
+    "primitive P\n"
+    "  fun call_it[T: Any val](f: Creator[T]): T => f[T]()\n"
+    "  fun bad(f: Creator[Make val]) => call_it[Make val](f)\n",
+
+    // Regression guard for #8106 via nested alias lambda.
+    "interface val Make\n"
+    "  new val create()\n"
+    "type Outer[Z: Any val] is {(): {[Y: Z](): Y} val} val\n"
+    "primitive P\n"
+    "  fun call_it[T: Any val](f: Outer[T]): T => f()[T]()\n"
+    "  fun bad(f: Outer[Make val]) => call_it[Make val](f)\n",
+
+    // Regression guard for #8106 via invariant container of Creator[T].
+    "interface val Make\n"
+    "  new val create()\n"
+    "type Creator[Z: Any val] is {[Y: Z](): Y} val\n"
+    "primitive P\n"
+    "  fun call_it[T: Any val](a: Array[Creator[T]]) ? => a(0)?[T]()\n"
+    "  fun bad(a: Array[Creator[Make val]]) ? => call_it[Make val](a)?\n",
+
+    // Regression guard for #8106 via generic class: Box[T] expects
+    // Creator[T] where T is non-constructable.
+    "interface val Make\n"
+    "  new val create()\n"
+    "type Creator[Z: Any val] is {[Y: Z](): Y} val\n"
+    "class Box[T: Any val]\n"
+    "  let _f: Creator[T]\n"
+    "  new create(f: Creator[T]) => _f = f\n"
+    "  fun run(): T => _f[T]()\n"
+    "primitive P\n"
+    "  fun bad(f: Creator[Make val]) => Box[Make val](f).run()\n",
+  };
+
+  for(const char* src : call_arg_cases)
+  {
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_ERRORS_1(src, "argument not assignable to parameter");
+  }
+}

@@ -580,6 +580,11 @@ uint32_t integer_min_width(ast_t* type, int data_models);
 // type's arguments change the answer.
 bool is_constructable(ast_t* typeparam);
 
+// Like is_constructable, substituting `typeargs` for any
+// AST_FLAG_ALIAS_TYPEPARAM entries in `typeparams`.
+bool is_constructable_with_typeargs(ast_t* typeparam, ast_t* typeparams,
+  ast_t* typeargs);
+
 // Whether `typeparam`, a type parameter of the method of `lambda_type`, is
 // constructable there. If the lambda type is written in a type alias, the type
 // arguments of the alias count: with `type L[X: Any val] is {[Z: X](Z)}`, Z is

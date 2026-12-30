@@ -485,10 +485,11 @@ ast_t* typealias_unrename(ast_t* typealiasref);
  * Whether two types are the same tree: the same tokens, names, definitions,
  * recorded capabilities and ephemeral flag on each arrow, and every child,
  * including a nominal type's package name and the extra children that mark a
- * private nominal type in an alias. AST_FLAG_NOT_CONSTRUCTABLE and
- * AST_FLAG_ENCLOSING_THIS have to be on the same types (the former
- * distinguishes lambda types; the latter distinguishes enclosing from own
- * `this`). Unlike type_written_same, an ephemeral val, box or tag differs from
+ * private nominal type in an alias. AST_FLAG_NOT_CONSTRUCTABLE,
+ * AST_FLAG_WRITTEN_AS_UNION (on type nodes), AST_FLAG_DEFAULT_TYPEARG (on
+ * TK_TYPEALIASREF type arguments), and AST_FLAG_ENCLOSING_THIS have to be on
+ * the same types (the first three distinguish lambda types; the last
+ * distinguishes enclosing from own `this`). Unlike type_written_same, an ephemeral val, box or tag differs from
  * the plain one. Where the trees are in the program doesn't matter, except for
  * names that the names pass hasn't resolved yet: those are the same only in
  * the same file.

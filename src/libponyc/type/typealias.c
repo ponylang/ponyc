@@ -796,6 +796,11 @@ static bool type_same_tree_impl(ast_t* a, ast_t* b,
     ast_checkflag(b, AST_FLAG_NOT_CONSTRUCTABLE))
     return false;
 
+  if(ast_can_carry_written_as_union(ast_id(a)) &&
+    (ast_checkflag(a, AST_FLAG_WRITTEN_AS_UNION) !=
+      ast_checkflag(b, AST_FLAG_WRITTEN_AS_UNION)))
+    return false;
+
   // The same name can refer to different definitions in different packages.
   switch(ast_id(a))
   {
@@ -837,6 +842,22 @@ static bool type_same_tree_impl(ast_t* a, ast_t* b,
 
       if(type_unresolved_apart(a, b))
         return false;
+
+      if(ast_id(a) == TK_TYPEALIASREF)
+      {
+        ast_t* arg_a = ast_child(ast_childidx(a, 1));
+        ast_t* arg_b = ast_child(ast_childidx(b, 1));
+
+        while((arg_a != NULL) && (arg_b != NULL))
+        {
+          if(ast_checkflag(arg_a, AST_FLAG_DEFAULT_TYPEARG) !=
+            ast_checkflag(arg_b, AST_FLAG_DEFAULT_TYPEARG))
+            return false;
+
+          arg_a = ast_sibling(arg_a);
+          arg_b = ast_sibling(arg_b);
+        }
+      }
       break;
 
     case TK_ARROW:
@@ -1011,6 +1032,11 @@ static void stamp_private_types(ast_t* type, ast_t* typealiasref)
 size_t type_tree_hash_hooked(ast_t* ast, const type_tree_hook_t* hook)
 {
   size_t h = ponyint_hash_size((size_t)ast_id(ast));
+  size_t flags =
+    (ast_checkflag(ast, AST_FLAG_NOT_CONSTRUCTABLE) ? 1u : 0u) |
+    ((ast_can_carry_written_as_union(ast_id(ast)) &&
+      ast_checkflag(ast, AST_FLAG_WRITTEN_AS_UNION)) ? 2u : 0u);
+  h = (h * 31) + flags;
 
   switch(ast_id(ast))
   {
@@ -1032,6 +1058,13 @@ size_t type_tree_hash_hooked(ast_t* ast, const type_tree_hook_t* hook)
     case TK_NOMINAL:
     case TK_TYPEALIASREF:
       h ^= ponyint_hash_ptr(ast_data(ast));
+
+      if(ast_id(ast) == TK_TYPEALIASREF)
+      {
+        for(ast_t* arg = ast_child(ast_childidx(ast, 1)); arg != NULL;
+          arg = ast_sibling(arg))
+          h = (h * 31) + (ast_checkflag(arg, AST_FLAG_DEFAULT_TYPEARG) ? 1u : 0u);
+      }
       break;
 
     case TK_THISTYPE:

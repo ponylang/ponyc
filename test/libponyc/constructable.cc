@@ -1260,9 +1260,10 @@ TEST_F(ConstructableTest, MergedMethodConstructsSiblingOfAnotherName)
 }
 
 
-TEST_F(ConstructableTest, AliasToGenericLambdaTypeDoesntNeedConcrete)
+TEST_F(ConstructableTest, AliasToGenericLambdaTypeNeedsConcrete)
 {
-  // Y's constraint is written as Z.
+  // Y's constraint is written as Z, and Lam's type argument Make val makes Y
+  // constructable.
   const char* src =
     MAKE
     IMPL
@@ -1272,11 +1273,11 @@ TEST_F(ConstructableTest, AliasToGenericLambdaTypeDoesntNeedConcrete)
     MAIN
     "    D.go({[Y: Any val](y: Y): Y => y}, Impl)\n";
 
-  TEST_COMPILE(src);
+  TEST_ERROR(src, NEEDS_CONCRETE);
 }
 
 
-TEST_F(ConstructableTest, LambdaThatNeedsConcreteDoesntFitTheAlias)
+TEST_F(ConstructableTest, LambdaThatNeedsConcreteFitsTheAlias)
 {
   const char* src =
     MAKE
@@ -1284,9 +1285,7 @@ TEST_F(ConstructableTest, LambdaThatNeedsConcreteDoesntFitTheAlias)
     MAIN
     "    let l: Lam[Make val] = {[Y: Make val](y: Y): Y => Y.create()}\n";
 
-  DO(test_expected_error_with_frame(src, "ir",
-    "right side must be a subtype of left side",
-    OVERRIDE_DISAGREES("Make val")));
+  TEST_COMPILE(src);
 }
 
 

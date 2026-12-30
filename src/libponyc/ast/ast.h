@@ -711,5 +711,26 @@ void ast_extract_children(ast_t* parent, size_t child_count,
       children); \
   }
 
+// AST_FLAG_WRITTEN_AS_UNION shares the AST_FLAG_IMPORT bit with
+// AST_FLAG_WRITTEN_CAP (on capability tokens) and AST_FLAG_ENCLOSING_THIS (on
+// TK_THISTYPE), so only inspect or set it on type nodes that can carry it.
+static inline bool ast_can_carry_written_as_union(token_id id)
+{
+  switch(id)
+  {
+    case TK_NOMINAL:
+    case TK_TYPEALIASREF:
+    case TK_TYPEPARAMREF:
+    case TK_UNIONTYPE:
+    case TK_ISECTTYPE:
+    case TK_TUPLETYPE:
+    case TK_ARROW:
+      return true;
+
+    default:
+      return false;
+  }
+}
+
 PONY_EXTERN_C_END
 #endif

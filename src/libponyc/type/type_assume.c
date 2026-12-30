@@ -202,6 +202,14 @@ bool type_assume_same(ast_t* query, ast_t* stored, bool caps)
   if(qid != ast_id(stored))
     return false;
 
+  if(caps &&
+    ((ast_checkflag(query, AST_FLAG_NOT_CONSTRUCTABLE) !=
+        ast_checkflag(stored, AST_FLAG_NOT_CONSTRUCTABLE)) ||
+      (ast_can_carry_written_as_union(qid) &&
+        (ast_checkflag(query, AST_FLAG_WRITTEN_AS_UNION) !=
+          ast_checkflag(stored, AST_FLAG_WRITTEN_AS_UNION)))))
+    return false;
+
   switch(qid)
   {
     case TK_NONE:
@@ -232,6 +240,11 @@ bool type_assume_same(ast_t* query, ast_t* stored, bool caps)
 
       while((q_arg != NULL) && (s_arg != NULL))
       {
+        if(caps && (qid == TK_TYPEALIASREF) &&
+          (ast_checkflag(q_arg, AST_FLAG_DEFAULT_TYPEARG) !=
+            ast_checkflag(s_arg, AST_FLAG_DEFAULT_TYPEARG)))
+          return false;
+
         if(!type_assume_same(q_arg, s_arg, caps))
           return false;
 
