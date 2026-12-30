@@ -115,3 +115,68 @@ primitive CaptureBare
   fun \noinline\ @take(k: Kept, o: Object): U64 =>
     k.object' = o
     o.n
+
+trait val DynOuter
+  fun job(m: Nested, o: Object): U64
+
+primitive DynOuter1 is DynOuter
+  fun \noinline\ job(m: Nested, o: Object): U64 =>
+    Nest(m, o)
+
+primitive DynOuter2 is DynOuter
+  fun job(m: Nested, o: Object): U64 => o.n + 2
+
+primitive DynOuter3 is DynOuter
+  fun job(m: Nested, o: Object): U64 => o.n + 3
+
+primitive DynOuter4 is DynOuter
+  fun job(m: Nested, o: Object): U64 => o.n + 4
+
+primitive DynOuter5 is DynOuter
+  fun job(m: Nested, o: Object): U64 => Object(o.n + 5).n
+
+trait val NestedCap
+  fun run(k: Kept, o: Object): U64
+
+primitive NestedCap1 is NestedCap
+  fun run(k: Kept, o: Object): U64 =>
+    k.object' = o
+    o.n + 1
+
+primitive NestedCap2 is NestedCap
+  fun run(k: Kept, o: Object): U64 => o.n + 2
+
+primitive NestedCap3 is NestedCap
+  fun run(k: Kept, o: Object): U64 => o.n + 3
+
+primitive NestedCap4 is NestedCap
+  fun run(k: Kept, o: Object): U64 => o.n + 4
+
+primitive NestedCap5 is NestedCap
+  fun run(k: Kept, o: Object): U64 => Object(o.n + 5).n
+
+primitive NestCap
+  fun \noalloc\ apply(m: NestedCap, k: Kept, o: Object): U64 =>
+    _run(m, k, o)
+
+  fun _run(m: NestedCap, k: Kept, o: Object): U64 =>
+    m.run(k, o)
+
+trait val CapOuter
+  fun job(k: Kept, o: Object): U64
+
+primitive CapOuter1 is CapOuter
+  fun \noinline\ job(k: Kept, o: Object): U64 =>
+    NestCap(NestedCap1, k, o)
+
+primitive CapOuter2 is CapOuter
+  fun job(k: Kept, o: Object): U64 => o.n + 2
+
+primitive CapOuter3 is CapOuter
+  fun job(k: Kept, o: Object): U64 => o.n + 3
+
+primitive CapOuter4 is CapOuter
+  fun job(k: Kept, o: Object): U64 => o.n + 4
+
+primitive CapOuter5 is CapOuter
+  fun job(k: Kept, o: Object): U64 => Object(o.n + 5).n

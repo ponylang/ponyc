@@ -93,6 +93,87 @@ primitive LocalUnvVT4 is LocalUnvVT
 primitive LocalUnvVT5 is LocalUnvVT
   fun run(n: U64): U64 => n + 5
 
+trait val LocalNoInlineOuter
+  fun job(b: CrossThinBox box): U64
+
+primitive LocalNoInlineOuter1 is LocalNoInlineOuter
+  fun \noinline\ job(b: CrossThinBox box): U64 =>
+    CrossDetStart(CrossDetJob1, b)
+
+primitive LocalNoInlineOuter2 is LocalNoInlineOuter
+  fun job(b: CrossThinBox box): U64 => b.n + 2
+
+primitive LocalNoInlineOuter3 is LocalNoInlineOuter
+  fun job(b: CrossThinBox box): U64 => b.n + 3
+
+primitive LocalNoInlineOuter4 is LocalNoInlineOuter
+  fun job(b: CrossThinBox box): U64 => b.n + 4
+
+primitive LocalNoInlineOuter5 is LocalNoInlineOuter
+  fun job(b: CrossThinBox box): U64 => CrossThinBox(b.n + 5).n
+
+primitive LocalNoInlineOuterStart
+  fun \noalloc\ apply(o: LocalNoInlineOuter, b: CrossThinBox box): U64 =>
+    _start(o, b)
+
+  fun _start(o: LocalNoInlineOuter, b: CrossThinBox box): U64 =>
+    o.job(b)
+
+trait val LocalCycNoInline
+  fun job(b: CrossThinBox ref): U64
+
+primitive LocalCycNoInline1 is LocalCycNoInline
+  fun \noinline\ job(b: CrossThinBox ref): U64 =>
+    if b.n > 1 then
+      b.n = b.n / 2
+      LocalCycNoInlineStart(LocalCycNoInline1, b)
+    else
+      CrossDetStart(CrossDetJob1, b)
+    end
+
+primitive LocalCycNoInline2 is LocalCycNoInline
+  fun job(b: CrossThinBox ref): U64 => b.n + 2
+
+primitive LocalCycNoInline3 is LocalCycNoInline
+  fun job(b: CrossThinBox ref): U64 => b.n + 3
+
+primitive LocalCycNoInline4 is LocalCycNoInline
+  fun job(b: CrossThinBox ref): U64 => b.n + 4
+
+primitive LocalCycNoInline5 is LocalCycNoInline
+  fun job(b: CrossThinBox ref): U64 => CrossThinBox(b.n + 5).n
+
+primitive LocalCycNoInlineStart
+  fun \noalloc\ apply(j: LocalCycNoInline, b: CrossThinBox ref): U64 =>
+    _start(j, b)
+
+  fun _start(j: LocalCycNoInline, b: CrossThinBox ref): U64 =>
+    j.job(b)
+
+trait val LocalMixCallerVT
+  fun call_it(j: CrossDetJob, b: CrossThinBox box): U64
+
+primitive LocalMixCallerVT1 is LocalMixCallerVT
+  fun \noinline\ call_it(j: CrossDetJob, b: CrossThinBox box): U64 =>
+    CrossDetRun(CrossDetOp1, CrossThinBox(1)) + _mid(CrossMixOuter1, j, b) +
+      CrossTwoStepNIStart(CrossTwoStepNI1, CrossDetOp1, b)
+
+  fun _mid(o: CrossMixOuter, j: CrossDetJob, b: CrossThinBox box): U64 =>
+    o.job(j, b)
+
+primitive LocalMixCallerVT2 is LocalMixCallerVT
+  fun call_it(j: CrossDetJob, b: CrossThinBox box): U64 => b.n + 2
+
+primitive LocalMixCallerVT3 is LocalMixCallerVT
+  fun call_it(j: CrossDetJob, b: CrossThinBox box): U64 => b.n + 3
+
+primitive LocalMixCallerVT4 is LocalMixCallerVT
+  fun call_it(j: CrossDetJob, b: CrossThinBox box): U64 => b.n + 4
+
+primitive LocalMixCallerVT5 is LocalMixCallerVT
+  fun call_it(j: CrossDetJob, b: CrossThinBox box): U64 =>
+    CrossThinBox(b.n + 5).n
+
 primitive CrossThinCalls
   fun \noalloc\ noalloc_trait(n: U64): U64 =>
     _call_noalloc_trait(CrossNoAllocOp1, n)
@@ -158,6 +239,88 @@ primitive CrossThinCalls
 
   fun _local_unv_mid(v: LocalUnvVT, n: U64): U64 =>
     v.run(n)
+
+  fun \noalloc\ noinline_vt_det(n: U64): U64 =>
+    _noinline_outer_mid(CrossNoInlineOuter1, n)
+
+  fun \noalloc\ noinline_vt_det_noinline(n: U64): U64 =>
+    _noinline_outer_mid(CrossNoInlineOuterDetNI, n)
+
+  fun \noalloc\ noinline_vt_helper(n: U64): U64 =>
+    _noinline_outer_mid(CrossNoInlineOuterHelper, n)
+
+  fun \noalloc\ noinline_vt_rec_helper(n: U64): U64 =>
+    _noinline_outer_mid(CrossNoInlineOuterRecHelper, n)
+
+  fun \noalloc\ noinline_vt_two_hop(n: U64): U64 =>
+    _noinline_outer_mid(CrossNoInlineOuterTwoHop, n)
+
+  fun \noalloc\ noinline_vt_mix_tr(n: U64): U64 =>
+    _noinline_outer_mid(CrossNoInlineOuterMixTR, n)
+
+  fun \noalloc\ noinline_vt_mid_trait(n: U64): U64 =>
+    _noinline_outer_mid(CrossNoInlineOuterMidTrait, n)
+
+  fun \noalloc\ noinline_vt_all_na1(n: U64): U64 =>
+    _noinline_outer_mid(CrossNoInlineOuterAllNA1, n)
+
+  fun \noalloc\ noinline_vt_all_na2(n: U64): U64 =>
+    _noinline_outer_mid(CrossNoInlineOuterAllNA2, n)
+
+  fun \noalloc\ noinline_vt_mix_clean(n: U64): U64 =>
+    _noinline_outer_mid(CrossNoInlineOuterMixClean, n)
+
+  fun _noinline_outer_mid(o: CrossNoInlineOuter, n: U64): U64 =>
+    o.job(CrossThinBox(n))
+
+  fun \noalloc\ noinline_vt_tuple(n: U64): U64 =>
+    _noinline_tuple_mid(CrossNoInlineTuple1, n)
+
+  fun _noinline_tuple_mid(o: CrossNoInlineTuple, n: U64): U64 =>
+    o.job((CrossThinBox(n), 3))
+
+  fun \noalloc\ noinline_noalloc_mid(n: U64): U64 =>
+    CrossNoInlineMidCallee.job(CrossThinBox(n))
+
+  fun \noalloc\ noinline_noalloc_trait_mid(n: U64): U64 =>
+    _noinline_mid_trait(CrossNoInlineMidTrait1, n)
+
+  fun _noinline_mid_trait(o: CrossNoInlineMidTrait, n: U64): U64 =>
+    o.job(CrossThinBox(n))
+
+  fun \noalloc\ same_pkg_noinline_vt(n: U64): U64 =>
+    _same_pkg_outer_mid(LocalNoInlineOuter1, n)
+
+  fun _same_pkg_outer_mid(o: LocalNoInlineOuter, n: U64): U64 =>
+    LocalNoInlineOuterStart(o, CrossThinBox(n))
+
+  fun \noalloc\ same_pkg_noinline_cyc(n: U64): U64 =>
+    _same_pkg_cyc_mid(LocalCycNoInline1, n)
+
+  fun _same_pkg_cyc_mid(j: LocalCycNoInline, n: U64): U64 =>
+    LocalCycNoInlineStart(j, CrossThinBox(n))
+
+  fun \noalloc\ mix_outer_clean(
+    l: LocalMixCallerVT,
+    j: CrossDetJob,
+    b: CrossThinBox box)
+    : U64
+  =>
+    _mix_clean_mid(l, j, b)
+
+  fun _mix_clean_mid(
+    l: LocalMixCallerVT,
+    j: CrossDetJob,
+    b: CrossThinBox box)
+    : U64
+  =>
+    l.call_it(j, b)
+
+  fun \noalloc\ mix_outer_alloc(n: U64): U64 =>
+    _mix_alloc_mid(CrossMixOuter2, CrossDetJob1, n)
+
+  fun _mix_alloc_mid(o: CrossMixOuter, j: CrossDetJob, n: U64): U64 =>
+    o.job(j, CrossThinBox(n))
 
 // With this many implementers, a call through the trait goes through the
 // vtable.
@@ -596,6 +759,89 @@ actor Main
     do
       cross_sink = cross_sink + op.run(CrossThinBox(1))
     end
+    for o in
+      [as CrossNoInlineOuter:
+        CrossNoInlineOuter1; CrossNoInlineOuterDetNI
+        CrossNoInlineOuterHelper; CrossNoInlineOuterRecHelper
+        CrossNoInlineOuterTwoHop; CrossNoInlineOuterMixTR
+        CrossNoInlineOuterMidTrait; CrossNoInlineOuterAllNA1
+        CrossNoInlineOuterAllNA2; CrossNoInlineOuterMixClean
+        CrossNoInlineOuterAlloc].values()
+    do
+      cross_sink = cross_sink + o.job(CrossThinBox(1))
+    end
+    for a in
+      [as CrossAllNA:
+        CrossAllNA1; CrossAllNA2; CrossAllNA3; CrossAllNA4; CrossAllNA5]
+        .values()
+    do
+      cross_sink = cross_sink + CrossAllNAStart(a, CrossThinBox(1))
+    end
+    for m in
+      [as CrossMixClean:
+        CrossMixCleanNA; CrossMixCleanPlain1; CrossMixCleanPlain2
+        CrossMixCleanPlain3; CrossMixCleanPlain4].values()
+    do
+      cross_sink = cross_sink + CrossMixCleanStart(m, CrossThinBox(1))
+    end
+    for m in
+      [as CrossMixTR:
+        CrossMixTRNoAlloc; CrossMixTRDetNI; CrossMixTRPlain1
+        CrossMixTRPlain2; CrossMixTRPlain3].values()
+    do
+      cross_sink = cross_sink + CrossMixTRStart(m, CrossThinBox(1))
+    end
+    for s in
+      [as CrossTwoStepNI:
+        CrossTwoStepNI1; CrossTwoStepNI2; CrossTwoStepNI3
+        CrossTwoStepNI4; CrossTwoStepNI5].values()
+    do
+      cross_sink =
+        cross_sink + CrossTwoStepNIStart(s, CrossDetOp1, CrossThinBox(1))
+    end
+    for o in
+      [as CrossNoInlineTuple:
+        CrossNoInlineTuple1; CrossNoInlineTuple2; CrossNoInlineTuple3
+        CrossNoInlineTuple4; CrossNoInlineTuple5].values()
+    do
+      cross_sink = cross_sink + o.job((CrossThinBox(1), 2))
+    end
+    for o in
+      [as CrossNoInlineMidTrait:
+        CrossNoInlineMidTrait1; CrossNoInlineMidTrait2
+        CrossNoInlineMidTrait3; CrossNoInlineMidTrait4
+        CrossNoInlineMidTrait5].values()
+    do
+      cross_sink = cross_sink + o.job(CrossThinBox(1))
+    end
+    for o in
+      [as CrossMixOuter:
+        CrossMixOuter1; CrossMixOuter2; CrossMixOuter3
+        CrossMixOuter4; CrossMixOuter5].values()
+    do
+      cross_sink = cross_sink + o.job(CrossDetJob1, CrossThinBox(1))
+    end
+    for o in
+      [as LocalNoInlineOuter:
+        LocalNoInlineOuter1; LocalNoInlineOuter2; LocalNoInlineOuter3
+        LocalNoInlineOuter4; LocalNoInlineOuter5].values()
+    do
+      cross_sink = cross_sink + LocalNoInlineOuterStart(o, CrossThinBox(1))
+    end
+    for j in
+      [as LocalCycNoInline:
+        LocalCycNoInline1; LocalCycNoInline2; LocalCycNoInline3
+        LocalCycNoInline4; LocalCycNoInline5].values()
+    do
+      cross_sink = cross_sink + LocalCycNoInlineStart(j, CrossThinBox(4))
+    end
+    for l in
+      [as LocalMixCallerVT:
+        LocalMixCallerVT1; LocalMixCallerVT2; LocalMixCallerVT3
+        LocalMixCallerVT4; LocalMixCallerVT5].values()
+    do
+      cross_sink = cross_sink + l.call_it(CrossDetJob1, CrossThinBox(1))
+    end
     var unv_sum: U64 = 0
     for v in
       [as LocalUnvVT:
@@ -635,6 +881,25 @@ actor Main
       CrossThinCalls.noinline_virtual(n).string() + " " +
       unv_sum.string() + " " +
       (cross_sink > 0).string())
+    env.out.print("cross_thin_tr " +
+      CrossThinCalls.noinline_vt_det(n).string() + " " +
+      CrossThinCalls.noinline_vt_det_noinline(n).string() + " " +
+      CrossThinCalls.noinline_vt_helper(n).string() + " " +
+      CrossThinCalls.noinline_vt_rec_helper(n).string() + " " +
+      CrossThinCalls.noinline_vt_tuple(n).string() + " " +
+      CrossThinCalls.noinline_vt_two_hop(n).string() + " " +
+      CrossThinCalls.noinline_noalloc_mid(n).string() + " " +
+      CrossThinCalls.noinline_noalloc_trait_mid(n).string() + " " +
+      CrossThinCalls.same_pkg_noinline_vt(n).string() + " " +
+      CrossThinCalls.same_pkg_noinline_cyc(n).string() + " " +
+      CrossThinCalls.mix_outer_clean(
+        LocalMixCallerVT1, CrossDetJob1, CrossThinBox(2)).string() + " " +
+      CrossThinCalls.mix_outer_alloc(n).string() + " " +
+      CrossThinCalls.noinline_vt_mix_tr(n).string() + " " +
+      CrossThinCalls.noinline_vt_mid_trait(n).string() + " " +
+      CrossThinCalls.noinline_vt_all_na1(n).string() + " " +
+      CrossThinCalls.noinline_vt_all_na2(n).string() + " " +
+      CrossThinCalls.noinline_vt_mix_clean(n).string())
 
   be \noalloc\ bump(n: U64) =>
     _count = n

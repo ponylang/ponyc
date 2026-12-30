@@ -12,11 +12,14 @@
 #include <llvm/ADT/MapVector.h>
 #include <llvm/ADT/PriorityWorklist.h>
 #include <llvm/ADT/STLExtras.h>
+#include <llvm/ADT/STLFunctionalExtras.h>
 #include <llvm/ADT/SetVector.h>
 #include <llvm/ADT/SmallPtrSet.h>
 #include <llvm/ADT/StringMap.h>
 #include <llvm/ADT/StringSet.h>
+#include <llvm/Analysis/ConstantFolding.h>
 #include <llvm/Analysis/InlineCost.h>
+#include <llvm/Analysis/ValueTracking.h>
 #include <llvm/IR/Attributes.h>
 #include <llvm/IR/Constants.h>
 #include <llvm/IR/DiagnosticInfo.h>
@@ -24,9 +27,12 @@
 #include <llvm/IR/Instructions.h>
 #include <llvm/IR/IntrinsicInst.h>
 #include <llvm/IR/Module.h>
+#include <llvm/IR/ValueHandle.h>
 #include <llvm/Transforms/IPO/GlobalDCE.h>
 #include <llvm/Transforms/Utils/Cloning.h>
 #include <llvm/Transforms/Utils/ModuleUtils.h>
+
+#include <optional>
 
 using namespace llvm;
 using pony::NoAllocCall;
@@ -295,6 +301,22 @@ struct CacheEntry
   AllocInfo found;
 };
 
+static const char* disallowed_callee_description(const Function& callee)
+{
+  if(pony::isAllocationFunction(&callee))
+    return user_facing_name(callee.getName());
+
+  if(is_non_alloc_function(callee.getName()) || callee.isIntrinsic())
+    return nullptr;
+
+  // A C function. With ThinLTO, a declaration can also be a Pony function of
+  // another package that ThinLTO couldn't import. The check can't tell.
+  if(callee.isDeclaration() || !callee.hasFnAttribute(PONY_ATTR_GENERATED))
+    return "an FFI call";
+
+  return nullptr;
+}
+
 // Finds something in F, or in what it calls, that a \noalloc\ method can't do.
 class Checker
 {
@@ -459,6 +481,8 @@ bool Checker::check_function(Function& F, AllocInfo& found)
   return false;
 }
 
+// copy_exposes_caller_check and TargetReachAnalyzer mirror these call-legality
+// rules; changing what NoAllocCheck accepts or records requires updating both.
 bool Checker::check_call(CallBase& call, FunctionCalls& out,
   AllocInfo& found)
 {
@@ -490,22 +514,14 @@ bool Checker::check_call(CallBase& call, FunctionCalls& out,
     return true;
   }
 
-  if(pony::isAllocationFunction(callee))
+  if(const char* desc = disallowed_callee_description(*callee))
   {
-    found = {&call, user_facing_name(callee->getName()), {}, false};
+    found = {&call, desc, {}, false};
     return true;
   }
 
   if(is_non_alloc_function(callee->getName()) || callee->isIntrinsic())
     return false;
-
-  // A C function. With ThinLTO, a declaration can also be a Pony function of
-  // another package that ThinLTO couldn't import. The check can't tell.
-  if(callee->isDeclaration() || !callee->hasFnAttribute(PONY_ATTR_GENERATED))
-  {
-    found = {&call, "an FFI call", {}, false};
-    return true;
-  }
 
   out.functions.push_back(callee);
   return check_function(*callee, found);
@@ -686,7 +702,7 @@ static bool function_has_heap_alloc(const Function& function)
 // Structural check because MergeFunctionsPass can rename _Unbox thunks.
 static bool is_noalloc_wrapper(const Function& function)
 {
-  if(function.isDeclaration() || !function.hasAddressTaken() ||
+  if(function.isDeclaration() ||
     !function.hasFnAttribute(PONY_ATTR_GENERATED))
     return false;
 
@@ -1534,10 +1550,230 @@ static bool create_imported_noalloc_checked_copies(Module& module,
   return true;
 }
 
+static bool has_target_reach_noinline(const CallBase& call)
+{
+  return call.getAttributes().hasFnAttr(PONY_ATTR_TARGET_REACH_NOINLINE);
+}
+
+static void set_target_reach_noinline(CallBase& call)
+{
+  call.removeFnAttr(Attribute::AlwaysInline);
+  call.setIsNoInline();
+  call.addFnAttr(Attribute::get(call.getContext(),
+    PONY_ATTR_TARGET_REACH_NOINLINE));
+}
+
+static void clear_target_reach_noinline(CallBase& call)
+{
+  call.removeFnAttr(PONY_ATTR_TARGET_REACH_NOINLINE);
+  call.removeFnAttr(Attribute::NoInline);
+}
+
+static bool has_callsite_noinline(const CallBase& call)
+{
+  return call.getAttributes().hasFnAttr(Attribute::NoInline);
+}
+
+static bool is_user_noinline(const Function& F)
+{
+  return F.hasFnAttribute(Attribute::NoInline) &&
+    !F.hasFnAttribute(PONY_ATTR_HELD_INLINE) &&
+    !F.hasFnAttribute(PONY_ATTR_HELD_CHECKED);
+}
+
+static bool is_allowed_inline_asm(const CallBase& cb)
+{
+  return cb.hasFnAttr(PONY_ATTR_NOALLOC) || pony::isGcRootBorrow(cb);
+}
+
+static bool is_disallowed_non_generated_call(const CallBase& cb,
+  const Function& callee)
+{
+  if(callee.hasFnAttribute(PONY_ATTR_NEEDS_FFI) ||
+    cb.hasFnAttr(PONY_ATTR_NOALLOC))
+    return false;
+
+  return disallowed_callee_description(callee) != nullptr;
+}
+
+// Reports whether redirecting a direct call onto root (or a copy reachable
+// from it) exposes a call that NoAllocCheck records or rejects. When
+// pre_inlining is true, also returns true for indirect calls that can run a
+// \noalloc\ function and follows non-user-noinline \noalloc\ callees that LTO
+// can still inline before ResolveCheckedCalls runs.
+static bool copy_exposes_caller_check(const Function& root,
+  const DenseMap<Function*, Function*>& checked_copies,
+  DenseMap<const Function*, bool>& memo, bool pre_inlining)
+{
+  auto root_it = memo.find(&root);
+
+  if(root_it != memo.end())
+    return root_it->second;
+
+  SmallVector<const Function*, 16> work = {&root};
+  SmallPtrSet<const Function*, 16> seen = {&root};
+
+  auto maybe_enqueue_pre_inlining_noalloc = [&](const CallBase& call,
+    Function* callee)
+  {
+    if(pre_inlining && !callee->isDeclaration() &&
+      !callee->isIntrinsic() &&
+      callee->hasFnAttribute(PONY_ATTR_GENERATED) &&
+      !callee->hasFnAttribute(PONY_ATTR_NEEDS_FFI) &&
+      callee->hasFnAttribute(PONY_ATTR_NOALLOC) &&
+      (!has_callsite_noinline(call) || has_target_reach_noinline(call)) &&
+      !is_user_noinline(*callee) &&
+      seen.insert(callee).second)
+      work.push_back(callee);
+  };
+
+  while(!work.empty())
+  {
+    const Function* fn = work.pop_back_val();
+    auto it = memo.find(fn);
+
+    if(it != memo.end())
+    {
+      if(it->second)
+      {
+        memo[&root] = true;
+        return true;
+      }
+
+      continue;
+    }
+
+    for(const Instruction& inst : instructions(*fn))
+    {
+      const auto* cb = dyn_cast<CallBase>(&inst);
+
+      if((cb == nullptr) || cb->hasFnAttr(PONY_ATTR_NEEDS_FFI))
+        continue;
+
+      if(cb->hasFnAttr(PONY_ATTR_RECORDED_CALL))
+      {
+        Function* callee = called_function(*cb);
+
+        if(callee == nullptr)
+        {
+          memo[&root] = true;
+          return true;
+        }
+
+        if(!needs_record(callee))
+        {
+          maybe_enqueue_pre_inlining_noalloc(*cb, callee);
+          continue;
+        }
+
+        if(!has_target_reach_noinline(*cb))
+        {
+          if(Function* copy = checked_copies.lookup(callee))
+          {
+            if(seen.insert(copy).second)
+              work.push_back(copy);
+
+            continue;
+          }
+        }
+
+        if(!can_skip_call(callee))
+        {
+          if(seen.insert(callee).second)
+            work.push_back(callee);
+
+          continue;
+        }
+
+        memo[&root] = true;
+        return true;
+      }
+
+      Function* callee = called_function(*cb);
+
+      if(callee == nullptr)
+      {
+        if(cb->isInlineAsm())
+        {
+          if(!is_allowed_inline_asm(*cb))
+          {
+            memo[&root] = true;
+            return true;
+          }
+
+          continue;
+        }
+
+        if(!cb->hasFnAttr(PONY_ATTR_NOALLOC) ||
+          (pre_inlining &&
+            (!has_callsite_noinline(*cb) || has_target_reach_noinline(*cb)) &&
+            can_run_noalloc(*cb)))
+        {
+          memo[&root] = true;
+          return true;
+        }
+
+        continue;
+      }
+
+      if(callee->isIntrinsic() || callee->hasFnAttribute(PONY_ATTR_NEEDS_FFI))
+        continue;
+
+      if(!callee->hasFnAttribute(PONY_ATTR_GENERATED))
+      {
+        if(is_disallowed_non_generated_call(*cb, *callee))
+        {
+          memo[&root] = true;
+          return true;
+        }
+
+        continue;
+      }
+
+      if(callee->hasFnAttribute(PONY_ATTR_NOALLOC))
+      {
+        maybe_enqueue_pre_inlining_noalloc(*cb, callee);
+        continue;
+      }
+
+      if(!has_target_reach_noinline(*cb))
+      {
+        if(Function* copy = checked_copies.lookup(callee))
+        {
+          if(seen.insert(copy).second)
+            work.push_back(copy);
+
+          continue;
+        }
+      }
+
+      if(callee->isDeclaration())
+      {
+        if(!cb->hasFnAttr(PONY_ATTR_NOALLOC))
+        {
+          memo[&root] = true;
+          return true;
+        }
+
+        continue;
+      }
+
+      if(seen.insert(callee).second)
+        work.push_back(callee);
+    }
+  }
+
+  for(const Function* fn : seen)
+    memo[fn] = false;
+
+  return false;
+}
+
 static bool wire_direct_noinline_noalloc_copies(
   const SmallVectorImpl<GlobalValue*>& checked_copies,
   const SmallSetVector<Function*, 32>& checked,
-  const DenseMap<Function*, Function*>& noalloc_checked_copies)
+  const DenseMap<Function*, Function*>& noalloc_checked_copies,
+  const DenseMap<Function*, Function*>& clean_copies)
 {
   if(noalloc_checked_copies.empty())
     return false;
@@ -1553,6 +1789,7 @@ static bool wire_direct_noinline_noalloc_copies(
       callers_to_wire.insert(F);
   }
 
+  DenseMap<const Function*, bool> rec_memo;
   bool changed = false;
 
   for(Function* F : callers_to_wire)
@@ -1561,7 +1798,7 @@ static bool wire_direct_noinline_noalloc_copies(
     {
       auto* call = dyn_cast<CallBase>(&inst);
 
-      if((call == nullptr) || call->hasFnAttr(PONY_ATTR_TARGET_REACH_NOINLINE))
+      if((call == nullptr) || has_target_reach_noinline(*call))
         continue;
 
       Function* callee = called_function(*call);
@@ -1572,7 +1809,9 @@ static bool wire_direct_noinline_noalloc_copies(
       Function* copy = noalloc_checked_copies.lookup(callee);
 
       if((copy != nullptr) && callee->hasFnAttribute(Attribute::NoInline) &&
-        (copy != F))
+        (copy != F) &&
+        !copy_exposes_caller_check(*copy, clean_copies, rec_memo,
+          /*pre_inlining=*/true))
       {
         call->setCalledOperand(copy);
         changed = true;
@@ -1811,9 +2050,17 @@ static bool keep_calls(Module& module, const CallsToKeep& to_keep,
     }
   }
 
-  if(!target_reach.noalloc_fns.empty())
+  SmallPtrSet<Function*, 8> inlineable_target_reach;
+
+  for(Function* fn : target_reach.noalloc_fns)
   {
-    CallTargetMatcher target_matcher(target_reach.noalloc_fns,
+    if(!fn->hasFnAttribute(Attribute::NoInline))
+      inlineable_target_reach.insert(fn);
+  }
+
+  if(!inlineable_target_reach.empty())
+  {
+    CallTargetMatcher target_matcher(inlineable_target_reach,
       module.getDataLayout());
 
     for(Function* function : checked)
@@ -1825,25 +2072,18 @@ static bool keep_calls(Module& module, const CallsToKeep& to_keep,
         if((call == nullptr) || call->isNoInline())
           continue;
 
-        if(Function* callee = called_function(*call))
-        {
-          if(callee->hasFnAttribute(Attribute::NoInline))
-            continue;
-        }
-
         if(target_matcher.can_run_any(*call) &&
           !flow.may_pass_local_object(*call))
         {
-          mark_noinline(*call);
-          call->addFnAttr(Attribute::get(call->getContext(),
-            PONY_ATTR_TARGET_REACH_NOINLINE));
+          set_target_reach_noinline(*call);
+          changed = true;
         }
       }
     }
   }
 
   changed |= wire_direct_noinline_noalloc_copies(checked_copies, checked,
-    noalloc_checked_copies);
+    noalloc_checked_copies, preseeded_clean_copies);
 
   changed |= detach_imported_virtual_targets(noinline_imported_targets,
     noinline_imported_copies);
@@ -2051,8 +2291,9 @@ PreservedAnalyses KeepNoAllocCalls::run(Module &M, ModuleAnalysisManager &)
 
       changed |= create_imported_noalloc_checked_copies(M, seen, checked_copies,
         noalloc_checked_copies, checked);
+      DenseMap<Function*, Function*> clean_copies;
       changed |= wire_direct_noinline_noalloc_copies(checked_copies, checked,
-        noalloc_checked_copies);
+        noalloc_checked_copies, clean_copies);
     }
   }
 
@@ -2145,12 +2386,27 @@ static bool all_defined_refs_are_descendants(const Function& callee,
   return true;
 }
 
-static bool arg_derives_from_local_heap_alloc(const Value* root)
+enum class ArgPointerOrigin
+{
+  None,
+  FromArg,
+  FromLocalHeapAlloc
+};
+
+struct ArgOriginInfo
+{
+  ArgPointerOrigin origin;
+  bool invariant;
+};
+
+static ArgOriginInfo classify_arg_pointer_origin(const Value* root)
 {
   SmallVector<const Value*, 32> work = {root};
   SmallPtrSet<const Value*, 32> visited;
   unsigned steps = 0;
   constexpr unsigned MAX_STEPS = 256;
+  bool saw_arg = false;
+  bool invariant = true;
 
   while(!work.empty() && (steps < MAX_STEPS))
   {
@@ -2163,13 +2419,17 @@ static bool arg_derives_from_local_heap_alloc(const Value* root)
     steps++;
 
     if(RemoveNativeStoreChecksOfNewObjects::is_heap_allocation(value))
-      return true;
+      return {ArgPointerOrigin::FromLocalHeapAlloc, false};
 
     if(isa<Argument>(value))
+    {
+      saw_arg = true;
       continue;
+    }
 
     if(const auto* alloca_inst = dyn_cast<AllocaInst>(value))
     {
+      invariant = false;
       SmallVector<const Value*, 8> ptr_work = {alloca_inst};
       SmallPtrSet<const Value*, 8> seen_ptrs = {alloca_inst};
 
@@ -2203,9 +2463,37 @@ static bool arg_derives_from_local_heap_alloc(const Value* root)
       continue;
     }
 
+    if(const auto* gep = dyn_cast<GetElementPtrInst>(value))
+    {
+      if(!gep->hasAllConstantIndices())
+        invariant = false;
+    }
+    else if(const auto* sel = dyn_cast<SelectInst>(value))
+    {
+      if(!isa<Constant>(sel->getCondition()) &&
+        !isa<Argument>(sel->getCondition()))
+        invariant = false;
+    }
+    else if(const auto* ins_elt = dyn_cast<InsertElementInst>(value))
+    {
+      if(!isa<Constant>(ins_elt->getOperand(2)))
+        invariant = false;
+    }
+    else if(const auto* ext_elt = dyn_cast<ExtractElementInst>(value))
+    {
+      if(!isa<Constant>(ext_elt->getIndexOperand()))
+        invariant = false;
+    }
+    else if(isa<PHINode>(value))
+    {
+      invariant = false;
+    }
+
     if(enqueue_transparent_pointer_operands(value, work,
       /*require_pointer_bitcast=*/false))
       continue;
+
+    invariant = false;
 
     if(const auto* cb = dyn_cast<CallBase>(value))
     {
@@ -2217,8 +2505,435 @@ static bool arg_derives_from_local_heap_alloc(const Value* root)
     }
   }
 
-  return false;
+  if(!work.empty())
+    invariant = false;
+
+  return {saw_arg ? ArgPointerOrigin::FromArg : ArgPointerOrigin::None,
+    invariant};
 }
+
+static ArgOriginInfo classify_call_arg_origin(const CallBase& call)
+{
+  ArgPointerOrigin origin = ArgPointerOrigin::None;
+  bool invariant = true;
+
+  for(const Use& arg : call.args())
+  {
+    if(!type_contains_pointer(arg->getType()))
+      continue;
+
+    ArgOriginInfo info = classify_arg_pointer_origin(arg.get());
+    invariant &= info.invariant;
+
+    if(info.origin == ArgPointerOrigin::FromLocalHeapAlloc)
+      return {ArgPointerOrigin::FromLocalHeapAlloc, false};
+
+    if(info.origin == ArgPointerOrigin::FromArg)
+      origin = ArgPointerOrigin::FromArg;
+  }
+
+  return {origin, invariant};
+}
+
+static Function* linked_target_from_md_node(const MDNode* node)
+{
+  if(node == nullptr)
+    return nullptr;
+
+  auto* val = dyn_cast_or_null<ValueAsMetadata>(node->getOperand(0));
+  return (val != nullptr) ? dyn_cast<Function>(val->getValue()) : nullptr;
+}
+
+// Checking llvm.compiler.used membership excludes IPSCCP-specialized clones
+// that inherit metadata without being registered.
+template<typename Fn>
+static bool for_each_compiler_used_function(const Module& M, Fn&& fn)
+{
+  const GlobalVariable* gv = M.getNamedGlobal("llvm.compiler.used");
+
+  if((gv == nullptr) || !gv->hasInitializer())
+    return false;
+
+  for(const Use& op : gv->getInitializer()->operands())
+  {
+    if(const auto* F = dyn_cast<Function>(op.get()->stripPointerCasts()))
+      fn(*F);
+  }
+
+  return true;
+}
+
+static Function* checked_copy_target(const Function& F, unsigned md_kind)
+{
+  if(F.isDeclaration())
+    return nullptr;
+
+  Function* orig = linked_target_from_md_node(F.getMetadata(md_kind));
+
+  if((orig == nullptr) || (orig == &F) ||
+    (orig->getFunctionType() != F.getFunctionType()))
+    return nullptr;
+
+  return orig;
+}
+
+static bool is_stale_target_reach_callee(const CallBase& call,
+  const Function& callee)
+{
+  if(is_user_noinline(callee) ||
+    callee.hasFnAttribute(PONY_ATTR_HELD_CHECKED))
+    return true;
+
+  if(callee.hasFnAttribute(PONY_ATTR_NOALLOC))
+    return false;
+
+  // Keep direct \noalloc\ calls (which lack PONY_ATTR_CAN_RUN_NOALLOC);
+  // devirtualized virtual calls fall through to the wrapper check below.
+  if(call.getAttributes().hasFnAttr(PONY_ATTR_NOALLOC) &&
+    !call.getAttributes().hasFnAttr(PONY_ATTR_CAN_RUN_NOALLOC))
+    return false;
+
+  return callee.hasFnAttribute(PONY_ATTR_VIRTUAL_TARGET) ||
+    !is_noalloc_wrapper(callee);
+}
+
+static bool is_stale_target_reach_noinline(const CallBase& call)
+{
+  if(!has_target_reach_noinline(call))
+    return false;
+
+  const Function* callee = called_function(call);
+  return (callee != nullptr) && is_stale_target_reach_callee(call, *callee);
+}
+
+static bool strip_stale_target_reach_noinline(CallBase& call)
+{
+  if(!is_stale_target_reach_noinline(call))
+    return false;
+
+  clear_target_reach_noinline(call);
+  return true;
+}
+
+static bool is_inlineable_target_reach_callee(const CallBase& call,
+  const Function* callee, const Function* caller_fn)
+{
+  return (callee != nullptr) && (callee != caller_fn) &&
+    !callee->isDeclaration() &&
+    callee->hasFnAttribute(PONY_ATTR_GENERATED) &&
+    !callee->hasFnAttribute(PONY_ATTR_NEEDS_FFI) &&
+    !is_user_noinline(*callee) &&
+    (call.getFunctionType() == callee->getFunctionType());
+}
+
+class InlineHeldCheckedTargets::CheckedCopyLookup
+{
+public:
+  void bind(Module& M)
+  {
+    GlobalVariable* gv = M.getNamedGlobal("llvm.compiler.used");
+    size_t gv_ops = ((gv != nullptr) && gv->hasInitializer()) ?
+      gv->getInitializer()->getNumOperands() : 0;
+
+    // Require gv != nullptr so a nulled WeakVH cannot match a new Module at
+    // the same address that also lacks llvm.compiler.used.
+    if((module == &M) && (gv != nullptr) && (compiler_used_gv == gv) &&
+      (compiler_used_ops == gv_ops))
+      return;
+
+    module = &M;
+    compiler_used_gv = gv;
+    compiler_used_ops = gv_ops;
+    initialized = false;
+    checked_copies.clear();
+  }
+
+  const Function* resolve_target_body(const Function* target)
+  {
+    if(target == nullptr)
+      return nullptr;
+
+    if(!target->isDeclaration() &&
+      target->hasFnAttribute(PONY_ATTR_HELD_CHECKED))
+      return target;
+
+    if(!target->isDeclarationForLinker() &&
+      !target->hasFnAttribute(PONY_ATTR_VIRTUAL_TARGET))
+      return target;
+
+    init();
+
+    if(const Function* copy = checked_copies.lookup(target))
+    {
+      if((checked_copy_target(*copy, checked_copy_md) == target) ||
+        (checked_copy_target(*copy, version_md) == target))
+        return copy;
+    }
+
+    return (target->isDeclaration() ||
+      (target->isDeclarationForLinker() && is_user_noinline(*target))) ?
+      nullptr : target;
+  }
+
+private:
+  const Module* module = nullptr;
+  WeakVH compiler_used_gv;
+  size_t compiler_used_ops = 0;
+  bool initialized = false;
+  unsigned checked_copy_md = 0;
+  unsigned version_md = 0;
+  DenseMap<const Function*, const Function*> checked_copies;
+
+  void register_fn(const Function& F)
+  {
+    for(unsigned md_kind : {checked_copy_md, version_md})
+    {
+      if(const Function* orig = checked_copy_target(F, md_kind))
+        checked_copies.try_emplace(orig, &F);
+    }
+  }
+
+  void init()
+  {
+    if(initialized || (module == nullptr))
+      return;
+
+    initialized = true;
+    checked_copy_md = module->getMDKindID(PONY_MD_NOALLOC_CHECKED_COPY);
+    version_md = module->getMDKindID(PONY_MD_NOALLOC_VERSION);
+
+    if(for_each_compiler_used_function(*module, [&](const Function& F) {
+      register_fn(F);
+    }))
+      return;
+
+    for(const Function& F : *module)
+      register_fn(F);
+  }
+};
+
+static Constant* insert_const_aggregate_element(Constant* agg, Constant* val,
+  unsigned idx)
+{
+  auto* st = dyn_cast<StructType>(agg->getType());
+
+  if(st == nullptr)
+    return nullptr;
+
+  unsigned n = st->getNumElements();
+  constexpr unsigned MAX_STRUCT_ELEMS = 64;
+
+  if((idx >= n) || (n > MAX_STRUCT_ELEMS))
+    return nullptr;
+
+  SmallVector<Constant*, 8> elems;
+  elems.reserve(n);
+  bool has_non_undef = false;
+
+  for(unsigned i = 0; i < n; ++i)
+  {
+    Constant* elem = (i == idx) ? val : agg->getAggregateElement(i);
+
+    if(elem == nullptr)
+      elem = UndefValue::get(st->getElementType(i));
+
+    if(!isa<UndefValue>(elem))
+      has_non_undef = true;
+
+    elems.push_back(elem);
+  }
+
+  return has_non_undef ? ConstantStruct::get(st, elems) :
+    static_cast<Constant*>(UndefValue::get(st));
+}
+
+static Constant* eval_const_value(const Value* V,
+  ArrayRef<Constant*> arg_consts, const DataLayout& DL, unsigned depth,
+  unsigned& eval_steps)
+{
+  constexpr unsigned MAX_EVAL_DEPTH = 16;
+  constexpr unsigned MAX_EVAL_STEPS = 128;
+
+  if((V == nullptr) || (depth >= MAX_EVAL_DEPTH) ||
+    (eval_steps >= MAX_EVAL_STEPS))
+    return nullptr;
+
+  eval_steps++;
+
+  if(const auto* C = dyn_cast<Constant>(V))
+    return isa<UndefValue>(C) ? nullptr : const_cast<Constant*>(C);
+
+  if(const auto* arg = dyn_cast<Argument>(V))
+    return (arg->getArgNo() < arg_consts.size()) ?
+      arg_consts[arg->getArgNo()] : nullptr;
+
+  if(isa<BitCastInst>(V) || isa<AddrSpaceCastInst>(V) || isa<FreezeInst>(V))
+  {
+    const auto* inst = cast<Instruction>(V);
+    Constant* op = eval_const_value(inst->getOperand(0), arg_consts, DL,
+      depth + 1, eval_steps);
+
+    if(op == nullptr)
+      return nullptr;
+
+    if(isa<FreezeInst>(V) && (op->getType()->isAggregateType() ||
+      !isGuaranteedNotToBeUndefOrPoison(op)))
+      return nullptr;
+
+    if(op->getType() == inst->getType())
+      return op;
+
+    Constant* folded = ConstantFoldCastOperand(inst->getOpcode(), op,
+      inst->getType(), DL);
+    return ((folded != nullptr) && !isa<UndefValue>(folded)) ? folded : nullptr;
+  }
+
+  if(const auto* ext = dyn_cast<ExtractValueInst>(V))
+  {
+    // Reject multi-index extracts from non-Constant aggregates to match LLVM's
+    // simplifyExtractValueInst.
+    if((ext->getNumIndices() != 1) &&
+      !isa<Constant>(ext->getAggregateOperand()))
+      return nullptr;
+
+    Constant* agg = eval_const_value(ext->getAggregateOperand(), arg_consts,
+      DL, depth + 1, eval_steps);
+
+    for(unsigned idx : ext->indices())
+    {
+      if(agg == nullptr)
+        return nullptr;
+
+      agg = agg->getAggregateElement(idx);
+
+      if((agg == nullptr) || isa<UndefValue>(agg))
+        return nullptr;
+    }
+
+    return agg;
+  }
+
+  if(const auto* ins = dyn_cast<InsertValueInst>(V))
+  {
+    if((ins->getNumIndices() != 1) || !type_contains_pointer(ins->getType()))
+      return nullptr;
+
+    Constant* agg = eval_const_value(ins->getAggregateOperand(), arg_consts,
+      DL, depth + 1, eval_steps);
+    const Value* val_op = ins->getInsertedValueOperand();
+    Constant* val = type_contains_pointer(val_op->getType()) ?
+      eval_const_value(val_op, arg_consts, DL, depth + 1, eval_steps) : nullptr;
+
+    if((agg == nullptr) && (val == nullptr))
+      return nullptr;
+
+    if(agg == nullptr)
+      agg = UndefValue::get(ins->getAggregateOperand()->getType());
+
+    if(val == nullptr)
+      val = UndefValue::get(val_op->getType());
+
+    Constant* res = insert_const_aggregate_element(agg, val,
+      ins->getIndices()[0]);
+    return ((res != nullptr) && !isa<UndefValue>(res)) ? res : nullptr;
+  }
+
+  if(const auto* gep = dyn_cast<GetElementPtrInst>(V))
+  {
+    if(!gep->hasAllConstantIndices())
+      return nullptr;
+
+    Constant* ptr_c = eval_const_value(gep->getPointerOperand(), arg_consts,
+      DL, depth + 1, eval_steps);
+
+    if(ptr_c == nullptr)
+      return nullptr;
+
+    SmallVector<Constant*, 4> ops;
+    ops.reserve(gep->getNumOperands());
+    ops.push_back(ptr_c);
+
+    for(const Value* idx : gep->indices())
+    {
+      const auto* idx_c = dyn_cast<ConstantInt>(idx);
+
+      if(idx_c == nullptr)
+        return nullptr;
+
+      ops.push_back(const_cast<ConstantInt*>(idx_c));
+    }
+
+    Constant* folded = ConstantFoldInstOperands(gep, ops, DL);
+    return ((folded != nullptr) && !isa<UndefValue>(folded)) ? folded : nullptr;
+  }
+
+  if(const auto* load = dyn_cast<LoadInst>(V))
+  {
+    if(!load->isUnordered())
+      return nullptr;
+
+    const Value* ptr = load->getPointerOperand();
+    APInt offset(DL.getIndexTypeSizeInBits(ptr->getType()), 0);
+    const Value* base = ptr->stripAndAccumulateConstantOffsets(DL, offset,
+      /*AllowNonInbounds=*/true);
+    Constant* base_const = eval_const_value(base, arg_consts, DL, depth + 1,
+      eval_steps);
+
+    if((base_const == nullptr) || !base_const->getType()->isPointerTy() ||
+      (DL.getIndexTypeSizeInBits(base_const->getType()) !=
+        offset.getBitWidth()))
+      return nullptr;
+
+    Constant* folded = ConstantFoldLoadFromConstPtr(base_const,
+      load->getType(), offset, DL);
+    return ((folded != nullptr) && !isa<UndefValue>(folded)) ? folded : nullptr;
+  }
+
+  return nullptr;
+}
+
+static void eval_call_arg_consts(const CallBase& cb,
+  const Function& target_fn, ArrayRef<Constant*> caller_consts,
+  const DataLayout& DL, SmallVectorImpl<Constant*>& out)
+{
+  out.clear();
+
+  if(cb.arg_size() != target_fn.arg_size())
+    return;
+
+  bool has_any = false;
+  out.reserve(cb.arg_size());
+
+  for(unsigned i = 0, e = cb.arg_size(); i < e; ++i)
+  {
+    Type* param_ty = target_fn.getArg(i)->getType();
+
+    if(!type_contains_pointer(param_ty))
+    {
+      out.push_back(nullptr);
+      continue;
+    }
+
+    unsigned eval_steps = 0;
+    Constant* c = eval_const_value(cb.getArgOperand(i), caller_consts, DL, 0,
+      eval_steps);
+
+    if((c != nullptr) && (c->getType() == param_ty))
+    {
+      out.push_back(c);
+      has_any = true;
+    }
+    else
+    {
+      out.push_back(nullptr);
+    }
+  }
+
+  if(!has_any)
+    out.clear();
+}
+
+constexpr unsigned MAX_INLINE_CALLEE_INSTS = 2000;
 
 static unsigned count_callee_insts(const Function& callee,
   unsigned max_insts)
@@ -2235,6 +2950,808 @@ static unsigned count_callee_insts(const Function& callee,
 
   return count;
 }
+
+static bool md_contains_function(const MDNode* md, const Function* callee)
+{
+  if(md == nullptr)
+    return false;
+
+  for(const MDOperand& op : md->operands())
+  {
+    if(auto* vam = dyn_cast_or_null<ValueAsMetadata>(op.get()))
+    {
+      if(vam->getValue() == callee)
+        return true;
+    }
+  }
+
+  return false;
+}
+
+static bool has_inline_history_cycle(const CallBase& call,
+  const Function* callee)
+{
+  return md_contains_function(call.getMetadata(LLVMContext::MD_inline_history),
+    callee);
+}
+
+enum class TargetReachResolution
+{
+  Held,
+  StripOnly,
+  ReleaseAndInline
+};
+
+static Function* resolve_const_indirect_callee(const CallBase& cb,
+  ArrayRef<Constant*> arg_consts, const DataLayout& DL)
+{
+  unsigned eval_steps = 0;
+  Constant* c = eval_const_value(cb.getCalledOperand(), arg_consts, DL, 0,
+    eval_steps);
+
+  if(c == nullptr)
+    return nullptr;
+
+  auto* target = dyn_cast<Function>(c->stripPointerCasts());
+
+  if((target == nullptr) || (target->getParent() != cb.getModule()) ||
+    target->isIntrinsic() ||
+    (target->getType() != cb.getCalledOperand()->getType()))
+    return nullptr;
+
+  return target;
+}
+
+static void devirtualize_constant_indirect_calls(Function& F)
+{
+  const DataLayout& DL = F.getParent()->getDataLayout();
+
+  for(Instruction& inst : instructions(F))
+  {
+    auto* cb = dyn_cast<CallBase>(&inst);
+
+    if((cb == nullptr) || cb->isInlineAsm() ||
+      (called_function(*cb) != nullptr))
+      continue;
+
+    if(Function* target = resolve_const_indirect_callee(*cb, {}, DL))
+      cb->setCalledOperand(target);
+  }
+}
+
+// Classifies a PONY_ATTR_TARGET_REACH_NOINLINE call to an inlineable callee in
+// a checked function:
+// - StripOnly: the callee reaches no recorded calls, disallowed calls, or
+//   indirect calls that can run a \noalloc\ function, so stripping the hold
+//   is safe without argument specialization.
+// - ReleaseAndInline: allow_inline_release is true, the root call fits within
+//   the inline budget and history, no inlined heap allocation combines with a
+//   marked call skipped after a recorded call (marked non-stale direct calls,
+//   marked recorded calls resolved to \noalloc\ targets, and marked
+//   PONY_ATTR_NOALLOC indirect calls), and every reachable recorded call,
+//   indirect call that can run a \noalloc\ function, and non-skipped marked
+//   call resolves to a generated non-PONY_ATTR_NEEDS_FFI target (an inlineable
+//   definition for non-skipped marked calls).
+// - Held: otherwise keep the hold.
+class TargetReachAnalyzer
+{
+public:
+  TargetReachAnalyzer(const CallBase& root_call,
+    function_ref<const Function*(const Function*)> resolve_target_body,
+    function_ref<std::optional<unsigned>(const Function*)> get_callee_insts,
+    unsigned cur_inlines, unsigned cur_inlined_insts, unsigned max_inlines,
+    unsigned max_inlined_insts, bool allow_inline_release) :
+    root_call(root_call),
+    root_fn(root_call.getFunction()),
+    resolve_target_body(resolve_target_body),
+    get_callee_insts(get_callee_insts),
+    DL(root_call.getModule()->getDataLayout()),
+    cur_inlines(cur_inlines),
+    cur_inlined_insts(cur_inlined_insts),
+    max_inlines(max_inlines),
+    max_inlined_insts(max_inlined_insts),
+    allow_inline_release(allow_inline_release)
+  {}
+
+  bool visited_root() const { return visited_root_fn; }
+
+  TargetReachResolution run()
+  {
+    const Function* root_callee = root_call.getCalledFunction();
+
+    if(!is_inlineable_target_reach_callee(root_call, root_callee, root_fn))
+      return TargetReachResolution::Held;
+
+    SmallVector<Constant*, 8> init_consts;
+    const MDNode* root_hist =
+      root_call.getMetadata(LLVMContext::MD_inline_history);
+    can_inline_root = allow_inline_release;
+
+    if(can_inline_root)
+    {
+      eval_call_arg_consts(root_call, *root_callee, {}, DL, init_consts);
+      can_inline_root = !md_contains_function(root_hist, root_callee) &&
+        reserve_inline_budget(root_callee);
+
+      if(!can_inline_root)
+        init_consts.clear();
+    }
+
+    CheckSummary root_summary;
+    InlineEntry root_entry = can_inline_root ?
+      InlineEntry::required(root_hist) : InlineEntry::none();
+
+    if(!check_fn(root_callee, init_consts, /*after_recorded=*/false,
+      /*recorded_hops=*/0, /*depth=*/0, root_entry, root_summary))
+      return TargetReachResolution::Held;
+
+    if(root_summary.saw_inlined_alloc && root_summary.saw_after_recorded_tr)
+      return TargetReachResolution::Held;
+
+    if(!root_summary.needs_inline_release)
+      return root_summary.saw_disallowed ? TargetReachResolution::Held :
+        TargetReachResolution::StripOnly;
+
+    return can_inline_root ? TargetReachResolution::ReleaseAndInline :
+      TargetReachResolution::Held;
+  }
+
+private:
+  static constexpr unsigned MAX_STEPS = 512;
+  static constexpr unsigned MAX_DEPTH = 8;
+  // Upper bound per released call matching LLVM's default MaxDevirtIterations
+  // for DevirtSCCRepeatedPass (CGSCCUpdateResult does not expose prior
+  // iterations).
+  static constexpr unsigned MAX_DEVIRT_HOPS = 4;
+
+  struct InlineEntry
+  {
+    enum class Kind
+    {
+      None,
+      Optional,
+      Required
+    };
+
+    Kind kind = Kind::None;
+    const MDNode* history = nullptr;
+
+    static InlineEntry none() { return {}; }
+    static InlineEntry optional(const MDNode* hist)
+    {
+      return {Kind::Optional, hist};
+    }
+    static InlineEntry required(const MDNode* hist)
+    {
+      return {Kind::Required, hist};
+    }
+
+    bool is_inlined() const { return kind != Kind::None; }
+    bool requires_inline() const { return kind == Kind::Required; }
+  };
+
+  struct CheckSummary
+  {
+    bool needs_inline_release = false;
+    bool hit_cycle = false;
+    bool visited_root = false;
+    bool saw_disallowed = false;
+    bool saw_inlined_alloc = false;
+    bool saw_after_recorded_tr = false;
+    SmallVector<const Function*, 4> inlined_fns;
+
+    void add_inlined(const Function* fn)
+    {
+      if(!is_contained(inlined_fns, fn))
+        inlined_fns.push_back(fn);
+    }
+
+    void merge(const CheckSummary& other, bool can_inline_callee)
+    {
+      needs_inline_release |= other.needs_inline_release;
+      hit_cycle |= other.hit_cycle;
+      visited_root |= other.visited_root;
+      saw_disallowed |= other.saw_disallowed;
+
+      if(can_inline_callee)
+      {
+        saw_inlined_alloc |= other.saw_inlined_alloc;
+        saw_after_recorded_tr |= other.saw_after_recorded_tr;
+      }
+
+      for(const Function* fn : other.inlined_fns)
+        add_inlined(fn);
+    }
+  };
+
+  struct ActiveFrame
+  {
+    const Function* fn;
+    SmallVector<Constant*, 8> consts;
+    bool after_recorded;
+    unsigned recorded_hops;
+    InlineEntry entry;
+  };
+
+  struct ActiveFrameGuard
+  {
+    SmallVectorImpl<ActiveFrame>& stack;
+    ~ActiveFrameGuard() { stack.pop_back(); }
+  };
+
+  struct VerifiedState
+  {
+    const Function* fn;
+    SmallVector<Constant*, 8> consts;
+    bool inlined;
+    bool after_recorded;
+    unsigned recorded_hops;
+    unsigned depth;
+    unsigned inlines_used;
+    unsigned insts_used;
+    CheckSummary summary;
+  };
+
+  enum class StepMode
+  {
+    NeverInlined,
+    NotInlined,
+    OptionalInline,
+    OptionalInlinePropagate,
+    RequireInlinePropagate
+  };
+
+  struct StepOptions
+  {
+    StepMode mode;
+    bool after_recorded;
+    unsigned recorded_hops;
+    unsigned depth;
+  };
+
+  const CallBase& root_call;
+  const Function* root_fn;
+  function_ref<const Function*(const Function*)> resolve_target_body;
+  function_ref<std::optional<unsigned>(const Function*)> get_callee_insts;
+  const DataLayout& DL;
+  unsigned cur_inlines;
+  unsigned cur_inlined_insts;
+  unsigned max_inlines;
+  unsigned max_inlined_insts;
+  const bool allow_inline_release;
+  bool can_inline_root = false;
+  unsigned pending_inlines = 0;
+  unsigned pending_insts = 0;
+  unsigned steps = 0;
+  bool visited_root_fn = false;
+  SmallVector<ActiveFrame, MAX_DEPTH> active_stack;
+  SmallVector<VerifiedState, 16> verified_states;
+
+  bool caller_inlined() const
+  {
+    return !active_stack.empty() && active_stack.back().entry.is_inlined();
+  }
+
+  bool reserve_inline_budget(const Function* callee)
+  {
+    std::optional<unsigned> insts = get_callee_insts(callee);
+
+    if(!insts)
+      return false;
+
+    if((cur_inlines + pending_inlines >= max_inlines) ||
+      (cur_inlined_insts + pending_insts + *insts > max_inlined_insts))
+      return false;
+
+    pending_inlines++;
+    pending_insts += *insts;
+    return true;
+  }
+
+  const Function* resolve_indirect_callee(const CallBase& cb,
+    ArrayRef<Constant*> arg_consts) const
+  {
+    return resolve_const_indirect_callee(cb, arg_consts, DL);
+  }
+
+  bool is_blocked_by_active_history(const Function* fn) const
+  {
+    for(const ActiveFrame& frame : active_stack)
+    {
+      if(!frame.entry.is_inlined())
+        continue;
+
+      if((frame.fn == fn) || md_contains_function(frame.entry.history, fn))
+        return true;
+    }
+
+    return false;
+  }
+
+  bool step(const CallBase& cb, const Function* next_fn,
+    ArrayRef<Constant*> arg_consts, const StepOptions& opts,
+    CheckSummary& summary)
+  {
+    bool try_inline = (opts.mode == StepMode::OptionalInline) ||
+      (opts.mode == StepMode::OptionalInlinePropagate) ||
+      (opts.mode == StepMode::RequireInlinePropagate);
+    bool propagate_consts =
+      (opts.mode == StepMode::OptionalInlinePropagate) ||
+      (opts.mode == StepMode::RequireInlinePropagate);
+    bool require_inline = (opts.mode == StepMode::RequireInlinePropagate);
+    bool can_inline_callee = (opts.mode != StepMode::NeverInlined);
+
+    SmallVector<Constant*, 8> next_consts;
+    InlineEntry entry = InlineEntry::none();
+
+    if(try_inline)
+    {
+      if(propagate_consts)
+        eval_call_arg_consts(cb, *next_fn, arg_consts, DL, next_consts);
+
+      bool blocked_by_active = is_blocked_by_active_history(next_fn);
+      bool blocked = blocked_by_active ||
+        has_inline_history_cycle(cb, next_fn) ||
+        !reserve_inline_budget(next_fn);
+
+      if(blocked)
+      {
+        if(require_inline)
+          return false;
+
+        if(blocked_by_active)
+          summary.hit_cycle = true;
+
+        next_consts.clear();
+      }
+      else
+      {
+        const MDNode* hist = cb.getMetadata(LLVMContext::MD_inline_history);
+        entry = require_inline ? InlineEntry::required(hist) :
+          InlineEntry::optional(hist);
+        summary.add_inlined(next_fn);
+      }
+    }
+
+    CheckSummary child;
+    bool ok = check_fn(next_fn, next_consts, opts.after_recorded,
+      opts.recorded_hops, opts.depth, entry, child);
+    summary.merge(child, can_inline_callee);
+    return ok;
+  }
+
+  bool step_resolved_target_body(const CallBase& cb, const Function* target,
+    ArrayRef<Constant*> arg_consts, bool next_after_recorded,
+    unsigned next_hops, unsigned depth, CheckSummary& summary)
+  {
+    const Function* body = resolve_target_body(target);
+
+    if((body == nullptr) || body->isIntrinsic() ||
+      !body->hasFnAttribute(PONY_ATTR_GENERATED))
+      return false;
+
+    summary.needs_inline_release = true;
+    bool can_inline = !target->isDeclaration() && !is_user_noinline(*target) &&
+      (!has_callsite_noinline(cb) || has_target_reach_noinline(cb));
+    bool is_held_inline = caller_inlined() && can_inline &&
+      (body == target) && body->hasFnAttribute(PONY_ATTR_HELD_CHECKED) &&
+      (cb.getFunctionType() == body->getFunctionType());
+    StepMode mode = StepMode::NeverInlined;
+
+    if(is_held_inline)
+      mode = (next_hops < MAX_DEVIRT_HOPS) ?
+        StepMode::OptionalInlinePropagate : StepMode::OptionalInline;
+    else if(can_inline)
+      mode = StepMode::NotInlined;
+
+    return step(cb, body, arg_consts, {mode, next_after_recorded,
+      next_hops, depth + 1}, summary);
+  }
+
+  bool check_recorded_call(const CallBase& cb, ArrayRef<Constant*> arg_consts,
+    bool after_recorded, unsigned recorded_hops, unsigned depth,
+    CheckSummary& summary)
+  {
+    const Function* direct_target = called_function(cb);
+
+    if((direct_target != nullptr) &&
+      direct_target->hasFnAttribute(PONY_ATTR_NOALLOC))
+    {
+      if(direct_target->hasFnAttribute(PONY_ATTR_NEEDS_FFI) ||
+        direct_target->isIntrinsic() ||
+        !direct_target->hasFnAttribute(PONY_ATTR_GENERATED))
+        return false;
+
+      return check_direct_call(cb, direct_target, arg_consts, after_recorded,
+        recorded_hops, depth, summary);
+    }
+
+    if(!can_inline_root)
+      return false;
+
+    const Function* target = (direct_target != nullptr) ?
+      direct_target : resolve_indirect_callee(cb, arg_consts);
+
+    if((target == nullptr) || target->hasFnAttribute(PONY_ATTR_NEEDS_FFI))
+      return false;
+
+    unsigned next_hops = (direct_target == nullptr) ?
+      (recorded_hops + 1) : recorded_hops;
+
+    if((direct_target == nullptr) && (next_hops > MAX_DEVIRT_HOPS))
+      return false;
+
+    if(target->hasFnAttribute(PONY_ATTR_NOALLOC))
+    {
+      if(target->isIntrinsic() || !target->hasFnAttribute(PONY_ATTR_GENERATED))
+        return false;
+
+      summary.needs_inline_release = true;
+      bool call_noinline = has_callsite_noinline(cb) &&
+        !has_target_reach_noinline(cb);
+
+      if(call_noinline || is_user_noinline(*target))
+        return true;
+
+      if(has_target_reach_noinline(cb))
+      {
+        if(after_recorded)
+        {
+          summary.saw_after_recorded_tr = true;
+          return true;
+        }
+
+        if(!caller_inlined() || target->isDeclaration() ||
+          !is_inlineable_target_reach_callee(cb, target, root_fn) ||
+          (next_hops >= MAX_DEVIRT_HOPS))
+          return false;
+
+        return step(cb, target, arg_consts, {StepMode::RequireInlinePropagate,
+          /*after_recorded=*/false, next_hops, depth + 1}, summary);
+      }
+
+      if(target->isDeclaration())
+        return true;
+
+      return step(cb, target, arg_consts, {StepMode::NotInlined,
+        /*after_recorded=*/true, next_hops, depth + 1}, summary);
+    }
+
+    return step_resolved_target_body(cb, target, arg_consts,
+      /*next_after_recorded=*/true, next_hops, depth, summary);
+  }
+
+  bool check_direct_call(const CallBase& cb, const Function* callee,
+    ArrayRef<Constant*> arg_consts, bool after_recorded,
+    unsigned recorded_hops, unsigned depth, CheckSummary& summary)
+  {
+    if(callee->isIntrinsic() || callee->hasFnAttribute(PONY_ATTR_NEEDS_FFI))
+      return true;
+
+    if(!callee->hasFnAttribute(PONY_ATTR_GENERATED))
+    {
+      if(RemoveNativeStoreChecksOfNewObjects::is_heap_allocation(&cb))
+        summary.saw_inlined_alloc = true;
+
+      if(is_disallowed_non_generated_call(cb, *callee))
+        summary.saw_disallowed = true;
+
+      return true;
+    }
+
+    if(callee->isDeclaration())
+    {
+      if(!callee->hasFnAttribute(PONY_ATTR_NOALLOC))
+      {
+        if(const Function* body = resolve_target_body(callee))
+          return step(cb, body, arg_consts, {StepMode::NeverInlined,
+            after_recorded, recorded_hops, depth + 1}, summary);
+
+        if(!cb.hasFnAttr(PONY_ATTR_NOALLOC))
+          return false;
+      }
+
+      if(has_target_reach_noinline(cb) && !is_stale_target_reach_noinline(cb))
+      {
+        if(!after_recorded)
+          return false;
+
+        summary.saw_after_recorded_tr = true;
+      }
+
+      return true;
+    }
+
+    bool stale_tr = is_stale_target_reach_noinline(cb);
+
+    if(has_target_reach_noinline(cb) && !stale_tr)
+    {
+      if(after_recorded)
+      {
+        summary.saw_after_recorded_tr = true;
+        return true;
+      }
+
+      if(!is_inlineable_target_reach_callee(cb, callee, root_fn))
+        return false;
+
+      StepMode mode = caller_inlined() ? StepMode::RequireInlinePropagate :
+        StepMode::NotInlined;
+      return step(cb, callee, arg_consts, {mode, /*after_recorded=*/false,
+        recorded_hops, depth + 1}, summary);
+    }
+
+    bool call_noinline = has_callsite_noinline(cb) && !stale_tr;
+
+    if(call_noinline || is_user_noinline(*callee))
+    {
+      if(callee->hasFnAttribute(PONY_ATTR_NOALLOC))
+        return true;
+
+      const Function* body = resolve_target_body(callee);
+
+      if(body == nullptr)
+        return cb.hasFnAttr(PONY_ATTR_NOALLOC);
+
+      return step(cb, body, arg_consts, {StepMode::NeverInlined,
+        after_recorded, recorded_hops, depth + 1}, summary);
+    }
+
+    if(can_inline_root && after_recorded && (recorded_hops < MAX_DEVIRT_HOPS) &&
+      callee->hasFnAttribute(PONY_ATTR_NOALLOC) &&
+      (cb.getFunctionType() == callee->getFunctionType()))
+    {
+      // Uninlined unmarked direct \noalloc\ calls after a recorded call are
+      // skipped by NoAllocCheck (and ResolveCheckedCalls skips copies exposing
+      // recorded or rejected calls). If InlinerPass inlines the callee into its
+      // immediate caller, literal constant arguments here can fold one indirect
+      // call without caller-forwarded constants or another pass.
+      SmallVector<Constant*, 8> literal_consts;
+      eval_call_arg_consts(cb, *callee, {}, DL, literal_consts);
+
+      if(!literal_consts.empty())
+      {
+        CheckSummary child;
+        bool ok = check_fn(callee, literal_consts, /*after_recorded=*/true,
+          /*recorded_hops=*/MAX_DEVIRT_HOPS - 1, depth + 1,
+          InlineEntry::none(), child);
+        summary.merge(child, /*can_inline_callee=*/true);
+        return ok;
+      }
+    }
+
+    const Function* body = callee->hasFnAttribute(PONY_ATTR_NOALLOC) ?
+      callee : resolve_target_body(callee);
+
+    if(body == nullptr)
+      return false;
+
+    StepMode mode = (caller_inlined() && (body == callee) &&
+      callee->hasFnAttribute(PONY_ATTR_HELD_CHECKED) &&
+      (cb.getFunctionType() == callee->getFunctionType())) ?
+      StepMode::OptionalInlinePropagate : StepMode::NotInlined;
+
+    return step(cb, body, arg_consts, {mode, after_recorded, recorded_hops,
+      depth + 1}, summary);
+  }
+
+  bool check_indirect_target_reach(const CallBase& cb,
+    const Function* target, ArrayRef<Constant*> arg_consts,
+    bool after_recorded, unsigned recorded_hops, unsigned depth,
+    CheckSummary& summary)
+  {
+    if(!can_inline_root)
+      return false;
+
+    if((target == nullptr) || target->isIntrinsic() ||
+      !target->hasFnAttribute(PONY_ATTR_GENERATED) ||
+      target->hasFnAttribute(PONY_ATTR_NEEDS_FFI))
+      return false;
+
+    unsigned next_hops = recorded_hops + 1;
+
+    if(next_hops > MAX_DEVIRT_HOPS)
+      return false;
+
+    bool has_tr = has_target_reach_noinline(cb);
+
+    if(is_stale_target_reach_callee(cb, *target))
+    {
+      if(target->hasFnAttribute(PONY_ATTR_NOALLOC) ||
+        (cb.hasFnAttr(PONY_ATTR_NOALLOC) &&
+          (resolve_target_body(target) == nullptr)))
+      {
+        summary.needs_inline_release = true;
+        return true;
+      }
+
+      return step_resolved_target_body(cb, target, arg_consts, after_recorded,
+        next_hops, depth, summary);
+    }
+
+    if(!has_tr)
+    {
+      if(target->isDeclaration())
+        return after_recorded;
+
+      summary.needs_inline_release = true;
+      StepMode mode = has_callsite_noinline(cb) ? StepMode::NeverInlined :
+        StepMode::NotInlined;
+      return step(cb, target, arg_consts, {mode, after_recorded, next_hops,
+        depth + 1}, summary);
+    }
+
+    if(!caller_inlined() || target->isDeclaration() ||
+      !is_inlineable_target_reach_callee(cb, target, root_fn) ||
+      (next_hops >= MAX_DEVIRT_HOPS))
+      return false;
+
+    summary.needs_inline_release = true;
+    return step(cb, target, arg_consts, {StepMode::RequireInlinePropagate,
+      /*after_recorded=*/false, next_hops, depth + 1}, summary);
+  }
+
+  bool check_fn(const Function* fn, ArrayRef<Constant*> arg_consts,
+    bool after_recorded, unsigned recorded_hops, unsigned depth,
+    InlineEntry entry, CheckSummary& out_summary)
+  {
+    if((depth >= MAX_DEPTH) || (steps >= MAX_STEPS))
+      return false;
+
+    bool local_visited_root = (fn == root_fn);
+
+    if(local_visited_root)
+      visited_root_fn = true;
+
+    for(const ActiveFrame& frame : active_stack)
+    {
+      if((frame.fn == fn) && entry.requires_inline() &&
+        frame.entry.requires_inline())
+        return false;
+
+      if((frame.fn == fn) &&
+        (frame.entry.is_inlined() == entry.is_inlined()) &&
+        (frame.after_recorded == after_recorded) &&
+        (frame.recorded_hops == recorded_hops) &&
+        (ArrayRef<Constant*>(frame.consts) == arg_consts))
+      {
+        out_summary.hit_cycle = true;
+        out_summary.visited_root |= local_visited_root;
+
+        if(!arg_consts.empty())
+        {
+          return check_fn(fn, {}, after_recorded, recorded_hops,
+            depth + 1, InlineEntry::none(), out_summary);
+        }
+
+        return true;
+      }
+    }
+
+    auto is_blocked_for_entry = [&](const Function* inl_fn)
+    {
+      if(entry.is_inlined() &&
+        ((inl_fn == fn) || md_contains_function(entry.history, inl_fn)))
+        return true;
+
+      return is_blocked_by_active_history(inl_fn);
+    };
+
+    for(const VerifiedState& v : verified_states)
+    {
+      if((v.fn == fn) &&
+        (v.inlined == entry.is_inlined()) &&
+        (v.after_recorded == after_recorded) &&
+        (v.recorded_hops == recorded_hops) &&
+        (v.depth >= depth) &&
+        (ArrayRef<Constant*>(v.consts) == arg_consts))
+      {
+        if((cur_inlines + pending_inlines + v.inlines_used > max_inlines) ||
+          (cur_inlined_insts + pending_insts + v.insts_used >
+            max_inlined_insts))
+          continue;
+
+        if(any_of(v.summary.inlined_fns, is_blocked_for_entry))
+          continue;
+
+        pending_inlines += v.inlines_used;
+        pending_insts += v.insts_used;
+        out_summary.visited_root |= local_visited_root;
+        visited_root_fn |= v.summary.visited_root;
+        out_summary.merge(v.summary, /*can_inline_callee=*/true);
+        return true;
+      }
+    }
+
+    active_stack.push_back({fn,
+      SmallVector<Constant*, 8>(arg_consts.begin(), arg_consts.end()),
+      after_recorded, recorded_hops, entry});
+    ActiveFrameGuard guard{active_stack};
+
+    unsigned start_inlines = pending_inlines;
+    unsigned start_insts = pending_insts;
+    CheckSummary local;
+    local.visited_root = local_visited_root;
+
+    for(const Instruction& inst : instructions(*fn))
+    {
+      if(++steps >= MAX_STEPS)
+        return false;
+
+      const auto* cb = dyn_cast<CallBase>(&inst);
+
+      if((cb == nullptr) || cb->hasFnAttr(PONY_ATTR_NEEDS_FFI))
+        continue;
+
+      if(cb->hasFnAttr(PONY_ATTR_RECORDED_CALL))
+      {
+        if(!check_recorded_call(*cb, arg_consts, after_recorded,
+          recorded_hops, depth, local))
+          return false;
+
+        continue;
+      }
+
+      if(const Function* callee = called_function(*cb))
+      {
+        if(!check_direct_call(*cb, callee, arg_consts, after_recorded,
+          recorded_hops, depth, local))
+          return false;
+
+        continue;
+      }
+
+      if(cb->isInlineAsm())
+      {
+        if(!is_allowed_inline_asm(*cb))
+          local.saw_disallowed = true;
+
+        continue;
+      }
+
+      bool has_tr = has_target_reach_noinline(*cb);
+
+      if(has_tr && after_recorded && cb->hasFnAttr(PONY_ATTR_NOALLOC))
+      {
+        local.saw_after_recorded_tr = true;
+      }
+      else if(has_tr || can_run_noalloc(*cb))
+      {
+        if(!can_inline_root)
+          return false;
+
+        const Function* target = resolve_indirect_callee(*cb, arg_consts);
+
+        if(!check_indirect_target_reach(*cb, target, arg_consts,
+          after_recorded, recorded_hops, depth, local))
+          return false;
+      }
+      else if(!cb->hasFnAttr(PONY_ATTR_NOALLOC))
+      {
+        local.saw_disallowed = true;
+      }
+    }
+
+    if(!local.hit_cycle)
+    {
+      verified_states.push_back({fn,
+        SmallVector<Constant*, 8>(arg_consts.begin(), arg_consts.end()),
+        entry.is_inlined(), after_recorded, recorded_hops, depth,
+        pending_inlines - start_inlines, pending_insts - start_insts,
+        local});
+    }
+
+    out_summary.merge(local, /*can_inline_callee=*/true);
+    return true;
+  }
+};
+
+InlineHeldCheckedTargets::InlineHeldCheckedTargets() = default;
+InlineHeldCheckedTargets::~InlineHeldCheckedTargets() = default;
+InlineHeldCheckedTargets::InlineHeldCheckedTargets(
+  InlineHeldCheckedTargets&&) noexcept = default;
+InlineHeldCheckedTargets& InlineHeldCheckedTargets::operator=(
+  InlineHeldCheckedTargets&&) noexcept = default;
 
 PreservedAnalyses InlineHeldCheckedTargets::run(LazyCallGraph::SCC &C,
   CGSCCAnalysisManager &AM, LazyCallGraph &CG, CGSCCUpdateResult &UR)
@@ -2258,10 +3775,14 @@ PreservedAnalyses InlineHeldCheckedTargets::run(LazyCallGraph::SCC &C,
 
   auto& FAM =
     AM.getResult<FunctionAnalysisManagerCGSCCProxy>(C, CG).getManager();
+
+  if(!copy_lookup)
+    copy_lookup = std::make_unique<CheckedCopyLookup>();
+
+  copy_lookup->bind(*functions.front()->getParent());
   LazyCallGraph::SCC* FC = &C;
   bool any_changed = false;
   constexpr unsigned MAX_INLINES_PER_FN = 64;
-  constexpr unsigned MAX_INLINE_CALLEE_INSTS = 2000;
   constexpr unsigned MAX_INLINED_INSTS_PER_FN = 8000;
 
   for(Function* F : functions)
@@ -2274,39 +3795,179 @@ PreservedAnalyses InlineHeldCheckedTargets::run(LazyCallGraph::SCC &C,
     unsigned inlines = 0;
     unsigned inlined_insts = 0;
     bool fn_inlined = false;
-    SmallPtrSet<CallBase*, 4> released_calls;
-    SmallPtrSet<CallBase*, 4> failed_calls;
-    DenseMap<Function*, int> callee_inst_cache;
+    bool fn_changed = false;
+    enum class CallKind
+    {
+      AllocReleased,
+      StripInline,
+      ArgReleased,
+      Failed,
+      Skipped
+    };
+
+    struct CallState
+    {
+      CallKind kind;
+      unsigned inlines = 0;
+      unsigned insts = 0;
+    };
+
+    DenseMap<CallBase*, CallState> call_states;
+    DenseMap<const Function*, std::optional<unsigned>> callee_inst_cache;
     SmallVector<Function*, 4> inlined_callees;
 
-    auto release_target_reach_calls = [&]() -> bool
+    auto get_inlineable_callee_insts =
+      [&](const Function* callee) -> std::optional<unsigned>
     {
-      bool has_candidate = !released_calls.empty();
+      if((callee == nullptr) || (callee == F) || callee->isDeclaration())
+        return std::nullopt;
+
+      LazyCallGraph::Node* callee_node = CG.lookup(*callee);
+
+      if((callee_node != nullptr) && (CG.lookupSCC(*callee_node) == FC) &&
+        UR.InlinedInternalEdges.count({FN, FC}))
+        return std::nullopt;
+
+      auto cache_it = callee_inst_cache.find(callee);
+
+      if(cache_it != callee_inst_cache.end())
+        return cache_it->second;
+
+      std::optional<unsigned> insts;
+      unsigned n = count_callee_insts(*callee, MAX_INLINE_CALLEE_INSTS);
+
+      if((n <= MAX_INLINE_CALLEE_INSTS) &&
+        AttributeFuncs::areInlineCompatible(*F, *callee) &&
+        isInlineViable(*const_cast<Function*>(callee)).isSuccess() &&
+        all_defined_refs_are_descendants(*callee, CG, FC->getOuterRefSCC()))
+        insts = n;
+
+      callee_inst_cache[callee] = insts;
+      return insts;
+    };
+
+    auto maybe_enqueue_stripped_call = [&](CallBase* call) -> bool
+    {
+      Function* callee = call->getCalledFunction();
+
+      if(callee == nullptr)
+      {
+        call_states.erase(call);
+        return false;
+      }
+
+      if(callee->hasFnAttribute(PONY_ATTR_HELD_CHECKED))
+      {
+        call_states.erase(call);
+        return true;
+      }
+
+      if(!callee->hasFnAttribute(Attribute::NoInline) &&
+        is_inlineable_target_reach_callee(*call, callee, F))
+      {
+        call_states[call] = {CallKind::StripInline};
+        return true;
+      }
+
+      call_states.erase(call);
+      return false;
+    };
+
+    struct AnalyzeResult
+    {
+      TargetReachResolution resolution;
+      bool visited_root;
+    };
+
+    auto analyze_target_reach = [&](CallBase* call,
+      bool allow_inline) -> AnalyzeResult
+    {
+      auto resolve_body = [&](const Function* target) {
+        return copy_lookup->resolve_target_body(target);
+      };
+      TargetReachAnalyzer analyzer(*call, resolve_body,
+        get_inlineable_callee_insts, inlines, inlined_insts, MAX_INLINES_PER_FN,
+        MAX_INLINED_INSTS_PER_FN, allow_inline);
+      TargetReachResolution res = analyzer.run();
+      return {res, analyzer.visited_root()};
+    };
+
+    auto strip_and_enqueue = [&](CallBase* call) -> bool
+    {
+      clear_target_reach_noinline(*call);
+      fn_changed = true;
+      any_changed = true;
+      return maybe_enqueue_stripped_call(call);
+    };
+
+    auto classify_or_strip_target_reach_call = [&](CallBase* call) -> bool
+    {
+      ArgOriginInfo origin_info = classify_call_arg_origin(*call);
+
+      if(origin_info.origin == ArgPointerOrigin::FromLocalHeapAlloc)
+      {
+        call_states[call] = {CallKind::AllocReleased};
+        return true;
+      }
+
+      bool allow_inline = (origin_info.origin == ArgPointerOrigin::FromArg);
+      AnalyzeResult result = analyze_target_reach(call, allow_inline);
+
+      if(allow_inline &&
+        (result.resolution == TargetReachResolution::ReleaseAndInline))
+      {
+        call_states[call] = {CallKind::ArgReleased, inlines, inlined_insts};
+        return true;
+      }
+
+      if(result.resolution == TargetReachResolution::StripOnly)
+        return strip_and_enqueue(call);
+
+      if(!result.visited_root && origin_info.invariant)
+        call_states[call] = {CallKind::Skipped};
+      else
+        call_states.erase(call);
+
+      return false;
+    };
+
+    auto scan_and_release_target_reach_calls = [&]() -> bool
+    {
+      bool has_candidate = any_of(call_states, [](const auto& entry) {
+        return (entry.second.kind == CallKind::AllocReleased) ||
+          (entry.second.kind == CallKind::StripInline) ||
+          (entry.second.kind == CallKind::ArgReleased);
+      });
 
       for(Instruction& inst : instructions(*F))
       {
         auto* call = dyn_cast<CallBase>(&inst);
 
-        if((call == nullptr) || failed_calls.contains(call))
+        if(call == nullptr)
           continue;
 
-        if(call->hasFnAttr(PONY_ATTR_TARGET_REACH_NOINLINE))
+        auto state_it = call_states.find(call);
+
+        if((state_it != call_states.end()) &&
+          ((state_it->second.kind == CallKind::Failed) ||
+            (state_it->second.kind == CallKind::Skipped)))
+          continue;
+
+        if(has_target_reach_noinline(*call))
         {
-          if(released_calls.contains(call))
+          if(is_stale_target_reach_noinline(*call))
+          {
+            has_candidate |= strip_and_enqueue(call);
+            continue;
+          }
+
+          if((call->getCalledFunction() == nullptr) ||
+            (state_it != call_states.end()))
             continue;
 
-          bool has_local_alloc = any_of(call->args(), [](const Use& arg) {
-            return type_contains_pointer(arg->getType()) &&
-              arg_derives_from_local_heap_alloc(arg.get());
-          });
-
-          if(has_local_alloc)
-          {
-            released_calls.insert(call);
-            has_candidate = true;
-          }
+          has_candidate |= classify_or_strip_target_reach_call(call);
         }
-        else if(!has_candidate)
+        else if(!has_candidate && !has_callsite_noinline(*call))
         {
           if(Function* callee = call->getCalledFunction())
           {
@@ -2319,119 +3980,181 @@ PreservedAnalyses InlineHeldCheckedTargets::run(LazyCallGraph::SCC &C,
       return has_candidate;
     };
 
-    if(!release_target_reach_calls())
-      continue;
-
-    while((inlines < MAX_INLINES_PER_FN) &&
-      (inlined_insts < MAX_INLINED_INSTS_PER_FN))
+    struct InlineCandidate
     {
-      CallBase* target_call = nullptr;
-      Function* target_callee = nullptr;
-      unsigned target_insts = 0;
+      CallBase* call = nullptr;
+      Function* callee = nullptr;
+      unsigned insts = 0;
+    };
 
-      for(Instruction& inst : instructions(*F))
+    if(scan_and_release_target_reach_calls())
+    {
+      while((inlines < MAX_INLINES_PER_FN) &&
+        (inlined_insts < MAX_INLINED_INSTS_PER_FN))
       {
-        auto* call = dyn_cast<CallBase>(&inst);
+        InlineCandidate target;
+        InlineCandidate arg_cand;
+        InlineCandidate strip_cand;
+        bool requeued = false;
 
-        if((call == nullptr) || failed_calls.contains(call))
-          continue;
-
-        Function* callee = call->getCalledFunction();
-
-        if((callee == nullptr) || (callee == F) || callee->isDeclaration() ||
-          callee->hasFnAttribute(PONY_ATTR_NEEDS_FFI) ||
-          (call->getFunctionType() != callee->getFunctionType()))
-          continue;
-
-        bool eligible = callee->hasFnAttribute(PONY_ATTR_HELD_CHECKED) ||
-          (released_calls.contains(call) &&
-            callee->hasFnAttribute(PONY_ATTR_GENERATED) &&
-            (!callee->hasFnAttribute(Attribute::NoInline) ||
-              callee->hasFnAttribute(PONY_ATTR_HELD_INLINE)));
-
-        if(!eligible)
-          continue;
-
-        LazyCallGraph::Node* callee_node = CG.lookup(*callee);
-
-        if((callee_node != nullptr) && (CG.lookupSCC(*callee_node) == FC) &&
-          UR.InlinedInternalEdges.count({FN, FC}))
+        for(Instruction& inst : instructions(*F))
         {
-          released_calls.erase(call);
-          failed_calls.insert(call);
-          continue;
+          auto* call = dyn_cast<CallBase>(&inst);
+
+          if(call == nullptr)
+            continue;
+
+          auto state_it = call_states.find(call);
+          bool has_state = (state_it != call_states.end());
+
+          if(has_state && (state_it->second.kind == CallKind::Failed))
+            continue;
+
+          Function* callee = call->getCalledFunction();
+
+          if((callee == nullptr) || (callee == F) || callee->isDeclaration() ||
+            callee->hasFnAttribute(PONY_ATTR_NEEDS_FFI) ||
+            (call->getFunctionType() != callee->getFunctionType()))
+            continue;
+
+          bool is_held = !has_callsite_noinline(*call) &&
+            callee->hasFnAttribute(PONY_ATTR_HELD_CHECKED);
+          bool is_arg_released = !is_held && has_state &&
+            (state_it->second.kind == CallKind::ArgReleased);
+          bool is_strip_inline = !is_held && has_state &&
+            (state_it->second.kind == CallKind::StripInline);
+          bool is_pending_tr = !is_held && has_state &&
+            ((state_it->second.kind == CallKind::AllocReleased) ||
+              is_strip_inline || is_arg_released);
+
+          if(!is_held && !is_pending_tr)
+            continue;
+
+          if(!is_held && !is_inlineable_target_reach_callee(*call, callee, F))
+            continue;
+
+          if(is_strip_inline && (strip_cand.call != nullptr))
+            continue;
+
+          bool arg_stale = is_arg_released &&
+            ((state_it->second.inlines != inlines) ||
+              (state_it->second.insts != inlined_insts));
+
+          if(is_arg_released && !arg_stale && (arg_cand.call != nullptr))
+            continue;
+
+          if(has_inline_history_cycle(*call, callee))
+          {
+            call_states[call] = {CallKind::Failed};
+            continue;
+          }
+
+          if(arg_stale)
+          {
+            bool still_candidate = classify_or_strip_target_reach_call(call);
+            auto updated_it = call_states.find(call);
+
+            if((updated_it == call_states.end()) ||
+              (updated_it->second.kind != CallKind::ArgReleased))
+            {
+              requeued |= still_candidate;
+              continue;
+            }
+
+            if(arg_cand.call != nullptr)
+              continue;
+          }
+
+          std::optional<unsigned> insts = get_inlineable_callee_insts(callee);
+
+          if(!insts || (inlined_insts + *insts > MAX_INLINED_INSTS_PER_FN))
+          {
+            call_states[call] = {CallKind::Failed};
+            continue;
+          }
+
+          if(is_strip_inline)
+          {
+            strip_cand = {call, callee, *insts};
+            continue;
+          }
+
+          if(is_arg_released)
+          {
+            arg_cand = {call, callee, *insts};
+            continue;
+          }
+
+          target = {call, callee, *insts};
+          break;
         }
 
-        auto cache_it = callee_inst_cache.find(callee);
-        int insts = -1;
-
-        if(cache_it != callee_inst_cache.end())
+        if(target.call == nullptr)
         {
-          insts = cache_it->second;
+          if(requeued)
+            continue;
+
+          target = (arg_cand.call != nullptr) ? arg_cand : strip_cand;
+
+          if(target.call == nullptr)
+            break;
+        }
+
+        CallBase* target_call = target.call;
+        Function* target_callee = target.callee;
+        unsigned target_insts = target.insts;
+
+        bool was_released = false;
+        auto target_it = call_states.find(target_call);
+
+        if(target_it != call_states.end())
+        {
+          was_released = (target_it->second.kind == CallKind::AllocReleased) ||
+            (target_it->second.kind == CallKind::ArgReleased);
+          call_states.erase(target_it);
+        }
+
+        if(was_released)
+          clear_target_reach_noinline(*target_call);
+
+        AttributeSet old_fn_attrs = F->getAttributes().getFnAttrs();
+        InlineFunctionInfo ifi{};
+
+        if(InlineFunction(*target_call, ifi, /*MergeAttributes=*/true,
+          /*CalleeAAR=*/nullptr, /*InsertLifetime=*/true,
+          /*TrackInlineHistory=*/true).isSuccess())
+        {
+          inlines++;
+          inlined_insts += target_insts;
+          inlined_callees.push_back(target_callee);
+
+          if(F->getAttributes().getFnAttrs() != old_fn_attrs)
+          {
+            callee_inst_cache.clear();
+            SmallVector<CallBase*, 4> skipped_to_clear;
+
+            for(const auto& entry : call_states)
+            {
+              if(entry.second.kind == CallKind::Skipped)
+                skipped_to_clear.push_back(entry.first);
+            }
+
+            for(CallBase* skipped : skipped_to_clear)
+              call_states.erase(skipped);
+          }
+
+          devirtualize_constant_indirect_calls(*F);
+          fn_inlined = true;
+          any_changed = true;
+          scan_and_release_target_reach_calls();
         }
         else
         {
-          unsigned n = count_callee_insts(*callee, MAX_INLINE_CALLEE_INSTS);
+          if(was_released)
+            set_target_reach_noinline(*target_call);
 
-          if((n <= MAX_INLINE_CALLEE_INSTS) &&
-            AttributeFuncs::areInlineCompatible(*F, *callee) &&
-            isInlineViable(*callee).isSuccess() &&
-            all_defined_refs_are_descendants(*callee, CG, FC->getOuterRefSCC()))
-            insts = static_cast<int>(n);
-
-          callee_inst_cache[callee] = insts;
+          call_states[target_call] = {CallKind::Failed};
         }
-
-        if((insts < 0) ||
-          (inlined_insts + static_cast<unsigned>(insts) >
-            MAX_INLINED_INSTS_PER_FN))
-        {
-          released_calls.erase(call);
-          failed_calls.insert(call);
-          continue;
-        }
-
-        target_call = call;
-        target_callee = callee;
-        target_insts = static_cast<unsigned>(insts);
-        break;
-      }
-
-      if(target_call == nullptr)
-        break;
-
-      bool was_released = released_calls.erase(target_call);
-
-      if(was_released)
-      {
-        target_call->removeFnAttr(PONY_ATTR_TARGET_REACH_NOINLINE);
-        target_call->removeFnAttr(Attribute::NoInline);
-      }
-
-      InlineFunctionInfo ifi{};
-
-      if(InlineFunction(*target_call, ifi, /*MergeAttributes=*/true,
-        /*CalleeAAR=*/nullptr, /*InsertLifetime=*/true,
-        /*TrackInlineHistory=*/true).isSuccess())
-      {
-        inlines++;
-        inlined_insts += target_insts;
-        inlined_callees.push_back(target_callee);
-        callee_inst_cache.clear();
-        fn_inlined = true;
-        any_changed = true;
-        release_target_reach_calls();
-      }
-      else
-      {
-        if(was_released)
-        {
-          target_call->setIsNoInline();
-          target_call->addFnAttr(Attribute::get(target_call->getContext(),
-            PONY_ATTR_TARGET_REACH_NOINLINE));
-        }
-
-        failed_calls.insert(target_call);
       }
     }
 
@@ -2450,6 +4173,10 @@ PreservedAnalyses InlineHeldCheckedTargets::run(LazyCallGraph::SCC &C,
 
       if(UR.InvalidatedSCCs.count(FC) || (FC != &C))
         break;
+    }
+    else if(fn_changed)
+    {
+      FAM.invalidate(*F, PreservedAnalyses::none());
     }
   }
 
@@ -2535,18 +4262,9 @@ struct HeapAllocCache
 static bool collect_compiler_used(const Module& M,
   SmallPtrSetImpl<const Function*>& used_fns)
 {
-  const GlobalVariable* gv = M.getNamedGlobal("llvm.compiler.used");
-
-  if((gv == nullptr) || !gv->hasInitializer())
-    return false;
-
-  for(const Use& op : gv->getInitializer()->operands())
-  {
-    if(const auto* F = dyn_cast<Function>(op.get()->stripPointerCasts()))
-      used_fns.insert(F);
-  }
-
-  return true;
+  return for_each_compiler_used_function(M, [&](const Function& F) {
+    used_fns.insert(&F);
+  });
 }
 
 // Extracts the linked target Function* from a single-operand metadata node,
@@ -2558,17 +4276,16 @@ static Function* linked_target_from_metadata(const Function& F,
 {
   allowed = !has_compiler_used || compiler_used.contains(&F);
 
-  if(!allowed || (node == nullptr))
+  if(!allowed)
     return nullptr;
 
-  auto* val = dyn_cast_or_null<ValueAsMetadata>(node->getOperand(0));
-  return (val != nullptr) ? dyn_cast<Function>(val->getValue()) : nullptr;
+  return linked_target_from_md_node(node);
 }
 
 static bool is_redirectable_copy_call(const CallBase& call, Function* callee,
   uint8_t cur_alloc, const DenseMap<Function*, Function*>& checked_copies)
 {
-  if((callee == nullptr) || call.hasFnAttr(PONY_ATTR_TARGET_REACH_NOINLINE))
+  if((callee == nullptr) || has_target_reach_noinline(call))
     return false;
 
   if(!checked_copies.contains(callee))
@@ -2580,7 +4297,7 @@ static bool is_redirectable_copy_call(const CallBase& call, Function* callee,
 static bool can_step_for_checked_redirect(const CallBase& call,
   const Function* callee, uint8_t cur_alloc)
 {
-  if((callee == nullptr) || call.hasFnAttr(PONY_ATTR_TARGET_REACH_NOINLINE) ||
+  if((callee == nullptr) || has_target_reach_noinline(call) ||
     callee->isDeclaration() ||
     !callee->hasFnAttribute(PONY_ATTR_GENERATED) ||
     callee->hasFnAttribute(PONY_ATTR_NEEDS_FFI))
@@ -2622,7 +4339,7 @@ find_states_reaching_redirectable_copies(ArrayRef<Function*> roots,
     {
       auto* call = dyn_cast<CallBase>(&inst);
 
-      if((call == nullptr) || call->hasFnAttr(PONY_ATTR_TARGET_REACH_NOINLINE))
+      if((call == nullptr) || has_target_reach_noinline(*call))
         continue;
 
       Function* callee = called_function(*call);
@@ -2711,7 +4428,7 @@ static void ensure_private_checked_graph(
     {
       auto* call = dyn_cast<CallBase>(&inst);
 
-      if((call == nullptr) || call->hasFnAttr(PONY_ATTR_TARGET_REACH_NOINLINE))
+      if((call == nullptr) || has_target_reach_noinline(*call))
         continue;
 
       Function* callee = called_function(*call);
@@ -2753,7 +4470,7 @@ static void ensure_private_checked_graph(
     {
       auto* call = dyn_cast<CallBase>(&inst);
 
-      if((call == nullptr) || call->hasFnAttr(PONY_ATTR_TARGET_REACH_NOINLINE))
+      if((call == nullptr) || has_target_reach_noinline(*call))
         continue;
 
       Function* callee = called_function(*call);
@@ -2767,9 +4484,8 @@ static void ensure_private_checked_graph(
   }
 }
 
-static bool has_resolve_work(Module& M, bool& has_target_reach)
+static bool has_resolve_work(Module& M)
 {
-  bool has_work = false;
   bool has_local_noalloc = false;
 
   for(Function& F : M)
@@ -2779,39 +4495,27 @@ static bool has_resolve_work(Module& M, bool& has_target_reach)
       F.hasMetadata(PONY_MD_NOALLOC_UNCHECKED) ||
       F.hasFnAttribute(PONY_ATTR_HELD_CHECKED) ||
       F.hasFnAttribute(PONY_ATTR_CHECKED_ONLY))
-    {
-      has_work = true;
-      break;
-    }
+      return true;
 
-    if(is_local_noalloc(F))
+    if(!has_local_noalloc && is_local_noalloc(F))
       has_local_noalloc = true;
   }
 
-  if(has_work)
-  {
-    // Strip any PONY_ATTR_TARGET_REACH_NOINLINE in the single cleanup walk.
-    has_target_reach = true;
-    return true;
-  }
-
-  if(!has_local_noalloc)
+  if((M.getNamedMetadata(PONY_MD_CALL_TARGETS) == nullptr) &&
+    !has_local_noalloc)
     return false;
 
   for(Function& F : M)
   {
-    if(!is_local_noalloc(F))
+    if(F.isDeclaration())
       continue;
 
     for(Instruction& inst : instructions(F))
     {
       if(auto* call = dyn_cast<CallBase>(&inst))
       {
-        if(call->hasFnAttr(PONY_ATTR_TARGET_REACH_NOINLINE))
-        {
-          has_target_reach = true;
+        if(has_target_reach_noinline(*call))
           return true;
-        }
       }
     }
   }
@@ -2825,20 +4529,16 @@ static void collect_checked_copies(Module& M, bool has_compiler_used,
   SmallPtrSetImpl<Function*>& versioned_origs,
   bool& created_local_fallback)
 {
-  auto register_copy = [&](Function& copy, const char* md_kind,
+  unsigned checked_copy_md = M.getMDKindID(PONY_MD_NOALLOC_CHECKED_COPY);
+  unsigned version_md = M.getMDKindID(PONY_MD_NOALLOC_VERSION);
+
+  auto register_copy = [&](Function& copy, unsigned md_kind,
     bool is_version)
   {
-    MDNode* node = copy.getMetadata(md_kind);
-
-    if(node == nullptr)
+    if(has_compiler_used && !compiler_used.contains(&copy))
       return;
 
-    bool allowed = false;
-    Function* orig = linked_target_from_metadata(copy, node, has_compiler_used,
-      compiler_used, allowed);
-
-    if((orig != nullptr) &&
-      (orig->getFunctionType() == copy.getFunctionType()))
+    if(Function* orig = checked_copy_target(copy, md_kind))
     {
       checked_copies.try_emplace(orig, &copy);
 
@@ -2849,8 +4549,8 @@ static void collect_checked_copies(Module& M, bool has_compiler_used,
 
   for(Function& F : M)
   {
-    register_copy(F, PONY_MD_NOALLOC_CHECKED_COPY, false);
-    register_copy(F, PONY_MD_NOALLOC_VERSION, true);
+    register_copy(F, checked_copy_md, false);
+    register_copy(F, version_md, true);
   }
 
   // Create lazy non-NoIPA fallback copies for local held targets that still
@@ -2868,7 +4568,7 @@ static void collect_checked_copies(Module& M, bool has_compiler_used,
       const auto* cb = dyn_cast<CallBase>(user);
       return (cb != nullptr) && (called_function(*cb) == &F) &&
         (cb->getFunction() != &F) &&
-        !cb->hasFnAttr(PONY_ATTR_TARGET_REACH_NOINLINE) &&
+        !has_target_reach_noinline(*cb) &&
         !cb->getFunction()->hasMetadata(PONY_MD_NOALLOC_UNCHECKED);
     });
 
@@ -2885,19 +4585,56 @@ static void collect_checked_copies(Module& M, bool has_compiler_used,
     created_local_fallback = true;
   }
 
-  // Prune originals with no remaining direct callers before running
-  // compute_unchecked_reachable and the later graph walks.
+  // Skip checked copies of \noalloc\ functions that would expose a call
+  // NoAllocCheck records or rejects to the caller's check.
   SmallVector<Function*, 8> unused_origs;
+  DenseMap<const Function*, bool> rec_memo;
 
   for(const auto& entry : checked_copies)
   {
     Function* orig = entry.first;
     Function* copy = entry.second;
+
+    if(orig->hasFnAttribute(PONY_ATTR_NOALLOC))
+    {
+      bool has_any_direct = false;
+      SmallVector<CallBase*, 4> tr_calls;
+
+      for(User* user : orig->users())
+      {
+        auto* cb = dyn_cast<CallBase>(user);
+
+        if((cb == nullptr) || (called_function(*cb) != orig) ||
+          (cb->getFunction() == orig))
+          continue;
+
+        has_any_direct = true;
+
+        if(has_target_reach_noinline(*cb))
+          tr_calls.push_back(cb);
+      }
+
+      if(!has_any_direct ||
+        copy_exposes_caller_check(*copy, checked_copies, rec_memo,
+          /*pre_inlining=*/false))
+      {
+        unused_origs.push_back(orig);
+        continue;
+      }
+
+      // Clear PONY_ATTR_TARGET_REACH_NOINLINE so later redirection rewrites
+      // these calls.
+      for(CallBase* cb : tr_calls)
+        clear_target_reach_noinline(*cb);
+
+      continue;
+    }
+
     bool has_direct_caller = any_of(orig->users(), [&](const User* user) {
       const auto* cb = dyn_cast<CallBase>(user);
       return (cb != nullptr) && (called_function(*cb) == orig) &&
-        (cb->getFunction() != copy) &&
-        !cb->hasFnAttr(PONY_ATTR_TARGET_REACH_NOINLINE);
+        (cb->getFunction() != orig) &&
+        !has_target_reach_noinline(*cb);
     });
 
     if(!has_direct_caller)
@@ -3022,8 +4759,7 @@ static bool redirect_and_promote_checked_calls(Module& M,
       {
         auto* call = dyn_cast<CallBase>(&inst);
 
-        if((call == nullptr) ||
-          call->hasFnAttr(PONY_ATTR_TARGET_REACH_NOINLINE))
+        if((call == nullptr) || has_target_reach_noinline(*call))
           continue;
 
         Function* callee = called_function(*call);
@@ -3055,8 +4791,7 @@ static bool redirect_and_promote_checked_calls(Module& M,
       {
         auto* call = dyn_cast<CallBase>(&inst);
 
-        if((call == nullptr) ||
-          call->hasFnAttr(PONY_ATTR_TARGET_REACH_NOINLINE))
+        if((call == nullptr) || has_target_reach_noinline(*call))
           continue;
 
         Function* callee = called_function(*call);
@@ -3087,7 +4822,7 @@ static bool redirect_and_promote_checked_calls(Module& M,
 
         Function* copy = checked_copies.lookup(callee);
 
-        if((copy == nullptr) || (copy == F))
+        if(copy == nullptr)
           continue;
 
         call->setCalledOperand(copy);
@@ -3113,7 +4848,7 @@ static bool redirect_and_promote_checked_calls(Module& M,
     {
       auto* call = dyn_cast<CallBase>(&inst);
 
-      if((call == nullptr) || call->hasFnAttr(PONY_ATTR_TARGET_REACH_NOINLINE))
+      if((call == nullptr) || has_target_reach_noinline(*call))
         continue;
 
       Function* callee = called_function(*call);
@@ -3157,7 +4892,7 @@ static bool redirect_and_promote_checked_calls(Module& M,
     {
       auto* call = dyn_cast<CallBase>(&inst);
 
-      if((call == nullptr) || call->hasFnAttr(PONY_ATTR_TARGET_REACH_NOINLINE))
+      if((call == nullptr) || has_target_reach_noinline(*call))
         continue;
 
       Function* callee = called_function(*call);
@@ -3232,7 +4967,7 @@ static void cleanup_checked_markers(Module& M, ModuleAnalysisManager& MAM,
 
     F.removeFnAttr(PONY_ATTR_CHECKED_ONLY);
 
-    if(has_target_reach)
+    if(has_target_reach && !F.isDeclaration())
     {
       for(Instruction& inst : instructions(F))
       {
@@ -3249,10 +4984,24 @@ static void cleanup_checked_markers(Module& M, ModuleAnalysisManager& MAM,
 PreservedAnalyses ResolveCheckedCalls::run(Module& M,
   ModuleAnalysisManager& MAM)
 {
+  if(!has_resolve_work(M))
+    return PreservedAnalyses::all();
+
   bool has_target_reach = false;
 
-  if(!has_resolve_work(M, has_target_reach))
-    return PreservedAnalyses::all();
+  for(Function& F : M)
+  {
+    for(Instruction& inst : instructions(F))
+    {
+      auto* call = dyn_cast<CallBase>(&inst);
+
+      if((call == nullptr) || !has_target_reach_noinline(*call))
+        continue;
+
+      if(!strip_stale_target_reach_noinline(*call))
+        has_target_reach = true;
+    }
+  }
 
   SmallPtrSet<const Function*, 16> compiler_used;
   bool has_compiler_used = collect_compiler_used(M, compiler_used);

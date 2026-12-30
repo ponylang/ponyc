@@ -97,7 +97,9 @@ set(_methods_rejected-cross-thin
     "Caller[$][a-z]+_tuple_capture_|a heap allocation"
     "Caller[$][a-z]+_virt_noalloc_capture_|a heap allocation"
     "Caller[$][a-z]+_bare_alloc_|a heap allocation|a heap allocation in lib$BareAlloc5.run"
-    "Caller[$][a-z]+_bare_noinline_capture_|a heap allocation")
+    "Caller[$][a-z]+_bare_noinline_capture_|a heap allocation"
+    "Caller[$][a-z]+_dyn_outer_noinline_|a heap allocation"
+    "Caller[$][a-z]+_cap_outer_noinline_|a heap allocation")
 set(_methods_rejected-virtual-copy
     "Run[$][a-z]+_apply_|a heap allocation")
 set(_methods_rejected-recursive
@@ -208,7 +210,8 @@ string(CONCAT _virtual_calls
     "cross 5\ncross 6\ncross 7\ncross 8\ncross 1\ncross 5 5 1 5\n"
     "fixed true\nstep 2 6\n"
     "passed 7 7 9 12 12 11 17 18 8 20\n"
-    "cross_thin 14 15 15 21 20 14 14 14 71 true 7 8 10 14 36 true\n")
+    "cross_thin 14 15 15 21 20 14 14 14 71 true 7 8 10 14 36 true\n"
+    "cross_thin_tr 15 20 15 17 18 14 15 15 15 12 59 15 25 15 15 6 35\n")
 
 # A debug build doesn't put objects on the stack.
 foreach(mode full thin)

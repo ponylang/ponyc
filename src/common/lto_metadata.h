@@ -61,13 +61,15 @@
 // Function metadata. KeepNoAllocCalls or ResolveCheckedCalls
 // (src/libponylto/noalloc_check.cc) puts it on a version that it makes of a
 // function with PONY_ATTR_VIRTUAL_TARGET. The operand is that function.
+// InlineHeldCheckedTargets reads it to inspect versioned target bodies, and
 // NoAllocCheck decides which of the two virtual calls run.
 #define PONY_MD_NOALLOC_VERSION "pony.noalloc.version"
 
 // Function metadata. KeepNoAllocCalls puts it on an internal checked copy of an
-// imported function so ResolveCheckedCalls can redirect uninlined direct calls
-// from checked code onto an exact definition for HeapToStack. The operand is
-// the original function. ResolveCheckedCalls removes it.
+// imported function so InlineHeldCheckedTargets can inspect detached target
+// bodies and ResolveCheckedCalls can redirect uninlined direct calls from
+// checked code onto an exact definition for HeapToStack. The operand is the
+// original function. ResolveCheckedCalls removes it.
 #define PONY_MD_NOALLOC_CHECKED_COPY "pony.noalloc.checked_copy"
 
 // Function metadata. KeepNoAllocCalls puts it on an internal unchecked snapshot

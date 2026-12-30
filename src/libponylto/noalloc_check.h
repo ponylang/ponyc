@@ -4,6 +4,7 @@
 #include <llvm/Analysis/CGSCCPassManager.h>
 #include <llvm/Analysis/LazyCallGraph.h>
 #include <llvm/IR/PassManager.h>
+#include <memory>
 
 namespace pony {
 
@@ -23,10 +24,9 @@ namespace pony {
 // direct and uninlined checked calls. It keeps LTO from inlining a \noalloc\
 // function where nothing checks the result, if the function is from another
 // module or can run a call with PONY_ATTR_RECORDED_CALL. Inside checked
-// functions, it also marks calls with no local-allocation argument to a
-// \noalloc\ function that can reach an allocating or recorded-call virtual
-// target with noinline and PONY_ATTR_TARGET_REACH_NOINLINE (unless the callee
-// is already function-level noinline).
+// functions, it also marks with noinline and PONY_ATTR_TARGET_REACH_NOINLINE
+// any call that has no local-allocation argument and can run a non-noinline
+// \noalloc\ function reaching an allocating or recorded-call virtual target.
 //
 // For virtual targets on the way to those kept \noalloc\ calls, the pass
 // isolates unchecked callers from checked callers: non-user-noinline targets
@@ -57,22 +57,42 @@ private:
 // and PONY_ATTR_CHECKED_ONLY copies during CGSCC optimization (before
 // SimplifyAllocatingFunctions, HeapToStack, and before
 // EliminateAvailableExternallyPass drops imported bodies and descriptor
-// globals). Also releases and inlines PONY_ATTR_TARGET_REACH_NOINLINE call
-// sites whose pointer-containing arguments trace back to a local heap
-// allocation.
+// globals). Also releases and inlines PONY_ATTR_TARGET_REACH_NOINLINE calls
+// that pass a local heap allocation, or that forward a parameter when
+// reachable targets in the callee resolve. Strips
+// PONY_ATTR_TARGET_REACH_NOINLINE and call-site noinline from marked direct
+// calls whose callee no longer qualifies for the hold or reaches no calls
+// NoAllocCheck records or rejects and no indirect calls that can run a
+// \noalloc\ function, and inlines those stripped calls when the callee is
+// inlineable under the rules in PONY_ATTR_TARGET_REACH_NOINLINE
+// (lto_attributes.h).
 class InlineHeldCheckedTargets :
   public llvm::PassInfoMixin<InlineHeldCheckedTargets>
 {
 public:
+  InlineHeldCheckedTargets();
+  ~InlineHeldCheckedTargets();
+  InlineHeldCheckedTargets(InlineHeldCheckedTargets&&) noexcept;
+  InlineHeldCheckedTargets& operator=(InlineHeldCheckedTargets&&) noexcept;
+
   llvm::PreservedAnalyses run(llvm::LazyCallGraph::SCC &C,
     llvm::CGSCCAnalysisManager &AM, llvm::LazyCallGraph &CG,
     llvm::CGSCCUpdateResult &UR);
+
+private:
+  class CheckedCopyLookup;
+  std::unique_ptr<CheckedCopyLookup> copy_lookup;
 };
 
-// Redirects uninlined direct calls in checked code onto exact internal copies
-// (PONY_MD_NOALLOC_CHECKED_COPY / PONY_MD_NOALLOC_VERSION), runs HeapToStack on
-// affected allocating checked functions, and cleans up temporary ThinLTO
-// checked-copy attributes and metadata after CGSCC optimization.
+// Strips remaining PONY_ATTR_TARGET_REACH_NOINLINE and call-site noinline
+// attributes from marked direct calls under the rules in
+// PONY_ATTR_TARGET_REACH_NOINLINE (lto_attributes.h). Redirects uninlined
+// direct calls in checked code onto exact internal copies
+// (PONY_MD_NOALLOC_CHECKED_COPY or PONY_MD_NOALLOC_VERSION), skipping
+// \noalloc\ copies that expose calls NoAllocCheck records or rejects. Runs
+// HeapToStack on affected allocating checked functions, then removes
+// temporary ThinLTO checked-copy attributes and metadata after CGSCC
+// optimization.
 class ResolveCheckedCalls : public llvm::PassInfoMixin<ResolveCheckedCalls>
 {
 public:

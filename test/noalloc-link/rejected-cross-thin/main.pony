@@ -28,6 +28,18 @@ primitive Caller
   fun \noalloc\ bare_noinline_capture(k: Kept, n: U64): U64 =>
     CaptureBare.take(k, Object(n))
 
+  fun \noalloc\ dyn_outer_noinline(m: Nested, n: U64): U64 =>
+    _dyn_outer(DynOuter1, m, n)
+
+  fun _dyn_outer(d: DynOuter, m: Nested, n: U64): U64 =>
+    d.job(m, Object(n))
+
+  fun \noalloc\ cap_outer_noinline(k: Kept, n: U64): U64 =>
+    _cap_outer(CapOuter1, k, n)
+
+  fun _cap_outer(c: CapOuter, k: Kept, n: U64): U64 =>
+    c.job(k, Object(n))
+
 actor Main
   new create(env: Env) =>
     let n = env.args.size().u64()
@@ -62,3 +74,23 @@ actor Main
     end
     env.out.print(Caller.bare_alloc(n).string())
     env.out.print(Caller.bare_noinline_capture(kept, n).string())
+    for d in
+      [as DynOuter: DynOuter1; DynOuter2; DynOuter3; DynOuter4; DynOuter5]
+        .values()
+    do
+      env.out.print(d.job(Nested1, Object(n)).string())
+    end
+    env.out.print(Caller.dyn_outer_noinline(Nested1, n).string())
+    for m in
+      [as NestedCap:
+        NestedCap1; NestedCap2; NestedCap3; NestedCap4; NestedCap5].values()
+    do
+      env.out.print(NestCap(m, kept, Object(n)).string())
+    end
+    for c in
+      [as CapOuter: CapOuter1; CapOuter2; CapOuter3; CapOuter4; CapOuter5]
+        .values()
+    do
+      env.out.print(c.job(kept, Object(n)).string())
+    end
+    env.out.print(Caller.cap_outer_noinline(kept, n).string())

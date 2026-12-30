@@ -128,12 +128,33 @@
 #define PONY_ATTR_CHECKED_ONLY "pony.checked_only"
 
 // Call-site attribute placed alongside noinline by KeepNoAllocCalls on calls
-// inside checked functions when no call argument can hold a locally allocated
-// object and the callee is a \noalloc\ function (not function-level noinline)
-// that can reach an allocating or recorded-call virtual target through recorded
-// calls. InlineHeldCheckedTargets releases both attributes and inlines the call
-// when later inlining supplies a pointer-containing argument derived from a
-// local heap allocation. ResolveCheckedCalls removes any remaining marker.
+// in checked functions when no argument can hold a locally allocated object
+// and the call can run a non-noinline \noalloc\ function reaching an
+// allocating or recorded-call virtual target. InlineHeldCheckedTargets
+// releases and inlines a marked call when it passes a local heap allocation.
+// It also releases and inlines a marked call to an inlineable callee that
+// forwards a parameter when inline budget, devirtualization hop limits, and
+// inline history allow it, no inlined heap allocation combines with a marked
+// call skipped after a recorded call (after a recorded call, marked direct
+// calls still qualifying for the hold, marked recorded calls resolved to
+// \noalloc\ targets, and marked PONY_ATTR_NOALLOC indirect calls are skipped),
+// and every reachable recorded call, indirect call that can run a \noalloc\
+// function, and non-skipped marked call resolves to a generated
+// non-PONY_ATTR_NEEDS_FFI target (an inlineable definition for non-skipped
+// marked calls). InlineHeldCheckedTargets strips both attributes from a marked
+// direct call when the callee no longer qualifies for the hold — user-noinline,
+// PONY_ATTR_HELD_CHECKED, or a non-\noalloc\ callee outside direct
+// PONY_ATTR_NOALLOC calls without PONY_ATTR_CAN_RUN_NOALLOC that is a
+// PONY_ATTR_VIRTUAL_TARGET or not a \noalloc\ wrapper — or when the callee is
+// inlineable and reaches no calls NoAllocCheck records or rejects and no
+// indirect calls that can run a \noalloc\ function. After stripping, it
+// inlines the call when non-recursive, type-matching, and within the inline
+// budget and history if the callee is a defined PONY_ATTR_HELD_CHECKED target
+// or a non-noinline generated definition except PONY_ATTR_NEEDS_FFI.
+// ResolveCheckedCalls strips both attributes from remaining marked direct
+// calls when the callee no longer qualifies for the hold or is a \noalloc\
+// function with a checked copy exposing no calls NoAllocCheck records or
+// rejects, then removes any remaining PONY_ATTR_TARGET_REACH_NOINLINE marker.
 #define PONY_ATTR_TARGET_REACH_NOINLINE "pony.target_reach_noinline"
 
 #endif
