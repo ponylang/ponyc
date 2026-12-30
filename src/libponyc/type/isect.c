@@ -40,8 +40,9 @@ enum
 typedef struct rel_mode_t
 {
   bool has_isect;
-  bool has_param_under_arrow;
   bool* relevant;
+  bool* param_under_arrow;
+  bool* param_arrow_lhs;
 } rel_mode_t;
 
 typedef struct rel_def_t
@@ -53,7 +54,6 @@ typedef struct rel_def_t
   bool* param_used;
   bool* param_in_type;
   bool* param_outside_nominal;
-  ast_t* rel_typeparams;
 } rel_def_t;
 
 static size_t rel_def_hash(rel_def_t* d)
@@ -72,9 +72,17 @@ static void rel_def_free(rel_def_t* d)
   {
     size_t sz = d->param_count * sizeof(bool);
     ponyint_pool_free_size(sz, d->modes[REL_TYPE].relevant);
+    ponyint_pool_free_size(sz, d->modes[REL_TYPE].param_under_arrow);
+    ponyint_pool_free_size(sz, d->modes[REL_TYPE].param_arrow_lhs);
 
     if(d->modes[REL_CON].relevant != NULL)
       ponyint_pool_free_size(sz, d->modes[REL_CON].relevant);
+
+    if(d->modes[REL_CON].param_under_arrow != NULL)
+      ponyint_pool_free_size(sz, d->modes[REL_CON].param_under_arrow);
+
+    if(d->modes[REL_CON].param_arrow_lhs != NULL)
+      ponyint_pool_free_size(sz, d->modes[REL_CON].param_arrow_lhs);
 
     if(d->param_used != NULL)
       ponyint_pool_free_size(sz, d->param_used);
@@ -85,9 +93,6 @@ static void rel_def_free(rel_def_t* d)
     if(d->param_outside_nominal != NULL)
       ponyint_pool_free_size(sz, d->param_outside_nominal);
   }
-
-  if(d->rel_typeparams != NULL)
-    ast_free_unattached(d->rel_typeparams);
 
   POOL_FREE(rel_def_t, d);
 }
@@ -1004,15 +1009,24 @@ static rel_def_t* rel_ensure(isect_check_t* check, ast_t* def,
     {
       size_t sz = d->param_count * sizeof(bool);
       d->modes[REL_TYPE].relevant = (bool*)ponyint_pool_alloc_size(sz);
+      d->modes[REL_TYPE].param_under_arrow = (bool*)ponyint_pool_alloc_size(sz);
+      d->modes[REL_TYPE].param_arrow_lhs = (bool*)ponyint_pool_alloc_size(sz);
       memset(d->modes[REL_TYPE].relevant, 0, sz);
+      memset(d->modes[REL_TYPE].param_under_arrow, 0, sz);
+      memset(d->modes[REL_TYPE].param_arrow_lhs, 0, sz);
 
       if(ast_id(def) == TK_TYPE)
       {
         d->modes[REL_CON].relevant = (bool*)ponyint_pool_alloc_size(sz);
+        d->modes[REL_CON].param_under_arrow =
+          (bool*)ponyint_pool_alloc_size(sz);
+        d->modes[REL_CON].param_arrow_lhs = (bool*)ponyint_pool_alloc_size(sz);
         d->param_used = (bool*)ponyint_pool_alloc_size(sz);
         d->param_in_type = (bool*)ponyint_pool_alloc_size(sz);
         d->param_outside_nominal = (bool*)ponyint_pool_alloc_size(sz);
         memset(d->modes[REL_CON].relevant, 0, sz);
+        memset(d->modes[REL_CON].param_under_arrow, 0, sz);
+        memset(d->modes[REL_CON].param_arrow_lhs, 0, sz);
         memset(d->param_used, 0, sz);
         memset(d->param_in_type, 0, sz);
         memset(d->param_outside_nominal, 0, sz);
@@ -1079,6 +1093,7 @@ typedef struct rel_walk_ctx_t
   ast_t* m_typeparams;
   size_t m_count;
   bool* m_relevant;
+  bool* m_arrow_lhs;
   size_t mode;
   bool* changed;
   bool* m_changed;
@@ -1088,6 +1103,7 @@ typedef struct rel_walk_state_t
 {
   bool in_rel;
   bool under_arrow;
+  bool in_arrow_lhs;
   bool in_nominal;
   bool mark_used;
   isect_amp_t amp;
@@ -1095,6 +1111,52 @@ typedef struct rel_walk_state_t
 
 static bool rel_walk_ast(rel_walk_ctx_t* ctx, ast_t* node,
   rel_walk_state_t st);
+
+static rel_walk_state_t rel_ref_arg_state(rel_walk_state_t st, bool is_alias,
+  bool con_ref, const rel_def_t* t, const rel_mode_t* tm, size_t idx,
+  bool force_rel, bool* out_exposes_top)
+{
+  bool has_param = (t != NULL) && (idx < t->param_count);
+  bool callee_rel = (tm != NULL) && has_param && tm->relevant[idx];
+  bool callee_under_arrow = (tm != NULL) && has_param &&
+    tm->param_under_arrow[idx];
+  bool callee_arrow_lhs = (tm != NULL) && has_param &&
+    tm->param_arrow_lhs[idx];
+  rel_walk_state_t child = st;
+  child.in_rel = force_rel || st.in_rel || callee_rel;
+  child.mark_used = st.mark_used;
+
+  if(con_ref)
+  {
+    bool arg_in_type = has_param && t->param_in_type[idx];
+    bool arg_exposes_lhs = (t == NULL) || (has_param &&
+      (t->param_outside_nominal[idx] ||
+        t->modes[REL_TYPE].param_arrow_lhs[idx]));
+    child.under_arrow = callee_under_arrow;
+    child.in_arrow_lhs = (st.in_arrow_lhs && arg_exposes_lhs) ||
+      callee_arrow_lhs;
+    child.in_nominal = st.in_nominal || arg_in_type;
+    child.amp = arg_in_type ? ISECT_AMP_TYPE : ISECT_AMP_CONSTRAINT;
+
+    if(out_exposes_top != NULL)
+      *out_exposes_top = false;
+  } else {
+    bool arg_out = is_alias &&
+      ((t == NULL) || (has_param && t->param_outside_nominal[idx]));
+    bool arg_exposes_top = arg_out || (is_alias && callee_arrow_lhs);
+    child.under_arrow = (st.under_arrow && arg_exposes_top) ||
+      callee_under_arrow;
+    child.in_arrow_lhs = (st.in_arrow_lhs && arg_exposes_top) ||
+      callee_arrow_lhs;
+    child.in_nominal = st.in_nominal || !arg_out;
+    child.amp = ISECT_AMP_TYPE;
+
+    if(out_exposes_top != NULL)
+      *out_exposes_top = arg_exposes_top;
+  }
+
+  return child;
+}
 
 static bool rel_propagate_ref(rel_walk_ctx_t* ctx, ast_t* node, bool is_alias,
   rel_walk_state_t st)
@@ -1118,12 +1180,6 @@ static bool rel_propagate_ref(rel_walk_ctx_t* ctx, ast_t* node, bool is_alias,
       *ctx->changed = true;
     }
 
-    if(tm->has_param_under_arrow && !dm->has_param_under_arrow)
-    {
-      dm->has_param_under_arrow = true;
-      *ctx->changed = true;
-    }
-
     if(!con_ref && is_alias && t->has_top_isect && (ctx->mode == REL_TYPE) &&
       !st.in_nominal && !d->has_top_isect)
     {
@@ -1133,6 +1189,8 @@ static bool rel_propagate_ref(rel_walk_ctx_t* ctx, ast_t* node, bool is_alias,
   }
 
   bool top_isect = !con_ref && is_alias && (t != NULL) && t->has_top_isect;
+  bool any_rhs_arg_top = false;
+  bool any_lhs_arg_top = false;
   size_t j = 0;
 
   for(ast_t* arg = ast_child(args); arg != NULL; arg = ast_sibling(arg), j++)
@@ -1145,39 +1203,63 @@ static bool rel_propagate_ref(rel_walk_ctx_t* ctx, ast_t* node, bool is_alias,
     if(!arg_used)
       continue;
 
-    bool arg_rel = st.in_rel ||
-      ((tm != NULL) && (j < t->param_count) && tm->relevant[j]);
-    rel_walk_state_t child = st;
-    child.in_rel = arg_rel;
-    child.mark_used = st.mark_used;
+    bool arg_exposes_top = false;
+    rel_walk_state_t child = rel_ref_arg_state(st, is_alias, con_ref, t, tm, j,
+      false, &arg_exposes_top);
+    bool arg_top = rel_walk_ast(ctx, arg, child);
 
-    if(con_ref)
+    if(arg_exposes_top && arg_top)
+      top_isect = true;
+
+    if(arg_top && (tm != NULL) && (j < t->param_count))
     {
-      bool arg_in_type = (t != NULL) && (j < t->param_count) &&
-        t->param_in_type[j];
-      child.under_arrow = false;
-      child.in_nominal = st.in_nominal || arg_in_type;
-      child.amp = arg_in_type ? ISECT_AMP_TYPE : ISECT_AMP_CONSTRAINT;
-      rel_walk_ast(ctx, arg, child);
-    } else {
-      bool arg_out = is_alias &&
-        ((t == NULL) || ((j < t->param_count) && t->param_outside_nominal[j]));
-      child.under_arrow = st.under_arrow && arg_out;
-      child.in_nominal = st.in_nominal || !arg_out;
-      child.amp = ISECT_AMP_TYPE;
-      bool arg_top = rel_walk_ast(ctx, arg, child);
+      if(tm->param_under_arrow[j])
+        any_rhs_arg_top = true;
 
-      if(arg_out && arg_top)
-        top_isect = true;
+      if(tm->param_arrow_lhs[j])
+        any_lhs_arg_top = true;
     }
+  }
+
+  if((tm != NULL) && (any_rhs_arg_top || any_lhs_arg_top))
+  {
+    size_t k = 0;
+
+    for(ast_t* arg = ast_child(args); (arg != NULL) && (k < t->param_count);
+      arg = ast_sibling(arg), k++)
+    {
+      bool promote = (any_rhs_arg_top && tm->param_arrow_lhs[k]) ||
+        (any_lhs_arg_top && tm->param_under_arrow[k]);
+
+      if(!promote || st.in_rel || tm->relevant[k])
+        continue;
+
+      bool arg_used = !is_alias ||
+        (!con_ref && viewpoint_entity_has_restricted_this(ctx->check->opt)) ||
+        t->param_used[k];
+
+      if(!arg_used)
+        continue;
+
+      rel_walk_state_t child = rel_ref_arg_state(st, is_alias, con_ref, t, tm,
+        k, true, NULL);
+      rel_walk_ast(ctx, arg, child);
+    }
+  }
+
+  if(!con_ref && is_alias && top_isect && (ctx->mode == REL_TYPE) &&
+    !st.in_nominal && !d->has_top_isect)
+  {
+    d->has_top_isect = true;
+    *ctx->changed = true;
   }
 
   return !con_ref && is_alias && top_isect;
 }
 
 // Walks `node` updating `ctx->def`'s relevance summary, and returns whether
-// `node` can produce an intersection type outside any nominal type (reachable
-// by an enclosing viewpoint).
+// `node` statically produces an intersection type outside any nominal type
+// (reachable by an enclosing viewpoint).
 static bool rel_walk_ast(rel_walk_ctx_t* ctx, ast_t* node,
   rel_walk_state_t st)
 {
@@ -1220,34 +1302,53 @@ static bool rel_walk_ast(rel_walk_ctx_t* ctx, ast_t* node,
         (ast_id(ctx->typeparams) == TK_TYPEPARAMS)) ?
         typealias_typeparam_index(ctx->typeparams, node) : SIZE_MAX;
 
-      if(st.in_rel || st.under_arrow)
+      if(idx < d->param_count)
       {
-        if(st.under_arrow && (idx < d->param_count) &&
-          !dm->has_param_under_arrow)
-        {
-          dm->has_param_under_arrow = true;
-          *ctx->changed = true;
-        }
-
-        if((idx < d->param_count) && (dm->relevant != NULL) &&
-          !dm->relevant[idx])
+        if(st.in_rel && (dm->relevant != NULL) && !dm->relevant[idx])
         {
           dm->relevant[idx] = true;
           *ctx->changed = true;
         }
+
+        if(st.under_arrow && (dm->param_under_arrow != NULL) &&
+          !dm->param_under_arrow[idx])
+        {
+          dm->param_under_arrow[idx] = true;
+          *ctx->changed = true;
+        }
+
+        if(st.in_arrow_lhs && (dm->param_arrow_lhs != NULL) &&
+          !dm->param_arrow_lhs[idx])
+        {
+          dm->param_arrow_lhs[idx] = true;
+          *ctx->changed = true;
+        }
       }
 
-      if(st.in_rel && (ctx->m_typeparams != NULL) &&
+      if((st.in_rel || st.in_arrow_lhs) &&
+        (ctx->m_typeparams != NULL) &&
         (ast_id(ctx->m_typeparams) == TK_TYPEPARAMS))
       {
         size_t m_idx = typealias_typeparam_index(ctx->m_typeparams, node);
 
-        if((m_idx < ctx->m_count) && !ctx->m_relevant[m_idx])
+        if(m_idx < ctx->m_count)
         {
-          ctx->m_relevant[m_idx] = true;
+          if(st.in_rel && !ctx->m_relevant[m_idx])
+          {
+            ctx->m_relevant[m_idx] = true;
 
-          if(ctx->m_changed != NULL)
-            *ctx->m_changed = true;
+            if(ctx->m_changed != NULL)
+              *ctx->m_changed = true;
+          }
+
+          if(st.in_arrow_lhs && (ctx->m_arrow_lhs != NULL) &&
+            !ctx->m_arrow_lhs[m_idx])
+          {
+            ctx->m_arrow_lhs[m_idx] = true;
+
+            if(ctx->m_changed != NULL)
+              *ctx->m_changed = true;
+          }
         }
       }
 
@@ -1273,25 +1374,39 @@ static bool rel_walk_ast(rel_walk_ctx_t* ctx, ast_t* node,
         *ctx->changed = true;
       }
 
-      return (st.amp != ISECT_AMP_CONSTRAINT) && (idx < d->param_count);
+      return false;
     }
 
     case TK_ARROW:
     {
       AST_GET_CHILDREN(node, left, right);
+      bool active_arrow = (st.amp != ISECT_AMP_CONSTRAINT);
       rel_walk_state_t rhs = st;
-      rhs.under_arrow = (st.amp != ISECT_AMP_CONSTRAINT);
+      rhs.under_arrow = active_arrow;
       bool right_top = rel_walk_ast(ctx, right, rhs);
 
-      rel_walk_state_t lhs = {st.in_rel || right_top, false, true,
-        st.mark_used, ISECT_AMP_TYPE};
-      rel_walk_ast(ctx, left, lhs);
+      rel_walk_state_t lhs = {st.in_rel || right_top, st.under_arrow,
+        st.in_arrow_lhs || active_arrow, true, st.mark_used, ISECT_AMP_TYPE};
+      bool left_top = rel_walk_ast(ctx, left, lhs);
+
+      if(left_top && active_arrow)
+      {
+        if((ctx->mode == REL_TYPE) && !st.in_nominal && !d->has_top_isect)
+        {
+          d->has_top_isect = true;
+          *ctx->changed = true;
+        }
+
+        rel_walk_state_t rhs_rel = rhs;
+        rhs_rel.in_rel = true;
+        rel_walk_ast(ctx, right, rhs_rel);
+      }
 
       for(ast_t* mark = ast_sibling(right); mark != NULL;
         mark = ast_sibling(mark))
         rel_walk_ast(ctx, mark, lhs);
 
-      return right_top;
+      return right_top || left_top;
     }
 
     case TK_TYPEALIASREF:
@@ -1372,14 +1487,14 @@ static rel_def_t* relevance_for(isect_check_t* check, ast_t* def)
 
         if(body != NULL)
         {
-          rel_walk_ctx_t ctx = {check, rd, typeparams, NULL, 0, NULL, REL_TYPE,
-            &changed, NULL};
-          rel_walk_state_t type_st = {false, false, false, true,
+          rel_walk_ctx_t ctx = {check, rd, typeparams, NULL, 0, NULL, NULL,
+            REL_TYPE, &changed, NULL};
+          rel_walk_state_t type_st = {false, false, false, false, true,
             ISECT_AMP_TYPE};
           rel_walk_ast(&ctx, body, type_st);
 
           ctx.mode = REL_CON;
-          rel_walk_state_t con_st = {false, false, false, false,
+          rel_walk_state_t con_st = {false, false, false, false, false,
             ISECT_AMP_CONSTRAINT};
           rel_walk_ast(&ctx, body, con_st);
         }
@@ -1391,15 +1506,15 @@ static rel_def_t* relevance_for(isect_check_t* check, ast_t* def)
             (alias_paths_without(p->paths, ALIAS_PATH_NOMINAL) == 0);
           bool enters_type = (alias_paths_without(p->paths,
             ALIAS_PATH_NOMINAL | ALIAS_PATH_ARROW_LEFT) != p->paths);
-          rel_walk_ctx_t ctx = {check, rd, typeparams, NULL, 0, NULL, REL_TYPE,
-            &changed, NULL};
-          rel_walk_state_t type_st = {false, false, only_in_nominal, true,
-            ISECT_AMP_TYPE};
+          rel_walk_ctx_t ctx = {check, rd, typeparams, NULL, 0, NULL, NULL,
+            REL_TYPE, &changed, NULL};
+          rel_walk_state_t type_st = {false, false, false, only_in_nominal,
+            true, ISECT_AMP_TYPE};
           rel_walk_ast(&ctx, p->type, type_st);
 
           ctx.mode = REL_CON;
-          rel_walk_state_t con_st = {false, false, only_in_nominal, false,
-            enters_type ? ISECT_AMP_TYPE : ISECT_AMP_CONSTRAINT};
+          rel_walk_state_t con_st = {false, false, false, only_in_nominal,
+            false, enters_type ? ISECT_AMP_TYPE : ISECT_AMP_CONSTRAINT};
           rel_walk_ast(&ctx, p->type, con_st);
         }
       } else {
@@ -1411,21 +1526,27 @@ static rel_def_t* relevance_for(isect_check_t* check, ast_t* def)
             ast_childcount(m_typeparams) : 0;
           bool* m_relevant = NULL;
           bool* m_done = NULL;
+          bool* m_arrow_lhs = NULL;
+          bool* m_lhs_done = NULL;
 
           if(m_count > 0)
           {
-            m_relevant = (bool*)ponyint_pool_alloc_size(
-              m_count * sizeof(bool));
-            m_done = (bool*)ponyint_pool_alloc_size(m_count * sizeof(bool));
-            memset(m_relevant, 0, m_count * sizeof(bool));
-            memset(m_done, 0, m_count * sizeof(bool));
+            size_t m_sz = m_count * sizeof(bool);
+            m_relevant = (bool*)ponyint_pool_alloc_size(m_sz);
+            m_done = (bool*)ponyint_pool_alloc_size(m_sz);
+            m_arrow_lhs = (bool*)ponyint_pool_alloc_size(m_sz);
+            m_lhs_done = (bool*)ponyint_pool_alloc_size(m_sz);
+            memset(m_relevant, 0, m_sz);
+            memset(m_done, 0, m_sz);
+            memset(m_arrow_lhs, 0, m_sz);
+            memset(m_lhs_done, 0, m_sz);
           }
 
           rel_walk_ctx_t ctx = {check, rd, typeparams, m_typeparams, m_count,
-            m_relevant, REL_TYPE, &changed, NULL};
-          rel_walk_state_t type_st = {false, false, false, false,
+            m_relevant, m_arrow_lhs, REL_TYPE, &changed, NULL};
+          rel_walk_state_t type_st = {false, false, false, false, false,
             ISECT_AMP_TYPE};
-          rel_walk_state_t con_st = {false, false, false, false,
+          rel_walk_state_t con_st = {false, false, false, false, false,
             ISECT_AMP_CONSTRAINT};
 
           if(m_count > 0)
@@ -1446,7 +1567,9 @@ static rel_def_t* relevance_for(isect_check_t* check, ast_t* def)
           {
             bool m_changed = true;
             ctx.m_changed = &m_changed;
-            rel_walk_state_t rel_con_st = {true, false, false, false,
+            rel_walk_state_t rel_con_st = {true, false, false, false, false,
+              ISECT_AMP_CONSTRAINT};
+            rel_walk_state_t lhs_con_st = {false, false, true, false, false,
               ISECT_AMP_CONSTRAINT};
 
             while(m_changed)
@@ -1462,11 +1585,20 @@ static rel_def_t* relevance_for(isect_check_t* check, ast_t* def)
                   m_done[k] = true;
                   rel_walk_ast(&ctx, ast_childidx(tp, 1), rel_con_st);
                 }
+
+                if(m_arrow_lhs[k] && !m_lhs_done[k])
+                {
+                  m_lhs_done[k] = true;
+                  rel_walk_ast(&ctx, ast_childidx(tp, 1), lhs_con_st);
+                }
               }
             }
 
-            ponyint_pool_free_size(m_count * sizeof(bool), m_relevant);
-            ponyint_pool_free_size(m_count * sizeof(bool), m_done);
+            size_t m_sz = m_count * sizeof(bool);
+            ponyint_pool_free_size(m_sz, m_relevant);
+            ponyint_pool_free_size(m_sz, m_done);
+            ponyint_pool_free_size(m_sz, m_arrow_lhs);
+            ponyint_pool_free_size(m_sz, m_lhs_done);
           }
         }
       }
@@ -1521,20 +1653,120 @@ static bool typeargs_can_have_isect(isect_check_t* check, ast_t* node)
   return false;
 }
 
-static bool relevant_typeargs_can_have_isect(isect_check_t* check,
-  rel_def_t* rel, ast_t* typeargs)
+// Returns whether `node` can expose an intersection type outside any nominal
+// type (reachable by a viewpoint on either its right or left side).
+static bool typearg_has_top_isect(isect_check_t* check, ast_t* node)
 {
+  if(node == NULL)
+    return false;
+
+  switch(ast_id(node))
+  {
+    case TK_ISECTTYPE:
+      return true;
+
+    case TK_NOMINAL:
+      return false;
+
+    case TK_TYPEALIASREF:
+    {
+      ast_t* target = (ast_t*)ast_data(node);
+
+      if((target == NULL) || (ast_id(target) != TK_TYPE))
+        return true;
+
+      rel_def_t* rel = relevance_for(check, target);
+
+      if(rel->has_top_isect)
+        return true;
+
+      ast_t* args = ast_childidx(node, 1);
+      size_t j = 0;
+
+      for(ast_t* arg = ast_child(args);
+        (arg != NULL) && (j < rel->param_count);
+        arg = ast_sibling(arg), j++)
+      {
+        if((rel->param_outside_nominal[j] ||
+            rel->modes[REL_TYPE].param_arrow_lhs[j]) &&
+          typearg_has_top_isect(check, arg))
+          return true;
+      }
+
+      return false;
+    }
+
+    case TK_ARROW:
+    {
+      AST_GET_CHILDREN(node, left, right);
+      return typearg_has_top_isect(check, left) ||
+        typearg_has_top_isect(check, right);
+    }
+
+    case TK_UNIONTYPE:
+    case TK_TUPLETYPE:
+    case TK_TYPEARGS:
+      for(ast_t* c = ast_child(node); c != NULL; c = ast_sibling(c))
+      {
+        if(typearg_has_top_isect(check, c))
+          return true;
+      }
+      return false;
+
+    default:
+      return false;
+  }
+}
+
+#define ACTIVE_PARAM_STACK_CAP 16
+
+// Computes which parameters of `rel` are active for this instantiation's
+// `typeargs`, writing `rel->param_count` booleans into `active`. Returns
+// whether any parameter under an arrow or on an arrow's left side received a
+// type argument with a top-level intersection.
+static bool compute_active_params(isect_check_t* check, rel_def_t* rel,
+  ast_t* typeargs, bool* active)
+{
+  const rel_mode_t* rm = &rel->modes[REL_TYPE];
+  size_t n = rel->param_count;
+
+  if(n == 0)
+    return false;
+
+  bool arg_top_buf[ACTIVE_PARAM_STACK_CAP];
+  bool* arg_top = (n <= ACTIVE_PARAM_STACK_CAP) ? arg_top_buf :
+    (bool*)ponyint_pool_alloc_size(n * sizeof(bool));
+  bool any_rhs_top = false;
+  bool any_lhs_top = false;
   size_t i = 0;
 
-  for(ast_t* arg = ast_child(typeargs);
-    (arg != NULL) && (i < rel->param_count);
+  for(ast_t* arg = ast_child(typeargs); (arg != NULL) && (i < n);
     arg = ast_sibling(arg), i++)
   {
-    if(rel->modes[REL_TYPE].relevant[i] && typeargs_can_have_isect(check, arg))
-      return true;
+    bool check_top = rm->param_under_arrow[i] || rm->param_arrow_lhs[i];
+    arg_top[i] = check_top && typearg_has_top_isect(check, arg);
+
+    if(rm->param_under_arrow[i] && arg_top[i])
+      any_rhs_top = true;
+
+    if(rm->param_arrow_lhs[i] && arg_top[i])
+      any_lhs_top = true;
   }
 
-  return false;
+  for(; i < n; i++)
+    arg_top[i] = false;
+
+  for(size_t k = 0; k < n; k++)
+  {
+    active[k] = rm->relevant[k] ||
+      (rm->param_under_arrow[k] && (any_lhs_top || arg_top[k])) ||
+      (rm->param_arrow_lhs[k] && (any_rhs_top || arg_top[k]));
+  }
+
+  if(n > ACTIVE_PARAM_STACK_CAP)
+    ponyint_pool_free_size(n * sizeof(bool), arg_top);
+
+  return any_rhs_top || any_lhs_top;
 }
 
 #define FRESH_TP_CONSTRUCTABLE 1U
@@ -1571,14 +1803,16 @@ typedef struct lambda_state_t
   ast_t* def;
   rel_def_t* rel;
   ast_t* typeargs;
+  const bool* active;
   ast_t** fresh_tps;
   uint8_t* fresh_flags;
   size_t fresh_count;
   size_t key_nodes;
   size_t hash;
 
-  // True on heap entries (owns `typeargs`); false on stack lookup keys
-  // (borrows unprojected `typeargs`).
+  // True on heap entries (owns `typeargs` with TK_NONE placeholders for
+  // inactive slots, or TK_NONE when no slot is active); false on stack lookup
+  // keys (borrows unprojected `typeargs` and `active`).
   bool projected;
 
   // Used in `checked_roots` to record a cutoff hit with no definite error.
@@ -1681,28 +1915,18 @@ static bool alpha_same_ref(ast_t* a, ast_t* b, bool* result, void* env)
   return true;
 }
 
-static ast_t* next_rel_arg(const lambda_state_t* s, ast_t** argp, size_t* idx)
+static ast_t* next_slot_arg(const lambda_state_t* s, ast_t** argp, size_t idx)
 {
+  if(*argp == NULL)
+    return NULL;
+
+  ast_t* cur = *argp;
+  *argp = ast_sibling(cur);
+
   if(s->projected)
-  {
-    ast_t* cur = *argp;
+    return (ast_id(cur) == TK_NONE) ? NULL : cur;
 
-    if(cur != NULL)
-      *argp = ast_sibling(cur);
-
-    return cur;
-  }
-
-  while((*argp != NULL) && (*idx < s->rel->param_count))
-  {
-    ast_t* cur = *argp;
-    *argp = ast_sibling(cur);
-
-    if(s->rel->modes[REL_TYPE].relevant[(*idx)++])
-      return cur;
-  }
-
-  return NULL;
+  return s->active[idx] ? cur : NULL;
 }
 
 static size_t lambda_state_hash(lambda_state_t* s)
@@ -1723,22 +1947,17 @@ static bool lambda_state_cmp(lambda_state_t* a, lambda_state_t* b)
 
   ast_t* cur_a = ast_child(a->typeargs);
   ast_t* cur_b = ast_child(b->typeargs);
-  size_t ia = 0;
-  size_t ib = 0;
+  size_t n = a->rel->param_count;
 
-  while(true)
+  for(size_t i = 0; i < n; i++)
   {
-    ast_t* arg_a = next_rel_arg(a, &cur_a, &ia);
-    ast_t* arg_b = next_rel_arg(b, &cur_b, &ib);
+    ast_t* arg_a = next_slot_arg(a, &cur_a, i);
+    ast_t* arg_b = next_slot_arg(b, &cur_b, i);
 
-    if((arg_a == NULL) || (arg_b == NULL))
-    {
-      if(arg_a != arg_b)
-        return false;
-      break;
-    }
+    if((arg_a == NULL) != (arg_b == NULL))
+      return false;
 
-    if(!type_same_tree_hooked(arg_a, arg_b, active_hook))
+    if((arg_a != NULL) && !type_same_tree_hooked(arg_a, arg_b, active_hook))
       return false;
   }
 
@@ -1876,8 +2095,8 @@ static bool collect_key_nodes(lambda_bfs_t* bfs, ast_t* node,
 }
 
 static size_t compute_state_hash(ast_t* def, rel_def_t* rel,
-  ast_t* raw_typeargs, ast_t** fresh_tps, const uint8_t* fresh_flags,
-  size_t fresh_count)
+  ast_t* raw_typeargs, const bool* active, ast_t** fresh_tps,
+  const uint8_t* fresh_flags, size_t fresh_count)
 {
   type_tree_hook_t hook = {NULL, alpha_hash_ref, NULL};
   alpha_hash_env_t env = {fresh_tps, fresh_count, &hook};
@@ -1891,9 +2110,11 @@ static size_t compute_state_hash(ast_t* def, rel_def_t* rel,
     (arg != NULL) && (i < rel->param_count);
     arg = ast_sibling(arg), i++)
   {
-    if(rel->modes[REL_TYPE].relevant[i])
-      h = (h * 31) + type_tree_hash_hooked(arg, active_hook);
+    h = (h * 31) + (active[i] ? type_tree_hash_hooked(arg, active_hook) : 0);
   }
+
+  for(; i < rel->param_count; i++)
+    h = (h * 31);
 
   h = (h * 31) + ponyint_hash_size(fresh_count);
 
@@ -1907,35 +2128,24 @@ static size_t compute_state_hash(ast_t* def, rel_def_t* rel,
   return h;
 }
 
-static ast_t* take_projected_typeargs(ast_t* reduced, rel_def_t* rel)
+static ast_t* build_projected_typeargs(ast_t* typeargs, rel_def_t* rel,
+  const bool* active)
 {
-  ast_t* out = NULL;
-  ast_t* last = NULL;
-  size_t i = 0;
+  bool any = false;
 
-  while((ast_child(reduced) != NULL) && (i < rel->param_count))
+  for(size_t k = 0; k < rel->param_count; k++)
   {
-    ast_t* arg = ast_pop(reduced);
-
-    if(rel->modes[REL_TYPE].relevant[i++])
+    if(active[k])
     {
-      if(out == NULL)
-        out = ast_from(reduced, TK_TYPEARGS);
-
-      ast_list_append(out, &last, arg);
-    } else {
-      ast_free_unattached(arg);
+      any = true;
+      break;
     }
   }
 
-  ast_t* res = (out != NULL) ? out : ast_from(reduced, TK_NONE);
-  ast_free_unattached(reduced);
-  return res;
-}
+  if(!any)
+    return ast_from(typeargs, TK_NONE);
 
-static ast_t* build_projected_typeargs(ast_t* typeargs, rel_def_t* rel)
-{
-  ast_t* out = NULL;
+  ast_t* out = ast_from(typeargs, TK_TYPEARGS);
   ast_t* last = NULL;
   size_t i = 0;
 
@@ -1943,52 +2153,59 @@ static ast_t* build_projected_typeargs(ast_t* typeargs, rel_def_t* rel)
     (arg != NULL) && (i < rel->param_count);
     arg = ast_sibling(arg), i++)
   {
-    if(rel->modes[REL_TYPE].relevant[i])
-    {
-      if(out == NULL)
-        out = ast_from(typeargs, TK_TYPEARGS);
-
-      ast_list_append(out, &last, ast_dup(arg));
-    }
+    ast_list_append(out, &last,
+      active[i] ? ast_dup(arg) : ast_from(arg, TK_NONE));
   }
 
-  return (out != NULL) ? out : ast_from(typeargs, TK_NONE);
+  return out;
 }
 
-static ast_t* rel_typeparams_for(ast_t* typeparams, rel_def_t* rel)
+static void build_active_reify_lists(ast_t* typeparams, ast_t* state_typeargs,
+  ast_t** out_params, ast_t** out_args)
 {
-  if(rel->rel_typeparams != NULL)
-    return rel->rel_typeparams;
-
-  ast_t* out = NULL;
-  ast_t* last = NULL;
-  size_t i = 0;
-
-  for(ast_t* tp = ast_child(typeparams);
-    (tp != NULL) && (i < rel->param_count);
-    tp = ast_sibling(tp), i++)
+  if((ast_id(typeparams) != TK_TYPEPARAMS) ||
+    (ast_id(state_typeargs) != TK_TYPEARGS))
   {
-    if(rel->modes[REL_TYPE].relevant[i])
-    {
-      if(out == NULL)
-        out = ast_from(typeparams, TK_TYPEPARAMS);
-
-      ast_t* dup = ast_dup(tp);
-      // Preserve the original typeparam identity so reify matches references
-      // to `tp`.
-      ast_setdata(dup, (ast_data(tp) != NULL) ? ast_data(tp) : tp);
-      ast_list_append(out, &last, dup);
-    }
+    *out_params = ast_from(typeparams, TK_NONE);
+    *out_args = ast_from(state_typeargs, TK_NONE);
+    return;
   }
 
-  rel->rel_typeparams = (out != NULL) ? out : ast_from(typeparams, TK_NONE);
-  return rel->rel_typeparams;
+  ast_t* p_out = NULL;
+  ast_t* p_last = NULL;
+  ast_t* a_out = NULL;
+  ast_t* a_last = NULL;
+  ast_t* tp = ast_child(typeparams);
+  ast_t* arg = ast_child(state_typeargs);
+
+  for(; (tp != NULL) && (arg != NULL);
+    tp = ast_sibling(tp), arg = ast_sibling(arg))
+  {
+    if(ast_id(arg) == TK_NONE)
+      continue;
+
+    if(p_out == NULL)
+    {
+      p_out = ast_from(typeparams, TK_TYPEPARAMS);
+      a_out = ast_from(state_typeargs, TK_TYPEARGS);
+    }
+
+    ast_t* dup = ast_dup(tp);
+    // Preserve the original typeparam identity so reify matches references
+    // to `tp`.
+    ast_setdata(dup, (ast_data(tp) != NULL) ? ast_data(tp) : tp);
+    ast_list_append(p_out, &p_last, dup);
+    ast_list_append(a_out, &a_last, ast_dup(arg));
+  }
+
+  *out_params = (p_out != NULL) ? p_out : ast_from(typeparams, TK_NONE);
+  *out_args = (a_out != NULL) ? a_out : ast_from(state_typeargs, TK_NONE);
 }
 
-// Reduces arrows only in relevant type arguments (leaving irrelevant slots as
-// TK_NONE placeholders). Returns NULL if no relevant argument has an arrow.
-static ast_t* reduce_relevant_typeargs(ast_t* typeargs, rel_def_t* rel,
-  pass_opt_t* opt)
+// Reduces arrows only in active type arguments (leaving inactive slots as
+// TK_NONE placeholders). Returns NULL if no active argument has an arrow.
+static ast_t* reduce_active_typeargs(ast_t* typeargs, rel_def_t* rel,
+  const bool* active, pass_opt_t* opt)
 {
   bool any = false;
   size_t i = 0;
@@ -1997,7 +2214,7 @@ static ast_t* reduce_relevant_typeargs(ast_t* typeargs, rel_def_t* rel,
     (arg != NULL) && (i < rel->param_count);
     arg = ast_sibling(arg), i++)
   {
-    if(rel->modes[REL_TYPE].relevant[i] && reify_has_any_arrow(arg))
+    if(active[i] && reify_has_any_arrow(arg))
     {
       any = true;
       break;
@@ -2017,7 +2234,7 @@ static ast_t* reduce_relevant_typeargs(ast_t* typeargs, rel_def_t* rel,
     (arg != NULL) && (i < rel->param_count);
     arg = ast_sibling(arg), i++)
   {
-    if(rel->modes[REL_TYPE].relevant[i])
+    if(active[i])
     {
       ast_t* copy = ast_dup(arg);
 
@@ -2035,13 +2252,13 @@ static ast_t* reduce_relevant_typeargs(ast_t* typeargs, rel_def_t* rel,
 }
 
 static void bfs_enqueue(lambda_bfs_t* bfs, ast_t* def, rel_def_t* rel,
-  ast_t* typeargs, bool already_reduced, pass_opt_t* opt)
+  ast_t* typeargs, const bool* active, bool already_reduced, pass_opt_t* opt)
 {
   if((bfs->level > 0) && bfs->next_level_overflow)
     return;
 
   ast_t* reduced = already_reduced ? NULL :
-    reduce_relevant_typeargs(typeargs, rel, opt);
+    reduce_active_typeargs(typeargs, rel, active, opt);
 
   if(reduced != NULL)
     typeargs = reduced;
@@ -2063,7 +2280,7 @@ static void bfs_enqueue(lambda_bfs_t* bfs, ast_t* def, rel_def_t* rel,
     fits && (arg != NULL) && (i < rel->param_count);
     arg = ast_sibling(arg), i++)
   {
-    if(rel->modes[REL_TYPE].relevant[i])
+    if(active[i])
     {
       fits = collect_key_nodes(bfs, arg, &tmp_tps, &tmp_count, &tmp_cap,
         &key_nodes, state_node_cap);
@@ -2114,12 +2331,13 @@ static void bfs_enqueue(lambda_bfs_t* bfs, ast_t* def, rel_def_t* rel,
   key.def = def;
   key.rel = rel;
   key.typeargs = typeargs;
+  key.active = active;
   key.fresh_tps = tmp_tps;
   key.fresh_flags = tmp_flags;
   key.fresh_count = tmp_count;
   key.key_nodes = key_nodes;
   key.projected = false;
-  key.hash = compute_state_hash(def, rel, typeargs, tmp_tps, tmp_flags,
+  key.hash = compute_state_hash(def, rel, typeargs, active, tmp_tps, tmp_flags,
     tmp_count);
 
   size_t index = HASHMAP_UNKNOWN;
@@ -2156,8 +2374,10 @@ static void bfs_enqueue(lambda_bfs_t* bfs, ast_t* def, rel_def_t* rel,
   memset(s, 0, sizeof(lambda_state_t));
   s->def = def;
   s->rel = rel;
-  s->typeargs = (reduced != NULL) ? take_projected_typeargs(reduced, rel) :
-    build_projected_typeargs(typeargs, rel);
+  // `reduced` already contains active args and TK_NONE placeholders for
+  // inactive slots (from `reduce_active_typeargs`).
+  s->typeargs = (reduced != NULL) ? reduced :
+    build_projected_typeargs(typeargs, rel, active);
   s->fresh_count = tmp_count;
   s->fresh_flags = tmp_flags;
   s->key_nodes = key_nodes;
@@ -2317,7 +2537,8 @@ static bool run_prechecks_in(isect_check_t* check,
 }
 
 static bool run_alias_lambda_bfs(isect_check_t* check, ast_t* root_def,
-  rel_def_t* root_rel, ast_t* root_typeargs, bool already_reduced)
+  rel_def_t* root_rel, ast_t* root_typeargs, const bool* root_active,
+  bool already_reduced)
 {
   walk_mode_t saved_mode = check->mode;
   walk_mode_t bfs_mode = {RULES_ALL, false, false};
@@ -2328,8 +2549,8 @@ static bool run_alias_lambda_bfs(isect_check_t* check, ast_t* root_def,
   lambda_state_map_init(&bfs.visited, 16);
   fresh_tp_map_init(&bfs.fresh_tps, 8);
 
-  bfs_enqueue(&bfs, root_def, root_rel, root_typeargs, already_reduced,
-    check->opt);
+  bfs_enqueue(&bfs, root_def, root_rel, root_typeargs, root_active,
+    already_reduced, check->opt);
   lambda_state_t* root_state = bfs.next_head;
   lambda_state_t* cur_head = root_state;
   pony_assert(cur_head != NULL);
@@ -2354,8 +2575,10 @@ static bool run_alias_lambda_bfs(isect_check_t* check, ast_t* root_def,
     {
       ast_t* def = state->def;
       AST_GET_CHILDREN(def, def_id, typeparams);
-      ast_t* rel_typeparams = rel_typeparams_for(typeparams, state->rel);
-      ast_t* typeargs = state->typeargs;
+      ast_t* rel_typeparams = NULL;
+      ast_t* typeargs = NULL;
+      build_active_reify_lists(typeparams, state->typeargs, &rel_typeparams,
+        &typeargs);
 
       for(ast_t* m = ast_child(ast_childidx(def, 4)); ok && (m != NULL);
         m = ast_sibling(m))
@@ -2452,6 +2675,9 @@ static bool run_alias_lambda_bfs(isect_check_t* check, ast_t* root_def,
           ast_free_unattached(reified);
         }
       }
+
+      ast_free_unattached(rel_typeparams);
+      ast_free_unattached(typeargs);
     }
 
     if(!ok)
@@ -2525,53 +2751,65 @@ static bool walk_alias_lambda(isect_check_t* check, ast_t* type)
 
   rel_def_t* rel = relevance_for(check, def);
   ast_t* typeargs = ast_childidx(type, 2);
-
-  if(!rel->modes[REL_TYPE].has_isect &&
-    !(rel->modes[REL_TYPE].has_param_under_arrow &&
-      relevant_typeargs_can_have_isect(check, rel, typeargs)))
-    return true;
-
-  if(check->bfs != NULL)
-  {
-    bfs_enqueue(check->bfs, def, rel, typeargs, false, check->opt);
-    return true;
-  }
-
+  size_t n = rel->param_count;
+  bool active_buf[ACTIVE_PARAM_STACK_CAP];
+  bool* active = (n <= ACTIVE_PARAM_STACK_CAP) ? active_buf :
+    (bool*)ponyint_pool_alloc_size(n * sizeof(bool));
+  bool arrow_top_isect = compute_active_params(check, rel, typeargs, active);
+  bool ok = true;
   ast_t* reduced = NULL;
-  ast_t* key_args = typeargs;
-  bool already_reduced = false;
 
-  if(check->checked_roots != NULL)
+  if(rel->modes[REL_TYPE].has_isect || arrow_top_isect)
   {
-    reduced = reduce_relevant_typeargs(typeargs, rel, check->opt);
-    already_reduced = true;
-
-    if(reduced != NULL)
-      key_args = reduced;
-
-    lambda_state_t key;
-    memset(&key, 0, sizeof(lambda_state_t));
-    key.def = def;
-    key.rel = rel;
-    key.typeargs = key_args;
-    key.projected = false;
-    key.hash = compute_state_hash(def, rel, key_args, NULL, NULL, 0);
-    size_t index = HASHMAP_UNKNOWN;
-    lambda_state_t* cached = lambda_state_map_get(check->checked_roots, &key,
-      &index);
-
-    if(cached != NULL)
+    if(check->bfs != NULL)
     {
-      ast_free_unattached(reduced);
+      bfs_enqueue(check->bfs, def, rel, typeargs, active, false, check->opt);
+    } else {
+      ast_t* key_args = typeargs;
+      bool already_reduced = false;
+      bool hit_cache = false;
 
-      if(cached->overflow && (check->at != NULL))
-        check->too_complex = true;
-      return true;
+      if(check->checked_roots != NULL)
+      {
+        reduced = reduce_active_typeargs(typeargs, rel, active, check->opt);
+        already_reduced = true;
+
+        if(reduced != NULL)
+          key_args = reduced;
+
+        lambda_state_t key;
+        memset(&key, 0, sizeof(lambda_state_t));
+        key.def = def;
+        key.rel = rel;
+        key.typeargs = key_args;
+        key.active = active;
+        key.projected = false;
+        key.hash = compute_state_hash(def, rel, key_args, active, NULL, NULL,
+          0);
+        size_t index = HASHMAP_UNKNOWN;
+        lambda_state_t* cached = lambda_state_map_get(check->checked_roots,
+          &key, &index);
+
+        if(cached != NULL)
+        {
+          if(cached->overflow && (check->at != NULL))
+            check->too_complex = true;
+          hit_cache = true;
+        }
+      }
+
+      if(!hit_cache)
+      {
+        ok = run_alias_lambda_bfs(check, def, rel, key_args, active,
+          already_reduced);
+      }
     }
   }
 
-  bool ok = run_alias_lambda_bfs(check, def, rel, key_args, already_reduced);
   ast_free_unattached(reduced);
+
+  if(n > ACTIVE_PARAM_STACK_CAP)
+    ponyint_pool_free_size(n * sizeof(bool), active);
   return ok;
 }
 
