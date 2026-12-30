@@ -843,6 +843,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix invalid intersections on arrow left sides hidden in type alias bodies ([PR #9570](https://github.com/ponylang/ponyc/pull/9570))
 - Fix automatic constructor recovery when another type parameter constrains the target ([PR #9571](https://github.com/ponylang/ponyc/pull/9571))
 - Report indeterminate subtype checks when collapsing union and intersection members ([PR #9579](https://github.com/ponylang/ponyc/pull/9579))
+- Fix `--thin-lto` rejecting `\noalloc\` methods that forward objects through uninlined methods ([PR #9580](https://github.com/ponylang/ponyc/pull/9580))
 
 ### Added
 
