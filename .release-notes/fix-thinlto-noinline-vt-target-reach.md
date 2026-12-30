@@ -1,3 +1,0 @@
-## Fix `--thin-lto` rejecting `\noalloc\` methods that forward objects through uninlined methods
-
-`ponyc --thin-lto` rejected valid `\noalloc\` methods with a heap allocation error even though the same programs compiled without `--thin-lto`. This happened when a `\noalloc\` method allocated a local object and passed it through an uninlined intermediate method into another `\noalloc\` method that called a trait or interface method with a statically known concrete receiver type. For example, the intermediate method could be a `\noinline\` trait method, a cross-package `\noalloc, noinline\` method, or another helper that was not inlined. `ponyc --thin-lto` now compiles these programs.
