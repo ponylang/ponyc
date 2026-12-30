@@ -559,8 +559,10 @@ class val AST is (Stringable & Hashable & Equatable[AST box])
     expressions are still visited), the subject and the right side that the
     compiler makes for an `iftype` when it expands a type alias in it, but not
     the written ones, the name of the `eq` that a `match` calls on a value in a
-    pattern, and a viewpoint's context, which holds copies of the types of the
-    tuple elements around it.
+    pattern, a viewpoint's context, which holds copies of types written
+    elsewhere, and `TokenIds.tk_dispatchthis()` and
+    `TokenIds.tk_dispatchthis_kept()` nodes, which hold receiver types that the
+    compiler computes.
 
     Skips a node that is from another file than its parent, with everything
     below it. The exception is a `TK_METHODGROUP`: it can have the position of a
@@ -610,7 +612,10 @@ class val AST is (Stringable & Hashable & Equatable[AST box])
         if filter_none and (child'.id() == TokenIds.tk_none()) then
           // filtered out
           None
-        elseif child'.id() == TokenIds.tk_viewctx() then
+        elseif (child'.id() == TokenIds.tk_viewctx()) or
+          (child'.id() == TokenIds.tk_dispatchthis()) or
+          (child'.id() == TokenIds.tk_dispatchthis_kept())
+        then
           // copies of types that are visited where they are written
           None
         elseif _is_literal_field_wrapper_assign(child') then
@@ -846,6 +851,8 @@ class val AST is (Stringable & Hashable & Equatable[AST box])
     // | TokenIds.tk_tupletype()
     | TokenIds.tk_nominal()
     | TokenIds.tk_thistype()
+    | TokenIds.tk_dispatchthis()
+    | TokenIds.tk_dispatchthis_kept()
     | TokenIds.tk_funtype()
     | TokenIds.tk_lambdatype()
     | TokenIds.tk_barelambdatype()

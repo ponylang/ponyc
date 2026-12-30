@@ -1010,7 +1010,17 @@ class \nodoc\ iso _HoverIntegrationTypeFormsTest is UnitTest
         _HoverChecker(
           108,
           6,
-          ["fun box ephemeral(x: B, y: Array[A tag] ref): A iso^ ?\n"])])
+          ["fun box ephemeral(x: B, y: Array[A tag] ref): A iso^ ?\n"])
+        _HoverChecker(
+          119,
+          8,
+          [ "let direct: this((this->_DispatchThisItem ref | " +
+              "_DispatchThisItem val))->String ref\n" ])
+        _HoverChecker(
+          120,
+          14,
+          [ "s: this(.> (outer this->_DispatchThisItem ref | " +
+              "_DispatchThisItem val))->String ref\n" ])])
 
 class \nodoc\ iso _HoverIntegrationLocalInitialiserTest is UnitTest
   """

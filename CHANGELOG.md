@@ -7,6 +7,7 @@ All notable changes to the Pony compiler and standard library will be documented
 ### Fixed
 
 - Fix non-transitive interface subtyping that could call the wrong method or crash ([PR #9599](https://github.com/ponylang/ponyc/pull/9599))
+- Merge `this` capability for `fun box` calls on generic unions and type parameters ([PR #9605](https://github.com/ponylang/ponyc/pull/9605))
 - Simplify invariant `this->` viewpoints ([PR #9530](https://github.com/ponylang/ponyc/pull/9530))
 - Fix capability recovery and capability checks for viewpoint-adapted and intersection types ([PR #9454](https://github.com/ponylang/ponyc/pull/9454))
 - Fix order-dependent checking of inherited `iftype` specializations ([PR #9428](https://github.com/ponylang/ponyc/pull/9428))
@@ -855,6 +856,7 @@ All notable changes to the Pony compiler and standard library will be documented
 
 ### Added
 
+- Add `TokenIds.tk_dispatchthis` and `TokenIds.tk_dispatchthis_kept` to `pony_compiler` ([PR #9605](https://github.com/ponylang/ponyc/pull/9605))
 - Allow explicit concrete capabilities on type parameters and `val`/`box`/`tag` capabilities on bare types through aliases and type parameters ([PR #9140](https://github.com/ponylang/ponyc/pull/9140))
 - Let a method with extra default arguments count as the shorter method ([PR #9062](https://github.com/ponylang/ponyc/pull/9062))
 - Add `TokenIds.tk_omittedarg` to `pony_compiler` ([PR #8893](https://github.com/ponylang/ponyc/pull/8893))
@@ -882,6 +884,7 @@ All notable changes to the Pony compiler and standard library will be documented
 ### Changed
 
 - Narrow intersection constraints in `match`, `as`, and overrides ([PR #9599](https://github.com/ponylang/ponyc/pull/9599))
+- Renumber `pony_compiler` token IDs after `tk_omittedarg` ([PR #9605](https://github.com/ponylang/ponyc/pull/9605))
 - Reject `primitive` `fun box` intersection types whose members differ for `this = ref` ([PR #9530](https://github.com/ponylang/ponyc/pull/9530))
 - Keep non-sendable tag-lub viewpoints unchanged under default recover and strip viewpoint origins under explicit recover ([PR #9454](https://github.com/ponylang/ponyc/pull/9454))
 - Reject mismatched inherited `iftype` specializations and shadowing or undecidable local specializations ([PR #9428](https://github.com/ponylang/ponyc/pull/9428))

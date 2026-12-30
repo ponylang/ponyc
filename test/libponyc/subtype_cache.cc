@@ -34,6 +34,7 @@ class SubtypeCacheTest : public PassTest
 //   - TK_TUPLETYPE                             → t_tuple
 //   - TK_TYPEPARAMREF                          → t_param (via TestGeneric[A])
 //   - TK_ARROW with/without a view context     → t_arrow, t_arrow_pair
+//   - TK_DISPATCHTHIS and TK_DISPATCHTHIS_KEPT → built from t_ref, t_val
 //   - NULL nodes and inline-FP storage path    → exercised directly via
 //                                                subtype_cache_lookup(NULL, NULL, 0)
 static const char* TEST_SRC =
@@ -549,6 +550,54 @@ TEST_F(SubtypeCacheTest, ThisTypeEnclosingFlagDistinguishes)
 
   ast_free_unattached(enc_this);
   ast_free_unattached(own_this);
+}
+
+
+TEST_F(SubtypeCacheTest, DispatchThisReceiverDistinguishes)
+{
+  TEST_COMPILE(TEST_SRC);
+
+  ast_t* t_ref = type_of("t_ref");
+  ast_t* t_val = type_of("t_val");
+  ast_t* this_ref = ast_from(t_ref, TK_DISPATCHTHIS);
+  ast_append(this_ref, ast_dup(t_ref));
+  ast_t* this_val = ast_from(t_val, TK_DISPATCHTHIS);
+  ast_append(this_val, ast_dup(t_val));
+
+  subtype_cache_clear();
+  subtype_cache_insert(this_ref, this_ref, 0, true, false,
+    CACHE_UNCONDITIONAL);
+
+  subtype_cache_value_t out;
+  ASSERT_TRUE(subtype_cache_lookup(this_ref, this_ref, 0, &out));
+  ASSERT_FALSE(subtype_cache_lookup(this_val, this_ref, 0, &out));
+  ASSERT_FALSE(subtype_cache_lookup(this_val, this_val, 0, &out));
+
+  ast_free_unattached(this_val);
+  ast_free_unattached(this_ref);
+}
+
+
+TEST_F(SubtypeCacheTest, DispatchThisKeptDistinguishes)
+{
+  TEST_COMPILE(TEST_SRC);
+
+  ast_t* t_ref = type_of("t_ref");
+  ast_t* plain = ast_from(t_ref, TK_DISPATCHTHIS);
+  ast_append(plain, ast_dup(t_ref));
+  ast_t* kept = ast_from(t_ref, TK_DISPATCHTHIS_KEPT);
+  ast_append(kept, ast_dup(t_ref));
+
+  subtype_cache_clear();
+  subtype_cache_insert(plain, plain, 0, true, false, CACHE_UNCONDITIONAL);
+
+  subtype_cache_value_t out;
+  ASSERT_TRUE(subtype_cache_lookup(plain, plain, 0, &out));
+  ASSERT_FALSE(subtype_cache_lookup(kept, kept, 0, &out));
+  ASSERT_FALSE(subtype_cache_lookup(kept, plain, 0, &out));
+
+  ast_free_unattached(kept);
+  ast_free_unattached(plain);
 }
 
 

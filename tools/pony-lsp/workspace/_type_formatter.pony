@@ -201,6 +201,18 @@ primitive _TypeFormatter
         "?"
       end
     | TokenIds.tk_thistype() => "this"
+    | TokenIds.tk_dispatchthis() =>
+      try
+        "this(" + extract_type(type_node(0)?) + ")"
+      else
+        "?"
+      end
+    | TokenIds.tk_dispatchthis_kept() =>
+      try
+        "this(.> " + extract_type(type_node(0)?) + ")"
+      else
+        "?"
+      end
     else
       let cap = extract_capability(node_id)
       if cap.size() > 0 then

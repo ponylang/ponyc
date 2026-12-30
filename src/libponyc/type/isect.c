@@ -562,8 +562,7 @@ static bool same_cap_eph(ast_t* a, ast_t* b, pass_opt_t* opt)
       c_a = ast_sibling(c_a), c_b = ast_sibling(c_b))
       ok = same_cap_eph(c_a, c_b, opt);
 
-    ast_free_unattached(r_a);
-    ast_free_unattached(r_b);
+    viewpoint_reify_free(r_a, r_b);
     return ok;
   }
 

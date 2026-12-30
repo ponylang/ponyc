@@ -436,6 +436,7 @@ static ast_t* duplicate_node(ast_t* parent, ast_t* ast, bool close_params)
 {
   pony_assert(ast_id(ast) != TK_PROGRAM && ast_id(ast) != TK_MODULE &&
     ast_id(ast) != TK_FILE);
+  pony_assert((ast_id(ast) != TK_TUPLETYPE) || (ast_data(ast) == NULL));
 
   ast_t* n = ast_token(token_dup(ast->t));
   n->data = ast->data;
@@ -597,6 +598,8 @@ static bool left_needs_provenance(ast_t* arrow)
     case TK_ISECTTYPE:
     case TK_TYPEALIASREF:
     case TK_TYPEPARAMREF:
+    case TK_DISPATCHTHIS:
+    case TK_DISPATCHTHIS_KEPT:
     case TK_TAG:
       return true;
 
@@ -2326,6 +2329,8 @@ void ast_free(ast_t* ast)
   if(ast == NULL)
     return;
 
+  pony_assert((ast_id(ast) != TK_TUPLETYPE) || (ast_data(ast) == NULL));
+
 #ifndef PONY_NDEBUG
   ast->frozen = false;
 #endif
@@ -2829,6 +2834,18 @@ static void print_type(printbuf_t* buffer, ast_t* type, bool print_cap)
 
     case TK_THISTYPE:
       printbuf(buffer, "this");
+      break;
+
+    case TK_DISPATCHTHIS:
+      printbuf(buffer, "this(");
+      print_type(buffer, ast_child(type), print_cap);
+      printbuf(buffer, ")");
+      break;
+
+    case TK_DISPATCHTHIS_KEPT:
+      printbuf(buffer, "this(.> ");
+      print_type(buffer, ast_child(type), print_cap);
+      printbuf(buffer, ")");
       break;
 
     case TK_DONTCARETYPE:

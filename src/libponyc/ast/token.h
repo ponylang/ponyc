@@ -281,6 +281,8 @@ typedef enum token_id
   TK_VIEWSIBS,
   TK_VIEWFORCED,
   TK_OMITTEDARG,
+  TK_DISPATCHTHIS,
+  TK_DISPATCHTHIS_KEPT,
 
   // Pseudo tokens that never actually exist
   TK_NEWLINE,  // Used by parser macros

@@ -3583,8 +3583,1967 @@ token_id cap_box_this(token_id cap, token_id eph, bool kept)
   }
 }
 
-static token_id cap_dispatch_eph(ast_t* type, token_id* eph,
-  bool concrete_only, bool* is_tuple);
+uint8_t cap_box_this_mask(token_id cap, token_id eph, bool kept)
+{
+  switch(cap_box_this(cap, eph, kept))
+  {
+    case TK_REF: return CAP_DISPATCH_MASK_REF;
+    case TK_VAL: return CAP_DISPATCH_MASK_VAL;
+    case TK_BOX: return CAP_DISPATCH_MASK_BOX;
+    default: return CAP_DISPATCH_MASK_NONE;
+  }
+}
+
+uint8_t cap_merge_this_masks(uint8_t m1, uint8_t m2)
+{
+  if((m1 == CAP_DISPATCH_MASK_NONE) || (m2 == CAP_DISPATCH_MASK_NONE))
+    return CAP_DISPATCH_MASK_NONE;
+
+  uint8_t out = CAP_DISPATCH_MASK_NONE;
+
+  if((m1 & CAP_DISPATCH_MASK_REF) && (m2 & CAP_DISPATCH_MASK_REF))
+    out |= CAP_DISPATCH_MASK_REF;
+
+  if((m1 & CAP_DISPATCH_MASK_VAL) && (m2 & CAP_DISPATCH_MASK_VAL))
+    out |= CAP_DISPATCH_MASK_VAL;
+
+  if((m1 & CAP_DISPATCH_MASK_BOX) || (m2 & CAP_DISPATCH_MASK_BOX) ||
+    ((m1 & CAP_DISPATCH_MASK_REF) && (m2 & CAP_DISPATCH_MASK_VAL)) ||
+    ((m1 & CAP_DISPATCH_MASK_VAL) && (m2 & CAP_DISPATCH_MASK_REF)))
+    out |= CAP_DISPATCH_MASK_BOX;
+
+  return out;
+}
+
+static bool cap_isect_meet(token_id* c1, token_id* e1, token_id c2, token_id e2)
+{
+  cap_aliasing(c1, e1);
+  cap_aliasing(&c2, &e2);
+
+  if(is_cap_sub_cap(c2, e2, *c1, *e1))
+  {
+    *c1 = c2;
+    *e1 = e2;
+    return true;
+  }
+
+  return is_cap_sub_cap(*c1, *e1, c2, e2);
+}
+
+typedef enum dispatch_this_res_t
+{
+  DTR_REF = DISPATCH_THIS_REF,
+  DTR_VAL = DISPATCH_THIS_VAL,
+  DTR_BOX = DISPATCH_THIS_BOX,
+  DTR_OPEN = DISPATCH_THIS_OPEN,
+  DTR_UNDEFINED = DISPATCH_THIS_UNDEFINED,
+  DTR_CYCLE,
+  DTR_EMPTY
+} dispatch_this_res_t;
+
+typedef struct dispatch_active_t
+{
+  ast_t* ref;
+  bool kept;
+  bool hit_cycle;
+  struct dispatch_active_t* prev;
+} dispatch_active_t;
+
+static void dispatch_active_mark_cycle(dispatch_active_t* active,
+  dispatch_active_t* stop)
+{
+  for(dispatch_active_t* c = active; c != NULL; c = c->prev)
+  {
+    c->hit_cycle = true;
+
+    if(c == stop)
+      break;
+  }
+}
+
+static bool dispatch_active_has(dispatch_active_t* active, ast_t* ref,
+  bool kept)
+{
+  for(dispatch_active_t* a = active; a != NULL; a = a->prev)
+  {
+    if((a->kept == kept) && type_same_tree(a->ref, ref))
+    {
+      dispatch_active_mark_cycle(active, a);
+      return true;
+    }
+  }
+
+  return false;
+}
+
+static bool dispatch_active_has_any(dispatch_active_t* active, ast_t* ref)
+{
+  for(dispatch_active_t* a = active; a != NULL; a = a->prev)
+  {
+    if(type_same_tree(a->ref, ref))
+    {
+      dispatch_active_mark_cycle(active, a);
+      return true;
+    }
+  }
+
+  return false;
+}
+
+static dispatch_this_res_t dispatch_res_from_cap(token_id cap)
+{
+  switch(cap)
+  {
+    case TK_REF: return DTR_REF;
+    case TK_VAL: return DTR_VAL;
+    case TK_BOX: return DTR_BOX;
+    default: return DTR_OPEN;
+  }
+}
+
+typedef enum isect_cap_res_t
+{
+  ISECT_CAP_OK,
+  ISECT_CAP_CYCLE,
+  ISECT_CAP_OPEN,
+  ISECT_CAP_EMPTY,
+  ISECT_CAP_UNDEFINED
+} isect_cap_res_t;
+
+static uint8_t concrete_pair_bit(token_id c, token_id e)
+{
+  cap_aliasing(&c, &e);
+
+  switch(c)
+  {
+    case TK_ISO: return (e == TK_EPHEMERAL) ? (1u << 0) : (1u << 1);
+    case TK_TRN: return (e == TK_EPHEMERAL) ? (1u << 2) : (1u << 3);
+    case TK_REF: return (1u << 4);
+    case TK_VAL: return (1u << 5);
+    case TK_BOX: return (1u << 6);
+    case TK_TAG: return (1u << 7);
+    default: return 0;
+  }
+}
+
+static void concrete_bit_to_pair(int bit, token_id* c, token_id* e)
+{
+  static const token_id caps[8] = {
+    TK_ISO, TK_ISO, TK_TRN, TK_TRN, TK_REF, TK_VAL, TK_BOX, TK_TAG
+  };
+  static const token_id ephs[8] = {
+    TK_EPHEMERAL, TK_NONE, TK_EPHEMERAL, TK_NONE,
+    TK_NONE, TK_NONE, TK_NONE, TK_NONE
+  };
+  *c = caps[bit];
+  *e = ephs[bit];
+}
+
+static bool extract_concrete_single_cap(ast_t* type, token_id* cap,
+  token_id* eph)
+{
+  if(type == NULL)
+    return false;
+
+  switch(ast_id(type))
+  {
+    case TK_ISO:
+    case TK_TRN:
+    case TK_REF:
+    case TK_VAL:
+    case TK_BOX:
+    case TK_TAG:
+      *cap = ast_id(type);
+      *eph = ((*cap == TK_ISO) || (*cap == TK_TRN)) ?
+        ast_bare_cap_eph(type) : TK_NONE;
+      cap_aliasing(cap, eph);
+      return true;
+
+    case TK_NOMINAL:
+    {
+      if(is_bare_nominal(type))
+      {
+        *cap = TK_VAL;
+        *eph = TK_NONE;
+        return true;
+      }
+
+      if(cap_series_ends_in_view(type))
+        return false;
+
+      token_id c = type_cap(type);
+      token_id e = type_eph(type);
+      cap_aliasing(&c, &e);
+
+      if(is_cap_set(c) || (c == TK_NONE))
+        return false;
+
+      *cap = c;
+      *eph = e;
+      return true;
+    }
+
+    default:
+      return false;
+  }
+}
+
+// One arrow on the way from a dispatch receiver down to a member of its right
+// side. `prev` is the arrow around this one, or NULL at the outermost arrow.
+// `arrow` supplies the whole-arrow `!` and `^` steps.
+typedef struct arrow_chain_t
+{
+  token_id l_cap;
+  token_id l_eph;
+  ast_t* arrow;
+  const struct arrow_chain_t* prev;
+} arrow_chain_t;
+
+// Views the concrete `(rc, re)` of a right-side member through each arrow of
+// `chain`, innermost first. Returns false if one of them can't be seen
+// through.
+static bool arrow_chain_apply(const arrow_chain_t* chain, token_id* rc,
+  token_id* re)
+{
+  for(const arrow_chain_t* c = chain; c != NULL; c = c->prev)
+  {
+    if(!cap_view_upper(c->l_cap, c->l_eph, rc, re))
+      return false;
+
+    pony_assert(c->arrow != NULL);
+
+    if(!arrow_mods_empty(c->arrow))
+      arrow_mods_apply_pair(c->arrow, rc, re);
+  }
+
+  return true;
+}
+
+static bool arrow_chain_has_tag(const arrow_chain_t* chain)
+{
+  for(const arrow_chain_t* c = chain; c != NULL; c = c->prev)
+  {
+    if(c->l_cap == TK_TAG)
+      return true;
+  }
+
+  return false;
+}
+
+// Collect the bitmask of concrete `(cap, eph)` pairs for a member of an
+// intersection, distributing over any nested `TK_UNIONTYPE` (directly or via
+// alias) so `(U1 | U2) & M` evaluates `(U1 & M) | (U2 & M)`.
+static isect_cap_res_t isect_concrete_caps(ast_t* type,
+  alias_memo_t** isect_memo, dispatch_active_t* active, uint8_t* out_bits)
+{
+  *out_bits = 0;
+
+  if(type == NULL)
+    return ISECT_CAP_OPEN;
+
+  switch(ast_id(type))
+  {
+    case TK_TUPLETYPE:
+      return ISECT_CAP_UNDEFINED;
+
+    case TK_ISO:
+    case TK_TRN:
+    case TK_REF:
+    case TK_VAL:
+    case TK_BOX:
+    case TK_TAG:
+    case TK_NOMINAL:
+    {
+      token_id c = TK_NONE;
+      token_id e = TK_NONE;
+
+      if(!extract_concrete_single_cap(type, &c, &e))
+        return ISECT_CAP_OPEN;
+
+      *out_bits = concrete_pair_bit(c, e);
+      return (*out_bits != 0) ? ISECT_CAP_OK : ISECT_CAP_OPEN;
+    }
+
+    case TK_DISPATCHTHIS:
+    case TK_DISPATCHTHIS_KEPT:
+    {
+      switch(cap_dispatch_this(ast_child(type), ast_dispatch_this_kept(type)))
+      {
+        case DISPATCH_THIS_REF: *out_bits = concrete_pair_bit(TK_REF, TK_NONE);
+          return ISECT_CAP_OK;
+        case DISPATCH_THIS_VAL: *out_bits = concrete_pair_bit(TK_VAL, TK_NONE);
+          return ISECT_CAP_OK;
+        case DISPATCH_THIS_BOX: *out_bits = concrete_pair_bit(TK_BOX, TK_NONE);
+          return ISECT_CAP_OK;
+        case DISPATCH_THIS_UNDEFINED: return ISECT_CAP_UNDEFINED;
+        case DISPATCH_THIS_OPEN: break;
+      }
+
+      return ISECT_CAP_OPEN;
+    }
+
+    case TK_ARROW:
+    {
+      if(ast_arrow_view_ctx(type) != NULL)
+        return ISECT_CAP_OPEN;
+
+      AST_GET_CHILDREN(type, left, right);
+      arrow_chain_t link = { TK_NONE, TK_NONE, type, NULL };
+
+      if(!extract_concrete_single_cap(left, &link.l_cap, &link.l_eph))
+        return ISECT_CAP_OPEN;
+
+      uint8_t r_bits = 0;
+      isect_cap_res_t r = isect_concrete_caps(right, isect_memo, active,
+        &r_bits);
+
+      if(r != ISECT_CAP_OK)
+        return r;
+
+      uint8_t bits = 0;
+
+      for(int i = 0; i < 8; i++)
+      {
+        if((r_bits & (1u << i)) == 0)
+          continue;
+
+        token_id rc, re;
+        concrete_bit_to_pair(i, &rc, &re);
+
+        if(!arrow_chain_apply(&link, &rc, &re))
+          return ISECT_CAP_OPEN;
+
+        bits |= concrete_pair_bit(rc, re);
+      }
+
+      if(bits == 0)
+        return ISECT_CAP_OPEN;
+
+      *out_bits = bits;
+      return ISECT_CAP_OK;
+    }
+
+    case TK_TYPEALIASREF:
+    {
+      if(dispatch_active_has_any(active, type))
+        return ISECT_CAP_CYCLE;
+
+      const void* cached = NULL;
+
+      if((*isect_memo != NULL) && alias_memo_get(*isect_memo, type, &cached))
+      {
+        uintptr_t enc = (uintptr_t)cached - 1;
+        *out_bits = (uint8_t)(enc & 0xFF);
+        return (isect_cap_res_t)(enc >> 8);
+      }
+
+      ast_t* unfolded = typealias_unfold_nested(type);
+
+      if(unfolded == NULL)
+        return ISECT_CAP_OPEN;
+
+      dispatch_active_t frame = { type, false, false, active };
+      uint8_t bits = 0;
+      isect_cap_res_t r = isect_concrete_caps(unfolded, isect_memo, &frame,
+        &bits);
+      ast_free_unattached(unfolded);
+
+      if(!frame.hit_cycle && (r != ISECT_CAP_CYCLE))
+      {
+        uintptr_t enc = (((uintptr_t)r << 8) | (uintptr_t)bits) + 1;
+        alias_memo_add(isect_memo, type, (const void*)enc);
+      }
+
+      *out_bits = bits;
+      return r;
+    }
+
+    case TK_UNIONTYPE:
+    {
+      uint8_t acc = 0;
+      bool has_ok = false;
+      bool has_empty = false;
+      bool has_open = false;
+
+      for(ast_t* child = ast_child(type); child != NULL;
+        child = ast_sibling(child))
+      {
+        uint8_t cb = 0;
+        isect_cap_res_t r = isect_concrete_caps(child, isect_memo, active,
+          &cb);
+
+        if(r == ISECT_CAP_UNDEFINED)
+          return ISECT_CAP_UNDEFINED;
+
+        if(r == ISECT_CAP_CYCLE)
+          continue;
+
+        if(r == ISECT_CAP_OPEN)
+        {
+          has_open = true;
+          continue;
+        }
+
+        if(r == ISECT_CAP_EMPTY)
+        {
+          has_empty = true;
+          continue;
+        }
+
+        acc |= cb;
+        has_ok = true;
+      }
+
+      if(has_open)
+        return ISECT_CAP_OPEN;
+
+      if(has_ok)
+      {
+        *out_bits = acc;
+        return ISECT_CAP_OK;
+      }
+
+      return has_empty ? ISECT_CAP_EMPTY : ISECT_CAP_CYCLE;
+    }
+
+    case TK_ISECTTYPE:
+    {
+      uint8_t acc = 0;
+      bool has_concrete = false;
+      bool has_open = false;
+
+      for(ast_t* child = ast_child(type); child != NULL;
+        child = ast_sibling(child))
+      {
+        uint8_t cb = 0;
+        isect_cap_res_t r = isect_concrete_caps(child, isect_memo, active,
+          &cb);
+
+        if(r == ISECT_CAP_UNDEFINED)
+          return ISECT_CAP_UNDEFINED;
+
+        if(r == ISECT_CAP_CYCLE)
+          continue;
+
+        if(r == ISECT_CAP_OPEN)
+        {
+          has_open = true;
+          continue;
+        }
+
+        if(r == ISECT_CAP_EMPTY)
+          return ISECT_CAP_EMPTY;
+
+        if(!has_concrete)
+        {
+          acc = cb;
+          has_concrete = true;
+        } else {
+          uint8_t next = 0;
+
+          for(int i = 0; i < 8; i++)
+          {
+            if((acc & (1u << i)) == 0)
+              continue;
+
+            for(int j = 0; j < 8; j++)
+            {
+              if((cb & (1u << j)) == 0)
+                continue;
+
+              token_id c1, e1, c2, e2;
+              concrete_bit_to_pair(i, &c1, &e1);
+              concrete_bit_to_pair(j, &c2, &e2);
+
+              if(cap_isect_meet(&c1, &e1, c2, e2))
+                next |= concrete_pair_bit(c1, e1);
+            }
+          }
+
+          if(next == 0)
+            return ISECT_CAP_EMPTY;
+
+          acc = next;
+        }
+      }
+
+      if(has_open)
+        return ISECT_CAP_OPEN;
+
+      if(!has_concrete)
+        return ISECT_CAP_CYCLE;
+
+      *out_bits = acc;
+      return ISECT_CAP_OK;
+    }
+
+    default:
+      return ISECT_CAP_OPEN;
+  }
+}
+
+static dispatch_this_res_t cap_dispatch_arrow_right(
+  const arrow_chain_t* chain, ast_t* right, bool kept, alias_memo_t** rhs_memo,
+  alias_memo_t** isect_memo, dispatch_active_t* active)
+{
+  if(right == NULL)
+    return DTR_OPEN;
+
+  switch(ast_id(right))
+  {
+    case TK_TUPLETYPE:
+      return DTR_UNDEFINED;
+
+    case TK_NOMINAL:
+    case TK_ISO:
+    case TK_TRN:
+    case TK_REF:
+    case TK_VAL:
+    case TK_BOX:
+    case TK_TAG:
+    {
+      // Check for a `tag` left side first, so that a bare type seen through
+      // one doesn't become `val`.
+      if(arrow_chain_has_tag(chain))
+        return DTR_OPEN;
+
+      if((ast_id(right) == TK_NOMINAL) && is_bare_nominal(right))
+        return DTR_VAL;
+
+      token_id r_cap = TK_NONE;
+      token_id r_eph = TK_NONE;
+
+      if(!extract_concrete_single_cap(right, &r_cap, &r_eph))
+        return DTR_OPEN;
+
+      if(!arrow_chain_apply(chain, &r_cap, &r_eph))
+        return DTR_OPEN;
+
+      return dispatch_res_from_cap(cap_box_this(r_cap, r_eph, kept));
+    }
+
+    case TK_ISECTTYPE:
+    {
+      if(arrow_chain_has_tag(chain))
+        return DTR_OPEN;
+
+      uint8_t bits = 0;
+      isect_cap_res_t ir = isect_concrete_caps(right, isect_memo, active,
+        &bits);
+
+      if(ir == ISECT_CAP_UNDEFINED)
+        return DTR_UNDEFINED;
+
+      if(ir == ISECT_CAP_OPEN)
+        return DTR_OPEN;
+
+      if(ir == ISECT_CAP_EMPTY)
+        return DTR_EMPTY;
+
+      if(ir == ISECT_CAP_CYCLE)
+        return DTR_CYCLE;
+
+      bool has_res = false;
+      dispatch_this_res_t acc = DTR_REF;
+
+      for(int i = 0; i < 8; i++)
+      {
+        if((bits & (1u << i)) == 0)
+          continue;
+
+        token_id rc = TK_NONE;
+        token_id re = TK_NONE;
+        concrete_bit_to_pair(i, &rc, &re);
+
+        if(!arrow_chain_apply(chain, &rc, &re))
+          return DTR_OPEN;
+
+        dispatch_this_res_t r = dispatch_res_from_cap(
+          cap_box_this(rc, re, kept));
+
+        if(!has_res)
+        {
+          acc = r;
+          has_res = true;
+        }
+        else if(acc != r)
+        {
+          acc = DTR_BOX;
+        }
+      }
+
+      return has_res ? acc : DTR_EMPTY;
+    }
+
+    case TK_ARROW:
+    {
+      if(ast_arrow_view_ctx(right) != NULL)
+        return DTR_OPEN;
+
+      AST_GET_CHILDREN(right, i_left, i_right);
+      arrow_chain_t link = { TK_NONE, TK_NONE, right, chain };
+
+      if(!extract_concrete_single_cap(i_left, &link.l_cap, &link.l_eph))
+        return DTR_OPEN;
+
+      alias_memo_t* inner_memo = NULL;
+      dispatch_this_res_t res = cap_dispatch_arrow_right(&link, i_right, kept,
+        &inner_memo, isect_memo, active);
+      alias_memo_free(inner_memo);
+      return res;
+    }
+
+    case TK_TYPEALIASREF:
+    {
+      if(dispatch_active_has(active, right, kept))
+        return DTR_CYCLE;
+
+      const void* cached = NULL;
+
+      if((*rhs_memo != NULL) && alias_memo_get(*rhs_memo, right, &cached))
+        return (dispatch_this_res_t)((uintptr_t)cached - 1);
+
+      ast_t* unfolded = typealias_unfold_nested(right);
+
+      if(unfolded == NULL)
+        return DTR_OPEN;
+
+      dispatch_active_t frame = { right, kept, false, active };
+      dispatch_this_res_t res = cap_dispatch_arrow_right(chain, unfolded, kept,
+        rhs_memo, isect_memo, &frame);
+      ast_free_unattached(unfolded);
+
+      if(!frame.hit_cycle && (res != DTR_CYCLE))
+        alias_memo_add(rhs_memo, right, (const void*)(uintptr_t)(res + 1));
+
+      return res;
+    }
+
+    case TK_UNIONTYPE:
+    {
+      bool has_open = false;
+      bool has_concrete = false;
+      bool has_empty = false;
+      dispatch_this_res_t acc = DTR_REF;
+
+      for(ast_t* child = ast_child(right); child != NULL;
+        child = ast_sibling(child))
+      {
+        dispatch_this_res_t r = cap_dispatch_arrow_right(chain, child, kept,
+          rhs_memo, isect_memo, active);
+
+        if(r == DTR_UNDEFINED)
+          return DTR_UNDEFINED;
+
+        if(r == DTR_CYCLE)
+          continue;
+
+        if(r == DTR_EMPTY)
+        {
+          has_empty = true;
+          continue;
+        }
+
+        if(r == DTR_OPEN)
+        {
+          has_open = true;
+          continue;
+        }
+
+        if(!has_concrete)
+        {
+          acc = r;
+          has_concrete = true;
+        }
+        else if(acc != r)
+        {
+          acc = DTR_BOX;
+        }
+      }
+
+      if(has_open)
+        return DTR_OPEN;
+
+      if(has_concrete)
+        return acc;
+
+      return has_empty ? DTR_EMPTY : DTR_CYCLE;
+    }
+
+    default:
+      return DTR_OPEN;
+  }
+}
+
+// Concrete-only evaluator kept separate from `cap_dispatch_mask_eval` so
+// callers without `pass_opt_t*` preserve order-independent `UNDEFINED` vs
+// `OPEN` classification across unions.
+static dispatch_this_res_t cap_dispatch_this_rec(ast_t* type, bool kept,
+  alias_memo_t* memo[2], alias_memo_t** isect_memo, dispatch_active_t* active)
+{
+  if(type == NULL)
+    return DTR_OPEN;
+
+  switch(ast_id(type))
+  {
+    case TK_ISO:
+    case TK_TRN:
+    case TK_REF:
+    case TK_VAL:
+    case TK_BOX:
+    case TK_TAG:
+    case TK_NOMINAL:
+    {
+      token_id c = TK_NONE;
+      token_id e = TK_NONE;
+
+      if(!extract_concrete_single_cap(type, &c, &e))
+        return DTR_OPEN;
+
+      return dispatch_res_from_cap(cap_box_this(c, e, kept));
+    }
+
+    case TK_TUPLETYPE:
+      return DTR_UNDEFINED;
+
+    case TK_ARROW:
+    {
+      if(ast_arrow_view_ctx(type) != NULL)
+        return DTR_OPEN;
+
+      AST_GET_CHILDREN(type, left, right);
+
+      if(ast_id(right) == TK_TUPLETYPE)
+        return DTR_UNDEFINED;
+
+      arrow_chain_t link = { TK_NONE, TK_NONE, type, NULL };
+
+      if(!extract_concrete_single_cap(left, &link.l_cap, &link.l_eph))
+        return DTR_OPEN;
+
+      alias_memo_t* rhs_memo = NULL;
+      dispatch_this_res_t res = cap_dispatch_arrow_right(&link, right, kept,
+        &rhs_memo, isect_memo, active);
+      alias_memo_free(rhs_memo);
+      return res;
+    }
+
+    case TK_TYPEPARAMREF:
+    case TK_THISTYPE:
+      return DTR_OPEN;
+
+    case TK_DISPATCHTHIS:
+    case TK_DISPATCHTHIS_KEPT:
+      return cap_dispatch_this_rec(ast_child(type),
+        ast_dispatch_this_kept(type), memo, isect_memo, active);
+
+    case TK_TYPEALIASREF:
+    {
+      if(dispatch_active_has(active, type, kept))
+        return DTR_CYCLE;
+
+      int idx = kept ? 1 : 0;
+      const void* cached = NULL;
+
+      if((memo[idx] != NULL) && alias_memo_get(memo[idx], type, &cached))
+        return (dispatch_this_res_t)((uintptr_t)cached - 1);
+
+      ast_t* unfolded = typealias_unfold_nested(type);
+
+      if(unfolded == NULL)
+        return DTR_OPEN;
+
+      dispatch_active_t frame = { type, kept, false, active };
+      dispatch_this_res_t res = cap_dispatch_this_rec(unfolded, kept, memo,
+        isect_memo, &frame);
+      ast_free_unattached(unfolded);
+
+      if(!frame.hit_cycle && (res != DTR_CYCLE))
+        alias_memo_add(&memo[idx], type, (const void*)(uintptr_t)(res + 1));
+
+      return res;
+    }
+
+    case TK_UNIONTYPE:
+    {
+      bool has_open = false;
+      bool has_concrete = false;
+      bool has_empty = false;
+      dispatch_this_res_t acc = DTR_REF;
+
+      for(ast_t* child = ast_child(type); child != NULL;
+        child = ast_sibling(child))
+      {
+        dispatch_this_res_t r = cap_dispatch_this_rec(child, kept, memo,
+          isect_memo, active);
+
+        if(r == DTR_UNDEFINED)
+          return DTR_UNDEFINED;
+
+        if(r == DTR_CYCLE)
+          continue;
+
+        if(r == DTR_EMPTY)
+        {
+          has_empty = true;
+          continue;
+        }
+
+        if(r == DTR_OPEN)
+        {
+          has_open = true;
+          continue;
+        }
+
+        if(!has_concrete)
+        {
+          acc = r;
+          has_concrete = true;
+        }
+        else if(acc != r)
+        {
+          acc = DTR_BOX;
+        }
+      }
+
+      if(has_open)
+        return DTR_OPEN;
+
+      if(has_concrete)
+        return acc;
+
+      return has_empty ? DTR_EMPTY : DTR_CYCLE;
+    }
+
+    case TK_ISECTTYPE:
+    {
+      uint8_t bits = 0;
+      isect_cap_res_t r = isect_concrete_caps(type, isect_memo, active, &bits);
+
+      switch(r)
+      {
+        case ISECT_CAP_OK:
+        {
+          bool has = false;
+          dispatch_this_res_t acc = DTR_REF;
+
+          for(int i = 0; i < 8; i++)
+          {
+            if((bits & (1u << i)) == 0)
+              continue;
+
+            token_id c, e;
+            concrete_bit_to_pair(i, &c, &e);
+            dispatch_this_res_t arm =
+              dispatch_res_from_cap(cap_box_this(c, e, kept));
+
+            if(!has)
+            {
+              acc = arm;
+              has = true;
+            }
+            else if(acc != arm)
+            {
+              acc = DTR_BOX;
+            }
+          }
+
+          return has ? acc : DTR_OPEN;
+        }
+
+        case ISECT_CAP_OPEN:
+          return DTR_OPEN;
+
+        case ISECT_CAP_EMPTY:
+          return DTR_EMPTY;
+
+        case ISECT_CAP_CYCLE:
+          return DTR_CYCLE;
+
+        case ISECT_CAP_UNDEFINED:
+          return DTR_UNDEFINED;
+      }
+
+      return DTR_OPEN;
+    }
+
+    default:
+      return DTR_OPEN;
+  }
+}
+
+dispatch_this_t cap_dispatch_this(ast_t* type, bool kept)
+{
+  alias_memo_t* memo[2] = { NULL, NULL };
+  alias_memo_t* isect_memo = NULL;
+  dispatch_this_res_t r = cap_dispatch_this_rec(type, kept, memo, &isect_memo,
+    NULL);
+  alias_memo_free(memo[0]);
+  alias_memo_free(memo[1]);
+  alias_memo_free(isect_memo);
+
+  if((r == DTR_CYCLE) || (r == DTR_EMPTY))
+    return DISPATCH_THIS_UNDEFINED;
+
+  return (dispatch_this_t)r;
+}
+
+bool cap_dispatch_is_all_tag(ast_t* type)
+{
+  alias_memo_t* isect_memo = NULL;
+  uint8_t bits = 0;
+  isect_cap_res_t r = isect_concrete_caps(type, &isect_memo, NULL, &bits);
+  alias_memo_free(isect_memo);
+  return (r == ISECT_CAP_OK) && (bits == concrete_pair_bit(TK_TAG, TK_NONE));
+}
+
+static bool cap_type_can_be_union_rec(ast_t* type, cap_tp_union_fn tp_fn,
+  cap_step_fn step_fn, void* ctx, alias_memo_t** seen)
+{
+  if(type == NULL)
+    return false;
+
+  if((step_fn != NULL) && !step_fn(ctx))
+    return true;
+
+  switch(ast_id(type))
+  {
+    case TK_UNIONTYPE:
+      return true;
+
+    case TK_TYPEPARAMREF:
+      return (tp_fn != NULL) ? tp_fn(type, ctx) : true;
+
+    case TK_ARROW:
+      return cap_type_can_be_union_rec(ast_child(type), tp_fn, step_fn, ctx,
+          seen) ||
+        cap_type_can_be_union_rec(ast_childidx(type, 1), tp_fn, step_fn, ctx,
+          seen);
+
+    case TK_ISECTTYPE:
+      for(ast_t* c = ast_child(type); c != NULL; c = ast_sibling(c))
+      {
+        if(cap_type_can_be_union_rec(c, tp_fn, step_fn, ctx, seen))
+          return true;
+      }
+      return false;
+
+    case TK_TYPEALIASREF:
+    {
+      const void* ignored = NULL;
+
+      if((*seen != NULL) && alias_memo_get(*seen, type, &ignored))
+        return false;
+
+      alias_memo_add(seen, type, NULL);
+      ast_t* unfolded = typealias_unfold_nested(type);
+
+      if(unfolded == NULL)
+        return true;
+
+      bool res = cap_type_can_be_union_rec(unfolded, tp_fn, step_fn, ctx,
+        seen);
+      ast_free_unattached(unfolded);
+      return res;
+    }
+
+    default:
+      return false;
+  }
+}
+
+static bool cap_type_can_be_union(ast_t* type, cap_tp_union_fn tp_fn,
+  cap_step_fn step_fn, void* ctx)
+{
+  alias_memo_t* seen = NULL;
+  bool res = cap_type_can_be_union_rec(type, tp_fn, step_fn, ctx, &seen);
+  alias_memo_free(seen);
+  return res;
+}
+
+static bool cap_dispatch_frame_active(cap_dispatch_frame_t* active,
+  ast_t* ref)
+{
+  for(cap_dispatch_frame_t* a = active; a != NULL; a = a->prev)
+  {
+    if(type_same_tree(a->ref, ref))
+    {
+      for(cap_dispatch_frame_t* c = active; c != NULL; c = c->prev)
+      {
+        c->hit_cycle = true;
+
+        if(c == a)
+          break;
+      }
+
+      return true;
+    }
+  }
+
+  return false;
+}
+
+enum
+{
+  CAP_DISPATCH_MEMO_FAIL = 1,
+  CAP_DISPATCH_MEMO_EMPTY = 2,
+  CAP_DISPATCH_MEMO_OFFSET = 3
+};
+
+static const void* cap_dispatch_memo_encode_mask(bool ok, bool empty,
+  uint8_t mask)
+{
+  uintptr_t enc = !ok ? CAP_DISPATCH_MEMO_FAIL :
+    (empty ? CAP_DISPATCH_MEMO_EMPTY :
+      ((uintptr_t)mask + CAP_DISPATCH_MEMO_OFFSET));
+  return (const void*)enc;
+}
+
+static bool cap_dispatch_memo_decode_mask(const void* cached,
+  uint8_t* out_mask, bool* out_empty)
+{
+  uintptr_t enc = (uintptr_t)cached;
+
+  if(enc == CAP_DISPATCH_MEMO_FAIL)
+    return false;
+
+  if(enc == CAP_DISPATCH_MEMO_EMPTY)
+  {
+    *out_empty = true;
+    return true;
+  }
+
+  *out_mask = (uint8_t)(enc - CAP_DISPATCH_MEMO_OFFSET);
+  return *out_mask != CAP_DISPATCH_MASK_NONE;
+}
+
+static bool cap_dispatch_pair_add(token_id c, token_id e, token_id* caps,
+  token_id* ephs, int* count)
+{
+  cap_aliasing(&c, &e);
+  return cap_pair_add(c, e, caps, ephs, count);
+}
+
+static bool cap_dispatch_isect_caps(ast_t* node, const cap_dispatch_ops_t* ops,
+  cap_dispatch_frame_t* active, token_id* caps, token_id* ephs, int* count,
+  bool* out_cycle, bool* out_empty, bool* can_be_union)
+{
+  *count = 0;
+  *out_cycle = false;
+  *out_empty = false;
+
+  if(node == NULL)
+    return false;
+
+  if((ops->step_ok != NULL) && !ops->step_ok(ops->ctx))
+    return false;
+
+  switch(ast_id(node))
+  {
+    case TK_TUPLETYPE:
+      return false;
+
+    case TK_NOMINAL:
+      if(is_bare_nominal(node))
+        return cap_dispatch_pair_add(TK_VAL, TK_NONE, caps, ephs, count);
+      break;
+
+    case TK_ISO:
+    case TK_TRN:
+    case TK_REF:
+    case TK_VAL:
+    case TK_BOX:
+    case TK_TAG:
+    {
+      token_id c = ast_id(node);
+      token_id e = ((c == TK_ISO) || (c == TK_TRN)) ?
+        ast_bare_cap_eph(node) : TK_NONE;
+      return cap_dispatch_pair_add(c, e, caps, ephs, count);
+    }
+
+    case TK_DISPATCHTHIS:
+    case TK_DISPATCHTHIS_KEPT:
+    {
+      ast_t* inner = ast_child(node);
+
+      if((ops->can_be_tuple != NULL) && ops->can_be_tuple(inner, ops->ctx))
+        return false;
+
+      uint8_t m = CAP_DISPATCH_MASK_NONE;
+      bool cyc = false;
+      bool empty = false;
+
+      if(!cap_dispatch_mask_eval(inner, ast_dispatch_this_kept(node), ops,
+        active, &m, &cyc, &empty))
+        return false;
+
+      if(cyc)
+      {
+        *out_cycle = true;
+        return true;
+      }
+
+      if(empty)
+      {
+        *out_empty = true;
+        return true;
+      }
+
+      if((m & CAP_DISPATCH_MASK_REF) &&
+        !cap_dispatch_pair_add(TK_REF, TK_NONE, caps, ephs, count))
+        return false;
+
+      if((m & CAP_DISPATCH_MASK_VAL) &&
+        !cap_dispatch_pair_add(TK_VAL, TK_NONE, caps, ephs, count))
+        return false;
+
+      if((m & CAP_DISPATCH_MASK_BOX) &&
+        !cap_dispatch_pair_add(TK_BOX, TK_NONE, caps, ephs, count))
+        return false;
+
+      return *count > 0;
+    }
+
+    case TK_UNIONTYPE:
+    {
+      *can_be_union = true;
+      bool any = false;
+      bool any_empty = false;
+
+      for(ast_t* child = ast_child(node); child != NULL;
+        child = ast_sibling(child))
+      {
+        token_id c_caps[CAP_SPLIT_MAX];
+        token_id c_ephs[CAP_SPLIT_MAX];
+        int c_count = 0;
+        bool ccyc = false;
+        bool cempty = false;
+
+        if(!cap_dispatch_isect_caps(child, ops, active, c_caps, c_ephs,
+          &c_count, &ccyc, &cempty, can_be_union))
+          return false;
+
+        if(ccyc)
+          continue;
+
+        if(cempty)
+        {
+          any_empty = true;
+          continue;
+        }
+
+        for(int i = 0; i < c_count; i++)
+        {
+          if(!cap_dispatch_pair_add(c_caps[i], c_ephs[i], caps, ephs, count))
+            return false;
+        }
+
+        any = true;
+      }
+
+      if(any)
+        return *count > 0;
+
+      if(any_empty)
+      {
+        *out_empty = true;
+        return true;
+      }
+
+      *out_cycle = true;
+      return true;
+    }
+
+    case TK_ISECTTYPE:
+    {
+      token_id acc_caps[CAP_SPLIT_MAX];
+      token_id acc_ephs[CAP_SPLIT_MAX];
+      int acc_count = 0;
+      bool has_member = false;
+
+      for(ast_t* child = ast_child(node); child != NULL;
+        child = ast_sibling(child))
+      {
+        token_id c_caps[CAP_SPLIT_MAX];
+        token_id c_ephs[CAP_SPLIT_MAX];
+        int c_count = 0;
+        bool ccyc = false;
+        bool cempty = false;
+
+        if(!cap_dispatch_isect_caps(child, ops, active, c_caps, c_ephs,
+          &c_count, &ccyc, &cempty, can_be_union))
+          return false;
+
+        if(ccyc)
+          continue;
+
+        if(cempty)
+        {
+          *out_empty = true;
+          return true;
+        }
+
+        if(c_count == 0)
+          return false;
+
+        if(!has_member)
+        {
+          for(int i = 0; i < c_count; i++)
+          {
+            if(!cap_dispatch_pair_add(c_caps[i], c_ephs[i], acc_caps, acc_ephs,
+              &acc_count))
+              return false;
+          }
+
+          has_member = true;
+        } else {
+          token_id next_caps[CAP_SPLIT_MAX];
+          token_id next_ephs[CAP_SPLIT_MAX];
+          int next_count = 0;
+
+          for(int i = 0; i < acc_count; i++)
+          {
+            for(int j = 0; j < c_count; j++)
+            {
+              token_id c = acc_caps[i];
+              token_id e = acc_ephs[i];
+
+              if(cap_isect_meet(&c, &e, c_caps[j], c_ephs[j]))
+              {
+                if(!cap_dispatch_pair_add(c, e, next_caps, next_ephs,
+                  &next_count))
+                  return false;
+              }
+            }
+          }
+
+          if(next_count == 0)
+          {
+            *out_empty = true;
+            return true;
+          }
+
+          memcpy(acc_caps, next_caps, (size_t)next_count * sizeof(token_id));
+          memcpy(acc_ephs, next_ephs, (size_t)next_count * sizeof(token_id));
+          acc_count = next_count;
+        }
+      }
+
+      if(!has_member)
+      {
+        *out_cycle = true;
+        return true;
+      }
+
+      for(int i = 0; i < acc_count; i++)
+      {
+        if(!cap_dispatch_pair_add(acc_caps[i], acc_ephs[i], caps, ephs, count))
+          return false;
+      }
+
+      return *count > 0;
+    }
+
+    case TK_TYPEALIASREF:
+    {
+      if(cap_dispatch_frame_active(active, node))
+      {
+        *out_cycle = true;
+        return true;
+      }
+
+      alias_memo_t** slot = (ops->memo_slot != NULL) ?
+        ops->memo_slot(false, true, ops->ctx) : NULL;
+      const void* cached = NULL;
+
+      if((slot != NULL) && alias_memo_get(*slot, node, &cached))
+      {
+        uintptr_t enc = (uintptr_t)cached;
+
+        if(enc == CAP_DISPATCH_MEMO_FAIL)
+          return false;
+
+        if(enc == CAP_DISPATCH_MEMO_EMPTY)
+        {
+          *out_empty = true;
+          return true;
+        }
+
+        uintptr_t payload = enc - CAP_DISPATCH_MEMO_OFFSET;
+
+        if((payload & 1u) != 0)
+          *can_be_union = true;
+
+        uint8_t bits = (uint8_t)(payload >> 1);
+
+        for(int i = 0; i < 8; i++)
+        {
+          if((bits & (1u << i)) == 0)
+            continue;
+
+          token_id c, e;
+          concrete_bit_to_pair(i, &c, &e);
+
+          if(!cap_dispatch_pair_add(c, e, caps, ephs, count))
+            return false;
+        }
+
+        return *count > 0;
+      }
+
+      ast_t* unfolded = typealias_unfold_nested(node);
+
+      if(unfolded == NULL)
+        return false;
+
+      cap_dispatch_frame_t frame = { node, false, active };
+      size_t epoch_before = (ops->cycle_epoch != NULL) ?
+        ops->cycle_epoch(ops->ctx) : 0;
+      bool local_union = false;
+      bool ok = cap_dispatch_isect_caps(unfolded, ops, &frame, caps, ephs,
+        count, out_cycle, out_empty, &local_union);
+      ast_free_unattached(unfolded);
+
+      if(local_union)
+        *can_be_union = true;
+
+      size_t epoch_after = (ops->cycle_epoch != NULL) ?
+        ops->cycle_epoch(ops->ctx) : 0;
+
+      if(!frame.hit_cycle && !(*out_cycle) && (slot != NULL) &&
+        (epoch_before != CAP_CYCLE_EPOCH_NO_MEMO) &&
+        (epoch_after == epoch_before))
+      {
+        uintptr_t enc = CAP_DISPATCH_MEMO_FAIL;
+
+        if(ok)
+        {
+          if(*out_empty)
+          {
+            enc = CAP_DISPATCH_MEMO_EMPTY;
+          } else {
+            uint8_t bits = 0;
+
+            for(int i = 0; i < *count; i++)
+              bits |= concrete_pair_bit(caps[i], ephs[i]);
+
+            enc = (((uintptr_t)bits << 1) | (local_union ? 1u : 0u)) +
+              CAP_DISPATCH_MEMO_OFFSET;
+          }
+        }
+
+        alias_memo_add(slot, node, (const void*)enc);
+      }
+
+      return ok;
+    }
+
+    case TK_TYPEPARAMREF:
+      if((ops->tp_can_be_union != NULL) && ops->tp_can_be_union(node, ops->ctx))
+        *can_be_union = true;
+      break;
+
+    case TK_ARROW:
+      if(cap_type_can_be_union(node, ops->tp_can_be_union, ops->step_ok,
+        ops->ctx))
+        *can_be_union = true;
+      break;
+
+    default: {}
+  }
+
+  return ops->leaf_caps(node, caps, ephs, count, ops->ctx) && (*count > 0);
+}
+
+// Whether the type at the right end of the arrows in `type` is a union or an
+// alias, which can make the members of the arrow's result differ in
+// capability.
+static bool arrow_end_may_be_union(ast_t* type)
+{
+  while(ast_id(type) == TK_ARROW)
+    type = ast_childidx(type, 1);
+
+  return (ast_id(type) == TK_UNIONTYPE) || (ast_id(type) == TK_TYPEALIASREF);
+}
+
+static bool cap_dispatch_arrow_left_mask(ast_t* arrow, ast_t* right,
+  const arrow_chain_t* chain, bool kept, const cap_dispatch_ops_t* ops,
+  cap_dispatch_frame_t* l_active, cap_dispatch_frame_t* active,
+  uint8_t* out_mask, bool* out_cycle, bool* out_empty);
+
+static bool cap_dispatch_arrow_right_mask(const arrow_chain_t* chain,
+  ast_t* right, bool kept, const cap_dispatch_ops_t* ops,
+  alias_memo_t** rhs_memo, cap_dispatch_frame_t* active, uint8_t* out_mask,
+  bool* out_cycle, bool* out_empty)
+{
+  *out_mask = CAP_DISPATCH_MASK_NONE;
+  *out_cycle = false;
+  *out_empty = false;
+
+  if(right == NULL)
+    return false;
+
+  if((ops->step_ok != NULL) && !ops->step_ok(ops->ctx))
+    return false;
+
+  switch(ast_id(right))
+  {
+    case TK_TUPLETYPE:
+      return false;
+
+    case TK_ARROW:
+    {
+      if(ast_arrow_view_ctx(right) != NULL)
+        return false;
+
+      if(!arrow_end_may_be_union(right))
+        break;
+
+      return cap_dispatch_arrow_left_mask(right, ast_childidx(right, 1), chain,
+        kept, ops, active, active, out_mask, out_cycle, out_empty);
+    }
+
+    case TK_TYPEALIASREF:
+    {
+      if(cap_dispatch_frame_active(active, right))
+      {
+        *out_cycle = true;
+        return true;
+      }
+
+      const void* cached = NULL;
+
+      if((*rhs_memo != NULL) && alias_memo_get(*rhs_memo, right, &cached))
+        return cap_dispatch_memo_decode_mask(cached, out_mask, out_empty);
+
+      ast_t* unfolded = typealias_unfold_nested(right);
+
+      if(unfolded == NULL)
+        return false;
+
+      cap_dispatch_frame_t frame = { right, false, active };
+      size_t epoch_before = (ops->cycle_epoch != NULL) ?
+        ops->cycle_epoch(ops->ctx) : 0;
+      bool ok = cap_dispatch_arrow_right_mask(chain, unfolded, kept, ops,
+        rhs_memo, &frame, out_mask, out_cycle, out_empty);
+      ast_free_unattached(unfolded);
+      size_t epoch_after = (ops->cycle_epoch != NULL) ?
+        ops->cycle_epoch(ops->ctx) : 0;
+
+      if(!frame.hit_cycle && !(*out_cycle) &&
+        (epoch_before != CAP_CYCLE_EPOCH_NO_MEMO) &&
+        (epoch_after == epoch_before))
+      {
+        alias_memo_add(rhs_memo, right,
+          cap_dispatch_memo_encode_mask(ok, *out_empty, *out_mask));
+      }
+
+      return ok;
+    }
+
+    case TK_UNIONTYPE:
+    {
+      uint8_t acc = CAP_DISPATCH_MASK_NONE;
+      bool has_member = false;
+      bool has_empty = false;
+
+      for(ast_t* child = ast_child(right); child != NULL;
+        child = ast_sibling(child))
+      {
+        uint8_t cm = CAP_DISPATCH_MASK_NONE;
+        bool ccyc = false;
+        bool cempty = false;
+
+        if(!cap_dispatch_arrow_right_mask(chain, child, kept, ops, rhs_memo,
+          active, &cm, &ccyc, &cempty))
+          return false;
+
+        if(ccyc)
+          continue;
+
+        if(cempty)
+        {
+          has_empty = true;
+          continue;
+        }
+
+        if(!has_member)
+        {
+          acc = cm;
+          has_member = true;
+        } else {
+          acc = cap_merge_this_masks(acc, cm);
+        }
+      }
+
+      if(has_member)
+      {
+        *out_mask = acc;
+        return acc != CAP_DISPATCH_MASK_NONE;
+      }
+
+      if(has_empty)
+      {
+        *out_empty = true;
+        return true;
+      }
+
+      *out_cycle = true;
+      return true;
+    }
+
+    default: {}
+  }
+
+  token_id r_caps[CAP_SPLIT_MAX];
+  token_id r_ephs[CAP_SPLIT_MAX];
+  int r_count = 0;
+  bool can_be_union = false;
+  bool cyc = false;
+  bool empty = false;
+
+  if(!cap_dispatch_isect_caps(right, ops, active, r_caps, r_ephs, &r_count,
+    &cyc, &empty, &can_be_union))
+    return false;
+
+  if(cyc)
+  {
+    *out_cycle = true;
+    return true;
+  }
+
+  if(empty)
+  {
+    *out_empty = true;
+    return true;
+  }
+
+  uint8_t m = CAP_DISPATCH_MASK_NONE;
+
+  for(int i = 0; i < r_count; i++)
+  {
+    token_id rc = r_caps[i];
+    token_id re = r_ephs[i];
+
+    if(!arrow_chain_apply(chain, &rc, &re))
+      return false;
+
+    m |= cap_box_this_mask(rc, re, kept);
+  }
+
+  if(can_be_union && (m & CAP_DISPATCH_MASK_REF) &&
+    (m & CAP_DISPATCH_MASK_VAL))
+    m |= CAP_DISPATCH_MASK_BOX;
+
+  *out_mask = m;
+  return m != CAP_DISPATCH_MASK_NONE;
+}
+
+// Evaluates `arrow`, with right side `right` (the arrow's right side, or the
+// type its alias unfolds to), for each capability its left side can have. `chain`
+// holds the arrows around `arrow`. `l_active` holds the aliases being unfolded
+// around the left side, and `active` those around `right`.
+static bool cap_dispatch_arrow_left_mask(ast_t* arrow, ast_t* right,
+  const arrow_chain_t* chain, bool kept, const cap_dispatch_ops_t* ops,
+  cap_dispatch_frame_t* l_active, cap_dispatch_frame_t* active,
+  uint8_t* out_mask, bool* out_cycle, bool* out_empty)
+{
+  *out_mask = CAP_DISPATCH_MASK_NONE;
+  *out_cycle = false;
+  *out_empty = false;
+
+  token_id l_caps[CAP_SPLIT_MAX];
+  token_id l_ephs[CAP_SPLIT_MAX];
+  int l_count = 0;
+  bool l_can_union = false;
+  bool l_cyc = false;
+  bool l_empty = false;
+
+  bool l_ok = cap_dispatch_isect_caps(ast_child(arrow), ops, l_active,
+    l_caps, l_ephs, &l_count, &l_cyc, &l_empty, &l_can_union);
+
+  if(!l_ok || l_cyc || l_empty || (l_count == 0))
+  {
+    *out_cycle = l_cyc;
+    *out_empty = l_empty;
+    return l_cyc || l_empty;
+  }
+
+  uint8_t m = CAP_DISPATCH_MASK_NONE;
+  bool any_valid = false;
+  bool any_empty = false;
+  bool any_cyc = false;
+
+  for(int i = 0; i < l_count; i++)
+  {
+    arrow_chain_t link = { l_caps[i], l_ephs[i], arrow, chain };
+    cap_aliasing(&link.l_cap, &link.l_eph);
+
+    if(link.l_cap == TK_TAG)
+    {
+      if(ops->skip_unreadable)
+        continue;
+
+      return false;
+    }
+
+    uint8_t lm = CAP_DISPATCH_MASK_NONE;
+    bool cyc = false;
+    bool empty = false;
+    alias_memo_t* rhs_memo = NULL;
+    bool rok = cap_dispatch_arrow_right_mask(&link, right, kept, ops,
+      &rhs_memo, active, &lm, &cyc, &empty);
+    alias_memo_free(rhs_memo);
+
+    if(!rok)
+      return false;
+
+    if(cyc)
+    {
+      any_cyc = true;
+      continue;
+    }
+
+    if(empty)
+    {
+      any_empty = true;
+      continue;
+    }
+
+    m |= lm;
+    any_valid = true;
+  }
+
+  if(!any_valid)
+  {
+    if(any_empty)
+    {
+      *out_empty = true;
+      return true;
+    }
+
+    if(any_cyc)
+    {
+      *out_cycle = true;
+      return true;
+    }
+
+    return false;
+  }
+
+  if(l_can_union && (m & CAP_DISPATCH_MASK_REF) &&
+    (m & CAP_DISPATCH_MASK_VAL))
+    m |= CAP_DISPATCH_MASK_BOX;
+
+  *out_mask = m;
+  return m != CAP_DISPATCH_MASK_NONE;
+}
+
+bool cap_dispatch_mask_eval(ast_t* recv, bool kept,
+  const cap_dispatch_ops_t* ops, cap_dispatch_frame_t* active,
+  uint8_t* out_mask, bool* out_cycle, bool* out_empty)
+{
+  *out_mask = CAP_DISPATCH_MASK_NONE;
+  *out_cycle = false;
+  *out_empty = false;
+
+  if(recv == NULL)
+    return false;
+
+  if((ops->step_ok != NULL) && !ops->step_ok(ops->ctx))
+    return false;
+
+  if((active == NULL) && (ops->can_be_tuple != NULL) &&
+    ops->can_be_tuple(recv, ops->ctx))
+    return false;
+
+  switch(ast_id(recv))
+  {
+    case TK_TUPLETYPE:
+      return false;
+
+    case TK_ISO:
+    case TK_TRN:
+    case TK_REF:
+    case TK_VAL:
+    case TK_BOX:
+    case TK_TAG:
+    {
+      token_id c = ast_id(recv);
+      token_id e = ((c == TK_ISO) || (c == TK_TRN)) ?
+        ast_bare_cap_eph(recv) : TK_NONE;
+      *out_mask = cap_box_this_mask(c, e, kept);
+      return *out_mask != CAP_DISPATCH_MASK_NONE;
+    }
+
+    case TK_DISPATCHTHIS:
+    case TK_DISPATCHTHIS_KEPT:
+    {
+      ast_t* inner = ast_child(recv);
+
+      if((ops->can_be_tuple != NULL) && ops->can_be_tuple(inner, ops->ctx))
+        return false;
+
+      return cap_dispatch_mask_eval(inner, ast_dispatch_this_kept(recv), ops,
+        active, out_mask, out_cycle, out_empty);
+    }
+
+    case TK_TYPEALIASREF:
+    {
+      if(cap_dispatch_frame_active(active, recv))
+      {
+        *out_cycle = true;
+        return true;
+      }
+
+      alias_memo_t** slot = (ops->memo_slot != NULL) ?
+        ops->memo_slot(kept, false, ops->ctx) : NULL;
+      const void* cached = NULL;
+
+      if((slot != NULL) && alias_memo_get(*slot, recv, &cached))
+        return cap_dispatch_memo_decode_mask(cached, out_mask, out_empty);
+
+      ast_t* unfolded = typealias_unfold_nested(recv);
+
+      if(unfolded == NULL)
+        return false;
+
+      cap_dispatch_frame_t frame = { recv, false, active };
+      size_t epoch_before = (ops->cycle_epoch != NULL) ?
+        ops->cycle_epoch(ops->ctx) : 0;
+      bool ok = cap_dispatch_mask_eval(unfolded, kept, ops, &frame, out_mask,
+        out_cycle, out_empty);
+      ast_free_unattached(unfolded);
+      size_t epoch_after = (ops->cycle_epoch != NULL) ?
+        ops->cycle_epoch(ops->ctx) : 0;
+
+      if(!frame.hit_cycle && !(*out_cycle) && (slot != NULL) &&
+        (epoch_before != CAP_CYCLE_EPOCH_NO_MEMO) &&
+        (epoch_after == epoch_before))
+      {
+        alias_memo_add(slot, recv,
+          cap_dispatch_memo_encode_mask(ok, *out_empty, *out_mask));
+      }
+
+      return ok;
+    }
+
+    case TK_UNIONTYPE:
+    {
+      if(ops->try_union_split != NULL)
+      {
+        bool handled = false;
+        bool ok = ops->try_union_split(recv, kept, active, out_mask, out_cycle,
+          out_empty, &handled, ops->ctx);
+
+        if(handled)
+          return ok;
+      }
+
+      uint8_t acc = CAP_DISPATCH_MASK_NONE;
+      bool has_member = false;
+      bool has_empty = false;
+
+      for(ast_t* child = ast_child(recv); child != NULL;
+        child = ast_sibling(child))
+      {
+        uint8_t cm = CAP_DISPATCH_MASK_NONE;
+        bool ccyc = false;
+        bool cempty = false;
+
+        if(!cap_dispatch_mask_eval(child, kept, ops, active, &cm, &ccyc,
+          &cempty))
+          return false;
+
+        if(ccyc)
+          continue;
+
+        if(cempty)
+        {
+          has_empty = true;
+          continue;
+        }
+
+        if(!has_member)
+        {
+          acc = cm;
+          has_member = true;
+        } else {
+          acc = cap_merge_this_masks(acc, cm);
+        }
+      }
+
+      if(has_member)
+      {
+        *out_mask = acc;
+        return acc != CAP_DISPATCH_MASK_NONE;
+      }
+
+      if(has_empty)
+      {
+        *out_empty = true;
+        return true;
+      }
+
+      *out_cycle = true;
+      return true;
+    }
+
+    case TK_ISECTTYPE:
+    {
+      token_id acc_caps[CAP_SPLIT_MAX];
+      token_id acc_ephs[CAP_SPLIT_MAX];
+      int acc_count = 0;
+      bool can_be_union = false;
+
+      if(!cap_dispatch_isect_caps(recv, ops, active, acc_caps, acc_ephs,
+        &acc_count, out_cycle, out_empty, &can_be_union))
+        return false;
+
+      if(*out_cycle || *out_empty)
+        return true;
+
+      uint8_t m = CAP_DISPATCH_MASK_NONE;
+
+      for(int i = 0; i < acc_count; i++)
+        m |= cap_box_this_mask(acc_caps[i], acc_ephs[i], kept);
+
+      if(can_be_union && (m & CAP_DISPATCH_MASK_REF) &&
+        (m & CAP_DISPATCH_MASK_VAL))
+        m |= CAP_DISPATCH_MASK_BOX;
+
+      *out_mask = m;
+      return m != CAP_DISPATCH_MASK_NONE;
+    }
+
+    case TK_ARROW:
+    {
+      AST_GET_CHILDREN(recv, left, right);
+
+      if((ast_arrow_view_ctx(recv) == NULL) && arrow_end_may_be_union(recv))
+      {
+        ast_t* owned[64];
+        cap_dispatch_frame_t r_frames[64];
+        int owned_count = 0;
+        int frame_count = 0;
+        ast_t* work_right = right;
+        cap_dispatch_frame_t* next_active = active;
+        bool right_cycle = false;
+        bool right_fail = false;
+
+        while(ast_id(work_right) == TK_TYPEALIASREF)
+        {
+          if(cap_dispatch_frame_active(next_active, work_right))
+          {
+            right_cycle = true;
+            break;
+          }
+
+          if((frame_count >= 64) ||
+            ((ops->step_ok != NULL) && !ops->step_ok(ops->ctx)))
+          {
+            right_fail = true;
+            break;
+          }
+
+          ast_t* next = typealias_unfold_nested(work_right);
+
+          if(next == NULL)
+            break;
+
+          r_frames[frame_count].ref = work_right;
+          r_frames[frame_count].hit_cycle = false;
+          r_frames[frame_count].prev = next_active;
+          next_active = &r_frames[frame_count++];
+          owned[owned_count++] = next;
+          work_right = next;
+        }
+
+        if(right_cycle || right_fail)
+        {
+          for(int u = owned_count - 1; u >= 0; u--)
+            ast_free_unattached(owned[u]);
+
+          if(right_cycle)
+          {
+            *out_cycle = true;
+            return true;
+          }
+
+          return false;
+        }
+
+        if((ast_id(work_right) == TK_UNIONTYPE) ||
+          (ast_id(work_right) == TK_ARROW))
+        {
+          bool ok = cap_dispatch_arrow_left_mask(recv, work_right, NULL, kept,
+            ops, active, next_active, out_mask, out_cycle, out_empty);
+
+          for(int u = owned_count - 1; u >= 0; u--)
+            ast_free_unattached(owned[u]);
+
+          return ok;
+        }
+
+        for(int u = owned_count - 1; u >= 0; u--)
+          ast_free_unattached(owned[u]);
+      }
+
+      token_id l_caps[CAP_SPLIT_MAX];
+      token_id l_ephs[CAP_SPLIT_MAX];
+      int l_count = 0;
+
+      if(!ops->leaf_caps(recv, l_caps, l_ephs, &l_count, ops->ctx) ||
+        (l_count == 0))
+        return false;
+
+      uint8_t m = CAP_DISPATCH_MASK_NONE;
+
+      for(int i = 0; i < l_count; i++)
+        m |= cap_box_this_mask(l_caps[i], l_ephs[i], kept);
+
+      if((m & CAP_DISPATCH_MASK_REF) && (m & CAP_DISPATCH_MASK_VAL) &&
+        cap_type_can_be_union(recv, ops->tp_can_be_union, ops->step_ok,
+          ops->ctx))
+        m |= CAP_DISPATCH_MASK_BOX;
+
+      *out_mask = m;
+      return m != CAP_DISPATCH_MASK_NONE;
+    }
+
+    default:
+    {
+      if((ast_id(recv) == TK_NOMINAL) && is_bare_nominal(recv))
+      {
+        *out_mask = CAP_DISPATCH_MASK_VAL;
+        return true;
+      }
+
+      token_id l_caps[CAP_SPLIT_MAX];
+      token_id l_ephs[CAP_SPLIT_MAX];
+      int l_count = 0;
+
+      if(!ops->leaf_caps(recv, l_caps, l_ephs, &l_count, ops->ctx) ||
+        (l_count == 0))
+        return false;
+
+      uint8_t m = CAP_DISPATCH_MASK_NONE;
+
+      for(int i = 0; i < l_count; i++)
+        m |= cap_box_this_mask(l_caps[i], l_ephs[i], kept);
+
+      if((ast_id(recv) == TK_TYPEPARAMREF) &&
+        (m & CAP_DISPATCH_MASK_REF) && (m & CAP_DISPATCH_MASK_VAL) &&
+        (ops->tp_can_be_union != NULL) && ops->tp_can_be_union(recv, ops->ctx))
+        m |= CAP_DISPATCH_MASK_BOX;
+
+      *out_mask = m;
+      return m != CAP_DISPATCH_MASK_NONE;
+    }
+  }
+}
+
+static token_id cap_dispatch_eph(ast_t* type, token_id* eph, bool* is_tuple);
 
 // Combines the capability of `this` for each member of `type`, a union or a
 // member of one, into `cap`. TK_NONE there means no member so far has a known
@@ -3624,7 +5583,7 @@ static void union_this_cap(ast_t* type, token_id* cap, bool* open)
   }
 
   token_id member_eph = TK_NONE;
-  token_id member_cap = cap_dispatch_eph(type, &member_eph, false, NULL);
+  token_id member_cap = cap_dispatch_eph(type, &member_eph, NULL);
   token_id this_cap = cap_box_this(member_cap, member_eph, false);
 
   if(this_cap == TK_NONE)
@@ -3635,8 +5594,7 @@ static void union_this_cap(ast_t* type, token_id* cap, bool* open)
     *cap = TK_BOX;
 }
 
-static token_id cap_dispatch_eph(ast_t* type, token_id* eph,
-  bool concrete_only, bool* is_tuple)
+static token_id cap_dispatch_eph(ast_t* type, token_id* eph, bool* is_tuple)
 {
   *eph = TK_NONE;
 
@@ -3647,9 +5605,6 @@ static token_id cap_dispatch_eph(ast_t* type, token_id* eph,
   {
     case TK_UNIONTYPE:
     {
-      if(concrete_only)
-        return TK_NONE;
-
       token_id cap = TK_NONE;
       bool open = false;
       union_this_cap(type, &cap, &open);
@@ -3676,19 +5631,10 @@ static token_id cap_dispatch_eph(ast_t* type, token_id* eph,
 
         token_id child_eph = TK_NONE;
         bool child_tuple = false;
-        token_id child_cap = cap_dispatch_eph(child, &child_eph,
-          concrete_only, &child_tuple);
+        token_id child_cap = cap_dispatch_eph(child, &child_eph, &child_tuple);
 
-        if(child_tuple)
+        if(child_tuple || (child_cap == TK_NONE))
           continue;
-
-        if(child_cap == TK_NONE)
-        {
-          if(concrete_only)
-            return TK_NONE;
-
-          continue;
-        }
 
         if((cap == TK_NONE) ||
           is_cap_sub_cap(child_cap, child_eph, cap, best_eph))
@@ -3705,22 +5651,46 @@ static token_id cap_dispatch_eph(ast_t* type, token_id* eph,
     case TK_NOMINAL:
     case TK_TYPEPARAMREF:
     {
-      if(concrete_only && cap_series_ends_in_view(type))
-        return TK_NONE;
-
       token_id tcap = type_cap(type);
       token_id teph = type_eph(type);
       cap_aliasing(&tcap, &teph);
-
-      if(concrete_only && (is_cap_set(tcap) || (tcap == TK_NONE)))
-        return TK_NONE;
-
       *eph = teph;
       return tcap;
     }
 
     case TK_ARROW:
       return TK_NONE;
+
+    case TK_ISO:
+    case TK_TRN:
+    {
+      token_id c = ast_id(type);
+      token_id e = ast_bare_cap_eph(type);
+      cap_aliasing(&c, &e);
+      *eph = e;
+      return c;
+    }
+
+    case TK_REF:
+    case TK_VAL:
+    case TK_BOX:
+    case TK_TAG:
+      return ast_id(type);
+
+    case TK_DISPATCHTHIS:
+    case TK_DISPATCHTHIS_KEPT:
+    {
+      dispatch_this_t d = cap_dispatch_this(ast_child(type),
+        ast_dispatch_this_kept(type));
+
+      switch(d)
+      {
+        case DISPATCH_THIS_REF: return TK_REF;
+        case DISPATCH_THIS_VAL: return TK_VAL;
+        case DISPATCH_THIS_BOX: return TK_BOX;
+        default: return TK_NONE;
+      }
+    }
 
     case TK_TUPLETYPE:
       // A tuple has no methods.
@@ -3736,8 +5706,7 @@ static token_id cap_dispatch_eph(ast_t* type, token_id* eph,
       if(unfolded == NULL)
         return TK_NONE;
 
-      token_id result = cap_dispatch_eph(unfolded, eph, concrete_only,
-        is_tuple);
+      token_id result = cap_dispatch_eph(unfolded, eph, is_tuple);
       ast_free_unattached(unfolded);
       return result;
     }
@@ -3749,15 +5718,10 @@ static token_id cap_dispatch_eph(ast_t* type, token_id* eph,
   return TK_NONE;
 }
 
-token_id cap_dispatch_concrete(ast_t* type, token_id* eph)
-{
-  return cap_dispatch_eph(type, eph, true, NULL);
-}
-
 token_id cap_dispatch(ast_t* type)
 {
   token_id eph = TK_NONE;
-  return cap_dispatch_eph(type, &eph, false, NULL);
+  return cap_dispatch_eph(type, &eph, NULL);
 }
 
 token_id cap_for_this(typecheck_t* t)

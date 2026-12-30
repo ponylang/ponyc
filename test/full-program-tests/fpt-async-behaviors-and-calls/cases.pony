@@ -724,7 +724,7 @@ class AB10Outer
       end).st()
     AB10Show(h)
   fun box open_both(c: (this->AB10C ref | None)): String =>
-    let h: AB10Holder[String box] =
+    let h: Any val =
       (match c
       | let cr: this->AB10C ref => cr
       | None => _d
@@ -779,7 +779,7 @@ primitive AB10TypeArgument
     x: (T->AB10C trn | U->AB10D trn))
     : String
   =>
-    let h: AB10Holder[String box] = x.st()
+    let h: Any val = x.st()
     AB10Show(h)
   fun partial_trn(x: AB10C trn): String =>
     let g: {ref(): AB10Holder[String box]} = (consume x)~st()
@@ -1007,8 +1007,8 @@ class AB10Main
       "ref_actor ref\nothers C2\nbranch holder holder\n" +
       "type argument ref ref\ntype argument val ref ref ref\n" +
       "trn iface box\n" +
-      "open trn union box box box box box box box box " +
-      "box box val val box box box box\n" +
+      "open trn union box box box box box box val val " +
+      "box box val val box box ref ref\n" +
       "diff origin box box\n" +
       "partial box box box\n" +
       "match eq box ref\n" +
@@ -1712,3 +1712,207 @@ class AB21Main
       "string e 13\nfoo 14\nstring f 15\nfoo 16\nstring c 9\nfoo 10\n" +
       "string g 17\nfoo 18\n"
     a._sync(sink, exp, runner, idx)
+
+actor AB22Printer[A]
+  let _gate: AB22Gate
+  new create(gate: AB22Gate) => _gate = gate
+  be print(s: String) => _gate.print(s + ":" + AB22Describe(AB22Tag[A]))
+
+class val AB22Tag[A]
+  new val create() => None
+
+interface AB22HasSt
+  fun box st(): AB22Printer[this->String ref]
+
+class AB22C
+  let _gate: AB22Gate
+  new create(gate: AB22Gate) => _gate = gate
+  fun box st(): AB22Printer[this->String ref] =>
+    AB22Printer[this->String ref](_gate)
+
+  fun box cap_tag(): AB22Tag[this->String ref] =>
+    AB22Tag[this->String ref]
+
+class AB22D
+  let _gate: AB22Gate
+  new create(gate: AB22Gate) => _gate = gate
+  new trn create_trn(gate: AB22Gate) => _gate = gate
+  fun box st(): AB22Printer[this->String ref] =>
+    AB22Printer[this->String ref](_gate)
+
+  fun box cap_tag(): AB22Tag[this->String ref] =>
+    AB22Tag[this->String ref]
+
+primitive AB22Describe
+  fun apply(x: Any val): String =>
+    match x
+    | let _: AB22Tag[String ref] => "ref"
+    | let _: AB22Tag[String val] => "val"
+    | let _: AB22Tag[String box] => "box"
+    else
+      "other"
+    end
+
+class AB22TrnMixed
+  new trn create() => None
+  fun box f[T: Any val](out: Array[String] ref) =>
+    out.push("trn:" + AB22Describe(AB22Tag[this->String ref]))
+
+class AB22BoxMixed
+  new ref create() => None
+  fun box f[T: Any val](out: Array[String] ref) =>
+    out.push("box:" + AB22Describe(AB22Tag[this->String ref]))
+
+class AB22Outer
+  let _gate: AB22Gate
+  let _c: AB22C ref
+  let _d_trn: AB22D trn
+  let _d_ref: AB22D ref
+
+  new create(gate: AB22Gate) =>
+    _gate = gate
+    _c = AB22C(gate)
+    _d_trn = AB22D.create_trn(gate)
+    _d_ref = AB22D(gate)
+
+  new val create_val(gate: AB22Gate) =>
+    _gate = gate
+    _c = AB22C(gate)
+    _d_trn = AB22D.create_trn(gate)
+    _d_ref = AB22D(gate)
+
+  fun box open_ref_trn_union(use_c: Bool): String =>
+    AB22Describe(
+      (if use_c then _c else AB22D.create_trn(_gate) end).cap_tag())
+
+  fun box open_trn_union(use_trn: Bool): String =>
+    AB22Describe((if use_trn then _d_trn else _d_ref end).cap_tag())
+
+  fun box open_ref_val_dispatch(use_c: Bool, d_val: AB22D val, tag_msg: String)
+  =>
+    (if use_c then _c else d_val end).st().print(tag_msg)
+
+primitive AB22Caller
+  fun union_bound[A: (AB22C ref | AB22D val)](
+    x: A,
+    p: AB22Printer[String box],
+    tag_msg: String)
+  =>
+    x.st().print(tag_msg)
+    let _ = p
+
+  fun read_bound[A: AB22HasSt #read](x: A, tag_msg: String) =>
+    x.st().print(tag_msg)
+
+  fun two_origins[T: AB22Outer #read, U: AB22Outer #read](
+    x: (T->AB22D trn | U->AB22D trn))
+    : String
+  =>
+    AB22Describe(x.cap_tag())
+
+  fun mixed_chain(use_trn: Bool, log: Array[String] ref) =>
+    let _ = (if use_trn then AB22TrnMixed else AB22BoxMixed end).>f[U8](log)
+
+actor AB22Gate
+  let _sink: _LineSink
+  let _runner: _Runner
+  let _idx: USize
+  var _seen_mask: U32 = 0
+  var _sync_ready: Bool = false
+  var _failed: Bool = false
+  var _finished: Bool = false
+  var _exp: String = ""
+
+  new create(sink: _LineSink, runner: _Runner, idx: USize) =>
+    _sink = sink
+    _runner = runner
+    _idx = idx
+
+  be print(s: String) =>
+    match s
+    | "union_c:box" => _seen_mask = _seen_mask or (1 << 0)
+    | "union_d:box" => _seen_mask = _seen_mask or (1 << 1)
+    | "read_c:box" => _seen_mask = _seen_mask or (1 << 2)
+    | "read_d:box" => _seen_mask = _seen_mask or (1 << 3)
+    | "outer_ref_c:box" => _seen_mask = _seen_mask or (1 << 4)
+    | "outer_ref_d:box" => _seen_mask = _seen_mask or (1 << 5)
+    | "outer_val_c:val" => _seen_mask = _seen_mask or (1 << 6)
+    | "outer_val_d:val" => _seen_mask = _seen_mask or (1 << 7)
+    else
+      _sink.print("unexpected=" + s)
+      _failed = true
+    end
+    _maybe_finish()
+
+  be ready(exp: String) =>
+    _sync_ready = true
+    _exp = exp
+    _maybe_finish()
+
+  fun ref _maybe_finish() =>
+    if (not _finished) and _sync_ready and
+      (_failed or (_seen_mask == 0xFF))
+    then
+      _finished = true
+      if not _failed then
+        _sink.print("dispatch=ok")
+      end
+      _sink.finish(_exp, _runner, _idx)
+    end
+
+class AB22Main
+  new create(runner: _Runner, idx: USize) =>
+    let sink = _LineSink
+    let gate = AB22Gate(sink, runner, idx)
+    let c = AB22C(gate)
+    let d_val: AB22D val = recover val AB22D(gate) end
+
+    let u_c: (AB22C ref | AB22D val) = c
+    let u_d: (AB22C ref | AB22D val) = d_val
+    let dummy = AB22Printer[String box](gate)
+    AB22Caller.union_bound[(AB22C ref | AB22D val)](u_c, dummy, "union_c")
+    AB22Caller.union_bound[(AB22C ref | AB22D val)](u_d, dummy, "union_d")
+    AB22Caller.read_bound[(AB22C ref | AB22D val)](u_c, "read_c")
+    AB22Caller.read_bound[(AB22C ref | AB22D val)](u_d, "read_d")
+
+    let o_ref = AB22Outer(gate)
+    let o_val = AB22Outer.create_val(gate)
+    o_ref.open_ref_val_dispatch(true, d_val, "outer_ref_c")
+    o_ref.open_ref_val_dispatch(false, d_val, "outer_ref_d")
+    o_val.open_ref_val_dispatch(true, d_val, "outer_val_c")
+    o_val.open_ref_val_dispatch(false, d_val, "outer_val_d")
+
+    sink.print("ort_ref_t=" + o_ref.open_ref_trn_union(true))
+    sink.print("ort_ref_f=" + o_ref.open_ref_trn_union(false))
+    sink.print("ort_val_t=" + o_val.open_ref_trn_union(true))
+    sink.print("ort_val_f=" + o_val.open_ref_trn_union(false))
+
+    sink.print("ot_ref_t=" + o_ref.open_trn_union(true))
+    sink.print("ot_ref_f=" + o_ref.open_trn_union(false))
+    sink.print("ot_val_t=" + o_val.open_trn_union(true))
+    sink.print("ot_val_f=" + o_val.open_trn_union(false))
+    let d_trn: AB22D trn = AB22D.create_trn(gate)
+    let dv: AB22D val = d_val
+    sink.print(
+      "to_vv=" +
+      AB22Caller.two_origins[AB22Outer val, AB22Outer val](dv))
+    sink.print(
+      "to_vr_t=" +
+      AB22Caller.two_origins[AB22Outer val, AB22Outer ref](consume d_trn))
+    sink.print(
+      "to_vr_v=" +
+      AB22Caller.two_origins[AB22Outer val, AB22Outer ref](dv))
+
+    let log = Array[String]
+    AB22Caller.mixed_chain(true, log)
+    AB22Caller.mixed_chain(false, log)
+    for item in log.values() do
+      sink.print("chain=" + item)
+    end
+
+    let exp: String =
+      "ort_ref_t=ref\nort_ref_f=ref\nort_val_t=box\nort_val_f=box\n" +
+      "ot_ref_t=box\not_ref_f=box\not_val_t=val\not_val_f=val\n" +
+      "to_vv=val\nto_vr_t=box\nto_vr_v=box\n" +
+      "chain=trn:box\nchain=box:box\ndispatch=ok\n"
+    gate.ready(exp)

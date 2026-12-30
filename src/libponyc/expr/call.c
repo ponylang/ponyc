@@ -2016,7 +2016,7 @@ typedef struct default_arg_ctx_t
 {
   ast_t* receiver_type;
   ast_t* effective;
-  token_id this_cap;
+  dispatch_this_ref_t dispatch_this;
 } default_arg_ctx_t;
 
 static bool ensure_default_arg_ctx(pass_opt_t* opt, ast_t* lhs,
@@ -2031,12 +2031,14 @@ static bool ensure_default_arg_ctx(pass_opt_t* opt, ast_t* lhs,
   if(ctx->effective == NULL)
     return false;
 
-  ctx->this_cap = lookup_this_cap(ctx->effective, lhs, opt);
+  ctx->dispatch_this = dispatch_this_ref_init(ctx->effective, lhs);
   return true;
 }
 
 static void free_default_arg_ctx(default_arg_ctx_t* ctx)
 {
+  dispatch_this_ref_destroy(&ctx->dispatch_this);
+
   if((ctx->effective != NULL) && (ctx->effective != ctx->receiver_type))
     ast_free_unattached(ctx->effective);
 
@@ -2060,7 +2062,7 @@ static bool apply_default_arg(pass_opt_t* opt, ast_t* lhs, ast_t* param,
       return false;
 
     kind = lookup_omitted_default(opt, lhs, def_ctx->effective,
-      def_ctx->this_cap,
+      &def_ctx->dispatch_this,
       ast_name(ast_childidx(method_ref_unqualified(lhs), 1)),
       method_ref_typeargs(lhs), ast_index(param), &missing);
   }
@@ -3869,6 +3871,10 @@ bool newref_target_may_be_indeterminate(ast_t* target)
         newref_target_may_be_indeterminate(right);
     }
 
+    case TK_DISPATCHTHIS:
+    case TK_DISPATCHTHIS_KEPT:
+      return newref_target_may_be_indeterminate(ast_child(target));
+
     case TK_UNIONTYPE:
     case TK_ISECTTYPE:
       if(ast_childcount(target) > 1)
@@ -4506,7 +4512,7 @@ static bool check_later_params(pass_opt_t* opt, ast_t* lhs, ast_t* params,
 
   for(size_t i = ast_childcount(params); kind == OMITTED_CALLEE; i++)
     kind = lookup_omitted_default(opt, lhs, def_ctx->effective,
-      def_ctx->this_cap, name, method_ref_typeargs(lhs), i, &missing);
+      &def_ctx->dispatch_this, name, method_ref_typeargs(lhs), i, &missing);
 
   if(kind == OMITTED_ABSENT)
     return true;
@@ -4699,7 +4705,9 @@ static bool check_arg_types_inner(pass_opt_t* opt, ast_t* lhs, ast_t* params,
 static bool check_arg_types(pass_opt_t* opt, ast_t* lhs, ast_t* params,
   ast_t* positional, bool partial, bool is_bare)
 {
-  default_arg_ctx_t def_ctx = {method_receiver_type(lhs), NULL, TK_NONE};
+  default_arg_ctx_t def_ctx = {
+    method_receiver_type(lhs), NULL, dispatch_this_ref_init(NULL, NULL)
+  };
   bool ok = check_arg_types_inner(opt, lhs, params, positional, partial,
     is_bare, &def_ctx);
   free_default_arg_ctx(&def_ctx);
@@ -6321,14 +6329,16 @@ typedef enum
 // NOALLOC_OK, then NOALLOC_INDETERMINATE, then NOALLOC_FAIL. When
 // `report_errors` is true, reports an error at `ast` for the selected failing
 // or indeterminate member. `self` is what `this` stands for in a method of
-// `type`, before `this_cap` replaces its capability. `this_cap` is what
-// lookup_this_cap gives for the whole receiver. With `keep_self`, `self` stays
-// the same for the members of `type`. If `type` comes from the constraint of a
-// type parameter, `self` is the receiver's reference to the outermost one,
-// such as `A` or `B->A`, so it has to stay.
+// `type`, before `dispatch_this` replaces its capability for `fun box`
+// methods. `dispatch_this` caches the dispatched `this` capability for the
+// whole receiver. With `keep_self`, `self` stays the same for the members of
+// `type`. If `type` comes from the constraint of a type parameter, `self` is
+// the receiver's reference to the outermost one, such as `A` or `B->A`, so it
+// has to stay.
 static noalloc_check_t check_noalloc_receiver(pass_opt_t* opt, ast_t* ast,
-  ast_t* lhs, ast_t* type, ast_t* self, bool keep_self, token_id this_cap,
-  const char* name, ast_t* typeargs, bool report_errors)
+  ast_t* lhs, ast_t* type, ast_t* self, bool keep_self,
+  dispatch_this_ref_t* dispatch_this, const char* name, ast_t* typeargs,
+  bool report_errors)
 {
   switch(ast_id(type))
   {
@@ -6340,13 +6350,13 @@ static noalloc_check_t check_noalloc_receiver(pass_opt_t* opt, ast_t* ast,
         member = ast_sibling(member))
       {
         noalloc_check_t r = check_noalloc_receiver(opt, ast, lhs, member,
-          keep_self ? self : member, keep_self, this_cap, name, typeargs,
+          keep_self ? self : member, keep_self, dispatch_this, name, typeargs,
           false);
 
         if(r == NOALLOC_FAIL)
           return report_errors ? check_noalloc_receiver(opt, ast, lhs, member,
-            keep_self ? self : member, keep_self, this_cap, name, typeargs,
-            true) : NOALLOC_FAIL;
+            keep_self ? self : member, keep_self, dispatch_this, name,
+            typeargs, true) : NOALLOC_FAIL;
 
         if((r == NOALLOC_INDETERMINATE) && (first_indet == NULL))
           first_indet = member;
@@ -6354,8 +6364,8 @@ static noalloc_check_t check_noalloc_receiver(pass_opt_t* opt, ast_t* ast,
 
       if(first_indet != NULL)
         return report_errors ? check_noalloc_receiver(opt, ast, lhs,
-          first_indet, keep_self ? self : first_indet, keep_self, this_cap,
-          name, typeargs, true) : NOALLOC_INDETERMINATE;
+          first_indet, keep_self ? self : first_indet, keep_self,
+          dispatch_this, name, typeargs, true) : NOALLOC_INDETERMINATE;
 
       return NOALLOC_OK;
     }
@@ -6374,7 +6384,7 @@ static noalloc_check_t check_noalloc_receiver(pass_opt_t* opt, ast_t* ast,
           continue;
 
         noalloc_check_t r = check_noalloc_receiver(opt, ast, lhs, member,
-          keep_self ? self : member, keep_self, this_cap, name, typeargs,
+          keep_self ? self : member, keep_self, dispatch_this, name, typeargs,
           false);
 
         if(r == NOALLOC_OK)
@@ -6393,7 +6403,7 @@ static noalloc_check_t check_noalloc_receiver(pass_opt_t* opt, ast_t* ast,
 
       if(report != NULL)
         return report_errors ? check_noalloc_receiver(opt, ast, lhs, report,
-          keep_self ? self : report, keep_self, this_cap, name, typeargs,
+          keep_self ? self : report, keep_self, dispatch_this, name, typeargs,
           true) : ((first_indet != NULL) ? NOALLOC_INDETERMINATE :
           NOALLOC_FAIL);
 
@@ -6402,7 +6412,7 @@ static noalloc_check_t check_noalloc_receiver(pass_opt_t* opt, ast_t* ast,
 
     case TK_ARROW:
       return check_noalloc_receiver(opt, ast, lhs, ast_childidx(type, 1),
-        self, keep_self, this_cap, name, typeargs, report_errors);
+        self, keep_self, dispatch_this, name, typeargs, report_errors);
 
     case TK_TYPEALIASREF:
     {
@@ -6412,7 +6422,7 @@ static noalloc_check_t check_noalloc_receiver(pass_opt_t* opt, ast_t* ast,
         return NOALLOC_OK;
 
       noalloc_check_t r = check_noalloc_receiver(opt, ast, lhs, unfolded, self,
-        keep_self, this_cap, name, typeargs, report_errors);
+        keep_self, dispatch_this, name, typeargs, report_errors);
       ast_free_unattached(unfolded);
       return r;
     }
@@ -6423,7 +6433,7 @@ static noalloc_check_t check_noalloc_receiver(pass_opt_t* opt, ast_t* ast,
 
       if(constraint != NULL)
         return check_noalloc_receiver(opt, ast, lhs, constraint, self, true,
-          this_cap, name, typeargs, report_errors);
+          dispatch_this, name, typeargs, report_errors);
 
       break;
     }
@@ -6442,7 +6452,7 @@ static noalloc_check_t check_noalloc_receiver(pass_opt_t* opt, ast_t* ast,
   // The method of an intersection's member is only noalloc for the type
   // arguments that it accepts. The object can run a method that isn't noalloc
   // for others.
-  if(!lookup_typeargs_fit(opt, lhs, self, this_cap, callee, typeargs))
+  if(!lookup_typeargs_fit(opt, lhs, self, dispatch_this, callee, typeargs))
   {
     if(report_errors)
     {
@@ -6533,7 +6543,7 @@ typedef struct noalloc_call_t
 {
   ast_t* ast;
   ast_t* lhs;
-  token_id this_cap;
+  dispatch_this_ref_t dispatch_this;
   const char* name;
   ast_t* typeargs;
 } noalloc_call_t;
@@ -6553,8 +6563,8 @@ static guard_property_t check_noalloc_type(const guard_possible_type_t* type,
 
   bool concrete = is_concrete_nominal(type->type);
   noalloc_check_t r = check_noalloc_receiver(opt, call->ast, call->lhs,
-    type->type, type->self, true, call->this_cap, call->name, call->typeargs,
-    false);
+    type->type, type->self, true, &call->dispatch_this, call->name,
+    call->typeargs, false);
 
   if(r == NOALLOC_FAIL)
     return concrete ? GUARD_PROPERTY_NEVER : GUARD_PROPERTY_FAILS;
@@ -6575,7 +6585,7 @@ static void noalloc_type_failed(const guard_possible_type_t* type, void* arg,
 {
   noalloc_call_t* call = (noalloc_call_t*)arg;
   check_noalloc_receiver(opt, call->ast, call->lhs, type->type, type->self,
-    true, call->this_cap, call->name, call->typeargs, true);
+    true, &call->dispatch_this, call->name, call->typeargs, true);
 }
 
 // Whether the method that `call` finds is a behaviour. The type of the call has
@@ -6639,31 +6649,36 @@ static bool check_noalloc_method(pass_opt_t* opt, ast_t* ast, ast_t* lhs,
     return !behaviour || noalloc_behaviour_call_error(opt, ast);
   }
 
-  noalloc_call_t call = {ast, lhs, lookup_this_cap(r_type, lhs, opt), name,
+  noalloc_call_t call = {ast, lhs, dispatch_this_ref_init(r_type, lhs), name,
     typeargs};
 
   guard_possible_check_t check = {check_noalloc_type, noalloc_type_failed,
     noalloc_type_relevant, &call};
 
   guard_property_t prop = guard_check_possible_types(&check, r_type, opt);
+  bool ok = false;
 
   switch(prop)
   {
     case GUARD_PROPERTY_HOLDS:
-      return true;
+      ok = true;
+      break;
 
     case GUARD_PROPERTY_FAILS:
-      return false;
+      break;
 
     case GUARD_PROPERTY_INDETERMINATE:
     case GUARD_PROPERTY_UNKNOWN:
       // The compiler can't tell. lookup can give a function although the object
       // can be an actor with a behaviour, so this is always an error.
       if(behaviour)
-        return noalloc_behaviour_call_error(opt, ast);
+      {
+        ok = noalloc_behaviour_call_error(opt, ast);
+        break;
+      }
 
       if(check_noalloc_receiver(opt, ast, lhs, r_type, r_type, false,
-        call.this_cap, call.name, call.typeargs, true) == NOALLOC_OK)
+        &call.dispatch_this, call.name, call.typeargs, true) == NOALLOC_OK)
       {
         ast_error(opt->check.errors, ast,
           "a 'noalloc' method cannot make a virtual call to a non-'noalloc' "
@@ -6675,13 +6690,15 @@ static bool check_noalloc_method(pass_opt_t* opt, ast_t* ast, ast_t* lhs,
             "the receiver's type does not guarantee that the called method is "
             "'noalloc'");
       }
-
-      return false;
+      break;
 
     default:
       pony_assert(0);
-      return false;
+      break;
   }
+
+  dispatch_this_ref_destroy(&call.dispatch_this);
+  return ok;
 }
 
 // As check_noalloc_method, but true for code that the 'noalloc' rules don't
@@ -7527,7 +7544,7 @@ static bool partial_omitted_args(pass_opt_t* opt, ast_t* ast, ast_t* from,
   ast_t* positional, partial_omitted_t* omitted)
 {
   ast_t* param = ast_child(params);
-  token_id this_cap = lookup_this_cap(type, from, opt);
+  dispatch_this_ref_t dispatch_this = dispatch_this_ref_init(type, from);
 
   for(ast_t* arg = ast_child(positional); arg != NULL; arg = ast_sibling(arg))
   {
@@ -7536,7 +7553,7 @@ static bool partial_omitted_args(pass_opt_t* opt, ast_t* ast, ast_t* from,
     o->missing = NULL;
 
     if(ast_id(arg) == TK_NONE)
-      o->kind = lookup_omitted_default(opt, from, type, this_cap, name,
+      o->kind = lookup_omitted_default(opt, from, type, &dispatch_this, name,
         typeargs, ast_index(arg), &o->missing);
 
     if(o->kind == OMITTED_MIXED)
@@ -7547,6 +7564,7 @@ static bool partial_omitted_args(pass_opt_t* opt, ast_t* ast, ast_t* from,
         "default in others", name, ast_nice_name(ast_child(param)));
       ast_error_continue(opt->check.errors, param,
         "the parameter of one of them is here");
+      dispatch_this_ref_destroy(&dispatch_this);
       return false;
     }
 
@@ -7555,18 +7573,20 @@ static bool partial_omitted_args(pass_opt_t* opt, ast_t* ast, ast_t* from,
 
   // The lambda has the parameters that every member of a union has.
   ast_t* missing = NULL;
+  bool ok = true;
 
   if((ast_id(ast_child(ast_parent(params))) != TK_AT) && can_be_union(type) &&
-    (lookup_omitted_default(opt, from, type, this_cap, name, typeargs,
+    (lookup_omitted_default(opt, from, type, &dispatch_this, name, typeargs,
     ast_childcount(params), &missing) != OMITTED_ABSENT))
   {
     ast_error(opt->check.errors, ast, "can't partially apply '%s': it takes "
       "more arguments in some members of the receiver's type than in others",
       name);
-    return false;
+    ok = false;
   }
 
-  return true;
+  dispatch_this_ref_destroy(&dispatch_this);
+  return ok;
 }
 
 // Replaces `*astp`, a partial application that method_application accepted,
@@ -8159,11 +8179,12 @@ static bool chain_receiver_stays_unaliased(pass_opt_t* opt, ast_t* receiver)
 // member of a union chains by its own methods, unless the union is nested in an
 // intersection, which chains as a whole. Returns NULL when a method is bare or
 // the type has a capability that isn't allowed, and reports that if `report` is
-// true. Also returns NULL when an alias can't be unfolded. `this_cap` is what
-// lookup_this_cap gives for the whole receiver. `keep` is for the whole
-// receiver too, except `unique`, which this sets for each member.
+// true. Also returns NULL when an alias can't be unfolded. `dispatch_this`
+// caches the dispatched `this` capability for the whole receiver. `keep` is
+// for the whole receiver too, except `unique`, which this sets for each
+// member.
 static ast_t* chain_receiver_type(pass_opt_t* opt, ast_t* ast, ast_t* type,
-  token_id this_cap, chain_keep_t keep, bool report)
+  dispatch_this_ref_t* dispatch_this, chain_keep_t keep, bool report)
 {
   AST_GET_CHILDREN(ast, lhs, positional);
 
@@ -8174,8 +8195,8 @@ static ast_t* chain_receiver_type(pass_opt_t* opt, ast_t* ast, ast_t* type,
     if(unfolded == NULL)
       return NULL;
 
-    ast_t* c_type = chain_receiver_type(opt, ast, unfolded, this_cap, keep,
-      report);
+    ast_t* c_type = chain_receiver_type(opt, ast, unfolded, dispatch_this,
+      keep, report);
     ast_free_unattached(unfolded);
     return c_type;
   }
@@ -8187,8 +8208,8 @@ static ast_t* chain_receiver_type(pass_opt_t* opt, ast_t* ast, ast_t* type,
     for(ast_t* child = ast_child(type); child != NULL;
       child = ast_sibling(child))
     {
-      ast_t* c_child = chain_receiver_type(opt, ast, child, this_cap, keep,
-        report);
+      ast_t* c_child = chain_receiver_type(opt, ast, child, dispatch_this,
+        keep, report);
 
       if(c_child == NULL)
       {
@@ -8206,7 +8227,7 @@ static ast_t* chain_receiver_type(pass_opt_t* opt, ast_t* ast, ast_t* type,
   ast_t* typeargs = method_ref_typeargs(lhs);
   token_id caps[FUN_CAP_MAX];
   int count = lookup_method_caps(opt, method, type,
-    ast_name(ast_childidx(method, 1)), typeargs, this_cap, caps);
+    ast_name(ast_childidx(method, 1)), typeargs, dispatch_this, caps);
 
   // The call's own lookup found a method. Without its capability, chain_type
   // would keep a type that the call can weaken.
@@ -8253,8 +8274,11 @@ static ast_t* chain_type_for(pass_opt_t* opt, ast_t* ast, ast_t* r_type,
     stays || args_type_safe(opt, positional, safe_to_write_trn, NULL, true)
   };
 
-  return chain_receiver_type(opt, ast, r_type,
-    lookup_this_cap(r_type, lhs, opt), keep, report);
+  dispatch_this_ref_t dispatch_this = dispatch_this_ref_init(r_type, lhs);
+  ast_t* res = chain_receiver_type(opt, ast, r_type, &dispatch_this, keep,
+    report);
+  dispatch_this_ref_destroy(&dispatch_this);
+  return res;
 }
 
 ast_t* consumed_chain_type(pass_opt_t* opt, ast_t* call)

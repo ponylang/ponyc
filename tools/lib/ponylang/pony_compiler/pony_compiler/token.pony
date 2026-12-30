@@ -281,17 +281,40 @@ primitive TokenIds
     """
     224
 
+  fun tk_dispatchthis(): I32 =>
+    """
+    Dispatched `this` capability of a call when the receiver's capability is
+    not yet concrete, printed as `this(R)`. Its single child is the receiver
+    type `R`. Appears as child 0 of `TokenIds.tk_arrow()` in `fun box`
+    viewpoints, as the `ast_type()` of a called method name (any non-bare
+    function on such a receiver), or in the `ast_type()` of a `TK_CASE`'s
+    synthetic `eq` child (child 3, directly or inside a `TK_TUPLETYPE` for
+    tuple patterns).
+    """
+    225
+
+  fun tk_dispatchthis_kept(): I32 =>
+    """
+    Dispatched `this` capability of a receiver-retaining `.>` chain or `~`
+    partial application when the receiver's capability is not yet concrete,
+    printed as `this(.> R)`. Its single child is the receiver type `R`.
+    Appears as child 0 of `TokenIds.tk_arrow()` in `fun box` viewpoints or as
+    the `ast_type()` of a called method name (any non-bare function on such a
+    receiver).
+    """
+    226
+
   // Pseudo tokens that never actually exist
-  fun tk_newline(): I32 => 225  // Used by parser macros
-  fun tk_flatten(): I32 => 226  // Used by parser macros for tree building
+  fun tk_newline(): I32 => 227  // Used by parser macros
+  fun tk_flatten(): I32 => 228  // Used by parser macros for tree building
 
   // Token types for testing
-  fun tk_test_no_seq(): I32 => 227
-  fun tk_test_seq_scope(): I32 => 228
-  fun tk_test_try_no_check(): I32 => 229
-  fun tk_test_aliased(): I32 => 230
-  fun tk_test_updatearg(): I32 => 231
-  fun tk_test_extra(): I32 => 232
+  fun tk_test_no_seq(): I32 => 229
+  fun tk_test_seq_scope(): I32 => 230
+  fun tk_test_try_no_check(): I32 => 231
+  fun tk_test_aliased(): I32 => 232
+  fun tk_test_updatearg(): I32 => 233
+  fun tk_test_extra(): I32 => 234
 
   fun string(token_id: TokenId): String val =>
     match token_id
@@ -520,14 +543,16 @@ primitive TokenIds
     | 222 => "TK_VIEWSIBS"
     | 223 => "TK_VIEWFORCED"
     | 224 => "TK_OMITTEDARG"
-    | 225 => "TK_NEWLINE"  // Used by parser macros
-    | 226 => "TK_FLATTEN"  // Used by parser macros for tree building
-    | 227 => "TK_TEST_NO_SEQ"
-    | 228 => "TK_TEST_SEQ_SCOPE"
-    | 229 => "TK_TEST_TRY_NO_CHECK"
-    | 230 => "TK_TEST_ALIASED"
-    | 231 => "TK_TEST_UPDATEARG"
-    | 232 => "TK_TEST_EXTRA"
+    | 225 => "TK_DISPATCHTHIS"
+    | 226 => "TK_DISPATCHTHIS_KEPT"
+    | 227 => "TK_NEWLINE"  // Used by parser macros
+    | 228 => "TK_FLATTEN"  // Used by parser macros for tree building
+    | 229 => "TK_TEST_NO_SEQ"
+    | 230 => "TK_TEST_SEQ_SCOPE"
+    | 231 => "TK_TEST_TRY_NO_CHECK"
+    | 232 => "TK_TEST_ALIASED"
+    | 233 => "TK_TEST_UPDATEARG"
+    | 234 => "TK_TEST_EXTRA"
     else
       "TK_UNKNOWN"
     end

@@ -1,3 +1,25 @@
+## Add `TokenIds.tk_dispatchthis` and `TokenIds.tk_dispatchthis_kept` to `pony_compiler`
+
+`pony_compiler` has two new token IDs for the capability of `this` in a `fun box` call whose receiver's capability isn't known until a type parameter or the enclosing `this` is instantiated. `TokenIds.tk_dispatchthis()` prints as `this(R)`, and `TokenIds.tk_dispatchthis_kept()` prints as `this(.> R)` for `.>` chains and `~` partial applications. Each node's single child is the receiver type `R`. Both appear as child 0 of a `TokenIds.tk_arrow()` in `fun box` viewpoints, or as the `ast_type()` of a called method name for any non-bare function on such a receiver. `TokenIds.tk_dispatchthis()` also appears in the `ast_type()` of a `TokenIds.tk_case()`'s synthetic `eq` child (child 3, directly or inside a `TokenIds.tk_tupletype()` for tuple patterns). `AST.visit` and `PositionIndex` skip both nodes, and `AST.is_abstract()` returns `true` for both.
+
+```pony
+fun describe(origin: AST box): String =>
+  if origin.id() == TokenIds.tk_dispatchthis() then
+    "this(" +
+      (try (origin.child() as AST box).type_string() as String else "?" end) +
+      ")"
+  elseif origin.id() == TokenIds.tk_dispatchthis_kept() then
+    "this(.> " +
+      (try (origin.child() as AST box).type_string() as String else "?" end) +
+      ")"
+  else
+    TokenIds.string(origin.id())
+  end
+```
+
+## Renumber `pony_compiler` token IDs after `tk_omittedarg`
+
+Adding `TokenIds.tk_dispatchthis()` and `TokenIds.tk_dispatchthis_kept()` changes the numeric values of the `TokenIds` methods after `tk_omittedarg`, from `tk_newline` through `tk_test_extra`. Code that compares token IDs with numeric literals needs to use the `TokenIds` methods instead.
 ## Fix non-transitive interface subtyping that could call the wrong method or crash
 
 When a class or interface implemented a narrower interface that was itself a subtype of a wider interface, `ponyc` could accept both steps while rejecting the direct subtype relationship between the class and the wider interface. This happened with generic methods whose type parameter constraints used intersections, unions, capability narrowing, or viewpoint arrows. At runtime, calling a method on the class through the wider interface could dispatch to another class's method or crash.
@@ -18170,7 +18192,38 @@ Other calls with a type argument like that already failed, with an error such as
 
 If you pass `addressof x.get` to C and `x` is a union, check the C function. The pointer has the signature with the new types, so a result that used to be an object can now be a tuple. ponyc can't tell you when the C side no longer fits.
 
-Two kinds of calls can still run the wrong branch. One is a call on a type parameter when its type argument is a union whose members have different capabilities. The other is a call on a union when the capability of a member depends on a type parameter, or on the `this` of the method that makes the call. A union that a `fun box` reads from a field is an example of that. It works if the other members are enough to make `this` a `box`.
+The same rule also covers receivers whose member capabilities aren't known until a type parameter or the enclosing method's `this` is instantiated. That includes a union such as `(this->C ref | D val)` or `(A | D ref)`, and a type parameter such as `[A: HasSt #read]` that can be instantiated with a union such as `(C ref | D val)`. For these, ponyc uses the merged capability of the members at each instantiation across return types, parameters, method constraints, and `iftype` conditions.
+
+Code that relied on each member keeping its own capability for one of these receivers now fails to compile:
+
+```pony
+class val Holder[A]
+  new val create() => None
+
+class C
+  fun box st(): Holder[this->String ref] => Holder[this->String ref]
+
+class D
+  new val create() => None
+  fun box st(): Holder[this->String ref] => Holder[this->String ref]
+
+class Outer
+  let _c: C ref = C
+  fun box f(b: Bool): (Holder[this->String ref] | Holder[String val]) =>
+    (if b then _c else D end).st()
+```
+
+When `Outer` is `ref`, the receiver is a `(C ref | D val)`, so `this` is `box` and `st()` returns a `Holder[String box]`. Match on the receiver first, so each call has one capability for `this`:
+
+```pony
+class Outer
+  let _c: C ref = C
+  fun box f(b: Bool): (Holder[this->String ref] | Holder[String val]) =>
+    match (if b then _c else D end)
+    | let c: this->C ref => c.st()
+    | let d: D val => d.st()
+    end
+```
 
 ## Fix wrong subtype answers for types with `iftype` specializations
 
@@ -24780,7 +24833,7 @@ Previously, the compiler failed to recover `A.create()` to `val` because `A`'s o
 
 Previously, `ponyc` instantiated `this` as `ref` instead of `box` when calling a `fun box` method on a non-ephemeral `trn` receiver. When that method returned a `this->` value (such as `this->Bar ref`) or passed one to a callback, the caller could obtain a `ref` alias to a field of the `trn` object, then `consume` the `trn` object into `val` and mutate data reachable through a `val` reference.
 
-`ponyc` now instantiates `this` as `box` when calling a `fun box` method on a non-ephemeral `trn` receiver, including unions with a non-ephemeral `trn` member, generic `trn` receivers, `match` `eq` patterns, and `addressof`. For a viewpoint-adapted `trn` receiver such as `this->Foo trn`, `ponyc` instantiates the callee's `this` as `this->Foo box` instead of `this->Foo ref`; `this->Foo box` still resolves to `val` when the enclosing receiver is `val`. When calling a `fun box` method with `.` on an ephemeral `trn^` receiver (such as `(consume f).get()` or `(recover trn Foo end).get()`), `ponyc` still instantiates `this` as `ref`. When chaining with `.>` or partially applying with `~` on a `trn^` receiver (operations that retain the receiver), `ponyc` instantiates `this` as `box`.
+`ponyc` now instantiates `this` as `box` when calling a `fun box` method on a non-ephemeral `trn` receiver, including unions with a non-ephemeral `trn` member, generic `trn` receivers, `match` `eq` patterns, and `addressof`. For a viewpoint-adapted `trn` receiver such as `this->Foo trn`, `ponyc` instantiates the callee's `this` as `box` when the enclosing receiver is `ref` or `box`, and as `val` when the enclosing receiver is `val`. When calling a `fun box` method with `.` on an ephemeral `trn^` receiver (such as `(consume f).get()` or `(recover trn Foo end).get()`), `ponyc` still instantiates `this` as `ref`. When chaining with `.>` or partially applying with `~` on a `trn^` receiver (operations that retain the receiver), `ponyc` instantiates `this` as `box`.
 
 Code that uses a `ref` result or `ref` callback parameter from a `fun box` call on a non-ephemeral `trn` receiver or a `~` partial application on `trn^` now fails to compile. Either accept `box` when keeping the `trn` binding, or `consume` the `trn` receiver when it is not needed after the call:
 

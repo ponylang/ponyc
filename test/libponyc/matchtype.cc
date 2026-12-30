@@ -17310,8 +17310,7 @@ TEST_F(MatchTypeTest, ViewpointNarrowedUnionAndNullTypeparamUpper)
   EXPECT_EQ(TK_NONE, type_eph(ast_childidx(r_arrow, 0)));
   EXPECT_EQ(TK_VAL, type_cap(ast_childidx(r_arrow, 1)));
   EXPECT_EQ(TK_NONE, type_eph(ast_childidx(r_arrow, 1)));
-  ast_free_unattached(r_arrow);
-  ast_free_unattached(r_other);
+  viewpoint_reify_free(r_arrow, r_other);
   ast_free_unattached(u_arrow);
 
   // #send* left viewpoint preserves ephemeral splits (iso, val, tag, iso^).
@@ -17325,8 +17324,7 @@ TEST_F(MatchTypeTest, ViewpointNarrowedUnionAndNullTypeparamUpper)
   EXPECT_EQ(TK_ARROW, ast_id(ast_childidx(r_arrow, 2)));
   EXPECT_EQ(TK_TAG, type_cap(ast_child(ast_childidx(r_arrow, 2))));
   EXPECT_EQ(TK_VAL, type_cap(ast_childidx(r_arrow, 3)));
-  ast_free_unattached(r_arrow);
-  ast_free_unattached(r_other);
+  viewpoint_reify_free(r_arrow, r_other);
   ast_free_unattached(ss_arrow);
 
   // Star #send* / #any* narrowed to iso^ / trn^ keep only the single ephemeral
@@ -17342,8 +17340,7 @@ TEST_F(MatchTypeTest, ViewpointNarrowedUnionAndNullTypeparamUpper)
   EXPECT_EQ((size_t)1, ast_childcount(r_other));
   EXPECT_EQ(TK_ISO, type_cap(ast_child(r_arrow)));
   EXPECT_EQ(TK_EPHEMERAL, type_eph(ast_child(r_arrow)));
-  ast_free_unattached(r_arrow);
-  ast_free_unattached(r_other);
+  viewpoint_reify_free(r_arrow, r_other);
   ast_free_unattached(s_iso_star_arrow);
 
   ASSERT_EQ(TK_CAP_ANY_STAR, type_start_cap(s_trn_type));
@@ -17357,8 +17354,7 @@ TEST_F(MatchTypeTest, ViewpointNarrowedUnionAndNullTypeparamUpper)
   EXPECT_EQ((size_t)1, ast_childcount(r_other));
   EXPECT_EQ(TK_TRN, type_cap(ast_child(r_arrow)));
   EXPECT_EQ(TK_EPHEMERAL, type_eph(ast_child(r_arrow)));
-  ast_free_unattached(r_arrow);
-  ast_free_unattached(r_other);
+  viewpoint_reify_free(r_arrow, r_other);
   ast_free_unattached(s_trn_star_arrow);
 
   // Non-star #send narrowed to iso^ keeps the iso split.
@@ -17371,8 +17367,7 @@ TEST_F(MatchTypeTest, ViewpointNarrowedUnionAndNullTypeparamUpper)
   EXPECT_EQ((size_t)1, ast_childcount(r_other));
   EXPECT_EQ(TK_ISO, type_cap(ast_child(r_arrow)));
   EXPECT_EQ(TK_NONE, type_eph(ast_child(r_arrow)));
-  ast_free_unattached(r_arrow);
-  ast_free_unattached(r_other);
+  viewpoint_reify_free(r_arrow, r_other);
   ast_free_unattached(s_iso_arrow);
   ast_free_unattached(s_iso_nonstar);
   ast_free_unattached(s_iso_plain);
@@ -17387,8 +17382,7 @@ TEST_F(MatchTypeTest, ViewpointNarrowedUnionAndNullTypeparamUpper)
   EXPECT_EQ((size_t)1, ast_childcount(r_other));
   EXPECT_EQ(TK_TRN, type_cap(ast_child(r_arrow)));
   EXPECT_EQ(TK_NONE, type_eph(ast_child(r_arrow)));
-  ast_free_unattached(r_arrow);
-  ast_free_unattached(r_other);
+  viewpoint_reify_free(r_arrow, r_other);
   ast_free_unattached(s_trn_arrow);
   ast_free_unattached(s_trn_any);
 
@@ -17405,8 +17399,7 @@ TEST_F(MatchTypeTest, ViewpointNarrowedUnionAndNullTypeparamUpper)
   EXPECT_EQ(TK_VAL, type_cap(ast_childidx(r_arrow, 1)));
   EXPECT_EQ(TK_ARROW, ast_id(ast_childidx(r_arrow, 2)));
   EXPECT_EQ(TK_TAG, type_cap(ast_child(ast_childidx(r_arrow, 2))));
-  ast_free_unattached(r_arrow);
-  ast_free_unattached(r_other);
+  viewpoint_reify_free(r_arrow, r_other);
   ast_free_unattached(s_empty_arrow);
   ast_free_unattached(s_trn_send);
   ast_free_unattached(s_trn_plain);
@@ -19463,4 +19456,191 @@ TEST_F(MatchTypeTest, ExtractableAcceptsEveryAcceptedExprMatch)
   }
 
   EXPECT_GE(accepted, 20u);
+}
+
+TEST_F(MatchTypeTest, OpenDispatchedThisPairAliasCompat)
+{
+  // Same open dispatched `this` origin (`a` vs `a2`, `a` vs `a_box`) is
+  // alias-compatible, while two distinct origins (`a` vs `b`) can have
+  // different capabilities (`ref` vs `val`) and are incompatible. An open
+  // union `(this->C ref | D val)` never yields `ref`, so its `cell()` is
+  // alias-compatible with `Cell val`, unlike plain `this->C ref`.
+  const char* src =
+    "class Cell\n"
+    "  new create() => None\n"
+    "  new val create_val() => None\n"
+    "interface HasCell\n"
+    "  fun box cell(): this->Cell ref\n"
+    "  fun box cell_box(): this->Cell box\n"
+    "class C\n"
+    "  let _cell: Cell ref = Cell\n"
+    "  fun box cell(): this->Cell ref => _cell\n"
+    "class D\n"
+    "  let _cell: Cell ref = Cell\n"
+    "  new val create() => None\n"
+    "  fun box cell(): this->Cell ref => _cell\n"
+    "primitive P\n"
+    "  fun f[A: HasCell #read, B: HasCell #read](x: A, y: B) =>\n"
+    "    let a = x.cell()\n"
+    "    let a2 = x.cell()\n"
+    "    let a_box = x.cell_box()\n"
+    "    let b = y.cell()\n"
+    "class W\n"
+    "  let _c: C ref = C\n"
+    "  fun box g(b: Bool) =>\n"
+    "    let open_union_cell = (if b then _c else D end).cell()\n"
+    "    let plain_this_cell = _c.cell()\n"
+    "    let cell_val: Cell val = Cell.create_val()\n"
+    "    let cell_ref: Cell ref = Cell\n"
+    "    let c_ref: C ref = C\n"
+    "    let d_val: D val = D\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  TEST_COMPILE(src);
+
+  ast_t* ta = type_of("a");
+  ast_t* ta2 = type_of("a2");
+  ast_t* ta_box = type_of("a_box");
+  ast_t* tb = type_of("b");
+  ast_t* t_open = type_of("open_union_cell");
+  ast_t* t_plain = type_of("plain_this_cell");
+  ast_t* t_val = type_of("cell_val");
+  ASSERT_NE(ta, nullptr);
+  ASSERT_NE(ta2, nullptr);
+  ASSERT_NE(ta_box, nullptr);
+  ASSERT_NE(tb, nullptr);
+  ASSERT_NE(t_open, nullptr);
+  ASSERT_NE(t_plain, nullptr);
+  ASSERT_NE(t_val, nullptr);
+  ASSERT_TRUE(is_alias_compat_type(ta, ta2, &opt));
+  ASSERT_TRUE(is_alias_compat_type(ta, ta_box, &opt));
+  ASSERT_FALSE(is_alias_compat_type(ta, tb, &opt));
+  EXPECT_TRUE(is_alias_compat_type(t_open, t_val, &opt));
+  EXPECT_FALSE(is_alias_compat_type(t_plain, t_val, &opt));
+
+  ast_t* u_recv = ast_from(t_val, TK_UNIONTYPE);
+  ast_append(u_recv, ast_dup(type_of("c_ref")));
+  ast_append(u_recv, ast_dup(type_of("d_val")));
+  ast_t* closed_dt = ast_from(t_val, TK_DISPATCHTHIS);
+  ast_append(closed_dt, u_recv);
+  ast_t* closed_arrow = ast_from(t_val, TK_ARROW);
+  ast_append(closed_arrow, closed_dt);
+  ast_append(closed_arrow, ast_dup(type_of("cell_ref")));
+  ast_arrow_mark_provenance(closed_arrow);
+  EXPECT_TRUE(is_alias_compat_type(closed_arrow, t_val, &opt));
+  ast_t* split_closed = viewpoint_reifydispatch(closed_arrow, closed_dt, &opt);
+  ASSERT_NE((void*)NULL, split_closed);
+  EXPECT_EQ((size_t)1, ast_childcount(split_closed));
+  EXPECT_EQ(TK_BOX, type_cap(ast_child(split_closed)));
+  viewpoint_reify_free(split_closed, NULL);
+  ast_free_unattached(closed_arrow);
+
+  // Negative control: `this(C ref | C ref)->Cell ref` dispatches `ref`, which
+  // is not alias-compatible with `Cell val`.
+  ast_t* u_ref = ast_from(t_val, TK_UNIONTYPE);
+  ast_append(u_ref, ast_dup(type_of("c_ref")));
+  ast_append(u_ref, ast_dup(type_of("c_ref")));
+  ast_t* ref_dt = ast_from(t_val, TK_DISPATCHTHIS);
+  ast_append(ref_dt, u_ref);
+  ast_t* ref_arrow = ast_from(t_val, TK_ARROW);
+  ast_append(ref_arrow, ref_dt);
+  ast_append(ref_arrow, ast_dup(type_of("cell_ref")));
+  ast_arrow_mark_provenance(ref_arrow);
+  EXPECT_FALSE(is_alias_compat_type(ref_arrow, t_val, &opt));
+  ast_free_unattached(ref_arrow);
+
+  ASSERT_EQ(TK_ARROW, ast_id(t_open));
+  ast_t* open_dt = ast_child(t_open);
+  ASSERT_TRUE(ast_is_dispatch_this(open_dt));
+  ast_t* split_open = viewpoint_reifydispatch(t_open, open_dt, &opt);
+  ASSERT_NE((void*)NULL, split_open);
+  EXPECT_EQ((size_t)2, ast_childcount(split_open));
+  token_id c0 = type_cap(ast_childidx(split_open, 0));
+  token_id c1 = type_cap(ast_childidx(split_open, 1));
+  EXPECT_TRUE(((c0 == TK_VAL) && (c1 == TK_BOX)) ||
+    ((c0 == TK_BOX) && (c1 == TK_VAL)));
+  viewpoint_reify_free(split_open, NULL);
+
+  // Positive control: `(C ref | D ref)` dispatches `this` as `ref`, so
+  // matching `(Cell ref, Cell ref)` compiles.
+  TearDown();
+  SetUp();
+  const char* ok_src =
+    "class Cell\n"
+    "class C\n"
+    "  fun box cell(): this->Cell ref => Cell\n"
+    "class D\n"
+    "  fun box cell(): this->Cell ref => Cell\n"
+    "class W\n"
+    "  fun box f(x: (C ref | D ref)): Bool =>\n"
+    "    match (x.cell(), x.cell())\n"
+    "    | (let a: Cell ref, let b: Cell ref) => true\n"
+    "    end\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+  DO(test_compile(ok_src, "expr"));
+
+  // Negative case: `(this->C ref | D ref)` can be `box` when `W` is `val` or
+  // `box`, so matching `(Cell ref, Cell ref)` is rejected as
+  // capability-differentiating.
+  TearDown();
+  SetUp();
+  const char* bad_src =
+    "class Cell\n"
+    "class C\n"
+    "  fun box cell(): this->Cell ref => Cell\n"
+    "class D\n"
+    "  fun box cell(): this->Cell ref => Cell\n"
+    "class W\n"
+    "  fun box f(x: (this->C ref | D ref)): Bool =>\n"
+    "    match (x.cell(), x.cell())\n"
+    "    | (let a: Cell ref, let b: Cell ref) => true\n"
+    "    else false\n"
+    "    end\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  const char* errs[] = {
+    "this capture violates capabilities, because the match would need to "
+    "differentiate by capability at runtime instead of matching on type alone",
+    NULL
+  };
+  DO(test_expected_errors(bad_src, "expr", errs));
+
+  // End-to-end `match` on `TK_DISPATCHTHIS_KEPT` from a non-constructable
+  // type parameter `A: (HasCell trn | HasCell ref)`: `(consume x).cell()`
+  // always dispatches `ref` so matching `Cell ref` compiles, while partial
+  // application `((consume x)~cell())()` retains the receiver (`trn^` ->
+  // `box`) so matching `Cell ref` is rejected.
+  TearDown();
+  SetUp();
+  const char* kept_ok_src =
+    "class Cell\n"
+    "interface HasCell\n"
+    "  fun box cell(): this->Cell ref\n"
+    "primitive P\n"
+    "  fun ok[A: (HasCell trn | HasCell ref)](x: A): Bool =>\n"
+    "    match (consume x).cell()\n"
+    "    | let c: Cell ref => true\n"
+    "    end\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+  DO(test_compile(kept_ok_src, "expr"));
+
+  TearDown();
+  SetUp();
+  const char* kept_bad_src =
+    "class Cell\n"
+    "interface HasCell\n"
+    "  fun box cell(): this->Cell ref\n"
+    "primitive P\n"
+    "  fun bad[A: (HasCell trn | HasCell ref)](x: A): Bool =>\n"
+    "    match ((consume x)~cell())()\n"
+    "    | let c: Cell ref => true\n"
+    "    else false\n"
+    "    end\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+  DO(test_expected_errors(kept_bad_src, "expr", errs));
 }

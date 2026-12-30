@@ -56,7 +56,7 @@ actor _Runner
     _idx = _idx + 1
     if not _launch() then
       _finished = true
-      let expected: USize = 21
+      let expected: USize = 22
       if _idx != expected then
         _failed = true
         _log(
@@ -133,6 +133,9 @@ actor _Runner
     | 20 =>
       _start("tuple-parameters-of-two-traits")
       AB21Main(this, _idx)
+    | 21 =>
+      _start("open-dispatched-this-runtime")
+      AB22Main(this, _idx)
     else
       return false
     end

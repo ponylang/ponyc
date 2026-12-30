@@ -6838,28 +6838,48 @@ static capset_t known_caps(query_t* q, ast_t* t)
     return capset_of(cap, (eph == TK_EPHEMERAL) ? TK_NONE : eph);
   }
 
-  // Only a `fun box` can have `this` in a view, and its `this` is one of these.
-  if((ast_id(t) != TK_ARROW) || (ast_id(ast_child(t)) != TK_THISTYPE))
+  if(ast_id(t) != TK_ARROW)
     return CAPSET_ANY;
+
+  ast_t* left = ast_child(t);
+  token_id views[CAP_SPLIT_MAX];
+  token_id view_ephs[CAP_SPLIT_MAX];
+  int view_count = 0;
+
+  if(ast_id(left) == TK_THISTYPE)
+  {
+    views[0] = TK_REF;
+    views[1] = TK_VAL;
+    views[2] = TK_BOX;
+    view_ephs[0] = TK_NONE;
+    view_ephs[1] = TK_NONE;
+    view_ephs[2] = TK_NONE;
+    view_count = 3;
+  } else if(ast_is_dispatch_this(left)) {
+    if(!viewpoint_possible_caps(left, views, view_ephs, &view_count, q->opt) ||
+      (view_count == 0))
+      return CAPSET_ANY;
+  } else {
+    return CAPSET_ANY;
+  }
 
   capset_t right = known_caps(q, ast_childidx(t, 1));
 
   if(right == CAPSET_ANY)
     return CAPSET_ANY;
 
-  static const token_id views[] = {TK_REF, TK_VAL, TK_BOX};
   cap_member_t members[CAP_MEMBERS_MAX];
   int count = capset_members(right, members);
   capset_t result = 0;
 
-  for(size_t i = 0; i < (sizeof(views) / sizeof(views[0])); i++)
+  for(int i = 0; i < view_count; i++)
   {
     for(int k = 0; k < count; k++)
     {
       token_id cap = members[k].cap;
       token_id eph = members[k].eph;
 
-      if(!cap_view_upper(views[i], TK_NONE, &cap, &eph))
+      if(!cap_view_upper(views[i], view_ephs[i], &cap, &eph))
         return CAPSET_ANY;
 
       result |= capset_of(cap, (eph == TK_EPHEMERAL) ? TK_NONE : eph);

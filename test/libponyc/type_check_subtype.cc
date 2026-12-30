@@ -4288,8 +4288,7 @@ TEST_F(SubTypeTest, ViewpointReifyEphemeralTypeArgDoesNotSmear)
   ASSERT_NE((void*)NULL, r_b);
   ASSERT_FALSE(is_subtype(r_b, r_a, NULL, &opt));
   ASSERT_TRUE(is_subtype(r_a, r_b, NULL, &opt));
-  ast_free_unattached(r_a);
-  ast_free_unattached(r_b);
+  viewpoint_reify_free(r_a, r_b);
 }
 
 

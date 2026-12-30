@@ -5,6 +5,7 @@
 #include "guard.h"
 #include "overlap.h"
 #include "subtype.h"
+#include "type_assume.h"
 #include "cap.h"
 #include "../ast/token.h"
 #include "../ast/astbuild.h"
@@ -1291,6 +1292,9 @@ static bool same_origin(ast_t* a, ast_t* b)
 
   if((ast_id(a) == TK_NOMINAL) && (ast_id(b) == TK_NOMINAL))
     return (type_cap(a) == type_cap(b)) && (type_eph(a) == type_eph(b));
+
+  if(ast_is_dispatch_this(a) && (ast_id(a) == ast_id(b)))
+    return type_assume_same(a, b, true);
 
   return type_same_tree(a, b);
 }

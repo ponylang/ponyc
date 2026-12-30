@@ -5370,7 +5370,7 @@ TEST_F(ViewpointOriginTest,
       ASSERT_EQ(TK_TYPEALIASREF, ast_id(ast_childidx(split_arg, 1)));
     }
 
-    ast_free_unattached(split);
+    viewpoint_reify_free(split, NULL);
     ast_free_unattached(tup);
     ast_free_unattached(s_unfolded);
   }
@@ -6649,7 +6649,8 @@ TEST_F(ViewpointOriginTest,
     ASSERT_EQ(TK_NOMINAL, ast_id(merged));
     ast_t* marg = ast_child(ast_childidx(merged, 2));
     ASSERT_EQ(TK_ARROW, ast_id(marg));
-    ASSERT_EQ(TK_ARROW, ast_id(ast_child(marg)));
+    ASSERT_EQ(TK_DISPATCHTHIS, ast_id(ast_child(marg)));
+    ASSERT_EQ(TK_ARROW, ast_id(ast_child(ast_child(marg))));
   }
 }
 
@@ -7315,8 +7316,8 @@ TEST_F(ViewpointOriginTest, EphemeralNominalOriginInGenericArgCompilesIR)
 
   DO(test_compile(src, "ir"));
 
-  // Negative control for `downcast_arrow_left` chain rule on bare `trn^->A`:
-  // `.>` keeps the receiver alive, so `this` is `box` (not `ref`).
+  // Negative control for chained `trn^->A`: `.>` keeps the receiver alive, so
+  // `this` is `box` (not `ref`).
   {
     TearDown();
     SetUp();

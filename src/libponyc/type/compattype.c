@@ -92,6 +92,8 @@ static bool arrow_is_single_member(ast_t* type)
       case TK_BOX:
       case TK_TAG:
       case TK_THISTYPE:
+      case TK_DISPATCHTHIS:
+      case TK_DISPATCHTHIS_KEPT:
       case TK_NOMINAL:
       case TK_TYPEPARAMREF:
         break;
@@ -231,7 +233,7 @@ static bool is_arrow_compat_nominal(ast_t* a, ast_t* b, bool allow_ephemeral,
       }
     }
 
-    ast_free_unattached(r_a);
+    viewpoint_reify_free(r_a, NULL);
     return ok;
   }
 
@@ -255,14 +257,13 @@ static bool is_arrow_compat_typeparam(ast_t* a, ast_t* b, bool allow_ephemeral,
   // forall k' in k . T1->T2 {A k |-> A k'} ~ A k'
   // ---
   // T1->T2 ~ A k
-  ast_t* r_a = viewpoint_reifytypeparam(a, b, opt);
+  ast_t* r_a;
+  ast_t* r_b;
 
-  if(r_a != NULL)
+  if(viewpoint_reifytypeparam_pair(a, b, b, NULL, &r_a, &r_b, opt))
   {
-    ast_t* r_b = viewpoint_reifytypeparam(b, b, opt);
     bool ok = is_compat_type(r_a, r_b, allow_ephemeral, opt);
-    ast_free_unattached(r_a);
-    ast_free_unattached(r_b);
+    viewpoint_reify_free(r_a, r_b);
     return ok;
   }
 
@@ -282,8 +283,7 @@ static bool is_arrow_compat_arrow(ast_t* a, ast_t* b, bool allow_ephemeral,
   if(viewpoint_reifypair(a, b, NULL, &r_a, &r_b, opt))
   {
     bool ok = is_compat_type(r_a, r_b, allow_ephemeral, opt);
-    ast_free_unattached(r_a);
-    ast_free_unattached(r_b);
+    viewpoint_reify_free(r_a, r_b);
     return ok;
   }
 
@@ -291,8 +291,7 @@ static bool is_arrow_compat_arrow(ast_t* a, ast_t* b, bool allow_ephemeral,
   if(viewpoint_reifypair(b, a, NULL, &r_b, &r_a, opt))
   {
     bool ok = is_compat_type(r_a, r_b, allow_ephemeral, opt);
-    ast_free_unattached(r_a);
-    ast_free_unattached(r_b);
+    viewpoint_reify_free(r_a, r_b);
     return ok;
   }
 

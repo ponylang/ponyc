@@ -2014,7 +2014,7 @@ static ast_t* open_operand(ast_t* type, bool* limited, pass_opt_t* opt)
 
   if(viewpoint_reifyarrow_left_pair(type, type, NULL, &r_type, NULL, opt))
   {
-    ast_free_unattached(r_type);
+    viewpoint_reify_free(r_type, NULL);
     return NULL;
   }
 
@@ -2684,6 +2684,14 @@ static matchtype_t match_kept(ast_t* operand, ast_t* pattern, match_fn fn,
   pass_opt_t* opt)
 {
   pony_assert(union_memo_root != NULL);
+
+  // A temporary witness type parameter is freed when its split ends, and a
+  // later one can reuse its address. A key that names one can then match a
+  // different type, so don't record it.
+  if(type_mentions_temp_typeparam(operand) ||
+    type_mentions_temp_typeparam(pattern))
+    return fn(operand, pattern, opt);
+
   bool in_root = in_union_memo_root(pattern);
 
   // A recorded result must be what `fn` would compute again. The key holds each
@@ -3008,8 +3016,7 @@ static matchtype_t is_x_match_union(ast_t* operand, ast_t* pattern,
       isect_pattern_operand = outer_operand;
       union_memo_end(owner);
       ok = eval_reified_pair(r_operand, r_pattern, errorf, report_reject, opt);
-      ast_free_unattached(r_operand);
-      ast_free_unattached(r_pattern);
+      viewpoint_reify_free(r_operand, r_pattern);
       return ok;
     }
   }
@@ -3992,6 +3999,28 @@ static ast_t* find_cap_set_typeparam(ast_t* type)
   return NULL;
 }
 
+static ast_t* find_dispatch_this(ast_t* type)
+{
+  if(type == NULL)
+    return NULL;
+
+  if(ast_is_dispatch_this(type))
+    return type;
+
+  if(ast_id(type) == TK_NOMINAL)
+    return NULL;
+
+  for(ast_t* child = ast_child(type); child != NULL; child = ast_sibling(child))
+  {
+    ast_t* found = find_dispatch_this(child);
+
+    if(found != NULL)
+      return found;
+  }
+
+  return NULL;
+}
+
 // `pair` is the two-element tuple type (a, b). A type parameter that can be a
 // union can have a different capability in each: with a (C ref | C val) for T,
 // one value of T can be a C ref and another one a C val.
@@ -4005,6 +4034,13 @@ static bool pair_alias_compat(ast_t* pair, pass_opt_t* opt)
       opt);
   else if(type_contains_thistype(pair))
     split = viewpoint_reifythis(pair, opt);
+  else
+  {
+    ast_t* dispatch_this = find_dispatch_this(pair);
+
+    if(dispatch_this != NULL)
+      split = viewpoint_reifydispatch(pair, dispatch_this, opt);
+  }
 
   if(split != NULL)
   {
@@ -4014,7 +4050,7 @@ static bool pair_alias_compat(ast_t* pair, pass_opt_t* opt)
       inst = ast_sibling(inst))
       ok = pair_alias_compat(inst, opt);
 
-    ast_free_unattached(split);
+    viewpoint_reify_free(split, NULL);
     return ok;
   }
 
@@ -4629,8 +4665,7 @@ static bool match_reify_arrow(ast_t* operand, ast_t* pattern,
     ast_t* r_pattern = arrow_is_operand ? r_other : r_arrow;
     *result = eval_reified_pair(r_operand, r_pattern, errorf, report_reject,
       opt);
-    ast_free_unattached(r_operand);
-    ast_free_unattached(r_pattern);
+    viewpoint_reify_free(r_operand, r_pattern);
     return true;
   }
 
@@ -4980,8 +5015,7 @@ static bool accepts_each_instance(ast_t* operand, ast_t* pattern,
 
   bool ok = eval_reified_pair(r_operand, r_pattern, NULL, false, opt) ==
     MATCHTYPE_ACCEPT;
-  ast_free_unattached(r_operand);
-  ast_free_unattached(r_pattern);
+  viewpoint_reify_free(r_operand, r_pattern);
   return ok;
 }
 

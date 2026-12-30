@@ -107,3 +107,15 @@ class _ExplicitCapability[A: Any #any, B: Any val]
   fun written(x: A val, y: B): B tag ? => error
 
   fun ephemeral(x: B val, y: Array[A tag]): A iso^ ? => error
+
+class _DispatchThisItem
+  let _s: String ref = String
+  fun box get(): this->String ref => _s
+  fun box take(f: {(this->String ref)} val) => None
+
+class _DispatchThis
+  fun box dot_and_chain(
+    x: (this->_DispatchThisItem ref | _DispatchThisItem val))
+  =>
+    let direct = x.get()
+    x.>take({(s) => None })

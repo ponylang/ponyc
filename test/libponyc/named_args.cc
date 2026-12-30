@@ -1263,7 +1263,7 @@ TEST_F(NamedArgsTest, UnionMemberThroughTwoViewpoints)
 
 TEST_F(NamedArgsTest, SignatureThatDependsOnTheOutermostTypeParameter)
 {
-  // `this` in the constraint of T is X or Y.
+  // `Either[X, Y] & Any box` merges `this` to `box` across `X val` and `Y ref`.
   const char* src =
     "interface Q[T: Any #any]\n  fun q(t: T)\n"
     "class Foo\n"
@@ -1273,7 +1273,7 @@ TEST_F(NamedArgsTest, SignatureThatDependsOnTheOutermostTypeParameter)
     "primitive P\n"
     "  fun apply[A: (I1 #read & I2 #read), X: (A & Any val),\n"
     "    Y: (A & Any ref)](x: (Either[X, Y] & Any box)) =>\n"
-    "    x.f[Q[Foo ref] ref](where a = 1, b = 2)\n";
+    "    x.f[Q[Foo box] ref](where a = 1, b = 2)\n";
 
   // The other error is about a union in an intersection.
   DO(test_error(src, "expr"));

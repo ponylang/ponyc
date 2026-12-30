@@ -7866,20 +7866,25 @@ TEST_F(IftypeTest, FirstFalseClauseOfAndDecides)
 
 TEST_F(IftypeTest, ClauseThatMentionsThisNextToOpenClauseIsUndecided)
 {
-  // As in GuardThatMentionsThisIsUndecidedForBoundOfThis, `this` isn't known.
-  // Y's clause holds, but E[U] ref is open, so guard_eval decides it. The
-  // clause that mentions `this` can't be a part of that.
-  struct { const char* guard; const char* result; bool decided; } cases[] =
+  // `this` in `x.o.d.get` is `box` for `T = ref`/`box` and `val` for `T = val`.
+  // With `X = Cell[Foo box] ref`, `X <: Cell[this->Foo ref] ref` holds for
+  // `T = ref`/`box` and fails for `T = val`, so it is undecided next to the
+  // open `Y <: HasA ref` clause. With `X = Cell[Foo ref] ref`, `this` is never
+  // `ref`, so the first guard is provably false and `String` is decided.
+  struct { const char* guard; const char* x_cap; const char* result;
+    bool decided; } cases[] =
   {
-    {"X <: Cell[this->Foo ref] ref and Y <: HasA ref", "String", false},
-    {"Y <: HasA ref and X <: Cell[this->Foo ref] ref", "String", false},
-    {"Y <: HasA ref and X <: Cell[this->Foo ref] ref", "U8", false},
-    {"Y <: HasA ref", "U8", true}
+    {"X <: Cell[this->Foo ref] ref and Y <: HasA ref", "box", "String", false},
+    {"Y <: HasA ref and X <: Cell[this->Foo ref] ref", "box", "String", false},
+    {"Y <: HasA ref and X <: Cell[this->Foo ref] ref", "box", "U8", false},
+    {"Y <: HasA ref", "box", "U8", true},
+    {"X <: Cell[this->Foo ref] ref and Y <: HasA ref", "ref", "String", true},
+    {"Y <: HasA ref and X <: Cell[this->Foo ref] ref", "ref", "U8", false}
   };
 
   for(const auto& c : cases)
   {
-    SCOPED_TRACE(c.guard);
+    SCOPED_TRACE(std::string(c.guard) + " [" + c.x_cap + "] -> " + c.result);
     std::string src = std::string(
       "interface HasA\n"
       "  fun a(): U8\n"
@@ -7902,7 +7907,7 @@ TEST_F(IftypeTest, ClauseThatMentionsThisNextToOpenClauseIsUndecided)
       "  new create(o': O trn) => o = consume o'\n"
       "primitive G\n"
       "  fun g[U: Any val, T: Q #read](x: T): " + c.result + " =>\n"
-      "    x.o.d.get[Cell[Foo ref] ref, E[U] ref]()\n"
+      "    x.o.d.get[Cell[Foo " + c.x_cap + "] ref, E[U] ref]()\n"
       "actor Main\n"
       "  new create(env: Env) => None\n";
 
@@ -8412,8 +8417,10 @@ TEST_F(IftypeTest, GuardThatMentionsThisIsDecidedForConstraintWithOneCapability)
 
 TEST_F(IftypeTest, GuardThatMentionsThisIsUndecidedForBoundOfThis)
 {
-  // An O trn that is seen through T can be a box, a trn or a val. The type of
-  // `this` in `get` is a bound of what these give.
+  // An O trn seen through `T: Q #read` dispatches `this` in `x.o.d.get` as
+  // `box` (for `T = ref`/`box`) or `val` (for `T = val`), never `ref`.
+  // `Cell[Foo box] ref` and `Cell[Foo val] ref` are therefore undecided, while
+  // `Cell[Foo ref] ref` provably fails the first guard and selects `String`.
   const std::string types =
     "class Foo\n"
     "class Cell[T: Any #any]\n"
@@ -8434,9 +8441,27 @@ TEST_F(IftypeTest, GuardThatMentionsThisIsUndecidedForBoundOfThis)
     "primitive G\n"
     "  fun g[T: Q #read](x: T): ";
 
-  for(const char* type : {"U8", "String"})
+  for(const char* cap : {"box", "val"})
   {
-    std::string src = types + type + " => x.o.d.get[Cell[Foo ref] ref]()\n";
+    for(const char* type : {"U8", "String"})
+    {
+      std::string src = types + type + " => x.o.d.get[Cell[Foo " + cap +
+        "] ref]()\n";
+      TearDown();
+      SetUp();
+      TEST_ERROR(src.c_str(), "function body isn't the result type");
+    }
+  }
+
+  {
+    std::string src = types + "String => x.o.d.get[Cell[Foo ref] ref]()\n";
+    TearDown();
+    SetUp();
+    TEST_COMPILE(src.c_str());
+  }
+
+  {
+    std::string src = types + "U8 => x.o.d.get[Cell[Foo ref] ref]()\n";
     TearDown();
     SetUp();
     TEST_ERROR(src.c_str(), "function body isn't the result type");
@@ -22513,5 +22538,254 @@ TEST_F(IftypeTest, OpenIftypePreservedAndClosedArrowIsectTransitive)
       &stopped, &opt);
     ASSERT_FALSE(ok);
     ASSERT_TRUE(stopped);
+  }
+}
+
+TEST_F(IftypeTest, GuardThatMentionsThisAgreesAcrossReorderedOpenUnion)
+{
+  // Open union `(this->C ref | D val)` and `(D val | this->C ref)` dispatch
+  // `this` identically (`{val, box}`, never `ref`). Guards rejecting `ref`
+  // select `String` regardless of member order, while `box` stays undecided.
+  const std::string types =
+    "class Foo\n"
+    "class Cell[T: Any #any]\n"
+    "class C\n"
+    "  new create() => None\n"
+    "  fun box get[X: Any #any](): U8 iftype X <: Cell[this->Foo ref] ref\n"
+    "    => 1\n"
+    "  fun box get[X: Any #any](): String iftype X <: Any ref => \"s\"\n"
+    "  fun box get[X: Any #any](): (U8 | String) => \"d\"\n"
+    "class D\n"
+    "  new create() => None\n"
+    "  fun box get[X: Any #any](): U8 iftype X <: Cell[this->Foo ref] ref\n"
+    "    => 1\n"
+    "  fun box get[X: Any #any](): String iftype X <: Any ref => \"s\"\n"
+    "  fun box get[X: Any #any](): (U8 | String) => \"d\"\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  for(const char* u : {"(this->C ref | D val)", "(D val | this->C ref)"})
+  {
+    std::string ok = types +
+      "class W\n"
+      "  fun box f(x: " + u + "): String => x.get[Cell[Foo ref] ref]()\n";
+    TearDown();
+    SetUp();
+    TEST_COMPILE(ok.c_str());
+
+    std::string undecided = types +
+      "class W\n"
+      "  fun box f(x: " + u + "): String => x.get[Cell[Foo box] ref]()\n";
+    TearDown();
+    SetUp();
+    TEST_ERROR(undecided.c_str(), "function body isn't the result type");
+  }
+
+  // Non-constructable `T: (HasGet ref | HasGet val)` can be instantiated with
+  // a mixed union whose `this` is `box`, so `Cell[Foo box] ref` stays
+  // undecided, while `T: (C ref | D ref)` only dispatches `ref` (decided) and
+  // `T: (C val | D val)` only dispatches `val` (decided for `Cell[Foo ref]`).
+  const std::string tp_types = types +
+    "interface HasGet\n"
+    "  fun box get[X: Any #any](): U8 iftype X <: Cell[this->Foo ref] ref\n"
+    "  fun box get[X: Any #any](): String iftype X <: Any ref\n"
+    "  fun box get[X: Any #any](): (U8 | String)\n";
+  {
+    std::string non_constructable = tp_types +
+      "primitive P\n"
+      "  fun f[T: (HasGet ref | HasGet val)](x: T): String =>\n"
+      "    x.get[Cell[Foo box] ref]()\n";
+    TearDown();
+    SetUp();
+    TEST_ERROR(non_constructable.c_str(),
+      "function body isn't the result type");
+
+    std::string ref_only = tp_types +
+      "primitive P\n"
+      "  fun f[T: (C ref | D ref)](x: T): String =>\n"
+      "    x.get[Cell[Foo box] ref]()\n";
+    TearDown();
+    SetUp();
+    TEST_COMPILE(ref_only.c_str());
+
+    std::string val_only = tp_types +
+      "primitive P\n"
+      "  fun f[T: (C val | D val)](x: T): String =>\n"
+      "    x.get[Cell[Foo ref] ref]()\n";
+    TearDown();
+    SetUp();
+    TEST_COMPILE(val_only.c_str());
+  }
+
+  // Intersection receiver `(HasSt #read & (Marker ref | Marker val))` can
+  // dispatch `this` as `box` when instantiated with `(C ref | D val)`, so
+  // specialization `Holder[String box]` must NOT be refuted.
+  {
+    const char* isect_guard_src =
+      "class val Holder[T]\n"
+      "  new val create() => None\n"
+      "interface Marker\n"
+      "interface HasSt\n"
+      "  fun box st(): Holder[this->String ref]\n"
+      "class C is (HasSt & Marker)\n"
+      "  fun box st(): Holder[this->String ref] => Holder[this->String ref]\n"
+      "class D is (HasSt & Marker)\n"
+      "  fun box st(): Holder[this->String ref] => Holder[this->String ref]\n"
+      "primitive Spec\n"
+      "  fun check[T](x: T): U32 iftype T <: Holder[String box] => 1\n"
+      "  fun check[T](x: T): (U32 | String) => \"wrong\"\n"
+      "primitive ExploitGuard\n"
+      "  fun run[A: (HasSt #read & (Marker ref | Marker val))](x: A): String\n"
+      "  =>\n"
+      "    iftype A <: (HasSt ref | HasSt val) then\n"
+      "      Spec.check(x.st())\n"
+      "    else\n"
+      "      \"other\"\n"
+      "    end\n"
+      "actor Main\n"
+      "  new create(env: Env) => None\n";
+    TearDown();
+    SetUp();
+    TEST_ERROR(isect_guard_src, "function body isn't the result type");
+  }
+}
+
+TEST_F(IftypeTest, OpenDispatchedThisTupleEscapeFromIftype)
+{
+  // Returning `Holder[this(A)->String ref]` from `iftype A <: HasSt #read`
+  // when outer `A` can be instantiated with a tuple must reject escaping in
+  // an unannotated `let` and widen cleanly when returning `Any val` through
+  // `"ir"` with `(U8, U8)`.
+  {
+    const char* tuple_escape_let_src =
+      "class val Holder[T]\n"
+      "  new val create() => None\n"
+      "interface HasSt\n"
+      "  fun box st(): Holder[this->String ref]\n"
+      "primitive TupleEscape\n"
+      "  fun f[A](x: A): Any val =>\n"
+      "    let y =\n"
+      "      iftype A <: HasSt #read then\n"
+      "        x.st()\n"
+      "      else\n"
+      "        None\n"
+      "      end\n"
+      "    y\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    TupleEscape.f[(U8, U8)]((1, 2))\n";
+    TearDown();
+    SetUp();
+    TEST_ERROR(tuple_escape_let_src, "this value is used outside the iftype");
+
+    const char* tuple_escape_widen_src =
+      "class val Holder[T]\n"
+      "  new val create() => None\n"
+      "interface HasSt\n"
+      "  fun box st(): Holder[this->String ref]\n"
+      "primitive TupleEscape\n"
+      "  fun f[A](x: A): Any val =>\n"
+      "    iftype A <: HasSt #read then\n"
+      "      x.st()\n"
+      "    else\n"
+      "      None\n"
+      "    end\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    TupleEscape.f[(U8, U8)]((1, 2))\n";
+    TearDown();
+    SetUp();
+    DO(test_compile(tuple_escape_widen_src, "ir"));
+  }
+}
+
+TEST_F(IftypeTest, GuardSpecializationOnOpenDispatchedThisOrigins)
+{
+  {
+    const char* arrow_lhs_guard_src =
+      "class C\n"
+      "  let _s: String ref = String\n"
+      "  fun box str(): this->String ref => _s\n"
+      "interface HasC\n"
+      "  fun box get_c(): this->C ref\n"
+      "primitive Spec\n"
+      "  fun check_ref[T: Any #any](x: T): (String | U8) => 0\n"
+      "  fun check_ref[T: Any #any](x: T): String\n"
+      "    iftype T <: (String ref | String val)\n"
+      "  =>\n"
+      "    \"spec\"\n"
+      "primitive Caller\n"
+      "  fun bad[A: (HasC ref | HasC val)](a: A): String =>\n"
+      "    Spec.check_ref(a.get_c().str())\n"
+      "actor Main\n"
+      "  new create(env: Env) => None\n";
+    TearDown();
+    SetUp();
+    TEST_ERROR(arrow_lhs_guard_src, "function body isn't the result type");
+
+    const char* kept_guard_src =
+      "class val Holder[T]\n"
+      "  new val create() => None\n"
+      "interface HasH\n"
+      "  fun box h(): Holder[this->String ref]\n"
+      "primitive Spec\n"
+      "  fun check[T: Any #any](x: T): (String | U8) => 0\n"
+      "  fun check[T: Any #any](x: T): String\n"
+      "    iftype T <: Holder[String ref]\n"
+      "  =>\n"
+      "    \"ref\"\n"
+      "primitive Caller\n"
+      "  fun ok_dot[A: (HasH trn | HasH ref)](x: A): String =>\n"
+      "    Spec.check((consume x).h())\n"
+      "actor Main\n"
+      "  new create(env: Env) => None\n";
+    TearDown();
+    SetUp();
+    TEST_COMPILE(kept_guard_src);
+
+    const char* kept_guard_bad_src =
+      "class val Holder[T]\n"
+      "  new val create() => None\n"
+      "interface HasH\n"
+      "  fun box h(): Holder[this->String ref]\n"
+      "primitive Spec\n"
+      "  fun check[T: Any #any](x: T): (String | U8) => 0\n"
+      "  fun check[T: Any #any](x: T): String\n"
+      "    iftype T <: Holder[String ref]\n"
+      "  =>\n"
+      "    \"ref\"\n"
+      "primitive Caller\n"
+      "  fun bad_tilde[A: (HasH trn | HasH ref)](x: A): String =>\n"
+      "    let fn = (consume x)~h()\n"
+      "    Spec.check(fn())\n"
+      "actor Main\n"
+      "  new create(env: Env) => None\n";
+    TearDown();
+    SetUp();
+    TEST_ERROR(kept_guard_bad_src, "function body isn't the result type");
+
+    const char* alias_guard_src =
+      "class C\n"
+      "  let _s: String ref = String\n"
+      "  fun box str(): this->String ref => _s\n"
+      "class D\n"
+      "  let _s: String ref = String\n"
+      "  new val create() => None\n"
+      "  fun box str(): this->String ref => _s\n"
+      "type AliasRecv[T: C #read] is (T->C ref | D val)\n"
+      "primitive Spec\n"
+      "  fun check[T: Any #any](x: T): (String | U8) => 0\n"
+      "  fun check[T: Any #any](x: T): String\n"
+      "    iftype T <: (String val | String box)\n"
+      "  =>\n"
+      "    \"ok\"\n"
+      "primitive Caller\n"
+      "  fun ok[T: C #read](r: AliasRecv[T]): String =>\n"
+      "    Spec.check(r.str())\n"
+      "actor Main\n"
+      "  new create(env: Env) => None\n";
+    TearDown();
+    SetUp();
+    TEST_COMPILE(alias_guard_src);
   }
 }

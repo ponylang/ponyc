@@ -1790,6 +1790,128 @@ static cap_eph_mask_t arrow_combine_capsets(ast_t* arrow, capset_t l_set,
 
 static cap_eph_mask_t cap_constraint_mask_walk(ast_t* type,
   constraint_mask_memo_t* memo, visited_node_t* visited,
+  size_t* min_cycle_depth);
+static capset_t constraint_named_caps(ast_t* type,
+  constraint_mask_memo_t* memo, visited_node_t* visited,
+  size_t* min_cycle_depth);
+
+typedef struct tp_dispatch_ctx_t
+{
+  bool named_caps;
+  constraint_mask_memo_t* memo;
+  visited_node_t* visited;
+  size_t* min_cycle_depth;
+  size_t cycle_epoch;
+  alias_memo_t* dispatch_cache[2];
+  alias_memo_t* isect_cache;
+} tp_dispatch_ctx_t;
+
+static bool tp_dispatch_can_be_union(ast_t* tp_ref, void* raw_ctx)
+{
+  tp_dispatch_ctx_t* tctx = (tp_dispatch_ctx_t*)raw_ctx;
+  bool declared_only = !tctx->named_caps && tctx->memo->declared_only;
+  return viewpoint_typeparam_can_be_union(tp_ref, declared_only);
+}
+
+static bool tp_dispatch_leaf_caps(ast_t* node, token_id* caps, token_id* ephs,
+  int* count, void* raw_ctx)
+{
+  tp_dispatch_ctx_t* tctx = (tp_dispatch_ctx_t*)raw_ctx;
+  capset_t cs = CAPSET_NONE;
+  size_t leaf_cycle = SIZE_MAX;
+
+  if(tctx->named_caps)
+  {
+    cs = constraint_named_caps(node, tctx->memo, tctx->visited, &leaf_cycle);
+  } else {
+    cap_eph_mask_t m = cap_constraint_mask_walk(node, tctx->memo,
+      tctx->visited, &leaf_cycle);
+    cs = (m != 0) ? cap_eph_mask_to_capset(m) : CAPSET_NONE;
+  }
+
+  if(leaf_cycle != SIZE_MAX)
+  {
+    tctx->cycle_epoch++;
+    lower_cycle_depth(tctx->min_cycle_depth, leaf_cycle);
+  }
+
+  if(cs == CAPSET_NONE)
+    return false;
+
+  cap_member_t members[CAP_MEMBERS_MAX];
+  int n = capset_members(cs, members);
+  *count = 0;
+
+  for(int i = 0; i < n; i++)
+  {
+    caps[*count] = members[i].cap;
+    ephs[*count] = members[i].eph;
+    (*count)++;
+  }
+
+  return *count > 0;
+}
+
+static alias_memo_t** tp_dispatch_memo_slot(bool kept, bool is_isect,
+  void* raw_ctx)
+{
+  tp_dispatch_ctx_t* tctx = (tp_dispatch_ctx_t*)raw_ctx;
+  return is_isect ? &tctx->isect_cache : &tctx->dispatch_cache[kept ? 1 : 0];
+}
+
+static bool tp_dispatch_can_be_tuple(ast_t* recv, void* raw_ctx)
+{
+  tp_dispatch_ctx_t* tctx = (tp_dispatch_ctx_t*)raw_ctx;
+
+  if(!tctx->named_caps && tctx->memo->declared_only)
+    return type_can_be_tuple_declared(recv, NULL);
+
+  return type_can_be_tuple(recv, NULL);
+}
+
+static size_t tp_dispatch_cycle_epoch(void* raw_ctx)
+{
+  tp_dispatch_ctx_t* tctx = (tp_dispatch_ctx_t*)raw_ctx;
+  return tctx->cycle_epoch;
+}
+
+static uint8_t dispatch_recv_mask_top(ast_t* dispatch_node, bool named_caps,
+  constraint_mask_memo_t* memo, visited_node_t* visited,
+  size_t* min_cycle_depth)
+{
+  ast_t* recv = ast_child(dispatch_node);
+  size_t sub_cycle = SIZE_MAX;
+  tp_dispatch_ctx_t tctx = {
+    named_caps, memo, visited, &sub_cycle, 0, { NULL, NULL }, NULL
+  };
+  cap_dispatch_ops_t ops = {
+    tp_dispatch_leaf_caps,
+    tp_dispatch_can_be_union,
+    tp_dispatch_can_be_tuple,
+    NULL,
+    tp_dispatch_memo_slot,
+    NULL,
+    tp_dispatch_cycle_epoch,
+    false,
+    &tctx
+  };
+  uint8_t dm = CAP_DISPATCH_MASK_NONE;
+  bool cyc = false;
+  bool empty = false;
+
+  bool ok = cap_dispatch_mask_eval(recv, ast_dispatch_this_kept(dispatch_node),
+    &ops, NULL, &dm, &cyc, &empty);
+  lower_cycle_depth(min_cycle_depth, sub_cycle);
+
+  alias_memo_free(tctx.dispatch_cache[0]);
+  alias_memo_free(tctx.dispatch_cache[1]);
+  alias_memo_free(tctx.isect_cache);
+
+  return (ok && !cyc && !empty) ? dm : CAP_DISPATCH_MASK_NONE;
+}
+
+static cap_eph_mask_t cap_constraint_mask_walk(ast_t* type,
+  constraint_mask_memo_t* memo, visited_node_t* visited,
   size_t* min_cycle_depth)
 {
   if((type == NULL) || (ast_id(type) == TK_NONE))
@@ -1965,6 +2087,8 @@ static cap_eph_mask_t cap_constraint_mask_walk(ast_t* type,
 
     case TK_ISO:
     case TK_TRN:
+      return cap_eph_bit(ast_id(type), ast_bare_cap_eph(type));
+
     case TK_REF:
     case TK_VAL:
     case TK_BOX:
@@ -1980,6 +2104,25 @@ static cap_eph_mask_t cap_constraint_mask_walk(ast_t* type,
 
     case TK_THISTYPE:
       return cap_eph_bit(TK_CAP_READ, TK_NONE);
+
+    case TK_DISPATCHTHIS:
+    case TK_DISPATCHTHIS_KEPT:
+    {
+      uint8_t dm = dispatch_recv_mask_top(type, false, memo, visited,
+        min_cycle_depth);
+      cap_eph_mask_t out = 0;
+
+      if(dm & CAP_DISPATCH_MASK_REF)
+        out |= cap_eph_bit(TK_REF, TK_NONE);
+
+      if(dm & CAP_DISPATCH_MASK_VAL)
+        out |= cap_eph_bit(TK_VAL, TK_NONE);
+
+      if(dm & CAP_DISPATCH_MASK_BOX)
+        out |= cap_eph_bit(TK_BOX, TK_NONE);
+
+      return (out != 0) ? out : cap_eph_bit(TK_CAP_READ, TK_NONE);
+    }
 
     case TK_ARROW:
     {
@@ -4062,6 +4205,8 @@ static capset_t constraint_named_caps(ast_t* type,
 
     case TK_ISO:
     case TK_TRN:
+      return capset_of(ast_id(type), ast_bare_cap_eph(type));
+
     case TK_REF:
     case TK_VAL:
     case TK_BOX:
@@ -4077,6 +4222,25 @@ static capset_t constraint_named_caps(ast_t* type,
 
     case TK_THISTYPE:
       return CAPSET_READ;
+
+    case TK_DISPATCHTHIS:
+    case TK_DISPATCHTHIS_KEPT:
+    {
+      uint8_t dm = dispatch_recv_mask_top(type, true, memo, visited,
+        min_cycle_depth);
+      capset_t out = CAPSET_NONE;
+
+      if(dm & CAP_DISPATCH_MASK_REF)
+        out |= CAPSET_REF;
+
+      if(dm & CAP_DISPATCH_MASK_VAL)
+        out |= CAPSET_VAL;
+
+      if(dm & CAP_DISPATCH_MASK_BOX)
+        out |= CAPSET_BOX;
+
+      return (out != CAPSET_NONE) ? out : CAPSET_READ;
+    }
 
     case TK_ARROW:
     {
@@ -7279,6 +7443,136 @@ static bool write_typeargs(ast_t* ast, ast_t* typeargs, write_ctx_t* ctx)
     typeargs_meet(ast_childidx(def, 1), typeargs, ctx->opt);
 }
 
+typedef struct dispatch_tuple_ctx_t
+{
+  alias_memo_t** seen;
+  pass_opt_t* opt;
+  bool found;
+} dispatch_tuple_ctx_t;
+
+static bool dispatch_has_tuple_receiver_rec(ast_t* type, alias_memo_t** seen,
+  pass_opt_t* opt);
+
+static void dispatch_has_tuple_ctx_cb(ast_t** typep, void* env)
+{
+  dispatch_tuple_ctx_t* tc = (dispatch_tuple_ctx_t*)env;
+
+  if(!tc->found && dispatch_has_tuple_receiver_rec(*typep, tc->seen, tc->opt))
+    tc->found = true;
+}
+
+static bool dispatch_has_tuple_receiver_rec(ast_t* type, alias_memo_t** seen,
+  pass_opt_t* opt)
+{
+  if(type == NULL)
+    return false;
+
+  switch(ast_id(type))
+  {
+    case TK_DISPATCHTHIS:
+    case TK_DISPATCHTHIS_KEPT:
+    {
+      ast_t* recv = ast_child(type);
+      return type_can_be_tuple(recv, opt) ||
+        dispatch_has_tuple_receiver_rec(recv, seen, opt);
+    }
+
+    case TK_UNIONTYPE:
+    case TK_ISECTTYPE:
+    case TK_TUPLETYPE:
+      for(ast_t* c = ast_child(type); c != NULL; c = ast_sibling(c))
+      {
+        if(dispatch_has_tuple_receiver_rec(c, seen, opt))
+          return true;
+      }
+      return false;
+
+    case TK_ARROW:
+    {
+      for(ast_t* c = ast_child(type); c != NULL; c = ast_sibling(c))
+      {
+        if(dispatch_has_tuple_receiver_rec(c, seen, opt))
+          return true;
+      }
+
+      if(ast_arrow_view_ctx(type) != NULL)
+      {
+        dispatch_tuple_ctx_t tc = { seen, opt, false };
+        viewpoint_ctx_each_type(type, dispatch_has_tuple_ctx_cb, &tc);
+        return tc.found;
+      }
+
+      return false;
+    }
+
+    case TK_NOMINAL:
+    {
+      ast_t* typeargs = ast_childidx(type, 2);
+
+      for(ast_t* c = ast_child(typeargs); c != NULL; c = ast_sibling(c))
+      {
+        if(dispatch_has_tuple_receiver_rec(c, seen, opt))
+          return true;
+      }
+
+      return false;
+    }
+
+    case TK_TYPEALIASREF:
+    {
+      ast_t* typeargs = ast_childidx(type, 1);
+
+      if(typeargs != NULL)
+      {
+        for(ast_t* c = ast_child(typeargs); c != NULL; c = ast_sibling(c))
+        {
+          if(dispatch_has_tuple_receiver_rec(c, seen, opt))
+            return true;
+        }
+      }
+
+      const void* ignored = NULL;
+
+      if((*seen != NULL) && alias_memo_get(*seen, type, &ignored))
+        return false;
+
+      alias_memo_add(seen, type, NULL);
+      ast_t* unfolded = typealias_unfold_nested(type);
+
+      if(unfolded == NULL)
+        return false;
+
+      bool found = dispatch_has_tuple_receiver_rec(unfolded, seen, opt);
+      ast_free_unattached(unfolded);
+      return found;
+    }
+
+    default:
+      return false;
+  }
+}
+
+static bool dispatch_has_tuple_receiver(ast_t* type, pass_opt_t* opt)
+{
+  alias_memo_t* seen = NULL;
+  bool found = dispatch_has_tuple_receiver_rec(type, &seen, opt);
+  alias_memo_free(seen);
+  return found;
+}
+
+static bool dispatch_arrow_ctx_has_tuple_receiver(ast_t* arrow,
+  pass_opt_t* opt)
+{
+  if(ast_arrow_view_ctx(arrow) == NULL)
+    return false;
+
+  alias_memo_t* seen = NULL;
+  dispatch_tuple_ctx_t tc = { &seen, opt, false };
+  viewpoint_ctx_each_type(arrow, dispatch_has_tuple_ctx_cb, &tc);
+  alias_memo_free(seen);
+  return tc.found;
+}
+
 // write_outside for an arrow whose downgrade stays as it is.
 static void write_arrow(ast_t** astp, write_ctx_t* ctx, bool top)
 {
@@ -7295,6 +7589,10 @@ static void write_arrow(ast_t** astp, write_ctx_t* ctx, bool top)
     write_outside(&left, ctx, false);
     viewpoint_ctx_each_type(ast, write_ctx_type, ctx);
     ctx->ok = ok;
+
+    if(dispatch_has_tuple_receiver(left, ctx->opt) ||
+      dispatch_arrow_ctx_has_tuple_receiver(ast, ctx->opt))
+      ctx->ok = false;
   }
 
   bool in_val_view = ctx->in_val_view;
@@ -7444,7 +7742,9 @@ static bool fits_when_written(ast_t* original, ast_t* settled, bool supertype,
 // Replaces each narrowing of the iftype `owner` that is in the left side of an
 // arrow in `type`. An `Any` with the capability that the narrowing has in the
 // branch takes its place, because only the capability of a left side matters.
-// `view` says whether `type` is itself in the left side of an arrow.
+// A dispatched `this` that names a narrowing becomes its capability in the
+// branch, or `box` unless it has exactly one. `view` says whether `type` is
+// itself in the left side of an arrow.
 static void fix_views(ast_t* type, bool view, write_ctx_t* ctx)
 {
   if(ast_id(type) == TK_ARROW)
@@ -7452,6 +7752,22 @@ static void fix_views(ast_t* type, bool view, write_ctx_t* ctx)
     fix_views(ast_child(type), true, ctx);
     fix_views(ast_childidx(type, 1), view, ctx);
     ast_arrow_mark_provenance(type);
+    return;
+  }
+
+  if(view && ast_is_dispatch_this(type) &&
+    names_narrowing_of(type, ctx->owner))
+  {
+    token_id caps[CAP_SPLIT_MAX];
+    token_id ephs[CAP_SPLIT_MAX];
+    int count = 0;
+    token_id fixed_cap = TK_BOX;
+
+    if(viewpoint_possible_caps(type, caps, ephs, &count, ctx->opt) &&
+      (count == 1))
+      fixed_cap = caps[0];
+
+    ast_replace(&type, ast_from(type, fixed_cap));
     return;
   }
 
@@ -7669,6 +7985,15 @@ static void write_parts_outside(ast_t** astp, write_ctx_t* ctx, bool top)
     case TK_ISECTTYPE:
     case TK_TUPLETYPE:
       write_children(ast, ctx, top);
+      return;
+
+    case TK_DISPATCHTHIS:
+    case TK_DISPATCHTHIS_KEPT:
+      write_children(ast, ctx, false);
+
+      if(dispatch_has_tuple_receiver(ast, ctx->opt))
+        ctx->ok = false;
+
       return;
 
     case TK_ARROW:
@@ -9585,6 +9910,8 @@ static bool find_refused_cap(ast_t* type, refused_cap_ctx_t* ctx,
     case TK_ISECTTYPE:
     case TK_TUPLETYPE:
     case TK_ARROW:
+    case TK_DISPATCHTHIS:
+    case TK_DISPATCHTHIS_KEPT:
       for(ast_t* child = ast_child(type); child != NULL;
         child = ast_sibling(child))
       {
@@ -9872,6 +10199,11 @@ static void typeparam_current_inner(ast_t* type, ast_t* scope,
     case TK_BOX:
     case TK_TAG:
     case TK_THISTYPE:
+      break;
+
+    case TK_DISPATCHTHIS:
+    case TK_DISPATCHTHIS_KEPT:
+      typeparam_current_inner(ast_child(type), scope, strtab);
       break;
 
     // No value has one of these types, so no constraint matters.
