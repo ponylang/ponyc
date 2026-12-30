@@ -6961,7 +6961,7 @@ TEST_F(IftypeTest, AddressOfHasResultOfSelectedSpecialization)
   TearDown();
   SetUp();
   std::string wide = "use @take[None](f: @{(U8): (U8 | U16)})\n" + decls;
-  TEST_ERROR(wide.c_str(), "argument not a assignable to parameter");
+  TEST_ERROR(wide.c_str(), "argument not assignable to parameter");
 }
 
 TEST_F(IftypeTest, PartialOperatorThatSelectsTotalSpecialization)

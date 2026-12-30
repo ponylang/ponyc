@@ -11245,7 +11245,7 @@ TEST_F(TypeParamsTest, ConsumeHintForAValueWithAUnionInItsConstraint)
   static const struct { const char* body; const char* error; } cases[] =
   {
     {"    let c: C iso = x\n", "right side must be a subtype of left side"},
-    {"    @thing(x)\n", "argument not a assignable to parameter"}
+    {"    @thing(x)\n", "argument not assignable to parameter"}
   };
 
   for(const auto& c : cases)

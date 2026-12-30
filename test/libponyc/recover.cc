@@ -3150,7 +3150,7 @@ TEST_F(RecoverTest, CantAutoRecover_FfiArgument)
     "  new create(env: Env) =>\n"
     "    @take_foo(Foo)";
 
-  TEST_ERRORS_1(src1, "argument not a assignable to parameter");
+  TEST_ERRORS_1(src1, "argument not assignable to parameter");
 
   TearDown();
   SetUp();
@@ -3163,7 +3163,7 @@ TEST_F(RecoverTest, CantAutoRecover_FfiArgument)
     "  new create(env: Env) =>\n"
     "    @take_foo(if true then Foo else Foo end)";
 
-  TEST_ERRORS_1(src2, "argument not a assignable to parameter");
+  TEST_ERRORS_1(src2, "argument not assignable to parameter");
 
   TearDown();
   SetUp();

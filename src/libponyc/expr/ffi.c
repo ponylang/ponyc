@@ -309,7 +309,7 @@ static bool declared_ffi(pass_opt_t* opt, ast_t* call, ast_t* decl)
     if(!fits)
     {
       errorframe_t frame = NULL;
-      ast_error_frame(&frame, arg, "argument not a assignable to parameter");
+      ast_error_frame(&frame, arg, "argument not assignable to parameter");
 
       // At least a part of this type is the parameter's, not the argument's.
       if(!no_own_type)

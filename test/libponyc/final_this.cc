@@ -115,7 +115,7 @@ TEST_F(FinalThisTest, CantPassAPointerFieldToABoxFfiParameter)
     "  fun _final() =>\n"
     "    @box_param(_p)";
 
-  TEST_ERRORS_1(src, "argument not a assignable to parameter");
+  TEST_ERRORS_1(src, "argument not assignable to parameter");
 }
 
 TEST_F(FinalThisTest, ReadsThroughEmbedFields)
@@ -1001,7 +1001,7 @@ TEST_F(FinalThisTest, ALambdaNamedFinalReadsAPointerCaptureAsATag)
     "  fun apply(p: Pointer[U8]) =>\n"
     "    {_final()(p) => @free_box(p)}";
 
-  TEST_ERRORS_1(src, "argument not a assignable to parameter");
+  TEST_ERRORS_1(src, "argument not assignable to parameter");
 }
 
 TEST_F(FinalThisTest, AnObjectLiteralActorOrPrimitiveFinalIsUnchanged)
@@ -1102,7 +1102,7 @@ TEST_F(FinalThisTest, NotesWhyAPointerFieldIsATag)
     "  fun _final() =>\n"
     "    @box_param(_p)";
 
-  TEST_ERRORS_1(src, "argument not a assignable to parameter");
+  TEST_ERRORS_1(src, "argument not assignable to parameter");
   ASSERT_TRUE(has_note(0, pointer_note));
 }
 
@@ -1114,7 +1114,7 @@ TEST_F(FinalThisTest, NotesWhyThisIsATagAtAnFfiCall)
     "  fun _final() =>\n"
     "    @box_param(this)";
 
-  TEST_ERRORS_1(src, "argument not a assignable to parameter");
+  TEST_ERRORS_1(src, "argument not assignable to parameter");
   ASSERT_TRUE(has_note(0, this_note));
 }
 
@@ -1157,7 +1157,7 @@ TEST_F(FinalThisTest, ReadsAnAllowedFieldInAnObjectLiteralsFinal)
     "        @box_param(_p)\n"
     "    end";
 
-  TEST_ERRORS_1(src, "argument not a assignable to parameter");
+  TEST_ERRORS_1(src, "argument not assignable to parameter");
 }
 
 TEST_F(FinalThisTest, UsesThisAsATagInATraitsFinal)
