@@ -265,7 +265,7 @@ static void sanitise(ast_t** astp, pass_opt_t* opt)
     // The passes that run on the copy work out the capability from the
     // parameter's constraint. The ephemerality is part of the type, as the `!`
     // of a written `A!` is.
-    if(!is_pending_alias_capset(type))
+    if(!type_starts_with_pending_capset(type))
       type_set_start_cap(type, TK_NONE);
 
     ast_pass_record(ast_child(type), PASS_SYNTAX);

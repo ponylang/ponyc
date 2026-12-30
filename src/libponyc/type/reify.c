@@ -418,6 +418,7 @@ typedef struct pending_capset_ctx_t
   token_id cap;
   token_id eph;
   ast_t* ref;
+  bool strip_arrows;
   pass_opt_t* opt;
   size_t steps;
   alias_memo_t* memo;
@@ -625,8 +626,9 @@ static ast_t* apply_pending_capset_to_type_rec(ast_t* type,
       ast_t* r_right = apply_pending_capset_to_type_rec(right, ctx, hit_cycle);
 
       // As in apply_cap_to_type (typealias.c), the set replaces the changes
-      // that the arrow records, and leaves a written viewpoint.
-      if(viewpoint_recorded_type(type) != NULL)
+      // that the arrow records, and leaves a written viewpoint unless
+      // strip_arrows is set (for constraint upper bounds).
+      if(ctx->strip_arrows || (viewpoint_recorded_type(type) != NULL))
         return r_right;
 
       if(arrow_mods_empty(type))
@@ -643,12 +645,14 @@ static ast_t* apply_pending_capset_to_type_rec(ast_t* type,
   }
 }
 
-static ast_t* apply_pending_capset_to_type(ast_t* type, token_id cap,
-  token_id eph, ast_t* ref, pass_opt_t* opt)
+ast_t* apply_pending_capset_to_type(ast_t* type, token_id cap,
+  token_id eph, ast_t* ref, bool strip_arrows, pass_opt_t* opt)
 {
   pony_assert(is_cap_set(cap));
   unfold_scope_begin();
-  pending_capset_ctx_t ctx = { cap, eph, ref, opt, 0, NULL, NULL, NULL };
+  pending_capset_ctx_t ctx = {
+    cap, eph, ref, strip_arrows, opt, 0, NULL, NULL, NULL
+  };
   bool hit_cycle = false;
   ast_t* r = apply_pending_capset_to_type_rec(type, &ctx, &hit_cycle);
   unfold_scope_end();
@@ -750,14 +754,32 @@ static void scan_reified_typearg_needs(ast_t* type, bool* need_canon,
 ast_t* reify_typeparamref_typearg(ast_t* ref, ast_t* typearg, pass_opt_t* opt)
 {
   ast_t* orig_typearg = typearg;
+  ast_t* pending_base = NULL;
   ast_t* result = NULL;
 
-  if(is_pending_alias_capset(ref))
+  if(type_starts_with_pending_capset(ref))
   {
-    token_id cap = type_start_cap(ref);
-    token_id eph = type_eph(ref);
-    cap_aliasing(&cap, &eph);
-    result = apply_pending_capset_to_type(typearg, cap, eph, ref, opt);
+    token_id cap;
+    token_id eph;
+
+    if(cap_typeparam_pending_start(ref, &cap, &eph))
+    {
+      pending_base = apply_pending_capset_to_type(typearg, cap, eph, ref,
+        false, opt);
+
+      if(cap_series_empty(ref))
+      {
+        result = pending_base;
+        pending_base = NULL;
+      } else if(pending_base != NULL) {
+        typearg = pending_base;
+      }
+    }
+  }
+
+  if(result != NULL)
+  {
+    // Empty pending alias capset: already complete.
   } else if(cap_series_eph_only(ref)) {
     result = apply_eph_changes(typearg, ref, opt);
   } else {
@@ -788,6 +810,9 @@ ast_t* reify_typeparamref_typearg(ast_t* ref, ast_t* typearg, pass_opt_t* opt)
       result = modified;
     }
   }
+
+  if((pending_base != NULL) && (result != pending_base))
+    ast_free_unattached(pending_base);
 
   if(result != NULL)
   {
@@ -911,7 +936,7 @@ static void reify_typeparamref(pass_opt_t* opt, ast_t** astp, ast_t* typeparams,
 
   ast_t* orig_typearg = typearg;
   bool needs_reduce = !cap_series_empty(ast) || (type_eph(ast) != TK_NONE) ||
-    is_pending_alias_capset(ast);
+    type_starts_with_pending_capset(ast);
   bool arg_in_typeargs = in_typeargs || viewpoint_in_typeargs(ast);
   ast_t* reduced = NULL;
 

@@ -9255,3 +9255,148 @@ TEST_F(AliasTest, ViewpointCorrelationSplitBudgetExhaustionFallback)
   ASSERT_TRUE(big_has_tag);
   ast_free_unattached(u_big);
 }
+
+TEST_F(AliasTest, PendingAliasCapsetUpperBoundsValid)
+{
+  const char* src =
+    "trait T1\n"
+    "trait T2\n"
+    "type Any8[X: #any*] is X\n"
+    "type U is (T1 ref | T2 val)\n"
+    "class NeedAny[A: Any #any]\n"
+    "class NeedAnyStar[A: Any #any*]\n"
+    "class NeedSend[A: Any #send]\n"
+    "class NeedSendStar[A: Any #send*]\n"
+    "class NeedT12Read[A: (T1 #read | T2 #read)]\n"
+    "class NeedT12Box[A: (T1 box | T2 box)]\n"
+    "class NeedShare[A: Any #share]\n"
+    "class NeedIsect[A: (T1 #read & T2 #read)]\n"
+    "class NeedIsoStar[A: Any #send*]\n"
+    "class NeedTag[A: Any tag]\n"
+    "class SameBox[X: Any box, A: X]\n"
+    "class CheckSub[Super: Any #any, Sub: Super]\n"
+    "type LRead[X: Any #any] is {[A: X #read](NeedAny[A]): None}\n"
+    "type LAny8Star[X: Any #any] is {[A: Any8[X] #any*](NeedAnyStar[A]): None}\n"
+    "type LSendStar[X: Any #any] is {[A: X #send*](NeedSendStar[A], NeedSendStar[A^]): None}\n"
+    "type LSendStarBang[X: Any #any] is {[A: Any8[X] #send*!](NeedSend[A]): None}\n"
+    "type LUnionRead[X: U] is {[A: X #read](NeedT12Read[A]): None}\n"
+    "type LUnionBox[X: (T1 ref | T2 val)] is {[A: X #send](NeedT12Box[A box]): None}\n"
+    "type LUnionView[X: (T1 ref | T2 val)] is {[A: X #send](NeedShare[box->A]): None}\n"
+    "type LIsect[X: (T1 ref & T2 ref)] is {[A: X #read](NeedIsect[A]): None}\n"
+    "type LChained[X: Any #any] is {[A: X #read, B: A](NeedAny[B]): None}\n"
+    "type LConvEph[X: Any #any] is {[A: X #send](NeedIsoStar[A iso^], NeedTag[A iso!]): None}\n"
+    "type LSameBox[X: Any box] is {[A: X #send](SameBox[X, A box]): None}\n"
+    "type RetRead[X: Any #any] is {[A: X #read](A): A}\n"
+    "type RetBox[X: Any #any] is {[A: X #read](A): X box}\n"
+    "type RetSend[X: Any tag] is {[A: X #send](A): A}\n"
+    "type RetTag[X: Any tag] is {[A: X #send](A): X}\n"
+    "type SubPending[X: Any #any] is {[A: X #read](A): None}\n"
+    "type SuperPending[X: Any #any] is {[A: X #any](A): None}\n"
+    "type CheckReadToBox[X: Any #any] is CheckSub[RetBox[X], RetRead[X]]\n"
+    "type CheckSendToTag[X: Any tag] is CheckSub[RetTag[X], RetSend[X]]\n"
+    "type CheckPendingSub[X: Any #any] is CheckSub[SubPending[X], SuperPending[X]]\n"
+    "primitive P\n"
+    "  fun read_to_box(f: RetRead[T1 ref]): RetBox[T1 ref] => f\n"
+    "  fun send_to_tag(f: RetSend[T1 tag]): RetTag[T1 tag] => f\n"
+    "  fun pending_sub(f: SuperPending[T1 ref]): SubPending[T1 ref] => f\n"
+    "  fun send_star_bang(f: LSendStarBang[T1 ref]) => None\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(AliasTest, PendingAliasCapsetUpperBoundsInvalid)
+{
+  const char* cases[] = {
+    // X #any is independent of X's capability.
+    "class Same[X: Any #any, A: X]\n"
+    "type L[X: Any #any] is {[A: X #any](Same[X, A]): None}\n",
+
+    // X #read is also independent of X's capability.
+    "class Same[X: Any #any, A: X]\n"
+    "type L[X: Any #any] is {[A: X #read](Same[X, A]): None}\n",
+
+    // Chained B: A where A: X #read must still step through the pending capset.
+    "class Same[X: Any #any, B: X]\n"
+    "type L[X: Any #any] is {[A: X #read, B: A](Same[X, B]): None}\n",
+
+    // Intersection narrowing (X #read & Any val) must keep pending origin.
+    "class Same[X: Any #any, A: X]\n"
+    "type L[X: Any #any] is {[A: (X #read & Any val)](Same[X, A]): None}\n",
+
+    // Pending capset has no lower bound: Same[A, X] must be rejected.
+    "class Same[A: Any #any, B: A]\n"
+    "type L[X: Any #any] is {[A: X #any](Same[A, X]): None}\n",
+
+    // Warm the subtype cache with Same[X, X] before checking Same[X, A].
+    "class Same[X: Any #any, A: X]\n"
+    "type L[X: Any #any] is {[A: X #any](Same[X, X], Same[X, A]): None}\n",
+
+    // Under CHECK_CAP_EQ, #read is not in constraint box and #send is not in tag.
+    "class Same[X: Any #any, A: X]\n"
+    "type L[X: Any #any] is {[A: X #read](Same[X box, A]): None}\n",
+
+    "class Same[X: Any tag, A: X]\n"
+    "type L[X: Any tag] is {[A: X #send](Same[X, A]): None}\n",
+
+    // Reversed pending capset subtyping and invalid CHECK_CAP_SUB while X is pending.
+    "class CheckSub[Super: Any #any, Sub: Super]\n"
+    "type SubPending[X: Any #any] is {[A: X #read](A): None}\n"
+    "type SuperPending[X: Any #any] is {[A: X #any](A): None}\n"
+    "type Bad[X: Any #any] is CheckSub[SuperPending[X], SubPending[X]]\n",
+
+    "class CheckSub[Super: Any #any, Sub: Super]\n"
+    "type RetRead[X: Any #any] is {[A: X #read](A): A}\n"
+    "type RetRef[X: Any #any] is {[A: X #read](A): X ref}\n"
+    "type Bad[X: Any #any] is CheckSub[RetRef[X], RetRead[X]]\n",
+
+    // A box / box->A after X #send must keep T1 from X's union constraint.
+    "trait T1\n"
+    "trait T2\n"
+    "class Need2[A: T2 box]\n"
+    "type L[X: (T1 ref | T2 val)] is {[A: X #send](Need2[A box]): None}\n",
+
+    "trait T1\n"
+    "trait T2\n"
+    "class Need2[A: T2 #share]\n"
+    "type L[X: (T1 ref | T2 val)] is {[A: X #send](Need2[box->A]): None}\n",
+
+    // Ephemeral #send* must not satisfy non-ephemeral #send.
+    "class NeedSend[A: Any #send]\n"
+    "type L[X: Any #any] is {[A: X #send*](NeedSend[A]): None}\n",
+
+    // Post-conversion ^ on A iso^ is rejected by non-ephemeral Any iso.
+    "class NeedIso[A: Any iso]\n"
+    "type L[X: Any #any] is {[A: X #send](NeedIso[A iso^]): None}\n",
+
+    // Post-conversion aliasing on A iso! produces tag, not iso.
+    "class NeedIso[A: Any iso]\n"
+    "type L[X: Any #any] is {[A: X #send](NeedIso[A iso!]): None}\n",
+
+    // Recorded changes on A: X #send do not match X's independent capability.
+    "class Same[X: Any #any, A: X]\n"
+    "type L[X: Any #any] is {[A: X #send](Same[X, A box]): None}\n",
+
+    "class Same[X: Any #any, A: X]\n"
+    "type L[X: Any #any] is {[A: X #send](Same[X, box->A]): None}\n",
+
+    // Double aliasing through chained B: A!, C: B! must not drop T2 ref.
+    "trait T1\n"
+    "trait T2\n"
+    "class Need1[Z: T1 #send]\n"
+    "type L[X: (T1 #send* | T2 ref)] is {[A: X #send*, B: A!, C: B!](Need1[C]): None}\n",
+
+    // Viewpoint pair-splitting must not correlate A: X #read with X.
+    "class Foo\n"
+    "  var x: U32 = 0\n"
+    "class CheckSub[Super: Any #any, Sub: Super]\n"
+    "type Bad[X: Foo #read] is {[A: X #read](CheckSub[A, X->A]): None}\n",
+  };
+
+  for(const char* src : cases)
+  {
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_ERRORS_1(src, "type argument is outside its constraint");
+  }
+}

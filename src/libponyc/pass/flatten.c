@@ -1766,7 +1766,7 @@ static void rebind_to_narrowings(ast_t* type, ast_t* owner)
     {
       ast_setdata(type, narrowing);
       // The capability comes from the constraint of what it names.
-      if(!is_pending_alias_capset(type))
+      if(!type_starts_with_pending_capset(type))
         type_set_start_cap(type, TK_NONE);
     }
   }
@@ -1932,7 +1932,7 @@ static bool is_alias_lambda_constraint_param(ast_t* ast, pass_opt_t* opt)
 
 ast_result_t flatten_typeparamref(pass_opt_t* opt, ast_t* ast)
 {
-  if(is_pending_alias_capset(ast))
+  if(type_starts_with_pending_capset(ast))
   {
     if(is_alias_lambda_constraint_param(ast, opt))
       return AST_OK;

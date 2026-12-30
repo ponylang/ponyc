@@ -3671,12 +3671,16 @@ static ast_t* counted_form(ast_t* type, pass_opt_t* opt)
     (!isolated || !cap_has_iso_or_trn(type_start_cap(end))))
   {
     token_id start = type_start_cap(end);
+    bool pending = type_starts_with_pending_capset(end);
     type_clear_changes(end);
 
     // A `^` on a #any* or a #send* counts as one of its changes, so remove it
     // before setting the capability.
     type_set_eph(end, TK_NONE);
     type_set_start_cap(end, start);
+
+    if(pending && is_cap_set(start))
+      ast_setflag(ast_childidx(end, 1), AST_FLAG_WRITTEN_CAP);
   }
 
   normalize_deferred_arrows(&r, opt);
@@ -6759,7 +6763,9 @@ static void replace_type_impl(ast_t** astp, ast_t* target, ast_t* with,
         ast_t* left_def = (ast_t*)ast_data(ast);
         token_id eph = type_eph(ast);
 
-        if(type_start_cap(ast) == type_start_cap(target))
+        if((type_start_cap(ast) == type_start_cap(target)) &&
+          (type_starts_with_pending_capset(ast) ==
+            type_starts_with_pending_capset(target)))
         {
           ast_t* left_root = typeparam_root(left_def);
 
@@ -6911,6 +6917,10 @@ ast_t* viewpoint_reifytypeparam(ast_t* type, ast_t* typeparamref,
   pass_opt_t* opt)
 {
   pony_assert(ast_id(typeparamref) == TK_TYPEPARAMREF);
+
+  if(type_starts_with_pending_capset(typeparamref))
+    return NULL;
+
   // A case split enumerates what the type argument's capability can be,
   // which is the start.
   token_id cap = type_start_cap(typeparamref);
@@ -6977,6 +6987,9 @@ static capset_t caps_given(ast_t* type, ast_t* root, capset_t given,
 
     case TK_TYPEPARAMREF:
     {
+      if(type_starts_with_pending_capset(type))
+        return CAPSET_NONE;
+
       cap_member_t starts[CAP_MEMBERS_MAX];
       int count = capset_members(
         def_caps_given((ast_t*)ast_data(type), root, given, seen), starts);
@@ -7068,6 +7081,9 @@ static capset_t member_caps(ast_t* ref, cap_member_t member)
 // an earlier split can give `ref` another one.
 static int ref_starts(ast_t* ref, cap_member_t* members)
 {
+  if(type_starts_with_pending_capset(ref))
+    return 0;
+
   token_id cap = type_start_cap(ref);
 
   if(is_cap_set(cap))
@@ -7135,6 +7151,9 @@ static void add_bounds(ast_t* type, astlist_t** defs)
 
     case TK_TYPEPARAMREF:
     {
+      if(type_starts_with_pending_capset(type))
+        return;
+
       ast_t* def = (ast_t*)ast_data(type);
 
       if(astlist_find(*defs, def))
@@ -7180,6 +7199,9 @@ static bool same_root(ast_t* a, ast_t* b)
 static bool check_refs_link(pair_split_t* s, ast_t* a, capset_t a_caps,
   ast_t* b, capset_t b_caps, bool check_fit)
 {
+  if(type_starts_with_pending_capset(a) || type_starts_with_pending_capset(b))
+    return check_fit;
+
   if(s->match_same_root && same_root(a, b))
     return !check_fit || ((a_caps & b_caps) != CAPSET_NONE);
 
@@ -7254,7 +7276,9 @@ static bool ref_list_contains_same(astlist_t* list, ast_t* ref)
     ast_t* existing = astlist_data(p);
 
     if(same_root(existing, ref) &&
-      (type_start_cap(existing) == type_start_cap(ref)))
+      (type_start_cap(existing) == type_start_cap(ref)) &&
+      (type_starts_with_pending_capset(existing) ==
+        type_starts_with_pending_capset(ref)))
       return true;
   }
 
@@ -7270,7 +7294,9 @@ static void ref_list_add_narrowest(astlist_t** list, ast_t* ref)
     ast_t* existing = astlist_data(p);
 
     if(!same_root(existing, ref) ||
-      (type_start_cap(existing) != type_start_cap(ref)))
+      (type_start_cap(existing) != type_start_cap(ref)) ||
+      (type_starts_with_pending_capset(existing) !=
+        type_starts_with_pending_capset(ref)))
       continue;
 
     capset_t old_set = typeparam_capset((ast_t*)ast_data(existing));
@@ -7349,7 +7375,12 @@ static void add_linked(pair_split_t* s, astlist_t* refs)
         known = ref_list_contains_same(s->refs, ref);
       } else {
         for(astlist_t* q = s->refs; !known && (q != NULL); q = astlist_next(q))
-          known = same_root(ref, astlist_data(q));
+        {
+          ast_t* existing = astlist_data(q);
+          known = same_root(ref, existing) &&
+            (type_starts_with_pending_capset(ref) ==
+              type_starts_with_pending_capset(existing));
+        }
       }
 
       if(known)
@@ -9098,8 +9129,8 @@ static void rebind_typeparamref(ast_t* ref, ast_t* def)
   // A narrowing gives a reference its capability too. Explicitly written
   // capabilities (including capability sets) and case-split capabilities stay.
   bool has_conv = cap_series_has_conversion(ref);
-  bool can_rebind_cap = !ast_checkflag(ast_childidx(ref, 1),
-    AST_FLAG_WRITTEN_CAP) || has_conv;
+  bool can_rebind_cap = !type_starts_with_pending_capset(ref) &&
+    (!ast_checkflag(ast_childidx(ref, 1), AST_FLAG_WRITTEN_CAP) || has_conv);
   bool rebind_cap = false;
   bool absorbed_star_alias = false;
 
@@ -9796,6 +9827,24 @@ static bool possible_caps_rec(ast_t* type, this_caps_t this_caps,
         for(int i = 0; i < s_count; i++)
         {
           if(!add_cap_pair(s_caps[i], s_ephs[i], caps, ephs, count))
+            return false;
+        }
+
+        return true;
+      }
+
+      if((ast_id(type) == TK_TYPEPARAMREF) &&
+        type_starts_with_pending_capset(type))
+      {
+        cap_member_t members[CAP_MEMBERS_MAX];
+        int n = 0;
+
+        if(!cap_typeparam_possible_caps(type, members, &n))
+          return false;
+
+        for(int i = 0; i < n; i++)
+        {
+          if(!add_cap_pair(members[i].cap, members[i].eph, caps, ephs, count))
             return false;
         }
 

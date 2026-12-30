@@ -456,7 +456,8 @@ bool cap_series_append(ast_t* dst, ast_t* src);
 
 /**
  * Whether two types have the same recorded changes (and, when non-empty, the
- * same starting ephemerality), ignoring where in the source they were made.
+ * same starting ephemerality) and the same pending alias capset origin (and
+ * starting capset when pending), ignoring where in the source they were made.
  */
 bool cap_series_equal(ast_t* a, ast_t* b);
 
@@ -472,19 +473,23 @@ void cap_series_eph_triple(ast_t* type, ast_t** out_next, token_id* f_eph,
 
 /**
  * Whether two types record the same capability and ephemerality changes,
- * independent of their starting or cached result capabilities. Treats
- * equivalent recorded and unrecorded `!` or `^` modifiers as equal.
+ * independent of their starting or cached result capabilities except when
+ * either starts with a pending alias capset (in which case both must start
+ * with the same pending capset). Treats equivalent recorded and unrecorded
+ * `!` or `^` modifiers as equal.
  */
 bool cap_changes_equal(ast_t* a, ast_t* b);
 
 /**
  * Replay the capability and ephemerality changes of a TK_TYPEPARAMREF on a
  * single concrete starting capability and ephemerality `start`, matching
- * reification (`reify_typeparamref_typearg` and `cap_series_append`). Writes
- * the distinct `(cap, eph)` results into `caps` and `ephs` (each with room for
+ * reification (`reify_typeparamref_typearg` and `cap_series_append`). When
+ * `type_starts_with_pending_capset(type)` is true, `start` is ignored and the
+ * pending capset's own possible capabilities are returned instead. Writes the
+ * distinct `(cap, eph)` results into `caps` and `ephs` (each with room for
  * CAP_SPLIT_MAX) and stores their number in `*count`. Returns false if
- * `start.cap` is TK_NONE, a conversion gives TK_NONE, a view has no result, or
- * any step exceeds CAP_SPLIT_MAX.
+ * `start.cap` is TK_NONE (for non-pending types), a conversion gives TK_NONE,
+ * a view has no result, or any step exceeds CAP_SPLIT_MAX.
  */
 bool cap_param_replay_split(ast_t* type, cap_member_t start, token_id* caps,
   token_id* ephs, int* count);
@@ -611,19 +616,53 @@ bool is_bare_nominal(ast_t* type);
 bool cap_compatible_with_bare(token_id cap);
 
 /**
- * Whether `type` is a TK_TYPEPARAMREF carrying an unapplied written capability
- * set. That's valid only on an alias's type parameter, until a type argument
- * replaces it: if the set is written on it in a constraint of a lambda type in
- * the alias, or if a reference to the alias has #send* or #any*. Another set on
- * a reference is a recorded change, and this is false for it.
+ * Whether `type` is a TK_TYPEPARAMREF that starts with a pending alias
+ * capability set, either directly or before its recorded capability changes.
  */
-bool is_pending_alias_capset(ast_t* type);
+bool type_starts_with_pending_capset(ast_t* type);
+
+/**
+ * Decode the pre-series capability set and ephemerality (after `cap_aliasing`)
+ * for a TK_TYPEPARAMREF with `type_starts_with_pending_capset(type)`. Returns
+ * false if the starting capability is TK_NONE.
+ */
+bool cap_typeparam_pending_start(ast_t* type, token_id* out_cap,
+  token_id* out_eph);
+
+/**
+ * Whether `type` is a pending-capset TK_TYPEPARAMREF that reifies to a
+ * capability set constraint (rather than a single concrete capability or a
+ * viewpoint whose viewing side is itself a capability set).
+ */
+bool cap_typeparam_is_capset_constraint(ast_t* type);
+
+/**
+ * Return the bitmask of all possible `(cap, eph)` members of a TK_TYPEPARAMREF
+ * `type`, handling both empty and non-empty cap series and post-conversion
+ * ephemerality when `!cap_series_owns_eph(type)`. Returns CAPSET_NONE if `type`
+ * has no capability or replay fails.
+ */
+capset_t cap_typeparam_possible_capset(ast_t* type);
+
+/**
+ * Expand all possible `(cap, eph)` members of a TK_TYPEPARAMREF `type` into
+ * `out` (which must have room for CAP_MEMBERS_MAX entries) and store the count
+ * in `*count`. Returns false if `type` has no capability or replay fails.
+ */
+bool cap_typeparam_possible_caps(ast_t* type, cap_member_t* out, int* count);
+
+/**
+ * Narrow the starting capability of `type` to `cap`. For a pending alias
+ * capset narrowed to a concrete capability, records a CAPENTRY_ALIAS
+ * conversion so `type_starts_with_pending_capset` stays true; otherwise calls
+ * `type_set_start_cap`.
+ */
+void type_narrow_start_cap(ast_t* type, token_id cap);
 
 /**
  * Give `type`, a TK_TYPEPARAMREF that the caller owns, the capability set `cap`
  * and the `!` or `^` in `eph` in place of everything that was on it, so that
- * is_pending_alias_capset is true for it. A `^` with #send* or #any* is a
- * recorded change, and is_pending_alias_capset is false then.
+ * `type_starts_with_pending_capset` is true for it.
  */
 void type_set_pending_capset(ast_t* type, token_id cap, token_id eph);
 
