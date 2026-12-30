@@ -308,7 +308,7 @@ token_t* token_dup(token_t* token);
 
 /** Create a duplicate of the given token and set the ID.
   * The duplicate must be freed later with token_free().
-  * This is equivalent to calling token_dup() followed by token_set_id().
+  * The duplicate has no recorded capability or return type omissions.
   */
 token_t* token_dup_new_id(token_t* token, token_id id);
 
@@ -395,6 +395,12 @@ size_t token_line_position(token_t* token);
 /// Zero for tokens whose length was not recorded (e.g. abstract/compound
 /// tokens created by the parser).
 size_t token_length(token_t* token);
+
+// The syntax pass records omissions on the function or nominal token.
+// Copies keep them, but token_dup_new_id starts a new node.
+void token_set_omissions(token_t* token, bool cap, bool result);
+bool token_omitted_cap(token_t* token);
+bool token_omitted_result(token_t* token);
 
 /// Report whether a real newline character separated this token from the
 /// previously emitted one. Set by the lexer; used by the parser to detect

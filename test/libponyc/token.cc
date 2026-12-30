@@ -109,3 +109,37 @@ TEST_F(TokenTest, PrintAstStringWithLargestPoolClassLength)
   std::string str(1024 * 1024, 'a');
   print_string_ast(str.c_str(), str.size());
 }
+
+
+TEST_F(TokenTest, OmittedSyntaxBelongsToCopiesOnly)
+{
+  ast_t* method = ast_blank(TK_FUN);
+  ast_t* cap = ast_blank(TK_NONE);
+  ast_t* result = ast_blank(TK_NONE);
+  ast_record_omissions(method, cap, result);
+
+  ast_t* copy = ast_dup(method);
+  EXPECT_TRUE(ast_omitted_cap(copy));
+  EXPECT_TRUE(ast_omitted_result(copy));
+
+  ast_t* generated[] = {
+    ast_from(method, TK_FUN),
+    ast_from_string(method, "name", tab),
+    ast_from_capentry(method, 0, 0),
+    ast_from_argindex(method, 0),
+    ast_from_int(method, 1),
+    ast_from_float(method, 1.0)
+  };
+
+  for(ast_t* node : generated)
+  {
+    EXPECT_FALSE(ast_omitted_cap(node));
+    EXPECT_FALSE(ast_omitted_result(node));
+    ast_free(node);
+  }
+
+  ast_free(copy);
+  ast_free(result);
+  ast_free(cap);
+  ast_free(method);
+}

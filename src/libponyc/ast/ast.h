@@ -467,6 +467,13 @@ void ast_setsend(ast_t* ast);
 bool ast_mightsend(ast_t* ast);
 void ast_setmightsend(ast_t* ast);
 void ast_clearmightsend(ast_t* ast);
+
+// Record what the parser left out before later passes supply defaults.
+// A nominal has no result child. Pass NULL for it.
+void ast_record_omissions(ast_t* ast, ast_t* cap, ast_t* result);
+bool ast_omitted_cap(ast_t* ast);
+bool ast_omitted_result(ast_t* ast);
+
 void ast_inheritflags(ast_t* ast);
 void ast_inheritflags_from(ast_t* ast, ast_t* child);
 int ast_checkflag(ast_t* ast, uint32_t flag);
