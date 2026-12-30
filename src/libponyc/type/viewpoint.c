@@ -9,6 +9,7 @@
 #include "written_type.h"
 #include "../ast/astbuild.h"
 #include "../pass/names.h"
+#include "../pass/traits.h"
 #include "../pkg/program.h"
 #include "../../libponyrt/ds/fun.h"
 #include "../../libponyrt/ds/hash.h"
@@ -6689,8 +6690,11 @@ ast_t* viewpoint_this_as_receiver(ast_t* type, pass_opt_t* opt)
 
 // Whether `ref` refers to a type parameter that stands for an enclosing `this`
 // that is never ref.
-static bool is_this_never_ref(ast_t* ref)
+static bool is_this_never_ref(ast_t* ref, pass_opt_t* opt)
 {
+  if((opt != NULL) && opt->check.isect_allow_this_ref)
+    return false;
+
   ast_t* def = (ast_t*)ast_data(ref);
   return (ast_id(ref) == TK_TYPEPARAMREF) && (def != NULL) &&
     ast_checkflag(def, AST_FLAG_THIS_NEVER_REF);
@@ -6715,7 +6719,7 @@ ast_t* viewpoint_reifytypeparam(ast_t* type, ast_t* typeparamref,
   for(int i = 0; i < count; i++)
   {
     if((cap == TK_CAP_READ) && (members[i].cap == TK_REF) &&
-      is_this_never_ref(typeparamref))
+      is_this_never_ref(typeparamref, opt))
       continue;
 
     ast_append(tuple, replace_typeparam(type, typeparamref, opt, members[i]));
@@ -7183,7 +7187,7 @@ static void split_pair(pair_split_t* s, astlist_t* refs, split_choice_t* prev,
   for(int i = 0; !s->split_exceeded && (i < count); i++)
   {
     if((type_start_cap(ref) == TK_CAP_READ) && (members[i].cap == TK_REF) &&
-      is_this_never_ref(ref))
+      is_this_never_ref(ref, s->opt))
       continue;
 
     split_choice_t choice = {ref, member_caps(ref, members[i]), prev};
@@ -7298,9 +7302,31 @@ bool viewpoint_this_can_be_ref(pass_opt_t* opt)
   if((opt == NULL) || opt->check.comparing_methods)
     return true;
 
-  // A primitive is never ref, so in its box methods `this` is val or box.
+  // A primitive is never ref, so in its own box methods `this` is val or box.
+  // A trait-inherited method is checked for any implementing type, which may
+  // be ref.
   ast_t* entity = opt->check.frame->type;
-  return (entity == NULL) || (ast_id(entity) != TK_PRIMITIVE);
+  return (entity == NULL) || (ast_id(entity) != TK_PRIMITIVE) ||
+    method_written_in_trait(entity, opt->check.frame->method);
+}
+
+bool viewpoint_entity_has_this_never_ref(ast_t* entity)
+{
+  if(entity == NULL)
+    return false;
+
+  ast_t* typeparams = ast_childidx(entity, 1);
+
+  if((typeparams == NULL) || (ast_id(typeparams) != TK_TYPEPARAMS))
+    return false;
+
+  for(ast_t* tp = ast_child(typeparams); tp != NULL; tp = ast_sibling(tp))
+  {
+    if(ast_checkflag(tp, AST_FLAG_THIS_NEVER_REF))
+      return true;
+  }
+
+  return false;
 }
 
 void mark_enclosing_this(ast_t* type)
@@ -8924,8 +8950,8 @@ static bool possible_caps_rec(ast_t* type, token_id this_cap,
 
         for(int i = 0; i < start_count; i++)
         {
-          if((start_count > 1) && (starts[i].cap == TK_REF) &&
-            is_this_never_ref(type))
+          if((mode != POSSIBLE_CAPS_DECLARED) && (start_count > 1) &&
+            (starts[i].cap == TK_REF) && is_this_never_ref(type, opt))
             continue;
 
           if(starts[i].eph == TK_NONE)
@@ -8952,9 +8978,6 @@ static bool possible_caps_rec(ast_t* type, token_id this_cap,
 
       for(int i = 0; i < n; i++)
       {
-        if((members[i].cap == TK_REF) && is_this_never_ref(type))
-          continue;
-
         if(!add_cap_pair(members[i].cap, members[i].eph, caps, ephs, count))
           return false;
       }

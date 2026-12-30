@@ -19116,3 +19116,226 @@ TEST_F(LambdaTest, PartialApplicationDefaultArgWithThisViewpointCompiles)
 
   TEST_COMPILE(src);
 }
+
+
+TEST_F(LambdaTest, PrimitiveThisNeverRefInLambdaTypesAndSubtype)
+{
+  const char* src =
+    "class val ValOrTag[A: (String val | String tag)]\n"
+    "trait val NeedNoRef[X: (String val | String box)]\n"
+    "interface HasVal[A]\n"
+    "  fun get(): A\n"
+    "interface TagI\n"
+    "  fun tag t()\n"
+    "class BoxHolder[A: Any val] is (HasVal[A] & TagI)\n"
+    "  let _a: A\n"
+    "  new create(a: A) => _a = a\n"
+    "  fun get(): A => _a\n"
+    "  fun tag t() => None\n"
+    "primitive P\n"
+    "  fun f(): U64 =>\n"
+    "    let g: {(): this->String ref} = {(): String val => \"hello\"}\n"
+    "    let s: String box = g()\n"
+    "    let g2: {(this->String ref): None} = {(x) => None}\n"
+    "    let h: {(String val): None} = g2\n"
+    "    h(\"a\")\n"
+    "    let vt: {(ValOrTag[this->String iso]): None} = {(x) => None}\n"
+    "    vt(ValOrTag[this->String iso])\n"
+    "    let cap_l = {()(x: None =\n"
+    "      (let cf: {(ValOrTag[this->String iso]): None} = {(y) => None}\n"
+    "        cf(ValOrTag[this->String iso]))) => x}\n"
+    "    cap_l()\n"
+    "    let ok_isect: {((NeedNoRef[this->String val] val & Any val)): None} =\n"
+    "      {(x) => None}\n"
+    "    let o = object\n"
+    "      let r: None =\n"
+    "        (let fn: {(ValOrTag[this->String iso]): None} = {(y) => None}\n"
+    "          fn(ValOrTag[this->String iso]))\n"
+    "    end\n"
+    "    let isect: (HasVal[String val] & TagI) = BoxHolder[String val](\"a\")\n"
+    "    let isect_sub: HasVal[this->String ref] = isect\n"
+    "    isect_sub.get()\n"
+    "    1\n"
+    "  fun box spec[A](x: A) => None\n"
+    "  fun box spec[A](x: A) iftype A <: U32 =>\n"
+    "    let mg: {(ValOrTag[this->String iso]): None} = {(y) => None}\n"
+    "    mg(ValOrTag[this->String iso])\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    P.f()\n"
+    "    P.spec[U32](1)\n";
+
+  DO(test_compile(src, "ir"));
+
+  const struct
+  {
+    const char* name;
+    const char* src;
+    const char* err;
+  } bad_cases[] = {
+    {"class_return",
+      "class C\n"
+      "  fun f() =>\n"
+      "    let g: {(): this->String ref} = {(): String val => \"hello\"}\n",
+      "right side must be a subtype of left side"},
+    {"class_param",
+      "class C\n"
+      "  fun f() =>\n"
+      "    let g: {(this->String ref): None} = {(x) => None}\n"
+      "    let h: {(String val): None} = g\n",
+      "right side must be a subtype of left side"},
+    {"class_isect_sub_interface",
+      "interface HasVal[A]\n"
+      "  fun get(): A\n"
+      "interface TagI\n"
+      "  fun tag t()\n"
+      "class BoxHolder[A: Any val] is (HasVal[A] & TagI)\n"
+      "  let _a: A\n"
+      "  new create(a: A) => _a = a\n"
+      "  fun get(): A => _a\n"
+      "  fun tag t() => None\n"
+      "class C\n"
+      "  fun f() =>\n"
+      "    let isect: (HasVal[String val] & TagI) =\n"
+      "      BoxHolder[String val](\"a\")\n"
+      "    let isect_sub: HasVal[this->String ref] = isect\n",
+      "right side must be a subtype of left side"},
+    {"cache_isolation_primitive_then_class",
+      "interface HasVal[A]\n"
+      "  fun get(): A\n"
+      "class BoxHolder[A: Any val] is HasVal[A]\n"
+      "  let _a: A\n"
+      "  new create(a: A) => _a = a\n"
+      "  fun get(): A => _a\n"
+      "primitive P\n"
+      "  fun f() =>\n"
+      "    let h: HasVal[this->String ref] = BoxHolder[String val](\"a\")\n"
+      "class C\n"
+      "  fun f() =>\n"
+      "    let h: HasVal[this->String ref] = BoxHolder[String val](\"a\")\n",
+      "right side must be a subtype of left side"},
+    {"trait_inherited_by_primitive",
+      "trait T\n"
+      "  fun f() =>\n"
+      "    let g: {(): this->String ref} = {(): String val => \"hello\"}\n"
+      "primitive P is T\n",
+      "right side must be a subtype of left side"},
+    {"box_lambda_inside_primitive_constraint",
+      "class val ValOrTag[A: (String val | String tag)]\n"
+      "primitive P\n"
+      "  fun outer() =>\n"
+      "    let n: U32 = 0\n"
+      "    let l = {()(n) =>\n"
+      "      let g: {(ValOrTag[this->String iso]): None} = {(x) => None}\n"
+      "    } box\n",
+      "type argument is outside its constraint"},
+    {"object_literal_class_inside_primitive_constraint",
+      "class val ValOrTag[A: (String val | String tag)]\n"
+      "primitive P\n"
+      "  fun outer() =>\n"
+      "    object\n"
+      "      var x: U32 = 0\n"
+      "      fun inner() =>\n"
+      "        let g: {(ValOrTag[this->String iso]): None} = {(x) => None}\n"
+      "    end\n",
+      "type argument is outside its constraint"},
+    {"primitive_iftype_guard_lambda_type",
+      "class val ValOrTag[A: (String val | String tag)]\n"
+      "primitive P\n"
+      "  fun box f[A](x: A) => None\n"
+      "  fun box f[A](x: A)\n"
+      "    iftype A <: {(): ValOrTag[this->String iso]}\n"
+      "  =>\n"
+      "    None\n",
+      "type argument is outside its constraint"},
+    {"primitive_isect_in_lambda_type",
+      "trait val NeedNoRef[X: (String val | String box)]\n"
+      "primitive P\n"
+      "  fun box f(g: {((NeedNoRef[this->String ref] val & Any val)): None})\n"
+      "  =>\n"
+      "    None\n",
+      "can't be in an intersection type"},
+    {"primitive_isect_phantom_alias_in_lambda_type",
+      "type PhantomNoRef[X: (String val | String box)] is Any val\n"
+      "type Outer[A] is (PhantomNoRef[A] & Any val)\n"
+      "primitive P\n"
+      "  fun box f(g: {(Outer[this->String ref]): None}) =>\n"
+      "    None\n",
+      "type argument is outside its constraint"},
+    {"primitive_isect_transitive_constraint_in_lambda_type",
+      "interface val Put[X]\n"
+      "  fun put(x: X)\n"
+      "trait val NeedNoRef[Y: Put[String val]]\n"
+      "primitive P\n"
+      "  fun box f[A: Put[this->String ref]](\n"
+      "    g: {((NeedNoRef[A] val & Any val)): None})\n"
+      "  =>\n"
+      "    None\n",
+      "can't be in an intersection type"},
+    {"primitive_isect_lambda_member_direct",
+      "trait val NeedNoRef[X: (String val | String box)]\n"
+      "primitive P\n"
+      "  fun box f(x: ({(NeedNoRef[this->String ref] val): None} val & Any val))\n"
+      "  =>\n"
+      "    None\n",
+      "can't be in an intersection type"},
+    {"primitive_isect_lambda_member_via_alias",
+      "trait val NeedNoRef[X: (String val | String box)]\n"
+      "type Pair[A] is (A & Any val)\n"
+      "primitive P\n"
+      "  fun box f(x: Pair[{(): NeedNoRef[this->String ref] val} val]) =>\n"
+      "    None\n",
+      "can't be in an intersection type"},
+    {"primitive_isect_lambda_method_typeparam",
+      "trait val NeedNoRef[X: (String val | String box)]\n"
+      "primitive P\n"
+      "  fun box f(\n"
+      "    x: ({[A: NeedNoRef[this->String ref] val](A): None} val &\n"
+      "      Any val))\n"
+      "  =>\n"
+      "    None\n",
+      "can't be in an intersection type"},
+    {"primitive_isect_lambda_captured_typeparam",
+      "trait val NeedNoRef[X: (String val | String box)]\n"
+      "primitive P\n"
+      "  fun box f[A: NeedNoRef[this->String ref] val](\n"
+      "    x: ({(A): None} val & Any val))\n"
+      "  =>\n"
+      "    None\n",
+      "can't be in an intersection type"},
+    {"anon_primitive_coinductive_assumption_isolation",
+      "interface Sub[A]\n"
+      "  fun box rec(): Sub[this->String ref] ref\n"
+      "  fun box take(x: A)\n"
+      "interface Super[A]\n"
+      "  fun box rec(): Super[this->String ref] ref\n"
+      "  fun box take(x: String val)\n"
+      "class Impl[A]\n"
+      "  fun box rec(): Sub[this->String ref] ref => Impl[this->String ref]\n"
+      "  fun box take(x: A) => None\n"
+      "primitive P\n"
+      "  fun box outer() =>\n"
+      "    let f: {(this->String ref): None} = {(a) =>\n"
+      "      let s: Sub[this->String ref] box = Impl[this->String ref]\n"
+      "      let sup: Super[this->String ref] box = s\n"
+      "    }\n",
+      "right side must be a subtype of left side"},
+    {"primitive_interface_override_uses_ref",
+      "interface I\n"
+      "  fun f(): this->String ref\n"
+      "primitive P\n"
+      "  fun f(): String val => \"hello\"\n"
+      "primitive Check\n"
+      "  fun check() =>\n"
+      "    let i: I box = P\n",
+      "right side must be a subtype of left side"},
+  };
+
+  for(const auto& tc : bad_cases)
+  {
+    SCOPED_TRACE(tc.name);
+    TearDown();
+    SetUp();
+    TEST_ERRORS_1(tc.src, tc.err);
+  }
+}

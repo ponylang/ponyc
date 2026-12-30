@@ -129,7 +129,7 @@ enum
   // local outside any nested scope.
   AST_FLAG_TYPE_FIELD_INIT = AST_FLAG_IMPORT,
   // On a TK_TYPEPARAM that stands for an enclosing `this`: the method around
-  // the literal is a primitive's, so that `this` is val or box.
+  // the literal or lambda type is a primitive's, so that `this` is val or box.
   AST_FLAG_THIS_NEVER_REF = AST_FLAG_IMPORT,
   // On a TK_THISTYPE in the text of a literal that the expr pass hasn't turned
   // into a type yet: the `this` of the method around the literal, and not of
