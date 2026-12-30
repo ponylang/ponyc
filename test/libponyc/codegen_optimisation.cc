@@ -8864,7 +8864,8 @@ TEST_F(CodegenOptimisationTest, CallsAMarkedFunctionOnlyFromItsDispatch)
 
 TEST_F(CodegenOptimisationTest, UnionResultFixtureCopyNeverPolls)
 {
-  // test/midbehavior-gc/_union_result.pony needs a collecting copy that never
+  // Codegen for _UnionWalker.never_polls in
+  // test/midbehavior-gc/_union_result.pony emits a collecting copy that never
   // polls and doesn't use its parent parameter. never_polls here has the same
   // loop shape as never_polls there, using U64 for USize and a constant for
   // s.size(). Change both together. If this loop starts polling, the fixture
@@ -8895,8 +8896,39 @@ TEST_F(CodegenOptimisationTest, UnionResultFixtureCopyNeverPolls)
   EXPECT_EQ(1u, from_behavior);
 }
 
+static bool ordinary_reaches_allocation(llvm::Module& m,
+  llvm::StringRef prefix, llvm::StringRef contains)
+{
+  llvm::SmallPtrSet<llvm::Function*, 8> seen;
+  llvm::SmallVector<llvm::Function*, 8> work;
+  for(auto& fn : m)
+  {
+    if(fn.getName().starts_with(prefix) && fn.getName().contains(contains) &&
+      !fn.getName().ends_with(".gc"))
+      work.push_back(&fn);
+  }
+  while(!work.empty())
+  {
+    llvm::Function* fn = work.pop_back_val();
+    if(!seen.insert(fn).second)
+      continue;
+    for(auto& block : *fn)
+      for(auto& inst : block)
+        if(auto* call = llvm::dyn_cast<llvm::CallBase>(&inst))
+          if(auto* callee = llvm::dyn_cast<llvm::Function>(
+            call->getCalledOperand()))
+          {
+            if(pony::isAllocationFunction(callee))
+              return true;
+            if(!callee->isDeclaration())
+              work.push_back(callee);
+          }
+  }
+  return false;
+}
+
 TEST_F(CodegenOptimisationTest,
-  CallRewriteRedirectsOnlyCallsWhoseOrdinaryCannotAllocate)
+  CallRewriteRedirectsNonAllocatingOrNonCollectingCopies)
 {
   // The else keeps sum's ordinary method from calling None's constructor, which
   // isn't defined in this test's module.
@@ -8905,6 +8937,7 @@ TEST_F(CodegenOptimisationTest,
     "  new create(env: Env) => run(3)\n"
     "  be run(n: U64) =>\n"
     "    Walker.sum(n)\n"
+    "    Walker.never_polls(n, 1)\n"
     "    Walker.boxed(n)\n"
     "class Walker\n"
     "  fun \\noinline\\ sum(n: U64): U64 =>\n"
@@ -8917,6 +8950,14 @@ TEST_F(CodegenOptimisationTest,
     "      0\n"
     "    end\n"
     "    t\n"
+    "  fun \\noinline\\ never_polls(n: U64, k: U64): (U64 | None) =>\n"
+    "    var i = n\n"
+    "    var t = k\n"
+    "    while (let j = i; j > 0) do\n"
+    "      t = t + 3\n"
+    "      i = i - 1\n"
+    "    end\n"
+    "    if t == 0 then None else t end\n"
     "  fun \\noinline\\ boxed(n: U64): (U64 | None) =>\n"
     "    var i = n\n"
     "    var t: U64 = 0\n"
@@ -8943,14 +8984,31 @@ TEST_F(CodegenOptimisationTest,
     return names;
   };
   bool sum_copy_before = false;
+  bool never_polls_copy_before = false;
+  bool boxed_copy_before = false;
   for(auto& name : called_from_behavior())
-    sum_copy_before |= name.find("_sum_") != std::string::npos &&
-      llvm::StringRef(name).ends_with(".gc");
+  {
+    bool copy = llvm::StringRef(name).ends_with(".gc");
+    if(name.find("_sum_") != std::string::npos)
+      sum_copy_before |= copy;
+    if(name.find("_never_polls_") != std::string::npos)
+      never_polls_copy_before |= copy;
+    if(name.find("_boxed_") != std::string::npos)
+      boxed_copy_before |= copy;
+  }
   ASSERT_TRUE(sum_copy_before);
+  ASSERT_TRUE(never_polls_copy_before);
+  ASSERT_TRUE(boxed_copy_before);
+  EXPECT_GT(polls_in("Walker$ref_sum_", ".gc"), 0u);
+  EXPECT_EQ(0u, polls_in("Walker$ref_never_polls_", ".gc"));
+  EXPECT_GT(polls_in("Walker$ref_boxed_", ".gc"), 0u);
+  ASSERT_TRUE(ordinary_reaches_allocation(*module, "Walker$ref_never_polls_",
+    ""));
   llvm::ModuleAnalysisManager analyses;
   pony::OptimizeGcCalls(true).run(*module, analyses);
   pony::OptimizeGcCalls().run(*module, analyses);
   bool sum_ordinary = false;
+  bool never_polls_ordinary = false;
   bool boxed_copy = false;
   for(auto& name : called_from_behavior())
   {
@@ -8960,6 +9018,11 @@ TEST_F(CodegenOptimisationTest,
       EXPECT_FALSE(copy) << name;
       sum_ordinary |= !copy;
     }
+    if(name.find("_never_polls_") != std::string::npos)
+    {
+      EXPECT_FALSE(copy) << name;
+      never_polls_ordinary |= !copy;
+    }
     if(name.find("_boxed_") != std::string::npos)
     {
       EXPECT_TRUE(copy) << name;
@@ -8967,7 +9030,127 @@ TEST_F(CodegenOptimisationTest,
     }
   }
   EXPECT_TRUE(sum_ordinary);
+  EXPECT_TRUE(never_polls_ordinary);
   EXPECT_TRUE(boxed_copy);
+}
+
+TEST_F(CodegenOptimisationTest, RedirectNonCollectingCopyDropsFrameSetup)
+{
+  const char* src =
+    "class val _Root\n"
+    "  let v: U64\n"
+    "  new val create(v': U64) => v = v'\n"
+    "primitive Walker\n"
+    "  fun \\noinline\\ never_polls(n: U64, k: U64): (U64 | None) =>\n"
+    "    var i = n\n"
+    "    var t = k\n"
+    "    while (let j = i; j > 0) do\n"
+    "      t = t + 3\n"
+    "      i = i - 1\n"
+    "    end\n"
+    "    if t == 0 then None else t end\n"
+    "actor Main\n"
+    "  var _out: U64 = 0\n"
+    "  new create(env: Env) => run(_Root(3), 3)\n"
+    "  be run(keep: _Root val, n: U64) =>\n"
+    "    let r = Walker.never_polls(n, 1)\n"
+    "    match r\n"
+    "    | let u: U64 => _out = u + keep.v\n"
+    "    else _out = keep.v\n"
+    "    end";
+  auto count_records = [](llvm::Function& fn)
+  {
+    size_t n = 0;
+    for(auto& block : fn)
+      for(auto& inst : block)
+        if(auto* call = llvm::dyn_cast<llvm::CallBase>(&inst))
+          if(pony::isGcRecord(*call))
+            n++;
+    return n;
+  };
+  auto prepare = [&](llvm::Module& m)
+  {
+    bool saw_tracer = false;
+    for(auto& fn : m)
+    {
+      if(fn.getName().contains("gc_trace_frame"))
+      {
+        fn.setLinkage(llvm::GlobalValue::PrivateLinkage);
+        saw_tracer = true;
+      }
+    }
+    EXPECT_TRUE(saw_tracer);
+    llvm::Function* run = nullptr;
+    llvm::Function* copy = nullptr;
+    for(auto& fn : m)
+    {
+      if(fn.getName().starts_with("Main$tag_run") &&
+        !fn.getName().ends_with("__send"))
+        run = &fn;
+      if(fn.getName().starts_with("Walker$") &&
+        fn.getName().contains("_never_polls_") &&
+        fn.getName().ends_with(".gc"))
+        copy = &fn;
+    }
+    ASSERT_NE(nullptr, run);
+    ASSERT_NE(nullptr, copy);
+    EXPECT_TRUE(ordinary_reaches_allocation(m, "Walker$", "_never_polls_"));
+    size_t copy_polls = 0;
+    for(auto& block : *copy)
+      for(auto& inst : block)
+        if(auto* call = llvm::dyn_cast<llvm::CallBase>(&inst))
+          if(pony::isGcPoll(call->getCalledFunction()))
+            copy_polls++;
+    EXPECT_EQ(0u, copy_polls);
+    bool calls_copy = false;
+    for(auto& block : *run)
+      for(auto& inst : block)
+        if(auto* call = llvm::dyn_cast<llvm::CallBase>(&inst))
+          if(call->getCalledFunction() == copy)
+            calls_copy = true;
+    EXPECT_TRUE(calls_copy);
+    EXPECT_GE(count_records(*run), 1u);
+  };
+  DO(post_link(src, [&](llvm::Module& m, Lto)
+  {
+    llvm::Function* run = nullptr;
+    size_t tracers = 0;
+    for(auto& fn : m)
+    {
+      if(fn.getName().starts_with("Main$tag_run") &&
+        !fn.getName().ends_with("__send"))
+        run = &fn;
+      if(fn.getName().contains("gc_trace_frame"))
+        tracers++;
+    }
+    ASSERT_NE(nullptr, run);
+    EXPECT_TRUE(ordinary_reaches_allocation(m, "Walker$", "_never_polls_"));
+    EXPECT_EQ(0u, tracers);
+    EXPECT_EQ(0u, count_records(*run));
+    size_t allocas = 0;
+    bool calls_ordinary = false;
+    for(auto& block : *run)
+    {
+      for(auto& inst : block)
+      {
+        allocas += llvm::isa<llvm::AllocaInst>(&inst);
+        if(auto* call = llvm::dyn_cast<llvm::CallBase>(&inst))
+        {
+          if(auto* callee = llvm::dyn_cast<llvm::Function>(
+            call->getCalledOperand()))
+          {
+            EXPECT_FALSE(callee->getName().ends_with(".gc"))
+              << callee->getName().str();
+            if(callee->getName().starts_with("Walker$") &&
+              callee->getName().contains("_never_polls_"))
+              calls_ordinary = true;
+          }
+        }
+      }
+    }
+    EXPECT_EQ(0u, allocas);
+    EXPECT_TRUE(calls_ordinary);
+  }, RootCopies::made, Modules::all, prepare));
 }
 
 // The stack slots in `fn` that a volatile store of the type descriptor named
@@ -10941,6 +11124,50 @@ TEST_F(CodegenOptimisationTest, MarksNoAllocationFunctionReadOnly)
     ASSERT_NO_FATAL_FAILURE(link_runtime(module, compile));
     expect_no_read_only_allocation_function(module);
   }
+#endif
+}
+
+TEST_F(CodegenOptimisationTest, RuntimePollMarkersStayNoInline)
+{
+#if !PONY_RUNTIME_BITCODE
+  GTEST_SKIP() << "this build makes no runtime bitcode";
+#else
+  llvm::LLVMContext context;
+  llvm::SMDiagnostic diagnostic;
+  auto runtime = llvm::parseIRFile(PONY_RUNTIME_BITCODE_PATH, diagnostic,
+    context);
+  ASSERT_NE(nullptr, runtime) << PONY_RUNTIME_BITCODE_PATH << ": "
+    << diagnostic.getMessage().str();
+
+  auto* finish = runtime->getFunction("ponyint_gc_finish");
+  ASSERT_NE(nullptr, finish);
+  EXPECT_FALSE(finish->isDeclaration());
+  EXPECT_TRUE(finish->hasFnAttribute(llvm::Attribute::NoInline));
+
+  auto* poll = runtime->getFunction("ponyint_gc_poll");
+  ASSERT_NE(nullptr, poll);
+  ASSERT_FALSE(poll->isDeclaration());
+
+  size_t begin_mark_calls = 0;
+  for(auto& inst : llvm::instructions(*poll))
+  {
+    auto* call = llvm::dyn_cast<llvm::CallBase>(&inst);
+    if(call == nullptr)
+      continue;
+    auto* callee = call->getCalledFunction();
+    if(callee == nullptr)
+      continue;
+    llvm::StringRef name = callee->getName();
+    if(name == "ponyint_gc_begin_mark" ||
+      name.starts_with("ponyint_gc_begin_mark."))
+    {
+      begin_mark_calls++;
+      EXPECT_FALSE(callee->isDeclaration()) << name.str();
+      EXPECT_TRUE(callee->hasFnAttribute(llvm::Attribute::NoInline))
+        << name.str();
+    }
+  }
+  EXPECT_GT(begin_mark_calls, 0u);
 #endif
 }
 

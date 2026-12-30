@@ -216,8 +216,13 @@ static bool has_shared_objects(gc_t* gc)
   return false;
 }
 
-static PONY_NOINLINE pony_ctx_t* begin_mark(pony_ctx_t* scheduler_ctx,
-  gc_frame_t* frame)
+// Keep the name and PONY_NOINLINE in sync with is_gc_begin_mark in
+// src/libponylto/gc_calls.cc, which matches ponyint_gc_begin_mark and ThinLTO
+// ponyint_gc_begin_mark.* calls. Renaming or inlining this hides an inlined
+// poll from OptimizeGcCalls, which can then redirect a collecting copy that
+// collects.
+static PONY_NOINLINE pony_ctx_t* ponyint_gc_begin_mark(
+  pony_ctx_t* scheduler_ctx, gc_frame_t* frame)
 {
   pony_actor_t* actor = scheduler_ctx->current;
   int saved_errno = errno;
@@ -293,7 +298,7 @@ PONY_API pony_ctx_t* ponyint_gc_poll(pony_ctx_t* scheduler_ctx,
   if(actor->heap.used <= actor->heap.next_gc || actor->gc_native_alias ||
     actor->gc_wait_finaliser)
     return NULL;
-  return begin_mark(scheduler_ctx, frame);
+  return ponyint_gc_begin_mark(scheduler_ctx, frame);
 }
 
 // True when this mark reached p through a readable reference to the object
@@ -352,7 +357,11 @@ static bool retain_finaliser(void* arg, void* p, bool traceable)
 // and CopyStackRoots (src/libponylto/copy_stack_roots.cc) rely on this: LLVM
 // can reuse a root's stack slot after the call. If the runtime kept such a
 // reference, it could read whatever the program later stores in that slot.
-PONY_API bool ponyint_gc_finish(pony_ctx_t* trace_ctx)
+// Keep the name and PONY_NOINLINE in sync with isGcCollectionEnd in
+// src/libponylto/gc_calls.cc. Renaming or inlining this removes the call from
+// IR, so LTO passes (including OptimizeGcCalls) stop matching collection ends
+// and beginsGcCollection calls.
+PONY_API PONY_NOINLINE bool ponyint_gc_finish(pony_ctx_t* trace_ctx)
 {
   local_mark_t* mark = (local_mark_t*)trace_ctx;
   pony_actor_t* actor = trace_ctx->current;

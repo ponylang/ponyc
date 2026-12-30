@@ -469,6 +469,9 @@ bool isGcFinishRoots(const Function* callee)
   return callee != nullptr && callee->hasFnAttribute(PONY_ATTR_GC_FINISH_ROOTS);
 }
 
+// Keep "ponyint_gc_finish" in sync with PONY_NOINLINE ponyint_gc_finish in
+// src/libponyrt/gc/marklocal.c. Renaming or inlining it removes the call from
+// IR, so LTO passes stop matching collection ends and beginsGcCollection calls.
 bool isGcCollectionEnd(const Function* callee)
 {
   return callee != nullptr &&
@@ -478,6 +481,20 @@ bool isGcCollectionEnd(const Function* callee)
 bool isGcPoll(const Function* callee)
 {
   return callee != nullptr && callee->getName() == "ponyint_gc_poll";
+}
+
+// Keep the "ponyint_gc_begin_mark" name match in sync with static
+// PONY_NOINLINE ponyint_gc_begin_mark in src/libponyrt/gc/marklocal.c (ThinLTO
+// can promote it to ponyint_gc_begin_mark.llvm.<hash>). Changing the name or
+// removing PONY_NOINLINE hides an inlined poll from can_collect, which can
+// then redirect a collecting copy that collects.
+static bool is_gc_begin_mark(const Function* callee)
+{
+  if(callee == nullptr)
+    return false;
+  StringRef name = callee->getName();
+  return name == "ponyint_gc_begin_mark" ||
+    name.starts_with("ponyint_gc_begin_mark.");
 }
 
 bool isAllocationFunction(const Function* callee)
@@ -682,6 +699,57 @@ static bool can_allocate(Function* root, bool early,
   return false;
 }
 
+static bool can_collect(Function* root,
+  SmallPtrSetImpl<Function*>& collection_free)
+{
+  if(collection_free.contains(root))
+    return false;
+  const DataLayout& dl = root->getParent()->getDataLayout();
+  SmallPtrSet<Function*, 32> seen;
+  SmallVector<Function*, 16> work{root};
+  while(!work.empty())
+  {
+    Function* f = work.pop_back_val();
+    if(collection_free.contains(f) || !seen.insert(f).second)
+      continue;
+    for(BasicBlock& bb : *f)
+    {
+      for(Instruction& inst : bb)
+      {
+        auto* call = dyn_cast<CallBase>(&inst);
+        if(call == nullptr || isGcRecord(*call) || isGcRootBorrow(*call))
+          continue;
+        Function* callee = call->getCalledFunction();
+        if(callee == nullptr)
+          callee = merged_direct_callee(*call, dl);
+        if(callee == nullptr)
+          return true;
+        if(isGcPoll(callee) || isGcCollectionEnd(callee) ||
+          is_gc_begin_mark(callee))
+          return true;
+        if(callee->isIntrinsic())
+          continue;
+        if(callee->isInterposable())
+          return true;
+        if(callee->isDeclaration())
+        {
+          // Ordinary Pony methods, C/FFI functions, and runtime allocators
+          // never start a mid-behavior collection. Cross-package collecting
+          // copies carry PONY_ATTR_GC_COLLECTING on their declarations.
+          if(callee->hasFnAttribute(PONY_ATTR_GC_COLLECTING) ||
+            call->hasFnAttr(PONY_ATTR_GC_NEEDS_POLL) ||
+            call->getMetadata(PONY_MD_GC_FRAME) != nullptr)
+            return true;
+          continue;
+        }
+        work.push_back(callee);
+      }
+    }
+  }
+  collection_free.insert(seen.begin(), seen.end());
+  return false;
+}
+
 // Also looks inside struct, array and vector constants.
 static bool contains_poison_or_undef(const Constant* value)
 {
@@ -846,8 +914,16 @@ attributes_to_drop_on_redirect(CallInst& call, Function& collecting,
   return meaningless_unused;
 }
 
-static bool optimize_pair(Function &collecting, Function* ordinary, bool early,
-  SmallPtrSetImpl<Function*>& allocation_free,
+enum class RedirectResult
+{
+  None,
+  NonAllocating,
+  Allocating
+};
+
+static RedirectResult optimize_pair(Function &collecting, Function* ordinary,
+  bool early, SmallPtrSetImpl<Function*>& allocation_free,
+  SmallPtrSetImpl<Function*>& collection_free,
   SmallVectorImpl<WeakTrackingVH>& dead_frame_seeds)
 {
   if(ordinary->isDeclaration() || ordinary->isInterposable() ||
@@ -855,7 +931,7 @@ static bool optimize_pair(Function &collecting, Function* ordinary, bool early,
     (ordinary->getReturnType() != collecting.getReturnType() &&
       !collecting.getReturnType()->isVoidTy()) ||
     ordinary->getCallingConv() != collecting.getCallingConv())
-    return false;
+    return RedirectResult::None;
   bool same_params = true;
   for(Argument &param : ordinary->args())
     same_params &= param.getType() ==
@@ -863,9 +939,29 @@ static bool optimize_pair(Function &collecting, Function* ordinary, bool early,
   if(!same_params || collecting.isDeclaration() ||
     collecting.isInterposable() ||
     !collecting.getArg(ordinary->arg_size())->getType()->isPointerTy())
-    return false;
-  if(can_allocate(ordinary, early, allocation_free))
-    return false;
+    return RedirectResult::None;
+
+  // Read the mark from the call's own attributes. CallBase::hasFnAttr also
+  // reads the called function's attributes, and every recursive copy has this
+  // one. Pre-scan before walking call graphs so dead, inlined, and already
+  // redirected pairs return immediately across fixpoint rounds.
+  SmallVector<CallInst*, 8> candidates;
+  for(Use& use : collecting.uses())
+  {
+    auto* call = dyn_cast<CallInst>(use.getUser());
+    if(call == nullptr || !call->isCallee(&use) ||
+      call->getCalledFunction() != &collecting ||
+      call->hasOperandBundles() || call->isMustTailCall() ||
+      call->getAttributes().hasFnAttr(PONY_ATTR_GC_NEEDS_POLL))
+      continue;
+    candidates.push_back(call);
+  }
+  if(candidates.empty())
+    return RedirectResult::None;
+
+  bool ordinary_can_allocate = can_allocate(ordinary, early, allocation_free);
+  if(ordinary_can_allocate && can_collect(&collecting, collection_free))
+    return RedirectResult::None;
 
   const DataLayout& dl = ordinary->getParent()->getDataLayout();
   SmallVector<CallInst*, 8> calls;
@@ -875,17 +971,8 @@ static bool optimize_pair(Function &collecting, Function* ordinary, bool early,
   SmallVector<bool, 8> strip(ordinary->arg_size(), false);
   SmallVector<bool, 8> poisoned(ordinary->arg_size(), false);
   SmallVector<UnusedParamCacheEntry, 8> cached_unused(ordinary->arg_size());
-  // Read the mark from the call's own attributes. CallBase::hasFnAttr also
-  // reads the called function's attributes, and every recursive copy has this
-  // one.
-  for(Use& use : collecting.uses())
+  for(CallInst* call : candidates)
   {
-    auto* call = dyn_cast<CallInst>(use.getUser());
-    if(call == nullptr || !call->isCallee(&use) ||
-      call->getCalledFunction() != &collecting ||
-      call->hasOperandBundles() || call->isMustTailCall() ||
-      call->getAttributes().hasFnAttr(PONY_ATTR_GC_NEEDS_POLL))
-      continue;
     auto meaningless_unused = attributes_to_drop_on_redirect(*call, collecting,
       *ordinary, dl, cached_unused);
     if(!meaningless_unused.has_value())
@@ -947,7 +1034,10 @@ static bool optimize_pair(Function &collecting, Function* ordinary, bool early,
       call->replaceAllUsesWith(replacement);
     call->eraseFromParent();
   }
-  return !calls.empty();
+  if(calls.empty())
+    return RedirectResult::None;
+  return ordinary_can_allocate ? RedirectResult::Allocating :
+    RedirectResult::NonAllocating;
 }
 
 PreservedAnalyses OptimizeGcCalls::run(Module &module, ModuleAnalysisManager &)
@@ -978,7 +1068,7 @@ PreservedAnalyses OptimizeGcCalls::run(Module &module, ModuleAnalysisManager &)
       changed = true;
     }
   }
-  SmallPtrSet<Function*, 32> allocation_free;
+  SmallVector<std::pair<Function*, Function*>, 32> pair_list;
   for(GlobalVariable &global : module.globals())
   {
     if(global.getMetadata(PONY_MD_GC_PAIRS) == nullptr ||
@@ -992,10 +1082,29 @@ PreservedAnalyses OptimizeGcCalls::run(Module &module, ModuleAnalysisManager &)
       auto* ordinary = dyn_cast<Function>(pairs->getOperand(i));
       auto* collecting = dyn_cast<Function>(pairs->getOperand(i + 1));
       if(ordinary != nullptr && collecting != nullptr)
-        changed |= optimize_pair(*collecting, ordinary, early, allocation_free,
-          dead_frame_seeds);
+        pair_list.push_back({ordinary, collecting});
     }
   }
+  SmallPtrSet<Function*, 32> allocation_free;
+  SmallPtrSet<Function*, 32> collection_free;
+  bool round_changed;
+  do
+  {
+    round_changed = false;
+    for(auto [ordinary, collecting] : pair_list)
+    {
+      RedirectResult result = optimize_pair(*collecting, ordinary, early,
+        allocation_free, collection_free, dead_frame_seeds);
+      if(result != RedirectResult::None)
+      {
+        round_changed = true;
+        changed = true;
+        collection_free.clear();
+        if(result == RedirectResult::Allocating)
+          allocation_free.clear();
+      }
+    }
+  } while(round_changed);
   changed |= cleanupDeadGcFrames(module, dead_frame_seeds);
   return changed ? PreservedAnalyses::none() : PreservedAnalyses::all();
 }
