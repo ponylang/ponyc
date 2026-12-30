@@ -3163,7 +3163,7 @@ TEST_F(BareTest, BareLambda_OtherSignatureFromAddressof)
     "  new create(env: Env) =>\n"
     "    let c: C box = C\n"
     "    @take(addressof c.m)\n",
-    "argument not a assignable to parameter", OTHER_SIGNATURE);
+    "argument not assignable to parameter", OTHER_SIGNATURE);
 
   // Each parameter type is a subtype of the other, but they aren't the same.
   TEST_ERROR_FRAME(
@@ -3174,7 +3174,7 @@ TEST_F(BareTest, BareLambda_OtherSignatureFromAddressof)
     "actor Main\n"
     "  new create(env: Env) =>\n"
     "    @take(addressof P.boxed)\n",
-    "argument not a assignable to parameter", OTHER_SIGNATURE);
+    "argument not assignable to parameter", OTHER_SIGNATURE);
 }
 
 

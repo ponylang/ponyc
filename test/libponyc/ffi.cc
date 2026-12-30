@@ -196,7 +196,7 @@ TEST_F(FFITest, DeclarationVoidStarAliasNotPointer)
     "    let x: U8 = 0\n"
     "    @foo(x)";
 
-  TEST_ERRORS_1(src, "argument not a assignable to parameter");
+  TEST_ERRORS_1(src, "argument not assignable to parameter");
 }
 
 
@@ -214,7 +214,7 @@ TEST_F(FFITest, DeclarationPointerAliasOtherElement)
     "  fun f(y: Pointer[U32]) =>\n"
     "    @foo(y)";
 
-  TEST_ERRORS_1(src, "argument not a assignable to parameter");
+  TEST_ERRORS_1(src, "argument not assignable to parameter");
 }
 
 
@@ -242,7 +242,7 @@ TEST_F(FFITest, TypeParamThatIsNotAnAddress)
     SCOPED_TRACE(method);
     TearDown();
     SetUp();
-    TEST_ERRORS_1(src.c_str(), "argument not a assignable to parameter");
+    TEST_ERRORS_1(src.c_str(), "argument not assignable to parameter");
   }
 }
 
@@ -435,7 +435,7 @@ TEST_F(FFITest, UndecidedUnionOfTuplesInIftypeBranch)
 {
   TEST_ERROR_FRAME(
     undecided_union_call("@either(iftype A <: U8 then a else u end)").c_str(),
-    "argument not a assignable to parameter",
+    "argument not assignable to parameter",
     "can't compile this type: the compiler can't decide whether one of the "
     "tuples in the union includes all the others, and that decides how a value "
     "is stored");
@@ -576,7 +576,7 @@ TEST_F(FFITest, IsoArgumentWithoutConsume)
     "    let c: C iso = C.create()\n"
     "    @foo(c)\n";
 
-  TEST_ERRORS_1(src, "argument not a assignable to parameter");
+  TEST_ERRORS_1(src, "argument not assignable to parameter");
 }
 
 
@@ -610,7 +610,7 @@ TEST_F(FFITest, IsoArgumentWithoutConsumeForUnionWithEphemeral)
     "    let d: D iso = D\n"
     "    @foo(d)";
 
-  TEST_ERRORS_1(src, "argument not a assignable to parameter");
+  TEST_ERRORS_1(src, "argument not assignable to parameter");
 }
 
 
@@ -952,7 +952,7 @@ TEST_F(FFITest, FixedParamIftypeChecksEachBranch)
     "    @take_arr(iftype A <: U8 then a else a end)\n"
     "actor Main\n"
     "  new create(env: Env) => None\n",
-    "argument not a assignable to parameter",
+    "argument not assignable to parameter",
     "this branch's value has type Array[A #read] ref, which isn't a subtype "
     "of Array[U8 val] box^");
 }
@@ -971,7 +971,7 @@ TEST_F(FFITest, FixedParamIftypeNoConstructorRecovery)
     "    @take_iso(iftype A <: U8 then Box else Box end)\n"
     "actor Main\n"
     "  new create(env: Env) => None\n",
-    "argument not a assignable to parameter",
+    "argument not assignable to parameter",
     "this branch's value has type Box ref^, which isn't a subtype of "
     "Box iso^");
 
@@ -986,7 +986,7 @@ TEST_F(FFITest, FixedParamIftypeNoConstructorRecovery)
     "      else Box end)\n"
     "actor Main\n"
     "  new create(env: Env) => None\n",
-    "argument not a assignable to parameter",
+    "argument not assignable to parameter",
     "this branch's value has type Box ref^, which isn't a subtype of "
     "Box iso^");
 
@@ -1049,7 +1049,7 @@ TEST_F(FFITest, FixedParamIftypeTupleProhibition)
     "    @take_u(iftype A <: U8 then a else (U8(1), U8(2)) end)\n"
     "actor Main\n"
     "  new create(env: Env) => None\n",
-    "argument not a assignable to parameter",
+    "argument not assignable to parameter",
     "cannot pass tuples as FFI arguments");
 
   TEST_ERROR_FRAME(
@@ -1060,7 +1060,7 @@ TEST_F(FFITest, FixedParamIftypeTupleProhibition)
     "    @take_u(iftype A <: U8 then a else p end)\n"
     "actor Main\n"
     "  new create(env: Env) => None\n",
-    "argument not a assignable to parameter",
+    "argument not assignable to parameter",
     "cannot pass tuples as FFI arguments");
 
   TEST_ERROR_FRAME(
@@ -1072,7 +1072,7 @@ TEST_F(FFITest, FixedParamIftypeTupleProhibition)
     "      else Array[U8] end)\n"
     "actor Main\n"
     "  new create(env: Env) => None\n",
-    "argument not a assignable to parameter",
+    "argument not assignable to parameter",
     "cannot pass tuples as FFI arguments");
 
   // Mixed non-tuple + tuple union already fits Any val without retyping.
@@ -1142,7 +1142,7 @@ TEST_F(FFITest, FixedParamIftypeWithoutOwnTypeTakesNoTuple)
       "  fun f[A: Any val, B: Any val](a: Array[A] ref, w: Any val) =>\n"
       "    @take(" + row.arg + ")\n";
     SCOPED_TRACE(src);
-    TEST_ERROR_FRAME(src.c_str(), "argument not a assignable to parameter",
+    TEST_ERROR_FRAME(src.c_str(), "argument not assignable to parameter",
       "cannot pass tuples as FFI arguments");
   }
 }
@@ -1162,7 +1162,7 @@ TEST_F(FFITest, FixedParamIftypeWithoutOwnTypeErrorHasTheBranchType)
     "  fun f[A: Any val](a: Array[A] ref) =>\n"
     "    @take(iftype A <: Small then Box[A] else a end)\n";
 
-  TEST_ERROR_FRAME(src, "argument not a assignable to parameter",
+  TEST_ERROR_FRAME(src, "argument not assignable to parameter",
     "this branch's value has type Array[A val] ref");
 
   for(errormsg_t* frame = errors_get_first(opt.check.errors)->frame;
@@ -1182,7 +1182,7 @@ TEST_F(FFITest, FixedParamIftypeWithoutOwnTypeErrorHasTheBranchType)
     "primitive P\n"
     "  fun f[A: Any val](u: U) =>\n"
     "    @take(iftype A <: Small then Box[A] else u end)\n",
-    "argument not a assignable to parameter",
+    "argument not assignable to parameter",
     "this branch's value has type U");
 }
 
@@ -1275,7 +1275,7 @@ TEST_F(FFITest, UnconsumableParamIftypeNotRetyped)
     "    @take_u(iftype A <: String iso then consume a else None end)\n"
     "actor Main\n"
     "  new create(env: Env) => None\n",
-    "argument not a assignable to parameter");
+    "argument not assignable to parameter");
   for(errormsg_t* frame = errors_get_first(opt.check.errors)->frame;
     frame != nullptr; frame = frame->frame)
   {

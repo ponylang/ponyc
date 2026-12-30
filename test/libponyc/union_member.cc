@@ -1678,7 +1678,7 @@ TEST_F(UnionMemberTest, BareLambdaBranchesDontFitPointer)
       SetUp();
       bool ffi = src.compare(0, 3, "use") == 0;
       TEST_ERRORS_1(src.c_str(), (ffi && (c.b == std::string(L2))) ?
-        "argument not a assignable to parameter" : c.error);
+        "argument not assignable to parameter" : c.error);
     }
   }
 }

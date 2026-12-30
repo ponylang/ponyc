@@ -1256,7 +1256,7 @@ TEST_F(ViewpointInstancesTest, TrnBoxThisCapability)
       "this pattern can never match"},
 
     {"  fun f(x: Foo trn) => @take_ref(addressof x.hold)\n",
-      "argument not a assignable to parameter"}
+      "argument not assignable to parameter"}
   };
 
   for(const auto& row : rejected)

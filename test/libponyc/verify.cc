@@ -21987,10 +21987,10 @@ static struct
   {"S.arr([as C ref: this]).set($)",
     {"array element not a subtype of specified array type", NULL}},
   {"S.none(@take[None](this)).set($)",
-    {"argument not a assignable to parameter", NULL}},
+    {"argument not assignable to parameter", NULL}},
   // The parameter's type can't be consumed.
   {"S.none(@take_union[None](this)).set($)",
-    {"argument not a assignable to parameter", NULL}},
+    {"argument not assignable to parameter", NULL}},
   // `this` is the last of several expressions.
   {"S.d((None; this)).set($)", {"argument not assignable to parameter", NULL}},
   {"(None; this).let_d.set($)", {"can't read a field through C tag", NULL}},
@@ -22586,7 +22586,7 @@ TEST_F(VerifyTest, CompleteThisWrittenBeforeItsFieldsAreSetIsStillChecked)
   {
     {"S.val_d(this).set(", ")", "argument not assignable to parameter"},
     {"S.none(@take_val[None](this)).set(", ")",
-      "argument not a assignable to parameter"},
+      "argument not assignable to parameter"},
     {"S.val_d((let c: C val = this; c)).set(", ")",
       "right side must be a subtype of left side"},
     {"S.val_arr([as C val: this]).set(", ")",
@@ -38165,7 +38165,7 @@ TEST_F(VerifyTest, ConsumedFfiArgumentHintSaysMayBeConsumed)
     "    let b: K iso = consume a\n"
     "    @take(a)";
 
-  TEST_ERRORS_1(src, "argument not a assignable to parameter");
+  TEST_ERRORS_1(src, "argument not assignable to parameter");
   check_info_at(maybe_consumed_a, 6, 11);
   EXPECT_FALSE(has_info(ephemeral_hint));
 }

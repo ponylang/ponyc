@@ -9937,7 +9937,7 @@ TEST_F(BadPonyTest, AddressOfThisViewDoesNotFitFixedReceiver)
     TearDown();
     SetUp();
     DO(test_expected_error_with_frame(src.c_str(), "ir",
-      "argument not a assignable to parameter",
+      "argument not assignable to parameter",
       (std::string("assign it to a local of type ") + c.seen).c_str()));
   }
 }
@@ -9955,7 +9955,7 @@ TEST_F(BadPonyTest, AddressOfThisViewInTheResultToo)
     "  new create(env: Env) => None";
 
   DO(test_expected_error_with_frame(src, "ir",
-    "argument not a assignable to parameter",
+    "argument not assignable to parameter",
     "assign it to a local of type C box"));
 }
 
@@ -9973,7 +9973,7 @@ TEST_F(BadPonyTest, AddressOfThisViewNoteOnALambdaTypeWithThis)
 
   DO(test_expected_error_with_frame(
     program("    @fix(addressof f.apply)\n").c_str(), "ir",
-    "argument not a assignable to parameter",
+    "argument not assignable to parameter",
     "assign it to a local of type {box(): box->C ref} box and take"));
 
   // The type that the note gives.
@@ -10068,7 +10068,7 @@ TEST_F(BadPonyTest, AddressOfThisViewNoteOnlyWhenALocalHelps)
     SCOPED_TRACE(src);
     TearDown();
     SetUp();
-    const char* errs[] = {"argument not a assignable to parameter", NULL};
+    const char* errs[] = {"argument not assignable to parameter", NULL};
     DO(test_expected_errors(src.c_str(), "ir", errs));
 
     for(errormsg_t* e = errors_get_first(opt.check.errors); e != NULL;
@@ -10743,7 +10743,7 @@ TEST_F(BadPonyTest, AddressOfMethodTypeHasNoPartialMarkFromAnIftypeGuard)
     "    let c: C[U8] box = C[U8]\n"
     "    @foo(addressof c.f)";
 
-  const char* err = "argument not a assignable to parameter";
+  const char* err = "argument not assignable to parameter";
   const char* frame[] = {
     "argument type is @{(C[U8 val] box): None val} val",
     "parameter type requires",
@@ -12854,7 +12854,7 @@ TEST_F(BadPonyTest, AddressOfThisViewNoteDoesNotNamePrivateType)
       "  fun items(): PubItems => Items[_Priv]\n"
       "  fun alias(): PubAlias => Items[_Alias]\n");
 
-    const char* errs[] = {"argument not a assignable to parameter", NULL};
+    const char* errs[] = {"argument not assignable to parameter", NULL};
     DO(test_expected_errors(src.c_str(), "ir", errs));
 
     for(errormsg_t* e = errors_get_first(opt.check.errors); e != NULL;
