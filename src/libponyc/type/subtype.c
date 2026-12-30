@@ -4842,9 +4842,11 @@ static void simplify_reified_methodgroup(ast_t* raw, ast_t* typeparams,
 
       ast_free_unattached(r_spec);
 
-      if(e == IFTYPE_TRUE)
+      if((e == IFTYPE_TRUE) || subtype_work_spent())
       {
-        out->effective_default_unresolved = true;
+        if((e == IFTYPE_TRUE) || (ast_sibling(m) != NULL))
+          out->effective_default_unresolved = true;
+
         break;
       }
 
@@ -9909,9 +9911,9 @@ static bool implies_bound(ast_t* bound, ast_t* type, astlist_t** seen)
 // that it names and their bounds. `seen` has the ones that were replaced. A
 // member that names no type parameter is no goal, because a renaming doesn't
 // change it. False if `bound` doesn't imply such a member.
-// `case_constraint_members_expand` (type/guard.c) mirrors which plain-bound
-// parameters this expands: diverging allows guard shadowing to correlate
-// alpha-renamed parameters unsoundly.
+// `case_constraint_members_expand` (guard.c) mirrors which plain-bound
+// parameters `add_goals` expands: diverging allows guard shadowing to
+// correlate alpha-renamed parameters unsoundly.
 static bool add_goals(ast_t* goals, ast_t* constraint, ast_t* bound,
   astlist_t* named, astlist_t** seen)
 {

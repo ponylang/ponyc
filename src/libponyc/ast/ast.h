@@ -98,9 +98,9 @@ enum
   AST_FLAG_IMPORT       = 0x400000,
   // On child 0 of a TK_METHODGROUP only (disjoint from TK_USE): an unguarded
   // default retained only for its static signature because an inherited
-  // trailing IFTYPE_TRUE specialization could not replace it. Child 0's
-  // template body stays during PASS_TRAITS so narrower subtypes can restore
-  // it, and is discarded when provided bodies are stripped or attached.
+  // trailing IFTYPE_TRUE specialization could not replace it. PASS_TRAITS
+  // keeps child 0's template body so narrower subtypes can restore it, and
+  // body attachment omits it.
   AST_FLAG_OVERRIDDEN_DEFAULT = AST_FLAG_IMPORT,
   // On TK_VAR and TK_LET only (disjoint from TK_USE and TK_METHODGROUP
   // children): the source gives no type for the local, and the type child

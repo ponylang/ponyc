@@ -2268,8 +2268,9 @@ static ast_t* group_merge_target(ast_t* existing_group, ast_t* incoming,
     ast_t* true_spec = find_group_true_spec(existing_group, opt);
 
     // A covered trailing IFTYPE_TRUE fallback stays only behind child 0, while
-    // child 0 remains the effective default. Only an uncovered IFTYPE_TRUE
-    // fallback stands in as the target for another trait's default.
+    // child 0 remains the effective default signature. Only an uncovered
+    // IFTYPE_TRUE fallback stands in as the target for another trait's
+    // default.
     if((true_spec != NULL) &&
       !ast_checkflag(true_spec, AST_FLAG_COVERED_SHARED))
       return true_spec;
@@ -3653,8 +3654,8 @@ static bool attach_body(ast_t* entity, ast_t* method, astlist_t** reported,
   bool single_decl_gen = (eff_member != NULL) &&
     (ast_id(ast_childidx(entity, 1)) != TK_NONE);
 
-  // An intermediate trait's overridden default has its checked body stripped
-  // by signature_only; fall back to the original written member instead.
+  // signature_only strips the checked body from an intermediate trait's
+  // overridden default; fall back to the original written member instead.
   if((eff_member != NULL) && (eff_member != member) &&
     ast_checkflag(eff_member, AST_FLAG_OVERRIDDEN_DEFAULT))
     eff_member = NULL;
@@ -4894,9 +4895,9 @@ static per_trait_status_t simplify_per_trait_member(ast_t* entity,
           ast_setflag(r_spec, AST_FLAG_COVERED_SHARED);
 
         // Keep child 0's template body intact so a narrower subtype that later
-        // drops a bodyless covered fallback can restore it.
-        // AST_FLAG_OVERRIDDEN_DEFAULT skips body checks on child 0 and strips
-        // its body on attach.
+        // drops a bodyless covered fallback can restore it. With
+        // AST_FLAG_OVERRIDDEN_DEFAULT set, body-requirement checks skip child
+        // 0 and attach_body omits its body.
         if(out->unguarded.method != NULL)
           ast_setflag(out->unguarded.method, AST_FLAG_OVERRIDDEN_DEFAULT);
 
@@ -5701,7 +5702,15 @@ simplify_status_t traits_simplify_member_if_needed(ast_t* entity,
   // Merge overridden-default groups before other defaults (uncovered trailing
   // IFTYPE_TRUE fallbacks first, then covered fallbacks, then normal defaults)
   // so merging produces the same result regardless of provides order.
-  for(int tier = 0; ok && (tier < 3); tier++)
+  enum
+  {
+    MERGE_UNCOVERED_OVERRIDDEN,
+    MERGE_COVERED_OVERRIDDEN,
+    MERGE_NORMAL_DEFAULT,
+    MERGE_TIER_COUNT
+  };
+
+  for(int tier = 0; ok && (tier < MERGE_TIER_COUNT); tier++)
   {
     for(size_t i = 0; ok && (i < prov_count); i++)
     {
@@ -5710,14 +5719,15 @@ simplify_status_t traits_simplify_member_if_needed(ast_t* entity,
       if(u == NULL)
         continue;
 
-      int r_tier = 2;
+      int r_tier = MERGE_NORMAL_DEFAULT;
 
       if(ast_checkflag(u, AST_FLAG_OVERRIDDEN_DEFAULT))
       {
         bool covered_true = (results[i].spec_count > 0) &&
           ast_checkflag(results[i].specs[results[i].spec_count - 1].method,
             AST_FLAG_COVERED_SHARED);
-        r_tier = covered_true ? 1 : 0;
+        r_tier = covered_true ? MERGE_COVERED_OVERRIDDEN :
+          MERGE_UNCOVERED_OVERRIDDEN;
       }
 
       if(r_tier == tier)

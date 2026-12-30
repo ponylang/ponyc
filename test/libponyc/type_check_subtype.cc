@@ -5914,8 +5914,8 @@ TEST_F(SubTypeTest, RecursiveSharedTypeargSiblingNotUsedAcrossRenaming)
     "function body isn't the result type");
 
   // Out-of-scope parameters M and Q2 share an unnamed plain-bound ancestor N
-  // (excluded by find_named / expanded by add_goals in is_assumption_instance);
-  // guard shadowing must not join M and Q2 through N.
+  // (excluded by subtype_find_named / expanded by add_goals in
+  // is_assumption_instance); guard shadowing must not join M and Q2 through N.
   TearDown();
   SetUp();
   const char* plain_bound_ancestor_bad =
@@ -6099,36 +6099,37 @@ TEST_F(SubTypeTest, RecursiveSharedTypeargSiblingNotUsedAcrossRenaming)
     "function body isn't the result type");
 
   // Same soundness boundary when an unnamed plain-bound ancestor enters
-  // alongside a type-alias intersection constraint.
+  // alongside a recursive type-alias intersection constraint (so
+  // guard_flat_copy_within leaves the alias intact and
+  // case_constraint_members_expand unfolds it).
   TearDown();
   SetUp();
   const char* alias_isect_plain_bound_bad =
-    "class C\n"
-    "interface Empty1\n"
-    "interface Empty2\n"
-    "type EmptyBoth is\n"
-    "  ((Empty1 ref | Empty1 val | Empty1 box) &\n"
-    "    (Empty2 ref | Empty2 val | Empty2 box))\n"
-    "interface val T[P: C #read, Q: C #read, R: Any #any, A: C #read]\n"
-    "  fun f[X: C #read, M: (C #read & EmptyBoth & R),\n"
-    "    N: (C #read & EmptyBoth & R), B: C #read]():\n"
-    "    (T[C val, C val, X, C val], T[M, N, Any box, B])\n"
+    "interface val RecIf[E: Any #any]\n"
+    "  fun box rec(): (RecIf[E] val | None)\n"
+    "interface val Empty1\n"
+    "type RecBoth is (RecIf[(RecBoth | None)] val & Empty1 val)\n"
+    "interface val Base\n"
+    "  new val create()\n"
+    "  fun box rec(): None\n"
+    "class val C1 is Base\n"
+    "  new val create() => None\n"
+    "  fun box rec(): None => None\n"
+    "interface val T[P: Base, Q: Base, R: Any #any, A: Base]\n"
+    "  fun f[X: Base, M: (Base & RecBoth & R), N: (Base & RecBoth & R),\n"
+    "    B: Base](): (T[C1, C1, X, C1], T[M, N, Any val, B])\n"
     "  fun g(): (U64 | String)\n"
     "  fun g(): U64 iftype A <: P\n"
     "  fun g(): String iftype A <: Q\n"
-    "class val K[P: C #read, Q: C #read, R: Any #any, A: C #read]\n"
-    "  fun f[X: C #read, M: (C #read & EmptyBoth & R),\n"
-    "    N: (C #read & EmptyBoth & R), B: C #read]():\n"
-    "    (K[C val, C val, X, C val], K[M, N, Any box, B])\n"
+    "class val K[P: Base, Q: Base, R: Any #any, A: Base]\n"
+    "  fun f[X: Base, M: (Base & RecBoth & R), N: (Base & RecBoth & R),\n"
+    "    B: Base](): (K[C1, C1, X, C1], K[M, N, Any val, B])\n"
     "  =>\n"
-    "    (K[C val, C val, X, C val], K[M, N, Any box, B])\n"
+    "    (K[C1, C1, X, C1], K[M, N, Any val, B])\n"
     "  fun g(): (U64 | String) => U64(42)\n"
     "  fun g(): U64 iftype A <: P => U64(1)\n"
     "primitive Use\n"
-    "  fun up(k: K[C val, C val, C val, C val])\n"
-    "    : T[C val, C val, C val, C val]\n"
-    "  =>\n"
-    "    k\n";
+    "  fun up(k: K[C1, C1, C1, C1]): T[C1, C1, C1, C1] => k\n";
   TEST_ERRORS_1(alias_isect_plain_bound_bad,
     "function body isn't the result type");
 
@@ -7617,8 +7618,14 @@ TEST_F(SubTypeTest, GuardShadowingWorkLimitStopsAndPreservesCompletedYes)
   const char* src =
     "class C\n"
     "  fun ref mut_op() => None\n"
+    "  fun box rec(): None => None\n"
     "interface Mut\n"
     "  fun ref mut_op()\n"
+    "interface Empty\n"
+    "interface RecIf[E: Any #any]\n"
+    "  fun box rec(): (RecIf[E] box | None)\n"
+    "type RecDrop[P: Any #any] is\n"
+    "  (RecIf[(RecDrop[U8] | None)] box & Empty box)\n"
     "interface I[Y: C #read, Z: C #read, A: C #read]\n"
     "  fun f(): C box => C\n"
     "  fun f(): C ref iftype A <: Y => C\n"
@@ -7629,9 +7636,18 @@ TEST_F(SubTypeTest, GuardShadowingWorkLimitStopsAndPreservesCompletedYes)
     "class K[Y: C #read, A: C #read]\n"
     "  fun f(): C box => C\n"
     "  fun f(): C ref iftype A <: Y => C\n"
+    "interface IAlias[P: C #read, Q: C #read, A: C #read]\n"
+    "  fun f(): C box => C\n"
+    "  fun f(): C ref iftype A <: P => C\n"
+    "  fun f(): C val iftype A <: Q => recover val C end\n"
+    "class KAlias[P: C #read, A: C #read]\n"
+    "  fun f(): C box => C\n"
+    "  fun f(): C ref iftype A <: P => C\n"
     "interface Test\n"
-    "  fun z[Z: C #read, Y: Z, A: C #read](k: K[Y, A] box,\n"
-    "    i: I[Y, Z, A] box, ic: IControl[Y, A] box)\n"
+    "  fun z[Z: C #read, Y: Z, A: C #read, ZB: C box, YB: ZB, U: Any #any,\n"
+    "    M: (YB & RecDrop[U])](k: K[Y, A] box,\n"
+    "    i: I[Y, Z, A] box, ic: IControl[Y, A] box,\n"
+    "    ka: KAlias[M, A] box, ia: IAlias[M, ZB, A] box)\n"
     "class GSplit[Z: C #read, A: Any #any]\n"
     "  fun m(): U8 => 0\n"
     "  fun m(): U8 iftype A <: C ref => 1\n"
@@ -7649,24 +7665,56 @@ TEST_F(SubTypeTest, GuardShadowingWorkLimitStopsAndPreservesCompletedYes)
   // inside guard shadowing rather than at subtype entry.
   size_t before = subtype_work_count();
   subtype_work_limit_t lim = subtype_limit_work(100000);
-  ASSERT_TRUE(is_subtype(type_of("k"), type_of("ic"), NULL, &opt));
+  bool ok = is_subtype(type_of("k"), type_of("ic"), NULL, &opt);
   size_t prefix_work = subtype_work_count() - before;
-  ASSERT_FALSE(subtype_unlimit_work(lim));
+  bool spent = subtype_unlimit_work(lim);
+  ASSERT_TRUE(ok);
+  ASSERT_FALSE(spent);
 
   before = subtype_work_count();
   lim = subtype_limit_work(100000);
-  ASSERT_TRUE(is_subtype(type_of("k"), type_of("i"), NULL, &opt));
+  ok = is_subtype(type_of("k"), type_of("i"), NULL, &opt);
   size_t full_work = subtype_work_count() - before;
-  ASSERT_FALSE(subtype_unlimit_work(lim));
+  spent = subtype_unlimit_work(lim);
+  ASSERT_TRUE(ok);
+  ASSERT_FALSE(spent);
   ASSERT_GT(full_work, prefix_work);
 
   lim = subtype_limit_work(full_work - 1);
   bool stopped = false;
-  ASSERT_FALSE(is_subtype_noting_guard(type_of("k"), type_of("i"), &stopped,
-    &opt));
+  ok = is_subtype_noting_guard(type_of("k"), type_of("i"), &stopped, &opt);
+  bool spent_now = subtype_work_spent();
+  spent = subtype_unlimit_work(lim);
+  ASSERT_FALSE(ok);
   ASSERT_TRUE(stopped);
-  ASSERT_TRUE(subtype_work_spent());
-  ASSERT_TRUE(subtype_unlimit_work(lim));
+  ASSERT_TRUE(spent_now);
+  ASSERT_TRUE(spent);
+
+  // Sweeping work budgets across guard_parts_cover_by_case setup with a
+  // recursive intersection alias that drops an unused type argument stops
+  // cleanly without crashing.
+  before = subtype_work_count();
+  lim = subtype_limit_work(100000);
+  ok = is_subtype(type_of("ka"), type_of("ia"), NULL, &opt);
+  size_t alias_work = subtype_work_count() - before;
+  spent = subtype_unlimit_work(lim);
+  ASSERT_TRUE(ok);
+  ASSERT_FALSE(spent);
+  ASSERT_GT(alias_work, 1u);
+
+  for(size_t budget = 1; budget < alias_work; budget++)
+  {
+    SCOPED_TRACE(budget);
+    lim = subtype_limit_work(budget);
+    stopped = false;
+    ok = is_subtype_noting_guard(type_of("ka"), type_of("ia"), &stopped, &opt);
+    spent_now = subtype_work_spent();
+    spent = subtype_unlimit_work(lim);
+    ASSERT_FALSE(ok);
+    ASSERT_TRUE(stopped);
+    ASSERT_TRUE(spent_now);
+    ASSERT_TRUE(spent);
+  }
 
   // Direct guard_set_shadows_3val on a capability-splitting pair exhausting
   // the work budget mid-search inside case_compare_each.
@@ -7686,8 +7734,9 @@ TEST_F(SubTypeTest, GuardShadowingWorkLimitStopsAndPreservesCompletedYes)
   guard_rel_t rel = guard_set_shadows_3val(e_guards, e_owners, e_tps, 1,
     ast_childidx(spec2, 5), spec2, ast_childidx(spec2, 2), NULL, NULL, &opt);
   size_t case_work = subtype_work_count() - before;
+  spent = subtype_unlimit_work(lim);
   ASSERT_EQ(GUARD_REL_YES, rel);
-  ASSERT_FALSE(subtype_unlimit_work(lim));
+  ASSERT_FALSE(spent);
   ASSERT_GT(case_work, 1u);
 
   lim = subtype_limit_work(case_work - 1);
@@ -7696,14 +7745,16 @@ TEST_F(SubTypeTest, GuardShadowingWorkLimitStopsAndPreservesCompletedYes)
   rel = guard_set_shadows_3val(e_guards, e_owners, e_tps, 1,
     ast_childidx(spec2, 5), spec2, ast_childidx(spec2, 2), &which, &together,
     &opt);
+  spent_now = subtype_work_spent();
+  spent = subtype_unlimit_work(lim);
   ASSERT_EQ(GUARD_REL_INDETERMINATE, rel);
   ASSERT_EQ(0u, which);
   ASSERT_FALSE(together);
-  ASSERT_TRUE(subtype_work_spent());
-  ASSERT_TRUE(subtype_unlimit_work(lim));
+  ASSERT_TRUE(spent_now);
+  ASSERT_TRUE(spent);
 
-  // Exhausting the work budget during the `together` refinement loop preserves
-  // the completed GUARD_REL_YES result and `together == true`.
+  // Exhausting the work budget at any point during the `together` refinement
+  // loop preserves the completed GUARD_REL_YES result and `together == true`.
   ast_t* gor_def = lookup_type("GOr");
   ASSERT_NE((void*)NULL, gor_def);
   ast_t* gor_group = ast_get(gor_def, stringtab(opt.strtab, "m"));
@@ -7721,18 +7772,37 @@ TEST_F(SubTypeTest, GuardShadowingWorkLimitStopsAndPreservesCompletedYes)
   rel = guard_set_shadows_3val(o_guards, o_owners, o_tps, 2,
     ast_childidx(os3, 5), os3, ast_childidx(os3, 2), NULL, NULL, &opt);
   size_t main_work = subtype_work_count() - before;
+  spent = subtype_unlimit_work(lim);
   ASSERT_EQ(GUARD_REL_YES, rel);
-  ASSERT_FALSE(subtype_unlimit_work(lim));
+  ASSERT_FALSE(spent);
   ASSERT_GT(main_work, 0u);
 
+  before = subtype_work_count();
   together = false;
-  lim = subtype_limit_work(main_work + 1);
+  lim = subtype_limit_work(10000);
   rel = guard_set_shadows_3val(o_guards, o_owners, o_tps, 2,
     ast_childidx(os3, 5), os3, ast_childidx(os3, 2), NULL, &together, &opt);
-  ASSERT_TRUE(subtype_work_spent());
+  size_t full_together_work = subtype_work_count() - before;
+  spent = subtype_unlimit_work(lim);
   ASSERT_EQ(GUARD_REL_YES, rel);
   ASSERT_TRUE(together);
-  ASSERT_TRUE(subtype_unlimit_work(lim));
+  ASSERT_FALSE(spent);
+  ASSERT_GT(full_together_work, main_work);
+
+  for(size_t budget = main_work + 1; budget <= full_together_work; budget++)
+  {
+    SCOPED_TRACE(budget);
+    together = false;
+    lim = subtype_limit_work(budget);
+    rel = guard_set_shadows_3val(o_guards, o_owners, o_tps, 2,
+      ast_childidx(os3, 5), os3, ast_childidx(os3, 2), NULL, &together, &opt);
+    spent_now = subtype_work_spent();
+    spent = subtype_unlimit_work(lim);
+    ASSERT_TRUE(spent_now);
+    ASSERT_TRUE(spent);
+    ASSERT_EQ(GUARD_REL_YES, rel);
+    ASSERT_TRUE(together);
+  }
 }
 
 TEST_F(SubTypeTest, WorkLimitDoesNotStopIsolatedChecks)

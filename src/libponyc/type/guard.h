@@ -296,20 +296,20 @@ guard_rel_t guard_types_agree_3val(ast_t* a, ast_t* a_owner, ast_t* a_tps,
  * Guard coverage: whether, for every type that `later` holds for, one of the
  * `count` earlier guards holds. Accounts for type parameters that must share a
  * concrete type argument and for each combination of capabilities those type
- * arguments can have. Each `or` alternative of `later`
- * has to be covered by one of the earlier guards, and it can be another one
- * for each alternative: `M <: T1` and `M <: T3` together cover
- * `M <: T1 or M <: T3`. When the result is GUARD_REL_YES, sets `which` to the
- * index of an earlier guard that covers an alternative, and `together` to
- * whether no single earlier guard covers all the alternatives. The result is
- * GUARD_REL_INDETERMINATE when it depends on something that isn't known: a
- * subtype check stopped, a guard has too many parts, the types are too large
- * once type parameters are replaced by their type arguments, or there are too
- * many pairs of clauses to compare over all the combinations of capabilities.
- * `which` is then the index of an earlier guard that couldn't be compared with
- * an alternative that nothing covers. `which` and `together` can be NULL. If
- * all that is missing is a proof (see subtype_set_unshown_is_no), the result
- * is GUARD_REL_NO. Establishes a fresh non-monotone boundary.
+ * arguments can have. Each `or` alternative of `later` has to be covered by
+ * one of the earlier guards, and it can be another one for each alternative:
+ * `M <: T1` and `M <: T3` together cover `M <: T1 or M <: T3`. When the result
+ * is GUARD_REL_YES, sets `which` to the index of an earlier guard that covers
+ * an alternative, and `together` to whether no single earlier guard covers all
+ * the alternatives. The result is GUARD_REL_INDETERMINATE when it depends on
+ * something that isn't known: a subtype check stopped, a guard has too many
+ * parts, the types are too large once type parameters are replaced by their
+ * type arguments, or there are too many pairs of clauses to compare over all
+ * the combinations of capabilities. `which` is then the index of an earlier
+ * guard that couldn't be compared with an alternative that nothing covers.
+ * `which` and `together` can be NULL. If all that is missing is a proof (see
+ * subtype_set_unshown_is_no), the result is GUARD_REL_NO. Establishes a fresh
+ * non-monotone boundary.
  */
 guard_rel_t guard_set_shadows_3val(ast_t** earlier, ast_t** earlier_owners,
   ast_t** earlier_tps, size_t count, ast_t* later, ast_t* later_owner,

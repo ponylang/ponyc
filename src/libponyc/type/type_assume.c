@@ -787,14 +787,7 @@ size_t type_assume_depth(type_assume_op_t op)
 
 bool type_assume_outermost(type_assume_op_t op, ast_t** a, ast_t** b)
 {
-  pony_assert(op < TYPE_ASSUME_OP_COUNT);
-
-  if(assume_stacks[op].len == 0)
-    return false;
-
-  *a = assume_stacks[op].entries[0].a;
-  *b = assume_stacks[op].entries[0].b;
-  return true;
+  return type_assume_at(op, 0, a, b);
 }
 
 

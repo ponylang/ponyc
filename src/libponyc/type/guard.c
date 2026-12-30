@@ -14857,6 +14857,9 @@ typedef struct case_typeparam_t
   // The constraint that case_constraints_substitute replaced.
   ast_t* replaced;
 
+  // Cached expanded constraint members (TK_TYPEARGS), populated lazily once.
+  ast_t* constraint_members;
+
   struct case_typeparam_t* next;
 } case_typeparam_t;
 
@@ -14892,6 +14895,7 @@ static case_typeparam_t* case_typeparams_add(case_typeparam_t** list,
   t->exact = false;
   t->reached = false;
   t->replaced = NULL;
+  t->constraint_members = NULL;
   t->next = NULL;
 
   while(*list != NULL)
@@ -14944,9 +14948,9 @@ static bool case_typeparams_named(case_typeparam_t* list, ast_t* type)
   return false;
 }
 
-// Recursive-subtyping scope shared across one guard_set_shadows_3val or
-// guard_covers call. Active frames' subtype_find_named sets are populated
-// lazily only when a renamable parameter requires them.
+// Active subtype-assumption scope for one guard-coverage check.
+// `frame_named` caches each active frame's subtype_find_named set on first
+// use (`frames_loaded`).
 typedef struct case_scope_t
 {
   bool in_subtype;
@@ -14979,11 +14983,17 @@ static void case_scope_ensure_frames(case_scope_t* scope)
   if(scope->frame_count == 0)
     return;
 
-  scope->frame_named = (astlist_t**)ponyint_pool_alloc_size(
-    scope->frame_count * sizeof(astlist_t*));
+  size_t size = scope->frame_count * sizeof(astlist_t*);
+  scope->frame_named = (astlist_t**)ponyint_pool_alloc_size(size);
+  memset(scope->frame_named, 0, size);
 
   for(size_t i = 0; i < scope->frame_count; i++)
   {
+    subtype_count_limited(NULL);
+
+    if(subtype_work_spent())
+      break;
+
     ast_t* sub = NULL;
     ast_t* super = NULL;
     astlist_t* named = NULL;
@@ -14992,10 +15002,16 @@ static void case_scope_ensure_frames(case_scope_t* scope)
     if(type_assume_at(TYPE_ASSUME_SUBTYPE, i, &sub, &super))
     {
       if(sub != NULL)
+      {
+        subtype_count_limited(sub);
         subtype_find_named(sub, false, &named, &seen);
+      }
 
       if(super != NULL)
+      {
+        subtype_count_limited(super);
         subtype_find_named(super, false, &named, &seen);
+      }
     }
 
     astlist_free(seen);
@@ -15026,7 +15042,14 @@ static void case_scope_free(case_scope_t* scope)
 static bool case_root_preserved_for(case_scope_t* scope, ast_t* anchor,
   ast_t* target)
 {
+  if(subtype_work_spent())
+    return false;
+
   case_scope_ensure_frames(scope);
+
+  if(subtype_work_spent())
+    return false;
+
   bool found_anchor = false;
 
   for(size_t i = 0; i < scope->frame_count; i++)
@@ -15072,18 +15095,18 @@ static ast_t* case_next_member(ast_t* type, ast_t* member)
 }
 
 // Append a copy of each member of `constraint` to `members`, unfolding alias
-// members. When `expand_unnamed` is true, plain-bound type parameters not
-// preserved in every active frame naming `anchor_root` are expanded in place
-// to their own constraint members, mirroring add_goals (type/subtype.c):
-// diverging allows guard shadowing to correlate alpha-renamed parameters
-// unsoundly.
+// members. When `expand_unnamed` is true, this expands each plain-bound type
+// parameter not preserved in every active frame naming `anchor_root` to its
+// own constraint members, mirroring add_goals (subtype.c): diverging allows
+// guard shadowing to correlate alpha-renamed parameters unsoundly.
 static void case_constraint_members_expand(ast_t* constraint,
   bool expand_unnamed, ast_t* anchor_root, case_scope_t* scope, ast_t* members,
   astlist_t** seen, size_t* left)
 {
   ast_t* flat = guard_flat_copy_within(constraint, left);
 
-  for(ast_t* m = case_first_member(flat); m != NULL;
+  for(ast_t* m = case_first_member(flat);
+    (m != NULL) && !subtype_work_spent();
     m = case_next_member(flat, m))
   {
     ast_t* unfolded = (ast_id(m) == TK_TYPEALIASREF) ? typealias_unfold(m) :
@@ -15096,6 +15119,7 @@ static void case_constraint_members_expand(ast_t* constraint,
       if((*left > 0) && !subtype_work_spent())
       {
         (*left)--;
+        subtype_count_limited(NULL);
         case_constraint_members_expand(unfolded, true, anchor_root, scope,
           members, seen, left);
         ast_free_unattached(unfolded);
@@ -15103,7 +15127,10 @@ static void case_constraint_members_expand(ast_t* constraint,
       }
 
       ast_free_unattached(unfolded);
-      ast_append(members, ast_dup(m));
+
+      if(!subtype_work_spent())
+        ast_append(members, ast_dup(m));
+
       continue;
     }
 
@@ -15116,6 +15143,7 @@ static void case_constraint_members_expand(ast_t* constraint,
         if((*left > 0) && !subtype_work_spent() && !astlist_find(*seen, def))
         {
           (*left)--;
+          subtype_count_limited(NULL);
           *seen = astlist_push(*seen, def);
           case_constraint_members_expand(ast_childidx(def, 1), true,
             anchor_root, scope, members, seen, left);
@@ -15134,15 +15162,21 @@ static void case_constraint_members_expand(ast_t* constraint,
   ast_free_unattached(flat);
 }
 
-static void case_constraint_members(const case_typeparam_t* t,
-  case_scope_t* scope, ast_t* members)
+static ast_t* case_constraint_members_get(case_typeparam_t* t,
+  case_scope_t* scope)
 {
-  bool expand_unnamed = case_typeparam_is_renamable(t, scope);
-  astlist_t* seen = NULL;
-  size_t left = GUARD_FLAT_LIMIT;
-  case_constraint_members_expand(ast_childidx(t->def, 1), expand_unnamed,
-    t->root, scope, members, &seen, &left);
-  astlist_free(seen);
+  if(t->constraint_members == NULL)
+  {
+    t->constraint_members = ast_from(t->def, TK_TYPEARGS);
+    bool expand_unnamed = case_typeparam_is_renamable(t, scope);
+    astlist_t* seen = NULL;
+    size_t left = GUARD_FLAT_LIMIT;
+    case_constraint_members_expand(ast_childidx(t->def, 1), expand_unnamed,
+      t->root, scope, t->constraint_members, &seen, &left);
+    astlist_free(seen);
+  }
+
+  return t->constraint_members;
 }
 
 // Add the type parameters that the constraints of `t` and of those after it
@@ -15150,19 +15184,12 @@ static void case_constraint_members(const case_typeparam_t* t,
 static void case_typeparams_add_constraints(case_typeparam_t** list,
   case_typeparam_t* t, case_scope_t* scope)
 {
-  for(; t != NULL; t = t->next)
+  for(; (t != NULL) && !subtype_work_spent(); t = t->next)
   {
-    if(case_typeparam_is_renamable(t, scope))
-    {
-      ast_t* members = ast_from(t->def, TK_TYPEARGS);
-      case_constraint_members(t, scope, members);
+    ast_t* members = case_constraint_members_get(t, scope);
+
+    if(!subtype_work_spent())
       case_typeparams_add_named(list, members);
-      ast_free_unattached(members);
-    }
-    else
-    {
-      case_typeparams_add_named(list, ast_childidx(t->def, 1));
-    }
   }
 }
 
@@ -15244,7 +15271,8 @@ static void case_typeparams_add_related(case_typeparam_t** list,
   {
     added_any = false;
 
-    for(case_typeparam_t* t = *list; t != NULL; t = t->next)
+    for(case_typeparam_t* t = *list;
+      (t != NULL) && !subtype_work_spent(); t = t->next)
     {
       ast_t* params = ast_parent(t->def);
 
@@ -15255,8 +15283,14 @@ static void case_typeparams_add_related(case_typeparam_t** list,
       bool t_in_scope = !allow_all && case_typeparam_in_scope(t);
       ast_t* t_root_params = ast_parent(t->root);
 
-      for(ast_t* tp = ast_child(params); tp != NULL; tp = ast_sibling(tp))
+      for(ast_t* tp = ast_child(params);
+        (tp != NULL) && !subtype_work_spent(); tp = ast_sibling(tp))
       {
+        subtype_count_limited(NULL);
+
+        if(subtype_work_spent())
+          return;
+
         if(case_typeparam_find(*list, tp) != NULL)
           continue;
 
@@ -15297,7 +15331,7 @@ static void case_typeparams_add_related(case_typeparam_t** list,
         }
       }
     }
-  } while(added_any);
+  } while(added_any && !subtype_work_spent());
 }
 
 static void case_typeparams_free(case_typeparam_t* list)
@@ -15305,6 +15339,7 @@ static void case_typeparams_free(case_typeparam_t* list)
   while(list != NULL)
   {
     case_typeparam_t* next = list->next;
+    ast_free_unattached(list->constraint_members);
     POOL_FREE(case_typeparam_t, list);
     list = next;
   }
@@ -15357,29 +15392,28 @@ static void case_typeparams_join_all(case_typeparam_t* list, guard_parts_t* l,
 {
   bool changed = true;
 
-  while(changed)
+  while(changed && !subtype_work_spent())
   {
     changed = false;
 
-    for(size_t i = 0; i < l->subs.count; i++)
+    for(size_t i = 0; (i < l->subs.count) && !subtype_work_spent(); i++)
     {
       changed = case_typeparams_join(list,
         case_plain_ref(list, l->subs.items[i], opt),
         case_plain_ref(list, l->sups.items[i], opt)) || changed;
     }
 
-    for(case_typeparam_t* t = list; t != NULL; t = t->next)
+    for(case_typeparam_t* t = list;
+      (t != NULL) && !subtype_work_spent(); t = t->next)
     {
-      ast_t* members = ast_from(t->def, TK_TYPEARGS);
-      case_constraint_members(t, scope, members);
+      ast_t* members = case_constraint_members_get(t, scope);
 
-      for(ast_t* m = ast_child(members); m != NULL; m = ast_sibling(m))
+      for(ast_t* m = ast_child(members);
+        (m != NULL) && !subtype_work_spent(); m = ast_sibling(m))
       {
         changed = case_typeparams_join(list, t,
           case_plain_ref(list, m, opt)) || changed;
       }
-
-      ast_free_unattached(members);
     }
   }
 }
@@ -15430,7 +15464,11 @@ static void case_typeparam_define(case_typeparam_t* list, case_typeparam_t* t,
   {
     if(u->same == t)
     {
-      case_constraint_members(u, scope, constraint);
+      ast_t* members = case_constraint_members_get(u, scope);
+
+      for(ast_t* m = ast_child(members); m != NULL; m = ast_sibling(m))
+        ast_append(constraint, ast_dup(m));
+
       in_guards = in_guards || u->in_guards;
       can_be_ephemeral = can_be_ephemeral &&
         typeparam_declared_can_be_ephemeral(u->def);
@@ -15516,8 +15554,12 @@ static void case_constraint_finish(ast_t* defs, ast_t* def, pass_opt_t* opt)
 static void case_typeparams_apply(case_typeparam_t* list, ast_t* type)
 {
   if(ast_id(type) == TK_TYPEPARAMREF)
-    ast_setdata(type, case_typeparam_find(list,
-      (ast_t*)ast_data(type))->same->case_def);
+  {
+    case_typeparam_t* found = case_typeparam_find(list,
+      (ast_t*)ast_data(type));
+    pony_assert(found != NULL);
+    ast_setdata(type, found->same->case_def);
+  }
 
   for(ast_t* child = ast_child(type); child != NULL;
     child = ast_sibling(child))
@@ -15801,12 +15843,18 @@ static bool case_exact_types(case_typeparam_t* list, ast_t* params,
       if(!guard_names_typeparam(arg, params))
         continue;
 
+      subtype_count_limited(NULL);
+
+      if(subtype_work_spent())
+        return false;
+
       ast_t* exact = reify(arg, params, args, opt, true);
+      subtype_count_limited(exact);
       size += ast_nodecount(exact);
       ast_replace(&arg, exact);
       changed = true;
 
-      if(size > GUARD_EXACT_LIMIT)
+      if((size > GUARD_EXACT_LIMIT) || subtype_work_spent())
         return false;
     }
   }
@@ -15822,10 +15870,12 @@ static void case_parts_substitute(guard_parts_t* parts, ast_t* params,
 
   for(size_t i = 0; i < parts->subs.count; i++)
   {
-    ast_vec_push(&out->subs,
-      reify(parts->subs.items[i], params, args, opt, true));
-    ast_vec_push(&out->sups,
-      reify(parts->sups.items[i], params, args, opt, true));
+    ast_t* sub = reify(parts->subs.items[i], params, args, opt, true);
+    ast_t* sup = reify(parts->sups.items[i], params, args, opt, true);
+    subtype_count_limited(sub);
+    subtype_count_limited(sup);
+    ast_vec_push(&out->subs, sub);
+    ast_vec_push(&out->sups, sup);
   }
 }
 
@@ -15847,6 +15897,7 @@ static bool case_constraints_substitute(case_typeparam_t* list, ast_t* params,
     dropped = dropped || ((only != NULL) && (only != constraint));
     ast_t* exact = reify((only != NULL) ? only : constraint, params, args, opt,
       true);
+    subtype_count_limited(exact);
     ast_swap(constraint, exact);
     t->replaced = constraint;
   }
@@ -16014,10 +16065,17 @@ static guard_rel_t case_compare(case_typeparam_t* list, ast_t* defs,
   case_constraints_restore(list);
 
   if((*excluded != GUARD_REL_YES) && (res != GUARD_REL_YES) &&
-    !subtype_work_spent() && (lost || (res == GUARD_REL_INDETERMINATE)))
+    (lost || (res == GUARD_REL_INDETERMINATE)))
   {
-    *pairs += count * l->subs.count;
-    res = guard_rel_or(res, guard_parts_cover_clauses(e, l, holds, opt));
+    if(subtype_work_spent())
+    {
+      res = GUARD_REL_INDETERMINATE;
+    }
+    else
+    {
+      *pairs += count * l->subs.count;
+      res = guard_rel_or(res, guard_parts_cover_clauses(e, l, holds, opt));
+    }
   }
 
   ponyint_pool_free_size(size, holds);
@@ -16124,6 +16182,12 @@ static guard_rel_t guard_parts_cover_by_case(guard_parts_t* e,
 
   case_typeparams_add_constraints(&list, list, scope);
 
+  if(subtype_work_spent())
+  {
+    case_typeparams_free(list);
+    return GUARD_REL_INDETERMINATE;
+  }
+
   bool any_single = false;
 
   for(case_typeparam_t* t = list; t != NULL; t = t->next)
@@ -16141,13 +16205,28 @@ static guard_rel_t guard_parts_cover_by_case(guard_parts_t* e,
   }
 
   case_typeparams_add_related(&list, scope);
+
+  if(subtype_work_spent())
+  {
+    case_typeparams_free(list);
+    return GUARD_REL_INDETERMINATE;
+  }
+
   case_typeparams_join_all(list, l, scope, opt);
+
+  if(subtype_work_spent())
+  {
+    case_typeparams_free(list);
+    return GUARD_REL_INDETERMINATE;
+  }
+
   subtype_temp_typeparam_enter();
   ast_t* defs = ast_from(list->def, TK_TYPEPARAMS);
   bool any_joined = false;
   bool any_split = false;
 
-  for(case_typeparam_t* t = list; t != NULL; t = t->next)
+  for(case_typeparam_t* t = list;
+    (t != NULL) && !subtype_work_spent(); t = t->next)
   {
     if(t->same == t)
     {
@@ -16160,6 +16239,14 @@ static guard_rel_t guard_parts_cover_by_case(guard_parts_t* e,
     {
       any_joined = true;
     }
+  }
+
+  if(subtype_work_spent())
+  {
+    subtype_temp_typeparam_leave();
+    ast_free_unattached(defs);
+    case_typeparams_free(list);
+    return GUARD_REL_INDETERMINATE;
   }
 
   if(!any_joined && !any_split)
@@ -16191,16 +16278,23 @@ static guard_rel_t guard_parts_cover_by_case(guard_parts_t* e,
   case_refresh(defs, &case_e, &case_l);
   bool possible = case_caps_possible(list, opt);
 
-  if(possible && !subtype_work_spent() && any_joined)
-    res = guard_parts_cover_as_written(&case_e, &case_l, opt);
-
-  if(possible && (res != GUARD_REL_YES) &&
-    (any_split || (res == GUARD_REL_INDETERMINATE)))
+  if(possible && subtype_work_spent())
   {
-    if(subtype_work_spent())
-      res = GUARD_REL_INDETERMINATE;
-    else
-      res = case_compare_each(list, defs, &case_e, &case_l, opt);
+    res = GUARD_REL_INDETERMINATE;
+  }
+  else
+  {
+    if(possible && any_joined)
+      res = guard_parts_cover_as_written(&case_e, &case_l, opt);
+
+    if(possible && (res != GUARD_REL_YES) &&
+      (any_split || (res == GUARD_REL_INDETERMINATE)))
+    {
+      if(subtype_work_spent())
+        res = GUARD_REL_INDETERMINATE;
+      else
+        res = case_compare_each(list, defs, &case_e, &case_l, opt);
+    }
   }
 
   guard_parts_free(&case_e);
@@ -16226,7 +16320,7 @@ typedef enum guard_typeargs_t
 // guard_parts_cover_as_written. With GUARD_TYPEARGS_SHARED, also as in
 // guard_parts_cover_by_case.
 static guard_rel_t guard_parts_cover(guard_parts_t* e, guard_parts_t* l,
-  case_scope_t* scope, guard_typeargs_t typeargs, pass_opt_t* opt)
+  guard_typeargs_t typeargs, case_scope_t* scope, pass_opt_t* opt)
 {
   guard_rel_t res = guard_parts_cover_as_written(e, l, opt);
 
@@ -16254,7 +16348,7 @@ static guard_rel_t guard_covers_parts(ast_t* earlier, ast_t* earlier_owner,
   {
     guard_parts_t e;
     guard_alt_parts(e_alt, earlier_owner, earlier_tps, dst_tps, &e, opt);
-    found = guard_rel_or(found, guard_parts_cover(&e, l, scope, typeargs,
+    found = guard_rel_or(found, guard_parts_cover(&e, l, typeargs, scope,
       opt));
     guard_parts_free(&e);
   }
