@@ -14537,7 +14537,13 @@ bool guard_types_merge(ast_t* a, ast_t* b, pass_opt_t* opt)
 
 bool guard_equivalent_types_merge(ast_t* a, ast_t* b, pass_opt_t* opt)
 {
-  return guard_types_agree_in(a, b, AGREE_EQUIVALENT, opt) == GUARD_REL_YES;
+  return guard_equivalent_types_merge_3val(a, b, opt) == GUARD_REL_YES;
+}
+
+guard_rel_t guard_equivalent_types_merge_3val(ast_t* a, ast_t* b,
+  pass_opt_t* opt)
+{
+  return guard_types_agree_in(a, b, AGREE_EQUIVALENT, opt);
 }
 
 bool guard_equivalent_types_merge_as_written(ast_t* a, ast_t* b,
