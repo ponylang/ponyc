@@ -6,6 +6,7 @@ All notable changes to the Pony compiler and standard library will be documented
 
 ### Fixed
 
+- Fix capability checks on unions with redundant members ([PR #9634](https://github.com/ponylang/ponyc/pull/9634))
 - Fix non-transitive interface subtyping that could call the wrong method or crash ([PR #9599](https://github.com/ponylang/ponyc/pull/9599))
 - Merge `this` capability for `fun box` calls on generic unions and type parameters ([PR #9605](https://github.com/ponylang/ponyc/pull/9605))
 - Simplify invariant `this->` viewpoints ([PR #9530](https://github.com/ponylang/ponyc/pull/9530))
@@ -885,6 +886,9 @@ All notable changes to the Pony compiler and standard library will be documented
 
 ### Changed
 
+- Reject types that are only ephemeral for some type arguments ([PR #9634](https://github.com/ponylang/ponyc/pull/9634))
+- Use all distinct types in a union to infer lambdas and array literals ([PR #9634](https://github.com/ponylang/ponyc/pull/9634))
+- Keep all members of a type alias when inferring type arguments ([PR #9634](https://github.com/ponylang/ponyc/pull/9634))
 - Narrow intersection constraints in `match`, `as`, and overrides ([PR #9599](https://github.com/ponylang/ponyc/pull/9599))
 - Renumber `pony_compiler` token IDs after `tk_omittedarg` ([PR #9605](https://github.com/ponylang/ponyc/pull/9605))
 - Reject `primitive` `fun box` intersection types whose members differ for `this = ref` ([PR #9530](https://github.com/ponylang/ponyc/pull/9530))
