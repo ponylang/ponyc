@@ -1146,19 +1146,21 @@ static bool branch_value_fits(pass_opt_t* opt, ast_t* value, ast_t* type,
   bool recover = (fit == CONTROL_FIT_NORMAL) || (fit == CONTROL_FIT_BARE);
   bool bare = (fit == CONTROL_FIT_BARE) || (fit == CONTROL_FIT_BARE_MEMBER);
   ast_t* recovered = NULL;
+  ast_t* resolved = NULL;
 
   if(recover && (value != NULL))
   {
     ast_t* target_pos = (outer != NULL) ? outer : value;
     bool indet_err = false;
     recovered = recovered_newref_type_cached(target, target_pos, value,
-      !try_only, &indet_err, target_cache, opt);
+      !try_only, &indet_err, target_cache, &resolved, opt);
 
     if(!try_only && indet_err)
     {
       if(had_error != NULL)
         *had_error = true;
 
+      ast_free_unattached(resolved);
       return false;
     }
   }
@@ -1169,11 +1171,13 @@ static bool branch_value_fits(pass_opt_t* opt, ast_t* value, ast_t* type,
   {
     ast_t* rec_outside = type_at_outer(opt, recovered, value, outer);
     fits = (rec_outside != NULL) &&
-      value_type_fits(rec_outside, target, bare, NULL, opt);
+      newref_recovered_fits(rec_outside, target, resolved, bare, NULL, opt);
 
     if(rec_outside != recovered)
       ast_free_unattached(rec_outside);
   }
+
+  ast_free_unattached(resolved);
 
   if(!fits)
   {
@@ -1876,20 +1880,25 @@ control_value_fit_t control_or_newref_fits_cached(pass_opt_t* opt,
   }
 
   bool indet_err = false;
+  ast_t* resolved = NULL;
   ast_t* recovered = recovered_newref_type_cached(target, pos, value, true,
-    &indet_err, target_cache, opt);
+    &indet_err, target_cache, &resolved, opt);
 
   if(indet_err)
   {
+    ast_free_unattached(resolved);
+
     if(errorf != NULL)
       errorframe_discard(errorf);
 
     return CONTROL_VALUE_FIT_ERROR;
   }
 
-  if((recovered != NULL) && is_subtype_value(recovered, target, NULL, opt))
+  if((recovered != NULL) &&
+    newref_recovered_fits(recovered, target, resolved, false, NULL, opt))
   {
     ast_free_unattached(recovered);
+    ast_free_unattached(resolved);
 
     if(errorf != NULL)
       errorframe_discard(errorf);
@@ -1898,6 +1907,7 @@ control_value_fit_t control_or_newref_fits_cached(pass_opt_t* opt,
   }
 
   ast_free_unattached(recovered);
+  ast_free_unattached(resolved);
 
   if(check_complete_this && assume_complete_this(opt, value))
   {
@@ -2136,7 +2146,8 @@ static bool branch_types_pass(pass_opt_t* opt, ast_t* control, ast_t* target,
 }
 
 static ast_t* post_recovery_type(pass_opt_t* opt, ast_t* control,
-  ast_t* target, bool try_only, bool* recovered_any, bool* had_error);
+  ast_t* outer, ast_t* target, bool bare_arg, bool try_only,
+  bool* recovered_any, bool* had_error, ast_t** out_resolved);
 
 // Whether the branches of `control` form a valid type, and it passes `check`.
 // The type that `control` has can be the declared type instead, if only the
@@ -2146,8 +2157,8 @@ static bool own_type_passes(pass_opt_t* opt, ast_t* control, ast_t* target,
 {
   ast_t* consumed = recovery_target(target, opt);
   bool recovered_any;
-  ast_t* own = post_recovery_type(opt, control, consumed, true, &recovered_any,
-    NULL);
+  ast_t* own = post_recovery_type(opt, control, control, consumed, false, true,
+    &recovered_any, NULL, NULL);
   bool ok = (own != NULL) && control_type_members_ok(opt, control, own,
     false) && check(context, target, own, opt);
   ast_free_unattached(own);
@@ -2388,10 +2399,12 @@ static ast_t* combine_param_type(pass_opt_t* opt, ast_t* type)
 // `control`. When `call` is non-NULL, sets `*call` to the call (TK_CALL or
 // TK_FFICALL) that the value is an argument of, or to NULL if it isn't an
 // argument. When `call_target` is non-NULL, sets `*call_target` from
-// find_antecedent_type_with_ffi. Returns NULL if the value doesn't go to a
-// declared type, if it is an FFI argument without a declared fixed positional
-// parameter, or if the taker consumes the declared type and the declared type
-// can't be consumed. The caller frees the result.
+// find_antecedent_type_with_ffi. When `out_narrow_from` is non-NULL, sets
+// `*out_narrow_from` to the node whose enclosing iftype narrowings apply to
+// the returned target, or to NULL when returning NULL. Returns NULL if the
+// value doesn't go to a declared type, if it is an FFI argument without a
+// declared fixed positional parameter, or if the taker consumes the declared
+// type and the declared type can't be consumed. The caller frees the result.
 //
 // With `members`, the result is also NULL if the value is an argument of a
 // TK_CALL and param_types_dont_combine holds for the declared type. Then
@@ -2400,7 +2413,8 @@ static ast_t* combine_param_type(pass_opt_t* opt, ast_t* type)
 // `*members` is NULL in every other case. The caller frees it.
 static ast_t* control_declared_target(pass_opt_t* opt, ast_t* control,
   bool partial, bool through_control, ast_t** call,
-  antecedent_call_target_t* call_target, ast_t** members)
+  antecedent_call_target_t* call_target, ast_t** members,
+  ast_t** out_narrow_from)
 {
   if(members != NULL)
     *members = NULL;
@@ -2410,6 +2424,9 @@ static ast_t* control_declared_target(pass_opt_t* opt, ast_t* control,
 
   if(call_target != NULL)
     *call_target = ANTECEDENT_TARGET_NONE;
+
+  if(out_narrow_from != NULL)
+    *out_narrow_from = NULL;
 
   ast_t* value = control;
   ast_t* taker = ast_parent(value);
@@ -2603,6 +2620,9 @@ static ast_t* control_declared_target(pass_opt_t* opt, ast_t* control,
   if((members != NULL) && (*members != NULL))
     control_narrow_by_enclosing_iftypes(*members, narrow_from, stop);
 
+  if((out_narrow_from != NULL) && (target != NULL))
+    *out_narrow_from = narrow_from;
+
   return target;
 }
 
@@ -2646,7 +2666,7 @@ static members_fit_t iftype_fits_members(pass_opt_t* opt, ast_t* control,
   ast_t* call;
   ast_t* members;
   ast_t* target = control_declared_target(opt, control, false, false, &call,
-    NULL, &members);
+    NULL, &members, NULL);
   ast_free_unattached(target);
 
   if(members == NULL)
@@ -2664,11 +2684,16 @@ static members_fit_t iftype_fits_members(pass_opt_t* opt, ast_t* control,
 typedef struct post_recovery_ctx_t
 {
   ast_t* control;
+  ast_t* cache_pos;
   ast_t* outer;
   ast_t* target;
+  bool bare_arg;
   bool consume;
   bool try_only;
   ast_t* result;
+  ast_t* resolved;
+  bool want_resolved;
+  bool unrecovered_mismatch;
   bool recovered_any;
   bool consumed_any;
   bool had_error;
@@ -2707,11 +2732,19 @@ static bool collect_post_recovery_branch(pass_opt_t* opt, ast_t* branch,
   if(ctx->target != NULL)
   {
     ast_t* target_pos = (ctx->outer != NULL) ? ctx->outer : value;
-    newref_target_cache_t* cache = (ctx->outer == ctx->control) ?
-      &ctx->target_cache : NULL;
+    newref_target_cache_t* cache =
+      ((ctx->cache_pos != NULL) && (ctx->outer == ctx->cache_pos)) ?
+        &ctx->target_cache : NULL;
     bool indet_err = false;
+    ast_t* branch_resolved = NULL;
     recovered = recovered_newref_type_cached(ctx->target, target_pos, value,
-      !ctx->try_only, &indet_err, cache, opt);
+      !ctx->try_only, &indet_err, cache,
+      (ctx->want_resolved && !ctx->unrecovered_mismatch &&
+        (ctx->resolved == NULL)) ? &branch_resolved : NULL,
+      opt);
+
+    if(branch_resolved != NULL)
+      ctx->resolved = branch_resolved;
 
     if(!ctx->try_only && indet_err)
     {
@@ -2734,7 +2767,13 @@ static bool collect_post_recovery_branch(pass_opt_t* opt, ast_t* branch,
     return false;
 
   if(recovered != NULL)
+  {
     ctx->recovered_any = true;
+  } else if(ctx->want_resolved && !ctx->unrecovered_mismatch &&
+    (ctx->target != NULL) &&
+    !value_type_fits(outside, ctx->target, ctx->bare_arg, NULL, opt)) {
+    ctx->unrecovered_mismatch = true;
+  }
 
   if(consumed != NULL)
     ctx->consumed_any = true;
@@ -2744,21 +2783,37 @@ static bool collect_post_recovery_branch(pass_opt_t* opt, ast_t* branch,
 }
 
 // Computes the type that `control` has after replacing recoverable
-// constructor-call leaves with their recovered types under `target`: the union
-// of the types that its values have outside of `control` and the iftypes in
-// it. If `target` is NULL, no leaf recovers. Sets `*recovered_any` when at
-// least one leaf recovered. Ignores a branch that has no type because an error
-// is already reported. When `try_only` is false and a constructor-call leaf
-// has an indeterminate target, reports a compile error, sets `*had_error`
-// (when non-NULL) to true, and returns NULL. Returns NULL if no branch
-// produces a value or if any other branch has no such type. The caller frees
-// the result with ast_free_unattached.
+// constructor-call leaves with their recovered types under `target` evaluated
+// at `outer` (or `control` if `outer` is NULL): the union of the types that
+// its values have outside of `control` and the iftypes in it. If `target` is
+// NULL, no leaf recovers. Sets `*recovered_any` when at least one leaf
+// recovered. Ignores a branch that has no type because an error is already
+// reported. When `try_only` is false and a constructor-call leaf has an
+// indeterminate target, reports a compile error, sets `*had_error` (when
+// non-NULL) to true, and returns NULL. When `out_resolved` is non-NULL,
+// initializes `*out_resolved` to NULL and, if returning non-NULL after
+// recovering at least one leaf for a resolved TK_TYPEPARAMREF target and
+// every non-recovered value-producing branch already fits `target` (under
+// `bare_arg`), stores that resolved target in `*out_resolved`. Returns NULL
+// if no branch produces a value or if any other branch has no such type. The
+// caller frees the result and `*out_resolved` with ast_free_unattached.
 static ast_t* post_recovery_type(pass_opt_t* opt, ast_t* control,
-  ast_t* target, bool try_only, bool* recovered_any, bool* had_error)
+  ast_t* outer, ast_t* target, bool bare_arg, bool try_only,
+  bool* recovered_any, bool* had_error, ast_t** out_resolved)
 {
+  if(out_resolved != NULL)
+    *out_resolved = NULL;
+
+  ast_t* target_outer = (outer != NULL) ? outer : control;
   post_recovery_ctx_t ctx = {
-    control, value_outer(control, NULL), target, false, try_only, NULL, false,
-    false, false, { NEWREF_TARGET_UNCHECKED, NULL }
+    .control = control,
+    .cache_pos = target_outer,
+    .outer = target_outer,
+    .target = target,
+    .bare_arg = bare_arg,
+    .try_only = try_only,
+    .want_resolved = out_resolved != NULL,
+    .target_cache = { NEWREF_TARGET_UNCHECKED, NULL }
   };
 
   bool ok = for_each_control_branch(opt, control, collect_post_recovery_branch,
@@ -2770,9 +2825,15 @@ static ast_t* post_recovery_type(pass_opt_t* opt, ast_t* control,
     if(ctx.had_error && (had_error != NULL))
       *had_error = true;
 
+    ast_free_unattached(ctx.resolved);
     ast_free_unattached(ctx.result);
     return NULL;
   }
+
+  if((out_resolved != NULL) && !ctx.unrecovered_mismatch)
+    *out_resolved = ctx.resolved;
+  else
+    ast_free_unattached(ctx.resolved);
 
   *recovered_any = ctx.recovered_any;
   return ctx.result;
@@ -2782,9 +2843,15 @@ static ast_t* post_recovery_type(pass_opt_t* opt, ast_t* control,
 static ast_t* consumed_control_type(pass_opt_t* opt, ast_t* control,
   ast_t* target)
 {
+  ast_t* outer = value_outer(control, NULL);
   post_recovery_ctx_t ctx = {
-    control, value_outer(control, NULL), target, true, true, NULL, false,
-    false, false, { NEWREF_TARGET_UNCHECKED, NULL }
+    .control = control,
+    .cache_pos = outer,
+    .outer = outer,
+    .target = target,
+    .consume = true,
+    .try_only = true,
+    .target_cache = { NEWREF_TARGET_UNCHECKED, NULL }
   };
 
   bool ok = for_each_control_branch(opt, control, collect_post_recovery_branch,
@@ -2896,7 +2963,7 @@ bool control_value_type_ok(pass_opt_t* opt, ast_t* control)
     {
       antecedent_call_target_t call_target = ANTECEDENT_TARGET_NONE;
       ast_t* target = control_declared_target(opt, control, false, false, NULL,
-        &call_target, NULL);
+        &call_target, NULL, NULL);
 
       if((target != NULL) || (call_target != ANTECEDENT_TARGET_NONE))
       {
@@ -2945,10 +3012,11 @@ bool control_value_type_ok(pass_opt_t* opt, ast_t* control)
   }
 
   ast_t* call = NULL;
+  ast_t* target_outer = NULL;
   antecedent_call_target_t call_target = ANTECEDENT_TARGET_NONE;
   ast_t* target = (ast_id(control) == TK_IFTYPE_SET) ?
     control_declared_target(opt, control, false, false, &call, &call_target,
-      NULL) :
+      NULL, NULL) :
     NULL;
 
   // Whether `control` is an iftype with only sequences and other iftypes
@@ -2959,7 +3027,7 @@ bool control_value_type_ok(pass_opt_t* opt, ast_t* control)
     (kind == UNION_MEMBER_STRUCT) && !other)
   {
     target = control_declared_target(opt, control, false, true, &call,
-      &call_target, NULL);
+      &call_target, NULL, &target_outer);
 
     if((target != NULL) && (call != NULL) &&
       ((ast_id(call) == TK_FFICALL) || call_is_partial_app(opt, call)))
@@ -3003,8 +3071,10 @@ bool control_value_type_ok(pass_opt_t* opt, ast_t* control)
     // union can go away when the constructor calls in its branches are
     // recovered for that type.
     bool recovered_any = false;
-    post = post_recovery_type(opt, control, target, try_only, &recovered_any,
-      &had_error);
+    ast_t* resolved = NULL;
+    post = post_recovery_type(opt, control, target_outer, target,
+      fit == CONTROL_FIT_BARE, try_only, &recovered_any, &had_error,
+      &resolved);
 
     if(recovered_any && (post != NULL))
     {
@@ -3014,12 +3084,15 @@ bool control_value_type_ok(pass_opt_t* opt, ast_t* control)
         // from before a control expression in it was recovered.
         type = post;
       }
-      else if(value_type_fits(post, target, fit == CONTROL_FIT_BARE, &why, opt))
+      else if(newref_recovered_fits(post, target, resolved,
+        fit == CONTROL_FIT_BARE, &why, opt))
       {
         ast_settype(control, post);
         ok = true;
       }
     }
+
+    ast_free_unattached(resolved);
   }
 
   ast_free_unattached(target);
@@ -3233,7 +3306,7 @@ static ast_t* iftype_write_branch_type_impl(pass_opt_t* opt, ast_t* type,
   antecedent_call_target_t call_target = ANTECEDENT_TARGET_NONE;
   ast_t* target = (allow_declared && (ast_id(result) == TK_IFTYPE_SET)) ?
     control_declared_target(opt, ast_parent(owner), true, false, &call,
-      &call_target, &members) : NULL;
+      &call_target, &members, NULL) : NULL;
 
   // Two kinds of parameters don't replace a type over the limit:
   // - One whose type argument the call still has to infer. In a call of the
@@ -3805,7 +3878,7 @@ bool expr_iftype(pass_opt_t* opt, ast_t* ast)
   {
     antecedent_call_target_t call_target = ANTECEDENT_TARGET_NONE;
     ast_t* target = control_declared_target(opt, ast, true, false, NULL,
-      &call_target, NULL);
+      &call_target, NULL, NULL);
 
     if((target != NULL) || (call_target != ANTECEDENT_TARGET_NONE))
     {

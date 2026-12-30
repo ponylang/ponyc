@@ -11362,3 +11362,897 @@ TEST_F(RecoverTest, CantAutoRecover_IndeterminateTypeParamTarget)
       "can't determine whether this constructor call recovers");
   }
 }
+
+TEST_F(RecoverTest, CanAutoRecover_ReverseSiblingTypeParamTarget)
+{
+  const char* src =
+    "interface Make\n"
+    "  new ref create()\n"
+    "interface Other\n"
+    "  fun tag ping()\n"
+    "class Impl is (Make & Other)\n"
+    "  new ref create() => None\n"
+    "  fun tag ping() => None\n"
+    "struct S\n"
+    "  new ref create() => None\n"
+    "  new trn create_trn() => None\n"
+    "class Box[T: Any #any*]\n"
+    "class Key\n"
+    "class IsoHolder[A: Impl #read, B: (Box[A] & Box[Impl val])]\n"
+    "  var f: A\n"
+    "  new iso create() => f = A.create()\n"
+    "  fun ref update() => f = A.create()\n"
+    "class IsoHolderIso[A: Impl #any, B: (Box[A] & Box[Impl iso])]\n"
+    "  var f: A\n"
+    "  new iso create() => f = A.create()\n"
+    "  fun ref update() => f = A.create()\n"
+    "class CrossScope[A: Make #read]\n"
+    "  fun rev[B: (Box[A] & Box[Make val])](): A => A.create()\n"
+    "class CrossScopeImpl[A: Impl #read]\n"
+    "  fun rev[B: (Box[A] & Box[Impl val])](): A => A.create()\n"
+    "class InferHolder[A: Impl #read, B: (Box[A] & Box[Impl val])]\n"
+    "  fun id[T: A = A](x: T): T => consume x\n"
+    "  fun pair[T: A](b: Box[T], y: T): T => consume y\n"
+    "  fun rev_infer(): A => id(A.create())\n"
+    "  fun rev_infer_pair(b: Box[A]): A => pair(b, A.create())\n"
+    "  fun rev_infer_outer(c: Bool, fb: A): A =>\n"
+    "    id(if c then A.create() else fb end)\n"
+    "primitive P\n"
+    "  fun take_make[A: Make #read](x: A) => None\n"
+    "  fun rev_val[A: Impl #read, B: (Box[A] & Box[Impl val])](): A =>\n"
+    "    A.create()\n"
+    "  fun rev_iso[A: Impl #any, B: (Box[A] & Box[Impl iso])](): A =>\n"
+    "    A.create()\n"
+    "  fun rev_trn[A: Impl #any, B: (Box[A] & Box[Impl trn])](): A =>\n"
+    "    A.create()\n"
+    "  fun rev_make_val[A: Make #read, B: (Box[A] & Box[Make val])](): A =>\n"
+    "    A.create()\n"
+    "  fun rev_let[A: Impl #read, B: (Box[A] & Box[Impl val])]() =>\n"
+    "    let x: A = A.create()\n"
+    "    None\n"
+    "  fun rev_arg[A: Impl #read, B: (Box[A] & Box[Impl val])]() =>\n"
+    "    take_make[A](A.create())\n"
+    "  fun rev_return[A: Impl #read, B: Box[A]](fb: A): A =>\n"
+    "    iftype B <: Box[Impl val] then\n"
+    "      return A.create()\n"
+    "    end\n"
+    "    fb\n"
+    "  fun rev_default[A: Impl #read,\n"
+    "    B: (Box[A] & Box[Impl val])](x: A = A.create())\n"
+    "  =>\n"
+    "    None\n"
+    "  fun rev_array[A: Impl #read, B: (Box[A] & Box[Impl val])]() =>\n"
+    "    let arr: Array[A] = [as A: A.create(); A.create()]\n"
+    "    None\n"
+    "  fun rev_lambda_capture[A: Impl #read,\n"
+    "    B: (Box[A] & Box[Impl val])]()\n"
+    "  =>\n"
+    "    let lam = {()(x: A = A.create()) => x}\n"
+    "    None\n"
+    "  fun rev_if[A: Impl #read, B: (Box[A] & Box[Impl val])](c: Bool): A =>\n"
+    "    if c then A.create() else A.create() end\n"
+    "  fun rev_concrete[A: Impl #read, B: (Box[A] & Box[Impl val])](): A =>\n"
+    "    Impl\n"
+    "  fun rev_concrete_iso[A: Impl #any,\n"
+    "    B: (Box[A] & Box[Impl iso])](): A\n"
+    "  =>\n"
+    "    Impl\n"
+    "  fun rev_concrete_trn[A: Impl #any,\n"
+    "    B: (Box[A] & Box[Impl trn])](): A\n"
+    "  =>\n"
+    "    Impl\n"
+    "  fun rev_isect[A: (Make #read & Other #read),\n"
+    "    B: (Box[A] & Box[Make val])](): A\n"
+    "  =>\n"
+    "    A.create()\n"
+    "  fun rev_unmod_narrow[A: Impl #any,\n"
+    "    B: (Box[A] & Box[Impl val])](fb: A): A\n"
+    "  =>\n"
+    "    iftype A <: Impl #read then A.create() else consume fb end\n"
+    "  fun box rev_this_partial[A: Impl #send,\n"
+    "    B: (Box[A] & Box[this->Impl ref])](): A\n"
+    "  =>\n"
+    "    A.create()\n"
+    "  fun rev_struct_union[A: S #read, B: A](c: Bool, fb: A): A =>\n"
+    "    iftype B <: S val then\n"
+    "      if c then S.create() else S.create_trn() end\n"
+    "    else\n"
+    "      fb\n"
+    "    end\n"
+    "  fun rev_multihop[A: Make #read, B: Box[A],\n"
+    "    C: (Box[B] & Box[Box[Make val]])](): A\n"
+    "  =>\n"
+    "    A.create()\n"
+    "  fun rev_multihop_impl[A: Impl #read, B: Box[A],\n"
+    "    C: (Box[B] & Box[Box[Impl val]])](): A\n"
+    "  =>\n"
+    "    A.create()\n"
+    "  fun rev_iftype[A: Impl #read, B: Box[A]](fb: A): A =>\n"
+    "    iftype B <: Box[Impl val] then A.create() else fb end\n"
+    "  fun rev_guard[A: Impl #read, B: Box[A]](fb: A): A => fb\n"
+    "  fun rev_guard[A: Impl #read, B: Box[A]](fb: A): A\n"
+    "    iftype B <: Box[Impl val]\n"
+    "  =>\n"
+    "    A.create()\n"
+    "  fun rev_mod_subject[A: Impl #any*, B: (Box[A] & Box[Impl val])](\n"
+    "    fb: A!): A!\n"
+    "  =>\n"
+    "    iftype A! <: Impl #read then A.create() else fb end\n"
+    "  fun box rev_this_val[A: Impl #read,\n"
+    "    B: (Box[A] & Box[this->Impl val])](): A\n"
+    "  =>\n"
+    "    A.create()\n"
+    "  fun box rev_captured_prim_this() =>\n"
+    "    let o = object\n"
+    "      fun f[A: Impl #send, B: (Box[A] & Box[this->Impl ref])](): A =>\n"
+    "        A.create()\n"
+    "    end\n"
+    "    o.f[Impl val, Box[Impl val]]()\n"
+    "  fun rev_nonrev_sib[D: Make #read, A: (Impl #read & D),\n"
+    "    B: (Box[A] & Box[Impl val])](): A\n"
+    "  =>\n"
+    "    A.create()\n"
+    "  fun rev_view_target[K: Key ref, A: Impl #any,\n"
+    "    B: (Box[A] & Box[Impl iso])](): K->A\n"
+    "  =>\n"
+    "    A.create()\n"
+    "  fun rev_view_sib[A: Impl #any,\n"
+    "    B: (Box[box->A] & Box[Impl val])](): A\n"
+    "  =>\n"
+    "    A.create()\n"
+    "  fun rev_iso_eph_only[A: Impl #any*,\n"
+    "    B: (Box[A^] & Box[Impl iso^]),\n"
+    "    C: (Box[A!] & Box[Impl iso])](): A\n"
+    "  =>\n"
+    "    A.create()\n"
+    "  fun step1_forward_preserved[A: Make val,\n"
+    "    B: (Box[A] & Box[Make ref])](): A\n"
+    "  =>\n"
+    "    A.create()\n"
+    "  fun iso_field_assign[A: Impl #read, B: (Box[A] & Box[Impl val])](\n"
+    "    h: IsoHolder[A, B] iso)\n"
+    "  =>\n"
+    "    h.f = A.create()\n"
+    "  fun iso_field_assign_iso[A: Impl #any, B: (Box[A] & Box[Impl iso])](\n"
+    "    h: IsoHolderIso[A, B] iso)\n"
+    "  =>\n"
+    "    h.f = A.create()\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let iv: Impl val = P.rev_concrete[Impl val, Box[Impl val]]()\n"
+    "    P.rev_concrete_iso[Impl iso, Box[Impl iso]]()\n"
+    "    P.rev_concrete_trn[Impl trn, Box[Impl trn]]()\n"
+    "    P.rev_val[Impl val, Box[Impl val]]()\n"
+    "    P.rev_iso[Impl iso, Box[Impl iso]]()\n"
+    "    P.rev_trn[Impl trn, Box[Impl trn]]()\n"
+    "    P.rev_let[Impl val, Box[Impl val]]()\n"
+    "    P.rev_arg[Impl val, Box[Impl val]]()\n"
+    "    P.rev_return[Impl val, Box[Impl val]](iv)\n"
+    "    P.rev_default[Impl val, Box[Impl val]]()\n"
+    "    P.rev_array[Impl val, Box[Impl val]]()\n"
+    "    P.rev_lambda_capture[Impl val, Box[Impl val]]()\n"
+    "    P.rev_if[Impl val, Box[Impl val]](true)\n"
+    "    P.rev_unmod_narrow[Impl val, Box[Impl val]](iv)\n"
+    "    P.rev_this_partial[Impl val, Box[Impl val]]()\n"
+    "    P.rev_multihop_impl[Impl val, Box[Impl val], Box[Box[Impl val]]]()\n"
+    "    P.rev_iftype[Impl val, Box[Impl val]](iv)\n"
+    "    P.rev_guard[Impl val, Box[Impl val]](iv)\n"
+    "    P.rev_mod_subject[Impl val, Box[Impl val]](iv)\n"
+    "    P.rev_this_val[Impl val, Box[Impl val]]()\n"
+    "    P.rev_captured_prim_this()\n"
+    "    P.rev_nonrev_sib[Impl val, Impl val, Box[Impl val]]()\n"
+    "    P.rev_view_target[Key ref, Impl iso, Box[Impl iso]]()\n"
+    "    P.rev_view_sib[Impl val, Box[Impl val]]()\n"
+    "    P.rev_iso_eph_only[Impl iso^, Box[Impl iso^], Box[Impl iso]]()\n"
+    "    let ih = IsoHolder[Impl val, Box[Impl val]]\n"
+    "    P.iso_field_assign[Impl val, Box[Impl val]](consume ih)\n"
+    "    let ih_ref: IsoHolder[Impl val, Box[Impl val]] ref =\n"
+    "      IsoHolder[Impl val, Box[Impl val]]\n"
+    "    ih_ref.update()\n"
+    "    let ihi = IsoHolderIso[Impl iso, Box[Impl iso]]\n"
+    "    P.iso_field_assign_iso[Impl iso, Box[Impl iso]](consume ihi)\n"
+    "    let ihi_ref: IsoHolderIso[Impl iso, Box[Impl iso]] ref =\n"
+    "      IsoHolderIso[Impl iso, Box[Impl iso]]\n"
+    "    ihi_ref.update()\n"
+    "    let inf = InferHolder[Impl val, Box[Impl val]]\n"
+    "    inf.rev_infer()\n"
+    "    inf.rev_infer_pair(Box[Impl val])\n"
+    "    inf.rev_infer_outer(true, iv)\n"
+    "    CrossScopeImpl[Impl val].rev[Box[Impl val]]()\n";
+
+  TEST_COMPILE_IR(src);
+}
+
+TEST_F(RecoverTest, CanAutoRecover_ReverseSiblingEphemeralTypeParamTarget)
+{
+  const char* src =
+    "interface Make\n"
+    "  new ref create()\n"
+    "class Impl is Make\n"
+    "  new ref create() => None\n"
+    "class Box[T: Any #any*]\n"
+    "type Eph[T: Any #any*] is T^\n"
+    "type Alias[T: Any #any*] is T!\n"
+    "primitive P\n"
+    "  fun rev_star_val[A: Impl #any*, B: (Box[A] & Box[Impl val])](): A =>\n"
+    "    A.create()\n"
+    "  fun rev_star_iso_eph[A: Impl #any*,\n"
+    "    B: (Box[A] & Box[Impl iso^])](): A\n"
+    "  =>\n"
+    "    A.create()\n"
+    "  fun rev_star_iso_eph_alias[A: Impl #any*,\n"
+    "    B: (Box[A] & Box[Impl iso^])](): A!\n"
+    "  =>\n"
+    "    A.create()\n"
+    "  fun rev_star_alias_iso[A: Impl #any*,\n"
+    "    B: (Box[A!] & Box[Impl iso])](): A\n"
+    "  =>\n"
+    "    A.create()\n"
+    "  fun rev_ephemeral_constraint[A: Impl #any,\n"
+    "    B: (Box[A^] & Box[Impl iso^])](): A\n"
+    "  =>\n"
+    "    A.create()\n"
+    "  fun rev_star_trn_eph[A: Impl #any*,\n"
+    "    B: (Box[A] & Box[Impl trn^])](): A\n"
+    "  =>\n"
+    "    A.create()\n"
+    "  fun rev_star_trn_eph_alias[A: Impl #any*,\n"
+    "    B: (Box[A] & Box[Impl trn^])](): A!\n"
+    "  =>\n"
+    "    A.create()\n"
+    "  fun rev_star_alias_trn[A: Impl #any*,\n"
+    "    B: (Box[A!] & Box[Impl trn])](): A\n"
+    "  =>\n"
+    "    A.create()\n"
+    "  fun rev_star_mixed_trn[A: Impl #any*,\n"
+    "    B: (Box[A^] & Box[Impl trn^])](): A\n"
+    "  =>\n"
+    "    A.create()\n"
+    "  fun rev_series_consume_alias[A: Impl #any,\n"
+    "    B: (Box[Alias[Eph[A]]] & Box[Impl iso])](): A\n"
+    "  =>\n"
+    "    A.create()\n"
+    "  fun rev_series_alias_consume[A: Impl #any*,\n"
+    "    B: (Box[Eph[Alias[A]]] & Box[Impl iso^])](): A\n"
+    "  =>\n"
+    "    A.create()\n"
+    "  fun rev_make_star_val[A: Make #any*,\n"
+    "    B: (Box[A] & Box[Make val])](): A\n"
+    "  =>\n"
+    "    A.create()\n"
+    "  fun rev_make_star_alias[A: Make #any*,\n"
+    "    B: (Box[A!] & Box[Make iso])](): A\n"
+    "  =>\n"
+    "    A.create()\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    P.rev_star_val[Impl val, Box[Impl val]]()\n"
+    "    P.rev_star_iso_eph[Impl iso^, Box[Impl iso^]]()\n"
+    "    P.rev_star_iso_eph_alias[Impl iso^, Box[Impl iso^]]()\n"
+    "    P.rev_star_alias_iso[Impl iso^, Box[Impl iso]]()\n"
+    "    P.rev_ephemeral_constraint[Impl iso, Box[Impl iso^]]()\n"
+    "    P.rev_star_trn_eph[Impl trn^, Box[Impl trn^]]()\n"
+    "    P.rev_star_trn_eph_alias[Impl trn^, Box[Impl trn^]]()\n"
+    "    P.rev_star_alias_trn[Impl trn^, Box[Impl trn]]()\n"
+    "    P.rev_star_mixed_trn[Impl trn, Box[Impl trn^]]()\n"
+    "    P.rev_star_mixed_trn[Impl trn^, Box[Impl trn^]]()\n"
+    "    P.rev_series_consume_alias[Impl iso, Box[Impl iso]]()\n"
+    "    P.rev_series_alias_consume[Impl iso^, Box[Impl iso^]]()\n";
+
+  TEST_COMPILE_IR(src);
+}
+
+TEST_F(RecoverTest, ReverseSiblingTargetEphemerality)
+{
+  const char* src =
+    "class Impl\n"
+    "  new ref create() => None\n"
+    "struct S\n"
+    "  new ref create() => None\n"
+    "class Box[T: Any #any*]\n"
+    "primitive P\n"
+    "  fun t_iso_eph[A: Impl #any*, B: (Box[A] & Box[Impl iso^])](\n"
+    "    p_iso_eph: A, p_iso_eph_bang: A!) => None\n"
+    "  fun t_trn_eph[A: Impl #any*, B: (Box[A] & Box[Impl trn^])](\n"
+    "    p_trn_eph: A, p_trn_eph_bang: A!) => None\n"
+    "  fun t_mixed_trn[A: Impl #any*, B: (Box[A^] & Box[Impl trn^])](\n"
+    "    p_mixed_trn: A) => None\n"
+    "  fun t_iso[A: Impl #any*, B: (Box[A] & Box[Impl iso])](\n"
+    "    p_iso: A) => None\n"
+    "  fun t_trn[A: Impl #any*, B: (Box[A] & Box[Impl trn])](\n"
+    "    p_trn: A) => None\n"
+    "  fun t_val[A: Impl #any*, B: (Box[A] & Box[Impl val])](\n"
+    "    p_val: A) => None\n"
+    "  fun t_iftype_mixed[A: S #any*](p_if_mixed: A) =>\n"
+    "    iftype A^ <: S trn^ then\n"
+    "      None\n"
+    "    end\n"
+    "  fun t_explicit_trn_eph[A: S trn](\n"
+    "    p_exp_caret: A^)\n"
+    "  =>\n"
+    "    let call_caret = S.create()\n"
+    "    None\n"
+    "  fun t_explicit_cap_eph[A: S #any*](\n"
+    "    p_exp_trn_caret: A trn^)\n"
+    "  =>\n"
+    "    let call_trn_caret = S.create()\n"
+    "    None\n"
+    "  fun t_consumed_iftype[A: Impl #any, B: Box[A]](\n"
+    "    c1: Bool, c2: Bool, x: A, fb: A, p_target: A)\n"
+    "  =>\n"
+    "    let r: (A! | Impl ref) =\n"
+    "      iftype B <: Box[Impl val] then\n"
+    "        if c1 then Impl else x end\n"
+    "      else\n"
+    "        if c2 then Impl else fb end\n"
+    "      end\n"
+    "    None\n"
+    "  fun t_consumed_iftype_direct[A: Impl #any, B: Box[A]](\n"
+    "    x: A, p_target_direct: A)\n"
+    "  =>\n"
+    "    let r: (A! | Impl ref) =\n"
+    "      iftype B <: Box[Impl val] then\n"
+    "        Impl\n"
+    "      elseif B <: Box[Impl trn] then\n"
+    "        x\n"
+    "      else\n"
+    "        Impl\n"
+    "      end\n"
+    "    None\n";
+
+  TEST_COMPILE(src);
+
+  auto check_target = [&](const char* param_name, ast_t* pos,
+    token_id expected_cap, token_id expected_eph)
+  {
+    SCOPED_TRACE(param_name);
+    ast_t* t = type_of(param_name);
+    ASSERT_NE((void*)NULL, t);
+    ast_t* r = newref_target_type(t, pos, &opt);
+    ASSERT_NE((void*)NULL, r);
+    EXPECT_EQ(expected_cap, type_cap(r));
+    EXPECT_EQ(expected_eph, type_eph(r));
+    ast_free_unattached(r);
+  };
+
+  check_target("p_iso_eph", NULL, TK_ISO, TK_EPHEMERAL);
+  check_target("p_iso_eph_bang", NULL, TK_ISO, TK_NONE);
+  check_target("p_trn_eph", NULL, TK_TRN, TK_EPHEMERAL);
+  check_target("p_trn_eph_bang", NULL, TK_TRN, TK_NONE);
+  check_target("p_mixed_trn", NULL, TK_TRN, TK_EPHEMERAL);
+  check_target("p_iso", NULL, TK_ISO, TK_NONE);
+  check_target("p_trn", NULL, TK_TRN, TK_NONE);
+  check_target("p_val", NULL, TK_VAL, TK_NONE);
+
+  ast_t* prim = lookup_type("P");
+  ASSERT_NE((void*)NULL, prim);
+
+  {
+    ast_t* f = lookup_in(prim, "t_iftype_mixed");
+    ASSERT_NE((void*)NULL, f);
+    ast_t* iftype_then = ast_childidx(ast_child(ast_child(
+      ast_childidx(f, 7))), 2);
+    ast_t* pos = ast_child(iftype_then);
+    check_target("p_if_mixed", pos, TK_TRN, TK_EPHEMERAL);
+  }
+
+  auto check_resolved = [&](const char* fn_name, const char* param_name,
+    token_id expected_cap, token_id expected_eph)
+  {
+    SCOPED_TRACE(fn_name);
+    ast_t* f = lookup_in(prim, fn_name);
+    ASSERT_NE((void*)NULL, f);
+    ast_t* body = ast_childidx(f, 7);
+    ast_t* assign = ast_child(body);
+    ast_t* call = ast_childidx(assign, 1);
+    ast_t* target = type_of(param_name);
+    ASSERT_NE((void*)NULL, target);
+    ast_t* resolved = NULL;
+    ast_t* rec = recovered_newref_type_resolved(target, call, NULL,
+      &resolved, &opt);
+    ASSERT_NE((void*)NULL, rec);
+    ASSERT_NE((void*)NULL, resolved);
+    EXPECT_EQ(expected_cap, type_cap(resolved));
+    EXPECT_EQ(expected_eph, type_eph(resolved));
+    ast_free_unattached(resolved);
+    ast_free_unattached(rec);
+  };
+
+  check_resolved("t_explicit_trn_eph", "p_exp_caret", TK_TRN, TK_EPHEMERAL);
+  check_resolved("t_explicit_cap_eph", "p_exp_trn_caret", TK_TRN,
+    TK_EPHEMERAL);
+
+  // Branch 1's iftype narrowing must not recover branch 2's Impl from ref.
+  auto check_consumed_keeps_ref = [&](const char* fn_name,
+    const char* target_name)
+  {
+    SCOPED_TRACE(fn_name);
+    ast_t* f = lookup_in(prim, fn_name);
+    ASSERT_NE((void*)NULL, f);
+    ast_t* body = ast_childidx(f, 7);
+    ast_t* assign = ast_child(body);
+    ast_t* iftype_expr = ast_childidx(assign, 1);
+    ast_t* target = type_of(target_name);
+    ASSERT_NE((void*)NULL, target);
+    ast_t* consumed = consumed_value_type(&opt, iftype_expr, target);
+    ASSERT_NE((void*)NULL, consumed);
+
+    bool has_ref = false;
+
+    if(ast_id(consumed) == TK_UNIONTYPE)
+    {
+      for(ast_t* m = ast_child(consumed); m != NULL; m = ast_sibling(m))
+      {
+        if((ast_id(m) == TK_NOMINAL) && (type_cap(m) == TK_REF))
+          has_ref = true;
+      }
+    } else if((ast_id(consumed) == TK_NOMINAL) &&
+      (type_cap(consumed) == TK_REF)) {
+      has_ref = true;
+    }
+
+    EXPECT_TRUE(has_ref);
+    ast_free_unattached(consumed);
+  };
+
+  check_consumed_keeps_ref("t_consumed_iftype", "p_target");
+  check_consumed_keeps_ref("t_consumed_iftype_direct", "p_target_direct");
+}
+
+TEST_F(RecoverTest, CantAutoRecover_ReverseSiblingTypeParamTarget)
+{
+  const char* preamble =
+    "interface Make\n"
+    "  new ref create()\n"
+    "interface MakeArg\n"
+    "  new ref create(x: Dummy ref)\n"
+    "class Dummy\n"
+    "  new ref create() => None\n"
+    "class Impl is Make\n"
+    "  var x: U32 = 0\n"
+    "  new ref create() => None\n"
+    "class Foo is Make\n"
+    "  new ref create() => None\n"
+    "struct S\n"
+    "  new ref create() => None\n"
+    "  new val create_val() => None\n"
+    "  new trn create_trn() => None\n"
+    "class Box[T: #any*]\n"
+    "type MakeVal[X: Any #any*] is X val\n";
+
+  struct ErrorCase
+  {
+    const char* body;
+    const char* err;
+  };
+
+  const ErrorCase cases[] = {
+    // Non-ephemeral iso/trn or mixed {iso, iso^} aliased return does not lift.
+    {
+      "primitive P\n"
+      "  fun f[A: Make #any*, B: (Box[A] & Box[Make iso])](): A! =>\n"
+      "    A.create()\n",
+      "function body isn't the result type"
+    },
+    {
+      "primitive P\n"
+      "  fun f[A: Make #any*, B: (Box[A] & Box[Make trn])](): A! =>\n"
+      "    A.create()\n",
+      "function body isn't the result type"
+    },
+    {
+      "primitive P\n"
+      "  fun f[A: Make #any*, B: (Box[A^] & Box[Make iso^])](): A! =>\n"
+      "    A.create()\n",
+      "function body isn't the result type"
+    },
+    // Non-ephemeral S trn field read must not fit ephemeral S trn^ target.
+    {
+      "class Holder\n"
+      "  var s: S trn = S.create_trn()\n"
+      "  fun trn f[A: S #any, B: A](c: Bool, fb: A^): A^ =>\n"
+      "    iftype B <: S trn then\n"
+      "      if c then S.create() else s end\n"
+      "    else\n"
+      "      consume fb\n"
+      "    end\n",
+      "a struct can't be a member of a union type"
+    },
+    {
+      "class Holder\n"
+      "  var s: S trn = S.create_trn()\n"
+      "  fun trn f[A: S #any*](c: Bool): A ? =>\n"
+      "    iftype A^ <: S trn^ then\n"
+      "      if c then S.create() else s end\n"
+      "    else\n"
+      "      error\n"
+      "    end\n",
+      "a struct can't be a member of a union type"
+    },
+    {
+      "class Holder\n"
+      "  var s: S trn = S.create_trn()\n"
+      "  fun trn f[A: S trn](c: Bool): A^ =>\n"
+      "    if c then S.create() else s end\n",
+      "a struct can't be a member of a union type"
+    },
+    {
+      "class Holder\n"
+      "  var s: S trn = S.create_trn()\n"
+      "  fun trn f[A: S #any*](c: Bool): A trn^ =>\n"
+      "    if c then S.create() else s end\n",
+      "a struct can't be a member of a union type"
+    },
+    // Struct union fails when a non-lifting branch does not fit the unrefined
+    // target directly.
+    {
+      "primitive P\n"
+      "  fun f[A: S #read, B: A](c: Bool) =>\n"
+      "    iftype B <: S val then\n"
+      "      let x: A = if c then S.create() else S.create_val() end\n"
+      "      None\n"
+      "    end\n",
+      "a struct can't be a member of a union type"
+    },
+    // Branch-local iftype narrowing does not apply in an enclosing if/while.
+    {
+      "primitive P\n"
+      "  fun f[A: S #read, B: A](c: Bool): A =>\n"
+      "    if c then\n"
+      "      (iftype B <: S val then S.create() else S.create_val() end)\n"
+      "    else\n"
+      "      S.create_val()\n"
+      "    end\n",
+      "a struct can't be a member of a union type"
+    },
+    {
+      "primitive P\n"
+      "  fun f[A: S #read, B: A](c: Bool, c2: Bool): A ? =>\n"
+      "    if c then\n"
+      "      (iftype B <: S val then\n"
+      "        if c2 then S.create() else S.create_val() end\n"
+      "      else\n"
+      "        error\n"
+      "      end)\n"
+      "    else\n"
+      "      error\n"
+      "    end\n",
+      "a struct can't be a member of a union type"
+    },
+    {
+      "primitive P\n"
+      "  fun f[A: S #read, B: A](c: Bool, c2: Bool): A ? =>\n"
+      "    while c do\n"
+      "      iftype B <: S val then\n"
+      "        break (if c2 then S.create() else S.create_val() end)\n"
+      "      end\n"
+      "      error\n"
+      "    else\n"
+      "      error\n"
+      "    end\n",
+      "a struct can't be a member of a union type"
+    },
+    {
+      "primitive P\n"
+      "  fun f[A: S #read](c: Bool, c2: Bool): A ? =>\n"
+      "    if c then\n"
+      "      (iftype A <: S val then\n"
+      "        if c2 then S.create() else S.create_val() end\n"
+      "      else\n"
+      "        error\n"
+      "      end)\n"
+      "    else\n"
+      "      error\n"
+      "    end\n",
+      "a struct can't be a member of a union type"
+    },
+    {
+      "primitive P\n"
+      "  fun f[A: S #read](c: Bool, c2: Bool): A ? =>\n"
+      "    while c do\n"
+      "      iftype A <: S val then\n"
+      "        break (if c2 then S.create() else S.create_val() end)\n"
+      "      end\n"
+      "      error\n"
+      "    else\n"
+      "      error\n"
+      "    end\n",
+      "a struct can't be a member of a union type"
+    },
+    {
+      "primitive P\n"
+      "  fun f[A: S #read, B: A](c: Bool, c2: Bool, fb: A): A ? =>\n"
+      "    if c then\n"
+      "      (iftype B <: S val then\n"
+      "        if c2 then A.create() else fb end\n"
+      "      else\n"
+      "        error\n"
+      "      end)\n"
+      "    else\n"
+      "      error\n"
+      "    end\n",
+      "function body isn't the result type"
+    },
+    // Written capabilities inside a cap-converting alias must not narrow A.
+    {
+      "primitive P\n"
+      "  fun f[A: Impl #any*,\n"
+      "    B: (Box[A] & (Box[Impl trn] | Box[Impl iso^])),\n"
+      "    C: (Box[MakeVal[A trn]] & Box[Impl val])](): A\n"
+      "  =>\n"
+      "    A.create()\n",
+      "function body isn't the result type"
+    },
+    {
+      "class BoxNew\n"
+      "  new box create() => None\n"
+      "primitive P\n"
+      "  fun f[A: BoxNew #send,\n"
+      "    B: (Box[MakeVal[A val]] & Box[BoxNew val])](): A\n"
+      "  =>\n"
+      "    A.create()\n",
+      "function body isn't the result type"
+    },
+    // A^, MakeVal[A^], and val->A^ on #any* must not drop iso^ / trn^.
+    {
+      "primitive P\n"
+      "  fun f[A: Impl #any*,\n"
+      "    B: (Box[A^] & (Box[Impl iso^] | Box[Impl val])),\n"
+      "    C: (Box[A!] & (Box[Impl iso] | Box[Impl val]))](): A\n"
+      "  =>\n"
+      "    A.create()\n",
+      "function body isn't the result type"
+    },
+    {
+      "primitive P\n"
+      "  fun f[A: Impl #any*,\n"
+      "    B: (Box[A] & (Box[Impl iso^] | Box[Impl val])),\n"
+      "    C: (Box[MakeVal[A^]] & Box[Impl val])](): A\n"
+      "  =>\n"
+      "    A.create()\n",
+      "function body isn't the result type"
+    },
+    {
+      "primitive P\n"
+      "  fun f[A: Impl #any*,\n"
+      "    B: (Box[A] & (Box[Impl iso^] | Box[Impl val])),\n"
+      "    C: (Box[val->A^] & Box[Impl val])](): A\n"
+      "  =>\n"
+      "    A.create()\n",
+      "function body isn't the result type"
+    },
+    // Viewpoint in reverse sibling cannot fix A when multiple caps collapse
+    // (val->A == val allows iso and val; box->A == box allows trn, ref, box).
+    {
+      "primitive P\n"
+      "  fun f[A: Make #any, B: (Box[val->A] & Box[Make val])](): A =>\n"
+      "    A.create()\n",
+      "function body isn't the result type"
+    },
+    {
+      "primitive P\n"
+      "  fun f[A: Make #any, B: (Box[box->A] & Box[Make box])](): A =>\n"
+      "    A.create()\n",
+      "function body isn't the result type"
+    },
+    // Non-constructable type parameter can instantiate to multi-cap union.
+    {
+      "primitive P\n"
+      "  fun f[A: (Impl #any | Impl val),\n"
+      "    B: (Box[A] & (Box[(Impl iso | Impl ref)] | Box[Impl val]))](): A\n"
+      "  =>\n"
+      "    Impl\n",
+      "function body isn't the result type"
+    },
+    {
+      "primitive P\n"
+      "  fun f[A,\n"
+      "    B: (Box[A] & (Box[(Impl iso | Impl ref)] | Box[Impl val]))](\n"
+      "    fb: A): A\n"
+      "  =>\n"
+      "    iftype A <: Impl #any then Impl else consume fb end\n",
+      "function body isn't the result type"
+    },
+    // Written capability override on A inside B does not constrain A's own cap.
+    {
+      "primitive P\n"
+      "  fun f[A: Make #read, B: (Box[A val] & Box[Make val])](): A =>\n"
+      "    A.create()\n",
+      "function body isn't the result type"
+    },
+    // this-> inside reverse sibling in primitive fun box allows val or box,
+    // or contradicts ref across all this instantiations.
+    {
+      "primitive P\n"
+      "  fun box f[A: Make #read, B: (Box[A] & Box[this->Make ref])](): A =>\n"
+      "    A.create()\n",
+      "function body isn't the result type"
+    },
+    {
+      "primitive P\n"
+      "  fun box f[A: Make #any, B: (Box[A] & Box[this->Make ref]),\n"
+      "    C: (Box[A] & Box[Make ref])](): A\n"
+      "  =>\n"
+      "    A.create()\n",
+      "function body isn't the result type"
+    },
+    // On a class fun box, this can be ref, so this->Make ref allows ref
+    // (contrasting with primitive fun box, where this is val or box).
+    {
+      "class C\n"
+      "  fun box f[A: Make #read,\n"
+      "    B: (Box[A] & Box[this->Make ref]),\n"
+      "    D: (Box[A] & (Box[Make ref] | Box[Make val]))](): A\n"
+      "  =>\n"
+      "    A.create()\n",
+      "function body isn't the result type"
+    },
+    {
+      "class IsoHolderTrn[A: Make #any, B: (Box[A] & Box[Make trn])]\n"
+      "  var f: A\n"
+      "  new ref create() => f = A.create()\n"
+      "primitive P\n"
+      "  fun f[A: Make #any, B: (Box[A] & Box[Make trn])](\n"
+      "    h: IsoHolderTrn[A, B] iso)\n"
+      "  =>\n"
+      "    h.f = A.create()\n",
+      "not safe to write right side to left side"
+    },
+    {
+      "primitive P\n"
+      "  fun f[A: Make #read, B: (Box[A] & Box[Make box])](): A =>\n"
+      "    A.create()\n",
+      "function body isn't the result type"
+    },
+    {
+      "primitive P\n"
+      "  fun f[A: Make #read, B: (Box[A] & Box[Make ref])](): A =>\n"
+      "    A.create()\n",
+      "function body isn't the result type"
+    },
+    {
+      "class InferHolder[A: Make #read, B: (Box[A] & Box[Make box])]\n"
+      "  fun id[T: A = A](x: T): T => consume x\n"
+      "  fun f(): A => id(A.create())\n",
+      "type argument is outside its constraint"
+    },
+    {
+      "class InferHolder[A: Impl #read, B: (Box[A] & Box[Impl val])]\n"
+      "  fun id[T: A = A](x: T): T => consume x\n"
+      "  fun f(): A => id(Foo)\n",
+      "type argument is outside its constraint"
+    },
+    {
+      "primitive P\n"
+      "  fun f[A: Make #any,\n"
+      "    B: (Box[A] & Box[(Make val | Make iso)])](): A\n"
+      "  =>\n"
+      "    A.create()\n",
+      "function body isn't the result type"
+    },
+    {
+      "primitive P\n"
+      "  fun f[A: Make #read, B: (Box[A] & Box[Make val]),\n"
+      "    C: (Box[A] & Box[Make ref])](): A\n"
+      "  =>\n"
+      "    A.create()\n",
+      "function body isn't the result type"
+    },
+    {
+      "primitive P\n"
+      "  fun f[A: MakeArg #any, B: (Box[A] & Box[MakeArg iso])](d: Dummy ref)\n"
+      "    : A\n"
+      "  =>\n"
+      "    A.create(d)\n",
+      "function body isn't the result type"
+    },
+    {
+      "primitive P\n"
+      "  fun f[A: Make #read, B: (Box[A] & Box[Make val]),\n"
+      "    C: Make #read, D: (Box[C] & Box[Make val])](): C\n"
+      "  =>\n"
+      "    A.create()\n",
+      "function body isn't the result type"
+    },
+    {
+      "primitive P\n"
+      "  fun f[A: Make #read, B: (Box[A] & Box[Make val])](): A =>\n"
+      "    Foo\n",
+      "function body isn't the result type"
+    },
+  };
+
+  for(const ErrorCase& c : cases)
+  {
+    std::string src = std::string(preamble) + c.body;
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_ERRORS_1(src.c_str(), c.err);
+  }
+
+  {
+    const char* indet_cases[] = {
+      "class W[A]\n"
+      "interface GrowTwo[A]\n"
+      "  fun f(): GrowTwo[W[A]]\n"
+      "interface GrowThree[A]\n"
+      "  fun f(): GrowThree[W[A]]\n"
+      "class Impl\n"
+      "  new ref create() => None\n"
+      "class Box[T]\n"
+      "  fun f(): GrowThree[W[U8]] => f()\n"
+      "primitive P\n"
+      "  fun f[A: Impl #read, B: (Box[A] val & Box[Impl val] val &\n"
+      "    GrowTwo[U8] val)](): A\n"
+      "  =>\n"
+      "    A.create()\n",
+      "class W[A]\n"
+      "interface GrowTwo[A]\n"
+      "  fun f(): GrowTwo[W[A]]\n"
+      "interface GrowThree[A]\n"
+      "  fun f(): GrowThree[W[A]]\n"
+      "class Impl\n"
+      "  new ref create() => None\n"
+      "class Box[T]\n"
+      "  fun f(): GrowThree[W[U8]] => f()\n"
+      "primitive P\n"
+      "  fun f[A: Impl #read, B: (Box[A] val & (Box[Impl val] val |\n"
+      "    (Box[Impl ref] val & GrowTwo[U8] val)))](): A\n"
+      "  =>\n"
+      "    A.create()\n",
+      // Indeterminate reverse sibling with a this-> viewpoint.
+      "class W[A]\n"
+      "interface GrowTwo[A]\n"
+      "  fun f(): GrowTwo[W[A]]\n"
+      "interface GrowThree[A]\n"
+      "  fun f(): GrowThree[W[A]]\n"
+      "class Impl\n"
+      "  new ref create() => None\n"
+      "class Box[T]\n"
+      "  fun f(): GrowThree[W[U8]] => f()\n"
+      "primitive P\n"
+      "  fun box f[A: Impl #send, B: (Box[A] val & Box[this->Impl ref] val &\n"
+      "    GrowTwo[U8] val)](): A\n"
+      "  =>\n"
+      "    A.create()\n",
+      // Four captured primitive this-> levels exceed the probe budget.
+      "class Cell\n"
+      "trait H1[X]\n"
+      "trait H2[X]\n"
+      "trait H3[X]\n"
+      "trait H4[X]\n"
+      "class All4 is (H1[Cell val] & H2[Cell val] & H3[Cell val] &\n"
+      "  H4[Cell val])\n"
+      "  new ref create() => None\n"
+      "class Box[T: Any #any*]\n"
+      "primitive P\n"
+      "  fun box f1[T1: H1[this->Cell ref] #read]() =>\n"
+      "    object\n"
+      "      fun box f2[T2: H2[this->Cell ref] #read]() =>\n"
+      "        object\n"
+      "          fun box f3[T3: H3[this->Cell ref] #read]() =>\n"
+      "            object\n"
+      "              fun box f4[T4: H4[this->Cell ref] #read]() =>\n"
+      "                object\n"
+      "                  fun g[A: All4 #any*,\n"
+      "                    B: (Box[A] & Box[All4 val]),\n"
+      "                    C: (T1 | T2 | T3 | T4 | Box[A])](): A\n"
+      "                  =>\n"
+      "                    A.create()\n"
+      "                end\n"
+      "            end\n"
+      "        end\n"
+      "    end\n",
+    };
+
+    for(const char* indet_src : indet_cases)
+    {
+      SCOPED_TRACE(indet_src);
+      TearDown();
+      SetUp();
+      TEST_ERRORS_1(indet_src,
+        "can't determine whether this constructor call recovers");
+    }
+  }
+}

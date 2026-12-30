@@ -518,13 +518,70 @@ static void tp_clone_map_push(tp_clone_map_t* map, ast_t* orig, ast_t* clone)
   map->count++;
 }
 
+typedef struct tp_clone_restrict_t
+{
+  ast_t* target;
+  ast_t* target_base;
+  ast_t* cap_def;
+  token_id cap;
+  token_id eph;
+} tp_clone_restrict_t;
+
+static ast_t* lookup_bare_cap_def(ast_t* from, ast_t* pos, pass_opt_t* opt)
+{
+  if((opt == NULL) || (opt->strtab == NULL))
+    return NULL;
+
+  ast_t* program = (from != NULL) ? ast_nearest(from, TK_PROGRAM) : NULL;
+
+  if((program == NULL) && (from != NULL))
+  {
+    ast_t* base = unwrap_narrowed_typeparam(from);
+
+    if((base != NULL) && (base != from))
+      program = ast_nearest(base, TK_PROGRAM);
+  }
+
+  if((program == NULL) && (pos != NULL))
+    program = ast_nearest(pos, TK_PROGRAM);
+
+  if(program == NULL)
+    return NULL;
+
+  ast_t* builtin_mod = ast_get(program, stringtab(opt->strtab, "$0"));
+
+  if(builtin_mod == NULL)
+    return NULL;
+
+  return ast_get(builtin_mod, stringtab(opt->strtab, BARE_CAP_SET_NAME));
+}
+
+static ast_t* make_bare_cap_constraint(ast_t* anchor, ast_t* cap_def,
+  token_id cap, token_id eph, pass_opt_t* opt)
+{
+  if((anchor == NULL) || (cap_def == NULL) || (opt == NULL) ||
+    (opt->strtab == NULL))
+    return NULL;
+
+  ast_t* node = ast_from(anchor, TK_NOMINAL);
+  ast_append(node, ast_from_string(anchor, "$0", opt->strtab));
+  ast_append(node, ast_from_string(anchor, BARE_CAP_SET_NAME, opt->strtab));
+  ast_append(node, ast_from(anchor, TK_NONE));
+  ast_append(node, ast_from(anchor, cap));
+  ast_append(node, ast_from(anchor, eph));
+  ast_setdata(node, cap_def);
+  return node;
+}
+
 static ast_t* clone_tp_graph(ast_t* def, bool declared_only, token_id this_cap,
-  const never_ref_assign_t* nr, bool narrowed_only, ast_t* pos,
-  pass_opt_t* opt, tp_clone_map_t* map);
+  const never_ref_assign_t* nr, bool narrowed_only,
+  tp_clone_restrict_t* cap_restrict, ast_t* pos, pass_opt_t* opt,
+  tp_clone_map_t* map);
 
 static void rebind_cloned_tp_refs(ast_t* node, bool declared_only,
   token_id this_cap, const never_ref_assign_t* nr, bool narrowed_only,
-  ast_t* pos, pass_opt_t* opt, tp_clone_map_t* map)
+  tp_clone_restrict_t* cap_restrict, ast_t* pos, pass_opt_t* opt,
+  tp_clone_map_t* map)
 {
   if(node == NULL)
     return;
@@ -545,12 +602,12 @@ static void rebind_cloned_tp_refs(ast_t* node, bool declared_only,
       if(nrc != TK_NONE)
       {
         rebind_cloned_tp_refs(right, declared_only, this_cap, nr,
-          narrowed_only, pos, opt, map);
+          narrowed_only, cap_restrict, pos, opt, map);
         ast_t* vctx = ast_arrow_view_ctx(node);
 
         if(vctx != NULL)
           rebind_cloned_tp_refs(vctx, declared_only, this_cap, nr,
-            narrowed_only, pos, opt, map);
+            narrowed_only, cap_restrict, pos, opt, map);
 
         right = ast_childidx(node, 1);
         ast_t* with_cap = ast_from(left, nrc);
@@ -573,7 +630,7 @@ static void rebind_cloned_tp_refs(ast_t* node, bool declared_only,
       (!narrowed_only || tp_def_has_narrowed_graph(r_def)))
     {
       ast_t* r_clone = clone_tp_graph(r_def, declared_only, this_cap, nr,
-        narrowed_only, pos, opt, map);
+        narrowed_only, cap_restrict, pos, opt, map);
 
       if(r_clone != NULL)
         viewpoint_rebind_typeparamref(node, r_clone);
@@ -598,7 +655,7 @@ static void rebind_cloned_tp_refs(ast_t* node, bool declared_only,
 
         if(typealias_param_paths(def, idx) != 0)
           rebind_cloned_tp_refs(arg, declared_only, this_cap, nr,
-            narrowed_only, pos, opt, map);
+            narrowed_only, cap_restrict, pos, opt, map);
 
         arg = next;
       }
@@ -611,14 +668,15 @@ static void rebind_cloned_tp_refs(ast_t* node, bool declared_only,
   {
     ast_t* next = ast_sibling(child);
     rebind_cloned_tp_refs(child, declared_only, this_cap, nr, narrowed_only,
-      pos, opt, map);
+      cap_restrict, pos, opt, map);
     child = next;
   }
 }
 
 static ast_t* clone_tp_graph(ast_t* def, bool declared_only, token_id this_cap,
-  const never_ref_assign_t* nr, bool narrowed_only, ast_t* pos,
-  pass_opt_t* opt, tp_clone_map_t* map)
+  const never_ref_assign_t* nr, bool narrowed_only,
+  tp_clone_restrict_t* cap_restrict, ast_t* pos, pass_opt_t* opt,
+  tp_clone_map_t* map)
 {
   strtable_t* strtab = (opt != NULL) ? opt->strtab : NULL;
   ast_t* target = declared_only ?
@@ -627,6 +685,14 @@ static ast_t* clone_tp_graph(ast_t* def, bool declared_only, token_id this_cap,
 
   if(target == NULL)
     return NULL;
+
+  if((cap_restrict != NULL) && (target != cap_restrict->target))
+  {
+    ast_t* target_base = unwrap_narrowed_typeparam(target);
+
+    if((target_base != NULL) && (target_base == cap_restrict->target_base))
+      target = cap_restrict->target;
+  }
 
   for(size_t i = 0; i < map->count; i++)
   {
@@ -666,11 +732,34 @@ static ast_t* clone_tp_graph(ast_t* def, bool declared_only, token_id this_cap,
     con_copy = ast_from(target, TK_NONE);
   }
 
+  if((cap_restrict != NULL) && (target == cap_restrict->target))
+  {
+    ast_t* cap_node = make_bare_cap_constraint(target, cap_restrict->cap_def,
+      cap_restrict->cap, cap_restrict->eph, opt);
+
+    if(cap_node != NULL)
+    {
+      if((ast_id(con_copy) == TK_NONE) || is_own_constraint(con_copy, target))
+      {
+        ast_free_unattached(con_copy);
+        con_copy = cap_node;
+      } else if((ast_id(con_copy) == TK_ISECTTYPE) &&
+        !ast_checkflag(con_copy, AST_FLAG_MODIFIED_SUBJECT)) {
+        ast_append(con_copy, cap_node);
+      } else {
+        ast_t* isect = ast_from(target, TK_ISECTTYPE);
+        ast_append(isect, con_copy);
+        ast_append(isect, cap_node);
+        con_copy = isect;
+      }
+    }
+  }
+
   ast_append(temp, con_copy);
   ast_append(temp, ast_from(target, TK_NONE));
   tp_clone_map_push(map, target, temp);
   rebind_cloned_tp_refs(ast_childidx(temp, 1), declared_only, this_cap, nr,
-    narrowed_only, pos, opt, map);
+    narrowed_only, cap_restrict, pos, opt, map);
   return temp;
 }
 
@@ -683,15 +772,12 @@ static guard_rel_t typeparam_def_is_unsatisfiable(ast_t* def,
   if(def == NULL)
     return GUARD_REL_NO;
 
-  capset_t certain = CAPSET_NONE;
-  capset_t possible = CAPSET_NONE;
-  bool sat_indet = false;
-  guard_constraint_capset_bounds(def, &certain, &possible, &sat_indet, opt);
+  guard_rel_t cap_rel = guard_constraint_capset_unsat(def, opt);
 
-  if(possible == CAPSET_NONE)
+  if(cap_rel == GUARD_REL_YES)
     return GUARD_REL_YES;
 
-  bool indet = sat_indet || (certain == CAPSET_NONE);
+  bool indet = (cap_rel == GUARD_REL_INDETERMINATE);
 
   if(!declared_only)
   {
@@ -710,29 +796,24 @@ static guard_rel_t typeparam_def_is_unsatisfiable(ast_t* def,
       if(!already_cloned && tp_def_has_narrowed_graph_at(def, pos, opt))
       {
         // Clone reachable active narrowed or synthesized TK_TYPEPARAM
-        // definitions into temporaries so guard_constraint_capset_bounds
+        // definitions into temporaries so guard_constraint_capset_unsat
         // evaluates the full narrowed constraint graph instead of unwrapping
         // to declared roots.
         tp_clone_map_t map;
         tp_clone_map_init(&map);
         subtype_temp_typeparam_enter();
         ast_t* temp = clone_tp_graph(def, false, TK_NONE, NULL, pos == NULL,
-          pos, opt, &map);
-        capset_t n_certain = CAPSET_ANY;
-        capset_t n_possible = CAPSET_ANY;
-        bool n_sat_indet = false;
-
-        if(temp != NULL)
-          guard_constraint_capset_bounds(temp, &n_certain, &n_possible,
-            &n_sat_indet, opt);
+          NULL, pos, opt, &map);
+        guard_rel_t n_rel = (temp != NULL) ?
+          guard_constraint_capset_unsat(temp, opt) : GUARD_REL_NO;
 
         subtype_temp_typeparam_leave();
         tp_clone_map_free(&map);
 
-        if(n_possible == CAPSET_NONE)
+        if(n_rel == GUARD_REL_YES)
           return GUARD_REL_YES;
 
-        if(n_sat_indet || (n_certain == CAPSET_NONE))
+        if(n_rel == GUARD_REL_INDETERMINATE)
           indet = true;
       }
     }
@@ -2756,11 +2837,15 @@ typedef struct connected_sibs_t
   ast_t* inline_sibs[CONNECTED_SIBS_INLINE];
   ast_t* inline_active[CONNECTED_SIBS_INLINE];
   bool inline_in_comp[CONNECTED_SIBS_INLINE];
+  bool inline_reaches_base[CONNECTED_SIBS_INLINE];
   ast_t** sibs;
   ast_t** active_sibs;
   bool* in_comp;
+  bool* reaches_base;
   ast_t* base;
+  size_t base_idx;
   size_t count;
+  bool has_reverse_sib;
 } connected_sibs_t;
 
 static void connected_sibs_free(connected_sibs_t* cs)
@@ -2770,11 +2855,14 @@ static void connected_sibs_free(connected_sibs_t* cs)
     ponyint_pool_free_size(cs->count * sizeof(ast_t*), cs->sibs);
     ponyint_pool_free_size(cs->count * sizeof(ast_t*), cs->active_sibs);
     ponyint_pool_free_size(cs->count * sizeof(bool), cs->in_comp);
+
+    if(cs->reaches_base != NULL)
+      ponyint_pool_free_size(cs->count * sizeof(bool), cs->reaches_base);
   }
 }
 
 static bool connected_sibs_collect(ast_t* def, ast_t* pos, strtable_t* strtab,
-  connected_sibs_t* cs)
+  bool compute_reverse, connected_sibs_t* cs)
 {
   memset(cs, 0, sizeof(*cs));
   ast_t* base = unwrap_narrowed_typeparam(def);
@@ -2834,7 +2922,14 @@ static bool connected_sibs_collect(ast_t* def, ast_t* pos, strtable_t* strtab,
     (ast_t**)ponyint_pool_alloc_size(count * sizeof(ast_t*));
   cs->in_comp = (count <= CONNECTED_SIBS_INLINE) ? cs->inline_in_comp :
     (bool*)ponyint_pool_alloc_size(count * sizeof(bool));
+
+  if(compute_reverse)
+    cs->reaches_base = (count <= CONNECTED_SIBS_INLINE) ?
+      cs->inline_reaches_base :
+      (bool*)ponyint_pool_alloc_size(count * sizeof(bool));
+
   cs->base = base;
+  cs->base_idx = 0;
   cs->count = count;
 
   size_t idx = 0;
@@ -2849,9 +2944,15 @@ static bool connected_sibs_collect(ast_t* def, ast_t* pos, strtable_t* strtab,
       if((sib == base) && (act == base))
         act = def;
 
+      if(sib == base)
+        cs->base_idx = idx;
+
       cs->sibs[idx] = sib;
       cs->active_sibs[idx] = act;
       cs->in_comp[idx] = (sib == base);
+
+      if(compute_reverse)
+        cs->reaches_base[idx] = (sib == base);
     }
   }
 
@@ -2865,9 +2966,15 @@ static bool connected_sibs_collect(ast_t* def, ast_t* pos, strtable_t* strtab,
       if((sib == base) && (act == base))
         act = def;
 
+      if(sib == base)
+        cs->base_idx = idx;
+
       cs->sibs[idx] = sib;
       cs->active_sibs[idx] = act;
       cs->in_comp[idx] = (sib == base);
+
+      if(compute_reverse)
+        cs->reaches_base[idx] = (sib == base);
     }
   }
 
@@ -2899,6 +3006,41 @@ static bool connected_sibs_collect(ast_t* def, ast_t* pos, strtable_t* strtab,
         }
       }
     }
+  }
+
+  if(compute_reverse)
+  {
+    size_t inline_queue[CONNECTED_SIBS_INLINE];
+    size_t* queue = (count <= CONNECTED_SIBS_INLINE) ? inline_queue :
+      (size_t*)ponyint_pool_alloc_size(count * sizeof(size_t));
+    size_t head = 0;
+    size_t tail = 0;
+    queue[tail++] = cs->base_idx;
+
+    while(head < tail)
+    {
+      size_t i = queue[head++];
+
+      for(size_t j = 0; j < count; j++)
+      {
+        if(cs->reaches_base[j] || !cs->in_comp[j])
+          continue;
+
+        ast_t* con_j = ast_childidx(cs->active_sibs[j], 1);
+
+        if(ast_references_typeparam(con_j, cs->sibs[i]))
+        {
+          cs->reaches_base[j] = true;
+          queue[tail++] = j;
+
+          if(j != cs->base_idx)
+            cs->has_reverse_sib = true;
+        }
+      }
+    }
+
+    if(queue != inline_queue)
+      ponyint_pool_free_size(count * sizeof(size_t), queue);
   }
 
   return true;
@@ -2936,7 +3078,7 @@ static bool connected_siblings_unsat(ast_t* def, unsat_walk_t* state)
   strtable_t* strtab = (state->opt != NULL) ? state->opt->strtab : NULL;
   connected_sibs_t cs;
 
-  if(!connected_sibs_collect(def, state->pos, strtab, &cs))
+  if(!connected_sibs_collect(def, state->pos, strtab, false, &cs))
     return false;
 
   bool found = connected_sibs_check_unsat(&cs, state);
@@ -3230,6 +3372,8 @@ static void tp_graph_scan_this_node(ast_t* node, bool declared_only,
 }
 
 #define BASE_CAP_MASK_ALL ((1u << 6) - 1u)
+#define BASE_CAP_MASK_LIFTING \
+  (base_cap_bit(TK_ISO) | base_cap_bit(TK_TRN) | base_cap_bit(TK_VAL))
 
 static unsigned int base_cap_bit(token_id cap)
 {
@@ -3247,23 +3391,23 @@ static unsigned int base_cap_bit(token_id cap)
 
 static bool base_mask_rules_out_all_lifting(unsigned int mask)
 {
-  unsigned int lifting = base_cap_bit(TK_ISO) | base_cap_bit(TK_TRN) |
-    base_cap_bit(TK_VAL);
-
-  if((mask & ~lifting) != 0)
+  if((mask & ~BASE_CAP_MASK_LIFTING) != 0)
     return true;
 
   return (mask != 0) && ((mask & (mask - 1u)) != 0);
 }
 
-static unsigned int replay_capset_to_base_mask(ast_t* ref, capset_t cs)
+// Replays a capset through a TK_TYPEPARAMREF's cap series. Keep absorbed_alias,
+// start_eph, keeps_eph, and outer_eph handling aligned with
+// replay_typeparam_start_cap and guard_possible_caps_rec in guard.c.
+static capset_t replay_capset_to_capset(ast_t* ref, capset_t cs)
 {
   if(cs == CAPSET_NONE)
-    return 0;
+    return CAPSET_NONE;
 
   cap_member_t members[CAP_MEMBERS_MAX];
   int m_count = capset_members(cs, members);
-  unsigned int mask = 0;
+  capset_t out = CAPSET_NONE;
   bool absorbed_alias = viewpoint_typeparam_has_absorbed_star_alias(ref);
 
   if(cap_series_empty(ref))
@@ -3282,10 +3426,10 @@ static unsigned int replay_capset_to_base_mask(ast_t* ref, capset_t cs)
         e = cap_apply_eph(c, e, cap_eph_op(ref_eph));
 
       cap_aliasing(&c, &e);
-      mask |= base_cap_bit(c);
+      out |= capset_of(c, e);
     }
 
-    return mask;
+    return out;
   }
 
   token_id start_eph = type_start_eph(ref);
@@ -3310,7 +3454,7 @@ static unsigned int replay_capset_to_base_mask(ast_t* ref, capset_t cs)
 
     if(!cap_series_replay_split(ref, (cap_member_t){c, e}, r_caps, r_ephs,
       &r_count) || (r_count == 0))
-      return BASE_CAP_MASK_ALL;
+      return CAPSET_ANY_STAR;
 
     for(int j = 0; j < r_count; j++)
     {
@@ -3319,18 +3463,38 @@ static unsigned int replay_capset_to_base_mask(ast_t* ref, capset_t cs)
 
       if(keeps_eph && ((rc == TK_ISO) || (rc == TK_TRN)))
       {
-        re = members[i].eph;
+        re = e;
 
         if(outer_eph != TK_NONE)
           re = cap_apply_eph(rc, re, cap_eph_op(outer_eph));
       }
 
       cap_aliasing(&rc, &re);
-      mask |= base_cap_bit(rc);
+      out |= capset_of(rc, re);
     }
   }
 
+  return out;
+}
+
+static unsigned int capset_to_base_mask(capset_t cs)
+{
+  if(cs == CAPSET_NONE)
+    return 0;
+
+  cap_member_t members[CAP_MEMBERS_MAX];
+  int count = capset_members(cs, members);
+  unsigned int mask = 0;
+
+  for(int i = 0; i < count; i++)
+    mask |= base_cap_bit(members[i].cap);
+
   return mask;
+}
+
+static unsigned int replay_capset_to_base_mask(ast_t* ref, capset_t cs)
+{
+  return capset_to_base_mask(replay_capset_to_capset(ref, cs));
 }
 
 static void accum_capset_bounds(capset_t exact_i, capset_t possible_i,
@@ -3356,15 +3520,29 @@ static void accum_capset_bounds(capset_t exact_i, capset_t possible_i,
 
 static bool connected_sibs_unsat_in_map(const connected_sibs_t* cs,
   token_id this_cap, const never_ref_assign_t* nr, ast_t* pos,
+  tp_clone_restrict_t* cap_restrict, bool reverse_only, size_t* probe_budget,
   tp_clone_map_t* map, bool* indet, pass_opt_t* opt)
 {
+  const bool* mask = reverse_only ? cs->reaches_base : cs->in_comp;
+
   for(size_t i = 0; i < cs->count; i++)
   {
-    if(!cs->in_comp[i] || (cs->sibs[i] == cs->base))
+    if(!mask[i] || (i == cs->base_idx))
       continue;
 
+    if(probe_budget != NULL)
+    {
+      if(*probe_budget == 0)
+      {
+        *indet = true;
+        return false;
+      }
+
+      (*probe_budget)--;
+    }
+
     ast_t* sib_temp = clone_tp_graph(cs->active_sibs[i], false, this_cap, nr,
-      false, pos, opt, map);
+      false, cap_restrict, pos, opt, map);
 
     if(sib_temp == NULL)
       continue;
@@ -3382,9 +3560,107 @@ static bool connected_sibs_unsat_in_map(const connected_sibs_t* cs,
   return false;
 }
 
+// Maximum reverse-sibling unsatisfiability checks per recovery target.
+// Exhausting the budget leaves unchecked capabilities undecided, which can
+// return GUARD_REL_INDETERMINATE rather than lifting unsoundly.
+#define REVERSE_SIB_PROBE_LIMIT 64
+
+static void refine_capset_with_connected_sibs(ast_t* ref,
+  const connected_sibs_t* cs, ast_t* cap_def, token_id this_cap,
+  const never_ref_assign_t* nr, ast_t* pos, capset_t exact_in,
+  capset_t possible_in, bool exact_known, capset_t prior_exact,
+  size_t* probe_budget, capset_t* out_exact, capset_t* out_possible,
+  pass_opt_t* opt)
+{
+  ast_t* active_def = cs->active_sibs[cs->base_idx];
+
+  if(active_def == NULL)
+  {
+    *out_exact = exact_in;
+    *out_possible = possible_in;
+    return;
+  }
+
+  if((cap_def == NULL) || ((probe_budget != NULL) && (*probe_budget == 0)))
+  {
+    *out_exact = CAPSET_NONE;
+    *out_possible = possible_in;
+    return;
+  }
+
+  cap_member_t members[CAP_MEMBERS_MAX];
+  int m_count = capset_members(possible_in, members);
+
+  if(exact_known && (m_count > 1))
+  {
+    int next_front = 0;
+
+    for(int i = 0; i < m_count; i++)
+    {
+      capset_t bit = capset_of(members[i].cap, members[i].eph);
+
+      if(((exact_in & bit) != 0) &&
+        ((replay_capset_to_base_mask(ref, bit) & ~BASE_CAP_MASK_LIFTING) != 0))
+      {
+        cap_member_t tmp = members[next_front];
+        members[next_front] = members[i];
+        members[i] = tmp;
+        next_front++;
+      }
+    }
+  }
+
+  capset_t refined_exact = CAPSET_NONE;
+  capset_t refined_possible = CAPSET_NONE;
+
+  for(int i = 0; i < m_count; i++)
+  {
+    capset_t bit = capset_of(members[i].cap, members[i].eph);
+
+    if((probe_budget != NULL) && (*probe_budget == 0))
+    {
+      refined_possible |= bit;
+      continue;
+    }
+
+    bool sib_indet = false;
+    tp_clone_map_t map;
+    tp_clone_map_init(&map);
+    subtype_temp_typeparam_enter();
+    tp_clone_restrict_t cap_restrict = {
+      active_def, cs->base, cap_def, members[i].cap, members[i].eph
+    };
+    clone_tp_graph(active_def, false, this_cap, nr, false, &cap_restrict, pos,
+      opt, &map);
+    bool sib_unsat = connected_sibs_unsat_in_map(cs, this_cap, nr, pos,
+      &cap_restrict, true, probe_budget, &map, &sib_indet, opt);
+    subtype_temp_typeparam_leave();
+    tp_clone_map_free(&map);
+
+    if(sib_unsat)
+      continue;
+
+    refined_possible |= bit;
+
+    if(!sib_indet && ((exact_in & bit) != 0))
+    {
+      refined_exact |= bit;
+
+      if(exact_known && base_mask_rules_out_all_lifting(
+        replay_capset_to_base_mask(ref,
+          (capset_t)(prior_exact | refined_exact))))
+        break;
+    }
+  }
+
+  *out_exact = refined_exact;
+  *out_possible = refined_possible;
+}
+
 static guard_rel_t eval_tp_cap_step(ast_t* ref, ast_t* def,
-  bool declared_only, ast_t* pos, const guard_rel_t* comp_unsat,
-  token_id* out_cap, pass_opt_t* opt)
+  bool declared_only, bool narrowed, ast_t* pos, const connected_sibs_t* cs,
+  bool constructable, const guard_rel_t* comp_unsat, token_id* out_cap,
+  token_id* out_eph, pass_opt_t* opt)
 {
   if(def == NULL)
     return GUARD_REL_NO;
@@ -3397,33 +3673,20 @@ static guard_rel_t eval_tp_cap_step(ast_t* ref, ast_t* def,
   tp_graph_scan_this_def(def, declared_only, pos, strtab, &has_this, &nr,
     &visited);
 
-  connected_sibs_t cs;
-  bool has_sibs = false;
-
-  if(!declared_only)
+  if(!declared_only && (cs != NULL))
   {
-    has_sibs = connected_sibs_collect(def, pos, strtab, &cs);
-
-    if(has_sibs)
+    for(size_t i = 0; i < cs->count; i++)
     {
-      for(size_t i = 0; i < cs.count; i++)
-      {
-        if(cs.in_comp[i] && (cs.sibs[i] != cs.base))
-          tp_graph_scan_this_def(cs.active_sibs[i], false, pos, strtab,
-            &has_this, &nr, &visited);
-      }
+      if(cs->in_comp[i] && (i != cs->base_idx))
+        tp_graph_scan_this_def(cs->active_sibs[i], false, pos, strtab,
+          &has_this, &nr, &visited);
     }
   }
 
   astlist_free(visited);
 
   if(nr.overflow)
-  {
-    if(has_sibs)
-      connected_sibs_free(&cs);
-
     return GUARD_REL_INDETERMINATE;
-  }
 
   bool has_never_ref = nr.count > 0;
   bool comp_sat_indet = false;
@@ -3433,12 +3696,7 @@ static guard_rel_t eval_tp_cap_step(ast_t* ref, ast_t* def,
     if(comp_unsat != NULL)
     {
       if(*comp_unsat == GUARD_REL_YES)
-      {
-        if(has_sibs)
-          connected_sibs_free(&cs);
-
         return GUARD_REL_NO;
-      }
 
       if(*comp_unsat == GUARD_REL_INDETERMINATE)
         comp_sat_indet = true;
@@ -3451,12 +3709,7 @@ static guard_rel_t eval_tp_cap_step(ast_t* ref, ast_t* def,
         guard_rel_t con_rel = guard_constraint_unsatisfiable_rel(con, opt);
 
         if(con_rel == GUARD_REL_YES)
-        {
-          if(has_sibs)
-            connected_sibs_free(&cs);
-
           return GUARD_REL_NO;
-        }
 
         if(con_rel == GUARD_REL_INDETERMINATE)
           comp_sat_indet = true;
@@ -3467,7 +3720,7 @@ static guard_rel_t eval_tp_cap_step(ast_t* ref, ast_t* def,
       unsat_walk_t state = {NULL, NULL, NULL, pos, false, false, false, opt};
       state.checked_defs = astlist_push(state.checked_defs,
         (active_def != NULL) ? active_def : def);
-      bool sib_unsat = has_sibs && connected_sibs_check_unsat(&cs, &state);
+      bool sib_unsat = (cs != NULL) && connected_sibs_check_unsat(cs, &state);
       guard_rel_t guard_rel = GUARD_REL_NO;
 
       if(!sib_unsat && (pos != NULL))
@@ -3485,12 +3738,7 @@ static guard_rel_t eval_tp_cap_step(ast_t* ref, ast_t* def,
       astlist_free(state.checked_defs);
 
       if(sib_unsat || (guard_rel == GUARD_REL_YES))
-      {
-        if(has_sibs)
-          connected_sibs_free(&cs);
-
         return GUARD_REL_NO;
-      }
 
       if(sib_indet)
         comp_sat_indet = true;
@@ -3502,17 +3750,20 @@ static guard_rel_t eval_tp_cap_step(ast_t* ref, ast_t* def,
     ast_free_unattached(probe);
 
     if(guard_rel == GUARD_REL_YES)
-    {
-      if(has_sibs)
-        connected_sibs_free(&cs);
-
       return GUARD_REL_NO;
-    }
 
     if(guard_rel == GUARD_REL_INDETERMINATE)
       comp_sat_indet = true;
   }
 
+  // Non-constructable type parameters can instantiate to multi-capability
+  // unions, so testing one concrete capability at a time is unsound for them.
+  bool can_refine_sibs = !declared_only && (cs != NULL) &&
+    cs->has_reverse_sib && constructable;
+  ast_t* bare_cap_def = (can_refine_sibs &&
+    (cs->active_sibs[cs->base_idx] != NULL)) ?
+    lookup_bare_cap_def(cs->active_sibs[cs->base_idx], pos, opt) : NULL;
+  size_t probe_budget = REVERSE_SIB_PROBE_LIMIT;
   capset_t all_exact = CAPSET_NONE;
   capset_t all_undecided = CAPSET_NONE;
   bool any_sat_yes = false;
@@ -3524,12 +3775,12 @@ static guard_rel_t eval_tp_cap_step(ast_t* ref, ast_t* def,
     capset_t possible_i = CAPSET_NONE;
     bool sat_i = false;
 
-    if(!declared_only)
+    if(!declared_only && narrowed)
     {
       tp_clone_map_t map;
       tp_clone_map_init(&map);
       subtype_temp_typeparam_enter();
-      ast_t* temp = clone_tp_graph(def, false, TK_NONE, NULL, false, pos,
+      ast_t* temp = clone_tp_graph(def, false, TK_NONE, NULL, false, NULL, pos,
         opt, &map);
 
       if(temp != NULL)
@@ -3542,8 +3793,16 @@ static guard_rel_t eval_tp_cap_step(ast_t* ref, ast_t* def,
       guard_constraint_capset_bounds(def, &exact_i, &possible_i, &sat_i, opt);
     }
 
-    accum_capset_bounds(exact_i, possible_i, sat_i, &all_exact, &all_undecided,
-      &any_sat_yes, &any_sat_indet);
+    if(can_refine_sibs && (possible_i != CAPSET_NONE) &&
+      ((replay_capset_to_base_mask(ref, possible_i) &
+        BASE_CAP_MASK_LIFTING) != 0))
+      refine_capset_with_connected_sibs(ref, cs, bare_cap_def, TK_NONE, NULL,
+        pos, exact_i, possible_i, !sat_i, all_exact, &probe_budget, &exact_i,
+        &possible_i, opt);
+
+    if(possible_i != CAPSET_NONE)
+      accum_capset_bounds(exact_i, possible_i, sat_i, &all_exact,
+        &all_undecided, &any_sat_yes, &any_sat_indet);
   } else {
     static const token_id this_all[3] = {TK_REF, TK_VAL, TK_BOX};
     int t_start = has_this ? (viewpoint_this_can_be_ref(opt) ? 0 : 1) : 0;
@@ -3570,7 +3829,7 @@ static guard_rel_t eval_tp_cap_step(ast_t* ref, ast_t* def,
         tp_clone_map_init(&map);
         subtype_temp_typeparam_enter();
         ast_t* temp = clone_tp_graph(def, declared_only, tc,
-          has_never_ref ? &nr : NULL, false, pos, opt, &map);
+          has_never_ref ? &nr : NULL, false, NULL, pos, opt, &map);
 
         if((temp != NULL) && !declared_only)
         {
@@ -3586,9 +3845,10 @@ static guard_rel_t eval_tp_cap_step(ast_t* ref, ast_t* def,
               iter_indet = true;
           }
 
-          if(!iter_unsat && has_sibs)
-            iter_unsat = connected_sibs_unsat_in_map(&cs, tc,
-              has_never_ref ? &nr : NULL, pos, &map, &iter_indet, opt);
+          if(!iter_unsat && (cs != NULL))
+            iter_unsat = connected_sibs_unsat_in_map(cs, tc,
+              has_never_ref ? &nr : NULL, pos, NULL, false, NULL, &map,
+              &iter_indet, opt);
         }
 
         if((temp != NULL) && !iter_unsat)
@@ -3597,6 +3857,17 @@ static guard_rel_t eval_tp_cap_step(ast_t* ref, ast_t* def,
 
         subtype_temp_typeparam_leave();
         tp_clone_map_free(&map);
+
+        if(!iter_unsat && can_refine_sibs && (possible_i != CAPSET_NONE))
+        {
+          refine_capset_with_connected_sibs(ref, cs, bare_cap_def, tc,
+            has_never_ref ? &nr : NULL, pos, exact_i, possible_i,
+            !(sat_i || iter_indet), all_exact, &probe_budget, &exact_i,
+            &possible_i, opt);
+
+          if(possible_i == CAPSET_NONE)
+            iter_unsat = true;
+        }
 
         if(iter_unsat)
           continue;
@@ -3611,19 +3882,13 @@ static guard_rel_t eval_tp_cap_step(ast_t* ref, ast_t* def,
     }
 
     if(ruled_out)
-    {
-      if(has_sibs)
-        connected_sibs_free(&cs);
-
       return GUARD_REL_NO;
-    }
   }
 
-  if(has_sibs)
-    connected_sibs_free(&cs);
-
-  unsigned int exact_mask = replay_capset_to_base_mask(ref, all_exact);
-  unsigned int undec_mask = replay_capset_to_base_mask(ref, all_undecided);
+  capset_t exact_replayed = replay_capset_to_capset(ref, all_exact);
+  capset_t undec_replayed = replay_capset_to_capset(ref, all_undecided);
+  unsigned int exact_mask = capset_to_base_mask(exact_replayed);
+  unsigned int undec_mask = capset_to_base_mask(undec_replayed);
 
   guard_rel_t sat = GUARD_REL_NO;
 
@@ -3654,6 +3919,14 @@ static guard_rel_t eval_tp_cap_step(ast_t* ref, ast_t* def,
       if(out_cap != NULL)
         *out_cap = c;
 
+      if(out_eph != NULL)
+      {
+        capset_t replayed = (capset_t)(exact_replayed | undec_replayed);
+        *out_eph = (((c == TK_ISO) && ((replayed & CAPSET_ISO_EPH) != 0)) ||
+          ((c == TK_TRN) && ((replayed & CAPSET_TRN_EPH) != 0))) ?
+          TK_EPHEMERAL : TK_NONE;
+      }
+
       return GUARD_REL_YES;
     }
 
@@ -3666,7 +3939,7 @@ static guard_rel_t eval_tp_cap_step(ast_t* ref, ast_t* def,
 
 guard_rel_t typeparam_single_cap_target(ast_t* ref, ast_t* orig_def,
   ast_t* pos, const guard_rel_t* comp_unsat, token_id* out_cap,
-  pass_opt_t* opt)
+  token_id* out_eph, pass_opt_t* opt)
 {
   if((ref == NULL) || (ast_id(ref) != TK_TYPEPARAMREF) || (orig_def == NULL))
     return GUARD_REL_NO;
@@ -3677,8 +3950,9 @@ guard_rel_t typeparam_single_cap_target(ast_t* ref, ast_t* orig_def,
   bool saved_undecided = opt->check.undecided_caps;
   ast_t* decl_def = viewpoint_declared_typeparam_def(orig_def);
   token_id cap = TK_NONE;
-  guard_rel_t step1 = eval_tp_cap_step(ref, decl_def, true, pos, NULL, &cap,
-    opt);
+  token_id eph = TK_NONE;
+  guard_rel_t step1 = eval_tp_cap_step(ref, decl_def, true, false, pos, NULL,
+    false, NULL, &cap, &eph, opt);
 
   if(step1 == GUARD_REL_YES)
   {
@@ -3687,26 +3961,49 @@ guard_rel_t typeparam_single_cap_target(ast_t* ref, ast_t* orig_def,
     if(out_cap != NULL)
       *out_cap = cap;
 
+    if(out_eph != NULL)
+      *out_eph = eph;
+
     return GUARD_REL_YES;
   }
 
-  bool has_active = (orig_def != decl_def) ||
+  bool narrowed = (orig_def != decl_def) ||
     tp_def_has_narrowed_graph_at(orig_def, pos, opt);
+  bool constructable = is_constructable(orig_def);
+  connected_sibs_t cs;
+  bool has_sibs = false;
+
+  if(narrowed || constructable)
+    has_sibs = connected_sibs_collect(orig_def, pos, opt->strtab,
+      constructable, &cs);
+
+  bool has_active = narrowed ||
+    (constructable && has_sibs && cs.has_reverse_sib);
 
   if(!has_active)
   {
+    if(has_sibs)
+      connected_sibs_free(&cs);
+
     opt->check.undecided_caps = saved_undecided;
     return step1;
   }
 
-  guard_rel_t step2 = eval_tp_cap_step(ref, orig_def, false, pos, comp_unsat,
-    &cap, opt);
+  guard_rel_t step2 = eval_tp_cap_step(ref, orig_def, false, narrowed, pos,
+    has_sibs ? &cs : NULL, constructable, comp_unsat, &cap, &eph, opt);
+
+  if(has_sibs)
+    connected_sibs_free(&cs);
+
   opt->check.undecided_caps = saved_undecided;
 
   if(step2 == GUARD_REL_YES)
   {
     if(out_cap != NULL)
       *out_cap = cap;
+
+    if(out_eph != NULL)
+      *out_eph = eph;
 
     return GUARD_REL_YES;
   }

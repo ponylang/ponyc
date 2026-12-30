@@ -1166,6 +1166,8 @@ static bool guard_possible_caps_ex(ast_t* type, token_id* caps, token_id* ephs,
   int* count, bool declared_only, size_t* min_cycle_depth,
   exact_capset_ctx_t* ctx, pass_opt_t* opt);
 
+// Keep absorbed_alias, start_eph, keeps_eph, and outer_eph handling aligned
+// with replay_capset_to_capset in alias.c.
 static bool replay_typeparam_start_cap(ast_t* type, token_id base_cap,
   token_id base_eph, token_id outer_eph, bool alias_empty, token_id* caps,
   token_id* ephs, int* count)
@@ -1427,32 +1429,75 @@ static bool guard_possible_caps_rec(ast_t* type, token_id* caps,
       }
 
       token_id outer_eph = type_eph(type);
+      ast_t* tp_def = (ast_t*)ast_data(type);
+      bool written_cap = ast_checkflag(ast_childidx(type, 1),
+        AST_FLAG_WRITTEN_CAP) != 0;
 
-      if(declared_only)
+      if(!written_cap &&
+        (declared_only ||
+          ((tp_def != NULL) && !type_is_instance(type) &&
+            typeparam_is_temporary(tp_def))))
       {
-        ast_t* root = guard_capset_tp_target((ast_t*)ast_data(type));
+        bool absorbed_alias = viewpoint_typeparam_has_absorbed_star_alias(type);
+        capset_t cached = CAPSET_NONE;
 
-        if(root == NULL)
-          return false;
+        if(declared_only)
+        {
+          ast_t* root = guard_capset_tp_target(tp_def);
 
-        // An undecided set has every capability that is possible, as this
-        // function's result must.
-        capset_status_t status;
-        capset_t cached = resolve_declared_exact_capset(root, min_cycle_depth,
-          ctx, &status, opt);
+          if(root == NULL)
+            return false;
+
+          // An undecided set has every capability that is possible, as this
+          // function's result must.
+          capset_status_t status;
+          cached = resolve_declared_exact_capset(root, min_cycle_depth,
+            ctx, &status, opt);
+        } else {
+          // Temporary TK_TYPEPARAMs carry exact capsets (distinguishing
+          // iso/iso^ and trn/trn^). Narrow by a concrete non-set start cap
+          // from non-ephemeral case-split instances; return false on an empty
+          // intersection so mismatches fall back conservatively.
+          cached = typeparam_capset(tp_def);
+
+          if(!absorbed_alias)
+          {
+            token_id sc_start = type_start_cap(type);
+
+            if((sc_start != TK_NONE) && !is_cap_set(sc_start))
+            {
+              capset_t before = cached;
+              cached &= capset_of(sc_start, TK_NONE);
+
+              if((before != CAPSET_NONE) && (cached == CAPSET_NONE))
+                return false;
+            }
+          }
+        }
 
         if(!cap_series_empty(type) && cap_series_has_view(type) &&
           ((cached & (CAPSET_ISO | CAPSET_ISO_EPH | CAPSET_TRN |
             CAPSET_TRN_EPH)) != 0))
           return false;
 
+        token_id start_eph = cap_series_empty(type) ?
+          TK_NONE : type_start_eph(type);
         cap_member_t starts[CAP_MEMBERS_MAX];
         int sn = capset_members(cached, starts);
 
         for(int i = 0; i < sn; i++)
         {
-          if(!replay_typeparam_start_cap(type, starts[i].cap, starts[i].eph,
-            outer_eph, true, caps, ephs, count))
+          token_id sc = starts[i].cap;
+          token_id se = starts[i].eph;
+
+          if(absorbed_alias)
+            se = cap_apply_eph(sc, se, CAP_EPH_ALIAS);
+
+          if(start_eph != TK_NONE)
+            se = cap_apply_eph(sc, se, cap_eph_op(start_eph));
+
+          if(!replay_typeparam_start_cap(type, sc, se, outer_eph, true,
+            caps, ephs, count))
             return false;
         }
 
@@ -13596,9 +13641,6 @@ static bool agree_type(ast_t* a, ast_t* b, void* env)
   return r != GUARD_REL_NO;
 }
 
-static void guard_tp_capset_bounds(ast_t* tp, capset_t* out_certain,
-  capset_t* out_possible, bool* out_sat_indet, pass_opt_t* opt);
-
 typedef struct
 {
   bool is_explicit;
@@ -13837,14 +13879,16 @@ static guard_rel_t guard_typeparamref_caps_agree_3val(ast_t* a, ast_t* a_tp,
   capset_t a_certain = CAPSET_ANY;
   capset_t a_possible = CAPSET_ANY;
   bool a_sat_indet = false;
-  guard_tp_capset_bounds(a_tp, &a_certain, &a_possible, &a_sat_indet, opt);
+  guard_constraint_capset_bounds(a_tp, &a_certain, &a_possible, &a_sat_indet,
+    opt);
 
   capset_t b_certain = a_certain;
   capset_t b_possible = a_possible;
   bool b_sat_indet = a_sat_indet;
 
   if(a_tp != b_tp)
-    guard_tp_capset_bounds(b_tp, &b_certain, &b_possible, &b_sat_indet, opt);
+    guard_constraint_capset_bounds(b_tp, &b_certain, &b_possible,
+      &b_sat_indet, opt);
 
   if((a_certain == a_possible) && !a_sat_indet &&
     (b_certain == b_possible) && !b_sat_indet)
@@ -19465,7 +19509,8 @@ bool guard_component_excludes_bare(ast_t* tp, ast_t* pos, bool iftypes,
 
 static capset_t guard_constraint_exact_capset_ctx(ast_t* tp,
   size_t* min_cycle_depth, exact_capset_ctx_t* ctx, capset_status_t* status,
-  capset_t* out_exact_bits, capset_t* out_undecided_bits, pass_opt_t* opt);
+  capset_t* out_exact_bits, capset_t* out_undecided_bits, bool witness_only,
+  pass_opt_t* opt);
 
 static capset_t resolve_declared_exact_capset(ast_t* root,
   size_t* min_cycle_depth, exact_capset_ctx_t* ctx, capset_status_t* status,
@@ -19513,7 +19558,7 @@ static capset_t resolve_declared_exact_capset(ast_t* root,
   size_t my_depth = (ctx != NULL) ? ctx->tp_stack.count : 0;
   size_t sub_min = SIZE_MAX;
   cached = guard_constraint_exact_capset_ctx(root, &sub_min, ctx, status,
-    NULL, NULL, opt);
+    NULL, NULL, false, opt);
 
   if(!exact_capset_ctx_over_limit(ctx))
   {
@@ -19737,7 +19782,8 @@ static bool is_pure_unmodified_cycle(ast_t* tp, ast_t* constraint)
 
 static capset_t guard_constraint_exact_capset_ctx(ast_t* tp,
   size_t* min_cycle_depth, exact_capset_ctx_t* ctx, capset_status_t* status,
-  capset_t* out_exact_bits, capset_t* out_undecided_bits, pass_opt_t* opt)
+  capset_t* out_exact_bits, capset_t* out_undecided_bits, bool witness_only,
+  pass_opt_t* opt)
 {
   *status = CAPSET_DECIDED;
 
@@ -19972,6 +20018,9 @@ static capset_t guard_constraint_exact_capset_ctx(ast_t* tp,
         }
 
         conj_search_free(&search);
+
+        if(witness_only && (exact != CAPSET_NONE))
+          break;
       }
     }
   }
@@ -20016,8 +20065,9 @@ done:
   return exact;
 }
 
-static void guard_tp_capset_bounds(ast_t* tp, capset_t* out_certain,
-  capset_t* out_possible, bool* out_sat_indet, pass_opt_t* opt)
+static void guard_tp_capset_bounds_ex(ast_t* tp, bool witness_only,
+  capset_t* out_certain, capset_t* out_possible, bool* out_sat_indet,
+  pass_opt_t* opt)
 {
   *out_certain = CAPSET_ANY;
   *out_possible = CAPSET_ANY;
@@ -20051,7 +20101,7 @@ static void guard_tp_capset_bounds(ast_t* tp, capset_t* out_certain,
   capset_t exact_bits = CAPSET_NONE;
   capset_t undecided_bits = CAPSET_NONE;
   guard_constraint_exact_capset_ctx(target, &min_cycle_depth, &ctx, &status,
-    &exact_bits, &undecided_bits, opt);
+    &exact_bits, &undecided_bits, witness_only, opt);
   exact_capset_ctx_free(&ctx);
   unfold_scope_end();
 
@@ -20066,7 +20116,24 @@ static void guard_tp_capset_bounds(ast_t* tp, capset_t* out_certain,
 void guard_constraint_capset_bounds(ast_t* tp, capset_t* out_certain,
   capset_t* out_possible, bool* out_sat_indet, pass_opt_t* opt)
 {
-  guard_tp_capset_bounds(tp, out_certain, out_possible, out_sat_indet, opt);
+  guard_tp_capset_bounds_ex(tp, false, out_certain, out_possible,
+    out_sat_indet, opt);
+}
+
+guard_rel_t guard_constraint_capset_unsat(ast_t* tp, pass_opt_t* opt)
+{
+  capset_t certain = CAPSET_NONE;
+  capset_t possible = CAPSET_NONE;
+  bool sat_indet = false;
+  guard_tp_capset_bounds_ex(tp, true, &certain, &possible, &sat_indet, opt);
+
+  if(possible == CAPSET_NONE)
+    return GUARD_REL_YES;
+
+  if(sat_indet || (certain == CAPSET_NONE))
+    return GUARD_REL_INDETERMINATE;
+
+  return GUARD_REL_NO;
 }
 
 capset_t guard_constraint_exact_capset(ast_t* tp, pass_opt_t* opt,
@@ -20077,7 +20144,7 @@ capset_t guard_constraint_exact_capset(ast_t* tp, pass_opt_t* opt,
   exact_capset_ctx_init(&ctx, cache_deps);
   size_t min_cycle_depth = SIZE_MAX;
   capset_t exact = guard_constraint_exact_capset_ctx(tp, &min_cycle_depth,
-    &ctx, status, NULL, NULL, opt);
+    &ctx, status, NULL, NULL, false, opt);
 
   if((opt != NULL) && ((*status & CAPSET_CAP_UNDECIDED) != 0))
     opt->check.undecided_caps = true;

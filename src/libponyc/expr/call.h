@@ -102,11 +102,14 @@ ast_t* consumed_chain_type(pass_opt_t* opt, ast_t* call);
  * capability and ephemerality, returning NULL when a viewpoint's declared
  * constraints are unsatisfiable or undecided. For a normalized TK_TYPEPARAMREF
  * without an explicit concrete capability, resolves a single base capability
- * in `{iso, trn, val}` from its declared constraints or satisfiable active
- * constraints at `pos` (see typeparam_single_cap_target) and the active
- * `this->` capability range. `pos` is the expression AST used for enclosing
- * `iftype` and guard reachability checks, or NULL when none applies. The
- * caller frees the result with ast_free_unattached.
+ * in `{iso, trn, val}` and its target ephemerality (`TK_EPHEMERAL` when any
+ * surviving instantiation after modifiers is `iso^` or `trn^`, else
+ * `TK_NONE`) from its declared constraints or the satisfiable active
+ * constraints of its connected dependency component at `pos` (see
+ * typeparam_single_cap_target) and the active `this->` capability range.
+ * `pos` is the expression AST used for enclosing `iftype` and guard
+ * reachability checks, or NULL when none applies. The caller frees the result
+ * with ast_free_unattached.
  */
 ast_t* newref_target_type(ast_t* dest_type, ast_t* pos, pass_opt_t* opt);
 
@@ -158,25 +161,43 @@ void newref_target_cache_free(newref_target_cache_t* cache);
  * returns NULL, and when `report_indet` is true also reports a compile error
  * and sets `*had_error` (when non-NULL) to true. When `cache` is non-NULL,
  * caches the normalized target and indeterminacy outcome across calls sharing
- * `(dest_type, target_pos)`. The caller frees the result with
- * ast_free_unattached.
+ * `(dest_type, target_pos)`. When `out_resolved` is non-NULL, initializes
+ * `*out_resolved` to NULL and, when returning non-NULL for a resolved
+ * TK_TYPEPARAMREF target, stores a caller-owned copy of that resolved target
+ * in `*out_resolved`. The caller frees both the result and `*out_resolved`
+ * with ast_free_unattached.
  */
 ast_t* recovered_newref_type_cached(ast_t* dest_type, ast_t* target_pos,
   ast_t* value, bool report_indet, bool* had_error,
-  newref_target_cache_t* cache, pass_opt_t* opt);
+  newref_target_cache_t* cache, ast_t** out_resolved, pass_opt_t* opt);
 
 /**
  * Like recovered_newref_type_cached with `target_pos == value`,
  * `report_indet == true`, and no cache.
  */
+ast_t* recovered_newref_type_resolved(ast_t* dest_type, ast_t* value,
+  bool* had_error, ast_t** out_resolved, pass_opt_t* opt);
+
+/**
+ * Like recovered_newref_type_resolved with `out_resolved == NULL`.
+ */
 ast_t* recovered_newref_type(ast_t* dest_type, ast_t* value, bool* had_error,
   pass_opt_t* opt);
 
 /**
- * Like recovered_newref_type_cached with `report_indet == false` and no cache.
+ * Like recovered_newref_type_cached with `report_indet == false`, no cache,
+ * and `out_resolved == NULL`.
  */
 ast_t* recovered_newref_type_try_at(ast_t* dest_type, ast_t* target_pos,
   ast_t* value, pass_opt_t* opt);
+
+/**
+ * Whether `recovered` fits `target` (or `resolved`, when `resolved` is a
+ * TK_TYPEPARAMREF whose effective capability was resolved for `target`).
+ * `bare_arg` and `errorf` are as for value_type_fits.
+ */
+bool newref_recovered_fits(ast_t* recovered, ast_t* target, ast_t* resolved,
+  bool bare_arg, errorframe_t* errorf, pass_opt_t* opt);
 
 /**
  * Checks whether `value` is a direct constructor call whose capability can

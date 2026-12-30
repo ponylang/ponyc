@@ -2964,10 +2964,26 @@ static bool newref_fits_trial(infer_call_t* call, ast_t* typeparam,
     narrow_stop, opt);
   ast_t* target_pos = (outer != NULL) ?
     outer : ((narrow_from != NULL) ? narrow_from : expr);
+  ast_t* resolved = NULL;
   ast_t* recovered = (wp != NULL) ?
-    recovered_newref_type_try_at(wp, target_pos, expr, opt) : NULL;
+    recovered_newref_type_cached(wp, target_pos, expr, false, NULL, NULL,
+      &resolved, opt) : NULL;
   bool fits = (recovered != NULL) && arg_fits_trial_leaving(call, typeparam,
     trial, param_type, expr, recovered, outer, narrow_from, narrow_stop, opt);
+
+  // Like newref_recovered_fits, passing call->questions to subtype checking.
+  if(!fits && (recovered != NULL) && (resolved != NULL) &&
+    (ast_id(resolved) == TK_TYPEPARAMREF))
+  {
+    ast_t* outside = type_at_outer(opt, recovered, expr, outer);
+    fits = (outside != NULL) &&
+      is_subtype_answered(outside, resolved, call->questions, opt);
+
+    if(outside != recovered)
+      ast_free_unattached(outside);
+  }
+
+  ast_free_unattached(resolved);
   ast_free_unattached(recovered);
   ast_free_unattached(wp);
   return fits;
