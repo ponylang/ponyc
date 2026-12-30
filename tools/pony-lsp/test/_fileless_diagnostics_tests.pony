@@ -64,16 +64,14 @@ primitive \nodoc\ _DiagnosticErrors
   fun _stdlib(): String =>
     Path.join(Path.dir(__loc.file()), "../../../packages")
 
-class \nodoc\ iso _CompilerDiagnosticTest is UnitTest
+class \nodoc\ iso _CompilerDiagnosticTest is WsUnitTest
   fun name(): String => "diagnostics/optional_compiler_location"
 
-  fun apply(h: TestHelper) ? =>
-    h.assert_true(
-      CompilerDiagnostic(Error.message("no file"), ClientPaths) is None)
-    let dir =
-      FilePath(
-        FileAuth(h.env.root),
-        Path.join(Path.dir(__loc.file()), "error_workspace"))
+  fun setup_workspace(builder: WorkspaceBuilder ref) =>
+    _DiagnosticsWorkspaces.error_workspace(builder)
+
+  fun apply(dir: FilePath, h: TestHelper) ? =>
+    h.assert_true(CompilerDiagnostic(Error.message("no file"), ClientPaths) is None)
     let main_uri = Uris.from_path(Path.join(dir.path, "main.pony"))
     let errors = _DiagnosticErrors(h, dir)?
     let root = CompilerDiagnostic(errors(0)?, ClientPaths) as Diagnostic

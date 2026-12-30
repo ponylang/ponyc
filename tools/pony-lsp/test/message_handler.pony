@@ -201,7 +201,9 @@ primitive LspMsg
     supports_configuration: Bool = true,
     uri: (String | None) = None,
     send_workspace_folders: Bool = true,
-    send_root_uri: Bool = true
+    send_root_uri: Bool = true,
+    publish_diagnostics: Bool = true,
+    diagnostics_refresh_support: Bool = true
   ): Array[U8] iso^ =>
     """
     An LSP initialize request naming `dir` as the workspace.
@@ -236,7 +238,7 @@ primitive LspMsg
           "workspaceFolders": [
               {
                   "uri": """" + dir_uri + """
-",
+          ",
                   "name": "workspace"
               }
           ]
@@ -244,6 +246,30 @@ primitive LspMsg
       else
         ""
       end
+    let publish_diagnostics_field =
+      if publish_diagnostics then
+        """
+        "publishDiagnostics": {
+            "relatedInformation": true,
+            "versionSupport": false,
+            "tagSupport": {"valueSet": [1,2]},
+            "codeDescriptionSupport": true,
+            "dataSupport": true
+        },
+        """
+      else
+        ""
+      end
+    let diagnostics_refresh_support_field =
+      if diagnostics_refresh_support then
+        """
+        "diagnostics": {"refreshSupport": true},
+        """
+      else
+        ""
+      end
+
+
     this.apply("""
     {
       "jsonrpc": "2.0",
@@ -276,7 +302,7 @@ primitive LspMsg
                       }
                   },
                   "configuration": """ + supports_configuration.string() + """
-,
+                  ,
                   "didChangeWatchedFiles": {
                       "dynamicRegistration": true,
                       "relativePatternSupport": true
@@ -306,7 +332,7 @@ primitive LspMsg
                   },
                   "workspaceFolders": """ +
       send_workspace_folders.string() + """
-,
+                  ,
                   "foldingRange": {"refreshSupport": true},
                   "semanticTokens": {"refreshSupport": true},
                   "fileOperations": {
@@ -319,17 +345,11 @@ primitive LspMsg
                       "willDelete": true
                   },
                   "inlineValue": {"refreshSupport": true},
-                  "inlayHint": {"refreshSupport": true},
-                  "diagnostics": {"refreshSupport": true}
+                  """ + diagnostics_refresh_support_field + """
+                  "inlayHint": {"refreshSupport": true}
               },
               "textDocument": {
-                  "publishDiagnostics": {
-                      "relatedInformation": true,
-                      "versionSupport": false,
-                      "tagSupport": {"valueSet": [1,2]},
-                      "codeDescriptionSupport": true,
-                      "dataSupport": true
-                  },
+                  """ + publish_diagnostics_field + """
                   "synchronization": {
                       "dynamicRegistration": true,
                       "willSave": true,
