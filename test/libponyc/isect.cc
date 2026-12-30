@@ -4791,5 +4791,180 @@ TEST_F(IsectTest, ViewedAliasInDefinitionsDefaultsQualifyAndRecordedSteps)
     ASSERT_EQ(errors_get_count(opt.check.errors), (size_t)0);
   }
 
+  // Union folding does not drop members with deferred intersections.
+  INVALID(DEF_DEFS
+    "type Bad is (I1 val & (Both[C val, C val] | I1 val))\n"
+    "class User\n  fun f(x: Bad) => None\n" MAIN,
+    KIND("C val", "a class"));
+  INVALID(DEF_DEFS
+    "type Bad is (Both[C val, C val] | I1 val)\n"
+    "class User\n  fun f(x: Bad) => None\n" MAIN,
+    KIND("C val", "a class"));
+  INVALID(DEF_DEFS
+    "type Bad is (I1 val | Both[C val, C val])\n"
+    "class User\n  fun f(x: Bad) => None\n" MAIN,
+    KIND("C val", "a class"));
+  INVALID(DEF_DEFS
+    "type Bad[A: I1 val] is ((A & C val) | I1 val)\n"
+    "class User\n  fun f(x: Bad[I1 val]) => None\n" MAIN,
+    KIND("C val", "a class"));
+  INVALID(DEF_DEFS
+    "type Bad[A: I1 val] is (A | I1 val)\n"
+    "class User\n  fun f(x: Bad[Both[C val, C val]]) => None\n" MAIN,
+    KIND("C val", "a class"));
+  INVALID(DEF_DEFS
+    "type WithDef[A: Any #any = (Both[C val, C val] | I1 val)] is A\n"
+    "class User\n  fun f(x: WithDef) => None\n" MAIN,
+    KIND("C val", "a class"));
+  INVALID(DEF_DEFS
+    "type WithDef[A: I1 val, B: Any #any = (A | I1 val)] is B\n"
+    "class User\n  fun f(x: WithDef[Both[C val, C val]]) => None\n" MAIN,
+    KIND("C val", "a class"));
+  INVALID(DEF_DEFS
+    "type WithDef[A: Any #any = ({(): Both[C val, C val]} val | Any val)]\n"
+    "  is A\n"
+    "class User\n  fun f(x: WithDef) => None\n" MAIN,
+    KIND("C val", "a class"));
+  INVALID(DEF_DEFS
+    "type Bad is ({(): Both[C val, C val]} val | Any val)\n"
+    "class User\n  fun f(x: Bad) => None\n" MAIN,
+    KIND("C val", "a class"));
+  INVALID(DEF_DEFS
+    "type Bad is {(): (Both[C val, C val] | I1 val)}\n"
+    "class User\n  fun f(x: Bad) => None\n" MAIN,
+    KIND("C val", "a class"));
+  INVALID(DEF_DEFS
+    "type Bad[A: I1 val] is {(): (A | I1 val)}\n"
+    "class User\n  fun f(x: Bad[Both[C val, C val]]) => None\n" MAIN,
+    KIND("C val", "a class"));
+  INVALID(DEF_DEFS
+    "type Bad[A: I1 val] is (BoxWrap[A] val | Any val)\n"
+    "class User\n  fun f(x: Bad[Both[C val, C val]]) => None\n" MAIN,
+    KIND("C val", "a class"));
+  INVALID(DEF_DEFS
+    "class User\n"
+    "  fun box f(x: Id[((C val, this->U8) | (Both[C val, C val], U8))]) =>\n"
+    "    None\n" MAIN,
+    KIND("C val", "a class"));
+  INVALID(DEF_DEFS
+    "class User\n  fun f(x: Id[(Both[C val, C val] | I1 val)]) => None\n" MAIN,
+    KIND("C val", "a class"));
+  INVALID(DEF_DEFS
+    "class User\n  fun f(x: Id[(I1 val | Both[C val, C val])]) => None\n" MAIN,
+    KIND("C val", "a class"));
+  INVALID(DEF_DEFS
+    "class User\n"
+    "  fun f(x: Id[(Id[Both[C val, C val]] | I1 val)]) => None\n" MAIN,
+    KIND("C val", "a class"));
+  INVALID(DEF_DEFS
+    "type HasBadDef[A: Any #any = Both[C val, C val]] is A\n"
+    "class User\n  fun f(x: Id[(HasBadDef | I1 val)]) => None\n" MAIN,
+    KIND("C val", "a class"));
+  INVALID(DEF_DEFS
+    "type FoldedBad is (Both[C val, C val] | I1 val)\n"
+    "class User\n  fun f(x: Id[(FoldedBad | I1 val)]) => None\n" MAIN,
+    KIND("C val", "a class"));
+  INVALID(DEF_DEFS
+    "class User\n  fun f(x: Id[((C val & C val) | I1 val)]) => None\n" MAIN,
+    KIND("C val", "a class"));
+  INVALID(DEF_DEFS
+    "class User\n"
+    "  fun box f(x: this->(((C val & C val) | I1 val) | Id[I1 val])) => None\n"
+    MAIN,
+    KIND("C val", "a class"));
+  INVALID(DEF_DEFS
+    "type Hidden is (((I1 trn^ | I1 val) & I2 val) | I2 val)\n"
+    "type Inner[A: Any #any*] is {(): A}\n"
+    "type Outer[B: C #read] is {(): Inner[B->Hidden]}\n"
+    "class User\n  fun f(x: Outer[C box]) => None\n" MAIN,
+    CAPS("I1 box", "I2 val"));
+  INVALID(DEF_DEFS
+    "type Bad is (((I1 iso^ | I1 val) & I2 val) | I2 val)\n"
+    "class User\n  fun f(x: Bad!) => None\n" MAIN,
+    "a union type");
+  INVALID(DEF_DEFS
+    "type Bad is (((I1 trn^ | I1 val) & I2 val) | I2 val)\n"
+    "class User\n  fun f(x: box->Bad) => None\n" MAIN,
+    CAPS("I1 box", "I2 val"));
+  INVALID(DEF_DEFS
+    "interface G1[Z: Any #any]\n  fun g1()\n"
+    "type First[A: Any #any, B: (C val | C box)] is (A | Array[First[A, B]])\n"
+    "type Bad[G: (C val | C box)] is\n"
+    "  ((G1[First[U8, G]] val & I2 val) | G1[First[U8, G]] val)\n"
+    "primitive P\n  fun f(x: Bad[this->C ref]) => None\n" MAIN,
+    "outside its constraint if this is a ref");
+  INVALID(DEF_DEFS
+    "interface G1[Z: Any #any]\n  fun g1()\n"
+    "class Boxed[X: (C val | C box)]\n"
+    "type First[A: Any #any, B: Any #any] is (A | Array[First[A, B]])\n"
+    "type Bad[G: Any #any] is\n"
+    "  ((G1[First[U8, G]] val & I2 val) | G1[First[U8, G]] val)\n"
+    "primitive P\n  fun f(x: Bad[Boxed[this->C ref]]) => None\n" MAIN,
+    "outside its constraint if this is a ref");
+  INVALID(DEF_DEFS
+    "interface G1[Z: Any #any]\n  fun g1()\n"
+    "class Boxed[X: (C val | C box)]\n"
+    "type First[A: Any #any, B: Any #any] is (A | Array[First[A, B]])\n"
+    "type Bad[G: (C val | C box)] is\n"
+    "  ((G1[First[U8, Boxed[G]]] val & I2 val) | G1[First[U8, Boxed[G]]] val)\n"
+    "primitive P\n  fun f(x: Bad[this->C ref]) => None\n" MAIN,
+    "outside its constraint if this is a ref");
+  INVALID(DEF_DEFS
+    "interface G1[Z: Any #any]\n  fun g1()\n"
+    "class Boxed[X: (C val | C box)]\n"
+    "type Drop1[B: Any #any] is U8\n"
+    "type Wrap[B: Any #any] is G1[Drop1[B]] val\n"
+    "type Bad[G: Any #any] is ((Wrap[G] & I2 val) | Wrap[G])\n"
+    "primitive P\n  fun f(x: Bad[Boxed[this->C ref]]) => None\n" MAIN,
+    "outside its constraint if this is a ref");
+  INVALID(DEF_DEFS
+    "class Boxed[X: (C val | C box)]\n"
+    "type Loop[B: Any #any] is {(U8): Array[Loop[B]]} val\n"
+    "type Bad[G: Any #any] is ((Loop[G] & I2 val) | Loop[G])\n"
+    "primitive P\n  fun f(x: Bad[Boxed[this->C ref]]) => None\n" MAIN,
+    "outside its constraint if this is a ref");
+  INVALID(DEF_DEFS
+    "type BothStar[A: Any #any*, B: Any #any] is (A & B)\n"
+    "type Bad is (BothStar[(I1 iso^ | I1 val), I2 val] | I2 val)\n"
+    "class User\n  fun f(x: Bad!) => None\n" MAIN,
+    "a union type");
+  INVALID(DEF_DEFS
+    "interface G1[Z: Any #any*]\n  fun g1()\n"
+    "type U is (I1 iso^ | I1 val)\n"
+    "type Bad is ((G1[U] val & U & I2 val) | I2 val)\n"
+    "class User\n  fun f(x: Bad!) => None\n" MAIN,
+    "a union type");
+  {
+    TearDown();
+    SetUp();
+    DO(test_compile(DEF_DEFS
+      "type Good is (I1 val & (Both[I1 val, I2 val] | I1 val))\n"
+      "class User\n  fun f(x: Good) => None\n" MAIN, "ir"));
+  }
+  {
+    TearDown();
+    SetUp();
+    DO(test_compile(DEF_DEFS
+      "type A0 is C val\n"
+      "type B0 is C val\n"
+      "type A1 is (A0 | B0)\n"
+      "type View[Y: C #any] is Y->U8\n"
+      "class User\n  fun f(x: View[A1]) => None\n" MAIN, "verify"));
+    ASSERT_NE(ast_id(typealias_body(lookup_type("A1"))), TK_UNIONTYPE);
+  }
+  {
+    TearDown();
+    SetUp();
+    DO(test_compile(DEF_DEFS
+      "type ValidIsect is (I1 val & I2 val)\n"
+      "type M is (Holder[ValidIsect] val | Holder[(I1 val & I2 val)] val)\n"
+      "class User\n"
+      "  fun f[Y: Holder[ValidIsect] #any](x: Y) => None\n"
+      "  fun g(x: M) => f[M](x)\n" MAIN, "verify"));
+    ASSERT_NE(ast_id(typealias_body(lookup_type("M"))), TK_UNIONTYPE);
+  }
+  VALID(DEF_DEFS
+    "type Bad is (I1 val & (Both[C val, C val] | I1 val))\n" MAIN);
+
 #undef DEF_DEFS
 }

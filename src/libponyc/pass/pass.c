@@ -406,7 +406,10 @@ static void fold_aliases(alias_t* aliases, pass_opt_t* options)
     fold_unions(&body, options);
 
     if(!type_same_tree(typealias_body(a->def), typealias_body(a->written)))
+    {
+      program_set_alias_written_body(a->def, typealias_body(a->written));
       program_alias_body_changed(a->def);
+    }
   }
 
   mark_value_folds(aliases, options);

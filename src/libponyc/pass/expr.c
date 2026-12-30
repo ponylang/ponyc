@@ -1099,6 +1099,8 @@ static bool fold_union(pass_opt_t* opt, ast_t** astp, fold_use_t use)
   ast_t* ast = *astp;
   bool changed = false;
   bool saved_isect = opt->check.in_isect_norm;
+  bool preserve_isects = (use == FOLD_EXACT) &&
+    isect_checks_deferred_at(opt, ast);
 
   if(!saved_isect && (use == FOLD_EXACT) &&
     viewpoint_entity_has_restricted_this(opt) && type_in_value_isect(ast))
@@ -1128,10 +1130,14 @@ static bool fold_union(pass_opt_t* opt, ast_t** astp, fold_use_t use)
         continue;
 
       if(!defs_are_unrelated(defs[j], defs[i]) &&
-        is_redundant(members[j], members[i], use, opt))
+        is_redundant(members[j], members[i], use, opt) &&
+        !(preserve_isects &&
+          isect_member_must_keep(members[j], members[i], opt)))
         redundant = j;
       else if(!defs_are_unrelated(defs[i], defs[j]) &&
-        is_redundant(members[i], members[j], use, opt))
+        is_redundant(members[i], members[j], use, opt) &&
+        !(preserve_isects &&
+          isect_member_must_keep(members[i], members[j], opt)))
         redundant = i;
       else
         continue;
@@ -1146,11 +1152,13 @@ static bool fold_union(pass_opt_t* opt, ast_t** astp, fold_use_t use)
   ponyint_pool_free_size(size, defs);
 
   // The subtype check can't compare a viewpoint of a whole tuple, union or
-  // intersection (see is_redundant).
+  // intersection (see is_redundant). Also skip joining when preserving
+  // deferred intersections so tuple joining can't drop an unchecked member.
   bool can_join = true;
 
   for(ast_t* c = ast_child(ast); can_join && (c != NULL); c = ast_sibling(c))
-    can_join = !has_viewpoint_of_members(c);
+    can_join = !has_viewpoint_of_members(c) &&
+      !(preserve_isects && isect_member_must_keep(c, NULL, opt));
 
   // Joining is also right for the body of an alias. A capability, a `!`, a `^`
   // or a viewpoint on a reference to the alias does the same to the union of

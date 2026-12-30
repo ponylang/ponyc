@@ -373,6 +373,16 @@ bool program_alias_answer(ast_t* def, alias_question_t question, bool* answer);
  */
 void program_alias_body_changed(ast_t* def);
 
+/** Stores a copy of the pre-fold body of the type alias definition `def`, so
+ * intersection checking can inspect members that union folding removed.
+ */
+void program_set_alias_written_body(ast_t* def, ast_t* body);
+
+/** Returns the pre-fold body recorded for `def`, or NULL if union folding did
+ * not change `def`'s body.
+ */
+ast_t* program_alias_written_body(ast_t* def);
+
 /** One set of copies of the type parameters of a method or a type (reify.c).
  * `typeargs` refers to each copy in turn. If `reusable` is false, don't use the
  * set for another check: its capabilities can be wrong.

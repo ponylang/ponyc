@@ -561,6 +561,7 @@ static bool alias_grows(ast_t* def)
 }
 
 static __pony_thread_local bool keeping_isects;
+static __pony_thread_local bool using_written_bodies;
 
 // One step of an unfold. A capability, and a `^` or `!` written with it, apply
 // to every part of the alias body, and to every element if a type argument is a
@@ -579,7 +580,12 @@ static ast_t* unfold_one(ast_t* typealiasref, unfold_mode_t mode,
   AST_GET_CHILDREN(typealiasref, id, typeargs, cap, eph);
   AST_GET_CHILDREN(def, alias_id, typeparams, def_cap, provides);
 
-  ast_t* alias_body = ast_child(provides);
+  ast_t* alias_body = using_written_bodies ?
+    program_alias_written_body(def) : NULL;
+
+  if(alias_body == NULL)
+    alias_body = ast_child(provides);
+
   pony_assert(alias_body != NULL);
   bool grows = alias_grows(def);
   ast_t* body = alias_body;
@@ -973,6 +979,7 @@ typedef struct unfold_memo_entry_t
   unfold_mode_t mode;
   bool flat;
   bool isects;
+  bool written;
   bool elements;
   bool canon_suppressed;
   uint64_t canon_gen;
@@ -994,7 +1001,7 @@ static bool unfold_memo_cmp(unfold_memo_entry_t* a, unfold_memo_entry_t* b)
 {
   return (a->hash == b->hash) && (a->mode == b->mode) &&
     (a->flat == b->flat) && (a->isects == b->isects) &&
-    (a->elements == b->elements) &&
+    (a->written == b->written) && (a->elements == b->elements) &&
     (a->canon_suppressed == b->canon_suppressed) &&
     (a->canon_gen == b->canon_gen) && type_same_tree(a->ref, b->ref);
 }
@@ -1857,12 +1864,14 @@ static ast_t* unfold_alias(ast_t* typealiasref, unfold_mode_t mode, bool flat,
   key.mode = mode;
   key.flat = flat;
   key.isects = keeping_isects;
+  key.written = using_written_bodies;
   key.elements = alias_keeping_elements();
   key.canon_suppressed = program_is_cap_canon_suppressed(canon_anchor);
   key.canon_gen = program_cap_canon_gen(canon_anchor);
   key.hash = type_tree_hash(typealiasref) + ((size_t)mode * 2) + flat +
     (key.canon_suppressed ? 8 : 0) + (key.isects ? 16 : 0) +
-    (key.elements ? 32 : 0) + (size_t)(key.canon_gen * 67);
+    (key.elements ? 32 : 0) + (key.written ? 64 : 0) +
+    (size_t)(key.canon_gen * 67);
 
   if(mode != UNFOLD_DEFER_ISECT_ARROWS)
   {
@@ -2070,6 +2079,7 @@ static ast_t* unfold_alias(ast_t* typealiasref, unfold_mode_t mode, bool flat,
     e->mode = mode;
     e->flat = flat;
     e->isects = key.isects;
+    e->written = key.written;
     e->elements = key.elements;
     e->canon_suppressed = key.canon_suppressed;
     e->canon_gen = key.canon_gen;
@@ -2157,9 +2167,12 @@ ast_t* typealias_unfold_keep_isects_defer_arrows(ast_t* typealiasref,
   pony_assert(prechecks_out != NULL);
   *prechecks_out = NULL;
   bool saved = isect_scope_enter();
+  bool saved_written = using_written_bodies;
+  using_written_bodies = true;
   ast_t* unfolded = unfold_alias(typealiasref, UNFOLD_DEFER_ISECT_ARROWS,
     false, prechecks_out);
   subtype_count_limited(unfolded);
+  using_written_bodies = saved_written;
   isect_scope_leave(saved);
   return unfolded;
 }
@@ -2170,8 +2183,11 @@ ast_t* typealias_reify_keep_isects(ast_t* ast, ast_t* typeparams,
   pony_assert(prechecks_out != NULL);
   *prechecks_out = NULL;
   bool saved = isect_scope_enter();
+  bool saved_written = using_written_bodies;
+  using_written_bodies = true;
   ast_t* reified = reify_defer_isect_arrows(ast, typeparams, typeargs, opt,
     true, prechecks_out);
+  using_written_bodies = saved_written;
   isect_scope_leave(saved);
   return reified;
 }
@@ -2179,6 +2195,8 @@ ast_t* typealias_reify_keep_isects(ast_t* ast, ast_t* typeparams,
 ast_t* typealias_view_keep_isects(ast_t* arrow, pass_opt_t* opt)
 {
   bool saved = isect_scope_enter();
+  bool saved_written = using_written_bodies;
+  using_written_bodies = true;
   ast_t* copy = NULL;
 
   if(reify_needs_arrow_left_reduction(arrow))
@@ -2190,6 +2208,7 @@ ast_t* typealias_view_keep_isects(ast_t* arrow, pass_opt_t* opt)
 
   ast_t* viewed = viewpoint_reduce(arrow, ast_child(arrow), false, opt);
   ast_free_unattached(copy);
+  using_written_bodies = saved_written;
   isect_scope_leave(saved);
   return viewed;
 }
@@ -2198,7 +2217,10 @@ void typealias_reduce_all_arrows_keep_isects(ast_t** astp, bool in_typeargs,
   pass_opt_t* opt)
 {
   bool saved = isect_scope_enter();
+  bool saved_written = using_written_bodies;
+  using_written_bodies = true;
   reify_reduce_all_arrows(astp, in_typeargs, opt);
+  using_written_bodies = saved_written;
   isect_scope_leave(saved);
 }
 
