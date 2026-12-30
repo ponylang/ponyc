@@ -138,16 +138,27 @@ The draw is stable per seed, so a failure replays its *workload* from its number
 - `--count N` / `--start S` — run N seeds from S.
 - `--seeds A,B,C` — run specific seeds.
 - `--replay N` — reproduce seed N's workload (note: `--ponymaxthreads` is redrawn
-  against the local core count, so the runtime backdrop can differ across hosts).
+  against the local core count and Windows caps `connections` to its dynamic port
+  budget, so replays can differ across hosts).
 - `--budget-seconds N` — run seeds from `--start` until N seconds pass (a soak).
-- `--max-connections N` — cap each seed's connection count (useful where opens are
-  slow).
+- `--max-connections N` — cap each seed's connection count (for example, to
+  spread a time-budgeted soak across more seeds within Windows's `TIME_WAIT`
+  port window).
 - `--lldb <path>` — run each seed under lldb so a crash leaves a backtrace.
 
 On macOS the orchestrator draws each workload from a narrower profile automatically
 (no flag), because macOS loopback shares a finite kernel buffer pool a wide workload
 can exhaust — which stalls a send and hangs the run; see `WORKLOAD_PROFILES` (the
 `macos` profile) in `orchestrate_tcp.py` for the lists and why.
+
+On Windows the orchestrator queries the active dynamic TCP port range via `netsh`
+(expecting English output; otherwise falling back to the 16384 default), caps
+per-seed connections to 75% of that range, and paces between seeds across
+Windows's 120s `TIME_WAIT` window so rapid connection churn does not exhaust
+ephemeral ports (`WSAEADDRINUSE`). Pacing is per invocation (back-to-back runs
+within 120s share the OS `TIME_WAIT` pool), and default-range hosts with large
+Hyper-V, WSL2, or WinNAT port exclusions should widen dynamic ports or pass a
+lower `--max-connections`.
 
 A run is a failure only if it crashes, mismatches, or hangs — makes no progress for
 `--no-progress-seconds` (the completed count stops rising). A failure writes
