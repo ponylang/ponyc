@@ -19,6 +19,10 @@ actor \nodoc\ Main is TestList
     test(_TestHashSetCollisionIntersect)
     test(_TestHeap)
     test(_TestList)
+    test(_TestListMutableAnyElement)
+    test(_TestListNode)
+    test(_TestListNodeEmpty)
+    test(_TestListNodeNoneItem)
     test(_TestListsContains)
     test(_TestListsDrop)
     test(_TestListsEvery)
@@ -608,6 +612,118 @@ class \nodoc\ iso _TestListsFold is UnitTest
 
     let empty = List[U32]
     h.assert_eq[U32](empty.fold[U32](f, 42), 42)
+
+class \nodoc\ iso _TestListMutableAnyElement is UnitTest
+  """
+  A `List[Any ref]` returns its elements through `apply`, `values`, `update`,
+  `shift` and `pop`.
+  """
+  fun name(): String => "collections/List (mutable Any element)"
+
+  fun apply(h: TestHelper) ? =>
+    let a: String ref = String .> append("a")
+    let b: String ref = String .> append("b")
+    let list = List[Any ref] .> push(a) .> push(b)
+
+    h.assert_is[Any tag](a, list(0)?)
+    let readable: List[Any ref] box = list
+    h.assert_is[Any tag](b, readable(1)?)
+    let seq: ReadSeq[Any ref] box = list
+    h.assert_is[Any tag](a, seq(0)?)
+
+    let expected: Array[Any tag] = [a; b]
+    var i: USize = 0
+    for v in list.values() do
+      h.assert_is[Any tag](expected(i)?, v)
+      i = i + 1
+    end
+    h.assert_eq[USize](2, i)
+    i = 0
+    for v in readable.values() do
+      h.assert_is[Any tag](expected(i)?, v)
+      i = i + 1
+    end
+    h.assert_eq[USize](2, i)
+
+    h.assert_is[Any tag](a, list(0)? = b)
+    h.assert_is[Any tag](b, list.shift()?)
+    h.assert_is[Any tag](b, list.pop()?)
+    h.assert_eq[USize](0, list.size())
+
+class \nodoc\ iso _TestListNode is UnitTest
+  """
+  The type of the item can be an interface that `None` implements too, or an
+  `iso`.
+  """
+  fun name(): String => "collections/ListNode"
+
+  fun apply(h: TestHelper) ? =>
+    let a: String ref = String .> append("a")
+    let b: String ref = String .> append("b")
+    let node = ListNode[Stringable ref](a)
+
+    h.assert_is[Any tag](a, node()?)
+    h.assert_is[Any tag](a, node()? = b)
+    let readable: ListNode[Stringable ref] box = node
+    h.assert_is[Any tag](b, readable()?)
+    h.assert_is[Any tag](b, node.pop()?)
+    h.assert_error({()? => node()? })
+    try
+      node.pop()?
+      h.fail("pop gave an item twice")
+    end
+
+    let boxed = ListNode[Any box](a)
+    h.assert_is[Any tag](a, boxed()?)
+    h.assert_is[Any tag](a, boxed()? = b)
+    h.assert_is[Any tag](b, boxed.pop()?)
+    h.assert_error({()? => boxed()? })
+
+    let opaque = ListNode[Any tag](a)
+    h.assert_is[Any tag](a, opaque()?)
+    h.assert_is[Any tag](a, opaque()? = b)
+    h.assert_is[Any tag](b, opaque.pop()?)
+    h.assert_error({()? => opaque()? })
+
+    let unique: String iso = ListNode[String iso]("c".clone()).pop()?
+    h.assert_eq[String]("c", consume unique)
+
+class \nodoc\ iso _TestListNodeEmpty is UnitTest
+  """
+  `apply`, `pop` and `update` raise an error for a node without an item.
+  `update` also stores the new item.
+  """
+  fun name(): String => "collections/ListNode.empty"
+
+  fun apply(h: TestHelper) ? =>
+    h.assert_error({()? => ListNode[U32].empty()()? })
+    h.assert_error({()? => ListNode[U32].empty().pop()? })
+
+    let node = ListNode[U32].empty()
+    try
+      node()? = 1
+      h.fail("update gave an item that the node didn't have")
+    end
+    h.assert_eq[U32](1, node()?)
+    h.assert_eq[U32](1, node.pop()?)
+
+class \nodoc\ iso _TestListNodeNoneItem is UnitTest
+  """
+  A node with `None` as its item isn't an empty node.
+  """
+  fun name(): String => "collections/ListNode (None item)"
+
+  fun apply(h: TestHelper) ? =>
+    let node = ListNode[(U32 | None)](None)
+    h.assert_is[(U32 | None)](None, node()?)
+    h.assert_is[(U32 | None)](None, node()? = U32(1))
+    h.assert_is[(U32 | None)](U32(1), node()? = None)
+    h.assert_is[(U32 | None)](None, node.pop()?)
+    h.assert_error({()? => node()? })
+    try
+      node.pop()?
+      h.fail("pop gave an item twice")
+    end
 
 class \nodoc\ iso _TestListsEvery is UnitTest
   fun name(): String => "collections/Lists/every()"

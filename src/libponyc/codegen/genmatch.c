@@ -185,7 +185,7 @@ static errorframe_t case_error(compile_t* c, ast_t* the_case,
 }
 
 // Adds to the error for a case the reified method that holds the case, such as
-// "in Iter[Stringable box].maybe", and holds the error. The types in the error
+// "in Holder[String box].get", and holds the error. The types in the error
 // come from the method's type arguments or its receiver, which the source of
 // the case doesn't show. The receiver is in the text only when the types of the
 // case depend on it: otherwise it says nothing about them, and one receiver

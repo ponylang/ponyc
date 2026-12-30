@@ -7,10 +7,10 @@ generic-methods-that-return-their-interface: 5
 generic-methods-that-return-their-interface: 6
 iftype-return-in-recover: 1
 iftype-return-in-resolved-branch: 1
-match-type-arg-denies-capture-in-dead-case-iter: a
-match-type-arg-denies-capture-in-dead-case-iter: None
-match-type-arg-denies-capture-in-dead-case-iter: c
-match-type-arg-denies-capture-in-dead-case-iter: 7
+iter-of-interface-that-none-provides: a
+iter-of-interface-that-none-provides: None
+iter-of-interface-that-none-provides: c
+iter-of-interface-that-none-provides: 7
 recursive-type-alias-json-shape: 6
 regression-1222: could be infinite loop if the for loop is optimized out
 regression-1222: running for loop...

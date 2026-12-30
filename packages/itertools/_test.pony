@@ -22,6 +22,7 @@ actor \nodoc\ Main is TestList
     test(_TestIterDedupDeepPath)
     test(_TestIterDedupEdgeCases)
     test(_TestIterDedupNoneElement)
+    test(_TestIterEmpty)
     test(_TestIterEnum)
     test(_TestIterEphemeralCombined)
     test(_TestIterEphemeralKept)
@@ -36,6 +37,8 @@ actor \nodoc\ Main is TestList
     test.property(_IterFilterMapProperty)
     test(_TestIterFilterMapDeepPath)
     test(_TestIterFilterMapEdgeCases)
+    test(_TestIterFilterMapNoneElement)
+    test(_TestIterFilterMapRaises)
     test(_TestIterFind)
     test(_TestIterFlatMap)
     test.property(_IterFlatMapProperty)
@@ -47,10 +50,12 @@ actor \nodoc\ Main is TestList
     test(_TestIterIntersperseZero)
     test(_TestIterLast)
     test(_TestIterLastIsoAndTrn)
+    test(_TestIterMaybe)
     test(_TestIterMaybeNoneElement)
     test(_TestIterMap)
     test(_TestIterNextOr)
     test(_TestIterNth)
+    test(_TestIterOnce)
     test(_TestIterRepeatValue)
     test(_TestIterRun)
     test(_TestIterRunDeepPath)
@@ -68,6 +73,7 @@ actor \nodoc\ Main is TestList
     test(_TestIterUniqueDeepPath)
     test(_TestIterUniqueEdgeCases)
     test(_TestIterAnyElement)
+    test(_TestIterMutableAnyElement)
     test(_TestIterZip)
     test(_TestIterZipCapabilities)
 
@@ -320,12 +326,9 @@ class \nodoc\ iso _TestIterFilterMap is UnitTest
     let iter =
       Iter[String](input.values())
         .filter_map[I64](
-          {(s: String): (I64 | None) =>
-            (let i, let c) =
-              try s.read_int[I64]()?
-              else (0, 0)
-              end
-            if c > 0 then i end
+          {(s: String): I64 ? =>
+            (let i, let c) = s.read_int[I64]()?
+            if c > 0 then i else error end
           })
     h.assert_eq[I64](1, iter.next()?)
     h.assert_eq[I64](2, iter.next()?)
@@ -1059,8 +1062,8 @@ class \nodoc\ iso _IterFilterMapProperty is Property[Array[USize]]
     end
     let actual =
       Iter[USize](input.values())
-        .filter_map[USize]({(x: USize): (USize | None) =>
-          if (x % 2) == 0 then x * 2 end
+        .filter_map[USize]({(x: USize): USize ? =>
+          if (x % 2) == 0 then x * 2 else error end
         })
         .collect(Array[USize])
     h.assert_array_eq[USize](expected, actual)
@@ -1157,8 +1160,8 @@ class \nodoc\ iso _TestIterFilterMapDeepPath is UnitTest
     let n: USize = 1_000_000
     let result =
       Iter[USize](Range[USize].till(0, n + 1))
-        .filter_map[USize]({(x: USize): (USize | None) =>
-          if x == n then x end
+        .filter_map[USize]({(x: USize): USize ? =>
+          if x == n then x else error end
         })
         .collect(Array[USize])
     h.assert_eq[USize](1, result.size())
@@ -1283,23 +1286,23 @@ class \nodoc\ iso _TestIterFilterMapEdgeCases is UnitTest
 
   fun apply(h: TestHelper) =>
     var result = Iter[USize](Array[USize].create().values())
-      .filter_map[USize]({(x: USize): (USize | None) => x })
+      .filter_map[USize]({(x: USize): USize => x })
       .collect(Array[USize])
     h.assert_eq[USize](0, result.size())
 
     result = Iter[USize]([as USize: 1; 2; 3].values())
-      .filter_map[USize]({(x: USize): (USize | None) => x * 2 })
+      .filter_map[USize]({(x: USize): USize => x * 2 })
       .collect(Array[USize])
     h.assert_array_eq[USize]([as USize: 2; 4; 6], result)
 
     result = Iter[USize]([as USize: 1; 2; 3].values())
-      .filter_map[USize]({(x: USize): (USize | None) => None })
+      .filter_map[USize]({(x: USize): USize ? => error })
       .collect(Array[USize])
     h.assert_eq[USize](0, result.size())
 
     result = Iter[USize]([as USize: 0; 1; 2; 3; 4].values())
-      .filter_map[USize]({(x: USize): (USize | None) =>
-        if (x % 2) == 0 then x end
+      .filter_map[USize]({(x: USize): USize ? =>
+        if (x % 2) == 0 then x else error end
       })
       .collect(Array[USize])
     h.assert_array_eq[USize]([as USize: 0; 2; 4], result)
@@ -1416,6 +1419,33 @@ class \nodoc\ iso _TestIterTakeWhileNoneElement is UnitTest
 
     h.assert_false(iter.has_next())
 
+class \nodoc\ iso _TestIterMaybe is UnitTest
+  """
+  A generic function can pass on an optional value, and the type of the value
+  can be narrower than the type of the items.
+  """
+  fun name(): String => "itertools/Iter.maybe"
+
+  fun apply(h: TestHelper) ? =>
+    let generic = _optional[U8](7)
+    h.assert_true(generic.has_next())
+    h.assert_eq[U8](7, generic.next()?)
+    h.assert_false(generic.has_next())
+    h.assert_false(_optional[U8](None).has_next())
+
+    let narrower = Iter[Stringable val].maybe[U8](7)
+    h.assert_true(narrower.has_next())
+    h.assert_eq[String]("7", narrower.next()?.string())
+    h.assert_false(narrower.has_next())
+    h.assert_false(Iter[Stringable val].maybe[U8](None).has_next())
+
+    // `None` is a `Stringable`, so it's an item.
+    let none = Iter[Stringable val].maybe(None)
+    h.assert_eq[String]("None", none.next()?.string())
+
+  fun _optional[A: Any #share](value: (A | None)): Iter[A] =>
+    Iter[A].maybe(value)
+
 class \nodoc\ iso _TestIterMaybeNoneElement is UnitTest
   fun name(): String => "itertools/Iter.maybe (None element)"
 
@@ -1435,6 +1465,104 @@ class \nodoc\ iso _TestIterMaybeNoneElement is UnitTest
     else h.fail("expected USize(42)")
     end
     h.assert_false(iter2.has_next())
+
+class \nodoc\ iso _TestIterEmpty is UnitTest
+  fun name(): String => "itertools/Iter.empty"
+
+  fun apply(h: TestHelper) =>
+    h.assert_false(Iter[USize].empty().has_next())
+    h.assert_error({()? => Iter[USize].empty().next()? })
+    h.assert_error({()? => Iter[Stringable ref].empty().next()? })
+    h.assert_error({()? => Iter[_Box iso^].empty().next()? })
+
+class \nodoc\ iso _TestIterOnce is UnitTest
+  """
+  The iterator returns its item one time. The item can be a `val`, `ref`, `iso`
+  or `trn`.
+  """
+  fun name(): String => "itertools/Iter.once"
+
+  fun apply(h: TestHelper) ? =>
+    let number = Iter[USize].once(7)
+    h.assert_true(number.has_next())
+    h.assert_eq[USize](7, number.next()?)
+    h.assert_false(number.has_next())
+    try
+      number.next()?
+      h.fail("next gave the item twice")
+    end
+
+    let none = Iter[(USize | None)].once(None)
+    h.assert_true(none.has_next())
+    h.assert_is[(USize | None)](None, none.next()?)
+    h.assert_false(none.has_next())
+
+    // `None` is a `Stringable` too.
+    let text: String ref = String .> append("text")
+    let mutable = Iter[Stringable ref].once(text)
+    h.assert_true(mutable.has_next())
+    h.assert_is[Any tag](text, mutable.next()?)
+    h.assert_false(mutable.has_next())
+
+    let unique: _Box iso = Iter[_Box iso^].once(_Box(3)).next()?
+    unique.n = unique.n + 1
+    h.assert_eq[USize](4, unique.n)
+
+    let writable: _Box trn = Iter[_Box trn^].once(_Box(5)).next()?
+    writable.n = writable.n + 1
+    h.assert_eq[USize](6, writable.n)
+
+class \nodoc\ iso _TestIterFilterMapNoneElement is UnitTest
+  """
+  `None` is a result like any other. Only an error skips an element.
+  """
+  fun name(): String => "itertools/Iter.filter_map (None element)"
+
+  fun apply(h: TestHelper) ? =>
+    let iter =
+      Iter[USize]([as USize: 1; 2; 3].values())
+        .filter_map[(USize | None)](
+          {(x: USize): (USize | None) ? =>
+            match x
+            | 1 => error
+            | 2 => None
+            else x
+            end
+          })
+    h.assert_is[(USize | None)](None, iter.next()?)
+    h.assert_is[(USize | None)](USize(3), iter.next()?)
+    h.assert_false(iter.has_next())
+
+class \nodoc\ iso _TestIterFilterMapRaises is UnitTest
+  """
+  An error for the first, the last, or several elements in a row skips only
+  those elements.
+  """
+  fun name(): String => "itertools/Iter.filter_map (errors)"
+
+  fun apply(h: TestHelper) =>
+    let input: Array[USize] val = [1; 2; 3; 4; 5; 6]
+    let keep =
+      {(x: USize): USize ? =>
+        if (x == 3) or (x == 5) then x else error end
+      }
+    h.assert_array_eq[USize](
+      [3; 5],
+      Iter[USize](input.values())
+        .filter_map[USize](keep)
+        .collect(Array[USize]))
+
+    let calls = Array[USize]
+    h.assert_array_eq[USize](
+      [3; 5],
+      Iter[USize](input.values())
+        .filter_map_stateful[USize](
+          {ref(x: USize): USize ? =>
+            calls.push(x)
+            keep(x)?
+          })
+        .collect(Array[USize]))
+    h.assert_array_eq[USize](input, calls)
 
 class \nodoc\ _Box
   var n: USize
@@ -1501,15 +1629,15 @@ class \nodoc\ iso _TestIterEphemeralMapped is UnitTest
     h.assert_eq[USize](
       7,
       _SumBoxes(_iter().filter_map[_Box iso^]({(b: _Box iso)
-        : (_Box iso^ | None)
+        : _Box iso^ ?
       =>
-        if b.n > 2 then consume b else None end
+        if b.n > 2 then consume b else error end
       })))
     h.assert_eq[USize](
       7,
       _SumBoxes(_iter().filter_map_stateful[_Box iso^](
-        {ref(b: _Box iso): (_Box iso^ | None) =>
-          if b.n > 2 then consume b else None end
+        {ref(b: _Box iso): _Box iso^ ? =>
+          if b.n > 2 then consume b else error end
         })))
     // 1, then 1 and 2, then 1 to 3, then 1 to 4.
     h.assert_eq[USize](

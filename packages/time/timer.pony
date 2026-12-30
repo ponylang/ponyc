@@ -55,7 +55,7 @@ class Timer
     _expiration = _from_now(expiration.i128())
     _interval = interval.min(I64.max_value().u64())
     _notify = consume notify
-    _node = ListNode[Timer]
+    _node = ListNode[Timer].empty()
     try _node()? = this end
 
   new abs(notify: TimerNotify, expiration: (I64, I64), interval: U64 = 0) =>
@@ -66,7 +66,7 @@ class Timer
     _expiration = _abs_expiration_time(expiration)
     _interval = interval.min(I64.max_value().u64())
     _notify = notify
-    _node = ListNode[Timer]
+    _node = ListNode[Timer].empty()
     try _node()? = this end
 
   fun ref _cancel() =>

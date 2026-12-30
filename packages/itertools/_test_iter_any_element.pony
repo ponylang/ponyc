@@ -75,3 +75,89 @@ primitive \nodoc\ _TestIterAnyElementHash is HashFunction[Any val]
     else
       true
     end
+
+class \nodoc\ iso _TestIterMutableAnyElement is UnitTest
+  """
+  For elements of type `Any ref`, `Any box` or `Any tag`, each iterator returns
+  the expected objects and then raises an error.
+  """
+  fun name(): String => "itertools/Iter/mutable_any_element"
+
+  fun apply(h: TestHelper) =>
+    let a: String ref = String .> append("a")
+    let b: String ref = String .> append("b")
+
+    let refs =
+      {ref(): Iter[Any ref] => Iter[Any ref]([as Any ref: a; b; b].values()) }
+    _Same[Any ref](h, "ref once", Iter[Any ref].once(a), [a])
+    _Same[Any ref](h, "ref filter", refs().filter({(x) => true }), [a; b; b])
+    _Same[Any ref](
+      h,
+      "ref filter_map",
+      refs().filter_map[Any ref]({(x) => x }),
+      [a; b; b])
+    _Same[Any ref](h, "ref dedup", refs().dedup(), [a; b])
+    _Same[Any ref](
+      h, "ref skip_while", refs().skip_while({(x) => false }), [a; b; b])
+    _Same[Any ref](h, "ref step_by", refs().step_by(2), [a; b])
+    _Same[Any ref](
+      h, "ref take_while", refs().take_while({(x) => true }), [a; b; b])
+    _Same[Any ref](h, "ref unique", refs().unique(), [a; b])
+
+    let boxes =
+      {ref(): Iter[Any box] => Iter[Any box]([as Any box: a; b; b].values()) }
+    _Same[Any box](h, "box once", Iter[Any box].once(a), [a])
+    _Same[Any box](h, "box filter", boxes().filter({(x) => true }), [a; b; b])
+    _Same[Any box](
+      h,
+      "box filter_map",
+      boxes().filter_map[Any box]({(x) => x }),
+      [a; b; b])
+    _Same[Any box](h, "box dedup", boxes().dedup(), [a; b])
+    _Same[Any box](
+      h, "box skip_while", boxes().skip_while({(x) => false }), [a; b; b])
+    _Same[Any box](h, "box step_by", boxes().step_by(2), [a; b])
+    _Same[Any box](
+      h, "box take_while", boxes().take_while({(x) => true }), [a; b; b])
+    _Same[Any box](h, "box unique", boxes().unique(), [a; b])
+
+    let tags =
+      {ref(): Iter[Any tag] => Iter[Any tag]([as Any tag: a; b; b].values()) }
+    _Same[Any tag](h, "tag once", Iter[Any tag].once(a), [a])
+    _Same[Any tag](h, "tag maybe", Iter[Any tag].maybe(a), [a])
+    _Same[Any tag](h, "tag filter", tags().filter({(x) => true }), [a; b; b])
+    _Same[Any tag](
+      h,
+      "tag filter_map",
+      tags().filter_map[Any tag]({(x) => x }),
+      [a; b; b])
+    _Same[Any tag](h, "tag dedup", tags().dedup(), [a; b])
+    _Same[Any tag](
+      h, "tag skip_while", tags().skip_while({(x) => false }), [a; b; b])
+    _Same[Any tag](h, "tag step_by", tags().step_by(2), [a; b])
+    _Same[Any tag](
+      h, "tag take_while", tags().take_while({(x) => true }), [a; b; b])
+    _Same[Any tag](h, "tag unique", tags().unique(), [a; b])
+
+primitive \nodoc\ _Same[A: Any #alias]
+  """
+  Checks that `iter` gives the objects in `expected`, and then an error.
+  """
+  fun apply(
+    h: TestHelper,
+    case: String,
+    iter: Iter[A],
+    expected: Array[Any tag])
+  =>
+    for object' in expected.values() do
+      try
+        h.assert_is[Any tag](object', iter.next()?, case)
+      else
+        h.fail(case + ": too few elements")
+      end
+    end
+    h.assert_false(iter.has_next(), case + ": too many elements")
+    try
+      iter.next()?
+      h.fail(case + ": no error at the end")
+    end
