@@ -603,8 +603,10 @@ TEST_F(GcCalls, CallRewriteDeclinesWhenTheOrdinaryCanAllocate)
     for(const char* work : works)
     {
       SCOPED_TRACE(std::string(early ? "early\n" : "late\n") + work);
-      ASSERT_NO_FATAL_FAILURE(optimize_with_caller(work,
-        "%r = call ptr @work(ptr %a, ptr %b)\n  ret ptr %r",
+      ASSERT_NO_FATAL_FAILURE(optimize_with_caller(
+        std::string("declare ptr @ponyint_gc_poll(ptr, ptr)\n") + work,
+        "%poll = call ptr @ponyint_gc_poll(ptr null, ptr %parent)\n"
+        "  %r = call ptr @work(ptr %a, ptr %b)\n  ret ptr %r",
         "ptr %x, ptr %y", early));
       EXPECT_EQ(module->getFunction("collect"), callee_of_caller());
     }
@@ -640,9 +642,11 @@ TEST_F(GcCalls, CallRewriteAllowsAPonyStoreOnlyEarly)
   {
     SCOPED_TRACE(early ? "early" : "late");
     ASSERT_NO_FATAL_FAILURE(optimize_with_caller(
+      "declare ptr @ponyint_gc_poll(ptr, ptr)\n"
       "define ptr @work(ptr %a, ptr %b) !" PONY_MD_ABI " !0 {\n"
       "  store ptr %a, ptr %b\n  ret ptr %a\n}",
-      "%r = call ptr @work(ptr %a, ptr %b)\n  ret ptr %r",
+      "%poll = call ptr @ponyint_gc_poll(ptr null, ptr %parent)\n"
+      "  %r = call ptr @work(ptr %a, ptr %b)\n  ret ptr %r",
       "ptr %x, ptr %y", early));
     EXPECT_EQ(module->getFunction(early ? "work" : "collect"),
       callee_of_caller());
@@ -663,9 +667,11 @@ TEST_F(GcCalls, CallRewriteAllowsAPonyMemoryIntrinsicOnlyEarly)
     {
       SCOPED_TRACE(std::string(early ? "early\n" : "late\n") + intrinsic);
       ASSERT_NO_FATAL_FAILURE(optimize_with_caller(
-        std::string("define ptr @work(ptr %a, ptr %b) !" PONY_MD_ABI " !0 {\n"
+        std::string("declare ptr @ponyint_gc_poll(ptr, ptr)\n"
+        "define ptr @work(ptr %a, ptr %b) !" PONY_MD_ABI " !0 {\n"
         "  ") + intrinsic + "\n  ret ptr %a\n}",
-        "%r = call ptr @work(ptr %a, ptr %b)\n  ret ptr %r",
+        "%poll = call ptr @ponyint_gc_poll(ptr null, ptr %parent)\n"
+        "  %r = call ptr @work(ptr %a, ptr %b)\n  ret ptr %r",
         "ptr %x, ptr %y", early));
       EXPECT_EQ(module->getFunction(early ? "work" : "collect"),
         callee_of_caller());
@@ -681,9 +687,11 @@ TEST_F(GcCalls, CallRewriteDeclinesAMemoryIntrinsicOutsidePonyCode)
     {
       SCOPED_TRACE(std::string(early ? "early\n" : "late\n") + intrinsic);
       ASSERT_NO_FATAL_FAILURE(optimize_with_caller(
-        std::string("define ptr @work(ptr %a, ptr %b) {\n  ") + intrinsic +
+        std::string("declare ptr @ponyint_gc_poll(ptr, ptr)\n"
+        "define ptr @work(ptr %a, ptr %b) {\n  ") + intrinsic +
         "\n  ret ptr %a\n}",
-        "%r = call ptr @work(ptr %a, ptr %b)\n  ret ptr %r",
+        "%poll = call ptr @ponyint_gc_poll(ptr null, ptr %parent)\n"
+        "  %r = call ptr @work(ptr %a, ptr %b)\n  ret ptr %r",
         "ptr %x, ptr %y", early));
       EXPECT_EQ(module->getFunction("collect"), callee_of_caller());
     }
@@ -709,11 +717,13 @@ TEST_F(GcCalls, CallRewriteDeclinesOtherWritesNextToAMemoryIntrinsic)
       {
         SCOPED_TRACE((early ? "early\n" : "late\n") + body);
         ASSERT_NO_FATAL_FAILURE(optimize_with_caller(
+          "declare ptr @ponyint_gc_poll(ptr, ptr)\n"
           "declare void @ponyint_gc_native_store(ptr)\n"
           "declare ptr @pony_alloc_small(ptr, i32)\n"
           "define ptr @work(ptr %a, ptr %b) !" PONY_MD_ABI " !0 {\n  " + body +
           "\n  ret ptr %a\n}",
-          "%r = call ptr @work(ptr %a, ptr %b)\n  ret ptr %r",
+          "%poll = call ptr @ponyint_gc_poll(ptr null, ptr %parent)\n"
+          "  %r = call ptr @work(ptr %a, ptr %b)\n  ret ptr %r",
           "ptr %x, ptr %y", early));
         EXPECT_EQ(module->getFunction("collect"), callee_of_caller());
       }
@@ -727,12 +737,14 @@ TEST_F(GcCalls, CallRewriteAllowsAMemoryIntrinsicThatWritesToTheStack)
   {
     SCOPED_TRACE(early ? "early" : "late");
     ASSERT_NO_FATAL_FAILURE(optimize_with_caller(
+      "declare ptr @ponyint_gc_poll(ptr, ptr)\n"
       "define ptr @work(ptr %a, ptr %b) {\n"
       "  %slot = alloca i64\n"
       "  call void @llvm.memcpy.p0.p0.i64(ptr %slot, ptr %a, i64 8,"
       " i1 false)\n"
       "  %p = load ptr, ptr %slot\n  ret ptr %p\n}",
-      "%r = call ptr @work(ptr %a, ptr %b)\n  ret ptr %r",
+      "%poll = call ptr @ponyint_gc_poll(ptr null, ptr %parent)\n"
+      "  %r = call ptr @work(ptr %a, ptr %b)\n  ret ptr %r",
       "ptr %x, ptr %y", early));
     EXPECT_EQ(module->getFunction("work"), callee_of_caller());
   }
@@ -1998,6 +2010,7 @@ TEST_F(GcCalls, CanAllocateFollowsMergeFunctionsThunksAndMergedCalls)
       "  ret %tA %r\n"
       "}\n"
       "define fastcc %tA @collect(ptr %p, ptr %parent) {\n"
+      "  %poll = call ptr @ponyint_gc_poll(ptr null, ptr %parent)\n"
       "  %r = call fastcc %tA @work(ptr %p)\n"
       "  ret %tA %r\n"
       "}\n"
@@ -2012,7 +2025,10 @@ TEST_F(GcCalls, CanAllocateFollowsMergeFunctionsThunksAndMergedCalls)
       "  %r = tail call fastcc ptr @survivor(ptr %p)\n"
       "  ret ptr %r\n"
       "}\n"
-      "define fastcc ptr @collect(ptr %p, ptr %parent) { ret ptr %p }\n"
+      "define fastcc ptr @collect(ptr %p, ptr %parent) {\n"
+      "  %poll = call ptr @ponyint_gc_poll(ptr null, ptr %parent)\n"
+      "  ret ptr %p\n"
+      "}\n"
       "define fastcc ptr @caller(ptr %p) {\n"
       "  %r = call fastcc ptr @collect(ptr %p, ptr null)\n"
       "  ret ptr %r\n"
@@ -2024,7 +2040,10 @@ TEST_F(GcCalls, CanAllocateFollowsMergeFunctionsThunksAndMergedCalls)
       "  %r = tail call fastcc ptr @survivor(ptr %p)\n"
       "  ret ptr %r\n"
       "}\n"
-      "define fastcc ptr @collect(ptr %p, ptr %parent) { ret ptr %p }\n"
+      "define fastcc ptr @collect(ptr %p, ptr %parent) {\n"
+      "  %poll = call ptr @ponyint_gc_poll(ptr null, ptr %parent)\n"
+      "  ret ptr %p\n"
+      "}\n"
       "define fastcc ptr @caller(ptr %p) {\n"
       "  %r = call fastcc ptr @collect(ptr %p, ptr null)\n"
       "  ret ptr %r\n"
@@ -2038,7 +2057,10 @@ TEST_F(GcCalls, CanAllocateFollowsMergeFunctionsThunksAndMergedCalls)
       "  %q = inttoptr i64 %r to ptr\n"
       "  ret ptr %q\n"
       "}\n"
-      "define fastcc ptr @collect(ptr %p, ptr %parent) { ret ptr %p }\n"
+      "define fastcc ptr @collect(ptr %p, ptr %parent) {\n"
+      "  %poll = call ptr @ponyint_gc_poll(ptr null, ptr %parent)\n"
+      "  ret ptr %p\n"
+      "}\n"
       "define fastcc ptr @caller(ptr %p) {\n"
       "  %r = call fastcc ptr @collect(ptr %p, ptr null)\n"
       "  ret ptr %r\n"
@@ -2057,7 +2079,10 @@ TEST_F(GcCalls, CanAllocateFollowsMergeFunctionsThunksAndMergedCalls)
       "  %v = extractvalue %tA %r, 0\n"
       "  ret i64 %v\n"
       "}\n"
-      "define fastcc i64 @collect(i64 %n, ptr %parent) { ret i64 %n }\n"
+      "define fastcc i64 @collect(i64 %n, ptr %parent) {\n"
+      "  %poll = call ptr @ponyint_gc_poll(ptr null, ptr %parent)\n"
+      "  ret i64 %n\n"
+      "}\n"
       "define fastcc i64 @caller(i64 %n) {\n"
       "  %r = call fastcc i64 @collect(i64 %n, ptr null)\n"
       "  ret i64 %r\n"
@@ -2074,7 +2099,10 @@ TEST_F(GcCalls, CanAllocateFollowsMergeFunctionsThunksAndMergedCalls)
       "  %r = tail call fastcc ptr @survivor(ptr %ctx)\n"
       "  ret ptr %r\n"
       "}\n"
-      "define fastcc ptr @collect(ptr %ctx, ptr %parent) { ret ptr %ctx }\n"
+      "define fastcc ptr @collect(ptr %ctx, ptr %parent) {\n"
+      "  %poll = call ptr @ponyint_gc_poll(ptr null, ptr %parent)\n"
+      "  ret ptr %ctx\n"
+      "}\n"
       "define fastcc ptr @caller(ptr %ctx) {\n"
       "  %r = call fastcc ptr @collect(ptr %ctx, ptr null)\n"
       "  ret ptr %r\n"
@@ -2085,7 +2113,10 @@ TEST_F(GcCalls, CanAllocateFollowsMergeFunctionsThunksAndMergedCalls)
       "  %r = call fastcc ptr %fn()\n"
       "  ret ptr %r\n"
       "}\n"
-      "define fastcc ptr @collect(ptr %fn, ptr %parent) { ret ptr %fn }\n"
+      "define fastcc ptr @collect(ptr %fn, ptr %parent) {\n"
+      "  %poll = call ptr @ponyint_gc_poll(ptr null, ptr %parent)\n"
+      "  ret ptr %fn\n"
+      "}\n"
       "define fastcc ptr @caller(ptr %fn) {\n"
       "  %r = call fastcc ptr @collect(ptr %fn, ptr null)\n"
       "  ret ptr %r\n"
@@ -2099,7 +2130,10 @@ TEST_F(GcCalls, CanAllocateFollowsMergeFunctionsThunksAndMergedCalls)
       "  %r = call fastcc %tA @survivor()\n"
       "  ret %tA %r\n"
       "}\n"
-      "define fastcc %tA @collect(ptr %parent) { ret %tA zeroinitializer }\n"
+      "define fastcc %tA @collect(ptr %parent) {\n"
+      "  %poll = call ptr @ponyint_gc_poll(ptr null, ptr %parent)\n"
+      "  ret %tA zeroinitializer\n"
+      "}\n"
       "define fastcc %tA @caller() {\n"
       "  %r = call fastcc %tA @collect(ptr null)\n"
       "  ret %tA %r\n"
@@ -2111,7 +2145,10 @@ TEST_F(GcCalls, CanAllocateFollowsMergeFunctionsThunksAndMergedCalls)
       "  %r = call fastcc ptr @survivor()\n"
       "  ret ptr %r\n"
       "}\n"
-      "define fastcc ptr @collect(ptr %parent) { ret ptr null }\n"
+      "define fastcc ptr @collect(ptr %parent) {\n"
+      "  %poll = call ptr @ponyint_gc_poll(ptr null, ptr %parent)\n"
+      "  ret ptr null\n"
+      "}\n"
       "define fastcc ptr @caller() {\n"
       "  %r = call fastcc ptr @collect(ptr null)\n"
       "  ret ptr %r\n"
@@ -2123,7 +2160,10 @@ TEST_F(GcCalls, CanAllocateFollowsMergeFunctionsThunksAndMergedCalls)
       "  %r = call fastcc i64 @survivor()\n"
       "  ret i64 %r\n"
       "}\n"
-      "define fastcc i64 @collect(ptr %parent) { ret i64 0 }\n"
+      "define fastcc i64 @collect(ptr %parent) {\n"
+      "  %poll = call ptr @ponyint_gc_poll(ptr null, ptr %parent)\n"
+      "  ret i64 0\n"
+      "}\n"
       "define fastcc i64 @caller() {\n"
       "  %r = call fastcc i64 @collect(ptr null)\n"
       "  ret i64 %r\n"
@@ -2136,6 +2176,7 @@ TEST_F(GcCalls, CanAllocateFollowsMergeFunctionsThunksAndMergedCalls)
       "  ret ptr addrspace(1) %r\n"
       "}\n"
       "define fastcc ptr addrspace(1) @collect(ptr %parent) {\n"
+      "  %poll = call ptr @ponyint_gc_poll(ptr null, ptr %parent)\n"
       "  ret ptr addrspace(1) null\n"
       "}\n"
       "define fastcc ptr addrspace(1) @caller() {\n"
@@ -2151,7 +2192,10 @@ TEST_F(GcCalls, CanAllocateFollowsMergeFunctionsThunksAndMergedCalls)
       "  %r = call fastcc %tA @survivor()\n"
       "  ret %tA %r\n"
       "}\n"
-      "define fastcc %tA @collect(ptr %parent) { ret %tA zeroinitializer }\n"
+      "define fastcc %tA @collect(ptr %parent) {\n"
+      "  %poll = call ptr @ponyint_gc_poll(ptr null, ptr %parent)\n"
+      "  ret %tA zeroinitializer\n"
+      "}\n"
       "define fastcc %tA @caller() {\n"
       "  %r = call fastcc %tA @collect(ptr null)\n"
       "  ret %tA %r\n"
@@ -2163,7 +2207,10 @@ TEST_F(GcCalls, CanAllocateFollowsMergeFunctionsThunksAndMergedCalls)
       "  %r = call fastcc i64 @survivor(i64 %a)\n"
       "  ret i64 %r\n"
       "}\n"
-      "define fastcc i64 @collect(i64 %a, ptr %parent) { ret i64 %a }\n"
+      "define fastcc i64 @collect(i64 %a, ptr %parent) {\n"
+      "  %poll = call ptr @ponyint_gc_poll(ptr null, ptr %parent)\n"
+      "  ret i64 %a\n"
+      "}\n"
       "define fastcc i64 @caller(i64 %a) {\n"
       "  %r = call fastcc i64 @collect(i64 %a, ptr null)\n"
       "  ret i64 %r\n"
@@ -2175,7 +2222,10 @@ TEST_F(GcCalls, CanAllocateFollowsMergeFunctionsThunksAndMergedCalls)
       "  %r = call fastcc ptr @survivor()\n"
       "  ret ptr %r\n"
       "}\n"
-      "define fastcc ptr @collect(ptr %parent) { ret ptr null }\n"
+      "define fastcc ptr @collect(ptr %parent) {\n"
+      "  %poll = call ptr @ponyint_gc_poll(ptr null, ptr %parent)\n"
+      "  ret ptr null\n"
+      "}\n"
       "define fastcc ptr @caller() {\n"
       "  %r = call fastcc ptr @collect(ptr null)\n"
       "  ret ptr %r\n"
@@ -2187,7 +2237,10 @@ TEST_F(GcCalls, CanAllocateFollowsMergeFunctionsThunksAndMergedCalls)
       "  %r = call ptr (ptr, ...) @survivor(ptr %a)\n"
       "  ret ptr %r\n"
       "}\n"
-      "define ptr @collect(ptr %a, ptr %parent) { ret ptr %a }\n"
+      "define ptr @collect(ptr %a, ptr %parent) {\n"
+      "  %poll = call ptr @ponyint_gc_poll(ptr null, ptr %parent)\n"
+      "  ret ptr %a\n"
+      "}\n"
       "define ptr @caller(ptr %a) {\n"
       "  %r = call ptr @collect(ptr %a, ptr null)\n"
       "  ret ptr %r\n"
@@ -2199,7 +2252,10 @@ TEST_F(GcCalls, CanAllocateFollowsMergeFunctionsThunksAndMergedCalls)
       "  %r = call fastcc i64 @survivor(i64 %x)\n"
       "  ret i64 %r\n"
       "}\n"
-      "define fastcc i64 @collect(i64 %x, ptr %parent) { ret i64 %x }\n"
+      "define fastcc i64 @collect(i64 %x, ptr %parent) {\n"
+      "  %poll = call ptr @ponyint_gc_poll(ptr null, ptr %parent)\n"
+      "  ret i64 %x\n"
+      "}\n"
       "define fastcc i64 @caller(i64 %x) {\n"
       "  %r = call fastcc i64 @collect(i64 %x, ptr null)\n"
       "  ret i64 %r\n"
@@ -2211,7 +2267,10 @@ TEST_F(GcCalls, CanAllocateFollowsMergeFunctionsThunksAndMergedCalls)
       "  %r = tail call fastcc ptr @survivor(ptr %p)\n"
       "  ret ptr %r\n"
       "}\n"
-      "define fastcc ptr @collect(ptr %p, ptr %parent) { ret ptr %p }\n"
+      "define fastcc ptr @collect(ptr %p, ptr %parent) {\n"
+      "  %poll = call ptr @ponyint_gc_poll(ptr null, ptr %parent)\n"
+      "  ret ptr %p\n"
+      "}\n"
       "define fastcc ptr @caller(ptr %p) {\n"
       "  %r = call fastcc ptr @collect(ptr %p, ptr null)\n"
       "  ret ptr %r\n"
@@ -2225,7 +2284,10 @@ TEST_F(GcCalls, CanAllocateFollowsMergeFunctionsThunksAndMergedCalls)
       "  %r = call fastcc %tA @survivor()\n"
       "  ret %tA %r\n"
       "}\n"
-      "define fastcc %tA @collect(ptr %parent) { ret %tA zeroinitializer }\n"
+      "define fastcc %tA @collect(ptr %parent) {\n"
+      "  %poll = call ptr @ponyint_gc_poll(ptr null, ptr %parent)\n"
+      "  ret %tA zeroinitializer\n"
+      "}\n"
       "define fastcc %tA @caller() {\n"
       "  %r = call fastcc %tA @collect(ptr null)\n"
       "  ret %tA %r\n"
@@ -2238,6 +2300,7 @@ TEST_F(GcCalls, CanAllocateFollowsMergeFunctionsThunksAndMergedCalls)
       "  ret [3 x i64] %r\n"
       "}\n"
       "define fastcc [3 x i64] @collect(ptr %parent) {\n"
+      "  %poll = call ptr @ponyint_gc_poll(ptr null, ptr %parent)\n"
       "  ret [3 x i64] zeroinitializer\n"
       "}\n"
       "define fastcc [3 x i64] @caller() {\n"
@@ -2252,6 +2315,7 @@ TEST_F(GcCalls, CanAllocateFollowsMergeFunctionsThunksAndMergedCalls)
       "  ret <4 x i64> %r\n"
       "}\n"
       "define fastcc <4 x i64> @collect(ptr %parent) {\n"
+      "  %poll = call ptr @ponyint_gc_poll(ptr null, ptr %parent)\n"
       "  ret <4 x i64> zeroinitializer\n"
       "}\n"
       "define fastcc <4 x i64> @caller() {\n"
@@ -2266,7 +2330,8 @@ TEST_F(GcCalls, CanAllocateFollowsMergeFunctionsThunksAndMergedCalls)
       SCOPED_TRACE(c.name);
       SCOPED_TRACE(early ? "early" : "late");
       ASSERT_NO_FATAL_FAILURE(optimize_module(
-        std::string(c.datalayout) + c.defs, early));
+        std::string(c.datalayout) +
+        "declare ptr @ponyint_gc_poll(ptr, ptr)\n" + c.defs, early));
       EXPECT_EQ(module->getFunction(c.expect_redirect ? "work" : "collect"),
         callee_of_caller());
     }
@@ -2532,6 +2597,635 @@ TEST_F(GcCalls, UnusedParamForwardedThroughMergeFunctionsThunkRedirects)
     EXPECT_TRUE(
       module->getFunction("work")->hasParamAttribute(0,
         llvm::Attribute::NoUndef));
+  }
+}
+
+TEST_F(GcCalls, CanCollectRedirectsNonCollectingCopiesAndRejectsCollectingPaths)
+{
+  struct CollectCase
+  {
+    const char* name;
+    const char* defs;
+    bool expect_redirect;
+  };
+  const CollectCase cases[] = {
+    {"allocating_copy_with_no_poll_or_collecting_call",
+      "declare ptr @pony_alloc_small(ptr, i32)\n"
+      "declare ptr @ext_ord(ptr)\n"
+      "define ptr @work(ptr %ctx) {\n"
+      "  %p = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+      "  %r = call ptr @ext_ord(ptr %p)\n"
+      "  ret ptr %r\n"
+      "}\n"
+      "define ptr @collect(ptr %ctx, ptr %parent) {\n"
+      "  %p = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+      "  %r = call ptr @ext_ord(ptr %p)\n"
+      "  ret ptr %r\n"
+      "}\n"
+      "define ptr @caller(ptr %ctx) {\n"
+      "  %r = call ptr @collect(ptr %ctx, ptr null)\n"
+      "  ret ptr %r\n"
+      "}\n", true},
+    {"transitive_and_cyclic_non_collecting_copies",
+      "declare ptr @pony_alloc_small(ptr, i32)\n"
+      "define ptr @leaf(ptr %ctx, i1 %go) \"" PONY_ATTR_GC_COLLECTING "\" {\n"
+      "  br i1 %go, label %rec, label %done\n"
+      "rec:\n"
+      "  %r = call ptr @helper(ptr %ctx, i1 false)\n"
+      "  ret ptr %r\n"
+      "done:\n"
+      "  %p = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+      "  ret ptr %p\n"
+      "}\n"
+      "define ptr @helper(ptr %ctx, i1 %go) \"" PONY_ATTR_GC_COLLECTING "\" {\n"
+      "  %r = call ptr @leaf(ptr %ctx, i1 %go)\n"
+      "  ret ptr %r\n"
+      "}\n"
+      "define ptr @work(ptr %ctx) {\n"
+      "  %p = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+      "  ret ptr %p\n"
+      "}\n"
+      "define ptr @collect(ptr %ctx, ptr %parent) {\n"
+      "  %r = call ptr @helper(ptr %ctx, i1 true)\n"
+      "  ret ptr %r\n"
+      "}\n"
+      "define ptr @caller(ptr %ctx) {\n"
+      "  %r = call ptr @collect(ptr %ctx, ptr null)\n"
+      "  ret ptr %r\n"
+      "}\n", true},
+    {"gc_record_borrow_and_intrinsics_only",
+      "declare ptr @pony_alloc_small(ptr, i32)\n"
+      "declare void @llvm.lifetime.start.p0(ptr)\n"
+      "define ptr @work(ptr %ctx) {\n"
+      "  %p = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+      "  ret ptr %p\n"
+      "}\n"
+      "define ptr @collect(ptr %ctx, ptr %parent) {\n"
+      "  %f = alloca ptr\n"
+      "  call void @llvm.lifetime.start.p0(ptr %f)\n"
+      "  %rec = call ptr asm \"\", \"=r,0\"(ptr %f) \"" PONY_ATTR_GC_RECORD
+      "\"\n"
+      "  %b = call ptr asm sideeffect \"\", \"=r,0\"(ptr %ctx), !"
+      PONY_MD_GC_BORROW " !0\n"
+      "  %p = call ptr @pony_alloc_small(ptr %b, i32 0)\n"
+      "  ret ptr %p\n"
+      "}\n"
+      "define ptr @caller(ptr %ctx) {\n"
+      "  %r = call ptr @collect(ptr %ctx, ptr null)\n"
+      "  ret ptr %r\n"
+      "}\n", true},
+    {"available_externally_non_collecting_helper",
+      "declare ptr @pony_alloc_small(ptr, i32)\n"
+      "define available_externally ptr @helper(ptr %ctx) {\n"
+      "  %p = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+      "  ret ptr %p\n"
+      "}\n"
+      "define ptr @work(ptr %ctx) {\n"
+      "  %r = call ptr @helper(ptr %ctx)\n"
+      "  ret ptr %r\n"
+      "}\n"
+      "define ptr @collect(ptr %ctx, ptr %parent) {\n"
+      "  %r = call ptr @helper(ptr %ctx)\n"
+      "  ret ptr %r\n"
+      "}\n"
+      "define ptr @caller(ptr %ctx) {\n"
+      "  %r = call ptr @collect(ptr %ctx, ptr null)\n"
+      "  ret ptr %r\n"
+      "}\n", true},
+    {"merged_direct_non_collecting_survivor",
+      "target datalayout = \"p:64:64\"\n"
+      "%tA = type { i64, i64 }\n"
+      "%tB = type { i64, i64 }\n"
+      "declare ptr @pony_alloc_small(ptr, i32)\n"
+      "define fastcc %tB @survivor(ptr %ctx) {\n"
+      "  %p = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+      "  %i = ptrtoint ptr %p to i64\n"
+      "  %a = insertvalue %tB poison, i64 %i, 0\n"
+      "  %b = insertvalue %tB %a, i64 1, 1\n"
+      "  ret %tB %b\n"
+      "}\n"
+      "define fastcc %tA @work(ptr %ctx) {\n"
+      "  %r = tail call fastcc %tA @survivor(ptr %ctx)\n"
+      "  ret %tA %r\n"
+      "}\n"
+      "define fastcc %tA @collect(ptr %ctx, ptr %parent) {\n"
+      "  %r = call fastcc %tA @survivor(ptr %ctx)\n"
+      "  ret %tA %r\n"
+      "}\n"
+      "define fastcc %tA @caller(ptr %ctx) {\n"
+      "  %r = call fastcc %tA @collect(ptr %ctx, ptr null)\n"
+      "  ret %tA %r\n"
+      "}\n", true},
+    {"direct_poll_stays",
+      "declare ptr @pony_alloc_small(ptr, i32)\n"
+      "declare ptr @ponyint_gc_poll(ptr, ptr)\n"
+      "define ptr @work(ptr %ctx) {\n"
+      "  %p = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+      "  ret ptr %p\n"
+      "}\n"
+      "define ptr @collect(ptr %ctx, ptr %parent) {\n"
+      "  %t = call ptr @ponyint_gc_poll(ptr %ctx, ptr %parent)\n"
+      "  %p = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+      "  ret ptr %p\n"
+      "}\n"
+      "define ptr @caller(ptr %ctx) {\n"
+      "  %r = call ptr @collect(ptr %ctx, ptr null)\n"
+      "  ret ptr %r\n"
+      "}\n", false},
+    {"inlined_poll_begin_mark_and_finish_stays",
+      "declare ptr @pony_alloc_small(ptr, i32)\n"
+      "declare ptr @ponyint_gc_begin_mark(ptr, ptr)\n"
+      "declare i1 @ponyint_gc_finish(ptr)\n"
+      "define ptr @work(ptr %ctx) {\n"
+      "  %p = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+      "  ret ptr %p\n"
+      "}\n"
+      "define ptr @collect(ptr %ctx, ptr %parent) {\n"
+      "  %t = call ptr @ponyint_gc_begin_mark(ptr %ctx, ptr %parent)\n"
+      "  %d = call i1 @ponyint_gc_finish(ptr %t)\n"
+      "  %p = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+      "  ret ptr %p\n"
+      "}\n"
+      "define ptr @caller(ptr %ctx) {\n"
+      "  %r = call ptr @collect(ptr %ctx, ptr null)\n"
+      "  ret ptr %r\n"
+      "}\n", false},
+    {"standalone_begin_mark_decl_stays",
+      "declare ptr @pony_alloc_small(ptr, i32)\n"
+      "declare ptr @ponyint_gc_begin_mark(ptr, ptr)\n"
+      "define ptr @work(ptr %ctx) {\n"
+      "  %p = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+      "  ret ptr %p\n"
+      "}\n"
+      "define ptr @collect(ptr %ctx, ptr %parent) {\n"
+      "  %t = call ptr @ponyint_gc_begin_mark(ptr %ctx, ptr %parent)\n"
+      "  ret ptr %t\n"
+      "}\n"
+      "define ptr @caller(ptr %ctx) {\n"
+      "  %r = call ptr @collect(ptr %ctx, ptr null)\n"
+      "  ret ptr %r\n"
+      "}\n", false},
+    {"thinlto_promoted_begin_mark_decl_stays",
+      "declare ptr @pony_alloc_small(ptr, i32)\n"
+      "declare ptr @ponyint_gc_begin_mark.llvm.12345(ptr, ptr)\n"
+      "define ptr @work(ptr %ctx) {\n"
+      "  %p = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+      "  ret ptr %p\n"
+      "}\n"
+      "define ptr @collect(ptr %ctx, ptr %parent) {\n"
+      "  %t = call ptr @ponyint_gc_begin_mark.llvm.12345(ptr %ctx,"
+      " ptr %parent)\n"
+      "  ret ptr %t\n"
+      "}\n"
+      "define ptr @caller(ptr %ctx) {\n"
+      "  %r = call ptr @collect(ptr %ctx, ptr null)\n"
+      "  ret ptr %r\n"
+      "}\n", false},
+    {"standalone_gc_finish_decl_stays",
+      "declare ptr @pony_alloc_small(ptr, i32)\n"
+      "declare i1 @ponyint_gc_finish(ptr)\n"
+      "define ptr @work(ptr %ctx) {\n"
+      "  %p = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+      "  ret ptr %p\n"
+      "}\n"
+      "define ptr @collect(ptr %ctx, ptr %parent) {\n"
+      "  %d = call i1 @ponyint_gc_finish(ptr %ctx)\n"
+      "  ret ptr %ctx\n"
+      "}\n"
+      "define ptr @caller(ptr %ctx) {\n"
+      "  %r = call ptr @collect(ptr %ctx, ptr null)\n"
+      "  ret ptr %r\n"
+      "}\n", false},
+    {"thinlto_promoted_gc_finish_roots_decl_stays",
+      "declare ptr @pony_alloc_small(ptr, i32)\n"
+      "declare void @gc_finish_roots.llvm.1(ptr, ptr) \""
+      PONY_ATTR_GC_FINISH_ROOTS "\"\n"
+      "define ptr @work(ptr %ctx) {\n"
+      "  %p = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+      "  ret ptr %p\n"
+      "}\n"
+      "define ptr @collect(ptr %ctx, ptr %parent) {\n"
+      "  call void @gc_finish_roots.llvm.1(ptr %ctx, ptr %parent)\n"
+      "  ret ptr %ctx\n"
+      "}\n"
+      "define ptr @caller(ptr %ctx) {\n"
+      "  %r = call ptr @collect(ptr %ctx, ptr null)\n"
+      "  ret ptr %r\n"
+      "}\n", false},
+    {"merged_gc_finish_roots_stays",
+      "target datalayout = \"p:64:64\"\n"
+      "%tA = type { ptr, i64 }\n"
+      "%tB = type { ptr, i64 }\n"
+      "declare ptr @pony_alloc_small(ptr, i32)\n"
+      "define private void @gc_finish_roots(ptr %t, %tB %r) \""
+      PONY_ATTR_GC_FINISH_ROOTS "\" { ret void }\n"
+      "define ptr @work(ptr %ctx) {\n"
+      "  %p = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+      "  ret ptr %p\n"
+      "}\n"
+      "define ptr @collect(ptr %ctx, ptr %parent) {\n"
+      "  call void @gc_finish_roots(ptr %ctx, %tA zeroinitializer)\n"
+      "  ret ptr %ctx\n"
+      "}\n"
+      "define ptr @caller(ptr %ctx) {\n"
+      "  %r = call ptr @collect(ptr %ctx, ptr null)\n"
+      "  ret ptr %r\n"
+      "}\n", false},
+    {"indirect_call_stays",
+      "declare ptr @pony_alloc_small(ptr, i32)\n"
+      "define ptr @work(ptr %fp) {\n"
+      "  %p = call ptr @pony_alloc_small(ptr %fp, i32 0)\n"
+      "  ret ptr %p\n"
+      "}\n"
+      "define ptr @collect(ptr %fp, ptr %parent) {\n"
+      "  %r = call ptr %fp(ptr %parent)\n"
+      "  ret ptr %r\n"
+      "}\n"
+      "define ptr @caller(ptr %fp) {\n"
+      "  %r = call ptr @collect(ptr %fp, ptr null)\n"
+      "  ret ptr %r\n"
+      "}\n", false},
+    {"unknown_inline_asm_stays",
+      "declare ptr @pony_alloc_small(ptr, i32)\n"
+      "define ptr @work(ptr %ctx) {\n"
+      "  %p = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+      "  ret ptr %p\n"
+      "}\n"
+      "define ptr @collect(ptr %ctx, ptr %parent) {\n"
+      "  call void asm sideeffect \"nop\", \"\"()\n"
+      "  ret ptr %ctx\n"
+      "}\n"
+      "define ptr @caller(ptr %ctx) {\n"
+      "  %r = call ptr @collect(ptr %ctx, ptr null)\n"
+      "  ret ptr %r\n"
+      "}\n", false},
+    {"cross_pkg_collecting_decl_stays",
+      "declare ptr @pony_alloc_small(ptr, i32)\n"
+      "declare ptr @other_gc(ptr, ptr) \"" PONY_ATTR_GC_COLLECTING "\"\n"
+      "define ptr @work(ptr %ctx) {\n"
+      "  %p = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+      "  ret ptr %p\n"
+      "}\n"
+      "define ptr @collect(ptr %ctx, ptr %parent) {\n"
+      "  %r = call ptr @other_gc(ptr %ctx, ptr %parent)\n"
+      "  ret ptr %r\n"
+      "}\n"
+      "define ptr @caller(ptr %ctx) {\n"
+      "  %r = call ptr @collect(ptr %ctx, ptr null)\n"
+      "  ret ptr %r\n"
+      "}\n", false},
+    {"cross_pkg_needs_poll_call_site_decl_stays",
+      "declare ptr @pony_alloc_small(ptr, i32)\n"
+      "declare ptr @other_gc(ptr, ptr)\n"
+      "define ptr @work(ptr %ctx) {\n"
+      "  %p = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+      "  ret ptr %p\n"
+      "}\n"
+      "define ptr @collect(ptr %ctx, ptr %parent) {\n"
+      "  %r = call ptr @other_gc(ptr %ctx, ptr %parent) \""
+      PONY_ATTR_GC_NEEDS_POLL "\"\n"
+      "  ret ptr %r\n"
+      "}\n"
+      "define ptr @caller(ptr %ctx) {\n"
+      "  %r = call ptr @collect(ptr %ctx, ptr null)\n"
+      "  ret ptr %r\n"
+      "}\n", false},
+    {"cross_pkg_gc_frame_md_decl_stays",
+      "declare ptr @pony_alloc_small(ptr, i32)\n"
+      "declare ptr @other_gc(ptr, ptr)\n"
+      "define ptr @work(ptr %ctx) {\n"
+      "  %p = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+      "  ret ptr %p\n"
+      "}\n"
+      "define ptr @collect(ptr %ctx, ptr %parent) {\n"
+      "  %r = call ptr @other_gc(ptr %ctx, ptr %parent), !" PONY_MD_GC_FRAME
+      " !0\n"
+      "  ret ptr %r\n"
+      "}\n"
+      "define ptr @caller(ptr %ctx) {\n"
+      "  %r = call ptr @collect(ptr %ctx, ptr null)\n"
+      "  ret ptr %r\n"
+      "}\n", false},
+    {"defined_begin_mark_stays",
+      "declare ptr @pony_alloc_small(ptr, i32)\n"
+      "define ptr @ponyint_gc_begin_mark(ptr %ctx, ptr %parent) {\n"
+      "  ret ptr %ctx\n"
+      "}\n"
+      "define ptr @work(ptr %ctx) {\n"
+      "  %p = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+      "  ret ptr %p\n"
+      "}\n"
+      "define ptr @collect(ptr %ctx, ptr %parent) {\n"
+      "  %t = call ptr @ponyint_gc_begin_mark(ptr %ctx, ptr %parent)\n"
+      "  ret ptr %t\n"
+      "}\n"
+      "define ptr @caller(ptr %ctx) {\n"
+      "  %r = call ptr @collect(ptr %ctx, ptr null)\n"
+      "  ret ptr %r\n"
+      "}\n", false},
+    {"defined_thinlto_begin_mark_stays",
+      "declare ptr @pony_alloc_small(ptr, i32)\n"
+      "define ptr @ponyint_gc_begin_mark.llvm.1(ptr %ctx, ptr %parent) {\n"
+      "  ret ptr %ctx\n"
+      "}\n"
+      "define ptr @work(ptr %ctx) {\n"
+      "  %p = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+      "  ret ptr %p\n"
+      "}\n"
+      "define ptr @collect(ptr %ctx, ptr %parent) {\n"
+      "  %t = call ptr @ponyint_gc_begin_mark.llvm.1(ptr %ctx, ptr %parent)\n"
+      "  ret ptr %t\n"
+      "}\n"
+      "define ptr @caller(ptr %ctx) {\n"
+      "  %r = call ptr @collect(ptr %ctx, ptr null)\n"
+      "  ret ptr %r\n"
+      "}\n", false},
+    {"defined_gc_finish_stays",
+      "declare ptr @pony_alloc_small(ptr, i32)\n"
+      "define i1 @ponyint_gc_finish(ptr %ctx) {\n"
+      "  ret i1 false\n"
+      "}\n"
+      "define ptr @work(ptr %ctx) {\n"
+      "  %p = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+      "  ret ptr %p\n"
+      "}\n"
+      "define ptr @collect(ptr %ctx, ptr %parent) {\n"
+      "  %d = call i1 @ponyint_gc_finish(ptr %ctx)\n"
+      "  ret ptr %ctx\n"
+      "}\n"
+      "define ptr @caller(ptr %ctx) {\n"
+      "  %r = call ptr @collect(ptr %ctx, ptr null)\n"
+      "  ret ptr %r\n"
+      "}\n", false},
+    {"noipa_defined_callee_stays",
+      "declare ptr @pony_alloc_small(ptr, i32)\n"
+      "define ptr @helper(ptr %ctx) noipa { ret ptr %ctx }\n"
+      "define ptr @work(ptr %ctx) {\n"
+      "  %p = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+      "  ret ptr %p\n"
+      "}\n"
+      "define ptr @collect(ptr %ctx, ptr %parent) {\n"
+      "  %r = call ptr @helper(ptr %ctx)\n"
+      "  ret ptr %r\n"
+      "}\n"
+      "define ptr @caller(ptr %ctx) {\n"
+      "  %r = call ptr @collect(ptr %ctx, ptr null)\n"
+      "  ret ptr %r\n"
+      "}\n", false},
+    {"invoke_poll_stays",
+      "declare i32 @__gxx_personality_v0(...)\n"
+      "declare ptr @pony_alloc_small(ptr, i32)\n"
+      "declare ptr @ponyint_gc_poll(ptr, ptr)\n"
+      "define ptr @work(ptr %ctx) {\n"
+      "  %p = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+      "  ret ptr %p\n"
+      "}\n"
+      "define ptr @collect(ptr %ctx, ptr %parent)"
+      " personality ptr @__gxx_personality_v0 {\n"
+      "entry:\n"
+      "  %t = invoke ptr @ponyint_gc_poll(ptr %ctx, ptr %parent)\n"
+      "    to label %ok unwind label %lpad\n"
+      "ok:\n"
+      "  ret ptr %t\n"
+      "lpad:\n"
+      "  %lp = landingpad { ptr, i32 } catch ptr null\n"
+      "  ret ptr %ctx\n"
+      "}\n"
+      "define ptr @caller(ptr %ctx) {\n"
+      "  %r = call ptr @collect(ptr %ctx, ptr null)\n"
+      "  ret ptr %r\n"
+      "}\n", false},
+    {"weak_defined_callee_stays",
+      "declare ptr @pony_alloc_small(ptr, i32)\n"
+      "define weak ptr @helper(ptr %ctx) { ret ptr %ctx }\n"
+      "define ptr @work(ptr %ctx) {\n"
+      "  %p = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+      "  ret ptr %p\n"
+      "}\n"
+      "define ptr @collect(ptr %ctx, ptr %parent) {\n"
+      "  %r = call ptr @helper(ptr %ctx)\n"
+      "  ret ptr %r\n"
+      "}\n"
+      "define ptr @caller(ptr %ctx) {\n"
+      "  %r = call ptr @collect(ptr %ctx, ptr null)\n"
+      "  ret ptr %r\n"
+      "}\n", false},
+    {"transitive_poll_stays",
+      "declare ptr @pony_alloc_small(ptr, i32)\n"
+      "declare ptr @ponyint_gc_poll(ptr, ptr)\n"
+      "define ptr @helper(ptr %ctx, ptr %parent) {\n"
+      "  %t = call ptr @ponyint_gc_poll(ptr %ctx, ptr %parent)\n"
+      "  ret ptr %ctx\n"
+      "}\n"
+      "define ptr @work(ptr %ctx) {\n"
+      "  %p = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+      "  ret ptr %p\n"
+      "}\n"
+      "define ptr @collect(ptr %ctx, ptr %parent) {\n"
+      "  %r = call ptr @helper(ptr %ctx, ptr %parent)\n"
+      "  ret ptr %r\n"
+      "}\n"
+      "define ptr @caller(ptr %ctx) {\n"
+      "  %r = call ptr @collect(ptr %ctx, ptr null)\n"
+      "  ret ptr %r\n"
+      "}\n", false},
+    {"poisoned_read_param_guard_preserved",
+      "declare ptr @pony_alloc_small(ptr, i32)\n"
+      "define ptr @work(ptr %a) {\n"
+      "  %p = call ptr @pony_alloc_small(ptr %a, i32 0)\n"
+      "  ret ptr %p\n"
+      "}\n"
+      "define ptr @collect(ptr %a, ptr %parent) { ret ptr null }\n"
+      "define ptr @caller() {\n"
+      "  %r = call ptr @collect(ptr poison, ptr null)\n"
+      "  ret ptr %r\n"
+      "}\n", false},
+  };
+  for(bool early : {false, true})
+  {
+    for(const CollectCase& c : cases)
+    {
+      SCOPED_TRACE(c.name);
+      SCOPED_TRACE(early ? "early" : "late");
+      ASSERT_NO_FATAL_FAILURE(optimize_module(c.defs, early));
+      EXPECT_EQ(module->getFunction(c.expect_redirect ? "work" : "collect"),
+        callee_of_caller());
+    }
+
+    SCOPED_TRACE(early ? "early" : "late");
+    ASSERT_NO_FATAL_FAILURE(optimize_module(
+      "declare ptr @pony_alloc_small(ptr, i32)\n"
+      "define ptr @work(ptr %ctx) {\n"
+      "  %p = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+      "  ret ptr %p\n"
+      "}\n"
+      "define ptr @collect(ptr %ctx, ptr %parent) {\n"
+      "  %p = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+      "  ret ptr %p\n"
+      "}\n"
+      "define ptr @caller(ptr %ctx) {\n"
+      "  %r = call ptr @collect(ptr %ctx, ptr null) \"" PONY_ATTR_GC_NEEDS_POLL
+      "\"\n"
+      "  ret ptr %r\n"
+      "}\n"
+      "define ptr @other(ptr %ctx) {\n"
+      "  %r = call ptr @collect(ptr %ctx, ptr null)\n"
+      "  ret ptr %r\n"
+      "}\n", early));
+    EXPECT_EQ(module->getFunction("collect"), callee_of_caller());
+    auto* other = llvm::dyn_cast<llvm::CallInst>(
+      &module->getFunction("other")->getEntryBlock().front());
+    ASSERT_NE(nullptr, other);
+    EXPECT_EQ(module->getFunction("work"), other->getCalledFunction());
+
+    // (a_ord, a_gc) precedes (b_ord, b_gc) in the pair table: redirecting b_gc
+    // inside a_gc leaves a_gc non-collecting, so caller redirects to a_ord.
+    ASSERT_NO_FATAL_FAILURE(optimize_module(
+      "declare ptr @pony_alloc_small(ptr, i32)\n"
+      "declare ptr @ponyint_gc_poll(ptr, ptr)\n"
+      "define ptr @a_ord(ptr %ctx) {\n"
+      "  %p = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+      "  %r = call ptr @b_ord(ptr %p)\n"
+      "  ret ptr %r\n"
+      "}\n"
+      "define ptr @a_gc(ptr %ctx, ptr %parent) {\n"
+      "  %p = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+      "  %r = call ptr @b_gc(ptr %p, ptr %parent)\n"
+      "  ret ptr %r\n"
+      "}\n"
+      "define ptr @b_ord(ptr %p) { ret ptr %p }\n"
+      "define ptr @b_gc(ptr %p, ptr %parent) {\n"
+      "  %t = call ptr @ponyint_gc_poll(ptr null, ptr %parent)\n"
+      "  ret ptr %p\n"
+      "}\n"
+      "define ptr @caller(ptr %ctx) {\n"
+      "  %r = call ptr @a_gc(ptr %ctx, ptr null)\n"
+      "  ret ptr %r\n"
+      "}\n"
+      "@entries = constant [4 x ptr] [ptr @a_ord, ptr @a_gc,"
+      " ptr @b_ord, ptr @b_gc], !" PONY_MD_GC_PAIRS " !0\n"
+      "!0 = !{}\n", early, ""));
+    EXPECT_EQ(module->getFunction("a_ord"), callee_of_caller());
+
+    ASSERT_NO_FATAL_FAILURE(optimize_module(
+      "declare ptr @pony_alloc_small(ptr, i32)\n"
+      "declare ptr @ponyint_gc_poll(ptr, ptr)\n"
+      "define ptr @a_ord(ptr %ctx) {\n"
+      "  %p = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+      "  %r = call ptr @b_ord(ptr %p)\n"
+      "  ret ptr %r\n"
+      "}\n"
+      "define ptr @a_gc(ptr %ctx, ptr %parent) {\n"
+      "  %p = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+      "  %r = call ptr @b_gc(ptr %p, ptr %parent) \"" PONY_ATTR_GC_NEEDS_POLL
+      "\"\n"
+      "  ret ptr %r\n"
+      "}\n"
+      "define ptr @b_ord(ptr %p) { ret ptr %p }\n"
+      "define ptr @b_gc(ptr %p, ptr %parent) {\n"
+      "  %t = call ptr @ponyint_gc_poll(ptr null, ptr %parent)\n"
+      "  ret ptr %p\n"
+      "}\n"
+      "define ptr @caller(ptr %ctx) {\n"
+      "  %r = call ptr @a_gc(ptr %ctx, ptr null)\n"
+      "  ret ptr %r\n"
+      "}\n"
+      "@entries = constant [4 x ptr] [ptr @a_ord, ptr @a_gc,"
+      " ptr @b_ord, ptr @b_gc], !" PONY_MD_GC_PAIRS " !0\n"
+      "!0 = !{}\n", early, ""));
+    EXPECT_EQ(module->getFunction("a_gc"), callee_of_caller());
+
+    // Re-checking after an earlier pair redirects inside helper: (c_ord, c_gc)
+    // inspects helper before (a_ord, a_gc) redirects a_gc to allocating a_ord
+    // inside helper, so (d_ord, d_gc) must see helper as allocating and keep
+    // caller on d_gc.
+    ASSERT_NO_FATAL_FAILURE(optimize_module(
+      "declare ptr @pony_alloc_small(ptr, i32)\n"
+      "declare ptr @ponyint_gc_poll(ptr, ptr)\n"
+      "define ptr @a_ord(ptr %ctx) {\n"
+      "  %p = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+      "  ret ptr %p\n"
+      "}\n"
+      "define ptr @a_gc(ptr %ctx, ptr %parent) { ret ptr %ctx }\n"
+      "define ptr @helper(ptr %ctx) {\n"
+      "  %r = call ptr @a_gc(ptr %ctx, ptr null)\n"
+      "  ret ptr %r\n"
+      "}\n"
+      "define ptr @c_ord(ptr %ctx) {\n"
+      "  %r = call ptr @helper(ptr %ctx)\n"
+      "  ret ptr %r\n"
+      "}\n"
+      "define ptr @c_gc(ptr %ctx, ptr %parent) {\n"
+      "  %t = call ptr @ponyint_gc_poll(ptr %ctx, ptr %parent)\n"
+      "  ret ptr %ctx\n"
+      "}\n"
+      "define ptr @c_caller() {\n"
+      "  %r = call ptr @c_gc(ptr poison, ptr null)\n"
+      "  ret ptr %r\n"
+      "}\n"
+      "define ptr @d_ord(ptr %ctx) {\n"
+      "  %r = call ptr @helper(ptr %ctx)\n"
+      "  ret ptr %r\n"
+      "}\n"
+      "define ptr @d_gc(ptr %ctx, ptr %parent) {\n"
+      "  %t = call ptr @ponyint_gc_poll(ptr %ctx, ptr %parent)\n"
+      "  ret ptr %ctx\n"
+      "}\n"
+      "define ptr @caller(ptr %ctx) {\n"
+      "  %r = call ptr @d_gc(ptr %ctx, ptr null)\n"
+      "  ret ptr %r\n"
+      "}\n"
+      "@entries = constant [6 x ptr] [ptr @c_ord, ptr @c_gc,"
+      " ptr @a_ord, ptr @a_gc, ptr @d_ord, ptr @d_gc], !"
+      PONY_MD_GC_PAIRS " !0\n"
+      "!0 = !{}\n", early, ""));
+    EXPECT_EQ(module->getFunction("d_gc"), callee_of_caller());
+
+    // Same order sensitivity for collection-free queries: (c_ord, c_gc)
+    // inspects helper before (a_ord, a_gc) redirects a_gc to polling a_ord
+    // inside helper, so (d_ord, d_gc) must see helper as collecting and keep
+    // caller on d_gc.
+    ASSERT_NO_FATAL_FAILURE(optimize_module(
+      "declare ptr @pony_alloc_small(ptr, i32)\n"
+      "declare ptr @ponyint_gc_poll(ptr, ptr)\n"
+      "define ptr @a_ord(ptr %ctx) {\n"
+      "  %t = call ptr @ponyint_gc_poll(ptr %ctx, ptr null)\n"
+      "  ret ptr %ctx\n"
+      "}\n"
+      "define ptr @a_gc(ptr %ctx, ptr %parent) { ret ptr %ctx }\n"
+      "define ptr @helper(ptr %ctx) {\n"
+      "  %r = call ptr @a_gc(ptr %ctx, ptr null)\n"
+      "  ret ptr %r\n"
+      "}\n"
+      "define ptr @c_ord(ptr %ctx) {\n"
+      "  %p = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+      "  ret ptr %p\n"
+      "}\n"
+      "define ptr @c_gc(ptr %ctx, ptr %parent) {\n"
+      "  %r = call ptr @helper(ptr %ctx)\n"
+      "  ret ptr %r\n"
+      "}\n"
+      "define ptr @c_caller(ptr %ctx) {\n"
+      "  %r = call ptr @c_gc(ptr poison, ptr null)\n"
+      "  ret ptr %r\n"
+      "}\n"
+      "define ptr @d_ord(ptr %ctx) {\n"
+      "  %p = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+      "  ret ptr %p\n"
+      "}\n"
+      "define ptr @d_gc(ptr %ctx, ptr %parent) {\n"
+      "  %r = call ptr @helper(ptr %ctx)\n"
+      "  ret ptr %r\n"
+      "}\n"
+      "define ptr @caller(ptr %ctx) {\n"
+      "  %r = call ptr @d_gc(ptr %ctx, ptr null)\n"
+      "  ret ptr %r\n"
+      "}\n"
+      "@entries = constant [6 x ptr] [ptr @c_ord, ptr @c_gc,"
+      " ptr @a_ord, ptr @a_gc, ptr @d_ord, ptr @d_gc], !"
+      PONY_MD_GC_PAIRS " !0\n"
+      "!0 = !{}\n", early, ""));
+    EXPECT_EQ(module->getFunction("d_gc"), callee_of_caller());
   }
 }
 }

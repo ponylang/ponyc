@@ -21,14 +21,15 @@ primitive \nodoc\ _UnionCheck
     end
 
 class \nodoc\ _UnionWalker
-  // Inlining never_polls into the behavior that calls it would leave its
-  // collecting copy uncalled.
+  // Keep never_polls out-of-line so its collecting copy isn't inlined away.
   fun \noinline\ never_polls(n: USize, s: String, k: USize): (USize | None) =>
     var i = n
     var t = k
-    // The fixture needs a collecting copy that never polls and doesn't use its
-    // parent parameter. Declaring a local (let j) in the loop condition keeps
-    // codegen from emitting a loop poll. UnionResultFixtureCopyNeverPolls in
+    // Codegen emits a collecting copy that never polls and doesn't use its
+    // parent parameter; declaring a local (let j) in the loop condition keeps
+    // codegen from emitting a loop poll. OptimizeGcCalls redirects calls to it
+    // to the ordinary method under optimization, so the collecting copy runs
+    // only in debug builds. UnionResultFixtureCopyNeverPolls in
     // test/libponyc/codegen_optimisation.cc has the same loop shape, using U64
     // for USize and a constant for s.size(). Change both together.
     while (let j = i; j > 0) do

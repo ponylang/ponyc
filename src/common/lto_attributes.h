@@ -33,8 +33,10 @@
 #define PONY_ATTR_NEEDS_FFI "pony.needs_ffi"
 
 // Marks a collecting copy or collecting dispatch. Its trailing parameter is
-// the caller's GC frame pointer; HeapToStack checks this attribute when
-// verifying that a local GC frame alloca does not escape.
+// the caller's GC frame pointer. HeapToStack checks this attribute when
+// verifying that a local GC frame alloca does not escape, and OptimizeGcCalls
+// (src/libponylto/gc_calls.cc) checks it on cross-package declarations so
+// external collecting copies are not treated as non-collecting.
 #define PONY_ATTR_GC_COLLECTING "pony.gc.collecting"
 
 // Call-site attribute. Marks a GC frame record call: the non-side-effecting
