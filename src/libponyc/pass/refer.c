@@ -2479,6 +2479,103 @@ static void add_consuming_captures(pass_opt_t* opt, ast_t* literal)
   }
 }
 
+static bool check_object_field_init_returns(pass_opt_t* opt, ast_t* ast,
+  bool is_actor);
+
+static bool check_object_init_returns_walk(pass_opt_t* opt, ast_t* ast,
+  bool is_actor)
+{
+  if(ast == NULL)
+    return true;
+
+  switch(ast_id(ast))
+  {
+    case TK_RETURN:
+      if(is_actor)
+      {
+        ast_error(opt->check.errors, ast,
+          "return must occur in a method body");
+        ast_error_continue(opt->check.errors, ast,
+          "a field initialiser of an object literal that is an actor runs in "
+          "the new actor's constructor");
+        return false;
+      }
+
+      // Deferred from syntax_return in pass/syntax.c.
+      if(ast_childcount(ast_child(ast)) > 0)
+      {
+        ast_t* method = opt->check.frame->method;
+
+        if((method != NULL) &&
+          ((ast_id(method) == TK_BE) || (ast_id(method) == TK_NEW)))
+        {
+          ast_error(opt->check.errors, ast,
+            "A return in a constructor or a behaviour can't return a value");
+          return false;
+        }
+      }
+
+      return true;
+
+    case TK_FUN:
+    case TK_BE:
+    case TK_NEW:
+      return true;
+
+    case TK_LAMBDA:
+    case TK_BARELAMBDA:
+      return check_object_init_returns_walk(opt, ast_childidx(ast, 4),
+        is_actor);
+
+    case TK_OBJECT:
+      // refer_object checks nested non-actor literals when it visits them.
+      // It skips PASS_REFER on an actor literal's initialisers, so walk
+      // nested non-actor field initialisers here.
+      if(!is_actor || object_literal_is_actor(ast))
+        return true;
+
+      return check_object_field_init_returns(opt, ast, true);
+
+    default:
+    {
+      bool ok = true;
+
+      for(ast_t* child = ast_child(ast); child != NULL;
+        child = ast_sibling(child))
+      {
+        if(!check_object_init_returns_walk(opt, child, is_actor))
+          ok = false;
+      }
+
+      return ok;
+    }
+  }
+}
+
+static bool check_object_field_init_returns(pass_opt_t* opt, ast_t* ast,
+  bool is_actor)
+{
+  bool ok = true;
+  ast_t* members = ast_childidx(ast, 2);
+
+  for(ast_t* m = ast_child(members); m != NULL; m = ast_sibling(m))
+  {
+    switch(ast_id(m))
+    {
+      case TK_FVAR:
+      case TK_FLET:
+      case TK_EMBED:
+        if(!check_object_init_returns_walk(opt, ast_childidx(m, 2), is_actor))
+          ok = false;
+        break;
+
+      default: {}
+    }
+  }
+
+  return ok;
+}
+
 static bool refer_object(pass_opt_t* opt, ast_t* ast)
 {
   pony_assert(ast_id(ast) == TK_OBJECT);
@@ -2492,6 +2589,19 @@ static bool refer_object(pass_opt_t* opt, ast_t* ast)
   // and the passes run on them there. The literal captures the outer
   // variables they name.
   bool is_actor = object_literal_is_actor(ast);
+  bool has_provides = ast_id(ast_childidx(ast, 1)) != TK_NONE;
+
+  if((!is_actor || has_provides) &&
+    !check_object_field_init_returns(opt, ast, is_actor))
+  {
+    if(!is_actor)
+      return false;
+
+    ok = false;
+  }
+
+  if(!is_actor && has_provides && !scope_object_field_inits(opt, ast))
+    return false;
 
   // Populate `members` progressively for user-written object literals so each
   // field initialiser resolves earlier fields in declaration order. Lambda-made

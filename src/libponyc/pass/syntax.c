@@ -831,14 +831,33 @@ static ast_result_t syntax_consume(pass_opt_t* opt, ast_t* ast)
 }
 
 
-// Whether ast is in a field initialiser of an actor object literal, and not
-// in a method or a lambda body inside that initialiser. Such an initialiser
-// runs in the actor's constructors, not in the method around the literal. So
-// does code that runs in place inside it: a lambda's capture value, and a
-// field initialiser of a non-actor literal.
-static bool in_actor_literal_field_init(ast_t* ast)
+typedef enum
+{
+  OBJECT_INIT_NONE,
+  OBJECT_INIT_ACTOR,
+  OBJECT_INIT_DEFER
+} object_init_kind_t;
+
+static bool object_literal_declares_be(ast_t* literal)
+{
+  ast_t* members = ast_childidx(literal, 2);
+
+  for(ast_t* m = ast_child(members); m != NULL; m = ast_sibling(m))
+  {
+    if(ast_id(m) == TK_BE)
+      return true;
+  }
+
+  return false;
+}
+
+// Whether ast is in a field initialiser of an actor object literal (directly
+// declaring a behaviour), or an object literal with a provides list whose
+// inherited behaviours are not resolved until PASS_REFER.
+static object_init_kind_t object_literal_field_init_kind(ast_t* ast)
 {
   ast_t* child = ast;
+  bool deferred = false;
 
   for(ast_t* p = ast_parent(ast); p != NULL; p = ast_parent(p))
   {
@@ -847,13 +866,13 @@ static bool in_actor_literal_field_init(ast_t* ast)
       case TK_NEW:
       case TK_BE:
       case TK_FUN:
-        return false;
+        return deferred ? OBJECT_INIT_DEFER : OBJECT_INIT_NONE;
 
       case TK_LAMBDA:
       case TK_BARELAMBDA:
         // A capture value runs where the lambda is written.
         if(child != ast_childidx(p, 4))
-          return false;
+          return deferred ? OBJECT_INIT_DEFER : OBJECT_INIT_NONE;
 
         break;
 
@@ -863,15 +882,15 @@ static bool in_actor_literal_field_init(ast_t* ast)
       {
         ast_t* literal = ast_parent(ast_parent(p));
 
-        // A named type's field initialiser.
         if(ast_id(literal) != TK_OBJECT)
-          return false;
+          return deferred ? OBJECT_INIT_DEFER : OBJECT_INIT_NONE;
 
-        if(object_literal_is_actor(literal))
-          return true;
+        if(object_literal_declares_be(literal))
+          return OBJECT_INIT_ACTOR;
 
-        // A non-actor literal's field initialiser runs where that literal is
-        // written.
+        if(ast_id(ast_childidx(literal, 1)) != TK_NONE)
+          deferred = true;
+
         p = literal;
         break;
       }
@@ -882,7 +901,7 @@ static bool in_actor_literal_field_init(ast_t* ast)
     child = p;
   }
 
-  return false;
+  return deferred ? OBJECT_INIT_DEFER : OBJECT_INIT_NONE;
 }
 
 
@@ -931,9 +950,9 @@ static ast_result_t syntax_return(pass_opt_t* opt, ast_t* ast,
       return AST_ERROR;
     }
 
-    // An actor literal's field initialiser is not in a method body, like a
-    // named actor's.
-    if(in_actor_literal_field_init(ast))
+    object_init_kind_t init_kind = object_literal_field_init_kind(ast);
+
+    if(init_kind == OBJECT_INIT_ACTOR)
     {
       ast_error(opt->check.errors, ast, "return must occur in a method body");
       ast_error_continue(opt->check.errors, ast,
@@ -941,6 +960,11 @@ static ast_result_t syntax_return(pass_opt_t* opt, ast_t* ast,
         "the new actor's constructor");
       return AST_ERROR;
     }
+
+    // Inherited behaviours aren't resolved until PASS_REFER, so defer
+    // actor-literal and constructor/behaviour return checks there.
+    if(init_kind == OBJECT_INIT_DEFER)
+      return AST_OK;
 
     if((value_count > 0) && (lambda == NULL) &&
       ((ast_id(method) == TK_BE) || (ast_id(method) == TK_NEW)))
