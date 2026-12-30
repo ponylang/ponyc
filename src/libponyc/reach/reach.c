@@ -2747,7 +2747,8 @@ static bool is_never_selected(deferred_reification_t* fun, bool specialized,
   uint32_t flags = specialized ? AST_FLAG_NEVER_HOLDS :
     AST_FLAG_OVERRIDDEN_DEFAULT;
 
-  // See guard_typeargs_t for type arguments that aren't concrete.
+  // Non-concrete type arguments can still appear on unreachable intersection-
+  // member methods (see needs_concrete_typearg).
   if(specialized && !has_abstract_typearg(fun->type_typeargs) &&
     !has_abstract_typearg(fun->method_typeargs))
     flags |= AST_FLAG_COVERED_SHARED;

@@ -1067,11 +1067,9 @@ bool verify_methodgroup(pass_opt_t* opt, ast_t* ast)
     for(ast_t* earlier = ast_sibling(default_method); earlier != later;
       earlier = ast_sibling(earlier))
     {
-      // Covered specializations are already implied by earlier non-covered
-      // guards; excluding them keeps diagnostics from pointing to an
-      // unreachable guard in shadowing or indeterminate errors.
-      if(ast_checkflag(earlier, AST_FLAG_COVERED_SHARED))
-        continue;
+      // AST_FLAG_COVERED_SHARED appears only on a trailing inherited
+      // IFTYPE_TRUE fallback (the last child of TK_METHODGROUP).
+      pony_assert(!ast_checkflag(earlier, AST_FLAG_COVERED_SHARED));
 
       if(program_is_local_method(entity, earlier))
         some_local = true;
@@ -1090,8 +1088,7 @@ bool verify_methodgroup(pass_opt_t* opt, ast_t* ast)
     bool together = false;
 
     guard_rel_t rel = guard_set_shadows_3val(e_guards, e_owners, e_tps, count,
-      l_guard, later, ast_childidx(later, 2), GUARD_TYPEARGS_SHARED, &which,
-      &together, opt);
+      l_guard, later, ast_childidx(later, 2), &which, &together, opt);
 
     if((rel == GUARD_REL_YES) && together)
     {

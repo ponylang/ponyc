@@ -4792,41 +4792,45 @@ static void simplify_reified_methodgroup(ast_t* raw, ast_t* typeparams,
     // Check within-type shadowing against earlier unambiguously reachable
     // specializations (see "Pony compares `iftype` method specialization
     // guards for override matching and shadowing" in
-    // design/PONY_LANGUAGE_DESIGN.md). Skip on an identity-reified subtype
-    // without super constraint narrowing so declaration-level shadowing is
-    // reported in PASS_VERIFY rather than masked by a provides mismatch in
-    // PASS_EXPR.
+    // design/language/iftype-and-specializations.md). Skip on an
+    // identity-reified subtype without super constraint narrowing, except for
+    // an inherited AST_FLAG_COVERED_SHARED fallback, so declaration-level
+    // shadowing is reported in PASS_VERIFY rather than masked by a provides
+    // mismatch in PASS_EXPR.
     bool shadowed = false;
     bool shadow_indet = false;
-    subtype_temp_typeparam_enter();
 
-    if(!identity_sub || super_tps_narrower(r_spec_tps, super_canonical_tps,
-      opt))
+    if(out->spec_count > 0)
     {
-      if(out->spec_count > 0)
+      subtype_temp_typeparam_enter();
+
+      if(!identity_sub || ast_checkflag(m, AST_FLAG_COVERED_SHARED) ||
+        super_tps_narrower(r_spec_tps, super_canonical_tps, opt))
       {
         // The earlier specializations together can shadow this one. Their
-        // guards are simplified copies, with no narrowings to strip. Whether a
-        // value converts can depend on the result, so this comparison needs
-        // GUARD_TYPEARGS_SEPARATE (guard.h). simplify_per_trait_member
-        // (pass/traits.c) must drop a specialization by the same comparison.
-        // If it drops more, the check of the provides list reports them as
-        // missing.
+        // guards are simplified copies, with no narrowings to strip.
+        // simplify_per_trait_member (pass/traits.c) must drop inherited
+        // specializations by the same guard_set_shadows_3val comparison; if it
+        // drops more, provides checking reports them as missing.
         size_t size = out->spec_count * sizeof(ast_t*);
         ast_t** owners = (ast_t**)ponyint_pool_alloc_size(size);
         memset(owners, 0, size);
 
+        rechecks = 0;
         guard_rel_t rel = guard_set_shadows_3val(out->spec_guards, owners,
           out->spec_tps, out->spec_count, simp_guard, NULL, effective_tps,
-          GUARD_TYPEARGS_SEPARATE, NULL, NULL, opt);
+          NULL, NULL, opt);
         ponyint_pool_free_size(size, owners);
 
         shadowed = (rel == GUARD_REL_YES);
         shadow_indet = (rel == GUARD_REL_INDETERMINATE);
-      }
-    }
 
-    subtype_temp_typeparam_leave();
+        if((e == IFTYPE_TRUE) && !shadowed && !shadow_indet && (rechecks > 0))
+          out->unshown_guard = true;
+      }
+
+      subtype_temp_typeparam_leave();
+    }
 
     if(shadowed)
     {
@@ -4834,6 +4838,9 @@ static void simplify_reified_methodgroup(ast_t* raw, ast_t* typeparams,
       ast_free_unattached(r_spec_tps);
 
       ast_free_unattached(r_spec);
+
+      if(e == IFTYPE_TRUE)
+        break;
 
       continue;
     }
@@ -4853,9 +4860,11 @@ static void simplify_reified_methodgroup(ast_t* raw, ast_t* typeparams,
 
       ast_free_unattached(r_spec);
 
-      if(e == IFTYPE_TRUE)
+      if((e == IFTYPE_TRUE) || subtype_work_spent())
       {
-        out->effective_default_unresolved = true;
+        if((e == IFTYPE_TRUE) || (ast_sibling(m) != NULL))
+          out->effective_default_unresolved = true;
+
         break;
       }
 
@@ -8270,7 +8279,7 @@ static bool is_typeparam_sub_typeparam(ast_t* sub, ast_t* super,
   // interface Get with a method that returns its type parameter. Accepting them
   // for every Z isn't safe: if Z's type argument can be a union, such as
   // (C ref | C val), Y's can be a part of it. A comparison of iftype guards can
-  // treat the two as one (guard_typeargs_t in guard.h).
+  // treat the two as one (guard_set_shadows_3val in guard.h).
   if(errorf != NULL)
   {
     ast_error_frame(errorf, sub,
@@ -9640,7 +9649,7 @@ typedef struct renaming_t
   size_t count;
   size_t alloc;
   size_t tries;
-  astlist_t* named; // See find_named.
+  astlist_t* named; // See subtype_find_named.
 } renaming_t;
 
 // Record that `to` takes the place of `from`. False if the renaming is then not
@@ -9847,7 +9856,7 @@ static bool is_renamed_root(ast_t* bound, ast_t* constraint, renaming_t* r)
 // `[X: Get[Y]]`. A type parameter that is a bound itself, such as `Y` in
 // `[X: Y]` or `[X: (Y & S)]`, isn't one. `bound` is whether `type` is a bound.
 // `seen` has the type parameters whose bounds this has looked at.
-static void find_named(ast_t* type, bool bound, astlist_t** named,
+void subtype_find_named(ast_t* type, bool bound, astlist_t** named,
   astlist_t** seen)
 {
   if(ast_id(type) == TK_TYPEPARAMREF)
@@ -9865,7 +9874,7 @@ static void find_named(ast_t* type, bool bound, astlist_t** named,
     if(!astlist_find(*seen, def))
     {
       *seen = astlist_push(*seen, def);
-      find_named(ast_childidx(def, 1), true, named, seen);
+      subtype_find_named(ast_childidx(def, 1), true, named, seen);
     }
 
     return;
@@ -9874,7 +9883,7 @@ static void find_named(ast_t* type, bool bound, astlist_t** named,
   bound = bound && (ast_id(type) == TK_ISECTTYPE);
 
   for(ast_t* c = ast_child(type); c != NULL; c = ast_sibling(c))
-    find_named(c, bound, named, seen);
+    subtype_find_named(c, bound, named, seen);
 }
 
 // Whether `bound` is `type`, or implies it as a bound. `seen` has the type
@@ -9914,6 +9923,9 @@ static bool implies_bound(ast_t* bound, ast_t* type, astlist_t** seen)
 // that it names and their bounds. `seen` has the ones that were replaced. A
 // member that names no type parameter is no goal, because a renaming doesn't
 // change it. False if `bound` doesn't imply such a member.
+// `case_constraint_members_expand` (guard.c) mirrors which plain-bound
+// parameters `add_goals` expands: diverging allows guard shadowing to
+// correlate alpha-renamed parameters unsoundly.
 static bool add_goals(ast_t* goals, ast_t* constraint, ast_t* bound,
   astlist_t* named, astlist_t** seen)
 {
@@ -10096,8 +10108,8 @@ static bool is_assumption_instance(ast_t* query_sub, ast_t* query_super,
   if(ok)
   {
     astlist_t* seen = NULL;
-    find_named(stored_sub, false, &r.named, &seen);
-    find_named(stored_super, false, &r.named, &seen);
+    subtype_find_named(stored_sub, false, &r.named, &seen);
+    subtype_find_named(stored_super, false, &r.named, &seen);
     astlist_free(seen);
     ok = is_renaming(&r, 0);
     astlist_free(r.named);

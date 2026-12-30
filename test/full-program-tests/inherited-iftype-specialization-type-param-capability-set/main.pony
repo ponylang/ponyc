@@ -1,9 +1,9 @@
 use @pony_exitcode[None](code: I32)
 
-// The compiler drops an inherited specialization when the earlier guards,
-// compared as written, cover its guard. A class's own specialization replaces
-// an inherited one that matches the same types. Neither is an error, so a wrong
-// comparison of two guards can run the wrong method with no error.
+// The compiler drops an inherited specialization when earlier guards cover its
+// guard. A class's own specialization replaces an inherited one that matches
+// the same types. Neither is an error, so a wrong comparison of two guards can
+// run the wrong method with no error.
 
 class C
 interface Empty
@@ -147,7 +147,8 @@ trait AlwaysWithBody[P, Q]
   fun f(): U8 iftype Q <: P => 1
   fun f(): U8 iftype P <: Q => 2
 
-// The guard Y <: Z always holds, so its f takes the place of the abstract one.
+// The guard Y <: Z always holds, so its f overrides the abstract default as a
+// trailing fallback.
 class AlwaysDefault[Z: C #read, Y: Z] is AlwaysWithBody[Y, Z]
 
 class AlwaysDefaultUnderBound[Z: C #read, Y: Z, A: Z] is NoDefaultFor[A, Y, Z]
@@ -498,6 +499,77 @@ class OwnAliasedSiblings[Z: C #any, Y1: Z!, Y2: Z!, A: C #any]
   is T[A, C val, Y1]
   fun f(): U8 iftype A <: Y2 => 4
 
+class TwoTraitsCovC
+interface TwoTraitsCovEmpty
+
+trait TwoTraitsCovL[
+  P: TwoTraitsCovC #read,
+  Q: TwoTraitsCovC #read,
+  A: Any #any]
+  fun box f(): (U8 | String)
+  fun box f(): U8 iftype A <: P
+  fun box f(): String iftype A <: Q
+  fun box f(): U8 iftype A <: TwoTraitsCovEmpty box
+
+trait TwoTraitsCovR[
+  P: TwoTraitsCovC #read,
+  Q: TwoTraitsCovC #read,
+  A: Any #any]
+  fun box f(): (U8 | String)
+  fun box f(): U8 iftype A <: P
+  fun box f(): U8 iftype A <: TwoTraitsCovEmpty box
+  fun box f(): String iftype A <: Q
+
+trait TwoTraitsCovB[
+  P: TwoTraitsCovC #read,
+  Q: TwoTraitsCovC #read,
+  A: Any #any]
+  fun box f(): (U8 | String)
+  fun box f(): U8 iftype A <: P
+  fun box f(): String iftype A <: (Q & Any #any)
+  fun box f(): U8 iftype A <: TwoTraitsCovEmpty box
+
+interface TwoTraitsCovI[Z: TwoTraitsCovC #read, Y: Z, A: Any #any]
+  fun box f(): (U8 | String)
+  fun box f(): U8 iftype A <: Y
+  fun box f(): U8 iftype A <: TwoTraitsCovEmpty box
+
+trait TwoTraitsCovT1[Z: TwoTraitsCovC #read, Y: Z, A: Any #any]
+  is (TwoTraitsCovL[Y, Z, A] & TwoTraitsCovR[Y, Z, A])
+
+trait TwoTraitsCovT2[Z: TwoTraitsCovC #read, Y: Z, A: Any #any]
+  is (TwoTraitsCovR[Y, Z, A] & TwoTraitsCovL[Y, Z, A])
+
+trait TwoTraitsCovB1[Z: TwoTraitsCovC #read, Y: Z, A: Any #any]
+  is (TwoTraitsCovL[Y, Z, A] & TwoTraitsCovB[Y, Z, A])
+
+trait TwoTraitsCovB2[Z: TwoTraitsCovC #read, Y: Z, A: Any #any]
+  is (TwoTraitsCovB[Y, Z, A] & TwoTraitsCovL[Y, Z, A])
+
+class TwoTraitsCovLR[Z: TwoTraitsCovC #read, Y: Z, A: Any #any]
+  is TwoTraitsCovT1[Z, Y, A]
+  fun box f(): (U8 | String) => 3
+  fun box f(): U8 iftype A <: Y => 1
+  fun box f(): U8 iftype A <: TwoTraitsCovEmpty box => 2
+
+class TwoTraitsCovRL[Z: TwoTraitsCovC #read, Y: Z, A: Any #any]
+  is TwoTraitsCovT2[Z, Y, A]
+  fun box f(): (U8 | String) => 3
+  fun box f(): U8 iftype A <: Y => 1
+  fun box f(): U8 iftype A <: TwoTraitsCovEmpty box => 2
+
+class TwoTraitsCovBLR[Z: TwoTraitsCovC #read, Y: Z, A: Any #any]
+  is TwoTraitsCovB1[Z, Y, A]
+  fun box f(): (U8 | String) => 3
+  fun box f(): U8 iftype A <: Y => 1
+  fun box f(): U8 iftype A <: TwoTraitsCovEmpty box => 2
+
+class TwoTraitsCovBRL[Z: TwoTraitsCovC #read, Y: Z, A: Any #any]
+  is TwoTraitsCovB2[Z, Y, A]
+  fun box f(): (U8 | String) => 3
+  fun box f(): U8 iftype A <: Y => 1
+  fun box f(): U8 iftype A <: TwoTraitsCovEmpty box => 2
+
 actor Main
   new create(env: Env) =>
     let results = [
@@ -696,6 +768,66 @@ actor Main
       ("read through the trait", through_t[C ref, C val](Read[C ref, C val]), 2)
       ( "own bounded through the trait",
         through_t[C val, C val](OwnBounded[C val, C val, C val]), 1)
+      ( "two traits covered LR hit",
+        through_two_traits_t1[TwoTraitsCovC val, TwoTraitsCovC val,
+          TwoTraitsCovC val](
+          TwoTraitsCovLR[TwoTraitsCovC val, TwoTraitsCovC val,
+            TwoTraitsCovC val]), 1)
+      ( "two traits covered RL hit",
+        through_two_traits_t2[TwoTraitsCovC val, TwoTraitsCovC val,
+          TwoTraitsCovC val](
+          TwoTraitsCovRL[TwoTraitsCovC val, TwoTraitsCovC val,
+            TwoTraitsCovC val]), 1)
+      ( "two traits covered LR empty",
+        through_two_traits_t1[TwoTraitsCovC val, TwoTraitsCovC val,
+          TwoTraitsCovC box](
+          TwoTraitsCovLR[TwoTraitsCovC val, TwoTraitsCovC val,
+            TwoTraitsCovC box]), 2)
+      ( "two traits covered RL empty",
+        through_two_traits_t2[TwoTraitsCovC val, TwoTraitsCovC val,
+          TwoTraitsCovC box](
+          TwoTraitsCovRL[TwoTraitsCovC val, TwoTraitsCovC val,
+            TwoTraitsCovC box]), 2)
+      ( "two traits covered LR default",
+        through_two_traits_t1[TwoTraitsCovC val, TwoTraitsCovC val,
+          TwoTraitsCovC ref](
+          TwoTraitsCovLR[TwoTraitsCovC val, TwoTraitsCovC val,
+            TwoTraitsCovC ref]), 3)
+      ( "two traits covered RL default",
+        through_two_traits_t2[TwoTraitsCovC val, TwoTraitsCovC val,
+          TwoTraitsCovC ref](
+          TwoTraitsCovRL[TwoTraitsCovC val, TwoTraitsCovC val,
+            TwoTraitsCovC ref]), 3)
+      ( "two traits distinct covered LR hit",
+        through_two_traits_b1[TwoTraitsCovC val, TwoTraitsCovC val,
+          TwoTraitsCovC val](
+          TwoTraitsCovBLR[TwoTraitsCovC val, TwoTraitsCovC val,
+            TwoTraitsCovC val]), 1)
+      ( "two traits distinct covered RL hit",
+        through_two_traits_b2[TwoTraitsCovC val, TwoTraitsCovC val,
+          TwoTraitsCovC val](
+          TwoTraitsCovBRL[TwoTraitsCovC val, TwoTraitsCovC val,
+            TwoTraitsCovC val]), 1)
+      ( "two traits distinct covered LR empty",
+        through_two_traits_b1[TwoTraitsCovC val, TwoTraitsCovC val,
+          TwoTraitsCovC box](
+          TwoTraitsCovBLR[TwoTraitsCovC val, TwoTraitsCovC val,
+            TwoTraitsCovC box]), 2)
+      ( "two traits distinct covered RL empty",
+        through_two_traits_b2[TwoTraitsCovC val, TwoTraitsCovC val,
+          TwoTraitsCovC box](
+          TwoTraitsCovBRL[TwoTraitsCovC val, TwoTraitsCovC val,
+            TwoTraitsCovC box]), 2)
+      ( "two traits distinct covered LR default",
+        through_two_traits_b1[TwoTraitsCovC val, TwoTraitsCovC val,
+          TwoTraitsCovC ref](
+          TwoTraitsCovBLR[TwoTraitsCovC val, TwoTraitsCovC val,
+            TwoTraitsCovC ref]), 3)
+      ( "two traits distinct covered RL default",
+        through_two_traits_b2[TwoTraitsCovC val, TwoTraitsCovC val,
+          TwoTraitsCovC ref](
+          TwoTraitsCovBRL[TwoTraitsCovC val, TwoTraitsCovC val,
+            TwoTraitsCovC ref]), 3)
     ]
 
     for (name, got, expected) in results.values() do
@@ -708,3 +840,36 @@ actor Main
 
   fun through_t[P, Q](t: T[C val, P, Q] box): U8 =>
     t.f()
+
+  fun through_two_traits_t1[Z: TwoTraitsCovC #read, Y: Z, A: Any #any](
+    t: TwoTraitsCovT1[Z, Y, A] box)
+    : U8
+  =>
+    through_two_traits_cov[Z, Y, A](t)
+
+  fun through_two_traits_t2[Z: TwoTraitsCovC #read, Y: Z, A: Any #any](
+    t: TwoTraitsCovT2[Z, Y, A] box)
+    : U8
+  =>
+    through_two_traits_cov[Z, Y, A](t)
+
+  fun through_two_traits_b1[Z: TwoTraitsCovC #read, Y: Z, A: Any #any](
+    t: TwoTraitsCovB1[Z, Y, A] box)
+    : U8
+  =>
+    through_two_traits_cov[Z, Y, A](t)
+
+  fun through_two_traits_b2[Z: TwoTraitsCovC #read, Y: Z, A: Any #any](
+    t: TwoTraitsCovB2[Z, Y, A] box)
+    : U8
+  =>
+    through_two_traits_cov[Z, Y, A](t)
+
+  fun through_two_traits_cov[Z: TwoTraitsCovC #read, Y: Z, A: Any #any](
+    i: TwoTraitsCovI[Z, Y, A] box)
+    : U8
+  =>
+    match i.f()
+    | let u: U8 => u
+    | let _: String => 99
+    end

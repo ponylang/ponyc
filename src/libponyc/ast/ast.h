@@ -98,9 +98,9 @@ enum
   AST_FLAG_IMPORT       = 0x400000,
   // On child 0 of a TK_METHODGROUP only (disjoint from TK_USE): an unguarded
   // default retained only for its static signature because an inherited
-  // trailing IFTYPE_TRUE specialization could not replace it. Its body is
-  // discarded, and the trailing IFTYPE_TRUE specialization stays at
-  // ast_childlast of the methodgroup.
+  // trailing IFTYPE_TRUE specialization could not replace it. PASS_TRAITS
+  // keeps child 0's template body so narrower subtypes can restore it, and
+  // body attachment omits it.
   AST_FLAG_OVERRIDDEN_DEFAULT = AST_FLAG_IMPORT,
   // On TK_VAR and TK_LET only (disjoint from TK_USE and TK_METHODGROUP
   // children): the source gives no type for the local, and the type child
@@ -289,11 +289,11 @@ enum
   // types, or finds a stored answer about constructability, has to compare the
   // flag. Subtyping doesn't depend on it.
   AST_FLAG_NOT_CONSTRUCTABLE = AST_FLAG_CONST_ARRAY,
-  // On an inherited specialization in a TK_METHODGROUP only (disjoint from
-  // TK_SEQ): the specializations before it match every type that it matches,
-  // but the compiler finds that only with GUARD_TYPEARGS_SHARED. It stays for
-  // the check of the provides list, and can lack a body. A call can still
-  // select it (see guard_typeargs_t in type/guard.h).
+  // On an inherited trailing IFTYPE_TRUE specialization in a TK_METHODGROUP
+  // only (disjoint from TK_SEQ): earlier guards cover it, so it does not
+  // replace the unguarded default (which has AST_FLAG_OVERRIDDEN_DEFAULT). It
+  // stays as the trailing fallback, and can lack a body if ambiguous across
+  // multiple traits.
   AST_FLAG_COVERED_SHARED = AST_FLAG_CONST_ARRAY,
   // To test for either of the two flags of a specialization that isn't expected
   // to run.

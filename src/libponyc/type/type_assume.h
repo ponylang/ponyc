@@ -388,6 +388,13 @@ size_t type_assume_depth(type_assume_op_t op);
 bool type_assume_outermost(type_assume_op_t op, ast_t** a, ast_t** b);
 
 /**
+ * The pair at index `idx` on op's assumption stack (0 is the outermost check
+ * in progress, up to type_assume_depth(op) - 1). False if `idx` is out of
+ * range.
+ */
+bool type_assume_at(type_assume_op_t op, size_t idx, ast_t** a, ast_t** b);
+
+/**
  * Whether the outermost subtype check in progress names `typeparam`, a type
  * parameter's typeparam_root, also through the constraint of another one. Then
  * `typeparam` is in scope where that check was made, and stands for one type
