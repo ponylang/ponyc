@@ -6305,6 +6305,47 @@ protected:
     EXPECT_TRUE(found) << caller << " doesn't call " << callee;
     return result;
   }
+
+  bool has_call(const char* caller, const char* callee)
+  {
+    llvm::Function* fn = module->getFunction(caller);
+    EXPECT_NE(nullptr, fn) << caller;
+    if(fn == nullptr)
+      return false;
+    for(auto& inst : llvm::instructions(*fn))
+      if(auto* cb = llvm::dyn_cast<llvm::CallBase>(&inst))
+        if(auto* c = cb->getCalledFunction())
+          if(c->getName() == callee)
+            return true;
+    return false;
+  }
+
+  bool has_tr_attr(const char* caller, const char* callee)
+  {
+    llvm::Function* fn = module->getFunction(caller);
+    EXPECT_NE(nullptr, fn) << caller;
+    if(fn == nullptr)
+      return false;
+    for(auto& inst : llvm::instructions(*fn))
+      if(auto* cb = llvm::dyn_cast<llvm::CallBase>(&inst))
+        if(auto* c = cb->getCalledFunction())
+          if((c->getName() == callee) &&
+            cb->getAttributes().hasFnAttr(PONY_ATTR_TARGET_REACH_NOINLINE))
+            return true;
+    return false;
+  }
+
+  bool has_alloc(const char* name)
+  {
+    llvm::Function* fn = module->getFunction(name);
+    EXPECT_NE(nullptr, fn) << name;
+    if(fn == nullptr)
+      return false;
+    for(auto& inst : llvm::instructions(*fn))
+      if(pony::RemoveNativeStoreChecksOfNewObjects::is_heap_allocation(&inst))
+        return true;
+    return false;
+  }
 };
 
 TEST_F(NoAllocIRTest, KeepsCCallsThatNoAllocMethodsReach)
@@ -8742,20 +8783,6 @@ TEST_F(NoAllocIRTest, KeepNoAllocCallsEmptyToKeepAndSelectiveWiring)
   run<pony::KeepNoAllocCalls>();
   EXPECT_FALSE(llvm::verifyModule(*module, &llvm::errs()));
 
-  auto calls_named = [&](const char* caller, const char* callee)
-  {
-    llvm::Function* fn = module->getFunction(caller);
-    EXPECT_NE(nullptr, fn) << caller;
-    if(fn == nullptr)
-      return false;
-    for(auto& inst : llvm::instructions(*fn))
-      if(auto* cb = llvm::dyn_cast<llvm::CallBase>(&inst))
-        if(auto* c = cb->getCalledFunction())
-          if(c->getName() == callee)
-            return true;
-    return false;
-  };
-
   EXPECT_NE(nullptr, module->getFunction("imp_tup.noalloc_checked_copy"));
   EXPECT_NE(nullptr, module->getFunction("imp_rec.noalloc_checked_copy"));
   EXPECT_NE(nullptr,
@@ -8764,12 +8791,12 @@ TEST_F(NoAllocIRTest, KeepNoAllocCallsEmptyToKeepAndSelectiveWiring)
 
   // Allocating caller and 2-hop checked copy wire noinline calls; non-noinline
   // callee and non-allocating caller stay on original symbols.
-  EXPECT_TRUE(calls_named("alloc_caller", "imp_tup.noalloc_checked_copy"));
-  EXPECT_TRUE(calls_named("alloc_caller", "imp_inline_ptr"));
-  EXPECT_TRUE(calls_named("non_alloc_caller", "imp_tup"));
-  EXPECT_TRUE(calls_named("imp_tup.noalloc_checked_copy",
+  EXPECT_TRUE(has_call("alloc_caller", "imp_tup.noalloc_checked_copy"));
+  EXPECT_TRUE(has_call("alloc_caller", "imp_inline_ptr"));
+  EXPECT_TRUE(has_call("non_alloc_caller", "imp_tup"));
+  EXPECT_TRUE(has_call("imp_tup.noalloc_checked_copy",
     "imp_rec.noalloc_checked_copy"));
-  EXPECT_TRUE(calls_named("imp_rec.noalloc_checked_copy",
+  EXPECT_TRUE(has_call("imp_rec.noalloc_checked_copy",
     "imp_rec.noalloc_checked_copy"));
 }
 
@@ -8845,46 +8872,282 @@ TEST_F(NoAllocIRTest, KeepNoAllocCallsCloneBeforeRedirectAndLocalAllocFlow)
   run<pony::KeepNoAllocCalls>();
   EXPECT_FALSE(llvm::verifyModule(*module, &llvm::errs()));
 
-  auto calls_named = [&](const char* caller, const char* callee)
-  {
-    llvm::Function* fn = module->getFunction(caller);
-    EXPECT_NE(nullptr, fn) << caller;
-    if(fn == nullptr)
-      return false;
-    for(auto& inst : llvm::instructions(*fn))
-      if(auto* cb = llvm::dyn_cast<llvm::CallBase>(&inst))
-        if(auto* c = cb->getCalledFunction())
-          if(c->getName() == callee)
-            return true;
-    return false;
-  };
-
   EXPECT_TRUE(
-    calls_named("vt_noinline.noalloc_version", "vt_local.noalloc_copy"));
-  EXPECT_TRUE(calls_named("vt_noinline.noalloc_version",
+    has_call("vt_noinline.noalloc_version", "vt_local.noalloc_copy"));
+  EXPECT_TRUE(has_call("vt_noinline.noalloc_version",
     "vt_noinline.noalloc_version"));
-  EXPECT_TRUE(calls_named("vt_noinline", "vt_local.noalloc_unchecked"));
+  EXPECT_TRUE(has_call("vt_noinline", "vt_local.noalloc_unchecked"));
   EXPECT_TRUE(
-    calls_named("clean_checked_caller", "vt_noinline.noalloc_version"));
+    has_call("clean_checked_caller", "vt_noinline.noalloc_version"));
   EXPECT_EQ(nullptr, module->getFunction("vt_noinline.noalloc_copy"));
   EXPECT_TRUE(
-    calls_named("checked_caller", "vt_noinline.noalloc_alloc_copy"));
+    has_call("checked_caller", "vt_noinline.noalloc_alloc_copy"));
 
   // Helper cloned for checked_caller before redirecting unchecked callers.
-  EXPECT_TRUE(calls_named("mid_helper.noalloc_alloc_copy",
+  EXPECT_TRUE(has_call("mid_helper.noalloc_alloc_copy",
     "vt_local.noalloc_alloc_copy"));
-  EXPECT_TRUE(calls_named("mid_helper", "vt_local.noalloc_unchecked"));
+  EXPECT_TRUE(has_call("mid_helper", "vt_local.noalloc_unchecked"));
 
   // 2-hop imported->imported->local unchecked direct call chain.
-  EXPECT_TRUE(calls_named("unchecked_caller", "vt_imp.noalloc_direct"));
-  EXPECT_TRUE(calls_named("vt_imp.noalloc_direct", "vt_imp2.noalloc_direct"));
+  EXPECT_TRUE(has_call("unchecked_caller", "vt_imp.noalloc_direct"));
+  EXPECT_TRUE(has_call("vt_imp.noalloc_direct", "vt_imp2.noalloc_direct"));
   EXPECT_TRUE(
-    calls_named("vt_imp2.noalloc_direct", "vt_local.noalloc_unchecked"));
+    has_call("vt_imp2.noalloc_direct", "vt_local.noalloc_unchecked"));
 
   // @vt_local takes an opaque %p parameter, so LocalAllocFlow must keep it on
   // the clean @shared.noalloc_copy rather than tainting it via @checked_caller.
-  EXPECT_TRUE(calls_named("vt_local", "shared.noalloc_copy"));
-  EXPECT_FALSE(calls_named("vt_local", "shared.noalloc_alloc_copy"));
+  EXPECT_TRUE(has_call("vt_local", "shared.noalloc_copy"));
+  EXPECT_FALSE(has_call("vt_local", "shared.noalloc_alloc_copy"));
+
+  // KeepNoAllocCalls must not mark an indirect call whose signature matches
+  // only a function-level noinline \noalloc\ function, while still marking an
+  // indirect call matching an inlineable target-reaching \noalloc\ function.
+  parse(
+    "declare ptr @pony_alloc_small(ptr, i32)\n"
+    "@vtable = private constant [3 x ptr] "
+      "[ptr @ni_start, ptr @inline_start, ptr @vt_alloc]\n"
+    "define available_externally void @kept_imp_na(ptr %ctx) #0 {\n"
+    "  %tmp = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+    "  ret void\n"
+    "}\n"
+    "define void @vt_alloc(ptr %ctx) #2 {\n"
+    "  %tmp = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+    "  call void @kept_imp_na(ptr %ctx)\n"
+    "  ret void\n"
+    "}\n"
+    "define void @ni_start(ptr %fn, ptr %p) #3 {\n"
+    "  call void %fn(ptr %p) \"pony.recorded_call\"=\"m_vt\"\n"
+    "  ret void\n"
+    "}\n"
+    "define void @inline_start(ptr %fn, ptr %p, i64 %tag) #0 {\n"
+    "  call void %fn(ptr %p) \"pony.recorded_call\"=\"m_vt\"\n"
+    "  ret void\n"
+    "}\n"
+    "define void @checked_ind(ptr %cb_ni, ptr %cb_inl, ptr %fn, ptr %p) #0 {\n"
+    "  call void %cb_ni(ptr %fn, ptr %p) #4\n"
+    "  call void %cb_inl(ptr %fn, ptr %p, i64 1) #4\n"
+    "  ret void\n"
+    "}\n"
+    "attributes #0 = { \"pony.noalloc\" \"pony.generated\" }\n"
+    "attributes #2 = { \"pony.virtual_target\"=\"vt_alloc\" "
+      "\"pony.generated\" }\n"
+    "attributes #3 = { noinline \"pony.noalloc\" \"pony.generated\" }\n"
+    "attributes #4 = { \"pony.noalloc\" \"pony.can_run_noalloc\" }\n"
+    "!pony.call.targets = !{!0}\n"
+    "!0 = !{!\"m_vt\", !\"vt_alloc\", !\"VTAlloc\"}\n");
+  run<pony::KeepNoAllocCalls>();
+  EXPECT_FALSE(llvm::verifyModule(*module, &llvm::errs()));
+  unsigned ind_seen = 0;
+  for(auto& inst : llvm::instructions(*module->getFunction("checked_ind")))
+  {
+    if(auto* cb = llvm::dyn_cast<llvm::CallBase>(&inst))
+    {
+      if(cb->arg_size() == 2)
+      {
+        EXPECT_FALSE(
+          cb->getAttributes().hasFnAttr(PONY_ATTR_TARGET_REACH_NOINLINE));
+        EXPECT_FALSE(cb->getAttributes().hasFnAttr(llvm::Attribute::NoInline));
+      }
+      else
+      {
+        EXPECT_TRUE(
+          cb->getAttributes().hasFnAttr(PONY_ATTR_TARGET_REACH_NOINLINE));
+        EXPECT_TRUE(cb->getAttributes().hasFnAttr(llvm::Attribute::NoInline));
+      }
+      ind_seen++;
+    }
+  }
+  EXPECT_EQ(2u, ind_seen);
+
+  // KeepNoAllocCalls must not pre-wire imported \noalloc, noinline\ copies
+  // that can reach a call NoAllocCheck records or rejects (including via
+  // inlineable \noalloc\ callees or indirect can_run_noalloc calls). Without
+  // inlining between passes, ResolveCheckedCalls prunes only copies still
+  // exposing such calls along non-\noalloc\ paths.
+  parse(
+    "declare ptr @pony_alloc_small(ptr, i32)\n"
+    "declare void @unknown_c_fn()\n"
+    "declare i64 @strlen(ptr)\n"
+    "define available_externally void @imp_alloc_na() #3 {\n"
+    "  %p = call ptr @pony_alloc_small(ptr null, i32 0)\n"
+    "  ret void\n"
+    "}\n"
+    "define available_externally void @mid_na_rec(ptr %fn, ptr %b) #0 {\n"
+    "  call void %fn(ptr %b) \"pony.recorded_call\"=\"m_dyn\"\n"
+    "  ret void\n"
+    "}\n"
+    "define available_externally void @mid_ni_na_rec(ptr %fn, ptr %b) #3 {\n"
+    "  call void %fn(ptr %b) \"pony.recorded_call\"=\"m_dyn\"\n"
+    "  ret void\n"
+    "}\n"
+    "define available_externally void @imp_vt_clean(ptr %b) #5 {\n"
+    "  call void @imp_alloc_na() \"pony.noalloc\"\n"
+    "  ret void\n"
+    "}\n"
+    "define available_externally void @imp_vt_dirty(ptr %fn, ptr %b) #5 {\n"
+    "  call void @imp_alloc_na() \"pony.noalloc\"\n"
+    "  call void %fn(ptr %b) \"pony.recorded_call\"=\"m_dyn\"\n"
+    "  ret void\n"
+    "}\n"
+    "define available_externally void @imp_dyn_ni(ptr %fn, ptr %b) #3 {\n"
+    "  call void %fn(ptr %b) \"pony.recorded_call\"=\"m_dyn\"\n"
+    "  ret void\n"
+    "}\n"
+    "define available_externally void @imp_via_na_ni(ptr %fn, ptr %b) #3 {\n"
+    "  call void @mid_na_rec(ptr %fn, ptr %b)\n"
+    "  ret void\n"
+    "}\n"
+    "define available_externally void @imp_via_ni_na_ni(ptr %fn, ptr %b) #3 {\n"
+    "  call void @mid_ni_na_rec(ptr %fn, ptr %b)\n"
+    "  ret void\n"
+    "}\n"
+    "define available_externally void @imp_via_cs_ni_na_ni("
+      "ptr %fn, ptr %b) #3 {\n"
+    "  call void @mid_na_rec(ptr %fn, ptr %b) #6\n"
+    "  ret void\n"
+    "}\n"
+    "define available_externally void @imp_via_tr_na_ni("
+      "ptr %fn, ptr %b) #3 {\n"
+    "  call void @mid_na_rec(ptr %fn, ptr %b) #7\n"
+    "  ret void\n"
+    "}\n"
+    "define available_externally void @imp_ind_tr_na_ni("
+      "ptr %fn, ptr %b) #3 {\n"
+    "  call void %fn(ptr %b) #8\n"
+    "  ret void\n"
+    "}\n"
+    "define available_externally void @imp_devirt_rec_na_ni("
+      "ptr %fn, ptr %b) #3 {\n"
+    "  call void @mid_na_rec(ptr %fn, ptr %b) "
+      "\"pony.recorded_call\"=\"m_mix\"\n"
+    "  ret void\n"
+    "}\n"
+    "define available_externally void @imp_devirt_vt_clean(ptr %b) #3 {\n"
+    "  call void @imp_vt_clean(ptr %b) \"pony.recorded_call\"=\"m_vt\"\n"
+    "  ret void\n"
+    "}\n"
+    "define available_externally void @imp_devirt_vt_dirty("
+      "ptr %fn, ptr %b) #3 {\n"
+    "  call void @imp_vt_dirty(ptr %fn, ptr %b) "
+      "\"pony.recorded_call\"=\"m_vt\"\n"
+    "  ret void\n"
+    "}\n"
+    "define available_externally void @imp_ind_na_ni(ptr %fn, ptr %b) #3 {\n"
+    "  call void %fn(ptr %b) #4\n"
+    "  ret void\n"
+    "}\n"
+    "define available_externally void @imp_alloc_copy(ptr %ctx, ptr %b) #3 {\n"
+    "  %q = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+    "  ret void\n"
+    "}\n"
+    "define available_externally void @imp_c_ffi_copy(ptr %b) #3 {\n"
+    "  call void @unknown_c_fn()\n"
+    "  ret void\n"
+    "}\n"
+    "define available_externally void @imp_bare_ind_copy("
+      "ptr %fn, ptr %b) #3 {\n"
+    "  call void %fn(ptr %b)\n"
+    "  ret void\n"
+    "}\n"
+    "define available_externally i64 @imp_strlen_copy(ptr %b) #3 {\n"
+    "  %n = call i64 @strlen(ptr %b)\n"
+    "  ret i64 %n\n"
+    "}\n"
+    "define void @alloc_caller(ptr %ctx, ptr %fn) #0 {\n"
+    "  %p = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+    "  call void @imp_dyn_ni(ptr %fn, ptr %p)\n"
+    "  call void @imp_via_na_ni(ptr %fn, ptr %p)\n"
+    "  call void @imp_via_ni_na_ni(ptr %fn, ptr %p)\n"
+    "  call void @imp_via_cs_ni_na_ni(ptr %fn, ptr %p)\n"
+    "  call void @imp_via_tr_na_ni(ptr %fn, ptr %p)\n"
+    "  call void @imp_ind_tr_na_ni(ptr %fn, ptr %p)\n"
+    "  call void @imp_devirt_rec_na_ni(ptr %fn, ptr %p)\n"
+    "  call void @imp_devirt_vt_clean(ptr %p)\n"
+    "  call void @imp_devirt_vt_dirty(ptr %fn, ptr %p)\n"
+    "  call void @imp_ind_na_ni(ptr %fn, ptr %p)\n"
+    "  call void @imp_alloc_copy(ptr %ctx, ptr %p)\n"
+    "  call void @imp_c_ffi_copy(ptr %p)\n"
+    "  call void @imp_bare_ind_copy(ptr %fn, ptr %p)\n"
+    "  %n = call i64 @imp_strlen_copy(ptr %p)\n"
+    "  ret void\n"
+    "}\n"
+    "attributes #0 = { \"pony.noalloc\" \"pony.generated\" }\n"
+    "attributes #3 = { noinline \"pony.noalloc\" \"pony.generated\" }\n"
+    "attributes #4 = { \"pony.noalloc\" \"pony.can_run_noalloc\" }\n"
+    "attributes #5 = { noinline \"pony.virtual_target\"=\"vt\" "
+      "\"pony.generated\" }\n"
+    "attributes #6 = { noinline }\n"
+    "attributes #7 = { noinline \"pony.target_reach_noinline\" "
+      "\"pony.noalloc\" }\n"
+    "attributes #8 = { noinline \"pony.target_reach_noinline\" "
+      "\"pony.noalloc\" \"pony.can_run_noalloc\" }\n");
+  run<pony::KeepNoAllocCalls>();
+  EXPECT_FALSE(llvm::verifyModule(*module, &llvm::errs()));
+  EXPECT_NE(nullptr, module->getFunction("imp_vt_clean.noalloc_checked_copy"));
+  EXPECT_NE(nullptr, module->getFunction("imp_vt_dirty.noalloc_checked_copy"));
+  EXPECT_TRUE(has_call("alloc_caller", "imp_dyn_ni"));
+  EXPECT_TRUE(has_call("alloc_caller", "imp_via_na_ni"));
+  EXPECT_TRUE(has_call("alloc_caller", "imp_via_tr_na_ni"));
+  EXPECT_TRUE(has_call("alloc_caller", "imp_ind_tr_na_ni"));
+  EXPECT_TRUE(has_call("alloc_caller", "imp_devirt_rec_na_ni"));
+  EXPECT_TRUE(has_call("alloc_caller", "imp_devirt_vt_dirty"));
+  EXPECT_TRUE(has_call("alloc_caller", "imp_ind_na_ni"));
+  EXPECT_TRUE(has_call("alloc_caller", "imp_alloc_copy"));
+  EXPECT_TRUE(has_call("alloc_caller", "imp_c_ffi_copy"));
+  EXPECT_TRUE(has_call("alloc_caller", "imp_bare_ind_copy"));
+  EXPECT_FALSE(has_call("alloc_caller", "imp_dyn_ni.noalloc_checked_copy"));
+  EXPECT_FALSE(
+    has_call("alloc_caller", "imp_via_na_ni.noalloc_checked_copy"));
+  EXPECT_FALSE(
+    has_call("alloc_caller", "imp_via_tr_na_ni.noalloc_checked_copy"));
+  EXPECT_FALSE(
+    has_call("alloc_caller", "imp_ind_tr_na_ni.noalloc_checked_copy"));
+  EXPECT_FALSE(
+    has_call("alloc_caller", "imp_devirt_rec_na_ni.noalloc_checked_copy"));
+  EXPECT_FALSE(
+    has_call("alloc_caller", "imp_devirt_vt_dirty.noalloc_checked_copy"));
+  EXPECT_FALSE(
+    has_call("alloc_caller", "imp_ind_na_ni.noalloc_checked_copy"));
+  EXPECT_FALSE(
+    has_call("alloc_caller", "imp_alloc_copy.noalloc_checked_copy"));
+  EXPECT_FALSE(
+    has_call("alloc_caller", "imp_c_ffi_copy.noalloc_checked_copy"));
+  EXPECT_FALSE(
+    has_call("alloc_caller", "imp_bare_ind_copy.noalloc_checked_copy"));
+  EXPECT_TRUE(
+    has_call("alloc_caller", "imp_via_ni_na_ni.noalloc_checked_copy"));
+  EXPECT_TRUE(
+    has_call("alloc_caller", "imp_via_cs_ni_na_ni.noalloc_checked_copy"));
+  EXPECT_TRUE(
+    has_call("alloc_caller", "imp_devirt_vt_clean.noalloc_checked_copy"));
+  EXPECT_TRUE(
+    has_call("alloc_caller", "imp_strlen_copy.noalloc_checked_copy"));
+  run<pony::ResolveCheckedCalls>();
+  EXPECT_FALSE(llvm::verifyModule(*module, &llvm::errs()));
+  EXPECT_TRUE(has_call("alloc_caller", "imp_dyn_ni"));
+  EXPECT_TRUE(has_call("alloc_caller", "imp_devirt_vt_dirty"));
+  EXPECT_TRUE(has_call("alloc_caller", "imp_alloc_copy"));
+  EXPECT_TRUE(has_call("alloc_caller", "imp_c_ffi_copy"));
+  EXPECT_TRUE(has_call("alloc_caller", "imp_bare_ind_copy"));
+  EXPECT_EQ(nullptr, module->getFunction("imp_dyn_ni.noalloc_checked_copy"));
+  EXPECT_EQ(nullptr,
+    module->getFunction("imp_devirt_vt_dirty.noalloc_checked_copy"));
+  EXPECT_EQ(nullptr,
+    module->getFunction("imp_alloc_copy.noalloc_checked_copy"));
+  EXPECT_EQ(nullptr,
+    module->getFunction("imp_c_ffi_copy.noalloc_checked_copy"));
+  EXPECT_EQ(nullptr,
+    module->getFunction("imp_bare_ind_copy.noalloc_checked_copy"));
+  EXPECT_TRUE(
+    has_call("alloc_caller", "imp_via_na_ni.noalloc_checked_copy"));
+  EXPECT_TRUE(
+    has_call("alloc_caller", "imp_via_tr_na_ni.noalloc_checked_copy"));
+  EXPECT_TRUE(
+    has_call("alloc_caller", "imp_ind_tr_na_ni.noalloc_checked_copy"));
+  EXPECT_TRUE(
+    has_call("alloc_caller", "imp_devirt_rec_na_ni.noalloc_checked_copy"));
+  EXPECT_TRUE(
+    has_call("alloc_caller", "imp_ind_na_ni.noalloc_checked_copy"));
 }
 
 TEST_F(NoAllocIRTest, InlineHeldCheckedTargetsInlinesAndReleasesTargetReach)
@@ -8903,7 +9166,10 @@ TEST_F(NoAllocIRTest, InlineHeldCheckedTargetsInlinesAndReleasesTargetReach)
     "define available_externally i64 @held_imp(ptr %p) unnamed_addr #3 {\n"
     "  ret i64 22\n"
     "}\n"
-    "define void @tr_callee(ptr %p) #0 { ret void }\n"
+    "define void @tr_callee(ptr %p) #0 {\n"
+    "  call void %p() \"pony.recorded_call\"=\"m_dyn\"\n"
+    "  ret void\n"
+    "}\n"
     "define void @tr_tup({ptr, i64} %t) #0 { ret void }\n"
     "define void @tr_held_inline(ptr %p) #7 { ret void }\n"
     "define void @tr_user_noinline(ptr %p) #8 { ret void }\n"
@@ -9001,16 +9267,6 @@ TEST_F(NoAllocIRTest, InlineHeldCheckedTargetsInlinesAndReleasesTargetReach)
   run_cgscc<pony::InlineHeldCheckedTargets>();
   EXPECT_FALSE(llvm::verifyModule(*module, &llvm::errs()));
 
-  auto has_call = [&](const char* caller, const char* callee)
-  {
-    for(auto& inst : llvm::instructions(*module->getFunction(caller)))
-      if(auto* cb = llvm::dyn_cast<llvm::CallBase>(&inst))
-        if(auto* c = cb->getCalledFunction())
-          if(c->getName() == callee)
-            return true;
-    return false;
-  };
-
   EXPECT_TRUE(has_call("checked_fn", "non_viable"));
   EXPECT_FALSE(has_call("checked_fn", "held_local"));
   EXPECT_FALSE(has_call("checked_fn", "held_imp"));
@@ -9019,15 +9275,10 @@ TEST_F(NoAllocIRTest, InlineHeldCheckedTargetsInlinesAndReleasesTargetReach)
   EXPECT_FALSE(has_call("checked_fn", "tr_tup"));
   EXPECT_FALSE(has_call("checked_fn", "tr_held_inline"));
   EXPECT_TRUE(has_call("checked_fn", "tr_user_noinline"));
-  EXPECT_TRUE(kept("checked_fn", "tr_user_noinline"));
-  bool user_noinline_kept_attr = false;
-  for(auto& inst : llvm::instructions(*module->getFunction("checked_fn")))
-    if(auto* cb = llvm::dyn_cast<llvm::CallBase>(&inst))
-      if(auto* c = cb->getCalledFunction())
-        if(c->getName() == "tr_user_noinline")
-          user_noinline_kept_attr =
-            cb->hasFnAttr(PONY_ATTR_TARGET_REACH_NOINLINE);
-  EXPECT_TRUE(user_noinline_kept_attr);
+  EXPECT_FALSE(kept("checked_fn", "tr_user_noinline"));
+  EXPECT_FALSE(has_tr_attr("checked_fn", "tr_user_noinline"));
+  EXPECT_TRUE(module->getFunction("tr_user_noinline")->hasFnAttribute(
+    llvm::Attribute::NoInline));
   auto* checked_fn = module->getFunction("checked_fn");
   EXPECT_FALSE(checked_fn->hasFnAttribute(llvm::Attribute::NoInline));
   EXPECT_FALSE(checked_fn->hasFnAttribute(llvm::Attribute::NoDuplicate));
@@ -9048,24 +9299,3457 @@ TEST_F(NoAllocIRTest, InlineHeldCheckedTargetsInlinesAndReleasesTargetReach)
   EXPECT_TRUE(has_call("mut_a", "mut_a") || has_call("mut_a", "mut_c"));
 }
 
+TEST_F(NoAllocIRTest, InlineHeldCheckedTargetsReleasesCleanParamForwarding)
+{
+  parse(
+    "%Desc = type { ptr, ptr }\n"
+    "%Obj = type { ptr }\n"
+    "@llvm.compiler.used = appending global [7 x ptr] "
+      "[ptr @detached_clean.copy, ptr @detached_bad.copy, "
+      " ptr @live_held.fallback, ptr @cyc_vt.noalloc_version, "
+      " ptr @noinline_vt.noalloc_version, ptr @noinline_imp.copy, "
+      " ptr @recheck_vt.noalloc_version], "
+      "section \"llvm.metadata\"\n"
+    "@clean_desc = available_externally constant %Desc "
+      "{ ptr null, ptr @clean_target }\n"
+    "@clean_inst = available_externally constant %Obj { ptr @clean_desc }\n"
+    "@detached_clean_desc = available_externally constant %Desc "
+      "{ ptr null, ptr @detached_clean }\n"
+    "@detached_clean_inst = available_externally constant %Obj "
+      "{ ptr @detached_clean_desc }\n"
+    "@live_held_desc = available_externally constant %Desc "
+      "{ ptr null, ptr @live_held }\n"
+    "@live_held_inst = available_externally constant %Obj "
+      "{ ptr @live_held_desc }\n"
+    "@cyc_desc = dso_local constant %Desc { ptr null, ptr @cyc_vt }\n"
+    "@cyc_inst = dso_local constant %Obj { ptr @cyc_desc }\n"
+    "@recheck_desc = dso_local constant %Desc { ptr null, ptr @recheck_vt }\n"
+    "@recheck_inst = dso_local constant %Obj { ptr @recheck_desc }\n"
+    "@clean_cyc_desc = available_externally constant %Desc "
+      "{ ptr null, ptr @clean_cyc_target }\n"
+    "@clean_cyc_inst = available_externally constant %Obj "
+      "{ ptr @clean_cyc_desc }\n"
+    "@after_rec_desc = available_externally constant %Desc "
+      "{ ptr null, ptr @after_rec_target }\n"
+    "@after_rec_inst = available_externally constant %Obj "
+      "{ ptr @after_rec_desc }\n"
+    "@ext_inst = external constant %Obj\n"
+    "@decl_only_desc = available_externally constant %Desc "
+      "{ ptr null, ptr @decl_only }\n"
+    "@decl_only_inst = available_externally constant %Obj "
+      "{ ptr @decl_only_desc }\n"
+    "@ffi_desc = available_externally constant %Desc "
+      "{ ptr null, ptr @ffi_target }\n"
+    "@ffi_inst = available_externally constant %Obj { ptr @ffi_desc }\n"
+    "@non_gen_desc = available_externally constant %Desc "
+      "{ ptr null, ptr @non_gen_target }\n"
+    "@non_gen_inst = available_externally constant %Obj "
+      "{ ptr @non_gen_desc }\n"
+    "@dyn_body_desc = available_externally constant %Desc "
+      "{ ptr null, ptr @dyn_body_target }\n"
+    "@dyn_body_inst = available_externally constant %Obj "
+      "{ ptr @dyn_body_desc }\n"
+    "@unimp_call_desc = available_externally constant %Desc "
+      "{ ptr null, ptr @calls_unimp_gen }\n"
+    "@unimp_call_inst = available_externally constant %Obj "
+      "{ ptr @unimp_call_desc }\n"
+    "@det_bad_call_desc = available_externally constant %Desc "
+      "{ ptr null, ptr @calls_detached_bad }\n"
+    "@det_bad_call_inst = available_externally constant %Obj "
+      "{ ptr @det_bad_call_desc }\n"
+    "@keep_all = constant [15 x ptr] "
+      "[ptr @noinline_vt.noalloc_version, ptr @noinline_imp.copy, "
+      " ptr @noinline_helper.noalloc_copy, ptr @held_caller, "
+      " ptr @local_noalloc_caller, ptr @neg_dynamic, ptr @neg_swap, "
+      " ptr @neg_volatile, ptr @neg_ext_desc, ptr @neg_decl_target, "
+      " ptr @neg_ffi_target, ptr @neg_non_gen, ptr @neg_dyn_body, "
+      " ptr @neg_unimp_gen_call, ptr @neg_scalar_only]\n"
+    "@keep_more = constant [7 x ptr] "
+      "[ptr @neg_det_bad_call, ptr @strip_zero_recorded, "
+      " ptr @strip_zero_rec_scalar, ptr @strip_zero_rec_held_inline, "
+      " ptr @clean_cyc_caller, ptr @after_rec_caller, "
+      " ptr @recheck_vt.noalloc_version]\n"
+    "declare void @detached_clean(ptr, ptr) #1\n"
+    "declare void @detached_bad(ptr, ptr) #1\n"
+    "declare void @decl_only(ptr, ptr) #1\n"
+    "declare void @unimp_gen_decl(ptr) #1\n"
+    "define available_externally void @ffi_target(ptr %j, ptr %b) #7 {\n"
+    "  ret void\n"
+    "}\n"
+    "define void @non_gen_target(ptr %j, ptr %b) { ret void }\n"
+    "define available_externally void @clean_target(ptr %j, ptr %b) #1 {\n"
+    "  ret void\n"
+    "}\n"
+    "define internal void @detached_clean.copy.spec(ptr %j, ptr %b) #4 "
+      "!pony.noalloc.checked_copy !0 {\n"
+    "  call void %b() \"pony.recorded_call\"=\"m_dyn\"\n"
+    "  ret void\n"
+    "}\n"
+    "define internal void @detached_clean.copy(ptr %j, ptr %b) #4 "
+      "!pony.noalloc.checked_copy !0 {\n"
+    "  ret void\n"
+    "}\n"
+    "define internal void @detached_bad.copy(ptr %j, ptr %b) #4 "
+      "!pony.noalloc.checked_copy !1 {\n"
+    "  call void %b() \"pony.recorded_call\"=\"m_dyn\"\n"
+    "  ret void\n"
+    "}\n"
+    // Fallback copy has an unresolved call to test live held-body precedence.
+    "define available_externally void @live_held(ptr %j, ptr %b) #2 {\n"
+    "  ret void\n"
+    "}\n"
+    "define internal void @live_held.fallback(ptr %j, ptr %b) #5 "
+      "!pony.noalloc.checked_copy !2 {\n"
+    "  call void %b() \"pony.recorded_call\"=\"m_dyn\"\n"
+    "  ret void\n"
+    "}\n"
+    "define void @clean_cyc_helper(ptr %b) #1 {\n"
+    "  call void @clean_cyc_helper(ptr %b)\n"
+    "  ret void\n"
+    "}\n"
+    "define available_externally void @clean_cyc_target(ptr %j, ptr %b) #1 {\n"
+    "  call void @clean_cyc_helper(ptr %b)\n"
+    "  ret void\n"
+    "}\n"
+    "define available_externally void @after_rec_target(ptr %j, ptr %b) #1 {\n"
+    "  call void @det_start(ptr %b, ptr %b) #6\n"
+    "  ret void\n"
+    "}\n"
+    "define void @dyn_body_target(ptr %j, ptr %b) #1 {\n"
+    "  call void %b() \"pony.recorded_call\"=\"m_dyn\"\n"
+    "  ret void\n"
+    "}\n"
+    "define void @calls_unimp_gen(ptr %j, ptr %b) #1 {\n"
+    "  call void @unimp_gen_decl(ptr %b)\n"
+    "  ret void\n"
+    "}\n"
+    "define void @calls_detached_bad(ptr %j, ptr %b) #1 {\n"
+    "  call void @detached_bad(ptr %j, ptr %b)\n"
+    "  ret void\n"
+    "}\n"
+    "define void @cyc_vt(ptr %j, ptr %b) #8 {\n"
+    "  call void %b() \"pony.recorded_call\"=\"m_dyn\"\n"
+    "  ret void\n"
+    "}\n"
+    "define internal void @cyc_vt.noalloc_version(ptr %j, ptr %b) #4 "
+      "!pony.noalloc.version !3 {\n"
+    "  call void @det_start(ptr @cyc_inst, ptr %b) #6\n"
+    "  ret void\n"
+    "}\n"
+    "define void @recheck_d7(ptr %b) #1 { ret void }\n"
+    "define void @recheck_d6(ptr %b) #1 {\n"
+    "  call void @recheck_d7(ptr %b)\n"
+    "  ret void\n"
+    "}\n"
+    "define void @recheck_d5(ptr %b) #1 {\n"
+    "  call void @recheck_d6(ptr %b)\n"
+    "  ret void\n"
+    "}\n"
+    "define void @recheck_d4(ptr %b) #1 {\n"
+    "  call void @recheck_d5(ptr %b)\n"
+    "  ret void\n"
+    "}\n"
+    "define void @recheck_d3(ptr %b) #1 {\n"
+    "  call void @recheck_d4(ptr %b)\n"
+    "  ret void\n"
+    "}\n"
+    "define void @recheck_d2(ptr %b) #1 {\n"
+    "  call void @recheck_d3(ptr %b)\n"
+    "  ret void\n"
+    "}\n"
+    "define available_externally void @recheck_held_d1(ptr %b) #2 {\n"
+    "  call void @recheck_d2(ptr %b)\n"
+    "  ret void\n"
+    "}\n"
+    "define void @recheck_vt(ptr %j, ptr %b) #8 {\n"
+    "  call void %b() \"pony.recorded_call\"=\"m_dyn\"\n"
+    "  ret void\n"
+    "}\n"
+    "define internal void @recheck_vt.noalloc_version(ptr %j, ptr %b) #4 "
+      "!pony.noalloc.version !6 {\n"
+    "  call void @det_start(ptr @recheck_inst, ptr %b) #6\n"
+    "  call void @recheck_held_d1(ptr %b)\n"
+    "  ret void\n"
+    "}\n"
+    "define void @det_start(ptr %j, ptr %b) #0 {\n"
+    "  %d = load ptr, ptr %j, align 8\n"
+    "  %slot = getelementptr inbounds i8, ptr %d, i64 8\n"
+    "  %fn = load ptr, ptr %slot, align 8\n"
+    "  call void %fn(ptr %j, ptr %b) \"pony.recorded_call\"=\"m_job\"\n"
+    "  ret void\n"
+    "}\n"
+    "define void @wrapper_start(ptr %j, ptr %b) #0 {\n"
+    "  call void @det_start(ptr %j, ptr %b) #6\n"
+    "  ret void\n"
+    "}\n"
+    "define void @vol_start(ptr %j, ptr %b) #0 {\n"
+    "  %d = load volatile ptr, ptr %j, align 8\n"
+    "  %slot = getelementptr inbounds i8, ptr %d, i64 8\n"
+    "  %fn = load ptr, ptr %slot, align 8\n"
+    "  call void %fn(ptr %j, ptr %b) \"pony.recorded_call\"=\"m_job\"\n"
+    "  ret void\n"
+    "}\n"
+    "define void @swap_start(ptr %j, ptr %other, ptr %b) #0 {\n"
+    "  %d = load ptr, ptr %j, align 8\n"
+    "  %slot = getelementptr inbounds i8, ptr %d, i64 8\n"
+    "  %fn = load ptr, ptr %slot, align 8\n"
+    "  call void %fn(ptr %j, ptr %b) \"pony.recorded_call\"=\"m_job\"\n"
+    "  call void @swap_start(ptr %other, ptr %j, ptr %b)\n"
+    "  ret void\n"
+    "}\n"
+    "define void @scalar_start(ptr %j, i64 %n) #0 {\n"
+    "  %d = load ptr, ptr %j, align 8\n"
+    "  %slot = getelementptr inbounds i8, ptr %d, i64 8\n"
+    "  %fn = load ptr, ptr %slot, align 8\n"
+    "  call void %fn(ptr %j, ptr null) \"pony.recorded_call\"=\"m_job\"\n"
+    "  ret void\n"
+    "}\n"
+    "define void @zero_rec_start(ptr %j, ptr %b) #0 { ret void }\n"
+    "define void @zero_rec_held_inline(ptr %j, ptr %b) #9 { ret void }\n"
+    "define void @noinline_vt(ptr %b) #8 { ret void }\n"
+    "define internal void @noinline_vt.noalloc_version(ptr %b) #4 "
+      "!pony.noalloc.version !4 {\n"
+    "  call void @det_start(ptr @clean_inst, ptr %b) #6\n"
+    "  call void @det_start(ptr @detached_clean_inst, ptr %b) #6\n"
+    "  call void @det_start(ptr @live_held_inst, ptr %b) #6\n"
+    "  call void @wrapper_start(ptr @clean_inst, ptr %b) #6\n"
+    "  ret void\n"
+    "}\n"
+    "declare void @noinline_imp({ptr, i64}) #8\n"
+    "define internal void @noinline_imp.copy({ptr, i64} %t) #4 "
+      "!pony.noalloc.checked_copy !5 {\n"
+    "  %p = extractvalue {ptr, i64} %t, 0\n"
+    "  call void @det_start(ptr @clean_inst, ptr %p) #6\n"
+    "  ret void\n"
+    "}\n"
+    "define internal void @noinline_helper.noalloc_copy(ptr %b) #4 {\n"
+    "  call void @det_start(ptr @clean_inst, ptr %b) #6\n"
+    "  ret void\n"
+    "}\n"
+    "define void @held_caller(ptr %b) #2 {\n"
+    "  call void @det_start(ptr @clean_inst, ptr %b) #6\n"
+    "  ret void\n"
+    "}\n"
+    "define void @local_noalloc_caller(ptr %b) #0 {\n"
+    "  call void @det_start(ptr @clean_inst, ptr %b) #6\n"
+    "  ret void\n"
+    "}\n"
+    "define internal void @clean_cyc_caller(ptr %b) #4 {\n"
+    "  call void @det_start(ptr @clean_cyc_inst, ptr %b) #6\n"
+    "  ret void\n"
+    "}\n"
+    "define internal void @after_rec_caller(ptr %b) #4 {\n"
+    "  call void @det_start(ptr @after_rec_inst, ptr %b) #6\n"
+    "  ret void\n"
+    "}\n"
+    "define internal void @neg_dynamic(ptr %j, ptr %b) #4 {\n"
+    "  call void @det_start(ptr %j, ptr %b) #6\n"
+    "  ret void\n"
+    "}\n"
+    "define internal void @neg_swap(ptr %other, ptr %b) #4 {\n"
+    "  call void @swap_start(ptr @clean_inst, ptr %other, ptr %b) #6\n"
+    "  ret void\n"
+    "}\n"
+    "define internal void @neg_volatile(ptr %b) #4 {\n"
+    "  call void @vol_start(ptr @clean_inst, ptr %b) #6\n"
+    "  ret void\n"
+    "}\n"
+    "define internal void @neg_ext_desc(ptr %b) #4 {\n"
+    "  call void @det_start(ptr @ext_inst, ptr %b) #6\n"
+    "  ret void\n"
+    "}\n"
+    "define internal void @neg_decl_target(ptr %b) #4 {\n"
+    "  call void @det_start(ptr @decl_only_inst, ptr %b) #6\n"
+    "  ret void\n"
+    "}\n"
+    "define internal void @neg_ffi_target(ptr %b) #4 {\n"
+    "  call void @det_start(ptr @ffi_inst, ptr %b) #6\n"
+    "  ret void\n"
+    "}\n"
+    "define internal void @neg_non_gen(ptr %b) #4 {\n"
+    "  call void @det_start(ptr @non_gen_inst, ptr %b) #6\n"
+    "  ret void\n"
+    "}\n"
+    "define internal void @neg_dyn_body(ptr %b) #4 {\n"
+    "  call void @det_start(ptr @dyn_body_inst, ptr %b) #6\n"
+    "  ret void\n"
+    "}\n"
+    "define internal void @neg_unimp_gen_call(ptr %b) #4 {\n"
+    "  call void @det_start(ptr @unimp_call_inst, ptr %b) #6\n"
+    "  ret void\n"
+    "}\n"
+    "define internal void @neg_det_bad_call(ptr %b) #4 {\n"
+    "  call void @det_start(ptr @det_bad_call_inst, ptr %b) #6\n"
+    "  ret void\n"
+    "}\n"
+    "define internal void @neg_scalar_only(i64 %n) #4 {\n"
+    "  call void @scalar_start(ptr @clean_inst, i64 %n) #6\n"
+    "  ret void\n"
+    "}\n"
+    "define internal void @strip_zero_recorded(ptr %b) #4 {\n"
+    "  call void @zero_rec_start(ptr @clean_inst, ptr %b) #6\n"
+    "  ret void\n"
+    "}\n"
+    "define internal void @strip_zero_rec_scalar(i64 %n) #4 {\n"
+    "  call void @zero_rec_start(ptr @clean_inst, ptr null) #6\n"
+    "  ret void\n"
+    "}\n"
+    "define internal void @strip_zero_rec_held_inline(ptr %b) #4 {\n"
+    "  call void @zero_rec_held_inline(ptr @clean_inst, ptr %b) #6\n"
+    "  ret void\n"
+    "}\n"
+    "attributes #0 = { \"pony.noalloc\" \"pony.generated\" }\n"
+    "attributes #1 = { \"pony.generated\" }\n"
+    "attributes #2 = { noinline noduplicate noipa \"pony.held_checked\"=\"\" "
+      "\"pony.virtual_target\"=\"live_held\" \"pony.generated\" }\n"
+    "attributes #4 = { noinline \"pony.checked_only\" \"pony.generated\" }\n"
+    "attributes #5 = { \"pony.checked_only\" \"pony.generated\" }\n"
+    "attributes #6 = { noinline \"pony.target_reach_noinline\" "
+      "\"pony.noalloc\" }\n"
+    "attributes #7 = { noinline \"pony.needs_ffi\" \"pony.generated\" }\n"
+    "attributes #8 = { noinline \"pony.virtual_target\"=\"vt\" "
+      "\"pony.generated\" }\n"
+    "attributes #9 = { noinline \"pony.held_inline\" \"pony.noalloc\" "
+      "\"pony.generated\" }\n"
+    "!0 = !{ptr @detached_clean}\n"
+    "!1 = !{ptr @detached_bad}\n"
+    "!2 = !{ptr @live_held}\n"
+    "!3 = !{ptr @cyc_vt}\n"
+    "!4 = !{ptr @noinline_vt}\n"
+    "!5 = !{ptr @noinline_imp}\n"
+    "!6 = !{ptr @recheck_vt}\n");
+  run_cgscc<pony::InlineHeldCheckedTargets>();
+  EXPECT_FALSE(llvm::verifyModule(*module, &llvm::errs()));
+
+  EXPECT_FALSE(has_call("noinline_vt.noalloc_version", "det_start"));
+  EXPECT_FALSE(has_call("noinline_vt.noalloc_version", "wrapper_start"));
+  EXPECT_FALSE(has_call("noinline_imp.copy", "det_start"));
+  EXPECT_FALSE(has_call("noinline_helper.noalloc_copy", "det_start"));
+  EXPECT_FALSE(has_call("held_caller", "det_start"));
+  EXPECT_FALSE(has_call("local_noalloc_caller", "det_start"));
+  EXPECT_FALSE(has_call("cyc_vt.noalloc_version", "det_start"));
+  EXPECT_FALSE(has_call("recheck_vt.noalloc_version", "recheck_held_d1"));
+  EXPECT_FALSE(has_call("recheck_vt.noalloc_version", "det_start"));
+  EXPECT_FALSE(has_call("clean_cyc_caller", "det_start"));
+  EXPECT_FALSE(has_call("after_rec_caller", "det_start"));
+
+  for(const char* caller : {"strip_zero_recorded", "strip_zero_rec_scalar"})
+    EXPECT_FALSE(has_call(caller, "zero_rec_start")) << caller;
+
+  EXPECT_TRUE(has_call("strip_zero_rec_held_inline", "zero_rec_held_inline"));
+  EXPECT_FALSE(kept("strip_zero_rec_held_inline", "zero_rec_held_inline"));
+  EXPECT_FALSE(
+    has_tr_attr("strip_zero_rec_held_inline", "zero_rec_held_inline"));
+
+  const std::pair<const char*, const char*> held_cases[] = {
+    {"neg_dynamic", "det_start"},
+    {"neg_swap", "swap_start"},
+    {"neg_volatile", "vol_start"},
+    {"neg_ext_desc", "det_start"},
+    {"neg_decl_target", "det_start"},
+    {"neg_ffi_target", "det_start"},
+    {"neg_non_gen", "det_start"},
+    {"neg_dyn_body", "det_start"},
+    {"neg_unimp_gen_call", "det_start"},
+    {"neg_det_bad_call", "det_start"},
+    {"neg_scalar_only", "scalar_start"},
+  };
+
+  for(const auto& [caller, callee] : held_cases)
+  {
+    EXPECT_TRUE(has_call(caller, callee)) << caller;
+    EXPECT_TRUE(kept(caller, callee)) << caller;
+    EXPECT_TRUE(has_tr_attr(caller, callee)) << caller;
+  }
+}
+
+TEST_F(NoAllocIRTest, InlineHeldCheckedTargetsStaleStripAndForwardingEdges)
+{
+  parse(
+    "declare ptr @pony_alloc_small(ptr, i32)\n"
+    "%Desc = type { ptr, ptr }\n"
+    "%Obj = type { ptr }\n"
+    "@llvm.compiler.used = appending global [1 x ptr] "
+      "[ptr @imp_ni_noalloc_rec.copy], section \"llvm.metadata\"\n"
+    "@clean_desc = available_externally constant %Desc "
+      "{ ptr null, ptr @clean_target }\n"
+    "@clean_inst = available_externally constant %Obj { ptr @clean_desc }\n"
+    "@ni_step_desc = available_externally constant %Desc "
+      "{ ptr null, ptr @ni_step }\n"
+    "@ni_step_inst = available_externally constant %Obj { ptr @ni_step_desc }\n"
+    "@held_step_desc = available_externally constant %Desc "
+      "{ ptr null, ptr @held_step }\n"
+    "@held_step_inst = available_externally constant %Obj "
+      "{ ptr @held_step_desc }\n"
+    "@nonviable_held_desc = available_externally constant %Desc "
+      "{ ptr null, ptr @nonviable_held }\n"
+    "@nonviable_held_inst = available_externally constant %Obj "
+      "{ ptr @nonviable_held_desc }\n"
+    "@unimp_noalloc_desc = available_externally constant %Desc "
+      "{ ptr null, ptr @unimp_noalloc_decl }\n"
+    "@unimp_noalloc_inst = available_externally constant %Obj "
+      "{ ptr @unimp_noalloc_desc }\n"
+    "@hop1_desc = available_externally constant %Desc "
+      "{ ptr null, ptr @hop_step1 }\n"
+    "@hop1_inst = available_externally constant %Obj { ptr @hop1_desc }\n"
+    "@hop2_desc = available_externally constant %Desc "
+      "{ ptr null, ptr @hop_step2 }\n"
+    "@hop2_inst = available_externally constant %Obj { ptr @hop2_desc }\n"
+    "@hop3_desc = available_externally constant %Desc "
+      "{ ptr null, ptr @hop_step3 }\n"
+    "@hop3_inst = available_externally constant %Obj { ptr @hop3_desc }\n"
+    "@hop4_desc = available_externally constant %Desc "
+      "{ ptr null, ptr @hop_step4 }\n"
+    "@hop4_inst = available_externally constant %Obj { ptr @hop4_desc }\n"
+    "@hop_leaf_desc = available_externally constant %Desc "
+      "{ ptr null, ptr @hop_leaf }\n"
+    "@hop_leaf_inst = available_externally constant %Obj "
+      "{ ptr @hop_leaf_desc }\n"
+    "@self_hop_desc = available_externally constant %Desc "
+      "{ ptr null, ptr @self_hop }\n"
+    "@self_hop_inst = available_externally constant %Obj "
+      "{ ptr @self_hop_desc }\n"
+    "@pair_objs = available_externally constant [2 x %Obj] "
+      "[%Obj { ptr null }, %Obj { ptr @clean_desc }]\n"
+    "@unbox_table = constant [1 x ptr] [ptr @unbox_wrap]\n"
+    "@keep_all = constant [23 x ptr] "
+      "[ptr @pos_stale_held, ptr @pos_stale_decl, "
+      " ptr @pos_stale_mixed_canrun, ptr @neg_unbox_wrapper, "
+      " ptr @pos_two_step_held, ptr @neg_two_step_noinline, "
+      " ptr @neg_two_step_plain_helper, ptr @neg_nonviable_held_step, "
+      " ptr @pos_tuple_insert, ptr @neg_tuple_overwrite, "
+      " ptr @pos_unimp_noalloc_target, ptr @strip_noalloc_copy_only_rec, "
+      " ptr @pos_local_noalloc_ni, ptr @pos_four_hop, ptr @neg_five_hop, "
+      " ptr @neg_decl_noalloc_tr, ptr @pos_decl_noalloc_skip, "
+      " ptr @pos_held_inline_root, ptr @strip_user_noinline_root, "
+      " ptr @strip_inner_user_noinline, ptr @pos_alloc_beats_arg, "
+      " ptr @pos_gep_freeze_cast, ptr @neg_indirect_tr]\n"
+    "@after_rec_noalloc_desc = available_externally constant %Desc "
+      "{ ptr null, ptr @after_rec_noalloc_target }\n"
+    "@after_rec_noalloc_inst = available_externally constant %Obj "
+      "{ ptr @after_rec_noalloc_desc }\n"
+    "@after_rec_noalloc_2hop_desc = available_externally constant %Desc "
+      "{ ptr null, ptr @after_rec_noalloc_2hop_target }\n"
+    "@after_rec_noalloc_2hop_inst = available_externally constant %Obj "
+      "{ ptr @after_rec_noalloc_2hop_desc }\n"
+    "@keep_more = constant [15 x ptr] "
+      "[ptr @neg_max_depth, ptr @pos_after_rec_noalloc, "
+      " ptr @neg_after_rec_noalloc_two_hop, "
+      " ptr @pos_indirect_tr_noalloc, ptr @pos_indirect_tr_user_ni, "
+      " ptr @pos_indirect_tr_non_noalloc, ptr @neg_indirect_tr_decl_na, "
+      " ptr @pos_inner_stale_tr, ptr @pos_diamond_memo, "
+      " ptr @pos_const_direct_cycle, ptr @neg_self_devirt_cycle, "
+      " ptr @pos_alloc_beats_arg_single, ptr @neg_stale_noalloc_no_canrun, "
+      " ptr @neg_unbox_wrapper_noaddr, ptr @neg_repeat_held_step]\n"
+    "declare void @stale_ext_decl(ptr) #1\n"
+    "declare void @unimp_noalloc_decl(ptr, ptr) #0\n"
+    "declare void @decl_noalloc_clean(ptr) #10\n"
+    "declare void @decl_noalloc_plain(ptr, ptr) #0\n"
+    "define available_externally void @clean_target(ptr %j, ptr %b) #1 {\n"
+    "  ret void\n"
+    "}\n"
+    "define void @unbox_wrap(ptr %b) #1 {\n"
+    "  call void @det_start(ptr %b, ptr %b)\n"
+    "  ret void\n"
+    "}\n"
+    "define void @unbox_wrap_noaddr(ptr %b) #1 {\n"
+    "  call void @det_start(ptr %b, ptr %b)\n"
+    "  ret void\n"
+    "}\n"
+    "define available_externally void @stale_held_callee(ptr %b) #2 {\n"
+    "  ret void\n"
+    "}\n"
+    "define void @det_start(ptr %j, ptr %b) #0 {\n"
+    "  %f = freeze ptr %j\n"
+    "  %bc = bitcast ptr %f to ptr\n"
+    "  %d = load ptr, ptr %bc, align 8\n"
+    "  %slot = getelementptr inbounds i8, ptr %d, i64 8\n"
+    "  %fn = load ptr, ptr %slot, align 8\n"
+    "  call void %fn(ptr %j, ptr %b) \"pony.recorded_call\"=\"m_job\"\n"
+    "  ret void\n"
+    "}\n"
+    "define void @gep_det_start(ptr %j, ptr %b) #0 {\n"
+    "  %bc = bitcast ptr %j to ptr\n"
+    "  %d = load ptr, ptr %bc, align 8\n"
+    "  %slot = getelementptr inbounds i8, ptr %d, i64 8\n"
+    "  %fn = load ptr, ptr %slot, align 8\n"
+    "  call void %fn(ptr %j, ptr %b) \"pony.recorded_call\"=\"m_j\"\n"
+    "  ret void\n"
+    "}\n"
+    "define void @gep_start(ptr %arr, ptr %b) #0 {\n"
+    "  %elem = getelementptr inbounds %Obj, ptr %arr, i64 1\n"
+    "  call void @gep_det_start(ptr %elem, ptr %b) #6\n"
+    "  ret void\n"
+    "}\n"
+    "define void @two_step_start(ptr %s, ptr %op, ptr %b) #0 {\n"
+    "  %d = load ptr, ptr %s, align 8\n"
+    "  %slot = getelementptr inbounds i8, ptr %d, i64 8\n"
+    "  %fn = load ptr, ptr %slot, align 8\n"
+    "  call void %fn(ptr %s, ptr %op, ptr %b) \"pony.recorded_call\"=\"m_s\"\n"
+    "  ret void\n"
+    "}\n"
+    "define void @ni_step(ptr %s, ptr %op, ptr %b) #8 {\n"
+    "  %d = load ptr, ptr %op, align 8\n"
+    "  %slot = getelementptr inbounds i8, ptr %d, i64 8\n"
+    "  %fn = load ptr, ptr %slot, align 8\n"
+    "  call void %fn(ptr %op, ptr %b) \"pony.recorded_call\"=\"m_op\"\n"
+    "  ret void\n"
+    "}\n"
+    "define available_externally void @held_step("
+      "ptr %s, ptr %op, ptr %b) #2 {\n"
+    "  %d = load ptr, ptr %op, align 8\n"
+    "  %slot = getelementptr inbounds i8, ptr %d, i64 8\n"
+    "  %fn = load ptr, ptr %slot, align 8\n"
+    "  call void %fn(ptr %op, ptr %b) \"pony.recorded_call\"=\"m_op\"\n"
+    "  ret void\n"
+    "}\n"
+    "define available_externally void @nonviable_held("
+      "ptr %s, ptr %op, ptr %b) #2 {\n"
+    "  %addr = select i1 true, ptr blockaddress(@nonviable_held, %go), "
+      "ptr blockaddress(@nonviable_held, %go)\n"
+    "  indirectbr ptr %addr, [label %go]\n"
+    "go:\n"
+    "  %d = load ptr, ptr %op, align 8\n"
+    "  %slot = getelementptr inbounds i8, ptr %d, i64 8\n"
+    "  %fn = load ptr, ptr %slot, align 8\n"
+    "  call void %fn(ptr %op, ptr %b) \"pony.recorded_call\"=\"m_op\"\n"
+    "  ret void\n"
+    "}\n"
+    "define void @plain_helper(ptr %op, ptr %b) #1 {\n"
+    "  %d = load ptr, ptr %op, align 8\n"
+    "  %slot = getelementptr inbounds i8, ptr %d, i64 8\n"
+    "  %fn = load ptr, ptr %slot, align 8\n"
+    "  call void %fn(ptr %op, ptr %b) \"pony.recorded_call\"=\"m_op\"\n"
+    "  ret void\n"
+    "}\n"
+    "define void @plain_helper_start(ptr %op, ptr %b) #0 {\n"
+    "  call void @plain_helper(ptr %op, ptr %b)\n"
+    "  ret void\n"
+    "}\n"
+    "define void @tuple_det_start({ptr, ptr} %t) #0 {\n"
+    "  %j = extractvalue {ptr, ptr} %t, 0\n"
+    "  %b = extractvalue {ptr, ptr} %t, 1\n"
+    "  %d = load ptr, ptr %j, align 8\n"
+    "  %slot = getelementptr inbounds i8, ptr %d, i64 8\n"
+    "  %fn = load ptr, ptr %slot, align 8\n"
+    "  call void %fn(ptr %j, ptr %b) \"pony.recorded_call\"=\"m_job\"\n"
+    "  ret void\n"
+    "}\n"
+    "define available_externally void @imp_ni_noalloc_rec(ptr %b) #10 {\n"
+    "  ret void\n"
+    "}\n"
+    "define internal void @imp_ni_noalloc_rec.copy(ptr %b) #4 "
+      "!pony.noalloc.checked_copy !0 {\n"
+    "  call void @clean_target(ptr @clean_inst, ptr %b) "
+      "\"pony.recorded_call\"=\"m_job\"\n"
+    "  ret void\n"
+    "}\n"
+    "define void @local_noalloc_ni(ptr %b) #10 {\n"
+    "  call void %b() \"pony.recorded_call\"=\"m_dyn\"\n"
+    "  ret void\n"
+    "}\n"
+    "define void @start_copy_only_rec(ptr %b) #0 {\n"
+    "  call void @imp_ni_noalloc_rec(ptr %b)\n"
+    "  ret void\n"
+    "}\n"
+    "define void @start_local_noalloc_ni(ptr %j, ptr %b) #0 {\n"
+    "  call void @local_noalloc_ni(ptr %b)\n"
+    "  call void @clean_target(ptr %j, ptr %b) \"pony.recorded_call\"=\"m_j\"\n"
+    "  ret void\n"
+    "}\n"
+    "define available_externally void @hop_leaf("
+      "ptr %a, ptr %b, ptr %c, ptr %d, ptr %e, ptr %x) #2 {\n"
+    "  ret void\n"
+    "}\n"
+    "define available_externally void @hop_step1("
+      "ptr %a, ptr %b, ptr %c, ptr %d, ptr %e, ptr %x) #2 {\n"
+    "  %desc = load ptr, ptr %a, align 8\n"
+    "  %slot = getelementptr inbounds i8, ptr %desc, i64 8\n"
+    "  %fn = load ptr, ptr %slot, align 8\n"
+    "  call void %fn(ptr %b, ptr %c, ptr %d, ptr %e, ptr null, ptr %x) "
+      "\"pony.recorded_call\"=\"m_hop\"\n"
+    "  ret void\n"
+    "}\n"
+    "define available_externally void @hop_step2("
+      "ptr %a, ptr %b, ptr %c, ptr %d, ptr %e, ptr %x) #2 {\n"
+    "  %desc = load ptr, ptr %a, align 8\n"
+    "  %slot = getelementptr inbounds i8, ptr %desc, i64 8\n"
+    "  %fn = load ptr, ptr %slot, align 8\n"
+    "  call void %fn(ptr %b, ptr %c, ptr %d, ptr %e, ptr null, ptr %x) "
+      "\"pony.recorded_call\"=\"m_hop\"\n"
+    "  ret void\n"
+    "}\n"
+    "define available_externally void @hop_step3("
+      "ptr %a, ptr %b, ptr %c, ptr %d, ptr %e, ptr %x) #2 {\n"
+    "  %desc = load ptr, ptr %a, align 8\n"
+    "  %slot = getelementptr inbounds i8, ptr %desc, i64 8\n"
+    "  %fn = load ptr, ptr %slot, align 8\n"
+    "  call void %fn(ptr %b, ptr %c, ptr %d, ptr %e, ptr null, ptr %x) "
+      "\"pony.recorded_call\"=\"m_hop\"\n"
+    "  ret void\n"
+    "}\n"
+    "define available_externally void @hop_step4("
+      "ptr %a, ptr %b, ptr %c, ptr %d, ptr %e, ptr %x) #2 {\n"
+    "  %desc = load ptr, ptr %a, align 8\n"
+    "  %slot = getelementptr inbounds i8, ptr %desc, i64 8\n"
+    "  %fn = load ptr, ptr %slot, align 8\n"
+    "  call void %fn(ptr %b, ptr %c, ptr %d, ptr %e, ptr null, ptr %x) "
+      "\"pony.recorded_call\"=\"m_hop\"\n"
+    "  ret void\n"
+    "}\n"
+    "define void @hop_start("
+      "ptr %a, ptr %b, ptr %c, ptr %d, ptr %e, ptr %x) #0 {\n"
+    "  %desc = load ptr, ptr %a, align 8\n"
+    "  %slot = getelementptr inbounds i8, ptr %desc, i64 8\n"
+    "  %fn = load ptr, ptr %slot, align 8\n"
+    "  call void %fn(ptr %b, ptr %c, ptr %d, ptr %e, ptr null, ptr %x) "
+      "\"pony.recorded_call\"=\"m_hop\"\n"
+    "  ret void\n"
+    "}\n"
+    "define available_externally void @self_hop(ptr %s, ptr %b) #2 {\n"
+    "  %desc = load ptr, ptr %s, align 8\n"
+    "  %slot = getelementptr inbounds i8, ptr %desc, i64 8\n"
+    "  %fn = load ptr, ptr %slot, align 8\n"
+    "  call void %fn(ptr %s, ptr %b) \"pony.recorded_call\"=\"m_sh\"\n"
+    "  ret void\n"
+    "}\n"
+    "define void @self_hop_start(ptr %s, ptr %b) #0 {\n"
+    "  %desc = load ptr, ptr %s, align 8\n"
+    "  %slot = getelementptr inbounds i8, ptr %desc, i64 8\n"
+    "  %fn = load ptr, ptr %slot, align 8\n"
+    "  call void %fn(ptr %s, ptr %b) \"pony.recorded_call\"=\"m_sh\"\n"
+    "  ret void\n"
+    "}\n"
+    "define available_externally void @const_cyc_helper(ptr %j, ptr %b) #2 {\n"
+    "  call void @const_cyc_helper(ptr %j, ptr %b)\n"
+    "  ret void\n"
+    "}\n"
+    "define available_externally void @const_cyc_start(ptr %j, ptr %b) #0 {\n"
+    "  call void @clean_target(ptr %j, ptr %b) \"pony.recorded_call\"=\"m_j\"\n"
+    "  call void @const_cyc_helper(ptr %j, ptr %b)\n"
+    "  ret void\n"
+    "}\n"
+    "define void @diamond_mid(ptr %j, ptr %b) #1 {\n"
+    "  call void @clean_target(ptr %j, ptr %b) \"pony.recorded_call\"=\"m_j\"\n"
+    "  ret void\n"
+    "}\n"
+    "define void @diamond_start(ptr %j, ptr %b) #0 {\n"
+    "  call void @diamond_mid(ptr %j, ptr %b)\n"
+    "  call void @diamond_mid(ptr %j, ptr %b)\n"
+    "  ret void\n"
+    "}\n"
+    "define available_externally void @inner_stale_start("
+      "ptr %j, ptr %b) #0 {\n"
+    "  call void @held_step(ptr @held_step_inst, ptr @clean_inst, ptr %b) #9\n"
+    "  call void @clean_target(ptr %j, ptr %b) \"pony.recorded_call\"=\"m_j\"\n"
+    "  ret void\n"
+    "}\n"
+    "define void @start_decl_noalloc_tr(ptr %b) #0 {\n"
+    "  call void @decl_noalloc_plain(ptr @clean_inst, ptr %b) #6\n"
+    "  call void @clean_target(ptr @clean_inst, ptr %b) "
+      "\"pony.recorded_call\"=\"m_j\"\n"
+    "  ret void\n"
+    "}\n"
+    "define void @start_decl_noalloc_skip(ptr %b) #0 {\n"
+    "  call void @decl_noalloc_clean(ptr %b)\n"
+    "  call void @clean_target(ptr @clean_inst, ptr %b) "
+      "\"pony.recorded_call\"=\"m_j\"\n"
+    "  ret void\n"
+    "}\n"
+    "define void @held_inline_start(ptr %j, ptr %b) #11 {\n"
+    "  call void @clean_target(ptr %j, ptr %b) \"pony.recorded_call\"=\"m_j\"\n"
+    "  ret void\n"
+    "}\n"
+    "define void @user_noinline_start(ptr %j, ptr %b) #10 {\n"
+    "  call void @clean_target(ptr %j, ptr %b) \"pony.recorded_call\"=\"m_j\"\n"
+    "  ret void\n"
+    "}\n"
+    "define available_externally void @inner_user_ni_start("
+      "ptr %j, ptr %b) #0 {\n"
+    "  call void @user_noinline_start(ptr %j, ptr %b) #6\n"
+    "  ret void\n"
+    "}\n"
+    "define void @indirect_tr_start(ptr %fn, ptr %b) #0 {\n"
+    "  call void @clean_target(ptr @clean_inst, ptr %b) "
+      "\"pony.recorded_call\"=\"m_j\"\n"
+    "  call void %fn(ptr %b) #6\n"
+    "  ret void\n"
+    "}\n"
+    "define void @indirect_tr_eval(ptr %fn, ptr %j, ptr %b) #0 {\n"
+    "  call void %fn(ptr %j, ptr %b) #12\n"
+    "  ret void\n"
+    "}\n"
+    "define void @d8(ptr %b) #1 {\n"
+    "  call void @clean_target(ptr @clean_inst, ptr %b) "
+      "\"pony.recorded_call\"=\"m_j\"\n"
+    "  ret void\n"
+    "}\n"
+    "define void @d7(ptr %b) #1 { call void @d8(ptr %b)\n ret void }\n"
+    "define void @d6(ptr %b) #1 { call void @d7(ptr %b)\n ret void }\n"
+    "define void @d5(ptr %b) #1 { call void @d6(ptr %b)\n ret void }\n"
+    "define void @d4(ptr %b) #1 { call void @d5(ptr %b)\n ret void }\n"
+    "define void @d3(ptr %b) #1 { call void @d4(ptr %b)\n ret void }\n"
+    "define void @d2(ptr %b) #1 { call void @d3(ptr %b)\n ret void }\n"
+    "define void @d1(ptr %b) #1 { call void @d2(ptr %b)\n ret void }\n"
+    "define void @depth_start(ptr %b) #0 { call void @d1(ptr %b)\n ret void }\n"
+    "define available_externally void @after_rec_noalloc_target("
+      "ptr %j, ptr %b) #1 {\n"
+    "  call void @det_start(ptr @clean_inst, ptr %b)\n"
+    "  ret void\n"
+    "}\n"
+    "define available_externally void @after_rec_noalloc_2hop_target("
+      "ptr %j, ptr %b) #1 {\n"
+    "  call void @two_step_start(ptr @held_step_inst, ptr @clean_inst, "
+      "ptr %b)\n"
+    "  ret void\n"
+    "}\n"
+    "define internal void @pos_stale_held(ptr %b) #4 {\n"
+    "  call void @stale_held_callee(ptr %b) #9\n"
+    "  ret void\n"
+    "}\n"
+    "define internal void @pos_stale_decl(ptr %b) #4 {\n"
+    "  call void @stale_ext_decl(ptr %b) #9\n"
+    "  ret void\n"
+    "}\n"
+    "define internal void @pos_stale_mixed_canrun(ptr %b) #4 {\n"
+    "  call void @stale_ext_decl(ptr %b) #12\n"
+    "  ret void\n"
+    "}\n"
+    "define internal void @neg_stale_noalloc_no_canrun(ptr %b) #4 {\n"
+    "  call void @stale_ext_decl(ptr %b) #6\n"
+    "  ret void\n"
+    "}\n"
+    "define internal void @neg_unbox_wrapper(ptr %b) #4 {\n"
+    "  call void @unbox_wrap(ptr %b) #12\n"
+    "  ret void\n"
+    "}\n"
+    "define internal void @neg_unbox_wrapper_noaddr(ptr %b) #4 {\n"
+    "  call void @unbox_wrap_noaddr(ptr %b) #12\n"
+    "  ret void\n"
+    "}\n"
+    "define internal void @pos_two_step_held(ptr %b) #4 {\n"
+    "  call void @two_step_start(ptr @held_step_inst, ptr @clean_inst, "
+      "ptr %b) #6\n"
+    "  ret void\n"
+    "}\n"
+    "define internal void @neg_two_step_noinline(ptr %b) #4 {\n"
+    "  call void @two_step_start(ptr @ni_step_inst, ptr @clean_inst, "
+      "ptr %b) #6\n"
+    "  ret void\n"
+    "}\n"
+    "define internal void @neg_two_step_plain_helper(ptr %b) #4 {\n"
+    "  call void @plain_helper_start(ptr @clean_inst, ptr %b) #6\n"
+    "  ret void\n"
+    "}\n"
+    "define internal void @neg_nonviable_held_step(ptr %b) #4 {\n"
+    "  call void @two_step_start(ptr @nonviable_held_inst, ptr @clean_inst, "
+      "ptr %b) #6\n"
+    "  ret void\n"
+    "}\n"
+    "define internal void @pos_tuple_insert(ptr %b) #4 {\n"
+    "  %t0 = insertvalue {ptr, ptr} poison, ptr @clean_inst, 0\n"
+    "  %t1 = insertvalue {ptr, ptr} %t0, ptr %b, 1\n"
+    "  call void @tuple_det_start({ptr, ptr} %t1) #6\n"
+    "  ret void\n"
+    "}\n"
+    "define internal void @neg_tuple_overwrite(ptr %b) #4 {\n"
+    "  %t0 = insertvalue {ptr, ptr} poison, ptr @clean_inst, 0\n"
+    "  %t1 = insertvalue {ptr, ptr} %t0, ptr %b, 0\n"
+    "  call void @tuple_det_start({ptr, ptr} %t1) #6\n"
+    "  ret void\n"
+    "}\n"
+    "define internal void @pos_unimp_noalloc_target(ptr %b) #4 {\n"
+    "  call void @det_start(ptr @unimp_noalloc_inst, ptr %b) #6\n"
+    "  ret void\n"
+    "}\n"
+    "define internal void @strip_noalloc_copy_only_rec(ptr %b) #4 {\n"
+    "  call void @start_copy_only_rec(ptr %b) #6\n"
+    "  ret void\n"
+    "}\n"
+    "define internal void @pos_local_noalloc_ni(ptr %b) #4 {\n"
+    "  call void @start_local_noalloc_ni(ptr @clean_inst, ptr %b) #6\n"
+    "  ret void\n"
+    "}\n"
+    "define internal void @pos_four_hop(ptr %b) #4 {\n"
+    "  call void @hop_start(ptr @hop1_inst, ptr @hop2_inst, ptr @hop3_inst, "
+      "ptr @hop_leaf_inst, ptr null, ptr %b) #6\n"
+    "  ret void\n"
+    "}\n"
+    "define internal void @neg_five_hop(ptr %b) #4 {\n"
+    "  call void @hop_start(ptr @hop1_inst, ptr @hop2_inst, ptr @hop3_inst, "
+      "ptr @hop4_inst, ptr @hop_leaf_inst, ptr %b) #6\n"
+    "  ret void\n"
+    "}\n"
+    "define internal void @neg_repeat_held_step(ptr %b) #4 {\n"
+    "  call void @hop_start(ptr @hop1_inst, ptr @hop1_inst, "
+      "ptr @hop_leaf_inst, ptr null, ptr null, ptr %b) #6\n"
+    "  ret void\n"
+    "}\n"
+    "define internal void @neg_decl_noalloc_tr(ptr %b) #4 {\n"
+    "  call void @start_decl_noalloc_tr(ptr %b) #6\n"
+    "  ret void\n"
+    "}\n"
+    "define internal void @pos_decl_noalloc_skip(ptr %b) #4 {\n"
+    "  call void @start_decl_noalloc_skip(ptr %b) #6\n"
+    "  ret void\n"
+    "}\n"
+    "define internal void @pos_held_inline_root(ptr %b) #4 {\n"
+    "  call void @held_inline_start(ptr @clean_inst, ptr %b) #6\n"
+    "  ret void\n"
+    "}\n"
+    "define internal void @strip_user_noinline_root(ptr %b) #4 {\n"
+    "  call void @user_noinline_start(ptr @clean_inst, ptr %b) #6\n"
+    "  ret void\n"
+    "}\n"
+    "define internal void @strip_inner_user_noinline(ptr %b) #4 {\n"
+    "  call void @inner_user_ni_start(ptr @clean_inst, ptr %b) #6\n"
+    "  ret void\n"
+    "}\n"
+    "define internal void @pos_alloc_beats_arg(ptr %ctx, ptr %dyn_j) #4 {\n"
+    "  %p = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+    "  call void @det_start(ptr %dyn_j, ptr %p) #6\n"
+    "  ret void\n"
+    "}\n"
+    "define internal void @pos_alloc_beats_arg_single("
+      "i1 %cond, ptr %ctx, ptr %b) #4 {\n"
+    "  %p = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+    "  %sel = select i1 %cond, ptr %p, ptr %b\n"
+    "  call void @det_start(ptr %b, ptr %sel) #6\n"
+    "  ret void\n"
+    "}\n"
+    "define internal void @pos_gep_freeze_cast(ptr %b) #4 {\n"
+    "  call void @gep_start(ptr @pair_objs, ptr %b) #6\n"
+    "  ret void\n"
+    "}\n"
+    "define internal void @neg_indirect_tr(ptr %fn, ptr %b) #4 {\n"
+    "  call void @indirect_tr_start(ptr %fn, ptr %b) #6\n"
+    "  ret void\n"
+    "}\n"
+    "define internal void @pos_indirect_tr_noalloc(ptr %b) #4 {\n"
+    "  call void @indirect_tr_eval(ptr @det_start, ptr @clean_inst, "
+      "ptr %b) #6\n"
+    "  ret void\n"
+    "}\n"
+    "define internal void @pos_indirect_tr_user_ni(ptr %b) #4 {\n"
+    "  call void @indirect_tr_eval(ptr @user_noinline_start, "
+      "ptr @clean_inst, ptr %b) #6\n"
+    "  ret void\n"
+    "}\n"
+    "define internal void @pos_indirect_tr_non_noalloc(ptr %b) #4 {\n"
+    "  call void @indirect_tr_eval(ptr @clean_target, ptr @clean_inst, "
+      "ptr %b) #6\n"
+    "  ret void\n"
+    "}\n"
+    "define internal void @neg_indirect_tr_decl_na(ptr %b) #4 {\n"
+    "  call void @indirect_tr_eval(ptr @decl_noalloc_plain, "
+      "ptr @clean_inst, ptr %b) #6\n"
+    "  ret void\n"
+    "}\n"
+    "define internal void @pos_inner_stale_tr(ptr %b) #4 {\n"
+    "  call void @inner_stale_start(ptr @clean_inst, ptr %b) #6\n"
+    "  ret void\n"
+    "}\n"
+    "define internal void @pos_diamond_memo(ptr %b) #4 {\n"
+    "  call void @diamond_start(ptr @clean_inst, ptr %b) #6\n"
+    "  ret void\n"
+    "}\n"
+    "define internal void @pos_const_direct_cycle(ptr %b) #4 {\n"
+    "  call void @const_cyc_start(ptr @clean_inst, ptr %b) #6\n"
+    "  ret void\n"
+    "}\n"
+    "define internal void @neg_self_devirt_cycle(ptr %b) #4 {\n"
+    "  call void @self_hop_start(ptr @self_hop_inst, ptr %b) #6\n"
+    "  ret void\n"
+    "}\n"
+    "define internal void @neg_max_depth(ptr %b) #4 {\n"
+    "  call void @depth_start(ptr %b) #6\n"
+    "  ret void\n"
+    "}\n"
+    "define internal void @pos_after_rec_noalloc(ptr %b) #4 {\n"
+    "  call void @det_start(ptr @after_rec_noalloc_inst, ptr %b) #6\n"
+    "  ret void\n"
+    "}\n"
+    "define internal void @neg_after_rec_noalloc_two_hop(ptr %b) #4 {\n"
+    "  call void @det_start(ptr @after_rec_noalloc_2hop_inst, ptr %b) #6\n"
+    "  ret void\n"
+    "}\n"
+    "attributes #0 = { \"pony.noalloc\" \"pony.generated\" }\n"
+    "attributes #1 = { \"pony.generated\" }\n"
+    "attributes #2 = { noinline noduplicate noipa \"pony.held_checked\"=\"\" "
+      "\"pony.virtual_target\"=\"vt\" \"pony.generated\" }\n"
+    "attributes #4 = { noinline \"pony.checked_only\" \"pony.generated\" }\n"
+    "attributes #6 = { noinline \"pony.target_reach_noinline\" "
+      "\"pony.noalloc\" }\n"
+    "attributes #8 = { noinline \"pony.virtual_target\"=\"vt\" "
+      "\"pony.generated\" }\n"
+    "attributes #9 = { noinline \"pony.target_reach_noinline\" }\n"
+    "attributes #10 = { noinline \"pony.noalloc\" \"pony.generated\" }\n"
+    "attributes #11 = { noinline \"pony.held_inline\" \"pony.noalloc\" "
+      "\"pony.generated\" }\n"
+    "attributes #12 = { noinline \"pony.target_reach_noinline\" "
+      "\"pony.noalloc\" \"pony.can_run_noalloc\" }\n"
+    "!0 = !{ptr @imp_ni_noalloc_rec}\n");
+  run_cgscc<pony::InlineHeldCheckedTargets>();
+  EXPECT_FALSE(llvm::verifyModule(*module, &llvm::errs()));
+
+  EXPECT_FALSE(has_call("pos_stale_held", "stale_held_callee"));
+
+  const std::pair<const char*, const char*> strip_only_cases[] = {
+    {"pos_stale_decl", "stale_ext_decl"},
+    {"pos_stale_mixed_canrun", "stale_ext_decl"},
+    {"strip_user_noinline_root", "user_noinline_start"},
+  };
+
+  for(const auto& [caller, callee] : strip_only_cases)
+  {
+    EXPECT_TRUE(has_call(caller, callee)) << caller;
+    EXPECT_FALSE(kept(caller, callee)) << caller;
+    EXPECT_FALSE(has_tr_attr(caller, callee)) << caller;
+  }
+
+  EXPECT_FALSE(has_call("strip_inner_user_noinline", "inner_user_ni_start"));
+  EXPECT_TRUE(has_call("strip_inner_user_noinline", "user_noinline_start"));
+  EXPECT_FALSE(kept("strip_inner_user_noinline", "user_noinline_start"));
+  EXPECT_FALSE(has_tr_attr("strip_inner_user_noinline", "user_noinline_start"));
+  EXPECT_FALSE(has_call("strip_noalloc_copy_only_rec", "start_copy_only_rec"));
+  EXPECT_TRUE(has_call("strip_noalloc_copy_only_rec", "imp_ni_noalloc_rec"));
+
+  EXPECT_FALSE(has_call("pos_two_step_held", "two_step_start"));
+  EXPECT_FALSE(has_call("pos_tuple_insert", "tuple_det_start"));
+  EXPECT_FALSE(has_call("pos_unimp_noalloc_target", "det_start"));
+  EXPECT_FALSE(has_call("pos_local_noalloc_ni", "start_local_noalloc_ni"));
+  EXPECT_FALSE(has_call("pos_four_hop", "hop_start"));
+  EXPECT_FALSE(has_call("pos_decl_noalloc_skip", "start_decl_noalloc_skip"));
+  EXPECT_FALSE(has_call("pos_held_inline_root", "held_inline_start"));
+  EXPECT_FALSE(has_call("pos_alloc_beats_arg", "det_start"));
+  EXPECT_FALSE(has_call("pos_alloc_beats_arg_single", "det_start"));
+  EXPECT_FALSE(has_call("pos_gep_freeze_cast", "gep_start"));
+  EXPECT_FALSE(has_call("pos_after_rec_noalloc", "det_start"));
+  EXPECT_FALSE(has_call("pos_indirect_tr_noalloc", "indirect_tr_eval"));
+  EXPECT_FALSE(has_call("pos_indirect_tr_user_ni", "indirect_tr_eval"));
+  EXPECT_FALSE(has_call("pos_indirect_tr_non_noalloc", "indirect_tr_eval"));
+  EXPECT_FALSE(has_call("pos_inner_stale_tr", "inner_stale_start"));
+  EXPECT_FALSE(has_call("pos_diamond_memo", "diamond_start"));
+  EXPECT_FALSE(has_call("pos_const_direct_cycle", "const_cyc_start"));
+
+  const std::pair<const char*, const char*> held_cases[] = {
+    {"neg_stale_noalloc_no_canrun", "stale_ext_decl"},
+    {"neg_unbox_wrapper", "unbox_wrap"},
+    {"neg_unbox_wrapper_noaddr", "unbox_wrap_noaddr"},
+    {"neg_two_step_noinline", "two_step_start"},
+    {"neg_two_step_plain_helper", "plain_helper_start"},
+    {"neg_nonviable_held_step", "two_step_start"},
+    {"neg_tuple_overwrite", "tuple_det_start"},
+    {"neg_five_hop", "hop_start"},
+    {"neg_decl_noalloc_tr", "start_decl_noalloc_tr"},
+    {"neg_indirect_tr", "indirect_tr_start"},
+    {"neg_indirect_tr_decl_na", "indirect_tr_eval"},
+    {"neg_self_devirt_cycle", "self_hop_start"},
+    {"neg_max_depth", "depth_start"},
+    {"neg_after_rec_noalloc_two_hop", "det_start"},
+    {"neg_repeat_held_step", "hop_start"},
+  };
+
+  for(const auto& [caller, callee] : held_cases)
+  {
+    EXPECT_TRUE(has_call(caller, callee)) << caller;
+    EXPECT_TRUE(kept(caller, callee)) << caller;
+    EXPECT_TRUE(has_tr_attr(caller, callee)) << caller;
+  }
+}
+
+TEST_F(NoAllocIRTest, InlineHeldCheckedTargetsInlineBudgetsAndRecheck)
+{
+  // 63 earlier inlines leave 1 inline in the 64-inline per-function budget, so
+  // a 2-inline parameter-forwarded PONY_ATTR_TARGET_REACH_NOINLINE chain must
+  // be re-checked and stay held.
+  std::string budget_ir =
+    "%Desc = type { ptr, ptr }\n"
+    "%Obj = type { ptr }\n"
+    "@clean_desc = available_externally constant %Desc "
+      "{ ptr null, ptr @clean_target }\n"
+    "@clean_inst = available_externally constant %Obj { ptr @clean_desc }\n"
+    "@held_step_desc = available_externally constant %Desc "
+      "{ ptr null, ptr @held_step }\n"
+    "@held_step_inst = available_externally constant %Obj "
+      "{ ptr @held_step_desc }\n"
+    "@keep_budget = constant [1 x ptr] [ptr @budget_caller]\n"
+    "define available_externally void @tiny_held() #2 { ret void }\n"
+    "define available_externally void @clean_target(ptr %j, ptr %b) #1 {\n"
+    "  ret void\n"
+    "}\n"
+    "define available_externally void @held_step("
+      "ptr %s, ptr %op, ptr %b) #2 {\n"
+    "  %d = load ptr, ptr %op, align 8\n"
+    "  %slot = getelementptr inbounds i8, ptr %d, i64 8\n"
+    "  %fn = load ptr, ptr %slot, align 8\n"
+    "  call void %fn(ptr %op, ptr %b) \"pony.recorded_call\"=\"m_op\"\n"
+    "  ret void\n"
+    "}\n"
+    "define void @two_step_start(ptr %s, ptr %op, ptr %b) #0 {\n"
+    "  %d = load ptr, ptr %s, align 8\n"
+    "  %slot = getelementptr inbounds i8, ptr %d, i64 8\n"
+    "  %fn = load ptr, ptr %slot, align 8\n"
+    "  call void %fn(ptr %s, ptr %op, ptr %b) \"pony.recorded_call\"=\"m_s\"\n"
+    "  ret void\n"
+    "}\n"
+    "define internal void @budget_caller(ptr %b) #4 {\n";
+  for(int i = 0; i < 63; ++i)
+    budget_ir += "  call void @tiny_held()\n";
+  budget_ir +=
+    "  call void @two_step_start(ptr @held_step_inst, ptr @clean_inst, "
+      "ptr %b) #6\n"
+    "  ret void\n"
+    "}\n"
+    "attributes #0 = { \"pony.noalloc\" \"pony.generated\" }\n"
+    "attributes #1 = { \"pony.generated\" }\n"
+    "attributes #2 = { noinline noduplicate noipa \"pony.held_checked\"=\"\" "
+      "\"pony.virtual_target\"=\"vt\" \"pony.generated\" }\n"
+    "attributes #4 = { noinline \"pony.checked_only\" \"pony.generated\" }\n"
+    "attributes #6 = { noinline \"pony.target_reach_noinline\" "
+      "\"pony.noalloc\" }\n";
+  parse(budget_ir.c_str());
+  run_cgscc<pony::InlineHeldCheckedTargets>();
+  EXPECT_FALSE(llvm::verifyModule(*module, &llvm::errs()));
+  EXPECT_FALSE(has_call("budget_caller", "tiny_held"));
+  EXPECT_TRUE(has_call("budget_caller", "two_step_start"));
+  EXPECT_TRUE(kept("budget_caller", "two_step_start"));
+  EXPECT_TRUE(has_tr_attr("budget_caller", "two_step_start"));
+
+  // Diamond memoization budget boundary: 60 earlier inlines leave 4 inlines
+  // (diamond_held_start + first diamond_held_mid + held_step + second
+  // diamond_held_mid), so the memoized held_step inside the second
+  // diamond_held_mid exceeds the 64-inline cap; 59 earlier inlines fit.
+  std::string diamond_budget_ir =
+    "%Desc = type { ptr, ptr }\n"
+    "%Obj = type { ptr }\n"
+    "@clean_desc = available_externally constant %Desc "
+      "{ ptr null, ptr @clean_target }\n"
+    "@clean_inst = available_externally constant %Obj { ptr @clean_desc }\n"
+    "@held_step_desc = available_externally constant %Desc "
+      "{ ptr null, ptr @held_step }\n"
+    "@held_step_inst = available_externally constant %Obj "
+      "{ ptr @held_step_desc }\n"
+    "@keep_db = constant [2 x ptr] "
+      "[ptr @diamond_budget_caller, ptr @diamond_budget_ok_caller]\n"
+    "define available_externally void @tiny_held() #2 { ret void }\n"
+    "define available_externally void @clean_target(ptr %j, ptr %b) #1 {\n"
+    "  ret void\n"
+    "}\n"
+    "define available_externally void @held_step("
+      "ptr %s, ptr %op, ptr %b) #2 {\n"
+    "  %d = load ptr, ptr %op, align 8\n"
+    "  %slot = getelementptr inbounds i8, ptr %d, i64 8\n"
+    "  %fn = load ptr, ptr %slot, align 8\n"
+    "  call void %fn(ptr %op, ptr %b) \"pony.recorded_call\"=\"m_op\"\n"
+    "  ret void\n"
+    "}\n"
+    "define available_externally void @diamond_held_mid(ptr %b) #2 {\n"
+    "  %d = load ptr, ptr @held_step_inst, align 8\n"
+    "  %slot = getelementptr inbounds i8, ptr %d, i64 8\n"
+    "  %fn = load ptr, ptr %slot, align 8\n"
+    "  call void %fn(ptr @held_step_inst, ptr @clean_inst, ptr %b) "
+      "\"pony.recorded_call\"=\"m_s\"\n"
+    "  ret void\n"
+    "}\n"
+    "define available_externally void @diamond_held_start(ptr %b) #0 {\n"
+    "  call void @diamond_held_mid(ptr %b)\n"
+    "  call void @diamond_held_mid(ptr %b)\n"
+    "  ret void\n"
+    "}\n"
+    "define internal void @diamond_budget_caller(ptr %b) #4 {\n";
+  for(int i = 0; i < 60; ++i)
+    diamond_budget_ir += "  call void @tiny_held()\n";
+  diamond_budget_ir +=
+    "  call void @diamond_held_start(ptr %b) #6\n"
+    "  ret void\n"
+    "}\n"
+    "define internal void @diamond_budget_ok_caller(ptr %b) #4 {\n";
+  for(int i = 0; i < 59; ++i)
+    diamond_budget_ir += "  call void @tiny_held()\n";
+  diamond_budget_ir +=
+    "  call void @diamond_held_start(ptr %b) #6\n"
+    "  ret void\n"
+    "}\n"
+    "attributes #0 = { \"pony.noalloc\" \"pony.generated\" }\n"
+    "attributes #1 = { \"pony.generated\" }\n"
+    "attributes #2 = { noinline noduplicate noipa \"pony.held_checked\"=\"\" "
+      "\"pony.virtual_target\"=\"vt\" \"pony.generated\" }\n"
+    "attributes #4 = { noinline \"pony.checked_only\" \"pony.generated\" }\n"
+    "attributes #6 = { noinline \"pony.target_reach_noinline\" "
+      "\"pony.noalloc\" }\n";
+  parse(diamond_budget_ir.c_str());
+  run_cgscc<pony::InlineHeldCheckedTargets>();
+  EXPECT_FALSE(llvm::verifyModule(*module, &llvm::errs()));
+  EXPECT_FALSE(has_call("diamond_budget_caller", "tiny_held"));
+  EXPECT_TRUE(has_call("diamond_budget_caller", "diamond_held_start"));
+  EXPECT_TRUE(kept("diamond_budget_caller", "diamond_held_start"));
+  EXPECT_TRUE(has_tr_attr("diamond_budget_caller", "diamond_held_start"));
+  EXPECT_FALSE(has_call("diamond_budget_ok_caller", "tiny_held"));
+  EXPECT_FALSE(has_call("diamond_budget_ok_caller", "diamond_held_start"));
+
+  // Releasing a target-reach call when an earlier inline reveals a local heap
+  // allocation while exhausting the transitive parameter-forwarding budget.
+  std::string upgrade_budget_ir =
+    "declare ptr @pony_alloc_small(ptr, i32)\n"
+    "%Desc = type { ptr, ptr }\n"
+    "%Obj = type { ptr }\n"
+    "@clean_desc = available_externally constant %Desc "
+      "{ ptr null, ptr @clean_target }\n"
+    "@clean_inst = available_externally constant %Obj { ptr @clean_desc }\n"
+    "@held_step_desc = available_externally constant %Desc "
+      "{ ptr null, ptr @held_step }\n"
+    "@held_step_inst = available_externally constant %Obj "
+      "{ ptr @held_step_desc }\n"
+    "@keep_up = constant [1 x ptr] [ptr @upgrade_budget_caller]\n"
+    "define available_externally void @tiny_held() #2 { ret void }\n"
+    "define available_externally ptr @held_ret_alloc(ptr %ctx) #2 {\n"
+    "  %p = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+    "  ret ptr %p\n"
+    "}\n"
+    "define available_externally void @clean_target(ptr %j, ptr %b) #1 {\n"
+    "  ret void\n"
+    "}\n"
+    "define available_externally void @held_step("
+      "ptr %s, ptr %op, ptr %b) #2 {\n"
+    "  %d = load ptr, ptr %op, align 8\n"
+    "  %slot = getelementptr inbounds i8, ptr %d, i64 8\n"
+    "  %fn = load ptr, ptr %slot, align 8\n"
+    "  call void %fn(ptr %op, ptr %b) \"pony.recorded_call\"=\"m_op\"\n"
+    "  ret void\n"
+    "}\n"
+    "define void @two_step_up(ptr %s, ptr %op, ptr %p, ptr %b) #0 {\n"
+    "  %d = load ptr, ptr %s, align 8\n"
+    "  %slot = getelementptr inbounds i8, ptr %d, i64 8\n"
+    "  %fn = load ptr, ptr %slot, align 8\n"
+    "  call void %fn(ptr %s, ptr %op, ptr %p) \"pony.recorded_call\"=\"m_s\"\n"
+    "  ret void\n"
+    "}\n"
+    "define internal void @upgrade_budget_caller(ptr %ctx, ptr %b) #4 {\n";
+  for(int i = 0; i < 62; ++i)
+    upgrade_budget_ir += "  call void @tiny_held()\n";
+  upgrade_budget_ir +=
+    "  %p = call ptr @held_ret_alloc(ptr %ctx)\n"
+    "  call void @two_step_up(ptr @held_step_inst, ptr @clean_inst, "
+      "ptr %p, ptr %b) #6\n"
+    "  ret void\n"
+    "}\n"
+    "attributes #0 = { \"pony.noalloc\" \"pony.generated\" }\n"
+    "attributes #1 = { \"pony.generated\" }\n"
+    "attributes #2 = { noinline noduplicate noipa \"pony.held_checked\"=\"\" "
+      "\"pony.virtual_target\"=\"vt\" \"pony.generated\" }\n"
+    "attributes #4 = { noinline \"pony.checked_only\" \"pony.generated\" }\n"
+    "attributes #6 = { noinline \"pony.target_reach_noinline\" "
+      "\"pony.noalloc\" }\n";
+  parse(upgrade_budget_ir.c_str());
+  run_cgscc<pony::InlineHeldCheckedTargets>();
+  EXPECT_FALSE(llvm::verifyModule(*module, &llvm::errs()));
+  EXPECT_FALSE(has_call("upgrade_budget_caller", "tiny_held"));
+  EXPECT_FALSE(has_call("upgrade_budget_caller", "held_ret_alloc"));
+  EXPECT_FALSE(has_call("upgrade_budget_caller", "two_step_up"));
+
+  // A parameter-forwarded alloca-backed call that runs out of transitive inline
+  // budget must still be reconsidered when a later held inline stores a local
+  // heap allocation into that alloca.
+  std::string recheck_noninv_ir =
+    "declare ptr @pony_alloc_small(ptr, i32)\n"
+    "%Desc = type { ptr, ptr }\n"
+    "%Obj = type { ptr }\n"
+    "@clean_desc = available_externally constant %Desc "
+      "{ ptr null, ptr @clean_target }\n"
+    "@clean_inst = available_externally constant %Obj { ptr @clean_desc }\n"
+    "@held_s1_desc = available_externally constant %Desc "
+      "{ ptr null, ptr @held_s1 }\n"
+    "@held_s1_inst = available_externally constant %Obj { ptr @held_s1_desc }\n"
+    "@held_s2_desc = available_externally constant %Desc "
+      "{ ptr null, ptr @held_s2 }\n"
+    "@held_s2_inst = available_externally constant %Obj { ptr @held_s2_desc }\n"
+    "@keep_rn = constant [1 x ptr] [ptr @recheck_noninv_budget_caller]\n"
+    "define available_externally void @tiny_held() #2 { ret void }\n"
+    "define available_externally void @held_store_alloc("
+      "ptr %ctx, ptr %slot) #2 {\n"
+    "  %p = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+    "  store ptr %p, ptr %slot, align 8\n"
+    "  ret void\n"
+    "}\n"
+    "define available_externally void @clean_target(ptr %j, ptr %b) #1 {\n"
+    "  ret void\n"
+    "}\n"
+    "define available_externally void @held_s2("
+      "ptr %s2, ptr %op, ptr %b) #2 {\n"
+    "  %d = load ptr, ptr %op, align 8\n"
+    "  %slot = getelementptr inbounds i8, ptr %d, i64 8\n"
+    "  %fn = load ptr, ptr %slot, align 8\n"
+    "  call void %fn(ptr %op, ptr %b) \"pony.recorded_call\"=\"m_op\"\n"
+    "  ret void\n"
+    "}\n"
+    "define available_externally void @held_s1("
+      "ptr %s1, ptr %s2, ptr %op, ptr %b) #2 {\n"
+    "  %d = load ptr, ptr %s2, align 8\n"
+    "  %slot = getelementptr inbounds i8, ptr %d, i64 8\n"
+    "  %fn = load ptr, ptr %slot, align 8\n"
+    "  call void %fn(ptr %s2, ptr %op, ptr %b) "
+      "\"pony.recorded_call\"=\"m_s2\"\n"
+    "  ret void\n"
+    "}\n"
+    "define void @three_step_up("
+      "ptr %s1, ptr %s2, ptr %op, ptr %b) #0 {\n"
+    "  %d = load ptr, ptr %s1, align 8\n"
+    "  %slot = getelementptr inbounds i8, ptr %d, i64 8\n"
+    "  %fn = load ptr, ptr %slot, align 8\n"
+    "  call void %fn(ptr %s1, ptr %s2, ptr %op, ptr %b) "
+      "\"pony.recorded_call\"=\"m_s1\"\n"
+    "  ret void\n"
+    "}\n"
+    "define internal void @recheck_noninv_budget_caller("
+      "ptr %ctx, ptr %b) #4 {\n"
+    "  %slot = alloca ptr, align 8\n"
+    "  store ptr %b, ptr %slot, align 8\n";
+  for(int i = 0; i < 62; ++i)
+    recheck_noninv_ir += "  call void @tiny_held()\n";
+  recheck_noninv_ir +=
+    "  %p = load ptr, ptr %slot, align 8\n"
+    "  call void @three_step_up(ptr @held_s1_inst, ptr @held_s2_inst, "
+      "ptr @clean_inst, ptr %p) #6\n"
+    "  call void @held_store_alloc(ptr %ctx, ptr %slot)\n"
+    "  ret void\n"
+    "}\n"
+    "attributes #0 = { \"pony.noalloc\" \"pony.generated\" }\n"
+    "attributes #1 = { \"pony.generated\" }\n"
+    "attributes #2 = { noinline noduplicate noipa \"pony.held_checked\"=\"\" "
+      "\"pony.virtual_target\"=\"vt\" \"pony.generated\" }\n"
+    "attributes #4 = { noinline \"pony.checked_only\" \"pony.generated\" }\n"
+    "attributes #6 = { noinline \"pony.target_reach_noinline\" "
+      "\"pony.noalloc\" }\n";
+  parse(recheck_noninv_ir.c_str());
+  run_cgscc<pony::InlineHeldCheckedTargets>();
+  EXPECT_FALSE(llvm::verifyModule(*module, &llvm::errs()));
+  EXPECT_FALSE(has_call("recheck_noninv_budget_caller", "tiny_held"));
+  EXPECT_FALSE(has_call("recheck_noninv_budget_caller", "held_store_alloc"));
+  EXPECT_FALSE(has_call("recheck_noninv_budget_caller", "three_step_up"));
+
+  // Optional StripInline calls must not starve a later held inline near the
+  // 64-inline per-function cap.
+  std::string strip_prio_ir =
+    "%Desc = type { ptr, ptr }\n"
+    "%Obj = type { ptr }\n"
+    "@clean_desc = available_externally constant %Desc "
+      "{ ptr null, ptr @clean_target }\n"
+    "@clean_inst = available_externally constant %Obj { ptr @clean_desc }\n"
+    "@held_step_desc = available_externally constant %Desc "
+      "{ ptr null, ptr @held_step }\n"
+    "@held_step_inst = available_externally constant %Obj "
+      "{ ptr @held_step_desc }\n"
+    "@keep_sp = constant [1 x ptr] [ptr @strip_priority_budget_caller]\n"
+    "define available_externally void @tiny_held() #2 { ret void }\n"
+    "define available_externally void @stale_plain_clean() #1 { ret void }\n"
+    "define available_externally void @clean_target(ptr %j, ptr %b) #1 {\n"
+    "  ret void\n"
+    "}\n"
+    "define available_externally void @held_step("
+      "ptr %s, ptr %op, ptr %b) #2 {\n"
+    "  %d = load ptr, ptr %op, align 8\n"
+    "  %slot = getelementptr inbounds i8, ptr %d, i64 8\n"
+    "  %fn = load ptr, ptr %slot, align 8\n"
+    "  call void %fn(ptr %op, ptr %b) \"pony.recorded_call\"=\"m_op\"\n"
+    "  ret void\n"
+    "}\n"
+    "define available_externally void @strip_prio_start("
+      "ptr %s, ptr %op, ptr %b) #0 {\n"
+    "  call void @stale_plain_clean() #9\n"
+    "  call void @stale_plain_clean() #9\n"
+    "  %d = load ptr, ptr %s, align 8\n"
+    "  %slot = getelementptr inbounds i8, ptr %d, i64 8\n"
+    "  %fn = load ptr, ptr %slot, align 8\n"
+    "  call void %fn(ptr %s, ptr %op, ptr %b) \"pony.recorded_call\"=\"m_s\"\n"
+    "  ret void\n"
+    "}\n"
+    "define internal void @strip_priority_budget_caller(ptr %b) #4 {\n";
+  for(int i = 0; i < 61; ++i)
+    strip_prio_ir += "  call void @tiny_held()\n";
+  strip_prio_ir +=
+    "  call void @strip_prio_start(ptr @held_step_inst, ptr @clean_inst, "
+      "ptr %b) #6\n"
+    "  ret void\n"
+    "}\n"
+    "attributes #0 = { \"pony.noalloc\" \"pony.generated\" }\n"
+    "attributes #1 = { \"pony.generated\" }\n"
+    "attributes #2 = { noinline noduplicate noipa \"pony.held_checked\"=\"\" "
+      "\"pony.virtual_target\"=\"vt\" \"pony.generated\" }\n"
+    "attributes #4 = { noinline \"pony.checked_only\" \"pony.generated\" }\n"
+    "attributes #6 = { noinline \"pony.target_reach_noinline\" "
+      "\"pony.noalloc\" }\n"
+    "attributes #9 = { noinline \"pony.target_reach_noinline\" }\n";
+  parse(strip_prio_ir.c_str());
+  run_cgscc<pony::InlineHeldCheckedTargets>();
+  EXPECT_FALSE(llvm::verifyModule(*module, &llvm::errs()));
+  EXPECT_FALSE(has_call("strip_priority_budget_caller", "tiny_held"));
+  EXPECT_FALSE(has_call("strip_priority_budget_caller", "strip_prio_start"));
+  EXPECT_FALSE(has_call("strip_priority_budget_caller", "held_step"));
+
+  // A hop-capped (hop 4) PONY_ATTR_HELD_CHECKED callee still consumes inline
+  // budget in InlineHeldCheckedTargets::run, so 59 prior inlines must hold a
+  // 6-inline chain while 58 prior inlines fit.
+  std::string hop_cap_budget_ir =
+    "%Desc = type { ptr, ptr }\n"
+    "%Obj = type { ptr }\n"
+    "@clean_desc = available_externally constant %Desc "
+      "{ ptr null, ptr @clean_target }\n"
+    "@clean_inst = available_externally constant %Obj { ptr @clean_desc }\n"
+    "@held_step_desc = available_externally constant %Desc "
+      "{ ptr null, ptr @held_step }\n"
+    "@held_step_inst = available_externally constant %Obj "
+      "{ ptr @held_step_desc }\n"
+    "@hc4_desc = available_externally constant %Desc { ptr null, ptr @hc4 }\n"
+    "@hc4_inst = available_externally constant %Obj { ptr @hc4_desc }\n"
+    "@hc3_desc = available_externally constant %Desc { ptr null, ptr @hc3 }\n"
+    "@hc3_inst = available_externally constant %Obj { ptr @hc3_desc }\n"
+    "@hc2_desc = available_externally constant %Desc { ptr null, ptr @hc2 }\n"
+    "@hc2_inst = available_externally constant %Obj { ptr @hc2_desc }\n"
+    "@hc1_desc = available_externally constant %Desc { ptr null, ptr @hc1 }\n"
+    "@hc1_inst = available_externally constant %Obj { ptr @hc1_desc }\n"
+    "@keep_hc = constant [2 x ptr] "
+      "[ptr @hop_cap_held_budget_hold, ptr @hop_cap_held_budget_ok]\n"
+    "define available_externally void @tiny_held() #2 { ret void }\n"
+    "define available_externally void @clean_target(ptr %j, ptr %b) #1 {\n"
+    "  ret void\n"
+    "}\n"
+    "define available_externally void @held_step("
+      "ptr %s, ptr %op, ptr %b) #2 {\n"
+    "  %d = load ptr, ptr %op, align 8\n"
+    "  %slot = getelementptr inbounds i8, ptr %d, i64 8\n"
+    "  %fn = load ptr, ptr %slot, align 8\n"
+    "  call void %fn(ptr %op, ptr %b) \"pony.recorded_call\"=\"m_op\"\n"
+    "  ret void\n"
+    "}\n"
+    "define available_externally void @hc4(ptr %s, ptr %b) #2 { ret void }\n"
+    "define available_externally void @hc3(ptr %s, ptr %b) #2 {\n"
+    "  %d = load ptr, ptr @hc4_inst, align 8\n"
+    "  %slot = getelementptr inbounds i8, ptr %d, i64 8\n"
+    "  %fn = load ptr, ptr %slot, align 8\n"
+    "  call void %fn(ptr @hc4_inst, ptr %b) \"pony.recorded_call\"=\"m_h\"\n"
+    "  ret void\n"
+    "}\n"
+    "define available_externally void @hc2(ptr %s, ptr %b) #2 {\n"
+    "  %d = load ptr, ptr @hc3_inst, align 8\n"
+    "  %slot = getelementptr inbounds i8, ptr %d, i64 8\n"
+    "  %fn = load ptr, ptr %slot, align 8\n"
+    "  call void %fn(ptr @hc3_inst, ptr %b) \"pony.recorded_call\"=\"m_h\"\n"
+    "  ret void\n"
+    "}\n"
+    "define available_externally void @hc1(ptr %s, ptr %b) #2 {\n"
+    "  %d = load ptr, ptr @hc2_inst, align 8\n"
+    "  %slot = getelementptr inbounds i8, ptr %d, i64 8\n"
+    "  %fn = load ptr, ptr %slot, align 8\n"
+    "  call void %fn(ptr @hc2_inst, ptr %b) \"pony.recorded_call\"=\"m_h\"\n"
+    "  ret void\n"
+    "}\n"
+    "define available_externally void @hc_start(ptr %j, ptr %b) #0 {\n"
+    "  %d = load ptr, ptr %j, align 8\n"
+    "  %slot = getelementptr inbounds i8, ptr %d, i64 8\n"
+    "  %fn = load ptr, ptr %slot, align 8\n"
+    "  call void %fn(ptr %j, ptr %b) \"pony.recorded_call\"=\"m_h\"\n"
+    "  call void @held_step(ptr @held_step_inst, ptr @clean_inst, ptr %b)\n"
+    "  ret void\n"
+    "}\n"
+    "define internal void @hop_cap_held_budget_hold(ptr %b) #4 {\n";
+  for(int i = 0; i < 59; ++i)
+    hop_cap_budget_ir += "  call void @tiny_held()\n";
+  hop_cap_budget_ir +=
+    "  call void @hc_start(ptr @hc1_inst, ptr %b) #6\n"
+    "  ret void\n"
+    "}\n"
+    "define internal void @hop_cap_held_budget_ok(ptr %b) #4 {\n";
+  for(int i = 0; i < 58; ++i)
+    hop_cap_budget_ir += "  call void @tiny_held()\n";
+  hop_cap_budget_ir +=
+    "  call void @hc_start(ptr @hc1_inst, ptr %b) #6\n"
+    "  ret void\n"
+    "}\n"
+    "attributes #0 = { \"pony.noalloc\" \"pony.generated\" }\n"
+    "attributes #1 = { \"pony.generated\" }\n"
+    "attributes #2 = { noinline noduplicate noipa \"pony.held_checked\"=\"\" "
+      "\"pony.virtual_target\"=\"vt\" \"pony.generated\" }\n"
+    "attributes #4 = { noinline \"pony.checked_only\" \"pony.generated\" }\n"
+    "attributes #6 = { noinline \"pony.target_reach_noinline\" "
+      "\"pony.noalloc\" }\n";
+  parse(hop_cap_budget_ir.c_str());
+  run_cgscc<pony::InlineHeldCheckedTargets>();
+  EXPECT_FALSE(llvm::verifyModule(*module, &llvm::errs()));
+  EXPECT_FALSE(has_call("hop_cap_held_budget_hold", "tiny_held"));
+  EXPECT_TRUE(has_call("hop_cap_held_budget_hold", "hc_start"));
+  EXPECT_TRUE(kept("hop_cap_held_budget_hold", "hc_start"));
+  EXPECT_TRUE(has_tr_attr("hop_cap_held_budget_hold", "hc_start"));
+  EXPECT_FALSE(has_call("hop_cap_held_budget_ok", "tiny_held"));
+  EXPECT_FALSE(has_call("hop_cap_held_budget_ok", "hc_start"));
+  EXPECT_FALSE(has_call("hop_cap_held_budget_ok", "held_step"));
+
+  // Instruction-count caps: single callee > MAX_INLINE_CALLEE_INSTS (2000),
+  // ArgReleased recheck on MAX_INLINED_INSTS_PER_FN (8000) with inlines < 64,
+  // and diamond VerifiedState::insts_used boundary.
+  auto make_adds = [](unsigned count)
+  {
+    std::string body;
+    for(unsigned i = 0; i < count; ++i)
+      body += "  %v" + std::to_string(i) + " = add i64 1, 2\n";
+    return body;
+  };
+  std::string inst_budget_ir =
+    "%Desc = type { ptr, ptr }\n"
+    "%Obj = type { ptr }\n"
+    "@clean_desc = available_externally constant %Desc "
+      "{ ptr null, ptr @clean_target }\n"
+    "@clean_inst = available_externally constant %Obj { ptr @clean_desc }\n"
+    "@med_held_desc = available_externally constant %Desc "
+      "{ ptr null, ptr @med_held }\n"
+    "@med_held_inst = available_externally constant %Obj "
+      "{ ptr @med_held_desc }\n"
+    "@keep_ib = constant [5 x ptr] "
+      "[ptr @inst_cap_single_callee, ptr @inst_cap_recheck_hold, "
+      " ptr @inst_cap_recheck_ok, ptr @inst_diamond_hold, "
+      " ptr @inst_diamond_ok]\n"
+    "define available_externally void @clean_target(ptr %j, ptr %b) #1 {\n"
+    "  ret void\n"
+    "}\n"
+    "define available_externally void @big_held() #2 {\n" +
+    make_adds(1900) +
+    "  ret void\n"
+    "}\n"
+    "define available_externally void @huge_callee(ptr %j, ptr %b) #0 {\n" +
+    make_adds(2001) +
+    "  %d = load ptr, ptr %j, align 8\n"
+    "  %slot = getelementptr inbounds i8, ptr %d, i64 8\n"
+    "  %fn = load ptr, ptr %slot, align 8\n"
+    "  call void %fn(ptr %j, ptr %b) \"pony.recorded_call\"=\"m_j\"\n"
+    "  ret void\n"
+    "}\n"
+    "define available_externally void @med_held("
+      "ptr %s, ptr %op, ptr %b) #2 {\n" +
+    make_adds(205) +
+    "  %d = load ptr, ptr %op, align 8\n"
+    "  %slot = getelementptr inbounds i8, ptr %d, i64 8\n"
+    "  %fn = load ptr, ptr %slot, align 8\n"
+    "  call void %fn(ptr %op, ptr %b) \"pony.recorded_call\"=\"m_op\"\n"
+    "  ret void\n"
+    "}\n"
+    "define available_externally void @med_start("
+      "ptr %s, ptr %op, ptr %b) #0 {\n" +
+    make_adds(205) +
+    "  %d = load ptr, ptr %s, align 8\n"
+    "  %slot = getelementptr inbounds i8, ptr %d, i64 8\n"
+    "  %fn = load ptr, ptr %slot, align 8\n"
+    "  call void %fn(ptr %s, ptr %op, ptr %b) \"pony.recorded_call\"=\"m_s\"\n"
+    "  ret void\n"
+    "}\n"
+    "define available_externally void @dia_inst_mid(ptr %b) #2 {\n" +
+    make_adds(20) +
+    "  %d = load ptr, ptr @med_held_inst, align 8\n"
+    "  %slot = getelementptr inbounds i8, ptr %d, i64 8\n"
+    "  %fn = load ptr, ptr %slot, align 8\n"
+    "  call void %fn(ptr @med_held_inst, ptr @clean_inst, ptr %b) "
+      "\"pony.recorded_call\"=\"m_s\"\n"
+    "  ret void\n"
+    "}\n"
+    "define available_externally void @dia_inst_start(ptr %b) #0 {\n"
+    "  call void @dia_inst_mid(ptr %b)\n"
+    "  call void @dia_inst_mid(ptr %b)\n"
+    "  ret void\n"
+    "}\n"
+    "define internal void @inst_cap_single_callee(ptr %b) #4 {\n"
+    "  call void @huge_callee(ptr @clean_inst, ptr %b) #6\n"
+    "  ret void\n"
+    "}\n"
+    "define internal void @inst_cap_recheck_hold(ptr %b) #4 {\n"
+    "  call void @big_held()\n"
+    "  call void @big_held()\n"
+    "  call void @big_held()\n"
+    "  call void @big_held()\n"
+    "  call void @med_start(ptr @med_held_inst, ptr @clean_inst, ptr %b) #6\n"
+    "  ret void\n"
+    "}\n"
+    "define internal void @inst_cap_recheck_ok(ptr %b) #4 {\n"
+    "  call void @big_held()\n"
+    "  call void @big_held()\n"
+    "  call void @big_held()\n"
+    "  call void @med_start(ptr @med_held_inst, ptr @clean_inst, ptr %b) #6\n"
+    "  ret void\n"
+    "}\n"
+    "define internal void @inst_diamond_hold(ptr %b) #4 {\n"
+    "  call void @big_held()\n"
+    "  call void @big_held()\n"
+    "  call void @big_held()\n"
+    "  call void @big_held()\n"
+    "  call void @dia_inst_start(ptr %b) #6\n"
+    "  ret void\n"
+    "}\n"
+    "define internal void @inst_diamond_ok(ptr %b) #4 {\n"
+    "  call void @big_held()\n"
+    "  call void @big_held()\n"
+    "  call void @big_held()\n"
+    "  call void @dia_inst_start(ptr %b) #6\n"
+    "  ret void\n"
+    "}\n"
+    "attributes #0 = { \"pony.noalloc\" \"pony.generated\" }\n"
+    "attributes #1 = { \"pony.generated\" }\n"
+    "attributes #2 = { noinline noduplicate noipa \"pony.held_checked\"=\"\" "
+      "\"pony.virtual_target\"=\"vt\" \"pony.generated\" }\n"
+    "attributes #4 = { noinline \"pony.checked_only\" \"pony.generated\" }\n"
+    "attributes #6 = { noinline \"pony.target_reach_noinline\" "
+      "\"pony.noalloc\" }\n";
+  parse(inst_budget_ir.c_str());
+  run_cgscc<pony::InlineHeldCheckedTargets>();
+  EXPECT_FALSE(llvm::verifyModule(*module, &llvm::errs()));
+  EXPECT_TRUE(has_call("inst_cap_single_callee", "huge_callee"));
+  EXPECT_TRUE(kept("inst_cap_single_callee", "huge_callee"));
+  EXPECT_TRUE(has_tr_attr("inst_cap_single_callee", "huge_callee"));
+  EXPECT_FALSE(has_call("inst_cap_recheck_hold", "big_held"));
+  EXPECT_TRUE(has_call("inst_cap_recheck_hold", "med_start"));
+  EXPECT_TRUE(kept("inst_cap_recheck_hold", "med_start"));
+  EXPECT_TRUE(has_tr_attr("inst_cap_recheck_hold", "med_start"));
+  EXPECT_FALSE(has_call("inst_cap_recheck_ok", "big_held"));
+  EXPECT_FALSE(has_call("inst_cap_recheck_ok", "med_start"));
+  EXPECT_FALSE(has_call("inst_cap_recheck_ok", "med_held"));
+  EXPECT_FALSE(has_call("inst_diamond_hold", "big_held"));
+  EXPECT_TRUE(has_call("inst_diamond_hold", "dia_inst_start"));
+  EXPECT_TRUE(kept("inst_diamond_hold", "dia_inst_start"));
+  EXPECT_TRUE(has_tr_attr("inst_diamond_hold", "dia_inst_start"));
+  EXPECT_FALSE(has_call("inst_diamond_ok", "big_held"));
+  EXPECT_FALSE(has_call("inst_diamond_ok", "dia_inst_start"));
+
+  // Exposed is_held calls must run before newly-spliced after_recorded
+  // ArgReleased calls so unbudgeted ArgReleased calls cannot starve them
+  // under either MAX_INLINES_PER_FN (64) or MAX_INLINED_INSTS_PER_FN (8000).
+  std::string arg_prio_ir =
+    "%Desc = type { ptr, ptr }\n"
+    "%Obj = type { ptr }\n"
+    "@clean_desc = available_externally constant %Desc "
+      "{ ptr null, ptr @clean_target }\n"
+    "@clean_inst = available_externally constant %Obj { ptr @clean_desc }\n"
+    "@op1_desc = available_externally constant %Desc "
+      "{ ptr null, ptr @op1_held }\n"
+    "@op1_inst = available_externally constant %Obj { ptr @op1_desc }\n"
+    "@op2_desc = available_externally constant %Desc "
+      "{ ptr null, ptr @op2_held }\n"
+    "@op2_inst = available_externally constant %Obj { ptr @op2_desc }\n"
+    "@op1_big_desc = available_externally constant %Desc "
+      "{ ptr null, ptr @op1_held_big }\n"
+    "@op1_big_inst = available_externally constant %Obj { ptr @op1_big_desc }\n"
+    "@op2_big_desc = available_externally constant %Desc "
+      "{ ptr null, ptr @op2_held_big }\n"
+    "@op2_big_inst = available_externally constant %Obj { ptr @op2_big_desc }\n"
+    "@keep_ap = constant [2 x ptr] "
+      "[ptr @arg_priority_inlines_cap, ptr @arg_priority_insts_cap]\n"
+    "define available_externally void @tiny_held() #2 { ret void }\n"
+    "define available_externally void @big_held() #2 {\n" +
+    make_adds(1900) +
+    "  ret void\n"
+    "}\n"
+    "define available_externally void @clean_target(ptr %j, ptr %b) #1 {\n"
+    "  ret void\n"
+    "}\n"
+    "define available_externally void @clean_tr(ptr %j, ptr %b) #0 {\n"
+    "  %d = load ptr, ptr %j, align 8\n"
+    "  %slot = getelementptr inbounds i8, ptr %d, i64 8\n"
+    "  %fn = load ptr, ptr %slot, align 8\n"
+    "  call void %fn(ptr %j, ptr %b) \"pony.recorded_call\"=\"m_j\"\n"
+    "  ret void\n"
+    "}\n"
+    "define available_externally void @clean_tr_big(ptr %j, ptr %b) #0 {\n" +
+    make_adds(200) +
+    "  %d = load ptr, ptr %j, align 8\n"
+    "  %slot = getelementptr inbounds i8, ptr %d, i64 8\n"
+    "  %fn = load ptr, ptr %slot, align 8\n"
+    "  call void %fn(ptr %j, ptr %b) \"pony.recorded_call\"=\"m_j\"\n"
+    "  ret void\n"
+    "}\n"
+    "define available_externally void @op1_held("
+      "ptr %s, ptr %j, ptr %b) #2 {\n"
+    "  call void @clean_tr(ptr %j, ptr %b) #6\n"
+    "  call void @clean_tr(ptr %j, ptr %b) #6\n"
+    "  ret void\n"
+    "}\n"
+    "define available_externally void @op2_held("
+      "ptr %s, ptr %op3, ptr %b) #2 {\n"
+    "  %d = load ptr, ptr %op3, align 8\n"
+    "  %slot = getelementptr inbounds i8, ptr %d, i64 8\n"
+    "  %fn = load ptr, ptr %slot, align 8\n"
+    "  call void %fn(ptr %op3, ptr %b) \"pony.recorded_call\"=\"m_op3\"\n"
+    "  ret void\n"
+    "}\n"
+    "define available_externally void @op1_held_big("
+      "ptr %s, ptr %j, ptr %b) #2 {\n"
+    "  call void @clean_tr_big(ptr %j, ptr %b) #6\n"
+    "  call void @clean_tr_big(ptr %j, ptr %b) #6\n"
+    "  ret void\n"
+    "}\n"
+    "define available_externally void @op2_held_big("
+      "ptr %s, ptr %op3, ptr %b) #2 {\n" +
+    make_adds(100) +
+    "  %d = load ptr, ptr %op3, align 8\n"
+    "  %slot = getelementptr inbounds i8, ptr %d, i64 8\n"
+    "  %fn = load ptr, ptr %slot, align 8\n"
+    "  call void %fn(ptr %op3, ptr %b) \"pony.recorded_call\"=\"m_op3\"\n"
+    "  ret void\n"
+    "}\n"
+    "define available_externally void @arg_prio_root("
+      "ptr %op1, ptr %op2, ptr %op3, ptr %b) #0 {\n"
+    "  %d1 = load ptr, ptr %op1, align 8\n"
+    "  %s1 = getelementptr inbounds i8, ptr %d1, i64 8\n"
+    "  %f1 = load ptr, ptr %s1, align 8\n"
+    "  call void %f1(ptr %op1, ptr %op3, ptr %b) "
+      "\"pony.recorded_call\"=\"m_op1\"\n"
+    "  %d2 = load ptr, ptr %op2, align 8\n"
+    "  %s2 = getelementptr inbounds i8, ptr %d2, i64 8\n"
+    "  %f2 = load ptr, ptr %s2, align 8\n"
+    "  call void %f2(ptr %op2, ptr %op3, ptr %b) "
+      "\"pony.recorded_call\"=\"m_op2\"\n"
+    "  ret void\n"
+    "}\n"
+    "define internal void @arg_priority_inlines_cap(ptr %b) #4 {\n";
+  for(int i = 0; i < 60; ++i)
+    arg_prio_ir += "  call void @tiny_held()\n";
+  arg_prio_ir +=
+    "  call void @arg_prio_root(ptr @op1_inst, ptr @op2_inst, "
+      "ptr @clean_inst, ptr %b) #6\n"
+    "  ret void\n"
+    "}\n"
+    "define internal void @arg_priority_insts_cap(ptr %b) #4 {\n"
+    "  call void @big_held()\n"
+    "  call void @big_held()\n"
+    "  call void @big_held()\n"
+    "  call void @big_held()\n"
+    "  call void @arg_prio_root(ptr @op1_big_inst, ptr @op2_big_inst, "
+      "ptr @clean_inst, ptr %b) #6\n"
+    "  ret void\n"
+    "}\n"
+    "attributes #0 = { \"pony.noalloc\" \"pony.generated\" }\n"
+    "attributes #1 = { \"pony.generated\" }\n"
+    "attributes #2 = { noinline noduplicate noipa \"pony.held_checked\"=\"\" "
+      "\"pony.virtual_target\"=\"vt\" \"pony.generated\" }\n"
+    "attributes #4 = { noinline \"pony.checked_only\" \"pony.generated\" }\n"
+    "attributes #6 = { noinline \"pony.target_reach_noinline\" "
+      "\"pony.noalloc\" }\n";
+  parse(arg_prio_ir.c_str());
+  run_cgscc<pony::InlineHeldCheckedTargets>();
+  EXPECT_FALSE(llvm::verifyModule(*module, &llvm::errs()));
+  EXPECT_FALSE(has_call("arg_priority_inlines_cap", "tiny_held"));
+  EXPECT_FALSE(has_call("arg_priority_inlines_cap", "arg_prio_root"));
+  EXPECT_FALSE(has_call("arg_priority_inlines_cap", "op1_held"));
+  EXPECT_FALSE(has_call("arg_priority_inlines_cap", "op2_held"));
+  EXPECT_TRUE(has_call("arg_priority_inlines_cap", "clean_tr"));
+  EXPECT_TRUE(kept("arg_priority_inlines_cap", "clean_tr"));
+  EXPECT_FALSE(has_call("arg_priority_insts_cap", "big_held"));
+  EXPECT_FALSE(has_call("arg_priority_insts_cap", "arg_prio_root"));
+  EXPECT_FALSE(has_call("arg_priority_insts_cap", "op1_held_big"));
+  EXPECT_FALSE(has_call("arg_priority_insts_cap", "op2_held_big"));
+  EXPECT_TRUE(has_call("arg_priority_insts_cap", "clean_tr_big"));
+  EXPECT_TRUE(kept("arg_priority_insts_cap", "clean_tr_big"));
+}
+
+TEST_F(NoAllocIRTest, InlineHeldCheckedTargetsEdgeCasesAndInlinedAllocGuards)
+{
+  parse(
+    "declare ptr @pony_alloc_small(ptr, i32)\n"
+    "declare void @unknown_c_fn()\n"
+    "declare i32 @__gxx_personality_v0(...)\n"
+    "%Desc = type { ptr, ptr }\n"
+    "%Obj = type { ptr }\n"
+    "@llvm.compiler.used = appending global [1 x ptr] "
+      "[ptr @det_ind_vt.copy], section \"llvm.metadata\"\n"
+    "@clean_desc = available_externally constant %Desc "
+      "{ ptr null, ptr @clean_target }\n"
+    "@clean_inst = available_externally constant %Obj { ptr @clean_desc }\n"
+    "@pair_objs_edge = available_externally constant [2 x %Obj] "
+      "[%Obj { ptr @clean_desc }, %Obj { ptr @clean_desc }]\n"
+    "@held_step_desc = available_externally constant %Desc "
+      "{ ptr null, ptr @held_step }\n"
+    "@held_step_inst = available_externally constant %Obj "
+      "{ ptr @held_step_desc }\n"
+    "@two_step_desc = available_externally constant %Desc "
+      "{ ptr null, ptr @two_step_start }\n"
+    "@two_step_inst = available_externally constant %Obj "
+      "{ ptr @two_step_desc }\n"
+    "@def_ni_na_desc = available_externally constant %Desc "
+      "{ ptr null, ptr @def_ni_na_target }\n"
+    "@def_ni_na_inst = available_externally constant %Obj "
+      "{ ptr @def_ni_na_desc }\n"
+    "@def_na_clean_desc = available_externally constant %Desc "
+      "{ ptr null, ptr @def_na_clean_target }\n"
+    "@def_na_clean_inst = available_externally constant %Obj "
+      "{ ptr @def_na_clean_desc }\n"
+    "@def_na_dirty_desc = available_externally constant %Desc "
+      "{ ptr null, ptr @def_na_dirty_target }\n"
+    "@def_na_dirty_inst = available_externally constant %Obj "
+      "{ ptr @def_na_dirty_desc }\n"
+    "@decl_na_desc = available_externally constant %Desc "
+      "{ ptr null, ptr @decl_na_plain }\n"
+    "@decl_na_inst = available_externally constant %Obj "
+      "{ ptr @decl_na_desc }\n"
+    "@after_rec_dyn_desc = available_externally constant %Desc "
+      "{ ptr null, ptr @after_rec_noalloc_dyn }\n"
+    "@after_rec_dyn_inst = available_externally constant %Obj "
+      "{ ptr @after_rec_dyn_desc }\n"
+    "@after_rec_mixed_tr_desc = available_externally constant %Desc "
+      "{ ptr null, ptr @after_rec_mixed_tr }\n"
+    "@after_rec_mixed_tr_inst = available_externally constant %Obj "
+      "{ ptr @after_rec_mixed_tr_desc }\n"
+    "@avail_ni_vt_desc = available_externally constant %Desc "
+      "{ ptr null, ptr @avail_ni_vt }\n"
+    "@avail_ni_vt_inst = available_externally constant %Obj "
+      "{ ptr @avail_ni_vt_desc }\n"
+    "@hop_mixed_leaf_desc = available_externally constant %Desc "
+      "{ ptr null, ptr @hop_mixed_leaf }\n"
+    "@hop_mixed_leaf_inst = available_externally constant %Obj "
+      "{ ptr @hop_mixed_leaf_desc }\n"
+    "@tuple_job_a_desc = available_externally constant %Desc "
+      "{ ptr null, ptr @tuple_job_a }\n"
+    "@tuple_job_a_inst = available_externally constant %Obj "
+      "{ ptr @tuple_job_a_desc }\n"
+    "@after_rec_ind_decl_desc = available_externally constant %Desc "
+      "{ ptr null, ptr @after_rec_ind_decl }\n"
+    "@after_rec_ind_decl_inst = available_externally constant %Obj "
+      "{ ptr @after_rec_ind_decl_desc }\n"
+    "@after_rec_ind_dyn_desc = available_externally constant %Desc "
+      "{ ptr null, ptr @after_rec_ind_dyn }\n"
+    "@after_rec_ind_dyn_inst = available_externally constant %Obj "
+      "{ ptr @after_rec_ind_dyn_desc }\n"
+    "@after_rec_nonmono_desc = available_externally constant %Desc "
+      "{ ptr null, ptr @after_rec_nonmono }\n"
+    "@after_rec_nonmono_inst = available_externally constant %Obj "
+      "{ ptr @after_rec_nonmono_desc }\n"
+    "@hop_tr1_desc = available_externally constant %Desc "
+      "{ ptr null, ptr @hop_tr_step1 }\n"
+    "@hop_tr1_inst = available_externally constant %Obj "
+      "{ ptr @hop_tr1_desc }\n"
+    "@hop_tr2_desc = available_externally constant %Desc "
+      "{ ptr null, ptr @hop_tr_step2 }\n"
+    "@hop_tr2_inst = available_externally constant %Obj "
+      "{ ptr @hop_tr2_desc }\n"
+    "@hop_tr3_desc = available_externally constant %Desc "
+      "{ ptr null, ptr @hop_tr_step3 }\n"
+    "@hop_tr3_inst = available_externally constant %Obj "
+      "{ ptr @hop_tr3_desc }\n"
+    "@hop_tr4_desc = available_externally constant %Desc "
+      "{ ptr null, ptr @hop_tr_step4 }\n"
+    "@hop_tr4_inst = available_externally constant %Obj "
+      "{ ptr @hop_tr4_desc }\n"
+    "@hop_tr_leaf_desc = available_externally constant %Desc "
+      "{ ptr null, ptr @hop_tr_leaf }\n"
+    "@hop_tr_leaf_inst = available_externally constant %Obj "
+      "{ ptr @hop_tr_leaf_desc }\n"
+    "@hop_sh4_desc = available_externally constant %Desc "
+      "{ ptr null, ptr @hop_sh4 }\n"
+    "@hop_sh4_inst = available_externally constant %Obj "
+      "{ ptr @hop_sh4_desc }\n"
+    "@shared_hop_desc = available_externally constant %Desc "
+      "{ ptr null, ptr @shared_hop_check }\n"
+    "@shared_hop_inst = available_externally constant %Obj "
+      "{ ptr @shared_hop_desc }\n"
+    "@held_ind_bad_desc = available_externally constant %Desc "
+      "{ ptr null, ptr @held_ind_bad }\n"
+    "@held_ind_bad_inst = available_externally constant %Obj "
+      "{ ptr @held_ind_bad_desc }\n"
+    "@hop_sh3_desc = available_externally constant %Desc "
+      "{ ptr null, ptr @hop_sh3 }\n"
+    "@hop_sh3_inst = available_externally constant %Obj "
+      "{ ptr @hop_sh3_desc }\n"
+    "@hop_sh2_desc = available_externally constant %Desc "
+      "{ ptr null, ptr @hop_sh2 }\n"
+    "@hop_sh2_inst = available_externally constant %Obj "
+      "{ ptr @hop_sh2_desc }\n"
+    "@g_hop5_desc = available_externally constant %Desc "
+      "{ ptr null, ptr @g_hop5 }\n"
+    "@g_hop5_inst = available_externally constant %Obj { ptr @g_hop5_desc }\n"
+    "@g_hop4_desc = available_externally constant %Desc "
+      "{ ptr null, ptr @g_hop4 }\n"
+    "@g_hop4_inst = available_externally constant %Obj { ptr @g_hop4_desc }\n"
+    "@g_hop3_desc = available_externally constant %Desc "
+      "{ ptr null, ptr @g_hop3 }\n"
+    "@g_hop3_inst = available_externally constant %Obj { ptr @g_hop3_desc }\n"
+    "@g_hop2_desc = available_externally constant %Desc "
+      "{ ptr null, ptr @g_hop2 }\n"
+    "@g_hop2_inst = available_externally constant %Obj { ptr @g_hop2_desc }\n"
+    "@g_hop1_desc = available_externally constant %Desc "
+      "{ ptr null, ptr @g_hop1 }\n"
+    "@g_hop1_inst = available_externally constant %Obj { ptr @g_hop1_desc }\n"
+    "@g_hop4_lit_na_desc = available_externally constant %Desc "
+      "{ ptr null, ptr @g_hop4_lit_na }\n"
+    "@g_hop4_lit_na_inst = available_externally constant %Obj "
+      "{ ptr @g_hop4_lit_na_desc }\n"
+    "@g_hop3_lit_desc = available_externally constant %Desc "
+      "{ ptr null, ptr @g_hop3_lit }\n"
+    "@g_hop3_lit_inst = available_externally constant %Obj "
+      "{ ptr @g_hop3_lit_desc }\n"
+    "@g_hop2_lit_desc = available_externally constant %Desc "
+      "{ ptr null, ptr @g_hop2_lit }\n"
+    "@g_hop2_lit_inst = available_externally constant %Obj "
+      "{ ptr @g_hop2_lit_desc }\n"
+    "@g_hop1_lit_desc = available_externally constant %Desc "
+      "{ ptr null, ptr @g_hop1_lit }\n"
+    "@g_hop1_lit_inst = available_externally constant %Obj "
+      "{ ptr @g_hop1_lit_desc }\n"
+    "@plain_canrun_desc = available_externally constant %Desc "
+      "{ ptr null, ptr @after_rec_plain_canrun }\n"
+    "@plain_canrun_inst = available_externally constant %Obj "
+      "{ ptr @plain_canrun_desc }\n"
+    "@after_rec_bare_ind_desc = available_externally constant %Desc "
+      "{ ptr null, ptr @after_rec_bare_ind }\n"
+    "@after_rec_bare_ind_inst = available_externally constant %Obj "
+      "{ ptr @after_rec_bare_ind_desc }\n"
+    "@after_rec_lit_cyc_desc = available_externally constant %Desc "
+      "{ ptr null, ptr @after_rec_lit_cyc }\n"
+    "@after_rec_lit_cyc_inst = available_externally constant %Obj "
+      "{ ptr @after_rec_lit_cyc_desc }\n"
+    "@keep_edges = constant [93 x ptr] "
+      "[ptr @pos_direct_recorded_held, ptr @pos_direct_held_call, "
+      " ptr @neg_nested_held_inline_bad, ptr @pos_mixed_rec_tr_held, "
+      " ptr @pos_mixed_rec_tr_noalloc, ptr @neg_mixed_rec_tr_noalloc_dyn, "
+      " ptr @neg_mixed_rec_tr_noalloc_decl, ptr @pos_mixed_rec_tr_after_rec, "
+      " ptr @neg_mixed_rec_tr_hop_limit, ptr @pos_def_ni_na_target, "
+      " ptr @pos_rec_def_na_clean, ptr @neg_rec_def_na_dirty, "
+      " ptr @pos_plain_call_noinline_na, ptr @neg_plain_call_noinline_held, "
+      " ptr @pos_ind_tr_det_copy, ptr @neg_ind_tr_det_missing, "
+      " ptr @pos_ind_tr_held_prop, ptr @pos_stale_scalar_inline, "
+      " ptr @pos_rec_held_does_not_starve, ptr @neg_rec_held_const_dep, "
+      " ptr @neg_preexisting_history_cycle, ptr @neg_avail_ni_no_copy, "
+      " ptr @neg_direct_avail_ni_no_copy, ptr @neg_strip_alloc_callee, "
+      " ptr @neg_strip_c_ffi_callee, ptr @neg_strip_bare_ind_callee, "
+      " ptr @neg_after_rec_noalloc_dyn, "
+      " ptr @neg_unmarked_can_run_noalloc_dyn, "
+      " ptr @pos_unmarked_can_run_noalloc_const, "
+      " ptr @neg_unmarked_can_run_noalloc_prop, "
+      " ptr @pos_unmarked_ind_unbox_wrapper, "
+      " ptr @neg_unmarked_ind_unbox_dirty, "
+      " ptr @neg_unmarked_ind_decl_before, "
+      " ptr @pos_unmarked_ind_decl_after, "
+      " ptr @neg_unmarked_ind_dyn_after, ptr @neg_after_rec_const_nonmono, "
+      " ptr @neg_verified_hops_nonmono, "
+      " ptr @neg_rec_tr_cycle, ptr @neg_five_hop_global_rec, "
+      " ptr @pos_strip_ret_ptr, ptr @pos_skipped_after_held_inline, "
+      " ptr @pos_alloca_invariant_after_held_inline, "
+      " ptr @pos_gep_index_after_held_inline, "
+      " ptr @neg_verified_after_rec_reuse, ptr @pos_tuple_insert_i64, "
+      " ptr @pos_two_hop_tuple_bottom_up, ptr @neg_freeze_partial_tuple, "
+      " ptr @neg_nested_tuple_multi_extract, "
+      " ptr @pos_indirect_tr_three_hop, "
+      " ptr @neg_indirect_tr_hop_limit, "
+      " ptr @neg_same_fn_tr_history, "
+      " ptr @neg_strip_virtual_ind_callee, "
+      " ptr @pos_root_hist_cycle_strip, "
+      " ptr @neg_inner_callsite_history, "
+      " ptr @neg_intermediate_callsite_history, "
+      " ptr @neg_verified_history_reuse, "
+      " ptr @neg_four_hop_literal_noalloc_fifth_hop, "
+      " ptr @pos_ind_tr_noalloc_missing, "
+      " ptr @pos_ind_tr_noalloc_avail_ni, "
+      " ptr @pos_direct_noalloc_decl_clean, "
+      " ptr @pos_direct_noalloc_avail_ni_clean, "
+      " ptr @neg_plain_helper_const_can_run_noalloc, "
+      " ptr @neg_after_rec_bare_ind, "
+      " ptr @neg_inlined_alloc_nested_tr, "
+      " ptr @neg_inlined_helper_alloc_nested_tr, "
+      " ptr @neg_strip_unmarked_asm, "
+      " ptr @pos_strip_noalloc_asm, "
+      " ptr @pos_strip_borrow_asm, "
+      " ptr @neg_inlined_held_alloc_nested_tr, "
+      " ptr @neg_inlined_noalloc_alloc_nested_tr, "
+      " ptr @neg_inlined_alloc_rec_tr, "
+      " ptr @neg_inlined_alloc_decl_tr, "
+      " ptr @neg_inlined_alloc_ind_na_tr, "
+      " ptr @pos_no_alloc_ind_na_tr, "
+      " ptr @neg_after_rec_bare_ind_tr, "
+      " ptr @pos_noninlined_alloc_nested_tr, "
+      " ptr @neg_verified_cache_inlined_alloc_tr, "
+      " ptr @pos_phi_origin_after_invoke_inline, "
+      " ptr @neg_freeze_poison_gep_const, "
+      " ptr @neg_noninlined_helper_held_prop, "
+      " ptr @neg_noninlined_helper_tr_req, "
+      " ptr @neg_verified_cache_inlined_sep, "
+      " ptr @neg_decl_non_noalloc_tr_before, "
+      " ptr @neg_inlined_alloc_decl_non_noalloc_tr, "
+      " ptr @pos_const_struct_tuple_devirt, "
+      " ptr @pos_non_rpo_callee_devirt, "
+      " ptr @neg_after_rec_lit_const_cycle, "
+      " ptr @pos_strip_direct_rec_noalloc, "
+      " ptr @neg_strip_direct_rec_noalloc_dirty, "
+      " ptr @neg_verified_depth_guard, "
+      " ptr @smoke_fn_attrs_change, "
+      " ptr @neg_inline_fail_arg_restore, "
+      " ptr @pos_inline_fail_strip_keep]\n"
+    "declare void @decl_na_plain(ptr, ptr) #0\n"
+    "declare void @det_ind_vt(ptr, ptr) #1\n"
+    "declare void @det_ind_missing(ptr, ptr) #1\n"
+    "define internal void @det_ind_vt.copy(ptr %j, ptr %b) #4 "
+      "!pony.noalloc.checked_copy !0 {\n"
+    "  ret void\n"
+    "}\n"
+    "define available_externally void @clean_target(ptr %j, ptr %b) #1 {\n"
+    "  ret void\n"
+    "}\n"
+    "define void @def_ni_na_target(ptr %j, ptr %b) #10 {\n"
+    "  call void %b() \"pony.recorded_call\"=\"m_dyn\"\n"
+    "  ret void\n"
+    "}\n"
+    "define void @def_na_clean_target(ptr %j, ptr %b) #0 {\n"
+    "  call void @clean_target(ptr @clean_inst, ptr %b) "
+      "\"pony.recorded_call\"=\"m_j\"\n"
+    "  ret void\n"
+    "}\n"
+    "define void @def_na_dirty_target(ptr %j, ptr %b) #0 {\n"
+    "  call void %b() \"pony.recorded_call\"=\"m_dyn\"\n"
+    "  ret void\n"
+    "}\n"
+    "define void @det_start(ptr %j, ptr %b) #0 {\n"
+    "  %d = load ptr, ptr %j, align 8\n"
+    "  %slot = getelementptr inbounds i8, ptr %d, i64 8\n"
+    "  %fn = load ptr, ptr %slot, align 8\n"
+    "  call void %fn(ptr %j, ptr %b) \"pony.recorded_call\"=\"m_job\"\n"
+    "  ret void\n"
+    "}\n"
+    "define available_externally void @held_step("
+      "ptr %s, ptr %op, ptr %b) #2 {\n"
+    "  %d = load ptr, ptr %op, align 8\n"
+    "  %slot = getelementptr inbounds i8, ptr %d, i64 8\n"
+    "  %fn = load ptr, ptr %slot, align 8\n"
+    "  call void %fn(ptr %op, ptr %b) \"pony.recorded_call\"=\"m_op\"\n"
+    "  ret void\n"
+    "}\n"
+    "define void @two_step_start(ptr %s, ptr %op, ptr %b) #0 {\n"
+    "  %d = load ptr, ptr %s, align 8\n"
+    "  %slot = getelementptr inbounds i8, ptr %d, i64 8\n"
+    "  %fn = load ptr, ptr %slot, align 8\n"
+    "  call void %fn(ptr %s, ptr %op, ptr %b) \"pony.recorded_call\"=\"m_s\"\n"
+    "  ret void\n"
+    "}\n"
+    "define available_externally void @direct_rec_held_start("
+      "ptr %op, ptr %b) #0 {\n"
+    "  call void @held_step(ptr @held_step_inst, ptr %op, ptr %b) "
+      "\"pony.recorded_call\"=\"m_s\"\n"
+    "  ret void\n"
+    "}\n"
+    "define available_externally void @direct_held_start("
+      "ptr %op, ptr %b) #0 {\n"
+    "  call void @held_step(ptr @held_step_inst, ptr %op, ptr %b)\n"
+    "  ret void\n"
+    "}\n"
+    "define void @plain_ni_na_start(ptr %b) #0 {\n"
+    "  call void @def_na_dirty_target(ptr @clean_inst, ptr %b) #15\n"
+    "  call void @clean_target(ptr @clean_inst, ptr %b) "
+      "\"pony.recorded_call\"=\"m_j\"\n"
+    "  ret void\n"
+    "}\n"
+    "define void @plain_ni_held_start(ptr %op, ptr %b) #0 {\n"
+    "  call void @held_step(ptr @held_step_inst, ptr %op, ptr %b) #15\n"
+    "  ret void\n"
+    "}\n"
+    "define void @bad_held_inline(ptr %b) #11 {\n"
+    "  call void %b() \"pony.recorded_call\"=\"m_dyn\"\n"
+    "  ret void\n"
+    "}\n"
+    "define void @nested_held_inline_start(ptr %b) #0 {\n"
+    "  call void @bad_held_inline(ptr %b)\n"
+    "  call void @clean_target(ptr @clean_inst, ptr %b) "
+      "\"pony.recorded_call\"=\"m_j\"\n"
+    "  ret void\n"
+    "}\n"
+    "define void @mixed_rec_tr_start(ptr %m, ptr %s, ptr %op, ptr %b) #0 {\n"
+    "  %d = load ptr, ptr %m, align 8\n"
+    "  %slot = getelementptr inbounds i8, ptr %d, i64 8\n"
+    "  %fn = load ptr, ptr %slot, align 8\n"
+    "  call void %fn(ptr %s, ptr %op, ptr %b) #13\n"
+    "  ret void\n"
+    "}\n"
+    "define void @mixed_rec_tr_2arg(ptr %m, ptr %j, ptr %b) #0 {\n"
+    "  %d = load ptr, ptr %m, align 8\n"
+    "  %slot = getelementptr inbounds i8, ptr %d, i64 8\n"
+    "  %fn = load ptr, ptr %slot, align 8\n"
+    "  call void %fn(ptr %j, ptr %b) #13\n"
+    "  ret void\n"
+    "}\n"
+    "define void @ind_tr_stale_2arg(ptr %fn, ptr %j, ptr %b) #0 {\n"
+    "  call void %fn(ptr %j, ptr %b) #12\n"
+    "  ret void\n"
+    "}\n"
+    "define void @ind_tr_non_na_2arg(ptr %fn, ptr %j, ptr %b) #0 {\n"
+    "  call void %fn(ptr %j, ptr %b) #17\n"
+    "  ret void\n"
+    "}\n"
+    "define available_externally void @direct_noalloc_decl_start("
+      "ptr %b) #0 {\n"
+    "  call void @det_ind_missing(ptr @clean_inst, ptr %b) \"pony.noalloc\"\n"
+    "  call void @clean_target(ptr @clean_inst, ptr %b) "
+      "\"pony.recorded_call\"=\"m_j\"\n"
+    "  ret void\n"
+    "}\n"
+    "define available_externally void @direct_noalloc_avail_ni_start("
+      "ptr %b) #0 {\n"
+    "  call void @avail_ni_vt(ptr @clean_inst, ptr %b) \"pony.noalloc\"\n"
+    "  call void @clean_target(ptr @clean_inst, ptr %b) "
+      "\"pony.recorded_call\"=\"m_j\"\n"
+    "  ret void\n"
+    "}\n"
+    "define available_externally void @inner_hist_start("
+      "ptr %op, ptr %b) #0 {\n"
+    "  call void @held_step(ptr @held_step_inst, ptr %op, ptr %b) "
+      "\"pony.recorded_call\"=\"m_s\", !inline_history !2\n"
+    "  ret void\n"
+    "}\n"
+    "define available_externally void @inter_hist_b(ptr %op, ptr %b) #0 {\n"
+    "  call void @held_step(ptr @held_step_inst, ptr %op, ptr %b) "
+      "\"pony.recorded_call\"=\"m_s\"\n"
+    "  ret void\n"
+    "}\n"
+    "define available_externally void @inter_hist_a(ptr %op, ptr %b) #0 {\n"
+    "  call void @inter_hist_b(ptr %op, ptr %b) #6, !inline_history !2\n"
+    "  ret void\n"
+    "}\n"
+    "define available_externally void @ver_hist_start(ptr %b) #0 {\n"
+    "  call void @inter_hist_b(ptr @clean_inst, ptr %b) #6\n"
+    "  call void @inter_hist_b(ptr @clean_inst, ptr %b) #6, "
+      "!inline_history !2\n"
+    "  ret void\n"
+    "}\n"
+    "define void @g_hop4_lit_na(ptr %j, ptr %b) #1 {\n"
+    "  call void @det_start(ptr @clean_inst, ptr %b)\n"
+    "  ret void\n"
+    "}\n"
+    "define void @g_hop3_lit(ptr %j, ptr %b) #0 {\n"
+    "  %d = load ptr, ptr @g_hop4_lit_na_inst, align 8\n"
+    "  %s = getelementptr inbounds i8, ptr %d, i64 8\n"
+    "  %f = load ptr, ptr %s, align 8\n"
+    "  call void %f(ptr @g_hop4_lit_na_inst, ptr %b) "
+      "\"pony.recorded_call\"=\"m_h\"\n"
+    "  ret void\n"
+    "}\n"
+    "define void @g_hop2_lit(ptr %j, ptr %b) #0 {\n"
+    "  %d = load ptr, ptr @g_hop3_lit_inst, align 8\n"
+    "  %s = getelementptr inbounds i8, ptr %d, i64 8\n"
+    "  %f = load ptr, ptr %s, align 8\n"
+    "  call void %f(ptr @g_hop3_lit_inst, ptr %b) "
+      "\"pony.recorded_call\"=\"m_h\"\n"
+    "  ret void\n"
+    "}\n"
+    "define void @g_hop1_lit(ptr %j, ptr %b) #0 {\n"
+    "  %d = load ptr, ptr @g_hop2_lit_inst, align 8\n"
+    "  %s = getelementptr inbounds i8, ptr %d, i64 8\n"
+    "  %f = load ptr, ptr %s, align 8\n"
+    "  call void %f(ptr @g_hop2_lit_inst, ptr %b) "
+      "\"pony.recorded_call\"=\"m_h\"\n"
+    "  ret void\n"
+    "}\n"
+    "define void @ind_tr_stale_3arg(ptr %fn, ptr %s, ptr %op, ptr %b) #0 {\n"
+    "  call void %fn(ptr %s, ptr %op, ptr %b) #12\n"
+    "  ret void\n"
+    "}\n"
+    "define available_externally void @after_rec_noalloc_dyn("
+      "ptr %j, ptr %b) #1 {\n"
+    "  call void @det_start(ptr %j, ptr %b)\n"
+    "  ret void\n"
+    "}\n"
+    "define void @unmarked_ind_start(ptr %fn, ptr %j, ptr %b) #0 {\n"
+    "  call void %fn(ptr %j, ptr %b) #14\n"
+    "  ret void\n"
+    "}\n"
+    "define available_externally void @after_rec_ind_decl("
+      "ptr %j, ptr %b) #2 {\n"
+    "  call void @nonmono_helper(ptr @decl_na_plain, ptr %j, ptr %b)\n"
+    "  ret void\n"
+    "}\n"
+    "define available_externally void @after_rec_ind_dyn("
+      "ptr %fn, ptr %b) #1 {\n"
+    "  call void %fn(ptr @clean_inst, ptr %b) #14\n"
+    "  ret void\n"
+    "}\n"
+    "define available_externally void @nonmono_helper("
+      "ptr %fn, ptr %j, ptr %b) #2 {\n"
+    "  call void %fn(ptr %j, ptr %b) #14\n"
+    "  ret void\n"
+    "}\n"
+    "define available_externally void @after_rec_nonmono("
+      "ptr %j, ptr %b) #2 {\n"
+    "  call void @nonmono_helper(ptr @def_na_clean_target, "
+      "ptr @clean_inst, ptr %b)\n"
+    "  call void @nonmono_helper(ptr %b, ptr @clean_inst, ptr %b)\n"
+    "  ret void\n"
+    "}\n"
+    "define void @g_hop5(ptr %j, ptr %b) #1 { ret void }\n"
+    "define void @g_hop4(ptr %j, ptr %b) #0 {\n"
+    "  %d = load ptr, ptr @g_hop5_inst, align 8\n"
+    "  %s = getelementptr inbounds i8, ptr %d, i64 8\n"
+    "  %f = load ptr, ptr %s, align 8\n"
+    "  call void %f(ptr @g_hop5_inst, ptr %b) \"pony.recorded_call\"=\"m_h\"\n"
+    "  ret void\n"
+    "}\n"
+    "define void @g_hop3(ptr %j, ptr %b) #0 {\n"
+    "  %d = load ptr, ptr @g_hop4_inst, align 8\n"
+    "  %s = getelementptr inbounds i8, ptr %d, i64 8\n"
+    "  %f = load ptr, ptr %s, align 8\n"
+    "  call void %f(ptr @g_hop4_inst, ptr %b) \"pony.recorded_call\"=\"m_h\"\n"
+    "  ret void\n"
+    "}\n"
+    "define void @g_hop2(ptr %j, ptr %b) #0 {\n"
+    "  %d = load ptr, ptr @g_hop3_inst, align 8\n"
+    "  %s = getelementptr inbounds i8, ptr %d, i64 8\n"
+    "  %f = load ptr, ptr %s, align 8\n"
+    "  call void %f(ptr @g_hop3_inst, ptr %b) \"pony.recorded_call\"=\"m_h\"\n"
+    "  ret void\n"
+    "}\n"
+    "define void @g_hop1(ptr %j, ptr %b) #0 {\n"
+    "  %d = load ptr, ptr @g_hop2_inst, align 8\n"
+    "  %s = getelementptr inbounds i8, ptr %d, i64 8\n"
+    "  %f = load ptr, ptr %s, align 8\n"
+    "  call void %f(ptr @g_hop2_inst, ptr %b) \"pony.recorded_call\"=\"m_h\"\n"
+    "  ret void\n"
+    "}\n"
+    "define void @rec_tr_start(ptr %j, ptr %b) #0 {\n"
+    "  call void @clean_target(ptr %j, ptr %b) \"pony.recorded_call\"=\"m_j\"\n"
+    "  call void @rec_tr_start(ptr %j, ptr %b) #6\n"
+    "  ret void\n"
+    "}\n"
+    "define ptr @zero_rec_ret_ptr(ptr %b) #0 {\n"
+    "  ret ptr %b\n"
+    "}\n"
+    "define available_externally ptr @held_ret_alloc(ptr %ctx) #2 {\n"
+    "  %p = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+    "  ret ptr %p\n"
+    "}\n"
+    "define void @shared_with_dyn_tr(ptr %dyn_j, ptr %b) #1 {\n"
+    "  call void @det_start(ptr %dyn_j, ptr %b) #6\n"
+    "  ret void\n"
+    "}\n"
+    "define available_externally void @after_rec_calls_shared("
+      "ptr %dyn_j, ptr %b) #1 {\n"
+    "  call void @shared_with_dyn_tr(ptr %dyn_j, ptr %b)\n"
+    "  ret void\n"
+    "}\n"
+    "define void @verified_reuse_start(ptr %dyn_j, ptr %b) #0 {\n"
+    "  call void @after_rec_calls_shared(ptr %dyn_j, ptr %b) "
+      "\"pony.recorded_call\"=\"m_sh\"\n"
+    "  call void @shared_with_dyn_tr(ptr %dyn_j, ptr %b)\n"
+    "  ret void\n"
+    "}\n"
+    "define available_externally void @after_rec_mixed_tr("
+      "ptr %j, ptr %b) #1 {\n"
+    "  %d = load ptr, ptr @decl_na_inst, align 8\n"
+    "  %slot = getelementptr inbounds i8, ptr %d, i64 8\n"
+    "  %fn = load ptr, ptr %slot, align 8\n"
+    "  call void %fn(ptr %j, ptr %b) #13\n"
+    "  ret void\n"
+    "}\n"
+    "define available_externally void @avail_ni_vt(ptr %j, ptr %b) #16 {\n"
+    "  ret void\n"
+    "}\n"
+    "define void @hop_mixed_leaf("
+      "ptr %a, ptr %b, ptr %c, ptr %d, ptr %x) #0 {\n"
+    "  %desc = load ptr, ptr @def_na_clean_inst, align 8\n"
+    "  %slot = getelementptr inbounds i8, ptr %desc, i64 8\n"
+    "  %fn = load ptr, ptr %slot, align 8\n"
+    "  call void %fn(ptr @clean_inst, ptr %x) #13\n"
+    "  ret void\n"
+    "}\n"
+    "define i64 @stale_scalar_target(i1 %cond, ptr %ctx) #1 {\n"
+    "  br i1 %cond, label %alloc, label %done\n"
+    "alloc:\n"
+    "  %p = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+    "  %v = load i64, ptr %p\n"
+    "  ret i64 %v\n"
+    "done:\n"
+    "  ret i64 1\n"
+    "}\n"
+    "define available_externally void @rec_held_vt(ptr %b, i64 %n) #2 {\n"
+    "  %c = icmp eq i64 %n, 0\n"
+    "  br i1 %c, label %done, label %rec\n"
+    "rec:\n"
+    "  %m = sub i64 %n, 1\n"
+    "  call void @rec_held_vt(ptr %b, i64 %m)\n"
+    "  ret void\n"
+    "done:\n"
+    "  ret void\n"
+    "}\n"
+    "define available_externally void @rec_held_const_vt("
+      "ptr %op, ptr %b, i64 %n) #2 {\n"
+    "  %d = load ptr, ptr %op, align 8\n"
+    "  %s = getelementptr inbounds i8, ptr %d, i64 8\n"
+    "  %fn = load ptr, ptr %s, align 8\n"
+    "  call void %fn(ptr %op, ptr %b) \"pony.recorded_call\"=\"m_op\"\n"
+    "  %c = icmp eq i64 %n, 0\n"
+    "  br i1 %c, label %done, label %rec\n"
+    "rec:\n"
+    "  %m = sub i64 %n, 1\n"
+    "  call void @rec_held_const_vt(ptr %op, ptr %b, i64 %m)\n"
+    "  ret void\n"
+    "done:\n"
+    "  ret void\n"
+    "}\n"
+    "define available_externally void @rec_held_const_start("
+      "ptr %op, ptr %b, i64 %n) #0 {\n"
+    "  call void @rec_held_const_vt(ptr %op, ptr %b, i64 %n)\n"
+    "  ret void\n"
+    "}\n"
+    "define available_externally void @hist_mid_tr(ptr %op, ptr %b) #0 {\n"
+    "  call void @hist_outer_held(ptr %op, ptr %b)\n"
+    "  ret void\n"
+    "}\n"
+    "define available_externally void @hist_outer_held(ptr %op, ptr %b) #2 {\n"
+    "  %d = load ptr, ptr %op, align 8\n"
+    "  %s = getelementptr inbounds i8, ptr %d, i64 8\n"
+    "  %fn = load ptr, ptr %s, align 8\n"
+    "  call void %fn(ptr %op, ptr %b) \"pony.recorded_call\"=\"m_op\"\n"
+    "  call void @hist_mid_tr(ptr %op, ptr %b) #6\n"
+    "  ret void\n"
+    "}\n"
+    "define available_externally void @direct_avail_ni_start(ptr %b) #0 {\n"
+    "  call void @avail_ni_vt(ptr @clean_inst, ptr %b)\n"
+    "  ret void\n"
+    "}\n"
+    "define available_externally void @zero_rec_alloc(ptr %ctx) #0 {\n"
+    "  %p = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+    "  ret void\n"
+    "}\n"
+    "define available_externally void @zero_rec_c_ffi() #0 {\n"
+    "  call void @unknown_c_fn()\n"
+    "  ret void\n"
+    "}\n"
+    "define available_externally void @zero_rec_bare_ind(ptr %fn) #0 {\n"
+    "  call void %fn()\n"
+    "  ret void\n"
+    "}\n"
+    "define available_externally void @zero_rec_virtual_ind(ptr %fn) #0 {\n"
+    "  call void %fn() \"pony.virtual_call\"=\"m_v\"\n"
+    "  ret void\n"
+    "}\n"
+    "define available_externally void @zero_rec_unmarked_asm() #0 {\n"
+    "  call void asm sideeffect \"\", \"\"()\n"
+    "  ret void\n"
+    "}\n"
+    "define available_externally void @zero_rec_noalloc_asm() #0 {\n"
+    "  call void asm sideeffect \"\", \"\"() \"pony.noalloc\"\n"
+    "  ret void\n"
+    "}\n"
+    "define available_externally ptr @zero_rec_borrow_asm(ptr %p) #0 {\n"
+    "  %q = call ptr asm sideeffect \"\", \"=r,0\"(ptr %p), "
+      "!pony.gc.borrow !3\n"
+    "  ret ptr %q\n"
+    "}\n"
+    "define available_externally void @plain_canrun_helper("
+      "ptr %fn, ptr %b) #1 {\n"
+    "  call void %fn(ptr @clean_inst, ptr %b) #14\n"
+    "  ret void\n"
+    "}\n"
+    "define available_externally void @after_rec_plain_canrun("
+      "ptr %j, ptr %b) #1 {\n"
+    "  call void @plain_canrun_helper(ptr @def_na_dirty_target, ptr %b)\n"
+    "  ret void\n"
+    "}\n"
+    "define available_externally void @after_rec_bare_ind("
+      "ptr %j, ptr %b) #1 {\n"
+    "  call void %b()\n"
+    "  ret void\n"
+    "}\n"
+    "define available_externally void @held_calls_bad_tr(ptr %x) #2 {\n"
+    "  call void @def_na_dirty_target(ptr @clean_inst, ptr %x) #6\n"
+    "  ret void\n"
+    "}\n"
+    "define available_externally void @inlined_alloc_mid("
+      "ptr %ctx, ptr %b) #0 {\n"
+    "  %p = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+    "  call void @held_calls_bad_tr(ptr %p) \"pony.recorded_call\"=\"m_htr\"\n"
+    "  ret void\n"
+    "}\n"
+    "define available_externally ptr @plain_alloc_helper(ptr %ctx) #1 {\n"
+    "  %p = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+    "  ret ptr %p\n"
+    "}\n"
+    "define available_externally void @inlined_helper_alloc_mid("
+      "ptr %ctx, ptr %b) #0 {\n"
+    "  %p = call ptr @plain_alloc_helper(ptr %ctx)\n"
+    "  call void @held_calls_bad_tr(ptr %p) \"pony.recorded_call\"=\"m_htr\"\n"
+    "  ret void\n"
+    "}\n"
+    "define available_externally void @inlined_held_alloc_mid("
+      "ptr %ctx, ptr %b) #0 {\n"
+    "  %p = call ptr @held_ret_alloc(ptr %ctx)\n"
+    "  call void @held_calls_bad_tr(ptr %p) \"pony.recorded_call\"=\"m_htr\"\n"
+    "  ret void\n"
+    "}\n"
+    "define available_externally ptr @non_ni_noalloc_alloc(ptr %ctx) #0 {\n"
+    "  %p = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+    "  ret ptr %p\n"
+    "}\n"
+    "define available_externally void @inlined_noalloc_alloc_mid("
+      "ptr %ctx, ptr %b) #0 {\n"
+    "  %p = call ptr @non_ni_noalloc_alloc(ptr %ctx)\n"
+    "  call void @held_calls_bad_tr(ptr %p) \"pony.recorded_call\"=\"m_htr\"\n"
+    "  ret void\n"
+    "}\n"
+    "define available_externally void @held_calls_rec_tr(ptr %x) #2 {\n"
+    "  call void @def_na_dirty_target(ptr @clean_inst, ptr %x) #13\n"
+    "  ret void\n"
+    "}\n"
+    "define available_externally void @inlined_alloc_rec_tr_mid("
+      "ptr %ctx, ptr %b) #0 {\n"
+    "  %p = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+    "  call void @held_calls_rec_tr(ptr %p) \"pony.recorded_call\"=\"m_htr\"\n"
+    "  ret void\n"
+    "}\n"
+    "define available_externally void @held_calls_decl_tr(ptr %x) #2 {\n"
+    "  call void @decl_na_plain(ptr @clean_inst, ptr %x) #6\n"
+    "  ret void\n"
+    "}\n"
+    "define available_externally void @inlined_alloc_decl_tr_mid("
+      "ptr %ctx, ptr %b) #0 {\n"
+    "  %p = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+    "  call void @held_calls_decl_tr(ptr %p) \"pony.recorded_call\"=\"m_htr\"\n"
+    "  ret void\n"
+    "}\n"
+    "define available_externally void @held_calls_ind_na_tr("
+      "ptr %fn, ptr %x) #2 {\n"
+    "  call void %fn(ptr @clean_inst, ptr %x) #12\n"
+    "  ret void\n"
+    "}\n"
+    "define available_externally void @inlined_alloc_ind_na_tr_mid("
+      "ptr %ctx, ptr %fn, ptr %b) #0 {\n"
+    "  %p = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+    "  call void @held_calls_ind_na_tr(ptr %fn, ptr %p) "
+      "\"pony.recorded_call\"=\"m_htr\"\n"
+    "  ret void\n"
+    "}\n"
+    "define available_externally void @no_alloc_ind_na_tr_mid("
+      "ptr %fn, ptr %b) #0 {\n"
+    "  call void @held_calls_ind_na_tr(ptr %fn, ptr %b) "
+      "\"pony.recorded_call\"=\"m_htr\"\n"
+    "  ret void\n"
+    "}\n"
+    "define available_externally void @held_bare_ind_tr("
+      "ptr %fn, ptr %b) #2 {\n"
+    "  call void %fn(ptr %b) #17\n"
+    "  ret void\n"
+    "}\n"
+    "define available_externally void @after_rec_bare_ind_tr_mid("
+      "ptr %fn, ptr %b) #0 {\n"
+    "  call void @held_bare_ind_tr(ptr %fn, ptr %b) "
+      "\"pony.recorded_call\"=\"m_htr\"\n"
+    "  ret void\n"
+    "}\n"
+    "define void @user_ni_alloc_helper(ptr %ctx) #16 {\n"
+    "  %p = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+    "  ret void\n"
+    "}\n"
+    "define available_externally void @noninlined_alloc_tr_mid("
+      "ptr %ctx, ptr %b) #0 {\n"
+    "  call void @user_ni_alloc_helper(ptr %ctx)\n"
+    "  call void @held_calls_bad_tr(ptr %b) \"pony.recorded_call\"=\"m_htr\"\n"
+    "  ret void\n"
+    "}\n"
+    "define available_externally void @cached_alloc_leaf(ptr %ctx) #1 {\n"
+    "  %p = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+    "  ret void\n"
+    "}\n"
+    "define available_externally void @cached_alloc_tr_mid("
+      "ptr %ctx, ptr %b) #0 {\n"
+    "  call void @cached_alloc_leaf(ptr %ctx) #15\n"
+    "  call void @cached_alloc_leaf(ptr %ctx)\n"
+    "  call void @held_calls_bad_tr(ptr %b) \"pony.recorded_call\"=\"m_htr\"\n"
+    "  ret void\n"
+    "}\n"
+    "define available_externally void @held_noop() #2 {\n"
+    "  ret void\n"
+    "}\n"
+    "define available_externally void @freeze_gep_start(ptr %j, ptr %b) #0 {\n"
+    "  %f = freeze ptr %j\n"
+    "  %d = load ptr, ptr %f, align 8\n"
+    "  %slot = getelementptr inbounds i8, ptr %d, i64 8\n"
+    "  %fn = load ptr, ptr %slot, align 8\n"
+    "  call void %fn(ptr %f, ptr %b) \"pony.recorded_call\"=\"m_j\"\n"
+    "  ret void\n"
+    "}\n"
+    "define void @user_ni_calls_held(ptr %b) #16 {\n"
+    "  call void @held_step(ptr @held_step_inst, ptr @clean_inst, ptr %b)\n"
+    "  ret void\n"
+    "}\n"
+    "define available_externally void @noninlined_helper_mid(ptr %b) #0 {\n"
+    "  call void @user_ni_calls_held(ptr %b)\n"
+    "  ret void\n"
+    "}\n"
+    "define void @user_ni_calls_tr(ptr %b) #16 {\n"
+    "  call void @det_start(ptr @clean_inst, ptr %b) #6\n"
+    "  ret void\n"
+    "}\n"
+    "define available_externally void @noninlined_tr_mid(ptr %b) #0 {\n"
+    "  call void @user_ni_calls_tr(ptr %b)\n"
+    "  ret void\n"
+    "}\n"
+    "define available_externally void @shared_cache_held_prop(ptr %b) #2 {\n"
+    "  %d = load ptr, ptr @held_step_inst, align 8\n"
+    "  %slot = getelementptr inbounds i8, ptr %d, i64 8\n"
+    "  %fn = load ptr, ptr %slot, align 8\n"
+    "  call void %fn(ptr @held_step_inst, ptr @clean_inst, ptr %b) "
+      "\"pony.recorded_call\"=\"m_s\"\n"
+    "  ret void\n"
+    "}\n"
+    "define available_externally void @pad_cache_inlined(ptr %b) #0 {\n"
+    "  call void @shared_cache_held_prop(ptr %b)\n"
+    "  ret void\n"
+    "}\n"
+    "define void @user_ni_calls_shared_cache(ptr %b) #16 {\n"
+    "  call void @shared_cache_held_prop(ptr %b)\n"
+    "  ret void\n"
+    "}\n"
+    "define available_externally void @cache_inlined_sep_mid(ptr %b) #0 {\n"
+    "  call void @pad_cache_inlined(ptr %b) #6\n"
+    "  call void @user_ni_calls_shared_cache(ptr %b)\n"
+    "  ret void\n"
+    "}\n"
+    "define available_externally void @decl_non_noalloc_tr_before_mid("
+      "ptr %b) #0 {\n"
+    "  call void @det_ind_missing(ptr @clean_inst, ptr %b) #6\n"
+    "  ret void\n"
+    "}\n"
+    "define available_externally void @held_calls_decl_non_noalloc_tr("
+      "ptr %x) #2 {\n"
+    "  call void @det_ind_missing(ptr @clean_inst, ptr %x) #6\n"
+    "  ret void\n"
+    "}\n"
+    "define available_externally void @inlined_alloc_decl_non_noalloc_tr_mid("
+      "ptr %ctx, ptr %b) #0 {\n"
+    "  %p = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+    "  call void @held_calls_decl_non_noalloc_tr(ptr %p) "
+      "\"pony.recorded_call\"=\"m_htr\"\n"
+    "  ret void\n"
+    "}\n"
+    "define available_externally void @non_rpo_start(ptr %j, ptr %b) #0 {\n"
+    "entry:\n"
+    "  br label %bb_load\n"
+    "bb_call:\n"
+    "  %fn = load ptr, ptr %slot, align 8\n"
+    "  call void %fn(ptr %j, ptr %b) \"pony.recorded_call\"=\"m_j\"\n"
+    "  ret void\n"
+    "bb_load:\n"
+    "  %d = load ptr, ptr %j, align 8\n"
+    "  %slot = getelementptr inbounds i8, ptr %d, i64 8\n"
+    "  br label %bb_call\n"
+    "}\n"
+    "define available_externally void @lit_cyc_noalloc("
+      "ptr %j, ptr %b) #0 {\n"
+    "  %d = load ptr, ptr %j, align 8\n"
+    "  %slot = getelementptr inbounds i8, ptr %d, i64 8\n"
+    "  %fn = load ptr, ptr %slot, align 8\n"
+    "  call void %fn(ptr %j, ptr %b) \"pony.recorded_call\"=\"m_j\"\n"
+    "  call void @lit_cyc_noalloc(ptr @clean_inst, ptr %b)\n"
+    "  ret void\n"
+    "}\n"
+    "define available_externally void @after_rec_lit_cyc("
+      "ptr %j, ptr %b) #2 {\n"
+    "  call void @lit_cyc_noalloc(ptr @clean_inst, ptr %b)\n"
+    "  ret void\n"
+    "}\n"
+    "define void @user_ni_na_leaf(i64 %n) #10 { ret void }\n"
+    "define available_externally void @direct_rec_na_clean(i64 %n) #0 {\n"
+    "  call void @user_ni_na_leaf(i64 %n) \"pony.recorded_call\"=\"m_na\"\n"
+    "  ret void\n"
+    "}\n"
+    "define available_externally void @non_ni_na_has_tr(i64 %n) #0 {\n"
+    "  call void @zero_rec_c_ffi() #6\n"
+    "  ret void\n"
+    "}\n"
+    "define available_externally void @direct_rec_na_dirty(i64 %n) #0 {\n"
+    "  call void @non_ni_na_has_tr(i64 %n) \"pony.recorded_call\"=\"m_na\"\n"
+    "  ret void\n"
+    "}\n"
+    "define available_externally void @ver_depth_leaf(ptr %b) #0 {\n"
+    "  call void @clean_target(ptr @clean_inst, ptr %b) "
+      "\"pony.recorded_call\"=\"m_j\"\n"
+    "  ret void\n"
+    "}\n"
+    "define available_externally void @ver_depth_c1(ptr %b) #0 {\n"
+    "  call void @ver_depth_leaf(ptr %b)\n"
+    "  ret void\n"
+    "}\n"
+    "define available_externally void @ver_depth_c2(ptr %b) #0 {\n"
+    "  call void @ver_depth_c1(ptr %b)\n"
+    "  ret void\n"
+    "}\n"
+    "define available_externally void @ver_depth_c3(ptr %b) #0 {\n"
+    "  call void @ver_depth_c2(ptr %b)\n"
+    "  ret void\n"
+    "}\n"
+    "define available_externally void @ver_depth_c4(ptr %b) #0 {\n"
+    "  call void @ver_depth_c3(ptr %b)\n"
+    "  ret void\n"
+    "}\n"
+    "define available_externally void @ver_depth_c5(ptr %b) #0 {\n"
+    "  call void @ver_depth_c4(ptr %b)\n"
+    "  ret void\n"
+    "}\n"
+    "define available_externally void @ver_depth_pad(ptr %b) #0 {\n"
+    "  call void @ver_depth_c5(ptr %b)\n"
+    "  ret void\n"
+    "}\n"
+    "define available_externally void @ver_depth_start(ptr %b) #0 {\n"
+    "  call void @ver_depth_c5(ptr %b)\n"
+    "  call void @ver_depth_pad(ptr %b)\n"
+    "  ret void\n"
+    "}\n"
+    "define available_externally void @held_slh_merge() #18 {\n"
+    "  ret void\n"
+    "}\n"
+    "define available_externally void @root_hist_strip_a(ptr %b) #0 {\n"
+    "  ret void\n"
+    "}\n"
+    "define available_externally void @tuple_hop_start({ptr, ptr} %t) #0 {\n"
+    "  %j = extractvalue {ptr, ptr} %t, 0\n"
+    "  %b = extractvalue {ptr, ptr} %t, 1\n"
+    "  %d = load ptr, ptr %j, align 8\n"
+    "  %slot = getelementptr inbounds i8, ptr %d, i64 8\n"
+    "  %fn = load ptr, ptr %slot, align 8\n"
+    "  call void %fn(ptr %j, ptr %b) \"pony.recorded_call\"=\"m_j\"\n"
+    "  ret void\n"
+    "}\n"
+    "define available_externally void @tuple_job_a(ptr %j, ptr %b) #2 {\n"
+    "  %t0 = insertvalue {ptr, ptr} poison, ptr @clean_inst, 0\n"
+    "  %t1 = insertvalue {ptr, ptr} %t0, ptr %b, 1\n"
+    "  call void @tuple_hop_start({ptr, ptr} %t1) #6\n"
+    "  ret void\n"
+    "}\n"
+    "define void @tuple_i64_start({ptr, i64} %t, ptr %b) #0 {\n"
+    "  %j = extractvalue {ptr, i64} %t, 0\n"
+    "  %d = load ptr, ptr %j, align 8\n"
+    "  %slot = getelementptr inbounds i8, ptr %d, i64 8\n"
+    "  %fn = load ptr, ptr %slot, align 8\n"
+    "  call void %fn(ptr %j, ptr %b) \"pony.recorded_call\"=\"m_j\"\n"
+    "  ret void\n"
+    "}\n"
+    "define void @hop_tr_step1("
+      "ptr %a, ptr %b, ptr %c, ptr %d, ptr %x) #0 {\n"
+    "  %desc = load ptr, ptr %a, align 8\n"
+    "  %slot = getelementptr inbounds i8, ptr %desc, i64 8\n"
+    "  %fn = load ptr, ptr %slot, align 8\n"
+    "  call void %fn(ptr %b, ptr %c, ptr %d, ptr null, ptr %x) #6\n"
+    "  ret void\n"
+    "}\n"
+    "define void @hop_tr_step2("
+      "ptr %a, ptr %b, ptr %c, ptr %d, ptr %x) #0 {\n"
+    "  %desc = load ptr, ptr %a, align 8\n"
+    "  %slot = getelementptr inbounds i8, ptr %desc, i64 8\n"
+    "  %fn = load ptr, ptr %slot, align 8\n"
+    "  call void %fn(ptr %b, ptr %c, ptr %d, ptr null, ptr %x) #6\n"
+    "  ret void\n"
+    "}\n"
+    "define void @hop_tr_step3("
+      "ptr %a, ptr %b, ptr %c, ptr %d, ptr %x) #0 {\n"
+    "  %desc = load ptr, ptr %a, align 8\n"
+    "  %slot = getelementptr inbounds i8, ptr %desc, i64 8\n"
+    "  %fn = load ptr, ptr %slot, align 8\n"
+    "  call void %fn(ptr %b, ptr %c, ptr %d, ptr null, ptr %x) #6\n"
+    "  ret void\n"
+    "}\n"
+    "define void @hop_tr_step4("
+      "ptr %a, ptr %b, ptr %c, ptr %d, ptr %x) #0 {\n"
+    "  %desc = load ptr, ptr %a, align 8\n"
+    "  %slot = getelementptr inbounds i8, ptr %desc, i64 8\n"
+    "  %fn = load ptr, ptr %slot, align 8\n"
+    "  call void %fn(ptr %b, ptr %c, ptr %d, ptr null, ptr %x) #6\n"
+    "  ret void\n"
+    "}\n"
+    "define void @hop_tr_leaf("
+      "ptr %a, ptr %b, ptr %c, ptr %d, ptr %x) #0 {\n"
+    "  call void @clean_target(ptr @clean_inst, ptr %x) "
+      "\"pony.recorded_call\"=\"m_j\"\n"
+    "  ret void\n"
+    "}\n"
+    "define void @unbox_clean_wrap(ptr %j, ptr %b) #1 {\n"
+    "  call void @def_na_clean_target(ptr %j, ptr %b)\n"
+    "  ret void\n"
+    "}\n"
+    "define void @unbox_dirty_wrap(ptr %j, ptr %b) #1 {\n"
+    "  call void @def_na_dirty_target(ptr %j, ptr %b)\n"
+    "  ret void\n"
+    "}\n"
+    "define available_externally void @held_ind_bad(ptr %fn, ptr %b) #2 {\n"
+    "  call void %fn(ptr @clean_inst, ptr %b) #14\n"
+    "  ret void\n"
+    "}\n"
+    "define available_externally void @shared_hop_check("
+      "ptr %s, ptr %b) #2 {\n"
+    "  %d = load ptr, ptr @held_ind_bad_inst, align 8\n"
+    "  %slot = getelementptr inbounds i8, ptr %d, i64 8\n"
+    "  %fn = load ptr, ptr %slot, align 8\n"
+    "  call void %fn(ptr @clean_target, ptr %b) "
+      "\"pony.recorded_call\"=\"m_sh\"\n"
+    "  ret void\n"
+    "}\n"
+    "define available_externally void @hop_sh4(ptr %j, ptr %b) #2 {\n"
+    "  %d = load ptr, ptr @shared_hop_inst, align 8\n"
+    "  %slot = getelementptr inbounds i8, ptr %d, i64 8\n"
+    "  %fn = load ptr, ptr %slot, align 8\n"
+    "  call void %fn(ptr @shared_hop_inst, ptr %b) "
+      "\"pony.recorded_call\"=\"m_h\"\n"
+    "  ret void\n"
+    "}\n"
+    "define available_externally void @hop_sh3(ptr %j, ptr %b) #2 {\n"
+    "  %d = load ptr, ptr @hop_sh4_inst, align 8\n"
+    "  %s = getelementptr inbounds i8, ptr %d, i64 8\n"
+    "  %f = load ptr, ptr %s, align 8\n"
+    "  call void %f(ptr @hop_sh4_inst, ptr %b) \"pony.recorded_call\"=\"m_h\"\n"
+    "  ret void\n"
+    "}\n"
+    "define available_externally void @hop_sh2(ptr %j, ptr %b) #2 {\n"
+    "  %d = load ptr, ptr @hop_sh3_inst, align 8\n"
+    "  %s = getelementptr inbounds i8, ptr %d, i64 8\n"
+    "  %f = load ptr, ptr %s, align 8\n"
+    "  call void %f(ptr @hop_sh3_inst, ptr %b) \"pony.recorded_call\"=\"m_h\"\n"
+    "  ret void\n"
+    "}\n"
+    "define available_externally void @pad_hop_w2(ptr %b) #0 {\n"
+    "  call void @det_start(ptr @hop_sh4_inst, ptr %b) #6\n"
+    "  ret void\n"
+    "}\n"
+    "define available_externally void @pad_hop_w1(ptr %b) #0 {\n"
+    "  call void @pad_hop_w2(ptr %b) #6\n"
+    "  ret void\n"
+    "}\n"
+    "define available_externally void @hop_nonmono_start(ptr %b) #0 {\n"
+    "  call void @pad_hop_w1(ptr %b) #6\n"
+    "  call void @det_start(ptr @hop_sh2_inst, ptr %b) #6\n"
+    "  ret void\n"
+    "}\n"
+    "define available_externally void @held_store_alloc("
+      "ptr %ctx, ptr %slot) #2 {\n"
+    "  %p = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+    "  store ptr %p, ptr %slot, align 8\n"
+    "  ret void\n"
+    "}\n"
+    "define available_externally i64 @held_ret_zero() #2 {\n"
+    "  ret i64 0\n"
+    "}\n"
+    "define void @nested_multi_ext_start({{ptr, ptr}, i64} %t, ptr %b) #0 {\n"
+    "  %j = extractvalue {{ptr, ptr}, i64} %t, 0, 0\n"
+    "  %d = load ptr, ptr %j, align 8\n"
+    "  %slot = getelementptr inbounds i8, ptr %d, i64 8\n"
+    "  %fn = load ptr, ptr %slot, align 8\n"
+    "  call void %fn(ptr %j, ptr %b) \"pony.recorded_call\"=\"m_j\"\n"
+    "  ret void\n"
+    "}\n"
+    "define internal void @pos_direct_recorded_held(ptr %b) #4 {\n"
+    "  call void @direct_rec_held_start(ptr @clean_inst, ptr %b) #6\n"
+    "  ret void\n"
+    "}\n"
+    "define internal void @pos_direct_held_call(ptr %b) #4 {\n"
+    "  call void @direct_held_start(ptr @clean_inst, ptr %b) #6\n"
+    "  ret void\n"
+    "}\n"
+    "define internal void @neg_nested_held_inline_bad(ptr %b) #4 {\n"
+    "  call void @nested_held_inline_start(ptr %b) #6\n"
+    "  ret void\n"
+    "}\n"
+    "define internal void @pos_mixed_rec_tr_held(ptr %b) #4 {\n"
+    "  call void @mixed_rec_tr_start(ptr @held_step_inst, "
+      "ptr @held_step_inst, ptr @clean_inst, ptr %b) #6\n"
+    "  ret void\n"
+    "}\n"
+    "define internal void @pos_mixed_rec_tr_noalloc(ptr %b) #4 {\n"
+    "  call void @mixed_rec_tr_start(ptr @two_step_inst, "
+      "ptr @held_step_inst, ptr @clean_inst, ptr %b) #6\n"
+    "  ret void\n"
+    "}\n"
+    "define internal void @neg_mixed_rec_tr_noalloc_dyn("
+      "ptr %dyn_op, ptr %b) #4 {\n"
+    "  call void @mixed_rec_tr_start(ptr @two_step_inst, "
+      "ptr @held_step_inst, ptr %dyn_op, ptr %b) #6\n"
+    "  ret void\n"
+    "}\n"
+    "define internal void @neg_mixed_rec_tr_noalloc_decl(ptr %b) #4 {\n"
+    "  call void @mixed_rec_tr_2arg(ptr @decl_na_inst, "
+      "ptr @clean_inst, ptr %b) #6\n"
+    "  ret void\n"
+    "}\n"
+    "define internal void @pos_mixed_rec_tr_after_rec(ptr %b) #4 {\n"
+    "  call void @det_start(ptr @after_rec_mixed_tr_inst, ptr %b) #6\n"
+    "  ret void\n"
+    "}\n"
+    "define internal void @neg_mixed_rec_tr_hop_limit(ptr %b) #4 {\n"
+    "  call void @hop_tr_step1(ptr @hop_tr2_inst, ptr @hop_tr3_inst, "
+      "ptr @hop_mixed_leaf_inst, ptr null, ptr %b) #6\n"
+    "  ret void\n"
+    "}\n"
+    "define internal void @pos_def_ni_na_target(ptr %b) #4 {\n"
+    "  call void @det_start(ptr @def_ni_na_inst, ptr %b) #6\n"
+    "  ret void\n"
+    "}\n"
+    "define internal void @pos_rec_def_na_clean(ptr %b) #4 {\n"
+    "  call void @det_start(ptr @def_na_clean_inst, ptr %b) #6\n"
+    "  ret void\n"
+    "}\n"
+    "define internal void @neg_rec_def_na_dirty(ptr %b) #4 {\n"
+    "  call void @det_start(ptr @def_na_dirty_inst, ptr %b) #6\n"
+    "  ret void\n"
+    "}\n"
+    "define internal void @pos_plain_call_noinline_na(ptr %b) #4 {\n"
+    "  call void @plain_ni_na_start(ptr %b) #6\n"
+    "  ret void\n"
+    "}\n"
+    "define internal void @neg_plain_call_noinline_held(ptr %b) #4 {\n"
+    "  call void @plain_ni_held_start(ptr @clean_inst, ptr %b) #6\n"
+    "  ret void\n"
+    "}\n"
+    "define internal void @pos_ind_tr_det_copy(ptr %b) #4 {\n"
+    "  call void @ind_tr_stale_2arg(ptr @det_ind_vt, "
+      "ptr @clean_inst, ptr %b) #6\n"
+    "  ret void\n"
+    "}\n"
+    "define internal void @neg_ind_tr_det_missing(ptr %b) #4 {\n"
+    "  call void @ind_tr_non_na_2arg(ptr @det_ind_missing, "
+      "ptr @clean_inst, ptr %b) #6\n"
+    "  ret void\n"
+    "}\n"
+    "define internal void @pos_ind_tr_noalloc_missing(ptr %b) #4 {\n"
+    "  call void @ind_tr_stale_2arg(ptr @det_ind_missing, "
+      "ptr @clean_inst, ptr %b) #6\n"
+    "  ret void\n"
+    "}\n"
+    "define internal void @pos_ind_tr_noalloc_avail_ni(ptr %b) #4 {\n"
+    "  call void @ind_tr_stale_2arg(ptr @avail_ni_vt, "
+      "ptr @clean_inst, ptr %b) #6\n"
+    "  ret void\n"
+    "}\n"
+    "define internal void @pos_direct_noalloc_decl_clean(ptr %b) #4 {\n"
+    "  call void @direct_noalloc_decl_start(ptr %b) #6\n"
+    "  ret void\n"
+    "}\n"
+    "define internal void @pos_direct_noalloc_avail_ni_clean(ptr %b) #4 {\n"
+    "  call void @direct_noalloc_avail_ni_start(ptr %b) #6\n"
+    "  ret void\n"
+    "}\n"
+    "define internal void @pos_ind_tr_held_prop(ptr %b) #4 {\n"
+    "  call void @ind_tr_stale_3arg(ptr @held_step, ptr @held_step_inst, "
+      "ptr @clean_inst, ptr %b) #6\n"
+    "  ret void\n"
+    "}\n"
+    "define internal i64 @pos_stale_scalar_inline(ptr %ctx) #4 {\n"
+    "  %r = call i64 @stale_scalar_target(i1 false, ptr %ctx) #12\n"
+    "  ret i64 %r\n"
+    "}\n"
+    "define internal void @pos_rec_held_does_not_starve("
+      "ptr %b, i64 %n) #4 {\n"
+    "  call void @rec_held_vt(ptr %b, i64 %n)\n"
+    "  call void @det_start(ptr @clean_inst, ptr %b) #6\n"
+    "  ret void\n"
+    "}\n"
+    "define internal void @neg_rec_held_const_dep(ptr %b, i64 %n) #4 {\n"
+    "  call void @rec_held_const_start(ptr @clean_inst, ptr %b, i64 %n) #6\n"
+    "  ret void\n"
+    "}\n"
+    "define internal void @neg_preexisting_history_cycle(ptr %b) #4 {\n"
+    "  call void @hist_outer_held(ptr @clean_inst, ptr %b)\n"
+    "  ret void\n"
+    "}\n"
+    "define internal void @neg_avail_ni_no_copy(ptr %b) #4 {\n"
+    "  call void @det_start(ptr @avail_ni_vt_inst, ptr %b) #6\n"
+    "  ret void\n"
+    "}\n"
+    "define internal void @neg_direct_avail_ni_no_copy(ptr %b) #4 {\n"
+    "  call void @direct_avail_ni_start(ptr %b) #6\n"
+    "  ret void\n"
+    "}\n"
+    "define internal void @neg_strip_alloc_callee(ptr %ctx) #4 {\n"
+    "  call void @zero_rec_alloc(ptr %ctx) #6\n"
+    "  ret void\n"
+    "}\n"
+    "define internal void @neg_strip_c_ffi_callee() #4 {\n"
+    "  call void @zero_rec_c_ffi() #6\n"
+    "  ret void\n"
+    "}\n"
+    "define internal void @neg_strip_bare_ind_callee(ptr %fn) #4 {\n"
+    "  call void @zero_rec_bare_ind(ptr %fn) #6\n"
+    "  ret void\n"
+    "}\n"
+    "define internal void @neg_after_rec_noalloc_dyn(ptr %b) #4 {\n"
+    "  call void @det_start(ptr @after_rec_dyn_inst, ptr %b) #6\n"
+    "  ret void\n"
+    "}\n"
+    "define internal void @neg_unmarked_can_run_noalloc_dyn("
+      "ptr %fn, ptr %b) #4 {\n"
+    "  call void @unmarked_ind_start(ptr %fn, ptr @clean_inst, ptr %b) #6\n"
+    "  ret void\n"
+    "}\n"
+    "define internal void @pos_unmarked_can_run_noalloc_const(ptr %b) #4 {\n"
+    "  call void @unmarked_ind_start(ptr @def_na_clean_target, "
+      "ptr @clean_inst, ptr %b) #6\n"
+    "  ret void\n"
+    "}\n"
+    "define internal void @neg_unmarked_can_run_noalloc_prop(ptr %b) #4 {\n"
+    "  call void @unmarked_ind_start(ptr @det_start, ptr @clean_inst, "
+      "ptr %b) #6\n"
+    "  ret void\n"
+    "}\n"
+    "define internal void @pos_unmarked_ind_unbox_wrapper(ptr %b) #4 {\n"
+    "  call void @unmarked_ind_start(ptr @unbox_clean_wrap, ptr @clean_inst, "
+      "ptr %b) #6\n"
+    "  ret void\n"
+    "}\n"
+    "define internal void @neg_unmarked_ind_unbox_dirty(ptr %b) #4 {\n"
+    "  call void @unmarked_ind_start(ptr @unbox_dirty_wrap, ptr @clean_inst, "
+      "ptr %b) #6\n"
+    "  ret void\n"
+    "}\n"
+    "define internal void @neg_unmarked_ind_decl_before(ptr %b) #4 {\n"
+    "  call void @unmarked_ind_start(ptr @decl_na_plain, ptr @clean_inst, "
+      "ptr %b) #6\n"
+    "  ret void\n"
+    "}\n"
+    "define internal void @pos_unmarked_ind_decl_after(ptr %b) #4 {\n"
+    "  call void @det_start(ptr @after_rec_ind_decl_inst, ptr %b) #6\n"
+    "  ret void\n"
+    "}\n"
+    "define internal void @neg_unmarked_ind_dyn_after(ptr %b) #4 {\n"
+    "  call void @det_start(ptr @after_rec_ind_dyn_inst, ptr %b) #6\n"
+    "  ret void\n"
+    "}\n"
+    "define internal void @neg_after_rec_const_nonmono(ptr %b) #4 {\n"
+    "  call void @det_start(ptr @after_rec_nonmono_inst, ptr %b) #6\n"
+    "  ret void\n"
+    "}\n"
+    "define internal void @neg_verified_hops_nonmono(ptr %b) #4 {\n"
+    "  call void @hop_nonmono_start(ptr %b) #6\n"
+    "  ret void\n"
+    "}\n"
+    "define internal void @neg_rec_tr_cycle(ptr %b) #4 {\n"
+    "  call void @rec_tr_start(ptr @clean_inst, ptr %b) #6\n"
+    "  ret void\n"
+    "}\n"
+    "define internal void @neg_five_hop_global_rec(ptr %b) #4 {\n"
+    "  call void @det_start(ptr @g_hop1_inst, ptr %b) #6\n"
+    "  ret void\n"
+    "}\n"
+    "define internal ptr @pos_strip_ret_ptr(ptr %b) #4 {\n"
+    "  %r = call ptr @zero_rec_ret_ptr(ptr %b) #6\n"
+    "  ret ptr %r\n"
+    "}\n"
+    "define internal void @pos_skipped_after_held_inline("
+      "ptr %ctx, ptr %dyn_j) #4 {\n"
+    "  %p = call ptr @held_ret_alloc(ptr %ctx)\n"
+    "  call void @det_start(ptr %dyn_j, ptr %p) #6\n"
+    "  ret void\n"
+    "}\n"
+    "define internal void @pos_alloca_invariant_after_held_inline("
+      "ptr %ctx, ptr %dyn_j) #4 {\n"
+    "  %slot = alloca ptr, align 8\n"
+    "  call void @held_store_alloc(ptr %ctx, ptr %slot)\n"
+    "  %p = load ptr, ptr %slot, align 8\n"
+    "  call void @det_start(ptr %dyn_j, ptr %p) #6\n"
+    "  ret void\n"
+    "}\n"
+    "define internal void @pos_gep_index_after_held_inline(ptr %b) #4 {\n"
+    "  %idx = call i64 @held_ret_zero()\n"
+    "  %j = getelementptr inbounds %Obj, ptr @clean_inst, i64 %idx\n"
+    "  call void @det_start(ptr %j, ptr %b) #6\n"
+    "  ret void\n"
+    "}\n"
+    "define internal void @neg_verified_after_rec_reuse("
+      "ptr %dyn_j, ptr %b) #4 {\n"
+    "  call void @verified_reuse_start(ptr %dyn_j, ptr %b) #6\n"
+    "  ret void\n"
+    "}\n"
+    "define internal void @pos_tuple_insert_i64(ptr %b) #4 {\n"
+    "  %t0 = insertvalue {ptr, i64} poison, ptr @clean_inst, 0\n"
+    "  %t1 = insertvalue {ptr, i64} %t0, i64 7, 1\n"
+    "  call void @tuple_i64_start({ptr, i64} %t1, ptr %b) #6\n"
+    "  ret void\n"
+    "}\n"
+    "define internal void @pos_two_hop_tuple_bottom_up(ptr %b) #4 {\n"
+    "  %t0 = insertvalue {ptr, ptr} poison, ptr @tuple_job_a_inst, 0\n"
+    "  %t1 = insertvalue {ptr, ptr} %t0, ptr %b, 1\n"
+    "  call void @tuple_hop_start({ptr, ptr} %t1) #6\n"
+    "  ret void\n"
+    "}\n"
+    "define internal void @neg_freeze_partial_tuple(ptr %b) #4 {\n"
+    "  %t0 = insertvalue {ptr, ptr} poison, ptr @clean_inst, 0\n"
+    "  %t1 = insertvalue {ptr, ptr} %t0, ptr %b, 1\n"
+    "  %ft = freeze {ptr, ptr} %t1\n"
+    "  call void @tuple_hop_start({ptr, ptr} %ft) #6\n"
+    "  ret void\n"
+    "}\n"
+    "define internal void @neg_nested_tuple_multi_extract(ptr %b) #4 {\n"
+    "  %in0 = insertvalue {ptr, ptr} poison, ptr @clean_inst, 0\n"
+    "  %in1 = insertvalue {ptr, ptr} %in0, ptr %b, 1\n"
+    "  %out0 = insertvalue {{ptr, ptr}, i64} poison, {ptr, ptr} %in1, 0\n"
+    "  %out1 = insertvalue {{ptr, ptr}, i64} %out0, i64 7, 1\n"
+    "  call void @nested_multi_ext_start({{ptr, ptr}, i64} %out1, ptr %b) #6\n"
+    "  ret void\n"
+    "}\n"
+    "define internal void @pos_indirect_tr_three_hop(ptr %b) #4 {\n"
+    "  call void @hop_tr_step1(ptr @hop_tr2_inst, ptr @hop_tr3_inst, "
+      "ptr @hop_tr_leaf_inst, ptr null, ptr %b) #6\n"
+    "  ret void\n"
+    "}\n"
+    "define internal void @neg_indirect_tr_hop_limit(ptr %b) #4 {\n"
+    "  call void @hop_tr_step1(ptr @hop_tr2_inst, ptr @hop_tr3_inst, "
+      "ptr @hop_tr4_inst, ptr @hop_tr_leaf_inst, ptr %b) #6\n"
+    "  ret void\n"
+    "}\n"
+    "define internal void @neg_same_fn_tr_history(ptr %b) #4 {\n"
+    "  call void @hop_tr_step1(ptr @hop_tr1_inst, ptr @hop_tr_leaf_inst, "
+      "ptr null, ptr null, ptr %b) #6\n"
+    "  ret void\n"
+    "}\n"
+    "define internal void @neg_strip_virtual_ind_callee(ptr %fn) #4 {\n"
+    "  call void @zero_rec_virtual_ind(ptr %fn) #6\n"
+    "  ret void\n"
+    "}\n"
+    "define internal void @pos_root_hist_cycle_strip(ptr %b) #4 {\n"
+    "  call void @root_hist_strip_a(ptr %b) #6, !inline_history !1\n"
+    "  ret void\n"
+    "}\n"
+    "define internal void @neg_inner_callsite_history(ptr %b) #4 {\n"
+    "  call void @inner_hist_start(ptr @clean_inst, ptr %b) #6\n"
+    "  ret void\n"
+    "}\n"
+    "define internal void @neg_intermediate_callsite_history(ptr %b) #4 {\n"
+    "  call void @inter_hist_a(ptr @clean_inst, ptr %b) #6\n"
+    "  ret void\n"
+    "}\n"
+    "define internal void @neg_verified_history_reuse(ptr %b) #4 {\n"
+    "  call void @ver_hist_start(ptr %b) #6\n"
+    "  ret void\n"
+    "}\n"
+    "define internal void @neg_four_hop_literal_noalloc_fifth_hop("
+      "ptr %b) #4 {\n"
+    "  call void @det_start(ptr @g_hop1_lit_inst, ptr %b) #6\n"
+    "  ret void\n"
+    "}\n"
+    "define internal void @neg_plain_helper_const_can_run_noalloc("
+      "ptr %b) #4 {\n"
+    "  call void @det_start(ptr @plain_canrun_inst, ptr %b) #6\n"
+    "  ret void\n"
+    "}\n"
+    "define internal void @neg_after_rec_bare_ind(ptr %b) #4 {\n"
+    "  call void @det_start(ptr @after_rec_bare_ind_inst, ptr %b) #6\n"
+    "  ret void\n"
+    "}\n"
+    "define internal void @neg_inlined_alloc_nested_tr("
+      "ptr %ctx, ptr %b) #4 {\n"
+    "  call void @inlined_alloc_mid(ptr %ctx, ptr %b) #6\n"
+    "  ret void\n"
+    "}\n"
+    "define internal void @neg_inlined_helper_alloc_nested_tr("
+      "ptr %ctx, ptr %b) #4 {\n"
+    "  call void @inlined_helper_alloc_mid(ptr %ctx, ptr %b) #6\n"
+    "  ret void\n"
+    "}\n"
+    "define internal void @neg_strip_unmarked_asm() #4 {\n"
+    "  call void @zero_rec_unmarked_asm() #6\n"
+    "  ret void\n"
+    "}\n"
+    "define internal void @pos_strip_noalloc_asm() #4 {\n"
+    "  call void @zero_rec_noalloc_asm() #6\n"
+    "  ret void\n"
+    "}\n"
+    "define internal ptr @pos_strip_borrow_asm(ptr %p) #4 {\n"
+    "  %r = call ptr @zero_rec_borrow_asm(ptr %p) #6\n"
+    "  ret ptr %r\n"
+    "}\n"
+    "define internal void @neg_inlined_held_alloc_nested_tr("
+      "ptr %ctx, ptr %b) #4 {\n"
+    "  call void @inlined_held_alloc_mid(ptr %ctx, ptr %b) #6\n"
+    "  ret void\n"
+    "}\n"
+    "define internal void @neg_inlined_noalloc_alloc_nested_tr("
+      "ptr %ctx, ptr %b) #4 {\n"
+    "  call void @inlined_noalloc_alloc_mid(ptr %ctx, ptr %b) #6\n"
+    "  ret void\n"
+    "}\n"
+    "define internal void @neg_inlined_alloc_rec_tr(ptr %ctx, ptr %b) #4 {\n"
+    "  call void @inlined_alloc_rec_tr_mid(ptr %ctx, ptr %b) #6\n"
+    "  ret void\n"
+    "}\n"
+    "define internal void @neg_inlined_alloc_decl_tr(ptr %ctx, ptr %b) #4 {\n"
+    "  call void @inlined_alloc_decl_tr_mid(ptr %ctx, ptr %b) #6\n"
+    "  ret void\n"
+    "}\n"
+    "define internal void @neg_inlined_alloc_ind_na_tr("
+      "ptr %ctx, ptr %fn, ptr %b) #4 {\n"
+    "  call void @inlined_alloc_ind_na_tr_mid(ptr %ctx, ptr %fn, ptr %b) #6\n"
+    "  ret void\n"
+    "}\n"
+    "define internal void @pos_no_alloc_ind_na_tr(ptr %fn, ptr %b) #4 {\n"
+    "  call void @no_alloc_ind_na_tr_mid(ptr %fn, ptr %b) #6\n"
+    "  ret void\n"
+    "}\n"
+    "define internal void @neg_after_rec_bare_ind_tr(ptr %fn, ptr %b) #4 {\n"
+    "  call void @after_rec_bare_ind_tr_mid(ptr %fn, ptr %b) #6\n"
+    "  ret void\n"
+    "}\n"
+    "define internal void @pos_noninlined_alloc_nested_tr("
+      "ptr %ctx, ptr %b) #4 {\n"
+    "  call void @noninlined_alloc_tr_mid(ptr %ctx, ptr %b) #6\n"
+    "  ret void\n"
+    "}\n"
+    "define internal void @neg_verified_cache_inlined_alloc_tr("
+      "ptr %ctx, ptr %b) #4 {\n"
+    "  call void @cached_alloc_tr_mid(ptr %ctx, ptr %b) #6\n"
+    "  ret void\n"
+    "}\n"
+    "define internal void @pos_phi_origin_after_invoke_inline("
+      "i1 %cond, ptr %dyn_j, ptr %b) #4 "
+      "personality ptr @__gxx_personality_v0 {\n"
+    "entry:\n"
+    "  br i1 %cond, label %left, label %right\n"
+    "left:\n"
+    "  invoke void @held_noop() to label %ret unwind label %lpad\n"
+    "right:\n"
+    "  invoke void @unknown_c_fn() to label %ret unwind label %lpad\n"
+    "ret:\n"
+    "  ret void\n"
+    "lpad:\n"
+    "  %j = phi ptr [ %dyn_j, %left ], [ @clean_inst, %right ]\n"
+    "  %lp = landingpad { ptr, i32 } cleanup\n"
+    "  call void @det_start(ptr %j, ptr %b) #6\n"
+    "  ret void\n"
+    "}\n"
+    "define internal void @neg_freeze_poison_gep_const(ptr %b) #4 {\n"
+    "  call void @freeze_gep_start("
+      "ptr getelementptr inbounds (i8, ptr @pair_objs_edge, i64 8), "
+      "ptr %b) #6\n"
+    "  ret void\n"
+    "}\n"
+    "define internal void @neg_noninlined_helper_held_prop(ptr %b) #4 {\n"
+    "  call void @noninlined_helper_mid(ptr %b) #6\n"
+    "  ret void\n"
+    "}\n"
+    "define internal void @neg_noninlined_helper_tr_req(ptr %b) #4 {\n"
+    "  call void @noninlined_tr_mid(ptr %b) #6\n"
+    "  ret void\n"
+    "}\n"
+    "define internal void @neg_verified_cache_inlined_sep(ptr %b) #4 {\n"
+    "  call void @cache_inlined_sep_mid(ptr %b) #6\n"
+    "  ret void\n"
+    "}\n"
+    "define internal void @neg_decl_non_noalloc_tr_before(ptr %b) #4 {\n"
+    "  call void @decl_non_noalloc_tr_before_mid(ptr %b) #6\n"
+    "  ret void\n"
+    "}\n"
+    "define internal void @neg_inlined_alloc_decl_non_noalloc_tr("
+      "ptr %ctx, ptr %b) #4 {\n"
+    "  call void @inlined_alloc_decl_non_noalloc_tr_mid(ptr %ctx, ptr %b) #6\n"
+    "  ret void\n"
+    "}\n"
+    "define internal void @pos_const_struct_tuple_devirt(ptr %b) #4 {\n"
+    "  %t1 = insertvalue {ptr, ptr} {ptr @tuple_job_a_inst, ptr poison}, "
+      "ptr %b, 1\n"
+    "  call void @tuple_hop_start({ptr, ptr} %t1) #6\n"
+    "  ret void\n"
+    "}\n"
+    "define internal void @pos_non_rpo_callee_devirt(ptr %b) #4 {\n"
+    "  call void @non_rpo_start(ptr @clean_inst, ptr %b) #6\n"
+    "  ret void\n"
+    "}\n"
+    "define internal void @neg_after_rec_lit_const_cycle(ptr %b) #4 {\n"
+    "  call void @det_start(ptr @after_rec_lit_cyc_inst, ptr %b) #6\n"
+    "  ret void\n"
+    "}\n"
+    "define internal void @pos_strip_direct_rec_noalloc(i64 %n) #4 {\n"
+    "  call void @direct_rec_na_clean(i64 %n) #6\n"
+    "  ret void\n"
+    "}\n"
+    "define internal void @neg_strip_direct_rec_noalloc_dirty(i64 %n) #4 {\n"
+    "  call void @direct_rec_na_dirty(i64 %n) #6\n"
+    "  ret void\n"
+    "}\n"
+    "define internal void @neg_verified_depth_guard(ptr %b) #4 {\n"
+    "  call void @ver_depth_start(ptr %b) #6\n"
+    "  ret void\n"
+    "}\n"
+    "define internal void @smoke_fn_attrs_change(ptr %dyn_j, ptr %b) #4 {\n"
+    "  call void @held_slh_merge()\n"
+    "  call void @det_start(ptr %dyn_j, ptr %b) #6\n"
+    "  ret void\n"
+    "}\n"
+    "define internal void @neg_inline_fail_arg_restore(ptr %b) #4 {\n"
+    "  call void @det_start(ptr @clean_inst, ptr %b) #6 "
+      "[ \"unknown_bundle\"() ]\n"
+    "  ret void\n"
+    "}\n"
+    "define internal ptr @pos_inline_fail_strip_keep(ptr %b) #4 {\n"
+    "  %r = call ptr @zero_rec_ret_ptr(ptr %b) #6 [ \"unknown_bundle\"() ]\n"
+    "  ret ptr %r\n"
+    "}\n"
+    "attributes #0 = { \"pony.noalloc\" \"pony.generated\" }\n"
+    "attributes #1 = { \"pony.generated\" }\n"
+    "attributes #2 = { noinline noduplicate noipa \"pony.held_checked\"=\"\" "
+      "\"pony.virtual_target\"=\"vt\" \"pony.generated\" }\n"
+    "attributes #4 = { noinline \"pony.checked_only\" \"pony.generated\" }\n"
+    "attributes #6 = { noinline \"pony.target_reach_noinline\" "
+      "\"pony.noalloc\" }\n"
+    "attributes #10 = { noinline \"pony.noalloc\" \"pony.generated\" }\n"
+    "attributes #11 = { noinline \"pony.held_inline\" \"pony.noalloc\" "
+      "\"pony.generated\" }\n"
+    "attributes #12 = { noinline \"pony.target_reach_noinline\" "
+      "\"pony.noalloc\" \"pony.can_run_noalloc\" }\n"
+    "attributes #13 = { noinline \"pony.target_reach_noinline\" "
+      "\"pony.recorded_call\"=\"m_mix\" }\n"
+    "attributes #14 = { \"pony.noalloc\" \"pony.can_run_noalloc\" }\n"
+    "attributes #15 = { noinline }\n"
+    "attributes #16 = { noinline \"pony.generated\" }\n"
+    "attributes #17 = { noinline \"pony.target_reach_noinline\" }\n"
+    "attributes #18 = { noinline noduplicate noipa speculative_load_hardening "
+      "\"pony.held_checked\"=\"\" \"pony.virtual_target\"=\"vt\" "
+      "\"pony.generated\" }\n"
+    "!0 = !{ptr @det_ind_vt}\n"
+    "!1 = !{ptr @root_hist_strip_a}\n"
+    "!2 = !{ptr @held_step}\n"
+    "!3 = !{}\n");
+  run_cgscc<pony::InlineHeldCheckedTargets>();
+  EXPECT_FALSE(llvm::verifyModule(*module, &llvm::errs()));
+  EXPECT_TRUE(has_call("plain_ni_held_start", "held_step"));
+
+  EXPECT_FALSE(has_call("pos_direct_recorded_held", "direct_rec_held_start"));
+  EXPECT_FALSE(has_call("pos_direct_held_call", "direct_held_start"));
+  EXPECT_FALSE(has_call("pos_mixed_rec_tr_held", "mixed_rec_tr_start"));
+  EXPECT_FALSE(has_call("pos_mixed_rec_tr_noalloc", "mixed_rec_tr_start"));
+  EXPECT_FALSE(has_call("pos_mixed_rec_tr_after_rec", "det_start"));
+  EXPECT_FALSE(has_call("pos_def_ni_na_target", "det_start"));
+  EXPECT_FALSE(has_call("pos_rec_def_na_clean", "det_start"));
+  EXPECT_FALSE(has_call("pos_plain_call_noinline_na", "plain_ni_na_start"));
+  EXPECT_FALSE(has_call("pos_ind_tr_det_copy", "ind_tr_stale_2arg"));
+  EXPECT_FALSE(has_call("pos_ind_tr_held_prop", "ind_tr_stale_3arg"));
+  EXPECT_FALSE(has_call("pos_stale_scalar_inline", "stale_scalar_target"));
+  EXPECT_FALSE(has_call("pos_rec_held_does_not_starve", "det_start"));
+  EXPECT_TRUE(has_call("pos_rec_held_does_not_starve", "rec_held_vt"));
+  EXPECT_FALSE(has_call("neg_preexisting_history_cycle", "hist_outer_held"));
+  EXPECT_FALSE(has_call("pos_two_hop_tuple_bottom_up", "tuple_hop_start"));
+  EXPECT_FALSE(has_call("pos_two_hop_tuple_bottom_up", "tuple_job_a"));
+  EXPECT_TRUE(has_call("pos_two_hop_tuple_bottom_up", "clean_target"));
+  EXPECT_FALSE(
+    has_call("pos_unmarked_can_run_noalloc_const", "unmarked_ind_start"));
+  EXPECT_FALSE(
+    has_call("pos_unmarked_ind_unbox_wrapper", "unmarked_ind_start"));
+  EXPECT_FALSE(has_call("pos_unmarked_ind_decl_after", "det_start"));
+  EXPECT_FALSE(has_call("pos_strip_ret_ptr", "zero_rec_ret_ptr"));
+  EXPECT_FALSE(has_call("pos_strip_noalloc_asm", "zero_rec_noalloc_asm"));
+  EXPECT_FALSE(has_call("pos_strip_borrow_asm", "zero_rec_borrow_asm"));
+  EXPECT_FALSE(has_call("pos_no_alloc_ind_na_tr", "no_alloc_ind_na_tr_mid"));
+  EXPECT_FALSE(
+    has_call("pos_noninlined_alloc_nested_tr", "noninlined_alloc_tr_mid"));
+  EXPECT_FALSE(
+    has_call("pos_phi_origin_after_invoke_inline", "held_noop"));
+  EXPECT_FALSE(
+    has_call("pos_phi_origin_after_invoke_inline", "det_start"));
+  EXPECT_FALSE(has_call("pos_const_struct_tuple_devirt", "tuple_hop_start"));
+  EXPECT_FALSE(has_call("pos_const_struct_tuple_devirt", "tuple_job_a"));
+  EXPECT_TRUE(has_call("pos_const_struct_tuple_devirt", "clean_target"));
+  EXPECT_FALSE(has_call("pos_non_rpo_callee_devirt", "non_rpo_start"));
+  EXPECT_TRUE(has_call("pos_non_rpo_callee_devirt", "clean_target"));
+  EXPECT_FALSE(
+    has_call("pos_strip_direct_rec_noalloc", "direct_rec_na_clean"));
+  // Exercises crash and iterator safety of cache invalidation when inlining
+  // merges a caller attribute (mergeFnAttrs and hasCompatibleFnAttrs are
+  // disjoint on default targets).
+  EXPECT_FALSE(has_call("smoke_fn_attrs_change", "held_slh_merge"));
+  EXPECT_TRUE(module->getFunction("smoke_fn_attrs_change")
+    ->hasFnAttribute(llvm::Attribute::SpeculativeLoadHardening));
+  EXPECT_TRUE(has_call("smoke_fn_attrs_change", "det_start"));
+  EXPECT_TRUE(kept("smoke_fn_attrs_change", "det_start"));
+  EXPECT_TRUE(has_tr_attr("smoke_fn_attrs_change", "det_start"));
+  EXPECT_TRUE(has_call("pos_inline_fail_strip_keep", "zero_rec_ret_ptr"));
+  EXPECT_FALSE(kept("pos_inline_fail_strip_keep", "zero_rec_ret_ptr"));
+  EXPECT_FALSE(has_tr_attr("pos_inline_fail_strip_keep", "zero_rec_ret_ptr"));
+  EXPECT_FALSE(has_call("pos_skipped_after_held_inline", "held_ret_alloc"));
+  EXPECT_FALSE(has_call("pos_skipped_after_held_inline", "det_start"));
+  EXPECT_FALSE(
+    has_call("pos_alloca_invariant_after_held_inline", "held_store_alloc"));
+  EXPECT_FALSE(
+    has_call("pos_alloca_invariant_after_held_inline", "det_start"));
+  EXPECT_FALSE(has_call("pos_gep_index_after_held_inline", "held_ret_zero"));
+  EXPECT_FALSE(has_call("pos_gep_index_after_held_inline", "det_start"));
+  EXPECT_FALSE(has_call("pos_tuple_insert_i64", "tuple_i64_start"));
+  EXPECT_FALSE(has_call("pos_indirect_tr_three_hop", "hop_tr_step1"));
+  EXPECT_FALSE(has_call("pos_indirect_tr_three_hop", "hop_tr_step2"));
+  EXPECT_FALSE(has_call("pos_indirect_tr_three_hop", "hop_tr_step3"));
+  EXPECT_FALSE(has_call("pos_indirect_tr_three_hop", "hop_tr_leaf"));
+  EXPECT_TRUE(has_call("pos_indirect_tr_three_hop", "clean_target"));
+  EXPECT_TRUE(has_call("pos_root_hist_cycle_strip", "root_hist_strip_a"));
+  EXPECT_FALSE(kept("pos_root_hist_cycle_strip", "root_hist_strip_a"));
+  EXPECT_FALSE(has_tr_attr("pos_root_hist_cycle_strip", "root_hist_strip_a"));
+  EXPECT_FALSE(has_call("pos_ind_tr_noalloc_missing", "ind_tr_stale_2arg"));
+  EXPECT_FALSE(has_call("pos_ind_tr_noalloc_avail_ni", "ind_tr_stale_2arg"));
+  EXPECT_FALSE(
+    has_call("pos_direct_noalloc_decl_clean", "direct_noalloc_decl_start"));
+  EXPECT_FALSE(has_call("pos_direct_noalloc_avail_ni_clean",
+    "direct_noalloc_avail_ni_start"));
+
+  const std::pair<const char*, const char*> edge_held_cases[] = {
+    {"neg_nested_held_inline_bad", "nested_held_inline_start"},
+    {"neg_mixed_rec_tr_noalloc_dyn", "mixed_rec_tr_start"},
+    {"neg_mixed_rec_tr_noalloc_decl", "mixed_rec_tr_2arg"},
+    {"neg_mixed_rec_tr_hop_limit", "hop_tr_step1"},
+    {"neg_rec_def_na_dirty", "det_start"},
+    {"neg_plain_call_noinline_held", "plain_ni_held_start"},
+    {"neg_ind_tr_det_missing", "ind_tr_non_na_2arg"},
+    {"neg_avail_ni_no_copy", "det_start"},
+    {"neg_direct_avail_ni_no_copy", "direct_avail_ni_start"},
+    {"neg_rec_held_const_dep", "rec_held_const_start"},
+    {"neg_preexisting_history_cycle", "hist_mid_tr"},
+    {"neg_strip_alloc_callee", "zero_rec_alloc"},
+    {"neg_strip_c_ffi_callee", "zero_rec_c_ffi"},
+    {"neg_strip_bare_ind_callee", "zero_rec_bare_ind"},
+    {"neg_strip_virtual_ind_callee", "zero_rec_virtual_ind"},
+    {"neg_freeze_partial_tuple", "tuple_hop_start"},
+    {"neg_after_rec_noalloc_dyn", "det_start"},
+    {"neg_unmarked_can_run_noalloc_dyn", "unmarked_ind_start"},
+    {"neg_unmarked_can_run_noalloc_prop", "unmarked_ind_start"},
+    {"neg_unmarked_ind_unbox_dirty", "unmarked_ind_start"},
+    {"neg_unmarked_ind_decl_before", "unmarked_ind_start"},
+    {"neg_after_rec_const_nonmono", "det_start"},
+    {"neg_verified_hops_nonmono", "hop_nonmono_start"},
+    {"neg_rec_tr_cycle", "rec_tr_start"},
+    {"neg_five_hop_global_rec", "det_start"},
+    {"neg_verified_after_rec_reuse", "verified_reuse_start"},
+    {"neg_nested_tuple_multi_extract", "nested_multi_ext_start"},
+    {"neg_indirect_tr_hop_limit", "hop_tr_step1"},
+    {"neg_same_fn_tr_history", "hop_tr_step1"},
+    {"neg_inner_callsite_history", "inner_hist_start"},
+    {"neg_intermediate_callsite_history", "inter_hist_a"},
+    {"neg_verified_history_reuse", "ver_hist_start"},
+    {"neg_four_hop_literal_noalloc_fifth_hop", "det_start"},
+    {"neg_unmarked_ind_dyn_after", "det_start"},
+    {"neg_plain_helper_const_can_run_noalloc", "det_start"},
+    {"neg_after_rec_bare_ind", "det_start"},
+    {"neg_inlined_alloc_nested_tr", "inlined_alloc_mid"},
+    {"neg_inlined_helper_alloc_nested_tr", "inlined_helper_alloc_mid"},
+    {"neg_inlined_held_alloc_nested_tr", "inlined_held_alloc_mid"},
+    {"neg_inlined_noalloc_alloc_nested_tr", "inlined_noalloc_alloc_mid"},
+    {"neg_inlined_alloc_rec_tr", "inlined_alloc_rec_tr_mid"},
+    {"neg_inlined_alloc_decl_tr", "inlined_alloc_decl_tr_mid"},
+    {"neg_inlined_alloc_ind_na_tr", "inlined_alloc_ind_na_tr_mid"},
+    {"neg_after_rec_bare_ind_tr", "after_rec_bare_ind_tr_mid"},
+    {"neg_verified_cache_inlined_alloc_tr", "cached_alloc_tr_mid"},
+    {"neg_freeze_poison_gep_const", "freeze_gep_start"},
+    {"neg_noninlined_helper_held_prop", "noninlined_helper_mid"},
+    {"neg_noninlined_helper_tr_req", "noninlined_tr_mid"},
+    {"neg_verified_cache_inlined_sep", "cache_inlined_sep_mid"},
+    {"neg_decl_non_noalloc_tr_before", "decl_non_noalloc_tr_before_mid"},
+    {"neg_inlined_alloc_decl_non_noalloc_tr",
+      "inlined_alloc_decl_non_noalloc_tr_mid"},
+    {"neg_after_rec_lit_const_cycle", "det_start"},
+    {"neg_strip_direct_rec_noalloc_dirty", "direct_rec_na_dirty"},
+    {"neg_verified_depth_guard", "ver_depth_start"},
+    {"neg_strip_unmarked_asm", "zero_rec_unmarked_asm"},
+    {"neg_inline_fail_arg_restore", "det_start"},
+  };
+
+  for(const auto& [caller, callee] : edge_held_cases)
+  {
+    EXPECT_TRUE(has_call(caller, callee)) << caller;
+    EXPECT_TRUE(kept(caller, callee)) << caller;
+    EXPECT_TRUE(has_tr_attr(caller, callee)) << caller;
+  }
+}
+
+TEST_F(NoAllocIRTest, InlineHeldCheckedTargetsFallbackWithoutCompilerUsed)
+{
+  parse(
+    "%Desc = type { ptr, ptr }\n"
+    "%Obj = type { ptr }\n"
+    "@det_desc = available_externally constant %Desc { ptr null, ptr @det }\n"
+    "@det_inst = available_externally constant %Obj { ptr @det_desc }\n"
+    "declare void @det(ptr, ptr) #1\n"
+    "define internal void @det.copy(ptr %j, ptr %b) #4 "
+      "!pony.noalloc.checked_copy !0 {\n"
+    "  ret void\n"
+    "}\n"
+    "define void @start(ptr %j, ptr %b) #0 {\n"
+    "  %d = load ptr, ptr %j, align 8\n"
+    "  %slot = getelementptr inbounds i8, ptr %d, i64 8\n"
+    "  %fn = load ptr, ptr %slot, align 8\n"
+    "  call void %fn(ptr %j, ptr %b) \"pony.recorded_call\"=\"m_j\"\n"
+    "  ret void\n"
+    "}\n"
+    "define void @caller(ptr %b) #0 {\n"
+    "  call void @start(ptr @det_inst, ptr %b) #6\n"
+    "  ret void\n"
+    "}\n"
+    "attributes #0 = { \"pony.noalloc\" \"pony.generated\" }\n"
+    "attributes #1 = { \"pony.generated\" }\n"
+    "attributes #4 = { noinline \"pony.checked_only\" \"pony.generated\" }\n"
+    "attributes #6 = { noinline \"pony.target_reach_noinline\" "
+      "\"pony.noalloc\" }\n"
+    "!0 = !{ptr @det}\n");
+  run_cgscc<pony::InlineHeldCheckedTargets>();
+  EXPECT_FALSE(llvm::verifyModule(*module, &llvm::errs()));
+  EXPECT_FALSE(has_call("caller", "start"));
+}
+
+TEST_F(NoAllocIRTest, InlineHeldCheckedTargetsReuseAcrossModules)
+{
+  const char* mod_with_used =
+    "%Desc = type { ptr, ptr }\n"
+    "%Obj = type { ptr }\n"
+    "@llvm.compiler.used = appending global [1 x ptr] [ptr @det.copy], "
+      "section \"llvm.metadata\"\n"
+    "@det_desc = available_externally constant %Desc { ptr null, ptr @det }\n"
+    "@det_inst = available_externally constant %Obj { ptr @det_desc }\n"
+    "declare void @det(ptr, ptr) #1\n"
+    "define internal void @det.copy(ptr %j, ptr %b) #4 "
+      "!pony.noalloc.checked_copy !0 {\n"
+    "  ret void\n"
+    "}\n"
+    "define available_externally void @start(ptr %j, ptr %b) #0 {\n"
+    "  %d = load ptr, ptr %j, align 8\n"
+    "  %slot = getelementptr inbounds i8, ptr %d, i64 8\n"
+    "  %fn = load ptr, ptr %slot, align 8\n"
+    "  call void %fn(ptr %j, ptr %b) \"pony.recorded_call\"=\"m_j\"\n"
+    "  ret void\n"
+    "}\n"
+    "define void @caller(ptr %b) #0 {\n"
+    "  call void @start(ptr @det_inst, ptr %b) #6\n"
+    "  ret void\n"
+    "}\n"
+    "attributes #0 = { \"pony.noalloc\" \"pony.generated\" }\n"
+    "attributes #1 = { \"pony.generated\" }\n"
+    "attributes #4 = { noinline \"pony.checked_only\" \"pony.generated\" }\n"
+    "attributes #6 = { noinline \"pony.target_reach_noinline\" "
+      "\"pony.noalloc\" }\n"
+    "!0 = !{ptr @det}\n";
+
+  const char* mod_with_other_used =
+    "%Desc = type { ptr, ptr }\n"
+    "%Obj = type { ptr }\n"
+    "@llvm.compiler.used = appending global [1 x ptr] [ptr @other_fn], "
+      "section \"llvm.metadata\"\n"
+    "@det_desc = available_externally constant %Desc { ptr null, ptr @det }\n"
+    "@det_inst = available_externally constant %Obj { ptr @det_desc }\n"
+    "declare void @det(ptr, ptr) #1\n"
+    "define internal void @other_fn() #1 { ret void }\n"
+    "define available_externally void @start(ptr %j, ptr %b) #0 {\n"
+    "  %d = load ptr, ptr %j, align 8\n"
+    "  %slot = getelementptr inbounds i8, ptr %d, i64 8\n"
+    "  %fn = load ptr, ptr %slot, align 8\n"
+    "  call void %fn(ptr %j, ptr %b) \"pony.recorded_call\"=\"m_j\"\n"
+    "  ret void\n"
+    "}\n"
+    "define void @caller(ptr %b) #0 {\n"
+    "  call void @start(ptr @det_inst, ptr %b) #6\n"
+    "  ret void\n"
+    "}\n"
+    "attributes #0 = { \"pony.noalloc\" \"pony.generated\" }\n"
+    "attributes #1 = { \"pony.generated\" }\n"
+    "attributes #6 = { noinline \"pony.target_reach_noinline\" "
+      "\"pony.noalloc\" }\n";
+
+  const char* mod_no_used_with_copy =
+    "%Desc = type { ptr, ptr }\n"
+    "%Obj = type { ptr }\n"
+    "@det_desc = available_externally constant %Desc { ptr null, ptr @det }\n"
+    "@det_inst = available_externally constant %Obj { ptr @det_desc }\n"
+    "declare void @det(ptr, ptr) #1\n"
+    "define internal void @det.copy(ptr %j, ptr %b) #4 "
+      "!pony.noalloc.checked_copy !0 {\n"
+    "  ret void\n"
+    "}\n"
+    "define available_externally void @start(ptr %j, ptr %b) #0 {\n"
+    "  %d = load ptr, ptr %j, align 8\n"
+    "  %slot = getelementptr inbounds i8, ptr %d, i64 8\n"
+    "  %fn = load ptr, ptr %slot, align 8\n"
+    "  call void %fn(ptr %j, ptr %b) \"pony.recorded_call\"=\"m_j\"\n"
+    "  ret void\n"
+    "}\n"
+    "define void @caller1(ptr %b) #0 {\n"
+    "  call void @start(ptr @det_inst, ptr %b) #6\n"
+    "  ret void\n"
+    "}\n"
+    "define void @caller2(ptr %b) #1 {\n"
+    "  call void @start(ptr @det_inst, ptr %b) #6\n"
+    "  ret void\n"
+    "}\n"
+    "attributes #0 = { \"pony.noalloc\" \"pony.generated\" }\n"
+    "attributes #1 = { \"pony.generated\" }\n"
+    "attributes #4 = { noinline \"pony.checked_only\" \"pony.generated\" }\n"
+    "attributes #6 = { noinline \"pony.target_reach_noinline\" "
+      "\"pony.noalloc\" }\n"
+    "!0 = !{ptr @det}\n";
+
+  pony::InlineHeldCheckedTargets pass;
+  pony::InlineHeldCheckedTargets moved(std::move(pass));
+  pass = std::move(moved);
+  llvm::CGSCCPassManager CGPM;
+  CGPM.addPass(std::move(pass));
+  llvm::ModulePassManager MPM;
+  MPM.addPass(llvm::createModuleToPostOrderCGSCCPassAdaptor(std::move(CGPM)));
+
+  auto run_mpm = [&]()
+  {
+    llvm::PassBuilder PB;
+    llvm::LoopAnalysisManager LAM;
+    llvm::FunctionAnalysisManager FAM;
+    llvm::CGSCCAnalysisManager CGAM;
+    llvm::ModuleAnalysisManager MAM;
+    PB.registerModuleAnalyses(MAM);
+    PB.registerCGSCCAnalyses(CGAM);
+    PB.registerFunctionAnalyses(FAM);
+    PB.registerLoopAnalyses(LAM);
+    PB.crossRegisterProxies(LAM, FAM, CGAM, MAM);
+    MPM.run(*module, MAM);
+  };
+
+  parse(mod_with_used);
+  run_mpm();
+  EXPECT_FALSE(llvm::verifyModule(*module, &llvm::errs()));
+  EXPECT_FALSE(has_call("caller", "start"));
+
+  // Same 1-operand @llvm.compiler.used count in a new module exercises WeakVH
+  // invalidation (compiler_used_gv != gv).
+  parse(mod_with_other_used);
+  run_mpm();
+  EXPECT_FALSE(llvm::verifyModule(*module, &llvm::errs()));
+  EXPECT_TRUE(has_call("caller", "start"));
+  EXPECT_TRUE(kept("caller", "start"));
+  EXPECT_TRUE(has_tr_attr("caller", "start"));
+
+  // Same Module without @llvm.compiler.used (gv == nullptr, ops == 0): after
+  // erasing @det.copy, re-running on @caller2 exercises the gv != nullptr
+  // guard so stale copy mappings are not reused.
+  parse(mod_no_used_with_copy);
+  run_mpm();
+  EXPECT_FALSE(llvm::verifyModule(*module, &llvm::errs()));
+  EXPECT_FALSE(has_call("caller1", "start"));
+  module->getFunction("det.copy")->eraseFromParent();
+  module->getFunction("caller2")->addFnAttr(PONY_ATTR_NOALLOC);
+  run_mpm();
+  EXPECT_FALSE(llvm::verifyModule(*module, &llvm::errs()));
+  EXPECT_TRUE(has_call("caller2", "start"));
+  EXPECT_TRUE(kept("caller2", "start"));
+  EXPECT_TRUE(has_tr_attr("caller2", "start"));
+}
+
 TEST_F(NoAllocIRTest, ResolveCheckedCallsRedirectsPromotesAndCleansUp)
 {
   parse(
     "declare ptr @pony_alloc_small(ptr, i32)\n"
-    "@llvm.compiler.used = appending global [7 x ptr] "
+    "@llvm.compiler.used = appending global [8 x ptr] "
       "[ptr @imp_noinline.copy, ptr @imp_bare.copy, ptr @imp_hop1.copy, "
       "ptr @dead.copy, ptr @local_held.noalloc_unchecked, "
-      "ptr @held_uninlined.noalloc_unchecked, ptr @pre_vt.noalloc_version], "
+      "ptr @held_uninlined.noalloc_unchecked, ptr @pre_vt.noalloc_version, "
+      "ptr @imp_tr_noalloc.copy], "
       "section \"llvm.metadata\"\n"
     "@keep_decl = constant [1 x ptr] [ptr @imp_held_decl]\n"
     "@ext_table = constant [1 x ptr] [ptr @addr_taken_helper]\n"
     "declare i64 @imp_noinline({ptr, i64}) #2\n"
+    "declare i64 @imp_tr_noalloc({ptr, i64}) #0\n"
     "declare i64 @imp_bare(ptr) #3\n"
     "declare i64 @imp_hop1(ptr) #2\n"
     "declare void @imp_held_decl() #7\n"
     "define internal i64 @imp_noinline.copy({ptr, i64} %t) #4 "
       "!pony.noalloc.checked_copy !0 {\n"
     "  %p = extractvalue {ptr, i64} %t, 0\n"
+    "  %v = load i64, ptr %p\n"
+    "  %k = extractvalue {ptr, i64} %t, 1\n"
+    "  %r = add i64 %v, %k\n"
+    "  ret i64 %r\n"
+    "}\n"
+    "define internal i64 @imp_tr_noalloc.copy({ptr, i64} %t) #4 "
+      "!pony.noalloc.checked_copy !7 {\n"
+    "  %p = extractvalue {ptr, i64} %t, 0\n"
+    "  call void %p() \"pony.recorded_call\"=\"m_dyn\"\n"
     "  %v = load i64, ptr %p\n"
     "  %k = extractvalue {ptr, i64} %t, 1\n"
     "  %r = add i64 %v, %k\n"
@@ -9088,7 +12772,9 @@ TEST_F(NoAllocIRTest, ResolveCheckedCallsRedirectsPromotesAndCleansUp)
     "define internal void @dead.copy() #4 !pony.noalloc.checked_copy !2 {\n"
     "  ret void\n"
     "}\n"
+    "declare void @tr_decl() #0\n"
     "define internal i64 @shared_helper(ptr %p) #1 {\n"
+    "  call void @tr_decl() #10\n"
     "  %r = call i64 @imp_bare(ptr %p)\n"
     "  ret i64 %r\n"
     "}\n"
@@ -9125,6 +12811,7 @@ TEST_F(NoAllocIRTest, ResolveCheckedCallsRedirectsPromotesAndCleansUp)
     "  ret i64 %s2\n"
     "}\n"
     "define i64 @held_uninlined(ptr %p) #11 {\n"
+    "  call void @tr_decl() #10\n"
     "  %v = load i64, ptr %p\n"
     "  ret i64 %v\n"
     "}\n"
@@ -9149,6 +12836,7 @@ TEST_F(NoAllocIRTest, ResolveCheckedCallsRedirectsPromotesAndCleansUp)
     "  %rr = call i64 @unv_vt(ptr %ctx, i64 %m)\n"
     "  ret i64 %rr\n"
     "base:\n"
+    "  call void @tr_decl() #10\n"
     "  %p = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
     "  store i64 5, ptr %p\n"
     "  %r = call i64 @imp_bare(ptr %p)\n"
@@ -9195,7 +12883,7 @@ TEST_F(NoAllocIRTest, ResolveCheckedCallsRedirectsPromotesAndCleansUp)
     "  store i64 3, ptr %p\n"
     "  %t0 = insertvalue {ptr, i64} poison, ptr %p, 0\n"
     "  %t1 = insertvalue {ptr, i64} %t0, i64 4, 1\n"
-    "  %e = call i64 @imp_noinline({ptr, i64} %t1) #10\n"
+    "  %e = call i64 @imp_tr_noalloc({ptr, i64} %t1) #10\n"
     "  ret i64 %e\n"
     "}\n"
     "define i64 @no_alloc_root({ptr, i64} %t) #0 {\n"
@@ -9229,36 +12917,15 @@ TEST_F(NoAllocIRTest, ResolveCheckedCallsRedirectsPromotesAndCleansUp)
     "!3 = !{ptr @local_held}\n"
     "!4 = !{ptr @imp_hop1}\n"
     "!5 = !{ptr @held_uninlined}\n"
-    "!6 = !{ptr @pre_vt}\n");
+    "!6 = !{ptr @pre_vt}\n"
+    "!7 = !{ptr @imp_tr_noalloc}\n");
   run<pony::ResolveCheckedCalls>();
   EXPECT_FALSE(llvm::verifyModule(*module, &llvm::errs()));
-
-  auto has_alloc = [&](const char* name)
-  {
-    for(auto& inst : llvm::instructions(*module->getFunction(name)))
-      if(pony::RemoveNativeStoreChecksOfNewObjects::is_heap_allocation(&inst))
-        return true;
-    return false;
-  };
-
-  auto calls_named = [&](const char* caller, const char* callee)
-  {
-    llvm::Function* fn = module->getFunction(caller);
-    EXPECT_NE(nullptr, fn) << caller;
-    if(fn == nullptr)
-      return false;
-    for(auto& inst : llvm::instructions(*fn))
-      if(auto* cb = llvm::dyn_cast<llvm::CallBase>(&inst))
-        if(auto* c = cb->getCalledFunction())
-          if(c->getName() == callee)
-            return true;
-    return false;
-  };
 
   auto* unv_ver = module->getFunction("unv_vt.noalloc_version");
   ASSERT_NE(nullptr, unv_ver);
   EXPECT_FALSE(has_alloc("unv_vt.noalloc_version"));
-  EXPECT_TRUE(calls_named("unv_vt.noalloc_version", "unv_vt.noalloc_version"));
+  EXPECT_TRUE(has_call("unv_vt.noalloc_version", "unv_vt.noalloc_version"));
   EXPECT_TRUE(has_alloc("unv_vt"));
 
   EXPECT_NE(nullptr, module->getFunction("unv_vt_via_noalloc.noalloc_version"));
@@ -9267,51 +12934,60 @@ TEST_F(NoAllocIRTest, ResolveCheckedCallsRedirectsPromotesAndCleansUp)
   EXPECT_EQ(nullptr, module->getFunction("unv_vt_clean.noalloc_version"));
 
   EXPECT_FALSE(has_alloc("alloc_root"));
-  EXPECT_TRUE(calls_named("alloc_root", "imp_noinline.copy"));
-  EXPECT_TRUE(calls_named("alloc_root", "shared_helper.noalloc_priv"));
-  EXPECT_TRUE(calls_named("shared_helper.noalloc_priv", "imp_bare.copy"));
-  EXPECT_TRUE(calls_named("shared_helper", "imp_bare"));
-  EXPECT_TRUE(calls_named("alloc_root", "addr_taken_helper.noalloc_priv"));
-  EXPECT_TRUE(calls_named("addr_taken_helper.noalloc_priv", "imp_bare.copy"));
-  EXPECT_TRUE(calls_named("addr_taken_helper", "imp_bare"));
-  EXPECT_TRUE(calls_named("local_noalloc_mid", "mid_shared.noalloc_priv"));
-  EXPECT_TRUE(calls_named("mid_shared.noalloc_priv", "imp_noinline.copy"));
-  EXPECT_TRUE(calls_named("mid_shared", "imp_noinline"));
+  EXPECT_TRUE(has_call("alloc_root", "imp_noinline.copy"));
+  EXPECT_TRUE(has_call("alloc_root", "shared_helper.noalloc_priv"));
+  EXPECT_TRUE(has_call("shared_helper.noalloc_priv", "imp_bare.copy"));
+  EXPECT_TRUE(has_call("shared_helper", "imp_bare"));
+  EXPECT_TRUE(has_call("alloc_root", "addr_taken_helper.noalloc_priv"));
+  EXPECT_TRUE(has_call("addr_taken_helper.noalloc_priv", "imp_bare.copy"));
+  EXPECT_TRUE(has_call("addr_taken_helper", "imp_bare"));
+  EXPECT_TRUE(has_call("local_noalloc_mid", "mid_shared.noalloc_priv"));
+  EXPECT_TRUE(has_call("mid_shared.noalloc_priv", "imp_noinline.copy"));
+  EXPECT_TRUE(has_call("mid_shared", "imp_noinline"));
 
   // Multi-hop checked copy, lazy local held fallback, and pre-existing
   // .noalloc_version all promote @hop_alloc_root without picking the
   // specialized clone.
   EXPECT_FALSE(has_alloc("hop_alloc_root"));
-  EXPECT_TRUE(calls_named("hop_alloc_root", "imp_hop1.copy"));
-  EXPECT_TRUE(calls_named("imp_hop1.copy", "imp_bare.copy"));
-  EXPECT_FALSE(calls_named("imp_hop1.copy", "imp_bare.copy.specialized.1"));
+  EXPECT_TRUE(has_call("hop_alloc_root", "imp_hop1.copy"));
+  EXPECT_TRUE(has_call("imp_hop1.copy", "imp_bare.copy"));
+  EXPECT_FALSE(has_call("imp_hop1.copy", "imp_bare.copy.specialized.1"));
   EXPECT_EQ(nullptr, module->getFunction("imp_bare.copy.specialized.1"));
   auto* held_fb = module->getFunction("held_uninlined.noalloc_checked_copy");
   ASSERT_NE(nullptr, held_fb);
   EXPECT_FALSE(held_fb->hasFnAttribute(llvm::Attribute::NoIPA));
   EXPECT_FALSE(held_fb->hasFnAttribute(PONY_ATTR_VIRTUAL_TARGET));
   EXPECT_TRUE(
-    calls_named("hop_alloc_root", "held_uninlined.noalloc_checked_copy"));
+    has_call("hop_alloc_root", "held_uninlined.noalloc_checked_copy"));
   EXPECT_TRUE(
     module->getFunction("held_uninlined")->hasFnAttribute(
       PONY_ATTR_HELD_NOIPA));
-  EXPECT_TRUE(calls_named("hop_alloc_root", "pre_vt.noalloc_version"));
+  EXPECT_TRUE(has_call("hop_alloc_root", "pre_vt.noalloc_version"));
   EXPECT_EQ(nullptr, module->getFunction("pre_vt.noalloc_version.1"));
   EXPECT_NE(nullptr,
     module->getFunction("pre_vt.noalloc_version")->getMetadata(
       PONY_MD_NOALLOC_VERSION));
 
   EXPECT_TRUE(has_alloc("target_reach_root"));
-  EXPECT_TRUE(calls_named("target_reach_root", "imp_noinline"));
-  EXPECT_TRUE(kept("target_reach_root", "imp_noinline"));
-  for(auto& inst :
-    llvm::instructions(*module->getFunction("target_reach_root")))
-    if(auto* cb = llvm::dyn_cast<llvm::CallBase>(&inst))
-      EXPECT_FALSE(cb->hasFnAttr(PONY_ATTR_TARGET_REACH_NOINLINE));
+  EXPECT_TRUE(has_call("target_reach_root", "imp_tr_noalloc"));
+  EXPECT_TRUE(kept("target_reach_root", "imp_tr_noalloc"));
+  for(const char* fn_name : {"target_reach_root", "shared_helper.noalloc_priv",
+    "held_uninlined.noalloc_checked_copy", "unv_vt.noalloc_version"})
+  {
+    llvm::Function* fn = module->getFunction(fn_name);
+    ASSERT_NE(nullptr, fn) << fn_name;
+    if(std::string(fn_name) != "target_reach_root")
+      EXPECT_TRUE(kept(fn_name, "tr_decl")) << fn_name;
+    for(auto& inst : llvm::instructions(*fn))
+      if(auto* cb = llvm::dyn_cast<llvm::CallBase>(&inst))
+        EXPECT_FALSE(
+          cb->getAttributes().hasFnAttr(PONY_ATTR_TARGET_REACH_NOINLINE))
+          << fn_name;
+  }
 
   EXPECT_EQ(nullptr, module->getFunction("clean_helper.noalloc_priv"));
-  EXPECT_TRUE(calls_named("clean_helper", "imp_noinline"));
-  EXPECT_TRUE(calls_named("no_alloc_root", "clean_helper"));
+  EXPECT_TRUE(has_call("clean_helper", "imp_noinline"));
+  EXPECT_TRUE(has_call("no_alloc_root", "clean_helper"));
 
   EXPECT_EQ(nullptr, module->getFunction("dead.copy"));
   auto* noinline_copy = module->getFunction("imp_noinline.copy");
@@ -9352,7 +13028,496 @@ TEST_F(NoAllocIRTest, ResolveCheckedCallsRedirectsPromotesAndCleansUp)
   EXPECT_TRUE(kept("orphan_root", "ext_noalloc"));
   for(auto& inst : llvm::instructions(*module->getFunction("orphan_root")))
     if(auto* cb = llvm::dyn_cast<llvm::CallBase>(&inst))
-      EXPECT_FALSE(cb->hasFnAttr(PONY_ATTR_TARGET_REACH_NOINLINE));
+      EXPECT_FALSE(
+        cb->getAttributes().hasFnAttr(PONY_ATTR_TARGET_REACH_NOINLINE));
+
+  // Same orphan cleanup when no local \noalloc\ function remains in the module
+  // (e.g. inlined away into a non-\noalloc\ caller) while !pony.call.targets
+  // marks the module as part of a \noalloc\ ThinLTO link.
+  parse(
+    "declare void @ext_noalloc()\n"
+    "define void @orphan_non_noalloc_root() #0 {\n"
+    "  call void @ext_noalloc() #1\n"
+    "  ret void\n"
+    "}\n"
+    "attributes #0 = { \"pony.generated\" }\n"
+    "attributes #1 = { noinline \"pony.target_reach_noinline\" "
+      "\"pony.noalloc\" }\n"
+    "!pony.call.targets = !{}\n");
+  run<pony::ResolveCheckedCalls>();
+  EXPECT_FALSE(llvm::verifyModule(*module, &llvm::errs()));
+  EXPECT_TRUE(kept("orphan_non_noalloc_root", "ext_noalloc"));
+  for(auto& inst :
+    llvm::instructions(*module->getFunction("orphan_non_noalloc_root")))
+    if(auto* cb = llvm::dyn_cast<llvm::CallBase>(&inst))
+      EXPECT_FALSE(
+        cb->getAttributes().hasFnAttr(PONY_ATTR_TARGET_REACH_NOINLINE));
+}
+
+TEST_F(NoAllocIRTest, ResolveCheckedCallsCopiesAndStaleTargetReach)
+{
+  parse(
+    "declare ptr @pony_alloc_small(ptr, i32)\n"
+    "declare void @unknown_c_call()\n"
+    "declare i64 @strlen(ptr)\n"
+    "@llvm.compiler.used = appending global [28 x ptr] "
+      "[ptr @iso_cyc.noalloc_version, ptr @imp_cyc.noalloc_checked_copy, "
+      " ptr @pruned_self.noalloc_checked_copy, ptr @self_md_copy, "
+      " ptr @stale_det.copy, ptr @stale_ni_noalloc.copy, "
+      " ptr @imp_noalloc_rec.copy, ptr @imp_noalloc_trans.copy, "
+      " ptr @clean_vt.copy, ptr @bad_vt.copy, "
+      " ptr @imp_noalloc_devirt_na.copy, "
+      " ptr @imp_noalloc_devirt_clean_vt.copy, "
+      " ptr @imp_noalloc_devirt_bad_vt.copy, "
+      " ptr @clean_tr_noalloc.copy, "
+      " ptr @imp_noalloc_nonrec_bad_vt.copy, "
+      " ptr @imp_noalloc_tr_rec_vt.copy, "
+      " ptr @imp_noalloc_rec_local_bad.copy, "
+      " ptr @clean_tr_vt.copy, ptr @vt_calls_na.noalloc_version, "
+      " ptr @imp_noalloc_unimp_gen.copy, "
+      " ptr @imp_noalloc_unimp_gen_na.copy, "
+      " ptr @imp_noalloc_alloc_copy.copy, "
+      " ptr @imp_noalloc_c_ffi_copy.copy, "
+      " ptr @imp_noalloc_bare_ind_copy.copy, "
+      " ptr @imp_noalloc_strlen_copy.copy, "
+      " ptr @imp_noalloc_asm_bad.copy, "
+      " ptr @imp_noalloc_asm_na.copy, "
+      " ptr @imp_noalloc_asm_borrow.copy], "
+      "section \"llvm.metadata\"\n"
+    "@vt_calls_na_tbl = constant [1 x ptr] [ptr @vt_calls_na]\n"
+    "define i64 @iso_cyc(ptr %p, i64 %n) #2 {\n"
+    "  %v = load i64, ptr %p\n"
+    "  ret i64 %v\n"
+    "}\n"
+    "define internal i64 @iso_cyc.noalloc_version(ptr %p, i64 %n) #1 "
+      "!pony.noalloc.version !0 {\n"
+    "  %c = icmp eq i64 %n, 0\n"
+    "  br i1 %c, label %done, label %rec\n"
+    "rec:\n"
+    "  %m = sub i64 %n, 1\n"
+    "  %r = call i64 @iso_cyc(ptr %p, i64 %m)\n"
+    "  ret i64 %r\n"
+    "done:\n"
+    "  %v = load i64, ptr %p\n"
+    "  ret i64 %v\n"
+    "}\n"
+    "declare i64 @imp_cyc(ptr, i64) #3\n"
+    "define internal i64 @imp_cyc.noalloc_checked_copy(ptr %p, i64 %n) #4 "
+      "!pony.noalloc.checked_copy !1 {\n"
+    "  %c = icmp eq i64 %n, 0\n"
+    "  br i1 %c, label %done, label %rec\n"
+    "rec:\n"
+    "  %m = sub i64 %n, 1\n"
+    "  %r = call i64 @imp_cyc(ptr %p, i64 %m)\n"
+    "  ret i64 %r\n"
+    "done:\n"
+    "  %v = load i64, ptr %p\n"
+    "  ret i64 %v\n"
+    "}\n"
+    "define i64 @alloc_cyc_root(ptr %ctx, i64 %n) #0 {\n"
+    "  %p = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+    "  store i64 9, ptr %p\n"
+    "  %r = call i64 @imp_cyc.noalloc_checked_copy(ptr %p, i64 %n)\n"
+    "  ret i64 %r\n"
+    "}\n"
+    "define i64 @pruned_self(i64 %n) #2 {\n"
+    "  %c = icmp eq i64 %n, 0\n"
+    "  br i1 %c, label %done, label %rec\n"
+    "rec:\n"
+    "  %m = sub i64 %n, 1\n"
+    "  %r = call i64 @pruned_self(i64 %m)\n"
+    "  ret i64 %r\n"
+    "done:\n"
+    "  ret i64 0\n"
+    "}\n"
+    "define internal i64 @pruned_self.noalloc_checked_copy(i64 %n) #4 "
+      "!pony.noalloc.checked_copy !2 {\n"
+    "  ret i64 0\n"
+    "}\n"
+    "define internal i64 @self_md_copy(i64 %n) #4 "
+      "!pony.noalloc.checked_copy !3 {\n"
+    "  ret i64 %n\n"
+    "}\n"
+    "define i64 @self_md_caller(ptr %ctx) #2 {\n"
+    "  %p = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+    "  store i64 1, ptr %p\n"
+    "  %r = call i64 @self_md_copy(i64 1)\n"
+    "  ret i64 %r\n"
+    "}\n"
+    "declare i64 @stale_det(ptr) #3\n"
+    "define internal i64 @stale_det.copy(ptr %p) #4 "
+      "!pony.noalloc.checked_copy !4 {\n"
+    "  %v = load i64, ptr %p\n"
+    "  ret i64 %v\n"
+    "}\n"
+    "define i64 @stale_tr_root(ptr %ctx) #0 {\n"
+    "  %p = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+    "  store i64 4, ptr %p\n"
+    "  %r = call i64 @stale_det(ptr %p) #5\n"
+    "  ret i64 %r\n"
+    "}\n"
+    "define i64 @stale_canrun_root(ptr %ctx) #0 {\n"
+    "  %p = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+    "  store i64 4, ptr %p\n"
+    "  %r = call i64 @stale_det(ptr %p) #7\n"
+    "  ret i64 %r\n"
+    "}\n"
+    "declare i64 @stale_ni_noalloc(ptr) #6\n"
+    "define internal i64 @stale_ni_noalloc.copy(ptr %p) #4 "
+      "!pony.noalloc.checked_copy !5 {\n"
+    "  %v = load i64, ptr %p\n"
+    "  ret i64 %v\n"
+    "}\n"
+    "define i64 @stale_ni_noalloc_root(ptr %ctx) #0 {\n"
+    "  %p = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+    "  store i64 4, ptr %p\n"
+    "  %r = call i64 @stale_ni_noalloc(ptr %p) #8\n"
+    "  ret i64 %r\n"
+    "}\n"
+    "define internal void @helper_rec(ptr %p) #9 {\n"
+    "  call void %p() \"pony.recorded_call\"=\"m_dyn\"\n"
+    "  ret void\n"
+    "}\n"
+    "declare i64 @imp_noalloc_rec(ptr) #6\n"
+    "define internal i64 @imp_noalloc_rec.copy(ptr %p) #4 "
+      "!pony.noalloc.checked_copy !6 {\n"
+    "  call void %p() \"pony.recorded_call\"=\"m_dyn\"\n"
+    "  ret i64 0\n"
+    "}\n"
+    "declare i64 @imp_noalloc_trans(ptr) #6\n"
+    "define internal i64 @imp_noalloc_trans.copy(ptr %p) #4 "
+      "!pony.noalloc.checked_copy !7 {\n"
+    "  call void @helper_rec(ptr %p)\n"
+    "  ret i64 0\n"
+    "}\n"
+    "define i64 @alloc_rec_noalloc_root(ptr %ctx) #0 {\n"
+    "  %p = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+    "  store i64 5, ptr %p\n"
+    "  %a = call i64 @imp_noalloc_rec(ptr %p)\n"
+    "  %b = call i64 @imp_noalloc_trans(ptr %p)\n"
+    "  %c = call i64 @imp_noalloc_devirt_bad_vt(ptr %p)\n"
+    "  %d = call i64 @imp_noalloc_nonrec_bad_vt(ptr %p)\n"
+    "  %e = call i64 @imp_noalloc_tr_rec_vt(ptr %p)\n"
+    "  %f = call i64 @imp_noalloc_rec_local_bad(ptr %p)\n"
+    "  %g = call i64 @imp_noalloc_unimp_gen(ptr %p)\n"
+    "  %h = call i64 @imp_noalloc_alloc_copy(ptr %ctx, ptr %p)\n"
+    "  %i = call i64 @imp_noalloc_c_ffi_copy(ptr %p)\n"
+    "  %j = call i64 @imp_noalloc_bare_ind_copy(ptr %p)\n"
+    "  %k = call i64 @imp_noalloc_asm_bad(ptr %p)\n"
+    "  %s0 = add i64 %a, %b\n"
+    "  %s1 = add i64 %s0, %c\n"
+    "  %s2 = add i64 %s1, %d\n"
+    "  %s3 = add i64 %s2, %e\n"
+    "  %s4 = add i64 %s3, %f\n"
+    "  %s5 = add i64 %s4, %g\n"
+    "  %s6 = add i64 %s5, %h\n"
+    "  %s7 = add i64 %s6, %i\n"
+    "  %s8 = add i64 %s7, %j\n"
+    "  %r = add i64 %s8, %k\n"
+    "  ret i64 %r\n"
+    "}\n"
+    "declare i64 @imp_noalloc_asm_bad(ptr) #6\n"
+    "define internal i64 @imp_noalloc_asm_bad.copy(ptr %p) #4 "
+      "!pony.noalloc.checked_copy !25 {\n"
+    "  call void asm sideeffect \"\", \"\"()\n"
+    "  %v = load i64, ptr %p\n"
+    "  ret i64 %v\n"
+    "}\n"
+    "declare i64 @imp_noalloc_asm_na(ptr) #6\n"
+    "define internal i64 @imp_noalloc_asm_na.copy(ptr %p) #4 "
+      "!pony.noalloc.checked_copy !26 {\n"
+    "  call void asm sideeffect \"\", \"\"() \"pony.noalloc\"\n"
+    "  %v = load i64, ptr %p\n"
+    "  ret i64 %v\n"
+    "}\n"
+    "declare i64 @imp_noalloc_asm_borrow(ptr) #6\n"
+    "define internal i64 @imp_noalloc_asm_borrow.copy(ptr %p) #4 "
+      "!pony.noalloc.checked_copy !27 {\n"
+    "  %q = call ptr asm sideeffect \"\", \"=r,0\"(ptr null), "
+      "!pony.gc.borrow !28\n"
+    "  %v = load i64, ptr %p\n"
+    "  ret i64 %v\n"
+    "}\n"
+    "declare void @unimp_gen_helper() #9\n"
+    "declare i64 @imp_noalloc_unimp_gen(ptr) #6\n"
+    "define internal i64 @imp_noalloc_unimp_gen.copy(ptr %p) #4 "
+      "!pony.noalloc.checked_copy !19 {\n"
+    "  call void @unimp_gen_helper()\n"
+    "  %v = load i64, ptr %p\n"
+    "  ret i64 %v\n"
+    "}\n"
+    "declare i64 @imp_noalloc_unimp_gen_na(ptr) #6\n"
+    "define internal i64 @imp_noalloc_unimp_gen_na.copy(ptr %p) #4 "
+      "!pony.noalloc.checked_copy !20 {\n"
+    "  call void @unimp_gen_helper() \"pony.noalloc\"\n"
+    "  %v = load i64, ptr %p\n"
+    "  ret i64 %v\n"
+    "}\n"
+    "declare i64 @imp_noalloc_alloc_copy(ptr, ptr) #6\n"
+    "define internal i64 @imp_noalloc_alloc_copy.copy(ptr %ctx, ptr %p) #4 "
+      "!pony.noalloc.checked_copy !21 {\n"
+    "  %q = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+    "  %v = load i64, ptr %p\n"
+    "  ret i64 %v\n"
+    "}\n"
+    "declare i64 @imp_noalloc_c_ffi_copy(ptr) #6\n"
+    "define internal i64 @imp_noalloc_c_ffi_copy.copy(ptr %p) #4 "
+      "!pony.noalloc.checked_copy !22 {\n"
+    "  call void @unknown_c_call()\n"
+    "  %v = load i64, ptr %p\n"
+    "  ret i64 %v\n"
+    "}\n"
+    "declare i64 @imp_noalloc_bare_ind_copy(ptr) #6\n"
+    "define internal i64 @imp_noalloc_bare_ind_copy.copy(ptr %p) #4 "
+      "!pony.noalloc.checked_copy !23 {\n"
+    "  call void %p()\n"
+    "  ret i64 0\n"
+    "}\n"
+    "declare i64 @imp_noalloc_strlen_copy(ptr) #6\n"
+    "define internal i64 @imp_noalloc_strlen_copy.copy(ptr %p) #4 "
+      "!pony.noalloc.checked_copy !24 {\n"
+    "  %n = call i64 @strlen(ptr null)\n"
+    "  %v = load i64, ptr %p\n"
+    "  %r = add i64 %n, %v\n"
+    "  ret i64 %r\n"
+    "}\n"
+    "define i64 @na_target(ptr %p) #6 {\n"
+    "  %v = load i64, ptr %p\n"
+    "  ret i64 %v\n"
+    "}\n"
+    "declare i64 @clean_vt(ptr) #3\n"
+    "define internal i64 @clean_vt.copy(ptr %p) #4 "
+      "!pony.noalloc.checked_copy !8 {\n"
+    "  %v = load i64, ptr %p\n"
+    "  ret i64 %v\n"
+    "}\n"
+    "declare i64 @bad_vt(ptr) #3\n"
+    "define internal i64 @bad_vt.copy(ptr %p) #4 "
+      "!pony.noalloc.checked_copy !9 {\n"
+    "  call void %p() \"pony.recorded_call\"=\"m_dyn\"\n"
+    "  ret i64 0\n"
+    "}\n"
+    "declare i64 @imp_noalloc_devirt_na(ptr) #6\n"
+    "define internal i64 @imp_noalloc_devirt_na.copy(ptr %p) #4 "
+      "!pony.noalloc.checked_copy !10 {\n"
+    "  %v = call i64 @na_target(ptr %p) \"pony.recorded_call\"=\"m_na\"\n"
+    "  ret i64 %v\n"
+    "}\n"
+    "declare i64 @imp_noalloc_devirt_clean_vt(ptr) #6\n"
+    "define internal i64 @imp_noalloc_devirt_clean_vt.copy(ptr %p) #4 "
+      "!pony.noalloc.checked_copy !11 {\n"
+    "  %v = call i64 @clean_vt(ptr %p) \"pony.recorded_call\"=\"m_vt\"\n"
+    "  ret i64 %v\n"
+    "}\n"
+    "declare i64 @imp_noalloc_devirt_bad_vt(ptr) #6\n"
+    "define internal i64 @imp_noalloc_devirt_bad_vt.copy(ptr %p) #4 "
+      "!pony.noalloc.checked_copy !12 {\n"
+    "  %v = call i64 @bad_vt(ptr %p) \"pony.recorded_call\"=\"m_vt\"\n"
+    "  ret i64 %v\n"
+    "}\n"
+    "declare i64 @imp_noalloc_nonrec_bad_vt(ptr) #6\n"
+    "define internal i64 @imp_noalloc_nonrec_bad_vt.copy(ptr %p) #4 "
+      "!pony.noalloc.checked_copy !14 {\n"
+    "  %v = call i64 @bad_vt(ptr %p)\n"
+    "  ret i64 %v\n"
+    "}\n"
+    "declare i64 @clean_tr_vt(ptr) #9\n"
+    "define internal i64 @clean_tr_vt.copy(ptr %p) #4 "
+      "!pony.noalloc.checked_copy !17 {\n"
+    "  %v = load i64, ptr %p\n"
+    "  ret i64 %v\n"
+    "}\n"
+    "declare i64 @imp_noalloc_tr_rec_vt(ptr) #6\n"
+    "define internal i64 @imp_noalloc_tr_rec_vt.copy(ptr %p) #4 "
+      "!pony.noalloc.checked_copy !15 {\n"
+    "  %v = call i64 @clean_tr_vt(ptr %p) #10\n"
+    "  ret i64 %v\n"
+    "}\n"
+    "define internal i64 @local_nonvt_bad(ptr %p) #9 {\n"
+    "  call void %p() \"pony.recorded_call\"=\"m_dyn\"\n"
+    "  ret i64 0\n"
+    "}\n"
+    "declare i64 @imp_noalloc_rec_local_bad(ptr) #6\n"
+    "define internal i64 @imp_noalloc_rec_local_bad.copy(ptr %p) #4 "
+      "!pony.noalloc.checked_copy !16 {\n"
+    "  %v = call i64 @local_nonvt_bad(ptr %p) \"pony.recorded_call\"=\"m_l\"\n"
+    "  ret i64 %v\n"
+    "}\n"
+    "define i64 @alloc_devirt_clean_root(ptr %ctx) #0 {\n"
+    "  %p = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+    "  store i64 6, ptr %p\n"
+    "  %a = call i64 @imp_noalloc_devirt_na(ptr %p)\n"
+    "  %b = call i64 @imp_noalloc_devirt_clean_vt(ptr %p)\n"
+    "  %c = call i64 @imp_noalloc_unimp_gen_na(ptr %p)\n"
+    "  %d = call i64 @imp_noalloc_strlen_copy(ptr %p)\n"
+    "  %e = call i64 @imp_noalloc_asm_na(ptr %p)\n"
+    "  %f = call i64 @imp_noalloc_asm_borrow(ptr %p)\n"
+    "  %s0 = add i64 %a, %b\n"
+    "  %s1 = add i64 %s0, %c\n"
+    "  %s2 = add i64 %s1, %d\n"
+    "  %s3 = add i64 %s2, %e\n"
+    "  %r = add i64 %s3, %f\n"
+    "  ret i64 %r\n"
+    "}\n"
+    "declare i64 @clean_tr_noalloc(ptr) #0\n"
+    "define internal i64 @clean_tr_noalloc.copy(ptr %p) #4 "
+      "!pony.noalloc.checked_copy !13 {\n"
+    "  %v = load i64, ptr %p\n"
+    "  ret i64 %v\n"
+    "}\n"
+    "define i64 @stale_clean_tr_root(ptr %ctx) #0 {\n"
+    "  %p = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+    "  store i64 7, ptr %p\n"
+    "  %r = call i64 @clean_tr_noalloc(ptr %p) #8\n"
+    "  ret i64 %r\n"
+    "}\n"
+    "define i64 @vt_calls_na(ptr %p) #11 {\n"
+    "  %r = call i64 @na_target(ptr %p)\n"
+    "  ret i64 %r\n"
+    "}\n"
+    "define internal i64 @vt_calls_na.noalloc_version(ptr %p) #1 "
+      "!pony.noalloc.version !18 {\n"
+    "  %v = load i64, ptr %p\n"
+    "  ret i64 %v\n"
+    "}\n"
+    "define i64 @stale_vt_wrap_root(ptr %ctx) #0 {\n"
+    "  %p = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+    "  store i64 8, ptr %p\n"
+    "  %r = call i64 @vt_calls_na(ptr %p) #7\n"
+    "  ret i64 %r\n"
+    "}\n"
+    "attributes #0 = { \"pony.noalloc\" \"pony.generated\" }\n"
+    "attributes #1 = { noinline \"pony.generated\" }\n"
+    "attributes #2 = { noinline \"pony.virtual_target\"=\"vt\" "
+      "\"pony.generated\" }\n"
+    "attributes #3 = { noinline \"pony.generated\" }\n"
+    "attributes #4 = { noinline \"pony.checked_only\" \"pony.generated\" }\n"
+    "attributes #5 = { noinline \"pony.target_reach_noinline\" }\n"
+    "attributes #6 = { noinline \"pony.noalloc\" \"pony.generated\" }\n"
+    "attributes #7 = { noinline \"pony.target_reach_noinline\" "
+      "\"pony.noalloc\" \"pony.can_run_noalloc\" }\n"
+    "attributes #8 = { noinline \"pony.target_reach_noinline\" "
+      "\"pony.noalloc\" }\n"
+    "attributes #9 = { \"pony.generated\" }\n"
+    "attributes #10 = { noinline \"pony.target_reach_noinline\" "
+      "\"pony.noalloc\" \"pony.recorded_call\"=\"m_tr\" }\n"
+    "attributes #11 = { \"pony.virtual_target\"=\"vt_na\" "
+      "\"pony.generated\" }\n"
+    "!0 = !{ptr @iso_cyc}\n"
+    "!1 = !{ptr @imp_cyc}\n"
+    "!2 = !{ptr @pruned_self}\n"
+    "!3 = !{ptr @self_md_copy}\n"
+    "!4 = !{ptr @stale_det}\n"
+    "!5 = !{ptr @stale_ni_noalloc}\n"
+    "!6 = !{ptr @imp_noalloc_rec}\n"
+    "!7 = !{ptr @imp_noalloc_trans}\n"
+    "!8 = !{ptr @clean_vt}\n"
+    "!9 = !{ptr @bad_vt}\n"
+    "!10 = !{ptr @imp_noalloc_devirt_na}\n"
+    "!11 = !{ptr @imp_noalloc_devirt_clean_vt}\n"
+    "!12 = !{ptr @imp_noalloc_devirt_bad_vt}\n"
+    "!13 = !{ptr @clean_tr_noalloc}\n"
+    "!14 = !{ptr @imp_noalloc_nonrec_bad_vt}\n"
+    "!15 = !{ptr @imp_noalloc_tr_rec_vt}\n"
+    "!16 = !{ptr @imp_noalloc_rec_local_bad}\n"
+    "!17 = !{ptr @clean_tr_vt}\n"
+    "!18 = !{ptr @vt_calls_na}\n"
+    "!19 = !{ptr @imp_noalloc_unimp_gen}\n"
+    "!20 = !{ptr @imp_noalloc_unimp_gen_na}\n"
+    "!21 = !{ptr @imp_noalloc_alloc_copy}\n"
+    "!22 = !{ptr @imp_noalloc_c_ffi_copy}\n"
+    "!23 = !{ptr @imp_noalloc_bare_ind_copy}\n"
+    "!24 = !{ptr @imp_noalloc_strlen_copy}\n"
+    "!25 = !{ptr @imp_noalloc_asm_bad}\n"
+    "!26 = !{ptr @imp_noalloc_asm_na}\n"
+    "!27 = !{ptr @imp_noalloc_asm_borrow}\n"
+    "!28 = !{}\n");
+  run<pony::ResolveCheckedCalls>();
+  EXPECT_FALSE(llvm::verifyModule(*module, &llvm::errs()));
+
+  EXPECT_TRUE(has_call("iso_cyc.noalloc_version",
+    "iso_cyc.noalloc_version"));
+  EXPECT_FALSE(has_call("iso_cyc.noalloc_version", "iso_cyc"));
+
+  EXPECT_TRUE(has_call("imp_cyc.noalloc_checked_copy",
+    "imp_cyc.noalloc_checked_copy"));
+  EXPECT_FALSE(has_call("imp_cyc.noalloc_checked_copy", "imp_cyc"));
+
+  EXPECT_FALSE(has_alloc("alloc_cyc_root"));
+  EXPECT_EQ(nullptr, module->getFunction("pruned_self.noalloc_checked_copy"));
+  EXPECT_EQ(nullptr, module->getFunction("pruned_self.noalloc_version"));
+  EXPECT_EQ(nullptr, module->getFunction("self_md_caller.noalloc_version"));
+  EXPECT_TRUE(has_call("self_md_caller", "self_md_copy"));
+
+  EXPECT_TRUE(has_call("stale_tr_root", "stale_det.copy"));
+  EXPECT_FALSE(has_call("stale_tr_root", "stale_det"));
+  EXPECT_FALSE(has_alloc("stale_tr_root"));
+  EXPECT_FALSE(kept("stale_tr_root", "stale_det.copy"));
+
+  EXPECT_TRUE(has_call("stale_canrun_root", "stale_det.copy"));
+  EXPECT_FALSE(has_call("stale_canrun_root", "stale_det"));
+  EXPECT_FALSE(has_alloc("stale_canrun_root"));
+  EXPECT_FALSE(kept("stale_canrun_root", "stale_det.copy"));
+
+  EXPECT_TRUE(has_call("stale_ni_noalloc_root", "stale_ni_noalloc.copy"));
+  EXPECT_FALSE(has_call("stale_ni_noalloc_root", "stale_ni_noalloc"));
+  EXPECT_FALSE(has_alloc("stale_ni_noalloc_root"));
+  EXPECT_FALSE(kept("stale_ni_noalloc_root", "stale_ni_noalloc.copy"));
+
+  // Calls to \noalloc\ functions whose checked copies expose a call
+  // NoAllocCheck records or rejects must not be redirected; calls whose copies
+  // reach none of those must.
+  EXPECT_TRUE(has_call("alloc_rec_noalloc_root", "imp_noalloc_rec"));
+  EXPECT_TRUE(has_call("alloc_rec_noalloc_root", "imp_noalloc_trans"));
+  EXPECT_TRUE(
+    has_call("alloc_rec_noalloc_root", "imp_noalloc_devirt_bad_vt"));
+  EXPECT_TRUE(
+    has_call("alloc_rec_noalloc_root", "imp_noalloc_nonrec_bad_vt"));
+  EXPECT_TRUE(has_call("alloc_rec_noalloc_root", "imp_noalloc_tr_rec_vt"));
+  EXPECT_TRUE(
+    has_call("alloc_rec_noalloc_root", "imp_noalloc_rec_local_bad"));
+  EXPECT_TRUE(has_call("alloc_rec_noalloc_root", "imp_noalloc_unimp_gen"));
+  EXPECT_TRUE(has_call("alloc_rec_noalloc_root", "imp_noalloc_alloc_copy"));
+  EXPECT_TRUE(has_call("alloc_rec_noalloc_root", "imp_noalloc_c_ffi_copy"));
+  EXPECT_TRUE(
+    has_call("alloc_rec_noalloc_root", "imp_noalloc_bare_ind_copy"));
+  EXPECT_TRUE(has_call("alloc_rec_noalloc_root", "imp_noalloc_asm_bad"));
+  EXPECT_EQ(nullptr, module->getFunction("imp_noalloc_rec.copy"));
+  EXPECT_EQ(nullptr, module->getFunction("imp_noalloc_trans.copy"));
+  EXPECT_EQ(nullptr, module->getFunction("imp_noalloc_devirt_bad_vt.copy"));
+  EXPECT_EQ(nullptr, module->getFunction("imp_noalloc_nonrec_bad_vt.copy"));
+  EXPECT_EQ(nullptr, module->getFunction("imp_noalloc_tr_rec_vt.copy"));
+  EXPECT_EQ(nullptr, module->getFunction("imp_noalloc_rec_local_bad.copy"));
+  EXPECT_EQ(nullptr, module->getFunction("imp_noalloc_unimp_gen.copy"));
+  EXPECT_EQ(nullptr, module->getFunction("imp_noalloc_alloc_copy.copy"));
+  EXPECT_EQ(nullptr, module->getFunction("imp_noalloc_c_ffi_copy.copy"));
+  EXPECT_EQ(nullptr, module->getFunction("imp_noalloc_bare_ind_copy.copy"));
+  EXPECT_EQ(nullptr, module->getFunction("imp_noalloc_asm_bad.copy"));
+
+  EXPECT_TRUE(
+    has_call("alloc_devirt_clean_root", "imp_noalloc_devirt_na.copy"));
+  EXPECT_TRUE(
+    has_call("alloc_devirt_clean_root", "imp_noalloc_devirt_clean_vt.copy"));
+  EXPECT_TRUE(
+    has_call("alloc_devirt_clean_root", "imp_noalloc_unimp_gen_na.copy"));
+  EXPECT_TRUE(
+    has_call("alloc_devirt_clean_root", "imp_noalloc_strlen_copy.copy"));
+  EXPECT_TRUE(
+    has_call("alloc_devirt_clean_root", "imp_noalloc_asm_na.copy"));
+  EXPECT_TRUE(
+    has_call("alloc_devirt_clean_root", "imp_noalloc_asm_borrow.copy"));
+  EXPECT_TRUE(has_call("imp_noalloc_devirt_clean_vt.copy", "clean_vt.copy"));
+  EXPECT_FALSE(has_alloc("alloc_devirt_clean_root"));
+
+  EXPECT_TRUE(has_call("stale_clean_tr_root", "clean_tr_noalloc.copy"));
+  EXPECT_FALSE(has_call("stale_clean_tr_root", "clean_tr_noalloc"));
+  EXPECT_FALSE(has_alloc("stale_clean_tr_root"));
+  EXPECT_FALSE(kept("stale_clean_tr_root", "clean_tr_noalloc.copy"));
+
+  EXPECT_TRUE(has_call("stale_vt_wrap_root", "vt_calls_na.noalloc_version"));
+  EXPECT_FALSE(has_call("stale_vt_wrap_root", "vt_calls_na"));
+  EXPECT_FALSE(has_alloc("stale_vt_wrap_root"));
+  EXPECT_FALSE(kept("stale_vt_wrap_root", "vt_calls_na.noalloc_version"));
 }
 
 TEST_F(NoAllocIRTest, NoAllocCheckUncheckedFixpointAndOptimizeGcCallsNoIPA)

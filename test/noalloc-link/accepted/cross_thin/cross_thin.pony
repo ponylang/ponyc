@@ -205,3 +205,249 @@ primitive CrossNoInlineImpl4 is CrossNoInlineTrait
 
 primitive CrossNoInlineImpl5 is CrossNoInlineTrait
   fun \noalloc, noinline\ run(b: CrossThinBox box): U64 => b.n + 50
+
+primitive CrossNoInlineOuterUtil
+  fun \noinline\ fwd(b: CrossThinBox box): U64 =>
+    CrossDetStart(CrossDetJob1, b)
+
+  fun rec_fwd(b: CrossThinBox box, k: U64): U64 =>
+    if k > 0 then
+      1 + rec_fwd(b, k - 1)
+    else
+      CrossDetStart(CrossDetJob1, b)
+    end
+
+trait val CrossNoInlineOuter
+  fun job(b: CrossThinBox box): U64
+
+primitive CrossNoInlineOuter1 is CrossNoInlineOuter
+  fun \noinline\ job(b: CrossThinBox box): U64 =>
+    CrossDetStart(CrossDetJob1, b)
+
+primitive CrossNoInlineOuterDetNI is CrossNoInlineOuter
+  fun \noinline\ job(b: CrossThinBox box): U64 =>
+    CrossDetStart(CrossDetNoInlineJob, b)
+
+primitive CrossNoInlineOuterHelper is CrossNoInlineOuter
+  fun \noinline\ job(b: CrossThinBox box): U64 =>
+    CrossNoInlineOuterUtil.fwd(b)
+
+primitive CrossNoInlineOuterRecHelper is CrossNoInlineOuter
+  fun \noinline\ job(b: CrossThinBox box): U64 =>
+    CrossNoInlineOuterUtil.rec_fwd(b, 2)
+
+primitive CrossNoInlineOuterTwoHop is CrossNoInlineOuter
+  fun \noinline\ job(b: CrossThinBox box): U64 =>
+    CrossTwoHopStart(CrossTwoHopJob1, CrossDetOp1, b)
+
+primitive CrossNoInlineOuterAlloc is CrossNoInlineOuter
+  fun job(b: CrossThinBox box): U64 =>
+    CrossThinBox(b.n + 5).n
+
+trait val CrossNoInlineTuple
+  fun job(t: (CrossThinBox box, U64)): U64
+
+primitive CrossNoInlineTuple1 is CrossNoInlineTuple
+  fun \noinline\ job(t: (CrossThinBox box, U64)): U64 =>
+    CrossDetStart(CrossDetJob1, t._1) + t._2
+
+primitive CrossNoInlineTuple2 is CrossNoInlineTuple
+  fun job(t: (CrossThinBox box, U64)): U64 => t._1.n + t._2 + 2
+
+primitive CrossNoInlineTuple3 is CrossNoInlineTuple
+  fun job(t: (CrossThinBox box, U64)): U64 => t._1.n + t._2 + 3
+
+primitive CrossNoInlineTuple4 is CrossNoInlineTuple
+  fun job(t: (CrossThinBox box, U64)): U64 => t._1.n + t._2 + 4
+
+primitive CrossNoInlineTuple5 is CrossNoInlineTuple
+  fun job(t: (CrossThinBox box, U64)): U64 =>
+    CrossThinBox(t._1.n + 5).n + t._2
+
+primitive CrossNoInlineMidCallee
+  fun \noalloc, noinline\ job(b: CrossThinBox box): U64 =>
+    _mid(CrossDetJob1, b)
+
+  fun _mid(j: CrossDetJob, b: CrossThinBox box): U64 =>
+    CrossDetStart(j, b)
+
+trait val CrossNoInlineMidTrait
+  fun \noalloc\ job(b: CrossThinBox box): U64
+
+primitive CrossNoInlineMidTrait1 is CrossNoInlineMidTrait
+  fun \noalloc, noinline\ job(b: CrossThinBox box): U64 =>
+    _mid(CrossDetJob1, b)
+
+  fun _mid(j: CrossDetJob, b: CrossThinBox box): U64 =>
+    CrossDetStart(j, b)
+
+primitive CrossNoInlineMidTrait2 is CrossNoInlineMidTrait
+  fun \noalloc\ job(b: CrossThinBox box): U64 => b.n + 2
+
+primitive CrossNoInlineMidTrait3 is CrossNoInlineMidTrait
+  fun \noalloc\ job(b: CrossThinBox box): U64 => b.n + 3
+
+primitive CrossNoInlineMidTrait4 is CrossNoInlineMidTrait
+  fun \noalloc\ job(b: CrossThinBox box): U64 => b.n + 4
+
+primitive CrossNoInlineMidTrait5 is CrossNoInlineMidTrait
+  fun \noalloc\ job(b: CrossThinBox box): U64 => b.n + 5
+
+trait val CrossMixOuter
+  fun job(j: CrossDetJob, b: CrossThinBox box): U64
+
+primitive CrossMixOuter1 is CrossMixOuter
+  fun \noinline\ job(j: CrossDetJob, b: CrossThinBox box): U64 =>
+    CrossDetRun(CrossDetOp1, CrossThinBox(1)) + CrossDetStart(j, b)
+
+primitive CrossMixOuter2 is CrossMixOuter
+  fun \noinline\ job(j: CrossDetJob, b: CrossThinBox box): U64 =>
+    CrossDetStart(CrossDetJob1, b)
+
+primitive CrossMixOuter3 is CrossMixOuter
+  fun job(j: CrossDetJob, b: CrossThinBox box): U64 => b.n + 3
+
+primitive CrossMixOuter4 is CrossMixOuter
+  fun job(j: CrossDetJob, b: CrossThinBox box): U64 => b.n + 4
+
+primitive CrossMixOuter5 is CrossMixOuter
+  fun job(j: CrossDetJob, b: CrossThinBox box): U64 =>
+    CrossThinBox(b.n + 5).n
+
+trait val CrossMixTR
+  fun run(b: CrossThinBox box): U64
+
+primitive CrossMixTRNoAlloc is CrossMixTR
+  fun \noalloc\ run(b: CrossThinBox box): U64 =>
+    CrossDetStart(CrossDetJob1, b)
+
+primitive CrossMixTRDetNI is CrossMixTR
+  fun \noinline\ run(b: CrossThinBox box): U64 =>
+    b.n + 21
+
+primitive CrossMixTRPlain1 is CrossMixTR
+  fun run(b: CrossThinBox box): U64 => b.n + 22
+
+primitive CrossMixTRPlain2 is CrossMixTR
+  fun run(b: CrossThinBox box): U64 => b.n + 23
+
+primitive CrossMixTRPlain3 is CrossMixTR
+  fun run(b: CrossThinBox box): U64 => CrossThinBox(b.n + 25).n
+
+primitive CrossMixTRStart
+  fun \noalloc\ apply(m: CrossMixTR, b: CrossThinBox box): U64 =>
+    _start(m, b)
+
+  fun _start(m: CrossMixTR, b: CrossThinBox box): U64 =>
+    m.run(b)
+
+primitive CrossNoInlineOuterMixTR is CrossNoInlineOuter
+  fun \noinline\ job(b: CrossThinBox box): U64 =>
+    CrossMixTRStart(CrossMixTRDetNI, b)
+
+trait val CrossTwoStepNI
+  fun step(op: CrossDetOp, b: CrossThinBox box): U64
+
+primitive CrossTwoStepNI1 is CrossTwoStepNI
+  fun \noinline\ step(op: CrossDetOp, b: CrossThinBox box): U64 =>
+    CrossDetRun(op, b) + op.run(b)
+
+primitive CrossTwoStepNI2 is CrossTwoStepNI
+  fun step(op: CrossDetOp, b: CrossThinBox box): U64 => b.n + 2
+
+primitive CrossTwoStepNI3 is CrossTwoStepNI
+  fun step(op: CrossDetOp, b: CrossThinBox box): U64 => b.n + 3
+
+primitive CrossTwoStepNI4 is CrossTwoStepNI
+  fun step(op: CrossDetOp, b: CrossThinBox box): U64 => b.n + 4
+
+primitive CrossTwoStepNI5 is CrossTwoStepNI
+  fun step(op: CrossDetOp, b: CrossThinBox box): U64 =>
+    CrossThinBox(b.n + 5).n
+
+primitive CrossTwoStepNIStart
+  fun \noalloc\ apply(
+    s: CrossTwoStepNI,
+    op: CrossDetOp,
+    b: CrossThinBox box)
+    : U64
+  =>
+    _start(s, op, b)
+
+  fun _start(s: CrossTwoStepNI, op: CrossDetOp, b: CrossThinBox box): U64 =>
+    s.step(op, b)
+
+primitive CrossNoInlineMidTraitStart
+  fun \noalloc\ apply(m: CrossNoInlineMidTrait, b: CrossThinBox box): U64 =>
+    _start(m, b)
+
+  fun _start(m: CrossNoInlineMidTrait, b: CrossThinBox box): U64 =>
+    m.job(b)
+
+primitive CrossNoInlineOuterMidTrait is CrossNoInlineOuter
+  fun \noinline\ job(b: CrossThinBox box): U64 =>
+    CrossNoInlineMidTraitStart(CrossNoInlineMidTrait1, b)
+
+trait val CrossAllNA
+  fun \noalloc\ run(b: CrossThinBox box): U64
+
+primitive CrossAllNA1 is CrossAllNA
+  fun \noalloc\ run(b: CrossThinBox box): U64 =>
+    CrossDetStart(CrossDetJob1, b)
+
+primitive CrossAllNA2 is CrossAllNA
+  fun \noalloc\ run(b: CrossThinBox box): U64 => b.n + 2
+
+primitive CrossAllNA3 is CrossAllNA
+  fun \noalloc\ run(b: CrossThinBox box): U64 => b.n + 3
+
+primitive CrossAllNA4 is CrossAllNA
+  fun \noalloc\ run(b: CrossThinBox box): U64 => b.n + 4
+
+primitive CrossAllNA5 is CrossAllNA
+  fun \noalloc\ run(b: CrossThinBox box): U64 => b.n + 5
+
+primitive CrossAllNAStart
+  fun \noalloc\ apply(a: CrossAllNA, b: CrossThinBox box): U64 =>
+    _start(a, b)
+
+  fun _start(a: CrossAllNA, b: CrossThinBox box): U64 =>
+    a.run(b)
+
+primitive CrossNoInlineOuterAllNA1 is CrossNoInlineOuter
+  fun \noinline\ job(b: CrossThinBox box): U64 =>
+    CrossAllNAStart(CrossAllNA1, b)
+
+primitive CrossNoInlineOuterAllNA2 is CrossNoInlineOuter
+  fun \noinline\ job(b: CrossThinBox box): U64 =>
+    CrossAllNAStart(CrossAllNA2, b)
+
+trait val CrossMixClean
+  fun run(b: CrossThinBox box): U64
+
+primitive CrossMixCleanNA is CrossMixClean
+  fun \noalloc\ run(b: CrossThinBox box): U64 =>
+    CrossDetStart(CrossDetJob1, b)
+
+primitive CrossMixCleanPlain1 is CrossMixClean
+  fun \noinline\ run(b: CrossThinBox box): U64 => b.n + 31
+
+primitive CrossMixCleanPlain2 is CrossMixClean
+  fun run(b: CrossThinBox box): U64 => b.n + 32
+
+primitive CrossMixCleanPlain3 is CrossMixClean
+  fun run(b: CrossThinBox box): U64 => b.n + 33
+
+primitive CrossMixCleanPlain4 is CrossMixClean
+  fun run(b: CrossThinBox box): U64 => b.n + 34
+
+primitive CrossMixCleanStart
+  fun \noalloc\ apply(m: CrossMixClean, b: CrossThinBox box): U64 =>
+    _start(m, b)
+
+  fun _start(m: CrossMixClean, b: CrossThinBox box): U64 =>
+    m.run(b)
+
+primitive CrossNoInlineOuterMixClean is CrossNoInlineOuter
+  fun \noinline\ job(b: CrossThinBox box): U64 =>
+    CrossMixCleanStart(CrossMixCleanPlain1, b)
