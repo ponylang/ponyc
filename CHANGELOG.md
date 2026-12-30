@@ -849,6 +849,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix non-capturing lambda identity with type aliases that discard `this->` ([PR #9586](https://github.com/ponylang/ponyc/pull/9586))
 - Fix capability-set bounds on type alias parameters in lambda types ([PR #9587](https://github.com/ponylang/ponyc/pull/9587))
 - Fix constructable type parameters in lambda types written through type aliases ([PR #9592](https://github.com/ponylang/ponyc/pull/9592))
+- Reject matching empty interfaces against unconstrained or bare capability-set type parameters that can be unsafe tuples ([PR #9547](https://github.com/ponylang/ponyc/pull/9547))
 
 ### Added
 
@@ -1063,6 +1064,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Enforce constructability in `\noalloc\` checks and reject indeterminate `iftype` specialization guards ([PR #9522](https://github.com/ponylang/ponyc/pull/9522))
 - Reject constructor calls on non-concrete receivers in `\noalloc\` methods before code generation ([PR #9537](https://github.com/ponylang/ponyc/pull/9537))
 - Use box for this when calling a fun box method on a non-ephemeral trn ([PR #9577](https://github.com/ponylang/ponyc/pull/9577))
+- Reject matching empty interfaces against unconstrained or bare capability-set type parameters that can be unsafe tuples ([PR #9547](https://github.com/ponylang/ponyc/pull/9547))
 
 ## [0.78.2] - 2026-11-12
 
