@@ -68,8 +68,10 @@ call-union-this-capability-of-a-type-parameter: ref_box box box box box
 call-union-this-capability-of-a-type-parameter: val_ref box box box box
 call-union-this-capability-of-a-type-parameter: val_box box box box box
 call-union-this-capability-of-a-type-parameter: box_ref box box box box
-call-union-this-capability-of-a-type-parameter: trn_ref ref ref ref ref
-call-union-this-capability-of-a-type-parameter: ref_trn ref ref ref ref
+call-union-this-capability-of-a-type-parameter: trn_ref box box box box
+call-union-this-capability-of-a-type-parameter: trn_eph_ref ref ref ref ref
+call-union-this-capability-of-a-type-parameter: ref_trn box box box box
+call-union-this-capability-of-a-type-parameter: ref_trn_eph ref ref ref ref
 call-union-this-capability-of-a-type-parameter: val_val val val val val
 call-union-this-capability-of-a-type-parameter: read_ref box box box box
 call-union-this-capability-of-a-type-parameter: read_val box box box box

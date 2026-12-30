@@ -547,7 +547,7 @@ static token_id method_cap_for_entry(token_id id, token_id method_cap,
     case TK_REF:
     case TK_VAL:
     case TK_BOX:
-      return cap_box_this(cap, false);
+      return cap_box_this(cap, TK_NONE, false);
 
     default:
       return method_cap;

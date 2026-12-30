@@ -2012,32 +2012,57 @@ static bool runs_only(ast_t* receiver_type, ast_t* method)
     (typeparam_nominal_def(receiver_type) == entity);
 }
 
+typedef struct default_arg_ctx_t
+{
+  ast_t* receiver_type;
+  ast_t* effective;
+  token_id this_cap;
+} default_arg_ctx_t;
+
+static bool ensure_default_arg_ctx(pass_opt_t* opt, ast_t* lhs,
+  default_arg_ctx_t* ctx)
+{
+  if(ctx->effective != NULL)
+    return true;
+
+  ctx->effective = method_ref_effective_receiver_type(lhs, ctx->receiver_type,
+    opt);
+
+  if(ctx->effective == NULL)
+    return false;
+
+  ctx->this_cap = lookup_this_cap(ctx->effective, lhs, opt);
+  return true;
+}
+
+static void free_default_arg_ctx(default_arg_ctx_t* ctx)
+{
+  if((ctx->effective != NULL) && (ctx->effective != ctx->receiver_type))
+    ast_free_unattached(ctx->effective);
+
+  ctx->effective = NULL;
+}
+
 // Fills in `*argp`, the argument that the call through the method reference
 // `lhs` omits for `param`.
 static bool apply_default_arg(pass_opt_t* opt, ast_t* lhs, ast_t* param,
-  ast_t** argp)
+  ast_t** argp, default_arg_ctx_t* def_ctx)
 {
-  ast_t* receiver_type = method_receiver_type(lhs);
   ast_t* def_arg = ast_childidx(param, 2);
   ast_t* missing = NULL;
   bool known = (param_default_kind(param) == DEFAULT_CALLEE) &&
-    runs_only(receiver_type, (ast_t*)ast_data(def_arg));
+    runs_only(def_ctx->receiver_type, (ast_t*)ast_data(def_arg));
   omitted_default_t kind = OMITTED_CALLEE;
 
   if(!known)
   {
-    ast_t* effective = method_ref_effective_receiver_type(lhs, receiver_type,
-      opt);
-
-    if(effective == NULL)
+    if(!ensure_default_arg_ctx(opt, lhs, def_ctx))
       return false;
 
-    kind = lookup_omitted_default(opt, lhs, effective,
+    kind = lookup_omitted_default(opt, lhs, def_ctx->effective,
+      def_ctx->this_cap,
       ast_name(ast_childidx(method_ref_unqualified(lhs), 1)),
       method_ref_typeargs(lhs), ast_index(param), &missing);
-
-    if(effective != receiver_type)
-      ast_free_unattached(effective);
   }
 
   switch(kind)
@@ -4258,17 +4283,12 @@ static bool can_be_union(ast_t* type)
 // `params` has the parameters that every member of a union has. Checks that
 // each member can run without an argument for its other ones.
 static bool check_later_params(pass_opt_t* opt, ast_t* lhs, ast_t* params,
-  ast_t* positional)
+  ast_t* positional, default_arg_ctx_t* def_ctx)
 {
-  ast_t* receiver_type = method_receiver_type(lhs);
-
-  if(!can_be_union(receiver_type))
+  if(!can_be_union(def_ctx->receiver_type))
     return true;
 
-  ast_t* effective = method_ref_effective_receiver_type(lhs, receiver_type,
-    opt);
-
-  if(effective == NULL)
+  if(!ensure_default_arg_ctx(opt, lhs, def_ctx))
     return false;
 
   const char* name = ast_name(ast_childidx(method_ref_unqualified(lhs), 1));
@@ -4276,11 +4296,8 @@ static bool check_later_params(pass_opt_t* opt, ast_t* lhs, ast_t* params,
   ast_t* missing = NULL;
 
   for(size_t i = ast_childcount(params); kind == OMITTED_CALLEE; i++)
-    kind = lookup_omitted_default(opt, lhs, effective, name,
-      method_ref_typeargs(lhs), i, &missing);
-
-  if(effective != receiver_type)
-    ast_free_unattached(effective);
+    kind = lookup_omitted_default(opt, lhs, def_ctx->effective,
+      def_ctx->this_cap, name, method_ref_typeargs(lhs), i, &missing);
 
   if(kind == OMITTED_ABSENT)
     return true;
@@ -4304,8 +4321,8 @@ static bool check_later_params(pass_opt_t* opt, ast_t* lhs, ast_t* params,
   return false;
 }
 
-static bool check_arg_types(pass_opt_t* opt, ast_t* lhs, ast_t* params,
-  ast_t* positional, bool partial, bool is_bare)
+static bool check_arg_types_inner(pass_opt_t* opt, ast_t* lhs, ast_t* params,
+  ast_t* positional, bool partial, bool is_bare, default_arg_ctx_t* def_ctx)
 {
   // Check positional args vs params.
   ast_t* param = ast_child(params);
@@ -4323,7 +4340,7 @@ static bool check_arg_types(pass_opt_t* opt, ast_t* lhs, ast_t* params,
         continue;
       } else {
         // Pick up a default argument if we can.
-        if(!apply_default_arg(opt, lhs, param, &arg))
+        if(!apply_default_arg(opt, lhs, param, &arg, def_ctx))
           return false;
 
         if(ast_id(arg) == TK_OMITTEDARG)
@@ -4466,7 +4483,18 @@ static bool check_arg_types(pass_opt_t* opt, ast_t* lhs, ast_t* params,
     param = ast_sibling(param);
   }
 
-  return partial || is_bare || check_later_params(opt, lhs, params, positional);
+  return partial || is_bare ||
+    check_later_params(opt, lhs, params, positional, def_ctx);
+}
+
+static bool check_arg_types(pass_opt_t* opt, ast_t* lhs, ast_t* params,
+  ast_t* positional, bool partial, bool is_bare)
+{
+  default_arg_ctx_t def_ctx = {method_receiver_type(lhs), NULL, TK_NONE};
+  bool ok = check_arg_types_inner(opt, lhs, params, positional, partial,
+    is_bare, &def_ctx);
+  free_default_arg_ctx(&def_ctx);
+  return ok;
 }
 
 // Whether a receiver of type `receiver_type` can recover for a call with these
@@ -6383,8 +6411,6 @@ static bool check_noalloc_method(pass_opt_t* opt, ast_t* ast, ast_t* lhs,
       return !behaviour || noalloc_behaviour_call_error(opt, ast);
   }
 
-  noalloc_call_t call = {ast, lhs, lookup_this_cap(r_type, lhs), name,
-    typeargs};
   astlist_t* targets = NULL;
 
   if(guard_find_single_concrete_type(r_type, &targets, opt) == GUARD_SINGLE_OK)
@@ -6394,7 +6420,7 @@ static bool check_noalloc_method(pass_opt_t* opt, ast_t* ast, ast_t* lhs,
     // entry gives the method kind.
     ast_t* only = astlist_data(targets);
     deferred_reification_t* method = lookup_call_skip_defaults(opt, lhs, only,
-      call.name, NULL, false, true);
+      name, NULL, false, true);
 
     if(method != NULL)
       behaviour = ast_id(method->ast) == TK_BE;
@@ -6403,6 +6429,9 @@ static bool check_noalloc_method(pass_opt_t* opt, ast_t* ast, ast_t* lhs,
     guard_targets_free(targets);
     return !behaviour || noalloc_behaviour_call_error(opt, ast);
   }
+
+  noalloc_call_t call = {ast, lhs, lookup_this_cap(r_type, lhs, opt), name,
+    typeargs};
 
   guard_possible_check_t check = {check_noalloc_type, noalloc_type_failed,
     noalloc_type_relevant, &call};
@@ -7281,14 +7310,16 @@ typedef struct partial_omitted_t
 } partial_omitted_t;
 
 // Sets `omitted[i]` for each parameter i that `positional` has no argument for,
-// in the partial application `ast`. The lambda calls the method `name` of
-// `type`, with the method type arguments `typeargs` or NULL. `params` are the
-// method's parameters. Returns false after reporting an error.
-static bool partial_omitted_args(pass_opt_t* opt, ast_t* ast, ast_t* type,
-  const char* name, ast_t* typeargs, ast_t* params, ast_t* positional,
-  partial_omitted_t* omitted)
+// in the partial application `ast`. `from` is the method reference, which
+// determines whether the call retains its receiver. The lambda calls the
+// method `name` of `type`, with the method type arguments `typeargs` or NULL.
+// `params` are the method's parameters. Returns false after reporting an error.
+static bool partial_omitted_args(pass_opt_t* opt, ast_t* ast, ast_t* from,
+  ast_t* type, const char* name, ast_t* typeargs, ast_t* params,
+  ast_t* positional, partial_omitted_t* omitted)
 {
   ast_t* param = ast_child(params);
+  token_id this_cap = lookup_this_cap(type, from, opt);
 
   for(ast_t* arg = ast_child(positional); arg != NULL; arg = ast_sibling(arg))
   {
@@ -7297,8 +7328,8 @@ static bool partial_omitted_args(pass_opt_t* opt, ast_t* ast, ast_t* type,
     o->missing = NULL;
 
     if(ast_id(arg) == TK_NONE)
-      o->kind = lookup_omitted_default(opt, ast, type, name, typeargs,
-        ast_index(arg), &o->missing);
+      o->kind = lookup_omitted_default(opt, from, type, this_cap, name,
+        typeargs, ast_index(arg), &o->missing);
 
     if(o->kind == OMITTED_MIXED)
     {
@@ -7318,7 +7349,7 @@ static bool partial_omitted_args(pass_opt_t* opt, ast_t* ast, ast_t* type,
   ast_t* missing = NULL;
 
   if((ast_id(ast_child(ast_parent(params))) != TK_AT) && can_be_union(type) &&
-    (lookup_omitted_default(opt, ast, type, name, typeargs,
+    (lookup_omitted_default(opt, from, type, this_cap, name, typeargs,
     ast_childcount(params), &missing) != OMITTED_ABSENT))
   {
     ast_error(opt->check.errors, ast, "can't partially apply '%s': it takes "
@@ -7568,7 +7599,7 @@ static bool build_partial_application(pass_opt_t* opt, ast_t** astp,
     omitted = (partial_omitted_t*)ponyint_pool_alloc_size(omitted_size);
 
   ast_t* called = called_receiver_type(opt, lhs, receiver_type);
-  bool ok = partial_omitted_args(opt, ast,
+  bool ok = partial_omitted_args(opt, ast, lhs,
     (called != NULL) ? called : receiver_type, ast_name(method),
     (outside_args != NULL) ? outside_args : type_args, target_params,
     positional, omitted);
@@ -8014,8 +8045,8 @@ static ast_t* chain_type_for(pass_opt_t* opt, ast_t* ast, ast_t* r_type,
     stays || args_type_safe(opt, positional, safe_to_write_trn, NULL, true)
   };
 
-  return chain_receiver_type(opt, ast, r_type, lookup_this_cap(r_type, lhs),
-    keep, report);
+  return chain_receiver_type(opt, ast, r_type,
+    lookup_this_cap(r_type, lhs, opt), keep, report);
 }
 
 ast_t* consumed_chain_type(pass_opt_t* opt, ast_t* call)

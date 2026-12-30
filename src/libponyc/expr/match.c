@@ -1811,11 +1811,13 @@ static deferred_reification_t* lookup_eq(pass_opt_t* opt, ast_t* pattern,
 static bool check_eq_later_params(pass_opt_t* opt, ast_t* pattern, ast_t* type)
 {
   const char* eq = stringtab(opt->strtab, "eq");
+  token_id this_cap = lookup_this_cap(type, pattern, opt);
   omitted_default_t kind = OMITTED_CALLEE;
   ast_t* missing = NULL;
 
   for(size_t i = 1; kind == OMITTED_CALLEE; i++)
-    kind = lookup_omitted_default(opt, pattern, type, eq, NULL, i, &missing);
+    kind = lookup_omitted_default(opt, pattern, type, this_cap, eq, NULL,
+      i, &missing);
 
   if(kind == OMITTED_ABSENT)
     return true;

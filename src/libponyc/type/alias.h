@@ -196,9 +196,9 @@ typedef struct chain_keep_t
  * `fun_caps` holds the `fun_count` capabilities from lookup_method_caps, none
  * of them TK_AT. `pos` is the `.>` call, and the recorded change keeps its
  * position. A trn^ stays a trn^ after a `fun box`. That is safe only because
- * lookup.c makes `this` a box, not a ref, for a `.>` on a trn (see cap_box_this
- * in type/cap.h). With a ref, the method could keep a ref of what is in the
- * object, and the trn^ can then become a val.
+ * lookup.c makes `this` a box, not a ref, for a `.>` on a trn^ (see
+ * cap_box_this in type/cap.h). With a ref, the method could keep a ref of what
+ * is in the object, and the trn^ can then become a val.
  */
 ast_t* chain_type(ast_t* type, const token_id* fun_caps, int fun_count,
   chain_keep_t keep, ast_t* pos, pass_opt_t* opt);

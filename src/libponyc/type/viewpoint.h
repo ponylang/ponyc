@@ -213,22 +213,34 @@ ast_t* viewpoint_arrow_target(ast_t* arrow);
 typedef bool viewpoint_cap_map_t(token_id* cap, token_id* eph);
 
 /**
- * A viewpoint_cap_map_t for a receiver: iso and trn become ref, as `this` does
- * in a `fun box` that is called with `.`. A receiver that varies can be an iso
- * for some type arguments and a val for others. Those join to tag, and with
- * this map, to box.
+ * A viewpoint_cap_map_t that maps `iso` and `trn` (after aliasing) to
+ * non-ephemeral `ref`, leaving other capabilities unchanged. A receiver that
+ * varies can be an `iso` for some type arguments and a `val` for others; those
+ * join to `tag`, and with this map, to `box`.
  */
 bool viewpoint_isolated_to_ref(token_id* cap, token_id* eph);
 
 /**
- * The innermost target of `arrow`. If `arrow` is a type parameter reference,
- * that's `arrow` itself. It has the least upper bound (`upper`) or the greatest
- * lower bound of the capabilities that `arrow` can have, recorded as a `kind`
- * change at `pos`. When `map` isn't NULL, each capability is
- * changed by it first, and `changed`, if not NULL, says whether any was.
- * NULL when the capabilities can't be listed, have no greatest lower bound,
- * or the target isn't a nominal type or a type parameter. The result loses
- * the link between the arrow's sides and the target's type arguments.
+ * Joins `count` `(caps[i], ephs[i])` pairs to their least upper bound
+ * (`upper`) or greatest lower bound, writing the result to `*out_cap` and
+ * `*out_eph`. When `map` isn't NULL, each pair is transformed first, and
+ * `changed`, if not NULL, records whether any pair changed. Returns false
+ * when `count == 0` or the pairs have no greatest lower bound.
+ */
+bool viewpoint_join_caps(const token_id* caps, const token_id* ephs, int count,
+  bool upper, viewpoint_cap_map_t* map, token_id* out_cap, token_id* out_eph,
+  bool* changed);
+
+/**
+ * The innermost target of `arrow`, unfolding type aliases along the arrow
+ * chain. If `arrow` is a type parameter reference, that's `arrow` itself. It
+ * has the least upper bound (`upper`) or the greatest lower bound of the
+ * capabilities that `arrow` can have, recorded as a `kind` change at `pos`.
+ * When `map` isn't NULL, each capability is changed by it first, and
+ * `changed`, if not NULL, says whether any was. NULL when the capabilities
+ * can't be listed, have no greatest lower bound, or the unfolded target isn't
+ * a nominal type or a type parameter. The result loses the link between the
+ * arrow's sides and the target's type arguments.
  */
 ast_t* viewpoint_arrow_join_target(ast_t* arrow, bool upper,
   viewpoint_cap_map_t* map, capentry_kind_t kind, ast_t* pos, bool* changed,
@@ -237,20 +249,21 @@ ast_t* viewpoint_arrow_join_target(ast_t* arrow, bool upper,
 /**
  * Whether `to` can be the type of `this` in a method with a box receiver that
  * is called on a value of type `receiver`, an arrow. For each instantiation,
- * `to` isn't an iso or a trn, and it is a supertype of the receiver or what an
- * iso or a trn receiver can be in such a method. `kept` is whether the value is
- * still there after the call, as with `.>`. Returns false if that takes too
- * many checks.
+ * `to` isn't an iso or a trn (nor a tag when the receiver isn't a tag), and it
+ * is a supertype of the receiver or what an iso or a trn receiver can be in
+ * such a method. `kept` is whether the call retains its receiver, as with `.>`
+ * and `~`. Returns false if that takes too many checks.
  */
 bool viewpoint_receiver_covered(ast_t* receiver, ast_t* to, bool kept,
   pass_opt_t* opt);
 
 /**
- * The innermost target of an arrow, with the least upper bound of the
- * capabilities the arrow can have, recorded as a `kind` change at `pos`. NULL
- * when those capabilities can't be listed or the target isn't a nominal type
- * or a type parameter. The result loses the link between the arrow's sides and
- * the target's type arguments.
+ * The innermost target of an arrow (unfolding type aliases along the arrow
+ * chain), with the least upper bound of the capabilities the arrow can have,
+ * recorded as a `kind` change at `pos`. NULL when those capabilities can't be
+ * listed or the unfolded target isn't a nominal type or a type parameter. The
+ * result loses the link between the arrow's sides and the target's type
+ * arguments.
  */
 ast_t* viewpoint_arrow_lub_target(ast_t* arrow, capentry_kind_t kind,
   ast_t* pos, pass_opt_t* opt);

@@ -624,6 +624,8 @@ primitive AB10Show
 class AB10C
   new create() => None
   fun box st(): AB10Holder[this->String ref] => AB10Holder[this->String ref]
+  fun box eq(that: AB10Holder[this->String ref]): Bool =>
+    AB10Show(AB10Holder[this->String ref]) == AB10Show(that)
 
 class AB10D
   new create() => None
@@ -631,13 +633,19 @@ class AB10D
 
 primitive AB10Pairs
   fun iso_iso(x: (AB10C iso | AB10D iso)): AB10Holder[String ref] => x.st()
-  fun iso_trn(x: (AB10C iso | AB10D trn)): AB10Holder[String ref] => x.st()
+  fun iso_trn(x: (AB10C iso | AB10D trn)): AB10Holder[String box] => x.st()
+  fun iso_trn_eph(x: (AB10C iso | AB10D trn)): AB10Holder[String ref] =>
+    (consume x).st()
   fun iso_ref(x: (AB10C iso | AB10D ref)): AB10Holder[String ref] => x.st()
   fun iso_val(x: (AB10C iso | AB10D val)): AB10Holder[String box] => x.st()
   fun iso_box(x: (AB10C iso | AB10D box)): AB10Holder[String box] =>
     (consume x).st()
-  fun trn_trn(x: (AB10C trn | AB10D trn)): AB10Holder[String ref] => x.st()
-  fun trn_ref(x: (AB10C trn | AB10D ref)): AB10Holder[String ref] => x.st()
+  fun trn_trn(x: (AB10C trn | AB10D trn)): AB10Holder[String box] => x.st()
+  fun trn_trn_eph(x: (AB10C trn | AB10D trn)): AB10Holder[String ref] =>
+    (consume x).st()
+  fun trn_ref(x: (AB10C trn | AB10D ref)): AB10Holder[String box] => x.st()
+  fun trn_ref_eph(x: (AB10C trn | AB10D ref)): AB10Holder[String ref] =>
+    (consume x).st()
   fun trn_val(x: (AB10C trn | AB10D val)): AB10Holder[String box] => x.st()
   fun trn_box(x: (AB10C trn | AB10D box)): AB10Holder[String box] => x.st()
   fun ref_ref(x: (AB10C ref | AB10D ref)): AB10Holder[String ref] => x.st()
@@ -646,6 +654,8 @@ primitive AB10Pairs
   fun val_val(x: (AB10C val | AB10D val)): AB10Holder[String val] => x.st()
   fun val_box(x: (AB10C val | AB10D box)): AB10Holder[String box] => x.st()
   fun box_box(x: (AB10C box | AB10D box)): AB10Holder[String box] => x.st()
+  fun trn_direct(x: AB10C trn): AB10Holder[String box] => x.st()
+  fun trn_direct_eph(x: AB10C trn): AB10Holder[String ref] => (consume x).st()
 
 class AB10C1
   new create() => None
@@ -672,6 +682,8 @@ primitive AB10C2Primitive
 primitive AB10Kinds
   fun ref_ref(x: (AB10C1 ref | AB10C2Ref ref)): Any val => x.m_ab10()
   fun trn_ref(x: (AB10C1 trn | AB10C2Ref ref)): Any val => x.m_ab10()
+  fun trn_ref_eph(x: (AB10C1 trn | AB10C2Ref ref)): Any val =>
+    (consume x).m_ab10()
   fun iso_val(x: (AB10C1 iso | AB10C2Val iso)): Any val => (consume x).m_ab10()
   fun val_val(x: (AB10C2Val val | AB10C1 val)): Any val => x.m_ab10()
   fun ref_tag(x: (AB10C1 ref | AB10C2Tag ref)): Any val => x.m_ab10()
@@ -682,21 +694,145 @@ primitive AB10Kinds
   fun ref_actor(x: (AB10C1 ref | AB10A2 ref)): (Any val | None) => x.m_ab10()
 
 primitive AB10Branch
-  fun fetch(x: (AB10C ref | AB10D trn)): (AB10Holder[String ref] | None) =>
+  fun fetch(x: (AB10C ref | AB10D trn)): (AB10Holder[String box] | None) =>
     x.st()
 
   fun apply(x: (AB10C ref | AB10D trn)): String =>
     match \exhaustive\ fetch(consume x)
-    | let _: AB10Holder[String ref] => "holder"
+    | let _: AB10Holder[String box] => "holder"
     | None => "none"
     end
 
 interface AB10ValM
   fun val m_ab10(): Any val
 
+interface AB10HasSt
+  fun box st(): Any val
+
+interface AB10HasTrnSt
+  fun trn st(): Any val
+
+class AB10Outer
+  let _c: AB10C trn = recover trn AB10C end
+  let _d: AB10D trn = recover trn AB10D end
+  new create() => None
+  fun box open_union(d: (AB10D ref | None)): String =>
+    let h: AB10Holder[String box] =
+      (match d
+      | let dr: AB10D ref => dr
+      | None => _c
+      end).st()
+    AB10Show(h)
+  fun box open_both(c: (this->AB10C ref | None)): String =>
+    let h: AB10Holder[String box] =
+      (match c
+      | let cr: this->AB10C ref => cr
+      | None => _d
+      end).st()
+    AB10Show(h)
+  fun box open_same_trn(use_c: Bool): String =>
+    let h: AB10Holder[this->String box] =
+      (if use_c then _c else _d end).st()
+    AB10Show(h)
+
+interface AB10SpecGet[A: Any #any]
+  fun box get(): (U8 | String)
+  fun box get(): U8 iftype A <: AB10Holder[this->String ref] ref
+  fun box record(out: Array[String] ref)
+  fun box record(out: Array[String] ref)
+    iftype A <: AB10Holder[this->String ref] ref
+
+interface AB10Marker
+  fun box mark(): None
+
+class AB10SpecImpl[A: Any #any] is (AB10SpecGet[A] & AB10Marker)
+  new trn create() => None
+  fun box get(): (U8 | String) => "default"
+  fun box get(): U8 iftype A <: AB10Holder[this->String ref] ref => 1
+  fun box record(out: Array[String] ref) => out.push("default")
+  fun box record(out: Array[String] ref)
+    iftype A <: AB10Holder[this->String ref] ref
+  =>
+    out.push("spec")
+  fun box mark(): None => None
+
+class AB10IsoWrap
+  new iso create() => None
+
+class AB10TrnWrap
+  new trn create() => None
+
+class AB10Origin
+  new create() => None
+
 primitive AB10TypeArgument
   fun st[A: (AB10C ref | AB10D trn)](x: A): Any val => (consume x).st()
   fun val_m[A: AB10ValM iso](x: A): Any val => (consume x).m_ab10()
+  fun trn_iface(x: AB10HasTrnSt trn): Any val => (consume x).st()
+  fun open_trn_union[A: (AB10HasSt trn | AB10HasSt ref)](
+    x: (A | AB10D ref))
+    : String
+  =>
+    let h: Any val = x.st()
+    AB10Show(h)
+  fun open_diff_origin[T: AB10Origin #read, U: AB10Origin #read](
+    x: (T->AB10C trn | U->AB10D trn))
+    : String
+  =>
+    let h: AB10Holder[String box] = x.st()
+    AB10Show(h)
+  fun partial_trn(x: AB10C trn): String =>
+    let g: {ref(): AB10Holder[String box]} = (consume x)~st()
+    AB10Show(g())
+  fun partial_union(x: (AB10C trn | AB10D ref)): String =>
+    let g: {ref(): AB10Holder[String box]} = (consume x)~st()
+    AB10Show(g())
+  fun match_eq_trn(x: AB10C trn): String =>
+    let hb: AB10Holder[String box] = AB10Holder[String box]
+    let m1: String = match hb | x => "box" else "no" end
+    let hr: AB10Holder[String ref] = AB10Holder[String ref]
+    let m2: String = match hr | (consume x) => "ref" else "no" end
+    m1 + " " + m2
+  fun iso_trn_spec[
+    W: AB10IsoWrap iso,
+    T: AB10TrnWrap trn,
+    I: (AB10SpecGet[AB10Holder[String ref] ref] trn & AB10Marker trn)](
+    x: W->T->I)
+    : U8
+  =>
+    x.get()
+  fun trn_iso_spec[
+    T: AB10TrnWrap trn,
+    I: (AB10SpecGet[AB10Holder[String ref] ref] iso & AB10Marker iso)](
+    x: T->I)
+    : U8
+  =>
+    x.get()
+  fun trn_noneph_and_eph_spec[
+    I: (AB10SpecGet[AB10Holder[String box] ref] trn & AB10Marker trn)](
+    x: I)
+    : String
+  =>
+    let a: U8 = x.get()
+    let b: String =
+      match (consume x).get()
+      | let s: String => s
+      | let n: U8 => n.string()
+      end
+    a.string() + " " + b
+  fun trn_partial_spec[
+    I: (AB10SpecGet[AB10Holder[String box] ref] trn & AB10Marker trn)](
+    x: I)
+    : U8
+  =>
+    let g = (consume x)~get()
+    g()
+  fun trn_chain_spec[
+    I: (AB10SpecGet[AB10Holder[String box] ref] trn & AB10Marker trn)](
+    x: I,
+    out: Array[String] ref)
+  =>
+    (consume x).>record(out)
 
 class AB10Main
   new create(runner: _Runner, idx: USize) =>
@@ -707,6 +843,9 @@ class AB10Main
     sink.print("iso trn " + AB10Show(AB10Pairs.iso_trn(recover iso AB10C end)) +
       " " +
       AB10Show(AB10Pairs.iso_trn(recover trn AB10D end)))
+    sink.print("iso trn eph " +
+      AB10Show(AB10Pairs.iso_trn_eph(recover iso AB10C end)) + " " +
+      AB10Show(AB10Pairs.iso_trn_eph(recover trn AB10D end)))
     sink.print("iso ref " + AB10Show(AB10Pairs.iso_ref(recover iso AB10C end)) +
       " " +
       AB10Show(AB10Pairs.iso_ref(AB10D)))
@@ -719,9 +858,15 @@ class AB10Main
     sink.print("trn trn " + AB10Show(AB10Pairs.trn_trn(recover trn AB10C end)) +
       " " +
       AB10Show(AB10Pairs.trn_trn(recover trn AB10D end)))
+    sink.print("trn trn eph " +
+      AB10Show(AB10Pairs.trn_trn_eph(recover trn AB10C end)) + " " +
+      AB10Show(AB10Pairs.trn_trn_eph(recover trn AB10D end)))
     sink.print("trn ref " + AB10Show(AB10Pairs.trn_ref(recover trn AB10C end)) +
       " " +
       AB10Show(AB10Pairs.trn_ref(AB10D)))
+    sink.print("trn ref eph " +
+      AB10Show(AB10Pairs.trn_ref_eph(recover trn AB10C end)) + " " +
+      AB10Show(AB10Pairs.trn_ref_eph(AB10D)))
     sink.print("trn val " + AB10Show(AB10Pairs.trn_val(recover trn AB10C end)) +
       " " +
       AB10Show(AB10Pairs.trn_val(recover val AB10D end)))
@@ -743,8 +888,13 @@ class AB10Main
     sink.print("box box " + AB10Show(AB10Pairs.box_box(recover box AB10C end)) +
       " " +
       AB10Show(AB10Pairs.box_box(recover box AB10D end)))
+    sink.print("trn direct " +
+      AB10Show(AB10Pairs.trn_direct(recover trn AB10C end)) + " " +
+      AB10Show(AB10Pairs.trn_direct_eph(recover trn AB10C end)))
     sink.print("ref_ref " + AB10Show(AB10Kinds.ref_ref(AB10C1)))
     sink.print("trn_ref " + AB10Show(AB10Kinds.trn_ref(recover trn AB10C1 end)))
+    sink.print("trn_ref_eph " +
+      AB10Show(AB10Kinds.trn_ref_eph(recover trn AB10C1 end)))
     sink.print("iso_val " + AB10Show(AB10Kinds.iso_val(recover iso AB10C1 end)))
     sink.print("val_val " + AB10Show(AB10Kinds.val_val(recover val AB10C1 end)))
     sink.print("ref_tag " + AB10Show(AB10Kinds.ref_tag(AB10C1)))
@@ -779,15 +929,91 @@ class AB10Main
       AB10Show(AB10TypeArgument.val_m[(AB10C2Val iso |
         AB10C1 iso)](recover iso AB10C1 end)) + " " +
       AB10Show(AB10TypeArgument.val_m[AB10C1 iso](recover iso AB10C1 end)))
+    sink.print("trn iface " +
+      AB10Show(AB10TypeArgument.trn_iface(recover trn AB10C end)))
+    let o_ref: AB10Outer ref = AB10Outer
+    let o_val: AB10Outer val = recover val AB10Outer end
+    sink.print("open trn union " +
+      o_ref.open_union(AB10D) + " " +
+      o_ref.open_union(None) + " " +
+      o_val.open_union(AB10D) + " " +
+      o_val.open_union(None) + " " +
+      o_ref.open_both(AB10C) + " " +
+      o_ref.open_both(None) + " " +
+      o_val.open_both(recover val AB10C end) + " " +
+      o_val.open_both(None) + " " +
+      o_ref.open_same_trn(true) + " " +
+      o_ref.open_same_trn(false) + " " +
+      o_val.open_same_trn(true) + " " +
+      o_val.open_same_trn(false) + " " +
+      AB10TypeArgument.open_trn_union[AB10C trn](AB10D) + " " +
+      AB10TypeArgument.open_trn_union[AB10C trn](recover trn AB10C end) + " " +
+      AB10TypeArgument.open_trn_union[AB10C ref](AB10D) + " " +
+      AB10TypeArgument.open_trn_union[AB10C ref](AB10C))
+    sink.print("diff origin " +
+      AB10TypeArgument.open_diff_origin[AB10Origin val, AB10Origin ref](
+        recover val AB10C end) + " " +
+      AB10TypeArgument.open_diff_origin[AB10Origin val, AB10Origin ref](
+        recover trn AB10D end))
+    sink.print("partial " +
+      AB10TypeArgument.partial_trn(recover trn AB10C end) + " " +
+      AB10TypeArgument.partial_union(recover trn AB10C end) + " " +
+      AB10TypeArgument.partial_union(AB10D))
+    sink.print("match eq " +
+      AB10TypeArgument.match_eq_trn(recover trn AB10C end))
+    let spec_x: AB10SpecImpl[AB10Holder[String ref] ref] iso =
+      recover iso AB10SpecImpl[AB10Holder[String ref] ref] end
+    let spec_y: AB10SpecImpl[AB10Holder[String ref] ref] iso =
+      recover iso AB10SpecImpl[AB10Holder[String ref] ref] end
+    sink.print("iso trn spec " +
+      AB10TypeArgument.iso_trn_spec[
+        AB10IsoWrap iso,
+        AB10TrnWrap trn,
+        (AB10SpecGet[AB10Holder[String ref] ref] trn & AB10Marker trn)](
+        consume spec_x).string() + " " +
+      AB10TypeArgument.trn_iso_spec[
+        AB10TrnWrap trn,
+        (AB10SpecGet[AB10Holder[String ref] ref] iso & AB10Marker iso)](
+        consume spec_y).string())
+    let spec_b1: AB10SpecImpl[AB10Holder[String box] ref] trn =
+      AB10SpecImpl[AB10Holder[String box] ref]
+    let spec_b2: AB10SpecImpl[AB10Holder[String box] ref] trn =
+      AB10SpecImpl[AB10Holder[String box] ref]
+    let spec_b3: AB10SpecImpl[AB10Holder[String box] ref] trn =
+      AB10SpecImpl[AB10Holder[String box] ref]
+    let chain_out: Array[String] ref = Array[String]
+    AB10TypeArgument.trn_chain_spec[
+      (AB10SpecGet[AB10Holder[String box] ref] trn & AB10Marker trn)](
+      consume spec_b3, chain_out)
+    let chain_res = try chain_out(0)? else "missing" end
+    sink.print("trn spec " +
+      AB10TypeArgument.trn_noneph_and_eph_spec[
+        (AB10SpecGet[AB10Holder[String box] ref] trn & AB10Marker trn)](
+        consume spec_b1) + " " +
+      AB10TypeArgument.trn_partial_spec[
+        (AB10SpecGet[AB10Holder[String box] ref] trn & AB10Marker trn)](
+        consume spec_b2).string() + " " +
+      chain_res)
     let exp: String =
-      "iso iso ref ref\niso trn ref ref\niso ref ref ref\niso val box box\n" +
-      "iso box box box\ntrn trn ref ref\ntrn ref ref ref\ntrn val box box\n" +
-      "trn box box box\nref ref ref ref\nref val box box\nref box box box\n" +
-      "val val val val\nval box box box\nbox box box box\nref_ref ref\n" +
-      "trn_ref ref\niso_val ref\nval_val val\nref_tag ref\nmixed_tag box\n" +
+      "iso iso ref ref\niso trn box box\niso trn eph ref ref\n" +
+      "iso ref ref ref\niso val box box\niso box box box\n" +
+      "trn trn box box\ntrn trn eph ref ref\ntrn ref box box\n" +
+      "trn ref eph ref ref\ntrn val box box\ntrn box box box\n" +
+      "ref ref ref ref\nref val box box\nref box box box\n" +
+      "val val val val\nval box box box\nbox box box box\n" +
+      "trn direct box ref\nref_ref ref\ntrn_ref box\ntrn_ref_eph ref\n" +
+      "iso_val ref\nval_val val\nref_tag ref\nmixed_tag box\n" +
       "val_tag val\nval_primitive val val\nref_primitive box box\n" +
       "ref_actor ref\nothers C2\nbranch holder holder\n" +
-      "type argument ref ref\ntype argument val ref ref ref\n"
+      "type argument ref ref\ntype argument val ref ref ref\n" +
+      "trn iface box\n" +
+      "open trn union box box box box box box box box " +
+      "box box val val box box box box\n" +
+      "diff origin box box\n" +
+      "partial box box box\n" +
+      "match eq box ref\n" +
+      "iso trn spec 1 1\n" +
+      "trn spec 1 default 1 spec\n"
     sink.finish(exp, runner, idx)
 
 interface tag AB11Runs

@@ -11656,16 +11656,49 @@ ast_t* viewpoint_arrow_target(ast_t* arrow)
   return target;
 }
 
-// The innermost target of `arrow` with the bound of the capabilities in the
-// list, as viewpoint_arrow_join_target gives it.
-static ast_t* join_target(ast_t* arrow, const token_id* caps,
-  const token_id* ephs, int count, bool upper, viewpoint_cap_map_t* map,
-  capentry_kind_t kind, ast_t* pos, bool* changed)
+static ast_t* viewpoint_arrow_target_unfolded(ast_t* arrow, ast_t** owned)
 {
-  ast_t* target = viewpoint_arrow_target(arrow);
+  *owned = NULL;
+  ast_t* cur = arrow;
 
-  if((target == NULL) || (count == 0))
-    return NULL;
+  while(cur != NULL)
+  {
+    if(ast_id(cur) == TK_TYPEALIASREF)
+    {
+      ast_t* unfolded = typealias_unfold(cur);
+      ast_free_unattached(*owned);
+      *owned = unfolded;
+      cur = unfolded;
+      continue;
+    }
+
+    if(ast_id(cur) == TK_ARROW)
+    {
+      cur = ast_childidx(cur, 1);
+      continue;
+    }
+
+    break;
+  }
+
+  if((cur != NULL) &&
+    ((ast_id(cur) == TK_NOMINAL) || (ast_id(cur) == TK_TYPEPARAMREF)))
+    return cur;
+
+  ast_free_unattached(*owned);
+  *owned = NULL;
+  return NULL;
+}
+
+bool viewpoint_join_caps(const token_id* caps, const token_id* ephs, int count,
+  bool upper, viewpoint_cap_map_t* map, token_id* out_cap, token_id* out_eph,
+  bool* changed)
+{
+  if(changed != NULL)
+    *changed = false;
+
+  if(count == 0)
+    return false;
 
   token_id cap = TK_NONE;
   token_id eph = TK_NONE;
@@ -11685,14 +11718,44 @@ static ast_t* join_target(ast_t* arrow, const token_id* caps,
     } else if(upper) {
       cap_lub(&cap, &eph, c, e);
     } else if(!cap_glb(&cap, &eph, c, e)) {
-      return NULL;
+      return false;
     }
   }
 
-  if(kind == CAPENTRY_UNISOLATED)
-    return type_unisolated(target, cap, eph, pos);
+  *out_cap = cap;
+  *out_eph = eph;
+  return true;
+}
 
-  return convert_cap_and_ephemeral(target, cap, eph, kind, pos);
+// The innermost target of `arrow` with the bound of the capabilities in the
+// list, as viewpoint_arrow_join_target gives it.
+static ast_t* join_target(ast_t* arrow, const token_id* caps,
+  const token_id* ephs, int count, bool upper, viewpoint_cap_map_t* map,
+  capentry_kind_t kind, ast_t* pos, bool* changed)
+{
+  if(count == 0)
+    return NULL;
+
+  ast_t* owned = NULL;
+  ast_t* target = viewpoint_arrow_target_unfolded(arrow, &owned);
+
+  if(target == NULL)
+    return NULL;
+
+  token_id cap = TK_NONE;
+  token_id eph = TK_NONE;
+
+  if(!viewpoint_join_caps(caps, ephs, count, upper, map, &cap, &eph, changed))
+  {
+    ast_free_unattached(owned);
+    return NULL;
+  }
+
+  ast_t* result = (kind == CAPENTRY_UNISOLATED) ?
+    type_unisolated(target, cap, eph, pos) :
+    convert_cap_and_ephemeral(target, cap, eph, kind, pos);
+  ast_free_unattached(owned);
+  return result;
 }
 
 ast_t* viewpoint_arrow_join_target(ast_t* arrow, bool upper,
@@ -11717,6 +11780,9 @@ ast_t* viewpoint_arrow_join_target(ast_t* arrow, bool upper,
 static bool receiver_caps_covered(const cap_list_t* from,
   const cap_list_t* to, bool kept)
 {
+  if((from->count > 0) && (to->count == 0))
+    return false;
+
   for(int i = 0; i < from->count; i++)
   {
     token_id cap = from->caps[i];
@@ -11731,16 +11797,17 @@ static bool receiver_caps_covered(const cap_list_t* from,
       token_id to_eph = to->ephs[j];
       cap_aliasing(&to_cap, &to_eph);
 
-      if((to_cap == TK_ISO) || (to_cap == TK_TRN))
+      if((to_cap == TK_ISO) || (to_cap == TK_TRN) ||
+        ((to_cap == TK_TAG) && (cap != TK_TAG)))
         return false;
 
-      // If the call uses up the iso or trn, `this` can be anything else. If
-      // not, the object can still change after the call, so it isn't a val.
+      // If the call does not consume an iso or trn, the object can still
+      // change afterward, so `this` cannot be `val`.
       if(isolated ? (!used_up && (to_cap == TK_VAL)) :
         !is_cap_sub_cap(cap, eph, to_cap, to_eph))
         return false;
 
-      if(kept && (to_cap == TK_REF) && (cap_box_this(cap, true) != TK_REF))
+      if((to_cap == TK_REF) && (cap_box_this(cap, eph, kept) != TK_REF))
         return false;
     }
   }
@@ -11765,13 +11832,21 @@ static bool receiver_covered_in(ast_t* from, ast_t* to,
   to_caps.count = 0;
 
   // A view that can't be read has no values.
-  return possible_caps_impl(from, TK_CAP_READ, NULL, true,
+  if(!possible_caps_impl(from, TK_CAP_READ, NULL, true,
     POSSIBLE_CAPS_SKIP_UNREADABLE, vcase, from_caps.caps, from_caps.ephs,
-    &from_caps.count, opt) &&
-    possible_caps_impl(to, TK_CAP_READ, NULL, true,
-      POSSIBLE_CAPS_SKIP_UNREADABLE, vcase, to_caps.caps, to_caps.ephs,
-      &to_caps.count, opt) &&
-    receiver_caps_covered(&from_caps, &to_caps, e->kept);
+    &from_caps.count, opt))
+    return false;
+
+  if(from_caps.count == 0)
+    return true;
+
+  // When `from` is readable, `to` must stay readable as well.
+  if(!possible_caps_impl(to, TK_CAP_READ, NULL, true,
+    POSSIBLE_CAPS_EXACT, vcase, to_caps.caps, to_caps.ephs,
+    &to_caps.count, opt) || (to_caps.count == 0))
+    return false;
+
+  return receiver_caps_covered(&from_caps, &to_caps, e->kept);
 }
 
 // The most instantiations that viewpoint_receiver_covered checks. That is

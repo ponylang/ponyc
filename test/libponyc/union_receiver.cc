@@ -44,6 +44,7 @@ static std::string with_classes(const std::string& rest)
     "  fun echo(a: this->String ref): U32\n"
     "class C\n" + methods +
     "class D\n" + methods +
+    "class UMember\n" + methods +
     "actor Main\n"
     "  new create(env: Env) => None\n" + rest;
 }
@@ -71,10 +72,17 @@ protected:
 };
 
 
-// The capability of `this` for a member with the capability `cap`.
-static std::string this_cap(const std::string& cap)
+// The capability of `this` for a member with capability `cap` on a `.` call
+// when the receiver is ephemeral (`consumed` is true) or non-ephemeral.
+static std::string this_cap(const std::string& cap, bool consumed)
 {
-  return ((cap == "iso") || (cap == "trn")) ? "ref" : cap;
+  if(cap == "iso")
+    return "ref";
+
+  if(cap == "trn")
+    return consumed ? "ref" : "box";
+
+  return cap;
 }
 
 
@@ -97,7 +105,7 @@ TEST_F(UnionReceiverTest, CapabilityOfThisForEachPair)
     "  fun f(x: U): Holder[String %3] => %4.st()\n",
 
     // A union in a union.
-    "type U is (D %2 | C %2)\n"
+    "type U is (D %2 | UMember %2)\n"
     "primitive P\n"
     "  fun f(x: (C %1 | U)): Holder[String %3] => %4.st()\n",
 
@@ -117,36 +125,54 @@ TEST_F(UnionReceiverTest, CapabilityOfThisForEachPair)
     {
       for(const char* second : caps)
       {
-        std::string a = this_cap(first);
-        std::string b = this_cap(second);
-        std::string expected = (a == b) ? a : "box";
-
         // A call without a consume can't use an iso in a union with a box.
-        bool consumed = ((a == "box") && (std::string(second) == "iso")) ||
-          ((b == "box") && (std::string(first) == "iso"));
+        bool must_consume =
+          ((std::string(first) == "box") && (std::string(second) == "iso")) ||
+          ((std::string(second) == "box") && (std::string(first) == "iso"));
+        bool has_trn =
+          (std::string(first) == "trn") || (std::string(second) == "trn");
 
-        for(const char* result : {"ref", "val", "box"})
+        for(bool consumed : {false, true})
         {
-          std::string src = receiver;
-          const std::string values[] = {first, second, result,
-            consumed ? "(consume x)" : "x"};
+          if(consumed && !must_consume && !has_trn)
+            continue;
 
-          for(size_t i = 0; i < 4; i++)
+          if(!consumed && must_consume)
+            continue;
+
+          std::string a = this_cap(first, consumed);
+          std::string b = this_cap(second, consumed);
+          std::string expected = (a == b) ? a : "box";
+
+          // In `((HasSt val & HasEcho val) | D trn)`, consuming produces
+          // `D trn^ <: (HasSt val & HasEcho val)`, collapsing the union to val.
+          if((receiver == receivers[3]) && consumed &&
+            (std::string(first) == "val") && (std::string(second) == "trn"))
+            expected = "val";
+
+          for(const char* result : {"ref", "val", "box"})
           {
-            std::string name = "%" + std::to_string(i + 1);
+            std::string src = receiver;
+            const std::string values[] = {first, second, result,
+              consumed ? "(consume x)" : "x"};
 
-            for(size_t p = src.find(name); p != std::string::npos;
-              p = src.find(name))
-              src.replace(p, name.size(), values[i]);
-          }
+            for(size_t i = 0; i < 4; i++)
+            {
+              std::string name = "%" + std::to_string(i + 1);
 
-          src = with_classes(src);
+              for(size_t p = src.find(name); p != std::string::npos;
+                p = src.find(name))
+                src.replace(p, name.size(), values[i]);
+            }
 
-          if(expected == result)
-          {
-            DO(compiles(src));
-          } else {
-            DO(fails(src, RESULT));
+            src = with_classes(src);
+
+            if(expected == result)
+            {
+              DO(compiles(src));
+            } else {
+              DO(fails(src, RESULT));
+            }
           }
         }
       }
@@ -159,7 +185,7 @@ TEST_F(UnionReceiverTest, MemberWithAnUnknownCapability)
 {
   // The capability of a member isn't known when it depends on a type argument,
   // or on `this` in the method around the call. `this` is `box` anyway if
-  // another member is a `box`, or if two others give different capabilities.
+  // another member gives `box`, or if two others give different capabilities.
   // Otherwise each member keeps its own capability.
   const std::string types =
     "interface HasMay\n"
@@ -183,6 +209,23 @@ TEST_F(UnionReceiverTest, MemberWithAnUnknownCapability)
 
   DO(compiles(typeparam("(A | N box)", "String box")));
   DO(compiles(typeparam("(N box | A)", "String box")));
+  DO(compiles(typeparam("(A | N trn)", "String box")));
+  DO(compiles(typeparam("(N trn | A)", "String box")));
+  DO(fails(typeparam("(A | N trn)", "A->String ref"), RESULT));
+  DO(compiles(with_classes(types + "primitive P[A: HasMay ref]\n"
+    "  fun f(x: (A | N trn)): (Holder[String ref] | None) =>\n"
+    "    (consume x).may()\n")));
+  DO(compiles(with_classes(types + "primitive P[A: HasMay trn]\n"
+    "  fun f(x: (A | N trn)): (Holder[String ref] | None) =>\n"
+    "    (consume x).may()\n")));
+  DO(compiles(with_classes(types + "primitive P[A: HasMay #read]\n"
+    "  fun f(x: (A | N trn)): (Holder[String box] | None) =>\n"
+    "    let g = (consume x)~may()\n"
+    "    g()\n")));
+  DO(fails(with_classes(types + "primitive P[A: HasMay #read]\n"
+    "  fun f(x: (A | N trn)): (Holder[A->String ref] | None) =>\n"
+    "    let g = (consume x)~may()\n"
+    "    g()\n"), RESULT));
   DO(compiles(typeparam("(N ref | A | M val)", "String box")));
   DO(fails(typeparam("(A | N box)", "A->String ref"), RESULT));
   DO(compiles(typeparam("(A | N ref)", "A->String ref")));
@@ -207,6 +250,9 @@ TEST_F(UnionReceiverTest, MemberWithAnUnknownCapability)
 
   DO(compiles(view("(this->M ref | N box)", "String box")));
   DO(compiles(view("(N box | this->M ref)", "String box")));
+  DO(compiles(view("(this->M ref | N trn)", "String box")));
+  DO(compiles(view("(N trn | this->M ref)", "String box")));
+  DO(fails(view("(this->M ref | N trn)", "this->String ref"), RESULT));
   DO(fails(view("(this->M ref | N box)", "this->String ref"), RESULT));
   DO(compiles(view("(this->M ref | N val)", "this->String ref")));
   DO(compiles(view("(U[this->M ref] | M val)", "String box")));
@@ -215,42 +261,570 @@ TEST_F(UnionReceiverTest, MemberWithAnUnknownCapability)
 
 TEST_F(UnionReceiverTest, ParameterWithViewpoint)
 {
-  auto call = [](const char* caps, const char* arg)
+  auto call = [](const char* caps, const char* recv, const char* arg)
   {
     return with_classes("primitive P\n"
       "  fun f(x: " + std::string(caps) + ", s: String " + arg +
-      "): U32 => x.echo(s)\n");
+      "): U32 => " + recv + ".echo(s)\n");
   };
 
-  DO(compiles(call("(C ref | D val)", "box")));
-  DO(compiles(call("(D trn | C ref)", "ref")));
-  DO(fails(call("(D trn | C ref)", "box"),
+  DO(compiles(call("(C ref | D val)", "x", "box")));
+  DO(compiles(call("(D trn | C ref)", "x", "box")));
+  DO(compiles(call("(D trn | C ref)", "x", "ref")));
+  DO(compiles(call("(D trn | C ref)", "(consume x)", "ref")));
+  DO(fails(call("(D trn | C ref)", "(consume x)", "box"),
     "argument not assignable to parameter"));
 }
 
 
 TEST_F(UnionReceiverTest, MethodConstraintWithViewpoint)
 {
-  auto call = [](const char* caps, const char* arg, const char* typeargs)
+  auto call = [](const char* caps, const char* recv, const char* arg,
+    const char* typeargs)
   {
     return with_classes("primitive P\n"
       "  fun f(x: " + std::string(caps) + ", h: Holder[String " + arg +
       "]) =>\n"
-      "    x.con" + typeargs + "(h)\n");
+      "    " + recv + ".con" + typeargs + "(h)\n");
   };
 
-  for(const char* caps : {"(C ref | D val)", "(D val | C ref)"})
+  for(const char* caps : {"(C ref | D val)", "(D val | C ref)",
+    "(C ref | D trn)", "(D trn | C ref)"})
   {
-    DO(compiles(call(caps, "box", "[Holder[String box]]")));
-    DO(compiles(call(caps, "box", "")));
-    DO(fails(call(caps, "val", "[Holder[String val]]"),
+    DO(compiles(call(caps, "x", "box", "[Holder[String box]]")));
+    DO(compiles(call(caps, "x", "box", "")));
+    DO(fails(call(caps, "x", "val", "[Holder[String val]]"),
       CONSTRAINT));
-    DO(fails(call(caps, "ref", "[Holder[String ref]]"),
+    DO(fails(call(caps, "x", "ref", "[Holder[String ref]]"),
       CONSTRAINT));
   }
 
-  DO(compiles(call("(C val | D val)", "val", "[Holder[String val]]")));
-  DO(compiles(call("(C ref | D trn)", "ref", "[Holder[String ref]]")));
+  DO(compiles(call("(C val | D val)", "x", "val", "[Holder[String val]]")));
+  DO(compiles(call("(C ref | D trn)", "(consume x)", "ref",
+    "[Holder[String ref]]")));
+  DO(fails(call("(C ref | D trn)", "(consume x)", "box",
+    "[Holder[String box]]"), CONSTRAINT));
+}
+
+
+TEST_F(UnionReceiverTest, PartialApplicationOnConsumedUnionWithTrn)
+{
+  // A partial application captures its receiver in a non-ephemeral field, so
+  // `trn^` in a consumed union dispatches `this` as `box` (including default
+  // type arguments resolved at `~`).
+  std::string before = "primitive P\n"
+    "  fun f(x: (C trn | D ref)): Holder[String ";
+  std::string after = "] =>\n    let g = (consume x)~st()\n    g()\n";
+
+  DO(compiles(with_classes(before + "box" + after)));
+  DO(fails(with_classes(before + "ref" + after), RESULT));
+
+  std::string def_after = "] =>\n    let g = (consume x)~def()\n    g()\n";
+  DO(compiles(with_classes(before + "box" + def_after)));
+  DO(fails(with_classes(before + "ref" + def_after), RESULT));
+
+  // Omitted default value parameter whose presence depends on `this` (`box`
+  // on `~` vs `ref` on `.` via an intersection member's constraint).
+  const std::string val_def_common =
+    "class val Cell[A]\n"
+    "interface I1\n"
+    "  fun box opt[T: Cell[this->String ref] val](a: U32 = 0): U32\n"
+    "interface I2\n"
+    "  fun box opt[T: Any #any](a: U32): U32\n"
+    "class D\n"
+    "  new ref create() => None\n"
+    "  fun box opt[T: Any #any](a: U32 = 0): U32 => a\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n"
+    "primitive P\n";
+  const std::string val_def_box = val_def_common +
+    "  fun f(x: ((I1 trn & I2 trn) | D ref)): U32 =>\n"
+    "    let g = (consume x)~opt[Cell[String box] val]()\n"
+    "    g()\n";
+  const std::string val_def_ref = val_def_common +
+    "  fun ok(x: ((I1 trn & I2 trn) | D ref)): U32 =>\n"
+    "    (consume x).opt[Cell[String ref] val]()\n";
+  const std::string val_def_ref_bad = val_def_common +
+    "  fun bad(x: ((I1 trn & I2 trn) | D ref)): U32 =>\n"
+    "    let g = (consume x)~opt[Cell[String ref] val]()\n"
+    "    g()\n";
+
+  DO(compiles(val_def_box));
+  DO(compiles(val_def_ref));
+  DO(fails(val_def_ref_bad, "not enough arguments"));
+}
+
+
+TEST_F(UnionReceiverTest, OpenTrnMemberMergesUnionThisToBox)
+{
+  // Unions mixing `this->C trn` or multi-cap `trn` type parameters with
+  // another member merge `this` to `box` during type checking so the static
+  // result matches runtime dispatch.
+  const std::string base =
+    "class val Hold[T]\n"
+    "  new val create() => None\n"
+    "class Origin\n"
+    "interface HasNone\n"
+    "  fun box st(): None\n"
+    "class C is HasNone\n"
+    "  new trn create() => None\n"
+    "  fun box st(): None => None\n"
+    "class D\n"
+    "  fun box st(): Hold[this->String ref] => Hold[this->String ref]\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  DO(compiles(base +
+    "class Outer\n"
+    "  fun box f(x: (this->C trn | D ref)): (Hold[String box] | None) =>\n"
+    "    x.st()\n"));
+  DO(fails(base +
+    "class Outer\n"
+    "  fun box f(x: (this->C trn | D ref)): (Hold[String ref] | None) =>\n"
+    "    x.st()\n", RESULT));
+  DO(compiles(base +
+    "class Outer\n"
+    "  fun box f(x: (this->C trn | D val)): (Hold[String box] | None) =>\n"
+    "    x.st()\n"));
+  DO(fails(base +
+    "class Outer\n"
+    "  fun box f(x: (this->C trn | D val)): (Hold[String val] | None) =>\n"
+    "    x.st()\n", RESULT));
+  DO(compiles(base +
+    "class Outer\n"
+    "  fun box f(x: (this->D ref | this->C trn)): (Hold[String box] | None)\n"
+    "  =>\n"
+    "    x.st()\n"));
+  DO(fails(base +
+    "class Outer\n"
+    "  fun box f(x: (this->D ref | this->C trn)):\n"
+    "    (Hold[this->String ref] | None)\n"
+    "  =>\n"
+    "    x.st()\n", RESULT));
+  DO(compiles(base +
+    "primitive P\n"
+    "  fun f[T: Origin #read](x: (T->D ref | T->C trn)):\n"
+    "    (Hold[String box] | None)\n"
+    "  =>\n"
+    "    x.st()\n"));
+  DO(fails(base +
+    "primitive P\n"
+    "  fun f[T: Origin #read](x: (T->D ref | T->C trn)):\n"
+    "    (Hold[T->String ref] | None)\n"
+    "  =>\n"
+    "    x.st()\n", RESULT));
+
+  DO(compiles(base +
+    "primitive P\n"
+    "  fun f[A: (HasNone trn | HasNone ref)](x: (A | D ref)):\n"
+    "    (Hold[String box] | None)\n"
+    "  =>\n"
+    "    x.st()\n"));
+  DO(fails(base +
+    "primitive P\n"
+    "  fun f[A: (HasNone trn | HasNone ref)](x: (A | D ref)):\n"
+    "    (Hold[String ref] | None)\n"
+    "  =>\n"
+    "    x.st()\n", RESULT));
+  DO(compiles(base +
+    "primitive P\n"
+    "  fun f[A: (HasNone trn | HasNone ref)](x: (A | D ref)):\n"
+    "    (Hold[String ref] | None)\n"
+    "  =>\n"
+    "    (consume x).st()\n"));
+  DO(fails(base +
+    "primitive P\n"
+    "  fun f[A: (HasNone trn | HasNone ref)](x: (A | D ref)):\n"
+    "    (Hold[String box] | None)\n"
+    "  =>\n"
+    "    (consume x).st()\n", RESULT));
+  DO(compiles(base +
+    "primitive P\n"
+    "  fun f[A: (HasNone trn | HasNone iso)](x: (A | D ref)):\n"
+    "    (Hold[String box] | None)\n"
+    "  =>\n"
+    "    x.st()\n"));
+  DO(fails(base +
+    "primitive P\n"
+    "  fun f[A: (HasNone trn | HasNone iso)](x: (A | D ref)):\n"
+    "    (Hold[String ref] | None)\n"
+    "  =>\n"
+    "    x.st()\n", RESULT));
+  DO(compiles(base +
+    "primitive P\n"
+    "  fun f[A: (HasNone trn | HasNone val)](x: (A | D val)):\n"
+    "    (Hold[String box] | None)\n"
+    "  =>\n"
+    "    x.st()\n"));
+  DO(fails(base +
+    "primitive P\n"
+    "  fun f[A: (HasNone trn | HasNone val)](x: (A | D val)):\n"
+    "    (Hold[String val] | None)\n"
+    "  =>\n"
+    "    x.st()\n", RESULT));
+  DO(compiles(base +
+    "primitive P\n"
+    "  fun f[A: (HasNone trn | HasNone ref)](x: (A | D ref)):\n"
+    "    (Hold[String box] | None)\n"
+    "  =>\n"
+    "    let g = (consume x)~st()\n"
+    "    g()\n"));
+  DO(fails(base +
+    "primitive P\n"
+    "  fun f[A: (HasNone trn | HasNone ref)](x: (A | D ref)):\n"
+    "    (Hold[String ref] | None)\n"
+    "  =>\n"
+    "    let g = (consume x)~st()\n"
+    "    g()\n", RESULT));
+
+  // Consumed and partially applied arrow members inside unions.
+  DO(compiles(base +
+    "primitive P\n"
+    "  fun f[T: Origin ref](x: (T->C trn | D ref)):\n"
+    "    (Hold[String ref] | None)\n"
+    "  =>\n"
+    "    (consume x).st()\n"));
+  DO(compiles(base +
+    "primitive P\n"
+    "  fun f[T: Origin ref](x: (T->C trn | D ref)):\n"
+    "    (Hold[String box] | None)\n"
+    "  =>\n"
+    "    let g = (consume x)~st()\n"
+    "    g()\n"));
+  DO(fails(base +
+    "primitive P\n"
+    "  fun f[T: Origin ref](x: (T->C trn | D ref)):\n"
+    "    (Hold[String ref] | None)\n"
+    "  =>\n"
+    "    let g = (consume x)~st()\n"
+    "    g()\n", RESULT));
+
+  // Same-origin `trn` arrows downcast to `box` under the same viewpoint and
+  // preserve `this->` / `T->` adaptation.
+  const std::string c2 =
+    "class C2\n"
+    "  new trn create() => None\n"
+    "  fun box st(): Hold[this->String ref] => Hold[this->String ref]\n";
+
+  DO(compiles(base + c2 +
+    "class Outer\n"
+    "  fun box f(x: (this->C2 trn | this->D trn)): Hold[this->String box] =>\n"
+    "    x.st()\n"
+    "  fun box g(x: (this->C2 trn | this->D box)): Hold[this->String box] =>\n"
+    "    x.st()\n"));
+  DO(fails(base + c2 +
+    "class Outer\n"
+    "  fun box f(x: (this->C2 trn | this->D trn)): Hold[this->String ref] =>\n"
+    "    x.st()\n", RESULT));
+  DO(compiles(base + c2 +
+    "primitive P\n"
+    "  fun f[T: Origin #read](x: (T->C2 trn | T->D trn)): Hold[T->String box]\n"
+    "  =>\n"
+    "    x.st()\n"));
+  DO(fails(base + c2 +
+    "primitive P\n"
+    "  fun f[T: Origin #read](x: (T->C2 trn | T->D trn)): Hold[T->String ref]\n"
+    "  =>\n"
+    "    x.st()\n", RESULT));
+
+  // Different-origin `box`-adapted arrows must merge `this` to `box`.
+  DO(compiles(base + c2 +
+    "primitive P\n"
+    "  fun f[T: Origin #read, U: Origin #read](x: (T->C2 trn | U->D trn)):\n"
+    "    Hold[String box]\n"
+    "  =>\n"
+    "    x.st()\n"
+    "  fun g[T: Origin #read, U: Origin #read](x: (T->C2 trn | U->D box)):\n"
+    "    Hold[String box]\n"
+    "  =>\n"
+    "    x.st()\n"
+    "  fun h[T: Origin #read, U: Origin #read](x: (T->C2 trn | T->U->D trn)):\n"
+    "    Hold[String box]\n"
+    "  =>\n"
+    "    x.st()\n"));
+  DO(fails(base + c2 +
+    "primitive P\n"
+    "  fun f[T: Origin #read, U: Origin #read](x: (T->C2 trn | U->D trn)):\n"
+    "    (Hold[T->String box] | Hold[U->String box])\n"
+    "  =>\n"
+    "    x.st()\n", RESULT));
+  DO(fails(base + c2 +
+    "primitive P\n"
+    "  fun g[T: Origin #read, U: Origin #read](x: (T->C2 trn | U->D box)):\n"
+    "    (Hold[T->String box] | Hold[U->String box])\n"
+    "  =>\n"
+    "    x.st()\n", RESULT));
+  DO(fails(base + c2 +
+    "primitive P\n"
+    "  fun h[T: Origin #read, U: Origin #read](x: (T->C2 trn | T->U->D trn)):\n"
+    "    (Hold[T->String box] | Hold[T->U->String box])\n"
+    "  =>\n"
+    "    x.st()\n", RESULT));
+
+  // Same-origin `ref`-downcast arrows preserve `this->` / `T->` adaptation,
+  // and repeated alias occurrences behave identically to their expansion.
+  DO(compiles(base + c2 +
+    "interface Src[A: #any*]\n"
+    "  fun box get(): A\n"
+    "type IsoC[T: (Origin #any & (Origin ref | Origin val))] is T->C2 iso\n"
+    "type AliasBox is C2 box\n"
+    "class Outer\n"
+    "  fun box f(s: Src[(this->C2 trn^ | this->D ref)] box):\n"
+    "    Hold[this->String ref]\n"
+    "  =>\n"
+    "    s.get().st()\n"
+    "primitive P\n"
+    "  fun f[T: (Origin #any & (Origin ref | Origin val))](\n"
+    "    x: (T->C2 iso | T->D ref)): Hold[T->String ref]\n"
+    "  =>\n"
+    "    x.st()\n"
+    "  fun g[T: (Origin #any & (Origin ref | Origin val))](\n"
+    "    x: (IsoC[T] | IsoC[T])): Hold[T->String ref]\n"
+    "  =>\n"
+    "    x.st()\n"
+    "  fun h[T: (Origin #any & (Origin ref | Origin val))](\n"
+    "    x: (T->C2 iso | T->C2 iso)): Hold[T->String ref]\n"
+    "  =>\n"
+    "    x.st()\n"
+    "  fun alias_l[T: Origin #read](x: (T->AliasBox | T->D trn)):\n"
+    "    Hold[T->String box]\n"
+    "  =>\n"
+    "    x.st()\n"
+    "  fun alias_r[T: Origin #read](x: (T->D trn | T->AliasBox)):\n"
+    "    Hold[T->String box]\n"
+    "  =>\n"
+    "    x.st()\n"));
+}
+
+
+TEST_F(UnionReceiverTest, OpenIntersectionInUnion)
+{
+  const std::string forms[] =
+  {
+    "((this->HasSt trn & this->HasEcho trn) | D ref)",
+    "(D ref | (this->HasSt trn & this->HasEcho trn))"
+  };
+
+  for(const std::string& type : forms)
+  {
+    DO(compiles(with_classes("class Outer\n"
+      "  fun box f(x: " + type + "): Holder[String box] => x.st()\n")));
+    DO(fails(with_classes("class Outer\n"
+      "  fun box f(x: " + type + "): Holder[String ref] => x.st()\n"),
+      RESULT));
+  }
+
+  // Open intersections in a union (including concrete-then-open members)
+  // dispatch non-ephemeral `trn` as `box` and consumed `trn^` as `ref`.
+  DO(compiles(with_classes(
+    "class Origin\n"
+    "interface Marker\n"
+    "primitive P\n"
+    "  fun f[T: Origin #read](x: ((T->HasSt trn & T->Marker trn) | D ref)):\n"
+    "    Holder[String box]\n"
+    "  =>\n"
+    "    x.st()\n"
+    "  fun g[T: Origin ref](x: ((Marker trn & T->HasSt trn) | D ref)):\n"
+    "    Holder[String ref]\n"
+    "  =>\n"
+    "    (consume x).st()\n"
+    "  fun h[T: Origin ref](x: ((Marker trn & T->HasSt trn) | D ref)):\n"
+    "    Holder[String box]\n"
+    "  =>\n"
+    "    x.st()\n")));
+  DO(fails(with_classes(
+    "class Origin\n"
+    "interface Marker\n"
+    "primitive P\n"
+    "  fun f[T: Origin #read](x: ((T->HasSt trn & T->Marker trn) | D ref)):\n"
+    "    Holder[String ref]\n"
+    "  =>\n"
+    "    x.st()\n"), RESULT));
+  DO(fails(with_classes(
+    "class Origin\n"
+    "interface Marker\n"
+    "primitive P\n"
+    "  fun h[T: Origin ref](x: ((Marker trn & T->HasSt trn) | D ref)):\n"
+    "    Holder[String ref]\n"
+    "  =>\n"
+    "    x.st()\n"), RESULT));
+
+  // Repeated type alias, nested intersection, and type parameter narrowing
+  // inside an open intersection in a union.
+  const std::string member_common =
+    "class Origin\n"
+    "interface Marker\n"
+    "interface Marker2\n"
+    "type TSt[T: Origin #read] is T->HasSt trn\n"
+    "type TMarker[T: Origin #read] is T->Marker trn\n"
+    "type InnerI[T: Origin #read] is (T->HasSt trn & T->Marker trn)\n";
+
+  DO(compiles(with_classes(member_common +
+    "primitive P\n"
+    "  fun alias_rep[T: Origin #read](\n"
+    "    x: ((TSt[T] & TSt[T] & TMarker[T]) | D ref)): Holder[String box]\n"
+    "  =>\n"
+    "    x.st()\n"
+    "  fun nested_i[T: Origin #read](\n"
+    "    x: ((InnerI[T] & T->Marker2 trn) | D ref)): Holder[String box]\n"
+    "  =>\n"
+    "    x.st()\n"
+    "  fun tp_trn[A: (HasSt trn | HasSt ref)](x: (A | D ref)):\n"
+    "    Holder[String box]\n"
+    "  =>\n"
+    "    iftype A <: Marker #any then\n"
+    "      x.st()\n"
+    "    else\n"
+    "      Holder[String box]\n"
+    "    end\n"
+    "  fun narrow_val[A: HasSt #read](x: (A | D val)): Holder[String val] =>\n"
+    "    iftype A <: Marker val then\n"
+    "      x.st()\n"
+    "    else\n"
+    "      Holder[String val]\n"
+    "    end\n"
+    "  fun narrow_ref[A: HasSt #read](x: (A | D ref)): Holder[String ref] =>\n"
+    "    iftype A <: Marker ref then\n"
+    "      x.st()\n"
+    "    else\n"
+    "      Holder[String ref]\n"
+    "    end\n"
+    "  fun narrow_tag[A: (HasSt trn | HasSt ref)](x: (A | D ref)):\n"
+    "    Holder[String box]\n"
+    "  =>\n"
+    "    iftype A <: Marker tag then\n"
+    "      x.st()\n"
+    "    else\n"
+    "      Holder[String box]\n"
+    "    end\n"
+    "  fun narrow_union[A: HasSt #read](x: (A | D val)):\n"
+    "    Holder[String val]\n"
+    "  =>\n"
+    "    iftype A <: (Marker val | Marker2 val) then\n"
+    "      x.st()\n"
+    "    else\n"
+    "      Holder[String val]\n"
+    "    end\n")));
+
+  DO(fails(with_classes(member_common +
+    "primitive P\n"
+    "  fun alias_rep[T: Origin #read](\n"
+    "    x: ((TSt[T] & TSt[T] & TMarker[T]) | D ref)): Holder[String ref]\n"
+    "  =>\n"
+    "    x.st()\n"), RESULT));
+
+  DO(fails(with_classes(member_common +
+    "primitive P\n"
+    "  fun nested_i[T: Origin #read](\n"
+    "    x: ((InnerI[T] & T->Marker2 trn) | D ref)): Holder[String ref]\n"
+    "  =>\n"
+    "    x.st()\n"), RESULT));
+
+  DO(fails(with_classes(member_common +
+    "primitive P\n"
+    "  fun tp_trn[A: (HasSt trn | HasSt ref)](x: (A | D ref)):\n"
+    "    Holder[String ref]\n"
+    "  =>\n"
+    "    iftype A <: Marker #any then\n"
+    "      x.st()\n"
+    "    else\n"
+    "      Holder[String ref]\n"
+    "    end\n"), RESULT));
+
+  DO(fails(with_classes(member_common +
+    "primitive P\n"
+    "  fun narrow_val[A: HasSt #read](x: (A | D val)): Holder[String box] =>\n"
+    "    iftype A <: Marker val then\n"
+    "      x.st()\n"
+    "    else\n"
+    "      Holder[String box]\n"
+    "    end\n"), RESULT));
+
+  DO(fails(with_classes(member_common +
+    "primitive P\n"
+    "  fun narrow_ref[A: HasSt #read](x: (A | D ref)): Holder[String box] =>\n"
+    "    iftype A <: Marker ref then\n"
+    "      x.st()\n"
+    "    else\n"
+    "      Holder[String box]\n"
+    "    end\n"), RESULT));
+
+  DO(fails(with_classes(member_common +
+    "primitive P\n"
+    "  fun narrow_tag[A: (HasSt trn | HasSt ref)](x: (A | D ref)):\n"
+    "    Holder[String ref]\n"
+    "  =>\n"
+    "    iftype A <: Marker tag then\n"
+    "      x.st()\n"
+    "    else\n"
+    "      Holder[String ref]\n"
+    "    end\n"), RESULT));
+
+  DO(fails(with_classes(member_common +
+    "primitive P\n"
+    "  fun narrow_union[A: HasSt #read](x: (A | D val)):\n"
+    "    Holder[String box]\n"
+    "  =>\n"
+    "    iftype A <: (Marker val | Marker2 val) then\n"
+    "      x.st()\n"
+    "    else\n"
+    "      Holder[String box]\n"
+    "    end\n"), RESULT));
+}
+
+
+TEST_F(UnionReceiverTest, MatchEqWithTrn)
+{
+  const std::string common =
+    "class EqC\n"
+    "  fun box eq(that: Holder[this->String ref]): Bool => true\n"
+    "class EqD\n"
+    "  fun box eq(that: Holder[this->String ref]): Bool => true\n"
+    "class EqDefC\n"
+    "  fun box eq(that: Holder[this->String ref], extra: U32 = 0): Bool =>\n"
+    "    true\n"
+    "class EqDefD\n"
+    "  fun box eq(that: Holder[this->String ref], extra: U32 = 0): Bool =>\n"
+    "    true\n"
+    "class EqExtraC\n"
+    "  fun box eq(that: Holder[this->String ref], extra: U32): Bool => true\n";
+
+  DO(compiles(with_classes(common +
+    "primitive P\n"
+    "  fun f(x: (EqC trn | EqD ref), h: Holder[String box]) =>\n"
+    "    match h | x => None end\n"
+    "  fun g(x: (EqC trn | EqD ref), h: Holder[String ref]) =>\n"
+    "    match h | (consume x) => None end\n"
+    "  fun def_box(x: (EqDefC trn | EqDefD ref), h: Holder[String box]) =>\n"
+    "    match h | x => None end\n"
+    "  fun def_ref(x: (EqDefC trn | EqDefD ref), h: Holder[String ref]) =>\n"
+    "    match h | (consume x) => None end\n")));
+
+  DO(fails(with_classes(common +
+    "primitive P\n"
+    "  fun f(x: (EqC trn | EqD ref), h: Holder[String ref]) =>\n"
+    "    match h | x => None end\n"),
+    "this pattern can never match"));
+
+  DO(fails(with_classes(common +
+    "primitive P\n"
+    "  fun g(x: (EqC trn | EqD ref), h: Holder[String box]) =>\n"
+    "    match h | (consume x) => None end\n"),
+    "this pattern can never match"));
+
+  DO(fails(with_classes(common +
+    "primitive P\n"
+    "  fun def_bad(x: (EqDefC trn | EqDefD ref), h: Holder[String ref]) =>\n"
+    "    match h | x => None end\n"),
+    "this pattern can never match"));
+
+  DO(fails(with_classes(common +
+    "primitive P\n"
+    "  fun extra_bad(x: (EqExtraC trn | EqDefD ref),\n"
+    "    h: Holder[String box])\n"
+    "  =>\n"
+    "    match h | x => None end\n"),
+    "eq must take a single argument when pattern matching"));
 }
 
 
@@ -478,7 +1052,7 @@ TEST_F(UnionReceiverTest, AddressofGivesTheSignatureWithOneCapability)
   // `(C val, U64)`. So the function that the pointer has for C1 returns the
   // tuple. With the capability of each member, it would return an object for a
   // union of two tuple types.
-  for(const char* second : {"val", "box"})
+  for(const char* second : {"val", "box", "trn"})
   {
     std::string src =
       "use @sink[None](self: Any tag, ...)\n"

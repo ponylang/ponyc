@@ -193,12 +193,19 @@ int lookup_method_caps(pass_opt_t* opt, ast_t* from, ast_t* type,
 
 // The capability of `this` in a `fun box` method for a call on `type`, when
 // `type` is a union. An object has no capability at runtime, so `this` has the
-// same one whichever member the object is. TK_NONE if `type` isn't a union, or
-// if the capability depends on a type parameter or on the `this` of the method
-// around the call. `this` then has the receiver's own capability, or that of
-// each member of the union. `from` is the call's reference to the method, which
-// says whether the call is a `.>`, or the pattern whose `eq` is called.
-token_id lookup_this_cap(ast_t* type, ast_t* from);
+// same one whichever member the object is.
+//
+// Returns TK_NONE when `type` isn't a union. Otherwise returns TK_REF, TK_VAL,
+// or TK_BOX when every instantiation of the union dispatches to that single
+// capability. Also returns TK_BOX when downcasting an open member's isolated
+// capability (such as `this->D trn` to `this->D box`) leaves a union that can
+// dispatch as `box`, unless every member shares the same viewpoint chain and
+// post-downcast `ref` or `box` leaf capability. Returns TK_NONE when the
+// capability varies by instantiation without requiring `box`; `this` then has
+// the capability of each member of the union. `from` is the call's reference
+// to the method, which indicates whether the call retains its receiver (`.` vs
+// `.>` or `~`), or the pattern whose `eq` is called.
+token_id lookup_this_cap(ast_t* type, ast_t* from, pass_opt_t* opt);
 
 // What `this` stands for in a `fun box` method that a call on `type` runs, as a
 // new type that the caller owns. `from` is as for lookup_this_cap.
@@ -270,10 +277,11 @@ typedef enum
 // true for every member, they all count. This assumes that the arguments allow
 // receiver recovery. The order of the members doesn't matter. With
 // OMITTED_NONE, sets `*missing` to a parameter without a default argument, or
-// to NULL if there is none. Reports no errors.
+// to NULL if there is none. `this_cap` is what lookup_this_cap gives for the
+// whole receiver. Reports no errors.
 omitted_default_t lookup_omitted_default(pass_opt_t* opt, ast_t* from,
-  ast_t* type, const char* name, ast_t* typeargs, size_t index,
-  ast_t** missing);
+  ast_t* type, token_id this_cap, const char* name, ast_t* typeargs,
+  size_t index, ast_t** missing);
 
 // Whether `type`, a nominal type or an arrow with a nominal type on the right,
 // has a member named `name`. Returns false for any other kind of type. When

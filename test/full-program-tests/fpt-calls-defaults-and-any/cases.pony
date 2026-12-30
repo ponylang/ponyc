@@ -880,12 +880,25 @@ primitive CD07BoxRef[T: Any #any, A: CD07HasLook[T] box]
 primitive CD07TrnRef[T: Any #any, A: CD07HasLook[T] trn]
   fun first(x: (A | CD07F[T] ref)): String =>
     match \exhaustive\ x.look_cd07()
-    | let h: CD07Holder[ref->T] => CD07Show.show_cd07(h)
+    | let h: CD07Holder[box->T] => CD07Show.show_cd07(h)
     | None => "none"
     end
 
   fun last(x: (CD07F[T] ref | A)): String =>
     match \exhaustive\ x.look_cd07()
+    | let h: CD07Holder[box->T] => CD07Show.show_cd07(h)
+    | None => "none"
+    end
+
+primitive CD07TrnEphRef[T: Any #any, A: CD07HasLook[T] trn]
+  fun first(x: (A | CD07F[T] ref)): String =>
+    match \exhaustive\ (consume x).look_cd07()
+    | let h: CD07Holder[ref->T] => CD07Show.show_cd07(h)
+    | None => "none"
+    end
+
+  fun last(x: (CD07F[T] ref | A)): String =>
+    match \exhaustive\ (consume x).look_cd07()
     | let h: CD07Holder[ref->T] => CD07Show.show_cd07(h)
     | None => "none"
     end
@@ -893,12 +906,25 @@ primitive CD07TrnRef[T: Any #any, A: CD07HasLook[T] trn]
 primitive CD07RefTrn[T: Any #any, A: CD07HasLook[T] ref]
   fun first(x: (A | CD07F[T] trn)): String =>
     match \exhaustive\ x.look_cd07()
-    | let h: CD07Holder[ref->T] => CD07Show.show_cd07(h)
+    | let h: CD07Holder[box->T] => CD07Show.show_cd07(h)
     | None => "none"
     end
 
   fun last(x: (CD07F[T] trn | A)): String =>
     match \exhaustive\ x.look_cd07()
+    | let h: CD07Holder[box->T] => CD07Show.show_cd07(h)
+    | None => "none"
+    end
+
+primitive CD07RefTrnEph[T: Any #any, A: CD07HasLook[T] ref]
+  fun first(x: (A | CD07F[T] trn)): String =>
+    match \exhaustive\ (consume x).look_cd07()
+    | let h: CD07Holder[ref->T] => CD07Show.show_cd07(h)
+    | None => "none"
+    end
+
+  fun last(x: (CD07F[T] trn | A)): String =>
+    match \exhaustive\ (consume x).look_cd07()
     | let h: CD07Holder[ref->T] => CD07Show.show_cd07(h)
     | None => "none"
     end
@@ -980,12 +1006,24 @@ primitive CD07Run
       trn_ref.first(CD07F[String ref]) + " " +
       trn_ref.last(recover trn CD07E[String ref] end) + " " +
       trn_ref.last(CD07F[String ref]))
+    let trn_eph_ref = CD07TrnEphRef[String ref, CD07E[String ref] trn]
+    out.push(case_label, "trn_eph_ref " +
+      trn_eph_ref.first(recover trn CD07E[String ref] end) + " " +
+      trn_eph_ref.first(CD07F[String ref]) + " " +
+      trn_eph_ref.last(recover trn CD07E[String ref] end) + " " +
+      trn_eph_ref.last(CD07F[String ref]))
     let ref_trn = CD07RefTrn[String ref, CD07E[String ref] ref]
     out.push(case_label, "ref_trn " +
       ref_trn.first(CD07E[String ref]) + " " +
       ref_trn.first(recover trn CD07F[String ref] end) + " " +
       ref_trn.last(CD07E[String ref]) + " " +
       ref_trn.last(recover trn CD07F[String ref] end))
+    let ref_trn_eph = CD07RefTrnEph[String ref, CD07E[String ref] ref]
+    out.push(case_label, "ref_trn_eph " +
+      ref_trn_eph.first(CD07E[String ref]) + " " +
+      ref_trn_eph.first(recover trn CD07F[String ref] end) + " " +
+      ref_trn_eph.last(CD07E[String ref]) + " " +
+      ref_trn_eph.last(recover trn CD07F[String ref] end))
     let val_val = CD07ValVal[String ref, CD07E[String ref] val]
     out.push(case_label, "val_val " +
       val_val.first(recover val CD07E[String ref] end) + " " +

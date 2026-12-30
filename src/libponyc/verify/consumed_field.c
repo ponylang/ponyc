@@ -975,7 +975,7 @@ static bool check_call_on_type(consumed_field_t* f, pass_opt_t* opt,
       // that can't run: a type argument that fails the condition replaces the
       // type parameter there too.
       deferred_reification_t* method = lookup_has_method(type, name) ?
-        lookup_try(opt, receiver, type, name, true) : NULL;
+        lookup_try(opt, method_ref, type, name, true) : NULL;
 
       if(method == NULL)
         return unresolved_method(f, method_ref);

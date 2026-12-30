@@ -2339,12 +2339,14 @@ TEST_F(ViewpointWholeTypeTest, FieldChainThroughTypeParamWithOneCapability)
     "  fun a[M: Mid trn](o: UniqueOwner[M] trn) => o.mid.leaf.n = 7\n"
     "  fun b[M: Mid trn](o: UniqueOwner[M] iso) => o.mid.leaf.n = 7\n"
     "  fun c[M: Mid ref](o: Owner[M] trn) => o.mid.leaf.n = 7\n"
-    "  fun d[M: Mid trn](o: UniqueOwner[M] trn): String trn =>\n"
+    "  fun d[M: Mid trn](o: UniqueOwner[M] trn): String box =>\n"
     "    o.mid.leaf.str()\n"
+    "  fun d2[M: Mid trn](o: UniqueOwner[M] trn): String trn =>\n"
+    "    (consume o).mid.leaf.str()\n"
     "  fun e[M: Mid trn](o: UniqueOwner[M] trn) =>\n"
-    "    try o.mid.arr(0)?.set(1) end\n"
+    "    try (consume o).mid.arr(0)?.set(1) end\n"
     "  fun f[M: Mid trn](o: UniqueOwner[M] trn) =>\n"
-    "    for x in o.mid.arr.values() do x.set(1) end";
+    "    for x in (consume o).mid.arr.values() do x.set(1) end";
 
   TEST_COMPILE(src);
 }
