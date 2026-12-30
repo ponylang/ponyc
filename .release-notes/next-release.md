@@ -24779,3 +24779,9 @@ Previously, `ponyc` rejected some valid recursive type aliases containing a lamb
 
 `ponyc` now accepts these recursive type aliases when a growing type argument does not expose an intersection type to a viewpoint (for example, when an intersection type is already inside a nominal type such as `Array[(I1 val & I2 val)]`, or when the growing parameter is unrelated to any intersection).
 
+## Fix non-capturing lambda identity with type aliases that discard `this->`
+
+Previously, when a lambda's inferred type or a captured value's type used a type alias that discarded or simplified away a `this->` type argument (such as `type AlwaysVal[X] is String val` in `{(): AlwaysVal[this->String ref]} val`), `ponyc` still treated the lambda as depending on the enclosing receiver capability. For non-capturing lambdas, calling the enclosing `box` method on `ref` and `val` receivers produced lambdas that were not `is`-identical.
+
+`ponyc` no longer ties a lambda to the enclosing receiver capability when a non-recursive type alias discards or simplifies away its `this->` type arguments, preserving singleton `is` identity for non-capturing lambdas across receiver capabilities.
+
