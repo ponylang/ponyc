@@ -7143,6 +7143,38 @@ static PONY_NOINLINE bool interface_typeargs_equal(ast_t* sub, ast_t* super,
   return same;
 }
 
+// Interface reflexivity skips method signature checks when type arguments are
+// equal. For a lambda type written in a type alias, constructability flags on
+// an alias type argument (AST_FLAG_NOT_CONSTRUCTABLE,
+// AST_FLAG_WRITTEN_AS_UNION, or AST_FLAG_DEFAULT_TYPEARG) can change whether a
+// direct or nested method type parameter is constructable, so fall through to
+// structural subtyping when any alias type argument differs.
+static bool alias_lambda_constructable_sub(ast_t* sub, ast_t* super,
+  pass_opt_t* opt)
+{
+  ast_t* def = (ast_t*)ast_data(sub);
+
+  if((opt == NULL) || !is_alias_lambda_type(def, opt))
+    return true;
+
+  ast_t* tp = ast_child(ast_childidx(def, 1));
+  ast_t* sub_arg = ast_child(ast_childidx(sub, 2));
+  ast_t* super_arg = ast_child(ast_childidx(super, 2));
+
+  while((tp != NULL) && (sub_arg != NULL) && (super_arg != NULL))
+  {
+    if(ast_checkflag(tp, AST_FLAG_ALIAS_TYPEPARAM) &&
+      !type_same_tree(sub_arg, super_arg))
+      return false;
+
+    tp = ast_sibling(tp);
+    sub_arg = ast_sibling(sub_arg);
+    super_arg = ast_sibling(super_arg);
+  }
+
+  return true;
+}
+
 static bool is_nominal_sub_interface(ast_t* sub, ast_t* super,
   check_cap_t check_cap, errorframe_t* errorf, pass_opt_t* opt)
 {
@@ -7175,7 +7207,8 @@ static bool is_nominal_sub_interface(ast_t* sub, ast_t* super,
   bool eq_nm = false;
 
   if(ret && (sub_def == super_def) &&
-    interface_typeargs_equal(sub, super, &eq_exp, &eq_nm, opt))
+    interface_typeargs_equal(sub, super, &eq_exp, &eq_nm, opt) &&
+    alias_lambda_constructable_sub(sub, super, opt))
     return true;
 
   if(!ret)
@@ -11558,7 +11591,8 @@ static bool is_part_sub_part(ast_t* sub, ast_t* super, check_cap_t check_cap,
     (ast_data(sub) == ast_data(super)) &&
     (ast_id((ast_t*)ast_data(super)) == TK_INTERFACE) &&
     is_sub_cap_and_eph(sub, super, check_cap, NULL, opt) &&
-    type_assume_same(ast_childidx(sub, 2), ast_childidx(super, 2), true))
+    type_assume_same(ast_childidx(sub, 2), ast_childidx(super, 2), true) &&
+    alias_lambda_constructable_sub(sub, super, opt))
     return true;
 
   // A nominal type is in a capability set without a type when its capability is
@@ -12567,9 +12601,10 @@ typedef struct constructable_search_t
   ast_t* assumed;
   bool assumption;
 
-  // If this isn't NULL, a lambda type written in a type alias. Its type
+  // If not NULL, alias type parameters (AST_FLAG_ALIAS_TYPEPARAM) whose type
   // arguments count in place of the alias's type parameters.
-  ast_t* lambda_type;
+  ast_t* alias_typeparams;
+  ast_t* alias_typeargs;
 } constructable_search_t;
 
 static bool declares_constructable(ast_t* typeparam,
@@ -12690,19 +12725,24 @@ static bool constructable(ast_t* type, followed_declaration_t* in,
       if((search->assumed != NULL) && (typeparam_root(def) == search->assumed))
         return search->assumption;
 
-      if(search->lambda_type != NULL)
+      if((search->alias_typeparams != NULL) && (search->alias_typeargs != NULL))
       {
-        ast_t* lambda_type = search->lambda_type;
-        int index = typeparam_root_index(ast_childidx(
-          (ast_t*)ast_data(lambda_type), 1), typeparam_root(def));
+        int index = typeparam_root_index(search->alias_typeparams,
+          typeparam_root(def));
 
-        if(index >= 0)
+        if((index >= 0) &&
+          ast_checkflag(ast_childidx(search->alias_typeparams, index),
+            AST_FLAG_ALIAS_TYPEPARAM))
         {
           // The type argument is written outside of the alias.
-          search->lambda_type = NULL;
-          bool ok = constructable(ast_childidx(ast_childidx(lambda_type, 2),
-            index), NULL, search);
-          search->lambda_type = lambda_type;
+          ast_t* saved_params = search->alias_typeparams;
+          ast_t* saved_args = search->alias_typeargs;
+          search->alias_typeparams = NULL;
+          search->alias_typeargs = NULL;
+          bool ok = constructable(ast_childidx(saved_args, index), NULL,
+            search);
+          search->alias_typeparams = saved_params;
+          search->alias_typeargs = saved_args;
           return ok;
         }
       }
@@ -12836,7 +12876,20 @@ static void constructable_search_free(constructable_search_t* search)
 
 bool is_constructable(ast_t* typeparam)
 {
-  constructable_search_t search = {NULL, NULL, NULL, false, NULL};
+  constructable_search_t search = {NULL, NULL, NULL, false, NULL, NULL};
+  bool ok = declares_constructable(typeparam, &search);
+  constructable_search_free(&search);
+  return ok;
+}
+
+bool is_constructable_with_typeargs(ast_t* typeparam, ast_t* typeparams,
+  ast_t* typeargs)
+{
+  bool has_args = (typeparams != NULL) && (typeargs != NULL) &&
+    (ast_id(typeparams) == TK_TYPEPARAMS) &&
+    (ast_id(typeargs) == TK_TYPEARGS);
+  constructable_search_t search = {NULL, NULL, NULL, false,
+    has_args ? typeparams : NULL, has_args ? typeargs : NULL};
   bool ok = declares_constructable(typeparam, &search);
   constructable_search_free(&search);
   return ok;
@@ -12844,17 +12897,22 @@ bool is_constructable(ast_t* typeparam)
 
 bool is_constructable_in(ast_t* typeparam, ast_t* lambda_type, pass_opt_t* opt)
 {
-  bool in_alias = is_alias_lambda_type((ast_t*)ast_data(lambda_type), opt);
-  constructable_search_t search = {NULL, NULL, NULL, false,
-    in_alias ? lambda_type : NULL};
-  bool ok = declares_constructable(typeparam, &search);
-  constructable_search_free(&search);
-  return ok;
+  if((lambda_type != NULL) && (ast_id(lambda_type) == TK_NOMINAL) &&
+    (ast_data(lambda_type) != NULL) &&
+    is_alias_lambda_type((ast_t*)ast_data(lambda_type), opt))
+  {
+    ast_t* def = (ast_t*)ast_data(lambda_type);
+    return is_constructable_with_typeargs(typeparam, ast_childidx(def, 1),
+      ast_childidx(lambda_type, 2));
+  }
+
+  return is_constructable(typeparam);
 }
 
 static bool constructable_if(ast_t* type, ast_t* assumed, bool assumption)
 {
-  constructable_search_t search = {NULL, NULL, assumed, assumption, NULL};
+  constructable_search_t search = {NULL, NULL, assumed, assumption,
+    NULL, NULL};
   bool ok = constructable(type, NULL, &search);
   constructable_search_free(&search);
   return ok;

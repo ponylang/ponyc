@@ -1877,7 +1877,7 @@ static ast_t* constructed_union_member(ast_t* type, pass_opt_t* opt)
 // a constructor on the type argument. A union of equal types is only one type,
 // so it is valid.
 static bool needs_concrete_typearg(ast_t* typeparams, ast_t* typeargs,
-  pass_opt_t* opt)
+  ast_t* owner_typeparams, ast_t* owner_typeargs, pass_opt_t* opt)
 {
   if(typeargs == NULL)
     return false;
@@ -1887,7 +1887,8 @@ static bool needs_concrete_typearg(ast_t* typeparams, ast_t* typeargs,
 
   while((typeparam != NULL) && (typearg != NULL))
   {
-    if(is_constructable(typeparam) && !is_concrete(typearg) &&
+    if(is_constructable_with_typeargs(typeparam, owner_typeparams,
+      owner_typeargs) && !is_concrete(typearg) &&
       !is_union_of_equal_types(typearg, opt))
       return true;
 
@@ -1916,7 +1917,7 @@ static bool has_invalid_class(ast_t* type, pass_opt_t* opt)
       members = ast_childidx(type, 2);
 
       if(is_concrete(type) &&
-        needs_concrete_typearg(ast_childidx(def, 1), members, opt))
+        needs_concrete_typearg(ast_childidx(def, 1), members, NULL, NULL, opt))
         return true;
 
       break;
@@ -1937,7 +1938,7 @@ static bool has_invalid_class(ast_t* type, pass_opt_t* opt)
       ast_t* def = (ast_t*)ast_data(type);
       members = ast_childidx(type, 1);
 
-      if(needs_concrete_typearg(ast_childidx(def, 1), members, opt))
+      if(needs_concrete_typearg(ast_childidx(def, 1), members, NULL, NULL, opt))
         return true;
 
       break;
@@ -3102,7 +3103,7 @@ static reach_method_t* add_rmethod(reach_t* r, reach_type_t* t,
     // that can be the body of a member's method that no call uses.
     if(!is_abstract(t) ||
       (!needs_concrete_typearg(ast_childidx(m->fun->ast, 2), m->typeargs,
-        opt) &&
+        m->fun->type_typeparams, m->fun->type_typeargs, opt) &&
       ((cap != TK_AT) || !has_isect(t->ast) ||
         typeargs_meet_fun_constraints(m->fun, m->typeargs, opt))))
       r->method_stack = reach_method_stack_push(r->method_stack, m);

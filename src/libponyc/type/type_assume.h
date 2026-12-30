@@ -343,10 +343,12 @@ void type_assume_proven_settle(type_assume_op_t op, size_t mark, int depth,
  * Whether 'a' and 'b' are the same type, compared structurally: node kinds,
  * definition pointers, type arguments and children (a union's or an
  * intersection's members in any order), and, with 'caps', each
- * type reference's capability and ephemerality as the subtype cache
- * compares them. Without 'caps', capabilities are ignored but a type
- * parameter's recorded capability changes still count. NULL matches only
- * NULL.
+ * type reference's capability, ephemerality, and constructability flags
+ * (AST_FLAG_NOT_CONSTRUCTABLE, AST_FLAG_WRITTEN_AS_UNION on type nodes, and
+ * AST_FLAG_DEFAULT_TYPEARG on TK_TYPEALIASREF type arguments) as the subtype
+ * cache compares them. Without 'caps', capabilities and constructability flags
+ * are ignored but a type parameter's recorded capability changes still count.
+ * NULL matches only NULL.
  */
 bool type_assume_same(ast_t* a, ast_t* b, bool caps);
 

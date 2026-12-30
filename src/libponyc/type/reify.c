@@ -1773,6 +1773,227 @@ static void reify_ctx_type(ast_t** typep, void* env)
     e->canonicalize_unused, false, e->restricted_this, e->opt);
 }
 
+static bool has_alias_typeparams(ast_t* typeparams)
+{
+  if((typeparams == NULL) || (ast_id(typeparams) != TK_TYPEPARAMS))
+    return false;
+
+  for(ast_t* tp = ast_child(typeparams); tp != NULL; tp = ast_sibling(tp))
+  {
+    if(ast_checkflag(tp, AST_FLAG_ALIAS_TYPEPARAM))
+      return true;
+  }
+
+  return false;
+}
+
+static ast_t* find_alias_typearg(ast_t* ref, ast_t* typeparams,
+  ast_t* typeargs)
+{
+  ast_t* ref_def = typeparam_root((ast_t*)ast_data(ref));
+
+  if(ref_def == NULL)
+    return NULL;
+
+  ast_t* tp = ast_child(typeparams);
+  ast_t* ta = ast_child(typeargs);
+
+  while((tp != NULL) && (ta != NULL))
+  {
+    if(ast_checkflag(tp, AST_FLAG_ALIAS_TYPEPARAM) &&
+      (typeparam_root(tp) == ref_def))
+      return ta;
+
+    tp = ast_sibling(tp);
+    ta = ast_sibling(ta);
+  }
+
+  return NULL;
+}
+
+static ast_t* find_non_alias_typeparam(ast_t* def, ast_t* typeparams)
+{
+  for(ast_t* tp = ast_child(typeparams); tp != NULL; tp = ast_sibling(tp))
+  {
+    if(!ast_checkflag(tp, AST_FLAG_ALIAS_TYPEPARAM) &&
+      (typeparam_root(tp) == def))
+      return tp;
+  }
+
+  return NULL;
+}
+
+typedef struct written_visit_t
+{
+  ast_t* def;
+  const struct written_visit_t* prev;
+} written_visit_t;
+
+static bool written_visited(const written_visit_t* visited, ast_t* def)
+{
+  for(const written_visit_t* v = visited; v != NULL; v = v->prev)
+  {
+    if(v->def == def)
+      return true;
+  }
+
+  return false;
+}
+
+static void replace_written_ref(ast_t** astp, ast_t* r_type)
+{
+  ast_t* ast = *astp;
+
+  if(ast_checkflag(ast, AST_FLAG_WRITTEN_AS_UNION) &&
+    ast_can_carry_written_as_union(ast_id(r_type)))
+    ast_setflag(r_type, AST_FLAG_WRITTEN_AS_UNION);
+
+  if(ast_checkflag(ast, AST_FLAG_NOT_CONSTRUCTABLE))
+    ast_setflag(r_type, AST_FLAG_NOT_CONSTRUCTABLE);
+
+  if(ast_checkflag(ast, AST_FLAG_DEFAULT_TYPEARG))
+    ast_setflag(r_type, AST_FLAG_DEFAULT_TYPEARG);
+  else
+    ast_clearflag(r_type, AST_FLAG_DEFAULT_TYPEARG);
+
+  if(ast_parent(ast) != NULL)
+  {
+    ast_replace(astp, r_type);
+  } else {
+    ast_free_unattached(ast);
+    *astp = r_type;
+  }
+}
+
+// Substitute AST_FLAG_ALIAS_TYPEPARAM parameters into a TK_TYPEPARAM's written
+// constraint without unfolding aliases or flattening unions. When a non-alias
+// parameter in `typeparams` has a written constraint that mentions an alias
+// parameter (for example, a nested alias lambda's captured outer method type
+// parameter), replace the parameter reference with its expanded written
+// constraint so the recorded written constraint matches
+// is_constructable_with_typeargs.
+static void reify_alias_written_constraint(ast_t** astp, ast_t* typeparams,
+  ast_t* typeargs, const written_visit_t* visited, bool* changed)
+{
+  ast_t* ast = *astp;
+
+  if(ast == NULL)
+    return;
+
+  switch(ast_id(ast))
+  {
+    case TK_TYPEPARAMREF:
+    {
+      ast_t* typearg = find_alias_typearg(ast, typeparams, typeargs);
+
+      if(typearg != NULL)
+      {
+        replace_written_ref(astp, ast_dup(typearg));
+        *changed = true;
+        return;
+      }
+
+      ast_t* def = typeparam_root((ast_t*)ast_data(ast));
+
+      if((def != NULL) && !written_visited(visited, def) &&
+        (find_non_alias_typeparam(def, typeparams) != NULL))
+      {
+        ast_t* def_written = typeparam_written_constraint(def);
+
+        if((def_written != NULL) && (ast_id(def_written) != TK_NONE))
+        {
+          ast_t* expanded = ast_dup(def_written);
+          written_visit_t next_visited = {def, visited};
+          bool sub_changed = false;
+          reify_alias_written_constraint(&expanded, typeparams, typeargs,
+            &next_visited, &sub_changed);
+
+          if(sub_changed)
+          {
+            replace_written_ref(astp, expanded);
+            *changed = true;
+          } else {
+            ast_free_unattached(expanded);
+          }
+        }
+      }
+
+      return;
+    }
+
+    case TK_UNIONTYPE:
+    case TK_ISECTTYPE:
+    case TK_TUPLETYPE:
+    case TK_ARROW:
+    {
+      ast_t* child = ast_child(ast);
+
+      while(child != NULL)
+      {
+        ast_t* next = ast_sibling(child);
+        reify_alias_written_constraint(&child, typeparams, typeargs, visited,
+          changed);
+        child = next;
+      }
+
+      return;
+    }
+
+    case TK_NOMINAL:
+    case TK_TYPEALIASREF:
+    {
+      ast_t* ta = ast_childidx(ast, (ast_id(ast) == TK_NOMINAL) ? 2 : 1);
+
+      if((ta == NULL) || (ast_id(ta) != TK_TYPEARGS))
+        return;
+
+      ast_t* child = ast_child(ta);
+
+      while(child != NULL)
+      {
+        ast_t* next = ast_sibling(child);
+        reify_alias_written_constraint(&child, typeparams, typeargs, visited,
+          changed);
+        child = next;
+      }
+
+      return;
+    }
+
+    default:
+      return;
+  }
+}
+
+static ast_t* alias_written_for(ast_t* tp, ast_t* alias_typeparams,
+  ast_t* alias_typeargs)
+{
+  ast_t* orig = typeparam_written_constraint(tp);
+
+  if(orig == NULL)
+    return NULL;
+
+  ast_t* written = ast_dup(orig);
+
+  if(has_alias_typeparams(alias_typeparams) && (alias_typeargs != NULL) &&
+    (ast_id(alias_typeargs) == TK_TYPEARGS))
+  {
+    bool changed = false;
+    reify_alias_written_constraint(&written, alias_typeparams, alias_typeargs,
+      NULL, &changed);
+  }
+
+  return written;
+}
+
+static bool same_written_constraint(ast_t* a, ast_t* b)
+{
+  if((a == NULL) || (b == NULL))
+    return a == b;
+
+  return type_same_tree(a, b);
+}
+
 static void reify_ast_impl(ast_t** astp, ast_t* typeparams, ast_t* typeargs,
   reify_arrow_mode_t arrow_mode, bool defer_alias_arrows,
   typealias_precheck_t** prechecks, bool in_typeargs, bool canonicalize_unused,
@@ -2277,13 +2498,29 @@ static bool mentions_other_copy(ast_t* type, ast_t* own)
 
 // Whether the constraints in `typeparams` are the ones in the source after
 // substitution.
-static bool has_source_constraints(ast_t* typeparams)
+static bool has_source_constraints(ast_t* typeparams, ast_t* alias_typeparams,
+  ast_t* alias_typeargs)
 {
+  bool check_written = has_alias_typeparams(alias_typeparams) &&
+    (alias_typeargs != NULL) && (ast_id(alias_typeargs) == TK_TYPEARGS);
+
   for(ast_t* tp = ast_child(typeparams); tp != NULL; tp = ast_sibling(tp))
   {
     if(!type_assume_same(ast_childidx(tp, 1),
       ast_childidx(typeparam_root(tp), 1), true))
       return false;
+
+    if(check_written)
+    {
+      ast_t* rewritten = alias_written_for(tp, alias_typeparams,
+        alias_typeargs);
+      bool same = same_written_constraint(rewritten,
+        typeparam_written_constraint(typeparam_root(tp)));
+      ast_free_unattached(rewritten);
+
+      if(!same)
+        return false;
+    }
   }
 
   return true;
@@ -2497,6 +2734,43 @@ static bool own_needs_canon(ast_t* own)
   return false;
 }
 
+// Normalize non-`own` TK_TYPEPARAMREF nodes to typeparam_root (matching
+// typeparam_record_written's refer_to_roots) and rename `own` references to the
+// copies in `typeargs`.
+static void normalize_written_refs(ast_t* ast, ast_t* own, ast_t* typeargs)
+{
+  if(ast == NULL)
+    return;
+
+  if(ast_id(ast) == TK_TYPEPARAMREF)
+  {
+    ast_t* root = typeparam_root((ast_t*)ast_data(ast));
+
+    if(root != NULL)
+    {
+      int index = typeparam_root_index(own, root);
+
+      if(index >= 0)
+        ast_setdata(ast, ast_data(ast_childidx(typeargs, index)));
+      else
+        ast_setdata(ast, root);
+    }
+  }
+
+  for(ast_t* child = ast_child(ast); child != NULL; child = ast_sibling(child))
+    normalize_written_refs(child, own, typeargs);
+}
+
+static ast_t* copied_written(ast_t* orig, ast_t* own, ast_t* typeargs)
+{
+  if(orig == NULL)
+    return NULL;
+
+  ast_t* copy = ast_dup(orig);
+  normalize_written_refs(copy, own, typeargs);
+  return copy;
+}
+
 // The constraint of `tp` for a copy of it, where the references to its
 // siblings `own` are references to the copies `typeargs`.
 static ast_t* copied_constraint(ast_t* tp, ast_t* own, ast_t* typeargs,
@@ -2533,8 +2807,34 @@ static uint64_t hash_own_ref(ast_t* ref, void* arg)
     (uint64_t)(uintptr_t)lasting_typeparam(def, NULL, refs->copies);
 }
 
+static bool is_growing_constraint(ast_t* constraint, ast_t* own);
+
+static ast_t* alias_written_for_tp(ast_t* tp, ast_t* own,
+  ast_t* alias_typeparams, ast_t* alias_typeargs, ast_t* bounded_typeargs,
+  ast_t** effective_args_out)
+{
+  ast_t* raw = alias_written_for(tp, alias_typeparams, alias_typeargs);
+
+  if((bounded_typeargs != NULL) && (raw != NULL) &&
+    is_growing_constraint(raw, own))
+  {
+    ast_free_unattached(raw);
+
+    if(effective_args_out != NULL)
+      *effective_args_out = bounded_typeargs;
+
+    return alias_written_for(tp, alias_typeparams, bounded_typeargs);
+  }
+
+  if(effective_args_out != NULL)
+    *effective_args_out = alias_typeargs;
+
+  return raw;
+}
+
 // Whether the copies `typeargs` have the constraints of `own`.
 static bool copies_have_constraints(ast_t* typeargs, ast_t* own,
+  ast_t* alias_typeparams, ast_t* alias_typeargs, ast_t* bounded_typeargs,
   lasting_copies_t* copies, bool want_canon_cached)
 {
   ast_t* arg = ast_child(typeargs);
@@ -2547,8 +2847,16 @@ static bool copies_have_constraints(ast_t* typeargs, ast_t* own,
     if(want_canon_cached)
       canonicalize_copy_caps(constraint);
 
+    ast_t* raw_written = alias_written_for_tp(tp, own, alias_typeparams,
+      alias_typeargs, bounded_typeargs, NULL);
+    ast_t* copy_written = copied_written(raw_written, own, typeargs);
+    ast_free_unattached(raw_written);
+
     same = type_assume_same(constraint, ast_childidx((ast_t*)ast_data(arg), 1),
-      true);
+      true) &&
+      same_written_constraint(copy_written,
+        typeparam_written_constraint((ast_t*)ast_data(arg)));
+    ast_free_unattached(copy_written);
     ast_free_unattached(constraint);
     arg = ast_sibling(arg);
   }
@@ -2576,7 +2884,8 @@ static bool avoided(ast_t** avoid, ast_t* roots)
 // method or a type, with the constraints in `own`. No type in `avoid` mentions
 // the copies.
 static ast_t* typeparam_copies(ast_t* own, ast_t** avoid,
-  typeparam_copy_t kind, pass_opt_t* opt)
+  typeparam_copy_t kind, ast_t* alias_typeparams, ast_t* alias_typeargs,
+  ast_t* bounded_typeargs, pass_opt_t* opt)
 {
   ast_t* first = typeparam_source(ast_child(own));
   bool want_canon_cached = (opt != NULL) && (opt->program_pass >= PASS_REFER) &&
@@ -2586,8 +2895,22 @@ static ast_t* typeparam_copies(ast_t* own, ast_t** avoid,
   own_refs_t refs = {own, &copies};
 
   for(ast_t* tp = ast_child(own); tp != NULL; tp = ast_sibling(tp))
+  {
+    ast_t* effective_args = alias_typeargs;
+
+    if(bounded_typeargs != NULL)
+    {
+      ast_t* raw = alias_written_for_tp(tp, own, alias_typeparams,
+        alias_typeargs, bounded_typeargs, &effective_args);
+      ast_free_unattached(raw);
+    }
+
     hash = (hash * 31) +
       (size_t)type_assume_hash(ast_childidx(tp, 1), hash_own_ref, &refs);
+    hash = (hash * 31) +
+      (size_t)is_constructable_with_typeargs(tp, alias_typeparams,
+        effective_args);
+  }
 
   for(const typeparam_copies_t* c = program_typeparam_copies(first, hash);
     c != NULL; c = c->next)
@@ -2597,7 +2920,8 @@ static ast_t* typeparam_copies(ast_t* own, ast_t** avoid,
     if(c->reusable && !is_narrowed_copy(typeargs) &&
       (program_alpha_kind((ast_t*)ast_data(ast_child(typeargs))) == kind) &&
       (copies_are_canon_cached(typeargs) == want_canon_cached) &&
-      copies_have_constraints(typeargs, own, &copies, want_canon_cached) &&
+      copies_have_constraints(typeargs, own, alias_typeparams, alias_typeargs,
+        bounded_typeargs, &copies, want_canon_cached) &&
       !avoided(avoid, typeargs))
     {
       lasting_copies_free(&copies);
@@ -2614,7 +2938,6 @@ static ast_t* typeparam_copies(ast_t* own, ast_t** avoid,
     ast_t* source = typeparam_source(tp);
     pony_assert(!typeparam_is_temporary(source));
     ast_t* copy = program_copy_typeparam(source, kind);
-    typeparam_record_written(copy, typeparam_written_constraint(source));
 
     ast_t* id = ast_child(tp);
     BUILD(ref, tp, NODE(TK_TYPEPARAMREF, TREE(id) NONE NONE));
@@ -2631,7 +2954,15 @@ static ast_t* typeparam_copies(ast_t* own, ast_t** avoid,
 
   for(ast_t* tp = ast_child(own); tp != NULL; tp = ast_sibling(tp))
   {
-    ast_t* constraint = ast_childidx((ast_t*)ast_data(arg), 1);
+    ast_t* copy = (ast_t*)ast_data(arg);
+    ast_t* raw_written = alias_written_for_tp(tp, own, alias_typeparams,
+      alias_typeargs, bounded_typeargs, NULL);
+    ast_t* copy_written = copied_written(raw_written, own, typeargs);
+    ast_free_unattached(raw_written);
+    typeparam_record_written(copy, copy_written);
+    ast_free_unattached(copy_written);
+
+    ast_t* constraint = ast_childidx(copy, 1);
     ast_replace(&constraint, copied_constraint(tp, own, typeargs, &copies));
     arg = ast_sibling(arg);
   }
@@ -2675,7 +3006,7 @@ ast_t* guard_typeparam_copies(ast_t* typeparams)
   type_assume_outermost(TYPE_ASSUME_SUBTYPE, &avoid[3], &avoid[4]);
   return typeparam_copies(typeparams, avoid,
     is_step_copy(typeparam_root(ast_child(typeparams))) ?
-      TYPEPARAM_COPY_GUARD_STEP : TYPEPARAM_COPY_GUARD, NULL);
+      TYPEPARAM_COPY_GUARD_STEP : TYPEPARAM_COPY_GUARD, NULL, NULL, NULL, NULL);
 }
 
 // Whether a constraint of one of `own` grows at each step of a recursive check.
@@ -2708,7 +3039,7 @@ static ast_t* bounded_typeargs(ast_t* own, ast_t* typeparams, ast_t* typeargs,
 {
   ast_t* bounded = ast_dup(typeargs);
   ast_t* copy = ast_child(typeparam_copies(typeparams, avoid,
-    TYPEPARAM_COPY_STEP, opt));
+    TYPEPARAM_COPY_STEP, NULL, NULL, NULL, opt));
   ast_t* arg = ast_child(bounded);
 
   while(arg != NULL)
@@ -2730,30 +3061,45 @@ static ast_t* bounded_typeargs(ast_t* own, ast_t* typeparams, ast_t* typeargs,
 // A chain of type parameters that ends in another constraint doesn't need that:
 // see is_renaming in subtype.c.
 static ast_t* bound_growing_constraints(ast_t* own, ast_t* declared,
-  ast_t* typeparams, ast_t* typeargs, ast_t** avoid, pass_opt_t* opt)
+  ast_t* orig_typeparams, ast_t* typeparams, ast_t* typeargs, ast_t** avoid,
+  ast_t** bounded_args_out, pass_opt_t* opt)
 {
   ast_t* bounded = ast_dup(own);
   ast_t* b_typeargs = NULL;
   ast_t* b = ast_child(bounded);
   ast_t* d = ast_child(declared);
+  bool check_written = has_alias_typeparams(orig_typeparams);
 
   for(ast_t* tp = ast_child(own); tp != NULL; tp = ast_sibling(tp))
   {
-    if(is_growing_constraint(ast_childidx(tp, 1), own))
+    bool grow_constraint = is_growing_constraint(ast_childidx(tp, 1), own);
+    bool grow_written = false;
+
+    if(!grow_constraint && check_written)
+    {
+      ast_t* raw = alias_written_for(tp, orig_typeparams, typeargs);
+      grow_written = (raw != NULL) && is_growing_constraint(raw, own);
+      ast_free_unattached(raw);
+    }
+
+    if(grow_constraint || grow_written)
     {
       if(b_typeargs == NULL)
         b_typeargs = bounded_typeargs(own, typeparams, typeargs, avoid, opt);
 
-      ast_t* constraint = ast_childidx(b, 1);
-      ast_replace(&constraint, reify(ast_childidx(d, 1), typeparams, b_typeargs,
-        opt, true));
+      if(grow_constraint)
+      {
+        ast_t* constraint = ast_childidx(b, 1);
+        ast_replace(&constraint, reify(ast_childidx(d, 1), typeparams,
+          b_typeargs, opt, true));
+      }
     }
 
     b = ast_sibling(b);
     d = ast_sibling(d);
   }
 
-  ast_free_unattached(b_typeargs);
+  *bounded_args_out = b_typeargs;
   return bounded;
 }
 
@@ -2790,7 +3136,8 @@ static ast_t* keep_thistype_apart(ast_t** r_ast, ast_t* typeparams,
   program_push_suppress_cap_canon(anchor);
 
   ast_t* avoid[AVOID_COUNT] = {typeargs, thistype, NULL, NULL, NULL};
-  ast_t* copies = typeparam_copies(typeparams, avoid, TYPEPARAM_COPY_STEP, opt);
+  ast_t* copies = typeparam_copies(typeparams, avoid, TYPEPARAM_COPY_STEP,
+    NULL, NULL, NULL, opt);
   *r_ast = reify(*r_ast, typeparams, copies, opt, false);
 
   ast_t* apart = reify(typeparams, typeparams, copies, opt, true);
@@ -2853,13 +3200,15 @@ static ast_t* reify_receiver(ast_t* r_ast, ast_t* typeparams, ast_t* typeargs,
       program_push_suppress_cap_canon(anchor);
 
     r_ast = declare_copies(r_ast,
-      typeparam_copies(own, avoid, TYPEPARAM_COPY_STEP, opt), opt);
+      typeparam_copies(own, avoid, TYPEPARAM_COPY_STEP, NULL, NULL, NULL, opt),
+      opt);
 
     if(defer_canon)
       program_pop_suppress_cap_canon(anchor);
     *renamed = true;
   }
 
+  ast_t* orig_typeparams = typeparams;
   ast_t* apart = keep_thistype_apart(&r_ast, typeparams, typeargs, thistype,
     opt);
 
@@ -2880,20 +3229,22 @@ static ast_t* reify_receiver(ast_t* r_ast, ast_t* typeparams, ast_t* typeargs,
   r_ast = reify(r_ast, typeparams, typeargs, opt, false);
   own = ast_childidx(r_ast, 2);
 
-  if(!has_source_constraints(own) ||
+  if(!has_source_constraints(own, orig_typeparams, typeargs) ||
     ((opt != NULL) && (opt->program_pass >= PASS_REFER) &&
       need_canon &&
       !program_is_cap_canon_suppressed(typeparam_source(ast_child(own)))))
   {
     ast_t* bounded = NULL;
+    ast_t* b_typeargs = NULL;
 
     if(declared != NULL)
-      bounded = bound_growing_constraints(own, declared, typeparams, typeargs,
-        avoid, opt);
+      bounded = bound_growing_constraints(own, declared, orig_typeparams,
+        typeparams, typeargs, avoid, &b_typeargs, opt);
 
     r_ast = declare_copies(r_ast,
       typeparam_copies((bounded != NULL) ? bounded : own, avoid,
-        TYPEPARAM_COPY_STEP, opt), opt);
+        TYPEPARAM_COPY_STEP, orig_typeparams, typeargs, b_typeargs, opt), opt);
+    ast_free_unattached(b_typeargs);
     ast_free_unattached(bounded);
     *renamed = true;
   }

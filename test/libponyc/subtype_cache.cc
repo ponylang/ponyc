@@ -647,3 +647,63 @@ TEST_F(SubtypeCacheTest, InIsectNormModeDistinguishes)
 
   ast_free_unattached(sub);
 }
+
+
+TEST_F(SubtypeCacheTest, ConstructableFlagsDistinguish)
+{
+  const char* src =
+    "interface val Make\n"
+    "  new val create()\n"
+    "type Wrap[T: Any val = Make val] is T\n"
+    "primitive Prim\n"
+    "  fun f(m: Make val, w: Wrap[Make val]) => None\n";
+
+  TEST_COMPILE(src);
+
+  ast_t* m = type_of("m");
+  ast_t* m_nc = ast_dup(m);
+  ast_setflag(m_nc, AST_FLAG_NOT_CONSTRUCTABLE);
+  ast_t* m_wu = ast_dup(m);
+  ast_setflag(m_wu, AST_FLAG_WRITTEN_AS_UNION);
+
+  subtype_cache_value_t out;
+
+  // AST_FLAG_NOT_CONSTRUCTABLE distinguishes cache keys.
+  subtype_cache_clear();
+  subtype_cache_insert(m, m, 0, true, CACHE_UNCONDITIONAL);
+  EXPECT_FALSE(subtype_cache_lookup(m, m_nc, 0, &out));
+  subtype_cache_insert(m, m_nc, 0, false, CACHE_UNCONDITIONAL);
+  ASSERT_TRUE(subtype_cache_lookup(m, m_nc, 0, &out));
+  EXPECT_FALSE(out.result);
+  ASSERT_TRUE(subtype_cache_lookup(m, m, 0, &out));
+  EXPECT_TRUE(out.result);
+
+  // AST_FLAG_WRITTEN_AS_UNION distinguishes cache keys.
+  subtype_cache_clear();
+  subtype_cache_insert(m, m, 0, true, CACHE_UNCONDITIONAL);
+  EXPECT_FALSE(subtype_cache_lookup(m, m_wu, 0, &out));
+  subtype_cache_insert(m, m_wu, 0, false, CACHE_UNCONDITIONAL);
+  ASSERT_TRUE(subtype_cache_lookup(m, m_wu, 0, &out));
+  EXPECT_FALSE(out.result);
+  ASSERT_TRUE(subtype_cache_lookup(m, m, 0, &out));
+  EXPECT_TRUE(out.result);
+
+  // AST_FLAG_DEFAULT_TYPEARG on TK_TYPEALIASREF typeargs distinguishes keys.
+  ast_t* w = type_of("w");
+  ASSERT_EQ(TK_TYPEALIASREF, ast_id(w));
+  ast_t* w_def = ast_dup(w);
+  ast_setflag(ast_child(ast_childidx(w_def, 1)), AST_FLAG_DEFAULT_TYPEARG);
+
+  subtype_cache_clear();
+  subtype_cache_insert(w, w, 0, true, CACHE_UNCONDITIONAL);
+  EXPECT_FALSE(subtype_cache_lookup(w, w_def, 0, &out));
+  subtype_cache_insert(w, w_def, 0, false, CACHE_UNCONDITIONAL);
+  ASSERT_TRUE(subtype_cache_lookup(w, w_def, 0, &out));
+  EXPECT_FALSE(out.result);
+  ASSERT_TRUE(subtype_cache_lookup(w, w, 0, &out));
+  EXPECT_TRUE(out.result);
+
+  ast_free_unattached(m_nc);
+  ast_free_unattached(m_wu);
+  ast_free_unattached(w_def);
+}

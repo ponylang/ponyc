@@ -216,6 +216,14 @@ static void fingerprint_node(ast_t* node)
   token_id id = ast_id(node);
   scratch_append_u32((uint32_t)id);
 
+  // Constructability of a type parameter in an alias-written lambda type
+  // depends on these two flags on the alias's type arguments.
+  uint32_t flags =
+    (ast_checkflag(node, AST_FLAG_NOT_CONSTRUCTABLE) ? 1u : 0u) |
+    ((ast_can_carry_written_as_union(id) &&
+      ast_checkflag(node, AST_FLAG_WRITTEN_AS_UNION)) ? 2u : 0u);
+  scratch_append_u32(flags);
+
   switch(id)
   {
     case TK_NOMINAL:
@@ -261,6 +269,8 @@ static void fingerprint_node(ast_t* node)
 
       while(arg != NULL)
       {
+        scratch_append_u32(
+          ast_checkflag(arg, AST_FLAG_DEFAULT_TYPEARG) ? 1u : 0u);
         fingerprint_node(arg);
         arg = ast_sibling(arg);
       }

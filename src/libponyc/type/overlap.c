@@ -1901,6 +1901,10 @@ static int cmp_impl(overlap_keys_t* keys, ast_t* a, ast_t* b)
     c = cmp_size(ast_checkflag(a, AST_FLAG_NOT_CONSTRUCTABLE),
       ast_checkflag(b, AST_FLAG_NOT_CONSTRUCTABLE));
 
+  if((c == 0) && ast_can_carry_written_as_union(ast_id(a)))
+    c = cmp_size(ast_checkflag(a, AST_FLAG_WRITTEN_AS_UNION),
+      ast_checkflag(b, AST_FLAG_WRITTEN_AS_UNION));
+
   if(c != 0)
     return c;
 
@@ -1933,6 +1937,18 @@ static int cmp_impl(overlap_keys_t* keys, ast_t* a, ast_t* b)
         || ((c = cmp_impl(keys, ast_childidx(a, 2), ast_childidx(b, 2))) != 0)
         || ((c = cmp_impl(keys, ast_childidx(a, 3), ast_childidx(b, 3))) != 0))
         return c;
+
+      for(ast_t* arg_a = ast_child(ast_childidx(a, 1)),
+        *arg_b = ast_child(ast_childidx(b, 1));
+        (arg_a != NULL) && (arg_b != NULL);
+        arg_a = ast_sibling(arg_a), arg_b = ast_sibling(arg_b))
+      {
+        c = cmp_size(ast_checkflag(arg_a, AST_FLAG_DEFAULT_TYPEARG),
+          ast_checkflag(arg_b, AST_FLAG_DEFAULT_TYPEARG));
+
+        if(c != 0)
+          return c;
+      }
       break;
 
     case TK_TUPLETYPE:

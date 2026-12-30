@@ -1745,19 +1745,20 @@ static void declare_lambdatype(pass_opt_t* opt, lambdatype_t* lt)
   }
 
   ast_t* enclosing_alias = ast_nearest(ast, TK_TYPE);
+  ast_t* alias_tparams = ((enclosing_alias != NULL) &&
+    is_inside_alias_body(ast, enclosing_alias)) ?
+    ast_childidx(enclosing_alias, 1) : NULL;
 
-  if((enclosing_alias != NULL) &&
-    (ast_id(interface_t_params) == TK_TYPEPARAMS) &&
-    is_inside_alias_body(ast, enclosing_alias))
+  if(ast_id(interface_t_params) == TK_TYPEPARAMS)
   {
-    ast_t* alias_tparams = ast_childidx(enclosing_alias, 1);
-
     for(ast_t* p = ast_child(interface_t_params); p != NULL;
       p = ast_sibling(p))
     {
       ast_t* orig = (ast_t*)ast_data(p);
 
-      if((orig != NULL) && (ast_parent(orig) == alias_tparams))
+      if((orig != NULL) &&
+        (((alias_tparams != NULL) && (ast_parent(orig) == alias_tparams)) ||
+          ast_checkflag(orig, AST_FLAG_ALIAS_TYPEPARAM)))
         ast_setflag(p, AST_FLAG_ALIAS_TYPEPARAM);
     }
   }
