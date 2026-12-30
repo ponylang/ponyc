@@ -1101,7 +1101,9 @@ static ast_t* only_child(ast_t* ast)
 }
 
 // The method that call runs, if it's the only one that it can run and it is
-// written in Pony. Otherwise NULL.
+// written in Pony. Otherwise NULL. Returns the instantiation for the call's
+// receiver capability rather than its head instantiation because
+// `default_args` are stored per capability.
 static reach_method_t* known_method(compile_t* c, ast_t* call)
 {
   ast_t* postfix = ast_child(call);
@@ -1114,8 +1116,8 @@ static reach_method_t* known_method(compile_t* c, ast_t* call)
   reach_method_t* m = (t == NULL) ? NULL : reach_method(t,
     ref.this_cap, ref.name, ref.typeargs, c->opt);
   reach_method_ref_free(&ref);
-  return ((m != NULL) && gencall_is_concrete(t) && !m->intrinsic &&
-    (m->fun != NULL)) ? m : NULL;
+  return ((m != NULL) && gencall_is_concrete(t) &&
+    !reach_method_canonical(m)->intrinsic && (m->fun != NULL)) ? m : NULL;
 }
 
 // The method that call runs, if it only computes with values that it gets, and
@@ -1914,6 +1916,7 @@ static bool method_eligible(compile_t* c, reach_type_t* t, reach_method_t* m)
 
 static bool base_eligible(compile_t* c, reach_type_t* t, reach_method_t* m)
 {
+  pony_assert(m == reach_method_canonical(m));
   compile_method_t* cm = (compile_method_t*)m->c_method;
   if(!cm->gc_base_checked)
   {
@@ -1966,8 +1969,9 @@ static gc_node_t* successors(compile_t* c, reach_method_t* m)
   {
     if(gencall_is_concrete(e->type))
     {
-      if(base_eligible(c, e->type, e->method))
-        list = push_node(list, e->type, e->method);
+      reach_method_t* callee = reach_method_canonical(e->method);
+      if(base_eligible(c, e->type, callee))
+        list = push_node(list, e->type, callee);
       continue;
     }
 
@@ -1975,7 +1979,8 @@ static gc_node_t* successors(compile_t* c, reach_method_t* m)
     reach_type_t* sub;
     while((sub = reach_type_cache_next(&e->type->subtypes, &i)) != NULL)
     {
-      reach_method_t* concrete = gencall_gc_concrete(c, sub, e->method);
+      reach_method_t* concrete = reach_method_canonical(
+        gencall_gc_concrete(c, sub, e->method));
       if(concrete != NULL && base_eligible(c, sub, concrete))
         list = push_node(list, sub, concrete);
     }
@@ -2048,6 +2053,7 @@ static void close_component(compile_method_t* root, gc_node_t** stack)
 // (t, m).
 static void resolve_components(compile_t* c, reach_type_t* t, reach_method_t* m)
 {
+  pony_assert(m == reach_method_canonical(m));
   uint32_t counter = 0;
   gc_node_t* stack = NULL;
   gc_visit_t* visit = open_visit(c, NULL, t, m, &counter, &stack);
@@ -2100,6 +2106,7 @@ static void resolve_components(compile_t* c, reach_type_t* t, reach_method_t* m)
 
 bool gengc_method_has_copy(compile_t* c, reach_type_t* t, reach_method_t* m)
 {
+  m = reach_method_canonical(m);
   if(!base_eligible(c, t, m))
     return false;
   compile_method_t* cm = (compile_method_t*)m->c_method;
@@ -2113,6 +2120,7 @@ bool gengc_method_has_copy(compile_t* c, reach_type_t* t, reach_method_t* m)
 
 bool gengc_method_recursive(reach_method_t* m)
 {
+  m = reach_method_canonical(m);
   compile_method_t* cm = (compile_method_t*)m->c_method;
   pony_assert(cm->gc_state == GC_RESOLVED);
   return cm->gc_recursive;
@@ -2150,6 +2158,7 @@ static bool is_recursive(compile_t* c, reach_method_t* m)
 // True if m can call the current method, directly or not.
 static bool is_in_cycle(compile_t* c, reach_method_t* m)
 {
+  m = reach_method_canonical(m);
   compile_method_t* current =
     (compile_method_t*)c->frame->function->reach_method->c_method;
   return ((compile_method_t*)m->c_method)->gc_cycle == current->gc_cycle;
@@ -2168,7 +2177,7 @@ static bool can_run(compile_t* c, reach_type_t* t, reach_method_t* m,
   bool (*test)(compile_t* c, reach_method_t* m))
 {
   if(gencall_is_concrete(t))
-    return test(c, m);
+    return test(c, reach_method_canonical(m));
 
   size_t i = HASHMAP_BEGIN;
   reach_type_t* sub;
@@ -2176,7 +2185,8 @@ static bool can_run(compile_t* c, reach_type_t* t, reach_method_t* m,
   {
     if(!gencall_is_concrete(sub))
       continue;
-    reach_method_t* concrete = gencall_gc_concrete(c, sub, m);
+    reach_method_t* concrete = reach_method_canonical(
+      gencall_gc_concrete(c, sub, m));
     if(concrete != NULL && gengc_method_has_copy(c, sub, concrete) &&
       test(c, concrete))
       return true;
@@ -2325,9 +2335,14 @@ LLVMValueRef gengc_call(compile_t* c, ast_t* site, reach_type_t* t,
   reach_method_t* m, LLVMValueRef* args, unsigned n)
 {
   if(!c->frame->function->gc_may_collect ||
-    !gencall_gc_routable(site, t, m, c->opt) || contains_local(site) ||
-    (gencall_is_concrete(t) && !gengc_method_has_copy(c, t, m)))
+    !gencall_gc_routable(site, t, m, c->opt) || contains_local(site))
     return NULL;
+  if(gencall_is_concrete(t))
+  {
+    m = reach_method_canonical(m);
+    if(!gengc_method_has_copy(c, t, m))
+      return NULL;
+  }
   bool tail = false;
   bool in_cycle = false;
   // A partial call checks for an error after it, so it can't be a jump.

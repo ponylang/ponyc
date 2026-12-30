@@ -123,6 +123,9 @@ struct reach_method_t
   // Linked list of instantiations that use the same func.
   reach_method_t* subordinate;
 
+  // The head instantiation whose func this subordinate shares, or NULL.
+  reach_method_t* subordinate_of;
+
   size_t param_count;
   reach_param_t* params;
   reach_type_t* result;
@@ -599,6 +602,13 @@ size_t reach_source_index(reach_method_t* m, reach_method_t* target,
  * `never_runs`. There can still be a call of it, in code that never runs.
  */
 bool reach_never_runs(reach_method_t* m, pass_opt_t* opt);
+
+/**
+ * The instantiation whose compiled body `m` runs. For a subordinate
+ * instantiation of a `fun tag`, this is the head instantiation; for every
+ * other method, this is `m` itself. Returns NULL if `m` is NULL.
+ */
+reach_method_t* reach_method_canonical(reach_method_t* m);
 
 #define REACH_OMITTED ((size_t)-1)
 

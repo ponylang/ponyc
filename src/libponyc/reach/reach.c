@@ -2370,6 +2370,11 @@ static bool passes_omitted_on(reach_method_t* own, reach_method_t* m)
   return false;
 }
 
+reach_method_t* reach_method_canonical(reach_method_t* m)
+{
+  return ((m != NULL) && (m->subordinate_of != NULL)) ? m->subordinate_of : m;
+}
+
 reach_method_t* reach_runs_for(reach_method_t* own, reach_method_t* m,
   pass_opt_t* opt)
 {
@@ -4900,8 +4905,8 @@ static void reachable_call(reach_t* r, reach_method_t* m,
     }
   }
 
-  if(!opt->mutate || m->intrinsic || r->limit_exceeded ||
-    !ast_checkflag(ast, AST_FLAG_OBJECT_LITERAL) ||
+  if(!opt->mutate || m->intrinsic || (m->subordinate_of != NULL) ||
+    r->limit_exceeded || !ast_checkflag(ast, AST_FLAG_OBJECT_LITERAL) ||
     (receiver->literal_mutation_exclusions == MUTATE_OP_ALL) ||
     (ast_id(reify->thistype) != TK_NOMINAL))
     return;
@@ -5217,17 +5222,16 @@ static void reachable_expr(reach_t* r, reach_method_t* m,
   }
 }
 
-// Make m2 the next method after m that shares its function. Either can be NULL.
-// Returns the last one.
-static reach_method_t* add_subordinate(reach_method_t* m, reach_method_t* m2)
+static reach_method_t* add_subordinate(reach_method_t* head,
+  reach_method_t* m, reach_method_t* m2)
 {
   if(m2 == NULL)
     return m;
 
-  m2->intrinsic = true;
-
-  if(m != NULL)
-    m->subordinate = m2;
+  pony_assert((head != NULL) && (m != NULL) && (head != m2) &&
+    (head->subordinate_of == NULL));
+  m2->subordinate_of = head;
+  m->subordinate = m2;
 
   return m2;
 }
@@ -5286,13 +5290,14 @@ static reach_type_t* reachable_method_for(reach_t* r, ast_t* type, token_id cap,
 
     // TODO: if it doesn't use this-> in a constructor, we could reuse the
     // function, which means always reuse in a fun tag
-    bool subordinate = (n->cap == TK_TAG);
+    bool subordinate = (n->cap == TK_TAG) && !is_abstract(t);
+    reach_method_t* head = m;
     reach_method_t* m2;
 
 #ifdef USE_REACH_INSTRUMENT
     if(t->underlying == TK_PRIMITIVE)
       reach_ct_cap_variant_batches_prim++;
-    else if(subordinate)
+    else if(n->cap == TK_TAG)
       reach_ct_cap_variant_batches_tag++;
     else
       reach_ct_cap_variant_batches_box++;
@@ -5309,18 +5314,20 @@ static reach_type_t* reachable_method_for(reach_t* r, ast_t* type, token_id cap,
       m2 = add_rmethod(r, t, n, TK_REF, typeargs, opt, false);
 
       if(subordinate)
-        m = add_subordinate(m, m2);
+        m = add_subordinate(head, m, m2);
     }
 
     m2 = add_rmethod(r, t, n, TK_VAL, typeargs, opt, false);
 
     if(subordinate)
-      m = add_subordinate(m, m2);
+      m = add_subordinate(head, m, m2);
 
     if(n->cap == TK_TAG)
     {
       m2 = add_rmethod(r, t, n, TK_BOX, typeargs, opt, false);
-      m = add_subordinate(m, m2);
+
+      if(subordinate)
+        m = add_subordinate(head, m, m2);
     }
   }
 

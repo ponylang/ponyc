@@ -97,6 +97,7 @@ actor \nodoc\ Main
       _PackageNativeStruct(Slots.native(), false)
     | "struct-package-local" => _PackageLocalStruct
     | "array-empty-clone" => _EmptyArrayClone
+    | "fun-tag" => _FunTag
     | "" | "check-finalizers" => _churn(43, true)
     else
       // An unknown mode fails instead of passing by running the default churn.
