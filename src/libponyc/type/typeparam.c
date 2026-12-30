@@ -1240,7 +1240,8 @@ static bool cap_view_possible_caps(ast_t* type, constraint_mask_memo_t* memo,
   visited_node_t* visited, size_t* min_cycle_depth, token_id* caps,
   token_id* ephs, int* count, bool allow_partial)
 {
-  if((ast_id(type) != TK_TYPEPARAMREF) || cap_series_has_conversion(type))
+  if((ast_id(type) != TK_TYPEPARAMREF) || cap_series_has_conversion(type) ||
+    type_starts_with_pending_capset(type))
     return cap_series_possible_caps(type, caps, ephs, count, allow_partial);
 
   cap_eph_mask_t chained = cap_constraint_mask_for_tp_def(
@@ -1494,7 +1495,7 @@ static void refresh_declared_caps(ast_t* type, declared_tp_map_t* map)
 
     case TK_TYPEPARAMREF:
     {
-      if(is_pending_alias_capset(type) || type_is_instance(type))
+      if(type_starts_with_pending_capset(type) || type_is_instance(type))
         return;
 
       ast_t* def = (ast_t*)ast_data(type);
@@ -1840,7 +1841,7 @@ static cap_eph_mask_t cap_constraint_mask_walk(ast_t* type,
     case TK_NOMINAL:
     case TK_TYPEPARAMREF:
     {
-      if(is_pending_alias_capset(type))
+      if(type_starts_with_pending_capset(type) && cap_series_empty(type))
         return cap_eph_bit(type_start_cap(type), type_eph(type));
 
       // A `!` or a `^` can be a recorded change. The reference may not have its
@@ -1848,6 +1849,13 @@ static cap_eph_mask_t cap_constraint_mask_walk(ast_t* type,
       // apply the changes to it.
       bool eph_only = (ast_id(type) == TK_TYPEPARAMREF) &&
         cap_series_eph_only(type);
+
+      if(eph_only && type_starts_with_pending_capset(type))
+      {
+        return cap_eph_mask_apply_chain(
+          cap_eph_bit(type_start_cap(type), TK_NONE),
+          eph_map_from_series(type));
+      }
 
       if(!cap_series_empty(type) && !eph_only)
       {
@@ -2347,7 +2355,7 @@ static bool apply_cap_to_single(ast_t* type, token_id tcap,
   else if(outer_eph == TK_EPHEMERAL)
     final_eph = cap_apply_eph(final_cap, final_eph, CAP_EPH_CONSUME);
 
-  type_set_start_cap(type, final_cap);
+  type_narrow_start_cap(type, final_cap);
   type_set_eph(type, final_eph);
   return true;
 }
@@ -2511,7 +2519,7 @@ static bool apply_cap_typeparamref(ast_t** typep, token_id tcap,
 {
   ast_t* type = *typep;
 
-  if(cap_series_empty(type) &&
+  if(cap_series_empty(type) && !type_starts_with_pending_capset(type) &&
     (!eph_map_is_identity(chain_map) || (type_eph(type) != TK_NONE)))
   {
     cap_eph_mask_t chained = cap_constraint_mask_for_tp_def(
@@ -2993,7 +3001,8 @@ static ast_t* typeparam_constraint_with_eph(ast_t* def, eph_map_t* chain_map,
   // through an alias, or from a type argument) or a pending alias capability
   // set supplies its own bounds, so the walk stops there.
   while((ast_id(constraint) == TK_TYPEPARAMREF) &&
-    cap_series_empty(constraint) && !is_pending_alias_capset(constraint))
+    cap_series_empty(constraint) &&
+    !type_starts_with_pending_capset(constraint))
   {
     ast_t* constraint_def = (ast_t*)ast_data(constraint);
     ast_t* constraint_root = typeparam_root(constraint_def);
@@ -3111,14 +3120,16 @@ static bool set_lower_bound_cap(ast_t* type, const token_id* caps,
 static ast_t* constraint_cap(ast_t* typeparamref, bool is_lower, bool nested,
   pass_opt_t* opt)
 {
-  if(is_pending_alias_capset(typeparamref))
+  bool pending = type_starts_with_pending_capset(typeparamref);
+
+  if(pending && is_lower)
     return NULL;
 
   eph_map_t chain_map = eph_map_identity();
   ast_t* constraint = typeparam_constraint_with_eph(
     (ast_t*)ast_data(typeparamref), &chain_map, NULL);
 
-  if(constraint == NULL)
+  if((constraint == NULL) || (ast_id(constraint) == TK_NONE))
     return NULL;
 
   token_id tcap = type_start_cap(typeparamref);
@@ -3148,15 +3159,38 @@ static ast_t* constraint_cap(ast_t* typeparamref, bool is_lower, bool nested,
   memo.nested = nested && !has_series;
   memo.wide_cap = tcap;
 
-  ast_t* r_constraint = ast_dup(constraint);
-  bool ok = apply_cap(&r_constraint, tcap, chain_map, outer_eph, is_lower,
-    NULL, &memo, opt);
+  ast_t* r_constraint = NULL;
 
-  if(!ok)
+  if(pending)
   {
-    constraint_mask_memo_destroy(&memo);
-    ast_free_unattached(r_constraint);
-    return NULL;
+    token_id p_cap;
+    token_id p_eph;
+
+    if(!cap_typeparam_pending_start(typeparamref, &p_cap, &p_eph))
+    {
+      constraint_mask_memo_destroy(&memo);
+      return NULL;
+    }
+
+    r_constraint = apply_pending_capset_to_type(constraint, p_cap, p_eph,
+      typeparamref, true, opt);
+
+    if(r_constraint == NULL)
+    {
+      constraint_mask_memo_destroy(&memo);
+      return NULL;
+    }
+  } else {
+    r_constraint = ast_dup(constraint);
+    bool ok = apply_cap(&r_constraint, tcap, chain_map, outer_eph, is_lower,
+      NULL, &memo, opt);
+
+    if(!ok)
+    {
+      constraint_mask_memo_destroy(&memo);
+      ast_free_unattached(r_constraint);
+      return NULL;
+    }
   }
 
   // The caller expects a bound that isn't an alias itself.
@@ -3165,6 +3199,12 @@ static ast_t* constraint_cap(ast_t* typeparamref, bool is_lower, bool nested,
     ast_t* unfolded = typealias_unfold_nested(r_constraint);
     ast_free_unattached(r_constraint);
     r_constraint = unfolded;
+
+    if(r_constraint == NULL)
+    {
+      constraint_mask_memo_destroy(&memo);
+      return NULL;
+    }
   }
 
   if(type_is_instance(typeparamref))
@@ -3297,8 +3337,13 @@ ast_t* typeparam_apply_series_bounded(ast_t* type, ast_t* from, pass_opt_t* opt,
       for(int i = 0; i < count; i++)
       {
         ast_t* member = ast_dup(type);
+        bool pending = type_starts_with_pending_capset(member);
         type_clear_changes(member);
-        type_set_start_cap(member, caps[i]);
+
+        if(pending)
+          ast_setflag(ast_childidx(member, 1), AST_FLAG_WRITTEN_CAP);
+
+        type_narrow_start_cap(member, caps[i]);
         type_set_eph(member, ephs[i]);
         ast_list_append(u_type, &u_last, member);
       }
@@ -3738,12 +3783,10 @@ static capset_t constraint_named_caps(ast_t* type,
 
     case TK_TYPEPARAMREF:
     {
-      if(is_pending_alias_capset(type))
+      if(type_starts_with_pending_capset(type))
       {
-        token_id c = type_start_cap(type);
-        token_id e = type_eph(type);
-        cap_aliasing(&c, &e);
-        return capset_of(c, e);
+        capset_t set = cap_typeparam_possible_capset(type);
+        return (set != CAPSET_NONE) ? set : all;
       }
 
       if(!cap_series_only_modifiers(type))
@@ -3883,6 +3926,9 @@ int typeparam_keep_permitted_caps(ast_t* typeparamref, cap_member_t* caps,
   int count, bool match_eph)
 {
   pony_assert(ast_id(typeparamref) == TK_TYPEPARAMREF);
+
+  if(type_starts_with_pending_capset(typeparamref))
+    return count;
 
   ast_t* def = (ast_t*)ast_data(typeparamref);
   eph_map_t chain_map = eph_map_identity();
@@ -4097,6 +4143,9 @@ token_id typeparam_explicit_cap(ast_t* typeparamref)
 
 void typeparam_set_cap(ast_t* typeparamref)
 {
+  if(type_starts_with_pending_capset(typeparamref))
+    return;
+
   token_id tcap = typeparam_constraint_cap(typeparamref);
 
   if(tcap == TK_NONE)
@@ -7563,7 +7612,7 @@ bool is_plain_typeparamref(ast_t* type)
 {
   return (ast_id(type) == TK_TYPEPARAMREF) && (ast_data(type) != NULL) &&
     (ast_id(ast_childidx(type, 2)) == TK_NONE) && cap_series_empty(type) &&
-    !is_pending_alias_capset(type);
+    !type_starts_with_pending_capset(type);
 }
 
 typedef struct capset_tp_entry_t
@@ -7864,12 +7913,10 @@ static capset_t permitted_capset_walk(ast_t* type,
 
     case TK_TYPEPARAMREF:
     {
-      if(is_pending_alias_capset(type))
+      if(type_starts_with_pending_capset(type))
       {
-        token_id c = type_start_cap(type);
-        token_id e = type_eph(type);
-        cap_aliasing(&c, &e);
-        return capset_of(c, e);
+        capset_t set = cap_typeparam_possible_capset(type);
+        return (set != CAPSET_NONE) ? set : CAPSET_ANY_STAR;
       }
 
       if(!cap_series_empty(type) && !cap_series_ends_in_view(type) &&
@@ -8069,7 +8116,7 @@ static void limit_member_caps(ast_t* type, capset_t own, capset_t set,
   if(!cap_series_empty(type) || (eph != TK_NONE) || (type_eph(type) != TK_NONE))
     return;
 
-  type_set_start_cap(type, cap);
+  type_narrow_start_cap(type, cap);
   state->changed = true;
 }
 
@@ -8414,7 +8461,8 @@ bool typeparam_explicit_cap_canon_plan(ast_t* typeparamref, capset_t cs,
   if((typeparamref == NULL) || (ast_id(typeparamref) != TK_TYPEPARAMREF))
     return false;
 
-  if(cap_series_empty(typeparamref) || cap_series_ends_in_view(typeparamref) ||
+  if(type_starts_with_pending_capset(typeparamref) ||
+    cap_series_empty(typeparamref) || cap_series_ends_in_view(typeparamref) ||
     cap_series_ends_in_chain(typeparamref) ||
     !cap_series_has_conversion(typeparamref))
     return false;

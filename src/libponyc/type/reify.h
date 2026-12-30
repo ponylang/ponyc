@@ -67,6 +67,17 @@ bool reify_defaults_defer_arrows(ast_t* typeparams, ast_t* typeargs,
 bool defaults_supply_all_typeargs(ast_t* typeparams, pass_opt_t* opt);
 
 /**
+ * Returns `type` with every capability replaced by the capability set `cap`
+ * and ephemerality `eph` (anchored at `ref`), unfolding aliases with arrows
+ * and preserving all union, intersection, and tuple members. When
+ * `strip_arrows` is true (used for constraint upper bounds), also strips
+ * written viewpoints so the outer viewpoint cannot narrow the capability set.
+ * The caller owns the returned AST.
+ */
+ast_t* apply_pending_capset_to_type(ast_t* type, token_id cap, token_id eph,
+  ast_t* ref, bool strip_arrows, pass_opt_t* opt);
+
+/**
  * Returns `typearg` with the recorded capability changes and the `!` or `^`
  * of `ref`, a reference to the type parameter that `typearg` is the argument
  * for. May return `typearg` itself, such as when `ref` has neither or

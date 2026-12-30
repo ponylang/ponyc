@@ -275,6 +275,7 @@ static void fingerprint_node(ast_t* node)
       // doesn't. So the two can have different bounds.
       scratch_append_ptr(ast_data(node));
       scratch_append_u32((uint32_t)type_is_instance(node));
+      scratch_append_u32((uint32_t)type_starts_with_pending_capset(node));
       scratch_append_u32((uint32_t)type_start_cap(node));
       scratch_append_u32((uint32_t)type_eph(node));
       cap_series_fingerprint(node, scratch_append_u32);

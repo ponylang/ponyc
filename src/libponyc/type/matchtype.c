@@ -1389,7 +1389,7 @@ static ast_t* members_with_cap(ast_t* members, token_id cap, bool params,
 
     if(param)
     {
-      type_set_start_cap(child, cap);
+      type_narrow_start_cap(child, cap);
       *narrowed = true;
       continue;
     }
@@ -5425,7 +5425,9 @@ static ast_t* constraint_typeparam(ast_t* def)
   ast_t* constraint = ast_childidx(def, 1);
 
   if((ast_id(constraint) != TK_TYPEPARAMREF) ||
-    (ast_id(ast_childidx(constraint, 2)) != TK_NONE))
+    (ast_id(ast_childidx(constraint, 2)) != TK_NONE) ||
+    !cap_series_empty(constraint) ||
+    type_starts_with_pending_capset(constraint))
     return NULL;
 
   return typeparam_root((ast_t*)ast_data(constraint));
@@ -5465,6 +5467,9 @@ static ast_t* find_typeparam(ast_t* type, ast_t* def)
   {
     case TK_TYPEPARAMREF:
     {
+      if(type_starts_with_pending_capset(type))
+        return NULL;
+
       ast_t* tp = typeparam_root((ast_t*)ast_data(type));
       return (is_or_extends(tp, def) || is_or_extends(def, tp)) ? type : NULL;
     }
@@ -5497,6 +5502,9 @@ static bool take_param_caps(ast_t* type, ast_t* choice)
 {
   if(ast_id(type) == TK_TYPEPARAMREF)
   {
+    if(type_starts_with_pending_capset(type))
+      return false;
+
     ast_t* def = typeparam_root((ast_t*)ast_data(type));
     ast_t* same = is_constructable(def) ? find_typeparam(choice, def) : NULL;
 

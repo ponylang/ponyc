@@ -8511,12 +8511,134 @@ static bool same_typeparam_caps_fit(ast_t* sub, ast_t* super,
   return true;
 }
 
-// Sub and super are as for same_typeparam_caps_fit. With
-// recorded changes on either side, for each capability the type argument can
-// have, replay both sides' changes from it and compare the results.
+// Sub and super are as for same_typeparam_caps_fit. When either side starts
+// with a pending alias capability set, their capabilities are independent, so
+// expand each side's possible capabilities and compare them directly.
+// Otherwise, with recorded changes on either side, for each capability the
+// type argument can have, replay both sides' changes from it and compare the
+// results.
 static bool is_same_typeparam_sub_cap(ast_t* sub, ast_t* super,
   check_cap_t check_cap, errorframe_t* errorf, pass_opt_t* opt)
 {
+  if(type_starts_with_pending_capset(sub) ||
+    type_starts_with_pending_capset(super))
+  {
+    if(check_cap == CHECK_CAP_IGNORE)
+      return true;
+
+    cap_member_t sub_caps[CAP_MEMBERS_MAX];
+    cap_member_t super_caps[CAP_MEMBERS_MAX];
+    int sub_count = 0;
+    int super_count = 0;
+
+    if(!cap_typeparam_possible_caps(sub, sub_caps, &sub_count) ||
+      !cap_typeparam_possible_caps(super, super_caps, &super_count))
+    {
+      if(errorf != NULL)
+      {
+        ast_error_frame(errorf, sub,
+          (check_cap == CHECK_CAP_EQ) ?
+            "%s is not in constraint %s: capabilities cannot be compared" :
+            "%s is not a subtype of %s: capabilities cannot be compared",
+          ast_print_type(sub, opt->strtab), ast_print_type(super, opt->strtab));
+      }
+
+      return false;
+    }
+
+    if(check_cap == CHECK_CAP_EQ)
+    {
+      if(cap_typeparam_is_capset_constraint(super))
+      {
+        for(int i = 0; i < sub_count; i++)
+        {
+          bool matched = false;
+
+          for(int j = 0; !matched && (j < super_count); j++)
+          {
+            matched = is_cap_sub_cap_constraint(sub_caps[i].cap,
+              sub_caps[i].eph, super_caps[j].cap, super_caps[j].eph);
+          }
+
+          if(!matched)
+          {
+            if(errorf != NULL)
+            {
+              if(type_cap(super) != TK_NONE)
+              {
+                ast_error_frame(errorf, sub,
+                  "%s is not in constraint %s: %s%s is not in constraint %s%s",
+                  ast_print_type(sub, opt->strtab),
+                  ast_print_type(super, opt->strtab),
+                  cap_print(sub_caps[i].cap), cap_print(sub_caps[i].eph),
+                  cap_print(type_cap(super)), cap_print(type_eph(super)));
+              } else {
+                ast_error_frame(errorf, sub,
+                  "%s is not in constraint %s: %s%s is not in constraint %s",
+                  ast_print_type(sub, opt->strtab),
+                  ast_print_type(super, opt->strtab),
+                  cap_print(sub_caps[i].cap), cap_print(sub_caps[i].eph),
+                  ast_print_type(super, opt->strtab));
+              }
+            }
+
+            return false;
+          }
+        }
+
+        return true;
+      }
+
+      for(int i = 0; i < sub_count; i++)
+      {
+        for(int j = 0; j < super_count; j++)
+        {
+          if(!is_cap_sub_cap_constraint(sub_caps[i].cap, sub_caps[i].eph,
+            super_caps[j].cap, super_caps[j].eph))
+          {
+            if(errorf != NULL)
+            {
+              ast_error_frame(errorf, sub,
+                "%s is not in constraint %s: %s%s is not in constraint %s%s",
+                ast_print_type(sub, opt->strtab),
+                ast_print_type(super, opt->strtab),
+                cap_print(sub_caps[i].cap), cap_print(sub_caps[i].eph),
+                cap_print(super_caps[j].cap), cap_print(super_caps[j].eph));
+            }
+
+            return false;
+          }
+        }
+      }
+
+      return true;
+    }
+
+    for(int i = 0; i < sub_count; i++)
+    {
+      for(int j = 0; j < super_count; j++)
+      {
+        if(!cap_fits(sub_caps[i].cap, sub_caps[i].eph,
+          super_caps[j].cap, super_caps[j].eph))
+        {
+          if(errorf != NULL)
+          {
+            ast_error_frame(errorf, sub,
+              "%s is not a subtype of %s: %s%s is not a subcap of %s%s",
+              ast_print_type(sub, opt->strtab),
+              ast_print_type(super, opt->strtab),
+              cap_print(sub_caps[i].cap), cap_print(sub_caps[i].eph),
+              cap_print(super_caps[j].cap), cap_print(super_caps[j].eph));
+          }
+
+          return false;
+        }
+      }
+    }
+
+    return true;
+  }
+
   bool star = is_cap_star(type_start_cap(sub)) ||
     is_cap_star(type_start_cap(super));
 
@@ -8607,10 +8729,11 @@ static bool is_same_typeparam_sub_cap(ast_t* sub, ast_t* super,
 // of constraints. A constraint in the chain can change the capability: with
 // Y: X!, Y's type argument has X's capability aliased, which differs when X can
 // be iso or trn. When the result is true and `first_step` isn't NULL, sets
-// *first_step to NULL if no constraint in the chain has a `!`, a `^` or a
-// recorded change. sub's type argument then has super's capability. Otherwise
-// sets it to the definition whose constraint is the first step of the chain:
-// the definition that sub names, or an earlier one that it narrows.
+// *first_step to NULL if no constraint in the chain has a `!`, a `^`, a
+// recorded change, or a pending alias capability set. sub's type argument then
+// has super's capability. Otherwise sets it to the definition whose constraint
+// is the first step of the chain: the definition that sub names, or an earlier
+// one that it narrows.
 static bool typeparam_bounded_by(ast_t* sub, ast_t* super, ast_t** first_step)
 {
   // Dig through defs if there are multiple layers of directly-bound
@@ -8657,7 +8780,8 @@ static bool typeparam_bounded_by(ast_t* sub, ast_t* super, ast_t** first_step)
       first = walk;
 
     if((first_step != NULL) && ((type_eph(constraint) != TK_NONE) ||
-      !cap_series_empty(constraint)))
+      !cap_series_empty(constraint) ||
+      type_starts_with_pending_capset(constraint)))
       *first_step = first;
 
     ast_t* next_def = (ast_t*)ast_data(constraint);
@@ -8725,9 +8849,12 @@ static bool is_typeparam_sub_typeparam(ast_t* sub, ast_t* super,
     // ---
     // A k <: A k'
 
-    // Both have the same capability before their `!` or `^`, so the bound
-    // check replaces the subcap check.
-    if(check_cap == CHECK_CAP_SUB)
+    // When neither side starts with a pending alias capability set, both have
+    // the same capability before their `!` or `^`, so the bound check replaces
+    // the subcap check.
+    if((check_cap == CHECK_CAP_SUB) &&
+      !type_starts_with_pending_capset(sub) &&
+      !type_starts_with_pending_capset(super))
       check_cap = CHECK_CAP_BOUND;
 
     return is_same_typeparam_sub_cap(sub, super, check_cap, errorf, opt);

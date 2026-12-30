@@ -59,8 +59,7 @@ static void apply_cap_to_type(ast_t** astp, token_id tcap, token_id teph,
       // On a type parameter, a recorded change to #send* or #any* would lose
       // which capability the type argument has. So the type parameter starts
       // with one of those, as if it was written on it. The other sets are
-      // changes, because a type parameter that starts with a set has no upper
-      // bound, and can't be a type argument where one is needed.
+      // recorded changes.
       if(is_cap_star(tcap))
       {
         type_set_pending_capset(type, tcap, teph);
@@ -802,7 +801,9 @@ bool type_same_tree_hooked(ast_t* a, ast_t* b, const type_tree_hook_t* hook)
       if((hook != NULL) && hook->same(a, b, &same, hook->env))
         return same;
 
-      if(ast_data(a) != ast_data(b))
+      if((ast_data(a) != ast_data(b)) ||
+        (type_starts_with_pending_capset(a) !=
+          type_starts_with_pending_capset(b)))
         return false;
       break;
     }
@@ -3539,7 +3540,7 @@ static bool typealias_graph_has(ast_t* def, alias_question_t question)
 
       case TK_TYPEPARAMREF:
         if(check_cap &&
-          (is_pending_alias_capset(type) || !cap_series_empty(type)))
+          (type_starts_with_pending_capset(type) || !cap_series_empty(type)))
           found_owner = owner;
         break;
 

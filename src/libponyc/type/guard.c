@@ -1409,14 +1409,11 @@ static bool guard_possible_caps_rec(ast_t* type, token_id* caps,
 
     case TK_TYPEPARAMREF:
     {
-      if(is_pending_alias_capset(type))
+      if(type_starts_with_pending_capset(type))
       {
-        token_id c = type_start_cap(type);
-        token_id e = type_eph(type);
-        cap_aliasing(&c, &e);
-        int n = cap_members(c, e, members);
+        int n = 0;
 
-        if(n == 0)
+        if(!cap_typeparam_possible_caps(type, members, &n))
           return false;
 
         for(int i = 0; i < n; i++)
@@ -3455,7 +3452,8 @@ static void collect_conjunction_atoms_rec(ast_t* type, bool is_r_side,
     }
   }
 
-  if((ast_id(type) == TK_TYPEPARAMREF) && !is_pending_alias_capset(type))
+  if((ast_id(type) == TK_TYPEPARAMREF) &&
+    !type_starts_with_pending_capset(type))
   {
     bool declared_only = (search != NULL) && search->declared_only;
     ast_t* def = declared_only ?
@@ -7855,7 +7853,7 @@ static void standalone_alias_put(possible_engine_t* engine, size_t slot,
 
 static bool typeparamref_is_alias_only(ast_t* type)
 {
-  return cap_series_empty(type) && !is_pending_alias_capset(type) &&
+  return cap_series_empty(type) && !type_starts_with_pending_capset(type) &&
     (ast_id(ast_childidx(type, 2)) == TK_ALIASED);
 }
 
@@ -9594,7 +9592,7 @@ static void canonical_cap_key(ast_t* type, printbuf_t* buf)
 {
   printbuf(buf, ":%d:%d:%d:%d:%d:%d", (int)type_is_instance(type),
     (ast_id(type) == TK_TYPEPARAMREF) ?
-      (is_pending_alias_capset(type) ? 1 : 0) : 0,
+      (type_starts_with_pending_capset(type) ? 1 : 0) : 0,
     (int)type_cap(type), (int)type_eph(type), (int)type_start_cap(type),
     (int)type_start_eph(type));
   ast_t* cap = (ast_id(type) == TK_NOMINAL) ? ast_childidx(type, 3) :
@@ -10850,7 +10848,8 @@ static bool canonical_types_equal_rec(ast_t* a, ast_t* b, size_t* budget)
         (ast_id(ast_childidx(a, 2)) != ast_id(ast_childidx(b, 2))) ||
         (type_start_cap(a) != type_start_cap(b)) ||
         (type_is_instance(a) != type_is_instance(b)) ||
-        (is_pending_alias_capset(a) != is_pending_alias_capset(b)))
+        (type_starts_with_pending_capset(a) !=
+          type_starts_with_pending_capset(b)))
         return false;
 
       if((ast_data(a) == NULL) &&
