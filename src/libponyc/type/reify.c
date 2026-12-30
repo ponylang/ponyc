@@ -453,7 +453,7 @@ static void reify_reduce_all_arrows_impl(ast_t** astp, bool in_typeargs,
       ponyint_pool_free_size(before_count * sizeof(ast_t*), before);
   }
 
-  if(ast_is_dispatch_this(ast))
+  if((*astp != NULL) && ast_is_dispatch_this(*astp))
     viewpoint_reduce_dispatch_this(astp, opt);
 }
 
