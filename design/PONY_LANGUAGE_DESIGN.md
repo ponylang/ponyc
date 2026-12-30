@@ -46,7 +46,7 @@ Update `## Topic Files` below whenever you add, rename, move, or remove a topic 
 - [Generics and Constraints](language/generics-and-constraints.md): Exact capability matching on type parameter constraints and `iftype` conditions, constructable constraints, `&` type constraints, generic invariance, upper bounds, definition-time checking, and `#any*`/`#send*` ephemeral type arguments.
   - Principles: Generic type parameters and constraints.
   - Implications: Ephemeral type arguments, Constructable constraints.
-- [Type Inference](language/type-inference.md): Default type arguments, local contextual type inference (arrays, lambdas, literals, and contextual candidate collapsing), and call-site type-argument inference.
+- [Type Inference](language/type-inference.md): Default type arguments, local contextual type inference (arrays, lambdas, literals, and contextual candidate collapsing), call-site type-argument inference, and strict-then-loose call-site default type-argument resolution.
   - Principles: Default type arguments, contextual inference, and call-site inference.
   - Implications: Type argument inference.
 - [`iftype` and Specializations](language/iftype-and-specializations.md): Four-valued `iftype` clause evaluation, constructive refutation, declaration-order specialization selection, `iftype` guard coverage (override matching and shadowing), `iftype` expressions, and branch-leaving type derivation.
