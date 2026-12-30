@@ -1,3 +1,53 @@
+## Fix non-transitive interface subtyping that could call the wrong method or crash
+
+When a class or interface implemented a narrower interface that was itself a subtype of a wider interface, `ponyc` could accept both steps while rejecting the direct subtype relationship between the class and the wider interface. This happened with generic methods whose type parameter constraints used intersections, unions, capability narrowing, or viewpoint arrows. At runtime, calling a method on the class through the wider interface could dispatch to another class's method or crash.
+
+`ponyc` now applies the same narrowing rules for intersection, union, capability, and viewpoint constraints across expressions, overrides, type arguments, and interface subtyping. When `ponyc` cannot decide a subtype relationship, `ponyc` reports a compile error instead of treating the class as unrelated to the interface.
+
+## Narrow intersection constraints in `match`, `as`, and overrides
+
+`ponyc` now narrows intersections inside type parameter constraints across expressions, `match`, `as`, overrides, and type arguments. For example, with `A: (C val | D val)` and `X: (A & T2 val)` where only `C` provides `T2`, `ponyc` now determines that every value of type `X` is a `C val`.
+
+Code with an `else` clause in a `match` that is now exhaustive, or with a redundant `as` cast on such a type parameter, now fails to compile with `match is exhaustive, the else clause is unreachable` or `Cannot cast to subtype`.
+
+Before (now rejected):
+
+```pony
+trait val T1
+trait val T2
+class val C is (T1 & T2)
+class val D is T1
+
+primitive P
+  fun f[A: (C val | D val), X: (A & T2 val)](x: X): U8 =>
+    match x
+    | let c: C val => 1
+    else
+      2
+    end
+
+  fun g[A: (C val | D val), X: (A & T2 val)](x: X): C val ? =>
+    x as C val
+```
+
+After (remove the unreachable `else` clause and use `x` directly as `C val`):
+
+```pony
+trait val T1
+trait val T2
+class val C is (T1 & T2)
+class val D is T1
+
+primitive P
+  fun f[A: (C val | D val), X: (A & T2 val)](x: X): U8 =>
+    match x
+    | let c: C val => 1
+    end
+
+  fun g[A: (C val | D val), X: (A & T2 val)](x: X): C val =>
+    x
+```
+
 ## Simplify invariant `this->` viewpoints
 
 `ponyc` now simplifies invariant `this->` viewpoints whenever every capability `this` can take in the originating `fun box` method produces the same adapted type. That simplification covers `this->T` for type parameters constrained to `val`, `tag`, or `#share` (or narrowed to an invariant capability by `iftype`), `this->C iso!` where non-ephemeral `iso!` resolves to `tag`, nested viewpoints such as `val->(this->C ref)`, and `this->` viewpoints that are invariant over `{val, box}` in `primitive` `fun box` method bodies. `ponyc` also removes redundant nested `this->` viewpoints such as `this->(this->C ref)` (simplifying to `this->C ref`) and `this->(val->T)` (simplifying to `val->T`).
@@ -24699,11 +24749,9 @@ actor Main
     Show[Circle, Circle](Circle)
 ```
 
-This works where you assign a value, pass it as an argument, return it or put it in an array. `Round` has to be a trait or another concrete type; an interface doesn't rule out a class in the constraint of another type parameter. `ponyc` still rejects a program like this if the constraints of the type parameters in an `&` have more than 64 types, if the `&` itself has more than 256 types, or if the unions in the `&` and in those constraints together give more than 128 combinations.
+`ponyc` still rejects a program like this if the constraints of the type parameters in an `&` have more than 64 types, if the `&` itself has more than 256 types, or if the unions in the `&` and in those constraints together give more than 128 combinations.
 
-In the same places, if a constraint has an `&` inside a union, a value now has only the capabilities that all members of the `&` allow. With `[A: ((Shape #any & Any val) | Round ref)]`, you can use an `A` as a `(Shape val | Round ref)`. This doesn't apply if the type argument can be a tuple, because the elements of a tuple can have different capabilities. It also doesn't apply to an alias of more than 256 types.
-
-Nothing else uses these rules yet. A type argument or an override that needs one of them is still an error, and `ponyc` doesn't apply them to `match` cases.
+If a constraint has an `&` inside a union, a type parameter now has only the capabilities that all members of the `&` allow. With `[A: ((Shape #any & Any val) | Round ref)]`, you can use an `A` as a `(Shape val | Round ref)`. This doesn't apply if the type argument can be a tuple, because the elements of a tuple can have different capabilities. It also doesn't apply to an alias of more than 256 types.
 
 ## Fix invalid intersections on arrow left sides hidden in type alias bodies
 

@@ -267,11 +267,25 @@ bool type_assume_same(ast_t* query, ast_t* stored, bool caps)
       return cap_series_equal(query, stored);
 
     case TK_UNIONTYPE:
-    case TK_ISECTTYPE:
-      // The order of a union's or an intersection's members doesn't change
-      // the type, so each member of one has to be the same as some member
-      // of the other.
+      // The order of a union's members doesn't change the type, so each member
+      // of one has to be the same as some member of the other.
       return members_same(query, stored, caps);
+
+    case TK_ISECTTYPE:
+    {
+      bool q_mod = ast_checkflag(query, AST_FLAG_MODIFIED_SUBJECT);
+      bool s_mod = ast_checkflag(stored, AST_FLAG_MODIFIED_SUBJECT);
+
+      if((q_mod != s_mod) ||
+        (ast_checkflag(query, AST_FLAG_ALIASED_SUBJECT) !=
+          ast_checkflag(stored, AST_FLAG_ALIASED_SUBJECT)))
+        return false;
+
+      if(!q_mod)
+        return members_same(query, stored, caps);
+    }
+    // fallthrough: modified-subject intersections encode subject position and
+    // arity in child order, matching subtype_cache fingerprinting.
 
     case TK_TUPLETYPE:
     case TK_TYPEARGS:

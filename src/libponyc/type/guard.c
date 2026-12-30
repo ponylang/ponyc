@@ -17163,8 +17163,13 @@ static void typeargs_search_add_tries(typeargs_search_t* search, ast_t* tp,
   }
 
   // A type fits a constraint such as Comparable[A] only if its own methods take
-  // or return that type.
-  if(more || (self_naming && (ast_id(constraint) != TK_TYPEPARAMREF)))
+  // or return that type. Also include builtins when `more` is false for
+  // empty-conjunction default-method searches with earlier guards, so an
+  // Any-constrained type parameter can fail an earlier guard when the second
+  // pass does not run.
+  if(more ||
+    ((search->parts->subs.count == 0) && (search->earlier_count > 0)) ||
+    (self_naming && (ast_id(constraint) != TK_TYPEPARAMREF)))
   {
     token_id cap = (ast_id(constraint) == TK_NOMINAL) ?
       type_cap(constraint) : TK_NONE;

@@ -310,9 +310,6 @@ bool type_has_typeparamref(ast_t* type);
 /**
  * If the upper bounds of a typeparamref is a subtype of a type T, then every
  * possible binding of the typeparamref is a subtype of T.
- *
- * The bound can be narrower where subtype_uses_value_rules is true, so don't
- * keep it for another check.
  */
 ast_t* typeparam_upper(ast_t* typeparamref, pass_opt_t* opt);
 
@@ -345,17 +342,35 @@ combine_caps_t typeparam_combine_constraint_caps(ast_t* constraint,
   ast_t** combined);
 
 /**
+ * Like typeparam_combine_constraint_caps, and reports when narrowing could not
+ * represent the exact capability set of a member: `*imprecise_tp_cap` when a
+ * type parameter outside a tuple with recorded changes or ephemerality could
+ * not be narrowed in place, and `*imprecise_other` for any other
+ * unrepresentable narrowing (including type parameters inside a tuple). Either
+ * out-parameter may be NULL.
+ */
+combine_caps_t typeparam_combine_constraint_caps_ex(ast_t* constraint,
+  ast_t** combined, bool* imprecise_other, bool* imprecise_tp_cap);
+
+/**
  * Like typeparam_upper, but a union, intersection or tuple can keep the type
- * aliases that are in the constraint. The bound itself is never an alias. Where
- * subtype_uses_value_rules is true, the bound for a large alias (over the
- * narrowing size limit) can also allow capabilities that the one from
- * typeparam_upper doesn't.
+ * aliases that are in the constraint. The bound itself is never an alias. For a
+ * large alias (over the narrowing size limit), the bound can allow capabilities
+ * that the one from typeparam_upper doesn't.
  *
  * Use this for a walk that records its answer for each alias. The aliases stand
  * for a type that can be exponentially larger than they are, and
  * typeparam_upper writes that type out.
  */
 ast_t* typeparam_upper_nested(ast_t* typeparamref, pass_opt_t* opt);
+
+/**
+ * Like typeparam_upper_nested, and sets `*imprecise` (if non-NULL) when the
+ * returned bound may be wider than the constraint's exact upper bound or could
+ * not be computed.
+ */
+ast_t* typeparam_upper_nested_ex(ast_t* typeparamref, bool* imprecise,
+  pass_opt_t* opt);
 
 /**
  * Return a copy of `type` with the recorded capability changes of `from`
@@ -594,13 +609,23 @@ ast_t* typeparam_lower(ast_t* typeparamref, pass_opt_t* opt);
 ast_t* typeparam_lower_nested(ast_t* typeparamref, pass_opt_t* opt);
 
 /**
+ * Like typeparam_lower_nested, and sets `*imprecise` (if non-NULL) when the
+ * constraint contains a construct whose exact lower bound could not be
+ * determined.
+ */
+ast_t* typeparam_lower_nested_ex(ast_t* typeparamref, bool* imprecise,
+  pass_opt_t* opt);
+
+/**
  * Like typeparam_lower_nested, for a type parameter inside a union in the lower
  * bounds of another one. `memo` starts as null and keeps which type parameters
  * have lower bounds, so that a check that follows a chain of them looks at each
- * only once. The caller frees it with alias_memo_free.
+ * only once. The caller frees it with alias_memo_free. If `imprecise` is not
+ * NULL, sets `*imprecise` when lower-bound presence or narrowing could not be
+ * determined exactly.
  */
 ast_t* typeparam_lower_inside(ast_t* typeparamref, alias_memo_t** memo,
-  pass_opt_t* opt);
+  bool* imprecise, pass_opt_t* opt);
 
 /**
  * The set of all refcaps that the constraint of a typeparamref allows, or

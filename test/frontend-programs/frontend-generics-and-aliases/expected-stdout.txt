@@ -119,5 +119,8 @@ value-with-a-union-in-its-constraint: 3
 value-with-a-union-in-its-constraint: 4
 value-with-a-union-in-its-constraint: 15
 value-with-a-union-in-its-constraint: 21
+transitive-interface-subtyping-union-constraint: 8 3
+transitive-interface-subtyping-cap-isect: 8 3
+transitive-interface-subtyping-empty-isect: 8 3
 generic-call-on-intersection-with-member-that-cannot-take-type-argument: any argument
 capability-on-alias-in-message: 5

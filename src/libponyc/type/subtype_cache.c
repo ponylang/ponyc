@@ -36,6 +36,7 @@ typedef struct subtype_cache_entry_t
   uint8_t fp_inline[FP_INLINE_SIZE];
   uint8_t* fp_heap;       // NULL when fingerprint fits in fp_inline
   bool result;
+  bool sound;             // recorded with sound_refutation active
   uint8_t kind;           // subtype_cache_kind_t or KEPT_*, narrowed for size
 } subtype_cache_entry_t;
 
@@ -292,8 +293,27 @@ static void fingerprint_node(ast_t* node)
       return;
     }
 
-    case TK_UNIONTYPE:
     case TK_ISECTTYPE:
+    {
+      uint32_t flags =
+        (ast_checkflag(node, AST_FLAG_MODIFIED_SUBJECT) ? 1u : 0u) |
+        (ast_checkflag(node, AST_FLAG_ALIASED_SUBJECT) ? 2u : 0u);
+      scratch_append_u32(flags);
+      ast_t* child = ast_child(node);
+      uint32_t count = 0;
+      for(ast_t* c = child; c != NULL; c = ast_sibling(c))
+        count++;
+      scratch_append_u32(count);
+
+      while(child != NULL)
+      {
+        fingerprint_node(child);
+        child = ast_sibling(child);
+      }
+      return;
+    }
+
+    case TK_UNIONTYPE:
     case TK_TUPLETYPE:
     {
       ast_t* child = ast_child(node);
@@ -471,19 +491,28 @@ bool subtype_cache_lookup(ast_t* sub, ast_t* super, uint8_t mode,
     return false;
 
   out->result = hit->result;
+  out->sound = hit->sound;
   out->kind = (subtype_cache_kind_t)hit->kind;
   return true;
 }
 
 
+// Why a kept answer isn't a definite one.
+#define KEPT_DEFINITE 0x0
+#define KEPT_EXPANSIVE 0x1
+#define KEPT_OTHER 0x2
+#define KEPT_REFUTATION 0x4
+
+
 // Adds an entry with the fingerprint that is in the scratch buffer.
 static void put_entry(subtype_cache_map_t* map, size_t hash, bool result,
-  uint8_t kind)
+  bool sound, uint8_t kind, bool preserve_displaced_kind)
 {
   subtype_cache_entry_t* entry = POOL_ALLOC(subtype_cache_entry_t);
   entry->hash = hash;
   entry->fp_len = fp_scratch_len;
   entry->result = result;
+  entry->sound = sound;
   entry->kind = kind;
 
   if(fp_scratch_len <= FP_INLINE_SIZE)
@@ -502,17 +531,32 @@ static void put_entry(subtype_cache_map_t* map, size_t hash, bool result,
   // on _put displacement.
   subtype_cache_entry_t* displaced = subtype_cache_map_put(map, entry);
   if(displaced != NULL)
+  {
+    if(!result && !sound && !displaced->result && displaced->sound)
+    {
+      if(displaced->kind == kind)
+      {
+        entry->sound = true;
+      }
+      else if(preserve_displaced_kind)
+      {
+        entry->sound = true;
+        entry->kind = displaced->kind;
+      }
+    }
+
     entry_free(displaced);
+  }
 }
 
 
 void subtype_cache_insert(ast_t* sub, ast_t* super, uint8_t mode,
-  bool result, subtype_cache_kind_t kind)
+  bool result, bool sound, subtype_cache_kind_t kind)
 {
   ensure_initialized();
 
   size_t hash = build_fingerprint(sub, super, mode);
-  put_entry(&cache, hash, result, (uint8_t)kind);
+  put_entry(&cache, hash, result, sound, (uint8_t)kind, false);
 }
 
 
@@ -574,11 +618,6 @@ bool subtype_kept_wants(size_t parts)
 }
 
 
-// Why a kept answer isn't a definite one.
-#define KEPT_EXPANSIVE 0x1
-#define KEPT_OTHER 0x2
-
-
 static size_t kept_fingerprint(ast_t* sub, ast_t* super, int tag)
 {
   pony_assert(kept_active);
@@ -619,6 +658,8 @@ bool subtype_kept_get(ast_t* sub, ast_t* super, int tag,
   answer->ok = hit->result;
   answer->expansive = (hit->kind & KEPT_EXPANSIVE) != 0;
   answer->other = (hit->kind & KEPT_OTHER) != 0;
+  answer->refutation = (hit->kind & KEPT_REFUTATION) != 0;
+  answer->sound = hit->sound;
   return true;
 }
 
@@ -626,9 +667,12 @@ bool subtype_kept_get(ast_t* sub, ast_t* super, int tag,
 void subtype_kept_add(ast_t* sub, ast_t* super, int tag,
   subtype_kept_t answer)
 {
-  uint8_t kind = (uint8_t)((answer.expansive ? KEPT_EXPANSIVE : 0) |
-    (answer.other ? KEPT_OTHER : 0));
-  put_entry(&kept, kept_fingerprint(sub, super, tag), answer.ok, kind);
+  uint8_t kind = (uint8_t)(
+    (answer.expansive ? KEPT_EXPANSIVE : KEPT_DEFINITE) |
+    (answer.other ? KEPT_OTHER : KEPT_DEFINITE) |
+    (answer.refutation ? KEPT_REFUTATION : KEPT_DEFINITE));
+  put_entry(&kept, kept_fingerprint(sub, super, tag), answer.ok, answer.sound,
+    kind, true);
   size_t bit = kept_defs_bit(sub, super);
   kept_defs[bit / 64] |= (uint64_t)1 << (bit % 64);
 }

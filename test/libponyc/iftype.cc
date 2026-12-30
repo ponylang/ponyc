@@ -22329,3 +22329,189 @@ TEST_F(IftypeTest, PartialCallInIftypeBranchOfUnprovidedTraitRejected)
   DO(check_info_count(1, 1));
   DO(check_frame_at_line(1, 5, "an error can be raised here"));
 }
+
+// Open iftype checks stay undecided during generic type-checking and resolve
+// to the expected branch on concrete instantiations; closed checks with
+// viewpoint-arrow intersections in constraint position (CHECK_CAP_EQ) stop as
+// indeterminate rather than definitely refuting.
+TEST_F(IftypeTest, OpenIftypePreservedAndClosedArrowIsectTransitive)
+{
+  const char* src =
+    "class val C\n"
+    "  fun id(): U8 => 1\n"
+    "class val D\n"
+    "interface val HasId[T: Any val]\n"
+    "  fun id(): T\n"
+    "primitive Check\n"
+    "  fun branch_u8[A: Any val](): (U8 | String) => \"no\"\n"
+    "  fun branch_u8[A: Any val](): U8 iftype A <: U8 => 1\n"
+    "  fun branch_u8[A: Any val](): String iftype A <: Any val => \"no\"\n"
+    "  fun open_mod[A: Any #any*, X: (A! & Any #send)](x: X): (U8 | String)\n"
+    "  =>\n"
+    "    iftype X <: U8 then x else \"no\" end\n"
+    "  fun open_mod[A: Any #any*, X: (A! & Any #send)](x: X): U8\n"
+    "    iftype X <: U8\n"
+    "  =>\n"
+    "    x\n"
+    "  fun open_mod[A: Any #any*, X: (A! & Any #send)](x: X): String\n"
+    "    iftype X <: String\n"
+    "  =>\n"
+    "    x\n"
+    "  fun open_union_iface[A: Any val, X: ((C | D) & HasId[A])](x: X): U8 =>\n"
+    "    iftype X <: C then\n"
+    "      let c: C = x\n"
+    "      c.id()\n"
+    "    else\n"
+    "      0\n"
+    "    end\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let a: U8 = Check.branch_u8[U8]()\n"
+    "    let b: String = Check.branch_u8[String]()\n"
+    "    let c: U8 = Check.open_mod[U8, U8](1)\n"
+    "    let d: String = Check.open_mod[String, String](\"s\")\n"
+    "    let e: U8 = Check.open_union_iface[U8, C](C)\n"
+    "    None\n";
+  DO(test_compile(src, "reach"));
+
+  TearDown();
+  SetUp();
+
+  // Viewpoint-arrow intersection in constraint position stops as indeterminate.
+  const char* arrow_eq_src =
+    "class Boxed\n"
+    "  new create() => None\n"
+    "interface val I1\n"
+    "  fun a(): U8\n"
+    "interface val I2\n"
+    "  fun b(): U8\n"
+    "interface I12\n"
+    "  fun a(): U8\n"
+    "  fun b(): U8\n"
+    "interface val GArr[T: Any #any]\n"
+    "  fun f[X: T](): U8\n"
+    "class val ImplArr\n"
+    "  fun f[X: I12 #read](): U8 => 1\n"
+    "interface val Large\n"
+    "  fun f[V: Boxed #read](x: ImplArr val):\n"
+    "    GArr[(V->I1 ref & V->I2 ref)] val\n"
+    "class val Impl\n"
+    "  fun f[V: Boxed #read](x: ImplArr val): ImplArr val => x\n"
+    "primitive Check\n"
+    "  fun test[A: Any val](): U8 =>\n"
+    "    iftype A <: Large val then 1 else 2 end\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    Check.test[Impl val]()\n";
+  DO(test_error(arrow_eq_src, "reach"));
+  ASSERT_EQ(errors_get_count(opt.check.errors), (size_t)1);
+  ASSERT_NE(nullptr, strstr(errors_get_first(opt.check.errors)->msg,
+    "cannot decide whether Impl val is a subtype of Large val"));
+
+  TearDown();
+  SetUp();
+
+  // Mixed nominal and viewpoint-arrow intersection (I1 #read & V->I2 ref) in
+  // constraint position stops as indeterminate under closed sound refutation
+  // in reachability rather than being silently refuted.
+  const char* partial_arrow_src =
+    "class Boxed\n"
+    "  new create() => None\n"
+    "interface val I1\n"
+    "  fun a(): U8\n"
+    "interface val I2\n"
+    "  fun b(): U8\n"
+    "interface I12\n"
+    "  fun a(): U8\n"
+    "  fun b(): U8\n"
+    "interface val GArr2[P: Any #any]\n"
+    "  fun f[X: (I1 #read & P)](): U8\n"
+    "class val ImplArr\n"
+    "  fun f[X: I12 #read](): U8 => 1\n"
+    "interface val Large\n"
+    "  fun f[V: Boxed #read](x: ImplArr val):\n"
+    "    GArr2[V->I2 ref] val\n"
+    "class val Impl\n"
+    "  fun f[V: Boxed #read](x: ImplArr val): ImplArr val => x\n"
+    "primitive Check\n"
+    "  fun test[A: Any val](): U8 =>\n"
+    "    iftype A <: Large val then 1 else 2 end\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    Check.test[Impl val]()\n";
+  DO(test_error(partial_arrow_src, "reach"));
+  ASSERT_EQ(errors_get_count(opt.check.errors), (size_t)1);
+  ASSERT_NE(nullptr, strstr(errors_get_first(opt.check.errors)->msg,
+    "cannot decide whether Impl val is a subtype of Large val"));
+
+  TearDown();
+  SetUp();
+
+  // When a nominal intersection member lacks a method and a non-nominal
+  // member (`others`) hits an expansive recursion stop (ISECT_PROVIDES_EXP),
+  // isect_member_missing records an expansive stop instead of definite false.
+  const char* isect_exp_src =
+    "trait val Plain\n"
+    "  fun a(): U8 => 1\n"
+    "interface RecF[T: Any val]\n"
+    "  fun box f[A: Any val](): RecF[(A, T)] box\n"
+    "interface Rec[T: Any val]\n"
+    "  fun a(): U8\n"
+    "  fun box f[A: Any val](): RecF[(A, T)] box\n"
+    "class SubRec\n"
+    "  fun box f[A: Any val](): SubRec box => this\n"
+    "class Holder[P: SubRec #read]\n"
+    "  let plain_t: Plain val\n"
+    "  let p_t: P\n"
+    "  let sup_t: Rec[U8] val\n"
+    "  new create(pl: Plain val, p: P, y: Rec[U8] val) =>\n"
+    "    plain_t = pl; p_t = p; sup_t = y\n";
+  DO(test_compile(isect_exp_src, "expr"));
+  {
+    ast_t* isect = ast_from(type_of("plain_t"), TK_ISECTTYPE);
+    ast_append(isect, ast_dup(type_of("plain_t")));
+    ast_append(isect, ast_dup(type_of("p_t")));
+    bool exp_stopped = false;
+    bool other_stopped = false;
+    bool ok = is_subtype_noting_stops(isect, type_of("sup_t"),
+      &exp_stopped, &other_stopped, &opt);
+    ast_free_unattached(isect);
+    ASSERT_FALSE(ok);
+    ASSERT_TRUE(exp_stopped);
+    ASSERT_FALSE(other_stopped);
+  }
+
+  TearDown();
+  SetUp();
+
+  // An or-guard whose un-split check fails with zero stops but whose clause
+  // check in is_x_sub_x_for_each_clause stops preserves the stop instead of
+  // restoring `after` (which has no stops).
+  const char* or_guard_stop_src =
+    "class val C1\n"
+    "interface val Rec[T: Any val]\n"
+    "  fun val f[A: Any val](): Rec[(A, T)] val\n"
+    "class val SubRec\n"
+    "  fun val f[A: Any val](): SubRec val => this\n"
+    "interface val Out[T: Any val]\n"
+    "  fun get(): T\n"
+    "primitive Check\n"
+    "  fun test[B: Any val](sub_out: Out[B] val,\n"
+    "    sup_out: (Out[C1 val] val | Out[Rec[U8] val] val)): U8\n"
+    "  => 0\n"
+    "  fun test[B: Any val](sub_out: Out[B] val,\n"
+    "    sup_out: (Out[C1 val] val | Out[Rec[U8] val] val)): U8\n"
+    "    iftype B <: C1 val or B <: SubRec val\n"
+    "  =>\n"
+    "    let or_sub: Out[B] val = sub_out\n"
+    "    let or_sup: (Out[C1 val] val | Out[Rec[U8] val] val) = sup_out\n"
+    "    1\n";
+  DO(test_compile(or_guard_stop_src, "expr"));
+  {
+    bool stopped = false;
+    bool ok = is_subtype_noting_guard(type_of("or_sub"), type_of("or_sup"),
+      &stopped, &opt);
+    ASSERT_FALSE(ok);
+    ASSERT_TRUE(stopped);
+  }
+}

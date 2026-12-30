@@ -10942,3 +10942,1398 @@ TEST_F(SubTypeTest, DropsOneMemberIndeterminateReverseSubtype)
     ASSERT_EQ(ast_childcount(if_type), (size_t)2);
   }
 }
+
+// Under closed sound refutation (is_subtype_noting_guard and
+// is_eqtype_exact_noting_guard), imprecise lower bounds, discarded union lower
+// bounds, cap-set dependent chains, capset_cover widening, uninhabited
+// union-branch intersections, and uncallable struct constraints record an
+// indeterminate stop rather than definite false, while plain nominal and
+// unconstrained supertype parameters remain definite false.
+TEST_F(SubTypeTest, ClosedRefutationIsSoundForNarrowedSuperTypeparam)
+{
+  const char* src =
+    "trait val T1\n"
+    "trait val T2\n"
+    "trait val T3\n"
+    "trait TCap\n"
+    "struct SStruct\n"
+    "  var v: U8 = 0\n"
+    "class CPlain\n"
+    "class val C is (T1 & T2)\n"
+    "class val COnlyT1 is T1\n"
+    "class val D is T1\n"
+    "type AnyAlias is Any\n"
+    "class val Box[T: Any #any]\n"
+    "interface val IPlain\n"
+    "  fun f[A: C val](x: D val): A\n"
+    "interface val IUnconstrained\n"
+    "  fun f[A: Any #any](x: D val): A\n"
+    "interface val IBareAnyAlias\n"
+    "  fun f[A: #any](x: D val): A!\n"
+    "interface val IAnyAliasMod\n"
+    "  fun f[A: AnyAlias #any](x: D val): A!\n"
+    "interface val IIsect\n"
+    "  fun f[A: ((C | D) & T2)](x: C): A\n"
+    "interface val ICapIsect\n"
+    "  fun f[A: (C #any & Any val)](x: C): A\n"
+    "interface val IUnionEqSame\n"
+    "  fun f[B: C val, A: (C val | B)](x: Box[C]): Box[A]\n"
+    "interface val IUnionEqDiff\n"
+    "  fun f[A: (C val | D val)](x: Box[C]): Box[A]\n"
+    "interface val ITransitive\n"
+    "  fun f[B: ((C val | D val) & T2 val), A: B](x: C val): A\n"
+    "interface val IIntermAlias\n"
+    "  fun f[B: (CPlain iso | CPlain ref), A: (B! | CPlain tag)]\n"
+    "    (x: CPlain tag): A\n"
+    "interface val ICapDepSub\n"
+    "  fun f[Z: CPlain #read, Y: Z](z: Z): Y\n"
+    "interface val ICapDepSubSame\n"
+    "  fun f[Z: CPlain #read, Y: Z](z: Z): Z\n"
+    "interface val ICapDepEq\n"
+    "  fun f[Z: CPlain #read, Y: Z](z: Box[Z]): Box[Y]\n"
+    "interface val IMod\n"
+    "  fun f[A: CPlain iso](x: CPlain tag): A!\n"
+    "interface val ICapCover\n"
+    "  fun f[A: (TCap #any & (Any ref | Any val))](a: A):\n"
+    "    (TCap ref | TCap val)\n"
+    "interface val IUninhabitedBranch\n"
+    "  fun f[A: (COnlyT1 val | D val), X: ((A & T2 val) | T3 val)]\n"
+    "    (x: X): T3 val\n"
+    "interface val IStructMethod\n"
+    "  fun f[A: SStruct ref](): U8\n"
+    "class val SPlain\n"
+    "  fun f[A: C val](x: D val): D val => x\n"
+    "class val SUnconstrained\n"
+    "  fun f[A: Any #any](x: D val): D val => x\n"
+    "class val SBareAnyAlias\n"
+    "  fun f[A: #any](x: D val): D val => x\n"
+    "class val SAnyAliasMod\n"
+    "  fun f[A: AnyAlias #any](x: D val): D val => x\n"
+    "class val SIsect\n"
+    "  fun f[A: ((C | D) & T2)](x: C): C => x\n"
+    "class val SCapIsect\n"
+    "  fun f[A: (C #any & Any val)](x: C): C => x\n"
+    "class val SUnionEqSame\n"
+    "  fun f[B: C val, A: (C val | B)](x: Box[C]): Box[C] => x\n"
+    "class val SUnionEqDiff\n"
+    "  fun f[A: (C val | D val)](x: Box[C]): Box[C] => x\n"
+    "class val STransitive\n"
+    "  fun f[B: ((C val | D val) & T2 val), A: B](x: C val): C val => x\n"
+    "class val SIntermAlias\n"
+    "  fun f[B: (CPlain iso | CPlain ref), A: (B! | CPlain tag)]\n"
+    "    (x: CPlain tag): CPlain tag\n"
+    "  => x\n"
+    "class val SCapDepSub\n"
+    "  fun f[Z: CPlain #read, Y: Z](z: Z): Z => z\n"
+    "class val SCapDepEq\n"
+    "  fun f[Z: CPlain #read, Y: Z](z: Box[Z]): Box[Z] => z\n"
+    "class val SMod\n"
+    "  fun f[A: CPlain iso](x: CPlain tag): CPlain tag => x\n"
+    "class val SCapCover\n"
+    "  fun f[A: (TCap #any & (Any ref | Any val))](a: A): A => a\n"
+    "class val SUninhabitedBranch\n"
+    "  fun f[A: (COnlyT1 val | D val), X: ((A & T2 val) | T3 val)]\n"
+    "    (x: X): X => x\n"
+    "class val SStructMethod\n"
+    "  fun f[A: SStruct ref](): String => \"no\"\n"
+    "class Holder\n"
+    "  let p_s: SPlain val = SPlain\n"
+    "  let p_i: IPlain val\n"
+    "  let u_s: SUnconstrained val = SUnconstrained\n"
+    "  let u_i: IUnconstrained val\n"
+    "  let ba_s: SBareAnyAlias val = SBareAnyAlias\n"
+    "  let ba_i: IBareAnyAlias val\n"
+    "  let aa_s: SAnyAliasMod val = SAnyAliasMod\n"
+    "  let aa_i: IAnyAliasMod val\n"
+    "  let is_s: SIsect val = SIsect\n"
+    "  let is_i: IIsect val\n"
+    "  let cs_s: SCapIsect val = SCapIsect\n"
+    "  let cs_i: ICapIsect val\n"
+    "  let ues_s: SUnionEqSame val = SUnionEqSame\n"
+    "  let ues_i: IUnionEqSame val\n"
+    "  let ued_s: SUnionEqDiff val = SUnionEqDiff\n"
+    "  let ued_i: IUnionEqDiff val\n"
+    "  let tr_s: STransitive val = STransitive\n"
+    "  let tr_i: ITransitive val\n"
+    "  let ia_s: SIntermAlias val = SIntermAlias\n"
+    "  let ia_i: IIntermAlias val\n"
+    "  let cds_s: SCapDepSub val = SCapDepSub\n"
+    "  let cds_i: ICapDepSub val\n"
+    "  let cds_same_i: ICapDepSubSame val\n"
+    "  let cde_s: SCapDepEq val = SCapDepEq\n"
+    "  let cde_i: ICapDepEq val\n"
+    "  let mod_s: SMod val = SMod\n"
+    "  let mod_i: IMod val\n"
+    "  let cc_s: SCapCover val = SCapCover\n"
+    "  let cc_i: ICapCover val\n"
+    "  let ub_s: SUninhabitedBranch val = SUninhabitedBranch\n"
+    "  let ub_i: IUninhabitedBranch val\n"
+    "  let st_s: SStructMethod val = SStructMethod\n"
+    "  let st_i: IStructMethod val\n"
+    "  new create(p: IPlain val, u: IUnconstrained val,\n"
+    "    ba: IBareAnyAlias val, aa: IAnyAliasMod val, is': IIsect val,\n"
+    "    cs: ICapIsect val, ues: IUnionEqSame val, ued: IUnionEqDiff val,\n"
+    "    tr: ITransitive val, ia: IIntermAlias val, cds: ICapDepSub val,\n"
+    "    cds_same: ICapDepSubSame val, cde: ICapDepEq val, m: IMod val,\n"
+    "    cc: ICapCover val, ub: IUninhabitedBranch val,\n"
+    "    st: IStructMethod val)\n"
+    "  =>\n"
+    "    p_i = p; u_i = u; ba_i = ba; aa_i = aa; is_i = is'; cs_i = cs\n"
+    "    ues_i = ues; ued_i = ued; tr_i = tr; ia_i = ia; cds_i = cds\n"
+    "    cds_same_i = cds_same; cde_i = cde; mod_i = m; cc_i = cc; ub_i = ub\n"
+    "    st_i = st\n";
+
+  TEST_COMPILE(src);
+
+  auto check = [&](const char* s, const char* i, bool expect_stopped)
+  {
+    // Verify with subtype_kept active that plain is_subtype does not poison
+    // subsequent closed sound_refutation queries on the same pair, and that
+    // sound_refutation results reuse cleanly in the reverse order.
+    subtype_kept_start(0);
+    EXPECT_FALSE(is_subtype(type_of(s), type_of(i), NULL, &opt))
+      << s << " <: " << i;
+    bool stopped = false;
+    bool ok = is_subtype_noting_guard(type_of(s), type_of(i), &stopped, &opt);
+    EXPECT_FALSE(ok) << s << " <: " << i;
+    EXPECT_EQ(expect_stopped, stopped) << s << " <: " << i;
+    subtype_kept_stop();
+
+    subtype_kept_start(0);
+    stopped = false;
+    ok = is_subtype_noting_guard(type_of(s), type_of(i), &stopped, &opt);
+    EXPECT_FALSE(ok) << s << " <: " << i;
+    EXPECT_EQ(expect_stopped, stopped) << s << " <: " << i;
+    EXPECT_FALSE(is_subtype(type_of(s), type_of(i), NULL, &opt))
+      << s << " <: " << i;
+    subtype_kept_stop();
+  };
+
+  // Plain nominal, unconstrained, #any!, and AnyAlias! remain definite false.
+  check("p_s", "p_i", false);
+  check("u_s", "u_i", false);
+  check("ba_s", "ba_i", false);
+  check("aa_s", "aa_i", false);
+
+  // Narrowed intersection, transitive chain, modified B! inside union, and
+  // cap-set dependent Z: C #read / Y: Z (both sub and eq) stop as indeterminate
+  // under sound refutation.
+  check("is_s", "is_i", true);
+  check("tr_s", "tr_i", true);
+  check("ia_s", "ia_i", true);
+  check("cds_s", "cds_i", true);
+  check("cde_s", "cde_i", true);
+
+  // Capset_cover widening ({ref, val} -> #read), uninhabited union-branch
+  // intersection under CHECK_CAP_SUB, and uncallable struct constraints must
+  // stop as indeterminate under sound refutation.
+  check("cc_s", "cc_i", true);
+  check("ub_s", "ub_i", true);
+  check("st_s", "st_i", true);
+
+  // Exact lower bounds are proved directly rather than stopped.
+  {
+    bool stopped = false;
+    ASSERT_TRUE(is_subtype_noting_guard(type_of("cs_s"), type_of("cs_i"),
+      &stopped, &opt));
+    ASSERT_FALSE(stopped);
+    ASSERT_TRUE(is_subtype_noting_guard(type_of("mod_s"), type_of("mod_i"),
+      &stopped, &opt));
+    ASSERT_FALSE(stopped);
+  }
+
+  // Pure union (C val | B) with B: C val under CHECK_CAP_EQ drops the union
+  // lower bound without proving it holds, so sound refutation stops;
+  // (C val | D val) has a definite mismatch and stays definite false.
+  check("ues_s", "ues_i", true);
+  check("ued_s", "ued_i", false);
+
+  // is_eqtype_exact_noting_guard also enables closed sound refutation (here
+  // ICapDepSub <: ICapDepSubSame holds while the reverse stops on Z <: Y).
+  {
+    bool stopped = false;
+    ASSERT_FALSE(is_eqtype_exact_noting_guard(type_of("cds_same_i"),
+      type_of("cds_i"), &stopped, &opt));
+    ASSERT_TRUE(stopped);
+  }
+}
+
+// Closed concrete_rules_out inside an open outer subtype query enables sound
+// refutation locally, so an open outer query cannot rule out a concrete union
+// member whose closed subtype check against an interface is indeterminate.
+TEST_F(SubTypeTest, ClosedConcreteRulesOutInsideOpenQueryEnablesSoundRefutation)
+{
+  const char* src =
+    "trait val T1\n"
+    "trait val T2\n"
+    "class val C is (T1 & T2)\n"
+    "class val D is T1\n"
+    "interface val Large\n"
+    "  fun f[A: ((C | D) & T2)](x: C): A\n"
+    "class val CC[T: Any val]\n"
+    "  fun f[A: ((C | D) & T2)](x: C): A => error\n"
+    "class val DD\n"
+    "  fun f[A: ((C | D) & T2)](x: C): C => x\n"
+    "primitive P\n"
+    "  fun bad[T: Any val, X: ((CC[T] val | DD val) & Large val)](x: X):\n"
+    "    CC[T] val\n"
+    "  =>\n"
+    "    x\n";
+  TEST_ERRORS_1(src, "function body isn't the result type");
+}
+
+// Closed sound refutation stops as indeterminate on uninhabited or imprecise
+// constraint, bound, capability, and viewpoint shapes, while unconstrained
+// chains and inhabited failing choices stay definite false.
+TEST_F(SubTypeTest, ClosedSoundRefutationEdgeCases)
+{
+  const char* src =
+    "trait val T1\n"
+    "trait val T2\n"
+    "trait val T3\n"
+    "class CPlain\n"
+    "class DPlain\n"
+    "class EPlain\n"
+    "class val C is (T1 & T2)\n"
+    "  fun id(): U8 => 1\n"
+    "class val D is T1\n"
+    "class D2 is T2\n"
+    "class Boxed\n"
+    "  new create() => None\n"
+    "class BoxRec[T: Any #any] is T3\n"
+    "interface HasCreate\n"
+    "  new create()\n"
+    "type Id[T: Any #any] is T\n"
+    "type AliasB is ((Any ref | Any val) & Any val)\n"
+    "type Outer[T: Any #any] is (AliasB | T)\n"
+    "type RecArrow[T: Any #any] is (T | BoxRec[RecArrow[T]] ref)\n"
+    "interface val HasId[T: Any val]\n"
+    "  fun id(): T\n"
+    "interface IRef\n"
+    "  fun ref m(): U8\n"
+    "interface val I1\n"
+    "  fun a(): U8\n"
+    "interface val I2\n"
+    "  fun b(): U8\n"
+    "interface I12\n"
+    "  fun a(): U8\n"
+    "  fun b(): U8\n"
+    // Uninhabited CHECK_CAP_SUB intersections (whole and per-choice) and
+    // pre_boundary_local_refutes.
+    "interface val IUninhabSingle\n"
+    "  fun f[X: ((C val & D val) | T3 val)](x: X): T3 val\n"
+    "class val SUninhabSingle\n"
+    "  fun f[X: ((C val & D val) | T3 val)](x: X): X => x\n"
+    "interface val IUninhabCap\n"
+    "  fun f[X: (((CPlain ref | DPlain box) & (DPlain ref | CPlain box)) |\n"
+    "    T3 val)](x: X): T3 val\n"
+    "class val SUninhabCap\n"
+    "  fun f[X: (((CPlain ref | DPlain box) & (DPlain ref | CPlain box)) |\n"
+    "    T3 val)](x: X): X => x\n"
+    "interface val IUninhabTuple[T: Any #any]\n"
+    "  fun f[X: ((T & C val) | T3 val)](x: X): T3 val\n"
+    "class val SUninhabTuple[T: Any #any]\n"
+    "  fun f[X: ((T & C val) | T3 val)](x: X): X => x\n"
+    "interface val IUninhabPreBound\n"
+    "  fun f[X: ((C val & D val) | IRef ref)](x: X): IRef ref\n"
+    "class val SUninhabPreBound\n"
+    "  fun f[X: ((C val & D val) | IRef ref)](x: X): X => x\n"
+    "interface val IPerChoiceCap\n"
+    "  fun f[X: ((D2 ref | T3 val) & (T2 val | EPlain ref))](x: X): T3 val\n"
+    "class val SPerChoiceCap\n"
+    "  fun f[X: (D2 ref | T3 val)](x: X): X => x\n"
+    "interface val IPerChoiceTuple[P1: Any #any, P2: Any #any]\n"
+    "  fun f[X: ((P1 | T3 val) & (T2 val | P2))](x: X): T3 val\n"
+    "class val SPerChoiceTuple[P1: Any #any]\n"
+    "  fun f[X: (P1 | T3 val)](x: X): X => x\n"
+    "interface val IPerChoiceInhab\n"
+    "  fun f[X: ((D2 val | T3 val) & (T2 val | EPlain val))](x: X): T3 val\n"
+    "class val SPerChoiceInhab\n"
+    "  fun f[X: (D2 val | T3 val)](x: X): X => x\n"
+    // Arrows, uninhabited intersections/unions, and B! that may collapse to
+    // one concrete type.
+    "interface val IConcrGen[W: Any #any]\n"
+    "  fun f[X: W](): U8\n"
+    "class val SConcrGen\n"
+    "  fun f[X: (C val | C val)](): U8 => 1\n"
+    "interface val IConcrArrowV\n"
+    "  fun f[V: HasCreate val, B: (C ref | C val)](x: SConcrGen val):\n"
+    "    IConcrGen[V->B] val\n"
+    "class val SConcrArrowV\n"
+    "  fun f[V: HasCreate val, B: (C ref | C val)](x: SConcrGen val):\n"
+    "    SConcrGen val => x\n"
+    "interface val IConcrArrowVal\n"
+    "  fun f[B: (C ref | C val)](x: SConcrGen val): IConcrGen[val->B] val\n"
+    "class val SConcrArrowVal\n"
+    "  fun f[B: (C ref | C val)](x: SConcrGen val): SConcrGen val => x\n"
+    "interface val IConcrUninhabIsect[T: Any #any]\n"
+    "  fun f[X: ((T & T2 val) | C val)](): U8\n"
+    "class val SConcrUninhabIsect\n"
+    "  fun f[X: (C val | C val)](): U8 => 1\n"
+    "interface val IConcrUninhabUnion\n"
+    "  fun f[X: ((C val & T2 val) | (D val & T2 val))](): U8\n"
+    "class val SConcrUninhabUnion\n"
+    "  fun f[X: (C val | C val)](): U8 => 1\n"
+    "interface val IConcrModTp\n"
+    "  fun f[B: (CPlain iso | CPlain tag), X: B!](): U8\n"
+    "class val SConcrModTp\n"
+    "  fun f[B: (CPlain iso | CPlain tag),\n"
+    "    X: (CPlain tag | CPlain tag)](): U8\n"
+    "  => 1\n"
+    "interface val IConcrModTpDup\n"
+    "  fun f[B: (CPlain iso | CPlain tag), Y: B!, Z1: Y, Z2: Y,\n"
+    "    X: (Z1 | Z2)](): U8\n"
+    "class val SConcrModTpDup\n"
+    "  fun f[B: (CPlain iso | CPlain tag), Y: B!, Z1: Y, Z2: Y,\n"
+    "    X: (CPlain tag | CPlain tag)](): U8\n"
+    "  => 1\n"
+    // Speculative alias-keep rollback preserves narrowing imprecision.
+    "interface val IKeptAlias\n"
+    "  fun f[T: C #read, A: Outer[T]](a: A): C box\n"
+    "class val SKeptAlias\n"
+    "  fun f[T: C #read, A: Outer[T]](a: A): A => a\n"
+    // Alias reaching a type parameter whose constraint is a union.
+    "interface val IAliasUnion\n"
+    "  fun f[E: C val, B: (C val | E), A: Id[B]](x: C val): A\n"
+    "class val SAliasUnion\n"
+    "  fun f[E: C val, B: (C val | E), A: Id[B]](x: C val): C val => x\n"
+    // Uninhabited cap-incompatible intersection constraint is vacuous.
+    "interface val IVacuousCapIsect[T: Any #any]\n"
+    "  fun f[X: (T & T2 box)](x: X): T3 val\n"
+    "class val SVacuousCapIsect[T: Any #any]\n"
+    "  fun f[X: (T & T2 box)](x: X): X => x\n"
+    // Cap-set dependent chain Z: CPlain #read, Y: Z against union and alias.
+    "interface val ICapDepUnion\n"
+    "  fun f[Z: CPlain #read, Y: Z](z: Z): (Y | D val)\n"
+    "class val SCapDepUnion\n"
+    "  fun f[Z: CPlain #read, Y: Z](z: Z): Z => z\n"
+    "interface val ICapDepAlias\n"
+    "  fun f[Z: CPlain #read, Y: Z](z: Z): Id[Y]\n"
+    "class val SCapDepAlias\n"
+    "  fun f[Z: CPlain #read, Y: Z](z: Z): Z => z\n"
+    // Unconstrained chain [B, Y: B] remains definite false.
+    "interface val IUnconsChain\n"
+    "  fun f[B, Y: B](x: D val): Y\n"
+    "class val SUnconsChain\n"
+    "  fun f[B, Y: B](x: D val): D val => x\n"
+    // Viewpoint-arrow intersections in CHECK_CAP_EQ constraint position.
+    "interface val GArr[T: Any #any]\n"
+    "  fun f[X: T](): U8\n"
+    "class val ImplArr\n"
+    "  fun f[X: I12 #read](): U8 => 1\n"
+    "interface val IArrowEq\n"
+    "  fun f[V: Boxed #read](x: ImplArr val):\n"
+    "    GArr[(V->I1 ref & V->I2 ref)] val\n"
+    "class val SArrowEq\n"
+    "  fun f[V: Boxed #read](x: ImplArr val): ImplArr val => x\n"
+    "interface val GArr2[P: Any #any]\n"
+    "  fun f[X: (I1 #read & P)](): U8\n"
+    "interface val IArrowPartialEq\n"
+    "  fun f[V: Boxed #read](x: ImplArr val):\n"
+    "    GArr2[V->I2 ref] val\n"
+    "class val SArrowPartialEq\n"
+    "  fun f[V: Boxed #read](x: ImplArr val): ImplArr val => x\n"
+    // Disjoint viewpoint-arrow intersection (V->CPlain ref & V->DPlain ref).
+    "interface val IArrowDisjointG[P1: Any #any, P2: Any #any]\n"
+    "  fun f[X: ((P1 & P2) | T3 val)](x: X): T3 val\n"
+    "class val SArrowDisjointG\n"
+    "  fun f[X: T3 val](x: X): T3 val => x\n"
+    "interface val IArrowDisjoint\n"
+    "  fun f[V: Boxed #read](x: SArrowDisjointG val):\n"
+    "    IArrowDisjointG[V->CPlain ref, V->DPlain ref] val\n"
+    "class val SArrowDisjoint\n"
+    "  fun f[V: Boxed #read](x: SArrowDisjointG val):\n"
+    "    SArrowDisjointG val => x\n"
+    // Multi-member viewpoint-arrow intersection with distinct traits.
+    "interface val IArrowMultiG[P1: Any #any*, P2: Any #any]\n"
+    "  fun f[X: (P1 & P2)](x: X): T3 val\n"
+    "interface val IArrowMulti\n"
+    "  fun f[V: Boxed #read](x: SArrowDisjointG val):\n"
+    "    IArrowMultiG[V->T1 ref, V->T2 ref] val\n"
+    "class val SArrowMulti\n"
+    "  fun f[V: Boxed #read](x: SArrowDisjointG val):\n"
+    "    SArrowDisjointG val => x\n"
+    // Tuple intersected with non-top viewpoint arrow is uninhabited.
+    "interface val IArrowTuple\n"
+    "  fun f[V: Boxed #read](x: SArrowDisjointG val):\n"
+    "    IArrowDisjointG[(CPlain val, DPlain val), V->EPlain ref] val\n"
+    "class val SArrowTuple\n"
+    "  fun f[V: Boxed #read](x: SArrowDisjointG val):\n"
+    "    SArrowDisjointG val => x\n"
+    // Tuple, arrow, and aliased-typeparam narrowing loss in apply_cap.
+    "interface val ITupleNarrow[P: Any #any]\n"
+    "  fun f[X: (P & Any val)](x: X): (CPlain val, DPlain val)\n"
+    "class val STupleNarrow[P: Any #any]\n"
+    "  fun f[X: P](x: X): X => x\n"
+    "interface val IArrowNarrowG[P: Any #any]\n"
+    "  fun f[X: (P & Any val)](x: X): CPlain val\n"
+    "class val SArrowNarrowG[P: Any #any]\n"
+    "  fun f[X: (P & Any val)](x: X): X => x\n"
+    "interface val IArrowNarrow\n"
+    "  fun f[V: Boxed #read](x: SArrowNarrowG[V->CPlain ref] val):\n"
+    "    IArrowNarrowG[V->CPlain ref] val\n"
+    "class val SArrowNarrow\n"
+    "  fun f[V: Boxed #read](x: SArrowNarrowG[V->CPlain ref] val):\n"
+    "    SArrowNarrowG[V->CPlain ref] val => x\n"
+    "interface val IAliasCoverNarrow\n"
+    "  fun f[B: T1 #any, A: (B! | CPlain box), X: (A & Any box)](x: X):\n"
+    "    T1 box\n"
+    "class val SAliasCoverNarrow\n"
+    "  fun f[B: T1 #any, A: (B! | CPlain box), X: (A & Any box)](x: X): X\n"
+    "  => x\n"
+    // Recursive arrow with uninhabited branch under fails_without_caps.
+    "interface val IRecArrow\n"
+    "  fun f[V: Boxed #read, T: ((CPlain ref & DPlain ref) | T3 box)]\n"
+    "    (x: V->RecArrow[T]): T3 box\n"
+    "class val SRecArrow\n"
+    "  fun f[V: Boxed #read, T: ((CPlain ref & DPlain ref) | T3 box)]\n"
+    "    (x: V->RecArrow[T]): V->RecArrow[T] => x\n"
+    // Imprecise typeparam-cap narrowing under CHECK_CAP_EQ.
+    "interface val IImpTpCap\n"
+    "  fun f[A: (CPlain iso | DPlain box), X: (A! & Any box)](x: X): A\n"
+    "class val SImpTpCap\n"
+    "  fun f[A: (CPlain iso | DPlain box), X: A](x: X): A => x\n"
+    // Open concrete_rules_out pair inside a closed interface comparison.
+    "interface val IOpenConcrete\n"
+    "  fun f[A: Any val, X: ((C | D) & HasId[A])](x: X): C\n"
+    "class val SOpenConcrete\n"
+    "  fun f[A: Any val, X: ((C | D) & HasId[A])](x: X): X => x\n"
+    // Bare lambda constraint cannot take any valid type argument.
+    "interface val IBareLam\n"
+    "  fun f[A: @{(): None} val](): U8\n"
+    "class val SBareLam\n"
+    "  fun f[A: @{(): None} val](): String => \"no\"\n"
+    // Modified type parameter through alias, tuple, and arrow lower bounds.
+    "interface val ILowerModTp\n"
+    "  fun f[B: (CPlain iso | CPlain tag), A: Id[B!]](x: CPlain tag): A\n"
+    "class val SLowerModTp\n"
+    "  fun f[B: (CPlain iso | CPlain tag), A: Id[B!]](x: CPlain tag):\n"
+    "    CPlain tag\n"
+    "  => x\n"
+    "interface val ILowerTuple[T: Any #any]\n"
+    "  fun f[A: T](x: (C val, C val)): A\n"
+    "class val SLowerTuple[T: Any #any]\n"
+    "  fun f[A: T](x: (C val, C val)): (C val, C val) => x\n"
+    "interface val ILowerArrowG[T: Any #any]\n"
+    "  fun f[A: T](x: C val): A\n"
+    "class val SLowerArrowG[T: Any #any]\n"
+    "  fun f[A: T](x: C val): C val => x\n"
+    "interface val ILowerArrow\n"
+    "  fun f[V: HasCreate #read](x: SLowerArrowG[V->C ref] val):\n"
+    "    ILowerArrowG[V->C ref] val\n"
+    "class val SLowerArrow\n"
+    "  fun f[V: HasCreate #read](x: SLowerArrowG[V->C ref] val):\n"
+    "    SLowerArrowG[V->C ref] val => x\n"
+    // cap_series_eph_only narrowing (A: T1 #send*, B: (A! & Any val)) vs
+    // non-narrowing negative control (B: (A! & Any #any)).
+    "interface val ISmallEph\n"
+    "  fun f[A: T1 #send*, B: (T1 #send & Any val)](b: B): T1 val\n"
+    "interface val ILargeEph\n"
+    "  fun f[A: T1 #send*, B: (A! & Any val)](b: B): T1 val\n"
+    "class val SEph\n"
+    "  fun f[A: T1 #send*, B: Any #any](b: B): B => consume b\n"
+    "interface val ILargeEphExact\n"
+    "  fun f[A: T1 #send*, B: (A! & Any #any)](b: B): C val\n"
+    "class val SEphExact\n"
+    "  fun f[A: T1 #send*, B: Any #any](b: B): B => consume b\n"
+    // Unexpanded typeparam intersections in constraint_fits (both uninhabited
+    // shapes, transitivity, and inhabited negative control).
+    "interface val ISmallUninhabTp\n"
+    "  fun f[A: (C val & T1 val), B: (D2 val & T2 val),\n"
+    "    X: T3 val](x: X): T3 val\n"
+    "interface val ILargeUninhabTp\n"
+    "  fun f[A: (C val & T1 val), B: (D2 val & T2 val),\n"
+    "    X: ((A & B) | T3 val)](x: X): T3 val\n"
+    "class val SUninhabTp\n"
+    "  fun f[A: (C val & T1 val), B: (D2 val & T2 val),\n"
+    "    X: ((A & B) | T3 val)](x: X): X => x\n"
+    "interface val ILargeUninhabTpOne\n"
+    "  fun f[A: (C val & T1 val), X: ((A & D2 val) | T3 val)](x: X): T3 val\n"
+    "class val SUninhabTpOne\n"
+    "  fun f[A: (C val & T1 val), X: ((A & D2 val) | T3 val)](x: X): X => x\n"
+    "interface val IInhabTpPair\n"
+    "  fun f[A: (C val & T1 val), B: (C val & T2 val),\n"
+    "    X: ((A & B) | T3 val)](x: X): T3 val\n"
+    "class val SInhabTpPair\n"
+    "  fun f[A: (C val & T1 val), B: (C val & T2 val),\n"
+    "    X: ((A & B) | T3 val)](x: X): X => x\n"
+    // Tuple + top-type arrow in choice_fits returns FITS_SOME_UNCERTAIN
+    // (same CAPSET_ANY_STAR on both members so limit_constraint_caps stays
+    // exact and only choice_fits's has_skipped_member triggers).
+    "interface val ITupleTopArrow\n"
+    "  fun f[V: Boxed #read, U: CPlain #any*, W: DPlain #any*]\n"
+    "    (x: SArrowDisjointG val): IArrowMultiG[(U, W), V->Any ref] val\n"
+    "class val STupleTopArrow\n"
+    "  fun f[V: Boxed #read, U: CPlain #any*, W: DPlain #any*]\n"
+    "    (x: SArrowDisjointG val): SArrowDisjointG val\n"
+    "  => x\n"
+    // Negative control: Z: T1 #read, Y: Z stays definite false (no concrete
+    // lower bound on T1).
+    "interface val ICapDepTrait\n"
+    "  fun f[Z: T1 #read, Y: Z](z: Z): Y\n"
+    "class val SCapDepTrait\n"
+    "  fun f[Z: T1 #read, Y: Z](z: Z): Z => z\n"
+    // #any* narrowed by #send* in apply_cap_to_single.
+    "interface val IAnyStarNarrow\n"
+    "  fun f[B: T1 #any*](): B ?\n"
+    // typeparam_lower_inside returning NULL with imprecision inside a union
+    // when outer lower_bound(A val) succeeds with lower_imprecise == false
+    // and method_fits(f) returns FITS_SOME (no masking by
+    // group_fails_if_callable).
+    "interface val ILowerInsideImp\n"
+    "  fun f[B: (CPlain iso | DPlain ref),\n"
+    "    A: (B | CPlain val)](x: CPlain val): A val\n"
+    "class val SLowerInsideImp\n"
+    "  fun f[B: (CPlain iso | DPlain ref),\n"
+    "    A: (B | CPlain val)](x: CPlain val): CPlain val => x\n"
+    // Duplicate recursive alias in union stays expansive-only stop.
+    "interface val RecExp[T: Any val]\n"
+    "  fun val m[A: Any val](): RecExp[(A, T)] val\n"
+    "class val SubRecExp\n"
+    "  fun a(): U8 => 1\n"
+    "  fun val m[A: Any val](): SubRecExp val => this\n"
+    "type RecExpAlias is ((RecExp[U8] val & I1 val) |\n"
+    "  BoxRec[RecExpAlias] ref)\n"
+    "class ExpAliasHolder[A: SubRecExp val]\n"
+    "  let ead_a: A\n"
+    "  let ead_al: RecExpAlias\n"
+    "  new create(a: A, al: RecExpAlias) => ead_a = a; ead_al = al\n"
+    "class Holder\n"
+    "  let us_s: SUninhabSingle val = SUninhabSingle\n"
+    "  let us_i: IUninhabSingle val\n"
+    "  let uc_s: SUninhabCap val = SUninhabCap\n"
+    "  let uc_i: IUninhabCap val\n"
+    "  let ut_s: SUninhabTuple[(U8, U8)] val = SUninhabTuple[(U8, U8)]\n"
+    "  let ut_i: IUninhabTuple[(U8, U8)] val\n"
+    "  let up_s: SUninhabPreBound val = SUninhabPreBound\n"
+    "  let up_i: IUninhabPreBound val\n"
+    "  let pc_s: SPerChoiceCap val = SPerChoiceCap\n"
+    "  let pc_i: IPerChoiceCap val\n"
+    "  let pt_s: SPerChoiceTuple[(U8, U8)] val = SPerChoiceTuple[(U8, U8)]\n"
+    "  let pt_i: IPerChoiceTuple[(U8, U8), (U8, U8, U8)] val\n"
+    "  let pi_s: SPerChoiceInhab val = SPerChoiceInhab\n"
+    "  let pi_i: IPerChoiceInhab val\n"
+    "  let av_s: SConcrArrowV val = SConcrArrowV\n"
+    "  let av_i: IConcrArrowV val\n"
+    "  let ab_s: SConcrArrowVal val = SConcrArrowVal\n"
+    "  let ab_i: IConcrArrowVal val\n"
+    "  let ui_s: SConcrUninhabIsect val = SConcrUninhabIsect\n"
+    "  let ui_i: IConcrUninhabIsect[T1 ref] val\n"
+    "  let uu_s: SConcrUninhabUnion val = SConcrUninhabUnion\n"
+    "  let uu_i: IConcrUninhabUnion val\n"
+    "  let mt_s: SConcrModTp val = SConcrModTp\n"
+    "  let mt_i: IConcrModTp val\n"
+    "  let md_s: SConcrModTpDup val = SConcrModTpDup\n"
+    "  let md_i: IConcrModTpDup val\n"
+    "  let ka_s: SKeptAlias val = SKeptAlias\n"
+    "  let ka_i: IKeptAlias val\n"
+    "  let au_s: SAliasUnion val = SAliasUnion\n"
+    "  let au_i: IAliasUnion val\n"
+    "  let vc_s: SVacuousCapIsect[T1 ref] val = SVacuousCapIsect[T1 ref]\n"
+    "  let vc_i: IVacuousCapIsect[T1 ref] val\n"
+    "  let du_s: SCapDepUnion val = SCapDepUnion\n"
+    "  let du_i: ICapDepUnion val\n"
+    "  let da_s: SCapDepAlias val = SCapDepAlias\n"
+    "  let da_i: ICapDepAlias val\n"
+    "  let ch_s: SUnconsChain val = SUnconsChain\n"
+    "  let ch_i: IUnconsChain val\n"
+    "  let ae_s: SArrowEq val = SArrowEq\n"
+    "  let ae_i: IArrowEq val\n"
+    "  let ap_s: SArrowPartialEq val = SArrowPartialEq\n"
+    "  let ap_i: IArrowPartialEq val\n"
+    "  let ad_s: SArrowDisjoint val = SArrowDisjoint\n"
+    "  let ad_i: IArrowDisjoint val\n"
+    "  let am_s: SArrowMulti val = SArrowMulti\n"
+    "  let am_i: IArrowMulti val\n"
+    "  let at_s: SArrowTuple val = SArrowTuple\n"
+    "  let at_i: IArrowTuple val\n"
+    "  let tn_s: STupleNarrow[((CPlain ref | CPlain val),\n"
+    "    (DPlain ref | DPlain val))] val =\n"
+    "    STupleNarrow[((CPlain ref | CPlain val), (DPlain ref | DPlain val))]\n"
+    "  let tn_i: ITupleNarrow[((CPlain ref | CPlain val),\n"
+    "    (DPlain ref | DPlain val))] val\n"
+    "  let an_s: SArrowNarrow val = SArrowNarrow\n"
+    "  let an_i: IArrowNarrow val\n"
+    "  let ac_s: SAliasCoverNarrow val = SAliasCoverNarrow\n"
+    "  let ac_i: IAliasCoverNarrow val\n"
+    "  let ra_s: SRecArrow val = SRecArrow\n"
+    "  let ra_i: IRecArrow val\n"
+    "  let it_s: SImpTpCap val = SImpTpCap\n"
+    "  let it_i: IImpTpCap val\n"
+    "  let oc_s: SOpenConcrete val = SOpenConcrete\n"
+    "  let oc_i: IOpenConcrete val\n"
+    "  let bl_s: SBareLam val = SBareLam\n"
+    "  let bl_i: IBareLam val\n"
+    "  let lm_s: SLowerModTp val = SLowerModTp\n"
+    "  let lm_i: ILowerModTp val\n"
+    "  let lt_s: SLowerTuple[(C val, C val)] val =\n"
+    "    SLowerTuple[(C val, C val)]\n"
+    "  let lt_i: ILowerTuple[(C val, C val)] val\n"
+    "  let la_s: SLowerArrow val = SLowerArrow\n"
+    "  let la_i: ILowerArrow val\n"
+    "  let eph_s: SEph val = SEph\n"
+    "  let eph_sm: ISmallEph val\n"
+    "  let eph_lg: ILargeEph val\n"
+    "  let epx_s: SEphExact val = SEphExact\n"
+    "  let epx_i: ILargeEphExact val\n"
+    "  let utp_s: SUninhabTp val = SUninhabTp\n"
+    "  let utp_sm: ISmallUninhabTp val\n"
+    "  let utp_lg: ILargeUninhabTp val\n"
+    "  let ut1_s: SUninhabTpOne val = SUninhabTpOne\n"
+    "  let ut1_i: ILargeUninhabTpOne val\n"
+    "  let itp_s: SInhabTpPair val = SInhabTpPair\n"
+    "  let itp_i: IInhabTpPair val\n"
+    "  let tta_s: STupleTopArrow val = STupleTopArrow\n"
+    "  let tta_i: ITupleTopArrow val\n"
+    "  let cdt_s: SCapDepTrait val = SCapDepTrait\n"
+    "  let cdt_i: ICapDepTrait val\n"
+    "  let asn_i: IAnyStarNarrow val\n"
+    "  let lii_s: SLowerInsideImp val = SLowerInsideImp\n"
+    "  let lii_i: ILowerInsideImp val\n"
+    "  new create(us: IUninhabSingle val, uc: IUninhabCap val,\n"
+    "    ut: IUninhabTuple[(U8, U8)] val, up: IUninhabPreBound val,\n"
+    "    pc: IPerChoiceCap val,\n"
+    "    pt: IPerChoiceTuple[(U8, U8), (U8, U8, U8)] val,\n"
+    "    pi: IPerChoiceInhab val, av: IConcrArrowV val,\n"
+    "    ab: IConcrArrowVal val, ui: IConcrUninhabIsect[T1 ref] val,\n"
+    "    uu: IConcrUninhabUnion val, mt: IConcrModTp val,\n"
+    "    md: IConcrModTpDup val, ka: IKeptAlias val, au: IAliasUnion val,\n"
+    "    vc: IVacuousCapIsect[T1 ref] val, du: ICapDepUnion val,\n"
+    "    da: ICapDepAlias val, ch: IUnconsChain val, ae: IArrowEq val,\n"
+    "    ap: IArrowPartialEq val, ad: IArrowDisjoint val,\n"
+    "    am: IArrowMulti val, at: IArrowTuple val,\n"
+    "    tn: ITupleNarrow[((CPlain ref | CPlain val),\n"
+    "      (DPlain ref | DPlain val))] val,\n"
+    "    an: IArrowNarrow val, ac: IAliasCoverNarrow val, ra: IRecArrow val,\n"
+    "    it: IImpTpCap val, oc: IOpenConcrete val, bl: IBareLam val,\n"
+    "    lm: ILowerModTp val, lt: ILowerTuple[(C val, C val)] val,\n"
+    "    la: ILowerArrow val, esm: ISmallEph val, elg: ILargeEph val,\n"
+    "    epx: ILargeEphExact val, usm: ISmallUninhabTp val,\n"
+    "    ulg: ILargeUninhabTp val, ut1: ILargeUninhabTpOne val,\n"
+    "    itp: IInhabTpPair val, tta: ITupleTopArrow val,\n"
+    "    cdt: ICapDepTrait val, asn: IAnyStarNarrow val,\n"
+    "    lii: ILowerInsideImp val)\n"
+    "  =>\n"
+    "    us_i = us; uc_i = uc; ut_i = ut; up_i = up; pc_i = pc; pt_i = pt\n"
+    "    pi_i = pi; av_i = av; ab_i = ab; ui_i = ui; uu_i = uu; mt_i = mt\n"
+    "    md_i = md; ka_i = ka; au_i = au; vc_i = vc; du_i = du; da_i = da\n"
+    "    ch_i = ch; ae_i = ae; ap_i = ap; ad_i = ad; am_i = am; at_i = at\n"
+    "    tn_i = tn; an_i = an; ac_i = ac; ra_i = ra; it_i = it; oc_i = oc\n"
+    "    bl_i = bl; lm_i = lm; lt_i = lt; la_i = la; eph_sm = esm\n"
+    "    eph_lg = elg; epx_i = epx; utp_sm = usm; utp_lg = ulg; ut1_i = ut1\n"
+    "    itp_i = itp; tta_i = tta; cdt_i = cdt; asn_i = asn; lii_i = lii\n";
+
+  TEST_COMPILE(src);
+
+  auto check = [&](const char* s, const char* i, bool expect_stopped)
+  {
+    ASSERT_FALSE(is_subtype(type_of(s), type_of(i), NULL, &opt))
+      << s << " <: " << i;
+    bool stopped = false;
+    bool ok = is_subtype_noting_guard(type_of(s), type_of(i), &stopped, &opt);
+    ASSERT_FALSE(ok) << s << " <: " << i;
+    ASSERT_EQ(expect_stopped, stopped) << s << " <: " << i;
+  };
+
+  auto check_true = [&](const char* s, const char* i)
+  {
+    ASSERT_TRUE(is_subtype(type_of(s), type_of(i), NULL, &opt))
+      << s << " <: " << i;
+    bool stopped = false;
+    ASSERT_TRUE(is_subtype_noting_guard(type_of(s), type_of(i), &stopped, &opt))
+      << s << " <: " << i;
+    ASSERT_FALSE(stopped) << s << " <: " << i;
+  };
+
+  check("us_s", "us_i", true);
+  check("uc_s", "uc_i", true);
+  check("ut_s", "ut_i", true);
+  check("up_s", "up_i", true);
+  check("pc_s", "pc_i", true);
+  check("pt_s", "pt_i", true);
+  check("pi_s", "pi_i", false);
+  check("av_s", "av_i", true);
+  check("ab_s", "ab_i", true);
+  check("ui_s", "ui_i", true);
+  check("uu_s", "uu_i", true);
+  check("mt_s", "mt_i", true);
+  check("md_s", "md_i", true);
+  check("ka_s", "ka_i", true);
+  check("au_s", "au_i", true);
+  // Uninhabited (T1 ref & T2 box) constraint makes the method vacuous.
+  check_true("vc_s", "vc_i");
+  check("du_s", "du_i", true);
+  check("da_s", "da_i", true);
+  check("ch_s", "ch_i", false);
+  check("ae_s", "ae_i", true);
+  check("ap_s", "ap_i", true);
+  // Disjoint viewpoint-arrow and tuple-arrow intersections are uninhabited.
+  check_true("ad_s", "ad_i");
+  check("am_s", "am_i", true);
+  check_true("at_s", "at_i");
+  check("tn_s", "tn_i", true);
+  check("an_s", "an_i", true);
+  // Direct check that typeparam_upper_nested_ex flags TK_ARROW narrowing loss
+  // independent of choice_fits.
+  {
+    ast_t* an_def = (ast_t*)ast_data(type_of("an_i"));
+    ast_t* an_f = ast_get(an_def, stringtab(opt.strtab, "f"));
+    ast_t* an_ret = ast_childidx(an_f, 4);
+    ast_t* g_def = (ast_t*)ast_data(an_ret);
+    ast_t* g_f = reify_method_def(ast_get(g_def, stringtab(opt.strtab, "f")),
+      ast_childidx(g_def, 1), ast_childidx(an_ret, 2), &opt);
+    ast_t* x_param = ast_child(ast_childidx(g_f, 3));
+    ast_t* x_type = ast_childidx(x_param, 1);
+    bool imp = false;
+    ast_t* ub = typeparam_upper_nested_ex(x_type, &imp, &opt);
+    bool has_ub = (ub != NULL);
+    ast_free_unattached(ub);
+    ast_free_unattached(g_f);
+    ASSERT_TRUE(has_ub);
+    ASSERT_TRUE(imp);
+  }
+  check("ac_s", "ac_i", true);
+  check("ra_s", "ra_i", true);
+  // CHECK_CAP_IGNORE on an uninhabited intersection stops under sound
+  // refutation.
+  {
+    ast_t* isect = ast_from(type_of("us_s"), TK_ISECTTYPE);
+    ast_append(isect, ast_dup(type_of("ch_s")));
+    ast_append(isect, ast_dup(type_of("us_s")));
+    bool stopped = false;
+    bool ok = is_subtype_ignore_cap_noting_guard(isect, type_of("ch_i"),
+      &stopped, &opt);
+    ast_free_unattached(isect);
+    ASSERT_FALSE(ok);
+    ASSERT_TRUE(stopped);
+  }
+  check("it_s", "it_i", true);
+  check("oc_s", "oc_i", true);
+  check("bl_s", "bl_i", true);
+  check("lm_s", "lm_i", true);
+  check("lt_s", "lt_i", true);
+  check("la_s", "la_i", true);
+  check_true("eph_s", "eph_sm");
+  check_true("eph_sm", "eph_lg");
+  check("eph_s", "eph_lg", true);
+  check("epx_s", "epx_i", false);
+  check_true("utp_s", "utp_sm");
+  check_true("utp_sm", "utp_lg");
+  check("utp_s", "utp_lg", true);
+  check("ut1_s", "ut1_i", true);
+  check("itp_s", "itp_i", false);
+  check("tta_s", "tta_i", true);
+  check("cdt_s", "cdt_i", false);
+  // Direct check that apply_cap_to_single flags #any* narrowed by #send*.
+  {
+    ast_t* asn_def = (ast_t*)ast_data(type_of("asn_i"));
+    ast_t* asn_f = ast_get(asn_def, stringtab(opt.strtab, "f"));
+    ast_t* b_copy = ast_dup(ast_childidx(asn_f, 4));
+    type_set_start_cap(b_copy, TK_CAP_SEND_STAR);
+    bool imp = false;
+    ast_t* ub = typeparam_upper_nested_ex(b_copy, &imp, &opt);
+    bool has_ub = (ub != NULL);
+    ast_free_unattached(ub);
+    ast_free_unattached(b_copy);
+    ASSERT_TRUE(has_ub);
+    ASSERT_TRUE(imp);
+  }
+  check("lii_s", "lii_i", true);
+  {
+    ast_t* dup_union = ast_from(type_of("ead_al"), TK_UNIONTYPE);
+    ast_append(dup_union, ast_dup(type_of("ead_al")));
+    ast_append(dup_union, ast_dup(type_of("ead_al")));
+    bool exp_stopped = false;
+    bool other_stopped = false;
+    bool ok = is_subtype_noting_stops(type_of("ead_a"), dup_union,
+      &exp_stopped, &other_stopped, &opt);
+    ast_free_unattached(dup_union);
+    ASSERT_FALSE(ok);
+    ASSERT_TRUE(exp_stopped);
+    ASSERT_FALSE(other_stopped);
+  }
+}
+
+// Positive-result invariance: enabling closed sound_refutation never turns a
+// valid subtype (is_subtype == true) into indeterminate, and never turns an
+// invalid subtype (is_subtype == false) into true.
+TEST_F(SubTypeTest, ClosedSoundRefutationPreservesPositiveResults)
+{
+  std::string src =
+    "trait val T1\n"
+    "trait val T2\n"
+    "trait val T3\n"
+    "interface val I1\n"
+    "  fun a(): U8\n"
+    "interface val I2\n"
+    "  fun b(): U8\n"
+    "interface val I12\n"
+    "  fun a(): U8\n"
+    "  fun b(): U8\n"
+    "interface HasCreate\n"
+    "  new create()\n"
+    "interface val InnerI\n"
+    "  fun h[Z: C #read, Y: Z](z: Z): (Y | E val)\n"
+    "interface val InnerSup\n"
+    "  fun h[Z: C #read, Y: Z](z: Z): (Z | E val)\n"
+    "interface val Rec[T: Any val]\n"
+    "  fun val r[A: Any val](): Rec[(A, T)] val\n"
+    "interface val InnerRecI\n"
+    "  fun h[Z: C #read, Y: Z](z: Z): (Y | E val)\n"
+    "  fun val r[A: Any val](): Rec[(A, U8)] val\n"
+    "trait val InnerT\n"
+    "  fun h[Z: C #read, Y: Z](z: Z): Z => z\n"
+    "  fun val r[A: Any val](): InnerT val => this\n"
+    "interface val ConcrI\n"
+    "  fun k[X: ((C val | D val) & T2 val)](): U8\n"
+    "trait val ConcrT\n"
+    "  fun k[X: (C val | C val)](): U8 => 1\n"
+    "interface val IArgEq[T: Any val]\n"
+    "  fun g(): T\n"
+    "class val C is (T1 & T2 & T3 & InnerT & ConcrT)\n"
+    "  fun id(): U8 => 1\n"
+    "  fun g(): InnerSup val => C\n"
+    "class val F is (T1 & T2 & T3 & InnerT & ConcrT)\n"
+    "  fun id(): U8 => 2\n"
+    "  fun g(): InnerSup val => F\n"
+    "class val D is T1\n"
+    "class val E\n"
+    "interface val HasId[T: Any val]\n"
+    "  fun id(): T\n"
+    "type Narrow[A: Any val] is (A & T2 val)\n";
+
+  for(int i = 0; i < 66; i++)
+    src += "class val M" + std::to_string(i) + "\n";
+
+  src += "type BigU is (C val";
+  for(int i = 0; i < 66; i++)
+    src += " | M" + std::to_string(i) + " val";
+  src += ")\n";
+
+  src +=
+    // Outer BOUNDS_OVERFLOWED with child intersection Narrow[A] <: T3 val.
+    "interface val IOver\n"
+    "  fun f[A: (C val | D val), Big: BigU, X: (Narrow[A] & Big)](): U8\n"
+    "class val SOver\n"
+    "  fun f[A: (C val | D val), Big: BigU, X: T3 val](): U8 => 0\n"
+    // Non-expansive sound_refutation stop on Y before distributed_isect_sub_x.
+    "interface val IDist\n"
+    "  fun f[Y: (T1 #any & (Any ref | Any val)),\n"
+    "    X: ((C #read | D #read) & T2 #read & Y)](x: X): C box\n"
+    "class val SDist\n"
+    "  fun f[Y: (T1 #any & (Any ref | Any val)),\n"
+    "    X: ((C #read | D #read) & T2 #read & Y)](x: X): X => x\n"
+    // Open concrete_rules_out stop before expand_isect_bounds.
+    "interface val IBound\n"
+    "  fun f[A: (C val | E val), B: Any val,\n"
+    "    X: ((C val | D val) & A & HasId[B])](x: X): C val\n"
+    "class val SBound\n"
+    "  fun f[A: (C val | E val), B: Any val,\n"
+    "    X: ((C val | D val) & A & HasId[B])](x: X): X => x\n"
+    // members_check_end + REFUTED_TAG_REFUTATION_STOPPED do not block union
+    // distribution when a duplicate member fails only via sound_refutation.
+    "interface val IMemPos\n"
+    "  fun f[X: (InnerT val & InnerT val & (C val | F val | D val) &\n"
+    "    T2 val)](x: X): (InnerI val | C val | F val)\n"
+    "class val SMemPos\n"
+    "  fun f[X: (InnerT val & InnerT val & (C val | F val | D val) &\n"
+    "    T2 val)](x: X): X => x\n"
+    // typeparam_constructable_agrees refutation stop does not block
+    // distribution.
+    "interface val IConcrPos\n"
+    "  fun f[X: (ConcrT val & (C val | F val | D val) & T2 val)](x: X):\n"
+    "    (ConcrI val | C val | F val)\n"
+    "class val SConcrPos\n"
+    "  fun f[X: (ConcrT val & (C val | F val | D val) & T2 val)](x: X):\n"
+    "    X => x\n"
+    // interface_typeargs_equal refutation stop does not block distribution.
+    "interface val IArgEqPos\n"
+    "  fun f[X: (IArgEq[InnerSup val] val & (C val | F val | D val) &\n"
+    "    T2 val)](x: X): (IArgEq[InnerI val] val | C val | F val)\n"
+    "class val SArgEqPos\n"
+    "  fun f[X: (IArgEq[InnerSup val] val & (C val | F val | D val) &\n"
+    "    T2 val)](x: X): X => x\n"
+    // is_arrow_sub_x falls back to arrow_parts_fit after a refutation stop.
+    "interface val IArrPos\n"
+    "  fun f[V: (HasCreate #read & (Any ref | Any val))](x: V->InnerT ref):\n"
+    "    (InnerI box | InnerT ref | InnerT val)\n"
+    "class val SArrPos\n"
+    "  fun f[V: (HasCreate #read & (Any ref | Any val))](x: V->InnerT ref):\n"
+    "    V->InnerT ref\n"
+    "  => x\n"
+    // Conjunction precedence (REF > EXP) in is_x_sub_isect_members (both
+    // member orders) and members_check_end does not escalate to search stop.
+    "interface val IConjRE\n"
+    "  fun f[X: (InnerT val & (C val | F val | D val) & T2 val)](x: X):\n"
+    "    ((InnerI val & Rec[U8] val) | C val | F val)\n"
+    "class val SConjRE\n"
+    "  fun f[X: (InnerT val & (C val | F val | D val) & T2 val)](x: X): X =>\n"
+    "    x\n"
+    "interface val IConjER\n"
+    "  fun f[X: (InnerT val & (C val | F val | D val) & T2 val)](x: X):\n"
+    "    ((Rec[U8] val & InnerI val) | C val | F val)\n"
+    "class val SConjER\n"
+    "  fun f[X: (InnerT val & (C val | F val | D val) & T2 val)](x: X): X =>\n"
+    "    x\n"
+    "interface val IConjMem\n"
+    "  fun f[X: (InnerT val & (C val | F val | D val) & T2 val)](x: X):\n"
+    "    (InnerRecI val | C val | F val)\n"
+    "class val SConjMem\n"
+    "  fun f[X: (InnerT val & (C val | F val | D val) & T2 val)](x: X): X =>\n"
+    "    x\n"
+    // Disjunction precedence (EXP > REF) in isect_type_provides(TK_ISECTTYPE).
+    "class val OkTag\n"
+    "interface val RecM[T: Any val]\n"
+    "  fun val m[A: Any val](): (RecM[(A, T)] val | InnerI val | OkTag val)\n"
+    "interface val IExpRefTarget\n"
+    "  fun b(): U8\n"
+    "  fun val m[A: Any val](): (RecM[(A, U8)] val | InnerI val | OkTag val)\n"
+    "trait val ProvideB\n"
+    "  fun tag b(): U8 => 1\n"
+    "interface val ExpM\n"
+    "  fun val m[A: Any val](): (ExpM val | OkTag val)\n"
+    "interface val RefM\n"
+    "  fun val m[A: Any val](): (InnerT val | OkTag val)\n"
+    "class val COk is (T1 & T2 & ProvideB)\n"
+    "  fun val m[A: Any val](): OkTag val => OkTag\n"
+    "interface val IExpRefDisj\n"
+    "  fun f[X: (ProvideB val & ExpM val & RefM val & (COk val | D val) &\n"
+    "    T2 val)](x: X): IExpRefTarget val\n"
+    "class val SExpRefDisj\n"
+    "  fun f[X: (ProvideB val & ExpM val & RefM val & (COk val | D val) &\n"
+    "    T2 val)](x: X): X => x\n"
+    // Disjunction precedence in isect_parts_sub_x (members REF -> distributed
+    // EXP, and union-super distributed EXP -> members NO).
+    "interface val IExpRefDist\n"
+    "  fun f[X: (ProvideB val & RefM val & (ExpM val | D val) &\n"
+    "    T2 val)](x: X): IExpRefTarget val\n"
+    "class val SExpRefDist\n"
+    "  fun f[X: (ProvideB val & RefM val & (ExpM val | D val) &\n"
+    "    T2 val)](x: X): X => x\n"
+    "interface val IExpUnion\n"
+    "  fun f[X: (ProvideB val & (ExpM val | D val) & T2 val)](x: X):\n"
+    "    (IExpRefTarget val | String val)\n"
+    "class val SExpUnion\n"
+    "  fun f[X: (ProvideB val & (ExpM val | D val) & T2 val)](x: X): X => x\n"
+    // constraint_fits disjunction precedence (FITS_SOME_UNCERTAIN >
+    // FITS_UNKNOWN): a choice with sound_uncertain prevents a sibling
+    // base_uncertain choice (Rec[U8] expansive stop in concrete_rules_out)
+    // from escalating into search_guard_stops.
+    "interface val IGCF[P: Any #any, Q: Any #any]\n"
+    "  fun k[Z: (((C val & P) | (T1 #read & Q)) & Any #read)](): U8\n"
+    "trait val ConcrCF\n"
+    "  fun k[Z: T3 val](): U8 => 1\n"
+    "class val CCF is (T1 & T2 & T3 & ConcrCF)\n"
+    "class val FCF is (T1 & T2 & T3 & ConcrCF)\n"
+    "interface val ICFDisj\n"
+    "  fun f[V: HasCreate #read,\n"
+    "    X: (ConcrCF val & (CCF val | FCF val | D val) & T2 val)](x: X):\n"
+    "    (IGCF[Rec[U8] val, V->T1 ref] val | CCF val | FCF val)\n"
+    "class val SCFDisj\n"
+    "  fun f[V: HasCreate #read,\n"
+    "    X: (ConcrCF val & (CCF val | FCF val | D val) & T2 val)](x: X): X\n"
+    "  => x\n"
+    // isect_member_missing ISECT_PROVIDES_INDET uses refutation stop, not
+    // search_guard_stops, preserving distribution under CHECK_CAP_SUB.
+    // IndetAlias (#send) vs written nominals (#read) overlap at val
+    // (inhabited) while having no lowest cap, forcing c->from.nominals
+    // fallback with IndetAlias in others; BigU (> DISTRIBUTE_MAX) makes
+    // method_fits return FITS_UNKNOWN so IndetOther.g returns
+    // ISECT_PROVIDES_INDET.
+    "interface IndetOther\n"
+    "  fun tag g[A: (BigU & BigU & T2 val)](): (U8 | String)\n"
+    "type IndetAlias is IndetOther\n"
+    "interface IIndetTarget\n"
+    "  fun tag b(): U8\n"
+    "  fun tag g[A: (BigU & BigU & T2 val)](): U8\n"
+    "class CIndet is (T1 & T2 & ProvideB)\n"
+    "  fun tag g[A: (BigU & BigU & T2 val)](): U8 => 1\n"
+    "interface val ImBounds[P: ProvideB #read, T: T2 #read,\n"
+    "  U: (CIndet #read | D #read), A: IndetAlias #send]\n"
+    // Positive-result invariance when isect_member_missing sees
+    // flatten_skipped alongside a BOUNDS_MAX-overflowing typeparam member.
+    "interface val IFlatSkipPos\n"
+    "  fun f[A: ((C val | D val) & T2 val), X: BigU,\n"
+    "    Z: (Any #any & Any #read), W: (A & X & Z)](x: W): HasId[U8] tag\n"
+    "class val SFlatSkipPos\n"
+    "  fun f[A: ((C val | D val) & T2 val), X: BigU,\n"
+    "    Z: (Any #any & Any #read), W: (A & X & Z)](x: W): W => x\n"
+    // Types for direct isect_parts_sub_x CHECK_CAP_SUB check.
+    "class Holder\n"
+    "  let bf_ce: (C val | E val) = C\n"
+    "  let bf_d: D val = D\n"
+    "  let bf_i1: I1 val\n"
+    "  let bf_i2: I2 val\n"
+    "  let bf_sup: (I12 val | String val) = \"\"\n"
+    "  let ov_s: SOver val = SOver\n"
+    "  let ov_i: IOver val\n"
+    "  let ds_s: SDist val = SDist\n"
+    "  let ds_i: IDist val\n"
+    "  let bn_s: SBound val = SBound\n"
+    "  let bn_i: IBound val\n"
+    "  let mp_s: SMemPos val = SMemPos\n"
+    "  let mp_i: IMemPos val\n"
+    "  let cp_s: SConcrPos val = SConcrPos\n"
+    "  let cp_i: IConcrPos val\n"
+    "  let ep_s: SArgEqPos val = SArgEqPos\n"
+    "  let ep_i: IArgEqPos val\n"
+    "  let ap_s: SArrPos val = SArrPos\n"
+    "  let ap_i: IArrPos val\n"
+    "  let re_s: SConjRE val = SConjRE\n"
+    "  let re_i: IConjRE val\n"
+    "  let er_s: SConjER val = SConjER\n"
+    "  let er_i: IConjER val\n"
+    "  let cm_s: SConjMem val = SConjMem\n"
+    "  let cm_i: IConjMem val\n"
+    "  let xd_s: SExpRefDisj val = SExpRefDisj\n"
+    "  let xd_i: IExpRefDisj val\n"
+    "  let xdt_s: SExpRefDist val = SExpRefDist\n"
+    "  let xdt_i: IExpRefDist val\n"
+    "  let xu_s: SExpUnion val = SExpUnion\n"
+    "  let xu_i: IExpUnion val\n"
+    "  let im_b: ImBounds[ProvideB val, T2 val,\n"
+    "    CIndet val, IndetOther val] val\n"
+    "  let im_sup: IIndetTarget tag = CIndet\n"
+    "  let fs_s: SFlatSkipPos val = SFlatSkipPos\n"
+    "  let fs_i: IFlatSkipPos val\n"
+    "  let cf_s: SCFDisj val = SCFDisj\n"
+    "  let cf_i: ICFDisj val\n"
+    "  new create(ov: IOver val, ds: IDist val, bn: IBound val,\n"
+    "    mp: IMemPos val, cp: IConcrPos val, ep: IArgEqPos val,\n"
+    "    ap: IArrPos val, re: IConjRE val, er: IConjER val,\n"
+    "    cm: IConjMem val, xd: IExpRefDisj val, xdt: IExpRefDist val,\n"
+    "    xu: IExpUnion val,\n"
+    "    ib: ImBounds[ProvideB val, T2 val, CIndet val, IndetOther val] val,\n"
+    "    fs: IFlatSkipPos val, cf: ICFDisj val, i1: I1 val, i2: I2 val)\n"
+    "  =>\n"
+    "    ov_i = ov; ds_i = ds; bn_i = bn; mp_i = mp; cp_i = cp\n"
+    "    ep_i = ep; ap_i = ap; re_i = re; er_i = er; cm_i = cm\n"
+    "    xd_i = xd; xdt_i = xdt; xu_i = xu; im_b = ib; fs_i = fs\n"
+    "    cf_i = cf; bf_i1 = i1; bf_i2 = i2\n";
+
+  TEST_COMPILE(src.c_str());
+
+  auto check_both_true = [&](const char* s, const char* i)
+  {
+    bool plain = is_subtype(type_of(s), type_of(i), NULL, &opt);
+    bool stopped = false;
+    bool sound = is_subtype_noting_guard(type_of(s), type_of(i), &stopped,
+      &opt);
+    ASSERT_TRUE(plain) << s << " <: " << i << " (sound=" << sound
+      << ", stopped=" << stopped << ")";
+    ASSERT_TRUE(sound) << s << " <: " << i << " (stopped=" << stopped << ")";
+    ASSERT_FALSE(stopped) << s << " <: " << i;
+  };
+
+  check_both_true("ov_s", "ov_i");
+  check_both_true("ds_s", "ds_i");
+  check_both_true("bn_s", "bn_i");
+  check_both_true("mp_s", "mp_i");
+  check_both_true("cp_s", "cp_i");
+  check_both_true("ep_s", "ep_i");
+  check_both_true("ap_s", "ap_i");
+  check_both_true("re_s", "re_i");
+  check_both_true("er_s", "er_i");
+  check_both_true("cm_s", "cm_i");
+  check_both_true("fs_s", "fs_i");
+  check_both_true("cf_s", "cf_i");
+
+  // isect_member_missing ISECT_PROVIDES_INDET uses refutation stop, not
+  // search_guard_stops, so distributed_isect_sub_x still runs and proves true.
+  {
+    ast_t* ib_def = (ast_t*)ast_data(type_of("im_b"));
+    ast_t* tps = ast_childidx(ib_def, 1);
+    ast_t* p_tp = ast_child(tps);
+    ast_t* t_tp = ast_sibling(p_tp);
+    ast_t* u_tp = ast_sibling(t_tp);
+    ast_t* a_tp = ast_sibling(u_tp);
+    ast_t* im_sub = ast_from(ast_childidx(p_tp, 1), TK_ISECTTYPE);
+    ast_append(im_sub, ast_dup(ast_childidx(p_tp, 1)));
+    ast_append(im_sub, ast_dup(ast_childidx(a_tp, 1)));
+    ast_append(im_sub, ast_dup(ast_childidx(u_tp, 1)));
+    ast_append(im_sub, ast_dup(ast_childidx(t_tp, 1)));
+    bool plain = is_subtype(im_sub, type_of("im_sup"), NULL, &opt);
+    bool stopped = false;
+    bool sound = is_subtype_noting_guard(im_sub, type_of("im_sup"), &stopped,
+      &opt);
+    ast_free_unattached(im_sub);
+    ASSERT_TRUE(plain);
+    ASSERT_TRUE(sound);
+    ASSERT_FALSE(stopped);
+  }
+
+  // Disjunction EXP > REF: both is_subtype and is_subtype_noting_stops return
+  // false with a pure expansive stop (REF must not mask EXP or leak `other`).
+  auto check_pure_exp = [&](const char* s, const char* i)
+  {
+    ASSERT_FALSE(is_subtype(type_of(s), type_of(i), NULL, &opt))
+      << s << " <: " << i;
+    bool exp_stopped = false;
+    bool other_stopped = false;
+    bool sound = is_subtype_noting_stops(type_of(s), type_of(i),
+      &exp_stopped, &other_stopped, &opt);
+    ASSERT_FALSE(sound) << s << " <: " << i;
+    ASSERT_TRUE(exp_stopped) << s << " <: " << i;
+    ASSERT_FALSE(other_stopped) << s << " <: " << i;
+  };
+  check_pure_exp("xd_s", "xd_i");
+  check_pure_exp("xdt_s", "xdt_i");
+  check_pure_exp("xu_s", "xu_i");
+
+  // Direct CHECK_CAP_SUB check: ((C val | E val) & D val & I1 val & I2 val)
+  // <: (I12 val | String val) is false under is_subtype and must remain false
+  // under is_subtype_noting_guard (stopped == true).
+  {
+    ast_t* bf_sub = ast_from(type_of("bf_ce"), TK_ISECTTYPE);
+    ast_append(bf_sub, ast_dup(type_of("bf_ce")));
+    ast_append(bf_sub, ast_dup(type_of("bf_d")));
+    ast_append(bf_sub, ast_dup(type_of("bf_i1")));
+    ast_append(bf_sub, ast_dup(type_of("bf_i2")));
+    bool plain = is_subtype(bf_sub, type_of("bf_sup"), NULL, &opt);
+    bool stopped = false;
+    bool sound = is_subtype_noting_guard(bf_sub, type_of("bf_sup"), &stopped,
+      &opt);
+    ast_free_unattached(bf_sub);
+    ASSERT_FALSE(plain);
+    ASSERT_FALSE(sound);
+    ASSERT_TRUE(stopped);
+  }
+}
+
+// Exceeding BOUNDS_MAX (65 union members in a type-parameter bound inside an
+// intersection) under closed sound refutation records an indeterminate stop
+// instead of returning definite false.
+TEST_F(SubTypeTest, ClosedBoundsMaxOverflowUnderSoundRefutation)
+{
+  std::string src = "trait val T2\nclass val C0 is T2\n";
+
+  for(int i = 1; i < 65; i++)
+    src += "class val C" + std::to_string(i) + "\n";
+
+  src += "type BigU is (C0";
+
+  for(int i = 1; i < 65; i++)
+    src += " | C" + std::to_string(i);
+
+  src += ")\n"
+    "interface val IBig\n"
+    "  fun f[A: BigU, X: (A & T2 val)](x: X): C0 val\n"
+    "class val SBig\n"
+    "  fun f[A: BigU, X: (A & T2 val)](x: X): X => x\n"
+    "class Holder\n"
+    "  let s: SBig val = SBig\n"
+    "  let i: IBig val\n"
+    "  new create(i': IBig val) => i = i'\n";
+
+  TEST_COMPILE(src.c_str());
+
+  ASSERT_FALSE(is_subtype(type_of("s"), type_of("i"), NULL, &opt));
+  bool stopped = false;
+  ASSERT_FALSE(is_subtype_noting_guard(type_of("s"), type_of("i"), &stopped,
+    &opt));
+  ASSERT_TRUE(stopped);
+}
+
+// Regression tests for CHECK_CAP_SUB capability narrowing, tuple-element
+// cap imprecision under CHECK_CAP_EQ, unordered isect_lowest_cap,
+// isect_is_inhabited_exact BOUNDS_UNTRIED union-in-isect, and
+// isect_member_missing ISECT_PROVIDES_REF_INDET under closed sound refutation.
+TEST_F(SubTypeTest, ClosedSoundRefutationCapNarrowingAndTupleBounds)
+{
+  const char* src =
+    "trait T1\n"
+    "trait T2\n"
+    "trait T3\n"
+    "class C is (T1 & T2)\n"
+    "class D2 is T2\n"
+    "class E\n"
+    "interface I1\n"
+    "  fun box m1(): U8\n"
+    "interface I2\n"
+    "  fun box m2(): U8\n"
+    "interface I3\n"
+    "  fun box m3(): U8\n"
+    "interface ISuper\n"
+    "  fun box m1(): U8\n"
+    "  fun box m2(): U8\n"
+    "interface val Plain1\n"
+    "  fun tag a(): U8\n"
+    "interface val InnerT\n"
+    "  fun tag h[Z: C #read, Y: Z](z: Z): (Z | E val)\n"
+    // Defense-in-depth uninhabited intersection with type-parameter bounds.
+    "interface val IChoiceUninhab\n"
+    "  fun f[A: (C val & T1 val), B: (D2 val & T2 val),\n"
+    "    X: ((A & B & (I1 val | I2 val)) | T3 val)](x: X): T3 val\n"
+    "class val SChoiceUninhab\n"
+    "  fun f[A: (C val & T1 val), B: (D2 val & T2 val),\n"
+    "    X: ((A & B & (I1 val | I2 val)) | T3 val)](x: X): X => x\n"
+    // Tuple element imprecise_tp_cap promoted to imprecise_other (CHECK_CAP_EQ)
+    // for aliased `!` and ephemeral `iso^` via reified generic constraints.
+    "interface val GTupVal[P: Any #any]\n"
+    "  fun f[X: (P & Any val)](): U8\n"
+    "interface val GTupPair[P: Any #any*, R: Any #any*]\n"
+    "  fun f[X: (P & R)](): U8\n"
+    "class val STupImpl[Q: Any #any*]\n"
+    "  fun f[X: Q](): U8 => 0\n"
+    "interface val ITupAliased\n"
+    "  fun f[A: C #send](x: STupImpl[(C val, C val)] val):\n"
+    "    GTupVal[(A!, C val)] val\n"
+    "class val STupAliased\n"
+    "  fun f[A: C #send](x: STupImpl[(C val, C val)] val):\n"
+    "    STupImpl[(C val, C val)] val\n"
+    "  => x\n"
+    "interface val ITupEph\n"
+    "  fun f[A: C #any*](x: STupImpl[(C iso^, C iso^)] val):\n"
+    "    GTupPair[(A, C iso^), Any iso^] val\n"
+    "class val STupEph\n"
+    "  fun f[A: C #any*](x: STupImpl[(C iso^, C iso^)] val):\n"
+    "    STupImpl[(C iso^, C iso^)] val\n"
+    "  => x\n"
+    // Concrete negative control for isect_lowest_cap: same cap `val` vs `ref`
+    // stays definite false (`stopped == false`).
+    "interface val ILowestNeg\n"
+    "  fun f(x: (I1 val & I2 val)): ISuper ref\n"
+    "class val SLowestNeg\n"
+    "  fun f(x: (I1 val & I2 val)): (I1 val & I2 val) => x\n"
+    // reference_guarantees_concrete stops when type_start_cap narrows
+    // A: (C ref | C val) to A val, while unqualified B: A against a
+    // constructable super-constraint (HasCreate ref) stays definite false.
+    "interface HasCreate\n"
+    "  new create()\n"
+    "interface val IStartCapConcr\n"
+    "  fun f[A: (C ref | C val), B: A val](): U8\n"
+    "class val SStartCapConcr\n"
+    "  fun f[A: (C ref | C val), B: (C val | C val)](): U8 => 1\n"
+    "interface val IStartCapUnqual\n"
+    "  fun f[A: (C ref | D2 ref), B: A](): U8\n"
+    "class val SStartCapUnqual\n"
+    "  fun f[A: (C ref | D2 ref), B: HasCreate ref](): U8 => 1\n"
+    // Direct check for isect_member_missing ISECT_PROVIDES_REF_INDET on others
+    "type InnerAlias is InnerT\n"
+    "interface val IRefIndetTarget\n"
+    "  fun tag a(): U8\n"
+    "  fun tag h[Z: C #read, Y: Z](z: Z): (Y | E val)\n"
+    "class CRefIndet is (T1 & T2)\n"
+    "  fun tag a(): U8 => 1\n"
+    "  fun tag h[Z: C #read, Y: Z](z: Z): E val => E\n"
+    "interface val IRefIndetBounds[P: Plain1 #read, T: T2 #read,\n"
+    "  U: (CRefIndet #read | D2 #read), A: InnerAlias #send]\n"
+    "class Holder[CSub: (T1 #read & T2 val),\n"
+    "  CSubU: ((T1 #read | T1 iso) & T2 val)]\n"
+    "  let cs_tp: CSub\n"
+    "  let csu_tp: CSubU\n"
+    "  let t1_val: T1 val\n"
+    "  let str_val: String = \"\"\n"
+    "  let i13_val: (I1 val | I3 val)\n"
+    "  let i2_ref: I2 ref\n"
+    "  let isup_val: ISuper val\n"
+    "  let cu_s: SChoiceUninhab val = SChoiceUninhab\n"
+    "  let cu_i: IChoiceUninhab val\n"
+    "  let ta_s: STupAliased val = STupAliased\n"
+    "  let ta_i: ITupAliased val\n"
+    "  let te_s: STupEph val = STupEph\n"
+    "  let te_i: ITupEph val\n"
+    "  let ln_s: SLowestNeg val = SLowestNeg\n"
+    "  let ln_i: ILowestNeg val\n"
+    "  let sc_s: SStartCapConcr val = SStartCapConcr\n"
+    "  let sc_i: IStartCapConcr val\n"
+    "  let su_s: SStartCapUnqual val = SStartCapUnqual\n"
+    "  let su_i: IStartCapUnqual val\n"
+    "  let mr_b: IRefIndetBounds[Plain1 val, T2 val,\n"
+    "    CRefIndet val, InnerT val] val\n"
+    "  let mr_sup: IRefIndetTarget tag = CRefIndet\n"
+    "  new create(cs: CSub, csu: CSubU, t1v: T1 val,\n"
+    "    i13v: (I1 val | I3 val), i2r: I2 ref,\n"
+    "    isv: ISuper val, cui: IChoiceUninhab val, tai: ITupAliased val,\n"
+    "    tei: ITupEph val, lni: ILowestNeg val, sci: IStartCapConcr val,\n"
+    "    sui: IStartCapUnqual val,\n"
+    "    mrb: IRefIndetBounds[Plain1 val, T2 val,\n"
+    "      CRefIndet val, InnerT val] val)\n"
+    "  =>\n"
+    "    cs_tp = consume cs; csu_tp = consume csu; t1_val = t1v\n"
+    "    i13_val = i13v; i2_ref = i2r; isup_val = isv\n"
+    "    cu_i = cui; ta_i = tai; te_i = tei; ln_i = lni\n"
+    "    sc_i = sci; su_i = sui; mr_b = mrb\n";
+
+  TEST_COMPILE(src);
+
+  auto check_stopped = [&](const char* s, const char* i, bool expect_stopped)
+  {
+    bool stopped = false;
+    bool ok = is_subtype_noting_guard(type_of(s), type_of(i), &stopped, &opt);
+    ASSERT_FALSE(ok) << s << " <: " << i;
+    ASSERT_EQ(expect_stopped, stopped) << s << " <: " << i;
+  };
+
+  // Non-union CHECK_CAP_SUB cap narrowing: (T1 #read & T2 val) is closed,
+  // inhabited (not <: String), <: T1 val under CHECK_CAP_EQ, and must stop
+  // under closed CHECK_CAP_SUB via isect_is_inhabited_exact.
+  {
+    ast_t* sub = ast_childidx((ast_t*)ast_data(type_of("cs_tp")), 1);
+    ASSERT_FALSE(is_subtype_constraint(sub, type_of("str_val"), NULL, &opt));
+    ASSERT_TRUE(is_subtype_constraint(sub, type_of("t1_val"), NULL, &opt));
+    bool stopped = false;
+    ASSERT_FALSE(is_subtype_noting_guard(sub, type_of("t1_val"), &stopped,
+      &opt));
+    ASSERT_TRUE(stopped);
+  }
+
+  // Union CHECK_CAP_SUB cap narrowing: ((T1 #read | T1 iso) & T2 val) is
+  // closed, inhabited (not <: String), <: T1 val under CHECK_CAP_EQ, and must
+  // stop under closed CHECK_CAP_SUB via isect_is_inhabited_exact rejecting
+  // COMBINE_CAPS_CHANGED (non-union super avoids re-entering is_isect_sub_x).
+  {
+    ast_t* sub = ast_childidx((ast_t*)ast_data(type_of("csu_tp")), 1);
+    ASSERT_FALSE(is_subtype_constraint(sub, type_of("str_val"), NULL, &opt));
+    ASSERT_TRUE(is_subtype_constraint(sub, type_of("t1_val"), NULL, &opt));
+    bool stopped = false;
+    ASSERT_FALSE(is_subtype_noting_guard(sub, type_of("t1_val"), &stopped,
+      &opt));
+    ASSERT_TRUE(stopped);
+  }
+
+  // Unordered isect_lowest_cap (val & ref) stops under closed sound refutation
+  // (defense-in-depth across isect_check_start and isect_is_inhabited_exact).
+  {
+    ast_t* sub = ast_from(type_of("i13_val"), TK_ISECTTYPE);
+    ast_append(sub, ast_dup(type_of("i13_val")));
+    ast_append(sub, ast_dup(type_of("i2_ref")));
+    bool stopped = false;
+    bool ok = is_subtype_noting_guard(sub, type_of("isup_val"), &stopped, &opt);
+    ast_free_unattached(sub);
+    ASSERT_FALSE(ok);
+    ASSERT_TRUE(stopped);
+  }
+
+  // Direct isect_member_missing ISECT_PROVIDES_REF_INDET on others preserves
+  // positive-result invariance (both is_subtype and is_subtype_noting_guard
+  // return true via distribution).
+  {
+    ast_t* mb_def = (ast_t*)ast_data(type_of("mr_b"));
+    ast_t* tps = ast_childidx(mb_def, 1);
+    ast_t* p_tp = ast_child(tps);
+    ast_t* t_tp = ast_sibling(p_tp);
+    ast_t* u_tp = ast_sibling(t_tp);
+    ast_t* a_tp = ast_sibling(u_tp);
+    ast_t* mr_sub = ast_from(ast_childidx(p_tp, 1), TK_ISECTTYPE);
+    ast_append(mr_sub, ast_dup(ast_childidx(p_tp, 1)));
+    ast_append(mr_sub, ast_dup(ast_childidx(a_tp, 1)));
+    ast_append(mr_sub, ast_dup(ast_childidx(u_tp, 1)));
+    ast_append(mr_sub, ast_dup(ast_childidx(t_tp, 1)));
+    bool plain = is_subtype(mr_sub, type_of("mr_sup"), NULL, &opt);
+    bool stopped = false;
+    bool sound = is_subtype_noting_guard(mr_sub, type_of("mr_sup"), &stopped,
+      &opt);
+    ast_free_unattached(mr_sub);
+    ASSERT_TRUE(plain);
+    ASSERT_TRUE(sound);
+    ASSERT_FALSE(stopped);
+  }
+
+  check_stopped("cu_s", "cu_i", true);
+  check_stopped("ta_s", "ta_i", true);
+  check_stopped("te_s", "te_i", true);
+  check_stopped("ln_s", "ln_i", false);
+  check_stopped("sc_s", "sc_i", true);
+  check_stopped("su_s", "su_i", false);
+}

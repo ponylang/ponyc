@@ -9,6 +9,8 @@
 #include <vector>
 
 #include <ast/ast.h>
+#include <type/subtype.h>
+#include <type/typeparam.h>
 
 #include "util.h"
 
@@ -10827,10 +10829,10 @@ TEST_F(TypeParamsTest, UnionsInTheConstraintsOfManyTypeParametersBoundedTime)
   }
 }
 
-// A comparison of the methods of two types uses less of the constraints of type
-// parameters than a check of a value does. If it used the same, a class could
-// fit an interface that fits another one, and not fit that one.
-TEST_F(TypeParamsTest, OverrideDoesntUseWhatOnlyCountsForAValue)
+// Method comparison uses the same union-in-constraint and
+// capability-intersection narrowing rules as value checks, keeping interface
+// subtyping transitive.
+TEST_F(TypeParamsTest, OverrideUsesUnionAndIntersectionConstraints)
 {
   // The method in the trait and the one in the class.
   static const struct { const char* super; const char* sub; } cases[] =
@@ -10865,13 +10867,13 @@ TEST_F(TypeParamsTest, OverrideDoesntUseWhatOnlyCountsForAValue)
     SCOPED_TRACE(src);
     TearDown();
     SetUp();
-    TEST_ERRORS_1(src.c_str(), "type does not implement its provides list");
+    TEST_COMPILE(src.c_str());
   }
 }
 
-// A method comparison inside a value check does not use the value-only
-// constraint rules.
-TEST_F(TypeParamsTest, MethodsOfAValueDontUseWhatOnlyCountsForTheValue)
+// A method comparison inside a value check uses the same constraint rules as
+// the value check itself.
+TEST_F(TypeParamsTest, MethodsOfAValueUseUnionAndIntersectionConstraints)
 {
   static const char* const bodies[] =
   {
@@ -10911,12 +10913,12 @@ TEST_F(TypeParamsTest, MethodsOfAValueDontUseWhatOnlyCountsForTheValue)
     SCOPED_TRACE(src);
     TearDown();
     SetUp();
-    TEST_ERRORS_1(src.c_str(), "function body isn't the result type");
+    TEST_COMPILE(src.c_str());
   }
 }
 
-// The value of a B is a C val, because a D isn't a T2. A comparison of methods
-// doesn't use that, so the compiler has to keep B in Small's union.
+// B is a C val, because a D isn't a T2. Small's wider constraint (B | C #share)
+// is still a supertype of Large's B.
 TEST_F(TypeParamsTest, UnionKeepsAMemberThatOnlyFitsBecauseOfAConstraint)
 {
   const char* src =
@@ -10933,9 +10935,8 @@ TEST_F(TypeParamsTest, UnionKeepsAMemberThatOnlyFitsBecauseOfAConstraint)
   TEST_COMPILE(src);
 }
 
-// The value of an A is a (T1 val | T3 ref), because Any val only allows a val.
-// A comparison of methods doesn't use that, so the compiler has to keep both
-// tuples.
+// A is a (T1 val | T3 ref), because Any val only allows a val. Small and Large
+// stay compatible whether the union tuple is in the result or parameter.
 TEST_F(TypeParamsTest, UnionKeepsATupleThatOnlyFitsBecauseOfAnIntersection)
 {
   static const struct { const char* small; const char* large; } cases[] =
@@ -11005,9 +11006,8 @@ TEST_F(TypeParamsTest, ValueFitsWithoutTheUnionInItsConstraint)
   TEST_COMPILE(src.c_str());
 }
 
-// The check of Foo[Foo[Y]] as a value uses the union in the constraint of S,
-// and the check of the same types as the result of g doesn't. Neither one can
-// use the other's answer, or the order of the members would change the result.
+// Value checks and method checks both use the union in the constraint of S, so
+// Foo[Foo[(A | C)]] and Foo[Foo[C]] agree regardless of member order.
 TEST_F(TypeParamsTest, OrderOfValueAndMethodChecksWithAUnionInAConstraint)
 {
   const char* header =
@@ -11028,16 +11028,16 @@ TEST_F(TypeParamsTest, OrderOfValueAndMethodChecksWithAUnionInAConstraint)
     "  ((Ret2[Y], Any val) | (Any val, Foo[Foo[Y]]))\n"
     "type UnionValueFirst[Y: Any val] is\n"
     "  ((Any val, Foo[Foo[Y]]) | (Ret2[Y], Any val))\n";
-  const struct { const char* sub; const char* super; bool allowed; } cases[] =
+  const struct { const char* sub; const char* super; } cases[] =
   {
-    {"ValueFirst[(A | C)]", "ValueFirst2[C]", false},
-    {"MethodFirst[(A | C)]", "MethodFirst2[C]", false},
-    {"ValueFirst[C]", "ValueFirst2[(A | C)]", false},
-    {"MethodFirst[C]", "MethodFirst2[(A | C)]", false},
-    {"MethodFirst[C]", "UnionMethodFirst[(A | C)]", true},
-    {"MethodFirst[C]", "UnionValueFirst[(A | C)]", true},
-    {"MethodFirst[(A | C)]", "UnionMethodFirst[C]", true},
-    {"MethodFirst[(A | C)]", "UnionValueFirst[C]", true}
+    {"ValueFirst[(A | C)]", "ValueFirst2[C]"},
+    {"MethodFirst[(A | C)]", "MethodFirst2[C]"},
+    {"ValueFirst[C]", "ValueFirst2[(A | C)]"},
+    {"MethodFirst[C]", "MethodFirst2[(A | C)]"},
+    {"MethodFirst[C]", "UnionMethodFirst[(A | C)]"},
+    {"MethodFirst[C]", "UnionValueFirst[(A | C)]"},
+    {"MethodFirst[(A | C)]", "UnionMethodFirst[C]"},
+    {"MethodFirst[(A | C)]", "UnionValueFirst[C]"}
   };
 
   // A primitive's methods can't have a `ref` receiver, and a class's can.
@@ -11051,13 +11051,7 @@ TEST_F(TypeParamsTest, OrderOfValueAndMethodChecksWithAUnionInAConstraint)
       SCOPED_TRACE(src);
       TearDown();
       SetUp();
-
-      if(c.allowed)
-      {
-        TEST_COMPILE(src.c_str());
-      } else {
-        TEST_ERRORS_1(src.c_str(), "function body isn't the result type");
-      }
+      TEST_COMPILE(src.c_str());
     }
   }
 }
@@ -11215,9 +11209,9 @@ TEST_F(TypeParamsTest, ValueWithAUnionInItsConstraintFitsWhereverItGoes)
   }
 }
 
-// A DD isn't a Large, so it looks as if an X can only be a CC. But a DD is a
-// Small, and a Small is a Large, so step can call bad with a DD.
-TEST_F(TypeParamsTest, InterfaceDoesntRuleOutATypeInTheConstraintOfAnother)
+// DD is a Small and Small is a Large, so DD is also a Large. Therefore X can
+// be DD, and bad cannot return X as CC (whether called directly or through Y).
+TEST_F(TypeParamsTest, TransitiveInterfaceDoesNotRuleOutSubtypeInConstraint)
 {
   const char* src =
     "trait val T1\n"
@@ -11268,9 +11262,9 @@ TEST_F(TypeParamsTest, ConsumeHintForAValueWithAUnionInItsConstraint)
   }
 }
 
-// In the second pass of is_subtype_value, an intersection that already fits
-// without type-parameter bounds still succeeds when paired with another part
-// that requires the bounds.
+// In distributed_isect_sub_x, an intersection that already fits without
+// type-parameter bounds still succeeds when paired with another part that
+// requires the bounds.
 TEST_F(TypeParamsTest, ValueWithPlainAndBoundedIntersectionsInTuple)
 {
   const char* src_iface =
@@ -11307,46 +11301,47 @@ TEST_F(TypeParamsTest, ValueWithPlainAndBoundedIntersectionsInTuple)
   TEST_COMPILE(src_uninh);
 }
 
-// These checks aren't about where a value goes. If one of them used the unions,
-// a class could fit an interface that fits another one, and not fit that one. A
-// call would then run the method of another class.
-TEST_F(TypeParamsTest, OnlyAValueUsesAUnionInTheConstraintOfATypeParameter)
+// Type arguments, specialization return types, match exhaustiveness, and `as`
+// casts all use the same union-in-constraint narrowing rules as value checks.
+TEST_F(TypeParamsTest, AllChecksUseAUnionInTheConstraintOfATypeParameter)
 {
   static const struct { const char* code; const char* error; } cases[] =
   {
     {"class Foo[Y: (C val | E val)]\n"
       "interface I\n"
       "  fun f[A: (C val | D val), X: (A & T2 val)](): Foo[X]\n",
-      "type argument is outside its constraint"},
+      NULL},
     {"trait Foo[Y: (C val | E val)]\n"
       "class K[A: (C val | D val), X: (A & T2 val)] is Foo[X]\n",
-      "type argument is outside its constraint"},
+      NULL},
     {"primitive P\n"
       "  fun f[A: (C val | D val), X: (A & T2 val)](x: X) => g[X](x)\n"
       "  fun g[Y: (C val | E val)](y: Y) => None\n",
-      "type argument is outside its constraint"},
+      NULL},
     {"class Q\n"
       "  fun f[A: (C val | D val), X: (A & T2 val), B: Any #any](x: X): C val"
         " => x\n"
       "  fun f[A: (C val | D val), X: (A & T2 val), B: Any #any](x: X): X\n"
       "    iftype B <: U8 => x\n",
-      "specialization return type is not a subtype of the default return type"},
+      NULL},
     {"class Q\n"
       "  fun f[A: ((T1 #any & Any val) | T2 ref), B: Any #any](a: A):\n"
       "    (T1 val | T2 ref)\n"
       "  => consume a\n"
       "  fun f[A: ((T1 #any & Any val) | T2 ref), B: Any #any](a: A): A\n"
       "    iftype B <: U8 => consume a\n",
-      "specialization return type is not a subtype of the default return type"},
+      NULL},
 
     {"primitive P\n"
       "  fun f[A: (C val | D val), X: (A & T2 val)](x: X): U8 =>\n"
       "    match x\n"
       "    | let c: C val => 1\n"
-      "    else 2 end\n", NULL},
+      "    else 2 end\n",
+      "match is exhaustive, the else clause is unreachable"},
     {"primitive P\n"
       "  fun f[A: (C val | D val), X: (A & T2 val)](x: X): C val ? =>\n"
-      "    x as C val\n", NULL}
+      "    x as C val\n",
+      "Cannot cast to subtype"}
   };
 
   for(const auto& c : cases)
@@ -11434,30 +11429,48 @@ TEST_F(TypeParamsTest, UnionsInConstraintsAreUsedUpToTheLimits)
     }
 
     types += "class C is (" + provides + ")\n";
-    std::string constraint = "(C val";
-
-    for(int i = 1; i < c.in_constraint; i++)
-    {
-      std::string d = "D" + std::to_string(i);
-      types += "class " + d + "\n";
-      constraint += " | " + d + " val";
-    }
-
-    constraint += ")";
-
-    if(c.alias)
-    {
-      types += "type All is " + constraint + "\n";
-      constraint = "All";
-    }
-
     std::string params;
 
-    for(int p = 0; p < c.params; p++)
+    if(c.params == 1)
     {
-      std::string a = "A" + std::to_string(p);
-      isect += " & " + a;
-      params += a + ": " + constraint + ", ";
+      std::string constraint = "(C val";
+
+      for(int i = 1; i < c.in_constraint; i++)
+      {
+        std::string d = "D" + std::to_string(i);
+        types += "class " + d + "\n";
+        constraint += " | " + d + " val";
+      }
+
+      constraint += ")";
+
+      if(c.alias)
+      {
+        types += "type All is " + constraint + "\n";
+        constraint = "All";
+      }
+
+      isect += " & A0";
+      params = "A0: " + constraint + ", ";
+    } else {
+      for(int p = 0; p < c.params; p++)
+      {
+        std::string constraint = "(C val";
+
+        for(int i = 1; i < c.in_constraint; i++)
+        {
+          // Distinct class per parameter p and slot i so each param's union is
+          // disjoint from the others.
+          std::string d = "D" + std::to_string(p) + "x" + std::to_string(i);
+          types += "class " + d + "\n";
+          constraint += " | " + d + " val";
+        }
+
+        constraint += ")";
+        std::string a = "A" + std::to_string(p);
+        isect += " & " + a;
+        params += a + ": " + constraint + ", ";
+      }
     }
 
     std::string src = types +
@@ -14405,4 +14418,619 @@ TEST_F(TypeParamsTest, ViewpointSimplifiedDefault_InvalidConstraintsAndNegatives
     "  new create(env: Env) =>\n"
     "    let f = {(): (Outer[U8] | OuterUnion[U8] | D12[String ref] | None)\n"
     "      => None}\n");
+}
+
+// DD is a subtype of Small and Small is a subtype of Large, so DD must not be
+// ruled out from ((CC | DD) & Large).
+TEST_F(TypeParamsTest, DirectUnionIntersectionInterfaceDoesNotRuleOutSubtype)
+{
+  const char* src =
+    "trait val T1\n"
+    "trait val T2\n"
+    "class val C is (T1 & T2)\n"
+    "class val D is T1\n"
+    "class val ZZ\n"
+    "interface val Small\n"
+    "  fun f[A: (C | D), X: ((C | D) & T2)](): String\n"
+    "interface val Large\n"
+    "  fun f[A: (C | D), X: (A & T2)](): String\n"
+    "class val DD\n"
+    "  fun f[A: (C | D), X: (C | ZZ)](): String => \"dd\"\n"
+    "class val CC\n"
+    "  fun f[A: (C | D), X: (C | D)](): String => \"cc\"\n"
+    "primitive P\n"
+    "  fun bad[X: ((CC | DD) & Large)](x: X): CC => x\n"
+    "  fun step[Y: (DD & Small)](y: Y): CC => bad[Y](y)\n";
+  TEST_ERRORS_1(src, "function body isn't the result type");
+}
+
+// Constructability checks use the original (unrebound) subtype type parameter
+// and enforce admits_only_concrete contravariantly so override checking stays
+// aligned with reify's typearg_concrete_if_required.
+TEST_F(TypeParamsTest, ConstructableOverrideUsesOriginalSubtypeConstraint)
+{
+  const char* ok_src =
+    "trait val T1\n"
+    "trait val T2\n"
+    "class val C is (T1 & T2)\n"
+    "  new val create() => None\n"
+    "class val D is T1\n"
+    "  new val create() => None\n"
+    "interface val Super\n"
+    "  fun f[B: C val, Y: ((C val | D val) & T2 val)](): None\n"
+    "class val Sub\n"
+    "  fun f[A: (C val | D val), X: (A & T2 val)](): None => None\n"
+    "primitive P\n"
+    "  fun check(s: Sub): Super => s\n";
+  TEST_COMPILE(ok_src);
+
+  TearDown();
+  SetUp();
+
+  // Sub's X: (C val | C val) admits only a concrete type argument, whereas
+  // Super's X: ((C val | D val) & T2 val) does not guarantee concrete without
+  // distribution (T2 has no constructor), so the override is rejected with
+  // the admits-only-concrete diagnostic.
+  const char* reject_src =
+    "trait val T2\n"
+    "class val C is T2\n"
+    "  new val create() => None\n"
+    "class val D\n"
+    "interface val Super\n"
+    "  fun f[X: ((C val | D val) & T2 val)](): U8\n"
+    "class val Sub\n"
+    "  fun f[X: (C val | C val)](): U8 => 3\n"
+    "primitive P\n"
+    "  fun check(s: Sub): Super => s\n";
+  TEST_ERRORS_1(reject_src, "function body isn't the result type");
+  ASSERT_TRUE(first_error_has_frame("admits only a concrete type argument"));
+  ASSERT_TRUE(first_error_has_frame(
+    "this type parameter's constraint doesn't guarantee a concrete type "
+    "argument"));
+  ASSERT_FALSE(first_error_has_frame("a union doesn't count"));
+}
+
+// Generic class R[T] whose X: (T | C val) becomes concrete when T = C val
+// cannot be definitely refuted against Large's X: ((C val | D val) & T2 val)
+// in reachability (which would omit R[C val] from Large's vtable).
+TEST_F(TypeParamsTest, NarrowedConcreteIsectInReachIsIndeterminateNotSilent)
+{
+  const char* src =
+    "trait val T2\n"
+    "class val C is T2\n"
+    "  new val create() => None\n"
+    "class val D\n"
+    "interface val Large\n"
+    "  fun box f[X: ((C val | D val) & T2 val)](): U8\n"
+    "  fun box g(): U8\n"
+    "class val R[T: Any val]\n"
+    "  fun box f[X: (T | C val)](): U8 => 3\n"
+    "  fun box g(): U8 => 3\n"
+    "primitive P\n"
+    "  fun up[T: Any val](r: R[T] val): Large val => r\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let l: Large val = P.up[C val](R[C val])\n"
+    "    l.g()\n";
+  DO(test_error(src, "reach"));
+  ASSERT_EQ(errors_get_count(opt.check.errors), (size_t)1);
+  ASSERT_NE(nullptr, strstr(errors_get_first(opt.check.errors)->msg,
+    "cannot decide whether R[C val] is a subtype of Large"));
+}
+
+// Under CHECK_CAP_EQ, per-choice capability combination recovers precision
+// after pre-distribution capset_cover widens {ref, val} to #read, while
+// rejecting ((C #any | D #any) & A! & Any box) <: A when A can be C trn.
+TEST_F(TypeParamsTest, PerChoiceCapabilityCombinationPrecisionAndSoundness)
+{
+  const char* valid_src =
+    "trait T1\n"
+    "interface val Super\n"
+    "  fun f[X: (T1 #any & (Any ref | Any val))](): U8\n"
+    "class val Sub\n"
+    "  fun f[X: (T1 ref | T1 val)](): U8 => 1\n"
+    "primitive P\n"
+    "  fun check(s: Sub): Super => s\n";
+  TEST_COMPILE(valid_src);
+
+  TearDown();
+  SetUp();
+
+  const char* invalid_src =
+    "class C\n"
+    "class D\n"
+    "interface val Super\n"
+    "  fun f[A: (C trn | D box), X: ((C #any | D #any) & A! & Any box)](): U8\n"
+    "class val Sub\n"
+    "  fun f[A: (C trn | D box), X: A](): U8 => 1\n"
+    "primitive P\n"
+    "  fun check(s: Sub): Super => s\n";
+  TEST_ERRORS_1(invalid_src, "function body isn't the result type");
+
+  TearDown();
+  SetUp();
+
+  // Imprecise upper bounds in expand_isect_typeparam (such as capset_cover on
+  // `{ref, val}`) are still sound upper bounds and must not abort expansion of
+  // themselves or of exact sibling type parameters in an intersection.
+  const char* imprecise_bounds_src =
+    "trait T1\n"
+    "trait T2\n"
+    "class C is (T1 & T2)\n"
+    "class D is T1\n"
+    "primitive Check\n"
+    "  fun f[A: ((C #any | D #any) & (Any ref | Any val)),\n"
+    "    X: (A & T2 val)](x: X): C box\n"
+    "  =>\n"
+    "    x\n"
+    "  fun g[A: (C val | D val), A1: T1 #send*, Y: (A1! & Any val),\n"
+    "    X: (A & T2 val & Y)](x: X): C val\n"
+    "  =>\n"
+    "    x\n";
+  TEST_COMPILE(imprecise_bounds_src);
+}
+
+// Single struct and bare lambda constraints are not treated as vacuous during
+// normal type-checking, while a struct intersected with an interface is ruled
+// out by name_rules_out.
+TEST_F(TypeParamsTest, StructAndBareLambdaConstraintsAreNotVacuous)
+{
+  const char* struct_method_src =
+    "struct S\n"
+    "  var x: U8 = 0\n"
+    "interface val Super\n"
+    "  fun f[A: S ref](): U8\n"
+    "class val Bad\n"
+    "  fun f[A: S ref](): String => \"no\"\n"
+    "primitive P\n"
+    "  fun check(b: Bad): Super => b\n";
+  TEST_ERRORS_1(struct_method_src, "function body isn't the result type");
+
+  TearDown();
+  SetUp();
+
+  const char* struct_isect_src =
+    "struct S\n"
+    "  var x: U8 = 0\n"
+    "interface I\n"
+    "  fun m(): U8\n"
+    "interface val Super\n"
+    "  fun f[A: S ref, X: (A & I ref)](): U8\n"
+    "class val Good\n"
+    "  fun f[A: S ref, X: (A & I ref)](): String => \"vacuous\"\n"
+    "primitive P\n"
+    "  fun check(g: Good): Super => g\n";
+  TEST_COMPILE(struct_isect_src);
+
+  TearDown();
+  SetUp();
+
+  const char* bare_method_src =
+    "interface val Super\n"
+    "  fun f[A: @{(): None} val](): U8\n"
+    "class val Bad\n"
+    "  fun f[A: @{(): None} val](): String => \"no\"\n"
+    "primitive P\n"
+    "  fun check(b: Bad): Super => b\n";
+  TEST_ERRORS_1(bare_method_src, "function body isn't the result type");
+}
+
+// Receiver capability checks for `this->` signatures skip capabilities
+// incompatible with the supertype's receiver (`fun val` tests `val`, not
+// `ref`) for both generic guarded methods and non-generic methods (including
+// unguarded methods with `this->` only in the signature), and default witness
+// checking selects the fallback specialization when definitely refuted.
+TEST_F(TypeParamsTest, ReceiverCapCheckSkipsIncompatibleAndFindsDefaultWitness)
+{
+  const char* receiver_cap_src =
+    "trait T1\n"
+    "trait T2\n"
+    "class Tag\n"
+    "interface val SuperGen\n"
+    "  fun val f[T: Any val](): Tag val\n"
+    "  fun val f[T: Any val](): Tag val iftype T <: U8\n"
+    "class val SubGen\n"
+    "  let _t: Tag ref = Tag\n"
+    "  fun box f[T: Any val](): this->Tag ref => _t\n"
+    "  fun box f[T: Any val](): this->Tag ref iftype T <: U8 => _t\n"
+    "class Cell[T: Any #any]\n"
+    "interface SuperPlain\n"
+    "  fun val f(): Tag val\n"
+    "interface SuperPlainBox\n"
+    "  fun box f(): Tag val\n"
+    "interface SuperGenBox\n"
+    "  fun box f[T: Any val](): Tag val\n"
+    "class SubPlain[A: Any #any]\n"
+    "  let _t: Tag ref = Tag\n"
+    "  fun box f(): this->Tag ref => _t\n"
+    "  fun box f(): Tag val iftype A <: Cell[this->Tag ref] ref => Tag\n"
+    "interface SuperSigThis\n"
+    "  fun box f(x: (this->T2 ref & this->T1 ref)): U8\n"
+    "class SubSigThis\n"
+    "  fun box f(x: U8): U8 => 1\n"
+    "class Holder\n"
+    "  let sg_s: SubGen val = SubGen\n"
+    "  let sg_i: SuperGen val\n"
+    "  let sgb_s: SubGen box = SubGen\n"
+    "  let sgb_i: SuperGenBox box\n"
+    "  let sp_s: SubPlain[Cell[Tag val] ref] box =\n"
+    "    SubPlain[Cell[Tag val] ref]\n"
+    "  let sp_i: SuperPlain box\n"
+    "  let spb_s: SubPlain[Cell[Tag val] ref] box =\n"
+    "    SubPlain[Cell[Tag val] ref]\n"
+    "  let spb_i: SuperPlainBox box\n"
+    "  let st_s: SubSigThis box = SubSigThis\n"
+    "  let st_i: SuperSigThis box\n"
+    "  new create(sg: SuperGen val, sgb: SuperGenBox box,\n"
+    "    sp: SuperPlain box, spb: SuperPlainBox box,\n"
+    "    st: SuperSigThis box)\n"
+    "  =>\n"
+    "    sg_i = sg; sgb_i = sgb; sp_i = sp; spb_i = spb; st_i = st\n";
+  TEST_COMPILE(receiver_cap_src);
+
+  {
+    bool stopped = false;
+    bool ok = is_subtype_noting_guard(type_of("sg_s"), type_of("sg_i"),
+      &stopped, &opt);
+    ASSERT_FALSE(ok);
+    ASSERT_TRUE(stopped);
+  }
+  {
+    bool stopped = false;
+    bool ok = is_subtype_noting_guard(type_of("sgb_s"), type_of("sgb_i"),
+      &stopped, &opt);
+    ASSERT_FALSE(ok);
+    ASSERT_FALSE(stopped);
+  }
+  {
+    bool stopped = false;
+    bool ok = is_subtype_noting_guard(type_of("sp_s"), type_of("sp_i"),
+      &stopped, &opt);
+    ASSERT_FALSE(ok);
+    ASSERT_TRUE(stopped);
+  }
+  {
+    bool stopped = false;
+    bool ok = is_subtype_noting_guard(type_of("spb_s"), type_of("spb_i"),
+      &stopped, &opt);
+    ASSERT_FALSE(ok);
+    ASSERT_FALSE(stopped);
+  }
+  {
+    // Unguarded `fun box` with `this->` only in its signature is refuted
+    // definitely via method_sig_has_this for receiver cap `ref`.
+    bool stopped = false;
+    bool ok = is_subtype_noting_guard(type_of("st_s"), type_of("st_i"),
+      &stopped, &opt);
+    ASSERT_FALSE(ok);
+    ASSERT_FALSE(stopped);
+  }
+
+  TearDown();
+  SetUp();
+
+  // Guarded default method genuinely fails for T = String (not covered by
+  // T <: U8): reachability definitely refutes Sub <: Super and selects the
+  // String specialization rather than U8 or indeterminate.
+  const char* default_witness_src =
+    "interface val Super\n"
+    "  fun box f[T: Any val](): U8\n"
+    "class val Sub\n"
+    "  fun box f[T: Any val](): (U8 | String) => \"no\"\n"
+    "  fun box f[T: Any val](): U8 iftype T <: U8 => 1\n"
+    "primitive Check\n"
+    "  fun test[A: Any val](): (U8 | String) => \"fallback\"\n"
+    "  fun test[A: Any val](): U8 iftype A <: Super => 1\n"
+    "  fun test[A: Any val](): String iftype A <: Any val => \"not-sub\"\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let s: String = Check.test[Sub]()\n"
+    "    None\n";
+  DO(test_compile(default_witness_src, "reach"));
+}
+
+// Bound expansion and intersection simplification preserve a modified-subject
+// wrapper (AST_FLAG_MODIFIED_SUBJECT / AST_FLAG_ALIASED_SUBJECT) without
+// flattening or stripping its flag into an uninhabited intersection.
+TEST_F(TypeParamsTest, IsectBoundExpansionPreservesModifiedSubjectWrapper)
+{
+  const char* src =
+    "class C\n"
+    "class D\n"
+    "class Holder[A: (C iso | D iso)]\n"
+    "  let a_iso: A\n"
+    "  let a_aliased: A!\n"
+    "  let cd_iso: (C iso | D iso)\n"
+    "  let c_tag: C tag\n"
+    "  let str: String\n"
+    "  new create(a: A, aa: A!, cd: (C iso | D iso), ct: C tag, s: String) =>\n"
+    "    a_iso = consume a; a_aliased = aa; cd_iso = consume cd\n"
+    "    c_tag = ct; str = s\n";
+  TEST_COMPILE(src);
+
+  bool modified = false;
+  ast_t* marked = typeparam_subject_right(type_of("c_tag"),
+    type_of("a_aliased"), &modified);
+  bool narrowed_sub = true;
+  bool outer_sub = true;
+
+  if(modified)
+  {
+    ast_t* narrowed = typeparam_narrowed_constraint(ast_dup(type_of("cd_iso")),
+      marked, modified);
+
+    // Without preserving AST_FLAG_MODIFIED_SUBJECT in simplify() and
+    // expand_isect_bounds(), narrowed collapses to ((C iso | D iso) & C tag),
+    // which typeparam_combine_constraint_caps rejects as
+    // COMBINE_CAPS_IMPOSSIBLE and makes narrowed <: String hold vacuously.
+    narrowed_sub = is_subtype_constraint(narrowed, type_of("str"), NULL, &opt);
+
+    // Also test expand_isect_bounds when an outer intersection pairs a type
+    // parameter with a sibling intersection carrying AST_FLAG_MODIFIED_SUBJECT.
+    ast_t* outer = ast_from(narrowed, TK_ISECTTYPE);
+    ast_append(outer, ast_dup(type_of("a_iso")));
+    ast_append(outer, narrowed);
+    outer_sub = is_subtype_constraint(outer, type_of("str"), NULL, &opt);
+    ast_free_unattached(outer);
+  } else {
+    ast_free_unattached(marked);
+  }
+
+  ASSERT_TRUE(modified);
+  ASSERT_FALSE(narrowed_sub);
+  ASSERT_FALSE(outer_sub);
+}
+
+// Joint-witness soundness: when C2 fails the return-type check while
+// satisfying SubDisjoint's earlier guard, and C1 fails that earlier guard
+// while passing the return-type check, SubDisjoint <: SuperDisjoint stays
+// indeterminate. Genuine default mismatches (parameter, constraint, and
+// constructability) are definitely refuted, while a covariant bare method
+// `fun @f` on a regular interface is not falsely rejected by bare-lambda
+// exactness.
+TEST_F(TypeParamsTest, JointWitnessSoundnessAndDefaultMethodChecks)
+{
+  const char* src =
+    "trait val HasNew\n"
+    "  new val create()\n"
+    "class val C1 is HasNew\n"
+    "  new val create() => None\n"
+    "class val C2 is HasNew\n"
+    "  new val create() => None\n"
+    "interface val SuperDisjoint\n"
+    "  fun box f[T: HasNew val](x: T): T\n"
+    "  fun box f[T: HasNew val](x: T): C1 val iftype T <: (C1 val | C2 val)\n"
+    "class val SubDisjoint\n"
+    "  fun box f[T: HasNew val](x: T): T => x\n"
+    "  fun box f[T: HasNew val](x: T): C1 val iftype T <: C2 val => C1\n"
+    "interface val SuperParam\n"
+    "  fun box f[T: Any val](x: (U8 | String)): U8\n"
+    "class val SubParam\n"
+    "  fun box f[T: Any val](x: U8): U8 => x\n"
+    "  fun box f[T: Any val](x: (U8 | String)): U8 iftype T <: U8 => 1\n"
+    "interface val SuperCons\n"
+    "  fun box f[T: Any val](): U8\n"
+    "class val SubCons\n"
+    "  fun box f[T: U8](): U8 => 1\n"
+    "  fun box f[T: Any val](): U8 iftype T <: U8 => 1\n"
+    "interface val SuperConstruct\n"
+    "  fun box f[T: (HasNew val | HasNew val)](): U8\n"
+    "class val SubConstruct\n"
+    "  fun box f[T: HasNew val](): U8 =>\n"
+    "    let t = T\n"
+    "    1\n"
+    "  fun box f[T: HasNew val](): U8 iftype T <: C1 val => 1\n"
+    "interface val SuperBareCov\n"
+    "  fun @f[T: HasNew val](x: T): T\n"
+    "  fun @f[T: HasNew val](x: T): (C1 val | None)\n"
+    "    iftype T <: (C1 val | C2 val)\n"
+    "class val SubBareCov\n"
+    "  fun @f[T: HasNew val](x: T): T => x\n"
+    "  fun @f[T: HasNew val](x: T): (C1 val | None) iftype T <: C2 val => C1\n"
+    "class Holder\n"
+    "  let dj_s: SubDisjoint val = SubDisjoint\n"
+    "  let dj_i: SuperDisjoint val\n"
+    "  let pm_s: SubParam val = SubParam\n"
+    "  let pm_i: SuperParam val\n"
+    "  let cn_s: SubCons val = SubCons\n"
+    "  let cn_i: SuperCons val\n"
+    "  let ct_s: SubConstruct val = SubConstruct\n"
+    "  let ct_i: SuperConstruct val\n"
+    "  let bc_s: SubBareCov val = SubBareCov\n"
+    "  let bc_i: SuperBareCov val\n"
+    "  new create(dj: SuperDisjoint val, pm: SuperParam val,\n"
+    "    cn: SuperCons val, ct: SuperConstruct val, bc: SuperBareCov val)\n"
+    "  =>\n"
+    "    dj_i = dj; pm_i = pm; cn_i = cn; ct_i = ct; bc_i = bc\n";
+
+  TEST_COMPILE(src);
+
+  auto check = [&](const char* s, const char* i, bool expect_stopped)
+  {
+    bool stopped = false;
+    bool ok = is_subtype_noting_guard(type_of(s), type_of(i), &stopped, &opt);
+    ASSERT_FALSE(ok) << s << " <: " << i;
+    ASSERT_EQ(expect_stopped, stopped) << s << " <: " << i;
+  };
+
+  check("dj_s", "dj_i", true);
+  check("pm_s", "pm_i", false);
+  check("cn_s", "cn_i", false);
+  check("ct_s", "ct_i", false);
+  check("bc_s", "bc_i", true);
+}
+
+// is_typeparam_direct_sub_x_rec decomposes intersections inside unions so
+// X <: ((X & I1 val) | T2 val) succeeds by proving X <: X directly and
+// X <: I1 val via X's upper bound.
+TEST_F(TypeParamsTest, TypeParamDirectSubIsectInsideUnion)
+{
+  const char* src =
+    "interface val I1\n"
+    "  fun m(): U8\n"
+    "trait val T2\n"
+    "primitive P\n"
+    "  fun g[X: I1 val, Y: ((X & I1 val) | T2 val)](): U8 => 1\n"
+    "  fun ok[X: I1 val](): U8 => g[X, X]()\n";
+  TEST_COMPILE(src);
+}
+
+// Default method mismatch cannot definitely refute S <: Super when S's
+// specialization covers every valid instantiation of Super's constraint (here
+// K: C val and M: ((C | D) & T2) forces M = C, so K <: M always holds).
+TEST_F(TypeParamsTest, CoveredDefaultMethodIsNotDefinitelyRefuted)
+{
+  const char* src =
+    "trait val T1\n"
+    "trait val T2\n"
+    "class val C is (T1 & T2)\n"
+    "class val D is T1\n"
+    "interface val Super\n"
+    "  fun box f[K: C val, M: ((C | D) & T2)](): U8\n"
+    "class val S\n"
+    "  fun box f[K: C val, M: ((C | D) & T2)](): (U8 | String) => \"\"\n"
+    "  fun box f[K: C val, M: ((C | D) & T2)](): U8 iftype K <: M => 1\n"
+    "class Pick[A: Any val]\n"
+    "  fun box apply(): String => \"not a Super\"\n"
+    "  fun box apply(): String iftype A <: Super => \"Super\"\n"
+    "actor Main\n"
+    "  new create(env: Env) => Pick[S].apply()\n";
+  const char* errs[] = {
+    "cannot decide whether S val is a subtype of Super val in this iftype "
+    "condition",
+    NULL};
+  DO(test_expected_errors(src, "reach", errs));
+}
+
+// typeparam_lower_inside preserves LOWER_SCAN_IMPRECISE even when
+// constraint_cap returns a non-NULL lower bound cleanly.
+TEST_F(TypeParamsTest, TypeParamLowerInsidePreservesScanImprecision)
+{
+  const char* src =
+    "trait val T1\n"
+    "class val C is T1\n"
+    "class val D\n"
+    "class Holder[B: ((C val & T1 val) | D val)]\n"
+    "  let b_t: B\n"
+    "  new create(b: B) => b_t = b\n";
+  TEST_COMPILE(src);
+
+  alias_memo_t* memo = NULL;
+  bool imprecise = false;
+  ast_t* res = typeparam_lower_inside(type_of("b_t"), &memo, &imprecise, &opt);
+  bool has_res = (res != NULL);
+  ast_free_unattached(res);
+  alias_memo_free(memo);
+  ASSERT_TRUE(has_res);
+  ASSERT_TRUE(imprecise);
+}
+
+// Recursive tuple constraints (self-recursive and mutually recursive) must
+// terminate in constraint_fits / choice_fits without stack overflow, and under
+// closed sound refutation stop as indeterminate rather than definite false.
+TEST_F(TypeParamsTest, RecursiveTupleConstraintTerminates)
+{
+  const char* src =
+    "interface val IRecClosed\n"
+    "  fun f[C: Any val, X: (C & Any val)](c: C): U8\n"
+    "class val SRecClosed\n"
+    "  fun f[C: Any val, X: String val](c: C): U8 => 0\n"
+    "class Holder[A: Any val, B: Any val]\n"
+    "  let a_t: A\n"
+    "  let b_t: B\n"
+    "  let u8_t: U8 = 0\n"
+    "  let str_t: String = \"\"\n"
+    "  let s_cl: SRecClosed val = SRecClosed\n"
+    "  let i_cl: IRecClosed val\n"
+    "  new create(a: A, b: B, ic: IRecClosed val) =>\n"
+    "    a_t = a; b_t = b; i_cl = ic\n";
+  TEST_COMPILE(src);
+
+  ast_t* a_ref = type_of("a_t");
+  ast_t* b_ref = type_of("b_t");
+  ast_t* u8_t = type_of("u8_t");
+  ast_t* str_t = type_of("str_t");
+
+  // Self-recursive tuple constraint: A: (A, U8).
+  ast_t* def_a = (ast_t*)ast_data(a_ref);
+  ast_t* orig_a = ast_childidx(def_a, 1);
+  ast_t* saved_a = ast_dup(orig_a);
+  ast_t* self_tup = ast_from(a_ref, TK_TUPLETYPE);
+  ast_append(self_tup, ast_dup(a_ref));
+  ast_append(self_tup, ast_dup(u8_t));
+  ast_replace(&orig_a, self_tup);
+
+  ast_t* self_isect = ast_from(a_ref, TK_ISECTTYPE);
+  ast_append(self_isect, ast_dup(a_ref));
+  ast_append(self_isect, ast_dup(a_ref));
+  bool self_ok = is_subtype_constraint(self_isect, str_t, NULL, &opt);
+  ast_free_unattached(self_isect);
+
+  // Closed sound refutation on a cyclic tuple constraint stops as
+  // indeterminate rather than returning definite false.
+  bool closed_ok = true;
+  bool closed_stopped = false;
+  {
+    ast_t* i_def = (ast_t*)ast_data(type_of("i_cl"));
+    ast_t* i_fun = ast_get(i_def, stringtab(opt.strtab, "f"));
+    ast_t* ic_tp = ast_child(ast_childidx(i_fun, 2));
+    ast_t* ic_cons = ast_childidx(ic_tp, 1);
+    ast_t* saved_ic = ast_dup(ic_cons);
+    ast_t* ic_ref = ast_childidx(ast_child(ast_childidx(i_fun, 3)), 1);
+    ast_t* ic_tup = ast_from(ic_ref, TK_TUPLETYPE);
+    ast_append(ic_tup, ast_dup(ic_ref));
+    ast_append(ic_tup, ast_dup(u8_t));
+    ast_replace(&ic_cons, ic_tup);
+
+    ast_t* s_def = (ast_t*)ast_data(type_of("s_cl"));
+    ast_t* s_fun = ast_get(s_def, stringtab(opt.strtab, "f"));
+    ast_t* sc_tp = ast_child(ast_childidx(s_fun, 2));
+    ast_t* sc_cons = ast_childidx(sc_tp, 1);
+    ast_t* saved_sc = ast_dup(sc_cons);
+    ast_t* sc_ref = ast_childidx(ast_child(ast_childidx(s_fun, 3)), 1);
+    ast_t* sc_tup = ast_from(sc_ref, TK_TUPLETYPE);
+    ast_append(sc_tup, ast_dup(sc_ref));
+    ast_append(sc_tup, ast_dup(u8_t));
+    ast_replace(&sc_cons, sc_tup);
+
+    closed_ok = is_subtype_noting_guard(type_of("s_cl"), type_of("i_cl"),
+      &closed_stopped, &opt);
+
+    ast_t* cur_ic = ast_childidx(ic_tp, 1);
+    ast_replace(&cur_ic, saved_ic);
+    ast_t* cur_sc = ast_childidx(sc_tp, 1);
+    ast_replace(&cur_sc, saved_sc);
+  }
+
+  // Mutually recursive tuple constraint: A: (B, U8), B: (A, U8).
+  ast_t* def_b = (ast_t*)ast_data(b_ref);
+  ast_t* orig_b = ast_childidx(def_b, 1);
+  ast_t* saved_b = ast_dup(orig_b);
+  ast_t* a_to_b = ast_from(a_ref, TK_TUPLETYPE);
+  ast_append(a_to_b, ast_dup(b_ref));
+  ast_append(a_to_b, ast_dup(u8_t));
+  ast_t* cur_a = ast_childidx(def_a, 1);
+  ast_replace(&cur_a, a_to_b);
+
+  ast_t* b_to_a = ast_from(b_ref, TK_TUPLETYPE);
+  ast_append(b_to_a, ast_dup(a_ref));
+  ast_append(b_to_a, ast_dup(u8_t));
+  ast_replace(&orig_b, b_to_a);
+
+  ast_t* mut_isect = ast_from(a_ref, TK_ISECTTYPE);
+  ast_append(mut_isect, ast_dup(a_ref));
+  ast_append(mut_isect, ast_dup(b_ref));
+  bool mut_ok = is_subtype_constraint(mut_isect, str_t, NULL, &opt);
+  ast_free_unattached(mut_isect);
+
+  // Restore original constraints before asserting or fixture teardown.
+  cur_a = ast_childidx(def_a, 1);
+  ast_replace(&cur_a, saved_a);
+  ast_t* cur_b = ast_childidx(def_b, 1);
+  ast_replace(&cur_b, saved_b);
+
+  ASSERT_FALSE(self_ok);
+  ASSERT_FALSE(closed_ok);
+  ASSERT_TRUE(closed_stopped);
+  ASSERT_FALSE(mut_ok);
 }

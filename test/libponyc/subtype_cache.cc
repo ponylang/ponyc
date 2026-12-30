@@ -74,7 +74,7 @@ TEST_F(SubtypeCacheTest, ClearEmptiesCache)
   ast_t* t_u32 = type_of("t_u32");
 
   subtype_cache_clear();
-  subtype_cache_insert(t_u32, t_u32, 0, true, CACHE_UNCONDITIONAL);
+  subtype_cache_insert(t_u32, t_u32, 0, true, false, CACHE_UNCONDITIONAL);
 
   // Positive control: entry is present before clear.
   subtype_cache_value_t out;
@@ -95,7 +95,7 @@ TEST_F(SubtypeCacheTest, InsertThenLookupHitsUnconditional)
   ast_t* t_str = type_of("t_str");
 
   subtype_cache_clear();
-  subtype_cache_insert(t_u32, t_str, 0, true, CACHE_UNCONDITIONAL);
+  subtype_cache_insert(t_u32, t_str, 0, true, false, CACHE_UNCONDITIONAL);
 
   subtype_cache_value_t out;
   ASSERT_TRUE(subtype_cache_lookup(t_u32, t_str, 0, &out));
@@ -112,7 +112,8 @@ TEST_F(SubtypeCacheTest, InsertThenLookupHitsDependsOnTopLevel)
   ast_t* t_str = type_of("t_str");
 
   subtype_cache_clear();
-  subtype_cache_insert(t_u32, t_str, 0, false, CACHE_DEPENDS_ON_TOP_LEVEL);
+  subtype_cache_insert(t_u32, t_str, 0, false, false,
+    CACHE_DEPENDS_ON_TOP_LEVEL);
 
   subtype_cache_value_t out;
   ASSERT_TRUE(subtype_cache_lookup(t_u32, t_str, 0, &out));
@@ -129,7 +130,7 @@ TEST_F(SubtypeCacheTest, SubSuperOrderMatters)
   ast_t* t_str = type_of("t_str");
 
   subtype_cache_clear();
-  subtype_cache_insert(t_u32, t_str, 0, true, CACHE_UNCONDITIONAL);
+  subtype_cache_insert(t_u32, t_str, 0, true, false, CACHE_UNCONDITIONAL);
 
   // Positive control: same-order key hits.
   subtype_cache_value_t out;
@@ -148,7 +149,7 @@ TEST_F(SubtypeCacheTest, ModeDistinguishes)
   ast_t* t_str = type_of("t_str");
 
   subtype_cache_clear();
-  subtype_cache_insert(t_u32, t_str, 0, true, CACHE_UNCONDITIONAL);
+  subtype_cache_insert(t_u32, t_str, 0, true, false, CACHE_UNCONDITIONAL);
 
   // Positive control: same mode hits.
   subtype_cache_value_t out;
@@ -172,7 +173,7 @@ TEST_F(SubtypeCacheTest, StructurallyEquivalentDistinctPointersHit)
   ast_t* t_str = type_of("t_str");
 
   subtype_cache_clear();
-  subtype_cache_insert(t_u32, t_str, 0, true, CACHE_UNCONDITIONAL);
+  subtype_cache_insert(t_u32, t_str, 0, true, false, CACHE_UNCONDITIONAL);
 
   ast_t* t_u32_dup = ast_dup(t_u32);
   ast_t* t_str_dup = ast_dup(t_str);
@@ -197,7 +198,7 @@ TEST_F(SubtypeCacheTest, StructurallyDifferentDoesNotHit)
   ast_t* t_str = type_of("t_str");
 
   subtype_cache_clear();
-  subtype_cache_insert(t_u32, t_u32, 0, true, CACHE_UNCONDITIONAL);
+  subtype_cache_insert(t_u32, t_u32, 0, true, false, CACHE_UNCONDITIONAL);
 
   // Positive control: inserted key hits.
   subtype_cache_value_t out;
@@ -220,7 +221,7 @@ TEST_F(SubtypeCacheTest, CapDifferenceDistinguishes)
   ast_t* t_val = type_of("t_val");
 
   subtype_cache_clear();
-  subtype_cache_insert(t_ref, t_ref, 0, true, CACHE_UNCONDITIONAL);
+  subtype_cache_insert(t_ref, t_ref, 0, true, false, CACHE_UNCONDITIONAL);
 
   // Positive control: same-cap key hits.
   subtype_cache_value_t out;
@@ -239,8 +240,9 @@ TEST_F(SubtypeCacheTest, InsertReplaces)
   ast_t* t_str = type_of("t_str");
 
   subtype_cache_clear();
-  subtype_cache_insert(t_u32, t_str, 0, false, CACHE_UNCONDITIONAL);
-  subtype_cache_insert(t_u32, t_str, 0, true, CACHE_DEPENDS_ON_TOP_LEVEL);
+  subtype_cache_insert(t_u32, t_str, 0, false, false, CACHE_UNCONDITIONAL);
+  subtype_cache_insert(t_u32, t_str, 0, true, false,
+    CACHE_DEPENDS_ON_TOP_LEVEL);
 
   subtype_cache_value_t out;
   ASSERT_TRUE(subtype_cache_lookup(t_u32, t_str, 0, &out));
@@ -275,7 +277,7 @@ TEST_F(SubtypeCacheTest, EphDistinguishes)
   ast_t* t_iso_eph = type_of("t_iso_eph");
 
   subtype_cache_clear();
-  subtype_cache_insert(t_iso, t_iso, 0, true, CACHE_UNCONDITIONAL);
+  subtype_cache_insert(t_iso, t_iso, 0, true, false, CACHE_UNCONDITIONAL);
 
   subtype_cache_value_t out;
   ASSERT_TRUE(subtype_cache_lookup(t_iso, t_iso, 0, &out));
@@ -294,7 +296,7 @@ TEST_F(SubtypeCacheTest, TypeargNominalStructuralHit)
   ast_t* t_arr = type_of("t_arr");
 
   subtype_cache_clear();
-  subtype_cache_insert(t_arr, t_arr, 0, true, CACHE_UNCONDITIONAL);
+  subtype_cache_insert(t_arr, t_arr, 0, true, false, CACHE_UNCONDITIONAL);
 
   ast_t* t_arr_dup = ast_dup(t_arr);
   ASSERT_NE(t_arr, t_arr_dup);
@@ -315,7 +317,7 @@ TEST_F(SubtypeCacheTest, UnionStructuralHit)
   ast_t* t_union = type_of("t_union");
 
   subtype_cache_clear();
-  subtype_cache_insert(t_union, t_union, 0, true, CACHE_UNCONDITIONAL);
+  subtype_cache_insert(t_union, t_union, 0, true, false, CACHE_UNCONDITIONAL);
 
   ast_t* t_union_dup = ast_dup(t_union);
   ASSERT_NE(t_union, t_union_dup);
@@ -341,7 +343,7 @@ TEST_F(SubtypeCacheTest, UnionChildCountDistinguishes)
   ast_t* t_union3 = type_of("t_union3");
 
   subtype_cache_clear();
-  subtype_cache_insert(t_union, t_union, 0, true, CACHE_UNCONDITIONAL);
+  subtype_cache_insert(t_union, t_union, 0, true, false, CACHE_UNCONDITIONAL);
 
   subtype_cache_value_t out;
   ASSERT_TRUE(subtype_cache_lookup(t_union, t_union, 0, &out));
@@ -359,7 +361,7 @@ TEST_F(SubtypeCacheTest, TupleStructuralHit)
   ast_t* t_tuple = type_of("t_tuple");
 
   subtype_cache_clear();
-  subtype_cache_insert(t_tuple, t_tuple, 0, true, CACHE_UNCONDITIONAL);
+  subtype_cache_insert(t_tuple, t_tuple, 0, true, false, CACHE_UNCONDITIONAL);
 
   ast_t* t_tuple_dup = ast_dup(t_tuple);
   ASSERT_NE(t_tuple, t_tuple_dup);
@@ -380,7 +382,7 @@ TEST_F(SubtypeCacheTest, TypeparamRefStructuralHit)
   ast_t* t_param = type_of("t_param");
 
   subtype_cache_clear();
-  subtype_cache_insert(t_param, t_param, 0, true, CACHE_UNCONDITIONAL);
+  subtype_cache_insert(t_param, t_param, 0, true, false, CACHE_UNCONDITIONAL);
 
   ast_t* t_param_dup = ast_dup(t_param);
   ASSERT_NE(t_param, t_param_dup);
@@ -400,7 +402,7 @@ TEST_F(SubtypeCacheTest, NullPairLookup)
   // for (NULL, NULL, 0) is 9 bytes (4 + 4 + 1), well under the
   // 32-byte inline threshold.
   subtype_cache_clear();
-  subtype_cache_insert(NULL, NULL, 0, true, CACHE_UNCONDITIONAL);
+  subtype_cache_insert(NULL, NULL, 0, true, false, CACHE_UNCONDITIONAL);
 
   subtype_cache_value_t out;
   ASSERT_TRUE(subtype_cache_lookup(NULL, NULL, 0, &out));
@@ -457,14 +459,14 @@ TEST_F(SubtypeCacheTest, ArrowViewCtxDistinguishes)
   ASSERT_NE((ast_t*)NULL, ast_arrow_view_ctx(t_arrow_ctx));
 
   subtype_cache_clear();
-  subtype_cache_insert(t_arrow, t_arrow, 0, true, CACHE_UNCONDITIONAL);
+  subtype_cache_insert(t_arrow, t_arrow, 0, true, false, CACHE_UNCONDITIONAL);
 
   subtype_cache_value_t out;
   ASSERT_TRUE(subtype_cache_lookup(t_arrow, t_arrow, 0, &out));
   ASSERT_FALSE(subtype_cache_lookup(t_arrow_ctx, t_arrow_ctx, 0, &out));
   ASSERT_FALSE(subtype_cache_lookup(t_arrow_ctx, t_arrow, 0, &out));
 
-  subtype_cache_insert(t_arrow_ctx, t_arrow_ctx, 0, true,
+  subtype_cache_insert(t_arrow_ctx, t_arrow_ctx, 0, true, false,
     CACHE_UNCONDITIONAL);
   ast_t* t_arrow_ctx_dup = ast_dup(t_arrow_ctx);
   ASSERT_NE(t_arrow_ctx, t_arrow_ctx_dup);
@@ -501,14 +503,14 @@ TEST_F(SubtypeCacheTest, ArrowViewModsDistinguishes)
   arrow_mods_append(consumed, CAP_EPH_CONSUME, consumed);
 
   subtype_cache_clear();
-  subtype_cache_insert(t_arrow, t_arrow, 0, true, CACHE_UNCONDITIONAL);
+  subtype_cache_insert(t_arrow, t_arrow, 0, true, false, CACHE_UNCONDITIONAL);
 
   subtype_cache_value_t out;
   ASSERT_TRUE(subtype_cache_lookup(t_arrow, t_arrow, 0, &out));
   ASSERT_FALSE(subtype_cache_lookup(aliased, aliased, 0, &out));
   ASSERT_FALSE(subtype_cache_lookup(aliased, t_arrow, 0, &out));
 
-  subtype_cache_insert(aliased, aliased, 0, true, CACHE_UNCONDITIONAL);
+  subtype_cache_insert(aliased, aliased, 0, true, false, CACHE_UNCONDITIONAL);
   ast_t* aliased_dup = ast_dup(aliased);
   ASSERT_TRUE(subtype_cache_lookup(aliased_dup, aliased_dup, 0, &out));
   ASSERT_FALSE(subtype_cache_lookup(consumed, consumed, 0, &out));
@@ -534,7 +536,7 @@ TEST_F(SubtypeCacheTest, ThisTypeEnclosingFlagDistinguishes)
   ast_setflag(enc_this, AST_FLAG_ENCLOSING_THIS);
 
   subtype_cache_clear();
-  subtype_cache_insert(own_this, own_this, 0, true, CACHE_UNCONDITIONAL);
+  subtype_cache_insert(own_this, own_this, 0, true, false, CACHE_UNCONDITIONAL);
 
   subtype_cache_value_t out;
   ASSERT_TRUE(subtype_cache_lookup(own_this, own_this, 0, &out));
@@ -564,7 +566,7 @@ TEST_F(SubtypeCacheTest, SwapAndRestoreIsolatesCacheAndAccumulators)
   subtype_cache_saved_t saved_empty = subtype_cache_swap();
   ASSERT_EQ(INT_MAX, subtype_cache_min_match_idx_get());
   ASSERT_FALSE(subtype_cache_subtree_poisoned_get());
-  subtype_cache_insert(t_u32, t_str, 0, true, CACHE_UNCONDITIONAL);
+  subtype_cache_insert(t_u32, t_str, 0, true, false, CACHE_UNCONDITIONAL);
   subtype_cache_restore(saved_empty);
 
   ASSERT_EQ(2, subtype_cache_min_match_idx_get());
@@ -573,7 +575,7 @@ TEST_F(SubtypeCacheTest, SwapAndRestoreIsolatesCacheAndAccumulators)
   ASSERT_FALSE(subtype_cache_lookup(t_u32, t_str, 0, &out));
 
   subtype_cache_clear();
-  subtype_cache_insert(t_u32, t_u32, 0, true, CACHE_UNCONDITIONAL);
+  subtype_cache_insert(t_u32, t_u32, 0, true, false, CACHE_UNCONDITIONAL);
   subtype_cache_min_match_idx_set(1);
   subtype_cache_subtree_poisoned_set(true);
 
@@ -581,7 +583,7 @@ TEST_F(SubtypeCacheTest, SwapAndRestoreIsolatesCacheAndAccumulators)
   ASSERT_FALSE(subtype_cache_lookup(t_u32, t_u32, 0, &out));
   ASSERT_EQ(INT_MAX, subtype_cache_min_match_idx_get());
   ASSERT_FALSE(subtype_cache_subtree_poisoned_get());
-  subtype_cache_insert(t_str, t_str, 0, false, CACHE_UNCONDITIONAL);
+  subtype_cache_insert(t_str, t_str, 0, false, false, CACHE_UNCONDITIONAL);
   subtype_cache_min_match_idx_set(0);
 
   subtype_cache_saved_t saved2 = subtype_cache_swap();
@@ -670,9 +672,9 @@ TEST_F(SubtypeCacheTest, ConstructableFlagsDistinguish)
 
   // AST_FLAG_NOT_CONSTRUCTABLE distinguishes cache keys.
   subtype_cache_clear();
-  subtype_cache_insert(m, m, 0, true, CACHE_UNCONDITIONAL);
+  subtype_cache_insert(m, m, 0, true, false, CACHE_UNCONDITIONAL);
   EXPECT_FALSE(subtype_cache_lookup(m, m_nc, 0, &out));
-  subtype_cache_insert(m, m_nc, 0, false, CACHE_UNCONDITIONAL);
+  subtype_cache_insert(m, m_nc, 0, false, false, CACHE_UNCONDITIONAL);
   ASSERT_TRUE(subtype_cache_lookup(m, m_nc, 0, &out));
   EXPECT_FALSE(out.result);
   ASSERT_TRUE(subtype_cache_lookup(m, m, 0, &out));
@@ -680,9 +682,9 @@ TEST_F(SubtypeCacheTest, ConstructableFlagsDistinguish)
 
   // AST_FLAG_WRITTEN_AS_UNION distinguishes cache keys.
   subtype_cache_clear();
-  subtype_cache_insert(m, m, 0, true, CACHE_UNCONDITIONAL);
+  subtype_cache_insert(m, m, 0, true, false, CACHE_UNCONDITIONAL);
   EXPECT_FALSE(subtype_cache_lookup(m, m_wu, 0, &out));
-  subtype_cache_insert(m, m_wu, 0, false, CACHE_UNCONDITIONAL);
+  subtype_cache_insert(m, m_wu, 0, false, false, CACHE_UNCONDITIONAL);
   ASSERT_TRUE(subtype_cache_lookup(m, m_wu, 0, &out));
   EXPECT_FALSE(out.result);
   ASSERT_TRUE(subtype_cache_lookup(m, m, 0, &out));
@@ -695,9 +697,9 @@ TEST_F(SubtypeCacheTest, ConstructableFlagsDistinguish)
   ast_setflag(ast_child(ast_childidx(w_def, 1)), AST_FLAG_DEFAULT_TYPEARG);
 
   subtype_cache_clear();
-  subtype_cache_insert(w, w, 0, true, CACHE_UNCONDITIONAL);
+  subtype_cache_insert(w, w, 0, true, false, CACHE_UNCONDITIONAL);
   EXPECT_FALSE(subtype_cache_lookup(w, w_def, 0, &out));
-  subtype_cache_insert(w, w_def, 0, false, CACHE_UNCONDITIONAL);
+  subtype_cache_insert(w, w_def, 0, false, false, CACHE_UNCONDITIONAL);
   ASSERT_TRUE(subtype_cache_lookup(w, w_def, 0, &out));
   EXPECT_FALSE(out.result);
   ASSERT_TRUE(subtype_cache_lookup(w, w, 0, &out));
@@ -706,4 +708,141 @@ TEST_F(SubtypeCacheTest, ConstructableFlagsDistinguish)
   ast_free_unattached(m_nc);
   ast_free_unattached(m_wu);
   ast_free_unattached(w_def);
+}
+
+
+TEST_F(SubtypeCacheTest, SoundRefutationFlagPreservedOnDisplacement)
+{
+  const char* src =
+    "class A\n"
+    "  var x: U32 = 0\n"
+    "  var y: String = \"\"\n";
+
+  TEST_COMPILE(src);
+  ast_t* t_u32 = type_of("x");
+  ast_t* t_str = type_of("y");
+
+  subtype_cache_clear();
+  subtype_cache_insert(t_u32, t_str, 0, false, true, CACHE_UNCONDITIONAL);
+  subtype_cache_value_t out;
+  ASSERT_TRUE(subtype_cache_lookup(t_u32, t_str, 0, &out));
+  ASSERT_FALSE(out.result);
+  ASSERT_TRUE(out.sound);
+
+  // Inserting a non-sound false for the same key does not downgrade sound.
+  subtype_cache_insert(t_u32, t_str, 0, false, false, CACHE_UNCONDITIONAL);
+  ASSERT_TRUE(subtype_cache_lookup(t_u32, t_str, 0, &out));
+  ASSERT_FALSE(out.result);
+  ASSERT_TRUE(out.sound);
+
+  // Cross-kind displacement in subtype_cache must not promote sound from a
+  // CACHE_DEPENDS_ON_TOP_LEVEL entry onto a CACHE_UNCONDITIONAL entry.
+  subtype_cache_clear();
+  subtype_cache_insert(t_u32, t_str, 0, false, true,
+    CACHE_DEPENDS_ON_TOP_LEVEL);
+  subtype_cache_insert(t_u32, t_str, 0, false, false, CACHE_UNCONDITIONAL);
+  ASSERT_TRUE(subtype_cache_lookup(t_u32, t_str, 0, &out));
+  ASSERT_FALSE(out.result);
+  ASSERT_EQ(CACHE_UNCONDITIONAL, out.kind);
+  ASSERT_FALSE(out.sound);
+
+  // subtype_kept round-trips sound and preserves sound entries on displacement.
+  subtype_kept_start(0);
+  subtype_kept_t in_def = {false, false, false, false, true};
+  subtype_kept_add(t_u32, t_str, 0, in_def);
+  subtype_kept_t got = {true, true, true, true, false};
+  EXPECT_TRUE(subtype_kept_get(t_u32, t_str, 0, &got));
+  EXPECT_FALSE(got.ok);
+  EXPECT_FALSE(got.expansive);
+  EXPECT_FALSE(got.other);
+  EXPECT_FALSE(got.refutation);
+  EXPECT_TRUE(got.sound);
+
+  // A non-sound definite false does not downgrade a sound definite false.
+  subtype_kept_t in_nonsound = {false, false, false, false, false};
+  subtype_kept_add(t_u32, t_str, 0, in_nonsound);
+  EXPECT_TRUE(subtype_kept_get(t_u32, t_str, 0, &got));
+  EXPECT_FALSE(got.ok);
+  EXPECT_FALSE(got.expansive);
+  EXPECT_FALSE(got.other);
+  EXPECT_FALSE(got.refutation);
+  EXPECT_TRUE(got.sound);
+
+  // A non-sound definite false does not clobber a sound stopped entry.
+  subtype_kept_t in_stopped = {false, false, true, false, true};
+  subtype_kept_add(t_str, t_u32, 0, in_stopped);
+  subtype_kept_add(t_str, t_u32, 0, in_nonsound);
+  EXPECT_TRUE(subtype_kept_get(t_str, t_u32, 0, &got));
+  EXPECT_FALSE(got.ok);
+  EXPECT_FALSE(got.expansive);
+  EXPECT_TRUE(got.other);
+  EXPECT_FALSE(got.refutation);
+  EXPECT_TRUE(got.sound);
+
+  // A non-sound expansive stop does not clobber a sound expansive+other entry.
+  subtype_kept_t in_sound_both = {false, true, true, false, true};
+  subtype_kept_t in_nonsound_exp = {false, true, false, false, false};
+  subtype_kept_add(t_str, t_u32, 1, in_sound_both);
+  subtype_kept_add(t_str, t_u32, 1, in_nonsound_exp);
+  EXPECT_TRUE(subtype_kept_get(t_str, t_u32, 1, &got));
+  EXPECT_FALSE(got.ok);
+  EXPECT_TRUE(got.expansive);
+  EXPECT_TRUE(got.other);
+  EXPECT_FALSE(got.refutation);
+  EXPECT_TRUE(got.sound);
+
+  // A pure refutation stop round-trips separately from `other` and survives
+  // displacement by a non-sound false entry.
+  subtype_kept_t in_ref = {false, false, false, true, true};
+  subtype_kept_add(t_str, t_u32, 2, in_ref);
+  subtype_kept_add(t_str, t_u32, 2, in_nonsound);
+  EXPECT_TRUE(subtype_kept_get(t_str, t_u32, 2, &got));
+  EXPECT_FALSE(got.ok);
+  EXPECT_FALSE(got.expansive);
+  EXPECT_FALSE(got.other);
+  EXPECT_TRUE(got.refutation);
+  EXPECT_TRUE(got.sound);
+  subtype_kept_stop();
+
+  // subtype_cache and type_assume distinguish TK_ISECTTYPE subject flags and
+  // child-0 subject order when AST_FLAG_MODIFIED_SUBJECT is set.
+  ast_t* plain_isect = ast_from(t_u32, TK_ISECTTYPE);
+  ast_append(plain_isect, ast_dup(t_u32));
+  ast_append(plain_isect, ast_dup(t_str));
+
+  ast_t* mod_isect = ast_dup(plain_isect);
+  ast_setflag(mod_isect, AST_FLAG_MODIFIED_SUBJECT);
+
+  ast_t* alias_isect = ast_dup(mod_isect);
+  ast_setflag(alias_isect, AST_FLAG_ALIASED_SUBJECT);
+
+  ast_t* mod_swapped = ast_from(t_u32, TK_ISECTTYPE);
+  ast_append(mod_swapped, ast_dup(t_str));
+  ast_append(mod_swapped, ast_dup(t_u32));
+  ast_setflag(mod_swapped, AST_FLAG_MODIFIED_SUBJECT);
+
+  subtype_cache_clear();
+  subtype_cache_insert(plain_isect, t_str, 0, false, true, CACHE_UNCONDITIONAL);
+  bool hit_plain = subtype_cache_lookup(plain_isect, t_str, 0, &out);
+  bool hit_mod = subtype_cache_lookup(mod_isect, t_str, 0, &out);
+  subtype_cache_clear();
+  subtype_cache_insert(mod_isect, t_str, 0, false, true, CACHE_UNCONDITIONAL);
+  bool hit_mod_self = subtype_cache_lookup(mod_isect, t_str, 0, &out);
+  bool hit_alias = subtype_cache_lookup(alias_isect, t_str, 0, &out);
+  bool same_plain_mod = type_assume_same(plain_isect, mod_isect, true);
+  bool same_mod_alias = type_assume_same(mod_isect, alias_isect, true);
+  bool same_mod_swap = type_assume_same(mod_isect, mod_swapped, true);
+
+  ast_free_unattached(plain_isect);
+  ast_free_unattached(mod_isect);
+  ast_free_unattached(alias_isect);
+  ast_free_unattached(mod_swapped);
+
+  ASSERT_TRUE(hit_plain);
+  ASSERT_FALSE(hit_mod);
+  ASSERT_TRUE(hit_mod_self);
+  ASSERT_FALSE(hit_alias);
+  ASSERT_FALSE(same_plain_mod);
+  ASSERT_FALSE(same_mod_alias);
+  ASSERT_FALSE(same_mod_swap);
 }

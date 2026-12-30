@@ -1837,7 +1837,7 @@ void suggest_consume(pass_opt_t* opt, ast_t* value, ast_t* target,
 
   ast_t* consumed = consumed_value_type(opt, value, target);
 
-  if((consumed != NULL) && is_subtype_value(consumed, target, NULL, opt))
+  if((consumed != NULL) && is_subtype(consumed, target, NULL, opt))
     ast_error_frame(errorf, value, EPHEMERAL_CAP_HINT);
 
   ast_free_unattached(consumed);
@@ -1851,10 +1851,10 @@ control_value_fit_t control_or_newref_fits_cached(pass_opt_t* opt,
   ast_t* direct_target = (unnarrowed_target != NULL) ?
     unnarrowed_target : target;
   ast_t* pos = (target_pos != NULL) ? target_pos : value;
-  bool fits = is_subtype_value(*value_type, direct_target, errorf, opt);
+  bool fits = is_subtype(*value_type, direct_target, errorf, opt);
 
   if(!fits && (unnarrowed_target != NULL) &&
-    is_subtype_value(*value_type, target, NULL, opt))
+    is_subtype(*value_type, target, NULL, opt))
   {
     if(errorf != NULL)
       errorframe_discard(errorf);
@@ -1915,10 +1915,10 @@ control_value_fit_t control_or_newref_fits_cached(pass_opt_t* opt,
       errorframe_discard(errorf);
 
     *value_type = ast_type(value);
-    fits = is_subtype_value(*value_type, direct_target, errorf, opt);
+    fits = is_subtype(*value_type, direct_target, errorf, opt);
 
     if(!fits && (unnarrowed_target != NULL) &&
-      is_subtype_value(*value_type, target, NULL, opt))
+      is_subtype(*value_type, target, NULL, opt))
     {
       if(errorf != NULL)
         errorframe_discard(errorf);
@@ -4392,13 +4392,13 @@ bool expr_return(pass_opt_t* opt, ast_t* ast)
       errorframe_t info = NULL;
 
       if(!newref_target_may_be_indeterminate(type) &&
-        is_subtype_value(body_type, type, NULL, opt))
+        is_subtype(body_type, type, NULL, opt))
         break;
 
       bool needs_narrow = is_newref_call_value(body) ||
         (control_of_value(body, opt) != NULL);
 
-      if(!needs_narrow && is_subtype_value(body_type, type, &info, opt))
+      if(!needs_narrow && is_subtype(body_type, type, &info, opt))
         break;
 
       ast_t* narrowed = ast_dup(type);
@@ -4408,7 +4408,7 @@ bool expr_return(pass_opt_t* opt, ast_t* ast)
       control_value_fit_t fit_res = needs_narrow ?
         control_or_newref_fits(opt, body, &body_type, narrowed, type, false,
           &info) :
-        (is_subtype_value(body_type, narrowed, NULL, opt) ?
+        (is_subtype(body_type, narrowed, NULL, opt) ?
           CONTROL_VALUE_FIT_OK : CONTROL_VALUE_FIT_NO);
 
       if((fit_res == CONTROL_VALUE_FIT_OK) && !needs_narrow)
