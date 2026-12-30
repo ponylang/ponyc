@@ -47,4 +47,4 @@ cmake -B "$dir" -S . \
   -DCMAKE_CXX_FLAGS="$cflags" \
   -DPONY_ARCH="$arch" \
   -DLLVM_VERSION="$llvm_version"
-cmake --build "$dir" --config "$config" --target libponyrt crt_objects libponyrt_bc
+cmake --build "$dir" --config "$config" --parallel 4 --target libponyrt crt_objects libponyrt_bc

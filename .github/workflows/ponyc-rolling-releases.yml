@@ -69,7 +69,7 @@ jobs:
         id: build
         run: |
           cmake --preset ${{ matrix.runtime }}
-          cmake --build --preset ${{ matrix.runtime }}
+          cmake --build --preset ${{ matrix.runtime }} --parallel 4
       - name: Test with Debug Codegen
         run: |
           PONY_TEST_DEBUGGER="$(.ci-scripts/test-debugger.sh lldb)"
@@ -84,7 +84,7 @@ jobs:
       - name: Build tool tests
         id: tool-tests-build
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        run: cmake --build --preset ${{ matrix.runtime }} --target tool-tests
+        run: cmake --build --preset ${{ matrix.runtime }} --parallel 4 --target tool-tests
       - name: Test tools
         if: ${{ !cancelled() && steps.tool-tests-build.outcome == 'success' }}
         run: ctest --preset ${{ matrix.runtime }} -L tools
@@ -159,7 +159,7 @@ jobs:
         id: build
         run: |
           cmake --preset ${{ matrix.runtime }}
-          cmake --build --preset ${{ matrix.runtime }}
+          cmake --build --preset ${{ matrix.runtime }} --parallel 4
       - name: Test with Debug Codegen
         run: |
           PONY_TEST_DEBUGGER="$(.ci-scripts/test-debugger.sh lldb)"
@@ -174,7 +174,7 @@ jobs:
       - name: Build tool tests
         id: tool-tests-build
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        run: cmake --build --preset ${{ matrix.runtime }} --target tool-tests
+        run: cmake --build --preset ${{ matrix.runtime }} --parallel 4 --target tool-tests
       - name: Test tools
         if: ${{ !cancelled() && steps.tool-tests-build.outcome == 'success' }}
         run: ctest --preset ${{ matrix.runtime }} -L tools

@@ -33,7 +33,7 @@ set -eu
 # differ from the plain debug build the job already made.
 rm -rf build/build_x86-64-debug
 cmake --preset x86-64-debug -DCMAKE_C_COMPILER="$CC" -DCMAKE_CXX_COMPILER="$CXX" -DPONY_USES=coverage
-cmake --build --preset x86-64-debug
+cmake --build --preset x86-64-debug --parallel 4
 
 # use=coverage sets PONY_OUTPUT_SUFFIX to -coverage, so the build output lands in
 # build/debug-coverage. Derive it rather than hardcoding (the suffix is

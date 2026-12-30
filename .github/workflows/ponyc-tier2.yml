@@ -96,7 +96,7 @@ jobs:
       - name: Build Debug Runtime
         id: debug-build
         if: ${{ hashFiles('.libs-cache-miss') == '' }}
-        run: cmake --build --preset windows-x86-64-debug
+        run: cmake --build --preset windows-x86-64-debug --parallel 4
       - name: Test with Debug Runtime
         if: steps.debug-build.outcome == 'success'
         run: |
@@ -106,14 +106,14 @@ jobs:
       - name: Build pony-compiler tests
         id: compiler-tests-build
         if: ${{ !cancelled() && steps.debug-build.outcome == 'success' }}
-        run: cmake --build --preset windows-x86-64-debug --target pony-compiler-tests
+        run: cmake --build --preset windows-x86-64-debug --parallel 4 --target pony-compiler-tests
       - name: Test pony-compiler
         if: ${{ !cancelled() && steps.compiler-tests-build.outcome == 'success' }}
         run: ctest --preset windows-x86-64-debug -R '^pony-compiler-tests$'
       - name: Build tool tests
         id: tool-tests-build
         if: ${{ !cancelled() && steps.debug-build.outcome == 'success' }}
-        run: cmake --build --preset windows-x86-64-debug --target pony-doc-tests pony-lint-tests pony-lsp-tests pony-dep-tests pony-agent-server-tests pony-mutate-tests
+        run: cmake --build --preset windows-x86-64-debug --parallel 4 --target pony-doc-tests pony-lint-tests pony-lsp-tests pony-dep-tests pony-agent-server-tests pony-mutate-tests
       - name: Test tools
         if: ${{ !cancelled() && steps.tool-tests-build.outcome == 'success' }}
         run: ctest --preset windows-x86-64-debug -L tools -E '^pony-compiler-tests(-binary-is-current)?$'
@@ -176,8 +176,8 @@ jobs:
         if: ${{ hashFiles('.libs-cache-miss') == '' }}
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
-          cmake --build --preset windows-arm64-debug
-          cmake --build --preset windows-arm64-debug --target pony-doc-tests pony-lint-tests pony-lsp-tests pony-mutate-tests
+          cmake --build --preset windows-arm64-debug --parallel 4
+          cmake --build --preset windows-arm64-debug --parallel 4 --target pony-doc-tests pony-lint-tests pony-lsp-tests pony-mutate-tests
       - name: Test with Debug Runtime
         if: ${{ hashFiles('.libs-cache-miss') == '' }}
         run: |
@@ -239,8 +239,8 @@ jobs:
         if: ${{ hashFiles('.libs-cache-miss') == '' }}
         run: |
           cmake --preset x86-64-debug
-          cmake --build --preset x86-64-debug
-          cmake --build --preset x86-64-debug --target pony-doc-tests pony-lint-tests pony-lsp-tests pony-mutate-tests
+          cmake --build --preset x86-64-debug --parallel 4
+          cmake --build --preset x86-64-debug --parallel 4 --target pony-doc-tests pony-lint-tests pony-lsp-tests pony-mutate-tests
       - name: Test with Debug Runtime
         if: ${{ hashFiles('.libs-cache-miss') == '' }}
         run: PONY_DEBUG=1 ctest --preset x86-64-debug -L ci-core -LE frontend
@@ -306,7 +306,7 @@ jobs:
         if: ${{ hashFiles('.libs-cache-miss') == '' }}
         run: |
           cmake --preset armv8-debug
-          cmake --build --preset armv8-debug
+          cmake --build --preset armv8-debug --parallel 4
       - name: Test with Debug Runtime
         if: steps.debug-build.outcome == 'success'
         run: PONY_DEBUG=1 ctest --preset armv8-debug -L ci-core -LE frontend
@@ -316,14 +316,14 @@ jobs:
       - name: Build pony-compiler tests
         id: compiler-tests-build
         if: ${{ !cancelled() && steps.debug-build.outcome == 'success' }}
-        run: cmake --build --preset armv8-debug --target pony-compiler-tests
+        run: cmake --build --preset armv8-debug --parallel 4 --target pony-compiler-tests
       - name: Test pony-compiler
         if: ${{ !cancelled() && steps.compiler-tests-build.outcome == 'success' }}
         run: ctest --preset armv8-debug -R '^pony-compiler-tests$'
       - name: Build tool tests
         id: tool-tests-build
         if: ${{ !cancelled() && steps.debug-build.outcome == 'success' }}
-        run: cmake --build --preset armv8-debug --target pony-doc-tests pony-lint-tests pony-lsp-tests pony-dep-tests pony-agent-server-tests pony-mutate-tests
+        run: cmake --build --preset armv8-debug --parallel 4 --target pony-doc-tests pony-lint-tests pony-lsp-tests pony-dep-tests pony-agent-server-tests pony-mutate-tests
       - name: Test tools
         if: ${{ !cancelled() && steps.tool-tests-build.outcome == 'success' }}
         run: ctest --preset armv8-debug -L tools -E '^pony-compiler-tests(-binary-is-current)?$'
@@ -392,8 +392,8 @@ jobs:
         if: ${{ hashFiles('.libs-cache-miss') == '' }}
         run: |
           cmake --preset x86-64-debug
-          cmake --build --preset x86-64-debug
-          cmake --build --preset x86-64-debug --target pony-doc-tests pony-lint-tests pony-lsp-tests pony-mutate-tests
+          cmake --build --preset x86-64-debug --parallel 4
+          cmake --build --preset x86-64-debug --parallel 4 --target pony-doc-tests pony-lint-tests pony-lsp-tests pony-mutate-tests
       - name: Test with Debug Runtime
         if: ${{ hashFiles('.libs-cache-miss') == '' }}
         run: PONY_DEBUG=1 ctest --preset x86-64-debug -L ci-core -LE frontend
@@ -503,7 +503,7 @@ jobs:
             -v ${{ github.workspace }}:/home/pony/project \
             -w /home/pony/project \
             ${{ matrix.image }} \
-            bash -c "cmake --preset armv8-a-debug && cmake --build --preset armv8-a-debug && cmake --build --preset armv8-a-debug --target pony-doc-tests pony-lint-tests pony-lsp-tests pony-mutate-tests"
+            bash -c "cmake --preset armv8-a-debug && cmake --build --preset armv8-a-debug --parallel 4 && cmake --build --preset armv8-a-debug --parallel 4 --target pony-doc-tests pony-lint-tests pony-lsp-tests pony-mutate-tests"
       - name: Test with Debug Runtime
         if: ${{ hashFiles('.libs-cache-miss') == '' }}
         run: |

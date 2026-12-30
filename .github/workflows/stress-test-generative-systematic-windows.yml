@@ -69,7 +69,7 @@ jobs:
         run: cmake --preset windows-x86-64 -DPONY_USES=systematic_testing
       - name: Build Debug Systematic Runtime
         if: ${{ hashFiles('.libs-cache-miss') == '' }}
-        run: cmake --build --preset windows-x86-64-debug
+        run: cmake --build --preset windows-x86-64-debug --parallel 4 --target ponyc
       - name: Run Generative Stress Test
         if: ${{ hashFiles('.libs-cache-miss') == '' }}
         # Under lldb, as every other generative lane: a crash or a watchdog

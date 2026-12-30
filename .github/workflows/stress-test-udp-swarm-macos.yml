@@ -40,7 +40,7 @@ jobs:
         if: ${{ hashFiles('.libs-cache-miss') == '' }}
         run: |
           cmake --preset debug
-          cmake --build --preset debug
+          cmake --build --preset debug --parallel 4 --target ponyc
       - name: Run UDP Swarm Stress Test
         if: ${{ hashFiles('.libs-cache-miss') == '' }}
         run: |

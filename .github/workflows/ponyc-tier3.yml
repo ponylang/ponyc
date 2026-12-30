@@ -139,8 +139,8 @@ jobs:
           mkdir -p /build/tmp
           export TMPDIR=/build/tmp
           cmake --preset debug
-          cmake --build --preset debug
-          cmake --build --preset debug --target pony-doc-tests pony-lint-tests pony-lsp-tests
+          cmake --build --preset debug --parallel 2
+          cmake --build --preset debug --parallel 2 --target pony-doc-tests pony-lint-tests pony-lsp-tests
           EOF
       - name: Check ponyc builds i386 programs
         if: ${{ !cancelled() && steps.build-debug.outcome == 'success' }}
@@ -188,8 +188,9 @@ jobs:
           cd /build/ponyc
           mkdir -p /build/tmp
           export TMPDIR=/build/tmp
-          cmake --preset release
-          cmake --build --preset release
+          cmake --preset release -DPONY_TOOLS_IN_DEFAULT_BUILD=OFF
+          cmake --build --preset release --parallel 2
+          cmake --build --preset release --parallel 2 --target tools.pony-mutate
           EOF
       - name: Test with Release Runtime (release codegen)
         if: ${{ !cancelled() && steps.build-release.outcome == 'success' }}
@@ -341,8 +342,8 @@ jobs:
           # CPU that LLVM maps to a 32-bit-only name (e.g. athlon-xp),
           # which clang rejects with -march=native on a 64-bit target.
           cmake --preset x86-64-debug
-          cmake --build --preset x86-64-debug
-          cmake --build --preset x86-64-debug --target pony-doc-tests pony-lint-tests pony-lsp-tests pony-mutate-tests
+          cmake --build --preset x86-64-debug --parallel 4
+          cmake --build --preset x86-64-debug --parallel 4 --target pony-doc-tests pony-lint-tests pony-lsp-tests pony-mutate-tests
           # Smoke-test the --static embedded-LLD link path; the test
           # targets below only exercise dynamic linking. Covers actor init
           # plus exception unwinding through the static recipe. OpenBSD
@@ -359,8 +360,9 @@ jobs:
           ! readelf -d /build/static-smoke/static-smoke | grep -q '(NEEDED)'
           /build/static-smoke/static-smoke | grep -q 'static ok'
           PONY_DEBUG=1 ctest --preset x86-64-debug -L "ci-core|ci-weekly" -LE frontend
-          cmake --preset x86-64-release
-          cmake --build --preset x86-64-release
+          cmake --preset x86-64-release -DPONY_TOOLS_IN_DEFAULT_BUILD=OFF
+          cmake --build --preset x86-64-release --parallel 4
+          cmake --build --preset x86-64-release --parallel 4 --target tools.pony-mutate
           ctest --preset x86-64-release -L "ci-core|ci-weekly" -LE frontend
           ctest --preset x86-64-debug -R pony-doc-tests
           ctest --preset x86-64-debug -R pony-lint-tests
@@ -472,8 +474,8 @@ jobs:
           # CPU that LLVM maps to a 32-bit-only name (e.g. athlon-xp),
           # which clang rejects with -march=native on a 64-bit target.
           cmake --preset x86-64-debug
-          cmake --build --preset x86-64-debug
-          cmake --build --preset x86-64-debug --target pony-doc-tests pony-lint-tests pony-lsp-tests pony-mutate-tests
+          cmake --build --preset x86-64-debug --parallel 4
+          cmake --build --preset x86-64-debug --parallel 4 --target pony-doc-tests pony-lint-tests pony-lsp-tests pony-mutate-tests
           # Smoke-test the --static embedded-LLD link path; the test targets
           # below only exercise dynamic linking. Covers actor init plus
           # exception unwinding through the static recipe.
@@ -483,8 +485,9 @@ jobs:
           file /home/freebsd/static-smoke/static-smoke | grep -q 'statically linked'
           /home/freebsd/static-smoke/static-smoke
           PONY_DEBUG=1 ctest --preset x86-64-debug -L "ci-core|ci-weekly" -LE frontend
-          cmake --preset x86-64-release
-          cmake --build --preset x86-64-release
+          cmake --preset x86-64-release -DPONY_TOOLS_IN_DEFAULT_BUILD=OFF
+          cmake --build --preset x86-64-release --parallel 4
+          cmake --build --preset x86-64-release --parallel 4 --target tools.pony-mutate
           ctest --preset x86-64-release -L "ci-core|ci-weekly" -LE frontend
           ctest --preset x86-64-debug -R pony-doc-tests
           ctest --preset x86-64-debug -R pony-lint-tests
@@ -569,16 +572,17 @@ jobs:
         if: ${{ hashFiles('.libs-cache-miss') == '' }}
         run: |
           cmake --preset x86-64-debug
-          cmake --build --preset x86-64-debug
-          cmake --build --preset x86-64-debug --target pony-doc-tests pony-lint-tests pony-lsp-tests pony-mutate-tests
+          cmake --build --preset x86-64-debug --parallel 4
+          cmake --build --preset x86-64-debug --parallel 4 --target pony-doc-tests pony-lint-tests pony-lsp-tests pony-mutate-tests
       - name: Test with Debug Runtime (debug codegen)
         if: ${{ hashFiles('.libs-cache-miss') == '' }}
         run: PONY_DEBUG=1 ctest --preset x86-64-debug -L "ci-core|ci-weekly" -LE frontend
       - name: Build Release Runtime
         if: ${{ hashFiles('.libs-cache-miss') == '' }}
         run: |
-          cmake --preset x86-64-release
-          cmake --build --preset x86-64-release
+          cmake --preset x86-64-release -DPONY_TOOLS_IN_DEFAULT_BUILD=OFF
+          cmake --build --preset x86-64-release --parallel 4
+          cmake --build --preset x86-64-release --parallel 4 --target tools.pony-mutate
       - name: Test with Release Runtime (release codegen)
         if: ${{ hashFiles('.libs-cache-miss') == '' }}
         run: ctest --preset x86-64-release -L "ci-core|ci-weekly" -LE frontend
@@ -705,8 +709,8 @@ jobs:
           # CPU that LLVM maps to a 32-bit-only name (e.g. athlon-xp),
           # which clang rejects with -march=native on a 64-bit target.
           cmake --preset x86-64-debug -DCMAKE_C_COMPILER="$CC" -DCMAKE_CXX_COMPILER="$CXX"
-          cmake --build --preset x86-64-debug
-          cmake --build --preset x86-64-debug --target pony-doc-tests pony-lint-tests pony-lsp-tests pony-mutate-tests
+          cmake --build --preset x86-64-debug --parallel 4
+          cmake --build --preset x86-64-debug --parallel 4 --target pony-doc-tests pony-lint-tests pony-lsp-tests pony-mutate-tests
           # Smoke-test the --static embedded-LLD link path; the test targets
           # below only exercise dynamic linking. Covers actor init plus
           # exception unwinding through DragonFly's static recipe (no
@@ -717,8 +721,9 @@ jobs:
           file /build/static-smoke/static-smoke | grep -q 'statically linked'
           /build/static-smoke/static-smoke
           PONY_DEBUG=1 PONY_STDLIB_TEST_EXCLUDES=--sequential ctest --preset x86-64-debug -L "ci-core|ci-weekly" -LE frontend
-          cmake --preset x86-64-release -DCMAKE_C_COMPILER="$CC" -DCMAKE_CXX_COMPILER="$CXX"
-          cmake --build --preset x86-64-release
+          cmake --preset x86-64-release -DPONY_TOOLS_IN_DEFAULT_BUILD=OFF -DCMAKE_C_COMPILER="$CC" -DCMAKE_CXX_COMPILER="$CXX"
+          cmake --build --preset x86-64-release --parallel 4
+          cmake --build --preset x86-64-release --parallel 4 --target tools.pony-mutate
           PONY_STDLIB_TEST_EXCLUDES=--sequential ctest --preset x86-64-release -L "ci-core|ci-weekly" -LE frontend
           ctest --preset x86-64-debug -R pony-doc-tests
           ctest --preset x86-64-debug -R pony-lint-tests
@@ -802,7 +807,7 @@ jobs:
         if: ${{ hashFiles('.libs-cache-miss') == '' }}
         run: |
           cmake --preset x86-64-debug
-          cmake --build --preset x86-64-debug
+          cmake --build --preset x86-64-debug --parallel 4 --target ponyc
       - name: Check RISC-V by-value FFI call attributes
         if: ${{ hashFiles('.libs-cache-miss') == '' }}
         run: |
@@ -832,7 +837,7 @@ jobs:
         if: ${{ hashFiles('.libs-cache-miss') == '' }}
         run: |
           cmake --preset x86-64-release
-          cmake --build --preset x86-64-release
+          cmake --build --preset x86-64-release --parallel 4 --target ponyc
       - name: Build Release Cross-Compiled Runtime
         if: ${{ hashFiles('.libs-cache-miss') == '' }}
         run: sh .ci-scripts/cross-libponyrt.sh release clang clang++ rv64gc "--target=riscv64-linux-gnu --sysroot=/usr/riscv64-linux-gnu --gcc-toolchain=/usr -march=rv64gc -mtune=rocket" riscv64-linux-gnu

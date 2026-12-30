@@ -62,7 +62,7 @@ jobs:
         # A NORMAL build (no use= flags): the real, multi-threaded runtime, the
         # whole point of this mode. NOT use=systematic_testing.
         if: ${{ hashFiles('.libs-cache-miss') == '' }}
-        run: cmake --build --preset windows-x86-64-debug
+        run: cmake --build --preset windows-x86-64-debug --parallel 4 --target ponyc
       - name: Run Generative Stress Test
         if: ${{ hashFiles('.libs-cache-miss') == '' }}
         run: |

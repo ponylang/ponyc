@@ -30,7 +30,7 @@ cmake --preset x86-64-debug -DPONY_USES=pool_memalign,valgrind
 # The `cmake --build` below is itself the first assertion: it compiles ponyc with
 # the Valgrind-annotated runtime. A use=valgrind build that can't compile or
 # link fails here, at build time.
-cmake --build --preset x86-64-debug
+cmake --build --preset x86-64-debug --parallel 4
 
 # The use options set PONY_OUTPUT_SUFFIX, so the build output lands in
 # build/debug-valgrind-pool_memalign. Derive it rather than hardcoding (the

@@ -98,9 +98,11 @@ def validate(root, events):
             '--preset', 'x86-64-' + mode, '-DCMAKE_C_COMPILER=gcc',
             '-DCMAKE_CXX_COMPILER=g++'], mode + ': configured GCC compilers')
         require(selected[mode + '-build']['argv'] == [
-            '--build', '--preset', 'x86-64-' + mode], mode + ': build preset')
+            '--build', '--preset', 'x86-64-' + mode, '--parallel', '4'],
+            mode + ': parallel build preset')
     require(selected['tools-build']['argv'] == [
-        '--build', '--preset', 'x86-64-debug', '--target', 'tool-tests'],
+        '--build', '--preset', 'x86-64-debug', '--parallel', '4',
+        '--target', 'tool-tests'],
         'source tool test binaries build')
     for role, arguments, debug in (
         ('core-tests', ['-L', 'ci-core'], '1'),
