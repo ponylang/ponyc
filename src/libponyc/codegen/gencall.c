@@ -929,6 +929,13 @@ LLVMValueRef gencall_gc_dispatch(compile_t* c, reach_type_t* t,
       LLVMAttributeRef collecting = LLVMCreateStringAttribute(c->context,
         PONY_ATTR_GC_COLLECTING, sizeof(PONY_ATTR_GC_COLLECTING) - 1, "", 0);
       LLVMAddAttributeAtIndex(fun, LLVMAttributeFunctionIndex, collecting);
+      if(tail)
+      {
+        LLVMAttributeRef tail_dispatch = LLVMCreateStringAttribute(c->context,
+          PONY_ATTR_GC_TAIL_DISPATCH, sizeof(PONY_ATTR_GC_TAIL_DISPATCH) - 1,
+          "", 0);
+        LLVMAddAttributeAtIndex(fun, LLVMAttributeFunctionIndex, tail_dispatch);
+      }
       LLVMSetCurrentDebugLocation2(c->builder, NULL);
       codegen_startfun(c, fun, NULL, NULL, NULL, false);
       LLVMGetParams(fun, args);

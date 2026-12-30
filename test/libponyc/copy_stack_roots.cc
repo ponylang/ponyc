@@ -92,7 +92,7 @@ public:
   std::string ir() const
   {
     return globals_ir + R"(
-      declare ptr @ponyint_gc_poll(ptr, ptr)
+      declare ptr @ponyint_gc_poll(ptr, ptr, ptr)
       declare void @ponyint_gc_finish(ptr)
       declare void @other(ptr, ptr)
       declare void @collect(ptr)
@@ -110,7 +110,7 @@ public:
         %object = )" + object_ir + R"(
         %frame = alloca { ptr, ptr }, align 8
     )" + entry_ir + R"(
-        %marking = call ptr @ponyint_gc_poll(ptr %ctx, ptr null)
+        %marking = call ptr @ponyint_gc_poll(ptr %ctx, ptr null, ptr null)
         %idle = icmp eq ptr %marking, null
         br i1 %idle, label %resume, label %trace
       trace:
@@ -426,7 +426,7 @@ TEST_F(CopyStackRootsTest, CopiesAStackRootImmediatelyBeforeTheFinishingCall)
 TEST_F(CopyStackRootsTest, CopiesEachRootOfAFinishingCallWithTwoRoots)
 {
   ASSERT_NO_FATAL_FAILURE(copy_roots(R"(
-    declare ptr @ponyint_gc_poll(ptr, ptr)
+    declare ptr @ponyint_gc_poll(ptr, ptr, ptr)
     declare void @ponyint_gc_finish(ptr)
     define private void @gc_finish_roots(ptr %marking,
       ptr captures(none) %a, ptr captures(none) %b)
@@ -438,7 +438,7 @@ TEST_F(CopyStackRootsTest, CopiesEachRootOfAFinishingCallWithTwoRoots)
     entry:
       %first = alloca i8, i64 32, align 8
       %second = alloca i8, i64 32, align 8
-      %marking = call ptr @ponyint_gc_poll(ptr %ctx, ptr null)
+      %marking = call ptr @ponyint_gc_poll(ptr %ctx, ptr null, ptr null)
       %idle = icmp eq ptr %marking, null
       br i1 %idle, label %resume, label %trace
     trace:
@@ -712,7 +712,7 @@ TEST_F(CopyStackRootsTest, CopiesAStackRootWhenTheContextIsAPhi)
   // After link-time inlining, two polls can share one trace block, which takes
   // the context from a phi.
   ASSERT_NO_FATAL_FAILURE(copy_roots(R"(
-    declare ptr @ponyint_gc_poll(ptr, ptr)
+    declare ptr @ponyint_gc_poll(ptr, ptr, ptr)
     declare void @ponyint_gc_finish(ptr)
     define private void @gc_finish_roots.1(ptr %marking,
       ptr captures(none) %root) cold noinline )" FINISH_ROOTS R"( {
@@ -724,11 +724,11 @@ TEST_F(CopyStackRootsTest, CopiesAStackRootWhenTheContextIsAPhi)
       %object = alloca i8, i64 32, align 8
       br i1 %c, label %first, label %second
     first:
-      %a = call ptr @ponyint_gc_poll(ptr %ctx, ptr null)
+      %a = call ptr @ponyint_gc_poll(ptr %ctx, ptr null, ptr null)
       %a.idle = icmp eq ptr %a, null
       br i1 %a.idle, label %resume, label %trace
     second:
-      %b = call ptr @ponyint_gc_poll(ptr %ctx, ptr null)
+      %b = call ptr @ponyint_gc_poll(ptr %ctx, ptr null, ptr null)
       %b.idle = icmp eq ptr %b, null
       br i1 %b.idle, label %resume, label %trace
     trace:
@@ -789,7 +789,7 @@ TEST_F(CopyStackRootsTest, SkipsAMarkedFunctionThatCanRecurse)
     entry:
       %object = alloca i8, i64 32, align 8
       call void @f(ptr %ctx, ptr %heap)
-      %marking = call ptr @ponyint_gc_poll(ptr %ctx, ptr null)
+      %marking = call ptr @ponyint_gc_poll(ptr %ctx, ptr null, ptr null)
       %idle = icmp eq ptr %marking, null
       br i1 %idle, label %resume, label %trace
     trace:
@@ -858,7 +858,7 @@ TEST_F(CopyStackRootsTest, FindsAFinishingCallByItsAttribute)
 // as its root, and the private gc_finish_roots that @poll calls, which traces
 // the root.
 static const char* const poll_module = R"(
-  declare ptr @ponyint_gc_poll(ptr, ptr)
+  declare ptr @ponyint_gc_poll(ptr, ptr, ptr)
   declare void @ponyint_gc_finish(ptr)
   declare void @trace(ptr, ptr)
   define private void @gc_finish_roots(ptr %marking,
@@ -870,7 +870,7 @@ static const char* const poll_module = R"(
   define void @poll(ptr %ctx) {
   entry:
     %object = alloca [32 x i8], align 8
-    %marking = call ptr @ponyint_gc_poll(ptr %ctx, ptr null)
+    %marking = call ptr @ponyint_gc_poll(ptr %ctx, ptr null, ptr null)
     %idle = icmp eq ptr %marking, null
     br i1 %idle, label %resume, label %trace
   trace:
@@ -940,7 +940,7 @@ TEST_F(CopyStackRootsTest, MakesNoRootCopyInARecursionThroughAnotherModule)
   auto rec_module = [](const char* attributes)
   {
     return std::string(R"(
-    declare ptr @ponyint_gc_poll(ptr, ptr)
+    declare ptr @ponyint_gc_poll(ptr, ptr, ptr)
     declare void @ponyint_gc_finish(ptr)
     declare void @back(ptr)
     declare void @trace(ptr, ptr)
@@ -953,7 +953,7 @@ TEST_F(CopyStackRootsTest, MakesNoRootCopyInARecursionThroughAnotherModule)
     define void @rec(ptr %ctx) )") + attributes + R"( {
     entry:
       %object = alloca [32 x i8], align 8
-      %marking = call ptr @ponyint_gc_poll(ptr %ctx, ptr null)
+      %marking = call ptr @ponyint_gc_poll(ptr %ctx, ptr null, ptr null)
       %idle = icmp eq ptr %marking, null
       br i1 %idle, label %resume, label %trace
     trace:

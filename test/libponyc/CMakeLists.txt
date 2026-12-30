@@ -44,6 +44,7 @@ add_executable(libponyc.tests
     field_init.cc
     final_this.cc
     finalisers.cc
+    gc_actor.cc
     gc_calls.cc
     genmutate.cc
     genname.cc

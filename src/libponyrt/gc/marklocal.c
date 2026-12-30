@@ -282,19 +282,29 @@ static PONY_NOINLINE pony_ctx_t* ponyint_gc_begin_mark(
   return &mark->ctx;
 }
 
+// scheduler_ctx must be the calling thread's scheduler context, whose current
+// actor is non-NULL.
+PONY_API pony_actor_t* ponyint_gc_actor(pony_ctx_t* scheduler_ctx)
+{
+  pony_assert(scheduler_ctx != NULL);
+  pony_assert(scheduler_ctx->current != NULL);
+  return scheduler_ctx->current;
+}
+
 // scheduler_ctx must be the calling thread's scheduler context, the value
-// pony_ctx() returns, not a trace context.
-// May start a collection of the running actor, scheduler_ctx->current, which
-// must be non-NULL. frame is the calling collecting copy's parent frame, or
-// NULL when the caller has no parent frame. Returns the trace context when it
-// begins marking, or NULL. When the result is non-NULL, the caller traces its
-// roots into it and then calls ponyint_gc_finish.
+// pony_ctx() returns, not a trace context. actor must be
+// scheduler_ctx->current, which must be non-NULL.
+// May start a collection of the running actor. frame is the calling collecting
+// copy's parent frame, or NULL when the caller has no parent frame. Returns
+// the trace context when it begins marking, or NULL. When the result is
+// non-NULL, the caller traces its roots into it and then calls
+// ponyint_gc_finish.
 PONY_API pony_ctx_t* ponyint_gc_poll(pony_ctx_t* scheduler_ctx,
-  gc_frame_t* frame)
+  gc_frame_t* frame, pony_actor_t* actor)
 {
   pony_assert(scheduler_ctx == pony_ctx());
   pony_assert(scheduler_ctx->current != NULL);
-  pony_actor_t* actor = scheduler_ctx->current;
+  pony_assert(actor == scheduler_ctx->current);
   if(actor->heap.used <= actor->heap.next_gc || actor->gc_native_alias ||
     actor->gc_wait_finaliser)
     return NULL;

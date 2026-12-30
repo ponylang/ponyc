@@ -5653,6 +5653,31 @@ TEST_F(NoAllocLTOTest, NoAllocAssertFailCallPasses)
   ASSERT_FALSE(run_noalloc_check()) << errors_text();
 }
 
+TEST_F(NoAllocLTOTest, NoAllocGcActorCallPasses)
+{
+  const char* src =
+    "use @pony_ctx[Pointer[None]]()\n"
+    "use @ponyint_gc_actor[Pointer[None]](ctx: Pointer[None])\n"
+    "\n"
+    "class Helper\n"
+    "  fun current(): U32 =>\n"
+    "    @ponyint_gc_actor(@pony_ctx())\n"
+    "    0\n"
+    "\n"
+    "class C\n"
+    "  fun \\noalloc\\ go(h: Helper): U32 =>\n"
+    "    h.current()\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    C.go(Helper)";
+
+  opt.release = true;
+  TEST_COMPILE(src);
+  ASSERT_TRUE(runtime_function_is_declaration("ponyint_gc_actor"));
+  ASSERT_FALSE(run_noalloc_check()) << errors_text();
+}
+
 TEST_F(NoAllocLTOTest, NoAllocSanitizerCallsPass)
 {
   // A sanitizer build instruments the runtime bitcode, so inlined runtime code
@@ -6352,9 +6377,11 @@ TEST_F(NoAllocIRTest, KeepsCCallsThatNoAllocMethodsReach)
 {
   parse(
     "define ptr @pony_ctx() { ret ptr null }\n"
+    "define ptr @ponyint_gc_actor(ptr %c) { ret ptr null }\n"
     "define ptr @pony_create() { ret ptr null }\n"
     "define void @method() #0 {\n"
-    "  call ptr @pony_ctx()\n"
+    "  %c = call ptr @pony_ctx()\n"
+    "  call ptr @ponyint_gc_actor(ptr %c)\n"
     "  call void @helper()\n"
     "  ret void\n"
     "}\n"
@@ -6373,7 +6400,49 @@ TEST_F(NoAllocIRTest, KeepsCCallsThatNoAllocMethodsReach)
   EXPECT_TRUE(kept("helper", "pony_create"));
   EXPECT_FALSE(kept("method", "helper"));
   EXPECT_FALSE(kept("method", "pony_ctx"));
+  EXPECT_FALSE(kept("method", "ponyint_gc_actor"));
   EXPECT_FALSE(kept("other", "pony_create"));
+}
+
+TEST_F(NoAllocIRTest, AllowsGcActorAndCtxCopies)
+{
+  // KeepGcActor clones available_externally ponyint_gc_actor and pony_ctx when
+  // their address is taken. KeepNoAllocCalls, InlineHeldCheckedTargets, and
+  // NoAllocCheck must treat those copies as non-allocating runtime helpers
+  // rather than disallowed FFI calls.
+  parse(
+    "define internal ptr @ctx_copy() \"" PONY_ATTR_PONY_CTX_COPY "\" {\n"
+    "  ret ptr null\n"
+    "}\n"
+    "define internal ptr @actor_copy(ptr %c) noipa \""
+    PONY_ATTR_GC_ACTOR_COPY "\" {\n"
+    "  ret ptr %c\n"
+    "}\n"
+    "define internal void @helper() #1 {\n"
+    "  %c = call ptr @ctx_copy()\n"
+    "  %a = call ptr @actor_copy(ptr %c)\n"
+    "  ret void\n"
+    "}\n"
+    "define void @method() #0 {\n"
+    "  call void @helper() noinline \""
+    PONY_ATTR_TARGET_REACH_NOINLINE "\"\n"
+    "  ret void\n"
+    "}\n"
+    "attributes #0 = { \"pony.noalloc\" \"pony.generated\" }\n"
+    "attributes #1 = { \"pony.generated\" }\n");
+
+  run<pony::KeepNoAllocCalls>();
+  EXPECT_FALSE(kept("helper", "ctx_copy"));
+  EXPECT_FALSE(kept("helper", "actor_copy"));
+
+  // InlineHeldCheckedTargets strips target_reach_noinline and inlines @helper
+  // only when @ctx_copy and @actor_copy are not classified as FFI calls.
+  run_cgscc<pony::InlineHeldCheckedTargets>();
+  EXPECT_FALSE(has_tr_attr("method", "helper"));
+  EXPECT_FALSE(has_call("method", "helper"));
+
+  run<pony::NoAllocCheck>();
+  EXPECT_TRUE(errors.empty()) << (errors.empty() ? "" : errors[0]);
 }
 
 TEST_F(NoAllocIRTest, KeepsCCallsBehindAnIndirectCall)
@@ -13533,7 +13602,7 @@ TEST_F(NoAllocIRTest, NoAllocCheckUncheckedFixpointAndOptimizeGcCallsNoIPA)
       " ptr @ord_calls_avail, ptr @col_calls_avail], !pony.gc.pairs !0\n"
     "@llvm.compiler.used = appending global [1 x ptr] [ptr @pairs], "
       "section \"llvm.metadata\"\n"
-    "declare ptr @ponyint_gc_poll(ptr, ptr)\n"
+    "declare ptr @ponyint_gc_poll(ptr, ptr, ptr)\n"
     "define void @ord_noipa(ptr %x) #0 { ret void }\n"
     "define void @col_ord_noipa(ptr %x, ptr %frame) #1 { ret void }\n"
     "define void @callee_noipa() #0 { ret void }\n"
@@ -13542,7 +13611,7 @@ TEST_F(NoAllocIRTest, NoAllocCheckUncheckedFixpointAndOptimizeGcCallsNoIPA)
     "  ret void\n"
     "}\n"
     "define void @col_calls_noipa(ptr %x, ptr %frame) #1 {\n"
-    "  %p = call ptr @ponyint_gc_poll(ptr %x, ptr %frame)\n"
+    "  %p = call ptr @ponyint_gc_poll(ptr %x, ptr %frame, ptr null)\n"
     "  ret void\n"
     "}\n"
     "define void @ord_col_noipa(ptr %x) #1 { ret void }\n"
@@ -13553,7 +13622,7 @@ TEST_F(NoAllocIRTest, NoAllocCheckUncheckedFixpointAndOptimizeGcCallsNoIPA)
     "  ret void\n"
     "}\n"
     "define void @col_calls_avail(ptr %x, ptr %frame) #1 {\n"
-    "  %p = call ptr @ponyint_gc_poll(ptr %x, ptr %frame)\n"
+    "  %p = call ptr @ponyint_gc_poll(ptr %x, ptr %frame, ptr null)\n"
     "  ret void\n"
     "}\n"
     "define void @caller(ptr %x, ptr %frame) #1 {\n"

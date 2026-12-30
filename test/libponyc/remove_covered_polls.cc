@@ -31,7 +31,8 @@ static const char* const declarations = R"(
   @context = thread_local global ptr null
   declare ptr @llvm.threadlocal.address.p0(ptr)
   declare ptr @pony_ctx() memory(none)
-  declare ptr @ponyint_gc_poll(ptr, ptr)
+  declare ptr @ponyint_gc_actor(ptr) nounwind willreturn memory(argmem: read)
+  declare ptr @ponyint_gc_poll(ptr, ptr, ptr)
   declare i1 @ponyint_gc_finish(ptr)
   declare ptr @begin_mark(ptr, ptr)
   declare void @gc_finish_roots(ptr, ptr captures(none)) cold noinline
@@ -49,13 +50,13 @@ static const char* const declarations = R"(
     %x = call ptr @pony_alloc_small(ptr %ctx, i32 0)
     br label %b
   b:
-    %m = call ptr @ponyint_gc_poll(ptr %ctx, ptr null)
+    %m = call ptr @ponyint_gc_poll(ptr %ctx, ptr null, ptr null)
     ret void
   }
   define void @may_poll(ptr %ctx, i1 %c) {
     br i1 %c, label %a, label %b
   a:
-    %m = call ptr @ponyint_gc_poll(ptr %ctx, ptr null)
+    %m = call ptr @ponyint_gc_poll(ptr %ctx, ptr null, ptr null)
     ret void
   b:
     ret void
@@ -65,7 +66,8 @@ static const char* const declarations = R"(
 // A call to ponyint_gc_poll. `name` makes its result unique.
 static std::string poll(const std::string& name)
 {
-  return "%" + name + " = call ptr @ponyint_gc_poll(ptr %ctx, ptr null)\n";
+  return "%" + name +
+    " = call ptr @ponyint_gc_poll(ptr %ctx, ptr null, ptr null)\n";
 }
 
 // Code that allocates.
@@ -104,8 +106,9 @@ static std::string replaced(std::string text, const std::string& from,
   return text;
 }
 
-// A poll as it looks after the inliner has inlined ponyint_gc_poll. The code
-// after it is in block `resume`.
+// A synthetic inlined poll that loads the current actor in its own block,
+// rather than reusing a single entry-block load. The code after it is in
+// block `resume`.
 static std::string inlined_poll(const std::string& name,
   const std::string& resume)
 {
@@ -661,7 +664,7 @@ TEST_F(RemoveCoveredPollsTest, CallThatEndsABlockUncovers)
     )" + poll("d") + "ret void\n"));
   EXPECT_EQ(3u, polls());
   ASSERT_NO_FATAL_FAILURE(run_body(poll("a") + R"(
-    %b = invoke ptr @ponyint_gc_poll(ptr %ctx, ptr null)
+    %b = invoke ptr @ponyint_gc_poll(ptr %ctx, ptr null, ptr null)
       to label %returned unwind label %raised
   returned:
     ret void
@@ -756,7 +759,7 @@ TEST_F(RemoveCoveredPollsTest, LatePassesKeepThePollOfALoopThatAllocates)
     ASSERT_NO_FATAL_FAILURE(run(
       "define i64 @work(i64 %n) {\nret i64 %n\n}\n"
       "define i64 @collect(i64 %n, ptr %parent) {\n"
-      "%m = call ptr @ponyint_gc_poll(ptr %parent, ptr null)\n"
+      "%m = call ptr @ponyint_gc_poll(ptr %parent, ptr null, ptr null)\n"
       "ret i64 %n\n}\n"
       "define void @f(ptr %ctx, i1 %c) {\nentry:\nbr label %loop\nloop:\n" +
       std::string(allocate) + "%r = call i64 @collect(i64 1, ptr null)\n" +
@@ -827,13 +830,13 @@ TEST_F(RemoveCoveredPollsTest, RemovingCoveredPollCleansUpDeadFrameRecord)
     "  %tphi = getelementptr %F, ptr %fphi, i32 0, i32 1\n"
     "  store ptr null, ptr %fphi\n"
     "  store ptr @trace_phi, ptr %tphi\n"
-    "  %first = call ptr @ponyint_gc_poll(ptr %ctx, ptr %live)\n"
+    "  %first = call ptr @ponyint_gc_poll(ptr %ctx, ptr %live, ptr null)\n"
     "  %rec1 = call ptr asm \"\", \"=r,0\"(ptr %f1) \""
       PONY_ATTR_GC_RECORD "\"\n"
-    "  %p1 = call ptr @ponyint_gc_poll(ptr %ctx, ptr %rec1)\n"
+    "  %p1 = call ptr @ponyint_gc_poll(ptr %ctx, ptr %rec1, ptr null)\n"
     "  %sel3 = select i1 %c, ptr %f3, ptr %f3\n"
     "  store ptr null, ptr %sel3\n"
-    "  %p3 = call ptr @ponyint_gc_poll(ptr %ctx, ptr %sel3)\n" +
+    "  %p3 = call ptr @ponyint_gc_poll(ptr %ctx, ptr %sel3, ptr null)\n" +
     heap_test("second", "second.mark", "second.end") +
     "second.mark:\n"
     "  %rec2 = call ptr asm \"\", \"=r,0\"(ptr %f2) \""
@@ -896,7 +899,7 @@ TEST_F(RemoveCoveredPollsTest, FoldingBranchIntoPollingLoopPhiCleansUpFrame)
     "  %to = getelementptr %F, ptr %loop_outer, i32 0, i32 1\n"
     "  store ptr null, ptr %loop_outer\n"
     "  store ptr @trace_loop, ptr %to\n"
-    "  %first = call ptr @ponyint_gc_poll(ptr %ctx, ptr %live)\n" +
+    "  %first = call ptr @ponyint_gc_poll(ptr %ctx, ptr %live, ptr null)\n" +
     heap_test("choose", "polling", "done") +
     "polling:\n"
     "  %lf = phi ptr [ %loop_outer, %choose ], [ %lf, %polling ]\n"
@@ -916,4 +919,62 @@ TEST_F(RemoveCoveredPollsTest, FoldingBranchIntoPollingLoopPhiCleansUpFrame)
       allocas += llvm::isa<llvm::AllocaInst>(&inst);
   }
   EXPECT_EQ(1u, allocas);
+}
+
+TEST_F(RemoveCoveredPollsTest, RemovesCoveredPollSharingEntryActorLoad)
+{
+  ASSERT_NO_FATAL_FAILURE(run(R"(
+    define void @f(ptr %ctx) {
+    entry:
+      %current = getelementptr i8, ptr %ctx, i64 104
+      %actor = load ptr, ptr %current
+      br label %first
+    first:
+      %u1.p = getelementptr i8, ptr %actor, i64 184
+      %n1.p = getelementptr i8, ptr %actor, i64 192
+      %u1 = load i64, ptr %u1.p
+      %n1 = load i64, ptr %n1.p
+      %g1 = icmp ugt i64 %u1, %n1
+      br i1 %g1, label %first.mark, label %second
+    first.mark:
+      %m1 = call ptr @begin_mark(ptr %ctx, ptr null)
+      %i1 = icmp eq ptr %m1, null
+      br i1 %i1, label %second, label %first.finish
+    first.finish:
+      %d1 = call i1 @ponyint_gc_finish(ptr %m1)
+      br label %second
+    second:
+      %u2.p = getelementptr i8, ptr %actor, i64 184
+      %n2.p = getelementptr i8, ptr %actor, i64 192
+      %u2 = load i64, ptr %u2.p
+      %n2 = load i64, ptr %n2.p
+      %g2 = icmp ugt i64 %u2, %n2
+      br i1 %g2, label %second.mark, label %done
+    second.mark:
+      %m2 = call ptr @begin_mark(ptr %ctx, ptr null)
+      %i2 = icmp eq ptr %m2, null
+      br i1 %i2, label %done, label %second.finish
+    second.finish:
+      %d2 = call i1 @ponyint_gc_finish(ptr %m2)
+      br label %done
+    done:
+      ret void
+    }
+  )"));
+  EXPECT_EQ(1u, polls());
+}
+
+TEST_F(RemoveCoveredPollsTest, RemovesDeadGcActorWhenCoveredPollRemoved)
+{
+  ASSERT_NO_FATAL_FAILURE(run(R"(
+    define void @f(ptr %ctx) {
+      %a1 = call ptr @ponyint_gc_actor(ptr %ctx)
+      %p1 = call ptr @ponyint_gc_poll(ptr %ctx, ptr null, ptr %a1)
+      %a2 = call ptr @ponyint_gc_actor(ptr %ctx)
+      %p2 = call ptr @ponyint_gc_poll(ptr %ctx, ptr null, ptr %a2)
+      ret void
+    }
+  )"));
+  EXPECT_EQ(1u, polls());
+  EXPECT_EQ(1u, calls("ponyint_gc_actor"));
 }

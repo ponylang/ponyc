@@ -29,6 +29,7 @@
 #include "../../common/paths.h"
 #include "../../common/ponylink_job.h"
 #include "../../common/run_command.h"
+#include "../../common/runtime_names.h"
 #include "../ponyc.h"
 #include "ponyassert.h"
 #include <errno.h>
@@ -88,7 +89,7 @@ static LLVMValueRef create_main(compile_t* c, reach_type_t* t,
 
   args[0] = ctx;
   args[1] = actor;
-  gencall_runtime(c, "ponyint_become", args, 2, "");
+  gencall_runtime(c, PONY_BECOME_NAME, args, 2, "");
 
   return actor;
 }
@@ -238,7 +239,7 @@ LLVMValueRef gen_main(compile_t* c, reach_type_t* t_main, reach_type_t* t_env)
   // unbecome the main actor before starting the runtime to set sched->ctx.current = NULL
   args[0] = ctx;
   args[1] = LLVMConstNull(c->ptr);
-  gencall_runtime(c, "ponyint_become", args, 2, "");
+  gencall_runtime(c, PONY_BECOME_NAME, args, 2, "");
 
   // Start the runtime. The arg count and types here must match libponyrt's
   // pony_start and the prototype in codegen.c.
@@ -271,7 +272,7 @@ LLVMValueRef gen_main(compile_t* c, reach_type_t* t_main, reach_type_t* t_env)
 
   args[0] = ctx;
   args[1] = LLVMConstNull(c->ptr);
-  gencall_runtime(c, "ponyint_become", args, 2, "");
+  gencall_runtime(c, PONY_BECOME_NAME, args, 2, "");
 
   LLVMValueRef rc = gencall_runtime(c, "pony_get_exitcode", NULL, 0, "");
   LLVMValueRef minus_one = LLVMConstInt(c->i32, (unsigned long long)-1, true);

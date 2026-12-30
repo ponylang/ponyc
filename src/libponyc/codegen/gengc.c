@@ -903,12 +903,53 @@ static void finish_with_roots(compile_t* c, LLVMValueRef trace_ctx,
   ponyint_pool_free_size(bytes, params);
 }
 
-static void emit_poll(compile_t* c, stack_root_t* roots)
+static LLVMValueRef gc_actor(compile_t* c)
 {
   compile_frame_t* f = c->frame->function;
-  LLVMValueRef args[] = {codegen_ctx(c),
-    f->gc_parent != NULL ? f->gc_parent : LLVMConstNull(c->ptr)};
-  LLVMValueRef trace_ctx = gencall_runtime(c, "ponyint_gc_poll", args, 2, "");
+  if(f->gc_actor != NULL)
+    return f->gc_actor;
+
+  LLVMBasicBlockRef this_block = LLVMGetInsertBlock(c->builder);
+  LLVMMetadataRef location = LLVMGetCurrentDebugLocation2(c->builder);
+  LLVMMetadataRef entry_loc = f->di_scope != NULL ?
+    LLVMDIBuilderCreateDebugLocation(c->context, 0, 0, f->di_scope, NULL) :
+    NULL;
+
+  LLVMValueRef ctx = codegen_ctx(c);
+  if(LLVMIsAInstruction(ctx) != NULL)
+  {
+    LLVMValueRef next = LLVMGetNextInstruction(ctx);
+    if(next != NULL)
+      LLVMPositionBuilderBefore(c->builder, next);
+    else
+      LLVMPositionBuilderAtEnd(c->builder, LLVMGetInstructionParent(ctx));
+  } else {
+    LLVMBasicBlockRef entry_block = LLVMGetEntryBasicBlock(f->fun);
+    LLVMValueRef first = LLVMGetFirstInstruction(entry_block);
+    if(first != NULL)
+      LLVMPositionBuilderBefore(c->builder, first);
+    else
+      LLVMPositionBuilderAtEnd(c->builder, entry_block);
+  }
+
+  // Position first: LLVMPositionBuilderBefore replaces the builder's debug
+  // location with the target instruction's location.
+  LLVMSetCurrentDebugLocation2(c->builder, entry_loc);
+  f->gc_actor = gencall_runtime(c, PONY_GC_ACTOR_NAME, &ctx, 1, "");
+  LLVMPositionBuilderAtEnd(c->builder, this_block);
+  LLVMSetCurrentDebugLocation2(c->builder, location);
+  return f->gc_actor;
+}
+
+static void emit_poll(compile_t* c, stack_root_t* roots, bool cache_actor)
+{
+  compile_frame_t* f = c->frame->function;
+  LLVMValueRef ctx = codegen_ctx(c);
+  LLVMValueRef actor = cache_actor ? gc_actor(c) :
+    gencall_runtime(c, PONY_GC_ACTOR_NAME, &ctx, 1, "");
+  LLVMValueRef args[] = {ctx,
+    f->gc_parent != NULL ? f->gc_parent : LLVMConstNull(c->ptr), actor};
+  LLVMValueRef trace_ctx = gencall_runtime(c, "ponyint_gc_poll", args, 3, "");
   LLVMBasicBlockRef marking = codegen_block(c, "gc_trace");
   LLVMBasicBlockRef resume = codegen_block(c, "gc_resume");
   LLVMBuildCondBr(c->builder, LLVMBuildIsNotNull(c->builder, trace_ctx, ""),
@@ -924,7 +965,7 @@ static bool poll(compile_t* c, ast_t* statement, bool loop_poll)
   stack_root_t* roots = NULL;
   bool eligible = collect_roots(c, statement, loop_poll, &roots);
   if(eligible)
-    emit_poll(c, roots);
+    emit_poll(c, roots, true);
   free_roots(roots);
   return eligible;
 }
@@ -1508,7 +1549,7 @@ void gengc_error_exit_poll(compile_t* c)
 {
   // An error return carries no value, and nothing in this frame is live.
   if(c->frame->function->gc_recursive_copy)
-    emit_poll(c, NULL);
+    emit_poll(c, NULL, true);
 }
 
 // False if a poll at the end of the current method can trace its result, but a
@@ -1644,7 +1685,11 @@ static void poll_with_value(compile_t* c, LLVMValueRef value, ast_t* type)
 {
   stack_root_t* roots = NULL;
   if(add_value_root(c, value, type, &roots))
-    emit_poll(c, roots);
+  {
+    // Used only by gengc_dispatch_poll in .gc.tail_dispatch, whose recursive
+    // arms do not poll; emit ponyint_gc_actor locally rather than in entry.
+    emit_poll(c, roots, false);
+  }
   free_roots(roots);
 }
 
@@ -1694,7 +1739,7 @@ void gengc_exit_poll(compile_t* c, LLVMValueRef value, ast_t* expr,
       &roots) && traceable;
 
   if(traceable)
-    emit_poll(c, roots);
+    emit_poll(c, roots, true);
 
   free_roots(roots);
 }
