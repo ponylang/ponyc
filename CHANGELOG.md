@@ -842,6 +842,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix valid programs rejected because of unions in constraints ([PR #9566](https://github.com/ponylang/ponyc/pull/9566))
 - Fix invalid intersections on arrow left sides hidden in type alias bodies ([PR #9570](https://github.com/ponylang/ponyc/pull/9570))
 - Fix automatic constructor recovery when another type parameter constrains the target ([PR #9571](https://github.com/ponylang/ponyc/pull/9571))
+- Report indeterminate subtype checks when collapsing union and intersection members ([PR #9579](https://github.com/ponylang/ponyc/pull/9579))
 
 ### Added
 
