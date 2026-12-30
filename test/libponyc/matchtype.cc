@@ -5003,6 +5003,21 @@ TEST_F(MatchTypeTest, TypeParameterThatCanBeUnsafeTupleInOtherPatterns)
       "    match consume x\n"
       "    | let y: ref->T! => None\n"
       "    end", false},
+    // Unique empty-interface intersections are rejected; non-unique empty
+    // interfaces (direct, aliased, bounded, or viewpoint-adapted to non-unique)
+    // stay allowed (tracked in ponylang/ponyc#3956).
+    {"[T](x: (Any iso & Empty iso)) =>\n"
+      "    match consume x\n"
+      "    | let y: T => None\n"
+      "    end", false},
+    {"[T](x: Any ref) ? =>\n"
+      "    x as T", true},
+    {"[T](x: MyAnyRef) ? =>\n"
+      "    x as T", true},
+    {"[A: Any ref, T](x: A) ? =>\n"
+      "    x as T", true},
+    {"[T](x: this->Any box) ? =>\n"
+      "    x as T", true},
     {"[T: Any val](x: Any iso) =>\n"
       "    match consume x\n"
       "    | (let a: T, let b: U8) => None\n"
@@ -5221,6 +5236,8 @@ TEST_F(MatchTypeTest, TypeParameterThatCanBeUnsafeTupleInOtherPatterns)
       "class D\n"
       "class Eq[X]\n"
       "  fun eq(x: X): Bool => true\n"
+      "interface Empty\n"
+      "type MyAnyRef is Any ref\n"
       "interface Named\n"
       "  fun name(): U8\n"
       "primitive P\n"

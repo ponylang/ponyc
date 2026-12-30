@@ -3200,11 +3200,13 @@ TEST_F(BadPonyTest, MatchGenericCaptureFromAliasedUnion)
 TEST_F(BadPonyTest, MatchAliasedCaptureTypeIsUnsound)
 {
   // Regression test for the TK_TYPEALIASREF case in capture_needs_ephemeral.
-  // Direct AnyT[T] and viewpoint-adapted AnyT[this->T] are rejected earlier by
-  // is_matchtype; unconstrained AnyT[U] reaches capture_needs_ephemeral and
-  // requires unfolding the alias.
+  // Direct AnyT[T], viewpoint-adapted AnyT[this->T], and unconstrained AnyT[U]
+  // against Any #any (ponylang/ponyc#7068) are rejected by is_matchtype;
+  // ConcreteHolder's unconstrained AnyT[U] against concrete C iso reaches
+  // capture_needs_ephemeral and requires unfolding the alias.
   const char* src =
     "type AnyT[T] is T\n"
+    "class C\n"
 
     "class Holder[T: Any #any]\n"
     "  fun pick(): T ? => error\n"
@@ -3224,13 +3226,25 @@ TEST_F(BadPonyTest, MatchAliasedCaptureTypeIsUnsound)
     "    | let v: AnyT[U] => None\n"
     "    end\n"
 
+    "class ConcreteHolder\n"
+    "  fun pick(): C iso ? => error\n"
+
+    "  fun take_unconstrained[U]() ? =>\n"
+    "    match pick()?\n"
+    "    | let v: AnyT[U] => None\n"
+    "    end\n"
+
     "actor Main\n"
     "  new create(env: Env) => None";
 
-  TEST_ERRORS_3(src,
+  const char* errs[] = {
     "this capture violates capabilities",
     "this capture violates capabilities",
-    "this capture is unsound");
+    "this capture violates capabilities",
+    "this capture is unsound",
+    NULL
+  };
+  DO(test_expected_errors(src, "expr", errs));
 }
 
 TEST_F(BadPonyTest, MatchTuplePatternFromAliasedTupleUnsound)
@@ -3238,10 +3252,13 @@ TEST_F(BadPonyTest, MatchTuplePatternFromAliasedTupleUnsound)
   // Regression test for the interaction with PR #5145. When an alias
   // unfolds directly to a tuple type, the tuple-pattern walk in
   // capture_soundness_cap must unfold the alias to see the underlying
-  // TK_TUPLETYPE. Direct and viewpoint-adapted tuples are rejected by
-  // is_matchtype; unconstrained U tests capture_soundness_cap.
+  // TK_TUPLETYPE. Direct, viewpoint-adapted, and unconstrained U against
+  // Any #any (ponylang/ponyc#7068) are rejected by is_matchtype;
+  // ConcreteContainer's unconstrained U against concrete C iso tests
+  // capture_soundness_cap.
   const char* src =
     "type AliasedPair[T] is (T, T)\n"
+    "class C\n"
 
     "class Container[T: Any #any]\n"
     "  fun pick(): AliasedPair[T] ? => error\n"
@@ -3261,10 +3278,19 @@ TEST_F(BadPonyTest, MatchTuplePatternFromAliasedTupleUnsound)
     "    | (let a: U, let b: U) => None\n"
     "    end\n"
 
+    "class ConcreteContainer\n"
+    "  fun pick(): AliasedPair[C iso] ? => error\n"
+
+    "  fun take_unconstrained[U]() ? =>\n"
+    "    match pick()?\n"
+    "    | (let a: U, let b: U) => None\n"
+    "    end\n"
+
     "actor Main\n"
     "  new create(env: Env) => None";
 
   const char* errs[] = {
+    "this capture violates capabilities",
     "this capture violates capabilities",
     "this capture violates capabilities",
     "this capture is unsound",

@@ -4728,6 +4728,115 @@ static bool arrow_base_may_hold_top_type(ast_t* type, pass_opt_t* opt)
   return r;
 }
 
+// Whether `type` may hold an empty interface whose capability can be `iso` or
+// `trn`. Unfolds aliases, type-parameter bounds, and viewpoint capabilities so
+// non-unique empty interfaces keep their pre-ponylang/ponyc#7068 behavior
+// (tracked in ponylang/ponyc#3956).
+static bool may_hold_unique_top_type_walk(ast_t* type, alias_memo_t** visited,
+  pass_opt_t* opt)
+{
+  switch(ast_id(type))
+  {
+    case TK_UNIONTYPE:
+    case TK_TUPLETYPE:
+      for(ast_t* child = ast_child(type); child != NULL;
+        child = ast_sibling(child))
+      {
+        if(may_hold_unique_top_type_walk(child, visited, opt))
+          return true;
+      }
+
+      return false;
+
+    case TK_ISECTTYPE:
+    {
+      bool has_unique = false;
+
+      for(ast_t* child = ast_child(type); child != NULL;
+        child = ast_sibling(child))
+      {
+        if(!may_hold_top_type(child, opt))
+          return false;
+
+        if(may_hold_unique_top_type_walk(child, visited, opt))
+          has_unique = true;
+      }
+
+      return has_unique;
+    }
+
+    case TK_ARROW:
+    {
+      if(!may_hold_top_type(ast_childidx(type, 1), opt))
+        return false;
+
+      token_id caps[CAP_SPLIT_MAX];
+      int count = 0;
+
+      if(!leaf_caps(type, caps, &count, opt) || (count == 0))
+        return true;
+
+      for(int i = 0; i < count; i++)
+      {
+        if(cap_has_iso_or_trn(caps[i]))
+          return true;
+      }
+
+      return false;
+    }
+
+    case TK_TYPEALIASREF:
+    {
+      const void* known;
+
+      if(alias_memo_get(*visited, type, &known))
+        return false;
+
+      alias_memo_add(visited, type, NULL);
+      ast_t* unfolded = typealias_unfold(type);
+
+      if(unfolded == NULL)
+        return false;
+
+      bool r = may_hold_unique_top_type_walk(unfolded, visited, opt);
+      ast_free_unattached(unfolded);
+      return r;
+    }
+
+    case TK_TYPEPARAMREF:
+    {
+      const void* known;
+
+      if(alias_memo_get(*visited, type, &known))
+        return false;
+
+      alias_memo_add(visited, type, NULL);
+      ast_t* upper = typeparam_upper(type, opt);
+
+      if(upper == NULL)
+        return cap_can_be_unique(type);
+
+      bool r = may_hold_unique_top_type_walk(upper, visited, opt);
+      ast_free_unattached(upper);
+      return r;
+    }
+
+    case TK_NOMINAL:
+      return is_top_type(type, true, opt) && cap_can_be_unique(type);
+
+    default:
+      return false;
+  }
+}
+
+static bool may_hold_unique_top_type(ast_t* type, pass_opt_t* opt)
+{
+  alias_memo_t* visited = NULL;
+  bool r = may_hold_unique_top_type_walk(type, &visited, opt);
+  alias_memo_free(visited);
+  return r;
+}
+
 static bool pattern_may_hold_tuple_walk(ast_t* type, alias_memo_t** visited,
   pass_opt_t* opt)
 {
@@ -6202,6 +6311,10 @@ static bool typeparam_tuples_match(ast_t* operand, ast_t* pattern,
     return true;
 
   if((pattern == param) && !may_hold_top_type(operand, opt))
+    return true;
+
+  if(typeparam_bound_allows_any_type(param) &&
+    !may_hold_unique_top_type(operand, opt))
     return true;
 
   ast_t* tuple = unsafe_tuple_in_bound(operand, param, pattern, opt);
