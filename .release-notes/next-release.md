@@ -24705,3 +24705,9 @@ In the same places, if a constraint has an `&` inside a union, a value now has o
 
 Nothing else uses these rules yet. A type argument or an override that needs one of them is still an error, and `ponyc` doesn't apply them to `match` cases.
 
+## Fix invalid intersections on arrow left sides hidden in type alias bodies
+
+`ponyc` could accept an invalid intersection type on the left side of a viewpoint arrow (`->`) inside a type alias body when a modifier such as `^` or `!` simplified the arrow.
+
+`ponyc` now checks the left side of the arrow when the alias is used and reports the invalid intersection as a compile error.
+
