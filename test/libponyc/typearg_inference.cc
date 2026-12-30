@@ -12390,3 +12390,132 @@ TEST_F(TypeArgInferenceTest, ViewpointSimplifiedDefault_PartialExplicitAndInferr
       "expr", errs, frames));
   }
 }
+
+// Types for the tests that call an `f` with the parameters `x: X`, where X's
+// default is C val, and `z: Z_TYPE`. The arguments are a `C` and an `O`. The
+// `C` fits X's default only by the loose rule for defaults. Without that rule,
+// X is a C tag. Then the alias of the `O` doesn't fit, so Y doesn't get its
+// default either.
+static const char* const loose_x_types =
+  "class C\n"
+  "  new create() => None\n"
+  "interface E1[T: Any #share]\n"
+  "  fun box e1(t: T): None\n"
+  "interface E2[T: Any #share]\n"
+  "  fun tag e2(t: T): None\n"
+  "class O\n"
+  "  new iso create() => None\n"
+  "  fun box e1(t: C tag): None => None\n"
+  "  fun tag e2(t: C val): None => None\n"
+  "type R[X, Z] is (None | {[Y](Y): Array[R[Y, Z]]})\n";
+
+#define Z_TYPE "(E1[X] iso | E2[X] tag | Y)"
+
+// In the iftype, Q and U8 are equivalent. But a literal can be a U8, and not a
+// (U8 | Q).
+TEST_F(TypeArgInferenceTest, DefaultDropped_EquivalentTypeArgsDontAgree)
+{
+  const struct { const char* params; const char* body; const char* error; }
+    rows[] =
+  {
+    // The array literal has no type before the type arguments are known.
+    {", w: Array[(U8 | Y)]",
+      "let r: Array[(C tag, U8)] = Op[Q].f(C, U8(1), O, [2])", NULL},
+    {", w: Array[(U8 | Y)]",
+      "let r: Array[(C tag, U8)] = Op[Q].f[C tag, U8](C, U8(1), O, [2])",
+      NULL},
+    {", w: Array[(U8 | Y)]",
+      "let r: Array[(C val, Q)] = Op[Q].f[C val, Q](C, U8(1), O, [2])",
+      "could not infer literal type, ambiguous union"},
+
+    // No array literal depends on Y, so X keeps its default.
+    {", w: Array[U8]",
+      "let r: Array[(C val, Q)] = Op[Q].f(C, U8(1), O, [2])", NULL},
+    {"", "let r: Array[(C val, Q)] = Op[Q].f(C, U8(1), O)", NULL}
+  };
+
+  for(const auto& row : rows)
+  {
+    std::string src = std::string(loose_x_types) +
+      "primitive Op[P: Any val]\n"
+      "  fun f[X: Any #share = C val, Y: Any val = P](x: X, y: Y,\n"
+      "    z: " Z_TYPE + row.params + "): Array[(X, Y)]\n"
+      "  =>\n"
+      "    Array[(X, Y)]\n"
+      "class User[Q: (U8 | String)]\n"
+      "  fun g() =>\n"
+      "    iftype Q <: U8 then\n"
+      "      " + row.body + "\n"
+      "      None\n"
+      "    end\n";
+    SCOPED_TRACE(src);
+    DO(check_default_row(src, row.error));
+  }
+}
+
+// The two types for Y are the same type, written in different ways. So the
+// array literal doesn't matter, and X keeps its default.
+TEST_F(TypeArgInferenceTest, DefaultKept_TypeArgsAgree)
+{
+  const struct { const char* p; const char* r; } rows[] =
+  {
+    // The order of the members of a union doesn't matter.
+    {"(String | U8)", "(U8 | String)"},
+    {"R[U8, (String | U8)]", "R[U8, (U8 | String)]"},
+
+    // R doesn't use its Z.
+    {"R[U8, String]", "R[U8, U16]"},
+    {"Array[R[U8, String]]", "Array[R[U8, U16]]"},
+
+    // Q is a val, so every viewpoint of it is too.
+    {"Q", "val->Q"},
+    {"Array[Q]", "Array[box->Q]"}
+  };
+
+  for(const auto& row : rows)
+  {
+    std::string src = std::string(loose_x_types) +
+      "primitive Op[P: Any #any]\n"
+      "  fun f[X: Any #share = C val, Y: Any #any = P](x: X, y: Y,\n"
+      "    z: " Z_TYPE ", w: Array[Y]): (X | None)\n"
+      "  =>\n"
+      "    None\n"
+      "class User[Q: Any val]\n"
+      "  fun g(r: " + row.r + ") =>\n"
+      "    let x: (C val | None) = Op[" + row.p + "].f(C, r, O, [r])\n"
+      "    None\n";
+    SCOPED_TRACE(src);
+    DO(check_default_row(src, NULL));
+  }
+}
+#undef Z_TYPE
+
+// If an O is a Never[None], Y keeps its default, Q. If it isn't, Y is a U8.
+TEST_F(TypeArgInferenceTest, UndecidedCheck_EquivalentResultsDontAgree)
+{
+  const std::string types =
+    "interface tag Never[T: Any #any]\n"
+    "  fun tag go(y: U8): Never[Never[T]]\n"
+    "interface iso HasA\n"
+    "  fun box a(): None\n"
+    "class O\n"
+    "  new iso create() => None\n"
+    "  fun box a(): None => None\n"
+    "  fun tag go(y: U8): O tag => this\n"
+    "primitive Op[P: Any val]\n"
+    "  fun f[Y: Any val = P](y: Y, z: (HasA | Never[None] | Y)) => None\n"
+    "class User[Q: (U8 | String)]\n";
+
+  // Q is a val, so a val->Q is the same type.
+  std::string same = types + "  fun g(y: val->Q) => Op[Q].f(y, O)\n";
+  DO(check_default_row(same, NULL));
+
+  std::string src = types +
+    "  fun g() =>\n"
+    "    iftype Q <: U8 then Op[Q].f(U8(1), O) end\n";
+  TearDown();
+  SetUp();
+  DO(test_expected_error_with_frame(src.c_str(), "expr",
+    "could not infer the type arguments of 'f' from this call's arguments",
+    "ponyc can't tell whether to use Q val or U8 val for 'Y'"));
+}

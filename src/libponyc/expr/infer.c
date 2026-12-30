@@ -3917,9 +3917,24 @@ static bool typeargs_are_valid(infer_call_t* call, ast_t* typeargs,
   return valid;
 }
 
+// Whether the call treats two type arguments for the same type parameter as the
+// same. Two equivalent types can differ: in an `iftype Q <: U8`, a literal can
+// be a U8, but not a (U8 | Q). If ponyc can't tell whether two equivalent types
+// do, this is true.
+static bool typeargs_agree(ast_t* typearg, ast_t* other, pass_opt_t* opt)
+{
+  if(type_same_tree(typearg, other))
+    return true;
+
+  // TODO(#9620): This has no answer for some types that are the same, so having
+  // no answer can't count as a difference yet.
+  return is_eqtype_exact(typearg, other, NULL, opt) &&
+    (guard_equivalent_types_merge_3val(typearg, other, opt) != GUARD_REL_NO);
+}
+
 // Whether the call accepts the type arguments `typeargs`. Skips what is the
 // same with the type arguments `others`: an argument, or a constructor's own
-// type parameter, that depends only on type arguments that are in both. Needs
+// type parameter, that depends only on type arguments that agree. Needs
 // `call->loose`: the call accepts an argument that only fits by the loose rule,
 // and a strict check would give FIT_NO for it.
 static fit_t typeargs_fit_call(infer_call_t* call, ast_t* typeargs,
@@ -3939,7 +3954,7 @@ static fit_t typeargs_fit_call(infer_call_t* call, ast_t* typeargs,
 
   while((typeparam != NULL) && (fit != FIT_NO))
   {
-    if(!is_eqtype_exact(typearg, other, NULL, opt))
+    if(!typeargs_agree(typearg, other, opt))
     {
       fit_t typearg_fit = typearg_fits_call(call, typeparam, trial, error_at,
         opt);
@@ -4226,15 +4241,15 @@ static ast_t* resolve_with_answers(pass_opt_t* opt, infer_call_t* call,
   return resolve_call(opt, call, has_untyped, error_at, names);
 }
 
-// The index of the first type argument that differs in the two lists. If there
-// is none, returns the number of type arguments.
+// The index of the first type argument that doesn't agree in the two lists. If
+// there is none, returns the number of type arguments.
 static size_t first_difference(ast_t* typeargs, ast_t* others, pass_opt_t* opt)
 {
   size_t i = 0;
   ast_t* other = ast_child(others);
 
   for(ast_t* typearg = ast_child(typeargs); (typearg != NULL) &&
-    is_eqtype_exact(typearg, other, NULL, opt); typearg = ast_sibling(typearg))
+    typeargs_agree(typearg, other, opt); typearg = ast_sibling(typearg))
   {
     other = ast_sibling(other);
     i++;
