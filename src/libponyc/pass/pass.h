@@ -450,9 +450,17 @@ typedef struct pass_opt_t
   // the default arguments of a provided method, and on a default argument
   // copied into a call.
   bool verify_flags_only;
-  // True during pass_traits and inherited method-group simplification, so
-  // signature clashes that depend on post-pass_traits state are deferred.
+  // True while PASS_NAME_RESOLUTION is running, so defaults that need
+  // viewpoint simplification or depend on deferred arguments remain deferred
+  // until alias bodies and type parameter capabilities are ready.
+  bool in_names_pass;
+  // True while pass_traits and inherited method-group simplification run, so
+  // signature clashes that depend on post-pass_traits state remain deferred.
   bool in_traits_pass;
+  // The TK_IFTYPE or TK_IFTYPEGUARD clause whose child 1 is a speculative copy
+  // being unfolded, or NULL. Default prechecks owned under that child are
+  // dropped rather than committed.
+  ast_t* speculative_clause;
 } pass_opt_t;
 
 #define MUTATE_OP_AOR  (1 << 0)

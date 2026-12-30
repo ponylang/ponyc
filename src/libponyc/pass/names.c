@@ -1,4 +1,5 @@
 #include "names.h"
+#include "flatten.h"
 #include "typealias_recursion.h"
 #include "scope.h"
 #include "../ast/astbuild.h"
@@ -148,18 +149,6 @@ static bool bind_names(pass_opt_t* opt, ast_t* type)
   }
 }
 
-// Let the flatten pass accept the left side of each viewpoint in `type`, a copy
-// of a default type argument. It checks the originals, in the definition and in
-// the type arguments, so an error is reported only once.
-static void mark_copied_arrows(ast_t* type)
-{
-  if(ast_id(type) == TK_ARROW)
-    ast_arrow_mark_provenance(type);
-
-  for(ast_t* child = ast_child(type); child != NULL; child = ast_sibling(child))
-    mark_copied_arrows(child);
-}
-
 // Fill in the default type arguments that `typeargs` doesn't have.
 static bool fill_defaults(pass_opt_t* opt, ast_t* typeparams, ast_t* typeargs,
   bool defer_arrows)
@@ -189,10 +178,14 @@ static bool fill_defaults(pass_opt_t* opt, ast_t* typeparams, ast_t* typeargs,
   }
 
   size_t written = ast_childcount(typeargs);
+  bool ok;
 
-  bool ok = defer_arrows ?
-    reify_defaults_defer_arrows(typeparams, typeargs, true, opt) :
-    reify_defaults(typeparams, typeargs, true, opt);
+  if(opt->in_names_pass)
+    ok = reify_defaults_deferred(typeparams, typeargs, true, defer_arrows, opt);
+  else if(defer_arrows)
+    ok = reify_defaults_defer_arrows(typeparams, typeargs, true, opt);
+  else
+    ok = reify_defaults(typeparams, typeargs, true, opt);
 
   if(!ok)
     return false;
@@ -203,7 +196,7 @@ static bool fill_defaults(pass_opt_t* opt, ast_t* typeparams, ast_t* typeargs,
   for(ast_t* arg = ast_childidx(typeargs, written); arg != NULL;
     arg = ast_sibling(arg))
   {
-    mark_copied_arrows(arg);
+    reify_mark_copied_arrows(arg);
 
     if(!names_resolved(arg))
       ast_resetpass(arg, PASS_SUGAR);
@@ -235,6 +228,53 @@ static bool names_typealias(pass_opt_t* opt, ast_t** astp, ast_t* def,
       return false;
   }
 
+  // As in set_default_cap, a change can be recorded here already, such as the
+  // capability of an alias whose body names this one. An alias reference has no
+  // recorded changes. A conversion gives the same capability whatever it starts
+  // from, so that's the capability of the reference.
+  if(cap_series_has_conversion(ast))
+  {
+    if(type_start_cap(ast) == TK_NONE)
+      type_set_start_cap(ast, TK_TAG);
+
+    token_id r_cap = type_cap(ast);
+    token_id r_eph = type_eph(ast);
+    type_replace_cap(ast, r_cap);
+    type_set_eph(ast, r_eph);
+  }
+
+  // Convert to a TK_TYPEALIASREF with `def` attached before filling defaults so
+  // default prechecks see the alias definition and parameter paths.
+  bool synthesized = ast_checkflag(ast, AST_FLAG_SYNTHESIZED);
+  bool built = ast_checkflag(ast, AST_FLAG_BUILT_TYPE);
+
+  ast_t* package_node = ast_pop(ast);
+  ast_t* id_node = ast_pop(ast);
+  ast_t* typeargs_node = ast_pop(ast);
+  ast_t* cap_node = ast_pop(ast);
+  ast_t* eph_node = ast_pop(ast);
+  ast_free_unattached(package_node);
+
+  REPLACE(astp,
+    NODE(TK_TYPEALIASREF,
+      TREE(id_node)
+      TREE(typeargs_node)
+      TREE(cap_node)
+      TREE(eph_node)));
+
+  ast = *astp;
+  typeargs = ast_childidx(ast, 1);
+
+  if(synthesized)
+    ast_setflag(ast, AST_FLAG_SYNTHESIZED);
+
+  if(built)
+    ast_setflag(ast, AST_FLAG_BUILT_TYPE);
+
+  // As in names_type, this applies a written `!` or `^` to #send* or #any*.
+  type_set_start_cap(ast, type_start_cap(ast));
+  ast_setdata(ast, def);
+
   if(!resolve_default_typeargs(opt, typeparams, typeargs, ast))
     return false;
 
@@ -256,42 +296,6 @@ static bool names_typealias(pass_opt_t* opt, ast_t** astp, ast_t* def,
     if(!check_constraints(typeargs, typeparams, typeargs, true, opt))
       return false;
   }
-
-  // As in set_default_cap, a change can be recorded here already, such as the
-  // capability of an alias whose body names this one. An alias reference has no
-  // recorded changes. A conversion gives the same capability whatever it starts
-  // from, so that's the capability of the reference.
-  if(cap_series_has_conversion(ast))
-  {
-    if(type_start_cap(ast) == TK_NONE)
-      type_set_start_cap(ast, TK_TAG);
-
-    token_id r_cap = type_cap(ast);
-    token_id r_eph = type_eph(ast);
-    type_replace_cap(ast, r_cap);
-    type_set_eph(ast, r_eph);
-  }
-
-  // Change to a typealiasref.
-  bool synthesized = ast_checkflag(ast, AST_FLAG_SYNTHESIZED);
-  bool built = ast_checkflag(ast, AST_FLAG_BUILT_TYPE);
-
-  REPLACE(astp,
-    NODE(TK_TYPEALIASREF,
-      TREE(id)
-      TREE(typeargs)
-      TREE(cap)
-      TREE(eph)));
-
-  if(synthesized)
-    ast_setflag(*astp, AST_FLAG_SYNTHESIZED);
-
-  if(built)
-    ast_setflag(*astp, AST_FLAG_BUILT_TYPE);
-
-  // As in names_type, this applies a written `!` or `^` to #send* or #any*.
-  type_set_start_cap(*astp, type_start_cap(*astp));
-  ast_setdata(*astp, def);
 
   if(!expr)
     ast_resetpass(*astp, PASS_NAME_RESOLUTION);
@@ -963,6 +967,41 @@ static ast_t* expand_type(expansion_t* e, ast_t* type)
   if(params == NULL)
     return NULL;
 
+  if(ast_checkflag(ast_childidx(type, 1), AST_FLAG_DEFAULT_DEFERRED))
+  {
+    ast_t* def_tps = ast_childidx((ast_t*)ast_data(type), 1);
+    size_t arg_count = ast_childcount(ast_childidx(type, 1));
+    bool needs_deferred = false;
+
+    if(ast_id(params) == TK_TUPLETYPE)
+    {
+      for(ast_t* p = ast_child(params); p != NULL; p = ast_sibling(p))
+      {
+        if(typealias_typeparam_index(def_tps, p) >= arg_count)
+        {
+          needs_deferred = true;
+          break;
+        }
+      }
+    } else if(typealias_typeparam_index(def_tps, params) >= arg_count) {
+      needs_deferred = true;
+    }
+
+    if(needs_deferred)
+    {
+      bool can_unfold = false;
+
+      if(!reify_resolve_early_alias_defaults(type, &can_unfold, e->opt))
+        return NULL;
+
+      if(!can_unfold)
+      {
+        subject_error(e);
+        return NULL;
+      }
+    }
+  }
+
   ast_t* result;
 
   if(ast_id(params) == TK_TUPLETYPE)
@@ -1111,6 +1150,15 @@ static void set_expanded_pos(ast_t* ast, ast_t* written)
     set_expanded_pos(child, written);
 }
 
+static void report_iftype_illegal_alias(pass_opt_t* opt, ast_t* illegal,
+  const char* what)
+{
+  ast_error(opt->check.errors, illegal, "the supertype in an iftype %s "
+    "can't use a type alias that is infinitely recursive", what);
+  ast_error_continue(opt->check.errors, (ast_t*)ast_data(illegal),
+    "type alias '%s' is declared here", ast_name(ast_child(illegal)));
+}
+
 // Replace `*astp`, the right side of an iftype condition or of a clause of a
 // guard, by the type that it stands for if it's a type alias. `what` is
 // "condition" or "guard".
@@ -1118,7 +1166,10 @@ static bool unfold_right(pass_opt_t* opt, ast_t** astp, const char* what)
 {
   if((ast_id(*astp) == TK_ARROW) && (viewpoint_recorded_type(*astp) != NULL))
   {
-    ast_t* right = ast_dup(viewpoint_recorded_type(*astp));
+    // Keep child 1 attached while recursing so ast_visit_scope finds the
+    // enclosing TK_FILE.
+    ast_t* saved = ast_dup(*astp);
+    ast_t* right = ast_childidx(*astp, 1);
     bool ok = unfold_right(opt, &right, what);
 
     // Only a tuple replaces the right side.
@@ -1127,9 +1178,11 @@ static bool unfold_right(pass_opt_t* opt, ast_t** astp, const char* what)
       cap_eph_op_t ops[2];
       size_t count = arrow_mods_ops(*astp, ops);
       ast_replace(astp, add_steps(right, ops, count, opt));
+      ast_free_unattached(saved);
+    } else {
+      ast_replace(astp, saved);
     }
 
-    ast_free_unattached(right);
     return ok;
   }
 
@@ -1148,11 +1201,32 @@ static bool unfold_right(pass_opt_t* opt, ast_t** astp, const char* what)
 
     if(illegal != NULL)
     {
-      ast_error(opt->check.errors, illegal, "the supertype in an iftype %s "
-        "can't use a type alias that is infinitely recursive", what);
-      ast_error_continue(opt->check.errors, (ast_t*)ast_data(illegal),
-        "type alias '%s' is declared here", ast_name(ast_child(illegal)));
+      report_iftype_illegal_alias(opt, illegal, what);
       return false;
+    }
+
+    if(program_has_deferred_defaults(*astp))
+    {
+      bool can_unfold = false;
+      bool chain_changed = false;
+
+      if(!reify_resolve_early_alias_chain(*astp, &can_unfold, &chain_changed,
+        opt))
+        return false;
+
+      if(!can_unfold)
+        return true;
+
+      if(chain_changed)
+      {
+        illegal = find_illegal_alias(opt, *astp);
+
+        if(illegal != NULL)
+        {
+          report_iftype_illegal_alias(opt, illegal, what);
+          return false;
+        }
+      }
     }
 
     ast_t* unfolded = typealias_unfold(*astp);
@@ -1184,10 +1258,15 @@ static bool expand_right_alias(pass_opt_t* opt, ast_t* ast, const char* what,
     return true;
 
   // This leaves the names in `written` for the walk, which resolves them with
-  // the narrowings in scope.
+  // the narrowings in scope. Skip default prechecks owned under this
+  // speculative copy, but keep prechecks on attached definitions it reaches;
+  // `written` is checked after it is attached.
   ast_t* right = ast_dup(written);
   ast_swap(written, right);
+  ast_t* prev_spec = opt->speculative_clause;
+  opt->speculative_clause = ast;
   bool ok = unfold_right(opt, &right, what);
+  opt->speculative_clause = prev_spec;
 
   // A union in an alias can be folded already when the passes reach an object
   // literal or a lambda. One of equivalent tuples can be a tuple then.

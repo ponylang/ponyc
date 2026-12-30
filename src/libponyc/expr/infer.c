@@ -3355,26 +3355,50 @@ static bool uses_default(infer_record_t* rec)
   return rec->default_kept || (rec->state == REC_UNBOUND);
 }
 
-// Whether `type` names `typeparam`, or names one of the first `count` type
-// parameters that uses its default, and that default depends on `typeparam`. A
-// default that is used depends only on earlier type parameters, so only those
-// are followed.
-static bool type_depends_on(infer_call_t* call, ast_t* type, ast_t* typeparam,
-  size_t count)
+static bool type_depends_on_impl(infer_call_t* call, ast_t* type,
+  ast_t* typeparam, size_t own_count, bool* visited)
 {
   if(type_mentions_one_typeparam(type, typeparam))
     return true;
 
-  for(size_t i = 0; i < count; i++)
+  for(size_t i = 0; i < own_count; i++)
   {
+    if(visited[i])
+      continue;
+
     infer_record_t* rec = &call->records[i];
 
-    if(uses_default(rec) && type_mentions_one_typeparam(type, rec->typeparam) &&
-      type_depends_on(call, ast_childidx(rec->typeparam, 2), typeparam, i))
-      return true;
+    if(uses_default(rec) &&
+      type_mentions_one_typeparam(type, rec->typeparam))
+    {
+      visited[i] = true;
+
+      if(type_depends_on_impl(call, ast_childidx(rec->typeparam, 1),
+          typeparam, own_count, visited) ||
+        type_depends_on_impl(call, ast_childidx(rec->typeparam, 2),
+          typeparam, own_count, visited))
+        return true;
+    }
   }
 
   return false;
+}
+
+// Whether `type` names `typeparam`, or reaches it through the default or
+// constraint of type parameters that use their defaults.
+static bool type_depends_on(infer_call_t* call, ast_t* type, ast_t* typeparam,
+  size_t own_count)
+{
+  bool visited_stack[16];
+  bool* visited = (own_count <= 16) ? visited_stack :
+    (bool*)ponyint_pool_alloc_size(own_count * sizeof(bool));
+  memset(visited, 0, own_count * sizeof(bool));
+  bool found = type_depends_on_impl(call, type, typeparam, own_count, visited);
+
+  if(own_count > 16)
+    ponyint_pool_free_size(own_count * sizeof(bool), visited);
+
+  return found;
 }
 
 // Whether the default or the constraint of `rec` depends on another kept
@@ -3548,12 +3572,15 @@ static bool reject_default_for_literal(infer_call_t* call, ast_t* typeargs,
       call->loose ? &siblings : NULL, opt))
       continue;
 
-    for(size_t j = 0; (rejected == NULL) && (j <= i); j++)
+    for(size_t j = 0; (rejected == NULL) && (j < own_count); j++)
     {
       infer_record_t* other = &call->records[j];
 
-      if(other->default_kept && ((other == rec) || type_depends_on(call,
-        ast_childidx(rec->typeparam, 2), other->typeparam, i)))
+      if(other->default_kept && ((other == rec) ||
+        type_depends_on(call, ast_childidx(rec->typeparam, 1),
+          other->typeparam, own_count) ||
+        type_depends_on(call, ast_childidx(rec->typeparam, 2),
+          other->typeparam, own_count)))
         rejected = other;
     }
   }
@@ -3612,73 +3639,53 @@ static ast_t* resolve_typeargs(pass_opt_t* opt, infer_call_t* call,
 
     if(ast_id(defarg) != TK_NONE)
     {
-      // Reify the default against the decided prefix.
+      const char* dangling_name = NULL;
       ast_t* reified_default = reify_default(tp_node, typeparams,
-        typeargs, opt);
+        typeargs, i, opt, &dangling_name);
 
       if(reified_default != NULL)
       {
-        // The default must not depend on any type parameter from position i
-        // onward. In a call inside the same generic, `typeargs` can have those
-        // type parameters in it, so the default as written has to name one too.
-        // That isn't enough by itself, because reifying can remove the type
-        // parameter, as in `B = B->A`.
-        const char* dangling_name = find_dangling_default_ref(defarg,
-          typeparams, i);
+        bool default_ok = true;
 
-        if(dangling_name != NULL)
-          dangling_name = find_dangling_default_ref(reified_default, typeparams,
-            i);
-
-        if(dangling_name != NULL)
+        if((rec->state == REC_BOUND) || (rec->state == REC_PINNED))
         {
-          if(rec->state == REC_BOUND || rec->state == REC_PINNED)
-          {
-            ast_free_unattached(reified_default);
-            resolved = (rec->state == REC_BOUND) ?
-              rec->bound.type : rec->pinned.type;
-          }
-          else
-          {
-                rec->state = REC_UNBOUND;
-            rec->unbound.reason = REASON_DEFAULT_UNDECIDED;
-            rec->unbound.anchor = tp_node;
-            rec->unbound.detail = dangling_name;
+          default_ok = !rec->default_rejected &&
+            !default_is_ruled_out(call, rec, reified_default, typeargs,
+              opt) &&
+            default_fits_args(call, rec, reified_default, typeargs, opt);
+          rec->default_kept = default_ok;
+        }
 
-            ast_free_unattached(reified_default);
-            // Fall through to unbound reporting below.
-            goto report_unbound_label;
-          }
+        if(default_ok)
+        {
+          resolved = reified_default;
+          resolved_is_owned = true;
         }
         else
         {
-          bool default_ok = true;
+          ast_free_unattached(reified_default);
+          reified_default = NULL;
 
-          if((rec->state == REC_BOUND) || (rec->state == REC_PINNED))
-          {
-            default_ok = !rec->default_rejected &&
-              !default_is_ruled_out(call, rec, reified_default, typeargs,
-                opt) &&
-              default_fits_args(call, rec, reified_default, typeargs, opt);
-            rec->default_kept = default_ok;
-          }
-
-          if(default_ok)
-          {
-            resolved = reified_default;
-            resolved_is_owned = true;
-          }
-          else
-          {
-            ast_free_unattached(reified_default);
-            reified_default = NULL;
-
-            if(rec->state == REC_BOUND)
-              resolved = rec->bound.type;
-            else if(rec->state == REC_PINNED)
-              resolved = rec->pinned.type;
-          }
-
+          if(rec->state == REC_BOUND)
+            resolved = rec->bound.type;
+          else if(rec->state == REC_PINNED)
+            resolved = rec->pinned.type;
+        }
+      }
+      else if(dangling_name != NULL)
+      {
+        if(rec->state == REC_BOUND || rec->state == REC_PINNED)
+        {
+          resolved = (rec->state == REC_BOUND) ?
+            rec->bound.type : rec->pinned.type;
+        }
+        else
+        {
+          rec->state = REC_UNBOUND;
+          rec->unbound.reason = REASON_DEFAULT_UNDECIDED;
+          rec->unbound.anchor = tp_node;
+          rec->unbound.detail = dangling_name;
+          goto report_unbound_label;
         }
       }
       else if(rec->state == REC_BOUND || rec->state == REC_PINNED)
@@ -3950,14 +3957,25 @@ static fit_t typeargs_fit_call(infer_call_t* call, ast_t* typeargs,
   return fit;
 }
 
+static void record_used_defaults(infer_call_t* call, bool* used_defaults,
+  size_t tp_count)
+{
+  for(size_t i = 0; i < tp_count; i++)
+  {
+    infer_record_t* rec = &call->records[i];
+    used_defaults[i] = uses_default(rec) &&
+      (ast_id(ast_childidx(rec->typeparam, 2)) != TK_NONE);
+  }
+}
+
 // Resolves the type arguments again, with the loose rule for defaults (see
 // infer_call_t). `typeargs` is the result without that rule. Returns the new
 // result if the call is known to accept it. Also returns it if that isn't known
 // and the call is known not to accept `typeargs`. Otherwise returns `typeargs`.
 // Frees the one that it doesn't return.
 static ast_t* resolve_loosely(pass_opt_t* opt, infer_call_t* call,
-  ast_t* typeargs, bool has_untyped, ast_t* error_at,
-  const infer_names_t* names)
+  ast_t* typeargs, bool* used_defaults, size_t tp_count, bool has_untyped,
+  ast_t* error_at, const infer_names_t* names)
 {
   call->loose = true;
   ast_t* loose = resolve_defaults(opt, call, has_untyped, error_at, names);
@@ -3970,6 +3988,7 @@ static ast_t* resolve_loosely(pass_opt_t* opt, infer_call_t* call,
   if((fit == FIT_YES) || ((fit == FIT_UNKNOWN) &&
     (typeargs_fit_call(call, typeargs, loose, error_at, opt) == FIT_NO)))
   {
+    record_used_defaults(call, used_defaults, tp_count);
     ast_free_unattached(typeargs);
     return loose;
   }
@@ -3983,12 +4002,40 @@ static ast_t* resolve_loosely(pass_opt_t* opt, infer_call_t* call,
 static ast_t* resolve_call(pass_opt_t* opt, infer_call_t* call,
   bool has_untyped, ast_t* error_at, const infer_names_t* names)
 {
+  size_t tp_count = ast_childcount(call->typeparams);
+  bool used_stack[16];
+  bool* used_defaults = (tp_count <= 16) ? used_stack :
+    (bool*)ponyint_pool_alloc_size(tp_count * sizeof(bool));
+
   call->loose = false;
   ast_t* typeargs = resolve_defaults(opt, call, has_untyped, error_at, names);
 
-  if((typeargs != NULL) && !names->strict && drops_default(call))
-    typeargs = resolve_loosely(opt, call, typeargs, has_untyped, error_at,
-      names);
+  if(typeargs != NULL)
+  {
+    record_used_defaults(call, used_defaults, tp_count);
+
+    if(!names->strict && drops_default(call))
+      typeargs = resolve_loosely(opt, call, typeargs, used_defaults, tp_count,
+        has_untyped, error_at, names);
+  }
+
+  if(typeargs != NULL)
+  {
+    for(size_t i = 0; i < tp_count; i++)
+    {
+      if(used_defaults[i] &&
+        !reify_check_default_isects(call->records[i].typeparam,
+          call->typeparams, typeargs, i, error_at, opt))
+      {
+        ast_free_unattached(typeargs);
+        typeargs = NULL;
+        break;
+      }
+    }
+  }
+
+  if(tp_count > 16)
+    ponyint_pool_free_size(tp_count * sizeof(bool), used_defaults);
 
   return typeargs;
 }

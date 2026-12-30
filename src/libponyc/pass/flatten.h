@@ -4,6 +4,7 @@
 #include <platform.h>
 #include "../ast/ast.h"
 #include "../pass/pass.h"
+#include "../type/isect.h"
 
 PONY_EXTERN_C_BEGIN
 
@@ -22,8 +23,8 @@ ast_result_t pre_pass_flatten(ast_t** astp, pass_opt_t* options);
 ast_result_t pass_flatten(ast_t** astp, pass_opt_t* options);
 
 /**
- * Run the deferred constraint, refused-capability, and intersection checks
- * recorded when the flatten pass reduced viewpoints. Run this just before the
+ * Run the deferred constraint, refused-capability, intersection, and default
+ * type-argument prechecks recorded by earlier passes. Run this just before the
  * expr pass. Returns false if any check reports an error.
  */
 bool flatten_check_deferred_types(pass_opt_t* opt);
@@ -44,6 +45,20 @@ void flatten_restore_deferred_types(pass_opt_t* opt, deferred_types_t* outer);
  * Drop the types waiting for flatten_check_deferred_types.
  */
 void flatten_discard_deferred_types(pass_opt_t* opt);
+
+/**
+ * Defer isect_check_default_precheck on a pre-reduction default type argument
+ * until flatten_check_deferred_types runs after PASS_TRAITS. Takes ownership
+ * of unattached `pre_reduce` and optional `owned_temps` (a TK_TYPEPARAMS
+ * holding temporary type parameters referenced by `pre_reduce`, freed after
+ * `pre_reduce`). `owner` is the AST node where the default was instantiated.
+ * When `before_view` is true, checks only kind rules; capability compatibility
+ * is checked on the enclosing capability modifier or viewpoint, which sees the
+ * adapted capabilities.
+ */
+void flatten_defer_default_precheck(pass_opt_t* opt, ast_t* pre_reduce,
+  ast_t* owned_temps, ast_t* owner, bool in_alias_constraint, bool before_view,
+  isect_amp_t amp);
 
 /**
  * Whether the type parameter `def` would be in its own constraint if `type` was

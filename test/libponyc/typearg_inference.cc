@@ -12034,3 +12034,359 @@ TEST_F(TypeArgInferenceTest, UndecidedCheck_ReceiverWithDifferentSignatures)
     check_default_row(src, row.error);
   }
 }
+
+TEST_F(TypeArgInferenceTest, ViewpointSimplifiedDefault_PartialExplicitAndInferredCalls)
+{
+  // Partial explicit method call where B->A simplifies to String val.
+  TEST_COMPILE_IR(
+    "class C[A: Any val, B: Any #any]\n"
+    "primitive P\n"
+    "  fun f[A: Any val, B: String #read = B->A](): C[A, B] => C[A, B]\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let exact: C[String val, String val] = P.f[String val]()\n");
+
+  // Dependent constraint and later-sibling arrow-left defaults on partial
+  // explicit and inferred method calls.
+  TearDown();
+  SetUp();
+  TEST_COMPILE_IR(
+    "class Box[A: Any #any, B: Any #any, D: Any #any = None]\n"
+    "primitive P\n"
+    "  fun dep[A: String #read, B: A = B->String ref](x: A): Box[A, B] => Box[A, B]\n"
+    "  fun later[A: Any #any, B: String #read = D->A, D: String val = String val](): Box[A, B, D] =>\n"
+    "    Box[A, B, D]\n"
+    "  fun trans[A: Any #any, B: String #read = D->A, D: E = String val, E: String val = String val](): Box[A, B, D] =>\n"
+    "    Box[A, B, D]\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let a: Box[String val, String val] = P.dep[String val](\"ok\")\n"
+    "    let b: Box[String val, String val] = P.dep(\"ok\")\n"
+    "    let c: Box[String ref, String val, String val] = P.later[String ref]()\n"
+    "    let d: Box[String ref, String val, String val] = P.trans[String ref]()\n");
+
+  // Dangling default falls back to call-argument binding when B is supplied by
+  // a value argument.
+  TearDown();
+  SetUp();
+  TEST_COMPILE_IR(
+    "class Pair[A: Any #any, B: Any #any]\n"
+    "primitive P\n"
+    "  fun f[A: Any #any, B: String #read = B->A](a: A, b: B): Pair[A, B] =>\n"
+    "    Pair[A, B]\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let s: String ref = String\n"
+    "    let exact: Pair[String ref, String val] = P.f(s, \"hi\")\n");
+
+  // When a viewpoint-simplified default does not fit the call arguments,
+  // inference falls back to the bound argument type.
+  TearDown();
+  SetUp();
+  TEST_COMPILE(
+    "class Pair[A: Any #any, B: Any #any]\n"
+    "primitive P\n"
+    "  fun f[A: Any #any, B: String #read = B->A](a: A, b: B): Pair[A, B] =>\n"
+    "    Pair[A, B]\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let s: String ref = String\n"
+    "    let exact: Pair[String val, String ref] = P.f(\"a\", s)\n");
+
+  // Renaming alias default eliminates unused later parameter on both partial
+  // explicit and inferred calls.
+  TearDown();
+  SetUp();
+  TEST_COMPILE(
+    "type Pick[X: Any #any, Y: Any #any] is X\n"
+    "class Pair[A: Any #any, B: Any #any]\n"
+    "primitive P\n"
+    "  fun f[A: Any val, B: String #read = Pick[A, B]](a: A): Pair[A, B] =>\n"
+    "    Pair[A, B]\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let p1: Pair[String val, String val] = P.f[String val](\"a\")\n"
+    "    let p2: Pair[String val, String val] = P.f(\"a\")\n");
+
+  // Partial explicit self-call where caller's B appears inside A = Box[B] val,
+  // while callee's own B is eliminated by viewpoint simplification.
+  TearDown();
+  SetUp();
+  TEST_COMPILE(
+    "interface CtorIfc\n"
+    "  new create()\n"
+    "class Box[T: Any #any] is CtorIfc\n"
+    "  new create() => None\n"
+    "class Wrap[T: Any #any]\n"
+    "primitive P\n"
+    "  fun f[A: Any val, B: CtorIfc #read = B->A](x: A, go: Bool): Wrap[B] =>\n"
+    "    if go then\n"
+    "      let r: Wrap[Box[B] val] = f[Box[B] val](recover val Box[B] end, false)\n"
+    "    end\n"
+    "    Wrap[B]\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n");
+
+  // Inferred self-call with Box[B] val.
+  TearDown();
+  SetUp();
+  TEST_COMPILE(
+    "interface CtorIfc\n"
+    "  new create()\n"
+    "class Box[T: Any #any] is CtorIfc\n"
+    "  new create() => None\n"
+    "class Wrap[T: Any #any]\n"
+    "primitive P\n"
+    "  fun f[A: Any val, B: CtorIfc #read = B->A](x: A, go: Bool): Wrap[B] =>\n"
+    "    if go then\n"
+    "      let b: Box[B] val = recover val Box[B] end\n"
+    "      let r: Wrap[Box[B] val] = f(b, false)\n"
+    "    end\n"
+    "    Wrap[B]\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n");
+
+  // Inferred self-call where B: CtorIfc val eliminates B on B->Box[B] ref.
+  TearDown();
+  SetUp();
+  TEST_COMPILE(
+    "interface CtorIfc\n"
+    "  new create()\n"
+    "class Box[T: Any #any] is CtorIfc\n"
+    "  new create() => None\n"
+    "class Wrap[T: Any #any]\n"
+    "primitive P\n"
+    "  fun f[A: Any #any, B: CtorIfc val = B->A](x: A, go: Bool): Wrap[B] =>\n"
+    "    if go then\n"
+    "      let r: Wrap[Box[B] val] = f(Box[B], false)\n"
+    "    end\n"
+    "    Wrap[B]\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n");
+
+  // Negative partial explicit calls.
+  struct MethodDanglingCase
+  {
+    const char* src;
+    const char* note;
+  };
+
+  const MethodDanglingCase bad_method_defaults[] = {
+    {
+      "primitive P\n"
+      "  fun f[A: Any #any, B: String #read = B->A]() => None\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    P.f[String ref]()\n",
+      "default refers to type parameter B"
+    },
+
+    {
+      "primitive P\n"
+      "  fun f[A: Any #any, B: String #read = D->A, D: String #read = String val]() => None\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    P.f[String ref]()\n",
+      "default refers to type parameter D"
+    },
+
+    {
+      "interface CtorIfc\n"
+      "  new create()\n"
+      "class Box[T: Any #any] is CtorIfc\n"
+      "  new create() => None\n"
+      "primitive P\n"
+      "  fun f[A: Any #any, B: CtorIfc #read = B->A](x: A, go: Bool) =>\n"
+      "    if go then\n"
+      "      f[Box[B] ref](Box[B], false)\n"
+      "    end\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    P.f[Box[U8] val](recover val Box[U8] end, true)\n",
+      "default refers to type parameter B"
+    },
+
+    {
+      "primitive P\n"
+      "  fun f[A: Any val, B: String #read = (B->A, B)]() => None\n"
+      "actor Main\n"
+      "  new create(env: Env) => P.f[String val]()\n",
+      "default refers to type parameter B"
+    },
+
+    {
+      "primitive P\n"
+      "  fun f[A: Any val, B: String #read = B->D, D: String val = String val]() => None\n"
+      "actor Main\n"
+      "  new create(env: Env) => P.f[String val]()\n",
+      "default refers to type parameter B"
+    },
+
+    {
+      "primitive P\n"
+      "  fun f[A: Any val, B: String #read = D, D: String val = String val]() => None\n"
+      "actor Main\n"
+      "  new create(env: Env) => P.f[String val]()\n",
+      "default refers to type parameter D"
+    },
+
+    {
+      "primitive P\n"
+      "  fun f[A: Any val, B: String #read = B->B]() => None\n"
+      "actor Main\n"
+      "  new create(env: Env) => P.f[String val]()\n",
+      "default refers to type parameter B"
+    },
+
+    {
+      "type Drop[X: Any #any] is String val\n"
+      "primitive P\n"
+      "  fun f[A: Any val, B: String #read = Drop[B]]() => None\n"
+      "actor Main\n"
+      "  new create(env: Env) => P.f[String val]()\n",
+      "default refers to type parameter B"
+    }
+  };
+
+  for(const MethodDanglingCase& c : bad_method_defaults)
+  {
+    SCOPED_TRACE(c.src);
+    TearDown();
+    SetUp();
+    const char* errs[] = {"not enough type arguments", NULL};
+    const char* frame_strs[] = {c.note, NULL};
+    const char** frames[] = {frame_strs, NULL};
+    DO(test_expected_error_frames(c.src, "expr", errs, frames));
+  }
+
+  // Negative inferred self-call with A = Box[B] ref and B: CtorIfc #read.
+  TearDown();
+  SetUp();
+  {
+    const char* errs[] = {
+      "could not infer the type arguments of 'f' from this call's arguments",
+      NULL
+    };
+    const char* frame_strs[] = {
+      "type parameter 'B' could not be determined",
+      "the default for 'B' refers to 'B', which could not be determined",
+      "write the type arguments explicitly, as in 'f[T](...)'",
+      NULL
+    };
+    const char** frames[] = {frame_strs, NULL};
+    DO(test_expected_error_frames(
+      "interface CtorIfc\n"
+      "  new create()\n"
+      "class Box[T: Any #any] is CtorIfc\n"
+      "  new create() => None\n"
+      "primitive P\n"
+      "  fun f[A: Any #any, B: CtorIfc #read = B->A](x: A, go: Bool) =>\n"
+      "    if go then\n"
+      "      f(Box[B], false)\n"
+      "    end\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    P.f(recover val Box[U8] end, true)\n",
+      "expr", errs, frames));
+  }
+
+  // Literal rejection follows constraint-to-default dependencies directly and
+  // transitively (including a later kept default), and terminates when an
+  // earlier kept default triggers walking a self-referencing default.
+  TearDown();
+  SetUp();
+  TEST_COMPILE(
+    "interface Sink[A: Any #any]\n"
+    "  fun apply(x: A)\n"
+    "primitive P\n"
+    "  fun foo[A: String #read = String val, B: A = B->String ref](\n"
+    "    sink: Sink[A] val, x: (U8, B)) => None\n"
+    "actor Main\n"
+    "  fun run(sink: Sink[String box] val) =>\n"
+    "    let s: String ref = String\n"
+    "    P.foo(sink, (0, s))\n"
+    "  new create(env: Env) => None\n");
+
+  TearDown();
+  SetUp();
+  TEST_COMPILE(
+    "interface Sink[A: Any #any]\n"
+    "  fun apply(x: A)\n"
+    "primitive P\n"
+    "  fun foo[A: String #read = String val, B: A = B->String ref,\n"
+    "    D: String #read = B](\n"
+    "    sink: Sink[A] val, x: (U8, D)) => None\n"
+    "actor Main\n"
+    "  fun run(sink: Sink[String box] val) =>\n"
+    "    let s: String ref = String\n"
+    "    P.foo(sink, (0, s))\n"
+    "  new create(env: Env) => None\n");
+
+  TearDown();
+  SetUp();
+  TEST_COMPILE(
+    "interface Sink[A: Any #any]\n"
+    "  fun apply(x: A)\n"
+    "class Box3[X: Any #any, A: Any #any, B: Any #any]\n"
+    "primitive P\n"
+    "  fun foo[X: Any val = U8, A: String #read = String val,\n"
+    "    B: A = B->String ref](\n"
+    "    sink_x: Sink[X] val, sink_a: Sink[A] val,\n"
+    "    x: (U8, B)): Box3[X, A, B] =>\n"
+    "    Box3[X, A, B]\n"
+    "actor Main\n"
+    "  fun run(sink_x: Sink[U8] val, sink_a: Sink[String box] val) =>\n"
+    "    let s: String ref = String\n"
+    "    let b: Box3[U8, String box, String box] =\n"
+    "      P.foo(sink_x, sink_a, (0, s))\n"
+    "  new create(env: Env) => None\n");
+
+  TearDown();
+  SetUp();
+  TEST_COMPILE(
+    "interface Sink[A: Any #any]\n"
+    "  fun apply(x: A)\n"
+    "primitive P\n"
+    "  fun foo[A: String #read = String val, B: D = B->String ref,\n"
+    "    D: A = D->String ref](\n"
+    "    sink: Sink[A] val, x: (U8, B)) => None\n"
+    "actor Main\n"
+    "  fun run(sink: Sink[String box] val) =>\n"
+    "    let s: String ref = String\n"
+    "    P.foo(sink, (0, s))\n"
+    "  new create(env: Env) => None\n");
+
+  // Generic constructor calls with inferred type arguments (valid and
+  // dangling).
+  TearDown();
+  SetUp();
+  TEST_COMPILE(
+    "class C[A: Any #any, B: String #read = B->A]\n"
+    "  new create(x: A) => None\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let c: C[String val, String val] = C(\"ok\")\n");
+
+  TearDown();
+  SetUp();
+  {
+    const char* errs[] = {
+      "could not infer the type arguments of 'C' from this call's arguments",
+      NULL
+    };
+    const char* frame_strs[] = {
+      "type parameter 'B' could not be determined",
+      "the default for 'B' refers to 'B', which could not be determined",
+      "write the type arguments explicitly, as in 'C[T](...)'",
+      NULL
+    };
+    const char** frames[] = {frame_strs, NULL};
+    DO(test_expected_error_frames(
+      "class C[A: Any #any, B: String #read = B->A]\n"
+      "  new create(x: A) => None\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    C(String)\n",
+      "expr", errs, frames));
+  }
+}

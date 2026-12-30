@@ -153,9 +153,14 @@ typedef struct isect_check_t
   // (verified or cutoff) for this check, or NULL.
   struct lambda_state_map_t* checked_roots;
 
-  // Copies of method type parameters. The memos of the check hold references to
-  // them, so they live until its end.
+  // Copies of method type parameters and reified temporary default parameters.
+  // The memos of the check hold references to them, so they live until its end.
   astlist_t* typeparams;
+
+  // TK_TYPEPARAMS lists holding temporary default parameters (owned either by
+  // `typeparams` or by the caller). Arrows mentioning only these parameters
+  // are not deferred as enclosing alias parameters.
+  astlist_t* owned_temp_lists;
 
   // Set when an alias-lambda BFS hits the cutoff while reporting errors.
   bool too_complex;
@@ -176,13 +181,94 @@ static isect_check_t new_check(pass_opt_t* opt, ast_t* at)
   return check;
 }
 
-static ast_t* alias_outside_nominal(ast_t* type);
-
-static bool alias_paths_enter_type(alias_paths_t paths)
+static bool is_owned_temp_typeparam(const isect_check_t* check, ast_t* tp)
 {
-  return alias_paths_without(paths,
-    ALIAS_PATH_NOMINAL | ALIAS_PATH_ARROW_LEFT) != paths;
+  if((check->owned_temp_lists == NULL) || (tp == NULL))
+    return false;
+
+  ast_t* parent = ast_parent(tp);
+  return (parent != NULL) && (ast_id(parent) == TK_TYPEPARAMS) &&
+    (astlist_find(check->owned_temp_lists, parent) != NULL);
 }
+
+typedef struct alias_param_walk_t
+{
+  const isect_check_t* check;
+  ast_t* owned_temps;
+  astlist_t* seen;
+  bool found;
+} alias_param_walk_t;
+
+static bool alias_param_walk_node(alias_param_walk_t* w, ast_t* node)
+{
+  if((node == NULL) || w->found)
+    return w->found;
+
+  if(ast_id(node) == TK_TYPEPARAMREF)
+  {
+    ast_t* tp = (ast_t*)ast_data(node);
+
+    if(tp == NULL)
+      return false;
+
+    bool is_owned = (w->check != NULL) ?
+      is_owned_temp_typeparam(w->check, tp) :
+      ((w->owned_temps != NULL) && (ast_parent(tp) == w->owned_temps));
+
+    if(is_owned)
+    {
+      if(astlist_find(w->seen, tp) != NULL)
+        return false;
+
+      w->seen = astlist_push(w->seen, tp);
+      return alias_param_walk_node(w, ast_childidx(tp, 1));
+    }
+
+    if(typealias_param_or_lifted_in(node))
+    {
+      w->found = true;
+      return true;
+    }
+
+    return false;
+  }
+
+  for(ast_t* c = ast_child(node); c != NULL; c = ast_sibling(c))
+  {
+    if(alias_param_walk_node(w, c))
+      return true;
+  }
+
+  return false;
+}
+
+static bool has_deferred_alias_param(const isect_check_t* check, ast_t* node)
+{
+  alias_param_walk_t w;
+  w.check = check;
+  w.owned_temps = NULL;
+  w.seen = NULL;
+  w.found = false;
+  bool found = alias_param_walk_node(&w, node);
+  astlist_free(w.seen);
+  return found;
+}
+
+bool isect_precheck_mentions_enclosing_alias_param(ast_t* node,
+  ast_t* owned_temps)
+{
+  alias_param_walk_t w;
+  w.check = NULL;
+  w.owned_temps = owned_temps;
+  w.seen = NULL;
+  w.found = false;
+  bool found = alias_param_walk_node(&w, node);
+  astlist_free(w.seen);
+  return found;
+}
+
+static ast_t* alias_outside_nominal(ast_t* type);
+static ast_t* unchecked_alias_outside_nominal(ast_t* type);
 
 // Finds what an `&` at the position of `ast` means. Returns false if types at
 // that position are checked elsewhere: a type alias's definition and defaults
@@ -313,8 +399,12 @@ static bool amp_at(ast_t* ast, isect_amp_t* amp)
   return amp_at_impl(ast, false, amp);
 }
 
-bool isect_typearg_checked_unmodified(ast_t* typeargs, ast_t* arg)
+static bool typearg_is_unmodified(ast_t* typeargs, ast_t* arg,
+  ast_t** owner_out)
 {
+  if(owner_out != NULL)
+    *owner_out = NULL;
+
   bool ref_modified = false;
   alias_paths_t paths;
 
@@ -336,6 +426,9 @@ bool isect_typearg_checked_unmodified(ast_t* typeargs, ast_t* arg)
 
   if(owner == NULL)
     return false;
+
+  if(owner_out != NULL)
+    *owner_out = owner;
 
   ast_t* child = owner;
 
@@ -367,6 +460,19 @@ bool isect_typearg_checked_unmodified(ast_t* typeargs, ast_t* arg)
       break;
     }
   }
+
+  return true;
+}
+
+bool isect_typearg_checked_unmodified(ast_t* typeargs, ast_t* arg)
+{
+  ast_t* owner = NULL;
+
+  if(!typearg_is_unmodified(typeargs, arg, &owner))
+    return false;
+
+  if(owner == NULL)
+    return true;
 
   isect_amp_t owner_amp;
   return amp_at_impl(owner, true, &owner_amp) &&
@@ -417,7 +523,7 @@ bool isect_viewed_arrow_amp(ast_t* arrow, isect_amp_t* amp)
   pony_assert(ast_id(arrow) == TK_ARROW);
   *amp = ISECT_AMP_TYPE;
 
-  if(alias_outside_nominal(arrow) == NULL)
+  if(unchecked_alias_outside_nominal(arrow) == NULL)
     return false;
 
   return amp_at_impl(arrow, true, amp);
@@ -505,7 +611,8 @@ static const char* forbidden_kind(ast_t* member)
   }
 }
 
-static ast_t* find_outside_nominal(ast_t* type, bool include_isect)
+static ast_t* find_outside_nominal(ast_t* type, bool include_isect,
+  bool skip_checked)
 {
   if(type == NULL)
     return NULL;
@@ -513,18 +620,25 @@ static ast_t* find_outside_nominal(ast_t* type, bool include_isect)
   switch(ast_id(type))
   {
     case TK_TYPEALIASREF:
+      if(skip_checked && ast_checkflag(type, AST_FLAG_ISECT_CHECKED))
+        return NULL;
       return type;
 
     case TK_ISECTTYPE:
       if(include_isect)
+      {
+        if(skip_checked && ast_checkflag(type, AST_FLAG_ISECT_CHECKED))
+          return NULL;
         return type;
+      }
       // fallthrough
     case TK_UNIONTYPE:
     case TK_TUPLETYPE:
       for(ast_t* child = ast_child(type); child != NULL;
         child = ast_sibling(child))
       {
-        ast_t* found = find_outside_nominal(child, include_isect);
+        ast_t* found = find_outside_nominal(child, include_isect,
+          skip_checked);
 
         if(found != NULL)
           return found;
@@ -533,7 +647,8 @@ static ast_t* find_outside_nominal(ast_t* type, bool include_isect)
       return NULL;
 
     case TK_ARROW:
-      return find_outside_nominal(ast_childidx(type, 1), include_isect);
+      return find_outside_nominal(ast_childidx(type, 1), include_isect,
+        skip_checked);
 
     default:
       return NULL;
@@ -544,12 +659,17 @@ static ast_t* find_outside_nominal(ast_t* type, bool include_isect)
 // side of a viewpoint, or NULL.
 static ast_t* alias_outside_nominal(ast_t* type)
 {
-  return find_outside_nominal(type, false);
+  return find_outside_nominal(type, false, false);
 }
 
-static ast_t* alias_or_isect_outside_nominal(ast_t* type)
+static ast_t* unchecked_alias_outside_nominal(ast_t* type)
 {
-  return find_outside_nominal(type, true);
+  return find_outside_nominal(type, false, true);
+}
+
+static ast_t* alias_or_isect_outside_nominal(ast_t* type, bool skip_checked)
+{
+  return find_outside_nominal(type, true, skip_checked);
 }
 
 bool isect_has_alias_isect_or_arrow(ast_t* type)
@@ -1456,7 +1576,12 @@ static rel_def_t* relevance_for(isect_check_t* check, ast_t* def)
 
       for(const alias_step_precheck_t* p = program_alias_step_prechecks(d);
         p != NULL; p = p->next)
+      {
         rel_discover_ast(check, p->type, &list, &count, &cap);
+
+        if(p->owned_temps != NULL)
+          rel_discover_ast(check, p->owned_temps, &list, &count, &cap);
+      }
     } else {
       for(ast_t* m = ast_child(ast_childidx(d, 4)); m != NULL;
         m = ast_sibling(m))
@@ -1465,6 +1590,15 @@ static rel_def_t* relevance_for(isect_check_t* check, ast_t* def)
         rel_discover_ast(check, m_typeparams, &list, &count, &cap);
         rel_discover_ast(check, params, &list, &count, &cap);
         rel_discover_ast(check, result, &list, &count, &cap);
+      }
+
+      for(const alias_step_precheck_t* p = program_alias_step_prechecks(d);
+        p != NULL; p = p->next)
+      {
+        rel_discover_ast(check, p->type, &list, &count, &cap);
+
+        if(p->owned_temps != NULL)
+          rel_discover_ast(check, p->owned_temps, &list, &count, &cap);
       }
     }
   }
@@ -1504,22 +1638,38 @@ static rel_def_t* relevance_for(isect_check_t* check, ast_t* def)
         {
           bool only_in_nominal =
             (alias_paths_without(p->paths, ALIAS_PATH_NOMINAL) == 0);
-          bool enters_type = (alias_paths_without(p->paths,
-            ALIAS_PATH_NOMINAL | ALIAS_PATH_ARROW_LEFT) != p->paths);
+          bool enters_type = alias_paths_enter_type(p->paths);
           rel_walk_ctx_t ctx = {check, rd, typeparams, NULL, 0, NULL, NULL,
             REL_TYPE, &changed, NULL};
           rel_walk_state_t type_st = {false, false, false, only_in_nominal,
             true, ISECT_AMP_TYPE};
           rel_walk_ast(&ctx, p->type, type_st);
 
+          if(p->owned_temps != NULL)
+          {
+            rel_walk_state_t tp_st = {true, false, true, true, true,
+              ISECT_AMP_CONSTRAINT};
+            rel_walk_ast(&ctx, p->owned_temps, tp_st);
+          }
+
           ctx.mode = REL_CON;
           rel_walk_state_t con_st = {false, false, false, only_in_nominal,
             false, enters_type ? ISECT_AMP_TYPE : ISECT_AMP_CONSTRAINT};
           rel_walk_ast(&ctx, p->type, con_st);
+
+          if(p->owned_temps != NULL)
+          {
+            rel_walk_state_t tp_con_st = {true, false, true, true, false,
+              ISECT_AMP_CONSTRAINT};
+            rel_walk_ast(&ctx, p->owned_temps, tp_con_st);
+          }
         }
       } else {
-        for(ast_t* m = ast_child(ast_childidx(d, 4)); m != NULL;
-          m = ast_sibling(m))
+        const alias_step_precheck_t* step_prechecks =
+          program_alias_step_prechecks(d);
+        ast_t* first_m = ast_child(ast_childidx(d, 4));
+
+        for(ast_t* m = first_m; m != NULL; m = ast_sibling(m))
         {
           AST_GET_CHILDREN(m, m_cap, m_id, m_typeparams, params, result);
           size_t m_count = (ast_id(m_typeparams) == TK_TYPEPARAMS) ?
@@ -1562,6 +1712,24 @@ static rel_def_t* relevance_for(isect_check_t* check, ast_t* def)
 
           rel_walk_ast(&ctx, params, type_st);
           rel_walk_ast(&ctx, result, type_st);
+
+          for(const alias_step_precheck_t* p = step_prechecks;
+            p != NULL; p = p->next)
+          {
+            if((p->method == m) || ((p->method == NULL) && (m == first_m)))
+            {
+              bool enters_type = alias_paths_enter_type(p->paths);
+              rel_walk_ast(&ctx, p->type,
+                (p->in_constraint && !enters_type) ? con_st : type_st);
+
+              if(p->owned_temps != NULL)
+              {
+                rel_walk_state_t tp_st = {true, false, true, true, false,
+                  ISECT_AMP_CONSTRAINT};
+                rel_walk_ast(&ctx, p->owned_temps, tp_st);
+              }
+            }
+          }
 
           if(m_count > 0)
           {
@@ -2455,8 +2623,8 @@ static void walk_enqueue(walk_item_t** head, walk_item_t** tail, ast_t* owned,
   *tail = item;
 }
 
-static void enqueue_prechecks(walk_queue_t* q, typealias_precheck_t* prechecks,
-  bool skip_typeargs, isect_amp_t amp)
+static void enqueue_prechecks(isect_check_t* check, walk_queue_t* q,
+  typealias_precheck_t* prechecks, bool skip_typeargs, isect_amp_t amp)
 {
   if(prechecks == NULL)
     return;
@@ -2464,16 +2632,19 @@ static void enqueue_prechecks(walk_queue_t* q, typealias_precheck_t* prechecks,
   size_t skip = skip_typeargs ? 1 : 0;
   typealias_precheck_amp_t kind;
   bool only_in_nominal;
+  ast_t* owned_temps = NULL;
   ast_t* type;
 
   while((type = typealias_precheck_pop(&prechecks, &kind,
-    &only_in_nominal)) != NULL)
+    &only_in_nominal, &owned_temps)) != NULL)
   {
     if(skip_typeargs && only_in_nominal)
     {
       ast_free_unattached(type);
+      ast_free_unattached(owned_temps);
       continue;
     }
+
     isect_amp_t pre_amp;
 
     switch(kind)
@@ -2503,7 +2674,17 @@ static void enqueue_prechecks(walk_queue_t* q, typealias_precheck_t* prechecks,
         type, &ignored))
     {
       ast_free_unattached(type);
+      ast_free_unattached(owned_temps);
       continue;
+    }
+
+    if(owned_temps != NULL)
+    {
+      check->typeparams = astlist_push(check->typeparams, owned_temps);
+
+      if(check->defer_alias_params)
+        check->owned_temp_lists = astlist_push(check->owned_temp_lists,
+          owned_temps);
     }
 
     walk_mode_t pre_mode = {RULES_KINDS_BEFORE_VIEW, skip_typeargs, false};
@@ -2532,7 +2713,8 @@ static bool run_prechecks_in(isect_check_t* check,
   walk_queue_t q;
   memset(&q, 0, sizeof(q));
   q.walked = walked;
-  enqueue_prechecks(&q, prechecks, check->mode.skip_typeargs, ISECT_AMP_TYPE);
+  enqueue_prechecks(check, &q, prechecks, check->mode.skip_typeargs,
+    ISECT_AMP_TYPE);
   return walk_drain(check, &q);
 }
 
@@ -2580,8 +2762,11 @@ static bool run_alias_lambda_bfs(isect_check_t* check, ast_t* root_def,
       build_active_reify_lists(typeparams, state->typeargs, &rel_typeparams,
         &typeargs);
 
-      for(ast_t* m = ast_child(ast_childidx(def, 4)); ok && (m != NULL);
-        m = ast_sibling(m))
+      const alias_step_precheck_t* step_prechecks =
+        program_alias_step_prechecks(def);
+      ast_t* first_m = ast_child(ast_childidx(def, 4));
+
+      for(ast_t* m = first_m; ok && (m != NULL); m = ast_sibling(m))
       {
         AST_GET_CHILDREN(m, cap, id, m_typeparams, params, result);
         ast_t* r_typeparams = NULL;
@@ -2671,6 +2856,93 @@ static bool run_alias_lambda_bfs(isect_check_t* check, ast_t* root_def,
 
           if(ok)
             ok = run_walk_in(check, bfs.walked, reified, ISECT_AMP_TYPE);
+
+          ast_free_unattached(reified);
+        }
+
+        for(const alias_step_precheck_t* sp = step_prechecks;
+          ok && (sp != NULL); sp = sp->next)
+        {
+          if((sp->method != m) &&
+            !((sp->method == NULL) && (m == first_m)))
+            continue;
+
+          typealias_precheck_t* prechecks = NULL;
+          ast_t* reified = typealias_reify_keep_isects(sp->type,
+            rel_typeparams, typeargs, check->opt, &prechecks);
+
+          if(reified == NULL)
+          {
+            typealias_precheck_free(prechecks);
+            continue;
+          }
+
+          ast_t* r_temps = NULL;
+
+          if(sp->owned_temps != NULL)
+          {
+            r_temps = typealias_reify_keep_isects(sp->owned_temps,
+              rel_typeparams, typeargs, check->opt, &prechecks);
+
+            if(r_temps != NULL)
+            {
+              for(ast_t* p = ast_child(r_temps); p != NULL; p = ast_sibling(p))
+                ast_setdata(p, p);
+
+              if(r_typeparams != NULL)
+                guard_rebind_method_typeparams(r_temps, m_typeparams,
+                  r_typeparams);
+
+              guard_rebind_method_typeparams(r_temps, sp->owned_temps,
+                r_temps);
+              guard_rebind_method_typeparams(reified, sp->owned_temps,
+                r_temps);
+
+              for(typealias_precheck_t* p = prechecks; p != NULL; p = p->next)
+              {
+                guard_rebind_method_typeparams(p->type, sp->owned_temps,
+                  r_temps);
+
+                if(p->owned_temps != NULL)
+                  guard_rebind_method_typeparams(p->owned_temps,
+                    sp->owned_temps, r_temps);
+              }
+
+              check->typeparams = astlist_push(check->typeparams, r_temps);
+
+              if(check->defer_alias_params)
+                check->owned_temp_lists = astlist_push(check->owned_temp_lists,
+                  r_temps);
+            }
+          }
+
+          if(r_typeparams != NULL)
+          {
+            guard_rebind_method_typeparams(reified, m_typeparams, r_typeparams);
+
+            for(typealias_precheck_t* p = prechecks; p != NULL; p = p->next)
+              guard_rebind_method_typeparams(p->type, m_typeparams,
+                r_typeparams);
+          }
+
+          bool enters_type = alias_paths_enter_type(sp->paths);
+          bool sp_before_view = !enters_type &&
+            (alias_paths_without(sp->paths, ALIAS_PATH_MODIFIED) == 0);
+          isect_amp_t sp_amp = (sp->in_constraint && !enters_type) ?
+            ISECT_AMP_CONSTRAINT : ISECT_AMP_TYPE;
+
+          ok = run_prechecks_in(check, bfs.walked, prechecks);
+
+          if(ok)
+          {
+            isect_rules_t prev_rules = check->mode.rules;
+
+            if(sp_before_view)
+              check->mode.rules = RULES_KINDS_BEFORE_VIEW;
+
+            ok = run_walk_in(check, bfs.walked, reified, sp_amp);
+            check->mode.rules = prev_rules;
+          }
 
           ast_free_unattached(reified);
         }
@@ -2883,7 +3155,7 @@ static bool walk_viewed_alias(isect_check_t* check, walk_queue_t* q,
   check->mode.rules = RULES_ALL;
 
   if(!ok ||
-    (check->defer_alias_params && typealias_param_or_lifted_in(arrow)))
+    (check->defer_alias_params && has_deferred_alias_param(check, arrow)))
     return ok;
 
   ast_t* viewed = typealias_view_keep_isects(arrow, check->opt);
@@ -2997,11 +3269,13 @@ static bool walk_node(isect_check_t* check, walk_queue_t* q, ast_t* type,
     {
       AST_GET_CHILDREN(type, left, right);
 
+      bool skip_checked = (check->at != NULL);
+
       if((check->mode.rules == RULES_ALL) &&
-        ((alias_or_isect_outside_nominal(right) != NULL) ||
-          (alias_or_isect_outside_nominal(left) != NULL)) &&
+        ((alias_or_isect_outside_nominal(right, skip_checked) != NULL) ||
+          (alias_or_isect_outside_nominal(left, skip_checked) != NULL)) &&
         (viewpoint_can_reduce_arrow(type) ||
-          (check->defer_alias_params && typealias_param_or_lifted_in(type))))
+          (check->defer_alias_params && has_deferred_alias_param(check, type))))
         return walk_viewed_alias(check, q, type, amp);
 
       if(!check->mode.written)
@@ -3054,7 +3328,7 @@ static bool walk_node(isect_check_t* check, walk_queue_t* q, ast_t* type,
       typealias_precheck_t* prechecks = NULL;
       ast_t* unfolded = typealias_unfold_keep_isects_defer_arrows(type,
         &prechecks);
-      enqueue_prechecks(q, prechecks, check->mode.skip_typeargs, amp);
+      enqueue_prechecks(check, q, prechecks, check->mode.skip_typeargs, amp);
 
       if(unfolded == NULL)
         return true;
@@ -3183,6 +3457,9 @@ static bool walk_with_memos(isect_check_t* check, ast_t* type, isect_amp_t amp)
 
   subtype_temp_typeparam_leave();
 
+  astlist_free(check->owned_temp_lists);
+  check->owned_temp_lists = NULL;
+
   while(check->typeparams != NULL)
   {
     ast_t* typeparams;
@@ -3241,6 +3518,81 @@ bool check_viewed_alias_isects(pass_opt_t* opt, ast_t* arrow,
   check.check_written_nominals = isect_viewed_arrow_stamps_result(arrow,
     in_alias_constraint);
   return walk_with_memos(&check, arrow, amp);
+}
+
+bool isect_default_precheck_context(pass_opt_t* opt, ast_t* arg,
+  ast_t* pre_reduce, ast_t* owned_temps, isect_amp_t* amp,
+  bool* in_alias_constraint, bool* before_view)
+{
+  *amp = ISECT_AMP_TYPE;
+  *in_alias_constraint = false;
+  *before_view = false;
+
+  if(arg == NULL)
+    return false;
+
+  if(typealias_in_synthesized_type(arg))
+    return false;
+
+  ast_t* entity = typealias_enclosing_entity(arg);
+
+  if((entity == NULL) && (opt != NULL) && (opt->check.frame != NULL))
+    entity = opt->check.frame->type;
+
+  if(entity != NULL)
+  {
+    if(is_addressof_type(entity, opt))
+      return false;
+
+    if(is_alias_lambda_type(entity, opt) &&
+      isect_precheck_mentions_enclosing_alias_param(pre_reduce, owned_temps))
+      return false;
+  }
+
+  if(!amp_at_impl(arg, true, amp))
+    return false;
+
+  *in_alias_constraint = typealias_in_alias_constraint(arg);
+  ast_t* parent = ast_parent(arg);
+  *before_view = (parent != NULL) && (ast_id(parent) == TK_TYPEARGS) &&
+    !typearg_is_unmodified(parent, arg, NULL);
+  return true;
+}
+
+bool isect_check_default_precheck(pass_opt_t* opt, ast_t* pre_reduce,
+  ast_t* owned_temps, ast_t* at, bool in_alias_constraint, bool before_view,
+  isect_amp_t amp)
+{
+  isect_check_t check = new_check(opt, at);
+  check.defer_alias_params = !in_alias_constraint;
+
+  if(before_view)
+    check.mode.rules = RULES_KINDS_BEFORE_VIEW;
+
+  if((owned_temps != NULL) && check.defer_alias_params)
+    check.owned_temp_lists = astlist_push(NULL, owned_temps);
+
+  return walk_with_memos(&check, pre_reduce, amp);
+}
+
+void isect_mark_default_precheck_result(ast_t* reified, isect_amp_t amp)
+{
+  mark_isects_checked(reified, amp);
+}
+
+void isect_stamp_nominal_isects_checked(ast_t* type)
+{
+  if(type == NULL)
+    return;
+
+  if(ast_id(type) == TK_NOMINAL)
+  {
+    mark_isects_checked(ast_childidx(type, 2), ISECT_AMP_TYPE);
+    return;
+  }
+
+  for(ast_t* c = ast_child(type); c != NULL; c = ast_sibling(c))
+    isect_stamp_nominal_isects_checked(c);
 }
 
 bool check_provided_lambda_isects(pass_opt_t* opt, ast_t* type)

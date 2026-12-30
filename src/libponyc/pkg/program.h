@@ -326,7 +326,23 @@ bool program_aliases_resolved(ast_t* ast);
  * a nominal type, such as a class or a trait.
  */
 void program_set_aliases_checked(ast_t* ast);
+void program_clear_aliases_checked(ast_t* ast);
 bool program_aliases_checked(ast_t* ast);
+
+/** Whether any type reference in the program that `ast` belongs to has had
+ * AST_FLAG_DEFAULT_DEFERRED set since the flag was last cleared. Returns true
+ * if `ast` is not attached to a TK_PROGRAM.
+ */
+void program_set_has_deferred_defaults(ast_t* ast);
+void program_clear_has_deferred_defaults(ast_t* ast);
+bool program_has_deferred_defaults(ast_t* ast);
+
+/** Monotonic flag tracking whether any TK_ERRORTYPE has been injected into a
+ * type AST in the program that `ast` belongs to. Returns true if `ast` is not
+ * attached to a TK_PROGRAM.
+ */
+void program_set_has_type_errortype(ast_t* ast);
+bool program_has_type_errortype(ast_t* ast);
 
 /** What can be recorded about a type alias definition. */
 typedef enum alias_question_t
@@ -368,10 +384,16 @@ void program_set_alias_answer(ast_t* def, alias_question_t question,
   bool answer);
 bool program_alias_answer(ast_t* def, alias_question_t question, bool* answer);
 
-/** Removes the recorded answers for the whole program. Call this after a change
- * to the body of the type alias definition `def`.
+/** Removes recorded alias answers, early recursion checks, and parameter paths
+ * for the whole program. Call this after changing a type alias body.
  */
 void program_alias_body_changed(ast_t* def);
+
+/** Records or queries whether `def` passed early alias-recursion checking
+ * while deferred defaults remain. Cleared on program_alias_body_changed.
+ */
+void program_set_alias_early_checked(ast_t* def);
+bool program_alias_early_checked(ast_t* def);
 
 /** Stores a copy of the pre-fold body of the type alias definition `def`, so
  * intersection checking can inspect members that union folding removed.
@@ -383,15 +405,21 @@ void program_set_alias_written_body(ast_t* def, ast_t* body);
  */
 ast_t* program_alias_written_body(ast_t* def);
 
-/** Pre-resolution recorded-step subtree saved when an alias body simplifies a
- * recorded-step type, so intersection checking can still inspect any dropped
- * arrow left side or intersection. `paths` is the alias_paths_t bitmask of
- * paths from the alias body root to the subtree.
+/** Pre-resolution recorded-step or default-typearg subtree saved on a type
+ * alias or alias-owned lambda interface, so intersection checking can still
+ * inspect any dropped arrow left side or intersection. `paths` is the
+ * alias_paths_t bitmask of paths from the enclosing body root to the subtree.
+ * `owned_temps` holds any temporary type parameters referenced by `type`, or
+ * NULL. `method` holds the enclosing method when recorded on an alias-owned
+ * lambda interface, or NULL.
  */
 typedef struct alias_step_precheck_t
 {
   ast_t* type;
+  ast_t* owned_temps;
+  ast_t* method;
   uint16_t paths;
+  bool in_constraint;
   struct alias_step_precheck_t* next;
 } alias_step_precheck_t;
 
@@ -399,7 +427,107 @@ typedef struct alias_step_precheck_t
  * definition `def`. The program owns the copy and frees it on program_free.
  */
 void program_add_alias_step_precheck(ast_t* def, ast_t* type, uint16_t paths);
+
+/** Takes ownership of unattached `type` and optional `owned_temps` and records
+ * them as a step precheck for `def` (a TK_TYPE or alias-owned lambda
+ * TK_INTERFACE). Resets cached alias_paths when `clear_paths` is true and
+ * `def` is a TK_TYPE. Returns the new or existing deduplicated entry, and
+ * writes to `*changed_out` (if non-NULL) whether an entry was added or its
+ * `paths` mask grew.
+ */
+alias_step_precheck_t* program_add_alias_step_precheck_owned(ast_t* def,
+  ast_t* type, ast_t* owned_temps, ast_t* method, uint16_t paths,
+  bool in_constraint, bool clear_paths, bool* changed_out);
+
+/** Merges (bitwise OR) `paths` into the `paths` mask of an existing step
+ * precheck on `def`, resetting cached alias_paths when `clear_paths` is true
+ * and `def` is a TK_TYPE.
+ */
+void program_update_alias_step_precheck_paths(ast_t* def,
+  alias_step_precheck_t* sp, uint16_t paths, bool clear_paths);
+
+/** Clears all cached alias parameter paths for the program containing `anchor`.
+ */
+void program_clear_alias_paths(ast_t* anchor);
+
 const alias_step_precheck_t* program_alias_step_prechecks(ast_t* def);
+
+/** Pre-reduction default type argument saved on a type alias's TK_TYPEPARAM
+ * when a nested default simplified inside that parameter's default expression.
+ * Propagated and substituted whenever an instantiation uses this parameter's
+ * default. `arg` is cleared once `frozen_paths` is frozen at the end of
+ * PASS_TYPEALIAS_RECURSION.
+ */
+typedef struct typeparam_default_precheck_t
+{
+  ast_t* owner_tp;
+  ast_t* arg;
+  ast_t* type;
+  ast_t* owned_temps;
+  uint16_t frozen_paths;
+  bool paths_frozen;
+  const struct typeparam_default_precheck_t* parent;
+  struct typeparam_default_precheck_t* next;
+} typeparam_default_precheck_t;
+
+/** Takes ownership of unattached `type` and optional `owned_temps` and records
+ * them on `tp` (a TK_TYPEPARAM of a TK_TYPE). `parent` is an optional
+ * program-owned entry from an inner alias default.
+ */
+void program_add_typeparam_default_precheck_owned(ast_t* tp, ast_t* arg,
+  ast_t* type, ast_t* owned_temps, const typeparam_default_precheck_t* parent,
+  uint16_t frozen_paths, bool paths_frozen);
+
+/** Returns the program-owned list of default prechecks recorded on `tp`, or
+ * NULL when none exist.
+ */
+const typeparam_default_precheck_t* program_typeparam_default_prechecks(
+  ast_t* tp);
+
+/** Visits every recorded typeparam_default_precheck_t in the program
+ * containing `anchor`.
+ */
+typedef void (*typeparam_default_precheck_fn)(
+  typeparam_default_precheck_t* entry, void* ctx);
+void program_for_each_typeparam_default_precheck(ast_t* anchor,
+  typeparam_default_precheck_fn fn, void* ctx);
+
+/** Pending pre-reduction default type argument resolved inside a type alias
+ * body or alias-owned lambda interface before PASS_TYPEALIAS_RECURSION
+ * finalizes alias parameter paths.
+ */
+typedef struct pending_default_precheck_t
+{
+  ast_t* owner;
+  ast_t* arg;
+  ast_t* type;
+  ast_t* owned_temps;
+  const typeparam_default_precheck_t* src_precheck;
+  struct pending_default_precheck_t* next;
+} pending_default_precheck_t;
+
+/** Takes ownership of unattached `type` and optional `owned_temps` and appends
+ * a pending default precheck for `owner`. Must be called before
+ * PASS_TYPEALIAS_RECURSION finishes.
+ */
+void program_add_pending_default_precheck(ast_t* anchor, ast_t* owner,
+  ast_t* arg, ast_t* type, ast_t* owned_temps,
+  const typeparam_default_precheck_t* src_precheck);
+
+/** Whether the program containing `anchor` has any pending default prechecks.
+ */
+bool program_has_pending_default_prechecks(ast_t* anchor);
+
+/** Transfers ownership of the pending default precheck list (and every `type`
+ * and `owned_temps` AST in it) to the caller, clearing the program's queue.
+ */
+pending_default_precheck_t* program_take_pending_default_prechecks(
+  ast_t* anchor);
+
+/** Removes all alias recursion caches (answers, early recursion checks,
+ * parameter paths, growth, and renamings) for the whole program.
+ */
+void program_reset_alias_recursion_caches(ast_t* def);
 
 /** One set of copies of the type parameters of a method or a type (reify.c).
  * `typeargs` refers to each copy in turn. If `reusable` is false, don't use the
