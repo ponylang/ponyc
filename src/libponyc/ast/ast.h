@@ -378,9 +378,10 @@ void ast_arrow_set_view_ctx(ast_t* arrow, ast_t* view_ctx);
 
 /**
  * Set AST_FLAG_ARROW_BUILT on `arrow` if its left side is a TK_ARROW, a
- * TK_NOMINAL, a TK_UNIONTYPE, a TK_ISECTTYPE, a TK_TYPEALIASREF, a
- * TK_TYPEPARAMREF or a TK_TAG. The flatten pass then accepts a left side that a
- * program can't write: a tag, a class type, a viewpoint, a union, or any type
+ * TK_DISPATCHTHIS, a TK_DISPATCHTHIS_KEPT, a TK_NOMINAL, a TK_UNIONTYPE, a
+ * TK_ISECTTYPE, a TK_TYPEALIASREF, a TK_TYPEPARAMREF or a TK_TAG. The flatten
+ * pass then accepts a left side that a program can't write: a tag, a class
+ * type, a viewpoint, a dispatched `this` origin, a union, or any type
  * parameter. Call it only when the compiler made the left side, or when the
  * arrow is a copy of a written one whose original the flatten pass checks. An
  * arrow that already has the flag is not written to.
@@ -549,6 +550,22 @@ ast_t* ast_child(ast_t* ast);
 ast_t* ast_childidx(ast_t* ast, size_t idx);
 ast_t* ast_childlast(ast_t* ast);
 size_t ast_childcount(ast_t* ast);
+
+/** Return true if `ast` is a TK_DISPATCHTHIS or TK_DISPATCHTHIS_KEPT node. */
+static inline bool ast_is_dispatch_this(ast_t* ast)
+{
+  if(ast == NULL)
+    return false;
+
+  token_id id = ast_id(ast);
+  return (id == TK_DISPATCHTHIS) || (id == TK_DISPATCHTHIS_KEPT);
+}
+
+/** Return true if `ast` is a TK_DISPATCHTHIS_KEPT node (`.>` or `~`). */
+static inline bool ast_dispatch_this_kept(ast_t* ast)
+{
+  return (ast != NULL) && (ast_id(ast) == TK_DISPATCHTHIS_KEPT);
+}
 
 /** The number of nodes in the tree `ast`, `ast` itself included. */
 size_t ast_nodecount(ast_t* ast);

@@ -3165,6 +3165,8 @@ bool typealias_is_type_node(ast_t* ast)
     case TK_ISECTTYPE:
     case TK_TUPLETYPE:
     case TK_ARROW:
+    case TK_DISPATCHTHIS:
+    case TK_DISPATCHTHIS_KEPT:
       return true;
 
     default:

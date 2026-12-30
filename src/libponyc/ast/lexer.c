@@ -340,6 +340,8 @@ static const lextoken_t abstract[] =
   { "viewsibs", TK_VIEWSIBS },
   { "viewforced", TK_VIEWFORCED },
   { "omittedarg", TK_OMITTEDARG },
+  { "dispatchthis", TK_DISPATCHTHIS },
+  { "dispatchthis_kept", TK_DISPATCHTHIS_KEPT },
 
   { "\\n", TK_NEWLINE },
   {NULL, (token_id)0}

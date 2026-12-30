@@ -1017,7 +1017,7 @@ static overlap_t types_overlap_depth(ast_t* operand, ast_t* pattern,
         ast_childidx(inst, 1), opt, depth + 1, mode));
     }
 
-    ast_free_unattached(split);
+    viewpoint_reify_free(split, NULL);
     return acc;
   }
 

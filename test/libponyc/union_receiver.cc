@@ -2,6 +2,11 @@
 #include <platform.h>
 
 #include <codegen/codegen.h>
+#include <expr/call.h>
+#include <type/alias.h>
+#include <type/cap.h>
+#include <type/lookup.h>
+#include <type/viewpoint.h>
 
 #include <llvm-c/Core.h>
 
@@ -186,7 +191,10 @@ TEST_F(UnionReceiverTest, MemberWithAnUnknownCapability)
   // The capability of a member isn't known when it depends on a type argument,
   // or on `this` in the method around the call. `this` is `box` anyway if
   // another member gives `box`, or if two others give different capabilities.
-  // Otherwise each member keeps its own capability.
+  // When an open member can have a different capability than a known member
+  // (such as `A: #read` with `N ref` when `A` is `val`), runtime dispatch
+  // merges `this` to `box` on those instantiations, so invariant
+  // `A->String ref` is rejected.
   const std::string types =
     "interface HasMay\n"
     "  new tag create()\n"
@@ -228,9 +236,15 @@ TEST_F(UnionReceiverTest, MemberWithAnUnknownCapability)
     "    g()\n"), RESULT));
   DO(compiles(typeparam("(N ref | A | M val)", "String box")));
   DO(fails(typeparam("(A | N box)", "A->String ref"), RESULT));
-  DO(compiles(typeparam("(A | N ref)", "A->String ref")));
-  DO(compiles(typeparam("(N ref | A)", "A->String ref")));
+  DO(fails(typeparam("(A | N ref)", "A->String ref"), RESULT));
+  DO(fails(typeparam("(N ref | A)", "A->String ref"), RESULT));
   DO(fails(typeparam("(A | N ref)", "String box"), RESULT));
+  DO(compiles(with_classes(types + "primitive P[A: HasMay #read]\n"
+    "  fun f(x: (A | N ref)): Any val =>\n"
+    "    x.may()\n")));
+  DO(compiles(with_classes(types + "primitive P[A: HasMay ref]\n"
+    "  fun f(x: (A | N ref)): (Holder[String ref] | None) =>\n"
+    "    x.may()\n")));
 
   // The alias has a member that isn't known, and a `ref`. Together with a `val`
   // outside it, that makes `box`.
@@ -238,7 +252,10 @@ TEST_F(UnionReceiverTest, MemberWithAnUnknownCapability)
   DO(compiles(typeparam("(M val | U[A])", "String box")));
   DO(compiles(typeparam("(M val | V[A])", "String box")));
   DO(fails(typeparam("(U[A] | N val)", "A->String ref"), RESULT));
-  DO(compiles(typeparam("(U[A] | N ref)", "A->String ref")));
+  DO(fails(typeparam("(U[A] | N ref)", "A->String ref"), RESULT));
+  DO(compiles(with_classes(types + "primitive P[A: HasMay #read]\n"
+    "  fun f(x: (U[A] | N ref)): Any val =>\n"
+    "    x.may()\n")));
 
   auto view = [&](const char* type, const char* result)
   {
@@ -254,7 +271,20 @@ TEST_F(UnionReceiverTest, MemberWithAnUnknownCapability)
   DO(compiles(view("(N trn | this->M ref)", "String box")));
   DO(fails(view("(this->M ref | N trn)", "this->String ref"), RESULT));
   DO(fails(view("(this->M ref | N box)", "this->String ref"), RESULT));
-  DO(compiles(view("(this->M ref | N val)", "this->String ref")));
+  DO(fails(view("(this->M ref | N val)", "this->String ref"), RESULT));
+  DO(compiles(with_classes(types + "class W\n"
+    "  new create() => None\n"
+    "  fun box f(x: (this->M ref | N val)): Any val =>\n"
+    "    x.may()\n")));
+  // In `primitive W`, `this` in a `fun box` can still be `box` (if called via
+  // a `box` interface), so `(this->M ref | N val)` has `{val, box}` while
+  // `(this->M ref | N ref)` has only `box` (because `this` is never `ref`).
+  DO(fails(with_classes(types + "primitive W\n"
+    "  fun box f(x: (this->M ref | N val)): (Holder[String val] | None) =>\n"
+    "    x.may()\n"), RESULT));
+  DO(compiles(with_classes(types + "primitive W\n"
+    "  fun box f(x: (this->M ref | N ref)): (Holder[String box] | None) =>\n"
+    "    x.may()\n")));
   DO(compiles(view("(U[this->M ref] | M val)", "String box")));
 }
 
@@ -357,9 +387,9 @@ TEST_F(UnionReceiverTest, PartialApplicationOnConsumedUnionWithTrn)
 
 TEST_F(UnionReceiverTest, OpenTrnMemberMergesUnionThisToBox)
 {
-  // Unions mixing `this->C trn` or multi-cap `trn` type parameters with
-  // another member merge `this` to `box` during type checking so the static
-  // result matches runtime dispatch.
+  // In unions that mix `this->C trn` or multi-cap `trn` type parameters with
+  // another member, `this` is `box` unless every member is `val`, so the
+  // static result matches runtime dispatch.
   const std::string base =
     "class val Hold[T]\n"
     "  new val create() => None\n"
@@ -382,17 +412,30 @@ TEST_F(UnionReceiverTest, OpenTrnMemberMergesUnionThisToBox)
     "class Outer\n"
     "  fun box f(x: (this->C trn | D ref)): (Hold[String ref] | None) =>\n"
     "    x.st()\n", RESULT));
-  DO(compiles(base +
+  // When Outer is `val`, `this->C trn` is `C val`, so `(C val | D val)`
+  // dispatches `this` as `val` rather than `box`.
+  DO(fails(base +
     "class Outer\n"
     "  fun box f(x: (this->C trn | D val)): (Hold[String box] | None) =>\n"
+    "    x.st()\n", RESULT));
+  DO(compiles(base +
+    "class Outer\n"
+    "  fun box f(x: (this->C trn | D val)): (Hold[this->String box] | None)\n"
+    "  =>\n"
     "    x.st()\n"));
   DO(fails(base +
     "class Outer\n"
     "  fun box f(x: (this->C trn | D val)): (Hold[String val] | None) =>\n"
     "    x.st()\n", RESULT));
-  DO(compiles(base +
+  DO(fails(base +
     "class Outer\n"
     "  fun box f(x: (this->D ref | this->C trn)): (Hold[String box] | None)\n"
+    "  =>\n"
+    "    x.st()\n", RESULT));
+  DO(compiles(base +
+    "class Outer\n"
+    "  fun box f(x: (this->D ref | this->C trn)):\n"
+    "    (Hold[this->String box] | None)\n"
     "  =>\n"
     "    x.st()\n"));
   DO(fails(base +
@@ -401,10 +444,16 @@ TEST_F(UnionReceiverTest, OpenTrnMemberMergesUnionThisToBox)
     "    (Hold[this->String ref] | None)\n"
     "  =>\n"
     "    x.st()\n", RESULT));
-  DO(compiles(base +
+  DO(fails(base +
     "primitive P\n"
     "  fun f[T: Origin #read](x: (T->D ref | T->C trn)):\n"
     "    (Hold[String box] | None)\n"
+    "  =>\n"
+    "    x.st()\n", RESULT));
+  DO(compiles(base +
+    "primitive P\n"
+    "  fun f[T: Origin #read](x: (T->D ref | T->C trn)):\n"
+    "    (Hold[T->String box] | None)\n"
     "  =>\n"
     "    x.st()\n"));
   DO(fails(base +
@@ -414,11 +463,16 @@ TEST_F(UnionReceiverTest, OpenTrnMemberMergesUnionThisToBox)
     "  =>\n"
     "    x.st()\n", RESULT));
 
-  DO(compiles(base +
+  // When `A` is `HasNone ref`, `(A | D ref)` dispatches `this` as `ref`.
+  DO(fails(base +
     "primitive P\n"
     "  fun f[A: (HasNone trn | HasNone ref)](x: (A | D ref)):\n"
     "    (Hold[String box] | None)\n"
     "  =>\n"
+    "    x.st()\n", RESULT));
+  DO(compiles(base +
+    "primitive P\n"
+    "  fun f[A: (HasNone trn | HasNone ref)](x: (A | D ref)): Any val =>\n"
     "    x.st()\n"));
   DO(fails(base +
     "primitive P\n"
@@ -438,11 +492,15 @@ TEST_F(UnionReceiverTest, OpenTrnMemberMergesUnionThisToBox)
     "    (Hold[String box] | None)\n"
     "  =>\n"
     "    (consume x).st()\n", RESULT));
-  DO(compiles(base +
+  DO(fails(base +
     "primitive P\n"
     "  fun f[A: (HasNone trn | HasNone iso)](x: (A | D ref)):\n"
     "    (Hold[String box] | None)\n"
     "  =>\n"
+    "    x.st()\n", RESULT));
+  DO(compiles(base +
+    "primitive P\n"
+    "  fun f[A: (HasNone trn | HasNone iso)](x: (A | D ref)): Any val =>\n"
     "    x.st()\n"));
   DO(fails(base +
     "primitive P\n"
@@ -450,11 +508,15 @@ TEST_F(UnionReceiverTest, OpenTrnMemberMergesUnionThisToBox)
     "    (Hold[String ref] | None)\n"
     "  =>\n"
     "    x.st()\n", RESULT));
-  DO(compiles(base +
+  DO(fails(base +
     "primitive P\n"
     "  fun f[A: (HasNone trn | HasNone val)](x: (A | D val)):\n"
     "    (Hold[String box] | None)\n"
     "  =>\n"
+    "    x.st()\n", RESULT));
+  DO(compiles(base +
+    "primitive P\n"
+    "  fun f[A: (HasNone trn | HasNone val)](x: (A | D val)): Any val =>\n"
     "    x.st()\n"));
   DO(fails(base +
     "primitive P\n"
@@ -462,11 +524,16 @@ TEST_F(UnionReceiverTest, OpenTrnMemberMergesUnionThisToBox)
     "    (Hold[String val] | None)\n"
     "  =>\n"
     "    x.st()\n", RESULT));
-  DO(compiles(base +
+  DO(fails(base +
     "primitive P\n"
     "  fun f[A: (HasNone trn | HasNone ref)](x: (A | D ref)):\n"
     "    (Hold[String box] | None)\n"
     "  =>\n"
+    "    let g = (consume x)~st()\n"
+    "    g()\n", RESULT));
+  DO(compiles(base +
+    "primitive P\n"
+    "  fun f[A: (HasNone trn | HasNone ref)](x: (A | D ref)): Any val =>\n"
     "    let g = (consume x)~st()\n"
     "    g()\n"));
   DO(fails(base +
@@ -527,24 +594,43 @@ TEST_F(UnionReceiverTest, OpenTrnMemberMergesUnionThisToBox)
     "  =>\n"
     "    x.st()\n", RESULT));
 
-  // Different-origin `box`-adapted arrows must merge `this` to `box`.
+  // Different-origin `box`-adapted arrows dispatch `this` as `val` when both
+  // origins are `val`, and as `box` otherwise.
   DO(compiles(base + c2 +
     "primitive P\n"
     "  fun f[T: Origin #read, U: Origin #read](x: (T->C2 trn | U->D trn)):\n"
-    "    Hold[String box]\n"
+    "    Any val\n"
     "  =>\n"
     "    x.st()\n"
     "  fun g[T: Origin #read, U: Origin #read](x: (T->C2 trn | U->D box)):\n"
-    "    Hold[String box]\n"
+    "    Any val\n"
     "  =>\n"
     "    x.st()\n"
     "  fun h[T: Origin #read, U: Origin #read](x: (T->C2 trn | T->U->D trn)):\n"
-    "    Hold[String box]\n"
+    "    Any val\n"
     "  =>\n"
     "    x.st()\n"));
   DO(fails(base + c2 +
     "primitive P\n"
     "  fun f[T: Origin #read, U: Origin #read](x: (T->C2 trn | U->D trn)):\n"
+    "    Hold[String box]\n"
+    "  =>\n"
+    "    x.st()\n", RESULT));
+  DO(fails(base + c2 +
+    "primitive P\n"
+    "  fun g[T: Origin #read, U: Origin #read](x: (T->C2 trn | U->D box)):\n"
+    "    Hold[String box]\n"
+    "  =>\n"
+    "    x.st()\n", RESULT));
+  DO(fails(base + c2 +
+    "primitive P\n"
+    "  fun h[T: Origin #read, U: Origin #read](x: (T->C2 trn | T->U->D trn)):\n"
+    "    Hold[String box]\n"
+    "  =>\n"
+    "    x.st()\n", RESULT));
+  DO(fails(base + c2 +
+    "primitive P\n"
+    "  fun f[T: Origin #read, U: Origin #read](x: (T->C2 trn | U->D trn)):\n"
     "    (Hold[T->String box] | Hold[U->String box])\n"
     "  =>\n"
     "    x.st()\n", RESULT));
@@ -554,10 +640,20 @@ TEST_F(UnionReceiverTest, OpenTrnMemberMergesUnionThisToBox)
     "    (Hold[T->String box] | Hold[U->String box])\n"
     "  =>\n"
     "    x.st()\n", RESULT));
+  // `(T->C2 trn | T->U->D trn)` has `T` on both arms: when `T = val`, both
+  // arms are `val`; when `T = ref`/`box`, `T->C2 trn` is `trn`/`box`, so the
+  // union dispatches `this` as `box` — identical to `T->String box` for every
+  // instantiation of `(T, U)`.
+  DO(compiles(base + c2 +
+    "primitive P\n"
+    "  fun h[T: Origin #read, U: Origin #read](x: (T->C2 trn | T->U->D trn)):\n"
+    "    Hold[T->String box]\n"
+    "  =>\n"
+    "    x.st()\n"));
   DO(fails(base + c2 +
     "primitive P\n"
     "  fun h[T: Origin #read, U: Origin #read](x: (T->C2 trn | T->U->D trn)):\n"
-    "    (Hold[T->String box] | Hold[T->U->String box])\n"
+    "    Hold[T->U->String box]\n"
     "  =>\n"
     "    x.st()\n", RESULT));
 
@@ -669,7 +765,13 @@ TEST_F(UnionReceiverTest, OpenIntersectionInUnion)
     "    x: ((InnerI[T] & T->Marker2 trn) | D ref)): Holder[String box]\n"
     "  =>\n"
     "    x.st()\n"
-    "  fun tp_trn[A: (HasSt trn | HasSt ref)](x: (A | D ref)):\n"
+    "  fun tp_trn[A: (HasSt trn | HasSt ref)](x: (A | D ref)): Any val =>\n"
+    "    iftype A <: Marker #any then\n"
+    "      x.st()\n"
+    "    else\n"
+    "      Holder[String box]\n"
+    "    end\n"
+    "  fun tp_trn_val[A: (HasSt trn | HasSt ref)](x: (A | D val)):\n"
     "    Holder[String box]\n"
     "  =>\n"
     "    iftype A <: Marker #any then\n"
@@ -689,9 +791,7 @@ TEST_F(UnionReceiverTest, OpenIntersectionInUnion)
     "    else\n"
     "      Holder[String ref]\n"
     "    end\n"
-    "  fun narrow_tag[A: (HasSt trn | HasSt ref)](x: (A | D ref)):\n"
-    "    Holder[String box]\n"
-    "  =>\n"
+    "  fun narrow_tag[A: (HasSt trn | HasSt ref)](x: (A | D ref)): Any val =>\n"
     "    iftype A <: Marker tag then\n"
     "      x.st()\n"
     "    else\n"
@@ -705,6 +805,28 @@ TEST_F(UnionReceiverTest, OpenIntersectionInUnion)
     "    else\n"
     "      Holder[String val]\n"
     "    end\n")));
+
+  DO(fails(with_classes(member_common +
+    "primitive P\n"
+    "  fun tp_trn[A: (HasSt trn | HasSt ref)](x: (A | D ref)):\n"
+    "    Holder[String box]\n"
+    "  =>\n"
+    "    iftype A <: Marker #any then\n"
+    "      x.st()\n"
+    "    else\n"
+    "      Holder[String box]\n"
+    "    end\n"), RESULT));
+
+  DO(fails(with_classes(member_common +
+    "primitive P\n"
+    "  fun narrow_tag[A: (HasSt trn | HasSt ref)](x: (A | D ref)):\n"
+    "    Holder[String box]\n"
+    "  =>\n"
+    "    iftype A <: Marker tag then\n"
+    "      x.st()\n"
+    "    else\n"
+    "      Holder[String box]\n"
+    "    end\n"), RESULT));
 
   DO(fails(with_classes(member_common +
     "primitive P\n"
@@ -1474,4 +1596,2516 @@ TEST_F(UnionReceiverTest, TypeParameterWithSomeCapabilitiesOfASet)
 
   // Without the `iftype`, each capability is left.
   DO(fails(src("A: C #any*", "A", "C #any*", "b"), type));
+}
+
+
+TEST_F(UnionReceiverTest, OpenDispatchedThisSoundness)
+{
+  // `(this->C ref | D val)` uses `box` on `W ref` and `val` on `W val`, so
+  // `Holder[this->String ref]` fails on `class W`. On `primitive W`, `this` is
+  // never `ref`, so `(this->C ref | D ref)` always uses `box`.
+  {
+    std::string src = with_classes(
+      "class W\n"
+      "  let f: (C ref | D val) = recover val D end\n"
+      "  new create() => None\n"
+      "  fun box call(h: Holder[this->String ref]): U32 =>\n"
+      "    f.con[Holder[this->String ref]](h)\n");
+    TearDown();
+    SetUp();
+    const char* errs[] = {CONSTRAINT, NULL};
+    DO(test_expected_errors(src.c_str(), "expr", errs));
+  }
+  DO(compiles(with_classes(
+    "primitive W\n"
+    "  fun box call(f: (this->C ref | D ref), h: Holder[String box]): U32 =>\n"
+    "    f.con[Holder[String box]](h)\n")));
+
+  // Direct call on `(this->C ref | D val)` fails for unmerged return types;
+  // matching on the receiver first compiles.
+  const std::string rn_base =
+    "class val Holder[A]\n"
+    "  new val create() => None\n"
+    "class C\n"
+    "  fun box st(): Holder[this->String ref] => Holder[this->String ref]\n"
+    "class D\n"
+    "  new val create() => None\n"
+    "  fun box st(): Holder[this->String ref] => Holder[this->String ref]\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  DO(fails(rn_base +
+    "class OuterBefore\n"
+    "  let _c: C ref = C\n"
+    "  fun box f(b: Bool): (Holder[this->String ref] | Holder[String val]) =>\n"
+    "    (if b then _c else D end).st()\n", RESULT));
+  DO(compiles(rn_base +
+    "class OuterAfter\n"
+    "  let _c: C ref = C\n"
+    "  fun box f(b: Bool): (Holder[this->String ref] | Holder[String val]) =>\n"
+    "    match (if b then _c else D end)\n"
+    "    | let c: this->C ref => c.st()\n"
+    "    | let d: D val => d.st()\n"
+    "    end\n"));
+
+  // Constructable `T: C #read` narrowed to `(C ref | C val)` cannot be a
+  // union, so `x.str()` excludes `box` and fits `(String ref | String val)`,
+  // whereas non-constructable `T: HasStr #read` narrowed to
+  // `(HasStr ref | HasStr val)` can be a mixed union and rejects it.
+  const std::string narrow_str_base =
+    "interface HasStr\n"
+    "  fun box str(): this->String ref\n"
+    "class C is HasStr\n"
+    "  let _s: String ref = String\n"
+    "  new create() => None\n"
+    "  fun box str(): this->String ref => _s\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  DO(compiles(narrow_str_base +
+    "primitive P\n"
+    "  fun ok[T: C #read](x: T): (String ref | String val) =>\n"
+    "    iftype T <: (C ref | C val) then\n"
+    "      x.str()\n"
+    "    else\n"
+    "      \"\"\n"
+    "    end\n"));
+  DO(fails(narrow_str_base +
+    "primitive P\n"
+    "  fun bad[T: HasStr #read](x: T): (String ref | String val) =>\n"
+    "    iftype T <: (HasStr ref | HasStr val) then\n"
+    "      x.str()\n"
+    "    else\n"
+    "      \"\"\n"
+    "    end\n", RESULT));
+
+  // `(this->Foo ref | Bar trn^)` uses `{ref, box}` for `this` (never `val`):
+  // `take_str(String ref)` passes, `take_str(String val)` fails, and returning
+  // `String ref` fails.
+  const std::string open_trn_base =
+    "class val Hold[T]\n"
+    "  new val create() => None\n"
+    "class Foo\n"
+    "  let _s: String ref = String\n"
+    "  fun box st(): Hold[this->String ref] => Hold[this->String ref]\n"
+    "  fun box str(): this->String ref => _s\n"
+    "  fun box take_str(s: this->String ref) => None\n"
+    "class Bar\n"
+    "  let _s: String ref = String\n"
+    "  new trn create() => None\n"
+    "  fun box st(): Hold[this->String ref] => Hold[this->String ref]\n"
+    "  fun box str(): this->String ref => _s\n"
+    "  fun box take_str(s: this->String ref) => None\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  DO(fails(open_trn_base +
+    "class Outer\n"
+    "  let _foo: Foo ref = Foo\n"
+    "  fun box f(b: Bool): (Hold[this->String ref] | Hold[String ref]) =>\n"
+    "    (if b then _foo else Bar end).st()\n", RESULT));
+  DO(compiles(open_trn_base +
+    "class Outer\n"
+    "  let _foo: Foo ref = Foo\n"
+    "  fun box f(b: Bool): (String ref | String box) =>\n"
+    "    (if b then _foo else Bar end).str()\n"
+    "  fun box excludes_val(b: Bool, s: String ref) =>\n"
+    "    (if b then _foo else Bar end).take_str(s)\n"
+    "  fun box g(b: Bool) =>\n"
+    "    let h = (if b then _foo else Bar end).st()\n"));
+  DO(fails(open_trn_base +
+    "class Outer\n"
+    "  let _foo: Foo ref = Foo\n"
+    "  fun box includes_ref(b: Bool, s: String val) =>\n"
+    "    (if b then _foo else Bar end).take_str(s)\n",
+    "argument not assignable to parameter"));
+  DO(fails(open_trn_base +
+    "class Outer\n"
+    "  let _foo: Foo ref = Foo\n"
+    "  fun box includes_box(b: Bool): String ref =>\n"
+    "    (if b then _foo else Bar end).str()\n", RESULT));
+
+  // Non-constructable union-merge soundness: a type parameter whose constraint
+  // admits a mixed union such as `(C ref | D val)` can dispatch `this` as
+  // `box`, so `this->A` is NOT a subtype of `A` and `x.get_self()` cannot
+  // return `(C ref | D val)`.
+  const std::string self_base =
+    "interface HasSelf[A: Any #any]\n"
+    "  fun box get_self(): this->A\n"
+    "class C\n"
+    "  new create() => None\n"
+    "  fun box get_self(): this->C ref => this\n"
+    "class D\n"
+    "  new create() => None\n"
+    "  fun box get_self(): this->D ref => this\n"
+    "  fun box st(): Holder[this->String ref] => Holder[this->String ref]\n"
+    "class val Holder[A]\n"
+    "  new val create() => None\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  DO(fails(self_base +
+    "primitive P\n"
+    "  fun bad[A: (HasSelf[A] #read & (C ref | D val))](x: A): A =>\n"
+    "    x.get_self()\n", RESULT));
+  DO(fails(self_base +
+    "primitive P\n"
+    "  fun bad[A: (HasSelf[A] #read & (C ref | D val))](x: A):\n"
+    "    (C ref | D val)\n"
+    "  =>\n"
+    "    x.get_self()\n", RESULT));
+  DO(compiles(self_base +
+    "primitive P\n"
+    "  fun ok[A: (HasSelf[A] #read & (C ref | D val))](x: A):\n"
+    "    (C box | D val)\n"
+    "  =>\n"
+    "    x.get_self()\n"));
+
+  DO(compiles(
+    "interface HasStr\n"
+    "  fun box str(): this->String ref\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n"
+    "primitive P\n"
+    "  fun ok[A: (HasStr iso | HasStr val)](x: A):\n"
+    "    (String ref | String val | String box)\n"
+    "  =>\n"
+    "    (consume x).str()\n"));
+  DO(fails(
+    "interface HasStr\n"
+    "  fun box str(): this->String ref\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n"
+    "primitive P\n"
+    "  fun bad[A: (HasStr iso | HasStr val)](x: A): (String ref | String val)\n"
+    "  =>\n"
+    "    (consume x).str()\n", RESULT));
+
+  // Constraint `(C ref | D ref)` only admits `ref` members, so `this` stays
+  // `ref` (no spurious `box`).
+  DO(compiles(with_classes(
+    "primitive P\n"
+    "  fun ok[A: (C ref | D ref)](x: A): Holder[String ref] =>\n"
+    "    x.st()\n")));
+
+  // Constructable nominal constraint `C #read` cannot be instantiated with a
+  // union, so `this(T)` simplifies to `T` and preserves `T->String ref`.
+  DO(compiles(with_classes(
+    "primitive P\n"
+    "  fun ok[T: C #read](x: T): Holder[T->String ref] =>\n"
+    "    x.st()\n")));
+
+  // Branch solving must not collapse `this(A)->C ref` to `A` by splitting
+  // `(C ref | D val)` arm-by-arm, because `A = (C ref | D val)` dispatches
+  // `this` as `box` and can return a `C box` (or `C val`) instead of `C ref`.
+  DO(fails(
+    "interface HasIface[X]\n"
+    "  fun box get(): X\n"
+    "primitive Pick\n"
+    "  fun apply[T: Any #any, U: Any #alias](v: U): T ? =>\n"
+    "    iftype U <: T then v else error end\n"
+    "class C\n"
+    "  let _val_c: C val\n"
+    "  new ref create(v: C val) => _val_c = v\n"
+    "  fun box get(): this->C ref =>\n"
+    "    try Pick[this->C ref, C val](_val_c)? else this end\n"
+    "class D\n"
+    "  new val create() => None\n"
+    "  fun box get(): this->D ref => this\n"
+    "primitive ExploitSolve\n"
+    "  fun bad[A: (HasIface[A] #read & (C ref | D val))](x: A): A =>\n"
+    "    x.get()\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n",
+    "return types that can't be combined into one type"));
+
+  // Union-witness splitting must keep `A` as a union inside invariant type
+  // arguments (`Holder[A]`), so `this(A)->Holder[A] ref` cannot match
+  // `(Holder[A ref] box | Holder[A val] box)` while still matching
+  // `(Holder[A] ref | Holder[A] val | Holder[A] box)`.
+  const std::string holder_base =
+    "class Holder[X]\n"
+    "  new iso create() => None\n"
+    "interface HasHolder\n"
+    "  fun box holder[X](): this->Holder[X] ref\n"
+    "class C is HasHolder\n"
+    "  fun box holder[X](): this->Holder[X] ref => Holder[X]\n"
+    "class D is HasHolder\n"
+    "  fun box holder[X](): this->Holder[X] ref => Holder[X]\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  DO(fails(holder_base +
+    "primitive ExploitHolder\n"
+    "  fun bad[A: HasHolder #read](a: A):\n"
+    "    (Holder[A ref] ref | Holder[A val] val | Holder[A box] box |\n"
+    "      Holder[A ref] box | Holder[A val] box)\n"
+    "  =>\n"
+    "    a.holder[A]()\n", RESULT));
+  DO(compiles(holder_base +
+    "primitive OkHolder\n"
+    "  fun ok[A: HasHolder #read](a: A):\n"
+    "    (Holder[A] ref | Holder[A] val | Holder[A] box)\n"
+    "  =>\n"
+    "    a.holder[A]()\n"));
+
+  // Multi-parameter `this(A | B)` with `B <: A` must emit union witnesses for
+  // `A` even when probing `A = ref` yields `REF | BOX` due to open `B`.
+  DO(fails(
+    "class Tag[X]\n"
+    "  new create() => None\n"
+    "interface HasGet\n"
+    "  fun box get(): this->String ref\n"
+    "primitive ExploitMulti\n"
+    "  fun bad[A: HasGet #read, B: HasGet #read](x: (A | B)) =>\n"
+    "    iftype A <: (HasGet ref | HasGet val) then\n"
+    "      iftype B <: A then\n"
+    "        let r: (String ref | String val | Tag[A] ref) = x.get()\n"
+    "        let _ = r\n"
+    "      end\n"
+    "    end\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n",
+    "right side must be a subtype of left side"));
+}
+
+
+static std::string open_dispatch_linked_base()
+{
+  return
+    "class val Holder[A]\n"
+    "  new val create() => None\n"
+    "interface HasGet[A: Any #any]\n"
+    "  fun box get(a: A): this->A\n"
+    "interface HasSelf[A: Any #any]\n"
+    "  fun box get_self(): this->A\n"
+    "interface HasSt\n"
+    "  fun box st(): Holder[this->String ref]\n"
+    "class C\n"
+    "  new create() => None\n"
+    "  fun box get_self(): this->C ref => this\n"
+    "  fun box st(): Holder[this->String ref] => Holder[this->String ref]\n"
+    "class D\n"
+    "  new create() => None\n"
+    "  fun box get_self(): this->D box => this\n"
+    "  fun box st(): Holder[this->String ref] => Holder[this->String ref]\n"
+    "class E\n"
+    "  new create() => None\n"
+    "  fun box st(): Holder[this->String ref] => Holder[this->String ref]\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+}
+
+static std::string open_dispatch_iso_base()
+{
+  return
+    "class C\n"
+    "  let _s: String ref = String\n"
+    "  fun box get_iso(s: String iso): this->String iso => consume s\n"
+    "  fun box take_str(s: this->String ref) => None\n"
+    "  fun box accept(): {(this->String ref)} val =>\n"
+    "    {(s: String box) => None} val\n"
+    "  fun box str(): this->String ref => _s\n"
+    "class D\n"
+    "  let _s: String ref = String\n"
+    "  new val create() => None\n"
+    "  fun box get_iso(s: String iso): this->String iso => consume s\n"
+    "  fun box take_str(s: this->String ref) => None\n"
+    "  fun box accept(): {(this->String ref)} val =>\n"
+    "    {(s: String box) => None} val\n"
+    "  fun box str(): this->String ref => _s\n"
+    "actor Sink\n"
+    "  be take[T: Any #send](s: T) => None\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+}
+
+TEST_F(UnionReceiverTest, OpenDispatchedThisCorrelatedWitnesses)
+{
+  const std::string linked_base = open_dispatch_linked_base();
+
+  // Linked type parameters `[A: HasPair[A, B] #read, B: A]` and readable
+  // `#send` `[A: (HasPair[A, B] iso | HasPair[A, B] val), B: A]`:
+  // `this(A)->B <: this(A)->A` is valid (same dispatch origin), while
+  // `this(A)->B <: A` is rejected because `A` can be a mixed union.
+  DO(compiles(linked_base +
+    "interface HasPair[A: Any #any, B: Any #any]\n"
+    "  fun box get_q(q: B): this->B^\n"
+    "  fun box take_p(p: this->A): None\n"
+    "primitive P\n"
+    "  fun ok_read[A: HasPair[A, B] #read, B: A](x: A, q: B) =>\n"
+    "    x.take_p(x.get_q(q))\n"
+    "  fun ok_send[A: (HasPair[A, B] iso | HasPair[A, B] val), B: A](\n"
+    "    x: A, y: A, q: B)\n"
+    "  =>\n"
+    "    (consume y).take_p((consume x).get_q(consume q))\n"));
+  DO(fails(linked_base +
+    "interface HasPair[A: Any #any, B: Any #any]\n"
+    "  fun box get_q(q: B): this->B\n"
+    "primitive P\n"
+    "  fun bad_read[A: HasPair[A, B] #read, B: A](x: A, q: B): A =>\n"
+    "    x.get_q(q)\n", RESULT));
+  DO(fails(linked_base +
+    "interface HasPair[A: Any #any, B: Any #any]\n"
+    "  fun box get_q(q: B): this->B\n"
+    "primitive P\n"
+    "  fun bad_send[A: (HasPair[A, B] iso | HasPair[A, B] val), B: A](\n"
+    "    x: A, q: B): A\n"
+    "  =>\n"
+    "    (consume x).get_q(consume q)\n", RESULT));
+
+  // Mixed-capability constraints reject unsound `this(A)->A <: A` and
+  // `this(A)->HasSelf2 ref <: (HasSelf2 ref | HasSelf2 val)`; `#read` allows
+  // `this(A)->A <: A box`, whereas `(iso | ref | val)` rejects `A box`
+  // because `(C iso | D val)` yields `(C tag | D val)`.
+  DO(fails(linked_base +
+    "primitive P\n"
+    "  fun bad1[A: (HasSelf[A] #read & (C ref | D box))](x: A): A =>\n"
+    "    x.get_self()\n", RESULT));
+  DO(fails(
+    "interface HasSelf2\n"
+    "  fun box get_self(): this->HasSelf2 ref\n"
+    "class C2\n"
+    "  new iso create() => None\n"
+    "  fun box get_self(): this->HasSelf2 ref => this\n"
+    "class D2\n"
+    "  new val create() => None\n"
+    "  fun box get_self(): this->HasSelf2 ref => this\n"
+    "primitive P\n"
+    "  fun bad2[A: (HasSelf2 #any & (C2 iso | C2 ref | D2 val))](x: A):\n"
+    "    (HasSelf2 ref | HasSelf2 val)\n"
+    "  =>\n"
+    "    (consume x).get_self()\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n", RESULT));
+  DO(compiles(linked_base +
+    "primitive P\n"
+    "  fun ok_self_box[A: HasSelf[A] #read](x: A): A box =>\n"
+    "    x.get_self()\n"));
+  DO(fails(linked_base +
+    "primitive P\n"
+    "  fun bad_self_any[A: (HasSelf[A] iso | HasSelf[A] ref | HasSelf[A] val)]"
+    "(x: A): A box =>\n"
+    "    (consume x).get_self()\n", RESULT));
+
+  // Linked `B: A` where `A: (I ref | I val)`: `b.get[B](b)` returns
+  // `this(B)->B`, which cannot pass as `A` when `B = A = (I ref | I val)`,
+  // including when wrapped in an outer `A->` viewpoint.
+  DO(fails(
+    "interface I\n"
+    "  fun box get[X: Any #any](x: X): this->X\n"
+    "interface Adapter[A: Any #any]\n"
+    "  fun adapt(a: A): A\n"
+    "primitive Unsound\n"
+    "  fun f[A: (I ref | I val), B: A](ad: Adapter[A], b: B): A =>\n"
+    "    ad.adapt(b.get[B](b))\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n",
+    "argument not assignable to parameter"));
+  DO(fails(
+    "interface I\n"
+    "  fun box get[X: Any #any](x: X): this->X\n"
+    "primitive UnsoundOuter\n"
+    "  fun f[A: (I ref | I val), B: A](a: A, b: B): A =>\n"
+    "    a.get[B](b.get[B](b))\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n",
+    "argument not assignable to parameter"));
+
+  // Uniform witness-union substitution preserves covariant `this->String box`
+  // while rejecting `this->String ref` on mixed-cap open unions, and preserves
+  // `this(A)->String ref <: this(A)->String box` on non-constructable `A`.
+  {
+    const std::string cov_vp_base =
+      "interface HasStr\n"
+      "  fun box st(): this->String ref\n"
+      "  fun box take_box(s: this->String box): None\n"
+      "class C\n"
+      "  let _s: String ref = String\n"
+      "  fun box st(): this->String ref => _s\n"
+      "class D\n"
+      "  let _s: String ref = String\n"
+      "  new val create() => None\n"
+      "  fun box st(): this->String ref => _s\n"
+      "actor Main\n"
+      "  new create(env: Env) => None\n";
+
+    DO(compiles(cov_vp_base +
+      "class Valid\n"
+      "  let _c: C ref = C\n"
+      "  fun box f(b: Bool): this->String box =>\n"
+      "    (if b then _c else D end).st()\n"
+      "  fun box g[A: HasStr #read](x: A) =>\n"
+      "    x.take_box(x.st())\n"));
+    DO(fails(cov_vp_base +
+      "class Invalid\n"
+      "  let _c: C ref = C\n"
+      "  fun box f(b: Bool): this->String ref =>\n"
+      "    (if b then _c else D end).st()\n", RESULT));
+  }
+
+  // Two open dispatched `this` nodes in one subtype check:
+  // - `Pair[this(A^)->String ref, this(.> A^)->String ref]` on `(trn | val)`:
+  //   singletons yield `(ref, box)` and `(val, val)`; only `{trn^, val}`
+  //   yields `(box, box)`.
+  // - `Pair[this(A^)->String ref, this(A^->Inner box)->String ref]` on
+  //   `(iso | ref | val)`: singletons yield `(ref, val)`, `(ref, box)`,
+  //   `(val, val)` and the full 3-arm union yields `(box, box)`; only the
+  //   2-arm partial union `{iso^, val}` yields `(box, val)`.
+  DO(fails(
+    "class Pair[X, Y]\n"
+    "  new create(x: X, y: Y) => None\n"
+    "interface HasBoth\n"
+    "  fun box str(): this->String ref\n"
+    "primitive MultiKeptPair\n"
+    "  fun bad[A: (HasBoth trn | HasBoth val)](x: A, y: A):\n"
+    "    (Pair[String ref, String box] ref |\n"
+    "      Pair[String val, String val] ref)\n"
+    "  =>\n"
+    "    let a = (consume x).str()\n"
+    "    let f = (consume y)~str()\n"
+    "    Pair(a, f())\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n", RESULT));
+  DO(fails(
+    "class Pair[X, Y]\n"
+    "  new create(x: X, y: Y) => None\n"
+    "class Inner\n"
+    "  let _s: String ref = String\n"
+    "  new box create() => None\n"
+    "  fun box str(): this->String ref => _s\n"
+    "interface HasInner\n"
+    "  fun box get_inner(): this->Inner box\n"
+    "  fun box str(): this->String ref\n"
+    "primitive MultiInner\n"
+    "  fun bad[A: (HasInner iso | HasInner ref | HasInner val)](x: A, y: A):\n"
+    "    (Pair[String ref, String val] ref |\n"
+    "      Pair[String ref, String box] ref |\n"
+    "      Pair[String val, String val] ref |\n"
+    "      Pair[String box, String box] ref)\n"
+    "  =>\n"
+    "    Pair((consume x).str(), (consume y).get_inner().str())\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n", RESULT));
+
+  // Chained arrow over open dispatched `this`: `a.get_c()` on
+  // non-constructable `A: (HasC ref | HasC val)` gives `this(A)->C ref`, whose
+  // dispatched `this` must include `box`.
+  DO(fails(
+    "class C\n"
+    "  let _s: String ref = String\n"
+    "  fun box str(): this->String ref => _s\n"
+    "interface HasC\n"
+    "  fun box get_c(): this->C ref\n"
+    "primitive ArrowLhs\n"
+    "  fun bad[A: (HasC ref | HasC val)](a: A): (String ref | String val) =>\n"
+    "    a.get_c().str()\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n", RESULT));
+
+  // `this` correlation across `this->String ref` and
+  // `this(this->C ref | D val)->String ref`: `this->String ref` is a subtype
+  // of `this(this->C ref | D val)->String ref` for every `this` (`ref <: box`,
+  // `val <: val`, `box <: box`), which fails if the two sides split
+  // independently (`ref </: val`). The reverse direction fails when `this` is
+  // `ref` (`box </: ref`).
+  DO(compiles(
+    "class C\n"
+    "  fun box take_str(s: this->String ref) => None\n"
+    "class D\n"
+    "  new val create() => None\n"
+    "  fun box take_str(s: this->String ref) => None\n"
+    "class W\n"
+    "  let _c: C ref = C\n"
+    "  fun box ok(b: Bool, s: this->String ref) =>\n"
+    "    (if b then _c else D end).take_str(s)\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n"));
+  DO(fails(
+    "class C\n"
+    "  let _s: String ref = String\n"
+    "  fun box str(): this->String ref => _s\n"
+    "class D\n"
+    "  let _s: String ref = String\n"
+    "  new val create() => None\n"
+    "  fun box str(): this->String ref => _s\n"
+    "class W\n"
+    "  let _c: C ref = C\n"
+    "  fun box bad(b: Bool): this->String ref =>\n"
+    "    (if b then _c else D end).str()\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n", RESULT));
+
+  // Outer-correlated witness subsets must not be deduplicated by dispatch
+  // mask alone: `{iso, box}`, `{iso, tag}`, `{ref, tag}`, and 3-cap
+  // `{iso, val, box}` fail when `A` also occurs in the return type even
+  // though singletons and other pairs with the same `[BOX]` dispatch mask
+  // pass.
+  const std::string exploit_types =
+    "interface Cov[X]\n"
+    "  fun ref mutate()\n"
+    "  fun tag witness(): (X | None) => None\n"
+    "class Box[X]\n"
+    "  var n: U64 = 0\n"
+    "  new ref create() => None\n"
+    "  fun ref mutate() => n = 1\n"
+    "  fun tag witness(): (X | None) => None\n"
+    "trait HasMake\n"
+    "  fun box make[B](b: Box[B] val): this->Box[B] iso^\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+  DO(fails(exploit_types +
+    "primitive ExploitIsoBox\n"
+    "  fun bad[A: (HasMake iso | HasMake trn | HasMake ref | HasMake box)](\n"
+    "    x: A, b: Box[A] val):\n"
+    "    ( Box[A] iso^\n"
+    "    | Cov[HasMake box] tag\n"
+    "    | Cov[(HasMake iso | HasMake trn)] tag )\n"
+    "  =>\n"
+    "    x.make[A](b)\n", RESULT));
+  DO(fails(exploit_types +
+    "primitive ExploitFiveCap\n"
+    "  fun bad[A: (HasMake iso | HasMake trn | HasMake ref | HasMake val\n"
+    "    | HasMake box)](x: A, b: Box[A] val):\n"
+    "    ( Box[A] iso^\n"
+    "    | Box[A] val\n"
+    "    | Cov[(HasMake iso | HasMake trn | HasMake ref | HasMake val)] tag\n"
+    "    | Cov[(HasMake trn | HasMake ref | HasMake val | HasMake box)] tag )\n"
+    "  =>\n"
+    "    x.make[A](b)\n", RESULT));
+  DO(fails(exploit_types +
+    "primitive ExploitTrnRef\n"
+    "  fun bad[A: (HasMake trn | HasMake ref | HasMake val)](\n"
+    "    x: A, b: Box[A] val):\n"
+    "    ( Box[A] iso^\n"
+    "    | Box[A] val\n"
+    "    | Cov[(HasMake trn | HasMake val)] tag\n"
+    "    | Cov[(HasMake ref | HasMake val)] tag )\n"
+    "  =>\n"
+    "    x.make[A](b)\n", RESULT));
+  DO(fails(exploit_types +
+    "trait T1 is HasMake\n"
+    "trait T2 is HasMake\n"
+    "trait T3 is HasMake\n"
+    "primitive ExploitThreeCap\n"
+    "  fun bad[A: (T1 ref | T2 val | T3 box)](\n"
+    "    x: A, b: Box[A] val):\n"
+    "    ( Box[A] iso^\n"
+    "    | Cov[(T1 ref | T2 val)] tag\n"
+    "    | Cov[(T1 ref | T3 box)] tag\n"
+    "    | Cov[(T2 val | T3 box)] tag )\n"
+    "  =>\n"
+    "    x.make[A](b)\n", RESULT));
+
+  // Union-admitting `X: T #read` bounding constructable dependents
+  // `Y: (X & C #read)` and `Z: (X & D #read)`: `this(Y | Z)` must generate
+  // the witness union `X = (X0 ref | X1 val)`, rejecting `X->String ref` and
+  // `Holder[X->String ref]` while accepting `String box`.
+  const std::string bounded_con_types =
+    "class val Holder[A]\n"
+    "  new val create() => None\n"
+    "trait T\n"
+    "  fun box get(): this->String ref\n"
+    "  fun box st(): Holder[this->String ref]\n"
+    "class C is T\n"
+    "  let _s: String ref = String\n"
+    "  fun box get(): this->String ref => _s\n"
+    "  fun box st(): Holder[this->String ref] => Holder[this->String ref]\n"
+    "class D is T\n"
+    "  let _s: String ref = String\n"
+    "  new val create() => None\n"
+    "  fun box get(): this->String ref => _s\n"
+    "  fun box st(): Holder[this->String ref] => Holder[this->String ref]\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+  DO(fails(bounded_con_types +
+    "primitive BadDirect\n"
+    "  fun f[X: T #read, Y: (X & C #read), Z: (X & D #read)](\n"
+    "    b: Bool, y: Y, z: Z): (String ref | String val)\n"
+    "  =>\n"
+    "    (if b then y else z end).get()\n", RESULT));
+  DO(fails(bounded_con_types +
+    "primitive BadHolder\n"
+    "  fun f[X: T #read, Y: (X & C #read), Z: (X & D #read)](\n"
+    "    b: Bool, y: Y, z: Z): (Holder[String ref] | Holder[String val])\n"
+    "  =>\n"
+    "    (if b then y else z end).st()\n", RESULT));
+  DO(compiles(bounded_con_types +
+    "primitive OkBox\n"
+    "  fun f[X: T #read, Y: (X & C #read), Z: (X & D #read)](\n"
+    "    b: Bool, y: Y, z: Z): String box\n"
+    "  =>\n"
+    "    (if b then y else z end).get()\n"));
+
+  // Disjoint-cap bounded dependents `B: (A & T ref)` and `C: (A & T box)`
+  // under `A: (T ref | T val | T box)` (no outer occurrence of `A`): no
+  // singleton `A` satisfies both `B` and `C`, while the witness union
+  // `A = (A0 ref | A1 box)` yields `this(B)->(this(C)->String ref) = String
+  // box`, rejecting `(String ref | String val)`.
+  DO(fails(
+    "trait T\n"
+    "  fun box str(): this->String ref\n"
+    "  fun box mk[X: Any #read](x: X): this->X\n"
+    "primitive DisjointDeps\n"
+    "  fun bad[A: (T ref | T val | T box), B: (A & T ref),\n"
+    "    C: (A & T box)](b: B, c: C): (String ref | String val)\n"
+    "  =>\n"
+    "    b.mk(c.str())\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n", RESULT));
+
+  // Bounded dependents narrowed via `iftype` (`B <: (HasPair ref | box)`,
+  // `C <: HasPair box`): `{ref, box}` must not be shadowed by `{ref, val}`.
+  DO(fails(
+    "class Pair[X, Y]\n"
+    "  var x: X\n"
+    "  var y: Y\n"
+    "  new ref create(x': X, y': Y) => x = consume x'; y = consume y'\n"
+    "interface HasPair\n"
+    "  fun box st(): this->String ref\n"
+    "  fun box pair[Z](z: Z): this->Pair[String ref, Z] ref\n"
+    "primitive ExploitBounded\n"
+    "  fun steal[A: HasPair #read, B: A, C: A](a: A, b: B, c: C) =>\n"
+    "    iftype B <: (HasPair ref | HasPair box) then\n"
+    "      iftype C <: HasPair box then\n"
+    "        var p = b.pair(c.st())\n"
+    "        p = a.pair(c.st())\n"
+    "      end\n"
+    "    end\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n",
+    "right side must be a subtype of left side"));
+
+  // With `B: A!`, `B` is `tag` when `A` is `iso`, so `this(A)->B` is a subtype
+  // of `this(A)->A!` and the program compiles.
+  DO(compiles(
+    "interface HasId\n"
+    "  fun box id[X](x: X): this->X\n"
+    "primitive AliasedBound\n"
+    "  fun check[A: (HasId iso | HasId val), B: A!](\n"
+    "    a: A, b: B): Any tag\n"
+    "  =>\n"
+    "    let x = (consume a).id[B](b)\n"
+    "    let y: (A! | None) = x\n"
+    "    y\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n"));
+
+  // A `match` on the results of calls on two open receivers compiles.
+  DO(compiles(
+    "interface HasStr\n"
+    "  fun box str(): (this->String ref | U64)\n"
+    "primitive MatchWitnessMemo\n"
+    "  fun ok[A: HasStr #read, B: HasStr #read](a: A, b: B): U64 =>\n"
+    "    match (a.str(), b.str())\n"
+    "    | (let s1: String box, let s2: String box) => 1\n"
+    "    | (let n1: U64, let n2: U64) => 2\n"
+    "    | (let s1: String box, let n2: U64) => 3\n"
+    "    | (let n1: U64, let s2: String box) => 4\n"
+    "    end\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n"));
+}
+
+TEST_F(UnionReceiverTest, OpenDispatchedThisAliasesAndIntersections)
+{
+  {
+    TearDown();
+    SetUp();
+    const char* arrow_alias_ir =
+      "class val Holder[A]\n"
+      "  new val create() => None\n"
+      "class C\n"
+      "  let _s: String ref = String\n"
+      "  fun box st(): this->String ref => _s\n"
+      "  fun box hold(): Holder[this->String ref] =>\n"
+      "    Holder[this->String ref]\n"
+      "class D\n"
+      "  let _s: String ref = String\n"
+      "  new val create() => None\n"
+      "  fun box st(): this->String ref => _s\n"
+      "  fun box hold(): Holder[this->String ref] =>\n"
+      "    Holder[this->String ref]\n"
+      "type L0 is (C ref | D val)\n"
+      "type L1 is (L0 | L0)\n"
+      "type L2 is (L1 | L1)\n"
+      "type L3 is (L2 | L2)\n"
+      "type L4 is (L3 | L3)\n"
+      "type L5 is (L4 | L4)\n"
+      "type L6 is (L5 | L5)\n"
+      "type L7 is (L6 | L6)\n"
+      "type L8 is (L7 | L7)\n"
+      "type L9 is (L8 | L8)\n"
+      "type L10 is (L9 | L9)\n"
+      "type L11 is (L10 | L10)\n"
+      "type L12 is (L11 | L11)\n"
+      "type L13 is (L12 | L12)\n"
+      "type L14 is (L13 | L13)\n"
+      "type L15 is (L14 | L14)\n"
+      "type L16 is (L15 | L15)\n"
+      "class RecNode[T: Any #any]\n"
+      "  let _s: String ref = String\n"
+      "  new val create() => None\n"
+      "  fun box st(): this->String ref => _s\n"
+      "type RecAlias is (C ref | RecNode[RecAlias] val)\n"
+      "class Box[T: Any #any]\n"
+      "  let _v: T\n"
+      "  new create(v: T) => _v = consume v\n"
+      "  fun box get(): this->T => _v\n"
+      "class W\n"
+      "  fun box run_dag(): String box =>\n"
+      "    Box[this->L16](D).get().st()\n"
+      "  fun box run_rec(x: this->RecAlias): String box =>\n"
+      "    x.st()\n"
+      "  fun box run_rec_direct(x: RecAlias): String box =>\n"
+      "    x.st()\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    let w: W ref = W\n"
+      "    let _ = w.run_dag()\n"
+      "    let r: RecAlias = RecNode[RecAlias]\n"
+      "    let _ = w.run_rec(r)\n"
+      "    let _ = w.run_rec_direct(r)\n";
+    DO(test_compile(arrow_alias_ir, "ir"));
+  }
+  {
+    TearDown();
+    SetUp();
+    const char* empty_isect_arm_ir =
+      "class val Holder[A]\n"
+      "  new val create() => None\n"
+      "interface I1\n"
+      "  fun box st(): Holder[this->String ref]\n"
+      "interface I2\n"
+      "  fun box st(): Holder[this->String ref]\n"
+      "class K\n"
+      "  fun box st(): Holder[this->String ref] =>\n"
+      "    Holder[this->String ref]\n"
+      "class W\n"
+      "  fun box run[A: ((I1 ref & I2 val) | K ref)](x: A):\n"
+      "    Holder[String ref]\n"
+      "  =>\n"
+      "    let i1: I1 ref = K\n"
+      "    let i2: I2 val = recover val K end\n"
+      "    let k: K ref = K\n"
+      "    let _ = (i1, i2, k)\n"
+      "    x.st()\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    let w: W ref = W\n"
+      "    let _ = w.run[K ref](K)\n";
+    DO(test_compile(empty_isect_arm_ir, "ir"));
+
+    ast_t* t_i1 = type_of("i1");
+    ast_t* t_i2 = type_of("i2");
+    ast_t* t_k = type_of("k");
+    ASSERT_NE((void*)NULL, t_i1);
+    ASSERT_NE((void*)NULL, t_i2);
+    ASSERT_NE((void*)NULL, t_k);
+    ast_t* empty_isect = ast_from(t_i1, TK_ISECTTYPE);
+    ast_append(empty_isect, ast_dup(t_i1));
+    ast_append(empty_isect, ast_dup(t_i2));
+    ast_t* u = ast_from(t_i1, TK_UNIONTYPE);
+    ast_append(u, empty_isect);
+    ast_append(u, ast_dup(t_k));
+    EXPECT_EQ(DISPATCH_THIS_REF, cap_dispatch_this(u, false));
+    ast_free_unattached(u);
+  }
+
+  // Chained type aliases to a union preserve alias transparency under both
+  // `this->Outer` and `T->Outer`.
+  DO(compiles(
+    "class val Holder[A]\n"
+    "  new val create() => None\n"
+    "class C\n"
+    "  fun box supply(f: {(): this->String ref} val) => None\n"
+    "  fun box st(): Holder[this->String ref] => Holder[this->String ref]\n"
+    "class D\n"
+    "  new val create() => None\n"
+    "  fun box supply(f: {(): this->String ref} val) => None\n"
+    "  fun box st(): Holder[this->String ref] => Holder[this->String ref]\n"
+    "type Inner is (C ref | D val)\n"
+    "type Outer is Inner\n"
+    "class Host\n"
+    "  new create() => None\n"
+    "class W\n"
+    "  fun box f_inner(x: this->Inner, f: {(): String val} val) =>\n"
+    "    x.supply(f)\n"
+    "  fun box f_outer(x: this->Outer, f: {(): String val} val) =>\n"
+    "    x.supply(f)\n"
+    "  fun box f_tp[T: Host #read](x: T->Outer, f: {(): String val} val) =>\n"
+    "    x.supply(f)\n"
+    "  fun box f_tp_box[T: Host #read](x: T->Outer): Holder[String box] =>\n"
+    "    iftype T <: Host ref then\n"
+    "      x.st()\n"
+    "    else\n"
+    "      Holder[String box]\n"
+    "    end\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n"));
+
+  // Non-constructable origin (`trait Origin`) vs constructable
+  // (`class ClassOrigin`) over `this->C ref` and `this->PairAlias`: inside
+  // `iftype A <: (Origin ref | Origin val)`, a trait-constrained `A` can still
+  // instantiate with `(O1 ref | O2 val)` merging `this` to `box`.
+  const std::string arrow_lhs_types =
+    "class C\n"
+    "  let _s: String ref = String\n"
+    "  fun box str(): this->String ref => _s\n"
+    "class D\n"
+    "  let _s: String ref = String\n"
+    "  fun box str(): this->String ref => _s\n"
+    "type PairAlias is (C ref | D ref)\n"
+    "trait Origin\n"
+    "  fun box get_c(): this->C ref\n"
+    "  fun box get_pair(): this->PairAlias\n"
+    "class ClassOrigin\n"
+    "  let _c: C ref = C\n"
+    "  let _p: PairAlias = C\n"
+    "  new create() => None\n"
+    "  fun box get_c(): this->C ref => _c\n"
+    "  fun box get_pair(): this->PairAlias => _p\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+  DO(fails(arrow_lhs_types +
+    "primitive NonConNominal\n"
+    "  fun bad[A: Origin #read](x: A): (String ref | String val) =>\n"
+    "    iftype A <: (Origin ref | Origin val) then\n"
+    "      x.get_c().str()\n"
+    "    else\n"
+    "      \"\"\n"
+    "    end\n", RESULT));
+  DO(compiles(arrow_lhs_types +
+    "primitive ConNominal\n"
+    "  fun ok[A: ClassOrigin #read](x: A->C ref):\n"
+    "    (String ref | String val)\n"
+    "  =>\n"
+    "    iftype A <: (ClassOrigin ref | ClassOrigin val) then\n"
+    "      x.str()\n"
+    "    else\n"
+    "      \"\"\n"
+    "    end\n"));
+  DO(fails(arrow_lhs_types +
+    "primitive NonConAlias\n"
+    "  fun bad[A: Origin #read](x: A): (String ref | String val) =>\n"
+    "    iftype A <: (Origin ref | Origin val) then\n"
+    "      x.get_pair().str()\n"
+    "    else\n"
+    "      \"\"\n"
+    "    end\n", RESULT));
+  DO(compiles(arrow_lhs_types +
+    "primitive ConAlias\n"
+    "  fun ok[A: ClassOrigin #read](x: A->PairAlias):\n"
+    "    (String ref | String val)\n"
+    "  =>\n"
+    "    iftype A <: (ClassOrigin ref | ClassOrigin val) then\n"
+    "      x.str()\n"
+    "    else\n"
+    "      \"\"\n"
+    "    end\n"));
+
+  // Writes through a dispatched `this` arrow: writing into
+  // `Sink trn`'s `S box` field accepts sendable `{S iso^, S val}` from
+  // `this(A)->S iso^` on constructable `A <: (C ref | C val)` and rejects
+  // `{S ref, S val}` from `this(A)->S ref` and `{S val, S box}` from
+  // `(this->C ref | D val).str()`.
+  const std::string mut_types =
+    "class S\n"
+    "  new create() => None\n"
+    "  new iso create_iso() => None\n"
+    "  new val create_val() => None\n"
+    "class C\n"
+    "  let _s: S ref = S\n"
+    "  fun box str(): this->S ref => _s\n"
+    "  fun box mk_iso(): this->S iso^ => S.create_iso()\n"
+    "class D\n"
+    "  let _s: S ref = S\n"
+    "  new create() => None\n"
+    "  new val create_val() => None\n"
+    "  fun box str(): this->S ref => _s\n"
+    "class Sink\n"
+    "  var s_box: S box = S.create_val()\n"
+    "  new trn create() => None\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+  DO(compiles(mut_types +
+    "primitive OkWrite\n"
+    "  fun ok[A: C #read](x: A, t: Sink trn) =>\n"
+    "    iftype A <: (C ref | C val) then\n"
+    "      t.s_box = x.mk_iso()\n"
+    "    end\n"));
+  DO(fails(mut_types +
+    "primitive BadWrite\n"
+    "  fun bad[A: C #read](x: A, t: Sink trn) =>\n"
+    "    iftype A <: (C ref | C val) then\n"
+    "      t.s_box = x.str()\n"
+    "    end\n",
+    "not safe to write right side to left side"));
+  DO(fails(mut_types +
+    "class W\n"
+    "  let _c: C ref = C\n"
+    "  fun box bad_write(b: Bool, t: Sink trn) =>\n"
+    "    t.s_box = (if b then _c else D.create_val() end).str()\n",
+    "not safe to write right side to left side"));
+}
+
+TEST_F(UnionReceiverTest, OpenDispatchedThisConstraintsAndOrigins)
+{
+  const std::string linked_base = open_dispatch_linked_base();
+
+  // Cross-origin correlation: `this(A)` vs `this(A | HasH val)`, and `this(A)`
+  // vs `this(.> A)` on `trn^`.
+  DO(fails(linked_base +
+    "interface HasH\n"
+    "  fun box ret_h(): Holder[this->String ref]\n"
+    "  fun box take_h(h: Holder[this->String ref]): None\n"
+    "primitive P\n"
+    "  fun bad_union[A: HasH #read](x: A, y: (A | HasH val)) =>\n"
+    "    x.take_h(y.ret_h())\n", "argument not assignable to parameter"));
+  DO(fails(linked_base +
+    "interface HasH\n"
+    "  fun box ret_h(): Holder[this->String ref]\n"
+    "  fun box take_h(h: Holder[this->String ref]): None\n"
+    "primitive P\n"
+    "  fun bad_kept[A: (HasH trn | HasH ref)](x: A, y: A) =>\n"
+    "    let h = (consume x).ret_h()\n"
+    "    (consume y).>take_h(h)\n", "argument not assignable to parameter"));
+  DO(fails(
+    "class val Holder[T]\n"
+    "  new val create() => None\n"
+    "class TrnC\n"
+    "  new trn create() => None\n"
+    "  fun box take[T: Any val](h: Holder[this->String ref]) => None\n"
+    "primitive P\n"
+    "  fun bad() =>\n"
+    "    let x: TrnC trn = TrnC\n"
+    "    let _ = (consume x).>take[U8](Holder[String ref])\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n",
+    "argument not assignable to parameter"));
+  DO(compiles(
+    "class val Holder[T]\n"
+    "  new val create() => None\n"
+    "class TrnC\n"
+    "  new trn create() => None\n"
+    "  fun box take[T: Any val](h: Holder[this->String ref]) => None\n"
+    "primitive P\n"
+    "  fun ok() =>\n"
+    "    let x: TrnC trn = TrnC\n"
+    "    let _ = (consume x).>take[U8](Holder[String box])\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n"));
+
+  // Reified `[X: T]` method constraints where `T = this(recv)->Foo ref` on
+  // `.`, `.>`, `~`, open intersection `(this->HasTopCon ref &
+  // this->Marker ref)`, and mixed-cap constraint `(HasTopCon val &
+  // Marker #read)`.
+  {
+    const std::string con_base =
+      "class Foo\n"
+      "  new create() => None\n"
+      "interface Marker\n"
+      "class Boxed[T: Any #any]\n"
+      "  new create() => None\n"
+      "  fun box take[X: T](x: X): None => None\n"
+      "interface HasTopCon\n"
+      "  fun box boxed(): Boxed[this->Foo ref] ref\n"
+      "  fun box make_foo(): this->Foo ref\n"
+      "class TopC is (HasTopCon & Marker)\n"
+      "  let _f: Foo ref = Foo\n"
+      "  new trn create() => None\n"
+      "  fun box boxed(): Boxed[this->Foo ref] ref => Boxed[this->Foo ref]\n"
+      "  fun box make_foo(): this->Foo ref => _f\n"
+      "class TopD is HasTopCon\n"
+      "  let _f: Foo ref = Foo\n"
+      "  new val create() => None\n"
+      "  fun box boxed(): Boxed[this->Foo ref] ref => Boxed[this->Foo ref]\n"
+      "  fun box make_foo(): this->Foo ref => _f\n"
+      "type TopAlias[T: TopC #read] is (T->HasTopCon ref | TopD val)\n"
+      "actor Main\n"
+      "  new create(env: Env) => None\n";
+
+    DO(compiles(con_base +
+      "class W\n"
+      "  fun box ok_dot(r: (this->HasTopCon ref & this->Marker ref),\n"
+      "    f: this->Foo ref)\n"
+      "  =>\n"
+      "    r.boxed().take[this->Foo ref](f)\n"
+      "  fun box ok_chain(r: (this->HasTopCon ref & this->Marker ref),\n"
+      "    f: this->Foo ref)\n"
+      "  =>\n"
+      "    let b = r.boxed()\n"
+      "    let _ = b.>take[this->Foo ref](f)\n"
+      "  fun box ok_partial(r: (this->HasTopCon ref & this->Marker ref),\n"
+      "    f: this->Foo ref)\n"
+      "  =>\n"
+      "    let fn = r.boxed()~take[this->Foo ref](f)\n"
+      "    fn()\n"
+      "  fun box ok_open_union(r: (this->HasTopCon ref | TopD val)) =>\n"
+      "    r.boxed().take(r.make_foo())\n"
+      "primitive P\n"
+      "  fun ok_isect[A: (HasTopCon val & Marker #read)](r: A, f: Foo val) =>\n"
+      "    r.boxed().take[Foo val](f)\n"
+      "  fun ok_open_trn_dot[A: (HasTopCon trn | HasTopCon ref)](\n"
+      "    r: A, f: Foo ref)\n"
+      "  =>\n"
+      "    (consume r).boxed().take[Foo ref](f)\n"
+      "  fun ok_open_trn_kept[A: (HasTopCon trn | HasTopCon ref)](\n"
+      "    r1: A, r2: A)\n"
+      "  =>\n"
+      "    let fb = (consume r1)~boxed()\n"
+      "    let ff = (consume r2)~make_foo()\n"
+      "    fb().take(ff())\n"
+      "  fun ok_noncon[A: (HasTopCon ref | HasTopCon val)](r: A) =>\n"
+      "    r.boxed().take(r.make_foo())\n"
+      "  fun ok_alias[T: TopC #read](r: TopAlias[T]) =>\n"
+      "    r.boxed().take(r.make_foo())\n"));
+    DO(fails(con_base +
+      "class W\n"
+      "  fun box bad_box(r: (this->HasTopCon ref & this->Marker ref),\n"
+      "    f: Foo box)\n"
+      "  =>\n"
+      "    r.boxed().take[Foo box](f)\n", CONSTRAINT));
+    DO(fails(con_base +
+      "class W\n"
+      "  fun box bad_ref(r: (this->HasTopCon ref & this->Marker ref),\n"
+      "    f: Foo ref)\n"
+      "  =>\n"
+      "    r.boxed().take[Foo ref](f)\n", CONSTRAINT));
+    DO(fails(con_base +
+      "class W\n"
+      "  fun box bad_open_union_ref(r: (this->HasTopCon ref | TopD val),\n"
+      "    f: Foo ref)\n"
+      "  =>\n"
+      "    r.boxed().take[Foo ref](f)\n", CONSTRAINT));
+    DO(fails(con_base +
+      "class W\n"
+      "  fun box bad_open_union_box(r: (this->HasTopCon ref | TopD val),\n"
+      "    f: Foo box)\n"
+      "  =>\n"
+      "    r.boxed().take[Foo box](f)\n", CONSTRAINT));
+    DO(fails(con_base +
+      "class W\n"
+      "  fun box bad_open_union_val(r: (this->HasTopCon ref | TopD val),\n"
+      "    f: Foo val)\n"
+      "  =>\n"
+      "    r.boxed().take[Foo val](f)\n", CONSTRAINT));
+    DO(fails(con_base +
+      "primitive P\n"
+      "  fun bad_open_trn_kept_ref[A: (HasTopCon trn | HasTopCon ref)](\n"
+      "    r: A, f: Foo ref)\n"
+      "  =>\n"
+      "    let fn = (consume r)~boxed()\n"
+      "    fn().take[Foo ref](f)\n", CONSTRAINT));
+    DO(fails(con_base +
+      "primitive P\n"
+      "  fun bad_open_trn_kept_box[A: (HasTopCon trn | HasTopCon ref)](\n"
+      "    r: A, f: Foo box)\n"
+      "  =>\n"
+      "    let fn = (consume r)~boxed()\n"
+      "    fn().take[Foo box](f)\n", CONSTRAINT));
+    DO(fails(con_base +
+      "primitive P\n"
+      "  fun bad_noncon_ref[A: (HasTopCon ref | HasTopCon val)](\n"
+      "    r: A, f: Foo ref)\n"
+      "  =>\n"
+      "    r.boxed().take[Foo ref](f)\n", CONSTRAINT));
+    DO(fails(con_base +
+      "primitive P\n"
+      "  fun bad_alias_ref[T: TopC #read](r: TopAlias[T], f: Foo ref) =>\n"
+      "    r.boxed().take[Foo ref](f)\n", CONSTRAINT));
+    DO(compiles(con_base +
+      "primitive P\n"
+      "  fun ok_trn_kept(r: TopC trn, f: Foo box) =>\n"
+      "    let fn = (consume r)~boxed()\n"
+      "    fn().take[Foo box](f)\n"));
+    DO(fails(con_base +
+      "primitive P\n"
+      "  fun bad_trn_kept(r: TopC trn, f: Foo ref) =>\n"
+      "    let fn = (consume r)~boxed()\n"
+      "    fn().take[Foo ref](f)\n", CONSTRAINT));
+  }
+
+  // Recorded capability changes (`A!`, `A^`) inside open dispatched `this`
+  // under union witness substitution: `(consume x)` has type `A^` (`trn^` ->
+  // `ref`), while aliased `y: A!` has type `A!` (`trn!` -> `box`).
+  DO(fails(
+    "interface HasStr\n"
+    "  fun box str(): this->String ref\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n"
+    "primitive P\n"
+    "  fun bad_alias[A: (HasStr trn | HasStr ref)](x: A, y: A!):\n"
+    "    (String ref | String val)\n"
+    "  =>\n"
+    "    let _ = consume x\n"
+    "    y.str()\n", RESULT));
+  DO(compiles(
+    "interface HasStr\n"
+    "  fun box str(): this->String ref\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n"
+    "primitive P\n"
+    "  fun ok_eph[A: (HasStr trn | HasStr ref)](x: A): String ref =>\n"
+    "    (consume x).str()\n"));
+
+  // `(this->C ref | D val)` excludes `ref` (including inside an object
+  // literal), while `_c` (`this->C ref`) includes `ref`. Shared constructable
+  // `T` in `(T->C ref | T->D ref)` under `iftype T <: (C ref | C val)`
+  // excludes `box`, whereas uncorrelated `(T->C ref | U->D ref)` includes
+  // `box`.
+  const std::string iso_base = open_dispatch_iso_base();
+
+  DO(compiles(iso_base +
+    "class W\n"
+    "  let _c: C ref = C\n"
+    "  fun box send_it(sink: Sink, b: Bool, s: String iso, v: String val) =>\n"
+    "    let recv: (this->C ref | D val) = if b then _c else D end\n"
+    "    sink.take(recv.get_iso(consume s))\n"
+    "    recv.take_str(v)\n"
+    "    let o = object\n"
+    "      fun box check() =>\n"
+    "        recv.take_str(v)\n"
+    "    end\n"
+    "    o.check()\n"
+    "class EnclosingClass\n"
+    "  let _c: C ref = C\n"
+    "  let _s: String ref = String\n"
+    "  fun box ok(b: Bool) =>\n"
+    "    let recv: (this->C ref | D val) = if b then _c else D end\n"
+    "    let s: this->String ref = _s\n"
+    "    let o = object\n"
+    "      fun ref check() =>\n"
+    "        recv.take_str(s)\n"
+    "    end\n"
+    "    o.check()\n"
+    "primitive EnclosingPrim\n"
+    "  fun box ok(b: Bool, c: C val, d: D ref): String box =>\n"
+    "    let recv: (this->C ref | D ref) = if b then c else d end\n"
+    "    let o = object\n"
+    "      fun ref check(): String box =>\n"
+    "        recv.str()\n"
+    "    end\n"
+    "    o.check()\n"
+    "primitive LinkedCon\n"
+    "  fun ok[X: C #read, Y: X](x: X, y: Y, b: Bool):\n"
+    "    (String ref | String val)\n"
+    "  =>\n"
+    "    iftype X <: (C ref | C val) then\n"
+    "      (if b then x else y end).str()\n"
+    "    else\n"
+    "      \"\"\n"
+    "    end\n"
+    "primitive SharedT\n"
+    "  fun ok[T: C #read](x: (T->C ref | T->D ref)):\n"
+    "    (String ref | String val)\n"
+    "  =>\n"
+    "    iftype T <: (C ref | C val) then\n"
+    "      x.str()\n"
+    "    else\n"
+    "      \"\"\n"
+    "    end\n"));
+  DO(fails(iso_base +
+    "class EnclosingBad\n"
+    "  let _c: C ref = C\n"
+    "  fun box bad(b: Bool): this->String ref =>\n"
+    "    let recv: (this->C ref | D val) = if b then _c else D end\n"
+    "    let o = object\n"
+    "      fun ref check(): String ref =>\n"
+    "        recv.str()\n"
+    "    end\n"
+    "    o.check()\n",
+    RESULT));
+  DO(fails(iso_base +
+    "primitive EnclosingPrimBad\n"
+    "  fun box bad(b: Bool, c: C val, d: D ref): (String ref | String val) =>\n"
+    "    let recv: (this->C ref | D ref) = if b then c else d end\n"
+    "    let o = object\n"
+    "      fun ref check(): (String ref | String val) =>\n"
+    "        recv.str()\n"
+    "    end\n"
+    "    o.check()\n",
+    RESULT));
+  // An open ephemeral arrow `T^->U` over a union merges `this` to `box`.
+  DO(compiles(
+    "class val Holder[A]\n"
+    "  new val create() => None\n"
+    "class C\n"
+    "  new create() => None\n"
+    "  fun box st(): Holder[this->String ref] => Holder[this->String ref]\n"
+    "class D\n"
+    "  new val create() => None\n"
+    "  fun box st(): Holder[this->String ref] => Holder[this->String ref]\n"
+    "type PairU is (C ref | D val)\n"
+    "class Host\n"
+    "  let _u: PairU = C\n"
+    "  new iso create() => None\n"
+    "  fun box get_u(): this->PairU => _u\n"
+    "primitive EphArrowUnion\n"
+    "  fun ok[T: Host #send*](f: {(): T} val): Holder[String box] =>\n"
+    "    iftype T <: Host iso^ then\n"
+    "      f().get_u().st()\n"
+    "    else\n"
+    "      Holder[String box]\n"
+    "    end\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n"));
+  // Non-constructable `#any*` parameter occurring both inside `TK_DISPATCHTHIS`
+  // and outside must still reject unsound `box` -> `ref`/`val` coercion.
+  DO(fails(
+    "class val Holder[A]\n"
+    "  new val create() => None\n"
+    "trait HasSt\n"
+    "  fun box st(): this->String ref\n"
+    "primitive AnyStarBad\n"
+    "  fun bad[A: HasSt #any*](x: A): (String ref | String val) =>\n"
+    "    iftype A <: (HasSt ref | HasSt val | HasSt box) then\n"
+    "      x.st()\n"
+    "    else\n"
+    "      \"\"\n"
+    "    end\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n",
+    RESULT));
+  // Nested `this(A)->PairU` inside `iftype A <: HasPair #read` where outer
+  // `A: Any #any` admits tuples must not collapse to `TK_BOX` under declared
+  // simplification and leak a tuple-admitting `TK_DISPATCHTHIS`.
+  DO(fails(
+    "class val Holder[T]\n"
+    "  new val create() => None\n"
+    "class C\n"
+    "  fun box st(): Holder[this->String ref] => Holder[this->String ref]\n"
+    "class D\n"
+    "  new val create() => None\n"
+    "  fun box st(): Holder[this->String ref] => Holder[this->String ref]\n"
+    "type PairU is (C ref | D val)\n"
+    "interface HasPair\n"
+    "  fun box pair(): this->PairU\n"
+    "primitive NestedTupleEscape\n"
+    "  fun f[A: Any #any](x: A) =>\n"
+    "    let y =\n"
+    "      iftype A <: HasPair #read then\n"
+    "        x.pair().st()\n"
+    "      else\n"
+    "        None\n"
+    "      end\n"
+    "    None\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    NestedTupleEscape.f[(U8, U8)]((1, 2))\n",
+    "this value is used outside the iftype"));
+  // A dispatched `this(A)` in a view context, where `A` can be a tuple outside
+  // the `iftype`, can't leave the branch in an unannotated `let`. Widened to a
+  // type valid outside the branch, it compiles through `"ir"` with
+  // `(U8, U8)`.
+  DO(fails(
+    "class S\n"
+    "  new create() => None\n"
+    "class Pair[T, X]\n"
+    "  let p: (T, X)\n"
+    "  new ref create(t: T, x: X) => p = (consume t, consume x)\n"
+    "interface HasPair[T]\n"
+    "  fun box make_pair(): Pair[T, this->String ref] iso^\n"
+    "primitive ViewCtxEscape\n"
+    "  fun f[A: Any #any, T: S #read](x: A) =>\n"
+    "    let r =\n"
+    "      iftype A <: (HasPair[T] ref | HasPair[T] val) then\n"
+    "        let b = x.make_pair()\n"
+    "        (consume b).p._1\n"
+    "      else\n"
+    "        None\n"
+    "      end\n"
+    "    None\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    ViewCtxEscape.f[(U8, U8), S val]((1, 2))\n",
+    "this value is used outside the iftype"));
+  {
+    TearDown();
+    SetUp();
+    const char* view_ctx_ir =
+      "class S\n"
+      "  new create() => None\n"
+      "class Pair[T, X]\n"
+      "  let p: (T, X)\n"
+      "  new ref create(t: T, x: X) => p = (consume t, consume x)\n"
+      "interface HasPair[T]\n"
+      "  fun box make_pair(): Pair[T, this->String ref] iso^\n"
+      "primitive ViewCtxEscape\n"
+      "  fun f[A: Any #any, T: S #read](x: A): (S box | None) =>\n"
+      "    iftype A <: (HasPair[T] ref | HasPair[T] val) then\n"
+      "      let b = x.make_pair()\n"
+      "      (consume b).p._1\n"
+      "    else\n"
+      "      None\n"
+      "    end\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    let _ = ViewCtxEscape.f[(U8, U8), S val]((1, 2))\n";
+    DO(test_compile(view_ctx_ir, "ir"));
+  }
+  DO(fails(iso_base +
+    "primitive UncorrelatedTU\n"
+    "  fun bad[T: C #read, U: C #read](x: (T->C ref | U->D ref)):\n"
+    "    (String ref | String val)\n"
+    "  =>\n"
+    "    iftype T <: (C ref | C val) then\n"
+    "      iftype U <: (C ref | C val) then\n"
+    "        x.str()\n"
+    "      else\n"
+    "        \"\"\n"
+    "      end\n"
+    "    else\n"
+    "      \"\"\n"
+    "    end\n", RESULT));
+  DO(fails(iso_base +
+    "class W\n"
+    "  let _c: C ref = C\n"
+    "  fun box send_ref(v: String val) =>\n"
+    "    _c.take_str(v)\n",
+    "argument not assignable to parameter"));
+
+  // Subtype-ordered intersection meet (`val` for `(HasSt val & Marker
+  // #read)`, `{ref, val, box}` for `(MixedPair & Marker #read)`).
+  DO(compiles(linked_base +
+    "interface Marker\n"
+    "primitive P\n"
+    "  fun ok[A: (HasSt val & Marker #read)](x: A): Holder[String val] =>\n"
+    "    x.st()\n"
+    "  fun ok_narrow[A: Marker #read](x: A): Holder[String val] =>\n"
+    "    iftype A <: HasSt val then\n"
+    "      x.st()\n"
+    "    else\n"
+    "      Holder[String val]\n"
+    "    end\n"));
+  {
+    TearDown();
+    SetUp();
+    const char* isect_union_src =
+      "class val Holder[A]\n"
+      "  new val create() => None\n"
+      "interface Marker\n"
+      "interface HasSt\n"
+      "  fun box st(): Holder[this->String ref]\n"
+      "  fun box str(): this->String ref\n"
+      "class C is (HasSt & Marker)\n"
+      "  let _s: String ref = String\n"
+      "  fun box st(): Holder[this->String ref] => Holder[this->String ref]\n"
+      "  fun box str(): this->String ref => _s\n"
+      "class D is (HasSt & Marker)\n"
+      "  let _s: String ref = String\n"
+      "  new val create() => None\n"
+      "  fun box st(): Holder[this->String ref] => Holder[this->String ref]\n"
+      "  fun box str(): this->String ref => _s\n"
+      "type MixedPair is (C ref | D val)\n"
+      "primitive P\n"
+      "  fun call_read[A: (MixedPair & Marker #read)](x: A):\n"
+      "    (String ref | String val | String box)\n"
+      "  =>\n"
+      "    x.str()\n"
+      "  fun call_read_ir[A: (MixedPair & Marker #read)](x: A): Any val =>\n"
+      "    x.st()\n"
+      "  fun call_val[A: (MixedPair & Marker val)](x: A): Holder[String val]\n"
+      "  =>\n"
+      "    x.st()\n"
+      "  fun call_ref[A: (MixedPair & Marker ref)](x: A): Holder[String ref]\n"
+      "  =>\n"
+      "    x.st()\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    let c: MixedPair = C\n"
+      "    let _ = P.call_read[MixedPair](c)\n"
+      "    let _ = P.call_read_ir[MixedPair](c)\n"
+      "    let _ = P.call_val[D val](D)\n"
+      "    let _ = P.call_ref[C ref](C)\n";
+    DO(test_compile(isect_union_src, "ir"));
+  }
+  DO(fails(
+    "interface Marker\n"
+    "interface HasSt\n"
+    "  fun box str(): this->String ref\n"
+    "class C is (HasSt & Marker)\n"
+    "  let _s: String ref = String\n"
+    "  fun box str(): this->String ref => _s\n"
+    "class D is (HasSt & Marker)\n"
+    "  let _s: String ref = String\n"
+    "  new val create() => None\n"
+    "  fun box str(): this->String ref => _s\n"
+    "type MixedPair is (C ref | D val)\n"
+    "primitive P\n"
+    "  fun bad_read[A: (MixedPair & Marker #read)](x: A):\n"
+    "    (String ref | String val)\n"
+    "  =>\n"
+    "    x.str()\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n", RESULT));
+
+}
+
+TEST_F(UnionReceiverTest, OpenDispatchedThisIftypeAndIR)
+{
+  const std::string linked_base = open_dispatch_linked_base();
+  const std::string iso_base = open_dispatch_iso_base();
+
+  DO(compiles(linked_base +
+    "interface HasStr\n"
+    "  fun box get_str(): this->String ref\n"
+    "interface HasHold\n"
+    "  fun box ret_h(): Holder[this->String ref]\n"
+    "  fun box take_h(h: Holder[this->String ref]): None\n"
+    "primitive P\n"
+    "  fun widen_outer[A: Any #any](x: A): String box =>\n"
+    "    iftype A <: HasStr #read then\n"
+    "      x.get_str()\n"
+    "    else\n"
+    "      \"\"\n"
+    "    end\n"
+    "  fun keep_outer[A: HasHold #read](x: A) =>\n"
+    "    let h =\n"
+    "      iftype A <: (HasHold ref | HasHold val) then\n"
+    "        x.ret_h()\n"
+    "      else\n"
+    "        x.ret_h()\n"
+    "      end\n"
+    "    x.take_h(h)\n"
+    "  fun collapse_ref[A: HasSt #read](x: A): Holder[String ref] =>\n"
+    "    iftype A <: HasSt ref then\n"
+    "      x.st()\n"
+    "    else\n"
+    "      Holder[String ref]\n"
+    "    end\n"
+    "  fun collapse_val[A: HasSt #read](x: A): Holder[String val] =>\n"
+    "    iftype A <: HasSt val then\n"
+    "      x.st()\n"
+    "    else\n"
+    "      Holder[String val]\n"
+    "    end\n"));
+  DO(compiles(iso_base +
+    "primitive SettleUnionArrow\n"
+    "  fun ok[A: C #read, B: C #read](\n"
+    "    x: (A->C ref | B->D ref), v: String val)\n"
+    "  =>\n"
+    "    let cb =\n"
+    "      iftype B <: C val then\n"
+    "        x.accept()\n"
+    "      else\n"
+    "        {(s: String box) => None} val\n"
+    "      end\n"
+    "    cb(v)\n"));
+  DO(fails(iso_base +
+    "primitive SettleBad\n"
+    "  fun bad[A: C #read, B: C #read](\n"
+    "    x: (A->C ref | B->D ref), v: String val)\n"
+    "  =>\n"
+    "    x.accept()(v)\n",
+    "argument not assignable to parameter"));
+
+  // Chained calls on `(this->StepA ref | this->StepB ref)` and closures
+  // capturing `this(recv)->R` compile through `"ir"`.
+  {
+    TearDown();
+    SetUp();
+    const char* src =
+      "class StepA\n"
+      "  let _s: String ref = String\n"
+      "  fun box step(): (this->StepA ref | this->StepB ref) => this\n"
+      "  fun box str(): this->String ref => _s\n"
+      "  fun box take_str(s: this->String ref) => None\n"
+      "class StepB\n"
+      "  let _s: String ref = String\n"
+      "  fun box step(): (this->StepA ref | this->StepB ref) => this\n"
+      "  fun box str(): this->String ref => _s\n"
+      "  fun box take_str(s: this->String ref) => None\n"
+      "class Runner\n"
+      "  let _a: StepA ref = StepA\n"
+      "  fun box run(b: Bool, v: String val): String box =>\n"
+      "    let recv: (this->StepA ref | StepB val) =\n"
+      "      if b then _a else StepB end\n"
+      "    let mid = recv.step().step().step()\n"
+      "    mid.take_str(v)\n"
+      "    let s = mid.str()\n"
+      "    let f = {(): String box => s}\n"
+      "    let o = object\n"
+      "      fun box read(): String box => s\n"
+      "    end\n"
+      "    let _ = f()\n"
+      "    o.read()\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    let r: Runner ref = Runner\n"
+      "    let _ = r.run(true, \"ok\")\n";
+    DO(test_compile(src, "ir"));
+  }
+
+  {
+    TearDown();
+    SetUp();
+    const char* tag_ir =
+      "interface HasTag\n"
+      "  fun tag id(): U32\n"
+      "class C is HasTag\n"
+      "  fun tag id(): U32 => 1\n"
+      "class D is HasTag\n"
+      "  fun tag id(): U32 => 2\n"
+      "primitive TagCall\n"
+      "  fun call[T: HasTag #any](x: T): U32 => x.id()\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    let c: C tag = C\n"
+      "    let u: (C tag | D tag) = D\n"
+      "    let _ = TagCall.call[C tag](c)\n"
+      "    let _ = TagCall.call[(C tag | D tag)](u)\n";
+    DO(test_compile(tag_ir, "ir"));
+
+    TearDown();
+    SetUp();
+    const char* tag_unit =
+      "interface I1\n"
+      "interface I2\n"
+      "class C is (I1 & I2)\n"
+      "  new val create() => None\n"
+      "class D is (I1 & I2)\n"
+      "  new val create() => None\n"
+      "primitive Holder\n"
+      "  fun f(\n"
+      "    c_tag: C tag,\n"
+      "    u_tag: (C tag | D tag),\n"
+      "    u_mix: (C tag | D val),\n"
+      "    i1_tag: I1 tag,\n"
+      "    i2_box: I2 box,\n"
+      "    s_ref: String ref)\n"
+      "  => None\n"
+      "actor Main\n"
+      "  new create(env: Env) => None\n";
+    DO(test_compile(tag_unit, "expr"));
+    ast_t* c_tag = type_of("c_tag");
+    ast_t* u_tag = type_of("u_tag");
+    ast_t* u_mix = type_of("u_mix");
+    ast_t* i1_tag = type_of("i1_tag");
+    ast_t* i2_box = type_of("i2_box");
+    ast_t* s_ref = type_of("s_ref");
+    ASSERT_NE((void*)NULL, c_tag);
+    ASSERT_NE((void*)NULL, u_tag);
+    ASSERT_NE((void*)NULL, u_mix);
+    ASSERT_NE((void*)NULL, i1_tag);
+    ASSERT_NE((void*)NULL, i2_box);
+    ASSERT_NE((void*)NULL, s_ref);
+
+    ast_t* i_tag_box = ast_from(i1_tag, TK_ISECTTYPE);
+    ast_append(i_tag_box, ast_dup(i1_tag));
+    ast_append(i_tag_box, ast_dup(i2_box));
+
+    ast_t* dt_c = ast_from(c_tag, TK_DISPATCHTHIS);
+    ast_append(dt_c, ast_dup(c_tag));
+    EXPECT_TRUE(viewpoint_reduce_dispatch_this(&dt_c, &opt));
+    EXPECT_EQ(TK_TAG, ast_id(dt_c));
+    ast_free_unattached(dt_c);
+
+    ast_t* dt_u = ast_from(u_tag, TK_DISPATCHTHIS);
+    ast_append(dt_u, ast_dup(u_tag));
+    EXPECT_TRUE(viewpoint_reduce_dispatch_this(&dt_u, &opt));
+    EXPECT_EQ(TK_TAG, ast_id(dt_u));
+    ast_free_unattached(dt_u);
+
+    ast_t* arr = ast_from(c_tag, TK_ARROW);
+    ast_t* dt_in = ast_from(c_tag, TK_DISPATCHTHIS);
+    ast_append(dt_in, ast_dup(c_tag));
+    ast_append(arr, dt_in);
+    ast_append(arr, ast_dup(s_ref));
+    ast_t* left_in = ast_child(arr);
+    EXPECT_TRUE(viewpoint_reduce_dispatch_this(&left_in, &opt));
+    EXPECT_EQ(TK_BOX, ast_id(ast_child(arr)));
+    ast_free_unattached(arr);
+
+    ast_t* r_ctag = lookup_receiver_this(c_tag, NULL, &opt);
+    ASSERT_NE((void*)NULL, r_ctag);
+    EXPECT_EQ(TK_TAG, ast_id(r_ctag));
+    ast_free_unattached(r_ctag);
+
+    ast_t* r_utag = lookup_receiver_this(u_tag, NULL, &opt);
+    ASSERT_NE((void*)NULL, r_utag);
+    EXPECT_EQ(TK_TAG, ast_id(r_utag));
+    ast_free_unattached(r_utag);
+
+    ast_t* r_umix = lookup_receiver_this(u_mix, NULL, &opt);
+    ASSERT_NE((void*)NULL, r_umix);
+    EXPECT_EQ(TK_BOX, ast_id(r_umix));
+    ast_free_unattached(r_umix);
+
+    ast_t* r_ibox = lookup_receiver_this(i_tag_box, NULL, &opt);
+    ASSERT_NE((void*)NULL, r_ibox);
+    EXPECT_EQ(TK_BOX, ast_id(r_ibox));
+    ast_free_unattached(r_ibox);
+    ast_free_unattached(i_tag_box);
+  }
+
+  // Closed ephemeral `Outer iso^->U` over recursive aliases reduces to exact
+  // `TK_VAL` / `TK_REF` at `expr` and through `"ir"`, rather than falling back
+  // to `TK_BOX`.
+  {
+    TearDown();
+    SetUp();
+    const char* iso_rec_val =
+      "class val Tag[A]\n"
+      "  new val create() => None\n"
+      "class D\n"
+      "  new val create() => None\n"
+      "  fun box st(): Tag[this->String ref] => Tag[this->String ref]\n"
+      "class Node[T: Any #any]\n"
+      "  new val create() => None\n"
+      "  fun box st(): Tag[this->String ref] => Tag[this->String ref]\n"
+      "type UVal is (D val | Node[UVal] val)\n"
+      "class Outer\n"
+      "  let _u: UVal = D\n"
+      "  new iso create() => None\n"
+      "  fun box get_u(): this->UVal => _u\n"
+      "primitive P\n"
+      "  fun via_field(o: Outer iso): Tag[String val] =>\n"
+      "    (consume o).get_u().st()\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    let _ = P.via_field(Outer)\n";
+    DO(test_compile(iso_rec_val, "ir"));
+
+    TearDown();
+    SetUp();
+    const char* iso_rec_ref =
+      "class val Tag[A]\n"
+      "  new val create() => None\n"
+      "class D\n"
+      "  new create() => None\n"
+      "  fun box st(): Tag[this->String ref] => Tag[this->String ref]\n"
+      "class Node[T: Any #any]\n"
+      "  new create() => None\n"
+      "  fun box st(): Tag[this->String ref] => Tag[this->String ref]\n"
+      "type URef is (D ref | Node[URef] ref)\n"
+      "class Outer\n"
+      "  let _u: URef = D\n"
+      "  new iso create() => None\n"
+      "  fun box get_u(): this->URef => _u\n"
+      "primitive P\n"
+      "  fun via_field(o: Outer iso): Tag[String ref] =>\n"
+      "    (consume o).get_u().st()\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    let _ = P.via_field(Outer)\n";
+    DO(test_compile(iso_rec_ref, "ir"));
+  }
+
+  // Dead-branch `iftype` reification with `tag` instantiations: `this(A)->`
+  // and `this((A->C ref | C val))->` inside invariant `Holder[...]` must
+  // reduce cleanly through `"ir"` without leaving `TK_TAG` or unreduced
+  // `TK_DISPATCHTHIS` on the left of `TK_ARROW`.
+  {
+    TearDown();
+    SetUp();
+    const char* tag_iftype_ir =
+      "class val Holder[T]\n"
+      "  new val create() => None\n"
+      "trait HasSt\n"
+      "  fun box st(): Holder[this->String ref]\n"
+      "class C is HasSt\n"
+      "  let _s: String ref = String\n"
+      "  fun box st(): Holder[this->String ref] => Holder[this->String ref]\n"
+      "  fun box str(): this->String ref => _s\n"
+      "class Box\n"
+      "  let c: C ref = C\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    apply_holder[C tag](C)\n"
+      "    apply_direct[C tag](C)\n"
+      "    apply_arrow_union[Box tag](Box)\n"
+      "  fun apply_holder[A: HasSt #any](x: A): Any val =>\n"
+      "    let v =\n"
+      "      iftype A <: HasSt #read then\n"
+      "        x.st()\n"
+      "      else\n"
+      "        None\n"
+      "      end\n"
+      "    v\n"
+      "  fun apply_direct[A: HasSt #any](x: A): (String box | None) =>\n"
+      "    iftype A <: HasSt #read then\n"
+      "      iftype A <: C #read then x.str() else None end\n"
+      "    else\n"
+      "      None\n"
+      "    end\n"
+      "  fun apply_arrow_union[A: Box #any](b: A): Any val =>\n"
+      "    iftype A <: Box #read then\n"
+      "      let u: (A->C ref | C val) = b.c\n"
+      "      let _ = u.st()\n"
+      "    end\n"
+      "    None\n";
+    DO(test_compile(tag_iftype_ir, "ir"));
+  }
+
+  // Non-constructable bounded `B: A`: `this(B)->String ref <:
+  // this(A)->String ref` passes, while `this(A)->String ref <:
+  // this(B)->String ref` fails.
+  {
+    const std::string bound_base =
+      "interface HasStr\n"
+      "  fun box str(): this->String ref\n"
+      "  fun box take_str(s: this->String ref): None\n"
+      "actor Main\n"
+      "  new create(env: Env) => None\n";
+    DO(compiles(bound_base +
+      "primitive P\n"
+      "  fun ok[A: HasStr #read, B: A](x: A, y: B) =>\n"
+      "    x.take_str(y.str())\n"));
+    DO(fails(bound_base +
+      "primitive P\n"
+      "  fun bad[A: HasStr #read, B: A](x: A, y: B) =>\n"
+      "    y.take_str(x.str())\n",
+      "argument not assignable to parameter"));
+  }
+
+  // Uniform-`val` interface-constrained `T: (MyIface[T] val & (C val | D val))`
+  // reduces `this(T)` to `val`, so interface return-type solving accepts
+  // `T val`, while mixed-cap unions keep `TK_DISPATCHTHIS(T)` so unsound
+  // returns fail (see `ExploitSolve` above).
+  DO(compiles(
+    "interface MyIface[X: Any #any]\n"
+    "  fun box get(): X val\n"
+    "class val C\n"
+    "  new val create() => None\n"
+    "  fun box get(): this->C ref => this\n"
+    "class val D\n"
+    "  new val create() => None\n"
+    "  fun box get(): this->D ref => this\n"
+    "primitive SolveCheck\n"
+    "  fun ok[T: (MyIface[T] val & (C val | D val))](x: T): T val =>\n"
+    "    x.get()\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n"));
+
+  // Same-root narrowed (`#read`) vs unnarrowed (`#any`) `TK_TYPEPARAMREF`
+  // match during witness substitution and dispatch collection.
+  DO(compiles(
+    "interface HasGet[X: Any #any]\n"
+    "  fun box get(v: X): this->X\n"
+    "  fun box take(v: this->X): None\n"
+    "primitive NarrowRoot\n"
+    "  fun ok[A: Any #any](x: A) =>\n"
+    "    iftype A <: HasGet[A] #read then\n"
+    "      x.take(x.get(x))\n"
+    "    end\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n"));
+  DO(fails(
+    "interface HasGet[X: Any #any]\n"
+    "  fun box get(v: X): this->X\n"
+    "primitive NarrowRootBad\n"
+    "  fun bad[A: Any #any](x: A): A =>\n"
+    "    iftype A <: HasGet[A] #read then\n"
+    "      x.get(x)\n"
+    "    else\n"
+    "      x\n"
+    "    end\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n", RESULT));
+
+  // Correlated non-constructable `B: A` inside `this(A^)->B^` sendability:
+  // when `A: (iso | val)` and `B: A`, every capability of `this(A^)->B^` is
+  // sendable (`iso^`, `val`, `tag`), whereas `A: (ref | val)` is not sendable.
+  {
+    TearDown();
+    SetUp();
+    const char* send_src =
+      "interface HasPair[A: Any #any, B: Any #any]\n"
+      "  fun box get_q(q: B): this->B^\n"
+      "primitive BoundSend\n"
+      "  fun ok[A: (HasPair[A, B] iso | HasPair[A, B] val), B: A](\n"
+      "    x: A, q: B)\n"
+      "  =>\n"
+      "    let r_ok = (consume x).get_q(consume q)\n"
+      "    let _ = consume r_ok\n"
+      "  fun bad[A: (HasPair[A, B] ref | HasPair[A, B] val), B: A](\n"
+      "    x: A, q: B)\n"
+      "  =>\n"
+      "    let r_bad = x.get_q(q)\n"
+      "    let _ = r_bad\n"
+      "actor Main\n"
+      "  new create(env: Env) => None\n";
+    DO(test_compile(send_src, "expr"));
+    ast_t* r_ok = type_of("r_ok");
+    ast_t* r_bad = type_of("r_bad");
+    ASSERT_NE((void*)NULL, r_ok);
+    ASSERT_NE((void*)NULL, r_bad);
+    EXPECT_TRUE(sendable(r_ok, &opt));
+    EXPECT_FALSE(sendable(r_bad, &opt));
+  }
+}
+
+TEST_F(UnionReceiverTest, OpenDispatchedThisCallSitesAndNormalization)
+{
+  {
+    TearDown();
+    SetUp();
+    const char* diag_src =
+      "interface HasStr\n"
+      "  fun box str(): this->String ref\n"
+      "class C\n"
+      "  let _s: String ref = String\n"
+      "  fun box str(): this->String ref => _s\n"
+      "class D\n"
+      "  let _s: String ref = String\n"
+      "  new val create() => None\n"
+      "  fun box str(): this->String ref => _s\n"
+    "class W\n"
+    "  let _c: C ref = C\n"
+    "  let _t: C trn = recover trn C end\n"
+    "  fun box check[A: HasStr #read](b: Bool, x: A) =>\n"
+    "    let d = x.str()\n"
+    "    let s = (if b then _c else D end).str()\n"
+    "    let t = _t.str()\n"
+    "    let _ = (d, s, t)\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+    DO(test_compile(diag_src, "expr"));
+    ast_t* td = type_of("d");
+    ast_t* tx = type_of("x");
+    ast_t* ts = type_of("s");
+    ast_t* tt = type_of("t");
+    ASSERT_NE((void*)NULL, td);
+    ASSERT_NE((void*)NULL, tx);
+    ASSERT_NE((void*)NULL, ts);
+    ASSERT_NE((void*)NULL, tt);
+    EXPECT_STREQ("this(A #read)->String ref", ast_print_type(td, opt.strtab));
+    EXPECT_TRUE(newref_target_may_be_indeterminate(td));
+    EXPECT_TRUE(newref_target_may_be_indeterminate(ts));
+    EXPECT_FALSE(newref_target_may_be_indeterminate(tt));
+    ast_t* kept_dt = viewpoint_dispatch_this(tx, true, tx, &opt);
+    ASSERT_NE((void*)NULL, kept_dt);
+    EXPECT_STREQ("this(.> A #read)", ast_print_type(kept_dt, opt.strtab));
+    EXPECT_TRUE(newref_target_may_be_indeterminate(kept_dt));
+    ast_free_unattached(kept_dt);
+  }
+
+  // Dispatched `this` is non-monotonic under subtyping (`trn^`/`iso^` merge
+  // with `val` to `box`, and kept `trn^` merges with `ref` to `box`), so
+  // `(C trn^ | C val | A)` must keep `C trn^` when `A <: C val`.
+  DO(fails(
+    "class val Hold[T]\n"
+    "  new val create() => None\n"
+    "class C\n"
+    "  new trn create_trn() => None\n"
+    "  new val create_val() => None\n"
+    "  fun box eq(that: Hold[this->String ref]): Bool => false\n"
+    "primitive P\n"
+    "  fun make[A: C #read](a: A, b: Bool): (C trn^ | C val | A) =>\n"
+    "    if b then C.create_trn() else a end\n"
+    "  fun bad[A: C #read](a: A, h: Hold[String val]): Bool =>\n"
+    "    iftype A <: C val then\n"
+    "      match h\n"
+    "      | make[A](a, true) => true\n"
+    "      else false\n"
+    "      end\n"
+    "    else\n"
+    "      false\n"
+    "    end\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n", "this pattern can never match"));
+  DO(compiles(
+    "class val Hold[T]\n"
+    "  new val create() => None\n"
+    "class C\n"
+    "  new trn create_trn() => None\n"
+    "  new val create_val() => None\n"
+    "  fun box eq(that: Hold[this->String ref]): Bool => false\n"
+    "primitive P\n"
+    "  fun make[A: C #read](a: A, b: Bool): (C trn^ | C val | A) =>\n"
+    "    if b then C.create_trn() else a end\n"
+    "  fun ok[A: C #read](a: A, h: Hold[String box]): Bool =>\n"
+    "    match h\n"
+    "    | make[A](a, true) => true\n"
+    "    else false\n"
+    "    end\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n"));
+  {
+    TearDown();
+    SetUp();
+    const char* norm_unit =
+      "class C\n"
+      "  new create() => None\n"
+      "  new iso create_iso() => None\n"
+      "  new trn create_trn() => None\n"
+      "  new val create_val() => None\n"
+      "class Outer\n"
+      "  let _c: C ref = C\n"
+      "  fun box f[A: C #read](\n"
+      "    u_trn_val_a: (C trn^ | C val | A),\n"
+      "    u_trn_ref_a: (C trn^ | C ref | A),\n"
+      "    c_isoe: C iso^,\n"
+      "    c_val: C val)\n"
+      "  =>\n"
+      "    let this_c = _c\n"
+      "    let _ = this_c\n"
+      "actor Main\n"
+      "  new create(env: Env) => None\n";
+    DO(test_compile(norm_unit, "expr"));
+    ast_t* u_trn_val_a = type_of("u_trn_val_a");
+    ast_t* u_trn_ref_a = type_of("u_trn_ref_a");
+    ast_t* c_isoe = type_of("c_isoe");
+    ast_t* c_val = type_of("c_val");
+    ast_t* this_c = type_of("this_c");
+    ASSERT_NE((void*)NULL, u_trn_val_a);
+    ASSERT_NE((void*)NULL, u_trn_ref_a);
+    ASSERT_NE((void*)NULL, c_isoe);
+    ASSERT_NE((void*)NULL, c_val);
+    ASSERT_NE((void*)NULL, this_c);
+
+    ast_t* d1 = viewpoint_dispatch_this(u_trn_val_a, false, u_trn_val_a, &opt);
+    ASSERT_NE((void*)NULL, d1);
+    EXPECT_EQ(TK_BOX, ast_id(d1));
+    ast_free_unattached(d1);
+
+    ast_t* d2 = viewpoint_dispatch_this(u_trn_ref_a, true, u_trn_ref_a, &opt);
+    ASSERT_NE((void*)NULL, d2);
+    EXPECT_EQ(TK_BOX, ast_id(d2));
+    ast_free_unattached(d2);
+
+    ast_t* u_iso_val_this = ast_from(c_isoe, TK_UNIONTYPE);
+    ast_append(u_iso_val_this, ast_dup(c_isoe));
+    ast_append(u_iso_val_this, ast_dup(c_val));
+    ast_append(u_iso_val_this, ast_dup(this_c));
+    ast_t* d3 = viewpoint_dispatch_this(u_iso_val_this, false, u_iso_val_this,
+      &opt);
+    ASSERT_NE((void*)NULL, d3);
+    EXPECT_EQ(TK_BOX, ast_id(d3));
+    ast_free_unattached(d3);
+    ast_free_unattached(u_iso_val_this);
+  }
+
+  const std::string eq_def_types =
+    "class val Hold[T]\n"
+    "  new val create() => None\n"
+    "class EqC\n"
+    "  new create() => None\n"
+    "  fun box eq(that: Hold[this->String ref],\n"
+    "    extra: this->String ref = recover String end): Bool => true\n"
+    "class EqD\n"
+    "  new val create() => None\n"
+    "  fun box eq(that: Hold[this->String ref],\n"
+    "    extra: this->String ref = recover String end): Bool => true\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+  DO(compiles(eq_def_types +
+    "class W\n"
+    "  let _c: EqC ref = EqC\n"
+    "  fun box ok(b: Bool, h: (Hold[String val] | Hold[String box])): Bool =>\n"
+    "    match h\n"
+    "    | (if b then _c else EqD end) => true\n"
+    "    else false\n"
+    "    end\n"));
+  DO(fails(eq_def_types +
+    "class W\n"
+    "  let _c: EqC ref = EqC\n"
+    "  fun box bad(b: Bool, h: Hold[String ref]): Bool =>\n"
+    "    match h\n"
+    "    | (if b then _c else EqD end) => true\n"
+    "    else false\n"
+    "    end\n",
+    "this pattern can never match"));
+  DO(fails(
+    "class val Hold[T]\n"
+    "  new val create() => None\n"
+    "class EqC\n"
+    "  new create() => None\n"
+    "  fun box eq(that: Hold[this->String ref],\n"
+    "    extra: this->String ref = recover String end): Bool => true\n"
+    "class EqD\n"
+    "  new val create() => None\n"
+    "  fun box eq(that: Hold[this->String ref],\n"
+    "    extra: this->String ref): Bool => true\n"
+    "class W\n"
+    "  let _c: EqC ref = EqC\n"
+    "  fun box bad_extra(b: Bool, h: Hold[String box]): Bool =>\n"
+    "    match h\n"
+    "    | (if b then _c else EqD end) => true\n"
+    "    else false\n"
+    "    end\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n",
+    "eq must take a single argument when pattern matching"));
+  // On an open union of intersections, `O1` supplies a default type argument
+  // that fits the merged `this`, while `O2` has no default.
+  const std::string omitted_isect_types =
+    "interface val Cov[T: Any #read]\n"
+    "  fun val peek(): (T | None)\n"
+    "class val Hold[T: Any #read]\n"
+    "  new val create() => None\n"
+    "  fun val peek(): (T | None) => None\n"
+    "trait O1\n"
+    "  fun box get[X: Cov[this->String ref] val](s: U64 = 1): U64\n"
+    "trait O2\n"
+    "  fun box get[X: Any #any](s: U64): U64\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+  DO(compiles(omitted_isect_types +
+    "class W\n"
+    "  fun box ok(\n"
+    "    x: (this->(O1 ref & O2 ref) | (O1 val & O2 val))): U64\n"
+    "  =>\n"
+    "    x.get[Hold[String val] val]()\n"));
+  DO(fails(omitted_isect_types +
+    "class W\n"
+    "  fun box bad(\n"
+    "    x: (this->(O1 ref & O2 ref) | (O1 ref & O2 ref))): U64\n"
+    "  =>\n"
+    "    x.get[Hold[String val] val]()\n",
+    "not enough arguments"));
+
+  // `I2` accepts `Any #any`, so only `I1`'s constraint, checked with the
+  // merged `this`, decides whether the `\noalloc\` call compiles.
+  const std::string noalloc_types =
+    "interface val Cov[T: Any #read]\n"
+    "  fun val peek(): (T | None)\n"
+    "class val Hold[T: Any #read]\n"
+    "  new val create() => None\n"
+    "  fun val peek(): (T | None) => None\n"
+    "trait I1\n"
+    "  fun \\noalloc\\ box get[X: Cov[this->String ref] val](): U64\n"
+    "trait I2\n"
+    "  fun box get[X: Any #any](): U64\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+  DO(compiles(noalloc_types +
+    "class W\n"
+    "  fun \\noalloc\\ box ok_open(\n"
+    "    x: (this->(I1 ref & I2 ref) | (I1 val & I2 val))): U64\n"
+    "  =>\n"
+    "    x.get[Hold[String val] val]()\n"));
+  DO(fails(noalloc_types +
+    "class W\n"
+    "  fun \\noalloc\\ box bad_open(\n"
+    "    x: (this->(I1 ref & I2 ref) | (I1 ref & I2 ref))): U64\n"
+    "  =>\n"
+    "    x.get[Hold[String val] val]()\n",
+    "cannot make a virtual call to a non-'noalloc' method"));
+
+  const std::string omitted_def_types =
+    "class C\n"
+    "  new create() => None\n"
+    "  fun box get(s: this->String ref = recover String end):\n"
+    "    this->String ref => s\n"
+    "class D\n"
+    "  new val create() => None\n"
+    "  fun box get(s: this->String ref = recover String end):\n"
+    "    this->String ref => s\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+  DO(compiles(omitted_def_types +
+    "class W\n"
+    "  let _c: C ref = C\n"
+    "  fun box ok(b: Bool): (String val | String box) =>\n"
+    "    (if b then _c else D end).get()\n"));
+  DO(fails(omitted_def_types +
+    "class W\n"
+    "  let _c: C ref = C\n"
+    "  fun box bad(b: Bool): (String ref | String val) =>\n"
+    "    (if b then _c else D end).get()\n", RESULT));
+
+  const std::string autorecover_types =
+    "class ValBox\n"
+    "  new create() => None\n"
+    "class C\n"
+    "  new create() => None\n"
+    "  fun box take(v: this->ValBox ref) => None\n"
+    "class D\n"
+    "  new val create() => None\n"
+    "  fun box take(v: this->ValBox ref) => None\n"
+    "interface HasTakeBox\n"
+    "  fun box take(v: this->ValBox ref)\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+  DO(compiles(autorecover_types +
+    "class W\n"
+    "  fun ok_iftype[A: HasTakeBox #read](x: A) =>\n"
+    "    iftype A <: HasTakeBox val then\n"
+    "      x.take(ValBox)\n"
+    "    end\n"));
+  DO(fails(autorecover_types +
+    "primitive AutoRecoverOpenBad\n"
+    "  fun bad[A: HasTakeBox #read](x: A) =>\n"
+    "    x.take(ValBox)\n",
+    "argument not assignable to parameter"));
+  DO(fails(autorecover_types +
+    "class W\n"
+    "  let _c: C ref = C\n"
+    "  fun box bad_union(b: Bool) =>\n"
+    "    (if b then _c else D end).take(ValBox)\n",
+    "argument not assignable to parameter"));
+}
+
+TEST_F(UnionReceiverTest, OpenArrowOverUnionAliasAndNestedArrow)
+{
+  // A receiver that views a union through `this` or a type parameter, directly
+  // or through an alias or another arrow, merges `this` across the members.
+  // Its `this` is `val` where the arrows make `C ref` a `C val`, and `box`
+  // otherwise, never `ref`.
+  const std::string base =
+    "class val Hold[T]\n"
+    "  new val create() => None\n"
+    "class Origin\n"
+    "class C\n"
+    "  fun box st(): Hold[this->String ref] => Hold[this->String ref]\n"
+    "class D\n"
+    "  fun box st(): Hold[this->String ref] => Hold[this->String ref]\n"
+    "type U is (C ref | D val)\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  DO(compiles(base +
+    "class Outer\n"
+    "  fun box f(x: this->(C ref | D val)): Hold[this->String box] =>\n"
+    "    x.st()\n"));
+  DO(compiles(base +
+    "class Outer\n"
+    "  fun box f(x: this->U): Hold[this->String box] =>\n"
+    "    x.st()\n"));
+  DO(fails(base +
+    "class Outer\n"
+    "  fun box f(x: this->U): Hold[String box] =>\n"
+    "    x.st()\n", RESULT));
+  DO(compiles(base +
+    "primitive P\n"
+    "  fun f[T: Origin #read, V: Origin #read](x: T->V->(C ref | D val)):\n"
+    "    Hold[T->V->String box]\n"
+    "  =>\n"
+    "    x.st()\n"));
+  DO(compiles(base +
+    "primitive P\n"
+    "  fun f[T: Origin #read, V: Origin #read](x: T->V->U):\n"
+    "    Hold[T->V->String box]\n"
+    "  =>\n"
+    "    x.st()\n"));
+  DO(fails(base +
+    "primitive P\n"
+    "  fun f[T: Origin #read, V: Origin #read](x: T->V->U):\n"
+    "    Hold[String box]\n"
+    "  =>\n"
+    "    x.st()\n", RESULT));
+}
+
+TEST_F(UnionReceiverTest, OpenDispatchedThisCapUnits)
+{
+  {
+    EXPECT_EQ(CAP_DISPATCH_MASK_REF,
+      cap_merge_this_masks(CAP_DISPATCH_MASK_REF, CAP_DISPATCH_MASK_REF));
+    EXPECT_EQ(CAP_DISPATCH_MASK_VAL,
+      cap_merge_this_masks(CAP_DISPATCH_MASK_VAL, CAP_DISPATCH_MASK_VAL));
+    EXPECT_EQ(CAP_DISPATCH_MASK_BOX,
+      cap_merge_this_masks(CAP_DISPATCH_MASK_REF, CAP_DISPATCH_MASK_VAL));
+    EXPECT_EQ(CAP_DISPATCH_MASK_BOX,
+      cap_merge_this_masks(CAP_DISPATCH_MASK_VAL, CAP_DISPATCH_MASK_REF));
+    EXPECT_EQ(CAP_DISPATCH_MASK_BOX,
+      cap_merge_this_masks(CAP_DISPATCH_MASK_REF, CAP_DISPATCH_MASK_BOX));
+    EXPECT_EQ(
+      (uint8_t)(CAP_DISPATCH_MASK_REF | CAP_DISPATCH_MASK_VAL |
+        CAP_DISPATCH_MASK_BOX),
+      cap_merge_this_masks(
+        (uint8_t)(CAP_DISPATCH_MASK_REF | CAP_DISPATCH_MASK_VAL),
+        (uint8_t)(CAP_DISPATCH_MASK_REF | CAP_DISPATCH_MASK_VAL)));
+
+    TearDown();
+    SetUp();
+    const char* cap_unit =
+      "interface I1\n"
+      "interface I2\n"
+      "class C is (I1 & I2)\n"
+      "  new create() => None\n"
+      "  new trn create_trn() => None\n"
+      "  new val create_val() => None\n"
+      "class D is (I1 & I2)\n"
+      "  new create() => None\n"
+      "  new trn create_trn() => None\n"
+      "  new val create_val() => None\n"
+      "primitive P\n"
+      "  fun f[A: I1 #read, S: C #share](\n"
+      "    a_open: A,\n"
+      "    s_share: S,\n"
+      "    tup: (C ref, D val),\n"
+      "    c_ref: C ref,\n"
+      "    i1_ref: I1 ref,\n"
+      "    i1_val: I1 val,\n"
+      "    i1_tag: I1 tag,\n"
+      "    i2_ref: I2 ref,\n"
+      "    i2_val: I2 val,\n"
+      "    i2_box: I2 box,\n"
+      "    u_ref_val: (C ref | D val),\n"
+      "    u_val_val: (C val | D val),\n"
+      "    u_ref_ref: (C ref | D ref),\n"
+      "    u_ref_trn: (C ref | D trn),\n"
+      "    u_ref_trne: (C ref | D trn^),\n"
+      "    c_trne: C trn^,\n"
+      "    c_tag: C tag,\n"
+      "    u_tag: (C tag | D tag),\n"
+      "    u_tag_val: (C tag | D val))\n"
+      "  => None\n"
+      "actor Main\n"
+      "  new create(env: Env) => None\n";
+    DO(test_compile(cap_unit, "expr"));
+    ast_t* a_open = type_of("a_open");
+    ast_t* s_share = type_of("s_share");
+    ast_t* tup = type_of("tup");
+    ast_t* c_ref = type_of("c_ref");
+    ast_t* i1_ref = type_of("i1_ref");
+    ast_t* i1_val = type_of("i1_val");
+    ast_t* i1_tag = type_of("i1_tag");
+    ast_t* i2_ref = type_of("i2_ref");
+    ast_t* i2_val = type_of("i2_val");
+    ast_t* i2_box = type_of("i2_box");
+    ast_t* u_ref_val = type_of("u_ref_val");
+    ast_t* u_val_val = type_of("u_val_val");
+    ast_t* u_ref_ref = type_of("u_ref_ref");
+    ast_t* u_ref_trn = type_of("u_ref_trn");
+    ast_t* u_ref_trne = type_of("u_ref_trne");
+    ast_t* c_trne = type_of("c_trne");
+    ast_t* c_tag = type_of("c_tag");
+    ast_t* u_tag = type_of("u_tag");
+    ast_t* u_tag_val = type_of("u_tag_val");
+
+    ast_t* empty_i = ast_from(i1_ref, TK_ISECTTYPE);
+    ast_append(empty_i, ast_dup(i1_ref));
+    ast_append(empty_i, ast_dup(i2_val));
+
+    ast_t* compat_i = ast_from(i1_ref, TK_ISECTTYPE);
+    ast_append(compat_i, ast_dup(i1_ref));
+    ast_append(compat_i, ast_dup(i2_box));
+
+    ast_t* i_tag_box = ast_from(i1_tag, TK_ISECTTYPE);
+    ast_append(i_tag_box, ast_dup(i1_tag));
+    ast_append(i_tag_box, ast_dup(i2_box));
+
+    EXPECT_EQ(DISPATCH_THIS_UNDEFINED, cap_dispatch_this(tup, false));
+    EXPECT_EQ(DISPATCH_THIS_UNDEFINED, cap_dispatch_this(empty_i, false));
+    EXPECT_EQ(DISPATCH_THIS_REF, cap_dispatch_this(compat_i, false));
+
+    ast_t* val_nom = ast_from(c_ref, TK_ARROW);
+    ast_append(val_nom, ast_from(c_ref, TK_VAL));
+    ast_append(val_nom, ast_dup(c_ref));
+    EXPECT_EQ(DISPATCH_THIS_VAL, cap_dispatch_this(val_nom, false));
+    ast_free_unattached(val_nom);
+
+    ast_t* val_isect = ast_from(c_ref, TK_ARROW);
+    ast_append(val_isect, ast_from(c_ref, TK_VAL));
+    ast_append(val_isect, ast_dup(compat_i));
+    EXPECT_EQ(DISPATCH_THIS_VAL, cap_dispatch_this(val_isect, false));
+    ast_free_unattached(val_isect);
+
+    ast_free_unattached(empty_i);
+    ast_free_unattached(compat_i);
+
+    ast_t* val_arrow = ast_from(u_ref_val, TK_ARROW);
+    ast_append(val_arrow, ast_from(u_ref_val, TK_VAL));
+    ast_append(val_arrow, ast_dup(u_ref_val));
+    EXPECT_EQ(DISPATCH_THIS_VAL, cap_dispatch_this(val_arrow, false));
+    ast_free_unattached(val_arrow);
+
+    ast_t* ref_trn_arrow = ast_from(u_ref_trn, TK_ARROW);
+    ast_append(ref_trn_arrow, ast_from(u_ref_trn, TK_REF));
+    ast_append(ref_trn_arrow, ast_dup(u_ref_trn));
+    EXPECT_EQ(DISPATCH_THIS_BOX, cap_dispatch_this(ref_trn_arrow, false));
+    ast_free_unattached(ref_trn_arrow);
+
+    ast_t* ref_trne_arrow = ast_from(u_ref_trne, TK_ARROW);
+    ast_append(ref_trne_arrow, ast_from(u_ref_trne, TK_REF));
+    ast_append(ref_trne_arrow, ast_dup(u_ref_trne));
+    EXPECT_EQ(DISPATCH_THIS_REF, cap_dispatch_this(ref_trne_arrow, false));
+    EXPECT_EQ(DISPATCH_THIS_BOX, cap_dispatch_this(ref_trne_arrow, true));
+    ast_free_unattached(ref_trne_arrow);
+
+    ast_t* iso_eph = ast_from(u_ref_val, TK_ISO);
+    ast_append(iso_eph, ast_from(u_ref_val, TK_EPHEMERAL));
+    ast_t* isoe_mix = ast_from(u_ref_val, TK_ARROW);
+    ast_append(isoe_mix, ast_dup(iso_eph));
+    ast_append(isoe_mix, ast_dup(u_ref_val));
+    EXPECT_EQ(DISPATCH_THIS_BOX, cap_dispatch_this(isoe_mix, false));
+    ast_free_unattached(isoe_mix);
+
+    ast_t* isoe_val = ast_from(u_val_val, TK_ARROW);
+    ast_append(isoe_val, ast_dup(iso_eph));
+    ast_append(isoe_val, ast_dup(u_val_val));
+    EXPECT_EQ(DISPATCH_THIS_VAL, cap_dispatch_this(isoe_val, false));
+    ast_free_unattached(isoe_val);
+
+    ast_t* isoe_ref = ast_from(u_ref_ref, TK_ARROW);
+    ast_append(isoe_ref, iso_eph);
+    ast_append(isoe_ref, ast_dup(u_ref_ref));
+    EXPECT_EQ(DISPATCH_THIS_REF, cap_dispatch_this(isoe_ref, false));
+    ast_free_unattached(isoe_ref);
+
+    // Nested `TK_DISPATCHTHIS_KEPT(C trn^)` preserves inner `kept = true`.
+    ast_t* kept_trne = ast_from(c_trne, TK_DISPATCHTHIS_KEPT);
+    ast_append(kept_trne, ast_dup(c_trne));
+    EXPECT_EQ(DISPATCH_THIS_BOX, cap_dispatch_this(kept_trne, false));
+    ast_free_unattached(kept_trne);
+
+    // Concrete intersection distributing a nested union (`isect_concrete_caps`)
+    // and order-independent `UNDEFINED` vs `OPEN` across `(open | tup)` and
+    // `(tup | open)`.
+    ast_t* u_i1 = ast_from(i1_ref, TK_UNIONTYPE);
+    ast_append(u_i1, ast_dup(i1_ref));
+    ast_append(u_i1, ast_dup(i1_val));
+    ast_t* isect_u_ref = ast_from(i1_ref, TK_ISECTTYPE);
+    ast_append(isect_u_ref, ast_dup(u_i1));
+    ast_append(isect_u_ref, ast_dup(i2_ref));
+    EXPECT_EQ(DISPATCH_THIS_REF, cap_dispatch_this(isect_u_ref, false));
+    ast_free_unattached(isect_u_ref);
+
+    ast_t* isect_u_box = ast_from(i1_ref, TK_ISECTTYPE);
+    ast_append(isect_u_box, u_i1);
+    ast_append(isect_u_box, ast_dup(i2_box));
+    EXPECT_EQ(DISPATCH_THIS_BOX, cap_dispatch_this(isect_u_box, false));
+
+    ast_t* ref_isect_u_box = ast_from(i1_ref, TK_ARROW);
+    ast_append(ref_isect_u_box, ast_from(i1_ref, TK_REF));
+    ast_append(ref_isect_u_box, isect_u_box);
+    EXPECT_EQ(DISPATCH_THIS_BOX, cap_dispatch_this(ref_isect_u_box, false));
+    ast_free_unattached(ref_isect_u_box);
+
+    ast_t* u_open_tup = ast_from(a_open, TK_UNIONTYPE);
+    ast_append(u_open_tup, ast_dup(a_open));
+    ast_append(u_open_tup, ast_dup(tup));
+    EXPECT_EQ(DISPATCH_THIS_UNDEFINED, cap_dispatch_this(u_open_tup, false));
+    ast_free_unattached(u_open_tup);
+
+    ast_t* u_tup_open = ast_from(a_open, TK_UNIONTYPE);
+    ast_append(u_tup_open, ast_dup(tup));
+    ast_append(u_tup_open, ast_dup(a_open));
+    EXPECT_EQ(DISPATCH_THIS_UNDEFINED, cap_dispatch_this(u_tup_open, false));
+    ast_free_unattached(u_tup_open);
+
+    // `#share` (`val | tag`) left side on a union arrow must not skip `tag` in
+    // non-skip modes and collapse `this(S->(C val | D val))` to `TK_VAL`.
+    ast_t* share_arrow_u = ast_from(s_share, TK_ARROW);
+    ast_append(share_arrow_u, ast_dup(s_share));
+    ast_append(share_arrow_u, ast_dup(u_val_val));
+    ast_t* share_dt = viewpoint_dispatch_this(share_arrow_u, false,
+      share_arrow_u, &opt);
+    ASSERT_NE((void*)NULL, share_dt);
+    EXPECT_EQ(TK_DISPATCHTHIS, ast_id(share_dt));
+    token_id scaps[CAP_SPLIT_MAX];
+    token_id sephs[CAP_SPLIT_MAX];
+    int scount = 0;
+    EXPECT_FALSE(viewpoint_possible_caps(share_dt, scaps, sephs, &scount,
+      &opt));
+    ast_free_unattached(share_dt);
+    ast_free_unattached(share_arrow_u);
+
+    EXPECT_TRUE(cap_dispatch_is_all_tag(c_tag));
+    EXPECT_TRUE(cap_dispatch_is_all_tag(u_tag));
+    EXPECT_FALSE(cap_dispatch_is_all_tag(u_tag_val));
+    EXPECT_FALSE(cap_dispatch_is_all_tag(i_tag_box));
+    ast_free_unattached(i_tag_box);
+
+    // A concrete arrow nested on the right of another views each member of
+    // the inner right side through both left sides before merging:
+    // `iso->(trn->(C ref | D val))` is `(C iso | D val)`, so `this` is box.
+    ast_t* trn_u = ast_from(u_ref_val, TK_ARROW);
+    ast_append(trn_u, ast_from(u_ref_val, TK_TRN));
+    ast_append(trn_u, ast_dup(u_ref_val));
+    ast_t* iso_trn_u = ast_from(u_ref_val, TK_ARROW);
+    ast_append(iso_trn_u, ast_from(u_ref_val, TK_ISO));
+    ast_append(iso_trn_u, trn_u);
+    EXPECT_EQ(DISPATCH_THIS_BOX, cap_dispatch_this(iso_trn_u, false));
+    ast_free_unattached(iso_trn_u);
+
+    ast_t* ref_u_rr = ast_from(u_ref_ref, TK_ARROW);
+    ast_append(ref_u_rr, ast_from(u_ref_ref, TK_REF));
+    ast_append(ref_u_rr, ast_dup(u_ref_ref));
+    ast_t* ref_ref_u_rr = ast_from(u_ref_ref, TK_ARROW);
+    ast_append(ref_ref_u_rr, ast_from(u_ref_ref, TK_REF));
+    ast_append(ref_ref_u_rr, ast_dup(ref_u_rr));
+    EXPECT_EQ(DISPATCH_THIS_REF, cap_dispatch_this(ref_ref_u_rr, false));
+    ast_free_unattached(ref_ref_u_rr);
+
+    // `val->(ref->(C ref | D ref))` and `ref->(val->(C ref | D ref))` are both
+    // `val`, which needs each of the two left sides.
+    ast_t* val_ref_u_rr = ast_from(u_ref_ref, TK_ARROW);
+    ast_append(val_ref_u_rr, ast_from(u_ref_ref, TK_VAL));
+    ast_append(val_ref_u_rr, ast_dup(ref_u_rr));
+    EXPECT_EQ(DISPATCH_THIS_VAL, cap_dispatch_this(val_ref_u_rr, false));
+    ast_free_unattached(val_ref_u_rr);
+
+    ast_t* val_u_rr = ast_from(u_ref_ref, TK_ARROW);
+    ast_append(val_u_rr, ast_from(u_ref_ref, TK_VAL));
+    ast_append(val_u_rr, ast_dup(u_ref_ref));
+    ast_t* ref_val_u_rr = ast_from(u_ref_ref, TK_ARROW);
+    ast_append(ref_val_u_rr, ast_from(u_ref_ref, TK_REF));
+    ast_append(ref_val_u_rr, ast_dup(val_u_rr));
+    EXPECT_EQ(DISPATCH_THIS_VAL, cap_dispatch_this(ref_val_u_rr, false));
+    ast_free_unattached(ref_val_u_rr);
+
+    ast_t* isect_val_arrow = ast_from(u_ref_ref, TK_ISECTTYPE);
+    ast_append(isect_val_arrow, val_u_rr);
+    ast_append(isect_val_arrow, ast_dup(i2_box));
+    EXPECT_EQ(DISPATCH_THIS_VAL, cap_dispatch_this(isect_val_arrow, false));
+    ast_free_unattached(isect_val_arrow);
+
+    ast_t* dt_rr = ast_from(u_ref_ref, TK_DISPATCHTHIS);
+    ast_append(dt_rr, ast_dup(u_ref_ref));
+    ast_t* isect_dt_rr = ast_from(u_ref_ref, TK_ISECTTYPE);
+    ast_append(isect_dt_rr, dt_rr);
+    ast_append(isect_dt_rr, ast_dup(i2_box));
+    EXPECT_EQ(DISPATCH_THIS_REF, cap_dispatch_this(isect_dt_rr, false));
+    ast_free_unattached(isect_dt_rr);
+
+    // An intersection of concrete arrows, and of a dispatched `this` with a
+    // concrete member, both reduce.
+    ast_t* isect_arrows = ast_from(u_ref_ref, TK_ISECTTYPE);
+    ast_append(isect_arrows, ast_dup(ref_u_rr));
+    ast_append(isect_arrows, ref_u_rr);
+    EXPECT_EQ(DISPATCH_THIS_REF, cap_dispatch_this(isect_arrows, false));
+    ast_free_unattached(isect_arrows);
+
+    ast_t* dt_u = ast_from(u_ref_val, TK_DISPATCHTHIS);
+    ast_append(dt_u, ast_dup(u_ref_val));
+    ast_t* isect_dt = ast_from(u_ref_val, TK_ISECTTYPE);
+    ast_append(isect_dt, dt_u);
+    ast_append(isect_dt, ast_dup(i2_box));
+    EXPECT_EQ(DISPATCH_THIS_BOX, cap_dispatch_this(isect_dt, false));
+    ast_free_unattached(isect_dt);
+
+    // `viewpoint_dispatch_this` removes a repeated union member, so `(A | A)`
+    // gives `this(A)`.
+    ast_t* u_aa = ast_from(a_open, TK_UNIONTYPE);
+    ast_append(u_aa, ast_dup(a_open));
+    ast_append(u_aa, ast_dup(a_open));
+    ast_t* aa_dt = viewpoint_dispatch_this(u_aa, false, u_aa, &opt);
+    ASSERT_NE((void*)NULL, aa_dt);
+    ASSERT_EQ(TK_DISPATCHTHIS, ast_id(aa_dt));
+    EXPECT_EQ(TK_TYPEPARAMREF, ast_id(ast_child(aa_dt)));
+    ast_free_unattached(aa_dt);
+    ast_free_unattached(u_aa);
+
+    // A member that is a dispatched `this` of the other kind stays as it is,
+    // and one of the same kind gives its receiver to the union.
+    ast_t* kept_a = ast_from(a_open, TK_DISPATCHTHIS_KEPT);
+    ast_append(kept_a, ast_dup(a_open));
+    ast_t* u_kept = ast_from(a_open, TK_UNIONTYPE);
+    ast_append(u_kept, kept_a);
+    ast_append(u_kept, ast_dup(c_ref));
+    ast_t* kept_dt = viewpoint_dispatch_this(u_kept, false, u_kept, &opt);
+    ASSERT_NE((void*)NULL, kept_dt);
+    ASSERT_EQ(TK_DISPATCHTHIS, ast_id(kept_dt));
+    ASSERT_EQ(TK_UNIONTYPE, ast_id(ast_child(kept_dt)));
+    EXPECT_EQ(TK_DISPATCHTHIS_KEPT, ast_id(ast_child(ast_child(kept_dt))));
+    ast_free_unattached(kept_dt);
+    ast_free_unattached(u_kept);
+
+    ast_t* same_a = ast_from(a_open, TK_DISPATCHTHIS);
+    ast_append(same_a, ast_dup(a_open));
+    ast_t* u_same = ast_from(a_open, TK_UNIONTYPE);
+    ast_append(u_same, same_a);
+    ast_append(u_same, ast_dup(c_ref));
+    ast_t* same_dt = viewpoint_dispatch_this(u_same, false, u_same, &opt);
+    ASSERT_NE((void*)NULL, same_dt);
+    ASSERT_EQ(TK_DISPATCHTHIS, ast_id(same_dt));
+    ASSERT_EQ(TK_UNIONTYPE, ast_id(ast_child(same_dt)));
+    EXPECT_EQ(TK_TYPEPARAMREF, ast_id(ast_child(ast_child(same_dt))));
+    ast_free_unattached(same_dt);
+    ast_free_unattached(u_same);
+  }
 }

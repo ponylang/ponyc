@@ -344,6 +344,8 @@ static bool origin_is_concrete(ast_t* type, ast_t** param, pass_opt_t* opt)
     case TK_BOX:
     case TK_TAG:
     case TK_THISTYPE:
+    case TK_DISPATCHTHIS:
+    case TK_DISPATCHTHIS_KEPT:
       return true;
 
     case TK_NOMINAL:
@@ -3447,6 +3449,8 @@ static bool arrow_has_typeparam(ast_t* type)
     case TK_ISECTTYPE:
     case TK_TUPLETYPE:
     case TK_TYPEARGS:
+    case TK_DISPATCHTHIS:
+    case TK_DISPATCHTHIS_KEPT:
       for(ast_t* child = ast_child(type); child != NULL;
         child = ast_sibling(child))
       {

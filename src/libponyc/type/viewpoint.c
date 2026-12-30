@@ -9,6 +9,7 @@
 #include "typeparam.h"
 #include "written_type.h"
 #include "../ast/astbuild.h"
+#include "../pass/expr.h"
 #include "../pass/names.h"
 #include "../pass/traits.h"
 #include "../pkg/program.h"
@@ -124,6 +125,8 @@ bool viewpoint_left_side_ok(ast_t* arrow)
     case TK_NOMINAL:
     case TK_TAG:
     case TK_UNIONTYPE:
+    case TK_DISPATCHTHIS:
+    case TK_DISPATCHTHIS_KEPT:
       return !ast_arrow_has_unbuilt_left(arrow);
 
     case TK_TYPEALIASREF:
@@ -179,6 +182,8 @@ bool viewpoint_in_typeargs(ast_t* type)
       case TK_ISECTTYPE:
       case TK_TUPLETYPE:
       case TK_ARROW:
+      case TK_DISPATCHTHIS:
+      case TK_DISPATCHTHIS_KEPT:
         parent = ast_parent(parent);
         break;
 
@@ -2014,6 +2019,8 @@ static bool arrow_left_can_pass_mutable_impl(ast_t* left,
     case TK_NOMINAL:
     case TK_TYPEPARAMREF:
     case TK_ARROW:
+    case TK_DISPATCHTHIS:
+    case TK_DISPATCHTHIS_KEPT:
     {
       token_id caps[CAP_SPLIT_MAX];
       token_id ephs[CAP_SPLIT_MAX];
@@ -2098,6 +2105,8 @@ static bool arrow_left_forces_sendable(ast_t* left,
     case TK_NOMINAL:
     case TK_TYPEPARAMREF:
     case TK_ARROW:
+    case TK_DISPATCHTHIS:
+    case TK_DISPATCHTHIS_KEPT:
     {
       token_id caps[CAP_SPLIT_MAX];
       token_id ephs[CAP_SPLIT_MAX];
@@ -3867,7 +3876,7 @@ static void view_ctx_add_stored(ast_t* ctx, ast_t* stored, ast_t* gate,
 // bound of that side can then be one capability that stands for several.
 static bool side_is_view(ast_t* type)
 {
-  return (ast_id(type) == TK_ARROW) ||
+  return (ast_id(type) == TK_ARROW) || ast_is_dispatch_this(type) ||
     (((ast_id(type) == TK_NOMINAL) || (ast_id(type) == TK_TYPEPARAMREF)) &&
     cap_series_ends_in_view(type));
 }
@@ -4021,6 +4030,8 @@ static bool view_compacts(ast_t* l_type, ast_t* r_type, pass_opt_t* opt)
     case TK_NOMINAL:
     case TK_TYPEPARAMREF:
     case TK_ARROW:
+    case TK_DISPATCHTHIS:
+    case TK_DISPATCHTHIS_KEPT:
       if(side_is_view(l_type) || is_cap_set(type_cap(l_type)))
       {
         token_id caps[CAP_SPLIT_MAX];
@@ -4115,6 +4126,8 @@ static ast_t* view_leaf(ast_t* l_type, ast_t* r_type, pass_opt_t* opt)
     case TK_NOMINAL:
     case TK_TYPEPARAMREF:
     case TK_THISTYPE:
+    case TK_DISPATCHTHIS:
+    case TK_DISPATCHTHIS_KEPT:
     case TK_ARROW:
     case TK_ISO:
     case TK_TRN:
@@ -4159,7 +4172,8 @@ static ast_t* view_leaf(ast_t* l_type, ast_t* r_type, pass_opt_t* opt)
   {
     bool l_has_this = viewpoint_spine_contains_any_this(left);
 
-    if(l_has_this || viewpoint_spine_contains_any_this(r_type))
+    if(l_has_this || ast_is_dispatch_this(left) ||
+      viewpoint_spine_contains_any_this(r_type))
       return view_simplify_nested_arrow(left, r_type, arrow, l_has_this, opt);
 
     return arrow;
@@ -5033,6 +5047,8 @@ static bool arrow_left_is_simple_non_ephemeral(ast_t* left)
     case TK_BOX:
     case TK_TAG:
     case TK_THISTYPE:
+    case TK_DISPATCHTHIS:
+    case TK_DISPATCHTHIS_KEPT:
       ok = true;
       break;
 
@@ -5479,7 +5495,35 @@ typedef struct possible_caps_cache_t
   // Indexed by [with_mods ? 1 : 0][own_slot][enc_slot], where each slot is:
   // 0 = initial_this_cap, 1 = TK_REF, 2 = TK_VAL, 3 = TK_BOX.
   alias_memo_t* slots[2][4][4];
+  // Indexed by [kept ? 1 : 0][own_slot][enc_slot] for cap_dispatch_mask_eval.
+  alias_memo_t* dispatch_slots[2][4][4];
+  // Indexed by [own_slot][enc_slot] for intersection member caps in dispatch.
+  alias_memo_t* isect_slots[4][4];
 } possible_caps_cache_t;
+
+static void possible_caps_cache_free(possible_caps_cache_t* cache)
+{
+  if(!cache->used)
+    return;
+
+  for(int o = 0; o < 4; o++)
+  {
+    for(int e = 0; e < 4; e++)
+    {
+      for(int m = 0; m < 2; m++)
+      {
+        if(cache->slots[m][o][e] != NULL)
+          alias_memo_free(cache->slots[m][o][e]);
+
+        if(cache->dispatch_slots[m][o][e] != NULL)
+          alias_memo_free(cache->dispatch_slots[m][o][e]);
+      }
+
+      if(cache->isect_slots[o][e] != NULL)
+        alias_memo_free(cache->isect_slots[o][e]);
+    }
+  }
+}
 
 static bool arrow_possible_caps(ast_t* arrow, this_caps_t this_caps,
   const cap_member_t* start, bool with_mods, possible_caps_mode_t mode,
@@ -5494,6 +5538,19 @@ static bool possible_caps_rec(ast_t* type, this_caps_t this_caps,
 static bool possible_caps_impl(ast_t* type, token_id this_cap,
   const cap_member_t* start, bool with_mods, possible_caps_mode_t mode,
   const viewpoint_case_t* vcase, token_id* caps, token_id* ephs, int* count,
+  pass_opt_t* opt);
+
+static bool typeparam_can_be_union(ast_t* ref, possible_caps_mode_t mode);
+
+static ast_t* dispatch_this_identity_origin(ast_t* norm, bool kept,
+  possible_caps_mode_t mode, pass_opt_t* opt);
+
+static bool dispatch_this_possible_caps_mask_top(ast_t* recv, bool kept,
+  possible_caps_mode_t mode, uint8_t* out_mask, pass_opt_t* opt);
+
+static ast_t* type_with_declared_refs(ast_t* type);
+
+static bool type_simplify_unsatisfiable(ast_t* a, ast_t* b, bool exact_mode,
   pass_opt_t* opt);
 
 static bool arrow_mods_are_identity(ast_t* arrow, possible_caps_mode_t mode,
@@ -5646,6 +5703,8 @@ static bool varies_in(ast_t* type, const viewpoint_case_t* vcase,
     case TK_TUPLETYPE:
     case TK_UNIONTYPE:
     case TK_ISECTTYPE:
+    case TK_DISPATCHTHIS:
+    case TK_DISPATCHTHIS_KEPT:
       for(ast_t* child = ast_child(type); child != NULL;
         child = ast_sibling(child))
       {
@@ -5717,12 +5776,97 @@ static void settle_ctx(ast_t* arrow, pass_opt_t* opt)
     ast_free_unattached(ctx);
 }
 
+static ast_t* settle_arrows(ast_t* arrow, bool open, bool* rebuilt,
+  pass_opt_t* opt);
+
+static ast_t* settle_dispatch_recv(ast_t* recv, bool* rebuilt, pass_opt_t* opt)
+{
+  if(recv == NULL)
+    return NULL;
+
+  switch(ast_id(recv))
+  {
+    case TK_ARROW:
+    case TK_DISPATCHTHIS:
+    case TK_DISPATCHTHIS_KEPT:
+      return settle_arrows(recv, true, rebuilt, opt);
+
+    case TK_UNIONTYPE:
+    case TK_ISECTTYPE:
+    {
+      bool any_rebuilt = false;
+      ast_t* res = ast_from(recv, ast_id(recv));
+
+      for(ast_t* c = ast_child(recv); c != NULL; c = ast_sibling(c))
+      {
+        ast_t* sc = settle_dispatch_recv(c, &any_rebuilt, opt);
+
+        if(sc == NULL)
+        {
+          ast_free_unattached(res);
+          return NULL;
+        }
+
+        ast_append(res, sc);
+      }
+
+      if(any_rebuilt)
+      {
+        *rebuilt = true;
+        return res;
+      }
+
+      ast_free_unattached(res);
+      return ast_dup(recv);
+    }
+
+    default:
+      return ast_dup(recv);
+  }
+}
+
 // Sets `*rebuilt` only when re-adapting an arrow (which can replace an
 // iftype-narrowed left type parameter with its capability), not when
 // normalizing a recursive-alias arrow in place.
 static ast_t* settle_arrows(ast_t* arrow, bool open, bool* rebuilt,
   pass_opt_t* opt)
 {
+  if(ast_is_dispatch_this(arrow))
+  {
+    uint8_t mask = CAP_DISPATCH_MASK_NONE;
+    bool kept = ast_dispatch_this_kept(arrow);
+
+    if(dispatch_this_possible_caps_mask_top(ast_child(arrow), kept,
+      POSSIBLE_CAPS_EXACT, &mask, opt))
+    {
+      token_id single = cap_dispatch_mask_single(mask);
+
+      if(single != TK_NONE)
+      {
+        *rebuilt = true;
+        return ast_from(arrow, single);
+      }
+    }
+
+    bool child_rebuilt = false;
+    ast_t* settled_recv = settle_dispatch_recv(ast_child(arrow),
+      &child_rebuilt, opt);
+
+    if(settled_recv == NULL)
+      return NULL;
+
+    if(child_rebuilt)
+    {
+      *rebuilt = true;
+      ast_t* d = viewpoint_dispatch_this(settled_recv, kept, arrow, opt);
+      ast_free_unattached(settled_recv);
+      return (d != NULL) ? d : ast_dup(arrow);
+    }
+
+    ast_free_unattached(settled_recv);
+    return ast_dup(arrow);
+  }
+
   if(ast_id(arrow) != TK_ARROW)
     return ast_dup(arrow);
 
@@ -5835,6 +5979,8 @@ static void collect_varying(ast_t* type, viewpoint_case_t* vcase,
     case TK_TUPLETYPE:
     case TK_UNIONTYPE:
     case TK_ISECTTYPE:
+    case TK_DISPATCHTHIS:
+    case TK_DISPATCHTHIS_KEPT:
       for(ast_t* child = ast_child(type); child != NULL;
         child = ast_sibling(child))
         collect_varying(child, vcase, opt);
@@ -6331,6 +6477,34 @@ static ast_t* upper_from_sides(ast_t* type, const viewpoint_case_t* vcase,
       break;
     }
 
+    case TK_DISPATCHTHIS:
+    case TK_DISPATCHTHIS_KEPT:
+    {
+      token_id l_caps[CAP_SPLIT_MAX];
+      token_id l_ephs[CAP_SPLIT_MAX];
+      int l_count = 0;
+
+      if(!possible_caps_impl(left, TK_CAP_READ, NULL, true,
+        POSSIBLE_CAPS_EXACT, vcase, l_caps, l_ephs, &l_count, opt) ||
+        (l_count == 0))
+      {
+        if(r_right != right)
+          ast_free_unattached(r_right);
+
+        return NULL;
+      }
+
+      if(l_count == 1)
+      {
+        l_cap = l_caps[0];
+        l_eph = l_ephs[0];
+      } else {
+        l_cap = TK_BOX;
+        l_eph = TK_NONE;
+      }
+      break;
+    }
+
     case TK_ARROW:
     {
       ast_t* l_upper = viewpoint_upper_in(left, vcase, opt);
@@ -6543,6 +6717,8 @@ static ast_t* lower_from_sides(ast_t* type, const viewpoint_case_t* vcase,
       }
       /* fall through */
 
+    case TK_DISPATCHTHIS:
+    case TK_DISPATCHTHIS_KEPT:
     case TK_ARROW:
     {
       token_id l_caps[CAP_SPLIT_MAX];
@@ -6678,14 +6854,20 @@ ast_t* viewpoint_lower(ast_t* type, pass_opt_t* opt)
   return viewpoint_lower_in(type, NULL, opt);
 }
 
+static bool start_caps_match(token_id a, token_id b)
+{
+  return (a == b) || (is_cap_set(a) && is_cap_set(b));
+}
+
 static void replace_type_impl(ast_t** astp, ast_t* target, ast_t* with,
-  bool defer_arrow, bool match_this_polarity, pass_opt_t* opt);
+  bool defer_arrow, bool match_this_polarity, bool* changed, pass_opt_t* opt);
 
 typedef struct replace_env_t
 {
   ast_t* target;
   ast_t* with;
   bool match_binding;
+  bool* changed;
   pass_opt_t* opt;
 } replace_env_t;
 
@@ -6695,20 +6877,67 @@ static void replace_ctx_type(ast_t** typep, void* env)
 {
   replace_env_t* e = (replace_env_t*)env;
   replace_type_impl(typep, e->target, e->with, true, e->match_binding,
-    e->opt);
+    e->changed, e->opt);
+}
+
+static ast_t* apply_typeparam_member(ast_t* ast, ast_t* with_member,
+  ast_t* left_def, ast_t* left_root, pass_opt_t* opt)
+{
+  token_id eph = type_eph(ast);
+  ast_t* a_with = with_member;
+  bool has_series = !cap_series_empty(ast);
+  bool owns_eph = cap_series_owns_eph(ast);
+  bool defer_eph = has_series && (ast_id(with_member) == TK_TYPEPARAMREF);
+
+  if(!defer_eph)
+    a_with = apply_modifier(with_member, eph, opt);
+
+  if(a_with == with_member)
+    a_with = ast_dup(with_member);
+
+  if((ast_id(a_with) == TK_TYPEPARAMREF) &&
+    (typeparam_root((ast_t*)ast_data(a_with)) == left_root))
+    ast_setdata(a_with, left_def);
+
+  // The occurrence's recorded changes apply on top of the split. They stay
+  // recorded: with A as an iso^, `A!` is an iso, and that isn't the same as A
+  // when A is an iso. In `iftype A <: X iso^`, the constraint makes the second
+  // one an X iso^.
+  if(defer_eph)
+  {
+    bool replayed = cap_series_append(a_with, ast);
+
+    if(owns_eph)
+    {
+      if(!replayed)
+        type_set_eph(a_with, eph);
+    } else {
+      ast_t* mod_with = apply_modifier(a_with, eph, opt);
+
+      if(mod_with != a_with)
+      {
+        ast_free_unattached(a_with);
+        a_with = mod_with;
+      }
+    }
+  }
+
+  return a_with;
 }
 
 static void replace_type_impl(ast_t** astp, ast_t* target, ast_t* with,
-  bool defer_arrow, bool match_binding, pass_opt_t* opt)
+  bool defer_arrow, bool match_binding, bool* changed, pass_opt_t* opt)
 {
   ast_t* ast = *astp;
   ast_t* child = ast_child(ast);
+  bool child_changed = false;
 
   if(ast_id(ast) == TK_ARROW)
   {
     ast_t* left = child;
     ast_t* right = ast_sibling(left);
-    replace_type_impl(&left, target, with, false, match_binding, opt);
+    replace_type_impl(&left, target, with, false, match_binding,
+      &child_changed, opt);
 
     // A left side that this replaced, by substitution or by rebuilding an
     // inner arrow, is the compiler's. A left side copied unchanged stays
@@ -6720,9 +6949,10 @@ static void replace_type_impl(ast_t** astp, ast_t* target, ast_t* with,
     if(left != child)
       ast_arrow_mark_provenance(*astp);
 
-    replace_type_impl(&right, target, with, true, match_binding, opt);
+    replace_type_impl(&right, target, with, true, match_binding,
+      &child_changed, opt);
 
-    replace_env_t env = {target, with, match_binding, opt};
+    replace_env_t env = { target, with, match_binding, &child_changed, opt };
     viewpoint_ctx_each_type(ast, replace_ctx_type, &env);
   } else {
     bool child_defer = defer_arrow && viewpoint_defers_arrow_container(ast);
@@ -6730,18 +6960,24 @@ static void replace_type_impl(ast_t** astp, ast_t* target, ast_t* with,
     while(child != NULL)
     {
       bool was_arrow = (ast_id(child) == TK_ARROW);
-      replace_type_impl(&child, target, with, child_defer, match_binding, opt);
+      bool was_tp = (ast_id(child) == TK_TYPEPARAMREF);
+      replace_type_impl(&child, target, with, child_defer, match_binding,
+        &child_changed, opt);
 
-      if(was_arrow)
+      if(was_arrow || (was_tp && (ast_id(child) == TK_UNIONTYPE)))
         child = typeexpr_hoist_same_kind_child(child);
       child = ast_sibling(child);
     }
   }
 
+  if(child_changed && (changed != NULL))
+    *changed = true;
+
   ast_t* node_type = ast_type(ast);
 
   if(node_type != NULL)
-    replace_type_impl(&node_type, target, with, false, match_binding, opt);
+    replace_type_impl(&node_type, target, with, false, match_binding, changed,
+      opt);
 
   if(ast_id(ast) == ast_id(target))
   {
@@ -6751,7 +6987,27 @@ static void replace_type_impl(ast_t** astp, ast_t* target, ast_t* with,
         // Replace `this`.
         if(!match_binding ||
           (thistype_is_enclosing(ast) == thistype_is_enclosing(target)))
+        {
           ast_replace(astp, ast_dup(with));
+
+          if(changed != NULL)
+            *changed = true;
+
+          return;
+        }
+        break;
+
+      case TK_DISPATCHTHIS:
+      case TK_DISPATCHTHIS_KEPT:
+        if(type_assume_same(ast, target, true))
+        {
+          ast_replace(astp, ast_dup(with));
+
+          if(changed != NULL)
+            *changed = true;
+
+          return;
+        }
         break;
 
       case TK_TYPEPARAMREF:
@@ -6761,9 +7017,8 @@ static void replace_type_impl(ast_t** astp, ast_t* target, ast_t* with,
         // unchanged.
         ast_t* target_def = (ast_t*)ast_data(target);
         ast_t* left_def = (ast_t*)ast_data(ast);
-        token_id eph = type_eph(ast);
 
-        if((type_start_cap(ast) == type_start_cap(target)) &&
+        if(start_caps_match(type_start_cap(ast), type_start_cap(target)) &&
           (type_starts_with_pending_capset(ast) ==
             type_starts_with_pending_capset(target)))
         {
@@ -6771,45 +7026,29 @@ static void replace_type_impl(ast_t** astp, ast_t* target, ast_t* with,
 
           if(typeparam_root(target_def) == left_root)
           {
-            ast_t* a_with = with;
-            bool has_series = !cap_series_empty(ast);
-            bool owns_eph = cap_series_owns_eph(ast);
-            bool defer_eph = has_series && (ast_id(with) == TK_TYPEPARAMREF);
-
-            if(!defer_eph)
-              a_with = apply_modifier(with, eph, opt);
-
-            if(a_with == with)
-              a_with = ast_dup(with);
-
-            if((ast_id(a_with) == TK_TYPEPARAMREF) &&
-              (typeparam_root((ast_t*)ast_data(a_with)) == left_root))
-              ast_setdata(a_with, left_def);
-
-            // The occurrence's recorded changes apply on top of the split. They
-            // stay recorded: with A as an iso^, `A!` is an iso, and that isn't
-            // the same as A when A is an iso. In `iftype A <: X iso^`, the
-            // constraint makes the second one an X iso^.
-            if(defer_eph)
+            if(ast_id(with) == TK_UNIONTYPE)
             {
-              bool replayed = cap_series_append(a_with, ast);
+              ast_t* u = ast_from(ast, TK_UNIONTYPE);
 
-              if(owns_eph)
+              for(ast_t* m = ast_child(with); m != NULL; m = ast_sibling(m))
               {
-                if(!replayed)
-                  type_set_eph(a_with, eph);
-              } else {
-                ast_t* mod_with = apply_modifier(a_with, eph, opt);
-
-                if(mod_with != a_with)
-                {
-                  ast_free_unattached(a_with);
-                  a_with = mod_with;
-                }
+                ast_t* adj = apply_typeparam_member(ast, m, left_def,
+                  left_root, opt);
+                adj = ast_append(u, adj);
+                typeexpr_hoist_same_kind_child(adj);
               }
+
+              ast_replace(astp, u);
+            } else {
+              ast_t* a_with = apply_typeparam_member(ast, with, left_def,
+                left_root, opt);
+              ast_replace(astp, a_with);
             }
 
-            ast_replace(astp, a_with);
+            if(changed != NULL)
+              *changed = true;
+
+            return;
           }
         }
         break;
@@ -6818,16 +7057,29 @@ static void replace_type_impl(ast_t** astp, ast_t* target, ast_t* with,
       default:
         pony_assert(0);
     }
-  } else if((ast_id(ast) == TK_ARROW) && !defer_arrow) {
-    bool in_typeargs = viewpoint_in_typeargs(ast);
+  }
 
-    if(viewpoint_can_reduce_arrow_in(ast, in_typeargs))
+  if(ast_is_dispatch_this(ast))
+  {
+    if(child_changed && viewpoint_reduce_dispatch_this(astp, opt) &&
+      (changed != NULL))
+      *changed = true;
+  } else if((ast_id(ast) == TK_ARROW) && !defer_arrow) {
+    bool arrow_in_typeargs = viewpoint_in_typeargs(ast);
+
+    if(viewpoint_can_reduce_arrow_in(ast, arrow_in_typeargs))
     {
       // Recalculate outermost arrow types top-down.
-      ast_t* r_type = viewpoint_reduce(ast, ast_child(ast), in_typeargs, opt);
+      ast_t* r_type = viewpoint_reduce(ast, ast_child(ast), arrow_in_typeargs,
+        opt);
 
       if(r_type != NULL)
+      {
         ast_replace(astp, r_type);
+
+        if(changed != NULL)
+          *changed = true;
+      }
     }
   }
 }
@@ -6835,17 +7087,18 @@ static void replace_type_impl(ast_t** astp, ast_t* target, ast_t* with,
 static void replace_type(ast_t** astp, ast_t* target, ast_t* with,
   bool match_binding, pass_opt_t* opt)
 {
-  replace_type_impl(astp, target, with, false, match_binding, opt);
+  replace_type_impl(astp, target, with, false, match_binding, NULL, opt);
 }
 
 static ast_t* viewpoint_replace(ast_t* ast, ast_t* target, ast_t* with,
   bool duplicate, bool match_binding, pass_opt_t* opt)
 {
-  // Target is thistype or a typeparamref. With is a type (when replacing
-  // `this` in a reified method signature) or a single capability (when
-  // typechecking arrow types).
+  // Target is thistype, dispatch_this, or a typeparamref. With is a type (when
+  // replacing `this` in a reified method signature) or a single capability
+  // (when typechecking arrow types).
   pony_assert(
     (ast_id(target) == TK_THISTYPE) ||
+    ast_is_dispatch_this(target) ||
     (ast_id(target) == TK_TYPEPARAMREF));
 
   ast_t* r_ast;
@@ -6913,8 +7166,454 @@ static bool is_this_never_ref(ast_t* ref, pass_opt_t* opt)
     ast_checkflag(def, AST_FLAG_THIS_NEVER_REF);
 }
 
-ast_t* viewpoint_reifytypeparam(ast_t* type, ast_t* typeparamref,
-  pass_opt_t* opt)
+static bool type_contains_dispatch_this(ast_t* type);
+
+static void type_contains_dispatch_ctx(ast_t** typep, void* env)
+{
+  bool* found = (bool*)env;
+
+  if(!*found && type_contains_dispatch_this(*typep))
+    *found = true;
+}
+
+static bool type_contains_dispatch_this(ast_t* type)
+{
+  if(type == NULL)
+    return false;
+
+  if(ast_is_dispatch_this(type))
+    return true;
+
+  for(ast_t* c = ast_child(type); c != NULL; c = ast_sibling(c))
+  {
+    if(type_contains_dispatch_this(c))
+      return true;
+  }
+
+  if((ast_id(type) == TK_ARROW) && (ast_arrow_view_ctx(type) != NULL))
+  {
+    bool found = false;
+    viewpoint_ctx_each_type(type, type_contains_dispatch_ctx, &found);
+    return found;
+  }
+
+  return false;
+}
+
+static bool type_mentions_ref(ast_t* type, ast_t* ref);
+
+typedef struct mention_env_t
+{
+  ast_t* ref;
+  bool found;
+} mention_env_t;
+
+static void type_mentions_ref_ctx(ast_t** typep, void* env)
+{
+  mention_env_t* e = (mention_env_t*)env;
+
+  if(!e->found && type_mentions_ref(*typep, e->ref))
+    e->found = true;
+}
+
+static bool type_mentions_ref(ast_t* type, ast_t* ref)
+{
+  if(type == NULL)
+    return false;
+
+  if(ast_id(type) == TK_TYPEPARAMREF)
+  {
+    ast_t* d1 = (ast_t*)ast_data(type);
+    ast_t* d2 = (ast_t*)ast_data(ref);
+    return (d1 != NULL) && (d2 != NULL) &&
+      (typeparam_root(d1) == typeparam_root(d2)) &&
+      start_caps_match(type_start_cap(type), type_start_cap(ref));
+  }
+
+  for(ast_t* c = ast_child(type); c != NULL; c = ast_sibling(c))
+  {
+    if(type_mentions_ref(c, ref))
+      return true;
+  }
+
+  if((ast_id(type) == TK_ARROW) && (ast_arrow_view_ctx(type) != NULL))
+  {
+    mention_env_t env = { ref, false };
+    viewpoint_ctx_each_type(type, type_mentions_ref_ctx, &env);
+    return env.found;
+  }
+
+  return false;
+}
+
+#define DISPATCH_WITNESS_NODES_MAX 16
+#define DISPATCH_BOUNDED_PROBE_MAX 4
+
+typedef struct dispatch_collect_t
+{
+  ast_t* ref;
+  ast_t* nodes[DISPATCH_WITNESS_NODES_MAX];
+  int count;
+  bool overflow;
+} dispatch_collect_t;
+
+static void collect_dispatch_nodes_for_ref(ast_t* type, dispatch_collect_t* c);
+
+static void collect_dispatch_nodes_ctx(ast_t** typep, void* env)
+{
+  collect_dispatch_nodes_for_ref(*typep, (dispatch_collect_t*)env);
+}
+
+static void collect_dispatch_nodes_for_ref(ast_t* type, dispatch_collect_t* c)
+{
+  if((type == NULL) || c->overflow)
+    return;
+
+  if(ast_is_dispatch_this(type) && type_mentions_ref(ast_child(type), c->ref))
+  {
+    bool dup = false;
+
+    for(int i = 0; i < c->count; i++)
+    {
+      if((ast_id(c->nodes[i]) == ast_id(type)) &&
+        type_assume_same(c->nodes[i], type, true))
+      {
+        dup = true;
+        break;
+      }
+    }
+
+    if(!dup)
+    {
+      if(c->count >= DISPATCH_WITNESS_NODES_MAX)
+      {
+        c->overflow = true;
+        return;
+      }
+
+      c->nodes[c->count] = type;
+      c->count++;
+    }
+  }
+
+  for(ast_t* child = ast_child(type); (child != NULL) && !c->overflow;
+    child = ast_sibling(child))
+    collect_dispatch_nodes_for_ref(child, c);
+
+  if(!c->overflow && (ast_id(type) == TK_ARROW) &&
+    (ast_arrow_view_ctx(type) != NULL))
+    viewpoint_ctx_each_type(type, collect_dispatch_nodes_ctx, c);
+}
+
+static int bitmask_popcount(uint32_t m)
+{
+  int n = 0;
+
+  while(m != 0)
+  {
+    n += (int)(m & 1u);
+    m >>= 1;
+  }
+
+  return n;
+}
+
+// Enumerate all valid non-singleton capability bitmasks (size >= 2) ordered by
+// increasing size, failing closed via `*overflow = true` on budget exhaustion.
+static int collect_all_witness_subsets(const bool* legal,
+  const bool* other_legal, int count,
+  const uint8_t masks[][DISPATCH_WITNESS_NODES_MAX], const bool* is_direct,
+  int d_count, uint8_t* out_subsets, int max_out, bool* overflow)
+{
+  bool arm_ok[CAP_MEMBERS_MAX];
+
+  for(int j = 0; j < count; j++)
+  {
+    bool ok = other_legal[j];
+
+    for(int k = 0; ok && (k < d_count); k++)
+    {
+      if(is_direct[k] && (masks[j][k] == 0))
+        ok = false;
+    }
+
+    arm_ok[j] = ok;
+  }
+
+  int out_count = 0;
+  uint32_t limit = 1u << count;
+
+  for(int sz = 2; sz <= count; sz++)
+  {
+    for(uint32_t bits = 1; bits < limit; bits++)
+    {
+      if(bitmask_popcount(bits) != sz)
+        continue;
+
+      bool all_ok = true;
+      bool has_legal = false;
+
+      for(int j = 0; j < count; j++)
+      {
+        if((bits & (1u << j)) == 0)
+          continue;
+
+        if(!arm_ok[j])
+        {
+          all_ok = false;
+          break;
+        }
+
+        if(legal[j])
+          has_legal = true;
+      }
+
+      if(!all_ok || !has_legal)
+        continue;
+
+      if(out_count >= max_out)
+      {
+        *overflow = true;
+        return 0;
+      }
+
+      out_subsets[out_count++] = (uint8_t)bits;
+    }
+  }
+
+  return out_count;
+}
+
+static bool dispatch_recv_is_plain_ref(ast_t* recv, ast_t* ref)
+{
+  if((recv == NULL) || (ast_id(recv) != TK_TYPEPARAMREF))
+    return false;
+
+  ast_t* d1 = (ast_t*)ast_data(recv);
+  ast_t* d2 = (ast_t*)ast_data(ref);
+  return (d1 != NULL) && (d2 != NULL) &&
+    (typeparam_root(d1) == typeparam_root(d2)) &&
+    start_caps_match(type_start_cap(recv), type_start_cap(ref)) &&
+    cap_series_empty(recv) && (type_eph(recv) == TK_NONE);
+}
+
+static capset_t ref_caps_given(ast_t* ref, ast_t* other, capset_t given);
+static capset_t member_caps(ast_t* ref, cap_member_t member);
+static bool same_root(ast_t* a, ast_t* b);
+
+static void probe_node_with_bounded(ast_t* cur_recv, bool kept, ast_t* ref,
+  cap_member_t member, ast_t* const* bounded, int b_idx, int b_count,
+  uint8_t* acc, pass_opt_t* opt)
+{
+  if(b_idx == b_count)
+  {
+    uint8_t m = CAP_DISPATCH_MASK_NONE;
+
+    if(dispatch_this_possible_caps_mask_top(cur_recv, kept,
+      POSSIBLE_CAPS_EXACT, &m, opt))
+      *acc |= m;
+
+    return;
+  }
+
+  ast_t* bref = bounded[b_idx];
+  capset_t mapped = ref_caps_given(bref, ref, member_caps(ref, member));
+  cap_member_t lm[CAP_MEMBERS_MAX];
+  int l_count = capset_members(mapped, lm);
+
+  for(int j = 0; j < l_count; j++)
+  {
+    ast_t* l_tp = ast_dup(bref);
+    type_set_instance(l_tp, lm[j].cap, lm[j].eph);
+    ast_t* next_recv = viewpoint_replace(cur_recv, bref, l_tp, true, false,
+      opt);
+    ast_free_unattached(l_tp);
+    probe_node_with_bounded(next_recv, kept, ref, member, bounded, b_idx + 1,
+      b_count, acc, opt);
+    ast_free_unattached(next_recv);
+  }
+}
+
+static void probe_dispatch_masks(ast_t* ref, astlist_t* later_refs,
+  const cap_member_t* members, const bool* probe_legal, int count,
+  const dispatch_collect_t* dc,
+  uint8_t masks[][DISPATCH_WITNESS_NODES_MAX], bool* is_direct,
+  bool* probe_overflow, pass_opt_t* opt)
+{
+  memset(masks, 0, sizeof(uint8_t) * CAP_MEMBERS_MAX *
+    DISPATCH_WITNESS_NODES_MAX);
+  *probe_overflow = false;
+
+  if(dc->overflow)
+    return;
+
+  for(int k = 0; k < dc->count; k++)
+    is_direct[k] = type_mentions_ref(ast_child(dc->nodes[k]), ref);
+
+  for(int i = 0; i < count; i++)
+  {
+    if(!probe_legal[i])
+      continue;
+
+    ast_t* r_tp = NULL;
+
+    for(int k = 0; k < dc->count; k++)
+    {
+      // Only nodes that name `ref` directly constrain which arms can join.
+      if(!is_direct[k])
+        continue;
+
+      ast_t* d = dc->nodes[k];
+      ast_t* recv = ast_child(d);
+      bool kept = ast_dispatch_this_kept(d);
+
+      ast_t* bounded[DISPATCH_BOUNDED_PROBE_MAX];
+      int b_count = 0;
+
+      for(astlist_t* nr = later_refs; nr != NULL; nr = astlist_next(nr))
+      {
+        ast_t* later = astlist_data(nr);
+
+        if(same_root(ref, later) || !viewpoint_typeparam_bounds(ref, later) ||
+          !type_mentions_ref(recv, later))
+          continue;
+
+        bool seen = false;
+
+        for(int u = 0; u < b_count; u++)
+        {
+          if(same_root(bounded[u], later))
+          {
+            seen = true;
+            break;
+          }
+        }
+
+        if(seen)
+          continue;
+
+        if(b_count >= DISPATCH_BOUNDED_PROBE_MAX)
+        {
+          *probe_overflow = true;
+          ast_free_unattached(r_tp);
+          return;
+        }
+
+        bounded[b_count++] = later;
+      }
+
+      if((b_count == 0) && dispatch_recv_is_plain_ref(recv, ref))
+      {
+        masks[i][k] = cap_box_this_mask(members[i].cap, members[i].eph, kept);
+        continue;
+      }
+
+      if(r_tp == NULL)
+      {
+        r_tp = ast_dup(ref);
+        type_set_instance(r_tp, members[i].cap, members[i].eph);
+      }
+
+      ast_t* work_recv = viewpoint_replace(recv, ref, r_tp, true, false, opt);
+      uint8_t acc = CAP_DISPATCH_MASK_NONE;
+      probe_node_with_bounded(work_recv, kept, ref, members[i], bounded, 0,
+        b_count, &acc, opt);
+      masks[i][k] = acc;
+      ast_free_unattached(work_recv);
+    }
+
+    ast_free_unattached(r_tp);
+  }
+}
+
+static ast_t* detach_reify_defs(ast_t* tuple)
+{
+  if((tuple == NULL) || (ast_id(tuple) != TK_TUPLETYPE))
+    return NULL;
+
+  ast_t* defs = (ast_t*)ast_data(tuple);
+
+  if(defs != NULL)
+    ast_setdata(tuple, NULL);
+
+  return defs;
+}
+
+void viewpoint_reify_free(ast_t* r_a, ast_t* r_b)
+{
+  ast_t* defs_a = detach_reify_defs(r_a);
+  ast_t* defs_b = detach_reify_defs(r_b);
+
+  ast_free_unattached(r_a);
+  ast_free_unattached(r_b);
+
+  if(defs_a != NULL)
+  {
+    subtype_temp_typeparam_leave();
+    ast_free_unattached(defs_a);
+  }
+
+  if(defs_b != NULL)
+  {
+    subtype_temp_typeparam_leave();
+    ast_free_unattached(defs_b);
+  }
+}
+
+static ast_t* make_witness_arm_ref(ast_t* arm_def, ast_t* ref,
+  cap_member_t member)
+{
+  ast_t* arm_ref = ast_dup(ref);
+  ast_setdata(arm_ref, arm_def);
+  type_set_instance(arm_ref, member.cap, member.eph);
+  return arm_ref;
+}
+
+static ast_t* make_witness_arm_def_base(ast_t** witness_defs, ast_t* ref,
+  ast_t* con)
+{
+  ast_t* orig_def = (ast_t*)ast_data(ref);
+
+  if(*witness_defs == NULL)
+  {
+    subtype_temp_typeparam_enter();
+    *witness_defs = ast_from(ref, TK_TYPEPARAMS);
+  }
+
+  ast_t* arm_def = ast_from(orig_def, TK_TYPEPARAM);
+
+  if(ast_checkflag(orig_def, AST_FLAG_THIS_NEVER_REF))
+    ast_setflag(arm_def, AST_FLAG_THIS_NEVER_REF);
+
+  ast_append(arm_def, ast_dup(ast_child(orig_def)));
+  ast_append(arm_def, con);
+  ast_append(arm_def, ast_from(orig_def, TK_NONE));
+  ast_setdata(arm_def, arm_def);
+  ast_append(*witness_defs, arm_def);
+  return arm_def;
+}
+
+static ast_t* reifytypeparam_single_witness(ast_t** witness_defs, ast_t* ref,
+  const cap_member_t* members, int count, uint8_t subset)
+{
+  ast_t* u = ast_from(ref, TK_UNIONTYPE);
+
+  for(int j = 0; j < count; j++)
+  {
+    if((subset & (1u << j)) == 0)
+      continue;
+
+    ast_t* con = ast_dup(ref);
+    type_set_instance(con, members[j].cap, members[j].eph);
+    ast_t* arm_def = make_witness_arm_def_base(witness_defs, ref, con);
+    ast_append(u, make_witness_arm_ref(arm_def, ref, members[j]));
+  }
+
+  return u;
+}
+
+static bool reifytypeparam_pair_single(ast_t* a, ast_t* b, ast_t* typeparamref,
+  pass_opt_t* opt, ast_t** r_a, ast_t** r_b)
 {
   pony_assert(ast_id(typeparamref) == TK_TYPEPARAMREF);
 
@@ -6926,12 +7625,18 @@ ast_t* viewpoint_reifytypeparam(ast_t* type, ast_t* typeparamref,
   token_id cap = type_start_cap(typeparamref);
 
   if(!is_cap_set(cap))
-    return NULL;
+    return false;
 
   cap_member_t members[CAP_MEMBERS_MAX];
   int count = cap_members(cap, TK_NONE, members);
   count = keep_allowed_caps(typeparamref, members, count, false);
-  ast_t* tuple = ast_from(type, TK_TUPLETYPE);
+  bool legal[CAP_MEMBERS_MAX];
+  memset(legal, 0, sizeof(legal));
+  bool any_legal = false;
+
+  ast_t* tuple_a = ast_from(a, TK_TUPLETYPE);
+  ast_t* tuple_b = (b != NULL) ? ast_from(b, TK_TUPLETYPE) : NULL;
+  ast_t* witness_defs = NULL;
 
   for(int i = 0; i < count; i++)
   {
@@ -6939,8 +7644,95 @@ ast_t* viewpoint_reifytypeparam(ast_t* type, ast_t* typeparamref,
       is_this_never_ref(typeparamref, opt))
       continue;
 
-    ast_append(tuple, replace_typeparam(type, typeparamref, opt, members[i]));
+    legal[i] = true;
+    any_legal = true;
+    ast_append(tuple_a, replace_typeparam(a, typeparamref, opt, members[i]));
+
+    if(b != NULL)
+      ast_append(tuple_b, replace_typeparam(b, typeparamref, opt, members[i]));
   }
+
+  if(any_legal &&
+    (type_contains_dispatch_this(a) || type_contains_dispatch_this(b)) &&
+    typeparam_can_be_union(typeparamref, POSSIBLE_CAPS_EXACT))
+  {
+    dispatch_collect_t dc;
+    dc.ref = typeparamref;
+    dc.count = 0;
+    dc.overflow = false;
+    collect_dispatch_nodes_for_ref(a, &dc);
+
+    if(b != NULL)
+      collect_dispatch_nodes_for_ref(b, &dc);
+
+    if(dc.overflow)
+    {
+      ast_free_unattached(tuple_a);
+      ast_free_unattached(tuple_b);
+      return false;
+    }
+
+    if(dc.count > 0)
+    {
+      uint8_t masks[CAP_MEMBERS_MAX][DISPATCH_WITNESS_NODES_MAX];
+      bool is_direct[DISPATCH_WITNESS_NODES_MAX];
+      bool probe_overflow = false;
+      probe_dispatch_masks(typeparamref, NULL, members, legal, count, &dc,
+        masks, is_direct, &probe_overflow, opt);
+      uint8_t subsets[VIEWPOINT_POSSIBLE_CAPS_SPLIT_MAX];
+      bool overflow = probe_overflow;
+      int n_sub = 0;
+
+      if(!overflow)
+      {
+        n_sub = collect_all_witness_subsets(legal, legal, count, masks,
+          is_direct, dc.count, subsets, VIEWPOINT_POSSIBLE_CAPS_SPLIT_MAX,
+          &overflow);
+      }
+
+      if(overflow ||
+        ((int)ast_childcount(tuple_a) + n_sub >
+          VIEWPOINT_POSSIBLE_CAPS_SPLIT_MAX))
+      {
+        ast_free_unattached(tuple_a);
+        ast_free_unattached(tuple_b);
+        return false;
+      }
+
+      for(int w = 0; w < n_sub; w++)
+      {
+        ast_t* u = reifytypeparam_single_witness(&witness_defs, typeparamref,
+          members, count, subsets[w]);
+        ast_append(tuple_a, viewpoint_replace(a, typeparamref, u, true, false,
+          opt));
+
+        if(b != NULL)
+          ast_append(tuple_b, viewpoint_replace(b, typeparamref, u, true,
+            false, opt));
+
+        ast_free_unattached(u);
+      }
+    }
+  }
+
+  if(witness_defs != NULL)
+    ast_setdata(tuple_a, witness_defs);
+
+  *r_a = tuple_a;
+
+  if(r_b != NULL)
+    *r_b = tuple_b;
+
+  return true;
+}
+
+ast_t* viewpoint_reifytypeparam(ast_t* type, ast_t* typeparamref,
+  pass_opt_t* opt)
+{
+  ast_t* tuple = NULL;
+
+  if(!reifytypeparam_pair_single(type, NULL, typeparamref, opt, &tuple, NULL))
+    return NULL;
 
   return tuple;
 }
@@ -7102,8 +7894,8 @@ static int ref_starts(ast_t* ref, cap_member_t* members)
 
 typedef struct pair_split_t
 {
-  // The type parameters that are split. The first one is what the caller asked
-  // for, and each other one is linked to one before it.
+  // The type parameters that are split. Bounds are ordered before bounded
+  // parameters so witness unions propagate cleanly to linked dependents.
   astlist_t* refs;
 
   // The type parameters that the subtype and the supertype end in, or NULL.
@@ -7114,10 +7906,17 @@ typedef struct pair_split_t
   // different start capabilities.
   bool match_same_root;
 
+  // Whether `a` or `b` contains any TK_DISPATCHTHIS* node.
+  bool has_dispatch;
+
   // Maximum number of split steps to take, or 0 for unlimited.
   size_t split_limit;
   size_t split_count;
   bool split_exceeded;
+
+  // Lazily allocated TK_TYPEPARAMS owning synthetic witness arm definitions,
+  // created under `subtype_temp_typeparam_enter()` and attached to `r_a`.
+  ast_t* witness_defs;
 
   pass_opt_t* opt;
   ast_t* r_a;
@@ -7129,6 +7928,9 @@ typedef struct split_choice_t
 {
   ast_t* ref;
   capset_t caps;
+  int arm_count;
+  ast_t* arm_defs[CAP_MEMBERS_MAX];
+  cap_member_t arm_members[CAP_MEMBERS_MAX];
   struct split_choice_t* prev;
 } split_choice_t;
 
@@ -7252,7 +8054,20 @@ static bool check_refs_link(pair_split_t* s, ast_t* a, capset_t a_caps,
     a_caps = b_caps;
     b_caps = caps;
   } else if(!same_root(a, s->sub_end) || !same_root(b, s->super_end)) {
-    return check_fit;
+    if(!s->has_dispatch || same_root(a, b))
+      return check_fit;
+
+    if(viewpoint_typeparam_bounds(a, b) && !viewpoint_typeparam_bounds(b, a))
+    {
+      ast_t* ref = a;
+      a = b;
+      b = ref;
+      capset_t caps = a_caps;
+      a_caps = b_caps;
+      b_caps = caps;
+    } else if(!viewpoint_typeparam_bounds(b, a)) {
+      return check_fit;
+    }
   }
 
   linked = ref_caps_given(a, b, CAPSET_ANY_STAR) != CAPSET_NONE;
@@ -7400,6 +8215,218 @@ static void add_linked(pair_split_t* s, astlist_t* refs)
   }
 }
 
+static void find_cap_refs(ast_t* type, astlist_t** refs);
+
+static void find_cap_refs_in_ctx(ast_t** typep, void* env)
+{
+  find_cap_refs(*typep, (astlist_t**)env);
+}
+
+// Adds to `*refs` each type parameter in capability-affecting positions of
+// `type`.
+static void find_cap_refs(ast_t* type, astlist_t** refs)
+{
+  if(type == NULL)
+    return;
+
+  switch(ast_id(type))
+  {
+    case TK_TYPEPARAMREF:
+    {
+      cap_member_t members[CAP_MEMBERS_MAX];
+
+      if((ref_starts(type, members) == 0) ||
+        ref_list_contains_same(*refs, type))
+        return;
+
+      *refs = astlist_push(*refs, type);
+      return;
+    }
+
+    case TK_NOMINAL:
+      return;
+
+    case TK_ARROW:
+      find_cap_refs(ast_child(type), refs);
+      find_cap_refs(ast_childidx(type, 1), refs);
+      viewpoint_ctx_each_type(type, find_cap_refs_in_ctx, refs);
+      return;
+
+    case TK_TYPEALIASREF:
+    case TK_TYPEARGS:
+    case TK_UNIONTYPE:
+    case TK_ISECTTYPE:
+    case TK_DISPATCHTHIS:
+    case TK_DISPATCHTHIS_KEPT:
+      for(ast_t* child = ast_child(type); child != NULL;
+        child = ast_sibling(child))
+        find_cap_refs(child, refs);
+      return;
+
+    default:
+      return;
+  }
+}
+
+// Order `*refs` so any parameter `X` that bounds `Y` (`Y: X`, not mutual)
+// appears before `Y`, allowing witness unions on `X` to constrain `Y`'s arms.
+static void sort_refs_bounds_first(astlist_t** refs)
+{
+  ast_t* arr[32];
+  size_t n = 0;
+
+  for(astlist_t* p = *refs; p != NULL; p = astlist_next(p))
+  {
+    if(n >= (sizeof(arr) / sizeof(arr[0])))
+      return;
+
+    arr[n++] = astlist_data(p);
+  }
+
+  if(n < 2)
+    return;
+
+  astlist_t* sorted = NULL;
+  bool placed[32];
+  memset(placed, 0, sizeof(placed));
+
+  for(size_t step = 0; step < n; step++)
+  {
+    size_t pick = n;
+
+    for(size_t i = 0; i < n; i++)
+    {
+      if(placed[i])
+        continue;
+
+      bool blocked = false;
+
+      for(size_t j = 0; j < n; j++)
+      {
+        if((i == j) || placed[j])
+          continue;
+
+        if(!same_root(arr[j], arr[i]) &&
+          viewpoint_typeparam_bounds(arr[j], arr[i]) &&
+          !viewpoint_typeparam_bounds(arr[i], arr[j]))
+        {
+          blocked = true;
+          break;
+        }
+      }
+
+      if(!blocked)
+      {
+        pick = i;
+        break;
+      }
+    }
+
+    if(pick == n)
+    {
+      for(size_t i = 0; i < n; i++)
+      {
+        if(!placed[i])
+        {
+          pick = i;
+          break;
+        }
+      }
+    }
+
+    placed[pick] = true;
+    sorted = astlist_append(sorted, arr[pick]);
+  }
+
+  astlist_free(*refs);
+  *refs = sorted;
+}
+
+static bool prev_has_bounding_witness(ast_t* ref, split_choice_t* prev)
+{
+  for(split_choice_t* p = prev; p != NULL; p = p->prev)
+  {
+    if((p->arm_count > 0) && !same_root(p->ref, ref) &&
+      viewpoint_typeparam_bounds(p->ref, ref))
+      return true;
+  }
+
+  return false;
+}
+
+static ast_t* make_witness_arm_def(pair_split_t* s, ast_t* ref,
+  cap_member_t member, split_choice_t* prev)
+{
+  ast_t* con = ast_dup(ref);
+  type_set_instance(con, member.cap, member.eph);
+  capset_t m_caps = member_caps(ref, member);
+
+  for(split_choice_t* p = prev; p != NULL; p = p->prev)
+  {
+    if((p->arm_count == 0) || same_root(p->ref, ref) ||
+      !viewpoint_typeparam_bounds(p->ref, ref))
+      continue;
+
+    ast_t* bound_match = NULL;
+
+    for(int k = 0; k < p->arm_count; k++)
+    {
+      capset_t arm_caps = member_caps(p->ref, p->arm_members[k]);
+
+      if(!caps_fit(s, ref, m_caps, p->ref, arm_caps))
+        continue;
+
+      ast_t* arm_ref = make_witness_arm_ref(p->arm_defs[k], p->ref, member);
+
+      if(bound_match == NULL)
+      {
+        bound_match = arm_ref;
+      } else {
+        if(ast_id(bound_match) != TK_UNIONTYPE)
+        {
+          ast_t* u = ast_from(ref, TK_UNIONTYPE);
+          ast_append(u, bound_match);
+          bound_match = u;
+        }
+
+        ast_append(bound_match, arm_ref);
+      }
+    }
+
+    if(bound_match != NULL)
+    {
+      if(ast_id(con) != TK_ISECTTYPE)
+      {
+        ast_t* isect = ast_from(ref, TK_ISECTTYPE);
+        ast_append(isect, con);
+        con = isect;
+      }
+
+      ast_append(con, bound_match);
+    }
+  }
+
+  return make_witness_arm_def_base(&s->witness_defs, ref, con);
+}
+
+static bool witness_other_fits_prev(pair_split_t* s, ast_t* ref,
+  cap_member_t member, split_choice_t* prev)
+{
+  capset_t c = member_caps(ref, member);
+
+  for(split_choice_t* p = prev; p != NULL; p = p->prev)
+  {
+    if(!same_root(ref, p->ref) && viewpoint_typeparam_bounds(ref, p->ref) &&
+      !viewpoint_typeparam_bounds(p->ref, ref))
+      continue;
+
+    if(!caps_fit(s, ref, c, p->ref, p->caps))
+      return false;
+  }
+
+  return true;
+}
+
 // Appends (a, b) to the result for each combination of capabilities that the
 // type parameters in `refs` can have together with the ones in `prev`.
 static void split_pair(pair_split_t* s, astlist_t* refs, split_choice_t* prev,
@@ -7421,6 +8448,10 @@ static void split_pair(pair_split_t* s, astlist_t* refs, split_choice_t* prev,
   ast_t* ref = astlist_data(refs);
   cap_member_t members[CAP_MEMBERS_MAX];
   int count = ref_starts(ref, members);
+  bool legal[CAP_MEMBERS_MAX];
+  memset(legal, 0, sizeof(legal));
+  bool any_legal = false;
+  bool bound_by_witness = prev_has_bounding_witness(ref, prev);
 
   for(int i = 0; !s->split_exceeded && (i < count); i++)
   {
@@ -7428,7 +8459,11 @@ static void split_pair(pair_split_t* s, astlist_t* refs, split_choice_t* prev,
       is_this_never_ref(ref, s->opt))
       continue;
 
-    split_choice_t choice = {ref, member_caps(ref, members[i]), prev};
+    split_choice_t choice;
+    memset(&choice, 0, sizeof(choice));
+    choice.ref = ref;
+    choice.caps = member_caps(ref, members[i]);
+    choice.prev = prev;
     bool fits = true;
 
     for(split_choice_t* p = prev; fits && (p != NULL); p = p->prev)
@@ -7437,6 +8472,9 @@ static void split_pair(pair_split_t* s, astlist_t* refs, split_choice_t* prev,
     if(!fits)
       continue;
 
+    legal[i] = true;
+    any_legal = true;
+
     if((s->split_limit > 0) && (s->split_count >= s->split_limit))
     {
       s->split_exceeded = true;
@@ -7444,12 +8482,150 @@ static void split_pair(pair_split_t* s, astlist_t* refs, split_choice_t* prev,
     }
 
     s->split_count++;
-    ast_t* r_a = replace_typeparam(a, ref, s->opt, members[i]);
-    ast_t* r_b = (b != NULL) ? replace_typeparam(b, ref, s->opt, members[i]) :
-      NULL;
+    ast_t* r_a;
+    ast_t* r_b;
+
+    if(bound_by_witness)
+    {
+      ast_t* arm_def = make_witness_arm_def(s, ref, members[i], prev);
+      ast_t* arm_ref = make_witness_arm_ref(arm_def, ref, members[i]);
+      choice.arm_count = 1;
+      choice.arm_defs[0] = arm_def;
+      choice.arm_members[0] = members[i];
+      r_a = viewpoint_replace(a, ref, arm_ref, true, false, s->opt);
+      r_b = (b != NULL) ?
+        viewpoint_replace(b, ref, arm_ref, true, false, s->opt) : NULL;
+      ast_free_unattached(arm_ref);
+    } else {
+      r_a = replace_typeparam(a, ref, s->opt, members[i]);
+      r_b = (b != NULL) ? replace_typeparam(b, ref, s->opt, members[i]) : NULL;
+    }
+
     split_pair(s, astlist_next(refs), &choice, r_a, r_b);
     ast_free_unattached(r_a);
     ast_free_unattached(r_b);
+  }
+
+  if(s->has_dispatch && any_legal && !s->split_exceeded &&
+    typeparam_can_be_union(ref, POSSIBLE_CAPS_EXACT))
+  {
+    dispatch_collect_t dc;
+    dc.ref = ref;
+    dc.count = 0;
+    dc.overflow = false;
+    collect_dispatch_nodes_for_ref(a, &dc);
+
+    if(b != NULL)
+      collect_dispatch_nodes_for_ref(b, &dc);
+
+    for(astlist_t* nr = astlist_next(refs); !dc.overflow && (nr != NULL);
+      nr = astlist_next(nr))
+    {
+      ast_t* later = astlist_data(nr);
+
+      if(!same_root(ref, later) && viewpoint_typeparam_bounds(ref, later))
+      {
+        dc.ref = later;
+        collect_dispatch_nodes_for_ref(a, &dc);
+
+        if(b != NULL)
+          collect_dispatch_nodes_for_ref(b, &dc);
+      }
+    }
+
+    dc.ref = ref;
+
+    if(dc.overflow)
+    {
+      s->split_exceeded = true;
+      return;
+    }
+
+    if(dc.count > 0)
+    {
+      bool other_legal[CAP_MEMBERS_MAX];
+      bool probe_any[CAP_MEMBERS_MAX];
+
+      for(int i = 0; i < count; i++)
+      {
+        if((type_start_cap(ref) == TK_CAP_READ) &&
+          (members[i].cap == TK_REF) && is_this_never_ref(ref, s->opt))
+          other_legal[i] = false;
+        else
+          other_legal[i] = legal[i] ||
+            witness_other_fits_prev(s, ref, members[i], prev);
+
+        probe_any[i] = legal[i] || other_legal[i];
+      }
+
+      uint8_t masks[CAP_MEMBERS_MAX][DISPATCH_WITNESS_NODES_MAX];
+      bool is_direct[DISPATCH_WITNESS_NODES_MAX];
+      bool probe_overflow = false;
+      probe_dispatch_masks(ref, astlist_next(refs), members, probe_any, count,
+        &dc, masks, is_direct, &probe_overflow, s->opt);
+      uint8_t subsets[VIEWPOINT_POSSIBLE_CAPS_SPLIT_MAX];
+      bool overflow = probe_overflow;
+      int n_sub = 0;
+
+      if(!overflow)
+      {
+        n_sub = collect_all_witness_subsets(legal, other_legal, count, masks,
+          is_direct, dc.count, subsets, VIEWPOINT_POSSIBLE_CAPS_SPLIT_MAX,
+          &overflow);
+      }
+
+      if(overflow)
+      {
+        s->split_exceeded = true;
+        return;
+      }
+
+      for(int w = 0; !s->split_exceeded && (w < n_sub); w++)
+      {
+        if((s->split_limit > 0) && (s->split_count >= s->split_limit))
+        {
+          s->split_exceeded = true;
+          return;
+        }
+
+        s->split_count++;
+        split_choice_t choice;
+        memset(&choice, 0, sizeof(choice));
+        choice.ref = ref;
+        choice.prev = prev;
+        ast_t* u = ast_from(ref, TK_UNIONTYPE);
+
+        for(int j = 0; j < count; j++)
+        {
+          if((subsets[w] & (1u << j)) == 0)
+            continue;
+
+          ast_t* arm_def = make_witness_arm_def(s, ref, members[j], prev);
+          choice.caps |= member_caps(ref, members[j]);
+          choice.arm_defs[choice.arm_count] = arm_def;
+          choice.arm_members[choice.arm_count] = members[j];
+          choice.arm_count++;
+          ast_append(u, make_witness_arm_ref(arm_def, ref, members[j]));
+        }
+
+        ast_t* r_a = viewpoint_replace(a, ref, u, true, false, s->opt);
+        ast_t* r_b = (b != NULL) ?
+          viewpoint_replace(b, ref, u, true, false, s->opt) : NULL;
+        ast_free_unattached(u);
+        split_pair(s, astlist_next(refs), &choice, r_a, r_b);
+        ast_free_unattached(r_a);
+        ast_free_unattached(r_b);
+      }
+    }
+  }
+}
+
+static void attach_reify_defs(pair_split_t* s)
+{
+  if((s->witness_defs != NULL) && (s->r_a != NULL))
+  {
+    ast_setdata(s->r_a, s->witness_defs);
+    s->witness_defs = NULL;
   }
 }
 
@@ -7473,7 +8649,9 @@ bool viewpoint_reifytypeparam_pair(ast_t* a, ast_t* b, ast_t* typeparamref,
   if(ref_starts(typeparamref, members) == 0)
     return false;
 
-  pair_split_t s = {NULL, NULL, NULL, false, 0, 0, false, opt, NULL, NULL};
+  pair_split_t s = {
+    NULL, NULL, NULL, false, false, 0, 0, false, NULL, opt, NULL, NULL
+  };
   s.refs = astlist_push(NULL, typeparamref);
 
   if(sub != NULL)
@@ -7482,10 +8660,16 @@ bool viewpoint_reifytypeparam_pair(ast_t* a, ast_t* b, ast_t* typeparamref,
     s.super_end = end_typeparam((sub == a) ? b : a);
   }
 
+  s.has_dispatch = type_contains_dispatch_this(a) ||
+    type_contains_dispatch_this(b);
+
+  if(s.has_dispatch)
+    s.split_limit = VIEWPOINT_POSSIBLE_CAPS_SPLIT_MAX;
+
   // An X isn't a subtype of Y with `Y: X`, even if both always have the same
   // type argument. Without the links, an A->X isn't a subtype of Y either. A
   // union of the two would keep both if each was a subtype of the other.
-  if((s.sub_end == NULL) || (s.super_end == NULL) ||
+  if(s.has_dispatch || (s.sub_end == NULL) || (s.super_end == NULL) ||
     viewpoint_typeparam_bounds(s.super_end, s.sub_end))
   {
     astlist_t* found = NULL;
@@ -7505,19 +8689,27 @@ bool viewpoint_reifytypeparam_pair(ast_t* a, ast_t* b, ast_t* typeparamref,
 
   if(can_split)
   {
+    if(s.has_dispatch)
+      sort_refs_bounds_first(&s.refs);
+
     s.r_a = ast_from(a, TK_TUPLETYPE);
     s.r_b = (b != NULL) ? ast_from(b, TK_TUPLETYPE) : NULL;
     split_pair(&s, s.refs, NULL, a, b);
+    attach_reify_defs(&s);
 
-    if(ast_child(s.r_a) == NULL)
+    if(s.split_exceeded)
     {
+      viewpoint_reify_free(s.r_a, s.r_b);
+      s.r_a = NULL;
+      s.r_b = NULL;
+      can_split = false;
+    } else if(ast_child(s.r_a) == NULL) {
       // No type argument meets all the constraints.
-      ast_free_unattached(s.r_a);
-      ast_free_unattached(s.r_b);
-      s.r_a = viewpoint_reifytypeparam(a, typeparamref, opt);
-      s.r_b = (b != NULL) ? viewpoint_reifytypeparam(b, typeparamref, opt) :
-        NULL;
-      can_split = s.r_a != NULL;
+      viewpoint_reify_free(s.r_a, s.r_b);
+      s.r_a = NULL;
+      s.r_b = NULL;
+      can_split = reifytypeparam_pair_single(a, b, typeparamref, opt, &s.r_a,
+        (b != NULL) ? &s.r_b : NULL);
     }
   }
 
@@ -7646,6 +8838,142 @@ ast_t* viewpoint_reifythis(ast_t* type, pass_opt_t* opt)
   return viewpoint_reifythis_impl(type, false, false, opt);
 }
 
+ast_t* viewpoint_reifydispatch(ast_t* type, ast_t* dispatch_this,
+  pass_opt_t* opt)
+{
+  pony_assert(ast_is_dispatch_this(dispatch_this));
+  token_id caps[CAP_SPLIT_MAX];
+  token_id ephs[CAP_SPLIT_MAX];
+  int count = 0;
+
+  if(!viewpoint_possible_caps(dispatch_this, caps, ephs, &count, opt) ||
+    (count == 0))
+    return NULL;
+
+  ast_t* tuple = ast_from(type, TK_TUPLETYPE);
+
+  for(int i = 0; i < count; i++)
+  {
+    ast_t* cap_node = ast_from_bare_cap(dispatch_this, caps[i], ephs[i]);
+    ast_append(tuple, viewpoint_replace(type, dispatch_this, cap_node, true,
+      false, opt));
+    ast_free_unattached(cap_node);
+  }
+
+  return tuple;
+}
+
+static uint8_t type_contains_thistype_seen(ast_t* type, uint8_t stop_mask,
+  alias_memo_t** seen);
+
+typedef struct corr_env_t
+{
+  ast_t* skip_origin;
+  uint8_t this_mask;
+  astlist_t* recv_refs;
+  pair_split_t* split_ctx;
+  bool correlated;
+} corr_env_t;
+
+static void check_correlated_outside(ast_t* node, corr_env_t* env);
+
+static void check_correlated_ctx(ast_t** typep, void* env)
+{
+  check_correlated_outside(*typep, (corr_env_t*)env);
+}
+
+static void check_correlated_outside(ast_t* node, corr_env_t* env)
+{
+  if((node == NULL) || env->correlated)
+    return;
+
+  if((ast_id(node) == ast_id(env->skip_origin)) &&
+    type_assume_same(node, env->skip_origin, true))
+    return;
+
+  if(ast_id(node) == TK_THISTYPE)
+  {
+    uint8_t bit = thistype_is_enclosing(node) ?
+      THIS_MASK_ENCLOSING : THIS_MASK_OWN;
+
+    if((env->this_mask & bit) != 0)
+      env->correlated = true;
+
+    return;
+  }
+
+  if(ast_id(node) == TK_TYPEPARAMREF)
+  {
+    for(astlist_t* p = env->recv_refs; p != NULL; p = astlist_next(p))
+    {
+      ast_t* r = astlist_data(p);
+
+      if(same_root(node, r) || refs_linked(env->split_ctx, node, r) ||
+        viewpoint_typeparam_bounds(node, r) ||
+        viewpoint_typeparam_bounds(r, node))
+      {
+        env->correlated = true;
+        return;
+      }
+    }
+
+    return;
+  }
+
+  for(ast_t* c = ast_child(node); (c != NULL) && !env->correlated;
+    c = ast_sibling(c))
+    check_correlated_outside(c, env);
+
+  if(!env->correlated && (ast_id(node) == TK_ARROW) &&
+    (ast_arrow_view_ctx(node) != NULL))
+    viewpoint_ctx_each_type(node, check_correlated_ctx, env);
+}
+
+static bool dispatch_origin_is_correlated(ast_t* origin, ast_t* a, ast_t* b,
+  uint8_t* out_this_mask, astlist_t** out_recv_refs, pass_opt_t* opt)
+{
+  ast_t* recv = ast_child(origin);
+  alias_memo_t* seen = NULL;
+  uint8_t direct_this_mask = type_contains_thistype_seen(recv, THIS_MASK_BOTH,
+    &seen);
+  alias_memo_free(seen);
+
+  astlist_t* recv_refs = NULL;
+  find_cap_refs(recv, &recv_refs);
+
+  *out_this_mask = direct_this_mask;
+  *out_recv_refs = recv_refs;
+
+  if((direct_this_mask == 0) && (recv_refs == NULL))
+    return false;
+
+  for(astlist_t* p = recv_refs; p != NULL; p = astlist_next(p))
+  {
+    ast_t* r1 = astlist_data(p);
+
+    for(astlist_t* q = astlist_next(p); q != NULL; q = astlist_next(q))
+    {
+      ast_t* r2 = astlist_data(q);
+
+      if(!same_root(r1, r2) &&
+        (viewpoint_typeparam_bounds(r1, r2) ||
+          viewpoint_typeparam_bounds(r2, r1)))
+        return true;
+    }
+  }
+
+  pair_split_t split_ctx = {
+    NULL, NULL, NULL, false, false, 0, 0, false, NULL, opt, NULL, NULL
+  };
+  corr_env_t env = { origin, direct_this_mask, recv_refs, &split_ctx, false };
+  check_correlated_outside(a, &env);
+
+  if(!env.correlated && (b != NULL))
+    check_correlated_outside(b, &env);
+
+  return env.correlated;
+}
+
 static bool reify_arrow_find(ast_t* test, ast_t* a, ast_t* b, ast_t* sub,
   ast_t** r_a, ast_t** r_b, bool left_only, pass_opt_t* opt)
 {
@@ -7662,6 +8990,98 @@ static bool reify_arrow_find(ast_t* test, ast_t* a, ast_t* b, ast_t* sub,
         if(r_b != NULL)
           *r_b = viewpoint_reifythis_impl(b, true, enc, opt);
         return true;
+      }
+
+      case TK_DISPATCHTHIS:
+      case TK_DISPATCHTHIS_KEPT:
+      {
+        token_id caps[CAP_SPLIT_MAX];
+        token_id ephs[CAP_SPLIT_MAX];
+        int count = 0;
+        uint8_t this_mask = 0;
+        astlist_t* refs = NULL;
+        bool have_scan = false;
+
+        if(viewpoint_possible_caps(left, caps, ephs, &count, opt) &&
+          (count > 0))
+        {
+          bool correlated = false;
+
+          if(count > 1)
+          {
+            correlated = dispatch_origin_is_correlated(left, a, b, &this_mask,
+              &refs, opt);
+            have_scan = true;
+          }
+
+          if((count == 1) || !correlated)
+          {
+            astlist_free(refs);
+            *r_a = ast_from(a, TK_TUPLETYPE);
+
+            if(r_b != NULL)
+              *r_b = ast_from(b, TK_TUPLETYPE);
+
+            for(int i = 0; i < count; i++)
+            {
+              ast_t* cap_node = ast_from_bare_cap(left, caps[i], ephs[i]);
+              ast_append(*r_a, viewpoint_replace(a, left, cap_node, true,
+                false, opt));
+
+              if(r_b != NULL)
+                ast_append(*r_b, viewpoint_replace(b, left, cap_node, true,
+                  false, opt));
+
+              ast_free_unattached(cap_node);
+            }
+
+            return true;
+          }
+        }
+
+        if(!have_scan)
+        {
+          ast_t* recv = ast_child(left);
+          alias_memo_t* seen = NULL;
+          this_mask = type_contains_thistype_seen(recv, THIS_MASK_BOTH, &seen);
+          alias_memo_free(seen);
+          find_cap_refs(recv, &refs);
+        }
+
+        if(this_mask != 0)
+        {
+          astlist_free(refs);
+          bool enc = (this_mask & THIS_MASK_OWN) == 0;
+          *r_a = viewpoint_reifythis_impl(a, true, enc, opt);
+
+          if(r_b != NULL)
+            *r_b = viewpoint_reifythis_impl(b, true, enc, opt);
+
+          return true;
+        }
+
+        for(int pass = 0; pass < 2; pass++)
+        {
+          bool want_constructable = (pass == 0);
+
+          for(astlist_t* p = refs; p != NULL; p = astlist_next(p))
+          {
+            ast_t* ref = astlist_data(p);
+            bool is_con = !typeparam_can_be_union(ref, POSSIBLE_CAPS_EXACT);
+
+            if(is_con != want_constructable)
+              continue;
+
+            if(viewpoint_reifytypeparam_pair(a, b, ref, sub, r_a, r_b, opt))
+            {
+              astlist_free(refs);
+              return true;
+            }
+          }
+        }
+
+        astlist_free(refs);
+        break;
       }
 
       case TK_TYPEPARAMREF:
@@ -7880,6 +9300,8 @@ static uint8_t type_contains_thistype_seen(ast_t* type, uint8_t stop_mask,
     case TK_UNIONTYPE:
     case TK_ISECTTYPE:
     case TK_TUPLETYPE:
+    case TK_DISPATCHTHIS:
+    case TK_DISPATCHTHIS_KEPT:
     {
       uint8_t mask = 0;
 
@@ -7969,6 +9391,8 @@ static bool type_spine_contains_any_this_seen(ast_t* type, alias_memo_t** seen)
     case TK_UNIONTYPE:
     case TK_ISECTTYPE:
     case TK_TUPLETYPE:
+    case TK_DISPATCHTHIS:
+    case TK_DISPATCHTHIS_KEPT:
       for(ast_t* child = ast_child(type); child != NULL;
         child = ast_sibling(child))
       {
@@ -8136,6 +9560,8 @@ static bool type_contains_restricted_this_seen(ast_t* type,
     case TK_ISECTTYPE:
     case TK_TUPLETYPE:
     case TK_TYPEARGS:
+    case TK_DISPATCHTHIS:
+    case TK_DISPATCHTHIS_KEPT:
       for(ast_t* child = ast_child(type); child != NULL;
         child = ast_sibling(child))
       {
@@ -8370,6 +9796,79 @@ static ast_t* viewpoint_simplify_in_type_impl(ast_t* type, bool defer_arrow,
       return rebuilt;
     }
 
+    case TK_DISPATCHTHIS:
+    case TK_DISPATCHTHIS_KEPT:
+    {
+      ast_t* recv = ast_child(type);
+      ast_t* s_recv = viewpoint_simplify_in_type_impl(recv, false,
+        in_typeargs, opt);
+      ast_t* cur = type;
+
+      if(s_recv != recv)
+      {
+        cur = ast_dup(type);
+        ast_t* c_recv = ast_child(cur);
+        ast_replace(&c_recv, s_recv);
+      }
+
+      bool kept = ast_dispatch_this_kept(cur);
+      uint8_t mask = CAP_DISPATCH_MASK_NONE;
+
+      if(dispatch_this_possible_caps_mask_top(ast_child(cur), kept,
+        POSSIBLE_CAPS_EXACT, &mask, opt))
+      {
+        token_id single = cap_dispatch_mask_single(mask);
+
+        if((single != TK_NONE) &&
+          !type_simplify_unsatisfiable(cur, NULL, true, opt))
+        {
+          ast_t* res = ast_from(cur, single);
+          ast_set_scope(res, ast_scope_parent(type));
+
+          if(cur != type)
+            ast_free_unattached(cur);
+
+          return res;
+        }
+      }
+
+      ast_t* id_origin = dispatch_this_identity_origin(ast_child(cur), kept,
+        POSSIBLE_CAPS_EXACT, opt);
+
+      if(id_origin != NULL)
+      {
+        if(!type_simplify_unsatisfiable(cur, NULL, true, opt))
+        {
+          ast_set_scope(id_origin, ast_scope_parent(type));
+
+          if(cur != type)
+            ast_free_unattached(cur);
+
+          return id_origin;
+        }
+
+        ast_free_unattached(id_origin);
+      }
+
+      if(cur != type)
+      {
+        ast_t* rebuilt = viewpoint_dispatch_this(ast_child(cur), kept, cur,
+          opt);
+
+        if((rebuilt != NULL) && !type_same_tree(rebuilt, cur))
+        {
+          ast_set_scope(rebuilt, ast_scope_parent(type));
+          ast_free_unattached(cur);
+          return rebuilt;
+        }
+
+        ast_free_unattached(rebuilt);
+        ast_set_scope(cur, ast_scope_parent(type));
+      }
+
+      return cur;
+    }
+
     case TK_UNIONTYPE:
     case TK_TUPLETYPE:
     case TK_TYPEARGS:
@@ -8433,6 +9932,8 @@ static bool type_has_view_ctx_seen(ast_t* type, alias_memo_t** seen)
     case TK_UNIONTYPE:
     case TK_ISECTTYPE:
     case TK_TUPLETYPE:
+    case TK_DISPATCHTHIS:
+    case TK_DISPATCHTHIS_KEPT:
       for(ast_t* child = ast_child(type); child != NULL;
         child = ast_sibling(child))
       {
@@ -8542,6 +10043,8 @@ static void collect_cap_refs(ast_t* type, astlist_t** refs, astlist_t** owned,
     case TK_UNIONTYPE:
     case TK_ISECTTYPE:
     case TK_TUPLETYPE:
+    case TK_DISPATCHTHIS:
+    case TK_DISPATCHTHIS_KEPT:
       for(ast_t* child = ast_child(type); child != NULL;
         child = ast_sibling(child))
         collect_cap_refs(child, refs, owned, seen);
@@ -8684,6 +10187,7 @@ static bool arrow_possible_caps_split_typeparams(ast_t* arrow,
     ref_list_add_narrowest(&all_refs, astlist_data(p));
 
   bool ok = false;
+  bool arrow_has_dispatch = type_contains_dispatch_this(arrow);
   astlist_t* visited_seeds = NULL;
 
   for(astlist_t* seed = all_refs; !*handled && (seed != NULL);
@@ -8699,7 +10203,8 @@ static bool arrow_possible_caps_split_typeparams(ast_t* arrow,
       continue;
 
     pair_split_t s = {
-      NULL, NULL, NULL, true, (size_t)*split_budget, 0, false, opt, NULL, NULL
+      NULL, NULL, NULL, true, arrow_has_dispatch, (size_t)*split_budget, 0,
+      false, NULL, opt, NULL, NULL
     };
     s.refs = astlist_push(NULL, seed_ref);
     add_linked(&s, all_refs);
@@ -8737,13 +10242,19 @@ static bool arrow_possible_caps_split_typeparams(ast_t* arrow,
     }
 
     ast_t* work_arrow = arrow_without_outer_mods(arrow, with_mods);
+    s.has_dispatch = type_contains_dispatch_this(work_arrow);
+
+    if(s.has_dispatch)
+      sort_refs_bounds_first(&s.refs);
+
     s.r_a = ast_from(work_arrow, TK_TUPLETYPE);
     split_pair(&s, s.refs, NULL, work_arrow, NULL);
+    attach_reify_defs(&s);
     astlist_free(s.refs);
 
     if(s.split_exceeded)
     {
-      ast_free_unattached(s.r_a);
+      viewpoint_reify_free(s.r_a, NULL);
 
       if(work_arrow != arrow)
         ast_free_unattached(work_arrow);
@@ -8759,7 +10270,7 @@ static bool arrow_possible_caps_split_typeparams(ast_t* arrow,
 
     if(ast_child(s.r_a) == NULL)
     {
-      ast_free_unattached(s.r_a);
+      viewpoint_reify_free(s.r_a, NULL);
 
       if(work_arrow != arrow)
         ast_free_unattached(work_arrow);
@@ -8782,7 +10293,7 @@ static bool arrow_possible_caps_split_typeparams(ast_t* arrow,
 
     if(!made_progress)
     {
-      ast_free_unattached(s.r_a);
+      viewpoint_reify_free(s.r_a, NULL);
 
       if(work_arrow != arrow)
         ast_free_unattached(work_arrow);
@@ -8795,6 +10306,17 @@ static bool arrow_possible_caps_split_typeparams(ast_t* arrow,
 
     *handled = true;
     ok = true;
+    bool has_temp_defs = ast_data(s.r_a) != NULL;
+    possible_caps_cache_t local_cache;
+    possible_caps_cache_t* use_cache = cache;
+
+    if(has_temp_defs)
+    {
+      local_cache.initial_this_cap = (cache != NULL) ?
+        cache->initial_this_cap : TK_CAP_READ;
+      local_cache.used = false;
+      use_cache = &local_cache;
+    }
 
     for(ast_t* one = ast_child(s.r_a); ok && (one != NULL);
       one = ast_sibling(one))
@@ -8802,10 +10324,13 @@ static bool arrow_possible_caps_split_typeparams(ast_t* arrow,
       // Outer mods were already removed on work_arrow when !with_mods; keep
       // any inner arrow's own mods active.
       ok = possible_caps_rec(one, this_caps, NULL, true, mode, NULL,
-        caps, ephs, count, split_budget, cache, opt);
+        caps, ephs, count, split_budget, use_cache, opt);
     }
 
-    ast_free_unattached(s.r_a);
+    if(has_temp_defs)
+      possible_caps_cache_free(&local_cache);
+
+    viewpoint_reify_free(s.r_a, NULL);
 
     if(work_arrow != arrow)
       ast_free_unattached(work_arrow);
@@ -9655,6 +11180,73 @@ ast_t* viewpoint_with_declared_typeparams(ast_t* type,
     viewpoint_decl_plain_cb, &env);
 }
 
+typedef struct tuple_decl_env_t
+{
+  pass_opt_t* opt;
+  bool can_be_tuple;
+} tuple_decl_env_t;
+
+static ast_t* tuple_decl_cb(ast_t* decl_type, void* env)
+{
+  tuple_decl_env_t* tc = (tuple_decl_env_t*)env;
+  tc->can_be_tuple = type_can_be_tuple(decl_type, tc->opt);
+  return NULL;
+}
+
+bool type_can_be_tuple_declared(ast_t* type, pass_opt_t* opt)
+{
+  tuple_decl_env_t tc = { opt, false };
+  viewpoint_with_declared_typeparams(type, NULL, NULL, tuple_decl_cb, &tc);
+  return tc.can_be_tuple;
+}
+
+typedef struct open_ref_env_t
+{
+  bool with_this;
+  bool found;
+} open_ref_env_t;
+
+static bool type_has_open_ref_rec(ast_t* type, open_ref_env_t* env);
+
+static void type_has_open_ref_ctx(ast_t** typep, void* raw_env)
+{
+  open_ref_env_t* env = (open_ref_env_t*)raw_env;
+
+  if(!env->found && type_has_open_ref_rec(*typep, env))
+    env->found = true;
+}
+
+static bool type_has_open_ref_rec(ast_t* type, open_ref_env_t* env)
+{
+  if(type == NULL)
+    return false;
+
+  if((ast_id(type) == TK_TYPEPARAMREF) ||
+    (env->with_this && (ast_id(type) == TK_THISTYPE)))
+    return true;
+
+  for(ast_t* child = ast_child(type); child != NULL;
+    child = ast_sibling(child))
+  {
+    if(type_has_open_ref_rec(child, env))
+      return true;
+  }
+
+  if((ast_id(type) == TK_ARROW) && (ast_arrow_view_ctx(type) != NULL))
+  {
+    viewpoint_ctx_each_type(type, type_has_open_ref_ctx, env);
+    return env->found;
+  }
+
+  return false;
+}
+
+bool type_has_open_ref(ast_t* type, bool with_this)
+{
+  open_ref_env_t env = { with_this, false };
+  return type_has_open_ref_rec(type, &env);
+}
+
 #define CAP_MEMO_BIT_OK ((uintptr_t)1 << 0)
 #define CAP_MEMO_BIT_FAIL ((uintptr_t)1 << 1)
 #define CAP_MEMO_PAIR_SHIFT 2
@@ -9747,6 +11339,17 @@ static int possible_caps_this_slot(token_id cap, token_id initial)
   return -1;
 }
 
+static void possible_caps_cache_init_slots(possible_caps_cache_t* cache)
+{
+  if(!cache->used)
+  {
+    memset(cache->slots, 0, sizeof(cache->slots));
+    memset(cache->dispatch_slots, 0, sizeof(cache->dispatch_slots));
+    memset(cache->isect_slots, 0, sizeof(cache->isect_slots));
+    cache->used = true;
+  }
+}
+
 static alias_memo_t** possible_caps_cache_slot(possible_caps_cache_t* cache,
   this_caps_t this_caps, bool with_mods)
 {
@@ -9761,13 +11364,452 @@ static alias_memo_t** possible_caps_cache_slot(possible_caps_cache_t* cache,
   if((own_slot < 0) || (enc_slot < 0))
     return NULL;
 
-  if(!cache->used)
+  possible_caps_cache_init_slots(cache);
+  return &cache->slots[with_mods ? 1 : 0][own_slot][enc_slot];
+}
+
+static alias_memo_t** dispatch_this_cache_slot(possible_caps_cache_t* cache,
+  this_caps_t this_caps, bool kept)
+{
+  if(cache == NULL)
+    return NULL;
+
+  int own_slot = possible_caps_this_slot(this_caps.cap[THIS_BINDING_OWN],
+    cache->initial_this_cap);
+  int enc_slot = possible_caps_this_slot(
+    this_caps.cap[THIS_BINDING_ENCLOSING], cache->initial_this_cap);
+
+  if((own_slot < 0) || (enc_slot < 0))
+    return NULL;
+
+  possible_caps_cache_init_slots(cache);
+  return &cache->dispatch_slots[kept ? 1 : 0][own_slot][enc_slot];
+}
+
+static alias_memo_t** isect_cache_slot(possible_caps_cache_t* cache,
+  this_caps_t this_caps)
+{
+  if(cache == NULL)
+    return NULL;
+
+  int own_slot = possible_caps_this_slot(this_caps.cap[THIS_BINDING_OWN],
+    cache->initial_this_cap);
+  int enc_slot = possible_caps_this_slot(
+    this_caps.cap[THIS_BINDING_ENCLOSING], cache->initial_this_cap);
+
+  if((own_slot < 0) || (enc_slot < 0))
+    return NULL;
+
+  possible_caps_cache_init_slots(cache);
+  return &cache->isect_slots[own_slot][enc_slot];
+}
+
+bool viewpoint_typeparam_can_be_union(ast_t* ref, bool declared_only)
+{
+  if((ref == NULL) || (ast_id(ref) != TK_TYPEPARAMREF))
+    return false;
+
+  if(ast_is_enclosing_this(ref))
+    return false;
+
+  ast_t* def = (ast_t*)ast_data(ref);
+
+  if(declared_only && (def != NULL))
   {
-    memset(cache->slots, 0, sizeof(cache->slots));
-    cache->used = true;
+    ast_t* decl = declared_typeparam_def(def);
+
+    if(decl != NULL)
+      def = decl;
   }
 
-  return &cache->slots[with_mods ? 1 : 0][own_slot][enc_slot];
+  if((def == NULL) || (ast_id(def) != TK_TYPEPARAM))
+    return true;
+
+  return !is_constructable(def);
+}
+
+static bool typeparam_can_be_union(ast_t* ref, possible_caps_mode_t mode)
+{
+  return viewpoint_typeparam_can_be_union(ref,
+    (mode == POSSIBLE_CAPS_DECLARED) ||
+    (mode == POSSIBLE_CAPS_DECLARED_SIMPLIFY));
+}
+
+static ast_t* find_shared_constructable_ref(ast_t* union_type,
+  possible_caps_mode_t mode)
+{
+  astlist_t* seen_once = NULL;
+  ast_t* shared = NULL;
+
+  for(ast_t* c = ast_child(union_type); (c != NULL) && (shared == NULL);
+    c = ast_sibling(c))
+  {
+    astlist_t* child_refs = NULL;
+    find_cap_refs(c, &child_refs);
+
+    for(astlist_t* p = child_refs; p != NULL; p = astlist_next(p))
+    {
+      ast_t* ref = astlist_data(p);
+
+      if(!is_cap_set(type_start_cap(ref)) || typeparam_can_be_union(ref, mode))
+        continue;
+
+      if(ref_list_contains_same(seen_once, ref))
+      {
+        shared = ref;
+        break;
+      }
+
+      seen_once = astlist_push(seen_once, ref);
+    }
+
+    astlist_free(child_refs);
+  }
+
+  astlist_free(seen_once);
+  return shared;
+}
+
+typedef struct vp_dispatch_ctx_t
+{
+  this_caps_t this_caps;
+  possible_caps_mode_t mode;
+  const viewpoint_case_t* vcase;
+  int* split_budget;
+  possible_caps_cache_t* cache;
+  uint8_t no_this_mask;
+  pass_opt_t* opt;
+} vp_dispatch_ctx_t;
+
+static bool vp_dispatch_leaf_caps(ast_t* node, token_id* caps, token_id* ephs,
+  int* count, void* ctx)
+{
+  vp_dispatch_ctx_t* vp = (vp_dispatch_ctx_t*)ctx;
+
+  if((ast_id(node) == TK_NOMINAL) && !is_bare_nominal(node) &&
+    !cap_series_ends_in_view(node) && !is_cap_set(type_cap(node)) &&
+    (type_cap(node) != TK_NONE))
+    return add_cap_pair(type_cap(node), type_eph(node), caps, ephs, count);
+
+  return possible_caps_rec(node, vp->this_caps, NULL, true, vp->mode,
+    vp->vcase, caps, ephs, count, vp->split_budget, vp->cache, vp->opt);
+}
+
+static bool vp_dispatch_tp_can_be_union(ast_t* ref, void* ctx)
+{
+  vp_dispatch_ctx_t* vp = (vp_dispatch_ctx_t*)ctx;
+  return typeparam_can_be_union(ref, vp->mode);
+}
+
+static bool vp_dispatch_can_be_tuple(ast_t* recv, void* ctx)
+{
+  vp_dispatch_ctx_t* vp = (vp_dispatch_ctx_t*)ctx;
+  return type_can_be_tuple(recv, vp->opt);
+}
+
+static alias_memo_t** vp_dispatch_memo_slot(bool kept, bool is_isect,
+  void* ctx)
+{
+  vp_dispatch_ctx_t* vp = (vp_dispatch_ctx_t*)ctx;
+
+  if(vp->vcase != NULL)
+    return NULL;
+
+  if(is_isect)
+    return isect_cache_slot(vp->cache, vp->this_caps);
+
+  return dispatch_this_cache_slot(vp->cache, vp->this_caps, kept);
+}
+
+static bool vp_dispatch_try_union_split(ast_t* union_node, bool kept,
+  cap_dispatch_frame_t* active, uint8_t* out_mask, bool* out_cycle,
+  bool* out_empty, bool* out_handled, void* ctx);
+
+static cap_dispatch_ops_t vp_dispatch_ops(vp_dispatch_ctx_t* vp)
+{
+  cap_dispatch_ops_t ops = {
+    vp_dispatch_leaf_caps,
+    vp_dispatch_tp_can_be_union,
+    vp_dispatch_can_be_tuple,
+    vp_dispatch_try_union_split,
+    vp_dispatch_memo_slot,
+    NULL,
+    NULL,
+    vp->mode == POSSIBLE_CAPS_SKIP_UNREADABLE,
+    vp
+  };
+  return ops;
+}
+
+static bool vp_dispatch_try_union_split(ast_t* union_node, bool kept,
+  cap_dispatch_frame_t* active, uint8_t* out_mask, bool* out_cycle,
+  bool* out_empty, bool* out_handled, void* ctx)
+{
+  vp_dispatch_ctx_t* vp = (vp_dispatch_ctx_t*)ctx;
+  *out_handled = false;
+
+  uint8_t next_no_this = vp->no_this_mask;
+  uint8_t want_this = 0;
+
+  if((vp->this_caps.cap[THIS_BINDING_OWN] == TK_CAP_READ) &&
+    ((vp->no_this_mask & THIS_MASK_OWN) == 0))
+    want_this |= THIS_MASK_OWN;
+
+  if((vp->this_caps.cap[THIS_BINDING_ENCLOSING] == TK_CAP_READ) &&
+    ((vp->no_this_mask & THIS_MASK_ENCLOSING) == 0))
+    want_this |= THIS_MASK_ENCLOSING;
+
+  if(want_this != 0)
+  {
+    alias_memo_t* seen = NULL;
+    uint8_t tmask = type_contains_thistype_seen(union_node, want_this, &seen);
+    alias_memo_free(seen);
+    next_no_this |= (uint8_t)(want_this & ~tmask);
+
+    for(int b = 0; b < THIS_BINDING_COUNT; b++)
+    {
+      uint8_t bit = (b == THIS_BINDING_OWN) ?
+        THIS_MASK_OWN : THIS_MASK_ENCLOSING;
+
+      if(((tmask & bit) != 0) && (vp->this_caps.cap[b] == TK_CAP_READ))
+      {
+        bool enc = (b == THIS_BINDING_ENCLOSING);
+        bool skip_ref = (vp->mode != POSSIBLE_CAPS_DECLARED) &&
+          (vp->mode != POSSIBLE_CAPS_WRITTEN) &&
+          !viewpoint_this_binding_can_be_ref(enc, vp->opt);
+        static const token_id tcaps[3] = { TK_REF, TK_VAL, TK_BOX };
+        uint8_t combined = CAP_DISPATCH_MASK_NONE;
+        bool any_valid = false;
+        bool any_empty = false;
+        bool any_cyc = false;
+
+        for(int i = 0; i < 3; i++)
+        {
+          if(skip_ref && (tcaps[i] == TK_REF))
+            continue;
+
+          vp_dispatch_ctx_t sub_vp = *vp;
+          sub_vp.this_caps.cap[b] = tcaps[i];
+          sub_vp.no_this_mask = next_no_this;
+          cap_dispatch_ops_t sub_ops = vp_dispatch_ops(&sub_vp);
+          uint8_t bm = CAP_DISPATCH_MASK_NONE;
+          bool bcyc = false;
+          bool bempty = false;
+
+          if(!cap_dispatch_mask_eval(union_node, kept, &sub_ops, active, &bm,
+            &bcyc, &bempty))
+          {
+            if(vp->mode == POSSIBLE_CAPS_SKIP_UNREADABLE)
+              continue;
+
+            *out_handled = true;
+            return false;
+          }
+
+          if(bcyc)
+          {
+            any_cyc = true;
+          } else if(bempty) {
+            any_empty = true;
+          } else {
+            combined |= bm;
+            any_valid = true;
+          }
+        }
+
+        *out_handled = true;
+
+        if(any_valid)
+        {
+          *out_mask = combined;
+          return combined != CAP_DISPATCH_MASK_NONE;
+        }
+
+        if(any_empty)
+        {
+          *out_empty = true;
+          return true;
+        }
+
+        if(any_cyc)
+        {
+          *out_cycle = true;
+          return true;
+        }
+
+        return false;
+      }
+    }
+  }
+
+  if(next_no_this != vp->no_this_mask)
+  {
+    vp_dispatch_ctx_t sub_vp = *vp;
+    sub_vp.no_this_mask = next_no_this;
+    cap_dispatch_ops_t sub_ops = vp_dispatch_ops(&sub_vp);
+    *out_handled = true;
+    return cap_dispatch_mask_eval(union_node, kept, &sub_ops, active, out_mask,
+      out_cycle, out_empty);
+  }
+
+  if((vp->mode != POSSIBLE_CAPS_WRITTEN) && (*vp->split_budget > 0))
+  {
+    ast_t* shared_ref = find_shared_constructable_ref(union_node, vp->mode);
+
+    if(shared_ref != NULL)
+    {
+      cap_member_t members[CAP_MEMBERS_MAX];
+      int m_count = cap_members(type_start_cap(shared_ref), TK_NONE, members);
+      bool declared_only = (vp->mode == POSSIBLE_CAPS_DECLARED) ||
+        (vp->mode == POSSIBLE_CAPS_DECLARED_SIMPLIFY);
+      m_count = keep_allowed_caps(shared_ref, members, m_count, declared_only);
+
+      if((m_count > 1) && (m_count <= *vp->split_budget))
+      {
+        *vp->split_budget -= m_count;
+        uint8_t combined = CAP_DISPATCH_MASK_NONE;
+        bool any_valid = false;
+        bool any_empty = false;
+        bool any_cyc = false;
+        bool skip_never_ref = (vp->mode != POSSIBLE_CAPS_DECLARED) &&
+          is_this_never_ref(shared_ref, vp->opt);
+
+        for(int i = 0; i < m_count; i++)
+        {
+          if(skip_never_ref && (members[i].cap == TK_REF))
+            continue;
+
+          ast_t* sub_u = replace_typeparam(union_node, shared_ref, vp->opt,
+            members[i]);
+          vp_dispatch_ctx_t sub_vp = *vp;
+          sub_vp.no_this_mask = next_no_this;
+          cap_dispatch_ops_t sub_ops = vp_dispatch_ops(&sub_vp);
+          uint8_t bm = CAP_DISPATCH_MASK_NONE;
+          bool bcyc = false;
+          bool bempty = false;
+          bool ok = cap_dispatch_mask_eval(sub_u, kept, &sub_ops, active, &bm,
+            &bcyc, &bempty);
+          ast_free_unattached(sub_u);
+
+          if(!ok)
+          {
+            if(vp->mode == POSSIBLE_CAPS_SKIP_UNREADABLE)
+              continue;
+
+            *out_handled = true;
+            return false;
+          }
+
+          if(bcyc)
+          {
+            any_cyc = true;
+          } else if(bempty) {
+            any_empty = true;
+          } else {
+            combined |= bm;
+            any_valid = true;
+          }
+        }
+
+        *out_handled = true;
+
+        if(any_valid)
+        {
+          *out_mask = combined;
+          return combined != CAP_DISPATCH_MASK_NONE;
+        }
+
+        if(any_empty)
+        {
+          *out_empty = true;
+          return true;
+        }
+
+        if(any_cyc)
+        {
+          *out_cycle = true;
+          return true;
+        }
+
+        return false;
+      }
+    }
+  }
+
+  return false;
+}
+
+static bool dispatch_this_possible_caps(ast_t* recv, bool kept,
+  this_caps_t this_caps, possible_caps_mode_t mode,
+  const viewpoint_case_t* vcase, token_id* caps, token_id* ephs, int* count,
+  int* split_budget, possible_caps_cache_t* cache, pass_opt_t* opt)
+{
+  ast_t* work_recv = ((mode == POSSIBLE_CAPS_DECLARED) ||
+    (mode == POSSIBLE_CAPS_WRITTEN)) ? type_with_declared_refs(recv) : recv;
+
+  uint8_t mask = CAP_DISPATCH_MASK_NONE;
+  bool cyc = false;
+  bool empty = false;
+  vp_dispatch_ctx_t vp = {
+    this_caps, mode, vcase, split_budget, cache, 0, opt
+  };
+  cap_dispatch_ops_t ops = vp_dispatch_ops(&vp);
+  bool ok = cap_dispatch_mask_eval(work_recv, kept, &ops, NULL, &mask, &cyc,
+    &empty) && !cyc && !empty && (mask != CAP_DISPATCH_MASK_NONE);
+
+  if(work_recv != recv)
+    ast_free_unattached(work_recv);
+
+  if(!ok)
+    return false;
+
+  if((mask & CAP_DISPATCH_MASK_REF) &&
+    !add_cap_pair(TK_REF, TK_NONE, caps, ephs, count))
+    return false;
+
+  if((mask & CAP_DISPATCH_MASK_VAL) &&
+    !add_cap_pair(TK_VAL, TK_NONE, caps, ephs, count))
+    return false;
+
+  if((mask & CAP_DISPATCH_MASK_BOX) &&
+    !add_cap_pair(TK_BOX, TK_NONE, caps, ephs, count))
+    return false;
+
+  return true;
+}
+
+static bool dispatch_this_possible_caps_mask_top(ast_t* recv, bool kept,
+  possible_caps_mode_t mode, uint8_t* out_mask, pass_opt_t* opt)
+{
+  *out_mask = CAP_DISPATCH_MASK_NONE;
+  ast_t* work_recv = ((mode == POSSIBLE_CAPS_DECLARED) ||
+    (mode == POSSIBLE_CAPS_DECLARED_SIMPLIFY) ||
+    (mode == POSSIBLE_CAPS_WRITTEN)) ? type_with_declared_refs(recv) : recv;
+
+  int split_budget = VIEWPOINT_POSSIBLE_CAPS_SPLIT_MAX;
+  possible_caps_cache_t cache;
+  cache.initial_this_cap = TK_CAP_READ;
+  cache.used = false;
+  this_caps_t this_caps = {{TK_CAP_READ, TK_CAP_READ}};
+  vp_dispatch_ctx_t vp = {
+    this_caps, mode, NULL, &split_budget, &cache, 0, opt
+  };
+  cap_dispatch_ops_t ops = vp_dispatch_ops(&vp);
+  uint8_t mask = CAP_DISPATCH_MASK_NONE;
+  bool cyc = false;
+  bool empty = false;
+  bool ok = cap_dispatch_mask_eval(work_recv, kept, &ops, NULL, &mask, &cyc,
+    &empty) && !cyc && !empty && (mask != CAP_DISPATCH_MASK_NONE);
+  possible_caps_cache_free(&cache);
+
+  if(work_recv != recv)
+    ast_free_unattached(work_recv);
+
+  if(!ok)
+    return false;
+
+  *out_mask = mask;
+  return true;
 }
 
 // If `start` isn't NULL, the target of `type` starts from it rather than from
@@ -10027,6 +12069,12 @@ static bool possible_caps_rec(ast_t* type, this_caps_t this_caps,
       return arrow_possible_caps(type, this_caps, start, with_mods,
         mode, vcase, caps, ephs, count, split_budget, cache, opt);
 
+    case TK_DISPATCHTHIS:
+    case TK_DISPATCHTHIS_KEPT:
+      return dispatch_this_possible_caps(ast_child(type),
+        ast_dispatch_this_kept(type), this_caps, mode, vcase, caps, ephs,
+        count, split_budget, cache, opt);
+
     default: {}
   }
 
@@ -10080,6 +12128,8 @@ static bool type_has_narrowed_ref(ast_t* type)
     case TK_ISECTTYPE:
     case TK_TUPLETYPE:
     case TK_TYPEARGS:
+    case TK_DISPATCHTHIS:
+    case TK_DISPATCHTHIS_KEPT:
       for(ast_t* child = ast_child(type); child != NULL;
         child = ast_sibling(child))
       {
@@ -10149,6 +12199,8 @@ static void replace_narrowed_refs_inplace(ast_t** astp)
     case TK_ISECTTYPE:
     case TK_TUPLETYPE:
     case TK_TYPEARGS:
+    case TK_DISPATCHTHIS:
+    case TK_DISPATCHTHIS_KEPT:
       for(ast_t* child = ast_child(node); child != NULL;
         child = ast_sibling(child))
       {
@@ -10199,22 +12251,276 @@ static bool possible_caps_impl(ast_t* type, token_id this_cap,
   if(work_type != type)
     ast_free_unattached(work_type);
 
-  if(cache.used)
+  possible_caps_cache_free(&cache);
+  return ok;
+}
+
+static void add_dispatch_union_member(ast_t* u, ast_t* member, bool kept)
+{
+  if(ast_id(member) == TK_UNIONTYPE)
   {
-    for(int m = 0; m < 2; m++)
+    for(ast_t* c = ast_child(member); c != NULL; c = ast_sibling(c))
+      add_dispatch_union_member(u, c, kept);
+    return;
+  }
+
+  if(ast_is_dispatch_this(member) && (ast_dispatch_this_kept(member) == kept))
+  {
+    add_dispatch_union_member(u, ast_child(member), kept);
+    return;
+  }
+
+  for(ast_t* existing = ast_child(u); existing != NULL;
+    existing = ast_sibling(existing))
+  {
+    if(type_assume_same(existing, member, true))
+      return;
+  }
+
+  ast_append(u, ast_dup(member));
+}
+
+static ast_t* normalize_dispatch_receiver(ast_t* receiver, bool kept)
+{
+  if(ast_id(receiver) != TK_UNIONTYPE)
+    return receiver;
+
+  ast_t* u = ast_from(receiver, TK_UNIONTYPE);
+
+  for(ast_t* c = ast_child(receiver); c != NULL; c = ast_sibling(c))
+    add_dispatch_union_member(u, c, kept);
+
+  if(ast_childcount(u) == 1)
+  {
+    ast_t* norm = ast_take(ast_child(u));
+    ast_free_unattached(u);
+    return norm;
+  }
+
+  return u;
+}
+
+static bool dispatch_origin_all_read_caps(ast_t* origin,
+  possible_caps_mode_t mode, token_id* caps, int* count, pass_opt_t* opt)
+{
+  *count = 0;
+
+  if((ast_id(origin) == TK_THISTYPE) || ast_is_dispatch_this(origin))
+  {
+    caps[0] = TK_REF;
+    caps[1] = TK_VAL;
+    caps[2] = TK_BOX;
+    *count = 3;
+    return true;
+  }
+
+  if((ast_id(origin) == TK_TYPEPARAMREF) &&
+    !typeparam_can_be_union(origin, mode))
+  {
+    token_id d_caps[CAP_SPLIT_MAX];
+    token_id d_ephs[CAP_SPLIT_MAX];
+    int d_count = 0;
+
+    if(!possible_caps_impl(origin, TK_CAP_READ, NULL, true, mode, NULL,
+      d_caps, d_ephs, &d_count, opt) || (d_count == 0))
+      return false;
+
+    for(int i = 0; i < d_count; i++)
     {
-      for(int o = 0; o < 4; o++)
-      {
-        for(int e = 0; e < 4; e++)
-        {
-          if(cache.slots[m][o][e] != NULL)
-            alias_memo_free(cache.slots[m][o][e]);
-        }
-      }
+      token_id c = d_caps[i];
+      token_id e = d_ephs[i];
+      cap_aliasing(&c, &e);
+
+      if((e != TK_NONE) || ((c != TK_REF) && (c != TK_VAL) && (c != TK_BOX)))
+        return false;
+
+      caps[(*count)++] = c;
+    }
+
+    return *count > 0;
+  }
+
+  return false;
+}
+
+static ast_t* dispatch_this_identity_origin(ast_t* norm, bool kept,
+  possible_caps_mode_t mode, pass_opt_t* opt)
+{
+  if(ast_id(norm) == TK_TYPEPARAMREF)
+  {
+    token_id caps[CAP_SPLIT_MAX];
+    int count = 0;
+
+    if(dispatch_origin_all_read_caps(norm, mode, caps, &count, opt))
+      return ast_dup(norm);
+
+    return NULL;
+  }
+
+  if((ast_id(norm) != TK_ARROW) || !arrow_mods_empty(norm) ||
+    (ast_arrow_view_ctx(norm) != NULL))
+    return NULL;
+
+  AST_GET_CHILDREN(norm, a_left, a_right);
+  token_id r_cap = TK_NONE;
+  token_id r_eph = TK_NONE;
+
+  if(ast_id(a_right) == TK_NOMINAL)
+  {
+    if(is_bare_nominal(a_right) || cap_series_ends_in_view(a_right))
+      return NULL;
+
+    r_cap = type_cap(a_right);
+    r_eph = type_eph(a_right);
+    cap_aliasing(&r_cap, &r_eph);
+
+    if((r_cap == TK_NONE) || is_cap_set(r_cap))
+      return NULL;
+  } else {
+    return NULL;
+  }
+
+  token_id l_caps[CAP_SPLIT_MAX];
+  int l_count = 0;
+
+  if(!dispatch_origin_all_read_caps(a_left, mode, l_caps, &l_count, opt))
+    return NULL;
+
+  for(int i = 0; i < l_count; i++)
+  {
+    token_id c = r_cap;
+    token_id e = r_eph;
+
+    if(!cap_view_upper(l_caps[i], TK_NONE, &c, &e))
+      return NULL;
+
+    if(cap_box_this(c, e, kept) != l_caps[i])
+      return NULL;
+  }
+
+  return ast_dup(a_left);
+}
+
+ast_t* viewpoint_dispatch_this(ast_t* receiver, bool kept, ast_t* pos,
+  pass_opt_t* opt)
+{
+  if(receiver == NULL)
+    return NULL;
+
+  if(ast_is_dispatch_this(receiver))
+    return ast_dup(receiver);
+
+  if(pos == NULL)
+    pos = receiver;
+
+  if((ast_id(receiver) == TK_ARROW) && arrow_mods_empty(receiver) &&
+    (ast_arrow_view_ctx(receiver) == NULL))
+  {
+    AST_GET_CHILDREN(receiver, a_left, a_right);
+
+    if((ast_id(a_left) == TK_THISTYPE) && (ast_id(a_right) == TK_NOMINAL) &&
+      !is_bare_nominal(a_right) && !cap_series_ends_in_view(a_right))
+    {
+      token_id r_cap = type_cap(a_right);
+      token_id r_eph = type_eph(a_right);
+      cap_aliasing(&r_cap, &r_eph);
+
+      if(r_cap == TK_REF)
+        return ast_dup(a_left);
+
+      if(r_cap == TK_VAL)
+        return ast_from(pos, TK_VAL);
     }
   }
 
-  return ok;
+  switch(cap_dispatch_this(receiver, kept))
+  {
+    case DISPATCH_THIS_REF: return ast_from(pos, TK_REF);
+    case DISPATCH_THIS_VAL: return ast_from(pos, TK_VAL);
+    case DISPATCH_THIS_BOX: return ast_from(pos, TK_BOX);
+    case DISPATCH_THIS_UNDEFINED: return NULL;
+    case DISPATCH_THIS_OPEN: break;
+  }
+
+  ast_t* norm = normalize_dispatch_receiver(receiver, kept);
+
+  if(ast_is_dispatch_this(norm))
+    return (norm == receiver) ? ast_dup(norm) : norm;
+
+  uint8_t mask = CAP_DISPATCH_MASK_NONE;
+
+  if(dispatch_this_possible_caps_mask_top(norm, kept,
+    POSSIBLE_CAPS_DECLARED_SIMPLIFY, &mask, opt))
+  {
+    token_id fixed = cap_dispatch_mask_single(mask);
+
+    if(fixed != TK_NONE)
+    {
+      if(norm != receiver)
+        ast_free_unattached(norm);
+
+      return ast_from(pos, fixed);
+    }
+  }
+
+  ast_t* id_origin = dispatch_this_identity_origin(norm, kept,
+    POSSIBLE_CAPS_DECLARED, opt);
+
+  if(id_origin != NULL)
+  {
+    if(norm != receiver)
+      ast_free_unattached(norm);
+
+    return id_origin;
+  }
+
+  if(norm == receiver)
+    norm = ast_dup(receiver);
+
+  BUILD(d, pos,
+    NODE(kept ? TK_DISPATCHTHIS_KEPT : TK_DISPATCHTHIS, TREE(norm)));
+  return d;
+}
+
+bool viewpoint_reduce_dispatch_this(ast_t** astp, pass_opt_t* opt)
+{
+  ast_t* ast = *astp;
+  pony_assert(ast_is_dispatch_this(ast));
+
+  if((ast_nearest(ast, TK_ARROW) == NULL) &&
+    cap_dispatch_is_all_tag(ast_child(ast)))
+  {
+    ast_replace(astp, ast_from(ast, TK_TAG));
+    return true;
+  }
+
+  ast_t* r = viewpoint_dispatch_this(ast_child(ast),
+    ast_dispatch_this_kept(ast), ast, opt);
+  bool at_reach = (opt != NULL) && (opt->program_pass >= PASS_REACH);
+  bool closed_unreduced = at_reach && (r != NULL) &&
+    ast_is_dispatch_this(r) && !type_has_open_ref(ast_child(r), true);
+
+  if((r == NULL) || closed_unreduced)
+  {
+    ast_free_unattached(r);
+
+    if(at_reach)
+    {
+      ast_replace(astp, ast_from(ast, TK_BOX));
+      return true;
+    }
+
+    return false;
+  }
+
+  if(!type_same_tree(r, ast))
+  {
+    ast_replace(astp, r);
+    return true;
+  }
+
+  ast_free_unattached(r);
+  return false;
 }
 
 // True while a guard-solver unsatisfiability check is active; nested checks
@@ -10407,6 +12713,8 @@ static bool type_can_differ_in_exact_seen(ast_t* type, bool* has_tp,
     case TK_UNIONTYPE:
     case TK_ISECTTYPE:
     case TK_TUPLETYPE:
+    case TK_DISPATCHTHIS:
+    case TK_DISPATCHTHIS_KEPT:
       for(ast_t* child = ast_child(type); child != NULL;
         child = ast_sibling(child))
       {
@@ -10511,6 +12819,8 @@ static void walk_type_for_unsat(ast_t* type, unsat_walk_t* w)
     case TK_ISECTTYPE:
     case TK_TUPLETYPE:
     case TK_TYPEARGS:
+    case TK_DISPATCHTHIS:
+    case TK_DISPATCHTHIS_KEPT:
       for(ast_t* child = ast_child(type); child != NULL;
         child = ast_sibling(child))
         walk_type_for_unsat(child, w);
@@ -10950,6 +13260,8 @@ static bool origin_is_single_runtime_cap(ast_t* a)
     case TK_VAL:
     case TK_BOX:
     case TK_THISTYPE:
+    case TK_DISPATCHTHIS:
+    case TK_DISPATCHTHIS_KEPT:
       return true;
 
     case TK_NOMINAL:
@@ -10972,7 +13284,13 @@ static bool origin_is_single_runtime_cap(ast_t* a)
 
 static bool same_viewpoint_origin(ast_t* a, ast_t* b)
 {
-  return type_same_tree(a, b) && origin_is_single_runtime_cap(a);
+  if(!origin_is_single_runtime_cap(a))
+    return false;
+
+  if(ast_is_dispatch_this(a) && (ast_id(a) == ast_id(b)))
+    return type_assume_same(a, b, true);
+
+  return type_same_tree(a, b);
 }
 
 static bool view_origin_readable_any_step(ast_t* l_type, pass_opt_t* opt)
@@ -11192,7 +13510,8 @@ static ast_t* view_simplify_nested_arrow(ast_t* l_type, ast_t* r_type,
     (viewpoint_arrow_downgrade(r_type, opt) == VIEWPOINT_DOWNGRADE_NEVER);
   AST_GET_CHILDREN(r_type, r_left, r_right);
 
-  if(l_has_this && r_no_downgrade && same_viewpoint_origin(l_type, r_left) &&
+  if((l_has_this || ast_is_dispatch_this(l_type)) && r_no_downgrade &&
+    same_viewpoint_origin(l_type, r_left) &&
     view_origin_readable_any_step(l_type, opt))
   {
     ast_t* dup = ast_dup(r_type);
@@ -11822,118 +14141,6 @@ ast_t* viewpoint_arrow_join_target(ast_t* arrow, bool upper,
     return NULL;
 
   return join_target(arrow, caps, ephs, count, upper, map, kind, pos, changed);
-}
-
-// Whether a method with a box receiver can have `this` as each capability in
-// `to` when it is called on a value with any capability in `from`.
-static bool receiver_caps_covered(const cap_list_t* from,
-  const cap_list_t* to, bool kept)
-{
-  if((from->count > 0) && (to->count == 0))
-    return false;
-
-  for(int i = 0; i < from->count; i++)
-  {
-    token_id cap = from->caps[i];
-    token_id eph = from->ephs[i];
-    cap_aliasing(&cap, &eph);
-    bool isolated = (cap == TK_ISO) || (cap == TK_TRN);
-    bool used_up = !kept && (eph == TK_EPHEMERAL);
-
-    for(int j = 0; j < to->count; j++)
-    {
-      token_id to_cap = to->caps[j];
-      token_id to_eph = to->ephs[j];
-      cap_aliasing(&to_cap, &to_eph);
-
-      if((to_cap == TK_ISO) || (to_cap == TK_TRN) ||
-        ((to_cap == TK_TAG) && (cap != TK_TAG)))
-        return false;
-
-      // If the call does not consume an iso or trn, the object can still
-      // change afterward, so `this` cannot be `val`.
-      if(isolated ? (!used_up && (to_cap == TK_VAL)) :
-        !is_cap_sub_cap(cap, eph, to_cap, to_eph))
-        return false;
-
-      if((to_cap == TK_REF) && (cap_box_this(cap, eph, kept) != TK_REF))
-        return false;
-    }
-  }
-
-  return true;
-}
-
-typedef struct receiver_env_t
-{
-  bool kept;
-  pass_opt_t* opt;
-} receiver_env_t;
-
-static bool receiver_covered_in(ast_t* from, ast_t* to,
-  const viewpoint_case_t* vcase, void* env)
-{
-  receiver_env_t* e = (receiver_env_t*)env;
-  pass_opt_t* opt = e->opt;
-  cap_list_t from_caps;
-  cap_list_t to_caps;
-  from_caps.count = 0;
-  to_caps.count = 0;
-
-  // A view that can't be read has no values.
-  if(!possible_caps_impl(from, TK_CAP_READ, NULL, true,
-    POSSIBLE_CAPS_SKIP_UNREADABLE, vcase, from_caps.caps, from_caps.ephs,
-    &from_caps.count, opt))
-    return false;
-
-  if(from_caps.count == 0)
-    return true;
-
-  // When `from` is readable, `to` must stay readable as well.
-  if(!possible_caps_impl(to, TK_CAP_READ, NULL, true,
-    POSSIBLE_CAPS_EXACT, vcase, to_caps.caps, to_caps.ephs,
-    &to_caps.count, opt) || (to_caps.count == 0))
-    return false;
-
-  return receiver_caps_covered(&from_caps, &to_caps, e->kept);
-}
-
-// The most instantiations that viewpoint_receiver_covered checks. That is
-// enough for five #read type parameters or three #any ones.
-#define RECEIVER_CHECK_MAX 256
-
-static bool receiver_covered(ast_t* from, ast_t* to, size_t checks,
-  receiver_env_t* env)
-{
-  pass_opt_t* opt = env->opt;
-  ast_t* r_from = NULL;
-  ast_t* r_to = NULL;
-
-  if((ast_id(from) != TK_ARROW) ||
-    !viewpoint_reifyarrow_with(from, to, NULL, &r_from, &r_to, opt))
-    return viewpoint_every_case(from, to, receiver_covered_in, env, opt);
-
-  size_t count = ast_childcount(r_from);
-  bool ok = count <= checks;
-  ast_t* one_to = ast_child(r_to);
-
-  for(ast_t* one = ast_child(r_from); ok && (one != NULL);
-    one = ast_sibling(one))
-  {
-    ok = receiver_covered(one, one_to, checks / count, env);
-    one_to = ast_sibling(one_to);
-  }
-
-  ast_free_unattached(r_from);
-  ast_free_unattached(r_to);
-  return ok;
-}
-
-bool viewpoint_receiver_covered(ast_t* receiver, ast_t* to, bool kept,
-  pass_opt_t* opt)
-{
-  receiver_env_t env = {kept, opt};
-  return receiver_covered(receiver, to, RECEIVER_CHECK_MAX, &env);
 }
 
 ast_t* viewpoint_arrow_lub_target(ast_t* arrow, capentry_kind_t kind,

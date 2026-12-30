@@ -347,6 +347,10 @@ bool type_assume_same(ast_t* query, ast_t* stored, bool caps)
       return ast_checkflag(query, AST_FLAG_ENCLOSING_THIS) ==
         ast_checkflag(stored, AST_FLAG_ENCLOSING_THIS);
 
+    case TK_DISPATCHTHIS:
+    case TK_DISPATCHTHIS_KEPT:
+      return type_assume_same(ast_child(query), ast_child(stored), caps);
+
     default:
       return false;
   }

@@ -3413,7 +3413,7 @@ TEST_F(CapSeriesTest, CaseSplitViewedTypeParamPreservesPostViewEph)
   ASSERT_EQ(TK_VAL, type_cap(val_elem));
   ASSERT_EQ(TK_NONE, type_eph(val_elem));
 
-  ast_free_unattached(split);
+  viewpoint_reify_free(split, NULL);
   ast_free_unattached(viewed_aliased);
   ast_free_unattached(t_plain);
 
@@ -3439,7 +3439,7 @@ TEST_F(CapSeriesTest, CaseSplitViewedTypeParamPreservesPostViewEph)
   ASSERT_EQ(TK_NONE, type_eph(u_val_elem));
   ASSERT_TRUE(is_subtype(u_val_elem, type_of("hv"), NULL, &opt));
 
-  ast_free_unattached(u_split);
+  viewpoint_reify_free(u_split, NULL);
   ast_free_unattached(u_aliased);
   ast_free_unattached(u_viewed);
 }
@@ -3476,7 +3476,7 @@ TEST_F(CapSeriesTest, CaseSplitConversionEndingAliasedTypeParamRejected)
       ASSERT_EQ(expected_ephs[m], type_eph(elem));
     }
 
-    ast_free_unattached(split);
+    viewpoint_reify_free(split, NULL);
     ast_free_unattached(t);
   }
 

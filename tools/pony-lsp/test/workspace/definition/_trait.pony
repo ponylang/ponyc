@@ -52,3 +52,18 @@ primitive _DefDemo
 
   fun use_via_union(e: (_DefLeft | _DefRight)): U32 =>
     e.shared()
+
+class _DefOpenC
+  let _v: _DefLeft ref = _DefLeft
+  fun box item(): this->_DefLeft ref => _v
+
+class _DefOpenD
+  let _v: _DefLeft ref = _DefLeft
+  new val create() => None
+  fun box item(): this->_DefLeft ref => _v
+
+class _DefOpenUnion
+  let _c: _DefOpenC ref = _DefOpenC
+
+  fun box use_open(b: Bool): U32 =>
+    (if b then _c else _DefOpenD end).item().shared()

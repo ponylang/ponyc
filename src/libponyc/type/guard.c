@@ -327,6 +327,8 @@ static void bounds_unfold_aliases(ast_t* type)
     case TK_ISECTTYPE:
     case TK_TUPLETYPE:
     case TK_ARROW:
+    case TK_DISPATCHTHIS:
+    case TK_DISPATCHTHIS_KEPT:
     {
       ast_t* child = ast_child(type);
 
@@ -1068,6 +1070,8 @@ static bool is_type_closed_rec(ast_t* type, const alias_visit_t* visit,
     case TK_UNIONTYPE:
     case TK_ISECTTYPE:
     case TK_TUPLETYPE:
+    case TK_DISPATCHTHIS:
+    case TK_DISPATCHTHIS_KEPT:
     {
       for(ast_t* child = ast_child(type); child != NULL;
         child = ast_sibling(child))
@@ -1293,6 +1297,8 @@ static bool gcap_decode_into(const void* encoded, token_id* caps,
 typedef struct guard_caps_memo_t
 {
   alias_memo_t* seen;
+  alias_memo_t* dispatch_memo[2];
+  alias_memo_t* isect_memo;
   astlist_t* active_aliases;
   size_t* steps;
   size_t local_steps;
@@ -1334,6 +1340,90 @@ static ast_t* guard_capset_tp_constraint(ast_t* tp)
   return ast_childidx(tp, 1);
 }
 
+static bool guard_possible_caps_rec(ast_t* type, token_id* caps,
+  token_id* ephs, int* count, guard_caps_memo_t* memo, bool* hit_cycle,
+  bool declared_only, size_t* min_cycle_depth, exact_capset_ctx_t* ctx,
+  pass_opt_t* opt);
+
+typedef struct guard_dispatch_ctx_t
+{
+  guard_caps_memo_t* memo;
+  bool* hit_cycle;
+  bool declared_only;
+  size_t* min_cycle_depth;
+  exact_capset_ctx_t* ctx;
+  pass_opt_t* opt;
+  size_t cycle_epoch;
+} guard_dispatch_ctx_t;
+
+static bool guard_dispatch_tp_can_be_union(ast_t* ref, void* ctx)
+{
+  guard_dispatch_ctx_t* g = (guard_dispatch_ctx_t*)ctx;
+  return viewpoint_typeparam_can_be_union(ref, g->declared_only);
+}
+
+static bool guard_dispatch_can_be_tuple(ast_t* recv, void* ctx)
+{
+  guard_dispatch_ctx_t* g = (guard_dispatch_ctx_t*)ctx;
+
+  if(!g->declared_only)
+    return type_can_be_tuple(recv, g->opt);
+
+  return type_can_be_tuple_declared(recv, g->opt);
+}
+
+static bool guard_dispatch_step_ok(void* ctx)
+{
+  guard_dispatch_ctx_t* g = (guard_dispatch_ctx_t*)ctx;
+  return conj_step(g->memo->steps);
+}
+
+static alias_memo_t** guard_dispatch_memo_slot(bool kept, bool is_isect,
+  void* ctx)
+{
+  guard_dispatch_ctx_t* g = (guard_dispatch_ctx_t*)ctx;
+
+  if(is_isect)
+    return &g->memo->isect_memo;
+
+  return &g->memo->dispatch_memo[kept ? 1 : 0];
+}
+
+static size_t guard_dispatch_cycle_epoch(void* ctx)
+{
+  guard_dispatch_ctx_t* g = (guard_dispatch_ctx_t*)ctx;
+  return (*g->memo->steps > CONJ_WORK_LIMIT) ?
+    CAP_CYCLE_EPOCH_NO_MEMO : g->cycle_epoch;
+}
+
+static bool guard_dispatch_leaf_caps(ast_t* node, token_id* caps,
+  token_id* ephs, int* count, void* ctx)
+{
+  guard_dispatch_ctx_t* g = (guard_dispatch_ctx_t*)ctx;
+  bool sub_cyc = false;
+  size_t sub_tp = SIZE_MAX;
+
+  bool ok = guard_possible_caps_rec(node, caps, ephs, count, g->memo, &sub_cyc,
+    g->declared_only, (g->min_cycle_depth != NULL) ? &sub_tp : NULL, g->ctx,
+    g->opt);
+
+  if(sub_cyc)
+  {
+    g->cycle_epoch++;
+    *g->hit_cycle = true;
+  }
+
+  if((g->min_cycle_depth != NULL) && (sub_tp != SIZE_MAX))
+  {
+    g->cycle_epoch++;
+
+    if(sub_tp < *g->min_cycle_depth)
+      *g->min_cycle_depth = sub_tp;
+  }
+
+  return ok && (*count > 0);
+}
+
 // Enumerate possible (cap, eph) pairs for `type` into `caps`/`ephs`/`count`,
 // sharing `memo` across intersection and arrow subtrees so alias DAGs stay
 // linear. Set `*hit_cycle = true` when an active alias cycle is hit so
@@ -1371,6 +1461,52 @@ static bool guard_possible_caps_rec(ast_t* type, token_id* caps,
         if(!add_cap_pair(this_caps[i], TK_NONE, caps, ephs, count))
           return false;
       }
+
+      return true;
+    }
+
+    case TK_DISPATCHTHIS:
+    case TK_DISPATCHTHIS_KEPT:
+    {
+      ast_t* recv = ast_child(type);
+      guard_dispatch_ctx_t dctx = {
+        memo, hit_cycle, declared_only, min_cycle_depth, ctx, opt, 0
+      };
+      cap_dispatch_ops_t dops = {
+        guard_dispatch_leaf_caps,
+        guard_dispatch_tp_can_be_union,
+        guard_dispatch_can_be_tuple,
+        NULL,
+        guard_dispatch_memo_slot,
+        guard_dispatch_step_ok,
+        guard_dispatch_cycle_epoch,
+        false,
+        &dctx
+      };
+      uint8_t mask = CAP_DISPATCH_MASK_NONE;
+      bool cyc = false;
+      bool empty = false;
+
+      bool ok = cap_dispatch_mask_eval(recv, ast_dispatch_this_kept(type),
+        &dops, NULL, &mask, &cyc, &empty);
+
+      if(cyc)
+        *hit_cycle = true;
+
+      if(!ok || cyc || empty || (mask == CAP_DISPATCH_MASK_NONE))
+        return false;
+
+      if((mask & CAP_DISPATCH_MASK_REF) &&
+        !add_cap_pair(TK_REF, TK_NONE, caps, ephs, count))
+        return false;
+
+      if((mask & CAP_DISPATCH_MASK_VAL) &&
+        !add_cap_pair(TK_VAL, TK_NONE, caps, ephs, count))
+        return false;
+
+      if((mask & CAP_DISPATCH_MASK_BOX) &&
+        !add_cap_pair(TK_BOX, TK_NONE, caps, ephs, count))
+        return false;
 
       return true;
     }
@@ -1693,6 +1829,9 @@ static bool guard_possible_caps_ex(ast_t* type, token_id* caps, token_id* ephs,
 {
   guard_caps_memo_t memo;
   memo.seen = NULL;
+  memo.dispatch_memo[0] = NULL;
+  memo.dispatch_memo[1] = NULL;
+  memo.isect_memo = NULL;
   memo.active_aliases = NULL;
   memo.local_steps = 0;
   memo.steps = (ctx != NULL) ? exact_capset_ctx_steps(ctx) : &memo.local_steps;
@@ -1701,6 +1840,9 @@ static bool guard_possible_caps_ex(ast_t* type, token_id* caps, token_id* ephs,
     declared_only, min_cycle_depth, ctx, opt);
   pony_assert(memo.active_aliases == NULL);
   alias_memo_free(memo.seen);
+  alias_memo_free(memo.dispatch_memo[0]);
+  alias_memo_free(memo.dispatch_memo[1]);
+  alias_memo_free(memo.isect_memo);
   return ok;
 }
 
@@ -10500,6 +10642,18 @@ static void canonical_type_key(ast_t* type, printbuf_t* buf,
         ast_checkflag(type, AST_FLAG_ENCLOSING_THIS) ? 1 : 0);
       return;
 
+    case TK_DISPATCHTHIS:
+      printbuf(buf, "(D.");
+      canonical_type_key(ast_child(type), buf, ctx);
+      printbuf(buf, ")");
+      return;
+
+    case TK_DISPATCHTHIS_KEPT:
+      printbuf(buf, "(D.>");
+      canonical_type_key(ast_child(type), buf, ctx);
+      printbuf(buf, ")");
+      return;
+
     case TK_ISO:
     case TK_TRN:
     case TK_REF:
@@ -10862,6 +11016,10 @@ static bool canonical_types_equal_rec(ast_t* a, ast_t* b, size_t* budget)
     case TK_THISTYPE:
       return ast_checkflag(a, AST_FLAG_ENCLOSING_THIS) ==
         ast_checkflag(b, AST_FLAG_ENCLOSING_THIS);
+
+    case TK_DISPATCHTHIS:
+    case TK_DISPATCHTHIS_KEPT:
+      return canonical_types_equal_rec(ast_child(a), ast_child(b), budget);
 
     case TK_ARROW:
       return arrow_mods_equal(a, b) &&
@@ -13419,6 +13577,8 @@ static bool guard_can_stand_for(ast_t* a, ast_t* b)
     case TK_TYPEPARAMREF:
     case TK_UNIONTYPE:
     case TK_ISECTTYPE:
+    case TK_DISPATCHTHIS:
+    case TK_DISPATCHTHIS_KEPT:
       return false;
 
     case TK_ARROW:
@@ -14495,6 +14655,10 @@ static guard_rel_t guard_types_agree_rec(ast_t* a, ast_t* b,
     case TK_TRN:
       return (ast_bare_cap_eph(a) == ast_bare_cap_eph(b)) ?
         GUARD_REL_YES : GUARD_REL_NO;
+
+    case TK_DISPATCHTHIS:
+    case TK_DISPATCHTHIS_KEPT:
+      return guard_types_agree_rec(ast_child(a), ast_child(b), with, opt);
 
     default:
       // `this` or a capability as the left side of an arrow.
@@ -19302,6 +19466,8 @@ static void collect_forward_tps_in_type(ast_t* type, ast_vec_t* worklist,
     case TK_ISECTTYPE:
     case TK_TUPLETYPE:
     case TK_ARROW:
+    case TK_DISPATCHTHIS:
+    case TK_DISPATCHTHIS_KEPT:
     {
       for(ast_t* child = ast_child(type); child != NULL;
         child = ast_sibling(child))
@@ -19394,6 +19560,8 @@ static bool may_have_isect(ast_t* type)
     case TK_UNIONTYPE:
     case TK_TUPLETYPE:
     case TK_ARROW:
+    case TK_DISPATCHTHIS:
+    case TK_DISPATCHTHIS_KEPT:
     {
       for(ast_t* child = ast_child(type); child != NULL;
         child = ast_sibling(child))

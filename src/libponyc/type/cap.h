@@ -965,26 +965,178 @@ token_id cap_single(ast_t* type);
 token_id cap_box_this(token_id cap, token_id eph, bool kept);
 
 /**
- * The normalized concrete capability of `type`, with its ephemerality written
- * to `*eph` (`eph` must be non-NULL). Returns TK_NONE (and sets `*eph` to
- * TK_NONE) if `type` is a tuple (or intersection of only tuples), or is or
- * contains (in an intersection) a union, arrow, un-unfoldable alias, trailing
- * viewpoint, or open capability set.
+ * Bitmask of possible `this` capabilities (`ref`, `val`, `box`) for a `fun box`
+ * call.
  */
-token_id cap_dispatch_concrete(ast_t* type, token_id* eph);
+enum
+{
+  CAP_DISPATCH_MASK_NONE = 0,
+  CAP_DISPATCH_MASK_REF = 1 << 0,
+  CAP_DISPATCH_MASK_VAL = 1 << 1,
+  CAP_DISPATCH_MASK_BOX = 1 << 2
+};
+
+/**
+ * If `mask` has exactly one bit set, return its capability token (`TK_REF`,
+ * `TK_VAL`, or `TK_BOX`); otherwise return `TK_NONE`.
+ */
+static inline token_id cap_dispatch_mask_single(uint8_t mask)
+{
+  switch(mask)
+  {
+    case CAP_DISPATCH_MASK_REF: return TK_REF;
+    case CAP_DISPATCH_MASK_VAL: return TK_VAL;
+    case CAP_DISPATCH_MASK_BOX: return TK_BOX;
+    default: return TK_NONE;
+  }
+}
+
+/**
+ * Result of evaluating the dispatched `this` capability of a `fun box`
+ * receiver.
+ */
+typedef enum dispatch_this_t
+{
+  DISPATCH_THIS_REF,
+  DISPATCH_THIS_VAL,
+  DISPATCH_THIS_BOX,
+  DISPATCH_THIS_OPEN,
+  DISPATCH_THIS_UNDEFINED
+} dispatch_this_t;
+
+/**
+ * Single-bit CAP_DISPATCH_MASK_* for cap_box_this(cap, eph, kept), or
+ * CAP_DISPATCH_MASK_NONE when `cap` is not a concrete single capability.
+ */
+uint8_t cap_box_this_mask(token_id cap, token_id eph, bool kept);
+
+/**
+ * Pairwise union-merge join of two CAP_DISPATCH_MASK_* sets:
+ * `{d1 ⊔ d2 | d1 in m1, d2 in m2}` where `ref ⊔ ref = ref`, `val ⊔ val = val`,
+ * and every other pair joins to `box`.
+ */
+uint8_t cap_merge_this_masks(uint8_t m1, uint8_t m2);
+
+/**
+ * Evaluate the dispatched `this` capability for calling a `fun box` method on
+ * `type` (`kept` is true for `.>` and `~`). Returns DISPATCH_THIS_UNDEFINED
+ * for tuples, cyclic-only type aliases, or empty concrete intersections.
+ * Returns DISPATCH_THIS_OPEN for `NULL`, arrows with open/non-concrete sides
+ * or a view context, or types with an open receiver component. Returns
+ * DISPATCH_THIS_REF, DISPATCH_THIS_VAL, or DISPATCH_THIS_BOX otherwise
+ * (mapping `tag` to `box`, matching `cap_box_this`).
+ */
+dispatch_this_t cap_dispatch_this(ast_t* type, bool kept);
+
+/**
+ * Whether `type` is a concrete receiver whose capabilities are all `tag`
+ * (including `TK_TAG`, `C tag`, all-`tag` unions/intersections, and aliases
+ * unfolding to them).
+ */
+bool cap_dispatch_is_all_tag(ast_t* type);
+
+/**
+ * Callback returning whether `tp_ref` (a `TK_TYPEPARAMREF`) can be
+ * instantiated with a union type.
+ */
+typedef bool (*cap_tp_union_fn)(ast_t* tp_ref, void* ctx);
+
+/**
+ * Optional step-budget callback returning false when a work limit is reached.
+ */
+typedef bool (*cap_step_fn)(void* ctx);
+
+/**
+ * Callback enumerating possible `(cap, eph)` pairs for a leaf receiver node.
+ */
+typedef bool (*cap_leaf_caps_fn)(ast_t* node, token_id* caps, token_id* ephs,
+  int* count, void* ctx);
+
+typedef struct cap_dispatch_frame_t cap_dispatch_frame_t;
+
+/**
+ * Optional callback to handle a `TK_UNIONTYPE` via correlated splitting before
+ * falling back to pairwise union merging. Sets `*out_handled` to true when it
+ * handles `union_node`.
+ */
+typedef bool (*cap_union_split_fn)(ast_t* union_node, bool kept,
+  cap_dispatch_frame_t* active, uint8_t* out_mask, bool* out_cycle,
+  bool* out_empty, bool* out_handled, void* ctx);
+
+typedef struct alias_memo_t alias_memo_t;
+
+/**
+ * Optional callback returning an `alias_memo_t**` slot for memoizing
+ * `TK_TYPEALIASREF` results in `cap_dispatch_mask_eval` (`is_isect == false`)
+ * or its intersection member walker (`is_isect == true`).
+ */
+typedef alias_memo_t** (*cap_memo_slot_fn)(bool kept, bool is_isect,
+  void* ctx);
+
+/**
+ * Optional callback returning whether `recv` can be instantiated with a tuple
+ * type. Checked at `cap_dispatch_mask_eval` entry and on nested
+ * `TK_DISPATCHTHIS*` unwraps so tuple-admitting receivers fail closed.
+ */
+typedef bool (*cap_can_be_tuple_fn)(ast_t* recv, void* ctx);
+
+/**
+ * Sentinel returned by `cap_cycle_epoch_fn` to suppress alias memoization for
+ * the current call (for example when a caller's work budget is exhausted).
+ */
+#define CAP_CYCLE_EPOCH_NO_MEMO SIZE_MAX
+
+/**
+ * Optional callback returning a monotonically increasing epoch counter for
+ * caller-side cycle detection. Memoization is skipped when the epoch equals
+ * `CAP_CYCLE_EPOCH_NO_MEMO` or changes across an alias unfold.
+ */
+typedef size_t (*cap_cycle_epoch_fn)(void* ctx);
+
+typedef struct cap_dispatch_ops_t
+{
+  cap_leaf_caps_fn leaf_caps;
+  cap_tp_union_fn tp_can_be_union;
+  cap_can_be_tuple_fn can_be_tuple;
+  cap_union_split_fn try_union_split;
+  cap_memo_slot_fn memo_slot;
+  cap_step_fn step_ok;
+  cap_cycle_epoch_fn cycle_epoch;
+  bool skip_unreadable;
+  void* ctx;
+} cap_dispatch_ops_t;
+
+struct cap_dispatch_frame_t
+{
+  ast_t* ref;
+  bool hit_cycle;
+  struct cap_dispatch_frame_t* prev;
+};
+
+/**
+ * Evaluate the CAP_DISPATCH_MASK_* bitmask of possible `this` capabilities for
+ * calling a `fun box` method on `recv` (`kept` is true for `.>` and `~`).
+ * Sets `*out_cycle` when all paths hit an active alias cycle and `*out_empty`
+ * when an intersection has no compatible capability pair.
+ */
+bool cap_dispatch_mask_eval(ast_t* recv, bool kept,
+  const cap_dispatch_ops_t* ops, cap_dispatch_frame_t* active,
+  uint8_t* out_mask, bool* out_cycle, bool* out_empty);
 
 /**
  * The receiver capability that chooses which version of a method a call on
  * `type` runs. An object has no capability at runtime, so a union has one for
  * all its members: ref, val or box, the capability of `this` in a `fun box`
  * method. For another type it is the type's own capability; pass the
- * post-downcast `this` type for `fun box` calls.
+ * dispatched `this` type (from `lookup_receiver_this`, which may be a bare
+ * capability or `TK_DISPATCHTHIS*`) for `fun box` calls.
  *
  * TK_NONE for a tuple, and for a type whose capability isn't known before
- * reification: an arrow, or a union with a member that is an arrow or has a
- * capability set. But such a union gives box if its other members are enough to
- * make it box: one of them gives box, or two of them give different
- * capabilities. A type parameter with a capability set gives that set.
+ * reification: an arrow, an open `TK_DISPATCHTHIS*`, or a union with a member
+ * that is an arrow or has a capability set. But such a union gives box if its
+ * other members are enough to make it box: one of them gives box, or two of
+ * them give different capabilities. A type parameter with a capability set
+ * gives that set.
  */
 token_id cap_dispatch(ast_t* type);
 

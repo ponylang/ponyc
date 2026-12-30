@@ -190,6 +190,8 @@ static void scratch_append_u8(uint8_t v)
 //     distinct.
 //   - TK_THISTYPE: append a byte for AST_FLAG_ENCLOSING_THIS so own and
 //     enclosing `this` bindings stay distinct.
+//   - TK_DISPATCHTHIS / TK_DISPATCHTHIS_KEPT: token id plus recurse into the
+//     receiver child.
 //   - All other nodes (other cap leaves, TK_DONTCARETYPE, TK_FUNTYPE,
 //     TK_INFERTYPE, TK_ERRORTYPE, TK_NONE, etc.): id only. None of
 //     these nodes have subtype-relevant children, so the token id alone
@@ -348,6 +350,11 @@ static void fingerprint_node(ast_t* node)
 
     case TK_THISTYPE:
       scratch_append_u8(ast_checkflag(node, AST_FLAG_ENCLOSING_THIS) ? 1 : 0);
+      return;
+
+    case TK_DISPATCHTHIS:
+    case TK_DISPATCHTHIS_KEPT:
+      fingerprint_node(ast_child(node));
       return;
 
     default:

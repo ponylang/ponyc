@@ -997,7 +997,7 @@ TEST_F(ViewpointContextTest, TypeParamSplitSubstitutesContext)
     elem = ast_sibling(elem);
   }
 
-  ast_free_unattached(tuple);
+  viewpoint_reify_free(tuple, NULL);
   ast_free_unattached(copy);
   ast_free_unattached(arr);
 }

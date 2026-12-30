@@ -15,6 +15,38 @@ PONY_EXTERN_C_BEGIN
 ast_t* viewpoint_type(ast_t* l_type, ast_t* r_type, pass_opt_t* opt);
 
 /**
+ * Canonical constructor for the dispatched `this` capability of calling a
+ * `fun box` method on `receiver`. `kept` is true for receiver-retaining
+ * operations (`.>` chains and `~` partial applications).
+ *
+ * Returns a bare capability (`TK_REF`, `TK_VAL`, `TK_BOX`) for concrete or
+ * fixed-origin receivers, the inner origin (`TK_THISTYPE`, a
+ * non-union-admitting `TK_TYPEPARAMREF`, or an inner `TK_DISPATCHTHIS` /
+ * `TK_DISPATCHTHIS_KEPT`) when the dispatched capability is always identical
+ * to that origin, an open `TK_DISPATCHTHIS` / `TK_DISPATCHTHIS_KEPT` node
+ * otherwise, or NULL when the dispatched `this` capability is undefined (such
+ * as tuples, cyclic-only type aliases, or NULL).
+ */
+ast_t* viewpoint_dispatch_this(ast_t* receiver, bool kept, ast_t* pos,
+  pass_opt_t* opt);
+
+/**
+ * Re-evaluate and replace `*astp` (which must be a `TK_DISPATCHTHIS` or
+ * `TK_DISPATCHTHIS_KEPT` node) after substitution or child reduction.
+ * Reduces standalone all-`tag` concrete receivers (outside `TK_ARROW`) to
+ * `TK_TAG` and, at `PASS_REACH` or later, replaces undefined or unreduced
+ * closed receivers with `TK_BOX`. Returns true if `*astp` was replaced.
+ */
+bool viewpoint_reduce_dispatch_this(ast_t** astp, pass_opt_t* opt);
+
+/**
+ * Whether `ref` (a `TK_TYPEPARAMREF`) can be instantiated with a union type.
+ * When `declared_only` is true, checks the declared type parameter definition
+ * (preserving temporary definitions) rather than an `iftype`-narrowed one.
+ */
+bool viewpoint_typeparam_can_be_union(ast_t* ref, bool declared_only);
+
+/**
  * A function that viewpoint_ctx_each_type calls on each type in a view
  * context. `typep` points at a copy of the pointer to the type, not at the
  * context's own pointer. To replace the type, call `ast_replace(typep, ...)`.
@@ -247,17 +279,6 @@ ast_t* viewpoint_arrow_join_target(ast_t* arrow, bool upper,
   pass_opt_t* opt);
 
 /**
- * Whether `to` can be the type of `this` in a method with a box receiver that
- * is called on a value of type `receiver`, an arrow. For each instantiation,
- * `to` isn't an iso or a trn (nor a tag when the receiver isn't a tag), and it
- * is a supertype of the receiver or what an iso or a trn receiver can be in
- * such a method. `kept` is whether the call retains its receiver, as with `.>`
- * and `~`. Returns false if that takes too many checks.
- */
-bool viewpoint_receiver_covered(ast_t* receiver, ast_t* to, bool kept,
-  pass_opt_t* opt);
-
-/**
  * The innermost target of an arrow (unfolding type aliases along the arrow
  * chain), with the least upper bound of the capabilities the arrow can have,
  * recorded as a `kind` change at `pos`. NULL when those capabilities can't be
@@ -447,11 +468,11 @@ bool viewpoint_defers_arrow_container(ast_t* ast);
  * capability other than tag, `this`, a type parameter, or an alias that stands
  * for a type parameter (provided the alias's written body contains no
  * viewpoint, even if unfolding reduces it to a type parameter). The compiler
- * can also build a tag, a class type, a viewpoint, a union, or an alias for
- * one of the last three. A default type argument can put a union there, and
- * then the type argument that it comes from has an error. If the left side was
- * a viewpoint that the program wrote, and reducing it left a type parameter,
- * the result is true.
+ * can also build a tag, a class type, a viewpoint, a `TK_DISPATCHTHIS` or
+ * `TK_DISPATCHTHIS_KEPT` origin, a union, or an alias for one of those. A
+ * default type argument can put a union there, and then the type argument that
+ * it comes from has an error. If the left side was a viewpoint that the
+ * program wrote, and reducing it left a type parameter, the result is true.
  */
 bool viewpoint_left_side_ok(ast_t* arrow);
 
@@ -756,6 +777,19 @@ ast_t* viewpoint_with_declared_typeparams_ex(ast_t* type,
   viewpoint_declared_type_ex_t fn, void* fn_env);
 
 /**
+ * Like type_can_be_tuple, but reads each type parameter in `type` with its
+ * declared constraint instead of any `iftype` narrowing of it.
+ */
+bool type_can_be_tuple_declared(ast_t* type, pass_opt_t* opt);
+
+/**
+ * Whether `type` names a type parameter, or `this` if `with_this` is true.
+ * Unlike type_has_typeparamref, this also looks in the view context of each
+ * arrow in `type`.
+ */
+bool type_has_open_ref(ast_t* type, bool with_this);
+
+/**
  * Whether two arrows are the same type apart from their whole-type `!` and `^`
  * steps (arrow_mods), and can be read. If so, adds the capabilities that they
  * can have without those steps, as viewpoint_written_caps does. At each
@@ -795,6 +829,17 @@ bool viewpoint_possible_caps_this(ast_t* type, token_id this_cap,
  * Replace all instances of `this` with some type.
  */
 ast_t* viewpoint_replacethis(ast_t* ast, ast_t* with, bool duplicate,
+  pass_opt_t* opt);
+
+/**
+ * Split `type` over the possible capabilities of `dispatch_this`
+ * (`TK_DISPATCHTHIS` / `TK_DISPATCHTHIS_KEPT`), replacing every structurally
+ * equal occurrence of `dispatch_this` in `type` with each capability. Returns
+ * a TK_TUPLETYPE of the resulting branches, or NULL if possible capabilities
+ * cannot be listed. Free the returned tuple with
+ * `viewpoint_reify_free(tuple, NULL)`.
+ */
+ast_t* viewpoint_reifydispatch(ast_t* type, ast_t* dispatch_this,
   pass_opt_t* opt);
 
 /**
@@ -890,8 +935,8 @@ void mark_enclosing_this(ast_t* type);
  * Returns a tuple of `type` reified with each capability that `typeparamref`
  * can have, given its constraint and each enclosing iftype. If those rule out
  * every capability, uses each one in the set. The tuple can have one element.
- * Returns NULL if `typeparamref` doesn't start from a capability
- * set.
+ * Returns NULL if `typeparamref` doesn't start from a capability set. Free
+ * the returned tuple with `viewpoint_reify_free(tuple, NULL)`.
  */
 ast_t* viewpoint_reifytypeparam(ast_t* type, ast_t* typeparamref,
   pass_opt_t* opt);
@@ -909,11 +954,19 @@ ast_t* viewpoint_reifytypeparam(ast_t* type, ast_t* typeparamref,
  * a value of type X then says nothing about Y. So the two are set together only
  * if `sub` ends in Y and the other type ends in X.
  *
- * `b` and `r_b` can be NULL. Returns false if there is nothing to split. The
- * caller is responsible for freeing *r_a and *r_b.
+ * `b` and `r_b` can be NULL. Returns false if there is nothing to split. Free
+ * `*r_a` and `*r_b` with `viewpoint_reify_free(*r_a, *r_b)`.
  */
 bool viewpoint_reifytypeparam_pair(ast_t* a, ast_t* b, ast_t* typeparamref,
   ast_t* sub, ast_t** r_a, ast_t** r_b, pass_opt_t* opt);
+
+/**
+ * Free one or both tuples returned by `viewpoint_reify*`, releasing any
+ * temporary witness type-parameter definitions attached to them. Free the two
+ * tuples from a pair-splitting function together in one call, because the
+ * second can use witness definitions that the first owns.
+ */
+void viewpoint_reify_free(ast_t* r_a, ast_t* r_b);
 
 /**
  * Whether the type parameter that `bound` refers to is the one that `ref`
@@ -924,9 +977,10 @@ bool viewpoint_reifytypeparam_pair(ast_t* a, ast_t* b, ast_t* typeparamref,
 bool viewpoint_typeparam_bounds(ast_t* bound, ast_t* ref);
 
 /**
- * Reifies the first `this` or generic type parameter in an arrow type into a
- * tuple of types. Returns NULL if no element in the arrow needs reification.
- * The caller is responsible for freeing the returned tuple.
+ * Reifies the first `this`, `TK_DISPATCHTHIS*`, or generic type parameter in
+ * an arrow type into a tuple of types. Returns NULL if no element in the arrow
+ * needs reification. Free the returned tuple with
+ * `viewpoint_reify_free(tuple, NULL)`.
  */
 ast_t* viewpoint_reifyarrow(ast_t* type, pass_opt_t* opt);
 
@@ -934,27 +988,28 @@ ast_t* viewpoint_reifyarrow(ast_t* type, pass_opt_t* opt);
  * Like viewpoint_reifyarrow on `arrow`, and reifies `other`, which can be any
  * type, with the same split, so that each element of `r_other` goes with the
  * element of `r_arrow` at the same position. Returns false if `arrow` has
- * nothing to reify. `sub` is as for viewpoint_reifytypeparam_pair. The caller
- * is responsible for freeing *r_arrow and *r_other.
+ * nothing to reify. `sub` is as for viewpoint_reifytypeparam_pair. Free
+ * `*r_arrow` and `*r_other` with `viewpoint_reify_free(*r_arrow, *r_other)`.
  */
 bool viewpoint_reifyarrow_with(ast_t* arrow, ast_t* other, ast_t* sub,
   ast_t** r_arrow, ast_t** r_other, pass_opt_t* opt);
 
 /**
- * Reifies `a` and `b` in lockstep using the first `this` or capability-set
- * type parameter on a left side of `arrow` (leaving a final right-side type
- * parameter intact). Returns false if `arrow` has nothing to reify. The caller
- * is responsible for freeing *r_a and *r_b.
+ * Reifies `a` and `b` in lockstep using the first `this`, `TK_DISPATCHTHIS*`,
+ * or capability-set type parameter on a left side of `arrow` (leaving a final
+ * right-side type parameter intact). Returns false if `arrow` has nothing to
+ * reify. Free `*r_a` and `*r_b` with `viewpoint_reify_free(*r_a, *r_b)`.
  */
 bool viewpoint_reifyarrow_left_pair(ast_t* arrow, ast_t* a, ast_t* b,
   ast_t** r_a, ast_t** r_b, pass_opt_t* opt);
 
 /**
  * Reifies a pair of arrow types into tuples by scanning `a` for the first
- * `this` or generic type parameter and applying that expansion to both `a` and
- * `b`. Returns true if r_a and r_b are set to new reified tuples, or false if
- * `a` has no reifiable elements. `sub` is as for viewpoint_reifytypeparam_pair.
- * The caller is responsible for freeing *r_a and *r_b.
+ * `this`, `TK_DISPATCHTHIS*`, or generic type parameter and applying that
+ * expansion to both `a` and `b`. Returns true if r_a and r_b are set to new
+ * reified tuples, or false if `a` has no reifiable elements. `sub` is as for
+ * viewpoint_reifytypeparam_pair. Free `*r_a` and `*r_b` with
+ * `viewpoint_reify_free(*r_a, *r_b)`.
  */
 bool viewpoint_reifypair(ast_t* a, ast_t* b, ast_t* sub, ast_t** r_a,
   ast_t** r_b, pass_opt_t* opt);
@@ -968,7 +1023,8 @@ bool type_contains_any_this(ast_t* ast);
 
 /**
  * Returns a tuple of `type` with `this` replaced by `ref` (when `this` can be
- * `ref` in the current entity), `val` and `box`.
+ * `ref` in the current entity), `val` and `box`. Free the returned tuple with
+ * `viewpoint_reify_free(tuple, NULL)`.
  */
 ast_t* viewpoint_reifythis(ast_t* type, pass_opt_t* opt);
 

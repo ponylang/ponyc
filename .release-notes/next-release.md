@@ -18170,8 +18170,6 @@ Other calls with a type argument like that already failed, with an error such as
 
 If you pass `addressof x.get` to C and `x` is a union, check the C function. The pointer has the signature with the new types, so a result that used to be an object can now be a tuple. ponyc can't tell you when the C side no longer fits.
 
-Two kinds of calls can still run the wrong branch. One is a call on a type parameter when its type argument is a union whose members have different capabilities. The other is a call on a union when the capability of a member depends on a type parameter, or on the `this` of the method that makes the call. A union that a `fun box` reads from a field is an example of that. It works if the other members are enough to make `this` a `box`.
-
 ## Fix wrong subtype answers for types with `iftype` specializations
 
 Whether a type is a subtype of an interface can depend on whether a method of the type and a method of the interface are ever chosen for the same type arguments. When `ponyc` couldn't show that they never are, it took the type not to be a subtype. That could be wrong:
@@ -24780,7 +24778,7 @@ Previously, the compiler failed to recover `A.create()` to `val` because `A`'s o
 
 Previously, `ponyc` instantiated `this` as `ref` instead of `box` when calling a `fun box` method on a non-ephemeral `trn` receiver. When that method returned a `this->` value (such as `this->Bar ref`) or passed one to a callback, the caller could obtain a `ref` alias to a field of the `trn` object, then `consume` the `trn` object into `val` and mutate data reachable through a `val` reference.
 
-`ponyc` now instantiates `this` as `box` when calling a `fun box` method on a non-ephemeral `trn` receiver, including unions with a non-ephemeral `trn` member, generic `trn` receivers, `match` `eq` patterns, and `addressof`. For a viewpoint-adapted `trn` receiver such as `this->Foo trn`, `ponyc` instantiates the callee's `this` as `this->Foo box` instead of `this->Foo ref`; `this->Foo box` still resolves to `val` when the enclosing receiver is `val`. When calling a `fun box` method with `.` on an ephemeral `trn^` receiver (such as `(consume f).get()` or `(recover trn Foo end).get()`), `ponyc` still instantiates `this` as `ref`. When chaining with `.>` or partially applying with `~` on a `trn^` receiver (operations that retain the receiver), `ponyc` instantiates `this` as `box`.
+`ponyc` now instantiates `this` as `box` when calling a `fun box` method on a non-ephemeral `trn` receiver, including unions with a non-ephemeral `trn` member, generic `trn` receivers, `match` `eq` patterns, and `addressof`. For a viewpoint-adapted `trn` receiver such as `this->Foo trn`, `ponyc` instantiates the callee's `this` as `box` when the enclosing receiver is `ref` or `box`, and as `val` when the enclosing receiver is `val`. When calling a `fun box` method with `.` on an ephemeral `trn^` receiver (such as `(consume f).get()` or `(recover trn Foo end).get()`), `ponyc` still instantiates `this` as `ref`. When chaining with `.>` or partially applying with `~` on a `trn^` receiver (operations that retain the receiver), `ponyc` instantiates `this` as `box`.
 
 Code that uses a `ref` result or `ref` callback parameter from a `fun box` call on a non-ephemeral `trn` receiver or a `~` partial application on `trn^` now fails to compile. Either accept `box` when keeping the `trn` binding, or `consume` the `trn` receiver when it is not needed after the call:
 

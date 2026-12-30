@@ -9890,7 +9890,7 @@ static bool is_x_sub_typeparam(ast_t* sub, ast_t* super,
     ast_t* r_super = viewpoint_reifytypeparam(super, super, opt);
     ok = is_x_sub_each_instance(sub, super, NULL, r_super, check_cap,
       INSTANCE_ERROR_BY_CAP, errorf, opt);
-    ast_free_unattached(r_super);
+    viewpoint_reify_free(r_super, NULL);
   } else {
     ok = is_x_sub_x(sub, super_lower, check_cap, errorf, opt);
   }
@@ -9923,8 +9923,7 @@ static bool is_x_sub_each_arrow_instance(ast_t* sub, ast_t* super,
 
   bool ok = is_x_sub_each_instance(sub, super, r_sub, r_super, check_cap,
     INSTANCE_ERROR_VIEWPOINT, errorf, opt);
-  ast_free_unattached(r_super);
-  ast_free_unattached(r_sub);
+  viewpoint_reify_free(r_super, r_sub);
   return ok;
 }
 
@@ -10782,8 +10781,7 @@ static bool is_typeparam_sub_arrow(ast_t* sub, ast_t* super,
   {
     bool ok = is_x_sub_each_instance(sub, super, r_sub, r_super, check_cap,
       INSTANCE_ERROR_PAIR, errorf, opt);
-    ast_free_unattached(r_sub);
-    ast_free_unattached(r_super);
+    viewpoint_reify_free(r_sub, r_super);
 
     if(!ok)
       arrow_downgrade_note(errorf, sub, super, "the supertype", opt);
@@ -11092,7 +11090,7 @@ static bool each_arrow_instance_fits(ast_t* sub, ast_t* super,
       break;
   }
 
-  ast_free_unattached(r_sub);
+  viewpoint_reify_free(r_sub, NULL);
   return check.ok;
 }
 
@@ -11195,8 +11193,7 @@ static bool is_arrow_sub_typeparam(ast_t* sub, ast_t* super,
   {
     bool ok = is_x_sub_each_instance(sub, super, r_sub, r_super, check_cap,
       INSTANCE_ERROR_PAIR, errorf, opt);
-    ast_free_unattached(r_sub);
-    ast_free_unattached(r_super);
+    viewpoint_reify_free(r_sub, r_super);
 
     if(!ok)
       arrow_downgrade_note(errorf, sub, sub, "the subtype", opt);
@@ -11383,8 +11380,7 @@ static bool is_arrow_sub_arrow(ast_t* sub, ast_t* super, check_cap_t check_cap,
   {
     bool ok = is_x_sub_each_instance(sub, super, r_sub, r_super, check_cap,
       INSTANCE_ERROR_PAIR, errorf, opt);
-    ast_free_unattached(r_sub);
-    ast_free_unattached(r_super);
+    viewpoint_reify_free(r_sub, r_super);
 
     if(!ok)
       arrow_pair_eph_val_error_note(errorf, sub, super, opt);
@@ -11673,8 +11669,7 @@ static bool arrow_instances_fit(ast_t* sub, ast_t* super,
 
   bool ok = is_x_sub_each_instance(sub, super, r_sub, r_super, check_cap,
     INSTANCE_ERROR_PAIR, NULL, opt);
-  ast_free_unattached(r_sub);
-  ast_free_unattached(r_super);
+  viewpoint_reify_free(r_sub, r_super);
   return ok;
 }
 
@@ -15384,6 +15379,8 @@ static bool guarantees_concrete(ast_t* type, concrete_search_t* search,
       switch(ast_id(left))
       {
         case TK_THISTYPE:
+        case TK_DISPATCHTHIS:
+        case TK_DISPATCHTHIS_KEPT:
         case TK_ISO:
         case TK_TRN:
         case TK_REF:
@@ -15601,6 +15598,8 @@ static bool origin_gives_one(ast_t* left, alias_memo_t** seen)
   switch(ast_id(left))
   {
     case TK_THISTYPE:
+    case TK_DISPATCHTHIS:
+    case TK_DISPATCHTHIS_KEPT:
     case TK_ISO:
     case TK_TRN:
     case TK_REF:

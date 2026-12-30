@@ -534,10 +534,12 @@ RULE(param_ref,
 
 
 GROUP(type,
-  type_infix, type_tuple, type_arrow, type_this, cap_eph_type,
+  type_infix, type_tuple, type_arrow, type_this, dispatch_this, cap_eph_type,
   cap_non_eph_type, cap_set_type, nominal, type_param_ref, type_alias_ref,
   dontcare_type, fun_type, error_type, infer_type, lambda_type,
   barelambda_type, literal_type, opliteral_type, control_type);
+
+RULE(dispatch_this, CHILD(type), TK_DISPATCHTHIS, TK_DISPATCHTHIS_KEPT);
 
 RULE(type_infix, ONE_OR_MORE(type), TK_UNIONTYPE, TK_ISECTTYPE);
 

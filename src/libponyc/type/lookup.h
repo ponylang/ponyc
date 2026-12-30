@@ -8,6 +8,38 @@
 
 PONY_EXTERN_C_BEGIN
 
+/**
+ * Lazy, stack-owned cache of the dispatched `this` capability for calling a
+ * `fun box` method on `receiver`. Initialize with `dispatch_this_ref_init`
+ * before a lookup or chain call and release with `dispatch_this_ref_destroy`
+ * when done; `receiver` and `from` must stay alive for the lifetime of the
+ * struct.
+ */
+typedef struct dispatch_this_ref_t
+{
+  ast_t* receiver; // outermost call receiver (non-owning)
+  ast_t* from;     // call reference or pattern site (non-owning, may be NULL)
+  token_id cap;    // TK_REF / TK_VAL / TK_BOX when concrete; TK_NONE otherwise
+  ast_t* open;     // non-NULL only when open (owned by this struct)
+  bool computed;
+} dispatch_this_ref_t;
+
+static inline dispatch_this_ref_t dispatch_this_ref_init(ast_t* receiver,
+  ast_t* from)
+{
+  dispatch_this_ref_t dt = { receiver, from, TK_NONE, NULL, false };
+  return dt;
+}
+
+static inline void dispatch_this_ref_destroy(dispatch_this_ref_t* dt)
+{
+  if(dt != NULL)
+  {
+    ast_free_unattached(dt->open);
+    dt->open = NULL;
+  }
+}
+
 // Find a member of a type by name. Reports an error when not found. Also
 // returns NULL, after reporting that error, for a found method whose default
 // argument doesn't type-check. Asserts if the type is a kind that cannot have
@@ -110,7 +142,9 @@ ast_t* called_on_type(called_on_t* on, pass_opt_t* opt);
 // `reify` has the type arguments of the member that has `method`. Its `this` is
 // that member too. For a method from the constraint of a type parameter, `this`
 // is the outermost type parameter, or an arrow or an alias to it. In both
-// cases, it has the capability from lookup_this_cap if that isn't TK_NONE.
+// cases, for a `fun box` method `this` uses the receiver's dispatched
+// capability (a concrete capability or an open origin from
+// `viewpoint_dispatch_this`).
 // `reify` has no type arguments for the method's own type parameters.
 //
 // A list can have a method more than once. A later entry then leaves out what
@@ -187,28 +221,18 @@ void found_method_free(found_method_t* list);
 // that the receiver can't call. `caps` has room for FUN_CAP_MAX entries.
 // Returns the number of entries, which isn't 0 when lookup finds a function or
 // a behaviour. Reports no errors. `type` can be one member of the receiver, so
-// `this_cap` is what lookup_this_cap gives for the whole receiver.
+// `dispatch_this` caches the dispatched `this` capability for the whole
+// receiver (or NULL to compute from `type`).
 int lookup_method_caps(pass_opt_t* opt, ast_t* from, ast_t* type,
-  const char* name, ast_t* typeargs, token_id this_cap, token_id* caps);
+  const char* name, ast_t* typeargs, dispatch_this_ref_t* dispatch_this,
+  token_id* caps);
 
-// The capability of `this` in a `fun box` method for a call on `type`, when
-// `type` is a union. An object has no capability at runtime, so `this` has the
-// same one whichever member the object is.
-//
-// Returns TK_NONE when `type` isn't a union. Otherwise returns TK_REF, TK_VAL,
-// or TK_BOX when every instantiation of the union dispatches to that single
-// capability. Also returns TK_BOX when downcasting an open member's isolated
-// capability (such as `this->D trn` to `this->D box`) leaves a union that can
-// dispatch as `box`, unless every member shares the same viewpoint chain and
-// post-downcast `ref` or `box` leaf capability. Returns TK_NONE when the
-// capability varies by instantiation without requiring `box`; `this` then has
-// the capability of each member of the union. `from` is the call's reference
-// to the method, which indicates whether the call retains its receiver (`.` vs
-// `.>` or `~`), or the pattern whose `eq` is called.
-token_id lookup_this_cap(ast_t* type, ast_t* from, pass_opt_t* opt);
-
-// What `this` stands for in a `fun box` method that a call on `type` runs, as a
-// new type that the caller owns. `from` is as for lookup_this_cap.
+// What `this` stands for in a method that a call on `type` runs, as a new
+// type that the caller owns: `TK_TAG` when `type` is concrete and all-`tag`,
+// the dispatched `this` capability (`TK_REF`/`TK_VAL`/`TK_BOX`, an inner
+// origin, or an open `TK_DISPATCHTHIS*`) otherwise, or a copy of `type` when
+// undefined. `from` is the call's reference to the method (indicating `.` vs
+// `.>` / `~`), or the pattern whose `eq` is called.
 ast_t* lookup_receiver_this(ast_t* type, ast_t* from, pass_opt_t* opt);
 
 // Whether the methods named `name` that a call on `type` can run can take
@@ -249,10 +273,11 @@ bool lookup_mixes_kinds(ast_t* type, const char* name);
 // constraints and constructability requirements of `method`. True when
 // `typeargs` is NULL. `receiver` is what `this` stands for in a constraint:
 // one member of a union or an intersection, or the type parameter whose
-// constraint has the method. `this_cap` is what lookup_this_cap gives for the
-// whole receiver.
+// constraint has the method. `dispatch_this` caches the dispatched `this`
+// capability for the whole receiver.
 bool lookup_typeargs_fit(pass_opt_t* opt, ast_t* from, ast_t* receiver,
-  token_id this_cap, deferred_reification_t* method, ast_t* typeargs);
+  dispatch_this_ref_t* dispatch_this, deferred_reification_t* method,
+  ast_t* typeargs);
 
 // How a call can get an argument that it omits.
 typedef enum
@@ -277,11 +302,11 @@ typedef enum
 // true for every member, they all count. This assumes that the arguments allow
 // receiver recovery. The order of the members doesn't matter. With
 // OMITTED_NONE, sets `*missing` to a parameter without a default argument, or
-// to NULL if there is none. `this_cap` is what lookup_this_cap gives for the
-// whole receiver. Reports no errors.
+// to NULL if there is none. `dispatch_this` caches the dispatched `this`
+// capability for the whole receiver. Reports no errors.
 omitted_default_t lookup_omitted_default(pass_opt_t* opt, ast_t* from,
-  ast_t* type, token_id this_cap, const char* name, ast_t* typeargs,
-  size_t index, ast_t** missing);
+  ast_t* type, dispatch_this_ref_t* dispatch_this, const char* name,
+  ast_t* typeargs, size_t index, ast_t** missing);
 
 // Whether `type`, a nominal type or an arrow with a nominal type on the right,
 // has a member named `name`. Returns false for any other kind of type. When

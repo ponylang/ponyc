@@ -379,7 +379,7 @@ static void reify_reduce_all_arrows_impl(ast_t** astp, bool in_typeargs,
   if(ast_id(ast) == TK_TYPEARGS)
     child_in_typeargs = true;
   else if((ast_id(ast) == TK_UNIONTYPE) || (ast_id(ast) == TK_ISECTTYPE) ||
-    (ast_id(ast) == TK_TUPLETYPE))
+    (ast_id(ast) == TK_TUPLETYPE) || ast_is_dispatch_this(ast))
     child_in_typeargs = in_typeargs;
 
   bool child_defer = defer_structural && viewpoint_defers_arrow_container(ast);
@@ -452,6 +452,9 @@ static void reify_reduce_all_arrows_impl(ast_t** astp, bool in_typeargs,
     if(before != before_stack)
       ponyint_pool_free_size(before_count * sizeof(ast_t*), before);
   }
+
+  if(ast_is_dispatch_this(ast))
+    viewpoint_reduce_dispatch_this(astp, opt);
 }
 
 void reify_reduce_all_arrows(ast_t** astp, bool in_typeargs, pass_opt_t* opt)
@@ -6252,6 +6255,10 @@ static void reify_ast_impl(ast_t** astp, ast_t* typeparams, ast_t* typeargs,
   }
 
   bool rename = renamed_by(ast, typeparams, typeargs);
+  bool check_dispatch = ast_is_dispatch_this(ast) &&
+    (arrow_mode != REIFY_ARROWS_DEFER_ALL) &&
+    (((opt != NULL) && (opt->program_pass >= PASS_REACH)) ||
+      restricted_this || type_has_open_ref(ast_child(ast), false));
 
   if(count > 0)
   {
@@ -6312,7 +6319,7 @@ static void reify_ast_impl(ast_t** astp, ast_t* typeparams, ast_t* typeargs,
     if(ast_id(ast) == TK_TYPEARGS)
       child_in_typeargs = true;
     else if((ast_id(ast) == TK_UNIONTYPE) || (ast_id(ast) == TK_ISECTTYPE) ||
-      (ast_id(ast) == TK_TUPLETYPE))
+      (ast_id(ast) == TK_TUPLETYPE) || ast_is_dispatch_this(ast))
       child_in_typeargs = in_typeargs;
 
     ast_t* alias_def = NULL;
@@ -6527,6 +6534,12 @@ static void reify_ast_impl(ast_t** astp, ast_t* typeparams, ast_t* typeargs,
         reduce_or_defer_arrow(astp, in_typeargs || viewpoint_in_typeargs(ast),
           defer_alias_arrows, temp_reduce, nonrec_mode, opt);
       }
+      break;
+
+    case TK_DISPATCHTHIS:
+    case TK_DISPATCHTHIS_KEPT:
+      if(check_dispatch)
+        viewpoint_reduce_dispatch_this(astp, opt);
       break;
 
     case TK_REFERENCE:
@@ -8784,6 +8797,8 @@ static branch_t solve_branches(deferred_reification_t* open, ast_t* open_type,
     ast_t* own = reify_one_method_def(method, method->ast, NULL, opt);
     ast_t* renamed = with_typeparams_of(own, signature, opt);
 
+    // Do not unwrap `TK_DISPATCHTHIS*` here: `solve_interface` requires a
+    // single-type receiver, which is unsound for a mixed-capability union.
     if(ast_id(method_entity(open->ast)) == TK_TRAIT)
       result = solve_provided(def,
         (method->type_typeargs != NULL) ? method->type_typeargs : none,
@@ -11146,6 +11161,10 @@ static bool in_viewpoint_origin(ast_t* ast)
         if((ast_child(parent) == ast) && !ast_arrow_has_unbuilt_left(parent))
           return true;
         break;
+
+      case TK_DISPATCHTHIS:
+      case TK_DISPATCHTHIS_KEPT:
+        return true;
 
       case TK_TYPEARGS:
       case TK_NOMINAL:

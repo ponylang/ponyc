@@ -2736,21 +2736,37 @@ TEST_F(ViewpointDowngradeTest, SendableElementThatIsNeverIsoCopies)
 
 TEST_F(ViewpointDowngradeTest, BoxMethodOnReceiverThatCanBeValGivesVal)
 {
-  // At B = String ref the receiver is a val, so what it returns is one too.
+  // At B = U8 the receiver is `A iso^` (`this` is `ref`) and at B = String ref
+  // it is `A val` (`this` is `val`), so `get()` returns `String box`, not
+  // `String val` or `String ref`. Upcasting the receiver to `A val` gives
+  // `String val`.
   const char* src =
     "interface I\n"
     "  fun box get(): this->String ref\n"
     "primitive P\n"
     "  fun f[A: I ref, B: Any #any](h: Two[A, B] iso): String @ =>\n"
     "    (consume h).pair._1.get()\n";
+  std::string with_box = src;
+  with_box.replace(with_box.find('@'), 1, "box");
+  COMPILE_AT("verify", with_box.c_str());
+
   std::string with_val = src;
   with_val.replace(with_val.find('@'), 1, "val");
-  COMPILE_AT("verify", with_val.c_str());
+  REJECT_AT("expr", with_val.c_str(), 5,
+    "function body isn't the result type");
 
   std::string with_ref = src;
   with_ref.replace(with_ref.find('@'), 1, "ref");
   REJECT_AT("expr", with_ref.c_str(), 5,
     "function body isn't the result type");
+
+  COMPILE_AT("verify",
+    "interface I\n"
+    "  fun box get(): this->String ref\n"
+    "primitive P\n"
+    "  fun f[A: I ref, B: Any #any](h: Two[A, B] iso): String val =>\n"
+    "    let x: A val = (consume h).pair._1\n"
+    "    x.get()\n");
 }
 
 TEST_F(ViewpointDowngradeTest, ReducedInnerViewpointStillCountsItsLeaf)
@@ -3577,9 +3593,15 @@ TEST_F(ViewpointDowngradeTest, ReceiverThatVariesInsideAnotherView)
     result);
   COMPILE_AT("verify", (left + "box =>\n    h.alias()._1.get()\n").c_str());
 
-  // The outermost view varies, and a val fits both.
+  // The outermost view varies between `trn^` (`this` is `ref`) and `val`
+  // (`this` is `val`), so `get()` fits `Inner box` and rejects `Inner val`
+  // unless the receiver is upcast to `Outer val`.
   std::string outermost = start + "h: {(): W^->(Outer trn, B)} val): Inner ";
-  COMPILE_AT("verify", (outermost + "val =>\n    h()._1.get()\n").c_str());
+  REJECT_AT("expr", (outermost + "val =>\n    h()._1.get()\n").c_str(), 14,
+    result);
+  COMPILE_AT("verify", (outermost + "box =>\n    h()._1.get()\n").c_str());
+  COMPILE_AT("verify", (outermost +
+    "val =>\n    let x: Outer val = h()._1\n    x.get()\n").c_str());
 
   // An iso view of a trn^ is an iso without the `^`. As a receiver it is a tag,
   // so the method can't be called.
@@ -3818,9 +3840,9 @@ TEST_F(ViewpointDowngradeTest, ReceiverInsideAViewThatIsUnique)
     "    (consume h).item.pair._1.get()\n",
     "    h: Source[T^->W, A, Origin val] box): Inner val =>\n"
     "    h.get()._1.get()\n",
-    "    h: Source[T^->W, Outer ref, B] box): Inner val =>\n"
+    "    h: Source[T^->W, Outer ref, B] box): Inner box =>\n"
     "    h.get()._1.get()\n",
-    "    h: Cell[W^->(Outer ref, B)] iso): Inner val =>\n"
+    "    h: Cell[W^->(Outer ref, B)] iso): Inner box =>\n"
     "    (consume h).item._1.get()\n"
   };
 
@@ -3868,9 +3890,16 @@ TEST_F(ViewpointDowngradeTest, ChainKeepsAReceiverThatCanStillChange)
   COMPILE_AT("verify", (start + "Two[Outer ref, Origin ref] iso)" + use +
     "val" + end).c_str());
 
-  // An ordinary call uses up the iso^.
+  // An ordinary call dispatches `ref` when `B` is sendable and `val` when not,
+  // so `Inner box` fits and `Inner val` needs an explicit `Outer val` upcast.
+  REJECT_AT("expr", (start + "Two[Outer ref, B] iso) =>\n"
+    "    (consume h).pair._1.share({(i: Inner val) => None} val)\n").c_str(),
+    8, "argument not assignable to parameter");
   COMPILE_AT("verify", (start + "Two[Outer ref, B] iso) =>\n"
-    "    (consume h).pair._1.share({(i: Inner val) => None} val)\n").c_str());
+    "    (consume h).pair._1.share({(i: Inner box) => None} val)\n").c_str());
+  COMPILE_AT("verify", (start + "Two[Outer ref, B] iso) =>\n"
+    "    let x: Outer val = (consume h).pair._1\n"
+    "    x.share({(i: Inner val) => None} val)\n").c_str());
 }
 
 TEST_F(ViewpointDowngradeTest, UniqueReceiverInsideAnotherView)
@@ -4769,7 +4798,9 @@ TEST_F(ViewpointDowngradeTest, ExceptIsoBesideNonSendableSiblingCompiles)
   ast_free_unattached(iso_box_settled);
 
   // `fun box` calls on EXCEPT_ISO receivers and on `(Boxed iso | Boxed box)`
-  // receivers (both ephemeral and aliased).
+  // receivers (both ephemeral and aliased). When `A` is `Boxed iso`, the
+  // ephemeral element is `Boxed iso^` (`this` is `ref`); otherwise it is
+  // `Boxed val` (`this` is `val`).
   COMPILE_AT("verify",
     "class Boxed\n"
     "  let s: String ref = String\n"
@@ -4778,7 +4809,7 @@ TEST_F(ViewpointDowngradeTest, ExceptIsoBesideNonSendableSiblingCompiles)
     "  fun box put(arr: Array[this->String ref] ref) => arr.push(s)\n"
     "primitive P\n"
     "  fun f_dot[A: (Boxed iso | Boxed ref), B: Any box](\n"
-    "    h: Two[A, B] trn): String val\n"
+    "    h: Two[A, B] trn): String box\n"
     "  =>\n"
     "    ((consume h).pair._1).get()\n"
     "  fun f_aliased_dot[A: (Boxed iso | Boxed ref), B: Any box](\n"
@@ -4786,12 +4817,17 @@ TEST_F(ViewpointDowngradeTest, ExceptIsoBesideNonSendableSiblingCompiles)
     "  =>\n"
     "    let x = (consume h).pair._1\n"
     "    x.get_val()\n"
-    "  fun f_chain_box[A: (Boxed iso | Boxed ref), B: Any box](\n"
-    "    h: Two[A, B] trn, arr: Array[String box] ref)\n"
+    "  fun f_chain_split[A: (Boxed iso | Boxed ref), B: Any box](\n"
+    "    h: Two[A, B] trn, arr_ref: Array[String ref] ref,\n"
+    "    arr_val: Array[String val] ref)\n"
     "  =>\n"
-    "    (consume h).pair._1 .> put(arr)\n"
+    "    iftype A <: Boxed iso then\n"
+    "      (consume h).pair._1 .> put(arr_ref)\n"
+    "    elseif A <: Boxed ref then\n"
+    "      (consume h).pair._1 .> put(arr_val)\n"
+    "    end\n"
     "  fun f_iso_box_dot[A: (Boxed iso | Boxed box), B: Any box](\n"
-    "    h: Two[A, B] trn): String val\n"
+    "    h: Two[A, B] trn): String box\n"
     "  =>\n"
     "    ((consume h).pair._1).get()\n"
     "  fun f_iso_box_two[A: (Boxed iso | Boxed box), B: Any box](\n"

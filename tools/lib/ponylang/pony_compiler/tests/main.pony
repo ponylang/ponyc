@@ -23,6 +23,7 @@ actor \nodoc\ Main is TestList
     test(_VisitSplitMethodGroup)
     test(_VisitSkipsPatternEq)
     test(_VisitSkipsViewContext)
+    test(_VisitSkipsDispatchThis)
     test(_StringEnds)
     test(_ModuleData)
     test(_LookupReadsOnly)

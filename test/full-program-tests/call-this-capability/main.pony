@@ -116,15 +116,24 @@ primitive Calls
   =>
     c().take(log, Holder[String box])
 
-  // The element is an iso^ if B is sendable, and a val if it isn't.
+  // The element is an iso^ (`this` is `ref`) if B is sendable, and a val
+  // (`this` is `val`) if it isn't.
   fun tuple_call_val[B: Any #any](log: Array[String] ref, t: Two[C ref, B] iso)
   =>
-    (consume t).pair._1.take(log, Holder[String val])
+    iftype B <: Any #send then
+      (consume t).pair._1.take(log, Holder[String ref])
+    elseif B <: Any ref then
+      (consume t).pair._1.take(log, Holder[String val])
+    end
 
   fun tuple_chain_box[B: Any #any](log: Array[String] ref,
     t: Two[C ref, B] iso)
   =>
-    (consume t).pair._1.>take(log, Holder[String box])
+    iftype B <: Any #send then
+      (consume t).pair._1.>take(log, Holder[String ref])
+    elseif B <: Any ref then
+      (consume t).pair._1.>take(log, Holder[String val])
+    end
 
   fun infix_box(log: Array[String] ref, c: Cell[C trn] ref) =>
     log.push(c.item + Holder[String box])
@@ -143,13 +152,22 @@ primitive Calls
     log.push(if result == 0 then "same" else "another version" end)
 
 // A type that provides this gets a copy of each method, in which B is always
-// sendable. The capability of `this` stays the one that was checked here.
+// sendable, so the open dispatched `this` reduces to `ref` along with the
+// `iftype` branch.
 trait Provided[B: Any #any]
   fun call_val(log: Array[String] ref, t: Two[C ref, B] iso) =>
-    (consume t).pair._1.take(log, Holder[String val])
+    iftype B <: Any #send then
+      (consume t).pair._1.take(log, Holder[String ref])
+    elseif B <: Any ref then
+      (consume t).pair._1.take(log, Holder[String val])
+    end
 
   fun chain_box(log: Array[String] ref, t: Two[C ref, B] iso) =>
-    (consume t).pair._1.>take(log, Holder[String box])
+    iftype B <: Any #send then
+      (consume t).pair._1.>take(log, Holder[String ref])
+    elseif B <: Any ref then
+      (consume t).pair._1.>take(log, Holder[String val])
+    end
 
 trait ProvidedView[T: K trn, A: C ref]
   fun view_box(log: Array[String] ref, c: {(): T->A} val) =>

@@ -180,7 +180,18 @@ class \nodoc\ iso _DefinitionUnionIntegrationTest is UnitTest
           53,
           6,
           [ ("_trait.pony", (29, 2), (29, 24))
-            ("_trait.pony", (35, 2), (35, 24))])])
+            ("_trait.pony", (35, 2), (35, 24))])
+        // call via open union returning `this->_DefLeft ref` → both `item`
+        // declarations, and chained `.shared()` → `_DefLeft.shared`
+        _DefinitionChecker(
+          68,
+          38,
+          [ ("_trait.pony", (57, 2), (57, 42))
+            ("_trait.pony", (62, 2), (62, 42))])
+        _DefinitionChecker(
+          68,
+          45,
+          [("_trait.pony", (29, 2), (29, 24))])])
 
 class \nodoc\ iso _DefinitionCrossFileIntegrationTest is UnitTest
   let _server: _LspTestServer

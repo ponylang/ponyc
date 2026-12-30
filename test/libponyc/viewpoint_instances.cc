@@ -1336,12 +1336,28 @@ TEST_F(ViewpointInstancesTest, TrnBoxThisFallbackSoundness)
     "  new create(env: Env) => None\n"
     "primitive Test\n";
 
-  // `A->Foo trn` with `A: (Origin #any & (Origin iso | Origin ref))` must not
-  // keep `A->Foo box` (which adapts to `Foo tag` for `Origin iso` while
-  // runtime dispatches `box`). It falls back to `Foo box`.
+  // `A->Foo trn` with `A: (Origin #any & (Origin iso | Origin ref))` adapts to
+  // `Foo iso` (dispatched as `ref`) for `Origin iso` and `Foo trn` (dispatched
+  // as `box`) for `Origin ref`. A callback returning `Bar ref` is valid for
+  // both, while `Bar box` and `A->Bar box` are rejected.
   DO(test_compile((common +
     "  fun ok[A: (Origin #any & (Origin iso | Origin ref))](x: A->Foo trn,\n"
-    "    f: {(): Bar box} val): U64 => x.run(f)\n").c_str(), "verify"));
+    "    f: {(): Bar ref} val): U64 => x.run(f)\n"
+    "  fun ok_cb[A: (Origin #any & (Origin iso | Origin ref))](x: A->Foo trn)\n"
+    "  => x.with_bar({(b: Bar box) => None} val)\n"
+    "  fun ok_box_only[A: (Origin #any & (Origin box | Origin ref))](\n"
+    "    x: A->Foo trn, f: {(): Bar box} val): U64 => x.run(f)\n").c_str(),
+    "verify"));
+
+  TearDown();
+  SetUp();
+  {
+    const char* errs[] = {"argument not assignable to parameter", NULL};
+    DO(test_expected_errors((common +
+      "  fun bad_box[A: (Origin #any & (Origin iso | Origin ref))](\n"
+      "    x: A->Foo trn, f: {(): Bar box} val): U64 => x.run(f)\n").c_str(),
+      "verify", errs));
+  }
 
   TearDown();
   SetUp();
@@ -1357,8 +1373,18 @@ TEST_F(ViewpointInstancesTest, TrnBoxThisFallbackSoundness)
   SetUp();
   DO(test_compile((common +
     "  fun ok_alias[A: (Origin #any & (Origin iso | Origin ref))](\n"
-    "    x: A->MyFoo, f: {(): Bar box} val): U64 => x.run(f)\n").c_str(),
+    "    x: A->MyFoo, f: {(): Bar ref} val): U64 => x.run(f)\n").c_str(),
     "verify"));
+
+  TearDown();
+  SetUp();
+  {
+    const char* errs[] = {"argument not assignable to parameter", NULL};
+    DO(test_expected_errors((common +
+      "  fun bad_alias_box[A: (Origin #any & (Origin iso | Origin ref))](\n"
+      "    x: A->MyFoo, f: {(): Bar box} val): U64 => x.run(f)\n").c_str(),
+      "verify", errs));
+  }
 
   TearDown();
   SetUp();
@@ -1374,9 +1400,22 @@ TEST_F(ViewpointInstancesTest, TrnBoxThisFallbackSoundness)
   SetUp();
   DO(test_compile((common +
     "  fun ok_narrow[T: Origin #any](o: T,\n"
-    "    f: {(): Bar box} val): U64 =>\n"
+    "    f: {(): Bar ref} val): U64 =>\n"
     "    iftype T <: (Origin iso | Origin ref) then o.foo.run(f) else 0 end\n")
     .c_str(), "verify"));
+
+  TearDown();
+  SetUp();
+  {
+    const char* errs[] = {"argument not assignable to parameter", NULL};
+    DO(test_expected_errors((common +
+      "  fun bad_narrow_box[T: Origin #any](o: T,\n"
+      "    f: {(): Bar box} val): U64 =>\n"
+      "    iftype T <: (Origin iso | Origin ref) then\n"
+      "      o.foo.run(f)\n"
+      "    else 0 end\n")
+      .c_str(), "verify", errs));
+  }
 
   TearDown();
   SetUp();
@@ -1403,8 +1442,7 @@ TEST_F(ViewpointInstancesTest, TrnBoxThisFallbackSoundness)
   }
 
   // Unreadable `T: Origin #any` arrow with whole-type modifier (`consume x`)
-  // also falls back to `Foo box` instead of leaving an un-downcast isolated
-  // arrow (so only the tag viewpoint error is reported).
+  // reports only the tag viewpoint error.
   TearDown();
   SetUp();
   {
@@ -1422,9 +1460,10 @@ TEST_F(ViewpointInstancesTest, TrnBoxThisFallbackSoundness)
     "    R4: Link[R5] #read, R5: Link[R6] #read, R6: Origin #read";
   const std::string read_chain_view = "R1->R2->R3->R4->R5->R6->";
 
-  // Deep arrow with 2^9 = 512 instantiations (exceeding the coverage check
-  // limit) and an `iso` side falls back to joined `box` rather than keeping an
-  // arrow that adapts to `tag`.
+  // Deep arrow with 2^9 = 512 instantiations (exceeding the split limit) and
+  // an `iso` side keeps the open dispatched `this` over the `trn` receiver,
+  // rejecting both `Bar box` and the full arrow when an `iso` instantiation
+  // adapts `Bar` to `tag`.
   const std::string iso_chain_params =
     "W: (Link[R1] #any & (Link[R1] iso | Link[R1] ref)),\n"
     "    R1: (Link[R2] #any & (Link[R2] ref | Link[R2] val)),\n"
@@ -1442,8 +1481,22 @@ TEST_F(ViewpointInstancesTest, TrnBoxThisFallbackSoundness)
   DO(test_compile((common +
     "  fun ok_deep[" + iso_chain_params + "](\n"
     "    x: " + iso_chain_view + "Boxed[R8] trn,\n"
-    "    f: {(): Bar box} val): U64 =>\n"
-    "    x.run(f)\n").c_str(), "verify"));
+    "    f: {(): Bar iso^} val): U64 =>\n"
+    "    x.run(f)\n"
+    "  fun ok_deep_cb[" + iso_chain_params + "](\n"
+    "    x: " + iso_chain_view + "Boxed[R8] trn) =>\n"
+    "    x.with_bar({(b: Bar box) => None} val)\n").c_str(), "verify"));
+
+  TearDown();
+  SetUp();
+  {
+    const char* errs[] = {"argument not assignable to parameter", NULL};
+    DO(test_expected_errors((common +
+      "  fun bad_deep_box[" + iso_chain_params + "](\n"
+      "    x: " + iso_chain_view + "Boxed[R8] trn,\n"
+      "    f: {(): Bar box} val): U64 =>\n"
+      "    x.run(f)\n").c_str(), "verify", errs));
+  }
 
   TearDown();
   SetUp();
@@ -1584,18 +1637,31 @@ TEST_F(ViewpointInstancesTest, TrnBoxThisFallbackSoundness)
       "    x.get()\n").c_str(), "verify", errs));
   }
 
-  // Downcasting left-nested `(W->Link trn)->Foo ref` must not accept
-  // `(W->Link box)->Foo ref`, which is unreadable at `W = iso`.
+  // Left-nested `(W->Link trn)->Foo ref` dispatches `this` as `ref` for
+  // `W = iso` and `box` for `W = ref`, so `Bar ref` succeeds while `Bar box`
+  // and `W->Bar box` are rejected.
   TearDown();
   SetUp();
   DO(test_compile((common +
     "  fun ok_unreadable_to[W: (Origin #any & (Origin iso | Origin ref))](\n"
     "    x: LeftRef[W->Link[Origin] trn],\n"
-    "    f: {(): Bar box} val): U64 =>\n"
+    "    f: {(): Bar ref} val): U64 =>\n"
     "    x.run(f)\n"
     "  fun ok_mod_alias[T: Origin #read](x: T->MyFoo): Bar box =>\n"
     "    let y = x\n"
     "    y.get()\n").c_str(), "verify"));
+
+  TearDown();
+  SetUp();
+  {
+    const char* errs[] = {"argument not assignable to parameter", NULL};
+    DO(test_expected_errors((common +
+      "  fun bad_unreadable_box[\n"
+      "    W: (Origin #any & (Origin iso | Origin ref))](\n"
+      "    x: LeftRef[W->Link[Origin] trn],\n"
+      "    f: {(): Bar box} val): U64 =>\n"
+      "    x.run(f)\n").c_str(), "verify", errs));
+  }
 
   TearDown();
   SetUp();

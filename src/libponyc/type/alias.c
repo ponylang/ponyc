@@ -1905,7 +1905,10 @@ static bool type_can_be_mutable(ast_t* type, pass_opt_t* opt)
 
     case TK_NOMINAL:
     case TK_TYPEPARAMREF:
-      if((ast_id(type) == TK_TYPEPARAMREF) || cap_series_ends_in_view(type))
+    case TK_DISPATCHTHIS:
+    case TK_DISPATCHTHIS_KEPT:
+      if((ast_id(type) == TK_TYPEPARAMREF) || ast_is_dispatch_this(type) ||
+        cap_series_ends_in_view(type))
       {
         token_id caps[CAP_SPLIT_MAX];
         token_id ephs[CAP_SPLIT_MAX];
@@ -2594,6 +2597,8 @@ static void note_star_typeparam_walk(errorframe_t* frame, ast_t* pos,
     case TK_ISECTTYPE:
     case TK_TUPLETYPE:
     case TK_ARROW:
+    case TK_DISPATCHTHIS:
+    case TK_DISPATCHTHIS_KEPT:
       for(ast_t* child = ast_child(type); child != NULL;
         child = ast_sibling(child))
         note_star_typeparam_walk(frame, pos, child, seen);
@@ -3163,6 +3168,8 @@ static bool type_has_unsatisfiable_component_walk(ast_t* type,
     case TK_UNIONTYPE:
     case TK_ISECTTYPE:
     case TK_TUPLETYPE:
+    case TK_DISPATCHTHIS:
+    case TK_DISPATCHTHIS_KEPT:
       for(ast_t* child = ast_child(type); child != NULL;
         child = ast_sibling(child))
       {
@@ -5046,6 +5053,14 @@ static bool sendable_walk(ast_t* type, alias_memo_t** seen, pass_opt_t* opt)
       return true;
     }
 
+    case TK_ISO:
+    case TK_TRN:
+    case TK_REF:
+    case TK_VAL:
+    case TK_BOX:
+    case TK_TAG:
+      return cap_sendable(ast_id(type));
+
     case TK_NOMINAL:
     case TK_TYPEPARAMREF:
       if(!cap_series_ends_in_view(type))
@@ -5053,6 +5068,8 @@ static bool sendable_walk(ast_t* type, alias_memo_t** seen, pass_opt_t* opt)
       /* fall through */
 
     case TK_ARROW:
+    case TK_DISPATCHTHIS:
+    case TK_DISPATCHTHIS_KEPT:
     {
       // Every capability the viewpoint can give has to be sendable. The upper
       // bound isn't enough: box->(A #any) upper-bounds to tag, but is A box

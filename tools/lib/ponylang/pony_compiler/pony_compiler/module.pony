@@ -124,9 +124,11 @@ class val PositionIndex
     position. It skips the subject and the right side that the compiler makes
     for an `iftype` when it expands a type alias in it. It skips the name of the
     `eq` that a `match` calls on a value in a pattern. It skips a viewpoint's
-    context, which holds copies of the types of the tuple elements around it.
-    And it skips synthetic literal-field lowering nodes and wrapper assignments
-    while still indexing the user initialiser expressions underneath.
+    context, which holds copies of types written elsewhere. It skips
+    `TokenIds.tk_dispatchthis()` and `TokenIds.tk_dispatchthis_kept()` nodes,
+    which hold receiver types that the compiler computes. And it skips
+    synthetic literal-field lowering nodes and wrapper assignments while still
+    indexing the user initialiser expressions underneath.
     """
     let filter_none = _is_filter_none_parent(ast.id())
     for child' in ast.children() do
@@ -148,7 +150,10 @@ class val PositionIndex
         None // the written one is another child
       elseif child'._is_pattern_eq() then
         None // not in the source
-      elseif child'.id() == TokenIds.tk_viewctx() then
+      elseif (child'.id() == TokenIds.tk_viewctx()) or
+        (child'.id() == TokenIds.tk_dispatchthis()) or
+        (child'.id() == TokenIds.tk_dispatchthis_kept())
+      then
         None // copies of types that are indexed where they are written
       elseif (child'.id() == TokenIds.tk_typeargs()) and
         (not child'.data[None]().is_null())

@@ -49,7 +49,8 @@ primitive _TypeExtractor
     else
       // Unhandled token — should never happen in practice.
       // In practice, TK_LAMBDATYPE, TK_BARELAMBDATYPE, TK_FUNTYPE,
-      // and TK_DONTCARETYPE never appear at this AST level.
+      // TK_DONTCARETYPE, TK_DISPATCHTHIS, and TK_DISPATCHTHIS_KEPT never
+      // appear at this AST level.
       _Unreachable()
       DocCapability("unknown")
     end
