@@ -1533,11 +1533,14 @@ bool expr_assign(pass_opt_t* opt, ast_t* ast)
     (ast_id(unwrapped_left) == TK_LET)) &&
     ast_checkflag(unwrapped_left, AST_FLAG_INFERRED_TYPE);
   bool indet_err = false;
+  ast_t* resolved_left_type = NULL;
   ast_t* recovered_left_type = (!is_inferred_local && (wl_type != NULL)) ?
-    recovered_newref_type(wl_type, right, &indet_err, opt) : NULL;
+    recovered_newref_type_resolved(wl_type, right, &indet_err,
+      &resolved_left_type, opt) : NULL;
 
   if(indet_err)
   {
+    ast_free_unattached(resolved_left_type);
     free_assign_types(fl_type, wl_type, recovered_left_type);
     return false;
   }
@@ -1566,6 +1569,7 @@ bool expr_assign(pass_opt_t* opt, ast_t* ast)
 
     errorframe_append(&frame, &info);
     errorframe_report(&frame, opt->check.errors);
+    ast_free_unattached(resolved_left_type);
     free_assign_types(fl_type, wl_type, recovered_left_type);
     return false;
   }
@@ -1573,13 +1577,16 @@ bool expr_assign(pass_opt_t* opt, ast_t* ast)
   bool fits = false;
 
   if((recovered_left_type != NULL) &&
-    is_subtype_value(recovered_left_type, wl_type, NULL, opt))
+    newref_recovered_fits(recovered_left_type, wl_type, resolved_left_type,
+      false, NULL, opt))
   {
     r_type = recovered_left_type;
     fits = true;
   } else {
     fits = is_subtype_value(r_type, wl_type, &info, opt);
   }
+
+  ast_free_unattached(resolved_left_type);
 
   if(!fits && assume_complete_this(opt, right))
   {

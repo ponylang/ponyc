@@ -1294,18 +1294,23 @@ static arg_fit_t arg_fits_param_impl(pass_opt_t* opt, ast_t* arg,
   bool no_own_type = iftype_used_declared_target(arg);
 
   bool indet_err = false;
+  ast_t* resolved = NULL;
   *recovered = member ? NULL :
-    recovered_newref_type(*required, arg, &indet_err, opt);
+    recovered_newref_type_resolved(*required, arg, &indet_err, &resolved, opt);
 
   if(indet_err)
+  {
+    ast_free_unattached(resolved);
     return ARG_FIT_ERROR;
+  }
 
   bool direct_fits = false;
 
   if(!no_own_type)
   {
     if((*recovered != NULL) &&
-      value_type_fits(*recovered, *required, is_bare, NULL, opt))
+      newref_recovered_fits(*recovered, *required, resolved, is_bare, NULL,
+        opt))
     {
       direct_fits = true;
     } else {
@@ -1315,6 +1320,8 @@ static arg_fit_t arg_fits_param_impl(pass_opt_t* opt, ast_t* arg,
         opt);
     }
   }
+
+  ast_free_unattached(resolved);
 
   if(direct_fits)
   {
@@ -3362,11 +3369,11 @@ static ast_t* newref_target_cb(ast_t* decl_type,
     const guard_rel_t* comp_unsat = unsat_tp_filter_lookup(cb->filter,
       orig_def);
     guard_rel_t rel = typeparam_single_cap_target(norm, orig_def, cb->pos,
-      comp_unsat, &cap, opt);
+      comp_unsat, &cap, &eph, opt);
 
     if((rel == GUARD_REL_YES) && !view_indet)
     {
-      ast_t* res = newref_resolved_typeparam(norm, cap, TK_NONE);
+      ast_t* res = newref_resolved_typeparam(norm, cap, eph);
       ast_free_unattached(norm);
       return res;
     }
@@ -3706,10 +3713,13 @@ static ast_t* unwrap_lifting_newref_call(ast_t* value, bool* is_nominal,
 
 ast_t* recovered_newref_type_cached(ast_t* dest_type, ast_t* target_pos,
   ast_t* value, bool report_indet, bool* had_error,
-  newref_target_cache_t* cache, pass_opt_t* opt)
+  newref_target_cache_t* cache, ast_t** out_resolved, pass_opt_t* opt)
 {
   if(had_error != NULL)
     *had_error = false;
+
+  if(out_resolved != NULL)
+    *out_resolved = NULL;
 
   if(dest_type == NULL)
     return NULL;
@@ -3725,6 +3735,7 @@ ast_t* recovered_newref_type_cached(ast_t* dest_type, ast_t* target_pos,
   ast_t* resolved = NULL;
   bool free_resolved = false;
   token_id dest_cap = TK_NONE;
+  token_id dest_eph = TK_NONE;
   ast_t* tp_leaf = NULL;
 
   if((ast_id(dest_type) == TK_NOMINAL) && !cap_series_ends_in_view(dest_type))
@@ -3746,11 +3757,11 @@ ast_t* recovered_newref_type_cached(ast_t* dest_type, ast_t* target_pos,
       free_resolved = true;
     }
   } else if((ast_id(dest_type) == TK_TYPEPARAMREF) &&
-    typeparam_has_explicit_concrete_cap(dest_type, &dest_cap, NULL)) {
+    typeparam_has_explicit_concrete_cap(dest_type, &dest_cap, &dest_eph)) {
     if((dest_cap != TK_ISO) && (dest_cap != TK_TRN) && (dest_cap != TK_VAL))
       return NULL;
 
-    resolved = replace_cap_and_ephemeral(dest_type, dest_cap, TK_NONE);
+    resolved = newref_resolved_typeparam(dest_type, dest_cap, dest_eph);
     free_resolved = true;
   } else {
     bool indeterminate = false;
@@ -3827,25 +3838,73 @@ ast_t* recovered_newref_type_cached(ast_t* dest_type, ast_t* target_pos,
     recover_type(type, dest_cap, value, opt) :
     recover_typeparam_ctor(tp_leaf, dest_cap, value, opt);
 
+  // recover_type returns some types unchanged.
+  if((recovered == NULL) || (recovered == type))
+  {
+    if(free_resolved)
+      ast_free_unattached(resolved);
+
+    return NULL;
+  }
+
+  if((out_resolved != NULL) && (resolved != NULL) &&
+    (ast_id(resolved) == TK_TYPEPARAMREF))
+  {
+    if(free_resolved)
+    {
+      *out_resolved = resolved;
+      free_resolved = false;
+    } else {
+      *out_resolved = ast_dup(resolved);
+    }
+  }
+
   if(free_resolved)
     ast_free_unattached(resolved);
 
-  // recover_type returns some types unchanged.
-  return (recovered != type) ? recovered : NULL;
+  return recovered;
+}
+
+ast_t* recovered_newref_type_resolved(ast_t* dest_type, ast_t* value,
+  bool* had_error, ast_t** out_resolved, pass_opt_t* opt)
+{
+  return recovered_newref_type_cached(dest_type, value, value, true, had_error,
+    NULL, out_resolved, opt);
 }
 
 ast_t* recovered_newref_type(ast_t* dest_type, ast_t* value, bool* had_error,
   pass_opt_t* opt)
 {
-  return recovered_newref_type_cached(dest_type, value, value, true, had_error,
-    NULL, opt);
+  return recovered_newref_type_resolved(dest_type, value, had_error, NULL, opt);
 }
 
 ast_t* recovered_newref_type_try_at(ast_t* dest_type, ast_t* target_pos,
   ast_t* value, pass_opt_t* opt)
 {
   return recovered_newref_type_cached(dest_type, target_pos, value, false,
-    NULL, NULL, opt);
+    NULL, NULL, NULL, opt);
+}
+
+bool newref_recovered_fits(ast_t* recovered, ast_t* target, ast_t* resolved,
+  bool bare_arg, errorframe_t* errorf, pass_opt_t* opt)
+{
+  errorframe_t frame = NULL;
+
+  if(value_type_fits(recovered, target, bare_arg,
+    (errorf != NULL) ? &frame : NULL, opt))
+    return true;
+
+  if((resolved != NULL) && (ast_id(resolved) == TK_TYPEPARAMREF) &&
+    value_type_fits(recovered, resolved, bare_arg, NULL, opt))
+  {
+    errorframe_discard(&frame);
+    return true;
+  }
+
+  if(errorf != NULL)
+    errorframe_append(errorf, &frame);
+
+  return false;
 }
 
 bool newref_value_is_indeterminate(ast_t* dest_type, ast_t* target_pos,

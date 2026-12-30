@@ -750,6 +750,15 @@ guard_rel_t guard_never_runs_rel(ast_t* at, ast_t* a, ast_t* b,
 void guard_constraint_capset_bounds(ast_t* tp, capset_t* out_certain,
   capset_t* out_possible, bool* out_sat_indet, pass_opt_t* opt);
 
+/**
+ * Whether `tp` has zero satisfiable capabilities over its forward constraint
+ * graph. Returns GUARD_REL_YES if no capability is satisfiable, GUARD_REL_NO
+ * if at least one capability is proven satisfiable and `tp` itself is
+ * satisfiable, or GUARD_REL_INDETERMINATE otherwise. Preserves
+ * `opt->check.undecided_caps`.
+ */
+guard_rel_t guard_constraint_capset_unsat(ast_t* tp, pass_opt_t* opt);
+
 PONY_EXTERN_C_END
 
 #endif

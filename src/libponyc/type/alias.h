@@ -291,20 +291,24 @@ guard_rel_t type_has_declared_unsatisfiable_typeparam(ast_t* type,
  * capability and not ending in a viewpoint) has a single base concrete
  * capability in `{TK_ISO, TK_TRN, TK_VAL}` across all valid instantiations
  * (after `ref`'s `!`/`^` modifiers and across tuple elements). Checks
- * forward-only declared constraints and `ref`'s active forward constraints
- * gated on satisfiability of `orig_def`'s connected dependency component at
- * `pos`, under the active `this->` capability range. `orig_def` is the active
- * TK_TYPEPARAM definition for `ref`. `comp_unsat` points to an optional
- * precomputed unsatisfiability result for `orig_def` at `pos`, or is NULL when
- * not precomputed.
+ * forward-only declared constraints and `ref`'s active constraints within
+ * `orig_def`'s connected dependency component at `pos` (including constraints
+ * on connected siblings that directly or transitively reference `orig_def`
+ * when `orig_def` is constructable), under the active `this->` capability
+ * range. `orig_def` is the active TK_TYPEPARAM definition for `ref`.
+ * `comp_unsat` points to an optional precomputed unsatisfiability result for
+ * `orig_def` at `pos`, or is NULL when not precomputed.
  *
- * Returns GUARD_REL_YES and writes the single base capability to `*out_cap` if
- * either check succeeds, GUARD_REL_NO only if both return GUARD_REL_NO, and
+ * Returns GUARD_REL_YES and writes the single base capability to `*out_cap`
+ * (when non-NULL) and the target ephemerality (`TK_EPHEMERAL` if any
+ * surviving instantiation after modifiers is `iso^` or `trn^`, else
+ * `TK_NONE`) to `*out_eph` (when non-NULL) if either check succeeds,
+ * GUARD_REL_NO only if both return GUARD_REL_NO, and
  * GUARD_REL_INDETERMINATE otherwise. Preserves `opt->check.undecided_caps`.
  */
 guard_rel_t typeparam_single_cap_target(ast_t* ref, ast_t* orig_def,
   ast_t* pos, const guard_rel_t* comp_unsat, token_id* out_cap,
-  pass_opt_t* opt);
+  token_id* out_eph, pass_opt_t* opt);
 
 PONY_EXTERN_C_END
 
